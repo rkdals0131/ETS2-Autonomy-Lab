@@ -5,6 +5,9 @@ find RIP-relative references and disassemble. Never loads or runs the DLL.
   py -3 research/snowymoon/sm.py func <rva>              # disassemble the .pdata function holding an RVA
   py -3 research/snowymoon/sm.py xref <rva> [...]        # rel32 / RIP-relative references in .text
   py -3 research/snowymoon/sm.py str <regex>             # ASCII strings and their code references
+  py -3 research/snowymoon/sm.py --build 2.5.15 func <rva>   # any command on another build (ghidra.py BUILDS)
+
+The build defaults to SNOWYMOON_BUILD, else legacy (work/snowymoon_dxgi.bin).
 """
 import bisect
 import re
@@ -16,11 +19,14 @@ from pathlib import Path
 import capstone
 import pefile
 
-COPY = Path(__file__).resolve().parent / "work" / "snowymoon_dxgi.bin"
+from ghidra import BUILD, copy_path
+
+COPY = copy_path(BUILD)
 
 
 class Image:
-    def __init__(self, path=COPY):
+    def __init__(self, path=None):
+        path = path or COPY
         self.pe = pefile.PE(str(path), fast_load=True)
         self.base = self.pe.OPTIONAL_HEADER.ImageBase
         self.mem = self.pe.get_memory_mapped_image()
@@ -113,8 +119,12 @@ class Image:
 
 
 def main():
-    img = Image()
-    command, *args = sys.argv[1:]
+    argv = sys.argv[1:]
+    path = None
+    if argv[:1] == ["--build"]:
+        path, argv = copy_path(argv[1]), argv[2:]
+    img = Image(path)
+    command, *args = argv
     if command == "dis":
         rva, count = int(args[0], 16), int(args[1]) if len(args) > 1 else 40
         for ins in img.disasm(rva, count * 15)[:count]:
