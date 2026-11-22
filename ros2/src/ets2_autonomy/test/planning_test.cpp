@@ -47,6 +47,18 @@ TEST(LaneChangeFsm,AbortsWhenTheReasonGoesOrTheLaneIsMissing) {
     EXPECT_EQ(fsm.update(in(11,true,1)),LaneChangeFsm::Abort);
 }
 
+TEST(LaneChangeFsm,InterruptedExecutionAborts) {
+    LaneChangeFsm fsm;
+    EXPECT_EQ(fsm.update(in(0,true,-1,-1)),LaneChangeFsm::Execute);
+    // drive_speed's change ends with LCC no longer steering (lane_change_interrupted -1).
+    auto stopped=in(1,true,-1,0);stopped.interrupted=-1;
+    EXPECT_EQ(fsm.update(stopped),LaneChangeFsm::Abort);
+    EXPECT_EQ(fsm.note(),"interrupted before the new lane");
+    // Abort holds while the reason stays, as Done does.
+    EXPECT_EQ(fsm.update(in(2,true,-1,0)),LaneChangeFsm::Abort);
+    EXPECT_EQ(fsm.update(in(3,false,0,0)),LaneChangeFsm::Idle);
+}
+
 TEST(LaneChangeFsm,FollowsTheExecutorWhateverWasPlanned) {
     LaneChangeFsm fsm;
     EXPECT_EQ(fsm.update(in(0,false,0,1)),LaneChangeFsm::Execute);
@@ -145,6 +157,50 @@ TEST(TurnSignal,PressesTowardTheWantedStateAndLeavesTheDriversAlone) {
     c2.update(9,1,0);EXPECT_EQ(c2.right,2u);
     // Hazards are not touched.
     TurnSignalControl h;h.update(0,0,2);h.update(2,1,2);EXPECT_EQ(h.left+h.right,0u);
+}
+
+// Dead-man: without a current request (the planner stopped) the assistance's own signal goes
+// off, with the same retry and press limit; the driver's signal and hazards are left alone.
+TEST(TurnSignal,OwnSignalGoesOffWhenThePlannerStops) {
+    TurnSignalControl ts;
+    ts.update(0,-1,0);ts.update(.3,-1,-1);ASSERT_EQ(ts.by,2);ASSERT_EQ(ts.left,1u);
+    ts.update(2,std::nullopt,-1);EXPECT_EQ(ts.left,2u);              // off: the left lever again
+    ts.update(2.5,std::nullopt,-1);EXPECT_EQ(ts.left,2u);            // not again within a second
+    for(double t=3;t<10;t+=.5) ts.update(t,std::nullopt,-1);         // a lever that does not follow
+    EXPECT_EQ(ts.left,4u);EXPECT_EQ(ts.right,0u);                    // three presses, then left alone
+    TurnSignalControl off;
+    off.update(0,1,0);off.update(.3,1,1);off.update(2,std::nullopt,1);EXPECT_EQ(off.right,2u);
+    off.update(2.2,std::nullopt,0);EXPECT_EQ(off.by,0);EXPECT_FALSE(off.cancelled);
+    for(double t=3;t<6;t+=.5) off.update(t,std::nullopt,0);
+    EXPECT_EQ(off.right,2u);                                          // off stays off
+    // The driver's signal without a planner: untouched.
+    TurnSignalControl driver;
+    driver.update(0,std::nullopt,1);EXPECT_EQ(driver.by,1);
+    for(double t=1;t<6;t+=.5) driver.update(t,std::nullopt,1);
+    EXPECT_EQ(driver.left+driver.right,0u);
+    // Hazards, also after the assistance's own signal: untouched.
+    TurnSignalControl hazards;
+    hazards.update(0,-1,0);hazards.update(.3,-1,-1);hazards.update(3,-1,2);
+    for(double t=4;t<8;t+=.5) hazards.update(t,std::nullopt,2);
+    EXPECT_EQ(hazards.left,1u);EXPECT_EQ(hazards.right,0u);
+}
+
+// One object across sessions: a signal the assistance left on at a session end is still its
+// own at the next engagement (and goes off without a planner); a lever change between sessions
+// (observe, nothing pressed) is the driver's.
+TEST(TurnSignal,AttributionSurvivesAReengagement) {
+    TurnSignalControl ts;
+    ts.update(0,1,0);ts.update(.3,1,1);ASSERT_EQ(ts.by,2);
+    for(double t=1;t<20;t+=.5) ts.observe(t,1);                      // standby, the signal still on
+    EXPECT_EQ(ts.by,2);
+    ts.update(20,1,1);EXPECT_EQ(ts.right,1u);                        // the planner still wants it: nothing
+    ts.update(25,std::nullopt,1);EXPECT_EQ(ts.right,2u);             // then it stops: off
+    // The driver turns it off and on again between sessions: the driver's now.
+    TurnSignalControl d;
+    d.update(0,1,0);d.update(.3,1,1);ASSERT_EQ(d.by,2);
+    d.observe(5,0);EXPECT_TRUE(d.cancelled);d.observe(6,1);EXPECT_EQ(d.by,1);
+    for(double t=10;t<15;t+=.5) d.update(t,std::nullopt,1);
+    EXPECT_EQ(d.right,1u);EXPECT_EQ(d.left,0u);
 }
 
 TEST(BehaviorTree,ObstacleAheadWithinStoppingDistance) {

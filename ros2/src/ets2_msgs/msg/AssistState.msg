@@ -21,6 +21,10 @@ float64 lane_curvature
 int8 lane_source
 int8 lane_change_request
 int8 lane_change_active
+# The side of the last lane change if LCC stopped steering before its merge was done (the
+# driver's steering, the truck off the merge's path, LCC off), 0 none or done; kept until the
+# next change starts (lane_change_request.hpp)
+int8 lane_change_interrupted
 # Lateral controller: MPC status (0 off, 1 MPC, 2 QP fallback, 3 low speed, 4 bad input),
 # planned front wheel angle and rate, steering target and relative input sent, applied steering
 uint8 lcc_status

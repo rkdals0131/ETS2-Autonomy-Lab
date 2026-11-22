@@ -1,0 +1,160 @@
+// The lane files behind a cache (control/lane_source.hpp): every read must give what parsing the
+// file again gives (drive_speed before the cache parsed on every read), and an unchanged file is
+// parsed once.
+#include "control/lane_source.hpp"
+#include <gtest/gtest.h>
+#include <chrono>
+#include <fstream>
+#include <random>
+
+namespace fs=std::filesystem;
+
+namespace {
+// A scratch directory per test.
+struct Dir {
+    fs::path path;
+    explicit Dir(const char* name):path(fs::temp_directory_path()/("ets2_lane_source_"+std::string(name))) {fs::remove_all(path);fs::create_directories(path);}
+    ~Dir() {std::error_code e;fs::remove_all(path,e);}
+    std::string file(const char* name) const {return (path/name).string();}
+};
+// A provider file: points along x at y, from x0, n points 1.5 m apart.
+void write_lane(const std::string& file,double y,int n,long long revision,double x0=0,double width=3.5,const char* frame="world") {
+    std::ofstream out(file,std::ios::trunc);
+    out<<"{\"frame_id\":\""<<frame<<"\",\"lane_width_m\":"<<width<<",\"path_id\":7,\"revision\":"<<revision<<",\"start_s\":"<<x0<<",\"points\":[";
+    for(int i=0;i<n;++i) out<<(i?",":"")<<"["<<x0+1.5*i<<","<<y+.001*i*i/n<<"]";
+    out<<"]}";
+}
+// Every field a fresh parse sets, compared exactly.
+void expect_same(const LanePath& a,const LanePath& b) {
+    ASSERT_EQ(a.points.size(),b.points.size());
+    for(size_t i=0;i<a.points.size();++i) {ASSERT_EQ(a.points[i].x,b.points[i].x);ASSERT_EQ(a.points[i].y,b.points[i].y);ASSERT_EQ(a.points[i].s,b.points[i].s);}
+    ASSERT_EQ(a.headings,b.headings);
+    EXPECT_EQ(a.width,b.width);EXPECT_EQ(a.progress,b.progress);EXPECT_EQ(a.tracked,b.tracked);EXPECT_EQ(a.start_s,b.start_s);
+    EXPECT_EQ(a.path_id,b.path_id);EXPECT_EQ(a.revision,b.revision);EXPECT_EQ(a.fit_half_m,b.fit_half_m);
+}
+std::string error_of(const std::string& file) {
+    try {LanePath lane(file);} catch(const std::exception& e) {return e.what();}
+    return "";
+}
+} // namespace
+
+TEST(LaneSource,SideFileNames) {
+    EXPECT_EQ(LaneSource("C:/lanes/follow.json").file(0),"C:/lanes/follow.json");
+    EXPECT_EQ(LaneSource("C:/lanes/follow.json").file(-1),"C:/lanes/follow.left.json");
+    EXPECT_EQ(LaneSource("C:/lanes/follow.json").file(1),"C:/lanes/follow.right.json");
+    EXPECT_EQ(LaneSource("follow").file(1),"follow.right");
+    EXPECT_EQ(LaneSource("").file(0),"");
+}
+
+TEST(LaneSource,UnchangedFileIsParsedOnceAndReadsAsAFreshParse) {
+    Dir dir("unchanged");
+    const auto file=dir.file("follow.json");
+    write_lane(file,0,400,3);
+    LaneSource source(file);
+    auto first=source.load(0);
+    expect_same(*first,LanePath(file));
+    first->track(30,.2);                                             // the caller's tracking stays its own
+    for(int i=0;i<50;++i) expect_same(*source.load(0),LanePath(file));
+    EXPECT_EQ(source.parses(),1u);
+    EXPECT_GT(first->progress,0);
+}
+
+TEST(LaneSource,NewVersionsAreParsedAgain) {
+    Dir dir("versions");
+    const auto file=dir.file("follow.json");
+    write_lane(file,0,400,3);
+    LaneSource source(file);
+    source.load(0);
+    // A new revision with more points (another size).
+    write_lane(file,0,420,4);
+    expect_same(*source.load(0),LanePath(file));
+    EXPECT_EQ(source.parses(),2u);
+    // The same size but other content (the next revision) and a new time.
+    const auto before=fs::last_write_time(file);
+    write_lane(file,0,420,5);
+    fs::last_write_time(file,before+std::chrono::seconds(1));
+    expect_same(*source.load(0),LanePath(file));
+    EXPECT_EQ(source.parses(),3u);
+    // The limit: a version with the same time and size as the cached one is not seen.
+    const auto cached=fs::last_write_time(file);
+    write_lane(file,0,420,6);
+    fs::last_write_time(file,cached);
+    EXPECT_EQ(source.load(0)->revision,5);
+    EXPECT_EQ(LanePath(file).revision,6);
+}
+
+TEST(LaneSource,FailuresAreNotKept) {
+    Dir dir("failures");
+    const auto file=dir.file("follow.json");
+    LaneSource source(file);
+    // No file (no lane on that side): nullptr, and load() fails as a parse does.
+    EXPECT_EQ(source.read(-1),nullptr);
+    try {source.load(0);FAIL();} catch(const std::exception& e) {EXPECT_EQ(std::string(e.what()),error_of(file));}
+    // A file that does not parse, each read tries again.
+    write_lane(source.file(-1),3.5,400,1,0,3.5,"map");
+    EXPECT_EQ(source.read(-1),nullptr);EXPECT_EQ(source.read(-1),nullptr);
+    EXPECT_EQ(source.parses(),4u);
+    // Fixed: read; a version gone after a good one: nullptr again.
+    write_lane(source.file(-1),3.5,400,2);
+    expect_same(*source.read(-1),LanePath(source.file(-1)));
+    fs::remove(source.file(-1));
+    EXPECT_EQ(source.read(-1),nullptr);
+    // The three files are cached apart.
+    write_lane(file,0,400,1);write_lane(source.file(1),-3.5,300,1);
+    const auto parses=source.parses();
+    for(int i=0;i<5;++i) {source.read(0);source.read(1);}
+    EXPECT_EQ(source.parses(),parses+2);
+    EXPECT_EQ(source.read(1)->points.front().y,-3.5);
+}
+
+// drive_speed's use: reads interleaved with the provider replacing the files (written aside and
+// moved over, at most every 0.5 s), or a side lane going away; every read equals a parse at that
+// moment, and only a new version or a missing file is parsed.
+TEST(LaneSource,RandomRewritesReadAsParses) {
+    Dir dir("random");
+    const auto file=dir.file("follow.json");
+    LaneSource source(file);
+    std::mt19937 random(17);
+    std::uniform_real_distribution<double> u(0,1);
+    long long revision=0;
+    const auto start=fs::file_time_type::clock::now();
+    bool current[3]{};size_t expected=0;
+    for(int i=0;i<300;++i) {
+        const int side=int(u(random)*3)-1;
+        if(u(random)<.2) {
+            const auto staging=dir.file("staging.tmp");
+            write_lane(staging,side*3.5,200+int(u(random)*50),++revision);
+            fs::last_write_time(staging,start+revision*std::chrono::milliseconds(500));
+            fs::rename(staging,source.file(side));
+            current[side+1]=false;
+        } else if(u(random)<.03) {
+            std::error_code e;fs::remove(source.file(side),e);
+            current[side+1]=false;
+        }
+        const auto got=source.read(side);
+        std::unique_ptr<LanePath> parsed;
+        try {parsed=std::make_unique<LanePath>(source.file(side));} catch(const std::exception&) {}
+        ASSERT_EQ(bool(got),bool(parsed))<<i;
+        if(got) expect_same(*got,*parsed);
+        if(!current[side+1]) {++expected;current[side+1]=bool(got);}
+    }
+    EXPECT_EQ(source.parses(),expected);
+    EXPECT_LT(expected,200u);
+}
+
+TEST(LaneSource,ExtendReadsTheFile) {
+    Dir dir("extend");
+    const auto file=dir.file("follow.json");
+    write_lane(file,0,100,1);
+    LaneSource source(file);
+    auto lane=source.load(0);
+    // The provider's next revision continues the path from its end.
+    {
+        std::ofstream out(file,std::ios::trunc);
+        out<<"{\"frame_id\":\"world\",\"lane_width_m\":3.5,\"path_id\":7,\"revision\":2,\"start_s\":0,\"points\":[";
+        for(int i=0;i<120;++i) out<<(i?",":"")<<"["<<1.5*i<<","<<(i<100?.001*i*i/100:.001*99*99/100)<<"]";
+        out<<"]}";
+    }
+    EXPECT_EQ(source.extend(*lane,0),20u);
+    EXPECT_EQ(lane->revision,2);
+}

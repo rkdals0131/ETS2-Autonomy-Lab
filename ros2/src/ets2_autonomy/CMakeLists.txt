@@ -19,7 +19,8 @@ set(ACC_GENERATED ${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/control/matlab/acc/g
 add_library(acc_controller STATIC
   ${ACC_GENERATED}/ACC_Controller.cpp ${ACC_GENERATED}/ACC_Controller_data.cpp ${ACC_GENERATED}/rtGetInf.cpp
   ${ACC_GENERATED}/rtGetNaN.cpp ${ACC_GENERATED}/rt_nonfinite.cpp ${ACC_GENERATED}/coder_posix_time.c)
-target_include_directories(acc_controller PUBLIC ${ACC_GENERATED})
+# SYSTEM: the headers are external for this package's targets (no warnings from them, below).
+target_include_directories(acc_controller SYSTEM PUBLIC ${ACC_GENERATED})
 if(MSVC)
   target_compile_options(acc_controller PRIVATE /bigobj /W0)
 endif()
@@ -27,7 +28,7 @@ endif()
 # rt_nonfinite/rtGet*/coder_posix_time support files are the ACC library's.
 set(LCC_GENERATED ${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/control/matlab/lcc/generated)
 add_library(lcc_controller STATIC ${LCC_GENERATED}/LCC_Controller.cpp ${LCC_GENERATED}/LCC_Controller_data.cpp)
-target_include_directories(lcc_controller PUBLIC ${LCC_GENERATED})
+target_include_directories(lcc_controller SYSTEM PUBLIC ${LCC_GENERATED})
 target_link_libraries(lcc_controller PUBLIC acc_controller)
 # Both generated models define these Embedded Coder utilities with external linkage.
 target_compile_definitions(lcc_controller PRIVATE div_nde_s32_floor=lcc_div_nde_s32_floor
@@ -65,7 +66,9 @@ install(TARGETS drive_speed drive_hold hud planner occupancy DESTINATION lib/${P
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(lateral_sim_test test/lateral_sim_test.cpp)
+  # The closed-loop scenarios take about 170 s (CorneringWithGameDelay alone ~110 s); the
+  # default 60 s would kill them.
+  ament_add_gtest(lateral_sim_test test/lateral_sim_test.cpp TIMEOUT 600)
   target_compile_features(lateral_sim_test PRIVATE cxx_std_20)
   target_include_directories(lateral_sim_test PRIVATE src)
   target_link_libraries(lateral_sim_test nlohmann_json::nlohmann_json lcc_controller)
@@ -87,5 +90,38 @@ if(BUILD_TESTING)
   target_compile_features(disengage_log_test PRIVATE cxx_std_20)
   target_include_directories(disengage_log_test PRIVATE src)
   target_link_libraries(disengage_log_test nlohmann_json::nlohmann_json)
+  # drive_speed's rules outside the controllers: the stale-state hold and the parameter checks.
+  ament_add_gtest(drive_rules_test test/drive_rules_test.cpp)
+  target_compile_features(drive_rules_test PRIVATE cxx_std_20)
+  target_include_directories(drive_rules_test PRIVATE src)
+  target_link_libraries(drive_rules_test nlohmann_json::nlohmann_json)
+  ament_target_dependencies(drive_rules_test rclcpp ets2_msgs)
+  # drive_speed's frame logic without ROS (the pieces moved out of gt_drive_node.cpp's session).
+  ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
+    test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp)
+  target_compile_features(drive_logic_test PRIVATE cxx_std_20)
+  target_include_directories(drive_logic_test PRIVATE src)
+  target_link_libraries(drive_logic_test nlohmann_json::nlohmann_json)
+endif()
+# Warnings: this package's own code at /W4 (without a flag MSVC builds at /W1). Headers included
+# with <...> (ROS, nlohmann_json, BehaviorTree.CPP, gtest, the standard library) and the
+# generated controllers' (SYSTEM above) are external, at /W0; the generated sources keep /W0.
+if(MSVC)
+  foreach(target drive_speed drive_hold hud planner occupancy lateral_sim_test longitudinal_test planning_test
+                 occupancy_test disengage_log_test drive_rules_test drive_logic_test)
+    if(TARGET ${target})
+      target_compile_options(${target} PRIVATE /W4 /external:anglebrackets /external:W0)
+    endif()
+  endforeach()
+  # C4702 (unreachable code) is a code generation warning: /external does not stop it, and
+  # BehaviorTree.CPP's safe_any.hpp:278 raises it in every target that includes the tree.
+  target_compile_options(planner PRIVATE /wd4702)
+  if(TARGET planning_test)
+    target_compile_options(planning_test PRIVATE /wd4702)
+  endif()
+  # std::getenv for the sim's opt-in variables; C4996 stays on for [[deprecated]].
+  if(TARGET lateral_sim_test)
+    target_compile_definitions(lateral_sim_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
 endif()
 ament_package()

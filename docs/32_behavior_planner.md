@@ -45,12 +45,13 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 | Idle | 시작, 또는 Done·Abort 뒤 이유가 사라짐 | 트리가 차선 변경을 원함 → Signal |
 | Signal | 이유가 생김 | 깜빡이가 3 s 켜져 있었음 → WaitGap(운전자 깜빡이는 켠 시각부터 셈) |
 | WaitGap | 깜빡이 시간이 참 | 실행기가 그쪽으로 옮기기 시작 → Execute |
-| Execute | 실행기의 차선 변경 진행 중 | 진행이 끝남 → Done |
-| Done / Abort | 끝남 / 이유가 사라졌거나, 그쪽 차로가 없거나, 다른 쪽을 원함 | 이유가 사라질 때까지 유지 → Idle |
+| Execute | 실행기의 차선 변경 진행 중 | 합류가 끝남 → Done, LCC가 합류 전에 조향을 멈춤(`AssistState.lane_change_interrupted`, 또는 AssistState가 끊김) → Abort |
+| Done / Abort | 끝남 / 이유가 사라졌거나, 그쪽 차로가 없거나, 다른 쪽을 원함, 또는 실행기의 차선 변경이 중단됨 | 이유가 사라질 때까지 유지 → Idle |
 
 - Done과 Abort는 이유가 남아 있는 동안 유지합니다. 차선 변경 뒤 운전자 깜빡이가 켜진 채로 남아 있어도 같은 깜빡이로 두 번 바꾸지 않습니다.
 - 실행기(`drive_speed`)가 차선을 옮기기 시작하면, 계획이 무엇이었든 Execute로 따라갑니다.
-- 간격 판정(`gap_problem`)은 `drive_speed`와 같은 규칙입니다(앞: 5 m + 0.5 s + 3 s 접근 속도, 뒤: 5 m + 3 s 접근 속도). 다른 층의 차(입체교차)는 뺍니다.
+- `drive_speed`의 차선 변경은 합류가 끝날 때 끝남(done), 그 전에 LCC가 조향을 멈추면(운전자 조향, 합류 경로에서 벗어남, LCC 꺼짐) 중단(interrupted)입니다(`control/lane_change_request.hpp`의 `finish`). 중단된 쪽은 `AssistState.lane_change_interrupted`에 다음 차선 변경이 시작될 때까지 남습니다. 게임에서는 아직 시험하지 않았습니다(2026-11-23).
+- 간격 판정(`gap_problem`, `planning/world.hpp`)은 `drive_speed`가 쓰는 함수 `lane_gap`(`control/lane_gap.hpp`)을 그대로 부릅니다(앞: 앞범퍼에서 5 m + 0.5 s + 3 s 접근 속도, 뒤: 뒤끝에서 5 m + 3 s 접근 속도). 다른 층의 차(입체교차)는 뺍니다. planner 쪽 입력은 앞범퍼가 `AssistState.truck_front_m`(0이거나 0.5 s 안에 AssistState가 없으면 6 m), 뒤끝이 200 ms 안에 트레일러 자세(`/ets2/ground_truth/trailer/pose`)가 왔으면 15 m, 아니면 3 m이고, 거리는 `base_link`(구동축)에서 잽니다. `drive_speed`는 기구학 뒤 기준점(`kinematic_axles.hpp`의 rear point)에서 재므로, 뒤쪽 한계가 그 기준점의 오프셋(0–0.5 m)만큼 `drive_speed`에서 더 뒤에 있습니다.
 
 ## 그림자 모드
 

@@ -11,6 +11,12 @@
 // - The driver cancelling the assistance's signal (off without an own press) stands until the
 //   wanted state changes (cancelled; the planner reads it as the driver saying no).
 // - Hazards (both on) are never touched.
+// - Dead-man: without a current request (the planner stopped publishing) the assistance's own
+//   signal is turned off, as if off were wanted (same retry and press limit); a driver's signal
+//   or none is left alone.
+// - One object lives across the node's sessions (t on one clock), so a signal the assistance
+//   left on is still its own at the next engagement; between sessions observe() follows the
+//   lever, and a change there (no own press) is the driver's.
 #include <cstdint>
 #include <optional>
 
@@ -21,14 +27,21 @@ struct TurnSignalControl {
     int by=0;                  // who set the current state: 0 off, 1 the driver, 2 the assistance
     bool cancelled=false;      // the driver turned the assistance's signal off
 
+    // The lever state without pressing (t: s; lever: -1, 0, 1, or 2 for hazards).
+    void observe(double t,int lever) {
+        if(lever==lever_) return;
+        const bool own=t-pressed_<=attribute_s;
+        if(lever==0 && by==2 && !own) cancelled=true;
+        by=lever==0?0:own?2:1;lever_=lever;
+    }
     // t: s; wanted: nullopt without a (current) request; lever: -1, 0, 1, or 2 for hazards.
     void update(double t,std::optional<int> wanted,int lever) {
-        if(lever!=lever_) {
-            const bool own=t-pressed_<=attribute_s;
-            if(lever==0 && by==2 && !own) cancelled=true;
-            by=lever==0?0:own?2:1;lever_=lever;
+        observe(t,lever);
+        if(lever==2) {tries_=0;return;}
+        if(!wanted) {
+            if(by!=2) {tries_=0;return;}
+            wanted=0; // dead-man: the assistance's own signal goes off
         }
-        if(!wanted || lever==2) {tries_=0;return;}
         if(*wanted!=wanted_) {wanted_=*wanted;tries_=0;cancelled=false;}
         if(lever==*wanted || (lever!=0 && by==1) || (cancelled && *wanted!=0)) return;
         if(tries_>=max_presses || t-pressed_<retry_s) return;

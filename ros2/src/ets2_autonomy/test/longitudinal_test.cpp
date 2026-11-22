@@ -68,6 +68,20 @@ TEST(AccMpc,FoldsRetarderIntoBrake) {
     out.brake=.95;EXPECT_EQ(AccMpc::folded_brake(out),1);
 }
 
+// A non-finite step output: no throttle, the last brakes held, status NonFinite (std::clamp
+// would pass NaN through); a finite one is clamped as before.
+TEST(AccMpc,NonFiniteOutputIsSafe) {
+    AccMpc::Output last;last.throttle=.6;last.brake=.3;last.retarder_step=2;last.engine_brake=true;last.a_des_mps2=-1;last.mode=AccMpc::Follow;
+    for(const auto& bad:{AccMpc::Output{NAN,0,0,false,0},AccMpc::Output{.2,NAN,0,false,0},AccMpc::Output{.2,0,0,false,INFINITY}}) {
+        const auto out=AccMpc::checked(bad,last);
+        EXPECT_EQ(out.status,AccMpc::NonFinite);EXPECT_EQ(out.throttle,0);
+        EXPECT_EQ(out.brake,.3);EXPECT_EQ(out.retarder_step,2);EXPECT_TRUE(out.engine_brake);EXPECT_EQ(out.mode,AccMpc::Follow);
+        EXPECT_TRUE(std::isfinite(out.a_des_mps2));
+    }
+    const auto out=AccMpc::checked({1.5,-.2,7,false,.5,AccMpc::Cruise},last);
+    EXPECT_EQ(out.status,AccMpc::Ok);EXPECT_EQ(out.throttle,1);EXPECT_EQ(out.brake,0);EXPECT_EQ(out.retarder_step,5);EXPECT_EQ(out.a_des_mps2,.5);
+}
+
 // Set speed 0 without a lead (the game test that crept at 1.08 m/s): the controller stops and
 // holds. Plant from the controller's own outputs at low speed: the automatic gearbox's idle
 // creep (14 kN on 20.3 t while rolling without throttle, the MATLAB plant's IdleCreep) is

@@ -5,7 +5,8 @@
 // summary line for drive.log. No ROS here.
 // Reasons: driver_takeover (the loader released on the driver's input), driver_brake,
 // driver_steering, cruise_button_off, cruise_button_reengage, axes_disabled, lane_end,
-// game_paused, relay_release (another release reason from the relay), node_stopped, error
+// game_paused, relay_release (another release reason from the relay), node_stopped, acc_fault
+// (the ACC MPC's output was not finite, acc_mpc.hpp), error
 // (an exception: lost state, lost lane, a failed arm, ...).
 #include <nlohmann/json.hpp>
 #include <chrono>

@@ -97,14 +97,30 @@ inline DrivingParameters declare_driving_parameters(rclcpp::Node& node) {
     for(const auto& p:driving_double_parameters) result.*p.value=node.declare_parameter(p.name,result.*p.value);
     return result;
 }
+// The generated lateral MPC (lateral=mpc) has its steering constants inlined
+// (apps/control/matlab/lcc/lcc_controller_params.m, lcc_mpc_post.m): it plans the relative
+// steering input itself and turns it into the angle and rate VirtualEps then sends unchanged,
+// with C.angle_per_unit = 0.70 rad per unit and VirtualEps' rate limit off. Another wheel angle
+// per unit scales its input by 0.70/k, a rate limit bends it, and absolute steering commands
+// the measured angle (no control). Empty: no conflict.
+inline constexpr double lcc_mpc_angle_per_unit_rad=.70;
+inline std::string generated_lateral_conflict(const DrivingParameters& values) {
+    if(values.lateral!="mpc") return {};
+    if(!values.relative_steering) return "lateral=mpc needs relative_steering=true";
+    if(std::abs(values.steering_angle_per_unit_rad-lcc_mpc_angle_per_unit_rad)>1e-9) return "lateral=mpc has steering_angle_per_unit_rad 0.70 built in";
+    if(values.steering_rate_limit!=0) return "lateral=mpc needs steering_rate_limit 0 (its input passes VirtualEps unchanged)";
+    return {};
+}
 inline bool valid_driving_parameters(const DrivingParameters& values) {
     if(values.longitudinal!="mpc" && values.longitudinal!="pid") return false;
     if(values.lateral!="mpc" && values.lateral!="pp") return false;
     if(values.engage!="start" && values.engage!="cruise") return false;
     for(const auto& p:driving_double_parameters) if(!p.accepts(values.*p.value)) return false;
-    return true;
+    return generated_lateral_conflict(values).empty();
 }
-inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(const std::vector<rclcpp::Parameter>& changes) {
+inline void apply_driving_parameter_changes(DrivingParameters& values,const std::vector<rclcpp::Parameter>& changes);
+// current: the parameters in use (the startup options among them).
+inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(const std::vector<rclcpp::Parameter>& changes,const DrivingParameters& current) {
     rcl_interfaces::msg::SetParametersResult result;result.successful=true;
     for(const auto& p:changes) {
         const auto& name=p.get_name();
@@ -122,6 +138,10 @@ inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(
             }
         }
         if(!result.successful) break;
+    }
+    if(result.successful) {
+        auto next=current;apply_driving_parameter_changes(next,changes);
+        if(auto conflict=generated_lateral_conflict(next);!conflict.empty()) {result.successful=false;result.reason=std::move(conflict);}
     }
     return result;
 }

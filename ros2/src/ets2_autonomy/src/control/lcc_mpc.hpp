@@ -44,6 +44,7 @@ public:
     const Output& update(const Input& in) {
         ets2::LccController::ExtU_LCC_Controller_T u{};
         u.enable=in.enable;u.speed_mps=in.speed_mps;u.lateral_error_m=in.lateral_error_m;u.heading_error_rad=in.heading_error_rad;
+        static_assert(sizeof u.curvature_preview==sizeof(double)*preview_points);
         std::copy(in.curvature_preview.begin(),in.curvature_preview.end(),u.curvature_preview);
         u.wheel_angle_rad=in.wheel_angle_rad;u.wheelbase_m=in.wheelbase_m;
         u.trailer_connected=in.trailer_connected;u.hitch_angle_rad=in.trailer_connected?in.hitch_angle_rad:0;

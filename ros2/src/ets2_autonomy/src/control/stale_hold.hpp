@@ -1,0 +1,31 @@
+#pragma once
+// The command drive_speed sends each frame while the game state is late (200 ms to 1 s, a game
+// hitch): the session stays armed, but nothing is controlled on old state. From the last
+// command computed on current state:
+// - Steering, if that command steered (LCC active): the input that holds the road wheels where
+//   the last state had them. Relative steering (virtual_eps.hpp: d(applied)/dt = rate(v)*u -
+//   centering(v)*applied) holds at u = centering*applied/rate, the inner loop's zero-rate input;
+//   u = 0 would let the wheels self-centre like a released stick (it holds only at standstill),
+//   and the last u would keep turning them on old data. Absolute steering: the last position
+//   command. Not steering (LCC off, yielding or searching): the last command's 0.
+// - Throttle: the last value for the first stale_throttle_hold_s of the hold, then 0, so the
+//   truck does not keep pulling on old state; brake, retarder and engine brake keep their last
+//   values. Turn signal press counts: the last (no new press).
+// The caller gives it a new sequence and sent_steady_ns: it is computed anew each frame.
+#include "virtual_eps.hpp"
+#include <algorithm>
+#include <cmath>
+
+inline constexpr double stale_throttle_hold_s=.2;
+
+// held_s: since the state went late; applied, speed: the last state's applied steering and speed.
+template<class Command>
+Command stale_hold(Command last,double held_s,bool steered,bool relative,double applied,double speed) {
+    using Value=decltype(last.steering);
+    if(steered && relative) {
+        const auto plant=VirtualEps::plant(speed);
+        last.steering=std::isfinite(applied)?Value(std::clamp(plant.centering*applied/plant.rate,-1.0,1.0)):Value(0);
+    }
+    if(!(held_s<=stale_throttle_hold_s)) last.throttle=0;
+    return last;
+}

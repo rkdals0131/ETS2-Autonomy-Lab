@@ -2,6 +2,7 @@
 // The planner's view of the world (docs: plan stage 2). Filled from ground truth today
 // (planner_node.cpp's GT adapter); perception fills the same struct later, so the behavior
 // tree and the maneuver state machine never see where it came from. No ROS types here.
+#include "control/lane_gap.hpp"
 #include "control/path_following.hpp"
 #include <cmath>
 #include <cstdint>
@@ -11,7 +12,7 @@
 
 namespace planning {
 
-struct Object {uint64_t id;double x,y,yaw,speed,length,width,z=NAN,height=NAN;};
+using Object=TrafficObject;
 
 // A route event on the followed lane (map_lane_provider --route) at provider arc length s:
 // the walker could not reach the route's exit from this lane; lanes_ok are the entry lanes
@@ -22,14 +23,19 @@ struct World {
     double t=0;                       // s, steady
     // Ego (ROS world) and the assistance drive_speed runs.
     double x=0,y=0,z=0,yaw=0,speed=0,grade=0;
+    // The lane change gap's front bumper ahead of (x, y) and the rear end behind it, m:
+    // drive_speed's truck front (AssistState) and 15 m with a trailer, 3 m without; 6 and 15
+    // until known.
+    double gap_front_m=6,gap_rear_m=15;
     bool acc=false,lcc=false;
     double set_speed=0;
     bool lead=false;double lead_gap=0,lead_speed=0;uint64_t lead_id=0;
     // The turn signal lever: -1 left, 1 right, 0 off (both on: hazards, 0); who set it (0 off,
     // 1 the driver, 2 the assistance) and whether the driver turned the assistance's off.
     int signal=0,signal_by=0;bool signal_cancelled=false;
-    // drive_speed's lane change: requested side (waiting for a gap), side in progress.
-    int change_request=0,change_active=0;
+    // drive_speed's lane change: requested side (waiting for a gap), side in progress, side of
+    // the last one if it was interrupted (LCC stopped steering before the merge was done).
+    int change_request=0,change_active=0,change_interrupted=0;
     std::vector<Object> objects;
     // The followed lane and the same-direction lanes beside it (provider files), and the
     // truck's arc length on the provider's path (the events' s).
@@ -49,25 +55,12 @@ inline double lead_ttc(const World& w) {
     return closing>.1?w.lead_gap/closing:INFINITY;
 }
 
-// Why a lane change to the target lane cannot start now ("" when the gap is free): a vehicle
-// in that lane too close ahead (5 m + 0.5 s + 3 s of closing speed), behind (5 m + 3 s of its
-// closing speed) or beside. The same rule as drive_speed's gap check (gt_drive_node.cpp), so
-// the shadow planner and the executor agree; front/rear: bumper offsets from the projection.
-inline std::string gap_problem(const World& w,const LanePath& target,double front=6,double rear=15) {
-    const auto me=target.project(w.x,w.y);
-    for(const auto& a:w.objects) {
-        const auto p=target.project(a.x,a.y,std::max(0.0,me.s-200),me.s+200);
-        if(!(p.d<=(target.width+a.width)/2)) continue;
-        const auto& A=target.points[p.segment];const auto& B=target.points[p.segment+1];
-        if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=0) continue;
-        // Another level (an overpass): not in this lane.
-        if(std::isfinite(a.z) && std::isfinite(a.height) && std::abs(a.z-a.height/2-(w.z+std::tan(w.grade)*(p.s-me.s)))>4) continue;
-        const double ahead=p.s-a.length/2-(me.s+front),behind=(me.s-rear)-(p.s+a.length/2),v=std::max(0.0,w.speed);
-        if(ahead>=0) {if(ahead<5+.5*v+3*std::max(0.0,v-a.speed)) return "vehicle ahead";}
-        else if(behind>=0) {if(behind<5+3*std::max(0.0,a.speed-v)) return "vehicle behind";}
-        else return "vehicle beside";
-    }
-    return "";
+// Why a lane change to the target lane cannot start now ("" when the gap is free): drive_speed's
+// gap rule (control/lane_gap.hpp), so the shadow planner and the executor agree. drive_speed
+// measures from the rear point, the planner from (x, y) (base_link: the drive axle), so the rear
+// limit is the rear point's offset (0 to 0.5 m) further back in drive_speed.
+inline std::string gap_problem(const World& w,const LanePath& target) {
+    return lane_gap(w.objects,target,target.project(w.x,w.y).s,w.gap_front_m,w.gap_rear_m,w.speed,w.z,w.grade).what();
 }
 
 // The side to move to for the nearest route event within range: towards the nearest lane

@@ -175,9 +175,9 @@ int main(int argc,char** argv) {
                     sides[k].clear();
                     try {
                         const LanePath side(path_file.substr(0,dot)+(k?".right":".left")+(dot==std::string::npos?"":path_file.substr(dot)));
-                        for(const auto& q:side.points) {
-                            const double dx=q.x-ex,dy=q.y-ey,ahead=dx*std::cos(yaw)+dy*std::sin(yaw);
-                            if(ahead>-50 && ahead<400 && std::abs(-dx*std::sin(yaw)+dy*std::cos(yaw))<30) sides[k].push_back({q.x,q.y});
+                        for(const auto& point:side.points) {
+                            const double dx=point.x-ex,dy=point.y-ey,ahead=dx*std::cos(yaw)+dy*std::sin(yaw);
+                            if(ahead>-50 && ahead<400 && std::abs(-dx*std::sin(yaw)+dy*std::cos(yaw))<30) sides[k].push_back({point.x,point.y});
                         }
                     } catch(const std::exception&) {} // no lane on that side, or a file being replaced
                 }
@@ -240,8 +240,8 @@ int main(int argc,char** argv) {
             if(traffic && now-traffic_time<=500ms) for(size_t i=0;i<traffic->id.size();++i) {
                 const double x=traffic->x[i],y=traffic->y[i];
                 if(std::hypot(x-ex,y-ey)>150) continue;
-                const auto id=traffic->id[i];
-                const auto c=on && id==assist->lead_id?green:on && id==assist->lane_change_blocker_id?amber:std::array<float,4>{.7f,.7f,.75f,.3f};
+                const auto actor=traffic->id[i];
+                const auto c=on && actor==assist->lead_id?green:on && actor==assist->lane_change_blocker_id?amber:std::array<float,4>{.7f,.7f,.75f,.3f};
                 box("scene/traffic",x,y,traffic->yaw[i],traffic->length_m[i],traffic->width_m[i],3,c);
                 // At its own height (an overpass), from core 0.47.1 on.
                 if(i<traffic->z.size() && std::isfinite(traffic->z[i])) array.markers.back().pose.position.z=traffic->z[i];
@@ -263,7 +263,7 @@ int main(int argc,char** argv) {
                 const auto flush=[&] {if(stretch.size()>=2) line("scene/curve",stretch,.35,0,amber,ez+.03);stretch.clear();};
                 for(double s=p.s;s<path.points.back().s-5;s+=5) {
                     const double k=std::abs(path.curvature(s,10)),limit=k>1e-6?std::sqrt(a/k):1e9;
-                    if(limit<set) {const auto q=path.at(s);stretch.push_back({q.x,q.y});if(limit<lowest) {lowest=limit;at={q.x,q.y};}}
+                    if(limit<set) {const auto point=path.at(s);stretch.push_back({point.x,point.y});if(limit<lowest) {lowest=limit;at={point.x,point.y};}}
                     else flush();
                 }
                 flush();
@@ -278,7 +278,7 @@ int main(int argc,char** argv) {
             if(assisted && mpc.size()>=2) {
                 line("debug/mpc",mpc,.1,0,{.4f,.75f,1,.9f},ez+.1);
                 auto dots=marker("debug/mpc",Marker::SPHERE_LIST);dots.scale.x=dots.scale.y=dots.scale.z=.3;colour(dots,.4f,.75f,1,.9f);
-                for(const auto& [x,y]:mpc) {geometry_msgs::msg::Point q;q.x=x;q.y=y;q.z=ez+.1;dots.points.push_back(q);}
+                for(const auto& [x,y]:mpc) {geometry_msgs::msg::Point point;point.x=x;point.y=y;point.z=ez+.1;dots.points.push_back(point);}
                 array.markers.push_back(std::move(dots));
             }
             // Status above the truck.

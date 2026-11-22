@@ -8,6 +8,10 @@
 // throttle map the allocator inverts, road grade from pitch_rad) and scales the allocator
 // maps and the MPC's acceleration limits; the brake efficiency is learnt from braking. With
 // the applied pedals and retarder (actuation_valid) it also learns while the driver drives.
+// A non-finite throttle, brake or acceleration request (the controller's state is lost) gives
+// status NonFinite: no throttle, and the last finite brake, retarder and engine brake held (a
+// braking ACC keeps braking, a coasting one does not brake suddenly); drive_speed then ends the
+// session (acc_fault).
 #include "ACC_Controller.h"
 #include <algorithm>
 #include <array>
@@ -19,6 +23,7 @@ class AccMpc {
 public:
     static constexpr double period_s=.05;
     enum Mode : uint8_t {Off,Cruise,Follow,Stop,Hold,Go,Emergency};
+    enum Status : uint8_t {Ok,NonFinite};
     struct Input {
         bool enable=false;double set_speed_mps=0,time_gap_s=2,ego_speed_mps=0,ego_accel_mps2=0;
         bool lead_valid=false;double lead_gap_m=0,lead_speed_mps=0,lead_accel_mps2=0; // gap bumper to bumper
@@ -31,7 +36,17 @@ public:
         double throttle=0,brake=0;int32_t retarder_step=0;bool engine_brake=false;
         double a_des_mps2=0;uint8_t mode=Off;
         double mass_kg=0,mass_sigma_kg=0;bool mass_valid=false;
+        uint8_t status=Ok;
     };
+    // The generated step's output (unclamped) against the last output: clamped, or the safe
+    // output (header) when it is not finite.
+    static Output checked(const Output& raw,const Output& last) {
+        if(!std::isfinite(raw.throttle) || !std::isfinite(raw.brake) || !std::isfinite(raw.a_des_mps2)) {
+            auto safe=last;safe.throttle=0;safe.status=NonFinite;return safe;
+        }
+        auto out=raw;out.throttle=std::clamp(raw.throttle,0.0,1.0);out.brake=std::clamp(raw.brake,0.0,1.0);out.retarder_step=std::clamp(raw.retarder_step,0,5);out.status=Ok;
+        return out;
+    }
     AccMpc():controller_(std::make_unique<ets2::AccController>()) {controller_->initialize();}
     // t: monotonic seconds. Steps once per 50 ms; after a stall it steps once and restarts
     // the schedule rather than catching up.
@@ -49,8 +64,7 @@ public:
         u.actuation_valid=in.actuation_valid;u.throttle_applied=in.throttle_applied;u.brake_applied=in.brake_applied;u.retarder_applied=in.retarder_applied;
         controller_->setExternalInputs(&u);controller_->step();
         const auto& y=controller_->getExternalOutputs();
-        output_={std::clamp(y.throttle,0.0,1.0),std::clamp(y.brake,0.0,1.0),std::clamp(y.retarder_step,0,5),y.engine_brake,y.a_des_mps2,y.mode,
-                 y.mass_est_kg,y.mass_sigma_kg,y.mass_valid};
+        output_=checked({y.throttle,y.brake,y.retarder_step,y.engine_brake,y.a_des_mps2,y.mode,y.mass_est_kg,y.mass_sigma_kg,y.mass_valid},output_);
         next_=stepped_ && t-next_<period_s?next_+period_s:t+period_s;stepped_=true;
         return output_;
     }

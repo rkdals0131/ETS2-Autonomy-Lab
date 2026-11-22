@@ -5,9 +5,11 @@
 //   Signal -> WaitGap: the turn signal has been on long enough (min_signal_s; the driver's
 //     own signal counts from when it went on)
 //   WaitGap -> Execute: the executor moves over (drive_speed's lane change in progress)
-//   Execute -> Done: the executor finished (no lane change in progress any more)
+//   Execute -> Done: the executor finished (no lane change in progress any more, not
+//     interrupted)
 //   any -> Abort: the reason went away before Execute (signal off, target lane gone), or the
-//     executor gave up
+//     executor gave up (its lane change interrupted: LCC stopped steering before the merge
+//     was done)
 // In shadow mode the executor is drive_speed and only the driver's signal moves it; a route
 // or overtake lane change waits in WaitGap with "would start" once the gap is free.
 #include <array>
@@ -28,6 +30,7 @@ public:
         int active;           // executor: side in progress, 0 none
         bool driver;          // the driver's signal is the reason (its on time is signal_since)
         double signal_since;  // when that signal went on
+        int interrupted=0;    // executor: side of its last lane change if interrupted, 0 none
     };
     double min_signal_s=3;
 
@@ -61,7 +64,7 @@ public:
             note_=in.gap.empty()?"gap free, would start":"waiting: "+in.gap;
             break;
         case Execute:
-            if(in.active==0) return go(Done,side_,"in the new lane");
+            if(in.active==0) return in.interrupted==side_?go(Abort,side_,"interrupted before the new lane"):go(Done,side_,"in the new lane");
             break;
         default: break;
         }

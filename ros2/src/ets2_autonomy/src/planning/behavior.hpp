@@ -29,7 +29,7 @@ struct Context {
         // The driver turning the assistance's signal off says no to its lane change.
         const bool wanted=want_side!=0 && !(want_reason!="driver" && w.signal_cancelled);
         LaneChangeFsm::Input in{w.t,wanted,want_side,want_side!=0 && w.side(want_side).has_value(),
-                                want_side!=0 && lane?gap_problem(w,*lane):"",w.change_active,want_reason=="driver",signal_since};
+                                want_side!=0 && lane?gap_problem(w,*lane):"",w.change_active,want_reason=="driver",signal_since,w.change_interrupted};
         fsm.update(in);
         if(wanted) active_reason=want_reason;
         if(decision.empty() && fsm.state()!=LaneChangeFsm::Idle)
