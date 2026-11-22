@@ -12,17 +12,70 @@ configuration (id, wheel count, gears, retarder steps) with the highest odometer
 resolve through layers, first match wins: extracted active mods that change vehicles
 (research/extracted/mod_*), then the extracted base game and DLCs.
 
-Usage: py -3 research/truck_spec.py [--save <dir with game.sii>] [--out spec.json]
+The profile is --profile (or ETS2_PROFILE): a profile directory (the one with save/), else
+the most recently saved profile found in the Steam Cloud folders
+(<Steam>/userdata/<account>/227300/remote/profiles, Steam from the registry or STEAM_DIR)
+and the local ones (Documents/Euro Truck Simulator 2/profiles). The chosen profile is printed
+to stderr; pass --profile to pin one (the system identification profile is ETS_SysID).
+
+Usage: py -3 research/truck_spec.py [--save <dir with game.sii>] [--profile <profile dir>] [--out spec.json]
 """
-import argparse, json, re, subprocess, sys, tempfile
+import argparse, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTRACTED = ROOT / "research" / "extracted"
-PROFILE_SAVES = Path(r"C:\Program Files (x86)\Steam\userdata\110779611\227300\remote\profiles\4554535F5379734944\save")
+GAME_APP_ID = "227300"  # Euro Truck Simulator 2
 DOTNET = ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
 SAVEDEC = ROOT / "research" / "savedec" / "bin" / "Release" / "net10.0" / "savedec.dll"
 sys.path.insert(0, str(ROOT / "ot" / "py"))
+
+
+def steam_dir():
+    if os.environ.get("STEAM_DIR"):
+        return Path(os.environ["STEAM_DIR"])
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            return Path(winreg.QueryValueEx(key, "SteamPath")[0])
+    except OSError:
+        return Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam"
+
+
+def profile_dirs():
+    """Every ETS2 profile directory: Steam Cloud ones of each Steam account, then local ones."""
+    roots = [user / GAME_APP_ID / "remote" / "profiles" for user in (steam_dir() / "userdata").glob("*")]
+    roots.append(Path.home() / "Documents" / "Euro Truck Simulator 2" / "profiles")
+    return [p for root in roots if root.is_dir() for p in root.iterdir() if (p / "save").is_dir()]
+
+
+def profile_name(path):
+    """Profile directories are the name in hex (4554535F5379734944 is ETS_SysID)."""
+    try:
+        return bytes.fromhex(path.name).decode("utf-8")
+    except ValueError:
+        return path.name
+
+
+def newest_save(profile):
+    saves = [d for d in (profile / "save").iterdir() if (d / "game.sii").exists()]
+    return max(saves, key=lambda d: (d / "game.sii").stat().st_mtime) if saves else None
+
+
+def choose_save(profile_arg):
+    profile = Path(profile_arg) if profile_arg else None
+    if profile is None:
+        candidates = [(p, newest_save(p)) for p in profile_dirs()]
+        candidates = [(p, s) for p, s in candidates if s]
+        if not candidates:
+            raise SystemExit("no ETS2 profile with a save found; pass --profile <profile dir> or set ETS2_PROFILE")
+        profile, save = max(candidates, key=lambda c: (c[1] / "game.sii").stat().st_mtime)
+    else:
+        save = newest_save(profile)
+        if save is None:
+            raise SystemExit(f"no save with game.sii under {profile / 'save'}")
+    print(f"profile {profile_name(profile)} ({profile}), save {save.name}", file=sys.stderr)
+    return save
 
 
 def layers():
@@ -160,10 +213,11 @@ def spec_of(truck):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--save", help="save directory with game.sii (default: newest of the profile)")
+    p.add_argument("--profile", default=os.environ.get("ETS2_PROFILE"),
+                   help="profile directory (default ETS2_PROFILE, else the most recently saved profile)")
     p.add_argument("--out")
     a = p.parse_args()
-    save = Path(a.save) if a.save else max((d for d in PROFILE_SAVES.iterdir() if (d / "game.sii").exists()),
-                                           key=lambda d: (d / "game.sii").stat().st_mtime)
+    save = Path(a.save) if a.save else choose_save(a.profile)
     trucks = owned_trucks(decrypt(save))
     sdk = sdk_config()
     candidates = trucks

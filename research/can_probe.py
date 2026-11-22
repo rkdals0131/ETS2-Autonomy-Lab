@@ -5,7 +5,12 @@ Regions are paths from the player vehicle: "0x150" is the object the vehicle poi
 at +0x150, "0x1820/0x2b0" goes one level further. Each sample stores the bytes of every
 region and the scalar SDK channels with the simulation time.
 
-Usage: py -3 research/can_probe.py --seconds 600 --hz 30 --region 0x150:0x1000 --region 0x1820:0x800 --out <dir>
+The SDK channels come from Local\\OT_State, a consuming ring (each frame goes to one
+reader): drive by hand with no other reader running (not the launcher's relay, not a sysid
+script). The probe takes the OT_State reader lock; --share-state skips it to run beside
+another reader on purpose, and both then lose frames (see research/can_scan.py).
+
+Usage: py -3 research/can_probe.py --seconds 600 --hz 30 --region 0x150:0x1000 --region 0x1820:0x800 --out <dir> [--share-state]
        py -3 research/can_probe.py --label <dir>/probe.npz [--top 3]
 """
 import argparse, json, struct, sys, time
@@ -45,7 +50,7 @@ def scalars(frame):
 def probe(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    reader = StateReader()
+    reader = StateReader(share=a.share_state)
     proc = Process(reader.producer_pid)
     vehicle = vehicle_address(proc)
     regions = []
@@ -111,6 +116,8 @@ def main():
     p.add_argument("--label")
     p.add_argument("--only", action="append", default=[])
     p.add_argument("--top", type=int, default=3)
+    p.add_argument("--share-state", action="store_true",
+                   help="skip the OT_State reader lock and take frames beside another reader (both lose frames)")
     a = p.parse_args()
     if a.label:
         label(a.label, a.top, a.only)

@@ -1,18 +1,25 @@
 """Find CAN-like engine and driveline values inside the player vehicle (read-only).
 
 Opens the game with PROCESS_VM_READ | PROCESS_QUERY_INFORMATION only (no injection,
-writes or remote calls). Resolves the player vehicle through the pinned schema
-(controller -> player actor -> vehicle), reads the vehicle object and every object it
-points to (one level, optionally two), and samples them with the SDK state from the ot
-shared memory while the truck drives (run apps/sysid/brake_test.py or any drive at the
-same time). Each 4-byte slot is read as float32 and correlated online with targets:
+writes or remote calls). Resolves the player vehicle through the schema of the game build
+(controller -> player actor -> vehicle; ot/schema/<OT_GAME_VERSION>, default the newest
+version there with a fields.json), reads the vehicle object and every object it points to
+(one level, optionally two), and samples them with the SDK state from Local\\OT_State while
+the truck drives. Each 4-byte slot is read as float32 and correlated online with targets:
 rpm, effective throttle, expected engine torque (def torque curve x throttle), engine
 brake flag, retarder step, effective brake, speed, gear.
 
-Usage: py -3 research/can_scan.py --seconds 600 [--hz 10] [--depth 2] [--out research/live/<dir>]
+OT_State is a consuming ring: each SDK frame goes to one reader only. Drive the truck by
+hand (keyboard or pad) with no other reader running: not the launcher's relay, not a sysid
+script (brake_test.py and the others read every frame themselves). The scan takes the
+OT_State reader lock and refuses to start beside another Python reader. --share-state skips
+the lock to run beside one on purpose; then both lose frames (the other reader loses the
+--hz frames per second this scan takes, so its frame log has gaps).
+
+Usage: py -3 research/can_scan.py --seconds 600 [--hz 10] [--depth 2] [--out research/live/<dir>] [--share-state]
        py -3 research/can_scan.py --report research/live/<dir>/scan.npz
 """
-import argparse, ctypes as C, json, struct, sys, time
+import argparse, ctypes as C, json, os, re, struct, sys, time
 from ctypes import wintypes as W
 from pathlib import Path
 
@@ -27,6 +34,7 @@ K.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
 K.OpenProcess.restype = W.HANDLE
 K.ReadProcessMemory.argtypes = [W.HANDLE, C.c_void_p, C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)]
 K.ReadProcessMemory.restype = W.BOOL
+K.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]
 PSAPI = C.WinDLL("psapi", use_last_error=True)
 PSAPI.EnumProcessModulesEx.argtypes = [W.HANDLE, C.POINTER(W.HMODULE), W.DWORD, C.POINTER(W.DWORD), W.DWORD]
 
@@ -62,12 +70,46 @@ class Process:
         return struct.unpack("<Q", b)[0] if b else 0
 
 
+def game_version():
+    """OT_GAME_VERSION, else the newest ot/schema/<version> that has a fields.json."""
+    if os.environ.get("OT_GAME_VERSION"):
+        return os.environ["OT_GAME_VERSION"]
+    key = lambda v: tuple(int(x) for x in v.split("."))
+    versions = [p.name for p in (ROOT / "ot" / "schema").iterdir()
+                if re.fullmatch(r"\d+(\.\d+)+", p.name) and (p / "fields.json").exists()]
+    if not versions:
+        raise SystemExit("no ot/schema/<version>/fields.json; set OT_GAME_VERSION")
+    return max(versions, key=key)
+
+
+def check_build(proc, version):
+    """Warn when the running game is not the build the schema belongs to (game.json exe_sha256)."""
+    import hashlib
+    try:
+        expected = json.loads((ROOT / "ot" / "schema" / version / "game.json").read_text(encoding="utf-8"))["exe_sha256"]
+        size, name = W.DWORD(1024), C.create_unicode_buffer(1024)
+        if not K.QueryFullProcessImageNameW(proc.h, 0, name, C.byref(size)):
+            raise C.WinError(C.get_last_error())
+        actual = hashlib.sha256(Path(name.value).read_bytes()).hexdigest()
+    except (OSError, KeyError, ValueError) as e:
+        print(f"schema {version}: game build not checked ({e})", flush=True)
+        return
+    if actual != expected:
+        print(f"WARNING: the running game is not build {version} (exe sha256 differs); its offsets may be wrong. "
+              "Set OT_GAME_VERSION to the game's ot/schema version.", flush=True)
+
+
 def schema():
-    game = json.loads((ROOT / "ot" / "schema" / "1.61.1.9" / "fields.json").read_text(encoding="utf-8"))
+    version = game_version()
+    path = ROOT / "ot" / "schema" / version / "fields.json"
+    if not path.exists():
+        raise SystemExit(f"{path} missing (OT_GAME_VERSION={version})")
+    game = json.loads(path.read_text(encoding="utf-8"))
     return game["controller_pointer_rva"], game["player_offset"], game["vehicle_physics"]["actor_vehicle_offset"]
 
 
 def vehicle_address(proc):
+    check_build(proc, game_version())
     controller_rva, player, vehicle_off = schema()
     actor = proc.ptr(proc.ptr(proc.base + controller_rva) + player)
     return proc.ptr(actor + vehicle_off) if actor else 0
@@ -120,7 +162,7 @@ def sdk_targets(frame):
 def scan(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    reader = StateReader()
+    reader = StateReader(share=a.share_state)
     proc = Process(reader.producer_pid)
     vehicle = vehicle_address(proc)
     if not vehicle:
@@ -207,6 +249,8 @@ def main():
     p.add_argument("--out", default=str(ROOT / "research" / "live" / time.strftime("%Y-%m-%d-can-scan-%H%M%S")))
     p.add_argument("--report")
     p.add_argument("--top", type=int, default=12)
+    p.add_argument("--share-state", action="store_true",
+                   help="skip the OT_State reader lock and take frames beside another reader (both lose frames)")
     a = p.parse_args()
     if a.report:
         report(a.report, a.top)

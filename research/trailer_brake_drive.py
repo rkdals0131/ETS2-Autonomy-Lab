@@ -5,6 +5,9 @@ brake (numpad 0) for 3 s, rolls 4 s, applies the service brake 0.2 for 3 s. Ever
 it reads the per-wheel float arrays of all vehicle-shaped objects reachable from the
 truck vehicle (see trailer_brake_find.py) and prints which arrays respond to which brake.
 
+Reads OT_State through the sysid Session (the reader lock: no other reader, stop the
+launcher's relay).
+
 Usage: py -3 research/trailer_brake_drive.py
 """
 import json, struct, sys, time
@@ -18,14 +21,13 @@ from can_scan import Process, vehicle_address  # noqa: E402
 from trailer_brake_find import candidates, TRAILER_BRAKE  # noqa: E402
 import game_keys as keys  # noqa: E402
 import sysid_drive as sd  # noqa: E402
-from sysid_drive import Session, Step, Stop, ROOT  # noqa: E402
+from sysid_drive import Step, ROOT  # noqa: E402
 
 
 def main():
-    out = ROOT / "research" / "live" / time.strftime("%Y-%m-%d-trailer-brake-%H%M%S")
-    out.mkdir(parents=True)
-    s = Session(out)
-    proc = Process(s.reader.producer_pid)
+    s = sd.open_session("trailer-brake", root=ROOT / "research" / "live", name="%Y-%m-%d-{prefix}-%H%M%S")
+    out = s.out
+    proc = Process(s.game_pid)
     found = candidates(proc, vehicle_address(proc), 6)
     samples = []
 
@@ -60,18 +62,8 @@ def main():
         s.drive(8, 0.0, s.hold(), "stop")
 
     s.steps = [Step("launch", "start", 10, lambda: sd.launch(s)), Step("trailer brake test", "test", 45, run)]
-    s.client.request("lease", action="claim", owner=s.lease)
-    s.hb = time.monotonic()
-    try:
-        sd.wait_focus_and_arm(s)
-        for i, step in enumerate(s.steps):
-            s.index = i
-            sd.run_with_rearm(s, step.run)
-    except Stop as e:
-        print("STOPPED:", e)
-    finally:
-        keys.key(TRAILER_BRAKE, False)
-        sd.release(s)
+    # Key release (numpad 0 included), disarm and lease release, also after a Ctrl+C or a kill.
+    sd.execute(s, announce=False, finish=lambda s: None)
     (out / "arrays.json").write_text(json.dumps(samples))
     by = {}
     for row in samples:
