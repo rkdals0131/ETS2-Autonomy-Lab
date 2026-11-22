@@ -1,5 +1,6 @@
 #include "proxy_gate.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace ot::proxy {
@@ -9,6 +10,7 @@ bool bytes_equal(const uint8_t* base,uint32_t rva,const std::array<uint8_t,32>& 
     return std::memcmp(base+rva,expected.data(),expected.size())==0;
 }
 template<class T> T load(const uint8_t* base,uint32_t rva) {T v;std::memcpy(&v,base+rva,sizeof v);return v;}
+std::string hex(uint32_t value) {char text[16];std::snprintf(text,sizeof text,"0x%X",value);return text;}
 }
 std::string precheck(const Environment& e,const AccessCheck& access) {
     if(!e.base) return "dxgi.dll is not loaded (no proxy; nothing to gate)";
@@ -17,20 +19,21 @@ std::string precheck(const Environment& e,const AccessCheck& access) {
     // Reads first: signatures and state values.
     const auto readable=[&](uint32_t rva,size_t size) {return access(e.base+rva,size,false);};
     if(!readable(L::text_draw_body,32) || !readable(L::text_om_thunk,32)) return "proxy .text is not readable";
-    if(!bytes_equal(e.base,L::text_draw_body,L::draw_body_bytes)) return "proxy .text at 0x9FE10 differs";
-    if(!bytes_equal(e.base,L::text_om_thunk,L::om_thunk_bytes)) return "proxy .text at 0x17580 differs";
+    if(!bytes_equal(e.base,L::text_draw_body,L::draw_body_bytes)) return "proxy .text at "+hex(L::text_draw_body)+" differs";
+    if(!bytes_equal(e.base,L::text_om_thunk,L::om_thunk_bytes)) return "proxy .text at "+hex(L::text_om_thunk)+" differs";
     for(const auto rva:{L::installed,L::version,L::aa_source,L::state_machine,L::frame_source,L::ring_count,
                         L::flag_a_source,L::flag_b_source})
         if(!readable(rva,4)) return "proxy data is not readable";
-    if(load<uint32_t>(e.base,L::installed)!=1) return "proxy is not installed (0xC737AC != 1)";
-    if(load<uint32_t>(e.base,L::version)!=L::expected_version) return "proxy game version value is not 0x3D";
+    if(load<uint32_t>(e.base,L::installed)!=1) return "proxy is not installed ("+hex(L::installed)+" != 1)";
+    if(load<uint32_t>(e.base,L::version)!=L::expected_version) return "proxy game version value is not "+hex(L::expected_version);
     if(load<uint32_t>(e.base,L::aa_source)>6) return "proxy AA setting is outside 0..6";
     if(load<int32_t>(e.base,L::state_machine)>4 || load<int32_t>(e.base,L::state_machine)<0) return "proxy draw state is outside 0..4";
     // Writes: every location the gate may write must be a writable data page.
     const auto writable=[&](uint32_t rva,size_t size) {return access(e.base+rva,size,true);};
     if(!writable(L::aa_copy,4) || !writable(L::frame_copy,4) || !writable(L::flag_a,1) || !writable(L::flag_b,1) ||
        !writable(L::ring_skip,(L::ring_capacity-1)*L::ring_stride+1) ||
-       !access(e.base+L::ring_keys,(L::ring_capacity-1)*L::ring_stride+8,false))
+       !access(e.base+L::ring_keys,(L::ring_capacity-1)*L::ring_stride+8,false) ||
+       !access(e.base+L::ring_pushes,(L::ring_capacity-1)*L::ring_stride+4,false))
         return "proxy data is not in writable pages";
     return {};
 }
@@ -42,7 +45,7 @@ bool Gate::arm(const Environment& environment,const AccessCheck& access,bool tra
     auto why=precheck(environment,access);
     if(!why.empty()) {reason_=std::move(why);tripped_=false;base_=nullptr;return false;}
     base_=environment.base;reason_.clear();tripped_=false;
-    in_sensor_=false;last_pass_=0;last_frame_=0;last_count_=-1;
+    in_sensor_=false;last_pass_=0;last_frame_=0;last_count_=-1;last_pushes_=0;
     trace_=trace;trace_owner_=Owner::main;trace_frame_=0;trace_cursor_=-2;trace_record_=0;trace_binds_=0;trace_size_.store(0);
     if(trace && !trace_buffer_) trace_buffer_=std::make_unique<TraceRow[]>(trace_capacity);
     for(auto* c:{&counters_.enters,&counters_.exits,&counters_.binds_sensor,&counters_.binds_main,&counters_.lookup_miss,
@@ -140,8 +143,11 @@ void Gate::flag_ring(uintptr_t pass,uint32_t frame) noexcept {
     if(!pass) return;
     const auto count=read<int32_t>(L::ring_count);
     if(count<0 || count>static_cast<int32_t>(L::ring_capacity)) {counters_.ring_invalid.fetch_add(1,std::memory_order_relaxed);return;}
-    if(pass==last_pass_ && frame==last_frame_ && count==last_count_) return;
-    last_pass_=pass;last_frame_=frame;last_count_=count;
+    // v2.5.15: a push of the same camera overwrites the last entry (new key, skip
+    // flag 0) and only its push count tells, so that count is compared too.
+    const auto pushes=count?read<uint32_t>(L::ring_pushes+(count-1)*L::ring_stride):0;
+    if(pass==last_pass_ && frame==last_frame_ && count==last_count_ && pushes==last_pushes_) return;
+    last_pass_=pass;last_frame_=frame;last_count_=count;last_pushes_=pushes;
     auto previous=counters_.ring_max.load(std::memory_order_relaxed);
     while(previous<static_cast<uint64_t>(count) && !counters_.ring_max.compare_exchange_weak(previous,count,std::memory_order_relaxed)) {}
     for(int32_t i=0;i<count;++i) {

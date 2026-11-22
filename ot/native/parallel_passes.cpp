@@ -11,26 +11,35 @@ namespace {
 std::atomic<ParallelPasses*> instance{};
 std::atomic<uint32_t> callbacks{};
 std::atomic<uint64_t> non_main_calls{};
-// 1.61.1.9 sites, carried from the 1.61.1.1 ones docs/28 §2-§3 name (see
-// schema/1.61.1.9/rebase.json). The game hash gate pins these; the
+// 1.62.3.3 sites, carried from the 1.61.1.1 ones docs/28 §2-§3 name through
+// 1.61.1.9 (schema/<version>/rebase.json; for 1.62.3.3 checked against Ghidra
+// decompiles of both builds, research/README.md 1.62.3.3). The game hash gate pins these; the
 // signatures confirm the inspected bytes before any hook is created.
-constexpr uintptr_t execute_rva=0x226A00,join_rva=0x227BBF,allocate_rva=0x28CEC0;
-constexpr uintptr_t device_pointer_rva=0x3682920,device_vtable_rva=0x22138D8,storage_vtable_rva=0x21FE830;
-// Engine task manager (docs/28 §3.3, 0xC75570): table pointer, worker count,
+constexpr uintptr_t execute_rva=0x22DFD0,join_rva=0x22F23F,allocate_rva=0x294E40;
+constexpr uintptr_t device_pointer_rva=0x36E7CF8,device_vtable_rva=0x2262BF8,storage_vtable_rva=0x224DBC8;
+// Engine task manager (docs/28 §3.3, 0xBC36C0): table pointer, worker count,
 // parallel_loop_task_t vtable, submit stub [0] and wait stub [3].
-constexpr uintptr_t task_table_rva=0x36AD978,worker_count_rva=0x304C320,loop_vtable_rva=0x21ED5B8;
-constexpr uintptr_t submit_stub_rva=0x167DF0,wait_stub_rva=0x167E20;
-// 0x226A00 prologue: mov [rsp+8],rbx; mov [rsp+18h],rsi; mov [rsp+10h],rdx; push rbp/rdi/r14; lea rbp,[rsp-80h]
+constexpr uintptr_t task_table_rva=0x3713158,worker_count_rva=0x30B04A0,loop_vtable_rva=0x223C888;
+constexpr uintptr_t submit_stub_rva=0x16B5C0,wait_stub_rva=0x16B5F0;
+// 0x22DFD0 prologue: mov [rsp+8],rbx; mov [rsp+18h],rsi; mov [rsp+10h],rdx; push rbp/rdi/r14; lea rbp,[rsp-80h]
 constexpr std::array<uint8_t,24> execute_signature={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x18,0x48,0x89,
     0x54,0x24,0x10,0x55,0x57,0x41,0x56,0x48,0x8D,0x6C,0x24,0x80};
-// LAB_140227b1f, the only exit of the pass loop: mov [rbp+898h],r15 then the tail storage setup.
+// The pass loop's exit (0x22F23F: the loop end, the full storage array path and the empty-loop skip at
+// 0x22EB4B all arrive here, as in 1.61.1.9): mov [rbp+898h],r15 then the tail storage setup.
 constexpr std::array<uint8_t,21> join_signature={0x4C,0x89,0xBD,0x98,0x08,0x00,0x00,0x48,0x8D,0x85,0xA8,0x08,0x00,0x00,
     0x48,0x89,0x85,0x90,0x08,0x00,0x00};
-constexpr std::array<uint8_t,16> allocate_prologue={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x48,0x8B,0xFA};
-constexpr std::array<std::pair<uintptr_t,uintptr_t>,3> device_slots={{{0x108,0x2B1AA0},{0x120,0x2E9050},{0x278,0x2B6B90}}};
+// 0x294E40 prologue: mov [rsp+10h],rbx; push rsi; sub rsp,20h; mov rbx,rcx; mov rsi,rdx (1.61.1.9: [rsp+8], rdi).
+constexpr std::array<uint8_t,16> allocate_prologue={0x48,0x89,0x5C,0x24,0x10,0x56,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x48,0x8B,0xF2};
+// true once every site of this file, pool_guard.cpp and proxy_passes.cpp is
+// checked on the pinned build; false makes enable() refuse before any hook.
+constexpr bool sites_ported=true;
+constexpr std::array<std::pair<uintptr_t,uintptr_t>,3> device_slots={{{0x108,0x2B9B70},{0x120,0x2F14F0},{0x278,0x2BEC80}}};
 // A single long join is a hitch (2026-10-23: 58.7 ms once when the sensor
 // renders started); only a run of them turns the mode off.
 constexpr uint64_t join_limit_ms=50,long_limit_frames=30,overflow_limit_frames=100;
+// A worker join still running after this long reports and turns the mode off
+// (loop::JoinWatch); as long as disable() waits for a frame boundary.
+constexpr uint64_t join_stall_ms=2000;
 
 uint64_t fnv(std::string_view text,uint64_t hash=1469598103934665603ull) noexcept {
     for(const auto c:text) {hash^=static_cast<uint8_t>(c);hash*=1099511628211ull;}
@@ -82,6 +91,7 @@ std::string describe_target(uintptr_t address) {
 
 ParallelPasses::~ParallelPasses() {
     // Runtime calls close() before destruction; a failed close retains the object.
+    join_watch_.close();
     execute_hook_.reset();join_hook_.reset();
     if(module_reference_) FreeLibrary(module_reference_);
 }
@@ -92,6 +102,9 @@ bool ParallelPasses::device_matches() const noexcept {
 void ParallelPasses::enable(Mode mode,const GateInputs& gate,const Options& options) {
     std::lock_guard lock(control_);
     if(mode==Mode::off) throw std::runtime_error("Use disable for off");
+    // A build whose sites are not checked refuses every mode before anything is
+    // read, hooked or installed; the engine's own pass order is untouched.
+    if(!sites_ported) throw std::runtime_error("parallel_passes is not ported to the pinned game build");
     if(GetModuleHandleW(L"renderdoc.dll"))
         throw std::runtime_error("RenderDoc is loaded; restart ETS2 normally before enabling parallel_passes");
     base_=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -103,7 +116,7 @@ void ParallelPasses::enable(Mode mode,const GateInputs& gate,const Options& opti
         uintptr_t entry{};
         if(!read_memory(vtable+slot,entry) || entry!=base_+rva) throw std::runtime_error("DX11 device vtable differs from docs/28 §2.4");
     }
-    // The pool guard hooks 0x28CEC0 itself (§11.18); its original bytes were checked when it was installed.
+    // The pool guard hooks 0x294E40 itself (§11.18); its original bytes were checked when it was installed.
     if(!guard_.installed() && std::memcmp(reinterpret_cast<const void*>(base_+allocate_rva),allocate_prologue.data(),allocate_prologue.size()))
         throw std::runtime_error("r_cmd_storage_t::allocate differs from the inspected build");
     const bool workers=mode==Mode::parallel || mode==Mode::alternate;
@@ -241,8 +254,8 @@ void ParallelPasses::disable() noexcept {
         if(join_hook_.enabled()) {changed=true;if(!join_hook_.disable()) error_="Join hook disable failed";}
         // The pool guard and proxy hooks stay: they act only on executors and
         // logged passes, and patching them out while the main thread records
-        // passes in place crashed at the first off frame (2026-10-23 18:55,
-        // 0x2E530A, docs/28 §11.18). close() removes them.
+        // passes in place crashed at the first off frame (2026-10-23 18:55, at
+        // the ring cursor store, 0x2ED951 in this build, docs/28 §11.18). close() removes them.
         while(callbacks.load() && GetTickCount64()<deadline+2000) Sleep(1);
         if(changed) log("parallel_passes disabled"+(error_.empty()?std::string{}:": "+error_));
     } catch(...) {requested_.store(0);}
@@ -267,6 +280,7 @@ bool ParallelPasses::close() noexcept {
     const auto deadline=GetTickCount64()+2000;
     do {
         if(quiescent()) {
+            join_watch_.close();
             instance.store(nullptr);
             original_.store(nullptr);
             execute_hook_.reset();join_hook_.reset();guard_.reset();proxy_.reset();
@@ -398,7 +412,7 @@ void ParallelPasses::latch() noexcept {
     if(mode!=Mode::off && !device_matches()) {turn_off("render device changed (drain or -rdevice)");mode=Mode::off;}
     if(mode!=Mode::off && paused_.load()) mode=Mode::off;
     if(mode!=Mode::off && !code_unchanged()) {requested_.store(0);log("parallel_passes off: "+reason_);mode=Mode::off;}
-    if(mode!=Mode::off && non_main_calls.load()) {turn_off("0x226A00 was called off the main thread");mode=Mode::off;}
+    if(mode!=Mode::off && non_main_calls.load()) {turn_off("0x22DFD0 was called off the main thread");mode=Mode::off;}
     if(mode!=Mode::off && proxy_.enabled() && !proxy_.intact()) {turn_off("snowymoon proxy stopped or its device slots changed");mode=Mode::off;}
     summary_mode_=-1;
     if(mode==Mode::off) frame_active_.store(false);
@@ -414,7 +428,7 @@ bool ParallelPasses::queue_pass(uintptr_t builder,uintptr_t value,uintptr_t pass
     if(GetCurrentThreadId()!=main_thread_.load()) {++non_main_calls;return false;}
     if(joining_) return false;
     if(latched_ && qpc_now()-latch_qpc_>qpc_frequency()) {
-        // No join for a second: a frame boundary passed without 0x227BBF.
+        // No join for a second: a frame boundary passed without 0x22F23F.
         if(queued_) turn_off("deferred passes were not joined");
         latched_=false;frame_active_.store(false);
     }
@@ -505,6 +519,7 @@ void ParallelPasses::parallel_body(void* capture,void*) {
         frame.self->record(frame.self->queue_[i],dwords,largest,frame.summary_mode,frame.frame);
         ProxyPasses::pass_end();
         frame.finished.fetch_add(1,std::memory_order_release);
+        frame.self->join_finished_.fetch_add(1,std::memory_order_relaxed);
         // Parts of a running batch are on the join's critical path: take them
         // before the next (shorter, longest-first order) pass (§11.18).
         if(concurrent) while(PoolGuard::help_once()) {}
@@ -562,7 +577,12 @@ void ParallelPasses::join() noexcept {
         const bool proxy_frame=frame.loop.order==loop::Order::concurrent && proxy_.enabled();
         if(frame.loop.order==loop::Order::concurrent) PoolGuard::count_window();
         if(proxy_frame) proxy_.frame_begin(queued_,true);
+        join_frame_.store(frame_index_);join_count_.store(queued_);join_finished_.store(0);
+        const bool bounded=join_watch_.arm(join_stall_ms);
         loop::run_parallel_loop(task_table_,base_+loop_vtable_rva,static_cast<uint8_t>(executors),"ot_parallel_passes",&frame,&parallel_body);
+        if(bounded && join_watch_.disarm())
+            log("parallel_passes: the stalled join of frame "+std::to_string(frame_index_)+" ended after "+
+                std::to_string((qpc_now()-start)*1000/qpc_frequency())+" ms");
         // multicore.md §5.2.3: the proxy gets the passes' cameras in queue order.
         if(proxy_frame) proxy_.frame_end();
         frame_dwords=frame.dwords.load();largest=frame.largest.load();
@@ -603,13 +623,26 @@ void ParallelPasses::join() noexcept {
     if(suspect && !options_.report_only) turn_off("alternate: parallel frames differ from serial frames more than serial frames from each other");
     if(overflow_off) turn_off("deferral queue overflowed for 100 frames");
 }
+// A pool thread, once a join outlives join_stall_ms. The join cannot be cut
+// short (a pass on another thread still writes its storage); the mode goes off
+// so the next frames record in the engine's own order once this one ends.
+void ParallelPasses::join_stalled(void* context) noexcept {
+    auto& self=*static_cast<ParallelPasses*>(context);
+    self.join_stalls_.fetch_add(1);
+    try {
+        self.turn_off("join of frame "+std::to_string(self.join_frame_.load())+" still running after "+std::to_string(join_stall_ms)+
+            " ms ("+std::to_string(self.join_finished_.load())+" of "+std::to_string(self.join_count_.load())+
+            " passes recorded); if the game stays frozen, a pass did not return (sample the threads with ot.cmd main_profile)");
+    } catch(...) {self.requested_.store(0);}
+}
 json ParallelPasses::status() {
     json result={{"requested_mode",mode_name(requested_.load())},{"hooks_installed",static_cast<bool>(execute_hook_)},
         {"hooks_enabled",execute_hook_.enabled() && join_hook_.enabled()},{"frame_active",frame_active_.load()},
         {"game_folder_dxgi",game_folder_dxgi()},{"qpc_frequency",qpc_frequency()},{"non_main_calls",non_main_calls.load()}};
     std::lock_guard stats(stats_mutex_);
     const auto& c=counters_;
-    result["frames"]={{"off",c.frames_off},{"serial",c.frames_serial},{"parallel",c.frames_parallel},{"duplicate_pointer_frames",c.duplicate_frames},{"long_joins",c.long_joins}};
+    result["frames"]={{"off",c.frames_off},{"serial",c.frames_serial},{"parallel",c.frames_parallel},{"duplicate_pointer_frames",c.duplicate_frames},{"long_joins",c.long_joins},
+        {"stalled_joins",join_stalls_.load()},{"join_stall_ms",join_stall_ms}};
     const auto freq=static_cast<double>(qpc_frequency());
     json threads=json::object();
     for(const auto& [thread,count]:thread_passes_) threads[std::to_string(thread)]=count;

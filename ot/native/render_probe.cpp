@@ -12,25 +12,25 @@ namespace ot {
 namespace {
 std::atomic<RenderProbe*> observer{};
 std::atomic<uint32_t> callbacks{};
-constexpr uintptr_t hook_rva=0x2B3203;
-constexpr uintptr_t present_hook_rva=0x2BFF4A;
-constexpr uintptr_t compile_begin_rva=0x2B1BB0,compile_end_rva=0x2B26DA;
-constexpr uintptr_t draw_batch_rva=0x2E62B3;
-constexpr uintptr_t rig_select_rva=0x538BBE,rig_begin_rva=0x538C81,rig_end_rva=0x538E53;
-constexpr uintptr_t rig_drawables_rva=0x538C44,rig_graph_drawables_rva=0x4D46AB,rig_graph_cameras_rva=0x4D4804,rig_graph_end_rva=0x4D4F74;
+constexpr uintptr_t hook_rva=0x2BB2D3;
+constexpr uintptr_t present_hook_rva=0x2C808A;
+constexpr uintptr_t compile_begin_rva=0x2B9C80,compile_end_rva=0x2BA7AA;
+constexpr uintptr_t draw_batch_rva=0x2EE903;
+constexpr uintptr_t rig_select_rva=0x54477E,rig_begin_rva=0x544841,rig_end_rva=0x544A13;
+constexpr uintptr_t rig_drawables_rva=0x544804,rig_graph_drawables_rva=0x4DFD3B,rig_graph_cameras_rva=0x4DFE8A,rig_graph_end_rva=0x4E0459;
 constexpr std::array<uint8_t,16> rig_drawables_signature={0x48,0x3B,0x71,0x10,0x0F,0x83,0x71,0x02,0x00,0x00,0x48,0x8B,0x41,0x08,0x48,0x8B};
-constexpr std::array<uint8_t,16> rig_graph_drawables_signature={0x48,0x3B,0x43,0x10,0x0F,0x83,0x89,0x09,0x00,0x00,0x48,0x8B,0x43,0x08,0x48,0x83};
-constexpr std::array<uint8_t,16> rig_graph_cameras_signature={0x48,0x3B,0x79,0x10,0x0F,0x83,0xB0,0x08,0x00,0x00,0x48,0x8B,0x59,0x08,0x48,0x8B};
+constexpr std::array<uint8_t,16> rig_graph_drawables_signature={0x48,0x3B,0x43,0x10,0x0F,0x83,0xDE,0x07,0x00,0x00,0x48,0x8B,0x43,0x08,0x48,0x83};
+constexpr std::array<uint8_t,16> rig_graph_cameras_signature={0x48,0x3B,0x71,0x10,0x0F,0x83,0x0F,0x07,0x00,0x00,0x48,0x8B,0x59,0x08,0x48,0x8B};
 constexpr std::array<uint8_t,16> rig_graph_end_signature={0x48,0x8B,0x44,0x24,0x40,0x48,0x05,0x98,0x00,0x00,0x00,0x48,0x89,0x44,0x24,0x40};
-constexpr uintptr_t rig_dimensions_rva=0x1612080;
-constexpr uintptr_t rig_ego_parts_rva=0xA3D5AE;
+constexpr uintptr_t rig_dimensions_rva=0x16432E0;
+constexpr uintptr_t rig_ego_parts_rva=0x9AF0DE;
 constexpr std::array<uint8_t,11> rig_ego_parts_signature={0x49,0x8B,0xF8,0x48,0x8B,0xD9,0x74,0x0F,0x49,0x8B,0xD0};
-constexpr std::array<uint8_t,17> rig_dimensions_signature={0x48,0x83,0xEC,0x58,0xF3,0x0F,0x10,0x0D,0x5C,0xB6,0xF0,0,0x0F,0x57,0xC0,0x8B,0xC2};
+constexpr std::array<uint8_t,17> rig_dimensions_signature={0x48,0x83,0xEC,0x58,0xF3,0x0F,0x10,0x0D,0x3C,0xEC,0xF2,0,0x0F,0x57,0xC0,0x8B,0xC2};
 constexpr std::array<uint8_t,16> rig_select_signature={0x44,0x0F,0x29,0x84,0x24,0xC0,0x01,0x00,0x00,0x41,0x8B,0xED,0xF3,0x44,0x0F,0x10};
-constexpr std::array<uint8_t,13> rig_begin_signature={0xBA,1,0,0,0,0x49,0x8B,0xCF,0xE8,0x62,0xAC,0xF5,0xFF};
+constexpr std::array<uint8_t,13> rig_begin_signature={0xBA,1,0,0,0,0x49,0x8B,0xCF,0xE8,0x22,0xA0,0xF5,0xFF};
 constexpr std::array<uint8_t,16> rig_end_signature={0x4C,0x8B,0xBC,0x24,0x28,0x02,0,0,0x45,0x33,0xED,0xFF,0xC5,0x83,0xFD,0x09};
 constexpr std::array<uint8_t,25> draw_batch_signature={
-    0x8B,0x4C,0x24,0x40,0x4C,0x8D,0x05,0xC2,0x5B,0xF3,0x01,
+    0x8B,0x4C,0x24,0x40,0x4C,0x8D,0x05,0x52,0xCA,0xF7,0x01,
     0x48,0x8B,0x5D,0x7F,0xFF,0xC1,0x8B,0xC1,0x89,0x4C,0x24,0x40,0x48,0x3B};
 constexpr std::array<uint8_t,24> compile_begin_signature={
     0x4D,0x8B,0x3A,0x49,0x8B,0x4F,0x10,0x48,0x85,0xC9,0x0F,0x84,
@@ -39,13 +39,13 @@ constexpr std::array<uint8_t,24> compile_end_signature={
     0x49,0x83,0xC2,0x08,0x4C,0x89,0x55,0xF0,0x4D,0x3B,0xD3,0x0F,
     0x85,0xC5,0xF4,0xFF,0xFF,0x48,0x8B,0x7C,0x24,0x58,0x0F,0xB7};
 constexpr std::array<uint8_t,27> present_signature={
-    0x85,0xC0,0x79,0x12,0x8B,0xD0,0x48,0x8D,0x0D,0x01,0x5F,0xF5,0x01,
-    0x48,0x83,0xC4,0x28,0xE9,0xA0,0xC9,0xE3,0xFF,0x48,0x83,0xC4,0x28,0xC3};
+    0x85,0xC0,0x79,0x12,0x8B,0xD0,0x48,0x8D,0x0D,0x69,0xD2,0xF9,0x01,
+    0x48,0x83,0xC4,0x28,0xE9,0x20,0x7C,0xE3,0xFF,0x48,0x83,0xC4,0x28,0xC3};
 // The surrounding instruction sequence selects RTVs and calls OMSetRenderTargets.
 // The detour starts at mov r9,[rbp+0xA8]; relocated bytes contain no CALL.
 constexpr std::array<uint8_t,38> signature={
     0x48,0x8B,0x85,0xA0,0x01,0x00,0x00,0x4C,0x8D,0x45,0x68,0x0F,0xB7,0x55,0x60,
-    0x4C,0x8B,0x8D,0xA8,0x00,0x00,0x00,0x48,0x8B,0x88,0xF0,0xFC,0x63,0x03,
+    0x4C,0x8B,0x8D,0xA8,0x00,0x00,0x00,0x48,0x8B,0x88,0xB0,0xF9,0x63,0x03,
     0x48,0x8B,0x01,0xFF,0x90,0x08,0x01,0x00,0x00};
 }
 
@@ -295,8 +295,9 @@ void RenderProbe::compile_begin_callback(safetyhook::Context& context) noexcept 
     callbacks.fetch_add(1);
     if(auto* self=observer.load();self && self->accepting_.load() && self->observing_.load()) {
         const auto stream=self->stream_.load();
-        // The decal needs the main0 camera every frame, independent of the stream mask.
-        const bool main=self->overlay_.load(std::memory_order_relaxed);
+        // The decal and the rig's head check need the main0 camera every frame,
+        // independent of the stream mask.
+        const bool main=self->overlay_.load(std::memory_order_relaxed) || self->rig_.wants_head();
         auto mask=self->overlay_only_.load(std::memory_order_relaxed)?0:
             stream && stream->running()?stream->compiling_mask():UINT32_MAX;
         // Proxy interval setting: name every pass of the private sensor slots.
@@ -336,7 +337,11 @@ void RenderProbe::rig_select_callback(safetyhook::Context& context) noexcept {
         const bool streaming=stream && stream->running();
         const auto capture=self->rig_.can_capture()?
             (streaming?stream->select_pending(self->rig_.ready_mask(frame)):UINT32_MAX):0;
-        self->rig_.select(context,capture,streaming?stream->unselected_mask():UINT32_MAX,frame);
+        // The latest exterior scene camera (the driver's head), docs/28 §11.24.
+        RenderPassPtr scene;
+        for(unsigned graph=0;graph<3;++graph)
+            if(auto s=self->pass_commands_.main_scene(graph);s && s->camera.available && (!scene || s->camera.qpc>scene->camera.qpc)) scene=s;
+        self->rig_.select(context,capture,streaming?stream->unselected_mask():UINT32_MAX,frame,scene?&scene->camera.world:nullptr);
     }
     --callbacks;
 }
@@ -446,7 +451,7 @@ void RenderProbe::observe(const safetyhook::Context& context) noexcept {
     if(gpu_segments_.enabled()) {
         uintptr_t immediate{},depth{};std::array<uintptr_t,8> targets{};
         const auto count=static_cast<uint32_t>(context.rdx);
-        if(count<=targets.size() && read_memory(context.rax+0x363FCF0,immediate) && read_memory(context.rbp+0xA8,depth) &&
+        if(count<=targets.size() && read_memory(context.rax+0x363F9B0,immediate) && read_memory(context.rbp+0xA8,depth) &&
            (!count || copy_memory(context.r8,targets.data(),count*sizeof(uintptr_t))))
             gpu_segments_.bind(reinterpret_cast<ID3D11DeviceContext*>(immediate),frame_boundary_seen_.load()?presents_.load()+1:0,
                                count,targets.data(),depth,nullptr);
@@ -471,7 +476,7 @@ void RenderProbe::observe(const safetyhook::Context& context) noexcept {
         record.pass=pass_commands_.lookup(record.compiled_id,record.token);
     }
     if(record.count>record.targets.size() ||
-       !read_memory(context.rax+0x363FCF0,record.context) ||
+       !read_memory(context.rax+0x363F9B0,record.context) ||
        !read_memory(context.rbp+0xA8,record.depth) ||
        (record.count && !copy_memory(context.r8,record.targets.data(),record.count*sizeof(uintptr_t)))) {
         missed_.fetch_add(1);return;
@@ -727,7 +732,7 @@ void RenderProbe::overlay_observe(const safetyhook::Context& context) noexcept {
             if(options->backbuffer_usage?usage:span) {
                 auto scene=span && pass->scene?pass->scene:pass_commands_.main_scene(graph);
                 uintptr_t immediate{};
-                if(!scene || !read_memory(context.rax+0x363FCF0,immediate) || !immediate) ++blit_no_camera_;
+                if(!scene || !read_memory(context.rax+0x363F9B0,immediate) || !immediate) ++blit_no_camera_;
                 else {
                     ++blit_draws_;
                     decal_.draw(reinterpret_cast<ID3D11DeviceContext*>(immediate),composition_[graph].Get(),main_depth_[graph].Get(),

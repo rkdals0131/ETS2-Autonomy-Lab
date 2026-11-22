@@ -39,31 +39,37 @@ Environment current_environment() {
 namespace {
 namespace rr=proxy::replay;
 using L=proxy::Layout;
-// dxgi RVAs of the pinned build (multicore.md §3, §6).
-constexpr uint32_t scene_handler=0x1A890,leaf_handler=0x1A440,ring_push=0x84460,record_write=0x84670,upload_handler=0x1A8C0;
-constexpr uint32_t scene_key=0xC780E8,last_object=0xC73638,last_m11=0xC73640,record_frame=0xCCCCD0;
-constexpr uint32_t scene_original=0xC73630,leaf_original=0xC735D8,transform_pointer=0xC73668;
-constexpr uint32_t transform_offset=0xC77FF0,game_base_copy=0xC73670,stopped=0xC736B8;
+// dxgi RVAs of the pinned build, snowymoon v2.5.15 (research/snowymoon/v2.5.15.md
+// §3.1, §3.3, §6, with the 2026-10-22 build's values of multicore.md §3, §6).
+// Only the ring push changed in meaning (v2.5.15.md §4.1): the replay calls that
+// function itself in queue order, so the result stays the serial one.
+constexpr uint32_t scene_handler=0x1A900,leaf_handler=0x1A4B0,ring_push=0x84530,record_write=0x84760,upload_handler=0x1A930;
+constexpr uint32_t scene_key=0xC7BD08,last_object=0xC78E78,last_m11=0xC78E80,record_frame=0xCD08F0;
+constexpr uint32_t scene_original=0xC78E70,leaf_original=0xC78E18,transform_pointer=0xC78EA8;
+constexpr uint32_t transform_offset=0xC7BC10,game_base_copy=0xC78EB0,stopped=0xC78EF8;
+static_assert(record_frame==L::record_frame);
 // First bytes of each hooked or called function in the file; .text is not
 // rebased, so memory must hold the same bytes.
-constexpr std::array<uint8_t,36> scene_bytes={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05,0x95,0x8D,0xC5,0x00,0x48,0x89,0x0D,0x46,0xD8,0xC5,0x00,
-    0xFF,0xD0,0x48,0xC7,0x05,0x39,0xD8,0xC5,0x00,0x00,0x00,0x00,0x00,0x48,0x83,0xC4,0x28,0xC3};
+constexpr std::array<uint8_t,36> scene_bytes={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05,0x65,0xE5,0xC5,0x00,0x48,0x89,0x0D,0xF6,0x13,0xC6,0x00,
+    0xFF,0xD0,0x48,0xC7,0x05,0xE9,0x13,0xC6,0x00,0x00,0x00,0x00,0x00,0x48,0x83,0xC4,0x28,0xC3};
 constexpr std::array<uint8_t,32> leaf_bytes={0x48,0x8B,0xC4,0x48,0x89,0x58,0x10,0x48,0x89,0x70,0x18,0x55,0x48,0x8D,0x6C,0x24,
     0x80,0x48,0x81,0xEC,0x80,0x01,0x00,0x00,0x0F,0x29,0x70,0xE8,0x48,0x8B,0xDA,0x44};
-constexpr std::array<uint8_t,32> push_bytes={0x48,0x89,0x4C,0x24,0x08,0x55,0x57,0x41,0x56,0x48,0x83,0xEC,0x20,0x4C,0x63,0x15,
-    0xC8,0x22,0xBF,0x00,0x33,0xC9,0x4C,0x8B,0x1D,0x6B,0x3C,0xBF,0x00,0x4D,0x8B,0xF1};
-constexpr std::array<uint8_t,24> record_bytes={0x48,0x8B,0x05,0x71,0x3A,0xBF,0x00,0x33,0xC9,0x48,0x89,0x05,0x08,0x81,0xC4,0x00,
-    0x48,0x8B,0x44,0x24,0x28,0x89,0x0D,0xF5};
+constexpr std::array<uint8_t,32> push_bytes={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x48,
+    0x89,0x4C,0x24,0x08,0x57,0x41,0x56,0x41,0x57,0x48,0x83,0xEC,0x20,0x44,0x8B,0x1D};
+constexpr std::array<uint8_t,24> record_bytes={0x48,0x8B,0x05,0xA1,0x75,0xBF,0x00,0x33,0xC9,0x48,0x89,0x05,0x38,0xBC,0xC4,0x00,
+    0x48,0x8B,0x44,0x24,0x28,0x89,0x0D,0x25};
 // ID3D11Device slots the proxy replaced (README §4.3) and its handlers.
 struct Slot {unsigned index;uint32_t handler;bool locked;const char* name;};
 constexpr std::array<Slot,7> slots={{
-    {3,0x16100,false,"CreateBuffer"},{5,0x16710,false,"CreateTexture2D"},{7,0x16200,true,"CreateShaderResourceView"},
-    {9,0x164D0,true,"CreateRenderTargetView"},{10,0x16800,true,"CreateDepthStencilView"},
-    {12,0x16B10,false,"CreateVertexShader"},{15,0x16F50,false,"CreatePixelShader"}}};
-constexpr uintptr_t d3d_device_offset=0x363FD18; // dx11_device_t -> ID3D11Device (d3d_sites.py)
+    {3,0x16130,false,"CreateBuffer"},{5,0x16740,false,"CreateTexture2D"},{7,0x16230,true,"CreateShaderResourceView"},
+    {9,0x16500,true,"CreateRenderTargetView"},{10,0x16830,true,"CreateDepthStencilView"},
+    {12,0x16B40,false,"CreateVertexShader"},{15,0x16F80,false,"CreatePixelShader"}}};
+// Game functions the proxy patches that the install checks follow (1.62.3.3).
+constexpr uintptr_t game_leaf=0x3F51B0,game_upload=0x2BE0D0,game_scene=0x14A9340;
+constexpr uintptr_t d3d_device_offset=0x363F9D8; // dx11_device_t -> ID3D11Device (d3d_sites.py)
 // The proxy's game .text patches (2026-10-22 gate.foreign, docs/28 §11).
-constexpr std::array<std::pair<uintptr_t,size_t>,11> game_patches={{{0x2B0A30,5},{0x2B5FE0,5},{0x2BFEF0,5},{0x332F40,5},
-    {0x338790,5},{0x3EB300,5},{0x405619,4},{0x40565C,4},{0x405789,4},{0x4208A0,5},{0x1475C90,14}}};
+constexpr std::array<std::pair<uintptr_t,size_t>,11> game_patches={{{0x2B8B00,5},{0x2BE0D0,5},{0x2C8030,5},{0x33C150,5},
+    {0x341950,5},{0x3F51B0,5},{0x40F4D4,4},{0x40F517,4},{0x40F645,4},{0x42A6F0,5},{0x14A9340,14}}};
 constexpr size_t log_capacity=1024; // ParallelPasses::queue_
 
 using Leaf=uintptr_t(*)(uintptr_t,uintptr_t);
@@ -95,7 +101,7 @@ thread_local size_t saved_depth=0;
 std::array<rr::PassLog,log_capacity> logs;
 size_t frame_passes=0;
 rr::State shadow_start{};
-// Shadow frames: the proxy's own 0x84670/0x84460 calls on the main thread.
+// Shadow frames: the proxy's own 0x84760/0x84530 calls on the main thread.
 struct Call {bool record;rr::Camera camera;};
 std::vector<Call> actual,planned;
 std::atomic<DWORD> capture_thread{0};
@@ -130,7 +136,7 @@ void fill(rr::Camera& camera,uintptr_t key,uintptr_t object,const float* matrix)
     rr::relative_view(camera.view.data(),camera.position.data(),camera.relative.data());
     std::memcpy(camera.projection.data(),matrix,sizeof camera.projection);
 }
-// What 0x1A440 does before its tail jump (multicore.md §5.2.1), into the pass
+// What 0x1A4B0 does before its tail jump (multicore.md §5.2.1), into the pass
 // log instead of the proxy: block 1 notes the camera, block 2 a ring push.
 void observe(rr::PassLog& log,uintptr_t argument,uintptr_t key) noexcept {
     if(!argument) {if(key) counters.key_without_argument.fetch_add(1,std::memory_order_relaxed);return;}
@@ -148,7 +154,7 @@ void observe(rr::PassLog& log,uintptr_t argument,uintptr_t key) noexcept {
     transform(p,view,extra);
     if(0.0f<std::fabs(p[11]) && object) {rr::Camera camera;fill(camera,key,object,p);log.add_push(camera);}
 }
-// dxgi+0x1A440 (game 0x3EB300 through MinHook): executors log with their own
+// dxgi+0x1A4B0 (game 0x3F51B0 through MinHook): executors log with their own
 // scene key and jump to the game function as the handler does; the main
 // thread of a serial frame logs with the proxy's key and runs the handler.
 uintptr_t leaf(uintptr_t target,uintptr_t argument) {
@@ -161,17 +167,17 @@ uintptr_t leaf(uintptr_t target,uintptr_t argument) {
     }
     if(thread_key) log_target->consumed=true;
     observe(*log_target,argument,thread_key);
-    thread_key=0;                                         // 0x1A853
+    thread_key=0;                                         // 0x1A8C3
     return reinterpret_cast<Leaf>(load<uintptr_t>(leaf_original))(target,argument);
 }
-// dxgi+0x1A890 (the scene callback stub): the key lives in the thread while
+// dxgi+0x1A900 (the scene callback stub): the key lives in the thread while
 // an executor runs the wrapped call.
 uintptr_t scene(uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d) {
     if(log_mode!=LogMode::executor) return reinterpret_cast<Scene>(trampolines[scene_hook].load(std::memory_order_relaxed))(a,b,c,d);
     ++local.scene;
-    thread_key=a;                                         // 0x1A89B
+    thread_key=a;                                         // 0x1A90B
     const auto result=reinterpret_cast<Scene>(load<uintptr_t>(scene_original))(a,b,c,d);
-    thread_key=0;                                         // 0x1A8A4
+    thread_key=0;                                         // 0x1A914
     return result;
 }
 void capture(bool record,const void* position,const void* view,const void* relative,const void* projection) {
@@ -245,30 +251,30 @@ std::string ProxyPasses::install(uintptr_t game_base,uintptr_t engine_device) {
     const auto same=[&](uint32_t rva,const auto& bytes) {
         return proxy::accessible(dxgi+rva,bytes.size(),false) && !std::memcmp(dxgi+rva,bytes.data(),bytes.size());
     };
-    if(!same(scene_handler,scene_bytes)) return "proxy .text at 0x1A890 (scene key handler) differs";
-    if(!same(leaf_handler,leaf_bytes)) return "proxy .text at 0x1A440 (composer leaf handler) differs";
-    if(!same(ring_push,push_bytes)) return "proxy .text at 0x84460 (ring push) differs";
-    if(!same(record_write,record_bytes)) return "proxy .text at 0x84670 (frame record) differs";
+    if(!same(scene_handler,scene_bytes)) return "proxy .text at "+hex(scene_handler)+" (scene key handler) differs";
+    if(!same(leaf_handler,leaf_bytes)) return "proxy .text at "+hex(leaf_handler)+" (composer leaf handler) differs";
+    if(!same(ring_push,push_bytes)) return "proxy .text at "+hex(ring_push)+" (ring push) differs";
+    if(!same(record_write,record_bytes)) return "proxy .text at "+hex(record_write)+" (frame record) differs";
     // Item 3: proxy state.
     const auto read=[&](uint32_t rva,auto& value) {
         if(!proxy::accessible(dxgi+rva,sizeof value,false)) return false;
         std::memcpy(&value,dxgi+rva,sizeof value);return true;
     };
     uint32_t stop_value{};int32_t count{};uintptr_t transform{},offset{},image{},leaf_target{},scene_target{};
-    if(!read(stopped,stop_value) || stop_value) return "proxy reports a stop (0xC736B8 != 0)";
+    if(!read(stopped,stop_value) || stop_value) return "proxy reports a stop ("+hex(stopped)+" != 0)";
     if(!read(L::ring_count,count) || count<0 || count>19) return "proxy ring count is outside 0..19";
     for(const auto rva:{scene_key,last_object,last_m11,record_frame})
         if(!proxy::accessible(dxgi+rva,8,true)) return "proxy state at "+hex(rva)+" is not writable";
     if(!read(transform_pointer,transform) || !read(transform_offset,offset) || !read(game_base_copy,image) || !read(leaf_original,leaf_target) ||
        !read(scene_original,scene_target)) return "proxy pointers are not readable";
-    if(image!=game_base || transform!=image+offset) return "proxy transform_p pointer is not game base + 0xC77FF0";
-    if(!leaf_target || !scene_target) return "proxy originals for 0x3EB300 or the scene callback are null";
+    if(image!=game_base || transform!=image+offset) return "proxy transform_p pointer is not game base + ["+hex(transform_offset)+"]";
+    if(!leaf_target || !scene_target) return "proxy originals for "+hex(game_leaf)+" or the scene callback are null";
     report["transform_p"]=hex(transform-game_base);
     report["leaf_original"]=hex(leaf_target);report["scene_original"]=hex(scene_target);
     // Item 4: the ID3D11Device slots hold the proxy's handlers.
     uintptr_t device{},* vtable{};
     if(!read_memory(engine_device+d3d_device_offset,device) || !device || !read_memory(device,vtable) || !vtable)
-        return "ID3D11Device is not available at dx11_device_t+0x363FD18";
+        return "ID3D11Device is not available at dx11_device_t+"+hex(d3d_device_offset);
     for(const auto& slot:slots) {
         uintptr_t entry{};
         if(!read_memory(reinterpret_cast<uintptr_t>(vtable+slot.index),entry) || entry!=reinterpret_cast<uintptr_t>(dxgi+slot.handler))
@@ -276,11 +282,13 @@ std::string ProxyPasses::install(uintptr_t game_base,uintptr_t engine_device) {
     }
     // Item 5: the game patches reach the handlers; the scene stub is dumped for §12 item 1.
     std::string path;
-    if(follow(game_base+0x3EB300,3,path)!=reinterpret_cast<uintptr_t>(dxgi+leaf_handler)) return "game 0x3EB300 does not reach dxgi+0x1A440 ("+path+")";
+    if(follow(game_base+game_leaf,3,path)!=reinterpret_cast<uintptr_t>(dxgi+leaf_handler))
+        return "game "+hex(game_leaf)+" does not reach dxgi+"+hex(leaf_handler)+" ("+path+")";
     report["leaf_path"]=path;path.clear();
-    if(follow(game_base+0x2B5FE0,3,path)!=reinterpret_cast<uintptr_t>(dxgi+upload_handler)) return "game 0x2B5FE0 does not reach dxgi+0x1A8C0 ("+path+")";
+    if(follow(game_base+game_upload,3,path)!=reinterpret_cast<uintptr_t>(dxgi+upload_handler))
+        return "game "+hex(game_upload)+" does not reach dxgi+"+hex(upload_handler)+" ("+path+")";
     report["upload_path"]=path;path.clear();
-    const auto stub=follow(game_base+0x1475C90,1,path);
+    const auto stub=follow(game_base+game_scene,1,path);
     report["scene_stub"]=hex(stub);
     std::array<uint8_t,0x400> code{};
     if(copy_memory(stub,code.data(),code.size())) {

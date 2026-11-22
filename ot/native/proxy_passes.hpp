@@ -16,17 +16,17 @@ bool accessible(const void* address,size_t size,bool write);
 }
 // research/snowymoon/multicore.md (plan B): the snowymoon proxy (the pinned
 // build of proxy_gate.hpp) beside concurrent pass recording.
-// - The scene key handler dxgi+0x1A890 and the composer leaf handler
-//   dxgi+0x1A440 keep their state per thread on executors and log per pass
+// - The scene key handler dxgi+0x1A900 and the composer leaf handler
+//   dxgi+0x1A4B0 keep their state per thread on executors and log per pass
 //   what the leaf would hand the proxy (camera_replay.hpp); after the
 //   executors the join hands it over in queue order through the proxy's own
-//   0x84670 (frame record) and 0x84460 (ring push).
+//   0x84760 (frame record) and 0x84530 (ring push).
 // - ID3D11Device slots 7, 9 and 10 (the proxy's view creation, which inserts
-//   into its unlocked resource map 0xC76810) take the pool lock on executors;
+//   into its unlocked resource map 0xC7A430) take the pool lock on executors;
 //   slots 3, 5, 12 and 15 are counted only.
 // - In serial frames the main thread logs too while the proxy runs as usual,
 //   and the join compares the logged hand-over with the proxy's own calls of
-//   0x84670/0x84460 (the S2 check of multicore.md §8).
+//   0x84760/0x84530 (the S2 check of multicore.md §8).
 // Every hook calls straight through on other threads and outside logged passes.
 class ProxyPasses {
 public:
@@ -45,7 +45,7 @@ public:
     void reset() noexcept;
     CodeRanges code() const;
     // Main thread, once a frame: the device slots are still ours and the proxy
-    // has not stopped (0xC736B8).
+    // has not stopped (0xC78EF8).
     bool intact() const noexcept;
     // Main thread, around the passes of one join. concurrent: executors log;
     // otherwise the main thread logs beside the proxy for the comparison.

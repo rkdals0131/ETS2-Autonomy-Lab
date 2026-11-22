@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 project(ets2_portable_tests LANGUAGES CXX)
-# Relay and core pieces that need neither the game nor ROS: `pixi run test`.
+# Relay and core pieces that need neither the game nor ROS: `pixi run test-portable`
+# (also part of `pixi run test`).
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(nlohmann_json 3 REQUIRED)
@@ -30,3 +31,47 @@ add_executable(motion_sensors_test motion_sensors_test.cpp "${ROOT}/bridge/windo
 target_include_directories(motion_sensors_test PRIVATE "${ROOT}/bridge/windows")
 target_link_libraries(motion_sensors_test PRIVATE nlohmann_json::nlohmann_json)
 add_test(NAME motion_sensors COMMAND motion_sensors_test)
+
+# ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned
+# executable, so they run here. Target names, definitions and libraries as there
+# (ot_sampler_test checks that samples land in "ot_sampler_test.exe").
+if(MSVC)
+  set(OT "${ROOT}/ot/native")
+  add_executable(ot_parallel_test "${OT}/parallel_passes_test.cpp")
+  target_compile_definitions(ot_parallel_test PRIVATE _WIN32_WINNT=0x0A00)
+  target_include_directories(ot_parallel_test PRIVATE "${OT}")
+  add_test(NAME ot_parallel_passes COMMAND ot_parallel_test)
+
+  # The first uniform ring slice hook relocates test/je (1.62.3.3 0x2ED90E), with the vendored SafetyHook.
+  enable_language(C)
+  add_library(ot_test_safetyhook STATIC "${ROOT}/ot/vendor/safetyhook/safetyhook.cpp" "${ROOT}/ot/vendor/safetyhook/Zydis.c")
+  target_include_directories(ot_test_safetyhook PUBLIC "${ROOT}/ot/vendor/safetyhook")
+  target_compile_options(ot_test_safetyhook PRIVATE /W0)
+  add_executable(ot_slice_hook_test "${OT}/slice_hook_test.cpp")
+  target_include_directories(ot_slice_hook_test PRIVATE "${OT}")
+  target_link_libraries(ot_slice_hook_test PRIVATE ot_test_safetyhook)
+  add_test(NAME ot_slice_hook COMMAND ot_slice_hook_test)
+
+  add_executable(ot_proxy_gate_test "${OT}/proxy_gate_test.cpp" "${OT}/proxy_gate.cpp")
+  target_include_directories(ot_proxy_gate_test PRIVATE "${OT}")
+  add_test(NAME ot_proxy_gate COMMAND ot_proxy_gate_test)
+
+  add_executable(ot_overlay_test "${OT}/overlay_test.cpp")
+  target_include_directories(ot_overlay_test PRIVATE "${OT}")
+  add_test(NAME ot_overlay COMMAND ot_overlay_test)
+
+  add_executable(ot_sampler_test "${OT}/thread_sampler_test.cpp" "${OT}/thread_sampler.cpp" "${OT}/stack_unwind.cpp" "${OT}/platform.cpp")
+  target_compile_definitions(ot_sampler_test PRIVATE _WIN32_WINNT=0x0A00)
+  target_include_directories(ot_sampler_test PRIVATE "${OT}" "${ROOT}/ot/vendor")
+  target_link_libraries(ot_sampler_test PRIVATE bcrypt advapi32 dbghelp psapi)
+  add_test(NAME ot_sampler COMMAND ot_sampler_test)
+
+  # System images only: without arguments the test also maps the installed game.
+  add_executable(ot_unwind_test "${OT}/stack_unwind_test.cpp" "${OT}/stack_unwind.cpp" "${OT}/platform.cpp")
+  target_compile_definitions(ot_unwind_test PRIVATE _WIN32_WINNT=0x0A00)
+  target_include_directories(ot_unwind_test PRIVATE "${OT}" "${ROOT}/ot/vendor")
+  target_link_libraries(ot_unwind_test PRIVATE bcrypt advapi32 dbghelp psapi)
+  file(TO_NATIVE_PATH "$ENV{SystemRoot}/System32" ot_system32)
+  add_test(NAME ot_unwind COMMAND ot_unwind_test "${ot_system32}\\ntdll.dll" "${ot_system32}\\kernel32.dll"
+    "${ot_system32}\\KernelBase.dll" "${ot_system32}\\d3d11.dll")
+endif()

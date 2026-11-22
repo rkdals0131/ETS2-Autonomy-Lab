@@ -8,18 +8,18 @@ namespace ot {
 // docs/28 M3c (§3.4 1-2): what lets pass bodies record at the same time.
 // While an executor thread runs its share of a concurrent frame, the device
 // pool functions run under one SRW lock (a thread already inside one of them
-// calls through: 0x2E50B0 calls 0x2E6B60), and executors other than the main
+// calls through: 0x2ED6D0 calls 0x2EF1D0), and executors other than the main
 // thread allocate frame memory from a chunk of their own instead of the
 // engine's global one. Every other thread, the render thread included, calls
 // straight through, so the engine's own locks never wait on ours.
-// M3d-1: 0x2E50B0 (resource_build_bundle) is not under the pool lock as a
+// M3d-1: 0x2ED6D0 (resource_build_bundle) is not under the pool lock as a
 // whole. It runs under a lock picked by its item's material object (item+0x10,
-// whose parameter provider cache 0x150AF70 rewrites per pass). M3d-2: its
+// whose parameter provider cache 0x153E870 rewrites per pass). M3d-2: its
 // uniform ring reads go to a per-thread slice of the real segment
 // (uniform_slice.hpp), handed in by three mid hooks after the loads of
 // [device+0xF1490]; only carving a slice takes the pool lock. Lock order is
 // always object lock, then pool lock: nothing that holds the pool lock calls
-// 0x2E50B0 or its only caller 0x2E6060. The queue set prepare 0x160E7C0 runs
+// 0x2ED6D0 or its only caller 0x2EE6B0. The queue set prepare 0x163F9E0 runs
 // under a lock picked by its set; draw_items and resource_ready under one
 // material lock (set lock, material lock, pool lock).
 class PoolGuard {
@@ -46,7 +46,7 @@ public:
     // Main thread, once per concurrent frame (counter only).
     static void count_window() noexcept;
     static bool executor_thread() noexcept;
-    // Per pass, any thread (docs/28 §11.18): the draw batches (0x2E6060) a pass
+    // Per pass, any thread (docs/28 §11.18): the draw batches (0x2EE6B0) a pass
     // body runs, to size splitting a pass into batches.
     struct BatchTally {uint64_t calls=0,ticks=0,items=0,sorts=0,arrays=0;};
     static void tally_begin() noexcept;
@@ -70,7 +70,7 @@ public:
     // docs/28 §11.18 (M4): an executor's draw batch of at least split_items
     // items is cut into item ranges that executors with no pass left record at
     // the same time. Each range's commands go to a buffer of its own (through
-    // the hooked 0x28CEC0) and are appended to the pass storage in order; the
+    // the hooked 0x294E40) and are appended to the pass storage in order; the
     // observer keeps per-part state (the proxy's camera logs).
     struct SplitObserver {
         void (*owner_begin)(size_t slot,size_t parts) noexcept;

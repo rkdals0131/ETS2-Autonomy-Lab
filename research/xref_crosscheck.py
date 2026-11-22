@@ -430,7 +430,8 @@ def cmd_generate(a):
     old_game = json.loads((ROOT / "ot" / "schema" / a.old_version / "game.json").read_text(encoding="utf-8"))
     entries, ok, none, failed = [], 0, 0, 0
     for r in rebase["results"]:
-        A = int(r["old"], 16)
+        A = r["old"] if isinstance(r["old"], int) else int(r["old"], 16)
+        r = dict(r, old=f"{A:#x}")
         e = {"old": r["old"], "kind": r.get("kind"), "used_by": r.get("used_by", [])}
         rule, why = build_rule(b, A, e["used_by"])
         if rule:
@@ -457,7 +458,7 @@ def cmd_generate(a):
            "note": "rule: string -> referencing instruction -> .pdata function -> selector; null = no rule (reason). "
                    "Every rule recovers its old RVA from the old image dump.",
            "rules": entries}
-    RULES.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    RULES.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(f"rules {ok}, none {none}, dropped by self-check {failed}, total {len(entries)} -> {RULES.relative_to(ROOT)}")
 
 
@@ -484,7 +485,14 @@ def cmd_apply(a):
     if hashlib.sha256(GAME.read_bytes()).hexdigest() != want:
         raise SystemExit(f"{GAME} is not {a.new_version}")
     rules = json.loads(RULES.read_text(encoding="utf-8"))
-    rebase = {r["old"]: r for r in json.loads((new_dir / "rebase.json").read_text(encoding="utf-8"))["results"]}
+    # ot/schema/<new>/rebase.json exists only after --write; before it, --rebase points at the
+    # analysis table research/ghidra/out/<new>/rebase.json (integer RVAs there).
+    source = Path(a.rebase) if a.rebase else new_dir / "rebase.json"
+    hexed = lambda v: v if isinstance(v, str) else f"{v:#x}"
+    rebase = {}
+    for r in json.loads(source.read_text(encoding="utf-8"))["results"]:
+        r = dict(r, old=hexed(r["old"]), **({"new": hexed(r["new"])} if "new" in r else {}))
+        rebase[r["old"]] = r
     g = xe.Game()
     g.load()
     pe_sections = [(s.Name.rstrip(b"\0").decode(), s.VirtualAddress, max(s.Misc_VirtualSize, s.SizeOfRawData))
@@ -497,7 +505,7 @@ def cmd_apply(a):
     rows, tally = [], {"agree": 0, "disagree": 0, "no rule": 0, "not applicable": 0}
     for e in rules["rules"]:
         rb = rebase.get(e["old"])
-        row = {"old": e["old"], "used_by": e.get("used_by"), "rebase_new": rb["new"] if rb else None,
+        row = {"old": e["old"], "used_by": e.get("used_by"), "rebase_new": rb.get("new") if rb else None,
                "rebase_status": rb["status"] if rb else None, "rebase_votes": rb.get("votes") if rb else None}
         if not e.get("rule"):
             row.update(verdict="no rule", reason=e.get("reason"))
@@ -553,6 +561,7 @@ def main():
                    help="rebase.json whose 'old' addresses (and labels) get rules")
     p = sub.add_parser("apply")
     p.add_argument("--new-version", required=True)
+    p.add_argument("--rebase", help="rebase table to compare with (default ot/schema/<new>/rebase.json)")
     a = ap.parse_args()
     {"generate": cmd_generate, "apply": cmd_apply}[a.cmd](a)
 

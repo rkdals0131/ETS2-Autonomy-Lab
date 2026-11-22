@@ -14,10 +14,10 @@
 #include <vector>
 
 namespace ot::loop {
-// Layout of parallel_loop_task_t as 0xC75570 builds it on its stack. The task
+// Layout of parallel_loop_task_t as 0xBC36C0 builds it on its stack. The task
 // manager links it through +0x08/+0x10, counts executor slots at +0x27 and
 // running executors at +0x28, and each executor calls vtable slot 1
-// (0x190D10): body(capture, task).
+// (0x198020): body(capture, task).
 struct EngineTask {
     uintptr_t vtable;
     uintptr_t link[2];
@@ -77,6 +77,60 @@ inline void longest_first(const uint64_t* expected,size_t count,uint32_t* order)
     std::stable_sort(order,order+count,[&](uint32_t a,uint32_t b) {return expected[a]>expected[b];});
 }
 inline uint64_t ticks() noexcept {LARGE_INTEGER value{};QueryPerformanceCounter(&value);return static_cast<uint64_t>(value.QuadPart);}
+
+// The bound on a join: the engine's wait (0x16B640, 1.62.3.3) sleeps with
+// INFINITE until every started executor has returned, and the executors
+// return when the frame's last pass is recorded. A threadpool timer armed for
+// the join calls report once when the join has not ended within its time, from
+// a pool thread, so it fires whichever threads are stuck (also when every
+// executor waits on a lock, as in the 2026-10-22 21:45 hang). It cannot end
+// the join: a pass still recording on another thread owns its storage until it
+// returns, and the engine compiles every storage after the join. The caller
+// turns the mode off in report, so later frames take the engine's own order.
+class JoinWatch {
+public:
+    using Report=void(*)(void* context) noexcept;
+    JoinWatch(Report report,void* context) noexcept:report_(report),context_(context) {}
+    JoinWatch(const JoinWatch&)=delete;
+    JoinWatch& operator=(const JoinWatch&)=delete;
+    ~JoinWatch() {close();}
+    // Starts the bound; false when no timer could be made (the join then runs unbounded).
+    bool arm(uint64_t ms) noexcept {
+        if(!timer_) timer_=CreateThreadpoolTimer(&callback,this,nullptr);
+        if(!timer_) return false;
+        fired_.store(false);active_.store(true);
+        ULARGE_INTEGER due{};due.QuadPart=static_cast<ULONGLONG>(-static_cast<LONGLONG>(ms)*10000); // relative, 100 ns
+        FILETIME time{due.LowPart,due.HighPart};
+        SetThreadpoolTimer(timer_,&time,0,0);
+        return true;
+    }
+    // The join ended. True when the bound had expired first (report was called).
+    bool disarm() noexcept {
+        active_.store(false);
+        if(timer_) SetThreadpoolTimer(timer_,nullptr,0,0);
+        return fired_.load();
+    }
+    bool fired() const noexcept {return fired_.load();}
+    // Before the module that holds report goes away.
+    void close() noexcept {
+        if(!timer_) return;
+        active_.store(false);
+        SetThreadpoolTimer(timer_,nullptr,0,0);
+        WaitForThreadpoolTimerCallbacks(timer_,TRUE);
+        CloseThreadpoolTimer(timer_);
+        timer_=nullptr;
+    }
+private:
+    static void CALLBACK callback(PTP_CALLBACK_INSTANCE,PVOID self,PTP_TIMER) noexcept {
+        auto& watch=*static_cast<JoinWatch*>(self);
+        if(!watch.active_.load() || watch.fired_.exchange(true)) return;
+        watch.report_(watch.context_);
+    }
+    Report report_;
+    void* context_;
+    PTP_TIMER timer_=nullptr;
+    std::atomic<bool> active_{false},fired_{false};
+};
 template<class Run> void run_items(Loop& loop,Run&& run) {
     for(size_t i;(i=loop.next.fetch_add(1))<loop.count;) {
         const auto start=ticks();

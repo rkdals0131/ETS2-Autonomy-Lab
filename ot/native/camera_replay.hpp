@@ -1,6 +1,6 @@
 #pragma once
 // research/snowymoon/multicore.md §5.2.3: what the snowymoon composer leaf
-// handler (dxgi+0x1A440) hands the proxy per call, kept per pass so passes
+// handler (dxgi+0x1A4B0) hands the proxy per call, kept per pass so passes
 // recorded at the same time can hand it over afterwards in the original
 // order. Pure logic; parallel_passes_test.cpp checks it against a serial
 // model of the handler.
@@ -11,11 +11,11 @@
 #include <cstring>
 
 namespace ot::proxy::replay {
-// One camera as 0x84670 (frame record) and 0x84460 (ring push) copy it: the
-// scene key at the call (dxgi+0xC780E8), the position (object+0x98, 16
+// One camera as 0x84760 (frame record) and 0x84530 (ring push) copy it: the
+// scene key at the call (dxgi+0xC7BD08), the position (object+0x98, 16
 // bytes), the view (object+0x18), view times the translation by -position,
 // and the matrix from transform_p. The proxy reads the last two with movaps
-// (16-byte aligned; 2026-10-23 a replay from offset 0x58 crashed at 0x845C8).
+// (16-byte aligned; 2026-10-23 a replay from offset 0x58 crashed at 0x845C8 in the 2026-10-22 build, 0x846C2 in v2.5.15).
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable:4324) // padding after key is the point
@@ -31,8 +31,8 @@ struct Camera {
 #pragma warning(pop)
 #endif
 static_assert(alignof(Camera)==16 && offsetof(Camera,position)%16==0 && offsetof(Camera,view)%16==0 &&
-              offsetof(Camera,relative)%16==0 && offsetof(Camera,projection)%16==0,"0x84460/0x84670 read with movaps");
-// The handler's 4x4 loops (0x1A4B3 and 0x1A6F0 on): out = view * T(-position),
+              offsetof(Camera,relative)%16==0 && offsetof(Camera,projection)%16==0,"0x84530/0x84760 read with movaps");
+// The handler's 4x4 loops (0x1A523 and 0x1A760 on): out = view * T(-position),
 // T row-major with the translation in the last column, each element summed
 // from 0 in the handler's order so the floats match bit for bit.
 inline void relative_view(const float* view,const float* position,float* out) noexcept {
@@ -46,8 +46,8 @@ inline void relative_view(const float* view,const float* position,float* out) no
         for(int j=0;j<4;++j) out[i*4+j]=row[j];
     }
 }
-// The handler's last-camera state (0xC73638 object, 0xC73640 m[11]) and its
-// frame gate (0xCCCCD0 == frame number: the frame record is written).
+// The handler's last-camera state (0xC78E78 object, 0xC78E80 m[11]) and its
+// frame gate (0xCD08F0 == frame number: the frame record is written).
 struct State {
     uintptr_t object=0;
     float m11=0;

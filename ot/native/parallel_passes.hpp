@@ -11,12 +11,12 @@
 #include <safetyhook.hpp>
 
 namespace ot {
-// docs/28 M3a/M3b: type 1 render passes are deferred from 0x226A00 and recorded
-// at the end of the pass loop in 0x2271E0 (0x227BBF): on the main thread in the
+// docs/28 M3a/M3b: type 1 render passes are deferred from 0x22DFD0 and recorded
+// at the end of the pass loop in 0x22E7B0 (0x22F23F): on the main thread in the
 // original order (serial), or on engine workers through parallel_loop_task_t,
 // one pass at a time (ticket order or one lock), or at the same time with the
 // engine's shared allocators guarded (concurrent, M3c). Recording a pass twice is not possible: pass
-// callbacks consume per-pass state (0x151DDB0 asserts on an empty blit pair
+// callbacks consume per-pass state (0x1551700 asserts on an empty blit pair
 // array the second time), so there is no same-frame shadow recording.
 class ParallelPasses {
 public:
@@ -128,5 +128,10 @@ private:
     bool workers_allowed_=false;
     std::unordered_map<DWORD,uint64_t> thread_passes_;
     loop::Alternate alternate_;
+    // The bound on a worker join (loop::JoinWatch): reports and turns the mode off.
+    static void join_stalled(void* self) noexcept;
+    loop::JoinWatch join_watch_{&join_stalled,this};
+    std::atomic<uint64_t> join_frame_{0},join_stalls_{0};
+    std::atomic<size_t> join_finished_{0},join_count_{0};
 };
 }

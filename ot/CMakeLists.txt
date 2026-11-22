@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ot_core VERSION 0.61.5 LANGUAGES C CXX)
+project(ot_core VERSION 0.64.0 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "ot_core requires MSVC x64 on Windows")
 endif()
@@ -38,7 +38,7 @@ endif()
 # Pin this build to the inspected executable, not to an editable runtime setting.
 # schema/<version>/ holds one analyzed game build; a game update gets a new directory
 # from research/rebase_rvas.py (which also carries the RVA literals in native/).
-set(OT_GAME_VERSION "1.61.1.9" CACHE STRING "Analyzed game build in schema/")
+set(OT_GAME_VERSION "1.62.3.3" CACHE STRING "Analyzed game build in schema/")
 set(OT_SCHEMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/schema/${OT_GAME_VERSION}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${OT_SCHEMA_DIR}/game.json"

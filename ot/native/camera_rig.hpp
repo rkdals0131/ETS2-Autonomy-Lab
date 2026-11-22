@@ -16,7 +16,10 @@ public:
     json configure(const json& request);
     json status();
     void clear() noexcept { configuration_.store(nullptr); }
-    void select(safetyhook::Context& context,uint32_t capture_mask=UINT32_MAX,uint32_t warmup_mask=0,uint64_t present_id=0) noexcept;
+    // head: the main view's camera position (world) from the last compiled
+    // exterior scene pass, when the probe names main passes.
+    void select(safetyhook::Context& context,uint32_t capture_mask=UINT32_MAX,uint32_t warmup_mask=0,uint64_t present_id=0,
+                const std::array<double,3>* head=nullptr) noexcept;
     uint32_t ready_mask(uint64_t present_id) const noexcept {
         const auto c=configuration_.load();
         if(!c || !c->private_outputs) return UINT32_MAX;
@@ -44,6 +47,11 @@ public:
     std::array<uint8_t,9> slot_map() const noexcept;
     // Slots rendered into private outputs; 0 for native mirrors or no rig.
     uint32_t sensor_mask() const noexcept { auto c=configuration_.load();return c && c->private_outputs?c->mask:0; }
+    // The selection measures the driver's head (docs/28 §11.24): the probe names main
+    // passes for it, only while the head check is on (head_out_m > 0).
+    bool wants_head() const noexcept {
+        auto c=configuration_.load();return c && c->private_outputs && c->pause_without_mirrors && c->head_out_m>0;
+    }
 private:
     enum class Basis { world,chassis,cabin };
     struct View {
@@ -55,7 +63,8 @@ private:
         float hfov{},vfov{};
         std::array<uint32_t,2> resolution{};
     };
-    struct Configuration { std::array<View,9> views;uint32_t mask=0;bool ego_full_model=false,private_outputs=false,capture_warmup=false,native_mirrors=true,pause_without_mirrors=false;
+    struct Configuration { std::array<View,9> views;uint32_t mask=0;bool ego_full_model=false,private_outputs=false,capture_warmup=false,native_mirrors=true,pause_without_mirrors=false,pause_without_record=false;
+        double head_out_m=0; // |lateral head offset in the cabin| above which sensor views rest; 0 = off
         const uint32_t* proxy_aa=nullptr;const uint32_t* proxy_frame=nullptr;const uint32_t* proxy_record=nullptr; };
     std::atomic<uint64_t> last_render_frame_{0};
     std::atomic<uint32_t> last_render_mask_{0};
@@ -90,6 +99,8 @@ private:
     std::atomic<uint64_t> native_suppressed_{0},mirrorless_skips_{0},recordless_skips_{0};
     std::atomic<uint64_t> recordless_at_{0}; // present id of the last frame without a proxy camera record
     uint32_t seen_record_=0,seen_frame_=0;   // proxy counters at the previous selection (main thread)
+    std::atomic<uint64_t> head_out_at_{0},head_out_skips_{0};
+    std::array<std::atomic<float>,3> head_cabin_{}; // last head position in the cabin frame (status)
     std::atomic<uint64_t> unavailable_{0};
     std::atomic<uint64_t> ego_parts_applied_{0};
 };

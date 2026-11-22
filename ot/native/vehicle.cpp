@@ -104,9 +104,13 @@ json read_vehicle_drivetrain(uintptr_t actor,const json& schema,uint32_t wheels,
     const auto offset=[&](const char* name) {return s.at(name).get<uintptr_t>();};
     auto missing=[](const char* reason) {return json{{"available",false},{"reason",reason}};};
     uintptr_t vehicle{},physics{},instruments{},brakes{};
+    // The retarder ratio and engine brake live in the player actor; 1.61 schemas reach it
+    // through the vehicle (instruments_offset), 1.62.3.3 reads it directly (fields.json evidence).
+    const bool from_actor=s.value("instruments_object",std::string("vehicle_pointer"))=="actor";
+    if(from_actor) instruments=actor;
     if(!read_memory(actor+schema.at("vehicle_physics").at("actor_vehicle_offset").get<uintptr_t>(),vehicle) || !vehicle ||
        !read_memory(vehicle+offset("physics_offset"),physics) || !physics ||
-       !read_memory(vehicle+offset("instruments_offset"),instruments) || !instruments ||
+       (!from_actor && (!read_memory(vehicle+offset("instruments_offset"),instruments) || !instruments)) ||
        !read_memory(physics+offset("wheel_brake_torque_pointer_offset"),brakes) || !brakes)
         return missing("drivetrain_unavailable");
     json result={{"available",true},{"phase","sdk_frame_end"},{"source","vehicle_physics_memory"}};

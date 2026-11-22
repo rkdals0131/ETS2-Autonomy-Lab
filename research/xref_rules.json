@@ -1,30 +1,44 @@
 {
- "old_version": "1.61.1.1",
- "old_exe_sha256": "2014bfcc850a06108f4ca3c233a5bb6d31d7d83346c5d449f94c8e0675e5199a",
- "built_from": "research/ghidra/out/image.bin",
- "address_list": "C:\\Users\\kikiw\\Desktop\\ETS2-Autonomy-Lab\\ot\\schema\\1.61.1.9\\rebase.json",
+ "old_version": "1.61.1.9",
+ "old_exe_sha256": "b70c2357cc56eb5834ee47fea3c60b2f2d4591383ff2ac479cfd3cd254301b8c",
+ "built_from": "research\\ghidra\\out\\1.61.1.9\\image.bin",
+ "address_list": "research/ghidra/out/1.62.3.3/rebase.json",
  "note": "rule: string -> referencing instruction -> .pdata function -> selector; null = no rule (reason). Every rule recovers its old RVA from the old image dump.",
  "rules": [
   {
-   "old": "0x166b30",
+   "old": "0x144a80",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[25]"
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:52"
+   ],
+   "rule": null,
+   "reason": "no .pdata function (leaf stub): no string can be tied to it"
+  },
+  {
+   "old": "0x166bd0",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[25]",
+    "frame_arena.hpp:5",
+    "frame_arena.hpp:13",
+    "pool_guard.cpp:13"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x166c50",
+   "old": "0x166cf0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[26]"
+    "render_parallel.closure_rvas[26]",
+    "frame_arena.hpp:7"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x167d50",
+   "old": "0x167df0",
    "kind": "code",
    "used_by": [
     "render_parallel.task_submit_stub_rva",
@@ -34,7 +48,7 @@
    "reason": "no .pdata function (leaf stub): no string can be tied to it"
   },
   {
-   "old": "0x167d80",
+   "old": "0x167e20",
    "kind": "code",
    "used_by": [
     "render_parallel.task_wait_stub_rva",
@@ -44,65 +58,208 @@
    "reason": "no .pdata function (leaf stub): no string can be tied to it"
   },
   {
-   "old": "0x167dd0",
+   "old": "0x167e70",
    "kind": "code",
    "used_by": [
-    "parallel_passes_test.cpp:155"
+    "parallel_passes_test.cpp:159"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x167e90",
+   "old": "0x167f30",
    "kind": "code",
    "used_by": [
-    "parallel_passes_test.cpp:155"
+    "parallel_passes_test.cpp:159"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x190c70",
+   "old": "0x190d10",
    "kind": "code",
    "used_by": [
-    "parallel_loop.hpp:18"
+    "parallel_loop.hpp:20"
    ],
    "rule": null,
    "reason": "no .pdata function (leaf stub): no string can be tied to it"
   },
   {
-   "old": "0x1e05b0",
+   "old": "0x1c9a40",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[23]"
+    "decomp/1C9A40.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x226960",
+   "old": "0x1cb0a0",
+   "kind": "code",
+   "used_by": [
+    "decomp/1CB0A0.c"
+   ],
+   "rule": "\"Game time %7.3f Busy time %7.3f Idle time %7.3f ...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "Game time %7.3f Busy time %7.3f Idle time %7.3f Real time %7.3f Error %+8.3f",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x1cbf80",
+   "kind": "code",
+   "used_by": [
+    "decomp/1CBF80.c"
+   ],
+   "rule": "\"[sys] Killed process %s\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "[sys] Killed process %s",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x1dae60",
+   "kind": "code",
+   "used_by": [
+    "decomp/1DAE60.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x1dbd80",
+   "kind": "code",
+   "used_by": [
+    "decomp/1DBD80.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x1e0650",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[23]",
+    "frame_arena.hpp:3",
+    "pool_guard.cpp:18"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x1e07b0",
+   "kind": "code",
+   "used_by": [
+    "frame_arena.hpp:7"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x21cf60",
+   "kind": "code",
+   "used_by": [
+    "decomp/21CF60.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x21d500",
+   "kind": "code",
+   "used_by": [
+    "decomp/21D500.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x21da50",
+   "kind": "code",
+   "used_by": [
+    "decomp/21DA50.c"
+   ],
+   "rule": "\"Persistent init (\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "Persistent init (",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x225a40",
+   "kind": "code",
+   "used_by": [
+    "decomp/225A40.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x2266d0",
+   "kind": "code",
+   "used_by": [
+    "decomp/2266D0.c"
+   ],
+   "rule": "\"Capture to i:%u\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "Capture to i:%u",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x226a00",
    "kind": "code",
    "used_by": [
     "render_parallel.pass_execute_rva",
     "render_parallel.closure_rvas[0]",
     "parallel_passes.cpp:17",
     "parallel_passes.cpp:23",
-    "parallel_passes.cpp:352",
-    "parallel_passes.hpp:12",
-    "parallel_passes_test.cpp:55"
+    "parallel_passes.cpp:401",
+    "parallel_passes.hpp:14",
+    "parallel_passes_test.cpp:59",
+    "decomp/226A00.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x227140",
+   "old": "0x2271e0",
    "kind": "code",
    "used_by": [
     "render_parallel.closure_rvas[1]",
-    "parallel_passes.hpp:13",
-    "parallel_passes_test.cpp:58",
+    "parallel_passes.hpp:15",
+    "parallel_passes_test.cpp:62",
     "pass_stream.hpp:128",
-    "pass_stream.hpp:134"
+    "pass_stream.hpp:134",
+    "decomp/2271E0.c"
    ],
    "rule": "\"??A?$array_t@PEAUr_cmd_storage_t@prism@@@prism@@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -118,13 +275,13 @@
    "old_check": "ok"
   },
   {
-   "old": "0x227b1f",
+   "old": "0x227bbf",
    "kind": "code",
    "used_by": [
     "render_parallel.execute_join_rva",
     "parallel_passes.cpp:17",
-    "parallel_passes.cpp:367",
-    "parallel_passes.hpp:13"
+    "parallel_passes.cpp:417",
+    "parallel_passes.hpp:15"
    ],
    "rule": "\"??A?$array_t@PEAUr_cmd_storage_t@prism@@@prism@@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
    "string": {
@@ -142,15 +299,89 @@
    "old_check": "ok"
   },
   {
-   "old": "0x28ce60",
+   "old": "0x22ff50",
+   "kind": "code",
+   "used_by": [
+    "decomp/22FF50.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x235980",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:345",
+    "decomp/235980.c"
+   ],
+   "rule": "\"Failed to reserve new material record.\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "Failed to reserve new material record.",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x236990",
+   "kind": "code",
+   "used_by": [
+    "decomp/236990.c"
+   ],
+   "rule": "\"??A?$array_t@Vr_material_t@prism@@@prism@@QEAAAE...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "??A?$array_t@Vr_material_t@prism@@@prism@@QEAAAEAVr_material_t@1@_K@Z",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x23bae0",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:38",
+    "pool_guard.cpp:344",
+    "decomp/23BAE0.c"
+   ],
+   "rule": "\"??A?$array_t@V?$elist_t@V?$elist_node_t@Vc_item_...\" (접두, 참조 3개 중 3번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "??A?$array_t@V?$elist_t@V?$elist_node_t@Vc_item_t@prism@@$00@prism@@@prism@@@pri",
+    "match": "prefix",
+    "xrefs": 3,
+    "xref_index": 2
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x28cec0",
    "kind": "code",
    "used_by": [
     "render_parallel.storage_allocate_rva",
     "render_parallel.closure_rvas[24]",
     "parallel_passes.cpp:17",
-    "parallel_passes_test.cpp:21",
+    "parallel_passes.cpp:106",
+    "parallel_passes_test.cpp:25",
     "pass_stream.hpp:14",
-    "pass_stream.hpp:147"
+    "pass_stream.hpp:147",
+    "pool_guard.cpp:48",
+    "pool_guard.cpp:48",
+    "pool_guard.cpp:192",
+    "pool_guard.hpp:73"
    ],
    "rule": "\"?allocate@r_cmd_storage_t@prism@@QEAAPEAI_K@Z\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -166,16 +397,37 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2ae640",
+   "old": "0x2ae6b0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[16]"
+    "render_parallel.closure_rvas[16]",
+    "pool_guard.cpp:26",
+    "pool_guard.cpp:370"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x2b1a30",
+   "old": "0x2b0a30",
+   "kind": "code",
+   "used_by": [
+    "proxy_passes.cpp:65"
+   ],
+   "rule": "\"[dx11] Backbuffer acquired\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "[dx11] Backbuffer acquired",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2b1aa0",
    "kind": "code",
    "used_by": [
     "render_parallel.device_slots_checked.0x108",
@@ -196,10 +448,10 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2b1b40",
+   "old": "0x2b1bb0",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:16"
+    "render_probe.cpp:17"
    ],
    "rule": "\"[dx11] Unknown meta op requested\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
    "string": {
@@ -217,10 +469,10 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2b266a",
+   "old": "0x2b26da",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:16"
+    "render_probe.cpp:17"
    ],
    "rule": "\"[dx11] Unknown meta op requested\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
    "string": {
@@ -238,10 +490,11 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2b3193",
+   "old": "0x2b3203",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:14"
+    "proxy_gate.hpp:83",
+    "render_probe.cpp:15"
    ],
    "rule": "\"[dx11] Unknown command or corrupted token stream...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
    "string": {
@@ -259,10 +512,14 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2b5f70",
+   "old": "0x2b5fe0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[20]"
+    "render_parallel.closure_rvas[20]",
+    "proxy_passes.cpp:65",
+    "proxy_passes.cpp:281",
+    "proxy_passes.cpp:281",
+    "decomp/2B5FE0.c"
    ],
    "rule": "\"[dx11] Failed to map buffer range of %Iu bytes @...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -278,7 +535,7 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2b62b0",
+   "old": "0x2b6320",
    "kind": "code",
    "used_by": [
     "render_parallel.closure_rvas[28]"
@@ -287,12 +544,13 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x2b6b20",
+   "old": "0x2b6b90",
    "kind": "code",
    "used_by": [
     "render_parallel.device_slots_checked.0x278",
     "render_parallel.closure_rvas[13]",
-    "parallel_passes.cpp:30"
+    "parallel_passes.cpp:30",
+    "decomp/2B6B90.c"
    ],
    "rule": "\"[dx11] Failed to create TB SRV (0x%lx)\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -308,19 +566,44 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2b94b0",
+   "old": "0x2b8ac0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[14]"
+    "pool_guard.cpp:369",
+    "decomp/2B8AC0.c"
+   ],
+   "rule": "\"[dx11] Error creating default shader resource vi...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "[dx11] Error creating default shader resource view (0x%lx)",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2b9520",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[14]",
+    "pool_guard.cpp:24",
+    "pool_guard.cpp:368"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x2bea70",
+   "old": "0x2beae0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[15]"
+    "render_parallel.closure_rvas[15]",
+    "pool_guard.cpp:25",
+    "pool_guard.cpp:377",
+    "decomp/2BEAE0.c"
    ],
    "rule": "\"[dx11] Failed to create sampler object\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -336,10 +619,29 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2bfeda",
+   "old": "0x2bfef0",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:15"
+    "proxy_passes.cpp:65"
+   ],
+   "rule": "\"[dxgi] Present failed (0x%lx)\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "[dxgi] Present failed (0x%lx)",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2bff4a",
+   "kind": "code",
+   "used_by": [
+    "render_probe.cpp:16"
    ],
    "rule": "\"[dxgi] Present failed (0x%lx)\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
    "string": {
@@ -357,10 +659,63 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2e5040",
+   "old": "0x2dbd20",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[8]"
+    "pool_guard.cpp:345",
+    "decomp/2DBD20.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x2de240",
+   "kind": "code",
+   "used_by": [
+    "frame_arena.hpp:24"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x2decf0",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:36",
+    "pool_guard.cpp:319",
+    "pool_guard.cpp:342",
+    "decomp/2DECF0.c"
+   ],
+   "rule": "\"[effect] Detected effect '%s' with an unfinished...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "[effect] Detected effect '%s' with an unfinished pass '%s' - expect rendering gl",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e50b0",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[8]",
+    "pool_guard.cpp:19",
+    "pool_guard.cpp:44",
+    "pool_guard.cpp:54",
+    "pool_guard.cpp:128",
+    "pool_guard.cpp:545",
+    "pool_guard.hpp:11",
+    "pool_guard.hpp:15",
+    "pool_guard.hpp:22",
+    "uniform_slice.hpp:2",
+    "uniform_slice.hpp:6",
+    "uniform_slice.hpp:12",
+    "decomp/2E50B0.c"
    ],
    "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -376,10 +731,271 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2e5ff0",
+   "old": "0x2e52ba",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[7]"
+    "pool_guard.cpp:55",
+    "pool_guard.cpp:553"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 참조 앞 16번째 call 복귀 주소",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "call_return",
+    "n": -16,
+    "anchor": "xref"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e52c1",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:58"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 8b f0 8b 58 10 48 85 c9 74 .. 48 8b 51 08 48 8b 49 18",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e52cc",
+   "kind": "code",
+   "used_by": [
+    "parallel_passes_test.cpp:313"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 8b 51 08 48 8b 49 18 4c 8d 82 ff 00 00 00 4c 03 c1",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e52e5",
+   "kind": "code",
+   "used_by": [
+    "parallel_passes_test.cpp:313"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "4c 2b c2 49 8d 04 98 48 3d 00 00 20 00 76 .. 48 8b cf",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e52ec",
+   "kind": "code",
+   "used_by": [
+    "parallel_passes_test.cpp:314"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 3d 00 00 20 00 76 .. 48 8b cf e8 .. .. .. ..",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e52ff",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:55"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 8b 87 90 14 0f 00 49 8d 0c 98 48 89 48 18 48 8b 8f 90 14 0f 00",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e5306",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:58"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "49 8d 0c 98 48 89 48 18 48 8b 8f 90 14 0f 00 8b 01",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e530a",
+   "kind": "code",
+   "used_by": [
+    "parallel_passes.cpp:245",
+    "parallel_passes_test.cpp:315"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 89 48 18 48 8b 8f 90 14 0f 00 8b 01 4c 8b 79 08",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e530e",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:56"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 8b 8f 90 14 0f 00 8b 01 4c 8b 79 08 48 8b 49 10",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e5315",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:58"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "8b 01 4c 8b 79 08 48 8b 49 10 4d 03 f8 49 03 c8",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e5317",
+   "kind": "code",
+   "used_by": [
+    "parallel_passes_test.cpp:316"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "4c 8b 79 08 48 8b 49 10 4d 03 f8 49 03 c8 89 45 20",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e5322",
+   "kind": "code",
+   "used_by": [
+    "parallel_passes_test.cpp:316"
+   ],
+   "rule": "\"?index_of@?$array_t@Ur_composed_uniform_range_t@...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "?index_of@?$array_t@Ur_composed_uniform_range_t@prism@@@prism@@QEBA_KQEBUr_compo",
+    "match": "prefix",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "49 03 c8 89 45 20 48 83 7e 28 00 8b 46 10 48 89 4d a0",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e6060",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[7]",
+    "pool_guard.cpp:45",
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:154",
+    "pool_guard.cpp:226",
+    "pool_guard.hpp:22",
+    "pool_guard.hpp:49",
+    "decomp/2E6060.c"
    ],
    "rule": "\"Unknown primitive type encountered.\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -395,10 +1011,54 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2e6243",
+   "old": "0x2e60e9",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:17"
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:52"
+   ],
+   "rule": "\"Unknown primitive type encountered.\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "Unknown primitive type encountered.",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 8d 15 .. .. .. .. 49 8b cf 48 89 55 07 4c 8d 45 ff",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e60fe",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:51",
+    "pool_guard.cpp:52"
+   ],
+   "rule": "\"?element_at@?$array_t@Ur_item_t@prism@@@prism@@Q...\" (정확, 참조 2개 중 2번째) → 참조 명령 → .pdata 함수 → 참조 앞 9번째 call",
+   "string": {
+    "text": "?element_at@?$array_t@Ur_item_t@prism@@@prism@@QEAAPEAUr_item_t@2@_K@Z",
+    "match": "exact",
+    "xrefs": 2,
+    "xref_index": 1
+   },
+   "function": "pdata",
+   "select": {
+    "type": "call",
+    "n": -9,
+    "anchor": "xref"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x2e62b3",
+   "kind": "code",
+   "used_by": [
+    "render_probe.cpp:18"
    ],
    "rule": "\"Unknown primitive type encountered.\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
    "string": {
@@ -416,10 +1076,29 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2e6af0",
+   "old": "0x2e65e0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[9]"
+    "pool_guard.cpp:42",
+    "pool_guard.cpp:51",
+    "pool_guard.cpp:52",
+    "pool_guard.cpp:156",
+    "decomp/2E65E0.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x2e6b60",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[9]",
+    "parallel_passes_test.cpp:314",
+    "pool_guard.cpp:20",
+    "pool_guard.cpp:402",
+    "pool_guard.hpp:11",
+    "uniform_slice.hpp:4",
+    "decomp/2E6B60.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
@@ -428,7 +1107,17 @@
    "old": "0x2e8090",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[21]"
+    "pool_guard.cpp:107"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x2e8100",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[21]",
+    "pool_guard.cpp:22"
    ],
    "rule": "\"Failed to reserve new buffer record.\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -444,45 +1133,68 @@
    "old_check": "ok"
   },
   {
-   "old": "0x2e8440",
+   "old": "0x2e84b0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[22]"
+    "render_parallel.closure_rvas[22]",
+    "pool_guard.cpp:23"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x2e8fe0",
+   "old": "0x2e9050",
    "kind": "code",
    "used_by": [
     "render_parallel.device_slots_checked.0x120",
     "render_parallel.closure_rvas[17]",
-    "parallel_passes.cpp:30"
+    "parallel_passes.cpp:30",
+    "pool_guard.cpp:21",
+    "decomp/2E9050.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x2e9360",
+   "old": "0x2e93d0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[18]"
+    "render_parallel.closure_rvas[18]",
+    "decomp/2E93D0.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x2f3ea0",
+   "old": "0x2ed3a0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[19]"
+    "decomp/2ED3A0.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x321460",
+   "old": "0x2f3f10",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[19]",
+    "decomp/2F3F10.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x320fd0",
+   "kind": "code",
+   "used_by": [
+    "decomp/320FD0.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x3214d0",
    "kind": "code",
    "used_by": [
     "render_vehicle.model_component_set_placement_rva"
@@ -491,16 +1203,70 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x3eb290",
+   "old": "0x32e540",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[12]"
+    "pool_guard.cpp:40",
+    "pool_guard.cpp:342"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x3eb9f0",
+   "old": "0x332f40",
+   "kind": "code",
+   "used_by": [
+    "proxy_passes.cpp:65"
+   ],
+   "rule": "\"[rfx] Cannot tokenize semantics name '%s' in eff...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "[rfx] Cannot tokenize semantics name '%s' in effect '%s'.",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x338790",
+   "kind": "code",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ],
+   "rule": "\"<undefined>\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "<undefined>",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x3eb300",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[12]",
+    "proxy_passes.cpp:66",
+    "proxy_passes.cpp:151",
+    "proxy_passes.cpp:265",
+    "proxy_passes.cpp:279",
+    "proxy_passes.cpp:279",
+    "decomp/3EB300.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x3eba60",
    "kind": "code",
    "used_by": [
     "render_parallel.closure_rvas[11]"
@@ -509,7 +1275,140 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x4d458b",
+   "old": "0x405619",
+   "kind": "code",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x40565c",
+   "kind": "code",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ],
+   "rule": "\"_blurry3\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "_blurry3",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "c0 26 16 01 48 83 7f .. 01 0f 86 1b 08 00 00 48 8b",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x405789",
+   "kind": "code",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ],
+   "rule": "\"_blurry3\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "_blurry3",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "93 25 16 01 48 39 77 .. 0f 86 .. .. .. .. 48 8b 4f 08",
+    "occurrence": 0
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x4208a0",
+   "kind": "code",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ],
+   "rule": "\"[cvar] Skipping store of cvars to %s - store is ...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "[cvar] Skipping store of cvars to %s - store is disabled.",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x4d46ab",
+   "kind": "code",
+   "used_by": [
+    "render_probe.cpp:20"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x4d47d8",
+   "kind": "code",
+   "used_by": [
+    "camera_rig.cpp:356"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x4d4804",
+   "kind": "code",
+   "used_by": [
+    "render_probe.cpp:20"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x4d4f74",
+   "kind": "code",
+   "used_by": [
+    "render_probe.cpp:20"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x537d70",
+   "kind": "code",
+   "used_by": [
+    "decomp/537D70.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x538120",
+   "kind": "code",
+   "used_by": [
+    "decomp/538120.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x5389d0",
+   "kind": "code",
+   "used_by": [
+    "decomp/5389D0.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x538bbe",
    "kind": "code",
    "used_by": [
     "render_probe.cpp:19"
@@ -518,25 +1417,16 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x4d46b8",
+   "old": "0x538c44",
    "kind": "code",
    "used_by": [
-    "camera_rig.cpp:245"
+    "render_probe.cpp:20"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x4d46e4",
-   "kind": "code",
-   "used_by": [
-    "render_probe.cpp:19"
-   ],
-   "rule": null,
-   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
-  },
-  {
-   "old": "0x4d4e54",
+   "old": "0x538c81",
    "kind": "code",
    "used_by": [
     "render_probe.cpp:19"
@@ -545,16 +1435,7 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x538a4e",
-   "kind": "code",
-   "used_by": [
-    "render_probe.cpp:18"
-   ],
-   "rule": null,
-   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
-  },
-  {
-   "old": "0x538ad4",
+   "old": "0x538e53",
    "kind": "code",
    "used_by": [
     "render_probe.cpp:19"
@@ -563,53 +1444,44 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x538b11",
+   "old": "0x647129",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:18"
+    "camera_rig.cpp:368"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x538ce3",
+   "old": "0x6471b7",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:18"
+    "camera_rig.cpp:368"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x646dc9",
+   "old": "0x648420",
    "kind": "code",
    "used_by": [
-    "camera_rig.cpp:255"
+    "decomp/648420.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x646e57",
+   "old": "0x8807a0",
    "kind": "code",
    "used_by": [
-    "camera_rig.cpp:255"
+    "camera_rig.cpp:327",
+    "camera_rig.cpp:331"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x87fd70",
-   "kind": "code",
-   "used_by": [
-    "camera_rig.cpp:216",
-    "camera_rig.cpp:220"
-   ],
-   "rule": null,
-   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
-  },
-  {
-   "old": "0x918f30",
+   "old": "0x919950",
    "kind": "code",
    "used_by": [
     "render_vehicle.actor_set_bounds_rva"
@@ -618,7 +1490,7 @@
    "reason": "no .pdata function (leaf stub): no string can be tied to it"
   },
   {
-   "old": "0x923b60",
+   "old": "0x924580",
    "kind": "code",
    "used_by": [
     "render_vehicle.ai_publish_bounds_rva"
@@ -627,7 +1499,7 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x955790",
+   "old": "0x9561b0",
    "kind": "code",
    "used_by": [
     "render_vehicle.model_set_placement_rva"
@@ -636,7 +1508,7 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x955870",
+   "old": "0x956290",
    "kind": "code",
    "used_by": [
     "render_vehicle.model_get_placement_rva"
@@ -645,7 +1517,7 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x95b4d0",
+   "old": "0x95bef0",
    "kind": "code",
    "used_by": [
     "render_vehicle.parked_publish_bounds_rva"
@@ -654,7 +1526,7 @@
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x978530",
+   "old": "0x978f50",
    "kind": "code",
    "used_by": [
     "render_vehicle.model_bounds_in_actor_basis_rva"
@@ -673,31 +1545,76 @@
    "old_check": "ok"
   },
   {
-   "old": "0xa3cade",
+   "old": "0xa3d5ae",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:25"
+    "render_probe.cpp:26"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0xc74aa0",
+   "old": "0xc75570",
    "kind": "code",
    "used_by": [
-    "parallel_loop.hpp:15",
+    "parallel_loop.hpp:17",
     "parallel_passes.cpp:19",
-    "parallel_passes_test.cpp:203"
+    "parallel_passes_test.cpp:210"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x1465260",
+   "kind": "code",
+   "used_by": [
+    "pool_guard.cpp:33"
+   ],
+   "rule": "\"def.apply.light.\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 1번째 일치",
+   "string": {
+    "text": "def.apply.light.",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "0f b6 f8 48 c7 44 24 20 ff ff ff ff 4c 8d 3d .. .. .. ..",
+    "occurrence": 0
+   },
+   "old_check": "ok"
   },
   {
    "old": "0x1473e60",
    "kind": "code",
    "used_by": [
+    "pool_guard.cpp:29"
+   ],
+   "rule": "\"overdraw_accumulation\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 바이트 서명 2번째 일치",
+   "string": {
+    "text": "overdraw_accumulation",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "signature",
+    "pattern": "48 8b 47 08 f3 0f 10 30 f3 0f 10 40 04 f3 0f 10 48 08",
+    "occurrence": 1
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x1475c90",
+   "kind": "code",
+   "used_by": [
     "render_parallel.closure_rvas[2]",
-    "pass_commands.cpp:162"
+    "pass_commands.cpp:178",
+    "proxy_passes.cpp:66",
+    "proxy_passes.cpp:283",
+    "decomp/1475C90.c"
    ],
    "rule": "\"?element_at@?$array_t@Uqueue_data_t@render_queue...\" (접두, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -713,56 +1630,100 @@
    "old_check": "ok"
   },
   {
-   "old": "0x1476140",
+   "old": "0x1477f70",
    "kind": "code",
    "used_by": [
-    "pass_commands.cpp:161"
+    "pass_commands.cpp:177"
    ],
    "rule": null,
    "reason": "no .pdata function (leaf stub): no string can be tied to it"
   },
   {
-   "old": "0x1509140",
+   "old": "0x147aa70",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[10]"
+    "pool_guard.cpp:39"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x151bf80",
+   "old": "0x150af70",
    "kind": "code",
    "used_by": [
-    "core.cpp:598",
-    "parallel_passes.hpp:16"
+    "render_parallel.closure_rvas[10]",
+    "pool_guard.hpp:17",
+    "decomp/150AF70.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x160c990",
+   "old": "0x151bb90",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[3]"
+    "pool_guard.cpp:29"
+   ],
+   "rule": null,
+   "reason": "no .pdata function (leaf stub): no string can be tied to it"
+  },
+  {
+   "old": "0x151ddb0",
+   "kind": "code",
+   "used_by": [
+    "core.cpp:773",
+    "parallel_passes.hpp:19"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x160cf10",
+   "old": "0x160b8f0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[4]"
+    "pool_guard.cpp:39"
+   ],
+   "rule": null,
+   "reason": "no .pdata function (leaf stub): no string can be tied to it"
+  },
+  {
+   "old": "0x160e7c0",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[3]",
+    "pool_guard.cpp:32",
+    "pool_guard.cpp:316",
+    "pool_guard.hpp:22",
+    "decomp/160E7C0.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x160d010",
+   "old": "0x160eb80",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[5]"
+    "pool_guard.cpp:29"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x160ed40",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[4]",
+    "decomp/160ED40.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x160ee40",
+   "kind": "code",
+   "used_by": [
+    "render_parallel.closure_rvas[5]",
+    "decomp/160EE40.c"
    ],
    "rule": "\"?element_at@?$array_t@Vviewport_t@prism@@@prism@...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
    "string": {
@@ -778,34 +1739,81 @@
    "old_check": "ok"
   },
   {
-   "old": "0x160d580",
+   "old": "0x160f3b0",
    "kind": "code",
    "used_by": [
-    "render_parallel.closure_rvas[6]"
+    "render_parallel.closure_rvas[6]",
+    "decomp/160F3B0.c"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x1610250",
+   "old": "0x1612080",
    "kind": "code",
    "used_by": [
-    "render_probe.cpp:24"
+    "render_probe.cpp:25"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x1d16a8d",
+   "old": "0x166d2f0",
    "kind": "code",
    "used_by": [
-    "core.cpp:325"
+    "pool_guard.cpp:33"
    ],
    "rule": null,
    "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
   },
   {
-   "old": "0x21ec488",
+   "old": "0x166fa50",
+   "kind": "code",
+   "used_by": [
+    "decomp/166FA50.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x166fa90",
+   "kind": "code",
+   "used_by": [
+    "decomp/166FA90.c"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x16706e0",
+   "kind": "code",
+   "used_by": [
+    "decomp/16706E0.c"
+   ],
+   "rule": "\"transform_p_matrix\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 함수 시작",
+   "string": {
+    "text": "transform_p_matrix",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "function_start"
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x1d1890d",
+   "kind": "code",
+   "used_by": [
+    "core.cpp:404"
+   ],
+   "rule": null,
+   "reason": "the function holds no unique string (1-4 references) that reaches the address with a rule"
+  },
+  {
+   "old": "0x21ed5b8",
    "kind": "data",
    "used_by": [
     "render_parallel.parallel_loop_vtable_rva",
@@ -828,7 +1836,7 @@
    "old_check": "ok"
   },
   {
-   "old": "0x21fd1b0",
+   "old": "0x21fe2e0",
    "kind": "data",
    "used_by": [
     "render_pass_camera.wrapper_vtable_rva"
@@ -850,7 +1858,7 @@
    "old_check": "ok"
   },
   {
-   "old": "0x21fd700",
+   "old": "0x21fe830",
    "kind": "data",
    "used_by": [
     "render_parallel.storage_vtable_rva",
@@ -873,7 +1881,7 @@
    "old_check": "ok"
   },
   {
-   "old": "0x22127a8",
+   "old": "0x22138d8",
    "kind": "data",
    "used_by": [
     "render_parallel.device_vtable_rva",
@@ -883,7 +1891,7 @@
    "reason": "2 references, none of the first 2 functions has a unique string it can be chosen by"
   },
   {
-   "old": "0x2222fd8",
+   "old": "0x2224108",
    "kind": "data",
    "used_by": [
     "render_vehicle.model_component_vtable_rva"
@@ -892,7 +1900,7 @@
    "reason": "2 references, none of the first 2 functions has a unique string it can be chosen by"
   },
   {
-   "old": "0x2223120",
+   "old": "0x2224250",
    "kind": "data",
    "used_by": [
     "render_pass_camera.camera_vtable_rva"
@@ -901,7 +1909,7 @@
    "reason": "1 references, none of the first 0 functions has a unique string it can be chosen by"
   },
   {
-   "old": "0x22df760",
+   "old": "0x22e0958",
    "kind": "data",
    "used_by": [
     "render_vehicle.model_vtable_rva"
@@ -910,14 +1918,14 @@
    "reason": "1 references, none of the first 1 functions has a unique string it can be chosen by"
   },
   {
-   "old": "0x23f5530",
+   "old": "0x23f6928",
    "kind": "data",
    "used_by": [
     "render_pass_camera.inner_vtable_rva"
    ],
-   "rule": "\"blit_to_target\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 참조 앞 2번째 vtable RIP 목표 -0x18",
+   "rule": "\"draw_geometry\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 참조 앞 2번째 vtable RIP 목표 -0x30",
    "string": {
-    "text": "blit_to_target",
+    "text": "draw_geometry",
     "match": "exact",
     "xrefs": 1,
     "xref_index": 0
@@ -928,12 +1936,12 @@
     "filter": "vtable",
     "n": -2,
     "anchor": "xref",
-    "adjust": -24
+    "adjust": -48
    },
    "old_check": "ok"
   },
   {
-   "old": "0x23f64a0",
+   "old": "0x23f7898",
    "kind": "data",
    "used_by": [
     "render_pass_camera.deferred_vtable_rva"
@@ -942,7 +1950,7 @@
    "reason": "2 references, none of the first 2 functions has a unique string it can be chosen by"
   },
   {
-   "old": "0x2506950",
+   "old": "0x2507448",
    "kind": "data",
    "used_by": [
     "vehicle_physics.backend_vtable_rva"
@@ -951,7 +1959,7 @@
    "reason": "1 references, none of the first 1 functions has a unique string it can be chosen by"
   },
   {
-   "old": "0x2737a78",
+   "old": "0x2738a78",
    "kind": "data",
    "used_by": [
     "render_pass_camera.batch_pool_rva"
@@ -974,7 +1982,7 @@
    "old_check": "ok"
   },
   {
-   "old": "0x304b300",
+   "old": "0x304c320",
    "kind": "data",
    "used_by": [
     "render_parallel.worker_count_rva",
@@ -997,11 +2005,34 @@
    "old_check": "ok"
   },
   {
-   "old": "0x304fc50",
+   "old": "0x304e848",
+   "kind": "data",
+   "used_by": [
+    "pool_guard.cpp:13"
+   ],
+   "rule": "\"[mm] Failed to create a new resource loading tas...\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 참조 앞 4번째 .data RIP 목표 -0x38",
+   "string": {
+    "text": "[mm] Failed to create a new resource loading task for '%s'.",
+    "match": "exact",
+    "xrefs": 1,
+    "xref_index": 0
+   },
+   "function": "pdata",
+   "select": {
+    "type": "rip_target",
+    "filter": ".data",
+    "n": -4,
+    "anchor": "xref",
+    "adjust": -56
+   },
+   "old_check": "ok"
+  },
+  {
+   "old": "0x3050c70",
    "kind": "data",
    "used_by": [
     "render_graph.manager_rva",
-    "pass_commands.cpp:387"
+    "pass_commands.cpp:403"
    ],
    "rule": "\"color_tile%u\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 참조 뒤 1번째 .data RIP 목표",
    "string": {
@@ -1023,13 +2054,44 @@
    "old": "0x363fcf0",
    "kind": "data",
    "used_by": [
-    "render_probe.cpp:433"
+    "render_probe.cpp:454",
+    "render_probe.cpp:479",
+    "render_probe.cpp:735"
    ],
    "rule": null,
    "reason": "no RIP-relative reference to the .data address"
   },
   {
-   "old": "0x3681860",
+   "old": "0x363fd18",
+   "kind": "data",
+   "used_by": [
+    "proxy_passes.cpp:63",
+    "proxy_passes.cpp:271"
+   ],
+   "rule": null,
+   "reason": "no RIP-relative reference to the .data address"
+  },
+  {
+   "old": "0x363fe38",
+   "kind": "data",
+   "used_by": [
+    "pool_guard.cpp:378",
+    "pool_guard.cpp:384"
+   ],
+   "rule": null,
+   "reason": "no RIP-relative reference to the .data address"
+  },
+  {
+   "old": "0x363fe40",
+   "kind": "data",
+   "used_by": [
+    "pool_guard.cpp:383"
+   ],
+   "rule": null,
+   "reason": "no RIP-relative reference to the .data address"
+  },
+  {
+   "old": "0x3682920",
    "kind": "data",
    "used_by": [
     "render_graph.renderer_pointer_rva",
@@ -1053,7 +2115,7 @@
    "old_check": "ok"
   },
   {
-   "old": "0x36ac888",
+   "old": "0x36ad978",
    "kind": "data",
    "used_by": [
     "render_parallel.task_table_rva",
@@ -1076,13 +2138,13 @@
    "old_check": "ok"
   },
   {
-   "old": "0x36ae6d8",
+   "old": "0x36af7c8",
    "kind": "data",
    "used_by": [
     "controller_pointer_rva",
-    "camera_rig.cpp:29",
-    "camera_rig.cpp:144",
-    "camera_rig.cpp:266"
+    "camera_rig.cpp:30",
+    "camera_rig.cpp:244",
+    "camera_rig.cpp:381"
    ],
    "rule": "\"hookup_reload\" (정확, 참조 1개 중 1번째) → 참조 명령 → .pdata 함수 → 참조 앞 1번째 .data RIP 목표",
    "string": {
@@ -1101,7 +2163,7 @@
    "old_check": "ok"
   },
   {
-   "old": "0x36ae728",
+   "old": "0x36af818",
    "kind": "data",
    "used_by": [
     "render_vehicle.traffic_pointer_rva"

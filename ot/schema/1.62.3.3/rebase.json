@@ -1,0 +1,1707 @@
+{
+ "from": "1.61.1.9",
+ "to": "1.62.3.3",
+ "tool": "research/rebase_rvas.py",
+ "note": "Addresses in docs/ refer to the build they were found in; this table carries them.",
+ "results": [
+  {
+   "old": "0x144a80",
+   "new": "0x148d70",
+   "kind": "code",
+   "status": "ok",
+   "votes": "8/8",
+   "function": "144A80",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:52"
+   ]
+  },
+  {
+   "old": "0x166bd0",
+   "new": "0x16a3a0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "7/35",
+   "function": "166BD0",
+   "body": "2 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[25]",
+    "frame_arena.hpp:5",
+    "frame_arena.hpp:13",
+    "pool_guard.cpp:13"
+   ]
+  },
+  {
+   "old": "0x166cf0",
+   "new": "0x16a4c0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "7/25",
+   "function": "166CF0",
+   "body": "2 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[26]",
+    "frame_arena.hpp:7"
+   ]
+  },
+  {
+   "old": "0x167df0",
+   "new": "0x16b5c0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "neighbour/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "render_parallel.task_submit_stub_rva",
+    "parallel_passes.cpp:22"
+   ]
+  },
+  {
+   "old": "0x167e20",
+   "new": "0x16b5f0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "13/13",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "render_parallel.task_wait_stub_rva",
+    "parallel_passes.cpp:22"
+   ]
+  },
+  {
+   "old": "0x167e70",
+   "new": "0x16b640",
+   "kind": "code",
+   "status": "ok",
+   "votes": "11/22",
+   "function": "167E70",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:159"
+   ]
+  },
+  {
+   "old": "0x167f30",
+   "new": "0x16b700",
+   "kind": "code",
+   "status": "ok",
+   "votes": "5/19",
+   "function": "167F30",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:159"
+   ]
+  },
+  {
+   "old": "0x190d10",
+   "new": "0x198020",
+   "carried_new": "0x198020",
+   "kind": "code",
+   "status": "weak",
+   "votes": "2/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "5 differing instruction lines",
+   "accepted": "slot 1 of the parallel_loop_task_t vtable 0x223C888 (1.61.1.9 0x21ED5B8 slot 1); same 4 instructions mov rax,rcx / mov rdx,rcx / mov rcx,[rcx+0x38] / jmp [rax+0x40]; called by the executor slot 0x16B7A0 (call [rax+8] at 0x16B848)",
+   "used_by": [
+    "parallel_loop.hpp:20"
+   ]
+  },
+  {
+   "old": "0x1e0650",
+   "new": "0x1e7950",
+   "kind": "code",
+   "status": "ok",
+   "votes": "13/21",
+   "function": "1E0650",
+   "body": "same",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[23]",
+    "frame_arena.hpp:3",
+    "pool_guard.cpp:18"
+   ]
+  },
+  {
+   "old": "0x1e07b0",
+   "new": "0x1e7ab0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "18/26",
+   "function": "1E07B0",
+   "body": "same",
+   "used_by": [
+    "frame_arena.hpp:7"
+   ]
+  },
+  {
+   "old": "0x226a00",
+   "new": "0x22dfd0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "45/90",
+   "function": "226A00",
+   "body": "same",
+   "used_by": [
+    "render_parallel.pass_execute_rva",
+    "render_parallel.closure_rvas[0]",
+    "parallel_passes.cpp:17",
+    "parallel_passes.cpp:23",
+    "parallel_passes.cpp:408",
+    "parallel_passes.hpp:14",
+    "parallel_passes_test.cpp:59"
+   ]
+  },
+  {
+   "old": "0x2271e0",
+   "new": "0x22e7b0",
+   "carried_new": "0x22e7b6",
+   "kind": "code",
+   "status": "weak",
+   "votes": "29/503",
+   "function": "2271E0",
+   "body": "439 differing instruction lines",
+   "accepted": "pdata start; xref rule agrees (tool 0x22E7B6 is inside)",
+   "used_by": [
+    "render_parallel.closure_rvas[1]",
+    "parallel_passes.hpp:15",
+    "parallel_passes_test.cpp:62",
+    "pass_stream.hpp:128",
+    "pass_stream.hpp:134"
+   ]
+  },
+  {
+   "old": "0x227bbf",
+   "new": "0x22f23f",
+   "carried_new": "0x22f195",
+   "kind": "code",
+   "status": "weak",
+   "votes": "29/503",
+   "function": "2271E0",
+   "body": "439 differing instruction lines",
+   "accepted": "aligned in 0x22E7B0; xref rule agrees (tool 0x22F195)",
+   "used_by": [
+    "render_parallel.execute_join_rva",
+    "parallel_passes.cpp:17",
+    "parallel_passes.cpp:424",
+    "parallel_passes.hpp:15"
+   ]
+  },
+  {
+   "old": "0x235980",
+   "new": "0x23d4d0",
+   "carried_new": "0x23d4ce",
+   "kind": "code",
+   "status": "changed",
+   "votes": "114/228",
+   "function": "235980",
+   "body": "31 differing instruction lines",
+   "accepted": "pdata function start; body aligned 417/424, no displacement change (tool gave 0x23D4CE, xref rule 0x23D4D0)",
+   "used_by": [
+    "pool_guard.cpp:345"
+   ]
+  },
+  {
+   "old": "0x23bae0",
+   "new": "0x243730",
+   "kind": "code",
+   "status": "changed",
+   "votes": "21/35",
+   "function": "23BAE0",
+   "body": "2 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:38",
+    "pool_guard.cpp:344"
+   ]
+  },
+  {
+   "old": "0x28cec0",
+   "new": "0x294e40",
+   "kind": "code",
+   "status": "weak",
+   "votes": "3/37",
+   "function": "28CEC0",
+   "body": "65 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); prologue stack slots changed (Stage B, parallel_passes refuses)",
+   "used_by": [
+    "render_parallel.storage_allocate_rva",
+    "render_parallel.closure_rvas[24]",
+    "parallel_passes.cpp:17",
+    "parallel_passes.cpp:113",
+    "parallel_passes_test.cpp:25",
+    "pass_stream.hpp:14",
+    "pass_stream.hpp:147",
+    "pool_guard.cpp:48",
+    "pool_guard.cpp:48",
+    "pool_guard.cpp:192",
+    "pool_guard.hpp:73"
+   ]
+  },
+  {
+   "old": "0x2ae6b0",
+   "new": "0x2b67c0",
+   "carried_new": "0x2b67c4",
+   "kind": "code",
+   "status": "weak",
+   "votes": "2/19",
+   "function": "2AE6B0",
+   "body": "47 differing instruction lines",
+   "accepted": "pdata start; aligned 44/48 (tool 0x2B67C4 is inside)",
+   "used_by": [
+    "render_parallel.closure_rvas[16]",
+    "pool_guard.cpp:26",
+    "pool_guard.cpp:370"
+   ]
+  },
+  {
+   "old": "0x2b0a30",
+   "new": "0x2b8b00",
+   "kind": "code",
+   "status": "weak",
+   "votes": "31/79",
+   "function": "2B0A30",
+   "body": "7 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers (snowymoon patch site, matches its 1.62.3.3 table)",
+   "used_by": [
+    "proxy_passes.cpp:65"
+   ]
+  },
+  {
+   "old": "0x2b1aa0",
+   "new": "0x2b9b70",
+   "kind": "code",
+   "status": "changed",
+   "votes": "273/410",
+   "function": "2B1AA0",
+   "body": "27 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; device vtable 0x2262BF8 slot 0x108 points here",
+   "used_by": [
+    "render_parallel.device_slots_checked.0x108",
+    "render_parallel.closure_rvas[27]",
+    "parallel_passes.cpp:32"
+   ]
+  },
+  {
+   "old": "0x2b1bb0",
+   "new": "0x2b9c80",
+   "kind": "code",
+   "status": "changed",
+   "votes": "273/410",
+   "function": "2B1AA0",
+   "body": "27 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; window clean",
+   "used_by": [
+    "render_probe.cpp:17"
+   ]
+  },
+  {
+   "old": "0x2b26da",
+   "new": "0x2ba7aa",
+   "kind": "code",
+   "status": "changed",
+   "votes": "273/410",
+   "function": "2B1AA0",
+   "body": "27 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; window clean",
+   "used_by": [
+    "render_probe.cpp:17"
+   ]
+  },
+  {
+   "old": "0x2b3203",
+   "new": "0x2bb2d3",
+   "kind": "code",
+   "status": "changed",
+   "votes": "310/507",
+   "function": "2B2930",
+   "body": "37 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; OM hook window: only [rax+0x363FCF0] -> 0x363F9B0 (device field -0x340)",
+   "used_by": [
+    "proxy_gate.hpp:83",
+    "render_probe.cpp:15"
+   ]
+  },
+  {
+   "old": "0x2b5fe0",
+   "new": "0x2be0d0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "38/94",
+   "function": "2B5FE0",
+   "body": "21 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers (snowymoon patch site)",
+   "used_by": [
+    "render_parallel.closure_rvas[20]",
+    "proxy_passes.cpp:65",
+    "proxy_passes.cpp:281",
+    "proxy_passes.cpp:281"
+   ]
+  },
+  {
+   "old": "0x2b6320",
+   "new": "0x2be410",
+   "kind": "code",
+   "status": "weak",
+   "votes": "17/53",
+   "function": "2B6320",
+   "body": "14 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[28]"
+   ]
+  },
+  {
+   "old": "0x2b6b90",
+   "new": "0x2bec80",
+   "kind": "code",
+   "status": "changed",
+   "votes": "296/362",
+   "function": "2B6B90",
+   "body": "9 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; device slot 0x278",
+   "used_by": [
+    "render_parallel.device_slots_checked.0x278",
+    "render_parallel.closure_rvas[13]",
+    "parallel_passes.cpp:32"
+   ]
+  },
+  {
+   "old": "0x2b8ac0",
+   "new": "0x2c0bc0",
+   "kind": "code",
+   "status": "changed",
+   "votes": "65/96",
+   "function": "2B8AC0",
+   "body": "6 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:369"
+   ]
+  },
+  {
+   "old": "0x2b9520",
+   "new": "0x2c1620",
+   "kind": "code",
+   "status": "changed",
+   "votes": "14/28",
+   "function": "2B9520",
+   "body": "4 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[14]",
+    "pool_guard.cpp:24",
+    "pool_guard.cpp:368"
+   ]
+  },
+  {
+   "old": "0x2beae0",
+   "new": "0x2c6c00",
+   "carried_new": "0x2c6c26",
+   "kind": "code",
+   "status": "weak",
+   "votes": "9/71",
+   "function": "2BEAE0",
+   "body": "97 differing instruction lines",
+   "accepted": "pdata start; xref rule agrees (tool 0x2C6C26 is inside)",
+   "used_by": [
+    "render_parallel.closure_rvas[15]",
+    "pool_guard.cpp:25",
+    "pool_guard.cpp:377"
+   ]
+  },
+  {
+   "old": "0x2bfef0",
+   "new": "0x2c8030",
+   "kind": "code",
+   "status": "ok",
+   "votes": "10/14",
+   "function": "2BFEF0",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:65"
+   ]
+  },
+  {
+   "old": "0x2bff4a",
+   "new": "0x2c808a",
+   "kind": "code",
+   "status": "ok",
+   "votes": "10/14",
+   "function": "2BFEF0",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:16"
+   ]
+  },
+  {
+   "old": "0x2dbd20",
+   "new": "0x2e4410",
+   "kind": "code",
+   "status": "weak",
+   "votes": "3/17",
+   "function": "2DBD20",
+   "body": "4 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:345"
+   ]
+  },
+  {
+   "old": "0x2de240",
+   "new": "0x2e6940",
+   "carried_new": "0x2e6810",
+   "kind": "code",
+   "status": "weak",
+   "votes": "10/201",
+   "function": "2DDC60",
+   "body": "289 differing instruction lines",
+   "accepted": "1.61.1.1 address of the device drain (docs/28 \u00a72.3; 1.61.1.9 0x2DE2B0, 2285 bytes); 0x2E6940 has the same size and 560/560 instructions aligned, only device displacements differ (0x1C76218->0x1C76078, 0x3622C60->0x3622928, 0x1A75D98->0x1A75C78); it calls the frame tag advance 0x1E7AB0 three times (0x2E71E4-0x2E71F9)",
+   "used_by": [
+    "frame_arena.hpp:24"
+   ]
+  },
+  {
+   "old": "0x2decf0",
+   "new": "0x2e7380",
+   "carried_new": "0x2e73ab",
+   "kind": "code",
+   "status": "weak",
+   "votes": "8/231",
+   "function": "2DECF0",
+   "body": "381 differing instruction lines",
+   "accepted": "pdata start; xref rule agrees (tool 0x2E73AB is inside)",
+   "used_by": [
+    "pool_guard.cpp:36",
+    "pool_guard.cpp:319",
+    "pool_guard.cpp:342"
+   ]
+  },
+  {
+   "old": "0x2e50b0",
+   "new": "0x2ed6d0",
+   "carried_new": "0x2ed700",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "pdata start; xref rule agrees (tool 0x2ED700 is inside)",
+   "used_by": [
+    "render_parallel.closure_rvas[8]",
+    "pool_guard.cpp:19",
+    "pool_guard.cpp:44",
+    "pool_guard.cpp:54",
+    "pool_guard.cpp:128",
+    "pool_guard.cpp:545",
+    "pool_guard.hpp:11",
+    "pool_guard.hpp:15",
+    "pool_guard.hpp:22",
+    "uniform_slice.hpp:2",
+    "uniform_slice.hpp:6",
+    "uniform_slice.hpp:12"
+   ]
+  },
+  {
+   "old": "0x2e52ba",
+   "new": "0x2ed907",
+   "carried_new": "0x2ed90a",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: first load mov rcx,[r15+0xF1490]",
+   "used_by": [
+    "pool_guard.cpp:55",
+    "pool_guard.cpp:553"
+   ]
+  },
+  {
+   "old": "0x2e52c1",
+   "new": "0x2ed90e",
+   "carried_new": "0x2ed911",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: first slice hook, after the first load; patches test rcx,rcx / je 0x2ED93B (5 bytes), relocated as a near je (checked at install and by ot_slice_hook_test); no reference into the patched bytes (Ghidra refs, linear sweep)",
+   "used_by": [
+    "pool_guard.cpp:58"
+   ]
+  },
+  {
+   "old": "0x2e52cc",
+   "new": "0x2ed913",
+   "carried_new": "0x2ed91c",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: mov rdx,[rcx+8] (offset computation start)",
+   "used_by": [
+    "parallel_passes_test.cpp:313"
+   ]
+  },
+  {
+   "old": "0x2e52e5",
+   "new": "0x2ed92c",
+   "carried_new": "0x2ed935",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: sub r8,rdx",
+   "used_by": [
+    "parallel_passes_test.cpp:313"
+   ]
+  },
+  {
+   "old": "0x2e52ec",
+   "new": "0x2ed933",
+   "carried_new": "0x2ed93c",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: cmp rax,0x200000",
+   "used_by": [
+    "parallel_passes_test.cpp:314"
+   ]
+  },
+  {
+   "old": "0x2e52ff",
+   "new": "0x2ed946",
+   "carried_new": "0x2ed94f",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: second load mov rax,[r15+0xF1490]",
+   "used_by": [
+    "pool_guard.cpp:55"
+   ]
+  },
+  {
+   "old": "0x2e5306",
+   "new": "0x2ed94d",
+   "carried_new": "0x2ed956",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: second slice hook (lea rcx,[r8+rbx*4] / mov [rax+0x18],rcx)",
+   "used_by": [
+    "pool_guard.cpp:58"
+   ]
+  },
+  {
+   "old": "0x2e530a",
+   "new": "0x2ed951",
+   "carried_new": "0x2ed95a",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: cursor store mov [rax+0x18],rcx",
+   "used_by": [
+    "parallel_passes.cpp:252",
+    "parallel_passes_test.cpp:315"
+   ]
+  },
+  {
+   "old": "0x2e530e",
+   "new": "0x2ed955",
+   "carried_new": "0x2ed95e",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: third load mov rcx,[r15+0xF1490]",
+   "used_by": [
+    "pool_guard.cpp:56"
+   ]
+  },
+  {
+   "old": "0x2e5315",
+   "new": "0x2ed95c",
+   "carried_new": "0x2ed965",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: third slice hook (mov eax,[rcx] / mov r15,[rcx+8])",
+   "used_by": [
+    "pool_guard.cpp:58"
+   ]
+  },
+  {
+   "old": "0x2e5317",
+   "new": "0x2ed95e",
+   "carried_new": "0x2ed967",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: mov r15,[rcx+8] (GPU address)",
+   "used_by": [
+    "parallel_passes_test.cpp:316"
+   ]
+  },
+  {
+   "old": "0x2e5322",
+   "new": "0x2ed96c",
+   "carried_new": "0x2ed972",
+   "kind": "code",
+   "status": "weak",
+   "votes": "66/387",
+   "function": "2E50B0",
+   "body": "407 differing instruction lines",
+   "accepted": "0x2ED6D0 (pdata start, accepted) decompiled with Ghidra for 1.62.3.3 and compared with the 1.61.1.9 decompile of 0x2E50B0: same callees, differences only in device displacements, array_t growth and the item key shift 0x28->0x29; the ring section is the same instruction sequence with the device in r15 (0x2ED8FA mov r15,[rbp+0xE0]) instead of rdi and the first segment load after the range size load: add rcx,r8 (CPU pointer; after mov [rbp+0x20],eax in 1.62.3.3)",
+   "used_by": [
+    "parallel_passes_test.cpp:316"
+   ]
+  },
+  {
+   "old": "0x2e6060",
+   "new": "0x2ee6b0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "45/147",
+   "function": "2E6060",
+   "body": "61 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); register swaps after the draw observer, no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[7]",
+    "pool_guard.cpp:45",
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:154",
+    "pool_guard.cpp:226",
+    "pool_guard.hpp:22",
+    "pool_guard.hpp:49"
+   ]
+  },
+  {
+   "old": "0x2e60e9",
+   "new": "0x2ee739",
+   "kind": "code",
+   "status": "weak",
+   "votes": "45/147",
+   "function": "2E6060",
+   "body": "61 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); lea of the compare 0x148D70",
+   "used_by": [
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:52"
+   ]
+  },
+  {
+   "old": "0x2e60fe",
+   "new": "0x2ee74e",
+   "kind": "code",
+   "status": "weak",
+   "votes": "45/147",
+   "function": "2E6060",
+   "body": "61 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); call of the sort 0x2EEC50",
+   "used_by": [
+    "pool_guard.cpp:51",
+    "pool_guard.cpp:52"
+   ]
+  },
+  {
+   "old": "0x2e62b3",
+   "new": "0x2ee903",
+   "kind": "code",
+   "status": "weak",
+   "votes": "45/147",
+   "function": "2E6060",
+   "body": "61 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); draw observer window +-30 instructions identical (r15=[rbp-0x41], esi count, [rbp-0x39], [rbp+0x5F])",
+   "used_by": [
+    "render_probe.cpp:18"
+   ]
+  },
+  {
+   "old": "0x2e65e0",
+   "new": "0x2eec50",
+   "kind": "code",
+   "status": "changed",
+   "votes": "137/142",
+   "function": "2E65E0",
+   "body": "32 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:42",
+    "pool_guard.cpp:51",
+    "pool_guard.cpp:52",
+    "pool_guard.cpp:156"
+   ]
+  },
+  {
+   "old": "0x2e6b60",
+   "new": "0x2ef1d0",
+   "carried_new": "0x2ef1e0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "1/32",
+   "function": "2E6B60",
+   "body": "67 differing instruction lines",
+   "accepted": "pdata start (tool 0x2EF1E0 is inside); body has register renames (Stage B)",
+   "used_by": [
+    "render_parallel.closure_rvas[9]",
+    "parallel_passes_test.cpp:314",
+    "pool_guard.cpp:20",
+    "pool_guard.cpp:402",
+    "pool_guard.hpp:11",
+    "uniform_slice.hpp:4"
+   ]
+  },
+  {
+   "old": "0x2e8100",
+   "new": "0x2f05a0",
+   "kind": "code",
+   "status": "changed",
+   "votes": "63/105",
+   "function": "2E8100",
+   "body": "23 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[21]",
+    "pool_guard.cpp:22"
+   ]
+  },
+  {
+   "old": "0x2e84b0",
+   "new": "0x2f0950",
+   "kind": "code",
+   "status": "weak",
+   "votes": "3/18",
+   "function": "2E84B0",
+   "body": "36 differing instruction lines",
+   "accepted": "aligned 38/43; register renames (Stage B)",
+   "used_by": [
+    "render_parallel.closure_rvas[22]",
+    "pool_guard.cpp:23"
+   ]
+  },
+  {
+   "old": "0x2e9050",
+   "new": "0x2f14f0",
+   "kind": "code",
+   "status": "changed",
+   "votes": "18/18",
+   "function": "2E9050",
+   "body": "2 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; device slot 0x120",
+   "used_by": [
+    "render_parallel.device_slots_checked.0x120",
+    "render_parallel.closure_rvas[17]",
+    "parallel_passes.cpp:32",
+    "pool_guard.cpp:21"
+   ]
+  },
+  {
+   "old": "0x2e93d0",
+   "new": "0x2f1870",
+   "kind": "code",
+   "status": "changed",
+   "votes": "50/62",
+   "function": "2E93D0",
+   "body": "19 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[18]"
+   ]
+  },
+  {
+   "old": "0x2f3f10",
+   "new": "0x2fc680",
+   "kind": "code",
+   "status": "ok",
+   "votes": "20/23",
+   "function": "2F3F10",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[19]"
+   ]
+  },
+  {
+   "old": "0x3214d0",
+   "new": "0x32a630",
+   "kind": "code",
+   "status": "ok",
+   "votes": "5/8",
+   "function": "3214D0",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.model_component_set_placement_rva"
+   ]
+  },
+  {
+   "old": "0x32e540",
+   "new": "0x337740",
+   "kind": "code",
+   "status": "ok",
+   "votes": "14/33",
+   "function": "32E540",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:40",
+    "pool_guard.cpp:342"
+   ]
+  },
+  {
+   "old": "0x332f40",
+   "new": "0x33c150",
+   "kind": "code",
+   "status": "weak",
+   "votes": "43/116",
+   "function": "332F40",
+   "body": "7 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers (snowymoon patch site)",
+   "used_by": [
+    "proxy_passes.cpp:65"
+   ]
+  },
+  {
+   "old": "0x338790",
+   "new": "0x341950",
+   "kind": "code",
+   "status": "weak",
+   "votes": "21/48",
+   "function": "338790",
+   "body": "1 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers (snowymoon patch site)",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ]
+  },
+  {
+   "old": "0x3eb300",
+   "new": "0x3f51b0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "218/234",
+   "function": "3EB300",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[12]",
+    "proxy_passes.cpp:66",
+    "proxy_passes.cpp:151",
+    "proxy_passes.cpp:265",
+    "proxy_passes.cpp:279",
+    "proxy_passes.cpp:279"
+   ]
+  },
+  {
+   "old": "0x3eba60",
+   "new": "0x3f5910",
+   "kind": "code",
+   "status": "ok",
+   "votes": "21/21",
+   "function": "3EBA60",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[11]"
+   ]
+  },
+  {
+   "old": "0x405619",
+   "new": "0x40f4d4",
+   "carried_new": "0x40f470",
+   "kind": "code",
+   "status": "weak",
+   "votes": "16/426",
+   "function": "405070",
+   "body": "394 differing instruction lines",
+   "accepted": "aligned in 0x40ECE0; equals the snowymoon v2.5.15 patch table for 1.62.3.3",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ]
+  },
+  {
+   "old": "0x40565c",
+   "new": "0x40f517",
+   "carried_new": "0x40f4b3",
+   "kind": "code",
+   "status": "weak",
+   "votes": "16/426",
+   "function": "405070",
+   "body": "394 differing instruction lines",
+   "accepted": "aligned in 0x40ECE0; equals the snowymoon v2.5.15 patch table",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ]
+  },
+  {
+   "old": "0x405789",
+   "new": "0x40f645",
+   "carried_new": "0x40f5e0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "16/426",
+   "function": "405070",
+   "body": "394 differing instruction lines",
+   "accepted": "aligned in 0x40ECE0; equals the snowymoon v2.5.15 patch table",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ]
+  },
+  {
+   "old": "0x4208a0",
+   "new": "0x42a6f0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "2/34",
+   "function": "4208A0",
+   "body": "1 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers (snowymoon patch site)",
+   "used_by": [
+    "proxy_passes.cpp:66"
+   ]
+  },
+  {
+   "old": "0x4d46ab",
+   "new": "0x4dfd3b",
+   "carried_new": "0x4dfd3c",
+   "kind": "code",
+   "status": "weak",
+   "votes": "9/343",
+   "function": "4D4570",
+   "body": "506 differing instruction lines",
+   "accepted": "aligned cmp rax,[rbx+0x10]; record still [rsp+0x40], rbx the drawable array",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x4d47d8",
+   "new": "0x4dfe5f",
+   "carried_new": "0x4dfe69",
+   "kind": "code",
+   "status": "weak",
+   "votes": "9/343",
+   "function": "4D4570",
+   "body": "506 differing instruction lines",
+   "accepted": "return address after call [rax+0x58]; slot index now in esi (camera_rig dimensions changed)",
+   "used_by": [
+    "camera_rig.cpp:358"
+   ]
+  },
+  {
+   "old": "0x4d4804",
+   "new": "0x4dfe8a",
+   "carried_new": "0x4dfe95",
+   "kind": "code",
+   "status": "weak",
+   "votes": "9/343",
+   "function": "4D4570",
+   "body": "506 differing instruction lines",
+   "accepted": "aligned cmp rsi,[rcx+0x10] (edi -> esi); rcx still the camera array",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x4d4f74",
+   "new": "0x4e0459",
+   "carried_new": "0x4e0605",
+   "kind": "code",
+   "status": "weak",
+   "votes": "9/343",
+   "function": "4D4570",
+   "body": "506 differing instruction lines",
+   "accepted": "aligned mov rax,[rsp+0x40]; add rax,0x98 loop step",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x538bbe",
+   "new": "0x54477e",
+   "kind": "code",
+   "status": "changed",
+   "votes": "83/161",
+   "function": "5389D0",
+   "body": "5 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; window clean",
+   "used_by": [
+    "render_probe.cpp:19"
+   ]
+  },
+  {
+   "old": "0x538c44",
+   "new": "0x544804",
+   "kind": "code",
+   "status": "changed",
+   "votes": "83/161",
+   "function": "5389D0",
+   "body": "5 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; window clean",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x538c81",
+   "new": "0x544841",
+   "kind": "code",
+   "status": "changed",
+   "votes": "83/161",
+   "function": "5389D0",
+   "body": "5 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_probe.cpp:19"
+   ]
+  },
+  {
+   "old": "0x538e53",
+   "new": "0x544a13",
+   "kind": "code",
+   "status": "changed",
+   "votes": "83/161",
+   "function": "5389D0",
+   "body": "5 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_probe.cpp:19"
+   ]
+  },
+  {
+   "old": "0x647129",
+   "new": "0x63bc69",
+   "kind": "code",
+   "status": "weak",
+   "votes": "100/287",
+   "function": "646F60",
+   "body": "49 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); return address after the call to 0x9AF0D0; only vehicle offsets -0x28 nearby, rsi still the vehicle",
+   "used_by": [
+    "camera_rig.cpp:372"
+   ]
+  },
+  {
+   "old": "0x6471b7",
+   "new": "0x63bcf7",
+   "kind": "code",
+   "status": "weak",
+   "votes": "100/287",
+   "function": "646F60",
+   "body": "49 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); second return address, same check",
+   "used_by": [
+    "camera_rig.cpp:372"
+   ]
+  },
+  {
+   "old": "0x8807a0",
+   "new": "0x86fb70",
+   "kind": "code",
+   "status": "ok",
+   "votes": "27/42",
+   "function": "8807A0",
+   "body": "same",
+   "used_by": [
+    "camera_rig.cpp:329",
+    "camera_rig.cpp:333"
+   ]
+  },
+  {
+   "old": "0x919950",
+   "new": "0x12875e0",
+   "carried_new": null,
+   "kind": "code",
+   "status": "lost",
+   "function": "none (48 bytes from the RVA)",
+   "accepted": "found by unique byte windows in the whole .text (code moved); 32/32 instructions aligned",
+   "used_by": [
+    "render_vehicle.actor_set_bounds_rva"
+   ]
+  },
+  {
+   "old": "0x924580",
+   "new": "0x12922e0",
+   "carried_new": null,
+   "kind": "code",
+   "status": "lost",
+   "function": "924580",
+   "accepted": "found by unique byte windows (moved); 25/25 aligned, pdata start",
+   "used_by": [
+    "render_vehicle.ai_publish_bounds_rva"
+   ]
+  },
+  {
+   "old": "0x9561b0",
+   "new": "0x12bfbd0",
+   "carried_new": "0x91e5bf",
+   "kind": "code",
+   "status": "weak",
+   "votes": "1/26",
+   "function": "9561B0",
+   "body": "89 differing instruction lines",
+   "accepted": "found by unique byte windows (moved); 57/57 aligned; a caller (0xB26D07 -> 0xA95F27) calls it",
+   "used_by": [
+    "render_vehicle.model_set_placement_rva"
+   ]
+  },
+  {
+   "old": "0x956290",
+   "new": "0x12bfcb0",
+   "carried_new": "0x8bc5c2",
+   "kind": "code",
+   "status": "weak",
+   "votes": "2/28",
+   "function": "956290",
+   "body": "101 differing instruction lines",
+   "accepted": "found by unique byte windows (moved); 61/61 aligned",
+   "used_by": [
+    "render_vehicle.model_get_placement_rva"
+   ]
+  },
+  {
+   "old": "0x95bef0",
+   "new": "0x12c5970",
+   "carried_new": null,
+   "kind": "code",
+   "status": "lost",
+   "function": "95BEF0",
+   "accepted": "found by unique byte windows (moved); 31/31 aligned",
+   "used_by": [
+    "render_vehicle.parked_publish_bounds_rva"
+   ]
+  },
+  {
+   "old": "0x978f50",
+   "new": "0x12ed230",
+   "carried_new": null,
+   "kind": "code",
+   "status": "lost",
+   "function": "978F50",
+   "accepted": "found by unique byte windows (moved); 180/180 aligned; xref rule agrees",
+   "used_by": [
+    "render_vehicle.model_bounds_in_actor_basis_rva"
+   ]
+  },
+  {
+   "old": "0xa3d5ae",
+   "new": "0x9af0de",
+   "kind": "code",
+   "status": "weak",
+   "votes": "17/36",
+   "function": "A3D5A0",
+   "body": "2 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers; window clean",
+   "used_by": [
+    "render_probe.cpp:26"
+   ]
+  },
+  {
+   "old": "0xc75570",
+   "new": "0xbc36c0",
+   "kind": "code",
+   "status": "changed",
+   "votes": "16/27",
+   "function": "C75570",
+   "body": "1 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "parallel_loop.hpp:17",
+    "parallel_passes.cpp:19",
+    "parallel_passes_test.cpp:210"
+   ]
+  },
+  {
+   "old": "0x1465260",
+   "new": "0x1498990",
+   "kind": "code",
+   "status": "weak",
+   "votes": "6/84",
+   "function": "14651F0",
+   "body": "11 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:33"
+   ]
+  },
+  {
+   "old": "0x1473e60",
+   "new": "0x14a7550",
+   "kind": "code",
+   "status": "weak",
+   "votes": "182/483",
+   "function": "1473880",
+   "body": "11 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:29"
+   ]
+  },
+  {
+   "old": "0x1475c90",
+   "new": "0x14a9340",
+   "kind": "code",
+   "status": "changed",
+   "votes": "74/106",
+   "function": "1475C90",
+   "body": "3 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers (snowymoon patch site)",
+   "used_by": [
+    "render_parallel.closure_rvas[2]",
+    "pass_commands.cpp:178",
+    "proxy_passes.cpp:66",
+    "proxy_passes.cpp:283"
+   ]
+  },
+  {
+   "old": "0x1477f70",
+   "new": "0x14ab5e0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "1/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "pass_commands.cpp:177"
+   ]
+  },
+  {
+   "old": "0x147aa70",
+   "new": "0x14ae100",
+   "kind": "code",
+   "status": "weak",
+   "votes": "41/179",
+   "function": "147A950",
+   "body": "8 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:39"
+   ]
+  },
+  {
+   "old": "0x150af70",
+   "new": "0x153e870",
+   "kind": "code",
+   "status": "changed",
+   "votes": "40/52",
+   "function": "150AF70",
+   "body": "1 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[10]",
+    "pool_guard.hpp:17"
+   ]
+  },
+  {
+   "old": "0x151bb90",
+   "new": "0x154f4e0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "5/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "1 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "pool_guard.cpp:29"
+   ]
+  },
+  {
+   "old": "0x151ddb0",
+   "new": "0x1551700",
+   "kind": "code",
+   "status": "weak",
+   "votes": "5/17",
+   "function": "151DDB0",
+   "body": "2 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "core.cpp:773",
+    "parallel_passes.hpp:19"
+   ]
+  },
+  {
+   "old": "0x160b8f0",
+   "new": "0x163cbb0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "5/5",
+   "function": "160B840",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:39"
+   ]
+  },
+  {
+   "old": "0x160e7c0",
+   "new": "0x163f9e0",
+   "carried_new": "0x163f9f0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "9/165",
+   "function": "160E7C0",
+   "body": "217 differing instruction lines",
+   "accepted": "pdata start (tool 0x163F9F0 is inside); body changed (Stage B)",
+   "used_by": [
+    "render_parallel.closure_rvas[3]",
+    "pool_guard.cpp:32",
+    "pool_guard.cpp:316",
+    "pool_guard.hpp:22"
+   ]
+  },
+  {
+   "old": "0x160eb80",
+   "new": "0x163fdb0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "9/165",
+   "function": "160E7C0",
+   "body": "217 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py)",
+   "used_by": [
+    "pool_guard.cpp:29"
+   ]
+  },
+  {
+   "old": "0x160ed40",
+   "new": "0x163ff70",
+   "carried_new": null,
+   "kind": "code",
+   "status": "lost",
+   "function": "160ED40",
+   "accepted": "all 4 references (2 calls, 2 jumps) aligned and point here",
+   "used_by": [
+    "render_parallel.closure_rvas[4]"
+   ]
+  },
+  {
+   "old": "0x160ee40",
+   "new": "0x1640080",
+   "kind": "code",
+   "status": "changed",
+   "votes": "131/150",
+   "function": "160EE40",
+   "body": "2 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[5]"
+   ]
+  },
+  {
+   "old": "0x160f3b0",
+   "new": "0x16405f0",
+   "kind": "code",
+   "status": "changed",
+   "votes": "24/37",
+   "function": "160F3B0",
+   "body": "4 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_parallel.closure_rvas[6]"
+   ]
+  },
+  {
+   "old": "0x1612080",
+   "new": "0x16432e0",
+   "kind": "code",
+   "status": "changed",
+   "votes": "7/14",
+   "function": "1612080",
+   "body": "1 differing instruction lines",
+   "accepted": "aligned instruction by instruction with the 1.61.1.9 body (scratch cmp.py); no displacement change apart from data moves and assert line numbers",
+   "used_by": [
+    "render_probe.cpp:25"
+   ]
+  },
+  {
+   "old": "0x166d2f0",
+   "new": "0x16a0800",
+   "carried_new": "0x169e990",
+   "kind": "code",
+   "status": "weak",
+   "votes": "21/139",
+   "function": "166CEA0",
+   "body": "52 differing instruction lines",
+   "accepted": "1.61.1.1 address of the pass callback that calls draw_items (1.61.1.9 0x166F120, 410 bytes); 0x16A0800 is 409+1 bytes with 90/90 normalized instructions equal; its call of draw_items 0x2E7380 is at 0x16A095A",
+   "used_by": [
+    "pool_guard.cpp:33"
+   ]
+  },
+  {
+   "old": "0x1d1890d",
+   "new": "0x1d4c4fd",
+   "kind": "code",
+   "status": "ok",
+   "votes": "120/196",
+   "function": "1D18900",
+   "body": "same",
+   "used_by": [
+    "core.cpp:404"
+   ]
+  },
+  {
+   "old": "0x21ed5b8",
+   "new": "0x223c888",
+   "kind": "data",
+   "status": "vtable-disagrees",
+   "votes": "3/3",
+   "vtable": "1/2 slots correspond, first 0 in a row",
+   "accepted": "6/6 referencing instructions aligned to 0x223C888; slots 0/1 map to 0x197F40/0x198020",
+   "used_by": [
+    "render_parallel.parallel_loop_vtable_rva",
+    "parallel_passes.cpp:21"
+   ]
+  },
+  {
+   "old": "0x21fe2e0",
+   "new": "0x224d6f0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "6/6",
+   "vtable": "15/128 slots correspond, first 5 in a row",
+   "used_by": [
+    "render_pass_camera.wrapper_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x21fe830",
+   "new": "0x224dbc8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "6/6",
+   "vtable": "26/41 slots correspond, first 4 in a row",
+   "used_by": [
+    "render_parallel.storage_vtable_rva",
+    "parallel_passes.cpp:18"
+   ]
+  },
+  {
+   "old": "0x22138d8",
+   "new": "0x2262bf8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "2/2",
+   "vtable": "94/115 slots correspond, first 8 in a row",
+   "used_by": [
+    "render_parallel.device_vtable_rva",
+    "parallel_passes.cpp:18"
+   ]
+  },
+  {
+   "old": "0x2224108",
+   "new": "0x22736c8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "2/2",
+   "vtable": "44/54 slots correspond, first 6 in a row",
+   "used_by": [
+    "render_vehicle.model_component_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x2224250",
+   "new": "0x2273810",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "vtable": "12/13 slots correspond, first 6 in a row",
+   "used_by": [
+    "render_pass_camera.camera_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x22e0958",
+   "new": "0x2416be8",
+   "carried_new": "0x232fca0",
+   "kind": "data",
+   "status": "vtable-lost",
+   "votes": "2/3 near",
+   "accepted": "the only reference (constructor 0x974E10 -> 0x12E9310, 77/77 aligned) loads it; 20/22 slots map",
+   "used_by": [
+    "render_vehicle.model_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x23f6928",
+   "new": "0x244af08",
+   "kind": "data",
+   "status": "vtable-disagrees",
+   "votes": "1/1",
+   "vtable": "2/64 slots correspond, first 2 in a row",
+   "accepted": "the aligned reference 0x1475A9A -> 0x14A914A loads 0x244AF08; slot 1 = 0x14AB5E0 (carried 0x1477F70), slot 2 +0x10",
+   "used_by": [
+    "render_pass_camera.inner_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x23f7898",
+   "new": "0x244bf88",
+   "kind": "data",
+   "status": "vtable-disagrees",
+   "votes": "2/2",
+   "vtable": "27/65 slots correspond, first 1 in a row",
+   "accepted": "both references (0x148227F, 0x14824BA) aligned to 0x244BF88; 5/7 slots map",
+   "used_by": [
+    "render_pass_camera.deferred_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x2507448",
+   "new": "0x255c400",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "vtable": "84/128 slots correspond, first 84 in a row",
+   "used_by": [
+    "vehicle_physics.backend_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x2738a78",
+   "new": "0x279a2c8",
+   "carried_new": "0x279a208",
+   "kind": "data",
+   "status": "section-only",
+   "accepted": "both references in 0x1DEBxx aligned to 0x279A2C8 (tool's section-only 0x279A208 wrong); xref rule agrees",
+   "used_by": [
+    "render_pass_camera.batch_pool_rva"
+   ]
+  },
+  {
+   "old": "0x304c320",
+   "new": "0x30b04a0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "14/14",
+   "used_by": [
+    "render_parallel.worker_count_rva",
+    "parallel_passes.cpp:21"
+   ]
+  },
+  {
+   "old": "0x304e848",
+   "new": "0x30b29c8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "3/3",
+   "used_by": [
+    "pool_guard.cpp:13"
+   ]
+  },
+  {
+   "old": "0x3050c70",
+   "new": "0x30b4df0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "57/57",
+   "used_by": [
+    "render_graph.manager_rva",
+    "pass_commands.cpp:403"
+   ]
+  },
+  {
+   "old": "0x363fcf0",
+   "new": "0x363f9b0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "51/51",
+   "used_by": [
+    "render_probe.cpp:454",
+    "render_probe.cpp:479",
+    "render_probe.cpp:735"
+   ]
+  },
+  {
+   "old": "0x363fd18",
+   "new": "0x363f9d8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "55/55",
+   "used_by": [
+    "proxy_passes.cpp:63",
+    "proxy_passes.cpp:271"
+   ]
+  },
+  {
+   "old": "0x363fe38",
+   "new": "0x363faf8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "used_by": [
+    "pool_guard.cpp:378",
+    "pool_guard.cpp:384"
+   ]
+  },
+  {
+   "old": "0x363fe40",
+   "new": "0x363fb00",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "used_by": [
+    "pool_guard.cpp:383"
+   ]
+  },
+  {
+   "old": "0x3682920",
+   "new": "0x36e7cf8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "52/52",
+   "used_by": [
+    "render_graph.renderer_pointer_rva",
+    "render_parallel.device_pointer_rva",
+    "parallel_passes.cpp:18"
+   ]
+  },
+  {
+   "old": "0x36ad978",
+   "new": "0x3713158",
+   "kind": "data",
+   "status": "ok",
+   "votes": "52/52",
+   "used_by": [
+    "render_parallel.task_table_rva",
+    "parallel_passes.cpp:21"
+   ]
+  },
+  {
+   "old": "0x36af7c8",
+   "new": "0x3714fb0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "53/53",
+   "used_by": [
+    "controller_pointer_rva",
+    "camera_rig.cpp:30",
+    "camera_rig.cpp:246",
+    "camera_rig.cpp:385"
+   ]
+  },
+  {
+   "old": "0x36af818",
+   "new": "0x3715000",
+   "kind": "data",
+   "status": "ok",
+   "votes": "46/46",
+   "used_by": [
+    "render_vehicle.traffic_pointer_rva"
+   ]
+  }
+ ]
+}

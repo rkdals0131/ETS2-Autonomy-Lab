@@ -111,6 +111,36 @@ void ring_flags() {
     image.set<int32_t>(L::ring_count,20);image.ring(19,0x4000);
     gate.bind(Owner::sensor,0x4000,false);CHECK(image.skip(19));
 }
+// v2.5.15 push (research/snowymoon/v2.5.15.md §4.1): the same camera pushed again
+// overwrites the last entry with the new key and a cleared skip flag, and the
+// count stays. The gate must scan again and flag it.
+void ring_overwrite_rescans() {
+    Image image;Gate gate;CHECK(gate.arm(image.environment(),allow));
+    const auto pushes=[&](int index,uint32_t n) {image.set<uint32_t>(L::ring_pushes+index*L::ring_stride,n);};
+    image.set<int32_t>(L::ring_count,2);image.ring(0,0xAAAA);image.ring(1,0x1000);pushes(0,1);pushes(1,1);
+    gate.bind(Owner::sensor,0x1000,false);CHECK(image.skip(1));CHECK(gate.counters().ring_flagged==1);
+    // The overwrite: key of the pass again, skip back to 0, push count 2, count unchanged.
+    image.set<uint8_t>(L::ring_skip+1*L::ring_stride,0);pushes(1,2);
+    gate.bind(Owner::sensor,0x1000,false);CHECK(image.skip(1));CHECK(gate.counters().ring_flagged==2);
+    // Nothing changed since: no rescan, no flag counted.
+    gate.bind(Owner::sensor,0x1000,false);CHECK(gate.counters().ring_flagged==2);
+    // The entries' fields sit where the new push writes them (0x84530: key +8, position +0x10, pushes +0xE0, skip +0xEC).
+    static_assert(L::ring_keys-8==0xC79080 && L::ring_position-L::ring_keys==8 && L::ring_pushes-L::ring_keys==0xD8 && L::ring_skip-L::ring_keys==0xE4);
+}
+void pinned_build() {
+    // research/snowymoon/v2.5.15.md §1: the 2026-11-21 build; the 2026-10-22 one is refused.
+    CHECK(std::strcmp(L::sha256,"eacf5af9c08d51281f3e0c5d86e6d2bbe021a066dc275d964e8c43c1a00a0372")==0);
+    static_assert(L::expected_version==0x3E);
+    Image image;auto e=image.environment();
+    e.sha256="d819c16805a9a0ca17f34ef46cc445c5847f32308d10e69bf08f3c1b4779f4dc";
+    CHECK(precheck(e,allow).find("sha256")!=std::string::npos);
+    // Every data field the gate touches lies inside the image the test maps.
+    for(const auto rva:{L::aa_copy,L::frame_copy,L::frame_source,L::record_frame,L::aa_source,L::installed,L::version,L::state_machine,
+                        L::ring_count,L::ring_cursor,L::current_record,L::flag_a,L::flag_b})
+        CHECK(rva+8<=image.memory.size());
+    CHECK(L::records+L::record_count*L::record_stride<=image.memory.size());
+    CHECK(L::ring_pushes+(L::ring_capacity-1)*L::ring_stride+4<=image.memory.size());
+}
 void nonidle_state_counted() {
     Image image;Gate gate;CHECK(gate.arm(image.environment(),allow));
     image.set<int32_t>(L::state_machine,2);gate.bind(Owner::sensor,1,false);
@@ -168,7 +198,7 @@ void trace_reads_only() {
 
 int main() {
     precheck_branches();unarmed_is_inert();zero_then_restore_configured_value();
-    recopy_first_so_the_proxy_does_not_overwrite();ring_flags();nonidle_state_counted();
+    recopy_first_so_the_proxy_does_not_overwrite();ring_flags();ring_overwrite_rescans();pinned_build();nonidle_state_counted();
     disarm_restores_open_span();state_change_trips_the_gate();trace_reads_only();
     std::puts(failures?"proxy gate test FAILED":"proxy gate test passed");
     return failures?1:0;

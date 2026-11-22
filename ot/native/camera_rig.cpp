@@ -27,7 +27,7 @@ bool chassis_pose(uintptr_t interior,Placement& pose) noexcept {
        !read_memory(vehicle+0x38,state) || !state || !read_memory(state,mode)) return false;
     if(mode==2 || mode==3) return read_memory(state+0x10,pose);
     if(mode!=1 || !read_memory(state+8,handle) || (handle>>56)==0xff ||
-       !read_memory(base+0x36AF7C8,controller) || !controller ||
+       !read_memory(base+0x3714FB0,controller) || !controller ||
        !read_memory(controller+0x3260,manager) || !manager ||
        !read_memory(manager+8,buffers) || !buffers ||
        !read_memory(buffers+8,placements) || !placements ||
@@ -42,9 +42,11 @@ bool cabin_pose(uintptr_t interior,Placement& pose) noexcept {
     // The engine has already composed body interpolation and cabin suspension
     // into this parent, before applying the driver's head pose. Model-local
     // positions use neutral chassis axes/origin, as do native mirror locators.
-    // 1.61.1.9 moved the vehicle fields from 0x690 up by 0x28 (0x1098 before).
+    // 1.61.1.9 moved the vehicle fields from 0x690 up by 0x28 (0x1098 before);
+    // 1.62.3.3 moved this one back to 0x1098 (0x5442C0 -> 0x550010 reads
+    // [vehicle+0x1098] where 1.61.1.9 read +0x10C0; +0x118 and +0x4D4 unchanged).
     return read_memory(interior+0x118,vehicle) && vehicle &&
-        read_memory(vehicle+0x10C0,camera) && camera && read_memory(camera+0x4d4,pose);
+        read_memory(vehicle+0x1098,camera) && camera && read_memory(camera+0x4d4,pose);
 }
 }
 
@@ -65,6 +67,10 @@ json CameraRig::configure(const json& request) {
         config->proxy_record=reinterpret_cast<const uint32_t*>(proxy.base+proxy::Layout::record_frame);
     }
     config->pause_without_mirrors=request.value("pause_without_mirrors",config->proxy_aa!=nullptr);
+    // Off by default (2026-10-24): the proxy also skips its frame camera record
+    // in ordinary driving, so this rested the sensors for minutes.
+    config->pause_without_record=request.value("pause_without_record",false);
+    config->head_out_m=request.value("head_out_m",0.0);
     last_render_mask_=0;
     for(const auto& item:request.at("views")) {
         const int slot=item.at("slot").get<int>();
@@ -117,7 +123,9 @@ json CameraRig::status() {
         {"private_outputs",config && config->private_outputs},{"private_ready",private_ready_.load()},
         {"capture_warmup",config && config->capture_warmup},
         {"native_mirrors",!config || config->native_mirrors},{"native_suppressed",native_suppressed_.load()},
-        {"pause_without_mirrors",config && config->pause_without_mirrors},{"mirrorless_skips",mirrorless_skips_.load()},{"recordless_skips",recordless_skips_.load()},
+        {"pause_without_mirrors",config && config->pause_without_mirrors},{"mirrorless_skips",mirrorless_skips_.load()},{"pause_without_record",config && config->pause_without_record},{"recordless_skips",recordless_skips_.load()},
+        {"head_out_m",config?config->head_out_m:0.0},{"head_out_skips",head_out_skips_.load()},
+        {"head_cabin_xyz",{head_cabin_[0].load(),head_cabin_[1].load(),head_cabin_[2].load()}},
         {"free_engine_slots",free_slots_.load()},{"slot_map",slot_map()},
         {"in_flight",in_flight()},{"pending_graphs",graphs_.load()},{"unavailable",unavailable_.load()},{"views",views},
         {"source","private submission copy; persistent mirror fields unchanged"}};
@@ -135,7 +143,8 @@ std::array<uint8_t,9> CameraRig::slot_map() const noexcept {
     for(unsigned slot=0;slot<9;++slot) map[slot]=static_cast<uint8_t>(view_of(slot));
     return map;
 }
-void CameraRig::select(safetyhook::Context& context,uint32_t capture_mask,uint32_t warmup_mask,uint64_t present_id) noexcept {
+void CameraRig::select(safetyhook::Context& context,uint32_t capture_mask,uint32_t warmup_mask,uint64_t present_id,
+                       const std::array<double,3>* head) noexcept {
     auto config=configuration_.load();
     if(!config) return;
     if(!config->private_outputs) {
@@ -161,20 +170,32 @@ void CameraRig::select(safetyhook::Context& context,uint32_t capture_mask,uint32
     context.r12&=~free;
     if(config->pause_without_mirrors && (!config->proxy_aa || *config->proxy_aa)) {
         if(!native) {++mirrorless_skips_;last_render_mask_=0;return;}
-        // docs/28 §11.23: with the driver's head out of the cab the proxy
-        // records no frame camera (no camera passes its |m[11]| > 2 test);
-        // frames that still carry sensor views then cost ~0.5 s in its final
-        // pass. Sensor views rest until 30 frames after the last such frame.
+        // docs/28 §11.23 (opt-in): frames where the proxy records no frame
+        // camera preceded its ~0.5 s final pass with the head out of the cab,
+        // but ordinary driving skips the record too. Sensor views rest until
+        // 30 frames after the last such frame.
         // The proxy's frame number moves at Present on the render thread, so
         // compare with the previous selection: the frame moved on and the
         // record did not (2026-10-24: comparing the two values directly
         // misread most driving frames as record-less).
-        if(config->proxy_record) {
+        if(config->pause_without_record && config->proxy_record) {
             const auto record=*config->proxy_record,frame=*config->proxy_frame;
             if(record==seen_record_ && frame!=seen_frame_) recordless_at_=present_id;
             seen_record_=record;seen_frame_=frame;
         }
         if(present_id<recordless_at_.load()+30) {++recordless_skips_;last_render_mask_=0;return;}
+        // docs/28 §11.24: the blow-up came with the driver's head out of the
+        // cab window. Measure the head in the cabin frame and rest the sensor
+        // views until 30 frames after it was last outside.
+        Placement body{};
+        if(head && cabin_pose(context.r14-0x13A8,body)) {
+            const Q q{body.w,body.qx,body.qy,body.qz};
+            const V relative{(*head)[0]-(body.cx*512.0+body.x),(*head)[1]-body.y,(*head)[2]-(body.cz*512.0+body.z)};
+            const auto local=rotate(conjugate(q),relative);
+            for(unsigned i=0;i<3;++i) head_cabin_[i].store(static_cast<float>(local[i]),std::memory_order_relaxed);
+            if(config->head_out_m>0 && std::abs(local[0])>config->head_out_m) head_out_at_=present_id;
+        }
+        if(config->head_out_m>0 && present_id<head_out_at_.load()+30) {++head_out_skips_;last_render_mask_=0;return;}
     }
     if(!config->native_mirrors && native) {++native_suppressed_;context.r12&=~native;}
     for(auto bits=context.r12;bits;bits&=bits-1) ++native_applied_[std::countr_zero(bits)];
@@ -222,7 +243,7 @@ bool CameraRig::engine_slots(uintptr_t cameras,EngineSlots& slots) noexcept {
     uintptr_t controller{};
     const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if(!read_memory(cameras,slots.cameras) || slots.cameras.size!=9 ||
-       !read_memory(base+0x36AF7C8,controller) || !controller ||
+       !read_memory(base+0x3714FB0,controller) || !controller ||
        !read_memory(controller+0xA8,slots.drawables) || slots.drawables.size!=9 ||
        !copy_memory(slots.cameras.data,slots.camera.data(),sizeof(slots.camera)) ||
        !copy_memory(slots.drawables.data,slots.drawable.data(),sizeof(slots.drawable))) return false;
@@ -305,11 +326,11 @@ void CameraRig::begin(safetyhook::Context& context) noexcept {
     }
     uintptr_t vtable{},convert{};
     if(!read_memory(context.rbx,vtable) || !read_memory(vtable+0x88,convert) ||
-       convert!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x8807a0 ||
+       convert!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x86fb70 ||
        !copy_memory(context.rbx,submission.bytes.data(),submission.bytes.size())) {++unavailable_;return;}
     const auto cx=std::floor(position[0]/512.0),cz=std::floor(position[2]/512.0);
     if(cx<-32768 || cx>32767 || cz<-32768 || cz>32767) {++unavailable_;return;}
-    // 0x8807A0 composes the native quaternion with a Z half-turn, then the
+    // 0x86FB70 composes the native quaternion with a Z half-turn, then the
     // camera component builds its inverse view. Cancel that half-turn here:
     // +X right, +Y up, -Z forward, without a reflected/upside-down sensor view.
     rotation=multiply(rotation,{0,0,0,1});
@@ -334,10 +355,12 @@ void CameraRig::end(safetyhook::Context& context) noexcept {
 void CameraRig::dimensions(safetyhook::Context& context) noexcept {
     uintptr_t caller{};
     if(!read_memory(context.rsp,caller) ||
-       caller!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x4d47d8) return;
+       caller!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x4dfe5f) return;
     const auto config=configuration_.load();
     if(!config) return;
-    const auto engine_slot=static_cast<uint32_t>(context.rdi);
+    // The caller's mirror slot index: 1.62.3.3 keeps it in esi (0x4DFD33 mov esi,eax;
+    // cmp rsi,[rcx+0x10] at 0x4DFE8A), where 1.61.1.9 kept it in edi (0x4D46A3, 0x4D4804).
+    const auto engine_slot=static_cast<uint32_t>(context.rsi);
     const auto slot=config->private_outputs?view_of(engine_slot):engine_slot;
     if(slot>=9 || !config->views[slot].enabled) return;
     const auto& size=config->views[slot].resolution;
@@ -346,7 +369,7 @@ void CameraRig::dimensions(safetyhook::Context& context) noexcept {
 void CameraRig::ego_parts(safetyhook::Context& context) noexcept {
     uintptr_t caller{};
     static const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if(!read_memory(context.rsp+0x48,caller) || (caller!=base+0x647129 && caller!=base+0x6471B7)) return;
+    if(!read_memory(context.rsp+0x48,caller) || (caller!=base+0x63BC69 && caller!=base+0x63BCF7)) return;
     const auto config=configuration_.load();
     if(!config || !config->ego_full_model) return;
     uintptr_t mask{},controller{},actor{},vehicle{};
@@ -359,7 +382,7 @@ void CameraRig::ego_parts(safetyhook::Context& context) noexcept {
     // camera slots owned by this rig. Other models and normal mirrors keep
     // their native per-mirror subsets. No model/camera memory is changed.
     if(!read_memory(context.r8+0x18,mask) || !(mask&sensor_mask) ||
-       !read_memory(base+0x36AF7C8,controller) || !controller ||
+       !read_memory(base+0x3714FB0,controller) || !controller ||
        !read_memory(controller+0x31B0,actor) || !actor ||
        !read_memory(actor+0x18,vehicle) || context.rsi!=vehicle) return;
     context.rflags&=~uintptr_t{0x40}; // ZF=0: use the engine's full-list path.

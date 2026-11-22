@@ -1,7 +1,12 @@
 """Carry pinned image RVAs from an analyzed game build to a newer one.
 
-  py -3 research/rebase_rvas.py --old-version 1.61.1.1 --new-version 1.61.1.9 [--analyzed] [rva ...]
-  py -3 research/rebase_rvas.py --new-version 1.61.1.9 --write [--accept 646DC9=reason ...]
+  py -3 research/rebase_rvas.py --old-version 1.61.1.9 --new-version 1.62.3.3 [--analyzed] [rva ...]
+  py -3 research/rebase_rvas.py --old-version 1.61.1.9 --new-version 1.62.3.3 --write [--accept 646DC9=reason ...]
+
+--old-version defaults to the newest ot/schema/<version> below --new-version (printed
+first); pass it explicitly. Hex literals in ot/native that are not game RVAs (sizes,
+snowymoon dxgi.dll RVAs, earlier-build addresses kept as names) are listed with their
+reason in research/rebase_not_rvas.json and are neither carried nor rewritten.
 
 The old build is read from its Ghidra project dump (research/ghidra/ghidra.py image,
 which keeps the bytes after Steam has replaced the executable) and its function list
@@ -498,11 +503,43 @@ def schema_rvas(path):
     return found
 
 
+NOT_RVAS = ROOT / "research" / "rebase_not_rvas.json"
+
+
+def not_rva_spans(path, text):
+    """Character spans of text in ot/native that hold hex literals which are not game RVAs.
+
+    research/rebase_not_rvas.json lists, per file, exact text snippets (sizes, RVAs
+    inside the snowymoon dxgi.dll, addresses of an earlier build kept as names) with
+    the reason. Literals inside these snippets are neither carried nor rewritten. A
+    listed snippet that no longer occurs is an error, so the list cannot go stale."""
+    spans = []
+    for entry in json.loads(NOT_RVAS.read_text(encoding="utf-8"))["entries"]:
+        if entry["file"] != path.name:
+            continue
+        hits = [m.span() for m in re.finditer(re.escape(entry["text"]), text)]
+        if not hits:
+            raise SystemExit(f"{NOT_RVAS.name}: {entry['file']}: {entry['text']!r} not found")
+        spans.extend(hits)
+    return spans
+
+
+def masked(path, text):
+    """text with the not-RVA snippets blanked (same length, line breaks kept)."""
+    chars = list(text)
+    for start, end in not_rva_spans(path, text):
+        for i in range(start, end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
 def native_rvas(image):
     """RVA-looking literals (0x100000 and up, inside the image) in ot/native, by file:line."""
     found = {}
     for path in sorted((ROOT / "ot" / "native").glob("*.[ch]pp")):
-        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        text = masked(path, path.read_text(encoding="utf-8", errors="replace"))
+        for n, line in enumerate(text.splitlines(), 1):
             for literal in re.findall(r"\b0x[0-9A-Fa-f]{6,7}\b", line):
                 value = int(literal, 16)
                 if 0x100000 <= value < len(image.data) and image.section(value):
@@ -510,8 +547,45 @@ def native_rvas(image):
     return found
 
 
+def signature_sites(text):
+    """(label, adjustment, rva, (start, end) of the byte tokens) per find_target() signature.
+
+    Three forms are recognized: find_target(array,adjustment,constant_rva) with a
+    std::array<uint8_t,N> array and a *_rva constant; the Site table
+    {"name",0xRVA,{bytes}} that find_target(sites[i].signature,0,sites[i].rva) walks;
+    and the parallel arrays slice_rvas / slice_signatures of
+    find_target(slice_signatures[i],0,slice_rvas[i]). Any other find_target call is
+    refused, so a new form cannot be skipped silently."""
+    constants = {m[1]: int(m[2], 16) for m in re.finditer(r"\b(\w+_rva)=(0x[0-9A-Fa-f]+)", text)}
+    arrays = {m[1]: m for m in re.finditer(r"std::array<uint8_t,\d+> (\w+)=\{([^}]*)\}", text)}
+    out = []
+    for call in re.finditer(r"find_target\(([^;]*?)\)(?=[,;)])", text):
+        args = call[1]
+        named = re.fullmatch(r"(\w+),(\d+),(\w+)", args)
+        if named:
+            name, adjustment, rva_name = named[1], int(named[2]), named[3]
+            if name not in arrays or rva_name not in constants:
+                raise SystemExit(f"cannot resolve find_target({args})")
+            out.append((name, adjustment, constants[rva_name], arrays[name].span(2)))
+        elif args == "sites[i].signature,0,sites[i].rva":
+            for m in re.finditer(r'\{"([^"]*)",(0x[0-9A-Fa-f]+),\{([^}]*)\}\}', text):
+                out.append((f"sites[{m[1]}]", 0, int(m[2], 16), m.span(3)))
+        elif args == "slice_signatures[i],0,slice_rvas[i]":
+            rvas = re.search(r"slice_rvas=\{([^}]*)\}", text)
+            table = re.search(r"slice_signatures=\{\{(.*?)\}\};", text, re.DOTALL)
+            rows = list(re.finditer(r"\{([^{}]*)\}", table[1]))
+            values = [int(v, 16) for v in rvas[1].split(",")]
+            if len(rows) != len(values):
+                raise SystemExit("slice_rvas and slice_signatures differ in length")
+            for i, (m, value) in enumerate(zip(rows, values)):
+                out.append((f"slice_signatures[{i}]", 0, value, (table.start(1) + m.start(1), table.start(1) + m.end(1))))
+        elif "std::span" not in args:
+            raise SystemExit(f"unrecognized find_target({args})")
+    return out
+
+
 def carry_signatures(old, new, by_old, usable):
-    """Byte signatures checked by find_target(signature, adjustment, rva) in ot/native.
+    """Byte signatures checked by find_target() in ot/native (signature_sites).
 
     A signature may hold relative displacements, so after a move its bytes are
     re-read at the carried site. The old bytes must match the old image first, and
@@ -523,18 +597,15 @@ def carry_signatures(old, new, by_old, usable):
     for path in sorted((ROOT / "ot" / "native").glob("*.cpp")):
         newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
         text = path.read_text(encoding="utf-8")
-        constants = {m[1]: int(m[2], 16) for m in re.finditer(r"\b(\w+_rva)=(0x[0-9A-Fa-f]+)", text)}
-        arrays = {m[1]: m for m in re.finditer(r"std::array<uint8_t,\d+> (\w+)=\{([^}]*)\}", text)}
         edits = []
-        for call in re.finditer(r"find_target\((\w+),(\d+),(\w+)\)", text):
-            name, adjustment, rva_name = call[1], int(call[2]), call[3]
-            if name not in arrays or rva_name not in constants:
-                raise SystemExit(f"{path.name}: cannot resolve find_target({name},{adjustment},{rva_name})")
-            value = constants[rva_name]
+        for name, adjustment, value, span in signature_sites(text):
             r = by_new.get(value) or by_old.get(value)
+            if r is not None and "deferred" in r:
+                print(f"  {path.name}: {name} at {value:#x} deferred, signature kept")
+                continue
             if r is None or "new" not in r:
-                raise SystemExit(f"{path.name}: {rva_name}={value:#x} was not carried")
-            tokens = arrays[name][2].split(",")
+                raise SystemExit(f"{path.name}: {name} at {value:#x} was not carried")
+            tokens = text[span[0]:span[1]].split(",")
             pattern = bytes(int(t.strip(), 0) for t in tokens)
             old_start = r["old"] - adjustment
             if old.data[old_start:old_start + len(pattern)] != pattern:
@@ -546,11 +617,11 @@ def carry_signatures(old, new, by_old, usable):
                 raise SystemExit(f"{path.name}: carried {name} occurs {hits} times in the new image")
             if fresh != pattern:
                 # replace only the changed tokens, keeping their whitespace and line breaks
-                edits.append((arrays[name], [t.replace(t.strip(), f"0x{y:02X}") if x != y else t
-                                             for t, x, y in zip(tokens, pattern, fresh)]))
+                edits.append((span, [t.replace(t.strip(), f"0x{y:02X}") if x != y else t
+                                     for t, x, y in zip(tokens, pattern, fresh)]))
                 print(f"  {path.name}: {name} rewritten ({sum(a != b for a, b in zip(pattern, fresh))} bytes)")
-        for match, tokens in sorted(edits, key=lambda e: -e[0].start(2)):
-            text = text[:match.start(2)] + ",".join(tokens) + text[match.end(2):]
+        for span, tokens in sorted(edits, key=lambda e: -e[0][0]):
+            text = text[:span[0]] + ",".join(tokens) + text[span[1]:]
         if edits:
             path.write_text(text, encoding="utf-8", newline=newline)
             changed_files += 1
@@ -560,13 +631,35 @@ def carry_signatures(old, new, by_old, usable):
 def write_outputs(args, old, new, results):
     """ot/schema/<new>/fields.json and rebase.json, and the literals in ot/native."""
     by_old = {r["old"]: r for r in results}
-    accepted = {int(x, 16): reason for x, reason in (a.split("=", 1) if "=" in a else (a, "checked by hand")
-                                                      for a in args.accept)}
-    for rva, reason in accepted.items():
-        if rva not in by_old or "new" not in by_old[rva]:
-            raise SystemExit(f"--accept {rva:#x}: no carried result to accept")
+    # --accept OLD=REASON accepts the carried place; OLD@NEW=REASON replaces it with a
+    # place found by hand (the carried "new" of a changed function is only the
+    # function's most common byte-window shift, wrong past inserted code).
+    for item in args.accept:
+        key, reason = item.split("=", 1) if "=" in item else (item, "checked by hand")
+        old_text, _, new_text = key.partition("@")
+        rva = int(old_text, 16)
+        if rva not in by_old:
+            raise SystemExit(f"--accept {rva:#x}: not among the carried RVAs")
+        if new_text:
+            r = by_old[rva]
+            r["carried_new"] = r.get("new")
+            r["new"] = int(new_text, 16)
+            r["delta"] = r["new"] - rva
+        elif "new" not in by_old[rva]:
+            raise SystemExit(f"--accept {rva:#x}: no carried result to accept (give OLD@NEW=REASON)")
         by_old[rva]["accepted"] = reason
-    usable = lambda r: r["status"] == "ok" or "accepted" in r
+    # --defer OLD=REASON: not carried on purpose (a feature that refuses on this build);
+    # the literal and the schema value keep the old RVA and find_target signatures at it
+    # are left as they are, so the feature's own byte checks refuse on the new build.
+    for item in args.defer:
+        old_text, _, reason = item.partition("=")
+        rva = int(old_text, 16)
+        if rva not in by_old or not reason:
+            raise SystemExit(f"--defer {item}: unknown RVA or no reason")
+        r = by_old[rva]
+        r["carried_new"] = r.get("new")
+        r["new"], r["delta"], r["deferred"] = rva, 0, reason
+    usable = lambda r: r["status"] == "ok" or "accepted" in r or "deferred" in r
     blocking = [r for r in results if not usable(r) and not all(u.startswith("decomp/") for u in r["used_by"])]
     if blocking:
         for r in blocking:
@@ -615,8 +708,9 @@ def write_outputs(args, old, new, results):
         raise SystemExit("rewritten fields.json does not match the carried schema")
     target = schema_dir / args.new_version
     (target / "fields.json").write_text(text, encoding="utf-8", newline="")
-    keep = ("old", "new", "kind", "status", "votes", "function", "body", "vtable", "accepted", "used_by")
-    table = [{k: (f"{r[k]:#x}" if k in ("old", "new") else r[k]) for k in keep if k in r}
+    keep = ("old", "new", "carried_new", "kind", "status", "votes", "function", "body", "vtable", "accepted", "deferred",
+            "used_by")
+    table = [{k: (f"{r[k]:#x}" if k in ("old", "new", "carried_new") and r[k] is not None else r[k]) for k in keep if k in r}
              for r in results if not all(u.startswith("decomp/") for u in r["used_by"])]
     (target / "rebase.json").write_text(json.dumps({
         "from": args.old_version, "to": args.new_version, "tool": "research/rebase_rvas.py",
@@ -626,7 +720,7 @@ def write_outputs(args, old, new, results):
 
     # Guard against carrying twice: literals already holding new values are left alone.
     moved = {r["old"]: r["new"] for r in by_old.values() if "new" in r and r["new"] != r["old"] and usable(r)}
-    sources = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "ot" / "native").glob("*.[ch]pp"))
+    sources = "".join(masked(p, p.read_text(encoding="utf-8")) for p in (ROOT / "ot" / "native").glob("*.[ch]pp"))
     literals = {int(x, 16) for x in re.findall(r"\b0x[0-9A-Fa-f]{6,7}\b", sources)}
     olds, news = literals & set(moved), literals & (set(moved.values()) - set(moved))
     if news and olds:
@@ -638,8 +732,11 @@ def write_outputs(args, old, new, results):
     for path in sorted((ROOT / "ot" / "native").glob("*.[ch]pp")) if carry_literals else []:
         newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
         text = path.read_text(encoding="utf-8")
+        skip = not_rva_spans(path, text)
 
         def replace(match):
+            if any(s <= match.start() < e for s, e in skip):
+                return match[0]
             value = int(match[0], 16)
             r = by_old.get(value)
             if not r or "new" not in r or r["new"] == value or not usable(r):
@@ -714,7 +811,8 @@ def check_native_offsets(shifted, unchanged):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--old-version", default=LEGACY_VERSION)
+    parser.add_argument("--old-version", default=None,
+                        help="analyzed build to carry from; default: the newest ot/schema/<version> below --new-version")
     parser.add_argument("--new-version", required=True)
     parser.add_argument("--analyzed", action="store_true",
                         help="also compare every function decompiled for the old build (out/decomp/<rva>.c),"
@@ -725,10 +823,21 @@ def main():
     parser.add_argument("--write", action="store_true",
                         help="write ot/schema/<new>/fields.json and rebase.json and update the RVA literals in"
                              " ot/native; refused while an RVA in use is not ok")
-    parser.add_argument("--accept", action="append", default=[], metavar="RVA=REASON",
-                        help="treat this old RVA's carried result as checked (repeatable)")
+    parser.add_argument("--accept", action="append", default=[], metavar="RVA[@NEW]=REASON",
+                        help="treat this old RVA's carried result as checked, or with @NEW replace its place by one"
+                             " found by hand (repeatable)")
+    parser.add_argument("--defer", action="append", default=[], metavar="RVA=REASON",
+                        help="leave this old RVA uncarried on purpose (its feature refuses on the new build)")
     parser.add_argument("rvas", nargs="*", help="hex RVAs; default: schema and ot/native")
     args = parser.parse_args()
+    if args.old_version is None:
+        key = lambda v: tuple(int(x) for x in v.split("."))
+        older = [p.name for p in (ROOT / "ot" / "schema").iterdir()
+                 if re.fullmatch(r"\d+(\.\d+)+", p.name) and (p / "fields.json").exists() and key(p.name) < key(args.new_version)]
+        if not older:
+            raise SystemExit("no older schema to carry from; pass --old-version")
+        args.old_version = max(older, key=key)
+    print(f"carrying {args.old_version} -> {args.new_version}")
     old_dir = out_dir(args.old_version)
     old = Image((old_dir / "image.bin").read_bytes())
     expected = json.loads((ROOT / "ot" / "schema" / args.new_version / "game.json").read_text(encoding="utf-8"))["exe_sha256"]

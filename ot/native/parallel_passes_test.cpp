@@ -22,7 +22,7 @@ int failures=0;
 void check(bool ok,const char* what) {std::printf("%s %s\n",ok?"PASS":"FAIL",what);if(!ok) ++failures;}
 void check(bool ok,const std::string& what) {check(ok,what.c_str());}
 
-// A storage with small chunks; allocate() follows 0x28CEC0 (strict "<" bound,
+// A storage with small chunks; allocate() follows 0x294E40 (strict "<" bound,
 // a new record starts with used = n).
 struct FakeStorage {
     static constexpr uint64_t chunk=64;
@@ -56,10 +56,10 @@ std::vector<uint32_t> blob(uint32_t tag) {return {0xD,0x1000+tag,0x2000+tag,0x30
 
 void splice_order() {
     FakeStorage f;
-    f.append({0xD,1,2,3});                                  // front blob, before 0x226A00
+    f.append({0xD,1,2,3});                                  // front blob, before 0x22DFD0
     const auto splice=prepare_splice(f.storage);
     check(splice.usable && splice.k==4,"deferral records k after the front blob");
-    f.append({0xD,7,8,9});                                  // back blob written by 0x2271E0
+    f.append({0xD,7,8,9});                                  // back blob written by 0x22E7B0
     std::vector<uint32_t> tail,observed;
     const bool used=run_spliced(f.storage,splice,tail,
         [&]{f.append({0x14,5});f.append({0x14,6});f.append({4});},
@@ -156,7 +156,7 @@ void text_gate() {
 }
 // A task manager table like the engine's: [0] submit starts executors-1
 // threads that call the body, [3] wait runs one executor on the caller and
-// joins the rest (0x167F30 / 0x167E70 semantics).
+// joins the rest (0x16B700 / 0x16B640 semantics).
 std::vector<std::thread> fake_threads;
 void fake_submit(void*,ot::loop::EngineTask* task) {
     for(unsigned i=1;i<task->executors;++i) fake_threads.emplace_back([task]{task->body(task->capture,task);});
@@ -207,7 +207,7 @@ void engine_loop() {
         }
     }
     ot::loop::EngineTask task{};
-    check(reinterpret_cast<uintptr_t>(&task.body)-reinterpret_cast<uintptr_t>(&task)==0x40,"task body sits at +0x40 like 0xC75570");
+    check(reinterpret_cast<uintptr_t>(&task.body)-reinterpret_cast<uintptr_t>(&task)==0x40,"task body sits at +0x40 like 0xBC36C0");
 }
 void alternate() {
     using ot::passes::Summary;
@@ -310,10 +310,10 @@ void uniform_slice() {
     namespace u=ot::uniform;
     u::Segment real{7,0,0x10000000,0x50000000,0x1234};
     const auto view_engine=[](u::Segment& segment,uint64_t bytes,uintptr_t& gpu,uintptr_t& cpu) {
-        const auto offset=u::offset_of(segment);                        // 0x2E52CC-0x2E52E5
-        if(offset+bytes>u::segment_bytes) return false;                 // 0x2E52EC: would call 0x2E6B60
-        segment.cursor=offset+bytes;                                    // 0x2E530A
-        gpu=segment.gpu+offset;cpu=segment.cpu+offset;                  // 0x2E5317-0x2E5322
+        const auto offset=u::offset_of(segment);                        // 0x2ED913-0x2ED92C
+        if(offset+bytes>u::segment_bytes) return false;                 // 0x2ED933: would call 0x2EF1D0
+        segment.cursor=offset+bytes;                                    // 0x2ED951
+        gpu=segment.gpu+offset;cpu=segment.cpu+offset;                  // 0x2ED95E-0x2ED96C
         return true;
     };
     auto a=u::carve(real,0x10000);
@@ -334,7 +334,7 @@ void uniform_slice() {
 }
 // research/snowymoon/multicore.md §5.2.3: per-pass logs replayed in queue
 // order hand the proxy the same frame record and the same ring pushes in the
-// same order as the composer leaf handler 0x1A440 run serially, and leave the
+// same order as the composer leaf handler 0x1A4B0 run serially, and leave the
 // same state. Records and pushes are kept apart: they write different proxy
 // state, so their interleaving within a pass does not matter.
 void camera_replay() {
@@ -404,6 +404,33 @@ void camera_replay() {
     for(int i=0;i<6;++i) full.add_push({});
     check(full.pushes==r::PassLog::push_capacity && full.dropped==2,"pushes beyond the log capacity are counted as dropped");
 }
+// The bound on a worker join (loop::JoinWatch): a join that outlives it reports
+// once from a pool thread while every item still runs to its end; a join inside
+// it reports nothing, also after the bound would have expired.
+struct SlowRun {ot::loop::Loop loop;size_t slow=0;DWORD ms=0;std::atomic<size_t> done{0};};
+void slow_body(void* capture,void*) {
+    auto& run=*static_cast<SlowRun*>(capture);
+    ot::loop::run_items(run.loop,[&](size_t i) {if(i==run.slow) Sleep(run.ms);++run.done;});
+}
+void join_watch() {
+    struct Seen {std::atomic<int> reports{0};std::atomic<DWORD> thread{0};} seen;
+    ot::loop::JoinWatch watch([](void* context) noexcept {
+        auto& s=*static_cast<Seen*>(context);++s.reports;s.thread=GetCurrentThreadId();},&seen);
+    SlowRun slow;slow.loop.count=8;slow.loop.order=ot::loop::Order::concurrent;slow.slow=3;slow.ms=300;
+    const bool armed=watch.arm(50);
+    ot::loop::run_parallel_loop(fake_table,0x1234,4,"test",&slow,&slow_body);
+    const bool late=watch.disarm();
+    check(armed && late && seen.reports==1 && slow.done==8,"a join past its bound reports once and still records every item");
+    check(seen.thread!=0 && seen.thread!=GetCurrentThreadId(),"the report comes from a pool thread, not the waiting one");
+    SlowRun fast;fast.loop.count=8;fast.loop.order=ot::loop::Order::concurrent;
+    watch.arm(400);
+    ot::loop::run_parallel_loop(fake_table,0x1234,4,"test",&fast,&slow_body);
+    const bool early=watch.disarm();
+    Sleep(600);
+    check(!early && seen.reports==1 && fast.done==8,"a join within its bound reports nothing, also after the bound time");
+    watch.arm(20);watch.close();Sleep(60);
+    check(seen.reports==1,"close cancels a pending bound");
+}
 void longest_first() {
     const uint64_t expected[]={5,90,0,90,30};
     uint32_t order[5]{};
@@ -421,6 +448,7 @@ int main() {
     frame_arena();
     uniform_slice();
     camera_replay();
+    join_watch();
     longest_first();
     alternate();
     names();
