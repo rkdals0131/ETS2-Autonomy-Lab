@@ -119,8 +119,12 @@ int main(int argc,char** argv) {
         workers.start([&]{
             auto fixed=static_messages(rig,patterns,session,source.configuration());add_sensor_configuration(fixed,source.configuration());ros.publish(fixed);
             uint64_t diagnostic_time=0,last_stamp=0,last_frame=0,last_gnss_us=0;
+            std::shared_ptr<const StateSample> seen;
             while(workers.alive) {Packet packet{{{"session",session}}, {}};
-                if(const auto sample=source.latest()) {
+                // Wakes when StateSource stores a sample (the newest wins), or after 20 ms for the
+                // 1 Hz diagnostics and shutdown; the frame check skips a sample already sent.
+                seen=source.next(seen,20ms);
+                if(const auto& sample=seen) {
                     const auto& telemetry=sample->telemetry;
                     const auto frame=telemetry.at("frame_id").get<uint64_t>();
                     if(frame!=last_frame) {
@@ -130,10 +134,9 @@ int main(int argc,char** argv) {
                     }
                 }
                 if(ticks()-diagnostic_time>=1000) {add_diagnostics(packet,{{"stamp_us",last_stamp},{"sent_bundles",sent.load()},{"bytes",bytes_sent.load()},
-                    {"queue_dropped",dropped.load()},{"capture_active",capture_active.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
+                    {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"capture_active",capture_active.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
                     {"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}});diagnostic_time=ticks();}
-                if(!packet.data.empty()) ros.publish(packet);
-                std::this_thread::sleep_for(2ms);}
+                if(!packet.data.empty()) ros.publish(packet);}
         });
         workers.start([&]{std::unique_ptr<Mapping> mapping;Bytes bytes;GpuReadback gpu;while(workers.alive) {
             std::unique_lock access(capture_access);
@@ -202,13 +205,14 @@ int main(int argc,char** argv) {
                     {"last_reason",[&]{std::lock_guard lock(overlay_mutex);return overlay_reason;}()}}},
                 {"encoded_bundles",encoded.load()},{"encoded_bytes",encoded_bytes.load()},
                 {"camera_hz",camera_hz},{"lidar_hz",lidar_hz},
-                {"queue_dropped",dropped.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
+                {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
                 {"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}}.dump()<<std::endl;report=ticks();}
             std::this_thread::sleep_for(20ms);
         }
         workers.stop();
         if(workers.fatal && source.game_session_changed()) throw GameSessionChanged("Relay session ended: the game session changed");
         if(workers.fatal) throw std::runtime_error("Relay session ended on a data or game error; explicit restart required");
+        return true;
         };
         run(duration);
         return lease_ok?0:1;

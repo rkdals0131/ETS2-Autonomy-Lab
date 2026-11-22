@@ -1,0 +1,345 @@
+// The relay's hand-written XCDRv1 against the generated message types (docs/23): each buffer
+// from the real serializers must deserialize with rclcpp::Serialization into the type its
+// topic names, carry the fixture's values field by field, and be exactly as long as the
+// generated type serializes those values. Changing a .msg without the serializer fails here.
+#include "windows_support.hpp"
+#include "messages.hpp"
+#include "ros_cdr.hpp"
+#include "telemetry.hpp"
+#include <gtest/gtest.h>
+#include <rclcpp/serialization.hpp>
+#include <rclcpp/serialized_message.hpp>
+#include <ets2_msgs/msg/actuation_state.hpp>
+#include <ets2_msgs/msg/drive_state.hpp>
+#include <ets2_msgs/msg/frame_exposure.hpp>
+#include <ets2_msgs/msg/frame_info.hpp>
+#include <ets2_msgs/msg/powertrain_state.hpp>
+#include <ets2_msgs/msg/traffic_state.hpp>
+#include <ets2_msgs/msg/vehicle_state.hpp>
+#include <ets2_msgs/msg/wheel_state.hpp>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <rosgraph_msgs/msg/clock.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+#include <sensor_msgs/msg/nav_sat_fix.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
+#include <vision_msgs/msg/detection3_d_array.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <cstring>
+
+using bridge::json;
+using bridge::V;
+
+namespace {
+template<class T> T decode(const bridge::Packet& packet,const std::string& topic) {
+    const json* found=nullptr;int count=0;
+    for(const auto& message:packet.meta.at("messages")) if(message.at("topic")==topic) {found=&message;++count;}
+    EXPECT_EQ(count,1)<<topic;
+    if(!found) throw std::runtime_error("The relay did not produce "+topic);
+    const auto topics=bridge::topics();
+    const auto entry=std::find_if(topics.begin(),topics.end(),[&](const auto& t){return t.name==topic;});
+    EXPECT_NE(entry,topics.end())<<topic;
+    if(entry!=topics.end()) EXPECT_EQ(entry->type,rosidl_generator_traits::name<T>())<<topic;
+    const auto offset=found->at("offset").get<size_t>(),length=found->at("length").get<size_t>();
+    rclcpp::SerializedMessage serialized(length);
+    auto& raw=serialized.get_rcl_serialized_message();
+    std::memcpy(raw.buffer,packet.data.data()+offset,length);raw.buffer_length=length;
+    T message;rclcpp::Serialization<T> serialization;
+    serialization.deserialize_message(&serialized,&message); // throws on a short buffer
+    // A buffer with fields the type lacks (or the reverse) differs in length.
+    rclcpp::SerializedMessage again;serialization.serialize_message(&message,&again);
+    EXPECT_EQ(again.size(),length)<<topic<<": the relay's bytes and the generated type disagree";
+    return message;
+}
+json channel(json value) {return {{"available",true},{"value",std::move(value)}};}
+void expect_stamp(const builtin_interfaces::msg::Time& stamp,uint64_t us) {EXPECT_EQ(stamp.sec,int32_t(us/1000000));EXPECT_EQ(stamp.nanosec,uint32_t(us%1000000*1000));}
+void expect_vector(const geometry_msgs::msg::Vector3& v,V expected) {EXPECT_DOUBLE_EQ(v.x,expected[0]);EXPECT_DOUBLE_EQ(v.y,expected[1]);EXPECT_DOUBLE_EQ(v.z,expected[2]);}
+void expect_point(const geometry_msgs::msg::Point& v,V expected) {EXPECT_DOUBLE_EQ(v.x,expected[0]);EXPECT_DOUBLE_EQ(v.y,expected[1]);EXPECT_DOUBLE_EQ(v.z,expected[2]);}
+void expect_quaternion(const geometry_msgs::msg::Quaternion& q,bridge::Q expected) {
+    EXPECT_DOUBLE_EQ(q.x,expected[0]);EXPECT_DOUBLE_EQ(q.y,expected[1]);EXPECT_DOUBLE_EQ(q.z,expected[2]);EXPECT_DOUBLE_EQ(q.w,expected[3]);
+}
+constexpr uint64_t us=5250123;
+const V base{.1,-.5,2};
+// One SDK frame with every field the relay reads, each with its own value.
+json telemetry() {
+    json sdk={{"truck.speed",channel(12.5)},{"truck.engine.rpm",channel(1350.0)},
+        {"truck.input.steering",channel(.125)},{"truck.input.throttle",channel(.375)},{"truck.input.brake",channel(.0625)},
+        {"truck.effective.steering",channel(.25)},{"truck.effective.throttle",channel(.5)},{"truck.effective.brake",channel(.75)},
+        {"truck.local.velocity.linear",channel({1.0,2.0,3.0})},{"truck.local.velocity.angular",channel({.01,.02,.03})},
+        {"truck.local.acceleration.linear",channel({.4,.5,.6})},
+        {"truck.engine.gear",channel(7)},{"truck.displayed.gear",{{"available",false}}},
+        {"truck.effective.clutch",channel(.1)},{"truck.cruise_control",channel(22.0)},{"truck.oil.temperature",channel(90.5)},
+        {"truck.oil.pressure",channel(60.25)},{"truck.water.temperature",channel(85.75)},{"truck.battery.voltage",channel(24.5)},
+        {"truck.fuel.amount",channel(400.0)},{"truck.fuel.consumption.average",channel(.31)},{"truck.adblue",channel(55.0)},
+        {"truck.brake.air.pressure",channel(120.5)},{"truck.brake.temperature",channel(40.25)},
+        {"truck.brake.retarder",channel(2)},{"truck.brake.motor",channel(true)},{"truck.brake.parking",channel(false)},
+        {"truck.lift_axle",channel(true)},{"truck.lblinker",channel(true)},{"truck.rblinker",channel(false)},
+        {"truck.navigation.speed.limit",channel(25.0)},{"trailer.0.connected",channel(true)},
+        {"trailer.0.world.placement",channel({{"position_m",{100.0,2.0,-200.0}},{"euler_rotations",{.25,0.0,0.0}}})}};
+    json drive={{"available",true},{"permitted",true},{"profile_supported",false},{"armed",true},{"active",false},
+        {"reason","armed"},{"owner","acc"},{"epoch",3},{"sequence",44},{"deadline_ms",123456},{"command_window_ms",200},
+        {"steering",.1},{"throttle",.2},{"brake",.3},{"manual_steering",.4},{"manual_throttle",.5},{"manual_brake",.6},
+        {"error","none"},{"axes",6},{"independent_axes",true},{"auxiliary_brakes",true},{"retarder",3},{"engine_brake",true}};
+    json drivetrain={{"available",true},{"engine_speed_radps",141.0},{"engine_torque_nm",1500.0},{"output_shaft_speed_radps",20.5},
+        {"output_torque_nm",9000.0},{"gear_ratio",6.9},{"retarder_level",.3},{"engine_brake",.2},
+        {"wheel_brake_torque_nm",{10.0,20.0,30.0,40.0}},{"trailer_wheel_brake_torque_nm",{5.0,6.0}}};
+    json traffic={{"available",true},{"vehicles",{
+        {{"id",11},{"x",1.0},{"y",2.0},{"yaw",.3},{"speed_mps",4.0},{"length_m",12.0},{"width_m",2.5},{"z",.5},{"height_m",3.0}},
+        {{"id",12},{"x",5.0},{"y",6.0},{"yaw",.7},{"speed_mps",8.0},{"length_m",4.5},{"width_m",1.8}}}}}; // a core before 0.47.1: no heights
+    json vehicle={{"available",true},{"pose_physics",{{"position_m",{10.0,1.0,-20.0}},{"quaternion_wxyz",{std::cos(.2),0.0,std::sin(.2),0.0}}}}};
+    return {{"frame_id",1234},{"paused",false},{"render_time_us",7000001},{"simulation_time_us",6000002},{"paused_simulation_time_us",us},
+        {"timer_flags",0},{"truck_generation",1},{"sdk",sdk},{"drive",drive},
+        {"engine",{{"vehicle",vehicle},{"drivetrain",drivetrain},{"traffic",traffic}}}};
+}
+}
+
+TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
+    const auto state=telemetry();
+    const auto packet=bridge::state_messages(state,"session",base,true);
+
+    expect_stamp(decode<rosgraph_msgs::msg::Clock>(packet,"/clock").clock,us);
+
+    const auto vehicle=decode<ets2_msgs::msg::VehicleState>(packet,"/ets2/vehicle/state");
+    expect_stamp(vehicle.header.stamp,us);EXPECT_EQ(vehicle.header.frame_id,"base_link");
+    EXPECT_EQ(vehicle.sdk_frame,1234u);EXPECT_FALSE(vehicle.paused);
+    EXPECT_EQ(vehicle.render_time_us,7000001u);EXPECT_EQ(vehicle.simulation_time_us,6000002u);EXPECT_EQ(vehicle.paused_simulation_time_us,us);
+    EXPECT_EQ(vehicle.speed_mps,12.5);EXPECT_EQ(vehicle.engine_rpm,1350);
+    EXPECT_EQ(vehicle.steering,.125);EXPECT_EQ(vehicle.throttle,.375);EXPECT_EQ(vehicle.brake,.0625);
+    const auto linear=bridge::vector_channel(state,"truck.local.velocity.linear");
+    const auto angular=bridge::angular_vector_channel(state,"truck.local.velocity.angular");
+    const auto acceleration=bridge::vector_channel(state,"truck.local.acceleration.linear");
+    for(size_t i=0;i<3;++i) {
+        EXPECT_DOUBLE_EQ(vehicle.velocity_base_mps[i],linear[i]);EXPECT_DOUBLE_EQ(vehicle.angular_velocity_base_radps[i],angular[i]);
+        EXPECT_DOUBLE_EQ(vehicle.acceleration_base_mps2[i],acceleration[i]);
+    }
+    EXPECT_DOUBLE_EQ(vehicle.velocity_base_mps[0],-3); // SCS -Z (forward) is base_link x
+
+    const auto actuation=decode<ets2_msgs::msg::ActuationState>(packet,"/ets2/vehicle/actuation");
+    expect_stamp(actuation.header.stamp,us);EXPECT_EQ(actuation.sdk_frame,1234u);
+    EXPECT_EQ(actuation.steering_input,.125);EXPECT_EQ(actuation.throttle_input,.375);EXPECT_EQ(actuation.brake_input,.0625);
+    EXPECT_EQ(actuation.steering_applied,.25);EXPECT_EQ(actuation.throttle_applied,.5);EXPECT_EQ(actuation.brake_applied,.75);
+    EXPECT_TRUE(actuation.engine_gear_available);EXPECT_EQ(actuation.engine_gear,7);
+    EXPECT_FALSE(actuation.displayed_gear_available);EXPECT_EQ(actuation.displayed_gear,0);
+
+    const auto powertrain=decode<ets2_msgs::msg::PowertrainState>(packet,"/ets2/vehicle/powertrain");
+    expect_stamp(powertrain.header.stamp,us);EXPECT_EQ(powertrain.sdk_frame,1234u);
+    EXPECT_EQ(powertrain.engine_rpm,1350);EXPECT_EQ(powertrain.clutch_applied,.1);EXPECT_EQ(powertrain.cruise_control_mps,22);
+    EXPECT_EQ(powertrain.oil_temperature_c,90.5);EXPECT_EQ(powertrain.oil_pressure_psi,60.25);EXPECT_EQ(powertrain.water_temperature_c,85.75);
+    EXPECT_EQ(powertrain.battery_voltage_v,24.5);EXPECT_EQ(powertrain.fuel_l,400);EXPECT_EQ(powertrain.fuel_consumption_average_lpkm,.31);
+    EXPECT_EQ(powertrain.adblue_l,55);EXPECT_EQ(powertrain.air_pressure_psi,120.5);EXPECT_EQ(powertrain.brake_temperature_c,40.25);
+    EXPECT_EQ(powertrain.retarder_step,2u);EXPECT_TRUE(powertrain.engine_brake_active);EXPECT_FALSE(powertrain.parking_brake);
+    EXPECT_TRUE(powertrain.lift_axle_raised);EXPECT_TRUE(powertrain.turn_signal_left);EXPECT_FALSE(powertrain.turn_signal_right);
+    EXPECT_TRUE(powertrain.drivetrain_available);
+    EXPECT_EQ(powertrain.engine_speed_radps,141);EXPECT_EQ(powertrain.engine_torque_nm,1500);EXPECT_EQ(powertrain.output_shaft_speed_radps,20.5);
+    EXPECT_EQ(powertrain.output_torque_nm,9000);EXPECT_EQ(powertrain.gear_ratio,6.9);EXPECT_EQ(powertrain.retarder_level,.3);
+    EXPECT_EQ(powertrain.engine_brake_level,.2);
+    EXPECT_EQ(powertrain.wheel_brake_torque_nm,(std::vector<double>{10,20,30,40}));
+    EXPECT_EQ(powertrain.trailer_wheel_brake_torque_nm,(std::vector<double>{5,6}));
+    EXPECT_EQ(powertrain.speed_limit_mps,25);
+
+    const auto drive=decode<ets2_msgs::msg::DriveState>(packet,"/ets2/drive/state");
+    expect_stamp(drive.header.stamp,us);EXPECT_EQ(drive.sdk_frame,1234u);
+    EXPECT_TRUE(drive.available);EXPECT_TRUE(drive.permitted);EXPECT_FALSE(drive.profile_supported);EXPECT_TRUE(drive.armed);EXPECT_FALSE(drive.active);
+    EXPECT_EQ(drive.reason,"armed");EXPECT_EQ(drive.owner,"acc");
+    EXPECT_EQ(drive.epoch,3u);EXPECT_EQ(drive.sequence,44u);EXPECT_EQ(drive.deadline_ms,123456u);EXPECT_EQ(drive.command_window_ms,200u);
+    EXPECT_FLOAT_EQ(drive.steering_command,.1f);EXPECT_FLOAT_EQ(drive.throttle_command,.2f);EXPECT_FLOAT_EQ(drive.brake_command,.3f);
+    EXPECT_FLOAT_EQ(drive.steering_manual,.4f);EXPECT_FLOAT_EQ(drive.throttle_manual,.5f);EXPECT_FLOAT_EQ(drive.brake_manual,.6f);
+    EXPECT_EQ(drive.steering_applied,.25);EXPECT_EQ(drive.throttle_applied,.5);EXPECT_EQ(drive.brake_applied,.75);
+    EXPECT_EQ(drive.error,"none");EXPECT_EQ(drive.axes,6);EXPECT_TRUE(drive.independent_axes);
+    EXPECT_TRUE(drive.auxiliary_brakes);EXPECT_EQ(drive.retarder_command,3);EXPECT_TRUE(drive.engine_brake_command);
+
+    const auto trailer=decode<geometry_msgs::msg::PoseStamped>(packet,"/ets2/ground_truth/trailer/pose");
+    EXPECT_EQ(trailer.header.frame_id,"world");expect_point(trailer.pose.position,{100,200,2});
+    const auto yaw=.25*2*std::numbers::pi+std::numbers::pi/2;
+    expect_quaternion(trailer.pose.orientation,{0,0,std::sin(yaw/2),std::cos(yaw/2)});
+
+    const auto& p=state.at("engine").at("vehicle").at("pose_physics");
+    const auto ego_pose=bridge::world_base_pose(p.at("position_m").get<V>(),bridge::from_quat(p.at("quaternion_wxyz").get<bridge::Q>()),base);
+    const auto ego=decode<geometry_msgs::msg::PoseStamped>(packet,"/ets2/ground_truth/ego/pose");
+    expect_stamp(ego.header.stamp,us);EXPECT_EQ(ego.header.frame_id,"world");
+    expect_point(ego.pose.position,ego_pose.position);expect_quaternion(ego.pose.orientation,bridge::quaternion(ego_pose.rotation));
+    const auto tf=decode<tf2_msgs::msg::TFMessage>(packet,"/tf");
+    ASSERT_EQ(tf.transforms.size(),2u);
+    EXPECT_EQ(tf.transforms[0].child_frame_id,"gt/base_link");EXPECT_EQ(tf.transforms[1].child_frame_id,"base_link");
+    for(const auto& t:tf.transforms) {
+        expect_stamp(t.header.stamp,us);EXPECT_EQ(t.header.frame_id,"world");
+        expect_vector(t.transform.translation,ego_pose.position);expect_quaternion(t.transform.rotation,bridge::quaternion(ego_pose.rotation));
+    }
+    EXPECT_EQ(decode<tf2_msgs::msg::TFMessage>(bridge::state_messages(state,"session",base,false),"/tf").transforms.size(),1u);
+
+    const auto traffic=decode<ets2_msgs::msg::TrafficState>(packet,"/ets2/ground_truth/traffic");
+    expect_stamp(traffic.header.stamp,us);EXPECT_EQ(traffic.header.frame_id,"world");EXPECT_EQ(traffic.sdk_frame,1234u);
+    EXPECT_TRUE(traffic.available);EXPECT_EQ(traffic.error,"");
+    EXPECT_EQ(traffic.id,(std::vector<uint64_t>{11,12}));EXPECT_EQ(traffic.x,(std::vector<double>{1,5}));EXPECT_EQ(traffic.y,(std::vector<double>{2,6}));
+    EXPECT_EQ(traffic.yaw,(std::vector<double>{.3,.7}));EXPECT_EQ(traffic.speed_mps,(std::vector<double>{4,8}));
+    EXPECT_EQ(traffic.length_m,(std::vector<double>{12,4.5}));EXPECT_EQ(traffic.width_m,(std::vector<double>{2.5,1.8}));
+    ASSERT_EQ(traffic.z.size(),2u);ASSERT_EQ(traffic.height_m.size(),2u);
+    EXPECT_EQ(traffic.z[0],.5);EXPECT_EQ(traffic.height_m[0],3);EXPECT_TRUE(std::isnan(traffic.z[1]));EXPECT_TRUE(std::isnan(traffic.height_m[1]));
+}
+
+TEST(Messages,MotionStaticAndDiagnosticMessagesMatchTheGeneratedTypes) {
+    bridge::MotionSample sample;sample.stamp_us=us;
+    sample.wheels={{0,3},{3.5,3.6},{.05,0},{.5,.52},{true,false}};
+    sample.odometry=bridge::WheelOdometry{1.5,-2,.3,10,.02};
+    sample.imu=bridge::ImuMeasurement{{.1,.2,9.8},{.01,.02,.03}};
+    sample.gnss=bridge::GnssMeasurement{5200000,{48.1,11.5,520}};
+    bridge::Packet packet{{{"session","session"}},{}};uint64_t last_gnss_us=0;
+    bridge::append_motion_messages(packet,sample,{"/ets2/wheels/state","/ets2/wheels/odometry","/ets2/imu/data_raw","/ets2/gnss/fix"},last_gnss_us);
+    EXPECT_EQ(last_gnss_us,5200000u);
+
+    const auto wheels=decode<ets2_msgs::msg::WheelState>(packet,"/ets2/wheels/state");
+    expect_stamp(wheels.header.stamp,us);EXPECT_EQ(wheels.header.frame_id,"base_link");
+    EXPECT_EQ(wheels.index,(std::vector<uint32_t>{0,3}));EXPECT_EQ(wheels.angular_velocity_radps,(std::vector<double>{3.5,3.6}));
+    EXPECT_EQ(wheels.steering_angle_rad,(std::vector<double>{.05,0}));EXPECT_EQ(wheels.radius_m,(std::vector<double>{.5,.52}));
+    ASSERT_EQ(wheels.on_ground.size(),2u);EXPECT_TRUE(wheels.on_ground[0]);EXPECT_FALSE(wheels.on_ground[1]);
+
+    const auto odometry=decode<nav_msgs::msg::Odometry>(packet,"/ets2/wheels/odometry");
+    expect_stamp(odometry.header.stamp,us);EXPECT_EQ(odometry.header.frame_id,"wheel_odom");EXPECT_EQ(odometry.child_frame_id,"base_link");
+    expect_point(odometry.pose.pose.position,{1.5,-2,0});expect_quaternion(odometry.pose.pose.orientation,{0,0,std::sin(.15),std::cos(.15)});
+    expect_vector(odometry.twist.twist.linear,{10,0,0});expect_vector(odometry.twist.twist.angular,{0,0,.02});
+
+    const auto imu=decode<sensor_msgs::msg::Imu>(packet,"/ets2/imu/data_raw");
+    expect_stamp(imu.header.stamp,us);EXPECT_EQ(imu.header.frame_id,"imu_link");
+    expect_quaternion(imu.orientation,{0,0,0,1});EXPECT_EQ(imu.orientation_covariance[0],-1); // no orientation estimate
+    expect_vector(imu.angular_velocity,{.01,.02,.03});expect_vector(imu.linear_acceleration,{.1,.2,9.8});
+
+    const auto fix=decode<sensor_msgs::msg::NavSatFix>(packet,"/ets2/gnss/fix");
+    expect_stamp(fix.header.stamp,5200000);EXPECT_EQ(fix.header.frame_id,"gnss_link");
+    EXPECT_EQ(fix.status.status,0);EXPECT_EQ(fix.status.service,1);
+    EXPECT_EQ(fix.latitude,48.1);EXPECT_EQ(fix.longitude,11.5);EXPECT_EQ(fix.altitude,520);EXPECT_EQ(fix.position_covariance_type,2);
+
+    const json rig={{"views",{{{"slot",0},{"basis","cabin"},{"camera_id","C_FN"},{"position",{.5,2.5,-1.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}};
+    const json patterns={{"mirror0",{{"axis_camera","mirror0"},{"name","L_F"}}}};
+    const json sensors={{"imu_mount_base_m",{0.0,0.0,1.0}},{"gnss_mount_base_m",{0.0,.5,2.0}}};
+    const auto fixed=decode<tf2_msgs::msg::TFMessage>(bridge::static_messages(rig,patterns,"session",sensors),"/tf_static");
+    ASSERT_EQ(fixed.transforms.size(),4u);
+    EXPECT_EQ(fixed.transforms[0].child_frame_id,"C_FN_optical");EXPECT_EQ(fixed.transforms[1].child_frame_id,"L_F");
+    EXPECT_EQ(fixed.transforms[0].header.frame_id,"cabin");EXPECT_EQ(fixed.transforms[2].header.frame_id,"base_link");
+    EXPECT_EQ(fixed.transforms[2].child_frame_id,"imu_link");EXPECT_EQ(fixed.transforms[3].child_frame_id,"gnss_link");
+    expect_vector(fixed.transforms[3].transform.translation,{0,.5,2});expect_quaternion(fixed.transforms[3].transform.rotation,{0,0,0,1});
+    expect_vector(fixed.transforms[0].transform.translation,bridge::mul(bridge::transpose(bridge::base_to_model),V{.5,2.5,-1}));
+
+    bridge::Packet status{{{"session","session"}},{}};
+    bridge::add_diagnostics(status,{{"stamp_us",us},{"state_dropped",3}});
+    bridge::add_sensor_configuration(status,{{"model","ideal"}});
+    const auto diagnostics=decode<diagnostic_msgs::msg::DiagnosticArray>(status,"/diagnostics");
+    expect_stamp(diagnostics.header.stamp,us);ASSERT_EQ(diagnostics.status.size(),1u);
+    const auto& relay=diagnostics.status[0];
+    EXPECT_EQ(relay.level,0);EXPECT_EQ(relay.name,"ets2_relay");EXPECT_EQ(relay.message,"Streaming");EXPECT_EQ(relay.hardware_id,"Windows relay");
+    ASSERT_EQ(relay.values.size(),2u);
+    EXPECT_EQ(relay.values[0].key,"stamp_us");EXPECT_EQ(relay.values[0].value,"5250123");
+    EXPECT_EQ(relay.values[1].key,"state_dropped");EXPECT_EQ(relay.values[1].value,"3");
+    EXPECT_EQ(decode<std_msgs::msg::String>(status,"/ets2/sensors/config").data,R"({"model":"ideal"})");
+}
+
+TEST(Messages,SensorMessagesMatchTheGeneratedTypes) {
+    // One 2x2 view with colour, depth, a preview, one GT vehicle and a two-beam LiDAR.
+    const std::array<double,16> projection{1.5,0,0,0, 0,2,0,0, 0,0,-1,-.2, 0,0,-1,0};
+    const std::array<double,12> identity{1,0,0,0, 0,1,0,0, 0,0,1,0};
+    const json sdk={{"paused",false},{"frame_id",1233},{"render_time_us",6990000},{"simulation_time_us",5990000},{"paused_simulation_time_us",5240000}};
+    const json lidar={{"file","mirror0_lidar.bin"},{"name","L_F"},{"beam_count",2},{"encoding","range_f32_status_u32_pixel_u32_depth_f32"},
+        {"sources",{"mirror0"}},{"axis_camera","mirror0"},{"source_width",2},{"camera_from_sensor",{1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0}},
+        {"columns",2},{"elevations_deg",{0.0}},{"azimuth_deg",{-10.0,0.0,20.0}}};
+    const json vehicle={{"actor_observation",{{"aabb_raw",{-1.0,-1.0,-2.0,1.0,1.0,2.0}}}},{"model_rotation_row_major",identity},
+        {"model_world_xyz",{12.0,1.0,-30.0}},{"model_reference_offset_raw",{0.0,0.0,0.0}},{"actor_address",4096}};
+    const json metadata={
+        {"geometry_pass",{{"sdk_at_compile",sdk},
+            {"camera_at_compile",{{"projection_modifier_flag",0},{"camera_rotation_row_major",identity},{"camera_world_xyz",{10.0,3.0,-20.0}},{"projection_row_major",projection}}},
+            {"ego_at_compile",{{"pose_physics",{{"position_m",{10.0,1.0,-20.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}},
+            {"vehicles_at_compile",{{"available",true},{"vehicles",{vehicle}}}}}},
+        {"images",{{{"file","mirror0_color_ldr.bin"},{"width",2},{"height",2},{"row_bytes",8},{"linear_gain",1.5}},
+                   {{"file","mirror0_depth_f32.bin"},{"width",2},{"height",2},{"row_bytes",8},{"encoding","optical_depth_m_nan_invalid"}},
+                   {{"file","mirror0_preview_ldr.bin"},{"width",1},{"height",1},{"row_bytes",4}},lidar}},
+        {"color_exposure",{{"automatic",true}}},{"geometry_gpu",{{"viewports",{{{"x",0},{"y",0},{"width",2},{"height",2}}}}}},
+        {"sensor_dimensions",{2,2}}};
+    // 2x2 RGBA colour and float depth, a 1x1 preview, two 16-byte LiDAR returns.
+    const std::vector<std::pair<std::string,int>> files{{"mirror0_color_ldr.bin",16},{"mirror0_depth_f32.bin",16},{"mirror0_preview_ldr.bin",4},{"mirror0_lidar.bin",32}};
+    bridge::Bytes blobs;json listed=json::array();
+    for(const auto& [file,size]:files) {
+        listed.push_back({{"file",file},{"offset",blobs.size()},{"length",size}});
+        for(int i=0;i<size;++i) blobs.push_back(static_cast<uint8_t>(i*7+size));
+    }
+    struct Return {float range;uint32_t status,pixel;float depth;};
+    const Return returns[]{{10,0,1,9},{20,1,UINT32_MAX,std::numeric_limits<float>::quiet_NaN()}};
+    std::memcpy(blobs.data()+36,returns,sizeof(returns));
+    const json manifest={{"stream_id",9},{"render_frame_id",777},{"files",listed},{"views",{{{"camera","mirror0"},{"metadata",metadata}}}}};
+    const auto text=manifest.dump();const uint64_t length=text.size();
+    bridge::Bytes input(8);std::memcpy(input.data(),&length,8);input.insert(input.end(),text.begin(),text.end());input.insert(input.end(),blobs.begin(),blobs.end());
+    const json rig={{"base_origin",base},{"views",{{{"slot",0},{"basis","cabin"},{"camera_id","C_FN"},{"position",{.5,2.5,-1.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}};
+    const bridge::Demand demand{"/ets2/camera/C_FN/image_raw","/ets2/camera/C_FN/depth/image_raw","/ets2/camera/C_FN/camera_info",
+        "/ets2/camera/C_FN/perception/image_raw","/ets2/camera/C_FN/preview/image/compressed",
+        "/ets2/ground_truth/C_FN/objects","/ets2/ground_truth/C_FN/markers","/ets2/lidar/L_F/points","/ets2/lidar/L_F/preview/points",
+        "/ets2/frame_info","/ets2/frame_info/exposure","/tf"};
+    ASSERT_TRUE(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)));
+    struct ComEnd {~ComEnd(){CoUninitialize();}} com;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
+    ASSERT_TRUE(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&imaging))));
+    const auto packet=bridge::sensor_messages(bridge::decode_bundle(std::move(input)),"session",demand,5,9,rig,imaging.Get(),1);
+    constexpr uint64_t view_us=5240000;
+
+    const auto color=decode<sensor_msgs::msg::Image>(packet,"/ets2/camera/C_FN/image_raw");
+    expect_stamp(color.header.stamp,view_us);EXPECT_EQ(color.header.frame_id,"C_FN_optical");
+    EXPECT_EQ(color.width,2u);EXPECT_EQ(color.height,2u);EXPECT_EQ(color.encoding,"rgb8");EXPECT_EQ(color.is_bigendian,0);EXPECT_EQ(color.step,6u);
+    ASSERT_EQ(color.data.size(),12u);EXPECT_EQ(color.data[3],blobs[4]);EXPECT_EQ(color.data[5],blobs[6]); // RGBA packed to RGB
+    const auto depth=decode<sensor_msgs::msg::Image>(packet,"/ets2/camera/C_FN/depth/image_raw");
+    EXPECT_EQ(depth.encoding,"32FC1");EXPECT_EQ(depth.step,8u);EXPECT_EQ(depth.data,(std::vector<uint8_t>(blobs.begin()+16,blobs.begin()+32)));
+    const auto perception=decode<sensor_msgs::msg::Image>(packet,"/ets2/camera/C_FN/perception/image_raw");
+    EXPECT_EQ(perception.encoding,"rgb8");EXPECT_EQ(perception.width,1u);EXPECT_EQ(perception.data,(std::vector<uint8_t>(blobs.begin()+32,blobs.begin()+35)));
+    const auto jpeg=decode<sensor_msgs::msg::CompressedImage>(packet,"/ets2/camera/C_FN/preview/image/compressed");
+    EXPECT_EQ(jpeg.format,"rgb8; jpeg compressed bgr8");ASSERT_GE(jpeg.data.size(),2u);EXPECT_EQ(jpeg.data[0],0xFF);EXPECT_EQ(jpeg.data[1],0xD8);
+    const auto info=decode<sensor_msgs::msg::CameraInfo>(packet,"/ets2/camera/C_FN/camera_info");
+    expect_stamp(info.header.stamp,view_us);EXPECT_EQ(info.width,2u);EXPECT_EQ(info.height,2u);EXPECT_EQ(info.distortion_model,"plumb_bob");
+    EXPECT_EQ(info.d.size(),5u);EXPECT_DOUBLE_EQ(info.k[0],1.5);EXPECT_DOUBLE_EQ(info.k[4],2);EXPECT_DOUBLE_EQ(info.k[8],1);
+    EXPECT_DOUBLE_EQ(info.p[0],1.5);EXPECT_DOUBLE_EQ(info.p[10],1);EXPECT_EQ(info.binning_x,0u);EXPECT_FALSE(info.roi.do_rectify);
+    for(const auto* half:{"/ets2/camera/C_FN/preview/camera_info","/ets2/camera/C_FN/perception/camera_info"}) {
+        const auto scaled=decode<sensor_msgs::msg::CameraInfo>(packet,half);EXPECT_EQ(scaled.width,1u);EXPECT_DOUBLE_EQ(scaled.k[0],.75);
+    }
+
+    const auto objects=decode<vision_msgs::msg::Detection3DArray>(packet,"/ets2/ground_truth/C_FN/objects");
+    EXPECT_EQ(objects.header.frame_id,"C_FN_optical");ASSERT_EQ(objects.detections.size(),1u);
+    EXPECT_TRUE(objects.detections[0].results.empty());EXPECT_EQ(objects.detections[0].id,"session:4096");
+    expect_vector(objects.detections[0].bbox.size,{2,2,4});
+    const auto markers=decode<visualization_msgs::msg::MarkerArray>(packet,"/ets2/ground_truth/C_FN/markers");
+    ASSERT_EQ(markers.markers.size(),2u);
+    EXPECT_EQ(markers.markers[0].action,3);EXPECT_EQ(markers.markers[1].action,0);EXPECT_EQ(markers.markers[1].type,1);
+    EXPECT_EQ(markers.markers[1].ns,"C_FN");EXPECT_EQ(markers.markers[1].lifetime.nanosec,300000000u);EXPECT_FLOAT_EQ(markers.markers[1].color.a,.35f);
+    expect_vector(markers.markers[1].scale,{2,2,4});EXPECT_TRUE(markers.markers[1].mesh_file.filename.empty());
+
+    const auto cloud=decode<sensor_msgs::msg::PointCloud2>(packet,"/ets2/lidar/L_F/points");
+    expect_stamp(cloud.header.stamp,view_us);EXPECT_EQ(cloud.header.frame_id,"L_F");
+    EXPECT_EQ(cloud.height,1u);EXPECT_EQ(cloud.width,2u);ASSERT_EQ(cloud.fields.size(),10u);
+    EXPECT_EQ(cloud.fields[3].name,"range");EXPECT_EQ(cloud.fields[9].name,"source_ray_error_deg");EXPECT_EQ(cloud.fields[9].offset,32u);
+    EXPECT_EQ(cloud.point_step,36u);EXPECT_EQ(cloud.row_step,72u);ASSERT_EQ(cloud.data.size(),72u);EXPECT_FALSE(cloud.is_dense);
+    float range=0;std::memcpy(&range,cloud.data.data()+12,4);EXPECT_EQ(range,10.f);
+    const auto preview=decode<sensor_msgs::msg::PointCloud2>(packet,"/ets2/lidar/L_F/preview/points");
+    EXPECT_EQ(preview.fields.size(),4u);EXPECT_EQ(preview.point_step,16u);EXPECT_EQ(preview.data.size(),32u);
+
+    const auto tf=decode<tf2_msgs::msg::TFMessage>(packet,"/tf");
+    ASSERT_EQ(tf.transforms.size(),1u);EXPECT_EQ(tf.transforms[0].header.frame_id,"base_link");EXPECT_EQ(tf.transforms[0].child_frame_id,"cabin");
+    expect_stamp(tf.transforms[0].header.stamp,view_us);
+
+    const auto exposure=decode<ets2_msgs::msg::FrameExposure>(packet,"/ets2/frame_info/exposure");
+    expect_stamp(exposure.header.stamp,view_us);EXPECT_EQ(exposure.header.frame_id,"world");EXPECT_EQ(exposure.render_frame,777u);
+    EXPECT_EQ(exposure.cameras,(std::vector<std::string>{"C_FN"}));EXPECT_EQ(exposure.linear_gain,(std::vector<float>{1.5f}));
+    ASSERT_EQ(exposure.automatic.size(),1u);EXPECT_TRUE(exposure.automatic[0]);
+    const auto frame=decode<ets2_msgs::msg::FrameInfo>(packet,"/ets2/frame_info");
+    expect_stamp(frame.header.stamp,view_us);EXPECT_EQ(frame.session,"session");EXPECT_EQ(frame.render_frame,777u);EXPECT_EQ(frame.sdk_frame,1233u);
+    EXPECT_EQ(frame.render_time_us,6990000u);EXPECT_EQ(frame.simulation_time_us,5990000u);EXPECT_EQ(frame.paused_simulation_time_us,view_us);
+    EXPECT_EQ(frame.cameras,(std::vector<std::string>{"C_FN"}));EXPECT_EQ(frame.dropped_bundles,5u);
+    // channels: every message of the bundle before FrameInfo itself.
+    std::vector<std::string> channels;for(const auto& message:packet.meta.at("messages")) channels.push_back(message.at("topic"));
+    channels.pop_back();EXPECT_EQ(frame.channels,channels);
+}
+
+int main(int argc,char** argv) {
+    testing::InitGoogleTest(&argc,argv);
+    return RUN_ALL_TESTS();
+}

@@ -18,11 +18,19 @@ public:
         if(!file_.h) return;
         auto* header=static_cast<ot::RingHeader*>(MapViewOfFile(file_.h,FILE_MAP_ALL_ACCESS,0,0,64));
         if(!header) throw std::runtime_error("Cannot map IPC header");
-        const auto valid=header->abi==1 && header->slots==(bundles?ot::bundle_slots:ot::ring_slots) &&
-            std::memcmp(header->magic,bundles?"OTBNDL01":"OTSTATE1",8)==0;
-        capacity_=header->bytes_per_slot;producer_=header->producer_pid;UnmapViewOfFile(header);
-        if(!valid || !capacity_ || capacity_>(bundles?ot::bundle_max_bytes:ot::slot_bytes) || (!bundles && capacity_!=ot::slot_bytes))
-            throw std::runtime_error("Unsupported game shared-memory ABI");
+        static constexpr char zero[8]{};const auto* magic=bundles?"OTBNDL01":"OTSTATE1";
+        capacity_=header->bytes_per_slot;producer_=header->producer_pid;
+        // The game creates the mapping (zero-filled) and then writes the header field by
+        // field (transport.cpp: publish_bundle). While each field is still zero or already
+        // its final value, the producer is starting: not available yet, retry later.
+        const bool fields_ok[]{std::memcmp(header->magic,magic,8)==0,header->abi==1,header->slots==(bundles?ot::bundle_slots:ot::ring_slots),
+            capacity_ && capacity_<=(bundles?ot::bundle_max_bytes:ot::slot_bytes) && (bundles || capacity_==ot::slot_bytes),producer_!=0};
+        const bool fields_zero[]{std::memcmp(header->magic,zero,8)==0,header->abi==0,header->slots==0,capacity_==0,producer_==0};
+        UnmapViewOfFile(header);
+        bool valid=true,starting=true;
+        for(size_t i=0;i<std::size(fields_ok);++i) {valid=valid && fields_ok[i];starting=starting && (fields_ok[i] || fields_zero[i]);}
+        if(!valid && starting) {capacity_=producer_=0;return;}
+        if(!valid) throw std::runtime_error("Unsupported game shared-memory ABI");
         const size_t size=64+(bundles?ot::bundle_slots:ot::ring_slots)*(size_t{64}+capacity_);
         base_=MapViewOfFile(file_.h,FILE_MAP_ALL_ACCESS,0,0,size);
         if(!base_) throw std::runtime_error("Cannot map IPC slots");
@@ -34,6 +42,10 @@ public:
     ~Mapping(){if(base_) UnmapViewOfFile(base_);}
     bool available() const {return base_!=nullptr;}
     DWORD producer() const {return producer_;}
+    // The header's dropped count: payloads the game could not publish (OT_State: over 64 KiB).
+    uint64_t dropped() const {
+        return base_?static_cast<uint64_t>(InterlockedCompareExchange64(&static_cast<ot::RingHeader*>(base_)->dropped,0,0)):0;
+    }
     bool read(Bytes& bytes) {
         const auto copy=[&](const char* data,uint32_t length) {bytes.assign(data,data+length);};
         return (bundles_?ot::read_bundle(base_,capacity_,sequence_,sequence_,copy):

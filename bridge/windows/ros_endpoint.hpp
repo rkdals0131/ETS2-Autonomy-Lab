@@ -7,7 +7,7 @@ namespace bridge {
 // The relay's ROS 2 node (docs/23). Publishes relay-serialized XCDRv1 messages,
 // derives sensor demand from subscriptions, owns /ets2/capture and the drive
 // interface. Accepted drive commands reach the core through `control` with a
-// fresh 200 ms window; arm/disarm calls it from the service callback.
+// 200 ms window from receipt; arm/disarm calls it from the service callback.
 class RosEndpoint {
 public:
     using Control=std::function<json(json)>;

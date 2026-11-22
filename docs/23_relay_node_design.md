@@ -40,6 +40,7 @@ public:
 - demand: 타이머 스레드가 200 ms마다 `get_subscription_count()>0` 이름을 모아 `atomic<shared_ptr<const Demand>>` 교체(✔ `ets2_bridge:main`의 demand 루프).
 - 구독·서비스: `SingleThreadedExecutor` 전용 스레드. `/ets2/drive/command` 콜백은 ✔ `ets2_bridge:command_subscription`의 검증(owner, 유한, 범위, `sent_steady_ns` 나이 ≤ `max_command_age_ms`)을 그대로 하고 최신 슬롯에 저장. `/ets2/drive/control` 콜백은 `owned()`를 동기 호출(pipe 3 s 타임아웃이 executor를 막지만 arm/disarm은 드묾).
 - drive worker: `pop_drive_request` → `request["deadline_ms"]=ticks()+200`(✔ `main.cpp:run` control rx의 `drive_request` 처리) → `owned()` → 수락 시 `now_steady - sent_steady_ns`를 명령 나이 히스토그램에 기록(진단).
+  - 2026-11-22 코드(게임 시험 전): 전달 스레드(`ros_endpoint.cpp`)는 pipe에 보내기 직전에 `sent_steady_ns` 나이를 다시 재서 `max_command_age_ms`를 넘었거나 슬롯에서 200 ms 이상 기다린 명령을 버린다(`stale_commands`). 유효창은 수신 시각부터 세므로 `deadline_ms=ticks()+200−(슬롯에서 기다린 ms)`이고, 앞 호출(arm, 느린 응답)을 기다린 명령이 새 200 ms를 받지 않는다.
 - 종료: 콘솔 핸들러·stop event(`main.cpp:stop_watch`)는 기존 유지. 소멸 순서 `workers.stop()` → `RenderCapture` → `Lease` 해제 → `RosEndpoint` → `rclcpp::shutdown`. ✔ `gt_drive_node.cpp:main`처럼 `SignalHandlerOptions::None`.
 
 ## 3. 삭제·축소

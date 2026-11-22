@@ -1,6 +1,7 @@
 // RosEndpoint without the game: a fake core records what the endpoint forwards.
 #include "ros_endpoint.hpp"
 #include "ros_cdr.hpp"
+#include "windows_support.hpp"
 #include <gtest/gtest.h>
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/string.hpp>
@@ -8,6 +9,7 @@
 #include <ets2_msgs/srv/drive_control.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
+#include <condition_variable>
 #include <mutex>
 
 using namespace std::chrono_literals;
@@ -163,6 +165,83 @@ TEST(RosEndpoint,PublishesDemandsAndForwardsDrive) {
     }
     array.markers.resize(1);array.markers[0].action=visualization_msgs::msg::Marker::DELETEALL;
     ASSERT_TRUE(spin_until(node,[&]{marks->publish(array);std::lock_guard lock(paths_mutex);return paths.back().strokes.empty();}));
+}
+
+namespace {
+// Holds each drive command call while `hold` is set, like a pipe busy with a slow reply;
+// records every call with the core's clock (GetTickCount64) at the call.
+struct HeldCore {
+    std::mutex mutex;std::condition_variable released;bool hold=false;std::vector<std::pair<json,uint64_t>> calls;
+    json operator()(json request) {
+        std::unique_lock lock(mutex);calls.emplace_back(request,bridge::ticks());
+        if(request.at("action")=="command") released.wait(lock,[&]{return !hold;});
+        return {{"accepted",true},{"epoch",7}};
+    }
+    void set_hold(bool value) {{std::lock_guard lock(mutex);hold=value;}released.notify_all();}
+    std::vector<std::pair<json,uint64_t>> snapshot() {std::lock_guard lock(mutex);return calls;}
+    size_t commands(int64_t sequence=-1) {
+        size_t n=0;for(const auto& [call,at]:snapshot()) n+=call.at("action")=="command" && (sequence<0 || call.at("sequence")==sequence);return n;
+    }
+};
+}
+
+TEST(RosEndpoint,CommandsThatWaitedForThePipeAgeAndKeepTheirWindow) {
+    HeldCore core;
+    // A longer age limit than the default 50 ms, so a command can wait 100 ms and still go.
+    const char* args[]={"ros_endpoint_test","--ros-args","-p","max_command_age_ms:=150.0"};
+    bridge::RosEndpoint endpoint(4,const_cast<char**>(args),[&](json request){return core(std::move(request));});
+    auto node=std::make_shared<rclcpp::Node>("ros_endpoint_wait_test");
+    auto commands=node->create_publisher<ets2_msgs::msg::DriveCommand>("/ets2/drive/command",rclcpp::QoS(1).best_effort());
+    ASSERT_TRUE(spin_until(node,[&]{return commands->get_subscription_count()>0;}));
+    ets2_msgs::msg::DriveCommand command;command.owner="test";command.epoch=7;command.axes=2;command.throttle=.3f;
+    const auto send=[&](uint64_t sequence) {command.sequence=sequence;command.sent_steady_ns=steady_ns();commands->publish(command);};
+    const auto stale=[&]{return endpoint.diagnostics().at("stale_commands").get<uint64_t>();};
+    const auto hold_on=[&](uint64_t sequence) {
+        core.set_hold(true);
+        return spin_until(node,[&]{if(core.commands(sequence)) return true;send(sequence);return false;});
+    };
+
+    // The pipe holds command 1 for 250 ms. Command 2 arrives fresh and waits in the slot past
+    // the 150 ms limit: it is dropped as stale, not forwarded with a new window.
+    ASSERT_TRUE(hold_on(1));
+    for(int i=0;i<3;++i) {send(2);std::this_thread::sleep_for(5ms);}
+    std::this_thread::sleep_for(250ms);
+    const auto stale_before=stale();
+    core.set_hold(false);
+    ASSERT_TRUE(spin_until(node,[&]{return stale()>stale_before;}));
+    spin_until(node,[]{return false;},100ms);
+    EXPECT_EQ(core.commands(2),0u);
+    EXPECT_EQ(core.commands(),1u);
+
+    // Command 4 waits 100 ms behind command 3: it goes, and its window still ends 200 ms
+    // after receipt (the old code granted 200 ms from the forward, ~300 ms from receipt).
+    ASSERT_TRUE(hold_on(3));
+    for(int i=0;i<3;++i) {send(4);std::this_thread::sleep_for(5ms);}
+    const auto received=bridge::ticks();
+    std::this_thread::sleep_for(100ms);
+    core.set_hold(false);
+    ASSERT_TRUE(spin_until(node,[&]{return core.commands(4)>0;}));
+    for(const auto& [call,at]:core.snapshot()) if(call.at("action")=="command" && call.at("sequence")==4) {
+        // GetTickCount64 ticks in ~16 ms steps; the executor adds a few ms.
+        EXPECT_LE(call.at("deadline_ms").get<uint64_t>(),received+200+40);
+        EXPECT_GT(call.at("deadline_ms").get<uint64_t>(),at);
+    }
+
+    // A turn signal press rides on command 5: the command goes down the pipe first.
+    command.left_signal_presses=1;
+    ASSERT_TRUE(spin_until(node,[&]{
+        for(const auto& [call,at]:core.snapshot()) if(call.at("action")=="signal") return true;
+        send(5);return false;}));
+    const auto calls=core.snapshot();
+    const auto first=[&](const char* action) {
+        for(size_t i=0;i<calls.size();++i) if(calls[i].first.at("action")==action && (std::string_view(action)!="command" || calls[i].first.at("sequence")==5)) return i;
+        return calls.size();
+    };
+    EXPECT_LT(first("command"),first("signal"));
+    // Every forwarded window is one the core accepts: after its now, at most now+200.
+    for(const auto& [call,at]:calls) if(call.at("action")=="command") {
+        EXPECT_GT(call.at("deadline_ms").get<uint64_t>(),at);EXPECT_LE(call.at("deadline_ms").get<uint64_t>(),at+200);
+    }
 }
 
 int main(int argc,char** argv) {

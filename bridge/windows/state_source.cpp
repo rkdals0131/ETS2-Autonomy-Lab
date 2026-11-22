@@ -13,11 +13,28 @@ StateSource::StateSource(const VehicleProfile& vehicle,const json& settings,cons
     configuration_["vehicle"]=vehicle.configuration;
     worker_=std::jthread([this](std::stop_token stop) {
         try {
+            // OT_State is a consuming single-reader ring: a second reader would take frames from
+            // this one. Tools (otpy StateReader) hold the same named mutex. It is owned by the
+            // thread that acquires it, so this worker releases it when it ends.
+            Handle reader(CreateMutexW(nullptr,FALSE,L"Local\\OT_State_Reader"));
+            const auto acquired=reader.h?WaitForSingleObject(reader.h,0):WAIT_FAILED;
+            if(acquired!=WAIT_OBJECT_0 && acquired!=WAIT_ABANDONED)
+                throw std::runtime_error("Another OT_State reader is running (Local\\OT_State_Reader is held, e.g. by ot.cmd watch or a sysid script); stop it before starting the relay");
+            struct ReaderEnd {HANDLE h;~ReaderEnd(){ReleaseMutex(h);}} reader_end{reader.h};
             Mapping mapping(false);
             if(!mapping.available()) throw std::runtime_error("SDK shared state unavailable");
+            // Poll OT_State every 1 ms; the game offers no event to wait on. sleep_for rounds up
+            // to the system timer resolution (15.6 ms by default, and nothing here raises it);
+            // a high-resolution waitable timer keeps the period without timeBeginPeriod.
+            HANDLE raw=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+            if(!raw) raw=CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS); // before Windows 10 1803
+            Handle timer(raw);
+            if(!timer.h) throw std::runtime_error("Cannot create the SDK state poll timer");
+            LARGE_INTEGER period{};period.QuadPart=-10000; // 1 ms, relative, in 100 ns
             uint64_t last_stamp=0,last_frame=0;
             Bytes bytes;
             while(!stop.stop_requested()) {
+                dropped_=mapping.dropped();
                 if(mapping.read(bytes)) {
                     auto telemetry=json::parse(bytes);
                     const auto time=telemetry.at("paused_simulation_time_us").get<uint64_t>();
@@ -44,12 +61,14 @@ StateSource::StateSource(const VehicleProfile& vehicle,const json& settings,cons
                         sample->motion=sensors_.update(telemetry);
                         sample->telemetry=std::move(telemetry);
                         last_frame=frame;last_stamp=time;
-                        std::lock_guard lock(mutex_);latest_=std::move(sample);
+                        {std::lock_guard lock(mutex_);latest_=std::move(sample);}
+                        ready_.notify_all();
                     }
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if(!SetWaitableTimer(timer.h,&period,0,nullptr,nullptr,FALSE) || WaitForSingleObject(timer.h,INFINITE)!=WAIT_OBJECT_0)
+                    throw std::runtime_error("SDK state poll timer failed");
             }
-        } catch(...) {std::lock_guard lock(mutex_);error_=std::current_exception();}
+        } catch(...) {{std::lock_guard lock(mutex_);error_=std::current_exception();}ready_.notify_all();}
     });
 }
 StateSource::~StateSource() {
@@ -58,6 +77,12 @@ StateSource::~StateSource() {
 }
 std::shared_ptr<const StateSample> StateSource::latest() const {
     std::lock_guard lock(mutex_);
+    if(error_) std::rethrow_exception(error_);
+    return latest_;
+}
+std::shared_ptr<const StateSample> StateSource::next(const std::shared_ptr<const StateSample>& seen,std::chrono::milliseconds timeout) const {
+    std::unique_lock lock(mutex_);
+    ready_.wait_for(lock,timeout,[&]{return error_ || latest_!=seen;});
     if(error_) std::rethrow_exception(error_);
     return latest_;
 }

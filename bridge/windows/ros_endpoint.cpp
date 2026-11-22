@@ -46,7 +46,9 @@ struct RosEndpoint::Impl {
     std::chrono::nanoseconds max_age{};
     // Newest validated command; older ones are superseded, like the old TCP slot.
     std::mutex drive_mutex;std::condition_variable drive_ready;
-    std::optional<json> drive_request;uint64_t drive_sent_ns=0;bool stopping=false;
+    // Sender stamp and receipt (steady ns): the forward thread ages the command again and
+    // shortens its window by the time it waited here.
+    std::optional<json> drive_request;uint64_t drive_sent_ns=0,drive_received_ns=0;bool stopping=false;
     // Turn signal presses: the counts seen in this owner's epoch, and the presses (-1 left,
     // 1 right) waiting for the forward thread.
     std::string signal_owner;uint64_t signal_epoch=0;uint32_t signal_left=0,signal_right=0;
@@ -75,8 +77,9 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
         entry->publisher=m.node->create_generic_publisher(topic.name,topic.type,qos);
         m.publishers.emplace(topic.name,std::move(entry));
     }
-    // The core grants each forwarded command a fresh 200 ms window, so a command
-    // delayed on this host must not get one: drop it by its sender steady stamp.
+    // The core grants each forwarded command the window in its deadline_ms, so a command
+    // delayed on this host must not get one: drop it by its sender steady stamp, at
+    // receipt and again right before it goes down the pipe.
     m.max_age=std::chrono::nanoseconds(static_cast<int64_t>(m.node->declare_parameter("max_command_age_ms",50.0)*1e6));
     m.capture_service=m.node->create_service<std_srvs::srv::SetBool>("/ets2/capture",
         [&m](const std_srvs::srv::SetBool::Request::SharedPtr request,std_srvs::srv::SetBool::Response::SharedPtr response) {
@@ -100,7 +103,8 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
             if(!valid_owner(command->owner) || !std::isfinite(command->steering) || !std::isfinite(command->throttle) || !std::isfinite(command->brake) ||
                std::abs(command->steering)>1 || command->throttle<0 || command->throttle>1 || command->brake<0 || command->brake>1 || command->axes>7 ||
                ((command->axes&4) && (!(command->axes&2) || command->retarder_step<0 || command->retarder_step>5))) {++m.rejected;return;}
-            const auto age=std::chrono::steady_clock::now().time_since_epoch()-std::chrono::nanoseconds(command->sent_steady_ns);
+            const auto received=std::chrono::steady_clock::now().time_since_epoch();
+            const auto age=received-std::chrono::nanoseconds(command->sent_steady_ns);
             if(!command->sent_steady_ns || age<0ns || age>m.max_age) {
                 ++m.stale;
                 RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Dropped stale drive command: age %.1f ms",age.count()*1e-6);
@@ -112,7 +116,7 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
                     {"sequence",command->sequence},{"steering",command->steering},{"throttle",command->throttle},{"brake",command->brake},
                     {"axes",command->axes?command->axes:3}};
                 if(command->axes&4) {(*m.drive_request)["retarder"]=command->retarder_step;(*m.drive_request)["engine_brake"]=bool(command->engine_brake);}
-                m.drive_sent_ns=command->sent_steady_ns;
+                m.drive_sent_ns=command->sent_steady_ns;m.drive_received_ns=static_cast<uint64_t>(received.count());
                 if(command->owner!=m.signal_owner || command->epoch!=m.signal_epoch) {
                     m.signal_owner=command->owner;m.signal_epoch=command->epoch;m.signal_left=command->left_signal_presses;m.signal_right=command->right_signal_presses;
                 }
@@ -212,15 +216,36 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
     });
     m.forward=std::jthread([&m] {
         for(;;) {
-            json request;uint64_t sent=0;
+            json request;uint64_t sent=0,received=0;
             std::vector<std::tuple<std::string,uint64_t,int>> presses;
             {
                 std::unique_lock lock(m.drive_mutex);
                 m.drive_ready.wait(lock,[&]{return m.stopping || m.drive_request.has_value();});
                 if(m.stopping) return;
-                request=std::move(*m.drive_request);m.drive_request.reset();sent=m.drive_sent_ns;
+                request=std::move(*m.drive_request);m.drive_request.reset();sent=m.drive_sent_ns;received=m.drive_received_ns;
                 presses.swap(m.signal_presses);
             }
+            // The command waited in the slot while the pipe served the previous call (an arm,
+            // a slow reply): age it again. Its window runs from receipt, so the wait comes off
+            // the 200 ms; deadline_ms is on the core's clock (GetTickCount64), never above now+200.
+            const auto now=std::chrono::steady_clock::now().time_since_epoch();
+            const auto age=now-std::chrono::nanoseconds(sent);
+            const auto waited=std::chrono::ceil<std::chrono::milliseconds>(now-std::chrono::nanoseconds(received)).count();
+            if(age>m.max_age || waited>=200) {
+                ++m.stale;
+                RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Dropped drive command that aged before forwarding: age %.1f ms",age.count()*1e-6);
+            } else {
+                request["deadline_ms"]=ticks()+200-static_cast<uint64_t>(std::max<int64_t>(0,waited));
+                try {
+                    if(m.control(std::move(request)).value("accepted",false)) {m.command_age.add(sent/1000);++m.forwarded;}
+                    else ++m.rejected;
+                } catch(const std::exception& e) {
+                    ++m.rejected;
+                    RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Drive command failed: %s",e.what());
+                }
+            }
+            // Presses after the command, so they never delay it. They were counted at receipt
+            // and go even when the command was dropped, so none is lost.
             for(const auto& [owner,epoch,side]:presses) {
                 try {
                     if(m.control({{"cmd","drive"},{"action","signal"},{"drive_owner",owner},{"epoch",epoch},{"side",side}}).value("accepted",false)) ++m.signals;
@@ -229,17 +254,6 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
                     ++m.signals_rejected;
                     RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Turn signal press failed: %s",e.what());
                 }
-            }
-            presses.clear();
-            // The window starts at receipt on the core's clock (GetTickCount64),
-            // so it never exceeds now+200.
-            request["deadline_ms"]=ticks()+200;
-            try {
-                if(m.control(std::move(request)).value("accepted",false)) {m.command_age.add(sent/1000);++m.forwarded;}
-                else ++m.rejected;
-            } catch(const std::exception& e) {
-                ++m.rejected;
-                RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Drive command failed: %s",e.what());
             }
         }
     });
