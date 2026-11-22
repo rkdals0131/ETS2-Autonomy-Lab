@@ -86,10 +86,10 @@ class BagRecording:
                    "--topics", *topics]
         try:
             with (self.directory / "recorder.log").open("w") as log:
-                self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                                creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=_hidden_console())
-            if self.job:
-                self.job.add(self.process)
+                # In the launcher's job before it runs (Job.popen): ros2.exe starts python at once.
+                start = self.job.popen if self.job else subprocess.Popen
+                self.process = start(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                     creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=_hidden_console())
         except OSError:
             self.status["phase"] = "error"
             raise

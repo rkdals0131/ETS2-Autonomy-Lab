@@ -32,6 +32,10 @@ build = { cmd = "colcon build --merge-install --packages-select ets2_msgs ets2_r
 relay = { cmd = "ros2/install/lib/ets2_relay/ets2_relay.exe" }
 # Detached GUI: the activated environment passes to pythonw and everything it starts.
 launcher = { cmd = "cmd /c start \"\" pythonw apps/launcher/launcher.py" }
-# Unit tests without the game: relay endpoint and degradation (colcon), then tests/ (MSVC).
+# Unit tests without the game. test-portable: tests/ (MSVC, no ROS; includes the game-free
+# ot/ tests). test-python: the unittest cases in tests/python (tools, no game). test: build,
+# test-portable, test-python, then the gtests of ets2_relay, ets2_sensor_degradation and
+# ets2_autonomy (colcon).
 test-portable = { cmd = "cmake -S tests -B tests/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build tests/build && ctest --test-dir tests/build --output-on-failure" }
-test = { cmd = "colcon test --merge-install --packages-select ets2_relay ets2_sensor_degradation && colcon test-result --verbose", cwd = "ros2", depends-on = ["build", "test-portable"] }
+test-python = { cmd = "python -m unittest discover -s tests/python -v" }
+test = { cmd = "colcon test --merge-install --packages-select ets2_relay ets2_sensor_degradation ets2_autonomy && colcon test-result --verbose", cwd = "ros2", depends-on = ["build", "test-portable", "test-python"] }

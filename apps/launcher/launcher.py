@@ -40,9 +40,14 @@ for name, result, args in [
     ("WaitForSingleObject", W.DWORD, [W.HANDLE, W.DWORD]),
     ("SetEvent", W.BOOL, [W.HANDLE]),
     ("CloseHandle", W.BOOL, [W.HANDLE]),
+    ("OpenProcess", W.HANDLE, [W.DWORD, W.BOOL, W.DWORD]),
+    ("TerminateProcess", W.BOOL, [W.HANDLE, W.UINT]),
 ]:
     fn = getattr(K, name)
     fn.restype, fn.argtypes = result, args
+NT = C.WinDLL("ntdll")
+NT.NtResumeProcess.restype, NT.NtResumeProcess.argtypes = C.c_long, [W.HANDLE]
+CREATE_SUSPENDED = 0x4
 
 
 class Job:
@@ -72,10 +77,32 @@ class Job:
             process.wait()
             raise C.WinError(C.get_last_error())
 
+    def popen(self, command, **options):
+        """subprocess.Popen with the child in this job before it runs any code: created suspended,
+        assigned, then resumed. Assigned after Popen returns, a child that starts its own child at
+        once (`ros2` is ros2.exe -> python -> the node) could leave that one outside the job, so
+        outside KILL_ON_JOB_CLOSE and the helper-core affinity."""
+        options["creationflags"] = options.get("creationflags", 0) | CREATE_SUSPENDED
+        process = subprocess.Popen(command, **options)
+        self.add(process)
+        status = NT.NtResumeProcess(W.HANDLE(int(process._handle)))
+        if status != 0:
+            process.kill()
+            process.wait()
+            raise OSError(f"NtResumeProcess failed: NTSTATUS 0x{status & 0xFFFFFFFF:08X}")
+        return process
+
     def close(self):
         if self.handle:
             K.CloseHandle(self.handle)
             self.handle = None
+
+
+def terminate(pid):
+    handle = K.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
+    if handle:
+        K.TerminateProcess(handle, 1)
+        K.CloseHandle(handle)
 
 
 class StopEvent:
@@ -161,6 +188,15 @@ class Controller:
         self.commands, self.lines = queue.Queue(), queue.Queue()
         self.lock = threading.Lock()
         self.logs = deque(maxlen=80)
+        # A launcher that was killed left the game's main thread pinned to one core.
+        try:
+            restored = cpu_layout.restore_leftover()
+            if restored is not None:
+                self.logs.append("CPU 배치: 지난 런처가 되돌리지 못한 배치를 되돌렸습니다." if restored else
+                                 "CPU 배치: 지난 런처의 배치 기록을 지웠습니다(그 게임은 이미 종료됨).")
+        except OSError as error:
+            self.logs.append(f"CPU 배치: 지난 런처의 배치를 되돌리지 못했습니다: {error} "
+                             "(py -3 apps/launcher/cpu_layout.py --restore)")
         self.state = {"phase": "stopped", "message": "중지됨", "game": "확인 중", "relay": {}, "foxglove": False,
                       "sensors": {"camera": False, "lidar": False}, "assist": "off", "assist_note": "", "log_dir": "",
                       "recording": {"phase": "idle"}, "recording_error": ""}
@@ -201,10 +237,9 @@ class Controller:
             self.session_log.write("launcher", line)
 
     def spawn(self, command, source, extra_flags=0):
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                                   bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW | extra_flags)
-        self.job.add(process)
+        process = self.job.popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                 bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW | extra_flags)
         session = self.session_log
         def read():
             with process.stdout:
@@ -274,7 +309,10 @@ class Controller:
                    "-p", f"camera_enabled:={str(self.sensors['camera']).lower()}",
                    "-p", f"lidar_enabled:={str(self.sensors['lidar']).lower()}"]
         self.relay = self.spawn(command, "relay")
-        self.last_relay = time.monotonic()
+        # A restarted relay gets the same 35 s for its first report as the first one, and the
+        # previous relay's last report must not count as the new one's.
+        self.started = self.last_relay = time.monotonic()
+        self.update(relay={})
         self.relay_restart = False
         self.passes_requested = False
 
@@ -296,7 +334,12 @@ class Controller:
             try:
                 self.drive.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                self.drive.kill()  # The core then releases on the 200 ms command window.
+                # self.drive is `ros2 run` (ros2.exe -> python ros2-script.py -> drive_speed.exe):
+                # killing it alone leaves the node driving until the job closes. Kill the node
+                # and the wrappers; the core then releases on the 200 ms command window.
+                for pid in reversed(cpu_layout.descendants(self.drive.pid)):
+                    terminate(pid)
+                self.drive.kill()
                 self.drive.wait(timeout=3)
         if self.drive_stop_event:
             self.drive_stop_event.close()
@@ -314,7 +357,13 @@ class Controller:
         dotnet = PROJECT_ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
         provider = BRIDGE_ROOT / "build" / "map_lane_provider" / "Release" / "net10.0" / "map_lane_provider.dll"
         if not dotnet.is_file() or not provider.is_file():
-            raise RuntimeError("지도 provider 빌드가 필요합니다: bridge/map_lane_provider/README.md")
+            # Only the assistance needs the lane file: the relay and Foxglove keep running.
+            missing = "research/tools/dotnet10/dotnet.exe" if not dotnet.is_file() else "지도 provider 빌드"
+            self.log(f"주행 보조 끔: {missing}가 없습니다. 저장소에서 research/tools/dotnet10/dotnet.exe build "
+                     "bridge/map_lane_provider/map_lane_provider.csproj -c Release --disable-build-servers로 빌드한 뒤 "
+                     "중지·시작해 주세요(bridge/map_lane_provider/README.md). 릴레이와 Foxglove는 계속 돕니다.")
+            self.update(assist="missing")
+            return
         output = BRIDGE_ROOT / "recordings" / "gt-path" / "follow-lane.json"
         output.parent.mkdir(parents=True, exist_ok=True)
         game = Path(LoaderClient(timeout=2).status()["module_path"]).parents[4]
@@ -383,9 +432,6 @@ class Controller:
                 self.recording.close()
                 self.update(recording=self.recording.poll())
             self._release_drive()
-            if self.layout:
-                self.layout.restore()
-                self.layout = None
             if self.relay_stop:
                 self.relay_stop.set()
             if self.relay:
@@ -399,6 +445,12 @@ class Controller:
         except Exception as error:
             errors.append(str(error))
         finally:
+            if self.layout:  # Also when a step above failed: the affinities outlive the launcher.
+                try:
+                    self.layout.restore()
+                except OSError as error:
+                    errors.append(f"CPU 배치 복원 실패: {error} (py -3 apps/launcher/cpu_layout.py --restore)")
+                self.layout = None
             if self.job:
                 self.job.close()  # Foxglove, provider and anything left in the job end here.
             for process in (self.relay, self.foxglove, self.follow, self.sensor_change, self.hud, self.planner, self.occupancy):
@@ -506,7 +558,8 @@ class Controller:
             self.listening, self.last_listen = foxglove_listening(), now
         foxglove = self.listening
         relay = self.snapshot()["relay"]
-        if now - self.last_relay < 3 and relay:
+        wait = relay_wait(now, self.last_relay, relay, self.started)
+        if wait == "running":
             label = "게임 일시정지" if relay.get("paused") else "연결됨"
             self.update(phase="running", foxglove=foxglove, message=label)
             if not self.assist_started:
@@ -515,9 +568,9 @@ class Controller:
             if not self.passes_requested:
                 self.passes_requested = True
                 self._parallel_passes()
+        elif wait == "timeout":
+            raise TimeoutError("게임 릴레이의 상태 보고가 없습니다. 게임과 relay.log를 확인해 주세요.")
         else:
-            if now - self.started > 35:
-                raise TimeoutError("게임 릴레이의 상태 보고가 없습니다. 게임과 relay.log를 확인해 주세요.")
             self.update(phase="connecting", foxglove=foxglove, message="게임 릴레이의 상태 보고를 기다립니다.")
 
     def _loop(self):
@@ -564,6 +617,14 @@ class Controller:
         self.worker.join()
         K.CloseHandle(self.show)
         K.CloseHandle(self.mutex)
+
+
+def relay_wait(now, last_report, report, started, timeout=35):
+    """"running" while the relay's 1 Hz line is fresh (under 3 s), "timeout" when the relay
+    started (or restarted) more than `timeout` s ago without one, else "connecting"."""
+    if now - last_report < 3 and report:
+        return "running"
+    return "timeout" if now - started > timeout else "connecting"
 
 
 def observed_drive(relay, age):
@@ -776,9 +837,11 @@ def show_window(controller):
                     "크루즈 버튼 대기 중 · 게임에서 LB+RT" + (f" · 마지막 해제 {reason}" if reason else ""))
         elif assist.startswith("exited"):
             text = f"대기 종료됨 (code={assist.split(':')[1]}) · 중지 후 다시 시작해 주세요."
+        elif assist == "missing":
+            text = "지도 provider가 빌드되지 않아 꺼 두었습니다 · 로그 칸의 빌드 명령을 실행한 뒤 중지 후 다시 시작해 주세요."
         else:
             text = "브리지가 연결되면 크루즈 버튼 대기를 켭니다." if not idle else "꺼짐"
-        put(rows["주행 보조"], text=text, style="Error.TLabel" if assist.startswith("exited") else
+        put(rows["주행 보조"], text=text, style="Error.TLabel" if assist.startswith("exited") or assist == "missing" else
             "Strong.TLabel" if assist == "standby" else "TLabel")
         note = state["assist_note"]
         put(rows[""], text=note)

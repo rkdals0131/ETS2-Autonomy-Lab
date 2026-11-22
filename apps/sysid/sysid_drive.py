@@ -5,6 +5,12 @@ steady turn; then coast-down, brake and throttle steps), logs every SDK frame to
 bridge/recordings/sysid-<time>/frames.jsonl and writes status.json for
 sysid_view.py. --view opens the viewer in a new PowerShell window.
 Manual input, pause, F11 or leaving the pad margin releases control.
+
+The harness reads every SDK frame from Local\\OT_State, a consuming ring: each frame goes to
+one reader only. It takes the OT_State reader lock (otpy StateReader), so it refuses to start
+beside another Python reader; stop the launcher's relay too (it does not take the lock yet),
+or both lose frames. Keys and console settings it changes are undone through game_keys.UNDO,
+also after a killed run (py -3 apps/sysid/game_keys.py --restore).
 """
 import argparse, ctypes, json, math, os, subprocess, sys, time, uuid
 from dataclasses import dataclass
@@ -32,6 +38,7 @@ REAR_Z = 2.094
 ANGLE_PER_UNIT = 0.70   # front wheel rad per unit of applied steering at speed
 ticks = ctypes.windll.kernel32.GetTickCount64
 ticks.restype = ctypes.c_uint64
+_GAME_PID = None  # the game's pid, from the open Session's reader or the ot pipe
 
 
 class Stop(Exception):
@@ -160,11 +167,14 @@ class Session:
         self.log = (out_dir / "frames.jsonl").open("w")
         self.client = Client(timeout=1.0)
         self.reader = StateReader()
+        global _GAME_PID
+        self.game_pid = _GAME_PID = self.reader.producer_pid
         self.lease = "sysid-" + uuid.uuid4().hex[:8]
         self.epoch = self.seq = self.stale = 0
         self.seen = False
         self.steer = self.thr = self.brk = 0.0
         self.phase, self.hb, self.vi, self.last = "init", 0.0, 0.0, None
+        self.vi_us = None  # simulation time of the frame the pedal PI last integrated
         self.goal = 0.0
         self.extra: list[str] = []  # more SDK channels to log per frame, under "x"
         self.steps: list[Step] = []
@@ -259,7 +269,7 @@ class Session:
              "gear": v("truck.engine.gear"), "gear_shown": v("truck.displayed.gear"), "rpm": v("truck.engine.rpm"), "v_lin": v("truck.local.velocity.linear"),
              "v_ang": v("truck.local.velocity.angular"), "a_lin": v("truck.local.acceleration.linear"),
              "pos": pl["position_m"] if pl else None, "rot": pl["euler_rotations"] if pl else None, "paused": s["paused"],
-             "focus": game_in_front(self.reader.producer_pid), "attempt": self.attempt}
+             "focus": game_in_front(self.game_pid), "attempt": self.attempt}
         if self.extra:
             r["x"] = {k: v(k) for k in self.extra}
         drivetrain = (s.get("engine") or {}).get("drivetrain") or {}
@@ -315,10 +325,16 @@ class Session:
     # building blocks
     def pedals(self, r, v_target):
         e = v_target - r["speed"]
+        # vi is the integral of the speed error over simulation time (m). It used to add e/60
+        # per call (60 fps assumed); e times the frame's dt keeps the gains' meaning at 60 fps
+        # and at any other rate. A second call on the same frame adds nothing; a hitch or a
+        # pause adds at most 0.1 s.
+        dt = 1 / 60 if self.vi_us is None else min(0.1, max(0.0, (r["sim_us"] - self.vi_us) / 1e6))
+        self.vi_us = r["sim_us"]
         if v_target <= 0.1:
             self.vi = 0.0
             return 0.0, min(1.0, 0.3 + 0.1 * r["speed"])
-        self.vi = max(-5.0, min(5.0, self.vi + e / 60.0))
+        self.vi = max(-5.0, min(5.0, self.vi + e * dt))
         u = 0.12 * e + 0.04 * self.vi
         return (max(0.0, u), 0.0) if u >= -0.05 else (0.0, min(1.0, -0.15 * e))
 
@@ -524,17 +540,17 @@ def open_viewer(status_path):
     focus_game()
 
 
-def focus_game():
+def focus_game(game_pid=None):
     """Bring the game window back to the front (Alt tap lifts the foreground lock for this process)."""
     user32 = ctypes.windll.user32
-    game_pid = StateReader._producer_pid() if hasattr(StateReader, "_producer_pid") else None
+    game_pid = game_pid or _game_pid()
     found = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     def each(hwnd, _):
         pid = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if user32.IsWindowVisible(hwnd) and pid.value == (game_pid or _game_pid()):
+        if user32.IsWindowVisible(hwnd) and pid.value == game_pid:
             found.append(hwnd)
         return True
     user32.EnumWindows(each, 0)
@@ -552,8 +568,99 @@ def game_in_front(game_pid):
 
 
 def _game_pid():
-    with StateReader() as r:
-        return r.producer_pid
+    """Without opening a second OT_State reader: the Session's, else the core's ping."""
+    global _GAME_PID
+    if _GAME_PID is None:
+        _GAME_PID = Client(timeout=1.0).request("ping")["pid"]
+    return _GAME_PID
+
+
+def game_speed(client):
+    """truck.speed (m/s) over the ot pipe (the core's snapshot, not the OT_State ring); None when unknown."""
+    try:
+        value = client.read("truck.speed")
+        return value.get("value") if value.get("available") else None
+    except Exception:
+        return None
+
+
+def recover(quiet=True, say=lambda *a: print(*a, flush=True)):
+    """Undo what a killed earlier run left in the game (game_keys.UNDO's state file): its keys
+    up at once, its console settings typed back once the truck stands still. False while a
+    setting is still owed. Raises SystemExit while that run is still alive."""
+    try:
+        left = keys.UNDO.adopt()
+    except RuntimeError as e:
+        raise SystemExit(str(e))
+    if not left:
+        if not quiet:
+            say("nothing to restore")
+        return True
+    say(f"restoring what a stopped run of {left.get('script', '?')} left in the game: keys {left.get('keys', [])}, "
+        f"console settings {left.get('settings', {})}")
+    keys.UNDO.let_go()
+    if not keys.UNDO.settings:
+        return True
+    client = Client(timeout=1.0)
+    try:
+        pid = _game_pid()
+    except Exception as e:
+        say(f"game not reachable ({e}); the console settings stay recorded for the next run")
+        return False
+    with keys.cleanup():
+        return keys.restore_settings(lambda: game_speed(client), focus=lambda: focus_game(pid),
+                                     focused=lambda: game_in_front(pid), say=say)
+
+
+def open_session(prefix, root=None, name="{prefix}-%Y%m%d-%H%M%S"):
+    """Undo what a killed earlier run left, then a new run directory <root>/<name> (default
+    bridge/recordings/<prefix>-<time>) and its Session."""
+    if not recover():
+        raise SystemExit("console settings left by an earlier run are not restored; measuring with them would be wrong "
+                         "(py -3 apps/sysid/game_keys.py --restore)")
+    out = (root or ROOT / "bridge" / "recordings") / time.strftime(name.format(prefix=prefix))
+    out.mkdir(parents=True)
+    return Session(out)
+
+
+def execute(s, finished="all steps finished", view=False, announce=True, focus_first=False, step_lines=False,
+            done_line=False, finish=None):
+    """The scripts' common main: claim the lease, arm once the game window is in front, run
+    s.steps (re-arming after an expiry), then in cleanup() let every key up, brake to a stop,
+    disarm and release, and finish(s) (default: print the frames log). Ctrl+C during the
+    cleanup only cuts its waits short."""
+    s.status(force=True)
+    if view:
+        open_viewer(s.out / "status.json")
+    if announce:
+        print("lease", s.lease, "->", s.out, flush=True)
+    keys.guard_console_close()
+    s.client.request("lease", action="claim", owner=s.lease)
+    s.hb = time.monotonic()
+    try:
+        if focus_first:
+            focus_game(s.game_pid)
+        wait_focus_and_arm(s)
+        for i, step in enumerate(s.steps):
+            s.index, s.step_start = i, time.monotonic()
+            s.status(force=True)
+            if step_lines:
+                print("step", i, step.label, flush=True)
+            run_with_rearm(s, step.run)
+        s.index, s.state, s.message = len(s.steps), "done", finished
+        if done_line:
+            print("done", flush=True)
+    except Stop as e:
+        s.state, s.message = "stopped", str(e)
+        print("STOPPED:", e, flush=True)
+    finally:
+        with keys.cleanup():
+            keys.UNDO.let_go()
+            release(s)
+            if finish:
+                finish(s)
+            else:
+                print("log", s.out / "frames.jsonl", flush=True)
 
 
 def main():
@@ -565,32 +672,10 @@ def main():
     p.add_argument("--tag", choices=("keep", "up", "down"), default="keep", help="lift axle position for the run")
     p.add_argument("--view", action="store_true", help="open the progress viewer in a new PowerShell window")
     a = p.parse_args()
-    out = ROOT / "bridge" / "recordings" / time.strftime("sysid-%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
-    s = Session(out)
+    s = open_session("sysid")
     values = lambda text, kind: [kind(x) for x in text.split(",") if x.strip()]
     s.steps = plan(s, values(a.speeds, int), values(a.brakes, float), values(a.throttles, float), not a.no_coast, a.tag)
-    s.status(force=True)
-    if a.view:
-        open_viewer(out / "status.json")
-    print("lease", s.lease, "->", out, flush=True)
-    s.client.request("lease", action="claim", owner=s.lease)
-    s.hb = time.monotonic()
-    try:
-        wait_focus_and_arm(s)
-        for i, step in enumerate(s.steps):
-            s.index, s.step_start = i, time.monotonic()
-            s.status(force=True)
-            run_with_rearm(s, step.run)
-        s.index = len(s.steps)
-        s.state, s.message = "done", "all steps finished"
-        print("done", flush=True)
-    except Stop as e:
-        s.state, s.message = "stopped", str(e)
-        print("STOPPED:", e, flush=True)
-    finally:
-        release(s)
-        print("log", out / "frames.jsonl", flush=True)
+    execute(s, "all steps finished", view=a.view, done_line=True)
 
 
 def observe_drivetrain(s):
@@ -723,7 +808,8 @@ def release(s):
                 try:
                     end = time.monotonic() + 15
                     r = s.last
-                    while time.monotonic() < end and r["speed"] > 0.3:
+                    # A Ctrl+C inside keys.cleanup() ends this wait; the disarm below still runs.
+                    while time.monotonic() < end and r["speed"] > 0.3 and not keys.INTERRUPTED.is_set():
                         s.send(steer_to(r, 0.0), 0.0, 0.6)
                         r = s._frame()  # no waiting for the window here
                 except Exception:
@@ -742,6 +828,7 @@ def release(s):
         print("lease release:", e)
     if s.shifter:
         s.shifter.release()
+    keys.UNDO.let_go()
     if s.focus_losses:
         (s.out / "focus_losses.json").write_text(json.dumps(s.focus_losses, indent=1))
         print("game window in the background:", s.focus_losses, flush=True)

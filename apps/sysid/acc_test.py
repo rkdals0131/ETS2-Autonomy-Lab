@@ -27,7 +27,7 @@ import argparse, time
 import game_keys as keys
 import gear_test as gt
 import sysid_drive as sd
-from sysid_drive import Session, Step, Stop, ROOT
+from sysid_drive import Step, Stop
 
 CHANNELS = ["truck.brake.motor", "truck.brake.retarder", "truck.brake.parking", "truck.brake.air.pressure",
             "truck.input.brake", "truck.input.throttle", "truck.effective.clutch", "truck.displayed.gear"] \
@@ -191,38 +191,13 @@ def main():
     p.add_argument("--blocks", default="launch,lowstop,tips,stops")
     p.add_argument("--view", action="store_true")
     a = p.parse_args()
-    out = ROOT / "bridge" / "recordings" / time.strftime("acc-%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
-    s = Session(out)
+    s = sd.open_session("acc")
     s.extra += CHANNELS
     blocks = {b.strip() for b in a.blocks.split(",") if b.strip()}
     if "tips" in blocks and not s.shifter:
         print("gearbox is not sequential: skipping the tip-in block", flush=True)
     s.steps = plan(s, blocks)
-    s.status(force=True)
-    if a.view:
-        sd.open_viewer(out / "status.json")
-    print("lease", s.lease, "->", out, flush=True)
-    s.client.request("lease", action="claim", owner=s.lease)
-    s.hb = time.monotonic()
-    try:
-        sd.focus_game()
-        sd.wait_focus_and_arm(s)
-        for i, step in enumerate(s.steps):
-            s.index, s.step_start = i, time.monotonic()
-            s.status(force=True)
-            print("step", i, step.label, flush=True)
-            sd.run_with_rearm(s, step.run)
-        s.index, s.state, s.message = len(s.steps), "done", "all steps finished"
-        print("done", flush=True)
-    except Stop as e:
-        s.state, s.message = "stopped", str(e)
-        print("STOPPED:", e, flush=True)
-    finally:
-        for scan in (keys.ENGINE_BRAKE, keys.RETARDER_UP, keys.RETARDER_DOWN):
-            keys.key(scan, False)
-        sd.release(s)
-        print("log", out / "frames.jsonl", flush=True)
+    sd.execute(s, "all steps finished", view=a.view, focus_first=True, step_lines=True, done_line=True)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,10 @@ service brake alone and with the engine brake. Phase R (also with the automatics
 holds each retarder step with the ; and ' keys, then the top step with the service brake
 and with the engine brake. The console is typed with the truck stopped and control
 released, because W/A/S/D are driving keys; the settings are restored at the end, also
-after a stop. Phase R needs a truck with a retarder (truck_config retarder.steps > 0).
+after a stop (if the truck still moves, once it stands still). They are recorded before
+they are typed (game_keys.UNDO), so a killed run is undone by the next sysid script or by
+py -3 apps/sysid/game_keys.py --restore. Phase R needs a truck with a retarder
+(truck_config retarder.steps > 0).
 
 Usage: py -3 brake_test.py [--view] [--phases ABR] [--brakes 0.05,0.1,...] [--combos 0.1,0.3,0.5]
        [--tag keep|up|down]
@@ -19,7 +22,7 @@ import argparse, time
 
 import game_keys as keys
 import sysid_drive as sd
-from sysid_drive import Session, Step, Stop, ROOT
+from sysid_drive import Session, Step, Stop
 
 V0 = 80 / 3.6
 STOP_BELOW = 10 / 3.6
@@ -77,9 +80,14 @@ def set_automatics(s: Session, on):
     stop_and_release_control(s)
     s.phase = f"console automatics {int(on)}"
     s.status(force=True)
-    s.auto_off = not on  # set first: a stop during typing still restores the profile
-    keys.console(*(f"{name} {int(on)}" for name in AUTOMATICS), focus=sd.focus_game, tick=s.frame,
-                 focused=lambda: sd.game_in_front(s.reader.producer_pid))
+    if not on:
+        for name in AUTOMATICS:  # recorded first: a stop or a kill during typing still restores the profile
+            keys.UNDO.changing(name, 1)
+    keys.console(*(f"{name} {int(on)}" for name in AUTOMATICS), focus=lambda: sd.focus_game(s.game_pid), tick=s.frame,
+                 focused=lambda: sd.game_in_front(s.game_pid))
+    if on:
+        for name in AUTOMATICS:
+            keys.UNDO.restored(name)
     sd.wait_focus_and_arm(s)
 
 
@@ -135,52 +143,17 @@ def main():
     p.add_argument("--view", action="store_true")
     a = p.parse_args()
     values = lambda text: [float(x) for x in text.split(",") if x.strip()]
-    out = ROOT / "bridge" / "recordings" / time.strftime("brake-%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
-    s = Session(out)
+    s = sd.open_session("brake")
     s.extra += CHANNELS
-    s.auto_off = False
     s.steps = plan(s, values(a.brakes), values(a.combos), a.phases.upper(), a.tag, retarder_steps(s))
-    s.status(force=True)
-    if a.view:
-        sd.open_viewer(out / "status.json")
-    print("lease", s.lease, "->", out, flush=True)
-    s.client.request("lease", action="claim", owner=s.lease)
-    s.hb = time.monotonic()
-    try:
-        sd.wait_focus_and_arm(s)
-        for i, step in enumerate(s.steps):
-            s.index, s.step_start = i, time.monotonic()
-            s.status(force=True)
-            sd.run_with_rearm(s, step.run)
-        s.index, s.state, s.message = len(s.steps), "done", "all runs finished"
-    except Stop as e:
-        s.state, s.message = "stopped", str(e)
-        print("STOPPED:", e, flush=True)
-    finally:
-        for scan in (keys.ENGINE_BRAKE, keys.RETARDER_UP, keys.RETARDER_DOWN):
-            keys.key(scan, False)
-        restore = s.auto_off
-        sd.release(s)
-        if restore:
-            # Type only into a stopped truck (letters are driving keys if the console fails).
-            speed = None
-            with sd.StateReader() as reader:
-                until = time.monotonic() + 20
-                while time.monotonic() < until:
-                    frame = reader.read_latest() or {}
-                    speed = ((frame.get("sdk") or {}).get("truck.speed") or {}).get("value")
-                    if speed is not None and abs(speed) < 0.5:
-                        break
-                    time.sleep(0.2)
-            if speed is not None and abs(speed) < 0.5:
-                keys.console(*(f"{name} 1" for name in AUTOMATICS), focus=sd.focus_game,
-                             focused=lambda: sd.game_in_front(reader.producer_pid))
-                print("restored", ", ".join(f"{name} 1" for name in AUTOMATICS), flush=True)
-            else:
-                print("NOT restored: truck still moving; type", " and ".join(f"{name} 1" for name in AUTOMATICS),
-                      "in the console", flush=True)
-        print("log", out / "frames.jsonl", flush=True)
+
+    def finish(s):
+        # Type only into a stopped truck (letters are driving keys if the console fails); the
+        # speed comes over the pipe, the OT_State reader is closed by now.
+        keys.restore_settings(lambda: sd.game_speed(s.client), focus=lambda: sd.focus_game(s.game_pid),
+                              focused=lambda: sd.game_in_front(s.game_pid), say=lambda *a: print(*a, flush=True))
+        print("log", s.out / "frames.jsonl", flush=True)
+    sd.execute(s, "all runs finished", view=a.view, finish=finish)
 
 
 if __name__ == "__main__":

@@ -6,9 +6,22 @@ viewer open: moving the viewer to the other L3 group gained 2.8 ms per frame,
 and pinning the main thread with its SMT sibling left empty gained 5.9 ms in
 total. Helpers (relay, Foxglove server, recorder, viewer) go to the other L3
 group; the game keeps the first one. Everything is restored on stop.
+
+The affinities outlive the launcher (the game's main thread stays on one core until the
+game restarts), so before a change the processes' original affinity (and the viewer's
+priority) go to bridge/recordings/state/cpu_layout.json with their pid and start time. A
+launcher that starts while that file exists restores the same processes first, and
+
+  py -3 apps/launcher/cpu_layout.py --restore
+
+does only that.
 """
 import ctypes as C
 from ctypes import wintypes as W
+import json
+import os
+from pathlib import Path
+import sys
 
 K = C.WinDLL("kernel32", use_last_error=True)
 K.OpenProcess.restype = K.OpenThread.restype = K.CreateToolhelp32Snapshot.restype = W.HANDLE
@@ -16,9 +29,14 @@ K.SetThreadAffinityMask.restype = C.c_size_t
 K.SetThreadAffinityMask.argtypes = [W.HANDLE, C.c_size_t]
 K.SetProcessAffinityMask.argtypes = [W.HANDLE, C.c_size_t]
 K.GetProcessAffinityMask.argtypes = [W.HANDLE, C.POINTER(C.c_size_t), C.POINTER(C.c_size_t)]
+K.GetProcessTimes.argtypes = [W.HANDLE] + [C.POINTER(C.c_uint64)] * 4
+K.GetExitCodeProcess.argtypes = [W.HANDLE, C.POINTER(W.DWORD)]
+K.GetPriorityClass.argtypes = [W.HANDLE]
+K.GetPriorityClass.restype = W.DWORD
 K.GetCurrentProcess.restype = W.HANDLE
 NORMAL, BELOW_NORMAL = 0x20, 0x4000
 VIEWER = "Foxglove.exe"
+STATE = Path(__file__).resolve().parents[2] / "bridge" / "recordings" / "state" / "cpu_layout.json"
 
 
 def system_mask():
@@ -67,6 +85,63 @@ class Plan:
 
     def describe(self):
         return f"game {self.game:#x} (main {self.main:#x}), helpers {self.helpers:#x}"
+
+
+def process_info(pid):
+    """(start time in FILETIME ticks, affinity mask, priority class) of a running process, or
+    None when it is gone; pid and start time name one process even after the pid is reused."""
+    handle = K.OpenProcess(0x0400, False, pid)  # PROCESS_QUERY_INFORMATION
+    if not handle:
+        return None
+    try:
+        code, created, unused = W.DWORD(), C.c_uint64(), C.c_uint64()
+        process, system = C.c_size_t(), C.c_size_t()
+        if (not K.GetExitCodeProcess(handle, C.byref(code)) or code.value != 259  # STILL_ACTIVE
+                or not K.GetProcessTimes(handle, C.byref(created), C.byref(unused), C.byref(unused), C.byref(unused))
+                or not K.GetProcessAffinityMask(handle, C.byref(process), C.byref(system))):
+            return None
+        return created.value, process.value, K.GetPriorityClass(handle) or None
+    finally:
+        K.CloseHandle(handle)
+
+
+def save(records, game_pid, path=STATE):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(json.dumps({"game": game_pid, "processes": records}, indent=1).encode())
+    os.replace(tmp, path)
+
+
+def put_back(records, game_pid):
+    """Restore each recorded process that still runs (same pid and start time): the process
+    affinity first (a thread mask must be a subset of it), then every game thread, and the
+    priority where it was recorded. Returns the restored pids."""
+    restored = []
+    for record in records:
+        info = process_info(record["pid"])
+        if not info or info[0] != record["created"]:
+            continue
+        _process(record["pid"], record["affinity"], record.get("priority"))
+        if record["pid"] == game_pid:
+            for tid in _threads(game_pid):
+                _thread(tid, record["affinity"])
+        restored.append(record["pid"])
+    return restored
+
+
+def restore_leftover(path=STATE):
+    """After a launcher that ended without stopping (killed, crashed): put back what its state
+    file records. None without a file, else the restored pids (empty when the game has
+    restarted meanwhile); the file is removed either way."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        data = {}
+    restored = put_back(data.get("processes", []), data.get("game"))
+    path.unlink(missing_ok=True)
+    return restored
 
 
 def _process(pid, mask=None, priority=None):
@@ -127,33 +202,69 @@ def pids(image):
     return ids
 
 
+def descendants(pid):
+    """Process ids started by pid, by their children and so on (deepest last)."""
+    snapshot = K.CreateToolhelp32Snapshot(0x2, 0)
+    entry, parents = _Process(size=C.sizeof(_Process)), {}
+    more = K.Process32FirstW(snapshot, C.byref(entry))
+    while more:
+        parents[entry.pid] = entry.parent
+        more = K.Process32NextW(snapshot, C.byref(entry))
+    K.CloseHandle(snapshot)
+    found, frontier = [], [pid]
+    while frontier:
+        children = [child for child, parent in parents.items() if parent in frontier and child not in found and child != pid]
+        found += children
+        frontier = children
+    return found
+
+
 class Layout:
     """Applies the plan to the game and the viewer; refresh() picks up new threads and windows."""
-    def __init__(self, game_pid, main_tid):
-        self.plan = Plan()
+    def __init__(self, game_pid, main_tid, plan=None, state=STATE):
+        self.plan = plan or Plan()
         self.game_pid, self.main_tid = game_pid, main_tid
         self.placed_threads, self.viewers = set(), set()
+        self.state, self.records = Path(state), {}
+
+    def _remember(self, pid, priority):
+        """Record the original affinity (and priority) in the state file before the first change."""
+        if pid in self.records:
+            return True
+        info = process_info(pid)
+        if not info:
+            return False
+        self.records[pid] = {"pid": pid, "created": info[0], "affinity": info[1],
+                             "priority": info[2] if priority else None}
+        save(list(self.records.values()), self.game_pid, self.state)
+        return True
 
     def refresh(self):
-        if not self.placed_threads:
+        if not self.placed_threads and self._remember(self.game_pid, priority=False):
             _process(self.game_pid, self.plan.game)
         for tid in _threads(self.game_pid):
             if tid not in self.placed_threads:
                 _thread(tid, self.plan.main if tid == self.main_tid else self.plan.game_rest)
                 self.placed_threads.add(tid)
         for pid in pids(VIEWER):
-            if pid not in self.viewers and _process(pid, self.plan.helpers, BELOW_NORMAL):
+            if pid not in self.viewers and self._remember(pid, priority=True) and _process(pid, self.plan.helpers, BELOW_NORMAL):
                 self.viewers.add(pid)
 
     def restore(self):
-        for tid in _threads(self.game_pid):
-            _thread(tid, self.plan.all)
-        _process(self.game_pid, self.plan.all)
-        for pid in self.viewers:
-            _process(pid, self.plan.all, NORMAL)
+        put_back(list(self.records.values()), self.game_pid)
+        self.state.unlink(missing_ok=True)
+        self.records.clear()
         self.placed_threads.clear()
         self.viewers.clear()
 
 
 if __name__ == "__main__":
-    print(Plan().describe())
+    if sys.argv[1:] == ["--restore"]:
+        restored = restore_leftover()
+        print("되돌릴 CPU 배치 기록이 없습니다." if restored is None else
+              f"CPU 배치를 되돌렸습니다: PID {', '.join(map(str, restored))}" if restored else
+              "기록된 프로세스가 이미 종료돼 기록만 지웠습니다.")
+    elif sys.argv[1:]:
+        raise SystemExit("usage: py -3 apps/launcher/cpu_layout.py [--restore]")
+    else:
+        print(Plan().describe())

@@ -139,7 +139,9 @@ def main():
     overlay.add_argument("--slope-deg", type=float, help="Road slope tolerance in degrees (core default 8)")
     overlay.add_argument("--out", help="With capture: absolute or relative directory; default the core log directory")
     overlay.add_argument("--png", action="store_true", help="With capture: also write PNGs (NumPy, Pillow)")
-    watch = sub.add_parser("watch", help="Print newest shared state as JSON lines; Ctrl+C closes the reader")
+    watch = sub.add_parser("watch", help="Print newest shared state as JSON lines; Ctrl+C closes the reader. "
+                           "OT_State gives each frame to one reader: watch takes the reader lock and refuses to run "
+                           "beside another Python reader; with the launcher's relay running, read its ROS topics instead")
     watch.add_argument("--hz", type=float, default=10.0)
     watch.add_argument("--duration", type=float, help="Stop after this many seconds")
     watch.add_argument("--output", help="New JSONL file; existing files are not overwritten")

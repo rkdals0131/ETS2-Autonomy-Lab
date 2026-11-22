@@ -1,6 +1,6 @@
 # 실행 관리 앱
 
-`launcher.py`는 Windows UI와 Job Object로 Foxglove 서버·릴레이 노드·지도 provider·GT 주행 노드·기록기를 소유합니다. pixi 환경에서 실행돼야 하며(`pixi run launcher`) 자식 프로세스는 그 환경을 물려받습니다. 상태는 릴레이의 1 Hz stdout JSON(발행 묶음, 수집, 일시정지, ACC/LCC 소유, 명령 나이)으로 표시하며 rclpy를 쓰지 않습니다. `bag_recording.py`는 런처 안에서 rosbag2 기록기를 시작·종료합니다. `cpu_layout.py`는 시작할 때 CPU 토폴로지(물리 코어·L3 묶음)를 읽어 게임 메인 스레드에 코어 하나를 주고 자식 프로세스(Job affinity)와 Foxglove 뷰어를 다른 L3 묶음으로 보내며, 중지할 때 되돌립니다. 운전 판단과 제어 알고리즘은 `ros2/src/ets2_autonomy`에 있습니다.
+`launcher.py`는 Windows UI와 Job Object로 Foxglove 서버·릴레이 노드·지도 provider·GT 주행 노드·기록기를 소유합니다. pixi 환경에서 실행돼야 하며(`pixi run launcher`) 자식 프로세스는 그 환경을 물려받습니다. 상태는 릴레이의 1 Hz stdout JSON(발행 묶음, 수집, 일시정지, ACC/LCC 소유, 명령 나이)으로 표시하며 rclpy를 쓰지 않습니다. `bag_recording.py`는 런처 안에서 rosbag2 기록기를 시작·종료합니다. `cpu_layout.py`는 시작할 때 CPU 토폴로지(물리 코어·L3 묶음)를 읽어 게임 메인 스레드에 코어 하나를 주고 자식 프로세스(Job affinity)와 Foxglove 뷰어를 다른 L3 묶음으로 보내며, 중지할 때 되돌립니다(런처가 강제 종료됐으면 다음 시작이나 `--restore`가, 아래 "종료"). 운전 판단과 제어 알고리즘은 `ros2/src/ets2_autonomy`에 있습니다.
 
 ## 화면
 
@@ -22,12 +22,16 @@ ACC·LCC 선택 체크는 없앴습니다. 시험용으로 LCC만 끄려면 `ros
 시작할 때마다 `bridge/recordings/logs/<YYYYMMDD-HHMMSS>/`를 만들고 자식 출력을 `<source>.log`(`relay`, `foxglove`, `follow`, `drive`, `hud`, `planner`, `occupancy`, `param`)에 줄마다 시각(ms)을 붙여 남깁니다. `drive.log`에는 `drive_speed`의 1 Hz 상태 줄이 모두 남고, `relay.log`의 1 Hz 상태 JSON은 5초에 한 줄만 남깁니다. 런처 자체의 알림과 오류는 `launcher.log`에 남습니다. 창의 로그 칸은 사건만 보여 주며 1 Hz 상태 줄과 provider 진행 줄은 파일에만 있습니다. 기록기 출력은 bag 폴더의 `recorder.log`에 따로 남습니다.
 
 어시스트가 꺼질 때마다(운전자 브레이크·조향·인계, 크루즈 버튼, 차로 끝, 게임 일시정지, 상태·GT 끊김 같은 오류, 켜지다 실패한 경우 포함) `drive_speed`가 같은 폴더의 `disengage.jsonl`에 한 줄을 씁니다. bag을 따지 않아도 남습니다.
-- 내용: 이유 코드(`reason`: `driver_takeover`, `driver_brake`, `driver_steering`, `cruise_button_off`, `cruise_button_reengage`, `axes_disabled`, `lane_end`, `game_paused`, `relay_release`, `node_stopped`, `error`)와 `detail`(오류 문구 등), 켜져 있던 시간, 설정 속도, 끝난 순간의 릴레이 drive 상태와 게임 상태·GT 나이(`at_end`), 직전 10초의 0.1초 표본(`history`: 속도·목표, 가감속 목표, 명령과 적용 조향, 운전자 페달·조향, LCC 상태, 차로 오프셋, 앞차 거리, 게임 크루즈 속도, 축, 상태 나이)입니다.
-- 같은 때 `drive.log`와 창의 로그 칸에 `Disengaged: <이유> after N s at V km/h; last 2 s: driver throttle/brake/steering …` 요약 한 줄이 나옵니다.
+- 내용: 이유 코드(`reason`: `driver_takeover`, `driver_brake`, `driver_steering`, `cruise_button_off`, `cruise_button_reengage`, `axes_disabled`, `lane_end`, `game_paused`, `relay_release`, `node_stopped`, `acc_fault`(ACC MPC 출력이 유한하지 않아 제어를 놓음, `detail` "ACC MPC output not finite"), `error`)와 `detail`(오류 문구 등), 켜져 있던 시간, 설정 속도, 끝난 순간의 릴레이 drive 상태와 게임 상태·GT 나이(`at_end`), 직전 10초의 0.1초 표본(`history`: 속도·목표, 가감속 목표, 명령과 적용 조향, 운전자 페달·조향, LCC 상태, 차로 오프셋, 앞차 거리, 게임 크루즈 속도, 축, 상태 나이)입니다.
+- 같은 때 `drive.log`와 창의 로그 칸에 `Disengaged: <이유> after N s at V km/h; last 2 s: driver throttle/brake/steering …` 요약 한 줄이 나옵니다. 런처는 이유 코드를 번역하지 않고 그대로 보여 줍니다.
 
 ## 종료
 
-자식 종료는 모두 정상 경로를 먼저 씁니다. 릴레이와 GT 노드는 이름 있는 stop event(`--stop-event`)를 기다리고, 기록기는 숨긴 자기 콘솔에서 실행돼 CTRL_C로 MCAP을 마무리합니다. Foxglove 서버와 provider는 Job 종료로 끝납니다. 창을 닫으면 이번 실행의 프로세스를 모두 종료합니다.
+자식 종료는 모두 정상 경로를 먼저 씁니다. 릴레이와 GT 노드는 이름 있는 stop event(`--stop-event`)를 기다리고, 기록기는 숨긴 자기 콘솔에서 실행돼 CTRL_C로 MCAP을 마무리합니다. GT 노드가 3 s 안에 끝나지 않으면 `ros2 run` 래퍼(ros2.exe → python → `drive_speed.exe`)의 자식까지 노드부터 종료합니다. 래퍼만 죽이면 노드는 Job이 닫힐 때까지 계속 운전 명령을 보냈습니다. Foxglove 서버와 provider는 Job 종료로 끝납니다. 창을 닫으면 이번 실행의 프로세스를 모두 종료합니다.
+
+CPU 배치는 프로세스 밖에 남는 설정이라(게임 재시작 전까지 메인 스레드가 코어 하나에 묶임), 바꾸기 전에 게임과 뷰어의 원래 affinity(뷰어는 우선순위도)를 PID·시작 시각과 함께 `bridge/recordings/state/cpu_layout.json`에 적고 중지할 때 그 값으로 되돌린 뒤 지웁니다. 런처가 강제 종료되면 파일이 남고, 다음에 런처를 열 때 같은 프로세스(PID와 시작 시각이 같을 때)가 아직 돌고 있으면 먼저 되돌립니다. 런처 없이 되돌리려면 `py -3 apps/launcher/cpu_layout.py --restore`입니다.
+
+지도 provider 빌드(`bridge/build/map_lane_provider`)나 `research/tools/dotnet10`이 없으면 주행 보조만 끄고 로그 칸에 빌드 명령을 남깁니다. 릴레이와 Foxglove는 계속 돌고, 빌드한 뒤 중지·시작하면 주행 보조가 켜집니다.
 
 공개 진입점은 [apps/launch.cmd](../README.md)입니다. `bridge/config/bridge.local.json`, `ros2/install`, `bridge/recordings` 위치를 사용합니다. 실행 중인 이전 런처는 정상 종료 후 다시 열어 새 코드를 사용합니다.
 

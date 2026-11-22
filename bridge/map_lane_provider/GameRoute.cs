@@ -22,8 +22,12 @@ sealed class GameRoute(string file) : IDisposable
     nint process;
     int pid;
     long baseAddress, ctrlRva, gpsOffset;
+    // Set when the executable's patterns do not give one address: the route file then says so
+    // ("pattern not found" / "pattern ambiguous") instead of "not driving".
+    (string reason, string detail)? scanFailure;
     (long task, long data, long size) seen;
     int revision;
+    string? cleared;
     public string? LastError;
 
     // One read: the bytes or an exception (a freed or moved route task reads as an error or as
@@ -46,13 +50,15 @@ sealed class GameRoute(string file) : IDisposable
         process = OpenProcess(VmRead | QueryLimited, false, found.Id);
         if (process == 0) throw new InvalidOperationException($"OpenProcess failed ({Marshal.GetLastWin32Error()})");
         pid = found.Id;baseAddress = found.MainModule!.BaseAddress;
-        if (ctrlRva == 0) Scan(found.MainModule.FileName);
+        if (ctrlRva == 0 && scanFailure is null) Scan(found.MainModule.FileName); // once: the scan reads the whole executable
         seen = default;
     }
     void Detach() {if (process != 0) CloseHandle(process);process = 0;pid = 0;}
     public void Dispose() => Detach();
 
     // base_ctrl: mov rax,[rip+disp32] (instance pointer); gps_manager: lea rcx,[rax+disp32] (member offset).
+    // Each pattern matches more than once (twice in 1.61.1.9 and 1.62.3.3): every match is
+    // decoded, and the scan accepts only when all of them give the same value.
     void Scan(string exe)
     {
         var image = File.ReadAllBytes(exe);
@@ -63,26 +69,37 @@ sealed class GameRoute(string file) : IDisposable
             if (Encoding.ASCII.GetString(image, at, 8).TrimEnd('\0') != ".text") continue;
             int va = BitConverter.ToInt32(image, at + 12), size = BitConverter.ToInt32(image, at + 16), raw = BitConverter.ToInt32(image, at + 20);
             var code = image.AsSpan(raw, size);
-            int ctrl = Find(code, "48 8b ? ? ? ? ? 48 8b ? 48 8b ? 48 8b 80"), gps = Find(code, "48 8d 88 ? ? ? ? 48 85 c9 74 ? 48 8b 01 48 8d 54");
-            if (ctrl < 0 || gps < 0) throw new InvalidOperationException("game GPS patterns not found (game update?)");
-            ctrlRva = va + ctrl + 7 + BitConverter.ToInt32(code.Slice(ctrl + 3, 4));
-            gpsOffset = BitConverter.ToUInt32(code.Slice(gps + 3, 4));
+            var ctrls = new SortedSet<long>();
+            foreach (int match in FindAll(code, "48 8b ? ? ? ? ? 48 8b ? 48 8b ? 48 8b 80")) ctrls.Add(va + match + 7 + BitConverter.ToInt32(code.Slice(match + 3, 4)));
+            var gpss = new SortedSet<long>();
+            foreach (int match in FindAll(code, "48 8d 88 ? ? ? ? 48 85 c9 74 ? 48 8b 01 48 8d 54")) gpss.Add(BitConverter.ToUInt32(code.Slice(match + 3, 4)));
+            scanFailure = Unique("base_ctrl", ctrls) ?? Unique("gps_manager", gpss);
+            if (scanFailure is {} failure) {Console.Error.WriteLine($"game route: {failure.reason}: {failure.detail}");return;}
+            ctrlRva = ctrls.Min;gpsOffset = gpss.Min;
             Console.Error.WriteLine($"game route: base_ctrl pointer rva {ctrlRva:x}, gps_manager +{gpsOffset:x}");
             return;
         }
-        throw new InvalidOperationException("no .text section in the game executable");
+        scanFailure = ("pattern not found", "no .text section in the game executable");
+        Console.Error.WriteLine($"game route: {scanFailure.Value.reason}: {scanFailure.Value.detail}");
     }
-    static int Find(ReadOnlySpan<byte> code, string pattern)
+    static (string, string)? Unique(string name, SortedSet<long> values) => values.Count switch
+    {
+        0 => ("pattern not found", $"{name} pattern has no match in the game executable (game update?)"),
+        1 => null,
+        _ => ("pattern ambiguous", $"{name} pattern matches decode to {string.Join(", ", values.Select(v => v.ToString("x")))}"),
+    };
+    static List<int> FindAll(ReadOnlySpan<byte> code, string pattern)
     {
         var parts = pattern.Split(' ');
         var bytes = parts.Select(p => p == "?" ? -1 : Convert.ToInt32(p, 16)).ToArray();
+        var found = new List<int>();
         for (int i = 0; i + bytes.Length <= code.Length; ++i)
         {
             int k = 0;
             while (k < bytes.Length && (bytes[k] < 0 || code[i + k] == bytes[k])) ++k;
-            if (k == bytes.Length) return i;
+            if (k == bytes.Length) found.Add(i);
         }
-        return -1;
+        return found;
     }
 
     // The unit's class name from its descriptor getter (vtable slot 5: lea rax,[rip+disp32]; ret), never called.
@@ -104,8 +121,12 @@ sealed class GameRoute(string file) : IDisposable
     public (bool written, int items) Update()
     {
         Attach();
+        if (scanFailure is {} failure) return Clear(failure.reason, failure.detail);
         long ctrl = Pointer(baseAddress + ctrlRva);
-        if (ctrl == 0 || UnitName(ctrl) != "game_ctrl") return Clear("not driving");
+        if (ctrl == 0) return Clear("not driving", "base_ctrl empty");
+        // Another unit is the menu or a loading screen; after a game update it can also be a
+        // pointer that the pattern no longer finds right (the detail names the unit).
+        if (UnitName(ctrl) is var unit && unit != "game_ctrl") return Clear("not driving", $"base_ctrl holds {unit}");
         long gps = ctrl + gpsOffset, task = Pointer(gps + 8 + 0x20);
         if (task == 0) return Clear("no route");
         // route_items: dynamic array {vptr, data, size, capacity, allocator} of 0x30-byte entries.
@@ -137,10 +158,14 @@ sealed class GameRoute(string file) : IDisposable
         var item = Read(address, 0x48);
         return (item[0xA], BitConverter.ToUInt64(item, 0x40));
     }
-    (bool, int) Clear(string reason)
+    // Writes when the route goes, the file is missing or the reason changes (a stale file from
+    // an earlier run, or "not driving" turning into "pattern not found", is replaced).
+    (bool, int) Clear(string reason, string? detail = null)
     {
-        if (seen != default || !File.Exists(file)) RollingLane.Replace(file, JsonSerializer.Serialize(new {frame_id = "world", source = "game", revision = ++revision, created = DateTime.UtcNow.ToString("o"), unavailable = reason}));
-        seen = default;
+        string state = reason + "\n" + detail;
+        if (seen != default || !File.Exists(file) || cleared != state)
+            RollingLane.Replace(file, JsonSerializer.Serialize(new {frame_id = "world", source = "game", revision = ++revision, created = DateTime.UtcNow.ToString("o"), unavailable = reason, detail}));
+        seen = default;cleared = state;
         return (false, 0);
     }
 

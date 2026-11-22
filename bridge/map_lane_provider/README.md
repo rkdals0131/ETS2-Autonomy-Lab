@@ -129,9 +129,9 @@ follow는 Foxglove 표시용으로 트럭 주변 `--scene-radius-m`(기본 180 m
 
 follow는 게임 GPS에 잡힌 경로를 실행 중인 게임 메모리에서 읽어 `<out>.route.json`(예: `follow-lane.route.json`)에 씁니다. 판단 계층이 언제 어느 차로로 갈지 정하는 전역 경로입니다. 읽기만 합니다(`PROCESS_VM_READ`, 주입·쓰기 없음).
 
-- 찾는 길: 설치된 실행 파일 `.text`에서 ETS2LA 플러그인의 두 패턴(`research/sources/ETS2LA_plugin-3b01d90b5be2`, `src/patterns.win32.hpp`)으로 base_ctrl 정적 포인터와 gps_manager 멤버 오프셋을 찾고(1.61.1.9: RVA `0x36AF7C8`, `+0x4128`; 1.61.1.1은 `0x36AE6D8`, 같은 오프셋), base_ctrl이 `game_ctrl` 유닛일 때(주행 중) gps_manager → simple route source(+8) → route task(+0x20) → route items(+0x78, 0x30 바이트 항목)를 읽습니다. 항목은 경로 순서의 node(종류 0)와 그 사이 prefab(종류 1)이고, node마다 끝까지 남은 게임 거리·시간이 있습니다.
+- 찾는 길: 설치된 실행 파일 `.text`에서 ETS2LA 플러그인의 두 패턴(`research/sources/ETS2LA_plugin-3b01d90b5be2`, `src/patterns.win32.hpp`)으로 base_ctrl 정적 포인터와 gps_manager 멤버 오프셋을 찾고(1.61.1.9: RVA `0x36AF7C8`, `+0x4128`; 1.61.1.1은 `0x36AE6D8`, 같은 오프셋; 1.62.3.3은 `0x3714FB0`, 같은 오프셋), 두 패턴 모두 여러 곳(1.61.1.9·1.62.3.3에서 각각 두 곳)에서 맞으므로 맞은 곳마다 값을 풀어 모두 같을 때만 씁니다. base_ctrl이 `game_ctrl` 유닛일 때(주행 중) gps_manager → simple route source(+8) → route task(+0x20) → route items(+0x78, 0x30 바이트 항목)를 읽습니다. 항목은 경로 순서의 node(종류 0)와 그 사이 prefab(종류 1)이고, node마다 끝까지 남은 게임 거리·시간이 있습니다.
 - 도로·prefab 사슬: 이웃한 두 node가 함께 닿는 item(node의 backward/forward item, 종류 3 도로·4 prefab)이 그 구간입니다. 도로는 앞 node의 forward item이면 도로 방향(`forward` true)입니다. 지도 없이 메모리만으로 만들므로 아직 읽지 않은 sector의 경로도 나옵니다. 둘이 함께 닿는 item이 없으면 `gap`(페리·열차: 게임이 항구 node를 바로 잇습니다).
-- 쓰는 때: 매 주기(0.5 s) route task 머리(포인터·배열 주소·크기)만 읽고, 바뀌었을 때만 전체를 읽어 원자적으로 교체합니다(`revision` 1씩 증가). 읽는 중에 task가 바뀌면 그 주기를 버리고 다음 주기에 다시 읽습니다. 경로가 없거나 주행 중이 아니면 `{"source": "game", "unavailable": "no route" | "not driving"}`로 바꿉니다. 상태 줄에 `route_written`·`route_nodes`가 붙고, 오류는 stderr `game route: ...`로 바뀔 때만 남깁니다.
+- 쓰는 때: 매 주기(0.5 s) route task 머리(포인터·배열 주소·크기)만 읽고, 바뀌었을 때만 전체를 읽어 원자적으로 교체합니다(`revision` 1씩 증가). 읽는 중에 task가 바뀌면 그 주기를 버리고 다음 주기에 다시 읽습니다. 경로가 없거나 주행 중이 아니면 `{"source": "game", "unavailable": "no route" | "not driving", "detail": ...}`로 바꿉니다. `not driving`의 `detail`은 `base_ctrl empty` 또는 `base_ctrl holds <유닛 이름>`이라, 메뉴·로딩과 업데이트 뒤 엉뚱한 포인터를 구분할 수 있습니다. 실행 파일에서 패턴을 찾지 못하면 `"unavailable": "pattern not found"`, 패턴이 맞는 곳들이 서로 다른 값을 주면 `"pattern ambiguous"`(`detail`에 패턴 이름과 값)를 쓰고, 이 판정은 provider를 다시 띄울 때까지 유지합니다(실행 파일 스캔은 한 번만). 이유나 `detail`이 바뀔 때마다 파일을 다시 씁니다. 상태 줄에 `route_written`·`route_nodes`가 붙고, 오류는 stderr `game route: ...`로 바뀔 때만 남깁니다.
 
 ```json
 {"frame_id": "world", "source": "game", "revision": 1, "created": "ISO 시각",
@@ -146,7 +146,7 @@ follow는 게임 GPS에 잡힌 경로를 실행 중인 게임 메모리에서 �
 - 이 형식은 자체 경로 탐색(B, 같은 파일 형식에 `"source": "sdmap"`)과 같습니다. `exit_curves`(그 prefab에서 경로를 따르는 내비 곡선)와 `lanes_ok`(차로 변경 없이 다음 출구로 갈 수 있는 차로)는 빈 배열이고, `--enrich-route`가 SD 지도로 채웁니다. walker는 이 파일을 `--route`로 받아 교차로 출구를 고릅니다(아래 "SD 지도 경로", ✔ 2026-10-22 이 절의 실게임 경로 파일로 확인).
 - 경로는 게임이 마지막으로 경로를 계산한 지점에서 시작합니다(달려도 앞 항목이 줄지 않음). 트럭의 진행 위치는 소비자가 `polyline`에 투영해 구합니다.
 - ✔ 2026-10-22 실행 중인 1.61.1.9 게임: 패턴이 각각 두 곳(같은 값)에서 맞았습니다. 첫 읽기 경로는 node 688개(prefab 항목 70개), 직선 81 km·게임 거리 1,507 km(구간 비율 중앙값 19.0, 18.5 km 한 구간은 페리)였고, 다시 읽었을 때 경로는 node 176개(도로 134·prefab 41·gap 0), 직선 9.6 km였습니다. 트럭은 그 폴리라인에서 2.7 m(30번째 항목, prefab 안)였고, 그 항목 시작의 남은 게임 거리 137,461이 SDK `truck.navigation.distance` 136,216과 항목 안 진행만큼 차이 났습니다. 1.61.1.1(2026-10-08, `research/live/2026-10-08-readonly`)에서도 같은 경로가 읽혔습니다.
-- 한계: 차로 단위 안내(게임 route advisor의 차로 화살표, simple route source의 `lane_routing_task`)는 아직 읽지 않습니다. 게임 업데이트로 패턴이 안 맞으면 `game route: game GPS patterns not found`를 남기고 경로 파일 없이 계속 돕니다. 구조체 오프셋(+8, +0x20, +0x78, node +0x20/+0x28/+0x30, item +0xA/+0x40)이 바뀌면 읽기 검사(배열 크기·uid 0·읽는 중 변경)에서 걸러지지만 엉뚱한 값을 걸러 내지 못할 수 있어, 업데이트 뒤에는 위 검증(트럭이 폴리라인 위, 남은 거리)을 다시 해야 합니다.
+- 한계: 차로 단위 안내(게임 route advisor의 차로 화살표, simple route source의 `lane_routing_task`)는 아직 읽지 않습니다. 게임 업데이트로 패턴이 안 맞으면 stderr `game route: pattern not found: ...`를 남기고 경로 파일에 `"unavailable": "pattern not found"`를 쓴 채 경로 없이 계속 돕니다(맞은 곳들의 값이 다르면 `pattern ambiguous`). 구조체 오프셋(+8, +0x20, +0x78, node +0x20/+0x28/+0x30, item +0xA/+0x40)이 바뀌면 읽기 검사(배열 크기·uid 0·읽는 중 변경)에서 걸러지지만 엉뚱한 값을 걸러 내지 못할 수 있어, 업데이트 뒤에는 위 검증(트럭이 폴리라인 위, 남은 거리)을 다시 해야 합니다.
 
 follow는 매 주기 placement를 기준선에 투영합니다.
 
@@ -155,7 +155,7 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 - 바뀔 때마다 `revision`을 1 늘리고 같은 디렉터리의 임시 파일을 완성한 뒤 교체합니다. 소비자가 파일을 열고 있어 교체가 실패하면 25ms 간격으로 최대 1초 재시도합니다.
 - stdout에 갱신마다 JSON 한 줄을 씁니다. 필드는 `revision`, `path_id`, `updated`, `reset`, `start_s`, `end_s`, `truck_s`, `ahead_m`, `offset_m`, `point_count`, `end_reason`, `prefabs`, `sectors`, `elapsed_ms`, `error`입니다. 오류(차로 밖·파이프 끊김·로딩·메뉴 등)는 메시지가 바뀔 때만 출력하고, 마지막 파일은 유지한 채 재시도합니다. 차로에 다시 올라오면 자동으로 새 경로를 냅니다. `--snapshot -`에서는 매 줄마다 한 줄씩 답합니다.
 
-소비자는 `LanePath::extend(file)`(`ros2/src/ets2_autonomy/src/control/path_following.hpp`) 또는 C ABI `lat_extend(handle, file)`(`apps/sysid/lateral_capi.cpp`)로 이어 붙입니다. 이 함수들은 새 파일에서 자신의 마지막 점과 같은 누적 거리(`start_s + s`, 0.01m 이내)·위치의 점을 찾고, 그 뒤 점만 덧붙입니다. 기존 점의 `s`·heading·`progress`는 그대로입니다. revision이 같거나 작으면 0을 반환합니다. `path_id`가 다르거나 이어지는 점이 없으면 실패하고(`lat_extend`는 -1), 호출자가 파일을 새로 읽습니다. 런처와 ROS 노드(`gt_drive_node`)는 아직 한 번 실행 파일만 읽습니다.
+소비자는 `LanePath::extend(file)`(`ros2/src/ets2_autonomy/src/control/path_following.hpp`) 또는 C ABI `lat_extend(handle, file)`(`apps/sysid/lateral_capi.cpp`)로 이어 붙입니다. 이 함수들은 새 파일에서 자신의 마지막 점과 같은 누적 거리(`start_s + s`, 0.01m 이내)·위치의 점을 찾고, 그 뒤 점만 덧붙입니다. 기존 점의 `s`·heading·`progress`는 그대로입니다. revision이 같거나 작으면 0을 반환합니다. `path_id`가 다르거나 이어지는 점이 없으면 실패하고(`lat_extend`는 -1), 호출자가 파일을 새로 읽습니다. 런처는 이 provider를 `--follow`로 띄우고, ROS 노드(`gt_drive_node`, `drive_speed engage:=cruise`)는 0.25 s마다 쓰는 차로 파일을 `LanePath::extend`로 이어 붙입니다(이어지지 않으면 세 파일에서 트럭이 있는 차로를 새로 읽음).
 
 차량이 지도 차로 밖(회사 부지, 주차장, 갓길 바깥)에 있으면 한 번 실행은 실패하고 기존 출력을 유지합니다. 호출자는 종료 코드 0을 확인한 뒤 새 파일을 사용해야 합니다. 한 번 실행의 stdout 요약에는 시작 item(`start_item`: road/prefab), `junction_choices`(출구가 여럿인 prefab 수), `events`, `blends`·`max_blend_m`(흡수한 단차)도 나옵니다.
 

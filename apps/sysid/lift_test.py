@@ -12,7 +12,7 @@ summary per toggle.
 import argparse, json, time
 
 import sysid_drive as sd
-from sysid_drive import Session, Step, Stop, ROOT, LiftRefused
+from sysid_drive import Session, Step, LiftRefused
 
 CHANNELS = ["truck.brake.retarder", "truck.displayed.gear"] + [
     f"truck.wheel.{k}[{i}]" for i in range(6) for k in ("suspension.deflection", "angular_velocity")]
@@ -53,35 +53,18 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--view", action="store_true")
     a = p.parse_args()
-    out = ROOT / "bridge" / "recordings" / time.strftime("lift-%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
-    s = Session(out)
+    s = sd.open_session("lift")
     if not s.geometry.liftable:
         raise SystemExit("this truck has no lift axle")
     s.extra += CHANNELS
     s.steps = plan(s)
-    s.status(force=True)
-    if a.view:
-        sd.open_viewer(out / "status.json")
-    print("lease", s.lease, "->", out, flush=True)
-    s.client.request("lease", action="claim", owner=s.lease)
-    s.hb = time.monotonic()
-    try:
-        sd.wait_focus_and_arm(s)
-        for i, step in enumerate(s.steps):
-            s.index, s.step_start = i, time.monotonic()
-            s.status(force=True)
-            sd.run_with_rearm(s, step.run)
-        s.index, s.state, s.message = len(s.steps), "done", "all steps finished"
-    except Stop as e:
-        s.state, s.message = "stopped", str(e)
-        print("STOPPED:", e, flush=True)
-    finally:
-        sd.release(s)
-        (out / "summary.json").write_text(json.dumps(results, indent=1))
+
+    def finish(s):
+        (s.out / "summary.json").write_text(json.dumps(results, indent=1))
         for r in results:
             print(r, flush=True)
-        print("log", out / "frames.jsonl", flush=True)
+        print("log", s.out / "frames.jsonl", flush=True)
+    sd.execute(s, "all steps finished", view=a.view, finish=finish)
 
 
 if __name__ == "__main__":

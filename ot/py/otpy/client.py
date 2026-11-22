@@ -39,7 +39,10 @@ _open_mapping = _api("OpenFileMappingW", W.HANDLE, W.DWORD, W.BOOL, W.LPCWSTR)
 _map = _api("MapViewOfFile", C.c_void_p, W.HANDLE, W.DWORD, W.DWORD, W.DWORD, C.c_size_t)
 _unmap = _api("UnmapViewOfFile", W.BOOL, C.c_void_p)
 _free_library = _api("FreeLibrary", W.BOOL, W.HMODULE)
+_create_mutex = _api("CreateMutexW", W.HANDLE, C.c_void_p, W.BOOL, W.LPCWSTR)
+_release_mutex = _api("ReleaseMutex", W.BOOL, W.HANDLE)
 _INVALID = C.c_void_p(-1).value
+STATE_READER_LOCK = r"Local\OT_State_Reader"
 
 
 def _io(handle, function, buffer, size, deadline):
@@ -182,18 +185,38 @@ class LoaderClient(Client):
 class StateReader:
     """One consumer per mapping; read_latest() intentionally skips older frames.
 
-    Use as a context manager. ot_ipc.dll atomically claims/copies/releases slots;
-    Python never accesses mutable slot payloads without ownership.
+    Local\\OT_State is a consuming ring: a read takes the slot, so each SDK frame goes to
+    one reader only, and two readers silently take frames from each other. The reader
+    therefore holds the named mutex Local\\OT_State_Reader for its lifetime and refuses to
+    open while another reader holds it. One reader at a time; the launcher's relay is
+    normally that reader, and other tools read its ROS topics instead. share=True skips the
+    lock, for research tools that knowingly take frames beside another reader.
+
+    Use as a context manager, and close it on the thread that opened it (the mutex belongs
+    to that thread). ot_ipc.dll atomically claims/copies/releases slots; Python never
+    accesses mutable slot payloads without ownership.
     """
     _SLOTS, _PAYLOAD = 8, 65536
     _SIZE = 64 + _SLOTS * (64 + _PAYLOAD)
 
-    def __init__(self, helper=None):
-        self._handle = self._view = self._native = self._copy = None
+    def __init__(self, helper=None, share=False):
+        self._handle = self._view = self._native = self._copy = self._lock = None
         self.sequence = 0
         if C.sizeof(C.c_void_p) != 8:
             raise RuntimeError("ot requires 64-bit Python")
         try:
+            if not share:
+                self._lock = _create_mutex(None, False, STATE_READER_LOCK)
+                if not self._lock:
+                    raise C.WinError(C.get_last_error())
+                if _wait(self._lock, 0) not in (0, 0x80):  # WAIT_OBJECT_0, WAIT_ABANDONED (the holder died)
+                    _close(self._lock)
+                    self._lock = None
+                    raise RuntimeError(
+                        "Another OT_State reader is running (Local\\OT_State_Reader is held). OT_State gives each SDK "
+                        "frame to one reader only, so a second reader would take frames from the first: one reader at "
+                        "a time. The launcher's relay is normally that reader; read its ROS topics instead, or stop the "
+                        "other reader. Research tools that share on purpose pass share=True (--share-state).")
             path = Path(helper) if helper else Path(__file__).resolve().parents[2] / "dist" / "ot_ipc.dll"
             self._native = C.WinDLL(str(path.resolve()))
             self._copy = self._native.ot_state_copy
@@ -236,6 +259,10 @@ class StateReader:
         if self._native:
             _free_library(self._native._handle)
             self._native = None
+        if self._lock:
+            _release_mutex(self._lock)  # fails on another thread; the mutex is then abandoned when the opener exits
+            _close(self._lock)
+            self._lock = None
 
     def __enter__(self):
         return self

@@ -18,7 +18,7 @@ import argparse, math, time
 
 import game_keys as keys
 import sysid_drive as sd
-from sysid_drive import Session, Step, Stop, ROOT
+from sysid_drive import Step, Stop
 
 LOW_RPM, HIGH_RPM, SPEED_LIMIT = 900.0, 2250.0, 85 / 3.6
 RATIOS = [20.81, 16.16, 12.57, 9.76, 7.56, 5.87, 4.55, 3.53, 2.77, 2.15, 1.66, 1.29, 1.0, 0.78]
@@ -92,9 +92,7 @@ def main():
     p.add_argument("--gears", default="6,8,10,12")
     p.add_argument("--view", action="store_true")
     a = p.parse_args()
-    out = ROOT / "bridge" / "recordings" / time.strftime("gear-%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
-    s = Session(out)
+    s = sd.open_session("gear")
     if not s.shifter:
         raise SystemExit("set the gearbox to sequential (SDK controls shifter.type is not 'manual')")
     s.extra += ["truck.brake.motor", "truck.brake.retarder", "truck.effective.clutch", "truck.input.throttle"]
@@ -104,27 +102,7 @@ def main():
         s.steps.append(Step(f"gear {g}: engine brake, full load, coast, half throttle, retarder 3", f"gear {g}", 90,
                             lambda g=g: sweep(s, g)))
     s.steps.append(Step("stop", "end", 15, lambda: s.drive(15, 0.0, s.hold(), "stop")))
-    s.status(force=True)
-    if a.view:
-        sd.open_viewer(out / "status.json")
-    print("lease", s.lease, "->", out, flush=True)
-    s.client.request("lease", action="claim", owner=s.lease)
-    s.hb = time.monotonic()
-    try:
-        sd.wait_focus_and_arm(s)
-        for i, step in enumerate(s.steps):
-            s.index, s.step_start = i, time.monotonic()
-            s.status(force=True)
-            sd.run_with_rearm(s, step.run)
-        s.index, s.state, s.message = len(s.steps), "done", "all gears finished"
-    except Stop as e:
-        s.state, s.message = "stopped", str(e)
-        print("STOPPED:", e, flush=True)
-    finally:
-        for scan in (keys.ENGINE_BRAKE, keys.RETARDER_UP, keys.RETARDER_DOWN):
-            keys.key(scan, False)
-        sd.release(s)
-        print("log", out / "frames.jsonl", flush=True)
+    sd.execute(s, "all gears finished", view=a.view)
 
 
 if __name__ == "__main__":

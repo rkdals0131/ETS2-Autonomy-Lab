@@ -5,8 +5,10 @@ S-curves, a 3.5 m lane shift) from the truck's current pose, then steers with
 LateralController + VirtualEps from bridge/build/lateral_capi (apps/sysid/build_lateral.cmd)
 over the ot pipe, using the SDK placement as ground truth. Speed is held by a pedal PI.
 Logs frames.jsonl (SDK) and lateral.jsonl (controller) and prints a summary.
+The frames come from OT_State through the sysid Session (one reader at a time: stop the
+launcher's relay first, sysid_drive.py).
 """
-import argparse, ctypes, json, math, time
+import argparse, ctypes, json, math
 from pathlib import Path
 
 import sysid_drive as sd
@@ -208,9 +210,8 @@ def main():
     p.add_argument("--only", default="", help="comma-separated scenario indices")
     p.add_argument("--tag", choices=("keep", "up", "down"), default="keep", help="lift axle position for the run")
     a = p.parse_args()
-    out = sd.ROOT / "bridge" / "recordings" / time.strftime("lanetest-%Y%m%d-%H%M%S")
-    out.mkdir(parents=True)
-    s = Session(out)
+    s = sd.open_session("lanetest")
+    out = s.out
     lat = Lateral()
     log = (out / "lateral.jsonl").open("w")
     results = []
@@ -226,27 +227,13 @@ def main():
                             lambda i=i, n=name, k=kmh, g=segs, sh=shift, dy=dyaw:
                             results.append(with_retry(s, lambda: run_scenario(s, lat, out, log, n, k, g, sh, i, dy)))))
     s.steps.append(Step("stop", "end", 10, lambda: s.drive(10, 0.0, s.hold(), "stop")))
-    s.status(force=True)
-    if a.view:
-        sd.open_viewer(out / "status.json")
-    s.client.request("lease", action="claim", owner=s.lease)
-    s.hb = time.monotonic()
-    try:
-        sd.wait_focus_and_arm(s)
-        for i, step in enumerate(s.steps):
-            s.index, s.step_start = i, time.monotonic()
-            s.status(force=True)
-            sd.run_with_rearm(s, step.run)
-        s.index, s.state, s.message = len(s.steps), "done", "all scenarios finished"
-    except Stop as e:
-        s.state, s.message = "stopped", str(e)
-        print("STOPPED:", e, flush=True)
-    finally:
-        sd.release(s)
+
+    def finish(s):
         log.close()
         (out / "summary.json").write_text(json.dumps(results, indent=1))
         print(json.dumps(results, indent=1))
         print("log", out, flush=True)
+    sd.execute(s, "all scenarios finished", view=a.view, announce=False, finish=finish)
 
 
 if __name__ == "__main__":
