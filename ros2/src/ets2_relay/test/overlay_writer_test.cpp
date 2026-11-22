@@ -75,6 +75,26 @@ TEST(OverlayWriter,StampSelectsThePoseAndOldPathsAreInvalid) {
     EXPECT_FALSE(bridge::overlay_content(path("base_link",0,{{0,0,0},{1,0,0}}),bridge::PoseHistory{}).valid);
 }
 
+TEST(OverlayWriter,ZeroStampMeansNow) {
+    // 2026-11-22: a manual `ros2 topic pub` path (stamp 0) was written with stamp 0 and
+    // the core hid it every frame (sdk time - 0 > TTL). It now takes the stamp of the pose
+    // it is placed with, so the core's TTL test passes while it keeps arriving.
+    const auto h=history({{1000000,state({0,0,0},0)},{1700000,state({9,0,0},0)}});
+    const auto now=bridge::overlay_content(path("base_link",0,{{0,0,0},{1,0,0}}),*h);
+    ASSERT_TRUE(now.valid);EXPECT_EQ(now.stamp_us,1700000u);EXPECT_NEAR(now.points[0][0],9+base[0],1e-9);
+    const auto world=bridge::overlay_content(path("world",0,{{0,0,0},{1,0,0}}),*h);
+    ASSERT_TRUE(world.valid);EXPECT_EQ(world.stamp_us,1700000u);
+    // A nonzero stamp is kept as sent: fresh it selects its own pose, stale it is invalid.
+    const auto sensor=bridge::overlay_content(path("base_link",1650000,{{0,0,0},{1,0,0}}),*h);
+    ASSERT_TRUE(sensor.valid);EXPECT_EQ(sensor.stamp_us,1650000u);EXPECT_NEAR(sensor.points[0][0],0+base[0],1e-9);
+    EXPECT_FALSE(bridge::overlay_content(path("base_link",1000000,{{0,0,0},{1,0,0}}),*h).valid);
+    EXPECT_FALSE(bridge::overlay_content(path("world",1000000,{{0,0,0},{1,0,0}}),*h).valid);
+    // A fresh world stamp that the core would expire later (TTL from its own stamp) stays as sent.
+    EXPECT_EQ(bridge::overlay_content(path("world",1300000,{{0,0,0},{1,0,0}}),*h).stamp_us,1300000u);
+    // No pose yet: a world path has nothing to take a stamp from.
+    EXPECT_EQ(bridge::overlay_content(path("world",0,{{0,0,0},{1,0,0}}),bridge::PoseHistory{}).stamp_us,0u);
+}
+
 TEST(OverlayWriter,WorldPathsAndLimits) {
     const auto h=history({{1000000,state({100,7,-200},0)}});
     // ROS world (x, y) is SCS (X, -Z).

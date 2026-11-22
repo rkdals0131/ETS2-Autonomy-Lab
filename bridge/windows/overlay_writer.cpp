@@ -27,13 +27,17 @@ std::optional<BasePose> engine_base_pose(const json& state,const V& base) {
 }
 ot::OverlayContent overlay_content(const OverlayMarks& marks,const PoseHistory& history,std::string* reason) {
     ot::OverlayContent content;
-    content.stamp_us=marks.stamp_us;content.ttl_ms=marks.ttl_ms;
+    const auto newest=history.latest();
+    // A zero stamp means now: the marks take the stamp of the newest pose (the one a
+    // base_link path is placed with), so the core's TTL runs from this write. Kept at 0
+    // the core saw sdk time - 0 > TTL and hid them every frame (2026-11-22). A nonzero
+    // stamp is kept, so a stale one still fails the 500 ms check here and the core's TTL.
+    content.stamp_us=marks.stamp_us?marks.stamp_us:newest?newest->stamp_us:0;content.ttl_ms=marks.ttl_ms;
     const auto fail=[&](const char* why) {if(reason) *reason=why;content.valid=false;content.point_count=content.stroke_count=0;return content;};
     if(marks.strokes.empty()) return fail("cleared by empty marks");
-    const auto newest=history.latest();
     std::optional<StampedPose> pose;
     if(marks.frame=="base_link") {
-        pose=history.at(marks.stamp_us);
+        pose=marks.stamp_us?history.at(marks.stamp_us):newest;
         if(!pose) return fail(newest?"marks stamp precedes the pose history":"no SDK pose yet");
     } else if(marks.frame!="world") return fail("frame_id must be base_link or world");
     if(marks.stamp_us && newest && newest->stamp_us>marks.stamp_us && newest->stamp_us-marks.stamp_us>overlay_max_age_us)

@@ -23,7 +23,7 @@
 - 마스크 축은 시작점에서 마스크 길이 안의 가장 먼 점으로 향하는 chord, 횡 중심은 그 범위 경로의 중앙, 뒤쪽 여유 4 m입니다. 반경 500 m 곡선이 32 m 폭에 들어갑니다(반경 60 m U턴은 `clipped`). 호 길이 페이드(기본 80→120 m)는 R에 굽고 G는 호 길이/160 m입니다.
 - composition_out RTV는 그 pass의 bind에서 graph별로 잡습니다. DSV는 처음에 `scene defattr` bind에서 잡았으나 1.61.1.9에서는 그 span에 bind가 하나도 들어오지 않아(아래 "게임 첫 시험"), 0.44.0부터 composition_out bind 직전에 마지막으로 bind된 composition 크기의 DSV를 씁니다. 블릿 bind 때 바인드된 RTV를 묻지 않습니다(tonemap 끝에 unbind되면 비어 있음).
 - 메인 카메라에 projection modifier가 있어도 그립니다(해석하지 않은 값이 sub-pixel jitter일 것으로 봄, `last_draw.projection_modifier_flag`로 보고).
-- 릴레이 자세 이력은 64개가 아니라 128개입니다(SDK 프레임율이 렌더보다 높을 때 500 ms를 덮도록). stamp가 0인 경로는 최신 자세로 바꿉니다(수동 `ros2 topic pub` 시험용).
+- 릴레이 자세 이력은 64개가 아니라 128개입니다(SDK 프레임율이 렌더보다 높을 때 500 ms를 덮도록). stamp가 0인 경로는 최신 자세로 바꾸고 그 자세의 stamp를 붙여 씁니다(수동 `ros2 topic pub` 시험용; 2026-11-22까지는 stamp 0을 그대로 써서 core TTL이 매 프레임 숨겼음).
 
 ### 게임 첫 시험 (2026-10-20 밤, core 0.43.0 → 0.44.0)
 
@@ -165,7 +165,7 @@ core가 overlay enable 때 매핑을 만들고 릴레이가 연다(✔ `OT_State
 | T2 정적 데칼 | `ot.cmd overlay --file bridge/recordings/gt-path/current-lane.json`(world) | 정차에서 차로 중심에 붙음. 대시보드·A필러·미러에 가려짐. 센서 pass 영상에 없음 |
 | T3 주행 안정성 | 80 km/h 직선, core 자체 캡처 진단 명령 `ot.cmd overlay capture --png`로 연속 2프레임 저장(`main0/composition_out`, 데칼 직후·블릿 전) | 각 프레임 그림의 궤적 끝과 `marks`의 같은 프레임 카메라 투영 위치 차 ≤ 1 px. ✔ RenderDoc은 `RenderProbe::enable`이 거절하므로 쓰지 않음 |
 | T4 비용 | [18](18_performance.md) `display` 조건에서 데칼 on/off 60 s, PresentMon | frame time p99 증가 ≤ 0.5 ms, 렌더 스레드 콜백 timing(`hooks` 응답) 0.1 ms/프레임 이내 |
-| T5 base_link 프레임 | 릴레이 실행 중 `ros2 topic pub`으로 `base_link` 직선을 `/ets2/overlay/path`에 발행(stamp 0은 릴레이가 최신 자세로 변환, [브리지 문서](../bridge/README.md#hud-궤적-오버레이)) | 커브에서 자차 뒤에 끌리지 않음 |
+| T5 base_link 프레임 | 릴레이 실행 중 `ros2 topic pub`으로 `base_link` 직선을 `/ets2/overlay/path`에 발행(stamp 0은 릴레이가 최신 자세로 변환하고 그 stamp를 붙임, [브리지 문서](../bridge/README.md#hud-궤적-오버레이)) | 커브에서 자차 뒤에 끌리지 않음 |
 | T6 해상도·창 전환 | 창/전체화면, `r_scale` 변경 | 다음 프레임부터 정상, 크래시 없음 |
 
 ## 9. 리스크

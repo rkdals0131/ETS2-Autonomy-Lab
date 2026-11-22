@@ -29,7 +29,8 @@ std::optional<BasePose> engine_base_pose(const json& state,const V& base);
 inline constexpr uint64_t overlay_max_age_us=500000;
 // ROS marks -> OT_Overlay content in SCS world (X = x, Z = -y, Y = z). base_link
 // points use the pose at the stamp; marks older than 500 ms than the newest pose,
-// or with no pose, are written invalid. Each stroke is cut at 200 m; strokes beyond
+// or with no pose, are written invalid. A zero stamp means now: the newest pose and
+// its stamp (with no pose yet it stays 0). Each stroke is cut at 200 m; strokes beyond
 // the block's 8 are dropped and all are thinned together to its 256 points (at
 // least two each).
 ot::OverlayContent overlay_content(const OverlayMarks& marks,const PoseHistory& history,std::string* reason=nullptr);
