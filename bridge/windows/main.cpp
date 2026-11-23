@@ -113,6 +113,8 @@ int main(int argc,char** argv) {
         std::atomic<bool> capture_active{false};
         std::atomic<uint64_t> dropped{0},sent{0},bytes_sent{0};Latency copy_time,encode_time,send_time;
         std::atomic<uint64_t> consumed{0},encoded{0},encoded_bytes{0};
+        // LiDAR scans left out of a bundle because their source views came from different frames.
+        std::atomic<uint64_t> mixed_frame_lidars{0};
         LatestQueue<SensorBundle> read_queue;LatestQueue<Packet> send_queue;ReadBuffers read_buffers;
         std::mutex capture_access;
         Workers workers;
@@ -134,7 +136,7 @@ int main(int argc,char** argv) {
                     }
                 }
                 if(ticks()-diagnostic_time>=1000) {add_diagnostics(packet,{{"stamp_us",last_stamp},{"sent_bundles",sent.load()},{"bytes",bytes_sent.load()},
-                    {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"capture_active",capture_active.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
+                    {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"capture_active",capture_active.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
                     {"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}});diagnostic_time=ticks();}
                 if(!packet.data.empty()) ros.publish(packet);}
         });
@@ -161,6 +163,7 @@ int main(int argc,char** argv) {
             while(workers.alive) {SensorBundle bundle;if(read_queue.pop(bundle)) {
                 const auto begin=microseconds();auto packet=sensor_messages(bundle,session,*ros.demand(),dropped,stream_id,rig,imaging.Get(),preview_stride);
                 encode_time.add(begin);read_buffers.put(std::move(bundle.data));
+                if(const auto mixed=packet.meta.find("mixed_frame_lidars");mixed!=packet.meta.end()) mixed_frame_lidars+=mixed->size();
                 if(!packet.data.empty()) {++encoded;encoded_bytes+=packet.data.size();
                     if(publish_sensors && send_queue.push(std::move(packet))) ++dropped;}
             }else std::this_thread::sleep_for(2ms);}
@@ -205,7 +208,7 @@ int main(int argc,char** argv) {
                     {"last_reason",[&]{std::lock_guard lock(overlay_mutex);return overlay_reason;}()}}},
                 {"encoded_bundles",encoded.load()},{"encoded_bytes",encoded_bytes.load()},
                 {"camera_hz",camera_hz},{"lidar_hz",lidar_hz},
-                {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
+                {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
                 {"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}}.dump()<<std::endl;report=ticks();}
             std::this_thread::sleep_for(20ms);
         }

@@ -228,6 +228,19 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
         const auto axis=desc.at("axis_camera").get<std::string>();
         const auto a=std::find_if(sources.begin(),sources.end(),[&](const auto& s){return s.camera==axis;});
         if(a==sources.end()) throw std::runtime_error("LiDAR axis camera missing");
+        // One scan is one render frame: the sources' returns are merged as rays from the
+        // axis camera's origin. The core selects a bundle's views per camera (docs/28
+        // §11.22), so the sources can come from different frames; on a moving or settling
+        // truck their origins then differ. Such a scan is dropped and counted, the rest of
+        // the bundle is published. The mounts themselves are checked at start-up
+        // (lidar_patterns), so a same-frame offset below is a real inconsistency.
+        const auto frame_of=[](const json& meta) {
+            return std::pair{meta.value("render_frame_id",uint64_t{0}),meta.at("geometry_pass").at("sdk_at_compile").at("frame_id").get<uint64_t>()};
+        };
+        const auto frame=frame_of(*a->meta);
+        if(std::any_of(sources.begin(),sources.end(),[&](const auto& s){return frame_of(*s.meta)!=frame;})) {
+            packet.meta["mixed_frame_lidars"].push_back(name);continue;
+        }
         const auto& axis_camera=a->meta->at("geometry_pass").at("camera_at_compile");
         const auto lidar_us=a->meta->at("geometry_pass").at("sdk_at_compile").at("paused_simulation_time_us").get<uint64_t>();
         const auto origin=axis_camera.at("camera_world_xyz").get<V>();
@@ -240,8 +253,11 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
             const auto& vp=source.meta->at("geometry_gpu").at("viewports").at(0);
             source.viewport={vp.at("x"),vp.at("y"),vp.at("width"),vp.at("height")};
             const auto delta=sub(p,origin);
-            if(std::hypot(delta[0],delta[1],delta[2])>1e-4 || source.description.at("beam_count")!=desc.at("beam_count"))
-                throw std::runtime_error("Captured LiDAR sources are not co-located/aligned");
+            if(source.description.at("beam_count")!=desc.at("beam_count"))
+                throw std::runtime_error("LiDAR "+name+": sources "+source.camera+" and "+axis+" have different beam counts");
+            if(const auto offset=std::hypot(delta[0],delta[1],delta[2]);offset>1e-4)
+                throw std::runtime_error("LiDAR "+name+": sources "+source.camera+" and "+axis+" rendered in the same frame "+
+                    std::to_string(frame.first)+" are "+std::to_string(offset)+" m apart (not co-located)");
         }
         const uint32_t columns=desc.at("columns");const auto elevations=desc.at("elevations_deg").get<std::vector<double>>();
         const auto az=desc.at("azimuth_deg").get<std::array<double,3>>();const uint32_t count=desc.at("beam_count");

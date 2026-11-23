@@ -339,6 +339,80 @@ TEST(Messages,SensorMessagesMatchTheGeneratedTypes) {
     channels.pop_back();EXPECT_EQ(frame.channels,channels);
 }
 
+namespace {
+// A bundle with two co-mounted 2x2 views (mirror0 axis, mirror1) that are the two sources of
+// L_F, each with one LiDAR return; per view its render frame, SDK frame and camera position.
+struct LidarView {uint64_t render_frame,sdk_frame;V position;};
+bridge::Packet two_source_lidar(const LidarView& axis,const LidarView& other) {
+    const std::array<double,16> projection{1.5,0,0,0, 0,2,0,0, 0,0,-1,-.2, 0,0,-1,0};
+    const std::array<double,12> identity{1,0,0,0, 0,1,0,0, 0,0,1,0};
+    json views=json::array(),listed=json::array();bridge::Bytes blobs;
+    for(const auto& [mirror,view]:{std::pair{std::string("mirror0"),axis},std::pair{std::string("mirror1"),other}}) {
+        const json sdk={{"paused",false},{"frame_id",view.sdk_frame},{"render_time_us",6990000},{"simulation_time_us",5990000},{"paused_simulation_time_us",5240000+view.sdk_frame}};
+        const json lidar={{"file",mirror+"_lidar.bin"},{"name","L_F"},{"beam_count",2},{"encoding","range_f32_status_u32_pixel_u32_depth_f32"},
+            {"sources",{"mirror0","mirror1"}},{"axis_camera","mirror0"},{"source_width",2},{"camera_from_sensor",{1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0}},
+            {"columns",2},{"elevations_deg",{0.0}},{"azimuth_deg",{-10.0,0.0,20.0}}};
+        const json metadata={{"render_frame_id",view.render_frame},
+            {"geometry_pass",{{"sdk_at_compile",sdk},
+                {"camera_at_compile",{{"projection_modifier_flag",0},{"camera_rotation_row_major",identity},{"camera_world_xyz",view.position},{"projection_row_major",projection}}},
+                {"ego_at_compile",{{"pose_physics",{{"position_m",{10.0,1.0,-20.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}}}},
+            {"images",{lidar}},{"geometry_gpu",{{"viewports",{{{"x",0},{"y",0},{"width",2},{"height",2}}}}}},{"sensor_dimensions",{2,2}}};
+        views.push_back({{"camera",mirror},{"metadata",metadata}});
+        // mirror0 sees beam 0, mirror1 beam 1.
+        struct Return {float range;uint32_t status,pixel;float depth;};
+        const bool first=mirror=="mirror0";const float nan=std::numeric_limits<float>::quiet_NaN();
+        const Return returns[]{first?Return{10,0,1,9}:Return{0,1,UINT32_MAX,nan},first?Return{0,1,UINT32_MAX,nan}:Return{20,0,2,19}};
+        listed.push_back({{"file",mirror+"_lidar.bin"},{"offset",blobs.size()},{"length",sizeof(returns)}});
+        const auto* bytes=reinterpret_cast<const uint8_t*>(returns);blobs.insert(blobs.end(),bytes,bytes+sizeof(returns));
+    }
+    const json manifest={{"stream_id",9},{"render_frame_id",std::min(axis.render_frame,other.render_frame)},{"files",listed},{"views",views}};
+    const auto text=manifest.dump();const uint64_t length=text.size();
+    bridge::Bytes input(8);std::memcpy(input.data(),&length,8);input.insert(input.end(),text.begin(),text.end());input.insert(input.end(),blobs.begin(),blobs.end());
+    const json rig={{"base_origin",base},{"views",{
+        {{"slot",0},{"basis","cabin"},{"camera_id","C_FN"},{"position",{.5,2.5,-1.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}},
+        {{"slot",1},{"basis","cabin"},{"camera_id","C_FW"},{"position",{.5,2.5,-1.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}};
+    const bridge::Demand demand{"/ets2/lidar/L_F/points","/ets2/frame_info","/tf"};
+    return bridge::sensor_messages(bridge::decode_bundle(std::move(input)),"session",demand,0,9,rig,nullptr,1);
+}
+bool has_topic(const bridge::Packet& packet,const std::string& topic) {
+    for(const auto& message:packet.meta.at("messages")) if(message.at("topic")==topic) return true;
+    return false;
+}
+}
+
+TEST(Messages,LidarSourcesFromOneFrameMerge) {
+    const V at{10,3,-20};
+    const auto packet=two_source_lidar({500,1300,at},{500,1300,at});
+    EXPECT_FALSE(packet.meta.contains("mixed_frame_lidars"));
+    const auto cloud=decode<sensor_msgs::msg::PointCloud2>(packet,"/ets2/lidar/L_F/points");
+    ASSERT_EQ(cloud.data.size(),72u);
+    float range[2]{};std::memcpy(&range[0],cloud.data.data()+12,4);std::memcpy(&range[1],cloud.data.data()+36+12,4);
+    EXPECT_EQ(range[0],10.f);EXPECT_EQ(range[1],20.f); // beam 0 from mirror0, beam 1 from mirror1
+    EXPECT_EQ(cloud.data[21],0);EXPECT_EQ(cloud.data[36+21],1); // source_camera
+}
+
+TEST(Messages,LidarSourcesFromDifferentFramesAreDroppedAndCounted) {
+    // 2026-11-23 (docs/28 §11.25): a truck without the parking brake settles between
+    // frames, so the two sources of one bundle were tens of µm or more apart.
+    const V at{10,3,-20};
+    for(const auto& other:{LidarView{502,1301,{10.0003,3,-20}},LidarView{502,1301,at},LidarView{500,1301,{10.0003,3,-20}},LidarView{502,1300,at}}) {
+        bridge::Packet packet;
+        ASSERT_NO_THROW(packet=two_source_lidar({500,1300,at},other));
+        EXPECT_FALSE(has_topic(packet,"/ets2/lidar/L_F/points"));
+        ASSERT_TRUE(packet.meta.contains("mixed_frame_lidars"));EXPECT_EQ(packet.meta.at("mixed_frame_lidars"),json::array({"L_F"}));
+        // The rest of the bundle still goes out.
+        EXPECT_TRUE(has_topic(packet,"/ets2/frame_info"));EXPECT_TRUE(has_topic(packet,"/tf"));
+    }
+}
+
+TEST(Messages,LidarSourcesOfOneFrameApartEndTheSession) {
+    // Same render and SDK frame but different origins: the core rendered the co-mounted
+    // views from different places, which no frame skew explains.
+    EXPECT_THROW(two_source_lidar({500,1300,{10,3,-20}},{500,1300,{10.01,3,-20}}),std::runtime_error);
+    try {two_source_lidar({500,1300,{10,3,-20}},{500,1300,{10.01,3,-20}});}
+    catch(const std::runtime_error& e) {EXPECT_NE(std::string(e.what()).find("not co-located"),std::string::npos)<<e.what();}
+}
+
 int main(int argc,char** argv) {
     testing::InitGoogleTest(&argc,argv);
     return RUN_ALL_TESTS();
