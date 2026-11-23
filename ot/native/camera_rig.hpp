@@ -1,5 +1,6 @@
 #pragma once
 #include "ot.hpp"
+#include "sensor_rest.hpp"
 #include <array>
 #include <bit>
 #include <safetyhook.hpp>
@@ -97,9 +98,10 @@ private:
     // selections dropped while native_mirrors is off.
     std::array<std::atomic<uint64_t>,9> native_applied_{};
     std::atomic<uint64_t> native_suppressed_{0},mirrorless_skips_{0},recordless_skips_{0};
-    std::atomic<uint64_t> recordless_at_{0}; // present id of the last frame without a proxy camera record
-    uint32_t seen_record_=0,seen_frame_=0;   // proxy counters at the previous selection (main thread)
-    std::atomic<uint64_t> head_out_at_{0},head_out_skips_{0};
+    LastObserved recordless_;      // the last selection without a proxy camera record
+    ProxyRecordWatch record_watch_; // proxy counters at the previous selection (main thread)
+    LastObserved head_out_;        // the last selection with the head out of the cab
+    std::atomic<uint64_t> head_out_skips_{0};
     std::array<std::atomic<float>,3> head_cabin_{}; // last head position in the cabin frame (status)
     std::atomic<uint64_t> unavailable_{0};
     std::atomic<uint64_t> ego_parts_applied_{0};

@@ -56,6 +56,11 @@ if(MSVC)
   target_include_directories(ot_proxy_gate_test PRIVATE "${OT}")
   add_test(NAME ot_proxy_gate COMMAND ot_proxy_gate_test)
 
+  # When the camera rig rests its sensor views (docs/28 §11.23-11.24).
+  add_executable(ot_sensor_rest_test "${OT}/sensor_rest_test.cpp")
+  target_include_directories(ot_sensor_rest_test PRIVATE "${OT}")
+  add_test(NAME ot_sensor_rest COMMAND ot_sensor_rest_test)
+
   add_executable(ot_overlay_test "${OT}/overlay_test.cpp")
   target_include_directories(ot_overlay_test PRIVATE "${OT}")
   add_test(NAME ot_overlay COMMAND ot_overlay_test)

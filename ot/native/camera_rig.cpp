@@ -168,7 +168,11 @@ void CameraRig::select(safetyhook::Context& context,uint32_t capture_mask,uint32
     free_slots_.store(engine.free);
     const auto native=context.r12&~free;
     context.r12&=~free;
-    if(config->pause_without_mirrors && (!config->proxy_aa || *config->proxy_aa)) {
+    const bool proxy_rests=config->pause_without_mirrors && (!config->proxy_aa || *config->proxy_aa);
+    const bool record_check=proxy_rests && config->pause_without_record && config->proxy_record;
+    // Only consecutive selections with the record check on are compared.
+    if(!record_check) record_watch_.reset();
+    if(proxy_rests) {
         if(!native) {++mirrorless_skips_;last_render_mask_=0;return;}
         // docs/28 §11.23 (opt-in): frames where the proxy records no frame
         // camera preceded its ~0.5 s final pass with the head out of the cab,
@@ -178,12 +182,10 @@ void CameraRig::select(safetyhook::Context& context,uint32_t capture_mask,uint32
         // compare with the previous selection: the frame moved on and the
         // record did not (2026-10-24: comparing the two values directly
         // misread most driving frames as record-less).
-        if(config->pause_without_record && config->proxy_record) {
-            const auto record=*config->proxy_record,frame=*config->proxy_frame;
-            if(record==seen_record_ && frame!=seen_frame_) recordless_at_=present_id;
-            seen_record_=record;seen_frame_=frame;
+        if(record_check) {
+            if(record_watch_.recordless(*config->proxy_record,*config->proxy_frame)) recordless_.mark(present_id);
+            if(recordless_.within(present_id,30)) {++recordless_skips_;last_render_mask_=0;return;}
         }
-        if(present_id<recordless_at_.load()+30) {++recordless_skips_;last_render_mask_=0;return;}
         // docs/28 §11.24: the blow-up came with the driver's head out of the
         // cab window. Measure the head in the cabin frame and rest the sensor
         // views until 30 frames after it was last outside.
@@ -193,9 +195,9 @@ void CameraRig::select(safetyhook::Context& context,uint32_t capture_mask,uint32
             const V relative{(*head)[0]-(body.cx*512.0+body.x),(*head)[1]-body.y,(*head)[2]-(body.cz*512.0+body.z)};
             const auto local=rotate(conjugate(q),relative);
             for(unsigned i=0;i<3;++i) head_cabin_[i].store(static_cast<float>(local[i]),std::memory_order_relaxed);
-            if(config->head_out_m>0 && std::abs(local[0])>config->head_out_m) head_out_at_=present_id;
+            if(config->head_out_m>0 && std::abs(local[0])>config->head_out_m) head_out_.mark(present_id);
         }
-        if(config->head_out_m>0 && present_id<head_out_at_.load()+30) {++head_out_skips_;last_render_mask_=0;return;}
+        if(config->head_out_m>0 && head_out_.within(present_id,30)) {++head_out_skips_;last_render_mask_=0;return;}
     }
     if(!config->native_mirrors && native) {++native_suppressed_;context.r12&=~native;}
     for(auto bits=context.r12;bits;bits&=bits-1) ++native_applied_[std::countr_zero(bits)];

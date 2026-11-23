@@ -288,21 +288,24 @@ std::string ProxyPasses::install(uintptr_t game_base,uintptr_t engine_device) {
     if(follow(game_base+game_upload,3,path)!=reinterpret_cast<uintptr_t>(dxgi+upload_handler))
         return "game "+hex(game_upload)+" does not reach dxgi+"+hex(upload_handler)+" ("+path+")";
     report["upload_path"]=path;path.clear();
-    const auto stub=follow(game_base+game_scene,1,path);
+    // The scene stub is a dump only, not a check: on 1.61.1.9 and 1.62.3.3 it starts with
+    // NOP + FF25 into a second anonymous region whose code holds no direct reference to the
+    // scene handler (docs/28 §11.15, §11.25), so it is followed one region further and its
+    // first bytes kept. Whether the patch reaches the handler is what serial --proxy-check's
+    // shadow comparison shows.
+    auto stub=follow(game_base+game_scene,1,path);
     report["scene_stub"]=hex(stub);
-    std::array<uint8_t,0x400> code{};
+    std::array<uint8_t,6> jump{};
+    if(copy_memory(stub,jump.data(),jump.size()) && jump[0]==0x90 && jump[1]==0xFF && jump[2]==0x25) {
+        int32_t rel{};std::memcpy(&rel,&jump[3],4);uintptr_t next{};
+        if(read_memory(stub+7+rel,next) && next) {stub=next;path+=" -> "+hex(stub);}
+    }
+    report["scene_stub_path"]=path;
+    std::array<uint8_t,0x60> code{};
     if(copy_memory(stub,code.data(),code.size())) {
         std::string head;
-        for(size_t i=0;i<0x60;++i) {char b[4];std::snprintf(b,sizeof(b),"%02X",code[i]);head+=b;}
+        for(const auto byte:code) {char b[4];std::snprintf(b,sizeof(b),"%02X",byte);head+=b;}
         report["scene_stub_head"]=head;
-        json refs=json::array();
-        const auto handler=reinterpret_cast<uintptr_t>(dxgi+scene_handler);
-        for(size_t i=0;i+8<=code.size();++i) {uintptr_t value{};std::memcpy(&value,&code[i],8);if(value==handler) refs.push_back(hex(i));}
-        for(size_t i=0;i+5<=code.size();++i) if(code[i]==0xE8 || code[i]==0xE9) {
-            int32_t rel{};std::memcpy(&rel,&code[i+1],4);
-            if(stub+i+5+rel==handler) refs.push_back(std::string(code[i]==0xE8?"call@":"jmp@")+hex(i));
-        }
-        report["scene_stub_handler_refs"]=std::move(refs);
     }
     // Hooks, disabled.
     std::array<safetyhook::InlineHook,4> hooks;
