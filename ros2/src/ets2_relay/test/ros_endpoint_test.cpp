@@ -10,6 +10,8 @@
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 
 using namespace std::chrono_literals;
@@ -245,6 +247,17 @@ TEST(RosEndpoint,CommandsThatWaitedForThePipeAgeAndKeepTheirWindow) {
 }
 
 int main(int argc,char** argv) {
+    // The test node publishes drive commands and HUD paths on the relay's topics. In the
+    // relay's domain (pixi: 42) they would reach a running relay, so the test runs only in
+    // the domain its CMakeLists.txt gives it (ENV through run_test.py).
+    char* domain=nullptr;size_t length=0;
+    const bool found=_dupenv_s(&domain,&length,"ROS_DOMAIN_ID")==0 && domain;
+    const std::string value=found?domain:"";free(domain);
+    if(value!=ETS2_TEST_ROS_DOMAIN) {
+        std::fprintf(stderr,"ros_endpoint_test: ROS_DOMAIN_ID is '%s', expected %s; refusing to publish on another domain\n",value.c_str(),ETS2_TEST_ROS_DOMAIN);
+        return 1;
+    }
+    std::printf("ros_endpoint_test: ROS_DOMAIN_ID=%s\n",value.c_str());
     testing::InitGoogleTest(&argc,argv);
     return RUN_ALL_TESTS();
 }

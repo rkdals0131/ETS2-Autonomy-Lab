@@ -47,6 +47,7 @@ Windows 런처(pixi 환경) → Job Object로 릴레이·foxglove_bridge·provid
 - private 센서는 유휴 뒤 수집 직전에 같은 뷰를 한 프레임 더 렌더하고, 바로 다음 프레임에서 수집합니다. 수집 직전 렌더 없이 요청 프레임만 렌더하면 나무·가로등이 사라집니다([lessons](history/lessons.md#센서-렌더-생략과-정적-물체-깜빡임)).
 - 이미지는 공유 D3D11 텍스처에 pack합니다. 게임이 fence를 signal하고 릴레이가 별도 device에서 staging으로 복사해 읽습니다. 소비 완료 전 슬롯은 재사용하지 않고, 혼잡 시 오래된 묶음을 통째로 버립니다.
 - 릴레이는 XCDRv1 little-endian 바이트를 직접 만듭니다. 영상·라이다는 best-effort, 상태는 reliable, 정적 구성은 transient-local입니다. Fast DDS SHM participant 세그먼트 128 MiB, 최대 메시지 8 MiB 설정(`bridge/config/fastdds.xml`)을 pixi activation이 모든 프로세스에 적용합니다(✔ 2026-10-12 P1 게임 시험에서 전체 점군 L_F·L_PL·L_PR 각각 약 10 Hz, [20](20_windows_native_port_plan.md)).
+- pixi activation은 `ROS_DOMAIN_ID=42`와 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`도 모든 프로세스에 줍니다. colcon 시험(`ets2_relay`·`ets2_sensor_degradation`·`ets2_autonomy`)은 시험마다 61–71번 도메인을 따로 씁니다(각 패키지 `CMakeLists.txt`의 `ament_add_gtest(... ENV ...)`). 같은 PC에서 릴레이가 돌고 있어도 시험이 내는 `/ets2/drive/command`·`/ets2/overlay/path`가 그 릴레이에 닿지 않게 하기 위해서입니다. `ros_endpoint_test`는 도메인이 61이 아니면 실행하지 않고 실패합니다.
 - 센서 계산은 ROS 직렬화·구독 수·소켓 상태를 참조하지 않습니다. `MotionSample`을 만든 뒤 전송 쪽이 구독된 측정만 직렬화합니다.
 
 ## 코드 경계

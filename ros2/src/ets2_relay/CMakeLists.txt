@@ -26,15 +26,19 @@ install(TARGETS ets2_relay DESTINATION lib/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(std_msgs REQUIRED)
-  ament_add_gtest(ros_endpoint_test test/ros_endpoint_test.cpp ${BRIDGE}/windows/ros_endpoint.cpp TIMEOUT 60)
+  # Each test gets its own DDS domain on localhost (docs/03): pixi sets ROS_DOMAIN_ID=42 for the
+  # relay and the stack, where a test publishing /ets2/drive/command or /ets2/overlay/path would
+  # reach a running relay. run_test.py sets ENV for the test process and lists it in the log.
+  ament_add_gtest(ros_endpoint_test test/ros_endpoint_test.cpp ${BRIDGE}/windows/ros_endpoint.cpp TIMEOUT 60 ENV ROS_DOMAIN_ID=61 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(ros_endpoint_test PRIVATE cxx_std_20)
   target_include_directories(ros_endpoint_test PRIVATE ${BRIDGE}/common ${BRIDGE}/windows)
-  target_compile_definitions(ros_endpoint_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  # The test refuses to run in any other domain than this one.
+  target_compile_definitions(ros_endpoint_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 ETS2_TEST_ROS_DOMAIN="61")
   target_compile_options(ros_endpoint_test PRIVATE /EHsc /utf-8 /permissive- /external:anglebrackets /external:W0)
   target_link_libraries(ros_endpoint_test rclcpp::rclcpp ${std_srvs_TARGETS} ${ets2_msgs_TARGETS} ${std_msgs_TARGETS} ${nav_msgs_TARGETS} ${visualization_msgs_TARGETS}
     fastcdr nlohmann_json::nlohmann_json)
   # HUD path transform and OT_Overlay writes, without the game or ROS.
-  ament_add_gtest(overlay_writer_test test/overlay_writer_test.cpp ${BRIDGE}/windows/overlay_writer.cpp TIMEOUT 60)
+  ament_add_gtest(overlay_writer_test test/overlay_writer_test.cpp ${BRIDGE}/windows/overlay_writer.cpp TIMEOUT 60 ENV ROS_DOMAIN_ID=62 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(overlay_writer_test PRIVATE cxx_std_20)
   target_include_directories(overlay_writer_test PRIVATE ${BRIDGE}/common ${BRIDGE}/windows)
   target_compile_definitions(overlay_writer_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
@@ -44,7 +48,7 @@ if(BUILD_TESTING)
   foreach(package sensor_msgs geometry_msgs tf2_msgs rosgraph_msgs diagnostic_msgs vision_msgs)
     find_package(${package} REQUIRED)
   endforeach()
-  ament_add_gtest(messages_test test/messages_test.cpp ${BRIDGE}/windows/state_messages.cpp ${BRIDGE}/windows/image_messages.cpp TIMEOUT 60)
+  ament_add_gtest(messages_test test/messages_test.cpp ${BRIDGE}/windows/state_messages.cpp ${BRIDGE}/windows/image_messages.cpp TIMEOUT 60 ENV ROS_DOMAIN_ID=63 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(messages_test PRIVATE cxx_std_20)
   target_include_directories(messages_test PRIVATE ${BRIDGE}/common ${BRIDGE}/windows)
   target_compile_definitions(messages_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)

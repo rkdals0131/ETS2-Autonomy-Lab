@@ -12,7 +12,10 @@ install(TARGETS sensor_degradation DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(models_test test/models_test.cpp)
+  # Each test gets its own DDS domain on localhost (docs/03): pixi sets ROS_DOMAIN_ID=42 for the
+  # relay and the stack, where a test publishing /ets2/drive/command or /ets2/overlay/path would
+  # reach a running relay. run_test.py sets ENV for the test process and lists it in the log.
+  ament_add_gtest(models_test test/models_test.cpp ENV ROS_DOMAIN_ID=64 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(models_test PRIVATE cxx_std_20)
   target_include_directories(models_test PRIVATE include)
 endif()

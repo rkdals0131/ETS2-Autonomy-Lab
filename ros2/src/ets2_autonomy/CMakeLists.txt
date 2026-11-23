@@ -66,39 +66,42 @@ install(TARGETS drive_speed drive_hold hud planner occupancy DESTINATION lib/${P
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  # Each test gets its own DDS domain on localhost (docs/03): pixi sets ROS_DOMAIN_ID=42 for the
+  # relay and the stack, where a test publishing /ets2/drive/command or /ets2/overlay/path would
+  # reach a running relay. run_test.py sets ENV for the test process and lists it in the log.
   # The closed-loop scenarios take about 170 s (CorneringWithGameDelay alone ~110 s); the
   # default 60 s would kill them.
-  ament_add_gtest(lateral_sim_test test/lateral_sim_test.cpp TIMEOUT 600)
+  ament_add_gtest(lateral_sim_test test/lateral_sim_test.cpp TIMEOUT 600 ENV ROS_DOMAIN_ID=65 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(lateral_sim_test PRIVATE cxx_std_20)
   target_include_directories(lateral_sim_test PRIVATE src)
   target_link_libraries(lateral_sim_test nlohmann_json::nlohmann_json lcc_controller)
   # Real map lane from map_lane_provider; the test skips that scenario when absent.
   target_compile_definitions(lateral_sim_test PRIVATE ETS2_LANE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/recordings/gt-path/current-lane.json")
-  ament_add_gtest(longitudinal_test test/longitudinal_test.cpp)
+  ament_add_gtest(longitudinal_test test/longitudinal_test.cpp ENV ROS_DOMAIN_ID=66 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(longitudinal_test PRIVATE cxx_std_20)
   target_include_directories(longitudinal_test PRIVATE src)
   target_link_libraries(longitudinal_test acc_controller)
-  ament_add_gtest(planning_test test/planning_test.cpp)
+  ament_add_gtest(planning_test test/planning_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(planning_test PRIVATE cxx_std_20)
   target_include_directories(planning_test PRIVATE src)
   target_link_libraries(planning_test behaviortree_cpp::behaviortree_cpp)
   target_compile_definitions(planning_test PRIVATE ETS2_BEHAVIOR_TREE="${CMAKE_CURRENT_SOURCE_DIR}/config/behavior.xml")
-  ament_add_gtest(occupancy_test test/occupancy_test.cpp)
+  ament_add_gtest(occupancy_test test/occupancy_test.cpp ENV ROS_DOMAIN_ID=68 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(occupancy_test PRIVATE cxx_std_20)
   target_include_directories(occupancy_test PRIVATE src)
-  ament_add_gtest(disengage_log_test test/disengage_log_test.cpp)
+  ament_add_gtest(disengage_log_test test/disengage_log_test.cpp ENV ROS_DOMAIN_ID=69 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(disengage_log_test PRIVATE cxx_std_20)
   target_include_directories(disengage_log_test PRIVATE src)
   target_link_libraries(disengage_log_test nlohmann_json::nlohmann_json)
   # drive_speed's rules outside the controllers: the stale-state hold and the parameter checks.
-  ament_add_gtest(drive_rules_test test/drive_rules_test.cpp)
+  ament_add_gtest(drive_rules_test test/drive_rules_test.cpp ENV ROS_DOMAIN_ID=70 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(drive_rules_test PRIVATE cxx_std_20)
   target_include_directories(drive_rules_test PRIVATE src)
   target_link_libraries(drive_rules_test nlohmann_json::nlohmann_json)
   ament_target_dependencies(drive_rules_test rclcpp ets2_msgs)
   # drive_speed's frame logic without ROS (the pieces moved out of gt_drive_node.cpp's session).
   ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
-    test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp)
+    test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)
   target_link_libraries(drive_logic_test nlohmann_json::nlohmann_json)
