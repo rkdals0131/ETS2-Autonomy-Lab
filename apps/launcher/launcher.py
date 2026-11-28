@@ -123,6 +123,31 @@ class StopEvent:
             self.handle = None
 
 
+def fastdds_shm_directory():
+    return Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "eprosima" / "fastrtps_interprocess"
+
+
+def remove_stale_shm(directory):
+    """Delete fastrtps_* files a killed ROS process left behind; returns (files, bytes).
+    Files a live process holds open are locked by Windows and are skipped. Never raises."""
+    removed = size = 0
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return 0, 0
+    for entry in entries:
+        try:
+            if not entry.name.startswith("fastrtps_") or not entry.is_file(follow_symlinks=False):
+                continue
+            length = entry.stat(follow_symlinks=False).st_size
+            os.remove(entry.path)
+        except OSError:
+            continue
+        removed += 1
+        size += length
+    return removed, size
+
+
 def foxglove_listening():
     """A LISTEN socket on the Foxglove port, from the TCP table: a connect probe made the
     server log "handshake failed" every second (2026-10-21)."""
@@ -197,7 +222,11 @@ class Controller:
         except OSError as error:
             self.logs.append(f"CPU 배치: 지난 런처의 배치를 되돌리지 못했습니다: {error} "
                              "(py -3 apps/launcher/cpu_layout.py --restore)")
-        self.state = {"phase": "stopped", "message": "중지됨", "game": "확인 중", "relay": {}, "foxglove": False,
+        # Killed ROS processes leave Fast DDS shared-memory files behind (28 GB by 2026-11).
+        files, size = remove_stale_shm(fastdds_shm_directory())
+        if files:
+            self.logs.append(f"Fast DDS: 남은 공유 메모리 파일 {files}개({size / 2**20:.0f} MiB)를 지웠습니다.")
+        self.state ={"phase": "stopped", "message": "중지됨", "game": "확인 중", "relay": {}, "foxglove": False,
                       "sensors": {"camera": False, "lidar": False}, "assist": "off", "assist_note": "", "log_dir": "",
                       "recording": {"phase": "idle"}, "recording_error": ""}
         self.relay = self.foxglove = self.drive = self.follow = self.sensor_change = self.job = self.hud = self.planner = self.occupancy = None
