@@ -252,6 +252,128 @@ void BaselineTenMinutes() {
         CHECK(m.collisions==0 && m.offroad==0);
     }
 }
+// The teacher signal: the tree overtakes a slow truck; the step in which it first asks for the
+// change reports change_left (once, before the change starts, with the mask allowing it), every
+// other step keep.
+void TeacherActionFromTree() {
+    sim::Sim::Config config;config.policy=sim::Sim::Policy::BehaviorTree;
+    sim::Sim env(config);
+    env.reset(7,empty_road(3,0,85));
+    env.traffic().add(0,env.ego().front_s+120,60/3.6,60/3.6,true,6.5,13.6);
+    env.refresh();
+    int asked=-1,started=-1,back=-1,lefts=0,others=0;bool allowed=false;
+    for(int k=0;k<60 && !env.done();++k) {
+        const bool mask_left=env.mask()[sim::ChangeLeft];
+        env.step(sim::Keep);
+        const int t=env.teacher_action();
+        if(t==sim::ChangeLeft) {++lefts;if(asked<0) {asked=k;allowed=mask_left;}}
+        else if(t==sim::ChangeRight) {if(back<0) back=k;}
+        else if(t!=sim::Keep) ++others;
+        if(started<0 && env.metrics().lane_changes_started>0) started=k;
+    }
+    std::printf("teacher change_left at step %d (mask allowed %d), %d left label(s), first right label at step %d, %d other label(s); change started in step %d\n",
+                asked,int(allowed),lefts,back,others,started);
+    CHECK(asked>=0 && started>=asked);
+    CHECK(lefts==1 && others==0);
+    // A tree with a keep-right branch asks to go back right, only after the pass started.
+    CHECK(back<0 || back>started);
+    CHECK(allowed);
+    // External: the caller's action; IdmMobil: its own (checked in IdmMobilKeepsRightAndPasses).
+    sim::Sim ext;ext.reset(1,empty_road());
+    ext.step(sim::SpeedDown);
+    CHECK(ext.teacher_action()==sim::SpeedDown);
+}
+
+// Keep right: out of the rightmost lane on an empty road costs keep_right_cost per second; not
+// with a slower vehicle ahead on the right within keep_right_clear_m, nor in the rightmost lane.
+void KeepRightReward() {
+    const auto run=[](int ego_lane,double cost,bool slower_right) {
+        auto s=empty_road(3,ego_lane,80);s.keep_right_cost=cost;
+        sim::Sim env;env.reset(2,s);
+        if(slower_right) {env.traffic().add(0,env.ego().front_s+100,70/3.6,70/3.6,false,4.5);env.refresh();}
+        double reward=0;
+        for(int k=0;k<10;++k) reward+=env.step(sim::Keep).reward;
+        return std::array<double,3>{reward,env.metrics().keep_right_s,env.metrics().out_of_right_s};
+    };
+    const auto left=run(1,.05,false),free=run(1,0,false),right=run(0,.05,false),slower=run(1,.05,true);
+    std::printf("lane 1: reward %.4f (no cost %.4f), charged %.1f s of %.1f s out of right; lane 0: charged %.1f s; slower car on the right: charged %.1f s\n",
+                left[0],free[0],left[1],left[2],right[1],slower[1]);
+    CHECK_NEAR(left[1],10,.11);
+    CHECK_NEAR(left[2],10,1e-6);
+    CHECK_NEAR(free[0]-left[0],.05*left[1],1e-6);
+    CHECK(right[1]==0 && right[2]==0);
+    CHECK(slower[1]==0 && slower[2]>9.9);
+}
+
+// IDM+MOBIL through the action interface: from the middle lane of an empty road it moves right;
+// behind a slow truck it passes on the left and comes back right; five minutes of the default
+// scenario without a collision.
+void IdmMobilKeepsRightAndPasses() {
+    sim::Sim::Config config;config.policy=sim::Sim::Policy::IdmMobil;
+    {
+        sim::Sim env(config);env.reset(3,empty_road(3,1,80));
+        run_seconds(env,20);
+        std::printf("empty road from lane 1: lane %d after 20 s, lane changes %d, teacher %s\n",env.lane_index(),env.metrics().lane_changes_started,
+                    sim::action_name(env.teacher_action()));
+        CHECK(env.lane_index()==0 && env.metrics().lane_changes_done==1);
+    }
+    {
+        sim::Sim env(config);env.reset(4,empty_road(3,0,85));
+        env.traffic().add(0,env.ego().front_s+150,60/3.6,60/3.6,true,6.5,13.6);
+        env.refresh();
+        int max_lane=0;bool asked_left=false;
+        for(int k=0;k<120 && !env.done();++k) {env.step(sim::Keep);max_lane=std::max(max_lane,env.lane_index());asked_left|=env.teacher_action()==sim::ChangeLeft;}
+        const auto& truck=env.traffic().agents[0];
+        std::printf("slow truck: went to lane %d, now lane %d, %.0f m ahead of the truck, lane changes %d (done %d), min TTC %.1f s\n",max_lane,
+                    env.lane_index(),env.ego().rear_s-truck.s,env.metrics().lane_changes_started,env.metrics().lane_changes_done,env.metrics().min_ttc_s);
+        CHECK(asked_left && max_lane==1);
+        CHECK(env.lane_index()==0 && env.ego().rear_s>truck.s);
+        CHECK(env.metrics().collisions==0);
+    }
+    {
+        sim::Sim env(config);
+        auto s=sim::preset(0,1);s.episode_s=300;env.reset(1,s);
+        while(!env.done()) env.step(sim::Keep);
+        const auto& m=env.metrics();
+        std::printf("default scenario 5 min: %.2f km, %.1f km/h, lane changes %d (done %d), out of right %.0f s, min TTC %.2f s, collisions %d\n",
+                    m.distance_m/1000,m.mean_speed()*3.6,m.lane_changes_started,m.lane_changes_done,m.out_of_right_s,m.min_ttc_s,m.collisions);
+        CHECK(m.collisions==0 && m.offroad==0);
+        CHECK_NEAR(m.time_s,300,.05);
+    }
+}
+
+// Domain randomization: off changes nothing; on draws within the ranges, differs by seed, is
+// the same for the same seed; the mass limits the acceleration.
+void DomainRandomization() {
+    auto base=sim::preset(0,1);
+    const auto off=sim::randomized(base,5);
+    CHECK(off.traffic_params.density_per_km_lane==base.traffic_params.density_per_km_lane && off.ego_mass_kg==0 && off.time_gap_s==base.time_gap_s);
+    base.randomization.enabled=true;
+    const auto a=sim::randomized(base,5),b=sim::randomized(base,5),c=sim::randomized(base,6);
+    const auto& r=base.randomization;const auto& t=a.traffic_params;
+    std::printf("seed 5: density %.1f, trucks %.2f, cars %.0f-%.0f km/h, trucks %.0f-%.0f km/h, car length %.2f-%.2f m, mass %.0f kg (prior %.0f), time gap %.1f s\n",
+                t.density_per_km_lane,t.truck_share,t.car_v0_kmh[0],t.car_v0_kmh[1],t.truck_v0_kmh[0],t.truck_v0_kmh[1],t.car_length[0],t.car_length[1],
+                a.ego_mass_kg,a.ego_mass_prior_kg,a.time_gap_s);
+    CHECK(t.density_per_km_lane>=r.density_per_km_lane[0] && t.density_per_km_lane<=r.density_per_km_lane[1]);
+    CHECK(t.car_v0_kmh[1]>t.car_v0_kmh[0] && t.truck_v0_kmh[1]>t.truck_v0_kmh[0]);
+    CHECK(a.ego_mass_kg>=r.ego_mass_kg[0] && a.ego_mass_kg<=r.ego_mass_kg[1] && std::abs(a.ego_mass_prior_kg/a.ego_mass_kg-1)<=r.mass_prior_error+1e-9);
+    CHECK(a.time_gap_s>=1.0-1e-9 && a.time_gap_s<=2.2+1e-9);
+    CHECK(a.traffic_params.density_per_km_lane==b.traffic_params.density_per_km_lane && a.ego_mass_kg==b.ego_mass_kg);
+    CHECK(a.traffic_params.density_per_km_lane!=c.traffic_params.density_per_km_lane);
+    sim::Sim env;env.reset(5,base);
+    for(int k=0;k<30 && !env.done();++k) env.step(sim::Keep);
+    CHECK(env.metrics().collisions==0);
+    // From 60 to 85 km/h on an empty road: 40 t is slower than no mass limit.
+    const auto accelerate=[](double mass) {
+        auto s=empty_road(3,0,60);s.set_speed_kmh=85;s.ego_mass_kg=mass;
+        sim::Sim e;e.reset(1,s);
+        run_seconds(e,15);
+        return e.ego().v*3.6;
+    };
+    const double light=accelerate(0),heavy=accelerate(40000);
+    std::printf("after 15 s from 60 km/h: no mass limit %.1f km/h, 40 t %.1f km/h\n",light,heavy);
+    CHECK(heavy<light-3);
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -260,7 +382,8 @@ int main(int argc,char** argv) {
         {"AccFollowsAtTheTimeGap",AccFollowsAtTheTimeGap},{"AccFollowsASemiToItsTrailer",AccFollowsASemiToItsTrailer},
         {"ChangeLeftExecutes",ChangeLeftExecutes},{"ChangeLeftRefusedBesideAVehicle",ChangeLeftRefusedBesideAVehicle},
         {"ChangeLeftRefusedForATrailerAlone",ChangeLeftRefusedForATrailerAlone},{"CollisionTerminates",CollisionTerminates},
-        {"BaselineTenMinutes",BaselineTenMinutes}};
+        {"BaselineTenMinutes",BaselineTenMinutes},{"TeacherActionFromTree",TeacherActionFromTree},{"KeepRightReward",KeepRightReward},
+        {"IdmMobilKeepsRightAndPasses",IdmMobilKeepsRightAndPasses},{"DomainRandomization",DomainRandomization}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

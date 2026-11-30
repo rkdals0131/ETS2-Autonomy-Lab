@@ -72,6 +72,29 @@ class WrapperTest(unittest.TestCase):
         self.assertAlmostEqual(info["metrics"]["time_s"], 60, places=3)
         env.close()
 
+    def test_teacher_action_and_idm_mobil(self):
+        env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=60)
+        _, info = env.reset(seed=2)
+        self.assertEqual(info["teacher_action"], 0)
+        labels = set()
+        for _ in range(60):
+            *_, info = env.step(0)
+            labels.add(info["teacher_action"])
+        self.assertTrue(labels <= {0, 1, 2})
+        self.assertIn("out_of_right_s", info["metrics"])
+        env.close()
+        env = ets2sim.Ets2SimEnv(policy="idm_mobil", scenario=3, lanes=3, ego_lane=1, episode_s=30)
+        env.reset(seed=1)
+        applied = []
+        for _ in range(30):
+            expected = env.idm_mobil_action()
+            *_, info = env.step(5)  # ignored
+            applied.append(info["teacher_action"])
+            self.assertEqual(info["teacher_action"], expected)
+        self.assertIn(2, applied)  # it moves right on the empty road
+        self.assertEqual(info["metrics"]["lane_index"], 0)
+        env.close()
+
 
 if __name__ == "__main__":
     unittest.main()

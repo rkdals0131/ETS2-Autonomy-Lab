@@ -42,7 +42,42 @@ void apply(sim::Scenario& s,const std::string& key,double v) {
     else if(key=="ttc_limit_s") s.ttc_limit_s=v;
     else if(key=="ttc_weight") s.ttc_weight=v;
     else if(key=="terminal_penalty") s.terminal_penalty=v;
-    else throw std::runtime_error("Unknown scenario key "+key);
+    else if(key=="keep_right_cost") s.keep_right_cost=v;
+    else if(key=="keep_right_clear_m") s.keep_right_clear_m=v;
+    else if(key=="time_gap_min_s") s.time_gap_min_s=v;
+    else if(key=="time_gap_max_s") s.time_gap_max_s=v;
+    else if(key=="ego_mass_kg") s.ego_mass_kg=v;
+    else if(key=="ego_mass_prior_kg") s.ego_mass_prior_kg=v;
+    else if(key=="ego_power_w") s.ego_power_w=v;
+    // Traffic ranges.
+    else if(key=="car_v0_min_kmh") t.car_v0_kmh[0]=v;
+    else if(key=="car_v0_max_kmh") t.car_v0_kmh[1]=v;
+    else if(key=="truck_v0_min_kmh") t.truck_v0_kmh[0]=v;
+    else if(key=="truck_v0_max_kmh") t.truck_v0_kmh[1]=v;
+    else if(key=="car_length_min_m") t.car_length[0]=v;
+    else if(key=="car_length_max_m") t.car_length[1]=v;
+    else if(key=="tractor_length_min_m") t.tractor_length[0]=v;
+    else if(key=="tractor_length_max_m") t.tractor_length[1]=v;
+    else if(key=="trailer_length_min_m") t.trailer_length[0]=v;
+    else if(key=="trailer_length_max_m") t.trailer_length[1]=v;
+    // Domain randomization (sim.hpp Randomization): randomize 0/1, then the ranges as
+    // dr_<name>_min / dr_<name>_max, and dr_mass_prior_error.
+    else if(key=="randomize") s.randomization.enabled=v!=0;
+    else if(key=="dr_mass_prior_error") s.randomization.mass_prior_error=v;
+    else {
+        auto& r=s.randomization;
+        const std::pair<const char*,double*> ranges[]{
+            {"dr_density_per_km_lane",r.density_per_km_lane},{"dr_truck_share",r.truck_share},
+            {"dr_car_v0_low_kmh",r.car_v0_low_kmh},{"dr_car_v0_width_kmh",r.car_v0_width_kmh},
+            {"dr_truck_v0_low_kmh",r.truck_v0_low_kmh},{"dr_truck_v0_width_kmh",r.truck_v0_width_kmh},
+            {"dr_length_scale",r.length_scale},{"dr_ego_mass_kg",r.ego_mass_kg},{"dr_time_gap_s",r.time_gap_s}};
+        for(const auto& [name,range]:ranges) {
+            const std::string n=name;
+            if(key==n+"_min") {range[0]=v;return;}
+            if(key==n+"_max") {range[1]=v;return;}
+        }
+        throw std::runtime_error("Unknown scenario key "+key);
+    }
 }
 void outputs(const sim::Sim& s,float* obs,unsigned char* mask) {
     if(obs) std::memcpy(obs,s.observation().data(),sizeof(float)*sim::obs_size);
@@ -52,11 +87,13 @@ void outputs(const sim::Sim& s,float* obs,unsigned char* mask) {
 
 extern "C" {
 // policy: 0 external (the caller's actions), 1 the behavior tree (behavior_tree: its file, or
-// null/empty for the repo's config/behavior.xml). Returns nullptr on failure.
+// null/empty for the repo's config/behavior.xml), 2 IDM+MOBIL (Sim::idm_mobil_action). Returns
+// nullptr on failure. Handles are independent; one process may hold several (not thread-safe per
+// handle), and separate processes each load their own DLL.
 __declspec(dllexport) void* sim_create(int policy,const char* behavior_tree) {
     try {
         sim::Sim::Config config;
-        config.policy=policy==1?sim::Sim::Policy::BehaviorTree:sim::Sim::Policy::External;
+        config.policy=policy==1?sim::Sim::Policy::BehaviorTree:policy==2?sim::Sim::Policy::IdmMobil:sim::Sim::Policy::External;
         if(behavior_tree) config.behavior_tree=behavior_tree;
         auto h=std::make_unique<Handle>();
         h->sim=std::make_unique<sim::Sim>(config);
@@ -98,17 +135,23 @@ __declspec(dllexport) int sim_step(void* handle,int action,float* obs,unsigned c
         if(truncated) *truncated=r.truncated;
     });
 }
-// out[0..15]: time s, distance m, mean speed m/s, lane changes started, done, interrupted,
+// The last step's decision in policy terms (Sim::teacher_action): the behavior tree's lane change
+// wish, IDM+MOBIL's action, or the caller's action. 0 after reset.
+__declspec(dllexport) int sim_teacher_action(void* handle) {return static_cast<Handle*>(handle)->sim->teacher_action();}
+// What IDM+MOBIL would do now (Sim::idm_mobil_action), for any policy.
+__declspec(dllexport) int sim_idm_mobil_action(void* handle) {return static_cast<Handle*>(handle)->sim->idm_mobil_action();}
+// out[0..17]: time s, distance m, mean speed m/s, lane changes started, done, interrupted,
 // minimum TTC s (inf: never closing on a lead), collisions, off-road frames, reward sum,
-// decisions, control steps, lane index, set speed m/s, time gap s, speed m/s. Returns the count
-// written (at most n).
+// decisions, control steps, lane index, set speed m/s, time gap s, speed m/s, time out of the
+// rightmost lane s, time charged by the keep-right term s. Returns the count written (at most n).
 __declspec(dllexport) int sim_metrics(void* handle,double* out,int n) {
     const auto& s=*static_cast<Handle*>(handle)->sim;
     const auto& m=s.metrics();
-    const double values[16]{m.time_s,m.distance_m,m.mean_speed(),double(m.lane_changes_started),double(m.lane_changes_done),
+    const double values[18]{m.time_s,m.distance_m,m.mean_speed(),double(m.lane_changes_started),double(m.lane_changes_done),
                             double(m.lane_changes_interrupted),m.min_ttc_s,double(m.collisions),double(m.offroad),m.reward,
-                            double(m.decisions),double(m.control_steps),double(s.lane_index()),s.set_speed(),s.time_gap(),s.ego().v};
-    const int count=n<16?n:16;
+                            double(m.decisions),double(m.control_steps),double(s.lane_index()),s.set_speed(),s.time_gap(),s.ego().v,
+                            m.out_of_right_s,m.keep_right_s};
+    const int count=n<18?n:18;
     for(int i=0;i<count;++i) out[i]=values[i];
     return count;
 }

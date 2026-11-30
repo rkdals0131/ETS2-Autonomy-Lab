@@ -36,6 +36,22 @@ namespace sim {
 enum Action : int {Keep=0,ChangeLeft=1,ChangeRight=2,SpeedUp=3,SpeedDown=4,GapShorter=5,GapLonger=6,ActionCount=7};
 const char* action_name(int action);
 
+// Domain randomization (docs/33's design rules): when enabled, reset() draws these per episode
+// from the seed (randomized() below) over the scenario's own values. Off by default: today's
+// behaviour. Each pair is a uniform range [min, max].
+struct Randomization {
+    bool enabled=false;
+    double density_per_km_lane[2]{4,18};
+    double truck_share[2]{.15,.5};
+    // Desired speeds: the low end of each range drawn, the range's width drawn.
+    double car_v0_low_kmh[2]{90,110},car_v0_width_kmh[2]{20,40};
+    double truck_v0_low_kmh[2]{65,75},truck_v0_width_kmh[2]{10,20};
+    double length_scale[2]{.9,1.1};          // car, tractor and trailer length ranges scaled
+    double ego_mass_kg[2]{15000,40000};      // the plant's mass
+    double mass_prior_error=.2;              // the MPC's prior = mass x (1 + U(-e, e))
+    double time_gap_s[2]{1.0,2.2};           // the start time gap (rounded to its step)
+};
+
 struct Scenario {
     int lanes=3;bool curves=true;double road_length_m=30000;
     bool traffic=true;Traffic::Params traffic_params;
@@ -52,7 +68,19 @@ struct Scenario {
     // second, scaled by how far under (0 at the limit, 1 at 0 s); collision and leaving the road
     // end the episode with terminal_penalty.
     double progress_weight=1,lane_change_cost=.1,ttc_limit_s=2,ttc_weight=1,terminal_penalty=10;
+    // Keep right: keep_right_cost per second out of the rightmost lane while the lane to the right
+    // has a free gap (planning::gap_problem) and no vehicle slower than the truck is ahead in it
+    // within keep_right_clear_m (box centre along that lane from the truck's reference point).
+    // Checked at the planner's 10 Hz, not during a lane change.
+    double keep_right_cost=.05,keep_right_clear_m=150;
+    // The ego's mass: 0 keeps today's plant (no traction limit) and an unknown prior for the MPC.
+    // Above 0 the plant's acceleration is limited to ego_power_w / (m v) (v at least 5 m/s).
+    // ego_mass_prior_kg goes to the MPC as its mass prior (0: unknown, the MPC starts at 20.3 t).
+    double ego_mass_kg=0,ego_mass_prior_kg=0,ego_power_w=330000;
+    Randomization randomization;
 };
+// The scenario with its randomization drawn for this seed (itself when not enabled).
+Scenario randomized(const Scenario& s,uint64_t seed);
 // 0 default (3 lanes, gentle curves, 10 vehicles/km/lane), 1 two lanes, 2 four lanes and dense,
 // 3 empty road (no traffic), 4 randomized from the seed (lanes 2-4, density, truck share, curves,
 // start lane, set speed).
@@ -70,6 +98,8 @@ struct Metrics {
     double time_s=0,distance_m=0,min_ttc_s=INFINITY,reward=0;
     int lane_changes_started=0,lane_changes_done=0,lane_changes_interrupted=0;
     int collisions=0,offroad=0;
+    double out_of_right_s=0;   // time with the followed lane not the rightmost
+    double keep_right_s=0;     // the part of it the keep-right term charged
     long long decisions=0,control_steps=0,planner_ticks=0;
     double mean_speed() const {return time_s>0?distance_m/time_s:0;}
 };
@@ -78,7 +108,9 @@ struct StepResult {double reward=0;bool terminated=false,truncated=false;};
 
 class Sim {
 public:
-    enum class Policy {External,BehaviorTree};
+    // External: step(action) applies the caller's action. BehaviorTree: the repo's tree drives.
+    // IdmMobil: idm_mobil_action() is applied each decision (the caller's action is ignored).
+    enum class Policy {External,BehaviorTree,IdmMobil};
     struct Config {
         Policy policy=Policy::External;
         std::string behavior_tree;          // the tree file (BehaviorTree policy); default: the repo's
@@ -96,6 +128,16 @@ public:
     const std::array<uint8_t,ActionCount>& mask() const {return mask_;}
     const Metrics& metrics() const {return metrics_;}
     bool done() const {return done_;}
+    // The last step's decision in policy terms (the teacher signal for behavior cloning): for the
+    // behavior tree, ChangeLeft or ChangeRight when in that step it asked for a lane change with
+    // its state machine idle (the moment a policy would send the action), else Keep; for
+    // IdmMobil the action it applied; for External the caller's action. Keep after reset.
+    int teacher_action() const {return teacher_;}
+    // The second baseline's decision now: MOBIL (European, keep right) over IDM accelerations of
+    // the truck and its neighbours, from the World (lanes and boxes) as a policy sees it. Only
+    // change_left / change_right / keep, and a change only when the mask allows it; the speed is
+    // the ACC's at the scenario's set speed and time gap.
+    int idm_mobil_action() const;
 
     // Below: for tests and tools.
     void apply(int action);                    // the action alone, no stepping
@@ -123,6 +165,7 @@ private:
     void build_world();
     void compute_mask();
     bool collides() const;
+    bool keep_right_due() const;
     Config config_;
     Scenario scenario_;
     EgoGeometry geometry_;
@@ -147,7 +190,8 @@ private:
     double t_=0;long long frame_=0;
     bool done_=false;
     // This decision's reward terms.
-    double progress_=0,ttc_cost_=0;int started_=0;bool collided_=false,offroad_=false;
+    double progress_=0,ttc_cost_=0,keep_right_=0;int started_=0;bool collided_=false,offroad_=false;
+    int teacher_=0;
     std::vector<float> obs_;
     std::array<uint8_t,ActionCount> mask_{};
     Metrics metrics_;

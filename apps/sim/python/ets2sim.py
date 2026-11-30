@@ -19,7 +19,9 @@ ACTIONS = ("keep", "change_left", "change_right", "speed_up", "speed_down", "gap
 OBS_SIZE = 111
 METRICS = ("time_s", "distance_m", "mean_speed_mps", "lane_changes_started", "lane_changes_done",
            "lane_changes_interrupted", "min_ttc_s", "collisions", "offroad_frames", "reward",
-           "decisions", "control_steps", "lane_index", "set_speed_mps", "time_gap_s", "speed_mps")
+           "decisions", "control_steps", "lane_index", "set_speed_mps", "time_gap_s", "speed_mps",
+           "out_of_right_s", "keep_right_s")
+POLICIES = {"external": 0, "behavior_tree": 1, "idm_mobil": 2}
 
 _lib = None
 _dll_dirs = []
@@ -30,7 +32,7 @@ def load(path=None):
     global _lib
     if _lib is not None:
         return _lib
-    path = pathlib.Path(path or os.environ.get("ETS2SIM_DLL") or DEFAULT_DLL)
+    path = pathlib.Path(path or os.environ.get("ETS2SIM_DLL") or DEFAULT_DLL).resolve()
     dirs = [ROOT / ".pixi" / "envs" / "default" / "Library" / "bin", path.parent]
     dirs += [pathlib.Path(d) for d in os.environ.get("ETS2SIM_DLL_DIRS", "").split(os.pathsep) if d]
     for d in dirs:
@@ -51,6 +53,8 @@ def load(path=None):
     lib.sim_step.argtypes = [c.c_void_p, c.c_int, c.POINTER(c.c_float), c.POINTER(c.c_ubyte), c.POINTER(c.c_double),
                              c.POINTER(c.c_int), c.POINTER(c.c_int)]
     lib.sim_metrics.argtypes = [c.c_void_p, c.POINTER(c.c_double), c.c_int]
+    lib.sim_teacher_action.argtypes = [c.c_void_p]
+    lib.sim_idm_mobil_action.argtypes = [c.c_void_p]
     if lib.sim_obs_size() != OBS_SIZE or lib.sim_action_count() != len(ACTIONS):
         raise RuntimeError("ets2sim.dll does not match this wrapper (observation or action count)")
     _lib = lib
@@ -63,14 +67,20 @@ class SimError(RuntimeError):
 
 class Ets2SimEnv:
     """One simulator. policy "external": step(action) applies the action; "behavior_tree": the
-    repo's behavior tree drives and step()'s action is ignored (the baseline).
+    repo's behavior tree drives and step()'s action is ignored (the baseline); "idm_mobil": the
+    second baseline (IDM+MOBIL through the action interface, keeps right), action ignored.
+    info["teacher_action"] after step(): the decision in policy terms (the tree's lane change wish,
+    IDM+MOBIL's action, or the caller's action); 0 after reset.
     scenario: preset id (0 default, 1 two lanes, 2 four lanes dense, 3 empty, 4 randomized from
     the seed); overrides: scenario fields by name (sim_capi.cpp), e.g. lanes=2, episode_s=120."""
 
     def __init__(self, policy="external", scenario=0, behavior_tree=None, dll=None, **overrides):
         self._lib = load(dll)
         tree = str(behavior_tree).encode() if behavior_tree else None
-        self._h = self._lib.sim_create(1 if policy == "behavior_tree" else 0, tree)
+        if policy not in POLICIES:
+            raise ValueError(f"policy must be one of {sorted(POLICIES)}")
+        self.policy = policy
+        self._h = self._lib.sim_create(POLICIES[policy], tree)
         if not self._h:
             raise SimError(self._lib.sim_last_error().decode())
         self.scenario = scenario
@@ -106,6 +116,14 @@ class Ets2SimEnv:
                                        ctypes.byref(terminated), ctypes.byref(truncated)))
         return self._observation(), reward.value, bool(terminated.value), bool(truncated.value), self._info()
 
+    def teacher_action(self):
+        """The last step's decision in policy terms (sim.hpp Sim::teacher_action)."""
+        return int(self._lib.sim_teacher_action(self._h))
+
+    def idm_mobil_action(self):
+        """What the IDM+MOBIL baseline would do now (any policy)."""
+        return int(self._lib.sim_idm_mobil_action(self._h))
+
     def action_mask(self):
         return np.frombuffer(self._mask, dtype=np.uint8).astype(bool)
 
@@ -128,7 +146,7 @@ class Ets2SimEnv:
         return np.frombuffer(self._obs, dtype=np.float32).copy()
 
     def _info(self):
-        return {"action_mask": self.action_mask(), "metrics": self.metrics()}
+        return {"action_mask": self.action_mask(), "metrics": self.metrics(), "teacher_action": self.teacher_action()}
 
     def _check(self, status):
         if status:

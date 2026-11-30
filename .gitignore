@@ -37,6 +37,8 @@ venv/
 /tests/build/
 /tests/build-*/
 /apps/sim/build/
+# apps/learn: demonstrations, logs, checkpoints and exported models
+/apps/learn/runs/
 *.dll
 *.exe
 *.pdb

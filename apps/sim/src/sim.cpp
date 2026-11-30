@@ -78,6 +78,28 @@ Scenario preset(int id,uint64_t seed) {
     return s;
 }
 
+Scenario randomized(const Scenario& in,uint64_t seed) {
+    if(!in.randomization.enabled) return in;
+    Scenario s=in;
+    const auto& r=in.randomization;
+    auto& t=s.traffic_params;
+    // Its own generator: the road and the traffic keep their streams from the seed.
+    std::mt19937_64 rng(seed*0x9E3779B97F4A7C15ull^0x2545F4914F6CDD1Dull);
+    const auto between=[&](double lo,double hi) {return hi>lo?std::uniform_real_distribution<double>(lo,hi)(rng):lo;};
+    const auto draw=[&](const double* range) {return between(range[0],range[1]);};
+    t.density_per_km_lane=draw(r.density_per_km_lane);
+    t.truck_share=draw(r.truck_share);
+    t.car_v0_kmh[0]=draw(r.car_v0_low_kmh);t.car_v0_kmh[1]=t.car_v0_kmh[0]+draw(r.car_v0_width_kmh);
+    t.truck_v0_kmh[0]=draw(r.truck_v0_low_kmh);t.truck_v0_kmh[1]=t.truck_v0_kmh[0]+draw(r.truck_v0_width_kmh);
+    const double k=draw(r.length_scale);
+    for(double* range:{t.car_length,t.tractor_length,t.trailer_length}) {range[0]*=k;range[1]*=k;}
+    s.ego_mass_kg=draw(r.ego_mass_kg);
+    s.ego_mass_prior_kg=s.ego_mass_kg*(1+between(-r.mass_prior_error,r.mass_prior_error));
+    const double gap=draw(r.time_gap_s),step=std::max(1e-3,s.time_gap_step_s);
+    s.time_gap_s=std::clamp(s.time_gap_min_s+std::round((gap-s.time_gap_min_s)/step)*step,s.time_gap_min_s,s.time_gap_max_s);
+    return s;
+}
+
 struct Sim::Tree {BT::BehaviorTreeFactory factory;BT::Tree tree;};
 
 Sim::Sim(Config config):config_(std::move(config)) {
@@ -108,7 +130,8 @@ Sim::Sim(Config config):config_(std::move(config)) {
 Sim::~Sim()=default;
 
 void Sim::reset(uint64_t seed,const Scenario& scenario) {
-    scenario_=scenario;
+    scenario_=randomized(scenario,seed);
+    teacher_=Keep;keep_right_=0;
     if(scenario_.lanes<1 || scenario_.lanes>4) throw std::runtime_error("lanes must be 1 to 4");
     road_=std::make_unique<Road>(RoadSpec{scenario_.lanes,scenario_.road_length_m,scenario_.curves,seed});
     auto params=scenario_.traffic_params;params.spawn=params.spawn && scenario_.traffic;
@@ -160,7 +183,11 @@ void Sim::update_ego_agent() {
     const auto rear=road_->frenet(kx-back*std::cos(ty),ky-back*std::sin(ty),s_-geometry_.hitch-back);
     auto& e=ego_agent_;
     e.ego=true;e.id=0;e.s=front[0];e.d=front[1];e.d_rear=rear[1];e.length=front[0]-rear[0];e.width=geometry_.trailer_width;
+    // target: the lane the truck signals for or moves to (traffic does not change into it beside
+    // the truck, Traffic::step's MOBIL).
     e.v=v_;e.a=a_;e.lane=lane_;e.target=-1;
+    if(lane_change_.changing) e.target=lane_;
+    else if(signal_!=0 && lane_-signal_>=0 && lane_-signal_<scenario_.lanes) e.target=lane_-signal_;
     e.idm={std::max(1.0,set_speed_),time_gap_,5,.5,1.5};
 }
 
@@ -232,9 +259,13 @@ void Sim::control_step() {
     in.enable=true;in.set_speed_mps=set_speed_;in.time_gap_s=time_gap_;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
     in.lead_valid=lead_.valid;in.lead_gap_m=lead_.gap_m;in.lead_speed_mps=lead_.speed_mps;in.lead_accel_mps2=lead_.accel_mps2;
     in.engine_rpm=1200;in.gear=12;
+    in.mass_prior_kg=scenario_.ego_mass_prior_kg>0?scenario_.ego_mass_prior_kg:0;
     const auto& out=acc_->update(in,t_);
-    // longitudinal_test's plant: the acceleration follows the request with a 0.4 s lag.
-    a_+=(out.a_des_mps2-a_)*dt/.4;
+    // longitudinal_test's plant: the acceleration follows the request with a 0.4 s lag; with a
+    // mass, no more than the power allows.
+    double a_request=out.a_des_mps2;
+    if(scenario_.ego_mass_kg>0) a_request=std::min(a_request,scenario_.ego_power_w/(scenario_.ego_mass_kg*std::max(5.0,v_)));
+    a_+=(a_request-a_)*dt/.4;
     v_=std::max(0.0,v_+a_*dt);
     if(v_==0) a_=std::max(0.0,a_);
     // ---- Lateral: the tractor on the merge reference of the followed lane; the trailer's hitch.
@@ -263,6 +294,7 @@ void Sim::control_step() {
         metrics_.min_ttc_s=std::min(metrics_.min_ttc_s,ttc);
         if(ttc<scenario_.ttc_limit_s) ttc_cost_+=(scenario_.ttc_limit_s-ttc)/scenario_.ttc_limit_s*dt;
     }
+    if(lane_>0) metrics_.out_of_right_s+=dt;
     t_+=dt;++frame_;++metrics_.control_steps;metrics_.time_s=t_;
     if(frame_%planner_every==0) plan_tick();
 }
@@ -283,8 +315,18 @@ void Sim::build_world() {
 
 void Sim::plan_tick() {
     build_world();
+    if(keep_right_due()) {
+        const double tick=planner_every*control_dt;
+        keep_right_+=tick;metrics_.keep_right_s+=tick;
+    }
+    const auto before=ctx_.fsm.state();
     ctx_.begin();
-    if(tree_) tree_->tree.tickOnce();
+    if(tree_) {
+        tree_->tree.tickOnce();
+        // The teacher signal: the tree's first new lane change wish this decision step.
+        if(teacher_==Keep && before==planning::LaneChangeFsm::Idle && ctx_.want_side!=0)
+            teacher_=ctx_.want_side<0?ChangeLeft:ChangeRight;
+    }
     else {
         if(intent_) {ctx_.want_side=intent_;ctx_.want_reason="policy";}
         else ctx_.decision="keep lane";
@@ -326,15 +368,87 @@ bool Sim::collides() const {
     return false;
 }
 
+bool Sim::keep_right_due() const {
+    const auto& w=ctx_.w;
+    if(lane_==0 || merge_ || lane_change_.changing || !on_lane_ || !w.right) return false;
+    const auto& right=*w.right;
+    if(!planning::gap_problem(w,right).empty()) return false;
+    const double here=right.project(w.x,w.y).s,clear=scenario_.keep_right_clear_m;
+    for(const auto& o:w.objects) {
+        if(o.speed>=w.speed) continue;
+        const auto p=right.project(o.x,o.y,std::max(0.0,here-50),here+clear+50);
+        const double ahead=p.s-here;
+        if(p.d<=(right.width+o.width)/2 && ahead>0 && ahead<=clear) return false;
+    }
+    return true;
+}
+
+int Sim::idm_mobil_action() const {
+    if(!mask_[ChangeLeft] && !mask_[ChangeRight]) return Keep;
+    const auto& w=ctx_.w;
+    if(!w.lane) return Keep;
+    // Leader and follower of the truck on a lane: box ends along the lane against the truck's
+    // front (reference + front) and its trailer's rear; a box between the two is beside it.
+    const double back=geometry_.hitch+geometry_.trailer_length-geometry_.trailer_front,ego_length=geometry_.front+back;
+    struct Near {double lead_gap=INFINITY,lead_v=0,follow_gap=INFINITY,follow_v=0;bool beside=false;};
+    const auto scan=[&](const LanePath& lane) {
+        Near n;
+        const double here=lane.project(w.x,w.y).s,front=here+geometry_.front,rear=here-back;
+        for(const auto& o:w.objects) {
+            const auto p=lane.project(o.x,o.y,std::max(0.0,here-200),here+300);
+            if(p.d>(lane.width+o.width)/2) continue;
+            const double o_front=p.s+o.length/2,o_rear=p.s-o.length/2;
+            if(o_rear>=front) {if(o_rear-front<n.lead_gap) {n.lead_gap=o_rear-front;n.lead_v=o.speed;}}
+            else if(o_front<=rear) {if(rear-o_front<n.follow_gap) {n.follow_gap=rear-o_front;n.follow_v=o.speed;}}
+            else n.beside=true;
+        }
+        return n;
+    };
+    // The truck's IDM as the traffic sees it (update_ego_agent); others: a generic car.
+    const IdmParams ego{std::max(1.0,set_speed_),time_gap_,5,.5,1.5};
+    const auto other=[](double v) {return IdmParams{std::max(30.0,v),1.2,2,1.5,2};};
+    constexpr double politeness=.3,threshold=.2,bias_right=.3,b_safe=2;
+    const Near now=scan(*w.lane);
+    const double a_now=idm_accel(ego,v_,now.lead_gap,now.lead_v);
+    int best=Keep;double best_margin=0;
+    for(const int side:{-1,1}) {
+        const int action=side<0?ChangeLeft:ChangeRight;
+        if(!mask_[size_t(action)] || !w.side(side)) continue;
+        const Near n=scan(*w.side(side));
+        if(n.beside) continue;
+        double a_new=idm_accel(ego,v_,n.lead_gap,n.lead_v);
+        // No passing on the right: moving right, the vehicle ahead in this lane still bounds it.
+        if(side>0) a_new=std::min(a_new,a_now);
+        double others=0;
+        if(std::isfinite(n.follow_gap)) {
+            const double af=idm_accel(other(n.follow_v),n.follow_v,n.follow_gap,v_);
+            if(af<-b_safe) continue;
+            if(side<0) others+=af-idm_accel(other(n.follow_v),n.follow_v,INFINITY,0);
+        }
+        if(side>0 && std::isfinite(now.follow_gap)) {
+            const auto p=other(now.follow_v);
+            const double behind_now=idm_accel(p,now.follow_v,now.follow_gap,v_);
+            const double behind_after=idm_accel(p,now.follow_v,now.follow_gap+ego_length+now.lead_gap,now.lead_v);
+            others+=behind_after-behind_now;
+        }
+        const double margin=a_new-a_now+politeness*others-threshold-(side<0?bias_right:-bias_right);
+        if(margin>best_margin) {best_margin=margin;best=action;}
+    }
+    return best;
+}
+
 StepResult Sim::step(int action) {
     StepResult result;
     if(done_) {result.terminated=true;return result;}
+    if(config_.policy==Policy::IdmMobil) action=idm_mobil_action();
     if(!tree_) apply(action);
-    progress_=0;ttc_cost_=0;started_=0;collided_=offroad_=false;
+    teacher_=tree_?int(Keep):action;
+    progress_=0;ttc_cost_=0;keep_right_=0;started_=0;collided_=offroad_=false;
     const int frames=std::max(1,int(std::lround(scenario_.decision_dt_s/control_dt)));
     for(int i=0;i<frames && !collided_ && !offroad_;++i) control_step();
     const double decision=frames*control_dt;
-    result.reward=scenario_.progress_weight*progress_/(25*decision)-scenario_.lane_change_cost*started_-scenario_.ttc_weight*ttc_cost_;
+    result.reward=scenario_.progress_weight*progress_/(25*decision)-scenario_.lane_change_cost*started_-scenario_.ttc_weight*ttc_cost_
+                  -scenario_.keep_right_cost*keep_right_;
     result.terminated=collided_ || offroad_;
     if(result.terminated) result.reward-=scenario_.terminal_penalty;
     result.truncated=!result.terminated && (t_>=scenario_.episode_s-1e-9 || s_>road_->length()-scenario_.traffic_params.bubble_front_m-100);

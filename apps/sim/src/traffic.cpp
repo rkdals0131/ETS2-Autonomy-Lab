@@ -149,6 +149,8 @@ void Traffic::step(double dt,const Agent* ego) {
             const Agent* f=follower(1u<<k,c.s,&c);
             if(l && l->s-l->length-c.s<2) continue;
             if(f && c.s-c.length-f->s<2) continue;
+            // Not into the lane the ego signals for or moves to, within 20 m of it.
+            if(ego && ego->target==k && c.s>ego->s-ego->length-20 && c.s-c.length<ego->s+20) continue;
             const double a_new=accel(c,l);
             if(a_new<-params_.b_safe) continue;
             // Asymmetric (European) MOBIL: to the left, the new follower's loss counts; to the

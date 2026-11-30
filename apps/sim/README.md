@@ -9,11 +9,13 @@
 ```powershell
 pixi run cmake -S apps/sim -B apps/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 pixi run cmake --build apps/sim/build
-pixi run ctest --test-dir apps/sim/build --output-on-failure      # C++ 시험 10개 + Python 시험
+pixi run ctest --test-dir apps/sim/build --output-on-failure      # C++ 시험 14개 + Python 시험
 pixi run apps/sim/build/sim_baseline.exe --seeds 1,2,3            # 행동 트리 기준선과 속도
+pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # 두 번째 기준선
 ```
 
-- `sim_baseline.exe` 옵션: `--scenario <id>`, `--minutes <분>`, `--policy bt|keep|random`, `--tree <behavior.xml>`.
+- `sim_baseline.exe` 옵션: `--scenario <id>`, `--minutes <분>`, `--policy bt|idm_mobil|keep|random`, `--tree <behavior.xml>`.
+- 학습 파이프라인(병렬 환경, 모방, PPO, 평가, ONNX)은 [apps/learn](../learn/README.md)에 있습니다.
 - Python 래퍼는 `apps/sim/python/ets2sim.py`입니다. pixi의 Python과 `py -3` 모두에서 됩니다(numpy 필요). DLL이 쓰는 BehaviorTree.CPP는 `.pixi/envs/default/Library/bin`에서 찾습니다.
 - C++20입니다. 저장소 헤더(`path_following.hpp`의 `<numbers>`)가 C++20을 씁니다.
 
@@ -43,7 +45,20 @@ pixi run apps/sim/build/sim_baseline.exe --seeds 1,2,3            # 행동 트�
 
 - 제어 50 Hz, planner(행동 트리·상태기계) 10 Hz, 결정은 `decision_dt_s`(기본 1.0 s)마다.
 - `reset(seed, scenario)`, `step(action)`. 시나리오: 0 기본(3차로, 곡선, 10대/km/차로), 1 2차로, 2 4차로·16대/km/차로, 3 빈 도로, 4 시드로 무작위(차로 2–4, 밀도 4–18, 트럭 비율, 곡선, 시작 차로, 설정 속도).
-- Python: `Ets2SimEnv(policy="external"|"behavior_tree", scenario=0, **필드)`; `reset(seed, options)` → `(obs, info)`, `step(a)` → `(obs, reward, terminated, truncated, info)`, `info["action_mask"]`, `info["metrics"]`. 필드 이름은 `src/sim_capi.cpp`의 `apply`에 있습니다.
+- Python: `Ets2SimEnv(policy="external"|"behavior_tree"|"idm_mobil", scenario=0, **필드)`; `reset(seed, options)` → `(obs, info)`, `step(a)` → `(obs, reward, terminated, truncated, info)`, `info["action_mask"]`, `info["metrics"]`, `info["teacher_action"]`. 필드 이름은 `src/sim_capi.cpp`의 `apply`에 있습니다.
+- 핸들은 서로 독립입니다. 여러 프로세스가 각자 DLL을 읽어 시뮬레이터를 하나씩 돌립니다(`apps/learn/vecenv.py`). 한 핸들을 여러 스레드에서 쓰면 안 됩니다.
+
+### 정책 세 가지
+
+| 정책 | `sim_create`의 번호 | 하는 일 |
+|---|---|---|
+| external | 0 | `step(action)`의 행동을 실행 |
+| behavior_tree | 1 | 저장소의 행동 트리가 운전. 행동은 무시 |
+| idm_mobil | 2 | 두 번째 기준선. 결정마다 `Sim::idm_mobil_action()`을 같은 행동 인터페이스로 실행. 행동은 무시 |
+
+- **IDM+MOBIL 기준선:** 정책이 보는 `World`(차로와 상자)에서 트럭과 이웃 차의 IDM 가속도로 유럽식 MOBIL을 계산합니다. 정중함 0.3, 문턱 0.2 m/s², 오른쪽 편향 0.3 m/s², 새 뒤차 안전 감속 2 m/s²입니다. 오른쪽으로 갈 때는 지금 차로의 앞차가 계속 한계입니다(오른쪽 추월 금지). 마스크가 허락할 때만 change_left·change_right를 내고, 속도는 시나리오의 설정 속도와 시간 간격으로 ACC가 맡습니다.
+- **교사 신호(`teacher_action`, C ABI `sim_teacher_action`):** 직전 결정 단계의 결정을 정책 행동으로 적은 것입니다. 행동 트리는 상태기계가 Idle일 때 그 단계에서 처음 차선 변경을 원한 쪽(change_left 또는 change_right), 아니면 keep입니다. 정책이 행동을 보낼 시점과 같습니다. IDM+MOBIL은 실행한 행동, external은 받은 행동입니다. reset 뒤에는 keep입니다.
+- 자차가 깜빡이를 켰거나 차선 변경 중이면 교통은 그 차로로 자차 앞뒤 20 m 안에서 차선을 바꾸지 않습니다(`Traffic::step`의 MOBIL). 이것이 없을 때 IDM+MOBIL 기준선이 옆 차로에서 같은 차로로 들어오는 차와 부딪혔습니다.
 
 ### 행동
 
@@ -80,10 +95,29 @@ pixi run apps/sim/build/sim_baseline.exe --seeds 1,2,3            # 행동 트�
 
 ### 보상과 끝 (잠정)
 
-- 결정마다: 진행(기준선 호 길이, 25 m/s로 1 s면 1) − 0.1 × 이번에 시작한 차선 변경 수 − 앞차 TTC가 2 s 미만인 시간 × (2 − TTC)/2.
+- 결정마다: 진행(기준선 호 길이, 25 m/s로 1 s면 1) − 0.1 × 이번에 시작한 차선 변경 수 − 앞차 TTC가 2 s 미만인 시간 × (2 − TTC)/2 − 0.05 × 오른쪽 차로 유지 위반 시간.
+- **오른쪽 차로 유지:** 맨 오른쪽 차로가 아닌 동안, 오른쪽 차로의 간격이 비어 있고(`planning::gap_problem`) 그 차로에서 트럭 기준점보다 앞 150 m 안(상자 중심의 그 차로 호 길이)에 트럭보다 느린 차가 없으면 1초에 `keep_right_cost`(기본 0.05)만큼 뺍니다. planner와 같은 10 Hz로 보고, 차선 변경 중에는 보지 않습니다. 범위는 `keep_right_clear_m`(기본 150)입니다. 맨 오른쪽 차로 밖에 있던 시간은 `metrics`의 `out_of_right_s`, 벌점이 붙은 시간은 `keep_right_s`입니다.
 - 충돌(자차 견인차·트레일러 상자와 교통 상자의 겹침) 또는 도로 이탈(견인차 앞이나 트레일러 뒤가 도로 가장자리에서 0.5 m 넘게 나감): −10, `terminated`.
 - 10분(`episode_s`) 또는 도로 끝 근처: `truncated`.
-- 가중치는 시나리오 필드(`progress_weight`, `lane_change_cost`, `ttc_limit_s`, `ttc_weight`, `terminal_penalty`)입니다.
+- 가중치는 시나리오 필드(`progress_weight`, `lane_change_cost`, `ttc_limit_s`, `ttc_weight`, `terminal_penalty`, `keep_right_cost`, `keep_right_clear_m`)입니다.
+
+### 도메인 무작위화
+
+`randomize=1`이면 `reset`이 에피소드마다 시드로 아래 값을 뽑아 시나리오 값을 덮습니다(`sim.hpp`의 `Randomization`, `randomized()`). 기본은 꺼짐이고, 꺼져 있으면 지금과 같은 동작입니다(무작위화는 도로·교통과 다른 난수열을 씀).
+
+| 항목 | 범위(기본) | 필드 |
+|---|---|---|
+| 교통 밀도 | 4–18대/km/차로 | `dr_density_per_km_lane_min/_max` |
+| 트럭 비율 | 0.15–0.5 | `dr_truck_share_min/_max` |
+| 승용차 희망 속도 | 아래 끝 90–110 km/h, 폭 20–40 km/h | `dr_car_v0_low_kmh_*`, `dr_car_v0_width_kmh_*` |
+| 트럭 희망 속도 | 아래 끝 65–75 km/h, 폭 10–20 km/h | `dr_truck_v0_low_kmh_*`, `dr_truck_v0_width_kmh_*` |
+| 차량 길이 | 승용차·견인차·트레일러 길이 범위에 0.9–1.1배 | `dr_length_scale_*` |
+| 자차 질량 | 15–40 t, MPC의 사전값은 질량 × (1 ± 0.2) | `dr_ego_mass_kg_*`, `dr_mass_prior_error` |
+| 시작 시간 간격 | 1.0–2.2 s(0.3 s 단위로 맞춤) | `dr_time_gap_s_*` |
+
+- 질량이 있으면(`ego_mass_kg` > 0) 플랜트 가속도가 `ego_power_w`(기본 330 kW)/(질량 × 속도, 속도는 5 m/s 이상)로 제한되고 `ego_mass_prior_kg`가 ACC MPC의 `mass_prior_kg`로 갑니다. 0이면 지금처럼 제한 없음과 모르는 사전값입니다.
+- 교통 범위는 무작위화 없이도 필드로 바꿀 수 있습니다: `car_v0_min_kmh`, `car_v0_max_kmh`, `truck_v0_min_kmh`, `truck_v0_max_kmh`, `car_length_min_m`·`_max_m`, `tractor_length_min_m`·`_max_m`, `trailer_length_min_m`·`_max_m`.
+- 범위는 근거 없이 정한 첫 값입니다 △. 게임 기록(G1)에 맞춰 다시 정해야 합니다.
 
 ## 파일
 
@@ -95,7 +129,7 @@ pixi run apps/sim/build/sim_baseline.exe --seeds 1,2,3            # 행동 트�
 | `src/observation.*` | 관측 벡터 |
 | `src/sim_capi.cpp` | C ABI(`ets2sim.dll`) |
 | `src/baseline_main.cpp` | 기준선 실행기 |
-| `tests/sim_test.cpp` | C++ 시험(ctest 이름 = 함수 이름) |
+| `tests/sim_test.cpp` | C++ 시험(ctest 이름 = 함수 이름). P3-4에서 더한 것: `TeacherActionFromTree`, `KeepRightReward`, `IdmMobilKeepsRightAndPasses`, `DomainRandomization` |
 | `python/ets2sim.py`, `python/test_ets2sim.py` | ctypes 래퍼와 그 시험 |
 
 ## 빠진 것
