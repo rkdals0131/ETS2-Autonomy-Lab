@@ -33,10 +33,11 @@ CHOICES = BRIDGE_ROOT / "config" / "launcher.local.json"
 # and keep right). Without the file the switch is disabled. The stored values stay off/shadow/command.
 POLICY_MODEL = PROJECT_ROOT / "apps" / "learn" / "models" / "policy-lane.onnx"
 POLICY_NAMES = {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "차선 변경에 적용"}
-# The stop switch's label (the checkbox and the log): traffic lights, barriers, junction yields and
-# the destination, with the turn signals at junctions and paying at a manual toll booth (the game's
-# Enter, pressed only there).
-STOPS_NAME = "신호·차단기·양보·목적지 정지(회전 깜빡이·수동 요금소 결제 포함)"
+# The stop switch's label (the checkbox and the log): the planner's stops (traffic lights, barriers,
+# stop signs, the destination) and junction yields (give way signs too), the turn signals at
+# junctions, paying at a manual toll booth (the game's Enter, pressed only there), and drive_speed's
+# speed limit preview (the lane file's lower limits ahead are reached by their sign).
+STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고)"
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
@@ -162,10 +163,10 @@ def remove_stale_shm(directory):
 
 
 def load_assist_choices(path=None):
-    """The assistance switches as last chosen: stops (traffic lights, barriers, junction yields,
-    destination, with turn signals at junctions), automatic overtaking and keep right, and the
-    learned policy (off, shadow, command). Off without a readable file; a value of the wrong kind
-    is off."""
+    """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, junction
+    yields, destination, with turn signals at junctions, the toll booth's payment and the speed limit
+    preview), automatic overtaking and keep right, and the learned policy (off, shadow, command). Off
+    without a readable file; a value of the wrong kind is off."""
     choices = {"stops": False, "overtake_auto": False, "policy": "off"}
     try:
         data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
@@ -197,8 +198,8 @@ def save_assist_choices(choices, path=None):
 
 def planner_command(path_file, choices, stop_event=None, policy_model=None):
     """The planner's command line: the lane file, commanding the turn signal, and the switches
-    (stops: signals, barriers, destination stops, junction yield stops, the turn signals at
-    junctions and the manual toll booth's payment on; overtake_auto: overtake_policy auto, which
+    (stops: signals, barriers, destination stops, junction yield stops, stop signs, the turn signals
+    at junctions and the manual toll booth's payment on; overtake_auto: overtake_policy auto, which
     also changes back to the right lane by itself; policy shadow or command with the model file,
     only when that file exists)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
@@ -207,13 +208,37 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
     command += ["--ros-args", "-p", "path_file:=" + str(path_file), "-p", "command:=true"]
     if choices.get("stops"):
         command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
-                    "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true"]
+                    "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",
+                    "-p", "stop_signs:=true"]
     if choices.get("overtake_auto"):
         command += ["-p", "overtake_policy:=auto"]
     model = Path(policy_model or POLICY_MODEL)
     if choices.get("policy") in ("shadow", "command") and model.is_file():
         command += ["-p", "policy:=" + choices["policy"], "-p", "policy_model:=" + str(model)]
     return command
+
+
+def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
+    """drive_speed's command line for the resident assistance: armed, waiting for the game's cruise
+    control button, both axes, the provider's follow file, the disengage log, and with the stop
+    switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached
+    by its sign; drive_speed owns it, the planner only shows it)."""
+    command = ["ros2", "run", "ets2_autonomy", "drive_speed"]
+    if stop_event:
+        command += ["--stop-event", stop_event]
+    command += ["--ros-args", "-p", "arm:=true", "-p", "engage:=cruise", "-p", "path_file:=" + str(path_file),
+                "-p", "acc_enabled:=true", "-p", "lcc_enabled:=true"]
+    if event_log:
+        # Why each engagement ended, with the last 10 s, without a recording.
+        command += ["-p", "event_log:=" + str(event_log)]
+    if choices.get("stops"):
+        command += ["-p", "limit_preview:=true"]
+    return command
+
+
+def limit_preview_command(on):
+    """The stop switch changed while drive_speed runs: its limit_preview, a run-time parameter."""
+    return ["ros2", "param", "set", "/ets2_drive_speed", "limit_preview", "true" if on else "false"]
 
 
 def describe_assist_choices(choices, policy_model=None):
@@ -484,11 +509,9 @@ class Controller:
         self.follow = self.spawn([str(dotnet), str(provider), "--game", str(game), "--follow", "--game-route", "--route", str(route),
                                   "--out", str(output), "--distance-m", "1000"], "follow")
         self.drive_stop_event = StopEvent("drive")
-        self.drive = self.spawn(["ros2", "run", "ets2_autonomy", "drive_speed", "--stop-event", self.drive_stop_event.name,
-                                 "--ros-args", "-p", "arm:=true", "-p", "engage:=cruise", "-p", "path_file:=" + str(output),
-                                 "-p", "acc_enabled:=true", "-p", "lcc_enabled:=true",
-                                 # Why each engagement ended, with the last 10 s, without a recording.
-                                 "-p", "event_log:=" + str(self.session_log.directory / "disengage.jsonl")], "drive")
+        # With the stop switch on, its speed limit preview too (a change later: _apply_assist_choices).
+        self.drive = self.spawn(drive_speed_command(output, self.assist_choices, self.drive_stop_event.name,
+                                                    self.session_log.directory / "disengage.jsonl"), "drive")
         # HUD marks from the assistance state, apart from the control loop (ends with the job).
         self.hud = self.spawn(["ros2", "run", "ets2_autonomy", "hud", "--ros-args", "-p", "path_file:=" + str(output)], "hud")
         # Behavior tree and lane change state machine (Foxglove status board, /ets2/planning/behavior).
@@ -527,7 +550,10 @@ class Controller:
     def _apply_assist_choices(self, stops, overtake_auto, policy="off"):
         """The assistance switches: remembered for the next launcher run, and while the assistance
         runs, the planner alone restarts with them (drive_speed, the provider and the relay go on).
-        A planner started with the stops off cancels a stop the previous one left in drive_speed."""
+        A planner started with the stops off cancels a stop the previous one left in drive_speed.
+        drive_speed's part of the stop switch (the speed limit preview) is set on the running node
+        when that switch changed."""
+        stops_changed = bool(stops) != bool(self.assist_choices.get("stops"))
         self.assist_choices = {"stops": bool(stops), "overtake_auto": bool(overtake_auto),
                                "policy": policy if policy in POLICY_NAMES else "off"}
         error = save_assist_choices(self.assist_choices)
@@ -536,6 +562,10 @@ class Controller:
             self._stop_planner()
             self._spawn_planner()
             line = f"판단: {what}. 판단 노드를 다시 시작했습니다."
+            if stops_changed and self.drive and self.drive.poll() is None:
+                self.spawn(limit_preview_command(bool(stops)), "param")
+                # drive_speed says "Speed limit preview on/off" in drive.log when it takes it.
+                line += f" 주행 노드에 제한속도 예고 {'켜기' if stops else '끄기'}를 보냈습니다."
         else:
             line = f"판단: {what}. 주행 보조가 켜질 때 적용합니다."
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))

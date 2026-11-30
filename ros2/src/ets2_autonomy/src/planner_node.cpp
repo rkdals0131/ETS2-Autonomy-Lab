@@ -16,6 +16,13 @@
 // and conflict events with the GT traffic): decided every tick and shown in the status; with
 // signals:=true, barriers:=true, destination_stop:=true, yields:=true (each default false) the nearest
 // stop of the kinds turned on is published on /ets2/planning/stop (StopPoint) for drive_speed.
+// Stop signs (planning/stop_sign.hpp, the junction events' stop_sign): a full stop at the junction's
+// stop position, then the junction yield decides when to go; with stop_signs:=true (default false)
+// the stop takes part in the stop point as reason 5. A give way sign (give_way_sign) makes an equal
+// flow one to give way to in the junction yield (junction_yield.hpp).
+// The lower speed limit ahead (the lane file's speed_limit events, contract C4) is shown in the
+// status ("limit 60 in 180 m", planning/world.hpp's limit_ahead); drive_speed acts on it itself
+// (its limit_preview, control/speed_limit_preview.hpp).
 // Paying at a manual toll booth (planning/toll_activate.hpp: held at its closed barrier, the game's
 // activate input): decided every tick and shown; with toll_activate:=true (default false) and barriers
 // on, its press count is published on /ets2/planning/activate (std_msgs/UInt32, counted up from 0) for
@@ -143,6 +150,10 @@ int main(int argc,char** argv) {
         c.yield_settings.traffic_stale_s=node->declare_parameter("yield_traffic_stale_s",c.yield_settings.traffic_stale_s);
         for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.traffic_stale_s})
             if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s and yield_traffic_stale_s must be finite and nonnegative");
+        // Stop signs (planning/stop_sign.hpp): off, decided and shown only; on, the full stop at the
+        // junction's stop position takes part in the stop point (reason 5) and in the hold of route
+        // and overtake lane changes, as the lights'. Going after it is the junction yield's decision.
+        c.stop_signs=node->declare_parameter("stop_signs",false);
         // The turn signal for a junction's turn (junction_yield.hpp's junction_blinker: 30 m before a
         // blinker span to its end): with turn_blinkers:=true and commanding, published as -2/2 (a lane
         // change's own signal first); off, shown in the status only.
@@ -268,10 +279,12 @@ int main(int argc,char** argv) {
         std::cout<<(command?"Planner (commands the turn signal): ":"Planner (shadow): ")<<tree_file<<", "<<nodes.size()<<" nodes -> /ets2/planning/behavior"
                  <<"; stops -> /ets2/planning/stop: traffic lights "<<(c.signals?"on":"shown only")<<", barriers "<<(c.barriers?"on":"shown only")
                  <<", destination "<<(c.destination_stops?"on":"shown only")<<", junction yields "<<(c.yields?"on":"shown only")
+                 <<", stop signs "<<(c.stop_signs?"on":"shown only")
                  <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")
                  <<"; manual toll booths "<<(c.toll_activate && c.barriers?"paid -> /ets2/planning/activate":"shown only")<<std::endl;
 
         auto next_lanes=Clock::now();std::string last_decision,last_policy_error;
+        double last_limit_s=NAN,last_limit_mps=NAN;   // the limit ahead last said in the log
         planning::policy::LaneFileFacts lane_facts;
         auto timer=node->create_wall_timer(100ms,[&] {
             const auto now=Clock::now();
@@ -298,7 +311,7 @@ int main(int argc,char** argv) {
                 w.lane=read_lane(path_file);w.left=read_lane(side_file(path_file,"left"));w.right=read_lane(side_file(path_file,"right"));
                 w.route.clear();w.lights.clear();w.left_lights.clear();w.right_lights.clear();
                 w.barriers.clear();w.left_barriers.clear();w.right_barriers.clear();w.lane_end_reason.clear();
-                w.junctions.clear();w.left_junctions.clear();w.right_junctions.clear();w.conflicts.clear();
+                w.junctions.clear();w.left_junctions.clear();w.right_junctions.clear();w.conflicts.clear();w.speed_limits.clear();
                 lane_facts={};
                 try {
                     std::ifstream input(path_file);
@@ -312,7 +325,9 @@ int main(int argc,char** argv) {
                         else if(auto barrier=planning::barrier_event(e)) w.barriers.push_back(std::move(*barrier));
                         else if(auto junction=planning::junction_event(e)) w.junctions.push_back(std::move(*junction));
                         else if(auto conflict=planning::conflict_event(e)) w.conflicts.push_back(std::move(*conflict));
+                        else if(auto limit=speed_limit_event(e)) w.speed_limits.push_back(*limit);
                     }
+                    std::stable_sort(w.speed_limits.begin(),w.speed_limits.end(),[](const SpeedLimitEvent& a,const SpeedLimitEvent& b) {return a.s<b.s;});
                 } catch(const std::exception&) {}
                 // The side lanes' traffic lights, barriers and junctions, for the stop point on those
                 // lanes (StopPoint's other_path_id/other_s).
@@ -342,6 +357,8 @@ int main(int argc,char** argv) {
                 } catch(const std::exception&) {}
             }
             if(w.lane && now-pose_time<=500ms) w.path_s=w.lane->start_s+w.lane->project(w.x,w.y).s;
+            // The game's speed limit now (0 none), unknown after 1 s without one.
+            w.speed_limit_mps=now-speed_limit_time<=1s && std::isfinite(speed_limit)?speed_limit:NAN;
             w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
             planning::join_semaphores(w.lights,semaphores);
             planning::join_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m);
@@ -375,6 +392,14 @@ int main(int argc,char** argv) {
                 message.node_status[i]=s==BT::NodeStatus::RUNNING?1:s==BT::NodeStatus::SUCCESS?2:s==BT::NodeStatus::FAILURE?3:0;
             }
             message.fsm_active=c.fsm.state();message.fsm_note=c.fsm.note();message.decision=c.decision;
+            // The lower speed limit ahead ("limit 60 in 180 m") after the decision words: on the board
+            // only (its distance changes every tick); the log says each new one once.
+            if(const auto ahead=planning::limit_ahead(w)) {
+                message.decision+=(message.decision.empty()?"":"; ")+planning::limit_ahead_text(*ahead);
+                if(ahead->s!=last_limit_s || ahead->limit_mps!=last_limit_mps)
+                    std::cout<<"Speed limit ahead: "<<planning::limit_ahead_text(*ahead)<<" (s="<<ahead->s<<")"<<std::endl;
+                last_limit_s=ahead->s;last_limit_mps=ahead->limit_mps;
+            } else last_limit_s=last_limit_mps=NAN;
             // The policy's running counts (or why it is unavailable) after the decision words.
             if(const auto policy=decisions.status(c.policy);!policy.empty()) message.decision+=(message.decision.empty()?"":"; ")+policy;
             status->publish(message);

@@ -1,0 +1,649 @@
+#pragma once
+// Junction turn path for the tractor-semitrailer (P2-4b, docs/36 "방법" 2-4 and 6). No ROS.
+//
+// The map's junction curves (the followed lane through a prefab) have radii of 4-12 m. The drive axle
+// can follow them (P2-4a, research/junction_turn: the LCC MPC stays within 0.4 m at 8-10 km/h), but
+// the trailer cuts the inside, 0.8-1.6 m over the inner lane edge on 4.5 m lanes and 2.4-3.4 m on 3 m
+// lanes. Inside its own lane band no 90 deg city turn fits the combination, so the path may use the
+// junction's other space. The drivable region is a union of bands, each a centre polyline +- a half
+// width (docs/36: every navigation curve of the junction +- half the lane width; a road's lane and
+// centre lines, see bands_from_scene), plus the followed lane's own band.
+//
+// Turn: where the followed lane's radius is under turn_radius_m (20 m, docs/36 step 1) within the
+// junction event's span +-5 m (s, s_end: arc length along the given points from the first). A span
+// whose curvature changes side (a roundabout) is several runs, each shifted to its own outside.
+//
+// Candidates (docs/36 step 2): the drive-axle path shifted outward (away from the turn centre) by
+// shift_m (0-1.5 m in 0.25 m steps, P2-4a), and for single 30-150 deg turns also turned in later
+// (straight on for delay_m past the curve's onset, the turn then the same curve moved forward, the
+// exit wide by delay_m * sin(turn)). The shift ramps in before the onset (at least lead_m, 8 m) and
+// back to the lane after the curve (at least exit_m) on S-curves whose curvature rises and falls
+// linearly at curvature_rate, the steering-rate bound (minimum-jerk lateral step: a step h needs
+// T = cbrt(32 h / rate) m; 1.5 m needs 11.7 m at 0.03 /m^2). The lane's own curvature is kept.
+//
+// Evaluation (docs/36 step 3): the tractor follows the candidate exactly (P2-4a: tracking error under
+// 0.4 m, so its body gets tractor_margin_m); the trailer is the kinematic trailer of
+// lateral_sim_test.cpp / junction_sim.cpp at low speed (no sideslip): its effective axle trails the
+// hitch on a tractrix. Both outlines (points every outline_spacing_m along each side, the corners,
+// the end mid points) every body_every_m of travel are measured against the region:
+//   (a) tractor: largest distance outside the region + tractor_margin_m, > 0 rejects the candidate;
+//   (b) trailer: largest distance outside the region;
+//   (c) steering: front wheel angle travel, sum |d atan(wheelbase * curvature)|.
+// The valid candidate with the smallest (b) wins, within tie_m the least (c). When no candidate keeps
+// the tractor in, the one whose tractor leaves least is returned and Plan::clear is false (docs/36
+// step 6). Region distances are exact (point to segment), capped at cap_m; a grid of cells lists only
+// the segments that can be nearest in each cell.
+//
+// For the decision layer (docs/36 step 5) the plan lists where the chosen combination leaves the
+// followed lane's band (lane arc length, side, by how much, tractor or trailer): a wide turn needs
+// that space free. junction_speed_cap gives the P2-4c speed cap v <= sqrt(a_lat R) on the chosen
+// path's unblended curvature, a_lat 1.0 m/s^2, floor 8 km/h (P2-4a).
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace junction_path {
+
+using Xy=std::array<double,2>;
+inline constexpr double kInf=std::numeric_limits<double>::infinity();
+
+// Distances along the combination, m. Tractor values from its drive axle (the path's reference point:
+// the kinematic rear point with the tag axle raised), forward +. Sources: research/junction_turn
+// README "모델" table.
+struct Vehicle {
+    double wheelbase=3.158;          // steering axle ahead of the drive axle, tag axle raised (docs/31, kinematic_axles.hpp)
+    double front_overhang=1.5;       // steering axle to the front bumper (parameters.hpp front_overhang_m, an estimate)
+    double cab_rear=2.0;             // drive axle to the tractor frame's end (estimate: tag axle 1.295 m + 0.7 m)
+    double cab_half_width=1.25;      // 2.5 m tractor (estimate)
+    double hitch=.478;               // fifth wheel behind the drive axle (LCC fit; configuration 0.508)
+    double trailer_axle=7.851;       // hitch to the trailer's effective axle (LCC fit; configuration 7.923)
+    double trailer_front=1.73;       // kingpin to the 13.6 m body's front (scs.box *_136, body centre at the model origin assumed)
+    double trailer_rear=11.87;       // kingpin to its rear (same)
+    double trailer_half_width=1.275; // 2.55 m (docs/36)
+};
+
+// A piece of drivable region: points of a centre line and the half width around it.
+struct Band {std::vector<Xy> points;double half_width=2.25;};
+
+struct Settings {
+    double turn_radius_m=20;         // the turn: lane radius under this (docs/36 step 1)
+    double onset_radius_m=80;        // its onset and end: where the radius passes this, at most 10 m out
+    double fit_half_m=2,curvature_window_m=3; // headings: tricube line fit over +-fit; curvature: heading change over the window (P2-4a "raw")
+    std::vector<double> shifts{0,.25,.5,.75,1,1.25,1.5}; // outward shift of the drive-axle path, m (P2-4a)
+    std::vector<double> delays{0,3}; // turn-in delays, m (single 30-150 deg turns; 0 is always tried)
+    double lead_m=8;                 // shortest ramp onto the shift before the onset (P2-4a: about 8 m)
+    double exit_m=8;                 // shortest ramp back after the curve
+    // Steering-rate bound on ramps, 1/m^2: full lock (0.66 rad, curvature 0.245 /m at 3.158 m) takes
+    // about 2.7 s, 8 m at 3 m/s (docs/36).
+    double curvature_rate=.03;
+    double tractor_margin_m=.35;     // tracking error allowance on the tractor body (P2-4a: under 0.4 m)
+    double step_m=.25;               // lane and path sampling
+    double trailer_step_m=.1;        // trailer integration step (hitch travel)
+    double body_every_m=.5;          // outlines checked every this much drive-axle travel
+    double outline_spacing_m=1;      // points along the outlines' sides
+    double approach_m=15;            // rolled before the earliest ramp (the trailer lines up)
+    double settle_m=25;              // checked after the last ramp (the hitch angle decays over ~3 trailer lengths)
+    double cell_m=.5;                // region grid cell
+    double cap_m=4;                  // distances outside the region reported up to this
+    double tie_m=.02;                // trailer (or tractor) values this close count as equal
+    double own_lane_tolerance_m=.05; // a body this far out of the own band makes a span
+};
+
+struct Candidate {
+    double shift_m=0,delay_m=0;
+    double tractor_out_m=0;          // tractor body: largest distance outside the region, m (negative: room left), margin not included
+    double trailer_out_m=0;          // trailer body: largest distance outside the region, m (0: inside)
+    double steering_rad=0;           // front wheel angle travel over the checked stretch
+    double min_radius_m=kInf;        // drive-axle path, unblended (fit_half_m, curvature_window_m)
+    bool tractor_inside=false;       // tractor_out_m + tractor_margin_m <= 0
+    double s_from=0,s_to=0;          // lane arc length where the path leaves the lane and rejoins it
+};
+
+// Where the combination is out of the followed lane's band: lane arc length, side (+1 left, -1 right
+// of the lane's direction), largest excess over the half width, and which body.
+struct OwnLaneSpan {double s=0,s_end=0;int side=0;double excess_m=0;bool tractor=false,trailer=false;};
+// Largest (distance from the followed lane's centre line - its half width) per body and side, m
+// (negative: inside; -inf: no point on that side).
+struct OwnLaneExcess {double tractor_left=-kInf,tractor_right=-kInf,trailer_left=-kInf,trailer_right=-kInf;};
+
+struct Plan {
+    bool turn=false;                 // the span holds a turn; nothing else is filled otherwise
+    double turn_s=0,turn_s_end=0;    // lane radius under turn_radius_m (first run's start, last run's end)
+    double turn_deg=0;               // heading change from the onset to the end, + left
+    int side=0;                      // +1 left turn, -1 right (the first run)
+    double lane_min_radius_m=kInf;   // the followed lane over the turn, unblended
+    std::vector<Candidate> candidates;
+    size_t chosen=0;
+    bool clear=false;                // the chosen keeps the tractor in the region with the margin
+    std::vector<Xy> path;            // chosen drive-axle path from best().s_from to best().s_to (replaces the lane there)
+    double length_delta_m=0;         // path length - (s_to - s_from): lane positions after s_to move this much
+    std::vector<OwnLaneSpan> outside_own_lane; // chosen
+    OwnLaneExcess own_lane;          // chosen
+    OwnLaneExcess baseline_own_lane; // shift 0, delay 0 (the lane as the map draws it)
+    double evaluated_from=0,evaluated_to=0; // lane arc length of the drive axle over which bodies were checked
+    const Candidate& best() const {return candidates.at(chosen);}
+};
+
+namespace detail {
+
+constexpr double pi=std::numbers::pi;
+
+// A polyline with arc length; positions continue straight past either end.
+struct Polyline {
+    std::vector<Xy> p;std::vector<double> s;
+    explicit Polyline(const std::vector<Xy>& xy) {
+        for(const auto& q:xy) {
+            if(!std::isfinite(q[0]) || !std::isfinite(q[1])) throw std::invalid_argument("junction_path: nonfinite lane point");
+            if(!p.empty() && q==p.back()) continue;
+            s.push_back(p.empty()?0:s.back()+std::hypot(q[0]-p.back()[0],q[1]-p.back()[1]));
+            p.push_back(q);
+        }
+        if(p.size()<2) throw std::invalid_argument("junction_path: the lane needs two distinct points");
+    }
+    Xy at(double t) const {
+        size_t i=0;
+        if(t>=s.back()) i=p.size()-2;
+        else if(t>0) i=size_t(std::upper_bound(s.begin(),s.end(),t)-s.begin())-1;
+        const double u=(t-s[i])/(s[i+1]-s[i]);
+        return {p[i][0]+u*(p[i+1][0]-p[i][0]),p[i][1]+u*(p[i+1][1]-p[i][1])};
+    }
+};
+
+// Headings: direction of a tricube-weighted line fit over +-half of arc (unwrapped), which averages
+// the provider's 1.5 m polygon corners away. Curvature: heading change across window / its length.
+inline void headings(const std::vector<Xy>& p,const std::vector<double>& arc,double half,double window,
+                     std::vector<double>& heading,std::vector<double>& curvature) {
+    const size_t n=p.size();heading.assign(n,0);curvature.assign(n,0);
+    size_t lo=0,hi=0;
+    for(size_t i=0;i<n;++i) {
+        while(arc[lo]<arc[i]-half) ++lo;
+        hi=std::max(hi,i);
+        while(hi+1<n && arc[hi+1]<=arc[i]+half) ++hi;
+        double sw=0,st=0,sx=0,sy=0,stx=0,sty=0;
+        for(size_t j=lo;j<=hi;++j) {
+            const double t=arc[j]-arc[i],u=std::abs(t)/half,a=1-u*u*u,w=a*a*a;
+            const double x=p[j][0]-p[i][0],y=p[j][1]-p[i][1];
+            sw+=w;st+=w*t;sx+=w*x;sy+=w*y;stx+=w*t*x;sty+=w*t*y;
+        }
+        double bx=stx-st*sx/sw,by=sty-st*sy/sw;
+        if(bx==0 && by==0) {
+            const size_t a=i>0?i-1:i,b=i+1<n?i+1:i;
+            bx=p[b][0]-p[a][0];by=p[b][1]-p[a][1];
+        }
+        double h=std::atan2(by,bx);
+        if(i>0) h=heading[i-1]+std::remainder(h-heading[i-1],2*pi);
+        heading[i]=h;
+    }
+    lo=0;hi=0;
+    for(size_t i=0;i<n;++i) {
+        while(arc[lo]<arc[i]-window/2) ++lo;
+        hi=std::max(hi,i);
+        while(hi+1<n && arc[hi+1]<=arc[i]+window/2) ++hi;
+        curvature[i]=hi>lo?(heading[hi]-heading[lo])/(arc[hi]-arc[lo]):0;
+    }
+}
+
+// The followed lane sampled every h from s0: positions on the given polygon, smoothed headings.
+struct Track {
+    double s0=0,h=.25;
+    std::vector<Xy> p;std::vector<double> s,heading,curvature;
+    size_t index(double t) const {return size_t(std::clamp<long long>(std::llround((t-s0)/h),0,(long long)p.size()-1));}
+    Xy normal_point(size_t k,double offset) const {return {p[k][0]-offset*std::sin(heading[k]),p[k][1]+offset*std::cos(heading[k])};}
+};
+inline Track sample(const Polyline& lane,double from,double to,const Settings& set) {
+    Track t;t.h=set.step_m;t.s0=std::floor(from/t.h)*t.h;
+    const auto n=size_t(std::ceil((to-t.s0)/t.h))+1;
+    for(size_t k=0;k<n;++k) {const double s=t.s0+double(k)*t.h;t.s.push_back(s);t.p.push_back(lane.at(s));}
+    headings(t.p,t.s,set.fit_half_m,set.curvature_window_m,t.heading,t.curvature);
+    return t;
+}
+
+// Region: min over segments of (distance to the segment - its half width), capped. Each grid cell lists
+// the segments that can be the minimum somewhere in it: within 2r (r: half the cell diagonal) of the
+// best value at its centre and under cap + r there.
+class Region {
+public:
+    Region(const std::vector<Band>& bands,double cap):cap_(cap) {
+        for(const auto& b:bands) {
+            if(b.points.empty() || !(b.half_width>=0)) continue;
+            if(b.points.size()==1) add(b.points[0],b.points[0],b.half_width);
+            for(size_t i=1;i<b.points.size();++i) add(b.points[i-1],b.points[i],b.half_width);
+        }
+    }
+    void index(double x0,double y0,double x1,double y1,double cell) {
+        // At most ~4 M cells: a larger box (bad input) gets coarser cells.
+        cell=std::max(cell,std::sqrt((x1-x0)*(y1-y0)/4e6));
+        ox_=x0;oy_=y0;cell_=cell;
+        nx_=std::max(1,int(std::ceil((x1-x0)/cell)));ny_=std::max(1,int(std::ceil((y1-y0)/cell)));
+        const size_t n=size_t(nx_)*size_t(ny_);
+        const double r=cell*std::numbers::sqrt2/2;
+        std::vector<double> best(n,kInf);
+        std::vector<std::pair<uint32_t,uint32_t>> pairs;
+        const auto visit=[&](auto&& f) {
+            for(uint32_t k=0;k<seg_.size();++k) {
+                const auto& g=seg_[k];const double reach=g.hw+cap_+r;
+                const int i0=std::max(0,int(std::ceil((g.x0-reach-ox_)/cell_-.5))),i1=std::min(nx_-1,int(std::floor((g.x1+reach-ox_)/cell_-.5)));
+                const int j0=std::max(0,int(std::ceil((g.y0-reach-oy_)/cell_-.5))),j1=std::min(ny_-1,int(std::floor((g.y1+reach-oy_)/cell_-.5)));
+                for(int j=j0;j<=j1;++j) {
+                    const double cy=oy_+(j+.5)*cell_;
+                    for(int i=i0;i<=i1;++i) f(k,size_t(j)*size_t(nx_)+size_t(i),value(g,ox_+(i+.5)*cell_,cy));
+                }
+            }
+        };
+        visit([&](uint32_t,size_t c,double v){best[c]=std::min(best[c],v);});
+        visit([&](uint32_t k,size_t c,double v){if(v<=best[c]+2*r && v-r<cap_) pairs.emplace_back(uint32_t(c),k);});
+        start_.assign(n+1,0);
+        for(const auto& [c,k]:pairs) ++start_[c+1];
+        for(size_t c=0;c<n;++c) start_[c+1]+=start_[c];
+        list_.resize(pairs.size());
+        std::vector<uint32_t> fill(start_.begin(),start_.end()-1);
+        for(const auto& [c,k]:pairs) list_[fill[c]++]=k;
+    }
+    // > 0: that far outside every band; <= 0: inside one (at least that deep). At most cap.
+    double distance(double x,double y) const {
+        const double fx=(x-ox_)/cell_,fy=(y-oy_)/cell_;
+        double best=cap_;
+        if(!(fx>=0 && fy>=0 && fx<nx_ && fy<ny_)) {
+            for(const auto& g:seg_) best=std::min(best,value(g,x,y));
+            return best;
+        }
+        const size_t c=size_t(fy)*size_t(nx_)+size_t(fx);
+        for(auto k=start_[c];k<start_[c+1];++k) best=std::min(best,value(seg_[list_[k]],x,y));
+        return best;
+    }
+    size_t segments() const {return seg_.size();}
+private:
+    struct Segment {double ax,ay,dx,dy,inv,hw,x0,y0,x1,y1;};
+    static double value(const Segment& g,double x,double y) {
+        const double px=x-g.ax,py=y-g.ay,t=std::clamp((px*g.dx+py*g.dy)*g.inv,0.0,1.0),ex=px-t*g.dx,ey=py-t*g.dy;
+        return std::sqrt(ex*ex+ey*ey)-g.hw;
+    }
+    void add(const Xy& a,const Xy& b,double hw) {
+        const double dx=b[0]-a[0],dy=b[1]-a[1],l2=dx*dx+dy*dy;
+        seg_.push_back({a[0],a[1],dx,dy,l2>1e-12?1/l2:0,hw,std::min(a[0],b[0]),std::min(a[1],b[1]),std::max(a[0],b[0]),std::max(a[1],b[1])});
+    }
+    std::vector<Segment> seg_;
+    double cap_,ox_=0,oy_=0,cell_=1;int nx_=0,ny_=0;
+    std::vector<uint32_t> start_,list_;
+};
+
+// Lateral step of height 1 over u in [0, 1] whose curvature (second derivative) rises and falls
+// linearly: third derivative +32, -32, +32 on quarters; minimum peak jerk for a rest-to-rest step.
+inline double ramp_shape(double u) {
+    if(u<=0) return 0;
+    if(u>=1) return 1;
+    if(u<.25) return 16./3*u*u*u;
+    if(u>.75) {const double v=1-u;return 1-16./3*v*v*v;}
+    const double v=u-.25;
+    return 1./12+v+4*v*v-16./3*v*v*v;
+}
+inline double ramp_length(double height,const Settings& set,double minimum) {return std::max(minimum,std::cbrt(32*std::abs(height)/set.curvature_rate));}
+struct Ramp {double from,to,o0,o1;};
+inline double offset_at(const std::vector<Ramp>& ramps,double s) {
+    double o=0;
+    for(const auto& r:ramps) {
+        if(s<r.from) return o;
+        if(s<r.to) return r.o0+(r.o1-r.o0)*ramp_shape((s-r.from)/(r.to-r.from));
+        o=r.o1;
+    }
+    return o;
+}
+
+// Turn runs: lane curvature beyond 1/turn_radius of one side; a_in/b_out: the onset before a and the
+// end after b (curvature beyond 1/onset_radius on that side, at most 10 m out).
+struct Run {double a,b,a_in,b_out;int side;};
+inline std::vector<Run> find_runs(const Track& t,double s,double s_end,const Settings& set) {
+    const double k_turn=1/set.turn_radius_m,k_onset=1/set.onset_radius_m;
+    std::vector<Run> runs;
+    for(size_t i=0;i<t.p.size();++i) {
+        if(t.s[i]<s-5 || t.s[i]>s_end+5 || std::abs(t.curvature[i])<=k_turn) continue;
+        const int side=t.curvature[i]>0?1:-1;
+        if(!runs.empty() && runs.back().side==side && t.s[i]-runs.back().b<=3) runs.back().b=t.s[i];
+        else runs.push_back({t.s[i],t.s[i],t.s[i],t.s[i],side});
+    }
+    // Threshold flicker: a run under 0.75 m among others goes; neighbours of one side join.
+    if(runs.size()>1) std::erase_if(runs,[](const Run& r){return r.b-r.a<.75;});
+    std::vector<Run> joined;
+    for(const auto& r:runs) {
+        if(!joined.empty() && joined.back().side==r.side) joined.back().b=r.b;
+        else joined.push_back(r);
+    }
+    for(auto& r:joined) {
+        for(auto k=t.index(r.a);k>0 && t.s[k]>r.a-10 && t.curvature[k]*r.side>k_onset;--k) r.a_in=t.s[k];
+        for(auto k=t.index(r.b);k+1<t.p.size() && t.s[k]<r.b+10 && t.curvature[k]*r.side>k_onset;++k) r.b_out=t.s[k];
+        r.a_in=std::min(r.a_in,r.a);r.b_out=std::max(r.b_out,r.b);
+    }
+    return joined;
+}
+
+struct Path {
+    std::vector<Xy> p;std::vector<double> lane_s,arc,heading,curvature;
+    double s_from=0,s_to=0;
+};
+
+// A candidate from lane arc length `from` to `to`: shift H outward of each run, delay D (single run).
+inline Path build_path(const Track& t,const std::vector<Run>& runs,double H,double D,double from,double to,const Settings& set) {
+    Path path;
+    std::vector<Ramp> ramps;
+    const auto push=[&](double s,const Xy& q){path.p.push_back(q);path.lane_s.push_back(s);};
+    const auto& r0=runs.front();const auto& rn=runs.back();
+    ramps.push_back({r0.a_in-ramp_length(H,set,set.lead_m),r0.a_in,0,-r0.side*H});
+    if(D<=0) {
+        for(size_t k=0;k+1<runs.size();++k) {
+            if(runs[k].side==runs[k+1].side) continue;
+            const double mid=(runs[k].b_out+runs[k+1].a_in)/2,len=std::max(std::abs(runs[k+1].a_in-runs[k].b_out),ramp_length(2*H,set,0));
+            ramps.push_back({mid-len/2,mid+len/2,-runs[k].side*H,-runs[k+1].side*H});
+        }
+        ramps.push_back({rn.b_out,rn.b_out+ramp_length(H,set,set.exit_m),-rn.side*H,0});
+        for(size_t k=1;k<ramps.size();++k) if(ramps[k].from<ramps[k-1].to) {
+            const double d=ramps[k-1].to-ramps[k].from;ramps[k].from+=d;ramps[k].to+=d;
+        }
+        for(size_t k=t.index(from);k<t.p.size() && t.s[k]<=to;++k) push(t.s[k],t.normal_point(k,offset_at(ramps,t.s[k])));
+    } else {
+        // Shift up to the onset, straight on for D, the curve moved forward by D, back to the lane.
+        const size_t kin=t.index(r0.a_in),kout=t.index(r0.b_out);
+        const double hin=t.heading[kin],hout=t.heading[kout];
+        const Xy tin{std::cos(hin),std::sin(hin)};
+        const double o=-r0.side*H;
+        const double e=o+D*(-tin[0]*std::sin(hout)+tin[1]*std::cos(hout)),along=D*(tin[0]*std::cos(hout)+tin[1]*std::sin(hout));
+        const double s_exit=t.s[kout]+along;
+        ramps.push_back({s_exit,s_exit+ramp_length(e,set,set.exit_m),e,0});
+        size_t k=t.index(from);
+        for(;k<=kin;++k) push(t.s[k],t.normal_point(k,offset_at(ramps,t.s[k])));
+        const Xy start=t.normal_point(kin,o);
+        const int steps=std::max(1,int(std::ceil(D/set.step_m)));
+        for(int i=1;i<=steps;++i) {const double d=D*i/steps;push(t.s[kin],{start[0]+d*tin[0],start[1]+d*tin[1]});}
+        for(k=kin+1;k<=kout;++k) {const auto q=t.normal_point(k,o);push(t.s[k],{q[0]+D*tin[0],q[1]+D*tin[1]});}
+        for(k=t.index(s_exit);k<t.p.size() && t.s[k]<=s_exit;++k) {}
+        for(;k<t.p.size() && t.s[k]<=to;++k) push(t.s[k],t.normal_point(k,offset_at(ramps,t.s[k])));
+    }
+    path.s_from=ramps.front().from;path.s_to=ramps.back().to;
+    path.arc.assign(path.p.size(),0);
+    for(size_t i=1;i<path.p.size();++i) path.arc[i]=path.arc[i-1]+std::hypot(path.p[i][0]-path.p[i-1][0],path.p[i][1]-path.p[i-1][1]);
+    headings(path.p,path.arc,set.fit_half_m,set.curvature_window_m,path.heading,path.curvature);
+    return path;
+}
+
+// Outline points in the body frame (x forward, y left).
+inline std::vector<Xy> outline(double front,double rear,double half,double spacing) {
+    std::vector<Xy> out;
+    const int n=std::max(1,int(std::ceil((front-rear)/spacing)));
+    for(int i=0;i<=n;++i) {const double x=rear+(front-rear)*i/n;out.push_back({x,half});out.push_back({x,-half});}
+    out.push_back({front,0});out.push_back({rear,0});
+    return out;
+}
+
+// Rolls the combination along the path (tractor exactly on it, trailer on a tractrix from aligned at
+// the first point) and calls visit(i, tractor x y cos sin, kingpin x y cos sin) every body_every_m of
+// travel while the drive axle's lane arc length is in [from, to].
+template<class F> void roll(const Path& path,const Vehicle& v,const Settings& set,double from,double to,F&& visit) {
+    const size_t n=path.p.size();
+    if(n<2) return;
+    const auto hitch_at=[&](size_t i){return Xy{path.p[i][0]-v.hitch*std::cos(path.heading[i]),path.p[i][1]-v.hitch*std::sin(path.heading[i])};};
+    Xy hitch=hitch_at(0),axle{hitch[0]-v.trailer_axle*std::cos(path.heading[0]),hitch[1]-v.trailer_axle*std::sin(path.heading[0])};
+    double next=-kInf;
+    for(size_t i=0;i<n;++i) {
+        if(i>0) {
+            const Xy h1=hitch_at(i);
+            const int m=std::max(1,int(std::ceil(std::hypot(h1[0]-hitch[0],h1[1]-hitch[1])/set.trailer_step_m)));
+            for(int k=1;k<=m;++k) {
+                const double u=double(k)/m,hx=hitch[0]+u*(h1[0]-hitch[0]),hy=hitch[1]+u*(h1[1]-hitch[1]);
+                const double dx=hx-axle[0],dy=hy-axle[1],d=std::hypot(dx,dy);
+                axle={hx-v.trailer_axle*dx/d,hy-v.trailer_axle*dy/d};
+            }
+            hitch=h1;
+        }
+        if(path.lane_s[i]<from || path.lane_s[i]>to || path.arc[i]<next) continue;
+        next=path.arc[i]+set.body_every_m;
+        const double dx=hitch[0]-axle[0],dy=hitch[1]-axle[1],d=std::hypot(dx,dy);
+        visit(i,path.p[i][0],path.p[i][1],std::cos(path.heading[i]),std::sin(path.heading[i]),hitch[0],hitch[1],dx/d,dy/d);
+    }
+}
+
+// Signed distance from the followed lane (the track's polygon), searched from a hint index.
+struct LaneHit {double s,offset;size_t k;};
+inline double segment_d2(const Track& t,size_t k,const Xy& q) {
+    const auto& a=t.p[k];const auto& b=t.p[k+1];
+    const double dx=b[0]-a[0],dy=b[1]-a[1],l2=dx*dx+dy*dy;
+    const double u=l2>0?std::clamp(((q[0]-a[0])*dx+(q[1]-a[1])*dy)/l2,0.0,1.0):0;
+    const double ex=q[0]-a[0]-u*dx,ey=q[1]-a[1]-u*dy;
+    return ex*ex+ey*ey;
+}
+inline LaneHit project(const Track& t,const Xy& q,size_t k) {
+    const size_t last=t.p.size()-2;
+    k=std::min(k,last);
+    auto d=segment_d2(t,k,q);
+    while(k>0) {const auto e=segment_d2(t,k-1,q);if(e>=d) break;d=e;--k;}
+    while(k<last) {const auto e=segment_d2(t,k+1,q);if(e>=d) break;d=e;++k;}
+    const auto& a=t.p[k];const auto& b=t.p[k+1];
+    const double dx=b[0]-a[0],dy=b[1]-a[1],l2=dx*dx+dy*dy;
+    const double u=l2>0?std::clamp(((q[0]-a[0])*dx+(q[1]-a[1])*dy)/l2,0.0,1.0):0;
+    const double cross=dx*(q[1]-a[1])-dy*(q[0]-a[0]);
+    return {t.s[k]+u*(t.s[k+1]-t.s[k]),std::copysign(std::sqrt(d),cross),k};
+}
+inline size_t coarse_index(const Track& t,const Xy& q,double s_from,double s_to) {
+    size_t best=t.index(s_from);double bd=kInf;
+    for(size_t k=t.index(s_from);k+1<t.p.size() && t.s[k]<=s_to;k+=4) {
+        const auto d=segment_d2(t,k,q);
+        if(d<bd) {bd=d;best=k;}
+    }
+    return best;
+}
+
+} // namespace detail
+
+// Plans the drive-axle path through the turn in [s, s_end] of the followed lane (arc length from its
+// first point). bands: the drivable region besides the lane's own band (lane_width / 2 around it).
+inline Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,double s_end,const std::vector<Band>& bands,
+                 const Vehicle& v={},const Settings& set={}) {
+    using namespace detail;
+    if(!(lane_width>0)) throw std::invalid_argument("junction_path: invalid lane width");
+    const Polyline lane(lane_xy);
+    Plan out;
+    const auto look=sample(lane,s-25,s_end+25,set);
+    const auto runs=find_runs(look,s,s_end,set);
+    if(runs.empty()) return out;
+    out.turn=true;out.turn_s=runs.front().a;out.turn_s_end=runs.back().b;out.side=runs.front().side;
+    out.turn_deg=(look.heading[look.index(runs.back().b_out)]-look.heading[look.index(runs.front().a_in)])*180/pi;
+    // Candidates and the common stretch they are compared on.
+    const double h_max=set.shifts.empty()?0:*std::max_element(set.shifts.begin(),set.shifts.end());
+    const bool can_delay=runs.size()==1 && std::abs(out.turn_deg)>=30 && std::abs(out.turn_deg)<=150;
+    std::vector<std::pair<double,double>> grid;
+    for(const double d:set.delays) {
+        if(d>0 && !can_delay) continue;
+        for(const double h:set.shifts) grid.emplace_back(std::max(0.0,h),std::max(0.0,d));
+    }
+    if(grid.empty()) grid.emplace_back(0,0);
+    double d_max=0;for(const auto& [h,d]:grid) d_max=std::max(d_max,d);
+    const double eval_from=runs.front().a_in-ramp_length(h_max,set,set.lead_m)-2;
+    double latest=runs.back().b_out+d_max+ramp_length(h_max+d_max,set,set.exit_m);
+    for(size_t k=0;k+1<runs.size();++k) latest+=std::max(0.0,ramp_length(2*h_max,set,0)-std::abs(runs[k+1].a_in-runs[k].b_out));
+    const double eval_to=latest+set.settle_m,roll_from=eval_from-set.approach_m;
+    out.evaluated_from=eval_from;out.evaluated_to=eval_to;
+    const auto track=sample(lane,roll_from-5,eval_to+10,set);
+    for(const auto& r:runs) for(auto k=track.index(r.a_in);k<=track.index(r.b_out);++k)
+        if(std::abs(track.curvature[k])>1e-9) out.lane_min_radius_m=std::min(out.lane_min_radius_m,1/std::abs(track.curvature[k]));
+    std::vector<Path> paths;
+    for(const auto& [h,d]:grid) paths.push_back(build_path(track,runs,h,d,roll_from,eval_to+5,set));
+    // Region: the caller's bands and the lane's own band over the stretch, indexed around the paths.
+    std::vector<Band> all=bands;
+    {
+        Band own;own.half_width=lane_width/2;
+        own.points.push_back(lane.at(roll_from-5));
+        for(size_t i=0;i<lane.p.size();++i) if(lane.s[i]>roll_from-5 && lane.s[i]<eval_to+10) own.points.push_back(lane.p[i]);
+        own.points.push_back(lane.at(eval_to+10));
+        all.push_back(std::move(own));
+    }
+    Region region(all,set.cap_m);
+    {
+        double x0=kInf,y0=kInf,x1=-kInf,y1=-kInf;
+        for(const auto& p:paths) for(const auto& q:p.p) {x0=std::min(x0,q[0]);y0=std::min(y0,q[1]);x1=std::max(x1,q[0]);y1=std::max(y1,q[1]);}
+        const double pad=std::max(v.wheelbase+v.front_overhang,v.cab_half_width)+2;
+        region.index(x0-pad,y0-pad,x1+pad,y1+pad,set.cell_m);
+    }
+    const auto tractor=outline(v.wheelbase+v.front_overhang,-v.cab_rear,v.cab_half_width,set.outline_spacing_m);
+    const auto trailer=outline(v.trailer_front,-v.trailer_rear,v.trailer_half_width,set.outline_spacing_m);
+    for(size_t c=0;c<grid.size();++c) {
+        const auto& path=paths[c];
+        Candidate cand;cand.shift_m=grid[c].first;cand.delay_m=grid[c].second;cand.s_from=path.s_from;cand.s_to=path.s_to;
+        double tractor_max=-kInf,trailer_max=-kInf;
+        roll(path,v,set,eval_from,eval_to,[&](size_t,double x,double y,double ca,double sa,double hx,double hy,double cb,double sb) {
+            for(const auto& q:tractor) tractor_max=std::max(tractor_max,region.distance(x+ca*q[0]-sa*q[1],y+sa*q[0]+ca*q[1]));
+            for(const auto& q:trailer) trailer_max=std::max(trailer_max,region.distance(hx+cb*q[0]-sb*q[1],hy+sb*q[0]+cb*q[1]));
+        });
+        cand.tractor_out_m=tractor_max;cand.trailer_out_m=std::max(0.0,trailer_max);
+        cand.tractor_inside=tractor_max+set.tractor_margin_m<=0;
+        double last=kInf;
+        for(size_t i=0;i<path.p.size();++i) {
+            if(path.lane_s[i]<eval_from || path.lane_s[i]>eval_to) continue;
+            const double k=path.curvature[i],wheel=std::atan(v.wheelbase*k);
+            if(std::isfinite(last)) cand.steering_rad+=std::abs(wheel-last);
+            last=wheel;
+            if(std::abs(k)>1e-9) cand.min_radius_m=std::min(cand.min_radius_m,1/std::abs(k));
+        }
+        out.candidates.push_back(cand);
+    }
+    // Choice: valid tractors, least trailer excursion, then least steering; else least tractor excursion.
+    const auto& cs=out.candidates;
+    const auto pick=[&](auto&& eligible,auto&& primary) {
+        double best=kInf;
+        for(const auto& c:cs) if(eligible(c)) best=std::min(best,primary(c));
+        size_t chosen=cs.size();
+        for(size_t i=0;i<cs.size();++i) {
+            if(!eligible(cs[i]) || primary(cs[i])>best+set.tie_m) continue;
+            if(chosen==cs.size() || cs[i].steering_rad<cs[chosen].steering_rad-1e-12) chosen=i;
+        }
+        return chosen;
+    };
+    out.clear=std::any_of(cs.begin(),cs.end(),[](const Candidate& c){return c.tractor_inside;});
+    if(out.clear) out.chosen=pick([](const Candidate& c){return c.tractor_inside;},[](const Candidate& c){return c.trailer_out_m;});
+    else {
+        // Least tractor excursion; within the tie the least trailer excursion (then steering).
+        double t_min=kInf;for(const auto& c:cs) t_min=std::min(t_min,c.tractor_out_m);
+        out.chosen=pick([&](const Candidate& c){return c.tractor_out_m<=t_min+set.tie_m;},[](const Candidate& c){return c.trailer_out_m;});
+    }
+    // The chosen path where it differs from the lane, and where the bodies leave the own band.
+    const auto& path=paths[out.chosen];
+    {
+        size_t i0=0,i1=path.p.size();
+        while(i0<path.p.size() && path.lane_s[i0]<path.s_from) ++i0;
+        while(i1>i0 && path.lane_s[i1-1]>path.s_to) --i1;
+        out.path.assign(path.p.begin()+std::ptrdiff_t(i0),path.p.begin()+std::ptrdiff_t(i1));
+        if(i1>i0) out.length_delta_m=path.arc[i1-1]-path.arc[i0]-(path.lane_s[i1-1]-path.lane_s[i0]);
+    }
+    const double half=lane_width/2,bin=.5,bins_from=eval_from-25;
+    const auto own=[&](const Path& p,OwnLaneExcess& excess,std::vector<OwnLaneSpan>* spans) {
+        const size_t nb=size_t(std::ceil((eval_to+15-bins_from)/bin))+1;
+        struct Bin {double excess=-kInf;bool tractor=false,trailer=false;};
+        std::vector<Bin> left(nb),right(nb);
+        std::vector<size_t> hint_t(tractor.size(),SIZE_MAX),hint_r(trailer.size(),SIZE_MAX);
+        roll(p,v,set,eval_from,eval_to,[&](size_t i,double x,double y,double ca,double sa,double hx,double hy,double cb,double sb) {
+            const auto add=[&](const Xy& q,size_t& hint,bool is_trailer) {
+                if(hint==SIZE_MAX) hint=coarse_index(track,q,p.lane_s[i]-18,p.lane_s[i]+10);
+                const auto hit=project(track,q,hint);hint=hit.k;
+                const double e=std::abs(hit.offset)-half;
+                auto& slot=hit.offset>=0?(is_trailer?excess.trailer_left:excess.tractor_left):(is_trailer?excess.trailer_right:excess.tractor_right);
+                slot=std::max(slot,e);
+                if(e<=set.own_lane_tolerance_m) return;
+                const auto b=size_t(std::clamp((hit.s-bins_from)/bin,0.0,double(nb-1)));
+                auto& cell=(hit.offset>=0?left:right)[b];
+                cell.excess=std::max(cell.excess,e);(is_trailer?cell.trailer:cell.tractor)=true;
+            };
+            for(size_t k=0;k<tractor.size();++k) add({x+ca*tractor[k][0]-sa*tractor[k][1],y+sa*tractor[k][0]+ca*tractor[k][1]},hint_t[k],false);
+            for(size_t k=0;k<trailer.size();++k) add({hx+cb*trailer[k][0]-sb*trailer[k][1],hy+sb*trailer[k][0]+cb*trailer[k][1]},hint_r[k],true);
+        });
+        if(!spans) return;
+        for(const int side:{1,-1}) {
+            const auto& bins=side>0?left:right;
+            for(size_t b=0;b<nb;) {
+                if(!std::isfinite(bins[b].excess)) {++b;continue;}
+                OwnLaneSpan span;span.side=side;span.s=bins_from+double(b)*bin;
+                size_t e=b;
+                for(size_t k=b;k<nb && (std::isfinite(bins[k].excess) || (k+1<nb && std::isfinite(bins[k+1].excess)));++k) {
+                    if(!std::isfinite(bins[k].excess)) continue;
+                    e=k;span.excess_m=std::max(span.excess_m,bins[k].excess);span.tractor|=bins[k].tractor;span.trailer|=bins[k].trailer;
+                }
+                span.s_end=bins_from+double(e+1)*bin;
+                spans->push_back(span);
+                b=e+1;
+            }
+        }
+        std::sort(spans->begin(),spans->end(),[](const OwnLaneSpan& a,const OwnLaneSpan& b){return a.s<b.s;});
+    };
+    own(path,out.own_lane,&out.outside_own_lane);
+    for(size_t c=0;c<grid.size();++c) if(grid[c].first==0 && grid[c].second==0) {
+        if(c==out.chosen) out.baseline_own_lane=out.own_lane;
+        else own(paths[c],out.baseline_own_lane,nullptr);
+        break;
+    }
+    return out;
+}
+
+// The lane with the plan's path in place of best().s_from..s_to (arc length of the given points).
+inline std::vector<Xy> splice(const std::vector<Xy>& lane_xy,const Plan& plan) {
+    if(!plan.turn || plan.path.empty()) return lane_xy;
+    const detail::Polyline lane(lane_xy);
+    const auto& c=plan.best();
+    std::vector<Xy> out;
+    for(size_t i=0;i<lane.p.size();++i) if(lane.s[i]<c.s_from) out.push_back(lane.p[i]);
+    out.insert(out.end(),plan.path.begin(),plan.path.end());
+    for(size_t i=0;i<lane.p.size();++i) if(lane.s[i]>c.s_to) out.push_back(lane.p[i]);
+    return out;
+}
+
+// P2-4c speed cap in a junction turn: v <= sqrt(a_lat R) on the unblended radius (P2-4a: a_lat
+// 1.0 m/s^2; 8 km/h floor, the MPC hands over to its fallback under 7.2 km/h). R 8.5 m: 10.5 km/h.
+inline double junction_speed_cap(double radius_m,double lateral_acceleration=1.0,double floor_mps=8/3.6) {
+    if(!(radius_m>0) || std::isinf(radius_m)) return kInf;
+    return std::max(floor_mps,std::sqrt(lateral_acceleration*radius_m));
+}
+inline double junction_speed_cap(const Plan& plan,double lateral_acceleration=1.0,double floor_mps=8/3.6) {
+    return plan.turn?junction_speed_cap(plan.best().min_radius_m,lateral_acceleration,floor_mps):kInf;
+}
+
+// Smallest radius of a polyline between arc lengths from and to, measured as the plan measures paths.
+inline double min_radius(const std::vector<Xy>& xy,double from,double to,const Settings& set={}) {
+    const detail::Polyline line(xy);
+    const auto t=detail::sample(line,from-set.fit_half_m-set.curvature_window_m,to+set.fit_half_m+set.curvature_window_m,set);
+    double r=kInf;
+    for(size_t k=0;k<t.p.size();++k) if(t.s[k]>=from && t.s[k]<=to && std::abs(t.curvature[k])>1e-9) r=std::min(r,1/std::abs(t.curvature[k]));
+    return r;
+}
+
+// Region bands from the provider's scene file (map_lane_provider README "주변 지도(scene)"): junction
+// lines (the prefabs' navigation curves, small-vehicle-only ones already left out) as lane_width / 2
+// bands; lane and centre lines (between two lanes of a road) as lane_width bands, which cover the
+// lanes on both sides of them; edge lines bound the road and give nothing. The scene carries no
+// widths, so every band takes the followed lane's. Lines with a point within near_m of a point of
+// `near` (e.g. the followed lane over the turn) are kept.
+inline std::vector<Band> bands_from_scene(const nlohmann::json& scene,double lane_width,const std::vector<Xy>& near,double near_m=60) {
+    std::vector<Band> out;
+    if(!scene.contains("lines")) return out;
+    for(const auto& line:scene.at("lines")) {
+        const auto kind=line.value("kind",std::string());
+        double half=0;
+        if(kind=="junction") half=lane_width/2;
+        else if(kind=="lane" || kind=="centre") half=lane_width;
+        else continue;
+        Band band;band.half_width=half;
+        bool close=near.empty();
+        for(const auto& p:line.at("points")) {
+            const Xy q{p.at(0).get<double>(),p.at(1).get<double>()};
+            band.points.push_back(q);
+            for(size_t i=0;!close && i<near.size();++i) close=std::hypot(q[0]-near[i][0],q[1]-near[i][1])<=near_m;
+        }
+        if(close && !band.points.empty()) out.push_back(std::move(band));
+    }
+    return out;
+}
+
+} // namespace junction_path

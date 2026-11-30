@@ -29,6 +29,10 @@
 //   equal: the truck gives way when they overlap and the other arrives first (it enters the zone
 //     before the truck). Its stopped vehicles are not counted (waiting for the truck, or for one
 //     that came first): two that both wait would never go.
+//     At a junction with a give way sign facing the path (Junction::give_way_sign, contract C4) an
+//     equal flow counts as above (P2-8): the truck gives way when they overlap, whoever arrives first,
+//     and that flow's stopped vehicles near the zone count as below. A stop sign alone does not change
+//     this (stop_sign.hpp: the truck stops first, then this rule decides).
 //   its traffic light red or red-amber (a fresh state, SemaphoreState not older than stale_s): the
 //     flow is empty.
 // The zone: the conflict point +- radius_m / 2 along each path (the record's radius, given for the
@@ -330,8 +334,11 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
                    (f.signal_state==signal_state::red || f.signal_state==signal_state::amber_to_green)) continue;
                 if(!traffic_known) {d.reason="traffic unknown";d.traffic_unknown=true;wants=true;break;}
                 if(!traffic_read) {traffic=yield_detail::boxes(w);traffic_read=true;}
-                if(yield_detail::flow_overlaps(w,s,c,f,f.priority==c.own_priority,traffic,ours_in,ours_out,d)) {
-                    d.reason=f.priority==c.own_priority?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
+                // A give way sign: an equal flow has priority over the truck (the header's rule).
+                const bool equal=f.priority==c.own_priority,first_come=equal && !j->give_way_sign;
+                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,d)) {
+                    d.reason=first_come?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
+                             equal?"a vehicle with equal priority "+std::to_string(f.priority)+" (give way sign)":
                              "a vehicle with priority "+std::to_string(f.priority)+" over our "+std::to_string(c.own_priority);
                     wants=true;break;
                 }

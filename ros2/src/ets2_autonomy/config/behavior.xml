@@ -3,15 +3,17 @@
      the top every tick (10 Hz): the first branch that holds wins and halts any later one that
      was running. Branches are reactive sequences so their conditions are checked every tick
      (a plain Sequence resumes at its running child and would keep a lane change going after
-     its reason went). The stop decisions (SignalStop, BarrierStop, DestinationStop, JunctionYield,
-     always success) come first in a reactive root so they are made every tick, whatever the
-     lateral branches do. Edit and restart the planner; no rebuild. -->
+     its reason went). The stop decisions (SignalStop, BarrierStop, DestinationStop, StopSign,
+     JunctionYield, always success) come first in a reactive root so they are made every tick,
+     whatever the lateral branches do; StopSign before JunctionYield, which decides on going once a
+     stop sign's stop is made. Edit and restart the planner; no rebuild. -->
 <root BTCPP_format="4" main_tree_to_execute="Drive">
   <BehaviorTree ID="Drive">
     <ReactiveSequence name="Tick">
       <SignalStop name="Traffic light"/>
       <BarrierStop name="Barrier"/>
       <DestinationStop name="Destination"/>
+      <StopSign name="Stop sign"/>
       <JunctionYield name="Junction yield"/>
       <ReactiveFallback name="Drive">
         <ReactiveSequence name="Emergency">

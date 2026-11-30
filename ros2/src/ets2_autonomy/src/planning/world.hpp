@@ -6,9 +6,12 @@
 #include "control/lane_gap.hpp"
 #include "control/lane_merge.hpp"
 #include "control/path_following.hpp"
+#include "control/speed_limit_preview.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -68,7 +71,9 @@ struct RouteGoal {
 // A prefab the followed lane crosses (the provider's junction event, contract C3, docs/39): the path's
 // span in it (s to s_end), the heading change from entry to exit (left positive, degrees), the path
 // curves' first non-zero priority (0 none), the spans of path curves with a turn signal (side -1
-// left, 1 right) and the start of a path curve with a stop line rule (cross_line; NaN none).
+// left, 1 right) and the start of a path curve with a stop line rule (cross_line; NaN none); whether
+// a stop sign or a give way sign faces the path's entry (contract C4: stop_sign, give_way_sign, only
+// written when true).
 struct JunctionBlinker {double s=0,s_end=0;int side=0;};
 struct Junction {
     double s=0,s_end=0;
@@ -76,6 +81,7 @@ struct Junction {
     double turn_deg=0;int priority=0;
     std::vector<JunctionBlinker> blinkers;
     double stop_line_s=NAN;
+    bool stop_sign=false,give_way_sign=false;
     // Where the truck stops to give way: the stop line, else where the path enters the prefab.
     double stop_s() const {return std::isfinite(stop_line_s)?stop_line_s:s;}
 };
@@ -159,6 +165,11 @@ struct World {
     // The ids among objects of parked vehicles and trailers (traffic GT kind parked_vehicle,
     // parked_trailer): boxes, not traffic that moves.
     std::vector<uint64_t> parked;
+    // The game's speed limit now (PowertrainState speed_limit_mps within 1 s: m/s, 0 none; NaN
+    // unknown) and the followed lane's speed_limit events (contract C4, s order), for the status's
+    // limit ahead (limit_ahead). drive_speed acts on them itself (control/speed_limit_preview.hpp).
+    double speed_limit_mps=NAN;
+    std::vector<SpeedLimitEvent> speed_limits;
 };
 
 // The provider's prefab uid ("57be2c3c76b0001": hex without leading zeros) as SemaphoreState's
@@ -262,7 +273,7 @@ inline std::string json_string(const nlohmann::json& e,const char* key) {
 
 // A lane file event as a junction (type junction with s, s_end and a parseable prefab), else none.
 // Blinker spans without both ends or with a side other than left or right are left out; stop_line_s
-// null is NaN.
+// null is NaN; stop_sign and give_way_sign are true only when the field is the boolean true.
 inline std::optional<Junction> junction_event(const nlohmann::json& e) {
     if(json_string(e,"type")!="junction") return std::nullopt;
     const double s=json_number(e,"s"),s_end=json_number(e,"s_end");
@@ -273,6 +284,8 @@ inline std::optional<Junction> junction_event(const nlohmann::json& e) {
     if(const double turn=json_number(e,"turn_deg");std::isfinite(turn)) j.turn_deg=turn;
     j.priority=int(json_integer(e,"priority"));
     j.stop_line_s=json_number(e,"stop_line_s");
+    const auto flag=[&e](const char* key) {return e.contains(key) && e.at(key).is_boolean() && e.at(key).get<bool>();};
+    j.stop_sign=flag("stop_sign");j.give_way_sign=flag("give_way_sign");
     if(e.contains("blinkers") && e.at("blinkers").is_array())
         for(const auto& b:e.at("blinkers")) {
             const double from=json_number(b,"s"),to=json_number(b,"s_end");
@@ -347,6 +360,35 @@ inline std::optional<RouteGoal> route_goal_from_json(const nlohmann::json& data)
         if(g.is_array() && g.size()>=2 && g[0].is_number() && g[1].is_number()) route.goal={g[0].get<double>(),g[1].get<double>()};
     }
     return route;
+}
+
+// The lower speed limit ahead that the status shows ("limit 60 in 180 m"; drive_speed's preview,
+// control/speed_limit_preview.hpp, acts on the lane file it follows itself). Among the followed lane's
+// events whose s less settings.sdk_lead_m is ahead of the front bumper (path_s + gap_front_m), with a
+// limit more than 0.1 m/s below the game's limit now: the one whose preview cap is the lowest, from
+// lead_m before its slowing starts, i.e. within (target(game)^2 - target(event)^2) /
+// (2 deceleration_mps2) + lead_m of it (target: limit_target); without a game limit (none or unknown)
+// within unknown_m. distance_m: from the front bumper to the event's s. None without one.
+struct LimitAhead {double limit_mps=NAN,s=NAN,distance_m=NAN;};
+inline std::optional<LimitAhead> limit_ahead(const World& w,const LimitPreviewSettings& settings={},double lead_m=100,double unknown_m=300) {
+    const double front=w.path_s+w.gap_front_m;
+    const bool known=std::isfinite(w.speed_limit_mps) && w.speed_limit_mps>0;
+    const double game=known?limit_target(w.speed_limit_mps,settings):0;
+    std::optional<LimitAhead> out;double lowest=INFINITY;
+    for(const auto& e:w.speed_limits) {
+        const double to=e.s-settings.sdk_lead_m-front;
+        if(!(to>0) || !(e.limit_mps>0) || (known && !(e.limit_mps<w.speed_limit_mps-.1))) continue;
+        const double target=limit_target(e.limit_mps,settings);
+        if(to>(known?(game*game-target*target)/(2*settings.deceleration_mps2)+lead_m:unknown_m)) continue;
+        const double cap=std::sqrt(target*target+2*settings.deceleration_mps2*to);
+        if(cap<lowest) {lowest=cap;out=LimitAhead{e.limit_mps,e.s,e.s-front};}
+    }
+    return out;
+}
+// "limit 60 in 180 m": the limit in km/h and the distance to 10 m.
+inline std::string limit_ahead_text(const LimitAhead& a) {
+    char text[64];std::snprintf(text,sizeof text,"limit %.0f in %.0f m",a.limit_mps*3.6,std::round(a.distance_m/10)*10);
+    return text;
 }
 
 // Time to collision with the lead (s), infinite when not closing.

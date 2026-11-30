@@ -1,8 +1,8 @@
 # Where the planner wants the truck to stop on the followed lane, at the planner's 10 Hz on
 # /ets2/planning/stop (only while at least one of the planner's stop kinds is on: signals:=true,
-# barriers:=true, destination_stop:=true or yields:=true). The stop is the nearest stop line among the
-# enabled kinds that want a stop: a traffic light, a closed barrier, the end of the GPS route, a
-# junction where the truck gives way to other traffic.
+# barriers:=true, destination_stop:=true, yields:=true or stop_signs:=true). The stop is the nearest
+# stop line among the enabled kinds that want a stop: a traffic light, a closed barrier, the end of the
+# GPS route, a junction where the truck gives way to other traffic, a stop sign.
 # drive_speed places a stationary virtual lead so that the front bumper stops its stop_margin_m
 # before s; a message with s NaN cancels the stop. A stop stays in force in drive_speed until a
 # newer message cancels it.
@@ -15,12 +15,14 @@ uint64 path_id
 float64 s
 # Why: 0 none, 1 traffic light, 2 barrier (toll gate, level crossing), 3 destination, 4 yield (a
 # junction: the planner gives way to crossing or merging traffic; the stop line is the junction's
-# stop line, else where the path enters it).
+# stop line, else where the path enters it), 5 stop sign (planner stop_signs:=true: the full stop at
+# a junction with a stop sign, at the same place as the yield's; the yield then decides on going).
 uint8 REASON_NONE=0
 uint8 REASON_TRAFFIC_LIGHT=1
 uint8 REASON_BARRIER=2
 uint8 REASON_DESTINATION=3
 uint8 REASON_YIELD=4
+uint8 REASON_STOP_SIGN=5
 uint8 reason
 # The traffic light's or the barrier's key (SemaphoreState's prefab_uid and number); for a yield the
 # junction's prefab uid and number 0; 0 for the destination and when none.

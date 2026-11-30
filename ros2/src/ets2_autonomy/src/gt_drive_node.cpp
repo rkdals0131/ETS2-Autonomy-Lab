@@ -30,6 +30,7 @@
 #include "control/disengage_log.hpp"
 #include "control/stale_hold.hpp"
 #include "control/stop_point.hpp"
+#include "control/speed_limit_preview.hpp"
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
@@ -43,6 +44,7 @@
 #include <iostream>
 #include <numbers>
 #include <optional>
+#include <sstream>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -59,13 +61,34 @@ int main(int argc,char** argv) {
     // empty: drive.log's summary line only.
     DisengageLog events(node->declare_parameter<std::string>("event_log",""));
     std::atomic<std::shared_ptr<const DrivingParameters>> configuration{std::make_shared<const DrivingParameters>(initial)};
+    // The lane file's speed limits ahead (control/speed_limit_preview.hpp, docs/32 contract C4):
+    // limit_preview (default false; the launcher's stop switch turns it on) lowers the speed target
+    // so that the truck is at a lower limit ahead when the game changes to it, at
+    // limit_preview_deceleration_mps2 (0.45, under the ACC's 0.5 m/s^2 set-speed ramp, as the curve
+    // speed). Both can be set while running (ros2 param set /ets2_drive_speed limit_preview true).
+    std::atomic<bool> preview_on{node->declare_parameter("limit_preview",false)};
+    std::atomic<double> preview_deceleration{node->declare_parameter("limit_preview_deceleration_mps2",LimitPreviewSettings{}.deceleration_mps2)};
+    if(!std::isfinite(preview_deceleration.load()) || !(preview_deceleration.load()>0)) {
+        std::cerr<<"limit_preview_deceleration_mps2 must be finite and positive"<<std::endl;rclcpp::shutdown();return 1;
+    }
     auto parameters=node->add_on_set_parameters_callback([&](const auto& values) {
+        for(const auto& p:values) {
+            rcl_interfaces::msg::SetParametersResult refused;refused.successful=false;
+            if(p.get_name()=="limit_preview" && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {refused.reason="limit_preview must be bool";return refused;}
+            if(p.get_name()=="limit_preview_deceleration_mps2" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !std::isfinite(p.as_double()) || !(p.as_double()>0))) {
+                refused.reason="limit_preview_deceleration_mps2 must be finite and positive";return refused;
+            }
+        }
         return check_driving_parameter_changes(values,*configuration.load());
     });
     auto parameter_updates=node->add_post_set_parameters_callback([&](const auto& values) {
         auto next=std::make_shared<DrivingParameters>(*configuration.load());
         apply_driving_parameter_changes(*next,values);
         configuration.store(std::move(next));
+        for(const auto& p:values) {
+            if(p.get_name()=="limit_preview") {preview_on=p.as_bool();std::cout<<"Speed limit preview "<<(p.as_bool()?"on":"off")<<std::endl;}
+            else if(p.get_name()=="limit_preview_deceleration_mps2") preview_deceleration=p.as_double();
+        }
     });
     const bool cruise_engage=initial.engage=="cruise";
     // start: the path file is read once now. cruise: it is the provider's follow output, read at
@@ -74,6 +97,8 @@ int main(int argc,char** argv) {
     int lane_side=0; // cruise mode: the file the lane came from, 0 followed, -1/1 left/right side lane
     // The lane files (lane_source.hpp: parsed once per version).
     LaneSource lane_source(initial.path_file);
+    // The speed_limit events of the lane file in use (limit_preview; speed_limit_preview.hpp).
+    SpeedLimitSource speed_limits;
     if(!cruise_engage && !initial.path_file.empty()) try {lane=lane_source.load(0);} catch(const std::exception& e) {
         std::cerr<<e.what()<<std::endl;rclcpp::shutdown();return 1;
     }
@@ -266,16 +291,28 @@ int main(int argc,char** argv) {
     // lane change; without a matching entry the last distance is kept for up to 3 s, counted down by
     // travelled (the distance driven, integrated from the speed in every frame of every session).
     StopPointState stop_points;double travelled=0;
+    // Why the stop in force is there, as the log says it; the reason of the last message (a stop
+    // sign's line becomes the yield's at the same place once the stop is made: said once).
+    const auto stop_reason=[](const ets2_msgs::msg::StopPoint& m) {
+        std::ostringstream text;text<<std::hex;
+        if(m.reason==ets2_msgs::msg::StopPoint::REASON_TRAFFIC_LIGHT) text<<" (traffic light "<<m.prefab_uid<<std::dec<<":"<<m.number<<")";
+        else if(m.reason==ets2_msgs::msg::StopPoint::REASON_BARRIER) text<<" (barrier "<<m.prefab_uid<<std::dec<<":"<<m.number<<")";
+        else if(m.reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION) text<<" (destination)";
+        else if(m.reason==ets2_msgs::msg::StopPoint::REASON_YIELD) text<<" (yield at junction "<<m.prefab_uid<<")";
+        else if(m.reason==ets2_msgs::msg::StopPoint::REASON_STOP_SIGN) text<<" (stop sign at junction "<<m.prefab_uid<<")";
+        return text.str();
+    };
+    uint8_t stop_reason_said=0;
     auto sps=node->create_subscription<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1),[&](ets2_msgs::msg::StopPoint::SharedPtr m) {
         if(stop_points.receive({m->path_id,m->s,m->reason,m->prefab_uid,m->number,m->other_path_id,m->other_s},signal_t(Clock::now()))) {
+            stop_reason_said=stop_points.active()?m->reason:0;
             if(!stop_points.active()) {std::cout<<"Stop point cancelled"<<std::endl;return;}
             std::cout<<"Stop point: s="<<m->s<<" on path "<<m->path_id;
             for(size_t i=0;i<m->other_path_id.size() && i<m->other_s.size();++i) std::cout<<(i?", ":" (also s=")<<m->other_s[i]<<" on path "<<m->other_path_id[i]<<(i+1==std::min(m->other_path_id.size(),m->other_s.size())?")":"");
-            if(m->reason==ets2_msgs::msg::StopPoint::REASON_TRAFFIC_LIGHT) std::cout<<" (traffic light "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
-            else if(m->reason==ets2_msgs::msg::StopPoint::REASON_BARRIER) std::cout<<" (barrier "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
-            else if(m->reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION) std::cout<<" (destination)";
-            else if(m->reason==ets2_msgs::msg::StopPoint::REASON_YIELD) std::cout<<" (yield at junction "<<std::hex<<m->prefab_uid<<std::dec<<")";
-            std::cout<<std::endl;
+            std::cout<<stop_reason(*m)<<std::endl;
+        } else if(stop_points.active() && m->reason!=stop_reason_said) {
+            stop_reason_said=m->reason;
+            std::cout<<"Stop point: the same line, now"<<stop_reason(*m)<<std::endl;
         }
     });
     const auto session=[&](double set_speed)->End {
@@ -307,6 +344,11 @@ int main(int argc,char** argv) {
         LeadTracker leads;AccMpc acc_mpc;LccMpc lcc_mpc;RoadGrade grade;const auto started=Clock::now();
         if(lane) std::cout<<"Lateral: "<<(lateral_mpc?"MPC":"pure pursuit")<<std::endl;
         uint64_t pedal_sequence=0;Clock::time_point next_lane_read=started+500ms,next_hud=started,next_lane_publish=started;
+        // The speed limits ahead (limit_preview): the events of the lane in use (read every 0.25 s, and at
+        // once when the lane's path changes: they are that path's), and the event the log last said the
+        // preview slows for.
+        std::vector<SpeedLimitEvent> limit_events;Clock::time_point next_limit_read=started;long long limit_events_path=-1;
+        double limit_said_s=NAN,limit_said_mps=NAN;
         // LCC steers (merging softly onto the lane at every (re)engagement), yields to the
         // driver's steering, or searches (lcc_state.hpp).
         LccState lcc_machine;std::optional<LaneMerge> merge;bool lane_replaced=false,was_on_lane=false;
@@ -456,7 +498,8 @@ int main(int argc,char** argv) {
                 lane=std::move(target);lane_side=lane_change.changing;
                 std::cout<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"<<std::endl;
             }
-            // ---- The frame's set speed (cruise speed, speed limit) and the GT's freshness.
+            // ---- The frame's set speed (cruise speed, speed limit; the limits ahead below, with the
+            // lane) and the GT's freshness.
             const auto dt=std::chrono::duration<double>(now-previous).count();
             // The distance driven (the stop point's countdown in a gap); a long first frame counts 0.2 s.
             if(std::isfinite(frame.vehicle->speed_mps) && std::isfinite(dt)) travelled+=std::max(0.0,frame.vehicle->speed_mps)*std::clamp(dt,0.0,.2);
@@ -558,6 +601,32 @@ int main(int argc,char** argv) {
                         else speed_target=std::min(speed_target,std::sqrt(2*settings->stopping_deceleration_mps2*std::max(0.0,remaining-1)));
                     }
                 }
+            }
+            // The speed limits ahead on the lane in use (speed_limit_preview.hpp), with ACC and the truck
+            // on the lane: a lower limit ahead lowers the set speed so that the front bumper is at it
+            // 2 m before the sign, a passed one holds until the game's limit changes. It only lowers
+            // the target: a higher limit ahead waits for the game's. The events are the lane file's
+            // the lane came from (after a lane change the target lane's), only of the lane's path.
+            double preview_cap=INFINITY;
+            if(preview_on.load() && lane_frame && acc) {
+                if(now>=next_limit_read || lane->path_id!=limit_events_path) {
+                    next_limit_read=now+250ms;limit_events_path=lane->path_id;
+                    limit_events=speed_limits.events(lane_source.file(lane_side),lane->path_id);
+                }
+                LimitPreviewSettings preview_settings;
+                preview_settings.deceleration_mps2=preview_deceleration.load();
+                preview_settings.tolerance=settings->speed_limit_tolerance;preview_settings.margin_mps=settings->speed_limit_margin_mps;
+                const double reference_s=lane->start_s+lane->progress;
+                const auto preview=limit_preview(limit_events,reference_s+front_offset,reference_s,preview_settings);
+                if(preview.cap<speed_target) {
+                    preview_cap=preview.cap;
+                    if(!preview.passed && (preview.s!=limit_said_s || preview.limit_mps!=limit_said_mps)) {
+                        std::cout<<"Speed limit preview: limit "<<std::lround(preview.limit_mps*3.6)<<" in "<<std::lround(preview.distance_m)<<" m (s="<<preview.s
+                                 <<"), slowing from "<<std::lround(frame.vehicle->speed_mps*3.6)<<" km/h"<<std::endl;
+                        limit_said_s=preview.s;limit_said_mps=preview.limit_mps;
+                    }
+                }
+                speed_target=std::min(speed_target,preview.cap);cruise_target=std::min(cruise_target,preview.cap);
             }
             // The planner's stop point (stop_point.hpp) on the followed path while the truck is on the
             // lane: the MPC sees a stopped car placed so the front bumper stops stop_margin_m before
@@ -734,7 +803,7 @@ int main(int argc,char** argv) {
                 events.sample(e);
             }
             if(now>=report) {
-                std::cout<<"speed="<<frame.vehicle->speed_mps<<" target="<<speed_target<<" speed_limit="<<speed_limit<<" path_error="<<path_error<<" path_offset="<<path_offset<<" remaining="<<remaining<<" lead_gap="<<lead_gap<<" lead_accel="<<lead.accel_mps2
+                std::cout<<"speed="<<frame.vehicle->speed_mps<<" target="<<speed_target<<" speed_limit="<<speed_limit<<" limit_preview="<<preview_cap<<" path_error="<<path_error<<" path_offset="<<path_offset<<" remaining="<<remaining<<" lead_gap="<<lead_gap<<" lead_accel="<<lead.accel_mps2
                     <<" steering_target="<<steering_target<<" steering_applied="<<frame.drive->steering_applied<<" steering_input="<<command.steering<<" throttle="<<command.throttle<<" brake="<<command.brake
                     <<" axes="<<unsigned(frame.drive->axes)<<" accepted_sequence="<<frame.drive->sequence
                     <<" driver_throttle="<<frame.drive->throttle_manual<<" driver_steering="<<frame.drive->steering_manual<<(driver_steering?" (LCC yields)":"");
