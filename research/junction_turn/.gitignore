@@ -1,0 +1,4 @@
+# Build folder and the lane files made from the installed game's map (regenerate with make_lanes.py).
+build/
+lanes/
+out/traces/

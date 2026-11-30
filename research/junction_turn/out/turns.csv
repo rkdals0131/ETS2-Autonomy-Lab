@@ -1,0 +1,52 @@
+case,country,city,kind,descriptor,turn_deg,width_m,span_m,r_min_raw_m,r_min_ctrl_m,smoothing_cut_m,prepend_m,append_m
+de_berlin_ger_r1_narrow_x_r1_t_enter_10R,DE,berlin,T,ger_r1_narrow_x_r1_t_enter_tmpl,-90.0,4.5,11.5,4.57,6.05,0.103,0.0,19.5
+de_berlin_ger_r1_narrow_x_r1_t_enter_20L,DE,berlin,T,ger_r1_narrow_x_r1_t_enter_tmpl,90.0,4.5,18.7,7.47,9.35,0.099,0.0,27.0
+de_bremen_ger_r2_x_r2_t_sw_round_narrow_01L,DE,bremen,roundabout,ger_r2_x_r2_t_sw_round_narrow_tmpl,90.0,4.5,116.3,12.00,16.54,0.040,0.0,0.0
+de_bremen_ger_r2_x_r2_t_sw_round_narrow_02S,DE,bremen,roundabout,ger_r2_x_r2_t_sw_round_narrow_tmpl,0.0,4.5,91.8,17.47,22.82,0.036,0.0,0.0
+de_erfurt_ger_r1_turn_x_r1_01L,DE,erfurt,X,ger_r1_turn_x_r1_tmpl,90.0,4.5,35.4,6.67,9.34,0.051,0.0,0.0
+de_erfurt_ger_r1_turn_x_r1_03R,DE,erfurt,X,ger_r1_turn_x_r1_tmpl,-90.0,4.5,24.5,10.12,14.33,0.060,0.0,0.0
+de_erfurt_ger_r1_turn_x_r1_10R,DE,erfurt,X,ger_r1_turn_x_r1_tmpl,-90.0,4.5,24.3,9.94,14.02,0.058,0.0,0.0
+de_hannover_ger_r1_minim_x_r1_t_minim_01L,DE,hannover,T narrow,ger_r1_minim_x_r1_t_minim_tmpl,90.0,3.0,15.7,5.87,8.58,0.100,0.0,0.0
+de_hannover_ger_r1_minim_x_r1_t_minim_02R,DE,hannover,T narrow,ger_r1_minim_x_r1_t_minim_tmpl,-90.0,3.0,11.6,5.88,7.21,0.102,0.0,0.0
+de_hannover_ger_r1_minim_x_r1_t_minim_10R,DE,hannover,T narrow,ger_r1_minim_x_r1_t_minim_tmpl,-90.0,3.0,11.9,5.06,6.78,0.093,0.0,0.0
+de_hannover_ger_r1_minim_x_r1_t_minim_20L,DE,hannover,T narrow,ger_r1_minim_x_r1_t_minim_tmpl,90.0,3.0,15.7,5.65,8.71,0.104,0.0,0.0
+de_kassel_ger_r1_x_r1_t_narrow_01L,DE,kassel,T,ger_r1_x_r1_t_narrow_tmpl,90.0,4.5,35.6,8.82,10.47,0.080,0.0,0.0
+de_kassel_ger_r1_x_r1_t_narrow_02R,DE,kassel,T,ger_r1_x_r1_t_narrow_tmpl,-90.0,4.5,26.5,8.56,10.42,0.024,0.0,0.0
+de_kassel_ger_r1_x_r1_t_narrow_10R,DE,kassel,T,ger_r1_x_r1_t_narrow_tmpl,-90.0,4.5,26.9,8.01,9.60,0.024,0.0,0.0
+de_kassel_ger_r1_x_r1_t_narrow_20L,DE,kassel,T,ger_r1_x_r1_t_narrow_tmpl,90.0,4.5,40.1,4.65,6.53,0.104,0.0,0.0
+de_koln_ger_r2_x_r1_narrow_03R,DE,koln,X,ger_r2_x_r1_narrow_tmpl,-90.0,4.5,29.2,4.65,6.69,0.088,0.0,0.0
+de_koln_ger_r2_x_r1_narrow_10R,DE,koln,X,ger_r2_x_r1_narrow_tmpl,-90.0,4.5,29.3,4.16,6.42,0.101,0.0,0.0
+de_koln_ger_r2_x_r1_narrow_12L,DE,koln,X,ger_r2_x_r1_narrow_tmpl,90.0,4.5,39.4,10.30,15.23,0.040,0.0,0.0
+de_munchen_ger_r2_x_r1_t_narrow_01L,DE,munchen,T,ger_r2_x_r1_t_narrow_tmpl,90.0,4.5,39.7,12.25,14.13,0.038,0.0,0.0
+de_munchen_ger_r2_x_r1_t_narrow_21R,DE,munchen,T,ger_r2_x_r1_t_narrow_tmpl,-90.0,4.5,26.1,9.07,10.63,0.038,0.0,0.0
+de_munchen_ger_r2_x_r2_narrow_03R,DE,munchen,X,ger_r2_x_r2_narrow_tmpl,-90.0,4.5,26.0,8.46,10.25,0.025,0.0,0.0
+de_munchen_ger_r2_x_r2_narrow_10R,DE,munchen,X,ger_r2_x_r2_narrow_tmpl,-90.0,4.5,26.0,8.47,10.24,0.024,0.0,0.0
+de_stuttgart_ger_r1_x_r2_t_sw_round_narrow_02S,DE,stuttgart,roundabout,ger_r1_x_r2_t_sw_round_narrow_tmpl,0.0,4.5,79.5,10.65,13.86,0.045,30.0,0.0
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_01L,FR,bordeaux,roundabout,fr_r1_x_r1_sw_round_narrow_tmpl,90.0,4.5,98.5,10.73,12.48,0.056,0.0,0.0
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_02S,FR,bordeaux,roundabout,fr_r1_x_r1_sw_round_narrow_tmpl,0.0,4.5,77.4,11.80,14.14,0.058,0.0,0.0
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_03R,FR,bordeaux,roundabout,fr_r1_x_r1_sw_round_narrow_tmpl,-90.0,4.5,56.4,14.80,17.02,0.013,0.0,0.0
+fr_calais_fr_r1_x_r1_narrow_03R,FR,calais,X,fr_r1_x_r1_narrow_tmpl,-90.0,4.5,27.0,7.35,9.34,0.029,0.0,0.0
+fr_calais_fr_r1_x_r1_narrow_10R,FR,calais,X,fr_r1_x_r1_narrow_tmpl,-90.0,4.5,26.8,7.55,9.68,0.031,0.0,0.0
+fr_calais_fr_r1_x_r1_t_narrow_01L,FR,calais,T,fr_r1_x_r1_t_narrow_tmpl,90.0,4.5,34.2,10.33,11.80,0.024,0.0,0.0
+fr_calais_fr_r1_x_r1_t_narrow_02R,FR,calais,T,fr_r1_x_r1_t_narrow_tmpl,-90.0,4.5,26.5,8.52,10.34,0.027,0.0,0.0
+fr_calais_fr_r1_x_r1_t_narrow_10R,FR,calais,T,fr_r1_x_r1_t_narrow_tmpl,-90.0,4.5,26.3,9.43,11.00,0.024,0.0,0.0
+fr_dijon_fr_r1_narrow_x_r1_t_enter_20L,FR,dijon,T,fr_r1_narrow_x_r1_t_enter_tmpl,90.0,4.5,18.6,7.48,9.35,0.058,10.5,55.5
+fr_lille_fr_r2_x_r1_t_enter_01L,FR,lille,T,fr_r2_x_r1_t_enter_tmpl,90.0,4.5,25.2,9.00,12.95,0.075,0.0,25.5
+fr_lille_fr_r2_x_r1_t_enter_21R,FR,lille,T,fr_r2_x_r1_t_enter_tmpl,-90.0,4.5,14.3,4.61,5.93,0.076,0.0,25.5
+fr_lille_fr_r2_x_r2_sw_round_narrow_01L,FR,lille,roundabout,fr_r2_x_r2_sw_round_narrow_tmpl,90.0,4.5,116.3,13.21,16.60,0.027,0.0,0.0
+fr_lille_fr_r2_x_r2_sw_round_narrow_02S,FR,lille,roundabout,fr_r2_x_r2_sw_round_narrow_tmpl,0.0,4.5,91.6,15.98,21.51,0.039,0.0,0.0
+fr_lille_fr_r2_x_r2_sw_round_narrow_03R,FR,lille,roundabout,fr_r2_x_r2_sw_round_narrow_tmpl,-90.0,4.5,53.4,21.64,25.93,0.017,0.0,0.0
+fr_lyon_fr_r2_x_r1_t_sw_round_narrow_01L,FR,lyon,roundabout,fr_r2_x_r1_t_sw_round_narrow_tmpl,90.0,4.5,135.4,13.49,16.73,0.028,0.0,0.0
+fr_lyon_fr_r2_x_r1_t_sw_round_narrow_02S,FR,lyon,roundabout,fr_r2_x_r1_t_sw_round_narrow_tmpl,0.0,4.5,90.8,18.83,21.22,0.015,0.0,0.0
+fr_montpellier_fr_r1_minim_x_r1_t_minim_01L,FR,montpellier,T narrow,fr_r1_minim_x_r1_t_minim_tmpl,90.0,3.0,15.7,5.86,8.60,0.113,0.0,0.0
+fr_montpellier_fr_r1_minim_x_r1_t_minim_02R,FR,montpellier,T narrow,fr_r1_minim_x_r1_t_minim_tmpl,-90.0,3.0,11.6,5.90,7.20,0.086,0.0,0.0
+fr_montpellier_fr_r1_minim_x_r1_t_minim_10R,FR,montpellier,T narrow,fr_r1_minim_x_r1_t_minim_tmpl,-90.0,3.0,11.9,5.10,6.79,0.110,0.0,0.0
+fr_montpellier_fr_r1_minim_x_r1_t_minim_20L,FR,montpellier,T narrow,fr_r1_minim_x_r1_t_minim_tmpl,90.0,3.0,15.6,5.61,8.67,0.093,0.0,0.0
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_01L,FR,montpellier,T narrow,fr_r1_narrow_x_r1_minim_t_tmpl,90.0,3.0,16.0,6.33,7.92,0.094,0.0,0.0
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_02R,FR,montpellier,T narrow,fr_r1_narrow_x_r1_minim_t_tmpl,-90.0,3.0,10.6,3.46,5.69,0.134,0.0,0.0
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_10R,FR,montpellier,T narrow,fr_r1_narrow_x_r1_minim_t_tmpl,-90.0,4.5,10.3,3.82,5.99,0.129,0.0,0.0
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_20L,FR,montpellier,T narrow,fr_r1_narrow_x_r1_minim_t_tmpl,90.0,4.5,16.2,5.47,7.29,0.062,0.0,0.0
+ref_arc_r10_L,REF,-,reference arc,arc R10,90.0,4.5,15.7,9.99,10.04,0.038,0.0,0.0
+ref_arc_r12_L,REF,-,reference arc,arc R12,90.0,4.5,18.8,11.99,11.99,0.031,0.0,0.0
+ref_arc_r15_L,REF,-,reference arc,arc R15,90.0,4.5,23.6,14.99,14.99,0.025,0.0,0.0
+ref_arc_r8_L,REF,-,reference arc,arc R8,90.0,4.5,12.6,7.99,8.29,0.048,0.0,0.0

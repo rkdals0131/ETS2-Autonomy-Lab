@@ -1,0 +1,52 @@
+case,country,city,descriptor,prefab,entry_node,exit_node,start_x,start_y,s,s_end,turn_deg,priority
+fr_calais_fr_r1_x_r1_t_narrow_01L,FR,calais,fr_r1_x_r1_t_narrow_tmpl,376dc3f053110001,0,1,-30103.74,4764.61,89.99,124.21,90,4
+fr_calais_fr_r1_x_r1_t_narrow_02R,FR,calais,fr_r1_x_r1_t_narrow_tmpl,376dc3f053110001,0,2,-30103.74,4764.61,89.99,116.52,-90,5
+fr_calais_fr_r1_x_r1_t_narrow_10R,FR,calais,fr_r1_x_r1_t_narrow_tmpl,376dc3f053110001,1,0,-29994.13,4658.84,89.55,115.82,-90,11
+fr_calais_fr_r1_x_r1_narrow_03R,FR,calais,fr_r1_x_r1_narrow_tmpl,376dd0c825110000,0,3,-29819.98,4657.36,90.04,117.01,-90,5
+fr_calais_fr_r1_x_r1_narrow_10R,FR,calais,fr_r1_x_r1_narrow_tmpl,376dd0c825110000,1,0,-29936.95,4558.23,82.48,109.32,-90,11
+fr_lille_fr_r2_x_r1_t_enter_01L,FR,lille,fr_r2_x_r1_t_enter_tmpl,341a6fe8d4800000,0,1,-26296.99,2209.83,84.96,110.21,90,8
+fr_lille_fr_r2_x_r1_t_enter_21R,FR,lille,fr_r2_x_r1_t_enter_tmpl,341a6fe8d4800000,2,1,-26474.62,2139.80,82.61,96.92,-90,11
+fr_dijon_fr_r1_narrow_x_r1_t_enter_20L,FR,dijon,fr_r1_narrow_x_r1_t_enter_tmpl,323000dcfd0d0000,2,0,-22516.61,-16652.04,40.01,58.64,90,10
+fr_montpellier_fr_r1_minim_x_r1_t_minim_01L,FR,montpellier,fr_r1_minim_x_r1_t_minim_tmpl,5606f1a9d7b0001,0,1,-28256.17,-36570.44,90.12,105.81,90,4
+fr_montpellier_fr_r1_minim_x_r1_t_minim_02R,FR,montpellier,fr_r1_minim_x_r1_t_minim_tmpl,5606f1a9d7b0001,0,2,-28256.17,-36570.44,90.12,101.77,-90,5
+fr_montpellier_fr_r1_minim_x_r1_t_minim_10R,FR,montpellier,fr_r1_minim_x_r1_t_minim_tmpl,5606f1a9d7b0001,1,0,-28401.86,-36619.82,86.61,98.47,-90,11
+fr_montpellier_fr_r1_minim_x_r1_t_minim_20L,FR,montpellier,fr_r1_minim_x_r1_t_minim_tmpl,5606f1a9d7b0001,2,0,-28309.66,-36468.47,76.42,92.07,90,10
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_01L,FR,montpellier,fr_r1_narrow_x_r1_minim_t_tmpl,56053fdaf3b0000,0,1,-28825.67,-35754.42,89.61,105.64,90,4
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_02R,FR,montpellier,fr_r1_narrow_x_r1_minim_t_tmpl,56053fdaf3b0000,0,2,-28825.67,-35754.42,89.61,100.25,-90,5
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_10R,FR,montpellier,fr_r1_narrow_x_r1_minim_t_tmpl,56053fdaf3b0000,1,0,-28682.55,-35745.14,89.96,100.3,-90,11
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_20L,FR,montpellier,fr_r1_narrow_x_r1_minim_t_tmpl,56053fdaf3b0000,2,0,-28810.59,-35890.97,89.48,105.67,90,10
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_01L,FR,bordeaux,fr_r1_x_r1_sw_round_narrow_tmpl,53237802c580000,0,1,-45850.48,-26905.96,89.37,187.91,90,6
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_02S,FR,bordeaux,fr_r1_x_r1_sw_round_narrow_tmpl,53237802c580000,0,2,-45850.48,-26905.96,89.37,166.76,0,6
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_03R,FR,bordeaux,fr_r1_x_r1_sw_round_narrow_tmpl,53237802c580000,0,3,-45850.48,-26905.96,89.37,145.78,-90,6
+fr_lyon_fr_r2_x_r1_t_sw_round_narrow_01L,FR,lyon,fr_r2_x_r1_t_sw_round_narrow_tmpl,40c8c804334f0417,0,1,-23274.20,-25858.64,87.36,222.78,90,6
+fr_lyon_fr_r2_x_r1_t_sw_round_narrow_02S,FR,lyon,fr_r2_x_r1_t_sw_round_narrow_tmpl,40c8c804334f0417,0,2,-23274.20,-25858.64,87.36,178.12,0,6
+fr_lille_fr_r2_x_r2_sw_round_narrow_01L,FR,lille,fr_r2_x_r2_sw_round_narrow_tmpl,341a2ecc51800001,0,1,-26265.86,2075.79,86.88,203.14,90,6
+fr_lille_fr_r2_x_r2_sw_round_narrow_02S,FR,lille,fr_r2_x_r2_sw_round_narrow_tmpl,341a2ecc51800001,0,2,-26261.40,2075.19,88.43,179.99,0,6
+fr_lille_fr_r2_x_r2_sw_round_narrow_03R,FR,lille,fr_r2_x_r2_sw_round_narrow_tmpl,341a2ecc51800001,0,3,-26261.40,2075.19,88.43,141.84,-90,6
+de_kassel_ger_r1_x_r1_t_narrow_01L,DE,kassel,ger_r1_x_r1_t_narrow_tmpl,54ce36024d8f12b8,0,1,-2136.71,3096.80,89.77,125.39,90,4
+de_kassel_ger_r1_x_r1_t_narrow_02R,DE,kassel,ger_r1_x_r1_t_narrow_tmpl,54ce36024d8f12b8,0,2,-2136.71,3096.80,89.77,116.31,-90,5
+de_kassel_ger_r1_x_r1_t_narrow_10R,DE,kassel,ger_r1_x_r1_t_narrow_tmpl,54ce36024d8f12b8,1,0,-2270.57,3005.32,85.53,112.47,-90,11
+de_kassel_ger_r1_x_r1_t_narrow_20L,DE,kassel,ger_r1_x_r1_t_narrow_tmpl,54ce36024d8f12b8,2,0,-2234.76,3211.31,89.99,130.07,90,10
+de_munchen_ger_r2_x_r2_narrow_03R,DE,munchen,ger_r2_x_r2_narrow_tmpl,573123a6c98f04ee,0,3,2775.86,-14005.59,91.99,117.96,-90,5
+de_munchen_ger_r2_x_r2_narrow_10R,DE,munchen,ger_r2_x_r2_narrow_tmpl,573123a6c98f04ee,1,0,2785.78,-13844.05,89.99,115.96,-90,11
+de_munchen_ger_r2_x_r1_t_narrow_01L,DE,munchen,ger_r2_x_r1_t_narrow_tmpl,573123a62d0f049f,0,1,2875.18,-13940.21,89.63,129.34,90,10
+de_munchen_ger_r2_x_r1_t_narrow_21R,DE,munchen,ger_r2_x_r1_t_narrow_tmpl,573123a62d0f049f,2,1,2733.47,-13777.34,89.99,116.13,-90,11
+de_koln_ger_r2_x_r1_narrow_03R,DE,koln,ger_r2_x_r1_narrow_tmpl,4e20e1642d0f1ddb,0,3,-11866.06,1282.65,90,119.19,-90,5
+de_koln_ger_r2_x_r1_narrow_10R,DE,koln,ger_r2_x_r1_narrow_tmpl,4e20e1642d0f1ddb,1,0,-11740.71,1369.65,90,119.35,-90,12
+de_koln_ger_r2_x_r1_narrow_12L,DE,koln,ger_r2_x_r1_narrow_tmpl,4e20e1642d0f1ddb,1,2,-11736.29,1368.75,90,129.44,90,10
+de_berlin_ger_r1_narrow_x_r1_t_enter_10R,DE,berlin,ger_r1_narrow_x_r1_t_enter_tmpl,5731ab898d8f1774,1,0,10325.60,9154.07,60,71.45,-90,11
+de_berlin_ger_r1_narrow_x_r1_t_enter_20L,DE,berlin,ger_r1_narrow_x_r1_t_enter_tmpl,5731ab898d8f1774,2,0,10494.85,9141.15,89.91,108.65,90,10
+de_erfurt_ger_r1_turn_x_r1_01L,DE,erfurt,ger_r1_turn_x_r1_tmpl,49cdb580a58f04ef,0,1,1700.19,2975.96,89.55,124.96,90,10
+de_erfurt_ger_r1_turn_x_r1_03R,DE,erfurt,ger_r1_turn_x_r1_tmpl,49cdb580a58f04ef,0,3,1700.19,2975.96,89.55,114.07,-90,12
+de_erfurt_ger_r1_turn_x_r1_10R,DE,erfurt,ger_r1_turn_x_r1_tmpl,49cdb580a58f04ef,1,0,1829.03,3061.63,90,114.32,-90,5
+de_hannover_ger_r1_minim_x_r1_t_minim_01L,DE,hannover,ger_r1_minim_x_r1_t_minim_tmpl,456b66b060ac207e,0,1,-720.18,7855.71,124.12,139.81,90,4
+de_hannover_ger_r1_minim_x_r1_t_minim_02R,DE,hannover,ger_r1_minim_x_r1_t_minim_tmpl,456b66b060ac207e,0,2,-720.18,7855.71,124.12,135.76,-90,5
+de_hannover_ger_r1_minim_x_r1_t_minim_10R,DE,hannover,ger_r1_minim_x_r1_t_minim_tmpl,456b66b060ac207e,1,0,-883.06,7835.70,89.81,101.67,-90,11
+de_hannover_ger_r1_minim_x_r1_t_minim_20L,DE,hannover,ger_r1_minim_x_r1_t_minim_tmpl,456b66b060ac207e,2,0,-772.89,7990.66,86.32,101.97,90,10
+de_stuttgart_ger_r1_x_r2_t_sw_round_narrow_02S,DE,stuttgart,ger_r1_x_r2_t_sw_round_narrow_tmpl,49cdd6b4b94f2fd4,0,2,-4522.51,-11677.05,20.11,99.61,0,6
+de_bremen_ger_r2_x_r2_t_sw_round_narrow_01L,DE,bremen,ger_r2_x_r2_t_sw_round_narrow_tmpl,54ce15854b0f0d8b,0,1,-4695.93,13558.48,84.13,200.39,90,6
+de_bremen_ger_r2_x_r2_t_sw_round_narrow_02S,DE,bremen,ger_r2_x_r2_t_sw_round_narrow_tmpl,54ce15854b0f0d8b,0,2,-4691.54,13557.47,81.51,173.3,0,6
+ref_arc_r8_L,REF,-,arc R8,,,,0.00,0.00,90.0,102.57,90.0,0
+ref_arc_r10_L,REF,-,arc R10,,,,0.00,0.00,90.0,105.71,90.0,0
+ref_arc_r12_L,REF,-,arc R12,,,,0.00,0.00,90.0,108.85,90.0,0
+ref_arc_r15_L,REF,-,arc R15,,,,0.00,0.00,90.0,113.56,90.0,0
