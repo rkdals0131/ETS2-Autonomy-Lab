@@ -219,6 +219,20 @@
 - 링의 형식 번호가 올라가므로 릴레이는 새로 빌드한 것이어야 합니다. 옛 릴레이는 오류를 내고 시작하지 않습니다.
 - **loader를 바꾸는 작업은 게임을 껐다 켜야 합니다.** 남은 일 중에는 벌금 이벤트(P2-7)가 여기에 해당합니다.
 
+**다음 게임 재시작 때 설치할 것: loader 0.49.0과 core 0.67.0**(S5, 게임 이벤트와 `activate`, 빌드는 `ot/dist/`)
+
+1. 게임을 정상 종료합니다(사용자가 함).
+2. 설치된 `plugins/ot_loader.dll`(0.48.0)과 `plugins/ot_runtime/ot_core.dll`(0.66.0)을 `ot/backup/`에 백업합니다.
+3. `ot/dist/ot_loader.dll`을 `<게임>/bin/win_x64/plugins/`에, `ot/dist/ot_core.dll`을 `plugins/ot_runtime/`에 복사합니다. 설치된 `ot_config.json`은 그대로입니다.
+4. 런처가 꺼진 상태에서 `pixi run build`로 런처용 `ros2/install`을 한꺼번에 다시 빌드합니다. `DriveCommand`에 칸(`activate_presses`)이 늘었으므로 릴레이와 주행 노드를 섞어 빌드하면 안 됩니다. 그래서 설치 전까지는 런처용 빌드를 `a72fdf6` 그대로 둡니다.
+5. 게임을 켠 뒤 확인합니다.
+   - `ot.cmd loader status`: `loader_version` 0.49.0, `module_version` 0.67.0, `features`의 gameplay 이벤트, `gameplay_events.registered`.
+   - `ot.cmd version`: `game_events.available`.
+   - 스냅숏의 `sdk["game.time"]`이 있는지(새로 등록한 SDK 채널. 타입이 다르면 core가 오류를 내므로 가장 먼저 봄).
+6. 주행에서 봅니다: 자동 요금소의 `player.tollgate.paid`, 신호 위반의 `player.fined`(`red_signal`), 수동 요금소에서 `activate` 한 번으로 결제되는지와 정차가 필요한지. Enter(`activate`)는 주유소·회사 출입구에서도 쓰이므로 스택은 요금소에서만 누릅니다.
+
+- 섞인 조합도 돕니다: loader 0.48.0 + core 0.67.0은 이벤트와 `activate` 없이 예전처럼 돌고 상태에 `loader_before_0.49.0`을 냅니다. loader 0.49.0 + core 0.66.0은 이벤트를 받기만 하고 넘기지 않습니다(`unforwarded`로 셈).
+
 **게임 단계**(사용자가 운전하거나 같이 있을 때)
 
 | 번호 | 내용 | 선행 |
@@ -379,7 +393,7 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
 | 서브에이전트 | 꾸러미 | 구역 | 상태 |
 |---|---|---|---|
 | S1 | P2-5c 양보 판단(정지 이유 4 `yield`)과 회전 깜빡이, 상태기계의 Abort 유지 문제 | L3, `ets2_msgs`의 `StopPoint.msg` 한 줄 | ✔ 끝남. 이 세션이 자기 빌드 폴더에서 planner 시험 190개 중 실패 0, 시뮬레이터 18개 통과를 확인, 커밋 `a72fdf6`, 런처용 `ros2/install` 다시 빌드. 고속도로 합류를 거르는 규칙을 지도 측정으로 바꿈([39](39_junction_conflicts.md)의 "구현") |
-| S5 | loader 꾸러미: SDK gameplay 이벤트(`player.fined` 등)를 `/ets2/game/events`로, 게임의 `activate` 입력과 `DriveCommand.activate_presses`(P2-7, P2-3b). loader 0.49.0, core 0.67.0. 빌드와 시험만, 설치는 게임을 껐다 켤 때 | L1, `apps/launcher`의 기록 토픽 | 도는 중 |
+| S5 | loader 꾸러미: SDK gameplay 이벤트(`player.fined` 등)를 `/ets2/game/events`로, 게임의 `activate` 입력과 `DriveCommand.activate_presses`(P2-7, P2-3b). loader 0.49.0, core 0.67.0. 빌드와 시험만, 설치는 게임을 껐다 켤 때 | L1, `apps/launcher`의 기록 토픽 | ✔ 끝남. 이 세션이 portable 12개, colcon 209개, Python 81개를 다시 돌려 확인, 커밋 `7091155`. 설치 절차는 위 "게임이 필요한 일". 설치 전까지 런처용 `ros2/install`은 `a72fdf6` 그대로 |
 | S2 | P1-6 출구 차로가 마지막에야 생기는 분기: walker가 이어진 prefab들을 내다보고 갈래를 고름, `lanes_ok`도 그만큼 앞에서 | L2 | ✔ 끝남. 경로를 따라 1.5 km(prefab 16개) 앞을 보고, 갈라지는 곳에서 경로를 더 멀리 따라가는 곡선을 고름. 둘째 주행의 출구는 이제 감속 차로와 램프로 들어감(오프라인 재현, 게임 확인 △). 이 세션이 따로 빌드해 사례 23개가 같고 상관없는 사례는 바이트까지 같음, 자체 점검 셋 통과를 확인, 커밋 `f92372e`, 런처용 provider 다시 빌드(06:41). SD 캐시 형식 6 |
 | S6 | P2-8 앞쪽 제한속도와 정지 표지판(provider 쪽): 지도의 무엇이 게임의 제한속도를 만드는지 조사해 두 주행 기록과 대조, 차로 파일에 `speed_limit` event, `junction`에 `stop_sign` | L2 | 도는 중 |
 | S3 | 시뮬레이터 시험 2개와 IDM+MOBIL 기준선, 기록에서 표시용 토픽 빼기와 zstd 압축, 런처 표기와 양보 스위치 | L4, `apps/launcher` | ✔ 끝남. 시뮬레이터 18개, 학습 9개, Python 81개를 다시 돌려 확인, 커밋 `b9d08ce`. 첫 주행 기록을 새 설정으로 다시 써 보니 1분에 115.5 MB → 7.5 MB(남은 토픽의 zstd 압축 5.1배). 표시용 `/ets2/hud/markers`가 바이트의 67–71%였음 |

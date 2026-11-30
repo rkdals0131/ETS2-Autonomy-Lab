@@ -258,7 +258,7 @@
 | 2b | 앞쪽 제한속도가 바뀌는 위치와 값 | 지도. 표지판 item의 교통 규칙, 교통 구역, 곡선의 `TrafficRule`, 나라별 도로 종류 기본값 중 어느 것이 SDK의 제한속도를 만드는지 조사해야 함 | 지금은 SDK 값만 씀(표지판을 지난 뒤에 바뀜). 첫 주행 기록에 위치별 SDK 제한속도가 있어 지도에서 만든 값과 대조할 수 있음 | P2-8 |
 | 2c | 앞쪽 차로 증감(합류, 차로 소멸), 톨게이트 칸별 정보(트럭, 자동) | 지도. 차로 그래프 내보내기([37](37_lane_graph_file.md))가 이미 차로마다 `next`·`prev`를 계산함 | follow의 차로 파일에는 아직 없음 | P2-9 |
 | 3 | AI 차량의 의도: 앞으로 갈 길과 회전, 깜빡이, 브레이크등 | 메모리. `path_items` `+0xF0`, `path_rules` `+0x198` | 아래 실측. 항목의 내용은 풀지 않음 | P4-2 |
-| 4 | 벌금·위반, 통행료 결제, 수동 요금소의 결제 키 | SDK gameplay 이벤트(`player.fined`, `player.tollgate.paid`), 입력 장치의 `activate` | loader를 고쳐야 하므로 게임을 껐다 켤 때 설치 | P2-7, P2-3b |
+| 4 | 벌금·위반, 통행료 결제, 수동 요금소의 결제 키 | SDK gameplay 이벤트(`player.fined`, `player.tollgate.paid`, `player.use.ferry`·`train`, `job.delivered`·`cancelled` 등), 입력 장치의 `activate` | ✔ 코드(2026-12-01, loader 0.49.0, core 0.67.0, 시험만): 이벤트는 `/ets2/game/events`(JSON 한 줄, 속성은 SDK 헤더의 이름 그대로), 누르기는 `DriveCommand.activate_presses`. 게임의 제어 이름 `activate`는 프로필 `controls.sii`에서 확인(Enter, 패드 B, `semantical.activate`). △ 설치는 게임을 껐다 켤 때([35](35_remaining_work_plan.md#게임이-필요한-일)) | P2-7, P2-3b |
 
 **주차 차량 실측**(2026-12-01, 1.62.3.3, 읽기 전용, `research/live/2026-12-01-world-probe/parked-objects.json`)
 
