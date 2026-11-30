@@ -491,6 +491,11 @@ sealed class World : IDisposable
     // (traffic_light_minor -> TrafficLightMinor). The game's semaphore holds this value (README).
     // Null when the profile has no such slot or the slot name is not a descriptor type.
     public SemaphoreType? ProfileSlotType(string profile, uint id) => ProfileSlotName(profile, id) is string name ? ProfileSlotTypeOf(name) : null;
+    // A descriptor semaphore's type as the game holds it: the explicit type, or a UseProfile
+    // semaphore's profile slot type (UseProfile when the slot is not found).
+    public SemaphoreType Resolve(TruckLib.Models.Ppd.Semaphore s) => s.Type is SemaphoreType.UseProfile ? ProfileSlotType(s.Profile.ToString(), s.SemaphoreId) ?? s.Type : s.Type;
+    public static bool IsBarrier(SemaphoreType t) => t is SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierDistanceActivated or SemaphoreType.BarrierGas or SemaphoreType.BarrierAutomatic;
+    public static bool IsTrafficLight(SemaphoreType t) => t is SemaphoreType.TrafficLight or SemaphoreType.TrafficLightMinor or SemaphoreType.TrafficLightMajor or SemaphoreType.TrafficLightBlockable;
     public static SemaphoreType? ProfileSlotTypeOf(string name) => name switch
     {
         // Profile slot names that differ from the descriptor type names.
@@ -993,11 +998,18 @@ sealed class LaneWalker
             var semaphore = id < 0 ? null : d.Semaphores.FirstOrDefault(s => s.SemaphoreId == (uint)id);
             // A UseProfile semaphore takes its profile slot's type (what the game's semaphore
             // holds); an unresolved slot stays UseProfile and counts as a traffic light.
-            var resolved = semaphore is null ? default : semaphore.Type is SemaphoreType.UseProfile ? world.ProfileSlotType(semaphore.Profile.ToString(), semaphore.SemaphoreId) ?? semaphore.Type : semaphore.Type;
+            var resolved = semaphore is null ? default : world.Resolve(semaphore);
             if (semaphore is not null && resolved is not (SemaphoreType.ModelOnly or SemaphoreType.TrafficLightVirtual))
             {
-                string type = resolved is SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierDistanceActivated or SemaphoreType.BarrierGas or SemaphoreType.BarrierAutomatic ? "toll_gate" : "traffic_light";
-                if (!events.Any(e => e.index >= from && e.key?.SemaphoreId == semaphore.SemaphoreId)) events.Add((Math.Max(from, sink.Count - 1), type, new(prefab.Uid, semaphore.SemaphoreId, resolved.ToString(), semaphore.Type.ToString(), semaphore.Profile.ToString())));
+                string type = World.IsBarrier(resolved) ? "toll_gate" : "traffic_light";
+                if (!events.Any(e => e.index >= from && e.key?.SemaphoreId == semaphore.SemaphoreId))
+                {
+                    // The locators of this SemaphoreId (a level crossing has two barriers; opposite
+                    // approaches of a junction share a light phase): position and -Z axis (a light's
+                    // controlled travel direction). s_locator takes the one nearest the path (below).
+                    var locators = d.Semaphores.Where(s => s.SemaphoreId == semaphore.SemaphoreId).Select(s => (view.ToWorld(s.Position), Lane.Flat(view.Rotate(Vector3.Transform(-Vector3.UnitZ, s.Rotation))))).ToArray();
+                    events.Add((Math.Max(from, sink.Count - 1), type, new(prefab.Uid, semaphore.SemaphoreId, resolved.ToString(), semaphore.Type.ToString(), semaphore.Profile.ToString()) {Locators = locators}));
+                }
             }
             int steps = Math.Max(1, (int)Math.Ceiling(curve.Length * (1 - t0) / 1.5));
             for (int j = i == 0 ? 0 : 1; j <= steps; ++j) sink.Add(view.Point(chosen.curves[i], t0 + (1 - t0) * j / steps));
@@ -1009,6 +1021,37 @@ sealed class LaneWalker
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: entry step {join:F2} m blended over {length:F0} m");
         }
         else MaxJoin = Math.Max(MaxJoin, join);
+        // s_locator: where each new event's semaphore locator (the barrier or light itself)
+        // projects onto this prefab's part of the path (before its first point: onto the first
+        // segment's extension), as an arc length offset from the event. Of several locators the
+        // one nearest the path wins; a traffic light counts only where its -Z axis is within 60
+        // deg of the path direction (the other approach's light of a shared phase does not).
+        for (int e = 0; e < events.Count; ++e)
+        {
+            var (index, type, key) = events[e];
+            if (index < from || key?.Locators is not {Length: > 0} locators || key.LocatorOffset is not null) continue;
+            var arc = new double[sink.Count - from];
+            for (int i = 1; i < arc.Length; ++i) arc[i] = arc[i - 1] + Vector2.Distance(Lane.Flat(sink[from + i - 1]), Lane.Flat(sink[from + i]));
+            (double along, double lateral) near = (0, double.PositiveInfinity);
+            for (int pass = 0; pass < 2 && double.IsInfinity(near.lateral); ++pass)
+            foreach (var (locator, axis) in locators)
+            {
+                var p = Lane.Flat(locator);
+                for (int i = 0; i + 1 < arc.Length; ++i)
+                {
+                    var a = Lane.Flat(sink[from + i]);var ab = Lane.Flat(sink[from + i + 1]) - a;
+                    float length2 = ab.LengthSquared();
+                    if (length2 <= 0) continue;
+                    if (pass == 0 && type == "traffic_light" && Vector2.Dot(Vector2.Normalize(ab), axis.LengthSquared() > 1e-6f ? Vector2.Normalize(axis) : Vector2.Zero) < .5f) continue;
+                    float t = Math.Clamp(Vector2.Dot(p - a, ab) / length2, i == 0 ? float.NegativeInfinity : 0, 1);
+                    double lateral = Vector2.Distance(p, a + t * ab);
+                    if (lateral < near.lateral) near = (arc[i] + t * (arc[i + 1] - arc[i]), lateral);
+                }
+            }
+            if (double.IsInfinity(near.lateral)) continue;
+            events[e] = (index, type, key with {LocatorOffset = near.along - arc[index - from], LocatorLateral = near.lateral});
+            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: {type} semaphore {key.SemaphoreId} locator {near.along - arc[index - from]:F2} m after the event, {near.lateral:F2} m beside the path");
+        }
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg");
         MaxJoinTurn = Math.Max(MaxJoinTurn, joinTurn);++PrefabCount;
         nodeUid = prefab.Nodes[view.MapIndex(chosenExit.k)].Uid;fromUid = prefab.Uid;frontier = sink[^1];heading = view.Direction(chosen.curves[^1], 1);rank = exitRank;
@@ -1238,24 +1281,24 @@ sealed class Scene(string file, double radius)
             var points = Enumerable.Range(0, n + 1).Select(i => view.Point(c, (float)i / n)).ToArray();
             lines.Add(new("junction", points, Lengths(points)));
         }
-        // Traffic lights (the game reports no state). A semaphore locator is a light model or the
-        // light logic: explicit traffic light types count, virtual ones (logic only) and barriers
-        // do not; model-only and profile ones count when their profile has a traffic light slot
-        // (not gates, gas stations, level crossings). Locators within 1 m on the ground plane are
-        // one light (pole base and its heads); the ground is the nearest navigation curve point.
+        // Traffic lights (the game reports no state). Each locator by its own type (World.Resolve):
+        // an explicit traffic light type, or a UseProfile one whose profile slot for its
+        // SemaphoreId is a traffic light type. Light heads without logic count too: a UseProfile
+        // locator whose SemaphoreId has no slot, or an explicit ModelOnly one, when its profile
+        // has a traffic light slot (the extra pole and gantry heads of a signalled junction; the
+        // game holds no semaphore for them). Barriers (toll, yard, gas station, level crossing),
+        // model_only slots, logic-only (virtual) signals and slot-less locators of profiles
+        // without lights (toll booths) are not drawn. Locators within 1 m on the ground plane
+        // are one light (pole base and its heads); the ground is the nearest navigation curve point.
         // Heading: the locator's -Z axis, the direction of the traffic it controls.
         var signals = new List<Signal>();
         var ground = lines.SelectMany(l => l.Points).ToList();
         if (ground.Count == 0) ground = prefab.Nodes.Select(n => n.Position).ToList();
         foreach (var s in view.D.Semaphores)
         {
-            bool light = s.Type switch
-            {
-                SemaphoreType.TrafficLight or SemaphoreType.TrafficLightMinor or SemaphoreType.TrafficLightMajor or SemaphoreType.TrafficLightBlockable => true,
-                SemaphoreType.UseProfile or SemaphoreType.ModelOnly => world.TrafficLightProfile(s.Profile.ToString()) == true,
-                _ => false,
-            };
-            if (!light) continue;
+            var type = world.Resolve(s);
+            bool head = type is SemaphoreType.ModelOnly && s.Type is SemaphoreType.ModelOnly || type is SemaphoreType.UseProfile;
+            if (!World.IsTrafficLight(type) && !(head && world.TrafficLightProfile(s.Profile.ToString()) == true)) continue;
             var p = view.ToWorld(s.Position);
             var f = view.Rotate(Vector3.Transform(-Vector3.UnitZ, s.Rotation));
             double? heading = Math.Abs(f.X) + Math.Abs(f.Z) > 1e-3 ? Math.Atan2(-f.Z, f.X) : null;
@@ -1371,7 +1414,8 @@ sealed class RollingLane
     // game's semaphores in memory carry (prefab uid, number) and the number is the descriptor's
     // SemaphoreId (✔ 2026-11-30, 5 prefabs, 18 semaphores; README), so semaphore = SemaphoreId.
     static object Event((string Type, double S, SemaphoreKey? Key) e) => e.Key is not {} k ? new {type = e.Type, s = e.S}
-        : new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile};
+        : k.LocatorOffset is not double offset ? (object)new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile}
+        : new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile, s_locator = e.S + offset};
     // Atomic replace. A reader holding the file open makes the replace fail on Windows; retry briefly.
     public static void Replace(string output, string text)
     {
@@ -1478,4 +1522,11 @@ static class Audit
 // The map key of a traffic light or barrier event: prefab uid, descriptor SemaphoreId (the
 // number the game's semaphore in memory carries), its type (a UseProfile semaphore's profile
 // slot type, otherwise the descriptor type), the descriptor type and the semaphore profile.
-sealed record SemaphoreKey(ulong Prefab, uint SemaphoreId, string Type, string DescriptorType, string Profile);
+// Locators: the semaphore's locators (SCS world position, -Z axis on the ROS plane); LocatorOffset/LocatorLateral:
+// where the nearest one projects onto the path, along it from the event and beside it (m).
+sealed record SemaphoreKey(ulong Prefab, uint SemaphoreId, string Type, string DescriptorType, string Profile)
+{
+    public (Vector3 Position, Vector2 Axis)[]? Locators {get;init;}
+    public double? LocatorOffset {get;init;}
+    public double? LocatorLateral {get;init;}
+}

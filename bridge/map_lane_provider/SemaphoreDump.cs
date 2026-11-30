@@ -115,21 +115,63 @@ static class SemaphoreDump
     {
         world.RequireAll();
         var found = new List<object>();var perModel = new Dictionary<string, int>();
+        // Every matching descriptor (no cap): how many prefabs use it, an example, its entry lanes
+        // (input curves per descriptor node, small-vehicle-only marked) and its semaphore curves.
+        var descriptors = new Dictionary<string, (int count, ulong example, object detail)>();
         foreach (var p in world.Map.MapItems.Values.OfType<Prefab>().OrderBy(p => p.Uid))
         {
             string model = p.Model.ToString();
-            if (found.Count >= 40 || perModel.GetValueOrDefault(model) >= 3) continue;
             var d = world.Descriptor(p);
             if (d is null || d.Semaphores.Count == 0 || PrefabView.Of(world, p) is null) continue;
             var hits = d.NavCurves.Select(c => c.SemaphoreId).Where(id => id >= 0).Distinct().Select(id => d.Semaphores.FirstOrDefault(s => s.SemaphoreId == (uint)id)).OfType<TruckLib.Models.Ppd.Semaphore>()
                 .Select(s => (s, resolved: s.Type is SemaphoreType.UseProfile ? world.ProfileSlotType(s.Profile.ToString(), s.SemaphoreId) : s.Type)).Where(x => x.resolved is SemaphoreType r && wanted.Contains(r)).ToList();
             if (hits.Count == 0) continue;
+            string path = world.DescriptorPath(p) ?? model;
+            if (descriptors.TryGetValue(path, out var seen)) descriptors[path] = (seen.count + 1, seen.example, seen.detail);
+            else descriptors[path] = (1, p.Uid, new
+            {
+                model,
+                nodes = d.Nodes.Select((n, k) => new
+                {
+                    node = k,
+                    input_curves = n.InputLines.Distinct().Where(c => c >= 0 && c < d.NavCurves.Count).Select(c => new {curve = c, small_vehicles_only = d.NavCurves[c].AllowedVehicles == AllowedVehicles.SmallVehicles,
+                        // Semaphore curves this entry curve leads to along NextLines; "small" when the way there or the curve is small-vehicle-only.
+                        reaches = Reaches(d, c).Select(x => new {curve = x.curve, semaphore_id = d.NavCurves[x.curve].SemaphoreId, small = x.small}).ToList()}).ToList(),
+                    output_curves = n.OutputLines.Distinct().Count(c => c >= 0 && c < d.NavCurves.Count),
+                }).Where(n => n.input_curves.Count > 0).ToList(),
+                semaphore_curves = d.NavCurves.Select((c, i) => (c, i)).Where(x => x.c.SemaphoreId >= 0).Select(x =>
+                {
+                    var s = d.Semaphores.FirstOrDefault(s => s.SemaphoreId == (uint)x.c.SemaphoreId);
+                    return new {curve = x.i, semaphore_id = x.c.SemaphoreId, type = s is null ? null : world.Resolve(s).ToString(), profile = s?.Profile.ToString(),
+                        small_vehicles_only = x.c.AllowedVehicles == AllowedVehicles.SmallVehicles, next = x.c.NextLines.Distinct().ToList(), length_m = Math.Round(x.c.Length, 2)};
+                }).ToList(),
+                semaphores = d.Semaphores.Select(s => new {semaphore_id = s.SemaphoreId, descriptor_type = s.Type.ToString(), type = world.Resolve(s).ToString(), profile = s.Profile.ToString()}).ToList(),
+            });
+            if (found.Count >= 40 || perModel.GetValueOrDefault(model) >= 3) continue;
             perModel[model] = perModel.GetValueOrDefault(model) + 1;
             found.Add(new {uid = p.Uid.ToString("x16"), model, descriptor = world.DescriptorPath(p), nodes_ros = p.Nodes.Select(x => R(x.Position.X, -x.Position.Z, x.Position.Y)).ToList(),
                 semaphores = hits.Select(x => new {semaphore_id = x.s.SemaphoreId, descriptor_type = x.s.Type.ToString(), type = x.resolved.ToString(), profile = x.s.Profile.ToString()}).ToList()});
         }
-        Console.WriteLine(JsonSerializer.Serialize(new {types = wanted.Select(x => x.ToString()), prefabs = found}, new JsonSerializerOptions {WriteIndented = true}));
+        Console.WriteLine(JsonSerializer.Serialize(new {types = wanted.Select(x => x.ToString()), prefabs = found,
+            descriptors = descriptors.OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => new {descriptor = x.Key, prefabs = x.Value.count, example = x.Value.example.ToString("x16"), detail = x.Value.detail}).ToList()},
+            new JsonSerializerOptions {WriteIndented = true}));
         return 0;
+    }
+    // Semaphore curves reachable from curve start (itself included); small: only through a small-vehicle-only curve.
+    static List<(int curve, bool small)> Reaches(PrefabDescriptor d, int start)
+    {
+        var best = new Dictionary<int, bool>();
+        var stack = new Stack<(int curve, bool small)>();stack.Push((start, false));
+        while (stack.Count > 0)
+        {
+            var (c, small) = stack.Pop();
+            if (c < 0 || c >= d.NavCurves.Count) continue;
+            small |= d.NavCurves[c].AllowedVehicles == AllowedVehicles.SmallVehicles;
+            if (best.TryGetValue(c, out var seen) && (!seen || small)) continue;
+            best[c] = small;
+            foreach (var next in d.NavCurves[c].NextLines.Distinct()) stack.Push((next, small));
+        }
+        return best.Where(x => d.NavCurves[x.Key].SemaphoreId >= 0).OrderBy(x => x.Key).Select(x => (x.Key, x.Value)).ToList();
     }
     static double[] R(params double[] v) => v.Select(x => Math.Round(x, 3)).ToArray();
     // The descriptor fields not printed above (FSM, intervals, cycle ...), as text.

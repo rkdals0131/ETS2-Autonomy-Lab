@@ -276,6 +276,7 @@ sealed class RoutePlanner(SdMap map)
                 item["entry_curves"] = new JsonArray(Enumerable.Range(edge.Inputs, edge.InputCount).Where(k => (map.Inputs[k].Flags & SdMap.ReachesExit) != 0).Select(k => (JsonNode)map.Inputs[k].Curve).ToArray());
                 item["turn_deg"] = R(edge.Turn);
                 if ((edge.Flags & SdMap.TrafficLight) != 0) item["traffic_light"] = true;
+                if (edge.Barrier != 0) item["barrier"] = ((TruckLib.Models.Ppd.SemaphoreType)edge.Barrier).ToString();
                 if ((edge.Flags & SdMap.Curveless) != 0) item["curveless"] = true;
             }
             items.Add(item);
@@ -690,7 +691,7 @@ static class RouteCli
             map.Write(copy);
             var again = SdMap.Read(copy);
             Check(again.Key == map.Key && again.Edges.Length == map.Edges.Length && again.Nodes.Length == map.Nodes.Length && again.Points.SequenceEqual(map.Points)
-                && again.Edges.Select(e => (e.From, e.To, e.Cost)).SequenceEqual(map.Edges.Select(e => (e.From, e.To, e.Cost))) && again.Companies.SequenceEqual(map.Companies), "cache round trip", new {bytes = new FileInfo(copy).Length});
+                && again.Edges.Select(e => (e.From, e.To, e.Cost, e.Flags, e.Barrier)).SequenceEqual(map.Edges.Select(e => (e.From, e.To, e.Cost, e.Flags, e.Barrier))) && again.Companies.SequenceEqual(map.Companies), "cache round trip", new {bytes = new FileInfo(copy).Length});
         }
         finally {File.Delete(copy);}
         // 2. Graph consistency: edge endpoints, polylines starting/ending at their nodes' side, costs.

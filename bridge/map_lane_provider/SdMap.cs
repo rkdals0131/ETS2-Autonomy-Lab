@@ -25,6 +25,7 @@ struct SdEdge
     public int Inputs, InputCount;      // prefab: navigation curves entering at From
     public int Curves, CurveCount;      // prefab: curves of every path from those inputs to To
     public int Flags;
+    public int Barrier;                 // prefab: resolved SemaphoreType of the first barrier on the path (0 = UseProfile: none)
 }
 // A prefab entry curve: start point, lateral offset (left of entry heading +) and whether it
 // reaches any exit / this edge's exit.
@@ -34,7 +35,15 @@ record SdPlace(string Name, string City, ulong Prefab, float X, float Y);
 
 sealed class SdMap
 {
-    public const int Format = 4;              // bump when the builder changes what it stores
+    public const int Format = 5;              // bump when the builder changes what it stores (5: SdEdge.Barrier, resolved semaphore types)
+    // Route cost of a semaphore on a prefab path (s, hand-chosen like the turn penalties). A
+    // traffic light: the expected wait. A toll gate (BarrierAutomatic, BarrierManualTimed): the
+    // truck stops at the booth every time; 20 s is the stop and restart from junction speed plus
+    // the barrier opening. A gas station barrier is the same stop (never on a through route, so
+    // it does not steer routes). A level crossing (BarrierDistanceActivated) is open unless a
+    // train comes: no penalty.
+    public const float LightPenalty = 10, StopBarrierPenalty = 20;
+    public static float BarrierPenalty(SemaphoreType type) => type is SemaphoreType.BarrierAutomatic or SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierGas ? StopBarrierPenalty : 0;
     public const int KindRoad = 0, KindPrefab = 1, KindOther = 2;
     public const int Reversed = 1, TrafficLight = 2, GpsAvoid = 4, Curveless = 8, Hidden = 16, NoLanes = 32;
     // Roads without AI lanes (depot and yard access): both directions on the reference line.
@@ -219,7 +228,8 @@ sealed class SdMap
         // Prefabs: every entry node to every exit its navigation curves reach (small-vehicle-only
         // curves excluded, as in the walker); a prefab without curves is crossed like the walker's
         // PassThrough, to its straightest other node.
-        int prefabs = 0, curveless = 0, ferries = 0, noDescriptor = 0;
+        int prefabs = 0, curveless = 0, ferries = 0, noDescriptor = 0, lights = 0, unresolved = 0;
+        var barriers = new Dictionary<SemaphoreType, int>();
         var roadSpeed = new Func<INode, Prefab, float>((node, prefab) =>
         {
             var other = node.ForwardItem?.Uid == prefab.Uid ? node.BackwardItem : node.ForwardItem;
@@ -297,12 +307,23 @@ sealed class SdMap
                         for (int j = line.Count == 0 ? 0 : 1; j <= steps; ++j) line.Add(view.Point(c, (float)j / steps));
                     }
                     double turn = SignedTurn(view.Direction(best.curves[0], 0), view.Direction(best.curves[^1], 1));
-                    bool light = best.curves.Any(c =>
+                    // Semaphores on the path's curves by their resolved type (World.Resolve, as the
+                    // walker's events): traffic lights, and the first barrier (toll, yard, gas
+                    // station, level crossing). Model-only, virtual and unresolved slots are neither.
+                    bool light = false;
+                    var barrier = SemaphoreType.UseProfile;
+                    foreach (var c in best.curves)
                     {
                         int id = d.NavCurves[c].SemaphoreId;
                         var s = id < 0 ? null : d.Semaphores.FirstOrDefault(x => x.SemaphoreId == (uint)id);
-                        return s is not null && s.Type is not (SemaphoreType.ModelOnly or SemaphoreType.TrafficLightVirtual);
-                    });
+                        if (s is null) continue;
+                        var type = world.Resolve(s);
+                        if (World.IsTrafficLight(type)) light = true;
+                        else if (World.IsBarrier(type)) {if (barrier == SemaphoreType.UseProfile) barrier = type;}
+                        else if (type == SemaphoreType.UseProfile) ++unresolved;
+                    }
+                    if (light) ++lights;
+                    if (barrier != SemaphoreType.UseProfile) barriers[barrier] = barriers.GetValueOrDefault(barrier) + 1;
                     float length = Length(line);
                     // Junction speed: the faster adjoining road, limited in a turn to 1.5 m/s^2 lateral
                     // on the radius the turn's curves imply.
@@ -313,14 +334,16 @@ sealed class SdMap
                     // right-hand traffic) waits more than turning off; a U-turn is the last resort.
                     double signed = prefab.LeftHandTraffic ? -turn : turn;
                     double penalty = Math.Abs(turn) > 150 ? 60 : signed > 45 ? 8 : signed < -45 ? 3 : 0;
-                    if (light) penalty += 10;
+                    if (light) penalty += LightPenalty;
+                    penalty += BarrierPenalty(barrier);
                     edges.Add(new SdEdge {Item = item, From = NodeOf(inNode), To = NodeOf(outNode), Length = length, Cost = (float)(length / speed + penalty), Speed = speed, Turn = (float)turn,
                         Geom = Polyline(line), GeomCount = line.Count, Inputs = firstInput, InputCount = entry.Length, Curves = firstCurve, CurveCount = curves.Count - firstCurve,
-                        Flags = light ? TrafficLight : 0});
+                        Flags = light ? TrafficLight : 0, Barrier = (int)barrier});
                 }
             }
         }
         log($"sdmap: {prefabs} prefabs ({curveless} curveless crossings, {ferries} ferry prefabs skipped, {noDescriptor} without descriptor) in {watch.ElapsedMilliseconds} ms");
+        log($"sdmap: prefab edges with a traffic light {lights}, with a barrier {string.Join(", ", barriers.OrderBy(x => x.Key).Select(x => $"{x.Key} {x.Value}"))}; {unresolved} curves with an unresolved profile slot");
         // Which item each node joins, for chaining edges.
         for (int i = 0; i < nodes.Count; ++i)
         {

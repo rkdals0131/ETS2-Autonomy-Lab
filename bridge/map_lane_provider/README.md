@@ -86,7 +86,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--audit-looks` | — | 지도 전체 sector를 읽고 road look별 차로 모델을 prefab 내비 곡선 끝점과 비교한 CSV를 쓰고 끝냄 |
 | `--dump-semaphores` | — | `<uid>[,<uid>...]`(16진). 그 prefab의 서술자 semaphore와 신호 곡선을 JSON으로 stdout에 쓰고 끝냄(아래 "신호 event의 지도 키"). 게임이 필요 없음. 지도 전체를 읽음(약 30 s) |
 | `--dump-semaphores-near` | — | `x,y,radius`(ROS world, m). 반경 안 node가 있는 prefab 중 semaphore가 있는 것을 같은 형식으로, 나머지 prefab은 uid·서술자·node만 씀. 위 옵션과 함께 써도 됨 |
-| `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(약 50 s) |
+| `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(`prefabs`). `descriptors`에는 그런 서술자 전부(개수 제한 없음)의 prefab 수, 예시 uid, node별 진입 곡선(소형차 전용 표시, 그 곡선에서 `NextLines`로 닿는 신호 곡선), 신호 곡선(`SemaphoreId`, 해석한 형식, 소형차 전용), 서술자 semaphore 목록이 있음(약 50 s) |
 
 지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). archive 확인과 road look 읽기는 시작할 때 약 2.3초입니다. prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다.
 
@@ -94,7 +94,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 
 JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`, `path_id`, `start_s`, `events`입니다. 점 좌표는 기존 ROS world와 같은 `[SCS X, -SCS Z]` 미터입니다. 약 1.5m 간격으로 실제 차로 곡선을 샘플링하며(조각 접합부의 0.5m 미만 중복점은 제거), 현재 위치의 차로 투영점에서 진행 방향으로 시작합니다. `start_s`는 `points[0]`의 경로 시작점 기준 누적 거리입니다. 한 번 실행은 `revision`·`path_id` 1, `start_s` 0입니다.
 
-`events`(추가 필드)는 `[{"type": "traffic_light" | "toll_gate", "s": 경로 누적 거리, "prefab": ..., "semaphore": ..., ...}]`입니다. `s`는 `start_s`와 같은 기준이며, 그 semaphore가 걸린 첫 곡선의 시작점(정지선 부근)입니다. 뒤의 필드는 아래 "신호 event의 지도 키"에 있습니다. follow에서는 버린 점보다 앞의 event를 함께 버립니다. 기존 소비자는 이 필드를 무시해도 됩니다.
+`events`(추가 필드)는 `[{"type": "traffic_light" | "toll_gate", "s": 경로 누적 거리, "prefab": ..., "semaphore": ..., ..., "s_locator": ...}]`입니다. `s`는 `start_s`와 같은 기준이며, 그 semaphore가 걸린 첫 곡선의 시작점(정지선 부근)입니다. `s_locator`는 그 semaphore의 locator(차단기·신호등 자체)가 따라가는 경로에 투영되는 누적 거리입니다. 뒤의 필드는 아래 "신호 event의 지도 키"에 있습니다. follow에서는 버린 점보다 앞의 event를 함께 버립니다. 기존 소비자는 이 필드를 무시해도 됩니다.
 
 ### 신호 event의 지도 키 (2026-11-30)
 
@@ -102,7 +102,7 @@ JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`,
 
 ```json
 {"type": "traffic_light", "s": 10.87, "prefab": "57be2c3c76b0001", "semaphore": 0,
- "semaphore_type": "TrafficLightMinor", "descriptor_type": "UseProfile", "profile": "cr_1x1"}
+ "semaphore_type": "TrafficLightMinor", "descriptor_type": "UseProfile", "profile": "cr_1x1", "s_locator": 11.87}
 ```
 
 | 필드 | 뜻 |
@@ -113,12 +113,21 @@ JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`,
 | `semaphore_type` | 해석한 형식(TruckLib `SemaphoreType` 이름). `UseProfile`이면 그 profile(`/def/world/semaphore_profile*.sii`)의 `type[SemaphoreId]` 칸(예: `traffic_light_minor` → `TrafficLightMinor`, `barrier_automatic` → `BarrierAutomatic`)입니다. 게임 메모리 항목의 둘째 u32가 이 값입니다(3 = Minor, 4 = Major) |
 | `descriptor_type` | 서술자에 적힌 형식 그대로(대개 `UseProfile`) |
 | `profile` | semaphore profile 이름 |
+| `s_locator` | 그 `SemaphoreId`의 locator(차단기 축·신호등 기둥)가 따라가는 경로에 투영되는 누적 거리(2026-11-30 추가). 아래 참고 |
+
+**`s_locator`(2026-11-30).** `s`는 semaphore가 걸린 첫 곡선의 시작점이라 차단기보다 앞입니다. 정지 위치는 차단기 자체를 기준으로 정해야 해서 locator의 투영점을 함께 냅니다. 투영은 그 prefab 안의 경로 점(합류 단차 흡수 뒤)에 하고, locator가 첫 점보다 뒤에 있으면 첫 구간의 연장선에 합니다(그래서 `s`보다 작을 수 있음). 한 `SemaphoreId`에 locator가 여럿이면 경로에 가장 가까운 것을 씁니다. 신호등은 locator -Z 축(통제하는 진행 방향)이 경로 방향과 60° 안인 것만 봅니다. 마주 오는 진입로가 같은 신호 단계(같은 번호)를 쓰는 교차로가 있어서입니다(`un_cross_1-1_t_1-1`의 번호 0은 locator 9개가 양쪽 진입로에 있음). 맞는 것이 없으면 방향을 보지 않습니다. locator가 없으면 필드를 내지 않습니다. stderr의 `locator ... m after the event, ... m beside the path` 줄에 차이와 옆 거리가 있습니다.
+
+- ✔ 톨게이트 `tollgate_big_01_fr`(`4df141890370001`): 동쪽 방향 왼쪽 차로 `s` 149.11 → `s_locator` 151.84(번호 10 `BarrierAutomatic`, 경로 옆 2.27 m), 오른쪽 차로 149.44 → 152.10(번호 1 `BarrierManualTimed`, 3.36 m), 서쪽 방향 두 차로 모두 번호 6, 차이 4.80 m(2.56 m). 차단기 축은 부스 곡선 시작에서 2.7–4.8 m 뒤, 차로 옆 2.3–3.4 m입니다.
+- ✔ 철도 건널목(`look6-fwd`, 번호 0 `BarrierDistanceActivated`): 차이 7.50 m, 옆 2.25 m.
+- ✔ 신호등(저장 snapshot 경로의 `traffic_light` event 34개): 차이 −0.11–1.65 m입니다. 독일·발트·동유럽 교차로는 0–1.65 m(기둥이 정지선 부근, 옆 3.6–7.9 m), 북유럽 `un_*` 교차로는 0–1 m(옆 3.5 m)입니다. 방향을 보지 않던 첫 구현은 `un_14009`·`un_14004`에서 맞은편 진입로 기둥을 골라 35.4–36.5 m를 냈습니다.
 
 - event는 경로 위 (prefab, `SemaphoreId`)마다 하나입니다. 2026-11-30 전에는 prefab·`type`마다 하나(그 형식의 첫 곡선)였습니다. 한 교차로에서 경로 곡선에 다른 semaphore가 둘 걸리면 이제 event가 둘입니다.
 - 걸러 내기와 `toll_gate` 판정도 해석한 형식으로 합니다. 그래서 `UseProfile` 톨게이트(`ab_toll`, 칸 `barrier_automatic`)와 철도 건널목(`crossing`, 칸 `barrier_distance`)은 예전 `traffic_light`에서 `toll_gate`가 됐고, 칸이 `model_only`·`traffic_light_virtual`인 semaphore는 event를 내지 않습니다. 칸 이름은 형식 이름을 snake_case로 쓴 것이고, `barrier_distance`(→ `BarrierDistanceActivated`)와 `barrier_manual`(→ `BarrierManualTimed`)만 다릅니다. profile이나 칸을 찾지 못하면 event는 그대로 내고 `semaphore_type`은 `UseProfile`, `type`은 `traffic_light`입니다.
 - ✔ 톨게이트: `tollgate_big_01_fr` 두 곳(`4df1ca296570001`, `4df141890370001`)으로 가는 차로에서 `{"type": "toll_gate", "semaphore": 10, "semaphore_type": "BarrierAutomatic", "descriptor_type": "UseProfile", "profile": "ab_toll"}`가 나왔습니다. 수정 전 빌드는 같은 `s`에 `traffic_light`를 냈습니다. △ 톨게이트·건널목 semaphore가 게임 메모리에서 같은 번호인지는 확인하지 않았습니다(덤프에 없음). 건널목 profile에는 `id_map[]`(칸 → 번호)가 있어 다를 수 있습니다.
-- △ scene 파일의 `signals`와 SD 지도의 신호등 표시(`traffic_light`, 10 s 벌점)는 아직 서술자 형식과 profile 전체로 판정합니다. 그래서 SD 지도는 톨게이트·주유소·건널목 차단기도 신호등으로 셉니다.
+- scene 파일의 `signals`와 SD 지도의 신호등·차단기 표시도 2026-11-30부터 같은 해석 형식으로 판정합니다(아래 "주변 지도(scene)", "캐시(SD 지도)").
+- △ 칸을 찾지 못한 `UseProfile` semaphore를 차로 event는 여전히 `traffic_light`로 냅니다. 그런데 톨게이트의 칸 없는 번호가 많습니다. `ab_toll` 칸은 0–10뿐인데 `tollgate_big_01_fr`의 부스 곡선은 번호 11·15·16·19도 씁니다. 그래서 트럭이 그런 곡선을 고르면 톨게이트 안에서 `semaphore_type: "UseProfile"`인 `traffic_light` event가 나옵니다. 아래 비교의 경로 31개에서는 나오지 않았습니다(walker가 칸 있는 부스를 골랐음). 지도 전체에서 칸 없는 번호가 걸린 prefab 경로 곡선은 738개입니다(SD 지도 만들 때 센 값). 게임 메모리에 이 번호의 semaphore가 있는지는 확인하지 않았습니다(신호 교차로의 칸 없는 번호는 메모리에 없었음, 위).
 - 이 두 event 형식을 읽는 ROS 노드는 아직 없습니다(판단 계층은 `route_lane_mismatch`만 읽음). semaphore가 없는 경로의 차로 파일은 예전과 바이트 단위로 같습니다.
+- ✔ 2026-11-30 `s_locator` 추가 뒤 커밋 f93f557 빌드와 비교(한 번 실행 3 km, 저장 snapshot 27개와 톨게이트 앞 snapshot 4개): semaphore가 없는 14개는 바이트 단위로 같았습니다. event가 있는 17개는 `events` 밖의 모든 필드가 같고, event의 `type`·`s`·`prefab`·`semaphore`·`semaphore_type`도 같았으며 `s_locator`만 붙었습니다.
 - ✔ 수정 전 빌드와 비교(한 번 실행 3 km, 저장 snapshot 27개와 2026-11-30 트럭 위치 snapshot 2개, 그중 동쪽 방향 1개는 두 빌드 모두 차로 없음): 경로에 semaphore가 없는 14개는 바이트 단위로 같았습니다. 신호 event가 있는 14개는 점·`end_reason` 등이 같고 event의 `type`·`s`도 같았으며 키 필드만 붙었습니다. 예외는 건널목을 지나는 1개(`look6-fwd`)로, 같은 `s`의 `traffic_light`가 `toll_gate`(`BarrierDistanceActivated`)가 됐습니다. 이 31개에서는 새 규칙(번호마다 event)으로 event 수가 는 경로가 없었습니다.
 - 메모리 덤프와 비교: `--dump-semaphores-near`로 지도 쪽을 쓰고 `research/semaphore_map_check.py <지도 덤프>`로 가장 최근 `research/live/*/world-*.json`과 비교합니다(결과는 덤프 옆 `semaphore-map-check.json`).
 - ✔ 2026-11-30 프랑스 도시 교차로 prefab 5개(`fr_r1_x_r1(_t)_narrow`, `fr_r2_x_r1(_t)_narrow`), 메모리 semaphore 18개: 18개 모두 같은 `SemaphoreId`의 locator와 0.01 m 안, 회전도 같았습니다(|q·q| 1.000). 목록 순번 가설은 1개만 맞았고, 17개는 순번과 `SemaphoreId`가 달라 두 가설을 가릅니다. 메모리 배열 순서는 서술자 목록 순서이고, 둘째 u32는 18개 모두 profile 칸 형식 값과 같았습니다.
@@ -148,13 +157,15 @@ follow는 Foxglove 표시용으로 트럭 주변 `--scene-radius-m`(기본 180 m
 - **Road**(양방향 모두): 차로 모델(위 "차로 위치")의 주행 차로마다 중심 ± 폭/2를 경계로 두고, 이웃 차로의 마주 보는 경계가 0.75 m 안이면 한 선으로 합칩니다. `lane`은 같은 방향 차로 사이, `centre`는 반대 방향 사이, `edge`는 그 밖(도로 바깥 가장자리, 중앙분리대 양쪽)입니다. 철도·트램 궤도 차로와 차로가 없는 look(보도)은 그리지 않습니다.
 - **prefab**(교차로·회전교차로·램프 조각 등): 내비 곡선(소형차 전용 제외)을 `junction` 선으로 냅니다. prefab 안의 도로 경계는 내지 않습니다(아래 한계).
 - 선은 약 2 m 간격으로 샘플링하고 반경 안의 연속 구간만 냅니다. `s0`는 첫 점의 그 선(Road·곡선 하나) 시작부터의 거리로, 점선 무늬를 땅에 고정하는 데 씁니다.
-- **신호등**: prefab 서술자의 semaphore 중 신호등 type이거나, profile(`/def/world/semaphore_profile*.sii`)에 `traffic_light*` 칸이 있는 것만 냅니다. 차단기(톨게이트·회사 부지), 주유소(`gas_*`), 철도 건널목(`crossing*`), 논리 전용(virtual)은 뺍니다. 지면 평면 1 m 안의 locator(기둥 밑동과 그 등)는 하나로 합칩니다. `position`의 z는 가장 가까운 내비 곡선 점의 높이(지면), `height_m`은 그 위 가장 높은 등의 높이입니다(0은 지면에 놓인 기둥 모델, 약 1.9 m는 기둥 등, 4.5 m 이상은 차로 위 가로대 등). `heading`은 locator의 -Z 축으로, 그 신호가 통제하는 교통의 진행 방향입니다(등은 반대쪽을 봅니다). ✔ 독일 신호 교차로 3곳에서 각 진입로의 오른쪽 정지선 부근에 진행 방향으로 나왔습니다.
+- **신호등**: prefab 서술자의 semaphore locator마다 그 locator의 해석한 형식으로 정합니다(2026-11-30, 위 "신호 event의 지도 키"와 같은 해석). 명시 신호등 형식이거나 `UseProfile`의 profile(`/def/world/semaphore_profile*.sii`) 칸 `type[SemaphoreId]`가 `traffic_light*`이면 냅니다. 논리 없는 등 머리도 냅니다. 칸이 없는 번호의 `UseProfile` locator와 명시 `ModelOnly` locator는 그 profile에 `traffic_light*` 칸이 있을 때만 냅니다(신호 교차로의 가로대 등·보조 기둥 등; 독일 `ger_r1_x_r1_t_narrow_tmpl`의 번호 10·15·17). 차단기(톨게이트·회사 부지·주유소·건널목), `model_only` 칸, 논리 전용(virtual), 신호등 칸이 없는 profile의 칸 없는 번호(톨게이트 부스)는 뺍니다. 2026-11-30 전에는 profile에 `traffic_light*` 칸이 하나라도 있으면 그 profile의 `UseProfile`·`ModelOnly` locator를 모두 냈습니다. 지면 평면 1 m 안의 locator(기둥 밑동과 그 등)는 하나로 합칩니다. `position`의 z는 가장 가까운 내비 곡선 점의 높이(지면), `height_m`은 그 위 가장 높은 등의 높이입니다(0은 지면에 놓인 기둥 모델, 약 1.9 m는 기둥 등, 4.5 m 이상은 차로 위 가로대 등). `heading`은 locator의 -Z 축으로, 그 신호가 통제하는 교통의 진행 방향입니다(등은 반대쪽을 봅니다). ✔ 독일 신호 교차로 3곳에서 각 진입로의 오른쪽 정지선 부근에 진행 방향으로 나왔습니다.
 - **신호 상태는 없습니다.** 게임 SDK가 신호등 상태를 내보내지 않으므로 위치와 방향만 냅니다.
 - 타이밍: 매 주기(0.5 s) 계산하고, 트럭이 반경의 1/10(기본 18 m) 넘게 움직였거나 반경 안 item이 바뀌었을 때만 파일을 원자적으로 교체합니다(`revision` 1씩 증가). 넓게 쓰는 이유: hud는 파일이 바뀔 때만 읽고 매 프레임 트럭 앞 `scene_ahead_m`(50 m) 지점 주변 `scene_view_m`(70 m)만 그리므로(앞 120 m, 뒤 20 m), 다음 교체까지 트럭이 움직여도 주변이 비지 않습니다. 2026-10-22 전에는 반경 40 m를 트럭 위치 중심으로 쓰고 hud가 0.5 s마다 통째로 그려서, 90 km/h에서 앞쪽이 약 15–27 m만 나왔습니다. Road·prefab마다 형상을 캐시하므로 보통 주기는 2 ms 안팎입니다. 처음 보는 prefab 모델의 서술자를 읽는 주기, 지도 재오픈 뒤 색인을 다시 만드는 주기는 30–50 ms, 시작 첫 주기는 0.1–0.5 s입니다. 30 ms를 넘은 주기는 stderr에 `scene: ...` 줄로 남깁니다. 상태 줄에는 `scene_written`·`scene_ms`·`scene_items`가 붙습니다.
 - scene 실패는 차로 파일에 영향을 주지 않습니다. scene은 차로 추종과 따로 계산하므로 지도 차로 밖(회사 부지 등)에서도 나옵니다.
 - ✔ 2026-10-21 오프라인 재생(`--snapshot -`): 고속도로 기록 주행 80 s(161주기), 독일 일반도로 8 km(신호 교차로 포함, 1001주기), 북유럽 도시 8 km(1001주기). 보통 주기 중앙값 1.5–2.5 ms, p95 2.6–8.7 ms(같은 PC에서 MATLAB이 돌던 중). 따라가는 차로를 가로지르는 경계는 확인한 1,965주기 중 1,902주기에서 차로 중심 ±폭/2와 0.05 m 안(대부분 0.02 m 안)이었습니다. 나머지는 트럭이 prefab 안에 있거나(경계 없음) 따라가는 차로가 look 전환 단차를 흡수하는 S자 구간입니다. 파일 크기는 중앙값 3–7 KB, 최대 16 KB(점 613개)입니다(반경 40 m 때).
 - ✔ 2026-10-22 반경 120 m 오프라인 재생(고속도로 기록 1040주기, 90 km/h, 실시간 0.5 s): 매 위치에서 그 전 주기까지 쓴 파일이 트럭 주변 60 m를 모두 덮었습니다(최소 60 m; 같은 재생에서 예전 40 m는 27.5 m, hud의 0.5 s 읽기 지연 제외). 주기 중앙값 2.0 ms·p95 3.1 ms(40 m: 1.5·2.3 ms), 파일 중앙값 25 KB·최대 89 KB입니다. 반경 안 item이 자주 바뀌어 교체는 거의 매 주기입니다.
 - ✔ 2026-10-22 반경 180 m 같은 재생(실시간 대기 없이, 게임 실행 중): 그 전 주기까지 쓴 파일이 트럭 앞 50 m 지점 주변 70 m를 매 위치에서 덮었습니다(여유 최소 35 m, 90 km/h 0.5 s 지연 12.5 m보다 큼). 교체 718/1040회, 주기 중앙값 2.8 ms·p95 13.9 ms, 파일 중앙값 44 KB·최대 153 KB입니다.
+- ✔ 2026-11-30 locator별 판정, 커밋 f93f557 빌드와 비교(`--follow --snapshot -`, 위 차로 비교 경로 31개를 300 m마다 놓은 위치 237곳, 그중 반경 안에 신호가 있는 곳 51곳, 톨게이트 `tollgate_big_01_fr` 앞 포함): 237곳 모두 `signals`와 `lines`가 같았습니다(신호 439개). 톨게이트에서는 두 빌드 모두 신호를 내지 않았습니다(`ab_toll`에 신호등 칸이 없음).
+- ✔ 바뀌는 것은 신호 profile의 `model_only` 칸 locator뿐입니다. `--dump-semaphores-find`로 지도 전체 서술자 485개(prefab 6,855개)를 보면, 신호등 칸과 차단기 칸을 함께 가진 profile은 없습니다. 신호 profile 안에서 신호등이 아닌 칸은 `cr_1x1`·`cr_2x1`·`cr_1x2`의 `model_only`(prefab 388개)뿐입니다. 그 예 두 곳에서 그 locator만 빠졌습니다(`221989839f70135` 신호 4 → 3, 교차로 모서리의 홀로 선 locator; `255831b48d860001` 주변 31 → 29). `cr_1x1`의 `model[4]`는 빈 문자열입니다. △ 게임 화면에 그 자리 등이 보이는지는 확인하지 않았습니다.
 
 한계: 교차로·램프 prefab 안의 도로 가장자리는 없습니다(서술자의 지도용 `MapPoints`로 만들 수 있지만 단순하지 않아 하지 않았습니다). 내비 곡선이 없는 prefab(건널목·다리 조각 등) 구간에서는 선이 끊깁니다. look 전환에서 차로 위치가 바뀌는 곳은 경계도 계단처럼 끊깁니다(차로 기준선만 S자로 흡수). 경계는 AI 차로 격자(4.5 m, 좁은 길 3 m) 기준이라 실제 노면 도색과 폭이 다를 수 있고, 점선·실선 구분은 지도에 없어 종류(`lane`/`centre`/`edge`)로만 나눕니다. Road 위 신호등(prefab 밖)과 신호 상태는 내지 않습니다.
 
@@ -212,7 +223,9 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 
 - **그래프**: 정점은 item 통과 하나입니다. 도로는 진행 방향마다(주행 차로가 그 방향에 있을 때) 하나, prefab은 진입 node → 출구 node마다 하나(내비 곡선 경로가 있을 때, 소형차 전용 곡선 제외, 같은 node로 돌아오는 출구 제외)입니다. 통과는 출구 node에서 그 node 반대편 item의 통과로 이어집니다(walker의 한 걸음과 같은 연결). 내비 곡선 없는 prefab(건널목·다리 조각 등)은 walker의 PassThrough처럼 진입 node마다 가장 곧은 node 하나로 건넙니다(60°·200 m 이내). 페리 prefab은 통과를 만들지 않습니다.
 - **통과마다 저장**: 길이, 비용(초), 속도, 진입→출구 방향 변화(`turn_deg`, 왼쪽 +), 폴리라인(도로: 그 방향 주행 차로들의 중심선, prefab: 가장 짧은 곡선 경로; `--sdmap-step-m` 간격, 기본 10 m), 도로의 진행 방향 차로 수와 왼쪽부터 순위별 차로 양 끝점, prefab의 진입 곡선(시작점·왼쪽 오프셋·출구 도달 여부)과 이 출구로 가는 모든 경로의 곡선 번호. 회사(company·city 토큰, depot prefab, 위치) 807개와 도시 구역 463개도 넣습니다.
-- **속도·비용**: 주행 차로의 traffic lane 종류로 속도를 정합니다(motorway 85, expressway 80, local 65, slow_road 등 55, no_vehicles 30 km/h; 도로 가운데가 지도의 도시 구역(CityArea 사각형, node에서 폭·높이만큼) 안이면 최대 45 km/h). prefab은 붙은 도로 중 빠른 쪽 속도이고, 꺾이면 곡선 길이와 방향 변화로 구한 반경에서 횡가속 1.5 m/s²로 제한합니다. 벌점은 우측통행 기준 좌회전(45° 초과) 8 s, 우회전 3 s, U턴(150° 초과) 60 s, 신호등이 있는 곡선 10 s입니다(좌측통행 prefab은 좌우를 바꿈). 게임 GPS가 피하는 도로(`GpsAvoid`)는 시간 3배입니다. 이 값들은 손으로 정했고 게임 GPS 비용과 맞춘 것이 아닙니다.
+- **속도·비용**: 주행 차로의 traffic lane 종류로 속도를 정합니다(motorway 85, expressway 80, local 65, slow_road 등 55, no_vehicles 30 km/h; 도로 가운데가 지도의 도시 구역(CityArea 사각형, node에서 폭·높이만큼) 안이면 최대 45 km/h). prefab은 붙은 도로 중 빠른 쪽 속도이고, 꺾이면 곡선 길이와 방향 변화로 구한 반경에서 횡가속 1.5 m/s²로 제한합니다. 벌점은 우측통행 기준 좌회전(45° 초과) 8 s, 우회전 3 s, U턴(150° 초과) 60 s, 신호등이 있는 곡선 10 s(`SdMap.LightPenalty`), 톨게이트·주유소 차단기 20 s(`SdMap.StopBarrierPenalty`), 철도 건널목 차단기 0 s입니다(좌측통행 prefab은 좌우를 바꿈). 게임 GPS가 피하는 도로(`GpsAvoid`)는 시간 3배입니다. 이 값들은 손으로 정했고 게임 GPS 비용과 맞춘 것이 아닙니다.
+- **신호등·차단기**(형식 5, 2026-11-30): prefab 통과의 가장 짧은 곡선 경로에 걸린 semaphore를 차로 event와 같은 해석 형식(`UseProfile`은 profile 칸)으로 나눕니다. 신호등 형식이면 `TrafficLight` 표시와 10 s, 차단기 형식이면 첫 차단기의 형식을 통과에 저장합니다(`SdEdge.Barrier`). 톨게이트(`BarrierAutomatic`·`BarrierManualTimed`)는 트럭이 매번 부스에서 섭니다. 20 s는 교차로 속도에서 서고 다시 출발하는 손실에 차단기가 열리는 몇 초를 더한 값입니다. 주유소 차단기(`BarrierGas`)도 같은 정지라 20 s지만 통과 경로에 없어 경로 선택을 바꾸지 않습니다. 건널목(`BarrierDistanceActivated`)은 열차가 올 때만 닫혀 0 s입니다. `model_only`·virtual 칸과 칸을 찾지 못한 번호는 둘 다 아닙니다. 2026-11-30 전에는 명시 `ModelOnly`·`TrafficLightVirtual`이 아닌 모든 semaphore를 신호등으로 세어 톨게이트·주유소·건널목도 10 s였습니다.
+- ✔ 형식 5 캐시(1.62.3.3, 지도 DLC 3개): prefab 통과 중 신호등 32,581개, 차단기 `BarrierGas` 565, `BarrierDistanceActivated` 387, `BarrierManualTimed` 134, `BarrierAutomatic` 89개입니다. 칸을 찾지 못한 번호가 걸린 곡선은 738개입니다. 만들기 83.5 s, 68.8 MB(통과 289,741, 점 2,760,746), 읽기 120 ms였습니다. `--route-selftest` 11항목이 모두 통과했습니다(캐시 왕복 검사는 `Flags`·`Barrier`도 비교).
 - **형식**: 이진 파일 하나입니다. 머리(형식 번호, 키, 간격) 뒤에 노드·item·통과·폴리라인 점·차로 끝점·진입 곡선·곡선 번호를 고정 크기 구조체 배열 그대로(리틀 엔디언) 쓰고, 회사·도시 표를 붙입니다. 읽기는 블록 복사뿐이라 65 MB를 55–73 ms에 읽습니다. 같은 내용을 JSON으로 쓰면 몇 배 크고 파싱에 수 초가 걸려서 이진으로 했습니다. 압축은 하지 않았습니다(읽기 시간이 늘어남).
 - **키·재생성**: 캐시 키는 형식 번호, 폴리라인 간격, 게임 실행 파일 버전, `def.scs`·`base_map.scs`와 지도·월드 정의를 가진 `dlc_*.scs`의 이름·크기·수정 시각입니다. 게임 업데이트나 지도 DLC 설치·제거로 키가 바뀌면 다음 실행에서 자동으로 다시 만듭니다(`--sdmap-build`는 강제). 기본 위치는 빌드 폴더의 `sdmap-cache.bin`(`--sdmap-cache`로 변경)입니다. 키 계산은 DLC archive를 열어 보므로 0.25–0.55 s 걸립니다.
 - ✔ 측정(2026-10-22, 1.61.1.9, 지도 DLC 3개): 486 sector, node 156,940, item 134,518(도로 102,871, prefab 31,647), 통과 278,785. 도시 구역 안 도로 13,175개. 10 m 간격: 만들기 72 s(지도 열기 32 s 포함; 다른 재생과 함께 돌 때 87–97 s), 메모리 최대 작업 집합 2.0 GB(프로세스 측정; 처음 빌드 중 tasklist로는 4.0 GB를 봄), 파일 65.5 MB(점 2,664,378), 읽기 55–73 ms. 25 m 간격: 만들기 78 s, 51.2 MB(점 1,473,112), 읽기 60 ms.
@@ -242,7 +255,7 @@ follow는 매 주기 placement를 기준선에 투영합니다.
  "start": [x, y], "goal": [x, y], "length_m": 10686.3, "eta_s": 734.1,
  "items": [{"kind": "road" | "prefab" | "gap", "uid": "16진", "entry_node": "16진", "exit_node": "16진",
             "exit_curves": [0, 2], "lanes_ok": [1], "s_start_m": 0, "length_m": 64.3,
-            "lanes": 2, "entry_curves": [3], "turn_deg": -90.0, "traffic_light": true, "curveless": true}, ...],
+            "lanes": 2, "entry_curves": [3], "turn_deg": -90.0, "traffic_light": true, "barrier": "BarrierAutomatic", "curveless": true}, ...],
  "polyline": [[x, y, z], ...]}
 ```
 
@@ -259,7 +272,7 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 | `s_start_m`, `length_m` | 경로 시작부터 그 item까지, 그 item 안에서 경로가 지나는 길이(첫·끝 item은 일부) |
 | `lanes` | 도로: 진행 방향 차로 수(B·보강만) |
 | `entry_curves` | prefab: 경로 출구에 닿는 진입 곡선 번호(B·보강만) |
-| `turn_deg`, `traffic_light`, `curveless` | prefab: 진입→출구 방향 변화(왼쪽 +), 신호등 곡선 여부, 곡선 없는 prefab(B만) |
+| `turn_deg`, `traffic_light`, `barrier`, `curveless` | prefab: 진입→출구 방향 변화(왼쪽 +), 신호등 곡선 여부(해석 형식이 신호등일 때만), 경로 곡선의 첫 차단기 해석 형식(`BarrierAutomatic`·`BarrierManualTimed`·`BarrierGas`·`BarrierDistanceActivated`, 2026-11-30), 곡선 없는 prefab(B만) |
 | `forward`, `game_distance_m`, `game_time_s`, `unavailable` | A만(위 절). 읽는 쪽은 모르는 필드를 무시합니다 |
 | `enriched` | `--enrich-route`가 채운 파일이면 `"sdmap"` |
 | `polyline` | ROS world `[x, y, z]`. B: 도로는 진행 방향 차로들의 중심선, prefab은 곡선(차로 중심에서 최대 차로 폭 절반 남짓 떨어짐), 간격은 캐시 간격. A: node 위치 |
@@ -298,6 +311,7 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 - ✔ **walker `--route`, SD 경로**(10.70 km, prefab 48개, 탐색 6.7 ms): 차로 점의 91.6%가 경로 10 m 안이었고(출구 선택 41번, `route_turn` 4번), `route_lane_mismatch`가 두 번 나왔습니다. 10,220 m는 우회전 출구가 오른쪽 차로에서만 닿는 곳(`lanes_ok` [1], `lane` 0)으로 계획 파일의 직전 도로 `lanes_ok`도 [1]이었습니다. 7,957 m는 차로가 늘어나는 prefab 바로 뒤의 분기 prefab(`2f99e818068740a7`, `lanes_ok` [2])이라 계획 파일의 도로 `lanes_ok`에는 나타나지 않았습니다(아래 한계). walker는 거기서 기본 출구로 갔다가 경로로 돌아왔습니다.
 - ✔ **follow 가상 주행**(위 두 경로의 차로를 주기당 12.5 m로 재생): 차로 재시작(reset)이 게임 경로 4 → 1번, SD 경로 5 → 1번(처음 시작만)으로 줄었고(SD 경로는 mismatch 2번 포함), 앞 300 m 차로가 실제 지나간 길과 맞은 비율이 89.9 → 96.1%, 94.6 → 96.0%였습니다.
 - ✔ **`--route` 없을 때 동일성**(main 4dca51c 빌드와 비교): poses_f 1,040주기(revision 33), bag2 161주기(6), lcc_bag 440주기(12, 실시간 속도)에서 차로 파일이 모든 revision에서 바이트 단위로 같았고, 상태 줄도 시간 필드를 빼고 같았습니다. lcc_bag를 대기 없이 재생하면 `path_id`만 달라지는데, main 빌드끼리도 똑같이 달라집니다(옆 차로 재시도가 2 s 벽시계 기준).
+- ✔ **신호등·차단기 표시**(2026-11-30, 형식 5 캐시와 커밋 f93f557 빌드의 형식 4 캐시 비교): 톨게이트 `tollgate_big_01_fr`(`4df141890370001`)를 동쪽으로 지나는 경로(346.7 m)는 그 prefab 항목이 예전 `traffic_light: true`에서 `barrier: "BarrierAutomatic"`(`traffic_light` 없음)이 됐고, 예상 시간이 24.68 → 34.68 s입니다(신호 10 s 빠지고 차단기 20 s). 서쪽 방향은 `BarrierManualTimed`입니다. 독일 신호 교차로 3곳을 지나는 경로(2,998 m, `2935de11a02e89`·`2bc02a5c438d0051`·`2bc02a5cd44d002d`)는 두 빌드 모두 세 prefab에 `traffic_light: true`였고 예상 시간도 199.3 s로 같았습니다.
 - ✔ **작업 목적지**: snapshot의 `configs.job`(itcc, ostrava)으로 47.6 km(24 ms), `--job eco,marseille`로 67.5 km(40 ms) 경로를 냈습니다. △ 실제 게임의 job 구성 읽기(파이프 `configs`)는 job이 있는 상태에서 해 보지 않았습니다.
 
 ### 한계
