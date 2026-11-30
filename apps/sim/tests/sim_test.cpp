@@ -142,32 +142,68 @@ void AccFollowsASemiToItsTrailer() {
 }
 
 // A change left on an empty road: the request starts (lane_change_request.hpp, after the 3 s of
-// the assistance's own signal), merges and ends in the left lane.
+// the assistance's own signal), merges and ends in the left lane. The wish is held until the truck
+// moves over, then keep: one lane. Held on past the change (P1-1, 4abed52: a reason other than the
+// driver's signal that still wants the same side once the truck follows the new lane and the lever
+// is off), the state machine signals again with a full signal time and the truck crosses a second
+// lane; on the leftmost lane the held wish has no lane left (Abort) until keep.
 void ChangeLeftExecutes() {
-    sim::Sim env;env.reset(3,empty_road(3,0,80));
-    CHECK(env.mask()[sim::ChangeLeft]);
-    CHECK(!env.mask()[sim::ChangeRight]);           // no lane to the right of lane 0
-    env.step(sim::ChangeLeft);
-    double started=-1,done=-1;
-    for(int k=0;k<20;++k) {
-        env.apply(sim::ChangeLeft);                 // the wish, repeated at each decision (docs/38)
-        for(int f=0;f<50;++f) {
-            env.control_step();
-            if(started<0 && env.lane_change().changing) started=env.time();
-            if(started>=0 && done<0 && !env.lane_change().changing) done=env.time();
+    using F=planning::LaneChangeFsm;
+    // The executor's changes, by the control frame: start and end times.
+    struct Changes {std::vector<double> started,done;bool was=false;};
+    const auto frames=[](sim::Sim& env,int action,int seconds,Changes& c) {
+        for(int k=0;k<seconds;++k) {
+            env.apply(action);                      // the wish, repeated at each decision (docs/38)
+            for(int f=0;f<50;++f) {
+                env.control_step();
+                const bool now=env.lane_change().changing!=0;
+                if(now && !c.was) c.started.push_back(env.time());
+                if(!now && c.was) c.done.push_back(env.time());
+                c.was=now;
+            }
         }
+    };
+    {
+        sim::Sim env;env.reset(3,empty_road(3,0,80));
+        CHECK(env.mask()[sim::ChangeLeft]);
+        CHECK(!env.mask()[sim::ChangeRight]);       // no lane to the right of lane 0
+        Changes c;int held=0;
+        while(c.started.empty() && held<10) {frames(env,sim::ChangeLeft,1,c);++held;}
+        frames(env,sim::Keep,15,c);                 // moving over: keep, the change finishes
+        env.step(sim::Keep);
+        const auto& m=env.metrics();
+        const double started=c.started.empty()?-1:c.started[0],done=c.done.empty()?-1:c.done[0];
+        std::printf("one lane: held %d s, started at %.2f s, merged at %.2f s (%.2f s), lane %d, offset %.3f m, state %s, mask left %d right %d\n",held,started,done,
+                    done-started,env.lane_index(),env.ego().d-4.5,F::names[env.context().fsm.state()],env.mask()[sim::ChangeLeft],env.mask()[sim::ChangeRight]);
+        CHECK(started>=3 && started<3.5);
+        CHECK(done>started+4);
+        CHECK(env.lane_index()==1);
+        CHECK_NEAR(env.ego().d,4.5,.01);
+        CHECK(m.lane_changes_started==1 && m.lane_changes_done==1 && m.lane_changes_interrupted==0);
+        CHECK(env.context().fsm.state()==F::Idle);
+        CHECK(env.mask()[sim::ChangeLeft] && env.mask()[sim::ChangeRight]);
     }
-    env.step(sim::Keep);                            // the wish withdrawn: Done -> Idle
-    const auto& m=env.metrics();
-    std::printf("started at %.2f s, merged at %.2f s (%.2f s), lane %d, offset %.3f m, state %s, mask left %d right %d\n",started,done,done-started,
-                env.lane_index(),env.ego().d-4.5,planning::LaneChangeFsm::names[env.context().fsm.state()],env.mask()[sim::ChangeLeft],env.mask()[sim::ChangeRight]);
-    CHECK(started>=3 && started<3.5);
-    CHECK(done>started+4);
-    CHECK(env.lane_index()==1);
-    CHECK_NEAR(env.ego().d,4.5,.01);
-    CHECK(m.lane_changes_started==1 && m.lane_changes_done==1 && m.lane_changes_interrupted==0);
-    CHECK(env.context().fsm.state()==planning::LaneChangeFsm::Idle);
-    CHECK(env.mask()[sim::ChangeLeft] && env.mask()[sim::ChangeRight]);
+    {
+        sim::Sim env;env.reset(3,empty_road(3,0,80));
+        Changes c;
+        frames(env,sim::ChangeLeft,25,c);           // held all along
+        const auto held=env.context().fsm.state();
+        const std::string note=env.context().fsm.note();
+        env.step(sim::Keep);
+        const auto& m=env.metrics();
+        const auto at=[](const std::vector<double>& v,size_t i) {return i<v.size()?v[i]:-1.0;};
+        std::printf("held 25 s: changes at %.2f-%.2f s and %.2f-%.2f s, lane %d, offset %.3f m, state %s (%s); after keep %s\n",at(c.started,0),at(c.done,0),
+                    at(c.started,1),at(c.done,1),env.lane_index(),env.ego().d-9,F::names[held],note.c_str(),F::names[env.context().fsm.state()]);
+        CHECK(c.started.size()==2 && c.done.size()==2);
+        CHECK(at(c.started,0)>=3 && at(c.started,0)<3.5);
+        CHECK(at(c.started,1)>=at(c.done,0)+3);     // another full signal time in the new lane
+        CHECK(at(c.started,1)<at(c.done,0)+3.5);
+        CHECK(env.lane_index()==2);
+        CHECK_NEAR(env.ego().d,9,.01);
+        CHECK(m.lane_changes_started==2 && m.lane_changes_done==2 && m.lane_changes_interrupted==0);
+        CHECK(held==F::Abort && note=="no lane on that side");
+        CHECK(env.context().fsm.state()==F::Idle);
+    }
 }
 
 // A car beside the truck in the left lane at the same speed: masked, and if asked anyway the
@@ -306,39 +342,54 @@ void KeepRightReward() {
 }
 
 // IDM+MOBIL through the action interface: from the middle lane of an empty road it moves right;
-// behind a slow truck it passes on the left and comes back right; five minutes of the default
-// scenario without a collision.
+// behind a slow truck it passes on the left (one lane) and comes back right; five minutes of the
+// default scenario without a collision. It withdraws its wish once the truck moves over (keep in
+// Execute), so the state machine never starts another change to the same side from a held wish
+// (lane_change_fsm.hpp's "another lane ... is needed"); a further change is MOBIL's new decision.
 void IdmMobilKeepsRightAndPasses() {
     sim::Sim::Config config;config.policy=sim::Sim::Policy::IdmMobil;
+    using F=planning::LaneChangeFsm;
+    const auto again=[](const sim::Sim& env) {return env.context().fsm.note().rfind("another lane",0)==0;};
     {
         sim::Sim env(config);env.reset(3,empty_road(3,1,80));
         run_seconds(env,20);
         std::printf("empty road from lane 1: lane %d after 20 s, lane changes %d, teacher %s\n",env.lane_index(),env.metrics().lane_changes_started,
                     sim::action_name(env.teacher_action()));
-        CHECK(env.lane_index()==0 && env.metrics().lane_changes_done==1);
+        CHECK(env.lane_index()==0 && env.metrics().lane_changes_started==1 && env.metrics().lane_changes_done==1);
     }
     {
         sim::Sim env(config);env.reset(4,empty_road(3,0,85));
         env.traffic().add(0,env.ego().front_s+150,60/3.6,60/3.6,true,6.5,13.6);
         env.refresh();
-        int max_lane=0;bool asked_left=false;
-        for(int k=0;k<120 && !env.done();++k) {env.step(sim::Keep);max_lane=std::max(max_lane,env.lane_index());asked_left|=env.teacher_action()==sim::ChangeLeft;}
+        int max_lane=0,executing_wishes=0;bool asked_left=false,signalled_again=false;
+        for(int k=0;k<120 && !env.done();++k) {
+            const bool executing=env.context().fsm.state()==F::Execute;
+            env.step(sim::Keep);
+            max_lane=std::max(max_lane,env.lane_index());asked_left|=env.teacher_action()==sim::ChangeLeft;
+            executing_wishes+=executing && env.teacher_action()!=sim::Keep;
+            signalled_again|=again(env);
+        }
         const auto& truck=env.traffic().agents[0];
-        std::printf("slow truck: went to lane %d, now lane %d, %.0f m ahead of the truck, lane changes %d (done %d), min TTC %.1f s\n",max_lane,
-                    env.lane_index(),env.ego().rear_s-truck.s,env.metrics().lane_changes_started,env.metrics().lane_changes_done,env.metrics().min_ttc_s);
+        std::printf("slow truck: went to lane %d, now lane %d, %.0f m ahead of the truck, lane changes %d (done %d), min TTC %.1f s, wishes in Execute %d, signalled again %d\n",
+                    max_lane,env.lane_index(),env.ego().rear_s-truck.s,env.metrics().lane_changes_started,env.metrics().lane_changes_done,env.metrics().min_ttc_s,
+                    executing_wishes,int(signalled_again));
         CHECK(asked_left && max_lane==1);
         CHECK(env.lane_index()==0 && env.ego().rear_s>truck.s);
+        CHECK(env.metrics().lane_changes_started==2 && env.metrics().lane_changes_done==2);   // out and back
+        CHECK(executing_wishes==0 && !signalled_again);
         CHECK(env.metrics().collisions==0);
     }
     {
         sim::Sim env(config);
         auto s=sim::preset(0,1);s.episode_s=300;env.reset(1,s);
-        while(!env.done()) env.step(sim::Keep);
+        bool signalled_again=false;
+        while(!env.done()) {env.step(sim::Keep);signalled_again|=again(env);}
         const auto& m=env.metrics();
-        std::printf("default scenario 5 min: %.2f km, %.1f km/h, lane changes %d (done %d), out of right %.0f s, min TTC %.2f s, collisions %d\n",
-                    m.distance_m/1000,m.mean_speed()*3.6,m.lane_changes_started,m.lane_changes_done,m.out_of_right_s,m.min_ttc_s,m.collisions);
+        std::printf("default scenario 5 min: %.2f km, %.1f km/h, lane changes %d (done %d), out of right %.0f s, min TTC %.2f s, collisions %d, signalled again %d\n",
+                    m.distance_m/1000,m.mean_speed()*3.6,m.lane_changes_started,m.lane_changes_done,m.out_of_right_s,m.min_ttc_s,m.collisions,int(signalled_again));
         CHECK(m.collisions==0 && m.offroad==0);
         CHECK_NEAR(m.time_s,300,.05);
+        CHECK(!signalled_again);
     }
 }
 

@@ -11,14 +11,24 @@ import uuid
 import yaml
 
 
+# Display-only topics are not recorded: /ets2/hud/markers (the HUD's MarkerArray, 41-45 KB at
+# 30 Hz, 67-71% of the bytes of both drives of 2026-12-01) is drawn from topics recorded here
+# (assist, plan, mpc_plan, lane, GT traffic and poses), and /ets2/overlay/path and
+# /ets2/overlay/style are the relay's older HUD inputs, which no node of a drive publishes.
 STATE_TOPICS = [
     "/clock", "/tf", "/tf_static", "/ets2/vehicle/state", "/ets2/vehicle/actuation", "/ets2/vehicle/powertrain", "/ets2/drive/state", "/ets2/drive/command",
     "/ets2/ground_truth/ego/pose", "/ets2/imu/data_raw", "/ets2/wheels/state",
     "/ets2/wheels/odometry", "/ets2/gnss/fix", "/ets2/sensors/config", "/diagnostics",
-    "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan", "/ets2/hud/markers", "/ets2/overlay/path", "/ets2/overlay/style",
+    "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
     "/ets2/ground_truth/traffic", "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",
     "/ets2/ground_truth/trailer/pose",
 ]
+# MCAP chunks compressed with zstd at its fastest level (rosbag2's MCAP storage preset; the
+# chunks were uncompressed before). Foxglove and the mcap Python reader (apps/learn/bag_traffic.py,
+# with zstandard) read such chunks as they are, unlike rosbag2's own file or message compression.
+# The first drive of 2026-12-01 rewritten so (ros2 bag convert): 115.5 MB a minute before,
+# 7.5 MB after (the remaining topics compress 5.1 to 1).
+STORAGE_PRESET = "zstd_fast"
 # rosbag2 closes its MCAP (metadata.yaml, index) only on CTRL_C; CTRL_BREAK and
 # termination leave the file unfinished (docs/22 §6). CTRL_C reaches a process
 # only through its console, so the recorder gets its own hidden console and a
@@ -33,6 +43,14 @@ def _hidden_console():
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0  # SW_HIDE
     return startup
+
+
+def record_command(path, profile, topics):
+    """The recorder's command line: MCAP with zstd chunks into path, the profile's cache."""
+    return ["ros2", "bag", "record", "-s", "mcap", "--storage-preset-profile", STORAGE_PRESET, "-o", str(path),
+            "--disable-keyboard-controls", "--node-name", "ets2_drive_recorder",
+            "--max-cache-size", str(8 * 1024**2 if profile == "state" else 32 * 1024**2),
+            "--topics", *topics]
 
 
 class BagRecording:
@@ -80,10 +98,7 @@ class BagRecording:
         self.stop_at = None
         self.status = {"phase": "starting", "profile": profile, "path": str(self.directory / "bag"),
                        "bytes": 0, "free_bytes": free, "message_count": 0}
-        command = ["ros2", "bag", "record", "-s", "mcap", "-o", self.status["path"],
-                   "--disable-keyboard-controls", "--node-name", "ets2_drive_recorder",
-                   "--max-cache-size", str(8 * 1024**2 if profile == "state" else 32 * 1024**2),
-                   "--topics", *topics]
+        command = record_command(self.status["path"], profile, topics)
         try:
             with (self.directory / "recorder.log").open("w") as log:
                 # In the launcher's job before it runs (Job.popen): ros2.exe starts python at once.

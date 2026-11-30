@@ -36,7 +36,10 @@ namespace sim {
 // observation.hpp). change_left / change_right mean "the side wanted now", held until the next
 // decision: the lane change state machine signals (3 s), waits for the gap and moves over while
 // the policy keeps choosing that side; keep (and actions 3-6) withdraws the wish, which cancels a
-// change not yet moving over (Signal, WaitGap); one in Execute finishes.
+// change not yet moving over (Signal, WaitGap); one in Execute finishes. A side still chosen once
+// a change is over (the truck on the new lane, the lever off) starts another change to that side
+// with a full signal time (lane_change_fsm.hpp, Done -> Signal): to cross one lane, the policy
+// chooses keep once the truck moves over.
 const char* action_name(int action);
 
 // Domain randomization (docs/33's design rules): when enabled, reset() draws these per episode
@@ -151,9 +154,11 @@ public:
     // The second baseline's decision now: MOBIL (European, keep right) over IDM accelerations of
     // the truck and its neighbours, from the World (lanes and boxes) as a policy sees it. Only
     // change_left / change_right / keep. A change starts only when the mask allows it; one the
-    // state machine is working on for a policy (Signal, WaitGap, Execute) is wished on, except
-    // that a wait for the gap longer than idm_mobil_wait_s is given up (keep). The speed is the
-    // ACC's at the scenario's set speed and time gap.
+    // state machine signals or waits for for a policy (Signal, WaitGap) is wished on, except that
+    // a wait for the gap longer than idm_mobil_wait_s is given up (keep). Moving over (Execute) it
+    // is keep: the change finishes, and MOBIL decides again from the new lane instead of a held
+    // wish starting another change to the same side. The speed is the ACC's at the scenario's set
+    // speed and time gap.
     int idm_mobil_action() const;
     double idm_mobil_wait_s=10;
     // The set speed's upper bound now (observation index 18), m/s.

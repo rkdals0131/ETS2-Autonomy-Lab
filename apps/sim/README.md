@@ -57,7 +57,7 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 | behavior_tree | 1 | 저장소의 행동 트리가 운전. 행동은 무시 |
 | idm_mobil | 2 | 두 번째 기준선. 결정마다 `Sim::idm_mobil_action()`을 같은 행동 인터페이스로 실행. 행동은 무시 |
 
-- **IDM+MOBIL 기준선:** 정책이 보는 `World`(차로와 상자)에서 트럭과 이웃 차의 IDM 가속도로 유럽식 MOBIL을 계산합니다. 정중함 0.3, 문턱 0.2 m/s², 오른쪽 편향 0.3 m/s², 새 뒤차 안전 감속 2 m/s²입니다. 오른쪽으로 갈 때는 지금 차로의 앞차가 계속 한계입니다(오른쪽 추월 금지). 차선 변경은 마스크가 허락하고 상태기계가 Idle·Done·Abort이고 실행기가 옮기는 중이 아닐 때만 시작합니다. 시작한 변경은 상태기계가 Signal·WaitGap·Execute인 동안 같은 쪽을 계속 내고, 간격 대기가 10 s(`idm_mobil_wait_s`)를 넘으면 keep으로 포기합니다. 속도는 시나리오의 설정 속도와 시간 간격으로 ACC가 맡습니다.
+- **IDM+MOBIL 기준선:** 정책이 보는 `World`(차로와 상자)에서 트럭과 이웃 차의 IDM 가속도로 유럽식 MOBIL을 계산합니다. 정중함 0.3, 문턱 0.2 m/s², 오른쪽 편향 0.3 m/s², 새 뒤차 안전 감속 2 m/s²입니다. 오른쪽으로 갈 때는 지금 차로의 앞차가 계속 한계입니다(오른쪽 추월 금지). 차선 변경은 마스크가 허락하고 상태기계가 Idle·Done·Abort이고 실행기가 옮기는 중이 아닐 때만 시작합니다. 시작한 변경은 상태기계가 Signal·WaitGap인 동안 같은 쪽을 계속 내고, 간격 대기가 10 s(`idm_mobil_wait_s`)를 넘으면 keep으로 포기합니다. 옮기기 시작하면(Execute) keep을 냅니다. 옮기는 중의 변경은 keep에도 끝까지 가고, 같은 쪽을 쥔 채 끝나면 상태기계가 그쪽으로 한 번 더 바꾸기 때문입니다(P1-1, `4abed52`). 그다음 결정에서 새 차로를 기준으로 MOBIL을 다시 계산합니다. 속도는 시나리오의 설정 속도와 시간 간격으로 ACC가 맡습니다.
 - **교사 신호(`teacher_action`, C ABI `sim_teacher_action`):** 직전 결정 단계의 결정을 정책 행동으로 적은 것입니다. 행동 트리는 그 단계의 planner tick 가운데 차선 변경을 원한 첫 tick의 쪽(change_left 또는 change_right), 없으면 keep입니다. 상태기계가 Signal·WaitGap·Execute인 동안도 트리가 원하면 라벨이 그쪽입니다. 행동이 "지금 원하는 쪽"이므로 이것이 트리가 한 일을 하는 정책 행동입니다. IDM+MOBIL은 실행한 행동, external은 받은 행동입니다. reset 뒤에는 keep입니다.
 - 자차가 깜빡이를 켰거나 차선 변경 중이면 교통은 그 차로로 자차 앞뒤 20 m 안에서 차선을 바꾸지 않습니다(`Traffic::step`의 MOBIL). 이것이 없을 때 IDM+MOBIL 기준선이 옆 차로에서 같은 차로로 들어오는 차와 부딪혔습니다.
 
@@ -68,7 +68,7 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 | 번호 | 행동 | 실행 | 마스크(0이면 못 함) |
 |---|---|---|---|
 | 0 | keep | 원하는 쪽 없음. 아직 옮기기 전(Signal, WaitGap)인 차선 변경은 취소, 옮기는 중(Execute)이면 끝까지 | 늘 1 |
-| 1 | change_left | 다음 결정까지 왼쪽을 원함. 상태기계가 Signal 3 s → WaitGap → 실행기가 간격이 비면 옮김 → Done. 하나를 끝내려면 같은 쪽을 이어서 골라야 함 | 아래 |
+| 1 | change_left | 다음 결정까지 왼쪽을 원함. 상태기계가 Signal 3 s → WaitGap → 실행기가 간격이 비면 옮김 → Done. 하나를 끝내려면 같은 쪽을 이어서 골라야 함. 옮기기가 끝나 새 차로를 따라가고 레버가 꺼진 뒤에도 고르고 있으면 그쪽으로 한 번 더 바꿈(깜빡이 3 s부터, P1-1). 차로 하나만 넘어가려면 옮기기 시작한 뒤 keep | 아래 |
 | 2 | change_right | 같음, 오른쪽 | 아래 |
 | 3 | speed_up | 설정 속도 +5 km/h(상한까지). 원하는 쪽 없음으로 봄 | 상한 미만 |
 | 4 | speed_down | −5 km/h(40까지). 같음 | 최소 초과 |

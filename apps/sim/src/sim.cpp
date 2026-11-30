@@ -394,16 +394,19 @@ bool Sim::keep_right_due() const {
 }
 
 int Sim::idm_mobil_action() const {
-    // A change the state machine works on for the policy: wished on (the sustained meaning),
-    // a wait for the gap given up after idm_mobil_wait_s.
+    // A change the state machine signals or waits for for the policy: wished on (the sustained
+    // meaning), a wait for the gap given up after idm_mobil_wait_s. Once it moves over (Execute) the
+    // wish is withdrawn: the change finishes without it, and a wish still held when it ends would
+    // start another change to the same side (lane_change_fsm.hpp, Done -> Signal); the decision
+    // after it evaluates MOBIL again from the new lane.
     {
         using F=planning::LaneChangeFsm;
         const auto state=ctx_.fsm.state();
-        if(ctx_.active_reason=="policy" && (state==F::Signal || state==F::WaitGap || state==F::Execute)) {
+        if(ctx_.active_reason=="policy" && (state==F::Signal || state==F::WaitGap)) {
             if(state==F::WaitGap && planning::policy::wait_gap_s(ctx_)>idm_mobil_wait_s) return Keep;
             return ctx_.fsm.side()<0?ChangeLeft:ChangeRight;
         }
-        // A new change starts from Idle, Done or Abort (Done and Abort hold while the side is wished).
+        // A new change starts from Idle, Done or Abort.
         if(state==F::Signal || state==F::WaitGap || state==F::Execute) return Keep;
         if(merge_ || lane_change_.changing) return Keep;
     }
