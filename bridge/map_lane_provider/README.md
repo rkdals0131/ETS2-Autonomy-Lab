@@ -324,6 +324,48 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 - 시작점은 캐시 폴리라인(차로들의 중심선)에 15 m·45°로 붙입니다. 옆 평행 도로가 가까우면 다른 도로에서 시작할 수 있습니다(1 m당 2 s 벌점으로 덜 고름).
 - 도시만 있는 목적지, 실게임 job 구성 읽기, 실게임 주행 중 `--route`는 확인하지 않았습니다.
 
+## 차로 그래프 내보내기(`--export-lane-graph`, 2026-11-30)
+
+실제 지도의 한 구간(띠)을 차로 그래프 파일로 냅니다. 시뮬레이터가 그 도로에서 돌기 위한 파일입니다. 형식은 [docs/37](../../docs/37_lane_graph_file.md)(계약 C1, `version` 1)에 있고 여기서는 되풀이하지 않습니다. 코드는 `LaneGraph.cs`입니다. `Program.cs`에는 옵션 처리, walker가 지난 item 기록(`Trace`, 이 기능에서만 켬), `--from`의 높이 찾기(`GroundHeight`)만 더했습니다. 게임이 필요 없습니다.
+
+```powershell
+# 경로를 따라: 경로 파일(--plan-route 등)과 SD 지도 캐시
+research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --export-lane-graph --snapshot <snapshot> --route <x.route.json> --out <graph.json>
+# 경로 없이: walker 기본 선택으로 --distance-m(기본 30000)
+research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --export-lane-graph --from -29944.2,-35825.3,181.6 --out <graph.json>
+py -3 research/lane_graph_check.py <graph.json>
+```
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `--export-lane-graph` | — | 값 없음. 띠를 `--out`에 쓰고 끝냄(`--out` 필수) |
+| `--from` / `--snapshot` | — | 시작. `--from x,y,heading_deg`(ROS world, heading은 +x에서 반시계 도, 높이는 가장 가까운 도로에서 찾음) 또는 snapshot 파일 |
+| `--route` | — | 이 경로 파일의 item을 띠로 씀. `lanes_ok`는 SD 지도(`--sdmap-cache`)로 다시 채워 씀 |
+| `--distance-m` | 30000 | 경로가 없을 때 walker가 갈 길이(마지막 item은 통째로 넣음) |
+
+- **띠**: `--route`가 있으면 경로 파일의 item(도로·prefab), 없으면 walker가 시작 차로에서 기본 선택으로 지난 item입니다. 띠의 sector를 한 번에 열고(1 km 여유) item을 uid로 찾습니다.
+- **차로**: 도로마다 그 방향 주행 차로 전부, prefab마다 내비 곡선 하나가 차로 하나입니다. 점은 차로 파일과 같은 차로 중심, 같은 1.5 m 표본입니다(소수 둘째 자리). 내비 곡선이 없는 prefab은 walker처럼 건너는 차로를 들어오는 차로마다 만듭니다(`curveless: true`, `rank` -1).
+- **이음**: walker의 규칙 그대로입니다(위 "연결 규칙"). 도로→도로, 도로→prefab 진입 곡선, 곡선→`NextLines`, 곡선 끝→출구 도로(출구 순위), 곡선 없는 prefab 건너기. walker가 단차를 S자로 흡수하는 이음(도로 사이 0.5 m 초과, prefab 진입 0.1 m 초과)에는 `next_offset_m`(단차 거리)을 적습니다.
+- **prefab에서 넣는 곡선**: 띠의 진입 node에서 모든 출구로 가는 곡선, 다른 node에서 띠의 출구로 들어오는 곡선. 다른 node끼리의 곡선(교차 교통)은 넣지 않습니다.
+- **곁가지**: 띠 밖 출구 뒤, 띠 밖 진입 앞으로 300 m입니다. 마지막 도로는 곡선 매개변수로 자릅니다. 곁가지에 prefab이 있으면 가장 곧은 쪽(앞으로는 방향 변화가 가장 작은 출구, 뒤로는 그 node로 가장 곧게 들어오는 진입)의 곡선을 넣고 계속 갑니다(prefab 4개까지). 램프 대부분이 몇십 m 뒤 차로 분리 조각 prefab을 지나서입니다(처음 구현처럼 prefab에서 멈추면 고속도로 띠의 곁가지 51개 중 16개가 60 m 미만이었습니다).
+- **`on_route`**: 경로 파일의 `lanes_ok`(도로), 경로 출구에 닿는 곡선(prefab)입니다. 경로가 없으면 띠의 차로는 모두 참, 곁가지는 거짓입니다.
+- **`route_item`**(docs/37에 없는 칸): 띠 자체의 차로(띠 도로의 모든 차로, 진입 node에서 띠 출구로 가는 곡선)면 참입니다. `on_route`는 차로 변경이 필요한 곳 앞에서 좁아서, 경로를 벗어났는지는 이 칸으로 봅니다(아래 △).
+- **`class`·`speed_mps`**: 도로는 그 차로의 traffic lane 종류와 SD 지도의 종류별 속도(`SdMap.LaneSpeed`)입니다. 도시 구역 45 km/h 제한과 prefab 회전 제한은 넣지 않습니다. 곡선은 그 곡선을 지나는 경로의 node에 붙은 도로 중 가장 빠른 종류입니다.
+- **`semaphores`**: 차로 파일 event와 같은 해석과 칸입니다(`descriptor_type`, `profile` 포함). 같은 `SemaphoreId`가 이어진 곡선에서는 첫 곡선에만 `s` 0으로 둡니다. `s_locator`는 그 곡선과 같은 prefab 안의 뒤 곡선에 투영합니다.
+- **`entries`·`exits`**: `prev`(`next`)가 없고 그 앞(뒤) item이 띠에 없는 차로입니다. 띠 안에서 생기거나 끝나는 차로(차로 증가·감소)는 넣지 않습니다.
+- 추가 칸: `route.end_reason`, `branch_m`(300), `route_item`, `curveless`. stdout 요약 한 줄에 차로 수, 길이, 파일 크기, 시간이 나옵니다.
+
+검사(`research/lane_graph_check.py`)는 docs/37의 조건(id, 대칭, 이음 거리, 점 간격, 옆 차로 묶음, 경로만 따라가는 길)을 보고 요약을 냅니다. 깨진 파일이면 문제를 나열하고 종료 코드 1입니다. 시험은 `tests/python/test_lane_graph_check.py`입니다.
+
+- ✔ 차로 파일과 같은 형상: 경로 없이 `snap-a` 30 km 띠에서 시작 차로를 따라간 차로가 한 번 실행 차로 파일(30 km) 점과 최대 0.7 cm였습니다(반올림). 단차 흡수가 있는 북유럽 일반도로·도시 10 km 3곳(`north-un22`·`north-city`·`junction-city-north`, 흡수 1–3 m 2–5번)은 `next_offset_m` 자리에서 walker와 같은 smoothstep으로 이어 붙이면 최대 1.2 cm였습니다. 곡선 없는 prefab 건너기(`north-un11`)는 0.6 cm였습니다. 프랑스 도시 경로 2.87 km(`--route`)는 경로 끝까지 0.7 cm, 고속도로 경로는 walker가 경로를 벗어나는 8.9 km까지 0.7 cm였습니다(아래 △의 차로 변경 지점에서 walker는 본선으로 갑니다).
+- ✔ 고속도로 띠(`snap-a`에서 `--plan-route`로 30.8 km, 독일 고속도로): 검사 통과. 차로 1,623개(도로 816, 곡선 807), 차로 길이 합 111.6 km, 경로 길의 차로 수 변화 71곳(대부분 가속·감속 차로의 3→4→3), 곁가지 47개(나가는 23, 들어오는 22, 둘이 이어진 것 2), 신호 7개(모두 곁가지 끝 교차로, 그중 3개는 profile 칸을 찾지 못한 `UseProfile`), 2.55 MB, 8.6 s(지도 열기 6.8 s 포함).
+- ✔ 도시 띠(2026-11-30 트럭 위치에서 2.87 km, 프랑스 도시): 검사 통과(차로 변경 없이 `on_route`만으로 끝까지 감). 차로 395개, 곁가지 29개, 신호 22개(키 17개), 386 KB, 4.1 s. 경로 위 신호 event 6개 모두 같은 차로의 `semaphores`와 `prefab`·`semaphore`·형식이 같고 `s`·`s_locator`가 0.01 m 안이었습니다. 교차로 `57be2c3c76b0001`: 경로 곡선 10번이 번호 0 `TrafficLightMinor`(차로 파일 event와 같음), 옆길에서 들어오는 곡선 7번이 번호 1 `TrafficLightMajor`입니다. 옆길에서 시작한 한 번 실행 차로 파일의 event도 번호 1 `TrafficLightMajor`였습니다.
+- ✔ 차로 파일·scene·경로 파일 동일성: 커밋된 빌드와 이 빌드의 한 번 실행 3 km 차로 파일이 저장 snapshot 27개(`snap-a/e/f`, `v2/cases4`)와 도시 `--route` 1개에서 바이트 단위로 같았습니다. scene·경로 파일 코드는 바꾸지 않았습니다.
+- △ 경로가 차로 변경을 요구하면 docs/37의 "`on_route` 차로만 `next`로 끝까지"가 성립하지 않습니다. 고속도로 띠는 4번의 차로 변경이 필요했습니다(감속 차로가 본선 옆에서 생겨 이어지는 차로가 없음). 검사는 그때 `route_item` 차로를 `next`와 `left`·`right`로 찾고(차로 변경 수를 요약에 냄), `--strict`면 문서대로 실패로 봅니다.
+- △ 옆 차로 묶음 길이 5%: 짧은 곡선 도로에서 바깥 차로가 더 깁니다(띠마다 0–7개 묶음, 예 7.4 대 8.6 m). 검사는 차로 사이 거리 × 방향 변화 + 0.5 m까지 허용합니다.
+- △ 둘이 이어진 곁가지: 나가는 곁가지와 들어오는 곁가지가 300 m 안에서 같은 prefab을 지나면 하나로 이어져 `entries`·`exits`가 없는 고리가 됩니다(고속도로 띠 2곳).
+- △ 경로 파일이 트럭 뒤에서 시작하면(게임 GPS 경로) 그 item도 띠에 들어갑니다. 반대 방향 차로, 교차 교통, 제한속도는 넣지 않습니다(docs/37 범위 밖).
+
 ## 한계·미검증
 
 - 실게임 주행으로 확인한 곳은 프랑스 고속도로뿐입니다. 일반도로·교차로·DLC 지역은 오프라인 snapshot으로만 확인했습니다.

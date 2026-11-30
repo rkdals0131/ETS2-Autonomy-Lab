@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -29,6 +29,7 @@ try
         if (!double.IsFinite(value) || value < min) throw new ArgumentException($"{name} must be a finite number >= {min}");
         return value;
     }
+    // ParseRoute on synthetic memory images; needs neither the game nor its files.
     string game = options.GetValueOrDefault("--game") ?? Environment.GetEnvironmentVariable("ETS2_DIR")
         ?? throw new ArgumentException("Pass --game <ETS2 install directory> or set ETS2_DIR");
     if (options.TryGetValue("--audit-looks", out var audit))
@@ -37,6 +38,7 @@ try
         Audit.Run(all, audit);
         return 0;
     }
+    if (LaneGraphExport.Handles(options)) return LaneGraphExport.Run(options, game);
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
     double distance = Number("--distance-m", 1000);
@@ -532,6 +534,24 @@ sealed class World : IDisposable
         catch (Exception ex) {Console.Error.WriteLine($"{key}: {ex.Message}");}
         return descriptors[key] = descriptor;
     }
+    // Height (SCS Y) of the nearest road reference point on the ground plane (--export-lane-graph
+    // --from gives x, y only; Locate measures in 3D). Null when no road is indexed near.
+    public float? GroundHeight(Vector3 position)
+    {
+        Require([position], Map.SectorSize);
+        float? best = null;double bestDistance = double.PositiveInfinity;
+        foreach (var road in index.Roads(position))
+        {
+            int n = Math.Max(1, (int)Math.Ceiling(road.Length / 2));
+            for (int i = 0; i <= n; ++i)
+            {
+                var p = road.InterpolateCurve((float)i / n).Position;
+                double d = Vector2.Distance(Lane.Flat(p), Lane.Flat(position));
+                if (d < bestDistance) {bestDistance = d;best = p.Y;}
+            }
+        }
+        return best;
+    }
     // Nearest drivable lane along the truck heading: a road lane, or a prefab navigation
     // curve when the truck is inside a junction, roundabout or other prefab.
     public StartPoint Locate(Vector3 position, Vector3 forward)
@@ -753,6 +773,11 @@ sealed class LaneWalker
     // Route events of the last Step by sink index (--route).
     public readonly List<(int index, RouteGuide.Note note)> RouteEvents = new();
     public double MaxJoin, MaxJoinTurn, MaxBlend;
+    // Items passed, in order (--export-lane-graph takes the strip from it): 'r' road, 'p' prefab by
+    // its curves (Entry node 0 when the path starts inside it on StartCurve), 'x' prefab crossed
+    // without curves; Entry and Exit nodes; At: the lane end after the item (SCS).
+    public readonly List<(char Kind, ulong Uid, ulong Entry, ulong Exit, int StartCurve, Vector3 At)> Trace = new();
+    public bool Record;   // off by default: a follow path would keep it growing
     // Road still to emit, from startT in the travel direction, or a prefab curve to start on.
     ulong roadUid;float startT;bool increasing;int lane;bool roadPending;
     ulong prefabUid;int prefabCurve = -1;
@@ -817,6 +842,7 @@ sealed class LaneWalker
         var tangent = Vector3.Transform(-Vector3.UnitZ, road.InterpolateCurve(end).Rotation);
         nodeUid = (increasing ? road.ForwardNode : road.Node).Uid;fromUid = road.Uid;roadType = road.RoadType.ToString();
         frontier = sink[^1];heading = Vector2.Normalize(Lane.Flat(increasing ? tangent : -tangent));roadPending = false;
+        if (Record) Trace.Add(('r', road.Uid, (increasing ? road.Node : road.ForwardNode).Uid, nodeUid, -1, frontier));
         return true;
     }
     static IMapObject? Other(INode node, ulong from) =>
@@ -1055,6 +1081,7 @@ sealed class LaneWalker
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg");
         MaxJoinTurn = Math.Max(MaxJoinTurn, joinTurn);++PrefabCount;
         nodeUid = prefab.Nodes[view.MapIndex(chosenExit.k)].Uid;fromUid = prefab.Uid;frontier = sink[^1];heading = view.Direction(chosen.curves[^1], 1);rank = exitRank;
+        if (Record) Trace.Add(('p', prefab.Uid, node?.Uid ?? 0, nodeUid, node is null ? chosen.curves[0] : -1, frontier));
         return true;
     }
     bool? PassThrough(Prefab prefab, INode node, List<Vector3> sink)
@@ -1077,6 +1104,7 @@ sealed class LaneWalker
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: crossed without curves, {length:F1} m at lateral {lateral:F2} m, turn {turn:F1} deg");
         ++PrefabCount;
         nodeUid = exit.Uid;fromUid = prefab.Uid;frontier = end;heading = Vector2.Normalize(Lane.Flat(f1));
+        if (Record) Trace.Add(('x', prefab.Uid, node.Uid, exit.Uid, -1, frontier));
         return true;
     }
 }
