@@ -225,7 +225,7 @@
 1. 게임을 정상 종료합니다(사용자가 함).
 2. 설치된 `plugins/ot_loader.dll`(0.48.0)과 `plugins/ot_runtime/ot_core.dll`(0.66.0)을 `ot/backup/`에 백업합니다.
 3. `ot/dist/ot_loader.dll`을 `<게임>/bin/win_x64/plugins/`에, `ot/dist/ot_core.dll`을 `plugins/ot_runtime/`에 복사합니다. 설치된 `ot_config.json`은 그대로입니다.
-4. 런처가 꺼진 상태에서 `pixi run build`로 런처용 `ros2/install`을 한꺼번에 다시 빌드합니다. `DriveCommand`에 칸(`activate_presses`)이 늘었으므로 릴레이와 주행 노드를 섞어 빌드하면 안 됩니다. 그래서 설치 전까지는 런처용 빌드를 `a72fdf6` 그대로 둡니다.
+4. 런처용 `ros2/install`은 이미 새 `DriveCommand`로 한꺼번에 다시 빌드했습니다(2026-12-01 08:37, `d51c781`). 릴레이와 주행 노드를 섞어 빌드하면 안 됩니다(칸 수가 달라 역직렬화가 깨짐). 새 릴레이는 core 0.66.0과도 돕니다: 결제 키 요청은 core가 거절하고 `rejected_activate_presses`로 세며, 운전 명령은 그대로 갑니다(`bridge/windows/ros_endpoint.cpp`).
 5. 게임을 켠 뒤 확인합니다.
    - `ot.cmd loader status`: `loader_version` 0.49.0, `module_version` 0.67.0, `features`의 gameplay 이벤트, `gameplay_events.registered`.
    - `ot.cmd version`: `game_events.available`.
