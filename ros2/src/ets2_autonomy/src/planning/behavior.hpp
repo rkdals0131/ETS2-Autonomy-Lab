@@ -4,6 +4,8 @@
 // (config/behavior.xml), so its shape changes without a rebuild. Each tick: begin(), the tree
 // ticks (conditions read the world; ChangeLane records which side it wants and why), end()
 // steps the state machine once and writes the decision.
+#include "planning/barrier_stop.hpp"
+#include "planning/destination_stop.hpp"
 #include "planning/lane_change_fsm.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
@@ -41,6 +43,15 @@ struct Context {
     double signal_no_change_m=80;
     // Back to the right lane after overtaking (KeepRightReady); the policy is overtake_policy's.
     KeepRight keep_right;
+    // Barriers (barrier_stop.hpp) and the route's end (destination_stop.hpp), as the lights:
+    // the settings, this tick's decision (the BarrierStop and DestinationStop nodes) and whether
+    // the planner acts on it (barriers, destination_stop), else it only shows it.
+    BarrierStopSettings barrier_settings;
+    BarrierStopDecision barrier_stop;
+    bool barriers=false;
+    DestinationStopSettings destination_settings;
+    DestinationStopDecision destination_stop;
+    bool destination_stops=false;
 
     void begin() {want_side=0;want_reason.clear();decision.clear();}
     void end() {
@@ -55,6 +66,23 @@ struct Context {
             decision=std::string("lane change ")+(fsm.side()<0?"left":"right")+(want_reason.empty()?"":" ("+want_reason+")")+": "+fsm.note();
         // The light ahead, when there is one (no numbers: the node prints the decision on change).
         if(signal_stop.light) decision+=std::string("; traffic light: ")+(signal_stop.stop?"stop":"go")+" ("+signal_stop.reason+")"+(signals?"":" [shown only]");
+        if(barrier_stop.barrier) decision+=std::string("; barrier: ")+(barrier_stop.stop?"stop":"go")+" ("+barrier_stop.reason+")"+(barriers?"":" [shown only]");
+        if(destination_stop.stop) decision+=std::string("; ")+(destination_stop.arrived?destination_stop.reason:"destination: stop")+(destination_stops?"":" [shown only]");
+    }
+    // Any stop kind on: the planner publishes the stop point.
+    bool stops_on() const {return signals || barriers || destination_stops;}
+    // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason
+    // as StopPoint's (1 traffic light, 2 barrier, 3 destination), 0 for none.
+    struct Stop {uint8_t reason=0;double s=NAN,distance_m=NAN;uint64_t prefab_uid=0;uint32_t number=0;};
+    Stop stop_in_force() const {
+        Stop out;
+        const auto take=[&out](bool on,bool stop,uint8_t reason,double s,double distance,uint64_t uid,uint32_t number) {
+            if(on && stop && std::isfinite(s) && !(std::isfinite(out.s) && s>=out.s)) out={reason,s,distance,uid,number};
+        };
+        take(signals,signal_stop.stop,1,signal_stop.s,signal_stop.distance_m,signal_stop.prefab_uid,signal_stop.number);
+        take(barriers,barrier_stop.stop,2,barrier_stop.s,barrier_stop.distance_m,barrier_stop.prefab_uid,barrier_stop.number);
+        take(destination_stops,destination_stop.stop,3,destination_stop.s,destination_stop.distance_m,0,0);
+        return out;
     }
     // A stop in force within signal_no_change_m of the front bumper.
     bool stop_near() const {
@@ -62,20 +90,24 @@ struct Context {
     }
 };
 
-// What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields);
-// nothing with signals off. other_path_id/other_s: the same stop on the lane files beside
-// (side_stop_lines), index for index.
+// What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields):
+// the stop in force (Context::stop_in_force); nothing with all stop kinds off. other_path_id/
+// other_s: the same stop on the lane files beside (side_stop_lines, barrier_side_stop_lines,
+// destination_side_stop_lines), index for index.
 struct StopOutput {
     uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;
     std::vector<uint64_t> other_path_id;std::vector<double> other_s;
 };
 inline std::optional<StopOutput> stop_output(const Context& c) {
-    if(!c.signals) return std::nullopt;
+    if(!c.stops_on()) return std::nullopt;
     StopOutput out;
     out.path_id=c.w.lane?uint64_t(c.w.lane->path_id):0;
-    if(c.signal_stop.stop) {
-        out.s=c.signal_stop.s;out.reason=1;out.prefab_uid=c.signal_stop.prefab_uid;out.number=c.signal_stop.number;
-        for(const auto& line:side_stop_lines(c.w,c.signal_stop,c.signal_settings)) {out.other_path_id.push_back(line.path_id);out.other_s.push_back(line.s);}
+    const auto stop=c.stop_in_force();
+    if(stop.reason!=0) {
+        out.s=stop.s;out.reason=stop.reason;out.prefab_uid=stop.prefab_uid;out.number=stop.number;
+        const auto lines=stop.reason==1?side_stop_lines(c.w,c.signal_stop,c.signal_settings):
+                         stop.reason==2?barrier_side_stop_lines(c.w,c.barrier_stop,c.barrier_settings):destination_side_stop_lines(c.w,c.destination_stop);
+        for(const auto& line:lines) {out.other_path_id.push_back(line.path_id);out.other_s.push_back(line.s);}
     }
     return out;
 }
@@ -206,12 +238,25 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         c.signal_stop=signal_stop(c.w,c.signal_settings,c.signal_stop);
         return NodeStatus::SUCCESS;
     });
-    // No stop the planner acts on within signal_no_change_m: a route or overtake lane change may
-    // start. One already moving over (Execute) carries on.
+    // The barrier decision (barrier_stop.hpp) and the destination's (destination_stop.hpp), every
+    // tick, the same way.
+    f.registerSimpleAction("BarrierStop",[&c](BT::TreeNode&) {
+        c.barrier_stop=barrier_stop(c.w,c.barrier_settings,c.barrier_stop);
+        return NodeStatus::SUCCESS;
+    });
+    f.registerSimpleAction("DestinationStop",[&c](BT::TreeNode&) {
+        c.destination_stop=destination_stop(c.w,c.destination_settings,c.destination_stop);
+        return NodeStatus::SUCCESS;
+    });
+    // No stop the planner acts on (the one in force: the nearest of the enabled kinds) within
+    // signal_no_change_m: a route or overtake lane change may start. One already moving over
+    // (Execute) carries on.
     f.registerSimpleCondition("StopNotNear",[&c,ok](BT::TreeNode& n) {
-        const bool blocked=c.signals && c.stop_near() && c.fsm.state()!=LaneChangeFsm::Execute;
+        const auto stop=c.stop_in_force();
+        const bool blocked=stop.reason!=0 && std::isfinite(stop.distance_m) && stop.distance_m<=c.signal_no_change_m && c.fsm.state()!=LaneChangeFsm::Execute;
         // No distance in the words: the node prints the decision when it changes.
-        if(blocked && c.decision.empty()) c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: stopping at a traffic light";
+        if(blocked && c.decision.empty())
+            c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: stopping at "+(stop.reason==1?"a traffic light":stop.reason==2?"a barrier":"the destination");
         return ok(!blocked);
     },{BT::InputPort<std::string>("for")});
 }

@@ -24,6 +24,9 @@ PROJECT_ROOT = APP_ROOT.parents[1]
 BRIDGE_ROOT = PROJECT_ROOT / "bridge"
 RELAY = PROJECT_ROOT / "ros2" / "install" / "lib" / "ets2_relay" / "ets2_relay.exe"
 LOG_ROOT = BRIDGE_ROOT / "recordings" / "logs"
+# The launcher's own remembered choices (the assistance switches), next to bridge.local.json but
+# apart from it: the relay reads that file and rejects keys it does not know. Git-ignored (*.local.json).
+CHOICES = BRIDGE_ROOT / "config" / "launcher.local.json"
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
@@ -148,6 +151,55 @@ def remove_stale_shm(directory):
     return removed, size
 
 
+def load_assist_choices(path=None):
+    """The assistance switches as last chosen: stops (traffic lights, barriers, destination) and
+    automatic overtaking and keep right. Both off without a readable file."""
+    choices = {"stops": False, "overtake_auto": False}
+    try:
+        data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            for name in choices:
+                if isinstance(data.get(name), bool):
+                    choices[name] = data[name]
+    except (OSError, ValueError):
+        pass
+    return choices
+
+
+def save_assist_choices(choices, path=None):
+    """Write the switches (whole file, replaced at once). Returns the error text, "" when saved."""
+    try:
+        path = Path(path or CHOICES)
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps({"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto"))}),
+                             encoding="utf-8")
+        os.replace(temporary, path)
+        return ""
+    except OSError as error:
+        return str(error)
+
+
+def planner_command(path_file, choices, stop_event=None):
+    """The planner's command line: the lane file, commanding the turn signal, and the two switches
+    (stops: signals, barriers and destination stops on; overtake_auto: overtake_policy auto, which
+    also changes back to the right lane by itself)."""
+    command = ["ros2", "run", "ets2_autonomy", "planner"]
+    if stop_event:
+        command += ["--stop-event", stop_event]
+    command += ["--ros-args", "-p", "path_file:=" + str(path_file), "-p", "command:=true"]
+    if choices.get("stops"):
+        command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true"]
+    if choices.get("overtake_auto"):
+        command += ["-p", "overtake_policy:=auto"]
+    return command
+
+
+def describe_assist_choices(choices):
+    """One Korean phrase for the log: what the switches are now."""
+    return (f"신호·차단기·목적지 정지 {'켬' if choices.get('stops') else '끔'}, "
+            f"추월·복귀 자동 {'켬' if choices.get('overtake_auto') else '끔'}")
+
+
 def foxglove_listening():
     """A LISTEN socket on the Foxglove port, from the TCP table: a connect probe made the
     server log "handshake failed" every second (2026-10-21)."""
@@ -230,7 +282,9 @@ class Controller:
                       "sensors": {"camera": False, "lidar": False}, "assist": "off", "assist_note": "", "log_dir": "",
                       "recording": {"phase": "idle"}, "recording_error": ""}
         self.relay = self.foxglove = self.drive = self.follow = self.sensor_change = self.job = self.hud = self.planner = self.occupancy = None
-        self.relay_stop = self.drive_stop_event = None
+        self.relay_stop = self.drive_stop_event = self.planner_stop_event = None
+        self.planner_path = None  # the lane file the planner was started with (for a restart)
+        self.assist_choices = load_assist_choices()
         self.relay_restart = False  # the game session changed: start a new relay once the game is ready
         self.recording = self.session_log = None
         self.readers = []
@@ -412,12 +466,50 @@ class Controller:
         # Behavior tree and lane change state machine (Foxglove status board, /ets2/planning/behavior).
         # It commands the turn signal for its own lane changes (a route exit's lane; overtaking
         # only proposes): drive_speed presses the lever and changes lanes 3 s later when the gap allows.
-        self.planner = self.spawn(["ros2", "run", "ets2_autonomy", "planner", "--ros-args", "-p", "path_file:=" + str(output),
-                                   "-p", "command:=true"], "planner")
+        # The two switches (stops; automatic overtaking and keep right) are its parameters: a
+        # change restarts only this process (_apply_assist_choices).
+        self.planner_path = output
+        self._spawn_planner()
         # LiDAR occupancy fused with GT traffic: it asks for the full point clouds, which render
         # only while LiDAR is checked; without it the node idles (blocked_m NaN).
         self.occupancy = self.spawn(["ros2", "run", "ets2_autonomy", "occupancy", "--ros-args", "-p", "path_file:=" + str(output)], "occupancy")
         self.update(assist="standby")
+
+    def _spawn_planner(self):
+        if self.planner_stop_event:
+            self.planner_stop_event.close()
+        self.planner_stop_event = StopEvent("planner")
+        self.planner = self.spawn(planner_command(self.planner_path, self.assist_choices, self.planner_stop_event.name), "planner")
+
+    def _stop_planner(self, timeout=3):
+        """Through its stop event; kill the `ros2 run` wrappers and the node only if it does not exit."""
+        if self.planner and self.planner.poll() is None:
+            self.planner_stop_event.set()
+            try:
+                self.planner.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                for pid in reversed(cpu_layout.descendants(self.planner.pid)):
+                    terminate(pid)
+                self.planner.kill()
+                self.planner.wait(timeout=3)
+        if self.planner_stop_event:
+            self.planner_stop_event.close()
+        self.planner = self.planner_stop_event = None
+
+    def _apply_assist_choices(self, stops, overtake_auto):
+        """The assistance switches: remembered for the next launcher run, and while the assistance
+        runs, the planner alone restarts with them (drive_speed, the provider and the relay go on).
+        A planner started with the stops off cancels a stop the previous one left in drive_speed."""
+        self.assist_choices = {"stops": bool(stops), "overtake_auto": bool(overtake_auto)}
+        error = save_assist_choices(self.assist_choices)
+        what = describe_assist_choices(self.assist_choices)
+        if self.planner_path and self.job:  # the assistance was started (also when the planner exited since)
+            self._stop_planner()
+            self._spawn_planner()
+            line = f"판단: {what}으로 판단 노드를 다시 시작했습니다."
+        else:
+            line = f"판단: {what}. 주행 보조가 켜질 때 적용합니다."
+        self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
 
     def _apply_sensors(self, now):
         """Camera and LiDAR are runtime parameters of the relay. One `ros2 param set` at a time,
@@ -490,6 +582,9 @@ class Controller:
                         errors.append(f"PID {process.pid} 종료 확인 실패")
             if self.relay_stop:
                 self.relay_stop.close()
+            if self.planner_stop_event:
+                self.planner_stop_event.close()
+            self.planner_stop_event = self.planner_path = None
             self.relay = self.foxglove = self.follow = self.sensor_change = self.job = self.relay_stop = self.hud = self.planner = self.occupancy = None
         for reader in self.readers:
             reader.join(timeout=2)  # The last lines of each child reach its log file.
@@ -616,6 +711,8 @@ class Controller:
                         self.sensors = {"camera": bool(values.get("camera")), "lidar": bool(values.get("lidar"))}
                         self.sensor_tries = 0
                         self.update(sensors=dict(self.sensors))
+                    elif action == "assist_choices":
+                        self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False))
                     elif action in ("record_start", "record_stop"):
                         self._record(action, values.get("profile", "state"))
                 except queue.Empty:
@@ -734,6 +831,20 @@ def show_window(controller):
     ttk.Label(frame, text=assist_note, style="Note.TLabel", wraplength=520, justify="left").grid(
         row=row, column=1, sticky="w", pady=2)
     row += 1
+    # What the assistance decides by itself (planner parameters), remembered across runs; a change
+    # while it runs restarts only the planner.
+    choices = controller.assist_choices
+    stops, overtake = tk.BooleanVar(value=choices["stops"]), tk.BooleanVar(value=choices["overtake_auto"])
+    key("판단")
+    choice_frame = ttk.Frame(frame)
+    choice_frame.grid(row=row, column=1, sticky="w")
+    def choices_changed():
+        controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get())
+    choice_checks = [ttk.Checkbutton(choice_frame, text=text, variable=variable, command=choices_changed)
+                     for text, variable in (("신호·차단기·목적지에서 정지", stops), ("추월·복귀 자동", overtake))]
+    for check in choice_checks:
+        check.pack(side="left", padx=(0, 16))
+    row += 1
     rule()
 
     # Live status.
@@ -836,6 +947,8 @@ def show_window(controller):
         put(start, text="시작" if idle else "중지", state="disabled" if closing or phase == "stopping" else "normal")
         for check in sensor_checks:
             put(check, state="disabled" if closing or missing else "normal")
+        for check in choice_checks:
+            put(check, state="disabled" if closing or phase == "stopping" else "normal")
         wanted, applied = state["sensors"], sensors.get("enabled")
         if missing:
             truck = sensors.get("reason", "").split("current ")[-1].split(";")[0]

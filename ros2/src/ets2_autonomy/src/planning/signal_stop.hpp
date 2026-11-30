@@ -14,7 +14,10 @@
 //     below); a go decided in a green holds until the light leaves green.
 //   asleep (32), off (0): no stop.
 //   no fresh state (no entry with the key, or the topic older than stale_s): stop if
-//     v^2 / (2 d) <= unknown_decel_mps2, else go.
+//     v^2 / (2 d) <= unknown_decel_mps2, else go; but farther than absent_near_m with
+//     v^2 / (2 d) below unknown_wait_decel_mps2, no stop yet (not needed yet).
+//   no entry with the key in a fresh topic and the stop line within absent_near_m of the front
+//     bumper: the light is not in the game, no stop (also ending a stop held for it).
 // A stop once decided holds until that light turns green (no flip-flopping between ticks); a
 // green in which the stop was decided (the early case) does not count, the next one does. Asleep
 // or off also ends it. A stop line more than passed_m behind the front bumper is passed.
@@ -34,6 +37,14 @@ struct SignalStopSettings {
     // side_stop_lines: a light on a lane file beside is the same stop within this distance, m
     // (stop line to stop line, plan view).
     double side_match_m=25;
+    // A light without an entry in a fresh SemaphoreState whose stop line is within absent_near_m of
+    // the front bumper is not in the game (the game lists its lights well before that): no stop,
+    // also releasing one held for it.
+    double absent_near_m=30;
+    // A light without a fresh state farther than absent_near_m, no stop held for it: below this
+    // needed deceleration no stop yet (the game often lists a far light only seconds later, and
+    // it may be asleep or green then); from it up to unknown_decel_mps2 the unknown rule stops.
+    double unknown_wait_decel_mps2=1.0;
 };
 
 struct SignalStopDecision {
@@ -96,6 +107,10 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
     out.decel_mps2=d>0?v*v/(2*d):v<.1?0:INFINITY;
     const bool fresh=light.known && w.semaphores_age_s<=s.stale_s;
     const auto decide=[&](bool stop,std::string why) {out.stop=stop;out.reason=std::move(why);return out;};
+    // The topic is fresh and lists no light with this key this close: the light does not exist in
+    // the game (a semaphore number the junction's profile has no slot for). Before the held stop,
+    // so that a stop held for it ends.
+    if(w.semaphores_age_s<=s.stale_s && !light.known && out.distance_m<=s.absent_near_m) return decide(false,"not in the game");
     // A stop already decided for this light.
     if(previous.stop && previous.prefab_uid==light.prefab_uid && previous.number==light.number) {
         if(fresh && (light.state==asleep || light.state==off)) return decide(false,light.state==asleep?"asleep":"off");
@@ -106,7 +121,11 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
         if(previous.held_in_green) {out.held_in_green=true;return decide(true,"stopping until the next green");}
         // The light turned green: decided anew below (it may still be red on arrival).
     }
-    if(!fresh) return out.decel_mps2<=s.unknown_decel_mps2?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
+    if(!fresh) {
+        // Far and not needed yet: wait for the game to list it.
+        if(out.distance_m>s.absent_near_m && out.decel_mps2<s.unknown_wait_decel_mps2) return decide(false,"state unknown, not needed yet");
+        return out.decel_mps2<=s.unknown_decel_mps2?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
+    }
     const auto amber=[&](const char* can,const char* cannot) {return out.decel_mps2<=s.amber_decel_mps2?decide(true,can):decide(false,cannot);};
     switch(light.state) {
     case red: return decide(true,"red");

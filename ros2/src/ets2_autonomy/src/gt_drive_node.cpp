@@ -262,6 +262,8 @@ int main(int argc,char** argv) {
             std::cout<<"Stop point: s="<<m->s<<" on path "<<m->path_id;
             for(size_t i=0;i<m->other_path_id.size() && i<m->other_s.size();++i) std::cout<<(i?", ":" (also s=")<<m->other_s[i]<<" on path "<<m->other_path_id[i]<<(i+1==std::min(m->other_path_id.size(),m->other_s.size())?")":"");
             if(m->reason==ets2_msgs::msg::StopPoint::REASON_TRAFFIC_LIGHT) std::cout<<" (traffic light "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
+            else if(m->reason==ets2_msgs::msg::StopPoint::REASON_BARRIER) std::cout<<" (barrier "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
+            else if(m->reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION) std::cout<<" (destination)";
             std::cout<<std::endl;
         }
     });

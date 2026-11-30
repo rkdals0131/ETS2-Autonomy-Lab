@@ -359,3 +359,53 @@ TEST(BehaviorTree,TrafficLightStopPublishedOnTheLaneFilesBeside) {
     Planner q(false);q.c.w.left=p.c.w.left;q.c.w.left_lights=p.c.w.left_lights;q.tick(0);
     EXPECT_FALSE(planning::stop_output(q.c));
 }
+
+TEST(TrafficLightEvent,AUseProfileLightIsNotInTheGame) {
+    // The provider found no profile slot for the number: the game spawns no semaphore for it.
+    const auto e=nlohmann::json::parse(R"({"type":"traffic_light","s":12,"prefab":"4df141890370001","semaphore":15,"semaphore_type":"UseProfile","descriptor_type":"UseProfile","profile":"ab_toll"})");
+    EXPECT_FALSE(planning::traffic_light_event(e));
+    auto other=e;other["semaphore_type"]="TrafficLightMajor";
+    EXPECT_TRUE(planning::traffic_light_event(other));
+}
+
+TEST(SignalStop,ALightWithoutAnEntryCloseByIsNotInTheGame) {
+    // Fresh topic, no entry with the key, the stop line 25 m ahead of the bumper: no stop.
+    auto w=world(st::red,10,5);w.lights[0].known=false;w.lights[0].s=6+25;
+    auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"not in the game");
+    // It releases a stop held for that light: decided 40 m out (10 m/s, 38 m: 1.32 m/s^2), then 29 m.
+    w=world(st::red,10,10);w.lights[0].known=false;w.lights[0].s=6+40;
+    d=decide(w);ASSERT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");
+    w.path_s=11;d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"not in the game");
+    // A stale topic changes nothing: the unknown rule, also within 30 m (5 m/s, 23 m: 0.54 m/s^2).
+    w=world(st::red,10,5);w.lights[0].known=false;w.lights[0].s=6+25;w.semaphores_age_s=.6;
+    d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");
+    // A known light that close is decided by its state.
+    w=world(st::red,10,5);w.lights[0].s=6+25;
+    EXPECT_EQ(decide(w).reason,"red");
+    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.absent_near_m,30);
+}
+
+TEST(SignalStop,AFarUnknownLightWaitsUntilAStopIsNeeded) {
+    // 98 m: 10 m/s needs 0.51 m/s^2 (below 1.0: not yet), 20 m/s 2.04 (stop), 25 m/s 3.19 (too close).
+    auto w=world(st::green,10,10);w.lights[0].known=false;
+    auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, not needed yet");
+    w.speed=14.5;EXPECT_EQ(decide(w).reason,"state unknown, can stop");   // 1.07
+    w.speed=20;EXPECT_EQ(decide(w).reason,"state unknown, can stop");
+    w.speed=25;EXPECT_EQ(decide(w).reason,"state unknown, too close to stop");
+    // A stale topic, the same bands.
+    w=world(st::green,10,10);w.semaphores_age_s=.6;
+    EXPECT_EQ(decide(w).reason,"state unknown, not needed yet");
+    // A stop held for the light stays, however low the deceleration now.
+    w=world(st::green,10,20);w.lights[0].known=false;w.semaphores_age_s=.6;
+    d=decide(w);ASSERT_TRUE(d.stop);
+    w.speed=5;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, stopping until green");
+    // Once the game lists it: its state decides (asleep: no stop).
+    w.semaphores_age_s=.05;w.lights[0].known=true;w.lights[0].state=st::asleep;
+    EXPECT_FALSE(decide(w,d).stop);
+    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_wait_decel_mps2,1.0);
+}

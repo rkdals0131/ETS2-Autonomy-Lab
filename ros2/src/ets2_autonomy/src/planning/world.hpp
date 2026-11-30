@@ -4,6 +4,7 @@
 // tree and the maneuver state machine never see where it came from. No ROS types here.
 #include "control/lane_gap.hpp"
 #include "control/path_following.hpp"
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -32,10 +33,33 @@ struct TrafficLight {
     uint32_t state=0;double time_remaining_s=NAN;
     double green_s=NAN,amber_s=NAN,red_s=NAN,red_amber_s=NAN,cycle_s=NAN,offset_s=NAN;
 };
-// One SemaphoreState entry (the topic's arrays at one index), without ROS types.
+// One SemaphoreState entry (the topic's arrays at one index), without ROS types. x, y: its
+// position (ROS world, m), NaN when the message did not carry it.
 struct SemaphoreEntry {
     uint64_t prefab_uid=0;uint32_t number=0;uint8_t kind=0;uint32_t state=0;
     double time_remaining_s=NAN,green_s=NAN,amber_s=NAN,red_s=NAN,red_amber_s=NAN,cycle_s=NAN,offset_s=NAN;
+    double x=NAN,y=NAN;
+};
+
+// A barrier on the followed lane (toll gate booth, level crossing, ...): the provider's toll_gate
+// event (s where the first curve carrying the semaphore starts, s_locator where the barrier
+// itself projects onto the path, NaN in older files; the key prefab uid and number; the resolved
+// semaphore type, BarrierManualTimed for a manual booth) and, when a fresh SemaphoreState entry
+// of kind barrier joins it (join_barriers), the game's state (0 closing, 1 closed, 2 opening,
+// 3 open, 4 unknown).
+struct Barrier {
+    double s=0,s_locator=NAN;
+    uint64_t prefab_uid=0;uint32_t number=0;
+    std::string semaphore_type;
+    bool known=false;                 // an entry of the last SemaphoreState joins it
+    uint32_t state=4;
+};
+
+// The end of the GPS route (map_lane_provider's <out>.route.json): the goal point and the route's
+// polyline in plan view (for the distance left to its end).
+struct RouteGoal {
+    std::array<double,2> goal{};
+    std::vector<std::array<double,2>> polyline;
 };
 
 struct World {
@@ -73,6 +97,14 @@ struct World {
     // for the stop point on those lanes (signal_stop.hpp's side_stop_lines). No state is joined.
     std::vector<TrafficLight> left_lights,right_lights;
     const std::vector<TrafficLight>& side_lights(int s) const {return s<0?left_lights:right_lights;}
+    // The barriers on the followed lane (toll_gate events, path order) joined with the game's
+    // state, and those of the lane files beside (no state joined), as the lights above.
+    std::vector<Barrier> barriers,left_barriers,right_barriers;
+    const std::vector<Barrier>& side_barriers(int s) const {return s<0?left_barriers:right_barriers;}
+    // The GPS route's end (none without a route) and the followed lane file's end_reason
+    // (distance_limit: the provider can extend the path further).
+    std::optional<RouteGoal> route_goal;
+    std::string lane_end_reason;
 };
 
 // The provider's prefab uid ("57be2c3c76b0001": hex without leading zeros) as SemaphoreState's
@@ -89,9 +121,13 @@ inline std::optional<uint64_t> prefab_uid_from_hex(const std::string& hex) {
 }
 
 // A lane file event as a traffic light (type traffic_light with a parseable key), else none.
-// toll_gate events have the same fields and are not traffic lights here.
+// toll_gate events have the same fields and are not traffic lights here. Nor is an event whose
+// semaphore_type is "UseProfile": the provider found no slot for that number in the junction's
+// semaphore profile, and the game spawns no semaphore for such a number (measured at signal
+// junctions: those keys were absent from the game's list), so a stop for it would never end.
 inline std::optional<TrafficLight> traffic_light_event(const nlohmann::json& e) {
     if(!e.is_object() || e.value("type","")!="traffic_light" || !e.contains("s") || !e.contains("prefab") || !e.contains("semaphore")) return std::nullopt;
+    if(e.contains("semaphore_type") && e.at("semaphore_type").is_string() && e.at("semaphore_type").get<std::string>()=="UseProfile") return std::nullopt;
     const auto& prefab=e.at("prefab");const auto& number=e.at("semaphore");
     if(!prefab.is_string() || !number.is_number_integer() || !e.at("s").is_number()) return std::nullopt;
     const auto uid=prefab_uid_from_hex(prefab.get<std::string>());
@@ -115,6 +151,65 @@ inline void join_semaphores(std::vector<TrafficLight>& lights,const std::vector<
             break;
         }
     }
+}
+
+// A lane file event as a barrier (type toll_gate, which the provider uses for every barrier kind,
+// with a parseable key), else none. s_locator is optional (older files).
+inline std::optional<Barrier> barrier_event(const nlohmann::json& e) {
+    if(!e.is_object() || e.value("type","")!="toll_gate" || !e.contains("s") || !e.contains("prefab") || !e.contains("semaphore")) return std::nullopt;
+    const auto& prefab=e.at("prefab");const auto& number=e.at("semaphore");
+    if(!prefab.is_string() || !number.is_number_integer() || !e.at("s").is_number()) return std::nullopt;
+    const auto uid=prefab_uid_from_hex(prefab.get<std::string>());
+    if(!uid || number.get<long long>()<0) return std::nullopt;
+    Barrier barrier;
+    barrier.s=e.at("s").get<double>();barrier.prefab_uid=*uid;barrier.number=uint32_t(number.get<long long>());
+    if(e.contains("s_locator") && e.at("s_locator").is_number()) barrier.s_locator=e.at("s_locator").get<double>();
+    if(e.contains("semaphore_type") && e.at("semaphore_type").is_string()) barrier.semaphore_type=e.at("semaphore_type").get<std::string>();
+    return barrier;
+}
+
+// The game's state for each barrier on the followed lane. First by key (prefab uid and number)
+// among the barrier entries (kind 2). Without one: the nearest barrier entry without a prefab
+// (prefab_uid 0: the game lists some barriers that way) within match_m, in plan view, of the
+// lane's point at the barrier's s_locator (s when absent). Only uid-0 entries take part in the
+// position match, so a keyed entry of another barrier is never taken for this one. Barriers
+// without either become unknown.
+inline void join_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,double match_m) {
+    for(auto& barrier:barriers) {
+        barrier.known=false;barrier.state=4;
+        const SemaphoreEntry* found=nullptr;
+        for(const auto& e:entries) if(e.kind==2 && e.prefab_uid==barrier.prefab_uid && e.number==barrier.number) {found=&e;break;}
+        if(!found && lane && lane->points.size()>=2) {
+            const double at=std::isfinite(barrier.s_locator)?barrier.s_locator:barrier.s;
+            const auto p=lane->at(at-lane->start_s);
+            double nearest=INFINITY;
+            for(const auto& e:entries) {
+                if(e.kind!=2 || e.prefab_uid!=0 || !std::isfinite(e.x) || !std::isfinite(e.y)) continue;
+                const double distance=std::hypot(e.x-p.x,e.y-p.y);
+                if(distance<=match_m && distance<nearest) {nearest=distance;found=&e;}
+            }
+        }
+        if(found) {barrier.known=true;barrier.state=found->state;}
+    }
+}
+
+// The route file (map_lane_provider's <out>.route.json) as the route's end: goal when present,
+// else the polyline's last point. None for a file with "unavailable" or without a polyline of at
+// least two points.
+inline std::optional<RouteGoal> route_goal_from_json(const nlohmann::json& data) {
+    if(!data.is_object() || data.contains("unavailable") || !data.contains("polyline") || !data.at("polyline").is_array()) return std::nullopt;
+    RouteGoal route;
+    for(const auto& p:data.at("polyline")) {
+        if(!p.is_array() || p.size()<2 || !p[0].is_number() || !p[1].is_number()) return std::nullopt;
+        route.polyline.push_back({p[0].get<double>(),p[1].get<double>()});
+    }
+    if(route.polyline.size()<2) return std::nullopt;
+    route.goal=route.polyline.back();
+    if(data.contains("goal")) {
+        const auto& g=data.at("goal");
+        if(g.is_array() && g.size()>=2 && g[0].is_number() && g[1].is_number()) route.goal={g[0].get<double>(),g[1].get<double>()};
+    }
+    return route;
 }
 
 // Time to collision with the lead (s), infinite when not closing.
