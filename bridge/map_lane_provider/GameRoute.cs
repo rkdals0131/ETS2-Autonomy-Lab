@@ -9,7 +9,8 @@ using System.Text.Json;
 // executable) holds the game_ctrl unit; its gps_manager (member offset from ETS2LA's second
 // pattern) has a simple route source whose route task lists the route in order as nodes, with
 // the prefabs between them (research/sources/ETS2LA_plugin-3b01d90b5be2 src/prism/navigation,
-// checked on 1.61.1.1 and 1.61.1.9). Consecutive nodes share the road or prefab between them
+// checked on 1.61.1.1 and 1.61.1.9; the entry size grew from 0x30 to 0x38 in 1.62.3.3 and is
+// detected, see ParseRoute). Consecutive nodes share the road or prefab between them
 // (node_item_t backward/forward item), which gives the item chain without the map. Written to
 // <out>.route.json in the route file format (README) when the game's route task changes.
 sealed class GameRoute(string file) : IDisposable
@@ -115,7 +116,7 @@ sealed class GameRoute(string file) : IDisposable
 
     // Remaining: the game's distance and time to the destination from this node (map scale: about
     // 19x the world outside cities, 3x inside, as the GPS shows it).
-    sealed record Node(ulong Uid, Vector3 Position, (byte Kind, ulong Uid) Back, (byte Kind, ulong Uid) Forward, float Remaining, float RemainingTime);
+    internal sealed record Node(ulong Uid, Vector3 Position, (byte Kind, ulong Uid) Back, (byte Kind, ulong Uid) Forward, float Remaining, float RemainingTime);
 
     // (written, items): reads the route task's header every call, the route only when it changed.
     public (bool written, int items) Update()
@@ -129,34 +130,191 @@ sealed class GameRoute(string file) : IDisposable
         if (UnitName(ctrl) is var unit && unit != "game_ctrl") return Clear("not driving", $"base_ctrl holds {unit}");
         long gps = ctrl + gpsOffset, task = Pointer(gps + 8 + 0x20);
         if (task == 0) return Clear("no route");
-        // route_items: dynamic array {vptr, data, size, capacity, allocator} of 0x30-byte entries.
+        // route_items: dynamic array {vptr, data, size, capacity, allocator}; the entry size is found by ParseRoute.
         var header = Read(task + 0x78, 32);
         long data = BitConverter.ToInt64(header, 8), size = BitConverter.ToInt64(header, 16), capacity = BitConverter.ToInt64(header, 24);
         if (size <= 0 || size > capacity || size > 200_000 || data == 0) throw new InvalidOperationException($"inconsistent route items ({size}/{capacity})");
         if (seen == (task, data, size)) return (false, (int)size);
-        var raw = Read(data, (int)size * 0x30);
-        var nodes = new List<Node>();
-        for (int i = 0; i < size; ++i)
-        {
-            int at = i * 0x30;
-            if (BitConverter.ToUInt32(raw, at) != 0) continue; // a prefab entry: the nodes around it share it
-            var node = Read(BitConverter.ToInt64(raw, at + 8), 0x38);
-            var p = new Vector3(BitConverter.ToInt32(node, 0), BitConverter.ToInt32(node, 4), BitConverter.ToInt32(node, 8)) / 256;
-            nodes.Add(new(BitConverter.ToUInt64(node, 0x30), p, Item(BitConverter.ToInt64(node, 0x20)), Item(BitConverter.ToInt64(node, 0x28)),
-                BitConverter.ToSingle(raw, at + 0x24), BitConverter.ToSingle(raw, at + 0x28)));
-        }
+        var nodes = ParseRoute(data, size, Read, ref entrySize);
         // The task may have been replaced while reading: keep the result only if its header still holds.
         if (Pointer(gps + 8 + 0x20) != task || BitConverter.ToInt64(Read(task + 0x78 + 8, 8)) != data) throw new InvalidOperationException("route changed while reading");
-        if (nodes.Count < 2 || nodes.Any(n => n.Uid == 0)) throw new InvalidOperationException("route nodes unreadable");
         Write(nodes);
         seen = (task, data, size);
         return (true, nodes.Count);
     }
-    (byte, ulong) Item(long address)
+
+    // Reads game memory: the bytes, or an exception when the range is unreadable.
+    internal delegate byte[] MemoryReader(long address, int size);
+
+    // The route item entry size for this process (0: not found yet); ParseRoute re-detects it
+    // when a read with it fails the checks.
+    static int entrySize;
+    static int reportedSize;
+    // Known entry sizes are hints, tried in this order: 0x30 (1.61), 0x38 (1.62.3.3), then 0x40, 0x28.
+    // Every layout keeps u32 kind at +0, the node or prefab pointer at +8, remaining distance at
+    // +0x24 and remaining time at +0x28 (1.62.3.3 adds a second distance/time pair and a fraction after them).
+    static readonly int[] EntrySizes = [0x30, 0x38, 0x40, 0x28];
+
+    // The route's nodes from the route items array (data, size): with the remembered entry size
+    // if it still passes, otherwise with every candidate. A candidate passes when every entry has
+    // kind 0 (node) or 1 (prefab), every node entry points at a readable node with a nonzero uid
+    // and a plausible position, and there are at least 2 nodes; among several, the one with the
+    // most consecutive node pairs sharing an item wins (the first in the hint order on a tie).
+    internal static List<Node> ParseRoute(long data, long size, MemoryReader read, ref int known)
+    {
+        if (known != 0 && TryEntries(data, size, known, read, out var cached, out _)) return cached;
+        var failures = new List<string>();
+        (int size, List<Node> nodes, int pairs)? best = null;
+        foreach (int candidate in EntrySizes)
+        {
+            if (!TryEntries(data, size, candidate, read, out var nodes, out var why)) {failures.Add($"{candidate:x}: {why}");continue;}
+            int pairs = SharedPairs(nodes);
+            if (best is null || pairs > best.Value.pairs) best = (candidate, nodes, pairs);
+        }
+        if (best is not {} found) throw new InvalidOperationException($"route nodes unreadable: no route item size passes (tried {string.Join("; ", failures)})");
+        known = found.size;
+        if (reportedSize != found.size) {Console.Error.WriteLine($"game route: route item size {found.size:x}");reportedSize = found.size;}
+        return found.nodes;
+    }
+    static int SharedPairs(List<Node> nodes)
+    {
+        int pairs = 0;
+        for (int i = 0; i + 1 < nodes.Count; ++i)
+        {
+            var (a, b) = (nodes[i], nodes[i + 1]);
+            if (new[] {a.Forward, a.Back}.Any(x => x.Uid != 0 && (x == b.Back || x == b.Forward))) ++pairs;
+        }
+        return pairs;
+    }
+    static bool TryEntries(long data, long size, int stride, MemoryReader read, out List<Node> nodes, out string why)
+    {
+        nodes = [];
+        try
+        {
+            var raw = read(data, checked((int)size * stride));
+            for (int i = 0; i < size; ++i)
+            {
+                int at = i * stride;
+                uint kind = BitConverter.ToUInt32(raw, at);
+                if (kind == 1) continue; // a prefab entry: the nodes around it share it
+                if (kind != 0) {why = $"entry {i} kind {kind}";return false;}
+                long pointer = BitConverter.ToInt64(raw, at + 8);
+                if (pointer == 0) {why = $"entry {i} null node";return false;}
+                var node = read(pointer, 0x38);
+                var p = new Vector3(BitConverter.ToInt32(node, 0), BitConverter.ToInt32(node, 4), BitConverter.ToInt32(node, 8)) / 256;
+                ulong uid = BitConverter.ToUInt64(node, 0x30);
+                if (uid == 0) {why = $"entry {i} node uid 0";return false;}
+                if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || !float.IsFinite(p.Z) || Math.Abs(p.X) >= 500_000 || Math.Abs(p.Z) >= 500_000 || Math.Abs(p.Y) >= 5_000)
+                {why = $"entry {i} node position {p}";return false;}
+                nodes.Add(new(uid, p, Item(read, BitConverter.ToInt64(node, 0x20)), Item(read, BitConverter.ToInt64(node, 0x28)),
+                    BitConverter.ToSingle(raw, at + 0x24), BitConverter.ToSingle(raw, at + 0x28)));
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or OverflowException) {why = ex.Message;return false;}
+        if (nodes.Count < 2) {why = $"{nodes.Count} nodes";return false;}
+        why = "";
+        return true;
+    }
+    static (byte, ulong) Item(MemoryReader read, long address)
     {
         if (address == 0) return (0, 0);
-        var item = Read(address, 0x48);
+        var item = read(address, 0x48);
         return (item[0xA], BitConverter.ToUInt64(item, 0x40));
+    }
+
+    // --game-route-selftest: ParseRoute on synthetic memory images, no game access. For entry
+    // sizes 0x30 and 0x38: four nodes, a prefab entry between the second and third, consecutive
+    // nodes sharing a road or the prefab. Then a broken image no size passes.
+    public static int SelfTest()
+    {
+        int failed = 0;
+        void Check(string name, bool ok, string detail = "")
+        {
+            Console.WriteLine($"{(ok ? "pass" : "FAIL")} {name}{(detail.Length > 0 ? ": " + detail : "")}");
+            if (!ok) ++failed;
+        }
+        int known = 0;
+        foreach (int stride in new[] {0x30, 0x38, 0x30})
+        {
+            var (image, data, size) = SyntheticRoute(stride, broken: false);
+            try
+            {
+                var nodes = ParseRoute(data, size, image.Read, ref known);
+                Check($"entry size {stride:x}: size detected", known == stride, $"got {known:x}");
+                Check($"entry size {stride:x}: 4 nodes in order", nodes.Select(n => n.Uid).SequenceEqual(new ulong[] {0x101, 0x102, 0x103, 0x104}), string.Join(",", nodes.Select(n => n.Uid.ToString("x"))));
+                Check($"entry size {stride:x}: 3 shared items", SharedPairs(nodes) == 3, $"{SharedPairs(nodes)}");
+                Check($"entry size {stride:x}: remaining distance and time", nodes[0].Remaining == 3000 && nodes[0].RemainingTime == 300 && nodes[^1].Remaining == 0,
+                    $"{nodes[0].Remaining}/{nodes[0].RemainingTime} .. {nodes[^1].Remaining}");
+                Check($"entry size {stride:x}: positions", nodes[1].Position == new Vector3(1100, 10, -2000), $"{nodes[1].Position}");
+            }
+            catch (Exception ex) {Check($"entry size {stride:x}", false, ex.Message);}
+        }
+        {
+            var (image, data, size) = SyntheticRoute(0x38, broken: true);
+            int before = known;
+            try {ParseRoute(data, size, image.Read, ref known);Check("broken image rejected", false, "parsed");}
+            catch (InvalidOperationException ex) {Check("broken image rejected", ex.Message.Contains("tried"), ex.Message);}
+            Check("broken image keeps the remembered size", known == before);
+        }
+        Console.WriteLine(failed == 0 ? "game route selftest: all passed" : $"game route selftest: {failed} failed");
+        return failed == 0 ? 0 : 1;
+    }
+
+    sealed class Image
+    {
+        readonly List<(long at, byte[] bytes)> regions = [];
+        public void Add(long at, byte[] bytes) => regions.Add((at, bytes));
+        public byte[] Read(long address, int size)
+        {
+            foreach (var (at, bytes) in regions)
+                if (address >= at && address + size <= at + bytes.Length) return bytes.AsSpan((int)(address - at), size).ToArray();
+            throw new InvalidOperationException($"game memory at {address:x} unreadable");
+        }
+    }
+    static (Image, long data, long size) SyntheticRoute(int stride, bool broken)
+    {
+        var image = new Image();
+        // Items: road 0x201 (node 1-2), prefab 0x202 (node 2-3), road 0x203 (node 3-4).
+        long[] items = [0x30000, 0x30100, 0x30200];
+        byte[] kinds = [3, 4, 3];
+        for (int i = 0; i < 3; ++i)
+        {
+            var item = new byte[0x48];
+            item[0xA] = kinds[i];
+            BitConverter.TryWriteBytes(item.AsSpan(0x40), 0x201UL + (ulong)i);
+            image.Add(items[i], item);
+        }
+        var entries = new List<(uint kind, long pointer, float remaining, float time)>();
+        for (int i = 0; i < 4; ++i)
+        {
+            long at = 0x20000 + 0x100 * i;
+            var node = new byte[0x38];
+            BitConverter.TryWriteBytes(node.AsSpan(0), (1000 + 100 * i) * 256);
+            BitConverter.TryWriteBytes(node.AsSpan(4), 10 * 256);
+            BitConverter.TryWriteBytes(node.AsSpan(8), -2000 * 256);
+            BitConverter.TryWriteBytes(node.AsSpan(0x20), i > 0 ? items[i - 1] : 0); // backward item
+            BitConverter.TryWriteBytes(node.AsSpan(0x28), i < 3 ? items[i] : 0);    // forward item
+            BitConverter.TryWriteBytes(node.AsSpan(0x30), broken ? 0UL : 0x101UL + (ulong)i);
+            image.Add(at, node);
+            entries.Add((0, at, 3000 - 1000 * i, 300 - 100 * i));
+            if (i == 1) entries.Add((1, items[1], 1500, 150)); // the prefab between nodes 2 and 3
+        }
+        var raw = new byte[entries.Count * stride];
+        for (int i = 0; i < entries.Count; ++i)
+        {
+            var e = entries[i];
+            int at = i * stride;
+            BitConverter.TryWriteBytes(raw.AsSpan(at), e.kind);
+            BitConverter.TryWriteBytes(raw.AsSpan(at + 8), e.pointer);
+            BitConverter.TryWriteBytes(raw.AsSpan(at + 0x24), e.remaining);
+            BitConverter.TryWriteBytes(raw.AsSpan(at + 0x28), e.time);
+            // The bytes after them differ from a kind (1.62.3.3: a second distance/time pair, a fraction).
+            if (stride > 0x2C) BitConverter.TryWriteBytes(raw.AsSpan(at + 0x2C), e.remaining + 7);
+            if (stride > 0x30) {BitConverter.TryWriteBytes(raw.AsSpan(at + 0x30), e.time + 3);BitConverter.TryWriteBytes(raw.AsSpan(at + 0x34), .5f);}
+        }
+        const long data = 0x10000;
+        image.Add(data, raw);
+        return (image, data, entries.Count);
     }
     // Writes when the route goes, the file is missing or the reason changes (a stale file from
     // an earlier run, or "not driving" turning into "pattern not found", is replaced).

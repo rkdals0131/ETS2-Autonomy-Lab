@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -30,6 +30,7 @@ try
         return value;
     }
     // ParseRoute on synthetic memory images; needs neither the game nor its files.
+    if (options.ContainsKey("--game-route-selftest")) return GameRoute.SelfTest();
     string game = options.GetValueOrDefault("--game") ?? Environment.GetEnvironmentVariable("ETS2_DIR")
         ?? throw new ArgumentException("Pass --game <ETS2 install directory> or set ETS2_DIR");
     if (options.TryGetValue("--audit-looks", out var audit))
