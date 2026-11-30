@@ -235,7 +235,6 @@ class Controller:
         self.recording = self.session_log = None
         self.readers = []
         self.desired = self.assist_started = False
-        self.passes_requested = False  # parallel_passes for the current relay (its lease release turns it off)
         # Rendered sensors the relay may run (its camera_enabled / lidar_enabled), and the last
         # try to set them: the relay's 1 Hz line reports what it applies.
         self.sensors = {"camera": False, "lidar": False}
@@ -318,6 +317,7 @@ class Controller:
         self.foxglove = self.spawn(["ros2", "run", "foxglove_bridge", "foxglove_bridge", "--ros-args",
                                     "--params-file", str(BRIDGE_ROOT / "config" / "foxglove.yaml"),
                                     "-p", "address:=" + str(settings.get("foxglove_address", "127.0.0.1")), "-p", f"port:={FOXGLOVE_PORT}"], "foxglove")
+        self._parallel_passes()
         self._spawn_relay()
         self.update(phase="connecting", message="게임 릴레이의 첫 상태 보고를 기다립니다.")
         if plan:
@@ -343,15 +343,15 @@ class Controller:
         self.started = self.last_relay = time.monotonic()
         self.update(relay={})
         self.relay_restart = False
-        self.passes_requested = False
 
     def _parallel_passes(self):
-        """Render passes recorded on several cores (docs/28 §11.21). The core turns them off whenever a
-        relay releases its lease, so each relay turns them back on once it reports."""
+        """Render passes recorded on several cores (docs/28 §11.21). Independent of the bridge
+        lease, and its first .text scan + hook install takes ~3-4 s on the single-instance ot
+        pipe, so it runs before the relay claims the lease and starts its 3 s heartbeat."""
         try:
             if not json.loads(self.config.read_text(encoding="utf-8")).get("parallel_passes", True):
                 return
-            Client(timeout=2).request("parallel_passes", mode="parallel", order="concurrent")
+            Client(timeout=10).request("parallel_passes", mode="parallel", order="concurrent")
             self.log("렌더 패스 동시 기록 켬")
         except Exception as error:
             self.log(f"렌더 패스 동시 기록을 켜지 못했습니다: {error}")
@@ -561,6 +561,7 @@ class Controller:
             except Exception:
                 return
             self.log("relay: 게임이 준비돼 릴레이를 다시 시작합니다.")
+            self._parallel_passes()
             self._spawn_relay()
             return
         if self.relay and self.relay.poll() is not None:
@@ -594,9 +595,6 @@ class Controller:
             if not self.assist_started:
                 self.assist_started = True  # Once per start: an exited standby is not respawned.
                 self._drive_cruise()
-            if not self.passes_requested:
-                self.passes_requested = True
-                self._parallel_passes()
         elif wait == "timeout":
             raise TimeoutError("게임 릴레이의 상태 보고가 없습니다. 게임과 relay.log를 확인해 주세요.")
         else:
