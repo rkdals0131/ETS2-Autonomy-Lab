@@ -255,7 +255,7 @@
 |---|---|---|---|---|
 | 1 | 주차 차량, 주차 트레일러 | 메모리. 교통 관리자의 객체 배열(`+0x1E8`), 종류 5·6 | 아래 실측 | P4-1 |
 | 2a | 교차로의 충돌 지점과 우선권 | 지도. prefab 서술자의 `Intersections`(곡선 번호, 곡선 위 위치, 반경), 곡선의 `PriorityModifier`·`AdditivePriority`·`TrafficRule`·`Blinker` | 클래스에 칸이 있음 ✔(TruckLib.Models 0.4.2). 값과 뜻은 아직 안 봄 | P2-5a, P2-5b |
-| 2b | 앞쪽 제한속도가 바뀌는 위치와 값 | 지도. 표지판 item의 교통 규칙, 교통 구역, 곡선의 `TrafficRule`, 나라별 도로 종류 기본값 중 어느 것이 SDK의 제한속도를 만드는지 조사해야 함 | 지금은 SDK 값만 씀(표지판을 지난 뒤에 바뀜). 첫 주행 기록에 위치별 SDK 제한속도가 있어 지도에서 만든 값과 대조할 수 있음 | P2-8 |
+| 2b | 앞쪽 제한속도가 바뀌는 위치와 값 | 지도. 나라별 차로 등급의 트럭 기본값(`speed_limits.sii`), 지도 표지판 모델의 `traffic_rule`(트럭 전용 값, 암묵 해제, 고속도로·자동차전용도로 끝), prefab 곡선의 `TrafficRule`, 교통 구역 | ✔ 2026-12-01 provider가 `speed_limit` event로 냄(`1baf589`, 계약 C4는 [32](32_behavior_planner.md)). 두 주행 기록의 SDK 변화 5개를 모두 맞힘. planner가 읽는 일은 P2-8의 L3 | P2-8 |
 | 2c | 앞쪽 차로 증감(합류, 차로 소멸), 톨게이트 칸별 정보(트럭, 자동) | 지도. 차로 그래프 내보내기([37](37_lane_graph_file.md))가 이미 차로마다 `next`·`prev`를 계산함 | follow의 차로 파일에는 아직 없음 | P2-9 |
 | 3 | AI 차량의 의도: 앞으로 갈 길과 회전, 깜빡이, 브레이크등 | 메모리. `path_items` `+0xF0`, `path_rules` `+0x198` | 아래 실측. 항목의 내용은 풀지 않음 | P4-2 |
 | 4 | 벌금·위반, 통행료 결제, 수동 요금소의 결제 키 | SDK gameplay 이벤트(`player.fined`, `player.tollgate.paid`, `player.use.ferry`·`train`, `job.delivered`·`cancelled` 등), 입력 장치의 `activate` | ✔ 코드(2026-12-01, loader 0.49.0, core 0.67.0, 시험만): 이벤트는 `/ets2/game/events`(JSON 한 줄, 속성은 SDK 헤더의 이름 그대로), 누르기는 `DriveCommand.activate_presses`. 게임의 제어 이름 `activate`는 프로필 `controls.sii`에서 확인(Enter, 패드 B, `semantical.activate`). △ 설치는 게임을 껐다 켤 때([35](35_remaining_work_plan.md#게임이-필요한-일)) | P2-7, P2-3b |

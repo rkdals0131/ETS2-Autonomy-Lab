@@ -210,6 +210,45 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 
 **교차로 양보와 회전 깜빡이(P2-5c, 2026-12-01).** 정지 이유 4(`yield`)가 같은 정지 경로로 더해졌습니다. 트리의 순서는 `SignalStop`, `BarrierStop`, `DestinationStop`, `JunctionYield`이고 가장 가까운 정지선 하나를 냅니다. 회전 깜빡이는 planner가 ±2로 내고 `drive_speed`는 그것을 차선 변경 요청으로 보지 않습니다. 규칙과 값은 [39](39_junction_conflicts.md)의 "구현"에 있습니다. 파라미터 `yields`, `yield_range_m`, `yield_margin_s`, `turn_blinkers`(기본 꺼짐, 런처의 정지 스위치가 켬).
 
+**교통 GT가 끊긴 교차로(2026-12-01, S7).** `yields`가 켜져 있고, 범위 안 충돌 지점에 확인해야 할 흐름(우선권이 같거나 높고 신호로 비워지지 않은 흐름)이 있는데 교통 GT가 `yield_traffic_stale_s`(0.5 s)보다 오래됐으면, 그 교차로의 정지 위치에 "traffic unknown"으로 섭니다. 새로 잡는 정지에는 2.5 m/s² 규칙(멈추지 못하면 통과)이 같이 적용되고, 새 교통 GT가 와서 정상 규칙이 가라고 하면 바로 풉니다.
+
+**수동 요금소 결제(2026-12-01, S7, 기본 꺼짐).** `planning/toll_activate.hpp`가 차단기 정지 다음에 매 tick 정합니다. 아래가 모두 맞을 때 게임의 `activate`(Enter)를 한 번 누릅니다.
+
+- 차단기 판단이 정지이고 그 칸의 `semaphore_type`이 `toll_activate_types`(기본 `BarrierManualTimed`, 게임에서 확인할 가정)에 있음
+- 차단기 상태가 닫힘이고 0.5 s 안의 값
+- ACC가 켜져 있고 0.3 m/s 아래로 1.0 s 넘게 서 있음
+- 앞범퍼가 정지선 15 m 안이거나 지났음
+- 앞범퍼와 차단기 사이에 다른 차가 없음(줄 서 있을 때 헛누르지 않게)
+- 같은 차단기에 3번 미만이고 마지막 누름에서 5 s가 지났음
+- 아직 결제 전: `player.tollgate.paid` 이벤트가 오거나, 우리가 누른 뒤 차단기가 열리면 결제된 것으로 봄
+
+- 경로: planner가 `/ets2/planning/activate`(`std_msgs/UInt32`, 요청 수)를 내고, `drive_speed`가 주행 중에 오른 값마다 한 번 `DriveCommand.activate_presses`를 올립니다(`control/activate_press.hpp`). 주행이 아닐 때 오른 값은 누르지 않습니다.
+- 파라미터 `toll_activate`, `toll_activate_types`. 런처의 정지 스위치가 켭니다. loader 0.49.0이 설치되어야 실제로 눌립니다.
+- 상황판: "barrier: paying (press 1/3)", "barrier: paid, waiting for the barrier", "barrier: not paid after 3 presses: pay by hand".
+- △ 게임에서 볼 것: 수동 요금소의 종류 이름, 서는 자리가 결제 범위 안인지, 한 번에 결제되는지, `player.tollgate.paid`가 오는지.
+- 남은 문제(기존 동작): 차단기 정지의 "통과 유지"는 정지선 15 m 안에서 열린 것을 보면 지날 때까지 유지합니다. 줄 서 있다가 앞차를 위해 열린 차단기를 보면, 팔이 다시 닫혀도 앞차를 따라 들어갈 수 있습니다. G3에서 확인하고, 필요하면 위의 "사이에 다른 차 없음" 조건을 통과 유지에도 넣습니다.
+
+## 앞쪽 제한속도와 정지·양보 표지판 (계약 C4, 2026-12-01)
+
+provider가 차로 파일에 내는 형식입니다(`bridge/map_lane_provider/README.md`의 "제한속도와 정지 표지판", 커밋 `1baf589`). planner 쪽(P2-8의 L3)은 이 형식을 읽습니다. 읽는 쪽은 모르는 칸을 무시합니다.
+
+```json
+{"type": "speed_limit", "s": 114.76, "limit_mps": 16.67, "source": "sign", "truck": false, "rule": "limit_60"}
+```
+
+| 칸 | 뜻 |
+|---|---|
+| `s` | 따라가는 차로에서 새 제한이 시작되는 곳. 같은 `s` 기준의 다른 event와 순서대로 섞여 나옵니다. 옆 차로 파일에도 나옵니다 |
+| `limit_mps` | 새 제한(트럭 기준). 0은 제한 없음(주유소·회사 부지 등), `null`은 값을 정할 수 없음 |
+| `source` | `sign`(지도 표지판), `rule`(prefab 곡선의 규칙이나 교통 구역), `default`(나라의 차로 등급별 트럭 기본값) |
+| `truck` | 같은 자리의 승용차 제한과 다름 |
+| `rule` | 바꾼 규칙의 이름(`limit_60`, `motorway_st`, `motorway_end`, `cross_end` 등) |
+
+- 최상위 `speed_limit_mps`는 `points[0]`에서의 제한입니다.
+- 게임의 값과 대조: 두 주행 기록의 SDK 제한속도 변화 5개를 모두 맞혔고, SDK 값이 늘 0.8–1.8 m 먼저 바뀌었습니다(자세 기준점 차이로 봄). planner는 ±2 m로 보면 됩니다.
+- `junction` event(계약 C3)에 `stop_sign: true`, `give_way_sign: true`가 해당할 때만 붙습니다([39](39_junction_conflicts.md)).
+- 이 값의 모델(나라 기본값, 표지판 규칙, 트럭 전용 값, 암묵 해제)은 독일 두 주행으로만 확인했습니다 △. 다른 나라, 도시 구역과 도시 표지판의 우선, 주유소의 0은 기록으로 보지 않았습니다.
+
 ## 다음
 
 1. **게임에서 깜빡이 채널 확인:** loader 0.48.0 설치와 게임 재시작이 필요합니다. 이어서 명령 모드로 경로 출구 차선 변경과 추월을 시험합니다.

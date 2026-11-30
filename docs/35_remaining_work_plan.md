@@ -205,6 +205,7 @@
 | C1 차로 그래프 파일 | provider가 내보내는 구역 파일의 형식: 차로 중심선, 차로 사이 연결과 옆 차로 관계, 신호 키, 좌표계. ✔ 2026-11-30 [37](37_lane_graph_file.md) | 묶음 2 시작 전 | P3-2(만듦), P3-3(읽음) |
 | C3 교차로 event | 차로 파일의 `junction`(회전, 우선권, 깜빡이 구간, 정지선)과 `conflict`(충돌 지점, 상대 흐름의 우선권·신호·접근 중심선). ✔ 2026-12-01 [39](39_junction_conflicts.md) | P2-5b 시작 전 | P2-5b(만듦), P2-5c(읽음) |
 | C2 정책 입출력 | 관측 벡터의 칸과 순서·정규화, 행동 번호의 뜻, 행동 마스크, ONNX 입출력 텐서의 이름·모양·자료형. ✔ 2026-12-01 [38](38_policy_contract.md) | 묶음 3 시작 전 | P3-4(만듦), P3-5(읽음) |
+| C4 제한속도·표지판 event | 차로 파일의 `speed_limit` event와 최상위 `speed_limit_mps`, `junction`의 `stop_sign`·`give_way_sign`. ✔ 2026-12-01 [32](32_behavior_planner.md#앞쪽-제한속도와-정지양보-표지판-계약-c4-2026-12-01) | P2-8의 L3 시작 전 | S6(만듦), P2-8 L3(읽음) |
 
 ## 게임이 필요한 일
 
@@ -395,8 +396,8 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
 | S1 | P2-5c 양보 판단(정지 이유 4 `yield`)과 회전 깜빡이, 상태기계의 Abort 유지 문제 | L3, `ets2_msgs`의 `StopPoint.msg` 한 줄 | ✔ 끝남. 이 세션이 자기 빌드 폴더에서 planner 시험 190개 중 실패 0, 시뮬레이터 18개 통과를 확인, 커밋 `a72fdf6`, 런처용 `ros2/install` 다시 빌드. 고속도로 합류를 거르는 규칙을 지도 측정으로 바꿈([39](39_junction_conflicts.md)의 "구현") |
 | S5 | loader 꾸러미: SDK gameplay 이벤트(`player.fined` 등)를 `/ets2/game/events`로, 게임의 `activate` 입력과 `DriveCommand.activate_presses`(P2-7, P2-3b). loader 0.49.0, core 0.67.0. 빌드와 시험만, 설치는 게임을 껐다 켤 때 | L1, `apps/launcher`의 기록 토픽 | ✔ 끝남. 이 세션이 portable 12개, colcon 209개, Python 81개를 다시 돌려 확인, 커밋 `7091155`. 설치 절차는 위 "게임이 필요한 일". 설치 전까지 런처용 `ros2/install`은 `a72fdf6` 그대로 |
 | S2 | P1-6 출구 차로가 마지막에야 생기는 분기: walker가 이어진 prefab들을 내다보고 갈래를 고름, `lanes_ok`도 그만큼 앞에서 | L2 | ✔ 끝남. 경로를 따라 1.5 km(prefab 16개) 앞을 보고, 갈라지는 곳에서 경로를 더 멀리 따라가는 곡선을 고름. 둘째 주행의 출구는 이제 감속 차로와 램프로 들어감(오프라인 재현, 게임 확인 △). 이 세션이 따로 빌드해 사례 23개가 같고 상관없는 사례는 바이트까지 같음, 자체 점검 셋 통과를 확인, 커밋 `f92372e`, 런처용 provider 다시 빌드(06:41). SD 캐시 형식 6 |
-| S6 | P2-8 앞쪽 제한속도와 정지 표지판(provider 쪽): 지도의 무엇이 게임의 제한속도를 만드는지 조사해 두 주행 기록과 대조, 차로 파일에 `speed_limit` event, `junction`에 `stop_sign` | L2 | 도는 중 |
-| S7 | 수동 요금소 결제(차단기 앞에 서면 `activate` 한 번, 5 s 간격 3번까지, 열리거나 `player.tollgate.paid`가 오면 멈춤, 파라미터 `toll_activate`), 교통 GT가 끊기면 양보 교차로에서 "traffic unknown"으로 섬 | L3, `apps/launcher` | 도는 중 |
+| S6 | P2-8 앞쪽 제한속도와 정지 표지판(provider 쪽): 지도의 무엇이 게임의 제한속도를 만드는지 조사해 두 주행 기록과 대조, 차로 파일에 `speed_limit` event, `junction`에 `stop_sign` | L2 | ✔ 끝남. 게임의 제한속도는 나라별 차로 등급의 트럭 기본값, 지도 표지판의 규칙(트럭 전용 값, 암묵 해제, 고속도로 끝), prefab 곡선 규칙과 교통 구역에서 나옴. 두 주행 기록의 SDK 변화 5개를 모두 맞힘(0.8–1.8 m 앞). 이 세션이 따로 빌드해 자체 점검 넷과 23개 사례 비교를 확인, 커밋 `1baf589`, 런처용 provider 다시 빌드(07:42) |
+| S7 | 수동 요금소 결제(차단기 앞에 서면 `activate` 한 번, 5 s 간격 3번까지, 열리거나 `player.tollgate.paid`가 오면 멈춤, 파라미터 `toll_activate`), 교통 GT가 끊기면 양보 교차로에서 "traffic unknown"으로 섬 | L3, `apps/launcher` | ✔ 끝남. 이 세션이 planner 시험 206개(relay 포함 225개), Python 81개, 시뮬레이터 18개를 다시 돌려 확인, 커밋 `04895b4`. `DriveCommand`의 새 칸을 쓰므로 런처용 `ros2/install`에는 loader 설치 때 같이 들어감 |
 | S8 | P2-4a 저속 회전 조사: 실제 시내 교차로 15곳 이상의 차로를 우리 횡방향 제어기와 기구학 트랙터·트레일러 모형으로 8–15 km/h에 돌려 추종 오차, 조향 포화, 트레일러가 안쪽으로 파고드는 폭 | L5 `research/junction_turn` | 도는 중 |
 | S3 | 시뮬레이터 시험 2개와 IDM+MOBIL 기준선, 기록에서 표시용 토픽 빼기와 zstd 압축, 런처 표기와 양보 스위치 | L4, `apps/launcher` | ✔ 끝남. 시뮬레이터 18개, 학습 9개, Python 81개를 다시 돌려 확인, 커밋 `b9d08ce`. 첫 주행 기록을 새 설정으로 다시 써 보니 1분에 115.5 MB → 7.5 MB(남은 토픽의 zstd 압축 5.1배). 표시용 `/ets2/hud/markers`가 바이트의 67–71%였음 |
 | S4 | 신경망 비교 A단계의 코드: 구조 셋(`mlp`, `slots`, `attn`) × 크기 다섯, 모방 라벨에서 Execute tick 빼기, 상황별 열린 루프 평가·닫힌 루프 평가·추론 시간, 결과 표와 그림([40](40_learned_planner_study.md)). 전체 실행은 S1 커밋 뒤 이 세션이 함 | L4 | ✔ 끝남. 이 세션이 시뮬레이터 18개, 학습 18개를 다시 돌려 확인, 커밋 `aa82856`. 전체 실행(`sweep.py`, 계획 `default`, 약 3.8시간)은 아직 |
