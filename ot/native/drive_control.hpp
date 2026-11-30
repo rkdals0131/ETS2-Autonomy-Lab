@@ -7,13 +7,38 @@
 
 namespace ot {
 // What the game reads from the semantical device besides the three axes: one
-// retarderN pulse (-1 none), the engine brake held and a turn signal press (-1 left,
-// 1 right, 0 none).
+// retarderN pulse (-1 none), the engine brake held, a turn signal press (-1 left,
+// 1 right, 0 none) and an activate press.
 struct DriveAuxFrame {
     int32_t retarder_pulse=-1;
     bool engine_brake=false;
     int32_t signal_pulse=0;
+    bool activate=false;
     bool operator==(const DriveAuxFrame&) const=default;
+};
+// Presses of one game input, sent one at a time: each holds the input for press_ms (several game
+// frames), then leaves gap_ms before the next, so each press reads as one. Up to
+// ot_drive_signal_queue wait; drop() discards them (a press in progress completes).
+class PressQueue {
+public:
+    bool push(int32_t value) {
+        if(count_>=ot_drive_signal_queue) return false;
+        queue_[(head_+count_++)%ot_drive_signal_queue]=value;return true;
+    }
+    void drop() {count_=0;}
+    // The value held in this frame, 0 between presses.
+    int32_t frame(uint64_t now,uint64_t press_ms,uint64_t gap_ms) {
+        if(count_ && now>=ready_) {
+            value_=queue_[head_];head_=(head_+1)%ot_drive_signal_queue;--count_;
+            until_=now+press_ms;ready_=until_+gap_ms;
+        }
+        return now<until_?value_:0;
+    }
+private:
+    std::array<int32_t,ot_drive_signal_queue> queue_{};
+    uint32_t head_=0,count_=0;
+    int32_t value_=0;
+    uint64_t until_=0,ready_=0;
 };
 // The resident input callback and command worker share only this small state.
 // Values are supplied by the native boundary after decoding and range checks.
@@ -35,7 +60,8 @@ public:
     // returns to the command; after the controller lets go, step 0 is pulsed once.
     static constexpr uint64_t kRetarderPulseMs=50,kRetarderRefreshMs=500;
     // A turn signal press holds the lever input for kSignalPulseMs (several game frames),
-    // then leaves kSignalGapMs before the next, so each press reads as one toggle.
+    // then leaves kSignalGapMs before the next, so each press reads as one toggle. An
+    // activate press is timed the same, in its own queue.
     static constexpr uint64_t kSignalPulseMs=100,kSignalGapMs=100;
     void configure(bool available,bool permitted,bool supported,const char* error="") {
         std::lock_guard lock(mutex_);release_locked(OtDriveReason::disabled);
@@ -72,9 +98,14 @@ public:
     // One turn signal press (-1 left, 1 right) by the armed owner and epoch.
     bool signal(const OtDriveRequest& request,uint64_t now,int32_t side,OtDriveStatus& result) {
         std::lock_guard lock(mutex_);expire(now);
-        const bool accepted=status_.armed && request.epoch==status_.epoch && !std::strcmp(status_.owner,request.owner) &&
-            (side==-1 || side==1) && signals_<ot_drive_signal_queue;
-        if(accepted) signal_queue_[(signal_head_+signals_++)%ot_drive_signal_queue]=side;
+        const bool accepted=owned_locked(request) && (side==-1 || side==1) && signals_.push(side);
+        result=snapshot_locked(now);
+        return accepted;
+    }
+    // One press of the game's activate input by the armed owner and epoch.
+    bool activate(const OtDriveRequest& request,uint64_t now,OtDriveStatus& result) {
+        std::lock_guard lock(mutex_);expire(now);
+        const bool accepted=owned_locked(request) && activations_.push(1);
         result=snapshot_locked(now);
         return accepted;
     }
@@ -109,6 +140,9 @@ private:
         return ((manual&ot_manual_steering)?ot_drive_steering:0u)|((manual&(ot_manual_throttle|ot_manual_brake))?ot_drive_pedals:0u);
     }
     void expire(uint64_t now) {if(status_.armed && now>=status_.deadline_ms) release_locked(OtDriveReason::expired);}
+    bool owned_locked(const OtDriveRequest& request) const {
+        return status_.armed && request.epoch==status_.epoch && request.owner && !std::strcmp(status_.owner,request.owner);
+    }
     void end_aux_locked() {
         // Hand the retarder back off: a step left on would brake against the driver.
         if(aux_active_ && (aux_.retarder>0 || pulse_step_>0)) release_pulse_=true;
@@ -117,7 +151,7 @@ private:
     void release_locked(OtDriveReason reason) {
         status_.armed=status_.active=0;status_.deadline_ms=0;status_.steering=status_.throttle=status_.brake=0;
         axes_=revoked_=0;end_aux_locked();
-        signals_=0; // a press in progress completes; queued ones are dropped
+        signals_.drop();activations_.drop(); // a press in progress completes; queued ones are dropped
         status_.reason=reason;status_.owner[0]=0;
     }
     // suspended: the driver's throttle override hands the retarder (step 0 once) and the
@@ -131,11 +165,8 @@ private:
         DriveAuxFrame result;
         if(now<pulse_until_) result.retarder_pulse=pulse_step_;
         result.engine_brake=on && aux_.engine_brake;
-        if(signals_ && now>=signal_ready_) {
-            signal_side_=signal_queue_[signal_head_];signal_head_=(signal_head_+1)%ot_drive_signal_queue;--signals_;
-            signal_until_=now+kSignalPulseMs;signal_ready_=signal_until_+kSignalGapMs;
-        }
-        if(now<signal_until_) result.signal_pulse=signal_side_;
+        result.signal_pulse=signals_.frame(now,kSignalPulseMs,kSignalGapMs);
+        result.activate=activations_.frame(now,kSignalPulseMs,kSignalGapMs)!=0;
         return result;
     }
     OtDriveStatus snapshot_locked(uint64_t now) const {auto result=status_;result.command_window_ms=status_.armed?now+200:0;return result;}
@@ -147,24 +178,22 @@ private:
     bool aux_active_=false,release_pulse_=false;
     int32_t pulse_step_=-1;
     uint64_t pulse_until_=0,last_pulse_=0;
-    std::array<int32_t,ot_drive_signal_queue> signal_queue_{};
-    uint32_t signal_head_=0,signals_=0;
-    int32_t signal_side_=0;
-    uint64_t signal_until_=0,signal_ready_=0;
+    PressQueue signals_,activations_; // turn signal sides (-1, 1); activate presses (1)
     DriveAuxFrame aux_frame_{};
 };
 // SDK asks for each input separately. Only first_in_frame replaces this snapshot.
 // Inputs 0..2 are the float axes, 3..8 the retarder0..5 buttons, 9 motorbrake, 10 and 11
-// the left and right turn signal lever.
+// the left and right turn signal lever, 12 activate (loader 0.49.0).
 class DriveFrame {
 public:
-    static constexpr uint32_t kInputs=12,kRetarderFirst=3,kMotorbrake=9,kLeftSignal=10,kRightSignal=11;
+    static constexpr uint32_t kInputs=13,kRetarderFirst=3,kMotorbrake=9,kLeftSignal=10,kRightSignal=11,kActivate=12;
     void begin(std::array<float,3> values,DriveAuxFrame aux={}) {
         for(size_t i=0;i<3;++i) values_[i]=values[i];
         for(uint32_t i=kRetarderFirst;i<kInputs;++i) values_[i]=0;
         if(aux.retarder_pulse>=0 && aux.retarder_pulse<=ot_drive_retarder_steps) values_[kRetarderFirst+aux.retarder_pulse]=1;
         values_[kMotorbrake]=aux.engine_brake?1.f:0.f;
         values_[kLeftSignal]=aux.signal_pulse<0?1.f:0.f;values_[kRightSignal]=aux.signal_pulse>0?1.f:0.f;
+        values_[kActivate]=aux.activate?1.f:0.f;
         next_=0;
     }
     bool next(uint32_t& index,float& value) {if(next_==kInputs) return false;index=next_;value=values_[next_++];return true;}

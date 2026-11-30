@@ -2,6 +2,7 @@
 #include "topics.hpp"
 #include "motion_sensors.hpp"
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <vector>
 struct IWICImagingFactory;
@@ -22,5 +23,22 @@ Packet static_messages(const json& rig,const json& patterns,const std::string& s
 void append_motion_messages(Packet& packet,const MotionSample& sample,const Demand& demand,uint64_t& last_gnss_us);
 void add_sensor_configuration(Packet& packet,const json& configuration);
 void add_diagnostics(Packet& packet,const json& values);
+// /ets2/game/events: the SDK gameplay events in the states' game_events windows (core 0.67.0 with
+// loader 0.49.0), each once and in seq order, as the core's JSON object on one line
+// (std_msgs/String). Events received before start_steady_ns (the relay's start) are left out; a seq
+// that no window carried counts as lost. One state worker calls append.
+class GameEventPublisher {
+public:
+    explicit GameEventPublisher(uint64_t start_steady_ns):start_(start_steady_ns) {}
+    void append(Packet& packet,const json& state);
+    // available/reason as the core reports them, published, lost, before_start, invalid, and the
+    // core's received and dropped counts.
+    json status() const;
+private:
+    uint64_t start_;
+    std::optional<uint64_t> last_;
+    uint64_t published_=0,lost_=0,before_start_=0,invalid_=0;
+    json core_={{"available",false},{"reason","no state yet"}};
+};
 Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride);
 }

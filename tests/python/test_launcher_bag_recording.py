@@ -34,8 +34,9 @@ class RecordCommandTest(unittest.TestCase):
         for display in ("/ets2/hud/markers", "/ets2/overlay/path", "/ets2/overlay/style"):
             self.assertNotIn(display, topics)
         # What the HUD draws from, and what the learning tools read, stays.
+        # The game's gameplay events (fines, tolls) are what the evaluation and rewards count.
         for kept in ("/ets2/drive/assist", "/ets2/drive/plan", "/ets2/drive/lane", "/ets2/ground_truth/traffic",
-                     "/ets2/ground_truth/ego/pose", "/ets2/vehicle/powertrain", "/ets2/planning/policy"):
+                     "/ets2/ground_truth/ego/pose", "/ets2/vehicle/powertrain", "/ets2/planning/policy", "/ets2/game/events"):
             self.assertIn(kept, topics)
 
 

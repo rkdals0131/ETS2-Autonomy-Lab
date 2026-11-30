@@ -61,6 +61,37 @@ void add_diagnostics(Packet& packet,const json& values) {
         for(const auto& item:values.items()) c<<item.key()<<item.value().dump();
     });
 }
+void GameEventPublisher::append(Packet& packet,const json& state) {
+    const auto found=state.find("game_events");
+    if(found==state.end() || !found->is_object()) {core_={{"available",false},{"reason","core before 0.67.0"}};return;}
+    const auto& section=*found;
+    const auto received=section.value("received",uint64_t{0});
+    core_={{"available",section.value("available",false)},{"reason",section.value("reason",std::string{})},
+        {"received",received},{"dropped",section.value("dropped",uint64_t{0})}};
+    // A reloaded core counts from 1 again.
+    if(last_ && received<*last_) last_.reset();
+    const auto events=section.find("events");
+    const bool any=events!=section.end() && events->is_array() && !events->empty();
+    // Nothing in flight at the first state: every later seq is one this relay should see.
+    if(!any) {if(!last_) last_=received;return;}
+    for(const auto& event:*events) {
+        if(!event.is_object() || !event.contains("seq") || !event.at("seq").is_number_unsigned()) {++invalid_;continue;}
+        const auto seq=event.at("seq").get<uint64_t>();
+        if(last_ && seq<=*last_) continue; // published from an earlier state's window
+        if(last_ && seq>*last_+1) lost_+=seq-*last_-1;
+        last_=seq;
+        const auto stamp=event.find("steady_ns");
+        if(stamp==event.end() || !stamp->is_number_unsigned() || stamp->get<uint64_t>()<start_) {++before_start_;continue;}
+        const auto text=event.dump(-1,' ',false,json::error_handler_t::replace);
+        append_cdr(packet,"/ets2/game/events",text.size()+32,[&](Cdr& c){c<<text;});
+        ++published_;
+    }
+}
+json GameEventPublisher::status() const {
+    auto result=core_;
+    result["published"]=published_;result["lost"]=lost_;result["before_start"]=before_start_;result["invalid"]=invalid_;
+    return result;
+}
 Packet state_messages(const json& state,const std::string& session,const V& base,bool gt_localization_tf) {
     const auto us=state.at("paused_simulation_time_us").get<uint64_t>();
     Packet packet{{{"session",session}}, {}};

@@ -53,8 +53,12 @@ struct RosEndpoint::Impl {
     // 1 right) waiting for the forward thread.
     std::string signal_owner;uint64_t signal_epoch=0;uint32_t signal_left=0,signal_right=0;
     std::vector<std::tuple<std::string,uint64_t,int>> signal_presses;
+    // Activate presses (the game's activate input, core 0.67.0 and loader 0.49.0), counted like
+    // the turn signal presses in the same owner's epoch.
+    uint32_t activate_seen=0;
+    std::vector<std::pair<std::string,uint64_t>> activate_presses;
     Latency command_age;
-    std::atomic<uint64_t> stale{0},rejected{0},forwarded{0},signals{0},signals_rejected{0};
+    std::atomic<uint64_t> stale{0},rejected{0},forwarded{0},signals{0},signals_rejected{0},activations{0},activations_rejected{0};
     // Publishes that took 50 ms or more, newest 16 with wall time, to line
     // up with subscriber joins/exits when send_elapsed spikes.
     std::mutex slow_mutex;std::deque<json> slow;std::atomic<uint64_t> slow_count{0};
@@ -69,7 +73,7 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
     rclcpp::init(argc,argv,rclcpp::InitOptions(),rclcpp::SignalHandlerOptions::None);
     m.node=std::make_shared<rclcpp::Node>("ets2_relay");
     for(const auto& topic:topics()) {
-        auto qos=rclcpp::QoS(rclcpp::KeepLast(topic.latched?1:3));
+        auto qos=rclcpp::QoS(rclcpp::KeepLast(topic.depth?topic.depth:topic.latched?1:3));
         if(topic.latched) qos.reliable().transient_local();
         else if(topic.state) qos.reliable();
         else qos.best_effort();
@@ -119,11 +123,15 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
                 m.drive_sent_ns=command->sent_steady_ns;m.drive_received_ns=static_cast<uint64_t>(received.count());
                 if(command->owner!=m.signal_owner || command->epoch!=m.signal_epoch) {
                     m.signal_owner=command->owner;m.signal_epoch=command->epoch;m.signal_left=command->left_signal_presses;m.signal_right=command->right_signal_presses;
+                    m.activate_seen=command->activate_presses;
                 }
                 // At most the loader's queue (4) per command; the rest follow with later commands.
                 for(int side:{-1,1}) {
                     auto& seen=side<0?m.signal_left:m.signal_right;const auto count=side<0?command->left_signal_presses:command->right_signal_presses;
                     while(seen!=count && m.signal_presses.size()<4) {++seen;m.signal_presses.emplace_back(command->owner,command->epoch,side);}
+                }
+                while(m.activate_seen!=command->activate_presses && m.activate_presses.size()<4) {
+                    ++m.activate_seen;m.activate_presses.emplace_back(command->owner,command->epoch);
                 }
             }
             m.drive_ready.notify_one();
@@ -218,12 +226,13 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
         for(;;) {
             json request;uint64_t sent=0,received=0;
             std::vector<std::tuple<std::string,uint64_t,int>> presses;
+            std::vector<std::pair<std::string,uint64_t>> activations;
             {
                 std::unique_lock lock(m.drive_mutex);
                 m.drive_ready.wait(lock,[&]{return m.stopping || m.drive_request.has_value();});
                 if(m.stopping) return;
                 request=std::move(*m.drive_request);m.drive_request.reset();sent=m.drive_sent_ns;received=m.drive_received_ns;
-                presses.swap(m.signal_presses);
+                presses.swap(m.signal_presses);activations.swap(m.activate_presses);
             }
             // The command waited in the slot while the pipe served the previous call (an arm,
             // a slow reply): age it again. Its window runs from receipt, so the wait comes off
@@ -253,6 +262,16 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
                 } catch(const std::exception& e) {
                     ++m.signals_rejected;
                     RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Turn signal press failed: %s",e.what());
+                }
+            }
+            // A core before 0.67.0 or a loader before 0.49.0 refuses them: counted as rejected.
+            for(const auto& [owner,epoch]:activations) {
+                try {
+                    if(m.control({{"cmd","drive"},{"action","activate"},{"drive_owner",owner},{"epoch",epoch}}).value("accepted",false)) ++m.activations;
+                    else ++m.activations_rejected;
+                } catch(const std::exception& e) {
+                    ++m.activations_rejected;
+                    RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Activate press failed: %s",e.what());
                 }
             }
         }
@@ -315,6 +334,7 @@ json RosEndpoint::diagnostics() {
     return {{"command_age",impl_->command_age.snapshot()},{"forwarded_commands",impl_->forwarded.load()},
         {"stale_commands",impl_->stale.load()},{"rejected_commands",impl_->rejected.load()},
         {"signal_presses",impl_->signals.load()},{"rejected_signal_presses",impl_->signals_rejected.load()},
+        {"activate_presses",impl_->activations.load()},{"rejected_activate_presses",impl_->activations_rejected.load()},
         {"overlay_paths",impl_->overlay_received.load()},{"rejected_overlay_paths",impl_->overlay_rejected.load()}};
 }
 }

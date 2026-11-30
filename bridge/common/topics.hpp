@@ -6,8 +6,9 @@
 namespace bridge {
 // ets2_msgs/package.xml version whose layouts the relay serializes (checked by tests/topics_test).
 inline constexpr std::string_view msgs_version="0.6.0";
-// state: reliable, published from the SDK-frame path. latched: transient local.
-struct Topic {std::string name,type;bool state=false,latched=false;};
+// state: reliable, published from the SDK-frame path. latched: transient local. depth: history
+// (0: 1 latched, 3 otherwise).
+struct Topic {std::string name,type;bool state=false,latched=false;size_t depth=0;};
 inline std::vector<Topic> topics() {
     std::vector<Topic> result{
         {"/clock","rosgraph_msgs/msg/Clock",true},
@@ -24,6 +25,9 @@ inline std::vector<Topic> topics() {
         {"/ets2/ground_truth/trailer/pose","geometry_msgs/msg/PoseStamped",true},
         {"/ets2/ground_truth/traffic","ets2_msgs/msg/TrafficState",true},
         {"/ets2/ground_truth/semaphores","ets2_msgs/msg/SemaphoreState",true},
+        // SDK gameplay events (fines, tolls, ferries, jobs) as JSON lines, each once; several can
+        // come in one SDK frame, so a deeper history (core 0.67.0 with loader 0.49.0).
+        {"/ets2/game/events","std_msgs/msg/String",true,false,50},
         {"/diagnostics","diagnostic_msgs/msg/DiagnosticArray",true},
         {"/tf_static","tf2_msgs/msg/TFMessage",true,true},
         // Reliable: the SDK-frame path publishes world TF; render bundles add the cabin frame.

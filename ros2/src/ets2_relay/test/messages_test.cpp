@@ -287,6 +287,86 @@ TEST(Messages,MotionStaticAndDiagnosticMessagesMatchTheGeneratedTypes) {
     EXPECT_EQ(decode<std_msgs::msg::String>(status,"/ets2/sensors/config").data,R"({"model":"ideal"})");
 }
 
+namespace {
+// Every /ets2/game/events message of a packet, deserialized as std_msgs/String, in order.
+std::vector<std::string> game_event_lines(const bridge::Packet& packet) {
+    std::vector<std::string> lines;
+    if(!packet.meta.contains("messages")) return lines;
+    for(const auto& message:packet.meta.at("messages")) if(message.at("topic")=="/ets2/game/events") {
+        const auto offset=message.at("offset").get<size_t>(),length=message.at("length").get<size_t>();
+        rclcpp::SerializedMessage serialized(length);
+        auto& raw=serialized.get_rcl_serialized_message();
+        std::memcpy(raw.buffer,packet.data.data()+offset,length);raw.buffer_length=length;
+        std_msgs::msg::String text;rclcpp::Serialization<std_msgs::msg::String> serialization;
+        serialization.deserialize_message(&serialized,&text);
+        rclcpp::SerializedMessage again;serialization.serialize_message(&text,&again);
+        EXPECT_EQ(again.size(),length);
+        lines.push_back(text.data);
+    }
+    return lines;
+}
+// One event as core 0.67.0 puts it in the state's game_events window (ot/native/game_events.hpp).
+json game_event(uint64_t seq,uint64_t steady_ns,const char* id="player.fined") {
+    return {{"seq",seq},{"id",id},{"frame_id",100+seq},{"game_time_min",4925},{"paused_simulation_time_us",us},{"steady_ns",steady_ns},
+        {"attributes",{{"fine.offence","red_signal"},{"fine.amount",300}}}};
+}
+// events: a json::array (a braced list of one json would copy that element, not wrap it).
+json with_events(json events,uint64_t received,uint64_t dropped=0) {
+    auto state=telemetry();
+    state["game_events"]={{"available",true},{"received",received},{"dropped",dropped},{"invalid",0},{"events",std::move(events)}};
+    return state;
+}
+}
+
+TEST(Messages,GameEventsArePublishedOnceInSeqOrder) {
+    // Reliable, not latched, a history of 50.
+    const auto topics=bridge::topics();
+    const auto entry=std::find_if(topics.begin(),topics.end(),[](const auto& t){return t.name=="/ets2/game/events";});
+    ASSERT_NE(entry,topics.end());
+    EXPECT_EQ(entry->type,rosidl_generator_traits::name<std_msgs::msg::String>());
+    EXPECT_TRUE(entry->state);EXPECT_FALSE(entry->latched);EXPECT_EQ(entry->depth,50u);
+
+    constexpr uint64_t start=1'000'000'000;
+    bridge::GameEventPublisher publisher(start);
+    // A core before 0.67.0 has no section: unavailable with the reason, nothing published.
+    bridge::Packet packet;publisher.append(packet,telemetry());
+    EXPECT_TRUE(game_event_lines(packet).empty());
+    EXPECT_EQ(publisher.status().at("available"),false);EXPECT_EQ(publisher.status().at("reason"),"core before 0.67.0");
+    // The first window: seq 3 came before the relay started and is left out; 4 and 5 go, in order,
+    // each as the core's object on one line.
+    packet={};publisher.append(packet,with_events({game_event(3,start-1),game_event(4,start+1),game_event(5,start+2,"player.tollgate.paid")},5));
+    auto lines=game_event_lines(packet);
+    ASSERT_EQ(lines.size(),2u);
+    EXPECT_EQ(json::parse(lines[0]),game_event(4,start+1));EXPECT_EQ(lines[0].find('\n'),std::string::npos);
+    EXPECT_EQ(json::parse(lines[1]).at("id"),"player.tollgate.paid");
+    // The next states carry the same window (each event rides 600 frames): nothing repeats.
+    packet={};publisher.append(packet,with_events({game_event(4,start+1),game_event(5,start+2)},5));
+    EXPECT_TRUE(game_event_lines(packet).empty());
+    // 6 and 7 left the window while this relay did not read (a stall): 8 goes, two are lost.
+    packet={};publisher.append(packet,with_events(json::array({game_event(8,start+10)}),8,2));
+    lines=game_event_lines(packet);
+    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(json::parse(lines[0]).at("seq"),8);
+    const auto status=publisher.status();
+    EXPECT_EQ(status.at("available"),true);EXPECT_EQ(status.at("published"),3);EXPECT_EQ(status.at("lost"),2);
+    EXPECT_EQ(status.at("before_start"),1);EXPECT_EQ(status.at("dropped"),2);EXPECT_EQ(status.at("received"),8);
+    // A reloaded core counts from 1 again.
+    packet={};publisher.append(packet,with_events(json::array({game_event(1,start+20)}),1));
+    EXPECT_EQ(game_event_lines(packet).size(),1u);EXPECT_EQ(publisher.status().at("lost"),2);
+    // A relay that starts on an empty window counts gaps from the core's received count.
+    bridge::GameEventPublisher late(start);
+    packet={};late.append(packet,with_events(json::array(),9));
+    packet={};late.append(packet,with_events(json::array({game_event(11,start+30)}),11));
+    EXPECT_EQ(game_event_lines(packet).size(),1u);EXPECT_EQ(late.status().at("lost"),1);
+    // With loader 0.48.0 the core says why there are none.
+    auto old=telemetry();
+    old["game_events"]={{"available",false},{"reason","loader_before_0.49.0"},{"received",0},{"dropped",0},{"invalid",0},{"events",json::array()}};
+    bridge::GameEventPublisher before(start);packet={};before.append(packet,old);
+    EXPECT_EQ(before.status().at("available"),false);EXPECT_EQ(before.status().at("reason"),"loader_before_0.49.0");
+    // A malformed entry is counted and skipped, never thrown.
+    packet={};EXPECT_NO_THROW(late.append(packet,with_events({json{{"id","x"}},game_event(12,start+31)},12)));
+    EXPECT_EQ(game_event_lines(packet).size(),1u);EXPECT_EQ(late.status().at("invalid"),1);
+}
+
 TEST(Messages,SensorMessagesMatchTheGeneratedTypes) {
     // One 2x2 view with colour, depth, a preview, one GT vehicle and a two-beam LiDAR.
     const std::array<double,16> projection{1.5,0,0,0, 0,2,0,0, 0,0,-1,-.2, 0,0,-1,0};

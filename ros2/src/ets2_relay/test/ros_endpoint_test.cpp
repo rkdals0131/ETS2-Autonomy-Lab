@@ -115,6 +115,30 @@ TEST(RosEndpoint,PublishesDemandsAndForwardsDrive) {
     spin_until(node,[]{return false;},200ms);
     EXPECT_EQ(presses(-1),3);EXPECT_EQ(presses(1),1);
     EXPECT_EQ(endpoint.diagnostics().at("signal_presses").get<uint64_t>(),4u);
+    // Activate presses: the same rule in a count of their own (core 0.67.0, loader 0.49.0).
+    const auto activations=[&]{int n=0;for(const auto& call:core.snapshot()) if(call.at("action")=="activate") ++n;return n;};
+    EXPECT_EQ(activations(),0);
+    command.activate_presses=2;
+    for(int i=0;i<5;++i) {command.sequence=30+i;command.sent_steady_ns=steady_ns();commands->publish(command);spin_until(node,[]{return false;},20ms);}
+    ASSERT_TRUE(spin_until(node,[&]{return activations()==2;}));
+    for(const auto& call:core.snapshot()) if(call.at("action")=="activate") {EXPECT_EQ(call.at("drive_owner"),"test");EXPECT_EQ(call.at("epoch"),7);}
+    // Resent until it arrives: a repeated count presses nothing more.
+    const auto resend_until=[&](int count) {
+        return spin_until(node,[&]{if(activations()==count) return true;++command.sequence;command.sent_steady_ns=steady_ns();commands->publish(command);return false;});
+    };
+    command.activate_presses=3;command.sequence=40;
+    ASSERT_TRUE(resend_until(3));
+    spin_until(node,[]{return false;},200ms);
+    EXPECT_EQ(activations(),3);EXPECT_EQ(endpoint.diagnostics().at("activate_presses").get<uint64_t>(),3u);
+    // A new epoch starts from the count in its first command; no press for the counts before it.
+    command.epoch=8;command.activate_presses=10;
+    for(int i=0;i<3;++i) {command.sequence=50+i;command.sent_steady_ns=steady_ns();commands->publish(command);spin_until(node,[]{return false;},20ms);}
+    ASSERT_TRUE(spin_until(node,[&]{for(const auto& call:core.snapshot()) if(call.at("action")=="command" && call.at("epoch")==8) return true;return false;}));
+    command.activate_presses=11;command.sequence=60;
+    ASSERT_TRUE(resend_until(4));
+    spin_until(node,[]{return false;},200ms);
+    EXPECT_EQ(activations(),4);EXPECT_EQ(presses(-1),3);
+    command.epoch=7;
     const auto diagnostics=endpoint.diagnostics();
     EXPECT_GE(diagnostics.at("stale_commands").get<uint64_t>(),1u);
     EXPECT_GE(diagnostics.at("forwarded_commands").get<uint64_t>(),1u);

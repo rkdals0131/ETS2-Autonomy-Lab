@@ -22,6 +22,8 @@ STATE_TOPICS = [
     "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
     "/ets2/ground_truth/traffic", "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",
     "/ets2/ground_truth/trailer/pose",
+    # SDK gameplay events (fines, tolls, ferries, jobs) as JSON lines: core 0.67.0 with loader 0.49.0.
+    "/ets2/game/events",
 ]
 # MCAP chunks compressed with zstd at its fastest level (rosbag2's MCAP storage preset; the
 # chunks were uncompressed before). Foxglove and the mcap Python reader (apps/learn/bag_traffic.py,

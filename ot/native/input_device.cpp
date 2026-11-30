@@ -26,6 +26,10 @@ public:
         std::lock_guard lock(mutex_);
         return control_.signal(request,GetTickCount64(),side,result);
     }
+    bool activate(const OtDriveRequest& request,OtDriveStatus& result) noexcept {
+        std::lock_guard lock(mutex_);
+        return control_.activate(request,GetTickCount64(),result);
+    }
     void release(OtDriveReason reason) {std::lock_guard lock(mutex_);control_.release(reason);}
     void pause(bool paused) {std::lock_guard lock(mutex_);control_.paused(paused);}
     void available(bool value) {std::lock_guard lock(mutex_);available_=value;if(!value) active_=false;control_.configure(available_,permitted_,bool(profile_),error_.c_str());}
@@ -79,7 +83,8 @@ const OtDriveHost host{1,sizeof(OtDriveHost),&device,
     [](void* context,const OtDriveRequest* request,uint32_t axes,OtDriveStatus* result,uint32_t* actual){return static_cast<InputDevice*>(context)->request(*request,*result,axes,actual);},
     [](void* context,const OtDriveRequest* request,uint32_t axes,const OtDriveAux* aux,OtDriveStatus* result,uint32_t* actual,OtDriveAux* actual_aux){
         return static_cast<InputDevice*>(context)->request(*request,*result,axes,actual,aux,actual_aux,ot_drive_all_aux);},
-    [](void* context,const OtDriveRequest* request,int32_t side,OtDriveStatus* result){return static_cast<InputDevice*>(context)->signal(*request,side,*result);}};
+    [](void* context,const OtDriveRequest* request,int32_t side,OtDriveStatus* result){return static_cast<InputDevice*>(context)->signal(*request,side,*result);},
+    [](void* context,const OtDriveRequest* request,OtDriveStatus* result){return static_cast<InputDevice*>(context)->activate(*request,*result);}};
 }
 const OtDriveHost* drive_host() {return &host;}
 void input_release(OtDriveReason reason) {device.release(reason);}
@@ -91,11 +96,13 @@ scs_result_t input_initialize(scs_u32_t version,const scs_input_init_params_t* p
     const auto& sdk=*static_cast<const scs_input_init_params_v100_t*>(params);
     if(!sdk.common.game_id || std::strcmp(sdk.common.game_id,"eut2")) return SCS_RESULT_unsupported;
     // Order matches DriveFrame. Semantical inputs feed the mixes of the same name
-    // (controls.sii "semantical.retarder3?0"), so no binding is needed.
+    // (controls.sii "semantical.retarder3?0"), so no binding is needed. activate: the profiles'
+    // "mix activate `keyboard.enter?0 | joy.b1?0 | semantical.activate?0`" (1.62.3.3 controls.sii).
     static const scs_input_device_input_t inputs[]={{"steering","Steering",SCS_VALUE_TYPE_float},{"aforward","Throttle",SCS_VALUE_TYPE_float},{"abackward","Brake",SCS_VALUE_TYPE_float},
         {"retarder0","Retarder off",SCS_VALUE_TYPE_bool},{"retarder1","Retarder 1",SCS_VALUE_TYPE_bool},{"retarder2","Retarder 2",SCS_VALUE_TYPE_bool},
         {"retarder3","Retarder 3",SCS_VALUE_TYPE_bool},{"retarder4","Retarder 4",SCS_VALUE_TYPE_bool},{"retarder5","Retarder 5",SCS_VALUE_TYPE_bool},
-        {"motorbrake","Engine brake",SCS_VALUE_TYPE_bool},{"lblinker","Left turn signal",SCS_VALUE_TYPE_bool},{"rblinker","Right turn signal",SCS_VALUE_TYPE_bool}};
+        {"motorbrake","Engine brake",SCS_VALUE_TYPE_bool},{"lblinker","Left turn signal",SCS_VALUE_TYPE_bool},{"rblinker","Right turn signal",SCS_VALUE_TYPE_bool},
+        {"activate","Activate",SCS_VALUE_TYPE_bool}};
     static_assert(std::size(inputs)==DriveFrame::kInputs);
     scs_input_device_t description{};description.name="ot_drive";description.display_name="OT Driving Commands";
     description.type=SCS_INPUT_DEVICE_TYPE_semantical;description.input_count=DriveFrame::kInputs;description.inputs=inputs;

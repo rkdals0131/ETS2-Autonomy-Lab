@@ -549,7 +549,8 @@ inline json semaphores_json(const SemaphoreCapture& capture) {
 //   traffic     traffic_publish_limit 256 x max_traffic_entry_bytes 512  = 131,072
 //   semaphores  max_semaphores 64         x max_semaphore_bytes 384      =  24,576
 //   base        SDK, wheels, drive, ego, drivetrain, mirrors: measured 21,100 (10 truck and
-//               8 trailer wheels, 7 mirrors), allowed max_base_state_bytes = 106,496
+//               8 trailer wheels, 7 mirrors), plus the gameplay event window (0.67.0, at most
+//               game_events.hpp kWindowBytes 16,384), allowed max_base_state_bytes = 106,496
 //   total                                                                  262,144
 // tests/world_read_test.cpp builds the widest entries the caps allow (20-digit ids, every number
 // at its widest, 63-character names of characters JSON escapes) - 496 and 338 bytes - and checks

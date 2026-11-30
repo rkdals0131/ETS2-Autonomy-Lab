@@ -27,3 +27,8 @@ bool engine_brake
 # repeated command neither loses nor repeats a press. Needs core and loader 0.48.0.
 uint32 left_signal_presses
 uint32 right_signal_presses
+# Presses of the game's activate input (the "activate" mix, Enter by default: e.g. paying at a
+# manual toll booth) since arming, counted up by the sender with the same rule: one press for each
+# count the relay has not seen in this owner's epoch, starting from the count in the first command
+# it sees. A press holds the input 100 ms, 100 ms apart. Needs core 0.67.0 and loader 0.49.0.
+uint32 activate_presses

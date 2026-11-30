@@ -157,3 +157,19 @@ SDK frame_end는 물리 결과 이후이며 렌더 보간·장면 준비가 뒤�
 RenderDoc 캡처는 일반 hook 실행과 분리합니다. Steam이 새 프로세스를 만들면 RenderDoc 로딩 여부를 확인하고 스크립트는 RenderDoc의 Python 환경에서 실행합니다.
 
 [포팅 계획](../docs/20_windows_native_port_plan.md), [성능](../docs/18_performance.md), [중요한 시행착오](../docs/history/lessons.md).
+
+## 게임 이벤트와 activate 입력 (loader 0.49.0, core 0.67.0)
+
+loader 0.49.0과 core 0.67.0은 빌드와 게임 없는 시험만 마쳤고 게임에는 아직 설치하지 않았습니다(P2-7, P2-3b). loader는 이제 자기 버전을 따로 가집니다(`CMakeLists.txt`의 `OT_LOADER_VERSION`). 전에는 같이 빌드되는 core의 번호를 따랐으므로, 앞으로는 loader 코드가 바뀔 때만 이 번호를 올립니다.
+
+**게임 이벤트(P2-7).** loader가 SDK 초기화 때 `SCS_TELEMETRY_EVENT_gameplay`(텔레메트리 1.01)를 등록해 두고, core가 브리지로 구독하면 SDK가 준 이벤트 구조체를 그대로 넘깁니다. core는 콜백이 돌아가기 전에 이벤트를 JSON으로 복사합니다(`native/game_events.hpp`). SDK 헤더(`research/sdk/include/common/scssdk_telemetry_common_gameplay_events.h`)의 id 8개(`player.fined`, `player.tollgate.paid`, `player.use.ferry`, `player.use.train`, `job.delivered`, `job.cancelled`, `car_job.delivered`, `car_job.cancelled`)와 속성 이름·타입을 바꾸지 않고 씁니다. s64 금액은 정수로 남고, 헤더에 없는 id도 그대로 지나갑니다.
+
+- 상태의 `game_events`는 `available`, 쓸 수 없을 때의 `reason`, `received`(마지막 `seq`), `dropped`, `invalid`, `events`를 담습니다. 각 이벤트는 SDK 프레임 600개 동안 실린 뒤 빠집니다. 64개나 16 KiB를 넘으면 오래된 것부터 일찍 빠지고 `dropped`에 셉니다. 16 KiB는 상태 슬롯의 base 예산 안이라 `OT_State` ABI는 2 그대로입니다.
+- 이벤트 하나는 `{"seq","id","frame_id","game_time_min","paused_simulation_time_us","steady_ns","attributes"}`입니다. `game_time_min`은 SDK 채널 `game.time`(게임 안 분)이며, 이 값을 위해 `schema/1.62.3.3/fields.json`의 `sdk_fields`에 `game.time`을 더했습니다. `steady_ns`는 `DriveCommand.sent_steady_ns`와 같은 시계(QPC)입니다.
+- 릴레이는 각 이벤트를 `seq` 순서로 한 번씩 `/ets2/game/events`(`std_msgs/String`, reliable, depth 50, latched 아님)에 JSON 한 줄로 냅니다. 예: `{"attributes":{"fine.amount":300,"fine.offence":"red_signal"},"frame_id":81234,"game_time_min":4925,"id":"player.fined","paused_simulation_time_us":5250123,"seq":3,"steady_ns":123456789012345}`. 릴레이가 시작하기 전에 받은 이벤트는 내지 않고, 어느 상태에도 실리지 못한 `seq`는 `/diagnostics`의 `game_events.lost`에 셉니다. 런처의 상태 기록에 이 토픽을 더했습니다.
+
+**activate 입력(P2-3b).** loader의 `ot_drive` 장치에 semantical `activate`를 13번째 입력으로 등록했습니다. 사용자 프로필 두 개의 `controls.sii`가 모두 `` mix activate `keyboard.enter?0 | joy.b1?0 | semantical.activate?0` ``이라 따로 연결할 필요가 없습니다(1.62.3.3, 읽기만 함). 운전 API에 ABI-1 꼬리 `activate`, core 파이프 `drive` 동작 `activate`(`epoch` 필요), `DriveCommand.activate_presses`를 더했습니다. 방향지시등과 같은 규칙입니다: 무장된 소유자·epoch의 누르기 한 번을 100 ms 누르고 100 ms 쉬며, 자기 대기열에 4개까지 두고, 해제하면 대기 중인 것을 버립니다. 릴레이는 같은 소유자의 epoch에서 처음 본 count부터 새 count마다 한 번 누르고, 1 Hz 상태의 `activate_presses`·`rejected_activate_presses`에 셉니다.
+
+**호환.** module API에 선택적 꼬리 `attach_loader`(`OtLoaderInfo`: loader 버전과 기능 비트)를 더했습니다. loader 0.49.0은 module 크기가 닿는 꼬리만 부르므로, 크기가 40바이트인 core 0.66.0에는 `attach_drive`만 부르고 core는 전처럼 동작합니다(게임 이벤트는 loader가 받아 `unforwarded`에 셉니다). loader 0.48.0은 `attach_loader`를 부르지 않으므로 core 0.67.0은 게임 이벤트를 등록하지 않습니다. 이때 상태의 `game_events.reason`은 `loader_before_0.49.0`, `drive.activate`는 false이고, `drive` 동작 `activate`는 loader 0.49.0이 필요하다는 오류로 거절됩니다. 나머지 기능과 실행 파일 해시 게이트는 그대로입니다. 확인할 곳은 `ot.cmd loader status`의 `loader_version`·`features`·`gameplay_events`(`received`, `unforwarded`)와 `ot.cmd version`의 `loader`·`game_events`입니다. 게임 없는 시험은 `cmake --build build --target ot_game_events_test ot_drive_test`이고, `pixi run test-portable`에도 들어 있습니다.
+
+**설치(게임을 껐다 켤 때).** 게임을 정상 종료한 뒤 `dist/ot_loader.dll`을 `bin/win_x64/plugins/`에, `dist/ot_core.dll`을 `plugins/ot_runtime/`에 넣고 게임을 다시 켭니다. 릴레이와 스택(`ros2/install`)은 바뀐 `DriveCommand`로 함께 다시 빌드합니다. 예전 빌드와 섞으면 새 릴레이가 예전 노드의 짧은 메시지를 읽지 못해 운전 명령이 빠질 수 있습니다. 게임에서 아직 확인하지 않은 것(△): SDK가 실제로 이벤트를 보내는지와 속성 값, 이벤트가 오는 프레임, 100 ms 누르기로 수동 요금소 결제가 되는지, Enter를 같이 쓰는 다른 상호작용(주유소, 회사 입구 등)에서 activate가 무엇을 하는지.

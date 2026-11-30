@@ -44,6 +44,12 @@ private:
     std::map<std::string,std::vector<ConfigField>> configurations_;
     std::atomic<bool> paused_{true};
     std::atomic<uint64_t> frames_{0};
+    // Gameplay events (fines, tolls, ferries, jobs) registered at SDK init, forwarded to a module
+    // that subscribes through the bridge; unforwarded: none was subscribed (no module, or a core
+    // older than 0.67.0).
+    bool gameplay_=false;
+    std::atomic<uint64_t> gameplay_events_{0},gameplay_unforwarded_{0};
+    OtLoaderInfo info_{1,sizeof(OtLoaderInfo),OT_LOADER_VERSION,0};
     std::mutex mutex_;
     std::unique_ptr<Transport> transport_;
     HMODULE payload_{};
@@ -62,6 +68,15 @@ void Loader::start() {
             throw std::runtime_error("Loader SDK event registration failed");
         subscriptions_.emplace(id,Subscription{});
     }
+    // Gameplay events came with telemetry 1.01. A failure leaves the loader working without them
+    // and the feature bit clear, so a core reports them unavailable.
+    if(version_>=SCS_TELEMETRY_VERSION_1_01) {
+        const auto result=sdk_.register_for_event(SCS_TELEMETRY_EVENT_gameplay,event,this);
+        gameplay_=result==SCS_RESULT_ok;
+        if(gameplay_) subscriptions_.emplace(SCS_TELEMETRY_EVENT_gameplay,Subscription{});
+        else log("Loader: gameplay event registration failed: "+std::to_string(result));
+    } else log("Loader: telemetry 1.00 has no gameplay events");
+    info_.features=gameplay_?ot_loader_gameplay_events:0;
     transport_=std::make_unique<Transport>([this](const json& r){return command(r);},[]{input_release(OtDriveReason::panic);},VK_F11,L"\\\\.\\pipe\\ot_loader");
     transport_->start(false);
     std::lock_guard lock(mutex_);
@@ -108,9 +123,13 @@ void Loader::on_event(scs_event_t id,const void* data) {
         configurations_.insert_or_assign(source.id,std::move(fields));
     }
     const auto found=subscriptions_.find(id);
-    if(found!=subscriptions_.end()) {
+    const bool forwarded=found!=subscriptions_.end() && found->second.callback;
+    if(id==SCS_TELEMETRY_EVENT_gameplay) {++gameplay_events_;if(!forwarded) ++gameplay_unforwarded_;}
+    // The SDK's event data (gameplay strings included) lives until this callback returns;
+    // the module copies what it keeps.
+    if(forwarded) {
         const auto subscriber=found->second;
-        if(subscriber.callback) subscriber.callback(id,data,subscriber.context);
+        subscriber.callback(id,data,subscriber.context);
     }
     if(id!=SCS_TELEMETRY_EVENT_frame_end) return;
     ++frames_;
@@ -145,7 +164,9 @@ void Loader::load() {
             throw std::runtime_error("Unsupported module ABI");
         api_=candidate;
         module_version_=api_->version;
-        if(api_->size>=sizeof(OtModuleApi) && api_->attach_drive) api_->attach_drive(drive_host());
+        // Each optional tail by the module's size: cores up to 0.66.0 end after attach_drive.
+        if(api_->size>=ot_module_attach_loader_end && api_->attach_loader) api_->attach_loader(&info_);
+        if(api_->size>=ot_module_attach_drive_end && api_->attach_drive) api_->attach_drive(drive_host());
         const auto result=api_->initialize(version_,&bridge_);
         if(result!=SCS_RESULT_ok) throw std::runtime_error("Module initialization failed: "+std::to_string(result));
         // SDK configuration is normally sent only after real plugin init. Own
@@ -205,10 +226,12 @@ void Loader::expire() {
     }
 }
 json Loader::status() const {
-    return {{"loader_version",OT_VERSION},{"module_abi",1},{"pid",GetCurrentProcessId()},
+    return {{"loader_version",OT_LOADER_VERSION},{"module_abi",1},{"pid",GetCurrentProcessId()},
         {"sdk_thread_id",sdk_thread_},{"module_state",state_},{"module_version",module_version_},
         {"module_path",path_.generic_string()},{"module_handle",reinterpret_cast<uintptr_t>(payload_)},
         {"generation",generation_},{"sdk_frames",frames_.load()},{"simulation_paused",paused_.load()},
+        {"features",{{"gameplay_events",gameplay_},{"activate",true}}},
+        {"gameplay_events",{{"registered",gameplay_},{"received",gameplay_events_.load()},{"unforwarded",gameplay_unforwarded_.load()}}},
         {"operation",operation_},{"last_error",error_}};
 }
 json Loader::command(const json& request) {

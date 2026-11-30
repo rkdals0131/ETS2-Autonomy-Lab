@@ -67,6 +67,13 @@ if(MSVC)
   target_link_libraries(ot_world_read_test PRIVATE nlohmann_json::nlohmann_json)
   add_test(NAME ot_world_read COMMAND ot_world_read_test "${ROOT}/ot/schema/1.62.3.3/fields.json")
 
+  # SDK gameplay events (P2-7): the core's copy of each event of the SDK header, the state's
+  # window, and the module API tails between loaders 0.48.0/0.49.0 and cores 0.66.0/0.67.0.
+  add_executable(ot_game_events_test "${OT}/game_events_test.cpp")
+  target_include_directories(ot_game_events_test PRIVATE "${OT}" "${ROOT}/research/sdk/include")
+  target_link_libraries(ot_game_events_test PRIVATE nlohmann_json::nlohmann_json)
+  add_test(NAME ot_game_events COMMAND ot_game_events_test)
+
   add_executable(ot_overlay_test "${OT}/overlay_test.cpp")
   target_include_directories(ot_overlay_test PRIVATE "${OT}")
   add_test(NAME ot_overlay COMMAND ot_overlay_test)

@@ -231,7 +231,8 @@
     {"name": "trailer.0.velocity.linear", "type": "fvector"},
     {"name": "trailer.0.velocity.angular", "type": "fvector"},
     {"name": "trailer.0.acceleration.linear", "type": "fvector"},
-    {"name": "trailer.0.cargo.damage", "type": "float"}
+    {"name": "trailer.0.cargo.damage", "type": "float"},
+    {"name": "game.time", "type": "u32"}
   ],
   "traffic_physics": {
     "actor_physics_offset": 568,

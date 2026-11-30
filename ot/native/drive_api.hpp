@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 // Optional resident-loader capability. No C++ ownership crosses DLL boundaries.
@@ -40,7 +41,13 @@ struct OtDriveHost {
     // request (any axes). Presses queue (up to ot_drive_signal_queue) and are sent one at a
     // time; a release drops the queue.
     bool (*signal)(void*,const OtDriveRequest*,int32_t,OtDriveStatus*);
+    // Optional ABI-1 tail (loader 0.49.0): one press of the game's activate input (the mix
+    // "activate": Enter, e.g. paying at a manual toll booth), by the armed owner and epoch of
+    // the request (any axes). Timed and queued like the turn signal presses, in its own queue.
+    bool (*activate)(void*,const OtDriveRequest*,OtDriveStatus*);
 };
+// Hosts up to loader 0.48.0 end after signal.
+static_assert(sizeof(void*)!=8 || (offsetof(OtDriveHost,signal)==56 && offsetof(OtDriveHost,activate)==64));
 inline constexpr uint32_t ot_drive_steering=1,ot_drive_pedals=2,ot_drive_all=3,ot_drive_auxiliary=4,ot_drive_all_aux=7;
 inline constexpr int32_t ot_drive_retarder_steps=5;
 inline constexpr uint32_t ot_drive_signal_queue=4;

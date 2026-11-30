@@ -6,8 +6,10 @@
 #include "parallel_passes.hpp"
 #include "thread_sampler.hpp"
 #include "module_api.hpp"
+#include "game_events.hpp"
 #include <scssdk_telemetry.h>
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <stdexcept>
 #include <cstring>
@@ -23,6 +25,16 @@ static bool has_tail(size_t end) {return input_host && input_host->size>=end;}
 static bool split_axes() {return has_tail(offsetof(OtDriveHost,request_axes)+sizeof(OtDriveHost::request_axes)) && input_host->request_axes;}
 static bool aux_brakes() {return has_tail(offsetof(OtDriveHost,request_aux)+sizeof(OtDriveHost::request_aux)) && input_host->request_aux;}
 static bool turn_signals() {return has_tail(offsetof(OtDriveHost,signal)+sizeof(OtDriveHost::signal)) && input_host->signal;}
+// Loader 0.49.0 and newer: the game's activate input (P2-3b).
+static bool activate_presses() {return has_tail(offsetof(OtDriveHost,activate)+sizeof(OtDriveHost::activate)) && input_host->activate;}
+// What the resident loader announced through attach_loader before initialize (loader 0.49.0 and
+// newer); a loader up to 0.48.0 never calls it, so nothing is known about it.
+struct LoaderInfo {bool known=false;std::string version;uint32_t features=0;};
+static LoaderInfo loader_info;
+static json loader_status() {
+    return {{"announced",loader_info.known},{"version",loader_info.known?json(loader_info.version):json(nullptr)},
+        {"gameplay_events",(loader_info.features&ot_loader_gameplay_events)!=0},{"activate",activate_presses()}};
+}
 static json drive_status(OtDriveStatus status) {
     const char* reasons[]={"disabled","disarmed","armed","command","expired","manual","paused","panic","disconnected","unloaded","input_unavailable","profile_unsupported"};
     // A newer resident loader may report reasons this core does not know.
@@ -41,7 +53,8 @@ static json current_drive() {
     if(aux_brakes()) input_host->request_aux(input_host->context,&request,ot_drive_all,nullptr,&status,&axes,&aux);
     else if(split_axes()) input_host->request_axes(input_host->context,&request,ot_drive_all,&status,&axes);
     auto result=drive_status(status);result["axes"]=axes;result["independent_axes"]=split_axes();
-    result["auxiliary_brakes"]=aux_brakes();result["retarder"]=aux.retarder;result["engine_brake"]=aux.engine_brake!=0;result["turn_signals"]=turn_signals();return result;
+    result["auxiliary_brakes"]=aux_brakes();result["retarder"]=aux.retarder;result["engine_brake"]=aux.engine_brake!=0;result["turn_signals"]=turn_signals();
+    result["activate"]=activate_presses();return result;
 }
 static void configure_drive(const json& settings) {
     if(!input_host) return;
@@ -169,6 +182,8 @@ private:
     json configs_store_=json::object();
     std::atomic<std::shared_ptr<const json>> configs_;
     std::vector<scs_event_t> events_;
+    // SDK gameplay events for the state (game-thread only), loader 0.49.0 and newer.
+    game_events::Log game_events_;
     std::atomic<std::shared_ptr<const json>> latest_;
     std::unique_ptr<Transport> transport_;
     std::unique_ptr<RenderProbe> render_probe_;
@@ -215,6 +230,14 @@ void Runtime::initialize() {
         if(api_.register_for_event(id,event_callback,this)!=SCS_RESULT_ok) throw std::runtime_error("SDK event registration failed");
         events_.push_back(id);
     }
+    // Gameplay events only through a loader that registered them itself (0.49.0): with an older
+    // loader the state says why they are missing and nothing else changes.
+    if(!(loader_info.features&ot_loader_gameplay_events))
+        game_events_.configure(false,loader_info.known?"loader_without_gameplay_events":"loader_before_0.49.0");
+    else if(const auto result=api_.register_for_event(SCS_TELEMETRY_EVENT_gameplay,event_callback,this);result==SCS_RESULT_ok) {
+        events_.push_back(SCS_TELEMETRY_EVENT_gameplay);game_events_.configure(true,"");
+    } else game_events_.configure(false,"registration_failed_"+std::to_string(result));
+    if(!game_events_.available()) log("Gameplay events unavailable: "+game_events_.reason());
     transport_=std::make_unique<Transport>([this](const json& r){return command(r);},[this]{panic();},key,L"\\\\.\\pipe\\ot",[this]{poll_lease();});
     transport_->start(config_.value("publish_shared_state",true));
     publish_start();
@@ -362,6 +385,14 @@ void Runtime::event(scs_event_t event,const void* data) {
             configs_store_[id]={{"truck_generation",generation_},{"attributes",std::move(attributes)}};
             configs_.store(std::make_shared<const json>(configs_store_));
         }
+    } else if(event==SCS_TELEMETRY_EVENT_gameplay) {
+        // Copied before the callback returns; a bad event is counted, never a panic.
+        try {
+            game_events::Context context{frame_,nullptr,clock_.paused_simulation_time,
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count())};
+            if(const auto time=values_.find("game.time");time!=values_.end()) context.game_time_min=time->value("value",json(nullptr));
+            game_events_.push(static_cast<const scs_telemetry_gameplay_event_t*>(data),context);
+        } catch(const std::exception& e) {log(std::string("Gameplay event not recorded: ")+e.what());}
     } else if(event==SCS_TELEMETRY_EVENT_frame_start && data) {
         ++frame_; clock_=*static_cast<const scs_telemetry_frame_start_t*>(data);
         // Explicitly distinguish a missing callback in this frame from a fresh zero.
@@ -371,7 +402,7 @@ void Runtime::event(scs_event_t event,const void* data) {
             {"render_frame_id",nullptr},{"render_coherent",false},{"paused",paused_},
             {"render_time_us",clock_.render_time},{"simulation_time_us",clock_.simulation_time},
             {"paused_simulation_time_us",clock_.paused_simulation_time},{"timer_flags",clock_.flags},
-            {"tier",tier_.load()},{"sdk",values_},{"drive",current_drive()}};
+            {"tier",tier_.load()},{"sdk",values_},{"drive",current_drive()},{"game_events",game_events_.frame()}};
         Published item;item.frame=frame_;
         if(tier_>=1 && !paused_) {
             if(observe_traffic_) item.traffic=std::make_unique<TrafficCapture>();
@@ -581,6 +612,14 @@ json Runtime::command(const json& request) {
             const bool accepted=input_host->signal(input_host->context,&decoded,side,&status);
             auto result=drive_status(status);result["accepted"]=accepted;result["turn_signals"]=true;return result;
         }
+        // One press of the game's activate input (Enter: a manual toll booth) by the armed owner.
+        if(action=="activate") {
+            if(!activate_presses()) throw std::runtime_error("Activate presses require the resident loader 0.49.0; exit and restart the game");
+            decoded.epoch=request.at("epoch").get<uint64_t>();
+            OtDriveStatus status;
+            const bool accepted=input_host->activate(input_host->context,&decoded,&status);
+            auto result=drive_status(status);result["accepted"]=accepted;result["activate"]=true;return result;
+        }
         if(action=="arm") decoded.action=OtDriveAction::arm;
         else if(action=="disarm") decoded.action=OtDriveAction::disarm;
         else if(action=="command") decoded.action=OtDriveAction::command;
@@ -612,7 +651,10 @@ json Runtime::command(const json& request) {
     if(cmd=="version") return {{"plugin_version",OT_VERSION},{"schema_game_version",schema_.at("game_version")},
         {"sdk_game_version",api_.common.game_version},{"expected_exe_sha256",OT_GAME_SHA256},
         {"observed_exe_sha256",executable_hash_},{"internal_access_allowed",gate_ok_ && allow_tier1_},
-        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2"}},
+        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","drive_activate","game_events","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2"}},
+        // What the resident loader provides (game events, activate); unavailable ones say why.
+        {"loader",loader_status()},
+        {"game_events",{{"available",game_events_.available()},{"reason",game_events_.reason()}}},
         {"render_probe_allowed",gate_ok_ && allow_tier1_ && allow_render_probe_},
         {"parallel_passes_allowed",gate_ok_ && allow_tier1_ && allow_parallel_passes_},
         {"overlay",true},{"overlay_allowed",gate_ok_ && allow_tier1_ && allow_render_probe_},{"gpu_capture",true},{"writes",render_probe_->status().at("active").get<int>()!=0 || current_drive().value("active",false) || parallel_passes_->active()},
@@ -895,6 +937,12 @@ SCSAPI_VOID scs_telemetry_shutdown() {
 }
 extern "C" __declspec(dllexport) const OtModuleApi* SCSAPIFUNC ot_get_module_api(uint32_t abi) {
     static const OtModuleApi api{1,sizeof(OtModuleApi),OT_VERSION,scs_telemetry_init,module_stop,
-        [](const OtDriveHost* host){ot::input_host=host && host->abi==1 && host->size>=offsetof(OtDriveHost,request_axes) && host->configure && host->request && host->release?host:nullptr;}};
+        [](const OtDriveHost* host){ot::input_host=host && host->abi==1 && host->size>=offsetof(OtDriveHost,request_axes) && host->configure && host->request && host->release?host:nullptr;},
+        // Before initialize, on the SDK thread; copied, the loader keeps its own.
+        [](const OtLoaderInfo* info){
+            ot::loader_info={};
+            if(!info || info->abi!=1 || info->size<offsetof(OtLoaderInfo,features)+sizeof(OtLoaderInfo::features)) return;
+            ot::loader_info={true,info->version?info->version:"",info->features};
+        }};
     return abi==api.abi?&api:nullptr;
 }

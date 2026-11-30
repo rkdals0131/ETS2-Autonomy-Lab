@@ -151,6 +151,34 @@ int main(int argc,char** argv) try {
         check(pulse(2401)==0 && pulse(2402)==-1); // 100 ms after the last press ended
         signals.release(OtDriveReason::disarmed);signals.frame(2700,true,{},0);check(signals.aux_frame().signal_pulse==0);
     }
+    { // Activate presses (loader 0.49.0, the game's activate mix): owner and epoch, timed like the
+      // turn signal presses in a queue of their own (a lever press runs alongside), up to four
+      // queued, dropped on release while a press in progress completes; the last device input.
+        DriveControl c;c.configure(true,true,true);c.paused(false);c.frame(3000,true,{},0);OtDriveStatus s;
+        OtDriveRequest a;a.action=OtDriveAction::arm;a.owner="controller";
+        OtDriveRequest early=a;early.action=OtDriveAction::command;check(!c.activate(early,3000,s)); // not armed
+        check(c.request(a,3000,s,ot_drive_steering));
+        OtDriveRequest press=a;press.action=OtDriveAction::command;press.epoch=s.epoch;
+        auto keep=press;keep.sequence=0;
+        const auto at=[&](uint64_t t) {keep.sequence++;keep.deadline_ms=t+190;check(c.request(keep,t,s,ot_drive_steering));
+                                       c.frame(t,true,{},0);return c.aux_frame();};
+        auto stranger=press;stranger.owner="someone";check(!c.activate(stranger,3001,s));
+        auto stale=press;stale.epoch=s.epoch+1;check(!c.activate(stale,3001,s));
+        check(c.activate(press,3001,s) && c.activate(press,3001,s) && c.signal(press,3001,-1,s));
+        const auto first=at(3002);check(first.activate && first.signal_pulse==-1);
+        check(at(3101).activate && !at(3102).activate && !at(3201).activate && at(3202).activate && !at(3302).activate);
+        DriveFrame device;device.begin({},DriveAuxFrame{-1,false,0,true});uint32_t i;float v;
+        for(uint32_t k=0;k<DriveFrame::kInputs;++k) check(device.next(i,v) && i==k && v==(i==DriveFrame::kActivate?1.f:0.f) && (i<3 || DriveFrame::is_button(i)));
+        check(DriveFrame::kActivate==DriveFrame::kInputs-1);
+        for(int k=0;k<4;++k) check(c.activate(press,3400,s));
+        check(!c.activate(press,3400,s)); // queue full
+        check(!at(3401).activate && at(3402).activate); // 100 ms after the last press ended
+        c.release(OtDriveReason::disarmed);
+        c.frame(3450,true,{},0);check(c.aux_frame().activate);  // the press in progress completes
+        c.frame(3502,true,{},0);check(!c.aux_frame().activate);
+        c.frame(3700,true,{},0);check(!c.aux_frame().activate); // the three queued ones were dropped
+        check(!c.activate(press,3701,s));
+    }
     if(argc>2) { // Live profile: pedals gate on a custom modifier, deadzones 0/0.
         ManualInput profile{std::filesystem::path(argv[2])};PhysicalInput input{true};
         auto sample=profile.evaluate(input);check(!sample.active && sample.values==std::array<float,3>{});
@@ -174,5 +202,5 @@ int main(int argc,char** argv) try {
         check(loads("keyboard.a?0 & (! keyboard.d?0)"));check(!loads("keyboard.a?0 && keyboard.d?0"));check(!loads("keyboard.a?0 || keyboard.d?0"));
         std::filesystem::remove(path);
     }
-    std::cout<<"Driving owner, epoch, expiry, takeover and override, auxiliary brake, turn signal and SDK frame contracts passed\n";
+    std::cout<<"Driving owner, epoch, expiry, takeover and override, auxiliary brake, turn signal, activate and SDK frame contracts passed\n";
 } catch(const std::exception& e) {std::cerr<<e.what()<<"\n";return 1;}
