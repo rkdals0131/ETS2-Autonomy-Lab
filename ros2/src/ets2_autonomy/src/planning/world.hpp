@@ -120,6 +120,11 @@ struct World {
     // the last one if it was interrupted (LCC stopped steering before the merge was done).
     int change_request=0,change_active=0,change_interrupted=0;
     std::vector<Object> objects;
+    // The age of the traffic in objects (s): the planner node's time since its last usable
+    // TrafficState (infinite before the first; it also empties objects after 0.5 s). 0 for a world
+    // filled without one (the simulator, the tests): its objects are current. The junction yield
+    // and the toll booth's payment do not take a stale traffic for an empty road.
+    double traffic_age_s=0;
     // The followed lane and the same-direction lanes beside it (provider files), and the
     // truck's arc length on the provider's path (the events' s).
     std::optional<LanePath> lane;std::optional<LanePath> left,right;

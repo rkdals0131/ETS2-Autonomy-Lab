@@ -33,6 +33,9 @@ struct FrameInputs {
     // The planner's turn signal (/ets2/planning/turn_signal: -1 left, 0 off, 1 right; -2/2 a
     // junction's turn signal, which starts no lane change: turn_signal.hpp).
     std::optional<int> wanted_signal;Clock::time_point wanted_signal_time{};
+    // The planner's activate presses asked so far (/ets2/planning/activate; a manual toll booth,
+    // activate_press.hpp): a counter, so it needs no age.
+    std::optional<uint32_t> activate_requests;
     // Game ground truth (/ets2/ground_truth/*). The ego pose is base_link (drive axle), yaw from its
     // quaternion; pose_stamp is simulation time (the HUD marks' TTL runs on it).
     double ego_x=0,ego_y=0,ego_z=0,ego_yaw=0;bool pose_received=false;Clock::time_point pose_time{};

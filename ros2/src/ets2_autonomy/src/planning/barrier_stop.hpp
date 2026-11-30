@@ -15,6 +15,7 @@
 // until its line is passed, whatever the state does after: the arm starts to close while the truck
 // is under it. Farther away a go is decided anew every tick (a barrier that opened for a vehicle
 // ahead closes again before the truck gets there). A stop ends as soon as the barrier is open.
+// Paying at a manual booth while held at its barrier: toll_activate.hpp.
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
 #include <cmath>
@@ -33,6 +34,10 @@ struct BarrierStopSettings {
     double side_match_m=25;
 };
 
+namespace barrier_state {
+inline constexpr uint32_t closing=0,closed=1,opening=2,open=3,unknown=4;
+}
+
 struct BarrierStopDecision {
     bool stop=false;
     bool barrier=false;             // a barrier ahead within range (the fields below are its)
@@ -41,11 +46,14 @@ struct BarrierStopDecision {
     double distance_m=NAN;          // front bumper to the stop line
     std::string reason;             // why, short; "" without a barrier
     bool go_held=false;             // a go that holds until the line is passed
+    // The barrier itself (s_locator, else s; provider arc length), its semaphore type (the lane
+    // file's: BarrierManualTimed for a manual booth) and its state when fresh (an entry joined, the
+    // topic not older than stale_s), else unknown; unknown also while a go is held. For the toll
+    // booth's payment (toll_activate.hpp).
+    double barrier_s=NAN;
+    std::string semaphore_type;
+    uint32_t state=barrier_state::unknown;
 };
-
-namespace barrier_state {
-inline constexpr uint32_t closing=0,closed=1,opening=2,open=3,unknown=4;
-}
 
 // A barrier's stop line (provider arc length).
 inline double barrier_line(const Barrier& b,double line_before_m) {
@@ -68,11 +76,13 @@ inline BarrierStopDecision barrier_stop(const World& w,const BarrierStopSettings
     const auto& barrier=*next;
     out.barrier=true;out.s=next_line;out.prefab_uid=barrier.prefab_uid;out.number=barrier.number;
     out.distance_m=next_line-front;
+    out.barrier_s=next_line+s.line_before_m;out.semaphore_type=barrier.semaphore_type;
     if(previous.go_held && previous.prefab_uid==barrier.prefab_uid && previous.number==barrier.number) {
         out.go_held=true;out.reason="barrier open, passing";
         return out;
     }
     const bool fresh=barrier.known && w.semaphores_age_s<=s.stale_s;
+    if(fresh) out.state=barrier.state;
     if(fresh && barrier.state==open) {
         out.go_held=out.distance_m<=s.hold_within_m;
         out.reason="barrier open";

@@ -21,6 +21,8 @@ STATE_TOPICS = [
     "/ets2/wheels/odometry", "/ets2/gnss/fix", "/ets2/sensors/config", "/diagnostics",
     "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
     "/ets2/ground_truth/traffic", "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",
+    # The planner's manual toll booth presses (a counter; drive_speed's go out in /ets2/drive/command).
+    "/ets2/planning/activate",
     "/ets2/ground_truth/trailer/pose",
     # SDK gameplay events (fines, tolls, ferries, jobs) as JSON lines: core 0.67.0 with loader 0.49.0.
     "/ets2/game/events",

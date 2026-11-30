@@ -1,7 +1,8 @@
 // Barriers and the route's end in the planner without ROS: the toll_gate event and its join with the
 // game's barrier entries (planning/world.hpp), the barrier stop (planning/barrier_stop.hpp), the
-// route file and the destination stop (planning/destination_stop.hpp), the nearest of the three
-// stops (behavior.hpp's stop_output) and the behavior tree with them (config/behavior.xml).
+// manual booth's payment (planning/toll_activate.hpp), the route file and the destination stop
+// (planning/destination_stop.hpp), the nearest of the three stops (behavior.hpp's stop_output) and
+// the behavior tree with them (config/behavior.xml).
 #include "planning/behavior.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
@@ -106,6 +107,12 @@ TEST(BarrierStop,StopsUnlessOpen) {
     // Without s_locator the stop line is s less 1 m.
     w=world(bs::closed);w.barriers[0].s_locator=NAN;
     EXPECT_DOUBLE_EQ(decide(w).s,102);
+    // The barrier itself, its type and its fresh state (for the booth's payment).
+    w=world(bs::closed);w.barriers[0].semaphore_type="BarrierManualTimed";
+    d=decide(w);
+    EXPECT_DOUBLE_EQ(d.barrier_s,106);EXPECT_EQ(d.semaphore_type,"BarrierManualTimed");EXPECT_EQ(d.state,bs::closed);
+    w.semaphores_age_s=.6;EXPECT_EQ(decide(w).state,bs::unknown);
+    EXPECT_EQ(decide(world(bs::closed,false)).state,bs::unknown);
 }
 
 TEST(BarrierStop,RangePassedAndTheNearestFirst) {
@@ -155,6 +162,152 @@ TEST(BarrierStop,TheSameStopOnTheLaneFilesBeside) {
     ASSERT_EQ(lines.size(),1u);
     EXPECT_EQ(lines[0].path_id,11u);EXPECT_NEAR(lines[0].s,145.4,1e-9);EXPECT_EQ(lines[0].side,-1);EXPECT_EQ(lines[0].number,1u);
     EXPECT_TRUE(planning::barrier_side_stop_lines(w,decide(world(bs::open)),planning::BarrierStopSettings{}).empty());
+}
+
+namespace {
+// A manual booth's closed barrier (line 105, the arm 106) with the truck standing, its front bumper 2 m
+// before the line (where drive_speed stops it), ACC on.
+planning::World booth_world(uint32_t state=bs::closed) {
+    auto w=world(state);w.barriers[0].semaphore_type="BarrierManualTimed";
+    w.path_s=w.x=97;w.speed=0;w.acc=true;
+    return w;
+}
+// The barrier decision and the payment, ticked at 10 Hz (t = tick / 10).
+struct Booth {
+    planning::TollActivate toll;planning::TollActivateSettings settings;BarrierStopDecision d;
+    bool tick(planning::World& w,int tick,bool on=true) {w.t=tick/10.0;d=decide(w,d);return toll.update(w,d,settings,on);}
+    // The ticks in [from, to) that press.
+    std::vector<int> run(planning::World& w,int from,int to,bool on=true) {
+        std::vector<int> out;
+        for(int i=from;i<to;++i) if(tick(w,i,on)) out.push_back(i);
+        return out;
+    }
+};
+} // namespace
+
+TEST(TollActivate,PressesAfterOneSecondStoppedThenEveryFiveSecondsThreeTimes) {
+    auto w=booth_world();Booth b;
+    EXPECT_EQ(b.run(w,0,160),(std::vector<int>{10,60,110}));           // 1 s, 6 s, 11 s
+    EXPECT_EQ(b.toll.presses,3u);EXPECT_EQ(b.toll.tries,3);
+    EXPECT_EQ(b.toll.prefab_uid,toll);EXPECT_EQ(b.toll.number,10u);
+    // The status: the count until a retry would be due, then the driver's turn.
+    EXPECT_EQ(b.toll.status,"paying (press 3/3)");                     // 15.9 s
+    EXPECT_TRUE(b.run(w,160,300).empty());
+    EXPECT_EQ(b.toll.status,"not paid after 3 presses: pay by hand");
+    b=Booth{};w=booth_world();
+    b.run(w,0,11);EXPECT_EQ(b.toll.status,"paying (press 1/3)");
+    b.run(w,11,40);EXPECT_EQ(b.toll.status,"paying (press 1/3)");
+}
+
+TEST(TollActivate,OnlyStoppedNearTheLineWithAccOn) {
+    // Rolling at 0.3 m/s: not stopped.
+    auto w=booth_world();w.speed=.3;Booth b;
+    EXPECT_TRUE(b.run(w,0,30).empty());
+    // A moment over 0.3 m/s restarts the second.
+    w=booth_world();b=Booth{};
+    b.run(w,0,9);w.speed=.4;b.tick(w,9);w.speed=0;
+    EXPECT_EQ(b.run(w,10,30),(std::vector<int>{20}));
+    // The front bumper 16 m before the line: beyond the 15 m; at 15 m it presses.
+    w=booth_world();w.path_s=w.x=105-6-16;b=Booth{};
+    EXPECT_TRUE(b.run(w,0,30).empty());
+    w.path_s=w.x=105-6-15;
+    EXPECT_FALSE(b.run(w,30,40).empty());
+    // ACC off (the driver drives): nothing.
+    w=booth_world();w.acc=false;b=Booth{};
+    EXPECT_TRUE(b.run(w,0,30).empty());EXPECT_TRUE(b.toll.status.empty());
+}
+
+TEST(TollActivate,OnlyAtAClosedManualBooth) {
+    Booth b;
+    // An automatic booth, or the same barrier closing, opening, without an entry or with a stale topic.
+    auto w=booth_world();w.barriers[0].semaphore_type="BarrierAutomatic";
+    EXPECT_TRUE(b.run(w,0,30).empty());EXPECT_FALSE(b.toll.current);
+    for(const uint32_t state:{bs::closing,bs::opening,bs::unknown}) {
+        w=booth_world(state);b=Booth{};
+        EXPECT_TRUE(b.run(w,0,30).empty())<<state;
+        EXPECT_TRUE(b.toll.current)<<state;                              // the barrier being paid, though
+    }
+    w=booth_world(bs::closed);w.barriers[0].known=false;b=Booth{};
+    EXPECT_TRUE(b.run(w,0,30).empty());
+    w=booth_world();w.semaphores_age_s=.6;b=Booth{};
+    EXPECT_TRUE(b.run(w,0,30).empty());
+    // The types are a setting.
+    w=booth_world();w.barriers[0].semaphore_type="BarrierAutomatic";b=Booth{};
+    b.settings.types={"BarrierManualTimed","BarrierAutomatic"};
+    EXPECT_EQ(b.run(w,0,30),(std::vector<int>{10}));
+}
+
+TEST(TollActivate,StopsOnceTheBarrierOpensAfterAPress) {
+    auto w=booth_world();Booth b;
+    ASSERT_EQ(b.run(w,0,11),(std::vector<int>{10}));
+    w.barriers[0].state=bs::open;b.tick(w,11);
+    EXPECT_TRUE(b.toll.paid);EXPECT_TRUE(b.d.go_held);
+    // The arm closing again before the truck is through: no second payment, whatever the stop does.
+    w.barriers[0].state=bs::closed;b.d={};
+    EXPECT_TRUE(b.run(w,12,200).empty());
+    EXPECT_TRUE(b.d.stop);EXPECT_EQ(b.toll.status,"paid, waiting for the barrier");
+    // Opened for someone else before any press of ours: not paid, the truck pays when it is closed.
+    w=booth_world();w.path_s=w.x=60;w.speed=5;b=Booth{};
+    b.run(w,0,10);ASSERT_TRUE(b.toll.current);
+    w.barriers[0].state=bs::open;b.run(w,10,20);
+    EXPECT_FALSE(b.toll.paid);
+    w=booth_world();b.d={};
+    EXPECT_EQ(b.run(w,20,40),(std::vector<int>{30}));
+}
+
+TEST(TollActivate,StopsOnThePaidEvent) {
+    auto w=booth_world();Booth b;
+    ASSERT_EQ(b.run(w,0,11),(std::vector<int>{10}));
+    b.toll.paid_event();
+    EXPECT_TRUE(b.run(w,11,200).empty());
+    EXPECT_EQ(b.toll.presses,1u);EXPECT_EQ(b.toll.status,"paid, waiting for the barrier");
+    // An event with no manual booth ahead (an automatic booth paid before) belongs to none.
+    planning::TollActivate fresh;fresh.paid_event();
+    EXPECT_FALSE(fresh.paid);EXPECT_FALSE(fresh.current);
+    // An event while approaching the booth: paid before stopping, never pressed.
+    w=booth_world();w.path_s=w.x=60;w.speed=5;b=Booth{};
+    b.run(w,0,5);ASSERT_TRUE(b.toll.current);
+    b.toll.paid_event();
+    w=booth_world();
+    EXPECT_TRUE(b.run(w,5,100).empty());
+}
+
+TEST(TollActivate,NotFromBehindAVehicleAtTheBooth) {
+    // Queued 9 m before the line behind a car at the booth (its box 99.75 to 104.25 m).
+    auto w=booth_world();w.path_s=w.x=90;w.objects={{5,102,0,0,0,4.5,1.9}};Booth b;
+    EXPECT_TRUE(b.run(w,0,30).empty());
+    // Parked, beside the lane or on another level: not in the way.
+    w.parked={5};EXPECT_EQ(b.run(w,30,40),(std::vector<int>{30}));
+    w=booth_world();w.path_s=w.x=90;w.objects={{5,102,3.5,0,0,4.5,1.9}};b=Booth{};
+    EXPECT_EQ(b.run(w,0,20),(std::vector<int>{10}));
+    w.objects={{5,102,0,0,0,4.5,1.9,12,1.5}};b=Booth{};
+    EXPECT_EQ(b.run(w,0,20),(std::vector<int>{10}));
+    // The car through the arm (its rear past 106 m): pressed.
+    w.objects={{5,102,0,0,0,4.5,1.9}};b=Booth{};
+    b.run(w,0,30);
+    w.objects={{5,108.5,0,0,3,4.5,1.9}};
+    EXPECT_EQ(b.run(w,30,40),(std::vector<int>{30}));
+    // Traffic not known: no press.
+    w=booth_world();w.traffic_age_s=.6;b=Booth{};
+    EXPECT_TRUE(b.run(w,0,30).empty());
+    w.traffic_age_s=.1;
+    EXPECT_EQ(b.run(w,30,40),(std::vector<int>{30}));
+}
+
+TEST(TollActivate,CountsPerBarrierAndOnlyPublishesWhenOn) {
+    auto w=booth_world();Booth b;
+    ASSERT_EQ(b.run(w,0,170).size(),3u);
+    // Another booth (a dropped tick keeps the counts; a new key starts them anew).
+    w.barriers.clear();b.tick(w,170);
+    w=booth_world();
+    EXPECT_TRUE(b.run(w,171,250).empty());
+    w.barriers[0].number=11;
+    EXPECT_EQ(b.run(w,250,270),(std::vector<int>{250}));
+    EXPECT_EQ(b.toll.presses,4u);EXPECT_EQ(b.toll.number,11u);
+    // Shown only: decided and counted for the status, the published counter stays.
+    w=booth_world();b=Booth{};
+    EXPECT_TRUE(b.run(w,0,70,false).empty());
+    EXPECT_EQ(b.toll.presses,0u);EXPECT_EQ(b.toll.tries,2);EXPECT_EQ(b.toll.status,"paying (press 2/3)");
 }
 
 namespace {
@@ -288,6 +441,29 @@ TEST(BehaviorTree,BarrierStopHoldsRouteLaneChangesNearIt) {
     EXPECT_EQ(p.tick(.1),"lane change right (route): signalling; barrier: go (barrier open)");
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);
+}
+
+TEST(BehaviorTree,PaysAtAManualBoothOnlyWithTollActivate) {
+    const auto standing=[](Planner& p) {
+        p.c.w.route.clear();p.c.w.right.reset();
+        p.c.w.barriers[0].semaphore_type="BarrierManualTimed";p.c.w.path_s=p.c.w.x=97;p.c.w.speed=0;
+        p.c.barriers=true;
+    };
+    Planner p;standing(p);
+    for(int i=0;i<=10;++i) p.tick(i/10.0);
+    EXPECT_EQ(p.c.decision,"keep lane; barrier: stop (barrier closed (manual booth)); barrier: paying (press 1/3) [shown only]");
+    EXPECT_EQ(p.c.toll.presses,0u);
+    Planner q;standing(q);q.c.toll_activate=true;
+    for(int i=0;i<=10;++i) q.tick(i/10.0);
+    EXPECT_EQ(q.c.decision,"keep lane; barrier: stop (barrier closed (manual booth)); barrier: paying (press 1/3)");
+    EXPECT_EQ(q.c.toll.presses,1u);
+    const auto out=planning::stop_output(q.c);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,2);EXPECT_DOUBLE_EQ(out->s,105);
+    // Barriers off: the truck is not held there; nothing pressed.
+    Planner r;standing(r);r.c.barriers=false;r.c.toll_activate=true;
+    for(int i=0;i<=20;++i) r.tick(i/10.0);
+    EXPECT_EQ(r.c.toll.presses,0u);
+    EXPECT_NE(r.c.decision.find("barrier: paying (press 1/3) [shown only]"),std::string::npos);
 }
 
 TEST(BehaviorTree,TheNearestOfTheThreeStops) {

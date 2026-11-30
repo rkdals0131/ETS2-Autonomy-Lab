@@ -25,7 +25,7 @@ class PlannerCommandTest(unittest.TestCase):
         self.assertEqual(launcher.planner_command("lane.json", off, "E"), base)
         self.assertEqual(launcher.planner_command("lane.json", {"stops": True, "overtake_auto": False}, "E"),
                          base + ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
-                                 "-p", "yields:=true", "-p", "turn_blinkers:=true"])
+                                 "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true"])
         self.assertEqual(launcher.planner_command("lane.json", {"stops": False, "overtake_auto": True}, "E"),
                          base + ["-p", "overtake_policy:=auto"])
         both = launcher.planner_command("lane.json", {"stops": True, "overtake_auto": True})
@@ -34,8 +34,11 @@ class PlannerCommandTest(unittest.TestCase):
         self.assertIn("destination_stop:=true", both)
         self.assertIn("yields:=true", both)
         self.assertIn("turn_blinkers:=true", both)
-        # Without the stop switch the planner gets neither (its defaults are off).
-        self.assertFalse(any(a.startswith(("yields:=", "turn_blinkers:=")) for a in launcher.planner_command("lane.json", off, "E")))
+        self.assertIn("toll_activate:=true", both)
+        # Without the stop switch the planner gets none of them (its defaults are off): in particular
+        # it never presses the game's Enter at a manual toll booth.
+        self.assertFalse(any(a.startswith(("yields:=", "turn_blinkers:=", "toll_activate:="))
+                             for a in launcher.planner_command("lane.json", off, "E")))
 
     def test_policy_only_with_the_model_file(self):
         base = launcher.planner_command("lane.json", {"stops": False, "overtake_auto": False}, "E")
@@ -53,7 +56,7 @@ class PlannerCommandTest(unittest.TestCase):
                 self.assertEqual(command[-4:], ["-p", "policy:=" + policy, "-p", "policy_model:=" + str(model)])
                 self.assertIn("signals:=true", command)
                 self.assertEqual(launcher.describe_assist_choices(choices, policy_model=model),
-                                 "신호·차단기·양보·목적지 정지(회전 깜빡이 포함) 켬, 추월·복귀 자동 끔, 학습 정책 " + launcher.POLICY_NAMES[policy])
+                                 "신호·차단기·양보·목적지 정지(회전 깜빡이·수동 요금소 결제 포함) 켬, 추월·복귀 자동 끔, 학습 정책 " + launcher.POLICY_NAMES[policy])
             off = {"stops": False, "overtake_auto": False, "policy": "off"}
             self.assertEqual(launcher.planner_command("lane.json", off, "E", policy_model=model), base)
         # Labels shown; the stored values stay off/shadow/command.
@@ -107,8 +110,8 @@ class ApplyChoicesTest(unittest.TestCase):
             finally:
                 launcher.CHOICES = saved
         self.assertEqual(spawned, [])
-        self.assertEqual(list(c.logs)[0], "판단: 신호·차단기·양보·목적지 정지(회전 깜빡이 포함) 켬, 추월·복귀 자동 끔. 주행 보조가 켜질 때 적용합니다.")
-        self.assertTrue(list(c.logs)[1].startswith("판단: 신호·차단기·양보·목적지 정지(회전 깜빡이 포함) 끔, 추월·복귀 자동 끔, 학습 정책 차선 변경에 적용"))
+        self.assertEqual(list(c.logs)[0], "판단: 신호·차단기·양보·목적지 정지(회전 깜빡이·수동 요금소 결제 포함) 켬, 추월·복귀 자동 끔. 주행 보조가 켜질 때 적용합니다.")
+        self.assertTrue(list(c.logs)[1].startswith("판단: 신호·차단기·양보·목적지 정지(회전 깜빡이·수동 요금소 결제 포함) 끔, 추월·복귀 자동 끔, 학습 정책 차선 변경에 적용"))
 
     def test_while_running_only_the_planner_restarts_with_the_policy(self):
         c = launcher.Controller.__new__(launcher.Controller)
@@ -133,7 +136,7 @@ class ApplyChoicesTest(unittest.TestCase):
             self.assertEqual(source, "planner")
             self.assertIn("policy:=shadow", command)
             self.assertIn("policy_model:=" + str(Path(directory) / "policy-lane.onnx"), command)
-        self.assertEqual(list(c.logs), ["판단: 신호·차단기·양보·목적지 정지(회전 깜빡이 포함) 끔, 추월·복귀 자동 끔, 학습 정책 기록만(섀도 모드). "
+        self.assertEqual(list(c.logs), ["판단: 신호·차단기·양보·목적지 정지(회전 깜빡이·수동 요금소 결제 포함) 끔, 추월·복귀 자동 끔, 학습 정책 기록만(섀도 모드). "
                                           "판단 노드를 다시 시작했습니다."])
 
 

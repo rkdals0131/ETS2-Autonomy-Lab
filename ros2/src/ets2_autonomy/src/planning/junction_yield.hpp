@@ -61,6 +61,13 @@
 // once taken holds while the overlap lasts and release_s (0.5 s) after it went (a vehicle at the edge
 // of the margins does not flip it every tick); then it is released and the junction is decided anew
 // every tick, until the bumper passes its stop position.
+// Traffic unknown (2026-12-01): with the traffic older than traffic_stale_s (0.5 s; World::traffic_age_s,
+// planner yield_traffic_stale_s) a flow the truck would have to check (priority not below ours, not
+// emptied by a fresh red or red-amber light) counts as one to give way to, reason "traffic unknown"
+// (no vehicle, no intervals): a stale traffic is no empty road. The same rules as above: a new one
+// that needs more than decel_mps2 is not taken ("too close to stop"), one taken holds. It is released
+// as soon as fresh traffic arrives and the rule above says go (no release_s: nothing was seen to
+// clear).
 // The turn signal (junction_blinker): from the front bumper being before_m (30 m) before a blinker
 // span's start until the truck's reference point (x, y: the drive axle) passes the span's end.
 #include "planning/signal_stop.hpp"
@@ -86,6 +93,8 @@ struct YieldSettings {
     double merge_straight_deg=20,merge_winding_deg=45,merge_long_m=30;
     double decel_mps2=2.5,stop_margin_m=2;
     double release_s=.5,stale_s=.5;
+    // The traffic (World::traffic_age_s) older than this is unknown: the header's last rule.
+    double traffic_stale_s=.5;
     double match_m=1;
     // yield_side_stop_lines: a junction on a lane file beside is the same stop within this distance,
     // m (stop position to stop position, plan view), as SignalStopSettings::side_match_m.
@@ -104,6 +113,7 @@ struct YieldDecision {
     uint64_t vehicle=0;
     double ours_in=NAN,ours_out=NAN,theirs_in=NAN,theirs_out=NAN;
     double clear_since=NAN;         // a held yield whose overlap went: since when (World::t)
+    bool traffic_unknown=false;     // the yield is for a flow whose traffic is unknown (stale)
 };
 
 // The truck's motion ahead for the timing: positions are its displacement from now (m). From v0,
@@ -287,6 +297,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
     for(const auto& j:w.junctions) order.push_back(&j);
     std::stable_sort(order.begin(),order.end(),[](const Junction* a,const Junction* b) {return a->stop_s()<b->stop_s();});
     std::vector<yield_detail::Box> traffic;bool traffic_read=false;
+    const bool traffic_known=w.traffic_age_s<=s.traffic_stale_s;
     std::optional<YieldDecision> first;   // the nearest junction watched, for a go
     for(const auto* j:order) {
         const double stop=j->stop_s();
@@ -317,6 +328,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
                 yielding=true;
                 if(f.signal && f.signal_known && w.semaphores_age_s<=s.stale_s &&
                    (f.signal_state==signal_state::red || f.signal_state==signal_state::amber_to_green)) continue;
+                if(!traffic_known) {d.reason="traffic unknown";d.traffic_unknown=true;wants=true;break;}
                 if(!traffic_read) {traffic=yield_detail::boxes(w);traffic_read=true;}
                 if(yield_detail::flow_overlaps(w,s,c,f,f.priority==c.own_priority,traffic,ours_in,ours_out,d)) {
                     d.reason=f.priority==c.own_priority?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
@@ -332,7 +344,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
                 const double margin=d.distance_m-s.stop_margin_m;
                 const double decel=margin>0?v*v/(2*margin):v<.1?0:INFINITY;
                 if(decel>s.decel_mps2) {
-                    d.reason="too close to stop";d.vehicle=0;d.ours_in=d.ours_out=d.theirs_in=d.theirs_out=NAN;
+                    d.reason="too close to stop";d.vehicle=0;d.ours_in=d.ours_out=d.theirs_in=d.theirs_out=NAN;d.traffic_unknown=false;
                     if(!first) first=d;
                     continue;
                 }
@@ -340,7 +352,8 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
             d.stop=true;
             return d;
         }
-        if(held) {
+        // A held yield for unknown traffic is released at once: nothing was seen to clear.
+        if(held && !previous.traffic_unknown) {
             d.clear_since=std::isfinite(previous.clear_since)?previous.clear_since:w.t;
             if(w.t-d.clear_since<s.release_s) {d.stop=true;d.reason="clearing";return d;}
             d.clear_since=NAN;

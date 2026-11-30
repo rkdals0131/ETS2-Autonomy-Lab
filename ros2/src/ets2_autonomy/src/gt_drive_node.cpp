@@ -7,6 +7,8 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <std_msgs/msg/int8.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_msgs/msg/u_int32.hpp>
+#include "control/activate_press.hpp"
 #include "control/parameters.hpp"
 #include "control/kinematic_axles.hpp"
 #include "control/lead_tracker.hpp"
@@ -99,6 +101,10 @@ int main(int argc,char** argv) {
     // starts no lane change: turn_signal.hpp), current for 1 s.
     auto wss=node->create_subscription<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1),[&](std_msgs::msg::Int8::SharedPtr value) {
         live.wanted_signal=std::clamp(int(value->data),-2,2);live.wanted_signal_time=Clock::now();
+    });
+    // The planner's activate presses asked so far (a manual toll booth; activate_press.hpp).
+    auto acs=node->create_subscription<std_msgs::msg::UInt32>("/ets2/planning/activate",rclcpp::QoS(1),[&](std_msgs::msg::UInt32::SharedPtr value) {
+        live.activate_requests=value->data;
     });
     const bool mpc=initial.longitudinal=="mpc",lateral_mpc=initial.lateral=="mpc";
     // GT subscriptions (frame_inputs.hpp): ego pose (base_link, the drive axle), the truck's
@@ -246,6 +252,9 @@ int main(int argc,char** argv) {
     // off without a planner) at the next. The lever: -1/1, 2 hazards, 0 off; none without a
     // current powertrain state.
     TurnSignalControl turn_signals;const auto signal_clock=Clock::now();
+    // The planner's activate requests as presses (activate_press.hpp): one object for all sessions;
+    // a new request is pressed only in a session's frame, and taken as seen in the standby.
+    ActivatePresses activate_presses;
     const auto signal_lever=[&](const FrameInputs& in,Clock::time_point now)->std::optional<int> {
         if(!in.powertrain || now-in.powertrain_time>1s) return std::nullopt;
         return in.powertrain->turn_signal_left && in.powertrain->turn_signal_right?2:in.powertrain->turn_signal_left?-1:in.powertrain->turn_signal_right?1:0;
@@ -631,6 +640,10 @@ int main(int argc,char** argv) {
             // Without a current request the assistance's own signal goes off (the planner stopped).
             if(const auto lever=signal_lever(frame,now)) turn_signals.update(signal_t(now),wanted_signal,*lever);
             command.left_signal_presses=turn_signals.left;command.right_signal_presses=turn_signals.right;
+            // The planner's new activate request (a manual toll booth) as one press of the game's
+            // activate input; the relay presses each count it has not seen in this epoch.
+            if(activate_presses.update(frame.activate_requests,true)) std::cout<<"Activate press "<<activate_presses.presses<<" (the planner: a manual toll booth)"<<std::endl;
+            command.activate_presses=activate_presses.presses;
             if(enabled_axes&2) pedal_sequence=command.sequence;
             publisher->publish(command);last_command=command;last_steered=steering;
             // ---- Publish: HUD inputs, AssistState, the lane in use, the disengage log, the 1 Hz line.
@@ -799,6 +812,8 @@ int main(int argc,char** argv) {
                 if(Clock::now()>=next_off) {next_off=Clock::now()+500ms;publish_off();}
                 // Lever changes between sessions are the driver's (nothing is pressed here).
                 if(const auto lever=signal_lever(live,Clock::now())) turn_signals.observe(signal_t(Clock::now()),*lever);
+                // Activate requests between sessions are seen, never pressed later.
+                activate_presses.update(live.activate_requests,false);
                 if(resume_until) {
                     const auto now=Clock::now();
                     const bool running=live.vehicle && live.drive && now-live.vehicle_time<=200ms && now-live.drive_time<=200ms && !live.vehicle->paused && live.drive->available;

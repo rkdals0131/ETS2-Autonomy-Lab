@@ -16,6 +16,11 @@
 // and conflict events with the GT traffic): decided every tick and shown in the status; with
 // signals:=true, barriers:=true, destination_stop:=true, yields:=true (each default false) the nearest
 // stop of the kinds turned on is published on /ets2/planning/stop (StopPoint) for drive_speed.
+// Paying at a manual toll booth (planning/toll_activate.hpp: held at its closed barrier, the game's
+// activate input): decided every tick and shown; with toll_activate:=true (default false) and barriers
+// on, its press count is published on /ets2/planning/activate (std_msgs/UInt32, counted up from 0) for
+// drive_speed, which presses each new count while armed. The game's toll events (/ets2/game/events,
+// player.tollgate.paid) end the presses for that barrier.
 // The turn signal for a junction's turn (the junction events' blinker spans): shown in the status;
 // with turn_blinkers:=true (default false) and commanding, published as -2/2 on
 // /ets2/planning/turn_signal (drive_speed presses the lever but starts no lane change for it).
@@ -40,6 +45,7 @@
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/int8.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_msgs/msg/u_int32.hpp>
 #include <nlohmann/json.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <filesystem>
@@ -119,6 +125,11 @@ int main(int argc,char** argv) {
         c.destination_settings.near_m=node->declare_parameter("destination_near_m",c.destination_settings.near_m);
         for(const double v:{c.barrier_settings.range_m,c.barrier_settings.line_before_m,c.destination_settings.near_m})
             if(!std::isfinite(v) || v<0) throw std::runtime_error("barrier_range_m, barrier_line_before_m and destination_near_m must be finite and nonnegative");
+        // Paying at a manual toll booth (planning/toll_activate.hpp): off, decided and shown only; on
+        // (with barriers), the press count on /ets2/planning/activate. toll_activate_types: the barriers'
+        // semaphore types (the lane file's) paid with the activate input.
+        c.toll_activate=node->declare_parameter("toll_activate",false);
+        c.toll_settings.types=node->declare_parameter<std::vector<std::string>>("toll_activate_types",c.toll_settings.types);
         // Giving way at junctions (planning/junction_yield.hpp): off, decided and shown only; on, the
         // yield's stop takes part in the stop point and in the hold of route and overtake lane changes,
         // as the lights'. yield_range_m: conflict points this far ahead of the front bumper are
@@ -127,8 +138,11 @@ int main(int argc,char** argv) {
         c.yields=node->declare_parameter("yields",false);
         c.yield_settings.range_m=node->declare_parameter("yield_range_m",c.yield_settings.range_m);
         c.yield_settings.margin_s=node->declare_parameter("yield_margin_s",c.yield_settings.margin_s);
-        if(!std::isfinite(c.yield_settings.range_m) || c.yield_settings.range_m<0 || !std::isfinite(c.yield_settings.margin_s) || c.yield_settings.margin_s<0)
-            throw std::runtime_error("yield_range_m and yield_margin_s must be finite and nonnegative");
+        // yield_traffic_stale_s: the traffic GT older than this is unknown, and a flow the truck would
+        // have to check is a yield ("traffic unknown") until fresh traffic says go.
+        c.yield_settings.traffic_stale_s=node->declare_parameter("yield_traffic_stale_s",c.yield_settings.traffic_stale_s);
+        for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.traffic_stale_s})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s and yield_traffic_stale_s must be finite and nonnegative");
         // The turn signal for a junction's turn (junction_yield.hpp's junction_blinker: 30 m before a
         // blinker span to its end): with turn_blinkers:=true and commanding, published as -2/2 (a lane
         // change's own signal first); off, shown in the status only.
@@ -169,6 +183,7 @@ int main(int argc,char** argv) {
         const auto seconds=[&](Clock::time_point t) {return std::chrono::duration<double>(t-started).count();};
         // GT adapter: messages into the world model, each with its arrival time for staleness.
         ets2_msgs::msg::AssistState::SharedPtr assist;Clock::time_point assist_time{},pose_time{},traffic_time{},blocked_time{},trailer_time{};
+        bool traffic_received=false;   // a usable TrafficState (World::traffic_age_s is infinite before)
         int last_signal=0;
         // The road's speed limit (PowertrainState, 0 none, NaN unknown) for the policy's observation.
         double speed_limit=NAN;Clock::time_point speed_limit_time{};
@@ -199,7 +214,17 @@ int main(int argc,char** argv) {
                 // Parked vehicles and trailers (core 0.66.0): no traffic for the yield.
                 if(i<m->kind.size() && (m->kind[i]=="parked_vehicle" || m->kind[i]=="parked_trailer")) c.w.parked.push_back(m->id[i]);
             }
-            traffic_time=Clock::now();
+            traffic_time=Clock::now();traffic_received=true;
+        });
+        // The game's gameplay events (core 0.67.0 with loader 0.49.0; one JSON object per message,
+        // its "id" the SDK's): a toll paid ends the manual booth's presses (toll_activate.hpp).
+        auto gs=node->create_subscription<std_msgs::msg::String>("/ets2/game/events",rclcpp::QoS(50),[&](std_msgs::msg::String::SharedPtr m) {
+            try {
+                if(planning::json_string(nlohmann::json::parse(m->data),"id")=="player.tollgate.paid") {
+                    c.toll.paid_event();
+                    std::cout<<"Game event: toll paid"<<std::endl;
+                }
+            } catch(const std::exception&) {}
         });
         // A connected trailer (the relay sends its pose only then) puts the lane change gap's rear
         // 15 m behind the truck, as in drive_speed.
@@ -228,6 +253,7 @@ int main(int argc,char** argv) {
         auto stop_point=node->create_publisher<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1));
         auto turn_signal=node->create_publisher<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1));
         auto policy_record=node->create_publisher<std_msgs::msg::String>("/ets2/planning/policy",rclcpp::QoS(10));
+        auto activate=node->create_publisher<std_msgs::msg::UInt32>("/ets2/planning/activate",rclcpp::QoS(1));
 
         BT::BehaviorTreeFactory factory;
         planning::register_nodes(factory,c);
@@ -242,7 +268,8 @@ int main(int argc,char** argv) {
         std::cout<<(command?"Planner (commands the turn signal): ":"Planner (shadow): ")<<tree_file<<", "<<nodes.size()<<" nodes -> /ets2/planning/behavior"
                  <<"; stops -> /ets2/planning/stop: traffic lights "<<(c.signals?"on":"shown only")<<", barriers "<<(c.barriers?"on":"shown only")
                  <<", destination "<<(c.destination_stops?"on":"shown only")<<", junction yields "<<(c.yields?"on":"shown only")
-                 <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")<<std::endl;
+                 <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")
+                 <<"; manual toll booths "<<(c.toll_activate && c.barriers?"paid -> /ets2/planning/activate":"shown only")<<std::endl;
 
         auto next_lanes=Clock::now();std::string last_decision,last_policy_error;
         planning::policy::LaneFileFacts lane_facts;
@@ -263,6 +290,7 @@ int main(int argc,char** argv) {
             // AssistState: the old 6 m), 15 m behind with a trailer (pose within 200 ms), else 3 m.
             w.gap_front_m=live && assist->truck_front_m>0?assist->truck_front_m:6;w.gap_rear_m=now-trailer_time<=200ms?15:3;
             if(now-traffic_time>500ms) {w.objects.clear();w.parked.clear();}
+            w.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
             if(now-blocked_time>500ms) w.blocked_m=NAN;
             // The provider's lanes, once a second; the truck's place on the followed lane every tick.
             if(!path_file.empty() && now>=next_lanes) {
@@ -352,6 +380,9 @@ int main(int argc,char** argv) {
             status->publish(message);
             // Its lane change's signal (-1, 1), else a junction's turn signal (-2, 2) with turn_blinkers, else 0.
             if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(planning::turn_signal_command(c));turn_signal->publish(wanted);}
+            // The manual booth's presses asked so far (only with toll_activate; it rises only with
+            // barriers on too): drive_speed presses each new count while armed.
+            if(c.toll_activate) {std_msgs::msg::UInt32 count;count.data=c.toll.presses;activate->publish(count);}
             auto stop=planning::stop_output(c);
             // All stop kinds off: for the first 3 s a cancel (s NaN), so that a stop a planner started
             // before with them on (the launcher restarts it on a switch change) does not stay in

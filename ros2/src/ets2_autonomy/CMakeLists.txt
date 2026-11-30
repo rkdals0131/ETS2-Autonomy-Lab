@@ -114,7 +114,7 @@ if(BUILD_TESTING)
   ament_target_dependencies(drive_rules_test rclcpp ets2_msgs)
   # drive_speed's frame logic without ROS (the pieces moved out of gt_drive_node.cpp's session).
   ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
-    test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)
   target_link_libraries(drive_logic_test nlohmann_json::nlohmann_json)

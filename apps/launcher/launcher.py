@@ -34,8 +34,9 @@ CHOICES = BRIDGE_ROOT / "config" / "launcher.local.json"
 POLICY_MODEL = PROJECT_ROOT / "apps" / "learn" / "models" / "policy-lane.onnx"
 POLICY_NAMES = {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "차선 변경에 적용"}
 # The stop switch's label (the checkbox and the log): traffic lights, barriers, junction yields and
-# the destination, with the turn signals at junctions.
-STOPS_NAME = "신호·차단기·양보·목적지 정지(회전 깜빡이 포함)"
+# the destination, with the turn signals at junctions and paying at a manual toll booth (the game's
+# Enter, pressed only there).
+STOPS_NAME = "신호·차단기·양보·목적지 정지(회전 깜빡이·수동 요금소 결제 포함)"
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
@@ -196,16 +197,17 @@ def save_assist_choices(choices, path=None):
 
 def planner_command(path_file, choices, stop_event=None, policy_model=None):
     """The planner's command line: the lane file, commanding the turn signal, and the switches
-    (stops: signals, barriers, destination stops, junction yield stops and the turn signals at
-    junctions on; overtake_auto: overtake_policy auto, which also changes back to the right lane by
-    itself; policy shadow or command with the model file, only when that file exists)."""
+    (stops: signals, barriers, destination stops, junction yield stops, the turn signals at
+    junctions and the manual toll booth's payment on; overtake_auto: overtake_policy auto, which
+    also changes back to the right lane by itself; policy shadow or command with the model file,
+    only when that file exists)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
     command += ["--ros-args", "-p", "path_file:=" + str(path_file), "-p", "command:=true"]
     if choices.get("stops"):
         command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
-                    "-p", "yields:=true", "-p", "turn_blinkers:=true"]
+                    "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true"]
     if choices.get("overtake_auto"):
         command += ["-p", "overtake_policy:=auto"]
     model = Path(policy_model or POLICY_MODEL)

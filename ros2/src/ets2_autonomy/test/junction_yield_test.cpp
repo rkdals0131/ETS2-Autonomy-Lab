@@ -320,6 +320,70 @@ TEST(JunctionYield,TooCloseToStopGoesThrough) {
     EXPECT_TRUE(decide(w,d).stop);
 }
 
+TEST(JunctionYield,StaleTrafficIsNoEmptyRoad) {
+    // Nobody in the list, but the traffic 0.6 s old: a yield at the stop line.
+    auto w=world(60);w.traffic_age_s=.6;
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_TRUE(d.traffic_unknown);EXPECT_EQ(d.reason,"traffic unknown");
+    EXPECT_DOUBLE_EQ(d.s,98);EXPECT_EQ(d.prefab_uid,junction_uid);EXPECT_EQ(d.vehicle,0u);EXPECT_TRUE(std::isnan(d.theirs_in));
+    // Never received; at the threshold it is still known.
+    w.traffic_age_s=INFINITY;EXPECT_TRUE(decide(w).stop);
+    w.traffic_age_s=.5;d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_FALSE(d.traffic_unknown);EXPECT_EQ(d.reason,"clear");
+    // The threshold is a setting.
+    w.traffic_age_s=.6;
+    planning::YieldSettings later;later.traffic_stale_s=1;
+    EXPECT_FALSE(planning::junction_yield(w,later,{}).stop);
+    // Equal priority is checked too; a flow below ours is not.
+    w=world(60);w.traffic_age_s=.6;w.conflicts={crossing(115,5)};
+    EXPECT_TRUE(decide(w).stop);
+    w.conflicts={crossing(115,4)};
+    d=decide(w);EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"our priority");
+    // A flow its fresh red light empties needs no traffic.
+    w=world(60);w.traffic_age_s=.6;
+    auto& f=w.conflicts[0].others[0];f.signal=true;f.signal_known=true;f.signal_state=planning::signal_state::red;
+    d=decide(w);EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    w.semaphores_age_s=.6;                                             // a stale light empties nothing
+    EXPECT_TRUE(decide(w).stop);
+    // Beyond the range, or a motorway merge: nothing to check.
+    w=world(-45);w.traffic_age_s=.6;
+    EXPECT_FALSE(decide(w).junction);
+    w=world(60);w.traffic_age_s=.6;w.conflicts[0].kind="merge";w.conflicts[0].radius_m=39.3;w.junctions[0].turn_deg=5;
+    EXPECT_FALSE(decide(w).junction);
+}
+
+TEST(JunctionYield,TrafficUnknownTooCloseToStopGoesThrough) {
+    // 20 m/s with the stop line 30 m ahead (7.1 m/s^2): through, as for a vehicle.
+    auto w=world(62);w.speed=w.set_speed=20;w.traffic_age_s=.6;
+    const auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);EXPECT_EQ(d.reason,"too close to stop");EXPECT_FALSE(d.traffic_unknown);
+}
+
+TEST(JunctionYield,TrafficUnknownHeldUntilFreshTrafficSaysGo) {
+    auto w=world(60);w.t=10;w.traffic_age_s=.6;
+    auto d=decide(w);
+    ASSERT_TRUE(d.stop);ASSERT_TRUE(d.traffic_unknown);
+    // Taken: it holds however close (no deceleration check).
+    w.t=10.1;w.speed=20;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"traffic unknown");
+    // Fresh traffic with nobody coming: released at once, no clearing time.
+    w.t=10.2;w.speed=10;w.traffic_age_s=.05;d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");EXPECT_FALSE(d.traffic_unknown);EXPECT_TRUE(std::isnan(d.clear_since));
+    // Stale again, then fresh with a vehicle to give way to: the yield goes on for it, and clears as usual.
+    w.t=11;w.traffic_age_s=.6;d=decide(w,d);
+    ASSERT_TRUE(d.stop);ASSERT_TRUE(d.traffic_unknown);
+    w.t=11.1;w.traffic_age_s=.05;w.objects={crosser(7,115,15,0)};d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_FALSE(d.traffic_unknown);EXPECT_EQ(d.vehicle,7u);
+    w.t=11.2;w.objects.clear();d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"clearing");
+    // A held yield whose traffic goes stale: held as unknown.
+    w.t=11.3;w.traffic_age_s=.6;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"traffic unknown");
+    // Past the stop position: committed, whatever the traffic.
+    w.path_s=w.x=92.5;
+    EXPECT_FALSE(decide(w,d).junction);
+}
+
 TEST(JunctionYield,TheNearestJunctionThatGivesWay) {
     constexpr uint64_t second=0x04ba11321f880001ULL;
     auto w=world(60);
@@ -411,6 +475,18 @@ TEST(BehaviorTree,JunctionYieldIsAStopPoint) {
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);
     EXPECT_EQ(p.c.decision,"lane change right (route): signalling; junction: go (clear)");
+}
+
+TEST(BehaviorTree,JunctionYieldWithTrafficUnknown) {
+    Planner p;p.c.yields=true;p.c.w.objects.clear();p.c.w.traffic_age_s=INFINITY;
+    EXPECT_EQ(p.tick(0),"route lane change held: stopping at a junction to give way; junction: yield (traffic unknown)");
+    auto out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,98);
+    // Fresh traffic, nobody coming: released in the same tick and the route's lane change starts.
+    p.c.w.traffic_age_s=.05;
+    EXPECT_EQ(p.tick(.1),"lane change right (route): signalling; junction: go (clear)");
+    out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));
 }
 
 TEST(BehaviorTree,TurnSignalForTheJunction) {

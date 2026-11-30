@@ -9,6 +9,7 @@
 #include "planning/junction_yield.hpp"
 #include "planning/lane_change_fsm.hpp"
 #include "planning/signal_stop.hpp"
+#include "planning/toll_activate.hpp"
 #include "planning/world.hpp"
 #include <behaviortree_cpp/bt_factory.h>
 #include <cstdio>
@@ -53,6 +54,12 @@ struct Context {
     DestinationStopSettings destination_settings;
     DestinationStopDecision destination_stop;
     bool destination_stops=false;
+    // Paying at a manual toll booth (toll_activate.hpp), decided in the BarrierStop node after the
+    // barrier: the settings, the decision with its press counter, and whether the planner presses
+    // (toll_activate together with barriers), else it only shows it.
+    TollActivateSettings toll_settings;
+    TollActivate toll;
+    bool toll_activate=false;
     // Giving way at junctions (junction_yield.hpp), as the lights: the settings, this tick's decision
     // (the JunctionYield node) and whether the planner acts on it (yields), else it only shows it.
     YieldSettings yield_settings;
@@ -99,6 +106,7 @@ struct Context {
         // The light ahead, when there is one (no numbers: the node prints the decision on change).
         if(signal_stop.light) decision+=std::string("; traffic light: ")+(signal_stop.stop?"stop":"go")+" ("+signal_stop.reason+")"+(signals?"":" [shown only]");
         if(barrier_stop.barrier) decision+=std::string("; barrier: ")+(barrier_stop.stop?"stop":"go")+" ("+barrier_stop.reason+")"+(barriers?"":" [shown only]");
+        if(!toll.status.empty()) decision+="; barrier: "+toll.status+(barriers && toll_activate?"":" [shown only]");
         if(destination_stop.stop) decision+=std::string("; ")+(destination_stop.arrived?destination_stop.reason:"destination: stop")+(destination_stops?"":" [shown only]");
         if(yield_stop.junction) decision+=std::string("; junction: ")+(yield_stop.stop?"yield":"go")+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
         if(const int side=junction_blinker(w,turn_blinker_before_m))
@@ -292,9 +300,11 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         return NodeStatus::SUCCESS;
     });
     // The barrier decision (barrier_stop.hpp) and the destination's (destination_stop.hpp), every
-    // tick, the same way.
+    // tick, the same way; after the barrier, the manual booth's payment (toll_activate.hpp: its press
+    // counter goes up only with barriers and toll_activate on).
     f.registerSimpleAction("BarrierStop",[&c](BT::TreeNode&) {
         c.barrier_stop=barrier_stop(c.w,c.barrier_settings,c.barrier_stop);
+        c.toll.update(c.w,c.barrier_stop,c.toll_settings,c.barriers && c.toll_activate);
         return NodeStatus::SUCCESS;
     });
     f.registerSimpleAction("DestinationStop",[&c](BT::TreeNode&) {
