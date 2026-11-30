@@ -1,0 +1,293 @@
+// Traffic lights in the planner without ROS: the lane event joined to the game's semaphore by key,
+// the stop decision's rules (planning/signal_stop.hpp) and the behavior tree with them
+// (config/behavior.xml).
+#include "planning/behavior.hpp"
+#include <gtest/gtest.h>
+#include <cmath>
+#include <vector>
+
+using planning::SignalStopDecision;
+using planning::TrafficLight;
+using planning::LaneChangeFsm;
+namespace st=planning::signal_state;
+
+namespace {
+LanePath straight_lane(double y) {
+    std::vector<std::array<double,2>> xy;
+    for(double x=-300;x<=900;x+=5) xy.push_back({x,y});
+    return LanePath(xy,3.5);
+}
+constexpr uint64_t uid=0x057be2c3c76b0001ULL;
+// A light of the 16 s green, 3 s amber, 24 s red plan (43 s cycle) seen in the game.
+TrafficLight light(double s,uint32_t state,double remaining) {
+    TrafficLight l;
+    l.s=s;l.prefab_uid=uid;l.number=0;l.semaphore_type="TrafficLightMinor";
+    l.known=true;l.state=state;l.time_remaining_s=remaining;
+    l.green_s=16;l.amber_s=3;l.red_s=24;l.red_amber_s=0;l.cycle_s=43;l.offset_s=0;
+    return l;
+}
+// The truck's front bumper at 6 m (path_s 0, gap_front_m 6), the light's stop line 100 m ahead of
+// it: d = 98 m with the 2 m margin.
+planning::World world(uint32_t state,double remaining,double speed) {
+    planning::World w;
+    w.lane=straight_lane(0);w.path_s=0;w.gap_front_m=6;w.speed=speed;
+    w.lights={light(106,state,remaining)};w.semaphores_age_s=.05;
+    return w;
+}
+SignalStopDecision decide(const planning::World& w,const SignalStopDecision& previous={}) {
+    return planning::signal_stop(w,planning::SignalStopSettings{},previous);
+}
+} // namespace
+
+TEST(TrafficLightEvent,JoinsTheGameStateByKey) {
+    EXPECT_EQ(planning::prefab_uid_from_hex("57be2c3c76b0001"),uid);
+    EXPECT_EQ(planning::prefab_uid_from_hex("4DF1CA296570001"),0x04df1ca296570001ULL);
+    EXPECT_EQ(planning::prefab_uid_from_hex("ffffffffffffffff"),~0ULL);
+    EXPECT_FALSE(planning::prefab_uid_from_hex(""));
+    EXPECT_FALSE(planning::prefab_uid_from_hex("0x57be"));
+    EXPECT_FALSE(planning::prefab_uid_from_hex("1ffffffffffffffff"));
+    // The provider's events (docs/34): a traffic light, and a toll gate with the same fields.
+    const auto events=nlohmann::json::parse(R"([
+        {"type":"traffic_light","s":10.87,"prefab":"57be2c3c76b0001","semaphore":0,"semaphore_type":"TrafficLightMinor","descriptor_type":"UseProfile","profile":"cr_1x1"},
+        {"type":"toll_gate","s":173.35,"prefab":"4df1ca296570001","semaphore":10,"semaphore_type":"BarrierAutomatic","descriptor_type":"UseProfile","profile":"ab_toll"},
+        {"type":"traffic_light","s":40,"prefab":"57be2c3c76b0001","semaphore":3,"semaphore_type":"TrafficLightMajor"},
+        {"type":"traffic_light","s":50,"prefab":"not hex","semaphore":1},
+        {"type":"route_lane_mismatch","s":900,"lanes_ok":[1],"lane":0}])");
+    std::vector<TrafficLight> lights;
+    for(const auto& e:events) if(auto l=planning::traffic_light_event(e)) lights.push_back(*l);
+    ASSERT_EQ(lights.size(),2u);
+    EXPECT_DOUBLE_EQ(lights[0].s,10.87);EXPECT_EQ(lights[0].prefab_uid,uid);EXPECT_EQ(lights[0].number,0u);
+    EXPECT_EQ(lights[0].semaphore_type,"TrafficLightMinor");
+    EXPECT_EQ(lights[1].number,3u);EXPECT_EQ(lights[1].semaphore_type,"TrafficLightMajor");
+    // The topic's entries: number 0 of the prefab (in another order, with another prefab's entry
+    // with the same number); number 3 is missing.
+    std::vector<planning::SemaphoreEntry> entries(3);
+    entries[0].prefab_uid=0x04ba11321f870001ULL;entries[0].number=0;entries[0].state=st::green;
+    entries[1].prefab_uid=uid;entries[1].number=1;entries[1].state=st::green;
+    entries[2].prefab_uid=uid;entries[2].number=0;entries[2].kind=1;entries[2].state=st::red;entries[2].time_remaining_s=12.5;
+    entries[2].green_s=16;entries[2].amber_s=3;entries[2].red_s=24;entries[2].red_amber_s=0;entries[2].cycle_s=43;entries[2].offset_s=22;
+    planning::join_semaphores(lights,entries);
+    EXPECT_TRUE(lights[0].known);EXPECT_EQ(lights[0].state,st::red);EXPECT_DOUBLE_EQ(lights[0].time_remaining_s,12.5);
+    EXPECT_DOUBLE_EQ(lights[0].red_s,24);EXPECT_DOUBLE_EQ(lights[0].offset_s,22);
+    EXPECT_FALSE(lights[1].known);EXPECT_TRUE(std::isnan(lights[1].time_remaining_s));
+    // A later message without the entry: unknown again.
+    planning::join_semaphores(lights,{});
+    EXPECT_FALSE(lights[0].known);
+}
+
+TEST(SignalStop,StateOnArrivalFromThePlan) {
+    // Green with 10 s left: green until 10 s, amber to 13, red to 37, green again to 53.
+    const auto g=light(0,st::green,10);
+    EXPECT_EQ(planning::state_after(g,5),st::green);
+    EXPECT_EQ(planning::state_after(g,11),st::amber_to_red);
+    EXPECT_EQ(planning::state_after(g,14),st::red);
+    EXPECT_EQ(planning::state_after(g,36.9),st::red);
+    EXPECT_EQ(planning::state_after(g,38),st::green);
+    EXPECT_EQ(planning::state_after(g,10+43+2),st::amber_to_red);    // a cycle later
+    // Red with 4 s left and a 2 s red-amber: red-amber from 4 to 6, then green.
+    auto r=light(0,st::red,4);r.red_amber_s=2;
+    EXPECT_EQ(planning::state_after(r,3),st::red);
+    EXPECT_EQ(planning::state_after(r,5),st::amber_to_green);
+    EXPECT_EQ(planning::state_after(r,7),st::green);
+    // Without a plan or a time remaining: unknown beyond the current state.
+    auto n=g;n.amber_s=NAN;
+    EXPECT_EQ(planning::state_after(n,5),st::green);
+    EXPECT_FALSE(planning::state_after(n,11));
+    n=g;n.time_remaining_s=NAN;
+    EXPECT_FALSE(planning::state_after(n,1));
+    EXPECT_FALSE(planning::state_after(light(0,st::asleep,0),1));
+}
+
+TEST(SignalStop,RedAndRedAmberStop) {
+    auto d=decide(world(st::red,10,20));
+    EXPECT_TRUE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"red");
+    EXPECT_DOUBLE_EQ(d.s,106);EXPECT_DOUBLE_EQ(d.distance_m,100);EXPECT_EQ(d.prefab_uid,uid);EXPECT_EQ(d.number,0u);
+    d=decide(world(st::amber_to_green,1,20));
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red-amber");
+    // Even when it would need more than the amber limit.
+    EXPECT_TRUE(decide(world(st::red,10,30)).stop);
+}
+
+TEST(SignalStop,AmberStopsWhenTheDecelerationAllows) {
+    // 20 m/s: 400 / (2 * 98) = 2.04 m/s^2 <= 2.5; 25 m/s: 3.19 > 2.5.
+    auto d=decide(world(st::amber_to_red,2,20));
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"amber, can stop");EXPECT_NEAR(d.decel_mps2,400/196.0,1e-9);
+    d=decide(world(st::amber_to_red,2,25));
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");
+}
+
+TEST(SignalStop,GreenLooksAtTheStateOnArrival) {
+    // 20 m/s, 98 m: arrival in 4.9 s.
+    auto d=decide(world(st::green,10,20));                          // still green then
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green");
+    d=decide(world(st::green,2,20));                                // amber then (2 to 5 s), 2.04 m/s^2: stop
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"green, amber on arrival, can stop");
+    d=decide(world(st::green,2,25));                                // 3.9 s, amber then, 3.19 m/s^2: go
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green, amber on arrival, too close to stop");
+    d=decide(world(st::green,1,20));                                // red from 4 s: stop early and gently
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"green, red on arrival");
+    d=decide(world(st::green,5,10));                                // 9.8 s at 10 m/s: red from 8 s
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"green, red on arrival");
+    // Below 1 m/s, go: d / max(v, 1) standing 98 m away would be 98 s, past any green, and a stop
+    // held to the next green would never end (the next green says the same).
+    d=decide(world(st::green,16,0));
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green");EXPECT_TRUE(d.go_in_green);
+    // That go holds through this green as the truck speeds up (at 5 m/s, 19.6 s: red then).
+    auto w=world(st::green,14,5);
+    EXPECT_TRUE(decide(w).stop);
+    d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.go_in_green);
+    // Then amber decides by the amber rule (2.04 m/s^2 at 20 m/s: stop).
+    w=world(st::amber_to_red,3,20);d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_FALSE(d.go_in_green);
+    // Without a plan: a green ending before arrival takes the amber rule.
+    w=world(st::green,2,25);w.lights[0].green_s=NAN;
+    d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green ends before arrival, too close to stop");
+}
+
+TEST(SignalStop,AsleepAndOffDoNotStop) {
+    EXPECT_FALSE(decide(world(st::asleep,0,10)).stop);
+    EXPECT_EQ(decide(world(st::asleep,0,10)).reason,"asleep");
+    EXPECT_FALSE(decide(world(st::off,0,10)).stop);
+}
+
+TEST(SignalStop,UnknownStateStopsWhenTheDecelerationAllows) {
+    auto w=world(st::green,10,20);w.lights[0].known=false;
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");   // 2.04 <= 3
+    w.speed=25;d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, too close to stop");   // 3.19 > 3
+    // A known entry in a message older than 0.5 s is unknown too.
+    w=world(st::green,10,20);w.semaphores_age_s=.6;
+    EXPECT_EQ(decide(w).reason,"state unknown, can stop");
+    w.semaphores_age_s=INFINITY;
+    EXPECT_TRUE(decide(w).stop);
+}
+
+TEST(SignalStop,RangePassedLightsAndTheNearestFirst) {
+    auto w=world(st::red,10,20);
+    EXPECT_FALSE(decide(planning::World{}).light);                       // no lane
+    w.lights[0].s=6+251;EXPECT_FALSE(decide(w).light);                   // beyond 250 m
+    w.lights[0].s=6+249;EXPECT_TRUE(decide(w).stop);
+    w.lights[0].s=6-1;EXPECT_TRUE(decide(w).light);                      // 1 m behind the bumper: not yet passed
+    w.lights[0].s=6-2.5;EXPECT_FALSE(decide(w).light);                   // passed
+    w.lights={light(300,st::green,10),light(150,st::red,10)};w.lights[1].number=2;
+    const auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,150);EXPECT_EQ(d.number,2u);
+}
+
+TEST(SignalStop,KeepsTheStopUntilTheLightIsGreen) {
+    // Amber decided at 20 m/s (can stop); a tick later the numbers say it could not: still stopping.
+    auto w=world(st::amber_to_red,2,20);
+    auto d=decide(w);ASSERT_TRUE(d.stop);
+    w.speed=30;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"amber, stopping until green");
+    // Red, red-amber, a stale topic: still stopping.
+    w.lights[0].state=st::red;w.speed=5;d=decide(w,d);EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red");
+    w.lights[0].state=st::amber_to_green;d=decide(w,d);EXPECT_TRUE(d.stop);
+    w.semaphores_age_s=3;w.lights[0].state=st::green;d=decide(w,d);EXPECT_TRUE(d.stop);
+    EXPECT_EQ(d.reason,"state unknown, stopping until green");
+    // Green, the truck standing at the line: go.
+    w.semaphores_age_s=.05;w.lights[0].time_remaining_s=16;w.speed=0;w.path_s=98;d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green");
+    // A stop held for one light does not carry to another.
+    w=world(st::red,10,20);d=decide(w);ASSERT_TRUE(d.stop);
+    w.lights[0].number=1;w.lights[0].state=st::amber_to_red;w.speed=30;
+    EXPECT_FALSE(decide(w,d).stop);
+    // Asleep or off end it.
+    w=world(st::red,10,20);d=decide(w);
+    w.lights[0].state=st::asleep;EXPECT_FALSE(decide(w,d).stop);
+    // Passing the line ends it.
+    w=world(st::red,10,20);d=decide(w);
+    w.path_s=103;EXPECT_FALSE(decide(w,d).light);
+}
+
+TEST(SignalStop,AStopDecidedInGreenWaitsForTheNextGreen) {
+    // Green with 1 s left, red on arrival: stop. Then the truck slows; the same green (0.5 s left)
+    // with arrival now in the next green would say go, but it is the green the stop was decided in.
+    auto w=world(st::green,1,20);
+    auto d=decide(w);
+    ASSERT_TRUE(d.stop);EXPECT_TRUE(d.held_in_green);
+    w.lights[0].time_remaining_s=.5;w.speed=2;w.path_s=60;          // 38 m at 2 m/s: 19 s, red until 27.5
+    d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"stopping until the next green");
+    w.lights[0].state=st::amber_to_red;w.lights[0].time_remaining_s=3;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_FALSE(d.held_in_green);
+    w.lights[0].state=st::red;w.lights[0].time_remaining_s=24;w.speed=0;w.path_s=96;d=decide(w,d);
+    EXPECT_TRUE(d.stop);
+    w.lights[0].state=st::green;w.lights[0].time_remaining_s=16;d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green");
+}
+
+namespace {
+// The planner's tree (config/behavior.xml) over a context: ACC and LCC on, the truck on a lane with
+// one to the right, a route event that wants the right lane, a red light 54 m ahead of the bumper.
+struct Planner {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    BT::Tree tree;
+    explicit Planner(bool signals) {
+        c.signals=signals;
+        planning::register_nodes(factory,c);
+        tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+        c.w.acc=c.w.lcc=true;c.w.speed=15;c.w.set_speed=25;
+        c.w.lane=straight_lane(0);c.w.right=straight_lane(-3.5);c.w.path_s=0;c.w.gap_front_m=6;
+        c.w.route={{500,{1},0}};
+        c.w.lights={light(60,st::red,10)};c.w.semaphores_age_s=.05;
+    }
+    std::string tick(double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();return c.decision;}
+};
+} // namespace
+
+TEST(BehaviorTree,TrafficLightShownOnlyWithSignalsOff) {
+    Planner p(false);
+    EXPECT_EQ(p.tick(0),"lane change right (route): signalling; traffic light: stop (red) [shown only]");
+    EXPECT_TRUE(p.c.signal_stop.stop);EXPECT_DOUBLE_EQ(p.c.signal_stop.distance_m,54);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Signal);              // the route lane change as before
+    EXPECT_FALSE(planning::stop_output(p.c));                      // nothing to publish
+}
+
+TEST(BehaviorTree,TrafficLightStopHoldsRouteLaneChangesNearIt) {
+    Planner p(true);
+    EXPECT_EQ(p.tick(0),"route lane change held: stopping at a traffic light; traffic light: stop (red)");
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    auto out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);
+    EXPECT_EQ(out->path_id,uint64_t(p.c.w.lane->path_id));EXPECT_DOUBLE_EQ(out->s,60);EXPECT_EQ(out->reason,1);
+    EXPECT_EQ(out->prefab_uid,uid);EXPECT_EQ(out->number,0u);
+    // The driver's own signal still changes lanes.
+    p.c.w.signal=1;p.c.signal_since=.1;
+    EXPECT_EQ(p.tick(.1),"lane change right (driver): signalling; traffic light: stop (red)");
+    p.c.w.signal=0;p.tick(.2);p.tick(.3);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    // The stop line 194 m ahead (beyond 80 m): the route lane change starts.
+    p.c.w.lights[0].s=200;
+    EXPECT_EQ(p.tick(.4),"lane change right (route): signalling; traffic light: stop (red)");
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Signal);
+    // One that has started moving over carries on when the stop comes within 80 m.
+    p.c.w.change_active=1;p.tick(.5);
+    ASSERT_EQ(p.c.fsm.state(),LaneChangeFsm::Execute);
+    p.c.w.path_s=130;p.tick(.6);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Execute);
+    p.c.w.change_active=0;p.c.w.route.clear();p.tick(.7);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Done);
+    // Green: no stop, an empty stop point (s NaN).
+    p.c.w.lights[0].state=st::green;p.c.w.lights[0].time_remaining_s=16;
+    EXPECT_EQ(p.tick(.8),"keep lane; traffic light: go (green)");
+    out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);EXPECT_EQ(out->prefab_uid,0u);
+}
+
+TEST(BehaviorTree,TrafficLightStopHoldsOvertaking) {
+    Planner p(true);
+    p.c.w.route.clear();p.c.w.left=straight_lane(3.5);p.c.overtake_policy="auto";
+    p.c.w.lead=true;p.c.w.lead_gap=40;p.c.w.lead_speed=5;            // a slow lead (the virtual stop lead, say)
+    for(double t=0;t<10;t+=.1) p.tick(t);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    EXPECT_EQ(p.c.decision,"overtake lane change held: stopping at a traffic light; traffic light: stop (red)");
+    // Without the stop the overtake starts.
+    p.c.w.lights.clear();p.tick(10);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Signal);
+    EXPECT_EQ(p.c.fsm.side(),-1);
+}

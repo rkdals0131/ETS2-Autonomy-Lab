@@ -8,7 +8,11 @@
 // 3 s when the gap allows.
 // The world model comes from ground truth (the GT adapter below): drive_speed's assistance
 // state, the driver's turn signal, the GT ego pose, traffic and trailer, and the map provider's
-// lane files (the followed lane, the lanes beside, route events from --route).
+// lane files (the followed lane, the lanes beside, route events from --route, traffic light
+// events) and the game's traffic light states (/ets2/ground_truth/semaphores).
+// Traffic lights (planning/signal_stop.hpp): decided every tick and shown in the status; with
+// signals:=true (default false) the stop is published on /ets2/planning/stop (StopPoint) for
+// drive_speed.
 #include "control/drive_session.hpp"
 #include "planning/behavior.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -16,6 +20,8 @@
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/behavior_status.hpp>
 #include <ets2_msgs/msg/powertrain_state.hpp>
+#include <ets2_msgs/msg/semaphore_state.hpp>
+#include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
 #include <ets2_msgs/msg/vehicle_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -73,6 +79,17 @@ int main(int argc,char** argv) {
         planning::Context c;
         c.overtake_policy=node->declare_parameter<std::string>("overtake_policy","confirm");
         if(c.overtake_policy!="auto" && c.overtake_policy!="confirm") throw std::runtime_error("overtake_policy must be auto or confirm");
+        // Traffic lights (planning/signal_stop.hpp). signals:=false (default): decided and shown
+        // in the status only; true: the stop point on /ets2/planning/stop for drive_speed, and no
+        // route or overtake lane change starts within signal_no_change_m of a stop.
+        c.signals=node->declare_parameter("signals",false);
+        c.signal_settings.range_m=node->declare_parameter("signal_range_m",c.signal_settings.range_m);
+        c.signal_settings.stop_margin_m=node->declare_parameter("stop_margin_m",c.signal_settings.stop_margin_m);
+        c.signal_settings.amber_decel_mps2=node->declare_parameter("amber_decel_mps2",c.signal_settings.amber_decel_mps2);
+        c.signal_settings.unknown_decel_mps2=node->declare_parameter("unknown_decel_mps2",c.signal_settings.unknown_decel_mps2);
+        c.signal_no_change_m=node->declare_parameter("signal_no_change_m",c.signal_no_change_m);
+        for(const double v:{c.signal_settings.range_m,c.signal_settings.stop_margin_m,c.signal_settings.amber_decel_mps2,c.signal_settings.unknown_decel_mps2,c.signal_no_change_m})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("signal_range_m, stop_margin_m, amber_decel_mps2, unknown_decel_mps2 and signal_no_change_m must be finite and nonnegative");
         const auto started=Clock::now();
         const auto seconds=[&](Clock::time_point t) {return std::chrono::duration<double>(t-started).count();};
         // GT adapter: messages into the world model, each with its arrival time for staleness.
@@ -111,7 +128,21 @@ int main(int argc,char** argv) {
                 if(m->header.frame_id=="world" && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w)) trailer_time=Clock::now();
             });
         auto bs=node->create_subscription<std_msgs::msg::Float32>("/ets2/perception/blocked_m",rclcpp::QoS(1),[&](std_msgs::msg::Float32::SharedPtr m){c.w.blocked_m=m->data;blocked_time=Clock::now();});
+        // The game's traffic lights near the truck (core 0.65.0): the latest message's entries, joined
+        // to the lane's traffic_light events by key every tick. A message with misaligned arrays or
+        // not available counts as one without entries.
+        std::vector<planning::SemaphoreEntry> semaphores;Clock::time_point semaphores_time{};bool semaphores_received=false;
+        auto ss=node->create_subscription<ets2_msgs::msg::SemaphoreState>("/ets2/ground_truth/semaphores",rclcpp::QoS(1),[&](ets2_msgs::msg::SemaphoreState::SharedPtr m) {
+            semaphores.clear();semaphores_time=Clock::now();semaphores_received=true;
+            const auto n=m->prefab_uid.size();
+            if(!m->available || m->number.size()!=n || m->kind.size()!=n || m->state.size()!=n || m->time_remaining_s.size()!=n || m->green_s.size()!=n ||
+               m->amber_s.size()!=n || m->red_s.size()!=n || m->red_amber_s.size()!=n || m->cycle_s.size()!=n || m->offset_s.size()!=n) return;
+            for(size_t i=0;i<n;++i)
+                semaphores.push_back({m->prefab_uid[i],m->number[i],m->kind[i],m->state[i],m->time_remaining_s[i],m->green_s[i],m->amber_s[i],
+                                      m->red_s[i],m->red_amber_s[i],m->cycle_s[i],m->offset_s[i]});
+        });
         auto status=node->create_publisher<ets2_msgs::msg::BehaviorStatus>("/ets2/planning/behavior",rclcpp::QoS(1));
+        auto stop_point=node->create_publisher<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1));
         auto turn_signal=node->create_publisher<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1));
 
         BT::BehaviorTreeFactory factory;
@@ -124,7 +155,8 @@ int main(int argc,char** argv) {
         for(const auto& [n,parent]:nodes) {message.node_name.push_back(n->name());message.node_kind.push_back(n->registrationName());message.node_parent.push_back(parent);}
         for(const auto* name:planning::LaneChangeFsm::names) message.fsm_state.push_back(name);
         message.shadow=!command;
-        std::cout<<(command?"Planner (commands the turn signal): ":"Planner (shadow): ")<<tree_file<<", "<<nodes.size()<<" nodes -> /ets2/planning/behavior"<<std::endl;
+        std::cout<<(command?"Planner (commands the turn signal): ":"Planner (shadow): ")<<tree_file<<", "<<nodes.size()<<" nodes -> /ets2/planning/behavior"
+                 <<(c.signals?"; traffic light stops -> /ets2/planning/stop":"; traffic lights shown only (signals:=false)")<<std::endl;
 
         auto next_lanes=Clock::now();std::string last_decision;
         auto timer=node->create_wall_timer(100ms,[&] {
@@ -149,16 +181,20 @@ int main(int argc,char** argv) {
             if(!path_file.empty() && now>=next_lanes) {
                 next_lanes=now+1s;
                 w.lane=read_lane(path_file);w.left=read_lane(side_file(path_file,"left"));w.right=read_lane(side_file(path_file,"right"));
-                w.route.clear();
+                w.route.clear();w.lights.clear();
                 try {
                     std::ifstream input(path_file);
                     const auto data=nlohmann::json::parse(input);
-                    for(const auto& e:data.value("events",nlohmann::json::array()))
+                    for(const auto& e:data.value("events",nlohmann::json::array())) {
                         if(e.value("type","")=="route_lane_mismatch")
                             w.route.push_back({e.value("s",0.0),e.value("lanes_ok",std::vector<int>{}),e.value("lane",0)});
+                        else if(auto light=planning::traffic_light_event(e)) w.lights.push_back(std::move(*light));
+                    }
                 } catch(const std::exception&) {}
             }
             if(w.lane && now-pose_time<=500ms) w.path_s=w.lane->start_s+w.lane->project(w.x,w.y).s;
+            w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
+            planning::join_semaphores(w.lights,semaphores);
             c.begin();recorder.seen.clear();
             tree.tickOnce();
             c.end();
@@ -172,6 +208,12 @@ int main(int argc,char** argv) {
             message.fsm_active=c.fsm.state();message.fsm_note=c.fsm.note();message.decision=c.decision;
             status->publish(message);
             if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(planning::turn_signal(c));turn_signal->publish(wanted);}
+            if(const auto stop=planning::stop_output(c)) {
+                ets2_msgs::msg::StopPoint point;
+                point.header.stamp=message.header.stamp;point.header.frame_id="";
+                point.path_id=stop->path_id;point.s=stop->s;point.reason=stop->reason;point.prefab_uid=stop->prefab_uid;point.number=stop->number;
+                stop_point->publish(point);
+            }
             if(c.decision!=last_decision) {std::cout<<"Decision: "<<c.decision<<std::endl;last_decision=c.decision;}
         });
         while(rclcpp::ok() && !stop.requested()) rclcpp::spin_some(node),std::this_thread::sleep_for(5ms);

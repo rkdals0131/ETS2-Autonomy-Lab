@@ -27,7 +27,9 @@
 #include "control/curve_speed.hpp"
 #include "control/disengage_log.hpp"
 #include "control/stale_hold.hpp"
+#include "control/stop_point.hpp"
 #include <ets2_msgs/msg/assist_state.hpp>
+#include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
 #include <ets2_msgs/msg/powertrain_state.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -229,7 +231,7 @@ int main(int argc,char** argv) {
         if(best.first) lane_problem.clear();
         return best;
     };
-    constexpr uint64_t lane_end_id=std::numeric_limits<uint64_t>::max();
+    constexpr uint64_t lane_end_id=lane_end_lead_id,stop_point_id=stop_point_lead_id; // stop_point.hpp
     // One armed epoch. set_speed is the cruise speed in cruise mode (else the parameter).
     // Paused: the game paused (or a hitch read as one); the standby engages again at the same
     // set speed if the game runs again within 3 s.
@@ -248,6 +250,17 @@ int main(int argc,char** argv) {
         return in.powertrain->turn_signal_left && in.powertrain->turn_signal_right?2:in.powertrain->turn_signal_left?-1:in.powertrain->turn_signal_right?1:0;
     };
     const auto signal_t=[&](Clock::time_point now) {return std::chrono::duration<double>(now-signal_clock).count();};
+    // The planner's stop point (/ets2/planning/stop, stop_point.hpp), on the same clock and for all
+    // sessions: in force until a newer message cancels it. Without messages nothing changes.
+    StopPointState stop_points;
+    auto sps=node->create_subscription<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1),[&](ets2_msgs::msg::StopPoint::SharedPtr m) {
+        if(stop_points.receive({m->path_id,m->s,m->reason,m->prefab_uid,m->number},signal_t(Clock::now()))) {
+            if(!stop_points.active()) {std::cout<<"Stop point cancelled"<<std::endl;return;}
+            std::cout<<"Stop point: s="<<m->s<<" on path "<<m->path_id;
+            if(m->reason==ets2_msgs::msg::StopPoint::REASON_TRAFFIC_LIGHT) std::cout<<" (traffic light "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
+            std::cout<<std::endl;
+        }
+    });
     const auto session=[&](double set_speed)->End {
         in_session=true;struct Leave {bool& flag;~Leave() {flag=false;}} leave{in_session};
         taken=0;events.start(set_speed);end_reason="error";end_detail.clear();
@@ -508,11 +521,24 @@ int main(int argc,char** argv) {
                         speed_target=std::min(speed_target,curve_speed(*lane,goal.s,settings->lateral_acceleration_mps2,settings->curve_deceleration_mps2));
                         cruise_target=speed_target;
                         // The PID stops at the lane end on a speed ramp; the MPC sees a stopped car
-                        // there, placed so its 5 m standstill gap leaves the rear point 1 m short.
-                        if(mpc) {lead_gap=remaining+4;lead_id=lane_end_id;lead_speed=0;lead_ahead=remaining;}
+                        // there, placed so its 5 m standstill gap leaves the rear point 1 m short
+                        // (stop_point.hpp).
+                        if(mpc) {const auto end=lane_end_lead(remaining);lead_gap=end.gap;lead_id=lane_end_id;lead_speed=0;lead_ahead=end.ahead;}
                         else speed_target=std::min(speed_target,std::sqrt(2*settings->stopping_deceleration_mps2*std::max(0.0,remaining-1)));
                     }
                 }
+            }
+            // The planner's stop point (stop_point.hpp) on the followed path while the truck is on the
+            // lane: the MPC sees a stopped car placed so the front bumper stops stop_margin_m before
+            // the line (the nearer of it and the lane end); the PID stops there on a speed ramp.
+            const auto stop_frame=stop_points.update(signal_t(now),lane?std::optional<long long>(lane->path_id):std::nullopt);
+            if(stop_frame.stale_notice) std::cout<<"No stop point message for over 1 s; holding the stop at s="<<stop_points.stop().s<<std::endl;
+            if(lane_frame && acc && stop_frame.s) {
+                const double line_ahead=*stop_frame.s-(lane->start_s+lane->progress);
+                if(mpc) {
+                    const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
+                    if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
+                } else speed_target=std::min(speed_target,stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2));
             }
             // ---- Longitudinal: the lead, the lane end, then the command (steering, pedals, the
             // cruise button's brake pulse, the turn signal presses).
@@ -552,7 +578,9 @@ int main(int argc,char** argv) {
                 in.ego_speed_mps=frame.vehicle->speed_mps;in.ego_accel_mps2=frame.vehicle->acceleration_base_mps2[0];
                 in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.accel_mps2;
                 // Resume from HOLD: the driver taps the accelerator.
-                in.resume=std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2;
+                // Or a stop point that held the truck was cancelled (stop_point.hpp: the ACC leaves
+                // HOLD by itself only for a real lead pulling away within 3 s).
+                in.resume=(std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2) || stop_frame.resume;
                 in.engine_rpm=frame.vehicle->engine_rpm;
                 in.gear=frame.actuation && now-frame.actuation_time<=200ms && frame.actuation->engine_gear_available?frame.actuation->engine_gear:0;
                 // Mass estimator: grade (NaN unknown), no prior yet (learns from 20.3 t), and the
@@ -565,6 +593,7 @@ int main(int argc,char** argv) {
                 // A non-finite MPC output: its state is lost and does not come back; the session ends
                 // without sending this frame (the release follows; the last command sent was finite).
                 if(acc && out.status==AccMpc::NonFinite) {std::cout<<"ACC MPC output not finite; releasing control"<<std::endl;return ending(End::Released,"acc_fault","ACC MPC output not finite");}
+                stop_points.holding(acc && out.mode==AccMpc::Hold && lead_id==stop_point_id);
                 command.throttle=acc?float(out.throttle):0.f;
                 if(enabled_axes&4) {command.brake=acc?float(out.brake):0.f;command.retarder_step=acc?int8_t(out.retarder_step):int8_t(0);command.engine_brake=acc && out.engine_brake;}
                 else command.brake=acc?float(AccMpc::folded_brake(out)):0.f;
@@ -582,7 +611,7 @@ int main(int argc,char** argv) {
             // the gap ACC keeps (front bumper + 5 m + time gap); along the lane when the truck is
             // on it, else on the arc of its yaw rate.
             const auto v=std::max(0.0,frame.vehicle->speed_mps);
-            const bool lead_marked=acc && lead.valid && lead.id!=lane_end_id && std::isfinite(lead_ahead) && lead_ahead<=150;
+            const bool lead_marked=acc && lead.valid && lead.id!=lane_end_id && lead.id!=stop_point_id && std::isfinite(lead_ahead) && lead_ahead<=150;
             std::optional<double> mark;
             if(lead_marked) mark=std::max(2.0,lead_ahead);
             else if(acc) mark=front_offset+5+settings->following_time_s*v;
@@ -675,7 +704,7 @@ int main(int argc,char** argv) {
                     <<" hitch="<<std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
                 if(mpc) std::cout<<" acc_mode="<<unsigned(acc_mpc.output().mode)<<" a_des="<<acc_mpc.output().a_des_mps2
                     <<" retarder="<<int(command.retarder_step)<<" engine_brake="<<command.engine_brake
-                    <<" mass_t="<<acc_mpc.output().mass_kg/1000<<(acc_mpc.output().mass_valid?"":"(learning)")<<" grade="<<grade.grade<<" lead="<<(!lead.valid?"none":lead.id==lane_end_id?"lane_end":std::to_string(lead.id));
+                    <<" mass_t="<<acc_mpc.output().mass_kg/1000<<(acc_mpc.output().mass_valid?"":"(learning)")<<" grade="<<grade.grade<<" lead="<<(!lead.valid?"none":lead.id==lane_end_id?"lane_end":lead.id==stop_point_id?"stop_point":std::to_string(lead.id));
                 std::cout<<std::endl;
                 report=now+1s;
             }

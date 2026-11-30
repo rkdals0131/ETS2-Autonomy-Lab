@@ -3,41 +3,48 @@
      the top every tick (10 Hz): the first branch that holds wins and halts any later one that
      was running. Branches are reactive sequences so their conditions are checked every tick
      (a plain Sequence resumes at its running child and would keep a lane change going after
-     its reason went). Edit and restart the planner; no rebuild. -->
+     its reason went). The traffic light decision (SignalStop, always success) comes first in a
+     reactive root so it is made every tick, whatever the lateral branches do. Edit and restart
+     the planner; no rebuild. -->
 <root BTCPP_format="4" main_tree_to_execute="Drive">
   <BehaviorTree ID="Drive">
-    <ReactiveFallback name="Drive">
-      <ReactiveSequence name="Emergency">
-        <ReactiveFallback name="Danger">
-          <CollisionImminent ttc_s="2.0"/>
-          <ObstacleAhead decel_mps2="4" margin_m="8"/>
-        </ReactiveFallback>
-        <EmergencyBrake/>
-      </ReactiveSequence>
-      <ReactiveSequence name="Assistance off">
-        <Inverter><AssistEngaged/></Inverter>
-        <Standby/>
-      </ReactiveSequence>
-      <ReactiveSequence name="Driver intent">
-        <DriverSignal side="{signal}"/>
-        <ChangeLane name="Change lane (driver)" side="{signal}" reason="driver"/>
-      </ReactiveSequence>
-      <ReactiveSequence name="Route exit">
-        <RouteExitLane side="{exit}" range_m="1500"/>
-        <ChangeLane name="Change lane (route)" side="{exit}" reason="route"/>
-      </ReactiveSequence>
-      <ReactiveSequence name="Overtake">
-        <SlowLead/>
-        <LaneFree side="-1"/>
-        <ReactiveFallback name="Overtake policy">
-          <ReactiveSequence name="Automatic">
-            <OvertakePolicy is="auto"/>
-            <ChangeLane name="Change lane (overtake)" side="-1" reason="overtake"/>
-          </ReactiveSequence>
-          <ProposeOvertake side="-1"/>
-        </ReactiveFallback>
-      </ReactiveSequence>
-      <KeepLane/>
-    </ReactiveFallback>
+    <ReactiveSequence name="Tick">
+      <SignalStop name="Traffic light"/>
+      <ReactiveFallback name="Drive">
+        <ReactiveSequence name="Emergency">
+          <ReactiveFallback name="Danger">
+            <CollisionImminent ttc_s="2.0"/>
+            <ObstacleAhead decel_mps2="4" margin_m="8"/>
+          </ReactiveFallback>
+          <EmergencyBrake/>
+        </ReactiveSequence>
+        <ReactiveSequence name="Assistance off">
+          <Inverter><AssistEngaged/></Inverter>
+          <Standby/>
+        </ReactiveSequence>
+        <ReactiveSequence name="Driver intent">
+          <DriverSignal side="{signal}"/>
+          <ChangeLane name="Change lane (driver)" side="{signal}" reason="driver"/>
+        </ReactiveSequence>
+        <ReactiveSequence name="Route exit">
+          <RouteExitLane side="{exit}" range_m="1500"/>
+          <StopNotNear for="route"/>
+          <ChangeLane name="Change lane (route)" side="{exit}" reason="route"/>
+        </ReactiveSequence>
+        <ReactiveSequence name="Overtake">
+          <SlowLead/>
+          <LaneFree side="-1"/>
+          <StopNotNear for="overtake"/>
+          <ReactiveFallback name="Overtake policy">
+            <ReactiveSequence name="Automatic">
+              <OvertakePolicy is="auto"/>
+              <ChangeLane name="Change lane (overtake)" side="-1" reason="overtake"/>
+            </ReactiveSequence>
+            <ProposeOvertake side="-1"/>
+          </ReactiveFallback>
+        </ReactiveSequence>
+        <KeepLane/>
+      </ReactiveFallback>
+    </ReactiveSequence>
   </BehaviorTree>
 </root>

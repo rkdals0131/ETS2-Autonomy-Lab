@@ -77,11 +77,11 @@ if(BUILD_TESTING)
   target_link_libraries(lateral_sim_test nlohmann_json::nlohmann_json lcc_controller)
   # Real map lane from map_lane_provider; the test skips that scenario when absent.
   target_compile_definitions(lateral_sim_test PRIVATE ETS2_LANE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/recordings/gt-path/current-lane.json")
-  ament_add_gtest(longitudinal_test test/longitudinal_test.cpp ENV ROS_DOMAIN_ID=66 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(longitudinal_test test/longitudinal_test.cpp test/stop_point_test.cpp ENV ROS_DOMAIN_ID=66 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(longitudinal_test PRIVATE cxx_std_20)
   target_include_directories(longitudinal_test PRIVATE src)
   target_link_libraries(longitudinal_test acc_controller)
-  ament_add_gtest(planning_test test/planning_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(planning_test test/planning_test.cpp test/signal_stop_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(planning_test PRIVATE cxx_std_20)
   target_include_directories(planning_test PRIVATE src)
   target_link_libraries(planning_test behaviortree_cpp::behaviortree_cpp)
@@ -122,6 +122,9 @@ if(MSVC)
   if(TARGET planning_test)
     target_compile_options(planning_test PRIVATE /wd4702)
   endif()
+  # The planner's ROS template instances (with the SemaphoreState subscription) pass the
+  # default object section limit, as drive_speed's do.
+  target_compile_options(planner PRIVATE /bigobj)
   # std::getenv for the sim's opt-in variables; C4996 stays on for [[deprecated]].
   if(TARGET lateral_sim_test)
     target_compile_definitions(lateral_sim_test PRIVATE _CRT_SECURE_NO_WARNINGS)

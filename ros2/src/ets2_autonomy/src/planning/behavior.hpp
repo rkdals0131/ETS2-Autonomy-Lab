@@ -5,6 +5,7 @@
 // ticks (conditions read the world; ChangeLane records which side it wants and why), end()
 // steps the state machine once and writes the decision.
 #include "planning/lane_change_fsm.hpp"
+#include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
 #include <behaviortree_cpp/bt_factory.h>
 #include <cstdio>
@@ -22,6 +23,13 @@ struct Context {
     std::string overtake_policy="confirm";
     // Written by the tree in a tick; the reason of the lane change under way.
     int want_side=0;std::string want_reason,decision,active_reason;
+    // Traffic lights (signal_stop.hpp): the settings, this tick's decision (the SignalStop node),
+    // whether the planner acts on it (signals: the stop point is published and the route and
+    // overtake lane changes do not start within signal_no_change_m of a stop), else it only shows it.
+    SignalStopSettings signal_settings;
+    SignalStopDecision signal_stop;
+    bool signals=false;
+    double signal_no_change_m=80;
 
     void begin() {want_side=0;want_reason.clear();decision.clear();}
     void end() {
@@ -34,8 +42,25 @@ struct Context {
         if(wanted) active_reason=want_reason;
         if(decision.empty() && fsm.state()!=LaneChangeFsm::Idle)
             decision=std::string("lane change ")+(fsm.side()<0?"left":"right")+(want_reason.empty()?"":" ("+want_reason+")")+": "+fsm.note();
+        // The light ahead, when there is one (no numbers: the node prints the decision on change).
+        if(signal_stop.light) decision+=std::string("; traffic light: ")+(signal_stop.stop?"stop":"go")+" ("+signal_stop.reason+")"+(signals?"":" [shown only]");
+    }
+    // A stop in force within signal_no_change_m of the front bumper.
+    bool stop_near() const {
+        return signal_stop.stop && std::isfinite(signal_stop.distance_m) && signal_stop.distance_m<=signal_no_change_m;
     }
 };
+
+// What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields);
+// nothing with signals off.
+struct StopOutput {uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;};
+inline std::optional<StopOutput> stop_output(const Context& c) {
+    if(!c.signals) return std::nullopt;
+    StopOutput out;
+    out.path_id=c.w.lane?uint64_t(c.w.lane->path_id):0;
+    if(c.signal_stop.stop) {out.s=c.signal_stop.s;out.reason=1;out.prefab_uid=c.signal_stop.prefab_uid;out.number=c.signal_stop.number;}
+    return out;
+}
 
 inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 
@@ -119,6 +144,20 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     f.registerSimpleAction("Standby",[&c](BT::TreeNode&) {c.decision="standby (assistance off)";return NodeStatus::SUCCESS;});
     f.registerSimpleAction("KeepLane",[&c](BT::TreeNode&) {if(c.decision.empty()) c.decision="keep lane";return NodeStatus::SUCCESS;});
     f.registerNodeType<ChangeLane>("ChangeLane",std::ref(c));
+    // The traffic light decision (signal_stop.hpp), every tick: always succeeds; the decision is in
+    // the context (the status line, the stop point, StopNotNear).
+    f.registerSimpleAction("SignalStop",[&c](BT::TreeNode&) {
+        c.signal_stop=signal_stop(c.w,c.signal_settings,c.signal_stop);
+        return NodeStatus::SUCCESS;
+    });
+    // No stop the planner acts on within signal_no_change_m: a route or overtake lane change may
+    // start. One already moving over (Execute) carries on.
+    f.registerSimpleCondition("StopNotNear",[&c,ok](BT::TreeNode& n) {
+        const bool blocked=c.signals && c.stop_near() && c.fsm.state()!=LaneChangeFsm::Execute;
+        // No distance in the words: the node prints the decision when it changes.
+        if(blocked && c.decision.empty()) c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: stopping at a traffic light";
+        return ok(!blocked);
+    },{BT::InputPort<std::string>("for")});
 }
 
 } // namespace planning

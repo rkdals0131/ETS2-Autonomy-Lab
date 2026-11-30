@@ -19,6 +19,25 @@ using Object=TrafficObject;
 // that can, ranked from the left, lane the current one.
 struct RouteEvent {double s;std::vector<int> lanes_ok;int lane;};
 
+// A traffic light on the followed lane: the provider's traffic_light event (its stop line at
+// provider arc length s and the key to the game's semaphore: prefab uid and number) and, when a
+// fresh /ets2/ground_truth/semaphores entry has that key, the game's state and signal plan
+// (SemaphoreState's values: state 0 off, 1 amber to red, 2 red, 4 amber to green, 8 green,
+// 32 asleep; times in s).
+struct TrafficLight {
+    double s=0;
+    uint64_t prefab_uid=0;uint32_t number=0;
+    std::string semaphore_type;
+    bool known=false;                 // the last SemaphoreState had this key
+    uint32_t state=0;double time_remaining_s=NAN;
+    double green_s=NAN,amber_s=NAN,red_s=NAN,red_amber_s=NAN,cycle_s=NAN,offset_s=NAN;
+};
+// One SemaphoreState entry (the topic's arrays at one index), without ROS types.
+struct SemaphoreEntry {
+    uint64_t prefab_uid=0;uint32_t number=0;uint8_t kind=0;uint32_t state=0;
+    double time_remaining_s=NAN,green_s=NAN,amber_s=NAN,red_s=NAN,red_amber_s=NAN,cycle_s=NAN,offset_s=NAN;
+};
+
 struct World {
     double t=0;                       // s, steady
     // Ego (ROS world) and the assistance drive_speed runs.
@@ -46,7 +65,53 @@ struct World {
     // vehicle explains; inf clear, NaN without LiDAR.
     double blocked_m=NAN;
     const std::optional<LanePath>& side(int s) const {return s<0?left:right;}
+    // The traffic lights on the followed lane (provider events, in path order) with their state
+    // when known, and the age of the last SemaphoreState (s; infinite before the first).
+    std::vector<TrafficLight> lights;
+    double semaphores_age_s=INFINITY;
 };
+
+// The provider's prefab uid ("57be2c3c76b0001": hex without leading zeros) as SemaphoreState's
+// prefab_uid; none for an empty, non-hex or longer than 64-bit string.
+inline std::optional<uint64_t> prefab_uid_from_hex(const std::string& hex) {
+    if(hex.empty() || hex.size()>16) return std::nullopt;
+    uint64_t value=0;
+    for(const char c:hex) {
+        const int digit=c>='0' && c<='9'?c-'0':c>='a' && c<='f'?c-'a'+10:c>='A' && c<='F'?c-'A'+10:-1;
+        if(digit<0) return std::nullopt;
+        value=value<<4|uint64_t(digit);
+    }
+    return value;
+}
+
+// A lane file event as a traffic light (type traffic_light with a parseable key), else none.
+// toll_gate events have the same fields and are not traffic lights here.
+inline std::optional<TrafficLight> traffic_light_event(const nlohmann::json& e) {
+    if(!e.is_object() || e.value("type","")!="traffic_light" || !e.contains("s") || !e.contains("prefab") || !e.contains("semaphore")) return std::nullopt;
+    const auto& prefab=e.at("prefab");const auto& number=e.at("semaphore");
+    if(!prefab.is_string() || !number.is_number_integer() || !e.at("s").is_number()) return std::nullopt;
+    const auto uid=prefab_uid_from_hex(prefab.get<std::string>());
+    if(!uid || number.get<long long>()<0) return std::nullopt;
+    TrafficLight light;
+    light.s=e.at("s").get<double>();light.prefab_uid=*uid;light.number=uint32_t(number.get<long long>());
+    light.semaphore_type=e.value("semaphore_type","");
+    return light;
+}
+
+// The game's state for each light from the entries with its key (the topic's latest message);
+// lights without one become unknown.
+inline void join_semaphores(std::vector<TrafficLight>& lights,const std::vector<SemaphoreEntry>& entries) {
+    for(auto& light:lights) {
+        light.known=false;light.state=0;light.time_remaining_s=light.green_s=light.amber_s=light.red_s=light.red_amber_s=light.cycle_s=light.offset_s=NAN;
+        for(const auto& e:entries) {
+            if(e.prefab_uid!=light.prefab_uid || e.number!=light.number) continue;
+            light.known=true;light.state=e.state;light.time_remaining_s=e.time_remaining_s;
+            light.green_s=e.green_s;light.amber_s=e.amber_s;light.red_s=e.red_s;light.red_amber_s=e.red_amber_s;
+            light.cycle_s=e.cycle_s;light.offset_s=e.offset_s;
+            break;
+        }
+    }
+}
 
 // Time to collision with the lead (s), infinite when not closing.
 inline double lead_ttc(const World& w) {
