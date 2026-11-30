@@ -32,6 +32,13 @@ target_include_directories(motion_sensors_test PRIVATE "${ROOT}/bridge/windows")
 target_link_libraries(motion_sensors_test PRIVATE nlohmann_json::nlohmann_json)
 add_test(NAME motion_sensors COMMAND motion_sensors_test)
 
+# Junction turn path (P2-4b, docs/36): synthetic turns, and the P2-4a study's real turns when its
+# git-ignored research/junction_turn/lanes/ is present (skipped otherwise).
+add_executable(junction_path_test junction_path_test.cpp)
+target_include_directories(junction_path_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
+target_link_libraries(junction_path_test PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME junction_path COMMAND junction_path_test "${ROOT}/research/junction_turn")
+
 # ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned
 # executable, so they run here. Target names, definitions and libraries as there
 # (ot_sampler_test checks that samples land in "ot_sampler_test.exe").
