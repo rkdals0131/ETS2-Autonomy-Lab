@@ -38,6 +38,7 @@ try
         return 0;
     }
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
+    if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
     double distance = Number("--distance-m", 1000);
     bool follow = options.ContainsKey("--follow");
     // Rolling mode: extend once less than extend-below is left ahead, drop points keep-behind past the truck.
@@ -215,6 +216,7 @@ sealed class World : IDisposable
     readonly Dictionary<string, string> unsupported = new();
     readonly Dictionary<string, PrefabDescriptor?> descriptors = new();
     Dictionary<string, bool>? lightProfiles;
+    readonly Dictionary<string, string[]> profileSlots = new();
     readonly HashSet<SectorCoordinate> loaded = new();
     public Map Map {get; private set;} = new();
     public RouteGuide? Route;   // --route: the exits to take at prefabs on the planned route
@@ -467,13 +469,55 @@ sealed class World : IDisposable
             {
                 var text = Regex.Replace(fs.ReadAllText(file), @"(#|//)[^\n]*", "");
                 foreach (Match unit in Regex.Matches(text, @"tr_semaphore_profile\s*:\s*tr_sem_prof\.([\w.]+)\s*\{(.*?)\n\s*\}", RegexOptions.Singleline))
+                {
                     lightProfiles[unit.Groups[1].Value] = Regex.IsMatch(unit.Groups[2].Value, @"\btype(\[\d*\])?\s*:\s*""?traffic_light");
+                    // type[k] or type[] in order: the slot type of the semaphore with SemaphoreId k.
+                    var slots = new List<string>();
+                    foreach (Match m in Regex.Matches(unit.Groups[2].Value, @"\btype\[(\d*)\]\s*:\s*""?(\w+)"))
+                    {
+                        int k = m.Groups[1].Value.Length > 0 ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : slots.Count;
+                        while (slots.Count <= k) slots.Add("");
+                        slots[k] = m.Groups[2].Value;
+                    }
+                    profileSlots[unit.Groups[1].Value] = slots.ToArray();
+                }
             }
             catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
             Console.Error.WriteLine($"semaphore profiles: {lightProfiles.Count}, {lightProfiles.Count(x => x.Value)} with traffic lights, in {watch.ElapsedMilliseconds} ms");
         }
         return lightProfiles.TryGetValue(profile, out var light) ? light : null;
     }
+    // A UseProfile semaphore's type: its profile's type[SemaphoreId] as the descriptor type
+    // (traffic_light_minor -> TrafficLightMinor). The game's semaphore holds this value (README).
+    // Null when the profile has no such slot or the slot name is not a descriptor type.
+    public SemaphoreType? ProfileSlotType(string profile, uint id) => ProfileSlotName(profile, id) is string name ? ProfileSlotTypeOf(name) : null;
+    public static SemaphoreType? ProfileSlotTypeOf(string name) => name switch
+    {
+        // Profile slot names that differ from the descriptor type names.
+        "barrier_distance" => SemaphoreType.BarrierDistanceActivated,
+        "barrier_manual" => SemaphoreType.BarrierManualTimed,
+        _ => SlotTypeByName(name),
+    };
+    static SemaphoreType? SlotTypeByName(string name) =>
+        !int.TryParse(name, out _) && Enum.TryParse<SemaphoreType>(string.Concat(name.Split('_').Select(w => w.Length == 0 ? w : char.ToUpperInvariant(w[0]) + w[1..])), out var type) && Enum.IsDefined(type) ? type : null;
+    public string? ProfileSlotName(string profile, uint id)
+    {
+        TrafficLightProfile(profile);
+        return profileSlots.TryGetValue(profile, out var slots) && id < slots.Length && slots[id].Length > 0 ? slots[id] : null;
+    }
+    // Every slot name in the semaphore profiles (--dump-semaphores).
+    public IEnumerable<string> ProfileSlotNames() {TrafficLightProfile("");return profileSlots.Values.SelectMany(s => s).Where(s => s.Length > 0).Distinct().Order();}
+    // The semaphore profile unit's text (--dump-semaphores).
+    public string? ProfileText(string profile)
+    {
+        foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("semaphore_profile") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
+        {
+            var m = Regex.Match(fs.ReadAllText(file), @"tr_semaphore_profile\s*:\s*tr_sem_prof\." + Regex.Escape(profile) + @"\s*\{.*?\n\s*\}", RegexOptions.Singleline);
+            if (m.Success) return file + "\n" + m.Value;
+        }
+        return null;
+    }
+    public string? DescriptorPath(Prefab prefab) => PrefabPaths().GetValueOrDefault("prefab." + prefab.Model);
     public PrefabDescriptor? Descriptor(Prefab prefab)
     {
         string key = "prefab." + prefab.Model;
@@ -654,6 +698,7 @@ sealed class PrefabView
     public readonly PrefabDescriptor D;
     readonly ControlNode origin;
     readonly Quaternion rotation;
+    public Quaternion Rotation => rotation;
     PrefabView(Prefab prefab, PrefabDescriptor d)
     {
         Prefab = prefab;D = d;
@@ -738,7 +783,7 @@ sealed class LaneWalker
         return false;
     }
     // Appends the next item's lane points (SCS world) and events (sink index, type). False once the lane ends.
-    public bool Step(List<Vector3> sink, List<(int index, string type)> events)
+    public bool Step(List<Vector3> sink, List<(int index, string type, SemaphoreKey? key)> events)
     {
         for (int attempt = 0; EndReason is null; ++attempt)
         {
@@ -771,7 +816,7 @@ sealed class LaneWalker
     }
     static IMapObject? Other(INode node, ulong from) =>
         node.ForwardItem?.Uid == from ? node.BackwardItem : node.BackwardItem?.Uid == from ? node.ForwardItem : null;
-    bool? Advance(List<Vector3> sink, List<(int, string)> events)
+    bool? Advance(List<Vector3> sink, List<(int, string, SemaphoreKey?)> events)
     {
         if (!world.Map.Nodes.TryGetValue(nodeUid, out var node)) return world.Require([frontier]) ? null : End("map_unresolved");
         if (node.ForwardItem?.Uid != fromUid && node.BackwardItem?.Uid != fromUid) return End("ambiguous");
@@ -826,7 +871,7 @@ sealed class LaneWalker
     // (junction without a straight-on carriageway, exit-only lane, curve inside the prefab
     // the truck started on) the lane follows its exit with the smallest heading change.
     // Traffic lights and toll gates on the chosen curves are reported as events.
-    bool? CrossPrefab(Prefab prefab, INode? node, List<Vector3> sink, List<(int index, string type)> events)
+    bool? CrossPrefab(Prefab prefab, INode? node, List<Vector3> sink, List<(int index, string type, SemaphoreKey? key)> events)
     {
         if (prefab.Ferry is not null || prefab.IsFerryEntrance) return End("ferry");
         if (world.Require(prefab.Nodes.Select(n => n.Position))) return null;
@@ -941,14 +986,18 @@ sealed class LaneWalker
         {
             var curve = d.NavCurves[chosen.curves[i]];
             float t0 = i == 0 ? fromT : 0;
-            // A traffic light or barrier on this curve: one event per prefab and type, where
-            // the first such curve begins (stop line). The path itself continues.
+            // A traffic light or barrier on this curve: one event per prefab and SemaphoreId, where
+            // the first curve with it begins (stop line). The path itself continues. The key
+            // (prefab, SemaphoreId) is the one the game's semaphores in memory carry (README).
             int id = curve.SemaphoreId;
             var semaphore = id < 0 ? null : d.Semaphores.FirstOrDefault(s => s.SemaphoreId == (uint)id);
-            if (semaphore is not null && semaphore.Type is not (SemaphoreType.ModelOnly or SemaphoreType.TrafficLightVirtual))
+            // A UseProfile semaphore takes its profile slot's type (what the game's semaphore
+            // holds); an unresolved slot stays UseProfile and counts as a traffic light.
+            var resolved = semaphore is null ? default : semaphore.Type is SemaphoreType.UseProfile ? world.ProfileSlotType(semaphore.Profile.ToString(), semaphore.SemaphoreId) ?? semaphore.Type : semaphore.Type;
+            if (semaphore is not null && resolved is not (SemaphoreType.ModelOnly or SemaphoreType.TrafficLightVirtual))
             {
-                string type = semaphore.Type is SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierDistanceActivated or SemaphoreType.BarrierGas or SemaphoreType.BarrierAutomatic ? "toll_gate" : "traffic_light";
-                if (!events.Any(e => e.index >= from && e.type == type)) events.Add((Math.Max(from, sink.Count - 1), type));
+                string type = resolved is SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierDistanceActivated or SemaphoreType.BarrierGas or SemaphoreType.BarrierAutomatic ? "toll_gate" : "traffic_light";
+                if (!events.Any(e => e.index >= from && e.key?.SemaphoreId == semaphore.SemaphoreId)) events.Add((Math.Max(from, sink.Count - 1), type, new(prefab.Uid, semaphore.SemaphoreId, resolved.ToString(), semaphore.Type.ToString(), semaphore.Profile.ToString())));
             }
             int steps = Math.Max(1, (int)Math.Ceiling(curve.Length * (1 - t0) / 1.5));
             for (int j = i == 0 ? 0 : 1; j <= steps; ++j) sink.Add(view.Point(chosen.curves[i], t0 + (1 - t0) * j / steps));
@@ -1226,9 +1275,9 @@ sealed class RollingLane
 {
     const double MinSpacing = .5; // joins of map pieces repeat a point within a few cm
     public readonly List<(double X, double Y, double S)> Points = new();
-    public readonly List<(string Type, double S)> Events = new();
+    public readonly List<(string Type, double S, SemaphoreKey? Key)> Events = new();
     public readonly List<(RouteGuide.Note Note, double S)> RouteEvents = new();
-    readonly Queue<(Vector3 point, string? type, RouteGuide.Note? note)> pending = new();
+    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note? note)> pending = new();
     public readonly LaneWalker Walker;
     public readonly StartPoint Origin;
     public readonly float Width;
@@ -1248,17 +1297,17 @@ sealed class RollingLane
     public void Fill(double target)
     {
         var buffer = new List<Vector3>();
-        var marks = new List<(int index, string type)>();
+        var marks = new List<(int index, string type, SemaphoreKey? key)>();
         while (true)
         {
             if (pending.Count == 0)
             {
                 buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();
                 if (!Walker.Step(buffer, marks)) {EndReason = Walker.EndReason!;return;}
-                for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i).type, Walker.RouteEvents.FirstOrDefault(m => m.index == i).note));
+                for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null, Walker.RouteEvents.FirstOrDefault(m => m.index == i).note));
                 continue;
             }
-            var (q, type, note) = pending.Peek();
+            var (q, mark, note) = pending.Peek();
             double x = q.X, y = -q.Z;
             if (Points.Count == 0) Points.Add((x, y, 0));
             else
@@ -1270,7 +1319,7 @@ sealed class RollingLane
                     Points.Add((x, y, EndS + step));
                 }
             }
-            if (type is not null) Events.Add((type, EndS));
+            if (mark is {} m) Events.Add((m.type, EndS, m.key));
             if (note is not null) RouteEvents.Add((note, EndS));
             pending.Dequeue();
         }
@@ -1315,9 +1364,14 @@ sealed class RollingLane
     {
         if (Points.Count < 2) throw new InvalidOperationException("No forward lane segment remains");
         Replace(output, JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
-            end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events = RouteEvents.Count == 0 ? (object)Events.Select(e => new {type = e.Type, s = e.S})
-                : Events.Select(e => (e.S, (object)new {type = e.Type, s = e.S})).Concat(RouteEvents.Select(e => (e.S, RouteGuide.Event(e.Note, e.S)))).OrderBy(e => e.S).Select(e => e.Item2)}));
+            end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events = RouteEvents.Count == 0 ? (object)Events.Select(Event)
+                : Events.Select(e => (e.S, Event(e))).Concat(RouteEvents.Select(e => (e.S, RouteGuide.Event(e.Note, e.S)))).OrderBy(e => e.S).Select(e => e.Item2)}));
     }
+    // A traffic light or toll gate event: type and s as before, then the semaphore key. The
+    // game's semaphores in memory carry (prefab uid, number) and the number is the descriptor's
+    // SemaphoreId (✔ 2026-11-30, 5 prefabs, 18 semaphores; README), so semaphore = SemaphoreId.
+    static object Event((string Type, double S, SemaphoreKey? Key) e) => e.Key is not {} k ? new {type = e.Type, s = e.S}
+        : new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile};
     // Atomic replace. A reader holding the file open makes the replace fail on Windows; retry briefly.
     public static void Replace(string output, string text)
     {
@@ -1420,3 +1474,8 @@ static class Audit
             unsupported = stats.Where(x => x.Value.model.StartsWith("unsupported")).OrderByDescending(x => x.Value.km).Select(x => $"{x.Key} {x.Value.km:F1} km: {x.Value.model}")}));
     }
 }
+
+// The map key of a traffic light or barrier event: prefab uid, descriptor SemaphoreId (the
+// number the game's semaphore in memory carries), its type (a UseProfile semaphore's profile
+// slot type, otherwise the descriptor type), the descriptor type and the semaphore profile.
+sealed record SemaphoreKey(ulong Prefab, uint SemaphoreId, string Type, string DescriptorType, string Profile);
