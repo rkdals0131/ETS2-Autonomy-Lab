@@ -45,6 +45,7 @@ ETS2 트럭(Volvo FH4·Scania S 2016 프리셋)에 독립 카메라 4개와 깊�
 | [ros2/src](ros2/README.md) | 메시지·릴레이 노드·센서 열화·GT 기반 주행 스택 패키지. Windows pixi 환경에서 빌드·실행 |
 | apps/control/matlab | ACC·LCC Simulink 모델과 생성 C++([ACC](apps/control/matlab/acc/README.md), [LCC](apps/control/matlab/lcc/README.md)) |
 | [apps/launcher](apps/launcher/README.md) | Windows UI, Job Object로 릴레이·Foxglove·GT 주행·기록 소유 |
+| [apps/sim](apps/sim/README.md) | 게임 없는 시뮬레이터: 판단 계층의 세계 모델을 채우고, 저장소의 차선 변경·간격 검사·ACC 코드로 자차를 굴림. 학습형 판단 계층의 학습·비교용([35](docs/35_remaining_work_plan.md)) |
 | research/ | 분석 도구·원본 자료. 현재 지도 provider가 쓰는 로컬 .NET/TruckLib 의존성도 보존 |
 
 편집 원본과 실행 환경은 Windows 저장소 하나입니다. ROS 빌드 결과는 `ros2/build·install·log`(Git 제외)에 둡니다. 주행 스택에는 GT 기반 제어(ACC·LCC MPC)·판단 계층(행동 트리·차선 변경 상태기계)·라이다 점유 격자가 있고, 인지·위치 추정 노드는 아직 없습니다. `/sensing/*`를 구독하는 노드도 없습니다. 인지로 옮기는 경계는 [시스템 구조](docs/03_system_design.md#다음-모듈-경계)와 [센서 스택 설계](docs/25_sensor_stack_design.md)에 정리했습니다.

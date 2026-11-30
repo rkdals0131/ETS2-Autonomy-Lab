@@ -1,0 +1,77 @@
+"""The Python wrapper over the simulator DLL: reset, 1,000 random masked decisions, observation
+length, determinism, the behavior tree policy. Run from apps/sim/python (ctest does):
+    python -m unittest -v test_ets2sim
+"""
+import time
+import unittest
+
+import numpy as np
+
+import ets2sim
+
+
+class WrapperTest(unittest.TestCase):
+    def test_random_masked_actions_for_1000_decisions(self):
+        env = ets2sim.Ets2SimEnv(scenario=0)
+        rng = np.random.default_rng(5)
+        obs, info = env.reset(seed=11)
+        self.assertEqual(obs.shape, (ets2sim.OBS_SIZE,))
+        self.assertEqual(obs.dtype, np.float32)
+        episodes, total, start = 1, 0.0, time.perf_counter()
+        for _ in range(1000):
+            mask = info["action_mask"]
+            self.assertTrue(mask[0])  # keep is always allowed
+            action = int(rng.choice(np.flatnonzero(mask)))
+            obs, reward, terminated, truncated, info = env.step(action)
+            self.assertEqual(obs.shape, (ets2sim.OBS_SIZE,))
+            self.assertTrue(np.all(np.isfinite(obs)))
+            self.assertTrue(np.isfinite(reward))
+            total += reward
+            if terminated or truncated:
+                obs, info = env.reset()
+                episodes += 1
+        wall = time.perf_counter() - start
+        m = env.metrics()
+        print(f"\n1000 decisions in {wall:.1f} s ({1000 / wall:.0f}/s), {episodes} episode(s), reward {total:.1f}, "
+              f"lane changes {m['lane_changes_started']:.0f}, collisions {m['collisions']:.0f}")
+        env.close()
+
+    def test_same_seed_same_observations(self):
+        runs = []
+        for _ in range(2):
+            env = ets2sim.Ets2SimEnv(scenario=4)
+            obs, info = env.reset(seed=3)
+            trace = [obs]
+            for k in range(30):
+                obs, *_ = env.step([1, 0, 3, 0, 5, 0][k % 6])
+                trace.append(obs)
+            runs.append(np.stack(trace))
+            env.close()
+        np.testing.assert_array_equal(runs[0], runs[1])
+
+    def test_overrides_and_errors(self):
+        env = ets2sim.Ets2SimEnv(scenario=3, lanes=2, episode_s=5)
+        obs, info = env.reset(seed=1)
+        self.assertAlmostEqual(float(obs[4]), 2 / 4)  # lane count / 4
+        done = False
+        for _ in range(5):
+            *_, terminated, truncated, info = env.step(0)
+            done = terminated or truncated
+        self.assertTrue(done)
+        with self.assertRaises(ets2sim.SimError):
+            env.set("no_such_field", 1)
+        env.close()
+
+    def test_behavior_tree_policy(self):
+        env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=60)
+        env.reset(seed=2)
+        truncated = False
+        while not truncated:
+            _, _, terminated, truncated, info = env.step(0)
+            self.assertFalse(terminated)
+        self.assertAlmostEqual(info["metrics"]["time_s"], 60, places=3)
+        env.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

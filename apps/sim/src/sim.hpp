@@ -1,0 +1,156 @@
+#pragma once
+// The game-free simulator for the decision layer (docs/33, docs/35 P3-1). It is one more adapter
+// that fills planning::World: the behavior tree, the lane change state machine and a learned
+// policy see the same World as in the game, and the ego executes decisions through drive_speed's
+// own code:
+//   speed     the generated ACC MPC (control/acc_mpc.hpp) on longitudinal_test's plant (a point
+//             mass whose acceleration follows the request with a 0.4 s lag), the lead from
+//             control/lead_selection.hpp and control/lead_tracker.hpp
+//   lanes     the turn signal lane change of control/lane_change_request.hpp with the gap rule of
+//             control/lane_gap.hpp, merged over control/lane_merge.hpp's reference, called as
+//             gt_drive_node.cpp calls them
+//   lateral   kinematic: the tractor follows the merge reference exactly (LCC tracks it to
+//             centimetres in lateral_sim_test), so a lane change lasts as long as the real merge;
+//             a kinematic trailer (lateral_sim_test's hitch model) swings behind it
+//   planning  planning::Context (behavior.hpp) ticked at 10 Hz: the real behavior tree
+//             (config/behavior.xml) as the baseline, or a policy's lane change intent fed to the
+//             same lane change state machine, whose turn signal the executor follows (command mode)
+// Control runs at 50 Hz, the planner at 10 Hz, decisions every decision_dt_s (1 s).
+#include "control/acc_mpc.hpp"
+#include "control/lane_change_request.hpp"
+#include "control/lane_merge.hpp"
+#include "control/lead_tracker.hpp"
+#include "observation.hpp"
+#include "planning/behavior.hpp"
+#include "road.hpp"
+#include "traffic.hpp"
+#include <array>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace sim {
+
+// Discrete tactical actions (provisional, contract C2 fixes them).
+enum Action : int {Keep=0,ChangeLeft=1,ChangeRight=2,SpeedUp=3,SpeedDown=4,GapShorter=5,GapLonger=6,ActionCount=7};
+const char* action_name(int action);
+
+struct Scenario {
+    int lanes=3;bool curves=true;double road_length_m=30000;
+    bool traffic=true;Traffic::Params traffic_params;
+    int ego_lane=0;double ego_start_s=600,ego_speed_kmh=80;
+    double set_speed_kmh=85,set_speed_min_kmh=40,set_speed_max_kmh=90,set_speed_step_kmh=5;
+    double time_gap_s=1.3,time_gap_min_s=1.0,time_gap_max_s=3.0,time_gap_step_s=.3;
+    double episode_s=600,decision_dt_s=1.0;
+    // A policy's lane change that has not started this long after it was asked for is dropped.
+    double lane_change_wait_s=10;
+    // The traffic the World holds (the game's GT range), along the road from the truck.
+    double objects_back_m=150,objects_front_m=250;
+    // Reward (provisional): progress per decision at 25 m/s is progress_weight; each lane change
+    // started costs lane_change_cost; TTC with the lead under ttc_limit_s costs ttc_weight per
+    // second, scaled by how far under (0 at the limit, 1 at 0 s); collision and leaving the road
+    // end the episode with terminal_penalty.
+    double progress_weight=1,lane_change_cost=.1,ttc_limit_s=2,ttc_weight=1,terminal_penalty=10;
+};
+// 0 default (3 lanes, gentle curves, 10 vehicles/km/lane), 1 two lanes, 2 four lanes and dense,
+// 3 empty road (no traffic), 4 randomized from the seed (lanes 2-4, density, truck share, curves,
+// start lane, set speed).
+Scenario preset(int id,uint64_t seed);
+
+// The ego: a Scania S-like tractor (reference point = the drive axle, base_link) with a 13.6 m
+// semitrailer; the gap rule's front and rear come from World::gap_front_m and gap_rear_m.
+struct EgoGeometry {
+    double front=5.2,rear_overhang=1.0,width=2.5,wheelbase=3.7;   // front: front axle 3.7 + overhang 1.5
+    double hitch=.478,trailer_axle=7.851,trailer_front=1.2,trailer_length=13.6,trailer_width=2.55;
+    double gap_rear=15;                                            // planner_node's value with a trailer
+};
+
+struct Metrics {
+    double time_s=0,distance_m=0,min_ttc_s=INFINITY,reward=0;
+    int lane_changes_started=0,lane_changes_done=0,lane_changes_interrupted=0;
+    int collisions=0,offroad=0;
+    long long decisions=0,control_steps=0,planner_ticks=0;
+    double mean_speed() const {return time_s>0?distance_m/time_s:0;}
+};
+
+struct StepResult {double reward=0;bool terminated=false,truncated=false;};
+
+class Sim {
+public:
+    enum class Policy {External,BehaviorTree};
+    struct Config {
+        Policy policy=Policy::External;
+        std::string behavior_tree;          // the tree file (BehaviorTree policy); default: the repo's
+        std::string overtake_policy="auto"; // the tree's overtake branch changes lanes itself
+    };
+    explicit Sim(Config config={});
+    ~Sim();
+    Sim(const Sim&)=delete;Sim& operator=(const Sim&)=delete;
+
+    void reset(uint64_t seed,const Scenario& scenario);
+    // One decision: the action (External; ignored by the behavior tree), then decision_dt_s of
+    // control. A masked action is still passed on: the executor refuses or waits as in the game.
+    StepResult step(int action);
+    const std::vector<float>& observation() const {return obs_;}
+    const std::array<uint8_t,ActionCount>& mask() const {return mask_;}
+    const Metrics& metrics() const {return metrics_;}
+    bool done() const {return done_;}
+
+    // Below: for tests and tools.
+    void apply(int action);                    // the action alone, no stepping
+    void control_step();                       // one 50 Hz frame (the planner every 5th)
+    double time() const {return t_;}
+    Traffic& traffic() {return traffic_;}
+    const Road& road() const {return *road_;}
+    const planning::World& world() const {return ctx_.w;}
+    const planning::Context& context() const {return ctx_;}
+    const LaneChangeRequest& lane_change() const {return lane_change_;}
+    const LeadTracker::Lead& lead() const {return lead_;}
+    const Scenario& scenario() const {return scenario_;}
+    const EgoGeometry& geometry() const {return geometry_;}
+    int lane_index() const {return lane_;}
+    double set_speed() const {return set_speed_;}
+    double time_gap() const {return time_gap_;}
+    struct Ego {double s,d,x,y,yaw,v,a,hitch,front_s,rear_s,rear_d;};
+    Ego ego() const;
+    const std::vector<std::string>& stubbed_nodes() const {return stubbed_;}
+    void refresh();                            // World, observation and mask now (after editing traffic)
+private:
+    void rebuild_windows(double from);
+    void update_ego_agent();
+    void plan_tick();
+    void build_world();
+    void compute_mask();
+    bool collides() const;
+    Config config_;
+    Scenario scenario_;
+    EgoGeometry geometry_;
+    std::unique_ptr<Road> road_;
+    Traffic traffic_;
+    planning::Context ctx_;
+    struct Tree;std::unique_ptr<Tree> tree_;
+    std::vector<std::string> stubbed_;
+    std::unique_ptr<AccMpc> acc_;
+    LeadTracker tracker_;LeadTracker::Lead lead_;
+    LaneChangeRequest lane_change_;
+    std::optional<LaneMerge> merge_;
+    std::vector<TrafficObject> objects_;
+    Agent ego_agent_;
+    // Ego state: reference line (s, d), speed, acceleration, yaw, hitch angle (truck - trailer).
+    double s_=0,d_=0,v_=0,a_=0,yaw_=0,hitch_=0,x_=0,y_=0;
+    double lane_s_=0,lane_offset_=0;bool on_lane_=true;
+    int lane_=0;double window_from_=0;
+    double set_speed_=0,time_gap_=1.3;
+    int signal_=0;            // the turn signal lever (the planner's command)
+    int intent_=0;double intent_since_=0;
+    double t_=0;long long frame_=0;
+    bool done_=false;
+    // This decision's reward terms.
+    double progress_=0,ttc_cost_=0;int started_=0;bool collided_=false,offroad_=false;
+    std::vector<float> obs_;
+    std::array<uint8_t,ActionCount> mask_{};
+    Metrics metrics_;
+};
+
+} // namespace sim

@@ -30,8 +30,13 @@ venv/
 /ros2/build/
 /ros2/install/
 /ros2/log/
+/ros2/build-*/
+/ros2/install-*/
+/ros2/log-*/
 /.pixi/
 /tests/build/
+/tests/build-*/
+/apps/sim/build/
 *.dll
 *.exe
 *.pdb

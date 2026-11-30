@@ -1,0 +1,115 @@
+// C ABI over the simulator (sim.hpp) for Python's ctypes (python/ets2sim.py), the way
+// apps/sysid/lateral_capi.cpp serves lane_test.py. One handle per environment; not thread-safe per
+// handle. Functions return 0 on success and nonzero on failure (sim_last_error() then says why).
+#include "sim.hpp"
+#include <cstring>
+#include <exception>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace {
+thread_local std::string last_error;
+struct Handle {
+    std::unique_ptr<sim::Sim> sim;
+    std::map<std::string,double> overrides;
+};
+template<class F> int guarded(F&& f) {
+    try {f();return 0;}
+    catch(const std::exception& e) {last_error=e.what();return 1;}
+}
+// Scenario fields settable by name (sim_set); applied over the preset at the next reset.
+void apply(sim::Scenario& s,const std::string& key,double v) {
+    auto& t=s.traffic_params;
+    if(key=="lanes") s.lanes=int(v);
+    else if(key=="curves") s.curves=v!=0;
+    else if(key=="road_length_m") s.road_length_m=v;
+    else if(key=="traffic") s.traffic=v!=0;
+    else if(key=="density_per_km_lane") t.density_per_km_lane=v;
+    else if(key=="truck_share") t.truck_share=v;
+    else if(key=="ego_lane") s.ego_lane=int(v);
+    else if(key=="ego_speed_kmh") s.ego_speed_kmh=v;
+    else if(key=="set_speed_kmh") s.set_speed_kmh=v;
+    else if(key=="set_speed_min_kmh") s.set_speed_min_kmh=v;
+    else if(key=="set_speed_max_kmh") s.set_speed_max_kmh=v;
+    else if(key=="time_gap_s") s.time_gap_s=v;
+    else if(key=="episode_s") s.episode_s=v;
+    else if(key=="decision_dt_s") s.decision_dt_s=v;
+    else if(key=="lane_change_wait_s") s.lane_change_wait_s=v;
+    else if(key=="progress_weight") s.progress_weight=v;
+    else if(key=="lane_change_cost") s.lane_change_cost=v;
+    else if(key=="ttc_limit_s") s.ttc_limit_s=v;
+    else if(key=="ttc_weight") s.ttc_weight=v;
+    else if(key=="terminal_penalty") s.terminal_penalty=v;
+    else throw std::runtime_error("Unknown scenario key "+key);
+}
+void outputs(const sim::Sim& s,float* obs,unsigned char* mask) {
+    if(obs) std::memcpy(obs,s.observation().data(),sizeof(float)*sim::obs_size);
+    if(mask) for(int i=0;i<sim::ActionCount;++i) mask[i]=s.mask()[size_t(i)];
+}
+}
+
+extern "C" {
+// policy: 0 external (the caller's actions), 1 the behavior tree (behavior_tree: its file, or
+// null/empty for the repo's config/behavior.xml). Returns nullptr on failure.
+__declspec(dllexport) void* sim_create(int policy,const char* behavior_tree) {
+    try {
+        sim::Sim::Config config;
+        config.policy=policy==1?sim::Sim::Policy::BehaviorTree:sim::Sim::Policy::External;
+        if(behavior_tree) config.behavior_tree=behavior_tree;
+        auto h=std::make_unique<Handle>();
+        h->sim=std::make_unique<sim::Sim>(config);
+        return h.release();
+    } catch(const std::exception& e) {last_error=e.what();return nullptr;}
+}
+__declspec(dllexport) const char* sim_last_error() {return last_error.c_str();}
+__declspec(dllexport) void sim_destroy(void* handle) {delete static_cast<Handle*>(handle);}
+__declspec(dllexport) int sim_obs_size() {return sim::obs_size;}
+__declspec(dllexport) int sim_action_count() {return sim::ActionCount;}
+__declspec(dllexport) const char* sim_action_name(int action) {return sim::action_name(action);}
+// A scenario field for the following resets (see apply above); key "clear" drops all overrides.
+__declspec(dllexport) int sim_set(void* handle,const char* key,double value) {
+    auto& h=*static_cast<Handle*>(handle);
+    return guarded([&] {
+        const std::string k=key?key:"";
+        if(k=="clear") {h.overrides.clear();return;}
+        sim::Scenario probe;apply(probe,k,value);   // unknown keys fail here
+        h.overrides[k]=value;
+    });
+}
+// obs: sim_obs_size() floats, mask: sim_action_count() bytes (either may be null).
+__declspec(dllexport) int sim_reset(void* handle,unsigned long long seed,int scenario,float* obs,unsigned char* mask) {
+    auto& h=*static_cast<Handle*>(handle);
+    return guarded([&] {
+        auto s=sim::preset(scenario,seed);
+        for(const auto& [k,v]:h.overrides) apply(s,k,v);
+        h.sim->reset(seed,s);
+        outputs(*h.sim,obs,mask);
+    });
+}
+__declspec(dllexport) int sim_step(void* handle,int action,float* obs,unsigned char* mask,double* reward,int* terminated,int* truncated) {
+    auto& h=*static_cast<Handle*>(handle);
+    return guarded([&] {
+        const auto r=h.sim->step(action);
+        outputs(*h.sim,obs,mask);
+        if(reward) *reward=r.reward;
+        if(terminated) *terminated=r.terminated;
+        if(truncated) *truncated=r.truncated;
+    });
+}
+// out[0..15]: time s, distance m, mean speed m/s, lane changes started, done, interrupted,
+// minimum TTC s (inf: never closing on a lead), collisions, off-road frames, reward sum,
+// decisions, control steps, lane index, set speed m/s, time gap s, speed m/s. Returns the count
+// written (at most n).
+__declspec(dllexport) int sim_metrics(void* handle,double* out,int n) {
+    const auto& s=*static_cast<Handle*>(handle)->sim;
+    const auto& m=s.metrics();
+    const double values[16]{m.time_s,m.distance_m,m.mean_speed(),double(m.lane_changes_started),double(m.lane_changes_done),
+                            double(m.lane_changes_interrupted),m.min_ttc_s,double(m.collisions),double(m.offroad),m.reward,
+                            double(m.decisions),double(m.control_steps),double(s.lane_index()),s.set_speed(),s.time_gap(),s.ego().v};
+    const int count=n<16?n:16;
+    for(int i=0;i<count;++i) out[i]=values[i];
+    return count;
+}
+}
