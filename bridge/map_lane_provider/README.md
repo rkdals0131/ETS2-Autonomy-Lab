@@ -86,13 +86,17 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--audit-looks` | — | 지도 전체 sector를 읽고 road look별 차로 모델을 prefab 내비 곡선 끝점과 비교한 CSV를 쓰고 끝냄 |
 | `--dump-semaphores` | — | `<uid>[,<uid>...]`(16진). 그 prefab의 서술자 semaphore와 신호 곡선을 JSON으로 stdout에 쓰고 끝냄(아래 "신호 event의 지도 키"). 게임이 필요 없음. 지도 전체를 읽음(약 30 s) |
 | `--dump-semaphores-near` | — | `x,y,radius`(ROS world, m). 반경 안 node가 있는 prefab 중 semaphore가 있는 것을 같은 형식으로, 나머지 prefab은 uid·서술자·node만 씀. 위 옵션과 함께 써도 됨 |
+| `--from` | — | 한 번 실행: snapshot·파이프 대신 지도 위치에서 시작. `x,y,heading_deg`(ROS world, heading은 +x에서 반시계 도). 높이는 가장 가까운 도로의 높이(`--export-lane-graph`와 같음). 게임이 필요 없음 |
+| `--dump-junction-near` / `--dump-junction` | — | `x,y[,radius]`(ROS world, 기본 60 m) / `<uid>[,<uid>...]`(16진). prefab마다 node, 모든 내비 곡선(우선권 칸, 약 1 m 점), 교차 레코드, 서술자 표지판·semaphore, 주변 40 m의 지도 표지판(모델 경로)을 JSON으로 씀(아래 "교차로 우선권 자료") |
+| `--junction-stats` | — | 값 없음. 지도 전체 서술자의 `TrafficRule`·`Blinker`·`PriorityModifier`·교차 레코드 표(prefab 수 가중)와 교통 규칙 정의. `--out <파일>`이면 서술자마다 한 줄 JSON(곡선 점, 경로, 레코드)도 씀(약 45 s) |
+| `--junction-signs` | — | `<정규식>`. 모델 토큰·경로·이름이 맞는 지도 표지판과 30 m 안 prefab의 서술자(예: `give_road\|stop`) |
 | `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(`prefabs`). `descriptors`에는 그런 서술자 전부(개수 제한 없음)의 prefab 수, 예시 uid, node별 진입 곡선(소형차 전용 표시, 그 곡선에서 `NextLines`로 닿는 신호 곡선), 신호 곡선(`SemaphoreId`, 해석한 형식, 소형차 전용), 서술자 semaphore 목록이 있음(약 50 s) |
 
 지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). archive 확인과 road look 읽기는 시작할 때 약 2.3초입니다. prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다.
 
 ## 출력과 follow 프로토콜
 
-JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`, `path_id`, `start_s`, `events`입니다. 점 좌표는 기존 ROS world와 같은 `[SCS X, -SCS Z]` 미터입니다. 약 1.5m 간격으로 실제 차로 곡선을 샘플링하며(조각 접합부의 0.5m 미만 중복점은 제거), 현재 위치의 차로 투영점에서 진행 방향으로 시작합니다. `start_s`는 `points[0]`의 경로 시작점 기준 누적 거리입니다. 한 번 실행은 `revision`·`path_id` 1, `start_s` 0입니다.
+JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`, `path_id`, `start_s`, `events`, `lane_rank`, `lane_count`입니다(뒤의 둘은 2026-12-01 추가, 아래 "차로 번호·차로 수·차로 끝·요금소 칸"). 점 좌표는 기존 ROS world와 같은 `[SCS X, -SCS Z]` 미터입니다. 약 1.5m 간격으로 실제 차로 곡선을 샘플링하며(조각 접합부의 0.5m 미만 중복점은 제거), 현재 위치의 차로 투영점에서 진행 방향으로 시작합니다. `start_s`는 `points[0]`의 경로 시작점 기준 누적 거리입니다. 한 번 실행은 `revision`·`path_id` 1, `start_s` 0입니다.
 
 `events`(추가 필드)는 `[{"type": "traffic_light" | "toll_gate", "s": 경로 누적 거리, "prefab": ..., "semaphore": ..., ..., "s_locator": ...}]`입니다. `s`는 `start_s`와 같은 기준이며, 그 semaphore가 걸린 첫 곡선의 시작점(정지선 부근)입니다. `s_locator`는 그 semaphore의 locator(차단기·신호등 자체)가 따라가는 경로에 투영되는 누적 거리입니다. 뒤의 필드는 아래 "신호 event의 지도 키"에 있습니다. follow에서는 버린 점보다 앞의 event를 함께 버립니다. 기존 소비자는 이 필드를 무시해도 됩니다.
 
@@ -126,7 +130,7 @@ JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`,
 - ✔ 톨게이트: `tollgate_big_01_fr` 두 곳(`4df1ca296570001`, `4df141890370001`)으로 가는 차로에서 `{"type": "toll_gate", "semaphore": 10, "semaphore_type": "BarrierAutomatic", "descriptor_type": "UseProfile", "profile": "ab_toll"}`가 나왔습니다. 수정 전 빌드는 같은 `s`에 `traffic_light`를 냈습니다. △ 톨게이트·건널목 semaphore가 게임 메모리에서 같은 번호인지는 확인하지 않았습니다(덤프에 없음). 건널목 profile에는 `id_map[]`(칸 → 번호)가 있어 다를 수 있습니다.
 - scene 파일의 `signals`와 SD 지도의 신호등·차단기 표시도 2026-11-30부터 같은 해석 형식으로 판정합니다(아래 "주변 지도(scene)", "캐시(SD 지도)").
 - △ 칸을 찾지 못한 `UseProfile` semaphore를 차로 event는 여전히 `traffic_light`로 냅니다. 그런데 톨게이트의 칸 없는 번호가 많습니다. `ab_toll` 칸은 0–10뿐인데 `tollgate_big_01_fr`의 부스 곡선은 번호 11·15·16·19도 씁니다. 그래서 트럭이 그런 곡선을 고르면 톨게이트 안에서 `semaphore_type: "UseProfile"`인 `traffic_light` event가 나옵니다. 아래 비교의 경로 31개에서는 나오지 않았습니다(walker가 칸 있는 부스를 골랐음). 지도 전체에서 칸 없는 번호가 걸린 prefab 경로 곡선은 738개입니다(SD 지도 만들 때 센 값). 게임 메모리에 이 번호의 semaphore가 있는지는 확인하지 않았습니다(신호 교차로의 칸 없는 번호는 메모리에 없었음, 위).
-- 이 두 event 형식을 읽는 ROS 노드는 아직 없습니다(판단 계층은 `route_lane_mismatch`만 읽음). semaphore가 없는 경로의 차로 파일은 예전과 바이트 단위로 같습니다.
+- 이 두 event 형식을 읽는 ROS 노드는 아직 없습니다(판단 계층은 `route_lane_mismatch`만 읽음). semaphore가 없는 경로의 차로 파일은 예전과 바이트 단위로 같았습니다(2026-12-01부터는 최상위 `lane_rank`·`lane_count`와 `lanes`·`lane_end` event가 붙어 같지 않음. 비교는 그 밖의 필드로 함).
 - ✔ 2026-11-30 `s_locator` 추가 뒤 커밋 f93f557 빌드와 비교(한 번 실행 3 km, 저장 snapshot 27개와 톨게이트 앞 snapshot 4개): semaphore가 없는 14개는 바이트 단위로 같았습니다. event가 있는 17개는 `events` 밖의 모든 필드가 같고, event의 `type`·`s`·`prefab`·`semaphore`·`semaphore_type`도 같았으며 `s_locator`만 붙었습니다.
 - ✔ 수정 전 빌드와 비교(한 번 실행 3 km, 저장 snapshot 27개와 2026-11-30 트럭 위치 snapshot 2개, 그중 동쪽 방향 1개는 두 빌드 모두 차로 없음): 경로에 semaphore가 없는 14개는 바이트 단위로 같았습니다. 신호 event가 있는 14개는 점·`end_reason` 등이 같고 event의 `type`·`s`도 같았으며 키 필드만 붙었습니다. 예외는 건널목을 지나는 1개(`look6-fwd`)로, 같은 `s`의 `traffic_light`가 `toll_gate`(`BarrierDistanceActivated`)가 됐습니다. 이 31개에서는 새 규칙(번호마다 event)으로 event 수가 는 경로가 없었습니다.
 - 메모리 덤프와 비교: `--dump-semaphores-near`로 지도 쪽을 쓰고 `research/semaphore_map_check.py <지도 덤프>`로 가장 최근 `research/live/*/world-*.json`과 비교합니다(결과는 덤프 옆 `semaphore-map-check.json`).
@@ -134,6 +138,45 @@ JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`,
 - ✔ 메모리에 없는 서술자 semaphore: 4갈래 교차로(`fr_r1_x_r1_narrow`)의 `SemaphoreId` 4–7(첫 등 옆 0.42 m의 둘째 등, 곡선에 걸리지 않음)입니다. profile `cr_1x1`의 칸은 `type[4]: model_only`뿐이고 5–7은 칸이 없습니다. T자 교차로에서 번호 2가 없는 것은 서술자에 `SemaphoreId` 2가 아예 없어서입니다(목록이 1, 0, 3).
 - △ 명시 형식이 `TrafficLightVirtual`·`ModelOnly`인 서술자 semaphore가 메모리에 있는지는 확인하지 않았습니다(5개 prefab 모두 `UseProfile`). 5개 prefab에서는 `SemaphoreId` 하나에 locator 하나였고 메모리 항목도 번호마다 하나였습니다. 건널목(`rail2_x_road1_narrow_01_ger`)에는 `SemaphoreId` 1인 locator가 둘(`model_only`) 있어, 한 번호에 locator 여럿인 경우의 메모리 모양은 아직 모릅니다.
 - △ prefab 밖 차단기(회사 부지·차고 출입문)는 메모리에 prefab uid 없이 있습니다. 2026-11-30 덤프의 6개는 서술자 semaphore가 없는 회사 prefab(`ika_01_fr`)과 플레이어 차고(`garage_medium_01`)의 출입 node에서 14–31 m 안쪽에 쌍으로 있었고, 지도의 `Gate` item은 그 주변에 없었습니다. 이 provider는 그것을 event로 내지 않습니다.
+
+### 차로 번호·차로 수·차로 끝·요금소 칸 (2026-12-01)
+
+판단 계층의 관측(docs/38 칸 3, 4, 21)과 요금소 칸 선택을 위한 필드입니다. 기존 필드와 기존 event 형식은 그대로이고, 모르는 필드는 무시해도 됩니다. 옆 차로 파일(`.left`·`.right`)도 같은 필드를 냅니다.
+
+```json
+{..., "events": [..., {"type": "lane_end", "s": 123.79, "merge": "left"}, {"type": "lanes", "s": 134.9, "rank": 2, "count": 3}],
+ "lane_rank": 3, "lane_count": 4}
+```
+
+- **`lane_rank`, `lane_count`**(최상위): `points[0]`에서 따라가는 차로의 순위(0 = 같은 방향 주행 차로 중 가장 왼쪽, `lanes_ok`와 같은 셈)와 그 방향 주행 차로 수(`LaneGeometry.Lanes`: 철도·트램 궤도 제외, 버스·`no_vehicles` 차로 포함)입니다. docs/38의 차로 번호(0 = 가장 오른쪽)는 `lane_count − 1 − lane_rank`입니다.
+- **`lanes` event**: 경로를 따라 두 값 중 하나가 바뀌는 곳마다 `{"type": "lanes", "s", "rank", "count"}`입니다. 값은 도로 조각이 시작하는 곳에서만 정합니다. **prefab 안에서는 그 앞 도로의 값을 다음 도로까지 유지합니다**(prefab 안 차로 수는 곡선이 갈라지고 합쳐져 정의가 흐림). 경로가 prefab 안에서 시작하면 앞 도로를 모르므로 그 prefab 출구의 값(출구 node를 떠나는 곡선 수와 그중 순위, walker의 `exitRank`)을 씁니다. follow에서 앞 점을 버리면 버린 구간의 마지막 값이 최상위 값이 됩니다.
+- **`lane_end` event**: 따라가는 차로가 앞에서 없어지는 곳입니다. walker는 예전처럼 곡선이 이끄는 차로로 계속 가고, event만 더합니다. `merge`는 합쳐지는 차로가 있는 쪽(`"left"`·`"right"`), 없어지는 차로가 이어 갈 차로 없이 끝나면 `null`입니다. 판정은 지도 자료(도로의 차로 끝점, prefab 내비 곡선의 `NextLines`·끝점, 서술자의 합류 레코드)로 하며 규칙은 다음과 같습니다. 두 차로가 한 차로로 이어지는 곳에서 한쪽만 끝납니다.
+  1. **도로 → 도로**: 그 node에 들어오는 같은 방향 다른 차로가 walker 규칙(0.5 m 안, 아니면 같은 순위 6 m 안)으로 같은 다음 차로에 이어지고 그 차로에 더 가까우면, 이 차로가 끝납니다(같은 거리 0.1 m 안이면 오른쪽 차로). `s`는 도로 끝입니다.
+  2. **prefab 진입**: 앞 item(도로 차로, 또는 앞 prefab의 출구 곡선, 1 m 안은 한 차로)에서 들어오는 다른 차로가 walker 규칙(가장 가까운 진입 곡선, 출구에 닿는 곡선 우선, 4.6 m 안)으로 같은 진입 곡선을 받고 그 곡선에 더 가까우면, 또는 이 차로 자기 곡선(1 m 안)이 어느 출구에도 닿지 않으면 끝납니다. `s`는 prefab 진입점(차로 자기 형상이 끝나는 곳)입니다.
+  3. **prefab 안**: 고른 경로가 다른 차로의 경로와 같은 출구에서 1 m 안에 끝나고, 둘이 1 m 넘게 떨어져 시작했을 때입니다. 다른 차로는 같은 진입 node의 다른 차로(그 차로가 고를 경로: 진입 순위에 가장 가까운 출구 순위, 그다음 짧은 것)와, 두 경로 모두 30° 안으로 도는 다른 node의 곡선(본선 옆 진입로; 교차로 회전은 제외)입니다. 둘 중 끝나는 쪽은 ① 서술자 합류 레코드(아래 "교차로 우선권 자료", 종류 2)가 두 차로의 곡선을 묶고 `PriorityModifier`가 다르면 낮은 쪽, ② 아니면 자기 곡선에만 방향지시등(`LeftBlinker`·`RightBlinker`)이 있는 쪽, ③ 아니면 합류점까지 방향 변화 합이 3° 넘게 큰 쪽(다른 차로로 S자로 들어감), 3° 안이면 오른쪽입니다. `s`는 그 뒤로 두 경로가 0.5 m 안에 계속 붙어 있는 첫 점입니다(합류가 끝나는 곳).
+  4. walker가 `lane_ends`(다음 도로에 이어지는 차로 없음)로 끝나면 끝점에 `merge: null`을 냅니다.
+- **요금소 칸**: 해석 형식이 `BarrierAutomatic`·`BarrierManualTimed`인 `toll_gate` event에 `lane`(진입 차로 순위)과 `booths`가 붙습니다. SD 지도·경로 파일의 `barrier`는 경로 곡선의 첫 차단기 하나뿐이라 따로 셉니다. 진입 node의 모든 진입 곡선(소형차 전용 포함)에서 walker가 고른 출구까지 가는 모든 경로를 보고, 경로에서 semaphore가 걸린 첫 곡선(`model_only`·virtual 제외)을 칸으로 셉니다. 시작점이 1 m 안인 칸 곡선은 한 칸입니다. 칸은 왼쪽부터 순서입니다.
+
+```json
+{"type": "toll_gate", "s": 172.81, "prefab": "4df141890370001", "semaphore": 1, "semaphore_type": "BarrierManualTimed", ..., "s_locator": 175.47, "lane": 1,
+ "booths": [{"semaphore": 10, "semaphore_type": "BarrierAutomatic", "trucks": true, "rules": ["cross_end", "limit_30", "no_escort"], "lanes": [0], "s": 174.3, "offset_m": 22.51, "taken": false}, ...]}
+```
+
+| 칸 필드 | 뜻 |
+|---|---|
+| `semaphore`, `semaphore_type` | 칸 곡선의 `SemaphoreId`와 해석 형식. profile에 칸이 없는 번호는 `UseProfile` |
+| `trucks` | 소형차 전용 곡선도, 트럭을 막는 교통 규칙(`toll_small`, `no_trucks`, `escort_only`, `buses_only`, `rail_tram`; `/def/world/traffic_rules.sii`의 접근 목록)도 없는 경로로 닿음 |
+| `rules` | 그 칸으로 가는 경로 곡선의 교통 규칙 토큰 |
+| `lanes` | 그 칸에 닿는 진입 차로 순위(왼쪽부터) |
+| `s`, `offset_m` | 칸 곡선 시작점(정지선)이 경로에 투영되는 누적 거리와 경로 왼쪽 거리(+ 왼쪽) |
+| `taken` | walker가 고른 경로가 그 칸으로 감 |
+
+- ✔ 저장 snapshot과 커밋 b0eb42b 빌드 비교(한 번 실행 3 km): `snap-a/e/f`, `v2/cases4` 24개, 요금소 앞 3개, 모두 30개에서 `points`, `end_reason`, `frame_id`·`lane_width_m`·`revision`·`path_id`·`start_s`, 기존 형식 event(`booths`·`lane`을 뺀 나머지 칸)가 같았습니다. 요금소 snapshot 22개는 두 빌드 모두 "차로 밖"으로 실패했습니다.
+- ✔ 고속도로 차로 수 변화(`snap-a`, 독일 3차로 고속도로, 순위 1 차로): 3→4(s 952.5, 감속 차로, `ger_hw3-hw3_exit_mirrored_tmpl`), 4→3(1071.3, 출구 `ger_hw3_exit_joint_mirrored_tmpl`), 3→4(1189.5, 진입로가 차로로 붙음, `ger_hw3_exit_joint_tmpl`), 4→3(1435.0, 가속 차로 끝), 3→2(1610.5, 고속도로 분기), 2→3이면서 순위 2(2765.6, 왼쪽에서 다른 본선이 합류). 이 차로는 끝나지 않아 `lane_end`가 없습니다. 같은 경로를 follow로 25 m씩 2.5 km 재생하면 마지막 파일이 `start_s` 2099.5에서 `lane_rank` 1·`lane_count` 2였고, 왼쪽 차로 파일은 2731.7에 `lane_end`(`right`)를 냈습니다(`ger_hw2_exit_double_mirrored`, 합류 레코드 우선권이 6 대 6으로 같아 방향지시등으로 판정).
+- ✔ 가속 차로 끝(`--from -11777.6,994.1,-5.93`, 위 경로의 가속 차로): 최상위 `lane_rank` 3·`lane_count` 4, `lane_end` s 123.79 `left`, `lanes` 134.90에 2/3. prefab `4e20e1641acf1cc0`(`ger_hw3-hw3_exit_tmpl`)의 합류 레코드가 가속 차로 곡선 9(우선권 6, `LeftBlinker`)와 본선 곡선 5(우선권 12)를 묶습니다(반경 39.3 m). 프랑스 고속도로 분기점 `52775e177910014`(`fr_hw3-hw3_exit_tmpl`, `snap-fr-hw` s 2358.6)도 같은 모양입니다.
+- ✔ 요금소(`tollgate_big_01_fr`, `4df141890370001`, 동쪽 방향 2차로): 칸 5개(왼쪽부터 번호 10 `BarrierAutomatic` 트럭, 11 `UseProfile` 소형, 0 `BarrierManualTimed` 소형, 1 `BarrierManualTimed` 트럭, 19 `UseProfile` `escort_only`). 왼쪽 차로(순위 0)는 10에만, 오른쪽 차로(순위 1)는 나머지 넷에 닿습니다. walker는 왼쪽 차로에서 10, 오른쪽에서 1을 골랐습니다.
+- △ walker 자체는 `escort_only`·`toll_small` 같은 접근 규칙 곡선을 빼지 않습니다(소형차 전용 곡선만 뺌). 위 요금소에서 고른 칸은 둘 다 트럭 칸이었습니다.
+- △ 진입로가 본선에 새 차로로 붙고 그대로 이어지는 곳(`fr_hw2_exit_joint_tmpl`: 곡선 규칙 `lane_join`·`lane_add_o`, 합류 레코드 없음)은 차로 끝이 아니라 `lanes` 변화로만 나옵니다(`--from -14680,-37084,175`: 0/1 → 2/3, 그 뒤 1.4 km 3차로).
 
 follow는 따라가는 차로 양옆의 같은 방향 차로도 `<out>.left.json`·`<out>.right.json`(예: `follow-lane.left.json`)에 같은 형식으로 씁니다. 따라가는 차로 중심에서 차로 폭만큼 옆 점으로 시작하고, 따라가는 차로와 함께 연장·정리합니다. 따라가는 차로가 reset되거나 옆 차로가 트럭 옆을 벗어나면(차로 감소·추가) 다시 시작하며, 없으면 파일을 지웁니다(재시도 2 s마다). `path_id`는 세 파일이 한 카운터를 나눠 씁니다. 상태 줄에 `left_path_id`·`right_path_id`가 붙습니다. 용도는 방향지시등 차로 변경과 운전자 차로 변경 뒤 바로 다시 잡기입니다. ✔ 2026-10-21 고속도로 기록(왕복 2+2차로) 재생에서 옆 차로가 트럭 기준 4.5 m에 나왔고, 운전자가 차로를 바꾸자 반대쪽 차로로 바뀌었습니다.
 
@@ -292,7 +335,7 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 - 지금 차로의 곡선이 경로 출구에 닿지 않으면 기본 규칙의 출구를 그대로 따라가고 `route_lane_mismatch` event를 냅니다. event에는 그 출구에 닿는 진입 차로(`lanes_ok`, 왼쪽부터 순위)와 지금 차로 순위(`lane`)가 있어, 판단 계층이 그 전에 차로 변경을 계획할 수 있습니다. walker는 차로 변경을 하지 않습니다. 그 뒤 경로를 벗어난 prefab에서는 경로 항목이 없으므로 기본 규칙입니다(경로로 돌아오면 다시 따릅니다).
 - event는 차로 파일 `events`에 `{"type": "route_turn" | "route_lane_mismatch", "s": 누적 거리, "prefab": "16진", "exit_node": "16진", "lanes_ok": [..], "lane": n}`로 신호등 event와 함께 s 순서로 들어가고(경로 event가 없으면 `events`는 예전과 같음), follow 상태 줄(과 한 번 실행 요약)에는 `route_revision`, `route_taken`(이 경로에서 경로 출구를 고른 prefab 수), `route_events`(지금 파일에 남은 경로 event)가 붙습니다. 옆 차로(`.left/.right`)도 같은 경로를 따릅니다.
 - 경로 파일은 최대 1초에 한 번 수정 시각을 보고 바뀌었으면 다시 읽습니다(이미 낸 점은 그대로, 앞으로 지날 prefab부터 적용). 처음에 파일이 없어도 시작하고 생기면 읽습니다. `unavailable`만 있는 파일은 경로 없음으로, 읽기 오류는 직전 경로 유지로 처리합니다. 그래서 follow에 `--game-route --route <out>.route.json`을 함께 주면 게임 GPS 경로를 따라갑니다(런처가 2026-10-23부터 이렇게 띄움, △ 실게임 주행 확인 전).
-- `--route`가 없으면 출력은 예전과 바이트 단위로 같습니다(아래 검증).
+- `--route`가 없으면 경로 event가 없을 뿐 다른 출력은 `--route` 없는 실행과 같습니다(아래 검증. 2026-12-01 차로 번호 필드는 둘 다에 붙음).
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
@@ -372,6 +415,40 @@ py -3 research/lane_graph_check.py <graph.json>
 - △ 옆 차로 묶음 길이 5%: 짧은 곡선 도로에서 바깥 차로가 더 깁니다(띠마다 0–7개 묶음, 예 7.4 대 8.6 m). 검사는 차로 사이 거리 × 방향 변화 + 0.5 m까지 허용합니다.
 - △ 둘이 이어진 곁가지: 나가는 곁가지와 들어오는 곁가지가 300 m 안에서 같은 prefab을 지나면 하나로 이어져 `entries`·`exits`가 없는 고리가 됩니다(고속도로 띠 2곳).
 - △ 경로 파일이 트럭 뒤에서 시작하면(게임 GPS 경로) 그 item도 띠에 들어갑니다. 반대 방향 차로, 교차 교통, 제한속도는 넣지 않습니다(docs/37 범위 밖).
+
+## 교차로 우선권 자료 (P2-5a, 2026-12-01)
+
+prefab 서술자(`.ppd`, TruckLib.Models 0.4.2)의 교차 레코드(`Intersections`: `CurveId`, `Position`, `Radius`, `Flags`)와 내비 곡선의 `PriorityModifier`, `AdditivePriority`, `TrafficRule`, `Blinker`, `LowProbability`, `LimitDisplacement`를 실제 지도 값에서 읽은 결과입니다. 코드는 `JunctionDump.cs`(`--dump-junction-near`, `--dump-junction`, `--junction-stats`, `--junction-signs`)입니다. 차로 파일에는 아직 충돌 event를 내지 않습니다(형식은 따로 정함). 위 "차로 끝" 판정만 합류 레코드를 씁니다. 지도 전체: 서술자 1,912개, prefab 31,661개, 곡선 433,665개, 교차 레코드 324,444개(prefab 수 가중)입니다.
+
+**교차 레코드** (✔ = 지도 전체에서 예외 없음, △ = 추정)
+
+- ✔ 레코드는 묶음으로 나옵니다. 묶음 첫 레코드의 `Flags` 비트 4–7이 묶음 크기 n이고, 뒤따르는 n−1개 레코드의 `Flags`는 0입니다(서술자 기준 묶음 12,282개 모두). 비트 0–3은 늘 0입니다.
+- ✔ 비트 16–18이 묶음 종류입니다: 1 = 갈라짐(모든 레코드가 곡선 시작, 0 m), 2 = 합쳐짐(모든 레코드가 곡선 끝), 0 = 교차(곡선 중간), 4 = 곡선 중간의 다른 교차. 묶음 크기는 갈라짐 2–4, 합쳐짐 2–5, 교차·종류 4는 늘 2입니다.
+- ✔ 한 묶음의 레코드는 같은 점을 각 곡선에서 본 것입니다. `Position`을 곡선 시작부터의 미터로 읽으면 묶음 안 점 사이 거리 중앙값이 교차 0.08 m, 갈라짐 0 m, 합쳐짐 0.23 m입니다. 묶음 안 순서는 곡선 번호 오름차순이고 우선권과 상관없습니다. △ 합쳐짐 레코드의 `Position`이 곡선 `Length`보다 0.6 m쯤 긴 경우가 있습니다(`fr_r2_x_r1_t_narrow_tmpl` 곡선 29: 10.53 대 9.93).
+- △ 종류 4: 두 곡선의 경로가 같은 출구 또는 같은 진입 node를 쓰는 교차가 89%입니다(종류 0은 2%). 같은 방향으로 가는 두 흐름이 차로를 바꾸며 엇갈리는 교차(예: 옆길 좌회전이 본선 직진의 먼 차로로 들어감)로 보입니다.
+- △ `Radius`: 교차에서는 첫 곡선에서 다른 곡선이 2 m 안에 있는 구간 길이와 중앙값 0.85 m 차이(반경 중앙값 4.2 m), 합쳐짐에서는 합류점 앞에서 다른 곡선이 4.5 m 안에 있는 구간 길이와 1.2 m 차이(중앙값 10.9 m, 가속 차로 끝 39.3 m)입니다. 충돌 구역의 길이로 보이지만 정확한 정의는 모릅니다. 갈라짐(중앙값 12.3 m)은 어느 거리 기준과도 4 m 넘게 다릅니다.
+
+**우선권** (`PriorityModifier`, 0–15)
+
+| 값 | 놓인 곳(경로 단위, 지도 전체 prefab 가중 경로 수) |
+|---|---|
+| 12 | 주도로 직진(신호 있음 14,610, 없음 13,152), 회전교차로 원 안 곡선, 고속도로 본선(가속 차로 끝) |
+| 11 / 10 | 주도로 우회전(7,156 / 3,448) / 좌회전(7,517 / 3,417) |
+| 6 / 5 / 4 | 부도로 직진(2,725 / 2,170) / 우회전(6,489 / 3,286) / 좌회전(6,999 / 3,686), 회전교차로 진입 곡선 6, 가속 차로 6 |
+| 0 | 진입·출구 짧은 곡선, 갈라짐 전 곡선(곡선의 71%) |
+| 1, 2, 3, 7, 8, 9, 13, 14, 15 | 드묾(합 3,600 곡선). 뜻을 보지 않음 |
+
+- ✔ 우선권은 곡선의 회전 부분(교차로 안 곡선)에 있고, 진입 곡선은 0입니다. 같은 서술자는 어디 놓여도 같은 값이라 주도로·부도로는 템플릿이 정합니다.
+- ✔ 표지판 양보 T자(`fr_r1_narrow_x_r1_t_enter_tmpl` `2f99e818098718a1`, 양보 표지판 `give_road_fr` `3078b6e4eac30000`이 node 0 옆 6 m): node 0 접근로의 경로가 5(우회전)·4(좌회전), 주도로가 12(직진)·11(우회전)·10(좌회전)입니다. 신호 T자(`fr_r1_x_r1_t_narrow_tmpl` `57be2c3c76b0001`, `cr_1x1`)와 신호 2+1 T자(`fr_r2_x_r1_t_narrow_tmpl` `4ba11321f870001`, `cr_2x1`)도 같은 값이고, `TrafficLightMinor`(번호 0)가 걸린 접근로가 부도로(4/5), `TrafficLightMajor`(번호 1, 3)가 주도로(10–12)입니다.
+- ✔ 회전교차로(`fr_r1_x_r1_sw_round_narrow_tmpl` `2f99e818294720b9`, `un_round_1-1_x_1-1_40m` `53191d572ca70067`): 원 안 곡선 12, 진입 곡선 6. 진입과 원은 합쳐짐 묶음(12 대 6)이고 교차 묶음은 없습니다.
+- ✔ 교차·합쳐짐 묶음의 두 곡선은 대부분 우선권이 다릅니다(교차 98%, 합쳐짐 82%). 쌍은 "12 직진 대 4 좌회전", "10 좌회전 대 12 직진"(마주 오는 직진에 좌회전이 양보), "10 좌회전 대 4 좌회전"이 가장 많습니다. △ 높은 값이 우선이라고 보았습니다(표지판·신호 종류·회전교차로와 모두 맞음). 게임 AI가 이 값을 어떻게 쓰는지는 확인하지 않았습니다.
+- △ `AdditivePriority`는 곡선 468개(서술자 46개 이하, 회전교차로 `r2xr2_sw_roundabout_4m` 등)뿐이라 뜻을 정하지 못했습니다.
+
+**방향지시등** (`Blinker`): ✔ 회전하는 경로에 그 쪽 등이 있습니다(우회전 경로 28,092, 좌회전 25,599). 직진 경로의 오른쪽 등 4,320은 출구 램프, 왼쪽 등 2,932는 가속 차로 합류입니다. 회전교차로는 진입·원 안 곡선이 `NoBlinkerForced`, 출구 곡선만 `RightBlinker`라 경로 전체가 좌회전이어도 오른쪽 등입니다. 등은 그 동작을 하는 곡선에만 있어 경로 전체 회전과 다를 수 있습니다.
+
+**교통 규칙** (`TrafficRule`, 곡선의 97%는 빈 값): `lane_add_o`(바깥 차로 추가, 3,268), `cross_end`(교차로 끝: 제한속도·우선권 초기화, 2,716), `lane_join`(차로 합류, 1,594), `lane_split`(차로 분리, 1,367), `cross_line`(정지선, 851), `no_escort`(폐기, 691), `limit_30`·`limit_80`·`limit_20`·`limit_8`·`limit_end`(제한속도), `escort_only`·`toll_small`·`no_trucks`·`buses_only`·`trucks_only`·`tr_bus_only`·`road_tram`·`rail_tram`·`no_trams`·`road`(접근 규칙), `physics`, `speed_bump_s`, `border_truck`. 정의는 `/def/world/traffic_rules.sii`이고 `--junction-stats`가 함께 냅니다. 양보·정지 규칙 토큰은 곡선에 없습니다(양보는 우선권 값, 정지 표지판은 지도 표지판 item뿐).
+
+**그 밖**: `LowProbability`(곡선 6,682개)는 AI가 드물게 고르는 곡선(2차로 주도로에서 1차로 옆길로 꺾는 경로 등), `LimitDisplacement`(11,142개)는 △ AI 횡 이동 제한으로 보이나 확인하지 않았습니다.
 
 ## 한계·미검증
 

@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -42,6 +42,7 @@ try
     if (LaneGraphExport.Handles(options)) return LaneGraphExport.Run(options, game);
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
+    if (JunctionDump.Handles(options)) return JunctionDump.Run(options, game);
     double distance = Number("--distance-m", 1000);
     bool follow = options.ContainsKey("--follow");
     // Rolling mode: extend once less than extend-below is left ahead, drop points keep-behind past the truck.
@@ -70,6 +71,16 @@ try
     using var world = new World(game);
     if (options.TryGetValue("--route", out var routeFile)) world.Route = RouteGuide.Load(routeFile);
     (Vector3 position, Vector3 forward)? initial = null;
+    // One-shot from a map position: --from x,y,heading_deg (ROS world, heading counter-clockwise
+    // from +x; the height is the nearest road's, as --export-lane-graph does).
+    if (!follow && options.TryGetValue("--from", out var fromText))
+    {
+        var v = fromText.Split(',').Select(t => double.Parse(t, CultureInfo.InvariantCulture)).ToArray();
+        double h = (v.Length > 2 ? v[2] : 0) * Math.PI / 180;
+        var at = new Vector3((float)v[0], 0, -(float)v[1]);
+        at.Y = world.GroundHeight(at) ?? throw new InvalidOperationException("No road near --from");
+        initial = (at, new Vector3((float)Math.Cos(h), 0, -(float)Math.Sin(h)));
+    }
     for (string? waiting = null; initial is null; )
     {
         try {initial = Placement() ?? throw new InvalidOperationException("No snapshot on stdin");}
@@ -525,6 +536,41 @@ sealed class World : IDisposable
         }
         return null;
     }
+    // Unit name -> unit text of the SII files in /def/world/ whose name starts with prefix (--junction-stats: traffic_rule).
+    public Dictionary<string, string> DefUnits(string prefix)
+    {
+        var result = new Dictionary<string, string>();
+        foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith(prefix) && (f.EndsWith(".sii") || f.EndsWith(".sui"))).Order(StringComparer.Ordinal))
+        try
+        {
+            foreach (Match unit in Regex.Matches(fs.ReadAllText(file), @"(\w+)\s*:\s*([\w.]+)\s*\{(.*?)\n\s*\}", RegexOptions.Singleline))
+                result[unit.Groups[2].Value] = file + ": " + unit.Groups[1].Value + " " + Regex.Replace(unit.Groups[3].Value.Trim(), @"\s+", " ");
+        }
+        catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
+        return result;
+    }
+    // Sign model token -> its model path and name (sign_model units of /def/sign*, /def/world/sign*, /def/sign/sign*; --dump-junction).
+    Dictionary<string, string>? signModels;
+    public string? SignModel(string token)
+    {
+        if (signModels is null)
+        {
+            signModels = new();
+            var files = new[] {"/def/", "/def/world/", "/def/sign/"}.SelectMany(dir => {try {return fs.GetFiles(dir).Where(f => dir == "/def/sign/" || Path.GetFileName(f).StartsWith("sign"));} catch (Exception) {return [];}}).Distinct().ToList();
+            foreach (var file in files.Where(f => f.EndsWith(".sii") || f.EndsWith(".sui")))
+            try
+            {
+                foreach (Match unit in Regex.Matches(fs.ReadAllText(file), @"sign_model\s*:\s*(?:sign\.)?([\w.]+)\s*\{(.*?)\n\s*\}", RegexOptions.Singleline))
+                {
+                    string Field(string name) => Regex.Match(unit.Groups[2].Value, name + @"\s*:\s*""?([^""\n]*)") is {Success: true} m ? m.Groups[1].Value.Trim() : "";
+                    signModels[unit.Groups[1].Value] = $"{Field("model_desc")} {Field("sign_name")}".Trim();
+                }
+            }
+            catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
+            Console.Error.WriteLine($"sign models: {signModels.Count} from {files.Count} files ({string.Join(' ', files.Take(8))})");
+        }
+        return signModels.GetValueOrDefault(token);
+    }
     public string? DescriptorPath(Prefab prefab) => PrefabPaths().GetValueOrDefault("prefab." + prefab.Model);
     public PrefabDescriptor? Descriptor(Prefab prefab)
     {
@@ -773,6 +819,9 @@ sealed class LaneWalker
     public int PrefabCount, Choices, Blends, RouteTaken;
     // Route events of the last Step by sink index (--route).
     public readonly List<(int index, RouteGuide.Note note)> RouteEvents = new();
+    // Lane notes of the last Step by sink index: the lane's rank and count where a road piece
+    // starts ("lanes"), and where the followed lane ends ("lane_end", merge side or null).
+    public readonly List<(int index, LaneNote note)> LaneNotes = new();
     public double MaxJoin, MaxJoinTurn, MaxBlend;
     // Items passed, in order (--export-lane-graph takes the strip from it): 'r' road, 'p' prefab by
     // its curves (Entry node 0 when the path starts inside it on StartCurve), 'x' prefab crossed
@@ -838,6 +887,9 @@ sealed class LaneWalker
         float end = increasing ? 1 : 0;
         int steps = Math.Max(1, (int)Math.Ceiling(Math.Abs(end - startT) * road.Length / 1.5));
         int from = sink.Count;
+        // The lane's rank from the left and the lane count of this direction, where this piece starts.
+        var ranks = geometry.Lanes(increasing);
+        LaneNotes.Add((from, new("lanes", Array.IndexOf(ranks, lane), ranks.Length, null)));
         for (int i = 0; i <= steps; ++i) sink.Add(Lane.Point(road, startT + (end - startT) * i / steps, geometry.Centers[lane]));
         if (gap != Vector3.Zero) {Lane.Blend(sink, from, gap);gap = Vector3.Zero;}
         var tangent = Vector3.Transform(-Vector3.UnitZ, road.InterpolateCurve(end).Rotation);
@@ -848,6 +900,38 @@ sealed class LaneWalker
     }
     static IMapObject? Other(INode node, ulong from) =>
         node.ForwardItem?.Uid == from ? node.BackwardItem : node.BackwardItem?.Uid == from ? node.ForwardItem : null;
+    static double Left(Vector2 p, Vector2 o, Vector2 dir) => Vector2.Dot(p - o, new Vector2(-dir.Y, dir.X));
+    // The side of the lane end a point lies on (the lane a lane that ends merges into).
+    string Side(Vector2 target) => Left(target, Lane.Flat(frontier), heading) > 0 ? "left" : "right";
+    // Two lanes go on as one: the one farther from it ends; at equal distance (0.1 m) the right one.
+    bool Ends(double own, double other, Vector2 otherLane) => other < own - .1 || Math.Abs(other - own) <= .1 && Left(otherLane, Lane.Flat(frontier), heading) > 0;
+    // The ends (ROS plane) and ranks from the left of the same-direction lanes that arrive at the
+    // node from the item left behind: the road's lanes, or the prefab's exit curves (1 m apart).
+    List<(Vector2 p, int rank)> Arriving(INode node)
+    {
+        var result = new List<(Vector2, int)>();
+        if (!world.Map.MapItems.TryGetValue(fromUid, out var item)) return result;
+        if (item is Road road)
+        {
+            bool inc = road.ForwardNode.Uid == node.Uid;
+            LaneGeometry g;
+            try {g = world.Geometry(road);} catch (InvalidOperationException) {return result;}
+            var lanes = g.Lanes(inc);
+            for (int r = 0; r < lanes.Length; ++r) result.Add((Lane.Flat(Lane.Point(road, inc ? 1 : 0, g.Centers[lanes[r]])), r));
+        }
+        else if (item is Prefab prefab && PrefabView.Of(world, prefab) is PrefabView view)
+        {
+            int index = prefab.Nodes.FindIndex(x => x.Uid == node.Uid);
+            if (index < 0) return result;
+            var ends = view.D.Nodes[view.Ppd(index)].OutputLines.Where(view.Valid).Distinct().Select(c => Lane.Flat(view.Point(c, 1))).ToList();
+            var o = Lane.Flat(frontier);
+            var lefts = new List<(Vector2 p, double left)>();
+            foreach (var p in ends.OrderByDescending(p => Left(p, o, heading)))
+                if (lefts.Count == 0 || lefts[^1].left - Left(p, o, heading) > 1) lefts.Add((p, Left(p, o, heading)));
+            for (int r = 0; r < lefts.Count; ++r) result.Add((lefts[r].p, r));
+        }
+        return result;
+    }
     bool? Advance(List<Vector3> sink, List<(int, string, SemaphoreKey?)> events)
     {
         if (!world.Map.Nodes.TryGetValue(nodeUid, out var node)) return world.Require([frontier]) ? null : End("map_unresolved");
@@ -892,6 +976,23 @@ sealed class LaneWalker
         if (distances[pick] > Lane.JoinTolerance) {gap = frontier - start;++Blends;MaxBlend = Math.Max(MaxBlend, distances[pick]);Console.Error.WriteLine($"{roadType}->{road.RoadType}: lane step {distances[pick]:F2} m blended, rank {rank}");}
         else MaxJoin = Math.Max(MaxJoin, distances[pick]);
         MaxJoinTurn = Math.Max(MaxJoinTurn, turn);
+        // This lane ends here when another lane arriving at the node continues on the same lane
+        // of this road and lies closer to it (a lane drop between two roads); it merges towards it.
+        {
+            var target = Lane.Flat(start);
+            double own = distances[pick];
+            foreach (var (p, r) in Arriving(node))
+            {
+                if (Vector2.Distance(p, Lane.Flat(frontier)) < .5f) continue;   // this lane
+                var d = lanes.Select(i => (double)Vector2.Distance(Lane.Flat(Lane.Point(road, t, geometry.Centers[i])), p)).ToArray();
+                int other = Array.IndexOf(d, d.Min());
+                if (d[other] > Lane.JoinTolerance) {other = Math.Clamp(r, 0, lanes.Length - 1);if (d[other] > Lane.RankStepLimit) continue;}
+                if (other != pick || !Ends(own, d[other], p)) continue;
+                LaneNotes.Add((sink.Count, LaneNote.End(Side(target))));
+                Console.Error.WriteLine($"{roadType}->{road.RoadType}: lane at rank {rank} ends, merges {Side(target)} into rank {pick} ({own:F2} m against {d[other]:F2} m)");
+                break;
+            }
+        }
         roadUid = road.Uid;startT = t;lane = lanes[pick];increasing = nextIncreasing;roadPending = true;rank = pick;
         return EmitRoad(sink);
     }
@@ -1041,6 +1142,14 @@ sealed class LaneWalker
             int steps = Math.Max(1, (int)Math.Ceiling(curve.Length * (1 - t0) / 1.5));
             for (int j = i == 0 ? 0 : 1; j <= steps; ++j) sink.Add(view.Point(chosen.curves[i], t0 + (1 - t0) * j / steps));
         }
+        // Lane notes: where the path starts inside the prefab, the rank and count of the exit (no
+        // road before); and whether the followed lane ends in this prefab (LaneEndIn).
+        if (node is null) LaneNotes.Add((from, new("lanes", exitRank, chosenExit.lanes, null)));
+        if (LaneEndIn(view, node, kIn, start, chosen.curves, chosenExit.k, exitOf, paths, sink, from, entryPoint, entryOffsets, e => Rank(chosenExit.offsets[e], chosenExit.offsets.Values)) is {} end)
+        {
+            LaneNotes.Add((end.index, LaneNote.End(end.merge)));
+            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: lane at rank {entryRank} ends {end.why}, merges {end.merge}");
+        }
         if (node is not null && join > .1)
         {
             float length = Lane.Blend(sink, from, frontier - sink[from]);
@@ -1079,12 +1188,218 @@ sealed class LaneWalker
             events[e] = (index, type, key with {LocatorOffset = near.along - arc[index - from], LocatorLateral = near.lateral});
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: {type} semaphore {key.SemaphoreId} locator {near.along - arc[index - from]:F2} m after the event, {near.lateral:F2} m beside the path");
         }
+        // A toll plaza (toll barrier event): the booths the approach's lanes reach towards the chosen exit.
+        for (int e = 0; e < events.Count; ++e)
+        {
+            var (index, type, key) = events[e];
+            if (index < from || key is null || key.Booths is not null || key.Type is not (nameof(SemaphoreType.BarrierAutomatic) or nameof(SemaphoreType.BarrierManualTimed))) continue;
+            var booths = Booths(view, kIn, start, entryPoint, entryHeading, entryOffsets, chosenExit.k, chosen.curves, exitOf, sink, from, index);
+            events[e] = (index, type, key with {Booths = (entryRank, booths)});
+            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}"))}");
+        }
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg");
         MaxJoinTurn = Math.Max(MaxJoinTurn, joinTurn);++PrefabCount;
         nodeUid = prefab.Nodes[view.MapIndex(chosenExit.k)].Uid;fromUid = prefab.Uid;frontier = sink[^1];heading = view.Direction(chosen.curves[^1], 1);rank = exitRank;
         if (Record) Trace.Add(('p', prefab.Uid, node?.Uid ?? 0, nodeUid, node is null ? chosen.curves[0] : -1, frontier));
         return true;
     }
+    // Whether the followed lane ends in this prefab, and where (sink index) and towards which side
+    // it merges. Two lanes going on as one, the one that ends is:
+    // - at the entry: a lane of the item before whose entry curve (the walker's rule: the nearest
+    //   entry curve, one that reaches an exit first, within 4.6 m) is also another arriving lane's,
+    //   and lies farther from it (at equal distance the right one); or whose own entry curve (within
+    //   1 m) reaches no exit. The lane ends where its geometry ends, at the prefab's entry.
+    // - inside: the chosen path ends within 1 m of another lane's path to the same exit (that lane's
+    //   own choice: the exit rank nearest its entry rank, then the shortest) after they started
+    //   more than 1 m apart: a lane of the same entry node, or of another node when both paths turn
+    //   at most 30 deg (an on-ramp beside the carriageway, not a junction turn). Of the two ends:
+    //   the one with the lower PriorityModifier where a merge record of the descriptor pairs their
+    //   curves; else the one whose own curves carry a turn blinker; else the one that turns more on
+    //   its way there (sum of heading changes; an S into the other lane), within 3 deg the right
+    //   one. It ends where it comes within 0.5 m of the other path for good.
+    (int index, string merge, string why)? LaneEndIn(PrefabView view, INode? node, int kIn, int start, List<int> curves, int exit, Dictionary<int, int> exitOf,
+        List<(int start, List<int> curves, int exit, float length)> paths, List<Vector3> sink, int from, Vector2 entryPoint, double[] entryOffsets, Func<int, int> exitRankOf)
+    {
+        static int RankAmong(double value, IEnumerable<double> all) {int count = 0;double last = double.NegativeInfinity;foreach (var v in all.Where(v => v > value + 1).Order()) {if (v > last + 1) ++count;last = v;}return count;}
+        int EntryRank(int c) => RankAmong(Left(Lane.Flat(view.Point(c, 0)), entryPoint, heading), entryOffsets);
+        if (node is not null)
+        {
+            var inputs = view.D.Nodes[kIn].InputLines.Where(view.Valid).Distinct().ToArray();
+            var reachable = paths.Select(p => p.start).ToHashSet();
+            var startPoint = Lane.Flat(view.Point(start, 0));
+            double own = Vector2.Distance(startPoint, entryPoint);
+            int nearest = inputs.MinBy(c => Vector2.Distance(Lane.Flat(view.Point(c, 0)), entryPoint));
+            if (Vector2.Distance(Lane.Flat(view.Point(nearest, 0)), entryPoint) <= 1 && !reachable.Contains(nearest)) return (from, Side(startPoint), "at the entry (its curve reaches no exit)");
+            foreach (var (q, _) in Arriving(node))
+            {
+                if (Vector2.Distance(q, entryPoint) < .5f) continue;   // this lane
+                var ranked = inputs.OrderBy(c => Vector2.Distance(Lane.Flat(view.Point(c, 0)), q)).ToList();
+                int its = ranked.Where(reachable.Contains).DefaultIfEmpty(ranked[0]).First();
+                double d = Vector2.Distance(Lane.Flat(view.Point(its, 0)), q);
+                if (its == start && d <= Lane.MergeLimit && Ends(own, d, q)) return (from, Side(startPoint), $"at the entry ({own:F2} m against {d:F2} m from curve {start})");
+            }
+        }
+        List<Vector2> Sample(IEnumerable<int> cs) => cs.SelectMany((c, i) =>
+        {
+            int steps = Math.Max(1, (int)Math.Ceiling(view.D.NavCurves[c].Length));
+            return Enumerable.Range(i == 0 ? 0 : 1, steps + (i == 0 ? 1 : 0)).Select(j => Lane.Flat(view.Point(c, (float)j / steps)));
+        }).ToList();
+        static double Near(Vector2 p, List<Vector2> line)
+        {
+            double best = double.PositiveInfinity;
+            for (int i = 0; i + 1 < line.Count; ++i)
+            {
+                var ab = line[i + 1] - line[i];float l2 = ab.LengthSquared();
+                float t = l2 > 0 ? Math.Clamp(Vector2.Dot(p - line[i], ab) / l2, 0, 1) : 0;
+                best = Math.Min(best, Vector2.Distance(p, line[i] + t * ab));
+            }
+            return best;
+        }
+        static double Turning(List<Vector2> line, int upTo)
+        {
+            double sum = 0;
+            for (int i = 1; i + 1 <= upTo && i + 1 < line.Count; ++i) sum += Lane.Turn(line[i] - line[i - 1], line[i + 1] - line[i]);
+            return sum;
+        }
+        var own2 = sink.Skip(from).Select(Lane.Flat).ToList();
+        if (own2.Count < 3) return null;
+        var p0 = own2[0];var dir0 = Vector2.Normalize(own2[1] - own2[0]);
+        var exitDir = view.Direction(curves[^1], 1);
+        var others = new List<List<int>>();
+        foreach (var g in paths.Where(p => p.exit == exit && p.start != start).GroupBy(p => p.start))
+        {
+            if (Vector2.Distance(Lane.Flat(view.Point(g.Key, 0)), Lane.Flat(view.Point(start, 0))) < 1) continue;   // the same lane
+            int r = node is null ? 0 : EntryRank(g.Key);
+            others.Add(g.OrderBy(p => Math.Abs(exitRankOf(p.curves[^1]) - r)).ThenBy(p => p.length).First().curves);
+        }
+        if (Lane.Turn(dir0, exitDir) <= 30)
+            for (int k = 0; k < view.N; ++k)
+            {
+                if (k == kIn || k == exit) continue;
+                var ins = view.D.Nodes[k].InputLines.Where(view.Valid).Distinct();
+                foreach (var g in LaneGraph.Paths(view, ins, k, exitOf).Where(p => p.exit == exit).GroupBy(p => p.start))
+                {
+                    var q = g.MinBy(p => p.length).curves;
+                    if (Lane.Turn(view.Direction(q[0], 0), exitDir) <= 30) others.Add(q);
+                }
+            }
+        (int index, string merge, string why)? found = null;
+        foreach (var q in others)
+        {
+            var line = Sample(q);
+            if (Vector2.Distance(line[^1], own2[^1]) > 1 || Vector2.Distance(line[0], p0) < 1) continue;
+            int i = own2.Count - 1;
+            while (i > 0 && Near(own2[i - 1], line) < .5) --i;
+            if (i == 0) continue;
+            int qi = Enumerable.Range(0, line.Count).MinBy(j => Vector2.DistanceSquared(line[j], own2[i]));
+            bool otherLeft = Left(line[0], p0, dir0) > 0;
+            // Which of the two ends: the map's merge record of the two lanes' curves (the lower
+            // PriorityModifier gives way), else the one whose own curves carry a blinker, else geometry.
+            var ownCurves = curves.Where(c => !q.Contains(c)).ToList();var theirCurves = q.Where(c => !curves.Contains(c)).ToList();
+            string why;bool ends;
+            if (MergeRecord(view.D, ownCurves, theirCurves) is (int a, int b) && view.D.NavCurves[a].PriorityModifier != view.D.NavCurves[b].PriorityModifier)
+            {
+                ends = (byte)view.D.NavCurves[a].PriorityModifier < (byte)view.D.NavCurves[b].PriorityModifier;
+                why = $"merge record: curve {a} priority {(byte)view.D.NavCurves[a].PriorityModifier} against curve {b} priority {(byte)view.D.NavCurves[b].PriorityModifier}";
+            }
+            else if (Blinks(ownCurves) != Blinks(theirCurves)) {ends = Blinks(ownCurves);why = $"blinker on {(ends ? "this" : "the other")} lane's curves";}
+            else
+            {
+                double mine = Turning(own2, i), theirs = Turning(line, qi);
+                ends = mine > theirs + 3 || Math.Abs(mine - theirs) <= 3 && otherLeft;
+                why = $"{mine:F1} deg of turning against {theirs:F1}";
+            }
+            if (!ends) continue;
+            if (found is null || from + i < found.Value.index)
+                found = (from + i, otherLeft ? "left" : "right", $"inside, joining curves [{string.Join(',', q)}] ({why})");
+        }
+        return found;
+        bool Blinks(List<int> cs) => cs.Any(c => view.D.NavCurves[c].Blinker is TruckLib.Models.Ppd.BlinkerType.LeftBlinker or TruckLib.Models.Ppd.BlinkerType.RightBlinker);
+    }
+    // A merge record (intersection group of kind 2: flags bits 16-18 = 2, group size in bits 4-7, the
+    // other records of the group follow with flags 0; README "교차로 우선권 자료") pairing a curve of
+    // each list: (curve of a, curve of b), or null.
+    static (int, int)? MergeRecord(PrefabDescriptor d, List<int> a, List<int> b)
+    {
+        for (int i = 0; i < d.Intersections.Count; )
+        {
+            uint bits = d.Intersections[i].Flags.Bits;int n = (int)((bits >> 4) & 15);
+            if (n == 0) {++i;continue;}
+            var group = d.Intersections.Skip(i).Take(n).Select(x => (int)x.CurveId).ToList();
+            i += n;
+            if (bits >> 16 != 2) continue;
+            int x = group.FirstOrDefault(a.Contains, -1), y = group.FirstOrDefault(b.Contains, -1);
+            if (x >= 0 && y >= 0) return (x, y);
+        }
+        return null;
+    }
+    // A toll plaza's booths towards the chosen exit: every path from the approach node's entry curves
+    // (small-vehicle-only ones too) to that exit, by the first curve carrying a semaphore (not
+    // model-only or virtual) on it. Booth curves starting within 1 m are one booth. Per booth: its
+    // SemaphoreId and resolved type (UseProfile when the profile has no slot for it), whether a
+    // path without small-vehicle-only curves and without a traffic rule that bars trucks (toll_small,
+    // no_trucks, escort_only, buses_only, rail_tram: /def/world/traffic_rules.sii) reaches it (trucks),
+    // the traffic rule tokens on the paths to it, the entry lanes reaching it
+    // (rank from the left, as lanes_ok), where its curve start projects onto the path (arc length
+    // from the event's point, left offset +), and whether the path takes it. Ordered left to right.
+    BoothInfo[] Booths(PrefabView view, int kIn, int start, Vector2 entryPoint, Vector2 entryHeading, double[] entryOffsets, int exit, List<int> curves, Dictionary<int, int> exitOf,
+        List<Vector3> sink, int from, int eventIndex)
+    {
+        var d = view.D;
+        bool Any(int c) => c >= 0 && c < d.NavCurves.Count;
+        // The path started inside the prefab: the node whose curves lead to the start curve.
+        if (kIn < 0) kIn = Enumerable.Range(0, view.N).FirstOrDefault(k => LaneGraph.Paths(view, d.Nodes[k].InputLines.Where(view.Valid).Distinct(), k, exitOf).Any(p => p.curves.Contains(start)), -1);
+        if (kIn < 0) return [];
+        var exits = new Dictionary<int, int>();
+        for (int k = 0; k < view.N; ++k) foreach (var c in d.Nodes[k].OutputLines.Where(Any)) exits.TryAdd(c, k);
+        var found = new List<List<int>>();
+        void Walk(List<int> path)
+        {
+            if (found.Count > 4096 || path.Count > 48) return;
+            if (exits.TryGetValue(path[^1], out var k)) {if (k == exit) found.Add(path);return;}
+            foreach (var next in d.NavCurves[path[^1]].NextLines.Where(Any).Distinct()) if (!path.Contains(next)) Walk([..path, next]);
+        }
+        foreach (var c in d.Nodes[kIn].InputLines.Where(Any).Distinct()) Walk([c]);
+        static int RankAmong(double value, IEnumerable<double> all) {int count = 0;double last = double.NegativeInfinity;foreach (var v in all.Where(v => v > value + 1).Order()) {if (v > last + 1) ++count;last = v;}return count;}
+        var booths = new List<(Vector2 at, int curve, TruckLib.Models.Ppd.Semaphore semaphore, bool trucks, HashSet<int> lanes, bool taken, HashSet<string> rules)>();
+        foreach (var path in found)
+        {
+            int at = path.FindIndex(c => d.NavCurves[c].SemaphoreId >= 0 && d.Semaphores.FirstOrDefault(s => s.SemaphoreId == (uint)d.NavCurves[c].SemaphoreId) is {} s
+                && world.Resolve(s) is not (SemaphoreType.ModelOnly or SemaphoreType.TrafficLightVirtual));
+            if (at < 0) continue;
+            int curve = path[at];
+            var semaphore = d.Semaphores.First(s => s.SemaphoreId == (uint)d.NavCurves[curve].SemaphoreId);
+            var point = Lane.Flat(view.Point(curve, 0));
+            bool trucks = path.All(c => d.NavCurves[c].AllowedVehicles != AllowedVehicles.SmallVehicles && !TruckBarred(d.NavCurves[c].TrafficRule.ToString()));
+            var rules = path.Select(c => d.NavCurves[c].TrafficRule.ToString()).Where(r => r.Length > 0).ToHashSet();
+            int lane = RankAmong(Left(Lane.Flat(view.Point(path[0], 0)), entryPoint, entryHeading), entryOffsets);
+            int same = booths.FindIndex(b => Vector2.Distance(b.at, point) < 1);
+            if (same < 0) booths.Add((point, curve, semaphore, trucks, [lane], curves.Contains(curve), rules));
+            else
+            {
+                var b = booths[same];b.lanes.Add(lane);b.rules.UnionWith(rules);
+                booths[same] = b with {trucks = b.trucks || trucks, taken = b.taken || curves.Contains(curve)};
+            }
+        }
+        var arc = new double[sink.Count - from];
+        for (int i = 1; i < arc.Length; ++i) arc[i] = arc[i - 1] + Vector2.Distance(Lane.Flat(sink[from + i - 1]), Lane.Flat(sink[from + i]));
+        return booths.Select(b =>
+        {
+            (double along, double lateral, double distance) near = (0, 0, double.PositiveInfinity);
+            for (int i = 0; i + 1 < arc.Length; ++i)
+            {
+                var a = Lane.Flat(sink[from + i]);var ab = Lane.Flat(sink[from + i + 1]) - a;
+                float l2 = ab.LengthSquared();
+                if (l2 <= 0) continue;
+                float t = Math.Clamp(Vector2.Dot(b.at - a, ab) / l2, 0, 1);
+                double distance = Vector2.Distance(b.at, a + t * ab);
+                if (distance < near.distance) near = (arc[i] + t * (arc[i + 1] - arc[i]), Left(b.at, a + t * ab, Vector2.Normalize(ab)), distance);
+            }
+            return new BoothInfo(b.semaphore.SemaphoreId, world.Resolve(b.semaphore).ToString(), b.trucks, b.lanes.Order().ToArray(), near.along - arc[eventIndex - from], near.lateral, b.taken, b.rules.Order().ToArray());
+        }).OrderByDescending(b => b.Lateral).ToArray();
+    }
+    // Curve traffic rules that keep trucks off a curve (their /def/world/traffic_rules.sii access lists).
+    static bool TruckBarred(string rule) => rule is "toll_small" or "no_trucks" or "escort_only" or "buses_only" or "rail_tram";
     bool? PassThrough(Prefab prefab, INode node, List<Vector3> sink)
     {
         // Travel direction and its right side in SCS (forward -Z, right +X).
@@ -1349,7 +1664,11 @@ sealed class RollingLane
     public readonly List<(double X, double Y, double S)> Points = new();
     public readonly List<(string Type, double S, SemaphoreKey? Key)> Events = new();
     public readonly List<(RouteGuide.Note Note, double S)> RouteEvents = new();
-    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note? note)> pending = new();
+    // Lane rank and count from s on (the first one at or before StartS is the top-level value),
+    // and the followed lane's ends (merge side or null).
+    public readonly List<(double S, int Rank, int Count)> LaneRanks = new();
+    public readonly List<(double S, string? Merge)> LaneEnds = new();
+    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note? note, LaneNote[]? lanes)> pending = new();
     public readonly LaneWalker Walker;
     public readonly StartPoint Origin;
     public readonly float Width;
@@ -1374,12 +1693,19 @@ sealed class RollingLane
         {
             if (pending.Count == 0)
             {
-                buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();
-                if (!Walker.Step(buffer, marks)) {EndReason = Walker.EndReason!;return;}
-                for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null, Walker.RouteEvents.FirstOrDefault(m => m.index == i).note));
+                buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();Walker.LaneNotes.Clear();
+                if (!Walker.Step(buffer, marks))
+                {
+                    EndReason = Walker.EndReason!;
+                    // No lane goes on at the next road (rank step over 6 m or a kink): the lane ends here.
+                    if (EndReason == "lane_ends" && Points.Count > 0 && !LaneEnds.Any(e => e.S >= EndS)) LaneEnds.Add((EndS, null));
+                    return;
+                }
+                for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null, Walker.RouteEvents.FirstOrDefault(m => m.index == i).note,
+                    Walker.LaneNotes.Any(m => m.index == i) ? Walker.LaneNotes.Where(m => m.index == i).Select(m => m.note).ToArray() : null));
                 continue;
             }
-            var (q, mark, note) = pending.Peek();
+            var (q, mark, note, lanes) = pending.Peek();
             double x = q.X, y = -q.Z;
             if (Points.Count == 0) Points.Add((x, y, 0));
             else
@@ -1393,6 +1719,9 @@ sealed class RollingLane
             }
             if (mark is {} m) Events.Add((m.type, EndS, m.key));
             if (note is not null) RouteEvents.Add((note, EndS));
+            foreach (var n in lanes ?? [])
+                if (n.Type == "lane_end") LaneEnds.Add((EndS, n.Merge));
+                else if (LaneRanks.Count == 0 || LaneRanks[^1].Rank != n.Rank || LaneRanks[^1].Count != n.Count) LaneRanks.Add((EndS, n.Rank, n.Count));
             pending.Dequeue();
         }
     }
@@ -1402,7 +1731,13 @@ sealed class RollingLane
         if (keep > 0) Points.RemoveRange(0, Math.Min(keep, Points.Count - 2));
         Events.RemoveAll(e => e.S < StartS);
         RouteEvents.RemoveAll(e => e.S < StartS);
+        LaneEnds.RemoveAll(e => e.S < StartS);
+        // The lane rank and count at the first point stay as the top-level value.
+        int current = LaneRanks.FindLastIndex(e => e.S <= StartS);
+        if (current > 0) LaneRanks.RemoveRange(0, current);
     }
+    // Rank and count at points[0].
+    (int Rank, int Count)? LanesAtStart => LaneRanks.LastOrDefault(e => e.S <= StartS + 1e-9) is {Count: > 0} r ? (r.Rank, r.Count) : LaneRanks.Count > 0 ? (LaneRanks[0].Rank, LaneRanks[0].Count) : null;
     // Point and unit direction at arc length s (clamped to the polyline).
     public (double x, double y) At(double s)
     {
@@ -1435,16 +1770,30 @@ sealed class RollingLane
     public void Write(string output, int revision)
     {
         if (Points.Count < 2) throw new InvalidOperationException("No forward lane segment remains");
+        // Events by s (a stable sort: the semaphore, route and lane events keep their order at one s).
+        var lanes = LanesAtStart;
+        var events = Events.Select(e => (e.S, Event(e))).Concat(RouteEvents.Select(e => (e.S, RouteGuide.Event(e.Note, e.S))))
+            .Concat(LaneRanks.Where(e => e.S > StartS + 1e-9).Select(e => (e.S, (object)new {type = "lanes", s = e.S, rank = e.Rank, count = e.Count})))
+            .Concat(LaneEnds.Select(e => (e.S, (object)new {type = "lane_end", s = e.S, merge = e.Merge}))).OrderBy(e => e.S).Select(e => e.Item2);
         Replace(output, JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
-            end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events = RouteEvents.Count == 0 ? (object)Events.Select(Event)
-                : Events.Select(e => (e.S, Event(e))).Concat(RouteEvents.Select(e => (e.S, RouteGuide.Event(e.Note, e.S)))).OrderBy(e => e.S).Select(e => e.Item2)}));
+            end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count}));
     }
     // A traffic light or toll gate event: type and s as before, then the semaphore key. The
     // game's semaphores in memory carry (prefab uid, number) and the number is the descriptor's
     // SemaphoreId (✔ 2026-11-30, 5 prefabs, 18 semaphores; README), so semaphore = SemaphoreId.
-    static object Event((string Type, double S, SemaphoreKey? Key) e) => e.Key is not {} k ? new {type = e.Type, s = e.S}
-        : k.LocatorOffset is not double offset ? (object)new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile}
-        : new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile, s_locator = e.S + offset};
+    static object Event((string Type, double S, SemaphoreKey? Key) e)
+    {
+        if (e.Key is not {} k) return new {type = e.Type, s = e.S};
+        if (k.Booths is not {} b)
+            return k.LocatorOffset is not double offset ? new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile}
+                : new {type = e.Type, s = e.S, prefab = k.Prefab.ToString("x"), semaphore = k.SemaphoreId, semaphore_type = k.Type, descriptor_type = k.DescriptorType, profile = k.Profile, s_locator = e.S + offset};
+        // A toll plaza: the fields above, then the entry lane rank and the booths.
+        var o = new Dictionary<string, object?> {["type"] = e.Type, ["s"] = e.S, ["prefab"] = k.Prefab.ToString("x"), ["semaphore"] = k.SemaphoreId, ["semaphore_type"] = k.Type, ["descriptor_type"] = k.DescriptorType, ["profile"] = k.Profile};
+        if (k.LocatorOffset is double so) o["s_locator"] = e.S + so;
+        o["lane"] = b.Lane;
+        o["booths"] = b.List.Select(x => new {semaphore = x.Semaphore, semaphore_type = x.Type, trucks = x.Trucks, rules = x.Rules, lanes = x.Lanes, s = Math.Round(e.S + x.Along, 2), offset_m = Math.Round(x.Lateral, 2), taken = x.Taken});
+        return o;
+    }
     // Atomic replace. A reader holding the file open makes the replace fail on Windows; retry briefly.
     public static void Replace(string output, string text)
     {
@@ -1553,8 +1902,20 @@ static class Audit
 // slot type, otherwise the descriptor type), the descriptor type and the semaphore profile.
 // Locators: the semaphore's locators (SCS world position, -Z axis on the ROS plane); LocatorOffset/LocatorLateral:
 // where the nearest one projects onto the path, along it from the event and beside it (m).
+// A toll booth (LaneWalker.Booths): Along is the arc length from the event's point, Lateral left +.
+sealed record BoothInfo(uint Semaphore, string Type, bool Trucks, int[] Lanes, double Along, double Lateral, bool Taken, string[] Rules);
+
+// A lane note of the walker: "lanes" (rank from the left, lane count of the direction) or
+// "lane_end" (Merge: "left", "right", or null for a lane that ends without one to merge into).
+sealed record LaneNote(string Type, int Rank, int Count, string? Merge)
+{
+    public static LaneNote End(string? merge) => new("lane_end", 0, 0, merge);
+}
+
 sealed record SemaphoreKey(ulong Prefab, uint SemaphoreId, string Type, string DescriptorType, string Profile)
 {
+    // A toll plaza's booths (BarrierAutomatic / BarrierManualTimed event) and the path's entry lane rank: see LaneWalker.Booths.
+    public (int Lane, BoothInfo[] List)? Booths {get;init;}
     public (Vector3 Position, Vector2 Axis)[]? Locators {get;init;}
     public double? LocatorOffset {get;init;}
     public double? LocatorLateral {get;init;}

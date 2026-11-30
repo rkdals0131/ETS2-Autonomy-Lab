@@ -208,7 +208,7 @@ sealed class LaneGraph(World world, bool routed)
     }
     // The walker's paths through a prefab (LaneWalker.CrossPrefab): from the inputs along NextLines
     // to an exit node other than kIn, small-vehicle curves left out.
-    static List<(int start, List<int> curves, int exit, float length)> Paths(PrefabView view, IEnumerable<int> inputs, int kIn, Dictionary<int, int> exitOf)
+    public static List<(int start, List<int> curves, int exit, float length)> Paths(PrefabView view, IEnumerable<int> inputs, int kIn, Dictionary<int, int> exitOf)
     {
         var d = view.D;
         var paths = new List<(int start, List<int> curves, int exit, float length)>();
@@ -222,7 +222,7 @@ sealed class LaneGraph(World world, bool routed)
         foreach (var c in inputs) Walk([c]);
         return paths;
     }
-    static Dictionary<int, int> ExitOf(PrefabView view)
+    public static Dictionary<int, int> ExitOf(PrefabView view)
     {
         var exitOf = new Dictionary<int, int>();
         for (int k = 0; k < view.N; ++k) foreach (var c in view.D.Nodes[k].OutputLines.Where(view.Valid)) exitOf.TryAdd(c, k);
