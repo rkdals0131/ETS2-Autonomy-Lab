@@ -56,7 +56,7 @@ ETS2 트럭(Volvo FH4·Scania S 2016 프리셋)에 독립 카메라 4개와 깊�
 | --- | --- |
 | 사용·설치 | [브리지와 런처](bridge/README.md), [DLL 개발 도구](ot/README.md) |
 | 범위·결정 | [요구사항과 결정](docs/01_requirements_and_decisions.md) |
-| 차량·제어 | [레퍼런스 트럭 동역학 식별](docs/29_reference_truck_dynamics.md), [실차 CAN에 해당하는 신호](docs/30_can_like_signals.md), [플랜트 파라미터](docs/31_plant_parameters.md), [판단 계층](docs/32_behavior_planner.md), [학습형 판단 계층 조사](docs/33_learned_planner_research.md), [게임 메모리의 교통 상태 읽기](docs/34_game_traffic_state.md), [남은 작업과 서브에이전트 배분](docs/35_remaining_work_plan.md), [교차로 회전 경로 설계](docs/36_junction_turn_path.md), [차로 그래프 파일 형식](docs/37_lane_graph_file.md), [전술 정책의 입력과 출력](docs/38_policy_contract.md) |
+| 차량·제어 | [레퍼런스 트럭 동역학 식별](docs/29_reference_truck_dynamics.md), [실차 CAN에 해당하는 신호](docs/30_can_like_signals.md), [플랜트 파라미터](docs/31_plant_parameters.md), [판단 계층](docs/32_behavior_planner.md), [학습형 판단 계층 조사](docs/33_learned_planner_research.md), [게임 메모리의 교통 상태 읽기](docs/34_game_traffic_state.md), [남은 작업과 서브에이전트 배분](docs/35_remaining_work_plan.md), [교차로 회전 경로 설계](docs/36_junction_turn_path.md), [차로 그래프 파일 형식](docs/37_lane_graph_file.md), [전술 정책의 입력과 출력](docs/38_policy_contract.md), [교차로의 충돌 지점과 양보](docs/39_junction_conflicts.md) |
 | 설계 | [구조](docs/03_system_design.md), [좌표·시각·데이터](docs/04_sensors_and_data.md), [FH4 센서 리그](docs/14_phase1_highway_sensors.md) |
 | 센서·ROS | [라이다](docs/15_virtual_sensors.md), [ROS 토픽 계약](docs/16_ros2_bridge.md), [센서 확장](docs/17_sensor_expansion.md) |
 | 다음 개발 | [Windows 네이티브 계획](docs/20_windows_native_port_plan.md), [성능 진단](docs/18_performance.md), [CPU 최적화 계획](docs/26_cpu_optimization_plan.md), [메인 스레드 병렬화 연구](docs/27_main_thread_parallel_research.md), [렌더 패스 병렬 기록 시제품](docs/28_render_pass_parallel_prototype.md) |
