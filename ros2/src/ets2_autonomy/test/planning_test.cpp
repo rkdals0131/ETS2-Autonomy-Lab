@@ -215,3 +215,128 @@ TEST(BehaviorTree,ObstacleAheadWithinStoppingDistance) {
     c.w.blocked_m=60;EXPECT_EQ(tick(.2),"emergency: obstacle on the lane 60 m ahead");
     c.w.speed=5;EXPECT_EQ(tick(.3),"keep lane");                      // slow: 5 + 3 + 8 m
 }
+
+namespace {
+// The real tree, the truck in the left of two lanes (the right one free) at its set speed after an
+// overtake; ticks at 10 Hz from k = 0 (t = k / 10).
+struct KeepRightPlanner {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    BT::Tree tree;
+    explicit KeepRightPlanner(const char* policy) {
+        c.overtake_policy=policy;
+        planning::register_nodes(factory,c);
+        tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+        c.w.acc=c.w.lcc=true;c.w.speed=c.w.set_speed=25;
+        c.w.lane=straight(0);c.w.right=straight(-3.5);c.w.gap_front_m=6;c.w.gap_rear_m=15;
+    }
+    std::string tick(int k) {c.w.t=k/10.0;c.begin();tree.tickOnce();c.end();return c.decision;}
+    // Ticks k0..k1-1; the first k at which the state machine left Idle for the right, -1 if never.
+    int run(int k0,int k1) {
+        int started=-1;
+        for(int k=k0;k<k1;++k) {tick(k);if(started<0 && c.fsm.state()!=LaneChangeFsm::Idle && c.fsm.side()==1) started=k;}
+        return started;
+    }
+};
+} // namespace
+
+TEST(BehaviorTree,KeepRightReturnsAfterTheHoldWhenTheRightLaneIsFree) {
+    KeepRightPlanner p("auto");
+    EXPECT_EQ(p.run(0,59),-1);                                          // 5.8 s: not yet
+    EXPECT_EQ(p.c.decision,"keep lane");
+    EXPECT_EQ(p.run(59,61),60);                                         // 6 s
+    EXPECT_EQ(p.c.decision,"lane change right (keep right): signalling");
+    EXPECT_EQ(planning::turn_signal(p.c),1);
+    // Through the state machine: the gap free after 3 s of signal, drive_speed moves over, done.
+    p.run(61,92);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::WaitGap);
+    EXPECT_EQ(p.c.decision,"lane change right (keep right): gap free, would start");
+    p.c.w.change_request=1;p.tick(92);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::WaitGap);
+    p.c.w.change_request=0;p.c.w.change_active=1;p.tick(93);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Execute);
+    p.tick(94);EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Execute);
+    EXPECT_EQ(p.c.decision,"lane change right (keep right): moving over");
+    p.c.w.change_active=0;p.tick(95);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Done);
+    // In the rightmost lane now (the provider's files around the new lane): nothing more.
+    p.c.w.lane=straight(-3.5);p.c.w.right.reset();p.c.w.left=straight(0);
+    EXPECT_EQ(p.run(96,200),-1);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    EXPECT_EQ(p.c.decision,"keep lane");
+}
+
+TEST(BehaviorTree,KeepRightWaitsForTheRightLaneToBeClearOfSlowerVehicles) {
+    KeepRightPlanner p("auto");
+    // A truck at 15 m/s (slower than 25 less the 2.8 margin) 98 m ahead of the front bumper in the
+    // right lane: the gap is free, but the truck would have to overtake again at once.
+    p.c.w.objects={{5,110,-3.5,0,15,12,2.5}};
+    ASSERT_EQ(planning::gap_problem(p.c.w,*p.c.w.right),"");
+    EXPECT_EQ(p.run(0,150),-1);
+    // At 23 m/s it is not slower: the hold starts then.
+    p.c.w.objects[0].speed=23;
+    EXPECT_EQ(p.run(150,300),210);
+    // Slower again but 170 m ahead (beyond 150 m): no hindrance either.
+    KeepRightPlanner q("auto");
+    q.c.w.objects={{5,182,-3.5,0,15,12,2.5}};
+    EXPECT_EQ(q.run(0,100),60);
+    // A slower vehicle in the truck's own lane or going the other way in the right lane counts not.
+    KeepRightPlanner r("auto");
+    r.c.w.objects={{5,110,0,0,25,12,2.5},{6,110,-3.5,std::numbers::pi,15,12,2.5}};
+    EXPECT_EQ(r.run(0,100),60);
+}
+
+TEST(BehaviorTree,KeepRightNotAgainstTheRoute) {
+    KeepRightPlanner p("auto");
+    // The route wants the left lane 800 m ahead (the truck in lane 1 of 2, lane 0 reaches the exit):
+    // the route branch wants the left (no lane there: it aborts), never the right.
+    p.c.w.route={{800,{0},1}};
+    EXPECT_EQ(p.run(0,150),-1);
+    EXPECT_FALSE(planning::keep_right_ready(p.c,1500));
+    // Beyond the range: back to the right after the hold.
+    p.c.w.route={{1800,{0},1}};
+    EXPECT_EQ(p.run(150,300),210);
+    // The route wanting the right: the route branch moves over.
+    KeepRightPlanner q("auto");
+    q.c.w.route={{800,{1,2},0}};
+    q.tick(0);
+    EXPECT_EQ(q.c.decision,"lane change right (route): signalling");
+}
+
+TEST(BehaviorTree,KeepRightOnlyProposedWhenConfirming) {
+    KeepRightPlanner p("confirm");
+    EXPECT_EQ(p.c.overtake_policy,planning::Context{}.overtake_policy);   // the default
+    EXPECT_EQ(p.run(0,59),-1);
+    EXPECT_EQ(p.c.decision,"keep lane");
+    EXPECT_EQ(p.run(59,200),-1);
+    EXPECT_EQ(p.c.decision,"keep right possible: signal right to confirm");
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    EXPECT_EQ(planning::turn_signal(p.c),0);
+    // The driver's signal confirms: the driver's lane change.
+    p.c.w.signal=1;p.c.signal_since=20;
+    EXPECT_EQ(p.tick(200),"lane change right (driver): signalling");
+}
+
+TEST(BehaviorTree,KeepRightBlockedByATrailerInTheGap) {
+    KeepRightPlanner p("auto");
+    // An AI trailer alone (its tractor not in the list) beside the truck in the right lane.
+    p.c.w.objects={{7,-4,-3.5,0,25,13.6,2.55,NAN,NAN,99}};
+    EXPECT_EQ(planning::gap_problem(p.c.w,*p.c.w.right),"vehicle beside");
+    EXPECT_EQ(p.run(0,150),-1);
+    // Gone: the hold starts again from then.
+    p.c.w.objects.clear();
+    EXPECT_EQ(p.run(150,300),210);
+}
+
+TEST(BehaviorTree,KeepRightHeldNearAStopAndByOtherLaneChanges) {
+    KeepRightPlanner p("auto");
+    p.c.signals=true;
+    p.c.w.lights={[] {planning::TrafficLight l;l.s=60;l.prefab_uid=1;l.known=true;l.state=2;return l;}()};p.c.w.semaphores_age_s=.05;
+    EXPECT_EQ(p.run(0,100),-1);
+    EXPECT_EQ(p.c.decision,"keep right lane change held: stopping at a traffic light; traffic light: stop (red)");
+    // drive_speed's own lane change under way (another one): no keep right, and the hold restarts.
+    p.c.w.lights.clear();p.c.w.change_request=-1;
+    EXPECT_EQ(p.run(100,200),-1);
+    p.c.w.change_request=0;
+    EXPECT_EQ(p.run(200,300),260);
+}

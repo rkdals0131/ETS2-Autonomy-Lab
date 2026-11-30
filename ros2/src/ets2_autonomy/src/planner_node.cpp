@@ -90,6 +90,12 @@ int main(int argc,char** argv) {
         c.signal_no_change_m=node->declare_parameter("signal_no_change_m",c.signal_no_change_m);
         for(const double v:{c.signal_settings.range_m,c.signal_settings.stop_margin_m,c.signal_settings.amber_decel_mps2,c.signal_settings.unknown_decel_mps2,c.signal_no_change_m})
             if(!std::isfinite(v) || v<0) throw std::runtime_error("signal_range_m, stop_margin_m, amber_decel_mps2, unknown_decel_mps2 and signal_no_change_m must be finite and nonnegative");
+        // Back to the right lane after overtaking (KeepRightReady): nobody slower within this range
+        // ahead in the right lane, for this long.
+        c.keep_right.range_m=node->declare_parameter("keep_right_range_m",c.keep_right.range_m);
+        c.keep_right.hold_s=node->declare_parameter("keep_right_hold_s",c.keep_right.hold_s);
+        if(!std::isfinite(c.keep_right.range_m) || c.keep_right.range_m<0 || !std::isfinite(c.keep_right.hold_s) || c.keep_right.hold_s<0)
+            throw std::runtime_error("keep_right_range_m and keep_right_hold_s must be finite and nonnegative");
         const auto started=Clock::now();
         const auto seconds=[&](Clock::time_point t) {return std::chrono::duration<double>(t-started).count();};
         // GT adapter: messages into the world model, each with its arrival time for staleness.
@@ -181,7 +187,7 @@ int main(int argc,char** argv) {
             if(!path_file.empty() && now>=next_lanes) {
                 next_lanes=now+1s;
                 w.lane=read_lane(path_file);w.left=read_lane(side_file(path_file,"left"));w.right=read_lane(side_file(path_file,"right"));
-                w.route.clear();w.lights.clear();
+                w.route.clear();w.lights.clear();w.left_lights.clear();w.right_lights.clear();
                 try {
                     std::ifstream input(path_file);
                     const auto data=nlohmann::json::parse(input);
@@ -191,6 +197,20 @@ int main(int argc,char** argv) {
                         else if(auto light=planning::traffic_light_event(e)) w.lights.push_back(std::move(*light));
                     }
                 } catch(const std::exception&) {}
+                // The side lanes' traffic lights, for the stop point on those lanes (StopPoint's
+                // other_path_id/other_s).
+                for(const char* side:{"left","right"}) {
+                    auto& lights=side[0]=='l'?w.left_lights:w.right_lights;
+                    if(!(side[0]=='l'?w.left:w.right)) continue;
+                    try {
+                        std::ifstream input(side_file(path_file,side));
+                        const auto data=nlohmann::json::parse(input);
+                        // Only a file of the path just loaded (the provider may have replaced it since).
+                        if(data.value("path_id",0LL)!=(side[0]=='l'?w.left:w.right)->path_id) continue;
+                        for(const auto& e:data.value("events",nlohmann::json::array()))
+                            if(auto light=planning::traffic_light_event(e)) lights.push_back(std::move(*light));
+                    } catch(const std::exception&) {}
+                }
             }
             if(w.lane && now-pose_time<=500ms) w.path_s=w.lane->start_s+w.lane->project(w.x,w.y).s;
             w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
@@ -212,6 +232,7 @@ int main(int argc,char** argv) {
                 ets2_msgs::msg::StopPoint point;
                 point.header.stamp=message.header.stamp;point.header.frame_id="";
                 point.path_id=stop->path_id;point.s=stop->s;point.reason=stop->reason;point.prefab_uid=stop->prefab_uid;point.number=stop->number;
+                point.other_path_id=stop->other_path_id;point.other_s=stop->other_s;
                 stop_point->publish(point);
             }
             if(c.decision!=last_decision) {std::cout<<"Decision: "<<c.decision<<std::endl;last_decision=c.decision;}

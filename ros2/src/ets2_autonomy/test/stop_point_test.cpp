@@ -120,3 +120,66 @@ TEST(StopPoint,ClosedLoopStopsBeforeTheLineAndDrivesOff) {
     ASSERT_GE(go_t,0);EXPECT_LT(go_t-cancel_t,15);                     // drives off by itself
     EXPECT_NEAR(v,set,.5);EXPECT_EQ(mode,AccMpc::Cruise);
 }
+
+// After a lane change drive_speed follows a lane file beside the planner's: the stop comes for the
+// followed file and the files beside (other_path_id/other_s). The entry of the followed path is
+// used; with none (the planner has read the provider's new main path, drive_speed not yet) the
+// last distance is kept, counted down by the distance travelled, for at most 3 s.
+TEST(StopPoint,FollowsTheEntryOfTheFollowedPathAndHoldsThroughAGap) {
+    StopPointState stops;
+    const uint64_t light=0x57be2c3c76b0001ULL;
+    const double v=10;                                        // m/s, travelled = v t
+    // The planner's followed lane is path 10, the lanes beside 11 (left) and 12 (right).
+    StopPointState::Stop first{10,200,1,light,0,{11,12},{205,199}};
+    EXPECT_TRUE(stops.receive(first,0));
+    // On path 10 at s 100: the line 100 m ahead.
+    auto f=stops.update(0,10,100,0);
+    ASSERT_TRUE(f.s);EXPECT_DOUBLE_EQ(*f.s,200);ASSERT_TRUE(f.ahead);EXPECT_DOUBLE_EQ(*f.ahead,100);EXPECT_FALSE(f.held);
+    // Without path_s and travelled (the old call): s only, as before.
+    f=stops.update(0,10);EXPECT_DOUBLE_EQ(*f.s,200);EXPECT_FALSE(f.ahead);
+    // The lane change: drive_speed follows path 11 (its own s: 110 there). Its entry is used.
+    f=stops.update(1,11,110,v*1);
+    ASSERT_TRUE(f.s);EXPECT_DOUBLE_EQ(*f.s,205);EXPECT_DOUBLE_EQ(*f.ahead,95);EXPECT_FALSE(f.held);EXPECT_FALSE(f.held_notice);
+    // The provider restarts the main path: the planner now sends path 20 (beside it 21, 22), with
+    // the side lane's light number as key; drive_speed still follows 11. The kept distance counts down.
+    EXPECT_TRUE(stops.receive({20,300,1,light,4,{21,22},{303,298}},1.1));
+    int notices=0;
+    for(double t=1.1;t<3.95;t+=.05) {
+        f=stops.update(t,11,NAN,v*t);
+        ASSERT_TRUE(f.ahead) << t;EXPECT_TRUE(f.held);EXPECT_FALSE(f.s);
+        EXPECT_NEAR(*f.ahead,95-v*(t-1),1e-9);
+        notices+=f.held_notice;
+    }
+    EXPECT_EQ(notices,1);
+    // drive_speed takes the new main path (s 270 there): its entry again, no longer held.
+    f=stops.update(3.95,20,270,v*3.95);
+    ASSERT_TRUE(f.s);EXPECT_DOUBLE_EQ(*f.s,300);EXPECT_DOUBLE_EQ(*f.ahead,30);EXPECT_FALSE(f.held);
+    // A second gap: released 3 s after the last match.
+    f=stops.update(4,31,NAN,v*4);EXPECT_TRUE(f.held);EXPECT_TRUE(f.held_notice);EXPECT_NEAR(*f.ahead,30-v*.05,1e-9);
+    f=stops.update(6.9,31,NAN,v*6.9);EXPECT_TRUE(f.held);EXPECT_FALSE(f.held_notice);
+    f=stops.update(6.96,31,NAN,v*6.96);EXPECT_FALSE(f.held);EXPECT_FALSE(f.ahead);EXPECT_FALSE(f.s);
+    // The stop still in force on its paths.
+    EXPECT_TRUE(stops.active());EXPECT_DOUBLE_EQ(*stops.update(7,22,290,v*7).ahead,8);
+}
+
+TEST(StopPoint,TheKeptDistanceBelongsToItsLight) {
+    StopPointState stops;
+    stops.receive({10,200,1,1,0,{11},{205}},0);
+    ASSERT_TRUE(stops.update(0,10,100,0).ahead);
+    // Another light (another junction) without an entry for the followed path: no hold.
+    stops.receive({20,400,1,2,0,{},{}},.1);
+    EXPECT_FALSE(stops.update(.2,10,NAN,1).ahead);
+    // Cancelled: no hold either.
+    stops.receive({10,200,1,1,0,{11},{205}},.3);
+    ASSERT_TRUE(stops.update(.3,11,110,1).ahead);
+    stops.receive({10,NAN,0,0,0,{},{}},.4);
+    EXPECT_FALSE(stops.update(.5,11,NAN,2).ahead);
+    // Without travelled there is nothing to count down with: no hold.
+    stops.receive({10,200,1,1,0,{11},{205}},.6);
+    ASSERT_TRUE(stops.update(.6,11,110,2).ahead);
+    stops.receive({20,300,1,1,0,{},{}},.7);
+    EXPECT_FALSE(stops.update(.8,11).ahead);
+    // No stop at all: nothing, whatever the path.
+    StopPointState none;
+    for(double t=0;t<5;t+=.1) {const auto g=none.update(t,7,100,t);EXPECT_FALSE(g.ahead);EXPECT_FALSE(g.held);EXPECT_FALSE(g.held_notice);}
+}

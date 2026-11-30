@@ -252,11 +252,15 @@ int main(int argc,char** argv) {
     const auto signal_t=[&](Clock::time_point now) {return std::chrono::duration<double>(now-signal_clock).count();};
     // The planner's stop point (/ets2/planning/stop, stop_point.hpp), on the same clock and for all
     // sessions: in force until a newer message cancels it. Without messages nothing changes.
-    StopPointState stop_points;
+    // The same stop on the lane files beside the followed one (other_path_id/other_s) is used after a
+    // lane change; without a matching entry the last distance is kept for up to 3 s, counted down by
+    // travelled (the distance driven, integrated from the speed in every frame of every session).
+    StopPointState stop_points;double travelled=0;
     auto sps=node->create_subscription<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1),[&](ets2_msgs::msg::StopPoint::SharedPtr m) {
-        if(stop_points.receive({m->path_id,m->s,m->reason,m->prefab_uid,m->number},signal_t(Clock::now()))) {
+        if(stop_points.receive({m->path_id,m->s,m->reason,m->prefab_uid,m->number,m->other_path_id,m->other_s},signal_t(Clock::now()))) {
             if(!stop_points.active()) {std::cout<<"Stop point cancelled"<<std::endl;return;}
             std::cout<<"Stop point: s="<<m->s<<" on path "<<m->path_id;
+            for(size_t i=0;i<m->other_path_id.size() && i<m->other_s.size();++i) std::cout<<(i?", ":" (also s=")<<m->other_s[i]<<" on path "<<m->other_path_id[i]<<(i+1==std::min(m->other_path_id.size(),m->other_s.size())?")":"");
             if(m->reason==ets2_msgs::msg::StopPoint::REASON_TRAFFIC_LIGHT) std::cout<<" (traffic light "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
             std::cout<<std::endl;
         }
@@ -429,6 +433,8 @@ int main(int argc,char** argv) {
             }
             // ---- The frame's set speed (cruise speed, speed limit) and the GT's freshness.
             const auto dt=std::chrono::duration<double>(now-previous).count();
+            // The distance driven (the stop point's countdown in a gap); a long first frame counts 0.2 s.
+            if(std::isfinite(frame.vehicle->speed_mps) && std::isfinite(dt)) travelled+=std::max(0.0,frame.vehicle->speed_mps)*std::clamp(dt,0.0,.2);
             if(ground_truth) grade.update(frame.ego_x,frame.ego_y,frame.ego_z);
             auto speed_target=cruise_engage?set_speed:settings->target_speed_mps;
             // The road's speed limit (SDK navigation, 0 none) with the tolerated excess caps the
@@ -531,10 +537,14 @@ int main(int argc,char** argv) {
             // The planner's stop point (stop_point.hpp) on the followed path while the truck is on the
             // lane: the MPC sees a stopped car placed so the front bumper stops stop_margin_m before
             // the line (the nearer of it and the lane end); the PID stops there on a speed ramp.
-            const auto stop_frame=stop_points.update(signal_t(now),lane?std::optional<long long>(lane->path_id):std::nullopt);
+            // The entry for the followed path (the main one or a lane beside); none matching right
+            // after a lane change: the last distance, counted down, for up to 3 s.
+            const auto stop_frame=stop_points.update(signal_t(now),lane?std::optional<long long>(lane->path_id):std::nullopt,
+                                                     lane?lane->start_s+lane->progress:NAN,travelled);
             if(stop_frame.stale_notice) std::cout<<"No stop point message for over 1 s; holding the stop at s="<<stop_points.stop().s<<std::endl;
-            if(lane_frame && acc && stop_frame.s) {
-                const double line_ahead=*stop_frame.s-(lane->start_s+lane->progress);
+            if(stop_frame.held_notice) std::cout<<"Stop point not given for path "<<(lane?lane->path_id:0)<<"; keeping the line "<<*stop_frame.ahead<<" m ahead, counted down, for up to "<<stop_points.hold_s<<" s"<<std::endl;
+            if(lane_frame && acc && (stop_frame.ahead || stop_frame.s)) {
+                const double line_ahead=stop_frame.ahead?*stop_frame.ahead:*stop_frame.s-(lane->start_s+lane->progress);
                 if(mpc) {
                     const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
                     if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}

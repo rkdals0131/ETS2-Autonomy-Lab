@@ -26,9 +26,14 @@
 
 namespace planning {
 
+// unknown_decel_mps2: 2.5, below the ACC's emergency threshold (acc_controller_params.m:
+// C.mode.dreq_on 3.2 m/s^2); a stop for a light whose state is unknown is no emergency stop.
 struct SignalStopSettings {
-    double range_m=250,stop_margin_m=2,amber_decel_mps2=2.5,unknown_decel_mps2=3;
+    double range_m=250,stop_margin_m=2,amber_decel_mps2=2.5,unknown_decel_mps2=2.5;
     double stale_s=.5,passed_m=2;
+    // side_stop_lines: a light on a lane file beside is the same stop within this distance, m
+    // (stop line to stop line, plan view).
+    double side_match_m=25;
 };
 
 struct SignalStopDecision {
@@ -136,6 +141,34 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
     case off: return decide(false,"off");
     default: return out.decel_mps2<=s.unknown_decel_mps2?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
     }
+}
+
+// The decided stop on the lane files beside the followed one (drive_speed follows one of them after
+// a lane change until the provider restarts the main path, and needs the stop there in that
+// file's path_id and s). The same stop on a side lane: a traffic_light event of the same prefab
+// (the junction) whose stop line, in plan view, is the nearest of that prefab's events on that
+// lane to the decided one's and within side_match_m of it. The semaphore number is not compared:
+// lanes of one approach can carry different SemaphoreIds (the provider README's toll gate: 10 and 1
+// side by side). A prefab's lights for other approaches are tens of metres away and a side lane
+// goes the same way as the followed one, so the distance keeps them apart. Empty without a stop.
+struct SideStopLine {uint64_t path_id=0;double s=NAN;int side=0;uint32_t number=0;};
+inline std::vector<SideStopLine> side_stop_lines(const World& w,const SignalStopDecision& d,const SignalStopSettings& settings) {
+    std::vector<SideStopLine> out;
+    if(!d.stop || !w.lane || !std::isfinite(d.s)) return out;
+    const auto line=w.lane->at(d.s-w.lane->start_s);
+    for(const int side:{-1,1}) {
+        const auto& lane=w.side(side);
+        if(!lane || lane->path_id==w.lane->path_id) continue;
+        const TrafficLight* best=nullptr;double nearest=INFINITY;
+        for(const auto& light:w.side_lights(side)) {
+            if(light.prefab_uid!=d.prefab_uid || !std::isfinite(light.s)) continue;
+            const auto p=lane->at(light.s-lane->start_s);
+            const double distance=std::hypot(p.x-line.x,p.y-line.y);
+            if(distance<nearest) {nearest=distance;best=&light;}
+        }
+        if(best && nearest<=settings.side_match_m) out.push_back({uint64_t(lane->path_id),best->s,side,best->number});
+    }
+    return out;
 }
 
 } // namespace planning

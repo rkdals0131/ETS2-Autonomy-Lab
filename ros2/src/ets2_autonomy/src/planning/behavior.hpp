@@ -13,6 +13,15 @@
 
 namespace planning {
 
+// Returning to the right lane after overtaking (KeepRightReady, keep_right_ready below): no vehicle
+// slower than the set speed less the overtake margin within range_m ahead in the right lane, and
+// the conditions true continuously for hold_s. since: when they began to hold; last: the last tick
+// the node was reached (a gap restarts the hold).
+struct KeepRight {
+    double range_m=150,hold_s=6;
+    double since=NAN,last=NAN;
+};
+
 struct Context {
     World w;
     LaneChangeFsm fsm;
@@ -30,6 +39,8 @@ struct Context {
     SignalStopDecision signal_stop;
     bool signals=false;
     double signal_no_change_m=80;
+    // Back to the right lane after overtaking (KeepRightReady); the policy is overtake_policy's.
+    KeepRight keep_right;
 
     void begin() {want_side=0;want_reason.clear();decision.clear();}
     void end() {
@@ -52,17 +63,55 @@ struct Context {
 };
 
 // What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields);
-// nothing with signals off.
-struct StopOutput {uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;};
+// nothing with signals off. other_path_id/other_s: the same stop on the lane files beside
+// (side_stop_lines), index for index.
+struct StopOutput {
+    uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;
+    std::vector<uint64_t> other_path_id;std::vector<double> other_s;
+};
 inline std::optional<StopOutput> stop_output(const Context& c) {
     if(!c.signals) return std::nullopt;
     StopOutput out;
     out.path_id=c.w.lane?uint64_t(c.w.lane->path_id):0;
-    if(c.signal_stop.stop) {out.s=c.signal_stop.s;out.reason=1;out.prefab_uid=c.signal_stop.prefab_uid;out.number=c.signal_stop.number;}
+    if(c.signal_stop.stop) {
+        out.s=c.signal_stop.s;out.reason=1;out.prefab_uid=c.signal_stop.prefab_uid;out.number=c.signal_stop.number;
+        for(const auto& line:side_stop_lines(c.w,c.signal_stop,c.signal_settings)) {out.other_path_id.push_back(line.path_id);out.other_s.push_back(line.s);}
+    }
     return out;
 }
 
 inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
+
+// KeepRightReady: back to the right lane. Holds when, continuously for keep_right.hold_s: ACC is on
+// (the set speed is the yardstick), a lane exists to the right, no lane change is under way (the
+// state machine's or drive_speed's), the right lane's gap is free (gap_problem, as LaneFree), no
+// vehicle slower than the set speed less the overtake margin (SlowLead's) is within
+// keep_right.range_m ahead of the front bumper in the right lane, and the route does not want a
+// lane to the left within route_range. Its own lane change keeps it holding through Signal and
+// WaitGap (the conditions still checked, the hold not) and Execute; after it (Done, Abort) it
+// fails once so the state machine goes back to Idle, and the hold starts again. A tick in which the
+// node is not reached (a branch above won) restarts the hold.
+inline bool keep_right_ready(Context& c,double route_range) {
+    auto& k=c.keep_right;const auto& w=c.w;
+    if(std::isfinite(k.last) && w.t-k.last>.5) k.since=NAN;
+    k.last=w.t;
+    const auto fail=[&k] {k.since=NAN;return false;};
+    const auto state=c.fsm.state();
+    const bool ours=c.fsm.side()==1 && c.active_reason=="keep right";
+    const bool changing=state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap || state==LaneChangeFsm::Execute;
+    if(ours && state==LaneChangeFsm::Execute) {k.since=NAN;return true;}
+    if(ours && (state==LaneChangeFsm::Done || state==LaneChangeFsm::Abort)) return fail();
+    if(changing && !ours) return fail();
+    // drive_speed's own lane change (a request waiting for a gap, or moving over): only ours to the right.
+    const bool own=changing && ours;
+    if(own?(w.change_active<0 || w.change_request<0):(w.change_active!=0 || w.change_request!=0)) return fail();
+    if(!w.acc || !w.right) return fail();
+    if(!gap_problem(w,*w.right).empty()) return fail();
+    if(slower_vehicle_ahead(w,*w.right,k.range_m,w.set_speed-c.slow.margin_mps)) return fail();
+    if(route_side(w,route_range)<0) return fail();
+    if(std::isnan(k.since)) k.since=w.t;
+    return own || w.t-k.since>=k.hold_s;
+}
 
 // The turn signal the planner wants when it commands (-1 left, 0 off, 1 right): its own lane
 // change's side from the signal until the truck is over, else off (drive_speed never touches
@@ -139,6 +188,13 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         c.decision=std::string("overtake possible: signal ")+side_name(n.getInput<int>("side").value_or(-1))+" to confirm";
         return NodeStatus::SUCCESS;
     },{BT::InputPort<int>("side")});
+    // Back to the right lane after overtaking (keep_right_ready); route_range_m as RouteExitLane's.
+    f.registerSimpleCondition("KeepRightReady",[&c,ok](BT::TreeNode& n) {return ok(keep_right_ready(c,n.getInput<double>("route_range_m").value_or(1500)));},
+        {BT::InputPort<double>("route_range_m")});
+    f.registerSimpleAction("ProposeKeepRight",[&c](BT::TreeNode&) {
+        c.decision="keep right possible: signal right to confirm";
+        return NodeStatus::SUCCESS;
+    });
     // Leaves that only say what the planner would do (shadow): the executor is drive_speed.
     f.registerSimpleAction("EmergencyBrake",[](BT::TreeNode&) {return NodeStatus::SUCCESS;});
     f.registerSimpleAction("Standby",[&c](BT::TreeNode&) {c.decision="standby (assistance off)";return NodeStatus::SUCCESS;});

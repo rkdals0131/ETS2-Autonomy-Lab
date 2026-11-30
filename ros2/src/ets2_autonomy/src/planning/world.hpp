@@ -69,6 +69,10 @@ struct World {
     // when known, and the age of the last SemaphoreState (s; infinite before the first).
     std::vector<TrafficLight> lights;
     double semaphores_age_s=INFINITY;
+    // The traffic light events of the lane files beside (left, right; their own path_id and s),
+    // for the stop point on those lanes (signal_stop.hpp's side_stop_lines). No state is joined.
+    std::vector<TrafficLight> left_lights,right_lights;
+    const std::vector<TrafficLight>& side_lights(int s) const {return s<0?left_lights:right_lights;}
 };
 
 // The provider's prefab uid ("57be2c3c76b0001": hex without leading zeros) as SemaphoreState's
@@ -126,6 +130,23 @@ inline double lead_ttc(const World& w) {
 // limit is the rear point's offset (0 to 0.5 m) further back in drive_speed.
 inline std::string gap_problem(const World& w,const LanePath& target) {
     return lane_gap(w.objects,target,target.project(w.x,w.y).s,w.gap_front_m,w.gap_rear_m,w.speed,w.z,w.grade).what();
+}
+
+// The first vehicle ahead on a lane (in it and going its way as lane_gap counts them, on the
+// truck's level) whose rear is 0 to range m ahead of the front bumper and that is slower than
+// below_mps; its id, none when there is none. AI trailers are boxes of their own (their
+// tractor's speed).
+inline std::optional<uint64_t> slower_vehicle_ahead(const World& w,const LanePath& lane,double range,double below_mps) {
+    const double s=lane.project(w.x,w.y).s;
+    for(const auto& a:w.objects) {
+        const auto p=lane.project(a.x,a.y,std::max(0.0,s-50),s+w.gap_front_m+range+50);
+        if(!(p.d<=(lane.width+a.width)/2) || other_level(a,w.z,w.grade,p.s-s) || p.segment+1>=lane.points.size()) continue;
+        const auto& A=lane.points[p.segment];const auto& B=lane.points[p.segment+1];
+        if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=0) continue;
+        const double ahead=p.s-a.length/2-(s+w.gap_front_m);
+        if(ahead>=0 && ahead<=range && a.speed<below_mps) return a.id;
+    }
+    return std::nullopt;
 }
 
 // The side to move to for the nearest route event within range: towards the nearest lane

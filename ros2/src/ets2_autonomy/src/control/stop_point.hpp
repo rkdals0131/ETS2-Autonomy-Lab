@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <vector>
 
 inline constexpr double acc_standstill_gap_m=5;
 // The virtual leads' ids in place of a vehicle's (the lead tracker, the log, the HUD).
@@ -41,34 +42,72 @@ inline double stop_line_speed(double line_ahead,double front_offset,double margi
 // 3 s of stopping; otherwise it needs its resume input (the driver taps the accelerator). A stop
 // point cancelled while it held the truck at standstill gives resume for resume_s, as the driver's
 // tap would.
+// The stop comes for the planner's followed lane file (path_id, s) and the same stop on the lane
+// files beside it (other_path_id, other_s): after a lane change drive_speed follows what was a side
+// lane until the provider restarts the main path, and takes the entry of the path it follows. With
+// none matching (the planner has read the provider's new files, drive_speed not yet) it keeps the
+// distance it last had to the line, counted down by the distance travelled, for at most hold_s
+// after the last match, for the same light (prefab_uid: the junction; the number may differ between
+// lanes), said once per gap.
 class StopPointState {
 public:
-    struct Stop {uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;};
+    struct Stop {
+        uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;
+        std::vector<uint64_t> other_path_id;std::vector<double> other_s;
+    };
     double stale_s=1,resume_s=.3;
+    double hold_s=3;
 
     // A message at time t (s, monotonic). Returns true when the stop in force changed (a new stop
-    // or line, another path, or cancelled).
+    // or line, another path, other lane entries, or cancelled).
     bool receive(const Stop& m,double t) {
         last_message_=t;stale_said_=false;
         const bool was=active(),now=std::isfinite(m.s);
-        const bool changed=was!=now || (now && (m.path_id!=stop_.path_id || m.s!=stop_.s));
+        const bool changed=was!=now || (now && (m.path_id!=stop_.path_id || m.s!=stop_.s || m.other_path_id!=stop_.other_path_id || m.other_s!=stop_.other_s));
         if(was && !now && held_) resume_until_=t+resume_s;
         if(!now) held_=false;
+        // The distance kept for a gap belongs to that light.
+        if(!now || m.prefab_uid!=last_.prefab_uid) last_.valid=false;
         stop_=m;
         return changed;
     }
     bool active() const {return std::isfinite(stop_.s);}
     const Stop& stop() const {return stop_;}
+    // The stop line on path_id (the main entry, else the first other entry with it), none.
+    std::optional<double> line_on(uint64_t path_id) const {
+        if(!active()) return std::nullopt;
+        if(path_id==stop_.path_id) return stop_.s;
+        for(size_t i=0;i<stop_.other_path_id.size() && i<stop_.other_s.size();++i)
+            if(stop_.other_path_id[i]==path_id && std::isfinite(stop_.other_s[i])) return stop_.other_s[i];
+        return std::nullopt;
+    }
 
     struct Frame {
         std::optional<double> s;   // the stop line on the followed path, none
         bool stale_notice=false;   // in force with no message for over stale_s: say so (once)
         bool resume=false;         // the ACC's resume input this frame
+        // The stop line ahead of the reference point (m): s less path_s on a matching entry, or
+        // the kept distance counted down in a gap (held); none.
+        std::optional<double> ahead;
+        bool held=false;           // ahead is the kept distance (no entry for the followed path)
+        bool held_notice=false;    // a gap began: say so (once per gap)
     };
-    // Once per control frame: t, the followed lane's path_id (none without a lane).
-    Frame update(double t,std::optional<long long> path_id) {
+    // Once per control frame: t, the followed lane's path_id (none without a lane), the reference
+    // point's provider arc length on it (start_s + progress) and the distance travelled so far (m,
+    // any origin, not decreasing). Without path_s or travelled (NaN) there is no ahead and no hold.
+    Frame update(double t,std::optional<long long> path_id,double path_s=NAN,double travelled=NAN) {
         Frame out;
-        if(active() && path_id && uint64_t(*path_id)==stop_.path_id) out.s=stop_.s;
+        if(path_id) out.s=line_on(uint64_t(*path_id));
+        if(out.s) {
+            held_said_=false;
+            if(std::isfinite(path_s)) {
+                out.ahead=*out.s-path_s;
+                if(std::isfinite(travelled)) last_={true,*out.ahead,travelled,t,stop_.prefab_uid};
+            }
+        } else if(active() && last_.valid && last_.prefab_uid==stop_.prefab_uid && t-last_.t<=hold_s && std::isfinite(travelled)) {
+            out.ahead=last_.ahead-(travelled-last_.travelled);out.held=true;
+            if(!held_said_) {held_said_=true;out.held_notice=true;}
+        }
         if(active() && t-last_message_>stale_s && !stale_said_) {stale_said_=true;out.stale_notice=true;}
         out.resume=t<resume_until_;
         return out;
@@ -80,4 +119,7 @@ private:
     Stop stop_;
     double last_message_=-INFINITY,resume_until_=-INFINITY;
     bool stale_said_=false,held_=false;
+    // The last match: the line's distance ahead, the distance travelled and the time then, the light.
+    struct Last {bool valid=false;double ahead=NAN,travelled=NAN,t=-INFINITY;uint64_t prefab_uid=0;} last_;
+    bool held_said_=false;
 };

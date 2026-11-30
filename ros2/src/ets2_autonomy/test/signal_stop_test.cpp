@@ -155,9 +155,13 @@ TEST(SignalStop,AsleepAndOffDoNotStop) {
 TEST(SignalStop,UnknownStateStopsWhenTheDecelerationAllows) {
     auto w=world(st::green,10,20);w.lights[0].known=false;
     auto d=decide(w);
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");   // 2.04 <= 3
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");   // 2.04 <= 2.5
     w.speed=25;d=decide(w);
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, too close to stop");   // 3.19 > 3
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, too close to stop");   // 3.19 > 2.5
+    // The limit is 2.5 m/s^2, below the ACC's emergency threshold (dreq_on 3.2).
+    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_decel_mps2,2.5);
+    w.speed=22;EXPECT_TRUE(decide(w).stop);                               // 2.47
+    w.speed=23;EXPECT_FALSE(decide(w).stop);                              // 2.70
     // A known entry in a message older than 0.5 s is unknown too.
     w=world(st::green,10,20);w.semaphores_age_s=.6;
     EXPECT_EQ(decide(w).reason,"state unknown, can stop");
@@ -290,4 +294,68 @@ TEST(BehaviorTree,TrafficLightStopHoldsOvertaking) {
     p.c.w.lights.clear();p.tick(10);
     EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Signal);
     EXPECT_EQ(p.c.fsm.side(),-1);
+}
+
+namespace {
+// A lane file beside: path_id, start_s (its own arc length origin) and lateral offset.
+LanePath side_lane(double y,long long path_id,double start_s) {
+    auto lane=straight_lane(y);lane.path_id=path_id;lane.start_s=start_s;
+    return lane;
+}
+TrafficLight event(double s,uint64_t prefab,uint32_t number) {
+    TrafficLight l;l.s=s;l.prefab_uid=prefab;l.number=number;
+    return l;
+}
+} // namespace
+
+TEST(SignalStop,TheSameStopOnTheLaneFilesBeside) {
+    // The followed lane (path 10, s from 0): the red light's stop line at s 106 (x -194).
+    auto w=world(st::red,10,10);
+    w.lane->path_id=10;
+    const auto d=decide(w);
+    ASSERT_TRUE(d.stop);
+    // Left (path 11, s from 40): the same junction's light 0.5 m further on, another number; one of
+    // the same junction 60 m on (another stop line on that lane's way through it); one of another
+    // junction 2 m away.
+    w.left=side_lane(3.5,11,40);
+    w.left_lights={event(40+106.5,uid,3),event(40+166,uid,0),event(40+108,0x1234,0)};
+    // Right (path 12, s from 0): the same junction, but 40 m away (not the same approach).
+    w.right=side_lane(-3.5,12,0);
+    w.right_lights={event(146,uid,0)};
+    const planning::SignalStopSettings settings;
+    auto lines=planning::side_stop_lines(w,d,settings);
+    ASSERT_EQ(lines.size(),1u);
+    EXPECT_EQ(lines[0].path_id,11u);EXPECT_DOUBLE_EQ(lines[0].s,146.5);EXPECT_EQ(lines[0].side,-1);EXPECT_EQ(lines[0].number,3u);
+    // Within 25 m on the right: both.
+    w.right_lights={event(110,uid,1)};
+    lines=planning::side_stop_lines(w,d,settings);
+    ASSERT_EQ(lines.size(),2u);
+    EXPECT_EQ(lines[1].path_id,12u);EXPECT_DOUBLE_EQ(lines[1].s,110);EXPECT_EQ(lines[1].side,1);
+    // No stop (green): nothing; no side lights: nothing.
+    EXPECT_TRUE(planning::side_stop_lines(w,decide(world(st::green,16,10)),settings).empty());
+    w.left_lights.clear();w.right_lights.clear();
+    EXPECT_TRUE(planning::side_stop_lines(w,d,settings).empty());
+}
+
+TEST(BehaviorTree,TrafficLightStopPublishedOnTheLaneFilesBeside) {
+    Planner p(true);
+    p.c.w.route.clear();
+    p.c.w.lane->path_id=10;
+    p.c.w.right=side_lane(-3.5,12,100);p.c.w.right_lights={event(100+59.2,uid,2)};
+    p.c.w.left=side_lane(3.5,11,0);p.c.w.left_lights={event(61,uid,5)};
+    p.tick(0);
+    auto out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);
+    EXPECT_EQ(out->path_id,10u);EXPECT_DOUBLE_EQ(out->s,60);EXPECT_EQ(out->number,0u);       // as before
+    ASSERT_EQ(out->other_path_id.size(),2u);ASSERT_EQ(out->other_s.size(),2u);
+    EXPECT_EQ(out->other_path_id[0],11u);EXPECT_DOUBLE_EQ(out->other_s[0],61);
+    EXPECT_EQ(out->other_path_id[1],12u);EXPECT_DOUBLE_EQ(out->other_s[1],159.2);
+    // Green: no stop, no other entries.
+    p.c.w.lights[0].state=st::green;p.c.w.lights[0].time_remaining_s=16;
+    p.tick(.1);
+    out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_TRUE(out->other_path_id.empty());EXPECT_TRUE(out->other_s.empty());
+    // Signals off: nothing at all.
+    Planner q(false);q.c.w.left=p.c.w.left;q.c.w.left_lights=p.c.w.left_lights;q.tick(0);
+    EXPECT_FALSE(planning::stop_output(q.c));
 }

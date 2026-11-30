@@ -43,6 +43,20 @@
             <ProposeOvertake side="-1"/>
           </ReactiveFallback>
         </ReactiveSequence>
+        <!-- Back to the right lane after overtaking: a free right lane with nobody slower ahead in
+             it within 150 m, for 6 s (planner parameters keep_right_range_m, keep_right_hold_s),
+             not against the route. The same policy as overtaking (confirm: proposed only). -->
+        <ReactiveSequence name="Keep right">
+          <KeepRightReady route_range_m="1500"/>
+          <StopNotNear for="keep right"/>
+          <ReactiveFallback name="Keep right policy">
+            <ReactiveSequence name="Automatic (keep right)">
+              <OvertakePolicy is="auto"/>
+              <ChangeLane name="Change lane (keep right)" side="1" reason="keep right"/>
+            </ReactiveSequence>
+            <ProposeKeepRight/>
+          </ReactiveFallback>
+        </ReactiveSequence>
         <KeepLane/>
       </ReactiveFallback>
     </ReactiveSequence>
