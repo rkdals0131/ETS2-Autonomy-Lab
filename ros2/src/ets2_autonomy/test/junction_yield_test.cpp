@@ -1,0 +1,439 @@
+// Junctions in the planner without ROS: the junction and conflict events (contract C3, docs/39) and
+// their traffic lights (planning/world.hpp), the yield decision and the turn signal for a junction
+// (planning/junction_yield.hpp), the yield among the stops (behavior.hpp's stop_output) and the
+// behavior tree with it (config/behavior.xml).
+#include "planning/behavior.hpp"
+#include <gtest/gtest.h>
+#include <cmath>
+#include <numbers>
+#include <vector>
+
+using planning::Conflict;
+using planning::ConflictFlow;
+using planning::Junction;
+using planning::LaneChangeFsm;
+using planning::YieldDecision;
+
+namespace {
+constexpr uint64_t junction_uid=0x04ba11321f870001ULL,light_uid=0x057be2c3c76b0001ULL;
+constexpr double pi=std::numbers::pi;
+// A straight lane along x from 0 to 1200 m at y: its local arc length is x.
+LanePath lane_at(double y,long long path_id=1,double start_s=0) {
+    std::vector<std::array<double,2>> xy;
+    for(double x=0;x<=1200;x+=5) xy.push_back({x,y});
+    LanePath lane(xy,3.5);lane.path_id=path_id;lane.start_s=start_s;
+    return lane;
+}
+// A line from (x0, y0) to (x1, y1), points about 3 m apart (the provider's spacing).
+std::vector<std::array<double,2>> line(double x0,double y0,double x1,double y1) {
+    std::vector<std::array<double,2>> out;
+    const int n=int(std::ceil(std::hypot(x1-x0,y1-y0)/3));
+    for(int i=0;i<=n;++i) out.push_back({x0+(x1-x0)*i/n,y0+(y1-y0)*i/n});
+    return out;
+}
+Junction junction(double s,double s_end,double stop_line,uint64_t uid=junction_uid,double turn=-89.5) {
+    Junction j;j.s=s;j.s_end=s_end;j.stop_line_s=stop_line;j.prefab_uid=uid;j.turn_deg=turn;j.priority=5;
+    return j;
+}
+// The other flow crossing at x = s from the right (going +y): its approach from 80 m out.
+Conflict crossing(double s,int other_priority,int own=5,uint64_t uid=junction_uid) {
+    Conflict c;c.s=s;c.prefab_uid=uid;c.kind="cross";c.radius_m=6;c.own_priority=own;
+    ConflictFlow f;f.priority=other_priority;f.approach=line(s,-80,s,0);
+    c.others.push_back(f);
+    return c;
+}
+// A vehicle on that flow `left` m before the conflict point at x (heading +y).
+TrafficObject crosser(uint64_t id,double x,double left,double speed,double length=4.5) {return {id,x,-left,pi/2,speed,length,2};}
+// The truck at x = path_s on the lane (front bumper 6 m ahead, rear end 15 m behind), 10 m/s held (the
+// set speed): its zone interval at the conflict (115, radius 6) is (112 - path_s - 6) / 10 to
+// (118 - path_s + 15) / 10. A junction from 100 to 130 with its stop line at 98, one crossing at 115
+// with a priority 12 flow over our 5.
+planning::World world(double path_s=0) {
+    planning::World w;
+    w.lane=lane_at(0);w.path_s=path_s;w.x=path_s;w.gap_front_m=6;w.gap_rear_m=15;
+    w.speed=w.set_speed=10;w.acc=w.lcc=true;w.semaphores_age_s=.05;
+    w.junctions={junction(100,130,98)};
+    w.conflicts={crossing(115,12)};
+    return w;
+}
+YieldDecision decide(const planning::World& w,const YieldDecision& previous={}) {
+    return planning::junction_yield(w,planning::YieldSettings{},previous);
+}
+} // namespace
+
+TEST(JunctionEvents,ParseTheProvidersEvents) {
+    const auto events=nlohmann::json::parse(R"([
+        {"type":"junction","s":281.2,"s_end":309.8,"prefab":"4ba11321f870001","turn_deg":-89.5,"priority":10,
+         "blinkers":[{"s":281.2,"s_end":309.8,"side":"right"},{"s":1,"s_end":2,"side":"up"},{"s":3,"side":"left"}],"stop_line_s":280.4},
+        {"type":"junction","s":400,"s_end":410,"prefab":"4ba11321f870001","turn_deg":0.4,"priority":0,"blinkers":[],"stop_line_s":null},
+        {"type":"conflict","s":296.4,"prefab":"4ba11321f870001","kind":"cross","radius_m":7.3,"own_priority":10,
+         "others":[{"priority":12,"curve":33,"signal":{"prefab":"57be2c3c76b0001","semaphore":1},"approach":[[1,2],[3,4],[5,6]],"approach_m":5.66,"in_prefab_m":2},
+                   {"priority":4,"curve":34,"signal":null,"approach":[[1,2],[3,4]]},
+                   {"priority":6,"curve":35,"signal":null,"approach":[[1,2]]},
+                   {"priority":6,"curve":36,"signal":{"prefab":"zz","semaphore":1},"approach":[[1,2],["x",4]]}]},
+        {"type":"junction","s":"no","s_end":1,"prefab":"4ba11321f870001"},
+        {"type":"conflict","s":5,"prefab":"not hex"},
+        {"type":"traffic_light","s":10,"prefab":"57be2c3c76b0001","semaphore":0}])");
+    std::vector<Junction> junctions;std::vector<Conflict> conflicts;
+    for(const auto& e:events) {
+        if(auto j=planning::junction_event(e)) junctions.push_back(*j);
+        if(auto c=planning::conflict_event(e)) conflicts.push_back(*c);
+    }
+    ASSERT_EQ(junctions.size(),2u);ASSERT_EQ(conflicts.size(),1u);
+    const auto& j=junctions[0];
+    EXPECT_DOUBLE_EQ(j.s,281.2);EXPECT_DOUBLE_EQ(j.s_end,309.8);EXPECT_EQ(j.prefab_uid,junction_uid);
+    EXPECT_DOUBLE_EQ(j.turn_deg,-89.5);EXPECT_EQ(j.priority,10);EXPECT_DOUBLE_EQ(j.stop_line_s,280.4);EXPECT_DOUBLE_EQ(j.stop_s(),280.4);
+    ASSERT_EQ(j.blinkers.size(),1u);                                   // "up" and the one without s_end left out
+    EXPECT_EQ(j.blinkers[0].side,1);EXPECT_DOUBLE_EQ(j.blinkers[0].s,281.2);EXPECT_DOUBLE_EQ(j.blinkers[0].s_end,309.8);
+    EXPECT_TRUE(std::isnan(junctions[1].stop_line_s));EXPECT_DOUBLE_EQ(junctions[1].stop_s(),400);
+    const auto& c=conflicts[0];
+    EXPECT_DOUBLE_EQ(c.s,296.4);EXPECT_EQ(c.prefab_uid,junction_uid);EXPECT_EQ(c.kind,"cross");EXPECT_DOUBLE_EQ(c.radius_m,7.3);EXPECT_EQ(c.own_priority,10);
+    ASSERT_EQ(c.others.size(),2u);                                     // one point, a bad point: left out
+    EXPECT_EQ(c.others[0].priority,12);EXPECT_TRUE(c.others[0].signal);EXPECT_EQ(c.others[0].signal_prefab_uid,light_uid);EXPECT_EQ(c.others[0].signal_number,1u);
+    ASSERT_EQ(c.others[0].approach.size(),3u);EXPECT_DOUBLE_EQ(c.others[0].approach[2][1],6);
+    EXPECT_FALSE(c.others[1].signal);EXPECT_EQ(c.others[1].priority,4);
+    // The flows' lights joined by key; others unknown.
+    std::vector<planning::SemaphoreEntry> entries(2);
+    entries[0].prefab_uid=light_uid;entries[0].number=0;entries[0].state=8;
+    entries[1].prefab_uid=light_uid;entries[1].number=1;entries[1].state=2;
+    planning::join_conflict_signals(conflicts,entries);
+    EXPECT_TRUE(conflicts[0].others[0].signal_known);EXPECT_EQ(conflicts[0].others[0].signal_state,2u);
+    EXPECT_FALSE(conflicts[0].others[1].signal_known);
+    planning::join_conflict_signals(conflicts,{});
+    EXPECT_FALSE(conflicts[0].others[0].signal_known);
+}
+
+TEST(JunctionYield,GivesWayToAHigherPriorityFlowWhenTheTimesOverlap) {
+    // Ours: 10.6 to 13.3 s. Theirs at 7 m/s from 70 m: 9.25 to 10.75 s, within the 2 s margin.
+    auto w=world();
+    w.objects={crosser(7,115,70,7)};
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_TRUE(d.junction);
+    EXPECT_DOUBLE_EQ(d.s,98);EXPECT_DOUBLE_EQ(d.distance_m,92);EXPECT_EQ(d.prefab_uid,junction_uid);
+    EXPECT_EQ(d.reason,"a vehicle with priority 12 over our 5");EXPECT_EQ(d.vehicle,7u);
+    EXPECT_NEAR(d.ours_in,10.6,1e-6);EXPECT_NEAR(d.ours_out,13.3,1e-6);
+    EXPECT_NEAR(d.theirs_in,9.25,1e-3);EXPECT_NEAR(d.theirs_out,10.75,1e-3);
+    // At 14 m/s it is through by 5.4 s, before ours less the margin (8.6 s): go.
+    w.objects={crosser(7,115,70,14)};
+    d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);EXPECT_EQ(d.reason,"clear");
+    // Arriving 12.5 s after ours ends (from 70 m at 2.5 m/s: 25.9 s): go.
+    w.objects={crosser(7,115,70,2.5)};
+    EXPECT_FALSE(decide(w).stop);
+    // A flow below ours: not watched.
+    w=world();w.conflicts={crossing(115,4)};w.objects={crosser(7,115,70,7)};
+    d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);EXPECT_EQ(d.reason,"our priority");
+    // Beyond the range (the conflict 154 m ahead of the front bumper): not watched.
+    w=world();w.path_s=w.x=-45;w.objects={crosser(7,115,70,7)};
+    EXPECT_FALSE(decide(w).junction);
+    // Off the approach (3 m beside it) or going the other way: not on that flow.
+    w=world();w.objects={{7,118,-70,pi/2,7,4.5,2}};
+    EXPECT_FALSE(decide(w).stop);
+    w.objects={{7,115,-70,-pi/2,7,4.5,2}};
+    EXPECT_FALSE(decide(w).stop);
+    // On another level (a bridge 8 m up): not on that flow.
+    w.objects={crosser(7,115,70,7)};w.objects[0].z=9;w.objects[0].height=3;
+    EXPECT_FALSE(decide(w).stop);
+    // The truck starting from standstill at 0.8 m/s^2 (to 20 m/s): in at 16.3 s, out at 18.2 s; theirs
+    // at 4.5 m/s from 70 m, 14.4 to 16.7 s.
+    w=world();w.speed=0;w.set_speed=20;w.objects={crosser(7,115,70,4.5)};
+    d=decide(w);
+    EXPECT_TRUE(d.stop);
+    EXPECT_NEAR(d.ours_in,std::sqrt(2*106/.8),.01);EXPECT_NEAR(d.ours_out,std::sqrt(2*133/.8),.01);
+}
+
+TEST(JunctionYield,EqualPriorityFirstComeFirstServed) {
+    auto w=world();w.conflicts={crossing(115,5)};
+    w.objects={crosser(7,115,70,7)};                                   // in at 9.25 s, before ours (10.6 s)
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"a vehicle that arrives first, equal priority 5");
+    w.objects={crosser(7,115,70,5.5)};                                 // in at 11.8 s: the truck first
+    d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    // Its stopped vehicles are not counted (they wait for the truck).
+    w=world(60);w.conflicts={crossing(115,5)};w.objects={crosser(7,115,10,0)};
+    EXPECT_FALSE(decide(w).stop);
+}
+
+TEST(JunctionYield,ARedLightEmptiesTheFlow) {
+    auto w=world();
+    w.conflicts[0].others[0].signal=true;w.conflicts[0].others[0].signal_prefab_uid=light_uid;w.conflicts[0].others[0].signal_number=2;
+    w.objects={crosser(7,115,70,7)};
+    const auto with_state=[&](uint32_t state) {
+        planning::SemaphoreEntry e;e.prefab_uid=light_uid;e.number=2;e.state=state;
+        planning::join_conflict_signals(w.conflicts,{e});
+        return decide(w);
+    };
+    namespace st=planning::signal_state;
+    auto d=with_state(st::red);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    EXPECT_FALSE(with_state(st::amber_to_green).stop);                 // red-amber
+    EXPECT_TRUE(with_state(st::green).stop);
+    EXPECT_TRUE(with_state(st::amber_to_red).stop);
+    // A stale state is no state: the moving vehicle counts.
+    with_state(st::red);w.semaphores_age_s=.6;
+    EXPECT_TRUE(decide(w).stop);
+    // No entry: the same.
+    w.semaphores_age_s=.05;planning::join_conflict_signals(w.conflicts,{});
+    EXPECT_TRUE(decide(w).stop);
+}
+
+TEST(JunctionYield,StoppedVehiclesWaitingOrAboutToGo) {
+    // The truck 60 m on: its interval 4.6 to 7.3 s.
+    auto w=world(60);
+    w.objects={crosser(7,115,25,0)};                                   // 19.75 m from the zone: waiting
+    auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    w.objects={crosser(7,115,15,0)};                                   // 9.75 m: it may go now (1.5 m/s^2)
+    d=decide(w);
+    EXPECT_TRUE(d.stop);
+    EXPECT_NEAR(d.theirs_in,std::sqrt(2*9.75/1.5),1e-6);EXPECT_NEAR(d.theirs_out,std::sqrt(2*20.25/1.5),1e-6);
+    // In a flow with a light whose state is not known: it waits at the light.
+    w.conflicts[0].others[0].signal=true;w.conflicts[0].others[0].signal_prefab_uid=light_uid;
+    EXPECT_FALSE(decide(w).stop);
+    // A parked vehicle there is no traffic.
+    w=world(60);w.objects={crosser(9,115,15,0)};
+    EXPECT_TRUE(decide(w).stop);
+    w.parked={9};
+    EXPECT_FALSE(decide(w).stop);
+}
+
+TEST(JunctionYield,AnAiTrailerMovesWithItsTractor) {
+    auto w=world(60);                                                  // ours 4.6 to 7.3 s
+    // The tractor (6 m) past the conflict point, 10 m/s; its trailer (13.6 m, its own speed 0 in the
+    // message) still straddling the zone: through at 1.41 s with the tractor's speed.
+    w.objects={{20,115,6,pi/2,10,6,2.5},{21,115,-4.3,pi/2,0,13.6,2.55,NAN,NAN,20}};
+    auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    // The trailer alone (its tractor not in the list): its own speed 0, in the zone: it may go now. The
+    // vehicle given way to is its combination's (the tractor's id).
+    w.objects={{21,115,-4.3,pi/2,0,13.6,2.55,NAN,NAN,20}};
+    d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,20u);
+    // A tractor coming at 10 m/s, its trailer behind: the combination's rear end leaves at 6.01 s.
+    w.objects={{20,115,-40,pi/2,10,6,2.5},{21,115,-50.3,pi/2,10,13.6,2.55,NAN,NAN,20}};
+    d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,20u);
+    EXPECT_NEAR(d.theirs_in,3.4,1e-3);EXPECT_NEAR(d.theirs_out,6.01,1e-3);
+    // The tractor alone counts its trailers' length behind it (59.6 m: 5.96 s).
+    w.objects={{20,115,-40,pi/2,10,6,2.5},{21,115,-200,pi/2,10,13.6,2.55,NAN,NAN,20}};
+    d=decide(w);
+    EXPECT_NEAR(d.theirs_out,5.96,1e-3);
+    // A parked trailer behind a parked tractor: nothing.
+    w.objects={{30,115,-12,pi/2,0,6,2.5},{31,115,-22,pi/2,0,13.6,2.55,NAN,NAN,30}};w.parked={30,31};
+    EXPECT_FALSE(decide(w).stop);
+}
+
+TEST(JunctionYield,MotorwayMergesAreNotStops) {
+    // The other flow merging from the right at about 10 degrees into the conflict point at 115.
+    auto w=world(60);
+    w.conflicts[0].kind="merge";w.conflicts[0].others[0].approach=line(36,-14,115,0);
+    const double heading=std::atan2(14.0,79.0);
+    w.objects={{7,108,-1.24,heading,4,4.5,2}};                          // 7 m before the merge point
+    // An acceleration lane: straight on (5 degrees), the path's left turn signal span.
+    w.junctions[0].turn_deg=5;w.junctions[0].blinkers={{100,130,-1}};
+    EXPECT_FALSE(decide(w).junction);
+    // Two motorway lanes joining: no turn signal, a long zone.
+    w.junctions[0].blinkers.clear();w.conflicts[0].radius_m=39.3;
+    EXPECT_FALSE(decide(w).junction);
+    // Straight across a main road whose turn merges into the exit: short, no turn signal: watched.
+    w.conflicts[0].radius_m=6;
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,7u);
+    // A junction that turns: watched, whatever the zone.
+    w.junctions[0].turn_deg=-25;w.junctions[0].blinkers={{100,130,1}};w.conflicts[0].radius_m=39.3;
+    d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,7u);
+    w.conflicts[0].radius_m=6;
+    // A vehicle in the truck's own lane before the zone (its lead), near the approach line too: the
+    // truck's own flow, not counted.
+    w.objects={{8,108,0,0,4,4.5,2}};
+    EXPECT_FALSE(decide(w).stop);
+    // A route straight through a roundabout turns 0 degrees too and has the exit's turn signal, but
+    // winds: an S of 90 degrees left and back right (20 m radii) from 100 m on.
+    std::vector<std::array<double,2>> xy;
+    for(double x=0;x<100;x+=1) xy.push_back({x,0});
+    for(double a=-pi/2;a<0;a+=.02) xy.push_back({100+20*std::cos(a),20+20*std::sin(a)});
+    for(double a=pi;a>pi/2;a-=.02) xy.push_back({140+20*std::cos(a),20+20*std::sin(a)});
+    for(double x=140;x<=600;x+=1) xy.push_back({x,40});
+    const LanePath s_lane(xy,3.5);
+    auto j=junction(95,170,NAN,junction_uid,0);j.blinkers={{150,170,1}};
+    // 180 degrees, less what the lane's smoothing (a quadratic over +-8 m) takes off the S's peak.
+    EXPECT_NEAR(planning::yield_detail::winding_deg(s_lane,j),170,10);
+    EXPECT_NEAR(planning::yield_detail::winding_deg(lane_at(0),j),0,1e-6);
+    Conflict merge;merge.kind="merge";merge.radius_m=7.4;
+    EXPECT_FALSE(planning::yield_detail::on_ramp_merge(s_lane,j,merge,{}));
+    EXPECT_TRUE(planning::yield_detail::on_ramp_merge(lane_at(0),j,merge,{}));
+    merge.kind="cross";
+    EXPECT_FALSE(planning::yield_detail::on_ramp_merge(lane_at(0),j,merge,{}));
+}
+
+TEST(JunctionYield,CommittedOncePastTheStopPosition) {
+    auto w=world(60);w.objects={crosser(7,115,15,0)};
+    const auto held=decide(w);
+    ASSERT_TRUE(held.stop);
+    w.path_s=w.x=92.5;                                                 // front bumper 0.5 m past the line
+    auto d=decide(w,held);
+    EXPECT_FALSE(d.stop);EXPECT_FALSE(d.junction);
+    // Without a stop line: the prefab's entry (100).
+    w=world(60);w.junctions[0].stop_line_s=NAN;w.objects={crosser(7,115,15,0)};
+    d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,100);
+    w.path_s=w.x=94.5;
+    EXPECT_FALSE(decide(w,d).junction);
+    // A conflict outside every junction's span of its prefab: no stop position, not watched.
+    w=world(60);w.junctions[0].s_end=110;w.objects={crosser(7,115,15,0)};
+    EXPECT_FALSE(decide(w).junction);
+}
+
+TEST(JunctionYield,ReleasedHalfASecondAfterTheOverlapGoes) {
+    auto w=world(60);w.t=10;w.objects={crosser(7,115,15,0)};
+    auto d=decide(w);
+    ASSERT_TRUE(d.stop);
+    w.objects.clear();w.t=10.1;
+    d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"clearing");EXPECT_DOUBLE_EQ(d.clear_since,10.1);
+    w.t=10.5;d=decide(w,d);
+    EXPECT_TRUE(d.stop);
+    w.t=10.7;d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    // Another vehicle while clearing: held again, the clearing time gone.
+    w=world(60);w.t=0;w.objects={crosser(7,115,15,0)};
+    d=decide(w);w.objects.clear();w.t=.1;d=decide(w,d);
+    w.objects={crosser(8,115,15,0)};w.t=.2;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_NE(d.reason,"clearing");EXPECT_TRUE(std::isnan(d.clear_since));
+}
+
+TEST(JunctionYield,TooCloseToStopGoesThrough) {
+    // 20 m/s, the stop line 30 m ahead of the front bumper: 7.1 m/s^2 to stop 2 m before it.
+    auto w=world(62);w.speed=w.set_speed=20;
+    w.objects={crosser(7,115,30,10)};
+    auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);EXPECT_EQ(d.reason,"too close to stop");
+    // At 10 m/s: 1.8 m/s^2, a yield.
+    w.speed=w.set_speed=10;w.objects={crosser(7,115,20,10)};
+    d=decide(w);
+    ASSERT_TRUE(d.stop);
+    // A yield taken holds however close.
+    w.speed=20;w.objects={crosser(7,115,30,10)};
+    EXPECT_TRUE(decide(w,d).stop);
+}
+
+TEST(JunctionYield,TheNearestJunctionThatGivesWay) {
+    constexpr uint64_t second=0x04ba11321f880001ULL;
+    auto w=world(60);
+    w.junctions.push_back(junction(150,170,148,second));
+    w.conflicts.push_back(crossing(160,12,5,second));
+    w.objects={crosser(7,115,15,0),crosser(8,160,15,0)};
+    auto d=decide(w);
+    ASSERT_TRUE(d.stop);EXPECT_EQ(d.prefab_uid,junction_uid);EXPECT_DOUBLE_EQ(d.s,98);
+    // The first clear: the second's (ours there 9.1 to 11.8 s, theirs 7.07 to 10.07 s).
+    w.objects={crosser(8,160,30,3.5)};
+    d=decide(w);
+    ASSERT_TRUE(d.stop);EXPECT_EQ(d.prefab_uid,second);EXPECT_DOUBLE_EQ(d.s,148);EXPECT_EQ(d.vehicle,8u);
+    // Both clear: the first is reported.
+    w.objects.clear();
+    d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.prefab_uid,junction_uid);
+}
+
+TEST(JunctionYield,TheSameStopOnTheLanesBeside) {
+    auto w=world(60);w.objects={crosser(7,115,15,0)};
+    w.left=lane_at(3.5,2,100);                                         // provider s = x + 100
+    w.left_junctions={junction(198,230,197),junction(190,200,195,0x1234)};
+    w.right=lane_at(-3.5,3);
+    w.right_junctions={junction(400,430,398)};                          // 300 m away: not the same
+    const auto d=decide(w);
+    const auto lines=planning::yield_side_stop_lines(w,d,planning::YieldSettings{});
+    ASSERT_EQ(lines.size(),1u);
+    EXPECT_EQ(lines[0].path_id,2u);EXPECT_DOUBLE_EQ(lines[0].s,197);EXPECT_EQ(lines[0].side,-1);
+}
+
+TEST(JunctionBlinker,FromThirtyMetresBeforeTheSpanToItsEnd) {
+    auto w=world();
+    w.junctions[0].blinkers={{110,125,1}};
+    // The front bumper 6 m ahead of path_s.
+    for(const auto& [path_s,side]:std::vector<std::pair<double,int>>{{73.9,0},{74,1},{110,1},{125,1},{125.1,0}}) {
+        w.path_s=path_s;
+        EXPECT_EQ(planning::junction_blinker(w),side)<<path_s;
+    }
+    // The first span in path order wins where two windows meet.
+    w.junctions.push_back(junction(140,150,NAN));w.junctions[1].blinkers={{140,150,-1}};
+    w.path_s=115;EXPECT_EQ(planning::junction_blinker(w),1);
+    w.path_s=126;EXPECT_EQ(planning::junction_blinker(w),-1);
+}
+
+namespace {
+// The planner's tree (config/behavior.xml) over a context: ACC and LCC on at 10 m/s, the truck 60 m
+// on, a lane to the right that the route wants, the junction and a vehicle that makes it give way.
+struct Planner {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    BT::Tree tree;
+    Planner() {
+        planning::register_nodes(factory,c);
+        tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+        c.w=world(60);c.w.objects={crosser(7,115,15,0)};
+        c.w.right=lane_at(-3.5,2);c.w.route={{500,{1},0}};
+    }
+    std::string tick(double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();return c.decision;}
+};
+} // namespace
+
+TEST(BehaviorTree,JunctionYieldShownOnlyWhenOff) {
+    Planner p;
+    EXPECT_EQ(p.tick(0),"lane change right (route): signalling; junction: yield (a vehicle with priority 12 over our 5) [shown only]");
+    EXPECT_FALSE(planning::stop_output(p.c));
+}
+
+TEST(BehaviorTree,JunctionYieldIsAStopPoint) {
+    Planner p;p.c.yields=true;
+    EXPECT_EQ(p.tick(0),"route lane change held: stopping at a junction to give way; junction: yield (a vehicle with priority 12 over our 5)");
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    auto out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,98);EXPECT_EQ(out->prefab_uid,junction_uid);EXPECT_EQ(out->number,0u);
+    EXPECT_EQ(out->path_id,1u);
+    // The nearest stop wins: a red light 20 m before the junction's line.
+    p.c.signals=true;
+    planning::TrafficLight l;l.s=78;l.prefab_uid=light_uid;l.number=3;l.known=true;l.state=planning::signal_state::red;
+    p.c.w.lights={l};
+    p.tick(.1);
+    out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,1);EXPECT_DOUBLE_EQ(out->s,78);
+    p.c.w.lights.clear();p.c.signal_stop={};
+    // The vehicle gone: clearing for 0.5 s, then no stop and the route's lane change starts.
+    p.c.w.objects.clear();
+    p.tick(.2);
+    out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);
+    p.tick(.8);
+    out=planning::stop_output(p.c);
+    ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);
+    EXPECT_EQ(p.c.decision,"lane change right (route): signalling; junction: go (clear)");
+}
+
+TEST(BehaviorTree,TurnSignalForTheJunction) {
+    Planner p;p.c.w.route.clear();p.c.w.objects.clear();p.c.commands_signal=true;
+    p.c.w.junctions[0].blinkers={{110,125,1}};
+    p.c.w.path_s=p.c.w.x=80;
+    EXPECT_EQ(p.tick(0),"keep lane; junction: go (clear) [shown only]; turn signal right for the junction [shown only]");
+    EXPECT_EQ(planning::turn_signal_command(p.c),0);                   // turn_blinkers off
+    p.c.turn_blinkers=true;
+    EXPECT_EQ(p.tick(.1),"keep lane; junction: go (clear) [shown only]; turn signal right for the junction");
+    EXPECT_EQ(planning::turn_signal_command(p.c),2);EXPECT_EQ(planning::turn_signal(p.c),0);
+    // The lever on the right, drive_speed's attribution not there yet: the planner's own, no driver intent.
+    p.c.w.signal=1;p.c.w.signal_by=0;p.tick(.2);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);EXPECT_EQ(p.c.want_side,0);
+    // Attributed to the assistance: the same.
+    p.c.w.signal_by=2;p.tick(.3);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    // A lane change of its own comes first (the route wanting the left lane).
+    p.c.w.left=lane_at(3.5,3);p.c.w.route={{500,{0},1}};p.c.w.signal=0;p.c.w.signal_by=0;
+    p.tick(.4);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Signal);
+    EXPECT_EQ(planning::turn_signal_command(p.c),-1);
+    // Past the span: no turn signal.
+    p.c.w.route.clear();p.tick(.5);p.c.w.path_s=p.c.w.x=126;p.tick(.6);
+    EXPECT_EQ(planning::turn_signal_command(p.c),0);
+}

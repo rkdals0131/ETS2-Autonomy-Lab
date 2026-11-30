@@ -30,7 +30,8 @@ struct FrameInputs {
     ets2_msgs::msg::VehicleState::SharedPtr vehicle;Clock::time_point vehicle_time{};
     ets2_msgs::msg::ActuationState::SharedPtr actuation;Clock::time_point actuation_time{};
     ets2_msgs::msg::PowertrainState::SharedPtr powertrain;Clock::time_point powertrain_time{};
-    // The planner's turn signal (/ets2/planning/turn_signal: -1 left, 0 off, 1 right).
+    // The planner's turn signal (/ets2/planning/turn_signal: -1 left, 0 off, 1 right; -2/2 a
+    // junction's turn signal, which starts no lane change: turn_signal.hpp).
     std::optional<int> wanted_signal;Clock::time_point wanted_signal_time{};
     // Game ground truth (/ets2/ground_truth/*). The ego pose is base_link (drive axle), yaw from its
     // quaternion; pose_stamp is simulation time (the HUD marks' TTL runs on it).

@@ -303,6 +303,56 @@ TEST(LaneChangeRequest,OwnSignalIsOwnFromTheFrameTheLeverChanges) {
     EXPECT_EQ(before.by_at_start,2);
 }
 
+// A junction's turn signal (2026-12-01, docs/39): the planner wants -2/2, drive_speed presses the
+// lever as for a lane change, but the request reads it through lane_change_signal(): no lane change
+// however long it is on beside a free lane. A switch to the lane change's signal on the same side
+// (the lever stays on) is a new request with its own 3 s; the driver's lever starts at once, as
+// before. Frames in the node's order (gt_drive_node.cpp): the lever observed with the planner's
+// request, the request, then the press; a press shows on the lever in the next frame.
+TEST(LaneChangeRequest,JunctionTurnSignalStartsNoLaneChange) {
+    struct Node {
+        TurnSignalControl signals;LaneChangeRequest change;int lever=0,press=0;
+        std::vector<int> starts;
+        void frame(int i,std::optional<int> wanted) {
+            const auto now=t0+i*20ms;const double t=i*.02;
+            if(press) {lever=lever==press?0:press;press=0;}
+            signals.observe(t,lever,wanted);
+            const LaneChangeRequest::Target beside{true,3.5*(lever<0?-1:1),3.5};
+            if(change.update(signals.lane_change_signal(lever),now,true,!change.changing,signals.by==2,[&](int){return beside;},[]{return LaneGap{};}).start) starts.push_back(i);
+            const auto before=signals.left+signals.right;const auto left=signals.left;
+            signals.update(t,wanted,lever);
+            if(signals.left+signals.right!=before) press=signals.left!=left?-1:1;
+        }
+    };
+    Node a;
+    for(int i=0;i<600;++i) a.frame(i,2);                              // 12 s of the turn signal right
+    EXPECT_EQ(a.lever,1);EXPECT_EQ(a.signals.right,1u);EXPECT_EQ(a.signals.by,2);EXPECT_TRUE(a.signals.turn);
+    EXPECT_TRUE(a.starts.empty());EXPECT_EQ(a.change.request,0);EXPECT_EQ(a.change.waiting,"");
+    // The planner now wants a lane change to the right: the lever stays on, the request starts 3 s later.
+    for(int i=600;i<800;++i) a.frame(i,1);
+    EXPECT_EQ(a.signals.right,1u);EXPECT_FALSE(a.signals.turn);
+    ASSERT_EQ(a.starts.size(),1u);EXPECT_EQ(a.starts[0],750);
+    // Left, and the planner gone with it on (the dead-man turns it off): never a lane change.
+    Node b;
+    for(int i=0;i<300;++i) b.frame(i,-2);
+    for(int i=300;i<400;++i) b.frame(i,std::nullopt);
+    EXPECT_EQ(b.lever,0);EXPECT_EQ(b.signals.left,2u);EXPECT_TRUE(b.starts.empty());
+    // The driver's lever on while the planner wants its turn signal: the driver's request, at once, and
+    // never pressed.
+    Node c;c.lever=1;
+    for(int i=0;i<10;++i) c.frame(i,2);
+    EXPECT_EQ(c.signals.by,1);EXPECT_FALSE(c.signals.turn);
+    ASSERT_EQ(c.starts.size(),1u);EXPECT_EQ(c.starts[0],0);
+    EXPECT_EQ(c.signals.left+c.signals.right,0u);
+    // The driver's lever to the other side of the assistance's turn signal: the driver's at once too.
+    Node d;
+    for(int i=0;i<100;++i) d.frame(i,2);
+    ASSERT_EQ(d.lever,1);
+    d.lever=-1;
+    for(int i=100;i<110;++i) d.frame(i,2);
+    EXPECT_EQ(d.signals.by,1);ASSERT_EQ(d.starts.size(),1u);EXPECT_EQ(d.starts[0],100);
+}
+
 namespace {
 // A lane along x, 1 m apart, from x0 to x1 at y(x).
 LanePath lane_on(const std::function<double(double)>& y,double x0=-100,double x1=600,double width=4.5) {

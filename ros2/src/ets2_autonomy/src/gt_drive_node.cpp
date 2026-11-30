@@ -95,9 +95,10 @@ int main(int argc,char** argv) {
     // retarder step applied feeds the ACC's mass estimator.
     auto pts=node->create_subscription<ets2_msgs::msg::PowertrainState>("/ets2/vehicle/powertrain",rclcpp::QoS(1),
         [&](ets2_msgs::msg::PowertrainState::SharedPtr value){live.powertrain=std::move(value);live.powertrain_time=Clock::now();});
-    // The turn signal the planner wants (-1 left, 0 off, 1 right), current for 1 s.
+    // The turn signal the planner wants (-1 left, 0 off, 1 right; -2/2 a junction's turn signal, which
+    // starts no lane change: turn_signal.hpp), current for 1 s.
     auto wss=node->create_subscription<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1),[&](std_msgs::msg::Int8::SharedPtr value) {
-        live.wanted_signal=value->data<0?-1:value->data>0?1:0;live.wanted_signal_time=Clock::now();
+        live.wanted_signal=std::clamp(int(value->data),-2,2);live.wanted_signal_time=Clock::now();
     });
     const bool mpc=initial.longitudinal=="mpc",lateral_mpc=initial.lateral=="mpc";
     // GT subscriptions (frame_inputs.hpp): ego pose (base_link, the drive axle), the truck's
@@ -264,6 +265,7 @@ int main(int argc,char** argv) {
             if(m->reason==ets2_msgs::msg::StopPoint::REASON_TRAFFIC_LIGHT) std::cout<<" (traffic light "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
             else if(m->reason==ets2_msgs::msg::StopPoint::REASON_BARRIER) std::cout<<" (barrier "<<std::hex<<m->prefab_uid<<std::dec<<":"<<m->number<<")";
             else if(m->reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION) std::cout<<" (destination)";
+            else if(m->reason==ets2_msgs::msg::StopPoint::REASON_YIELD) std::cout<<" (yield at junction "<<std::hex<<m->prefab_uid<<std::dec<<")";
             std::cout<<std::endl;
         }
     });
@@ -411,14 +413,19 @@ int main(int argc,char** argv) {
             // truck's place on it (the rear point), then the gap (lane_gap.hpp: front and rear from
             // the rear point, the trailer included).
             const int signal=frame.powertrain && now-frame.powertrain_time<=1s && frame.powertrain->turn_signal_left!=frame.powertrain->turn_signal_right?(frame.powertrain->turn_signal_left?-1:1):0;
+            // The planner's current request (none after 1 s without one): -1/1 its lane change's signal,
+            // -2/2 a junction's turn signal.
+            const auto wanted_signal=now-frame.wanted_signal_time<=1s?frame.wanted_signal:std::nullopt;
             // Who set the lever, before the request reads it: a lever change that follows the
             // assistance's own press (turn_signals.update below, in an earlier frame) is its own
             // from this first frame, so its 3 s apply (observe() does nothing for an unchanged lever).
-            if(const auto lever=signal_lever(frame,now)) turn_signals.observe(signal_t(now),*lever);
+            // With the planner's request: whether the assistance's own signal is a turn signal.
+            if(const auto lever=signal_lever(frame,now)) turn_signals.observe(signal_t(now),*lever,wanted_signal);
             // The merge a start would plan (the same as change.start below), and whether the target
             // lane stays one lane over along it (lane_along: the stretch the merge takes).
             std::unique_ptr<LanePath> target;LateralController::Output to{};double target_rear_x=0;LaneMerge planned{};
-            const auto change=lane_change.update(signal,now,cruise_engage && lcc,lcc_state==Lcc::Active && lane && lane_side==0 && was_on_lane,turn_signals.by==2,
+            // The assistance's turn signal for a junction is no lane change request (lane_change_signal).
+            const auto change=lane_change.update(turn_signals.lane_change_signal(signal),now,cruise_engage && lcc,lcc_state==Lcc::Active && lane && lane_side==0 && was_on_lane,turn_signals.by==2,
                 [&](int side) {
                     target=read_lane(side);
                     const auto [x,y]=rear_point(frame);
@@ -619,9 +626,10 @@ int main(int argc,char** argv) {
             }
             if(cruise_button.brakes(acc,cruise_speed(frame))) {command.throttle=0;command.brake=std::max(command.brake,.05f);}
             // The planner's turn signal as lever presses (the relay forwards new counts). A signal
-            // the assistance turns on starts the same turn signal lane change as the driver's.
+            // the assistance turns on for a lane change (-1/1) starts the same turn signal lane change
+            // as the driver's; one for a junction's turn (-2/2) does not.
             // Without a current request the assistance's own signal goes off (the planner stopped).
-            if(const auto lever=signal_lever(frame,now)) turn_signals.update(signal_t(now),now-frame.wanted_signal_time<=1s?frame.wanted_signal:std::nullopt,*lever);
+            if(const auto lever=signal_lever(frame,now)) turn_signals.update(signal_t(now),wanted_signal,*lever);
             command.left_signal_presses=turn_signals.left;command.right_signal_presses=turn_signals.right;
             if(enabled_axes&2) pedal_sequence=command.sequence;
             publisher->publish(command);last_command=command;last_steered=steering;

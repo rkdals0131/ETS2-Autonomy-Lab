@@ -11,10 +11,14 @@
 // lane files (the followed lane, the lanes beside, route events from --route, traffic light
 // events) and the game's traffic light states (/ets2/ground_truth/semaphores).
 // Traffic lights (planning/signal_stop.hpp), barriers (planning/barrier_stop.hpp, the lane files'
-// toll_gate events) and the GPS route's end (planning/destination_stop.hpp, the route file next to
-// the lane file): decided every tick and shown in the status; with signals:=true, barriers:=true,
-// destination_stop:=true (each default false) the nearest stop of the kinds turned on is published
-// on /ets2/planning/stop (StopPoint) for drive_speed.
+// toll_gate events), the GPS route's end (planning/destination_stop.hpp, the route file next to
+// the lane file) and giving way at junctions (planning/junction_yield.hpp, the lane files' junction
+// and conflict events with the GT traffic): decided every tick and shown in the status; with
+// signals:=true, barriers:=true, destination_stop:=true, yields:=true (each default false) the nearest
+// stop of the kinds turned on is published on /ets2/planning/stop (StopPoint) for drive_speed.
+// The turn signal for a junction's turn (the junction events' blinker spans): shown in the status;
+// with turn_blinkers:=true (default false) and commanding, published as -2/2 on
+// /ets2/planning/turn_signal (drive_speed presses the lever but starts no lane change for it).
 // The learned tactical policy (docs/38, planning/policy_*.hpp): policy:=shadow runs the ONNX model
 // policy_model once a second beside the tree and records each decision on /ets2/planning/policy
 // (std_msgs/String, one JSON object) with the side the tree wanted; policy:=command lets its
@@ -115,6 +119,20 @@ int main(int argc,char** argv) {
         c.destination_settings.near_m=node->declare_parameter("destination_near_m",c.destination_settings.near_m);
         for(const double v:{c.barrier_settings.range_m,c.barrier_settings.line_before_m,c.destination_settings.near_m})
             if(!std::isfinite(v) || v<0) throw std::runtime_error("barrier_range_m, barrier_line_before_m and destination_near_m must be finite and nonnegative");
+        // Giving way at junctions (planning/junction_yield.hpp): off, decided and shown only; on, the
+        // yield's stop takes part in the stop point and in the hold of route and overtake lane changes,
+        // as the lights'. yield_range_m: conflict points this far ahead of the front bumper are
+        // watched; yield_margin_s: the truck's time in a conflict zone and another vehicle's may not
+        // come closer than this (s, before and after). The other rules' numbers are in YieldSettings.
+        c.yields=node->declare_parameter("yields",false);
+        c.yield_settings.range_m=node->declare_parameter("yield_range_m",c.yield_settings.range_m);
+        c.yield_settings.margin_s=node->declare_parameter("yield_margin_s",c.yield_settings.margin_s);
+        if(!std::isfinite(c.yield_settings.range_m) || c.yield_settings.range_m<0 || !std::isfinite(c.yield_settings.margin_s) || c.yield_settings.margin_s<0)
+            throw std::runtime_error("yield_range_m and yield_margin_s must be finite and nonnegative");
+        // The turn signal for a junction's turn (junction_yield.hpp's junction_blinker: 30 m before a
+        // blinker span to its end): with turn_blinkers:=true and commanding, published as -2/2 (a lane
+        // change's own signal first); off, shown in the status only.
+        c.turn_blinkers=node->declare_parameter("turn_blinkers",false);
         // Back to the right lane after overtaking (KeepRightReady): nobody slower within this range
         // ahead in the right lane, for this long.
         c.keep_right.range_m=node->declare_parameter("keep_right_range_m",c.keep_right.range_m);
@@ -169,15 +187,18 @@ int main(int argc,char** argv) {
             c.w.x=p.x;c.w.y=p.y;c.w.z=p.z;c.w.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
         });
         auto ts=node->create_subscription<ets2_msgs::msg::TrafficState>("/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m) {
-            c.w.objects.clear();
+            c.w.objects.clear();c.w.parked.clear();
             const auto n=m->id.size();
             if(!m->available || m->x.size()!=n || m->y.size()!=n || m->yaw.size()!=n || m->speed_mps.size()!=n ||
                m->length_m.size()!=n || m->width_m.size()!=n) return;
-            for(size_t i=0;i<n;++i)
+            for(size_t i=0;i<n;++i) {
                 // AI trailers are entries of their own (core 0.65.0): one more box each. The new
                 // arrays (accel, towed_by, model, kind) may be empty from an older relay.
                 c.w.objects.push_back({m->id[i],m->x[i],m->y[i],m->yaw[i],m->speed_mps[i],m->length_m[i],m->width_m[i],
                                        i<m->z.size()?m->z[i]:NAN,i<m->height_m.size()?m->height_m[i]:NAN,i<m->towed_by.size()?m->towed_by[i]:0});
+                // Parked vehicles and trailers (core 0.66.0): no traffic for the yield.
+                if(i<m->kind.size() && (m->kind[i]=="parked_vehicle" || m->kind[i]=="parked_trailer")) c.w.parked.push_back(m->id[i]);
+            }
             traffic_time=Clock::now();
         });
         // A connected trailer (the relay sends its pose only then) puts the lane change gap's rear
@@ -220,7 +241,8 @@ int main(int argc,char** argv) {
         message.shadow=!command;
         std::cout<<(command?"Planner (commands the turn signal): ":"Planner (shadow): ")<<tree_file<<", "<<nodes.size()<<" nodes -> /ets2/planning/behavior"
                  <<"; stops -> /ets2/planning/stop: traffic lights "<<(c.signals?"on":"shown only")<<", barriers "<<(c.barriers?"on":"shown only")
-                 <<", destination "<<(c.destination_stops?"on":"shown only")<<std::endl;
+                 <<", destination "<<(c.destination_stops?"on":"shown only")<<", junction yields "<<(c.yields?"on":"shown only")
+                 <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")<<std::endl;
 
         auto next_lanes=Clock::now();std::string last_decision,last_policy_error;
         planning::policy::LaneFileFacts lane_facts;
@@ -240,7 +262,7 @@ int main(int argc,char** argv) {
             // drive_speed's gap numbers (lane_gap.hpp): its front bumper (0 in the standby's
             // AssistState: the old 6 m), 15 m behind with a trailer (pose within 200 ms), else 3 m.
             w.gap_front_m=live && assist->truck_front_m>0?assist->truck_front_m:6;w.gap_rear_m=now-trailer_time<=200ms?15:3;
-            if(now-traffic_time>500ms) w.objects.clear();
+            if(now-traffic_time>500ms) {w.objects.clear();w.parked.clear();}
             if(now-blocked_time>500ms) w.blocked_m=NAN;
             // The provider's lanes, once a second; the truck's place on the followed lane every tick.
             if(!path_file.empty() && now>=next_lanes) {
@@ -248,6 +270,7 @@ int main(int argc,char** argv) {
                 w.lane=read_lane(path_file);w.left=read_lane(side_file(path_file,"left"));w.right=read_lane(side_file(path_file,"right"));
                 w.route.clear();w.lights.clear();w.left_lights.clear();w.right_lights.clear();
                 w.barriers.clear();w.left_barriers.clear();w.right_barriers.clear();w.lane_end_reason.clear();
+                w.junctions.clear();w.left_junctions.clear();w.right_junctions.clear();w.conflicts.clear();
                 lane_facts={};
                 try {
                     std::ifstream input(path_file);
@@ -259,13 +282,16 @@ int main(int argc,char** argv) {
                             w.route.push_back({e.value("s",0.0),e.value("lanes_ok",std::vector<int>{}),e.value("lane",0)});
                         else if(auto light=planning::traffic_light_event(e)) w.lights.push_back(std::move(*light));
                         else if(auto barrier=planning::barrier_event(e)) w.barriers.push_back(std::move(*barrier));
+                        else if(auto junction=planning::junction_event(e)) w.junctions.push_back(std::move(*junction));
+                        else if(auto conflict=planning::conflict_event(e)) w.conflicts.push_back(std::move(*conflict));
                     }
                 } catch(const std::exception&) {}
-                // The side lanes' traffic lights, for the stop point on those lanes (StopPoint's
-                // other_path_id/other_s).
+                // The side lanes' traffic lights, barriers and junctions, for the stop point on those
+                // lanes (StopPoint's other_path_id/other_s).
                 for(const char* side:{"left","right"}) {
                     auto& lights=side[0]=='l'?w.left_lights:w.right_lights;
                     auto& barriers=side[0]=='l'?w.left_barriers:w.right_barriers;
+                    auto& junctions=side[0]=='l'?w.left_junctions:w.right_junctions;
                     if(!(side[0]=='l'?w.left:w.right)) continue;
                     try {
                         std::ifstream input(side_file(path_file,side));
@@ -275,6 +301,7 @@ int main(int argc,char** argv) {
                         for(const auto& e:data.value("events",nlohmann::json::array())) {
                             if(auto light=planning::traffic_light_event(e)) lights.push_back(std::move(*light));
                             else if(auto barrier=planning::barrier_event(e)) barriers.push_back(std::move(*barrier));
+                            else if(auto junction=planning::junction_event(e)) junctions.push_back(std::move(*junction));
                         }
                     } catch(const std::exception&) {}
                 }
@@ -290,6 +317,7 @@ int main(int argc,char** argv) {
             w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
             planning::join_semaphores(w.lights,semaphores);
             planning::join_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m);
+            planning::join_conflict_signals(w.conflicts,semaphores);
             // The policy's decision (once a second), before the tree that acts on it.
             if(c.policy!="off") {
                 planning::policy::ObservationExtras extras;
@@ -322,7 +350,8 @@ int main(int argc,char** argv) {
             // The policy's running counts (or why it is unavailable) after the decision words.
             if(const auto policy=decisions.status(c.policy);!policy.empty()) message.decision+=(message.decision.empty()?"":"; ")+policy;
             status->publish(message);
-            if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(planning::turn_signal(c));turn_signal->publish(wanted);}
+            // Its lane change's signal (-1, 1), else a junction's turn signal (-2, 2) with turn_blinkers, else 0.
+            if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(planning::turn_signal_command(c));turn_signal->publish(wanted);}
             auto stop=planning::stop_output(c);
             // All stop kinds off: for the first 3 s a cancel (s NaN), so that a stop a planner started
             // before with them on (the launcher restarts it on a switch change) does not stay in

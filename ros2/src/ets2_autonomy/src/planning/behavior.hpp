@@ -6,6 +6,7 @@
 // steps the state machine once and writes the decision.
 #include "planning/barrier_stop.hpp"
 #include "planning/destination_stop.hpp"
+#include "planning/junction_yield.hpp"
 #include "planning/lane_change_fsm.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
@@ -52,6 +53,16 @@ struct Context {
     DestinationStopSettings destination_settings;
     DestinationStopDecision destination_stop;
     bool destination_stops=false;
+    // Giving way at junctions (junction_yield.hpp), as the lights: the settings, this tick's decision
+    // (the JunctionYield node) and whether the planner acts on it (yields), else it only shows it.
+    YieldSettings yield_settings;
+    YieldDecision yield_stop;
+    bool yields=false;
+    // The turn signal for a junction's turn (junction_yield.hpp's junction_blinker, before_m ahead of
+    // a blinker span): commanded with turn_blinkers (turn_signal_command), else only shown. A lane
+    // change's own signal comes first.
+    bool turn_blinkers=false;
+    double turn_blinker_before_m=30;
     // The learned tactical policy (docs/38, planning/policy_decision.hpp): "off", "shadow" (it
     // decides and is compared; the tree commands as without it) or "command" (the Policy branch
     // takes the place of Overtake and Keep right). The last decision's wanted side (-1, 0, 1) and
@@ -89,11 +100,14 @@ struct Context {
         if(signal_stop.light) decision+=std::string("; traffic light: ")+(signal_stop.stop?"stop":"go")+" ("+signal_stop.reason+")"+(signals?"":" [shown only]");
         if(barrier_stop.barrier) decision+=std::string("; barrier: ")+(barrier_stop.stop?"stop":"go")+" ("+barrier_stop.reason+")"+(barriers?"":" [shown only]");
         if(destination_stop.stop) decision+=std::string("; ")+(destination_stop.arrived?destination_stop.reason:"destination: stop")+(destination_stops?"":" [shown only]");
+        if(yield_stop.junction) decision+=std::string("; junction: ")+(yield_stop.stop?"yield":"go")+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
+        if(const int side=junction_blinker(w,turn_blinker_before_m))
+            decision+=std::string("; turn signal ")+(side<0?"left":"right")+" for the junction"+(turn_blinkers?"":" [shown only]");
     }
     // Any stop kind on: the planner publishes the stop point.
-    bool stops_on() const {return signals || barriers || destination_stops;}
+    bool stops_on() const {return signals || barriers || destination_stops || yields;}
     // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason
-    // as StopPoint's (1 traffic light, 2 barrier, 3 destination), 0 for none.
+    // as StopPoint's (1 traffic light, 2 barrier, 3 destination, 4 yield), 0 for none.
     struct Stop {uint8_t reason=0;double s=NAN,distance_m=NAN;uint64_t prefab_uid=0;uint32_t number=0;};
     Stop stop_in_force() const {
         Stop out;
@@ -103,6 +117,7 @@ struct Context {
         take(signals,signal_stop.stop,1,signal_stop.s,signal_stop.distance_m,signal_stop.prefab_uid,signal_stop.number);
         take(barriers,barrier_stop.stop,2,barrier_stop.s,barrier_stop.distance_m,barrier_stop.prefab_uid,barrier_stop.number);
         take(destination_stops,destination_stop.stop,3,destination_stop.s,destination_stop.distance_m,0,0);
+        take(yields,yield_stop.stop,4,yield_stop.s,yield_stop.distance_m,yield_stop.prefab_uid,0);
         return out;
     }
     // A stop in force within signal_no_change_m of the front bumper.
@@ -114,7 +129,7 @@ struct Context {
 // What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields):
 // the stop in force (Context::stop_in_force); nothing with all stop kinds off. other_path_id/
 // other_s: the same stop on the lane files beside (side_stop_lines, barrier_side_stop_lines,
-// destination_side_stop_lines), index for index.
+// destination_side_stop_lines, yield_side_stop_lines), index for index.
 struct StopOutput {
     uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;
     std::vector<uint64_t> other_path_id;std::vector<double> other_s;
@@ -127,7 +142,8 @@ inline std::optional<StopOutput> stop_output(const Context& c) {
     if(stop.reason!=0) {
         out.s=stop.s;out.reason=stop.reason;out.prefab_uid=stop.prefab_uid;out.number=stop.number;
         const auto lines=stop.reason==1?side_stop_lines(c.w,c.signal_stop,c.signal_settings):
-                         stop.reason==2?barrier_side_stop_lines(c.w,c.barrier_stop,c.barrier_settings):destination_side_stop_lines(c.w,c.destination_stop);
+                         stop.reason==2?barrier_side_stop_lines(c.w,c.barrier_stop,c.barrier_settings):
+                         stop.reason==4?yield_side_stop_lines(c.w,c.yield_stop,c.yield_settings):destination_side_stop_lines(c.w,c.destination_stop);
         for(const auto& line:lines) {out.other_path_id.push_back(line.path_id);out.other_s.push_back(line.s);}
     }
     return out;
@@ -175,6 +191,17 @@ inline int turn_signal(const Context& c) {
     return own?c.fsm.side():0;
 }
 
+// What the planner publishes on /ets2/planning/turn_signal when it commands: its lane change's signal
+// (turn_signal: -1, 1), else with turn_blinkers the turn signal for a junction's turn as -2 left, 2
+// right (junction_blinker), else 0. drive_speed presses the lever the same for both, but takes a +-2
+// as no lane change request (control/turn_signal.hpp's turn, lane_change_signal): a turn signal never
+// starts a lane change.
+inline int turn_signal_command(const Context& c) {
+    if(const int lane=turn_signal(c)) return lane;
+    if(c.turn_blinkers) if(const int side=junction_blinker(c.w,c.turn_blinker_before_m)) return 2*side;
+    return 0;
+}
+
 // ChangeLane(side, reason): wants a lane change this tick; running while the state machine
 // works on it, success when done, failure when aborted.
 class ChangeLane : public BT::StatefulActionNode {
@@ -220,9 +247,11 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         return ok(hit);
     },{BT::InputPort<double>("decel_mps2"),BT::InputPort<double>("margin_m")});
     // A lever change not attributed yet (signal_by 0: drive_speed's AssistState has not caught up
-    // with the lever) on the side the planner itself commands is its own press, not the driver's.
+    // with the lever) on the side the planner itself commands (a lane change's or a junction's turn
+    // signal) is its own press, not the driver's.
     f.registerSimpleCondition("DriverSignal",[&c,ok](BT::TreeNode& n) {
-        const bool own_pending=c.commands_signal && c.w.signal_by==0 && turn_signal(c)==c.w.signal;
+        const int commanded=turn_signal_command(c);
+        const bool own_pending=c.commands_signal && c.w.signal_by==0 && (commanded>0)-(commanded<0)==c.w.signal;
         const bool driver=c.w.signal!=0 && c.w.signal_by!=2 && !own_pending;
         if(driver) n.setOutput("side",c.w.signal);
         return ok(driver);
@@ -272,6 +301,11 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         c.destination_stop=destination_stop(c.w,c.destination_settings,c.destination_stop);
         return NodeStatus::SUCCESS;
     });
+    // Giving way at the junctions ahead (junction_yield.hpp), every tick, the same way.
+    f.registerSimpleAction("JunctionYield",[&c](BT::TreeNode&) {
+        c.yield_stop=junction_yield(c.w,c.yield_settings,c.yield_stop);
+        return NodeStatus::SUCCESS;
+    });
     // No stop the planner acts on (the one in force: the nearest of the enabled kinds) within
     // signal_no_change_m: a route or overtake lane change may start. One already moving over
     // (Execute) carries on.
@@ -280,7 +314,8 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         const bool blocked=stop.reason!=0 && std::isfinite(stop.distance_m) && stop.distance_m<=c.signal_no_change_m && c.fsm.state()!=LaneChangeFsm::Execute;
         // No distance in the words: the node prints the decision when it changes.
         if(blocked && c.decision.empty())
-            c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: stopping at "+(stop.reason==1?"a traffic light":stop.reason==2?"a barrier":"the destination");
+            c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: stopping at "+
+                       (stop.reason==1?"a traffic light":stop.reason==2?"a barrier":stop.reason==4?"a junction to give way":"the destination");
         return ok(!blocked);
     },{BT::InputPort<std::string>("for")});
     // The learned policy (docs/38): PolicyCommands holds while it commands (the Overtake and Keep

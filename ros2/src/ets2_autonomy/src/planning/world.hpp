@@ -65,6 +65,43 @@ struct RouteGoal {
     std::vector<std::array<double,2>> polyline;
 };
 
+// A prefab the followed lane crosses (the provider's junction event, contract C3, docs/39): the path's
+// span in it (s to s_end), the heading change from entry to exit (left positive, degrees), the path
+// curves' first non-zero priority (0 none), the spans of path curves with a turn signal (side -1
+// left, 1 right) and the start of a path curve with a stop line rule (cross_line; NaN none).
+struct JunctionBlinker {double s=0,s_end=0;int side=0;};
+struct Junction {
+    double s=0,s_end=0;
+    uint64_t prefab_uid=0;
+    double turn_deg=0;int priority=0;
+    std::vector<JunctionBlinker> blinkers;
+    double stop_line_s=NAN;
+    // Where the truck stops to give way: the stop line, else where the path enters the prefab.
+    double stop_s() const {return std::isfinite(stop_line_s)?stop_line_s:s;}
+};
+// A flow of other traffic through a conflict point (one of the conflict event's others): its curve's
+// priority; the key of the first traffic light up that flow in the prefab (signal false: none) and,
+// when a fresh SemaphoreState entry has that key (join_conflict_signals), its state (SemaphoreState's
+// values); the flow's centre line towards the conflict point (ROS world, about 3 m apart, the last
+// point the conflict point).
+struct ConflictFlow {
+    int priority=0;
+    bool signal=false;uint64_t signal_prefab_uid=0;uint32_t signal_number=0;
+    bool signal_known=false;uint32_t signal_state=0;
+    std::vector<std::array<double,2>> approach;
+};
+// A point where the followed lane crosses or merges with other flows in a prefab (the provider's
+// conflict event): its s on the path, the prefab, the kind (cross, merge, cross_same_flow), the zone's
+// length (radius_m, the record's radius: the zone is s +- radius_m / 2), the path curve's priority
+// there and the other flows.
+struct Conflict {
+    double s=0;
+    uint64_t prefab_uid=0;
+    std::string kind;
+    double radius_m=0;int own_priority=0;
+    std::vector<ConflictFlow> others;
+};
+
 struct World {
     double t=0;                       // s, steady
     // Ego (ROS world) and the assistance drive_speed runs.
@@ -108,6 +145,15 @@ struct World {
     // (distance_limit: the provider can extend the path further).
     std::optional<RouteGoal> route_goal;
     std::string lane_end_reason;
+    // The junctions (junction events, path order) and conflict points (conflict events) on the
+    // followed lane, the flows' traffic light states joined (join_conflict_signals); the junctions of
+    // the lane files beside (their own s), for the yield's stop line there.
+    std::vector<Junction> junctions,left_junctions,right_junctions;
+    std::vector<Conflict> conflicts;
+    const std::vector<Junction>& side_junctions(int s) const {return s<0?left_junctions:right_junctions;}
+    // The ids among objects of parked vehicles and trailers (traffic GT kind parked_vehicle,
+    // parked_trailer): boxes, not traffic that moves.
+    std::vector<uint64_t> parked;
 };
 
 // The provider's prefab uid ("57be2c3c76b0001": hex without leading zeros) as SemaphoreState's
@@ -194,6 +240,89 @@ inline void join_barriers(std::vector<Barrier>& barriers,const std::vector<Semap
         }
         if(found) {barrier.known=true;barrier.state=found->state;}
     }
+}
+
+// A number of a JSON object's member (NaN when missing or not a number), its integer (fallback when
+// missing or not an integer), its string ("" when missing or not a string): the junction and conflict
+// parsers never throw on a field of another type.
+inline double json_number(const nlohmann::json& e,const char* key) {
+    return e.is_object() && e.contains(key) && e.at(key).is_number()?e.at(key).get<double>():NAN;
+}
+inline long long json_integer(const nlohmann::json& e,const char* key,long long fallback=0) {
+    return e.is_object() && e.contains(key) && e.at(key).is_number_integer()?e.at(key).get<long long>():fallback;
+}
+inline std::string json_string(const nlohmann::json& e,const char* key) {
+    return e.is_object() && e.contains(key) && e.at(key).is_string()?e.at(key).get<std::string>():"";
+}
+
+// A lane file event as a junction (type junction with s, s_end and a parseable prefab), else none.
+// Blinker spans without both ends or with a side other than left or right are left out; stop_line_s
+// null is NaN.
+inline std::optional<Junction> junction_event(const nlohmann::json& e) {
+    if(json_string(e,"type")!="junction") return std::nullopt;
+    const double s=json_number(e,"s"),s_end=json_number(e,"s_end");
+    const auto uid=prefab_uid_from_hex(json_string(e,"prefab"));
+    if(!std::isfinite(s) || !std::isfinite(s_end) || !uid) return std::nullopt;
+    Junction j;
+    j.s=s;j.s_end=s_end;j.prefab_uid=*uid;
+    if(const double turn=json_number(e,"turn_deg");std::isfinite(turn)) j.turn_deg=turn;
+    j.priority=int(json_integer(e,"priority"));
+    j.stop_line_s=json_number(e,"stop_line_s");
+    if(e.contains("blinkers") && e.at("blinkers").is_array())
+        for(const auto& b:e.at("blinkers")) {
+            const double from=json_number(b,"s"),to=json_number(b,"s_end");
+            const auto side=json_string(b,"side");
+            if(std::isfinite(from) && std::isfinite(to) && (side=="left" || side=="right")) j.blinkers.push_back({from,to,side=="left"?-1:1});
+        }
+    return j;
+}
+
+// A lane file event as a conflict point (type conflict with s and a parseable prefab), else none.
+// A flow whose approach is not a line of at least two finite points cannot be watched and is left
+// out; a signal without a parseable key is none.
+inline std::optional<Conflict> conflict_event(const nlohmann::json& e) {
+    if(json_string(e,"type")!="conflict") return std::nullopt;
+    const double s=json_number(e,"s");
+    const auto uid=prefab_uid_from_hex(json_string(e,"prefab"));
+    if(!std::isfinite(s) || !uid) return std::nullopt;
+    Conflict c;
+    c.s=s;c.prefab_uid=*uid;c.kind=json_string(e,"kind");
+    if(const double r=json_number(e,"radius_m");std::isfinite(r) && r>0) c.radius_m=r;
+    c.own_priority=int(json_integer(e,"own_priority"));
+    if(e.contains("others") && e.at("others").is_array())
+        for(const auto& o:e.at("others")) {
+            if(!o.is_object()) continue;
+            ConflictFlow f;
+            f.priority=int(json_integer(o,"priority"));
+            if(o.contains("signal") && o.at("signal").is_object()) {
+                const auto& k=o.at("signal");
+                const auto key=prefab_uid_from_hex(json_string(k,"prefab"));
+                const long long number=json_integer(k,"semaphore",-1);
+                if(key && number>=0) {f.signal=true;f.signal_prefab_uid=*key;f.signal_number=uint32_t(number);}
+            }
+            bool valid=o.contains("approach") && o.at("approach").is_array();
+            if(valid)
+                for(const auto& p:o.at("approach")) {
+                    if(!p.is_array() || p.size()<2 || !p[0].is_number() || !p[1].is_number()) {valid=false;break;}
+                    const double x=p[0].get<double>(),y=p[1].get<double>();
+                    if(!std::isfinite(x) || !std::isfinite(y)) {valid=false;break;}
+                    f.approach.push_back({x,y});
+                }
+            if(valid && f.approach.size()>=2) c.others.push_back(std::move(f));
+        }
+    return c;
+}
+
+// The game's state for each conflict flow's traffic light from the entry with its key (the topic's
+// latest message, as join_semaphores); flows without one become unknown.
+inline void join_conflict_signals(std::vector<Conflict>& conflicts,const std::vector<SemaphoreEntry>& entries) {
+    for(auto& c:conflicts)
+        for(auto& f:c.others) {
+            f.signal_known=false;f.signal_state=0;
+            if(!f.signal) continue;
+            for(const auto& e:entries)
+                if(e.prefab_uid==f.signal_prefab_uid && e.number==f.signal_number) {f.signal_known=true;f.signal_state=e.state;break;}
+        }
 }
 
 // The route file (map_lane_provider's <out>.route.json) as the route's end: goal when present,
