@@ -20,6 +20,7 @@ cmake = "*"
 ninja = "*"
 pkg-config = "*"
 ros-jazzy-behaviortree-cpp = ">=4.10.0,<5"
+onnxruntime-cpp = { version = "1.32.*", build = "*cpu" }
 
 [activation]
 # Overlay (when built) and the shared DDS profile for every process, not only launch files.

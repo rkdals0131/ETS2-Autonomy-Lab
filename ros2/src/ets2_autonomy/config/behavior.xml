@@ -33,7 +33,19 @@
           <StopNotNear for="route"/>
           <ChangeLane name="Change lane (route)" side="{exit}" reason="route"/>
         </ReactiveSequence>
+        <!-- The learned tactical policy (planner parameter policy, docs/38), only while it commands
+             (policy:=command): the side its last decision (once a second) wants, a lane change of its
+             own, automatic whatever overtake_policy says. It fails without a valid decision or when
+             the policy wants no side, and Keep lane takes over; Overtake and Keep right are skipped
+             while it commands. With the policy off or in shadow this branch always fails. -->
+        <ReactiveSequence name="Policy">
+          <PolicyCommands/>
+          <PolicyWants side="{policy_side}"/>
+          <StopNotNear for="policy"/>
+          <ChangeLane name="Change lane (policy)" side="{policy_side}" reason="policy"/>
+        </ReactiveSequence>
         <ReactiveSequence name="Overtake">
+          <Inverter name="Rules decide (overtake)"><PolicyCommands/></Inverter>
           <SlowLead/>
           <LaneFree side="-1"/>
           <StopNotNear for="overtake"/>
@@ -49,6 +61,7 @@
              it within 150 m, for 6 s (planner parameters keep_right_range_m, keep_right_hold_s),
              not against the route. The same policy as overtaking (confirm: proposed only). -->
         <ReactiveSequence name="Keep right">
+          <Inverter name="Rules decide (keep right)"><PolicyCommands/></Inverter>
           <KeepRightReady route_range_m="1500"/>
           <StopNotNear for="keep right"/>
           <ReactiveFallback name="Keep right policy">

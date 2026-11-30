@@ -52,6 +52,12 @@ struct Context {
     DestinationStopSettings destination_settings;
     DestinationStopDecision destination_stop;
     bool destination_stops=false;
+    // The learned tactical policy (docs/38, planning/policy_decision.hpp): "off", "shadow" (it
+    // decides and is compared; the tree commands as without it) or "command" (the Policy branch
+    // takes the place of Overtake and Keep right). The last decision's wanted side (-1, 0, 1) and
+    // whether it is valid (the model ran); held between decisions.
+    std::string policy="off";
+    int policy_side=0;bool policy_ready=false;
 
     void begin() {want_side=0;want_reason.clear();decision.clear();}
     void end() {
@@ -259,6 +265,16 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
             c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: stopping at "+(stop.reason==1?"a traffic light":stop.reason==2?"a barrier":"the destination");
         return ok(!blocked);
     },{BT::InputPort<std::string>("for")});
+    // The learned policy (docs/38): PolicyCommands holds while it commands (the Overtake and Keep
+    // right branches are skipped under an Inverter of it); PolicyWants holds when its last valid
+    // decision wants a side, which it puts on side. With the policy off neither ever holds, and the
+    // tree is as without them.
+    f.registerSimpleCondition("PolicyCommands",[&c,ok](BT::TreeNode&) {return ok(c.policy=="command");});
+    f.registerSimpleCondition("PolicyWants",[&c,ok](BT::TreeNode& n) {
+        const bool wants=c.policy=="command" && c.policy_ready && c.policy_side!=0;
+        if(wants) n.setOutput("side",c.policy_side);
+        return ok(wants);
+    },{BT::OutputPort<int>("side")});
 }
 
 } // namespace planning

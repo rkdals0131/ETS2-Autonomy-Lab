@@ -27,6 +27,11 @@ LOG_ROOT = BRIDGE_ROOT / "recordings" / "logs"
 # The launcher's own remembered choices (the assistance switches), next to bridge.local.json but
 # apart from it: the relay reads that file and rejects keys it does not know. Git-ignored (*.local.json).
 CHOICES = BRIDGE_ROOT / "config" / "launcher.local.json"
+# The learned tactical policy's model (docs/38) for the planner's policy switch: off, shadow
+# (decides beside the behavior tree and is compared, the tree commands) or command (its lane
+# changes replace overtaking and keep right). Without the file the switch is disabled.
+POLICY_MODEL = PROJECT_ROOT / "apps" / "learn" / "models" / "policy-lane.onnx"
+POLICY_NAMES = {"off": "끔", "shadow": "그림자", "command": "지휘"}
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
@@ -152,15 +157,18 @@ def remove_stale_shm(directory):
 
 
 def load_assist_choices(path=None):
-    """The assistance switches as last chosen: stops (traffic lights, barriers, destination) and
-    automatic overtaking and keep right. Both off without a readable file."""
-    choices = {"stops": False, "overtake_auto": False}
+    """The assistance switches as last chosen: stops (traffic lights, barriers, destination),
+    automatic overtaking and keep right, and the learned policy (off, shadow, command). Off without
+    a readable file; a value of the wrong kind is off."""
+    choices = {"stops": False, "overtake_auto": False, "policy": "off"}
     try:
         data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            for name in choices:
+            for name in ("stops", "overtake_auto"):
                 if isinstance(data.get(name), bool):
                     choices[name] = data[name]
+            if data.get("policy") in POLICY_NAMES:
+                choices["policy"] = data["policy"]
     except (OSError, ValueError):
         pass
     return choices
@@ -171,7 +179,9 @@ def save_assist_choices(choices, path=None):
     try:
         path = Path(path or CHOICES)
         temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(json.dumps({"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto"))}),
+        policy = choices.get("policy") if choices.get("policy") in POLICY_NAMES else "off"
+        temporary.write_text(json.dumps({"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto")),
+                                         "policy": policy}),
                              encoding="utf-8")
         os.replace(temporary, path)
         return ""
@@ -179,10 +189,11 @@ def save_assist_choices(choices, path=None):
         return str(error)
 
 
-def planner_command(path_file, choices, stop_event=None):
-    """The planner's command line: the lane file, commanding the turn signal, and the two switches
+def planner_command(path_file, choices, stop_event=None, policy_model=None):
+    """The planner's command line: the lane file, commanding the turn signal, and the switches
     (stops: signals, barriers and destination stops on; overtake_auto: overtake_policy auto, which
-    also changes back to the right lane by itself)."""
+    also changes back to the right lane by itself; policy shadow or command with the model file,
+    only when that file exists)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
@@ -191,13 +202,22 @@ def planner_command(path_file, choices, stop_event=None):
         command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true"]
     if choices.get("overtake_auto"):
         command += ["-p", "overtake_policy:=auto"]
+    model = Path(policy_model or POLICY_MODEL)
+    if choices.get("policy") in ("shadow", "command") and model.is_file():
+        command += ["-p", "policy:=" + choices["policy"], "-p", "policy_model:=" + str(model)]
     return command
 
 
-def describe_assist_choices(choices):
-    """One Korean phrase for the log: what the switches are now."""
-    return (f"신호·차단기·목적지 정지 {'켬' if choices.get('stops') else '끔'}, "
+def describe_assist_choices(choices, policy_model=None):
+    """One Korean phrase for the log: what the switches are now (the policy only when not off)."""
+    text = (f"신호·차단기·목적지 정지 {'켬' if choices.get('stops') else '끔'}, "
             f"추월·복귀 자동 {'켬' if choices.get('overtake_auto') else '끔'}")
+    policy = choices.get("policy", "off")
+    if policy in ("shadow", "command"):
+        text += f", 학습 정책 {POLICY_NAMES[policy]}"
+        if not Path(policy_model or POLICY_MODEL).is_file():
+            text += "(모델 파일이 없어 끈 채로 띄움)"
+    return text
 
 
 def foxglove_listening():
@@ -496,17 +516,18 @@ class Controller:
             self.planner_stop_event.close()
         self.planner = self.planner_stop_event = None
 
-    def _apply_assist_choices(self, stops, overtake_auto):
+    def _apply_assist_choices(self, stops, overtake_auto, policy="off"):
         """The assistance switches: remembered for the next launcher run, and while the assistance
         runs, the planner alone restarts with them (drive_speed, the provider and the relay go on).
         A planner started with the stops off cancels a stop the previous one left in drive_speed."""
-        self.assist_choices = {"stops": bool(stops), "overtake_auto": bool(overtake_auto)}
+        self.assist_choices = {"stops": bool(stops), "overtake_auto": bool(overtake_auto),
+                               "policy": policy if policy in POLICY_NAMES else "off"}
         error = save_assist_choices(self.assist_choices)
         what = describe_assist_choices(self.assist_choices)
         if self.planner_path and self.job:  # the assistance was started (also when the planner exited since)
             self._stop_planner()
             self._spawn_planner()
-            line = f"판단: {what}으로 판단 노드를 다시 시작했습니다."
+            line = f"판단: {what}. 판단 노드를 다시 시작했습니다."
         else:
             line = f"판단: {what}. 주행 보조가 켜질 때 적용합니다."
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
@@ -712,7 +733,8 @@ class Controller:
                         self.sensor_tries = 0
                         self.update(sensors=dict(self.sensors))
                     elif action == "assist_choices":
-                        self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False))
+                        self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False),
+                                                   values.get("policy", "off"))
                     elif action in ("record_start", "record_stop"):
                         self._record(action, values.get("profile", "state"))
                 except queue.Empty:
@@ -835,15 +857,28 @@ def show_window(controller):
     # while it runs restarts only the planner.
     choices = controller.assist_choices
     stops, overtake = tk.BooleanVar(value=choices["stops"]), tk.BooleanVar(value=choices["overtake_auto"])
+    policy = tk.StringVar(value=choices.get("policy", "off"))
     key("판단")
     choice_frame = ttk.Frame(frame)
     choice_frame.grid(row=row, column=1, sticky="w")
     def choices_changed():
-        controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get())
+        controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get(), policy=policy.get())
     choice_checks = [ttk.Checkbutton(choice_frame, text=text, variable=variable, command=choices_changed)
                      for text, variable in (("신호·차단기·목적지에서 정지", stops), ("추월·복귀 자동", overtake))]
     for check in choice_checks:
         check.pack(side="left", padx=(0, 16))
+    row += 1
+    # The learned policy (docs/38): off, shadow (recorded and compared with the tree), command (its
+    # lane changes instead of overtaking and keep right). Disabled while the model file is missing.
+    policy_frame = ttk.Frame(frame)
+    policy_frame.grid(row=row, column=1, sticky="w")
+    ttk.Label(policy_frame, text="학습 정책").pack(side="left", padx=(0, 10))
+    policy_buttons = [ttk.Radiobutton(policy_frame, text=POLICY_NAMES[name], value=name, variable=policy, command=choices_changed)
+                      for name in POLICY_NAMES]
+    for button in policy_buttons:
+        button.pack(side="left", padx=(0, 10))
+    policy_note = ttk.Label(policy_frame, style="Note.TLabel")
+    policy_note.pack(side="left", padx=(6, 0))
     row += 1
     rule()
 
@@ -949,6 +984,10 @@ def show_window(controller):
             put(check, state="disabled" if closing or missing else "normal")
         for check in choice_checks:
             put(check, state="disabled" if closing or phase == "stopping" else "normal")
+        model_found = POLICY_MODEL.is_file()
+        for button in policy_buttons:
+            put(button, state="disabled" if closing or phase == "stopping" or not model_found else "normal")
+        put(policy_note, text="" if model_found else "모델 파일 없음(apps/learn/models/policy-lane.onnx)")
         wanted, applied = state["sensors"], sensors.get("enabled")
         if missing:
             truck = sensors.get("reason", "").split("current ")[-1].split(";")[0]

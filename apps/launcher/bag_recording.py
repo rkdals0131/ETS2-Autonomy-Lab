@@ -16,7 +16,7 @@ STATE_TOPICS = [
     "/ets2/ground_truth/ego/pose", "/ets2/imu/data_raw", "/ets2/wheels/state",
     "/ets2/wheels/odometry", "/ets2/gnss/fix", "/ets2/sensors/config", "/diagnostics",
     "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan", "/ets2/hud/markers", "/ets2/overlay/path", "/ets2/overlay/style",
-    "/ets2/ground_truth/traffic", "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop",
+    "/ets2/ground_truth/traffic", "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",
     "/ets2/ground_truth/trailer/pose",
 ]
 # rosbag2 closes its MCAP (metadata.yaml, index) only on CTRL_C; CTRL_BREAK and

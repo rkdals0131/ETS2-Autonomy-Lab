@@ -15,8 +15,14 @@
 // the lane file): decided every tick and shown in the status; with signals:=true, barriers:=true,
 // destination_stop:=true (each default false) the nearest stop of the kinds turned on is published
 // on /ets2/planning/stop (StopPoint) for drive_speed.
+// The learned tactical policy (docs/38, planning/policy_*.hpp): policy:=shadow runs the ONNX model
+// policy_model once a second beside the tree and records each decision on /ets2/planning/policy
+// (std_msgs/String, one JSON object) with the side the tree wanted; policy:=command lets its
+// decisions take the place of the Overtake and Keep right branches (and implies command:=true).
+// A model that does not load or run leaves the policy off and the status says why.
 #include "control/drive_session.hpp"
 #include "planning/behavior.hpp"
+#include "planning/policy_model.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
 #include <ets2_msgs/msg/assist_state.hpp>
@@ -29,6 +35,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/int8.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <nlohmann/json.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <filesystem>
@@ -77,7 +84,7 @@ int main(int argc,char** argv) {
         auto node=std::make_shared<rclcpp::Node>("ets2_planner");
         const auto tree_file=node->declare_parameter<std::string>("tree",ament_index_cpp::get_package_share_directory("ets2_autonomy")+"/config/behavior.xml");
         const auto path_file=node->declare_parameter<std::string>("path_file","");
-        const bool command=node->declare_parameter("command",false);
+        bool command=node->declare_parameter("command",false);
         planning::Context c;
         c.overtake_policy=node->declare_parameter<std::string>("overtake_policy","confirm");
         if(c.overtake_policy!="auto" && c.overtake_policy!="confirm") throw std::runtime_error("overtake_policy must be auto or confirm");
@@ -114,17 +121,45 @@ int main(int argc,char** argv) {
         c.keep_right.hold_s=node->declare_parameter("keep_right_hold_s",c.keep_right.hold_s);
         if(!std::isfinite(c.keep_right.range_m) || c.keep_right.range_m<0 || !std::isfinite(c.keep_right.hold_s) || c.keep_right.hold_s<0)
             throw std::runtime_error("keep_right_range_m and keep_right_hold_s must be finite and nonnegative");
+        // The learned policy (docs/38): off (default), shadow or command; the model file; the action
+        // set given to the model (lane: actions 3-6 masked; all: they are recorded, never applied).
+        // policy_time_gap_s: drive_speed's following_time_s (AssistState does not carry it);
+        // policy_cruise_max_kmh: the set speed's ceiling without a speed limit.
+        c.policy=node->declare_parameter<std::string>("policy","off");
+        if(c.policy!="off" && c.policy!="shadow" && c.policy!="command") throw std::runtime_error("policy must be off, shadow or command");
+        const auto policy_model=node->declare_parameter<std::string>("policy_model","");
+        const auto policy_actions=planning::policy::action_set_from(node->declare_parameter<std::string>("policy_actions","lane"));
+        if(!policy_actions) throw std::runtime_error("policy_actions must be lane or all");
+        const double policy_time_gap_s=node->declare_parameter("policy_time_gap_s",1.3);
+        const double policy_cruise_max_mps=node->declare_parameter("policy_cruise_max_kmh",100.0)/3.6;
+        if(!std::isfinite(policy_time_gap_s) || policy_time_gap_s<=0 || !std::isfinite(policy_cruise_max_mps) || policy_cruise_max_mps<=0)
+            throw std::runtime_error("policy_time_gap_s and policy_cruise_max_kmh must be finite and positive");
+        // Commanding, its lane changes go out as the planner's turn signal.
+        if(c.policy=="command") command=true;
+        planning::policy::Model model;
+        planning::policy::Decisions decisions;
+        decisions.action_set=*policy_actions;
+        if(c.policy!="off") {
+            if(model.load(policy_model))
+                std::cout<<"Policy ("<<c.policy<<"): "<<policy_model<<", action set "<<(model.action_set().empty()?"?":model.action_set())
+                         <<", given "<<(*policy_actions==planning::policy::ActionSet::Lane?"lane":"all")<<" -> /ets2/planning/policy"<<std::endl;
+            else std::cout<<"Policy ("<<c.policy<<") unavailable: "<<model.error()<<" (the tree decides alone)"<<std::endl;
+        }
+        const planning::policy::ModelFunction run_model=[&model](const float* obs,const float* mask) {return model.run(obs,mask);};
         const auto started=Clock::now();
         const auto seconds=[&](Clock::time_point t) {return std::chrono::duration<double>(t-started).count();};
         // GT adapter: messages into the world model, each with its arrival time for staleness.
         ets2_msgs::msg::AssistState::SharedPtr assist;Clock::time_point assist_time{},pose_time{},traffic_time{},blocked_time{},trailer_time{};
         int last_signal=0;
+        // The road's speed limit (PowertrainState, 0 none, NaN unknown) for the policy's observation.
+        double speed_limit=NAN;Clock::time_point speed_limit_time{};
         auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),
             [&](ets2_msgs::msg::AssistState::SharedPtr m){assist=std::move(m);assist_time=Clock::now();});
         auto ps=node->create_subscription<ets2_msgs::msg::PowertrainState>("/ets2/vehicle/powertrain",rclcpp::QoS(1),[&](ets2_msgs::msg::PowertrainState::SharedPtr m) {
             const int signal=m->turn_signal_left!=m->turn_signal_right?(m->turn_signal_left?-1:1):0;
             if(signal!=last_signal) {last_signal=signal;c.signal_since=seconds(Clock::now());}
             c.w.signal=signal;
+            speed_limit=m->speed_limit_mps;speed_limit_time=Clock::now();
         });
         auto vs=node->create_subscription<ets2_msgs::msg::VehicleState>("/ets2/vehicle/state",rclcpp::QoS(1),
             [&](ets2_msgs::msg::VehicleState::SharedPtr m){c.w.speed=m->speed_mps;});
@@ -170,6 +205,7 @@ int main(int argc,char** argv) {
         auto status=node->create_publisher<ets2_msgs::msg::BehaviorStatus>("/ets2/planning/behavior",rclcpp::QoS(1));
         auto stop_point=node->create_publisher<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1));
         auto turn_signal=node->create_publisher<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1));
+        auto policy_record=node->create_publisher<std_msgs::msg::String>("/ets2/planning/policy",rclcpp::QoS(10));
 
         BT::BehaviorTreeFactory factory;
         planning::register_nodes(factory,c);
@@ -185,7 +221,8 @@ int main(int argc,char** argv) {
                  <<"; stops -> /ets2/planning/stop: traffic lights "<<(c.signals?"on":"shown only")<<", barriers "<<(c.barriers?"on":"shown only")
                  <<", destination "<<(c.destination_stops?"on":"shown only")<<std::endl;
 
-        auto next_lanes=Clock::now();std::string last_decision;
+        auto next_lanes=Clock::now();std::string last_decision,last_policy_error;
+        planning::policy::LaneFileFacts lane_facts;
         auto timer=node->create_wall_timer(100ms,[&] {
             const auto now=Clock::now();
             auto& w=c.w;
@@ -210,9 +247,11 @@ int main(int argc,char** argv) {
                 w.lane=read_lane(path_file);w.left=read_lane(side_file(path_file,"left"));w.right=read_lane(side_file(path_file,"right"));
                 w.route.clear();w.lights.clear();w.left_lights.clear();w.right_lights.clear();
                 w.barriers.clear();w.left_barriers.clear();w.right_barriers.clear();w.lane_end_reason.clear();
+                lane_facts={};
                 try {
                     std::ifstream input(path_file);
                     const auto data=nlohmann::json::parse(input);
+                    lane_facts=planning::policy::lane_file_facts(data);
                     if(data.contains("end_reason") && data.at("end_reason").is_string()) w.lane_end_reason=data.at("end_reason").get<std::string>();
                     for(const auto& e:data.value("events",nlohmann::json::array())) {
                         if(e.value("type","")=="route_lane_mismatch")
@@ -250,9 +289,27 @@ int main(int argc,char** argv) {
             w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
             planning::join_semaphores(w.lights,semaphores);
             planning::join_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m);
+            // The policy's decision (once a second), before the tree that acts on it.
+            if(c.policy!="off") {
+                planning::policy::ObservationExtras extras;
+                const auto lanes=planning::policy::lane_numbers(lane_facts,w);
+                extras.lane_index=lanes.index;extras.lane_count=lanes.count;
+                extras.time_gap_s=policy_time_gap_s;
+                const double limit=now-speed_limit_time<=1s && std::isfinite(speed_limit) && speed_limit>0?speed_limit:0;
+                extras.speed_limit_mps=limit;
+                extras.set_speed_ceiling_mps=planning::policy::set_speed_ceiling(limit,policy_cruise_max_mps);
+                extras.lane_end_m=planning::policy::lane_end_distance(lane_facts,w);
+                decisions.before_tick(c,extras,run_model);
+            }
             c.begin();recorder.seen.clear();
             tree.tickOnce();
             c.end();
+            if(auto record=decisions.after_tick(c)) {
+                std_msgs::msg::String text;text.data=planning::policy::record_json(*record,decisions).dump();
+                policy_record->publish(text);
+                if(!record->output.ok && record->output.error!=last_policy_error) std::cout<<"Policy unavailable: "<<record->output.error<<std::endl;
+                last_policy_error=record->output.ok?"":record->output.error;
+            }
             message.header.stamp=node->now();message.header.frame_id="";
             message.node_status.assign(nodes.size(),0);
             for(size_t i=0;i<nodes.size();++i) {
@@ -261,6 +318,8 @@ int main(int argc,char** argv) {
                 message.node_status[i]=s==BT::NodeStatus::RUNNING?1:s==BT::NodeStatus::SUCCESS?2:s==BT::NodeStatus::FAILURE?3:0;
             }
             message.fsm_active=c.fsm.state();message.fsm_note=c.fsm.note();message.decision=c.decision;
+            // The policy's running counts (or why it is unavailable) after the decision words.
+            if(const auto policy=decisions.status(c.policy);!policy.empty()) message.decision+=(message.decision.empty()?"":"; ")+policy;
             status->publish(message);
             if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(planning::turn_signal(c));turn_signal->publish(wanted);}
             auto stop=planning::stop_output(c);
