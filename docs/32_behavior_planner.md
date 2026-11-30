@@ -124,3 +124,5 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 2. **추월 정책:** planner 파라미터 `overtake_policy`(`confirm` 기본, `auto`)로 넣었습니다(✔ 단위 테스트). 게임에서는 지휘 모드와 함께 시험합니다.
 3. **WorldModel 메시지:** 세계 모델을 토픽으로 내서 인지 노드가 채울 수 있게 합니다.
 4. **AEB와 최소위험 정지:** 라이다와 GT를 합친 OGM으로 경로 위 장애물을 봅니다(5단계).
+5. **학습형 판단 계층(2026-11-30 결정, [01 G4](01_requirements_and_decisions.md)):** 긴급·보조 꺼짐·운전자 깜빡이 가지는 규칙으로 남기고 나머지를 학습 정책으로 바꾸는 구성을 조사했습니다([33](33_learned_planner_research.md), 추천 단계).
+6. **신호등·차단기 상태:** 게임 메모리에서 읽어 세계 모델에 넣습니다([34](34_game_traffic_state.md)).
