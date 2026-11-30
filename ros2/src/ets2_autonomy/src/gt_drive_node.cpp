@@ -411,7 +411,13 @@ int main(int argc,char** argv) {
             // truck's place on it (the rear point), then the gap (lane_gap.hpp: front and rear from
             // the rear point, the trailer included).
             const int signal=frame.powertrain && now-frame.powertrain_time<=1s && frame.powertrain->turn_signal_left!=frame.powertrain->turn_signal_right?(frame.powertrain->turn_signal_left?-1:1):0;
-            std::unique_ptr<LanePath> target;LateralController::Output to{};double target_rear_x=0;
+            // Who set the lever, before the request reads it: a lever change that follows the
+            // assistance's own press (turn_signals.update below, in an earlier frame) is its own
+            // from this first frame, so its 3 s apply (observe() does nothing for an unchanged lever).
+            if(const auto lever=signal_lever(frame,now)) turn_signals.observe(signal_t(now),*lever);
+            // The merge a start would plan (the same as change.start below), and whether the target
+            // lane stays one lane over along it (lane_along: the stretch the merge takes).
+            std::unique_ptr<LanePath> target;LateralController::Output to{};double target_rear_x=0;LaneMerge planned{};
             const auto change=lane_change.update(signal,now,cruise_engage && lcc,lcc_state==Lcc::Active && lane && lane_side==0 && was_on_lane,turn_signals.by==2,
                 [&](int side) {
                     target=read_lane(side);
@@ -420,7 +426,8 @@ int main(int argc,char** argv) {
                     if(!target) return LaneChangeRequest::Target{};
                     to=LateralController::update(*target,x,y,frame.ego_yaw,frame.vehicle->speed_mps,axles.wheelbase(),lateral_settings(*settings));
                     target_rear_x=axles.rear_x;
-                    return LaneChangeRequest::Target{true,to.offset,target->width};
+                    planned=LaneMerge::start(to.s,to.offset,to.heading_error,frame.vehicle->speed_mps,settings->lane_change_lateral_acceleration_mps2,settings->lane_change_min_s);
+                    return LaneChangeRequest::Target{true,to.offset,target->width,lane_along(*lane,*target,to.s,planned.length,side)};
                 },
                 [&] {
                     return lane_gap(frame.actors,*target,to.s,frame.front_axle+settings->front_overhang_m-target_rear_x,(now-frame.trailer_time<=200ms?15.0:3.0),
@@ -429,7 +436,7 @@ int main(int argc,char** argv) {
             if(change.withdrawn) std::cout<<"Lane change request withdrawn"<<std::endl;
             if(change.wait_changed) std::cout<<"Lane change to the "<<(lane_change.request<0?"left":"right")<<" waits: "<<lane_change.waiting<<std::endl;
             if(change.start) {
-                merge=LaneMerge::start(to.s,to.offset,to.heading_error,frame.vehicle->speed_mps,settings->lane_change_lateral_acceleration_mps2,settings->lane_change_min_s);
+                merge=planned;
                 lane=std::move(target);lane_side=lane_change.changing;
                 std::cout<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"<<std::endl;
             }

@@ -8,7 +8,10 @@
 #include "control/lane_change_request.hpp"
 #include "control/lane_merge.hpp"
 #include "control/lcc_state.hpp"
+#include "control/turn_signal.hpp"
 #include <gtest/gtest.h>
+#include <functional>
+#include <numbers>
 #include <optional>
 #include <random>
 #include <vector>
@@ -265,4 +268,90 @@ TEST(LaneChangeRequest,DoneOrInterruptedWithLccAndTheMerge) {
     off.frame(1.4,off.merge->at(1.4).offset+2,false);
     EXPECT_EQ(off.lcc.state,Lcc::Search);
     EXPECT_EQ(off.ended.side,-1);EXPECT_TRUE(off.ended.interrupted);
+}
+
+// Bug A (2026-12-01 02:30:43): the planner wanted right, drive_speed pressed the lever, the game
+// showed it three frames later, and in that frame the request was checked with the attribution
+// of the frame before (off), so the assistance's own signal read as the driver's and the change
+// started at once. gt_drive_node.cpp now observes the lever before the request: the frames below
+// run in the node's order (observe, request, then the press for the planner's wish).
+TEST(LaneChangeRequest,OwnSignalIsOwnFromTheFrameTheLeverChanges) {
+    struct Result {Clock::time_point on{},started{};std::string waited;int by_at_start=0;};
+    const auto run=[](bool observe_first) {
+        TurnSignalControl signals;LaneChangeRequest change;int lever=0;Result r;bool on=false,started=false;
+        const LaneChangeRequest::Target beside{true,3.5,3.5};
+        for(int i=0;i<300 && !started;++i) {                            // 50 Hz frames
+            const auto now=t0+i*20ms;const double t=i*.02;
+            if(i==3) lever=1;                                           // the press of frame 0 shows in frame 3
+            if(lever && !on) {on=true;r.on=now;}
+            if(observe_first) signals.observe(t,lever);
+            const auto e=change.update(lever,now,true,true,signals.by==2,[&](int){return beside;},[]{return LaneGap{};});
+            if(change.waiting.size()) r.waited=change.waiting;
+            if(e.start) {started=true;r.started=now;}
+            signals.update(t,1,lever);                                  // the planner wants right from frame 0
+            if(e.start) r.by_at_start=signals.by;
+        }
+        return r;
+    };
+    const auto fixed=run(true);
+    EXPECT_EQ(fixed.waited,"turn signal on for 3 s");
+    EXPECT_EQ(fixed.started-fixed.on,3s);                               // its own 3 s from the lever's frame
+    // The order before: started in the lever's frame, then attributed to the assistance (the
+    // recording's AssistState: lane_change_active 1 with turn_signal_by 2 in the same message).
+    const auto before=run(false);
+    EXPECT_EQ(before.started,before.on);
+    EXPECT_EQ(before.by_at_start,2);
+}
+
+namespace {
+// A lane along x, 1 m apart, from x0 to x1 at y(x).
+LanePath lane_on(const std::function<double(double)>& y,double x0=-100,double x1=600,double width=4.5) {
+    std::vector<std::array<double,2>> xy;
+    for(double x=x0;x<=x1;x+=1) xy.push_back({x,y(x)});
+    return LanePath(xy,width);
+}
+} // namespace
+
+// Problem C (2026-12-01 02:31:21): the driver signalled right into an exit lane already splitting
+// off at 7.2 degrees, 3.17 m beside (lane 4.5 m); the merge planned 207 m while the lane went
+// away. Before a start the target is sampled against the followed lane over the merge's stretch.
+TEST(LaneChangeRequest,TargetLaneMustStayBesideOverTheMerge) {
+    const auto followed=lane_on([](double){return 0.0;});
+    // The recording's merge: 3.17 m off the target, heading 7.2 degrees against it, 23.7 m/s,
+    // drive_speed's lane change settings (0.9 m/s^2, 4 s): about 207 m.
+    const double split=7.2*std::numbers::pi/180;
+    const auto merge=LaneMerge::start(100,3.17,split,23.7,.9,4);
+    EXPECT_NEAR(merge.length,207,3);
+    // Splitting off from x = 0 at 7.2 degrees: one lane over at the start, 7.2 m (1.6 widths)
+    // away 32 m later.
+    const auto exit=lane_on([&](double x){return -3.17-std::tan(split)*x;},0);
+    EXPECT_EQ(lane_along(followed,exit,0,merge.length,1),LaneAlong::Leaves);
+    EXPECT_EQ(lane_along(followed,exit,0,25,1),LaneAlong::Beside);         // a short stretch still beside
+    // Parallel, one lane to the right (and to the left).
+    const auto right=lane_on([](double){return -4.5;}),left=lane_on([](double){return 4.5;});
+    const auto parallel=LaneMerge::start(100,4.5,0,23.7,.9,4).length;
+    EXPECT_EQ(lane_along(followed,right,100,parallel,1),LaneAlong::Beside);
+    EXPECT_EQ(lane_along(followed,left,100,parallel,-1),LaneAlong::Beside);
+    EXPECT_EQ(lane_along(followed,left,100,parallel,1),LaneAlong::Merges); // the wrong side
+    // An on-ramp lane that ends by joining ours: 4.5 m right until x = 60, then over 120 m into
+    // our lane (the recording's first change at 02:30:43 went into such a lane: the truck was back
+    // on its own lane after it). From x = 0 (s 100): joins within the merge.
+    const auto ramp=lane_on([](double x){return x<60?-4.5:x<180?-4.5*(180-x)/120:0.0;});
+    EXPECT_GT(parallel,120);
+    EXPECT_EQ(lane_along(followed,ramp,100,parallel,1),LaneAlong::Merges);
+    EXPECT_EQ(lane_along(followed,ramp,0,parallel,1),LaneAlong::Beside);    // from x = -100: done before it bends in
+    // A target lane that ends 60 m ahead; our own lane ending instead is no reason.
+    const auto ending=lane_on([](double){return -4.5;},-100,60);
+    EXPECT_EQ(lane_along(followed,ending,100,parallel,1),LaneAlong::Ends);
+    const auto short_followed=lane_on([](double){return 0.0;},-100,60);
+    EXPECT_EQ(lane_along(short_followed,right,100,parallel,1),LaneAlong::Beside);
+    // The request waits with the reason (and never asks for the gap); the driver's signal too.
+    After a;Frame f;f.signal=1;f.target={true,3.17,4.5,LaneAlong::Leaves};
+    a.frame(f,t0,true,true,true,207);
+    EXPECT_EQ(a.change.waiting,"that lane leaves this one within the lane change");
+    EXPECT_EQ(a.change.changing,0);EXPECT_EQ(a.gaps,0);
+    f.target.along=LaneAlong::Merges;a.frame(f,t0+20ms,true,true,true,207);
+    EXPECT_EQ(a.change.waiting,"that lane merges with this one within the lane change");
+    f.target.along=LaneAlong::Beside;a.frame(f,t0+40ms,true,true,true,207);
+    EXPECT_EQ(a.change.changing,1);
 }

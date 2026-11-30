@@ -136,6 +136,7 @@ int main(int argc,char** argv) {
             throw std::runtime_error("policy_time_gap_s and policy_cruise_max_kmh must be finite and positive");
         // Commanding, its lane changes go out as the planner's turn signal.
         if(c.policy=="command") command=true;
+        c.commands_signal=command;
         planning::policy::Model model;
         planning::policy::Decisions decisions;
         decisions.action_set=*policy_actions;

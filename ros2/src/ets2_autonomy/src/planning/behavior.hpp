@@ -61,14 +61,24 @@ struct Context {
     // When the state machine entered WaitGap (World::t; NaN while it is not there), kept by end():
     // the policy mask's wait limit (docs/38, policy_io.hpp).
     double wait_gap_since=NAN;
+    // The planner commands the turn signal (planner parameter command, or policy:=command): a
+    // lever change on the side it commands, not attributed yet, is its own (DriverSignal).
+    bool commands_signal=false;
 
     void begin() {want_side=0;want_reason.clear();decision.clear();}
     void end() {
         const auto& lane=w.side(want_side==0?fsm.side():want_side);
         // The driver turning the assistance's signal off says no to its lane change.
         const bool wanted=want_side!=0 && !(want_reason!="driver" && w.signal_cancelled);
+        // Why it waits: a target lane that does not stay one lane over along the change
+        // (lane_along_problem, as drive_speed's request), else the gap.
+        std::string problem=want_side!=0 && lane?lane_along_problem(w,*lane,want_side):"";
+        if(problem.empty() && want_side!=0 && lane) problem=gap_problem(w,*lane);
         LaneChangeFsm::Input in{w.t,wanted,want_side,want_side!=0 && w.side(want_side).has_value(),
-                                want_side!=0 && lane?gap_problem(w,*lane):"",w.change_active,want_reason=="driver",signal_since,w.change_interrupted};
+                                problem,w.change_active,want_reason=="driver",signal_since,w.change_interrupted};
+        // Another lane to the same side after Done (lane_change_fsm.hpp): the lever and the truck on
+        // the planner's followed lane.
+        in.lever=w.signal;in.followed=fsm.state()==LaneChangeFsm::Done && on_followed_lane(w);
         fsm.update(in);
         if(fsm.state()!=LaneChangeFsm::WaitGap) wait_gap_since=NAN;
         else if(!std::isfinite(wait_gap_since)) wait_gap_since=w.t;
@@ -209,8 +219,11 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         if(hit) {char text[80];std::snprintf(text,sizeof text,"emergency: obstacle on the lane %.0f m ahead",c.w.blocked_m);c.decision=text;}
         return ok(hit);
     },{BT::InputPort<double>("decel_mps2"),BT::InputPort<double>("margin_m")});
+    // A lever change not attributed yet (signal_by 0: drive_speed's AssistState has not caught up
+    // with the lever) on the side the planner itself commands is its own press, not the driver's.
     f.registerSimpleCondition("DriverSignal",[&c,ok](BT::TreeNode& n) {
-        const bool driver=c.w.signal!=0 && c.w.signal_by!=2;
+        const bool own_pending=c.commands_signal && c.w.signal_by==0 && turn_signal(c)==c.w.signal;
+        const bool driver=c.w.signal!=0 && c.w.signal_by!=2 && !own_pending;
         if(driver) n.setOutput("side",c.w.signal);
         return ok(driver);
     },{BT::OutputPort<int>("side")});

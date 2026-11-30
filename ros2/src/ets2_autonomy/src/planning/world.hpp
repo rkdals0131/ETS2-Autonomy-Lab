@@ -2,11 +2,14 @@
 // The planner's view of the world (docs: plan stage 2). Filled from ground truth today
 // (planner_node.cpp's GT adapter); perception fills the same struct later, so the behavior
 // tree and the maneuver state machine never see where it came from. No ROS types here.
+#include "control/lane_change_request.hpp"
 #include "control/lane_gap.hpp"
+#include "control/lane_merge.hpp"
 #include "control/path_following.hpp"
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <vector>
@@ -225,6 +228,26 @@ inline double lead_ttc(const World& w) {
 // limit is the rear point's offset (0 to 0.5 m) further back in drive_speed.
 inline std::string gap_problem(const World& w,const LanePath& target) {
     return lane_gap(w.objects,target,target.project(w.x,w.y).s,w.gap_front_m,w.gap_rear_m,w.speed,w.z,w.grade).what();
+}
+
+// The truck on the followed lane: (x, y) within half the lane's width of it. After a lane change
+// it holds once the provider's file (read once a second) is the new lane. False without a lane.
+inline bool on_followed_lane(const World& w) {
+    return w.lane && w.lane->points.size()>=2 && w.lane->project(w.x,w.y).d<=w.lane->width/2;
+}
+
+// Why the target lane is no target because of how it runs beside the followed one ("" when it
+// stays one lane over): drive_speed's check (lane_change_request.hpp, lane_along) over the merge
+// it would plan from here (LaneMerge::start from the truck's offset and heading against the target
+// with drive_speed's default lane_change_lateral_acceleration_mps2 and lane_change_min_s,
+// parameters.hpp), so the planner shows the reason the executor's request waits for. "" without
+// a followed lane.
+inline std::string lane_along_problem(const World& w,const LanePath& target,int side,double a_max=.9,double t_min=4) {
+    if(!w.lane || w.lane->points.size()<2 || target.points.size()<2 || side==0) return "";
+    const auto p=target.project(w.x,w.y);
+    const double heading_error=std::remainder(w.yaw-target.heading(p.s),2*std::numbers::pi);
+    const auto merge=LaneMerge::start(p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min);
+    return lane_along_text(lane_along(*w.lane,target,p.s,merge.length,side));
 }
 
 // The first vehicle ahead on a lane (in it and going its way as lane_gap counts them, on the

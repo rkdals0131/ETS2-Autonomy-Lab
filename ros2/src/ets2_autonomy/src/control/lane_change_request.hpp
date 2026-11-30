@@ -9,18 +9,67 @@
 // - A change can start while LCC steers on the followed lane (the provider's file, not a side
 //   lane), with the truck on it and no change under way. It then waits, in this order, for: a
 //   lane on that side; that lane one lane over (the truck's offset from it between 0.5 and 1.6
-//   of its width, on the far side: a left lane has the truck right of it, offset < 0); the
-//   assistance's own signal on for 3 s (the driver's starts as soon as the gap allows); the gap
-//   (lane_gap.hpp).
+//   of its width, on the far side: a left lane has the truck right of it, offset < 0); that lane
+//   still one lane over all along the change (lane_along below: not leaving, merging or ending
+//   before the merge reaches its centre); the assistance's own signal on for 3 s (the driver's
+//   starts as soon as the gap allows); the gap (lane_gap.hpp).
+// - own_signal must be the attribution of this frame's lever: the caller observes the lever in
+//   its TurnSignalControl before update(), so a lever change that follows the assistance's own
+//   press is its own from the first frame (2026-12-01: checked before, it read as the driver's
+//   and the change started at once).
 // - The lever going off while a request waits withdraws it.
 // - The change runs until its merge is done or LCC stops steering. Done: the merge reached the
 //   target lane's centre while LCC steered. Interrupted: LCC stopped steering first (the driver's
 //   steering, the truck off the merge's path, LCC off); the caller resets the merge with it, so
 //   "no merge" alone does not tell the two apart.
 #include "lane_gap.hpp"
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <string>
+
+// How the target lane runs beside the followed one over a lane change: one lane over all along
+// (Beside), or it leaves (an exit lane splitting off), merges with the followed lane (a lane that
+// ends by joining ours, or ours joining it), or ends within the change.
+enum class LaneAlong {Beside,Leaves,Merges,Ends};
+inline const char* lane_along_text(LaneAlong a) {
+    switch(a) {
+    case LaneAlong::Leaves: return "that lane leaves this one within the lane change";
+    case LaneAlong::Merges: return "that lane merges with this one within the lane change";
+    case LaneAlong::Ends: return "that lane ends within the lane change";
+    default: return "";
+    }
+}
+// The target lane against the followed one over the stretch the merge takes: from the target's
+// lane distance s0 (the reference point's, where the merge starts) over length (LaneMerge's
+// length, along the target lane as the merge runs; past it the truck is on the target's centre).
+// Sampled every 5 m (at least 10 samples, both ends included): at each the target's centre point,
+// projected onto the followed lane, must have the followed lane 0.5 to 1.6 target widths away on
+// the far side (side -1: the target left, the followed lane right of it), the rule the start
+// applies to the truck. The first sample outside decides: more than 1.6 widths Leaves, less than
+// 0.5 (or on the wrong side) Merges. A sample past the target's last point: Ends. Samples whose
+// projection falls on the followed lane's last point are not compared (the followed lane ends
+// there: nothing to be beside). The check does not tell which lane bends.
+inline LaneAlong lane_along(const LanePath& followed,const LanePath& target,double s0,double length,int side) {
+    if(followed.points.size()<2 || target.points.size()<2 || !std::isfinite(s0) || !std::isfinite(length) || side==0) return LaneAlong::Beside;
+    const double step=std::min(5.0,std::max(length,0.0)/10),end=target.points.back().s,followed_end=followed.points.back().s;
+    const int n=step>0?int(std::ceil(std::max(length,0.0)/step-1e-9)):0;
+    double previous=NAN;
+    for(int i=0;i<=n;++i) {
+        const double s=std::max(0.0,s0+std::min(i*step,length));
+        if(s>end) return LaneAlong::Ends;
+        const auto c=target.at(s);
+        // The followed lane near the last sample's projection (the first: the whole lane).
+        const auto p=std::isfinite(previous)?followed.project(c.x,c.y,std::max(0.0,previous-10),previous+step+30):followed.project(c.x,c.y);
+        previous=p.s;
+        if(p.s>=followed_end-1e-6) break;
+        const double beside=-p.offset*side;   // the followed lane's centre from the target's, toward the far side
+        if(beside>=1.6*target.width) return LaneAlong::Leaves;
+        if(beside<=.5*target.width) return LaneAlong::Merges;
+    }
+    return LaneAlong::Beside;
+}
 
 struct LaneChangeRequest {
     using Clock=std::chrono::steady_clock;
@@ -30,8 +79,9 @@ struct LaneChangeRequest {
     uint64_t blocker=0;     // the vehicle in the gap while it waits for one
     int interrupted=0;      // the side of the last change if it was interrupted, 0 none; kept until the next change starts
 
-    // The target lane as the caller found it: exists, the truck's offset from it, its width.
-    struct Target {bool exists=false;double offset=0,width=0;};
+    // The target lane as the caller found it: exists, the truck's offset from it, its width, and
+    // how it runs beside the followed lane over the change (lane_along; Beside when not checked).
+    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;};
     struct Events {
         bool withdrawn=false;     // the lever went off while a request waited
         bool wait_changed=false;  // waiting has a new reason (log it)
@@ -60,6 +110,7 @@ struct LaneChangeRequest {
             const Target target=read_target(request);
             if(!target.exists) wait("no lane on that side");
             else if(!(target.offset*request>.5*target.width && target.offset*request<1.6*target.width)) wait("that lane is not beside the truck");
+            else if(target.along!=LaneAlong::Beside) wait(lane_along_text(target.along));
             else if(own_signal && now-since_<3s) wait("turn signal on for 3 s");
             else if(const auto g=gap();!g.free()) wait(lane_gap_text(g),g.id);
             else {

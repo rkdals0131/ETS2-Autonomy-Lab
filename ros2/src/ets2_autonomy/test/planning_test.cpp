@@ -3,7 +3,10 @@
 #include "control/turn_signal.hpp"
 #include "planning/behavior.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <numbers>
 #include <vector>
 
 using planning::LaneChangeFsm;
@@ -339,4 +342,188 @@ TEST(BehaviorTree,KeepRightHeldNearAStopAndByOtherLaneChanges) {
     EXPECT_EQ(p.run(100,200),-1);
     p.c.w.change_request=0;
     EXPECT_EQ(p.run(200,300),260);
+}
+
+// Bug B (2026-12-01 02:30:49-02:31:21): a reason other than the driver's signal that still wants
+// the same side after a change (the route two lanes over) starts over once the truck follows the
+// new lane and the lever is off; the driver's signal holds Done while it stays on.
+TEST(LaneChangeFsm,AnotherLaneToTheSameSideForANonDriverReason) {
+    LaneChangeFsm fsm;
+    const auto route=[](double t,int active=0) {auto i=in(t,true,1,active);i.driver=false;return i;};
+    fsm.update(route(0));fsm.update(route(3));
+    EXPECT_EQ(fsm.update(route(4,1)),LaneChangeFsm::Execute);
+    EXPECT_EQ(fsm.update(route(9)),LaneChangeFsm::Done);
+    EXPECT_EQ(fsm.note(),"in the new lane");
+    // The planner's lane is still the old one (the truck not on it): Done.
+    auto r=route(9.5);r.lever=1;
+    EXPECT_EQ(fsm.update(r),LaneChangeFsm::Done);EXPECT_EQ(fsm.note(),"in the new lane");
+    // On the new lane, the lever still on: Done until it is off.
+    r=route(10);r.lever=1;r.followed=true;
+    EXPECT_EQ(fsm.update(r),LaneChangeFsm::Done);
+    EXPECT_EQ(fsm.note(),"another lane to the right is needed: turn signal off first");
+    // Off: signalling again, a full 3 s from now.
+    r=route(10.5);r.followed=true;
+    EXPECT_EQ(fsm.update(r),LaneChangeFsm::Signal);
+    EXPECT_EQ(fsm.note(),"another lane to the right is needed: signalling");
+    EXPECT_EQ(fsm.update(route(13.4)),LaneChangeFsm::Signal);
+    EXPECT_EQ(fsm.update(route(13.5)),LaneChangeFsm::WaitGap);
+    EXPECT_EQ(fsm.note(),"gap free");
+    // The driver's signal: Done held while it stays on, on the new lane and whatever the lever.
+    LaneChangeFsm driver;
+    driver.update(in(0,true,1));driver.update(in(3,true,1));driver.update(in(4,true,1,1));
+    EXPECT_EQ(driver.update(in(9,true,1)),LaneChangeFsm::Done);
+    auto d=in(10,true,1);d.followed=true;d.lever=0;
+    EXPECT_EQ(driver.update(d),LaneChangeFsm::Done);
+    EXPECT_EQ(driver.note(),"in the new lane");
+    // The other side wanted after a non-driver change: Done holds as before (no new start).
+    LaneChangeFsm other;
+    other.update(route(0));other.update(route(3));other.update(route(4,1));other.update(route(9));
+    auto o=in(10,true,-1);o.driver=false;o.followed=true;
+    EXPECT_EQ(other.update(o),LaneChangeFsm::Done);
+}
+
+namespace {
+// Lanes 4.5 m wide along x: rank 0 at y = 0, 1 at y = -4.5, 2 at y = -9 (ranked from the left).
+LanePath rank_lane(int rank) {
+    std::vector<std::array<double,2>> xy;
+    for(double x=-300;x<=3000;x+=5) xy.push_back({x,-4.5*rank});
+    return LanePath(xy,4.5);
+}
+// The planner commanding the turn signal over the real tree, and drive_speed as gt_drive_node.cpp
+// runs it: TurnSignalControl presses for the planner's wish (the lever follows at the next tick),
+// the lever observed before LaneChangeRequest (its own signal 3 s), a change that takes 5 s; the
+// planner sees drive_speed's attribution one tick late (AssistState after the powertrain state).
+// The provider's files follow the truck's lane 0.5 s after a change. route_exit: the rank the
+// route wants (-1 none). 10 Hz, t = k / 10.
+struct CommandedPlanner {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    BT::Tree tree;
+    TurnSignalControl signals;LaneChangeRequest change;
+    int lever=0,pressed=0,truck=0,files=0,by_seen=0,route_exit=-1;
+    double done_at=NAN,switch_at=NAN;
+    std::vector<double> starts,lever_on,lever_off;std::vector<std::string> decisions;
+    CommandedPlanner(int rank,int exit) {
+        truck=files=rank;route_exit=exit;
+        planning::register_nodes(factory,c);
+        tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+        c.commands_signal=true;
+        c.w.acc=c.w.lcc=true;c.w.speed=c.w.set_speed=23.7;c.w.gap_front_m=6;c.w.gap_rear_m=15;
+        place_files();c.w.y=-4.5*truck;
+    }
+    void place_files() {
+        c.w.lane=rank_lane(files);
+        if(files>0) c.w.left=rank_lane(files-1); else c.w.left.reset();
+        if(files<2) c.w.right=rank_lane(files+1); else c.w.right.reset();
+        c.w.route.clear();
+        if(route_exit>=0) c.w.route={{1000,{route_exit},files}};
+    }
+    void tick(double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();}
+    void step(int k) {
+        const double t=k/10.0;const auto now=LaneChangeRequest::Clock::time_point{}+std::chrono::milliseconds(k*100);
+        // The press of the last tick shows on the lever now.
+        if(pressed) {
+            lever=lever==pressed?0:pressed;pressed=0;
+            (lever?lever_on:lever_off).push_back(t);
+        }
+        // drive_speed's frame: the lever observed, then the request (ready on the provider's lane).
+        signals.observe(t,lever);
+        const auto e=change.update(lever,now,true,files==truck && !change.changing,signals.by==2,
+            [&](int side) {
+                const int rank=truck+side;
+                return rank<0 || rank>2?LaneChangeRequest::Target{}:LaneChangeRequest::Target{true,4.5*side,4.5};
+            },[] {return LaneGap{};});
+        if(e.start) {starts.push_back(t);done_at=t+5;}
+        if(change.changing && t>=done_at) {truck+=change.changing;change.finish(false,true);c.w.y=-4.5*truck;switch_at=t+.5;}
+        if(files!=truck && t>=switch_at) {files=truck;place_files();}
+        // The planner's tick: the lever now, the attribution of the last frame.
+        c.w.signal=lever;c.w.signal_by=by_seen;by_seen=signals.by;
+        c.w.change_request=change.request;c.w.change_active=change.changing;c.w.change_interrupted=change.interrupted;
+        tick(t);
+        decisions.push_back(c.decision);
+        // drive_speed presses for the planner's wish.
+        const auto before=signals.left+signals.right;const auto left=signals.left;
+        signals.update(t,planning::turn_signal(c),lever);
+        if(signals.left+signals.right!=before) pressed=signals.left!=left?-1:1;
+    }
+    bool decided(const std::string& text) const {return std::find(decisions.begin(),decisions.end(),text)!=decisions.end();}
+};
+} // namespace
+
+// Bug A, the planner's side (2026-12-01 02:30:43.680): its own signal on the lever before
+// drive_speed's attribution arrived read as the driver's for one tick (its wish went to 0).
+TEST(BehaviorTree,OwnSignalNotTheDriversBeforeItsAttribution) {
+    CommandedPlanner p(0,1);
+    p.tick(0);
+    EXPECT_EQ(p.c.decision,"lane change right (route): signalling");
+    ASSERT_EQ(planning::turn_signal(p.c),1);
+    // The lever on, drive_speed's AssistState still says off (signal_by 0): still the route's.
+    p.c.w.signal=1;p.c.w.signal_by=0;
+    p.tick(.1);
+    EXPECT_EQ(p.c.decision,"lane change right (route): signalling");
+    EXPECT_EQ(planning::turn_signal(p.c),1);
+    // In shadow (not commanding) the same lever is the driver's, as before.
+    p.c.commands_signal=false;
+    p.tick(.2);
+    EXPECT_EQ(p.c.decision,"lane change right (driver): signalling");
+    // Commanding right, a left lever not attributed yet: the driver's.
+    CommandedPlanner q(1,2);
+    q.tick(0);
+    ASSERT_EQ(planning::turn_signal(q.c),1);
+    q.c.w.signal=-1;q.c.w.signal_by=0;
+    q.tick(.1);
+    EXPECT_EQ(q.c.want_reason,"driver");EXPECT_EQ(q.c.want_side,-1);
+}
+
+// Bug B through the real tree and drive_speed's signal handling: the route's exit two lanes to
+// the right. First change, the signal off, the second signal for its own 3 s, the second change.
+TEST(BehaviorTree,RouteTwoLanesOverChangesTwice) {
+    CommandedPlanner p(0,2);
+    for(int k=0;k<400;++k) p.step(k);
+    ASSERT_EQ(p.starts.size(),2u);
+    EXPECT_EQ(p.truck,2);
+    // The executor's own 3 s from each lever on, and the lever off between the two changes.
+    ASSERT_GE(p.lever_on.size(),2u);
+    EXPECT_NEAR(p.starts[0]-p.lever_on[0],3,.11);
+    EXPECT_NEAR(p.starts[1]-p.lever_on[1],3,.11);
+    ASSERT_GE(p.lever_off.size(),1u);
+    EXPECT_GT(p.lever_off[0],p.starts[0]);EXPECT_LT(p.lever_off[0],p.lever_on[1]);
+    EXPECT_GE(p.lever_on[1]-p.lever_off[0],1-1e-9);                     // presses at most once a second
+    // What the status said, and never the driver's.
+    EXPECT_TRUE(p.decided("lane change right (route): in the new lane"));
+    EXPECT_TRUE(p.decided("lane change right (route): another lane to the right is needed: signalling"));
+    for(const auto& d:p.decisions) EXPECT_EQ(d.find("(driver)"),std::string::npos)<<d;
+    // In the lane the route wants: nothing more, the signal off.
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    EXPECT_EQ(p.c.decision,"keep lane");
+    EXPECT_EQ(p.lever,0);
+}
+
+// The driver's signal is unchanged: one change, Done while it stays on, however long.
+TEST(BehaviorTree,DriverSignalChangesOnceWhileItStaysOn) {
+    CommandedPlanner p(0,-1);
+    p.lever=1;p.c.signal_since=0;
+    for(int k=0;k<300;++k) p.step(k);
+    EXPECT_EQ(p.starts.size(),1u);
+    EXPECT_EQ(p.truck,1);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Done);
+    EXPECT_EQ(p.c.decision,"lane change right (driver): in the new lane");
+    EXPECT_EQ(p.signals.left+p.signals.right,0u);                        // the driver's lever: never pressed
+    p.lever=0;p.step(300);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+}
+
+// Problem C in the planner: a route lane change toward a lane that splits off waits with the
+// executor's reason; a parallel one is free.
+TEST(BehaviorTree,RouteLaneChangeWaitsForALaneThatLeaves) {
+    CommandedPlanner p(0,1);
+    std::vector<std::array<double,2>> xy;
+    for(double x=0;x<=1000;x+=2) xy.push_back({x,-3.17-std::tan(7.2*std::numbers::pi/180)*x});
+    p.c.w.right=LanePath(xy,4.5);p.c.w.x=5;
+    for(int k=0;k<32;++k) p.tick(k/10.0);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::WaitGap);
+    EXPECT_EQ(p.c.decision,"lane change right (route): waiting: that lane leaves this one within the lane change");
+    p.c.w.right=rank_lane(1);
+    p.tick(3.2);
+    EXPECT_EQ(p.c.decision,"lane change right (route): gap free, would start");
 }
