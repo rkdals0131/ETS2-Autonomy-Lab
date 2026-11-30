@@ -1,7 +1,8 @@
 """ctypes wrapper over the simulator's C ABI (apps/sim/src/sim_capi.cpp), shaped like a Gymnasium
 environment without depending on Gymnasium: reset() -> (obs, info), step(action) -> (obs, reward,
-terminated, truncated, info). Observations are float32 numpy arrays of OBS_SIZE values (layout:
-apps/sim/README.md, provisional); info["action_mask"] is a bool array over ACTIONS.
+terminated, truncated, info). Observations are float32 numpy arrays of OBS_SIZE values (contract
+C2, docs/38_policy_contract.md); info["action_mask"] is a bool array over ACTIONS. action_set
+"lane" masks actions 3-6 off (scenario field lane_only).
 
 Build the DLL first (apps/sim/README.md). The DLL depends on BehaviorTree.CPP from the pixi
 environment: its Library/bin is added to the DLL search path (ETS2SIM_DLL_DIRS adds more,
@@ -16,11 +17,13 @@ import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 DEFAULT_DLL = ROOT / "apps" / "sim" / "build" / "ets2sim.dll"
 ACTIONS = ("keep", "change_left", "change_right", "speed_up", "speed_down", "gap_shorter", "gap_longer")
-OBS_SIZE = 111
+OBS_SIZE = 118
+ACTION_SETS = ("all", "lane")
 METRICS = ("time_s", "distance_m", "mean_speed_mps", "lane_changes_started", "lane_changes_done",
            "lane_changes_interrupted", "min_ttc_s", "collisions", "offroad_frames", "reward",
            "decisions", "control_steps", "lane_index", "set_speed_mps", "time_gap_s", "speed_mps",
-           "out_of_right_s", "keep_right_s")
+           "out_of_right_s", "keep_right_s", "signal_idle_s", "setting_actions", "speed_limit_mps",
+           "set_speed_ceiling_mps")
 POLICIES = {"external": 0, "behavior_tree": 1, "idm_mobil": 2}
 
 _lib = None
@@ -72,9 +75,10 @@ class Ets2SimEnv:
     info["teacher_action"] after step(): the decision in policy terms (the tree's lane change wish,
     IDM+MOBIL's action, or the caller's action); 0 after reset.
     scenario: preset id (0 default, 1 two lanes, 2 four lanes dense, 3 empty, 4 randomized from
-    the seed); overrides: scenario fields by name (sim_capi.cpp), e.g. lanes=2, episode_s=120."""
+    the seed); overrides: scenario fields by name (sim_capi.cpp), e.g. lanes=2, episode_s=120.
+    action_set: "all" or "lane" (actions 3-6 always masked, docs/38)."""
 
-    def __init__(self, policy="external", scenario=0, behavior_tree=None, dll=None, **overrides):
+    def __init__(self, policy="external", scenario=0, behavior_tree=None, dll=None, action_set="all", **overrides):
         self._lib = load(dll)
         tree = str(behavior_tree).encode() if behavior_tree else None
         if policy not in POLICIES:
@@ -90,6 +94,11 @@ class Ets2SimEnv:
         self._mask = (ctypes.c_ubyte * len(ACTIONS))()
         self._metrics = (ctypes.c_double * len(METRICS))()
         self._seed = 0
+        if action_set not in ACTION_SETS:
+            raise ValueError(f"action_set must be one of {ACTION_SETS}")
+        self.action_set = action_set
+        if action_set == "lane":
+            self.set("lane_only", 1)
         for key, value in overrides.items():
             self.set(key, value)
 

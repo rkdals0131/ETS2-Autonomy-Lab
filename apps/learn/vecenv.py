@@ -1,13 +1,15 @@
 """Simulators in worker processes (one simulator each, its own seeds), stepped together.
 
-    env = VecEnv(workers=4, policy="external", scenarios=(0, 1, 2, 4), seed=1, episode_s=300)
-    obs, mask = env.reset()                    # [W, 111] float32, [W, 7] bool
+    env = VecEnv(workers=4, policy="external", scenarios=(0, 1, 2, 4), seed=1, action_set="lane", episode_s=300)
+    obs, mask = env.reset()                    # [W, 118] float32, [W, 7] bool
     obs, mask, reward, terminated, truncated, infos = env.step(actions)
 
 A finished episode resets itself in the worker: the returned obs and mask are the new episode's,
 and that worker's info holds "episode" (return, length, metrics, scenario, seed) and "final_obs"
 (the last observation, for bootstrapping a truncated episode). Every info holds
-"teacher_action" (Sim::teacher_action) of the step just taken.
+"teacher_action" (Sim::teacher_action) of the step just taken. idm_mobil_actions() asks every
+worker what the IDM+MOBIL baseline would do at its current observation (bc.py's labels).
+action_set "lane" masks actions 3-6 in every worker (contract C2).
 
 Seeds: worker w's k-th episode uses seed + 1_000_003 * w + k, and its scenario is drawn from
 scenarios by a generator seeded from (seed, w). Workers run at below-normal priority by default
@@ -48,9 +50,9 @@ def lower_priority():
 class _Episodes:
     """One worker's simulator and its episode schedule."""
 
-    def __init__(self, index, policy, scenarios, seed, overrides):
+    def __init__(self, index, policy, scenarios, seed, overrides, action_set="all"):
         ets2sim = import_sim()
-        self.env = ets2sim.Ets2SimEnv(policy=policy, scenario=scenarios[0], **overrides)
+        self.env = ets2sim.Ets2SimEnv(policy=policy, scenario=scenarios[0], action_set=action_set, **overrides)
         self.index, self.scenarios, self.seed = index, list(scenarios), int(seed)
         self.rng = np.random.default_rng([int(seed), index])
         self.count = 0
@@ -81,10 +83,10 @@ class _Episodes:
         return obs, mask, reward, terminated, truncated, out
 
 
-def _worker(remote, index, policy, scenarios, seed, overrides, priority):
+def _worker(remote, index, policy, scenarios, seed, overrides, priority, action_set):
     if priority != "normal":
         lower_priority()
-    episodes = _Episodes(index, policy, scenarios, seed, overrides)
+    episodes = _Episodes(index, policy, scenarios, seed, overrides, action_set)
     try:
         while True:
             command, data = remote.recv()
@@ -92,6 +94,8 @@ def _worker(remote, index, policy, scenarios, seed, overrides, priority):
                 remote.send(episodes.step(data))
             elif command == "reset":
                 remote.send(episodes.reset())
+            elif command == "idm_mobil":
+                remote.send(episodes.env.idm_mobil_action())
             elif command == "close":
                 break
     except (EOFError, KeyboardInterrupt):
@@ -102,7 +106,7 @@ def _worker(remote, index, policy, scenarios, seed, overrides, priority):
 
 
 class VecEnv:
-    def __init__(self, workers=4, policy="external", scenarios=(0,), seed=1, priority="below_normal", **overrides):
+    def __init__(self, workers=4, policy="external", scenarios=(0,), seed=1, priority="below_normal", action_set="all", **overrides):
         if workers < 1:
             raise ValueError("workers must be at least 1")
         ctx = mp.get_context("spawn")
@@ -110,7 +114,8 @@ class VecEnv:
         self.remotes, self.processes = [], []
         for w in range(workers):
             local, remote = ctx.Pipe()
-            p = ctx.Process(target=_worker, args=(remote, w, policy, tuple(scenarios), seed, overrides, priority), daemon=True)
+            p = ctx.Process(target=_worker, args=(remote, w, policy, tuple(scenarios), seed, overrides, priority, action_set),
+                            daemon=True)
             p.start()
             remote.close()
             self.remotes.append(local)
@@ -129,6 +134,12 @@ class VecEnv:
         obs, mask, reward, terminated, truncated, infos = zip(*results)
         return (np.stack(obs), np.stack(mask), np.asarray(reward, dtype=np.float32),
                 np.asarray(terminated), np.asarray(truncated), list(infos))
+
+    def idm_mobil_actions(self):
+        """What IDM+MOBIL would do now in each worker (Sim::idm_mobil_action)."""
+        for r in self.remotes:
+            r.send(("idm_mobil", None))
+        return np.array([r.recv() for r in self.remotes])
 
     def close(self):
         for r in self.remotes:

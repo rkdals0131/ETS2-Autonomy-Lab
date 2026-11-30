@@ -62,6 +62,23 @@ class WrapperTest(unittest.TestCase):
             env.set("no_such_field", 1)
         env.close()
 
+    def test_contract_c2_sizes_and_lane_action_set(self):
+        self.assertEqual(ets2sim.OBS_SIZE, 118)
+        env = ets2sim.Ets2SimEnv(scenario=0, action_set="lane")
+        obs, info = env.reset(seed=4)
+        self.assertEqual(obs.shape, (118,))
+        for _ in range(20):
+            mask = info["action_mask"]
+            self.assertTrue(mask[0])
+            self.assertFalse(mask[3:].any())  # speed and time gap actions never allowed
+            obs, _, _, _, info = env.step(0)
+        self.assertGreater(info["metrics"]["speed_limit_mps"], 0)
+        self.assertAlmostEqual(float(obs[17]), info["metrics"]["speed_limit_mps"] / 25, places=5)
+        self.assertAlmostEqual(float(obs[18]), info["metrics"]["set_speed_ceiling_mps"] / 25, places=5)
+        env.close()
+        with self.assertRaises(ValueError):
+            ets2sim.Ets2SimEnv(action_set="speed")
+
     def test_behavior_tree_policy(self):
         env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=60)
         env.reset(seed=2)

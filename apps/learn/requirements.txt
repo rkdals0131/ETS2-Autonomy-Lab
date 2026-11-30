@@ -19,3 +19,8 @@ flatbuffers==25.12.19
 ml_dtypes==0.7.0
 packaging==26.4
 protobuf==7.36.2
+# bag_traffic.py: drive recordings (MCAP, ROS 2 CDR) without ROS, installed 2026-12-01
+mcap==1.6.0
+mcap-ros2-support==0.6.0
+lz4==4.4.5
+zstandard==0.25.0

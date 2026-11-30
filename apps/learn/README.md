@@ -14,42 +14,54 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 ```
 
 - 시뮬레이터 DLL을 먼저 빌드합니다([apps/sim](../sim/README.md#빌드와-시험)). `vecenv.py`가 `apps/sim/python/ets2sim.py`를 가져오고, 그것이 `apps/sim/build/ets2sim.dll`과 pixi 환경의 BehaviorTree.CPP DLL을 찾습니다. pixi를 켤 필요는 없습니다 ✔.
-- Python 3.13.2, torch 2.15.0+cpu, onnxruntime 1.32.0에서 확인했습니다 ✔.
+- Python 3.13.2, torch 2.15.0+cpu, onnxruntime 1.32.0, mcap 1.6.0, mcap-ros2-support 0.6.0에서 확인했습니다 ✔.
 - 아래 명령은 모두 `apps/learn`에서 실행합니다. 결과는 `runs/`(git 제외)에 쌓입니다.
 
 ## 파일
 
 | 파일 | 내용 |
 |---|---|
-| `contract.py` | 관측 칸, 행동 번호, ONNX 입출력 이름·모양·마스크 값. 잠정이고 계약 C2가 확정합니다 |
-| `vecenv.py` | 작업 프로세스마다 시뮬레이터 하나. 행동 마스크, 교사 행동, 끝난 에피소드의 자동 reset |
+| `contract.py` | 계약 C2([docs/38](../../docs/38_policy_contract.md))의 Python 쪽 유일한 자리: 관측 118칸과 칸 이름, 행동 번호, 행동 집합(`all`, `lane`), ONNX 이름·모양·opset·마스크 값·메타데이터 |
+| `vecenv.py` | 작업 프로세스마다 시뮬레이터 하나. 행동 마스크, 행동 집합, 교사 행동, IDM+MOBIL 질의, 끝난 에피소드의 자동 reset |
 | `model.py` | 정책·가치 망 |
 | `bench.py` | 작업 프로세스 수별 결정 처리량 |
 | `bc.py` | 행동 트리 시범 수집(`collect`)과 모방 학습(`train`) |
 | `ppo.py` | 마스크 PPO, 기록과 체크포인트 |
 | `evaluate.py` | 기준선과 체크포인트를 같은 시드로 비교하는 표 |
-| `export_onnx.py` | ONNX 내보내기와 onnxruntime 대조 |
-| `test_learn.py` | 빠른 시험 6개 |
+| `export_onnx.py` | ONNX 내보내기(메타데이터 포함)와 onnxruntime 대조 |
+| `bag_traffic.py` | 주행 기록(MCAP)의 교통 통계, ROS 없이 |
+| `data/` | 기록의 교통 통계 JSON(작음, 저장소에 넣음) |
+| `test_learn.py` | 빠른 시험 9개 |
 
 ## 명령
 
+2026-12-01의 짧은 실행 그대로입니다(행동 집합 `lane`이 기본):
+
 ```powershell
 cd apps/learn
-.venv/Scripts/python -m unittest -v test_learn                        # 시험(약 5 s)
+.venv/Scripts/python -m unittest -v test_learn                        # 시험(약 3 s)
 .venv/Scripts/python bench.py --workers 1,2,4 --seconds 40            # 처리량
-.venv/Scripts/python bc.py collect --decisions 20000 --workers 4      # 행동 트리 시범 → runs/bc/demos.npz
-.venv/Scripts/python bc.py train --epochs 30                          # 모방 → runs/bc/bc.pt
-.venv/Scripts/python ppo.py --init runs/bc/bc.pt --minutes 4 --episode-s 120 --run ppo_bc
-.venv/Scripts/python ppo.py --init scratch --minutes 4 --episode-s 120 --run ppo_scratch
-.venv/Scripts/python export_onnx.py --checkpoint runs/ppo_bc/final.pt  # → runs/ppo_bc/policy.onnx, 대조
-.venv/Scripts/python evaluate.py --seeds 2 --scenarios 0,1,2,3,4 --minutes 3 --checkpoint bc=runs/bc/bc.pt --checkpoint ppo_bc=runs/ppo_bc/final.pt
+.venv/Scripts/python bc.py collect --decisions 60000 --workers 4 --actions lane --out runs/c2/demos.npz
+.venv/Scripts/python bc.py train --data runs/c2/demos.npz --out runs/c2/bc.pt --epochs 20
+.venv/Scripts/python ppo.py --init runs/c2/bc.pt --actions lane --minutes 4 --episode-s 120 --runs runs/c2 --run ppo_bc
+.venv/Scripts/python ppo.py --init scratch --actions lane --minutes 4 --episode-s 120 --runs runs/c2 --run ppo_scratch
+.venv/Scripts/python evaluate.py --seeds 2 --scenarios 0,1,2,3,4 --minutes 3 --actions lane --checkpoint bc=runs/c2/bc.pt --checkpoint ppo_bc=runs/c2/ppo_bc/final.pt --checkpoint ppo_scratch=runs/c2/ppo_scratch/final.pt --out runs/c2/eval/episodes.csv
+.venv/Scripts/python export_onnx.py --checkpoint runs/c2/ppo_bc/final.pt  # → runs/c2/ppo_bc/policy.onnx, 대조
+.venv/Scripts/python bag_traffic.py ../../bridge/recordings/20261201-010731-6e11b4e7/bag --out data/traffic_20261201-010731.json
 ```
 
-긴 학습(게임을 끈 뒤):
+긴 학습(게임을 끈 뒤, 세션이 시작합니다). 시범 30만 결정, 모방, PPO 200만 결정(작업 프로세스 8개, 우선순위 보통, 도메인 무작위화 켬), 평가, 내보내기 순서입니다:
 
 ```powershell
-.venv/Scripts/python ppo.py --init runs/bc/bc.pt --workers 8 --decisions 2000000 --priority normal --save-every 50 --run long
+cd apps/learn
+.venv/Scripts/python bc.py collect --decisions 300000 --workers 8 --actions lane --priority normal --out runs/long/demos.npz
+.venv/Scripts/python bc.py train --data runs/long/demos.npz --out runs/long/bc.pt --epochs 20 --threads 4
+.venv/Scripts/python ppo.py --init runs/long/bc.pt --actions lane --workers 8 --decisions 2000000 --priority normal --randomize --save-every 50 --eval-every 50 --eval-seeds 2 --threads 4 --runs runs/long --run ppo_lane
+.venv/Scripts/python evaluate.py --seeds 4 --scenarios 0,1,2,3,4 --minutes 5 --actions lane --workers 8 --priority normal --checkpoint bc=runs/long/bc.pt --checkpoint ppo=runs/long/ppo_lane/final.pt --out runs/long/eval/episodes.csv
+.venv/Scripts/python export_onnx.py --checkpoint runs/long/ppo_lane/final.pt
 ```
+
+- 예상 시간 △: 시범 30만은 8개로 약 20분(4개에서 175/s), PPO 200만은 320–400/s로 1.4–1.8시간, 평가 약 5분.
 
 - 모든 작업 프로세스는 기본으로 우선순위를 "보통 미만"으로 낮춥니다. 게임이 켜져 있을 때 게임 프레임을 덜 빼앗습니다. 게임을 끄고 돌릴 때는 `--priority normal`입니다.
 - 학습 쪽 torch 스레드는 `--threads`(기본 2)입니다.
@@ -57,47 +69,124 @@ cd apps/learn
 
 ## 환경(`vecenv.py`)
 
-- `VecEnv(workers, policy, scenarios, seed, **시나리오 필드)`. 작업 프로세스는 `spawn`으로 띄우고 파이프로 한 번에 한 결정씩 주고받습니다.
+- `VecEnv(workers, policy, scenarios, seed, action_set="all"|"lane", **시나리오 필드)`. `idm_mobil_actions()`는 작업 프로세스마다 지금 관측에서 IDM+MOBIL이 낼 행동을 돌려줍니다(모방 라벨용). 작업 프로세스는 `spawn`으로 띄우고 파이프로 한 번에 한 결정씩 주고받습니다.
 - 작업 프로세스 w의 k번째 에피소드는 시드 `seed + 1,000,003 × w + k`이고 시나리오는 `(seed, w)`로 정한 난수로 `scenarios`에서 고릅니다. 같은 인자면 같은 에피소드 순서입니다.
 - 에피소드가 끝나면 작업 프로세스가 바로 reset하고 새 관측을 돌려줍니다. 그 결정의 info에 `episode`(보상 합, 길이, 시나리오, 시드, 지표)와 `final_obs`(시간 제한 끝의 가치 추정용)가 붙습니다.
 
 ## 망(`model.py`)
 
-관측 구조(`apps/sim/src/observation.hpp`)를 따릅니다.
+관측 구조(계약 C2, `contract.py`)를 따릅니다.
 
 - 차량 칸 18개(차로 3 × 앞 3·뒤 3, 칸마다 5값)에 같은 가중치의 인코더(5 → 64 → 64, ReLU)를 씁니다.
 - 차로마다(따라가는 차로, 왼쪽, 오른쪽) 차량이 있는 칸만 max-pool합니다. 빈 차로는 0입니다. 칸 순서와 빈 칸의 값은 결과에 영향이 없습니다 ✔(시험).
-- 자차와 앞차 값 21개는 21 → 64입니다. 합친 256값 위에 정책 머리와 가치 머리(각 256 → 128 → 128 → 7 또는 1, tanh)를 따로 둡니다.
-- 매개변수 105,800개입니다 ✔.
+- 자차와 앞차 값 28개는 28 → 64입니다. 합친 256값 위에 정책 머리와 가치 머리(각 256 → 128 → 128 → 7 또는 1, tanh)를 따로 둡니다.
+- 매개변수 106,248개입니다 ✔.
+- 체크포인트는 학습한 행동 집합(`action_set`)을 적습니다. `export_onnx.py`가 그 값을 메타데이터에 씁니다.
 - 마스크된 행동의 로짓은 −1e9입니다. softmax 확률이 정확히 0이라 뽑히지 않습니다 ✔(시험: 4,000개 × 5번 표본).
 
 ## 모방(`bc.py`)
 
-- `collect`는 행동 트리가 운전하는 시뮬레이터에서 결정마다 결정 전의 관측·마스크와 그 결정의 교사 행동(`teacher_action`)을 저장합니다.
-- 결정 시점의 마스크가 막은 교사 행동은 keep으로 바꿉니다. 트리는 10 Hz로 판단하므로 1초 안에서 간격이 열린 뒤에 원한 경우입니다.
-- 행동 트리는 속도와 시간 간격을 바꾸지 않아서 라벨은 keep, change_left, change_right뿐입니다.
-- `train`은 마스크된 로짓의 교차 엔트로피입니다. 차선 변경이 드물어서 클래스 가중치(빈도의 역수, 상한 `--max-weight` 기본 10)를 씁니다. 검증은 에피소드 단위로 나눕니다(20%).
+- `collect`는 행동 트리가 운전하는 시뮬레이터에서 결정마다 결정 전의 관측·마스크와 라벨을 저장합니다.
+- **라벨:** 그 결정 동안 트리가 원한 쪽(`teacher_action`: 그 단계의 planner tick 가운데 차선 변경을 원한 첫 tick의 쪽)입니다. 상태기계가 Signal·WaitGap·Execute인 동안도 포함합니다. 행동이 "지금 원하는 쪽"이라(docs/38) 트리가 원하는 동안의 모든 결정이 같은 라벨입니다.
+- 트리가 아무 쪽도 원하지 않은 결정은 그 관측에서 IDM+MOBIL이 낼 행동을 라벨로 씁니다(`--mix-idm`, 기본 켬, 결정 전에 물음). 운전은 늘 트리가 하므로 IDM+MOBIL의 라벨은 주행을 바꾸지 않습니다.
+- 결정 시점의 마스크가 막은 라벨은 keep으로 바꿉니다(트리가 1초 안에서 간격이 열린 뒤에 원한 경우). 행동 트리는 속도와 시간 간격을 바꾸지 않아서 라벨은 keep, change_left, change_right뿐입니다.
+- 관측 칸마다 최소·최대·평균·표준편차를 찍고 `<out>.obs_stats.json`에 씁니다. ±3을 넘는 칸과 늘 같은 값인 칸도 찍습니다.
+- `train`은 마스크된 로짓의 교차 엔트로피입니다. 클래스 가중치(빈도의 역수, 상한 `--max-weight` 기본 10), 코사인 학습률 감소(끝 5%), 에피소드 단위 검증 분할(20%)입니다.
 
 ## PPO(`ppo.py`)
 
 - CleanRL의 `ppo.py` 형식입니다: GAE(γ 0.99, λ 0.95), 클립 0.2, 가치 클립, 엔트로피 0.01, 롤아웃 4 × 128 결정, 4 epoch × 미니배치 4, Adam 3e-4. 보상은 학습에서만 0.1배입니다.
+- 학습률은 실행 길이(`--minutes` 또는 `--decisions`)에 걸쳐 3e-4에서 그 10%(`--lr-final`)까지 직선으로 줄입니다.
+- **중간 평가:** `--eval-every`(기본 15) 갱신마다 지금 정책(argmax)이 고정 시드 9000으로 시나리오 0·1·4를 90 s씩 달립니다. 학습 프로세스 안에서 돌아 작업 프로세스를 늘리지 않고 한 번에 약 4.5 s입니다. `eval.csv`에 보상, km/h, 차선 변경, 오른쪽 차로 밖 %, 오른쪽 유지 벌점 시간, 깜빡이만 켠 시간, 차선 변경을 원한 결정의 비율, 충돌 수를 씁니다.
+- `--actions`(기본 `lane`)로 행동 집합을 정합니다.
 - 마스크는 표본을 뽑을 때와 갱신할 때 모두 씁니다. 엔트로피는 허용된 행동만으로 계산합니다(마스크된 행동의 0 × log 0은 기울기가 NaN).
 - 시간 제한이나 도로 끝으로 끝난 에피소드는 마지막 관측의 가치로 이어 받고, 충돌·이탈로 끝난 것은 받지 않습니다.
 - `runs/<run>/`에 `progress.csv`(갱신마다: 결정 수, 벽시계, 처리량, 롤아웃·갱신 시간, 결정당 보상, 최근 20개 에피소드 보상, 손실, 엔트로피, KL, 행동 비율), `episodes.csv`(끝난 에피소드마다 지표), `args.json`, `update_NNNNN.pt`, `final.pt`를 씁니다.
 
 ## ONNX(`export_onnx.py`)
 
-- 입력 `obs` float32 [N, 111], `mask` float32 [N, 7](1 허용), 출력 `logits` float32 [N, 7](마스크된 행동은 −1e9). 행동은 `argmax(logits)`입니다. 이름과 값은 `contract.py` 한 곳에 있습니다.
+- 입력 `obs` float32 [N, 118], `mask` float32 [N, 7](1 허용), 출력 `logits` float32 [N, 7](마스크된 행동은 −1e9). 행동은 `argmax(logits)`입니다. 이름과 값은 `contract.py` 한 곳에 있습니다.
+- `metadata_props`: `contract`=`ets2-tactical-policy`, `contract_version`=`1`, `obs_size`=`118`, `actions`=행동 이름 7개, `action_set`=체크포인트의 `all` 또는 `lane`, `decision_period_s`=`1.0`.
 - opset 17, TorchScript 내보내기(`dynamo=False`)입니다. torch 2.9부터 폐기 예정이지만 2.15에 있습니다. dynamo 내보내기는 cp949 콘솔에서 진행 출력의 이모지 때문에 멈췄고 더 보지 않았습니다.
-- 대조: 무작위 입력(배치 1·7·256)과 시뮬레이터 관측 200개에서 허용된 로짓의 최대 차이, argmax 일치, 마스크 값이 정확히 −1e9인지 봅니다.
+- 대조: 무작위 입력(배치 1·7·256, 행동 집합의 마스크 적용)과 시뮬레이터 관측 200개에서 허용된 로짓의 최대 차이, argmax 일치, 마스크 값이 정확히 −1e9인지, 입출력 모양, opset, 다시 읽은 메타데이터가 `contract.py`와 같은지 봅니다.
 
 ## 평가(`evaluate.py`)
 
-- 정책: `tree`(행동 트리), `idm_mobil`, `keep`(늘 유지), 그리고 `--checkpoint 이름=경로`마다 체크포인트(마스크된 로짓의 argmax, `--sample`이면 표본).
+- 정책: `tree`(행동 트리), `idm_mobil`, `keep`(늘 유지), 그리고 `--checkpoint 이름=경로`마다 체크포인트(마스크된 로짓의 argmax, `--sample`이면 표본). `--actions`(기본 `lane`)가 모든 정책의 행동 집합입니다.
 - 시드는 모든 정책에 `1000 + k`라 같은 도로와 같은 교통 시작에서 비교합니다.
-- 표: 정책·시나리오별 거리, 평균 속도, 차선 변경 수, 맨 오른쪽 차로 밖 시간 비율, 최소 TTC(시드 중 최소), 충돌·이탈한 에피소드 수, 보상 합. 에피소드별 값은 `runs/eval/episodes.csv`입니다.
+- 표: 정책·시나리오별 거리(따라가는 차로 중심), 평균 속도, 차선 변경 수, 맨 오른쪽 차로 밖 시간 비율, 오른쪽 유지 벌점이 붙은 시간, 깜빡이만 켜 있던 시간, 최소 TTC(시드 중 최소), 충돌·이탈한 에피소드 수, 보상 합. 에피소드별 값은 `--out`(기본 `runs/eval/episodes.csv`)입니다.
 
-## 짧은 실행 결과 (2026-11-30, 게임이 켜진 PC, 작업 프로세스 4개 이하)
+## 계약 C2로 바꾼 뒤의 짧은 실행 (2026-12-01, 게임이 켜진 PC, 작업 프로세스 4개, 우선순위 보통 미만)
+
+이 실행의 보상·라벨·교통은 위 절들의 설명대로입니다. 4분짜리 학습이라 학습 결과로 읽기보다 방향을 보는 실행입니다. 산출물은 모두 `runs/c2/`에 있습니다.
+
+**시범** ✔: 6만 결정 343 s(175/s), 에피소드 200개.
+
+- 라벨: keep 54,875, change_left 1,684, change_right 3,441(차선 변경 라벨 8.5%. 지난번 2만 결정에 55개였음).
+- 트리의 바람에서 온 라벨 2,256, 트리가 아무 쪽도 원하지 않을 때 IDM+MOBIL에서 온 라벨 2,869(그중 change_right 2,256). 마스크가 막아 keep으로 바꾼 것은 301개, 모두 트리의 첫 바람입니다.
+- **관측 칸의 크기** ✔: ±3을 넘는 칸은 없습니다. 앞차 간격 최대 2.46(246 m), 차량 칸의 상대 호 길이 −1.6–2.0, 상대 속도 −1.4–2.3입니다. 늘 같은 값인 칸은 19–23(합성 도로에 경로·차로 끝·정지가 없음), 2(시간 간격: 트리는 바꾸지 않고 무작위화를 끈 실행), 47(따라가는 차로 바로 뒤 첫 차의 트레일러 여부: 바로 뒤에 오는 상자는 늘 견인차라 0)입니다. 16(차로 오프셋)은 차선 변경이 시작되면 따라가는 차로가 목표 차로로 바뀌어 ±1까지 갑니다.
+
+**모방** ✔(20 epoch, 23 s): 검증 정확도 0.982(늘 keep이면 0.929). change_left 재현율 0.92·정밀도 0.75, change_right 재현율 0.96·정밀도 0.86. 지난번(재현율 0–0.75, 정밀도 0.025)과 달리 차선 변경을 배웁니다.
+
+**PPO 4분씩** ✔(에피소드 120 s, 시나리오 0·1·2·4):
+
+- 모방에서 시작(3.6만 결정): 결정당 보상 0.929 → 0.946. 중간 평가 4번의 보상 82.6 → 83.7(90 s × 3 시나리오 평균), 충돌 없음.
+- 처음부터(3.5만 결정): 결정당 보상 0.921 → 0.978이지만 중간 평가는 82.8 → 81.5로 내려갔고, 평가 주행에서 깜빡이만 켠 시간이 90 s 중 35–40 s입니다.
+
+**평가** ✔(`evaluate.py --actions lane`, 시나리오 0–4 × 시드 2, 3분, 같은 시드, 60 에피소드 52 s):
+
+| 정책 | 거리 km | km/h | 차선 변경 | 오른쪽 차로 밖 % | 오른쪽 유지 벌점 s | 깜빡이만 켠 s | 최소 TTC s | 충돌 | 이탈 | 보상 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| tree | 4.02 | 80.3 | 1.4 | 44 | 2 | 5 | 8.0 | 0 | 0 | 172.4 |
+| idm_mobil | 3.94 | 78.9 | 0.8 | 40 | 14 | 3 | 8.7 | 0 | 0 | 167.8 |
+| keep | 3.74 | 74.8 | 0.0 | 10 | 12 | 0 | 9.4 | 0 | 0 | 161.6 |
+| bc | 3.87 | 77.3 | 0.8 | 18 | 0 | 6 | 7.6 | 0 | 0 | 167.4 |
+| ppo_bc | 4.07 | 81.4 | 1.4 | 54 | 6 | 20 | 7.6 | 0 | 0 | 173.2 |
+| ppo_scratch | 3.62 | 79.5 | 0.9 | 91 | 59 | 3 | 6.8 | 1 | 0 | 145.7 |
+
+- 거리·보상은 시나리오·시드 평균, 최소 TTC는 전체의 최소, 충돌·이탈은 에피소드 수입니다. 시나리오별 표는 `runs/c2/eval.log`입니다.
+- **ppo_bc**가 보상이 가장 높고 트리와 비슷합니다(173.2 대 172.4). 차선 변경은 에피소드당 1.4번으로 트리와 같습니다. 그러나 맨 오른쪽 차로 밖에 54% 있고(트리 44%), 10개 중 4개 에피소드는 끝날 때까지 90% 넘게 왼쪽에 있습니다. 오른쪽으로 돌아가는 일은 있지만(change_right를 원한 결정이 있는 에피소드 4개) 늘 하지는 않습니다. 한 에피소드(시나리오 0, 시드 1000)는 왼쪽을 143번 원하며 깜빡이를 138 s 켠 채 간격을 기다렸습니다. 마스크는 Signal·WaitGap 동안 같은 쪽을 계속 허락하므로 정책이 스스로 그만두지 않으면 끝없이 기다립니다.
+- **bc**는 오른쪽을 잘 지킵니다(밖 18%, 벌점 0) 대신 앞차에 막혀 더 느립니다(77.3 km/h).
+- **ppo_scratch**는 거의 늘 change_left를 원해 왼쪽 차로로 가서 머무릅니다(밖 91%). 시나리오 2의 한 에피소드에서 충돌했습니다. 4분으로는 오른쪽 유지 벌점(0.15/s)을 배우지 못했습니다.
+- 내보낸 모델: `runs/c2/ppo_bc/policy.onnx`(대조 통과: 허용된 로짓 최대 차이 3.3e-6, argmax 464/464, 메타데이터 `action_set`=`lane`). 비교용으로 `runs/c2/bc_policy.onnx`도 냈습니다(대조 통과).
+
+## 기록에서 본 교통 (2026-12-01)
+
+`bag_traffic.py`로 첫 주행 기록 `bridge/recordings/20261201-010731-6e11b4e7`(게임 1.62.3.3, 밤의 도시와 외곽, 387 s)을 읽었습니다 ✔. 결과는 `data/traffic_20261201-010731.json`입니다. 교통은 0.2 s마다(1,840 표본) 보았고, 트럭 주변 200 m 안만 셉니다.
+
+- 트럭이 받은 제한속도(대시보드): 50 km/h 53%, 60 km/h 10%, 80 km/h 25%, 모름 12%. 트럭 속도 중앙값 53 km/h, 설정 속도 66–81 km/h.
+- 200 m 안의 차량(트레일러·기차 제외): 중앙값 4대, 95%가 10대 이하. 그중 트럭 비율 평균 20%, 상자 가운데 트레일러 비율 평균 14%. 기록 전체에서 본 트럭 견인차 19대, 트럭 트레일러 8개(트레일러 없는 견인차가 있음).
+- 종류는 `TrafficState.kind`와 길이로 나눴습니다: car(kind "" 이고 5.3 m 미만), van(5.3–8 m), bus_or_long(8 m 이상), truck(kind에 truck), 트레일러는 끄는 차의 종류로 나눔. 기차(kind `train…`)는 셈에서 뺐습니다.
+
+| 종류 | 상자 길이 m (5/50/95%) | 제한 80 km/h에서 속도/제한 (25/50/75/95%) | 가속 95% m/s² | 감속 5%/50% m/s² | 시간 간격 s (5/50/95%, 표본) |
+|---|---|---|---|---|---|
+| car | 3.8 / 4.7 / 5.0 | 1.08 / 1.40 / 1.61 / 1.72 | 2.0 | −1.8 / −1.4 | 0.9 / 1.9 / 4.4 (628) |
+| van | 6.0 / 6.2 / 7.9 | 1.01 / 1.08 / 1.11 / 1.30 | 1.4 | −2.2 / −1.2 | 1.3 / 2.4 / 5.2 (175) |
+| truck(견인차) | 6.0 / 6.2 / 6.5 | 0.88 / 0.92 / 0.92 / 1.02 | 0.7 | −2.1 / −1.2 | 2.0 / 3.8 / 4.8 (193) |
+| 트럭 트레일러 | 11.2 / 13.7 / 13.9 | | | | |
+| bus_or_long | 8.0 / 12.1 / 12.1 | 제한 50에서 1.00 | 0.6 | −1.1 / −1.0 | (2) |
+
+- **속도/제한**은 트럭과 진행 방향이 20° 안인 움직이는 차만, 트럭이 받은 제한으로 나눴습니다(같은 방향이면 같은 도로일 가능성이 큼). 승용차의 제한은 트럭보다 높을 수 있어 승용차 값은 "트럭 제한 대비"입니다.
+- **따라가기 판정:** 차로 기하 없이, 앞 상자의 중심이 따라오는 차의 좌표계에서 앞쪽이고 옆으로 1.2 m 안(차로 폭의 절반보다 작아 옆 차로 차를 잡지 않음)이고 두 차의 진행 방향이 10° 안이고 범퍼 사이가 100 m 미만이면 그중 가장 가까운 것을 앞차로 봅니다. 시간 간격 = 범퍼 사이 / 따라오는 차의 속도(5 m/s 넘는 차, 트레일러 제외). 급한 곡선에서는 60 m 앞의 앞차가 옆으로 벗어나 놓칩니다.
+- 표본은 상관이 큽니다(같은 차를 0.2 s마다 다시 셈). 고유 차량은 승용차 33, 승합차 19, 트럭 19대입니다.
+
+**시뮬레이터에 반영한 것**(`apps/sim/src/traffic.hpp`, `sim.hpp`):
+
+| 항목 | 전 | 후 | 근거 |
+|---|---|---|---|
+| 세미트레일러 희망 속도(제한 80 기준) | 70–90 km/h | 70–82 km/h | 제한 80에서 트럭 속도/제한 중앙값 0.92, 95% 1.02(=82 km/h). 전 범위의 절반이 기록의 95%를 넘음 |
+| 견인차 길이 | 6.0–6.9 m | 6.0–6.6 m | 기록 5–95%가 6.0–6.5 m |
+| 세미트레일러 IDM 시간 간격 | 1.5–2.0 s | 1.8–2.4 s | 트럭이 따라갈 때 시간 간격 5%가 2.0 s, 중앙값 3.8 s. 전 범위가 기록의 거의 모든 값보다 짧음 |
+| 승합차 | 없음 | 승용차의 20%가 5.9–7.2 m, 희망 속도 0.8배 | 고유 차량의 20%가 6–8 m 승합차이고 승용차보다 느림(제한 80에서 1.08 대 1.40) |
+| 희망 속도와 제한 | km/h 고정 | 제한 80 기준, 시나리오 제한에 비례 | 속도를 제한 대비로 보았으므로 |
+| 무작위화 | 트럭 폭 10–20 km/h | 6–14 km/h, 승합차 비율 0.05–0.3 | 위와 같음 |
+
+- 바꾸지 않은 것: 승용차 희망 속도 100–135 km/h(제한 80의 1.25–1.69배. 기록 중앙값 1.40, 75% 1.61과 맞음), 승용차 길이 4.0–5.0 m(기록 3.8–5.0), 트레일러 길이 11.3–13.8 m(기록 11.2–13.9), IDM 가속·감속(승용차 a 1.5, b 2; 트럭 a 0.6, b 1.5: 기록의 가속 95% 2.0/0.7, 감속 중앙값 −1.4/−1.2와 어긋나지 않음), 승용차 IDM 시간 간격 1.0–1.6 s(기록 5% 0.9 s, 중앙값 1.9 s).
+- **이 기록이 말해 주지 않는 것:** 밤의 도시 6.5분이라 고속도로 속도(제한 80 구간은 외곽 도로 25%뿐), 차선 변경 빈도(차로 기하가 없고 다차로 구간이 짧음), 고속도로 밀도와 차로별 밀도(200 m 원 안의 대수는 양방향·교차로·주차를 섞음), 트럭 비율(도시 밤 20%)은 알 수 없습니다. 이것들은 그대로 두었습니다: 밀도 4–18대/km/차로, 트럭 비율 0.35(무작위화 0.15–0.5), MOBIL 매개변수. 트레일러 없는 견인차도 넣지 않았습니다(고속도로에서의 비율을 모름).
+
+## 지난 짧은 실행 (2026-11-30, 잠정 규격 111칸, 한 번 요청 행동)
+
+아래는 계약 C2 이전의 기록입니다. 관측·행동·보상이 달라 위 표와 직접 비교할 수 없습니다.
 
 파이프라인이 끝까지 도는지 보는 실행입니다. 학습 결과로 읽으면 안 됩니다.
 
@@ -139,8 +228,8 @@ cd apps/learn
 
 ## 빠진 것
 
-- 긴 학습(결정 200만 번)은 하지 않았습니다. 게임을 끈 뒤 돌립니다.
-- 교통 모델과 무작위화 범위를 게임 기록(G1)에 맞추는 일.
+- 긴 학습(결정 200만 번)은 하지 않았습니다. 게임을 끈 뒤 돌립니다(명령은 위).
+- 교통을 고속도로 기록에 맞추는 일. 첫 기록(밤 도시)으로 맞춘 것은 위 표뿐입니다.
+- 간격 대기를 끝없이 이어 가는 정책을 막는 장치(예: WaitGap이 길어지면 비용, 또는 마스크가 일정 시간 뒤 계속을 막음). 지금은 깜빡이 비용 0.02/s뿐입니다.
 - 경로 출구, 제한속도 변화, 차로 끝, 합류 차로가 시뮬레이터에 없습니다. 그래서 보상에도 경로 출구 성공이 없습니다.
 - 정책 여러 개가 갈리면 규칙으로 물러나는 앙상블([docs/33](../../docs/33_learned_planner_research.md#추천-구성)의 설계 규칙)은 아직 없습니다.
-- 관측·행동·ONNX 형식은 계약 C2 전까지 잠정입니다.

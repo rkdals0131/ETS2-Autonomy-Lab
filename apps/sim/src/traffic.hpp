@@ -39,8 +39,13 @@ public:
     struct Params {
         double density_per_km_lane=10;   // vehicles per km per lane in the bubble
         double truck_share=.35;
-        double car_v0_kmh[2]{100,135},truck_v0_kmh[2]{70,90};
-        double car_length[2]{4.0,5.0},tractor_length[2]{6.0,6.9},trailer_length[2]{11.3,13.8};
+        // Desired speeds and sizes; the defaults follow the first drive's recording (README
+        // "Traffic from the recording") on an 80 km/h road: cars 1.25-1.7 x the truck limit,
+        // semis 0.88-1.03 x, vans (a share of the cars) a slower car with a longer box.
+        double car_v0_kmh[2]{100,135},truck_v0_kmh[2]{70,82};
+        double car_length[2]{4.0,5.0},tractor_length[2]{6.0,6.6},trailer_length[2]{11.3,13.8};
+        double van_share=.2,van_length[2]{5.9,7.2},van_v0_scale=.8;
+        double truck_time_gap_s[2]{1.8,2.4};   // the semis' IDM T
         double bubble_back_m=500,bubble_front_m=1200;
         bool spawn=true;                 // keep the density at the bubble's edges
         double b_safe=4,ego_b_safe=2;    // MOBIL safety: deceleration forced on the new follower
@@ -65,7 +70,7 @@ public:
     uint32_t occupied(const Agent& a) const;
 private:
     uint32_t considered(const Agent& a) const;
-    void make_vehicle(Agent& a,bool semi,double length,double trailer_length);
+    void make_vehicle(Agent& a,bool semi,double length,double trailer_length,bool* van=nullptr);
     bool spawn_one(int lane,const Agent& ego);
     const Road* road_=nullptr;
     Params params_;

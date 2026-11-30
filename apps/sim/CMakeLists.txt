@@ -53,7 +53,8 @@ endif()
 enable_testing()
 foreach(case Determinism IdmFollowsAtItsTimeGap MobilPassesASlowTruck AccFollowsAtTheTimeGap AccFollowsASemiToItsTrailer
              ChangeLeftExecutes ChangeLeftRefusedBesideAVehicle ChangeLeftRefusedForATrailerAlone CollisionTerminates
-             BaselineTenMinutes TeacherActionFromTree KeepRightReward IdmMobilKeepsRightAndPasses DomainRandomization)
+             BaselineTenMinutes TeacherActionFromTree KeepRightReward IdmMobilKeepsRightAndPasses DomainRandomization
+             ObservationLayout SustainedLaneChange MaskRule)
   add_test(NAME ${case} COMMAND sim_test ${case})
 endforeach()
 set_tests_properties(BaselineTenMinutes PROPERTIES TIMEOUT 900)

@@ -32,7 +32,7 @@ uint32_t Traffic::considered(const Agent& a) const {
     return (1u<<a.lane)|(a.target>=0?1u<<a.target:0u)|occupied(a);
 }
 
-void Traffic::make_vehicle(Agent& a,bool semi,double length,double trailer_length) {
+void Traffic::make_vehicle(Agent& a,bool semi,double length,double trailer_length,bool* van) {
     auto uniform=[&](const double* r) {return std::uniform_real_distribution<double>(r[0],r[1])(rng_);};
     a.semi=semi;a.id=next_id_++;
     if(semi) {
@@ -43,10 +43,13 @@ void Traffic::make_vehicle(Agent& a,bool semi,double length,double trailer_lengt
         // front overlaps the tractor's rear chassis, as in the game's boxes.
         a.trailer_front=std::uniform_real_distribution<double>(2.5,3.0)(rng_);
         a.length=a.trailer_front+a.trailer_length;a.width=2.55;
-        a.idm={30,std::uniform_real_distribution<double>(1.5,2.0)(rng_),3,.6,1.5};
+        a.idm={30,uniform(params_.truck_time_gap_s),3,.6,1.5};
         a.politeness=std::uniform_real_distribution<double>(.3,.6)(rng_);a.threshold=.2;
     } else {
-        a.length=length>0?length:uniform(params_.car_length);a.width=1.9;
+        // A van (only for drawn vehicles, van given): a longer box and a slower desired speed.
+        const bool is_van=van && std::bernoulli_distribution(std::clamp(params_.van_share,0.0,1.0))(rng_);
+        if(van) *van=is_van;
+        a.length=length>0?length:uniform(is_van?params_.van_length:params_.car_length);a.width=is_van?2.0:1.9;
         a.idm={30,std::uniform_real_distribution<double>(1.0,1.6)(rng_),2,1.5,2};
         a.politeness=std::uniform_real_distribution<double>(.1,.5)(rng_);a.threshold=.1;
     }
@@ -72,8 +75,9 @@ void Traffic::fill(const Agent& ego) {
         double s=to;
         while(true) {
             const bool semi=std::bernoulli_distribution(params_.truck_share)(rng_) && !(road_->lanes()>=3 && k>params_.truck_max_lane);
-            const double v0=draw_v0(rng_,semi?params_.truck_v0_kmh:params_.car_v0_kmh);
-            Agent a;make_vehicle(a,semi,0,0);
+            double v0=draw_v0(rng_,semi?params_.truck_v0_kmh:params_.car_v0_kmh);
+            Agent a;bool van=false;make_vehicle(a,semi,0,0,&van);
+            if(van) v0*=params_.van_v0_scale;
             a.lane=k;a.d=a.d_rear=Road::center(k);a.idm.v0=v0;a.v=v0*.95;
             s-=a.length+a.idm.s0+a.v*a.idm.T+std::exponential_distribution<double>(1/std::max(1.0,mean-a.length-a.v*a.idm.T))(rng_);
             if(s<from) break;
@@ -88,9 +92,10 @@ void Traffic::fill(const Agent& ego) {
 
 bool Traffic::spawn_one(int lane,const Agent& ego) {
     const bool semi=std::bernoulli_distribution(params_.truck_share)(rng_) && !(road_->lanes()>=3 && lane>params_.truck_max_lane);
-    const double v0=draw_v0(rng_,semi?params_.truck_v0_kmh:params_.car_v0_kmh);
+    double v0=draw_v0(rng_,semi?params_.truck_v0_kmh:params_.car_v0_kmh);
+    Agent a;bool van=false;make_vehicle(a,semi,0,0,&van);
+    if(van) v0*=params_.van_v0_scale;
     const bool behind=v0>ego.v+.5;
-    Agent a;make_vehicle(a,semi,0,0);
     a.lane=lane;a.d=a.d_rear=Road::center(lane);a.idm.v0=v0;a.v=v0;
     a.s=behind?ego.s-params_.bubble_back_m+a.length+5:ego.s+params_.bubble_front_m-5;
     // Room in the lane: the time gap to the vehicle ahead and from the one behind.

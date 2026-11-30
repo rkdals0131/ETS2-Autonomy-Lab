@@ -32,7 +32,11 @@
 
 namespace sim {
 
-// Discrete tactical actions (provisional, contract C2 fixes them).
+// Discrete tactical actions, contract C2 (docs/38). change_left / change_right mean "the side
+// wanted now", held until the next decision: the lane change state machine signals (3 s), waits
+// for the gap and moves over while the policy keeps choosing that side; keep (and actions 3-6)
+// withdraws the wish, which cancels a change not yet moving over (Signal, WaitGap); one in
+// Execute finishes.
 enum Action : int {Keep=0,ChangeLeft=1,ChangeRight=2,SpeedUp=3,SpeedDown=4,GapShorter=5,GapLonger=6,ActionCount=7};
 const char* action_name(int action);
 
@@ -45,7 +49,8 @@ struct Randomization {
     double truck_share[2]{.15,.5};
     // Desired speeds: the low end of each range drawn, the range's width drawn.
     double car_v0_low_kmh[2]{90,110},car_v0_width_kmh[2]{20,40};
-    double truck_v0_low_kmh[2]{65,75},truck_v0_width_kmh[2]{10,20};
+    double truck_v0_low_kmh[2]{65,75},truck_v0_width_kmh[2]{6,14};
+    double van_share[2]{.05,.3};
     double length_scale[2]{.9,1.1};          // car, tractor and trailer length ranges scaled
     double ego_mass_kg[2]{15000,40000};      // the plant's mass
     double mass_prior_error=.2;              // the MPC's prior = mass x (1 + U(-e, e))
@@ -56,23 +61,31 @@ struct Scenario {
     int lanes=3;bool curves=true;double road_length_m=30000;
     bool traffic=true;Traffic::Params traffic_params;
     int ego_lane=0;double ego_start_s=600,ego_speed_kmh=80;
-    double set_speed_kmh=85,set_speed_min_kmh=40,set_speed_max_kmh=90,set_speed_step_kmh=5;
+    // The road's speed limit for the truck (0: none) and drive_speed's ceiling over it
+    // (parameters.hpp speed_limit_tolerance, speed_limit_margin_mps): the set speed stays at or
+    // below min(set_speed_max_kmh, limit x (1 + tolerance) - margin). The traffic's desired speeds
+    // (Traffic::Params, given for 80 km/h) scale with limit / 80.
+    double speed_limit_kmh=80,speed_limit_tolerance=.09,speed_limit_margin_mps=.3;
+    double set_speed_kmh=85,set_speed_min_kmh=40,set_speed_max_kmh=100,set_speed_step_kmh=5;
     double time_gap_s=1.3,time_gap_min_s=1.0,time_gap_max_s=3.0,time_gap_step_s=.3;
     double episode_s=600,decision_dt_s=1.0;
-    // A policy's lane change that has not started this long after it was asked for is dropped.
-    double lane_change_wait_s=10;
+    // Action set "lane" (docs/38): actions 3-6 always masked off.
+    bool lane_only=false;
     // The traffic the World holds (the game's GT range), along the road from the truck.
     double objects_back_m=150,objects_front_m=250;
-    // Reward (provisional): progress per decision at 25 m/s is progress_weight; each lane change
+    // Reward: progress_weight x the distance along the followed lane's centre in the decision over
+    // the distance at the speed limit (the ceiling without a limit), at most 1; each lane change
     // started costs lane_change_cost; TTC with the lead under ttc_limit_s costs ttc_weight per
-    // second, scaled by how far under (0 at the limit, 1 at 0 s); collision and leaving the road
-    // end the episode with terminal_penalty.
+    // second, scaled by how far under (0 at the limit, 1 at 0 s); signal_cost per second with the
+    // turn signal on and no lane change moving over (Signal, WaitGap); setting_cost per speed or
+    // time gap action taken; collision and leaving the road end the episode with terminal_penalty.
     double progress_weight=1,lane_change_cost=.1,ttc_limit_s=2,ttc_weight=1,terminal_penalty=10;
+    double signal_cost=.02,setting_cost=.01;
     // Keep right: keep_right_cost per second out of the rightmost lane while the lane to the right
     // has a free gap (planning::gap_problem) and no vehicle slower than the truck is ahead in it
     // within keep_right_clear_m (box centre along that lane from the truck's reference point).
     // Checked at the planner's 10 Hz, not during a lane change.
-    double keep_right_cost=.05,keep_right_clear_m=150;
+    double keep_right_cost=.15,keep_right_clear_m=150;
     // The ego's mass: 0 keeps today's plant (no traction limit) and an unknown prior for the MPC.
     // Above 0 the plant's acceleration is limited to ego_power_w / (m v) (v at least 5 m/s).
     // ego_mass_prior_kg goes to the MPC as its mass prior (0: unknown, the MPC starts at 20.3 t).
@@ -100,6 +113,8 @@ struct Metrics {
     int collisions=0,offroad=0;
     double out_of_right_s=0;   // time with the followed lane not the rightmost
     double keep_right_s=0;     // the part of it the keep-right term charged
+    double signal_idle_s=0;    // time with the turn signal on and no lane change moving over
+    int setting_actions=0;     // speed and time gap actions taken
     long long decisions=0,control_steps=0,planner_ticks=0;
     double mean_speed() const {return time_s>0?distance_m/time_s:0;}
 };
@@ -129,15 +144,22 @@ public:
     const Metrics& metrics() const {return metrics_;}
     bool done() const {return done_;}
     // The last step's decision in policy terms (the teacher signal for behavior cloning): for the
-    // behavior tree, ChangeLeft or ChangeRight when in that step it asked for a lane change with
-    // its state machine idle (the moment a policy would send the action), else Keep; for
-    // IdmMobil the action it applied; for External the caller's action. Keep after reset.
+    // behavior tree, the side its ChangeLane wanted at the first planner tick of the step that
+    // wanted one (ChangeLeft, ChangeRight), else Keep: with the sustained meaning this is the
+    // policy action that does what the tree did, in Signal, WaitGap and Execute too; for IdmMobil
+    // the action it applied; for External the caller's action. Keep after reset.
     int teacher_action() const {return teacher_;}
     // The second baseline's decision now: MOBIL (European, keep right) over IDM accelerations of
     // the truck and its neighbours, from the World (lanes and boxes) as a policy sees it. Only
-    // change_left / change_right / keep, and a change only when the mask allows it; the speed is
-    // the ACC's at the scenario's set speed and time gap.
+    // change_left / change_right / keep. A change starts only when the mask allows it; one the
+    // state machine is working on for a policy (Signal, WaitGap, Execute) is wished on, except
+    // that a wait for the gap longer than idm_mobil_wait_s is given up (keep). The speed is the
+    // ACC's at the scenario's set speed and time gap.
     int idm_mobil_action() const;
+    double idm_mobil_wait_s=10;
+    // The set speed's upper bound now (observation index 18), m/s.
+    double set_speed_ceiling() const;
+    double speed_limit() const {return scenario_.speed_limit_kmh>0?scenario_.speed_limit_kmh/3.6:0;}
 
     // Below: for tests and tools.
     void apply(int action);                    // the action alone, no stepping
@@ -186,12 +208,13 @@ private:
     int lane_=0;double window_from_=0;
     double set_speed_=0,time_gap_=1.3;
     int signal_=0;            // the turn signal lever (the planner's command)
-    int intent_=0;double intent_since_=0;
+    int intent_=0;            // the policy's wished side until the next decision (-1, 0, 1)
+    double wait_since_=NAN;   // when the state machine entered WaitGap (IdmMobil's give-up)
     double t_=0;long long frame_=0;
     bool done_=false;
     // This decision's reward terms.
-    double progress_=0,ttc_cost_=0,keep_right_=0;int started_=0;bool collided_=false,offroad_=false;
-    int teacher_=0;
+    double progress_=0,ttc_cost_=0,keep_right_=0,signal_idle_=0;int started_=0;bool collided_=false,offroad_=false;
+    int teacher_=0;bool teacher_set_=false;
     std::vector<float> obs_;
     std::array<uint8_t,ActionCount> mask_{};
     Metrics metrics_;

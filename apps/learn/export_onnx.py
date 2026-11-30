@@ -1,13 +1,18 @@
-"""ONNX export of a checkpoint and a parity check against PyTorch through onnxruntime.
+"""ONNX export of a checkpoint (contract C2, docs/38) and a parity check against PyTorch through
+onnxruntime.
 
     python export_onnx.py --checkpoint runs/ppo_bc/final.pt --out runs/ppo_bc/policy.onnx
 
-Inputs obs float32 [N, 111] and mask float32 [N, 7] (1 = allowed), output logits float32 [N, 7]
-with masked actions at contract.MASKED_LOGIT (names and shapes: contract.py, provisional until
-contract C2). Parity: random observations in the observation's value range and random masks
-with keep always allowed, at batch sizes 1, 7 and 256, plus observations from the simulator
-when --sim-samples > 0; the largest absolute difference of the allowed logits and the argmax
-agreement are printed, and the exit status is 1 when the check fails.
+Inputs obs float32 [N, 118] and mask float32 [N, 7] (1 = allowed), output logits float32 [N, 7]
+with masked actions at contract.MASKED_LOGIT; opset 17; metadata_props contract, contract_version,
+obs_size, actions, action_set (the checkpoint's: all or lane) and decision_period_s (all from
+contract.py). The planner takes argmax(logits).
+
+Parity: random observations in the observation's value range and random masks with keep always
+allowed (with the action set applied), at batch sizes 1, 7 and 256, plus observations from the
+simulator when --sim-samples > 0; the largest absolute difference of the allowed logits, the
+argmax agreement and the metadata read back are printed, and the exit status is 1 when the
+check fails.
 """
 import argparse
 import pathlib
@@ -21,7 +26,7 @@ import contract as C
 import model as M
 
 
-def export(net, path):
+def export(net, path, action_set="all"):
     net.eval()
     wrapper = M.OnnxPolicy(net)
     obs = torch.zeros(2, C.OBS_SIZE)
@@ -36,10 +41,23 @@ def export(net, path):
         torch.onnx.export(wrapper, (obs, mask), str(path), input_names=[C.ONNX_OBS, C.ONNX_MASK], output_names=[C.ONNX_LOGITS],
                           dynamic_axes={C.ONNX_OBS: {0: "N"}, C.ONNX_MASK: {0: "N"}, C.ONNX_LOGITS: {0: "N"}},
                           opset_version=C.ONNX_OPSET, dynamo=False)
+    import onnx
+    model = onnx.load(str(path))
+    del model.metadata_props[:]
+    for key, value in C.onnx_metadata(action_set).items():
+        entry = model.metadata_props.add()
+        entry.key, entry.value = key, value
+    onnx.save(model, str(path))
     return path
 
 
-def random_inputs(n, rng):
+def read_metadata(path):
+    import onnxruntime as ort
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    return dict(session.get_modelmeta().custom_metadata_map)
+
+
+def random_inputs(n, rng, action_set="all"):
     obs = rng.uniform(-1.5, 1.5, size=(n, C.OBS_SIZE)).astype(np.float32)
     # Slot validity and one-hot style flags as 0/1 values.
     for lane in range(C.OBS_LANES * C.OBS_SLOTS_PER_LANE):
@@ -48,13 +66,13 @@ def random_inputs(n, rng):
         obs[:, at + 4] = rng.integers(0, 2, n)
     mask = rng.integers(0, 2, size=(n, C.ACTION_COUNT)).astype(np.float32)
     mask[:, C.KEEP] = 1
-    return obs, mask
+    return obs, C.apply_action_set(mask, action_set)
 
 
-def sim_inputs(count, seed):
+def sim_inputs(count, seed, action_set="all"):
     from vecenv import import_sim
     ets2sim = import_sim()
-    env = ets2sim.Ets2SimEnv(scenario=4)
+    env = ets2sim.Ets2SimEnv(scenario=4, action_set=action_set)
     rng = np.random.default_rng(seed)
     obs, info = env.reset(seed=seed)
     o, m = [], []
@@ -68,16 +86,22 @@ def sim_inputs(count, seed):
     return np.stack(o), np.stack(m)
 
 
-def parity(net, path, sim_samples=0, seed=0, tolerance=1e-4):
+def parity(net, path, sim_samples=0, seed=0, tolerance=1e-4, action_set="all"):
+    import onnx
     import onnxruntime as ort
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     names = [i.name for i in session.get_inputs()], [o.name for o in session.get_outputs()]
     assert names == ([C.ONNX_OBS, C.ONNX_MASK], [C.ONNX_LOGITS]), names
+    shapes = [i.shape for i in session.get_inputs()], [o.shape for o in session.get_outputs()]
+    ok = shapes == ([["N", C.OBS_SIZE], ["N", C.ACTION_COUNT]], [["N", C.ACTION_COUNT]])
+    opset = max(o.version for o in onnx.load(str(path)).opset_import if o.domain in ("", "ai.onnx"))
+    meta = dict(session.get_modelmeta().custom_metadata_map)
+    ok &= opset == C.ONNX_OPSET and meta == C.onnx_metadata(action_set)
     rng = np.random.default_rng(seed)
-    batches = [random_inputs(n, rng) for n in (1, 7, 256)]
+    batches = [random_inputs(n, rng, action_set) for n in (1, 7, 256)]
     if sim_samples:
-        batches.append(sim_inputs(sim_samples, seed + 1))
-    worst, agree, total, ok = 0.0, 0, 0, True
+        batches.append(sim_inputs(sim_samples, seed + 1, action_set))
+    worst, agree, total = 0.0, 0, 0
     for obs, mask in batches:
         (onnx_logits,) = session.run([C.ONNX_LOGITS], {C.ONNX_OBS: obs, C.ONNX_MASK: mask})
         with torch.no_grad():
@@ -90,7 +114,8 @@ def parity(net, path, sim_samples=0, seed=0, tolerance=1e-4):
         total += len(obs)
     ok &= worst <= tolerance and agree == total
     print(f"parity: {total} inputs, max |onnx - torch| over allowed logits {worst:.2e} (tolerance {tolerance:.0e}), "
-          f"argmax agree {agree}/{total}, masked logits exact {C.MASKED_LOGIT:g}: {'PASS' if ok else 'FAIL'}")
+          f"argmax agree {agree}/{total}, masked logits exact {C.MASKED_LOGIT:g}, shapes {shapes}, opset {opset}, "
+          f"metadata {meta}: {'PASS' if ok else 'FAIL'}")
     return ok
 
 
@@ -101,11 +126,12 @@ def main():
     ap.add_argument("--sim-samples", type=int, default=200)
     args = ap.parse_args()
     torch.set_num_threads(2)
-    net, _ = M.load(args.checkpoint)
+    net, data = M.load(args.checkpoint)
+    action_set = data["action_set"]
     out = args.out or str(pathlib.Path(args.checkpoint).with_name("policy.onnx"))
-    path = export(net, out)
-    print("exported", path, f"({path.stat().st_size / 1024:.0f} KiB, opset {C.ONNX_OPSET})")
-    sys.exit(0 if parity(net, path, args.sim_samples) else 1)
+    path = export(net, out, action_set)
+    print("exported", path.resolve(), f"({path.stat().st_size / 1024:.0f} KiB, opset {C.ONNX_OPSET}, action_set {action_set})")
+    sys.exit(0 if parity(net, path, args.sim_samples, action_set=action_set) else 1)
 
 
 if __name__ == "__main__":

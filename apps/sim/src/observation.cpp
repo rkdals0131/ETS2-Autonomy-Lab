@@ -18,10 +18,27 @@ void observe(const planning::World& w,const planning::Context& c,const Observati
     // The truck's place on each lane (the planner's projection, gap_problem's).
     const auto place=[&](const LanePath& lane) {return lane.project(w.x,w.y);};
     if(w.lane) out[16]=float(place(*w.lane).offset/4.5);
+    out[17]=float(std::max(0.0,e.speed_limit_mps)/25);
+    out[18]=float(std::max(0.0,e.set_speed_ceiling_mps)/25);
+    // The route: the side route_side() gives and the distance to the event it takes it from.
+    const int route=planning::route_side(w,e.route_range_m);
+    out[19]=float(route);out[20]=1.f;
+    if(route!=0)
+        for(const auto& r:w.route) {
+            const double ahead=r.s-w.path_s;
+            if(ahead<0 || ahead>e.route_range_m || r.lanes_ok.empty()) continue;
+            out[20]=float(std::min(1.0,ahead/1500));
+            break;
+        }
+    out[21]=std::isfinite(e.lane_end_m)?float(std::clamp(e.lane_end_m/1000,0.0,1.0)):1.f;
+    const auto stop=c.stop_in_force();
+    out[22]=stop.reason!=0?1.f:0.f;
+    out[23]=stop.reason!=0 && std::isfinite(stop.distance_m)?float(std::clamp(stop.distance_m/250,0.0,1.0)):1.f;
     if(w.lead) {
-        out[17]=1.f;out[18]=float(w.lead_gap/100);out[19]=float((w.lead_speed-w.speed)/10);
+        float* lead=out+obs_lead_at;
+        lead[0]=1.f;lead[1]=float(w.lead_gap/100);lead[2]=float((w.lead_speed-w.speed)/10);
         const double ttc=planning::lead_ttc(w);
-        out[20]=std::isfinite(ttc)?float(std::clamp(1/ttc,0.0,2.0)):0.f;
+        lead[3]=std::isfinite(ttc)?float(std::clamp(1/ttc,0.0,2.0)):0.f;
     }
     // Vehicles per lane.
     const LanePath* lanes[obs_lanes]={w.lane?&*w.lane:nullptr,w.left?&*w.left:nullptr,w.right?&*w.right:nullptr};

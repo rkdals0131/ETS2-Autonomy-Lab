@@ -71,6 +71,8 @@ Scenario preset(int id,uint64_t seed) {
         s.ego_lane=std::uniform_int_distribution<int>(0,std::min(1,s.lanes-1))(rng);
         s.set_speed_kmh=5*std::uniform_int_distribution<int>(14,18)(rng);
         s.ego_speed_kmh=s.set_speed_kmh-std::uniform_real_distribution<double>(0,15)(rng);
+        // The truck limit: mostly 80 km/h, sometimes 90 (the set speed is capped at reset).
+        s.speed_limit_kmh=std::bernoulli_distribution(.3)(rng)?90:80;
         break;
     }
     default: throw std::runtime_error("Unknown scenario "+std::to_string(id));
@@ -91,6 +93,7 @@ Scenario randomized(const Scenario& in,uint64_t seed) {
     t.truck_share=draw(r.truck_share);
     t.car_v0_kmh[0]=draw(r.car_v0_low_kmh);t.car_v0_kmh[1]=t.car_v0_kmh[0]+draw(r.car_v0_width_kmh);
     t.truck_v0_kmh[0]=draw(r.truck_v0_low_kmh);t.truck_v0_kmh[1]=t.truck_v0_kmh[0]+draw(r.truck_v0_width_kmh);
+    t.van_share=draw(r.van_share);
     const double k=draw(r.length_scale);
     for(double* range:{t.car_length,t.tractor_length,t.trailer_length}) {range[0]*=k;range[1]*=k;}
     s.ego_mass_kg=draw(r.ego_mass_kg);
@@ -135,6 +138,9 @@ void Sim::reset(uint64_t seed,const Scenario& scenario) {
     if(scenario_.lanes<1 || scenario_.lanes>4) throw std::runtime_error("lanes must be 1 to 4");
     road_=std::make_unique<Road>(RoadSpec{scenario_.lanes,scenario_.road_length_m,scenario_.curves,seed});
     auto params=scenario_.traffic_params;params.spawn=params.spawn && scenario_.traffic;
+    // Desired speeds are given for an 80 km/h truck limit.
+    if(scenario_.speed_limit_kmh>0)
+        for(double* range:{params.car_v0_kmh,params.truck_v0_kmh}) {range[0]*=scenario_.speed_limit_kmh/80;range[1]*=scenario_.speed_limit_kmh/80;}
     traffic_.reset(road_.get(),params,seed);
     acc_=std::make_unique<AccMpc>();
     tracker_.reset();lead_={};lane_change_=LaneChangeRequest{};merge_.reset();
@@ -144,8 +150,8 @@ void Sim::reset(uint64_t seed,const Scenario& scenario) {
     s_=scenario_.ego_start_s;d_=Road::center(lane_);v_=scenario_.ego_speed_kmh/3.6;a_=0;hitch_=0;
     yaw_=road_->ref(s_).heading;
     const auto p=road_->point(s_,d_);x_=p[0];y_=p[1];
-    set_speed_=scenario_.set_speed_kmh/3.6;time_gap_=scenario_.time_gap_s;
-    signal_=0;intent_=0;intent_since_=0;t_=0;frame_=0;done_=false;metrics_={};
+    set_speed_=std::clamp(scenario_.set_speed_kmh/3.6,scenario_.set_speed_min_kmh/3.6,set_speed_ceiling());time_gap_=scenario_.time_gap_s;
+    signal_=0;intent_=0;wait_since_=NAN;t_=0;frame_=0;done_=false;metrics_={};
     rebuild_windows(s_-200);
     const auto q=ctx_.w.lane->track(x_,y_);lane_s_=q.s;lane_offset_=q.offset;on_lane_=true;
     update_ego_agent();
@@ -158,7 +164,11 @@ void Sim::refresh() {
     traffic_.objects(s_-scenario_.objects_back_m,s_+scenario_.objects_front_m,objects_);
     build_world();
     obs_.resize(obs_size);
-    observe(ctx_.w,ctx_,{lane_,scenario_.lanes,time_gap_},obs_.data());
+    ObservationExtras extras;
+    extras.lane_index=lane_;extras.lane_count=scenario_.lanes;extras.time_gap_s=time_gap_;
+    extras.speed_limit_mps=speed_limit();extras.set_speed_ceiling_mps=set_speed_ceiling();
+    extras.lane_end_m=road_->length()-s_;   // the synthetic road's lanes end with the road
+    observe(ctx_.w,ctx_,extras,obs_.data());
     compute_mask();
 }
 
@@ -191,16 +201,22 @@ void Sim::update_ego_agent() {
     e.idm={std::max(1.0,set_speed_),time_gap_,5,.5,1.5};
 }
 
+double Sim::set_speed_ceiling() const {
+    double ceiling=scenario_.set_speed_max_kmh/3.6;
+    if(scenario_.speed_limit_kmh>0)
+        ceiling=std::min(ceiling,scenario_.speed_limit_kmh/3.6*(1+scenario_.speed_limit_tolerance)-scenario_.speed_limit_margin_mps);
+    return std::max(ceiling,scenario_.set_speed_min_kmh/3.6);
+}
+
 void Sim::apply(int action) {
     const double kmh=1/3.6;
+    if(action<0 || action>=ActionCount) throw std::runtime_error("Unknown action "+std::to_string(action));
+    // The wished side holds until the next decision; any other action is no wish (docs/38).
+    intent_=action==ChangeLeft?-1:action==ChangeRight?1:0;
+    if(action>=SpeedUp) ++metrics_.setting_actions;
     switch(action) {
-    case Keep: break;
-    case ChangeLeft: case ChangeRight: {
-        const int side=action==ChangeLeft?-1:1;
-        if(intent_!=side) {intent_=side;intent_since_=t_;}
-        break;
-    }
-    case SpeedUp: set_speed_=std::min(scenario_.set_speed_max_kmh*kmh,set_speed_+scenario_.set_speed_step_kmh*kmh);break;
+    case Keep: case ChangeLeft: case ChangeRight: break;
+    case SpeedUp: set_speed_=std::min(set_speed_ceiling(),set_speed_+scenario_.set_speed_step_kmh*kmh);break;
     case SpeedDown: set_speed_=std::max(scenario_.set_speed_min_kmh*kmh,set_speed_-scenario_.set_speed_step_kmh*kmh);break;
     case GapShorter: time_gap_=std::max(scenario_.time_gap_min_s,time_gap_-scenario_.time_gap_step_s);break;
     case GapLonger: time_gap_=std::min(scenario_.time_gap_max_s,time_gap_+scenario_.time_gap_step_s);break;
@@ -278,7 +294,10 @@ void Sim::control_step() {
     hitch_+=(yaw_rate-(v_*std::sin(hitch_)-geometry_.hitch*yaw_rate*std::cos(hitch_))/geometry_.trailer_axle)*dt;
     yaw_=yaw;
     const auto xy=road_->point(s_,d_);x_=xy[0];y_=xy[1];
-    progress_+=s_-before;metrics_.distance_m+=s_-before;
+    (void)before;
+    // Progress along the followed lane's centre (the merge reference): not the reference line's
+    // arc length, which counts more on a lane inside a curve.
+    progress_+=ds;metrics_.distance_m+=ds;
     // ---- Traffic, then this frame's ground truth.
     update_ego_agent();
     traffic_.step(dt,&ego_agent_);
@@ -315,43 +334,55 @@ void Sim::build_world() {
 
 void Sim::plan_tick() {
     build_world();
-    if(keep_right_due()) {
-        const double tick=planner_every*control_dt;
-        keep_right_+=tick;metrics_.keep_right_s+=tick;
-    }
-    const auto before=ctx_.fsm.state();
+    const double tick=planner_every*control_dt;
+    if(keep_right_due()) {keep_right_+=tick;metrics_.keep_right_s+=tick;}
     ctx_.begin();
     if(tree_) {
         tree_->tree.tickOnce();
-        // The teacher signal: the tree's first new lane change wish this decision step.
-        if(teacher_==Keep && before==planning::LaneChangeFsm::Idle && ctx_.want_side!=0)
-            teacher_=ctx_.want_side<0?ChangeLeft:ChangeRight;
+        // The teacher signal: the side the tree wants at the step's first tick that wants one.
+        if(!teacher_set_ && ctx_.want_side!=0) {teacher_=ctx_.want_side<0?ChangeLeft:ChangeRight;teacher_set_=true;}
     }
     else {
         if(intent_) {ctx_.want_side=intent_;ctx_.want_reason="policy";}
         else ctx_.decision="keep lane";
     }
     ctx_.end();
-    if(!tree_ && intent_) {
-        const auto s=ctx_.fsm.state();
-        if(ctx_.fsm.side()==intent_ && (s==planning::LaneChangeFsm::Done || s==planning::LaneChangeFsm::Abort)) intent_=0;
-        else if(s!=planning::LaneChangeFsm::Execute && t_-intent_since_>scenario_.lane_change_wait_s) intent_=0;
-    }
+    if(ctx_.fsm.state()==planning::LaneChangeFsm::WaitGap) {if(std::isnan(wait_since_)) wait_since_=t_;}
+    else wait_since_=NAN;
     signal_=planning::turn_signal(ctx_);
+    // The signal on and nothing moving over yet (Signal, WaitGap).
+    if(signal_!=0 && !lane_change_.changing) {signal_idle_+=tick;metrics_.signal_idle_s+=tick;}
     ++metrics_.planner_ticks;
 }
 
+bool lane_change_allowed(const planning::Context& c,int side,int executor_moving) {
+    using F=planning::LaneChangeFsm;
+    const auto& w=c.w;
+    const auto state=c.fsm.state();
+    // Moving over to that side already: the wish may go on (it changes nothing; the change ends).
+    if(state==F::Execute && c.fsm.side()==side) return true;
+    const auto& lane=w.side(side);
+    if(!lane) return false;
+    // Not while the state machine or the executor moves to the other side.
+    if((state==F::Execute && c.fsm.side()==-side) || executor_moving==-side) return false;
+    // Not with a stop in force within signal_no_change_m (the tree's StopNotNear).
+    const auto stop=c.stop_in_force();
+    if(stop.reason!=0 && std::isfinite(stop.distance_m) && stop.distance_m<=c.signal_no_change_m) return false;
+    // Start only with a free gap; signalling or waiting for that side, the wish may continue.
+    const bool continuing=(state==F::Signal || state==F::WaitGap) && c.fsm.side()==side;
+    return continuing || planning::gap_problem(w,*lane).empty();
+}
+
 void Sim::compute_mask() {
-    const auto& w=ctx_.w;
     mask_.fill(1);
-    const bool ready=!merge_ && on_lane_ && !lane_change_.changing && !intent_ && ctx_.fsm.state()==planning::LaneChangeFsm::Idle;
-    mask_[ChangeLeft]=ready && w.left && planning::gap_problem(w,*w.left).empty();
-    mask_[ChangeRight]=ready && w.right && planning::gap_problem(w,*w.right).empty();
-    const double eps=1e-6,kmh=1/3.6;
-    mask_[SpeedUp]=set_speed_<scenario_.set_speed_max_kmh*kmh-eps;
-    mask_[SpeedDown]=set_speed_>scenario_.set_speed_min_kmh*kmh+eps;
+    mask_[ChangeLeft]=lane_change_allowed(ctx_,-1,lane_change_.changing);
+    mask_[ChangeRight]=lane_change_allowed(ctx_,1,lane_change_.changing);
+    const double eps=1e-6;
+    mask_[SpeedUp]=set_speed_<set_speed_ceiling()-eps;
+    mask_[SpeedDown]=set_speed_>scenario_.set_speed_min_kmh/3.6+eps;
     mask_[GapShorter]=time_gap_>scenario_.time_gap_min_s+eps;
     mask_[GapLonger]=time_gap_<scenario_.time_gap_max_s-eps;
+    if(scenario_.lane_only) for(int a=SpeedUp;a<ActionCount;++a) mask_[size_t(a)]=0;
 }
 
 bool Sim::collides() const {
@@ -384,6 +415,19 @@ bool Sim::keep_right_due() const {
 }
 
 int Sim::idm_mobil_action() const {
+    // A change the state machine works on for the policy: wished on (the sustained meaning),
+    // a wait for the gap given up after idm_mobil_wait_s.
+    {
+        using F=planning::LaneChangeFsm;
+        const auto state=ctx_.fsm.state();
+        if(ctx_.active_reason=="policy" && (state==F::Signal || state==F::WaitGap || state==F::Execute)) {
+            if(state==F::WaitGap && std::isfinite(wait_since_) && t_-wait_since_>idm_mobil_wait_s) return Keep;
+            return ctx_.fsm.side()<0?ChangeLeft:ChangeRight;
+        }
+        // A new change starts from Idle, Done or Abort (Done and Abort hold while the side is wished).
+        if(state==F::Signal || state==F::WaitGap || state==F::Execute) return Keep;
+        if(merge_ || lane_change_.changing) return Keep;
+    }
     if(!mask_[ChangeLeft] && !mask_[ChangeRight]) return Keep;
     const auto& w=ctx_.w;
     if(!w.lane) return Keep;
@@ -442,13 +486,16 @@ StepResult Sim::step(int action) {
     if(done_) {result.terminated=true;return result;}
     if(config_.policy==Policy::IdmMobil) action=idm_mobil_action();
     if(!tree_) apply(action);
-    teacher_=tree_?int(Keep):action;
-    progress_=0;ttc_cost_=0;keep_right_=0;started_=0;collided_=offroad_=false;
+    teacher_=tree_?int(Keep):action;teacher_set_=false;
+    progress_=0;ttc_cost_=0;keep_right_=0;signal_idle_=0;started_=0;collided_=offroad_=false;
     const int frames=std::max(1,int(std::lround(scenario_.decision_dt_s/control_dt)));
     for(int i=0;i<frames && !collided_ && !offroad_;++i) control_step();
     const double decision=frames*control_dt;
-    result.reward=scenario_.progress_weight*progress_/(25*decision)-scenario_.lane_change_cost*started_-scenario_.ttc_weight*ttc_cost_
-                  -scenario_.keep_right_cost*keep_right_;
+    const double reference=speed_limit()>0?speed_limit():set_speed_ceiling();
+    const bool setting=!tree_ && action>=SpeedUp && action<ActionCount;
+    result.reward=scenario_.progress_weight*std::min(1.0,progress_/(std::max(1.0,reference)*decision))-scenario_.lane_change_cost*started_
+                  -scenario_.ttc_weight*ttc_cost_-scenario_.keep_right_cost*keep_right_-scenario_.signal_cost*signal_idle_
+                  -(setting?scenario_.setting_cost:0.0);
     result.terminated=collided_ || offroad_;
     if(result.terminated) result.reward-=scenario_.terminal_penalty;
     result.truncated=!result.terminated && (t_>=scenario_.episode_s-1e-9 || s_>road_->length()-scenario_.traffic_params.bubble_front_m-100);

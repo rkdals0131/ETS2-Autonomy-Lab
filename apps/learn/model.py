@@ -1,4 +1,4 @@
-"""Policy and value network over the simulator's observation (contract.py, observation.hpp).
+"""Policy and value network over the observation of contract C2 (contract.py, docs/38).
 
 One small encoder with the same weights for every vehicle slot (Hoel 2018, docs/33), max-pooled
 per lane (followed, left, right) over the slots that hold a vehicle, concatenated with an
@@ -70,8 +70,12 @@ def parameter_count(net):
     return sum(p.numel() for p in net.parameters())
 
 
-def save(path, net, **extra):
-    torch.save({"model": net.state_dict(), "obs_size": C.OBS_SIZE, "actions": C.ACTIONS, **extra}, path)
+def save(path, net, action_set="all", **extra):
+    """A checkpoint; action_set ("all" or "lane") is the action set it was trained with."""
+    if action_set not in C.ACTION_SETS:
+        raise ValueError(f"action_set must be one of {C.ACTION_SETS}")
+    torch.save({"model": net.state_dict(), "obs_size": C.OBS_SIZE, "actions": C.ACTIONS,
+                "contract_version": C.CONTRACT_VERSION, "action_set": action_set, **extra}, path)
 
 
 def load(path):
@@ -80,4 +84,5 @@ def load(path):
         raise ValueError(f"{path}: observation or actions differ from contract.py")
     net = PolicyNet()
     net.load_state_dict(data["model"])
+    data.setdefault("action_set", "all")
     return net, data

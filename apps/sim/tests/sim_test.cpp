@@ -1,7 +1,8 @@
 // The simulator's checks, one ctest case each (sim_test <case>): determinism, IDM and MOBIL
 // traffic, the ACC following through the real MPC (a car, and a semitrailer measured to its
-// trailer's rear), the lane change through the real request and gap code, and the behavior tree
-// baseline over 10 simulated minutes.
+// trailer's rear), the lane change through the real request and gap code, the behavior tree
+// baseline over 10 simulated minutes, and contract C2 (docs/38): the 118-value observation index
+// by index, the sustained lane change action, the mask rule and the "lane" action set.
 #include "sim.hpp"
 #include "control/lane_gap.hpp"
 #include <chrono>
@@ -149,13 +150,14 @@ void ChangeLeftExecutes() {
     env.step(sim::ChangeLeft);
     double started=-1,done=-1;
     for(int k=0;k<20;++k) {
+        env.apply(sim::ChangeLeft);                 // the wish, repeated at each decision (docs/38)
         for(int f=0;f<50;++f) {
             env.control_step();
             if(started<0 && env.lane_change().changing) started=env.time();
             if(started>=0 && done<0 && !env.lane_change().changing) done=env.time();
         }
     }
-    env.refresh();
+    env.step(sim::Keep);                            // the wish withdrawn: Done -> Idle
     const auto& m=env.metrics();
     std::printf("started at %.2f s, merged at %.2f s (%.2f s), lane %d, offset %.3f m, state %s, mask left %d right %d\n",started,done,done-started,
                 env.lane_index(),env.ego().d-4.5,planning::LaneChangeFsm::names[env.context().fsm.state()],env.mask()[sim::ChangeLeft],env.mask()[sim::ChangeRight]);
@@ -178,8 +180,7 @@ void ChangeLeftRefusedBesideAVehicle() {
     env.refresh();
     CHECK(!env.mask()[sim::ChangeLeft]);
     CHECK(planning::gap_problem(env.world(),*env.world().left)=="vehicle beside");
-    env.step(sim::ChangeLeft);
-    run_seconds(env,7);
+    for(int k=0;k<8;++k) env.step(sim::ChangeLeft);   // the wish held (the mask lets it continue once signalling)
     std::printf("request %d, waiting \"%s\", blocker %llu (car %llu), lane %d, started %d\n",env.lane_change().request,env.lane_change().waiting.c_str(),
                 (unsigned long long)env.lane_change().blocker,(unsigned long long)id,env.lane_index(),env.metrics().lane_changes_started);
     CHECK(env.lane_change().request==-1);
@@ -209,8 +210,7 @@ void ChangeLeftRefusedForATrailerAlone() {
     CHECK(tractor_gap.free());
     CHECK(both.kind==LaneGap::Ahead && both.id==trailer);
     CHECK(!env.mask()[sim::ChangeLeft]);
-    env.step(sim::ChangeLeft);
-    run_seconds(env,7);
+    for(int k=0;k<8;++k) env.step(sim::ChangeLeft);
     std::printf("request %d, waiting \"%s\", blocker %llu, lane %d\n",env.lane_change().request,env.lane_change().waiting.c_str(),
                 (unsigned long long)env.lane_change().blocker,env.lane_index());
     CHECK(env.lane_change().request==-1);
@@ -252,37 +252,37 @@ void BaselineTenMinutes() {
         CHECK(m.collisions==0 && m.offroad==0);
     }
 }
-// The teacher signal: the tree overtakes a slow truck; the step in which it first asks for the
-// change reports change_left (once, before the change starts, with the mask allowing it), every
-// other step keep.
+// The teacher signal: the tree overtakes a slow truck. With the sustained meaning (docs/38) the
+// label is change_left at every step in which the tree wants the left lane, through Signal,
+// WaitGap and Execute: several steps in a row, each allowed by the mask (at most the first one
+// blocked, when the gap opened within its second), and a right label only after the pass started.
 void TeacherActionFromTree() {
     sim::Sim::Config config;config.policy=sim::Sim::Policy::BehaviorTree;
     sim::Sim env(config);
     env.reset(7,empty_road(3,0,85));
     env.traffic().add(0,env.ego().front_s+120,60/3.6,60/3.6,true,6.5,13.6);
     env.refresh();
-    int asked=-1,started=-1,back=-1,lefts=0,others=0;bool allowed=false;
+    int asked=-1,started=-1,back=-1,lefts=0,others=0,masked=0,run=0,longest=0;
     for(int k=0;k<60 && !env.done();++k) {
         const bool mask_left=env.mask()[sim::ChangeLeft];
         env.step(sim::Keep);
         const int t=env.teacher_action();
-        if(t==sim::ChangeLeft) {++lefts;if(asked<0) {asked=k;allowed=mask_left;}}
-        else if(t==sim::ChangeRight) {if(back<0) back=k;}
-        else if(t!=sim::Keep) ++others;
+        if(t==sim::ChangeLeft) {++lefts;++run;longest=std::max(longest,run);masked+=!mask_left;if(asked<0) asked=k;}
+        else {run=0;if(t==sim::ChangeRight) {if(back<0) back=k;} else if(t!=sim::Keep) ++others;}
         if(started<0 && env.metrics().lane_changes_started>0) started=k;
     }
-    std::printf("teacher change_left at step %d (mask allowed %d), %d left label(s), first right label at step %d, %d other label(s); change started in step %d\n",
-                asked,int(allowed),lefts,back,others,started);
+    std::printf("teacher change_left first at step %d, %d left label(s) (longest run %d, %d masked), first right label at step %d, %d other label(s); change started in step %d\n",
+                asked,lefts,longest,masked,back,others,started);
     CHECK(asked>=0 && started>=asked);
-    CHECK(lefts==1 && others==0);
-    // A tree with a keep-right branch asks to go back right, only after the pass started.
+    CHECK(longest>=3 && others==0);      // at least the 3 s of signal
+    CHECK(masked<=1);
     CHECK(back<0 || back>started);
-    CHECK(allowed);
     // External: the caller's action; IdmMobil: its own (checked in IdmMobilKeepsRightAndPasses).
     sim::Sim ext;ext.reset(1,empty_road());
     ext.step(sim::SpeedDown);
     CHECK(ext.teacher_action()==sim::SpeedDown);
 }
+
 
 // Keep right: out of the rightmost lane on an empty road costs keep_right_cost per second; not
 // with a slower vehicle ahead on the right within keep_right_clear_m, nor in the rightmost lane.
@@ -374,6 +374,161 @@ void DomainRandomization() {
     std::printf("after 15 s from 60 km/h: no mass limit %.1f km/h, 40 t %.1f km/h\n",light,heavy);
     CHECK(heavy<light-3);
 }
+
+// Contract C2's observation, index by index, for a hand-built scene on a straight 3-lane road:
+// the truck in the middle lane at 80 km/h, a car ahead in its lane (the lead), a semitrailer ahead
+// in the left lane (two boxes, the trailer nearer), a car behind in the right lane.
+void ObservationLayout() {
+    auto s=empty_road(3,1,80);s.speed_limit_kmh=80;
+    sim::Sim env;env.reset(8,s);
+    const double v=80/3.6;
+    env.traffic().add(1,env.ego().front_s+60+4.5,70/3.6,70/3.6,false,4.5);
+    env.traffic().add(2,env.ego().front_s+90,v,v,true,6.2,13.6);
+    env.traffic().add(0,env.ego().s-40,85/3.6,85/3.6,false,4.4);
+    for(int f=0;f<50 && !env.lead().valid;++f) env.control_step();   // the lead (the control step selects it)
+    env.refresh();
+    const auto& o=env.observation();
+    const auto e=env.ego();
+    CHECK(o.size()==118 && sim::obs_size==118 && sim::obs_lead_at==24 && sim::obs_vehicles_at==28);
+    const double tol=1e-4;
+    CHECK_NEAR(o[0],e.v/25,tol);
+    CHECK_NEAR(o[1],env.set_speed()/25,tol);
+    CHECK_NEAR(o[2],1.3/3,tol);
+    CHECK_NEAR(o[3],1/3.0,tol);
+    CHECK_NEAR(o[4],3/4.0,tol);
+    CHECK(o[5]==1 && o[6]==1 && o[7]==0 && o[8]==0);
+    CHECK(o[9]==1 && o[10]==0 && o[11]==0 && o[12]==0 && o[13]==0 && o[14]==0 && o[15]==0);
+    CHECK_NEAR(o[16],0,1e-3);
+    CHECK_NEAR(o[17],v/25,tol);
+    CHECK_NEAR(o[18],(v*1.09-.3)/25,tol);
+    CHECK_NEAR(env.set_speed_ceiling(),v*1.09-.3,1e-9);
+    CHECK(o[19]==0 && o[20]==1 && o[21]==1 && o[22]==0 && o[23]==1);
+    // Lead: valid, gap /100, relative speed /10, 1/TTC.
+    const auto& lead=env.lead();
+    CHECK(lead.valid);
+    const auto& car=env.traffic().agents[0];
+    CHECK_NEAR(o[24],1,0);
+    CHECK_NEAR(o[25],lead.gap_m/100,tol);
+    CHECK_NEAR(lead.gap_m,car.s-car.length-e.front_s,.5);
+    CHECK_NEAR(o[26],(lead.speed_mps-e.v)/10,tol);
+    CHECK_NEAR(o[27],(e.v-lead.speed_mps)/lead.gap_m,tol);
+    // Slots: [lane][ahead 0-2, behind 3-5] x 5; lanes followed 0, left 1, right 2.
+    const auto slot=[&](int lane,int k) {return o.data()+28+(lane*6+k)*5;};
+    const float* a=slot(0,0);
+    CHECK(a[0]==1);
+    CHECK_NEAR(a[1],(car.s-car.length/2-e.s)/100,1e-3);
+    CHECK_NEAR(a[2],(car.v-e.v)/10,tol);
+    CHECK_NEAR(a[3],4.5/20,tol);
+    CHECK(a[4]==0);
+    CHECK(slot(0,1)[0]==0 && slot(0,3)[0]==0);
+    const auto& semi=env.traffic().agents[1];
+    const float* trailer=slot(1,0);const float* tractor=slot(1,1);
+    CHECK(trailer[0]==1 && trailer[4]==1 && tractor[0]==1 && tractor[4]==0);
+    CHECK_NEAR(trailer[1],(semi.s-semi.trailer_front-semi.trailer_length/2-e.s)/100,1e-3);
+    CHECK_NEAR(trailer[3],13.6/20,tol);
+    CHECK_NEAR(tractor[1],(semi.s-semi.tractor_length/2-e.s)/100,1e-3);
+    CHECK_NEAR(tractor[3],6.2/20,tol);
+    CHECK(slot(1,2)[0]==0 && slot(1,3)[0]==0);
+    const auto& behind=env.traffic().agents[2];
+    const float* b=slot(2,3);
+    CHECK(slot(2,0)[0]==0 && b[0]==1);
+    CHECK_NEAR(b[1],(behind.s-behind.length/2-e.s)/100,1e-3);
+    CHECK(b[1]<0);
+    CHECK_NEAR(b[2],(behind.v-e.v)/10,tol);
+    CHECK_NEAR(b[3],4.4/20,tol);
+    int valid=0;for(int k=0;k<18;++k) valid+=o[size_t(28+k*5)]==1;
+    CHECK(valid==4);
+    // No speed limit: the ceiling is the cruise maximum; on the rightmost lane, no right lane.
+    auto t=empty_road(2,0,80);t.speed_limit_kmh=0;
+    sim::Sim free;free.reset(1,t);
+    CHECK_NEAR(free.observation()[17],0,0);
+    CHECK_NEAR(free.observation()[18],100/3.6/25,tol);
+    CHECK(free.observation()[5]==1 && free.observation()[6]==0 && free.observation()[4]==.5f);
+    std::printf("observation: %zu values; lead gap %.2f m, slots valid %d; ceiling %.2f m/s\n",o.size(),lead.gap_m,valid,env.set_speed_ceiling());
+}
+
+// The sustained meaning (docs/38): one change_left then keep cancels in Signal; held for 2 s then
+// a speed action (no wish) cancels too; waiting for the gap, keep withdraws the executor's
+// request; held until the executor moves over, then keep, finishes the change.
+void SustainedLaneChange() {
+    using F=planning::LaneChangeFsm;
+    {
+        sim::Sim env;env.reset(3,empty_road(3,0,80));
+        env.step(sim::ChangeLeft);
+        CHECK(env.context().fsm.state()==F::Signal);
+        env.step(sim::Keep);
+        run_seconds(env,10);
+        std::printf("one wish: state %s, lane %d, started %d\n",F::names[env.context().fsm.state()],env.lane_index(),env.metrics().lane_changes_started);
+        CHECK(env.metrics().lane_changes_started==0 && env.lane_index()==0);
+        CHECK(env.context().fsm.state()==F::Idle);
+    }
+    {
+        sim::Sim env;env.reset(3,empty_road(3,0,80));
+        env.step(sim::ChangeLeft);env.step(sim::ChangeLeft);
+        env.step(sim::SpeedUp);          // 3-6 count as no wish
+        run_seconds(env,10);
+        CHECK(env.metrics().lane_changes_started==0 && env.lane_index()==0);
+    }
+    {
+        // Waiting for the gap (a car beside), then keep: the executor's request is withdrawn.
+        sim::Sim env;env.reset(4,empty_road(3,0,80));
+        const double v=80/3.6;
+        env.traffic().add(1,env.ego().s+2,v,v,false,4.5);
+        env.refresh();
+        for(int k=0;k<6;++k) env.step(sim::ChangeLeft);
+        const int waiting=env.lane_change().request;
+        const auto state=env.context().fsm.state();
+        env.step(sim::Keep);
+        std::printf("waiting for the gap: request %d, state %s; after keep: request %d, state %s\n",waiting,F::names[state],
+                    env.lane_change().request,F::names[env.context().fsm.state()]);
+        CHECK(waiting==-1 && state==F::WaitGap);
+        CHECK(env.lane_change().request==0 && env.metrics().lane_changes_started==0);
+    }
+    {
+        sim::Sim env;env.reset(3,empty_road(3,0,80));
+        int k=0;
+        while(env.context().fsm.state()!=F::Execute && k<10) {env.step(sim::ChangeLeft);++k;}
+        CHECK(env.context().fsm.state()==F::Execute);
+        CHECK(env.mask()[sim::ChangeLeft] && !env.mask()[sim::ChangeRight]);   // continuing; not the other side
+        run_seconds(env,10);             // keep: the change in Execute finishes
+        std::printf("held %d s until Execute, then keep: lane %d, done %d, state %s\n",k,env.lane_index(),env.metrics().lane_changes_done,
+                    F::names[env.context().fsm.state()]);
+        CHECK(k>=3 && k<=5);
+        CHECK(env.lane_index()==1 && env.metrics().lane_changes_done==1);
+        CHECK(env.context().fsm.state()==F::Idle);
+    }
+}
+
+// The mask rule: a change starts only with a free gap; once signalling or waiting for that side
+// the wish may continue although the gap is blocked; the action set "lane" masks 3-6; speed_up
+// stops at the ceiling (limit x 1.09 - 0.3 m/s).
+void MaskRule() {
+    sim::Sim env;env.reset(4,empty_road(3,0,80));
+    const double v=80/3.6;
+    env.traffic().add(1,env.ego().s+2,v,v,false,4.5);
+    env.refresh();
+    CHECK(!env.mask()[sim::ChangeLeft] && !env.mask()[sim::ChangeRight] && env.mask()[sim::Keep]);
+    env.step(sim::ChangeLeft);           // passed on although masked: the state machine signals
+    CHECK(env.context().fsm.state()==planning::LaneChangeFsm::Signal);
+    CHECK(env.mask()[sim::ChangeLeft]);  // continuing
+    CHECK(!env.mask()[sim::ChangeRight]);
+    env.step(sim::Keep);
+    CHECK(!env.mask()[sim::ChangeLeft]); // back to the start rule (blocked)
+    // Lane only.
+    auto s=empty_road(3,1,60);s.lane_only=true;
+    sim::Sim lane;lane.reset(1,s);
+    CHECK(lane.mask()[sim::Keep] && lane.mask()[sim::ChangeLeft] && lane.mask()[sim::ChangeRight]);
+    for(int a=sim::SpeedUp;a<sim::ActionCount;++a) CHECK(!lane.mask()[size_t(a)]);
+    // The ceiling.
+    auto c=empty_road(3,0,80);c.speed_limit_kmh=80;
+    sim::Sim up;up.reset(1,c);
+    int steps=0;
+    while(up.mask()[sim::SpeedUp] && steps<10) {up.step(sim::SpeedUp);++steps;}
+    std::printf("speed_up %d time(s) from 80 km/h to %.2f km/h (ceiling %.2f km/h); setting actions %d\n",steps,up.set_speed()*3.6,up.set_speed_ceiling()*3.6,
+                up.metrics().setting_actions);
+    CHECK(steps==2);
+    CHECK_NEAR(up.set_speed(),up.set_speed_ceiling(),1e-9);
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -383,7 +538,8 @@ int main(int argc,char** argv) {
         {"ChangeLeftExecutes",ChangeLeftExecutes},{"ChangeLeftRefusedBesideAVehicle",ChangeLeftRefusedBesideAVehicle},
         {"ChangeLeftRefusedForATrailerAlone",ChangeLeftRefusedForATrailerAlone},{"CollisionTerminates",CollisionTerminates},
         {"BaselineTenMinutes",BaselineTenMinutes},{"TeacherActionFromTree",TeacherActionFromTree},{"KeepRightReward",KeepRightReward},
-        {"IdmMobilKeepsRightAndPasses",IdmMobilKeepsRightAndPasses},{"DomainRandomization",DomainRandomization}};
+        {"IdmMobilKeepsRightAndPasses",IdmMobilKeepsRightAndPasses},{"DomainRandomization",DomainRandomization},
+        {"ObservationLayout",ObservationLayout},{"SustainedLaneChange",SustainedLaneChange},{"MaskRule",MaskRule}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

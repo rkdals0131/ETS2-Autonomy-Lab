@@ -1,17 +1,23 @@
 """PPO with invalid-action masking over the simulator's worker processes (single file, in the
 style of CleanRL's ppo.py; no RL framework).
 
-    python ppo.py --init runs/bc/bc.pt --minutes 4 --run ppo_bc
-    python ppo.py --init scratch --minutes 4 --run ppo_scratch
-    python ppo.py --init scratch --decisions 2000000 --workers 8 --run long   # the long run
+    python ppo.py --init runs/bc/bc.pt --minutes 4 --actions lane --run ppo_bc
+    python ppo.py --init scratch --minutes 4 --actions lane --run ppo_scratch
+    python ppo.py --init runs/bc/bc.pt --decisions 2000000 --workers 8 --run long   # the long run
 
 Masking: the logits of masked actions are set to contract.MASKED_LOGIT before the softmax, so a
 masked action has probability 0 and is never sampled; the mask stored with each sample is used
 again in the update. A truncated episode (time limit, road end) is bootstrapped from the value
 of its last observation; a terminated one (collision, off the road) is not.
 
+Learning rate: linear decay from --lr to --lr x --lr-final over the run (its length is --minutes
+or --decisions, whichever is reached first). Evaluation during the run: every --eval-every
+updates, the current policy (argmax) drives --eval-seeds fixed seeds per --eval-scenarios for
+--eval-s seconds in the learner process (no extra worker), logged to eval.csv.
+
 Logs under runs/<run>/: progress.csv (one row per update), episodes.csv (every finished
-episode), args.json, checkpoints every --save-every updates and final.pt.
+episode), eval.csv, args.json, checkpoints every --save-every updates and final.pt. Checkpoints
+record the action set (--actions all or lane: 3-6 always masked).
 """
 import argparse
 import csv
@@ -40,7 +46,13 @@ def parse():
     ap.add_argument("--episode-s", type=float, default=300)
     ap.add_argument("--randomize", action="store_true", help="domain randomization on (scenario field randomize=1)")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--actions", default="lane", choices=C.ACTION_SETS, help="action set (contract C2)")
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lr-final", type=float, default=0.1, help="the last learning rate as a share of --lr")
+    ap.add_argument("--eval-every", type=int, default=15, help="updates between evaluations (0: none)")
+    ap.add_argument("--eval-scenarios", default="0,1,4")
+    ap.add_argument("--eval-seeds", type=int, default=1)
+    ap.add_argument("--eval-s", type=float, default=90)
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--epochs", type=int, default=4)
@@ -57,6 +69,34 @@ def parse():
     return ap.parse_args()
 
 
+def evaluate_now(net, args, ets2sim):
+    """The current policy (argmax) on fixed seeds; returns one row of means."""
+    rows = []
+    for scenario in (int(s) for s in args.eval_scenarios.split(",")):
+        for k in range(args.eval_seeds):
+            env = ets2sim.Ets2SimEnv(policy="external", scenario=scenario, action_set=args.actions, episode_s=args.eval_s)
+            obs, info = env.reset(seed=9000 + k)
+            total, done = 0.0, False
+            changes_wanted = 0
+            while not done:
+                with torch.no_grad():
+                    logits = net.logits(torch.from_numpy(obs[None]), torch.from_numpy(info["action_mask"][None].astype(np.float32)))[0]
+                action = int(logits.argmax())
+                changes_wanted += action in (C.CHANGE_LEFT, C.CHANGE_RIGHT)
+                obs, reward, term, trunc, info = env.step(action)
+                total += reward
+                done = term or trunc
+            m = info["metrics"]
+            rows.append({"return": total, "kmh": m["mean_speed_mps"] * 3.6, "lane_changes": m["lane_changes_started"],
+                         "out_of_right_pct": 100 * m["out_of_right_s"] / max(1e-9, m["time_s"]),
+                         "keep_right_s": m["keep_right_s"], "signal_idle_s": m["signal_idle_s"],
+                         "wish_share": changes_wanted / max(1, m["decisions"]), "failed": int(term)})
+            env.close()
+    out = {k: round(float(np.mean([r[k] for r in rows])), 3) for k in rows[0]}
+    out["failed"] = sum(r["failed"] for r in rows)
+    return out
+
+
 def main():
     args = parse()
     torch.manual_seed(args.seed)
@@ -67,9 +107,15 @@ def main():
     if args.init == "scratch":
         net = M.PolicyNet()
     else:
-        net, _ = M.load(args.init)
-    print(f"{M.parameter_count(net)} parameters, init {args.init}")
+        net, data = M.load(args.init)
+        if data["action_set"] != args.actions:
+            print(f"note: {args.init} was trained with actions={data['action_set']}, this run uses {args.actions}")
+    print(f"{M.parameter_count(net)} parameters, init {args.init}, actions {args.actions}")
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, eps=1e-5)
+    from vecenv import import_sim
+    ets2sim = import_sim()
+    eval_f = open(out / "eval.csv", "w", newline="")
+    eval_log = None
     W, T = args.workers, args.steps
     scenarios = [int(s) for s in args.scenarios.split(",")]
     overrides = {"episode_s": args.episode_s}
@@ -89,12 +135,20 @@ def main():
     recent = []
     decisions, update = 0, 0
     start = time.perf_counter()
-    with VecEnv(workers=W, policy="external", scenarios=scenarios, seed=args.seed, priority=args.priority, **overrides) as env:
+    with VecEnv(workers=W, policy="external", scenarios=scenarios, seed=args.seed, priority=args.priority,
+                action_set=args.actions, **overrides) as env:
         o, m = env.reset()
         obs = torch.from_numpy(o)
         mask = torch.from_numpy(m.astype(np.float32))
         while decisions < args.decisions and (args.minutes <= 0 or time.perf_counter() - start < args.minutes * 60):
             update += 1
+            # Linear learning-rate decay over the run's length (time or decisions).
+            done_share = decisions / args.decisions if args.decisions < 10**9 else 0.0
+            if args.minutes > 0:
+                done_share = max(done_share, (time.perf_counter() - start) / (args.minutes * 60))
+            lr = args.lr * (1 - (1 - args.lr_final) * min(1.0, done_share))
+            for group in opt.param_groups:
+                group["lr"] = lr
             t_rollout = time.perf_counter()
             finished = []
             raw_reward = 0.0   # the simulator's reward (no scale, no bootstrap), for the log
@@ -176,7 +230,7 @@ def main():
             recent = (recent + finished)[-20:]
             hist = np.bincount(b_act.numpy(), minlength=C.ACTION_COUNT) / n
             wall = time.perf_counter() - start
-            row = {"update": update, "decisions": decisions, "wall_s": round(wall, 1),
+            row = {"update": update, "decisions": decisions, "wall_s": round(wall, 1), "lr": f"{lr:.2e}",
                    "decisions_per_s": round(T * W / (rollout_s + update_s), 1), "rollout_s": round(rollout_s, 2),
                    "update_s": round(update_s, 3), "reward_per_decision": round(raw_reward / (T * W), 4),
                    "episodes_finished": len(finished),
@@ -201,10 +255,21 @@ def main():
                   f"entropy {stats['entropy']:.3f} kl {stats['approx_kl']:.4f} "
                   + " ".join(f"{a}={h:.2f}" for a, h in zip(C.ACTIONS, hist) if h > 0.005), flush=True)
             if update % args.save_every == 0:
-                M.save(out / f"update_{update:05d}.pt", net, kind="ppo", update=update, decisions=decisions)
-    M.save(out / "final.pt", net, kind="ppo", update=update, decisions=decisions)
+                M.save(out / f"update_{update:05d}.pt", net, action_set=args.actions, kind="ppo", update=update, decisions=decisions)
+            if args.eval_every and update % args.eval_every == 0:
+                t_eval = time.perf_counter()
+                result = {"update": update, "decisions": decisions, "wall_s": round(wall, 1), **evaluate_now(net, args, ets2sim)}
+                result["eval_s"] = round(time.perf_counter() - t_eval, 1)
+                if eval_log is None:
+                    eval_log = csv.DictWriter(eval_f, fieldnames=list(result.keys()))
+                    eval_log.writeheader()
+                eval_log.writerow(result)
+                eval_f.flush()
+                print("eval", result, flush=True)
+    M.save(out / "final.pt", net, action_set=args.actions, kind="ppo", update=update, decisions=decisions)
     progress.close()
     episodes_f.close()
+    eval_f.close()
     print("saved", out / "final.pt")
 
 

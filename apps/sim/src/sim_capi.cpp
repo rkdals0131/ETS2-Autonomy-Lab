@@ -36,7 +36,12 @@ void apply(sim::Scenario& s,const std::string& key,double v) {
     else if(key=="time_gap_s") s.time_gap_s=v;
     else if(key=="episode_s") s.episode_s=v;
     else if(key=="decision_dt_s") s.decision_dt_s=v;
-    else if(key=="lane_change_wait_s") s.lane_change_wait_s=v;
+    else if(key=="lane_only") s.lane_only=v!=0;
+    else if(key=="speed_limit_kmh") s.speed_limit_kmh=v;
+    else if(key=="speed_limit_tolerance") s.speed_limit_tolerance=v;
+    else if(key=="speed_limit_margin_mps") s.speed_limit_margin_mps=v;
+    else if(key=="signal_cost") s.signal_cost=v;
+    else if(key=="setting_cost") s.setting_cost=v;
     else if(key=="progress_weight") s.progress_weight=v;
     else if(key=="lane_change_cost") s.lane_change_cost=v;
     else if(key=="ttc_limit_s") s.ttc_limit_s=v;
@@ -60,6 +65,9 @@ void apply(sim::Scenario& s,const std::string& key,double v) {
     else if(key=="tractor_length_max_m") t.tractor_length[1]=v;
     else if(key=="trailer_length_min_m") t.trailer_length[0]=v;
     else if(key=="trailer_length_max_m") t.trailer_length[1]=v;
+    else if(key=="van_share") t.van_share=v;
+    else if(key=="truck_time_gap_min_s") t.truck_time_gap_s[0]=v;
+    else if(key=="truck_time_gap_max_s") t.truck_time_gap_s[1]=v;
     // Domain randomization (sim.hpp Randomization): randomize 0/1, then the ranges as
     // dr_<name>_min / dr_<name>_max, and dr_mass_prior_error.
     else if(key=="randomize") s.randomization.enabled=v!=0;
@@ -70,7 +78,8 @@ void apply(sim::Scenario& s,const std::string& key,double v) {
             {"dr_density_per_km_lane",r.density_per_km_lane},{"dr_truck_share",r.truck_share},
             {"dr_car_v0_low_kmh",r.car_v0_low_kmh},{"dr_car_v0_width_kmh",r.car_v0_width_kmh},
             {"dr_truck_v0_low_kmh",r.truck_v0_low_kmh},{"dr_truck_v0_width_kmh",r.truck_v0_width_kmh},
-            {"dr_length_scale",r.length_scale},{"dr_ego_mass_kg",r.ego_mass_kg},{"dr_time_gap_s",r.time_gap_s}};
+            {"dr_length_scale",r.length_scale},{"dr_ego_mass_kg",r.ego_mass_kg},{"dr_time_gap_s",r.time_gap_s},
+            {"dr_van_share",r.van_share}};
         for(const auto& [name,range]:ranges) {
             const std::string n=name;
             if(key==n+"_min") {range[0]=v;return;}
@@ -140,18 +149,20 @@ __declspec(dllexport) int sim_step(void* handle,int action,float* obs,unsigned c
 __declspec(dllexport) int sim_teacher_action(void* handle) {return static_cast<Handle*>(handle)->sim->teacher_action();}
 // What IDM+MOBIL would do now (Sim::idm_mobil_action), for any policy.
 __declspec(dllexport) int sim_idm_mobil_action(void* handle) {return static_cast<Handle*>(handle)->sim->idm_mobil_action();}
-// out[0..17]: time s, distance m, mean speed m/s, lane changes started, done, interrupted,
-// minimum TTC s (inf: never closing on a lead), collisions, off-road frames, reward sum,
-// decisions, control steps, lane index, set speed m/s, time gap s, speed m/s, time out of the
-// rightmost lane s, time charged by the keep-right term s. Returns the count written (at most n).
+// out[0..21]: time s, distance m (along the followed lane), mean speed m/s, lane changes started,
+// done, interrupted, minimum TTC s (inf: never closing on a lead), collisions, off-road frames,
+// reward sum, decisions, control steps, lane index, set speed m/s, time gap s, speed m/s, time out
+// of the rightmost lane s, time charged by the keep-right term s, time with the signal on and no
+// lane change moving over s, speed and time gap actions taken, speed limit m/s (0 none), set speed
+// ceiling m/s. Returns the count written (at most n).
 __declspec(dllexport) int sim_metrics(void* handle,double* out,int n) {
     const auto& s=*static_cast<Handle*>(handle)->sim;
     const auto& m=s.metrics();
-    const double values[18]{m.time_s,m.distance_m,m.mean_speed(),double(m.lane_changes_started),double(m.lane_changes_done),
+    const double values[22]{m.time_s,m.distance_m,m.mean_speed(),double(m.lane_changes_started),double(m.lane_changes_done),
                             double(m.lane_changes_interrupted),m.min_ttc_s,double(m.collisions),double(m.offroad),m.reward,
                             double(m.decisions),double(m.control_steps),double(s.lane_index()),s.set_speed(),s.time_gap(),s.ego().v,
-                            m.out_of_right_s,m.keep_right_s};
-    const int count=n<18?n:18;
+                            m.out_of_right_s,m.keep_right_s,m.signal_idle_s,double(m.setting_actions),s.speed_limit(),s.set_speed_ceiling()};
+    const int count=n<22?n:22;
     for(int i=0;i<count;++i) out[i]=values[i];
     return count;
 }

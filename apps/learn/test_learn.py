@@ -63,6 +63,21 @@ class NetworkTest(unittest.TestCase):
         self.assertTrue(bool((torch.distributions.Categorical(logits=logits).sample() == C.KEEP).all()))
 
 
+class ContractTest(unittest.TestCase):
+    def test_c2_layout(self):
+        self.assertEqual(C.OBS_SIZE, 118)
+        self.assertEqual((C.OBS_EGO, C.OBS_LEAD, C.OBS_VEHICLES_AT), (24, 4, 28))
+        self.assertEqual(C.ACTIONS, ("keep", "change_left", "change_right", "speed_up", "speed_down", "gap_shorter", "gap_longer"))
+        self.assertEqual(C.OBS_NAMES[17:24], ("speed_limit", "set_speed_ceiling", "route_side", "route_distance",
+                                              "lane_end_distance", "stop_ahead", "stop_distance"))
+        mask = np.ones((2, 7), dtype=bool)
+        lane = C.apply_action_set(mask, "lane")
+        self.assertTrue(lane[:, :3].all() and not lane[:, 3:].any())
+        self.assertTrue(mask.all())  # a copy
+        with self.assertRaises(ValueError):
+            C.apply_action_set(mask, "speed")
+
+
 class OnnxTest(unittest.TestCase):
     def test_parity_on_random_inputs(self):
         import export_onnx
@@ -71,6 +86,33 @@ class OnnxTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = export_onnx.export(net, f"{d}/policy.onnx")
             self.assertTrue(export_onnx.parity(net, path, sim_samples=0))
+
+    def test_metadata_and_lane_action_set(self):
+        import onnx
+        import export_onnx
+        torch.manual_seed(2)
+        net = M.PolicyNet()
+        with tempfile.TemporaryDirectory() as d:
+            M.save(f"{d}/lane.pt", net, action_set="lane", kind="test")
+            loaded, data = M.load(f"{d}/lane.pt")
+            self.assertEqual(data["action_set"], "lane")
+            path = export_onnx.export(loaded, f"{d}/policy.onnx", data["action_set"])
+            meta = export_onnx.read_metadata(path)
+            self.assertEqual(meta, {"contract": "ets2-tactical-policy", "contract_version": "1", "obs_size": "118",
+                                    "actions": "keep,change_left,change_right,speed_up,speed_down,gap_shorter,gap_longer",
+                                    "action_set": "lane", "decision_period_s": "1.0"})
+            model = onnx.load(str(path))
+            self.assertEqual([o.version for o in model.opset_import if o.domain in ("", "ai.onnx")], [17])
+            self.assertTrue(export_onnx.parity(loaded, path, sim_samples=0, action_set="lane"))
+            # The other action set's metadata does not pass the check.
+            self.assertFalse(export_onnx.parity(loaded, path, sim_samples=0, action_set="all"))
+            import onnxruntime as ort
+            session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            obs = np.zeros((3, 118), dtype=np.float32)
+            mask = C.apply_action_set(np.ones((3, 7), dtype=np.float32), "lane")
+            (logits,) = session.run(["logits"], {"obs": obs, "mask": mask})
+            self.assertTrue((logits[:, 3:] == C.MASKED_LOGIT).all())
+            self.assertTrue((logits.argmax(1) < 3).all())
 
 
 class VecEnvTest(unittest.TestCase):
@@ -95,6 +137,17 @@ class VecEnvTest(unittest.TestCase):
             self.assertEqual(len(episodes), 4)  # 3-decision episodes, auto reset
             self.assertEqual(len({(e["seed"]) for e in episodes}), 4)
             self.assertTrue(all(e["length"] == 3 for e in episodes))
+
+    def test_lane_action_set_and_idm_mobil_query(self):
+        from vecenv import VecEnv
+        with VecEnv(workers=2, policy="behavior_tree", scenarios=(3,), seed=2, action_set="lane", episode_s=5, ego_lane=1) as env:
+            obs, mask = env.reset()
+            self.assertEqual(obs.shape, (2, 118))
+            self.assertFalse(mask[:, 3:].any())
+            idm = env.idm_mobil_actions()
+            self.assertEqual(idm.shape, (2,))
+            self.assertTrue(set(idm.tolist()) <= {0, 1, 2})
+            env.step([0, 0])
 
 
 if __name__ == "__main__":
