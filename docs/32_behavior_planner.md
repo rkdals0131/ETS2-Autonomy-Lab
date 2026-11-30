@@ -57,9 +57,10 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 | Signal | 이유가 생김 | 깜빡이가 3 s 켜져 있었음 → WaitGap(운전자 깜빡이는 켠 시각부터 셈) |
 | WaitGap | 깜빡이 시간이 참 | 실행기가 그쪽으로 옮기기 시작 → Execute |
 | Execute | 실행기의 차선 변경 진행 중 | 합류가 끝남 → Done, LCC가 합류 전에 조향을 멈춤(`AssistState.lane_change_interrupted`, 또는 AssistState가 끊김) → Abort |
-| Done / Abort | 끝남 / 이유가 사라졌거나, 그쪽 차로가 없거나, 다른 쪽을 원함, 또는 실행기의 차선 변경이 중단됨 | 이유가 사라질 때까지 유지 → Idle |
+| Done / Abort | 끝남 / 이유가 사라졌거나, 그쪽 차로가 없거나, 다른 쪽을 원함, 또는 실행기의 차선 변경이 중단됨 | 이유가 사라질 때까지 유지 → Idle. 예외 둘은 아래 |
 
 - Done과 Abort는 이유가 남아 있는 동안 유지합니다. 차선 변경 뒤 운전자 깜빡이가 켜진 채로 남아 있어도 같은 깜빡이로 두 번 바꾸지 않습니다.
+- 예외(운전자 깜빡이가 아닌 이유만): Done에서 새 차로를 따라가고 레버가 꺼졌는데 같은 쪽을 계속 원하면 다시 Signal입니다(P1-1, `4abed52`). "그쪽 차로 없음"으로 Abort가 된 뒤 같은 쪽을 계속 원하면, 그쪽 차로가 1 s 동안 이어서 있고 레버가 꺼졌을 때 다시 Signal입니다(P2-5c와 같이, `restart_hold_s`). 다른 Abort(이유 사라짐, 실행기 중단, 다른 쪽을 원함)는 그대로 유지합니다.
 - 실행기(`drive_speed`)가 차선을 옮기기 시작하면, 계획이 무엇이었든 Execute로 따라갑니다.
 - `drive_speed`의 차선 변경은 합류가 끝날 때 끝남(done), 그 전에 LCC가 조향을 멈추면(운전자 조향, 합류 경로에서 벗어남, LCC 꺼짐) 중단(interrupted)입니다(`control/lane_change_request.hpp`의 `finish`). 중단된 쪽은 `AssistState.lane_change_interrupted`에 다음 차선 변경이 시작될 때까지 남습니다. 게임에서는 아직 시험하지 않았습니다(2026-11-23).
 - 간격 판정(`gap_problem`, `planning/world.hpp`)은 `drive_speed`가 쓰는 함수 `lane_gap`(`control/lane_gap.hpp`)을 그대로 부릅니다(앞: 앞범퍼에서 5 m + 0.5 s + 3 s 접근 속도, 뒤: 뒤끝에서 5 m + 3 s 접근 속도). 다른 층의 차(입체교차)는 뺍니다. planner 쪽 입력은 앞범퍼가 `AssistState.truck_front_m`(0이거나 0.5 s 안에 AssistState가 없으면 6 m), 뒤끝이 200 ms 안에 트레일러 자세(`/ets2/ground_truth/trailer/pose`)가 왔으면 15 m, 아니면 3 m이고, 거리는 `base_link`(구동축)에서 잽니다. `drive_speed`는 기구학 뒤 기준점(`kinematic_axles.hpp`의 rear point)에서 재므로, 뒤쪽 한계가 그 기준점의 오프셋(0–0.5 m)만큼 `drive_speed`에서 더 뒤에 있습니다.
@@ -206,6 +207,8 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 - 정지선을 HUD나 Foxglove에 그리지 않습니다.
 - 차단기와 목적지는 게임에서 본 적이 없습니다 △. 확인할 것: 톨게이트 차단기가 신호 토픽에 어떤 키로 올라오는지, 상태 값이 맞는지, 범퍼가 3 m 앞에 섰을 때 요금소가 반응하는지, GPS 끝 점이 도로에서 150 m 안인지.
 - 게임이 신호를 30 m보다 먼저 주변 목록에 올린다고 가정했습니다 △. 더 늦게 올리는 신호가 있으면 그 신호는 "게임에 없음"으로 지나갑니다.
+
+**교차로 양보와 회전 깜빡이(P2-5c, 2026-12-01).** 정지 이유 4(`yield`)가 같은 정지 경로로 더해졌습니다. 트리의 순서는 `SignalStop`, `BarrierStop`, `DestinationStop`, `JunctionYield`이고 가장 가까운 정지선 하나를 냅니다. 회전 깜빡이는 planner가 ±2로 내고 `drive_speed`는 그것을 차선 변경 요청으로 보지 않습니다. 규칙과 값은 [39](39_junction_conflicts.md)의 "구현"에 있습니다. 파라미터 `yields`, `yield_range_m`, `yield_margin_s`, `turn_blinkers`(기본 꺼짐, 런처의 정지 스위치가 켬).
 
 ## 다음
 
