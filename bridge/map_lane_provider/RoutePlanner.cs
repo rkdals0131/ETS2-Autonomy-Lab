@@ -128,10 +128,11 @@ sealed class RoutePlanner(SdMap map)
 
     // Lane ranks (from the left of travel) of a road edge whose lanes can stay in lane into the
     // next route item: before a prefab with curves, the lanes whose entry curve (the walker's:
-    // the nearest one that reaches any exit, within one lane) reaches the route's exit; before
-    // a road, the lanes that continue (walker rules: within 0.5 m, else same rank within 6 m)
-    // into an allowed lane there; otherwise every lane.
-    public int[] LanesOk(int road, int next, int[]? nextOk)
+    // the nearest one that reaches any exit, within one lane) reaches the route's exit (and, with
+    // good, one of the entry curves good accepts: the later route prefabs, RouteLanes; when no
+    // lane has such a curve, as without good); before a road, the lanes that continue (walker
+    // rules: within 0.5 m, else same rank within 6 m) into an allowed lane there; otherwise every lane.
+    public int[] LanesOk(int road, int next, int[]? nextOk, Func<int, bool>? good = null)
     {
         var r = map.Edges[road];
         var all = Enumerable.Range(0, r.Lanes).ToArray();
@@ -139,13 +140,17 @@ sealed class RoutePlanner(SdMap map)
         var x = map.Edges[next];
         var item = map.Items[x.Item];
         if (item.Kind == SdMap.KindPrefab && (x.Flags & SdMap.Curveless) == 0)
-            return all.Where(rank =>
+        {
+            int[] Reaching(Func<int, bool>? accept) => all.Where(rank =>
             {
                 var end = map.LanePoint(r.LanePoints + r.Lanes + rank);
                 var ranked = Enumerable.Range(x.Inputs, x.InputCount).OrderBy(i => Vector2.Distance(new(map.Inputs[i].X, map.Inputs[i].Y), end)).ToList();
                 int pick = ranked.Where(i => (map.Inputs[i].Flags & SdMap.ReachesAny) != 0).DefaultIfEmpty(ranked[0]).First();
-                return (map.Inputs[pick].Flags & SdMap.ReachesExit) != 0 && Vector2.Distance(new(map.Inputs[pick].X, map.Inputs[pick].Y), end) <= Lane.MergeLimit;
+                return (map.Inputs[pick].Flags & SdMap.ReachesExit) != 0 && Vector2.Distance(new(map.Inputs[pick].X, map.Inputs[pick].Y), end) <= Lane.MergeLimit && (accept is null || accept(pick));
             }).ToArray();
+            var ok = Reaching(good);
+            return ok.Length > 0 || good is null ? ok : Reaching(null);
+        }
         if (item.Kind == SdMap.KindRoad && nextOk is not null && x.Lanes > 0)
             return all.Where(rank =>
             {
@@ -158,14 +163,121 @@ sealed class RoutePlanner(SdMap map)
         return all;
     }
     // Ranks of the entry curves of a prefab edge that reach its exit, counted from the left like
-    // the walker (curves closer than 1 m are one lane).
-    public int[] EntryRanks(int e)
+    // the walker (curves closer than 1 m are one lane); with good, only those it accepts (all
+    // reaching ones when it accepts none).
+    public int[] EntryRanks(int e, Func<int, bool>? good = null)
     {
-        ref var x = ref map.Edges[e];
+        var x = map.Edges[e];
         var lefts = Enumerable.Range(x.Inputs, x.InputCount).Select(i => (double)map.Inputs[i].Left).ToList();
         static int Lanes(IEnumerable<double> all) {int count = 0;double last = double.NegativeInfinity;foreach (var v in all.Order()) {if (v > last + 1) ++count;last = v;}return count;}
-        return Enumerable.Range(x.Inputs, x.InputCount).Where(i => (map.Inputs[i].Flags & SdMap.ReachesExit) != 0)
+        int[] Ranks(Func<int, bool>? accept) => Enumerable.Range(x.Inputs, x.InputCount).Where(i => (map.Inputs[i].Flags & SdMap.ReachesExit) != 0 && (accept is null || accept(i)))
             .Select(i => Lanes(lefts.Where(v => v > map.Inputs[i].Left + 1))).Distinct().Order().ToArray();
+        var ranks = Ranks(good);
+        return ranks.Length > 0 || good is null ? ranks : Ranks(null);
+    }
+
+    // lanes_ok of every item of a route (edges[i] < 0: an item the map does not have; null there).
+    // Through chained prefabs (P1-6): a prefab's lanes_ok keeps, of the entry curves reaching the
+    // route's exit, those with a path leaving into the lane that follows the route farthest
+    // without a lane change within RouteAhead.Horizon (1.5 km) by the walker's rules (After; all of
+    // them when they get equally far), and the road before it takes the lanes leading onto those
+    // curves (the next prefab's rule alone when none does). A road keeps such a narrowing only when
+    // it ends within the horizon before the prefab the other lanes miss (plain roads would
+    // otherwise carry it back to the previous prefab, kilometres on a motorway); farther back it
+    // has the next prefab's rule alone, as before.
+    public int[]?[] RouteLanes(IReadOnlyList<int> edges)
+    {
+        int n = edges.Count;
+        var ok = new int[]?[n];var plain = new int[]?[n];
+        var aheads = new (Func<int, bool> Good, double Due)?[n];
+        // Route distance at each item's end, and of the prefab whose need narrows ok[i] (none: infinity).
+        var end = new double[n];var due = new double[n];
+        for (int i = 0; i < n; ++i) end[i] = (i > 0 ? end[i - 1] : 0) + (edges[i] >= 0 ? map.Edges[edges[i]].Length : 0);
+        for (int i = n - 1; i >= 0; --i)
+        {
+            due[i] = double.PositiveInfinity;
+            int e = edges[i];
+            if (e < 0) continue;
+            if (map.Items[map.Edges[e].Item].Kind == SdMap.KindRoad)
+            {
+                bool linked = i + 1 < n && edges[i + 1] >= 0;
+                plain[i] = LanesOk(e, linked ? edges[i + 1] : -1, linked ? plain[i + 1] : null);
+                var ahead = linked ? aheads[i + 1] : null;
+                var mine = LanesOk(e, linked ? edges[i + 1] : -1, linked ? ok[i + 1] : null, ahead?.Good);
+                double need = Math.Min(linked ? due[i + 1] : double.PositiveInfinity, ahead?.Due ?? double.PositiveInfinity);
+                if (!mine.SequenceEqual(plain[i]) && end[i] >= need - RouteAhead.Horizon) {ok[i] = mine;due[i] = need;}
+                else ok[i] = plain[i];
+            }
+            else if ((map.Edges[e].Flags & SdMap.Curveless) != 0) ok[i] = plain[i] = [];
+            else
+            {
+                plain[i] = EntryRanks(e);
+                aheads[i] = Ahead(edges, i, end[i]);
+                ok[i] = EntryRanks(e, aheads[i]?.Good);
+                if (!ok[i]!.SequenceEqual(plain[i]!)) due[i] = aheads[i]!.Value.Due;
+            }
+        }
+        return ok;
+    }
+    // The entry curves (map.Inputs indices) of route prefab i reaching its exit whose paths get
+    // farthest after it (After), and the route distance of the prefab the others miss first (the
+    // prefab's exit at route distance exitS); null when they all get equally far (no narrowing).
+    (Func<int, bool> Good, double Due)? Ahead(IReadOnlyList<int> edges, int i, double exitS)
+    {
+        var x = map.Edges[edges[i]];
+        if (map.Items[x.Item].Kind != SdMap.KindPrefab || (x.Flags & SdMap.Curveless) != 0) return null;
+        var memo = new Dictionary<(int, int, int, int), int>();
+        var blockers = new Dictionary<int, double>();
+        var reach = new Dictionary<int, int>();
+        for (int k = x.Inputs; k < x.Inputs + x.InputCount; ++k)
+            if ((map.Inputs[k].Flags & SdMap.ReachesExit) != 0)
+                reach[k] = Leaving(edges[i], k).Select(o => After(edges, i, new(o.X, o.Y), o.Rank, 0, 0, memo, blockers)).DefaultIfEmpty(0).Max();
+        if (reach.Count == 0) return null;
+        int farthest = reach.Values.Max(), nearest = reach.Values.Min();
+        if (nearest == farthest) return null;
+        var good = reach.Where(r => r.Value == farthest).Select(r => r.Key).ToHashSet();
+        return (good.Contains, exitS + blockers.GetValueOrDefault(nearest));
+    }
+    // The curves leaving prefab edge e that entry curve k's paths to its exit end on.
+    IEnumerable<SdOutput> Leaving(int e, int k)
+    {
+        var x = map.Edges[e];
+        for (int j = 0; j < Math.Min(x.OutputCount, 32); ++j) if ((map.Inputs[k].Reach >> j & 1) != 0) yield return map.Outputs[x.Outputs + j];
+    }
+    // RouteAhead on the SD map: for the lane leaving route item i at p with the walker's rank there,
+    // the number of route prefabs it passes within the horizon before one whose exit its entry curve
+    // does not reach, by the walker's rules (roads: the lane starting within 0.5 m, else the same
+    // rank within 6 m; prefabs: the nearest entry curve reaching any exit, within 4.6 m, then the
+    // path to the route's exit that gets farthest); RouteAhead.Clear when it meets none. A lane
+    // that ends, a prefab without curves, a gap and the route's end end the look. blockers: such a
+    // prefab's count -> lane length to it (m after the look's start) when first met.
+    int After(IReadOnlyList<int> edges, int i, Vector2 p, int rank, double travelled, int prefabs, Dictionary<(int, int, int, int), int> memo, Dictionary<int, double> blockers)
+    {
+        if (travelled > RouteAhead.Horizon || prefabs > RouteAhead.MaxPrefabs) return RouteAhead.Clear;
+        if (i + 1 >= edges.Count || edges[i + 1] < 0 || map.Edges[edges[i + 1]].From != map.Edges[edges[i]].To) return RouteAhead.Clear;
+        var key = (i, rank, (int)Math.Round(p.X * 10), (int)Math.Round(p.Y * 10));
+        if (memo.TryGetValue(key, out var known)) return known;
+        int e = edges[i + 1];
+        var x = map.Edges[e];
+        int reach = RouteAhead.Clear;
+        if (map.Items[x.Item].Kind == SdMap.KindRoad && x.Lanes > 0)
+        {
+            var starts = Enumerable.Range(0, x.Lanes).Select(k => Vector2.Distance(map.LanePoint(x.LanePoints + k), p)).ToArray();
+            int pick = Array.IndexOf(starts, starts.Min());
+            if (starts[pick] > Lane.JoinTolerance) pick = Math.Clamp(rank, 0, x.Lanes - 1);
+            if (starts[pick] <= Lane.RankStepLimit) reach = After(edges, i + 1, map.LanePoint(x.LanePoints + x.Lanes + pick), pick, travelled + x.Length, prefabs, memo, blockers);
+        }
+        else if (map.Items[x.Item].Kind == SdMap.KindPrefab && (x.Flags & SdMap.Curveless) == 0 && x.InputCount > 0)
+        {
+            var ranked = Enumerable.Range(x.Inputs, x.InputCount).OrderBy(k => Vector2.Distance(new(map.Inputs[k].X, map.Inputs[k].Y), p)).ToList();
+            int pick = ranked.Where(k => (map.Inputs[k].Flags & SdMap.ReachesAny) != 0).DefaultIfEmpty(ranked[0]).First();
+            if (Vector2.Distance(new(map.Inputs[pick].X, map.Inputs[pick].Y), p) <= Lane.MergeLimit)
+            {
+                if ((map.Inputs[pick].Flags & SdMap.ReachesExit) == 0) {blockers.TryAdd(prefabs, travelled);reach = prefabs;}
+                else reach = Leaving(e, pick).Select(o => After(edges, i + 1, new(o.X, o.Y), o.Rank, travelled + x.Length, prefabs + 1, memo, blockers)).DefaultIfEmpty(prefabs).Max();
+            }
+        }
+        return memo[key] = reach;
     }
 
     // A route file of any source (the game's lists items by entry and exit node only) filled from the
@@ -185,15 +297,7 @@ sealed class RoutePlanner(SdMap map)
             for (int k = map.OutStart[from]; k < map.OutStart[from + 1]; ++k)
                 if (map.Edges[map.OutEdges[k]].Item == item && map.Edges[map.OutEdges[k]].To == to) {edges[i] = map.OutEdges[k];break;}
         }
-        var ok = new int[items.Count][];
-        for (int i = items.Count - 1; i >= 0; --i)
-        {
-            int e = edges[i];
-            if (e < 0) continue;
-            bool linked = i + 1 < items.Count && edges[i + 1] >= 0;
-            ok[i] = map.Items[map.Edges[e].Item].Kind == SdMap.KindRoad ? LanesOk(e, linked ? edges[i + 1] : -1, linked ? ok[i + 1] : null)
-                : (map.Edges[e].Flags & SdMap.Curveless) != 0 ? [] : EntryRanks(e);
-        }
+        var ok = RouteLanes(edges);
         var polyline = new JsonArray();
         static double R(double v) => Math.Round(v, 2);
         for (int i = 0; i < items.Count; ++i)
@@ -202,7 +306,7 @@ sealed class RoutePlanner(SdMap map)
             if (e < 0) continue;
             var edge = map.Edges[e];var item = items[i]!.AsObject();
             item["exit_curves"] = new JsonArray(Enumerable.Range(edge.Curves, edge.CurveCount).Select(c => (JsonNode)map.Curves[c]).ToArray());
-            item["lanes_ok"] = new JsonArray(ok[i].Select(v => (JsonNode)v).ToArray());
+            item["lanes_ok"] = new JsonArray(ok[i]!.Select(v => (JsonNode)v).ToArray());
             if (map.Items[edge.Item].Kind == SdMap.KindRoad) item["lanes"] = edge.Lanes;
             else item["entry_curves"] = new JsonArray(Enumerable.Range(edge.Inputs, edge.InputCount).Where(k => (map.Inputs[k].Flags & SdMap.ReachesExit) != 0).Select(k => (JsonNode)map.Inputs[k].Curve).ToArray());
             for (int k = edge.Geom; k < edge.Geom + edge.GeomCount; ++k)
@@ -229,13 +333,7 @@ sealed class RoutePlanner(SdMap map)
         }
         double total = 0, eta = 0;
         int count = route.Edges.Count;
-        var ok = new int[count][];
-        for (int i = count - 1; i >= 0; --i)
-        {
-            int e = route.Edges[i];
-            ok[i] = map.Items[map.Edges[e].Item].Kind == SdMap.KindRoad ? LanesOk(e, i + 1 < count ? route.Edges[i + 1] : -1, i + 1 < count ? ok[i + 1] : null)
-                : (map.Edges[e].Flags & SdMap.Curveless) != 0 ? [] : EntryRanks(e);
-        }
+        var ok = RouteLanes(route.Edges);
         for (int i = 0; i < count; ++i)
         {
             int e = route.Edges[i];
@@ -266,7 +364,7 @@ sealed class RoutePlanner(SdMap map)
                 ["entry_node"] = map.Nodes[edge.From].Uid.ToString("x"),
                 ["exit_node"] = map.Nodes[edge.To].Uid.ToString("x"),
                 ["exit_curves"] = new JsonArray(Enumerable.Range(edge.Curves, edge.CurveCount).Select(c => (JsonNode)map.Curves[c]).ToArray()),
-                ["lanes_ok"] = new JsonArray(ok[i].Select(v => (JsonNode)v).ToArray()),
+                ["lanes_ok"] = new JsonArray(ok[i]!.Select(v => (JsonNode)v).ToArray()),
                 ["s_start_m"] = R(total),
                 ["length_m"] = R(to - from),
             };
@@ -691,7 +789,9 @@ static class RouteCli
             map.Write(copy);
             var again = SdMap.Read(copy);
             Check(again.Key == map.Key && again.Edges.Length == map.Edges.Length && again.Nodes.Length == map.Nodes.Length && again.Points.SequenceEqual(map.Points)
-                && again.Edges.Select(e => (e.From, e.To, e.Cost, e.Flags, e.Barrier)).SequenceEqual(map.Edges.Select(e => (e.From, e.To, e.Cost, e.Flags, e.Barrier))) && again.Companies.SequenceEqual(map.Companies), "cache round trip", new {bytes = new FileInfo(copy).Length});
+                && again.Edges.Select(e => (e.From, e.To, e.Cost, e.Flags, e.Barrier, e.Outputs, e.OutputCount)).SequenceEqual(map.Edges.Select(e => (e.From, e.To, e.Cost, e.Flags, e.Barrier, e.Outputs, e.OutputCount)))
+                && again.Inputs.Select(x => (x.Curve, x.Flags, x.Reach)).SequenceEqual(map.Inputs.Select(x => (x.Curve, x.Flags, x.Reach))) && again.Outputs.SequenceEqual(map.Outputs)
+                && again.Companies.SequenceEqual(map.Companies), "cache round trip", new {bytes = new FileInfo(copy).Length, outputs = map.Outputs.Length});
         }
         finally {File.Delete(copy);}
         // 2. Graph consistency: edge endpoints, polylines starting/ending at their nodes' side, costs.
@@ -764,7 +864,9 @@ static class RouteCli
         Check(broken == 0, "route items chain through shared nodes", new {broken});
         Check(maxGap < 3 * map.Step + 15, "route polyline has no jumps", new {max_gap_m = Math.Round(maxGap, 2), step_m = map.Step});
         // 4. lanes_ok: every road right before a prefab with curves has a lane reaching the route's exit.
-        int roadsBefore = 0, empty = 0;
+        // Through chained prefabs (P1-6) a road's lanes_ok may be narrower than the next prefab's
+        // rule alone, never wider and never empty where that rule is not.
+        int roadsBefore = 0, empty = 0, narrowed = 0, wider = 0, lost = 0;
         for (int tries = 0; roadsBefore < 300 && tries < 3000; ++tries)
         {
             var a = RandomSpot(map, random, roads, cumulative);var b = RandomSpot(map, random, roads, cumulative);
@@ -777,10 +879,16 @@ static class RouteCli
             {
                 if ((string)items[i]!["kind"]! != "road" || (string)items[i + 1]!["kind"]! != "prefab" || items[i + 1]!["curveless"] is not null) continue;
                 ++roadsBefore;
-                if (items[i]!["lanes_ok"]!.AsArray().Count == 0) ++empty;
+                var ok = items[i]!["lanes_ok"]!.AsArray().Select(v => (int)v!).ToArray();
+                var next = planner.LanesOk(route.Edges[i], route.Edges[i + 1], null);
+                if (ok.Length == 0) ++empty;
+                if (ok.Except(next).Any()) ++wider;
+                else if (ok.Length < next.Length) ++narrowed;
+                if (ok.Length == 0 && next.Length > 0) ++lost;
             }
         }
         Check(roadsBefore > 0 && empty <= roadsBefore / 50, "roads before route prefabs have lanes_ok", new {roads = roadsBefore, empty});
+        Check(wider == 0 && lost == 0, "lanes_ok through chained prefabs only narrow the next prefab's lanes", new {roads = roadsBefore, narrowed, wider, lost});
         // 5. Job destinations: a company depot (company and city tokens of the SDK job) resolves to
         // targets reachable from the main network: the edges entering its prefab, or nearby roads.
         var depotWhy = new Dictionary<string, int>();

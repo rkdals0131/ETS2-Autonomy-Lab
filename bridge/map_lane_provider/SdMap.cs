@@ -26,16 +26,23 @@ struct SdEdge
     public int Curves, CurveCount;      // prefab: curves of every path from those inputs to To
     public int Flags;
     public int Barrier;                 // prefab: resolved SemaphoreType of the first barrier on the path (0 = UseProfile: none)
+    public int Outputs, OutputCount;    // prefab: navigation curves leaving at To (format 6)
 }
-// A prefab entry curve: start point, lateral offset (left of entry heading +) and whether it
-// reaches any exit / this edge's exit.
+// A prefab entry curve: start point, lateral offset (left of entry heading +), whether it
+// reaches any exit / this edge's exit, and (format 6) which of the edge's outputs its paths to
+// that exit end on (bit j: output j).
 [StructLayout(LayoutKind.Sequential)]
-struct SdInput {public int Curve;public float X, Y, Left;public int Flags;}
+struct SdInput {public int Curve;public float X, Y, Left;public int Flags;public int Reach;}
+// A prefab curve leaving at an edge's exit node (format 6): its end point and the walker's rank
+// of it among the curves leaving there (LaneWalker.CrossPrefab's exit rank), for lanes_ok
+// through chained prefabs (RoutePlanner.RouteLanes).
+[StructLayout(LayoutKind.Sequential)]
+struct SdOutput {public int Curve;public float X, Y;public int Rank;}
 record SdPlace(string Name, string City, ulong Prefab, float X, float Y);
 
 sealed class SdMap
 {
-    public const int Format = 5;              // bump when the builder changes what it stores (5: SdEdge.Barrier, resolved semaphore types)
+    public const int Format = 6;              // bump when the builder changes what it stores (5: SdEdge.Barrier, resolved semaphore types; 6: prefab outputs and the entry curves' reach)
     // Route cost of a semaphore on a prefab path (s, hand-chosen like the turn penalties). A
     // traffic light: the expected wait. A toll gate (BarrierAutomatic, BarrierManualTimed): the
     // truck stops at the booth every time; 20 s is the stop and restart from junction speed plus
@@ -59,6 +66,7 @@ sealed class SdMap
     public float[] LanePoints = [];           // x, y per lane end
     public SdInput[] Inputs = [];
     public int[] Curves = [];
+    public SdOutput[] Outputs = [];
     public List<SdPlace> Companies = new(), Cities = new();
     // Derived at load: edges leaving each node (CSR), polyline bounds and lengths.
     public int[] OutStart = [], OutEdges = [];
@@ -156,7 +164,7 @@ sealed class SdMap
         log($"sdmap: {world.Sectors} sectors, {source.MapItems.Count} items, {source.Nodes.Count} nodes opened in {watch.ElapsedMilliseconds} ms");
         var m = new SdMap {Step = step};
         var nodes = new List<SdNode>();var items = new List<SdItem>();var edges = new List<SdEdge>();
-        var points = new List<float>();var lanePoints = new List<float>();var inputs = new List<SdInput>();var curves = new List<int>();
+        var points = new List<float>();var lanePoints = new List<float>();var inputs = new List<SdInput>();var curves = new List<int>();var outputs = new List<SdOutput>();
         int NodeOf(INode n)
         {
             if (m.NodeByUid.TryGetValue(n.Uid, out var i)) return i;
@@ -291,12 +299,24 @@ sealed class SdMap
                     var best = group.MinBy(p => p.length);
                     var outNode = prefab.Nodes[view.MapIndex(group.Key)];
                     var reachesExit = group.Select(p => p.start).ToHashSet();
+                    // The curves leaving at this exit with the walker's exit rank, and per entry curve
+                    // the ones its paths here end on (up to 32 outputs per node).
+                    var offsets = RouteAhead.ExitOffsets(view, paths, group.Key);
+                    var leaving = offsets.Keys.ToList();
+                    int firstOutput = outputs.Count;
+                    foreach (var c in leaving)
+                    {
+                        var p = Lane.Flat(view.Point(c, 1));
+                        outputs.Add(new SdOutput {Curve = c, X = p.X, Y = p.Y, Rank = RouteAhead.Rank(offsets[c], offsets.Values)});
+                    }
                     int firstInput = inputs.Count;
                     foreach (var c in entry)
                     {
                         var p = Lane.Flat(view.Point(c, 0));
+                        int reach = 0;
+                        foreach (var path in group.Where(x => x.start == c)) if (leaving.IndexOf(path.curves[^1]) is int j and >= 0 and < 32) reach |= 1 << j;
                         inputs.Add(new SdInput {Curve = c, X = p.X, Y = p.Y, Left = Vector2.Dot(p - origin, new Vector2(-heading.Y, heading.X)),
-                            Flags = (reachesAny.Contains(c) ? ReachesAny : 0) | (reachesExit.Contains(c) ? ReachesExit : 0)});
+                            Flags = (reachesAny.Contains(c) ? ReachesAny : 0) | (reachesExit.Contains(c) ? ReachesExit : 0), Reach = reach});
                     }
                     int firstCurve = curves.Count;
                     curves.AddRange(group.SelectMany(p => p.curves).Distinct().Order());
@@ -338,7 +358,7 @@ sealed class SdMap
                     penalty += BarrierPenalty(barrier);
                     edges.Add(new SdEdge {Item = item, From = NodeOf(inNode), To = NodeOf(outNode), Length = length, Cost = (float)(length / speed + penalty), Speed = speed, Turn = (float)turn,
                         Geom = Polyline(line), GeomCount = line.Count, Inputs = firstInput, InputCount = entry.Length, Curves = firstCurve, CurveCount = curves.Count - firstCurve,
-                        Flags = light ? TrafficLight : 0, Barrier = (int)barrier});
+                        Flags = light ? TrafficLight : 0, Barrier = (int)barrier, Outputs = firstOutput, OutputCount = leaving.Count});
                 }
             }
         }
@@ -358,7 +378,7 @@ sealed class SdMap
         foreach (var c in source.MapItems.Values.OfType<CityArea>())
             if (c.Node is not null) m.Cities.Add(new(c.Name.ToString(), c.Name.ToString(), 0, c.Node.Position.X + c.Width / 2, -(c.Node.Position.Z + c.Height / 2)));
         m.Nodes = nodes.ToArray();m.Items = items.ToArray();m.Edges = edges.ToArray();m.Points = points.ToArray();m.LanePoints = lanePoints.ToArray();
-        m.Inputs = inputs.ToArray();m.Curves = curves.ToArray();
+        m.Inputs = inputs.ToArray();m.Curves = curves.ToArray();m.Outputs = outputs.ToArray();
         m.Derive();
         log($"sdmap: graph done in {watch.ElapsedMilliseconds} ms: {m.Describe()}");
         return m;
@@ -396,7 +416,7 @@ sealed class SdMap
     {
         using var w = new BinaryWriter(new BufferedStream(File.Create(path), 1 << 20));
         w.Write(Magic);w.Write(Format);w.Write(Key);w.Write(Step);
-        Put(w, Nodes);Put(w, Items);Put(w, Edges);Put(w, Points);Put(w, LanePoints);Put(w, Inputs);Put(w, Curves);
+        Put(w, Nodes);Put(w, Items);Put(w, Edges);Put(w, Points);Put(w, LanePoints);Put(w, Inputs);Put(w, Curves);Put(w, Outputs);
         foreach (var list in new[] {Companies, Cities})
         {
             w.Write(list.Count);
@@ -408,7 +428,7 @@ sealed class SdMap
         using var r = new BinaryReader(new BufferedStream(File.OpenRead(path), 1 << 20));
         if (r.ReadString() != Magic || r.ReadInt32() != Format) throw new InvalidDataException("not an SD map cache of this format");
         var m = new SdMap {Key = r.ReadString(), Step = r.ReadSingle()};
-        m.Nodes = Get<SdNode>(r);m.Items = Get<SdItem>(r);m.Edges = Get<SdEdge>(r);m.Points = Get<float>(r);m.LanePoints = Get<float>(r);m.Inputs = Get<SdInput>(r);m.Curves = Get<int>(r);
+        m.Nodes = Get<SdNode>(r);m.Items = Get<SdItem>(r);m.Edges = Get<SdEdge>(r);m.Points = Get<float>(r);m.LanePoints = Get<float>(r);m.Inputs = Get<SdInput>(r);m.Curves = Get<int>(r);m.Outputs = Get<SdOutput>(r);
         foreach (var list in new[] {m.Companies, m.Cities})
         {
             int n = r.ReadInt32();

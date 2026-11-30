@@ -842,9 +842,13 @@ sealed class LaneWalker
     // same direction again means the rules circle (loop); the other way round is allowed.
     readonly HashSet<(ulong, int)> visited = new();
     readonly Queue<(ulong, int)> visitOrder = new();
+    // --route: the look through the route's later prefabs (RouteAhead), and the prefab whose look
+    // already loaded sectors once (a second miss counts as nothing ahead).
+    readonly RouteAhead ahead;
+    ulong aheadLoaded;
     public LaneWalker(World world, StartPoint start, Vector3 position, Vector3 forward)
     {
-        this.world = world;startT = start.T;lane = start.Lane;increasing = start.Increasing;
+        this.world = world;startT = start.T;lane = start.Lane;increasing = start.Increasing;ahead = new(world);
         if (start.Road is Road road)
         {
             roadUid = road.Uid;roadPending = true;Visit(road.Uid, increasing ? 1 : 0);
@@ -1011,6 +1015,8 @@ sealed class LaneWalker
     {
         if (prefab.Ferry is not null || prefab.IsFerryEntrance) return End("ferry");
         if (world.Require(prefab.Nodes.Select(n => n.Position))) return null;
+        // Restored when the route lookahead loads sectors and the step starts over.
+        int startCurve = prefabCurve;var startHeading = heading;
         var view = PrefabView.Of(world, prefab);
         if (view is null)
         {
@@ -1099,18 +1105,57 @@ sealed class LaneWalker
         // --route: the route's exit when this lane's curves reach it (route_turn when it is not the
         // exit chosen above); otherwise the choice above and route_lane_mismatch with the entry
         // lanes, ranked from the left like entryRank, whose curves reach the route's exit.
-        RouteGuide.Note? note = null;
+        // The route's later prefabs (P1-6, RouteAhead): of the paths to the route's exit, the one
+        // leaving into the lane that follows the route farthest without a lane change wins when this
+        // lane's usual path (the order above) falls short of it (the lane added beside this one when
+        // only it leads to the next exit). When every path of this lane falls short of another entry
+        // lane's, route_lane_mismatch names the entry lanes that get farthest here, before the lane
+        // added here is the only way. A mismatch's lanes_ok keep, of the lanes reaching the route's
+        // exit, those that get farthest (all of them when they get equally far).
+        RouteGuide.Note? note = null, early = null;
+        string? steered = null;
         if (world.Route?.Exit(prefab.Uid, node?.Uid) is ulong routeNode && prefab.Nodes.FindIndex(x => x.Uid == routeNode) is int routeIndex and >= 0)
         {
             int routeExit = view.Ppd(routeIndex);
             var onRoute = options.Where(o => o.exit.k == routeExit).OrderBy(o => o.shift).ThenBy(o => o.path.length).ToList();
             var lanesOk = paths.Where(p => p.exit == routeExit).Select(p => node is null ? 0 : Rank(Left(Lane.Flat(view.Point(p.start, 0)), entryPoint, heading), entryOffsets)).Distinct().Order().ToArray();
+            var routeOffsets = RouteAhead.ExitOffsets(view, paths, routeExit);
+            ahead.Reset();
+            bool exitLoaded = world.Map.Nodes.TryGetValue(prefab.Nodes[routeIndex].Uid, out var routeExitNode);
+            if (!exitLoaded) ahead.Missing.Add(prefab.Nodes[routeIndex].Position);
+            int Reach(List<int> curves) => !exitLoaded ? RouteAhead.Clear
+                : ahead.Reach(routeExitNode!, prefab.Uid, Lane.Flat(view.Point(curves[^1], 1)), RouteAhead.Rank(routeOffsets[curves[^1]], routeOffsets.Values), view.Direction(curves[^1], 1));
+            var reach = onRoute.Select(o => Reach(o.path.curves)).ToList();
+            // Per entry curve reaching the route's exit, the farthest any of its paths gets.
+            var startReach = paths.Where(p => p.exit == routeExit).GroupBy(p => p.start).ToDictionary(g => g.Key, g => g.Max(p => Reach(p.curves)));
+            // Items ahead in sectors not loaded yet: load them once for this prefab and do it again.
+            if (ahead.Missing.Count > 0 && aheadLoaded != prefab.Uid)
+            {
+                aheadLoaded = prefab.Uid;
+                if (world.Require(ahead.Missing, (float)RouteAhead.Horizon)) {prefabCurve = startCurve;heading = startHeading;return null;}
+            }
+            int farthest = startReach.Values.DefaultIfEmpty(RouteAhead.Clear).Max();
+            var lanesAhead = node is null ? [] : startReach.Where(x => x.Value == farthest).Select(x => Rank(Left(Lane.Flat(view.Point(x.Key, 0)), entryPoint, heading), entryOffsets)).Distinct().Order().ToArray();
+            string Blocker(int r) => ahead.Blockers.TryGetValue(r, out var b) ? $"prefab {b.Prefab:x} {b.Along:F0} m on" : "a later prefab";
             if (onRoute.Count > 0)
             {
                 if (best.exit.k != routeExit) note = new("route_turn", prefab.Uid, routeNode, lanesOk, entryRank);
                 best = onRoute[0];rule = "route";++RouteTaken;
+                int mine = reach.Max();
+                if (reach[0] < mine)
+                {
+                    int i = reach.IndexOf(mine);
+                    steered = $"curves [{string.Join(',', onRoute[0].path.curves)}] lead into a lane that misses the route's exit at {Blocker(reach[0])}: curves [{string.Join(',', onRoute[i].path.curves)}] instead"
+                        + (mine == RouteAhead.Clear ? "" : $" (they miss it at {Blocker(mine)})");
+                    best = onRoute[i];rule = "route_ahead";
+                }
+                else if (mine < farthest && node is not null)
+                {
+                    early = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead, entryRank);
+                    steered = $"lane rank {entryRank} misses the route's exit at {Blocker(mine)}, lanes [{string.Join(',', lanesAhead)}] get farther";
+                }
             }
-            else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesOk, entryRank);
+            else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead.Length > 0 ? lanesAhead : lanesOk, entryRank);
         }
         var (chosenExit, chosen, _) = best;
         if (options.Select(o => o.exit.k).Distinct().Count() > 1) ++Choices;
@@ -1118,6 +1163,8 @@ sealed class LaneWalker
         if (!Visit(prefab.Uid, kIn)) return End("loop");
         int from = sink.Count;
         if (note is not null) RouteEvents.Add((from, note));
+        if (early is not null) RouteEvents.Add((from, early));
+        if (steered is not null) Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: {steered}");
         var curveFirst = new int[chosen.curves.Count];
         for (int i = 0; i < chosen.curves.Count; ++i)
         {
@@ -1206,7 +1253,7 @@ sealed class LaneWalker
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}"))}");
         }
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg");
-        MaxJoinTurn = Math.Max(MaxJoinTurn, joinTurn);++PrefabCount;
+        MaxJoinTurn = Math.Max(MaxJoinTurn, joinTurn);++PrefabCount;aheadLoaded = 0;
         nodeUid = prefab.Nodes[view.MapIndex(chosenExit.k)].Uid;fromUid = prefab.Uid;frontier = sink[^1];heading = view.Direction(chosen.curves[^1], 1);rank = exitRank;
         if (Record) Trace.Add(('p', prefab.Uid, node?.Uid ?? 0, nodeUid, node is null ? chosen.curves[0] : -1, frontier));
         return true;
@@ -1678,7 +1725,7 @@ sealed class RollingLane
     public readonly List<(double S, string? Merge)> LaneEnds = new();
     // Junction events (contract C3) with their conflicts, by the path's s.
     public readonly List<JunctionEvent> Junctions = new();
-    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note? note, LaneNote[]? lanes, JunctionEvent? junction)> pending = new();
+    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note[]? notes, LaneNote[]? lanes, JunctionEvent? junction)> pending = new();
     public readonly LaneWalker Walker;
     public readonly StartPoint Origin;
     public readonly float Width;
@@ -1711,11 +1758,13 @@ sealed class RollingLane
                     if (EndReason == "lane_ends" && Points.Count > 0 && !LaneEnds.Any(e => e.S >= EndS)) LaneEnds.Add((EndS, null));
                     return;
                 }
-                for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null, Walker.RouteEvents.FirstOrDefault(m => m.index == i).note,
+                // Route notes: a route_turn and the route_lane_mismatch of a later prefab (RouteAhead) can share a point.
+                for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null,
+                    Walker.RouteEvents.Any(m => m.index == i) ? Walker.RouteEvents.Where(m => m.index == i).Select(m => m.note).ToArray() : null,
                     Walker.LaneNotes.Any(m => m.index == i) ? Walker.LaneNotes.Where(m => m.index == i).Select(m => m.note).ToArray() : null, Walker.Junctions.FirstOrDefault(m => m.index == i).junction));
                 continue;
             }
-            var (q, mark, note, lanes, junction) = pending.Peek();
+            var (q, mark, notes, lanes, junction) = pending.Peek();
             double x = q.X, y = -q.Z;
             if (Points.Count == 0) Points.Add((x, y, 0));
             else
@@ -1728,7 +1777,7 @@ sealed class RollingLane
                 }
             }
             if (mark is {} m) Events.Add((m.type, EndS, m.key));
-            if (note is not null) RouteEvents.Add((note, EndS));
+            foreach (var note in notes ?? []) RouteEvents.Add((note, EndS));
             if (junction is not null) Junctions.Add(junction.Placed(EndS));
             foreach (var n in lanes ?? [])
                 if (n.Type == "lane_end") LaneEnds.Add((EndS, n.Merge));
