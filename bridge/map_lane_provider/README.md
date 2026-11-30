@@ -91,13 +91,16 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--junction-stats` | — | 값 없음. 지도 전체 서술자의 `TrafficRule`·`Blinker`·`PriorityModifier`·교차 레코드 표(prefab 수 가중)와 교통 규칙 정의. `--out <파일>`이면 서술자마다 한 줄 JSON(곡선 점, 경로, 레코드)도 씀(약 45 s) |
 | `--junction-signs` | — | `<정규식>`. 모델 토큰·경로·이름이 맞는 지도 표지판과 30 m 안 prefab의 서술자(예: `give_road\|stop`) |
 | `--junction-selftest` | — | 값 없음. 저장 snapshot과 지도 위치 몇 곳에서 한 번 실행 차로를 만들고 `junction`·`conflict` event를 검사함(아래 "교차로·충돌 event"). 실패 시 종료 코드 1. `--out <폴더>`면 각 차로 파일도 씀 |
+| `--sign-selftest` | — | 값 없음. 제한속도 정의 해석, 두 주행 기록 위치의 한 번 실행 차로와 그때 SDK 제한속도 변화, 정지·양보 표지판 교차로를 검사함(아래 "제한속도와 정지 표지판"). 실패 시 종료 코드 1. `--out <폴더>`면 주행 위치의 차로 파일도 씀(약 15 s) |
+| `--sign-stats` | — | 값 없음. 지도 전체의 규칙 있는 표지판·곡선·교통 구역 수, 표지판과 그 규칙이 붙는 차로 사이 거리, 나라별 트럭 기본값을 JSON으로 씀 |
+| `--speed-trace` | — | `<궤적 JSON>`(`{"points": [[x, y, z, SDK 제한속도 m/s], ...]}`, ROS world, 약 2 m 간격). 기록 주행을 따라 규칙 있는 표지판(붙는 차로와 주행 차로), 지나간 곡선의 `TrafficRule`, 교통 구역 출입, 차로 종류·등급·나라, SDK 제한속도 변화를 s 순서의 JSON 줄로 씀 |
 | `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(`prefabs`). `descriptors`에는 그런 서술자 전부(개수 제한 없음)의 prefab 수, 예시 uid, node별 진입 곡선(소형차 전용 표시, 그 곡선에서 `NextLines`로 닿는 신호 곡선), 신호 곡선(`SemaphoreId`, 해석한 형식, 소형차 전용), 서술자 semaphore 목록이 있음(약 50 s) |
 
 지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). archive 확인과 road look 읽기는 시작할 때 약 2.3초입니다. prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다.
 
 ## 출력과 follow 프로토콜
 
-JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`, `path_id`, `start_s`, `events`, `lane_rank`, `lane_count`입니다(뒤의 둘은 2026-12-01 추가, 아래 "차로 번호·차로 수·차로 끝·요금소 칸"). 점 좌표는 기존 ROS world와 같은 `[SCS X, -SCS Z]` 미터입니다. 약 1.5m 간격으로 실제 차로 곡선을 샘플링하며(조각 접합부의 0.5m 미만 중복점은 제거), 현재 위치의 차로 투영점에서 진행 방향으로 시작합니다. `start_s`는 `points[0]`의 경로 시작점 기준 누적 거리입니다. 한 번 실행은 `revision`·`path_id` 1, `start_s` 0입니다.
+JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`, `path_id`, `start_s`, `events`, `lane_rank`, `lane_count`, `speed_limit_mps`입니다(`lane_rank`·`lane_count`는 2026-12-01 추가, 아래 "차로 번호·차로 수·차로 끝·요금소 칸". `speed_limit_mps`는 같은 날 추가, 아래 "제한속도와 정지 표지판"). 점 좌표는 기존 ROS world와 같은 `[SCS X, -SCS Z]` 미터입니다. 약 1.5m 간격으로 실제 차로 곡선을 샘플링하며(조각 접합부의 0.5m 미만 중복점은 제거), 현재 위치의 차로 투영점에서 진행 방향으로 시작합니다. `start_s`는 `points[0]`의 경로 시작점 기준 누적 거리입니다. 한 번 실행은 `revision`·`path_id` 1, `start_s` 0입니다.
 
 `events`(추가 필드)는 `[{"type": "traffic_light" | "toll_gate", "s": 경로 누적 거리, "prefab": ..., "semaphore": ..., ..., "s_locator": ...}]`입니다. `s`는 `start_s`와 같은 기준이며, 그 semaphore가 걸린 첫 곡선의 시작점(정지선 부근)입니다. `s_locator`는 그 semaphore의 locator(차단기·신호등 자체)가 따라가는 경로에 투영되는 누적 거리입니다. 뒤의 필드는 아래 "신호 event의 지도 키"에 있습니다. follow에서는 버린 점보다 앞의 event를 함께 버립니다. 기존 소비자는 이 필드를 무시해도 됩니다.
 
@@ -539,6 +542,120 @@ research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --junct
 - 회전교차로 진입 `2f99e818294720b9`(`fr_r1_x_r1_sw_round_narrow_tmpl`, `--from -7181.53,-44998.55,52.2`, 직진 통과): `priority` 6, 오른쪽 등은 나가는 곡선(60.02–80.39)에만 있습니다. 진입 합쳐짐 s 31.03(`own_priority` 6, 반경 7.4)의 상대는 원 곡선 13(12, `in_prefab_m` 48.7)이고, 원 위에서 다음 진입이 들어오는 합쳐짐 s 51.9(`own_priority` 12)의 상대는 진입 곡선 21(6)입니다. `53191d572ca70067`(`un_round_1-1_x_1-1_40m`, `--from 1288.1,31399.1,-154.2`)도 같은 모양입니다: 진입 합쳐짐 s 57.59(6 대 원 곡선 12, `in_prefab_m` 119.6), 원 위 합쳐짐 s 80.89(12 대 진입 곡선 24의 6).
 - 고속도로 가속 차로 `4e20e1641acf1cc0`(`ger_hw3-hw3_exit_tmpl`, `--from -11777.6,994.1,-5.93`): `junction` s 75.66–134.90, `turn_deg` 0, `priority` 6, 왼쪽 등 92.43–132.72. 합쳐짐 s 132.72(반경 39.3, `own_priority` 6)의 상대는 본선 곡선 5(12, `approach` 80 m, `in_prefab_m` 56.8)입니다. 기존 `lane_end`(s 123.79, `left`)와 같은 곳입니다. planner는 `turn_deg` ±20° 안의 합쳐짐이라 이것을 양보 판단에서 뺍니다(docs/39).
 - 정지선(`cross_line`): `42bf29dc354f7461`(`at_r1_turn_x_r1_t_tmpl`, `--from 9630.93,-15884.71,13.9`) 우회전에서 `stop_line_s` 15.61입니다(`junction`과 신호 event는 s 15.0). 저장 snapshot 경로에는 `cross_line` 곡선이 없었습니다(지도 전체 851 곡선).
+
+## 제한속도와 정지 표지판 (P2-8, 2026-12-01)
+
+planner는 SDK에서 제한속도를 표지판을 지난 뒤에야 받습니다. 그래서 낮은 제한(램프, 마을 진입) 앞에서 미리 줄이지 못합니다. 이 절은 게임이 보고하는 제한속도를 지도의 무엇이 만드는지 조사한 결과와, 그것으로 차로 파일에 낸 `speed_limit` event, `junction`의 `stop_sign`·`give_way_sign`입니다. 코드는 `SpeedLimits.cs`입니다. `Program.cs`에는 walker가 조각을 낼 때 부르는 호출, `RollingLane`의 상태·보관·쓰기, follow 재시작 때 상태 넘기기만 더했습니다.
+
+### 게임 제한속도를 만드는 것
+
+자료는 모두 설치 게임의 정의와 지도에서 읽습니다(TruckLib, 읽기 전용).
+
+| 무엇 | 어디 | 내용 |
+|---|---|---|
+| 나라 기본값 | `/def/country/<나라>/speed_limits.sii`의 `country_speed_limit`(`vehicle_speed_class: truck`, `car`) | 차로 속도 등급(`lane_speed_class`)마다 `limit`(시외), `urban_limit`(시내), 트럭은 `max_limit`(트럭 상한). 독일 트럭: `local_road` 60/50/60, `expressway` 80/50/80, `motorway` 80/80/80. 나라 번호는 `/def/country/<나라>.sui`의 `country_id`, 지도 node의 `ForwardCountry`·`BackwardCountry`가 그 번호입니다 |
+| 차로 속도 등급 | `/def/world/traffic_lane.sii`의 `traffic_lane_data`의 `speed_class` | road look의 차로 종류(`traffic_lane.road.local` → `local_road`, `.expressway` → `expressway`, `.motorway*` → `motorway`) |
+| 표지판 | 지도 sign item의 모델(`/def/world/sign*.sii`의 `sign_model`)에 적힌 `traffic_rule` | 예: `speedlimit_60_de` → `traffic_rule.limit_60`. 규칙 있는 모델 1,243개. 도시 표지판처럼 템플릿(`sign_templ.*`)을 쓰는 표지판도 모델의 규칙을 가집니다 |
+| 규칙 값 | `/def/world/traffic_rules.sii`의 `traffic_rule_data` | `rule: "speed_limit"`, `num_params[0]` = km/h(0 = 해제). `str_params[]: "truck_all"`이면 트럭만(`limit_60_t`), 둘째 `num_params`가 1이면 그 차종 제외(`limit_80_60` = 트럭 제외 80 + `limit_60_t`). `impl_reset`(`str_params: "implicit"`)은 암묵 해제이고 `cross_end`(교차로 끝), `city_start`·`city_end`, `motorway_st`·`motorway_end`·`expressw_st`·`expressw_end`, `lane_join`·`lane_add_o`·`lane_add_i`가 포함합니다. `rule: "lane"`은 차로 속성입니다(`urban_area` start/end, `motorway`·`expressway` start/end) |
+| prefab 곡선 | 서술자 내비 곡선의 `TrafficRule` | `limit_30`·`limit_80`·`limit_20`·`limit_8`·`limit_end`, `cross_end`, `lane_join` 등(아래 지도 전체 수) |
+| 교통 구역 | 지도 `TrafficArea` item의 `Rule` | `city_area`·`village_area`·`city_xl_area` → 도시(`urban_area`). `gas_area`·`truck_stop`·국경·회사 부지류는 `limit_30`과 `no_pl_limit`("No player speed limit") |
+
+- ✔ AI 차량의 `speed_limit` 경로 규칙이 지도 표지판 15 m 안에 있던 것([docs/34](../../docs/34_game_traffic_state.md))과 같은 출처입니다.
+- prefab 서술자 안 표지판(`Signs`)과 표지판 템플릿 안의 부품은 보지 않았습니다. 두 주행 경로 주변 prefab의 서술자 표지판에는 규칙 있는 모델이 없었습니다(`--speed-trace`의 `prefab_sign` 0개).
+
+### 모델 (두 주행 기록에 맞춤)
+
+트럭의 제한속도는 경로를 따라 아래 상태로 정합니다. 각 줄 끝은 근거입니다(✔ 기록과 맞음, △ 정의만 보고 정함).
+
+1. **기본값**: 나라 트럭 표의 등급 값, 도시면 `urban_limit`. ✔ 도시 안 일반도로 50(첫 주행 시작), 시외 `local_road` 60, `motorway` 80.
+2. **제한 표지판**: 게시값 = min(표지판 값, 그 등급의 트럭 `max_limit`). 트럭 전용 규칙은 그 값. ✔ `limit_120`·`limit_130` → 80(`expressway`·`motorway` 상한 80), `limit_60` → 60, `limit_80_60` → 60.
+3. **해제 표지판**(`limit_end`): 게시값을 지우고 기본값. ✔ 둘째 주행 s 1645(60 그대로).
+4. **암묵 해제**(`impl_reset`): 모든 차 대상 게시값만 지웁니다. 트럭 전용 게시값(`limit_80_60`의 60)은 남습니다. ✔ `motorway_st`가 일반 60을 지워 80(첫 주행 s 4299), `expressw_st`는 트럭 전용 60을 남겨 60 그대로(s 3053). 둘 다 지운다고 하면 s 3053에서 80이 나와 SDK와 다릅니다.
+5. **등급 표지판**: `motorway`·`expressway` start는 등급을 그것으로, end는 `local_road`로 바꿉니다. 차로 종류 등급이 다른 도로에 들어가면 풀립니다. ✔ 둘째 주행에서 차로 종류가 `motorway.low_density`인 도로의 고속도로 끝 표지판 → 60(`local_road` 시외). `expressway`였다면 80입니다.
+6. **도시**: 도시 구역 진입과 `city_start`는 도시, `city_end`와 마지막 도시 구역 이탈은 시외입니다. 가장 나중 것이 이깁니다. △ 두 주행에서는 도시 경계에서 게시값이 있어 구별되지 않았습니다.
+7. **교통 구역 제한**: 제한 있는 구역(`gas_area` 등의 `limit_30`) 안에서는 그 값, `no_pl_limit` 구역 안에서는 0(제한 없음). △ 기록 없음.
+8. **표지판이 붙는 차로**: 표지판 -Z축(마주 보는 교통의 진행 방향)과 60° 안으로 달리는 가장 가까운 주행 차로(도로 차로나 prefab 곡선, 소형차 곡선 포함) 하나, 12 m 안. prefab 곡선이면 그 곡선과 1 m 안에서 함께 지나는 곡선(한 진입 차로가 회전별로 갈라지는 부분)도 포함합니다. ✔ 첫 주행 s 2707의 `city_end`는 오른쪽 차로(3.9 m)에 붙고 트럭은 왼쪽 차로였습니다. SDK는 60 그대로였습니다. 같은 방향 모든 차로에 붙는다고 하면 그 해제로 80이 나옵니다. 일부 표지판 모델의 `traffic_rule_lane_count: 1`(램프 제한 표지판)은 쓰지 않습니다(모두 한 차로).
+
+같은 자리(0.5 m 안)의 표지판은 해제·등급 변경을 먼저, 제한을 나중에 적용합니다(한 기둥의 "자동차전용도로 끝" + "60"). 시점은 표지판을 차로에 투영한 곳, 곡선 규칙은 그 곡선의 시작입니다.
+
+### 기록 주행과 대조
+
+`bridge/recordings/20261201-010731-6e11b4e7`(첫 주행, 독일 도시·일반도로·자동차전용도로·고속도로, 5.3 km)과 `20261201-023026-702b3e07`(둘째, 고속도로 → 일반도로, 2.2 km)의 `/ets2/ground_truth/ego/pose`와 `/ets2/vehicle/powertrain`(`speed_limit_mps`)을 읽었습니다(`apps/learn/.venv`의 `mcap`, 읽기 전용). 위치 0.5 s마다 snapshot을 만들어 `--follow --snapshot -`로 재생하고, 모든 revision의 `speed_limit` event를 주행 궤적에 투영했습니다. SDK 변화 위치는 두 powertrain 표본 사이 시각의 위치입니다.
+
+| 주행 | SDK 변화(차로 위) | 맞춘 것 | 놓친 것 | 더 낸 것 | 위치 차(예측 − SDK) | 트럭 위치의 값이 SDK와 같은 표본 |
+|---|---|---|---|---|---|---|
+| 첫 주행 | 4 | 4 | 0 | 1 | +0.76, +0.95, +1.53, +1.84 m | 626/627 |
+| 둘째 | 1 | 1 | 0 | 0 | +1.44 m | 263/264 |
+
+- 맞춘 변화: 50 → 60(`limit_60`, s 2684), 60 → 80(`limit_120`, 트럭 상한, s 3089), 80 → 60(`limit_60` + 자동차전용도로 끝, s 4064), 60 → 80(`motorway_st`, s 4298), 둘째 80 → 60(고속도로 끝, s 1449).
+- SDK는 늘 표지판보다 0.8–1.8 m 먼저 바뀌었습니다. 자세 기준점(트럭 원점)과 게임이 규칙을 적용하는 차량 위치의 차이로 보입니다. planner는 ±2 m로 보면 됩니다.
+- 다른 표본 하나씩은 변화 지점의 0.5 s 표본(SDK가 먼저 바뀜)입니다.
+- 더 낸 1개: 트럭이 오른쪽 차로로 잠깐 잡힌 경로(t 252 s)에서 그 차로의 `city_end` 뒤 80 → `limit_80_60`으로 60이 나왔습니다. 트럭 차로는 계속 60이었고 같은 값이라 planner에게는 변화가 없습니다.
+- 기록에서 뺀 SDK 변화: 차로 밖(회사 부지, 시작 30 s)의 0, 첫 주행 s 436–452의 0·NaN(트럭이 지도 차로 밖), 둘째 s 1269의 0.02 s 동안의 0, 기록 끝의 NaN.
+- 조사 도구: `--speed-trace <궤적>`(위 옵션). 기록 변환·재생·대조 스크립트는 세션 scratch에만 있고 저장소에는 넣지 않았습니다.
+
+### 차로 파일의 `speed_limit` event
+
+```json
+{"type": "speed_limit", "s": 114.76, "limit_mps": 16.67, "source": "sign", "truck": false, "rule": "limit_60"}
+{"type": "speed_limit", "s": 349.61, "limit_mps": 22.22, "source": "default", "truck": true, "rule": "motorway_st"}
+```
+
+(첫 주행 s 3950에서 한 번 실행: 60 표지판, 고속도로 시작에서 해제되어 독일 트럭 고속도로 기본 80. 승용차는 제한 없음이라 `truck`이 참.)
+
+| 칸 | 뜻 |
+|---|---|
+| `s` | 새 제한이 시작되는 곳(다른 event와 같은 기준, 소수 둘째 자리) |
+| `limit_mps` | 새 트럭 제한(m/s, 소수 둘째 자리). 0은 제한 없음(SDK와 같은 뜻), `null`은 정할 수 없음(나라 표가 없음) |
+| `source` | 새 값이 어디서 오는가: `sign`(표지판 게시값), `rule`(곡선 규칙의 게시값, 교통 구역 제한), `default`(나라 기본값: 해제, 등급·도시·나라가 바뀜) |
+| `truck` | 같은 자리 승용차 제한과 다름(트럭 전용 규칙, 트럭 상한, 트럭 기본값) |
+| `rule` | 바꾼 규칙 토큰(`limit_60`, `motorway_st`, `city_area` 등). 도로가 바뀌어(등급·나라) 생긴 변화는 `null` |
+
+- 값이 실제로 바뀌는 곳만 냅니다. 0.5 m 안의 규칙은 함께 적용한 뒤 비교합니다.
+- `rule`은 요청 형식에 더한 칸입니다. `source`가 `default`인 변화가 교차로 끝 해제인지, 고속도로 시작인지, 도시 이탈인지를 가리려면 필요했습니다.
+- **최상위 `speed_limit_mps`**: `points[0]`의 제한(같은 단위, 모르면 `null`). 기존 칸 뒤에 붙습니다. follow에서 앞 점을 버리면 버린 구간의 마지막 event 값이 됩니다.
+- 옆 차로 파일(`.left`·`.right`)도 같은 event를 냅니다. follow에서는 버린 점보다 앞의 event를 버립니다. 마지막 점보다 뒤(점 간격 안)의 event는 경로가 이어질 때 냅니다.
+- **경로 시작의 상태**: walker는 앞으로만 가므로, 시작 차로를 거꾸로 1.5 km까지 따라가 그 표지판·곡선 규칙·구역을 적용한 상태에서 시작합니다. 거꾸로 갈 길이 하나가 아닌 곳(앞 곡선이 여럿인 prefab 곡선, 다른 차로가 합쳐지는 곳)에서 멈춥니다. 다른 접근로의 제한 표지판을 잘못 가져오지 않기 위해서입니다(처음 구현은 교차로 너머 다른 접근로의 `limit_30`을 가져와 30을 냈습니다). 멈춘 곳 너머의 게시값은 모르므로 기본값으로 봅니다. prefab 안에서 시작해 도로가 없으면 그 prefab node의 나라와 붙은 도로의 등급을 씁니다. 한 번 실행의 stdout 요약 `speed_history`에 따라간 조각 수·길이와 시작 상태가 있고, 환경변수 `SPEED_DEBUG=1`이면 stderr에 조각마다 적용한 규칙과 조각 주변 표지판이 붙은 차로를 씁니다.
+- **follow의 재시작**: 차로 변경이나 교차로에서 경로를 벗어나 새 경로를 만들 때(트럭이 옛 경로에서 차로 폭 2배 안), 옛 경로의 트럭 위치 상태를 새 경로에 넘깁니다. 옆 차로 파일도 따라가는 차로의 트럭 위치 상태로 시작합니다. 한 번 실행과 그 밖의 재시작은 위의 거꾸로 따라가기를 씁니다. △ 그래서 한 번 실행에서 트럭이 게시 구간 안에서 차로를 바꾼 뒤라면 시작 값이 틀릴 수 있습니다(첫 주행 s 3000에서 시작하면 다른 차로의 `limit_50`을 가져와 50, SDK는 60).
+
+### 정지·양보 표지판 (`junction` event)
+
+`junction`(계약 C3)에 선택 칸 `stop_sign: true`, `give_way_sign: true`를 더합니다. 해당할 때만 쓰고 기존 칸은 그대로입니다.
+
+```json
+{"type": "junction", "s": 25.04, "s_end": 51.58, "prefab": "49ce22980a8f088a", "turn_deg": -90, "priority": 5,
+ "blinkers": [{"s": 35.51, "s_end": 48.67, "side": "right"}], "stop_line_s": null, "stop_sign": true}
+```
+
+- 정지 표지판은 규칙 `stop`(모델 예: `stop_de`, `stop_fr`), 양보는 `give_way`·`give_way_m`(`give_road_*`)인 sign item입니다. 위 8번 규칙으로 차로에 붙입니다. 정지·양보 규칙은 곡선에는 없습니다.
+- 교차로(경로 곡선에 0 아닌 우선권이나 `conflict`가 있는 prefab)는 그 앞 50 m 안의 경로 차로에 붙은 표지판과, 경로 곡선의 첫 `conflict`(없으면 끝) 앞에 붙은 표지판을 가집니다. 표지판이 진입 차로가 회전별로 갈라진 뒤에 서 있으면 다른 회전 곡선에 더 가까워서, 그 prefab에서 우리 진입 차로만 쓰는 곡선(다른 진입이 닿지 않는 곡선)에 붙은 표지판도 셉니다(prefab 안 시작은 그 곡선에 닿는 진입이 한 node일 때).
+- ✔ 독일 `mod_ger_67`(`49ce22980a8f088a`, `stop_de` `4b45278ca1ec0001`이 진입 곡선 4.7 m), 프랑스 `fr_r1_x_r1_t_narrow_tmpl`(`2f99e8188a8733bb`, `stop_fr` `2f99e818390739be`이 우회전 곡선 쪽 6.1 m, 경로는 좌회전), 양보 T자 `2f99e818098718a1`의 우회전·좌회전 접근(둘 다 `give_way_sign`, 우선권 5/4)에서 맞게 나왔습니다. 정지선 곡선이 있는 `at_r1_turn_x_r1_t` 우회전은 `give_way_sign`이었습니다.
+- △ 게임 AI가 이 표지판 앞에서 서는 위치(정지 규칙 주석: 가까운 교차로나 `cross_line`으로 옮김)는 보지 않았습니다. `priority`가 부도로 값(4–6)이 아닌데 표지판이 붙는 경우는 세지 않았습니다.
+
+### 지도 전체 (`--sign-stats`, 1.62.3.3, 약 45 s)
+
+- 규칙 있는 sign item 31,348개: `give_way` 6,963, `limit_50` 3,219, `give_way_m` 2,781, `limit_70` 2,478, `limit_end` 2,377, `limit_80` 1,900, `motorway_st` 1,513, `limit_60` 1,335, `limit_30` 1,305, `limit_100` 1,214, `stop` 1,203, `motorway_end` 1,012, `limit_110` 1,004, `limit_90` 941, `limit_40` 629, `limit_120` 368, `city_start` 328, `city_end` 262, `limit_130` 152, `expressw_st` 106, `expressw_end` 79, `limit_80_60` 59, `motorway_en2` 35, 그 밖 85.
+- 표지판에서 붙는 차로까지(3 m 단위, 12 m 넘거나 방향 맞는 차로 없음): 제한 770 / 9,927 / 3,803 / 53 / 없음 136(0.9%), 해제 50 / 1,679 / 641 / 2 / 5, 해제·등급 106 / 2,252 / 969 / 1 / 7, 양보 702 / 6,959 / 1,359 / 79 / 645, 정지 187 / 664 / 90 / 25 / 237(20%). 제한 표지판은 거의 9 m 안에 있어 12 m에서 끊었습니다. 붙지 않는 정지 표지판 237개는 보지 않았습니다(회사 부지 출구 등 지도 차로가 없는 곳으로 보임 △).
+- prefab 곡선 규칙(prefab 수 가중): `lane_add_o` 3,268, `cross_end` 2,716, `lane_join` 1,594, `limit_30` 435, `limit_80` 77, `limit_end` 63, `speed_bump_s` 16, `limit_20` 12, `limit_8` 8. 두 주행 경로의 독일 교차로 prefab에는 `cross_end`가 없었고, 게시값은 교차로를 지나도 남았습니다(첫 주행 s 4064의 60이 prefab 둘을 지나 s 4299까지).
+- 교통 구역: 도시 `city_area` 284, `village_area` 159, `city_xl_area` 39. `no_pl_limit`이 있는 구역 `gas_area` 236, `company_area` 161, `border_cross` 26, `rest_area` 25 등. 제한만 있는 구역 `limit_50` 70, `limit_30` 35, `speed_bump`(20) 20 등.
+- 나라 트럭 기본값(시외/시내/상한): 독일 60/50/60·80/50/80·80/80/80(`local_road`·`expressway`·`motorway`), 프랑스 80/50/80·80/50/80·90/90/90, 영국 50/30/50·60/30/60·60/60/60, 스웨덴 `local_road` 70/50/80(상한이 기본보다 큼). 36개국 모두 트럭 표가 있습니다.
+
+### 자체 점검과 비교
+
+- `--sign-selftest`(약 15 s): 정의(독일 트럭 표, `limit_80_60`·`limit_60`·`limit_end`·`city_start`·`motorway_end`·`cross_end`·`stop`·`give_way`·`city_area` 해석), 두 주행 위치 4곳(시작 값과 SDK 변화 지점의 event, 다른 event 없음), `--junction-selftest`의 지도 위치 7곳과 정지 표지판 교차로 2곳의 표시를 봅니다.
+- ✔ 2026-12-01: 실패 0. 주행 위치 4곳의 시작 값(50, 60, 80, 80)과 변화 5개가 모두 맞고 위치 차는 +0.76–+1.85 m입니다(`d1-truck60`은 자동차전용도로 시작 표지판을 지나도 트럭 60이 남는 경우). 지도 위치 7곳의 교차로 34개 중 `give_way_sign` 9개, 정지 표지판 교차로 2곳 모두 `stop_sign`.
+- ✔ 기존 점검: `--junction-selftest`(차로 35, `junction` 220, `conflict` 262, 실패 0, 숫자 모두 전과 같음), `--route-selftest`(형식 6 캐시 사본, 12항목 통과), `--game-route-selftest` 통과.
+- ✔ 수정 전 빌드(HEAD)와 비교(한 번 실행, P1-6 비교 경로 23개: 고속도로 30 km, 시내 3 km 경로, 요금소, 둘째 주행 경로 등): 새 `speed_limit` event, 최상위 `speed_limit_mps`, `junction`의 두 칸을 글자로 지우면 23개 모두 바이트 단위로 같았습니다. 새 event는 `speed_limit` 26개, `stop_sign` 5개, `give_way_sign` 13개입니다. 예: 요금소 경로에서 부스 곡선 `limit_30` → 30(`rule`), 그 뒤 `cross_end` → 90(프랑스 `motorway`), 둘째 주행 SD 경로 끝 `truck_stop` 구역 → 0.
+- **크기**: event 하나가 약 100 바이트입니다. 시내 3 km 경로 105,192 → 105,775 바이트(+583, event 5개와 양보 표시 2개, 1 km당 약 0.2 KB), 프랑스 도시 3 km(`--from -29944.2,-35825.3,181.6`) 109,359 → 109,937 바이트. 첫 주행 follow 재생의 차로 파일 중앙값은 31,171 → 31,399 바이트였습니다.
+- **시간**: 한 번 실행은 정의를 읽느라 약 1.4 s 늘었습니다(시내 3 km 4.1–4.3 → 5.5–5.6 s; 표지판 정의 정규식 읽기 약 1.2 s). follow 재생(첫 주행 758주기)에서는 주기 중앙값 0.09 ms, 갱신 주기 중앙값 56 → 53 ms로 차이가 없었습니다.
+
+### 한계 (제한속도·정지 표지판)
+
+- 근거 주행은 독일 두 번뿐입니다(변화 5개). 도시 출입 구역 대 표지판의 우선, 구역 제한·`no_pl_limit`(회사·주유소 0), 트럭 전용 제한이 다른 해제를 견디는지(교차로 끝 `cross_end`), 다른 나라 표는 기록으로 확인하지 않았습니다 △.
+- 표지판이 한 차로에만 붙는다는 것은 한 사례(첫 주행 s 2707 `city_end`)로 정했습니다. 다른 차로의 값은 확인하지 않았습니다 △.
+- 표지판 템플릿 부품, prefab 서술자 안 표지판의 규칙은 보지 않습니다.
+- 시작 상태는 뒤로 하나의 길만 따라가므로 차로가 합쳐지는 곳 너머의 게시값을 모릅니다(위 "경로 시작의 상태").
+- SDK는 지도 차로 밖(회사 부지, 차로에서 벗어남)에서 0이나 NaN을 냅니다. 차로 파일은 그것을 예측하지 않습니다.
 
 ## 한계·미검증
 

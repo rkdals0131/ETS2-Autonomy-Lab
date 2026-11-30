@@ -32,6 +32,8 @@ sealed class JunctionEvent
     public double? StopLineS;
     public readonly List<ConflictEvent> Conflicts = new();
     public List<int> Curves = new();   // the path's curves (self-check)
+    // A stop or give way sign on the path's lane before the junction (LaneWalker.Controls, README "제한속도와 정지 표지판").
+    public bool StopSign, GiveWaySign;
     public JunctionEvent Placed(double s0)
     {
         S += s0;SEnd += s0;
@@ -41,8 +43,17 @@ sealed class JunctionEvent
         return this;
     }
     static double R(double v, int digits = 2) => Math.Round(v, digits);
-    public object Json() => new {type = "junction", s = R(S), s_end = R(SEnd), prefab = Prefab.ToString("x"), turn_deg = R(TurnDeg, 1), priority = Priority,
-        blinkers = Blinkers.Select(b => new {s = R(b.S), s_end = R(b.SEnd), side = b.Side}), stop_line_s = StopLineS is double l ? R(l) : (double?)null};
+    public object Json()
+    {
+        object basic = new {type = "junction", s = R(S), s_end = R(SEnd), prefab = Prefab.ToString("x"), turn_deg = R(TurnDeg, 1), priority = Priority,
+            blinkers = Blinkers.Select(b => new {s = R(b.S), s_end = R(b.SEnd), side = b.Side}), stop_line_s = StopLineS is double l ? R(l) : (double?)null};
+        if (!StopSign && !GiveWaySign) return basic;
+        // The optional flags after the contract's fields (only when true).
+        var o = JsonSerializer.SerializeToElement(basic).EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value);
+        if (StopSign) o["stop_sign"] = true;
+        if (GiveWaySign) o["give_way_sign"] = true;
+        return o;
+    }
 }
 
 sealed class ConflictEvent

@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -44,6 +44,7 @@ try
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
     if (JunctionDump.Handles(options)) return JunctionDump.Run(options, game);
+    if (SpeedLimits.Handles(options)) return SpeedLimits.Run(options, game);
     double distance = Number("--distance-m", 1000);
     bool follow = options.ContainsKey("--follow");
     // Rolling mode: extend once less than extend-below is left ahead, drop points keep-behind past the truck.
@@ -103,7 +104,8 @@ try
         Console.WriteLine(RouteGuide.Status(world, lane, JsonSerializer.Serialize(new {output, start_item = o.Road is not null ? "road" : "prefab", road_uid = o.Road?.Uid.ToString("x"), road_type = o.Road?.RoadType.ToString(), lane_index = o.Lane,
             road_direction = o.Road is null ? null : o.Increasing ? "forward" : "backward", prefab_uid = o.Prefab?.Uid.ToString("x"), prefab_model = o.Prefab?.Model.ToString(), prefab_curve = o.Road is null ? o.Lane : (int?)null,
             projection_distance_m = o.Distance, lane_width_m = lane.Width, point_count = lane.Points.Count, length_m = lane.EndS, end_reason = lane.EndReason, prefabs = lane.Walker.PrefabCount,
-            junction_choices = lane.Walker.Choices, events = lane.Events.Count, max_join_m = lane.Walker.MaxJoin, max_join_turn_deg = lane.Walker.MaxJoinTurn, blends = lane.Walker.Blends, max_blend_m = lane.Walker.MaxBlend, sectors = world.Sectors})));
+            junction_choices = lane.Walker.Choices, events = lane.Events.Count, max_join_m = lane.Walker.MaxJoin, max_join_turn_deg = lane.Walker.MaxJoinTurn, blends = lane.Walker.Blends, max_blend_m = lane.Walker.MaxBlend, sectors = world.Sectors,
+            speed_history = lane.SpeedHistoryNote})));
         return 0;
     }
     RollingLane? rolling = null;
@@ -130,8 +132,11 @@ try
             // Off the published lane (lane change, other road, end passed): start a new path here.
             if (rolling is null || projection.distance > rolling.Width * .75)
             {
+                // A lane change or a turn off the published lane: the new path keeps the speed state of the lane
+                // left at the truck (the history behind the new start can run back where lanes join).
+                var seed = rolling is not null && projection.distance <= rolling.Width * 2 ? rolling.SpeedStateAt(projection.s) : null;
                 rolling = null;
-                var next = RollingLane.Start(world, placement.position, placement.forward, pathId + 1);
+                var next = RollingLane.Start(world, placement.position, placement.forward, pathId + 1, seed);
                 next.Fill(distance);
                 rolling = next;++pathId;
                 projection = rolling.Project(x, y);
@@ -550,6 +555,86 @@ sealed class World : IDisposable
         catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
         return result;
     }
+    // Definition files of a directory over every archive (empty when none has it), and a file's text (SpeedRules).
+    public IList<string> DefFiles(string dir) {try {return fs.GetFiles(dir);} catch (DirectoryNotFoundException) {return [];}}
+    public string DefText(string path) => fs.ReadAllText(path);
+    // The speed limit rules of the installed definitions (SpeedLimits.cs), read on first use.
+    SpeedRules? speedRules;
+    public SpeedRules SpeedRules => speedRules ??= new SpeedRules(this);
+    // Signs with a speed, stop or give way rule and traffic areas of the open map, rebuilt after a reopen.
+    SpeedIndex? speedIndex;
+    public SpeedIndex SpeedIndex => speedIndex is {} x && ReferenceEquals(x.Map, Map) ? x : speedIndex = new SpeedIndex(this, Map);
+    // The lane a sign's rule applies to (README "제한속도와 정지 표지판"): the nearest drivable road lane or prefab
+    // navigation curve (small-vehicle curves too) within SpeedNotes.SignReach whose traffic runs within 60 deg of
+    // the sign's facing (its -Z axis): road uid and lane index, or prefab uid and curve. On a prefab, Curves also
+    // holds the curves that run there together with it (within 1 m more: the curves that fan out of one entry
+    // lane). Cached by sign uid.
+    readonly Dictionary<ulong, (ulong Item, int Lane, double Distance, int[] Curves)?> attached = new();
+    public (ulong Item, int Lane, double Distance, int[] Curves)? Attach(SpeedIndex.SignRule sign)
+    {
+        if (attached.TryGetValue(sign.Uid, out var cached)) return cached;
+        var near = NearestLane(sign);
+        if (near is {} n && Map.MapItems.TryGetValue(n.Item, out var item) && item is Prefab prefab && PrefabView.Of(this, prefab) is PrefabView view)
+        {
+            var facing = Vector2.Normalize(sign.Facing);
+            var together = Enumerable.Range(0, view.D.NavCurves.Count).Where(c =>
+            {
+                int steps = Math.Max(2, (int)Math.Ceiling(view.D.NavCurves[c].Length * 2));
+                return Enumerable.Range(0, steps + 1).Any(i => Vector3.Distance(view.Point(c, (float)i / steps), sign.Position) <= n.Distance + 1 && Vector2.Dot(view.Direction(c, (float)i / steps), facing) >= .5f);
+            }).ToArray();
+            return attached[sign.Uid] = (n.Item, n.Lane, n.Distance, together);
+        }
+        return attached[sign.Uid] = near is {} r ? (r.Item, r.Lane, r.Distance, [r.Lane]) : null;
+    }
+    (ulong Item, int Lane, double Distance)? NearestLane(SpeedIndex.SignRule sign)
+    {
+        (ulong Item, int Lane, double Distance)? best = null;
+        var p = sign.Position;
+        var facing = sign.Facing.LengthSquared() > 1e-6f ? Vector2.Normalize(sign.Facing) : Vector2.Zero;
+        double reach = SpeedNotes.SignReach;
+        foreach (var road in index.Roads(p))
+        {
+            LaneGeometry g;
+            try {g = Geometry(road);} catch (InvalidOperationException) {continue;}
+            int n = Math.Max(1, (int)Math.Ceiling(road.Length / 2));
+            float t0 = 0, d0 = float.PositiveInfinity;
+            for (int i = 0; i <= n; ++i) {float t = (float)i / n;float d = Vector3.DistanceSquared(road.InterpolateCurve(t).Position, p);if (d < d0) {d0 = d;t0 = t;}}
+            if (MathF.Sqrt(d0) > reach + 40) continue;   // lanes lie within about 30 m of the reference line
+            var tangent = Vector2.Normalize(Lane.Flat(Vector3.Transform(-Vector3.UnitZ, road.InterpolateCurve(t0).Rotation)));
+            for (int lane = 0; lane < g.Centers.Length; ++lane)
+            {
+                if (!g.Drivable[lane] || Vector2.Dot(g.Forward[lane] ? tangent : -tangent, facing) < .5f) continue;
+                float low = Math.Max(0, t0 - 8 / road.Length), high = Math.Min(1, t0 + 8 / road.Length);
+                for (int k = 0; k < 24; ++k)
+                {
+                    float a = low + (high - low) / 3, b = high - (high - low) / 3;
+                    if (Vector3.DistanceSquared(Lane.Point(road, a, g.Centers[lane]), p) < Vector3.DistanceSquared(Lane.Point(road, b, g.Centers[lane]), p)) high = b; else low = a;
+                }
+                double d = Vector3.Distance(Lane.Point(road, (low + high) / 2, g.Centers[lane]), p);
+                if (d <= reach && (best is null || d < best.Value.Distance)) best = (road.Uid, lane, d);
+            }
+        }
+        foreach (var prefab in index.Prefabs(p, 300))
+        {
+            var view = PrefabView.Of(this, prefab);
+            if (view is null) continue;
+            for (int c = 0; c < view.D.NavCurves.Count; ++c)
+            {
+                var curve = view.D.NavCurves[c];
+                // Every point of a curve lies within its length of its start.
+                if (Vector3.Distance(view.Point(c, 0), p) > reach + Math.Max(curve.Length, Vector3.Distance(curve.StartPosition, curve.EndPosition)) + 1) continue;
+                int steps = Math.Max(2, (int)Math.Ceiling(curve.Length * 2));
+                for (int i = 0; i <= steps; ++i)
+                {
+                    float t = (float)i / steps;
+                    double d = Vector3.Distance(view.Point(c, t), p);
+                    if (d > reach || best is not null && d >= best.Value.Distance || Vector2.Dot(view.Direction(c, t), facing) < .5f) continue;
+                    best = (prefab.Uid, c, d);
+                }
+            }
+        }
+        return best;
+    }
     // Sign model token -> its model path and name (sign_model units of /def/sign*, /def/world/sign*, /def/sign/sign*; --dump-junction).
     Dictionary<string, string>? signModels;
     public string? SignModel(string token)
@@ -825,6 +910,13 @@ sealed class LaneWalker
     public readonly List<(int index, LaneNote note)> LaneNotes = new();
     // Junction events of the last Step (contract C3, JunctionEvents.cs) by the sink index of the prefab's first point.
     public readonly List<(int index, JunctionEvent junction)> Junctions = new();
+    // Speed notes of the last Step (SpeedLimits.cs): sink index, metres past that point, the note.
+    public readonly List<(int Index, double Offset, SpeedNote Note)> SpeedMarks = new();
+    // The traffic areas the path is in at the frontier (set from the history at the path start).
+    public HashSet<ulong> Areas = new();
+    // Stop and give way signs on the lane not yet given to a junction: stop (else give way), metres before the frontier.
+    readonly List<(bool Stop, double Behind)> controls = new();
+    const double ControlReach = 50;   // m from such a sign to the junction it belongs to
     public double MaxJoin, MaxJoinTurn, MaxBlend;
     // Items passed, in order (--export-lane-graph takes the strip from it): 'r' road, 'p' prefab by
     // its curves (Entry node 0 when the path starts inside it on StartCurve), 'x' prefab crossed
@@ -869,6 +961,37 @@ sealed class LaneWalker
         Console.Error.WriteLine($"end {reason} at node {nodeUid:x} after {fromUid:x}, SCS ({frontier.X:F1}, {frontier.Y:F1}, {frontier.Z:F1})");
         return false;
     }
+    // The speed notes of sink[from..] (SpeedLimits.cs): traffic areas entered and left, and the piece's own
+    // notes. A failure only loses notes (logged); the lane goes on.
+    List<(int, double, SpeedNote)> Speed(List<Vector3> sink, int from, Action<List<(int, double, SpeedNote)>> piece)
+    {
+        var notes = new List<(int, double, SpeedNote)>();
+        try {SpeedNotes.Areas(world, sink, from, Areas, notes);piece(notes);}
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {Console.Error.WriteLine($"speed notes: {ex.Message}");}
+        foreach (var (index, offset, note) in notes) SpeedMarks.Add((index, offset, note));
+        return notes;
+    }
+    // Stop and give way signs (README "제한속도와 정지 표지판"): a junction (a prefab with a non-zero path
+    // priority or a conflict) takes those on the lane within ControlReach before it and those on its path curves
+    // before its first conflict (its end when none); the others wait for the next junction.
+    void Controls(List<Vector3> sink, int from, List<(int, double, SpeedNote)> notes, JunctionEvent? junction, (bool Stop, bool GiveWay) approach = default)
+    {
+        var arc = new double[Math.Max(1, sink.Count - from)];
+        for (int i = 1; i < arc.Length; ++i) arc[i] = arc[i - 1] + Vector2.Distance(Lane.Flat(sink[from + i - 1]), Lane.Flat(sink[from + i]));
+        double end = arc[^1], before = junction is null ? -1 : junction.Conflicts.Count > 0 ? junction.Conflicts.Min(c => c.S) : junction.SEnd;
+        var here = notes.Where(n => n.Item3 is {Kind: "sign", Effect: {} e} && (e.Stop || e.GiveWay) && n.Item1 >= from)
+            .Select(n => (Stop: n.Item3.Effect!.Stop, Along: arc[Math.Min(n.Item1 - from, arc.Length - 1)] + n.Item2)).ToList();
+        if (junction is not null && (junction.Priority != 0 || junction.Conflicts.Count > 0))
+        {
+            var taken = controls.Where(c => c.Behind <= ControlReach).Select(c => c.Stop).Concat(here.Where(h => h.Along <= before).Select(h => h.Stop)).ToList();
+            junction.StopSign = taken.Contains(true) || approach.Stop;junction.GiveWaySign = taken.Contains(false) || approach.GiveWay;
+            controls.Clear();
+            here.RemoveAll(h => h.Along <= before);
+        }
+        for (int i = 0; i < controls.Count; ++i) controls[i] = (controls[i].Stop, controls[i].Behind + end);
+        foreach (var h in here) controls.Add((h.Stop, end - h.Along));
+        controls.RemoveAll(c => c.Behind > ControlReach);
+    }
     // Appends the next item's lane points (SCS world) and events (sink index, type). False once the lane ends.
     public bool Step(List<Vector3> sink, List<(int index, string type, SemaphoreKey? key)> events)
     {
@@ -899,6 +1022,11 @@ sealed class LaneWalker
         LaneNotes.Add((from, new("lanes", Array.IndexOf(ranks, lane), ranks.Length, null)));
         for (int i = 0; i <= steps; ++i) sink.Add(Lane.Point(road, startT + (end - startT) * i / steps, geometry.Centers[lane]));
         if (gap != Vector3.Zero) {Lane.Blend(sink, from, gap);gap = Vector3.Zero;}
+        // Speed notes: the road's country and lane class, the signs on this lane (those before a path start
+        // mid-road are the history's), traffic areas; stop and give way signs wait for the next junction.
+        bool whole = startT == (increasing ? 0 : 1);
+        var notes = Speed(sink, from, list => SpeedNotes.Road(world, road, lane, increasing, sink, from, whole, true, list));
+        Controls(sink, from, notes, null);
         var tangent = Vector3.Transform(-Vector3.UnitZ, road.InterpolateCurve(end).Rotation);
         nodeUid = (increasing ? road.ForwardNode : road.Node).Uid;fromUid = road.Uid;roadType = road.RoadType.ToString();
         frontier = sink[^1];heading = Vector2.Normalize(Lane.Flat(increasing ? tangent : -tangent));roadPending = false;
@@ -1209,9 +1337,17 @@ sealed class LaneWalker
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: entry step {join:F2} m blended over {length:F0} m");
         }
         else MaxJoin = Math.Max(MaxJoin, join);
+        // Speed notes on the final (blended) points: each path curve's rule where it starts, the signs on the
+        // path's curves (before a start inside the prefab: the history's), traffic areas.
+        var speedNotes = Speed(sink, from, list => SpeedNotes.Curves(world, view, chosen.curves, curveFirst, sink, node is not null || fromT == 0, true, false, list));
         // The junction and conflict events of this prefab on the final (blended) points.
-        try {Junctions.Add((from, JunctionEvents.Build(world, view, kIn, start, fromT, chosen.curves, sink, from, curveFirst)));}
+        JunctionEvent? junction = null;
+        try {junction = JunctionEvents.Build(world, view, kIn, start, fromT, chosen.curves, sink, from, curveFirst);Junctions.Add((from, junction));}
         catch (Exception ex) {Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: junction events failed: {ex.Message}");}
+        (bool, bool) approach = default;
+        try {approach = SpeedNotes.Approach(world, view, kIn, start);}
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: approach signs: {ex.Message}");}
+        Controls(sink, from, speedNotes, junction, approach);
         // s_locator: where each new event's semaphore locator (the barrier or light itself)
         // projects onto this prefab's part of the path (before its first point: onto the first
         // segment's extension), as an arc length offset from the event. Of several locators the
@@ -1471,7 +1607,9 @@ sealed class LaneWalker
         if (length < .01f || length > 200 || turn > 60) return End("prefab_unsupported");
         if (!Visit(prefab.Uid, prefab.Nodes.FindIndex(x => x.Uid == node.Uid))) return End("loop");
         int steps = Math.Max(1, (int)Math.Ceiling(length / 1.5));
+        int first = sink.Count;
         for (int j = 1; j <= steps; ++j) sink.Add(HermiteSpline.Interpolate(frontier, end, f0 * length, f1 * length, (float)j / steps));
+        Controls(sink, Math.Max(0, first - 1), Speed(sink, first, _ => {}), null);
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: crossed without curves, {length:F1} m at lateral {lateral:F2} m, turn {turn:F1} deg");
         ++PrefabCount;
         nodeUid = exit.Uid;fromUid = prefab.Uid;frontier = end;heading = Vector2.Normalize(Lane.Flat(f1));
@@ -1509,7 +1647,7 @@ sealed class Neighbour(int side, string file)
         RollingLane? next = null;
         try
         {
-            var candidate = RollingLane.Start(world, new Vector3((float)sx, height, -(float)sy), new Vector3((float)hx, 0, -(float)hy), pathId + 1);
+            var candidate = RollingLane.Start(world, new Vector3((float)sx, height, -(float)sy), new Vector3((float)hx, 0, -(float)hy), pathId + 1, main.SpeedStateAt(truckS));
             candidate.Fill(distance);
             // Not the followed lane again (no lane on this side) and beside it here.
             var p = candidate.Project(sx, sy);
@@ -1725,7 +1863,18 @@ sealed class RollingLane
     public readonly List<(double S, string? Merge)> LaneEnds = new();
     // Junction events (contract C3) with their conflicts, by the path's s.
     public readonly List<JunctionEvent> Junctions = new();
-    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note[]? notes, LaneNote[]? lanes, JunctionEvent? junction)> pending = new();
+    // Speed limit changes (README "제한속도와 정지 표지판"), the limit at points[0] (km/h, 0 none, null unknown) and
+    // the state behind the latest point.
+    public readonly List<SpeedEvent> SpeedEvents = new();
+    public double? SpeedStartKmh;
+    public string SpeedHistoryNote = "";
+    SpeedState speed = new();
+    double? speedKmh;
+    readonly SpeedRules? speedRules;
+    // The state after each note group from s on (the first one: at the start), for a lane change in follow mode.
+    readonly List<(double S, SpeedState State)> speedStates = new();
+    public SpeedState? SpeedStateAt(double s) => speedStates.LastOrDefault(x => x.S <= s).State ?? speedStates.FirstOrDefault().State;
+    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note[]? notes, LaneNote[]? lanes, JunctionEvent? junction, (double Offset, SpeedNote Note)[]? speeds)> pending = new();
     public readonly LaneWalker Walker;
     public readonly StartPoint Origin;
     public readonly float Width;
@@ -1734,12 +1883,58 @@ sealed class RollingLane
     public double StartS => Points[0].S;
     public double EndS => Points.Count == 0 ? 0 : Points[^1].S;
     public bool Extendable => EndReason == "distance_limit";
-    RollingLane(LaneWalker walker, StartPoint origin, int pathId) {Walker = walker;Origin = origin;Width = origin.Width;PathId = pathId;}
-    public static RollingLane Start(World world, Vector3 position, Vector3 forward, int pathId)
+    RollingLane(LaneWalker walker, StartPoint origin, int pathId, SpeedRules? rules) {Walker = walker;Origin = origin;Width = origin.Width;PathId = pathId;speedRules = rules;}
+    // seed: the speed state of the lane the truck left at a lane change (follow mode), instead of the history.
+    public static RollingLane Start(World world, Vector3 position, Vector3 forward, int pathId, SpeedState? seed = null)
     {
         var choice = world.Locate(position, forward);
         if (choice.Distance > choice.Width / 2) throw new InvalidOperationException($"Current vehicle is outside the nearest mapped lane (distance {choice.Distance:F3}m)");
-        return new(new LaneWalker(world, choice, position, forward), choice, pathId);
+        SpeedRules? rules = null;
+        try {rules = world.SpeedRules;} catch (Exception ex) {Console.Error.WriteLine($"speed rules: {ex.Message}");}
+        var lane = new RollingLane(new LaneWalker(world, choice, position, forward), choice, pathId, rules);
+        // The speed state at the start from the lane behind it (the posted limit, urban, traffic areas).
+        if (rules is not null)
+        {
+            if (seed is not null)
+            {
+                lane.speed = seed.Clone();lane.Walker.Areas = seed.Areas.Keys.ToHashSet();
+                lane.SpeedHistoryNote = $"from the lane left: {seed.Describe(rules)}";
+            }
+            else
+                try
+                {
+                    var (state, areas, pieces, length) = SpeedHistory.Before(world, choice);
+                    lane.speed = state;lane.Walker.Areas = areas;
+                    lane.SpeedHistoryNote = $"{pieces} pieces, {length:F0} m: {state.Describe(rules)}";
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {lane.SpeedHistoryNote = $"history failed: {ex.Message}";Console.Error.WriteLine($"speed history: {ex.Message}");}
+            lane.SpeedStartKmh = lane.speedKmh = lane.speed.Value(rules).Truck;
+            lane.speedStates.Add((double.NegativeInfinity, lane.speed.Clone()));
+        }
+        return lane;
+    }
+    // A speed note group (notes within 0.5 m on one point): applied together, then a change becomes an event at
+    // the group's first note (the start value when it lies on the path's first point).
+    void ApplySpeed((double Offset, SpeedNote Note)[] notes)
+    {
+        if (speedRules is null) return;
+        for (int i = 0; i < notes.Length; )
+        {
+            int j = i;
+            while (j + 1 < notes.Length && notes[j + 1].Offset - notes[i].Offset <= .5) ++j;
+            SpeedNote? cause = null;
+            for (int k = i; k <= j; ++k) {speed.Apply(notes[k].Note);if (notes[k].Note.Kind != "road" || cause is null) cause = notes[k].Note;}
+            var (truck, car, source, _) = speed.Value(speedRules);
+            double s = EndS + notes[i].Offset;
+            if (truck != speedKmh)
+            {
+                if (Points.Count == 1 && s <= 1e-6 && SpeedEvents.Count == 0) SpeedStartKmh = truck;
+                else SpeedEvents.Add(new(s, truck, source, truck is not null && truck != car, cause?.Kind == "road" ? null : cause?.Token));
+                speedKmh = truck;
+            }
+            speedStates.Add((s, speed.Clone()));
+            i = j + 1;
+        }
     }
     // Appends lane points until the path reaches arc length target or the lane ends.
     public void Fill(double target)
@@ -1750,7 +1945,7 @@ sealed class RollingLane
         {
             if (pending.Count == 0)
             {
-                buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();Walker.LaneNotes.Clear();Walker.Junctions.Clear();
+                buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();Walker.LaneNotes.Clear();Walker.Junctions.Clear();Walker.SpeedMarks.Clear();
                 if (!Walker.Step(buffer, marks))
                 {
                     EndReason = Walker.EndReason!;
@@ -1759,12 +1954,14 @@ sealed class RollingLane
                     return;
                 }
                 // Route notes: a route_turn and the route_lane_mismatch of a later prefab (RouteAhead) can share a point.
+                var speeds = Walker.SpeedMarks.GroupBy(m => m.Index).ToDictionary(g => g.Key, g => g.OrderBy(m => m.Offset).Select(m => (m.Offset, m.Note)).ToArray());
                 for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null,
                     Walker.RouteEvents.Any(m => m.index == i) ? Walker.RouteEvents.Where(m => m.index == i).Select(m => m.note).ToArray() : null,
-                    Walker.LaneNotes.Any(m => m.index == i) ? Walker.LaneNotes.Where(m => m.index == i).Select(m => m.note).ToArray() : null, Walker.Junctions.FirstOrDefault(m => m.index == i).junction));
+                    Walker.LaneNotes.Any(m => m.index == i) ? Walker.LaneNotes.Where(m => m.index == i).Select(m => m.note).ToArray() : null, Walker.Junctions.FirstOrDefault(m => m.index == i).junction,
+                    speeds.GetValueOrDefault(i)));
                 continue;
             }
-            var (q, mark, notes, lanes, junction) = pending.Peek();
+            var (q, mark, notes, lanes, junction, speedNotes) = pending.Peek();
             double x = q.X, y = -q.Z;
             if (Points.Count == 0) Points.Add((x, y, 0));
             else
@@ -1782,6 +1979,7 @@ sealed class RollingLane
             foreach (var n in lanes ?? [])
                 if (n.Type == "lane_end") LaneEnds.Add((EndS, n.Merge));
                 else if (LaneRanks.Count == 0 || LaneRanks[^1].Rank != n.Rank || LaneRanks[^1].Count != n.Count) LaneRanks.Add((EndS, n.Rank, n.Count));
+            if (speedNotes is not null) ApplySpeed(speedNotes);
             pending.Dequeue();
         }
     }
@@ -1797,6 +1995,11 @@ sealed class RollingLane
         // The lane rank and count at the first point stay as the top-level value.
         int current = LaneRanks.FindLastIndex(e => e.S <= StartS);
         if (current > 0) LaneRanks.RemoveRange(0, current);
+        // The last speed limit change behind the first point becomes the top-level value.
+        int passed = SpeedEvents.FindLastIndex(e => e.S < StartS);
+        if (passed >= 0) {SpeedStartKmh = SpeedEvents[passed].Kmh;SpeedEvents.RemoveRange(0, passed + 1);}
+        int state = speedStates.FindLastIndex(x => x.S < StartS);
+        if (state > 0) speedStates.RemoveRange(0, state);
     }
     // Rank and count at points[0].
     (int Rank, int Count)? LanesAtStart => LaneRanks.LastOrDefault(e => e.S <= StartS + 1e-9) is {Count: > 0} r ? (r.Rank, r.Count) : LaneRanks.Count > 0 ? (LaneRanks[0].Rank, LaneRanks[0].Count) : null;
@@ -1838,9 +2041,12 @@ sealed class RollingLane
             .Concat(LaneRanks.Where(e => e.S > StartS + 1e-9).Select(e => (e.S, (object)new {type = "lanes", s = e.S, rank = e.Rank, count = e.Count})))
             .Concat(LaneEnds.Select(e => (e.S, (object)new {type = "lane_end", s = e.S, merge = e.Merge})))
             // Conflicts past the last point (the path ends inside the prefab) come with the extension.
-            .Concat(Junctions.SelectMany(j => j.Conflicts.Where(c => c.S <= EndS + .01).Select(c => (c.S, c.Json(j.Prefab))).Prepend((j.S, j.Json())))).OrderBy(e => e.S).Select(e => e.Item2);
+            .Concat(Junctions.SelectMany(j => j.Conflicts.Where(c => c.S <= EndS + .01).Select(c => (c.S, c.Json(j.Prefab))).Prepend((j.S, j.Json()))))
+            // Speed limit changes up to the last point (a sign's change can lie up to one point step beyond it).
+            .Concat(SpeedEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
         Replace(output, JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
-            end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count}));
+            end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,
+            speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null}));
     }
     // A traffic light or toll gate event: type and s as before, then the semaphore key. The
     // game's semaphores in memory carry (prefab uid, number) and the number is the descriptor's
