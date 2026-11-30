@@ -28,7 +28,7 @@ if(MSVC)
   target_compile_options(sim_acc_controller PRIVATE /bigobj /W0)
 endif()
 
-add_library(ets2sim_core STATIC src/road.cpp src/traffic.cpp src/observation.cpp src/sim.cpp)
+add_library(ets2sim_core STATIC src/road.cpp src/traffic.cpp src/sim.cpp)
 target_include_directories(ets2sim_core PUBLIC src ${AUTONOMY_SRC})
 target_link_libraries(ets2sim_core PUBLIC nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp sim_acc_controller)
 target_compile_definitions(ets2sim_core PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}")

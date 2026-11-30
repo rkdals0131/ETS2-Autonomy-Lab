@@ -32,12 +32,11 @@
 
 namespace sim {
 
-// Discrete tactical actions, contract C2 (docs/38). change_left / change_right mean "the side
-// wanted now", held until the next decision: the lane change state machine signals (3 s), waits
-// for the gap and moves over while the policy keeps choosing that side; keep (and actions 3-6)
-// withdraws the wish, which cancels a change not yet moving over (Signal, WaitGap); one in
-// Execute finishes.
-enum Action : int {Keep=0,ChangeLeft=1,ChangeRight=2,SpeedUp=3,SpeedDown=4,GapShorter=5,GapLonger=6,ActionCount=7};
+// Discrete tactical actions, contract C2 (docs/38; the enum is planning::policy::Action, see
+// observation.hpp). change_left / change_right mean "the side wanted now", held until the next
+// decision: the lane change state machine signals (3 s), waits for the gap and moves over while
+// the policy keeps choosing that side; keep (and actions 3-6) withdraws the wish, which cancels a
+// change not yet moving over (Signal, WaitGap); one in Execute finishes.
 const char* action_name(int action);
 
 // Domain randomization (docs/33's design rules): when enabled, reset() draws these per episode
@@ -160,6 +159,8 @@ public:
     // The set speed's upper bound now (observation index 18), m/s.
     double set_speed_ceiling() const;
     double speed_limit() const {return scenario_.speed_limit_kmh>0?scenario_.speed_limit_kmh/3.6:0;}
+    // What the observation and the mask take beyond World and Context, now.
+    ObservationExtras observation_extras() const;
 
     // Below: for tests and tools.
     void apply(int action);                    // the action alone, no stepping
@@ -209,7 +210,6 @@ private:
     double set_speed_=0,time_gap_=1.3;
     int signal_=0;            // the turn signal lever (the planner's command)
     int intent_=0;            // the policy's wished side until the next decision (-1, 0, 1)
-    double wait_since_=NAN;   // when the state machine entered WaitGap (IdmMobil's give-up)
     double t_=0;long long frame_=0;
     bool done_=false;
     // This decision's reward terms.

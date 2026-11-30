@@ -500,8 +500,8 @@ void SustainedLaneChange() {
 }
 
 // The mask rule: a change starts only with a free gap; once signalling or waiting for that side
-// the wish may continue although the gap is blocked; the action set "lane" masks 3-6; speed_up
-// stops at the ceiling (limit x 1.09 - 0.3 m/s).
+// the wish may continue although the gap is blocked, for at most 10 s of waiting; the action set
+// "lane" masks 3-6; speed_up stops at the ceiling (limit x 1.09 - 0.3 m/s).
 void MaskRule() {
     sim::Sim env;env.reset(4,empty_road(3,0,80));
     const double v=80/3.6;
@@ -528,6 +528,24 @@ void MaskRule() {
                 up.metrics().setting_actions);
     CHECK(steps==2);
     CHECK_NEAR(up.set_speed(),up.set_speed_ceiling(),1e-9);
+    // The wait limit (docs/38): with a car beside at the truck's speed the gap stays blocked; the
+    // wish held, the state machine signals 3 s and waits in WaitGap, and after more than 10 s
+    // there the side is masked. Keep then gives the change up.
+    sim::Sim wait;wait.reset(4,empty_road(3,0,80));
+    wait.traffic().add(1,wait.ego().s+2,v,v,false,4.5);
+    wait.refresh();
+    int held=0;
+    while(held<30 && (held==0 || wait.mask()[sim::ChangeLeft])) {wait.step(sim::ChangeLeft);++held;}
+    const double waited=planning::policy::wait_gap_s(wait.context());
+    const auto state=wait.context().fsm.state();
+    wait.step(sim::Keep);
+    std::printf("wait limit: left masked after %d decisions, %.1f s in WaitGap (state %s); after keep: state %s, request %d\n",held,waited,
+                planning::LaneChangeFsm::names[state],planning::LaneChangeFsm::names[wait.context().fsm.state()],wait.lane_change().request);
+    CHECK(state==planning::LaneChangeFsm::WaitGap);
+    CHECK(waited>10 && waited<=11);
+    CHECK(held==14);
+    CHECK(wait.context().fsm.state()==planning::LaneChangeFsm::Idle && wait.lane_change().request==0);
+    CHECK(wait.metrics().lane_changes_started==0);
 }
 } // namespace
 

@@ -150,6 +150,63 @@ TEST(PolicyObservation,LaneFileValues) {
     EXPECT_NEAR(P::set_speed_ceiling(130/3.6,100/3.6),100/3.6,1e-9);
 }
 
+TEST(PolicyObservation,SetSpeedClippedToTheCeiling) {
+    // Index 1: the driver's set speed, at most the ceiling of index 18 (docs/38).
+    planning::Context c;
+    c.w.speed=20;c.w.set_speed=30;c.w.lane=straight(0);
+    P::ObservationExtras e;e.set_speed_ceiling_mps=80/3.6*1.09-.3;
+    auto o=observe(c,e);
+    EXPECT_NEAR(o[1],e.set_speed_ceiling_mps/25,1e-6);
+    EXPECT_NEAR(o[18],e.set_speed_ceiling_mps/25,1e-6);
+    c.w.set_speed=20;
+    o=observe(c,e);
+    EXPECT_NEAR(o[1],20/25.f,1e-6);                                   // under the ceiling: as set
+    e.set_speed_ceiling_mps=0;c.w.set_speed=30;
+    o=observe(c,e);
+    EXPECT_NEAR(o[1],30/25.f,1e-6);                                   // no ceiling given: as set
+}
+
+TEST(PolicyMask,WaitLimit) {
+    // docs/38, the limit of waiting: more than wait_max_s (10 s) in WaitGap masks that side.
+    planning::Context c;
+    auto& w=c.w;
+    w.speed=25;w.set_speed=25;w.lane=straight(0);w.left=straight(3.5);w.right=straight(-3.5);
+    w.objects={{1,-5,3.5,0,25,4.5,1.8}};                              // beside, in the left lane
+    P::ObservationExtras e;e.set_speed_ceiling_mps=27;
+    const auto tick=[&](double t,int side) {w.t=t;c.begin();c.want_side=side;c.want_reason=side?"policy":"";c.end();};
+    const auto left=[&](const P::SettingLimits& limits={}) {
+        std::array<float,P::ActionCount> out{};
+        P::action_mask(c,e,P::ActionSet::Lane,out.data(),limits);
+        return out;
+    };
+    for(int k=0;k<=30;++k) tick(k/10.0,-1);                           // Signal from 0 s, WaitGap at 3.0 s
+    ASSERT_EQ(c.fsm.state(),LaneChangeFsm::WaitGap);
+    EXPECT_NEAR(c.wait_gap_since,3.0,1e-9);
+    for(int k=31;k<=130;++k) tick(k/10.0,-1);
+    EXPECT_NEAR(P::wait_gap_s(c),10.0,1e-9);
+    EXPECT_EQ(left()[1],1.f);                                         // 10 s: not more than the limit
+    tick(13.1,-1);
+    EXPECT_NEAR(P::wait_gap_s(c),10.1,1e-9);
+    auto m=left();
+    EXPECT_EQ(m[1],0.f);                                              // more: masked
+    EXPECT_EQ(m[2],1.f);                                              // the other side is its own (free)
+    EXPECT_EQ(left({.wait_max_s=20})[1],1.f);                         // a longer limit
+    // The wish withdrawn: the change is given up and the wait forgotten.
+    tick(13.2,0);
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Abort);
+    EXPECT_TRUE(std::isnan(c.wait_gap_since));
+    EXPECT_EQ(P::wait_gap_s(c),0.0);
+    tick(13.3,0);
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Idle);
+    EXPECT_EQ(left()[1],0.f);                                         // still blocked: no new start
+    w.objects.clear();
+    EXPECT_EQ(left()[1],1.f);                                         // the gap free: a new change may start
+    // A new change: its wait counts from its own WaitGap.
+    for(int k=0;k<=30;++k) tick(14+k/10.0,-1);
+    ASSERT_EQ(c.fsm.state(),LaneChangeFsm::WaitGap);
+    EXPECT_NEAR(c.wait_gap_since,17.0,1e-9);                          // the new wait counts from its own start
+}
+
 TEST(PolicyMask,LaneChangesAndSettings) {
     planning::Context c;
     auto& w=c.w;
@@ -259,6 +316,33 @@ TEST(PolicyModel,RefusesOtherFilesWithAReason) {
     EXPECT_NE(model.error().find("cannot load the model"),std::string::npos) << model.error();
     // A good file after a bad one.
     EXPECT_TRUE(model.load(ETS2_TEST_DATA "/test-policy.onnx"));
+}
+
+TEST(PolicyModel,TheGameModelLoads) {
+    // The model the launcher gives the planner (apps/learn/models/policy-lane.onnx, trained in the
+    // simulator): its metadata accepted and a decision for an observation of the planner's own,
+    // whatever the decision is. Skipped while the file does not exist.
+    const std::string path=ETS2_TEST_DATA "/../../../../../apps/learn/models/policy-lane.onnx";
+    if(!std::filesystem::exists(path)) GTEST_SKIP() << "no model file " << path;
+    P::Model model;
+    ASSERT_TRUE(model.load(path)) << model.error();
+    EXPECT_EQ(model.action_set(),"lane");
+    EXPECT_EQ(model.metadata().at("actions"),"keep,change_left,change_right,speed_up,speed_down,gap_shorter,gap_longer");
+    planning::Context c;
+    c.w.speed=22;c.w.set_speed=23;c.w.lane=straight(0);c.w.left=straight(3.5);
+    c.w.lead=true;c.w.lead_gap=50;c.w.lead_speed=17;
+    c.w.objects={{1,55,0,0,17,6.2,2.5},{2,40,0,0,17,13.6,2.55,NAN,NAN,1},{3,-60,3.5,0,25,4.5,1.8}};
+    P::ObservationExtras e;e.lane_count=2;e.speed_limit_mps=80/3.6;e.set_speed_ceiling_mps=P::set_speed_ceiling(80/3.6,100/3.6);
+    const auto o=observe(c,e);
+    const auto m=mask(c,e,P::ActionSet::Lane);
+    const auto out=model.run(o.data(),m.data());
+    ASSERT_TRUE(out.ok) << out.error;
+    const int action=P::choose(out.logits.data(),m.data());
+    EXPECT_GT(m[size_t(action)],.5f);
+    for(int a=P::SpeedUp;a<P::ActionCount;++a) EXPECT_FLOAT_EQ(out.logits[size_t(a)],-1e9f);
+    std::cout<<"policy-lane.onnx: "<<P::action_names[size_t(action)]<<" (logits";
+    for(const float l:out.logits) std::cout<<" "<<l;
+    std::cout<<")"<<std::endl;
 }
 
 namespace {

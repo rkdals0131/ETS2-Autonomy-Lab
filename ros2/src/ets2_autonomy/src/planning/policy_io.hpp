@@ -6,7 +6,7 @@
 // this file and contract_version.
 //
 //   ego, 24 values (index: meaning, scale)
-//     0 speed /25 m/s           1 set speed /25 m/s       2 time gap /3 s
+//     0 speed /25 m/s           1 set speed, clipped to the ceiling of 18, /25 m/s       2 time gap /3 s
 //     3 lane index /3 (0 = rightmost)                     4 lanes in this direction /4
 //     5 left lane exists 0/1    6 right lane exists 0/1
 //     7 executor moving over (-1 left, 0, 1 right)        8 executor request waiting (-1, 0, 1)
@@ -90,11 +90,19 @@ inline std::optional<ActionSet> action_set_from(const std::string& name) {
 }
 
 // The limits of the setting actions: set speed in 5 km/h steps down to 40 km/h and up to the
-// ceiling, time gap in 0.3 s steps within 1.0-3.0 s.
+// ceiling, time gap in 0.3 s steps within 1.0-3.0 s. And the mask's wait limit: after more than
+// wait_max_s in WaitGap that side is masked (docs/38, the limit of waiting).
 struct SettingLimits {
     double set_speed_step_mps=5/3.6,set_speed_min_mps=40/3.6;
     double time_gap_step_s=.3,time_gap_min_s=1.0,time_gap_max_s=3.0;
+    double wait_max_s=10;
 };
+
+// How long the state machine has been in WaitGap now (Context::wait_gap_since to World::t), s;
+// 0 when it is not there.
+inline double wait_gap_s(const Context& c) {
+    return c.fsm.state()==LaneChangeFsm::WaitGap && std::isfinite(c.wait_gap_since)?std::max(0.0,c.w.t-c.wait_gap_since):0.0;
+}
 
 // The set speed's ceiling (index 18): the speed limit (m/s, 0 or NaN none) with drive_speed's
 // tolerated excess (parameters.hpp speed_limit_tolerance, speed_limit_margin_mps), at most the
@@ -175,7 +183,9 @@ inline double lane_end_distance(const LaneFileFacts& facts,const World& w) {
 inline void observe(const World& w,const Context& c,const ObservationExtras& e,float* out) {
     std::fill(out,out+obs_size,0.f);
     const auto sign=[](int v) {return float(v>0)-float(v<0);};
-    out[Obs::speed]=float(w.speed/Scale::speed_mps);out[Obs::set_speed]=float(w.set_speed/Scale::speed_mps);
+    // The set speed as the driver (or the policy) set it, clipped to the ceiling of index 18 (when known).
+    const double set_speed=e.set_speed_ceiling_mps>0?std::min(w.set_speed,e.set_speed_ceiling_mps):w.set_speed;
+    out[Obs::speed]=float(w.speed/Scale::speed_mps);out[Obs::set_speed]=float(set_speed/Scale::speed_mps);
     out[Obs::time_gap]=float(e.time_gap_s/Scale::time_gap_s);
     out[Obs::lane_index]=float(e.lane_index/Scale::lane_index);out[Obs::lane_count]=float(e.lane_count/Scale::lane_count);
     out[Obs::left_lane]=w.left?1.f:0.f;out[Obs::right_lane]=w.right?1.f:0.f;
@@ -249,13 +259,16 @@ inline void observe(const World& w,const Context& c,const ObservationExtras& e,f
 // change_left (side -1) / change_right (1) allowed: a lane on that side; the state machine not
 // moving over to the other side, nor the executor; no stop in force within signal_no_change_m
 // (StopNotNear); and the gap free (gap_problem empty), or the state machine already signalling,
-// waiting for a gap or moving over to that side (a change once started may go on being wanted).
-inline bool lane_change_allowed(const Context& c,int side) {
+// waiting for a gap or moving over to that side (a change once started may go on being wanted);
+// but not after more than wait_max_s waiting for the gap to that side (the change is then given
+// up; once the gap is free a new one may start).
+inline bool lane_change_allowed(const Context& c,int side,double wait_max_s=SettingLimits{}.wait_max_s) {
     using F=LaneChangeFsm;
     const auto& w=c.w;
     const auto state=c.fsm.state();
     // Moving over to that side already: the wish may go on (it changes nothing; the change ends).
     if(state==F::Execute && c.fsm.side()==side) return true;
+    if(state==F::WaitGap && c.fsm.side()==side && wait_gap_s(c)>wait_max_s) return false;
     const auto& lane=w.side(side);
     if(!lane) return false;
     if((state==F::Execute && c.fsm.side()==-side) || w.change_active==-side) return false;
@@ -265,14 +278,15 @@ inline bool lane_change_allowed(const Context& c,int side) {
     return continuing || gap_problem(w,*lane).empty();
 }
 
-// mask[i] 1 when action i may be chosen: keep always; the lane changes as above; the setting
+// mask[i] 1 when action i may be chosen: keep always; the lane changes as above (the wait limit
+// limits.wait_max_s); the setting
 // actions while the set speed (World::set_speed) or the time gap can still move within the
 // limits; with ActionSet::Lane 3-6 always 0.
 inline void action_mask(const Context& c,const ObservationExtras& e,ActionSet set,float* out,const SettingLimits& limits={}) {
     constexpr double eps=1e-6;
     out[Keep]=1.f;
-    out[ChangeLeft]=lane_change_allowed(c,-1)?1.f:0.f;
-    out[ChangeRight]=lane_change_allowed(c,1)?1.f:0.f;
+    out[ChangeLeft]=lane_change_allowed(c,-1,limits.wait_max_s)?1.f:0.f;
+    out[ChangeRight]=lane_change_allowed(c,1,limits.wait_max_s)?1.f:0.f;
     out[SpeedUp]=c.w.set_speed<e.set_speed_ceiling_mps-eps?1.f:0.f;
     out[SpeedDown]=c.w.set_speed>limits.set_speed_min_mps+eps?1.f:0.f;
     out[GapShorter]=e.time_gap_s>limits.time_gap_min_s+eps?1.f:0.f;

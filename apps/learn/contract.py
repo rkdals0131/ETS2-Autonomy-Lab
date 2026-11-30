@@ -1,8 +1,9 @@
 """The policy's inputs and outputs on the Python side, in one place: contract C2,
 docs/38_policy_contract.md (contract_version 1). Change that document first, then this file.
 
-The observation layout is the simulator's (apps/sim/src/observation.hpp follows the same table);
-the action numbers are apps/sim/src/sim.hpp's Action enum. The ONNX names, shapes, opset and
+The observation, the mask and the action numbers are the planner's
+(ros2/src/ets2_autonomy/src/planning/policy_io.hpp), which the simulator calls too: one
+implementation for the game and the simulator. The ONNX names, shapes, opset and
 metadata below are what export_onnx.py writes and what the planner's inference (P3-5) reads.
 """
 

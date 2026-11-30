@@ -75,7 +75,8 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 | 5 | gap_shorter | 시간 간격 −0.3 s(1.0까지). 같음 | 최소 초과 |
 | 6 | gap_longer | +0.3 s(3.0까지). 같음 | 최대 미만 |
 
-- **차선 변경의 마스크:** 상태기계가 이미 그쪽으로 옮기는 중(Execute)이면 1. 아니면 그쪽 차로가 있고, 상태기계나 실행기가 반대쪽으로 옮기는 중이 아니고, 정지가 걸린 지점이 80 m(`signal_no_change_m`) 안에 없고, 그쪽 간격이 비었거나(`gap_problem`) 상태기계가 그쪽으로 Signal·WaitGap 중일 때 1입니다. 시작은 간격이 빌 때만, 시작한 뒤에는 간격이 막혀도 계속 원할 수 있습니다.
+- **차선 변경의 마스크:** 상태기계가 이미 그쪽으로 옮기는 중(Execute)이면 1. 아니면 그쪽 차로가 있고, 상태기계나 실행기가 반대쪽으로 옮기는 중이 아니고, 정지가 걸린 지점이 80 m(`signal_no_change_m`) 안에 없고, 그쪽 간격이 비었거나(`gap_problem`) 상태기계가 그쪽으로 Signal·WaitGap 중일 때 1입니다. 시작은 간격이 빌 때만, 시작한 뒤에는 간격이 막혀도 계속 원할 수 있습니다. 다만 WaitGap에 10 s(`wait_max_s`) 넘게 있으면 그쪽은 0입니다(기다림의 한계, docs/38).
+- **한 구현:** 마스크와 관측은 planner의 `ros2/src/ets2_autonomy/src/planning/policy_io.hpp`(`action_mask`, `observe`)를 그대로 부릅니다. 시뮬레이터는 `World`, `Context`, `ObservationExtras`만 채웁니다. 게임과 시뮬레이터가 같은 입력에 같은 값을 냅니다.
 - **상한:** 설정 속도의 상한은 min(`set_speed_max_kmh` 100, 제한속도 × 1.09 − 0.3 m/s)입니다(`drive_speed`의 `speed_limit_tolerance`·`speed_limit_margin_mps`). reset에서 설정 속도도 이 안으로 맞춥니다.
 - **`lane` 행동 집합:** 시나리오 필드 `lane_only=1`(Python `action_set="lane"`)이면 3–6번의 마스크가 늘 0입니다.
 - 마스크된 행동을 넣어도 그대로 실행기에 넘어갑니다. 실행기는 게임에서처럼 기다리거나 거절합니다.
@@ -83,11 +84,11 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 
 ### 관측 (계약 C2)
 
-길이 118의 float32이고 [docs/38](../../docs/38_policy_contract.md)의 표 그대로입니다. 정의는 `src/observation.hpp`에 있습니다.
+길이 118의 float32이고 [docs/38](../../docs/38_policy_contract.md)의 표 그대로입니다. 구현은 planner의 `planning/policy_io.hpp`이고 `src/observation.hpp`는 그 이름들을 `sim::`으로 가져오기만 합니다.
 
 | 칸 | 내용 |
 |---|---|
-| 0–2 | 속도 /25, 설정 속도 /25 (m/s), 시간 간격 /3 s |
+| 0–2 | 속도 /25, 설정 속도(18칸의 상한으로 자름) /25 (m/s), 시간 간격 /3 s |
 | 3–4 | 차로 번호 /3(0 맨 오른쪽), 차로 수 /4 |
 | 5–6 | 왼쪽·오른쪽 차로 있음 |
 | 7–8 | 실행기의 차선 변경 진행 쪽, 대기 중인 요청 쪽(−1 왼쪽, 1 오른쪽) |

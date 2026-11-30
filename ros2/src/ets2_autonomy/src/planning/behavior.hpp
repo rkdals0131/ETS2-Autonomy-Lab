@@ -58,6 +58,9 @@ struct Context {
     // whether it is valid (the model ran); held between decisions.
     std::string policy="off";
     int policy_side=0;bool policy_ready=false;
+    // When the state machine entered WaitGap (World::t; NaN while it is not there), kept by end():
+    // the policy mask's wait limit (docs/38, policy_io.hpp).
+    double wait_gap_since=NAN;
 
     void begin() {want_side=0;want_reason.clear();decision.clear();}
     void end() {
@@ -67,6 +70,8 @@ struct Context {
         LaneChangeFsm::Input in{w.t,wanted,want_side,want_side!=0 && w.side(want_side).has_value(),
                                 want_side!=0 && lane?gap_problem(w,*lane):"",w.change_active,want_reason=="driver",signal_since,w.change_interrupted};
         fsm.update(in);
+        if(fsm.state()!=LaneChangeFsm::WaitGap) wait_gap_since=NAN;
+        else if(!std::isfinite(wait_gap_since)) wait_gap_since=w.t;
         if(wanted) active_reason=want_reason;
         if(decision.empty() && fsm.state()!=LaneChangeFsm::Idle)
             decision=std::string("lane change ")+(fsm.side()<0?"left":"right")+(want_reason.empty()?"":" ("+want_reason+")")+": "+fsm.note();
