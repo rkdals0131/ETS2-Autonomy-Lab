@@ -64,9 +64,9 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 - `drive_speed`의 차선 변경은 합류가 끝날 때 끝남(done), 그 전에 LCC가 조향을 멈추면(운전자 조향, 합류 경로에서 벗어남, LCC 꺼짐) 중단(interrupted)입니다(`control/lane_change_request.hpp`의 `finish`). 중단된 쪽은 `AssistState.lane_change_interrupted`에 다음 차선 변경이 시작될 때까지 남습니다. 게임에서는 아직 시험하지 않았습니다(2026-11-23).
 - 간격 판정(`gap_problem`, `planning/world.hpp`)은 `drive_speed`가 쓰는 함수 `lane_gap`(`control/lane_gap.hpp`)을 그대로 부릅니다(앞: 앞범퍼에서 5 m + 0.5 s + 3 s 접근 속도, 뒤: 뒤끝에서 5 m + 3 s 접근 속도). 다른 층의 차(입체교차)는 뺍니다. planner 쪽 입력은 앞범퍼가 `AssistState.truck_front_m`(0이거나 0.5 s 안에 AssistState가 없으면 6 m), 뒤끝이 200 ms 안에 트레일러 자세(`/ets2/ground_truth/trailer/pose`)가 왔으면 15 m, 아니면 3 m이고, 거리는 `base_link`(구동축)에서 잽니다. `drive_speed`는 기구학 뒤 기준점(`kinematic_axles.hpp`의 rear point)에서 재므로, 뒤쪽 한계가 그 기준점의 오프셋(0–0.5 m)만큼 `drive_speed`에서 더 뒤에 있습니다.
 
-## 그림자 모드
+## 섀도 모드(보여 주기만)
 
-2026-10-23부터 런처는 planner를 지휘 모드로 띄웁니다(아래 "깜빡이 출력과 지휘 모드"). 이 절은 노드 기본값 `command:=false`일 때의 동작입니다. 그때 planner는 **보여 주기만** 합니다. 실제 차선 변경은 여전히 `drive_speed`의 깜빡이 차선 변경이 판단하고 실행합니다.
+2026-10-23부터 런처는 planner를 명령 모드(`command:=true`)로 띄웁니다(아래 "깜빡이 출력과 명령 모드"). 이 절은 노드 기본값 `command:=false`일 때의 동작입니다. 그때 planner는 **보여 주기만** 합니다. 실제 차선 변경은 여전히 `drive_speed`의 깜빡이 차선 변경이 판단하고 실행합니다.
 - 운전자 깜빡이 가지는 그 실행을 그대로 따라 보여 줍니다.
 - 경로·추월 가지는 간격이 비면 `gap free, would start`로 멈춰 있습니다.
 - 깜빡이 출력 채널(계획 3단계)이 생기면 planner가 깜빡이를 켜고 `drive_speed`에 차선 변경을 지시하는 쪽으로 넘어갑니다.
@@ -105,24 +105,24 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 - **planner:** Emergency 가지의 `ObstacleAhead`가 이 거리를 멈출 거리와 비교합니다(지금은 표시만).
 - 런처가 띄웁니다. 라이다 체크가 꺼져 있으면 점군이 렌더되지 않아 NaN만 냅니다.
 - ✔ `occupancy_test` 4개(합성 반사점): 차로 위 블록 40 m에서 막힘, GT 차량이 설명, ±8%·10% 경사는 지면(10% 경사 위 블록은 찾음), 트레일러·가드레일·흩어진 점 몇 개는 막힘 아님. 노드는 라이다 없이 NaN을 10 Hz로 냈습니다.
-- 시각 맞추기: 2026-10-22 실측(80 km/h 앞차 추종)에서 교통 GT 시각 − 점군 시각은 중앙값 133 ms·p95 517 ms였고, 앞차 뒷면 점이 GT 상자 뒤끝보다 2–3 m 뒤에 찍혀 설명 안 된 장애물이 되었습니다. planner는 그림자 모드에서 20초 넘게 "앞 24–33 m 장애물" 긴급을 냈습니다. 그래서 모두 점군 시각(세 라이다 시각의 평균)에 맞춥니다: GT 차량은 속도로 그 시각까지 되돌리고 라이다 시각 차이만큼 길게 잡으며(`perception::moved`), 트럭과 트레일러 상자는 2 s ego 자세 기록에서 그 시각으로 보간합니다.
+- 시각 맞추기: 2026-10-22 실측(80 km/h 앞차 추종)에서 교통 GT 시각 − 점군 시각은 중앙값 133 ms·p95 517 ms였고, 앞차 뒷면 점이 GT 상자 뒤끝보다 2–3 m 뒤에 찍혀 설명 안 된 장애물이 되었습니다. planner는 섀도 모드에서 20초 넘게 "앞 24–33 m 장애물" 긴급을 냈습니다. 그래서 모두 점군 시각(세 라이다 시각의 평균)에 맞춥니다: GT 차량은 속도로 그 시각까지 되돌리고 라이다 시각 차이만큼 길게 잡으며(`perception::moved`), 트럭과 트레일러 상자는 2 s ego 자세 기록에서 그 시각으로 보간합니다.
   - ✔ 같은 주행을 기존·수정 노드가 동시에 받아 100 s 비교(33–41 km/h 앞차 추종): 기존은 막힘 5번(앞차 4 m 뒤 22–24 m, 55–58 m), 수정은 0번이고 앞차 주변 설명 안 된 점 0개. `occupancy_test` 5개(시각 차이 테스트 추가) 통과.
 - △ 확인할 것: 게임 라이다의 지면 반사, 터널·다리 아래, 차로 밖 물체, 트레일러가 꺾일 때 자기 점 제외. 실제 막힌 차로(사고, 랜덤 인카운터)는 아직 보지 않았습니다.
 
-## 깜빡이 출력과 지휘 모드 (3단계, 2026-10-22)
+## 깜빡이 출력과 명령 모드 (3단계, 2026-10-22)
 
 - **깜빡이 출력:** core·loader 0.48.0의 레버 누르기 위에 `drive_speed`의 `control/turn_signal.hpp`를 얹었습니다([브리지 문서](../bridge/README.md#운전-명령-api)). planner가 원하는 상태를 `/ets2/planning/turn_signal`로 내면 `drive_speed`가 레버를 눌러 맞춥니다.
 - **누가 켰는지:** `AssistState.turn_signal_by`(1 운전자, 2 어시스트)와 `turn_signal_cancelled`(운전자가 어시스트 깜빡이를 끔)로 구분합니다.
   - planner의 "운전자 의도" 가지는 어시스트가 켠 깜빡이에서는 성립하지 않습니다.
   - 운전자가 어시스트 깜빡이를 끄면 경로·추월 차선 변경은 중단합니다.
-- **지휘 모드(`command:=true`, 기본 꺼짐):** planner가 자기 차선 변경(경로·추월)의 깜빡이를 Signal부터 Execute까지 켜 두고, 그 밖에는 끄라고 냅니다. 운전자 깜빡이는 `drive_speed`가 건드리지 않으므로 끄라는 값을 늘 보내도 됩니다.
+- **명령 모드(`command:=true`, 기본 꺼짐):** planner가 자기 차선 변경(경로·추월)의 깜빡이를 Signal부터 Execute까지 켜 두고, 그 밖에는 끄라고 냅니다. 운전자 깜빡이는 `drive_speed`가 건드리지 않으므로 끄라는 값을 늘 보내도 됩니다.
   - 어시스트 깜빡이는 운전자 깜빡이와 같은 `drive_speed`의 차선 변경을 시작하되, 3 s 켜 둔 뒤에야 옮깁니다.
-  - 그래서 별도의 실행 경로 없이 planner가 차선 변경을 지휘합니다.
+  - 그래서 별도의 실행 경로 없이 planner가 차선 변경을 시작하게 합니다.
 - ✔ 단위 테스트를 모두 통과했습니다.
   - `ot_drive_test`: 소유자·epoch, 100 ms 누르기와 간격, 대기열, 해제
   - 릴레이 `ros_endpoint_test`: 누적값이 한 번씩만 넘어감
-  - `planning_test`: 누르기, 운전자 깜빡이 보호, 취소, 비상등, 지휘 모드 깜빡이
-- 2026-10-23부터 런처가 지휘 모드로 띄우고, provider follow에 `--route follow-lane.route.json`(게임 GPS 경로)을 줍니다.
+  - `planning_test`: 누르기, 운전자 깜빡이 보호, 취소, 비상등, 명령 모드 깜빡이
+- 2026-10-23부터 런처가 명령 모드로 띄우고, provider follow에 `--route follow-lane.route.json`(게임 GPS 경로)을 줍니다.
   - GPS 목적지가 있으면 walker가 교차로에서 경로 출구를 고릅니다.
   - 지금 차로에서 그 출구에 못 가면 `route_lane_mismatch`가 나고, Route exit 가지가 1.5 km 앞부터 그쪽 차선 변경을 시작합니다.
   - 추월은 `overtake_policy` 기본 `confirm`이라 제안만 합니다.
@@ -209,8 +209,8 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 
 ## 다음
 
-1. **게임에서 깜빡이 채널 확인:** loader 0.48.0 설치와 게임 재시작이 필요합니다. 이어서 지휘 모드로 경로 출구 차선 변경과 추월을 시험합니다.
-2. **추월 정책:** planner 파라미터 `overtake_policy`(`confirm` 기본, `auto`)로 넣었습니다(✔ 단위 테스트). 게임에서는 지휘 모드와 함께 시험합니다.
+1. **게임에서 깜빡이 채널 확인:** loader 0.48.0 설치와 게임 재시작이 필요합니다. 이어서 명령 모드로 경로 출구 차선 변경과 추월을 시험합니다.
+2. **추월 정책:** planner 파라미터 `overtake_policy`(`confirm` 기본, `auto`)로 넣었습니다(✔ 단위 테스트). 게임에서는 명령 모드와 함께 시험합니다.
 3. **WorldModel 메시지:** 세계 모델을 토픽으로 내서 인지 노드가 채울 수 있게 합니다.
 4. **AEB와 최소위험 정지:** 라이다와 GT를 합친 OGM으로 경로 위 장애물을 봅니다(5단계).
 5. **학습형 판단 계층(2026-11-30 결정, [01 G4](01_requirements_and_decisions.md)):** 긴급·보조 꺼짐·운전자 깜빡이 가지는 규칙으로 남기고 나머지를 학습 정책으로 바꾸는 구성을 조사했습니다([33](33_learned_planner_research.md), 추천 단계).
