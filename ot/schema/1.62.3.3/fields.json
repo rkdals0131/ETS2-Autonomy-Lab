@@ -251,6 +251,10 @@
     "vehicle_type_name_offset": 1336,
     "trailer_chain_limit": 4,
     "name_limit": 63,
+    "parked_vehicle_type": 5,
+    "parked_trailer_type": 6,
+    "parked_objects_limit": 512,
+    "parked_evidence": "Parked vehicles and trailers (core 0.66.0) come from the traffic object array at traffic manager +0x1E8 (render_vehicle.traffic_objects_offset), which also holds the semaphore actors (type 7). Live read on 1.62.3.3, 2026-12-01 (research/live/2026-12-01-world-probe/parked-objects.json): array size 11, capacity 100, all 11 type 5 (traffic_parked_vehicle, vtable 0x2413B40); placement at the generic actor_placement_offset +0x28 (quaternion norm 1.0000 on all 11, 30-310 m from the truck at road height), AABB at actor_aabb_offset +0x48 (min xyz, max xyz in the object frame; cars 1.8-2.6 m wide, 3.6-6.2 m long, vans up to 4.0 m high; the origin is not the box centre: z about -0.9..+3.9, published like the AI boxes as the box centre). No physics object at +0x238 and owner +0x60 null: published with speed 0, acceleration 0, no trailer link, no model (no name string found in the first 0x600 bytes). Type 6 (traffic_parked_trailer) was not in that scene: its layout is assumed equal and unverified. The limit bounds the array walk per frame.",
     "evidence": "Hints (docs/01 S4), checked at every read. docs/34; research/world_probe.py LAYOUT and the 1.62.3.3 live dump research/live/2026-11-30-world-probe/world-212508.json (layout_used, search.discovered, 0 errors). get_type = vtable slot 1 (+0x8), body `mov eax,imm32; ret` (static, 14 vtables seen live); AI vehicle vtable 0x2410AD8 type 1, AI trailer 0x2413818 type 3. Acceleration = physics speed + 4 (0x74, live -1.7..3.1 m/s2, not compared with true acceleration). traffic_ai_vehicle::trailer 0x418 (static, released in 0x128ED56), actor owner 0x60 (ETS2LA 1.60, live owner == towing vehicle), traffic_ai_trailer physics 0x120 / slave_trailer 0x2F8 (static, vtable slot 5 0x12C1C90), id name 0x518 / type name 0x538 string_dyn (static dtor 0x128E9D0, 8 bytes after ETS2LA 1.60; live `traffic.daf.2021.xg_6x2`, `truck_semi`)."
   },
   "traffic_semaphores": {

@@ -1,5 +1,5 @@
 #pragma once
-// Traffic, AI trailers and semaphores (traffic lights, barriers) read from the game's memory at
+// Traffic, AI trailers, parked vehicles and trailers, and semaphores (traffic lights, barriers) read from the game's memory at
 // the SDK frame end (docs/34 "메시지 설계"). Header-only and templated on the memory reader so
 // the parsing runs game-free against a synthetic memory image (tests/world_read_test.cpp);
 // the core reads its own process through copy_memory (vehicle.cpp).
@@ -128,13 +128,17 @@ struct TrafficLayout {
     bool actors=false;std::string actors_error;
     uintptr_t type_slot=8,accel=0,vehicle_trailer=0,owner=0,trailer_physics=0,trailer_slave=0,id_name=0,type_name=0;
     uint32_t vehicle_type=1,trailer_type=3,chain_limit=4,name_limit=63,spawned_limit=4096;
+    // Parked vehicles and trailers (core 0.66.0): the traffic object array (also walked for the
+    // semaphore actors). Absent or invalid keys -> no parked entries, parked_error says why.
+    bool parked=false;std::string parked_error;
+    uintptr_t objects=0;uint32_t parked_vehicle_type=5,parked_trailer_type=6,objects_limit=512;
     static TrafficLayout from_schema(const json& schema) {
         TrafficLayout l;
         const auto& r=schema.at("render_vehicle");const auto& p=schema.at("traffic_physics");
         l.traffic_rva=r.at("traffic_pointer_rva");l.spawned[0]=r.at("spawned_array_1_offset");l.spawned[1]=r.at("spawned_array_2_offset");
         l.placement=r.at("actor_placement_offset");l.aabb=r.at("actor_aabb_offset");
         l.physics=p.at("actor_physics_offset");l.speed=p.at("speed_offset");
-        if(!schema.contains("traffic_actors")) {l.actors_error="traffic_actors not in schema";return l;}
+        if(!schema.contains("traffic_actors")) {l.actors_error="traffic_actors not in schema";l.parked_error=l.actors_error;return l;}
         try {
             const auto& a=schema.at("traffic_actors");
             l.type_slot=a.at("type_getter_slot_offset");l.vehicle_type=a.at("ai_vehicle_type");l.trailer_type=a.at("ai_trailer_type");
@@ -143,7 +147,16 @@ struct TrafficLayout {
             l.id_name=a.at("vehicle_id_name_offset");l.type_name=a.at("vehicle_type_name_offset");
             l.chain_limit=std::min<uint32_t>(a.at("trailer_chain_limit").get<uint32_t>(),8);l.name_limit=std::min<uint32_t>(a.at("name_limit").get<uint32_t>(),63);
             l.actors=true;
-        } catch(const std::exception& e) {l.actors_error=std::string("traffic_actors: ")+e.what();}
+        } catch(const std::exception& e) {l.actors_error=std::string("traffic_actors: ")+e.what();l.parked_error=l.actors_error;return l;}
+        try {
+            const auto& a=schema.at("traffic_actors");
+            l.objects=r.at("traffic_objects_offset");
+            l.parked_vehicle_type=a.at("parked_vehicle_type");l.parked_trailer_type=a.at("parked_trailer_type");
+            l.objects_limit=std::min<uint32_t>(a.at("parked_objects_limit").get<uint32_t>(),4096);
+            if(l.parked_vehicle_type==l.vehicle_type || l.parked_vehicle_type==l.trailer_type || l.parked_trailer_type==l.vehicle_type ||
+               l.parked_trailer_type==l.trailer_type || l.parked_vehicle_type==l.parked_trailer_type) throw std::runtime_error("parked types collide with the AI types");
+            l.parked=true;
+        } catch(const std::exception& e) {l.parked_error=std::string("traffic_actors parked: ")+e.what();}
         return l;
     }
 };
@@ -152,13 +165,16 @@ struct TrafficCapture {
         uintptr_t id=0;Placement p{};float bounds[6]{};float speed=0,accel=nan_f;
         uintptr_t towed_by=0;bool trailer=false;Name model,kind;
     };
-    std::vector<Vehicle> vehicles;  // each vehicle followed by its trailers
+    std::vector<Vehicle> vehicles;  // each AI vehicle followed by its trailers, then the parked ones
     std::optional<Vec3> ego;        // the truck (SCS world): the publish cap keeps the nearest
     std::string error;  // the capture failed (available false)
     Notes notes;        // items or fields dropped (available stays true)
     bool captured=false;
 };
 
+template<class M> void capture_parked(const M& memory,const ImageRange& image,const TrafficLayout& L,TypeCache& types,uintptr_t manager,
+                                      const std::vector<uintptr_t>& spawned,TrafficCapture& capture);
+// AI vehicles with their trailer chains, then the parked vehicles and trailers.
 template<class M> void capture_traffic(const M& memory,const ImageRange& image,const TrafficLayout& L,TypeCache& types,TrafficCapture& capture) {
     struct Array {uintptr_t vtable,data;uint64_t size,capacity;};
     capture.vehicles.clear();capture.error.clear();capture.notes.clear();capture.captured=true;
@@ -240,6 +256,50 @@ template<class M> void capture_traffic(const M& memory,const ImageRange& image,c
             if(!get(memory,current+L.trailer_slave,current)) {capture.notes.add("trailer slave pointer unreadable");current=0;break;}
         }
         if(current && count>=L.chain_limit) capture.notes.add("trailer chain longer than its limit (cut)");
+    }
+    capture_parked(memory,image,L,types,manager,actors,capture);
+}
+
+// Parked vehicles (type 5) and parked trailers (type 6) from the traffic object array (manager
+// +0x1E8 on 1.62.3.3; the semaphore actors are in it too). They have no physics object, owner
+// or name (live read 2026-12-01): pose from the placement, box from the AABB, speed and
+// acceleration 0, no trailer link, no model. Ids are the object addresses, as for the AI
+// vehicles. Each item is checked (type by vtable getter, placement finite, in map range, unit
+// quaternion, box extents) and a failure drops that item with a note; a bad array header drops
+// the parked entries only. Reads: 1 header, 1 bulk read of the pointers, 1 per object (vtable;
+// 2 more once per new vtable), 2 per parked object (placement, box).
+template<class M> void capture_parked(const M& memory,const ImageRange& image,const TrafficLayout& L,TypeCache& types,uintptr_t manager,
+                                      const std::vector<uintptr_t>& spawned,TrafficCapture& capture) {
+    if(!L.parked) {if(L.actors) capture.notes.add("parked vehicles not read (parked keys missing or invalid in traffic_actors)");return;}
+    struct {uintptr_t first,data;uint64_t size,capacity;} head{};
+    if(!get(memory,manager+L.objects,head) || head.size>head.capacity || head.capacity>(1u<<20) || (head.size && !object_pointer(head.data))) {
+        capture.notes.add("traffic object array header implausible (parked dropped)");return;
+    }
+    if(!head.size) return;
+    const auto count=std::min<uint64_t>(head.size,L.objects_limit);
+    if(head.size>L.objects_limit) capture.notes.add("traffic object array cut at its limit");
+    std::vector<uintptr_t> objects(size_t(count),0);
+    if(!memory.read(head.data,objects.data(),objects.size()*sizeof(uintptr_t))) {capture.notes.add("traffic object array unreadable (parked dropped)");return;}
+    std::sort(objects.begin(),objects.end());
+    objects.erase(std::unique(objects.begin(),objects.end()),objects.end());
+    for(const auto object:objects) {
+        if(!object) continue;
+        if(!object_pointer(object)) {capture.notes.add("traffic object pointer implausible (dropped)");continue;}
+        if(std::binary_search(spawned.begin(),spawned.end(),object)) continue;  // already an AI entry
+        const auto type=types.type_of(memory,image,object,L.type_slot);
+        if(!type) {capture.notes.add("traffic object type getter not decoded (dropped)");continue;}
+        const bool trailer=*type==L.parked_trailer_type;
+        if(*type!=L.parked_vehicle_type && !trailer) continue;  // semaphores and other objects
+        TrafficCapture::Vehicle v;v.id=object;v.speed=0;v.accel=0;
+        const char* reason=nullptr;
+        if(!get(memory,object+L.placement,v.p)) reason="parked placement unreadable";
+        else if(!get(memory,object+L.aabb,v.bounds)) reason="parked box unreadable";
+        if(!reason) reason=check_placement(v.p);
+        if(!reason) reason=check_bounds(v.bounds);
+        if(reason) {capture.notes.add("parked object failed its check (dropped)");capture.notes.add(reason);continue;}
+        const std::string_view kind=trailer?"parked_trailer":"parked_vehicle";
+        std::memcpy(v.kind.text,kind.data(),kind.size());v.kind.size=uint8_t(kind.size());
+        capture.vehicles.push_back(v);
     }
 }
 
@@ -494,7 +554,9 @@ inline json semaphores_json(const SemaphoreCapture& capture) {
 // tests/world_read_test.cpp builds the widest entries the caps allow (20-digit ids, every number
 // at its widest, 63-character names of characters JSON escapes) - 496 and 338 bytes - and checks
 // the maxima and the whole worst case (169,916 bytes) against the slot. A realistic rounded
-// entry is about 220 bytes. fit_state is the one-shot fallback should the arithmetic be wrong.
+// entry is about 220 bytes. Parked entries (0.66.0) share the 256 cap and have the same keys
+// with an empty model and a 14-character kind, so they are narrower than the widest AI entry
+// (the test prints both). fit_state is the one-shot fallback should the arithmetic be wrong.
 inline constexpr size_t max_traffic_entry_bytes=512,max_semaphores=64,max_semaphore_bytes=384,max_base_state_bytes=106496;
 static_assert(traffic_publish_limit*max_traffic_entry_bytes+max_semaphores*max_semaphore_bytes+max_base_state_bytes<=262144);
 struct FitResult {std::string text;bool fallback=false;};

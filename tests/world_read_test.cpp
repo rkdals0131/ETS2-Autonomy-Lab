@@ -1,5 +1,5 @@
 // ot/native/world_read.hpp against a synthetic memory image (no game): AI vehicles with their
-// trailer chains, traffic lights and barriers, each check dropping only its item, the publish
+// trailer chains, parked vehicles and trailers, traffic lights and barriers, each check dropping only its item, the publish
 // caps, the state slot fallback, and the state sizes and JSON costs (printed).
 //   world_read_test <ot/schema/1.62.3.3/fields.json>
 #include "world_read.hpp"
@@ -92,6 +92,13 @@ struct World {
         return t;
     }
     void spawned(const std::vector<uintptr_t>& vehicles) {array(manager+tl.spawned[0],vehicles,16);array(manager+tl.spawned[1],{},16);}
+    // A parked object (type 5 or 6) with the live box shape: the origin is not the box centre.
+    uintptr_t parked(uint32_t type,float x,float z,float yaw=0) {
+        const auto o=object(type,0x100);placement(o,x,z,yaw);
+        const float box[6]{-1.08f,.18f,-.92f,1.08f,1.69f,3.87f};m.put(o+tl.aabb,box);
+        return o;
+    }
+    void objects(const std::vector<uintptr_t>& items) {array(manager+tl.objects,items,8);}
 };
 
 json load(const char* path) {std::ifstream f(path);if(!f) throw std::runtime_error("cannot open the schema");return json::parse(f);}
@@ -148,6 +155,79 @@ void traffic_and_trailers(const json& schema) {
     World w2(schema);w2.spawned({w2.vehicle(0,0,"x","y")});
     capture_traffic(w2.m,w2.image,ol,types,c);
     check(c.vehicles.size()==1 && !c.notes.empty(),"older schema: vehicles without trailers");
+}
+
+// Parked vehicles and trailers from the traffic object array next to the AI vehicles.
+void parked_objects(const json& schema) {
+    World w(schema);
+    check(w.tl.parked && w.tl.parked_vehicle_type==5 && w.tl.parked_trailer_type==6 && w.tl.objects==0x1E8,"parked keys parse: "+w.tl.parked_error);
+    const auto car=w.vehicle(0,-50,"traffic.car.a","car");
+    const auto truck=w.vehicle(0,-80,"traffic.volvo.fh_2024.gt_4x2","truck_semi");
+    const auto towed=w.trailer(truck,0,-90);w.m.put(truck+w.tl.vehicle_trailer,towed);
+    w.spawned({car,truck});
+    const auto parked_car=w.parked(5,10,-20),parked_trailer=w.parked(6,-20,-30);
+    // A broken placement (NaN), a zero quaternion and a flat box: each dropped with its reason.
+    const auto nan_parked=w.parked(5,15,-15);w.m.put(nan_parked+w.tl.placement,std::numeric_limits<float>::quiet_NaN());
+    const auto zero_q=w.parked(5,16,-15);{Placement p{16,30,-15,0,0,0,0,0,0};w.m.put(zero_q+w.tl.placement,p);}
+    const auto flat=w.parked(6,17,-15);{const float b[6]{-1,0,-5,1,0,5};w.m.put(flat+w.tl.aabb,b);}
+    const auto far_cell=w.parked(5,18,-15);{Placement p{18,30,-15,2000,0,1,0,0,0};w.m.put(far_cell+w.tl.placement,p);}
+    // A semaphore actor, an object of an unknown vtable (outside the image), the AI car again and
+    // the parked car twice: skipped, noted, skipped, one entry.
+    const auto semaphore=w.object(7,0x200);w.placement(semaphore,5,0);
+    const auto stray=w.m.alloc(0x100);w.m.put(stray,uintptr_t(0x12345678));
+    w.objects({parked_car,semaphore,nan_parked,zero_q,flat,far_cell,parked_trailer,stray,car,parked_car,0});
+    TypeCache types;TrafficCapture c;
+    capture_traffic(w.m,w.image,w.tl,types,c);
+    c.ego=Vec3{0,30,0};  // set after the capture, as vehicle.cpp does
+    check(c.error.empty(),"traffic with parked available: "+c.error);
+    check(c.vehicles.size()==5,"car, truck, trailer, parked car, parked trailer; got "+std::to_string(c.vehicles.size()));
+    const auto find=[&](uintptr_t id)->const TrafficCapture::Vehicle* {for(const auto& v:c.vehicles) if(v.id==id) return &v;return nullptr;};
+    check(find(parked_car) && find(parked_car)->kind.view()=="parked_vehicle" && find(parked_car)->model.size==0 &&
+          find(parked_car)->speed==0 && find(parked_car)->accel==0 && find(parked_car)->towed_by==0 && !find(parked_car)->trailer,"parked vehicle fields");
+    check(find(parked_trailer) && find(parked_trailer)->kind.view()=="parked_trailer","parked trailer kind");
+    check(!find(nan_parked) && !find(zero_q) && !find(flat) && !find(far_cell) && !find(semaphore) && !find(stray),"bad and other objects dropped");
+    check(find(towed) && find(towed)->towed_by==truck,"AI trailer chain unchanged");
+    const auto text=c.notes.text();
+    for(const char* reason:{"parked object failed its check (dropped) (4)","placement not finite","placement quaternion norm not 1","box extents outside 0.2-40 m",
+                            "placement out of map range","traffic object type getter not decoded (dropped)"})
+        check(text.find(reason)!=std::string::npos,std::string("note names: ")+reason+" in: "+text);
+    const auto j=traffic_json(c);
+    check(j.at("available").get<bool>() && j.at("vehicles").size()==5,"JSON with parked entries");
+    // Nearest first across both sources: parked car 22.4 m, parked trailer 36.1 m, car 50 m, truck+trailer 80 m.
+    std::vector<uint64_t> order;for(const auto& v:j.at("vehicles")) order.push_back(v.at("id"));
+    check(order==std::vector<uint64_t>({parked_car,parked_trailer,car,truck,towed}),"nearest first across AI and parked");
+    for(const auto& v:j.at("vehicles")) if(v.at("id")==parked_car) {
+        std::cout<<"parked vehicle JSON entry: "<<v.dump()<<" ("<<v.dump().size()+1<<" bytes)\n";
+        // Box centre in the object frame (0, 0.935, 1.475) moved by the placement (10, 30, -20), yaw 0.
+        check(std::abs(v.at("x").get<double>()-10)<1e-3 && std::abs(v.at("y").get<double>()-18.525)<1e-3 && std::abs(v.at("z").get<double>()-30.935)<1e-3,"parked box centre in ROS");
+        check(std::abs(v.at("length_m").get<double>()-4.79)<1e-3 && std::abs(v.at("width_m").get<double>()-2.16)<1e-3 && std::abs(v.at("height_m").get<double>()-1.51)<1e-3,"parked box size");
+        check(v.at("speed_mps")==0.0 && v.at("accel_mps2")==0.0 && v.at("towed_by")==0 && v.at("model")=="" && v.at("kind")=="parked_vehicle","parked JSON fields");
+    }
+    // A bad object array header drops the parked entries only.
+    struct {uintptr_t a,data;uint64_t size,capacity;} bogus{0,w.m.alloc(16),0x1234567890,32};w.m.put(w.manager+w.tl.objects,bogus);
+    capture_traffic(w.m,w.image,w.tl,types,c);
+    check(c.error.empty() && c.vehicles.size()==3 && c.notes.text().find("traffic object array header implausible (parked dropped)")!=std::string::npos,"bad object array header: AI remain");
+    // A schema without the parked keys: AI traffic as before, said once.
+    auto old=schema;old["traffic_actors"].erase("parked_vehicle_type");
+    const auto ol=TrafficLayout::from_schema(old);
+    check(ol.actors && !ol.parked && !ol.parked_error.empty(),"missing parked key: AI part still parses");
+    w.objects({parked_car});
+    capture_traffic(w.m,w.image,ol,types,c);
+    check(c.vehicles.size()==3 && c.notes.text().find("parked vehicles not read")!=std::string::npos,"missing parked key: no parked, a note");
+    // The 256 cap keeps the nearest across both sources: 150 AI vehicles at 1, 3, 5 ... m and
+    // 150 parked at 2, 4, 6 ... m -> 128 of each (up to 256 m), 44 dropped.
+    World many(schema);
+    std::vector<uintptr_t> ai,objects;
+    for(int i=0;i<150;++i) {ai.push_back(many.vehicle(0,-float(2*i+1),"m","car"));objects.push_back(many.parked(i%2?6:5,float(2*i+2),0));}
+    many.spawned(ai);many.objects(objects);
+    TypeCache many_types;  // the fake vtables of another World sit at the same addresses
+    TrafficCapture cap;capture_traffic(many.m,many.image,many.tl,many_types,cap);cap.ego=Vec3{0,30,0};
+    check(cap.error.empty() && cap.vehicles.size()==300,"300 captured, got "+std::to_string(cap.vehicles.size())+" "+cap.notes.text());
+    const auto capped=traffic_json(cap);
+    size_t moving=0,still=0;
+    for(const auto& v:capped.at("vehicles")) (v.at("kind").get<std::string>().rfind("parked_",0)==0?still:moving)++;
+    check(capped.at("vehicles").size()==traffic_publish_limit && moving==128 && still==128,"cap: 128 AI + 128 parked, got "+std::to_string(moving)+" + "+std::to_string(still));
+    check(capped.value("error","").find("44 farthest traffic entries over the publish limit of 256 dropped")!=std::string::npos,"cap says how many: "+capped.value("error",""));
 }
 
 void semaphores(const json& schema) {
@@ -337,6 +417,20 @@ void sizes(const json& schema) {
     size_t entry_max=0;for(const auto& v:wide_json.at("vehicles")) entry_max=std::max(entry_max,v.dump().size()+1);
     std::cout<<"widest traffic entry: "<<entry_max<<" bytes\n";
     check(entry_max<=max_traffic_entry_bytes,"widest traffic entry within max_traffic_entry_bytes");
+    // Parked entries (0.66.0): the same keys, empty model, 14-character kind, speed and
+    // acceleration 0, no tow link; widest and a live-like one.
+    {
+        TrafficCapture parked;parked.captured=true;
+        auto v=wide.vehicles[0];v.speed=0;v.accel=0;v.towed_by=0;v.model=Name{};v.kind=Name{};
+        std::memcpy(v.kind.text,"parked_trailer",14);v.kind.size=14;parked.vehicles.push_back(v);
+        TrafficCapture::Vehicle live;live.id=0x16609d59f08;live.p={-115.8f,2.7f,-222.8f,9,-34,.70710677f,0,.70710677f,0};
+        const float b[6]{-1.08f,.18f,-.92f,1.08f,1.69f,3.87f};std::copy(b,b+6,live.bounds);live.speed=0;live.accel=0;
+        std::memcpy(live.kind.text,"parked_vehicle",14);live.kind.size=14;parked.vehicles.push_back(live);
+        const auto pj=traffic_json(parked);
+        const auto widest=pj.at("vehicles")[0].dump().size()+1,typical=pj.at("vehicles")[1].dump().size()+1;
+        std::cout<<"widest parked entry: "<<widest<<" bytes; live-like parked entry: "<<typical<<" bytes\n";
+        check(widest<=max_traffic_entry_bytes && widest<=entry_max,"parked entry within max_traffic_entry_bytes and not wider than the widest AI entry");
+    }
     check(wide_json.at("vehicles").size()==traffic_publish_limit,"traffic cap at traffic_publish_limit");
     SemaphoreCapture wide_lights;wide_lights.captured=true;
     for(int i=0;i<64;++i) {
@@ -393,7 +487,7 @@ int main(int argc,char** argv) {
     if(argc<2) {std::cerr<<"usage: world_read_test <fields.json>\n";return 2;}
     try {
         const auto schema=load(argv[1]);
-        traffic_and_trailers(schema);semaphores(schema);publish_cap();sizes(schema);fallback(schema);
+        traffic_and_trailers(schema);parked_objects(schema);semaphores(schema);publish_cap();sizes(schema);fallback(schema);
     } catch(const std::exception& e) {std::cerr<<"FAILED with exception: "<<e.what()<<"\n";return 1;}
     if(failures) {std::cerr<<failures<<" check(s) failed\n";return 1;}
     std::cout<<"World read tests passed\n";

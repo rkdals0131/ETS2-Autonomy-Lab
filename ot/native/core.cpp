@@ -554,11 +554,12 @@ json Runtime::command(const json& request) {
     if(cmd=="ping") return {{"plugin","ot_core"},{"pid",GetCurrentProcessId()}};
     if(cmd=="traffic_observation") {
         std::lock_guard lock(control_);require_owner();
-        // enabled: AI traffic and trailers; semaphores (0.65.0): traffic lights and barriers.
+        // enabled: AI traffic and trailers, parked vehicles and trailers (0.66.0); semaphores (0.65.0): traffic lights and barriers.
         const bool enabled=request.at("enabled").get<bool>(),semaphores=request.value("semaphores",false);
         if((enabled || semaphores) && tier_<1) throw std::runtime_error("Traffic observation requires a Tier 1 bridge lease");
         observe_traffic_=enabled;observe_semaphores_=semaphores;
         return {{"enabled",enabled},{"semaphores",semaphores},{"trailers",world_->traffic.actors},{"trailers_error",world_->traffic.actors_error},
+            {"parked",world_->traffic.parked},{"parked_error",world_->traffic.parked_error},
             {"semaphores_available",world_->semaphores.usable},{"semaphores_error",world_->semaphores.error}};
     }
     if(cmd=="drive") {
