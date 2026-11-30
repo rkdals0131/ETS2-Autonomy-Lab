@@ -148,8 +148,11 @@ public:
     // The last step's decision in policy terms (the teacher signal for behavior cloning): for the
     // behavior tree, the side its ChangeLane wanted at the first planner tick of the step that
     // wanted one (ChangeLeft, ChangeRight), else Keep: with the sustained meaning this is the
-    // policy action that does what the tree did, in Signal, WaitGap and Execute too; for IdmMobil
-    // the action it applied; for External the caller's action. Keep after reset.
+    // policy action that does what the tree did. Ticks that begin with the state machine in
+    // Execute do not count (docs/38, 2026-12-01): moving over finishes under keep, and a wish held
+    // to its end would start another change to the same side; Signal and WaitGap ticks count, and
+    // so do Idle, Done and Abort ticks in which the tree wants a side. For IdmMobil the action it
+    // applied; for External the caller's action. Keep after reset.
     int teacher_action() const {return teacher_;}
     // The second baseline's decision now: MOBIL (European, keep right) over IDM accelerations of
     // the truck and its neighbours, from the World (lanes and boxes) as a policy sees it. Only

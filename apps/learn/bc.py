@@ -2,23 +2,28 @@
 
     python bc.py collect --decisions 60000 --workers 4 --actions lane --out runs/bc/demos.npz
     python bc.py train --data runs/bc/demos.npz --out runs/bc/bc.pt
+    python bc.py train --data runs/bc/demos.npz --out runs/bc/attn.pt --structure attn --size 100k --labels tree
 
 collect: the tree drives (policy behavior_tree). Each decision stores the observation and mask
 before the step and a label for it, with the sustained action meaning of contract C2 (docs/38):
 - the tree's wish in the step (Sim::teacher_action: the side its ChangeLane wanted at the step's
-  first planner tick that wanted one), including while its state machine is in Signal, WaitGap or
-  Execute: this is the policy action that does what the tree did;
+  first planner tick that wanted one), counting ticks in which its state machine is in Signal or
+  WaitGap, and Idle, Done or Abort ticks that want a side; ticks in Execute (moving over) do not
+  count (docs/38, 2026-12-01): the change finishes under keep, and a wish held to its end would
+  start another change to the same side. This is the policy action that does what the tree did;
 - where the tree wants nothing, what IDM+MOBIL would do at that observation (--mix-idm, on by
   default; asked before the step). The tree drives either way, so IDM+MOBIL's wishes label states
   but do not change the drive.
 A label the mask forbids at that observation (the tree's wish came later in the second, when the
 gap had opened) becomes keep; the counts are printed. The tree never changes speed or time gap,
-so only keep, change_left and change_right occur.
+so only keep, change_left and change_right occur. The file keeps both sources (tree_action,
+idm_action) next to the mixed label (action), so train can choose (--labels).
 The per-index minimum, maximum, mean and standard deviation of the observations are printed for
 the ego and lead values and written to <out>.obs_stats.json (a check that the scales are sane).
 train: cross entropy over the masked logits with class weights (changes are rarer than keep), a
 split by episode for validation, cosine learning-rate decay, then accuracy, per-class recall and
-precision, and the confusion matrix.
+precision, and the confusion matrix. --structure and --size pick the network (model.py; default
+today's slots network); --labels mixed (default: the tree, IDM+MOBIL where it has none) or tree.
 """
 import argparse
 import json
@@ -114,9 +119,7 @@ def collect(args):
 
 
 def report(net, obs, mask, action, title):
-    with torch.no_grad():
-        logits = net.logits(torch.from_numpy(obs), torch.from_numpy(mask.astype(np.float32)))
-    pred = logits.argmax(1).numpy()
+    pred = predict(net, obs, mask)
     acc = float((pred == action).mean())
     lines = [f"{title}: {len(action)} samples, accuracy {acc:.4f} (always keep: {float((action == C.KEEP).mean()):.4f})"]
     present = sorted(set(action.tolist()) | set(pred.tolist()))
@@ -135,48 +138,143 @@ def report(net, obs, mask, action, title):
     return acc
 
 
-def train(args):
-    torch.manual_seed(args.seed)
-    torch.set_num_threads(args.threads)
-    d = np.load(args.data)
-    obs, mask, action, episode = d["obs"], d["mask"], d["action"], d["episode"]
-    mask = C.apply_action_set(mask, args.actions)
-    action = np.where(mask[np.arange(len(action)), action], action, C.KEEP)
-    rng = np.random.default_rng(args.seed)
-    eps = np.unique(episode)
-    val_eps = set(rng.choice(eps, size=max(1, int(len(eps) * args.val_share)), replace=False).tolist())
-    val = np.array([e in val_eps for e in episode])
-    tr = ~val
-    counts = np.bincount(action[tr], minlength=C.ACTION_COUNT).astype(np.float64)
-    weights = np.where(counts > 0, np.clip(counts.sum() / (len(np.flatnonzero(counts)) * np.maximum(counts, 1)), 1, args.max_weight), 1)
-    print("train samples", int(tr.sum()), "validation", int(val.sum()), "class weights",
-          {C.ACTIONS[a]: round(float(w), 1) for a, w in enumerate(weights) if counts[a]})
-    net = M.PolicyNet()
-    opt = torch.optim.Adam(net.parameters(), lr=args.lr)
-    steps = args.epochs * ((int(tr.sum()) + args.batch - 1) // args.batch)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, steps), eta_min=args.lr * 0.05)
-    o, m, a = torch.from_numpy(obs[tr]), torch.from_numpy(mask[tr].astype(np.float32)), torch.from_numpy(action[tr])
+LABEL_KINDS = ("mixed", "tree")
+
+
+def make_labels(d, kind, mask):
+    """Labels from a collect file: "mixed" (the tree's wish, IDM+MOBIL's where it has none: the
+    stored action) or "tree" (the tree's wish alone, keep where it has none); a label the mask
+    forbids becomes keep."""
+    if kind not in LABEL_KINDS:
+        raise ValueError(f"labels must be one of {LABEL_KINDS}")
+    raw = np.asarray(d["action"] if kind == "mixed" else d["tree_action"])
+    return np.where(mask[np.arange(len(raw)), raw], raw, C.KEEP).astype(np.int64)
+
+
+def class_weights(action, max_weight):
+    """Inverse frequency over the classes present, between 1 and max_weight; 1 for absent ones."""
+    counts = np.bincount(action, minlength=C.ACTION_COUNT).astype(np.float64)
+    return np.where(counts > 0, np.clip(counts.sum() / (len(np.flatnonzero(counts)) * np.maximum(counts, 1)), 1, max_weight), 1)
+
+
+def balanced_accuracy(pred, action):
+    """Mean recall over the classes present in action."""
+    present = np.unique(action)
+    return float(np.mean([(pred[action == a] == a).mean() for a in present])) if len(present) else float("nan")
+
+
+def predict(net, obs, mask, batch=4096):
+    """argmax of the masked logits, in batches (numpy in, numpy out)."""
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(obs), batch):
+            o = torch.from_numpy(np.ascontiguousarray(obs[i:i + batch], dtype=np.float32))
+            m = torch.from_numpy(np.ascontiguousarray(mask[i:i + batch], dtype=np.float32))
+            out.append(net.logits(o, m).argmax(1).numpy())
+    return np.concatenate(out) if out else np.zeros(0, dtype=np.int64)
+
+
+def fit(net, obs, mask, action, epochs=30, batch=256, lr=1e-3, max_weight=10, warmup=0.0, val=None, patience=0,
+        log=print, log_every=None):
+    """Cross entropy over the masked logits with class weights (class_weights over action, also
+    used for the validation loss), Adam, linear warmup over the first warmup share of the steps,
+    then cosine decay to 5 % of lr. val = (obs, mask, action): after every epoch the weighted
+    validation loss and balanced accuracy; the epoch with the lowest validation loss is kept and
+    training stops after patience epochs without a better one (0: never). Returns a summary dict."""
+    weights = class_weights(action, max_weight)
+    o = torch.from_numpy(np.ascontiguousarray(obs, dtype=np.float32))
+    m = torch.from_numpy(np.ascontiguousarray(mask, dtype=np.float32))
+    a = torch.from_numpy(np.ascontiguousarray(action, dtype=np.int64))
     w = torch.tensor(weights, dtype=torch.float32)
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    total_steps = max(1, epochs * ((len(a) + batch - 1) // batch))
+    warm = int(warmup * total_steps)
+
+    def factor(step):
+        if step < warm:
+            return (step + 1) / warm
+        return 0.05 + 0.95 * 0.5 * (1 + np.cos(np.pi * min(1.0, (step - warm) / max(1, total_steps - warm))))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, factor)
+    log_every = log_every or max(1, epochs // 5)
+    best, best_loss, best_epoch, history = None, float("inf"), 0, []
     start = time.perf_counter()
-    for epoch in range(args.epochs):
+    samples = 0
+    for epoch in range(epochs):
+        net.train()
         perm = torch.randperm(len(a))
         total = 0.0
-        for i in range(0, len(a), args.batch):
-            idx = perm[i:i + args.batch]
+        for i in range(0, len(a), batch):
+            idx = perm[i:i + batch]
             loss = F.cross_entropy(net.logits(o[idx], m[idx]), a[idx], weight=w)
             opt.zero_grad()
             loss.backward()
             opt.step()
             sched.step()
             total += float(loss.detach()) * len(idx)
-        if epoch % max(1, args.epochs // 5) == 0 or epoch == args.epochs - 1:
-            print(f"epoch {epoch + 1}/{args.epochs} loss {total / len(a):.4f} lr {sched.get_last_lr()[0]:.2e}")
-    print(f"trained in {time.perf_counter() - start:.0f} s, {M.parameter_count(net)} parameters")
+        samples += len(a)
+        row = {"epoch": epoch + 1, "loss": total / max(1, len(a)), "lr": sched.get_last_lr()[0], "wall_s": time.perf_counter() - start}
+        if val is not None:
+            net.eval()
+            vo, vm, va = val
+            with torch.no_grad():
+                loss_sum, weight_sum, preds = 0.0, 0.0, []
+                for i in range(0, len(va), 4096):
+                    logits = net.logits(torch.from_numpy(np.ascontiguousarray(vo[i:i + 4096], dtype=np.float32)),
+                                        torch.from_numpy(np.ascontiguousarray(vm[i:i + 4096], dtype=np.float32)))
+                    target = torch.from_numpy(np.ascontiguousarray(va[i:i + 4096], dtype=np.int64))
+                    loss_sum += float(F.cross_entropy(logits, target, weight=w, reduction="sum"))
+                    weight_sum += float(w[target].sum())
+                    preds.append(logits.argmax(1).numpy())
+            # The weighted mean, as the training loss.
+            row["val_loss"] = loss_sum / max(weight_sum, 1e-9)
+            row["val_bacc"] = balanced_accuracy(np.concatenate(preds), np.asarray(va))
+            if row["val_loss"] < best_loss:
+                best_loss, best_epoch = row["val_loss"], epoch + 1
+                best = {k: v.detach().clone() for k, v in net.state_dict().items()}
+        history.append(row)
+        if epoch % log_every == 0 or epoch == epochs - 1:
+            log(f"epoch {epoch + 1}/{epochs} loss {row['loss']:.4f} lr {row['lr']:.2e}"
+                + (f" val_loss {row['val_loss']:.4f} val_bacc {row['val_bacc']:.4f}" if val is not None else "")
+                + f" {row['wall_s']:.0f} s")
+        if val is not None and patience and epoch + 1 - best_epoch >= patience:
+            log(f"early stop after epoch {epoch + 1} (best {best_epoch})")
+            break
+    if best is not None:
+        net.load_state_dict(best)
+    net.eval()
+    wall = time.perf_counter() - start
+    return {"epochs_planned": epochs, "epochs_run": len(history), "best_epoch": best_epoch or len(history),
+            "samples": samples, "wall_s": wall, "samples_per_s": samples / max(wall, 1e-9),
+            "class_weights": {C.ACTIONS[k]: float(v) for k, v in enumerate(weights)}, "history": history}
+
+
+def train(args):
+    torch.manual_seed(args.seed)
+    torch.set_num_threads(args.threads)
+    d = np.load(args.data)
+    obs, mask, episode = d["obs"], d["mask"], d["episode"]
+    mask = C.apply_action_set(mask, args.actions)
+    action = make_labels(d, args.labels, mask)
+    rng = np.random.default_rng(args.seed)
+    eps = np.unique(episode)
+    val_eps = set(rng.choice(eps, size=max(1, int(len(eps) * args.val_share)), replace=False).tolist())
+    val = np.array([e in val_eps for e in episode])
+    tr = ~val
+    counts = np.bincount(action[tr], minlength=C.ACTION_COUNT)
+    weights = class_weights(action[tr], args.max_weight)
+    print("train samples", int(tr.sum()), "validation", int(val.sum()), "labels", args.labels, "class weights",
+          {C.ACTIONS[a]: round(float(w), 1) for a, w in enumerate(weights) if counts[a]})
+    net = M.build(args.structure, args.size or None)
+    result = fit(net, obs[tr], mask[tr], action[tr], epochs=args.epochs, batch=args.batch, lr=args.lr,
+                 max_weight=args.max_weight, warmup=args.warmup)
+    print(f"trained in {result['wall_s']:.0f} s, {M.parameter_count(net)} parameters ({M.actor_parameter_count(net)} on the actor path), "
+          f"structure {args.structure} {args.size or '(defaults)'}")
     report(net, obs[tr], mask[tr], action[tr], "train")
     acc = report(net, obs[val], mask[val], action[val], "validation")
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    M.save(out, net, action_set=args.actions, kind="bc", data=str(args.data), validation_accuracy=acc)
+    M.save(out, net, action_set=args.actions, kind="bc", data=str(args.data), labels=args.labels, validation_accuracy=acc)
     print("saved", out)
 
 
@@ -198,9 +296,13 @@ def main():
     t.add_argument("--data", default="runs/bc/demos.npz")
     t.add_argument("--out", default="runs/bc/bc.pt")
     t.add_argument("--actions", default="lane", choices=C.ACTION_SETS)
+    t.add_argument("--structure", default="slots", choices=M.STRUCTURES)
+    t.add_argument("--size", default="", choices=("",) + M.SIZES, help="a preset size (model.py); default the structure's defaults")
+    t.add_argument("--labels", default="mixed", choices=LABEL_KINDS)
     t.add_argument("--epochs", type=int, default=30)
     t.add_argument("--batch", type=int, default=256)
     t.add_argument("--lr", type=float, default=1e-3)
+    t.add_argument("--warmup", type=float, default=0.0, help="share of the steps with a linear learning-rate warmup")
     t.add_argument("--max-weight", type=float, default=10)
     t.add_argument("--val-share", type=float, default=0.2)
     t.add_argument("--seed", type=int, default=1)

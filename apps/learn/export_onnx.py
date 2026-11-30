@@ -86,7 +86,8 @@ def sim_inputs(count, seed, action_set="all"):
     return np.stack(o), np.stack(m)
 
 
-def parity(net, path, sim_samples=0, seed=0, tolerance=1e-4, action_set="all"):
+def parity(net, path, sim_samples=0, seed=0, tolerance=1e-4, action_set="all", extra=()):
+    """extra: more (obs, mask) batches to compare (float32 numpy), e.g. recorded observations."""
     import onnx
     import onnxruntime as ort
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
@@ -101,6 +102,7 @@ def parity(net, path, sim_samples=0, seed=0, tolerance=1e-4, action_set="all"):
     batches = [random_inputs(n, rng, action_set) for n in (1, 7, 256)]
     if sim_samples:
         batches.append(sim_inputs(sim_samples, seed + 1, action_set))
+    batches += [(np.ascontiguousarray(o, dtype=np.float32), np.ascontiguousarray(m, dtype=np.float32)) for o, m in extra]
     worst, agree, total = 0.0, 0, 0
     for obs, mask in batches:
         (onnx_logits,) = session.run([C.ONNX_LOGITS], {C.ONNX_OBS: obs, C.ONNX_MASK: mask})
@@ -130,7 +132,9 @@ def main():
     action_set = data["action_set"]
     out = args.out or str(pathlib.Path(args.checkpoint).with_name("policy.onnx"))
     path = export(net, out, action_set)
-    print("exported", path.resolve(), f"({path.stat().st_size / 1024:.0f} KiB, opset {C.ONNX_OPSET}, action_set {action_set})")
+    arch = M.arch_of(net)
+    print("exported", path.resolve(), f"({path.stat().st_size / 1024:.0f} KiB, opset {C.ONNX_OPSET}, action_set {action_set}, "
+          f"structure {arch['structure']} {arch['kwargs']}, {M.actor_parameter_count(net)} actor parameters)")
     sys.exit(0 if parity(net, path, args.sim_samples, action_set=action_set) else 1)
 
 

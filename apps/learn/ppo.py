@@ -37,7 +37,9 @@ from vecenv import VecEnv
 def parse():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", default="ppo")
-    ap.add_argument("--init", default="scratch", help="scratch, or a checkpoint (bc.py's or ppo.py's)")
+    ap.add_argument("--init", default="scratch", help="scratch, or a checkpoint (bc.py's or ppo.py's; its structure)")
+    ap.add_argument("--structure", default="slots", choices=M.STRUCTURES, help="network from scratch (model.py)")
+    ap.add_argument("--size", default="", choices=("",) + M.SIZES, help="its preset size; default the structure's defaults")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--steps", type=int, default=128, help="decisions per worker per rollout")
     ap.add_argument("--decisions", type=int, default=10**9, help="stop after this many decisions")
@@ -105,12 +107,12 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "args.json").write_text(json.dumps(vars(args), indent=1))
     if args.init == "scratch":
-        net = M.PolicyNet()
+        net = M.build(args.structure, args.size or None)
     else:
         net, data = M.load(args.init)
         if data["action_set"] != args.actions:
             print(f"note: {args.init} was trained with actions={data['action_set']}, this run uses {args.actions}")
-    print(f"{M.parameter_count(net)} parameters, init {args.init}, actions {args.actions}")
+    print(f"{M.parameter_count(net)} parameters ({M.arch_of(net)['structure']}), init {args.init}, actions {args.actions}")
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, eps=1e-5)
     from vecenv import import_sim
     ets2sim = import_sim()

@@ -339,9 +339,16 @@ void Sim::plan_tick() {
     if(keep_right_due()) {keep_right_+=tick;metrics_.keep_right_s+=tick;}
     ctx_.begin();
     if(tree_) {
+        // The state the tree sees in this tick (ctx_.end() below moves the state machine on).
+        const auto state=ctx_.fsm.state();
         tree_->tree.tickOnce();
-        // The teacher signal: the side the tree wants at the step's first tick that wants one.
-        if(!teacher_set_ && ctx_.want_side!=0) {teacher_=ctx_.want_side<0?ChangeLeft:ChangeRight;teacher_set_=true;}
+        // The teacher signal: the side the tree wants at the step's first tick that wants one, not
+        // counting ticks in Execute (docs/38): moving over finishes under keep too, and a wish
+        // held into the step where it ends would start another change to the same side (Done ->
+        // Signal). Signal, WaitGap, and Idle, Done or Abort ticks that want a side count.
+        if(!teacher_set_ && ctx_.want_side!=0 && state!=planning::LaneChangeFsm::Execute) {
+            teacher_=ctx_.want_side<0?ChangeLeft:ChangeRight;teacher_set_=true;
+        }
     }
     else {
         if(intent_) {ctx_.want_side=intent_;ctx_.want_reason="policy";}

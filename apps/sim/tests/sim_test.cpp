@@ -289,30 +289,36 @@ void BaselineTenMinutes() {
     }
 }
 // The teacher signal: the tree overtakes a slow truck. With the sustained meaning (docs/38) the
-// label is change_left at every step in which the tree wants the left lane, through Signal,
-// WaitGap and Execute: several steps in a row, each allowed by the mask (at most the first one
-// blocked, when the gap opened within its second), and a right label only after the pass started.
+// label is change_left at every step in which the tree wants the left lane in Signal or WaitGap:
+// several steps in a row, each allowed by the mask (at most the first one blocked, when the gap
+// opened within its second), and a right label only after the pass started. Ticks in Execute do
+// not count (docs/38, 2026-12-01): a step spent moving over from start to end is keep.
 void TeacherActionFromTree() {
+    using F=planning::LaneChangeFsm;
     sim::Sim::Config config;config.policy=sim::Sim::Policy::BehaviorTree;
     sim::Sim env(config);
     env.reset(7,empty_road(3,0,85));
     env.traffic().add(0,env.ego().front_s+120,60/3.6,60/3.6,true,6.5,13.6);
     env.refresh();
-    int asked=-1,started=-1,back=-1,lefts=0,others=0,masked=0,run=0,longest=0;
+    int asked=-1,started=-1,back=-1,lefts=0,others=0,masked=0,run=0,longest=0,executing=0,executing_wishes=0;
     for(int k=0;k<60 && !env.done();++k) {
         const bool mask_left=env.mask()[sim::ChangeLeft];
+        const bool before=env.context().fsm.state()==F::Execute;
         env.step(sim::Keep);
         const int t=env.teacher_action();
+        // Execute at both ends of the step: every tick of it was in Execute (it only leaves to Done or Abort).
+        if(before && env.context().fsm.state()==F::Execute) {++executing;executing_wishes+=t!=sim::Keep;}
         if(t==sim::ChangeLeft) {++lefts;++run;longest=std::max(longest,run);masked+=!mask_left;if(asked<0) asked=k;}
         else {run=0;if(t==sim::ChangeRight) {if(back<0) back=k;} else if(t!=sim::Keep) ++others;}
         if(started<0 && env.metrics().lane_changes_started>0) started=k;
     }
-    std::printf("teacher change_left first at step %d, %d left label(s) (longest run %d, %d masked), first right label at step %d, %d other label(s); change started in step %d\n",
-                asked,lefts,longest,masked,back,others,started);
+    std::printf("teacher change_left first at step %d, %d left label(s) (longest run %d, %d masked), first right label at step %d, %d other label(s); change started in step %d; "
+                "%d step(s) wholly in Execute, %d with a wish\n",asked,lefts,longest,masked,back,others,started,executing,executing_wishes);
     CHECK(asked>=0 && started>=asked);
     CHECK(longest>=3 && others==0);      // at least the 3 s of signal
     CHECK(masked<=1);
     CHECK(back<0 || back>started);
+    CHECK(executing>0 && executing_wishes==0);
     // External: the caller's action; IdmMobil: its own (checked in IdmMobilKeepsRightAndPasses).
     sim::Sim ext;ext.reset(1,empty_road());
     ext.step(sim::SpeedDown);

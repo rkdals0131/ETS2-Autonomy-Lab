@@ -10,6 +10,10 @@ starts. One episode per process job, --workers at a time.
 Table per policy and scenario (means over seeds unless said): distance km, mean km/h, lane
 changes started, time out of the rightmost lane %, minimum TTC s (the minimum over seeds),
 episodes with a collision, episodes off the road, return (the simulator's reward sum).
+--shadow adds each checkpoint in shadow mode on the same seeds (shadow_episode: the tree drives,
+the checkpoint decides every decision and is compared with the tree's label): agreement, and
+recall and precision of the tree's lane changes; rows in <out stem>_shadow.csv.
+Checkpoints of any structure (model.py) load from their stored arch.
 """
 import argparse
 import csv
@@ -69,6 +73,56 @@ def run_episode(job):
             "actions": " ".join(str(int(a)) for a in actions)}
 
 
+def shadow_episode(job):
+    """The tree drives; a checkpoint decides at every decision, as the planner's shadow mode does
+    in the game (docs/38), and is compared with the tree's label for that decision
+    (Sim::teacher_action, the same rule as bc.py's labels: keep where the mask at the decision
+    forbids the tree's side). Returns the 7x7 confusion (rows tree, columns checkpoint) and the
+    share of decisions that agree."""
+    path, label, scenario, seed, episode_s, overrides, priority, action_set = job
+    if priority != "normal":
+        lower_priority()
+    import torch
+    import contract as C
+    import model as M
+    torch.set_num_threads(1)
+    net, _ = M.load(path)
+    net.eval()
+    ets2sim = import_sim()
+    env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=scenario, episode_s=episode_s, action_set=action_set, **overrides)
+    obs, info = env.reset(seed=seed)
+    confusion = np.zeros((C.ACTION_COUNT, C.ACTION_COUNT), dtype=np.int64)
+    done = False
+    start = time.perf_counter()
+    while not done:
+        mask = info["action_mask"]
+        with torch.no_grad():
+            pred = int(net.logits(torch.from_numpy(obs[None]), torch.from_numpy(mask[None].astype(np.float32)))[0].argmax())
+        obs, _, terminated, truncated, info = env.step(0)
+        tree = info["teacher_action"]
+        confusion[tree if mask[tree] else C.KEEP, pred] += 1
+        done = terminated or truncated
+    env.close()
+    total = int(confusion.sum())
+    return {"policy": label, "scenario": scenario, "seed": seed, "decisions": total,
+            "agree": float(np.trace(confusion)) / max(1, total), "wall_s": time.perf_counter() - start,
+            "confusion": " ".join(str(int(v)) for v in confusion.ravel())}
+
+
+def shadow_table(rows):
+    """Per checkpoint: agreement and per-side recall and precision of the tree's lane changes."""
+    lines = ["| policy | episodes | decisions | agree | keep recall | left recall | left precision | right recall | right precision |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for label in dict.fromkeys(r["policy"] for r in rows):
+        conf = sum(np.array([int(v) for v in r["confusion"].split()]).reshape(7, 7) for r in rows if r["policy"] == label)
+        rec = lambda a: f"{conf[a, a] / conf[a].sum():.3f}" if conf[a].sum() else "-"
+        pre = lambda a: f"{conf[a, a] / conf[:, a].sum():.3f}" if conf[:, a].sum() else "-"
+        n = int(conf.sum())
+        lines.append(f"| {label} | {sum(r['policy'] == label for r in rows)} | {n} | {np.trace(conf) / max(1, n):.4f} | {rec(0)} | "
+                     f"{rec(1)} | {pre(1)} | {rec(2)} | {pre(2)} |")
+    return "\n".join(lines)
+
+
 def table(rows):
     keys = sorted({(r["policy"], r["scenario"]) for r in rows}, key=lambda k: (k[1], k[0]))
     order = []
@@ -107,6 +161,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--priority", default="below_normal", choices=["below_normal", "normal"])
     ap.add_argument("--randomize", action="store_true", help="domain randomization on (scenario field randomize=1)")
+    ap.add_argument("--shadow", action="store_true", help="also each checkpoint in shadow mode: the tree drives, agreement with its labels")
     ap.add_argument("--out", default="runs/eval/episodes.csv")
     args = ap.parse_args()
     policies = [(p, p) for p in args.policies.split(",") if p]
@@ -116,11 +171,17 @@ def main():
     overrides = {"randomize": 1} if args.randomize else {}
     jobs = [(p, label, s, 1000 + k, args.minutes * 60, args.sample, overrides, args.priority, args.actions)
             for p, label in policies for s in (int(x) for x in args.scenarios.split(",")) for k in range(args.seeds)]
+    shadow_jobs = [(p[5:], label, s, 1000 + k, args.minutes * 60, overrides, args.priority, args.actions)
+                   for p, label in policies if p.startswith("ckpt:") and args.shadow
+                   for s in (int(x) for x in args.scenarios.split(",")) for k in range(args.seeds)]
     start = time.perf_counter()
     with mp.get_context("spawn").Pool(args.workers) as pool:
         rows = pool.map(run_episode, jobs, chunksize=1)
+        shadow = pool.map(shadow_episode, shadow_jobs, chunksize=1) if shadow_jobs else []
     print(table(rows))
-    print(f"\n{len(rows)} episodes in {time.perf_counter() - start:.0f} s")
+    if shadow:
+        print("\nshadow mode (the tree drives, the checkpoint decides):\n" + shadow_table(shadow))
+    print(f"\n{len(rows) + len(shadow)} episodes in {time.perf_counter() - start:.0f} s")
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", newline="") as f:
@@ -128,6 +189,12 @@ def main():
         w.writeheader()
         w.writerows(rows)
     print("episodes:", out)
+    if shadow:
+        with open(out.with_name(out.stem + "_shadow.csv"), "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(shadow[0].keys()))
+            w.writeheader()
+            w.writerows(shadow)
+        print("shadow episodes:", out.with_name(out.stem + "_shadow.csv"))
 
 
 if __name__ == "__main__":

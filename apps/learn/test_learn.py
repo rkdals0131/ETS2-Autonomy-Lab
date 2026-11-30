@@ -1,6 +1,10 @@
 """Quick checks of the learning pipeline. From apps/learn:
     .venv\\Scripts\\python -m unittest -v test_learn
+Network structures and sizes, old and new checkpoints, ONNX parity per structure, the stage-A
+sweep's situations, held-out split by episode, nested data subsets and resumable entries
+(sweep.py), and the simulator's worker processes.
 """
+import json
 import tempfile
 import unittest
 
@@ -113,6 +117,222 @@ class OnnxTest(unittest.TestCase):
             (logits,) = session.run(["logits"], {"obs": obs, "mask": mask})
             self.assertTrue((logits[:, 3:] == C.MASKED_LOGIT).all())
             self.assertTrue((logits.argmax(1) < 3).all())
+
+
+def _scaled_head(net, seed=0):
+    """Logits of order 1 (the initial actor output layer is tiny), so parity checks mean something."""
+    g = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        net.actor[-1].weight.copy_(torch.randn(net.actor[-1].weight.shape, generator=g))
+    return net
+
+
+class StructuresTest(unittest.TestCase):
+    def test_every_structure_and_size_builds_near_its_preset(self):
+        obs = torch.randn(3, C.OBS_SIZE)
+        mask = torch.ones(3, C.ACTION_COUNT)
+        for s in M.STRUCTURES:
+            for z in M.SIZES:
+                net = M.build(s, z)
+                logits, value = net(obs, mask)
+                self.assertEqual(tuple(logits.shape), (3, C.ACTION_COUNT))
+                self.assertEqual(tuple(value.shape), (3,))
+                n = M.actor_parameter_count(net)
+                self.assertLess(abs(n / M.SIZE_TARGETS[z] - 1), 0.10, f"{s} {z}: {n}")
+                self.assertGreater(M.parameter_count(net), n)   # a value head for PPO
+                self.assertEqual(net.arch, {"structure": s, "size": z, "kwargs": M.PRESETS[s][z]})
+
+    def test_todays_network_and_old_checkpoints(self):
+        net = M.PolicyNet()
+        self.assertEqual((M.parameter_count(net), M.actor_parameter_count(net)), (106_248, 56_711))
+        with tempfile.TemporaryDirectory() as d:
+            # A checkpoint as written before 2026-12-01: no "arch".
+            torch.save({"model": net.state_dict(), "obs_size": C.OBS_SIZE, "actions": C.ACTIONS,
+                        "contract_version": C.CONTRACT_VERSION, "action_set": "lane"}, f"{d}/old.pt")
+            loaded, data = M.load(f"{d}/old.pt")
+            self.assertIsInstance(loaded, M.PolicyNet)
+            obs = torch.randn(4, C.OBS_SIZE)
+            torch.testing.assert_close(loaded.logits(obs, torch.ones(4, 7)), net.logits(obs, torch.ones(4, 7)))
+            # New checkpoints round-trip their structure and size.
+            for s in M.STRUCTURES:
+                net = M.build(s, "10k")
+                M.save(f"{d}/{s}.pt", net, action_set="lane")
+                loaded, data = M.load(f"{d}/{s}.pt")
+                self.assertEqual(type(loaded), type(net))
+                self.assertEqual(data["arch"]["structure"], s)
+                torch.testing.assert_close(loaded.logits(obs, torch.ones(4, 7)), net.logits(obs, torch.ones(4, 7)))
+
+    def test_attention_ignores_empty_slots_and_never_masks_the_ego_token(self):
+        torch.manual_seed(3)
+        net = _scaled_head(M.build("attn", "10k"))
+        obs = torch.zeros(2, C.OBS_SIZE)
+        obs[:, :C.OBS_VEHICLES_AT] = torch.randn(2, C.OBS_VEHICLES_AT)
+        noisy = obs.clone()
+        # Empty slots (valid 0) with garbage in their other values change nothing; with every slot
+        # empty only the ego token counts (no fully masked row, no NaN).
+        for k in range(M.SLOT_COUNT):
+            noisy[:, C.OBS_VEHICLES_AT + 5 * k + 1:C.OBS_VEHICLES_AT + 5 * k + 5] = torch.randn(2, 4) * 3
+        a, b = net.features(obs), net.features(noisy)
+        self.assertTrue(bool(torch.isfinite(a).all()))
+        torch.testing.assert_close(a, b)
+        # A vehicle in a slot does change it.
+        full = obs.clone()
+        full[:, C.OBS_VEHICLES_AT:C.OBS_VEHICLES_AT + 5] = torch.tensor([1.0, 0.3, -0.2, 0.25, 0.0])
+        self.assertGreater(float((net.features(full) - a).abs().max().detach()), 1e-4)
+
+    def test_onnx_parity_for_every_structure(self):
+        import export_onnx
+        for s in M.STRUCTURES:
+            for z in ("10k", "100k"):
+                torch.manual_seed(4)
+                net = _scaled_head(M.build(s, z))
+                with tempfile.TemporaryDirectory() as d:
+                    path = export_onnx.export(net, f"{d}/policy.onnx", "lane")
+                    # Batches 1, 7 and 256 (dynamic batch), the lane action set's mask and metadata.
+                    self.assertTrue(export_onnx.parity(net, path, sim_samples=0, action_set="lane"), f"{s} {z}")
+
+
+def _obs(**values):
+    """A hand-made observation: ego fields by name, slots as (lane, slot, centre m, speed diff m/s, length m)."""
+    o = np.zeros(C.OBS_SIZE, dtype=np.float32)
+    o[[20, 21, 23]] = 1.0  # no route, lane end or stop
+    vehicles = values.pop("vehicles", [])
+    for name, v in values.items():
+        o[C.OBS_NAMES.index(name)] = v
+    for lane, slot, centre, dv, length in vehicles:
+        at = C.OBS_VEHICLES_AT + (lane * C.OBS_SLOTS_PER_LANE + slot) * C.OBS_SLOT
+        o[at:at + 5] = [1.0, centre / 100, dv / 10, length / 20, 0.0]
+    return o
+
+
+class SituationsTest(unittest.TestCase):
+    def test_situations_from_hand_made_observations(self):
+        import sweep
+        v, set_v = 22.0 / 25, 24.0 / 25
+        cases = {
+            "free road": _obs(speed=v, set_speed=set_v, left_lane=1),
+            "slow lead": _obs(speed=v, set_speed=set_v, lead_valid=1, lead_gap=0.6, lead_relative_speed=-0.3),
+            "lead slower but within the margin": _obs(speed=v, set_speed=set_v, lead_valid=1, lead_gap=0.6, lead_relative_speed=-0.05),
+            "slow lead too far": _obs(speed=v, set_speed=set_v, lead_valid=1, lead_gap=1.5, lead_relative_speed=-0.5),
+            "left blocked beside": _obs(speed=v, set_speed=set_v, left_lane=1, vehicles=[(1, 3, -5.0, 0.0, 4.5)]),
+            "left car far behind": _obs(speed=v, set_speed=set_v, left_lane=1, vehicles=[(1, 3, -40.0, 0.0, 4.5)]),
+            "signalling": _obs(speed=v, set_speed=set_v, fsm_signal=1, fsm_side=-1),
+            "moving over": _obs(speed=v, set_speed=set_v, fsm_execute=1, fsm_side=1),
+            "done": _obs(speed=v, set_speed=set_v, fsm_done=1),
+            "lane end": _obs(speed=v, set_speed=set_v, lane_end_distance=0.4),
+            "right free": _obs(speed=v, set_speed=set_v, right_lane=1, lane_index=1 / 3),
+            "right slow truck ahead": _obs(speed=v, set_speed=set_v, right_lane=1, vehicles=[(2, 0, 60.0, -6.0, 13.6)]),
+            "right fast car ahead": _obs(speed=v, set_speed=set_v, right_lane=1, vehicles=[(2, 0, 60.0, 4.0, 4.5)]),
+            "right blocked beside": _obs(speed=v, set_speed=set_v, right_lane=1, vehicles=[(2, 3, -20.0, 0.0, 13.6)]),
+        }
+        sit = sweep.situations(np.stack(list(cases.values())))
+        got = {name: {s for s in sweep.SITUATIONS if sit[s][k]} for k, name in enumerate(cases)}
+        expect = {
+            "free road": {"no_lead"}, "slow lead": {"slow_lead"}, "lead slower but within the margin": set(),
+            "slow lead too far": set(), "left blocked beside": {"no_lead", "side_blocked"}, "left car far behind": {"no_lead"},
+            "signalling": {"no_lead", "changing"}, "moving over": {"no_lead", "changing"}, "done": {"no_lead"},
+            "lane end": {"no_lead", "lane_end"}, "right free": {"no_lead", "keep_right_possible"},
+            "right slow truck ahead": {"no_lead"}, "right fast car ahead": {"no_lead", "keep_right_possible"},
+            "right blocked beside": {"no_lead", "side_blocked"},
+        }
+        self.assertEqual(got, expect)
+
+    def test_open_loop_metrics(self):
+        import sweep
+        label = np.array([0, 0, 0, 0, 1, 1, 2, 2])
+        pred = np.array([0, 0, 0, 1, 1, 0, 2, 2])
+        where = np.array([1, 1, 0, 0, 1, 1, 0, 0], bool)
+        m = sweep.open_loop_metrics(pred, label, {"x": where, "none": np.zeros(8, bool)})
+        self.assertAlmostEqual(m["accuracy"], 6 / 8)
+        self.assertAlmostEqual(m["balanced_accuracy"], (3 / 4 + 1 / 2 + 1) / 3)
+        self.assertAlmostEqual(m["change_left_recall"], 0.5)
+        self.assertAlmostEqual(m["change_left_precision"], 0.5)
+        self.assertEqual((m["sit_x_n"], m["sit_x_acc"]), (4, 0.75))
+        self.assertAlmostEqual(m["sit_x_bacc"], (1 + 0.5) / 2)
+        self.assertEqual(m["sit_none_n"], 0)
+        self.assertTrue(np.isnan(m["sit_none_acc"]))
+
+
+def _synthetic_run(root, episodes=12, length=40, seed=0):
+    """A run folder as sweep.py collect leaves it, with random decisions (no simulator)."""
+    import pathlib
+    import sweep
+    rng = np.random.default_rng(seed)
+    n = episodes * length
+    episode = np.repeat(np.arange(episodes), length)
+    obs = rng.uniform(-1, 1, (n, C.OBS_SIZE)).astype(np.float32)
+    mask = np.ones((n, C.ACTION_COUNT), bool)
+    tree = rng.choice(3, n, p=[0.8, 0.1, 0.1])
+    data = {"obs": obs, "mask": mask, "action": tree, "tree_action": tree, "idm_action": np.zeros(n, np.int64), "episode": episode}
+    root = pathlib.Path(root)
+    (root / "data").mkdir(parents=True)
+    for k, v in data.items():
+        np.save(root / "data" / f"{k}.npy", v)
+    held = sweep.heldout_split(episode, 0.25, 7)
+    sweep.write_json(root / "split.json", {"heldout_episodes": held.tolist(), "train_decisions": int((~np.isin(episode, held)).sum())})
+    return data, held
+
+
+class SweepDataTest(unittest.TestCase):
+    def test_heldout_split_and_subsets_are_by_episode(self):
+        import sweep
+        episode = np.repeat(np.arange(20), 50)
+        np.random.default_rng(1).shuffle(episode)        # decisions of workers interleave
+        held = sweep.heldout_split(episode, 0.2, 7)
+        self.assertEqual(len(held), 4)
+        np.testing.assert_array_equal(held, sweep.heldout_split(episode, 0.2, 7))   # fixed
+        is_held = np.isin(episode, held)
+        all_idx = sweep.subset_indices(episode, held, None, 1)
+        self.assertEqual(len(all_idx), int((~is_held).sum()))
+        self.assertFalse(is_held[all_idx].any())
+        small, large = sweep.subset_indices(episode, held, 120, 1), sweep.subset_indices(episode, held, 400, 1)
+        self.assertEqual((len(small), len(large)), (120, 400))
+        np.testing.assert_array_equal(small, large[:120])   # nested
+        # Whole episodes but the last: 120 = 2 full episodes of 50 and 20 of a third.
+        counts = sorted(np.bincount(episode[small]).tolist(), reverse=True)[:3]
+        self.assertEqual(counts, [50, 50, 20])
+        fit, val = sweep.split_by_episode(episode[large], 0.25, 2)
+        self.assertFalse(set(episode[large][fit]) & set(episode[large][val]))
+        self.assertTrue(val.any() and fit.any())
+        self.assertEqual(sweep.parse_count("30k"), 30_000)
+        self.assertEqual(sweep.parse_count("1m"), 1_000_000)
+        self.assertIsNone(sweep.parse_count("all"))
+
+    def test_train_and_open_loop_are_resumable(self):
+        import os
+        import pathlib
+        import sweep
+        tcfg = dict(sweep.TRAIN_DEFAULTS, max_samples=1, min_epochs=2, max_epochs=2, patience=0, batch=64)
+        entry = {"structure": "mlp", "size": "10k", "data": "200"}
+        with tempfile.TemporaryDirectory() as d:
+            _synthetic_run(d)
+            torch.set_num_threads(1)
+            name, note = sweep.train_entry(d, entry, tcfg)
+            out = pathlib.Path(d) / "entries" / name
+            info = json.loads((out / "train.json").read_text())
+            self.assertEqual((info["n_fit"] + info["n_val"], info["epochs_run"]), (200, 2))
+            stamp = os.stat(out / "train.json").st_mtime_ns
+            self.assertEqual(sweep.train_entry(d, entry, tcfg), (name, "skipped"))
+            self.assertEqual(os.stat(out / "train.json").st_mtime_ns, stamp)
+            name, note = sweep.open_loop_entry(d, name)
+            result = json.loads((out / "open_loop.json").read_text())
+            self.assertEqual(result["n"], 120)   # 3 held-out episodes of 40
+            self.assertIn("sit_changing_acc", result)
+            self.assertEqual(sweep.open_loop_entry(d, name), (name, "skipped"))
+
+    def test_fit_keeps_the_best_validation_epoch(self):
+        import bc
+        torch.manual_seed(5)
+        rng = np.random.default_rng(5)
+        obs = rng.uniform(-1, 1, (2000, C.OBS_SIZE)).astype(np.float32)
+        action = (obs[:, 0] > 0.3).astype(np.int64)      # learnable
+        mask = np.ones((2000, C.ACTION_COUNT), np.float32)
+        net = M.build("mlp", "10k")
+        result = bc.fit(net, obs[:1600], mask[:1600], action[:1600], epochs=6, batch=64, lr=3e-3,
+                        val=(obs[1600:], mask[1600:], action[1600:]), patience=2, log=lambda _: None)
+        losses = [h["val_loss"] for h in result["history"]]
+        self.assertEqual(result["best_epoch"], int(np.argmin(losses)) + 1)
+        self.assertGreater(result["history"][result["best_epoch"] - 1]["val_bacc"], 0.8)
 
 
 class VecEnvTest(unittest.TestCase):

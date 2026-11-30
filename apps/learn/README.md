@@ -14,7 +14,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 ```
 
 - 시뮬레이터 DLL을 먼저 빌드합니다([apps/sim](../sim/README.md#빌드와-시험)). `vecenv.py`가 `apps/sim/python/ets2sim.py`를 가져오고, 그것이 `apps/sim/build/ets2sim.dll`과 pixi 환경의 BehaviorTree.CPP DLL을 찾습니다. pixi를 켤 필요는 없습니다 ✔.
-- Python 3.13.2, torch 2.15.0+cpu, onnxruntime 1.32.0, mcap 1.6.0, mcap-ros2-support 0.6.0에서 확인했습니다 ✔.
+- Python 3.13.2, torch 2.15.0+cpu, onnxruntime 1.32.0, mcap 1.6.0, mcap-ros2-support 0.6.0, matplotlib 3.11.2(`sweep.py report`의 그림, 2026-12-01에 넣음)에서 확인했습니다 ✔.
 - 아래 명령은 모두 `apps/learn`에서 실행합니다. 결과는 `runs/`(git 제외)에 쌓입니다.
 
 ## 파일
@@ -23,16 +23,17 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 |---|---|
 | `contract.py` | 계약 C2([docs/38](../../docs/38_policy_contract.md))의 Python 쪽 유일한 자리: 관측 118칸과 칸 이름, 행동 번호, 행동 집합(`all`, `lane`), ONNX 이름·모양·opset·마스크 값·메타데이터 |
 | `vecenv.py` | 작업 프로세스마다 시뮬레이터 하나. 행동 마스크, 행동 집합, 교사 행동, IDM+MOBIL 질의, 끝난 에피소드의 자동 reset |
-| `model.py` | 정책·가치 망 |
+| `model.py` | 정책·가치 망. 구조 셋(`mlp`, `slots`, `attn`) × 크기 다섯(약 10k–1M) |
 | `bench.py` | 작업 프로세스 수별 결정 처리량 |
 | `bc.py` | 행동 트리 시범 수집(`collect`)과 모방 학습(`train`) |
 | `ppo.py` | 마스크 PPO, 기록과 체크포인트 |
 | `evaluate.py` | 기준선과 체크포인트를 같은 시드로 비교하는 표 |
 | `export_onnx.py` | ONNX 내보내기(메타데이터 포함)와 onnxruntime 대조 |
+| `sweep.py` | 신경망 비교 A단계([docs/40](../../docs/40_learned_planner_study.md)): 시범 하나, 구조·크기·데이터 양별 모방, 상황별 열린 루프·닫힌 루프·추론 시간, 표와 그림 |
 | `bag_traffic.py` | 주행 기록(MCAP)의 교통 통계, ROS 없이 |
 | `data/` | 기록의 교통 통계 JSON(작음, 저장소에 넣음) |
 | `models/` | 게임에 주는 모델 `policy-lane.onnx`(런처가 찾는 자리, 저장소에 넣음)와 그 설명 `models/README.md` |
-| `test_learn.py` | 빠른 시험 9개 |
+| `test_learn.py` | 빠른 시험 18개 |
 
 ## 명령
 
@@ -40,7 +41,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 
 ```powershell
 cd apps/learn
-.venv/Scripts/python -m unittest -v test_learn                        # 시험(약 3 s)
+.venv/Scripts/python -m unittest -v test_learn                        # 시험 18개(약 6 s, 처음 한 번은 40 s)
 .venv/Scripts/python bench.py --workers 1,2,4 --seconds 40            # 처리량
 .venv/Scripts/python bc.py collect --decisions 60000 --workers 4 --actions lane --out runs/c2/demos.npz
 .venv/Scripts/python bc.py train --data runs/c2/demos.npz --out runs/c2/bc.pt --epochs 20
@@ -76,23 +77,36 @@ cd apps/learn
 
 ## 망(`model.py`)
 
-관측 구조(계약 C2, `contract.py`)를 따릅니다.
+관측 구조(계약 C2, `contract.py`)를 따릅니다. 구조는 셋이고(2026-12-01, [docs/40](../../docs/40_learned_planner_study.md) A단계), 모두 `features(obs)`, 정책 머리 `actor`, 가치 머리 `critic`을 가져 모방·PPO·평가·ONNX가 같은 코드로 다룹니다.
 
-- 차량 칸 18개(차로 3 × 앞 3·뒤 3, 칸마다 5값)에 같은 가중치의 인코더(5 → 64 → 64, ReLU)를 씁니다.
-- 차로마다(따라가는 차로, 왼쪽, 오른쪽) 차량이 있는 칸만 max-pool합니다. 빈 차로는 0입니다. 칸 순서와 빈 칸의 값은 결과에 영향이 없습니다 ✔(시험).
-- 자차와 앞차 값 28개는 28 → 64입니다. 합친 256값 위에 정책 머리와 가치 머리(각 256 → 128 → 128 → 7 또는 1, tanh)를 따로 둡니다.
-- 매개변수 106,248개입니다 ✔.
-- 체크포인트는 학습한 행동 집합(`action_set`)을 적습니다. `export_onnx.py`가 그 값을 메타데이터에 씁니다.
+- **`slots`(`PolicyNet`, 지금까지의 망):** 차량 칸 18개(차로 3 × 앞 3·뒤 3, 칸마다 5값)에 같은 가중치의 인코더(5 → w → w, ReLU)를 씁니다. 차로마다(따라가는 차로, 왼쪽, 오른쪽) 차량이 있는 칸만 max-pool합니다. 빈 차로는 0입니다. 칸 순서와 빈 칸의 값은 결과에 영향이 없습니다 ✔(시험). 자차와 앞차 값 28개는 28 → w입니다. 합친 값 위에 정책 머리와 가치 머리(각 → 2w → 2w → 7 또는 1, tanh)를 따로 둡니다. 기본값(64, 64, 128)은 매개변수 106,248개(정책 경로 56,711개)로 전과 같습니다 ✔.
+- **`mlp`:** 118칸을 그대로 다층 퍼셉트론(ReLU)에 넣습니다. 가치는 같은 모양의 다른 MLP입니다.
+- **`attn`:** 차량 칸 18개와 자차 토큰 하나(자차·앞차 28값)를 토큰으로 둡니다. 칸 토큰은 5값의 선형 임베딩에 칸 자리(차로 × 앞뒤 순서)의 학습 임베딩을 더한 것입니다. 작은 트랜스포머 인코더(pre-norm, 2–4층, 다중 헤드 자기 주의, GELU)를 지나 자차 토큰의 출력(LayerNorm)이 정책·가치 머리로 갑니다. 빈 칸은 키에서 가립니다(가산 마스크 −1e9). 자차 토큰은 가리지 않아 모든 칸이 비어도 행 전체가 가려지는 일이 없습니다 ✔(시험: 빈 칸의 값이 결과를 바꾸지 않고 NaN이 없음). ONNX 내보내기를 위해 PyTorch의 융합 경로 없이 MatMul·Softmax·LayerNormalization으로 썼습니다.
+- **크기**(`model.PRESETS`, `build(structure, size)`): 정책 경로(가치 머리만 빼고 전부, `actor_parameter_count`)의 매개변수가 약 10k, 30k, 100k, 300k, 1M입니다 ✔. 시험이 목표의 ±10% 안인지 봅니다.
+
+| 크기 | `mlp`(폭, 층) | 정책 경로 | `slots`(w) | 정책 경로 | `attn`(d, 층, 헤드, FF) | 정책 경로 |
+|---|---|---|---|---|---|---|
+| 10k | 55, 2 | 10,017 | 26 | 10,199 | 22, 2, 2, 44 | 10,105 |
+| 30k | 120, 2 | 29,647 | 46 | 29,999 | 40, 2, 4, 80 | 30,607 |
+| 100k | 194, 3 | 100,111 | 86 | 100,799 | 60, 3, 4, 120 | 95,767 |
+| 300k | 357, 3 | 300,601 | 150 | 300,607 | 96, 4, 4, 192 | 314,407 |
+| 1M | 556, 4 | 999,139 | 275 | 997,982 | 172, 4, 4, 344 | 994,683 |
+
+- 가치 머리를 더한 전체는 `mlp`가 약 2배(같은 모양의 MLP), `slots`가 약 1.9배, `attn`이 3–7% 더 큽니다.
+- 체크포인트는 학습한 행동 집합(`action_set`)과 구조·크기(`arch`)를 적습니다. `arch`가 없는 체크포인트(2026-12-01 전)는 기본값의 `PolicyNet`으로 읽습니다 ✔(`runs/c2u/ppo_bc/final.pt`, 시험). `export_onnx.py`가 행동 집합을 메타데이터에 씁니다.
 - 마스크된 행동의 로짓은 −1e9입니다. softmax 확률이 정확히 0이라 뽑히지 않습니다 ✔(시험: 4,000개 × 5번 표본).
+- ONNX 대조는 세 구조 모두 통과합니다 ✔: 15개 크기 전부(무작위 입력, 배치 1·7·256으로 동적 배치 확인), 시험에서는 구조마다 10k·100k를 정책 출력층을 키워 로짓이 1 정도인 상태로 봅니다.
 
 ## 모방(`bc.py`)
 
 - `collect`는 행동 트리가 운전하는 시뮬레이터에서 결정마다 결정 전의 관측·마스크와 라벨을 저장합니다.
-- **라벨:** 그 결정 동안 트리가 원한 쪽(`teacher_action`: 그 단계의 planner tick 가운데 차선 변경을 원한 첫 tick의 쪽)입니다. 상태기계가 Signal·WaitGap·Execute인 동안도 포함합니다. 행동이 "지금 원하는 쪽"이라(docs/38) 트리가 원하는 동안의 모든 결정이 같은 라벨입니다.
+- **라벨:** 그 결정 동안 트리가 원한 쪽(`teacher_action`: 그 단계의 planner tick 가운데 차선 변경을 원한 첫 tick의 쪽)입니다. 상태기계가 Signal·WaitGap인 tick과, Idle·Done·Abort에서 트리가 한쪽을 원한 tick을 셉니다. **tick이 시작할 때 상태기계가 Execute(옮기는 중)인 tick은 세지 않습니다**(2026-12-01 바꿈, docs/38 C2). 옮기기는 keep이어도 끝까지 가고, 끝나는 결정에서 같은 쪽을 쥐고 있으면 상태기계가 그쪽으로 한 번 더 바꾸기 때문입니다. 바꾼 자리는 시뮬레이터의 `Sim::plan_tick`(`apps/sim/src/sim.cpp`)이고, 시뮬레이터 시험 `TeacherActionFromTree`가 처음부터 끝까지 Execute인 단계의 라벨이 keep인지 봅니다 ✔(시험 18개 통과, 그 주행에서 그런 단계 10개, 원함 0). 행동이 "지금 원하는 쪽"이라(docs/38) 트리가 원하는 동안의 모든 결정이 같은 라벨입니다. 2026-12-01 전의 시범(`runs/c2`, `runs/c2u`)은 Execute도 센 라벨입니다.
 - 트리가 아무 쪽도 원하지 않은 결정은 그 관측에서 IDM+MOBIL이 낼 행동을 라벨로 씁니다(`--mix-idm`, 기본 켬, 결정 전에 물음). 운전은 늘 트리가 하므로 IDM+MOBIL의 라벨은 주행을 바꾸지 않습니다.
 - 결정 시점의 마스크가 막은 라벨은 keep으로 바꿉니다(트리가 1초 안에서 간격이 열린 뒤에 원한 경우). 행동 트리는 속도와 시간 간격을 바꾸지 않아서 라벨은 keep, change_left, change_right뿐입니다.
 - 관측 칸마다 최소·최대·평균·표준편차를 찍고 `<out>.obs_stats.json`에 씁니다. ±3을 넘는 칸과 늘 같은 값인 칸도 찍습니다.
-- `train`은 마스크된 로짓의 교차 엔트로피입니다. 클래스 가중치(빈도의 역수, 상한 `--max-weight` 기본 10), 코사인 학습률 감소(끝 5%), 에피소드 단위 검증 분할(20%)입니다.
+- 시범 파일은 섞은 라벨(`action`)과 함께 두 출처(`tree_action`, `idm_action`)를 따로 둡니다.
+- `train`은 마스크된 로짓의 교차 엔트로피입니다. 클래스 가중치(빈도의 역수, 상한 `--max-weight` 기본 10), 코사인 학습률 감소(끝 5%, `--warmup`이면 앞에 직선 증가), 에피소드 단위 검증 분할(20%)입니다. 학습 루프는 `bc.fit` 하나이고 `sweep.py`도 그것을 씁니다(검증 손실이 가장 낮은 epoch를 남기는 조기 종료 포함).
+- `--structure`(`mlp`, `slots`, `attn`, 기본 `slots`)와 `--size`(`10k`…`1m`, 기본은 구조의 기본값)로 망을 고릅니다. `--labels`는 `mixed`(기본: 트리, 트리가 원하지 않으면 IDM+MOBIL) 또는 `tree`(트리만, 원하지 않으면 keep)입니다. `ppo.py`도 `--init scratch`에서 `--structure`, `--size`를 받고, 체크포인트에서 시작하면 그 구조를 씁니다.
 
 ## PPO(`ppo.py`)
 
@@ -116,6 +130,72 @@ cd apps/learn
 - 정책: `tree`(행동 트리), `idm_mobil`, `keep`(늘 유지), 그리고 `--checkpoint 이름=경로`마다 체크포인트(마스크된 로짓의 argmax, `--sample`이면 표본). `--actions`(기본 `lane`)가 모든 정책의 행동 집합입니다.
 - 시드는 모든 정책에 `1000 + k`라 같은 도로와 같은 교통 시작에서 비교합니다.
 - 표: 정책·시나리오별 거리(따라가는 차로 중심), 평균 속도, 차선 변경 수, 맨 오른쪽 차로 밖 시간 비율, 오른쪽 유지 벌점이 붙은 시간, 깜빡이만 켜 있던 시간, 최소 TTC(시드 중 최소), 충돌·이탈한 에피소드 수, 보상 합. 에피소드별 값은 `--out`(기본 `runs/eval/episodes.csv`)입니다.
+- `--shadow`: 체크포인트마다 같은 시드로 섀도 모드를 더 돌립니다(`shadow_episode`). 트리가 운전하고 체크포인트는 결정마다 고르기만 하며, 트리의 라벨(`teacher_action`, 결정 시점의 마스크가 막으면 keep: 모방 라벨과 같은 규칙)과 비교합니다. 게임 planner의 `shadow`와 같은 비교입니다. 일치율과 트리의 차선 변경에 대한 쪽별 재현율·정밀도를 찍고 `<out 이름>_shadow.csv`에 씁니다 ✔.
+
+## 신경망 비교 A단계(`sweep.py`, 2026-12-01)
+
+[docs/40](../../docs/40_learned_planner_study.md)의 A단계입니다. 구조 셋과 크기 다섯의 망이 시뮬레이터의 행동 트리를 상황별로 얼마나 따라 하는지, 데이터 양에 따라 어디까지 좋아지는지, 열린 루프의 정확도가 닫힌 루프에서 유지되는지, CPU 추론 시간이 얼마인지 봅니다. 코드와 짧은 실행까지 했고 전체 실행은 하지 않았습니다.
+
+**전체 실행 명령**(교사를 바꾸는 planner 변경(S1)이 커밋되고 시뮬레이터 DLL을 다시 빌드한 뒤. 시뮬레이터가 planner 헤더를 같이 컴파일하므로 빌드를 빼면 옛 교사로 시범을 모읍니다):
+
+```powershell
+pixi run cmake --build apps/sim/build                                  # 저장소 루트에서
+cd apps/learn
+.venv/Scripts/python sweep.py plan --plan default                      # 항목 21개와 시간 추정(저장된 처리량)
+.venv/Scripts/python sweep.py collect --run runs/sweep --plan default  # 시범 60만 결정, 약 44분
+.venv/Scripts/python sweep.py train --run runs/sweep                   # 모방 21개, 4개씩 × 스레드 2, 많아야 약 2.7시간
+.venv/Scripts/python sweep.py eval --run runs/sweep                    # 열린 루프, 추론 시간, 닫힌 루프, 약 25분
+.venv/Scripts/python sweep.py report --run runs/sweep                  # runs/sweep/report/
+```
+
+- 모든 프로세스가 우선순위 "보통 미만"입니다. 게임을 끄고 돌릴 때는 명령마다 `--priority normal`입니다(처리량은 그만큼 오를 수 있음 △).
+- 끊겨도 같은 명령을 다시 돌리면 됩니다. `train`은 `train.json`이 있는 항목을, `eval`은 `open_loop.json`·`latency.json`·`closed.json`이 있는 부분을 건너뜁니다. `collect`는 `split.json`이 있으면 하지 않습니다(`--force`).
+- 일부만: `--only "attn-*"`(항목 이름 패턴). `--jobs`, `--threads`(학습), `--workers`, `--seeds`, `--minutes`(닫힌 루프)로 계획 값을 바꿉니다. 계획은 `runs/sweep/plan.json`에 남고 `--plan 파일.json`으로 다른 계획을 줄 수 있습니다.
+
+**계획 `default`**
+
+- 시범: 60만 결정, 작업 프로세스 8개, 시나리오 0·1·2·4, 에피소드 300 s, 행동 집합 `lane`, `bc.py collect` 그대로(IDM+MOBIL의 라벨도 저장). 에피소드의 20%를 시드로 골라 떼어 둡니다(`split.json`). 결정 단위가 아니라 에피소드 단위라 열린 루프 수치가 같은 에피소드의 이웃 결정으로 부풀지 않습니다.
+- 항목: 구조 3 × 크기 5를 학습용 전체(약 48만 결정)로, 그리고 `slots`·`attn`의 100k를 3만·10만·30만 결정으로(데이터 양). 합 21개. 이름은 `구조-크기-데이터`(예: `attn-100k-30k`)입니다.
+- 데이터 양: 떼어 두지 않은 에피소드를 시드로 정한 순서로 통째로 이어 붙여 그 수에서 자릅니다. 작은 것이 큰 것의 앞부분입니다 ✔(시험). 그 안에서 에피소드의 10%가 조기 종료용 검증입니다.
+- 학습(`bc.fit`): 라벨 `tree`(트리의 바람만, 없으면 keep. 마스크가 막으면 keep), 배치 512, Adam, 학습률 `mlp`·`slots` 1e-3, `attn` 5e-4, 앞 3% 직선 증가 뒤 코사인, 클래스 가중치 상한 10. epoch = 300만 ÷ 학습 결정 수를 올림해 4–100 사이(전체 데이터에서 7, 3만에서 100). 검증 손실이 3 epoch 동안 나아지지 않으면 멈추고 가장 좋은 epoch를 남깁니다.
+- 평가: 시나리오 0–4 × 시드 4(1000–1003, `evaluate.py`와 같음) × 5분. 기준선 tree, idm_mobil, keep.
+
+**평가 내용**
+
+- 열린 루프(떼어 둔 에피소드): 정확도, 균형 정확도(라벨에 있는 행동별 재현율의 평균), 행동별 재현율·정밀도, 그리고 상황별 결정 수·정확도·균형 정확도. 비교 행: 같은 결정에서 저장된 IDM+MOBIL의 바람, 늘 keep.
+- 추론 시간: ONNX로 내보내고(`policy.onnx`) 무작위 입력과 떼어 둔 관측 512개로 대조한 뒤, ONNX Runtime CPU 스레드 1개로 관측 하나씩 50번 데우고 1,000번 잰 중앙값과 p99(µs). 다른 일을 하지 않는 순서로 하나씩 잽니다.
+- 닫힌 루프(`evaluate.py`): 망이 운전한 에피소드의 지표(거리, km/h, 차선 변경, 오른쪽 차로 밖 %, 오른쪽 유지 벌점 s, 깜빡이만 켠 s, 최소 TTC, 충돌, 이탈, 보상)와, 같은 시드의 섀도 모드(트리가 운전하고 망은 고르기만 함)에서 트리와의 결정 일치율·균형 정확도·쪽별 재현율과 정밀도.
+
+**상황**(관측 칸만으로, 겹칠 수 있음. `sweep.SITUATIONS`):
+
+| 상황 | 조건 | 근거 |
+|---|---|---|
+| `no_lead` | 앞차 있음(24)이 0 | |
+| `slow_lead` | 100 m(25) 안의 앞차가 설정 속도(1)보다 10 km/h 넘게 느림(앞차 속도 = 0칸 + 26칸) | 트리의 `SlowLead`(`planning/world.hpp`: `range_m` 100, `margin_mps` 10 km/h). 상대 속도(26)만 보면 느린 앞차를 따라갈 때 0 근처라 못 잡음 |
+| `side_blocked` | 있는 옆 차로(5, 6)에 상자(중심 ± 길이/2)가 기준점 뒤 23 m–앞 15 m와 겹침 | 트럭·트레일러가 기준점 뒤 12.9 m–앞 5.2 m(`apps/sim` `EgoGeometry`), 앞뒤로 10 m씩 더함. `gap_problem`의 시간 간격 규칙은 아님 |
+| `changing` | 상태기계(9–14)가 Signal, WaitGap, Execute | |
+| `lane_end` | 1000 m 안에 차로 끝(21 < 1) | 시뮬레이터에는 아직 없어 0개 |
+| `keep_right_possible` | 오른쪽 차로(6)가 있고, 위 기준으로 막히지 않았고, 앞 범퍼에서 0–150 m 앞에 뒤끝이 있는 차 가운데 설정 속도보다 10 km/h 넘게 느린 차가 없음 | 트리의 `KeepRight`(`range_m` 150)와 `SlowLead`의 여유 |
+
+**결과 파일**(`runs/sweep/`): `entries/<이름>/`에 `model.pt`, `train.log`, `train.json`, `open_loop.json`, `policy.onnx`, `latency.json`, `closed.json`, `closed_episodes.csv`, `shadow_episodes.csv`. `baselines/closed.json`, `open_loop_references.json`. `report/results.csv`(항목마다 한 줄, 비교 행 포함), `report/results.md`(표), 그림 `size_vs_balanced_accuracy.png`, `size_vs_situations.png`, `size_vs_closed_loop.png`, `size_vs_latency.png`, `data_vs_balanced_accuracy.png`.
+
+**시간 추정**(`sweep.py plan --plan default`, 이 PC: Ryzen 7 3700X 8코어, 게임이 멈춘 채 켜져 있음, 보통 미만) △: 처리량은 짧은 측정(`runs/sweep_rates`)에서 잰 값이고 전체를 돌려 본 것은 아닙니다.
+
+| 단계 | 추정 | 근거(잰 값 ✔) |
+|---|---|---|
+| collect | 44분 | 작업 프로세스 8개, 300 s 에피소드로 1.6만 결정: 229 결정/s |
+| train | 많아야 2.7시간 | 21개 학습 시간의 합 7.2시간을 4개씩 긴 것부터. `attn-1m` 하나가 162분(4개 동시 × 스레드 2에서 320 샘플/s: 정책 경로 100만 × 토큰 19라 `slots-1m`(2,370/s)보다 7배 느림). 조기 종료는 넣지 않은 상한 |
+| eval | 약 25분 | 닫힌 루프 27만 결정(망 21개 × 운전·섀도, 기준선 3개 × 시나리오 5 × 시드 4 × 5분)을 작업 프로세스당 30 결정/s × 8개(3분 에피소드로 잼). 열린 루프 2분, 내보내기·추론 시간 3분 |
+| 합 | 약 3.8시간 | |
+
+- `attn-1m`이 학습 시간을 정합니다. 스레드를 2개에서 4개로 늘려도 혼자 돌 때 613 → 706 샘플/s뿐이었고, `F.scaled_dot_product_attention`(융합 주의)은 오히려 느렸습니다(10k 12,074 → 10,971, 1M 593 → 554 샘플/s) ✔.
+- 더 줄이려면 계획 JSON에서 `max_samples`를 낮추거나 `attn-1m`을 따로 돌립니다(`--only`).
+
+**짧은 실행** ✔(`--plan smoke`, `runs/sweep_smoke`, 57 s): 시범 4,000 결정(작업 프로세스 8개, 60 s 에피소드, 201 결정/s), 에피소드 72개 중 14개(760 결정) 떼어 둠. 항목 6개(`slots`·`attn` × 10k·30k, `mlp-10k`, 데이터 1k의 `attn-10k`) × 2 epoch, 닫힌 루프 시나리오 0–4 × 시드 1 × 30 s. 같은 명령을 두 번 돌리면 같은 수치가 나옵니다(시드 고정). 수치는 뜻이 없고 각 단계가 끝까지 도는지만 봅니다.
+
+- 다시 돌린 `train`은 6개를 모두 건너뛰었습니다(이어 하기). ONNX 대조 6개 모두 통과, 추론 시간 중앙값/p99: `mlp-10k` 20/34 µs, `slots-10k` 47/77 µs, `attn-10k` 132/242 µs, `attn-30k` 151/270 µs.
+- 떼어 둔 결정에서 트리 라벨은 keep 720, change_left 40, change_right 0이고, 상황별 결정 수는 `no_lead` 78, `slow_lead` 411, `side_blocked` 444, `changing` 72, `lane_end` 0, `keep_right_possible` 2입니다(트럭이 거의 맨 오른쪽 차로에 있음).
+- `report`가 `results.csv`, `results.md`, 그림 5개를 냈습니다.
 
 ## 게임용 모델 (2026-12-01, 관측·마스크를 planner와 한 구현으로 바꾼 뒤)
 
@@ -248,6 +328,7 @@ cd apps/learn
 ## 빠진 것
 
 - 긴 학습(결정 200만 번)은 하지 않았습니다. 게임을 끈 뒤 돌립니다(명령은 위).
+- 신경망 비교 A단계의 전체 실행(`sweep.py`, 약 3.8시간 △)은 하지 않았습니다. 교사를 바꾸는 planner 변경(S1)이 커밋된 뒤 돌립니다. PPO는 그 결과에서 가장 나은 몇 개에만 붙입니다(docs/40).
 - 교통을 고속도로 기록에 맞추는 일. 첫 기록(밤 도시)으로 맞춘 것은 위 표뿐입니다.
 - 경로 출구, 제한속도 변화, 차로 끝, 합류 차로가 시뮬레이터에 없습니다. 그래서 보상에도 경로 출구 성공이 없습니다.
 - 앞지른 뒤 오른쪽으로 돌아오는 것. 4분 학습의 PPO 정책은 거의 돌아오지 않습니다(오른쪽 유지 벌점 0.15/s로는 부족하거나 학습이 짧음).
