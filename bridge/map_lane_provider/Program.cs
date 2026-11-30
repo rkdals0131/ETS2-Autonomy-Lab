@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -39,6 +39,7 @@ try
         Audit.Run(all, audit);
         return 0;
     }
+    if (JunctionEvents.Handles(options)) return JunctionEvents.SelfTest(options, game);
     if (LaneGraphExport.Handles(options)) return LaneGraphExport.Run(options, game);
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
@@ -822,6 +823,8 @@ sealed class LaneWalker
     // Lane notes of the last Step by sink index: the lane's rank and count where a road piece
     // starts ("lanes"), and where the followed lane ends ("lane_end", merge side or null).
     public readonly List<(int index, LaneNote note)> LaneNotes = new();
+    // Junction events of the last Step (contract C3, JunctionEvents.cs) by the sink index of the prefab's first point.
+    public readonly List<(int index, JunctionEvent junction)> Junctions = new();
     public double MaxJoin, MaxJoinTurn, MaxBlend;
     // Items passed, in order (--export-lane-graph takes the strip from it): 'r' road, 'p' prefab by
     // its curves (Entry node 0 when the path starts inside it on StartCurve), 'x' prefab crossed
@@ -1115,10 +1118,12 @@ sealed class LaneWalker
         if (!Visit(prefab.Uid, kIn)) return End("loop");
         int from = sink.Count;
         if (note is not null) RouteEvents.Add((from, note));
+        var curveFirst = new int[chosen.curves.Count];
         for (int i = 0; i < chosen.curves.Count; ++i)
         {
             var curve = d.NavCurves[chosen.curves[i]];
             float t0 = i == 0 ? fromT : 0;
+            curveFirst[i] = i == 0 ? from : sink.Count - 1;
             // A traffic light or barrier on this curve: one event per prefab and SemaphoreId, where
             // the first curve with it begins (stop line). The path itself continues. The key
             // (prefab, SemaphoreId) is the one the game's semaphores in memory carry (README).
@@ -1157,6 +1162,9 @@ sealed class LaneWalker
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: entry step {join:F2} m blended over {length:F0} m");
         }
         else MaxJoin = Math.Max(MaxJoin, join);
+        // The junction and conflict events of this prefab on the final (blended) points.
+        try {Junctions.Add((from, JunctionEvents.Build(world, view, kIn, start, fromT, chosen.curves, sink, from, curveFirst)));}
+        catch (Exception ex) {Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: junction events failed: {ex.Message}");}
         // s_locator: where each new event's semaphore locator (the barrier or light itself)
         // projects onto this prefab's part of the path (before its first point: onto the first
         // segment's extension), as an arc length offset from the event. Of several locators the
@@ -1668,7 +1676,9 @@ sealed class RollingLane
     // and the followed lane's ends (merge side or null).
     public readonly List<(double S, int Rank, int Count)> LaneRanks = new();
     public readonly List<(double S, string? Merge)> LaneEnds = new();
-    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note? note, LaneNote[]? lanes)> pending = new();
+    // Junction events (contract C3) with their conflicts, by the path's s.
+    public readonly List<JunctionEvent> Junctions = new();
+    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note? note, LaneNote[]? lanes, JunctionEvent? junction)> pending = new();
     public readonly LaneWalker Walker;
     public readonly StartPoint Origin;
     public readonly float Width;
@@ -1693,7 +1703,7 @@ sealed class RollingLane
         {
             if (pending.Count == 0)
             {
-                buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();Walker.LaneNotes.Clear();
+                buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();Walker.LaneNotes.Clear();Walker.Junctions.Clear();
                 if (!Walker.Step(buffer, marks))
                 {
                     EndReason = Walker.EndReason!;
@@ -1702,10 +1712,10 @@ sealed class RollingLane
                     return;
                 }
                 for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null, Walker.RouteEvents.FirstOrDefault(m => m.index == i).note,
-                    Walker.LaneNotes.Any(m => m.index == i) ? Walker.LaneNotes.Where(m => m.index == i).Select(m => m.note).ToArray() : null));
+                    Walker.LaneNotes.Any(m => m.index == i) ? Walker.LaneNotes.Where(m => m.index == i).Select(m => m.note).ToArray() : null, Walker.Junctions.FirstOrDefault(m => m.index == i).junction));
                 continue;
             }
-            var (q, mark, note, lanes) = pending.Peek();
+            var (q, mark, note, lanes, junction) = pending.Peek();
             double x = q.X, y = -q.Z;
             if (Points.Count == 0) Points.Add((x, y, 0));
             else
@@ -1719,6 +1729,7 @@ sealed class RollingLane
             }
             if (mark is {} m) Events.Add((m.type, EndS, m.key));
             if (note is not null) RouteEvents.Add((note, EndS));
+            if (junction is not null) Junctions.Add(junction.Placed(EndS));
             foreach (var n in lanes ?? [])
                 if (n.Type == "lane_end") LaneEnds.Add((EndS, n.Merge));
                 else if (LaneRanks.Count == 0 || LaneRanks[^1].Rank != n.Rank || LaneRanks[^1].Count != n.Count) LaneRanks.Add((EndS, n.Rank, n.Count));
@@ -1732,6 +1743,8 @@ sealed class RollingLane
         Events.RemoveAll(e => e.S < StartS);
         RouteEvents.RemoveAll(e => e.S < StartS);
         LaneEnds.RemoveAll(e => e.S < StartS);
+        // A junction the path is inside keeps its events until its end is behind.
+        Junctions.RemoveAll(j => j.SEnd < StartS);
         // The lane rank and count at the first point stay as the top-level value.
         int current = LaneRanks.FindLastIndex(e => e.S <= StartS);
         if (current > 0) LaneRanks.RemoveRange(0, current);
@@ -1774,7 +1787,9 @@ sealed class RollingLane
         var lanes = LanesAtStart;
         var events = Events.Select(e => (e.S, Event(e))).Concat(RouteEvents.Select(e => (e.S, RouteGuide.Event(e.Note, e.S))))
             .Concat(LaneRanks.Where(e => e.S > StartS + 1e-9).Select(e => (e.S, (object)new {type = "lanes", s = e.S, rank = e.Rank, count = e.Count})))
-            .Concat(LaneEnds.Select(e => (e.S, (object)new {type = "lane_end", s = e.S, merge = e.Merge}))).OrderBy(e => e.S).Select(e => e.Item2);
+            .Concat(LaneEnds.Select(e => (e.S, (object)new {type = "lane_end", s = e.S, merge = e.Merge})))
+            // Conflicts past the last point (the path ends inside the prefab) come with the extension.
+            .Concat(Junctions.SelectMany(j => j.Conflicts.Where(c => c.S <= EndS + .01).Select(c => (c.S, c.Json(j.Prefab))).Prepend((j.S, j.Json())))).OrderBy(e => e.S).Select(e => e.Item2);
         Replace(output, JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count}));
     }

@@ -90,6 +90,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--dump-junction-near` / `--dump-junction` | — | `x,y[,radius]`(ROS world, 기본 60 m) / `<uid>[,<uid>...]`(16진). prefab마다 node, 모든 내비 곡선(우선권 칸, 약 1 m 점), 교차 레코드, 서술자 표지판·semaphore, 주변 40 m의 지도 표지판(모델 경로)을 JSON으로 씀(아래 "교차로 우선권 자료") |
 | `--junction-stats` | — | 값 없음. 지도 전체 서술자의 `TrafficRule`·`Blinker`·`PriorityModifier`·교차 레코드 표(prefab 수 가중)와 교통 규칙 정의. `--out <파일>`이면 서술자마다 한 줄 JSON(곡선 점, 경로, 레코드)도 씀(약 45 s) |
 | `--junction-signs` | — | `<정규식>`. 모델 토큰·경로·이름이 맞는 지도 표지판과 30 m 안 prefab의 서술자(예: `give_road\|stop`) |
+| `--junction-selftest` | — | 값 없음. 저장 snapshot과 지도 위치 몇 곳에서 한 번 실행 차로를 만들고 `junction`·`conflict` event를 검사함(아래 "교차로·충돌 event"). 실패 시 종료 코드 1. `--out <폴더>`면 각 차로 파일도 씀 |
 | `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(`prefabs`). `descriptors`에는 그런 서술자 전부(개수 제한 없음)의 prefab 수, 예시 uid, node별 진입 곡선(소형차 전용 표시, 그 곡선에서 `NextLines`로 닿는 신호 곡선), 신호 곡선(`SemaphoreId`, 해석한 형식, 소형차 전용), 서술자 semaphore 목록이 있음(약 50 s) |
 
 지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). archive 확인과 road look 읽기는 시작할 때 약 2.3초입니다. prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다.
@@ -418,7 +419,7 @@ py -3 research/lane_graph_check.py <graph.json>
 
 ## 교차로 우선권 자료 (P2-5a, 2026-12-01)
 
-prefab 서술자(`.ppd`, TruckLib.Models 0.4.2)의 교차 레코드(`Intersections`: `CurveId`, `Position`, `Radius`, `Flags`)와 내비 곡선의 `PriorityModifier`, `AdditivePriority`, `TrafficRule`, `Blinker`, `LowProbability`, `LimitDisplacement`를 실제 지도 값에서 읽은 결과입니다. 코드는 `JunctionDump.cs`(`--dump-junction-near`, `--dump-junction`, `--junction-stats`, `--junction-signs`)입니다. 차로 파일에는 아직 충돌 event를 내지 않습니다(형식은 따로 정함). 위 "차로 끝" 판정만 합류 레코드를 씁니다. 지도 전체: 서술자 1,912개, prefab 31,661개, 곡선 433,665개, 교차 레코드 324,444개(prefab 수 가중)입니다.
+prefab 서술자(`.ppd`, TruckLib.Models 0.4.2)의 교차 레코드(`Intersections`: `CurveId`, `Position`, `Radius`, `Flags`)와 내비 곡선의 `PriorityModifier`, `AdditivePriority`, `TrafficRule`, `Blinker`, `LowProbability`, `LimitDisplacement`를 실제 지도 값에서 읽은 결과입니다. 코드는 `JunctionDump.cs`(`--dump-junction-near`, `--dump-junction`, `--junction-stats`, `--junction-signs`)입니다. 이 자료로 차로 파일에 `junction`·`conflict` event를 냅니다(아래 "교차로·충돌 event"). 위 "차로 끝" 판정도 합류 레코드를 씁니다. 지도 전체: 서술자 1,912개, prefab 31,661개, 곡선 433,665개, 교차 레코드 324,444개(prefab 수 가중)입니다.
 
 **교차 레코드** (✔ = 지도 전체에서 예외 없음, △ = 추정)
 
@@ -449,6 +450,53 @@ prefab 서술자(`.ppd`, TruckLib.Models 0.4.2)의 교차 레코드(`Intersectio
 **교통 규칙** (`TrafficRule`, 곡선의 97%는 빈 값): `lane_add_o`(바깥 차로 추가, 3,268), `cross_end`(교차로 끝: 제한속도·우선권 초기화, 2,716), `lane_join`(차로 합류, 1,594), `lane_split`(차로 분리, 1,367), `cross_line`(정지선, 851), `no_escort`(폐기, 691), `limit_30`·`limit_80`·`limit_20`·`limit_8`·`limit_end`(제한속도), `escort_only`·`toll_small`·`no_trucks`·`buses_only`·`trucks_only`·`tr_bus_only`·`road_tram`·`rail_tram`·`no_trams`·`road`(접근 규칙), `physics`, `speed_bump_s`, `border_truck`. 정의는 `/def/world/traffic_rules.sii`이고 `--junction-stats`가 함께 냅니다. 양보·정지 규칙 토큰은 곡선에 없습니다(양보는 우선권 값, 정지 표지판은 지도 표지판 item뿐).
 
 **그 밖**: `LowProbability`(곡선 6,682개)는 AI가 드물게 고르는 곡선(2차로 주도로에서 1차로 옆길로 꺾는 경로 등), `LimitDisplacement`(11,142개)는 △ AI 횡 이동 제한으로 보이나 확인하지 않았습니다.
+
+## 교차로·충돌 event (P2-5b, 2026-12-01)
+
+차로 파일과 옆 차로 파일(`.left`·`.right`)의 `events`에 `junction`과 `conflict`를 더합니다. 형식은 [docs/39](../../docs/39_junction_conflicts.md)의 계약 C3입니다. 칸 이름과 뜻은 거기 있고 여기서는 되풀이하지 않습니다. 코드는 `JunctionEvents.cs`입니다. `Program.cs`에는 walker가 prefab을 지날 때 부르는 호출과 `RollingLane`의 보관·정리·쓰기만 더했습니다. 다른 event와 필드는 바뀌지 않습니다.
+
+- `junction`은 경로가 내비 곡선으로 지나는 prefab마다 하나입니다. 고속도로의 차로 분리 조각처럼 교차로가 아닌 prefab도 들어갑니다(그런 곳은 대개 `priority` 0이고 `conflict`가 없음).
+- `conflict`는 경로 곡선에 레코드가 있는 교차(종류 0 → `cross`), 합쳐짐(2 → `merge`), 종류 4(→ `cross_same_flow`) 묶음마다 하나입니다. 갈라짐(1)과 그 밖의 종류는 내지 않습니다. `others`가 비면 내지 않습니다.
+- follow에서는 버린 점보다 앞의 event를 다른 event처럼 버립니다. 단, 경로가 아직 안에 있는 교차로(`s_end`가 첫 점보다 뒤)는 `junction`과 그 `conflict`를 모두 남깁니다.
+
+**계약이 정하지 않은 곳에서 고른 규칙**
+
+- **우리 흐름**: 진입 node의 진입 곡선 중 경로의 진입 곡선 시작점에서 1 m 안에서 시작하는 곡선들(소형차 전용 곡선 포함)이 우리 진입 차로입니다. `others`에서는 이 진입 곡선들에서만 `NextLines`로 닿는 곡선을 뺍니다. 다른 진입 곡선에서도 닿는 곡선은 다른 교통이 오므로 남깁니다. 경로가 prefab 안에서 시작하면 시작 곡선에 닿는 진입 곡선 전부를 우리 진입 차로로 보고, 시작점보다 뒤의 레코드는 내지 않습니다.
+- **충돌 지점**: 레코드의 `Position`은 서술자 `Length` 기준 미터입니다. 그런데 Hermite 표본의 호 길이가 `Length`보다 긴 곡선이 많아서, 그대로 미터로 읽으면 한 묶음의 두 점이 1.3 m까지 벌어졌습니다(`un_cross_1-1_t_1-1` 합쳐짐 1.14 m). 그래서 `Position / Length`를 표본 호 길이의 같은 비율로 읽습니다. 이렇게 읽으면 합쳐짐 묶음의 두 점은 0.005 m 안입니다. 교차와 종류 4는 그래도 0.8 m까지 떨어져서(`un_*` 교차로 3곳), 레코드 점 4 m 안에서 두 곡선의 실제 교점(0.1 m 표본 선분의 교차)을 찾아 씁니다. 교점이 없으면 레코드 점을 씁니다. `s`는 우리 곡선의 그 점을 경로 점(합류 단차 흡수 뒤)에 투영한 거리입니다.
+- **`approach`**: 상대 곡선의 충돌 지점에서 곡선을 거꾸로 따라갑니다. 앞 곡선(`PreviousLines`)이 여럿이면 우리 흐름이 아닌 곡선을 먼저 보고, 그중 이음에서 방향이 가장 곧게 이어지는 곡선을 고릅니다. 진입 곡선에 닿으면 그 node 너머 item으로 갑니다. 도로면 그 node에서 끝나는 같은 방향 차로 중 끝점이 진입 곡선 시작점에서 가장 가까운 차로입니다(1 m 안). 앞 도로가 여러 차로여도 그 곡선으로 이어지는 차로 하나입니다. 그 뒤로도 도로는 같은 규칙으로, prefab은 끝점이 1 m 안인 출구 곡선에서 가장 곧은 앞 곡선으로 80 m까지 갑니다. 점은 충돌 지점부터 거꾸로 3 m마다 보간하고(마지막 구간은 0.3 m를 넘을 때만), 충돌 지점을 향하는 순서로 씁니다. 1 m 안 차로가 없거나, 길이 끝나거나(node 너머 item 없음), 차로 없는 look, 곡선 없는 prefab이면 거기서 짧게 끝납니다.
+- **`in_prefab_m`**: 상대 곡선의 충돌 지점까지 거리와, 거꾸로 따라간 앞 곡선들의 서술자 `Length` 합(진입 곡선까지)입니다. 80 m를 넘어도 끝까지 셉니다. 회전교차로 원 위의 곡선은 원을 거꾸로 돌다가 다른 진입 곡선에 닿으므로 `approach`보다 길 수 있습니다(`un_round_1-1_x_1-1_40m` 119.6 m).
+- **`signal`**: 상대 곡선부터 같은 prefab의 진입 곡선까지 위 순서로 따라가며 처음 만나는, 해석 형식이 신호등(`TrafficLight`, `TrafficLightMinor`, `TrafficLightMajor`, `TrafficLightBlockable`)인 semaphore의 `{"prefab", "semaphore"}`입니다. 칸을 찾지 못한 `UseProfile`은 신호등으로 보지 않습니다(차로의 `traffic_light` event와 다름).
+- 경로가 prefab 안에서 끝나 그 뒤 점이 아직 없으면, 그 prefab의 `junction`은 내고 마지막 점보다 뒤의 `conflict`는 경로가 이어질 때 냅니다.
+- 숫자는 소수 둘째 자리(`turn_deg`는 첫째)로 씁니다.
+
+**자체 점검**(`--junction-selftest`, 게임 불필요, 약 40 s)
+
+```powershell
+research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --junction-selftest [--out <차로 파일 폴더>]
+```
+
+작업 폴더(프로젝트 루트)의 `bridge/recordings/gt-path/offline/snap-*.json`, `offline/v2/cases4/snap-*.json`(`--snapshot-dir`로 변경)과 지도 위치 7곳(도시 출발 `--from -29944.2,-35825.3,181.6`, 아래 예의 양보 T자 두 방향, 회전교차로 두 곳, 가속 차로, 정지선 곡선이 있는 `at_r1_turn_x_r1_t`)에서 3 km(`--distance-m`) 차로를 만들고 다음을 봅니다.
+
+- `approach` 마지막 점이 경로의 `s` 점에서 교차·종류 4는 0.5 m, 합쳐짐은 1 m 안. 연속 점 간격 4 m 이하. 끝 방향이 교차는 경로와 5–175°, 합쳐짐은 45° 안. `approach_m`이 점 간격 합과 같고 80 m 이하, `in_prefab_m` > 0.
+- `conflict`가 같은 prefab `junction`의 `s`–`s_end` 안. 경로의 `s` 점이 우리 곡선의 충돌 지점에서 0.5 m 안. `own_priority`가 그 경로 곡선의 `PriorityModifier`. `priority`가 경로 곡선의 0 아닌 첫 값. 방향지시등 구간과 정지선이 그 `junction` 안.
+- 정리: 경로가 안에 있는 교차로 가운데에서 `Trim`하면 `junction`과 `conflict`가 남고, `s_end` 뒤로 `Trim`하면 빠짐.
+
+✔ 2026-12-01 결과: 차로 35개, `junction` 220, `conflict` 262(교차 142, 합쳐짐 116, 종류 4 4), `others` 279(신호 163), 방향지시등 구간 35, 정지선 1, 정리 검사 26, 실패 0. 마지막 점 거리 최대 교차 0.029 m, 합쳐짐 0.005 m. 점 간격 최대 3 m. 끝 방향은 교차 최소 29.4°, 합쳐짐 최대 29.5°. 80 m 전에 끝난 `approach`는 36개입니다(길 끝 22: 다른 item이 붙지 않은 교차로 갈래, 곡선 없는 prefab 12, 차로 없는 look 2). 경로 끝(3 km) 너머라 쓰지 않은 `conflict`가 4개입니다. `--route-selftest`(11항목)와 `--game-route-selftest`도 통과했습니다.
+
+✔ follow 재생(`--follow --snapshot -`, 가상 트럭이 25 m씩 2.5 km, `snap-a`·`v2/cases4/snap-north-un22`·`snap-un11min-fwd`): 첫 점보다 `s_end`가 앞인 `junction`은 없었고, 경로가 안에 있는 교차로의 `junction`이 첫 점보다 앞의 `s`로 남은 파일이 각 재생에 있었습니다. 옆 차로 파일에도 `junction`이 나왔습니다(`snap-a`에서 11번).
+
+✔ 커밋된 빌드(cf1665a)와 비교(한 번 실행 3 km, `snap-a/e/f`, `v2/cases4` 24개, `--from` 3곳(도시, 가속 차로, 프랑스 진입로 합류) 모두 30개): `points`, `end_reason`, 최상위 필드, 기존 형식 event가 모두 같았습니다. 다른 것은 더해진 `junction` 195개와 `conflict` 226개뿐입니다. 한 번 실행 시간은 도시 3 km에서 두 빌드 모두 4.3–4.6 s였습니다.
+
+**크기**: 상대 흐름 하나가 점 28개라 약 0.7 KB입니다. 프랑스 도시 3 km(prefab 25, `conflict` 43)는 69.8 → 109.4 KB(+39.6 KB, 1 km당 약 13 KB), 북유럽 일반도로(`snap-un11min-fwd`, `conflict` 24)는 25.8 → 46.6 KB였습니다. 고속도로는 1–3 KB 늘었습니다. follow 파일(앞 1 km, 뒤 300 m)은 도시에서 약 15–20 KB 늘어나는 셈입니다.
+
+**예** (`--from`, 한 번 실행)
+
+- 도시 신호 T자 `57be2c3c76b0001`(`fr_r1_x_r1_t_narrow_tmpl`, (-29955, -35826)), 도시 출발에서 부도로 우회전: `junction` s 10.83–37.36, `turn_deg` -90, `priority` 5, 오른쪽 등 22.43–34.45. `conflict`는 합쳐짐 하나(s 34.45, 반경 10.9, `own_priority` 5)이고 상대는 주도로 직진 곡선 19(우선권 12, `signal` 번호 1 = `TrafficLightMajor`, `approach` 79.9 m, `in_prefab_m` 33.1)입니다. 우회전은 다른 흐름과 교차하지 않습니다. 같은 접근로의 좌회전(`--from -29959.9,-35826.0,184`, 곡선 12→17→5→8)은 `priority` 4, `turn_deg` 88.6이고 교차 둘과 합쳐짐 하나입니다. s 9.72 교차의 상대는 주도로 좌회전 곡선 4(10, 번호 3), s 11.89 교차는 주도로 직진 곡선 19(12, 번호 1), s 27.43 합쳐짐은 반대쪽 주도로 직진 곡선 2(12, 번호 3)입니다.
+- 도시 신호 2+1 T자 `4ba11321f870001`(`fr_r2_x_r1_t_narrow_tmpl`, (-29980, -35572), 같은 경로 s 281.2): 부도로(`TrafficLightMinor` 번호 0) 우회전, `priority` 5, 오른쪽 등 294.01–304.99. 합쳐짐 s 304.99(반경 11.3)의 상대는 곡선 6(12, 번호 1, `approach` 80 m, `in_prefab_m` 34.1)입니다.
+- 양보 T자 `2f99e818098718a1`(`fr_r1_narrow_x_r1_t_enter_tmpl`, 신호 없음): 부도로 우회전(`--from -6948.5,-43693.3,79.8`)은 `priority` 5, 합쳐짐 s 8.23 하나(상대 주도로 직진 곡선 18, 12)입니다. 좌회전(`--from -6948.3,-43690.6,95`)은 `priority` 4, `turn_deg` 78.4이고 교차 s 2.96(주도로 직진 18, 12), 교차 s 4.41(주도로 좌회전 16, 10), 합쳐짐 s 14.35(주도로 직진 2, 12)입니다. `signal`은 모두 `null`입니다.
+- 회전교차로 진입 `2f99e818294720b9`(`fr_r1_x_r1_sw_round_narrow_tmpl`, `--from -7181.53,-44998.55,52.2`, 직진 통과): `priority` 6, 오른쪽 등은 나가는 곡선(60.02–80.39)에만 있습니다. 진입 합쳐짐 s 31.03(`own_priority` 6, 반경 7.4)의 상대는 원 곡선 13(12, `in_prefab_m` 48.7)이고, 원 위에서 다음 진입이 들어오는 합쳐짐 s 51.9(`own_priority` 12)의 상대는 진입 곡선 21(6)입니다. `53191d572ca70067`(`un_round_1-1_x_1-1_40m`, `--from 1288.1,31399.1,-154.2`)도 같은 모양입니다: 진입 합쳐짐 s 57.59(6 대 원 곡선 12, `in_prefab_m` 119.6), 원 위 합쳐짐 s 80.89(12 대 진입 곡선 24의 6).
+- 고속도로 가속 차로 `4e20e1641acf1cc0`(`ger_hw3-hw3_exit_tmpl`, `--from -11777.6,994.1,-5.93`): `junction` s 75.66–134.90, `turn_deg` 0, `priority` 6, 왼쪽 등 92.43–132.72. 합쳐짐 s 132.72(반경 39.3, `own_priority` 6)의 상대는 본선 곡선 5(12, `approach` 80 m, `in_prefab_m` 56.8)입니다. 기존 `lane_end`(s 123.79, `left`)와 같은 곳입니다. planner는 `turn_deg` ±20° 안의 합쳐짐이라 이것을 양보 판단에서 뺍니다(docs/39).
+- 정지선(`cross_line`): `42bf29dc354f7461`(`at_r1_turn_x_r1_t_tmpl`, `--from 9630.93,-15884.71,13.9`) 우회전에서 `stop_line_s` 15.61입니다(`junction`과 신호 event는 s 15.0). 저장 snapshot 경로에는 `cross_line` 곡선이 없었습니다(지도 전체 851 곡선).
 
 ## 한계·미검증
 
