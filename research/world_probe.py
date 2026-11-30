@@ -24,6 +24,13 @@ the traffic manager is found by any candidate.
   py -3 research/world_probe.py --static-only          # game-free: build + pattern candidates of the exe on disk
   py -3 research/world_probe.py --once                 # one JSON document
   py -3 research/world_probe.py --watch 60 --hz 10     # semaphores only, JSONL + transition summary
+  py -3 research/world_probe.py --once --paths [--vehicles 12]
+        # path items and path rules of the nearest AI vehicles (and of the player's objects when
+        # they hold plausible lists at the same offsets): raw bytes and a per-word classification
+  py -3 research/world_probe.py --watch-raw 60 --hz 10 [--vehicles 12] [--max-mb 64]
+        # the same vehicles every sample: object bytes [0, 0x600), rule objects' first 0xA0 bytes,
+        # pose, speed, acceleration; gzip JSONL, first sample whole then changed ranges only.
+        # research/ai_intent_analysis.py reads it (turn signal / brake light candidates, path window)
   [--pid N] [--out DIR]   (default DIR research/live/<YYYY-MM-DD>-world-probe/, git-ignored)
 
 Paths walked (ETS2LA plugin @3b01d90b5be2, src/processing/traffic.cpp, layouts for 1.60):
@@ -84,6 +91,7 @@ not printable), never as silently printed values.
 import argparse
 import ctypes as C
 from datetime import datetime, timezone
+import gzip
 import hashlib
 import json
 import math
@@ -236,7 +244,9 @@ LIMITS = {"nearby_items": 2048, "semaphores_per_prefab": 64, "spawned": 256, "tr
           "player_vehicles": 8, "trailers": 4, "string": 128, "list_walk": 256, "path_rule_vehicles": 8,
           "errors": 1000, "array_capacity": 1 << 20, "list_size": 1 << 20, "samples": 16, "item_samples": 64,
           "array_check": 16, "search_window": 0x80, "watch_semaphores": 64, "watch_actor_bytes": 0x1F0,
-          "watch_rule_bytes": 0xC0}
+          "watch_rule_bytes": 0xC0, "paths_vehicles": 12, "paths_list": 256, "path_item_bytes": 0x80,
+          "path_rule_bytes": 0xA0, "rule_holder_bytes": 0x40, "raw_object_bytes": 0x600, "raw_max_mb": 64}
+KDOP_ITEM_TYPES = {3: "road", 4: "prefab"}
 
 # ETS2LA patterns (src/patterns.win32.hpp). Every decoded value is a candidate.
 PATTERNS = {
@@ -1532,15 +1542,7 @@ class Probe:
             histogram["vehicles_sampled"] += 1
             address = int(vehicle["address"], 16)
             for item in self.list_items(address + self.off("active_actor_path_rules"), LIMITS["list_walk"], "path_rules"):
-                kind, via = None, None
-                if self.valid_object(item):
-                    for offset in LAYOUT["path_rule_object_candidates"]:
-                        target = item if offset == 0 else self._quiet_ptr(item + offset)
-                        if target and self.valid_object(target):
-                            kind = self.traffic_type(target, "path rule", report=False)
-                            if kind is not None:
-                                via = f"+{offset:#x}"
-                                break
+                _, kind, via = self.rule_target(item)
                 if kind is None:
                     histogram["path_rules_unclassified"] += 1
                     continue
@@ -1550,6 +1552,237 @@ class Probe:
             self.error(None, "path_rules", f"{histogram['path_rules_unclassified']} list items not classified "
                        "(path_rule_t layout unknown; see path_rule_object_candidates)")
         return histogram
+
+    def rule_target(self, item):
+        """(object, traffic type, via) of one path_rules list item: the item itself when it is a
+        traffic object, else the first member at path_rule_object_candidates that is one;
+        (None, None, None) when nothing classifies."""
+        if self.valid_object(item):
+            for offset in LAYOUT["path_rule_object_candidates"]:
+                target = item if offset == 0 else self._quiet_ptr(item + offset)
+                if target and self.valid_object(target):
+                    kind = self.traffic_type(target, "path rule", report=False)
+                    if kind is not None:
+                        return target, kind, f"+{offset:#x}"
+        return None, None, None
+
+    # -- path items and path rules (--paths) ------------------------------------------------
+    def _half(self, raw):
+        """One 4-byte half of a scalar word: float when plausible, small integer, else hex."""
+        f = struct.unpack("<f", raw)[0]
+        i = struct.unpack("<i", raw)[0]
+        if plausible_float(f, 1e7, 1e-3):
+            return {"f32": num(f)}
+        if -0x10000 <= i <= 0x10000:
+            return {"int": i}
+        return {"hex": hx(struct.unpack("<I", raw)[0])}
+
+    def describe_word(self, offset, raw, nearby=frozenset()):
+        """Classification of one 8-byte word: zero; pointer into the image (RVA); pointer to a
+        readable heap object (its vtable RVA, traffic type, and kdop map item fields when it looks
+        like one: item type byte and uid, "nearby" when the controller's nearby item array holds
+        it); else two 4-byte halves (float / small integer / hex) and a plausible double."""
+        value = struct.unpack("<Q", raw)[0]
+        word = {"off": hx(offset), "u64": f"{value:#018x}"}
+        if value == 0:
+            word["kind"] = "zero"
+            return word
+        if self.in_image(value):
+            word["kind"], word["rva"] = "image", hx(value - self.m.base)
+            return word
+        if USER_MIN <= value < USER_MAX and value % 4 == 0 and self._quiet(value, 8) is not None:
+            word["kind"] = "heap" if value % 8 == 0 else "heap_unaligned"
+            vtable = self._quiet_ptr(value)
+            if vtable is not None and self.in_image(vtable):
+                word["vtable_rva"] = hx(vtable - self.m.base)
+                kind = self.typed(value)
+                if kind is not None:
+                    word["traffic_type"] = f"{kind:#x} {type_name(kind)}"
+                kind_at, uid_at = self.off("kdop_item_type"), self.off("kdop_item_uid")
+                item_type = self._quiet(value + kind_at, 1) if kind_at is not None else None
+                uid = self._quiet_ptr(value + uid_at) if uid_at is not None else None
+                if item_type is not None and 0 < item_type[0] < 64 and uid:
+                    word["kdop_like"] = {"item_type": item_type[0], "item_type_name": KDOP_ITEM_TYPES.get(item_type[0]),
+                                         "uid": f"{uid:016x}", "nearby": value in nearby}
+            if value in nearby:
+                word["nearby_kdop_item"] = True
+            return word
+        word["kind"] = "scalar"
+        word["lo"], word["hi"] = self._half(raw[:4]), self._half(raw[4:])
+        d = struct.unpack("<d", raw)[0]
+        if plausible_float(d, 1e9, 1e-3):
+            word["f64"] = num(d)
+        return word
+
+    def describe_block(self, address, size, what, nearby=frozenset()):
+        """First size bytes of an object as hex plus describe_word for every 8-byte word."""
+        out = {"address": hx(address)}
+        if not address or not self.valid_object(address):
+            out["error"] = "not a valid object address"
+            return out
+        raw = self._quiet(address, size)
+        if raw is None:
+            raw = self._quiet(address, 0x20)  # a short object: keep what reads
+            if raw is None:
+                out["error"] = f"{what}: {size:#x} bytes unreadable"
+                return out
+            out["note"] = f"only {len(raw):#x} of {size:#x} bytes readable"
+        out["hex"] = raw.hex()
+        out["words"] = [self.describe_word(i, raw[i:i + 8], nearby) for i in range(0, len(raw) - 7, 8)]
+        return out
+
+    def nearby_item_set(self):
+        """Addresses in the controller's nearby kdop item array (quiet; empty when unknown)."""
+        ctrl, at = self.root("controller"), self.off("nearby_items")
+        header = self._array_header(ctrl + at) if ctrl and at is not None else None
+        if not header or not header[1]:
+            return frozenset()
+        raw = self._quiet(header[0], min(header[1], LIMITS["nearby_items"]) * 8) or b""
+        return frozenset(p for p in struct.unpack(f"<{len(raw) // 8}Q", raw) if p)
+
+    def lists_plausible(self, obj):
+        """{path_items: bool, path_rules: bool}: a list_dyn header at the AI vehicle offsets."""
+        out = {}
+        for key, field in (("path_items", "active_actor_path_items"), ("path_rules", "active_actor_path_rules")):
+            at = self.off(field)
+            out[key] = at is not None and self._list_header(obj + at) is not None
+        return out
+
+    def path_dump(self, obj, nearby, which=("path_items", "path_rules")):
+        out = {}
+        for key, field in (("path_items", "active_actor_path_items"), ("path_rules", "active_actor_path_rules")):
+            if key not in which:
+                continue
+            at = self.off(field)
+            if at is None:
+                out[key] = {"skipped": field + " not found"}
+                continue
+            head = self._quiet(obj + at, 0x40)
+            header = self.list_size(obj + at, key)
+            items = self.list_items(obj + at, LIMITS["paths_list"], key) if header else []
+            entry = {"offset": hx(at), "header_hex": head.hex() if head else None,
+                     "size": header["size"] if header else None, "walked": len(items)}
+            if header and header["size"] > len(items):
+                entry["note"] = f"walked {len(items)} of {header['size']} (limit {LIMITS['paths_list']} or list end)"
+            entries = []
+            for i, item in enumerate(items):
+                if key == "path_items":
+                    entries.append(dict(index=i, **self.describe_block(item, LIMITS["path_item_bytes"], "path item",
+                                                                       nearby)))
+                    continue
+                target, kind, via = self.rule_target(item)
+                rule = {"index": i, "item": hx(item), "via": via, "rule_type": hx(kind), "rule_type_name": type_name(kind)}
+                if target:
+                    rule["object"] = self.describe_block(target, LIMITS["path_rule_bytes"], "path rule", nearby)
+                if via != "+0x0":
+                    rule["holder"] = self.describe_block(item, LIMITS["rule_holder_bytes"], "path rule holder", nearby)
+                entries.append(rule)
+            entry["entries"] = entries
+            out[key] = entry
+        return out
+
+    def player_objects(self, manager):
+        """[(role, address)]: the manager's player traffic objects (type 2) and the core's ego actor."""
+        found = []
+        if manager:
+            for p in self._typed_entries(manager, "manager_player_vehicles", 8, (2,), LIMITS["player_vehicles"]):
+                found.append(("player_traffic_object", p))
+        ctrl = self.root("controller")
+        if ctrl and self.off("player_offset") is not None:
+            actor = self._quiet_obj(ctrl + self.off("player_offset"))
+            if actor:
+                found.append(("player_actor", actor))
+        return found
+
+    def path_targets(self, count):
+        """(player position, the nearest `count` AI vehicles as vehicle() dicts, player objects)."""
+        self.prepare()
+        manager = self.root("traffic_manager")
+        player = self.player_position(manager, [])
+        vehicles = self.vehicles(manager) if manager else []
+        for v in vehicles:
+            v["distance_m"] = distance(v.get("placement"), player)
+        ai = sorted((v for v in vehicles if v.get("traffic_type") == 1), key=by_distance)[:count]
+        return player, ai, self.player_objects(manager)
+
+    def paths(self, count=LIMITS["paths_vehicles"]):
+        """--paths document: every path item's and path rule's bytes with a per-word classification,
+        for the nearest AI vehicles and for player objects with plausible lists."""
+        player, ai, players = self.path_targets(count)
+        nearby = self.nearby_item_set()
+        keys = ("address", "traffic_type_name", "vtable_rva", "vehicle_id_name", "vehicle_type_name", "distance_m",
+                "placement", "physics", "speed_mps", "acceleration_mps2", "path_items_size", "path_rules_size")
+        vehicles = [dict({k: v.get(k) for k in keys}, **self.path_dump(int(v["address"], 16), nearby)) for v in ai]
+        own = []
+        for role, obj in players:
+            plausible = self.lists_plausible(obj)
+            entry = {"role": role, "address": hx(obj), "lists_plausible": plausible}
+            if role == "player_traffic_object":
+                entry["placement"] = self.placement(obj, "player vehicle")
+            dumped = [k for k, ok in plausible.items() if ok]
+            if dumped:
+                entry.update(self.path_dump(obj, nearby, dumped))
+            missing = [k for k, ok in plausible.items() if not ok]
+            if missing:
+                entry["note"] = f"no plausible list_dyn header for {', '.join(missing)} at the AI vehicle offsets"
+            own.append(entry)
+        return {"player": player, "nearby_items": len(nearby), "vehicles": vehicles, "player_objects": own,
+                "bytes": {"path_item": hx(LIMITS["path_item_bytes"]), "path_rule": hx(LIMITS["path_rule_bytes"]),
+                          "rule_holder": hx(LIMITS["rule_holder_bytes"])},
+                "search": self.search_report(), "layout_used": self.layout_used(),
+                "errors": self.errors, "errors_dropped": self.dropped_errors}
+
+    # -- raw watch (--watch-raw) --------------------------------------------------------------
+    def present_objects(self):
+        """Addresses still in the spawned arrays, the player array and the ego actor slot (quiet)."""
+        found = set()
+        manager = self.root("traffic_manager")
+        for name, stride in (("spawned_1", 16), ("spawned_2", 16), ("manager_player_vehicles", 8)):
+            at = self.off(name)
+            header = self._array_header(manager + at) if manager and at is not None else None
+            if header and header[1]:
+                raw = self._quiet(header[0], min(header[1], LIMITS["spawned"]) * stride) or b""
+                found.update(struct.unpack_from("<Q", raw, i)[0] for i in range(0, len(raw), stride))
+        ctrl = self.root("controller")
+        if ctrl and self.off("player_offset") is not None:
+            actor = self._quiet_obj(ctrl + self.off("player_offset"))
+            if actor:
+                found.add(actor)
+        found.discard(0)
+        return found
+
+    def raw_vehicle(self, address, known_items=frozenset(), physics=True):
+        """One raw sample of a vehicle: object bytes [0, raw_object_bytes), pose, speed and
+        acceleration, the path item addresses (with the first path_item_bytes of items not in
+        known_items), and the path rules as (object address, type, first path_rule_bytes)."""
+        out = {"obj": self._quiet(address, LIMITS["raw_object_bytes"]), "pose": None, "speed": None, "accel": None}
+        if out["obj"] is None:
+            out["obj_error"] = f"{LIMITS['raw_object_bytes']:#x} bytes unreadable"
+        at = self.off("actor_placement")
+        raw = self._quiet(address + at, 0x20) if at is not None else None
+        if raw is not None:
+            p = decode_placement(raw, 0)
+            if all(math.isfinite(v) for v in p["world_xyz"] + p["quaternion_wxyz"]):
+                out["pose"] = {"xyz": [round(v, 4) for v in p["world_xyz"]],
+                               "q": [round(v, 6) for v in p["quaternion_wxyz"]]}
+        if physics:
+            phys = self._field_obj(address, "physics")
+            if phys:
+                for key, field in (("speed", "speed"), ("accel", "physics_acceleration")):
+                    if self.off(field) is not None:
+                        value = self._quiet_f32(phys + self.off(field))
+                        out[key] = value if value is not None and math.isfinite(value) else None
+        items, rules = [], []
+        if self.off("active_actor_path_items") is not None:
+            items = self.list_items(address + self.off("active_actor_path_items"), LIMITS["paths_list"], "path_items")
+        out["items"] = items
+        out["item_bytes"] = {i: self._quiet(i, LIMITS["path_item_bytes"]) for i in items if i not in known_items}
+        if self.off("active_actor_path_rules") is not None:
+            for item in self.list_items(address + self.off("active_actor_path_rules"), LIMITS["paths_list"], "path_rules"):
+                target, kind, _ = self.rule_target(item)
+                rules.append((target or item, kind, self._quiet(target or item, LIMITS["path_rule_bytes"])))
+        out["rules"] = rules
+        return out
 
     # -- documents ------------------------------------------------------------------------
     def semaphores(self):
@@ -1657,6 +1890,254 @@ def summarize_watch(samples):
                             "changed_words": {part: dict(sorted(w.items(), key=lambda kv: int(kv[0], 16)))
                                               for part, w in words.items()}}
     return summary
+
+
+# -- raw watch file (--watch-raw) ------------------------------------------------------------
+# gzip JSONL. Lines: {"type": "metadata", ...}; {"type": "sample", "t", "vehicles": {key: v}};
+# {"type": "end", "samples", "capped", "stopped", ...}. v holds, each only when present/changed:
+#   "gone": true (once; the vehicle left the spawned arrays or changed type; never sampled again)
+#   "obj": {"full": hex} | {"diff": [[offset, hex], ...]} (against the previous sample) | {"error": ...}
+#   "pose": {"xyz": world, "q": wxyz}, "speed", "accel"
+#   "items": [path item address, ...] (when the list changed), "new_items": {address: first 0x80 bytes hex}
+#   "rules": [rule object address, ...] (when the order changed),
+#   "rule_data": {address: {"full"|"diff"|"error", "type" (with "full")}} (against that rule's last bytes)
+RAW_FORMAT = "world_probe watch-raw 1"
+
+
+def diff_ranges(previous, current, word=4):
+    """[[offset, hex], ...] of the changed word-aligned ranges (runs one unchanged word apart merge)."""
+    changed = [i for i in range(0, len(current), word) if previous[i:i + word] != current[i:i + word]]
+    ranges = []
+    for i in changed:
+        if ranges and i - ranges[-1][1] <= word:
+            ranges[-1][1] = i + word
+        else:
+            ranges.append([i, i + word])
+    return [[start, current[start:end].hex()] for start, end in ranges]
+
+
+def apply_blob(previous, blob):
+    """Bytes after one "full"/"diff"/"error" record (None after an error)."""
+    if "full" in blob:
+        return bytes.fromhex(blob["full"])
+    if "diff" in blob and previous is not None:
+        data = bytearray(previous)
+        for offset, text in blob["diff"]:
+            chunk = bytes.fromhex(text)
+            data[offset:offset + len(chunk)] = chunk
+        return bytes(data)
+    return None
+
+
+class RawWatchWriter:
+    """Writes the --watch-raw file to a text stream. Every sample record is refused once the
+    written text would pass max_bytes (uncompressed): the run stops there and "end" says so."""
+
+    def __init__(self, stream, max_bytes):
+        self.stream, self.max_bytes = stream, max_bytes
+        self.written, self.samples, self.capped = 0, 0, False
+        self.last, self.items, self.rule_order, self.known_items, self.gone = {}, {}, {}, {}, set()
+
+    def _emit(self, record, force=False):
+        line = json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
+        if not force and self.written + len(line) > self.max_bytes:
+            self.capped = True
+            return False
+        self.stream.write(line)
+        self.written += len(line)
+        return True
+
+    def header(self, meta):
+        self._emit({"type": "metadata", "format": RAW_FORMAT, **meta}, force=True)
+
+    def _blob(self, key, data):
+        previous = self.last.get(key)
+        self.last[key] = data
+        if previous is None or len(previous) != len(data):
+            return {"full": data.hex()}
+        diff = diff_ranges(previous, data)
+        return {"diff": diff} if diff else None
+
+    def known(self, key):
+        return self.known_items.setdefault(key, set())
+
+    def sample(self, t, vehicles, errors=None):
+        """vehicles: {key: Probe.raw_vehicle(...) or None when gone}. False when the cap stops the run."""
+        record = {}
+        for key, raw in vehicles.items():
+            if key in self.gone:
+                continue
+            if raw is None:
+                self.gone.add(key)
+                record[key] = {"gone": True}
+                continue
+            v = {}
+            if raw.get("obj") is not None:
+                blob = self._blob((key, "obj"), raw["obj"])
+                if blob:
+                    v["obj"] = blob
+            else:
+                self.last.pop((key, "obj"), None)
+                v["obj"] = {"error": raw.get("obj_error", "unreadable")}
+            if raw.get("pose"):
+                v["pose"] = raw["pose"]
+            for name in ("speed", "accel"):
+                if raw.get(name) is not None:
+                    v[name] = round(raw[name], 5)
+            items = tuple(raw.get("items", ()))
+            if items != self.items.get(key):
+                v["items"] = [hex(i) for i in items]
+                self.items[key] = items
+            known = self.known(key)
+            new = {hex(a): b.hex() for a, b in (raw.get("item_bytes") or {}).items() if b is not None and a not in known}
+            if new:
+                v["new_items"] = new
+                known.update(int(a, 16) for a in new)
+            rules = raw.get("rules", [])
+            order = tuple(a for a, _, _ in rules)
+            if order != self.rule_order.get(key):
+                v["rules"] = [hex(a) for a in order]
+                self.rule_order[key] = order
+            data = {}
+            for address, kind, raw_bytes in rules:
+                if raw_bytes is None:
+                    self.last.pop((key, "rule", address), None)
+                    data[hex(address)] = {"error": "unreadable"}
+                    continue
+                blob = self._blob((key, "rule", address), raw_bytes)
+                if blob:
+                    if "full" in blob:
+                        blob["type"] = kind
+                    data[hex(address)] = blob
+            if data:
+                v["rule_data"] = data
+            record[key] = v
+        line = {"type": "sample", "t": round(t, 4), "vehicles": record}
+        if errors:
+            line["errors"] = errors
+        if not self._emit(line):
+            return False
+        self.samples += 1
+        return True
+
+    def end(self, extra=None):
+        self._emit({"type": "end", "samples": self.samples, "capped": self.capped, "bytes_uncompressed": self.written,
+                    **(extra or {})}, force=True)
+
+
+def read_raw_watch(path):
+    """Rebuilds every sample of a --watch-raw file. Returns {"metadata", "samples", "end", "vehicles",
+    "notes"}: samples are [{"t", "vehicles": {key: {"gone": True} | {"obj": bytes|None, "pose",
+    "speed", "accel", "items": [int], "rules": [int], "rule_bytes": {int: bytes|None}}}}];
+    vehicles[key] = {"rule_types": {int: type}, "item_bytes": {int: bytes}}. A cut-off file (the
+    run was killed) keeps the samples read so far and says so in notes."""
+    opener = gzip.open if str(path).endswith(".gz") else open
+    meta, end, samples, notes, state = None, None, [], [], {}
+    try:
+        with opener(path, "rt", encoding="utf-8") as stream:
+            for number, line in enumerate(stream, 1):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    notes.append(f"line {number} is not JSON (file cut off?); stopped there")
+                    break
+                kind = record.get("type")
+                if kind == "metadata":
+                    meta = record
+                elif kind == "end":
+                    end = record
+                elif kind == "sample":
+                    snapshot = {}
+                    for key, v in record["vehicles"].items():
+                        s = state.setdefault(key, {"obj": None, "items": [], "rules": [], "rule_bytes": {},
+                                                   "rule_types": {}, "item_bytes": {}, "gone": False})
+                        if v.get("gone"):
+                            s["gone"] = True
+                            continue
+                        if "obj" in v:
+                            s["obj"] = apply_blob(s["obj"], v["obj"])
+                        if "items" in v:
+                            s["items"] = [int(a, 16) for a in v["items"]]
+                        for a, text in v.get("new_items", {}).items():
+                            s["item_bytes"][int(a, 16)] = bytes.fromhex(text)
+                        if "rules" in v:
+                            s["rules"] = [int(a, 16) for a in v["rules"]]
+                        for a, blob in v.get("rule_data", {}).items():
+                            address = int(a, 16)
+                            s["rule_bytes"][address] = apply_blob(s["rule_bytes"].get(address), blob)
+                            if "type" in blob:
+                                s["rule_types"][address] = blob["type"]
+                        snapshot[key] = {"obj": s["obj"], "pose": v.get("pose"), "speed": v.get("speed"),
+                                         "accel": v.get("accel"), "items": s["items"], "rules": s["rules"],
+                                         "rule_bytes": {a: s["rule_bytes"].get(a) for a in s["rules"]}}
+                    for key, s in state.items():
+                        if s["gone"]:
+                            snapshot[key] = {"gone": True}
+                    samples.append({"t": record["t"], "vehicles": snapshot})
+    except (EOFError, OSError) as exc:
+        notes.append(f"read stopped: {exc} (file cut off?)")
+    if end is None:
+        notes.append("no end record (run interrupted or file cut off)")
+    return {"metadata": meta, "samples": samples, "end": end, "notes": notes,
+            "vehicles": {k: {"rule_types": s["rule_types"], "item_bytes": s["item_bytes"]} for k, s in state.items()}}
+
+
+def watch_raw(probe, path, seconds, hz, count, max_bytes, meta, clock=time.monotonic, sleep=time.sleep):
+    """--watch-raw: chooses the vehicles once (nearest `count` AI vehicles, plus player objects whose
+    lists are plausible), then samples them at hz for seconds or until max_bytes (uncompressed).
+    A vehicle that leaves the spawned arrays (or changes type) is marked gone once."""
+    _, ai, players = probe.path_targets(count)
+    targets = [{"key": f"v{i}", "address": int(v["address"], 16), "role": "ai", "expected_type": 1,
+                "vehicle_id_name": v.get("vehicle_id_name"), "vehicle_type_name": v.get("vehicle_type_name"),
+                "distance_m": v.get("distance_m")} for i, v in enumerate(ai)]
+    for role, obj in players:
+        plausible = probe.lists_plausible(obj)
+        if any(plausible.values()):
+            targets.append({"key": f"p{len(targets)}", "address": obj, "role": role,
+                            "expected_type": 2 if role == "player_traffic_object" else None,
+                            "lists_plausible": plausible})
+    header = dict(meta, targets=[dict(t, address=hx(t["address"])) for t in targets], hz=hz, seconds=seconds,
+                  max_bytes_uncompressed=max_bytes, object_bytes=LIMITS["raw_object_bytes"],
+                  rule_bytes=LIMITS["path_rule_bytes"], item_bytes=LIMITS["path_item_bytes"],
+                  layout_used=probe.layout_used(), search=probe.search_report())
+    stopped = "time"
+    with gzip.open(path, "wt", encoding="utf-8", newline="\n") as stream:
+        writer = RawWatchWriter(stream, max_bytes)
+        writer.header(header)
+        start, n = clock(), 0
+        try:
+            while targets and clock() - start < seconds:
+                t = clock() - start
+                sample = probe.sample_copy()
+                present = sample.present_objects()
+                raws = {}
+                for target in targets:
+                    key, address = target["key"], target["address"]
+                    if key in writer.gone:
+                        continue
+                    alive = address in present and (target["expected_type"] is None
+                                                    or sample.typed(address) == target["expected_type"])
+                    raws[key] = sample.raw_vehicle(address, writer.known(key), physics=target["role"] == "ai") \
+                        if alive else None
+                errors = sample.errors[:5] + ([{"more": len(sample.errors) - 5}] if len(sample.errors) > 5 else [])
+                if not writer.sample(t, raws, errors):
+                    stopped = f"cap: {max_bytes} bytes of uncompressed text reached"
+                    break
+                n += 1
+                if len(writer.gone) == len(targets):
+                    stopped = "every vehicle gone"
+                    break
+                sleep(max(0.0, start + n / hz - clock()))
+            if not targets:
+                stopped = "no vehicles to watch"
+        except KeyboardInterrupt:
+            stopped = "interrupted"
+        writer.end({"stopped": stopped, "gone": sorted(writer.gone), "seconds_run": round(clock() - start, 3)})
+    return {"output": str(path), "samples": writer.samples, "capped": writer.capped, "stopped": stopped,
+            "vehicles": len(targets), "gone": sorted(writer.gone), "bytes_uncompressed": writer.written,
+            "bytes_on_disk": Path(path).stat().st_size}
 
 
 # -- static resolution (exe on disk) ---------------------------------------------------------
@@ -1930,10 +2411,24 @@ def main():
     mode.add_argument("--watch", type=float, metavar="SECONDS", help="sample only the semaphores for SECONDS")
     mode.add_argument("--static-only", action="store_true",
                       help="build report and pattern candidates of the exe on disk; no process access, no validation")
-    parser.add_argument("--hz", type=float, default=10, help="--watch sampling rate (default 10)")
+    mode.add_argument("--watch-raw", type=float, metavar="SECONDS",
+                      help="raw bytes of the nearest AI vehicles and their rule objects for SECONDS (gzip JSONL)")
+    parser.add_argument("--paths", action="store_true",
+                        help="with --once: dump path items and path rules of the nearest AI vehicles instead")
+    parser.add_argument("--vehicles", type=int, default=LIMITS["paths_vehicles"],
+                        help=f"--paths / --watch-raw: nearest AI vehicles (default {LIMITS['paths_vehicles']})")
+    parser.add_argument("--max-mb", type=float, default=LIMITS["raw_max_mb"],
+                        help=f"--watch-raw cap on the uncompressed text (default {LIMITS['raw_max_mb']} MB)")
+    parser.add_argument("--hz", type=float, default=10, help="--watch / --watch-raw sampling rate (default 10)")
     parser.add_argument("--pid", type=int)
     parser.add_argument("--out", type=Path, help="output directory (default research/live/<date>-world-probe)")
     args = parser.parse_args()
+    if args.paths and not args.once:
+        parser.error("--paths goes with --once")
+    if not 1 <= args.vehicles <= 64:
+        parser.error("--vehicles: 1..64")
+    if args.watch_raw is not None and not (0 < args.watch_raw <= 600 and 0 < args.hz <= 20 and 0 < args.max_mb <= 1024):
+        parser.error("watch-raw budget: 0 < SECONDS <= 600, 0 < --hz <= 20, 0 < --max-mb <= 1024")
 
     if args.static_only:
         ctx = startup(GAME_EXE)
@@ -1963,6 +2458,29 @@ def main():
                 "image_size": hex(memory.image_size), "access_mask": hex(ProcessMemory.ACCESS), "build": ctx["build"],
                 "schema": ctx["schema"], "static_candidates": static_report(ctx["static"]),
                 "search_ms": round((time.perf_counter() - started) * 1000, 1), "coherent_frame": False}
+        if args.once and args.paths:
+            started = time.perf_counter()
+            document = {"metadata": meta, **probe.paths(args.vehicles)}
+            document["metadata"]["read_ms"] = round((time.perf_counter() - started) * 1000, 1)
+            path = out / f"paths-{stamp}.json"
+            path.write_text(json.dumps(document, indent=1), encoding="utf-8", newline="\n")
+            print(json.dumps({"output": str(path), "bytes": path.stat().st_size,
+                              "build_matches_verified": ctx["build"]["matches_verified_build"],
+                              "not_found": [e["field"] for e in document["search"]["not_found"]],
+                              "vehicles": [{"address": v["address"], "name": v["vehicle_id_name"],
+                                            "distance_m": v["distance_m"],
+                                            "path_items": v.get("path_items", {}).get("walked"),
+                                            "path_rules": v.get("path_rules", {}).get("walked")}
+                                           for v in document["vehicles"]],
+                              "player_objects": [{"role": p["role"], "lists_plausible": p["lists_plausible"]}
+                                                 for p in document["player_objects"]],
+                              "errors": len(document["errors"]) + document["errors_dropped"]}, indent=1))
+            return
+        if args.watch_raw is not None:
+            path = out / f"watch-raw-{stamp}.jsonl.gz"
+            result = watch_raw(probe, path, args.watch_raw, args.hz, args.vehicles, int(args.max_mb * 1e6), meta)
+            print(json.dumps(result, indent=1))
+            return
         if args.once:
             started = time.perf_counter()
             document = {"metadata": meta, **probe.dump()}

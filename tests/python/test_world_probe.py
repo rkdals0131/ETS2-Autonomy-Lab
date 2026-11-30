@@ -213,7 +213,8 @@ def build(shift=None, cars=0, player_in_array=True):
         m.q(t + O("ai_trailer_slave"), slave)
     return m, dict(ctrl=ctrl, manager=manager, light_actor=light_actor, gate_actor=gate_actor, light_rule=light_rule,
                    vehicle=vehicle, bad_vehicle=bad_vehicle, trailer1=trailer1, trailer2=trailer2, physics=physics,
-                   vt_plain=vt_plain, extra=extra)
+                   vt_plain=vt_plain, extra=extra, road=road, prefab=prefab, speed_limit=speed_limit, player=player,
+                   holder=holder)
 
 
 def by_address(items, address):
