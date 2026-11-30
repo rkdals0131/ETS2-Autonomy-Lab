@@ -144,18 +144,55 @@ Packet state_messages(const json& state,const std::string& session,const V& base
             if(gt_localization_tf) {header(c,us,"world");c<<std::string("base_link");pose(c,ego.position,q);}
         });
     }
+    const auto nan=std::numeric_limits<double>::quiet_NaN();
+    // A JSON null (the core's unknown) or a missing key: NaN.
+    const auto number=[&](const json& item,const char* key) {
+        const auto found=item.find(key);
+        return found==item.end() || found->is_null()?nan:found->get<double>();
+    };
     if(state.contains("engine") && state["engine"].contains("traffic")) {
         const auto& traffic=state["engine"]["traffic"];
-        std::vector<uint64_t> ids;std::array<std::vector<double>,8> values;
+        std::vector<uint64_t> ids,towed_by;std::array<std::vector<double>,9> values;std::vector<std::string> model,kind;
+        size_t text=0;
         if(traffic.at("available").get<bool>()) for(const auto& actor:traffic.at("vehicles")) {
             ids.push_back(actor.at("id").get<uint64_t>());int i=0;
             for(const auto* key:{"x","y","yaw","speed_mps","length_m","width_m"}) values[i++].push_back(actor.at(key).get<double>());
-            // Heights from core 0.47.1 on.
-            for(const auto* key:{"z","height_m"}) values[i++].push_back(actor.value(key,std::numeric_limits<double>::quiet_NaN()));
+            // Heights from core 0.47.1 on; acceleration, trailers and names from 0.65.0.
+            for(const auto* key:{"z","height_m","accel_mps2"}) values[i++].push_back(number(actor,key));
+            towed_by.push_back(actor.value("towed_by",uint64_t{0}));
+            model.push_back(actor.value("model",std::string{}));kind.push_back(actor.value("kind",std::string{}));
+            text+=model.back().size()+kind.back().size();
         }
-        append_cdr(packet,"/ets2/ground_truth/traffic",256+ids.size()*72,[&](Cdr& c){
-            header(c,us,"world");c<<state.at("frame_id").get<uint64_t>()<<traffic.at("available").get<bool>()<<traffic.value("error",std::string{});
-            c<<ids;for(const auto& axis:values) c<<axis;
+        const auto error=traffic.value("error",std::string{});
+        append_cdr(packet,"/ets2/ground_truth/traffic",512+error.size()+text+ids.size()*120,[&](Cdr& c){
+            header(c,us,"world");c<<state.at("frame_id").get<uint64_t>()<<traffic.at("available").get<bool>()<<error;
+            c<<ids;for(size_t i=0;i<8;++i) c<<values[i];
+            c<<values[8]<<towed_by<<model<<kind;
+        });
+    }
+    if(state.contains("engine") && state["engine"].contains("semaphores")) {
+        // Traffic lights and barriers (core 0.65.0, docs/34).
+        const auto& semaphores=state["engine"]["semaphores"];
+        const bool available=semaphores.value("available",false);
+        std::vector<uint64_t> uid;std::vector<uint32_t> numbers,type_raw,states;std::vector<uint8_t> kind;
+        std::array<std::vector<double>,11> values;std::vector<int32_t> sleep_from,sleep_to;
+        if(available) for(const auto& s:semaphores.at("items")) {
+            uid.push_back(s.at("prefab_uid").get<uint64_t>());numbers.push_back(s.at("number").get<uint32_t>());
+            type_raw.push_back(s.value("type_raw",uint32_t{0}));kind.push_back(s.at("kind").get<uint8_t>());
+            int i=0;
+            for(const auto* key:{"x","y","z","yaw"}) values[i++].push_back(s.at(key).get<double>());
+            states.push_back(s.at("state").get<uint32_t>());
+            for(const auto* key:{"time_remaining_s","green_s","amber_s","red_s","red_amber_s","cycle_s","offset_s"}) values[i++].push_back(number(s,key));
+            sleep_from.push_back(s.value("sleep_from_min",-1));sleep_to.push_back(s.value("sleep_to_min",-1));
+        }
+        const auto error=semaphores.value("error",std::string{});
+        append_cdr(packet,"/ets2/ground_truth/semaphores",512+error.size()+uid.size()*160,[&](Cdr& c){
+            header(c,us,"world");c<<state.at("frame_id").get<uint64_t>()<<available<<error;
+            c<<uid<<numbers<<type_raw<<kind;
+            for(size_t i=0;i<4;++i) c<<values[i];
+            c<<states;
+            for(size_t i=4;i<11;++i) c<<values[i];
+            c<<sleep_from<<sleep_to;
         });
     }
     return packet;

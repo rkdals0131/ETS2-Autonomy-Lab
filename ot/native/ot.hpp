@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include "ipc_layout.hpp"
+#include "world_read.hpp"
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <cstddef>
@@ -38,16 +39,18 @@ bool copy_memory(uintptr_t address, void* data, size_t size) noexcept;
 json read_vehicle_physics(uintptr_t actor, const json& schema);
 json read_vehicle_drivetrain(uintptr_t actor, const json& schema, uint32_t wheels, uint32_t trailer_wheels);
 json read_world_traffic(const json& schema);
-// read_world_traffic in two halves: the main thread copies the actors' memory
-// (cheap) and another thread builds the JSON (most of the cost, docs/28 §11.20).
-struct TrafficCapture {
-    struct Vehicle {uintptr_t id;float x,y,z;int16_t cx,cz;float w,qx,qy,qz;float bounds[6];float speed;};
-    std::vector<Vehicle> vehicles;
-    std::string error;  // a read failed after the vehicles before it
-    bool captured=false;
+// Traffic and semaphores in two halves: the main thread copies the game's memory at the SDK
+// frame end (cheap) and the publisher thread builds the JSON (docs/28 §11.20, docs/34).
+// Layout, type cache and the semaphore cache live with the caller's thread.
+struct WorldReader {
+    world::TrafficLayout traffic;world::SemaphoreLayout semaphores;
+    world::TypeCache types;world::SemaphoreReader semaphore_reader;ImageRange image;
+    explicit WorldReader(const json& schema);
 };
-void capture_world_traffic(const json& schema,TrafficCapture& capture);
-json traffic_json(const TrafficCapture& capture);
+void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture);
+void capture_semaphores(WorldReader& reader,const json& vehicle,SemaphoreCapture& capture);
+using world::traffic_json;
+using world::semaphores_json;
 template<class T> bool read_memory(uintptr_t address, T& value) noexcept {
     return address && copy_memory(address, &value, sizeof(value));
 }
@@ -61,6 +64,7 @@ public:
     void start(bool shared_state);
     void stop() noexcept;
     void publish(const std::string& text, uint64_t sequence) noexcept;
+    void count_cuts(uint32_t cuts) noexcept {cuts_+=cuts;}  // world::fit_state fallbacks
     json status() const;
     json publish_bundle(json manifest,const std::vector<BundleBlob>& blobs);
     json bundle_status() const;
@@ -90,5 +94,6 @@ private:
     std::thread worker_;
     uint32_t cursor_ = 0;
     bool key_was_down_ = false;
+    std::atomic<uint64_t> cuts_{0};
 };
 }

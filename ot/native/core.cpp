@@ -123,13 +123,14 @@ public:
     CallbackTiming channel_timing_,frame_start_timing_,frame_end_timing_,other_event_timing_,publish_timing_;
     std::atomic<DWORD> main_thread_{0}; // The game thread that runs SDK frames, render and present.
 private:
-    json engine_snapshot(TrafficCapture* traffic);
+    json engine_snapshot(TrafficCapture* traffic,SemaphoreCapture* semaphores);
     json snapshot() const;
     // docs/28 §11.20: the SDK frame end runs on the game's main thread, so the
     // traffic JSON, the ring text and freeing the last state happen here.
     struct Published {
         std::shared_ptr<const json> state,retired;
         std::unique_ptr<TrafficCapture> traffic;
+        std::unique_ptr<SemaphoreCapture> semaphores;
         uint64_t frame=0;
     };
     void publish_start();
@@ -154,7 +155,10 @@ private:
     std::string lease_;
     uint64_t lease_deadline_=0;
     std::atomic<int> tier_{0};
-    std::atomic<bool> observe_traffic_{false};
+    std::atomic<bool> observe_traffic_{false},observe_semaphores_{false};
+    // Game-thread only (SDK frame end): layouts, the vtable type cache, scratch (docs/34).
+    std::unique_ptr<WorldReader> world_;
+    std::atomic<uint32_t> semaphore_reads_{0};
     uint64_t frame_=0,generation_=0;
     scs_telemetry_frame_start_t clock_{};
     std::deque<Channel> channels_;
@@ -188,6 +192,9 @@ void Runtime::initialize() {
     allow_proxy_coexistence_=config_.value("allow_proxy_sensor_coexistence",false);
     read_accepted_patches(config_);
     render_probe_=std::make_unique<RenderProbe>();
+    world_=std::make_unique<WorldReader>(schema_);
+    if(!world_->traffic.actors) log("AI trailers and names off: "+world_->traffic.actors_error);
+    if(!world_->semaphores.usable) log("Semaphores off: "+world_->semaphores.error);
     parallel_passes_=std::make_unique<ParallelPasses>();
     try {executable_hash_=sha256_file(module_path(nullptr)); gate_ok_=executable_hash_==OT_GAME_SHA256;}
     catch(const std::exception& e) {gate_error_=e.what();}
@@ -282,7 +289,7 @@ void Runtime::release_runtime(OtDriveReason reason,const char* message) noexcept
         std::lock_guard lock(control_);
         if(input_host) input_host->release(input_host->context,reason);
         lease_.clear();lease_deadline_=0;
-        tier_=0;observe_traffic_=false;
+        tier_=0;observe_traffic_=false;observe_semaphores_=false;
         if(parallel_passes_) parallel_passes_->disable();
         if(render_probe_) render_probe_->disable();
         log(message);
@@ -368,7 +375,8 @@ void Runtime::event(scs_event_t event,const void* data) {
         Published item;item.frame=frame_;
         if(tier_>=1 && !paused_) {
             if(observe_traffic_) item.traffic=std::make_unique<TrafficCapture>();
-            state["engine"]=engine_snapshot(item.traffic.get());
+            if(observe_semaphores_) item.semaphores=std::make_unique<SemaphoreCapture>();
+            state["engine"]=engine_snapshot(item.traffic.get(),item.semaphores.get());
         }
         if(tier_==0) state.erase("engine");
         // The render probe needs this state before the frame's passes compile
@@ -410,7 +418,7 @@ void Runtime::read_accepted_patches(const json& settings) {
         accepted_text_patches_.push_back({static_cast<uintptr_t>(value),item.value("size",size_t(1))});
     }
 }
-json Runtime::engine_snapshot(TrafficCapture* traffic) {
+json Runtime::engine_snapshot(TrafficCapture* traffic,SemaphoreCapture* semaphores) {
     const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     uintptr_t controller{},actor{},interior{};
     if(!read_memory(base+schema_.at("controller_pointer_rva").get<uintptr_t>(),controller) || !controller ||
@@ -419,7 +427,11 @@ json Runtime::engine_snapshot(TrafficCapture* traffic) {
     json engine={{"available",true},{"phase","sdk_frame_end_before_render_preparation"},
         {"vehicle",read_vehicle_physics(actor,schema_)},{"drivetrain",read_vehicle_drivetrain(actor,schema_,wheel_count_,trailer_wheel_count_)},
         {"mirrors",json::array()}};
-    if(traffic) capture_world_traffic(schema_,*traffic);
+    if(traffic) capture_world_traffic(*world_,engine["vehicle"],*traffic);
+    if(semaphores) {
+        capture_semaphores(*world_,engine["vehicle"],*semaphores);
+        semaphore_reads_.store(semaphores->reads,std::memory_order_relaxed);
+    }
     ArrayHeader array{};
     if(!read_memory(actor+schema_.at("interior_offset").get<uintptr_t>(),interior) || !interior ||
        !read_memory(interior+schema_.at("mirror_array_offset").get<uintptr_t>(),array) ||
@@ -484,13 +496,21 @@ void Runtime::publish_run() noexcept {
         const auto start=qpc_now();
         try {
             auto state=item.state;
-            if(item.traffic && item.traffic->captured) {
+            const bool traffic=item.traffic && item.traffic->captured,semaphores=item.semaphores && item.semaphores->captured;
+            std::string text;
+            if(traffic || semaphores) {
                 auto full=std::make_shared<json>(*state);
-                (*full)["engine"]["traffic"]=traffic_json(*item.traffic);
+                if(traffic) (*full)["engine"]["traffic"]=traffic_json(*item.traffic);
+                if(semaphores) (*full)["engine"]["semaphores"]=semaphores_json(*item.semaphores);
+                // Capped where built (world_read.hpp); this one-shot fallback empties the optional
+                // lists rather than let the slot drop the whole state.
+                auto fit=world::fit_state(*full,slot_bytes);
+                if(fit.fallback && transport_) transport_->count_cuts(1);
+                text=std::move(fit.text);
                 state=std::move(full);
-            }
+            } else text=state->dump();
             auto previous=latest_.exchange(state);
-            if(transport_) transport_->publish(state->dump(),item.frame);
+            if(transport_) transport_->publish(text,item.frame);
         } catch(const std::exception& e) {log(std::string("SDK state publish failed: ")+e.what());}
         catch(...) {}
         publish_timing_.add(qpc_now()-start);
@@ -534,9 +554,12 @@ json Runtime::command(const json& request) {
     if(cmd=="ping") return {{"plugin","ot_core"},{"pid",GetCurrentProcessId()}};
     if(cmd=="traffic_observation") {
         std::lock_guard lock(control_);require_owner();
-        const bool enabled=request.at("enabled").get<bool>();
-        if(enabled && tier_<1) throw std::runtime_error("Traffic observation requires a Tier 1 bridge lease");
-        observe_traffic_=enabled;return {{"enabled",enabled}};
+        // enabled: AI traffic and trailers; semaphores (0.65.0): traffic lights and barriers.
+        const bool enabled=request.at("enabled").get<bool>(),semaphores=request.value("semaphores",false);
+        if((enabled || semaphores) && tier_<1) throw std::runtime_error("Traffic observation requires a Tier 1 bridge lease");
+        observe_traffic_=enabled;observe_semaphores_=semaphores;
+        return {{"enabled",enabled},{"semaphores",semaphores},{"trailers",world_->traffic.actors},{"trailers_error",world_->traffic.actors_error},
+            {"semaphores_available",world_->semaphores.usable},{"semaphores_error",world_->semaphores.error}};
     }
     if(cmd=="drive") {
         const auto action=request.value("action",std::string("status"));
@@ -588,7 +611,7 @@ json Runtime::command(const json& request) {
     if(cmd=="version") return {{"plugin_version",OT_VERSION},{"schema_game_version",schema_.at("game_version")},
         {"sdk_game_version",api_.common.game_version},{"expected_exe_sha256",OT_GAME_SHA256},
         {"observed_exe_sha256",executable_hash_},{"internal_access_allowed",gate_ok_ && allow_tier1_},
-        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","parallel_passes","overlay","proxy_sensor_coexistence"}},
+        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2"}},
         {"render_probe_allowed",gate_ok_ && allow_tier1_ && allow_render_probe_},
         {"parallel_passes_allowed",gate_ok_ && allow_tier1_ && allow_parallel_passes_},
         {"overlay",true},{"overlay_allowed",gate_ok_ && allow_tier1_ && allow_render_probe_},{"gpu_capture",true},{"writes",render_probe_->status().at("active").get<int>()!=0 || current_drive().value("active",false) || parallel_passes_->active()},
@@ -645,7 +668,8 @@ json Runtime::command(const json& request) {
     }
     if(cmd=="sdk_timing") return {{"qpc_frequency",qpc_frequency()},{"channel",channel_timing_.snapshot()},
         {"frame_start",frame_start_timing_.snapshot()},{"frame_end",frame_end_timing_.snapshot()},{"other_events",other_event_timing_.snapshot()},
-        {"publish",publish_timing_.snapshot()},{"publish_dropped",publish_dropped_.load()}};
+        {"publish",publish_timing_.snapshot()},{"publish_dropped",publish_dropped_.load()},
+        {"semaphore_reads_last_frame",semaphore_reads_.load()}};
     if(cmd=="frames") return render_probe_->frames(request.value("after_id",uint64_t(0)));
     if(cmd=="camera_rig") {
         std::lock_guard lock(control_);

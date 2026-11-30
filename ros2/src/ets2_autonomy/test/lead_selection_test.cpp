@@ -2,6 +2,7 @@
 // drive_speed's lead loop before the move (gt_drive_node.cpp, 2026-11-22), with its captures as
 // parameters; the function must give its answers exactly. Then hand-made scenes.
 #include "control/lead_selection.hpp"
+#include "control/lead_tracker.hpp"
 #include <gtest/gtest.h>
 #include <random>
 
@@ -151,4 +152,40 @@ TEST(LeadSelection,WithoutTheLaneAlongTheHeading) {
     auto wide=straight(0,4.5);
     const LeadView off{&wide,false,0,10,5,std::numbers::pi/2,0,NAN};
     EXPECT_EQ(*select_lead({actors[1]},off,mpc(15,5.2),{25}).id,2u);
+}
+
+TEST(LeadSelection,LeadMovesFromTractorToItsTrailerAsTheTrailerEntersTheLane) {
+    // A semi merging into the truck's lane from the left (core 0.65.0: the trailer is an entry of
+    // its own, towed_by its tractor). Tractor 6 m long centred 60 m ahead, already in the lane;
+    // its 13.6 m trailer behind it, still 3.2 m to the left: outside (3.5 + 2.5) / 2 = 3.0 m.
+    auto lane=straight(0);
+    auto view=on_lane(lane,0,0);
+    std::vector<TrafficObject> semi{{1,60,0,0,20,6,2.5},{2,50.2,3.2,0,20,13.6,2.5,NAN,NAN,1}};
+    auto out=select_lead(semi,view,mpc(20,5.7),{25});
+    ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,1u);EXPECT_EQ(out.combination,1u);
+    LeadTracker tracker;const LeadTracker::Settings s;
+    LeadTracker::Lead lead;double t=0;
+    // The semi slows at 1 m/s^2 while the trailer comes in.
+    for(int i=0;i<=150;++i,t+=.02) lead=tracker.update(out.id,out.gap,20-t,t,s,out.combination);
+    EXPECT_EQ(lead.id,1u);EXPECT_NEAR(lead.accel_mps2,-1,.1);
+    semi[1].y=2.9;semi[0].speed=semi[1].speed=20-t;                  // the trailer's side reaches the lane
+    out=select_lead(semi,view,mpc(20,5.7),{25});
+    ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,2u);EXPECT_EQ(out.combination,1u);
+    EXPECT_NEAR(out.ahead,50.7-6.8,.05);                             // the trailer's rear (from the rear point, 0.5 m back): 13.6 m nearer than the tractor's
+    lead=tracker.update(out.id,out.gap,semi[1].speed,t,s,out.combination);
+    // The same vehicle: the estimate goes on instead of restarting at 0.
+    EXPECT_EQ(lead.id,2u);EXPECT_NEAR(lead.accel_mps2,-1,.1);
+    EXPECT_DOUBLE_EQ(lead.gap_m,out.gap);
+    // Another vehicle still restarts.
+    lead=tracker.update(9,30,15,t+.02,s,9);
+    EXPECT_EQ(lead.accel_mps2,0);
+}
+
+TEST(LeadSelection,FollowingASemiTheLeadIsItsTrailer) {
+    auto lane=straight(0);
+    auto view=on_lane(lane,0,0);
+    const std::vector<TrafficObject> semi{{1,60,0,0,20,6,2.5},{2,50.2,0,0,20,13.6,2.5,NAN,NAN,1}};
+    const auto out=select_lead(semi,view,pid(20),{25});
+    ASSERT_TRUE(out.id);EXPECT_EQ(*out.id,2u);EXPECT_NEAR(out.ahead,50.7-6.8,.05);EXPECT_EQ(out.combination,1u);
+    EXPECT_EQ(combination_of(semi,2),1u);EXPECT_EQ(combination_of(semi,1),1u);EXPECT_EQ(combination_of(semi,77),77u);
 }

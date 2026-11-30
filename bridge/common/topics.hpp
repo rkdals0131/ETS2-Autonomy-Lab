@@ -5,7 +5,7 @@
 
 namespace bridge {
 // ets2_msgs/package.xml version whose layouts the relay serializes (checked by tests/topics_test).
-inline constexpr std::string_view msgs_version="0.5.0";
+inline constexpr std::string_view msgs_version="0.6.0";
 // state: reliable, published from the SDK-frame path. latched: transient local.
 struct Topic {std::string name,type;bool state=false,latched=false;};
 inline std::vector<Topic> topics() {
@@ -23,6 +23,7 @@ inline std::vector<Topic> topics() {
         {"/ets2/ground_truth/ego/pose","geometry_msgs/msg/PoseStamped",true},
         {"/ets2/ground_truth/trailer/pose","geometry_msgs/msg/PoseStamped",true},
         {"/ets2/ground_truth/traffic","ets2_msgs/msg/TrafficState",true},
+        {"/ets2/ground_truth/semaphores","ets2_msgs/msg/SemaphoreState",true},
         {"/diagnostics","diagnostic_msgs/msg/DiagnosticArray",true},
         {"/tf_static","tf2_msgs/msg/TFMessage",true,true},
         // Reliable: the SDK-frame path publishes world TF; render bundles add the cabin frame.

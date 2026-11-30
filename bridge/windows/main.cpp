@@ -177,7 +177,9 @@ int main(int argc,char** argv) {
             const auto requested=ros.demand();
             if(*requested!=previous_demand) {
                 outputs=capture_outputs(rig,patterns,*requested);
-                owned({{"cmd","traffic_observation"},{"enabled",requested->contains("/ets2/ground_truth/traffic")}});
+                // Traffic (with AI trailers) and semaphores are read only while someone subscribes.
+                owned({{"cmd","traffic_observation"},{"enabled",requested->contains("/ets2/ground_truth/traffic")},
+                       {"semaphores",requested->contains("/ets2/ground_truth/semaphores")}});
                 previous_demand=*requested;
             }
             {

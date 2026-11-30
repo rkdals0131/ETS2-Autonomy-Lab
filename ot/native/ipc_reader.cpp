@@ -2,7 +2,12 @@
 #include <cstring>
 #include <memory>
 
-// Python validates the mapping ABI before calling these C adapters.
+// Python validates the mapping ABI before calling these C adapters, and this DLL's own
+// OT_State ABI (a DLL built for another slot size would misread the slots).
+extern "C" __declspec(dllexport) uint32_t ot_state_abi(uint32_t* slot_bytes) noexcept {
+    if(slot_bytes) *slot_bytes=ot::slot_bytes;
+    return ot::state_abi;
+}
 extern "C" __declspec(dllexport) int ot_state_copy(ot::Ring* ring,char* output,
     uint32_t capacity,uint64_t after,uint64_t* sequence) noexcept {
     if(!ring || !output || !sequence || capacity<ot::slot_bytes) return -1;

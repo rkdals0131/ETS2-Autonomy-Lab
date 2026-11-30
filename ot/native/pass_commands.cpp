@@ -276,9 +276,23 @@ RenderVehiclesSample vehicles_at_compile(uintptr_t work,uintptr_t base) {
         result.unique_count=submitted.size();result.geometry_observed=true;
         const auto traffic=read<uintptr_t>(base+layout.traffic_pointer_rva);
         if(!traffic) throw std::runtime_error("Traffic manager is absent");
+        // A header that cannot be an array drops that array only (docs/01 S4). 1.62.3.3 moved
+        // the second spawned array and the object array by 8 bytes (live 2026-11-30, docs/34);
+        // the old +0x1E0 read {ints, a vtable, a heap pointer, 32}: size over capacity, which
+        // array() rejected by failing the whole actor observation.
+        const auto traffic_array=[&](uintptr_t offset,size_t stride,size_t limit,const char* what)->std::span<const uintptr_t> {
+            const auto header=read<Array>(traffic+offset);
+            if(header.size>header.capacity || header.capacity>(1u<<20) || (header.size && (header.data<0x10000 || header.data>=0x7FFFFFFF0000ull))) {
+                result.errors.emplace_back(traffic+offset,std::string(what)+" header implausible (array dropped)");
+                return {};
+            }
+            try {return pointers(traffic+offset,stride,0,limit,truncated,scratch.items);}
+            catch(const std::exception& e) {result.errors.emplace_back(traffic+offset,std::string(what)+": "+e.what());return {};}
+        };
+        // 113 AI vehicles at one city junction (live 2026-11-30): the old 128 cap was close.
         for(const auto offset:{layout.spawned_array_1_offset,layout.spawned_array_2_offset})
-            for(auto a:pointers(traffic+offset,16,0,128,truncated,scratch.items)) if(a) actors.emplace_back(a,false);
-        for(auto a:pointers(traffic+layout.traffic_objects_offset,8,0,512,truncated,scratch.items)) {
+            for(auto a:traffic_array(offset,16,512,"spawned traffic array")) if(a) actors.emplace_back(a,false);
+        for(auto a:traffic_array(layout.traffic_objects_offset,8,512,"traffic object array")) {
             if(!a) continue;
             const auto vtable=read<uintptr_t>(a);
             const auto getter=read<uintptr_t>(vtable+8);

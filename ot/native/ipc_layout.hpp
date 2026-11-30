@@ -8,8 +8,10 @@
 #include <limits>
 
 namespace ot {
-// ABI 1. Ownership is exchanged with Windows interlocked operations.
-inline constexpr uint32_t ring_slots = 8, slot_bytes = 65536;
+// OT_State ABI 2 (core 0.65.0): 256 KiB slots for AI trailers and semaphores (ABI 1, core
+// 0.64.1 and older: 64 KiB). Readers check abi and bytes_per_slot and refuse the other ABI.
+// Ownership is exchanged with Windows interlocked operations.
+inline constexpr uint32_t state_abi = 2, ring_slots = 8, slot_bytes = 262144;
 struct alignas(64) RingHeader {
     char magic[8];
     uint32_t abi, slots, bytes_per_slot, producer_pid;

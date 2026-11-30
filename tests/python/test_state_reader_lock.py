@@ -8,8 +8,10 @@ mapping therefore always fails after the lock.
 
 Run: py -3 -m unittest discover -s tests/python -v
 """
+import ctypes
 import inspect
 import os
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +74,42 @@ class ReaderLockTest(unittest.TestCase):
             reader()  # takes the lock, then finds no mapping
         free = subprocess.run([sys.executable, "-c", TRY, LOCK], capture_output=True, text=True, check=True)
         self.assertEqual(free.stdout.strip(), "0")
+
+
+class StateAbiTest(unittest.TestCase):
+    """A ring of the other OT_State ABI (64 KiB slots, core 0.64.1 and older) is refused by name, before
+    its slots are mapped; the matching header passes the check."""
+
+    def test_header_check(self):
+        client.check_state_abi(b"OTSTATE1", 2, 8, 262144)
+        with self.assertRaises(ValueError) as old:
+            client.check_state_abi(b"OTSTATE1", 1, 8, 65536)
+        self.assertIn("ABI 1", str(old.exception))
+        self.assertIn("core 0.65.0", str(old.exception))
+        with self.assertRaises(ValueError):
+            client.check_state_abi(b"OTBNDL01", 2, 8, 262144)
+
+    def test_old_ring_refused(self):
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileMappingW.restype = ctypes.c_void_p
+        k.CreateFileMappingW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_wchar_p]
+        k.MapViewOfFile.restype = ctypes.c_void_p
+        k.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t]
+        k.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        name = rf"Local\OT_State_abi_test_{os.getpid()}"
+        size = 64 + 8 * (64 + 65536)  # an ABI 1 ring
+        handle = k.CreateFileMappingW(None, None, 0x04, 0, size, name)  # PAGE_READWRITE
+        self.assertTrue(handle)
+        try:
+            view = k.MapViewOfFile(handle, 6, 0, 0, 64)
+            ctypes.memmove(view, struct.pack("<8sIIII", b"OTSTATE1", 1, 8, 65536, os.getpid()), 24)
+            k.UnmapViewOfFile(view)
+            with self.assertRaises(ValueError) as refused:
+                client.StateReader(share=True, mapping_name=name)
+            self.assertIn("ABI 1", str(refused.exception))
+        finally:
+            k.CloseHandle(handle)
 
 
 if __name__ == "__main__":

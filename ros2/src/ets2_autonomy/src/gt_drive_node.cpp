@@ -161,10 +161,12 @@ int main(int argc,char** argv) {
             if(!msg->available || msg->header.frame_id!="world") return invalid_gt("GT traffic unavailable: "+msg->error);
             const auto n=msg->id.size();
             if(msg->x.size()!=n || msg->y.size()!=n || msg->yaw.size()!=n || msg->speed_mps.size()!=n || msg->length_m.size()!=n || msg->width_m.size()!=n ||
-               msg->z.size()!=n || msg->height_m.size()!=n) return invalid_gt("Misaligned GT traffic arrays");
+               msg->z.size()!=n || msg->height_m.size()!=n || (!msg->towed_by.empty() && msg->towed_by.size()!=n)) return invalid_gt("Misaligned GT traffic arrays");
             std::vector<Actor> fresh; // a dropped message keeps the last actors
             for(size_t i=0;i<n;++i) {
-                Actor a{msg->id[i],msg->x[i],msg->y[i],msg->yaw[i],msg->speed_mps[i],msg->length_m[i],msg->width_m[i],msg->z[i],msg->height_m[i]};
+                // AI trailers are entries of their own (core 0.65.0); a relay before it sends no towed_by.
+                Actor a{msg->id[i],msg->x[i],msg->y[i],msg->yaw[i],msg->speed_mps[i],msg->length_m[i],msg->width_m[i],msg->z[i],msg->height_m[i],
+                        msg->towed_by.empty()?0:msg->towed_by[i]};
                 if(!std::isfinite(a.x)||!std::isfinite(a.y)||!std::isfinite(a.yaw)||!std::isfinite(a.speed)||!std::isfinite(a.length)||!std::isfinite(a.width)||a.length<=0||a.width<=0) return invalid_gt("Invalid GT traffic actor");
                 fresh.push_back(a);
             }
@@ -422,7 +424,7 @@ int main(int argc,char** argv) {
             if(std::isfinite(speed_limit)) speed_target=std::min(speed_target,speed_limit*(1+settings->speed_limit_tolerance)-settings->speed_limit_margin_mps);
             auto steering_target=settings->steering_target;double steering_rate=0;
             double path_error=0,path_offset=0,remaining=0,lead_gap=std::numeric_limits<double>::infinity(),lead_ahead=lead_gap;
-            std::optional<uint64_t> lead_id;double lead_speed=0;
+            std::optional<uint64_t> lead_id;double lead_speed=0;uint64_t lead_combination=0;
             // MPC lead: bumper-to-bumper gap; front_offset is the gap reference point to the front bumper.
             double front_offset=frame.front_axle+settings->front_overhang_m,cruise_target=speed_target;
             if(ground_truth && (now-frame.pose_time>200ms || now-frame.traffic_time>200ms)) throw std::runtime_error("Current GT pose/traffic observation is unavailable");
@@ -521,12 +523,13 @@ int main(int argc,char** argv) {
                 const auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade},follow,
                                              {speed_target,lead_id,lead_gap,lead_ahead,lead_speed});
                 speed_target=found.speed_target;lead_id=found.id;lead_gap=found.gap;lead_ahead=found.ahead;lead_speed=found.speed;
+                lead_combination=found.combination;
             }
             if(lane) {
                 const bool lane_end_hold=mpc && acc && lead_id==lane_end_id && acc_mpc.output().mode==AccMpc::Hold;
                 if(steering && (lane_end_hold || (remaining<=1 && (!acc || (!mpc && std::abs(frame.vehicle->speed_mps)<0.1))))) {std::cout<<"Lane reference ended; releasing control"<<std::endl;return ending(End::Released,"lane_end",lane_end_hold?"stopped at the lane end":"lane end");}
             }
-            const auto lead=leads.update(lead_id,lead_gap,lead_speed,std::chrono::duration<double>(now-started).count(),{});
+            const auto lead=leads.update(lead_id,lead_gap,lead_speed,std::chrono::duration<double>(now-started).count(),{},lead_combination);
             ets2_msgs::msg::DriveCommand command;
             command.owner=owner;command.epoch=epoch;command.sequence=++sequence;
             command.sent_steady_ns=steady_ns();

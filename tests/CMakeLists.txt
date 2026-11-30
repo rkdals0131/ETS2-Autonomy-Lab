@@ -61,6 +61,12 @@ if(MSVC)
   target_include_directories(ot_sensor_rest_test PRIVATE "${OT}")
   add_test(NAME ot_sensor_rest COMMAND ot_sensor_rest_test)
 
+  # AI trailers, semaphores, publish caps and the state slot (docs/34) on a synthetic memory image.
+  add_executable(ot_world_read_test world_read_test.cpp)
+  target_include_directories(ot_world_read_test PRIVATE "${OT}")
+  target_link_libraries(ot_world_read_test PRIVATE nlohmann_json::nlohmann_json)
+  add_test(NAME ot_world_read COMMAND ot_world_read_test "${ROOT}/ot/schema/1.62.3.3/fields.json")
+
   add_executable(ot_overlay_test "${OT}/overlay_test.cpp")
   target_include_directories(ot_overlay_test PRIVATE "${OT}")
   add_test(NAME ot_overlay COMMAND ot_overlay_test)

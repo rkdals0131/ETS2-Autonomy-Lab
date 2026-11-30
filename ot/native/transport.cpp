@@ -32,7 +32,7 @@ void Transport::start(bool shared) {
         if(!ring_) throw std::runtime_error("Cannot map Local\\OT_State");
         std::memset(ring_,0,sizeof(Ring));
         std::memcpy(ring_->header.magic,"OTSTATE1",8);
-        ring_->header.abi=1; ring_->header.slots=ring_slots; ring_->header.bytes_per_slot=slot_bytes;
+        ring_->header.abi=state_abi; ring_->header.slots=ring_slots; ring_->header.bytes_per_slot=slot_bytes;
         ring_->header.producer_pid=GetCurrentProcessId();
     }
     worker_=std::thread(&Transport::serve,this);
@@ -134,8 +134,10 @@ void Transport::publish(const std::string& text,uint64_t sequence) noexcept {
 }
 json Transport::status() const {
     if(!ring_) return {{"enabled",false}};
-    return {{"enabled",true},{"abi",1},{"slots",ring_slots},{"slot_bytes",slot_bytes},
-        {"published",InterlockedCompareExchange64(&ring_->header.published,0,0)},
+    // cuts: states whose traffic and semaphore lists were emptied to fit a slot (world::fit_state);
+    // dropped: states that still did not fit, or found every slot taken.
+    return {{"enabled",true},{"abi",state_abi},{"slots",ring_slots},{"slot_bytes",slot_bytes},
+        {"published",InterlockedCompareExchange64(&ring_->header.published,0,0)},{"cuts",cuts_.load()},
         {"dropped",InterlockedCompareExchange64(&ring_->header.dropped,0,0)}};
 }
 json Transport::publish_bundle(json manifest,const std::vector<BundleBlob>& blobs) {

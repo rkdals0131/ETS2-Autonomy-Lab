@@ -23,13 +23,20 @@ public:
         // The game creates the mapping (zero-filled) and then writes the header field by
         // field (transport.cpp: publish_bundle). While each field is still zero or already
         // its final value, the producer is starting: not available yet, retry later.
-        const bool fields_ok[]{std::memcmp(header->magic,magic,8)==0,header->abi==1,header->slots==(bundles?ot::bundle_slots:ot::ring_slots),
+        const uint32_t abi=header->abi,expected_abi=bundles?1:ot::state_abi;
+        const bool fields_ok[]{std::memcmp(header->magic,magic,8)==0,abi==expected_abi,header->slots==(bundles?ot::bundle_slots:ot::ring_slots),
             capacity_ && capacity_<=(bundles?ot::bundle_max_bytes:ot::slot_bytes) && (bundles || capacity_==ot::slot_bytes),producer_!=0};
         const bool fields_zero[]{std::memcmp(header->magic,zero,8)==0,header->abi==0,header->slots==0,capacity_==0,producer_==0};
+        const bool magic_ok=fields_ok[0];
         UnmapViewOfFile(header);
         bool valid=true,starting=true;
         for(size_t i=0;i<std::size(fields_ok);++i) {valid=valid && fields_ok[i];starting=starting && (fields_ok[i] || fields_zero[i]);}
         if(!valid && starting) {capacity_=producer_=0;return;}
+        // OT_State ABI 1 (core 0.64.1 and older, 64 KiB slots) and 2 (0.65.0, 256 KiB) differ in
+        // slot size: a mismatched core and relay must not read each other's slots.
+        if(!valid && !bundles && magic_ok && abi && abi!=expected_abi)
+            throw std::runtime_error("OT_State ABI "+std::to_string(abi)+" ("+std::to_string(capacity_)+"-byte slots) from the installed core; this relay reads ABI "+
+                std::to_string(expected_abi)+" ("+std::to_string(ot::slot_bytes)+"-byte slots, core 0.65.0 or newer). Install the matching core or relay");
         if(!valid) throw std::runtime_error("Unsupported game shared-memory ABI");
         const size_t size=64+(bundles?ot::bundle_slots:ot::ring_slots)*(size_t{64}+capacity_);
         base_=MapViewOfFile(file_.h,FILE_MAP_ALL_ACCESS,0,0,size);
@@ -42,7 +49,7 @@ public:
     ~Mapping(){if(base_) UnmapViewOfFile(base_);}
     bool available() const {return base_!=nullptr;}
     DWORD producer() const {return producer_;}
-    // The header's dropped count: payloads the game could not publish (OT_State: over 64 KiB).
+    // The header's dropped count: payloads the game could not publish (OT_State: over one slot, or every slot taken).
     uint64_t dropped() const {
         return base_?static_cast<uint64_t>(InterlockedCompareExchange64(&static_cast<ot::RingHeader*>(base_)->dropped,0,0)):0;
     }

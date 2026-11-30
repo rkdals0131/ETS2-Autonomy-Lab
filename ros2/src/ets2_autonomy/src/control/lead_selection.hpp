@@ -9,7 +9,8 @@
 // The PID also lowers its speed target for every such vehicle (speed + gain * gap error, the
 // desired gap from the reference point: front axle + standstill gap + time gap); the MPC gets the
 // nearest one's bumper-to-bumper gap. The planner reads this lead from AssistState and has no lead
-// logic of its own. No ROS here.
+// logic of its own. An AI trailer is a box of its own in the traffic (core 0.65.0): following a
+// semi, the lead is the trailer, whose rear is 11-14 m nearer than the tractor's. No ROS here.
 #include "lane_gap.hpp"
 #include "path_following.hpp"
 #include <algorithm>
@@ -40,6 +41,9 @@ struct LeadSelection {
     double gap=std::numeric_limits<double>::infinity();         // the ACC's gap (MPC: bumper to bumper)
     double ahead=std::numeric_limits<double>::infinity();       // its rear bumper from the reference point
     double speed=0;
+    // The lead's combination (combination_of: a trailer's tractor), 0 for none or the lane end:
+    // the lead moving from a tractor to its trailer is the same vehicle to LeadTracker.
+    uint64_t combination=0;
 };
 
 // from: the speed target so far and a lead already chosen (the lane end's stopped car), if any;
@@ -71,7 +75,7 @@ inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const 
             out.speed_target=std::min(out.speed_target,std::max(0.0,actor.speed+follow.following_gain*(gap-desired)));
         }
         const auto bumper_gap=follow.mpc?gap-follow.front_offset:gap;
-        if(bumper_gap<out.gap) {out.gap=bumper_gap;out.id=actor.id;out.speed=actor.speed;out.ahead=gap;}
+        if(bumper_gap<out.gap) {out.gap=bumper_gap;out.id=actor.id;out.speed=actor.speed;out.ahead=gap;out.combination=combination_of(actors,actor.id);}
     }
     return out;
 }

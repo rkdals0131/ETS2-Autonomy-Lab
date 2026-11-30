@@ -26,69 +26,35 @@ bool decode(const PxPose& p,Quat& q,Vec& position) {
 }
 }
 
-void capture_world_traffic(const json& schema,TrafficCapture& capture) {
-    struct Array {uintptr_t vtable,data;uint64_t size,capacity;};
+namespace {
+struct ProcessMemory {
+    bool read(uintptr_t address,void* data,size_t size) const {return copy_memory(address,data,size);}
+};
+ImageRange executable_image() {
     const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    const auto& layout=schema.at("render_vehicle");const auto& physics=schema.at("traffic_physics");
-    capture.vehicles.clear();capture.error.clear();capture.captured=true;
-    uintptr_t manager{};
-    if(!read_memory(base+layout.at("traffic_pointer_rva").get<uintptr_t>(),manager) || !manager) {
-        capture.error="Traffic manager unavailable";return;
-    }
-    std::vector<uintptr_t> actors;
-    for(const auto* name:{"spawned_array_1_offset","spawned_array_2_offset"}) {
-        Array list{};
-        if(!read_memory(manager+layout.at(name).get<uintptr_t>(),list) || list.size>list.capacity || list.size>4096 || (list.size && !list.data)) {
-            capture.error="Traffic actor array unavailable";return;
-        }
-        for(uint64_t i=0;i<list.size;++i) {
-            uintptr_t actor{};
-            if(!read_memory(list.data+i*16,actor)) {capture.error="Traffic actor entry unavailable";return;}
-            if(actor) actors.push_back(actor);
-        }
-    }
-    std::sort(actors.begin(),actors.end());
-    actors.erase(std::unique(actors.begin(),actors.end()),actors.end());
-    const auto placement_offset=layout.at("actor_placement_offset").get<uintptr_t>(),aabb_offset=layout.at("actor_aabb_offset").get<uintptr_t>();
-    const auto physics_offset=physics.at("actor_physics_offset").get<uintptr_t>(),speed_offset=physics.at("speed_offset").get<uintptr_t>();
-    capture.vehicles.reserve(actors.size());
-    for(const auto actor:actors) {
-        Placement p{};std::array<float,6> bounds{};uintptr_t body{};float speed{};
-        if(!read_memory(actor+placement_offset,p) || !read_memory(actor+aabb_offset,bounds) ||
-           !read_memory(actor+physics_offset,body) || !body || !read_memory(body+speed_offset,speed)) {
-            capture.error="Traffic actor changed during observation";return;
-        }
-        TrafficCapture::Vehicle v{actor,p.x,p.y,p.z,p.cx,p.cz,p.w,p.qx,p.qy,p.qz,{},speed};
-        std::copy(bounds.begin(),bounds.end(),v.bounds);
-        capture.vehicles.push_back(v);
-    }
+    const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
+    return {base,base+nt->OptionalHeader.SizeOfImage};
 }
-json traffic_json(const TrafficCapture& capture) {
-    json result={{"available",false},{"phase","sdk_frame_end"},{"vehicles",json::array()}};
-    for(const auto& vehicle:capture.vehicles) {
-        const Placement p{vehicle.x,vehicle.y,vehicle.z,vehicle.cx,vehicle.cz,vehicle.w,vehicle.qx,vehicle.qy,vehicle.qz};
-        const auto& bounds=vehicle.bounds;const auto actor=vehicle.id;const auto speed=vehicle.speed;
-        Quat q{p.w,p.qx,p.qy,p.qz};double norm=0;
-        for(auto v:q) {if(!std::isfinite(v)) {result["error"]="Invalid traffic pose";return result;}norm+=v*v;}
-        for(auto v:bounds) if(!std::isfinite(v)) {result["error"]="Invalid traffic bounds";return result;}
-        if(!norm || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !std::isfinite(speed)) {
-            result["error"]="Invalid traffic observation";return result;
-        }
-        for(auto& v:q) v/=std::sqrt(norm);
-        const auto position=world_position(p);
-        const auto center=rotate(q,{(bounds[0]+bounds[3])/2,(bounds[1]+bounds[4])/2,(bounds[2]+bounds[5])/2});
-        const auto forward=rotate(q,{0,0,-1});
-        result["vehicles"].push_back({{"id",actor},{"x",position[0]+center[0]},
-            {"y",-(position[2]+center[2])},{"yaw",std::atan2(-forward[2],forward[0])},
-            {"speed_mps",speed},{"length_m",bounds[5]-bounds[2]},{"width_m",bounds[3]-bounds[0]},
-            {"z",position[1]+center[1]},{"height_m",bounds[4]-bounds[1]}});
-    }
-    if(!capture.error.empty()) {result["error"]=capture.error;return result;}
-    result["available"]=true;return result;
+}
+WorldReader::WorldReader(const json& schema):traffic(world::TrafficLayout::from_schema(schema)),
+    semaphores(world::SemaphoreLayout::from_schema(schema)),image(executable_image()) {}
+// vehicle: engine.vehicle (read_vehicle_physics); its world position ranks traffic and semaphores.
+static std::optional<Vec3> ego_position(const json& vehicle) {
+    if(!vehicle.is_object() || !vehicle.value("available",false)) return std::nullopt;
+    return vehicle.at("pose_physics").at("position_m").get<Vec3>();
+}
+void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture) {
+    world::capture_traffic(ProcessMemory{},reader.image,reader.traffic,reader.types,capture);
+    capture.ego=ego_position(vehicle);
+}
+void capture_semaphores(WorldReader& reader,const json& vehicle,SemaphoreCapture& capture) {
+    reader.semaphore_reader.capture(ProcessMemory{},reader.image,reader.semaphores,reader.types,ego_position(vehicle),capture);
 }
 json read_world_traffic(const json& schema) {
-    TrafficCapture capture;
-    capture_world_traffic(schema,capture);
+    // The pipe thread: a reader of its own (the frame-end reader belongs to the game thread).
+    WorldReader reader(schema);TrafficCapture capture;
+    capture_world_traffic(reader,json(),capture);
     return traffic_json(capture);
 }
 

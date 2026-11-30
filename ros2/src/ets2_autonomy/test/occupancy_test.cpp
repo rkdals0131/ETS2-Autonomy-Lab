@@ -78,3 +78,18 @@ TEST(Occupancy,GtBoxGoesBackToTheCloudTime) {
     EXPECT_NEAR(both.length,4.5+v*.1,1e-9);
     EXPECT_TRUE(both.contains(42.25-2.9-2.25-1,0) && both.contains(42.25-2.9+2.25+1,0));
 }
+
+TEST(Occupancy,PointsOnAnAiTrailerAreExplainedByItsBox) {
+    // A semi ahead in the lane: tractor x 54..60, trailer x 40..53.6 (core 0.65.0 publishes the
+    // trailer's own box). With the tractor's box alone the trailer's returns were obstacles.
+    auto pts=road();block(pts,40,53.6,-1.2,1.2,3.6);block(pts,54,60,-1.2,1.2,3.6);
+    const Box tractor{57,0,0,6,2.5},trailer{46.8,0,0,13.6,2.5};
+    const auto before=perception::analyze(pts,0,0,0,{tractor},{},straight());
+    EXPECT_GT(before.unexplained.size(),20u);EXPECT_NEAR(before.blocked_m,40,.5);
+    const auto after=perception::analyze(pts,0,0,0,{tractor,trailer},{},straight());
+    EXPECT_TRUE(after.unexplained.empty());EXPECT_TRUE(std::isinf(after.blocked_m));
+    // Moving at 20 m/s, GT 0.13 s after the clouds: the box goes back to the cloud time.
+    const Box ahead_trailer{46.8+20*.13,0,0,13.6,2.5},ahead_tractor{57+20*.13,0,0,6,2.5};
+    const auto moved=perception::analyze(pts,0,0,0,{perception::moved(ahead_tractor,20,-.13),perception::moved(ahead_trailer,20,-.13)},{},straight());
+    EXPECT_TRUE(moved.unexplained.empty());
+}

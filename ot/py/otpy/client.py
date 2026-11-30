@@ -183,6 +183,17 @@ class LoaderClient(Client):
             result = self.status()
 
 
+def check_state_abi(magic, abi, slots, size):
+    """Refuse an OT_State header this reader would misread (another ABI has another slot size)."""
+    expected = StateReader._ABI, StateReader._SLOTS, StateReader._PAYLOAD
+    if magic != b"OTSTATE1":
+        raise ValueError(f"Local\\OT_State is not an OT_State ring (magic {magic!r})")
+    if (abi, slots, size) != expected:
+        raise ValueError(f"OT_State ABI {abi} ({slots} slots of {size} bytes) from the installed core; this reader "
+                         f"reads ABI {expected[0]} ({expected[1]} slots of {expected[2]} bytes, core 0.65.0 or newer). "
+                         "Install the matching core or update otpy")
+
+
 class StateReader:
     """One consumer per mapping; read_latest() intentionally skips older frames.
 
@@ -197,7 +208,8 @@ class StateReader:
     to that thread). ot_ipc.dll atomically claims/copies/releases slots; Python never
     accesses mutable slot payloads without ownership.
     """
-    _SLOTS, _PAYLOAD = 8, 65536
+    # OT_State ABI 2 (core 0.65.0): 256 KiB slots. ABI 1 (core 0.64.1 and older) had 64 KiB.
+    _ABI, _SLOTS, _PAYLOAD = 2, 8, 262144
     _SIZE = 64 + _SLOTS * (64 + _PAYLOAD)
 
     def __init__(self, helper=None, share=False, lock_name=STATE_READER_LOCK, mapping_name=STATE_MAPPING):
@@ -229,12 +241,27 @@ class StateReader:
             self._handle = _open_mapping(6, False, mapping_name)  # FILE_MAP_READ|WRITE for slot ownership
             if not self._handle:
                 raise C.WinError(C.get_last_error())
+            # The header first: a mapping of another ABI is smaller than this one's slots.
+            header = _map(self._handle, 6, 0, 0, 64)
+            if not header:
+                raise C.WinError(C.get_last_error())
+            try:
+                magic, abi, slots, size, self.producer_pid = struct.unpack("<8sIIII", C.string_at(header, 24))
+            finally:
+                _unmap(header)
+            check_state_abi(magic, abi, slots, size)
+            native_size = C.c_uint32()
+            native_abi = getattr(self._native, "ot_state_abi", None)
+            if native_abi is None:
+                raise ValueError(f"{path} predates OT_State ABI {self._ABI}; rebuild it with ot/build.cmd")
+            native_abi.argtypes = [C.POINTER(C.c_uint32)]
+            native_abi.restype = C.c_uint32
+            if native_abi(C.byref(native_size)) != self._ABI or native_size.value != self._PAYLOAD:
+                raise ValueError(f"{path} reads OT_State ABI {native_abi(None)} ({native_size.value}-byte slots); "
+                                 f"this client reads ABI {self._ABI}; rebuild it with ot/build.cmd")
             self._view = _map(self._handle, 6, 0, 0, self._SIZE)
             if not self._view:
                 raise C.WinError(C.get_last_error())
-            magic, abi, slots, size, self.producer_pid = struct.unpack("<8sIIII", C.string_at(self._view, 24))
-            if magic != b"OTSTATE1" or abi != 1 or slots != self._SLOTS or size != self._PAYLOAD:
-                raise ValueError("Unsupported OT_State shared-memory ABI")
             self._buffer = C.create_string_buffer(self._PAYLOAD)
         except BaseException:
             self.close()

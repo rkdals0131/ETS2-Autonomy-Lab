@@ -93,10 +93,14 @@ int main(int argc,char** argv) {
         });
         auto ts=node->create_subscription<ets2_msgs::msg::TrafficState>("/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m) {
             c.w.objects.clear();
-            if(!m->available) return;
-            for(size_t i=0;i<m->id.size();++i)
+            const auto n=m->id.size();
+            if(!m->available || m->x.size()!=n || m->y.size()!=n || m->yaw.size()!=n || m->speed_mps.size()!=n ||
+               m->length_m.size()!=n || m->width_m.size()!=n) return;
+            for(size_t i=0;i<n;++i)
+                // AI trailers are entries of their own (core 0.65.0): one more box each. The new
+                // arrays (accel, towed_by, model, kind) may be empty from an older relay.
                 c.w.objects.push_back({m->id[i],m->x[i],m->y[i],m->yaw[i],m->speed_mps[i],m->length_m[i],m->width_m[i],
-                                       i<m->z.size()?m->z[i]:NAN,i<m->height_m.size()?m->height_m[i]:NAN});
+                                       i<m->z.size()?m->z[i]:NAN,i<m->height_m.size()?m->height_m[i]:NAN,i<m->towed_by.size()?m->towed_by[i]:0});
             traffic_time=Clock::now();
         });
         // A connected trailer (the relay sends its pose only then) puts the lane change gap's rear

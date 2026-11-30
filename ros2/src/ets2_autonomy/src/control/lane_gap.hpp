@@ -24,8 +24,21 @@
 #include <vector>
 
 // A vehicle of the traffic (GT today): centre (ROS world), heading, speed along it, size; z the
-// centre height and height its height, NaN when unknown.
-struct TrafficObject {uint64_t id;double x,y,yaw,speed,length,width,z=NAN,height=NAN;};
+// centre height and height its height, NaN when unknown. An AI trailer is an object of its own
+// (core 0.65.0): towed_by is the id of the vehicle or trailer in front of it, 0 for a vehicle.
+// Every rule here treats it as one more box (the gap sees the trailer beside the truck).
+struct TrafficObject {uint64_t id;double x,y,yaw,speed,length,width,z=NAN,height=NAN;uint64_t towed_by=0;};
+
+// The front vehicle of the combination id belongs to (a trailer's tractor; a vehicle itself):
+// towed_by followed through objects, at most 8 links.
+inline uint64_t combination_of(const std::vector<TrafficObject>& objects,uint64_t id) {
+    for(int link=0;link<8;++link) {
+        const auto it=std::find_if(objects.begin(),objects.end(),[&](const TrafficObject& o){return o.id==id;});
+        if(it==objects.end() || !it->towed_by) return id;
+        id=it->towed_by;
+    }
+    return id;
+}
 
 // ego_z: the truck's height; grade: rad (NaN unknown: level); ahead: lane distance from the truck
 // to the vehicle.

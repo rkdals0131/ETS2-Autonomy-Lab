@@ -144,3 +144,21 @@ TEST(LaneGap,PlannerNowUsesTheExecutorsNumbers) {
     EXPECT_EQ(lane_gap_text(node(true)),"vehicle behind at 12 m");
     EXPECT_EQ(planning::gap_problem(w,left),"vehicle behind");
 }
+
+TEST(LaneGap,TrailerBesideTheTruckBlocksAlone) {
+    // A semi on the target lane (core 0.65.0: its trailer is an entry of its own). The tractor is
+    // 30 m ahead of the truck's front bumper, far enough at equal speed (5 + 0.5 * 20 = 15 m);
+    // its 13.6 m trailer is beside the truck. Before 0.65.0 the trailer was missing: "free".
+    const auto target=straight(3.5);
+    const double s=300,front=6,rear=15,v=20;
+    const TrafficObject tractor{1,s+front+30+3-300,3.5,0,20,6,2.5};
+    const TrafficObject trailer{2,0,3.5,0,20,13.6,2.5,NAN,NAN,1};
+    EXPECT_TRUE(lane_gap({tractor},target,s,front,rear,v,0,0).free());
+    const auto gap=lane_gap({tractor,trailer},target,s,front,rear,v,0,0);
+    EXPECT_EQ(gap.kind,LaneGap::Beside);EXPECT_EQ(gap.id,2u);
+    // The planner's world model sees the same box.
+    planning::World w;w.x=0;w.y=0;w.speed=v;w.gap_front_m=front;w.gap_rear_m=rear;w.objects={tractor,trailer};
+    EXPECT_EQ(planning::gap_problem(w,target),std::string("vehicle beside"));
+    w.objects={tractor};
+    EXPECT_EQ(planning::gap_problem(w,target),std::string(""));
+}
