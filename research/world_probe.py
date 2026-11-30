@@ -26,7 +26,10 @@ the traffic manager is found by any candidate.
   py -3 research/world_probe.py --watch 60 --hz 10     # semaphores only, JSONL + transition summary
   py -3 research/world_probe.py --once --paths [--vehicles 12]
         # path items and path rules of the nearest AI vehicles (and of the player's objects when
-        # they hold plausible lists at the same offsets): raw bytes and a per-word classification
+        # they hold plausible lists at the same offsets): raw bytes and a per-word classification;
+        # per item also bytes [0x80, 0x100), the +0x18 / +0x48 array elements and the traffic item
+        # behind +0x78 (with the kdop map item it leads to); per rule the object alone (cut at the
+        # next typed object) and the objects it points to. research/ai_path_decode.py reads it
   py -3 research/world_probe.py --watch-raw 60 --hz 10 [--vehicles 12] [--max-mb 64]
         # the same vehicles every sample: object bytes [0, 0x600), rule objects' first 0xA0 bytes,
         # pose, speed, acceleration; gzip JSONL, first sample whole then changed ranges only.
@@ -70,6 +73,8 @@ of the 1.62.3.3 exe on 2026-11-30; (b) = carried over from ETS2LA 1.60 / read_li
   gate animation_mode / elapsed          0x136 u8 / 0x13C f32 (s) moves with gate state
   gate open/close_time_remaining, coll_mode 0x11C/0x12C/0x137 (b) moves with gate state
   active actor path_items / path_rules   0xF0/0x198 (s)    window  list destructors in 0x128EB80
+  path item length / traffic item / arrays 0x70/0x78/0x18,0x48 (l) none: raw, decoded offline (ai_path_decode.py)
+  path rule -> path item / object sizes  0x18 / 0x40-0x78 (l) none: raw; the rule boundary is searched per object
   AI vehicle trailer ptr                 0x418      (s)    window  AI vehicle vtable 0x2410AD8, released in 0x128ED56
   AI vehicle ai_tasks / id name / type name 0x4C8/0x518/0x538 (s) window  dtor 0x128E9D0
   AI vehicle navigation                  0x4F8      (s)    none: opaque pointer, no validator
@@ -164,6 +169,15 @@ LAYOUT = {
     # (b) path_rule_t is not laid out in ETS2LA; a list item that is not itself a traffic object
     # is tried as a holder of one at these member offsets (the first that classifies wins).
     "path_rule_object_candidates": (0x0, 0x8, 0x10, 0x18),
+    # (l) path items are the game's lane objects (traffic_road_lane 0x500000 / traffic_prefab_part
+    # 0x600000), shared by every vehicle on that lane (paths-022246.json, research/ai_path_decode.py).
+    "path_item_length": 0x70,              # (l) f32 metres; equals the map curve chain length
+    "path_item_traffic_item": 0x78,        # (l) the traffic_road / traffic_prefab object
+    "path_item_arrays": (0x18, 0x48),      # (l) array_dyn; +0x48 size = rules lying on the item, +0x18 unknown
+    "path_rule_item": 0x18,                # (l) every rule: the path item it lies on
+    # (l) rule object sizes seen on 1.62.3.3 (address step between objects of a type); hints for
+    # the boundary search when no neighbour vtable is found in the scanned bytes.
+    "path_rule_sizes": {0x1000: 0x48, 0x6000: 0x40, 0x9000: 0x48, 0xD000: 0x48, 0x10000: 0x78, 0x13000: 0x48},
 }
 
 # Searched offsets: field -> (claim group, step, validator, search even when the hint is merely
@@ -209,6 +223,7 @@ NOT_SEARCHED = {
     "vtable_get_type": "replaced by trying vtable slots 0..3 per vtable",
     "semaphore_instance_stride": "fixed 16-byte entries; validated as part of segment_semaphores",
     "path_rule_object_candidates": "already a list of tried member offsets",
+    "path item / path rule layout": "raw dump fields, meaning from offline decoding (research/ai_path_decode.py)",
     "gate timers/modes": "zero and any small float pass; they move with gate_state",
     "light plan/cycle/offset/sleep": "raw, meaning unverified (live 2026-11-30)",
     "semaphore_lamp_mask": "raw, meaning unverified (live 2026-11-30)",
@@ -245,7 +260,11 @@ LIMITS = {"nearby_items": 2048, "semaphores_per_prefab": 64, "spawned": 256, "tr
           "errors": 1000, "array_capacity": 1 << 20, "list_size": 1 << 20, "samples": 16, "item_samples": 64,
           "array_check": 16, "search_window": 0x80, "watch_semaphores": 64, "watch_actor_bytes": 0x1F0,
           "watch_rule_bytes": 0xC0, "paths_vehicles": 12, "paths_list": 256, "path_item_bytes": 0x80,
-          "path_rule_bytes": 0xA0, "rule_holder_bytes": 0x40, "raw_object_bytes": 0x600, "raw_max_mb": 64}
+          "path_rule_bytes": 0xA0, "rule_holder_bytes": 0x40, "raw_object_bytes": 0x600, "raw_max_mb": 64,
+          # --paths additions: path item bytes [0x80, 0x100) ("tail"), array elements, the traffic item
+          # behind +0x78 (once per document), the rule object alone, the objects rules point to.
+          "path_item_tail_bytes": 0x80, "path_array_elements": 16, "traffic_item_bytes": 0x100, "traffic_items": 256,
+          "rule_scan_bytes": 0x100, "rule_targets": 192, "rule_target_bytes": 0x80}
 KDOP_ITEM_TYPES = {3: "road", 4: "prefab"}
 
 # ETS2LA patterns (src/patterns.win32.hpp). Every decoded value is a candidate.
@@ -1648,18 +1667,149 @@ class Probe:
             out[key] = at is not None and self._list_header(obj + at) is not None
         return out
 
-    def path_dump(self, obj, nearby, which=("path_items", "path_rules")):
+    def _list_of(self, obj, field, key):
+        at = self.off(field)
+        if at is None:
+            return None, None, None, []
+        head = self._quiet(obj + at, 0x40)
+        header = self.list_size(obj + at, key)
+        return at, head, header, (self.list_items(obj + at, LIMITS["paths_list"], key) if header else [])
+
+    def _annotate(self, word, value, ctx):
+        """Marks a described word that points at one of this vehicle's path items or rules, or at a
+        dumped vehicle (ctx: {"items": {addr: index}, "rules": {addr: index}, "actors": {addr: name}})."""
+        if value in ctx.get("items", {}):
+            word["path_item_index"] = ctx["items"][value]
+        if value in ctx.get("rules", {}):
+            word["rule_index"] = ctx["rules"][value]
+        else:
+            for rule, index in ctx.get("rules", {}).items():
+                if rule < value < rule + 0x80:
+                    word["into_rule"] = {"index": index, "offset": hx(value - rule)}
+                    break
+        if value in ctx.get("actors", {}):
+            word["actor"] = ctx["actors"][value]
+        return word
+
+    def array_elements(self, address, nearby, ctx):
+        """array_dyn at address (first qword not checked): header plus the first path_array_elements
+        elements read as 8-byte words and classified. Bytes up to twice that are read when readable,
+        so a 16-byte element stride shows too ("words_beyond_size")."""
+        head = self._quiet(address, 32)
+        out = {"address": hx(address), "header_hex": head.hex() if head else None}
+        header = self._array_header(address)
+        if header is None:
+            out["error"] = "no plausible array_dyn header"
+            return out
+        data, size, capacity = header
+        out.update(data=hx(data), size=size, capacity=capacity)
+        count = min(size, LIMITS["path_array_elements"])
+        if not count:
+            return out
+        raw = self._quiet(data, count * 16) or self._quiet(data, count * 8)
+        if raw is None:
+            out["error"] = "elements unreadable"
+            return out
+        words = []
+        for i in range(0, len(raw) - 7, 8):
+            value = struct.unpack_from("<Q", raw, i)[0]
+            words.append(self._annotate(self.describe_word(i, raw[i:i + 8], nearby), value, ctx))
+        out["elements"] = words[:count]
+        if len(words) > count:
+            out["words_beyond_size"] = words[count:]
+        if size > count:
+            out["note"] = f"first {count} of {size}"
+        return out
+
+    def traffic_item_dump(self, address, nearby, table):
+        """The traffic item behind a path item's +0x78, dumped once per document into table: first
+        traffic_item_bytes classified, and "map_item": the first word that leads to an object with a
+        plausible kdop item type byte and uid (or the object itself when it looks like one)."""
+        key = hx(address)
+        if key in table or len(table) >= LIMITS["traffic_items"]:
+            return key if key in table else None
+        block = self.describe_block(address, LIMITS["traffic_item_bytes"], "traffic item", nearby)
+        kind = self.typed(address)
+        block["traffic_type"] = f"{kind:#x} {type_name(kind)}" if kind is not None else None
+        kind_at, uid_at = self.off("kdop_item_type"), self.off("kdop_item_uid")
+        own_type = self._quiet(address + kind_at, 1) if kind_at is not None else None
+        own_uid = self._quiet_ptr(address + uid_at) if uid_at is not None else None
+        if own_type is not None and 0 < own_type[0] < 64 and own_uid:
+            block["self_kdop_like"] = {"item_type": own_type[0], "uid": f"{own_uid:016x}"}
+        for word in block.get("words", []):
+            if "kdop_like" in word:
+                block["map_item"] = dict(word["kdop_like"], off=word["off"], address=word["u64"])
+                break
+        table[key] = block
+        return key
+
+    def rule_alone(self, target, kind, nearby, ctx, targets):
+        """The rule object cut at its end: the first 8-aligned offset >= 0x18 where a typed traffic
+        object starts (the neighbour in the same pool; the second vtable at +0x10 is skipped), else
+        the size seen on 1.62.3.3 for that type, else the whole scanned range. Words that point to
+        the vehicle's path items or rules are marked; other heap pointers are dumped once per
+        document into targets."""
+        raw = self._quiet(target, LIMITS["rule_scan_bytes"])
+        if raw is None:
+            raw = self._quiet(target, LIMITS["path_rule_bytes"]) or self._quiet(target, 0x40)
+        if raw is None:
+            return {"error": "unreadable"}
         out = {}
+        end, how = None, None
+        for k in range(0x18, len(raw) - 7, 8):
+            value = struct.unpack_from("<Q", raw, k)[0]
+            if self.in_image(value):
+                neighbour = self.typed(target + k)
+                if neighbour is not None:
+                    end, how = k, f"typed object at +{k:#x} ({neighbour:#x} {type_name(neighbour)}, vtable rva {value - self.m.base:#x})"
+                    break
+        hint = LAYOUT["path_rule_sizes"].get(kind)
+        if end is not None and hint and hint < end:  # pools are dense; a later neighbour means other objects between
+            end, how = hint, f"size seen on 1.62.3.3 (next {how})"
+        if end is None:
+            end, how = (hint, "size seen on 1.62.3.3 (no typed neighbour in the scanned bytes)") if hint and hint <= len(raw) \
+                else (len(raw), "no typed neighbour; whole scanned range")
+        out.update(size=hx(end), how=how, size_hint=hx(hint), hex=raw[:end].hex())
+        refs = []
+        for k in range(0, end - 7, 8):
+            value = struct.unpack_from("<Q", raw, k)[0]
+            if not value or self.in_image(value) or not (USER_MIN <= value < USER_MAX) or value % 8:
+                continue
+            word = self._annotate({"off": hx(k), "u64": f"{value:#018x}"}, value, ctx)
+            if value == target or value in ctx.get("actors", {}):
+                pass
+            elif not any(x in word for x in ("path_item_index", "rule_index", "into_rule")):
+                key = hx(value)
+                if key not in targets and len(targets) < LIMITS["rule_targets"]:
+                    targets[key] = self.describe_block(value, LIMITS["rule_target_bytes"], "rule target", nearby)
+                    targets[key]["traffic_type"] = (lambda t: f"{t:#x} {type_name(t)}" if t is not None else None)(self.typed(value))
+                word["target"] = key if key in targets else "not dumped (limit)"
+            refs.append(word)
+        out["pointers"] = refs
+        return out
+
+    def path_dump(self, obj, nearby, which=("path_items", "path_rules"), tables=None, actors=None):
+        """Path items and path rules of one object. tables: document-level dicts ("traffic_items",
+        "rule_targets") the per-item / per-rule additions are written into once; actors:
+        {address: name} of the dumped vehicles (array elements and rule pointers are marked)."""
+        tables = tables if tables is not None else {"traffic_items": {}, "rule_targets": {}}
+        out = {}
+        lists = {key: self._list_of(obj, field, key)
+                 for key, field in (("path_items", "active_actor_path_items"), ("path_rules", "active_actor_path_rules"))
+                 if key in which}
+        rule_targets = {}
+        for i, item in enumerate(lists.get("path_rules", (None, None, None, []))[3]):
+            target = self.rule_target(item)[0]
+            rule_targets[target or item] = i
+        ctx = {"items": {a: i for i, a in enumerate(lists.get("path_items", (None, None, None, []))[3])},
+               "rules": rule_targets, "actors": actors or {}}
         for key, field in (("path_items", "active_actor_path_items"), ("path_rules", "active_actor_path_rules")):
             if key not in which:
                 continue
-            at = self.off(field)
+            at, head, header, items = lists[key]
             if at is None:
                 out[key] = {"skipped": field + " not found"}
                 continue
-            head = self._quiet(obj + at, 0x40)
-            header = self.list_size(obj + at, key)
-            items = self.list_items(obj + at, LIMITS["paths_list"], key) if header else []
             entry = {"offset": hx(at), "header_hex": head.hex() if head else None,
                      "size": header["size"] if header else None, "walked": len(items)}
             if header and header["size"] > len(items):
@@ -1667,18 +1817,37 @@ class Probe:
             entries = []
             for i, item in enumerate(items):
                 if key == "path_items":
-                    entries.append(dict(index=i, **self.describe_block(item, LIMITS["path_item_bytes"], "path item",
-                                                                       nearby)))
+                    e = dict(index=i, **self.describe_block(item, LIMITS["path_item_bytes"], "path item", nearby))
+                    e.update(self.path_item_extra(item, nearby, ctx, tables))
+                    entries.append(e)
                     continue
                 target, kind, via = self.rule_target(item)
                 rule = {"index": i, "item": hx(item), "via": via, "rule_type": hx(kind), "rule_type_name": type_name(kind)}
                 if target:
                     rule["object"] = self.describe_block(target, LIMITS["path_rule_bytes"], "path rule", nearby)
+                    rule["alone"] = self.rule_alone(target, kind, nearby, ctx, tables["rule_targets"])
                 if via != "+0x0":
                     rule["holder"] = self.describe_block(item, LIMITS["rule_holder_bytes"], "path rule holder", nearby)
                 entries.append(rule)
             entry["entries"] = entries
             out[key] = entry
+        return out
+
+    def path_item_extra(self, item, nearby, ctx, tables):
+        """--paths additions per path item: length, bytes [path_item_bytes, +tail), both arrays with
+        their elements, and the traffic item behind +0x78 (dumped once per document)."""
+        out = {}
+        start, size = LIMITS["path_item_bytes"], LIMITS["path_item_tail_bytes"]
+        tail = self._quiet(item + start, size)
+        if tail is not None:
+            out["tail"] = {"from": hx(start), "hex": tail.hex(),
+                           "words": [self._annotate(self.describe_word(start + i, tail[i:i + 8], nearby),
+                                                    struct.unpack_from("<Q", tail, i)[0], ctx) for i in range(0, size - 7, 8)]}
+        length = self._quiet_f32(item + LAYOUT["path_item_length"])
+        out["length_m"] = num(length) if length is not None else None
+        out["arrays"] = {hx(at): self.array_elements(item + at, nearby, ctx) for at in LAYOUT["path_item_arrays"]}
+        owner = self._quiet_obj(item + LAYOUT["path_item_traffic_item"])
+        out["traffic_item"] = self.traffic_item_dump(owner, nearby, tables["traffic_items"]) if owner else None
         return out
 
     def player_objects(self, manager):
@@ -1712,7 +1881,15 @@ class Probe:
         nearby = self.nearby_item_set()
         keys = ("address", "traffic_type_name", "vtable_rva", "vehicle_id_name", "vehicle_type_name", "distance_m",
                 "placement", "physics", "speed_mps", "acceleration_mps2", "path_items_size", "path_rules_size")
-        vehicles = [dict({k: v.get(k) for k in keys}, **self.path_dump(int(v["address"], 16), nearby)) for v in ai]
+        tables = {"traffic_items": {}, "rule_targets": {}}
+        actors = {int(v["address"], 16): v.get("vehicle_id_name") or v["address"] for v in ai}
+        actors.update({obj: role for role, obj in players})
+        for v in ai:  # trailers are actors too (a lane's +0x18 array may hold them)
+            for t in v.get("trailers") or []:
+                if t.get("address"):
+                    actors[int(t["address"], 16)] = f"trailer of {v.get('vehicle_id_name')}"
+        vehicles = [dict({k: v.get(k) for k in keys}, **self.path_dump(int(v["address"], 16), nearby, tables=tables, actors=actors))
+                    for v in ai]
         own = []
         for role, obj in players:
             plausible = self.lists_plausible(obj)
@@ -1721,14 +1898,17 @@ class Probe:
                 entry["placement"] = self.placement(obj, "player vehicle")
             dumped = [k for k, ok in plausible.items() if ok]
             if dumped:
-                entry.update(self.path_dump(obj, nearby, dumped))
+                entry.update(self.path_dump(obj, nearby, dumped, tables=tables, actors=actors))
             missing = [k for k, ok in plausible.items() if not ok]
             if missing:
                 entry["note"] = f"no plausible list_dyn header for {', '.join(missing)} at the AI vehicle offsets"
             own.append(entry)
         return {"player": player, "nearby_items": len(nearby), "vehicles": vehicles, "player_objects": own,
-                "bytes": {"path_item": hx(LIMITS["path_item_bytes"]), "path_rule": hx(LIMITS["path_rule_bytes"]),
-                          "rule_holder": hx(LIMITS["rule_holder_bytes"])},
+                "traffic_items": tables["traffic_items"], "rule_targets": tables["rule_targets"],
+                "bytes": {"path_item": hx(LIMITS["path_item_bytes"]), "path_item_tail": hx(LIMITS["path_item_tail_bytes"]),
+                          "path_rule": hx(LIMITS["path_rule_bytes"]), "rule_scan": hx(LIMITS["rule_scan_bytes"]),
+                          "rule_holder": hx(LIMITS["rule_holder_bytes"]), "traffic_item": hx(LIMITS["traffic_item_bytes"]),
+                          "rule_target": hx(LIMITS["rule_target_bytes"]), "array_elements": LIMITS["path_array_elements"]},
                 "search": self.search_report(), "layout_used": self.layout_used(),
                 "errors": self.errors, "errors_dropped": self.dropped_errors}
 
