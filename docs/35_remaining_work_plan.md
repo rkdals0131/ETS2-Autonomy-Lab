@@ -259,6 +259,13 @@
 
 **설치함: loader 0.50.0과 core 0.68.0**(2026-12-01 16:35, 게임이 꺼진 동안. S19, 커밋 `27d92fb`. 이전 판 0.49.0·0.67.0은 `ot/backup/2026-12-01-before-loader-0.50.0/`. 0.49.0·0.67.0은 11:26에 설치했지만 게임에서 한 번도 돌지 않은 채 바뀜). `ros2/install`은 `ets2_msgs` 0.7.0으로, 작업 트리의 미완성 변경이 섞이지 않게 커밋된 HEAD를 따로 꺼낸 폴더(git worktree)에서 빌드함.
 
+**게임에서 처음 돌려 본 결과(2026-12-01 17:44, ETS_SysID 프로필)와 loader 0.50.1(17:55 설치).**
+- loader 0.50.0·core 0.68.0이 올라왔고 새 SDK 채널(game.time, `trailer.0.world.placement`, `local.scale`, 마모, `rest.stop`)이 값을 냈습니다. gameplay 이벤트도 등록됐습니다.
+- 그러나 **입력 장치 등록 전체가 실패했습니다**: game.log `input_register_device: invalid display_name of input 28`, `'ot_loader' failed input api initialization with result -2`. 28번 `engine`의 표시 이름 `"Engine start/stop"`의 `/` 때문입니다. 그래서 `drive.available`이 false였고, 조향·페달·누름 어느 것도 arm할 수 없었습니다. 가짜 SDK로 한 등록 시험은 표시 이름을 검사하지 않아 이것을 못 잡았습니다.
+- 고침: loader 0.50.1(`b03ac53`). 이름을 `"Engine start stop"`으로 바꾸고, 표시 이름을 글자·숫자·공백으로 제한하는 컴파일 시점 검사를 넣었습니다. 게임이 꺼진 동안 설치했습니다(core는 같은 0.68.0을 다시 빌드한 것). 이전 판은 `ot/backup/2026-12-01-before-loader-0.50.1/`에 있습니다.
+- 같이 본 것: 1.62 SDK에는 `truck.adblue.consumption.average` 채널이 없습니다(로그 오류 한 줄, 해 없음. 다음 core 변경 때 목록에서 뺌). 게임 버전이 바뀐 뒤 ETS_SysID의 트럭이 패드에서 시내로 옮겨져 있었고, 사용자가 `goto` + Ctrl+F9로 패드에 되돌렸습니다. 변속 방식은 automatic, 트레일러는 `vehicle.scs.box`(킹핀에서 가운데 축까지 7.92 m)입니다.
+- 시험장 모드(1.62용으로 다시 만듦, `42956d0`)가 올라가고 외부 지도 sector도 읽혔습니다(`Loading external map sectors from: /map/ot_testground_ext`).
+
 게임을 켠 뒤 볼 것(이 세션이 읽기 전용으로):
 1. `.\ot\ot.cmd loader status`: `loader_version` 0.50.0, `features.controls`에 20개, gameplay 이벤트 등록.
 2. `.\ot\ot.cmd version`: `plugin_version` 0.68.0, `channels`의 새 채널 등록 결과(0이면 성공), `game_events.available`.
