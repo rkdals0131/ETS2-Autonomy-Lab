@@ -407,6 +407,10 @@ sealed class RouteGuide
     // back through a roundabout leaves by the node it came in at and passes the prefabs before it
     // again the other way); a path starting inside the prefab takes the pass whose exit it reaches.
     Dictionary<ulong, List<(ulong entry, ulong exit)>> byPrefab = new();
+    // Every road, prefab and gap item in route order (a gap has uid 0), and where a road or prefab is entered
+    // (its first pass): the walker looks along the route past where it is (P1-14, Sites.cs).
+    List<(string Kind, ulong Uid, ulong Entry, ulong Exit)> sequence = new();
+    Dictionary<(ulong uid, ulong entry), int> sequenceAt = new();
     DateTime stamp;
     long checkedAt;
     public int Revision {get; private set;}
@@ -437,20 +441,23 @@ sealed class RouteGuide
         using var doc = JsonDocument.Parse(File.ReadAllText(file));
         var root = doc.RootElement;
         var next = new Dictionary<(ulong, ulong), ulong>();var passes = new Dictionary<ulong, List<(ulong, ulong)>>();
+        var order = new List<(string, ulong, ulong, ulong)>();var at = new Dictionary<(ulong, ulong), int>();
         (ulong, ulong)? last = null;
         if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
             foreach (var item in items.EnumerateArray())
             {
-                if (!item.TryGetProperty("kind", out var kind) || kind.GetString() is not ("prefab" or "road")) continue;
+                if (!item.TryGetProperty("kind", out var kind) || kind.GetString() is not ("prefab" or "road" or "gap")) continue;
                 ulong? Hex(string name) => item.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && ulong.TryParse(v.GetString(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var x) ? x : null;
+                if (kind.GetString() == "gap") {order.Add(("gap", 0, Hex("entry_node") ?? 0, Hex("exit_node") ?? 0));continue;}
                 if (Hex("uid") is not ulong uid || Hex("entry_node") is not ulong entry || Hex("exit_node") is not ulong exit) continue;
+                at.TryAdd((uid, entry), order.Count);order.Add((kind.GetString()!, uid, entry, exit));
                 last = (uid, exit);   // the route's last road or prefab (route_end)
                 if (kind.GetString() != "prefab") continue;
                 next[(uid, entry)] = exit;
                 if (!passes.TryGetValue(uid, out var list)) passes[uid] = list = new();
                 list.Add((entry, exit));
             }
-        exits = next;byPrefab = passes;
+        exits = next;byPrefab = passes;sequence = order;sequenceAt = at;
         Goal = root.TryGetProperty("goal", out var g) && g.ValueKind == JsonValueKind.Array && g.GetArrayLength() >= 2 && g[0].TryGetDouble(out var gx) && g[1].TryGetDouble(out var gy) ? new((float)gx, (float)gy) : null;
         Last = Goal is null ? null : last;
         End = root.TryGetProperty("polyline", out var line) && line.ValueKind == JsonValueKind.Array && line.GetArrayLength() > 0 && line[line.GetArrayLength() - 1] is var e
@@ -481,6 +488,15 @@ sealed class RouteGuide
     }
     // The goal and where the route ends (End, else the goal) when the route ends with this item left by this node.
     public (Vector2 Goal, Vector2 End)? EndsAt(ulong uid, ulong exit) => Last is {} l && l.Uid == uid && l.Exit == exit && Goal is Vector2 g ? (g, End ?? g) : null;
+    // The route's items from the road or prefab it enters at node entry on, in order, gaps included (P1-14:
+    // where a way the game draws no road for leads, Sites.cs). Empty when the route does not enter it there.
+    public IEnumerable<(string Kind, ulong Uid, ulong Entry, ulong Exit)> From(ulong uid, ulong entry)
+    {
+        if (!sequenceAt.TryGetValue((uid, entry), out int i)) yield break;
+        for (; i < sequence.Count; ++i) yield return sequence[i];
+    }
+    // The route's last road or prefab is this item (its goal lies in it or at the node the route leaves it by).
+    public bool EndsIn(ulong uid) => Last is {} l && l.Uid == uid;
     public static object Event(Note note, double s) => new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane};
     // Status line with the route fields appended; unchanged without --route.
     public static string Status(World world, RollingLane? lane, string json)

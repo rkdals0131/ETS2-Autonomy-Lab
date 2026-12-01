@@ -472,6 +472,17 @@ sealed class World : IDisposable
         currentReaders = new();
         Console.Error.WriteLine($"map: {loaded.Count} sectors [{(loaded.Count > 30 ? "..." : string.Join(' ', loaded.Select(s => $"{s.X},{s.Z}")))}] in {watch.ElapsedMilliseconds} ms");
     }
+    // Ways the game draws no road for (P1-14, Sites.cs): road looks with invisible: true (GPS lines across terminals,
+    // yards and plazas; "invis road 1" blke40 ...) and the prefabs of that network, whose descriptors lie in an /invis/
+    // folder (/prefab2/fork_temp/invis, /cross_temp/invis: invisible forks and joins).
+    HashSet<string>? invisibleLooks;
+    public bool Invisible(Road road) => (invisibleLooks ??= looks.Where(kv => kv.Key.StartsWith("road.") && kv.Value.Attributes.TryGetValue("invisible", out var v) && v is true)
+        .Select(kv => kv.Key[5..]).ToHashSet()).Contains(road.RoadType.ToString());
+    // A ferry entrance is the ferry's whatever its descriptor (Priwall's is the invisible fork 14004).
+    public bool Invisible(Prefab prefab) => prefab.Ferry is null && !prefab.IsFerryEntrance && DescriptorPath(prefab)?.Contains("/invis/", StringComparison.OrdinalIgnoreCase) == true;
+    public bool Invisible(IMapObject? item) => item switch {Road r => Invisible(r), Prefab p => Invisible(p), _ => false};
+    // The site a prefab is (its company, service or garage item; Sites.cs), null for other prefabs.
+    public (string Kind, string? Name, string? City)? Site(Prefab prefab) => index.Site(prefab.Uid);
     // A look without any AI lanes (yard and depot access roads, dirt tracks), unlike rail and
     // tram tracks, which have lanes of their own: drivable, but not by the lane model.
     public bool LaneLess(Road road)
@@ -793,6 +804,15 @@ sealed class World : IDisposable
             }
             return (road, t: bestT, distance: Math.Sqrt(bestDistance));
         }).OrderBy(item => item.distance).Take(8).ToArray();
+        // A way without a drawn road that leads only into a ferry or a site (P1-14, Sites.cs): no lane there, the driver
+        // drives in the terminal or yard (the fourth drive's lane restarted on the terminal's line into the fence).
+        var inside = new Dictionary<(ulong, bool), bool>();
+        bool Inside(Road road, bool increasing)
+        {
+            if (!Invisible(road)) return false;
+            if (!inside.TryGetValue((road.Uid, increasing), out var v)) inside[(road.Uid, increasing)] = v = Sites.Into(this, increasing ? road.Node : road.ForwardNode, road) is not null;
+            return v;
+        }
         foreach (var item in nearest)
         {
             LaneGeometry geometry;
@@ -813,7 +833,7 @@ sealed class World : IDisposable
                 bool increasing = Vector3.Dot(tangent, forward) > 0;
                 // Only lanes whose traffic runs along the heading count (a one-way road
                 // driven against its direction, or the other carriageway, does not).
-                if (geometry.Forward[lane] != increasing) continue;
+                if (geometry.Forward[lane] != increasing || Inside(item.road, increasing)) continue;
                 double distance = Vector3.Distance(Lane.Point(item.road, t, geometry.Centers[lane]), position);
                 if (selected is null || distance < selected.Distance) selected = new(item.road, null, t, lane, increasing, distance, geometry.Widths[lane]);
             }
@@ -828,9 +848,12 @@ sealed class World : IDisposable
         {
             var view = PrefabView.Of(this, prefab);
             if (view is null) continue;
+            bool invisible = Invisible(prefab);
             for (int c = 0; c < view.D.NavCurves.Count; ++c)
             {
                 if (!view.Valid(c)) continue;
+                // An /invis/ prefab's curve: from the node nearest its start (P1-14, as roads above).
+                if (invisible && Sites.Into(this, prefab.Nodes.MinBy(x => Vector3.Distance(x.Position, view.Point(c, 0)))!, prefab) is not null) continue;
                 int steps = Math.Max(2, (int)Math.Ceiling(view.D.NavCurves[c].Length));
                 StartPoint? best = null;
                 for (int i = 0; i <= steps; ++i)
@@ -861,12 +884,22 @@ sealed class ItemIndex
     public static readonly ItemIndex Empty = new();
     readonly Dictionary<(int, int), List<Road>> roads = new();
     readonly Dictionary<(int, int), List<Prefab>> prefabs = new();
+    // Site prefabs by uid (P1-14, Sites.cs): the company, service or garage item on them (a company wins).
+    readonly Dictionary<ulong, (string Kind, string? Name, string? City)> sites = new();
+    public (string Kind, string? Name, string? City)? Site(ulong prefab) => sites.TryGetValue(prefab, out var s) ? s : null;
     static (int, int) Key(float x, float z) => ((int)MathF.Floor(x / Cell), (int)MathF.Floor(z / Cell));
     public static ItemIndex Build(Map map)
     {
         var index = new ItemIndex();
         foreach (var item in map.MapItems.Values)
         {
+            switch (item)
+            {
+                case Company c when c.Prefab is not null: index.sites[c.Prefab.Uid] = ("company", c.CompanyName.ToString(), c.CityName.ToString());break;
+                case Service s when s.Prefab is not null: index.sites.TryAdd(s.Prefab.Uid, (Sites.ServiceKind(s.ServiceType), null, null));break;
+                case Garage g when g.Prefab is not null: index.sites.TryAdd(g.Prefab.Uid, ("garage", null, null));break;
+                case FuelPump f when f.Prefab is not null: index.sites.TryAdd(f.Prefab.Uid, ("gas_station", null, null));break;
+            }
             if (item is Road road)
             {
                 var keys = new HashSet<(int, int)>();
@@ -1049,6 +1082,16 @@ sealed class LaneWalker
         Console.Error.WriteLine($"end {reason} at node {nodeUid:x} after {fromUid:x}, SCS ({frontier.X:F1}, {frontier.Y:F1}, {frontier.Z:F1})");
         return false;
     }
+    // The ferry or site the lane ends at (P1-14, Sites.cs; the lane file's end_site), null at other ends.
+    public SiteInfo? EndSite;
+    // The lane ends at the entry of a ferry (ferry), a site where the route ends (route_end: the destination
+    // lies in it or at its entry) or another site (site_entry: the lane does not drive into it).
+    bool EndAt(SiteInfo site, bool routeEnds, string why)
+    {
+        EndSite = site;
+        Console.Error.WriteLine($"{why}: {site.Describe()}; the lane ends at its entry");
+        return End(site.Kind is "ferry" or "train" ? "ferry" : routeEnds ? "route_end" : "site_entry");
+    }
     // An end decided while emitting a piece (its points kept): the next Step ends with it (P1-7).
     string? pendingEnd;
     bool started;   // a piece was emitted: frontier is the lane's end so far
@@ -1099,7 +1142,10 @@ sealed class LaneWalker
         }
         sink.RemoveRange(best + 1, sink.Count - best - 1);
         pendingEnd = "route_end";
-        Console.Error.WriteLine($"{where}: the route ends; the lane ends {distance:F1} m from the route's end ({end.X:F1}, {end.Y:F1}), {toGoal:F1} m from its goal ({goal.X:F1}, {goal.Y:F1})");
+        // The route ends at the entry of a site or ferry (a game route to a company ends at the depot prefab's node; P1-14).
+        if (world.Map.Nodes.TryGetValue(exit, out var at) && Other(at, uid) is Prefab beyond && Sites.Of(world, beyond, exit) is {} site) EndSite = site;
+        Console.Error.WriteLine($"{where}: the route ends; the lane ends {distance:F1} m from the route's end ({end.X:F1}, {end.Y:F1}), {toGoal:F1} m from its goal ({goal.X:F1}, {goal.Y:F1})"
+            + (EndSite is {} s ? $", at the entry of {s.Describe()}" : ""));
     }
     // The speed notes of sink[from..] (SpeedLimits.cs): traffic areas entered and left, and the piece's own
     // notes. A failure only loses notes (logged); the lane goes on.
@@ -1218,6 +1264,10 @@ sealed class LaneWalker
         if (next is null) return End("road_end");
         // Unresolved reference: the item lies in a sector that is not loaded yet.
         if (next is not MapItem) return world.Require([node.Position]) ? null : End("map_unresolved");
+        // A way the game draws no road for (GPS lines across a terminal or yard, P1-14) that leads only into a ferry
+        // or a site: the lane ends where it begins (once inside one, it goes on).
+        if (world.Invisible(next) && !(world.Map.MapItems.TryGetValue(fromUid, out var behind) && world.Invisible(behind)) && Sites.Into(world, node, next) is {} into)
+            return EndAt(into.Site, into.RouteEnds, $"{(next is Road r ? $"road {r.Uid:x} {r.RoadType}" : $"prefab {((Prefab)next).Model} {next.Uid:x}")} (no road drawn) leads into");
         if (next is Road road) return EnterRoad(road, node, sink);
         if (next is Prefab prefab) return CrossPrefab(prefab, node, sink, events);
         return End("unsupported_item");
@@ -1284,11 +1334,21 @@ sealed class LaneWalker
     // Traffic lights and toll gates on the chosen curves are reported as events.
     bool? CrossPrefab(Prefab prefab, INode? node, List<Vector3> sink, List<(int index, string type, SemaphoreKey? key)> events)
     {
-        if (prefab.Ferry is not null || prefab.IsFerryEntrance) return End("ferry");
+        if (prefab.Ferry is not null || prefab.IsFerryEntrance) return EndAt(Sites.Of(world, prefab, node?.Uid ?? 0)!, false, $"prefab {prefab.Model} {prefab.Uid:x} is a ferry entrance");
         if (world.Require(prefab.Nodes.Select(n => n.Position))) return null;
         // Restored when the route lookahead loads sectors and the step starts over.
         int startCurve = prefabCurve;var startHeading = heading;
         var view = PrefabView.Of(world, prefab);
+        // A site (company yard, service, garage; P1-14, Sites.cs) entered from a node: the lane ends at its entry when
+        // the route ends there or in it, or when no truck curve leads in (it used to cross one without curves straight
+        // through to its other node, or end inside it). Truck curves through a site the route passes are followed.
+        if (node is not null && world.Site(prefab) is not null)
+        {
+            bool routeEnds = world.Route is {Last: {} last} && (last.Uid == prefab.Uid || last.Exit == node.Uid);
+            int at = prefab.Nodes.FindIndex(x => x.Uid == node.Uid);
+            bool truckWay = view is not null && at >= 0 && view.D.Nodes[view.Ppd(at)].InputLines.Any(view.Valid);
+            if (routeEnds || !truckWay) return EndAt(Sites.Of(world, prefab, node.Uid)!, routeEnds, $"prefab {prefab.Model} {prefab.Uid:x} ({(truckWay ? "truck curves" : view is null ? "no curves" : "no truck curve in")}{(routeEnds ? ", the route ends there" : "")})");
+        }
         if (view is null)
         {
             var desc = world.Descriptor(prefab);
@@ -2124,6 +2184,7 @@ sealed class RollingLane
     public readonly float Width;
     public readonly int PathId;
     public string EndReason = "distance_limit";
+    public SiteInfo? EndSite;   // the ferry or site at the lane's end (P1-14; the file's end_site)
     public double StartS => Points[0].S;
     public double EndS => Points.Count == 0 ? 0 : Points[^1].S;
     public bool Extendable => EndReason == "distance_limit";
@@ -2192,7 +2253,7 @@ sealed class RollingLane
                 buffer.Clear();marks.Clear();Walker.RouteEvents.Clear();Walker.LaneNotes.Clear();Walker.Junctions.Clear();Walker.SpeedMarks.Clear();
                 if (!Walker.Step(buffer, marks))
                 {
-                    EndReason = Walker.EndReason!;
+                    EndReason = Walker.EndReason!;EndSite = Walker.EndSite;
                     // No lane goes on at the next road (rank step over 6 m or a kink): the lane ends here.
                     if (EndReason == "lane_ends" && Points.Count > 0 && !LaneEnds.Any(e => e.S >= EndS)) LaneEnds.Add((EndS, null));
                     return;
@@ -2288,9 +2349,12 @@ sealed class RollingLane
             .Concat(Junctions.SelectMany(j => j.Conflicts.Where(c => c.S <= EndS + .01).Select(c => (c.S, c.Json(j.Prefab))).Prepend((j.S, j.Json()))))
             // Speed limit changes up to the last point (a sign's change can lie up to one point step beyond it).
             .Concat(SpeedEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
-        Replace(output, JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
+        var text = JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,
-            speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null}));
+            speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null});
+        // end_site (P1-14): only at an end at a ferry or site, so other files stay as they were.
+        if (!Extendable && EndSite is {} site) text = text[..^1] + ",\"end_site\":" + JsonSerializer.Serialize(site.Json()) + "}";
+        Replace(output, text);
     }
     // A traffic light or toll gate event: type and s as before, then the semaphore key. The
     // game's semaphores in memory carry (prefab uid, number) and the number is the descriptor's
