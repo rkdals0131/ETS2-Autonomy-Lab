@@ -7,6 +7,8 @@
 - **europe external map**: 보유 지도 격자 x −16..16, z −16..13 안쪽의 빈 북해 sector (−7, −12) 주변입니다. 중심은 SCS (−26000, 20, −46000)입니다. 게임은 `map/europe/`에 sector만 추가하면 읽지 않고, `map/europe.external.sii`의 `external_map_data` 유닛 **하나**가 가리키는 폴더를 europe에 붙입니다(핼러윈 이벤트 맵 방식). 그래서 `map/ot_testground_ext/`에 패드 sector와 기본 게임 `base_map.scs`의 `/map/halloween_ets2` sector를 함께 넣고, 이 파일을 그 폴더로 바꿉니다. 유닛을 둘 넣거나 유닛 이름 조각이 12자를 넘으면 파일 전체가 거부됩니다(2026-10-20 로그). 모드를 켠 프로필에서 콘솔 `goto -26000;25;-46000`으로 카메라를 옮긴 뒤 Ctrl+F9로 트럭을 옮깁니다.
 - **독립 맵**: `map/ot_testground.mbd`이며, 중심은 원점이고 시작 위치는 (0, 0.5, 0)입니다. 콘솔 `preview ot_testground`로 엽니다.
 
+**1.62(2026-12-01):** 1.61용으로 만든 모드는 1.62에서 "호환되지 않음"이었습니다(`compatible_versions`가 1.61뿐). 이제 manifest에 1.61과 설치된 게임 실행 파일의 버전(major.minor)을 함께 적습니다. 1.62에는 계절 이벤트 지도가 없습니다(어느 압축 파일에도 `/map/halloween_ets2`와 `map/europe.external.sii`가 없음). 그래서 europe 외부 지도 root에는 패드 sector만 들어갑니다. 1.62가 모드의 `europe.external.sii`만으로도 외부 지도를 붙이는지는 게임에서 확인해야 합니다. 안 되면 독립 맵(`preview ot_testground`)을 씁니다.
+
 ## 빌드·실행
 
 프로젝트 루트에서:

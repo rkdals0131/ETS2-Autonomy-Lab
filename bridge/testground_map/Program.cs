@@ -55,13 +55,20 @@ try
             // base game's halloween sectors and the pad, and keeps the event's UI camera.
             foreach (var file in Directory.GetFiles(Path.Combine(staging, "europe", "ot_testground_ext")))
                 Add(file, "map/ot_testground_ext/" + Path.GetFileName(file));
+            // Game 1.62 ships no seasonal event map (no /map/halloween_ets2, no europe.external.sii in any
+            // archive): then the root holds the pad alone.
             using (var baseMap = HashFsReader.Open(Path.Combine(game, "base_map.scs")))
-                foreach (var file in baseMap.GetDirectoryListing("/map/halloween_ets2", true).Files)
+            {
+                string[] eventFiles = [];
+                try { eventFiles = baseMap.GetDirectoryListing("/map/halloween_ets2", true).Files.ToArray(); }
+                catch (Exception e) { Console.Error.WriteLine($"note: no event map in base_map.scs ({e.Message}); the external root holds the pad only"); }
+                foreach (var file in eventFiles)
                 {
                     var entry = zip.CreateEntry("map/ot_testground_ext/" + Path.GetFileName(file), CompressionLevel.NoCompression);
                     using var stream = entry.Open();
                     stream.Write(baseMap.Extract(file)[0]);
                 }
+            }
             var external = zip.CreateEntry("map/europe.external.sii", CompressionLevel.NoCompression);
             using (var w = new StreamWriter(external.Open()))
                 w.Write("""
@@ -79,11 +86,21 @@ try
             Add(Path.Combine(staging, "standalone", "ot_testground.mbd"), "map/ot_testground.mbd");
             foreach (var file in Directory.GetFiles(Path.Combine(staging, "standalone", "ot_testground")))
                 Add(file, "map/ot_testground/" + Path.GetFileName(file));
+            // The mod manager marks a package incompatible unless the running game matches one of its
+            // compatible_versions: the installed game's major.minor (its executable's file version),
+            // 1.61 kept for older installs. Unknown version: a warning, and 1.61 alone as before.
             var manifest = zip.CreateEntry("manifest.sii", CompressionLevel.NoCompression);
             using var writer = new StreamWriter(manifest.Open());
+            var versions = new List<string> {"1.61.*"};
+            var exe = Path.Combine(game, "bin", "win_x64", "eurotrucks2.exe");
+            var fileVersion = File.Exists(exe) ? System.Diagnostics.FileVersionInfo.GetVersionInfo(exe) : null;
+            if (fileVersion is {FileMajorPart: > 0}) {
+                var current = $"{fileVersion.FileMajorPart}.{fileVersion.FileMinorPart}.*";
+                if (!versions.Contains(current)) versions.Add(current);
+            } else Console.Error.WriteLine($"warning: no game version from {exe}; manifest lists 1.61.* only");
             writer.Write("SiiNunit\n{\nmod_package : .package_name\n{\n\tpackage_version: \"1.0\"\n" +
                 "\tdisplay_name: \"OT Testground\"\n\tauthor: \"ETS2-Autonomy-Lab\"\n\tcategory[]: \"map\"\n" +
-                "\tcompatible_versions[]: \"1.61.*\"\n}\n}\n");
+                string.Concat(versions.Select(v => $"\tcompatible_versions[]: \"{v}\"\n")) + "}\n}\n");
         }
         File.Move(temporary, output, true);
     }
