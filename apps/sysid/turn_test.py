@@ -73,6 +73,7 @@ SCURVES = ((5, 1.0, 0.5), (10, 1.0, 0.5), (5, 0.3, 0.2))  # km/h, command size, 
 REV_STEP_EFFS = (0.1, -0.1, 0.2, -0.2)
 REV_KMH = 3.0
 STRAIGHTEN_KMH = 10.0
+DETACH_PRESSES, DETACH_RETRY_PAUSE_S = 3, 3.0  # attach presses to leave the trailer, pause between them
 MAX_ARTIC_KMH = 2.5
 CREEP_S, CREEP_CAP_KMH, CREEP_MAX_M = 15.0, 10.0, 30.0
 STRAIGHT_DEG = 0.5
@@ -585,13 +586,21 @@ def detach(s, i):
     joint = ym.relative(truck, trailer, s.fifth_wheel, s.kingpin) if truck and trailer and s.fifth_wheel and s.kingpin else None
     s.detached_ok, s.parked_trailer = True, trailer
     s.phase = f"couple:detach:{i}"
-    press(s, "attach")
+    # Right after a coupling the game ignored a detach press (2026-12-01: the first detach of the run
+    # worked, the one 1 s after a coupling did not), so the press is repeated after a pause.
     start = time.monotonic()
-    while connected(r):
-        if time.monotonic() - start > ym.DETACH_WAIT_S:
-            raise Stop(f"trailer still connected {ym.DETACH_WAIT_S:.0f} s after pressing attach (an owned trailer without a job?)")
-        s.send(0.0, 0.0, 0.5)
-        r = s.frame()
+    for attempt in range(1, DETACH_PRESSES + 1):
+        press(s, "attach")
+        pressed = time.monotonic()
+        while connected(r) and time.monotonic() - pressed <= ym.DETACH_WAIT_S:
+            s.send(0.0, 0.0, 0.5)
+            r = s.frame()
+        if not connected(r):
+            break
+        if attempt == DETACH_PRESSES:
+            raise Stop(f"trailer still connected after {DETACH_PRESSES} attach presses (an owned trailer without a job?)")
+        print(f"detach: still connected {ym.DETACH_WAIT_S:.0f} s after press {attempt}; pressing again in {DETACH_RETRY_PAUSE_S:.0f} s", flush=True)
+        r = hold_still(s, DETACH_RETRY_PAUSE_S, s.phase)
     seconds = time.monotonic() - start
     r = hold_still(s, 0.5, s.phase)
     live = ym.placement_pose((r.get("x") or {}).get("trailer.0.world.placement"))
@@ -856,8 +865,9 @@ def main():
             print(f"{st.seconds:6.0f} s  {st.group:9s} {st.label}")
         print(f"{len(steps)} steps, about {sum(st.seconds for st in steps) / 60:.0f} min")
         return
-    pos, connected, shifter = read_preflight(sd.Client(timeout=1.0))
-    problems = tm.preflight_problems(pos, connected, shifter, sd.PAD, START_KEEP_M)
+    # Not `connected`: that name is the frame test finish() below calls.
+    pos, trailer_connected, shifter = read_preflight(sd.Client(timeout=1.0))
+    problems = tm.preflight_problems(pos, trailer_connected, shifter, sd.PAD, START_KEEP_M)
     if problems:
         raise SystemExit("not starting:\n  " + "\n  ".join(problems))
     s = sd.open_session("turn", cls=TurnSession)
