@@ -1,0 +1,10 @@
+case,country,city,kind,descriptor,turn_deg,width_m,span_m,r_min_raw_m,r_min_ctrl_m,smoothing_cut_m,prepend_m,append_m
+fr_calais_fr_r1_x_r1_t_narrow_02R,FR,calais,T,fr_r1_x_r1_t_narrow_tmpl,-90.0,4.5,26.5,8.52,10.34,0.027,0.0,0.0
+fr_dijon_fr_r1_narrow_x_r1_t_enter_20L,FR,dijon,T,fr_r1_narrow_x_r1_t_enter_tmpl,90.0,4.5,18.6,7.48,9.35,0.058,10.5,55.5
+fr_montpellier_fr_r1_narrow_x_r1_minim_t_02R,FR,montpellier,T narrow,fr_r1_narrow_x_r1_minim_t_tmpl,-90.0,3.0,10.6,3.46,5.69,0.134,0.0,0.0
+fr_lyon_fr_r2_x_r1_t_sw_round_narrow_01L,FR,lyon,roundabout,fr_r2_x_r1_t_sw_round_narrow_tmpl,90.0,4.5,135.4,13.49,16.73,0.028,0.0,0.0
+de_kassel_ger_r1_x_r1_t_narrow_02R,DE,kassel,T,ger_r1_x_r1_t_narrow_tmpl,-90.0,4.5,26.5,8.56,10.42,0.024,0.0,0.0
+de_munchen_ger_r2_x_r1_t_narrow_21R,DE,munchen,T,ger_r2_x_r1_t_narrow_tmpl,-90.0,4.5,26.1,9.07,10.63,0.038,0.0,0.0
+de_erfurt_ger_r1_turn_x_r1_01L,DE,erfurt,X,ger_r1_turn_x_r1_tmpl,90.0,4.5,35.4,6.67,9.34,0.051,0.0,0.0
+de_hannover_ger_r1_minim_x_r1_t_minim_20L,DE,hannover,T narrow,ger_r1_minim_x_r1_t_minim_tmpl,90.0,3.0,15.7,5.65,8.71,0.104,0.0,0.0
+ref_arc_r12_L,REF,-,reference arc,arc R12,90.0,4.5,18.8,11.99,11.99,0.031,0.0,0.0

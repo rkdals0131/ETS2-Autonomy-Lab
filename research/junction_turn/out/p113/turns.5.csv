@@ -1,0 +1,9 @@
+case,country,city,kind,descriptor,turn_deg,width_m,span_m,r_min_raw_m,r_min_ctrl_m,smoothing_cut_m,prepend_m,append_m
+fr_lille_fr_r2_x_r1_t_enter_01L,FR,lille,T,fr_r2_x_r1_t_enter_tmpl,90.0,4.5,25.2,9.00,12.95,0.075,0.0,25.5
+fr_montpellier_fr_r1_minim_x_r1_t_minim_20L,FR,montpellier,T narrow,fr_r1_minim_x_r1_t_minim_tmpl,90.0,3.0,15.6,5.61,8.67,0.093,0.0,0.0
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_02S,FR,bordeaux,roundabout,fr_r1_x_r1_sw_round_narrow_tmpl,0.0,4.5,77.4,11.80,14.14,0.058,0.0,0.0
+fr_lille_fr_r2_x_r2_sw_round_narrow_03R,FR,lille,roundabout,fr_r2_x_r2_sw_round_narrow_tmpl,-90.0,4.5,53.4,21.64,25.93,0.017,0.0,0.0
+de_munchen_ger_r2_x_r2_narrow_10R,DE,munchen,X,ger_r2_x_r2_narrow_tmpl,-90.0,4.5,26.0,8.47,10.24,0.024,0.0,0.0
+de_berlin_ger_r1_narrow_x_r1_t_enter_10R,DE,berlin,T,ger_r1_narrow_x_r1_t_enter_tmpl,-90.0,4.5,11.5,4.57,6.05,0.103,0.0,19.5
+de_hannover_ger_r1_minim_x_r1_t_minim_02R,DE,hannover,T narrow,ger_r1_minim_x_r1_t_minim_tmpl,-90.0,3.0,11.6,5.88,7.21,0.102,0.0,0.0
+ref_arc_r8_L,REF,-,reference arc,arc R8,90.0,4.5,12.6,7.99,8.29,0.048,0.0,0.0

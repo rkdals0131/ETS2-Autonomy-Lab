@@ -32,9 +32,25 @@
 
 namespace {
 using Points=std::vector<std::array<double,2>>;
-constexpr double game_dt=1.0/60,control_dt=.02,angle_per_unit=.70,applied_max=.94,centering_scale=.974;
-constexpr int delay_frames=3;
+constexpr double game_dt=1.0/60,control_dt=.02,angle_per_unit=.70,centering_scale=.974;
 constexpr double pi=std::numbers::pi;
+// The plant: P2-4a's (default) or the 2026-12-01 measurement (--plant measured, docs/29 "trailer low
+// speed turning and reversing", turn-20261201-182135): no delay, applied steering to 1.0, the rate a(v)
+// 0.74 / 0.63 / 0.60 / 0.61 at 0 / 5 / 10 / 15 km/h (above 20 km/h the VirtualEps table), the tractor's
+// effective wheelbase 3.126 + 0.276 delta^2 (delta the wheel angle, rad), the fifth wheel 0.513 m behind
+// the rear point and the trailer's effective axle 7.937 m behind it (its last axle 1.304 m further).
+struct Plant {int delay_frames=3;double applied_max=.94;bool measured=false;};
+Plant plant_settings;
+double steering_rate(double speed) {
+    const auto table=VirtualEps::plant(speed).rate;
+    if(!plant_settings.measured) return table;
+    constexpr std::array<double,5> kmh{0,5,10,15,20};
+    const std::array<double,5> a{.74,.63,.60,.61,VirtualEps::plant(20/3.6).rate};
+    const auto k=std::abs(speed)*3.6;
+    if(k>=kmh.back()) return table;
+    int i=0;while(k>kmh[i+1]) ++i;
+    return a[i]+(k-kmh[i])/(kmh[i+1]-kmh[i])*(a[i+1]-a[i]);
+}
 
 // Trailer-connected yaw corrections (lateral_sim_test.cpp trailer_yaw, LCC README): effective
 // wheelbase shift and rear-point sideslip per km/h; below 25 km/h interpolated to 0 at standstill.
@@ -57,6 +73,10 @@ struct Geometry {
     double trailer_last_axle=9.155;  // hitch to its last axle: effective + (4.161 - 2.857) configuration
     double trailer_front=1.73,trailer_rear=11.87; // kingpin to the 13.6 m body's front and rear (assumed)
     double trailer_half_width=1.275; // 2.55 m
+    double wheelbase_k=0;            // measured: + k delta^2
+    static Geometry measured() {
+        Geometry g;g.wheelbase=3.126;g.wheelbase_k=.276;g.hitch=.513;g.trailer_axle=7.937;g.trailer_last_axle=7.937+1.304;return g;
+    }
     static Geometry tag_down() {
         // Tag axle lowered: the rear point moves 40 % of 1.295 m back (kinematic_axles.hpp), so the
         // wheelbase is 3.68 m and the hitch sits 0.04 m ahead of the rear point.
@@ -79,6 +99,10 @@ struct Variant {
     double lookahead_m=6,lookahead_time_s=.7; // pp feedback distance d = lookahead_m + time*v
     bool tag_down=false;
     double speed_cap_kmh=0;            // rule speed capped at this (0: none)
+    // drive_speed's junction cap on the rule (control/junction_speed.hpp's shape): in the span
+    // max(floor, sqrt(a R)), R the lane's unblended minimum radius over it, a ramp of 0.45 m/s^2 before.
+    double junction_lateral_mps2=0;    // 0: none; negative: by radius (P1-13)
+    double junction_floor_kmh=8;
 };
 
 struct Result {
@@ -185,25 +209,32 @@ Points shifted(const Case& c,const LaneTables& t,double shift_m) {
 
 
 Result simulate(const Case& c,const LaneTables& t,const Variant& v,std::ofstream* trace) {
-    const auto g=v.tag_down?Geometry::tag_down():Geometry{};
+    const auto g=v.tag_down?Geometry::tag_down():plant_settings.measured?Geometry::measured():Geometry{};
+    const auto delay_frames=plant_settings.delay_frames;const auto applied_max=plant_settings.applied_max;
     const LanePath truth(c.points,c.width);
     LanePath lane(shifted(c,t,v.shift_m),c.width);lane.fit_half_m=v.fit_half_m;
     LanePath tracker=truth;  // the rear point's progress on the raw lane
     const auto end=truth.points.back().s;
     const auto v_cap=50/3.6;
+    // junction_lateral_mps2 < 0: by radius, 1.0 m/s^2 to 8 m, 2.0 from 12 m, linear between (P1-13's rule).
+    const auto lateral=v.junction_lateral_mps2<0?std::clamp(1+(t.r_min_raw-8)/4,1.0,2.0):v.junction_lateral_mps2;
+    const auto junction_cap=v.junction_lateral_mps2!=0?std::max(v.junction_floor_kmh/3.6,std::sqrt(lateral*t.r_min_raw)):1e9;
     auto rule=[&](double s) {
         auto limit=std::min(v_cap,curve_speed(lane,s,2,.45));
         if(v.speed_cap_kmh>0) limit=std::min(limit,v.speed_cap_kmh/3.6);
+        if(s<c.s) limit=std::min(limit,std::sqrt(junction_cap*junction_cap+2*.45*(c.s-s)));
+        else if(s<=c.s_end) limit=std::min(limit,junction_cap);
         return limit;
     };
     double speed=v.rule?rule(0):v.kmh/3.6;
     const auto start=truth.at(0);
     double x=start.x,y=start.y,yaw=truth.heading(0),hitch=0,s_ref=0,next_control=.003;
+    const auto controller_wheelbase=v.tag_down?3.68:3.158;  // drive_speed's (kinematic_axles.hpp), whatever the plant
     const auto L0=g.wheelbase+table(trailer_dL,speed*3.6);
     double applied=std::clamp(std::atan(L0*truth.curvature(3,6))/angle_per_unit,-.9,.9);
     const auto p0=VirtualEps::plant(speed);
-    double command=centering_scale*p0.centering*applied/p0.rate;
-    std::vector<double> pipeline(delay_frames,command);
+    double command=centering_scale*p0.centering*applied/steering_rate(speed);
+    std::vector<double> pipeline(size_t(delay_frames),command);
     std::unique_ptr<LccMpc> mpc=v.controller=="mpc"?std::make_unique<LccMpc>():nullptr;
     VirtualEps eps;
     LateralController::Settings settings;settings.lookahead_m=v.lookahead_m;settings.lookahead_time_s=v.lookahead_time_s;settings.curvature_window_m=v.window_m;
@@ -212,12 +243,12 @@ Result simulate(const Case& c,const LaneTables& t,const Variant& v,std::ofstream
     for(int n=0;n<max_frames;++n) {
         const auto time=n*game_dt;
         for(;next_control<=time;next_control+=control_dt) {
-            const auto goal=LateralController::update(lane,x,y,yaw,speed,g.wheelbase,settings);
+            const auto goal=LateralController::update(lane,x,y,yaw,speed,controller_wheelbase,settings);
             double angle=goal.wheel_angle,rate=goal.wheel_rate;
             if(mpc) {
                 LccMpc::Input in;in.enable=true;in.speed_mps=speed;in.lateral_error_m=goal.offset;in.heading_error_rad=goal.heading_error;
                 for(int i=0;i<LccMpc::preview_points;++i) in.curvature_preview[i]=lane.curvature(goal.s+i*LccMpc::preview_step_m,v.window_m);
-                in.wheel_angle_rad=angle_per_unit*applied;in.wheelbase_m=g.wheelbase;
+                in.wheel_angle_rad=angle_per_unit*applied;in.wheelbase_m=controller_wheelbase;
                 in.trailer_connected=true;in.hitch_angle_rad=hitch;
                 const auto& out=mpc->update(in);
                 if(out.status!=LccMpc::BadInput) {angle=out.wheel_angle_rad;rate=out.wheel_rate_rad_s;}
@@ -228,13 +259,14 @@ Result simulate(const Case& c,const LaneTables& t,const Variant& v,std::ofstream
             last_command=command;
             if(v.rule) speed=std::min(rule(goal.s),speed+.5*control_dt);
         }
-        // Plant: the command latched delay_frames frames ago acts over this frame.
-        const auto active=pipeline.front();pipeline.erase(pipeline.begin());pipeline.push_back(command);
+        // Plant: the command latched delay_frames frames ago acts over this frame (none: this one).
+        double active=command;
+        if(delay_frames>0) {active=pipeline.front();pipeline.erase(pipeline.begin());pipeline.push_back(command);}
         const auto kmh=speed*3.6;const auto p=VirtualEps::plant(speed);
         const auto before=applied;
-        applied=std::clamp(applied+game_dt*(p.rate*active-centering_scale*p.centering*applied),-applied_max,applied_max);
-        const auto L=g.wheelbase+table(trailer_dL,kmh),slip=table(trailer_slip,kmh);
+        applied=std::clamp(applied+game_dt*(steering_rate(speed)*active-centering_scale*p.centering*applied),-applied_max,applied_max);
         const auto delta=angle_per_unit*applied;
+        const auto L=g.wheelbase+g.wheelbase_k*delta*delta+table(trailer_dL,kmh),slip=table(trailer_slip,kmh);
         const auto yaw_rate=speed*std::tan(delta)/L,side_speed=-slip*yaw_rate,mid=yaw+yaw_rate*game_dt/2;
         x+=(speed*std::cos(mid)-side_speed*std::sin(mid))*game_dt;y+=(speed*std::sin(mid)+side_speed*std::cos(mid))*game_dt;yaw+=yaw_rate*game_dt;
         hitch+=(yaw_rate-(speed*std::sin(hitch)+(side_speed-g.hitch*yaw_rate)*std::cos(hitch))/g.trailer_axle)*game_dt;
@@ -309,6 +341,18 @@ std::vector<Variant> default_variants() {
         Variant v;v.name=name;v.shift_m=shift;out.push_back(v);
     }
     {Variant v;v.name="mpc_rule_cap12";v.rule=true;v.speed_cap_kmh=12;out.push_back(v);}
+    // P1-13: faster fixed speeds and the curve rule with drive_speed's junction cap at several lateral
+    // accelerations (run with --variants; not in the default set of P2-4a's table).
+    return out;
+}
+std::vector<Variant> extra_variants() {
+    std::vector<Variant> out;
+    for(const double kmh:{18.0,20.0,25.0}) {Variant v;v.name="mpc_"+std::to_string(int(kmh));v.kmh=kmh;out.push_back(v);}
+    for(const double a:{1.0,1.5,2.0,2.5,3.0}) {
+        char name[32];std::snprintf(name,sizeof name,"mpc_jcap%.1f",a);
+        Variant v;v.name=name;v.rule=true;v.junction_lateral_mps2=a;out.push_back(v);
+    }
+    {Variant v;v.name="mpc_jcapR";v.rule=true;v.junction_lateral_mps2=-1;out.push_back(v);}
     return out;
 }
 
@@ -333,12 +377,18 @@ int main(int argc,char** argv) {
         else if(a=="--trace-dir") trace_dir=next();
         else if(a=="--trace") trace_runs=split(next());   // case:variant pairs
         else if(a=="--shard") {const auto v=next();shard=std::stoi(v.substr(0,v.find('/')));shards=std::stoi(v.substr(v.find('/')+1));}
+        else if(a=="--plant") {
+            const auto v=next();
+            if(v=="measured") plant_settings={0,1.0,true};
+            else if(v!="p2-4a") {std::cerr<<"--plant p2-4a | measured\n";return 2;}
+        }
         else {std::cerr<<"Unknown option "<<a<<"\n";return 2;}
     }
-    if(manifest_file.empty()) {std::cerr<<"junction_sim --manifest lanes/manifest.json [--out results.csv] [--turns turns.csv] [--cases a,b] [--variants a,b] [--shard k/n] [--trace-dir d --trace case:variant,...]\n";return 2;}
+    if(manifest_file.empty()) {std::cerr<<"junction_sim --manifest lanes/manifest.json [--out results.csv] [--turns turns.csv] [--cases a,b] [--variants a,b] [--shard k/n] [--plant p2-4a|measured] [--trace-dir d --trace case:variant,...]\n";return 2;}
     const std::filesystem::path manifest_path(manifest_file);
     const auto manifest=read_json(manifest_path);
     auto variants=default_variants();
+    if(!only_variants.empty()) for(auto& v:extra_variants()) variants.push_back(v);
     if(!only_variants.empty()) std::erase_if(variants,[&](const Variant& v){return std::find(only_variants.begin(),only_variants.end(),v.name)==only_variants.end();});
     std::ofstream out(out_file);
     out<<"case,variant,controller,kmh,rule,shift_m,v_entry_kmh,v_min_kmh,v_max_kmh,e_max_m,e_in_m,e_out_m,e_rms_m,sat_angle,sat_mpc,sat_input,max_applied,hitch_max_deg,wheel_rate_max,input_variation,"

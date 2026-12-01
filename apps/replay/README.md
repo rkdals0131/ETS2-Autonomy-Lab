@@ -14,7 +14,7 @@ bag(MCAP) ──replay.py: 기록 시각대로 원래 CDR 그대로 발행──
                                     planner 출력 ──replay.py가 받은 bag 시각과 함께 기록──▶ outputs.jsonl
 ```
 
-- `replay.py`(pixi 파이썬, rclpy): planner가 구독하는 토픽 6개(`/ets2/ground_truth/ego/pose`, `traffic`, `semaphores`, `/ets2/vehicle/state`, `powertrain`, `/ets2/drive/assist`)를 bag의 기록 시각(log time)에 맞춰 냅니다. 메시지 정의가 1.62 기록 때와 같아서(MCAP에 저장된 정의와 비교함) 변환 없이 원래 바이트를 냅니다. planner 출력 4개(`/ets2/planning/stop`, `behavior`, `turn_signal`, `activate`)를 받아 받은 순간의 bag 시각과 함께 적습니다.
+- `replay.py`(pixi 파이썬, rclpy): planner가 구독하는 토픽 7개(`/ets2/ground_truth/ego/pose`, `trailer/pose`, `traffic`, `semaphores`, `/ets2/vehicle/state`, `powertrain`, `/ets2/drive/assist`)를 bag의 기록 시각(log time)에 맞춰 냅니다. 메시지 정의가 1.62 기록 때와 같아서(MCAP에 저장된 정의와 비교함) 변환 없이 원래 바이트를 냅니다. planner 출력 4개(`/ets2/planning/stop`, `behavior`, `turn_signal`, `activate`)를 받아 받은 순간의 bag 시각과 함께 적습니다.
 - provider: 이 폴더에 따로 빌드한 `map_lane_provider`를 `--follow --snapshot -`로 띄우고, bag 시각 0.5 s마다 가장 최근 ego 위치를 snapshot으로 넣습니다(실게임 follow의 `--period-s 0.5`와 같은 주기). 차로 파일(`.left`·`.right` 포함)이 바뀔 때마다 `lanes/`에 사본을 남깁니다. 게임 압축 파일은 읽기만 합니다.
 - planner: `ros2/install`(또는 `--install`로 고른 폴더)의 `planner.exe`를 런처의 `planner_command()` 명령줄 그대로 띄웁니다(`command:=true`). `--switches rules`는 런처의 "교통 규칙" 스위치와 같은 매개변수입니다.
 - 모든 ROS 프로세스는 `ROS_DOMAIN_ID=72`, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, 낮은 우선순위(BELOW_NORMAL)로 돕니다. 런처가 쓰는 기본 도메인(42)에는 아무것도 내지 않습니다.
@@ -68,7 +68,7 @@ pixi run python apps/replay/report.py apps/replay/out/drive2-rules --twin apps/r
 | `--provider` | `apps/replay/out/provider/map_lane_provider.dll` | provider DLL |
 | `--game` | `ETS2_DIR` 또는 Steam 기본 경로 | 게임 폴더(읽기만) |
 | `--priority` | `below` | 이 재생과 띄우는 프로세스의 우선순위(`below`: BELOW_NORMAL, `normal`). 아래 "시각" 참고 |
-| `--install` | `ros2/install` | 띄울 planner의 colcon install 폴더. 자기 빌드(예: `ros2/install-p18`)를 고르면 그 폴더를 `AMENT_PREFIX_PATH` 맨 앞에, 그 `bin`을 `PATH` 맨 앞에 두고 같은 `ros2 run` 명령줄로 띄움(그 빌드의 `planner.exe`와 `share/.../behavior.xml`, 메시지 DLL). `run.json`의 `install`·`planner_exe`에 남음 |
+| `--install` | `ros2/install` | 띄울 planner의 colcon install 폴더. 자기 빌드(예: `ros2/install-p18`)를 고르면 그 폴더를 `AMENT_PREFIX_PATH` 맨 앞에, 그 `bin`을 `PATH` 맨 앞에 두고 같은 `ros2 run` 명령줄로 띄움(그 빌드의 `planner.exe`와 `share/.../behavior.xml`, 메시지 DLL). 그 빌드에 `ets2_msgs`가 있으면(`--packages-select ets2_msgs ets2_autonomy`) 이 재생 프로세스 자신(bag 읽기, rclpy, 메시지 클래스)도 그 빌드를 쓰고, `AMENT_PREFIX_PATH`·`CMAKE_PREFIX_PATH`·`COLCON_PREFIX_PATH`·`PATH`·`PYTHONPATH`에서 `ros2/install` 항목을 뺍니다. 그래서 재생 중에도 런처용 빌드가 `ros2/install/bin`의 메시지 DLL을 덮어쓸 수 있습니다(P1-13 전에는 재생 프로세스가 그 DLL을 잡고 있었음). `run.json`의 `install`·`planner_exe`에 남음 |
 | `--no-report` | 끔 | 끝난 뒤 `report.py`를 부르지 않음 |
 
 `--seed`가 필요한 까닭: 실게임 provider는 기록이 시작되기 몇 초 전부터 돌아 그때 트럭 위치에서 차로를 시작했습니다. 차로 파일의 `s`와, 앞 거리가 600 m 아래로 줄 때 하는 연장의 시각이 이 시작점에 달려 있고, 처음 1000 m 너머의 event(예: 1500 m 안을 보는 경로 차선 변경)가 planner에 보이는 시각도 따라 바뀝니다. 둘째 주행은 시작점이 기록 첫 위치보다 114 m 뒤라, `--seed none`이면 경로 차선 변경이 약 6 s 늦게 나옵니다.
@@ -135,6 +135,7 @@ pixi run python apps/replay/replay.py bridge/recordings/20261201-023026-702b3e07
 - 시각: planner는 차로 파일을 1초마다 읽고 provider는 0.5 s마다 위치를 받으므로, 차로 파일에 새로 생긴 event에 따른 판단은 재생마다 최대 약 1 s 어긋날 수 있습니다. planner 틱(10 Hz)의 위상 때문에 판단 바뀜은 0.1 s 안에서 어긋납니다.
 - 낮은 우선순위(기본)에서는 다른 무거운 프로세스(게임, 실게임 스택이 막 뜰 때의 provider 지도 읽기 등)에 밀려 이 재생 전체가 몇 초씩 멈출 수 있습니다. 그동안 planner는 입력을 못 받아 교통·위치가 오래된 것으로 봅니다. `run.json`의 `publish_late_ms`와 `late.jsonl`에 남고, 보고서는 0.1 s 넘게 늦은 메시지를 구간으로 묶어, 0.3 s 넘게 늦은 구간은 의심 목록에 "재생 지연"으로 적고 구간 안(끝난 뒤 1 s까지)에서 시작한 의심 판단에 표시를 붙입니다. 이렇게 늦은 재생은 다시 돌리거나 `--priority normal`로 돌립니다.
 - provider 경로 파일 바꿈은 walker가 prefab을 지날 때만 다시 읽습니다(실게임과 같음). 둘째 주행의 02:31:41 경로(revision 3)는 남지 않아 쓰지 않았습니다.
-- 기록에 없는 입력: `/ets2/ground_truth/trailer/pose`(두 주행 모두 트레일러 없음, drive.log `trailer=0`; planner는 뒤끝을 3 m로 봄), `/ets2/game/events`(요금 낸 event가 없어 수동 요금소 결제 누름이 그 차단기에서 끝나지 않을 수 있음), `/ets2/perception/blocked_m`.
+- 트레일러 자세(`/ets2/ground_truth/trailer/pose`)는 기록에 있으면 그대로 냅니다(넷째 주행 2026-12-01 21:06부터 기록됨, P1-13). 없는 기록(첫째–셋째 주행, 트레일러 없음, drive.log `trailer=0`)에서는 planner가 뒤끝을 3 m로 봅니다. P1-13 전의 재생은 트레일러 자세를 내지 않아, 넷째 주행에서도 뒤끝을 3 m로 봤습니다.
+- 기록에 없는 입력: `/ets2/game/events`(요금 낸 event가 없어 수동 요금소 결제 누름이 그 차단기에서 끝나지 않을 수 있음), `/ets2/perception/blocked_m`.
 - 교통 GT는 `traffic` 토픽 그대로라 끊김도 기록대로입니다. 보고서는 교통을 0.2 s, 신호를 0.5 s 간격으로만 읽습니다.
 - 게임 GPS 경로가 없던 첫 주행에서는 provider가 기본 규칙(본선, 가장 작은 꺾임)으로 차로를 고르므로, 운전자가 다른 쪽으로 꺾은 교차로에서는 차로 파일이 트럭과 갈라졌다가 다시 시작합니다(실게임과 같음).

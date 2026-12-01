@@ -1,0 +1,9 @@
+case,country,city,kind,descriptor,turn_deg,width_m,span_m,r_min_raw_m,r_min_ctrl_m,smoothing_cut_m,prepend_m,append_m
+fr_calais_fr_r1_x_r1_narrow_10R,FR,calais,X,fr_r1_x_r1_narrow_tmpl,-90.0,4.5,26.8,7.55,9.68,0.031,0.0,0.0
+fr_montpellier_fr_r1_minim_x_r1_t_minim_10R,FR,montpellier,T narrow,fr_r1_minim_x_r1_t_minim_tmpl,-90.0,3.0,11.9,5.10,6.79,0.110,0.0,0.0
+fr_bordeaux_fr_r1_x_r1_sw_round_narrow_01L,FR,bordeaux,roundabout,fr_r1_x_r1_sw_round_narrow_tmpl,90.0,4.5,98.5,10.73,12.48,0.056,0.0,0.0
+fr_lille_fr_r2_x_r2_sw_round_narrow_02S,FR,lille,roundabout,fr_r2_x_r2_sw_round_narrow_tmpl,0.0,4.5,91.6,15.98,21.51,0.039,0.0,0.0
+de_munchen_ger_r2_x_r2_narrow_03R,DE,munchen,X,ger_r2_x_r2_narrow_tmpl,-90.0,4.5,26.0,8.46,10.25,0.025,0.0,0.0
+de_koln_ger_r2_x_r1_narrow_12L,DE,koln,X,ger_r2_x_r1_narrow_tmpl,90.0,4.5,39.4,10.30,15.23,0.040,0.0,0.0
+de_hannover_ger_r1_minim_x_r1_t_minim_01L,DE,hannover,T narrow,ger_r1_minim_x_r1_t_minim_tmpl,90.0,3.0,15.7,5.87,8.58,0.100,0.0,0.0
+de_bremen_ger_r2_x_r2_t_sw_round_narrow_02S,DE,bremen,roundabout,ger_r2_x_r2_t_sw_round_narrow_tmpl,0.0,4.5,91.8,17.47,22.82,0.036,0.0,0.0

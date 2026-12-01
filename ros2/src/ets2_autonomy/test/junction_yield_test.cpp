@@ -135,12 +135,12 @@ TEST(JunctionYield,GivesWayToAHigherPriorityFlowWhenTheTimesOverlap) {
     // On another level (a bridge 8 m up): not on that flow.
     w.objects={crosser(7,115,70,7)};w.objects[0].z=9;w.objects[0].height=3;
     EXPECT_FALSE(decide(w).stop);
-    // The truck starting from standstill at 0.8 m/s^2 (to 20 m/s): in at 16.3 s, out at 18.2 s; theirs
-    // at 4.5 m/s from 70 m, 14.4 to 16.7 s.
+    // The truck starting from standstill (P1-13: 0.75 s, then 0.7 m/s^2 to 20 m/s): in at 18.15 s, out
+    // at 20.24 s; theirs at 4.5 m/s from 70 m, 14.4 to 16.7 s, within the margin (3.9 s at 14.4 s).
     w=world();w.speed=0;w.set_speed=20;w.objects={crosser(7,115,70,4.5)};
     d=decide(w);
     EXPECT_TRUE(d.stop);
-    EXPECT_NEAR(d.ours_in,std::sqrt(2*106/.8),.01);EXPECT_NEAR(d.ours_out,std::sqrt(2*133/.8),.01);
+    EXPECT_NEAR(d.ours_in,.75+std::sqrt(2*106/.7),.01);EXPECT_NEAR(d.ours_out,.75+std::sqrt(2*133/.7),.01);
 }
 
 TEST(JunctionYield,EqualPriorityFirstComeFirstServed) {
@@ -230,7 +230,7 @@ TEST(JunctionYield,MotorwayMergesAreNotStops) {
     auto w=world(60);
     w.conflicts[0].kind="merge";w.conflicts[0].others[0].approach=line(36,-14,115,0);
     const double heading=std::atan2(14.0,79.0);
-    w.objects={{7,108,-1.24,heading,4,4.5,2}};                          // 7 m before the merge point
+    w.objects={{7,108,-1.24,heading,2,4.5,2}};                          // 7 m before the merge point, 2 m/s
     // An acceleration lane: straight on (5 degrees), the path's left turn signal span.
     w.junctions[0].turn_deg=5;w.junctions[0].blinkers={{100,130,-1}};
     EXPECT_FALSE(decide(w).junction);
@@ -311,8 +311,8 @@ TEST(JunctionYield,TooCloseToStopGoesThrough) {
     w.objects={crosser(7,115,30,10)};
     auto d=decide(w);
     EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);EXPECT_EQ(d.reason,"too close to stop");
-    // At 10 m/s: 1.8 m/s^2, a yield.
-    w.speed=w.set_speed=10;w.objects={crosser(7,115,20,10)};
+    // At 10 m/s: 1.8 m/s^2, a yield (a vehicle 30 m out at 10 m/s: in 2.5 to 3.5 s, ours from 4.4 s).
+    w.speed=w.set_speed=10;w.objects={crosser(7,115,30,10)};
     d=decide(w);
     ASSERT_TRUE(d.stop);
     // A yield taken holds however close.
@@ -579,13 +579,16 @@ LanePath right_turn(double r) {
 TEST(JunctionYield,PassingSpeedIsDriveSpeedsJunctionCap) {
     const auto lane=right_turn(10);
     const auto j=junction(100,100+5*pi,98);
+    // The old margin (2 s flat) and the cap as drive_speed's (no passing fraction): this test is about the
+    // passing speed.
     planning::YieldSettings off,on;on.junction_speed_cap=true;
+    off.margin_s=on.margin_s=2;off.margin_per_s=on.margin_per_s=0;off.passing_fraction=on.passing_fraction=1;
     const double curve=planning::yield_detail::passing_speed(lane,j,off);
     EXPECT_DOUBLE_EQ(curve,planning::yield_detail::passing_speed(lane,j,off.lateral_accel_mps2));   // the old model
     const double capped=planning::yield_detail::passing_speed(lane,j,on);
     EXPECT_LT(capped,curve);
     EXPECT_NEAR(capped,junction_cap(junction_radius(lane,j.s,j.s_end)),1e-12);
-    EXPECT_NEAR(capped*3.6,std::sqrt(10.0)*3.6,.4);                    // about 11.4 km/h at R 10
+    EXPECT_NEAR(capped*3.6,std::sqrt(1.5*10.0)*3.6,.6);                // about 13.9 km/h at R 10 (a 1.5 there)
     // drive_speed's cap on the same lane, the reference point at x: the yield profile's cap there.
     junction_turn::Turns turns;
     LanePath driven=lane;
@@ -608,7 +611,7 @@ TEST(JunctionYield,PassingSpeedIsDriveSpeedsJunctionCap) {
     // that comes 2 s after the old model's interval, before the capped one's end, is given way to only
     // with the cap.
     planning::YieldProfile po,pn;
-    po.v0=pn.v0=10;po.cruise=pn.cruise=10;po.curve_from=pn.curve_from=j.s;po.curve_to=pn.curve_to=j.s_end;
+    po.v0=pn.v0=10;po.cruise=pn.cruise=10;po.accel=pn.accel=on.launch_mps2;po.curve_from=pn.curve_from=j.s;po.curve_to=pn.curve_to=j.s_end;
     po.v_curve=curve;pn.v_curve=capped;
     const double out_old=po.time_to(109+15),out_new=pn.time_to(109+15);   // the rear end 15 m behind out of the zone
     ASSERT_GT(out_new,out_old+1);
@@ -738,4 +741,142 @@ TEST(JunctionYield,NotTooCloseWhenCreepingInsideTheMargin) {
     // At 2 m/s there (more than 1 m/s: the margin counts): too close, as before.
     w.speed=2;d=decide(w);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"too close to stop");
+}
+
+// P1-13: the truck's launch after a yield (YieldProfile's delay). In the fourth drive (2026-12-01) the
+// truck with its trailer covered 2, 5, 10, 20, 30 and 40 m from the yield's release in about 3.0, 4.3,
+// 6.2, 9.4, 12.5 and 15.5 s (four releases at roundabouts, the junction cap 3.29-3.68 m/s; here 3.37).
+// The planner's model (0.8 m/s^2 from the release) said 2.2-13.9 s, 0.75-1.7 s too early; the fitted
+// one (0.75 s, then 0.7 m/s^2 to 94 % of the cap) is within 0.3 s.
+TEST(JunctionYield,LaunchFromStandstillAsMeasured) {
+    const planning::YieldSettings s;
+    planning::YieldProfile p;p.v0=0;p.accel=s.launch_mps2;p.delay=s.launch_delay_s;
+    p.curve_from=-1;p.curve_to=1000;p.v_curve=s.passing_fraction*3.37;
+    planning::YieldProfile old;old.v0=0;old.accel=.8;old.curve_from=-1;old.curve_to=1000;old.v_curve=3.37;
+    const std::vector<std::array<double,2>> real{{2,3.05},{5,4.35},{10,6.24},{20,9.48},{30,12.52},{40,15.5}};
+    for(const auto& [d,t]:real) {
+        EXPECT_NEAR(p.time_to(d),t,.3)<<d;
+        EXPECT_LT(old.time_to(d),t-.7)<<d;
+    }
+    EXPECT_DOUBLE_EQ(p.time_to(0),0);
+    EXPECT_NEAR(p.time_to(1),.75+std::sqrt(2/.7),1e-9);                // standing for the delay, then 0.7 m/s^2
+    // positions() is the same motion: at time_to(d) the displacement is d.
+    const auto x=p.positions(20,.1);
+    ASSERT_EQ(x.size(),201u);
+    EXPECT_DOUBLE_EQ(x[5],0);                                          // still standing at 0.5 s
+    for(const double d:{1.0,5.0,12.0,30.0}) EXPECT_NEAR(x[size_t(std::lround(p.time_to(d)/.1))],d,.25)<<d;
+    // Moving: no delay (junction_yield sets it from standstill only).
+    p.v0=5;p.delay=0;p.curve_from=INFINITY;p.cruise=5;
+    EXPECT_NEAR(p.time_to(50),10,1e-9);
+}
+
+TEST(JunctionYield,MarginGrowsWithTheHorizon) {
+    const planning::YieldSettings s;
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,0),1);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,5),2);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,10),3);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,-1),1);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,INFINITY),1);
+}
+
+namespace {
+// A merge at 115 (radius 8) of a flow of priority 12 over our 6 coming in from the right at 15 degrees
+// along the line from (40, -20); the truck at path_s on the straight lane at 8 m/s held.
+planning::World merging(double path_s) {
+    auto w=world(path_s);
+    w.speed=w.set_speed=8;
+    Conflict c;c.s=115;c.prefab_uid=junction_uid;c.kind="merge";c.radius_m=8;c.own_priority=6;
+    ConflictFlow f;f.priority=12;f.approach=line(40,-20,115,0);c.others={f};
+    w.conflicts={c};
+    return w;
+}
+// A vehicle on that line `left` m before the merge point.
+TrafficObject merger(uint64_t id,double left,double speed) {
+    const double h=std::atan2(20.0,75.0);
+    return {id,115-left*std::cos(h),-left*std::sin(h),h,speed,4.5,2};
+}
+// The verdict on vehicle 7 in the decision's trace ("" when not timed).
+std::string verdict(const planning::World& w,const planning::YieldSettings& s,YieldDecision* d=nullptr) {
+    planning::YieldTrace trace;
+    const auto decision=planning::junction_yield(w,s,{},&trace);
+    if(d) *d=decision;
+    for(const auto& j:trace.junctions) for(const auto& c:j.conflicts) for(const auto& f:c.flows)
+        for(const auto& v:f.vehicles) if(v.id==7) return v.verdict;
+    return "";
+}
+}
+
+// P1-13: the merge rule. A vehicle of the flow above ours that the overlap rule gives way to may come
+// behind the truck when it can follow it (braking at most 1 m/s^2 after the truck enters the zone,
+// keeping 3 m + 1 s behind the truck's rear projected onto its line), or pass first (its rear past the
+// merge point, with the margin, before the truck's front reaches the zone).
+TEST(JunctionYield,MergeComeBehindOrPassFirst) {
+    planning::YieldSettings on,off;off.merge_follow=false;
+    on.decel_mps2=off.decel_mps2=100;                                  // not "too close to stop" here
+    // The truck's front 25 m before the zone (in at 3.1 s, its rear past the point at 6.25 s, out of the
+    // zone at 6.75 s). A vehicle 75 m out at 8 m/s: in at 8.6 s, overlapping by the margin (2.7 s).
+    auto w=merging(80);w.objects={merger(7,75,8)};
+    YieldDecision d;
+    EXPECT_EQ(verdict(w,off,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    // It reaches the point 1.1 s after the truck's rear (with the 1 s margin) at the same speed: it can
+    // follow without braking.
+    EXPECT_EQ(verdict(w,on,&d),"follows the truck");EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    planning::yield_detail::MergeMotion m;
+    planning::YieldProfile p;p.v0=8;p.cruise=8;p.accel=on.launch_mps2;
+    m.x=p.positions(30,.1);m.front_to_zone=25;m.rear_to_point=50;
+    double needed=NAN;
+    EXPECT_TRUE(planning::yield_detail::can_follow(on,m,72.75,8,&needed));EXPECT_DOUBLE_EQ(needed,0);
+    // Faster (8.5 m/s) it has to brake: within 1 m/s^2.
+    EXPECT_TRUE(planning::yield_detail::can_follow(on,m,72.75,8.5,&needed));EXPECT_GT(needed,0);EXPECT_LE(needed,1);
+    // At 10 m/s it is too near the truck's rear when the truck enters.
+    EXPECT_FALSE(planning::yield_detail::can_follow(on,m,72.75,10));
+    // 60 m out it would be 4.75 m behind the truck's rear when the truck enters: it would have to stop.
+    w.objects={merger(7,60,8)};
+    EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    EXPECT_FALSE(planning::yield_detail::can_follow(on,m,57.75,8));
+    // A vehicle 6 m before the point at 6 m/s: its rear is past the point at 1.4 s, 2.65 s with the
+    // margin, before the truck's front enters at 2.85 s; its rear is 8.85 m past the point then and the
+    // truck slows from 8 to 6 m/s over 9.85 m (0.2 m/s^2): it passes first (the ACC follows it). The
+    // overlap rule needs its rear out of the zone (2.04 s) plus the margin (1 s): 3.04 s, after 2.85.
+    w=merging(82.2);w.objects={merger(7,6,6)};
+    EXPECT_EQ(verdict(w,off,&d),"overlaps, given way to");
+    EXPECT_EQ(verdict(w,on,&d),"passes first");EXPECT_FALSE(d.stop);
+    // A slow one (2 m/s, 3 m before the point) is through in time (4.1 s with the margin, the truck in at
+    // 4.3 s) but only 3.35 m past the point then: the truck would brake at 4.1 m/s^2 behind it.
+    w=merging(70.6);w.objects={merger(7,3,2)};
+    EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    // Standing near the zone (it may go now): the overlap rule alone.
+    w.objects={merger(7,12,0)};
+    EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    // An equal flow (first come): the merge rule does not apply; a crossing neither.
+    w=merging(80);w.objects={merger(7,75,8)};w.conflicts[0].others[0].priority=6;
+    EXPECT_EQ(verdict(w,on,&d),"truck arrives first");
+    w=merging(80);w.objects={merger(7,75,8)};w.conflicts[0].kind="cross";
+    EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
+}
+
+// P1-13: the fourth drive's roundabout 2f99e818f9874f92 (2026-12-01 21:22:30-21:23:20): the lane file's
+// path into it and the circle's flow (its last 40 m) as recorded. P1-8 put the stop 8.3 m before the
+// merge (6618.8); the truck's front stood at 6616.74 and the vehicles on the circle stopped 12 m short of
+// the merge, 4-5 s each, while the yield waited for them (42 s). Now 11.7 m before it, the radius (8.7
+// m) and 3 m, where the AI waits at the other entries (3.0-3.8 m beyond the radius).
+TEST(JunctionYield,RecordedRoundaboutStopsWhereTheAiWaits) {
+    const std::vector<std::array<double,2>> path{{-8215.18,-51144.52},{-8214.15,-51145.60},{-8213.12,-51146.69},{-8212.09,-51147.78},{-8211.06,-51148.87},{-8210.03,-51149.95},{-8209.00,-51151.05},{-8207.97,-51152.13},{-8206.94,-51153.22},{-8205.90,-51154.31},{-8204.87,-51155.40},{-8203.83,-51156.48},{-8202.79,-51157.57},{-8201.75,-51158.65},{-8200.70,-51159.73},{-8199.66,-51160.81},{-8198.60,-51161.89},{-8197.55,-51162.96},{-8196.50,-51164.04},{-8195.43,-51165.10},{-8194.37,-51166.17},{-8193.30,-51167.23},{-8192.23,-51168.30},{-8191.15,-51169.34},{-8190.07,-51170.40},{-8188.98,-51171.45},{-8187.91,-51172.49},{-8186.85,-51173.55},{-8185.81,-51174.62},{-8184.78,-51175.72},{-8183.77,-51176.83},{-8182.78,-51177.95},{-8181.81,-51179.10},{-8180.86,-51180.26},{-8179.94,-51181.44},{-8179.04,-51182.63},{-8178.16,-51183.85},{-8177.40,-51185.05},{-8176.76,-51186.32},{-8176.22,-51187.65},{-8175.77,-51189.02},{-8175.41,-51190.43},{-8175.11,-51191.86},{-8174.87,-51193.29},{-8174.68,-51194.73},{-8174.51,-51196.16},{-8174.28,-51197.52},{-8173.91,-51198.87},{-8173.40,-51200.17},{-8172.76,-51201.42},{-8172.00,-51202.59},{-8171.13,-51203.66},{-8170.20,-51204.57},{-8169.17,-51205.41},{-8168.06,-51206.16},{-8166.88,-51206.79},{-8165.65,-51207.29},{-8164.39,-51207.64},{-8163.11,-51207.84},{-8161.77,-51207.91},{-8160.43,-51207.89},{-8159.11,-51207.73}};
+    const std::vector<std::array<double,2>> circle{{-8146.03,-51174.79},{-8148.40,-51176.63},{-8150.87,-51178.34},{-8153.51,-51179.75},{-8156.33,-51180.77},{-8159.25,-51181.41},{-8162.24,-51181.67},{-8165.18,-51182.23},{-8167.88,-51183.52},{-8170.24,-51185.36},{-8172.17,-51187.65},{-8173.57,-51190.30},{-8174.40,-51193.17},{-8174.51,-51196.16}};
+    LanePath lane(path,4.5);lane.start_s=6560.06;
+    Junction j=junction(6597.64,6696.07,NAN,0x2f99e818f9874f92ULL,90);j.give_way_sign=true;
+    Conflict c;c.s=6627.1;c.prefab_uid=j.prefab_uid;c.kind="merge";c.radius_m=8.7;c.own_priority=6;
+    ConflictFlow f;f.priority=12;f.approach=circle;c.others={f};
+    std::vector<Junction> js{j};
+    planning::junction_conflict_stops(js,{c},lane);
+    EXPECT_NEAR(js[0].stop_s(),6627.1-8.7-3,1e-9);
+    EXPECT_LT(js[0].stop_s(),6616.74);                                 // behind where the truck's front stood
+    // The corner rule alone: 9.4 m before the merge, the corners 3.25 m (2.25 + 1) from the circle.
+    planning::JunctionStopSettings corners;corners.zone_standoff_m=-20;
+    planning::junction_conflict_stops(js,{c},lane,corners);
+    EXPECT_NEAR(6627.1-js[0].stop_s(),9.4,.3);
+    const auto p=lane.at(js[0].stop_s()-lane.start_s),b=lane.at(js[0].stop_s()-5-lane.start_s);
+    const double h=std::atan2(p.y-b.y,p.x-b.x);
+    for(const double side:{-1.0,1.0})
+        EXPECT_GE(planning::polyline_distance(circle,p.x-side*1.275*std::sin(h),p.y+side*1.275*std::cos(h)),3.25);
 }

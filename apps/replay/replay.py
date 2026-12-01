@@ -192,18 +192,54 @@ def stop_event():
     return name, lambda: kernel.SetEvent(handle)
 
 
+# The variables the pixi activation (ros2/activate.bat) points at ros2/install, and the folder of the
+# install each entry names.
+INSTALL_VARIABLES = {"AMENT_PREFIX_PATH": "", "CMAKE_PREFIX_PATH": "", "COLCON_PREFIX_PATH": "", "PATH": "bin",
+                     "PYTHONPATH": "Lib/site-packages"}
+
+
 def install_environment(env, install):
-    """The environment for a planner from another colcon install folder (--install): that folder first on
-    AMENT_PREFIX_PATH (ros2 run finds the package's planner.exe and its share/config/behavior.xml there)
-    and its bin first on PATH (the message DLLs it was built with). The default ros2/install is already
-    there (ros2/activate.bat): env unchanged."""
+    """The environment for a planner from another colcon install folder (--install). The default ros2/install
+    is already there (ros2/activate.bat): env unchanged. An install with its own ets2_msgs (an own build of
+    ets2_msgs and ets2_autonomy) takes the default's place in every variable of INSTALL_VARIABLES, so neither
+    the planner nor this process loads the launcher's message DLLs (P1-13: this process held
+    ros2/install/bin/ets2_msgs__rosidl_generator_c.dll open, and the launcher's build could not replace it).
+    Without its own ets2_msgs it goes first on AMENT_PREFIX_PATH (ros2 run finds the package's planner.exe
+    and its share/config/behavior.xml there) and its bin first on PATH, as before."""
     install = Path(install).resolve()
-    if install == DEFAULT_INSTALL.resolve():
+    default = DEFAULT_INSTALL.resolve()
+    if install == default:
         return dict(env)
     out = dict(env)
-    out["AMENT_PREFIX_PATH"] = os.pathsep.join([str(install)] + [p for p in env.get("AMENT_PREFIX_PATH", "").split(os.pathsep) if p])
-    out["PATH"] = os.pathsep.join([str(install / "bin"), env.get("PATH", "")])
+    if not (install / "share" / "ets2_msgs").is_dir():
+        out["AMENT_PREFIX_PATH"] = os.pathsep.join([str(install)] + [p for p in env.get("AMENT_PREFIX_PATH", "").split(os.pathsep) if p])
+        out["PATH"] = os.pathsep.join([str(install / "bin"), env.get("PATH", "")])
+        return out
+    for name, sub in INSTALL_VARIABLES.items():
+        mine = str(install / sub) if sub else str(install)
+        kept = [p for p in env.get(name, "").split(os.pathsep) if p and not under(p, default)]
+        out[name] = os.pathsep.join([mine] + kept)
     return out
+
+
+def under(path, folder):
+    """Whether path is folder or inside it."""
+    try:
+        Path(path).resolve().relative_to(folder)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def use_install(install):
+    """This process's own ROS (the bag reader, rclpy, the message classes) from install too (install_environment):
+    called before any of them is imported."""
+    env = install_environment(os.environ, install)
+    os.environ.clear()
+    os.environ.update(env)
+    site = str(Path(install).resolve() / "Lib" / "site-packages")
+    if site in env.get("PYTHONPATH", "").split(os.pathsep):
+        sys.path[:] = [site] + [p for p in sys.path if not under(p, DEFAULT_INSTALL.resolve())]
 
 
 def planner_command(path_file, spec, event_name, extra):
@@ -256,6 +292,7 @@ def main(argv=None):
     planner_exe = install / "lib" / "ets2_autonomy" / "planner.exe"
     if not planner_exe.is_file():
         sys.exit(f"no planner at {planner_exe} (--install: a colcon install folder with ets2_autonomy)")
+    use_install(install)
     lane_dir, lanes_dir = out / "lane", out / "lanes"
     lane_dir.mkdir(parents=True)
     lanes_dir.mkdir()

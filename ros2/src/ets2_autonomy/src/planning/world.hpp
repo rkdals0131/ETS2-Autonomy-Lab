@@ -364,20 +364,36 @@ inline void join_conflict_signals(std::vector<Conflict>& conflicts,const std::ve
 }
 
 // Where the truck stops at a junction without a stop line (Junction::conflict_stop_s; stop signs and
-// giving way, P1-8). The prefab entry (the old stop position) can be far from where the traffic
+// giving way, P1-8, P1-13). The prefab entry (the old stop position) can be far from where the traffic
 // actually crosses: 70.4 m before the merge at the stop sign of 4cd14de4dfa67fb5 (2026-12-01 drive,
 // a slip road onto the main road), where the truck could neither see the other flow nor reach the
-// zone quickly. Now: the junction's first conflict point on the path (the provider's conflict events
-// of that prefab within the junction's span, match_m either side) less half its zone (radius_m / 2:
-// the zone the yield times, junction_yield.hpp), then back along the path while that point is within
-// flow_clearance_m of any other flow's centre line of the junction's conflicts (approach, plan view),
-// in step_m steps; never before the prefab entry (s). flow_clearance_m 3.0: two vehicles 2.55 m wide
-// (the EU limit, the truck and the widest AI) side by side with 0.45 m between them, centre line to
-// centre line, so the front bumper waits beside, not in, a lane the other flow uses. drive_speed
-// stops the front bumper its stop_margin_m (2 m) before the stop position on top of that. The
-// truck's length does not enter: the stop is for the front bumper and the first conflict is the
+// zone quickly. The position is the farther back of two, never before the prefab entry (s):
+//   Before the zone the game's AI keeps clear: the junction's first conflict point on the path (the
+//     provider's conflict events of that prefab within the junction's span, match_m either side) less
+//     its radius_m and zone_standoff_m (3.0 m). In the fourth drive (2026-12-01 21:06-21:31, eight
+//     roundabout entries with a give way sign) the AI waiting on an entry stopped its front bumper
+//     3.0-3.8 m before the conflict point less its radius (r 7.1-19.9 m, 15 waits), while the
+//     priority traffic on the circle drove past it. The truck's front at r + 1.7 m and r - 1.7 m
+//     (P1-8's position less drive_speed's 2 m margin) made the AI on the circle stop 12 m short of the
+//     merge, 4-5 s each, and the yield waited for those stopped vehicles: 42 s at 2f99e818f9874f92.
+//     3.0 is the closest the AI came; drive_speed stops about stop_margin_m (2 m, measured 0.9-3.3 m)
+//     before the position. At crossings only two AI waits were seen (r + 1.1 and r + 2.4 m); they
+//     take the same standoff, so the truck there stands a little farther back than the AI.
+//   Beside, not in, another flow's lane: from the first conflict point less half its zone, back in
+//     step_m steps while a front corner of the truck is within the other lane's half width
+//     (other_half_width_m; NaN: the followed lane's width / 2, the provider's lane width) plus
+//     side_margin_m (1.0 m) of any other flow's centre line of the junction's conflicts (approach,
+//     plan view). The corners are truck_half_width_m (1.275 m: 2.55 m, the EU limit) either side of the
+//     front bumper, across the heading of the chord heading_m (5 m) back along the path, so a skewed
+//     approach counts: the bumper centre's clearance is half lane + truck half width * |cos| of the
+//     angle between the truck and the flow + margin. 1.0 m: the AI's own waits had their corners 4.4 m
+//     and more from the circle's centre line (2.15 m beyond its lane edge), the truck's 2.99-4.42 m.
+// The truck's length does not enter: the stop is for the front bumper and the first conflict is the
 // first place the truck meets the other traffic. NaN for a junction with a stop line or no conflict.
-struct JunctionStopSettings {double flow_clearance_m=3.0,step_m=.5,match_m=1;};
+struct JunctionStopSettings {
+    double zone_standoff_m=3.0,side_margin_m=1.0,other_half_width_m=NAN;
+    double truck_half_width_m=1.275,heading_m=5,step_m=.5,match_m=1;
+};
 // The plan distance from (x, y) to a polyline (infinite for fewer than two points).
 inline double polyline_distance(const std::vector<std::array<double,2>>& line,double x,double y) {
     double best=INFINITY;
@@ -401,13 +417,21 @@ inline void junction_conflict_stops(std::vector<Junction>& junctions,const std::
             for(const auto& f:c.others) flows.push_back(&f);
         }
         if(!first) continue;
+        const double clearance=(std::isfinite(s.other_half_width_m)?s.other_half_width_m:lane.width/2)+s.side_margin_m;
+        // A front corner within the clearance of a flow's centre line with the bumper at provider s at.
         const auto near_flow=[&](double at) {
-            const auto p=lane.at(at-lane.start_s);
-            for(const auto* f:flows) if(polyline_distance(f->approach,p.x,p.y)<s.flow_clearance_m) return true;
+            const auto p=lane.at(at-lane.start_s),b=lane.at(at-s.heading_m-lane.start_s);
+            double h=std::atan2(p.y-b.y,p.x-b.x);
+            if(!(std::hypot(p.y-b.y,p.x-b.x)>.1)) h=lane.heading(at-lane.start_s);
+            for(const double side:{-1.0,1.0}) {
+                const double x=p.x-side*s.truck_half_width_m*std::sin(h),y=p.y+side*s.truck_half_width_m*std::cos(h);
+                for(const auto* f:flows) if(polyline_distance(f->approach,x,y)<clearance) return true;
+            }
             return false;
         };
         double stop=first->s-first->radius_m/2;
         while(stop>j.s && near_flow(stop)) stop-=s.step_m;
+        stop=std::min(stop,first->s-first->radius_m-s.zone_standoff_m);
         j.conflict_stop_s=std::max(j.s,stop);
     }
 }

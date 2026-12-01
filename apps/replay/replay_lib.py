@@ -15,11 +15,14 @@ import numpy as np
 
 KST = timezone(timedelta(hours=9))
 
-# What the planner subscribes to (planner_node.cpp), with the bag's message types. The others it
-# reads (/ets2/game/events, /ets2/ground_truth/trailer/pose, /ets2/perception/blocked_m) are not in
-# the 1.62 recordings: the planner sees them as never received.
+# What the planner subscribes to (planner_node.cpp), with the bag's message types. The trailer's pose
+# (a connected trailer puts the truck's rear 15 m behind, else 3 m) is in the recordings from the fourth
+# drive (2026-12-01 21:06); a bag without it leaves the planner without a trailer, as before. The others
+# it reads (/ets2/game/events, /ets2/perception/blocked_m) are not in the 1.62 recordings: the planner
+# sees them as never received.
 INPUT_TOPICS = {
     "/ets2/ground_truth/ego/pose": "geometry_msgs/msg/PoseStamped",
+    "/ets2/ground_truth/trailer/pose": "geometry_msgs/msg/PoseStamped",
     "/ets2/ground_truth/traffic": "ets2_msgs/msg/TrafficState",
     "/ets2/ground_truth/semaphores": "ets2_msgs/msg/SemaphoreState",
     "/ets2/vehicle/state": "ets2_msgs/msg/VehicleState",
@@ -271,12 +274,16 @@ def polyline_distance(line, x, y):
     return float(np.min(np.hypot(x - a[:, 0] - t * d[:, 0], y - a[:, 1] - t * d[:, 1])))
 
 
-def junction_stop_s(junction, events, lane, clearance_m=3.0, step_m=0.5, match_m=1.0):
+def junction_stop_s(junction, events, lane, standoff_m=3.0, side_margin_m=1.0, truck_half_width_m=1.275, heading_m=5.0,
+                    step_m=0.5, match_m=1.0):
     """The planner's stop position at a junction (world.hpp Junction::stop_s with junction_conflict_stops,
-    P1-8): its stop_line_s; else its first conflict point on the lane (the lane file's conflict events of
-    that prefab within the junction's span, match_m either side) less half the zone, then back in step_m
-    steps while that point of the lane is within clearance_m of another flow's approach line of the
-    junction's conflicts, never before the prefab entry; else the entry (s)."""
+    P1-8, P1-13): its stop_line_s; else the farther back of two positions, never before the prefab entry:
+    the junction's first conflict point on the lane (the lane file's conflict events of that prefab within
+    the junction's span, match_m either side) less its radius and standoff_m (where the game's AI waits);
+    and from that point less half the zone, back in step_m steps while a front corner (truck_half_width_m
+    either side of the lane point, across the chord heading_m back) is within the lane's half width
+    (lane_width_m, 4.5 m without one) plus side_margin_m of another flow's approach line of the junction's
+    conflicts; else the entry (s)."""
     if junction.get("stop_line_s") is not None:
         return junction["stop_line_s"]
     conflicts = [e for e in events if e.get("type") == "conflict" and e.get("prefab") == junction.get("prefab")
@@ -285,14 +292,23 @@ def junction_stop_s(junction, events, lane, clearance_m=3.0, step_m=0.5, match_m
         return junction["s"]
     first = min(conflicts, key=lambda c: c["s"])
     flows = [f.get("approach", []) for c in conflicts for f in c.get("others", []) if len(f.get("approach", [])) >= 2]
-    stop = first["s"] - (first.get("radius_m") or 0.0) / 2
+    radius = first.get("radius_m") or 0.0
+    clearance = float(lane.data.get("lane_width_m") or 4.5) / 2 + side_margin_m
 
     def near(s):
-        x, y, _ = lane.at(s)
-        return any(polyline_distance(f, x, y) < clearance_m for f in flows)
+        x, y, h = lane.at(s)
+        bx, by, _ = lane.at(s - heading_m)
+        if math.hypot(x - bx, y - by) > 0.1:
+            h = math.atan2(y - by, x - bx)
+        for side in (-1.0, 1.0):
+            cx, cy = x - side * truck_half_width_m * math.sin(h), y + side * truck_half_width_m * math.cos(h)
+            if any(polyline_distance(f, cx, cy) < clearance for f in flows):
+                return True
+        return False
+    stop = first["s"] - radius / 2
     while stop > junction["s"] and near(stop):
         stop -= step_m
-    return max(junction["s"], stop)
+    return max(junction["s"], min(stop, first["s"] - radius - standoff_m))
 
 
 def blinker_lead_m(speed_mps, before_m=30.0, before_s=3.0):

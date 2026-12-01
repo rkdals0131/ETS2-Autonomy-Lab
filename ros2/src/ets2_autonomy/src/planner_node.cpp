@@ -150,11 +150,17 @@ int main(int argc,char** argv) {
         // Giving way at junctions (planning/junction_yield.hpp): off, decided and shown only; on, the
         // yield's stop takes part in the stop point and in the hold of route and overtake lane changes,
         // as the lights'. yield_range_m: conflict points this far ahead of the front bumper are
-        // watched; yield_margin_s: the truck's time in a conflict zone and another vehicle's may not
-        // come closer than this (s, before and after). The other rules' numbers are in YieldSettings.
+        // watched; yield_margin_s + yield_margin_per_s * the other vehicle's predicted arrival (s): the
+        // truck's time in a conflict zone and another vehicle's may not come closer than this (before
+        // and after). yield_merge_follow: at a merge into a flow above ours, a vehicle may come behind
+        // the truck when it can follow braking at most yield_follow_decel_mps2 (the header's merge rule).
+        // The other rules' numbers are in YieldSettings.
         c.yields=node->declare_parameter("yields",false);
         c.yield_settings.range_m=node->declare_parameter("yield_range_m",c.yield_settings.range_m);
         c.yield_settings.margin_s=node->declare_parameter("yield_margin_s",c.yield_settings.margin_s);
+        c.yield_settings.margin_per_s=node->declare_parameter("yield_margin_per_s",c.yield_settings.margin_per_s);
+        c.yield_settings.merge_follow=node->declare_parameter("yield_merge_follow",c.yield_settings.merge_follow);
+        c.yield_settings.follow_decel_mps2=node->declare_parameter("yield_follow_decel_mps2",c.yield_settings.follow_decel_mps2);
         // yield_traffic_stale_s: the traffic GT older than this is unknown, and a flow the truck would
         // have to check is a yield ("traffic unknown") until fresh traffic says go.
         c.yield_settings.traffic_stale_s=node->declare_parameter("yield_traffic_stale_s",c.yield_settings.traffic_stale_s);
@@ -162,24 +168,28 @@ int main(int argc,char** argv) {
         // (control/junction_speed.hpp), as drive_speed drives it with its junction_speed_cap on (the launcher
         // sets both with its traffic rules switch); off (default), the curve speed rule alone.
         c.yield_settings.junction_speed_cap=node->declare_parameter("yield_junction_speed_cap",c.yield_settings.junction_speed_cap);
-        for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.traffic_stale_s})
-            if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s and yield_traffic_stale_s must be finite and nonnegative");
+        for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.margin_per_s,c.yield_settings.traffic_stale_s,c.yield_settings.follow_decel_mps2})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s, yield_margin_per_s, yield_traffic_stale_s and yield_follow_decel_mps2 must be finite and nonnegative");
         // Stop signs (planning/stop_sign.hpp): off, decided and shown only; on, the full stop at the
         // junction's stop position takes part in the stop point (reason 5) and in the hold of route
         // and overtake lane changes, as the lights'. Going after it is the junction yield's decision.
         c.stop_signs=node->declare_parameter("stop_signs",false);
-        // Where a junction without a stop line has its stop position (the stop sign's and the yield's):
-        // before its first conflict point, back while the path is within junction_stop_clearance_m of
-        // another flow's centre line (world.hpp's junction_conflict_stops).
-        c.junction_stop_settings.flow_clearance_m=node->declare_parameter("junction_stop_clearance_m",c.junction_stop_settings.flow_clearance_m);
+        // Where a junction without a stop line has its stop position (the stop sign's and the yield's,
+        // world.hpp's junction_conflict_stops): junction_stop_standoff_m before its first conflict's zone
+        // as the game's AI keeps it, and back while a front corner is within the other lane's half width
+        // plus junction_stop_side_margin_m of another flow's centre line.
+        c.junction_stop_settings.zone_standoff_m=node->declare_parameter("junction_stop_standoff_m",c.junction_stop_settings.zone_standoff_m);
+        c.junction_stop_settings.side_margin_m=node->declare_parameter("junction_stop_side_margin_m",c.junction_stop_settings.side_margin_m);
         // The turn signal for a junction's turn (junction_yield.hpp's JunctionSignal: max(turn_blinker_before_m,
         // turn_blinker_before_s at the speed) before a blinker span to its end): with turn_blinkers:=true
         // and commanding, published as -2/2 (a lane change's own signal first); off, shown in the status only.
         c.turn_blinkers=node->declare_parameter("turn_blinkers",false);
         c.junction_signal.before_m=node->declare_parameter("turn_blinker_before_m",c.junction_signal.before_m);
         c.junction_signal.before_s=node->declare_parameter("turn_blinker_before_s",c.junction_signal.before_s);
-        for(const double v:{c.junction_stop_settings.flow_clearance_m,c.junction_signal.before_m,c.junction_signal.before_s})
-            if(!std::isfinite(v) || v<0) throw std::runtime_error("junction_stop_clearance_m, turn_blinker_before_m and turn_blinker_before_s must be finite and nonnegative");
+        // (A standoff below minus half the zone leaves the corner rule alone; it only has to be finite.)
+        if(!std::isfinite(c.junction_stop_settings.zone_standoff_m)) throw std::runtime_error("junction_stop_standoff_m must be finite");
+        for(const double v:{c.junction_stop_settings.side_margin_m,c.junction_signal.before_m,c.junction_signal.before_s})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("junction_stop_side_margin_m, turn_blinker_before_m and turn_blinker_before_s must be finite and nonnegative");
         // Back to the right lane after overtaking (KeepRightReady): nobody slower within this range
         // ahead in the right lane, for this long.
         c.keep_right.range_m=node->declare_parameter("keep_right_range_m",c.keep_right.range_m);
@@ -504,7 +514,7 @@ int main(int argc,char** argv) {
             if(const auto& y=c.yield_stop;y.stop && y.vehicle && (y.vehicle!=said_yield_vehicle || y.prefab_uid!=said_yield_prefab)) {
                 std::cout<<std::fixed<<std::setprecision(1)<<"Yield at junction "<<planning::debug::hex(y.prefab_uid)<<": vehicle "<<y.vehicle<<" ("<<y.reason<<"), "
                          <<y.distance_m<<" m before the stop position at "<<std::max(0.0,w.speed)*3.6<<" km/h; truck in the zone "<<y.ours_in<<"-"<<y.ours_out
-                         <<" s, the vehicle "<<y.theirs_in<<"-"<<y.theirs_out<<" s (margin "<<c.yield_settings.margin_s<<" s)"<<std::defaultfloat<<std::endl;
+                         <<" s, the vehicle "<<y.theirs_in<<"-"<<y.theirs_out<<" s (margin "<<planning::yield_detail::margin(c.yield_settings,y.theirs_in)<<" s)"<<std::defaultfloat<<std::endl;
                 said_yield_vehicle=y.vehicle;said_yield_prefab=y.prefab_uid;
             } else if(!c.yield_stop.stop) said_yield_vehicle=said_yield_prefab=0;
             if(debug_on) {std_msgs::msg::String text;text.data=planning::debug::planner_debug(c).dump();debug_topic->publish(text);}

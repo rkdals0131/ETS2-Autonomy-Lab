@@ -19,8 +19,8 @@ import replay  # noqa: E402
 
 
 class JunctionStopTest(unittest.TestCase):
-    def lane(self):
-        return rl.Lane({"start_s": 0.0, "points": [[x, 0.0] for x in range(0, 1201, 5)]})
+    def lane(self, width=3.5):
+        return rl.Lane({"start_s": 0.0, "lane_width_m": width, "points": [[x, 0.0] for x in range(0, 1201, 5)]})
 
     def test_junction_stop_position(self):
         lane = self.lane()
@@ -29,19 +29,22 @@ class JunctionStopTest(unittest.TestCase):
             return {"type": "conflict", "s": s, "prefab": prefab, "kind": "cross", "radius_m": radius, "own_priority": 5,
                     "others": [{"priority": 12, "approach": [[s, -80.0 + 3 * k] for k in range(27)] + [[s, 0.0]]}]}
         j = {"type": "junction", "s": 100.0, "s_end": 170.0, "prefab": "4cd14de4dfa67fb5", "stop_line_s": None}
-        # The C++ test's cases (stop_sign_test.cpp WithoutAStopLineBeforeTheFirstConflict).
-        self.assertEqual(rl.junction_stop_s(j, [crossing(165, 7)], lane), 161.5)
-        self.assertAlmostEqual(rl.junction_stop_s(j, [crossing(165, 2.8)], lane), 161.6)
-        self.assertEqual(rl.junction_stop_s(j, [crossing(165, 7), crossing(140, 7), crossing(120, 7, "77"), crossing(200, 7)], lane), 136.5)
+        # The C++ test's cases (stop_sign_test.cpp WithoutAStopLineBeforeTheFirstConflict, P1-13).
+        self.assertEqual(rl.junction_stop_s(j, [crossing(165, 7)], lane), 155.0)
+        self.assertAlmostEqual(rl.junction_stop_s(j, [crossing(165, 2.8)], lane), 159.2)
+        self.assertAlmostEqual(rl.junction_stop_s(j, [crossing(165, 2.8)], lane, standoff_m=-10), 162.1)
+        self.assertEqual(rl.junction_stop_s(j, [crossing(165, 7), crossing(140, 7), crossing(120, 7, "77"), crossing(200, 7)], lane), 130.0)
         self.assertEqual(rl.junction_stop_s(j, [crossing(102, 10)], lane), 100.0)
         self.assertEqual(rl.junction_stop_s(j, [], lane), 100.0)
         self.assertEqual(rl.junction_stop_s(dict(j, stop_line_s=98.0), [crossing(165, 7)], lane), 98.0)
-        # The replay's 4cd14de4dfa67fb5 shape (a shallow merge 70.4 m in, radius 21.7): 153.05.
+        # The replay's 4cd14de4dfa67fb5 shape (a shallow merge 70.4 m in, radius 21.7): 145.7 (the corner
+        # rule alone 147.05; P1-8's 153.05).
         a = math.radians(10)
         approach = [[170.4 - (80 - 80 * k / 27) * math.cos(a), -(80 - 80 * k / 27) * math.sin(a)] for k in range(28)]
         merge = {"type": "conflict", "s": 170.4, "prefab": "4cd14de4dfa67fb5", "kind": "merge", "radius_m": 21.7,
                  "others": [{"priority": 12, "approach": approach}]}
-        self.assertAlmostEqual(rl.junction_stop_s(dict(j, s_end=171.4), [merge], lane), 153.05, places=6)
+        self.assertAlmostEqual(rl.junction_stop_s(dict(j, s_end=171.4), [merge], lane), 145.7, places=6)
+        self.assertAlmostEqual(rl.junction_stop_s(dict(j, s_end=171.4), [merge], lane, standoff_m=-10), 147.05, places=6)
 
     def test_polyline_distance(self):
         self.assertAlmostEqual(rl.polyline_distance([[0, 0], [10, 0]], 5, 3), 3.0)
@@ -58,6 +61,21 @@ class BlinkerWindowTest(unittest.TestCase):
 
 
 class InstallTest(unittest.TestCase):
+    def test_an_install_with_its_messages_replaces_the_default(self):
+        # P1-13: an own build with ets2_msgs takes ros2/install's place everywhere (this process too).
+        default = str(replay.DEFAULT_INSTALL)
+        env = {"AMENT_PREFIX_PATH": os.pathsep.join([default, "B"]), "PATH": os.pathsep.join([default + os.sep + "bin", "P"]),
+               "PYTHONPATH": os.pathsep.join([default + os.sep + "Lib" + os.sep + "site-packages", "Q"]), "OTHER": "x"}
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory).resolve()
+            (here / "share" / "ets2_msgs").mkdir(parents=True)
+            out = replay.install_environment(env, directory)
+            self.assertEqual(out["AMENT_PREFIX_PATH"].split(os.pathsep), [str(here), "B"])
+            self.assertEqual(out["PATH"].split(os.pathsep), [str(here / "bin"), "P"])
+            self.assertEqual(out["PYTHONPATH"].split(os.pathsep), [str(here / "Lib" / "site-packages"), "Q"])
+            self.assertEqual(out["CMAKE_PREFIX_PATH"], str(here))
+            self.assertEqual(out["OTHER"], "x")
+
     def test_another_install_comes_first(self):
         env = {"AMENT_PREFIX_PATH": os.pathsep.join(["A", "B"]), "PATH": "P", "OTHER": "x"}
         # The default (ros2/install, already in the pixi environment): unchanged.

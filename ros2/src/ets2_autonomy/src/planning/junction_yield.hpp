@@ -41,18 +41,23 @@
 //   The truck's interval: from its front bumper reaching the zone's start to its rear end (gap_rear_m
 //     behind (x, y): 15 m with a trailer, 3 m without, the planner's lane change rear; the trailer's
 //     real length is not published) leaving the zone's end, along a speed profile (YieldProfile):
-//     from the current speed, accelerating at launch_mps2 (0.8 m/s^2, also from standstill) up to the
-//     cruise speed (the set speed, or the current speed when higher), and slowing on drive_speed's
-//     curve speed rule (lateral_accel_mps2 2, curve_decel_mps2 0.45: parameters.hpp's defaults) to the
-//     junction's passing speed sqrt(lateral_accel_mps2 / the largest |curvature| over the junction's
-//     span, 10 m mean) while the truck's reference point is in the junction. With junction_speed_cap
-//     (the planner's yield_junction_speed_cap; the launcher sets it with drive_speed's
-//     junction_speed_cap) the passing speed is at most drive_speed's junction cap too
-//     (control/junction_speed.hpp: max(8 km/h, sqrt(1.0 R)), R the lane's unblended radius over the
-//     span, spans under 30 m only), which is the profile drive_speed then drives: the same span, the
-//     same reference point, the same 0.45 m/s^2 before it. R here is the lane file's; a wide turn
-//     (drive_speed's junction_paths) drives a larger radius and so passes no slower than this assumes.
-//     Without it the old model (the curve rule alone).
+//     standing still launch_delay_s (0.75 s) when it stands (below stopped_mps), then from the current
+//     speed accelerating at launch_mps2 (0.7 m/s^2) up to the cruise speed (the set speed, or the
+//     current speed when higher), and slowing on drive_speed's curve speed rule (lateral_accel_mps2 2,
+//     curve_decel_mps2 0.45: parameters.hpp's defaults) to passing_fraction (0.94) of the junction's
+//     passing speed sqrt(lateral_accel_mps2 / the largest |curvature| over the junction's span, 10 m
+//     mean) while the truck's reference point is in the junction. With junction_speed_cap (the
+//     planner's yield_junction_speed_cap; the launcher sets it with drive_speed's junction_speed_cap)
+//     the passing speed is at most drive_speed's junction cap too (control/junction_speed.hpp: max(8
+//     km/h, sqrt(a(R) R)), R the lane's unblended radius over the span, spans under 30 m only), which is
+//     the profile drive_speed then drives: the same span, the same reference point, the same 0.45 m/s^2
+//     before it. R here is the lane file's; a wide turn (drive_speed's junction_paths) drives a larger
+//     radius and so passes no slower than this assumes. Without it the old model (the curve rule
+//     alone). The launch (P1-13): in the fourth drive (2026-12-01) the truck with its trailer covered 2,
+//     5, 10, 20, 30 and 40 m in about 3.0, 4.3, 6.2, 9.4, 12.5 and 15.5 s from a yield's release (four
+//     releases, the junction cap 3.3-3.7 m/s); 0.75 s, 0.7 m/s^2 and 94 % of the cap fit them within
+//     0.3 s (least squares over the four). The old profile (0.8 m/s^2 from the release, the whole cap)
+//     was 0.75-1.7 s early, so the truck needed longer than the planner thought.
 //   The other's: each vehicle within lateral_m (2.5 m) of the flow's line (yield_detail::flow_line: the
 //     approach, extended back to 80 m when short, bridged to the conflict point when it ends before it,
 //     on past the conflict point by extend_m along the truck's lane for a merge and straight for a
@@ -67,7 +72,31 @@
 //     light); nearer, it enters as if it started now at other_launch_mps2 (1.5 m/s^2). A vehicle in
 //     the truck's own lane before the zone (going its way, nearer its centre than the approach line)
 //     is the truck's own flow and not counted.
-//   Overlap: [truck in - margin_s, truck out + margin_s] against [other in, other out] (margin_s 2 s).
+//   Overlap: [truck in - m, truck out + m] against [other in, other out], m = margin_s (1 s) +
+//     margin_per_s (0.2) * the other's in (P1-13; it was 2 s flat). The other's arrival predicted at a
+//     constant speed against when it came (the fourth drive's give-way flows, vehicles that did not stop
+//     on the way): earlier by at most 0.17 / 0.40 / 0.67 / 1.23 / 2.15 s (5th percentile) at 2 / 3 / 5
+//     / 6 / 8 s ahead, about 0.13-0.27 s per second; later by 0.1-0.4 s typically (the AI slows into the
+//     roundabout). The truck's own profile is within 0.3 s (above); with the old one the flat 2 s left
+//     0.3-1.25 s after its 0.75-1.7 s error at a launch.
+//   Merges into a flow above ours (P1-13, merge_follow): a moving vehicle that overlaps is no reason to
+//     give way when either
+//     it passes first: its rear end leaves the conflict point, with the margin at that time, before the
+//       truck's front reaches the zone's start, and the truck can then follow it, slowing to its speed
+//       at most follow_decel_mps2 (1 m/s^2) over the gap less follow_gap_m (3 m) (truck_can_follow;
+//       the ACC follows it from there);
+//     or it can come behind the truck (can_follow): taken margin_s (1 s) of its travel further along
+//       than predicted (its comfort is at stake, not a collision: the AI stops for a vehicle in its way), it
+//       keeps its speed until the truck's front enters the zone, then brakes at most follow_decel_mps2
+//       without stopping until the truck's rear is past the point, and keeps follow_gap_m +
+//       follow_headway_s (1 s) * its speed behind the truck's rear (projected onto its line by the
+//       distance to the point, as a merging vehicle is seen by the one behind).
+//     1 m/s^2: the AI on the circle slowed at 0.8-1.2 m/s^2 when it stopped for the truck (21:22:45-53).
+//     The vehicle's way after the conflict point is not in the ground truth (no turn signal, no route):
+//     one on the circle before an exit is taken to come on to the point until it leaves the flow's line
+//     (2.5 m, 30 degrees), as before; in the fourth drive 8 of the 18 vehicles given way to at the
+//     roundabouts left by the exit before the truck's entry. A standing vehicle near the zone keeps the
+//     overlap rule (it may start now); an equal flow (first come) and crossings keep it too.
 // The decision, junctions in the order of their stop positions: the first with a conflict to give way
 // at is the stop, at its stop position. A new yield that needs more than decel_mps2 (2.5 m/s^2:
 // v^2 / (2 d), d the distance from the front bumper to the stop position less stop_margin_m, as
@@ -92,7 +121,8 @@
 // speed) does not turn it off and on again.
 // Stop positions: Junction::stop_s(), the same function for the yield and the stop sign
 // (stop_sign.hpp): the stop line, else before the first conflict point (world.hpp's
-// junction_conflict_stops, P1-8), else the prefab entry.
+// junction_conflict_stops, P1-8; P1-13: where the game's AI waits, its radius and 3 m before it, and the
+// front corners clear of the other lanes), else the prefab entry.
 #include "control/junction_speed.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
@@ -110,13 +140,26 @@
 namespace planning {
 
 struct YieldSettings {
-    double range_m=150,margin_s=2;
+    // The margin either side of the intervals (the header's overlap rule, P1-13): margin_s plus
+    // margin_per_s per second until the other vehicle's predicted arrival.
+    double range_m=150,margin_s=1,margin_per_s=.2;
     double lateral_m=2.5,heading_deg=30,extend_m=20;
     // The flow's line (yield_detail::flow_line, P1-12 D): contract C3's approach length, and how far
     // its last point may be from the conflict point on the path before it is bridged to it.
     double approach_full_m=80,approach_join_m=1;
     double stopped_mps=.5,waiting_m=15,other_launch_mps2=1.5;
-    double launch_mps2=.8,lateral_accel_mps2=2,curve_decel_mps2=.45;
+    // The truck's motion (YieldProfile, P1-13: drive_speed's launches after a yield in the fourth drive):
+    // from standstill launch_delay_s before it moves, then launch_mps2 (also when moving) up to the
+    // cruise speed; through a junction passing_fraction of its passing speed (the ACC holds below the cap).
+    double launch_mps2=.7,launch_delay_s=.75,passing_fraction=.94;
+    double lateral_accel_mps2=2,curve_decel_mps2=.45;
+    // A merge into a flow above ours (P1-13, the header's merge rule): a vehicle that would overlap may
+    // still come behind the truck when it can follow it braking at most follow_decel_mps2, without
+    // stopping, keeping follow_gap_m + follow_headway_s * its speed; and one ahead of the truck only has
+    // to leave the conflict point in time and be followed by the truck braking at most follow_decel_mps2
+    // (it is then the ACC's lead). merge_follow false: the overlap rule alone.
+    bool merge_follow=true;
+    double follow_decel_mps2=1,follow_gap_m=3,follow_headway_s=1,follow_horizon_s=30;
     double merge_straight_deg=20,merge_winding_deg=45,merge_long_m=30;
     double decel_mps2=2.5,stop_margin_m=2;
     double release_s=.5,stale_s=.5;
@@ -166,11 +209,12 @@ struct YieldTrace {
     void clear() {junctions.clear();traffic_known=true;}
 };
 
-// The truck's motion ahead for the timing: positions are its displacement from now (m). From v0,
-// accelerating at accel up to cruise; before curve_from slowing on a curve_decel ramp to v_curve,
-// held through curve_to.
+// The truck's motion ahead for the timing: positions are its displacement from now (m). Standing
+// still for delay s (a launch from standstill: drive_speed takes that long to move after the stop is
+// released), then from v0 accelerating at accel up to cruise; before curve_from slowing on a
+// curve_decel ramp to v_curve, held through curve_to.
 struct YieldProfile {
-    double v0=0,accel=.8,cruise=INFINITY;
+    double v0=0,accel=.8,cruise=INFINITY,delay=0;
     double curve_from=INFINITY,curve_to=-INFINITY,v_curve=INFINITY,curve_decel=.45;
     double cap(double x) const {
         double c=cruise;
@@ -180,7 +224,7 @@ struct YieldProfile {
     }
     // Seconds to cover d (0 for d <= 0), in steps of 0.5 m (each at constant acceleration).
     double time_to(double d) const {
-        double t=0,v=std::max(0.0,v0),x=0;
+        double t=d>0?delay:0,v=std::max(0.0,v0),x=0;
         while(x<d) {
             const double dx=std::min(.5,d-x);
             const double next=std::min(std::sqrt(v*v+2*accel*dx),cap(x+dx));
@@ -189,6 +233,25 @@ struct YieldProfile {
             t+=dx/mean;v=next;x+=dx;
         }
         return t;
+    }
+    // The displacement at times 0, dt, 2 dt, ... up to horizon (the same motion as time_to: the
+    // displacement where time_to reaches t).
+    std::vector<double> positions(double horizon,double dt) const {
+        std::vector<double> out;
+        constexpr double step=.25;
+        // The step from (t, x) to (t_next, x + step) at its mean speed; t_next infinite when it stops.
+        double t=delay,x=0,v=std::max(0.0,v0),t_next=t;
+        const auto advance=[&] {
+            const double next=std::min(std::sqrt(v*v+2*accel*step),cap(x+step)),mean=(v+next)/2;
+            t_next=mean>1e-9?t+step/mean:INFINITY;v=next;
+        };
+        advance();
+        for(int k=0;k*dt<=horizon+1e-9;++k) {
+            const double at=k*dt;
+            while(t_next<=at) {t=t_next;x+=step;advance();}
+            out.push_back(at<=t || !std::isfinite(t_next)?x:x+step*(at-t)/(t_next-t));
+        }
+        return out;
     }
 };
 
@@ -407,11 +470,82 @@ inline OnFlow on_flow(const FlowLine& f,double x,double y) {
     return out;
 }
 
-// The first vehicle of a flow whose interval overlaps the truck's (ours_in, ours_out) with margin_s;
-// equal: the flow's priority is the truck's (first come). Writes the intervals into d. With a trace,
-// every group is timed and put in it with its verdict (the answer and d stay the first overlap's).
+// The overlap rule's margin for a vehicle predicted to arrive in t s (the header's rule).
+inline double margin(const YieldSettings& s,double t) {return s.margin_s+s.margin_per_s*std::max(0.0,std::isfinite(t)?t:0.0);}
+
+// The truck going now at a merge (the header's merge rule): its displacement every dt s (YieldProfile::
+// positions), the distance of its front to the zone's start and of its rear to the conflict point.
+struct MergeMotion {
+    std::vector<double> x;double dt=.1;
+    double front_to_zone=0,rear_to_point=0;
+    // The first sample at or past distance d (x.size() when none).
+    size_t reach(double d) const {size_t k=0;while(k<x.size() && x[k]<d) ++k;return k;}
+    // The speed at sample k (over the next sample).
+    double speed(size_t k) const {return k+1<x.size()?(x[k+1]-x[k])/dt:k>0 && k<x.size()?(x[k]-x[k-1])/dt:0;}
+};
+// Whether the truck can follow a vehicle that passes the merge first: when the truck's front reaches the
+// zone (-r / 2) the vehicle's rear, rear_m before the conflict point now at speed v, is past the point,
+// and the truck slows from its speed then to v braking at most follow_decel_mps2 while keeping
+// follow_gap_m (the ACC follows it from there). r: the zone's length.
+inline bool truck_can_follow(const YieldSettings& s,const MergeMotion& m,double r,double rear_m,double v) {
+    const size_t k_in=m.reach(m.front_to_zone);
+    if(k_in>=m.x.size()) return true;   // the truck does not reach the zone within the horizon
+    const double t_in=k_in*m.dt,past=v*t_in-rear_m;
+    if(past<0) return false;
+    const double v_truck=m.speed(k_in),gap=past+r/2-s.follow_gap_m;
+    if(v_truck<=v) return gap>=0;
+    return gap>0 && (v_truck-v)*(v_truck-v)/(2*gap)<=s.follow_decel_mps2;
+}
+// Whether a vehicle of the flow, its front front_m before the conflict point along its line at speed v,
+// can come behind the truck (the header's merge rule). Positions are along each one's own line, 0 at
+// the conflict point (the truck's rear projected onto the flow by its distance to the point, as a
+// vehicle merging is seen by the one behind). The vehicle is taken margin_s further along than
+// predicted. It keeps v until the truck's front reaches the zone, then brakes at a constant rate (the
+// least that works, at most follow_decel_mps2) without stopping until the truck's rear is past the
+// conflict point, then holds its speed then (or brakes on to the truck's speed when faster). From the
+// truck's entry on, its front stays follow_gap_m + follow_headway_s * its speed behind the truck's rear.
+// *needed: the deceleration that works (NaN none).
+inline bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,double v,double* needed=nullptr) {
+    if(needed) *needed=NAN;
+    const size_t k_in=m.reach(m.front_to_zone),k_clear=m.reach(m.rear_to_point);
+    if(k_clear+1>=m.x.size() || !(v>0)) return false;
+    const double t_in=k_in*m.dt,t_clear=k_clear*m.dt;
+    // The truck's speed once its rear is past the point (over the next second, or what is left).
+    const size_t k_after=std::min(m.x.size()-1,k_clear+size_t(std::lround(1/m.dt)));
+    const double v_truck=(m.x[k_after]-m.x[k_clear])/((k_after-k_clear)*m.dt);
+    const double start=-(front_m-v*s.margin_s);
+    for(double a=0;a<=s.follow_decel_mps2+1e-9;a+=.05) {
+        // At t_clear: its speed (it must not have stopped) and position.
+        const double tc=t_clear-t_in,v1=v-a*tc;
+        if(!(v1>0)) continue;
+        const double x1=start+v*t_in+v*tc-a*tc*tc/2;
+        const double t2=v1>v_truck && a>0?(v1-v_truck)/a:0;   // braking on to the truck's speed
+        bool ok=true;
+        for(size_t k=k_in;k<m.x.size() && ok;++k) {
+            const double t=k*m.dt;
+            double x_o,v_o;
+            if(t<=t_clear) {const double tb=t-t_in;x_o=start+v*t_in+v*tb-a*tb*tb/2;v_o=v-a*tb;}
+            else {
+                const double tb=t-t_clear;
+                if(tb<t2) {x_o=x1+v1*tb-a*tb*tb/2;v_o=v1-a*tb;}
+                else {const double v2=v1-a*t2;x_o=x1+v1*t2-a*t2*t2/2+v2*(tb-t2);v_o=v2;}
+            }
+            const double limit=m.x[k]-m.rear_to_point-s.follow_gap_m-s.follow_headway_s*v_o;
+            if(x_o>limit) ok=false;
+        }
+        if(ok) {if(needed) *needed=a;return true;}
+    }
+    return false;
+}
+
+// The first vehicle of a flow whose interval overlaps the truck's (ours_in, ours_out) with the margin;
+// equal: the flow's priority is the truck's (first come). merge: the truck going now at a merge into a
+// flow above it (the header's merge rule; none: the overlap rule alone). Writes the intervals into d.
+// With a trace, every group is timed and put in it with its verdict (the answer and d stay the first
+// overlap's).
 inline bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f,bool equal,
-                          const std::vector<Box>& traffic,double ours_in,double ours_out,YieldDecision& d,YieldTrace::Flow* trace=nullptr) {
+                          const std::vector<Box>& traffic,double ours_in,double ours_out,YieldDecision& d,YieldTrace::Flow* trace=nullptr,
+                          const MergeMotion* merge=nullptr) {
     const double r=c.radius_m,zone_start=c.s-r/2;
     const bool light_known=f.signal && f.signal_known && w.semaphores_age_s<=s.stale_s;
     const auto line=flow_line(w,s,c,f);
@@ -443,7 +577,16 @@ inline bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& 
             in=g.in>0?std::sqrt(2*g.in/s.other_launch_mps2):0;out=std::sqrt(2*g.out/s.other_launch_mps2);
         } else {in=std::max(0.0,g.in)/g.speed;out=g.out/g.speed;}
         if(equal && !(in<ours_in)) {note(in,out,"truck arrives first");continue;}   // the truck arrives first
-        if(ours_in-s.margin_s<out && in<ours_out+s.margin_s) {
+        const double m=margin(s,in);
+        if(ours_in-m<out && in<ours_out+m) {
+            // A merge into a flow above ours, a vehicle that moves (the header's merge rule): ahead of
+            // the truck when its rear leaves the conflict point before the truck's front reaches the zone
+            // and the truck can follow it (truck_can_follow); behind it when it can follow (can_follow).
+            if(merge && !equal && g.speed>=s.stopped_mps) {
+                const double rear_past=(g.out-r/2)/g.speed;
+                if(rear_past+margin(s,rear_past)<=ours_in && truck_can_follow(s,*merge,r,g.out-r/2,g.speed)) {note(in,out,"passes first");continue;}
+                if(can_follow(s,*merge,g.in+r/2,g.speed)) {note(in,out,"follows the truck");continue;}
+            }
             note(in,out,found?"overlaps":"overlaps, given way to");
             if(!found) {d.vehicle=id;d.ours_in=ours_in;d.ours_out=ours_out;d.theirs_in=in;d.theirs_out=out;found=true;}
             if(!trace) return true;
@@ -508,12 +651,14 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
         d.junction=true;d.s=stop;d.prefab_uid=j->prefab_uid;d.distance_m=stop-front;
         YieldProfile profile;
         profile.v0=v;profile.accel=s.launch_mps2;profile.curve_decel=s.curve_decel_mps2;
+        profile.delay=v<s.stopped_mps?s.launch_delay_s:0;
         // The cruise speed: the set speed, or the speed when higher; none (no cap) standing without one.
         const double cruise=std::max(w.set_speed,v);
         profile.cruise=cruise>.5?cruise:INFINITY;
         profile.curve_from=j->s-w.path_s;profile.curve_to=j->s_end-w.path_s;
         // Junctions beyond range have no conflict watched: the passing speed is not needed there.
-        profile.v_curve=j->s-s.match_m-front>s.range_m?INFINITY:yield_detail::passing_speed(lane,*j,s);
+        profile.v_curve=j->s-s.match_m-front>s.range_m?INFINITY:s.passing_fraction*yield_detail::passing_speed(lane,*j,s);
+        std::vector<double> positions;   // the merge rule's (MergeMotion), once per junction
         YieldTrace::JunctionTrace* jt=nullptr;
         if(trace) {
             trace->junctions.push_back({j->prefab_uid,stop,d.distance_m,profile.cruise,profile.v_curve,"",{}});
@@ -534,6 +679,12 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
             watched=true;
             const double ours_in=profile.time_to(zone_in-front),ours_out=profile.time_to(zone_out-rear);
             if(ct) {ct->ours_in=ours_in;ct->ours_out=ours_out;}
+            // The merge rule's motion (a merge, the rule on).
+            std::optional<yield_detail::MergeMotion> merge;
+            if(s.merge_follow && c.kind=="merge") {
+                if(positions.empty()) positions=profile.positions(s.follow_horizon_s,.1);
+                merge=yield_detail::MergeMotion{positions,.1,zone_in-front,c.s-rear};
+            }
             for(const auto& f:c.others) {
                 YieldTrace::Flow* ft=nullptr;
                 if(ct) {
@@ -548,7 +699,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
                 if(!traffic_read) {traffic=yield_detail::boxes(w);traffic_read=true;}
                 // A give way sign: an equal flow has priority over the truck (the header's rule).
                 const bool equal=f.priority==c.own_priority,first_come=equal && !j->give_way_sign;
-                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,d,ft)) {
+                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,d,ft,merge?&*merge:nullptr)) {
                     d.reason=first_come?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
                              equal?"a vehicle with equal priority "+std::to_string(f.priority)+" (give way sign)":
                              "a vehicle with priority "+std::to_string(f.priority)+" over our "+std::to_string(c.own_priority);

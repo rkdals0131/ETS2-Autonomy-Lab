@@ -177,24 +177,32 @@ TEST(StopSign,TheNearestSignAndOtherJunctions) {
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"stopped, checking the junction");
 }
 
-// P1-8: a junction without a stop line stops before its first conflict point, not at the prefab entry
-// (world.hpp's junction_conflict_stops): the conflict less half its zone, then back while the path is
-// within 3 m of another flow's centre line, never before the entry. The stop sign and the yield use it
+// P1-8, P1-13: a junction without a stop line stops before its first conflict point, not at the prefab
+// entry (world.hpp's junction_conflict_stops): the farther back of the conflict less its radius and 3 m
+// (where the game's AI waits) and, from the conflict less half its zone, back while a front corner (1.275
+// m either side) is within the other lane's half width (the followed lane's: 1.75 m here) + 1 m of
+// another flow's centre line; never before the entry. The stop sign and the yield use it
 // (Junction::stop_s).
 TEST(StopSign,WithoutAStopLineBeforeTheFirstConflict) {
     const auto lane=straight(0);
     const auto cross=[](double s,double radius,uint64_t uid=junction_uid) {auto c=crossing(s,12,5,uid);c.radius_m=radius;return c;};
     auto j=stop_junction(junction_uid,100,NAN);j.s_end=170;
     std::vector<Junction> js{j};
-    // A crossing at 165 with a 7 m zone: 161.5, 3.5 m from that flow's centre line.
+    // A crossing at 165 (its flow coming up x = 165 from the right) with a 7 m radius: 155, its radius
+    // and 3 m before it (the corners at 161.5 are 3.5 m from the flow, clear of 2.75).
     planning::junction_conflict_stops(js,{cross(165,7)},lane);
-    EXPECT_DOUBLE_EQ(js[0].conflict_stop_s,161.5);EXPECT_DOUBLE_EQ(js[0].stop_s(),161.5);
-    // A small zone (2.8 m): from 163.6 back in 0.5 m steps until 3 m clear: 161.6.
+    EXPECT_DOUBLE_EQ(js[0].conflict_stop_s,155);EXPECT_DOUBLE_EQ(js[0].stop_s(),155);
+    // A small zone (2.8 m): the radius rule gives 159.2; the corner rule from 163.6 back in 0.5 m steps
+    // until 2.75 m clear (162.1) is nearer: 159.2.
     planning::junction_conflict_stops(js,{cross(165,2.8)},lane);
-    EXPECT_NEAR(js[0].stop_s(),161.6,1e-9);
+    EXPECT_NEAR(js[0].stop_s(),159.2,1e-9);
+    // Without the radius rule (a standoff that puts it past the zone's start): the corner rule alone.
+    planning::JunctionStopSettings corners;corners.zone_standoff_m=-10;
+    planning::junction_conflict_stops(js,{cross(165,2.8)},lane,corners);
+    EXPECT_NEAR(js[0].stop_s(),162.1,1e-9);
     // The first of several, and only this junction's (by prefab, within its span).
     planning::junction_conflict_stops(js,{cross(165,7),cross(140,7),cross(120,7,0x77),cross(200,7)},lane);
-    EXPECT_DOUBLE_EQ(js[0].stop_s(),136.5);
+    EXPECT_DOUBLE_EQ(js[0].stop_s(),130);
     // A zone that starts before the prefab entry: the entry (as before).
     planning::junction_conflict_stops(js,{cross(102,10)},lane);
     EXPECT_DOUBLE_EQ(js[0].stop_s(),100);
@@ -206,8 +214,9 @@ TEST(StopSign,WithoutAStopLineBeforeTheFirstConflict) {
     EXPECT_TRUE(std::isnan(js[0].conflict_stop_s));EXPECT_DOUBLE_EQ(js[0].stop_s(),98);
     // The replay's 4cd14de4dfa67fb5 (2026-12-01 02:31:47.9): a 71.4 m prefab, no stop line, its one
     // conflict a merge 70.4 m in (radius 21.7 m) with a flow of priority 12 coming in at a shallow
-    // angle (10 deg here). Before: the stop at the entry, 70.4 m before the merge. Now: the zone's
-    // start (159.55) is 1.9 m from that flow's line; back to where it is 3 m away (153.05).
+    // angle (10 deg here). P1-8: 153.05, 17.35 m before the merge (its centre line 3 m from the bumper's
+    // centre). Now the right front corner must be 2.75 m from that flow: 147.05 (the bumper's centre
+    // 2.75 + 1.275 cos 10 = 4.01 m away); the radius rule is farther back: 145.7, 24.7 m before the merge.
     js[0].stop_line_s=NAN;js[0].s_end=171.4;
     planning::Conflict merge;merge.s=170.4;merge.prefab_uid=junction_uid;merge.kind="merge";merge.radius_m=21.7;merge.own_priority=8;
     planning::ConflictFlow main;main.priority=12;
@@ -215,14 +224,44 @@ TEST(StopSign,WithoutAStopLineBeforeTheFirstConflict) {
     main.approach=line(170.4-80*std::cos(a),-80*std::sin(a),170.4,0);
     merge.others={main};
     planning::junction_conflict_stops(js,{merge},lane);
-    EXPECT_NEAR(js[0].stop_s(),153.05,1e-6);
-    EXPECT_GE(planning::polyline_distance(main.approach,js[0].stop_s(),0),3.0);
-    EXPECT_LT(planning::polyline_distance(main.approach,js[0].stop_s()+.5,0),3.0);
-    EXPECT_NEAR(170.4-js[0].stop_s(),17.35,1e-6);
-    // The clearance is a setting (junction_stop_clearance_m).
-    planning::JunctionStopSettings wide;wide.flow_clearance_m=6;
+    EXPECT_NEAR(js[0].stop_s(),145.7,1e-6);
+    planning::junction_conflict_stops(js,{merge},lane,corners);
+    EXPECT_NEAR(js[0].stop_s(),147.05,1e-6);
+    EXPECT_GE(planning::polyline_distance(main.approach,147.05,-1.275),2.75);
+    EXPECT_LT(planning::polyline_distance(main.approach,147.55,-1.275),2.75);
+    EXPECT_GE(planning::polyline_distance(main.approach,147.05,0),2.75+1.275*std::cos(a)-1e-3);
+    // The settings: a wider side margin, a larger standoff.
+    planning::JunctionStopSettings wide=corners;wide.side_margin_m=4;
     planning::junction_conflict_stops(js,{merge},lane,wide);
-    EXPECT_LT(js[0].stop_s(),153.05-15);
+    EXPECT_LT(js[0].stop_s(),147.05-15);
+    planning::JunctionStopSettings far;far.zone_standoff_m=10;
+    planning::junction_conflict_stops(js,{merge},lane,far);
+    EXPECT_NEAR(js[0].stop_s(),170.4-21.7-10,1e-6);
+}
+
+// P1-13: the approach's angle. The front corners are 1.275 m either side of the bumper across the
+// truck's heading, so a flow at the same distance from the bumper's centre is nearer the corners when it
+// runs beside the truck than across its way: 3.5 m off, a flow across the path (90 degrees) is 3.5 m from
+// both corners, clear of 2.25 + 1 m (a 4.5 m lane); one parallel to it is 3.5 - 1.275 = 2.225 m from
+// the right corner, too near.
+TEST(StopSign,TheApproachsAngleCounts) {
+    std::vector<std::array<double,2>> xy;
+    for(double x=0;x<=300;x+=1) xy.push_back({x,0});
+    const LanePath lane(xy,4.5);
+    auto j=stop_junction(junction_uid,100,NAN);j.s_end=200;
+    std::vector<Junction> js{j};
+    planning::Conflict c;c.s=165;c.prefab_uid=junction_uid;c.kind="cross";c.radius_m=2;c.own_priority=5;
+    planning::ConflictFlow f;f.priority=12;
+    planning::JunctionStopSettings corners;corners.zone_standoff_m=-10;   // the corner rule alone
+    f.approach=line(167.5,-80,167.5,80);c.others={f};                 // across, 3.5 m ahead of 164
+    planning::junction_conflict_stops(js,{c},lane,corners);
+    EXPECT_DOUBLE_EQ(js[0].stop_s(),164);                              // the zone's start
+    f.approach=line(100,-3.5,170,-3.5);c.others={f};                   // beside, 3.5 m to the right
+    planning::junction_conflict_stops(js,{c},lane,corners);
+    EXPECT_DOUBLE_EQ(js[0].stop_s(),100);                              // back to the entry
+    f.approach=line(100,-4.6,170,-4.6);c.others={f};                   // 4.6 m: 3.325 from the corner
+    planning::junction_conflict_stops(js,{c},lane,corners);
+    EXPECT_DOUBLE_EQ(js[0].stop_s(),164);
 }
 
 // The stop sign and the yield at such a junction both stop there.
@@ -232,13 +271,13 @@ TEST(StopSign,TheStopSignAndTheYieldStopBeforeTheFirstConflict) {
     w.conflicts={crossing(165,12)};w.conflicts[0].radius_m=7;
     planning::junction_conflict_stops(w.junctions,w.conflicts,*w.lane);
     auto d=decide(w);
-    ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,161.5);EXPECT_DOUBLE_EQ(d.distance_m,155.5);
+    ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,155);EXPECT_DOUBLE_EQ(d.distance_m,149);
     // The yield: a vehicle on that flow 15 m out, standing: the same stop position.
     w.objects={crosser(7,165,15,0)};w.path_s=w.x=100;
     const auto y=planning::junction_yield(w,planning::YieldSettings{},{});
-    ASSERT_TRUE(y.stop);EXPECT_DOUBLE_EQ(y.s,161.5);
+    ASSERT_TRUE(y.stop);EXPECT_DOUBLE_EQ(y.s,155);
     // The stop sign's stop is made there (the front bumper 2 m before it), not at the prefab entry.
-    w.objects.clear();w.path_s=w.x=153.5;w.speed=0;w.t=1;d=decide(w,d);w.t=2;d=decide(w,d);
+    w.objects.clear();w.path_s=w.x=147;w.speed=0;w.t=1;d=decide(w,d);w.t=2;d=decide(w,d);
     EXPECT_FALSE(d.stop);EXPECT_TRUE(d.made(junction_uid));
 }
 
@@ -305,7 +344,8 @@ TEST(BehaviorTree,StopSignStopsThenTheYieldDecides) {
     auto out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,5);EXPECT_DOUBLE_EQ(out->s,98);EXPECT_EQ(out->prefab_uid,junction_uid);EXPECT_EQ(out->number,0u);
     // A vehicle coming that the yield gives way to: the stop sign's stop is in force at the same line.
-    p.c.w.objects={crosser(7,115,15,0)};
+    // (40 m out at 7 m/s: in 4.96 to 7.18 s; the truck from the line, standing, in at 7.5 s.)
+    p.c.w.objects={crosser(7,115,40,7)};
     EXPECT_EQ(p.tick(.1),"keep lane; stop sign: stopping; junction: yield (a vehicle with priority 12 over our 5)");
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,5);EXPECT_DOUBLE_EQ(out->s,98);
