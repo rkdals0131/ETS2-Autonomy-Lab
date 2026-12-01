@@ -1,0 +1,466 @@
+"""Replay a drive recording into the real planner (ros2/install's planner.exe, started with the launcher's
+command line) at its own speed, with lane files from the map provider in offline follow mode, and
+record what the planner decides. No game: the provider reads the game's archives only.
+
+    pixi run python apps/replay/replay.py bridge/recordings/20261201-010731-6e11b4e7 --switches rules --out apps/replay/out/drive1-rules
+
+What runs (all in ROS domain 72, discovery on localhost only, below normal priority unless --priority normal):
+- this process: publishes the bag's planner inputs (replay_lib.INPUT_TOPICS) as recorded (raw CDR, the
+  message definitions are unchanged since the 1.62 recordings) at their log times, and records the
+  planner's outputs (OUTPUT_TOPICS) with the bag time they arrived at;
+- the provider (--follow --snapshot -): every 0.5 s of bag time the latest recorded ego pose as a snapshot
+  line, writing <out>/lane/follow-lane.json (+ .left/.right) that the planner reads as path_file; each lane
+  file revision is copied to <out>/lanes/;
+- the planner: launcher.planner_command with the chosen switches (rules = the traffic rules switch).
+
+The route file next to the lane file (<out>/lane/follow-lane.route.json, read by the provider's --route
+and the planner's destination) follows --route / --route-at; without them it says "no route".
+Then report.py writes the timeline, the summary and the fidelity numbers (unless --no-report).
+"""
+import argparse
+import ctypes
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import replay_lib as rl  # noqa: E402
+
+DOMAIN_ID = 72
+DOTNET = ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
+DEFAULT_PROVIDER = HERE / "out" / "provider" / "map_lane_provider.dll"
+DEFAULT_GAME = r"D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2"
+PRIORITIES = {"below": 0x00004000, "normal": 0x00000020}  # BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS
+
+
+def write_json_replacing(path, data):
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8", newline="\n")
+    os.replace(temporary, path)
+
+
+class BagClock:
+    """Bag time (ns) from the wall clock once playback has started: bag_t0 at wall_t0, at rate."""
+
+    def __init__(self, bag_t0, rate):
+        self.bag_t0, self.rate, self.wall_t0 = bag_t0, rate, None
+
+    def start(self):
+        self.wall_t0 = time.perf_counter()
+
+    def due(self, t_ns):
+        return self.wall_t0 + (t_ns - self.bag_t0) / 1e9 / self.rate
+
+    def now_ns(self):
+        if self.wall_t0 is None:
+            return None
+        return self.bag_t0 + int((time.perf_counter() - self.wall_t0) * self.rate * 1e9)
+
+
+class Feeder(threading.Thread):
+    """Every period_s of bag time: the latest ego pose to the provider, its answer line logged, the
+    lane files copied when it wrote them."""
+
+    def __init__(self, provider, clock, lane_file, lanes_dir, status_log, period_s=0.5):
+        super().__init__(daemon=True)
+        self.provider, self.clock, self.lane_file, self.lanes_dir = provider, clock, lane_file, lanes_dir
+        self.status_log, self.period_ns = status_log, int(period_s * 1e9)
+        self.lock = threading.Lock()
+        self.pose = None
+        self.stopping = threading.Event()
+        self.copies = 0
+        self.sides = (None, None)
+        self.index = open(lanes_dir / "index.jsonl", "w", encoding="utf-8", newline="\n")
+        self.error = None
+
+    def set_pose(self, t_ns, pose):
+        with self.lock:
+            self.pose = (t_ns, pose)
+
+    def send(self, t_ns, pose, now_ns):
+        """One snapshot and its answer (the provider answers every line)."""
+        started = time.perf_counter()
+        self.provider.stdin.write(rl.snapshot_line(*pose) + "\n")
+        self.provider.stdin.flush()
+        line = self.provider.stdout.readline()
+        if not line:
+            raise RuntimeError("the provider stopped answering (see provider.log)")
+        status = json.loads(line)
+        status["t_ns"] = now_ns
+        status["pose_t_ns"] = t_ns
+        status["truck"] = [round(pose[0], 2), round(pose[1], 2)]
+        status["answer_ms"] = round((time.perf_counter() - started) * 1000, 1)
+        sides = (status.get("left_path_id"), status.get("right_path_id"))
+        if status.get("updated") or sides != self.sides:
+            self.copy(status)
+            self.sides = sides
+        self.status_log.write(json.dumps(status) + "\n")
+        return status
+
+    def copy(self, status):
+        self.copies += 1
+        entry = {"t_ns": status["t_ns"], "revision": status.get("revision"), "path_id": status.get("path_id"),
+                 "left_path_id": status.get("left_path_id"), "right_path_id": status.get("right_path_id")}
+        for side, name in (("main", self.lane_file), ("left", rl_side(self.lane_file, "left")), ("right", rl_side(self.lane_file, "right"))):
+            target = self.lanes_dir / f"{self.copies:04d}-{side}.json"
+            try:
+                shutil.copyfile(name, target)
+                entry[side] = target.name
+            except OSError:
+                entry[side] = None
+        self.index.write(json.dumps(entry) + "\n")
+        self.index.flush()
+
+    def run(self):
+        try:
+            next_ns = None
+            while not self.stopping.is_set():
+                now = self.clock.now_ns()
+                with self.lock:
+                    pose = self.pose
+                if now is None or pose is None:
+                    time.sleep(0.01)
+                    continue
+                if next_ns is None:
+                    next_ns = now
+                if now < next_ns:
+                    time.sleep(min(0.05, (next_ns - now) / 1e9 / self.clock.rate))
+                    continue
+                self.send(pose[0], pose[1], now)
+                next_ns += self.period_ns
+                after = self.clock.now_ns()
+                if after > next_ns:   # a slow answer (the map reopening): no catching up, as the live loop
+                    next_ns = after
+        except Exception as error:  # noqa: BLE001 - reported at the end
+            self.error = error
+        finally:
+            self.index.close()
+
+
+def rl_side(path, side):
+    """The planner's side_file: follow-lane.json -> follow-lane.left.json."""
+    return path.with_name(path.stem + "." + side + path.suffix)
+
+
+def bag_reader(bag, topics):
+    import rosbag2_py
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(bag), storage_id="mcap"), rosbag2_py.ConverterOptions("cdr", "cdr"))
+    reader.set_filter(rosbag2_py.StorageFilter(topics=list(topics)))
+    return reader
+
+
+def bag_metadata(bag):
+    import rosbag2_py
+    info = rosbag2_py.Info().read_metadata(str(bag), "mcap")
+    start = info.starting_time
+    start_ns = int(start.nanoseconds) if hasattr(start, "nanoseconds") else int(start.timestamp() * 1e9)
+    duration = info.duration
+    duration_ns = int(duration.nanoseconds) if hasattr(duration, "nanoseconds") else int(duration.total_seconds() * 1e9)
+    return start_ns, duration_ns
+
+
+def first_pose(bag, from_ns):
+    reader = bag_reader(bag, [rl.POSE])
+    while reader.has_next():
+        _, data, t = reader.read_next()
+        if t >= from_ns:
+            return t, rl.pose_from_cdr(data)
+    raise RuntimeError("no ego pose in the bag")
+
+
+def stop_event():
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateEventW.restype = ctypes.c_void_p
+    kernel.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.SetEvent.argtypes = [ctypes.c_void_p]
+    name = "Local\\ETS2AutonomyLab.Replay." + uuid.uuid4().hex
+    handle = kernel.CreateEventW(None, True, False, name)
+    if not handle:
+        raise OSError(ctypes.get_last_error(), "CreateEventW")
+    return name, lambda: kernel.SetEvent(handle)
+
+
+def planner_command(path_file, spec, event_name, extra):
+    """The launcher's planner command line (apps/launcher/launcher.py planner_command): "rules" is its
+    traffic rules switch exactly; another combination is the switch-off command plus those switches."""
+    sys.path.insert(0, str(ROOT / "apps" / "launcher"))
+    import launcher
+    names = rl.switch_names(spec)
+    if names == list(rl.RULE_SWITCHES):
+        command = launcher.planner_command(path_file, {"stops": True}, event_name)
+    else:
+        command = launcher.planner_command(path_file, {"stops": False}, event_name)
+        for name in names:
+            command += ["-p", f"{name}:=true"]
+    for item in extra:
+        command += ["-p", item]
+    return command
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("recording", help="the recording folder (bridge/recordings/<name>, with bag/)")
+    parser.add_argument("--out", required=True, help="output folder (created; must be empty or new)")
+    parser.add_argument("--switches", default="rules", help="rules (the launcher's traffic rules switch), off, or a comma list of " + ", ".join(rl.RULE_SWITCHES))
+    parser.add_argument("--param", action="append", default=[], help="another planner parameter, name:=value (repeatable)")
+    parser.add_argument("--route", help="route file for the whole replay (copied next to the lane file)")
+    parser.add_argument("--route-at", action="append", default=[], help="TIME=FILE or TIME=none: the route from then on (TIME +seconds from the bag's start or HH:MM:SS[.f] local)")
+    parser.add_argument("--from", dest="start", help="start time (as --route-at's TIME); default the bag's start")
+    parser.add_argument("--to", dest="end", help="end time; default the bag's end")
+    parser.add_argument("--seed", default="auto", help="where the provider's first lane starts: x,y (ROS world; the heading the bag's first pose's), "
+                        "auto (the live provider's first placement from the launcher log's follow.log, when within 500 m), or none (the bag's first pose)")
+    parser.add_argument("--rate", type=float, default=1.0, help="playback speed (1: real time; the planner's staleness rules use the wall clock)")
+    parser.add_argument("--provider", default=str(DEFAULT_PROVIDER), help="map_lane_provider.dll (build it to apps/replay/out/provider, README)")
+    parser.add_argument("--game", default=os.environ.get("ETS2_DIR", DEFAULT_GAME), help="the game folder (archives read only)")
+    parser.add_argument("--priority", choices=sorted(PRIORITIES), default="below", help="process priority of this replay and what it starts")
+    parser.add_argument("--no-report", action="store_true", help="skip report.py at the end")
+    args = parser.parse_args(argv)
+
+    recording = Path(args.recording).resolve()
+    bag = recording / "bag"
+    out = Path(args.out).resolve()
+    if out.exists() and any(out.iterdir()):
+        sys.exit(f"{out} is not empty")
+    provider_dll = Path(args.provider).resolve()
+    if not provider_dll.is_file():
+        sys.exit(f"no provider at {provider_dll} (build it: see apps/replay/README.md)")
+    lane_dir, lanes_dir = out / "lane", out / "lanes"
+    lane_dir.mkdir(parents=True)
+    lanes_dir.mkdir()
+    lane_file = lane_dir / "follow-lane.json"
+    route_file = rl_side(lane_file, "route")
+
+    # Isolation: everything this replay starts talks in domain 72 on this machine only.
+    os.environ["ROS_DOMAIN_ID"] = str(DOMAIN_ID)
+    os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+    kernel = ctypes.WinDLL("kernel32")
+    priority = PRIORITIES[args.priority]
+    kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), priority)
+
+    bag_start_ns, duration_ns = bag_metadata(bag)
+    play_from = rl.parse_time(args.start, bag_start_ns) if args.start else bag_start_ns
+    play_to = rl.parse_time(args.end, bag_start_ns) if args.end else bag_start_ns + duration_ns
+    schedule = [(play_from, args.route)] if args.route else []
+    schedule += rl.parse_route_at(args.route_at, bag_start_ns)
+    schedule.sort(key=lambda e: e[0])
+    route_revision = [0]
+
+    def set_route(path):
+        route_revision[0] += 1
+        if path is None:
+            write_json_replacing(route_file, rl.unavailable_route(revision=route_revision[0]))
+        else:
+            write_json_replacing(route_file, json.loads(Path(path).read_text(encoding="utf-8")))
+    initial = [p for t, p in schedule if t <= play_from]
+    set_route(initial[-1] if initial else None)
+    pending_routes = [(t, p) for t, p in schedule if t > play_from]
+
+    run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
+           "play_from_ns": play_from, "play_to_ns": play_to, "rate": args.rate, "switches": rl.switch_names(args.switches),
+           "switches_spec": args.switches, "params": args.param, "domain_id": DOMAIN_ID, "priority": args.priority,
+           "route_schedule": [{"t_ns": t, "clock": rl.clock_text(t), "file": p} for t, p in schedule],
+           "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+    logs_root = recording.parent / "logs"
+    if logs_root.is_dir():
+        name = rl.find_logs_folder([p.name for p in logs_root.iterdir() if p.is_dir()], recording.name)
+        run["logs"] = str(logs_root / name) if name else None
+
+    env = dict(os.environ)
+    provider_command = [str(DOTNET), str(provider_dll), "--game", args.game, "--follow", "--snapshot", "-",
+                        "--route", str(route_file), "--out", str(lane_file), "--distance-m", "1000", "--scene-radius-m", "0"]
+    run["provider_command"] = provider_command
+    provider_log = open(out / "provider.log", "w", encoding="utf-8", newline="\n")
+    env_dotnet = dict(env, DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    provider = subprocess.Popen(provider_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=provider_log,
+                                text=True, encoding="utf-8", bufsize=1, env=env_dotnet, creationflags=priority)
+    status_log = open(out / "provider_status.jsonl", "w", encoding="utf-8", newline="\n")
+    clock = BagClock(play_from, args.rate)
+    feeder = Feeder(provider, clock, lane_file, lanes_dir, status_log)
+    # The first lane before the planner starts. The live provider ran seconds before the recording and
+    # started its path where the truck was then: the lane file's arc lengths, and so when the path is
+    # extended (ahead under 600 m) and what lies beyond its first 1000 m, depend on that place.
+    t0_pose, pose0 = first_pose(bag, play_from)
+    seed = None
+    if args.seed == "auto" and run.get("logs"):
+        try:
+            seed = rl.seed_from_follow_log((Path(run["logs"]) / "follow.log").read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            seed = None
+        if seed and (math.hypot(seed[0] - pose0[0], seed[1] - pose0[1]) > 500 or play_from != bag_start_ns):
+            seed = None
+    elif args.seed not in ("auto", "none"):
+        seed = rl.parse_seed(args.seed)
+    if seed:
+        run["seed"] = {"x": seed[0], "y": seed[1], "back_m": round(math.hypot(seed[0] - pose0[0], seed[1] - pose0[1]), 1)}
+        status = feeder.send(t0_pose, (seed[0], seed[1], pose0[2], pose0[3]), play_from)
+        print(f"provider: seed lane at ({seed[0]:.0f}, {seed[1]:.0f}), {run['seed']['back_m']} m from the first pose: "
+              f"revision {status.get('revision')} error {status.get('error')} in {status['answer_ms']} ms", flush=True)
+    print(f"provider: first pose at {rl.clock_text(t0_pose)} ...", flush=True)
+    first = feeder.send(t0_pose, pose0, play_from)
+    print(f"provider: revision {first.get('revision')} path {first.get('path_id')} error {first.get('error')} in {first['answer_ms']} ms", flush=True)
+
+    import rclpy
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.qos import QoSProfile
+    from rosidl_runtime_py.utilities import get_message
+
+    rclpy.init(domain_id=DOMAIN_ID)
+    node = rclpy.create_node("ets2_replay")
+    qos = QoSProfile(depth=10)
+    publishers = {topic: node.create_publisher(get_message(kind), topic, qos) for topic, kind in rl.INPUT_TOPICS.items()}
+    outputs = open(out / "outputs.jsonl", "w", encoding="utf-8", newline="\n")
+    output_lock = threading.Lock()
+    tree = {}
+    counts = {topic: 0 for topic in rl.OUTPUT_TOPICS}
+
+    def record(topic, fields):
+        now = clock.now_ns()
+        if now is None:
+            return
+        fields = dict(fields, topic=topic, t_ns=now)
+        with output_lock:
+            counts[topic] += 1
+            outputs.write(json.dumps(fields) + "\n")
+
+    def on_stop(m):
+        record("/ets2/planning/stop", {"path_id": m.path_id, "s": None if m.s != m.s else m.s, "reason": m.reason,
+                                       "prefab_uid": m.prefab_uid, "number": m.number,
+                                       "other_path_id": list(m.other_path_id), "other_s": list(m.other_s)})
+
+    def on_behavior(m):
+        if not tree:
+            tree.update(node_name=list(m.node_name), node_kind=list(m.node_kind), node_parent=list(m.node_parent), fsm_state=list(m.fsm_state))
+        record("/ets2/planning/behavior", {"decision": m.decision, "fsm_active": m.fsm_active, "fsm_note": m.fsm_note, "shadow": m.shadow,
+                                           "node_status": "".join(str(int(s)) for s in m.node_status)})
+
+    subscriptions = [  # noqa: F841 - held for the replay's life
+        node.create_subscription(get_message(rl.OUTPUT_TOPICS["/ets2/planning/stop"]), "/ets2/planning/stop", on_stop, qos),
+        node.create_subscription(get_message(rl.OUTPUT_TOPICS["/ets2/planning/behavior"]), "/ets2/planning/behavior", on_behavior, qos),
+        node.create_subscription(get_message(rl.OUTPUT_TOPICS["/ets2/planning/turn_signal"]), "/ets2/planning/turn_signal",
+                                 lambda m: record("/ets2/planning/turn_signal", {"data": int(m.data)}), qos),
+        node.create_subscription(get_message(rl.OUTPUT_TOPICS["/ets2/planning/activate"]), "/ets2/planning/activate",
+                                 lambda m: record("/ets2/planning/activate", {"data": int(m.data)}), qos),
+    ]
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    spinner = threading.Thread(target=executor.spin, daemon=True)
+    spinner.start()
+
+    event_name, set_event = stop_event()
+    command = planner_command(lane_file, args.switches, event_name, args.param)
+    run["planner_command"] = command
+    planner = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                               errors="replace", env=env, creationflags=priority)
+    planner_log = open(out / "planner.log", "w", encoding="utf-8", newline="\n")
+
+    def log_planner():
+        for line in planner.stdout:
+            now = clock.now_ns()
+            stamp = rl.clock_text(now) if now is not None else "--:--:--.-"
+            planner_log.write(f"{stamp} {line.rstrip()}\n")
+            planner_log.flush()
+    logger = threading.Thread(target=log_planner, daemon=True)
+    logger.start()
+
+    # Discovery: the planner subscribed to every input and publishes every output.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if all(p.get_subscription_count() > 0 for p in publishers.values()) and all(node.count_publishers(t) > 0 for t in rl.OUTPUT_TOPICS):
+            break
+        if planner.poll() is not None:
+            break
+        time.sleep(0.1)
+    else:
+        set_event()
+        sys.exit("the planner did not connect within 60 s (see planner.log)")
+    if planner.poll() is not None:
+        sys.exit("the planner ended before the replay (see planner.log)")
+    time.sleep(1.0)   # its first lane read (once a second)
+
+    reader = bag_reader(bag, rl.INPUT_TOPICS)
+    late = []
+    late_log = open(out / "late.jsonl", "w", encoding="utf-8", newline="\n")
+    published = 0
+    print(f"replay {rl.clock_text(play_from)} - {rl.clock_text(play_to)} ({(play_to - play_from) / 1e9:.0f} s) at x{args.rate}, "
+          f"switches {args.switches}", flush=True)
+    clock.start()
+    feeder.start()
+    try:
+        while reader.has_next():
+            topic, data, t = reader.read_next()
+            if t < play_from:
+                continue
+            if t > play_to:
+                break
+            while pending_routes and pending_routes[0][0] <= t:
+                set_route(pending_routes.pop(0)[1])
+            wait = clock.due(t) - time.perf_counter()
+            if wait > 0:
+                time.sleep(wait)
+            else:
+                late.append(-wait)
+            before = time.perf_counter()
+            publishers[topic].publish(data)
+            took = time.perf_counter() - before
+            published += 1
+            # Messages that went out late (the planner saw older inputs then) and slow publish calls.
+            if wait < -0.02 or took > 0.02:
+                late_log.write(json.dumps({"t_ns": t, "topic": topic, "late_ms": round(max(0.0, -wait) * 1000, 1),
+                                           "publish_ms": round(took * 1000, 1)}) + "\n")
+            if topic == rl.POSE:
+                feeder.set_pose(t, rl.pose_from_cdr(data))
+            if feeder.error:
+                raise feeder.error
+            if planner.poll() is not None:
+                raise RuntimeError("the planner ended during the replay (see planner.log)")
+        time.sleep(1.5 / args.rate)
+    finally:
+        feeder.stopping.set()
+        set_event()
+        try:
+            planner.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            planner.kill()
+        feeder.join(timeout=10)
+        provider.stdin.close()
+        try:
+            provider.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            provider.kill()
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.shutdown()
+        outputs.close()
+        late_log.close()
+        status_log.close()
+        provider_log.close()
+        logger.join(timeout=5)
+        planner_log.close()
+
+    late.sort()
+    run.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), published=published, outputs=counts, tree=tree,
+               lane_copies=feeder.copies, planner_exit=planner.returncode, provider_exit=provider.returncode,
+               publish_late_ms={"over_20ms": sum(1 for x in late if x > 0.02), "over_50ms": sum(1 for x in late if x > 0.05),
+                                "p99": round(late[int(0.99 * (len(late) - 1))] * 1000, 1) if late else 0.0,
+                                "max": round(late[-1] * 1000, 1) if late else 0.0})
+    (out / "run.json").write_text(json.dumps(run, indent=1), encoding="utf-8", newline="\n")
+    print(f"done: {published} messages, outputs {counts}, lane copies {feeder.copies}, late p99 {run['publish_late_ms']['p99']} ms", flush=True)
+    if feeder.error:
+        print(f"feeder error: {feeder.error}", flush=True)
+    if not args.no_report:
+        import report
+        report.main([str(out)])
+
+
+if __name__ == "__main__":
+    main()

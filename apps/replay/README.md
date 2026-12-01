@@ -1,0 +1,139 @@
+# 주행 기록으로 planner 판단 다시 돌리기
+
+게임 없이, 녹화한 주행(`bridge/recordings/<이름>/bag`)을 지금의 planner 실행 파일에 실시간 속도로 다시 넣고, planner가 낸 정지·양보·깜빡이·차선 변경·결제 판단을 시간표와 요약으로 씁니다. 게임에서 달리기 전에 새 판단 규칙이 기록된 장면에서 어떤 판단을 내는지, 이상한 판단이 없는지 보는 도구입니다.
+
+열린 고리(open loop)입니다. 트럭은 기록대로 움직이고, planner의 판단은 트럭에 돌아가지 않습니다.
+
+## 무엇이 도는가
+
+```
+bag(MCAP) ──replay.py: 기록 시각대로 원래 CDR 그대로 발행──▶ planner.exe (런처와 같은 명령줄)
+   │                                                          │  path_file = <out>/lane/follow-lane.json
+   │ ego 위치 0.5 s마다 snapshot 한 줄                          ▼
+   └──▶ map_lane_provider --follow --snapshot - ──차로 파일──▶ (1초마다 읽음)
+                                    planner 출력 ──replay.py가 받은 bag 시각과 함께 기록──▶ outputs.jsonl
+```
+
+- `replay.py`(pixi 파이썬, rclpy): planner가 구독하는 토픽 6개(`/ets2/ground_truth/ego/pose`, `traffic`, `semaphores`, `/ets2/vehicle/state`, `powertrain`, `/ets2/drive/assist`)를 bag의 기록 시각(log time)에 맞춰 냅니다. 메시지 정의가 1.62 기록 때와 같아서(MCAP에 저장된 정의와 비교함) 변환 없이 원래 바이트를 냅니다. planner 출력 4개(`/ets2/planning/stop`, `behavior`, `turn_signal`, `activate`)를 받아 받은 순간의 bag 시각과 함께 적습니다.
+- provider: 이 폴더에 따로 빌드한 `map_lane_provider`를 `--follow --snapshot -`로 띄우고, bag 시각 0.5 s마다 가장 최근 ego 위치를 snapshot으로 넣습니다(실게임 follow의 `--period-s 0.5`와 같은 주기). 차로 파일(`.left`·`.right` 포함)이 바뀔 때마다 `lanes/`에 사본을 남깁니다. 게임 압축 파일은 읽기만 합니다.
+- planner: `ros2/install`의 `planner.exe`를 런처의 `planner_command()` 명령줄 그대로 띄웁니다(`command:=true`). `--switches rules`는 런처의 "교통 규칙" 스위치와 같은 매개변수입니다.
+- 모든 ROS 프로세스는 `ROS_DOMAIN_ID=72`, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, 낮은 우선순위(BELOW_NORMAL)로 돕니다. 런처가 쓰는 기본 도메인(42)에는 아무것도 내지 않습니다.
+- planner의 오래됨 판정(교통 0.5 s 등)이 벽시계를 쓰므로 1배속으로 돌립니다.
+
+## 준비
+
+provider를 이 폴더(`out/provider`, Git 제외)에 빌드합니다. 기본 출력 폴더(`bridge/build/map_lane_provider/Release`)의 DLL은 건드리지 않습니다. 중간 파일도 따로 둡니다. `bridge/map_lane_provider/Directory.Build.props`가 중간 폴더를 `bridge/build/map_lane_provider/obj`로 고정해 두어서, 그대로 두면 모든 빌드가 그 폴더를 같이 씁니다. 그러면 다른 소스(예: `git archive`로 푼 옛 커밋)의 컴파일 결과가 증분 빌드에 섞일 수 있습니다.
+
+```powershell
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+research/tools/dotnet10/dotnet.exe build bridge/map_lane_provider/map_lane_provider.csproj -c Release --disable-build-servers --no-incremental -p:OutDir=$PWD\apps\replay\out\provider\ -p:BaseIntermediateOutputPath=$PWD\apps\replay\out\provider-obj\
+```
+
+planner는 `pixi run build`로 만든 `ros2/install`의 것을 실행만 합니다.
+
+## 돌리는 명령
+
+첫 주행(독일 도시 → 일반도로 → 고속도로, 393 s, 게임 GPS 경로 읽기 실패로 경로 없음):
+
+```powershell
+pixi run python apps/replay/replay.py bridge/recordings/20261201-010731-6e11b4e7 --switches rules --out apps/replay/out/drive1-rules
+```
+
+둘째 주행(고속도로 → 출구 → 일반도로, 140 s). 당시 게임 경로는 02:30:41에 처음 생기고 02:31:41, 02:32:07에 바뀌었는데(follow.log의 `route:` 줄) 마지막 판(revision 4, 로그 폴더의 `follow-lane.route.json`)만 남았습니다. 처음 판은 P1-6 작업에서 SD 경로와 revision 4를 이어 다시 만든 것(`out/routes/drive2-rev1-reconstructed.route.json`)을 씁니다.
+
+```powershell
+pixi run python apps/replay/replay.py bridge/recordings/20261201-023026-702b3e07 --switches rules `
+  --route-at 02:30:41.5=apps/replay/out/routes/drive2-rev1-reconstructed.route.json `
+  --route-at 02:32:07.7=bridge/recordings/logs/20261201-023018/follow-lane.route.json `
+  --out apps/replay/out/drive2-rules
+```
+
+보고서만 다시 만들기, 같은 기록의 두 재생 비교:
+
+```powershell
+pixi run python apps/replay/report.py apps/replay/out/drive2-rules --twin apps/replay/out/drive2-rules-2
+```
+
+| `replay.py` 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `recording` | — | 기록 폴더(`bag/`가 있는 곳). 런처 로그 폴더(`bridge/recordings/logs/<시작 시각>`)는 이름 시각으로 찾음 |
+| `--out` | — | 출력 폴더(없거나 비어 있어야 함) |
+| `--switches` | `rules` | `rules`(교통 규칙 스위치 전부), `off`(정지 종류 모두 끔, 깜빡이 명령만), 또는 `signals,barriers,destination_stop,yields,turn_blinkers,toll_activate,stop_signs,yield_junction_speed_cap` 중 쉼표 목록 |
+| `--param name:=value` | — | planner 매개변수 더하기(여러 번) |
+| `--route FILE` | — | 재생 내내 쓸 경로 파일 |
+| `--route-at TIME=FILE` | — | 그 시각부터의 경로 파일(`none`은 경로 없음). TIME은 `+초`(bag 시작부터) 또는 한국 시각 `HH:MM:SS[.f]`. 없으면 "no route" 파일 |
+| `--seed` | `auto` | provider 첫 차로의 시작 위치. `auto`: 로그의 `follow.log` 첫 `map: synchronous open for (x,z)`(당시 provider의 첫 위치, 기록 첫 위치에서 500 m 안일 때). `x,y`: 직접. `none`: 기록 첫 위치 |
+| `--from` / `--to` | bag 처음·끝 | 재생 구간 |
+| `--rate` | 1 | 배속. 1 말고는 오래됨 판정이 달라짐 |
+| `--provider` | `apps/replay/out/provider/map_lane_provider.dll` | provider DLL |
+| `--game` | `ETS2_DIR` 또는 Steam 기본 경로 | 게임 폴더(읽기만) |
+| `--priority` | `below` | 이 재생과 띄우는 프로세스의 우선순위(`below`: BELOW_NORMAL, `normal`). 아래 "시각" 참고 |
+| `--no-report` | 끔 | 끝난 뒤 `report.py`를 부르지 않음 |
+
+`--seed`가 필요한 까닭: 실게임 provider는 기록이 시작되기 몇 초 전부터 돌아 그때 트럭 위치에서 차로를 시작했습니다. 차로 파일의 `s`와, 앞 거리가 600 m 아래로 줄 때 하는 연장의 시각이 이 시작점에 달려 있고, 처음 1000 m 너머의 event(예: 1500 m 안을 보는 경로 차선 변경)가 planner에 보이는 시각도 따라 바뀝니다. 둘째 주행은 시작점이 기록 첫 위치보다 114 m 뒤라, `--seed none`이면 경로 차선 변경이 약 6 s 늦게 나옵니다.
+
+## 출력 파일(`--out` 폴더)
+
+| 파일 | 내용 |
+|---|---|
+| `run.json` | 기록·bag 경로, 재생 구간(bag ns), 스위치, planner·provider 명령줄, 경로 일정, seed, 메시지 수, 늦게 낸 메시지 통계(`publish_late_ms`), planner 트리 노드 이름 |
+| `outputs.jsonl` | planner 출력 한 줄에 하나: `topic`, `t_ns`(받은 bag 시각), StopPoint 칸 / `decision`·`fsm_active`·`fsm_note`·`node_status` / `data` |
+| `planner.log` | planner 표준 출력, 앞에 bag 시각(한국 시각) |
+| `late.jsonl` | 20 ms 넘게 늦게 낸 입력 메시지와 20 ms 넘게 걸린 발행(`t_ns`, `topic`, `late_ms`, `publish_ms`) |
+| `provider.log`, `provider_status.jsonl` | provider 표준 오류, snapshot마다의 응답 줄(+`t_ns`, `truck`, `answer_ms`) |
+| `lane/` | 재생 중 planner가 읽던 차로·경로 파일(마지막 상태) |
+| `lanes/` | 차로 파일 사본(`NNNN-main/left/right.json`)과 `index.jsonl`(그때 시각, revision, path id) |
+| `timeline.csv` | planner 틱(10 Hz)마다 한 줄, 아래 칸 |
+| `summary.md` | 판단 목록, 재생 충실도, 의심 목록, `--twin`이면 두 재생 비교 |
+| `report.json` | 같은 내용(스크립트용) |
+
+`timeline.csv`의 칸:
+
+| 칸 | 뜻 |
+|---|---|
+| `t`, `clock` | bag 시작부터 초, 한국 시각 |
+| `x`, `y`, `yaw_deg`, `speed_kmh` | 기록된 트럭 GT 위치(ROS world)·방향·속도 |
+| `assist` | 기록된 drive_speed 상태: `acc+lcc`, `acc`, `lcc`, `armed`(켜졌지만 개입 안 함), `off`(0.5 s 넘게 AssistState 없음) |
+| `driver_blinker` | 기록된 실제 깜빡이 레버(-1 왼쪽, 1 오른쪽). 당시 planner가 누르게 한 것도 포함 |
+| `stop_reason`, `stop_reason_name`, `stop_key` | 지금 내는 정지 지점의 이유(1 신호, 2 차단기, 3 목적지, 4 교차로 양보, 5 정지 표지판)와 대상(prefab uid/번호) |
+| `stop_path_id`, `stop_s` | 정지선의 차로 파일 path id와 s |
+| `stop_distance_m`, `stop_decel_mps2` | 앞 범퍼에서 정지선까지(앞 범퍼 = GT 위치 + drive_speed의 `truck_front_m`, 없으면 6 m), 그 거리에서 필요한 감속 v²/(2(d−2)) |
+| `stop_first_t`, `stop_first_decel_mps2` | 이 정지(같은 이유·대상)를 처음 낸 시각과 그때 필요한 감속 |
+| `yield_state`, `yield_reason` | 교차로 판단(`yield`/`go`)과 이유(decision 문구의 `junction:`) |
+| `stop_sign`, `light`, `barrier`, `toll`, `destination` | decision 문구의 각 부분 |
+| `turn_signal_cmd` | planner의 깜빡이 명령(-1/1 차선 변경, -2/2 교차로 회전) |
+| `junction_blinker` | 교차로 회전 깜빡이 판단(문구) |
+| `main_kind`, `lane_change_side`, `lane_change_reason`, `lane_change_note` | 트리의 판단 종류(standby, keep, lane_change, propose_overtake, propose_keep_right, held, emergency)와 차선 변경의 쪽·이유·진행 |
+| `fsm_state`, `fsm_note` | 차선 변경 상태기계 |
+| `activate_count` | 수동 요금소 결제 누름 수(`toll_activate`일 때) |
+| `limit_ahead` | 앞의 낮은 제한속도 |
+| `shown_only` | `[shown only]`(보여 주기만)인 부분 |
+| `decision` | decision 문구 전체 |
+
+`summary.md`의 "트럭이 한 것"은 기록된 트럭의 앞 범퍼가 정지선(차로 파일의 그 s 점, 그 점의 진행 방향에 수직인 선)에 닿기까지의 최저 속도와 닿을 때 속도입니다(0.5 m/s 아래면 "섰음"). 양보의 "상대 흐름"은 판단 시작 시각의 교통 GT를 그 교차로 `conflict` event의 접근선에 다시 투영한 것(planner 규칙과 같은 옆 2.5 m·방향 30°, 겹침 시간 계산은 하지 않음)입니다.
+
+의심 목록의 자동 점검: 게임 신호 목록에 없는 신호·차단기로 정지, 상태를 모르는 신호로 정지, 처음 낼 때 2.5 m/s²보다 센 감속이 필요한 정지, 2 s 안에 꺼지거나 꺼진 지 3 s 안에 다시 켜지는 정지·양보·깜빡이·차선 변경 바람(운전자 레버 때문인 것은 뺌), 상대 흐름 접근선 80 m 안에 차가 없는 양보, 교통이 오래돼서 낸 양보, 지도 회전 방향이나 트럭의 실제 방향 변화와 맞지 않는 교차로 깜빡이, 차선 변경 판단 없이 낸 차선 변경 깜빡이.
+
+## 재생 충실도를 보는 법
+
+- (a) 오프라인 provider 차로와 기록된 `/ets2/drive/lane`(drive_speed가 쓰던 차로, 1초마다 50 m 뒤–400 m 앞)의 가로 거리. drive_speed가 쓰던 쪽(`AssistState.lane_source`)의 파일과 비교합니다.
+- (b) 기록된 planner 출력(`/ets2/planning/stop`의 이유, decision 문구, 깜빡이 명령)과 0.1 s 격자로 비교. decision은 두 빌드가 함께 쓰는 부분만 봅니다(교차로 양보·정지 표지판·교차로 깜빡이·요금소 상태·제한속도 예고를 뺌). 당시 스위치(로그 `planner.log` 첫 줄)와 같은 조합, 당시 provider로 돌리면 차이가 재생 때문인지 그 사이 바뀐 코드 때문인지 가를 수 있습니다. 당시 provider는 그 커밋을 이 폴더에 풀어 따로 빌드합니다(둘째 주행은 `cf1665a`):
+
+```bash
+S=apps/replay/out/provider-cf1665a-src; mkdir -p $S/research/sources
+git archive cf1665a bridge/map_lane_provider | tar -x -C $S
+(cd research/sources && tar --exclude=bin --exclude=obj -cf - sk-zk_TruckLib-c42dbe4f2d6b) | tar -x -C $S/research/sources
+research/tools/dotnet10/dotnet.exe build $S/bridge/map_lane_provider/map_lane_provider.csproj -c Release --disable-build-servers --no-incremental "-p:OutDir=$PWD/apps/replay/out/provider-cf1665a/" "-p:BaseIntermediateOutputPath=$PWD/apps/replay/out/provider-cf1665a-obj/"
+pixi run python apps/replay/replay.py bridge/recordings/20261201-023026-702b3e07 --switches signals,barriers,destination_stop \
+  --provider apps/replay/out/provider-cf1665a/map_lane_provider.dll --route-at ... --out apps/replay/out/drive2-then-cf1665a
+```
+
+## 한계
+
+- 열린 고리: planner의 정지·깜빡이·차선 변경은 트럭을 움직이지 않습니다. 기록의 `AssistState`(drive_speed의 차선 변경 진행, 깜빡이를 누가 켰는지)와 깜빡이 레버는 당시 planner와 drive_speed가 만든 것이라, 지금 planner가 그것을 자기 일처럼 따라가는 곳이 있습니다(예: 당시 planner가 시킨 차선 변경을 drive_speed가 하고 있으면 지금 planner의 상태기계도 Execute로 따라감). 정지 판단 뒤 트럭이 실제로 서지 않은 것은 당시 스위치가 꺼져 있었거나 운전자가 몰았기 때문이고, 판단이 틀렸다는 뜻이 아닙니다.
+- 시각: planner는 차로 파일을 1초마다 읽고 provider는 0.5 s마다 위치를 받으므로, 차로 파일에 새로 생긴 event에 따른 판단은 재생마다 최대 약 1 s 어긋날 수 있습니다. planner 틱(10 Hz)의 위상 때문에 판단 바뀜은 0.1 s 안에서 어긋납니다.
+- 낮은 우선순위(기본)에서는 다른 무거운 프로세스(게임, 실게임 스택이 막 뜰 때의 provider 지도 읽기 등)에 밀려 이 재생 전체가 몇 초씩 멈출 수 있습니다. 그동안 planner는 입력을 못 받아 교통·위치가 오래된 것으로 봅니다. `run.json`의 `publish_late_ms`와 `late.jsonl`에 남고, 보고서는 0.1 s 넘게 늦은 메시지를 구간으로 묶어, 0.3 s 넘게 늦은 구간은 의심 목록에 "재생 지연"으로 적고 구간 안(끝난 뒤 1 s까지)에서 시작한 의심 판단에 표시를 붙입니다. 이렇게 늦은 재생은 다시 돌리거나 `--priority normal`로 돌립니다.
+- provider 경로 파일 바꿈은 walker가 prefab을 지날 때만 다시 읽습니다(실게임과 같음). 둘째 주행의 02:31:41 경로(revision 3)는 남지 않아 쓰지 않았습니다.
+- 기록에 없는 입력: `/ets2/ground_truth/trailer/pose`(두 주행 모두 트레일러 없음, drive.log `trailer=0`; planner는 뒤끝을 3 m로 봄), `/ets2/game/events`(요금 낸 event가 없어 수동 요금소 결제 누름이 그 차단기에서 끝나지 않을 수 있음), `/ets2/perception/blocked_m`.
+- 교통 GT는 `traffic` 토픽 그대로라 끊김도 기록대로입니다. 보고서는 교통을 0.2 s, 신호를 0.5 s 간격으로만 읽습니다.
+- 게임 GPS 경로가 없던 첫 주행에서는 provider가 기본 규칙(본선, 가장 작은 꺾임)으로 차로를 고르므로, 운전자가 다른 쪽으로 꺾은 교차로에서는 차로 파일이 트럭과 갈라졌다가 다시 시작합니다(실게임과 같음).
