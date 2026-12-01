@@ -72,6 +72,7 @@ JSON 하나입니다. 좌표는 다른 provider 출력과 같은 ROS world(`x` =
 | `points` | 차로 중심선, 진행 방향 순서. 간격 5 m 이하(곡선은 더 촘촘하게), 첫 점과 끝 점은 차로의 양 끝. 2개 이상 |
 | `next`, `prev` | 이 차로의 끝에서 이어지는 차로, 이 차로의 시작으로 들어오는 차로. 파일 안의 id만. 서로 대칭(A의 `next`에 B가 있으면 B의 `prev`에 A가 있음) |
 | `left`, `right` | 차로 전체 길이에 걸쳐 나란한 같은 방향 옆 차로. 없으면 `null`. 서로 대칭. `junction`은 `null` |
+| `player_blocked` | (2026-12-01 추가, P1-7) 플레이어 트럭만 막는 건물(scheme18 "dead end", scheme29 "invisible wall", scheme30 "direction blocker")이 이 차로를 가로지르면 `{"s": 차로 시작부터의 거리, "scheme": …, "wall": building uid}`, 없으면 칸 없음. AI는 이 길을 쓰므로 `next`·`prev`는 그대로 둡니다. 자차의 경로 탐색은 이 차로를 지나지 말아야 하고, 교통 시뮬레이션은 지나가도 됩니다. direction blocker는 막는 방향을 모르므로 양방향으로 봅니다 |
 | `semaphores` | 이 차로 위에 걸린 신호·차단기. `s`는 이 차로의 시작부터 잰 거리(정지선 부근), `s_locator`는 신호 기둥이나 차단기의 위치. 나머지는 차로 파일 event와 같은 칸([34](34_game_traffic_state.md#신호등차단기-지도와-메모리-잇기)) |
 
 ### 이어짐의 규칙
