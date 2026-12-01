@@ -19,6 +19,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-cuda/
 venv/
 .vs/
 /ot/.tools/
