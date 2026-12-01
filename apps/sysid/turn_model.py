@@ -43,8 +43,8 @@ FORWARD_HARD_DEG = 110.0      # any other phase past this stops the run
 SPEED_CAP_KMH = 22.0
 WRONG_WAY_MPS = 0.5           # moving against the gear's direction this fast stops the run
 
-REVERSE_PHASES = ("rev_", "creep:R", "creep_hold:R")
-FORWARD_PHASES = ("straighten", "settle:", "turn:", "max_artic:", "scurve", "creep:D", "launch")
+REVERSE_PHASES = ("rev_", "creep:R", "creep_hold:R", "crawl:R", "couple:rev", "couple:near", "couple:press")
+FORWARD_PHASES = ("straighten", "settle:", "turn:", "max_artic:", "scurve", "creep:D", "launch", "crawl:D", "couple:out")
 
 
 # ---- poses -------------------------------------------------------------------------------
@@ -204,12 +204,13 @@ def rev_stop(hitch, distance_m, elapsed_s, limit_deg, max_m, max_s=REV_MAX_S):
     return None
 
 
-def frame_problem(r, phase):
-    """A reason to stop the whole run on this frame, None when it may go on."""
+def frame_problem(r, phase, detached_ok=False):
+    """A reason to stop the whole run on this frame, None when it may go on. detached_ok: the
+    couple block detaches the trailer on purpose."""
     if phase in ("init", "stop"):
         return None
     x = r.get("x") or {}
-    if x.get("trailer.0.connected") is False:
+    if x.get("trailer.0.connected") is False and not detached_ok:
         return "trailer disconnected"
     v = signed_speed(r)
     if abs(v) * 3.6 > SPEED_CAP_KMH:
