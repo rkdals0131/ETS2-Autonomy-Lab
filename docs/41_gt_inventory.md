@@ -292,3 +292,14 @@
   - `/ets2/vehicle/status`: A8, A9(남은 거리·경고), A11 마모, A12 화물 손상, A13 등화·비상등·실제 깜빡이 램프, A28 game.time, A29 지도 축척, B9의 휴식 시간, C3 남은 거리·시간, A20 와이퍼·차동 잠금·주행거리.
   - `WheelState`: A4의 서스펜션 변위, 노면 종류, 리프트.
   - 입력: G5 attach, G6 parkingbrake, G7 변속 mix 일곱(`gearup`, `geardown`, `gear0`, `geardrive`, `gearreverse`, `drive`, `reverse`), G8 `light`·`hblight`·`flasher4way`, G9 `horn`, G10 `liftaxle`·`liftaxlet`, G12 `engine`, G13 크루즈 넷이 loader에 등록됐습니다. 주차 브레이크·변속·엔진·크루즈는 그 epoch이 페달을 가질 때만 받습니다. G11 서스펜션 높이, `lighton`·`lightoff`·`lightpark`·`handbrake`·`airhorn`·`quickpark`는 넣지 않았습니다(다음 loader 변경 때).
+- **2026-12-01**: 목표 주차 칸으로 가는 메모리 사슬을 찾았습니다(S23, `research/job_target/`, 커밋 `10211b3`). 실행 파일 정적 분석과 세이브·지도 대조로 찾았고, 게임 메모리는 아직 읽지 않았습니다(게임 △). 위 표에서 바뀐 것:
+  - **B3:** 사슬은 economy 전역 `[exe+0x30AA900]` → +0x18 `player` → +0x28 `current_job`(`player_job`)입니다.
+    - `target_placement`(쉬움) +0x68, `_medium` +0x88, `_hard` +0xA8, `_rigid` +0xC8는 각각 0x20바이트 placement입니다(512 m 칸 안의 위치, 칸 번호 int16 둘, 쿼터니언). 그 일에 없는 자리는 y = 1e20입니다.
+    - `selected_target` +0xEC: 0xFFFFFFFF는 고르지 않음, 0 쉬움, 1 보통, 2 어려움, 3 단차입니다.
+    - 보통과 어려움은 한 일에 하나만 남습니다.
+    - 자리는 도착 회사 지도 Company item의 Unload node를 그대로 복사한 것이라 지도 자리와 1/256 m까지 같아야 합니다.
+  - **B5(b) 바로잡음:** `player.assigned_trailer` +0x360, `trailer_placement` +0x368, `assigned_trailer_connected` +0x3B0은 옛 세이브용 칸입니다(추정, 강함). 일 트레일러 actor는 `[[exe+0x3714FB0]+0x31B0]+0xC8`이고, 자세는 트럭 vehicle과 같은 PhysX 경로로 읽힙니다. 연결 전에도 이 칸에 있는지는 추정입니다.
+  - **B5(c) 바로잡음:** 세이브의 `trailer_place`는 자리 번호가 아니라 placement 배열입니다. 1.61 세이브의 일 제안 3개가 1.62.3.3 지도의 Load 자리와 1 cm 안에서 맞았습니다. 앞뒤 차이(3축 박스 −7.045 m, 로베드 −9.506 m)는 트레일러 기준점 거리(`[트레일러+0x2C]`)로 보입니다.
+  - **2d:** `g_parking_difficulty` 0은 도착 화면에서 고름, 1은 쉬움, 2는 어려운 쪽, 3은 둘 중 무작위입니다(사용자 값 0, 매번 고르기로 정함). 도착 화면의 "건너뛰기"(autopark)도 `selected_target`을 보통 0으로 둡니다. 쉬움과 구별하는 것은 `job.delivered`의 `auto.park.used`뿐입니다.
+  - **②-5 주차 완료 조건(후보):** 판정 함수 0x5FE770은 마지막 트레일러의 기준점이 고른 자리에서 수평 1.2 m 안, 방향 10° 안(더블이면 앞 트레일러들도 10°)인지 봅니다. 수치는 코드에서 읽었고, 이것이 완료 조건이라는 뜻은 추정입니다.
+  - 게임에서 확인할 순서는 `research/job_target/README.md` 6절에 있습니다. 일 받기 전 `economy.game_time`과 SDK `game.time`이 같은지부터 봅니다.
