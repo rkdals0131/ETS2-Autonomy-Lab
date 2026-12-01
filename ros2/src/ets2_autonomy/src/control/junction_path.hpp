@@ -1,5 +1,5 @@
 #pragma once
-// Junction turn path for the tractor-semitrailer (P2-4b, docs/36 "방법" 2-4 and 6). No ROS.
+// Junction turn path for the tractor-semitrailer (P2-4b, docs/36 method steps 2-4 and 6). No ROS.
 //
 // The map's junction curves (the followed lane through a prefab) have radii of 4-12 m. The drive axle
 // can follow them (P2-4a, research/junction_turn: the LCC MPC stays within 0.4 m at 8-10 km/h), but
@@ -66,7 +66,7 @@ inline constexpr double kInf=std::numeric_limits<double>::infinity();
 
 // Distances along the combination, m. Tractor values from its drive axle (the path's reference point:
 // the kinematic rear point with the tag axle raised), forward +. Sources: research/junction_turn
-// README "모델" table.
+// README model table.
 struct Vehicle {
     double wheelbase=3.158;          // steering axle ahead of the drive axle, tag axle raised (docs/31, kinematic_axles.hpp)
     double front_overhang=1.5;       // steering axle to the front bumper (parameters.hpp front_overhang_m, an estimate)
@@ -719,13 +719,13 @@ inline double min_radius(const std::vector<Xy>& xy,double from,double to,const S
     return r;
 }
 
-// Region bands from the provider's scene file (map_lane_provider README "주변 지도(scene)"): junction
+// Region bands from the provider's scene file (map_lane_provider README, the scene section): junction
 // lines (the prefabs' navigation curves, small-vehicle-only ones already left out) as lane_width / 2
 // bands; lane and centre lines (between two lanes of a road) as lane_width bands, which cover the
 // lanes on both sides of them; edge lines bound the road and give nothing. The scene carries no
 // widths, so every band takes the followed lane's. Lines with a point within near_m of a point of
-// `near` (e.g. the followed lane over the turn) are kept.
-inline std::vector<Band> bands_from_scene(const nlohmann::json& scene,double lane_width,const std::vector<Xy>& near,double near_m=60) {
+// `around` (e.g. the followed lane over the turn) are kept. (Not `near`: windows.h defines it away.)
+inline std::vector<Band> bands_from_scene(const nlohmann::json& scene,double lane_width,const std::vector<Xy>& around,double near_m=60) {
     std::vector<Band> out;
     if(!scene.contains("lines")) return out;
     for(const auto& line:scene.at("lines")) {
@@ -735,11 +735,11 @@ inline std::vector<Band> bands_from_scene(const nlohmann::json& scene,double lan
         else if(kind=="lane" || kind=="centre") half=lane_width;
         else continue;
         Band band;band.half_width=half;
-        bool close=near.empty();
+        bool close=around.empty();
         for(const auto& p:line.at("points")) {
             const Xy q{p.at(0).get<double>(),p.at(1).get<double>()};
             band.points.push_back(q);
-            for(size_t i=0;!close && i<near.size();++i) close=std::hypot(q[0]-near[i][0],q[1]-near[i][1])<=near_m;
+            for(size_t i=0;!close && i<around.size();++i) close=std::hypot(q[0]-around[i][0],q[1]-around[i][1])<=near_m;
         }
         if(close && !band.points.empty()) out.push_back(std::move(band));
     }

@@ -513,3 +513,71 @@ TEST(BehaviorTree,TurnSignalForTheJunction) {
     p.c.w.route.clear();p.tick(.5);p.c.w.path_s=p.c.w.x=126;p.tick(.6);
     EXPECT_EQ(planning::turn_signal_command(p.c),0);
 }
+
+// drive_speed's junction speed cap in the yield's timing (YieldSettings::junction_speed_cap, the planner's
+// yield_junction_speed_cap; control/junction_speed.hpp): the profile the yield assumes is the one
+// drive_speed's cap gives on the same lane (control/junction_turn.hpp), before and in the span; off, the
+// old model.
+#include "control/junction_turn.hpp"
+namespace {
+// Straight 100 m along +x, a 90 deg arc of radius r to the right, straight 100 m; points 1.5 m apart.
+LanePath right_turn(double r) {
+    std::vector<std::array<double,2>> xy;
+    const double before=100,arc=r*pi/2,total=before+arc+100;
+    for(int k=0;k*1.5<=total+1e-9;++k) {
+        const double s=k*1.5;
+        if(s<=before) xy.push_back({s,0});
+        else if(s<=before+arc) {const double th=(s-before)/r;xy.push_back({before+r*std::sin(th),-(r-r*std::cos(th))});}
+        else xy.push_back({before+r,-(r+s-before-arc)});
+    }
+    LanePath lane(xy,4.5);lane.path_id=1;
+    return lane;
+}
+} // namespace
+
+TEST(JunctionYield,PassingSpeedIsDriveSpeedsJunctionCap) {
+    const auto lane=right_turn(10);
+    const auto j=junction(100,100+5*pi,98);
+    planning::YieldSettings off,on;on.junction_speed_cap=true;
+    const double curve=planning::yield_detail::passing_speed(lane,j,off);
+    EXPECT_DOUBLE_EQ(curve,planning::yield_detail::passing_speed(lane,j,off.lateral_accel_mps2));   // the old model
+    const double capped=planning::yield_detail::passing_speed(lane,j,on);
+    EXPECT_LT(capped,curve);
+    EXPECT_NEAR(capped,junction_cap(junction_radius(lane,j.s,j.s_end)),1e-12);
+    EXPECT_NEAR(capped*3.6,std::sqrt(10.0)*3.6,.4);                    // about 11.4 km/h at R 10
+    // drive_speed's cap on the same lane, the reference point at x: the yield profile's cap there.
+    junction_turn::Turns turns;
+    LanePath driven=lane;
+    const std::vector<junction_turn::Span> spans{{j.s,j.s_end,"4ba11321f870001"}};
+    double t_drive=0,v=10;
+    for(double x=0;x<j.s_end;x+=.5) {
+        driven.progress=x;
+        junction_turn::Inputs in;in.cap=true;in.deceleration=on.curve_decel_mps2;
+        const auto frame=turns.update(driven,spans,in);
+        planning::YieldProfile p;p.cruise=INFINITY;p.curve_from=j.s-x;p.curve_to=j.s_end-x;p.v_curve=capped;p.curve_decel=on.curve_decel_mps2;
+        ASSERT_NEAR(p.cap(0),frame.cap,1e-9)<<x;
+        // The time to the span's end on drive_speed's cap, from 10 m/s held (no acceleration needed).
+        const double next=std::min(10.0,frame.cap);
+        t_drive+=.5/((v+std::min(v,next))/2);v=std::min(v,next);
+    }
+    planning::YieldProfile p;p.v0=10;p.cruise=10;p.curve_from=j.s;p.curve_to=j.s_end;p.v_curve=capped;p.curve_decel=on.curve_decel_mps2;
+    // time_to steps 0.5 m and caps at the step's end; the loop above at its start: within one step.
+    EXPECT_NEAR(p.time_to(j.s_end),t_drive,.5/capped);
+    // The truck's interval at a conflict in the turn (106, zone 103-109) is longer with the cap: a vehicle
+    // that comes 2 s after the old model's interval, before the capped one's end, is given way to only
+    // with the cap.
+    planning::YieldProfile po,pn;
+    po.v0=pn.v0=10;po.cruise=pn.cruise=10;po.curve_from=pn.curve_from=j.s;po.curve_to=pn.curve_to=j.s_end;
+    po.v_curve=curve;pn.v_curve=capped;
+    const double out_old=po.time_to(109+15),out_new=pn.time_to(109+15);   // the rear end 15 m behind out of the zone
+    ASSERT_GT(out_new,out_old+1);
+    const double arrive=(out_old+out_new)/2+2,speed=(75-3-2.25)/arrive;  // its front at the zone then
+    auto w=world();
+    w.lane=lane;w.junctions={j};w.conflicts={crossing(106,12)};
+    w.objects={crosser(7,106,75,speed)};
+    const auto old_model=planning::junction_yield(w,off,{});
+    const auto with_cap=planning::junction_yield(w,on,{});
+    EXPECT_FALSE(old_model.stop);EXPECT_EQ(old_model.reason,"clear");
+    EXPECT_TRUE(with_cap.stop);EXPECT_EQ(with_cap.vehicle,7u);
+    EXPECT_NEAR(with_cap.ours_out,out_new,1e-9);
+}

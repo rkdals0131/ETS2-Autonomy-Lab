@@ -44,7 +44,14 @@
 //     cruise speed (the set speed, or the current speed when higher), and slowing on drive_speed's
 //     curve speed rule (lateral_accel_mps2 2, curve_decel_mps2 0.45: parameters.hpp's defaults) to the
 //     junction's passing speed sqrt(lateral_accel_mps2 / the largest |curvature| over the junction's
-//     span, 10 m mean) while the truck's reference point is in the junction.
+//     span, 10 m mean) while the truck's reference point is in the junction. With junction_speed_cap
+//     (the planner's yield_junction_speed_cap; the launcher sets it with drive_speed's
+//     junction_speed_cap) the passing speed is at most drive_speed's junction cap too
+//     (control/junction_speed.hpp: max(8 km/h, sqrt(1.0 R)), R the lane's unblended radius over the
+//     span, spans under 30 m only), which is the profile drive_speed then drives: the same span, the
+//     same reference point, the same 0.45 m/s^2 before it. R here is the lane file's; a wide turn
+//     (drive_speed's junction_paths) drives a larger radius and so passes no slower than this assumes.
+//     Without it the old model (the curve rule alone).
 //   The other's: each vehicle within lateral_m (2.5 m) of the flow's approach line (extended straight
 //     past the conflict point by extend_m, for one that straddles it), heading within heading_deg (30
 //     degrees) of it and on the truck's level. Its distance left to the conflict point and its speed
@@ -74,6 +81,7 @@
 // clear).
 // The turn signal (junction_blinker): from the front bumper being before_m (30 m) before a blinker
 // span's start until the truck's reference point (x, y: the drive axle) passes the span's end.
+#include "control/junction_speed.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
 #include <algorithm>
@@ -103,6 +111,9 @@ struct YieldSettings {
     // yield_side_stop_lines: a junction on a lane file beside is the same stop within this distance,
     // m (stop position to stop position, plan view), as SignalStopSettings::side_match_m.
     double side_match_m=25;
+    // drive_speed's junction speed cap in the passing speed (the header's rule); off: the old model.
+    bool junction_speed_cap=false;
+    JunctionCapSettings junction_cap;
 };
 
 struct YieldDecision {
@@ -271,6 +282,13 @@ inline double passing_speed(const LanePath& lane,const Junction& j,double latera
     k=std::max(k,std::abs(lane.curvature(j.s_end-lane.start_s,10)));
     return k>1e-6?std::sqrt(lateral_accel/k):INFINITY;
 }
+// The passing speed of the yield's profile: the curve rule's, with junction_speed_cap also drive_speed's
+// junction cap (control/junction_speed.hpp) on the lane's unblended radius over the span.
+inline double passing_speed(const LanePath& lane,const Junction& j,const YieldSettings& s) {
+    const double v=passing_speed(lane,j,s.lateral_accel_mps2);
+    if(!s.junction_speed_cap) return v;
+    return std::min(v,junction_cap(junction_radius(lane,j.s-lane.start_s,j.s_end-lane.start_s),s.junction_cap));
+}
 
 // How much the followed lane winds through the junction: the sum of its heading changes 2 m apart
 // over the junction's span, degrees.
@@ -314,7 +332,8 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
         const double cruise=std::max(w.set_speed,v);
         profile.cruise=cruise>.5?cruise:INFINITY;
         profile.curve_from=j->s-w.path_s;profile.curve_to=j->s_end-w.path_s;
-        profile.v_curve=yield_detail::passing_speed(lane,*j,s.lateral_accel_mps2);
+        // Junctions beyond range have no conflict watched: the passing speed is not needed there.
+        profile.v_curve=j->s-s.match_m-front>s.range_m?INFINITY:yield_detail::passing_speed(lane,*j,s);
         // watched: a conflict of this junction in range; yielding: a flow not below the truck's
         // priority (the reason for a go is then "clear", else "our priority"); wants: one overlaps.
         bool watched=false,yielding=false,wants=false;

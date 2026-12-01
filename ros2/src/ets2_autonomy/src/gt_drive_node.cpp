@@ -31,6 +31,7 @@
 #include "control/stale_hold.hpp"
 #include "control/stop_point.hpp"
 #include "control/speed_limit_preview.hpp"
+#include "control/junction_turn.hpp"
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
@@ -71,10 +72,22 @@ int main(int argc,char** argv) {
     if(!std::isfinite(preview_deceleration.load()) || !(preview_deceleration.load()>0)) {
         std::cerr<<"limit_preview_deceleration_mps2 must be finite and positive"<<std::endl;rclcpp::shutdown();return 1;
     }
+    // Junctions (control/junction_turn.hpp, docs/36 P2-4c), with ACC and LCC on the lane:
+    // junction_speed_cap (default false; the launcher's traffic rules switch turns it on) caps the speed
+    // in a junction's span at max(8 km/h, sqrt(1.0 m/s^2 R)) on the path driven (control/junction_speed.hpp)
+    // and slows for it before at curve_deceleration_mps2; junction_paths (default false; the launcher's
+    // wide turn trial checkbox) splices a wide turn path (control/junction_path.hpp) into the lane ahead
+    // of a junction when the space it needs outside the lane is free of traffic. Both can be set while
+    // running (ros2 param set /ets2_drive_speed junction_paths true).
+    std::atomic<bool> junction_cap_on{node->declare_parameter("junction_speed_cap",false)};
+    std::atomic<bool> junction_paths_on{node->declare_parameter("junction_paths",false)};
     auto parameters=node->add_on_set_parameters_callback([&](const auto& values) {
         for(const auto& p:values) {
             rcl_interfaces::msg::SetParametersResult refused;refused.successful=false;
             if(p.get_name()=="limit_preview" && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {refused.reason="limit_preview must be bool";return refused;}
+            if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
+                refused.reason=p.get_name()+" must be bool";return refused;
+            }
             if(p.get_name()=="limit_preview_deceleration_mps2" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !std::isfinite(p.as_double()) || !(p.as_double()>0))) {
                 refused.reason="limit_preview_deceleration_mps2 must be finite and positive";return refused;
             }
@@ -88,6 +101,8 @@ int main(int argc,char** argv) {
         for(const auto& p:values) {
             if(p.get_name()=="limit_preview") {preview_on=p.as_bool();std::cout<<"Speed limit preview "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="limit_preview_deceleration_mps2") preview_deceleration=p.as_double();
+            else if(p.get_name()=="junction_speed_cap") {junction_cap_on=p.as_bool();std::cout<<"Junction speed cap "<<(p.as_bool()?"on":"off")<<std::endl;}
+            else if(p.get_name()=="junction_paths") {junction_paths_on=p.as_bool();std::cout<<"Junction wide turns "<<(p.as_bool()?"on":"off")<<std::endl;}
         }
     });
     const bool cruise_engage=initial.engage=="cruise";
@@ -99,6 +114,13 @@ int main(int argc,char** argv) {
     LaneSource lane_source(initial.path_file);
     // The speed_limit events of the lane file in use (limit_preview; speed_limit_preview.hpp).
     SpeedLimitSource speed_limits;
+    // Junctions (junction_speed_cap, junction_paths; junction_turn.hpp): the junction events of the lane
+    // file in use, the provider's scene file next to path_file (read only while a junction is planned),
+    // and the wide turns spliced into the lane (it also extends the lane with the provider's revisions,
+    // and maps the lane's distances to the provider's past a splice).
+    junction_turn::SpanSource junction_spans;
+    junction_turn::SceneSource scene_source(junction_turn::scene_file(initial.path_file));
+    junction_turn::Turns junction_turns;
     if(!cruise_engage && !initial.path_file.empty()) try {lane=lane_source.load(0);} catch(const std::exception& e) {
         std::cerr<<e.what()<<std::endl;rclcpp::shutdown();return 1;
     }
@@ -349,6 +371,10 @@ int main(int argc,char** argv) {
         // preview slows for.
         std::vector<SpeedLimitEvent> limit_events;Clock::time_point next_limit_read=started;long long limit_events_path=-1;
         double limit_said_s=NAN,limit_said_mps=NAN;
+        // The junction events of the lane in use (read as the limits above), the junction the log last said
+        // the cap slows for, and the stop line in force last frame (provider s, NaN none) for the wide turn.
+        std::vector<junction_turn::Span> junction_events;Clock::time_point next_junction_read=started;long long junction_events_path=-1;
+        std::string junction_cap_said="(none)";double last_stop_s=NAN;
         // LCC steers (merging softly onto the lane at every (re)engagement), yields to the
         // driver's steering, or searches (lcc_state.hpp).
         LccState lcc_machine;std::optional<LaneMerge> merge;bool lane_replaced=false,was_on_lane=false;
@@ -441,7 +467,8 @@ int main(int argc,char** argv) {
             if(cruise_engage && lcc && now>=next_lane_read) {
                 next_lane_read=now+250ms;
                 bool moved=!lane;
-                if(lane) try {lane_source.extend(*lane,lane_side);} catch(const std::exception&) {moved=true;}
+                // Through junction_turns: a lane with a wide turn spliced in is extended from its unspliced copy.
+                if(lane) try {junction_turns.extend(*lane,lane_source.file(lane_side));} catch(const std::exception&) {moved=true;}
                 if(!lane || !was_on_lane) {
                     if(auto [fresh,side]=find_lane(frame);fresh) {lane=std::move(fresh);lane_side=side;lane_replaced=true;}
                 } else if(moved) {
@@ -524,6 +551,27 @@ int main(int argc,char** argv) {
             // The axles come from the GT geometry; without GT (start mode without path_file) there
             // is no lane to use them on.
             const auto axles=ground_truth?kinematic_axles(frame.axle_wheels,frame.grounded):KinematicAxles{0,0};
+            // Junctions (junction_turn.hpp): the wide turn spliced into the lane ahead (junction_paths: planned
+            // once per lane or scene file version when a junction is within 100 m, used when the space it needs
+            // outside the lane is free, fixed 3 m before its start) and the speed cap through junctions
+            // (junction_speed_cap, applied with the curve speed below). The lane may be rebuilt here, ahead of
+            // the truck only. The lane file's junction events are read every 0.25 s, at once on a new path.
+            junction_turn::Frame junction;
+            const bool cap_on=junction_cap_on.load(),paths_on=junction_paths_on.load();
+            if(lane && (cap_on || paths_on)) {
+                if(now>=next_junction_read || lane->path_id!=junction_events_path) {
+                    next_junction_read=now+250ms;junction_events_path=lane->path_id;
+                    junction_events=junction_spans.spans(lane_source.file(lane_side),lane->path_id);
+                }
+                junction_turn::Inputs in;
+                in.t=signal_t(now);in.front_m=frame.front_axle+settings->front_overhang_m-axles.rear_x;
+                in.speed=frame.vehicle->speed_mps;in.deceleration=settings->curve_deceleration_mps2;
+                in.cap=cap_on;in.paths=paths_on;
+                in.actors=&frame.actors;in.ego_z=frame.ego_z;in.grade=grade.grade;in.stop_s=last_stop_s;
+                in.scene=[&] {return scene_source.scene();};
+                junction=junction_turns.update(*lane,junction_events,in);
+                for(const auto& line:junction.log) std::cout<<line<<std::endl;
+            }
             LateralController::Output goal{};LaneFit fit;
             if(lane) {
                 const auto [rear_x,rear_y]=rear_point(frame);
@@ -593,6 +641,16 @@ int main(int argc,char** argv) {
                     if(acc) {
                         // Curve speed from the lane ahead (curve_speed.hpp).
                         speed_target=std::min(speed_target,curve_speed(*lane,goal.s,settings->lateral_acceleration_mps2,settings->curve_deceleration_mps2));
+                        // The junction speed cap (junction_speed.hpp), said once per junction when it slows the truck.
+                        if(cap_on && junction.cap<speed_target) {
+                            if(junction.cap_prefab!=junction_cap_said) {
+                                std::cout<<"Junction speed cap: "<<std::lround(junction.cap*36)/10.0<<" km/h for junction "<<junction.cap_prefab<<" (R "
+                                         <<std::lround(junction.cap_radius_m*10)/10.0<<" m, "<<(junction.cap_distance_m>0?std::to_string(std::lround(junction.cap_distance_m))+" m ahead":std::string("in it"))
+                                         <<"), slowing from "<<std::lround(frame.vehicle->speed_mps*3.6)<<" km/h"<<std::endl;
+                                junction_cap_said=junction.cap_prefab;
+                            }
+                            speed_target=junction.cap;
+                        }
                         cruise_target=speed_target;
                         // The PID stops at the lane end on a speed ramp; the MPC sees a stopped car
                         // there, placed so its 5 m standstill gap leaves the rear point 1 m short
@@ -616,8 +674,9 @@ int main(int argc,char** argv) {
                 LimitPreviewSettings preview_settings;
                 preview_settings.deceleration_mps2=preview_deceleration.load();
                 preview_settings.tolerance=settings->speed_limit_tolerance;preview_settings.margin_mps=settings->speed_limit_margin_mps;
-                const double reference_s=lane->start_s+lane->progress;
-                const auto preview=limit_preview(limit_events,reference_s+front_offset,reference_s,preview_settings);
+                // The provider's arc length (the events'): past a wide turn's splice the lane's own differs.
+                const double reference_s=junction_turns.provider_s(*lane,lane->progress);
+                const auto preview=limit_preview(limit_events,junction_turns.provider_s(*lane,lane->progress+front_offset),reference_s,preview_settings);
                 if(preview.cap<speed_target) {
                     preview_cap=preview.cap;
                     if(!preview.passed && (preview.s!=limit_said_s || preview.limit_mps!=limit_said_mps)) {
@@ -633,12 +692,16 @@ int main(int argc,char** argv) {
             // the line (the nearer of it and the lane end); the PID stops there on a speed ramp.
             // The entry for the followed path (the main one or a lane beside); none matching right
             // after a lane change: the last distance, counted down, for up to 3 s.
-            const auto stop_frame=stop_points.update(signal_t(now),lane?std::optional<long long>(lane->path_id):std::nullopt,
-                                                     lane?lane->start_s+lane->progress:NAN,travelled);
+            // The reference point's provider arc length (the stop's s is the provider's; past a wide turn's
+            // splice the lane's own distance differs: junction_turns maps them).
+            const double path_s=lane?junction_turns.provider_s(*lane,lane->progress):NAN;
+            const auto stop_frame=stop_points.update(signal_t(now),lane?std::optional<long long>(lane->path_id):std::nullopt,path_s,travelled);
             if(stop_frame.stale_notice) std::cout<<"No stop point message for over 1 s; holding the stop at s="<<stop_points.stop().s<<std::endl;
             if(stop_frame.held_notice) std::cout<<"Stop point not given for path "<<(lane?lane->path_id:0)<<"; keeping the line "<<*stop_frame.ahead<<" m ahead, counted down, for up to "<<stop_points.hold_s<<" s"<<std::endl;
+            // The line in the provider's arc length (a held distance counted down: from where the truck is).
+            last_stop_s=!lane?NAN:stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
             if(lane_frame && acc && (stop_frame.ahead || stop_frame.s)) {
-                const double line_ahead=stop_frame.ahead?*stop_frame.ahead:*stop_frame.s-(lane->start_s+lane->progress);
+                const double line_ahead=junction_turns.lane_s(*lane,last_stop_s)-lane->progress;
                 if(mpc) {
                     const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
                     if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
@@ -809,6 +872,8 @@ int main(int argc,char** argv) {
                     <<" driver_throttle="<<frame.drive->throttle_manual<<" driver_steering="<<frame.drive->steering_manual<<(driver_steering?" (LCC yields)":"");
                 if(cruise_engage) std::cout<<" game_cruise="<<cruise_speed(frame);
                 std::cout<<" lcc="<<(lcc_state==Lcc::Active?"steering":lcc_state==Lcc::Yield?"yield":lcc_state==Lcc::Off?"off":"search")<<" merge_offset="<<reference.offset<<" lane_source="<<lane_side<<" lane_change="<<lane_change.changing;
+                if(cap_on) std::cout<<" junction_cap="<<junction.cap;
+                if(paths_on) std::cout<<" wide_turn="<<(junction.wide.empty()?"none":"\""+junction.wide+"\"");
                 if(lane && lateral_mpc) std::cout<<" lcc_status="<<unsigned(lcc_mpc.output().status)<<" trailer="<<(now-frame.trailer_time<=200ms)
                     <<" hitch="<<std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
                 if(mpc) std::cout<<" acc_mode="<<unsigned(acc_mpc.output().mode)<<" a_des="<<acc_mpc.output().a_des_mps2

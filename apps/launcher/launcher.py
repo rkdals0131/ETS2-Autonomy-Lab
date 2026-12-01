@@ -36,8 +36,12 @@ POLICY_NAMES = {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "
 # The stop switch's label (the checkbox and the log): the planner's stops (traffic lights, barriers,
 # stop signs, the destination) and junction yields (give way signs too), the turn signals at
 # junctions, paying at a manual toll booth (the game's Enter, pressed only there), and drive_speed's
-# speed limit preview (the lane file's lower limits ahead are reached by their sign).
-STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고)"
+# speed limit preview (the lane file's lower limits ahead are reached by their sign) and junction
+# speed cap (slower through junction turns; the planner's yield timing assumes it too).
+STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속)"
+# A separate trial switch (off by default): drive_speed's wide junction turns (junction_paths), a path
+# swung out into the junction's free space so the trailer stays off the inner corner.
+JUNCTION_PATHS_NAME = "교차로에서 크게 돌기(시험)"
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
@@ -164,14 +168,15 @@ def remove_stale_shm(directory):
 
 def load_assist_choices(path=None):
     """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, junction
-    yields, destination, with turn signals at junctions, the toll booth's payment and the speed limit
-    preview), automatic overtaking and keep right, and the learned policy (off, shadow, command). Off
-    without a readable file; a value of the wrong kind is off."""
-    choices = {"stops": False, "overtake_auto": False, "policy": "off"}
+    yields, destination, with turn signals at junctions, the toll booth's payment, the speed limit
+    preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
+    shadow, command) and the wide junction turns trial. Off without a readable file; a value of the
+    wrong kind is off."""
+    choices = {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False}
     try:
         data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            for name in ("stops", "overtake_auto"):
+            for name in ("stops", "overtake_auto", "junction_paths"):
                 if isinstance(data.get(name), bool):
                     choices[name] = data[name]
             if data.get("policy") in POLICY_NAMES:
@@ -188,7 +193,7 @@ def save_assist_choices(choices, path=None):
         temporary = path.with_name(path.name + ".tmp")
         policy = choices.get("policy") if choices.get("policy") in POLICY_NAMES else "off"
         temporary.write_text(json.dumps({"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto")),
-                                         "policy": policy}),
+                                         "policy": policy, "junction_paths": bool(choices.get("junction_paths"))}),
                              encoding="utf-8")
         os.replace(temporary, path)
         return ""
@@ -199,9 +204,10 @@ def save_assist_choices(choices, path=None):
 def planner_command(path_file, choices, stop_event=None, policy_model=None):
     """The planner's command line: the lane file, commanding the turn signal, and the switches
     (stops: signals, barriers, destination stops, junction yield stops, stop signs, the turn signals
-    at junctions and the manual toll booth's payment on; overtake_auto: overtake_policy auto, which
-    also changes back to the right lane by itself; policy shadow or command with the model file,
-    only when that file exists)."""
+    at junctions and the manual toll booth's payment on, and the yield timing with drive_speed's
+    junction speed cap, which the same switch turns on there; overtake_auto: overtake_policy auto,
+    which also changes back to the right lane by itself; policy shadow or command with the model
+    file, only when that file exists)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
@@ -209,7 +215,7 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
     if choices.get("stops"):
         command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
                     "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",
-                    "-p", "stop_signs:=true"]
+                    "-p", "stop_signs:=true", "-p", "yield_junction_speed_cap:=true"]
     if choices.get("overtake_auto"):
         command += ["-p", "overtake_policy:=auto"]
     model = Path(policy_model or POLICY_MODEL)
@@ -220,9 +226,10 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
 
 def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
     """drive_speed's command line for the resident assistance: armed, waiting for the game's cruise
-    control button, both axes, the provider's follow file, the disengage log, and with the stop
-    switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached
-    by its sign; drive_speed owns it, the planner only shows it)."""
+    control button, both axes, the provider's follow file, the disengage log; with the stop switch the
+    speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its sign;
+    drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
+    slower through junction turns); with the trial switch the wide junction turns (junction_paths)."""
     command = ["ros2", "run", "ets2_autonomy", "drive_speed"]
     if stop_event:
         command += ["--stop-event", stop_event]
@@ -232,13 +239,20 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
         # Why each engagement ended, with the last 10 s, without a recording.
         command += ["-p", "event_log:=" + str(event_log)]
     if choices.get("stops"):
-        command += ["-p", "limit_preview:=true"]
+        command += ["-p", "limit_preview:=true", "-p", "junction_speed_cap:=true"]
+    if choices.get("junction_paths"):
+        command += ["-p", "junction_paths:=true"]
     return command
+
+
+def drive_speed_parameter_command(name, on):
+    """A switch changed while drive_speed runs: one of its run-time bool parameters."""
+    return ["ros2", "param", "set", "/ets2_drive_speed", name, "true" if on else "false"]
 
 
 def limit_preview_command(on):
     """The stop switch changed while drive_speed runs: its limit_preview, a run-time parameter."""
-    return ["ros2", "param", "set", "/ets2_drive_speed", "limit_preview", "true" if on else "false"]
+    return drive_speed_parameter_command("limit_preview", on)
 
 
 def describe_assist_choices(choices, policy_model=None):
@@ -250,6 +264,8 @@ def describe_assist_choices(choices, policy_model=None):
         text += f", 학습 정책 {POLICY_NAMES[policy]}"
         if not Path(policy_model or POLICY_MODEL).is_file():
             text += "(모델 파일이 없어 끈 채로 띄움)"
+    if choices.get("junction_paths"):
+        text += f", {JUNCTION_PATHS_NAME} 켬"
     return text
 
 
@@ -547,25 +563,40 @@ class Controller:
             self.planner_stop_event.close()
         self.planner = self.planner_stop_event = None
 
-    def _apply_assist_choices(self, stops, overtake_auto, policy="off"):
+    def _apply_assist_choices(self, stops, overtake_auto, policy="off", junction_paths=False):
         """The assistance switches: remembered for the next launcher run, and while the assistance
         runs, the planner alone restarts with them (drive_speed, the provider and the relay go on).
         A planner started with the stops off cancels a stop the previous one left in drive_speed.
-        drive_speed's part of the stop switch (the speed limit preview) is set on the running node
-        when that switch changed."""
-        stops_changed = bool(stops) != bool(self.assist_choices.get("stops"))
+        drive_speed's part of the stop switch (the speed limit preview and the junction speed cap) is
+        set on the running node when that switch changed; the wide junction turns switch is drive_speed's
+        alone: set on it, the planner left running when only that one changed."""
+        before = self.assist_choices
+        stops_changed = bool(stops) != bool(before.get("stops"))
+        paths_changed = bool(junction_paths) != bool(before.get("junction_paths"))
+        planner_changed = (stops_changed or bool(overtake_auto) != bool(before.get("overtake_auto"))
+                           or (policy if policy in POLICY_NAMES else "off") != before.get("policy", "off"))
         self.assist_choices = {"stops": bool(stops), "overtake_auto": bool(overtake_auto),
-                               "policy": policy if policy in POLICY_NAMES else "off"}
+                               "policy": policy if policy in POLICY_NAMES else "off", "junction_paths": bool(junction_paths)}
         error = save_assist_choices(self.assist_choices)
         what = describe_assist_choices(self.assist_choices)
         if self.planner_path and self.job:  # the assistance was started (also when the planner exited since)
-            self._stop_planner()
-            self._spawn_planner()
-            line = f"판단: {what}. 판단 노드를 다시 시작했습니다."
-            if stops_changed and self.drive and self.drive.poll() is None:
-                self.spawn(limit_preview_command(bool(stops)), "param")
-                # drive_speed says "Speed limit preview on/off" in drive.log when it takes it.
-                line += f" 주행 노드에 제한속도 예고 {'켜기' if stops else '끄기'}를 보냈습니다."
+            line = f"판단: {what}."
+            if planner_changed or not paths_changed:
+                self._stop_planner()
+                self._spawn_planner()
+                line += " 판단 노드를 다시 시작했습니다."
+            if self.drive and self.drive.poll() is None:
+                # drive_speed says "Speed limit preview on/off", "Junction speed cap on/off" and "Junction
+                # wide turns on/off" in drive.log when it takes them.
+                if stops_changed:
+                    self.spawn(limit_preview_command(bool(stops)), "param")
+                    self.spawn(drive_speed_parameter_command("junction_speed_cap", bool(stops)), "param")
+                    line += f" 주행 노드에 제한속도 예고·교차로 감속 {'켜기' if stops else '끄기'}를 보냈습니다."
+                if paths_changed:
+                    self.spawn(drive_speed_parameter_command("junction_paths", bool(junction_paths)), "param")
+                    line += f" 주행 노드에 {JUNCTION_PATHS_NAME} {'켜기' if junction_paths else '끄기'}를 보냈습니다."
+            elif paths_changed:
+                line += " 주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다."
         else:
             line = f"판단: {what}. 주행 보조가 켜질 때 적용합니다."
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
@@ -772,7 +803,7 @@ class Controller:
                         self.update(sensors=dict(self.sensors))
                     elif action == "assist_choices":
                         self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False),
-                                                   values.get("policy", "off"))
+                                                   values.get("policy", "off"), values.get("junction_paths", False))
                     elif action in ("record_start", "record_stop"):
                         self._record(action, values.get("profile", "state"))
                 except queue.Empty:
@@ -896,15 +927,23 @@ def show_window(controller):
     choices = controller.assist_choices
     stops, overtake = tk.BooleanVar(value=choices["stops"]), tk.BooleanVar(value=choices["overtake_auto"])
     policy = tk.StringVar(value=choices.get("policy", "off"))
+    junction_paths = tk.BooleanVar(value=choices.get("junction_paths", False))
     key("판단")
     choice_frame = ttk.Frame(frame)
     choice_frame.grid(row=row, column=1, sticky="w")
     def choices_changed():
-        controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get(), policy=policy.get())
+        controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get(), policy=policy.get(),
+                           junction_paths=junction_paths.get())
     choice_checks = [ttk.Checkbutton(choice_frame, text=text, variable=variable, command=choices_changed)
                      for text, variable in ((STOPS_NAME, stops), ("추월·복귀 자동", overtake))]
     for check in choice_checks:
         check.pack(side="left", padx=(0, 16))
+    row += 1
+    # The wide junction turns (drive_speed's junction_paths), a trial apart from the traffic rules: its own
+    # row, off unless chosen; a change sets it on the running drive_speed only.
+    paths_check = ttk.Checkbutton(frame, text=JUNCTION_PATHS_NAME, variable=junction_paths, command=choices_changed)
+    paths_check.grid(row=row, column=1, sticky="w")
+    choice_checks.append(paths_check)
     row += 1
     # The learned policy (docs/38): off, record only (shadow: recorded and compared with the tree),
     # apply to lane changes (command: its lane changes instead of overtaking and keep right).

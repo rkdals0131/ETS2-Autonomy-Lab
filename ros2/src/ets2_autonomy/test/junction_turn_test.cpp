@@ -1,0 +1,483 @@
+// Junction turns in drive_speed without ROS (control/junction_turn.hpp, control/junction_speed.hpp,
+// docs/36 P2-4c): the speed cap's profile before and in a junction's span, the wide turn planned once
+// per lane or scene version, the fall back to the lane as is while the space it needs is occupied,
+// the splice (continuity, the provider's arc length past it), no switching once committed, the lane
+// file's revisions extended into a spliced lane, and the file sources.
+#include "control/junction_turn.hpp"
+#include <gtest/gtest.h>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <numbers>
+#include <string>
+#include <vector>
+
+namespace fs=std::filesystem;
+namespace jt=junction_turn;
+
+namespace {
+constexpr double pi=std::numbers::pi,kmh=1/3.6;
+const std::string uid="4ba11321f870001";
+using Points=std::vector<std::array<double,2>>;
+
+// Straight `before` m along +x, a 90 deg arc of radius r to `side` (+1 left), straight `after` m;
+// points every `spacing` m, offset `lateral` m to the left (as junction_path_test's arc_turn).
+Points arc_turn(double r,int side,double lateral=0,double before=150,double after=150,double spacing=1.5) {
+    Points out;
+    const double arc=r*pi/2,total=before+arc+after;
+    for(int k=0;k*spacing<=total+1e-9;++k) {
+        const double s=k*spacing;
+        double x,y,h;
+        if(s<=before) {x=s;y=0;h=0;}
+        else if(s<=before+arc) {const double th=(s-before)/r;x=before+r*std::sin(th);y=side*(r-r*std::cos(th));h=side*th;}
+        else {x=before+r;y=side*(r+s-before-arc);h=side*pi/2;}
+        out.push_back({x-lateral*std::sin(h),y+lateral*std::cos(h)});
+    }
+    return out;
+}
+nlohmann::json scene_with(const std::vector<Points>& junction_lines) {
+    nlohmann::json scene={{"frame_id","world"},{"revision",1},{"lines",nlohmann::json::array()}};
+    for(const auto& line:junction_lines) {
+        nlohmann::json points=nlohmann::json::array();
+        for(const auto& p:line) points.push_back({p[0],p[1],0});
+        scene["lines"].push_back({{"kind","junction"},{"s0",0},{"points",points}});
+    }
+    return scene;
+}
+
+// The truck on a lane with one junction span: drives its reference point to provider arc lengths and
+// calls Turns::update each step (0.02 s apart).
+struct Drive {
+    LanePath lane;
+    std::vector<jt::Span> spans;
+    nlohmann::json scene;long long scene_version=1;bool has_scene=true;
+    std::vector<TrafficObject> actors;
+    jt::Turns turns;
+    double t=0,speed=3,stop_s=NAN;
+    std::vector<std::string> log;
+    Drive(const Points& xy,double width,double start_s,jt::Span span,nlohmann::json scene_json)
+        :lane(xy,width),spans{std::move(span)},scene(std::move(scene_json)) {lane.path_id=7;lane.start_s=start_s;lane.revision=1;}
+    jt::Frame at(double provider_s,bool cap,bool paths) {
+        lane.progress=turns.lane_s(lane,provider_s);lane.tracked=true;
+        jt::Inputs in;
+        in.t=t;in.speed=speed;in.cap=cap;in.paths=paths;in.actors=&actors;in.stop_s=stop_s;
+        in.scene=[this] {return has_scene?jt::Scene{&scene,scene_version}:jt::Scene{};};
+        auto frame=turns.update(lane,spans,in);
+        t+=.02;
+        log.insert(log.end(),frame.log.begin(),frame.log.end());
+        return frame;
+    }
+    // Drives from provider s `from` to `to` in `step` m.
+    void drive(double from,double to,bool paths=true,double step=.25) {for(double s=from;s<=to+1e-9;s+=step) at(s,false,paths);}
+    bool said(const std::string& text) const {
+        for(const auto& line:log) if(line.find(text)!=std::string::npos) return true;
+        return false;
+    }
+};
+// A left turn of radius 10 m, 4.5 m lane, 150 m before and after, the provider's arc length from 1000;
+// the scene holds the outer lane (4.5 m to the right through the turn) as a junction curve.
+Drive left_turn(double width=4.5,double r=10) {
+    const jt::Span span{1150,1150+r*pi/2,uid};
+    return Drive(arc_turn(r,1),width,1000,span,scene_with({arc_turn(r,1,-width)}));
+}
+// Parked cars straddling the outer lane line from 10 m before the turn to 10 m after it.
+std::vector<TrafficObject> parked_outside(double r=10) {
+    std::vector<TrafficObject> out;
+    const auto line=arc_turn(r,1,-3.2,150,150,4);
+    uint64_t id=100;
+    for(size_t i=1;i<line.size();++i) {
+        const double s=4.0*double(i);
+        if(s<140 || s>150+r*pi/2+10) continue;
+        const double yaw=std::atan2(line[i][1]-line[i-1][1],line[i][0]-line[i-1][0]);
+        out.push_back({id++,line[i][0],line[i][1],yaw,0,4.5,2});
+    }
+    return out;
+}
+double max_gap(const LanePath& lane) {
+    double gap=0;
+    for(size_t i=1;i<lane.points.size();++i) gap=std::max(gap,lane.points[i].s-lane.points[i-1].s);
+    return gap;
+}
+} // namespace
+
+TEST(JunctionSpeed,CapRule) {
+    EXPECT_NEAR(junction_cap(8.5)/kmh,10.5,.05);                      // P2-4a: R 8.5 m, 10.5 km/h
+    EXPECT_NEAR(junction_cap(4.0)/kmh,8,1e-9);                        // the 8 km/h floor
+    EXPECT_NEAR(junction_cap(29.9),std::sqrt(29.9),1e-12);
+    EXPECT_TRUE(std::isinf(junction_cap(30)));                        // the curve rule alone from 30 m
+    EXPECT_TRUE(std::isinf(junction_cap(INFINITY)));
+    // The lane's unblended radius over an arc of 10 m, and none on the straight.
+    const LanePath lane(arc_turn(10,1),4.5);
+    EXPECT_NEAR(junction_radius(lane,150,150+5*pi),10,.6);
+    EXPECT_TRUE(std::isinf(junction_radius(lane,20,80)));
+    EXPECT_TRUE(std::isinf(junction_radius(lane,800,900)));            // past the lane
+}
+
+TEST(JunctionTurn,SpeedCapBeforeAndInTheSpan) {
+    auto d=left_turn();
+    // In the span: the cap of its radius; before it: down at 0.45 m/s^2 to it; past it: none.
+    const auto inside=d.at(1155,true,false);
+    ASSERT_TRUE(std::isfinite(inside.cap));
+    EXPECT_EQ(inside.cap_prefab,uid);
+    EXPECT_NEAR(inside.cap_radius_m,10,.6);
+    const double v=junction_cap(inside.cap_radius_m);
+    EXPECT_NEAR(inside.cap,v,1e-12);
+    EXPECT_LT(inside.cap_distance_m,0);
+    for(const double before:{1.0,20.0,100.0,140.0}) {
+        const auto f=d.at(1150-before,true,false);
+        EXPECT_NEAR(f.cap,std::sqrt(v*v+2*.45*before),1e-9)<<before;
+        EXPECT_NEAR(f.cap_distance_m,before,1e-9);
+    }
+    auto distant=Drive(arc_turn(10,1,0,800),4.5,1000,{1800,1800+5*pi,uid},nlohmann::json::object());
+    EXPECT_TRUE(std::isinf(distant.at(1800-701,true,false).cap));         // beyond the 700 m horizon
+    EXPECT_NEAR(distant.at(1800-699,true,false).cap,std::sqrt(v*v+2*.45*699),1e-6);
+    EXPECT_TRUE(std::isinf(d.at(1150+5*pi+.5,true,false).cap));       // passed
+    EXPECT_TRUE(std::isinf(d.at(1150,false,false).cap));              // off
+    // A truck slowing on the ACC's ramp (0.5 m/s^2 at most) toward the cap from 50 km/h is at it by the
+    // span (the profile asks 0.45 m/s^2).
+    double speed=50*kmh,s=1000,hardest=0;
+    while(s<1800) {
+        const double target=std::min(50*kmh,distant.at(s,true,false).cap);
+        const double next=std::max(target,speed-.5*.02);
+        hardest=std::max(hardest,(speed-next)/.02);
+        speed=next;s+=speed*.02;
+    }
+    EXPECT_LE(speed,v+.01);EXPECT_LE(hardest,.46);
+    // A span on a straight or a curve of 30 m and more is not capped.
+    auto gentle=Drive(arc_turn(40,1),4.5,1000,{1150,1150+20*pi,uid},nlohmann::json::object());
+    EXPECT_TRUE(std::isinf(gentle.at(1140,true,false).cap));
+    gentle.spans={{1050,1080,uid}};
+    EXPECT_TRUE(std::isinf(gentle.at(1040,true,false).cap));
+}
+
+TEST(JunctionTurn,PlansOncePerLaneOrSceneVersion) {
+    auto d=left_turn();
+    // Not before the span is within 100 m of the front bumper (4.66 m ahead of the reference point).
+    d.drive(1000,1150-100-4.66-.5);
+    EXPECT_EQ(d.turns.plans(),0u);
+    EXPECT_FALSE(d.turns.state(uid).known);
+    // Then once, however many frames.
+    d.drive(1150-100-4.66+.5,1150-60);
+    EXPECT_EQ(d.turns.plans(),1u);
+    auto st=d.turns.state(uid);
+    EXPECT_TRUE(st.planned && st.turn && st.clear);
+    EXPECT_EQ(st.candidates,7u);                                      // shifts 0-1.5 m, no delayed turn-in
+    EXPECT_TRUE(st.wide);EXPECT_GE(st.shift_m,.5);
+    EXPECT_TRUE(d.said("junction "+uid+": wide turn +"));
+    EXPECT_TRUE(d.said(" m right, trailer "));
+    // A new scene version: planned again once.
+    d.scene_version=2;
+    d.drive(1150-60+.25,1150-50);
+    EXPECT_EQ(d.turns.plans(),2u);
+    // The lane alone again: no plan.
+    const auto lane_before=d.lane.points.size();
+    d.drive(1150-50+.25,1150-40);
+    EXPECT_EQ(d.turns.plans(),2u);
+    EXPECT_EQ(d.lane.points.size(),lane_before);                      // the same splice
+}
+
+TEST(JunctionTurn,LaneAsIsWhileTheSpaceIsOccupied) {
+    auto d=left_turn();
+    d.actors=parked_outside();
+    d.drive(1000,1150-60);
+    auto st=d.turns.state(uid);
+    EXPECT_TRUE(st.planned && st.clear && st.shift_m>0);
+    EXPECT_FALSE(st.wide);
+    EXPECT_EQ(d.turns.splices(),0u);
+    EXPECT_TRUE(d.said("junction "+uid+": lane as is, trailer "));
+    EXPECT_TRUE(d.said("over the inner lane edge (the wide turn's space right of the lane is occupied: vehicle "));
+    const auto lane_points=d.lane.points.size();
+    EXPECT_EQ(lane_points,LanePath(arc_turn(10,1),4.5).points.size()); // the lane as the provider wrote it
+    // The cars leave: the wide turn after 1 s free, not before.
+    d.actors.clear();
+    d.at(1150-59,false,true);
+    EXPECT_FALSE(d.turns.state(uid).wide);
+    for(int i=0;i<39;++i) d.at(1150-59,false,true);
+    EXPECT_FALSE(d.turns.state(uid).wide);                            // 0.8 s (checks every 0.1 s)
+    for(int i=0;i<20;++i) d.at(1150-59,false,true);
+    EXPECT_TRUE(d.turns.state(uid).wide);
+    EXPECT_EQ(d.turns.splices(),1u);
+    // A moving car that will be in the space while the truck passes counts too: one coming from behind
+    // across the lane line at 15 m/s, 60 m back (the lane's x is the provider's s less 1000).
+    d.actors={{200,30,-3.2,0,15,4.5,2}};
+    for(int i=0;i<6;++i) d.at(1150-58,false,true);
+    EXPECT_FALSE(d.turns.state(uid).wide);
+    EXPECT_TRUE(d.said("occupied: vehicle 200 in "));
+    // One driving away from the junction does not.
+    d.actors={{201,300,-50,-pi/2,15,4.5,2}};
+    for(int i=0;i<60;++i) d.at(1150-57,false,true);
+    EXPECT_TRUE(d.turns.state(uid).wide);
+}
+
+TEST(JunctionTurn,SpliceKeepsTheLaneContinuousAndMapsTheProvidersArcLength) {
+    auto d=left_turn();
+    const LanePath base=d.lane;
+    d.drive(1000,1150-60);
+    const auto st=d.turns.state(uid);
+    ASSERT_TRUE(st.wide);
+    EXPECT_EQ(d.turns.splices(),1u);
+    const auto& lane=d.lane;
+    // Continuous: no step longer than the provider's 1.5 m; the path leaves and rejoins the lane on it.
+    EXPECT_LE(max_gap(lane),1.5+1e-6);
+    for(const double s:{st.s_from,st.s_to}) {
+        const auto p=lane.at(d.turns.lane_s(lane,s)),q=base.at(s-1000);
+        EXPECT_LT(std::hypot(p.x-q.x,p.y-q.y),.05)<<s;
+    }
+    // No kink at the joints: the polygon's heading just before and just after each one.
+    for(const double s:{st.s_from,st.s_to}) {
+        const double l=d.turns.lane_s(lane,s);
+        EXPECT_LT(std::abs(std::remainder(lane.segment_heading(l+.3)-lane.segment_heading(l-.3),2*pi)),.02)<<s;
+    }
+    // Out in the turn: the shift to the right of the lane.
+    const double mid=1150+5*pi/2;
+    const auto p=lane.at(d.turns.lane_s(lane,mid));
+    EXPECT_GT(base.project(p.x,p.y,mid-1000-20,mid-1000+20).d,st.shift_m*.8);
+    EXPECT_LT(base.project(p.x,p.y,mid-1000-20,mid-1000+20).offset,0);
+    // The lane is length_delta_m longer; positions past the splice are length_delta_m further on the lane
+    // than in the provider's arc length, and name the same point.
+    EXPECT_NEAR(lane.points.back().s-base.points.back().s,st.length_delta_m,.05);
+    EXPECT_GT(st.length_delta_m,.5);
+    for(const double s:{1000.0,1050.0,st.s_from-.1,st.s_to+.1,1300.0,1150+5*pi+140}) {
+        const double l=d.turns.lane_s(lane,s);
+        EXPECT_NEAR(d.turns.provider_s(lane,l),s,1e-9)<<s;
+        const auto a=lane.at(l),b=base.at(s-1000);
+        EXPECT_LT(std::hypot(a.x-b.x,a.y-b.y),.01)<<s;
+        if(s<st.s_from) EXPECT_NEAR(l,s-1000,1e-9);
+        if(s>st.s_to) EXPECT_NEAR(l-(s-1000),lane.points.back().s-base.points.back().s,1e-9);
+    }
+    // Inside the splice the map is monotonic.
+    double last=-1;
+    for(double s=st.s_from;s<=st.s_to;s+=.1) {const double l=d.turns.lane_s(lane,s);EXPECT_GE(l,last);last=l;}
+    // Another lane object (not this one's): the plain arc length.
+    EXPECT_DOUBLE_EQ(d.turns.lane_s(base,1300),300);EXPECT_DOUBLE_EQ(d.turns.provider_s(base,300),1300);
+    // The truck's progress is kept through the rebuild.
+    EXPECT_NEAR(d.turns.provider_s(lane,lane.progress),1150-60,1e-9);
+}
+
+TEST(JunctionTurn,NoSwitchingOnceCommitted) {
+    auto d=left_turn();
+    d.drive(1000,1150-60);
+    auto st=d.turns.state(uid);
+    ASSERT_TRUE(st.wide);
+    EXPECT_FALSE(st.committed);
+    // Up to 3 m before the shift start the choice can change; then it is final.
+    d.drive(1150-60,st.s_from-3.1);
+    EXPECT_FALSE(d.turns.state(uid).committed);
+    d.drive(st.s_from-3,st.s_from-2.5);
+    st=d.turns.state(uid);
+    EXPECT_TRUE(st.committed && st.wide);
+    EXPECT_TRUE(d.said("junction "+uid+": committed to the wide turn +"));
+    // The space fills: the wide turn goes on (the ACC and the emergency logic act). A new scene is not
+    // planned.
+    const auto plans=d.turns.plans();
+    d.actors=parked_outside();
+    d.scene_version=5;
+    d.drive(st.s_from-2.5,st.s_to);
+    EXPECT_TRUE(d.turns.state(uid).wide);
+    EXPECT_EQ(d.turns.plans(),plans);
+    EXPECT_FALSE(d.said("occupied"));
+    // Passed: the junction's state goes, its splice stays behind the truck.
+    d.drive(st.s_to,st.s_to+20);
+    EXPECT_FALSE(d.turns.state(uid).known);
+    EXPECT_EQ(d.turns.splices(),1u);
+    // Before the commit, a filled space takes the lane back (lane as is, the splice removed).
+    auto e=left_turn();
+    e.drive(1000,1150-60);
+    ASSERT_TRUE(e.turns.state(uid).wide);
+    const auto from=e.turns.state(uid).s_from;
+    e.actors=parked_outside();
+    e.drive(1150-60,from-3.5);
+    EXPECT_FALSE(e.turns.state(uid).wide);
+    EXPECT_EQ(e.turns.splices(),0u);
+    // Committed to the lane as is: the space clears, the lane stays.
+    e.drive(from-3.5,from);
+    EXPECT_TRUE(e.turns.state(uid).committed);
+    e.actors.clear();
+    e.drive(from,from+5);
+    EXPECT_FALSE(e.turns.state(uid).wide);
+    EXPECT_TRUE(e.said("junction "+uid+": committed to the lane as is"));
+    // Planned for the first time at the shift start: too late for the wide turn.
+    auto late=left_turn();
+    late.turns.update(late.lane,{},{});                                // the lane held, no spans yet
+    const auto plan_from=from;
+    late.at(plan_from-1,false,true);
+    EXPECT_FALSE(late.turns.state(uid).wide);
+    EXPECT_TRUE(late.said("planned too late"));
+}
+
+TEST(JunctionTurn,StopLineInsideTheShiftAndNoRoomLeaveTheLaneAsIs) {
+    // A stop line where the wide path is well off the lane: the lane as is while it holds.
+    auto d=left_turn();
+    d.stop_s=1152;
+    d.drive(1000,1150-60);
+    EXPECT_FALSE(d.turns.state(uid).wide);
+    EXPECT_TRUE(d.said("a stop line holds the truck where the wide turn is "));
+    d.stop_s=NAN;
+    d.drive(1150-60,1150-58);
+    EXPECT_TRUE(d.turns.state(uid).wide);
+    // The lane's own band only (a scene without lines): no candidate keeps the tractor in with its margin
+    // and the least-bad is the lane.
+    auto own=left_turn();
+    own.scene=scene_with({});
+    own.drive(1000,1150-60);
+    auto st=own.turns.state(uid);
+    EXPECT_TRUE(st.planned && st.turn && !st.clear && !st.wide);
+    EXPECT_TRUE(own.said("no path keeps the tractor inside the junction's lanes"));
+    // No scene file at all: the same, and said.
+    auto none=left_turn();
+    none.has_scene=false;
+    none.drive(1000,1150-60);
+    EXPECT_FALSE(none.turns.state(uid).wide);
+    EXPECT_TRUE(none.said("(no scene file: the lane's own band only)"));
+    // A 3 m lane: shifts up to 0.75 * 3 - 1 = 1.25 m (the provider's follow restarts 2.25 m off the lane).
+    auto narrow=left_turn(3.0);
+    narrow.scene=scene_with({arc_turn(10,1,-3)});
+    narrow.drive(1000,1150-60);
+    EXPECT_EQ(narrow.turns.state(uid).candidates,6u);
+    EXPECT_LE(narrow.turns.state(uid).shift_m,1.25);
+    // Junction paths off: an uncommitted wide turn is taken out.
+    auto off=left_turn();
+    off.drive(1000,1150-60);
+    ASSERT_EQ(off.turns.splices(),1u);
+    off.at(1150-59,false,false);
+    EXPECT_EQ(off.turns.splices(),0u);
+    EXPECT_EQ(off.lane.points.size(),LanePath(arc_turn(10,1),4.5).points.size());
+}
+
+TEST(JunctionTurn,ReplacedLanes) {
+    auto d=left_turn();
+    d.drive(1000,1150-60);
+    const auto st=d.turns.state(uid);
+    ASSERT_TRUE(st.wide);
+    // The same path read again from its file (find_lane): the splice is put back on it.
+    LanePath again(arc_turn(10,1),4.5);again.path_id=7;again.start_s=1000;again.revision=1;
+    again.track(1150-60-1000,0);
+    const auto spliced_points=d.lane.points.size();
+    d.lane=again;
+    d.at(1150-59,false,true);
+    EXPECT_EQ(d.turns.splices(),1u);
+    EXPECT_EQ(d.lane.points.size(),spliced_points);
+    EXPECT_NEAR(d.turns.provider_s(d.lane,d.lane.progress),1150-59,1e-6);
+    // Committed and in the turn, then a lane of another path: the splice and the choices go, said.
+    d.drive(1150-59,st.s_from+5);
+    ASSERT_TRUE(d.turns.state(uid).committed);
+    LanePath other(arc_turn(10,1),4.5);other.path_id=8;other.start_s=1000;
+    d.lane=other;
+    d.at(st.s_from+6,false,true);
+    EXPECT_EQ(d.turns.splices(),0u);
+    EXPECT_TRUE(d.said("junction "+uid+": the lane was replaced during the wide turn; following the new lane as is"));
+}
+
+namespace {
+struct Dir {
+    fs::path path;
+    explicit Dir(const char* name):path(fs::temp_directory_path()/("ets2_junction_turn_"+std::string(name))) {fs::remove_all(path);fs::create_directories(path);}
+    ~Dir() {std::error_code e;fs::remove_all(path,e);}
+    std::string file(const char* name) const {return (path/name).string();}
+};
+// A provider lane file: the points, path_id 7, start_s 1000, one junction event and one other event.
+void write_lane(const std::string& file,const Points& xy,long long revision,long long path_id=7) {
+    nlohmann::json data={{"frame_id","world"},{"lane_width_m",4.5},{"path_id",path_id},{"revision",revision},{"start_s",1000},{"points",nlohmann::json::array()},
+                         {"events",nlohmann::json::array({{{"type","junction"},{"s",1150},{"s_end",1150+5*pi},{"prefab",uid},{"turn_deg",90}},
+                                                          {{"type","speed_limit"},{"s",1100},{"limit_mps",13.9}}})}};
+    for(const auto& p:xy) data["points"].push_back({p[0],p[1]});
+    std::ofstream(file,std::ios::trunc)<<data.dump();
+}
+} // namespace
+
+TEST(JunctionTurn,NewerRevisionsAreExtendedIntoTheSplicedLane) {
+    Dir dir("extend");
+    const auto file=dir.file("follow.json");
+    auto xy=arc_turn(10,1,0,150,100);
+    write_lane(file,xy,1);
+    auto d=left_turn();
+    d.lane=LanePath(file);
+    d.drive(1000,1150-60);
+    ASSERT_TRUE(d.turns.state(uid).wide);
+    const auto points=d.lane.points.size();const auto progress=d.lane.progress;
+    // The provider's next revision: 60 m more.
+    auto longer=arc_turn(10,1,0,150,160);
+    write_lane(file,longer,2);
+    const auto added=d.turns.extend(d.lane,file);
+    EXPECT_EQ(added,longer.size()-xy.size());
+    EXPECT_EQ(d.lane.points.size(),points+added);
+    EXPECT_EQ(d.lane.revision,2);
+    EXPECT_EQ(d.lane.progress,progress);
+    EXPECT_DOUBLE_EQ(d.lane.points.back().x,longer.back()[0]);EXPECT_DOUBLE_EQ(d.lane.points.back().y,longer.back()[1]);
+    EXPECT_EQ(d.turns.splices(),1u);
+    // The same revision again: nothing; the lane revision changed: planned once more (not committed yet).
+    EXPECT_EQ(d.turns.extend(d.lane,file),0u);
+    const auto plans=d.turns.plans();
+    d.drive(1150-59.75,1150-58);
+    EXPECT_EQ(d.turns.plans(),plans+1);
+    EXPECT_TRUE(d.turns.state(uid).wide);
+    // A file of another path does not continue this one: the caller reads the lane anew.
+    write_lane(file,longer,3,8);
+    EXPECT_THROW(d.turns.extend(d.lane,file),std::runtime_error);
+    // Without a splice it is LanePath::extend.
+    write_lane(file,xy,1);
+    LanePath plain(file);
+    write_lane(file,longer,2);
+    jt::Turns idle;
+    EXPECT_EQ(idle.extend(plain,file),longer.size()-xy.size());
+}
+
+TEST(JunctionTurn,FileSourcesAndEvents) {
+    const auto events=nlohmann::json::parse(R"([
+        {"type":"junction","s":281.2,"s_end":309.8,"prefab":"4ba11321f870001","turn_deg":-89.5},
+        {"type":"junction","s":100,"s_end":110},
+        {"type":"junction","s":5,"s_end":2,"prefab":"a"},
+        {"type":"junction","s":"x","s_end":2},
+        {"type":"speed_limit","s":10,"limit_mps":3}])");
+    const auto spans=jt::span_events(events);
+    ASSERT_EQ(spans.size(),2u);                                       // s order; an inverted and a bad span left out
+    EXPECT_DOUBLE_EQ(spans[0].s,100);EXPECT_EQ(spans[0].prefab,"");
+    EXPECT_DOUBLE_EQ(spans[1].s_end,309.8);EXPECT_EQ(spans[1].prefab,"4ba11321f870001");
+    EXPECT_EQ(jt::scene_file("C:/x/follow-lane.json"),"C:/x/follow-lane.scene.json");
+    EXPECT_EQ(jt::scene_file("C:/x.y/follow"),"C:/x.y/follow.scene.json");
+    Dir dir("sources");
+    const auto file=dir.file("follow.json");
+    write_lane(file,arc_turn(10,1),4);
+    jt::SpanSource source;
+    for(int i=0;i<5;++i) ASSERT_EQ(source.spans(file,7).size(),1u);
+    EXPECT_EQ(source.parses(),1u);                                    // once per version
+    EXPECT_TRUE(source.spans(file,19).empty());                       // another path's file
+    write_lane(file,arc_turn(10,1),5,19);                             // the file moved on to path 19
+    EXPECT_EQ(source.spans(file,7).size(),1u);                        // path 7 keeps its spans
+    EXPECT_EQ(source.spans(file,19).size(),1u);
+    EXPECT_EQ(source.parses(),2u);
+    // The scene: parsed once per version; none without a file.
+    jt::SceneSource scene(dir.file("follow.scene.json"));
+    EXPECT_EQ(scene.scene().json,nullptr);
+    std::ofstream(dir.file("follow.scene.json"))<<scene_with({arc_turn(10,1,-4.5)}).dump();
+    const auto first=scene.scene();
+    ASSERT_NE(first.json,nullptr);
+    EXPECT_EQ(scene.scene().version,first.version);
+    EXPECT_EQ(scene.parses(),1u);
+}
+
+TEST(JunctionTurn,OccupantAndPassingTime) {
+    const LanePath lane(arc_turn(10,1),4.5);
+    // The area right of the lane from s 150 to 166, out to 4 m.
+    const std::vector<jt::Area> areas{{150,166,-1,4}};
+    // A car crossing from the right at 5 m/s, about 10 m from the area's outer edge: in it after about 2 s.
+    const std::vector<TrafficObject> crossing{{1,158,-14,pi/2,5,4.5,2}};
+    const auto o=jt::occupant(lane,areas,crossing,5,0,NAN,NAN);
+    ASSERT_TRUE(o);
+    EXPECT_EQ(o->id,1u);EXPECT_GT(o->t,1);EXPECT_LT(o->t,3);
+    EXPECT_FALSE(jt::occupant(lane,areas,crossing,o->t-.3,0,NAN,NAN)); // after the window
+    // Going away, on the left side, or on another level: none.
+    EXPECT_FALSE(jt::occupant(lane,areas,{{2,158,-14,-pi/2,5,4.5,2}},5,0,NAN,NAN));
+    EXPECT_FALSE(jt::occupant(lane,areas,{{3,158,5,0,0,4.5,2}},5,0,NAN,NAN));
+    EXPECT_FALSE(jt::occupant(lane,areas,{{4,158,-3,0,0,4.5,2,9,3}},5,0,0,0));
+    EXPECT_TRUE(jt::occupant(lane,areas,{{5,158,-3,0,0,4.5,2,1.5,3}},5,0,0,0));
+    // An AI trailer moves at its tractor's speed.
+    const std::vector<TrafficObject> combination{{6,158,-40,pi/2,6,6,2.5},{7,158,-50,pi/2,0,13.6,2.5,NAN,NAN,6}};
+    const auto c=jt::occupant(lane,areas,combination,30,0,NAN,NAN);
+    ASSERT_TRUE(c);EXPECT_EQ(c->id,6u);
+    // Passing time: 10 m from standstill at the 2 m/s cap; a faster truck slows to it on 0.45 m/s^2.
+    EXPECT_NEAR(jt::passing_time(10,0,2,0,.45),5,1e-9);
+    EXPECT_LT(jt::passing_time(100,14,3,80,.45),100/3.0);
+    EXPECT_GT(jt::passing_time(100,14,3,80,.45),20/3.0+80/14.0);
+    EXPECT_EQ(jt::passing_time(-1,5,3,0,.45),0);
+}

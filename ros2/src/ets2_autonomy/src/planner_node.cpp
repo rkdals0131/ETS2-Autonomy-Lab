@@ -148,6 +148,10 @@ int main(int argc,char** argv) {
         // yield_traffic_stale_s: the traffic GT older than this is unknown, and a flow the truck would
         // have to check is a yield ("traffic unknown") until fresh traffic says go.
         c.yield_settings.traffic_stale_s=node->declare_parameter("yield_traffic_stale_s",c.yield_settings.traffic_stale_s);
+        // yield_junction_speed_cap: the truck's time through a junction with drive_speed's junction speed cap
+        // (control/junction_speed.hpp), as drive_speed drives it with its junction_speed_cap on (the launcher
+        // sets both with its traffic rules switch); off (default), the curve speed rule alone.
+        c.yield_settings.junction_speed_cap=node->declare_parameter("yield_junction_speed_cap",c.yield_settings.junction_speed_cap);
         for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.traffic_stale_s})
             if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s and yield_traffic_stale_s must be finite and nonnegative");
         // Stop signs (planning/stop_sign.hpp): off, decided and shown only; on, the full stop at the
