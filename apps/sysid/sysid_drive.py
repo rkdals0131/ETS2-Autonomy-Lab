@@ -208,7 +208,8 @@ class Session:
                 "steps": [{"label": s.label, "group": s.group, "seconds": s.seconds} for s in self.steps],
                 "live": {"speed_kmh": (r.get("speed") or 0) * 3.6, "eff_steer": r.get("eff_steer"), "cmd_steer": self.steer,
                          "throttle": self.thr, "brake": self.brk, "armed": r.get("armed"), "gear": r.get("gear"),
-                         "edge_m": edge_distance(pos) if pos else None, "frames": self.seq}}
+                         "edge_m": edge_distance(pos) if pos else None, "frames": self.seq,
+                         "hitch_deg": math.degrees(r["hitch"]) if r.get("hitch") is not None else None}}
         tmp = self.out / "status.json.tmp"
         tmp.write_text(json.dumps(data))
         # The viewer may hold status.json open for a moment; Windows then refuses the replace.
@@ -272,6 +273,11 @@ class Session:
              "focus": game_in_front(self.game_pid), "attempt": self.attempt}
         if self.extra:
             r["x"] = {k: v(k) for k in self.extra}
+            # Hitch angle psi_truck - psi_trailer (rad, left +) while a trailer is connected; the
+            # core also reports a parked trailer's placement, which has no hitch angle.
+            tp = r["x"].get("trailer.0.world.placement")
+            if pl and tp and r["x"].get("trailer.0.connected") is True:
+                r["hitch"] = math.remainder((pl["euler_rotations"][0] - tp["euler_rotations"][0]) * 2 * math.pi, 2 * math.pi)
         drivetrain = (s.get("engine") or {}).get("drivetrain") or {}
         if drivetrain.get("available"):
             r["dt"] = {k: val for k, val in drivetrain.items() if k not in ("available", "phase", "source")}
@@ -612,15 +618,15 @@ def recover(quiet=True, say=lambda *a: print(*a, flush=True)):
                                      focused=lambda: game_in_front(pid), say=say)
 
 
-def open_session(prefix, root=None, name="{prefix}-%Y%m%d-%H%M%S"):
+def open_session(prefix, root=None, name="{prefix}-%Y%m%d-%H%M%S", cls=None):
     """Undo what a killed earlier run left, then a new run directory <root>/<name> (default
-    bridge/recordings/<prefix>-<time>) and its Session."""
+    bridge/recordings/<prefix>-<time>) and its Session (or the subclass `cls`)."""
     if not recover():
         raise SystemExit("console settings left by an earlier run are not restored; measuring with them would be wrong "
                          "(py -3 apps/sysid/game_keys.py --restore)")
     out = (root or ROOT / "bridge" / "recordings") / time.strftime(name.format(prefix=prefix))
     out.mkdir(parents=True)
-    return Session(out)
+    return (cls or Session)(out)
 
 
 def execute(s, finished="all steps finished", view=False, announce=True, focus_first=False, step_lines=False,

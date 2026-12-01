@@ -57,6 +57,8 @@ def render(st):
     info.add_row("steer cmd", fmt(live["cmd_steer"], "+.3f"), "applied", fmt(live["eff_steer"], "+.3f"),
                  "throttle/brake", f"{live['throttle']:.2f} / {live['brake']:.2f}")
     info.add_row("to pad margin", f"{fmt(live['edge_m'], '.0f')} m", "phase", st["phase"], "commands", str(live["frames"]))
+    if live.get("hitch_deg") is not None:  # a connected trailer: psi_truck - psi_trailer
+        info.add_row("hitch", f"{live['hitch_deg']:+.1f} deg", "", "", "", "")
 
     color = {"running": "yellow", "done": "green", "stopped": "red"}.get(state, "cyan")
     head = Text.assemble((f" {state.upper()} ", f"bold black on {color}"), "  ", st["message"])
