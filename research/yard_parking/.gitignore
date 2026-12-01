@@ -1,0 +1,4 @@
+# Build folders, the yard files made from the installed game map (extract), and run outputs.
+build/
+yards/
+out/
