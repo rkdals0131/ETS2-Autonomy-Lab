@@ -38,23 +38,29 @@ ImageRange executable_image() {
 }
 }
 WorldReader::WorldReader(const json& schema):traffic(world::TrafficLayout::from_schema(schema)),
-    semaphores(world::SemaphoreLayout::from_schema(schema)),image(executable_image()) {}
+    semaphores(world::SemaphoreLayout::from_schema(schema)),intent(world::IntentLayout::from_schema(schema)),image(executable_image()) {}
 // vehicle: engine.vehicle (read_vehicle_physics); its world position ranks traffic and semaphores.
 static std::optional<Vec3> ego_position(const json& vehicle) {
     if(!vehicle.is_object() || !vehicle.value("available",false)) return std::nullopt;
     return vehicle.at("pose_physics").at("position_m").get<Vec3>();
 }
-void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture) {
+void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture,uint64_t* intent_ticks) {
     world::capture_traffic(ProcessMemory{},reader.image,reader.traffic,reader.types,capture);
     capture.ego=ego_position(vehicle);
+    // AI intent of the nearest AI vehicles (0.69.0): same frame end, same thread.
+    if(!capture.error.empty()) return;
+    const auto start=qpc_now();
+    reader.intent_reader.capture(ProcessMemory{},reader.image,reader.intent,reader.types,capture);
+    if(intent_ticks) *intent_ticks=qpc_now()-start;
 }
 void capture_semaphores(WorldReader& reader,const json& vehicle,SemaphoreCapture& capture) {
     reader.semaphore_reader.capture(ProcessMemory{},reader.image,reader.semaphores,reader.types,ego_position(vehicle),capture);
 }
 json read_world_traffic(const json& schema) {
     // The pipe thread: a reader of its own (the frame-end reader belongs to the game thread).
+    // No AI intent here: its list walk belongs to the frame end, not to a thread racing the game.
     WorldReader reader(schema);TrafficCapture capture;
-    capture_world_traffic(reader,json(),capture);
+    world::capture_traffic(ProcessMemory{},reader.image,reader.traffic,reader.types,capture);
     return traffic_json(capture);
 }
 

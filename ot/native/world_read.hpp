@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -72,6 +73,11 @@ public:
         uintptr_t vtable{};
         if(!object_pointer(object) || !get(memory,object,vtable) || !image.contains(vtable)) return std::nullopt;
         if(vtable_out) *vtable_out=vtable;
+        return type_of_vtable(memory,image,vtable,slot_offset);
+    }
+    // The same for a vtable already read with the object (no read for the vtable pointer).
+    template<class M> std::optional<uint32_t> type_of_vtable(const M& memory,const ImageRange& image,uintptr_t vtable,uintptr_t slot_offset) {
+        if(!image.contains(vtable)) return std::nullopt;
         for(const auto& e:entries_) if(e.first==vtable) return e.second<0?std::nullopt:std::optional<uint32_t>(uint32_t(e.second));
         uintptr_t getter{};std::array<uint8_t,6> code{};int64_t type=-1;
         if(get(memory,vtable+slot_offset,getter) && image.contains(getter) && get(memory,getter,code) && code[0]==0xB8 && code[5]==0xC3) {
@@ -160,16 +166,39 @@ struct TrafficLayout {
         return l;
     }
 };
+// What the game has planned for one AI vehicle (core 0.69.0, docs/34, AI intent): the lanes and
+// prefab parts ahead (path_items), the turn signal spans and junction conflict slots on them (path
+// rules). Values only, no game pointers: it is built and published from one frame-end read.
+inline constexpr size_t intent_max_segments=8,intent_max_blinkers=4,intent_max_slots=8;
+struct Intent {
+    static constexpr uint8_t road_lane=1,prefab_part=2,left=1,right=2;
+    struct Segment {
+        uint8_t kind=0;float length=nan_f;
+        uint64_t item_uid=0;                    // map prefab of a part; smallest map road uid of a lane's traffic road; 0 unknown
+        int8_t node_in=-1,node_out=-1;          // map node index in that prefab item; -1 inside the prefab or on a road lane
+        int16_t curve_first=-1,curve_last=-1;   // descriptor navigation curves of a part; -1 on a road lane
+        uint64_t node_in_uid=0,node_out_uid=0;  // not read by 0.69.0 (0)
+    };
+    struct Blinker {uint8_t side=0;float start=nan_f,end=nan_f;};  // metres along the path from the start of segment 0; end NaN: open
+    struct Slot {uint8_t segment=0;uint16_t curve=0;};
+    std::array<Segment,intent_max_segments> segments{};uint8_t segment_count=0;
+    std::array<Blinker,intent_max_blinkers> blinkers{};uint8_t blinker_count=0;
+    std::array<Slot,intent_max_slots> slots{};uint8_t slot_count=0;
+    float progress=nan_f;  // metres along segment 0; NaN: the offset is not known
+};
 struct TrafficCapture {
     struct Vehicle {
         uintptr_t id=0;Placement p{};float bounds[6]{};float speed=0,accel=nan_f;
-        uintptr_t towed_by=0;bool trailer=false;Name model,kind;
+        uintptr_t towed_by=0;bool trailer=false,ai=false;Name model,kind;
+        int16_t intent=-1;  // index into intents, -1 without
     };
     std::vector<Vehicle> vehicles;  // each AI vehicle followed by its trailers, then the parked ones
+    std::vector<Intent> intents;    // the nearest AI vehicles' (IntentReader)
     std::optional<Vec3> ego;        // the truck (SCS world): the publish cap keeps the nearest
     std::string error;  // the capture failed (available false)
     Notes notes;        // items or fields dropped (available stays true)
     bool captured=false;
+    uint32_t intent_reads=0;  // guarded reads of the intent walk this frame
 };
 
 template<class M> void capture_parked(const M& memory,const ImageRange& image,const TrafficLayout& L,TypeCache& types,uintptr_t manager,
@@ -177,7 +206,7 @@ template<class M> void capture_parked(const M& memory,const ImageRange& image,co
 // AI vehicles with their trailer chains, then the parked vehicles and trailers.
 template<class M> void capture_traffic(const M& memory,const ImageRange& image,const TrafficLayout& L,TypeCache& types,TrafficCapture& capture) {
     struct Array {uintptr_t vtable,data;uint64_t size,capacity;};
-    capture.vehicles.clear();capture.error.clear();capture.notes.clear();capture.captured=true;
+    capture.vehicles.clear();capture.intents.clear();capture.error.clear();capture.notes.clear();capture.captured=true;capture.intent_reads=0;
     uintptr_t manager{};
     if(!get(memory,image.begin+L.traffic_rva,manager) || !manager) {capture.error="Traffic manager unavailable";return;}
     std::vector<uintptr_t> actors;
@@ -226,6 +255,7 @@ template<class M> void capture_traffic(const M& memory,const ImageRange& image,c
         const auto type=types.type_of(memory,image,actor,L.type_slot);
         if(!type) {capture.notes.add("vehicle type getter not decoded (no name, no trailers)");capture.vehicles.push_back(v);continue;}
         if(*type!=L.vehicle_type) {capture.vehicles.push_back(v);continue;}
+        v.ai=true;
         if(const auto reason=read_name(memory,image,actor+L.id_name,L.name_limit,v.model)) capture.notes.add(reason);
         if(const auto reason=read_name(memory,image,actor+L.type_name,L.name_limit,v.kind)) capture.notes.add(reason);
         capture.vehicles.push_back(v);
@@ -303,6 +333,267 @@ template<class M> void capture_parked(const M& memory,const ImageRange& image,co
     }
 }
 
+// ---- AI intent -------------------------------------------------------------------------------
+// Layout (docs/34, AI intent; schema traffic_intent). The AI vehicle keeps two list_dyn: path
+// items (the game's lane objects ahead: traffic_road_lane / traffic_prefab_part, shared by every
+// vehicle on that lane; item 0 is the one it is on) and path rules (rule objects on those items,
+// in path order, passed ones removed). A prefab part names its map prefab through the traffic
+// prefab's sorted item list (+0x258, index in the part's +0x77) and its descriptor curves and map
+// node indices directly; a road lane names its traffic road, whose +0x250 is the smallest uid of
+// the map roads it joins. Absent or invalid keys -> no intent, error says why.
+inline constexpr size_t intent_publish_limit=48;
+struct IntentLayout {
+    uintptr_t type_slot=8,path_items=0,path_rules=0;
+    uint32_t vehicle_type=1,road_lane_type=0x500000,prefab_part_type=0x600000,traffic_road_type=0x100000,traffic_prefab_type=0x200000;
+    uintptr_t item_length=0x70,item_flags=0x74,item_traffic=0x78,part_curves=0x80;
+    uintptr_t traffic_uid=0x250,traffic_items=0x258;uint32_t road_entry_stride=16,prefab_entry_stride=24,traffic_items_limit=64;
+    uintptr_t map_item_type=0xA,map_item_uid=0x40;uint8_t road_item_type=3,prefab_item_type=4;
+    uintptr_t rule_item=0x18,rule_start=0x20,rule_length=0x28;
+    uint32_t lights_type=0x6000,slot_type=0x10000;uintptr_t lights_side=0x38,slot_curve=0x48;uint32_t side_left=2,side_right=3;
+    std::optional<uintptr_t> progress;  // the distance along path item 0 in the vehicle (no key: not known)
+    uint32_t vehicle_limit=intent_publish_limit,segment_limit=intent_max_segments,rule_limit=64,read_limit=4096,list_limit=4096;
+    static constexpr size_t block_limit=0x100;  // per item / rule / traffic item read
+    bool usable=false;std::string error;
+    static IntentLayout from_schema(const json& schema) {
+        IntentLayout l;
+        if(!schema.contains("traffic_intent")) {l.error="traffic_intent not in schema";return l;}
+        try {
+            const auto& s=schema.at("traffic_intent");
+            l.type_slot=schema.at("traffic_actors").at("type_getter_slot_offset");l.vehicle_type=schema.at("traffic_actors").at("ai_vehicle_type");
+            l.path_items=s.at("path_items_offset");l.path_rules=s.at("path_rules_offset");
+            l.road_lane_type=s.at("road_lane_type");l.prefab_part_type=s.at("prefab_part_type");
+            l.traffic_road_type=s.at("traffic_road_type");l.traffic_prefab_type=s.at("traffic_prefab_type");
+            l.item_length=s.at("item_length_offset");l.item_flags=s.at("item_flags_offset");l.item_traffic=s.at("item_traffic_item_offset");
+            l.part_curves=s.at("part_curves_offset");
+            l.traffic_uid=s.at("traffic_item_uid_offset");l.traffic_items=s.at("traffic_item_map_items_offset");
+            l.road_entry_stride=s.at("road_map_item_stride");l.prefab_entry_stride=s.at("prefab_map_item_stride");
+            l.map_item_type=s.at("map_item_type_offset");l.map_item_uid=s.at("map_item_uid_offset");
+            l.road_item_type=s.at("road_item_type");l.prefab_item_type=s.at("prefab_item_type");
+            l.rule_item=s.at("rule_item_offset");l.rule_start=s.at("rule_start_offset");l.rule_length=s.at("rule_length_offset");
+            l.lights_type=s.at("lights_rule_type");l.lights_side=s.at("lights_side_offset");
+            l.side_left=s.at("lights_side_left");l.side_right=s.at("lights_side_right");
+            l.slot_type=s.at("slot_rule_type");l.slot_curve=s.at("slot_curve_offset");
+            if(s.contains("progress_offset") && !s.at("progress_offset").is_null()) l.progress=s.at("progress_offset").get<uintptr_t>();
+            l.vehicle_limit=std::min<uint32_t>(s.at("vehicle_limit").get<uint32_t>(),uint32_t(intent_publish_limit));
+            l.segment_limit=std::min<uint32_t>(s.at("segment_limit").get<uint32_t>(),uint32_t(intent_max_segments));
+            l.rule_limit=std::min<uint32_t>(s.at("rule_limit").get<uint32_t>(),256);
+            l.read_limit=std::min<uint32_t>(s.at("read_limit").get<uint32_t>(),65536);
+            l.traffic_items_limit=std::min<uint32_t>(s.at("traffic_item_map_items_limit").get<uint32_t>(),256);
+            for(const auto end:{l.item_length+4,l.item_flags+4,l.item_traffic+8,l.rule_item+8,l.rule_start+4,l.rule_length+4,
+                                l.lights_side+4,l.slot_curve+4,l.map_item_type+1,l.map_item_uid+8})
+                if(end>block_limit) throw std::runtime_error("offsets beyond the block read");
+            if(l.traffic_items!=l.traffic_uid+8) throw std::runtime_error("the map item array must follow the traffic item uid");
+            if(l.road_entry_stride<8 || l.road_entry_stride>64 || l.prefab_entry_stride<8 || l.prefab_entry_stride>64) throw std::runtime_error("map item entry stride");
+            if(l.road_lane_type==l.prefab_part_type || l.traffic_road_type==l.traffic_prefab_type) throw std::runtime_error("item types collide");
+            l.usable=true;
+        } catch(const std::exception& e) {l.error=std::string("traffic_intent: ")+e.what();}
+        return l;
+    }
+};
+template<class M> struct CountingMemory {
+    const M& memory;uint32_t& reads;
+    bool read(uintptr_t a,void* o,size_t n) const {++reads;return memory.read(a,o,n);}
+};
+// The list_dyn the AI vehicle keeps (ETS2LA list_dyn_t, Windows): vtable, size, begin, end, two
+// allocators, the empty item; nodes {next, prev, item}.
+struct ListHead {uintptr_t vtable=0;uint64_t size=0;uintptr_t begin=0,end=0,allocator[2]{},empty=0;};
+static_assert(sizeof(ListHead)==0x38);
+struct ListNode {uintptr_t next=0,prev=0,item=0;};
+
+// Reads the intent of the nearest AI vehicles at the frame end (the game's main thread, like
+// the rest of the traffic capture). Items, rules and traffic items are shared by the vehicles on
+// a lane, so each is read once a frame and kept in per-frame tables that are cleared at the
+// next frame (no game pointer survives a frame). Reads per frame: per vehicle 1 list head + 1
+// per path item (node) + 1 list head + 1 per path rule (node); per distinct item 2 (its block,
+// its traffic item's vtable), +1 for a prefab part's curves, +3 for the map uid once per traffic
+// item and map item index; per distinct rule 1, +1 for a turn signal or slot rule; a vtable not
+// yet in the TypeCache 2 more, once. read_limit stops the walk for the farther vehicles.
+class IntentReader {
+public:
+    template<class M> void capture(const M& memory,const ImageRange& image,const IntentLayout& L,TypeCache& types,TrafficCapture& capture) {
+        capture.intents.clear();capture.intent_reads=0;
+        for(auto& v:capture.vehicles) v.intent=-1;
+        if(!L.usable) {capture.notes.add("AI intent not read (traffic_intent missing or invalid in the schema)");return;}
+        const CountingMemory<M> m{memory,capture.intent_reads};
+        items_.clear();rules_.clear();uids_.clear();order_.clear();
+        for(size_t i=0;i<capture.vehicles.size();++i) {
+            const auto& v=capture.vehicles[i];
+            if(!v.ai) continue;
+            double d=double(i);  // capture order without the truck's position
+            if(capture.ego) {const auto w=world_position(v.p);d=std::hypot(w[0]-(*capture.ego)[0],w[1]-(*capture.ego)[1],w[2]-(*capture.ego)[2]);if(!std::isfinite(d)) d=1e12;}
+            order_.push_back({d,i});
+        }
+        const auto count=std::min<size_t>(order_.size(),L.vehicle_limit);
+        std::partial_sort(order_.begin(),order_.begin()+ptrdiff_t(count),order_.end());
+        capture.intents.reserve(count);
+        size_t skipped=0;
+        for(size_t k=0;k<count;++k) {
+            if(capture.intent_reads>=L.read_limit) {skipped=count-k;break;}
+            auto& v=capture.vehicles[order_[k].second];
+            Intent intent;
+            if(!read_vehicle(m,image,L,types,v.id,intent,capture.notes)) continue;
+            v.intent=int16_t(capture.intents.size());
+            capture.intents.push_back(intent);
+        }
+        if(skipped) capture.notes.add("AI intent read budget reached (farther vehicles without intent)");
+    }
+private:
+    struct Item {bool ok=false;const char* reason=nullptr;Intent::Segment segment;};
+    struct Rule {bool ok=false;uint32_t type=0;uintptr_t item=0;float start=nan_f,length=nan_f;uint32_t value=0;};
+    std::unordered_map<uintptr_t,Item> items_;
+    std::unordered_map<uintptr_t,Rule> rules_;
+    std::unordered_map<uintptr_t,uint64_t> uids_;  // (traffic item address + map item index) -> map uid (0: failed)
+    std::vector<std::pair<double,size_t>> order_;
+    std::array<uint8_t,IntentLayout::block_limit> block_{};
+
+    template<class M> bool list_head(const M& m,const ImageRange& image,const IntentLayout& L,uintptr_t at,ListHead& head) {
+        if(!get(m,at,head) || !image.contains(head.vtable) || head.size>L.list_limit || (head.size && !object_pointer(head.begin))) return false;
+        return true;
+    }
+    // The map uid of entry `index` of a traffic item's map item list: the map item's type byte must
+    // be `want`; for a road the entry is the first one and the traffic road's +0x250 (the smallest
+    // uid) is published, checked against it; for a prefab entry 0's uid must equal +0x250.
+    template<class M> uint64_t map_uid(const M& m,const IntentLayout& L,uintptr_t traffic,uint32_t index,bool prefab,Notes& notes) {
+        const auto key=traffic+index;  // traffic items are 8-aligned objects far larger than 256 bytes
+        if(const auto found=uids_.find(key);found!=uids_.end()) return found->second;
+        uint64_t result=0;
+        struct {uint64_t uid;uintptr_t vtable,data;uint64_t size,capacity;} t{};
+        uintptr_t item{};
+        const auto stride=prefab?L.prefab_entry_stride:L.road_entry_stride;
+        if(!get(m,traffic+L.traffic_uid,t)) notes.add("traffic item unreadable (no map uid)");
+        else if(!t.uid || t.size>t.capacity || t.size>L.traffic_items_limit || !t.size || !object_pointer(t.data)) notes.add("traffic item map item list implausible (no map uid)");
+        else if(index>=t.size) notes.add("prefab part map item index outside the list (no map uid)");
+        else if(!get(m,t.data+uintptr_t(index)*stride,item) || !object_pointer(item)) notes.add("map item pointer implausible (no map uid)");
+        else {
+            uint8_t type{};uint64_t uid{};
+            const bool readable=m.read(item,block_.data(),std::max(L.map_item_type+1,L.map_item_uid+8));  // type byte and uid in one read
+            if(readable) {std::memcpy(&type,block_.data()+L.map_item_type,1);std::memcpy(&uid,block_.data()+L.map_item_uid,8);}
+            if(!readable) notes.add("map item unreadable (no map uid)");
+            else if(type!=(prefab?L.prefab_item_type:L.road_item_type)) notes.add("map item type is not the item kind (no map uid)");
+            else if(!uid) notes.add("map item uid 0");
+            else if(prefab && index==0 && uid!=t.uid) notes.add("traffic prefab uid disagrees with its first map item (no map uid)");
+            else if(!prefab && uid<t.uid) notes.add("traffic road uid above its first map road (no map uid)");
+            else result=prefab?uid:t.uid;
+        }
+        uids_.emplace(key,result);
+        return result;
+    }
+    template<class M> const Item& item(const M& m,const ImageRange& image,const IntentLayout& L,TypeCache& types,uintptr_t address,Notes& notes) {
+        if(const auto found=items_.find(address);found!=items_.end()) return found->second;
+        Item it;auto& s=it.segment;
+        // A road lane object is 0x80 bytes (live: lanes 0x80 apart): the curves of a prefab part
+        // (+0x80) are a second read, so a lane at the end of its pool is never read past.
+        const size_t span=std::max({size_t{8},L.item_length+4,L.item_flags+4,L.item_traffic+8});
+        uintptr_t vtable{},traffic{};float length{};uint32_t flags{},curves[2]{};
+        if(!m.read(address,block_.data(),span)) it.reason="path item unreadable";
+        else {
+            std::memcpy(&vtable,block_.data(),8);std::memcpy(&length,block_.data()+L.item_length,4);std::memcpy(&flags,block_.data()+L.item_flags,4);
+            std::memcpy(&traffic,block_.data()+L.item_traffic,8);
+            const auto type=types.type_of_vtable(m,image,vtable,L.type_slot);
+            if(!type) it.reason="path item type getter not decoded";
+            else if(*type!=L.road_lane_type && *type!=L.prefab_part_type) it.reason="path item is not a road lane or prefab part";
+            else if(!std::isfinite(length) || length<=0 || length>100000) it.reason="path item length implausible";
+            else {
+                const bool prefab=*type==L.prefab_part_type;
+                s.kind=prefab?Intent::prefab_part:Intent::road_lane;s.length=length;
+                if(prefab) {
+                    s.node_in=int8_t(int((flags>>16)&15)-1);s.node_out=int8_t(int((flags>>20)&15)-1);
+                    if(!get(m,address+L.part_curves,curves)) notes.add("prefab part curves unreadable");
+                    else if(curves[0]<=4095 && curves[1]<=4095) {s.curve_first=int16_t(curves[0]);s.curve_last=int16_t(curves[1]);}
+                    else notes.add("prefab part curve index implausible");
+                }
+                const auto traffic_type=object_pointer(traffic)?types.type_of(m,image,traffic,L.type_slot):std::nullopt;
+                if(!traffic_type || *traffic_type!=(prefab?L.traffic_prefab_type:L.traffic_road_type)) notes.add("path item traffic item is not its traffic road or prefab (no map uid)");
+                else s.item_uid=map_uid(m,L,traffic,prefab?(flags>>24)&0xFF:0,prefab,notes);
+                it.ok=true;
+            }
+        }
+        return items_.emplace(address,it).first->second;
+    }
+    template<class M> const Rule& rule(const M& m,const ImageRange& image,const IntentLayout& L,TypeCache& types,uintptr_t address) {
+        if(const auto found=rules_.find(address);found!=rules_.end()) return found->second;
+        Rule r;
+        // The fields every rule has, then the one value of the two kinds read (rule objects are
+        // 0x40-0x78 bytes in pools: no read past the smaller ones).
+        const size_t span=std::max({size_t{8},L.rule_item+8,L.rule_start+4,L.rule_length+4});
+        if(m.read(address,block_.data(),span)) {
+            uintptr_t vtable{};std::memcpy(&vtable,block_.data(),8);
+            if(const auto type=types.type_of_vtable(m,image,vtable,L.type_slot)) {
+                r.type=*type;r.ok=true;
+                std::memcpy(&r.item,block_.data()+L.rule_item,8);std::memcpy(&r.start,block_.data()+L.rule_start,4);std::memcpy(&r.length,block_.data()+L.rule_length,4);
+                if(r.type==L.lights_type) r.ok=get(m,address+L.lights_side,r.value);
+                else if(r.type==L.slot_type) r.ok=get(m,address+L.slot_curve,r.value);
+            }
+        }
+        return rules_.emplace(address,r).first->second;
+    }
+    template<class M> bool read_vehicle(const M& m,const ImageRange& image,const IntentLayout& L,TypeCache& types,uintptr_t vehicle,Intent& out,Notes& notes) {
+        ListHead head{};
+        if(!list_head(m,image,L,vehicle+L.path_items,head)) {notes.add("AI path item list implausible (no intent)");return false;}
+        std::array<uintptr_t,intent_max_segments> addresses{};std::array<double,intent_max_segments> starts{};
+        double start=0;uintptr_t node=head.begin;
+        for(uint64_t i=0;i<head.size && out.segment_count<L.segment_limit;++i) {
+            ListNode n{};
+            if(!object_pointer(node) || !get(m,node,n)) {notes.add("AI path item list node unreadable (path cut)");break;}
+            if(n.item==head.empty) break;
+            if(!object_pointer(n.item)) {notes.add("AI path item pointer implausible (path cut)");break;}
+            const auto& it=item(m,image,L,types,n.item,notes);
+            if(!it.ok) {notes.add(it.reason);break;}
+            addresses[out.segment_count]=n.item;starts[out.segment_count]=start;
+            out.segments[out.segment_count++]=it.segment;start+=it.segment.length;
+            node=n.next;
+        }
+        if(L.progress) {
+            float p{};
+            if(get(m,vehicle+*L.progress,p) && std::isfinite(p) && p>=0 && (!out.segment_count || p<=out.segments[0].length+1)) out.progress=p;
+            else notes.add("AI path progress implausible");
+        }
+        if(!out.segment_count) return true;  // a vehicle without a path (parked in traffic, despawning): published without segments
+        if(!list_head(m,image,L,vehicle+L.path_rules,head)) {notes.add("AI path rule list implausible (no blinkers or slots)");return true;}
+        node=head.begin;
+        for(uint64_t i=0;i<head.size && i<L.rule_limit;++i) {
+            ListNode n{};
+            if(!object_pointer(node) || !get(m,node,n)) {notes.add("AI path rule list node unreadable (rules cut)");break;}
+            if(n.item==head.empty) break;
+            node=n.next;
+            if(!object_pointer(n.item)) {notes.add("AI path rule pointer implausible (skipped)");continue;}
+            const auto& r=rule(m,image,L,types,n.item);
+            if(!r.ok) {notes.add("AI path rule type getter not decoded (skipped)");continue;}
+            // Rules come in path order: the first one past the published segments ends the walk.
+            size_t segment=out.segment_count;
+            for(size_t j=0;j<out.segment_count;++j) if(addresses[j]==r.item) {segment=j;break;}
+            if(segment==out.segment_count) break;
+            if(r.type==L.lights_type) {
+                if(r.value!=L.side_left && r.value!=L.side_right) {notes.add("AI turn signal side unknown (skipped)");continue;}
+                if(!std::isfinite(r.start) || r.start<0 || r.start>100000 || std::isnan(r.length) || r.length<0) {notes.add("AI turn signal span implausible (skipped)");continue;}
+                if(out.blinker_count>=intent_max_blinkers) {notes.add("AI turn signal spans over the limit (cut)");continue;}
+                auto& b=out.blinkers[out.blinker_count++];
+                b.side=r.value==L.side_left?Intent::left:Intent::right;b.start=float(starts[segment]+r.start);
+                b.end=r.length<=100000?float(starts[segment]+r.start+r.length):nan_f;  // FLT_MAX: open end
+            } else if(r.type==L.slot_type) {
+                if(out.segments[segment].kind!=Intent::prefab_part) continue;
+                if(r.value>4095) {notes.add("AI intersection slot curve implausible (skipped)");continue;}
+                if(out.slot_count>=intent_max_slots) {notes.add("AI intersection slots over the limit (cut)");continue;}
+                out.slots[out.slot_count++]={uint8_t(segment),uint16_t(r.value)};
+            }
+        }
+        return true;
+    }
+};
+
+inline json intent_json(const Intent& in) {
+    json segments=json::array(),blinkers=json::array(),slots=json::array();
+    for(size_t i=0;i<in.segment_count;++i) {
+        const auto& s=in.segments[i];
+        json row={int(s.kind),round_to(s.length,1e3),s.item_uid,int(s.node_in),int(s.node_out),int(s.curve_first),int(s.curve_last)};
+        if(s.node_in_uid || s.node_out_uid) {row.push_back(s.node_in_uid);row.push_back(s.node_out_uid);}
+        segments.push_back(std::move(row));
+    }
+    for(size_t i=0;i<in.blinker_count;++i) {const auto& b=in.blinkers[i];blinkers.push_back({int(b.side),round_to(b.start,1e3),number_or_null(b.end,1e3)});}
+    for(size_t i=0;i<in.slot_count;++i) slots.push_back({int(in.slots[i].segment),int(in.slots[i].curve)});
+    return {{"progress_m",number_or_null(in.progress,1e3)},{"segments",std::move(segments)},{"blinkers",std::move(blinkers)},{"slots",std::move(slots)}};
+}
+
 // Traffic entries published per frame; the arithmetic is at the state slot budget below.
 inline constexpr size_t traffic_publish_limit=256;
 // limit: entries published, nearest combination first: a vehicle
@@ -334,6 +625,8 @@ inline json traffic_json(const TrafficCapture& capture,size_t limit=traffic_publ
                 {"speed_mps",round_to(v.speed,1e3)},{"length_m",round_to(b[5]-b[2],1e3)},{"width_m",round_to(b[3]-b[0],1e3)},
                 {"z",round_to(pose->z,1e3)},{"height_m",round_to(b[4]-b[1],1e3)},{"accel_mps2",number_or_null(v.accel,1e3)},
                 {"towed_by",v.towed_by},{"model",std::string(v.model.view())},{"kind",std::string(v.kind.view())}});
+            // AI intent (0.69.0): only the nearest AI vehicles carry it (intent_publish_limit).
+            if(v.intent>=0 && size_t(v.intent)<capture.intents.size()) list.back()["path"]=intent_json(capture.intents[size_t(v.intent)]);
         }
     }
     std::string error=capture.error;
@@ -548,20 +841,24 @@ inline json semaphores_json(const SemaphoreCapture& capture) {
 // are built, nearest to the truck first, so a crowded scene stays inside by construction:
 //   traffic     traffic_publish_limit 256 x max_traffic_entry_bytes 512  = 131,072
 //   semaphores  max_semaphores 64         x max_semaphore_bytes 384      =  24,576
+//   intent      intent_publish_limit 48   x max_intent_bytes 1,024       =  49,152 (0.69.0: the
+//               "path" of the nearest AI vehicles, 8 segments with room for both node uids,
+//               4 turn signal spans, 8 slots)
 //   base        SDK, wheels, drive, ego, drivetrain, mirrors: measured 21,100 (10 truck and
 //               8 trailer wheels, 7 mirrors), plus the gameplay event window (0.67.0, at most
 //               game_events.hpp kWindowBytes 16,384); 0.68.0's wear, lamp, job and map channels
 //               and nine more trailers all present: 29,452 in world_read_test (21,215 with the
-//               0.67.0 schema); allowed max_base_state_bytes = 106,496
+//               0.67.0 schema); allowed max_base_state_bytes = 57,344 (106,496 before 0.69.0)
 //   total                                                                  262,144
 // tests/world_read_test.cpp builds the widest entries the caps allow (20-digit ids, every number
-// at its widest, 63-character names of characters JSON escapes) - 496 and 338 bytes - and checks
-// the maxima and the whole worst case (169,916 bytes) against the slot. A realistic rounded
-// entry is about 220 bytes. Parked entries (0.66.0) share the 256 cap and have the same keys
+// at its widest, 63-character names of characters JSON escapes) - 496 and 338 bytes, a widest
+// path of 980 bytes - and checks the maxima and the whole worst case (178,268 bytes without
+// paths, 225,308 with 48 widest paths, 0.69.0) against the slot. A realistic rounded entry is
+// about 220 bytes, a live-like path about 300. Parked entries (0.66.0) share the 256 cap and have the same keys
 // with an empty model and a 14-character kind, so they are narrower than the widest AI entry
 // (the test prints both). fit_state is the one-shot fallback should the arithmetic be wrong.
-inline constexpr size_t max_traffic_entry_bytes=512,max_semaphores=64,max_semaphore_bytes=384,max_base_state_bytes=106496;
-static_assert(traffic_publish_limit*max_traffic_entry_bytes+max_semaphores*max_semaphore_bytes+max_base_state_bytes<=262144);
+inline constexpr size_t max_traffic_entry_bytes=512,max_semaphores=64,max_semaphore_bytes=384,max_intent_bytes=1024,max_base_state_bytes=57344;
+static_assert(traffic_publish_limit*max_traffic_entry_bytes+max_semaphores*max_semaphore_bytes+intent_publish_limit*max_intent_bytes+max_base_state_bytes<=262144);
 struct FitResult {std::string text;bool fallback=false;};
 inline void append_error(json& section,const std::string& text) {
     const auto old=section.value("error",std::string{});

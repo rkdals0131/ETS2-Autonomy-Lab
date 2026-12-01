@@ -75,6 +75,61 @@ Wheels wheels(const json& map,const std::function<V(V)>& to_ros) {
     }
     return w;
 }
+// The AI intent of the core's traffic entries (core 0.69.0, "path"), flattened as TrafficState
+// 0.8.0 keeps it: per entry the first index and the count into the segment, turn signal and slot
+// arrays. An entry without a path, or with one this relay cannot read, gets counts 0; a row of
+// the wrong shape is left out, the rest of the entry stays.
+struct Intent {
+    static constexpr float nan_f=std::numeric_limits<float>::quiet_NaN();
+    std::vector<uint32_t> path_first,blinker_first,slot_first;
+    std::vector<uint8_t> path_count,blinker_count,slot_count;
+    std::vector<float> progress,length,start,end;
+    std::vector<uint8_t> kind,side,slot_segment;
+    std::vector<uint64_t> item_uid,node_in_uid,node_out_uid;
+    std::vector<int8_t> node_in,node_out;
+    std::vector<int16_t> curve_first,curve_last;
+    std::vector<uint16_t> slot_curve;
+    static float number(const json& v) {return v.is_number()?v.get<float>():nan_f;}
+    static bool unsigned_value(const json& v) {return v.is_number_unsigned() || (v.is_number_integer() && v.get<int64_t>()>=0);}
+    static bool small(const json& v,int64_t low,int64_t high) {return v.is_number_integer() && v.get<int64_t>()>=low && v.get<int64_t>()<=high;}
+    static const json* list(const json& path,const char* key) {const auto f=path.find(key);return f!=path.end() && f->is_array()?&*f:nullptr;}
+    void add(const json& actor) {
+        path_first.push_back(uint32_t(kind.size()));blinker_first.push_back(uint32_t(side.size()));slot_first.push_back(uint32_t(slot_segment.size()));
+        uint8_t segments=0,blinkers=0,slots=0;float travelled=nan_f;
+        const auto found=actor.find("path");
+        if(found!=actor.end() && found->is_object()) {
+            const auto& path=*found;
+            if(const auto p=path.find("progress_m");p!=path.end()) travelled=number(*p);
+            if(const auto* rows=list(path,"segments")) for(const auto& r:*rows) {
+                // kind, length, item uid, node in, node out, first curve, last curve[, node in uid, node out uid]
+                if(segments==255 || !r.is_array() || (r.size()!=7 && r.size()!=9) || !small(r[0],0,255) || !unsigned_value(r[2]) ||
+                   !small(r[3],-128,127) || !small(r[4],-128,127) || !small(r[5],-32768,32767) || !small(r[6],-32768,32767) ||
+                   (r.size()==9 && (!unsigned_value(r[7]) || !unsigned_value(r[8])))) continue;
+                kind.push_back(r[0].get<uint8_t>());length.push_back(number(r[1]));item_uid.push_back(r[2].get<uint64_t>());
+                node_in.push_back(r[3].get<int8_t>());node_out.push_back(r[4].get<int8_t>());
+                curve_first.push_back(r[5].get<int16_t>());curve_last.push_back(r[6].get<int16_t>());
+                node_in_uid.push_back(r.size()==9?r[7].get<uint64_t>():0);node_out_uid.push_back(r.size()==9?r[8].get<uint64_t>():0);
+                ++segments;
+            }
+            if(const auto* rows=list(path,"blinkers")) for(const auto& r:*rows) {
+                if(blinkers==255 || !r.is_array() || r.size()!=3 || !small(r[0],0,255)) continue;
+                side.push_back(r[0].get<uint8_t>());start.push_back(number(r[1]));end.push_back(number(r[2]));++blinkers;
+            }
+            if(const auto* rows=list(path,"slots")) for(const auto& r:*rows) {
+                if(slots==255 || !r.is_array() || r.size()!=2 || !small(r[0],0,255) || !small(r[1],0,65535)) continue;
+                slot_segment.push_back(r[0].get<uint8_t>());slot_curve.push_back(r[1].get<uint16_t>());++slots;
+            }
+        }
+        path_count.push_back(segments);blinker_count.push_back(blinkers);slot_count.push_back(slots);progress.push_back(travelled);
+    }
+    // CDR bytes beyond the entries' other fields: 21 sequence lengths with alignment, then per
+    // entry 3 x 4 + 3 + 4, per segment 1 + 4 + 8 + 2 + 16 + 4, per span 1 + 8, per slot 3 (rounded up).
+    size_t bytes() const {return 21*12+path_first.size()*24+kind.size()*40+side.size()*12+slot_segment.size()*4;}
+    void write(Cdr& c) const {
+        c<<path_first<<path_count<<progress<<kind<<length<<item_uid<<node_in<<node_out<<node_in_uid<<node_out_uid<<curve_first<<curve_last;
+        c<<blinker_first<<blinker_count<<side<<start<<end<<slot_first<<slot_count<<slot_segment<<slot_curve;
+    }
+};
 }
 void add_sensor_configuration(Packet& packet,const json& configuration) {
     const auto text=configuration.dump();
@@ -431,6 +486,9 @@ Packet state_messages(const json& state,const std::string& session,const V& base
     if(state.contains("engine") && state["engine"].contains("traffic")) {
         const auto& traffic=state["engine"]["traffic"];
         std::vector<uint64_t> ids,towed_by;std::array<std::vector<double>,9> values;std::vector<std::string> model,kind;
+        // AI intent (core 0.69.0, ets2_msgs 0.8.0): per entry the first index and count into the
+        // flat segment, turn signal and slot arrays; entries without a "path" get count 0.
+        Intent intent;
         size_t text=0;
         if(traffic.at("available").get<bool>()) for(const auto& actor:traffic.at("vehicles")) {
             ids.push_back(actor.at("id").get<uint64_t>());int i=0;
@@ -440,12 +498,14 @@ Packet state_messages(const json& state,const std::string& session,const V& base
             towed_by.push_back(actor.value("towed_by",uint64_t{0}));
             model.push_back(actor.value("model",std::string{}));kind.push_back(actor.value("kind",std::string{}));
             text+=model.back().size()+kind.back().size();
+            intent.add(actor);
         }
         const auto error=traffic.value("error",std::string{});
-        append_cdr(packet,"/ets2/ground_truth/traffic",512+error.size()+text+ids.size()*120,[&](Cdr& c){
+        append_cdr(packet,"/ets2/ground_truth/traffic",640+error.size()+text+ids.size()*136+intent.bytes(),[&](Cdr& c){
             header(c,us,"world");c<<state.at("frame_id").get<uint64_t>()<<traffic.at("available").get<bool>()<<error;
             c<<ids;for(size_t i=0;i<8;++i) c<<values[i];
             c<<values[8]<<towed_by<<model<<kind;
+            intent.write(c);
         });
     }
     if(state.contains("engine") && state["engine"].contains("semaphores")) {

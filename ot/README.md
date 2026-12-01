@@ -212,3 +212,32 @@ loader 0.50.0과 core 0.68.0은 빌드와 게임 없는 시험만 마쳤고 게�
 **설치(게임을 껐다 켤 때).** 게임을 정상 종료한 뒤 `dist/ot_loader.dll`을 `bin/win_x64/plugins/`에, `dist/ot_core.dll`을 `plugins/ot_runtime/`에 넣고 게임을 다시 켭니다. 릴레이와 스택(`ros2/install`)은 `ets2_msgs` 0.7.0으로 함께 다시 빌드합니다. 이전 파일은 `dist/backups/`(`ot_loader-0.49.0.dll`, `ot_core-0.67.0.dll`과 pdb, `ot_schema-0.67.0.json`)에 있습니다. core만 0.68.0으로 먼저 바꿀 수도 있습니다(게임을 켠 채 위 "상태·패닉·DLL 교체"의 `loader unload` → 교체 → `loader load`. 그러면 loader 0.49.0 + core 0.68.0 조합이라 입력 20개는 없음).
 
 **게임에서 아직 확인하지 않은 것(△).** 새 채널 값(특히 마모가 충돌 때 오르는지, 램프·비상등, `local.scale`), 연결하지 않은 트레일러에서 `trailer.0.world.placement`가 나오는지와 그 값, `trailer.1`–`trailer.9`가 더블 트레일러에서 나오는지, 각 입력이 100 ms 누르기로 듣는지(특히 `attach`, `engine`, `horn`), 변속 방식에 따라 어느 변속 mix가 드는지.
+
+## AI 차량의 의도 (core 0.69.0, ets2_msgs 0.8.0)
+
+core 0.69.0은 빌드와 게임 없는 시험만 마쳤고 게임에는 아직 넣지 않았습니다(P4-2, [docs/34](../docs/34_game_traffic_state.md), [docs/41](../docs/41_gt_inventory.md) E4·E5). loader는 0.50.1 그대로입니다. 이전 core는 `dist/backups/ot_core-0.68.0.dll`(pdb, `ot_schema-0.68.0.json`)에 있습니다.
+
+**무엇을 내는지.** 교통 GT(`engine.traffic`)의 AI 차량 가운데 트럭에서 가까운 48대에 `path`가 붙습니다. 릴레이는 이것을 `TrafficState`의 평평한 배열로 넘깁니다(칸 설명은 `ros2/src/ets2_msgs/msg/TrafficState.msg`).
+
+- 앞 구간 최대 8개: 종류(1 도로 차로, 2 prefab 부분), 길이, 지도 item uid, 들어오고 나가는 지도 node 번호, prefab 서술자의 첫·끝 곡선 번호. 구간 0은 차가 지금 있는 구간입니다.
+- 깜빡이 구간 최대 4개: 쪽(1 왼쪽, 2 오른쪽), 구간 0의 시작에서 잰 시작·끝 거리(끝이 열려 있으면 null).
+- 교차로 충돌 칸 최대 8개: 구간 번호와 교차 레코드의 서술자 곡선 번호. provider의 `conflict` event에 나오는 `others[].curve`와 같은 번호입니다.
+- 구간 0에서의 진행 거리는 null입니다. 1.62.3.3에서 읽을 자리를 아직 모릅니다(스키마에 `progress_offset`이 생기면 읽습니다).
+- node uid 칸은 0입니다. 지도 uid와 node 번호로 provider 지도에서 찾습니다(메모리에서 읽는 길은 다음 프로브 덤프로 찾음).
+
+**읽는 방법.** 오프셋은 `schema/1.62.3.3/fields.json`의 `traffic_intent`에 있고 근거도 거기에 적었습니다. 차량의 `path_items`(+0xF0)·`path_rules`(+0x198) 목록을 따라가며, 차로 객체·규칙 객체·교통 item은 한 프레임 안에서 한 번만 읽습니다(같은 차로의 차들이 같은 객체를 씀). 게임 포인터는 프레임을 넘겨 기억하지 않습니다. 값 검사에 걸리면 그 구간이나 칸만 빠지고 이유가 교통 `error`에 남습니다. 실행 파일 SHA 게이트는 전과 같습니다.
+
+**메인 스레드 비용과 조절.** 읽기는 다른 교통 GT처럼 SDK 프레임 끝(게임 메인 스레드)에서 합니다. 프레임마다 읽기 횟수가 `read_limit`(4,096)에 닿으면 남은 먼 차는 의도 없이 냅니다. `ot.cmd sdk_timing`의 `intent`(QPC 틱)·`intent_reads_last_frame`·`intent_vehicles_last_frame`으로 잽니다. 설치된 `ot_config.json`에 `"traffic_intent_vehicles": N`(0이면 끔, 없으면 스키마의 48)을 넣고 `ot.cmd reload_permissions`(Tier 0으로 돌아감)나 `loader reload`로 바꿀 수 있습니다.
+
+**상태 크기.** `OT_State`는 ABI 2·칸 262,144바이트 그대로입니다. 예산은 교통 256 × 512 + 신호 64 × 384 + 의도 48 × 1,024 + 나머지 57,344(전에는 106,496, 잰 최댓값 29,452)입니다. 게임 없는 시험(`ot_world_read`)의 값:
+
+| 상태 | 바이트 |
+|---|---|
+| 차량 150 + 트레일러 30 + 신호 64, 의도 없음(0.68.0과 같음) | 87,830 |
+| 같은 장면, 가까운 48대에 실측 같은 경로(구간 5, 깜빡이 1, 칸 2) | 101,990 |
+| 상한 최악(가장 넓은 항목 256, 가장 넓은 경로 48, 신호 64), 0.68.0 | 178,268 |
+| 상한 최악, 0.69.0 | 225,308 |
+
+**호환.** 예전 릴레이 + core 0.69.0: `path`를 무시합니다(ABI 그대로). 새 릴레이 + 예전 core: 의도 배열의 개수가 모두 0입니다. 스택(`ros2/install`)과 릴레이는 `ets2_msgs` 0.8.0으로 함께 다시 빌드합니다.
+
+**설치(게임을 켠 채).** 위 "상태·패닉·DLL 교체"의 `loader unload` → `dist/ot_core.dll` 교체 → `loader load`. 스키마는 DLL 안에 들어 있습니다.

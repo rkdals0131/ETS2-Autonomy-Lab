@@ -348,5 +348,145 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(json.dumps(self.result, allow_nan=False))
 
 
+# ---- AI intent decode (docs/34, core 0.69.0) -------------------------------------------------------
+PREFAB_UID, NODE_UIDS = 0x0530B9F278C80001, (0x0530B9F221480000, 0x0521207FD3280002)
+# build() places the vehicle at local (3, 1, 4) in cell (10, -20): SCS world (5123, 1, -10236),
+# ROS (5123, 10236). The prefab part runs 5 m east from ROS (5121, 10236).
+X0, Y0 = 5120.0, 10236.0
+
+
+def intent_world():
+    """build() plus one prefab part on the vehicle's path: its traffic prefab (kdop, +0x250 uid,
+    +0x258 map item list), the map prefab item with a node pointer array, and a float at vehicle
+    +0x1A0 equal to its distance along the part (2.0 m)."""
+    m, at = build()
+    vt_part, vt_tprefab = m.vtable(0x600000), m.vtable(0x200000)
+    nodes = []
+    for uid, x in zip(NODE_UIDS, (X0 + 6.0, X0 + 1.0)):
+        node = m.alloc(0x38)
+        m.write(node, struct.pack("<3i", int(x * 256), 256, int(-Y0 * 256)))
+        m.q(node + wp.LAYOUT["node_back_item"], at["prefab"])
+        m.q(node + wp.LAYOUT["node_uid"], uid)
+        nodes.append(node)
+    item = m.alloc(0x200)
+    m.q(item, at["vt_plain"])
+    m.write(item + wp.LAYOUT["kdop_item_type"], b"\x04")
+    m.q(item + wp.LAYOUT["kdop_item_uid"], PREFAB_UID)
+    pointers = m.alloc(16)
+    m.write(pointers, struct.pack("<2Q", *nodes))
+    m.write(item + 0x108, struct.pack("<3Q", pointers, 2, 4))  # an array {data, size, capacity} of node pointers
+    tprefab = m.alloc(0x2E0)
+    m.q(tprefab, vt_tprefab)
+    m.f(tprefab + 0x38, X0, 0.0, -Y0 - 1, 0.0, 0.0, X0 + 7, 2.0, -Y0 + 1, 0.0, 0.0)  # kdop min x, y, z, .. / max
+    entries = m.alloc(24)
+    m.q(entries, item)
+    m.write(tprefab + wp.LAYOUT["traffic_item_uid"], struct.pack("<5Q", PREFAB_UID, ARRAY_VT, entries, 1, 2))
+    part = m.alloc(0x100)
+    m.q(part, vt_part)
+    m.f(part + 0x70, 5.0)
+    m.u32(part + 0x74, 2 << 16 | 0xC000)  # enters at map node 1, stays inside, map item 0
+    m.q(part + 0x78, tprefab)
+    m.write(part + 0x80, struct.pack("<2I", 4, 4))
+    m.listing(at["vehicle"] + H["active_actor_path_items"], [part])
+    m.f(at["vehicle"] + 0x1A0, 2.0)
+    at.update(part=part, tprefab=tprefab, map_item=item, nodes=nodes)
+    return m, at
+
+
+def intent_map():
+    """A provider --dump-junction JSON for intent_world(): map node 1 at ROS (X0 + 1, Y0), map node 0
+    at (X0 + 6, Y0); curve 4 runs from descriptor node 0 (map node 1) 5 m east."""
+    curves = [{"curve": i, "from_node": None, "to_node": None, "length_m": 1.0, "next": [], "points": [[0, 0], [1, 0]]} for i in range(4)]
+    curves.append({"curve": 4, "from_node": 0, "to_node": None, "length_m": 5.0, "next": [],
+                   "points": [[X0 + 1.0 + k, Y0] for k in range(6)]})
+    return {"prefabs": [{"uid": f"{PREFAB_UID:x}", "curves": curves,
+                         "nodes": [{"node": 0, "map_index": 1, "uid": f"{NODE_UIDS[1]:x}", "ros": [X0 + 1.0, Y0]},
+                                   {"node": 1, "map_index": 0, "uid": f"{NODE_UIDS[0]:x}", "ros": [X0 + 6.0, Y0]}]}]}
+
+
+ARRAY_VT = BASE + 0x100  # test_world_probe's collection vtable
+
+
+class IntentDecodeTest(unittest.TestCase):
+    def test_decode_path_item(self):
+        raw = bytearray(0x90)
+        struct.pack_into("<fI", raw, 0x70, 21.159, 0x01_43_C1_00 | 0x200)
+        struct.pack_into("<2I", raw, 0x80, 17, 19)
+        d = wp.decode_path_item(bytes(raw), 0x600000)
+        self.assertEqual((d["kind"], d["node_in"], d["node_out"], d["map_item_index"], d["curve_first"], d["curve_last"]),
+                         ("prefab_part", 2, 3, 1, 17, 19))
+        self.assertTrue(d["border_in"] and d["border_out"])
+        struct.pack_into("<I", raw, 0x74, 0x1C00)
+        d = wp.decode_path_item(bytes(raw[:0x80]), 0x500000)
+        self.assertEqual((d["kind"], d["lane"], d["flag_400"], d["flag_800"]), ("road_lane", 2, True, True))
+        self.assertIn("error", wp.decode_path_item(b"\0" * 0x20, 0x500000))
+
+    def test_paths_dump_decodes_the_part_and_its_map_item(self):
+        m, at = intent_world()
+        doc = wp.Probe(m, H).paths(12)
+        v = next(x for x in doc["vehicles"] if x["address"] == hex(at["vehicle"]))
+        part = v["path_items"]["entries"][0]
+        self.assertEqual({k: part["decoded"][k] for k in ("kind", "node_in", "node_out", "map_item_index", "curve_first", "curve_last")},
+                         {"kind": "prefab_part", "node_in": 1, "node_out": -1, "map_item_index": 0, "curve_first": 4, "curve_last": 4})
+        traffic = doc["traffic_items"][hex(at["tprefab"])]
+        self.assertEqual(len(traffic["full_hex"]), 0x2E0 * 2)
+        decoded = traffic["decoded"]
+        self.assertEqual(decoded["uid"], f"{PREFAB_UID:016x}")
+        self.assertEqual((decoded["map_items"][0]["uid"], decoded["map_items"][0]["item_type_name"]), (f"{PREFAB_UID:016x}", "prefab"))
+        like = decoded["map_items"][0]["node_like"]
+        self.assertEqual([(n["off"], n.get("array_index"), n["uid"]) for n in like],
+                         [(hex(0x108), 0, f"{NODE_UIDS[0]:016x}"), (hex(0x108), 1, f"{NODE_UIDS[1]:016x}")])
+        self.assertEqual(len(v["object_hex"]), 0x600 * 2)
+        self.assertEqual(v["intent"], [["prefab_part", 5.0, f"{PREFAB_UID:016x}", 1, -1, 4, 4]])
+        self.assertTrue(json.dumps(doc, allow_nan=False))
+
+    def test_check_parts_against_the_map(self):
+        m, at = intent_world()
+        doc = json.loads(json.dumps(wp.Probe(m, H).paths(12)))
+        doc["metadata"] = {"module_base": hex(BASE)}
+        # check_parts tells kinds by the 1.62.3.3 vtable RVAs; the fake image puts vtables elsewhere.
+        for v in doc["vehicles"]:
+            for e in v["path_items"]["entries"]:
+                if e["address"] == hex(at["part"]):
+                    e["hex"] = struct.pack("<Q", BASE + ai.PREFAB_PART_RVA).hex() + e["hex"][16:]
+        result = ai.check_parts(doc, intent_map())
+        self.assertEqual({k: result["counts"][k] for k in ("prefab_parts", "matched", "no_match")}, {"prefab_parts": 1, "matched": 1, "no_match": 0})
+        self.assertEqual({k: result["map_uid"][k] for k in ("parts_with_decoded_traffic_item", "core_uid_equals_map_prefab", "traffic_uid_is_first_map_item")},
+                         {"parts_with_decoded_traffic_item": 1, "core_uid_equals_map_prefab": 1, "traffic_uid_is_first_map_item": 1})
+        self.assertEqual(result["node_uid_words"]["0x108[0]"], {"node_of_prefab": 1, "same_map_index": 1, "seen": 1})
+        self.assertEqual(result["node_uid_words"]["0x108[1]"]["same_map_index"], 1)
+        progress = [c for c in result["progress"]["candidates"] if c["reading"] == "progress"]
+        self.assertIn(hex(0x1A0), [c["offset"] for c in progress])
+        self.assertEqual(result["progress"]["vehicles_on_a_matched_part"], 1)
+
+
+class ExitCheckTest(unittest.TestCase):
+    P = 0x0530B9F278C80001
+
+    def seg(self, kind, node_in=-1, node_out=-1, last=-1, uid=None):
+        return (kind, 10.0, self.P if uid is None else uid, node_in, node_out, last, last)
+
+    def test_exit_prediction(self):
+        lane, entry, out2 = self.seg(1, uid=5), self.seg(2, 0), self.seg(2, -1, 2, 9)
+        self.assertEqual(ai.exit_prediction([lane, entry, out2, lane]), (2, self.P, 2, 9))
+        self.assertIsNone(ai.exit_prediction([lane, entry]))
+        # an exit into another map prefab of the same junction is not the exit from the junction
+        self.assertEqual(ai.exit_prediction([entry, self.seg(2, -1, 1, 3), self.seg(2, 0, 2, 9, uid=7), lane])[1:], (7, 2, 9))
+
+    def test_tracks_came_true_or_not(self):
+        lane, entry, out2, out3 = self.seg(1, uid=5), self.seg(2, 0), self.seg(2, -1, 2, 9), self.seg(2, -1, 3, 11)
+        frames = [(0.0, {7: (0.0, 0.0, [lane, entry, out2, lane]), 8: (0.0, 5.0, [lane, entry, out2, lane]), 9: (50, 50, [lane, entry, out2, lane])}),
+                  (1.0, {7: (4.0, 0.0, [entry, out2, lane]), 8: (2.0, 6.0, [entry, out3, lane])}),
+                  (2.0, {7: (9.0, 0.0, [out2, lane]), 8: (0.5, 9.0, [out3, lane])})]
+        nodes = {(self.P, 2): (10.0, 0.0), (self.P, 3): (0.0, 10.0)}
+        result = ai.check_exit_tracks(frames, nodes)
+        self.assertEqual({k: result[k] for k in ("predictions", "came_true", "other_exit", "unknown", "reached", "other_node", "not_reached")},
+                         {"predictions": 4, "came_true": 2, "other_exit": 1, "unknown": 1, "reached": 2, "other_node": 1, "not_reached": 1})
+        # Vehicle 8 changed its plan at t=1: the t=0 prediction (node 2) missed, the new one (node 3)
+        # came true; vehicle 9 left the published set.
+        self.assertEqual(sorted((e["vehicle"], e["game_state"], e["position"]) for e in result["examples"]),
+                         [(8, "other_exit", "other_node"), (9, "unknown", "not_reached")])
+
+
 if __name__ == "__main__":
     unittest.main()

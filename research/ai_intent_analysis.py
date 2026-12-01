@@ -25,17 +25,38 @@ Scores (phi coefficient = Pearson correlation of two binary series, over samples
                 before a turn starts the feature is already on), toggle rate while on, vehicles.
   brake light   phi(feature, brake label), also held 0.3 s.
 Ranked by score, then by the number of vehicles the feature was seen on with its label.
+
+Two checks of the AI intent (docs/34, core 0.69.0) against the provider's map:
+
+  py -3 research/ai_intent_analysis.py --check-parts research/live/<day>-world-probe/paths-HHMMSS.json
+        --map <provider --dump-junction-near JSON around the dump's truck position>
+    Prefab parts of a `world_probe.py --once --paths` dump: the map prefabs inside the part's traffic
+    prefab kdop whose descriptor curve chain +0x80..+0x84 has the part's length (+0x70) and whose
+    map nodes are the part's entry / exit nibbles (+0x74 bits 16-23). With a dump from 2026-12-02
+    on, also: the map uid the core takes (the traffic prefab's map item +0x77, the traffic road's
+    +0x250) against the matched map prefab, the words of the map items that lead to node objects
+    whose uid is a node of that prefab (the node uid path), and the floats of the vehicle object
+    that equal the vehicle's distance along its prefab part (the progress offset).
+  py -3 research/ai_intent_analysis.py --check-exits <bag directory or .mcap> [--map <provider
+        --dump-junction JSON of the prefabs it lists>]
+    /ets2/ground_truth/traffic of a recording (ets2_msgs 0.8.0): for each AI vehicle and each new
+    prediction of the node by which it leaves the prefab ahead (the first prefab part with an exit
+    node followed by a road lane), whether it came true: the game's own state (that part later
+    becomes the vehicle's segment 0, map-free) and, with --map, the vehicle's positions (it passes
+    within 6 m of that node's map position before any other node of the prefab). Without --map it
+    also prints the prefab uids and the provider command for the map dump.
 """
 import argparse
 import json
 import math
 from pathlib import Path
+import struct
 import sys
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from world_probe import TRAFFIC_TYPES, read_raw_watch  # noqa: E402
+from world_probe import LAYOUT, TRAFFIC_TYPES, read_raw_watch  # noqa: E402
 
 YAW_TURN = 0.25        # rad within the horizon
 LATERAL_MOVE = 1.5     # m within the horizon
@@ -421,12 +442,344 @@ def analyse(path, top=15):
     return result
 
 
+# ---- the AI intent against the provider's map --------------------------------------------------
+ROAD_LANE_RVA, PREFAB_PART_RVA = 0x24141E0, 0x2414CA0  # 1.62.3.3 (docs/34)
+
+
+def uid_int(text):
+    return int(text, 16) if isinstance(text, str) and text else None
+
+
+def map_prefabs(doc):
+    """{uid: prefab} of a provider --dump-junction(-near) JSON (prefabs with curves)."""
+    return {int(p["uid"], 16): p for p in doc.get("prefabs", []) if p.get("curves")}
+
+
+def curve_chain(prefab, first, last):
+    """Descriptor curves first..last following next links (shortest), or None."""
+    curves = prefab["curves"]
+    if not (0 <= first < len(curves) and 0 <= last < len(curves)):
+        return None
+    previous, queue = {first: None}, [first]
+    while queue:
+        c = queue.pop(0)
+        if c == last:
+            chain = []
+            while c is not None:
+                chain.append(c)
+                c = previous[c]
+            return chain[::-1]
+        for n in curves[c]["next"]:
+            if n >= 0 and n not in previous:
+                previous[n] = c
+                queue.append(n)
+    return None
+
+
+def node_index_map(prefab):
+    """descriptor node -> map node index (the provider's map_index)."""
+    return {n["node"]: n["map_index"] for n in prefab["nodes"]}
+
+
+def chain_points(prefab, chain):
+    """The chain's polyline on the ROS plane and the cumulative length of each point."""
+    points = []
+    for c in chain:
+        pts = [tuple(x) for x in prefab["curves"][c]["points"]]
+        points.extend(pts if not points else pts[1:])
+    along = [0.0]
+    for a, b in zip(points, points[1:]):
+        along.append(along[-1] + math.dist(a, b))
+    return points, along
+
+
+def project(points, along, xy):
+    """(distance along the polyline, distance off it) of the point xy."""
+    best = (None, float("inf"))
+    for i, (a, b) in enumerate(zip(points, points[1:])):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        span = dx * dx + dy * dy
+        t = 0.0 if span == 0 else max(0.0, min(1.0, ((xy[0] - a[0]) * dx + (xy[1] - a[1]) * dy) / span))
+        q = (a[0] + t * dx, a[1] + t * dy)
+        off = math.dist(q, xy)
+        if off < best[1]:
+            best = (along[i] + t * math.sqrt(span), off)
+    return best
+
+
+def part_fields(entry, base):
+    """(kind, length, flags, curves, traffic item) of a --paths path item entry from its bytes."""
+    raw = bytes.fromhex(entry["hex"]) + (bytes.fromhex(entry["tail"]["hex"]) if "tail" in entry else b"")
+    rva = struct.unpack_from("<Q", raw, 0)[0] - base
+    kind = {ROAD_LANE_RVA: "road_lane", PREFAB_PART_RVA: "prefab_part"}.get(rva, hex(rva))
+    length = struct.unpack_from("<f", raw, LAYOUT["path_item_length"])[0]
+    flags = struct.unpack_from("<I", raw, LAYOUT["path_item_flags"])[0]
+    curves = struct.unpack_from("<2I", raw, LAYOUT["part_curves"]) if len(raw) >= LAYOUT["part_curves"] + 8 else None
+    return kind, length, flags, curves, entry.get("traffic_item")
+
+
+def traffic_kdop(item):
+    raw = bytes.fromhex(item.get("full_hex") or item["hex"])
+    v = struct.unpack_from("<10f", raw, 0x38)
+    return v[:5], v[5:]
+
+
+def check_parts(paths, junctions, margin=0.5, progress_tolerance=0.5):
+    """The prefab part decode against the map (see the module text). Returns a JSON-ready dict."""
+    base = int(paths["metadata"]["module_base"], 16)
+    prefabs = map_prefabs(junctions)
+    traffic = paths.get("traffic_items", {})
+    parts, seen = {}, set()
+    for v in paths.get("vehicles", []):
+        for e in (v.get("path_items") or {}).get("entries", []):
+            if e["address"] in seen or "hex" not in e:
+                continue
+            seen.add(e["address"])
+            kind, length, flags, curves, ti = part_fields(e, base)
+            if kind == "prefab_part" and curves and ti in traffic:
+                parts[e["address"]] = (length, flags, curves, ti)
+    counts = {"prefab_parts": len(parts), "no_map_prefab_inside": 0, "matched": 0, "several_matches": 0, "no_match": 0}
+    matched, failures = {}, []
+    for address, (length, flags, (first, last), ti) in parts.items():
+        lo, hi = traffic_kdop(traffic[ti])
+        inside = [p for p in prefabs.values()
+                  if all(lo[0] - margin <= n["ros"][0] <= hi[0] + margin and lo[2] - margin <= -n["ros"][1] <= hi[2] + margin for n in p["nodes"])]
+        if not inside:
+            counts["no_map_prefab_inside"] += 1
+            continue
+        node_in, node_out = ((flags >> 16) & 15) - 1, ((flags >> 20) & 15) - 1
+        hits = []
+        for p in inside:
+            chain = curve_chain(p, first, last)
+            if not chain:
+                continue
+            total = sum(p["curves"][c]["length_m"] for c in chain)
+            if abs(total - length) > 0.05:
+                continue
+            index = node_index_map(p)
+            fin, fout = p["curves"][chain[0]]["from_node"], p["curves"][chain[-1]]["to_node"]
+            nodes = (index[fin] if fin is not None else -1, index[fout] if fout is not None else -1)
+            if nodes == (node_in, node_out):
+                hits.append((int(p["uid"], 16), chain))
+        if not hits:
+            counts["no_match"] += 1
+            failures.append({"part": address, "length": round(length, 3), "curves": [first, last], "nodes": [node_in, node_out],
+                             "inside": [p["uid"] for p in inside]})
+            continue
+        counts["matched"] += 1
+        if len(hits) > 1:
+            counts["several_matches"] += 1
+        matched[address] = {"uids": [h[0] for h in hits], "chain": hits[0][1], "index": flags >> 24, "traffic_item": ti,
+                            "node_in": node_in, "node_out": node_out}
+    result = {"counts": counts, "failures": failures[:30]}
+    # Map item index (+0x77): parts of one traffic prefab with distinct indices in distinct map prefabs.
+    by_traffic = {}
+    for m in matched.values():
+        if len(m["uids"]) == 1:
+            by_traffic.setdefault(m["traffic_item"], {}).setdefault(m["index"], set()).add(m["uids"][0])
+    multi = {ti: {i: sorted(f"{u:x}" for u in uids) for i, uids in idx.items()} for ti, idx in by_traffic.items() if len(idx) > 1}
+    consistent = all(len(u) == 1 for idx in multi.values() for u in idx.values()) and all(
+        len({tuple(u) for u in idx.values()}) == len(idx) for idx in multi.values())
+    ascending = all([idx[i][0] for i in sorted(idx)] == sorted(idx[i][0] for i in idx) for idx in multi.values())
+    result["map_item_index"] = {"traffic_prefabs_with_several_map_prefabs": len(multi), "one_map_prefab_per_index": consistent,
+                                "ascending_uid_order": ascending, "examples": dict(list(multi.items())[:6])}
+    # The map uid as the core takes it (dumps from 2026-12-02 on).
+    uid_check = {"parts_with_decoded_traffic_item": 0, "core_uid_equals_map_prefab": 0, "differs": [],
+                 "traffic_uid_is_first_map_item": 0, "traffic_uid_checked": 0}
+    node_offsets = {}
+    for address, m in matched.items():
+        decoded = traffic[m["traffic_item"]].get("decoded")
+        if not decoded or "map_items" not in decoded:
+            continue
+        uid_check["parts_with_decoded_traffic_item"] += 1
+        items = {i["index"]: i for i in decoded["map_items"]}
+        item = items.get(m["index"])
+        core_uid = uid_int(item.get("uid")) if item else None
+        if core_uid in m["uids"]:
+            uid_check["core_uid_equals_map_prefab"] += 1
+        else:
+            uid_check["differs"].append({"part": address, "core": f"{core_uid:x}" if core_uid else None, "map": [f"{u:x}" for u in m["uids"]]})
+        if items.get(0):
+            uid_check["traffic_uid_checked"] += 1
+            uid_check["traffic_uid_is_first_map_item"] += uid_int(decoded.get("uid")) == uid_int(items[0].get("uid"))
+        if item and len(m["uids"]) == 1:
+            nodes = {int(n["uid"], 16): n["map_index"] for n in prefabs[m["uids"][0]]["nodes"]}
+            for like in item.get("node_like", []):
+                key = (like["off"], like.get("array_index"))
+                tally = node_offsets.setdefault(f"{key[0]}" + (f"[{key[1]}]" if key[1] is not None else ""), {"node_of_prefab": 0, "same_map_index": 0, "seen": 0})
+                tally["seen"] += 1
+                index = nodes.get(uid_int(like["uid"]))
+                if index is not None:
+                    tally["node_of_prefab"] += 1
+                    tally["same_map_index"] += index == key[1]
+    uid_check["differs"] = uid_check["differs"][:20]
+    result["map_uid"] = uid_check
+    result["node_uid_words"] = dict(sorted(node_offsets.items(), key=lambda kv: -kv[1]["node_of_prefab"])[:12])
+    # The progress offset: floats of the vehicle object equal to its distance along segment 0.
+    tally, used = {}, 0
+    for v in paths.get("vehicles", []):
+        entries = (v.get("path_items") or {}).get("entries", [])
+        if not v.get("object_hex") or not entries or entries[0]["address"] not in matched or not v.get("placement"):
+            continue
+        m = matched[entries[0]["address"]]
+        if len(m["uids"]) != 1:
+            continue
+        points, along = chain_points(prefabs[m["uids"][0]], m["chain"])
+        xyz = v["placement"]["world_xyz"]
+        s, off = project(points, along, (xyz[0], -xyz[2]))
+        if s is None or off > 3:
+            continue
+        used += 1
+        raw = bytes.fromhex(v["object_hex"])
+        for k in range(0, len(raw) - 3, 4):
+            f = struct.unpack_from("<f", raw, k)[0]
+            for name, target in (("progress", s), ("remaining", along[-1] - s)):
+                if math.isfinite(f) and abs(f - target) <= progress_tolerance:
+                    tally.setdefault((hex(k), name), []).append(round(f - target, 3))
+    result["progress"] = {"vehicles_on_a_matched_part": used,
+                          "candidates": [{"offset": k[0], "reading": k[1], "vehicles": len(d), "errors_m": d[:12]}
+                                         for k, d in sorted(tally.items(), key=lambda kv: -len(kv[1]))[:12]]}
+    return result
+
+
+def exit_prediction(segments):
+    """(index, prefab uid, map node, last curve) of the first prefab part with an exit node that a
+    road lane follows (or that ends the published segments), or None. segments: rows of
+    (kind, length, uid, node_in, node_out, curve_first, curve_last)."""
+    for i, s in enumerate(segments):
+        if s[0] == 2 and s[4] >= 0 and (i + 1 == len(segments) or segments[i + 1][0] == 1):
+            return i, s[2], s[4], s[6]
+    return None
+
+
+def check_exit_tracks(frames, nodes=None, radius=6.0, horizon_s=90.0):
+    """frames: [(t seconds, {vehicle id: (x, y, segments)})] in time order. nodes: {(prefab uid,
+    map node index): (x, y)} from the map (optional). Per new prediction of a vehicle (exit part
+    and node changed since its previous message): came_true (the part later is its segment 0),
+    other_exit (another exit part of the same prefab became its segment 0), unknown (it left
+    the published set first); with nodes also reached / other_node / not_reached."""
+    tracks = {}
+    for t, vehicles in frames:
+        for vid, (x, y, segments) in vehicles.items():
+            tracks.setdefault(vid, []).append((t, x, y, segments))
+    out = {"predictions": 0, "came_true": 0, "other_exit": 0, "unknown": 0, "reached": 0, "other_node": 0, "not_reached": 0,
+           "examples": []}
+    for vid, rows in tracks.items():
+        last_key = None
+        for k, (t, x, y, segments) in enumerate(rows):
+            p = exit_prediction(segments)
+            if not p or p[0] == 0:
+                last_key = None if not p else (p[1], p[2], p[3])
+                continue
+            key = (p[1], p[2], p[3])
+            if key == last_key:
+                continue
+            last_key = key
+            out["predictions"] += 1
+            verdict = "unknown"
+            for t2, _, _, later in rows[k + 1:]:
+                if t2 - t > horizon_s or not later:
+                    continue
+                first = later[0]
+                if first[0] == 2 and first[2] == p[1] and first[4] >= 0 and (len(later) == 1 or later[1][0] == 1):
+                    verdict = "came_true" if (first[4], first[6]) == (p[2], p[3]) else "other_exit"
+                    break
+            out[verdict] += 1
+            reach = None
+            if nodes is not None and (p[1], p[2]) in nodes:
+                target = nodes[(p[1], p[2])]
+                others = [xy for (uid, n), xy in nodes.items() if uid == p[1] and n != p[2]]
+                reach = "not_reached"
+                for t2, x2, y2, _ in rows[k + 1:]:
+                    if t2 - t > horizon_s:
+                        break
+                    if math.dist((x2, y2), target) <= radius:
+                        reach = "reached"
+                        break
+                    if any(math.dist((x2, y2), o) <= radius for o in others):
+                        reach = "other_node"
+                        break
+                out[reach] += 1
+            if len(out["examples"]) < 20 and (verdict != "came_true" or reach not in (None, "reached")):
+                out["examples"].append({"vehicle": vid, "t": round(t, 2), "prefab": f"{p[1]:x}", "node": p[2], "curve": p[3],
+                                        "game_state": verdict, "position": reach})
+    return out
+
+
+def read_traffic_frames(path):
+    """[(t seconds, {id: (x, y, segments)})] of /ets2/ground_truth/traffic in a bag directory or .mcap."""
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+    files = sorted(path.glob("*.mcap")) if path.is_dir() else [path]
+    frames = []
+    for file in files:
+        with open(file, "rb") as f:
+            reader = make_reader(f, decoder_factories=[DecoderFactory()])
+            for _, _, message, m in reader.iter_decoded_messages(topics=["/ets2/ground_truth/traffic"]):
+                if not m.available or not hasattr(m, "path_first"):
+                    continue
+                vehicles = {}
+                for i, vid in enumerate(m.id):
+                    if i >= len(m.path_count) or not m.path_count[i]:
+                        continue
+                    a = m.path_first[i]
+                    rows = [(m.path_kind[j], m.path_length_m[j], m.path_item_uid[j], m.path_node_in[j], m.path_node_out[j],
+                             m.path_curve_first[j], m.path_curve_last[j]) for j in range(a, a + m.path_count[i])]
+                    vehicles[vid] = (m.x[i], m.y[i], rows)
+                frames.append((message.log_time / 1e9, vehicles))
+    frames.sort(key=lambda f: f[0])
+    return frames
+
+
+def exit_nodes(junctions):
+    """{(prefab uid, map node index): (x, y)} of a provider --dump-junction JSON."""
+    out = {}
+    for p in junctions.get("prefabs", []):
+        for n in p.get("nodes", []):
+            out[(int(p["uid"], 16), n["map_index"])] = tuple(n["ros"])
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("input", type=Path, help="watch-raw-*.jsonl.gz from world_probe.py --watch-raw")
+    parser.add_argument("input", type=Path, nargs="?", help="watch-raw-*.jsonl.gz from world_probe.py --watch-raw")
     parser.add_argument("--out", type=Path, help="output JSON (default <input>.intent.json)")
     parser.add_argument("--top", type=int, default=15)
+    parser.add_argument("--check-parts", type=Path, metavar="PATHS_JSON", help="a world_probe.py --once --paths dump")
+    parser.add_argument("--check-exits", type=Path, metavar="BAG", help="a recording with /ets2/ground_truth/traffic (ets2_msgs 0.8.0)")
+    parser.add_argument("--map", type=Path, help="provider --dump-junction(-near) JSON")
     args = parser.parse_args()
+    if args.check_parts:
+        if not args.map:
+            parser.error("--check-parts needs --map")
+        result = check_parts(json.loads(args.check_parts.read_text(encoding="utf-8")), json.loads(args.map.read_text(encoding="utf-8")))
+        out = args.out or args.check_parts.with_name(args.check_parts.stem + ".parts-check.json")
+        out.write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")
+        print(f"output: {out}")
+        print("prefab parts:", result["counts"])
+        print("map item index (+0x77):", {k: v for k, v in result["map_item_index"].items() if k != "examples"})
+        print("map uid as the core takes it:", {k: v for k, v in result["map_uid"].items() if k != "differs"})
+        print("node uid words:", result["node_uid_words"] or "none (dump before 2026-12-02 or nothing found)")
+        print("progress candidates:", result["progress"])
+        return
+    if args.check_exits:
+        frames = read_traffic_frames(args.check_exits)
+        nodes = exit_nodes(json.loads(args.map.read_text(encoding="utf-8"))) if args.map else None
+        result = check_exit_tracks(frames, nodes)
+        result["messages"] = len(frames)
+        uids = sorted({s[2] for _, vs in frames for _, _, rows in vs.values() for s in rows if s[0] == 2 and s[2]})
+        result["prefabs"] = [f"{u:x}" for u in uids]
+        out = args.out or (args.check_exits if args.check_exits.is_dir() else args.check_exits.parent) / "exits-check.json"
+        out.write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")
+        print(f"output: {out}")
+        print({k: v for k, v in result.items() if k not in ("examples", "prefabs")})
+        if not args.map:
+            print("map dump for --map (game not needed):")
+            print("  research/tools/dotnet10/dotnet.exe bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll "
+                  f"--dump-junction {','.join(result['prefabs'][:400])} > exits-map.json")
+        return
+    if not args.input:
+        parser.error("input (a watch-raw file), --check-parts or --check-exits")
     result = analyse(args.input, args.top)
     out = args.out or args.input.with_name(args.input.name.split(".")[0] + ".intent.json")
     out.write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")

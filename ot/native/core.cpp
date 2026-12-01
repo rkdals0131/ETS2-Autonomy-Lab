@@ -147,6 +147,8 @@ public:
         json snapshot() const {return {{"samples",count.load()},{"total_ticks",total.load()},{"max_ticks",maximum.load()}};}
     };
     CallbackTiming channel_timing_,frame_start_timing_,frame_end_timing_,other_event_timing_,publish_timing_;
+    // The AI intent walk inside the frame-end traffic capture (0.69.0, game main thread).
+    CallbackTiming intent_timing_;
     std::atomic<DWORD> main_thread_{0}; // The game thread that runs SDK frames, render and present.
 private:
     json engine_snapshot(TrafficCapture* traffic,SemaphoreCapture* semaphores);
@@ -184,7 +186,11 @@ private:
     std::atomic<bool> observe_traffic_{false},observe_semaphores_{false};
     // Game-thread only (SDK frame end): layouts, the vtable type cache, scratch (docs/34).
     std::unique_ptr<WorldReader> world_;
-    std::atomic<uint32_t> semaphore_reads_{0};
+    std::atomic<uint32_t> semaphore_reads_{0},intent_reads_{0},intent_vehicles_{0};
+    // ot_config.json traffic_intent_vehicles (0.69.0): -1 or absent = the schema's vehicle_limit, 0 = off,
+    // else at most the schema's; read at initialize and reload_permissions, applied at the frame end.
+    std::atomic<int> intent_vehicle_setting_{-1};
+    uint32_t intent_schema_vehicles_=0;
     uint64_t frame_=0,generation_=0;
     scs_telemetry_frame_start_t clock_{};
     std::deque<Channel> channels_;
@@ -208,6 +214,12 @@ private:
     ThreadSampler sampler_;
 };
 
+// ot_config.json "traffic_intent_vehicles": absent -> -1 (the schema's limit); 0..256.
+static int intent_vehicle_setting(const json& settings) {
+    const int value=settings.value("traffic_intent_vehicles",-1);
+    if(value<-1 || value>256) throw std::runtime_error("traffic_intent_vehicles must be -1..256");
+    return value;
+}
 void Runtime::initialize() {
     const auto directory=module_path(module).parent_path();
     std::ifstream input(directory/L"ot_config.json");
@@ -225,6 +237,9 @@ void Runtime::initialize() {
     world_=std::make_unique<WorldReader>(schema_);
     if(!world_->traffic.actors) log("AI trailers and names off: "+world_->traffic.actors_error);
     if(!world_->semaphores.usable) log("Semaphores off: "+world_->semaphores.error);
+    if(!world_->intent.usable) log("AI intent off: "+world_->intent.error);
+    intent_schema_vehicles_=world_->intent.vehicle_limit;
+    intent_vehicle_setting_=intent_vehicle_setting(config_);
     parallel_passes_=std::make_unique<ParallelPasses>();
     try {executable_hash_=sha256_file(module_path(nullptr)); gate_ok_=executable_hash_==OT_GAME_SHA256;}
     catch(const std::exception& e) {gate_error_=e.what();}
@@ -458,6 +473,7 @@ json Runtime::reload_permissions() {
     allow_proxy_coexistence_=settings.value("allow_proxy_sensor_coexistence",false);
     read_accepted_patches(settings);
     configure_drive(settings);
+    intent_vehicle_setting_=intent_vehicle_setting(settings);
     log("Permissions reloaded; tier=0, allow_tier1="+std::to_string(allow_tier1_));
     return {{"tier",0},{"internal_access_allowed",gate_ok_ && allow_tier1_},
         {"render_probe_allowed",gate_ok_ && allow_tier1_ && allow_render_probe_},
@@ -481,7 +497,15 @@ json Runtime::engine_snapshot(TrafficCapture* traffic,SemaphoreCapture* semaphor
     json engine={{"available",true},{"phase","sdk_frame_end_before_render_preparation"},
         {"vehicle",read_vehicle_physics(actor,schema_)},{"drivetrain",read_vehicle_drivetrain(actor,schema_,wheel_count_,trailer_wheel_count_)},
         {"mirrors",json::array()}};
-    if(traffic) capture_world_traffic(*world_,engine["vehicle"],*traffic);
+    if(traffic) {
+        const int setting=intent_vehicle_setting_.load();
+        world_->intent.vehicle_limit=setting<0?intent_schema_vehicles_:std::min<uint32_t>(uint32_t(setting),intent_schema_vehicles_);
+        uint64_t intent_ticks=0;
+        capture_world_traffic(*world_,engine["vehicle"],*traffic,&intent_ticks);
+        if(traffic->error.empty()) intent_timing_.add(intent_ticks);
+        intent_reads_.store(traffic->intent_reads,std::memory_order_relaxed);
+        intent_vehicles_.store(uint32_t(traffic->intents.size()),std::memory_order_relaxed);
+    }
     if(semaphores) {
         capture_semaphores(*world_,engine["vehicle"],*semaphores);
         semaphore_reads_.store(semaphores->reads,std::memory_order_relaxed);
@@ -614,7 +638,8 @@ json Runtime::command(const json& request) {
         observe_traffic_=enabled;observe_semaphores_=semaphores;
         return {{"enabled",enabled},{"semaphores",semaphores},{"trailers",world_->traffic.actors},{"trailers_error",world_->traffic.actors_error},
             {"parked",world_->traffic.parked},{"parked_error",world_->traffic.parked_error},
-            {"semaphores_available",world_->semaphores.usable},{"semaphores_error",world_->semaphores.error}};
+            {"semaphores_available",world_->semaphores.usable},{"semaphores_error",world_->semaphores.error},
+            {"intent",world_->intent.usable},{"intent_error",world_->intent.error}};
     }
     if(cmd=="drive") {
         const auto action=request.value("action",std::string("status"));
@@ -691,7 +716,7 @@ json Runtime::command(const json& request) {
     if(cmd=="version") return {{"plugin_version",OT_VERSION},{"schema_game_version",schema_.at("game_version")},
         {"sdk_game_version",api_.common.game_version},{"expected_exe_sha256",OT_GAME_SHA256},
         {"observed_exe_sha256",executable_hash_},{"internal_access_allowed",gate_ok_ && allow_tier1_},
-        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","drive_activate","drive_controls","configs_revision","trailers_1_to_9","wear_lights_job_damage","game_events","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2"}},
+        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","drive_activate","drive_controls","configs_revision","trailers_1_to_9","wear_lights_job_damage","game_events","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2","traffic_intent"}},
         // What the resident loader provides (game events, activate); unavailable ones say why.
         {"loader",loader_status()},
         {"game_events",{{"available",game_events_.available()},{"reason",game_events_.reason()}}},
@@ -752,7 +777,8 @@ json Runtime::command(const json& request) {
     if(cmd=="sdk_timing") return {{"qpc_frequency",qpc_frequency()},{"channel",channel_timing_.snapshot()},
         {"frame_start",frame_start_timing_.snapshot()},{"frame_end",frame_end_timing_.snapshot()},{"other_events",other_event_timing_.snapshot()},
         {"publish",publish_timing_.snapshot()},{"publish_dropped",publish_dropped_.load()},
-        {"semaphore_reads_last_frame",semaphore_reads_.load()}};
+        {"semaphore_reads_last_frame",semaphore_reads_.load()},{"intent",intent_timing_.snapshot()},
+        {"intent_reads_last_frame",intent_reads_.load()},{"intent_vehicles_last_frame",intent_vehicles_.load()}};
     if(cmd=="frames") return render_probe_->frames(request.value("after_id",uint64_t(0)));
     if(cmd=="camera_rig") {
         std::lock_guard lock(control_);

@@ -43,11 +43,12 @@ json read_world_traffic(const json& schema);
 // frame end (cheap) and the publisher thread builds the JSON (docs/28 §11.20, docs/34).
 // Layout, type cache and the semaphore cache live with the caller's thread.
 struct WorldReader {
-    world::TrafficLayout traffic;world::SemaphoreLayout semaphores;
-    world::TypeCache types;world::SemaphoreReader semaphore_reader;ImageRange image;
+    world::TrafficLayout traffic;world::SemaphoreLayout semaphores;world::IntentLayout intent;
+    world::TypeCache types;world::SemaphoreReader semaphore_reader;world::IntentReader intent_reader;ImageRange image;
     explicit WorldReader(const json& schema);
 };
-void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture);
+// intent_ticks (optional): QPC ticks of the AI intent walk inside the traffic capture.
+void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture,uint64_t* intent_ticks=nullptr);
 void capture_semaphores(WorldReader& reader,const json& vehicle,SemaphoreCapture& capture);
 using world::traffic_json;
 using world::semaphores_json;

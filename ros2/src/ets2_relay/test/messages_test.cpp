@@ -104,7 +104,13 @@ json telemetry() {
         {{"id",12},{"x",5.0},{"y",6.0},{"yaw",.7},{"speed_mps",8.0},{"length_m",4.5},{"width_m",1.8}}, // a core before 0.47.1: no heights
         // Core 0.65.0: acceleration (null: unknown), towing, names; a trailer as its own entry.
         {{"id",13},{"x",9.0},{"y",1.0},{"yaw",.1},{"speed_mps",20.0},{"length_m",6.1},{"width_m",2.5},{"z",.4},{"height_m",3.9},
-         {"accel_mps2",-1.25},{"towed_by",0},{"model","traffic.volvo.fh_2024.gt_4x2"},{"kind","truck_semi"}},
+         {"accel_mps2",-1.25},{"towed_by",0},{"model","traffic.volvo.fh_2024.gt_4x2"},{"kind","truck_semi"},
+         // Core 0.69.0: the AI intent. A road lane, two prefab parts (the second with both node uids),
+         // a row of the wrong shape (left out); a left span and an open right span; two slots.
+         {"path",{{"progress_m",nullptr},
+                  {"segments",{{1,89.606,256,-1,-1,-1,-1},{2,1.931,uint64_t{0x0530b9f278c80001},3,-1,4,4},
+                               {2,21.159,uint64_t{0x0530b9f278c80001},-1,1,0,3,uint64_t{0x0530b9f221480000},uint64_t{0x0521207fd3280002}},{2,"bad"}}},
+                  {"blinkers",{{1,93.537,103.537},{2,125.026,nullptr}}},{"slots",{{2,3},{2,17}}}}}},
         {{"id",14},{"x",-.8},{"y",1.0},{"yaw",.1},{"speed_mps",19.5},{"length_m",13.6},{"width_m",2.6},{"z",.3},{"height_m",3.6},
          {"accel_mps2",nullptr},{"towed_by",13},{"model",""},{"kind","trailer"}}}},
         {"error","trailer owner is not the towing actor"}};
@@ -210,6 +216,22 @@ TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
     EXPECT_EQ(traffic.towed_by,(std::vector<uint64_t>{0,0,0,13}));
     EXPECT_EQ(traffic.model,(std::vector<std::string>{"","","traffic.volvo.fh_2024.gt_4x2",""}));
     EXPECT_EQ(traffic.kind,(std::vector<std::string>{"","","truck_semi","trailer"}));
+    // ets2_msgs 0.8.0: the AI intent, flattened; entries without a path get counts 0.
+    using TS=ets2_msgs::msg::TrafficState;
+    EXPECT_EQ(traffic.path_first,(std::vector<uint32_t>{0,0,0,3}));EXPECT_EQ(traffic.path_count,(std::vector<uint8_t>{0,0,3,0}));
+    ASSERT_EQ(traffic.path_progress_m.size(),4u);for(const auto p:traffic.path_progress_m) EXPECT_TRUE(std::isnan(p));
+    EXPECT_EQ(traffic.path_kind,(std::vector<uint8_t>{TS::SEGMENT_ROAD_LANE,TS::SEGMENT_PREFAB_PART,TS::SEGMENT_PREFAB_PART}));
+    EXPECT_EQ(traffic.path_length_m,(std::vector<float>{89.606f,1.931f,21.159f}));
+    EXPECT_EQ(traffic.path_item_uid,(std::vector<uint64_t>{256,0x0530b9f278c80001,0x0530b9f278c80001}));
+    EXPECT_EQ(traffic.path_node_in,(std::vector<int8_t>{-1,3,-1}));EXPECT_EQ(traffic.path_node_out,(std::vector<int8_t>{-1,-1,1}));
+    EXPECT_EQ(traffic.path_node_in_uid,(std::vector<uint64_t>{0,0,0x0530b9f221480000}));EXPECT_EQ(traffic.path_node_out_uid,(std::vector<uint64_t>{0,0,0x0521207fd3280002}));
+    EXPECT_EQ(traffic.path_curve_first,(std::vector<int16_t>{-1,4,0}));EXPECT_EQ(traffic.path_curve_last,(std::vector<int16_t>{-1,4,3}));
+    EXPECT_EQ(traffic.blinker_first,(std::vector<uint32_t>{0,0,0,2}));EXPECT_EQ(traffic.blinker_count,(std::vector<uint8_t>{0,0,2,0}));
+    EXPECT_EQ(traffic.blinker_side,(std::vector<uint8_t>{TS::BLINKER_LEFT,TS::BLINKER_RIGHT}));
+    ASSERT_EQ(traffic.blinker_end_m.size(),2u);
+    EXPECT_EQ(traffic.blinker_start_m,(std::vector<float>{93.537f,125.026f}));EXPECT_EQ(traffic.blinker_end_m[0],103.537f);EXPECT_TRUE(std::isnan(traffic.blinker_end_m[1]));
+    EXPECT_EQ(traffic.slot_first,(std::vector<uint32_t>{0,0,0,2}));EXPECT_EQ(traffic.slot_count,(std::vector<uint8_t>{0,0,2,0}));
+    EXPECT_EQ(traffic.slot_segment,(std::vector<uint8_t>{2,2}));EXPECT_EQ(traffic.slot_curve,(std::vector<uint16_t>{3,17}));
 
     const auto lights=decode<ets2_msgs::msg::SemaphoreState>(packet,"/ets2/ground_truth/semaphores");
     expect_stamp(lights.header.stamp,us);EXPECT_EQ(lights.header.frame_id,"world");EXPECT_EQ(lights.sdk_frame,1234u);
@@ -233,7 +255,34 @@ TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
     const auto off_lights=decode<ets2_msgs::msg::SemaphoreState>(off_packet,"/ets2/ground_truth/semaphores",false);
     EXPECT_FALSE(off_lights.available);EXPECT_EQ(off_lights.error,"traffic_semaphores not in schema");EXPECT_TRUE(off_lights.state.empty());
     const auto off_traffic=decode<ets2_msgs::msg::TrafficState>(off_packet,"/ets2/ground_truth/traffic",false);
-    EXPECT_FALSE(off_traffic.available);EXPECT_TRUE(off_traffic.id.empty() && off_traffic.kind.empty());
+    EXPECT_FALSE(off_traffic.available);EXPECT_TRUE(off_traffic.id.empty() && off_traffic.kind.empty() && off_traffic.path_first.empty() && off_traffic.slot_curve.empty());
+}
+
+// The core's caps (256 entries, 48 of them with the widest path: 8 segments with node uids, 4
+// spans, 8 slots) fit the relay's buffer estimate and deserialize field for field.
+TEST(Messages,TrafficIntentAtTheCaps) {
+    auto state=telemetry();
+    json vehicles=json::array();
+    for(int i=0;i<256;++i) {
+        json v={{"id",uint64_t(UINT64_MAX-i)},{"x",-123456.789},{"y",123456.789},{"yaw",-3.1416},{"speed_mps",-33.333},{"length_m",13.789},
+                {"width_m",2.654},{"z",-4095.999},{"height_m",4.321},{"accel_mps2",-29.123},{"towed_by",uint64_t(UINT64_MAX)},
+                {"model",std::string(63,'m')},{"kind",std::string(63,'k')}};
+        if(i<48) {
+            json segments=json::array(),blinkers=json::array(),slots=json::array();
+            for(int k=0;k<8;++k) segments.push_back({2,99999.992,uint64_t(UINT64_MAX),14,14,4095,4095,uint64_t(UINT64_MAX),uint64_t(UINT64_MAX)});
+            for(int k=0;k<4;++k) blinkers.push_back({2,99999.992,99999.992});
+            for(int k=0;k<8;++k) slots.push_back({7,4095});
+            v["path"]={{"progress_m",99999.992},{"segments",segments},{"blinkers",blinkers},{"slots",slots}};
+        }
+        vehicles.push_back(v);
+    }
+    state["engine"]["traffic"]={{"available",true},{"vehicles",vehicles},{"error",std::string(2000,'e')}};
+    const auto packet=bridge::state_messages(state,"session",base,true);
+    const auto traffic=decode<ets2_msgs::msg::TrafficState>(packet,"/ets2/ground_truth/traffic");
+    ASSERT_EQ(traffic.id.size(),256u);
+    EXPECT_EQ(traffic.path_kind.size(),48u*8);EXPECT_EQ(traffic.blinker_side.size(),48u*4);EXPECT_EQ(traffic.slot_curve.size(),48u*8);
+    EXPECT_EQ(traffic.path_first[47],47u*8);EXPECT_EQ(traffic.path_count[47],8u);EXPECT_EQ(traffic.path_count[48],0u);EXPECT_EQ(traffic.path_first[255],48u*8);
+    EXPECT_EQ(traffic.path_node_out_uid.back(),UINT64_MAX);EXPECT_EQ(traffic.slot_curve.back(),4095u);
 }
 
 TEST(Messages,MotionStaticAndDiagnosticMessagesMatchTheGeneratedTypes) {

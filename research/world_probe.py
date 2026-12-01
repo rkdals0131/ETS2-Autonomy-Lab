@@ -29,7 +29,12 @@ the traffic manager is found by any candidate.
         # they hold plausible lists at the same offsets): raw bytes and a per-word classification;
         # per item also bytes [0x80, 0x100), the +0x18 / +0x48 array elements and the traffic item
         # behind +0x78 (with the kdop map item it leads to); per rule the object alone (cut at the
-        # next typed object) and the objects it points to. research/ai_path_decode.py reads it
+        # next typed object) and the objects it points to. research/ai_path_decode.py reads it.
+        # From 2026-12-02: per item "decoded" (kind, length, map node in / out, map item index,
+        # curves); per traffic item its bytes through +0x2E0 with the decoded +0x250 uid, its map
+        # items (+0x258: type, uid, 0x200 bytes, node-like words) and traffic segments (+0x60); per
+        # vehicle its object bytes [0, 0x600) and "intent" (what core 0.69.0 publishes). Checked
+        # offline by research/ai_intent_analysis.py --check-parts
   py -3 research/world_probe.py --watch-raw 60 --hz 10 [--vehicles 12] [--max-mb 64]
         # the same vehicles every sample: object bytes [0, 0x600), rule objects' first 0xA0 bytes,
         # pose, speed, acceleration; gzip JSONL, first sample whole then changed ranges only.
@@ -175,6 +180,20 @@ LAYOUT = {
     "path_item_traffic_item": 0x78,        # (l) the traffic_road / traffic_prefab object
     "path_item_arrays": (0x18, 0x48),      # (l) array_dyn; +0x48 size = rules lying on the item, +0x18 unknown
     "path_rule_item": 0x18,                # (l) every rule: the path item it lies on
+    # Decoded 2026-12-02 (docs/34 AI intent; the core reads the same: ot schema traffic_intent).
+    # (l) = 99 of 99 prefab parts of paths-002428.json against the provider's map; (s) = Ghidra
+    # 1.62.3.3 (0x12C6F50 traffic road init, 0x12CCED0 / 0x12CB2C0 traffic prefab and parts).
+    "path_item_flags": 0x74,               # (l+s) u32: prefab part bits 16-19 / 20-23 = entry / exit map node + 1, 24-31 = map prefab index;
+                                           #       road lane bits 12-15 = lane - 1, 0x400 first side, 0x800 direction (s)
+    "part_curves": 0x80,                   # (l+s) prefab part u32 first / last descriptor navigation curve
+    "traffic_item_segments": 0x60,         # (s) array_t<traffic_segment_t*>: one per map node of the item (size live: 2 road, 3-4 prefab)
+    "traffic_item_uid": 0x250,             # (s) road: smallest uid of the joined map roads; prefab: uid of map item 0
+    "traffic_item_map_items": 0x258,       # (s) array_t of {map item*, ..}: road 16-byte entries, prefab 24 (sorted by uid)
+    "road_map_item_stride": 0x10,
+    "prefab_map_item_stride": 0x18,
+    "node_uid": 0x30,                      # node_item_t uid (ETS2LA; provider GameRoute live on 1.62.3.3)
+    "node_back_item": 0x20,                # node_item_t backward / forward kdop item
+    "node_forward_item": 0x28,
     # (l) rule object sizes seen on 1.62.3.3 (address step between objects of a type); hints for
     # the boundary search when no neighbour vtable is found in the scanned bytes.
     "path_rule_sizes": {0x1000: 0x48, 0x6000: 0x40, 0x9000: 0x48, 0xD000: 0x48, 0x10000: 0x78, 0x13000: 0x48},
@@ -264,7 +283,11 @@ LIMITS = {"nearby_items": 2048, "semaphores_per_prefab": 64, "spawned": 256, "tr
           # --paths additions: path item bytes [0x80, 0x100) ("tail"), array elements, the traffic item
           # behind +0x78 (once per document), the rule object alone, the objects rules point to.
           "path_item_tail_bytes": 0x80, "path_array_elements": 16, "traffic_item_bytes": 0x100, "traffic_items": 256,
-          "rule_scan_bytes": 0x100, "rule_targets": 192, "rule_target_bytes": 0x80}
+          "rule_scan_bytes": 0x100, "rule_targets": 192, "rule_target_bytes": 0x80,
+          # 2026-12-02 additions: the traffic item up to past its map item array, its map items and node
+          # objects (for the map uid and node uid paths), the vehicle object (for the progress offset).
+          "traffic_item_full_bytes": 0x2E0, "traffic_map_items": 8, "map_item_bytes": 0x200, "node_like": 16,
+          "segment_elements": 8, "segment_bytes": 0x80, "vehicle_object_bytes": 0x600}
 KDOP_ITEM_TYPES = {3: "road", 4: "prefab"}
 
 # ETS2LA patterns (src/patterns.win32.hpp). Every decoded value is a candidate.
@@ -291,6 +314,31 @@ def num(value):
 
 def type_name(kind):
     return None if kind is None else TRAFFIC_TYPES.get(kind, f"unknown_{kind:#x}")
+
+
+PATH_ITEM_KINDS = {0x500000: "road_lane", 0x600000: "prefab_part"}
+
+
+def decode_path_item(raw, kind):
+    """The decoded fields of a path item (docs/34 AI intent) from its bytes: at least through
+    +0x80; a prefab part's curves need the bytes through +0x88. kind: its traffic type."""
+    out = {"kind": PATH_ITEM_KINDS.get(kind, type_name(kind))}
+    if len(raw) < LAYOUT["path_item_traffic_item"] + 8:
+        out["error"] = f"{len(raw):#x} bytes"
+        return out
+    length = struct.unpack_from("<f", raw, LAYOUT["path_item_length"])[0]
+    flags = struct.unpack_from("<I", raw, LAYOUT["path_item_flags"])[0]
+    out.update(length_m=num(length), flags=hx(flags), traffic_item=hx(struct.unpack_from("<Q", raw, LAYOUT["path_item_traffic_item"])[0]))
+    if kind == 0x600000:
+        out.update(node_in=((flags >> 16) & 15) - 1, node_out=((flags >> 20) & 15) - 1, map_item_index=flags >> 24,
+                   border_in=bool(flags & 0x100), border_out=bool(flags & 0x200))
+        if len(raw) >= LAYOUT["part_curves"] + 8:
+            out["curve_first"], out["curve_last"] = struct.unpack_from("<2I", raw, LAYOUT["part_curves"])
+    elif kind == 0x500000:
+        # Static 0x12C6F50: (lane in its side - 1) << 12, 0x400 for the first side's lanes, 0x800 by the
+        # lane direction; the meaning of the two bits is not checked live.
+        out.update(lane=((flags >> 12) & 15) + 1, flag_400=bool(flags & 0x400), flag_800=bool(flags & 0x800))
+    return out
 
 
 def plausible_float(value, limit, minimum=1e-4):
@@ -1721,14 +1769,100 @@ class Probe:
             out["note"] = f"first {count} of {size}"
         return out
 
+    def _node_at(self, pointer):
+        """{address, uid, xyz} when pointer leads to a plausible node_item_t (int3 position / 256 in the
+        map, a nonzero uid at +0x30, null or heap kdop item pointers at +0x20 / +0x28), else None."""
+        if not (USER_MIN <= pointer < USER_MAX) or pointer % 8:
+            return None
+        raw = self._quiet(pointer, 0x38)
+        if raw is None:
+            return None
+        x, y, z = (v / 256 for v in struct.unpack_from("<3i", raw, 0))
+        uid = struct.unpack_from("<Q", raw, LAYOUT["node_uid"])[0]
+        back, forward = struct.unpack_from("<2Q", raw, LAYOUT["node_back_item"])
+        if not uid or abs(x) >= 500_000 or abs(z) >= 500_000 or abs(y) >= 5_000 or (x == 0 and z == 0):
+            return None
+        if any(p and not (USER_MIN <= p < USER_MAX and p % 8 == 0) for p in (back, forward)) or not (back or forward):
+            return None
+        return {"address": hx(pointer), "uid": f"{uid:016x}", "xyz": [round(x, 2), round(y, 2), round(z, 2)]}
+
+    def node_like(self, raw):
+        """Words of raw that lead to node_item_t objects: a direct pointer, or an array {data, size,
+        capacity} starting at the word whose elements are node pointers (with array_index)."""
+        found = []
+        for k in range(0, len(raw) - 7, 8):
+            value = struct.unpack_from("<Q", raw, k)[0]
+            node = self._node_at(value)
+            if node:
+                found.append(dict(node, off=hx(k)))
+            elif k + 24 <= len(raw):
+                data, size, capacity = struct.unpack_from("<3Q", raw, k)
+                if 0 < size <= 16 and size <= capacity <= 1024 and USER_MIN <= data < USER_MAX and data % 8 == 0:
+                    pointers = self._quiet(data, size * 8)
+                    for i in range(size if pointers else 0):
+                        node = self._node_at(struct.unpack_from("<Q", pointers, 8 * i)[0])
+                        if node:
+                            found.append(dict(node, off=hx(k), array_index=i))
+            if len(found) >= LIMITS["node_like"]:
+                break
+        return found
+
+    def traffic_item_decoded(self, raw, kind):
+        """uid +0x250, the map items of the array at +0x258 (type byte, uid, first map_item_bytes and
+        their node-like words) and the traffic segments of the array at +0x60 (docs/34 AI intent)."""
+        out = {}
+        at = LAYOUT["traffic_item_uid"]
+        if len(raw) >= at + 0x28:
+            uid, vtable, data, size, capacity = struct.unpack_from("<5Q", raw, at)
+            stride = LAYOUT["prefab_map_item_stride"] if kind == 0x200000 else LAYOUT["road_map_item_stride"]
+            out["uid"] = f"{uid:016x}"
+            out["map_items_header"] = {"vtable_rva": hx(vtable - self.m.base) if self.in_image(vtable) else hx(vtable),
+                                       "data": hx(data), "size": size, "capacity": capacity, "stride": hx(stride)}
+            items = []
+            if 0 < size <= 64 and size <= capacity and USER_MIN <= data < USER_MAX:
+                entries = self._quiet(data, min(size, LIMITS["traffic_map_items"]) * stride) or b""
+                for i in range(len(entries) // stride):
+                    entry = entries[i * stride:(i + 1) * stride]
+                    item = struct.unpack_from("<Q", entry, 0)[0]
+                    one = {"index": i, "entry_hex": entry.hex(), "address": hx(item)}
+                    body = self._quiet(item, LIMITS["map_item_bytes"]) if USER_MIN <= item < USER_MAX else None
+                    if body is None and USER_MIN <= item < USER_MAX:
+                        body = self._quiet(item, 0x50)
+                    if body is not None:
+                        vt = struct.unpack_from("<Q", body, 0)[0]
+                        item_uid = struct.unpack_from("<Q", body, LAYOUT["kdop_item_uid"])[0]
+                        one.update(vtable_rva=hx(vt - self.m.base) if self.in_image(vt) else None,
+                                   item_type=body[LAYOUT["kdop_item_type"]], item_type_name=KDOP_ITEM_TYPES.get(body[LAYOUT["kdop_item_type"]]),
+                                   uid=f"{item_uid:016x}", hex=body.hex(), node_like=self.node_like(body))
+                    items.append(one)
+            out["map_items"] = items
+        at = LAYOUT["traffic_item_segments"]
+        if len(raw) >= at + 0x20:
+            vtable, data, size, capacity = struct.unpack_from("<4Q", raw, at)
+            segments = {"data": hx(data), "size": size, "capacity": capacity, "elements": []}
+            if 0 < size <= 64 and size <= capacity and USER_MIN <= data < USER_MAX:
+                pointers = self._quiet(data, min(size, LIMITS["segment_elements"]) * 8) or b""
+                for i in range(len(pointers) // 8):
+                    pointer = struct.unpack_from("<Q", pointers, 8 * i)[0]
+                    body = self._quiet(pointer, LIMITS["segment_bytes"]) if USER_MIN <= pointer < USER_MAX else None
+                    segments["elements"].append({"index": i, "address": hx(pointer), "hex": body.hex() if body else None,
+                                                 "node_like": self.node_like(body) if body else []})
+            out["segments"] = segments
+        return out
+
     def traffic_item_dump(self, address, nearby, table):
         """The traffic item behind a path item's +0x78, dumped once per document into table: first
-        traffic_item_bytes classified, and "map_item": the first word that leads to an object with a
-        plausible kdop item type byte and uid (or the object itself when it looks like one)."""
+        traffic_item_bytes classified, the bytes through traffic_item_full_bytes ("full_hex"), the
+        decoded uid, map items and traffic segments ("decoded"), and "map_item": the first word that
+        leads to an object with a plausible kdop item type byte and uid (or the object itself)."""
         key = hx(address)
         if key in table or len(table) >= LIMITS["traffic_items"]:
             return key if key in table else None
         block = self.describe_block(address, LIMITS["traffic_item_bytes"], "traffic item", nearby)
+        full = self._quiet(address, LIMITS["traffic_item_full_bytes"]) or self._quiet(address, 0x2B0)
+        if full is not None:
+            block["full_hex"] = full.hex()
+            block["decoded"] = self.traffic_item_decoded(full, self.typed(address))
         kind = self.typed(address)
         block["traffic_type"] = f"{kind:#x} {type_name(kind)}" if kind is not None else None
         kind_at, uid_at = self.off("kdop_item_type"), self.off("kdop_item_uid")
@@ -1845,6 +1979,9 @@ class Probe:
                                                     struct.unpack_from("<Q", tail, i)[0], ctx) for i in range(0, size - 7, 8)]}
         length = self._quiet_f32(item + LAYOUT["path_item_length"])
         out["length_m"] = num(length) if length is not None else None
+        head = self._quiet(item, LIMITS["path_item_bytes"])
+        if head is not None:
+            out["decoded"] = decode_path_item(head + (tail or b"")[:0x10], self.typed(item))
         out["arrays"] = {hx(at): self.array_elements(item + at, nearby, ctx) for at in LAYOUT["path_item_arrays"]}
         owner = self._quiet_obj(item + LAYOUT["path_item_traffic_item"])
         out["traffic_item"] = self.traffic_item_dump(owner, nearby, tables["traffic_items"]) if owner else None
@@ -1890,6 +2027,10 @@ class Probe:
                     actors[int(t["address"], 16)] = f"trailer of {v.get('vehicle_id_name')}"
         vehicles = [dict({k: v.get(k) for k in keys}, **self.path_dump(int(v["address"], 16), nearby, tables=tables, actors=actors))
                     for v in ai]
+        for v in vehicles:
+            raw = self._quiet(int(v["address"], 16), LIMITS["vehicle_object_bytes"])
+            v["object_hex"] = raw.hex() if raw is not None else None  # the progress offset search (ai_intent_analysis.py)
+            v["intent"] = intent_summary(v, tables["traffic_items"])
         own = []
         for role, obj in players:
             plausible = self.lists_plausible(obj)
@@ -1985,6 +2126,26 @@ class Probe:
         return {"player": player, "nearby": stats, "semaphores": semaphores, "vehicles": vehicles,
                 "rule_types": rules, "search": self.search_report(), "layout_used": self.layout_used(),
                 "errors": self.errors, "errors_dropped": self.dropped_errors}
+
+
+def intent_summary(vehicle, traffic_items, segments=8):
+    """What core 0.69.0 publishes as this vehicle's "path" segments, from a --paths entry: kind,
+    length, map uid, map node in / out, first / last curve. The map uid as the core takes it: a
+    prefab part's map item (index +0x77 in its traffic prefab's list), a road lane's traffic road
+    +0x250; None when the dump lacks the bytes."""
+    out = []
+    for e in (vehicle.get("path_items") or {}).get("entries", [])[:segments]:
+        d = e.get("decoded") or {}
+        traffic = (traffic_items.get(e.get("traffic_item") or "") or {}).get("decoded") or {}
+        uid = None
+        if d.get("kind") == "prefab_part":
+            index = d.get("map_item_index")
+            uid = next((i.get("uid") for i in traffic.get("map_items") or [] if i.get("index") == index), None)
+        elif d.get("kind") == "road_lane":
+            uid = traffic.get("uid")
+        out.append([d.get("kind"), d.get("length_m"), uid, d.get("node_in", -1), d.get("node_out", -1),
+                    d.get("curve_first", -1), d.get("curve_last", -1)])
+    return out
 
 
 def by_distance(item):

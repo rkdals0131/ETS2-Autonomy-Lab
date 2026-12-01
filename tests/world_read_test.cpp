@@ -289,6 +289,173 @@ void semaphores(const json& schema) {
     check(c.items.size()==1 && c.items[0].actor==near_light,"publish limit keeps the nearest");
 }
 
+// ---- AI intent (core 0.69.0) -------------------------------------------------------------------
+// The game's objects as the decode found them (docs/34, schema traffic_intent): lane objects with
+// the traffic road / prefab they belong to, the map items behind those, rule objects, and the
+// vehicle's two list_dyn.
+struct IntentWorld {
+    World& w;IntentLayout L;
+    explicit IntentWorld(World& world):w(world),L(IntentLayout::from_schema(world.schema)) {}
+    uintptr_t map_item(uint8_t type,uint64_t uid) {const auto i=w.m.alloc(0x48);w.m.put(i+L.map_item_type,type);w.m.put(i+L.map_item_uid,uid);return i;}
+    // A traffic road / prefab: +0x250 uid, +0x258 array of map item entries.
+    uintptr_t traffic(bool prefab,uint64_t uid,const std::vector<uintptr_t>& items) {
+        const auto t=w.object(prefab?L.traffic_prefab_type:L.traffic_road_type,0x300);
+        const auto stride=prefab?L.prefab_entry_stride:L.road_entry_stride;
+        const auto data=w.m.alloc(std::max<size_t>(items.size(),1)*stride);
+        for(size_t i=0;i<items.size();++i) w.m.put(data+i*stride,items[i]);
+        struct {uint64_t uid;uintptr_t vtable,data;uint64_t size,capacity;} h{uid,w.string_vtable,data,items.size(),items.size()+1};
+        w.m.put(t+L.traffic_uid,h);
+        return t;
+    }
+    uintptr_t lane(uintptr_t traffic,float length,uint32_t flags=0x800) {
+        const auto i=w.object(L.road_lane_type,0x80);w.m.put(i+L.item_length,length);w.m.put(i+L.item_flags,flags);w.m.put(i+L.item_traffic,traffic);return i;
+    }
+    // A prefab part: entry / exit map node index (-1 inside), map item index, first and last curve.
+    uintptr_t part(uintptr_t traffic,float length,int in,int out,uint32_t index,uint32_t first,uint32_t last) {
+        const auto i=w.object(L.prefab_part_type,0xF0);
+        const uint32_t flags=uint32_t(in+1)<<16|uint32_t(out+1)<<20|index<<24|0xC000;
+        w.m.put(i+L.item_length,length);w.m.put(i+L.item_flags,flags);w.m.put(i+L.item_traffic,traffic);
+        const uint32_t curves[2]{first,last};w.m.put(i+L.part_curves,curves);
+        return i;
+    }
+    uintptr_t rule(uint32_t type,uintptr_t item,float start,float length,uint32_t value=0) {
+        const auto r=w.object(type,0x80);w.m.put(r+L.rule_item,item);w.m.put(r+L.rule_start,start);w.m.put(r+L.rule_length,length);
+        if(type==L.lights_type) w.m.put(r+L.lights_side,value);
+        if(type==L.slot_type) w.m.put(r+L.slot_curve,value);
+        return r;
+    }
+    void list(uintptr_t at,const std::vector<uintptr_t>& items) {
+        std::vector<uintptr_t> nodes;
+        for(size_t i=0;i<items.size();++i) nodes.push_back(w.m.alloc(0x18));
+        const uintptr_t empty=0;
+        for(size_t i=0;i<items.size();++i) {ListNode n{i+1<nodes.size()?nodes[i+1]:0,i?nodes[i-1]:0,items[i]};w.m.put(nodes[i],n);}
+        ListHead h{w.string_vtable,items.size(),nodes.empty()?0:nodes.front(),nodes.empty()?0:nodes.back(),{},empty};
+        w.m.put(at,h);
+    }
+    void path(uintptr_t vehicle,const std::vector<uintptr_t>& items,const std::vector<uintptr_t>& rules) {list(vehicle+L.path_items,items);list(vehicle+L.path_rules,rules);}
+};
+
+void intent(const json& schema) {
+    World w(schema);IntentWorld iw(w);const auto& L=iw.L;
+    check(L.usable,"traffic_intent parses: "+L.error);
+    check(L.path_items==0xF0 && L.path_rules==0x198 && L.traffic_uid==0x250 && L.vehicle_limit==intent_publish_limit && !L.progress,"traffic_intent values");
+    // A road (two map roads joined, smallest uid 0x100), a roundabout of two map prefabs (0x2000,
+    // 0x3000 sorted), a road.
+    const auto road_a=iw.traffic(false,0x100,{iw.map_item(3,0x180),iw.map_item(3,0x100)});
+    const auto ring=iw.traffic(true,0x2000,{iw.map_item(4,0x2000),iw.map_item(4,0x3000)});
+    const auto road_b=iw.traffic(false,0x500,{iw.map_item(3,0x500)});
+    const auto l0=iw.lane(road_a,89.606f),p1=iw.part(ring,1.931f,3,-1,0,4,4),p2=iw.part(ring,21.159f,-1,-1,0,0,3);
+    const auto p3=iw.part(ring,7.33f,-1,2,1,18,18),l4=iw.lane(road_b,120.5f),l5=iw.lane(road_b,50);
+    const auto left=iw.rule(L.lights_type,p2,2,10,L.side_left),slot=iw.rule(L.slot_type,p2,6.7f,7.4f,3);
+    const auto limit=iw.rule(0x1000,l0,10,20),right=iw.rule(L.lights_type,l4,5,std::numeric_limits<float>::max(),L.side_right);
+    const auto road_slot=iw.rule(L.slot_type,l4,1,1,9);  // a slot on a road lane: not published
+    const auto odd=iw.rule(L.lights_type,p3,0,1,7);       // side 7: skipped with a note
+    const auto beyond=iw.rule(L.lights_type,iw.lane(road_b,10),0,1,L.side_left);  // past the segments: ends the walk
+    const auto after=iw.rule(L.lights_type,p2,0,1,L.side_right);                     // never reached
+    const auto car=w.vehicle(0,-30,"traffic.car.a","car");
+    iw.path(car,{l0,p1,p2,p3,l4,l5},{limit,left,slot,odd,right,road_slot,beyond,after});
+    // A second car on the same lanes: the items and rules are read once a frame.
+    const auto car2=w.vehicle(0,-40,"traffic.car.b","car");
+    iw.path(car2,{l0,p1,p2,p3,l4,l5},{limit,left,slot,odd,right,road_slot,beyond,after});
+    // A truck with a trailer whose path is cut by a bad item length; the trailer gets no intent.
+    const auto truck=w.vehicle(0,-60,"traffic.volvo","truck_semi");
+    const auto towed=w.trailer(truck,0,-70);w.m.put(truck+w.tl.vehicle_trailer,towed);
+    const auto bad_len=iw.lane(road_b,std::numeric_limits<float>::quiet_NaN());
+    iw.path(truck,{l4,bad_len,l5},{});
+    w.spawned({car,car2,truck});
+    TypeCache types;TrafficCapture c;IntentReader reader;
+    capture_traffic(w.m,w.image,w.tl,types,c);c.ego=Vec3{0,30,0};
+    reader.capture(w.m,w.image,L,types,c);
+    check(c.error.empty(),"traffic with intent available: "+c.error);
+    check(c.intents.size()==3,"three AI vehicles with intent, got "+std::to_string(c.intents.size()));
+    const auto find=[&](uintptr_t id)->const TrafficCapture::Vehicle* {for(const auto& v:c.vehicles) if(v.id==id) return &v;return nullptr;};
+    check(find(towed) && find(towed)->intent<0,"no intent on a trailer");
+    if(c.intents.size()==3 && find(car) && find(car)->intent>=0) {
+        const auto& in=c.intents[size_t(find(car)->intent)];
+        check(in.segment_count==6,"six segments, got "+std::to_string(in.segment_count));
+        const auto& s=in.segments;
+        check(s[0].kind==Intent::road_lane && s[0].item_uid==0x100 && s[0].node_in==-1 && s[0].curve_first==-1 && std::abs(s[0].length-89.606f)<1e-4,"road lane: smallest map road uid, no node, no curve");
+        check(s[1].kind==Intent::prefab_part && s[1].item_uid==0x2000 && s[1].node_in==3 && s[1].node_out==-1 && s[1].curve_first==4 && s[1].curve_last==4,"entry part");
+        check(s[2].node_in==-1 && s[2].node_out==-1 && s[2].curve_first==0 && s[2].curve_last==3,"inner part");
+        check(s[3].item_uid==0x3000 && s[3].node_out==2 && s[3].curve_first==18,"exit part in the second map prefab (+0x77 = 1)");
+        check(s[4].item_uid==0x500 && s[5].item_uid==0x500,"road after the ring");
+        check(in.blinker_count==2,"two turn signal spans, got "+std::to_string(in.blinker_count));
+        if(in.blinker_count==2) {
+            const float p2_start=89.606f+1.931f,l4_start=p2_start+21.159f+7.33f;
+            check(in.blinkers[0].side==Intent::left && std::abs(in.blinkers[0].start-(p2_start+2))<1e-3 && std::abs(in.blinkers[0].end-(p2_start+12))<1e-3,"left span along the path");
+            check(in.blinkers[1].side==Intent::right && std::abs(in.blinkers[1].start-(l4_start+5))<1e-3 && std::isnan(in.blinkers[1].end),"right span, open end");
+        }
+        check(in.slot_count==1 && in.slots[0].segment==2 && in.slots[0].curve==3,"one slot on the inner part (the road slot is not published)");
+        check(std::isnan(in.progress),"progress unknown without its offset");
+        const auto j=intent_json(in);
+        std::cout<<"intent JSON: "<<j.dump()<<" ("<<j.dump().size()<<" bytes)\n";
+        check(j.at("segments").size()==6 && j.at("segments").at(1)==json({2,1.931,0x2000,3,-1,4,4}),"segment row: kind, length, uid, in, out, first, last");
+        check(j.at("blinkers").size()==2 && j.at("blinkers").at(1).at(2).is_null() && j.at("slots").size()==1 && j.at("slots").at(0)==json({2,3}) &&
+              j.at("progress_m").is_null(),"blinker open end null, slot row, progress null");
+    }
+    if(find(truck) && find(truck)->intent>=0) check(c.intents[size_t(find(truck)->intent)].segment_count==1,"a bad item length cuts the path after it");
+    const auto text=c.notes.text();
+    for(const char* reason:{"AI turn signal side unknown (skipped)","path item length implausible"}) check(text.find(reason)!=std::string::npos,std::string("note: ")+reason+" in: "+text);
+    const auto one_vehicle_reads=[&]{
+        World w1(schema);IntentWorld i1(w1);
+        const auto r=i1.traffic(false,0x100,{i1.map_item(3,0x100)});const auto a=i1.lane(r,10),b=i1.lane(r,20);
+        const auto v=w1.vehicle(0,-30,"x","car");i1.path(v,{a,b},{i1.rule(L.lights_type,b,1,2,L.side_left)});w1.spawned({v});
+        TypeCache t;TrafficCapture cc;IntentReader rr;capture_traffic(w1.m,w1.image,w1.tl,t,cc);cc.ego=Vec3{0,30,0};
+        rr.capture(w1.m,w1.image,i1.L,t,cc);const auto first=cc.intent_reads;
+        rr.capture(w1.m,w1.image,i1.L,t,cc);
+        std::cout<<"intent, one vehicle with 2 lanes and 1 rule: "<<first<<" guarded reads (cold type cache), "<<cc.intent_reads<<" warm\n";
+        return cc.intent_reads;
+    }();
+    // Warm: 2 list heads, 2 item nodes, 2 items, 2 traffic item vtables, 3 for the map uid (once per
+    // traffic item), 1 rule node, 1 rule + 1 for its side.
+    check(one_vehicle_reads==14,"warm reads 14, got "+std::to_string(one_vehicle_reads));
+    // JSON: the path only on AI entries with intent.
+    const auto j=traffic_json(c);
+    size_t with_path=0;for(const auto& v:j.at("vehicles")) if(v.contains("path")) ++with_path;
+    check(with_path==3,"three traffic entries carry a path");
+    // Traffic item checks: a prefab whose +0x250 disagrees with entry 0, a map item of the wrong
+    // type, an index outside the list: the segment stays, its uid is 0, a note says why.
+    {
+        World w2(schema);IntentWorld i2(w2);
+        const auto liar=i2.traffic(true,0x9999,{i2.map_item(4,0x2000)});
+        const auto wrong=i2.traffic(true,0x2000,{i2.map_item(3,0x2000)});
+        const auto a=i2.part(liar,5,0,-1,0,1,1),b=i2.part(wrong,5,0,-1,0,1,1),d=i2.part(wrong,5,0,-1,3,1,1);
+        const auto v=w2.vehicle(0,-30,"x","car");i2.path(v,{a,b,d},{});w2.spawned({v});
+        TypeCache t;TrafficCapture cc;IntentReader rr;capture_traffic(w2.m,w2.image,w2.tl,t,cc);cc.ego=Vec3{0,30,0};
+        rr.capture(w2.m,w2.image,i2.L,t,cc);
+        check(cc.intents.size()==1 && cc.intents[0].segment_count==3 && !cc.intents[0].segments[0].item_uid && !cc.intents[0].segments[1].item_uid && !cc.intents[0].segments[2].item_uid,
+              "checks drop the uid only");
+        const auto notes=cc.notes.text();
+        for(const char* reason:{"traffic prefab uid disagrees with its first map item (no map uid)","map item type is not the item kind (no map uid)",
+                                "prefab part map item index outside the list (no map uid)"})
+            check(notes.find(reason)!=std::string::npos,std::string("note: ")+reason+" in: "+notes);
+    }
+    // The nearest vehicle_limit AI vehicles get intent; the read budget stops the farther ones.
+    {
+        World w3(schema);IntentWorld i3(w3);
+        const auto r=i3.traffic(false,0x100,{i3.map_item(3,0x100)});const auto a=i3.lane(r,10);
+        std::vector<uintptr_t> ai;
+        for(int i=0;i<60;++i) {const auto v=w3.vehicle(0,-float(10+i),"m","car");i3.path(v,{a},{});ai.push_back(v);}
+        std::reverse(ai.begin(),ai.end());w3.spawned(ai);  // farthest first in the array
+        TypeCache t;TrafficCapture cc;IntentReader rr;capture_traffic(w3.m,w3.image,w3.tl,t,cc);cc.ego=Vec3{0,30,0};
+        rr.capture(w3.m,w3.image,i3.L,t,cc);
+        check(cc.intents.size()==intent_publish_limit,"intent for the nearest "+std::to_string(intent_publish_limit)+", got "+std::to_string(cc.intents.size()));
+        size_t nearest_ok=0;for(const auto& v:cc.vehicles) if(v.intent>=0 && -v.p.z<10+double(intent_publish_limit)) ++nearest_ok;
+        check(nearest_ok==intent_publish_limit,"the nearest ones");
+        auto tight=i3.L;tight.read_limit=40;
+        rr.capture(w3.m,w3.image,tight,t,cc);
+        check(cc.intents.size()<intent_publish_limit && cc.notes.text().find("AI intent read budget reached")!=std::string::npos,"read budget: "+std::to_string(cc.intents.size()));
+    }
+    // An older schema without traffic_intent: traffic as before, one note.
+    {
+        auto old=schema;old.erase("traffic_intent");const auto ol=IntentLayout::from_schema(old);
+        check(!ol.usable && ol.error=="traffic_intent not in schema","no traffic_intent: not usable");
+        TrafficCapture cc;IntentReader rr;TypeCache t;capture_traffic(w.m,w.image,w.tl,t,cc);
+        rr.capture(w.m,w.image,ol,t,cc);
+        check(cc.intents.empty() && cc.notes.text().find("AI intent not read")!=std::string::npos && cc.vehicles.size()==4,"older schema: no intent, a note");
+    }
+}
+
 TrafficCapture::Vehicle entry(uintptr_t id,float x,float z,bool trailer,uintptr_t towed) {
     TrafficCapture::Vehicle v;v.id=id;v.p={x,30,z,0,0,1,0,0,0};
     const float b[6]{-1.25f,0,-3,1.25f,3.8f,3};std::copy(b,b+6,v.bounds);v.speed=12.345678f;v.accel=-.4567f;
@@ -466,6 +633,139 @@ void sizes(const json& schema) {
     std::cout<<"base state alone: dump "<<ms_per([&]{auto t=base.dump();(void)t;})<<" ms, parse "<<ms_per([&,t=base.dump()]{auto p=json::parse(t);(void)p;})<<" ms\n";
 }
 
+// AI intent (0.69.0): the widest "path" the caps allow, the state with intent before and after,
+// and the frame-end walk (reads, time on the fake memory) for 64 and 128 AI vehicles.
+Intent widest_intent() {
+    Intent in;
+    for(auto& s:in.segments) {s.kind=Intent::prefab_part;s.length=99999.99f;s.item_uid=UINT64_MAX;s.node_in=14;s.node_out=14;
+                              s.curve_first=4095;s.curve_last=4095;s.node_in_uid=UINT64_MAX;s.node_out_uid=UINT64_MAX;}
+    in.segment_count=uint8_t(intent_max_segments);
+    for(auto& b:in.blinkers) {b.side=Intent::right;b.start=99999.99f;b.end=99999.99f;}
+    in.blinker_count=uint8_t(intent_max_blinkers);
+    for(auto& s:in.slots) {s.segment=7;s.curve=4095;}
+    in.slot_count=uint8_t(intent_max_slots);in.progress=99999.99f;
+    return in;
+}
+// A live-like path (paths-002428.json): lane, three prefab parts, lane; one turn signal span, two slots.
+Intent typical_intent(int i) {
+    Intent in;
+    const float lengths[5]{89.606f,1.931f,21.159f,1.95f,114.179f};
+    for(int k=0;k<5;++k) {
+        auto& s=in.segments[size_t(k)];const bool prefab=k>=1 && k<=3;
+        s.kind=prefab?Intent::prefab_part:Intent::road_lane;s.length=lengths[k];s.item_uid=0x0530b9f278c80001ull+uint64_t(i)*0x1000+uint64_t(k);
+        if(prefab) {s.node_in=k==1?3:-1;s.node_out=k==3?1:-1;s.curve_first=int16_t(k==1?4:k==2?0:6);s.curve_last=int16_t(k==1?4:k==2?3:6);}
+    }
+    in.segment_count=5;in.blinkers[0]={Intent::left,93.537f,103.537f};in.blinker_count=1;
+    in.slots[0]={2,3};in.slots[1]={2,17};in.slot_count=2;
+    return in;
+}
+// A frame-end world: `vehicles` AI cars, `per_lane` of them on each lane sequence of 8 items
+// (a road lane, prefab parts and road lanes) with 3 rules per item.
+struct CrowdTiming {double capture_ms=0,intent_ms=0;uint32_t reads=0;size_t intents=0;};
+CrowdTiming crowd(const json& schema,int vehicles,int per_lane) {
+    World w(schema);IntentWorld iw(w);const auto& L=iw.L;
+    std::vector<uintptr_t> ai;
+    std::vector<uintptr_t> items,rules;
+    for(int i=0;i<vehicles;++i) {
+        if(i%per_lane==0) {
+            items.clear();rules.clear();
+            const auto road=iw.traffic(false,0x100+uint64_t(i),{iw.map_item(3,0x100+uint64_t(i))});
+            const auto prefab=iw.traffic(true,0x2000+uint64_t(i),{iw.map_item(4,0x2000+uint64_t(i)),iw.map_item(4,0x3000+uint64_t(i))});
+            for(int k=0;k<8;++k) {
+                const bool part=k%3==1 || k%3==2;
+                items.push_back(part?iw.part(prefab,12.5f,k%3==1?2:-1,k%3==2?0:-1,uint32_t(k%2),uint32_t(k),uint32_t(k+1)):iw.lane(road,80.f+float(k)));
+                rules.push_back(iw.rule(0x1000,items.back(),1,5));
+                rules.push_back(iw.rule(part?L.slot_type:0xD000,items.back(),2,6,uint32_t(k)));
+                rules.push_back(iw.rule(L.lights_type,items.back(),3,7,k%2?L.side_left:L.side_right));
+            }
+            // and the items past the eighth with their rules (the walk stops at the first of them)
+            for(int k=0;k<4;++k) {items.push_back(iw.lane(road,50));rules.push_back(iw.rule(0x1000,items.back(),1,5));}
+        }
+        const auto v=w.vehicle(float(i%7),-float(5+i),"traffic.car","car");iw.path(v,items,rules);ai.push_back(v);
+    }
+    w.spawned(ai);
+    TypeCache types;TrafficCapture c;IntentReader reader;
+    CrowdTiming t;
+    t.capture_ms=ms_per([&]{capture_traffic(w.m,w.image,w.tl,types,c);},20);
+    c.ego=Vec3{0,30,0};
+    t.intent_ms=ms_per([&]{reader.capture(w.m,w.image,L,types,c);},20);
+    t.reads=c.intent_reads;t.intents=c.intents.size();
+    return t;
+}
+
+void intent_sizes(const json& schema) {
+    // The widest path the caps allow, with both node uids (0.69.0 does not read them yet).
+    TrafficCapture one;one.captured=true;
+    auto wide=entry(UINT64_MAX,-3.4e38f,3.4e38f,false,0);
+    wide.p.x=-4095.9999f;wide.p.z=-4095.9999f;wide.p.y=-4095.9999f;wide.p.cx=-1024;wide.p.cz=-1024;
+    wide.p.w=-.31234567f;wide.p.qx=-.31234567f;wide.p.qy=-.81234567f;wide.p.qz=-.31234567f;
+    const float b[6]{-39.123456f,-39.123456f,-39.123456f,.876543f,.876543f,.876543f};std::copy(b,b+6,wide.bounds);
+    wide.speed=-3.4e38f;wide.accel=-29.123456f;wide.towed_by=UINT64_MAX;
+    std::memset(wide.model.text,'"',63);wide.model.size=63;std::memset(wide.kind.text,'\\',63);wide.kind.size=63;
+    one.vehicles.push_back(wide);
+    const auto without=traffic_json(one).at("vehicles")[0].dump().size();
+    one.intents.push_back(widest_intent());one.vehicles[0].intent=0;one.vehicles[0].ai=true;
+    const auto with=traffic_json(one).at("vehicles")[0].dump().size();
+    std::cout<<"widest path: "<<with-without<<" bytes on a "<<without+1<<"-byte widest entry\n";
+    check(with-without<=max_intent_bytes,"widest path within max_intent_bytes");
+    const auto typical=intent_json(typical_intent(0)).dump().size()+8;
+    std::cout<<"live-like path (5 segments, 1 turn signal span, 2 slots): "<<typical<<" bytes\n";
+    // State before and after: 150 vehicles + 30 trailers + 64 lights, the 48 nearest AI with a path.
+    const auto base=base_state(schema);
+    TrafficCapture traffic;traffic.captured=true;traffic.ego=Vec3{-29955,32,35821};
+    uintptr_t id=0x16609d70f60;
+    for(int i=0;i<150;++i) {
+        auto v=entry(id,float(-200+i*2.7),float(400-i*1.3),false,0);v.p.cx=-58;v.p.cz=69;v.ai=true;traffic.vehicles.push_back(v);
+        if(i<30) {auto t=entry(id+0x1000,float(-200+i*2.7),float(390-i*1.3),true,id);t.p.cx=-58;t.p.cz=69;traffic.vehicles.push_back(t);}
+        id+=0x2000;
+    }
+    SemaphoreCapture lights;lights.captured=true;for(int i=0;i<64;++i) lights.items.push_back(light(i));
+    auto before=base;before["engine"]["traffic"]=traffic_json(traffic);before["engine"]["semaphores"]=semaphores_json(lights);
+    std::string before_text;const auto before_dump=ms_per([&]{before_text=before.dump();});
+    const auto before_json=ms_per([&]{auto j=traffic_json(traffic);(void)j;});
+    // The 48 nearest AI vehicles (as IntentReader picks them) get a live-like path.
+    std::vector<std::pair<double,size_t>> order;
+    for(size_t i=0;i<traffic.vehicles.size();++i) if(traffic.vehicles[i].ai) {
+        const auto w=world_position(traffic.vehicles[i].p);order.push_back({std::hypot(w[0]-(*traffic.ego)[0],w[2]-(*traffic.ego)[2]),i});
+    }
+    std::sort(order.begin(),order.end());
+    for(size_t k=0;k<intent_publish_limit;++k) {traffic.vehicles[order[k].second].intent=int16_t(k);traffic.intents.push_back(typical_intent(int(k)));}
+    auto after=base;after["engine"]["traffic"]=traffic_json(traffic);after["engine"]["semaphores"]=semaphores_json(lights);
+    std::string after_text;const auto after_dump=ms_per([&]{after_text=after.dump();});
+    const auto after_json=ms_per([&]{auto j=traffic_json(traffic);(void)j;});
+    const auto after_parse=ms_per([&]{auto p=json::parse(after_text);(void)p;});
+    const auto before_parse=ms_per([&]{auto p=json::parse(before_text);(void)p;});
+    std::cout<<"150 vehicles + 30 trailers + 64 lights: before "<<before_text.size()<<" bytes (traffic_json "<<before_json<<" ms, dump "<<before_dump<<" ms, parse "
+             <<before_parse<<" ms); with 48 live-like paths "<<after_text.size()<<" bytes (traffic_json "<<after_json<<" ms, dump "<<after_dump<<" ms, parse "<<after_parse<<" ms)\n";
+    check(after_text.size()<=slot_bytes,"realistic state with paths fits the slot");
+    // Worst case the caps allow: 256 widest entries, the 48 nearest with the widest path, 64 widest semaphores.
+    TrafficCapture worst;worst.captured=true;
+    for(int i=0;i<300;++i) {auto v=wide;v.id=UINT64_MAX-uint64_t(i);v.ai=true;if(i<int(intent_publish_limit)) {v.intent=int16_t(i);worst.intents.push_back(widest_intent());}worst.vehicles.push_back(v);}
+    SemaphoreCapture wide_lights;wide_lights.captured=true;
+    for(int i=0;i<64;++i) {
+        auto s=light(i);s.prefab_uid=UINT64_MAX;s.number=UINT32_MAX;s.type_raw=UINT32_MAX;
+        s.p={-4095.9999f,-4095.9999f,-4095.9999f,-1024,-1024,-.5123456f,-.5123456f,-.4876543f,-.4876543f};s.state=32;s.remaining=3599.1234f;
+        for(auto& t:s.plan_s) t=3599.123456;s.cycle_s=3599.123456;s.offset_s=3599.123456;s.sleep_from=1440;s.sleep_to=1440;
+        wide_lights.items.push_back(s);
+    }
+    auto top=base;top["engine"]["traffic"]=traffic_json(worst);top["engine"]["semaphores"]=semaphores_json(wide_lights);
+    std::string top_text;const auto top_dump=ms_per([&]{top_text=top.dump();},10);
+    const auto top_parse=ms_per([&]{auto p=json::parse(top_text);(void)p;},10);
+    size_t paths=0;for(const auto& v:top["engine"]["traffic"]["vehicles"]) if(v.contains("path")) ++paths;
+    std::cout<<"capped worst case with paths (256 widest entries, "<<paths<<" widest paths, 64 widest semaphores): "<<top_text.size()<<" bytes of "<<slot_bytes
+             <<"; dump "<<top_dump<<" ms, parse "<<top_parse<<" ms\n";
+    check(paths==intent_publish_limit && top_text.size()<=slot_bytes,"capped worst case with paths fits the slot");
+    check(base.dump().size()<=max_base_state_bytes,"base state within the reduced max_base_state_bytes");
+    // The frame-end walk (game main thread in the core): the capture without and with intent.
+    for(const auto& [vehicles,per_lane]:std::vector<std::pair<int,int>>{{64,4},{64,1},{128,4},{128,1}}) {
+        const auto t=crowd(schema,vehicles,per_lane);
+        std::cout<<"frame end, "<<vehicles<<" AI vehicles ("<<per_lane<<" per lane, 8 items and 24 rules each): traffic capture "<<t.capture_ms<<" ms, intent walk "
+                 <<t.intent_ms<<" ms, "<<t.reads<<" intent reads, "<<t.intents<<" with intent\n";
+        check(t.intents==std::min<size_t>(size_t(vehicles),intent_publish_limit) || t.reads>=4096,"crowd: intent for the nearest");
+        check(t.reads<=4096+64,"crowd: reads stay near read_limit");
+    }
+}
+
 void fallback(const json& schema) {
     auto state=base_state(schema);
     TrafficCapture traffic;traffic.captured=true;for(int i=0;i<50;++i) traffic.vehicles.push_back(entry(i+1,float(i),0,false,0));
@@ -491,7 +791,7 @@ int main(int argc,char** argv) {
     if(argc<2) {std::cerr<<"usage: world_read_test <fields.json>\n";return 2;}
     try {
         const auto schema=load(argv[1]);
-        traffic_and_trailers(schema);parked_objects(schema);semaphores(schema);publish_cap();sizes(schema);fallback(schema);
+        traffic_and_trailers(schema);parked_objects(schema);semaphores(schema);intent(schema);publish_cap();sizes(schema);intent_sizes(schema);fallback(schema);
     } catch(const std::exception& e) {std::cerr<<"FAILED with exception: "<<e.what()<<"\n";return 1;}
     if(failures) {std::cerr<<failures<<" check(s) failed\n";return 1;}
     std::cout<<"World read tests passed\n";
