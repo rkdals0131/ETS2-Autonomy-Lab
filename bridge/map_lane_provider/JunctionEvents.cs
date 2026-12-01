@@ -210,29 +210,72 @@ static class JunctionEvents
             int own = group.FindIndex(g => curves.Contains((int)g.CurveId));
             if (own < 0) continue;
             int ownCurve = (int)group[own].CurveId, at = curves.IndexOf(ownCurve);
-            float t = ParamAt(d.NavCurves[ownCurve], group[own].Position);
-            var tOf = group.Select(g => In((int)g.CurveId) ? ParamAt(d.NavCurves[(int)g.CurveId], g.Position) : 0).ToArray();
+            // Where each record lies: a merge record's position can run past its curve's end, on into the
+            // curves after it (P1-11: ger_r2_no_offset_x_r1_cross_tmpl, curves 20 and 38 meet curves 4 and 37
+            // 7.5 m along curve 31). Ours goes on along the path; another flow's along its next curves, up to
+            // where it joins the path (that is where it meets us).
+            var (ownChain, t) = Locate(view, ownCurve, group[own].Position, curves.Skip(at + 1).ToList(), null);
+            at += ownChain.Count - 1;
+            (List<int> Chain, float T)[] located = group.Select(g => In((int)g.CurveId) ? Locate(view, (int)g.CurveId, g.Position, null, curves) : (new List<int> {(int)g.CurveId}, 0f)).ToArray();
             // A crossing: the two curves' actual intersection near the records (the records alone are up to 0.8 m apart).
             int partner = Enumerable.Range(0, group.Count).FirstOrDefault(g => g != own && In((int)group[g].CurveId), -1);
-            if (kind != "merge" && partner >= 0 && Crossing(view, ownCurve, t, (int)group[partner].CurveId, tOf[partner]) is var (ta, tb)) {t = ta;tOf[partner] = tb;}
+            if (kind != "merge" && partner >= 0 && Crossing(view, curves[at], t, located[partner].Chain[^1], located[partner].T) is var (ta, tb)) {t = ta;located[partner].T = tb;}
             if (at == 0 && t < fromT - 1e-4f) continue;   // behind the path start
-            var conflict = new ConflictEvent {Kind = kind, Radius = group[own].Radius, OwnCurve = ownCurve, OwnPriority = (byte)d.NavCurves[ownCurve].PriorityModifier, Point = Lane.Flat(view.Point(ownCurve, t))};
+            var conflict = new ConflictEvent {Kind = kind, Radius = group[own].Radius, OwnCurve = ownCurve, OwnPriority = (byte)d.NavCurves[ownCurve].PriorityModifier, Point = Lane.Flat(view.Point(curves[at], t))};
             conflict.S = Project(conflict.Point, at);
             for (int g = 0; g < group.Count; ++g)
             {
                 int c = (int)group[g].CurveId;
                 if (g == own || !In(c) || curves.Contains(c) || !OtherFlow(c)) continue;
-                conflict.Others.Add(Approach(world, view, c, tOf[g], x => OtherFlow(x)));
+                conflict.Others.Add(Approach(world, view, located[g].Chain, located[g].T, x => OtherFlow(x)));
             }
             if (conflict.Others.Count > 0) j.Conflicts.Add(conflict);
         }
         return j;
     }
 
-    // The other flow on curve c from its record point back (README of this class); prefer: predecessor
-    // filter in the first prefab (curves of another flow).
-    static OtherFlow Approach(World world, PrefabView view, int c, float param, Func<int, bool> prefer)
+    // A record's point: its curve and parameter, and when the position runs more than RecordPast past the
+    // curve's end (the record of a merge zone lies on the curves after it), the curves on to the one it lies
+    // on. Ours (path: the path's curves after this one) follows the path, to its last curve's end. Another
+    // flow follows its next curve (the straightest when several) until the curve it would take next is a
+    // path curve: it meets the path there, at that curve's start (the end of the chain).
+    const float RecordPast = .3f;
+    static (List<int> Chain, float T) Locate(PrefabView view, int curve, float position, List<int>? path, List<int>? pathCurves)
     {
+        var d = view.D;int n = d.NavCurves.Count;
+        var chain = new List<int> {curve};
+        var nc = d.NavCurves[curve];
+        if (position <= nc.Length + RecordPast) return (chain, ParamAt(nc, position));
+        float rest = position - nc.Length;
+        for (int i = 0; ; ++i)
+        {
+            int cur = chain[^1];
+            int next;
+            if (path is not null)
+            {
+                if (i >= path.Count) return (chain, 1);
+                next = path[i];
+            }
+            else
+            {
+                var nexts = d.NavCurves[cur].NextLines.Where(x => x >= 0 && x < n && !chain.Contains(x)).Distinct().ToList();
+                if (nexts.Count == 0 || pathCurves is not null && nexts.Any(pathCurves.Contains)) return (chain, 1);
+                var dir = view.Direction(cur, 1);
+                next = nexts.MinBy(x => Lane.Turn(dir, view.Direction(x, 0)));
+            }
+            chain.Add(next);
+            var c = d.NavCurves[next];
+            if (rest <= c.Length) return (chain, ParamAt(c, rest));
+            rest -= c.Length;
+        }
+    }
+
+    // The other flow from its record point back (README of this class): chain is the record's curve and
+    // the curves after it up to the one the point lies on (Locate), param the point's parameter on that
+    // last one; prefer: predecessor filter in the first prefab (curves of another flow).
+    static OtherFlow Approach(World world, PrefabView view, List<int> chain, float param, Func<int, bool> prefer)
+    {
+        int c = chain[0];
         var d = view.D;
         var dense = new List<Vector2>();double length = 0;bool full = false;
         bool Add(Vector3 v)
@@ -249,8 +292,9 @@ static class JunctionEvents
             return true;
         }
         // Back along the curves of one prefab from curve c at parameter t to its entry curve (most
-        // straight predecessor, preferred ones first). Returns the entry node or -1.
-        int Back(PrefabView v, int curve, float t, float firstMetres, Func<int, bool>? preferred, ref double inPrefab)
+        // straight predecessor, preferred ones first; along `forced` while in it: the record's chain).
+        // Returns the entry node or -1.
+        int Back(PrefabView v, int curve, float t, float firstMetres, Func<int, bool>? preferred, ref double inPrefab, List<int>? forced = null)
         {
             int n = v.D.NavCurves.Count;
             var chain = new HashSet<int>();
@@ -261,6 +305,8 @@ static class JunctionEvents
                 inPrefab += first ? Math.Min(firstMetres, nc.Length) : nc.Length;
                 int steps = Math.Max(1, (int)Math.Ceiling(nc.Length * t));
                 for (int k = first ? 0 : 1; k <= steps && !full; ++k) Add(v.Point(curve, t * (1 - (float)k / steps)));
+                int along = forced?.IndexOf(curve) ?? -1;
+                if (along > 0) {curve = forced![along - 1];t = 1;continue;}
                 int node = Enumerable.Range(0, v.D.Nodes.Count).FirstOrDefault(k => v.D.Nodes[k].InputLines.Contains(curve), -1);
                 if (node >= 0) return node;
                 var preds = v.D.NavCurves[curve].PreviousLines.Where(p => p >= 0 && p < n && !chain.Contains(p)).Distinct().ToList();
@@ -271,7 +317,8 @@ static class JunctionEvents
             }
         }
         double inPrefabM = 0;
-        int entry = Back(view, c, param, Share(d.NavCurves[c], param) * d.NavCurves[c].Length, prefer, ref inPrefabM);
+        int tail = chain[^1];
+        int entry = Back(view, tail, param, Share(d.NavCurves[tail], param) * d.NavCurves[tail].Length, prefer, ref inPrefabM, chain);
         string stop = full ? "80 m" : entry < 0 ? "no predecessor" : "";
         // On beyond the prefab: roads (the lane ending nearest) and prefabs (exit curve ending nearest).
         if (entry >= 0 && !full)
@@ -387,7 +434,7 @@ static class JunctionEvents
         using var world = new World(game);
         var failures = new List<string>();
         var stops = new Dictionary<string, int>();var shortOnes = new List<string>();
-        int lanes = 0, junctions = 0, conflicts = 0, beyond = 0, others = 0, blinkers = 0, stopLines = 0, signals = 0, trims = 0;
+        int lanes = 0, junctions = 0, conflicts = 0, beyond = 0, others = 0, blinkers = 0, stopLines = 0, signals = 0, trims = 0, joinsEarlier = 0;
         double worstCross = 0, worstMerge = 0, worstJump = 0, minCrossAngle = 180, maxMergeAngle = 0;
         var kinds = new Dictionary<string, int>();
         var runs = new List<object>();
@@ -458,6 +505,14 @@ static class JunctionEvents
                         if (a.Count < 2) {Fail($"{at}: approach of curve {o.Curve} has {a.Count} points");continue;}
                         double end = Vector2.Distance(a[^1], path);
                         double limit = c.Kind == "merge" ? 1 : .5;
+                        // A flow that joins the path before the group's point (a merge zone with records past their
+                        // curves, P1-11) ends where it joins: on the path inside the junction, not at s.
+                        var meet = lane.Project(a[^1].X, a[^1].Y);var dirAt = pathDir;
+                        if (end > limit && meet.distance <= limit && meet.s >= j.S - .01 && meet.s <= j.SEnd + .01)
+                        {
+                            ++joinsEarlier;end = meet.distance;
+                            var (mx, my) = lane.Direction(meet.s);dirAt = new Vector2((float)mx, (float)my);
+                        }
                         if (c.Kind == "merge") worstMerge = Math.Max(worstMerge, end); else worstCross = Math.Max(worstCross, end);
                         if (end > limit) Fail($"{at}: approach of curve {o.Curve} ends {end:F2} m from the path point at s");
                         double jump = Enumerable.Range(1, a.Count - 1).Max(i => Vector2.Distance(a[i - 1], a[i]));
@@ -469,7 +524,7 @@ static class JunctionEvents
                         int last = a.Count - 1, k = last - 1;
                         while (k > 0 && Vector2.Distance(a[k], a[last]) < 1) --k;
                         var dir = Vector2.Normalize(a[last] - a[k]);
-                        double angle = Lane.Turn(dir, pathDir);
+                        double angle = Lane.Turn(dir, dirAt);
                         if (c.Kind == "merge")
                         {
                             maxMergeAngle = Math.Max(maxMergeAngle, angle);
@@ -497,7 +552,7 @@ static class JunctionEvents
         }
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            ok = failures.Count == 0, lanes, junctions, conflicts, conflicts_past_the_end = beyond, kinds, others, signals, blinker_spans = blinkers, stop_lines = stopLines, trim_checks = trims,
+            ok = failures.Count == 0, lanes, junctions, conflicts, conflicts_past_the_end = beyond, kinds, others, others_joining_before_s = joinsEarlier, signals, blinker_spans = blinkers, stop_lines = stopLines, trim_checks = trims,
             worst_cross_end_m = Math.Round(worstCross, 3), worst_merge_end_m = Math.Round(worstMerge, 3), worst_jump_m = Math.Round(worstJump, 2),
             min_cross_angle_deg = Math.Round(minCrossAngle, 1), max_merge_angle_deg = Math.Round(maxMergeAngle, 1), approach_stops = stops, short_approaches = shortOnes,
             failures = failures.Take(40), runs,

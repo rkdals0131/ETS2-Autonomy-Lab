@@ -1078,24 +1078,28 @@ sealed class LaneWalker
         Console.Error.WriteLine($"{where}: closed to the player by {wall.Scheme} {wall.Uid:x} at ({wall.Point.X:F1}, {wall.Point.Y:F1}); the lane ends there");
         return true;
     }
-    // The route ends with this item, left by node exit (P1-7): the lane ends at its point nearest to the
-    // route's goal when that lies within 20 m of it and past the lane's start (route_end; a path that
-    // starts at or past the goal goes on by the rules).
+    // The route ends with this item, left by node exit (P1-7): the lane ends at its point nearest to where
+    // the route ends (its polyline's last point, P1-11; else the goal) when that lies within 20 m of it and
+    // past the lane's start (route_end; a path that starts at or past the end goes on by the rules). The SD
+    // planner's route ends on the road nearest the goal it reaches, up to 50 m from a --to goal (and further
+    // from a depot): measured from the goal, 22.7 m stopped no lane and it went on past the end.
     void EndOfRoute(List<Vector3> sink, int from, ulong uid, ulong exit, string where)
     {
-        if (pendingEnd is not null || sink.Count <= from || world.Route?.EndsAt(uid, exit) is not Vector2 goal) return;
+        if (pendingEnd is not null || sink.Count <= from || world.Route?.EndsAt(uid, exit) is not {} ends) return;
+        var (goal, end) = ends;
         int best = from;float distance = float.MaxValue;
-        for (int i = from; i < sink.Count; ++i) {float d = Vector2.Distance(Lane.Flat(sink[i]), goal);if (d < distance) {distance = d;best = i;}}
+        for (int i = from; i < sink.Count; ++i) {float d = Vector2.Distance(Lane.Flat(sink[i]), end);if (d < distance) {distance = d;best = i;}}
         double along = 0;
         for (int i = from + 1; i <= best; ++i) along += Vector2.Distance(Lane.Flat(sink[i - 1]), Lane.Flat(sink[i]));
+        float toGoal = Vector2.Distance(Lane.Flat(sink[best]), goal);
         if (distance > 20 || !started && along < 1)
         {
-            Console.Error.WriteLine($"{where}: the route ends here; its goal ({goal.X:F1}, {goal.Y:F1}) is {distance:F1} m from the lane{(distance > 20 ? "" : " at its start")}: the lane goes on");
+            Console.Error.WriteLine($"{where}: the route ends here; its end ({end.X:F1}, {end.Y:F1}) is {distance:F1} m from the lane{(distance > 20 ? "" : " at its start")}: the lane goes on");
             return;
         }
         sink.RemoveRange(best + 1, sink.Count - best - 1);
         pendingEnd = "route_end";
-        Console.Error.WriteLine($"{where}: the route ends; the lane ends {distance:F1} m from its goal ({goal.X:F1}, {goal.Y:F1})");
+        Console.Error.WriteLine($"{where}: the route ends; the lane ends {distance:F1} m from the route's end ({end.X:F1}, {end.Y:F1}), {toGoal:F1} m from its goal ({goal.X:F1}, {goal.Y:F1})");
     }
     // The speed notes of sink[from..] (SpeedLimits.cs): traffic areas entered and left, and the piece's own
     // notes. A failure only loses notes (logged); the lane goes on.
@@ -1474,7 +1478,40 @@ sealed class LaneWalker
                     steered = $"lane rank {entryRank} misses the route's exit at {Blocker(mine)}, lanes [{string.Join(',', lanesAhead)}] get farther";
                 }
             }
+            else if (node is null && lanesAhead.Length == 0 && lanesOk.Length == 0 && InsideEntry(routeExit) is {} inside)
+            {
+                // A path that starts inside the prefab (a lane change or reset there) has no entry lanes of its own, so
+                // lanes_ok was empty ("no lane gets there", P1-11 follow replay): the entry lanes of the node its curve
+                // comes from that reach the route's exit, and the one it came from, as if it had come in there.
+                note = new("route_lane_mismatch", prefab.Uid, routeNode, inside.ok, inside.lane);
+                Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: path inside the prefab misses the route's exit {routeExit}: entry lanes [{string.Join(',', inside.ok)}] reach it, lane {inside.lane}");
+            }
             else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead.Length > 0 ? lanesAhead : lanesOk, entryRank);
+        }
+        // For a path starting inside the prefab on curve start: the entry node one of whose entry curves reaches start, its
+        // entry curves (1 m apart count once, ranked from the left like entryRank) that reach exit k, and the rank of the one
+        // reaching start that does not reach k (the lane the truck is in). Null when there is none, or none reaches k.
+        (int[] ok, int lane)? InsideEntry(int k)
+        {
+            HashSet<int> Reach(int c0)
+            {
+                var seen = new HashSet<int>();var stack = new Stack<int>([c0]);
+                while (stack.Count > 0) {int x = stack.Pop();if (!seen.Add(x)) continue;foreach (var y in d.NavCurves[x].NextLines.Where(view.Valid)) stack.Push(y);}
+                return seen;
+            }
+            var outs = d.Nodes[k].OutputLines.Where(view.Valid).ToHashSet();
+            for (int kk = 0; kk < n; ++kk)
+            {
+                var ins = d.Nodes[kk].InputLines.Where(view.Valid).Distinct().ToArray();
+                var reach = ins.ToDictionary(c => c, Reach);
+                int from = Array.FindIndex(ins, c => reach[c].Contains(start) && !reach[c].Overlaps(outs));
+                if (from < 0) continue;
+                var o = Lane.Flat(view.Point(ins[from], 0));var h = view.Direction(ins[from], 0);
+                var offsets = ins.Select(c => Left(Lane.Flat(view.Point(c, 0)), o, h)).ToArray();
+                var ok = ins.Where(c => reach[c].Overlaps(outs)).Select(c => Rank(Left(Lane.Flat(view.Point(c, 0)), o, h), offsets)).Distinct().Order().ToArray();
+                return ok.Length == 0 ? null : (ok, Rank(0, offsets));
+            }
+            return null;
         }
         var (chosenExit, chosen, _) = best;
         if (options.Select(o => o.exit.k).Distinct().Count() > 1) ++Choices;
@@ -1794,13 +1831,19 @@ sealed class LaneWalker
         float lateral = Vector3.Dot(frontier - node.Position, new Vector3(-f0.Z, 0, f0.X));
         // Exit direction pointing away from the entry; with several nodes, the straightest.
         Vector3 Out(INode x) {var f = Vector3.Transform(-Vector3.UnitZ, x.Rotation);f = Vector3.Normalize(new Vector3(f.X, 0, f.Z));return Vector3.Dot(f, x.Position - node.Position) < 0 ? -f : f;}
-        var exit = prefab.Nodes.Where(x => x.Uid != node.Uid && (x.ForwardItem is not null || x.BackwardItem is not null)).MinBy(x => Lane.Turn(heading, Lane.Flat(Out(x))));
-        if (exit is null) return End("prefab_unsupported");
+        // Only a node with an item beyond the prefab (P1-11): a garage, agency or yard prefab without curves
+        // whose other nodes lead nowhere is the end of the road, not a piece to cross (the lane went 18-35 m
+        // through the building and ended there, road_end; first drive 661bc910f5040001, third dlc_balt_225).
+        var exit = prefab.Nodes.Where(x => x.Uid != node.Uid && Other(x, prefab.Uid) is not null).MinBy(x => Lane.Turn(heading, Lane.Flat(Out(x))));
+        if (exit is null) return End(prefab.Nodes.Any(x => x.Uid != node.Uid && Other(x, prefab.Uid) is null) ? "road_end" : "prefab_unsupported");
         var f1 = Out(exit);
         var end = exit.Position + new Vector3(-f1.Z, 0, f1.X) * lateral;
         float length = Vector3.Distance(frontier, end);
         double turn = Lane.Turn(heading, Lane.Flat(f1));
-        if (length < .01f || length > 200 || turn > 60) return End("prefab_unsupported");
+        // The exit node must also lie ahead (P1-11): a yard's two gates side by side on the street face the same
+        // way, so their node directions alone can look straight (SdMap does the same, format 8).
+        double ahead = Lane.Turn(heading, Vector2.Normalize(Lane.Flat(exit.Position - node.Position)));
+        if (length < .01f || length > 200 || turn > 60 || ahead > 60) return End("prefab_unsupported");
         if (!Visit(prefab.Uid, prefab.Nodes.FindIndex(x => x.Uid == node.Uid))) return End("loop");
         int steps = Math.Max(1, (int)Math.Ceiling(length / 1.5));
         int first = sink.Count;
@@ -1850,7 +1893,9 @@ sealed class Neighbour(int side, string file)
             candidate.Fill(distance);
             // Not the followed lane again (no lane on this side) and beside it here.
             var p = candidate.Project(sx, sy);
-            if (main.Project(candidate.At(p.s).x, candidate.At(p.s).y).distance > main.Width / 2 && p.distance <= candidate.Width / 2 && candidate.Points.Count >= 2) {next = candidate;++pathId;}
+            // Points first: a side lane cut at a wall right at its start has one point, and At needs two (the cycle
+            // failed with "Index was out of range", P1-11 follow replay r040).
+            if (candidate.Points.Count >= 2 && main.Project(candidate.At(p.s).x, candidate.At(p.s).y).distance > main.Width / 2 && p.distance <= candidate.Width / 2) {next = candidate;++pathId;}
         }
         catch (InvalidOperationException) {}
         Lane = next;

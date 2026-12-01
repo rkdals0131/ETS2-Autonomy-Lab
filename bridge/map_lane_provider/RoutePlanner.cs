@@ -417,6 +417,10 @@ sealed class RouteGuide
     // ends the lane there (route_end). None without a goal in the file.
     public (ulong Uid, ulong Exit)? Last {get; private set;}
     public Vector2? Goal {get; private set;}
+    // Where the route ends on its last item (its polyline's last point; ROS plane): the SD planner's route ends
+    // on the road nearest the goal it could reach, up to 50 m (a depot's 300 m and more) from the goal; a game
+    // route ends at its last node, the goal. Null without a polyline.
+    public Vector2? End {get; private set;}
     RouteGuide(string file)
     {
         this.file = Path.GetFullPath(file);
@@ -449,6 +453,8 @@ sealed class RouteGuide
         exits = next;byPrefab = passes;
         Goal = root.TryGetProperty("goal", out var g) && g.ValueKind == JsonValueKind.Array && g.GetArrayLength() >= 2 && g[0].TryGetDouble(out var gx) && g[1].TryGetDouble(out var gy) ? new((float)gx, (float)gy) : null;
         Last = Goal is null ? null : last;
+        End = root.TryGetProperty("polyline", out var line) && line.ValueKind == JsonValueKind.Array && line.GetArrayLength() > 0 && line[line.GetArrayLength() - 1] is var e
+            && e.ValueKind == JsonValueKind.Array && e.GetArrayLength() >= 2 && e[0].TryGetDouble(out var ex) && e[1].TryGetDouble(out var ey) ? new((float)ex, (float)ey) : null;
         Revision = root.TryGetProperty("revision", out var r) && r.TryGetInt32(out var rv) ? rv : 0;
         Source = root.TryGetProperty("source", out var s) ? s.GetString() ?? "" : "";
         string unavailable = root.TryGetProperty("unavailable", out var u) ? $", unavailable: {u}" : "";
@@ -473,8 +479,8 @@ sealed class RouteGuide
         foreach (var (_, exit) in list) if (reaches?.Invoke(exit) != false) return exit;
         return list[0].exit;
     }
-    // The goal when the route ends with this item left by this node.
-    public Vector2? EndsAt(ulong uid, ulong exit) => Last is {} l && l.Uid == uid && l.Exit == exit ? Goal : null;
+    // The goal and where the route ends (End, else the goal) when the route ends with this item left by this node.
+    public (Vector2 Goal, Vector2 End)? EndsAt(ulong uid, ulong exit) => Last is {} l && l.Uid == uid && l.Exit == exit && Goal is Vector2 g ? (g, End ?? g) : null;
     public static object Event(Note note, double s) => new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane};
     // Status line with the route fields appended; unchanged without --route.
     public static string Status(World world, RollingLane? lane, string json)

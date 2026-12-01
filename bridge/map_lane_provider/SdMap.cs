@@ -42,7 +42,7 @@ record SdPlace(string Name, string City, ulong Prefab, float X, float Y);
 
 sealed class SdMap
 {
-    public const int Format = 7;              // bump when the builder changes what it stores (5: SdEdge.Barrier, resolved semaphore types; 6: prefab outputs and the entry curves' reach; 7: Closed)
+    public const int Format = 8;              // bump when the builder changes what it stores (5: SdEdge.Barrier, resolved semaphore types; 6: prefab outputs and the entry curves' reach; 7: Closed; 8: no curveless pass between side-by-side yard gates)
     // Route cost of a semaphore on a prefab path (s, hand-chosen like the turn penalties). A
     // traffic light: the expected wait. A toll gate (BarrierAutomatic, BarrierManualTimed): the
     // truck stops at the booth every time; 20 s is the stop and restart from junction speed plus
@@ -274,11 +274,15 @@ sealed class SdMap
                     var f0 = Lane.Flat(Vector3.Transform(-Vector3.UnitZ, node.Rotation));
                     Vector2 Out(INode x) {var f = Lane.Flat(Vector3.Transform(-Vector3.UnitZ, x.Rotation));f = Vector2.Normalize(f);return Vector2.Dot(f, Lane.Flat(x.Position - node.Position)) < 0 ? -f : f;}
                     var into = Vector2.Normalize(Vector2.Dot(f0, Lane.Flat(prefab.Nodes.Aggregate(Vector3.Zero, (s, x) => s + x.Position) / prefab.Nodes.Count - node.Position)) < 0 ? -f0 : f0);
-                    var exit = prefab.Nodes.Where(x => x.Uid != node.Uid && (x.ForwardItem is not null || x.BackwardItem is not null)).MinBy(x => Lane.Turn(into, Out(x)));
+                    // Only a node with an item beyond the prefab, and only ahead (format 8, P1-11): a yard without
+                    // curves (hotel, depot, garage) has its gates side by side on the street, both facing it; the
+                    // straightest-node rule crossed the yard sideways between them (138 passes; the walker cannot
+                    // follow: its turn is about 90 deg).
+                    var exit = prefab.Nodes.Where(x => x.Uid != node.Uid && (x.ForwardItem?.Uid == prefab.Uid ? x.BackwardItem : x.ForwardItem) is not null).MinBy(x => Lane.Turn(into, Out(x)));
                     if (exit is null) continue;
                     float length = Vector2.Distance(Lane.Flat(node.Position), Lane.Flat(exit.Position));
                     double turn = Lane.Turn(into, Out(exit));
-                    if (length < .01f || length > 200 || turn > 60) continue;
+                    if (length < .01f || length > 200 || turn > 60 || Lane.Turn(into, Vector2.Normalize(Lane.Flat(exit.Position - node.Position))) > 60) continue;
                     var line = new List<Vector3> {node.Position, exit.Position};
                     float speed = Math.Min(roadSpeed(node, prefab), roadSpeed(exit, prefab));
                     edges.Add(new SdEdge {Item = item, From = NodeOf(node), To = NodeOf(exit), Length = length, Cost = length / speed, Speed = speed, Turn = (float)SignedTurn(into, Out(exit)),
