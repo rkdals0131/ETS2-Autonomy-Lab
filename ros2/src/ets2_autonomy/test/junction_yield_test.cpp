@@ -428,6 +428,46 @@ TEST(JunctionBlinker,FromThirtyMetresBeforeTheSpanToItsEnd) {
     w.path_s=126;EXPECT_EQ(planning::junction_blinker(w),-1);
 }
 
+// P1-8: 3 s at the speed when that is farther than 30 m (30 m alone was 1.3 s at 85 km/h before an
+// exit in the 2026-12-01 drive's replay).
+TEST(JunctionBlinker,ThreeSecondsAheadAtSpeed) {
+    auto w=world();
+    w.junctions[0].blinkers={{200,230,1}};
+    w.speed=85/3.6;                                                    // 3 s: 70.8 m
+    w.path_s=200-6-71;EXPECT_EQ(planning::junction_blinker(w),0);
+    w.path_s=200-6-70.5;EXPECT_EQ(planning::junction_blinker(w),1);
+    w.speed=5;                                                         // 15 m: the 30 m floor
+    w.path_s=200-6-30.5;EXPECT_EQ(planning::junction_blinker(w),0);
+    w.path_s=200-6-30;EXPECT_EQ(planning::junction_blinker(w),1);
+    w.speed=NAN;EXPECT_EQ(planning::junction_blinker(w),1);            // no speed: 30 m
+    // The numbers are settings (turn_blinker_before_m, turn_blinker_before_s).
+    w.speed=85/3.6;w.path_s=200-6-60;
+    EXPECT_EQ(planning::junction_blinker(w,30,2),0);                   // 2 s: 47 m
+    EXPECT_EQ(planning::junction_blinker(w,30,3),1);
+}
+
+// Once on, the signal holds to the span's end however the speed falls (a truck braking for a red light
+// before the exit: the 3 s window shrinks behind it); the stateless window would turn it off.
+TEST(JunctionBlinker,HeldToTheSpansEnd) {
+    auto w=world();
+    w.junctions[0].blinkers={{200,230,1}};
+    planning::JunctionSignal signal;
+    w.speed=85/3.6;w.path_s=200-6-65;
+    EXPECT_EQ(signal.update(w),1);
+    w.speed=0;w.path_s=200-6-50;                                       // standing 50 m before it
+    EXPECT_EQ(planning::junction_blinker(w),0);
+    EXPECT_EQ(signal.update(w),1);
+    w.path_s=230;EXPECT_EQ(signal.update(w),1);                        // to the end
+    w.path_s=230.1;EXPECT_EQ(signal.update(w),0);
+    // A new path from the provider (the span's s moved): the hold ends, the window decides again.
+    w.path_s=200-6-65;w.speed=85/3.6;ASSERT_EQ(signal.update(w),1);
+    w.junctions[0].blinkers={{1200,1230,1}};w.path_s=1200-6-50;w.speed=0;
+    EXPECT_EQ(signal.update(w),0);
+    // A span of the other side: its own window.
+    w.junctions[0].blinkers={{200,230,-1}};w.path_s=200-6-20;
+    EXPECT_EQ(signal.update(w),-1);
+}
+
 namespace {
 // The planner's tree (config/behavior.xml) over a context: ACC and LCC on at 10 m/s, the truck 60 m
 // on, a lane to the right that the route wants, the junction and a vehicle that makes it give way.
@@ -458,13 +498,14 @@ TEST(BehaviorTree,JunctionYieldIsAStopPoint) {
     auto out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,98);EXPECT_EQ(out->prefab_uid,junction_uid);EXPECT_EQ(out->number,0u);
     EXPECT_EQ(out->path_id,1u);
-    // The nearest stop wins: a red light 20 m before the junction's line.
+    // The nearest stop wins: a red light 10 m before the junction's line (22 m from the front bumper at
+    // 10 m/s: 2.5 m/s^2, a red the truck stops for).
     p.c.signals=true;
-    planning::TrafficLight l;l.s=78;l.prefab_uid=light_uid;l.number=3;l.known=true;l.state=planning::signal_state::red;
+    planning::TrafficLight l;l.s=88;l.prefab_uid=light_uid;l.number=3;l.known=true;l.state=planning::signal_state::red;
     p.c.w.lights={l};
     p.tick(.1);
     out=planning::stop_output(p.c);
-    ASSERT_TRUE(out);EXPECT_EQ(out->reason,1);EXPECT_DOUBLE_EQ(out->s,78);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,1);EXPECT_DOUBLE_EQ(out->s,88);
     p.c.w.lights.clear();p.c.signal_stop={};
     // The vehicle gone: clearing for 0.5 s, then no stop and the route's lane change starts.
     p.c.w.objects.clear();

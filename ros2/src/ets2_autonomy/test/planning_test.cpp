@@ -334,6 +334,9 @@ TEST(BehaviorTree,KeepRightBlockedByATrailerInTheGap) {
 TEST(BehaviorTree,KeepRightHeldNearAStopAndByOtherLaneChanges) {
     KeepRightPlanner p("auto");
     p.c.signals=true;
+    // A red 54 m ahead at 25 m/s needs 6 m/s^2, more than signal_red_decel_mps2 (3.2: passed since P1-8);
+    // here every red stops, for a stop in force within 80 m.
+    p.c.signal_settings.red_decel_mps2=INFINITY;
     p.c.w.lights={[] {planning::TrafficLight l;l.s=60;l.prefab_uid=1;l.known=true;l.state=2;return l;}()};p.c.w.semaphores_age_s=.05;
     EXPECT_EQ(p.run(0,100),-1);
     EXPECT_EQ(p.c.decision,"keep right lane change held: stopping at a traffic light; traffic light: stop (red)");
@@ -548,6 +551,40 @@ TEST(BehaviorTree,JunctionTurnSignalStartsNoLaneChange) {
     EXPECT_EQ(d.truck,0);
     EXPECT_EQ(d.signals.left+d.signals.right,0u);                         // the driver's lever: never pressed
     EXPECT_TRUE(d.decided("lane change left (driver): moving over; turn signal right for the junction"));
+}
+
+// P1-8: at 85 km/h the junction's turn signal comes on 3 s before the front bumper reaches the blinker
+// span (30 m alone: 1.3 s, the 2026-12-01 drive's replay), and on that long, beside a free lane to
+// that side, it still starts no lane change (drive_speed's lane_change_signal takes the assistance's
+// turn signal for none).
+TEST(BehaviorTree,JunctionTurnSignalThreeSecondsAheadAtSpeed) {
+    bool turn_while_on=true;                                              // drive_speed took it for a turn signal throughout
+    const auto run=[&turn_while_on](double before_s) {
+        CommandedPlanner p(1,-1);                                         // the middle lane: free lanes both sides
+        p.c.turn_blinkers=true;p.c.junction_signal.before_s=before_s;
+        planning::Junction j;j.s=500;j.s_end=530;j.prefab_uid=1;j.blinkers={{500,530,1}};
+        p.c.w.junctions={j};
+        const double v=85/3.6,start=500-6-150;                            // the front bumper 150 m before the span
+        for(int k=0;k<120;++k) {
+            p.c.w.path_s=p.c.w.x=start+v*k/10.0;p.step(k);
+            if(p.lever==1) turn_while_on=turn_while_on && p.signals.turn;
+        }
+        return p;
+    };
+    const double reach=150/(85/3.6);                                      // 6.35 s: the front bumper at the span
+    auto p=run(3);
+    ASSERT_GE(p.lever_on.size(),1u);
+    EXPECT_GE(reach-p.lever_on[0],2.8);EXPECT_LE(reach-p.lever_on[0],3.1);
+    EXPECT_TRUE(p.starts.empty());EXPECT_EQ(p.truck,1);EXPECT_EQ(p.change.request,0);
+    EXPECT_TRUE(turn_while_on);
+    for(const auto& d:p.decisions) EXPECT_EQ(d.find("lane change"),std::string::npos)<<d;
+    // Off once past the span's end (the reference point at 530: 7.9 s), on once only.
+    ASSERT_EQ(p.lever_off.size(),1u);EXPECT_NEAR(p.lever_off[0],(530-344)/(85/3.6)+.2,.15);
+    EXPECT_EQ(p.lever_on.size(),1u);
+    // 30 m alone, as before: 1.3 s.
+    auto old=run(0);
+    ASSERT_GE(old.lever_on.size(),1u);
+    EXPECT_NEAR(reach-old.lever_on[0],1.2,.15);
 }
 
 // The state machine's Abort for want of a lane (P1-1's report): a route lane change toward a lane

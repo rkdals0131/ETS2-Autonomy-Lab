@@ -72,11 +72,16 @@ struct Context {
     StopSignSettings stop_sign_settings;
     StopSignDecision stop_sign;
     bool stop_signs=false;
-    // The turn signal for a junction's turn (junction_yield.hpp's junction_blinker, before_m ahead of
-    // a blinker span): commanded with turn_blinkers (turn_signal_command), else only shown. A lane
-    // change's own signal comes first.
+    // Where a junction without a stop line has its stop position (world.hpp's junction_conflict_stops,
+    // applied where the lane files are read: the planner node).
+    JunctionStopSettings junction_stop_settings;
+    // The turn signal for a junction's turn (junction_yield.hpp's JunctionSignal: max(30 m, 3 s at the
+    // speed) ahead of a blinker span, held to its end): commanded with turn_blinkers
+    // (turn_signal_command), else only shown. A lane change's own signal comes first. junction_side:
+    // this tick's side (begin()).
     bool turn_blinkers=false;
-    double turn_blinker_before_m=30;
+    JunctionSignal junction_signal;
+    int junction_side=0;
     // The learned tactical policy (docs/38, planning/policy_decision.hpp): "off", "shadow" (it
     // decides and is compared; the tree commands as without it) or "command" (the Policy branch
     // takes the place of Overtake and Keep right). The last decision's wanted side (-1, 0, 1) and
@@ -90,7 +95,7 @@ struct Context {
     // lever change on the side it commands, not attributed yet, is its own (DriverSignal).
     bool commands_signal=false;
 
-    void begin() {want_side=0;want_reason.clear();decision.clear();}
+    void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);}
     void end() {
         const auto& lane=w.side(want_side==0?fsm.side():want_side);
         // The driver turning the assistance's signal off says no to its lane change.
@@ -117,7 +122,7 @@ struct Context {
         if(destination_stop.stop) decision+=std::string("; ")+(destination_stop.arrived?destination_stop.reason:"destination: stop")+(destination_stops?"":" [shown only]");
         if(stop_sign.junction) decision+="; stop sign: "+stop_sign.reason+(stop_signs?"":" [shown only]");
         if(yield_stop.junction) decision+=std::string("; junction: ")+(yield_stop.stop?"yield":"go")+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
-        if(const int side=junction_blinker(w,turn_blinker_before_m))
+        if(const int side=junction_side)
             decision+=std::string("; turn signal ")+(side<0?"left":"right")+" for the junction"+(turn_blinkers?"":" [shown only]");
     }
     // Any stop kind on: the planner publishes the stop point.
@@ -212,12 +217,12 @@ inline int turn_signal(const Context& c) {
 
 // What the planner publishes on /ets2/planning/turn_signal when it commands: its lane change's signal
 // (turn_signal: -1, 1), else with turn_blinkers the turn signal for a junction's turn as -2 left, 2
-// right (junction_blinker), else 0. drive_speed presses the lever the same for both, but takes a +-2
-// as no lane change request (control/turn_signal.hpp's turn, lane_change_signal): a turn signal never
-// starts a lane change.
+// right (Context::junction_side, this tick's JunctionSignal), else 0. drive_speed presses the lever
+// the same for both, but takes a +-2 as no lane change request (control/turn_signal.hpp's turn,
+// lane_change_signal): a turn signal never starts a lane change.
 inline int turn_signal_command(const Context& c) {
     if(const int lane=turn_signal(c)) return lane;
-    if(c.turn_blinkers) if(const int side=junction_blinker(c.w,c.turn_blinker_before_m)) return 2*side;
+    if(c.turn_blinkers && c.junction_side) return 2*c.junction_side;
     return 0;
 }
 

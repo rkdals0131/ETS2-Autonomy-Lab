@@ -57,6 +57,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <unordered_map>
 
@@ -114,14 +115,18 @@ int main(int argc,char** argv) {
         c.signal_settings.amber_decel_mps2=node->declare_parameter("amber_decel_mps2",c.signal_settings.amber_decel_mps2);
         c.signal_settings.unknown_decel_mps2=node->declare_parameter("unknown_decel_mps2",c.signal_settings.unknown_decel_mps2);
         c.signal_no_change_m=node->declare_parameter("signal_no_change_m",c.signal_no_change_m);
-        // A light without an entry this close is not in the game; a far unknown light needs no stop
-        // below this deceleration yet (signal_stop.hpp).
+        // A light without an entry this close (250 m: the game lists its lights from 400 m) is not in
+        // the game; an unknown light farther than signal_unknown_wait_far_m needs no stop below
+        // signal_unknown_wait_decel_mps2 yet; a red or red-amber that needs more than
+        // signal_red_decel_mps2 (the ACC's emergency threshold, 3.2) is passed (signal_stop.hpp).
         c.signal_settings.absent_near_m=node->declare_parameter("signal_absent_near_m",c.signal_settings.absent_near_m);
         c.signal_settings.unknown_wait_decel_mps2=node->declare_parameter("signal_unknown_wait_decel_mps2",c.signal_settings.unknown_wait_decel_mps2);
+        c.signal_settings.unknown_wait_far_m=node->declare_parameter("signal_unknown_wait_far_m",c.signal_settings.unknown_wait_far_m);
+        c.signal_settings.red_decel_mps2=node->declare_parameter("signal_red_decel_mps2",c.signal_settings.red_decel_mps2);
         for(const double v:{c.signal_settings.range_m,c.signal_settings.stop_margin_m,c.signal_settings.amber_decel_mps2,c.signal_settings.unknown_decel_mps2,c.signal_no_change_m,
-                            c.signal_settings.absent_near_m,c.signal_settings.unknown_wait_decel_mps2})
-            if(!std::isfinite(v) || v<0) throw std::runtime_error("signal_range_m, stop_margin_m, amber_decel_mps2, unknown_decel_mps2, signal_no_change_m, signal_absent_near_m and "
-                                                                  "signal_unknown_wait_decel_mps2 must be finite and nonnegative");
+                            c.signal_settings.absent_near_m,c.signal_settings.unknown_wait_decel_mps2,c.signal_settings.unknown_wait_far_m,c.signal_settings.red_decel_mps2})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("signal_range_m, stop_margin_m, amber_decel_mps2, unknown_decel_mps2, signal_no_change_m, signal_absent_near_m, "
+                                                                  "signal_unknown_wait_decel_mps2, signal_unknown_wait_far_m and signal_red_decel_mps2 must be finite and nonnegative");
         // Barriers (planning/barrier_stop.hpp) and the route's end (planning/destination_stop.hpp):
         // off, decided and shown only; on, their stops take part in the stop point and in the hold
         // of route and overtake lane changes, as the lights'.
@@ -158,10 +163,18 @@ int main(int argc,char** argv) {
         // junction's stop position takes part in the stop point (reason 5) and in the hold of route
         // and overtake lane changes, as the lights'. Going after it is the junction yield's decision.
         c.stop_signs=node->declare_parameter("stop_signs",false);
-        // The turn signal for a junction's turn (junction_yield.hpp's junction_blinker: 30 m before a
-        // blinker span to its end): with turn_blinkers:=true and commanding, published as -2/2 (a lane
-        // change's own signal first); off, shown in the status only.
+        // Where a junction without a stop line has its stop position (the stop sign's and the yield's):
+        // before its first conflict point, back while the path is within junction_stop_clearance_m of
+        // another flow's centre line (world.hpp's junction_conflict_stops).
+        c.junction_stop_settings.flow_clearance_m=node->declare_parameter("junction_stop_clearance_m",c.junction_stop_settings.flow_clearance_m);
+        // The turn signal for a junction's turn (junction_yield.hpp's JunctionSignal: max(turn_blinker_before_m,
+        // turn_blinker_before_s at the speed) before a blinker span to its end): with turn_blinkers:=true
+        // and commanding, published as -2/2 (a lane change's own signal first); off, shown in the status only.
         c.turn_blinkers=node->declare_parameter("turn_blinkers",false);
+        c.junction_signal.before_m=node->declare_parameter("turn_blinker_before_m",c.junction_signal.before_m);
+        c.junction_signal.before_s=node->declare_parameter("turn_blinker_before_s",c.junction_signal.before_s);
+        for(const double v:{c.junction_stop_settings.flow_clearance_m,c.junction_signal.before_m,c.junction_signal.before_s})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("junction_stop_clearance_m, turn_blinker_before_m and turn_blinker_before_s must be finite and nonnegative");
         // Back to the right lane after overtaking (KeepRightReady): nobody slower within this range
         // ahead in the right lane, for this long.
         c.keep_right.range_m=node->declare_parameter("keep_right_range_m",c.keep_right.range_m);
@@ -253,12 +266,15 @@ int main(int argc,char** argv) {
         // to the lane's traffic_light events by key every tick. A message with misaligned arrays or
         // not available counts as one without entries.
         // Positions (x, y) only when the message's arrays carry them (the barriers' position match).
-        std::vector<planning::SemaphoreEntry> semaphores;Clock::time_point semaphores_time{};bool semaphores_received=false;
+        // Such a message is no list of what the game has: it reaches nowhere (semaphores_usable false,
+        // World::semaphores_reach_m 0), so no light is taken for one the game does not have.
+        std::vector<planning::SemaphoreEntry> semaphores;Clock::time_point semaphores_time{};bool semaphores_received=false,semaphores_usable=false;
         auto ss=node->create_subscription<ets2_msgs::msg::SemaphoreState>("/ets2/ground_truth/semaphores",rclcpp::QoS(1),[&](ets2_msgs::msg::SemaphoreState::SharedPtr m) {
-            semaphores.clear();semaphores_time=Clock::now();semaphores_received=true;
+            semaphores.clear();semaphores_time=Clock::now();semaphores_received=true;semaphores_usable=false;
             const auto n=m->prefab_uid.size();
             if(!m->available || m->number.size()!=n || m->kind.size()!=n || m->state.size()!=n || m->time_remaining_s.size()!=n || m->green_s.size()!=n ||
                m->amber_s.size()!=n || m->red_s.size()!=n || m->red_amber_s.size()!=n || m->cycle_s.size()!=n || m->offset_s.size()!=n) return;
+            semaphores_usable=true;
             const bool placed=m->x.size()==n && m->y.size()==n;
             for(size_t i=0;i<n;++i)
                 semaphores.push_back({m->prefab_uid[i],m->number[i],m->kind[i],m->state[i],m->time_remaining_s[i],m->green_s[i],m->amber_s[i],
@@ -289,6 +305,7 @@ int main(int argc,char** argv) {
 
         auto next_lanes=Clock::now();std::string last_decision,last_policy_error;
         double last_limit_s=NAN,last_limit_mps=NAN;   // the limit ahead last said in the log
+        uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
         planning::policy::LaneFileFacts lane_facts;
         auto timer=node->create_wall_timer(100ms,[&] {
             const auto now=Clock::now();
@@ -333,23 +350,31 @@ int main(int argc,char** argv) {
                     }
                     std::stable_sort(w.speed_limits.begin(),w.speed_limits.end(),[](const SpeedLimitEvent& a,const SpeedLimitEvent& b) {return a.s<b.s;});
                 } catch(const std::exception&) {}
-                // The side lanes' traffic lights, barriers and junctions, for the stop point on those
-                // lanes (StopPoint's other_path_id/other_s).
+                // Junctions without a stop line stop before their first conflict point (the stop sign's
+                // and the yield's stop position, Junction::stop_s).
+                if(w.lane) planning::junction_conflict_stops(w.junctions,w.conflicts,*w.lane,c.junction_stop_settings);
+                // The side lanes' traffic lights, barriers and junctions (with their conflicts, for the
+                // junctions' stop positions), for the stop point on those lanes (StopPoint's
+                // other_path_id/other_s).
                 for(const char* side:{"left","right"}) {
                     auto& lights=side[0]=='l'?w.left_lights:w.right_lights;
                     auto& barriers=side[0]=='l'?w.left_barriers:w.right_barriers;
                     auto& junctions=side[0]=='l'?w.left_junctions:w.right_junctions;
-                    if(!(side[0]=='l'?w.left:w.right)) continue;
+                    const auto& lane=side[0]=='l'?w.left:w.right;
+                    if(!lane) continue;
                     try {
                         std::ifstream input(side_file(path_file,side));
                         const auto data=nlohmann::json::parse(input);
                         // Only a file of the path just loaded (the provider may have replaced it since).
-                        if(data.value("path_id",0LL)!=(side[0]=='l'?w.left:w.right)->path_id) continue;
+                        if(data.value("path_id",0LL)!=lane->path_id) continue;
+                        std::vector<planning::Conflict> conflicts;
                         for(const auto& e:data.value("events",nlohmann::json::array())) {
                             if(auto light=planning::traffic_light_event(e)) lights.push_back(std::move(*light));
                             else if(auto barrier=planning::barrier_event(e)) barriers.push_back(std::move(*barrier));
                             else if(auto junction=planning::junction_event(e)) junctions.push_back(std::move(*junction));
+                            else if(auto conflict=planning::conflict_event(e)) conflicts.push_back(std::move(*conflict));
                         }
+                        planning::junction_conflict_stops(junctions,conflicts,*lane,c.junction_stop_settings);
                     } catch(const std::exception&) {}
                 }
                 // The GPS route's end (the provider's --game-route file next to the lane file,
@@ -364,6 +389,8 @@ int main(int argc,char** argv) {
             // The game's speed limit now (0 none), unknown after 1 s without one.
             w.speed_limit_mps=now-speed_limit_time<=1s && std::isfinite(speed_limit)?speed_limit:NAN;
             w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
+            // A full list (64 entries) does not reach beyond its farthest entry (signal_stop.hpp).
+            w.semaphores_reach_m=semaphores_usable?planning::semaphore_reach(semaphores,w.x,w.y):0.0;
             planning::join_semaphores(w.lights,semaphores);
             planning::join_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m);
             planning::join_conflict_signals(w.conflicts,semaphores);
@@ -425,6 +452,18 @@ int main(int argc,char** argv) {
                 stop_point->publish(point);
             }
             if(c.decision!=last_decision) {std::cout<<"Decision: "<<c.decision<<std::endl;last_decision=c.decision;}
+            // A red or red-amber passed because the stop would need more than signal_red_decel_mps2
+            // (signal_stop.hpp, P1-8; before, every red was a stop): the numbers, once per light.
+            const auto& light=c.signal_stop;
+            const bool red_passed=light.light && !light.stop && (light.reason=="red, too close to stop" || light.reason=="red-amber, too close to stop");
+            if(red_passed && (light.prefab_uid!=red_passed_uid || light.number!=red_passed_number)) {
+                std::cout<<"Traffic light "<<std::hex<<light.prefab_uid<<std::dec<<":"<<light.number<<" "<<light.reason<<": "
+                         <<std::fixed<<std::setprecision(1)<<light.distance_m<<" m ahead at "<<std::max(0.0,w.speed)*3.6<<" km/h needs "
+                         <<light.decel_mps2<<" m/s^2, above the "<<c.signal_settings.red_decel_mps2<<" m/s^2 of signal_red_decel_mps2: going through"
+                         <<std::defaultfloat<<std::endl;
+                red_passed_uid=light.prefab_uid;red_passed_number=light.number;
+            }
+            if(!light.light) red_passed_uid=0,red_passed_number=0;
         });
         while(rclcpp::ok() && !stop.requested()) rclcpp::spin_some(node),std::this_thread::sleep_for(5ms);
     } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;result=1;}

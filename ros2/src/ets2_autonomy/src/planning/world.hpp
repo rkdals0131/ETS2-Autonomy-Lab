@@ -82,8 +82,12 @@ struct Junction {
     std::vector<JunctionBlinker> blinkers;
     double stop_line_s=NAN;
     bool stop_sign=false,give_way_sign=false;
-    // Where the truck stops to give way: the stop line, else where the path enters the prefab.
-    double stop_s() const {return std::isfinite(stop_line_s)?stop_line_s:s;}
+    // Without a stop line: where the truck stops before the junction's first conflict point
+    // (junction_conflict_stops below); NaN when not computed or the junction has no conflict.
+    double conflict_stop_s=NAN;
+    // Where the truck stops at the junction (a stop sign, giving way): the stop line, else before the
+    // first conflict point (conflict_stop_s), else where the path enters the prefab.
+    double stop_s() const {return std::isfinite(stop_line_s)?stop_line_s:std::isfinite(conflict_stop_s)?conflict_stop_s:s;}
 };
 // A flow of other traffic through a conflict point (one of the conflict event's others): its curve's
 // priority; the key of the first traffic light up that flow in the prefab (signal false: none) and,
@@ -144,6 +148,9 @@ struct World {
     // when known, and the age of the last SemaphoreState (s; infinite before the first).
     std::vector<TrafficLight> lights;
     double semaphores_age_s=INFINITY;
+    // How far the last SemaphoreState reaches (semaphore_reach below): infinite when it lists every
+    // semaphore the game has near the truck, else the plan distance of its farthest entry.
+    double semaphores_reach_m=INFINITY;
     // The traffic light events of the lane files beside (left, right; their own path_id and s),
     // for the stop point on those lanes (signal_stop.hpp's side_stop_lines). No state is joined.
     std::vector<TrafficLight> left_lights,right_lights;
@@ -216,6 +223,19 @@ inline void join_semaphores(std::vector<TrafficLight>& lights,const std::vector<
             break;
         }
     }
+}
+
+// The topic lists at most the semaphore_list_limit nearest semaphores (lights and barriers) to the
+// truck, nearest first (SemaphoreState.msg; the schema's traffic_semaphores.publish_limit). How far a
+// message reaches from (x, y): with fewer entries every semaphore the game has near the truck is in it
+// (infinite); a full list ends at its farthest entry (plan distance), and a light beyond that may be
+// one the list left out. Entries without a position do not count; a full list without any is 0.
+inline constexpr size_t semaphore_list_limit=64;
+inline double semaphore_reach(const std::vector<SemaphoreEntry>& entries,double x,double y,size_t limit=semaphore_list_limit) {
+    if(entries.size()<limit) return INFINITY;
+    double reach=0;
+    for(const auto& e:entries) if(std::isfinite(e.x) && std::isfinite(e.y)) reach=std::max(reach,std::hypot(e.x-x,e.y-y));
+    return reach;
 }
 
 // A lane file event as a barrier (type toll_gate, which the provider uses for every barrier kind,
@@ -341,6 +361,55 @@ inline void join_conflict_signals(std::vector<Conflict>& conflicts,const std::ve
             for(const auto& e:entries)
                 if(e.prefab_uid==f.signal_prefab_uid && e.number==f.signal_number) {f.signal_known=true;f.signal_state=e.state;break;}
         }
+}
+
+// Where the truck stops at a junction without a stop line (Junction::conflict_stop_s; stop signs and
+// giving way, P1-8). The prefab entry (the old stop position) can be far from where the traffic
+// actually crosses: 70.4 m before the merge at the stop sign of 4cd14de4dfa67fb5 (2026-12-01 drive,
+// a slip road onto the main road), where the truck could neither see the other flow nor reach the
+// zone quickly. Now: the junction's first conflict point on the path (the provider's conflict events
+// of that prefab within the junction's span, match_m either side) less half its zone (radius_m / 2:
+// the zone the yield times, junction_yield.hpp), then back along the path while that point is within
+// flow_clearance_m of any other flow's centre line of the junction's conflicts (approach, plan view),
+// in step_m steps; never before the prefab entry (s). flow_clearance_m 3.0: two vehicles 2.55 m wide
+// (the EU limit, the truck and the widest AI) side by side with 0.45 m between them, centre line to
+// centre line, so the front bumper waits beside, not in, a lane the other flow uses. drive_speed
+// stops the front bumper its stop_margin_m (2 m) before the stop position on top of that. The
+// truck's length does not enter: the stop is for the front bumper and the first conflict is the
+// first place the truck meets the other traffic. NaN for a junction with a stop line or no conflict.
+struct JunctionStopSettings {double flow_clearance_m=3.0,step_m=.5,match_m=1;};
+// The plan distance from (x, y) to a polyline (infinite for fewer than two points).
+inline double polyline_distance(const std::vector<std::array<double,2>>& line,double x,double y) {
+    double best=INFINITY;
+    for(size_t i=0;i+1<line.size();++i) {
+        const double dx=line[i+1][0]-line[i][0],dy=line[i+1][1]-line[i][1],l2=dx*dx+dy*dy;
+        const double t=l2>0?std::clamp(((x-line[i][0])*dx+(y-line[i][1])*dy)/l2,0.0,1.0):0.0;
+        best=std::min(best,std::hypot(x-line[i][0]-t*dx,y-line[i][1]-t*dy));
+    }
+    return best;
+}
+inline void junction_conflict_stops(std::vector<Junction>& junctions,const std::vector<Conflict>& conflicts,const LanePath& lane,
+                                    const JunctionStopSettings& s={}) {
+    for(auto& j:junctions) {
+        j.conflict_stop_s=NAN;
+        if(std::isfinite(j.stop_line_s) || lane.points.size()<2) continue;
+        const Conflict* first=nullptr;
+        std::vector<const ConflictFlow*> flows;
+        for(const auto& c:conflicts) {
+            if(c.prefab_uid!=j.prefab_uid || c.s<j.s-s.match_m || c.s>j.s_end+s.match_m) continue;
+            if(!first || c.s<first->s) first=&c;
+            for(const auto& f:c.others) flows.push_back(&f);
+        }
+        if(!first) continue;
+        const auto near_flow=[&](double at) {
+            const auto p=lane.at(at-lane.start_s);
+            for(const auto* f:flows) if(polyline_distance(f->approach,p.x,p.y)<s.flow_clearance_m) return true;
+            return false;
+        };
+        double stop=first->s-first->radius_m/2;
+        while(stop>j.s && near_flow(stop)) stop-=s.step_m;
+        j.conflict_stop_s=std::max(j.s,stop);
+    }
 }
 
 // The route file (map_lane_provider's <out>.route.json) as the route's end: goal when present,

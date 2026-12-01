@@ -260,6 +260,48 @@ def angle_diff(a, b):
     return (a - b + math.pi) % (2 * math.pi) - math.pi
 
 
+def polyline_distance(line, x, y):
+    """Plan distance from (x, y) to a polyline ([[x, y], ...]); infinite for fewer than two points."""
+    pts = np.asarray(line, dtype=float).reshape(-1, 2)
+    if len(pts) < 2:
+        return math.inf
+    a, d = pts[:-1], np.diff(pts, axis=0)
+    l2 = (d * d).sum(axis=1)
+    t = np.clip(np.where(l2 > 0, ((x - a[:, 0]) * d[:, 0] + (y - a[:, 1]) * d[:, 1]) / np.maximum(l2, 1e-12), 0.0), 0.0, 1.0)
+    return float(np.min(np.hypot(x - a[:, 0] - t * d[:, 0], y - a[:, 1] - t * d[:, 1])))
+
+
+def junction_stop_s(junction, events, lane, clearance_m=3.0, step_m=0.5, match_m=1.0):
+    """The planner's stop position at a junction (world.hpp Junction::stop_s with junction_conflict_stops,
+    P1-8): its stop_line_s; else its first conflict point on the lane (the lane file's conflict events of
+    that prefab within the junction's span, match_m either side) less half the zone, then back in step_m
+    steps while that point of the lane is within clearance_m of another flow's approach line of the
+    junction's conflicts, never before the prefab entry; else the entry (s)."""
+    if junction.get("stop_line_s") is not None:
+        return junction["stop_line_s"]
+    conflicts = [e for e in events if e.get("type") == "conflict" and e.get("prefab") == junction.get("prefab")
+                 and junction["s"] - match_m <= e.get("s", math.nan) <= junction["s_end"] + match_m]
+    if not conflicts or lane is None or len(lane.points) < 2:
+        return junction["s"]
+    first = min(conflicts, key=lambda c: c["s"])
+    flows = [f.get("approach", []) for c in conflicts for f in c.get("others", []) if len(f.get("approach", [])) >= 2]
+    stop = first["s"] - (first.get("radius_m") or 0.0) / 2
+
+    def near(s):
+        x, y, _ = lane.at(s)
+        return any(polyline_distance(f, x, y) < clearance_m for f in flows)
+    while stop > junction["s"] and near(stop):
+        stop -= step_m
+    return max(junction["s"], stop)
+
+
+def blinker_lead_m(speed_mps, before_m=30.0, before_s=3.0):
+    """How far before a blinker span's start (front bumper) the planner's junction turn signal comes on
+    (junction_yield.hpp junction_blinker, P1-8): max(before_m, before_s * speed)."""
+    v = speed_mps if isinstance(speed_mps, (int, float)) and math.isfinite(speed_mps) else 0.0
+    return max(before_m, before_s * max(0.0, v))
+
+
 # ---- the planner's decision text ----------------------------------------------------------------
 
 _LANE_CHANGE = re.compile(r"^lane change (left|right)(?: \(([^)]*)\))?: (.*)$")

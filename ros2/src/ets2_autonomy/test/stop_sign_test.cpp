@@ -177,6 +177,71 @@ TEST(StopSign,TheNearestSignAndOtherJunctions) {
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"stopped, checking the junction");
 }
 
+// P1-8: a junction without a stop line stops before its first conflict point, not at the prefab entry
+// (world.hpp's junction_conflict_stops): the conflict less half its zone, then back while the path is
+// within 3 m of another flow's centre line, never before the entry. The stop sign and the yield use it
+// (Junction::stop_s).
+TEST(StopSign,WithoutAStopLineBeforeTheFirstConflict) {
+    const auto lane=straight(0);
+    const auto cross=[](double s,double radius,uint64_t uid=junction_uid) {auto c=crossing(s,12,5,uid);c.radius_m=radius;return c;};
+    auto j=stop_junction(junction_uid,100,NAN);j.s_end=170;
+    std::vector<Junction> js{j};
+    // A crossing at 165 with a 7 m zone: 161.5, 3.5 m from that flow's centre line.
+    planning::junction_conflict_stops(js,{cross(165,7)},lane);
+    EXPECT_DOUBLE_EQ(js[0].conflict_stop_s,161.5);EXPECT_DOUBLE_EQ(js[0].stop_s(),161.5);
+    // A small zone (2.8 m): from 163.6 back in 0.5 m steps until 3 m clear: 161.6.
+    planning::junction_conflict_stops(js,{cross(165,2.8)},lane);
+    EXPECT_NEAR(js[0].stop_s(),161.6,1e-9);
+    // The first of several, and only this junction's (by prefab, within its span).
+    planning::junction_conflict_stops(js,{cross(165,7),cross(140,7),cross(120,7,0x77),cross(200,7)},lane);
+    EXPECT_DOUBLE_EQ(js[0].stop_s(),136.5);
+    // A zone that starts before the prefab entry: the entry (as before).
+    planning::junction_conflict_stops(js,{cross(102,10)},lane);
+    EXPECT_DOUBLE_EQ(js[0].stop_s(),100);
+    // No conflict: the entry; a stop line: the line, whatever the conflicts.
+    planning::junction_conflict_stops(js,{},lane);
+    EXPECT_TRUE(std::isnan(js[0].conflict_stop_s));EXPECT_DOUBLE_EQ(js[0].stop_s(),100);
+    js[0].stop_line_s=98;
+    planning::junction_conflict_stops(js,{cross(165,7)},lane);
+    EXPECT_TRUE(std::isnan(js[0].conflict_stop_s));EXPECT_DOUBLE_EQ(js[0].stop_s(),98);
+    // The replay's 4cd14de4dfa67fb5 (2026-12-01 02:31:47.9): a 71.4 m prefab, no stop line, its one
+    // conflict a merge 70.4 m in (radius 21.7 m) with a flow of priority 12 coming in at a shallow
+    // angle (10 deg here). Before: the stop at the entry, 70.4 m before the merge. Now: the zone's
+    // start (159.55) is 1.9 m from that flow's line; back to where it is 3 m away (153.05).
+    js[0].stop_line_s=NAN;js[0].s_end=171.4;
+    planning::Conflict merge;merge.s=170.4;merge.prefab_uid=junction_uid;merge.kind="merge";merge.radius_m=21.7;merge.own_priority=8;
+    planning::ConflictFlow main;main.priority=12;
+    const double a=10*pi/180;
+    main.approach=line(170.4-80*std::cos(a),-80*std::sin(a),170.4,0);
+    merge.others={main};
+    planning::junction_conflict_stops(js,{merge},lane);
+    EXPECT_NEAR(js[0].stop_s(),153.05,1e-6);
+    EXPECT_GE(planning::polyline_distance(main.approach,js[0].stop_s(),0),3.0);
+    EXPECT_LT(planning::polyline_distance(main.approach,js[0].stop_s()+.5,0),3.0);
+    EXPECT_NEAR(170.4-js[0].stop_s(),17.35,1e-6);
+    // The clearance is a setting (junction_stop_clearance_m).
+    planning::JunctionStopSettings wide;wide.flow_clearance_m=6;
+    planning::junction_conflict_stops(js,{merge},lane,wide);
+    EXPECT_LT(js[0].stop_s(),153.05-15);
+}
+
+// The stop sign and the yield at such a junction both stop there.
+TEST(StopSign,TheStopSignAndTheYieldStopBeforeTheFirstConflict) {
+    auto w=world();
+    w.junctions[0].stop_line_s=NAN;w.junctions[0].s_end=170;
+    w.conflicts={crossing(165,12)};w.conflicts[0].radius_m=7;
+    planning::junction_conflict_stops(w.junctions,w.conflicts,*w.lane);
+    auto d=decide(w);
+    ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,161.5);EXPECT_DOUBLE_EQ(d.distance_m,155.5);
+    // The yield: a vehicle on that flow 15 m out, standing: the same stop position.
+    w.objects={crosser(7,165,15,0)};w.path_s=w.x=100;
+    const auto y=planning::junction_yield(w,planning::YieldSettings{},{});
+    ASSERT_TRUE(y.stop);EXPECT_DOUBLE_EQ(y.s,161.5);
+    // The stop sign's stop is made there (the front bumper 2 m before it), not at the prefab entry.
+    w.objects.clear();w.path_s=w.x=153.5;w.speed=0;w.t=1;d=decide(w,d);w.t=2;d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.made(junction_uid));
+}
+
 TEST(GiveWaySign,AnEqualFlowHasPriority) {
     // The truck 60 m on (its zone interval 4.6 to 7.3 s), an equal-priority flow (5) whose vehicle
     // arrives after the truck (in at 11.8 s): first come, the truck goes.
@@ -283,12 +348,12 @@ TEST(BehaviorTree,StopSignWithNothingComingGoesAtOnce) {
 
 TEST(BehaviorTree,TheNearestStopWinsWithTheStopSign) {
     Planner p;p.c.stop_signs=p.c.signals=true;
-    // A red light 20 m before the stop sign's line: the light.
-    planning::TrafficLight l;l.s=78;l.prefab_uid=light_uid;l.number=3;l.known=true;l.state=planning::signal_state::red;
+    // A red light 10 m before the stop sign's line (2.5 m/s^2 at 10 m/s, a red the truck stops for): the light.
+    planning::TrafficLight l;l.s=88;l.prefab_uid=light_uid;l.number=3;l.known=true;l.state=planning::signal_state::red;
     p.c.w.lights={l};
     p.tick(0);
     auto out=planning::stop_output(p.c);
-    ASSERT_TRUE(out);EXPECT_EQ(out->reason,1);EXPECT_DOUBLE_EQ(out->s,78);
+    ASSERT_TRUE(out);EXPECT_EQ(out->reason,1);EXPECT_DOUBLE_EQ(out->s,88);
     // A route lane change waits for the stop sign as for the light.
     p.c.w.lights.clear();p.c.signal_stop={};
     p.c.w.right=straight(-3.5,2);p.c.w.route={{500,{1},0}};

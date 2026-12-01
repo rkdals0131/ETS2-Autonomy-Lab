@@ -31,6 +31,8 @@
 //   lane_gap and lead_selection count vehicles: going the lane's way and on the truck's level
 //   (other_level). Parked vehicles are boxes like any other. A lane that does not exist, or an
 //   empty slot, is all zeros.
+//   A value that is not finite (an input without a value, as the paused game's speed) is missing:
+//   0, and 1 (none) in the distance slots 20, 21 and 23.
 //
 // Actions: 0 keep, 1 change_left, 2 change_right ("the side wanted now", held until the next
 // decision), 3 speed_up, 4 speed_down, 5 gap_shorter, 6 gap_longer (no lane change wanted).
@@ -252,6 +254,12 @@ inline void observe(const World& w,const Context& c,const ObservationExtras& e,f
         write(ahead[l],obs_ahead,0);
         write(behind[l],obs_behind,obs_ahead);
     }
+    // A value that is not finite is missing: 0, and in the distance slots none, 1 (the contract's
+    // rule for missing values). The game paused sends VehicleState with a NaN speed (2026-12-01
+    // 11:08:27, 11:15:42, 11:21:02: the traffic and light topics stop, the vehicle state goes on), and
+    // a NaN in the observation made every logit NaN ("logits not a number").
+    for(int i=0;i<obs_size;++i)
+        if(!std::isfinite(out[i])) out[i]=i==Obs::route_distance || i==Obs::lane_end_distance || i==Obs::stop_distance?1.f:0.f;
 }
 
 // ---- The mask.

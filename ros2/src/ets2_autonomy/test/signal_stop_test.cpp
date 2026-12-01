@@ -102,10 +102,39 @@ TEST(SignalStop,RedAndRedAmberStop) {
     auto d=decide(world(st::red,10,20));
     EXPECT_TRUE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"red");
     EXPECT_DOUBLE_EQ(d.s,106);EXPECT_DOUBLE_EQ(d.distance_m,100);EXPECT_EQ(d.prefab_uid,uid);EXPECT_EQ(d.number,0u);
+    EXPECT_TRUE(d.listed);
     d=decide(world(st::amber_to_green,1,20));
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red-amber");
-    // Even when it would need more than the amber limit.
-    EXPECT_TRUE(decide(world(st::red,10,30)).stop);
+    // Even when it needs more than the amber limit: 25 m/s, 98 m, 3.19 m/s^2 (up to 3.2).
+    d=decide(world(st::red,10,25));
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red");
+}
+
+// P1-8: a red first seen when the stop would need more than the ACC's emergency threshold (3.2 m/s^2)
+// is passed, as amber's "too close to stop" (before, every red was a stop: the replay's 01:09:23.8
+// asked for 21.9 m/s^2, 3.8 m ahead at 32 km/h).
+TEST(SignalStop,ARedTooCloseToStopIsPassed) {
+    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.red_decel_mps2,3.2);
+    auto d=decide(world(st::red,10,26));                                 // 676 / 196 = 3.45 > 3.2
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"red, too close to stop");
+    EXPECT_NEAR(d.decel_mps2,676/196.0,1e-9);
+    d=decide(world(st::amber_to_green,1,26));
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"red-amber, too close to stop");
+    // The replay's case: the stop line 3.8 m from the front bumper at 32.3 km/h.
+    auto w=world(st::red,10,32.3/3.6);w.lights[0].s=6+3.8;
+    d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"red, too close to stop");EXPECT_NEAR(d.decel_mps2,22.4,.1);   // the report's 21.9: its own front offset
+    // A stop already taken for that red holds however close it gets (the truck braking for it).
+    w=world(st::red,10,20);d=decide(w);ASSERT_TRUE(d.stop);
+    w.path_s=95;w.speed=12;d=decide(w,d);                                // 5 m ahead: 24 m/s^2
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red");
+    // Slower again (a lead braking in front), within the limit: a stop.
+    w=world(st::red,10,26);d=decide(w);ASSERT_FALSE(d.stop);
+    w.speed=20;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red");
+    // The threshold is a setting (signal_red_decel_mps2).
+    planning::SignalStopSettings strict;strict.red_decel_mps2=100;
+    EXPECT_TRUE(planning::signal_stop(world(st::red,10,26),strict,{}).stop);
 }
 
 TEST(SignalStop,AmberStopsWhenTheDecelerationAllows) {
@@ -153,7 +182,8 @@ TEST(SignalStop,AsleepAndOffDoNotStop) {
 }
 
 TEST(SignalStop,UnknownStateStopsWhenTheDecelerationAllows) {
-    auto w=world(st::green,10,20);w.lights[0].known=false;
+    // No fresh state: the topic older than 0.5 s (a known entry in it is unknown too).
+    auto w=world(st::green,10,20);w.semaphores_age_s=.6;
     auto d=decide(w);
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");   // 2.04 <= 2.5
     w.speed=25;d=decide(w);
@@ -162,11 +192,32 @@ TEST(SignalStop,UnknownStateStopsWhenTheDecelerationAllows) {
     EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_decel_mps2,2.5);
     w.speed=22;EXPECT_TRUE(decide(w).stop);                               // 2.47
     w.speed=23;EXPECT_FALSE(decide(w).stop);                              // 2.70
-    // A known entry in a message older than 0.5 s is unknown too.
-    w=world(st::green,10,20);w.semaphores_age_s=.6;
+    w=world(st::green,10,20);w.semaphores_age_s=INFINITY;                 // none received yet
     EXPECT_EQ(decide(w).reason,"state unknown, can stop");
-    w.semaphores_age_s=INFINITY;
-    EXPECT_TRUE(decide(w).stop);
+    // A fresh topic without the light, but a full list (64 entries) that ends 80 m from the truck: the
+    // light may be one it left out, so its state is unknown too.
+    w=world(st::green,10,20);w.lights[0].known=false;w.semaphores_reach_m=80;
+    EXPECT_EQ(decide(w).reason,"state unknown, can stop");
+    // A list that reaches past the light's head (stop line 100 m from the bumper, 6 m bumper, 30 m
+    // margin): the light is not in the game.
+    w.semaphores_reach_m=137;EXPECT_EQ(decide(w).reason,"not in the game");
+    w.semaphores_reach_m=135;EXPECT_EQ(decide(w).reason,"state unknown, can stop");
+}
+
+// The topic's reach (World::semaphores_reach_m): every semaphore the game has is listed until the
+// list is full (64 entries, nearest first); a full list ends at its farthest entry.
+TEST(TrafficLightEvent,TheListReachesItsFarthestEntryWhenFull) {
+    std::vector<planning::SemaphoreEntry> entries(63);
+    for(size_t i=0;i<entries.size();++i) {entries[i].x=10.0+double(i);entries[i].y=0;}
+    EXPECT_EQ(planning::semaphore_reach(entries,0,0),INFINITY);           // 63: not full
+    EXPECT_EQ(planning::semaphore_reach({},0,0),INFINITY);                 // an empty list: none near
+    planning::SemaphoreEntry far;far.x=0;far.y=-120;
+    entries.push_back(far);                                                // 64: full
+    EXPECT_DOUBLE_EQ(planning::semaphore_reach(entries,0,0),120);
+    EXPECT_DOUBLE_EQ(planning::semaphore_reach(entries,0,-20),100);
+    for(auto& e:entries) e.x=NAN;                                          // without positions: no reach
+    EXPECT_DOUBLE_EQ(planning::semaphore_reach(entries,0,0),0);
+    EXPECT_EQ(planning::semaphore_list_limit,64u);
 }
 
 TEST(SignalStop,RangePassedLightsAndTheNearestFirst) {
@@ -368,36 +419,74 @@ TEST(TrafficLightEvent,AUseProfileLightIsNotInTheGame) {
     EXPECT_TRUE(planning::traffic_light_event(other));
 }
 
-TEST(SignalStop,ALightWithoutAnEntryCloseByIsNotInTheGame) {
+TEST(SignalStop,ALightWithoutAnEntryInRangeIsNotInTheGame) {
     // Fresh topic, no entry with the key, the stop line 25 m ahead of the bumper: no stop.
     auto w=world(st::red,10,5);w.lights[0].known=false;w.lights[0].s=6+25;
     auto d=decide(w);
-    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"not in the game");
-    // It releases a stop held for that light: decided 40 m out (10 m/s, 38 m: 1.32 m/s^2), then 29 m.
-    w=world(st::red,10,10);w.lights[0].known=false;w.lights[0].s=6+40;
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"not in the game");EXPECT_FALSE(d.listed);
+    // P1-8: within the whole 250 m range (the game lists its lights from 400 m out). The replay's two
+    // stops: 133.1 m at 60.5 km/h (1.08 m/s^2) and 76.0 m at 53.5 km/h (1.49 m/s^2), "state unknown".
+    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.absent_near_m,250);
+    for(const auto& [ahead,kmh]:std::vector<std::pair<double,double>>{{133.1,60.5},{76.0,53.5},{249,90}}) {
+        w=world(st::red,10,kmh/3.6);w.lights[0].known=false;w.lights[0].s=6+ahead;
+        d=decide(w);
+        EXPECT_FALSE(d.stop)<<ahead;EXPECT_EQ(d.reason,"not in the game")<<ahead;
+    }
+    // It releases a stop held for that light, decided while the topic was stale (10 m/s, 38 m: 1.32 m/s^2).
+    w=world(st::red,10,10);w.lights[0].known=false;w.lights[0].s=6+40;w.semaphores_age_s=.6;
     d=decide(w);ASSERT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");
-    w.path_s=11;d=decide(w,d);
+    w.semaphores_age_s=.05;w.path_s=1;d=decide(w,d);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"not in the game");
     // A stale topic changes nothing: the unknown rule, also within 30 m (5 m/s, 23 m: 0.54 m/s^2).
     w=world(st::red,10,5);w.lights[0].known=false;w.lights[0].s=6+25;w.semaphores_age_s=.6;
     d=decide(w);
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");
+    // A message that is no list (not available, misaligned arrays: the node's reach 0): unknown.
+    w=world(st::red,10,5);w.lights[0].known=false;w.lights[0].s=6+25;w.semaphores_reach_m=0;
+    EXPECT_EQ(decide(w).reason,"state unknown, can stop");
     // A known light that close is decided by its state.
     w=world(st::red,10,5);w.lights[0].s=6+25;
     EXPECT_EQ(decide(w).reason,"red");
-    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.absent_near_m,30);
+    // The old 30 m (signal_absent_near_m): beyond it the unknown rule as before.
+    planning::SignalStopSettings old;old.absent_near_m=30;
+    w=world(st::red,10,60.5/3.6);w.lights[0].known=false;w.lights[0].s=6+133.1;
+    d=planning::signal_stop(w,old,{});
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");EXPECT_NEAR(d.decel_mps2,1.08,.01);
+}
+
+// A light the game listed on this approach and that then drops out of a fresh list is not one the game
+// does not have: its state is unknown (a stop held for its red stays).
+TEST(SignalStop,ALightOnceListedIsNotTakenForAnAbsentOne) {
+    auto w=world(st::red,10,10);
+    auto d=decide(w);ASSERT_TRUE(d.stop);EXPECT_TRUE(d.listed);
+    w.lights[0].known=false;w.path_s=20;d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, stopping until green");EXPECT_TRUE(d.listed);
+    // Without a stop held (green when listed): the unknown rule (10 m/s, 80 m: 0.64 m/s^2, not needed yet).
+    w=world(st::green,30,10);d=decide(w);ASSERT_FALSE(d.stop);EXPECT_TRUE(d.listed);
+    w.lights[0].known=false;w.path_s=20;d=decide(w,d);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, not needed yet");
+    w.speed=14;d=decide(w,d);                                            // 1.26 m/s^2
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");
+    // Another light: no memory carried over.
+    w.lights[0].number=1;d=decide(w,d);
+    EXPECT_EQ(d.reason,"not in the game");
 }
 
 TEST(SignalStop,AFarUnknownLightWaitsUntilAStopIsNeeded) {
-    // 98 m: 10 m/s needs 0.51 m/s^2 (below 1.0: not yet), 20 m/s 2.04 (stop), 25 m/s 3.19 (too close).
-    auto w=world(st::green,10,10);w.lights[0].known=false;
+    // A stale topic, 98 m: 10 m/s needs 0.51 m/s^2 (below 1.0: not yet), 20 m/s 2.04 (stop), 25 m/s
+    // 3.19 (too close).
+    auto w=world(st::green,10,10);w.semaphores_age_s=.6;
     auto d=decide(w);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, not needed yet");
     w.speed=14.5;EXPECT_EQ(decide(w).reason,"state unknown, can stop");   // 1.07
     w.speed=20;EXPECT_EQ(decide(w).reason,"state unknown, can stop");
     w.speed=25;EXPECT_EQ(decide(w).reason,"state unknown, too close to stop");
-    // A stale topic, the same bands.
-    w=world(st::green,10,10);w.semaphores_age_s=.6;
+    // Within unknown_wait_far_m (30 m, the old absent_near_m), no wait: 5 m/s, 23 m, 0.54 m/s^2.
+    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_wait_far_m,30);
+    w=world(st::green,10,5);w.semaphores_age_s=.6;w.lights[0].s=6+25;
+    EXPECT_EQ(decide(w).reason,"state unknown, can stop");
+    // A fresh topic whose full list does not reach the light: the same bands.
+    w=world(st::green,10,10);w.lights[0].known=false;w.semaphores_reach_m=50;
     EXPECT_EQ(decide(w).reason,"state unknown, not needed yet");
     // A stop held for the light stays, however low the deceleration now.
     w=world(st::green,10,20);w.lights[0].known=false;w.semaphores_age_s=.6;

@@ -112,6 +112,36 @@ TEST(PolicyObservation,MissingLanesAreZeros) {
     for(int i=P::obs_vehicles_at;i<P::obs_size;++i) EXPECT_EQ(none[size_t(i)],0.f);
 }
 
+// The paused game (2026-12-01 11:08:27, 11:15:42, 11:21:02): VehicleState's speed is NaN. A value
+// that is not finite is missing (0, distances 1): the observation is finite, and the model's logits
+// are numbers again (before: "logits not a number" for every decision of the pause).
+TEST(PolicyObservation,ANonFiniteValueIsMissing) {
+    planning::Context c;
+    auto& w=c.w;
+    w.speed=NAN;w.set_speed=20;w.lane=straight(0);w.left=straight(3.5);
+    w.lead=true;w.lead_gap=40;w.lead_speed=15;                         // relative speed NaN - 15
+    w.objects={{1,50,0,0,22,4.5,1.8},{2,30,3.5,0,NAN,4.5,1.8}};          // a box without a speed
+    w.route={{NAN,{0},1}};w.path_s=300;                                 // an event without s
+    P::ObservationExtras e;e.time_gap_s=1.3;e.set_speed_ceiling_mps=27;e.lane_end_m=NAN;
+    const auto o=observe(c,e);
+    for(int i=0;i<P::obs_size;++i) EXPECT_TRUE(std::isfinite(o[size_t(i)]))<<"index "<<i;
+    EXPECT_EQ(o[P::Obs::speed],0.f);
+    EXPECT_EQ(o[P::Obs::lead_valid],1.f);EXPECT_EQ(o[P::Obs::lead_relative_speed],0.f);EXPECT_EQ(o[P::Obs::lead_inverse_ttc],0.f);
+    EXPECT_EQ(o[P::Obs::lane_end_distance],1.f);EXPECT_EQ(o[P::Obs::route_distance],1.f);EXPECT_EQ(o[P::Obs::stop_distance],1.f);
+    expect_slot(o,0,0,{1,.5f,0,4.5f/20,0});                              // its relative speed missing
+    expect_slot(o,1,0,{1,.3f,0,4.5f/20,0});
+    // Through the real runner with the test model: numbers, not "logits not a number".
+    P::Model model;
+    ASSERT_TRUE(model.load(std::string(ETS2_TEST_DATA)+"/test-policy.onnx"))<<model.error();
+    const auto m=mask(c,e);
+    const auto out=model.run(o.data(),m.data());
+    EXPECT_TRUE(out.ok)<<out.error;
+    // The same world before the fix: a NaN speed in the observation gives NaN logits.
+    auto raw=o;raw[P::Obs::speed]=NAN;
+    const auto bad=model.run(raw.data(),m.data());
+    EXPECT_FALSE(bad.ok);EXPECT_EQ(bad.error,"logits not a number");
+}
+
 TEST(PolicyObservation,LaneFileValues) {
     planning::World w;
     w.lane=straight(0);w.left=straight(3.5);w.path_s=1000;w.lane->start_s=900;     // file from s 900, ends at 1800
@@ -450,6 +480,7 @@ TEST(PolicyTree,CommandSkipsOvertakeAndKeepRightAndFallsBackToKeepLane) {
     // the tree first decided the stop), and the branch's StopNotNear would hold it too.
     PolicyPlanner s("command");
     s.wanted=P::ChangeLeft;s.c.signals=true;
+    s.c.signal_settings.red_decel_mps2=INFINITY;                       // every red a stop (54 m at speed: 3.2 m/s^2 passes it)
     s.c.w.lights={[] {planning::TrafficLight l;l.s=360;l.prefab_uid=1;l.known=true;l.state=2;return l;}()};s.c.w.semaphores_age_s=.05;
     s.c.w.path_s=300;
     EXPECT_EQ(s.tick(0),"policy lane change held: stopping at a traffic light; traffic light: stop (red)");

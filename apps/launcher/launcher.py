@@ -245,9 +245,35 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
     return command
 
 
+# `ros2 param set` gives up after a 0.5 s discovery spin and 1 s of waiting for the node (its --timeout
+# default) and says "Node not found" although the node runs: right after each start of the 2026-12-01
+# drives (param.log 01:07:34, 02:30:31, 11:08:20, the relay's camera_enabled, 8-24 s after the set was
+# spawned on a busy machine with no ros2 daemon yet). It waits PARAM_WAIT_S for the node now, and a set
+# that still fails is sent again PARAM_RETRY_S later, PARAM_TRIES times in all (drive_speed's switches).
+PARAM_WAIT_S = 10
+PARAM_TRIES = 3
+PARAM_RETRY_S = 2
+# The relay's camera/lidar state is compared with the choice only after its 1 Hz lines have run this long.
+RELAY_SETTLE_S = 3
+
+
+def param_set_command(node, name, value):
+    """`ros2 param set` of one parameter on a running node, waiting up to PARAM_WAIT_S for the node."""
+    return ["ros2", "param", "set", "--timeout", str(PARAM_WAIT_S), node, name, value]
+
+
+def param_set_result(lines):
+    """"ok" when `ros2 param set` said it set the parameter, else why not: its last line that says
+    something (not Fast DDS's shared memory notices), or that it said nothing."""
+    if any(line.startswith("Set parameter successful") for line in lines):
+        return "ok"
+    said = [line.strip() for line in lines if line.strip() and "RTPS_TRANSPORT_SHM" not in line]
+    return said[-1] if said else "응답 없음"
+
+
 def drive_speed_parameter_command(name, on):
     """A switch changed while drive_speed runs: one of its run-time bool parameters."""
-    return ["ros2", "param", "set", "/ets2_drive_speed", name, "true" if on else "false"]
+    return param_set_command("/ets2_drive_speed", name, "true" if on else "false")
 
 
 def limit_preview_command(on):
@@ -363,6 +389,11 @@ class Controller:
         self.sensors = {"camera": False, "lidar": False}
         self.sensor_tries, self.sensor_try_at = 0, 0.0
         self.last_relay = 0.0
+        self.relay_reported_at = None  # the current relay's first 1 Hz line (its first ones show defaults)
+        # drive_speed's run-time parameters being set (_want_parameter): (node, name) -> the value wanted,
+        # the value in flight, tries so far, when to send next, the process sending it and its output;
+        # pid -> (node, name).
+        self.param_wanted, self.param_pids = {}, {}
         self.layout = None
         self.last_layout = self.last_listen = 0.0
         self.listening = False
@@ -464,6 +495,7 @@ class Controller:
         # A restarted relay gets the same 35 s for its first report as the first one, and the
         # previous relay's last report must not count as the new one's.
         self.started = self.last_relay = time.monotonic()
+        self.relay_reported_at = None
         self.update(relay={})
         self.relay_restart = False
 
@@ -587,13 +619,14 @@ class Controller:
                 line += " 판단 노드를 다시 시작했습니다."
             if self.drive and self.drive.poll() is None:
                 # drive_speed says "Speed limit preview on/off", "Junction speed cap on/off" and "Junction
-                # wide turns on/off" in drive.log when it takes them.
+                # wide turns on/off" in drive.log when it takes them; the log shows each set's outcome
+                # (param: ... 설정함 / 설정 실패, _param_set_done).
                 if stops_changed:
-                    self.spawn(limit_preview_command(bool(stops)), "param")
-                    self.spawn(drive_speed_parameter_command("junction_speed_cap", bool(stops)), "param")
+                    self._want_parameter("/ets2_drive_speed", "limit_preview", bool(stops))
+                    self._want_parameter("/ets2_drive_speed", "junction_speed_cap", bool(stops))
                     line += f" 주행 노드에 제한속도 예고·교차로 감속 {'켜기' if stops else '끄기'}를 보냈습니다."
                 if paths_changed:
-                    self.spawn(drive_speed_parameter_command("junction_paths", bool(junction_paths)), "param")
+                    self._want_parameter("/ets2_drive_speed", "junction_paths", bool(junction_paths))
                     line += f" 주행 노드에 {JUNCTION_PATHS_NAME} {'켜기' if junction_paths else '끄기'}를 보냈습니다."
             elif paths_changed:
                 line += " 주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다."
@@ -601,12 +634,63 @@ class Controller:
             line = f"판단: {what}. 주행 보조가 켜질 때 적용합니다."
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
 
+    def _want_parameter(self, node, name, on):
+        """Set a bool parameter on a running node (drive_speed's switches): one `ros2 param set` at a time
+        per parameter; a newer value waits for the one in flight and is sent after it. A set that fails is
+        sent again PARAM_RETRY_S later, PARAM_TRIES times in all (_param_set_done)."""
+        value = "true" if on else "false"
+        entry = self.param_wanted.get((node, name))
+        pid = entry["pid"] if entry else None
+        self.param_wanted[(node, name)] = {"value": value, "tries": 0, "due": 0.0, "pid": pid, "sent": entry["sent"] if entry else None,
+                                           "lines": entry["lines"] if entry else []}
+        self._send_parameters(time.monotonic())
+
+    def _send_parameters(self, now):
+        """The wanted parameters that are due and have no set in flight; dropped once their node is gone."""
+        for key, entry in list(self.param_wanted.items()):
+            if entry["pid"] is not None or entry["due"] > now:
+                continue
+            if key[0] == "/ets2_drive_speed" and not (self.drive and self.drive.poll() is None):
+                self.log(f"param: 주행 노드가 없어 {key[1]}={entry['value']} 설정을 그만둡니다.")
+                del self.param_wanted[key]
+                continue
+            process = self.spawn(param_set_command(key[0], key[1], entry["value"]), "param")
+            entry.update(pid=process.pid, sent=entry["value"], lines=[], tries=entry["tries"] + 1)
+            self.param_pids[process.pid] = key
+
+    def _param_set_done(self, pid, now):
+        """A `ros2 param set` ended: its outcome in the log; a newer value is sent now, a failed one again
+        PARAM_RETRY_S later (PARAM_TRIES in all)."""
+        key = self.param_pids.pop(pid, None)
+        entry = self.param_wanted.get(key) if key else None
+        if not entry or entry["pid"] != pid:
+            return
+        entry["pid"] = None
+        what = f"{'주행 노드' if key[0] == '/ets2_drive_speed' else key[0]} {key[1]}={entry['sent']}"
+        result = param_set_result(entry["lines"])
+        if entry["value"] != entry["sent"]:  # a newer value was asked for meanwhile
+            entry.update(tries=0, due=0.0)
+            self.log(f"param: {what} {'설정함' if result == 'ok' else '설정 실패'}, 새 값 {entry['value']}을 보냅니다.")
+        elif result == "ok":
+            self.log(f"param: {what} 설정함" + (f"({entry['tries']}번째 시도)" if entry["tries"] > 1 else "") + ".")
+            del self.param_wanted[key]
+        elif entry["tries"] < PARAM_TRIES:
+            entry["due"] = now + PARAM_RETRY_S
+            self.log(f"param: {what} 설정 실패({result}). {PARAM_RETRY_S}초 뒤 다시 보냅니다({entry['tries']}/{PARAM_TRIES}).")
+        else:
+            self.log(f"param: {what} 설정 실패({result}). {PARAM_TRIES}번 보냈습니다. 스위치를 다시 눌러 주세요(param.log, drive.log).")
+            del self.param_wanted[key]
+        self._send_parameters(now)
+
     def _apply_sensors(self, now):
         """Camera and LiDAR are runtime parameters of the relay. One `ros2 param set` at a time,
-        until the relay's 1 Hz line reports the choice (three tries per choice)."""
+        until the relay's 1 Hz line reports the choice (three tries per choice). Not in the first
+        RELAY_SETTLE_S of the relay's lines: they can show its defaults (on) before it has read its
+        command line's choice (the 2026-12-01 drives: on in the first line, off 5 s later, no set)."""
         reported = (self.snapshot()["relay"].get("sensors") or {}).get("enabled")
         if (not self.relay or self.relay_restart or self.sensor_change or reported is None
-                or now - self.last_relay > 2 or now - self.sensor_try_at < 3):
+                or now - self.last_relay > 2 or now - self.sensor_try_at < 3
+                or self.relay_reported_at is None or now - self.relay_reported_at < RELAY_SETTLE_S):
             return
         name = next((name for name in ("camera", "lidar") if reported.get(name) != self.sensors[name]), None)
         if not name:
@@ -615,8 +699,7 @@ class Controller:
         if self.sensor_tries >= 3:
             return
         self.sensor_tries, self.sensor_try_at = self.sensor_tries + 1, now
-        self.sensor_change = self.spawn(["ros2", "param", "set", "/ets2_relay", name + "_enabled",
-                                         str(self.sensors[name]).lower()], "param")
+        self.sensor_change = self.spawn(param_set_command("/ets2_relay", name + "_enabled", str(self.sensors[name]).lower()), "param")
         if self.sensor_tries == 3:
             self.log("param: 릴레이가 센서 설정을 반영하지 않습니다. param.log와 relay.log를 확인해 주세요.")
 
@@ -676,6 +759,7 @@ class Controller:
                 self.planner_stop_event.close()
             self.planner_stop_event = self.planner_path = None
             self.relay = self.foxglove = self.follow = self.sensor_change = self.job = self.relay_stop = self.hud = self.planner = self.occupancy = None
+            self.param_wanted, self.param_pids = {}, {}  # their processes ended with the job
         for reader in self.readers:
             reader.join(timeout=2)  # The last lines of each child reach its log file.
         self.readers = []
@@ -691,6 +775,15 @@ class Controller:
         now = time.monotonic()
         while not self.lines.empty():
             source, pid, line = self.lines.get()
+            # A drive_speed parameter's set: its lines kept for the outcome (param.log has them all).
+            if source == "param" and pid in self.param_pids:
+                if line is None:
+                    self._param_set_done(pid, now)
+                else:
+                    entry = self.param_wanted.get(self.param_pids[pid])
+                    if entry and entry["pid"] == pid:
+                        entry["lines"].append(line)
+                continue
             process = {"relay": self.relay, "foxglove": self.foxglove, "follow": self.follow,
                        "drive": self.drive, "param": self.sensor_change, "hud": self.hud, "planner": self.planner, "occupancy": self.occupancy}.get(source)
             if not process or process.pid != pid:
@@ -706,6 +799,8 @@ class Controller:
                     data = None
                 if isinstance(data, dict) and "sent_bundles" in data:
                     self.last_relay = now
+                    if self.relay_reported_at is None:
+                        self.relay_reported_at = now
                     self.update(relay=data)
                     continue
             # The window shows events; drive's 1 Hz status and the provider's progress stay in the files.
@@ -733,6 +828,7 @@ class Controller:
             self._stop_follow()
             self.update(assist=f"exited:{code}")
         self._apply_sensors(now)
+        self._send_parameters(now)  # drive_speed's parameters due again after a failed set
         if self.recording:
             self.update(recording=self.recording.poll())
         if not self.desired:

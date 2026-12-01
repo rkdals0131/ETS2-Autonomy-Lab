@@ -11,7 +11,8 @@ What runs (all in ROS domain 72, discovery on localhost only, below normal prior
 - the provider (--follow --snapshot -): every 0.5 s of bag time the latest recorded ego pose as a snapshot
   line, writing <out>/lane/follow-lane.json (+ .left/.right) that the planner reads as path_file; each lane
   file revision is copied to <out>/lanes/;
-- the planner: launcher.planner_command with the chosen switches (rules = the traffic rules switch).
+- the planner: launcher.planner_command with the chosen switches (rules = the traffic rules switch), from
+  ros2/install or the colcon install folder given with --install (an own build's).
 
 The route file next to the lane file (<out>/lane/follow-lane.route.json, read by the provider's --route
 and the planner's destination) follows --route / --route-at; without them it says "no route".
@@ -38,6 +39,7 @@ import replay_lib as rl  # noqa: E402
 DOMAIN_ID = 72
 DOTNET = ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
 DEFAULT_PROVIDER = HERE / "out" / "provider" / "map_lane_provider.dll"
+DEFAULT_INSTALL = ROOT / "ros2" / "install"
 DEFAULT_GAME = r"D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2"
 PRIORITIES = {"below": 0x00004000, "normal": 0x00000020}  # BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS
 
@@ -190,6 +192,20 @@ def stop_event():
     return name, lambda: kernel.SetEvent(handle)
 
 
+def install_environment(env, install):
+    """The environment for a planner from another colcon install folder (--install): that folder first on
+    AMENT_PREFIX_PATH (ros2 run finds the package's planner.exe and its share/config/behavior.xml there)
+    and its bin first on PATH (the message DLLs it was built with). The default ros2/install is already
+    there (ros2/activate.bat): env unchanged."""
+    install = Path(install).resolve()
+    if install == DEFAULT_INSTALL.resolve():
+        return dict(env)
+    out = dict(env)
+    out["AMENT_PREFIX_PATH"] = os.pathsep.join([str(install)] + [p for p in env.get("AMENT_PREFIX_PATH", "").split(os.pathsep) if p])
+    out["PATH"] = os.pathsep.join([str(install / "bin"), env.get("PATH", "")])
+    return out
+
+
 def planner_command(path_file, spec, event_name, extra):
     """The launcher's planner command line (apps/launcher/launcher.py planner_command): "rules" is its
     traffic rules switch exactly; another combination is the switch-off command plus those switches."""
@@ -223,6 +239,8 @@ def main(argv=None):
     parser.add_argument("--provider", default=str(DEFAULT_PROVIDER), help="map_lane_provider.dll (build it to apps/replay/out/provider, README)")
     parser.add_argument("--game", default=os.environ.get("ETS2_DIR", DEFAULT_GAME), help="the game folder (archives read only)")
     parser.add_argument("--priority", choices=sorted(PRIORITIES), default="below", help="process priority of this replay and what it starts")
+    parser.add_argument("--install", default=str(DEFAULT_INSTALL),
+                        help="the colcon install folder whose planner runs (default ros2/install, the launcher's; e.g. ros2/install-p18 of an own build)")
     parser.add_argument("--no-report", action="store_true", help="skip report.py at the end")
     args = parser.parse_args(argv)
 
@@ -234,6 +252,10 @@ def main(argv=None):
     provider_dll = Path(args.provider).resolve()
     if not provider_dll.is_file():
         sys.exit(f"no provider at {provider_dll} (build it: see apps/replay/README.md)")
+    install = Path(args.install).resolve()
+    planner_exe = install / "lib" / "ets2_autonomy" / "planner.exe"
+    if not planner_exe.is_file():
+        sys.exit(f"no planner at {planner_exe} (--install: a colcon install folder with ets2_autonomy)")
     lane_dir, lanes_dir = out / "lane", out / "lanes"
     lane_dir.mkdir(parents=True)
     lanes_dir.mkdir()
@@ -268,6 +290,7 @@ def main(argv=None):
     run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
            "play_from_ns": play_from, "play_to_ns": play_to, "rate": args.rate, "switches": rl.switch_names(args.switches),
            "switches_spec": args.switches, "params": args.param, "domain_id": DOMAIN_ID, "priority": args.priority,
+           "install": str(install), "planner_exe": str(planner_exe),
            "route_schedule": [{"t_ns": t, "clock": rl.clock_text(t), "file": p} for t, p in schedule],
            "started": time.strftime("%Y-%m-%d %H:%M:%S")}
     logs_root = recording.parent / "logs"
@@ -360,7 +383,7 @@ def main(argv=None):
     command = planner_command(lane_file, args.switches, event_name, args.param)
     run["planner_command"] = command
     planner = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                               errors="replace", env=env, creationflags=priority)
+                               errors="replace", env=install_environment(env, install), creationflags=priority)
     planner_log = open(out / "planner.log", "w", encoding="utf-8", newline="\n")
 
     def log_planner():

@@ -7,7 +7,8 @@
 // ROS here.
 //
 // Which conflicts: within range_m (150 m) ahead of the front bumper, of a junction whose stop position
-// (Junction::stop_s: its stop_line_s, else its s, where the path enters the prefab) the front bumper
+// (Junction::stop_s: its stop_line_s, else before its first conflict point, else its s, where the path
+// enters the prefab) the front bumper
 // has not passed. Once the bumper is past it the truck is committed to that junction: none of its
 // conflicts stops the truck again (a yield held for it ends too). A conflict belongs to the junction of
 // its prefab whose span (s to s_end, match_m either side) holds it; one without such a junction has no
@@ -79,8 +80,15 @@
 // that needs more than decel_mps2 is not taken ("too close to stop"), one taken holds. It is released
 // as soon as fresh traffic arrives and the rule above says go (no release_s: nothing was seen to
 // clear).
-// The turn signal (junction_blinker): from the front bumper being before_m (30 m) before a blinker
-// span's start until the truck's reference point (x, y: the drive axle) passes the span's end.
+// The turn signal (junction_blinker): from the front bumper being max(before_m, before_s * speed)
+// before a blinker span's start until the truck's reference point (x, y: the drive axle) passes the
+// span's end. before_m 30 m (docs/39: about 3 s at town speed), before_s 3 s (P1-8): 30 m alone was
+// 1.3 s at 85 km/h before an exit (the 2026-12-01 drive's replay); 3 s there is 71 m. JunctionSignal
+// holds a span's signal once on until that end, so a truck slowing down (the lead shrinks with the
+// speed) does not turn it off and on again.
+// Stop positions: Junction::stop_s(), the same function for the yield and the stop sign
+// (stop_sign.hpp): the stop line, else before the first conflict point (world.hpp's
+// junction_conflict_stops, P1-8), else the prefab entry.
 #include "control/junction_speed.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
@@ -180,15 +188,42 @@ inline OnApproach on_approach(const std::vector<std::array<double,2>>& line,doub
 }
 
 // The turn signal for a junction's turn (-1 left, 1 right, 0 none): the first blinker span, in path
-// order, from when the front bumper is before_m before its start until the truck's reference point
-// passes its end.
-inline int junction_blinker(const World& w,double before_m=30) {
+// order, from when the front bumper is max(before_m, before_s * speed) before its start until the
+// truck's reference point passes its end. span: that span, when given.
+inline int junction_blinker(const World& w,double before_m=30,double before_s=3,JunctionBlinker* span=nullptr) {
     const double front=w.path_s+w.gap_front_m;
+    const double lead=std::max(before_m,before_s*(std::isfinite(w.speed)?std::max(0.0,w.speed):0.0));
     for(const auto& j:w.junctions)
         for(const auto& b:j.blinkers)
-            if(front>=b.s-before_m && w.path_s<=b.s_end) return b.side;
+            if(front>=b.s-lead && w.path_s<=b.s_end) {
+                if(span) *span=b;
+                return b.side;
+            }
     return 0;
 }
+
+// junction_blinker with the hold: a span whose signal went on keeps it until the reference point
+// passes its end (the span found again in the lane file by its ends and side within match_m: a new
+// path from the provider moves s and drops the hold), then the window rule decides again. update()
+// once per tick (Context::begin).
+struct JunctionSignal {
+    double before_m=30,before_s=3,match_m=1;
+    int side=0;JunctionBlinker span;
+    int update(const World& w) {
+        if(side!=0)
+            for(const auto& j:w.junctions)
+                for(const auto& b:j.blinkers)
+                    if(b.side==side && std::abs(b.s-span.s)<=match_m && std::abs(b.s_end-span.s_end)<=match_m && w.path_s<=b.s_end) {
+                        span=b;
+                        // A span nearer in path order whose window is open comes first.
+                        JunctionBlinker first;
+                        if(const int other=junction_blinker(w,before_m,before_s,&first);other!=0 && first.s<b.s-match_m) {side=other;span=first;}
+                        return side;
+                    }
+        side=junction_blinker(w,before_m,before_s,&span);
+        return side;
+    }
+};
 
 namespace yield_detail {
 // The traffic as the yield sees it, once per decision: per object its combination's front vehicle

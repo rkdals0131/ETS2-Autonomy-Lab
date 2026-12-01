@@ -5,7 +5,8 @@
 //
 // For the nearest light ahead within range_m, with d the distance from the front bumper
 // (path_s + gap_front_m) to the stop line less stop_margin_m and v the truck's speed:
-//   red (2), amber to green (4): stop.
+//   red (2), amber to green (4): stop if v^2 / (2 d) <= red_decel_mps2, else go ("red, too close
+//     to stop", "red-amber, too close to stop"; P1-8, before 2026-12-01 always a stop).
 //   amber to red (1): stop if v^2 / (2 d) <= amber_decel_mps2, else go.
 //   green (8): go, unless it will not be green on arrival (d / v s from now, the state then from
 //     time_remaining_s and the plan: green, amber, red, red-amber): red or red-amber, stop (early
@@ -13,14 +14,29 @@
 //     remaining ends before arrival takes the amber rule. Below 1 m/s, go (no estimate: see
 //     below); a go decided in a green holds until the light leaves green.
 //   asleep (32), off (0): no stop.
-//   no fresh state (no entry with the key, or the topic older than stale_s): stop if
-//     v^2 / (2 d) <= unknown_decel_mps2, else go; but farther than absent_near_m with
+//   not in the game: a fresh topic (not older than stale_s) without an entry with the key, the stop
+//     line within absent_near_m of the front bumper and within the topic's reach (the light head,
+//     at most the front bumper's offset plus listing_margin_m beyond the stop line, nearer than
+//     World::semaphores_reach_m), and the light not listed before on this approach (listed): no
+//     stop, also ending a stop held for it.
+//   no fresh state otherwise (the topic older than stale_s; a light not in a fresh topic beyond
+//     absent_near_m or beyond its reach; a light that was listed and is not any more): stop if
+//     v^2 / (2 d) <= unknown_decel_mps2, else go; but farther than unknown_wait_far_m with
 //     v^2 / (2 d) below unknown_wait_decel_mps2, no stop yet (not needed yet).
-//   no entry with the key in a fresh topic and the stop line within absent_near_m of the front
-//     bumper: the light is not in the game, no stop (also ending a stop held for it).
 // A stop once decided holds until that light turns green (no flip-flopping between ticks); a
 // green in which the stop was decided (the early case) does not count, the next one does. Asleep
 // or off also ends it. A stop line more than passed_m behind the front bumper is passed.
+//
+// When the game lists a light (P1-8, the three 1.62 drive recordings of 2026-12-01, measured from
+// /ets2/ground_truth/semaphores and the replays' lane files): every light the game has was listed
+// while the truck was 402 m or more from its head (34 lights newly listed while driving, 402-1541 m
+// straight; at the topic's first message the list already reached 614-808 m), and the lights of the
+// followed lane that were listed were in the list before the planner's 250 m range reached them
+// (419.6 and 919.7 m along the lane when listed). The list held at most 40 entries (the limit is
+// 64). Lights of the followed lane that were never listed (4cd14de47826a1d4/0, 4cd14de4d9269cbf/1:
+// passed without an entry) are lights the game does not have. Hence absent_near_m 250 m, the
+// planner's whole range: the replays' stops for such lights 133 and 76 m out (1.08 and 1.49 m/s^2,
+// "state unknown") go; before, absent_near_m was 30 m.
 #include "planning/world.hpp"
 #include <cmath>
 #include <cstdint>
@@ -31,20 +47,30 @@ namespace planning {
 
 // unknown_decel_mps2: 2.5, below the ACC's emergency threshold (acc_controller_params.m:
 // C.mode.dreq_on 3.2 m/s^2); a stop for a light whose state is unknown is no emergency stop.
+// red_decel_mps2: 3.2, that emergency threshold itself. Below it the ACC brakes for the stop point in
+// its normal modes (C.mpc.a_min_comf 3.0 m/s^2); a stop needing more is one the ACC makes only in
+// EMERGENCY (up to C.mpc.a_min_emerg 6 m/s^2), and the truck stands in or past the junction's mouth.
+// A red first seen that late (the replay's 01:09:23.8: 3.8 m ahead at 32 km/h, 21.9 m/s^2, the lane
+// file had just switched to the street the driver took) is passed, as amber's "too close to stop";
+// red gets more than amber's 2.5 because running a red is worse than a hard normal stop.
 struct SignalStopSettings {
     double range_m=250,stop_margin_m=2,amber_decel_mps2=2.5,unknown_decel_mps2=2.5;
+    double red_decel_mps2=3.2;
     double stale_s=.5,passed_m=2;
     // side_stop_lines: a light on a lane file beside is the same stop within this distance, m
     // (stop line to stop line, plan view).
     double side_match_m=25;
     // A light without an entry in a fresh SemaphoreState whose stop line is within absent_near_m of
-    // the front bumper is not in the game (the game lists its lights well before that): no stop,
-    // also releasing one held for it.
-    double absent_near_m=30;
-    // A light without a fresh state farther than absent_near_m, no stop held for it: below this
-    // needed deceleration no stop yet (the game often lists a far light only seconds later, and
-    // it may be asleep or green then); from it up to unknown_decel_mps2 the unknown rule stops.
-    double unknown_wait_decel_mps2=1.0;
+    // the front bumper (and within the topic's reach) is not in the game: no stop, also releasing one
+    // held for it. 250 m: the game lists its lights from 400 m and more (the header's measurement).
+    double absent_near_m=250;
+    // The reach check: the light's head is taken as up to this far beyond the stop line, m.
+    double listing_margin_m=30;
+    // A light without a fresh state and no stop held for it, farther than unknown_wait_far_m: below
+    // unknown_wait_decel_mps2 no stop yet (it may be asleep or green once known); from it up to
+    // unknown_decel_mps2 the unknown rule stops. unknown_wait_far_m 30 m keeps the rule as it was
+    // when it shared absent_near_m's 30 m (a stale topic decides as before P1-8).
+    double unknown_wait_decel_mps2=1.0,unknown_wait_far_m=30;
 };
 
 struct SignalStopDecision {
@@ -59,6 +85,9 @@ struct SignalStopDecision {
     bool held_in_green=false;
     // A go decided in the green that is still on (it holds until the light leaves green).
     bool go_in_green=false;
+    // The game listed this light (a fresh entry with its key) on this approach: its absence later is
+    // an unknown state, not a light the game does not have.
+    bool listed=false;
 };
 
 namespace signal_state {
@@ -103,16 +132,19 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
     const auto& light=*next;
     out.light=true;out.s=light.s;out.prefab_uid=light.prefab_uid;out.number=light.number;
     out.distance_m=light.s-front;
-    const double v=std::max(0.0,w.speed),d=out.distance_m-s.stop_margin_m;
+    const double v=std::isfinite(w.speed)?std::max(0.0,w.speed):0.0,d=out.distance_m-s.stop_margin_m;
     out.decel_mps2=d>0?v*v/(2*d):v<.1?0:INFINITY;
-    const bool fresh=light.known && w.semaphores_age_s<=s.stale_s;
+    const bool topic=w.semaphores_age_s<=s.stale_s,fresh=light.known && topic;
+    const bool same=previous.light && previous.prefab_uid==light.prefab_uid && previous.number==light.number;
+    out.listed=fresh || (same && previous.listed);
     const auto decide=[&](bool stop,std::string why) {out.stop=stop;out.reason=std::move(why);return out;};
-    // The topic is fresh and lists no light with this key this close: the light does not exist in
-    // the game (a semaphore number the junction's profile has no slot for). Before the held stop,
-    // so that a stop held for it ends.
-    if(w.semaphores_age_s<=s.stale_s && !light.known && out.distance_m<=s.absent_near_m) return decide(false,"not in the game");
+    // The topic is fresh and lists no light with this key this close, within the list's reach, and
+    // it never did on this approach: the light does not exist in the game (a semaphore number the
+    // junction's profile has no slot for). Before the held stop, so that a stop held for it ends.
+    if(topic && !light.known && !out.listed && out.distance_m<=s.absent_near_m &&
+       out.distance_m+w.gap_front_m+s.listing_margin_m<w.semaphores_reach_m) return decide(false,"not in the game");
     // A stop already decided for this light.
-    if(previous.stop && previous.prefab_uid==light.prefab_uid && previous.number==light.number) {
+    if(previous.stop && same) {
         if(fresh && (light.state==asleep || light.state==off)) return decide(false,light.state==asleep?"asleep":"off");
         if(!fresh) return decide(true,"state unknown, stopping until green");
         if(light.state==red) return decide(true,"red");
@@ -122,14 +154,15 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
         // The light turned green: decided anew below (it may still be red on arrival).
     }
     if(!fresh) {
-        // Far and not needed yet: wait for the game to list it.
-        if(out.distance_m>s.absent_near_m && out.decel_mps2<s.unknown_wait_decel_mps2) return decide(false,"state unknown, not needed yet");
+        // Far and not needed yet: wait for a state.
+        if(out.distance_m>s.unknown_wait_far_m && out.decel_mps2<s.unknown_wait_decel_mps2) return decide(false,"state unknown, not needed yet");
         return out.decel_mps2<=s.unknown_decel_mps2?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
     }
     const auto amber=[&](const char* can,const char* cannot) {return out.decel_mps2<=s.amber_decel_mps2?decide(true,can):decide(false,cannot);};
+    const auto red_rule=[&](const char* stop,const char* cannot) {return out.decel_mps2<=s.red_decel_mps2?decide(true,stop):decide(false,cannot);};
     switch(light.state) {
-    case red: return decide(true,"red");
-    case amber_to_green: return decide(true,"red-amber");
+    case red: return red_rule("red","red, too close to stop");
+    case amber_to_green: return red_rule("red-amber","red-amber, too close to stop");
     case amber_to_red: return amber("amber, can stop","amber, too close to stop");
     case green: {
         // A go decided in this green holds through it (the amber rule decides when it ends): the

@@ -1,7 +1,8 @@
 #pragma once
 // Stop signs (P2-8, contract C4: the junction event's stop_sign, docs/32 and docs/39). At a junction
 // with a stop sign facing the path the truck comes to a full stop at the junction's stop position
-// (Junction::stop_s: its stop_line_s, else its s; the yield's), and then the yield decision
+// (Junction::stop_s, the yield's: its stop_line_s, else before its first conflict point, world.hpp's
+// junction_conflict_stops, else its s), and then the yield decision
 // (junction_yield.hpp, stop reason 4) decides when to go: at once when no flow it watches overlaps.
 // A function of the world model, the settings and the previous tick's decision, as junction_yield.hpp.
 // No ROS here.

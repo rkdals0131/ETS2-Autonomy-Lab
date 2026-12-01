@@ -340,10 +340,11 @@ def conflicts_of(lane, prefab):
 
 def junction_ahead(lane, front_s, prefab=None, range_m=150):
     """The junction event the truck is coming to: of that prefab when given, else the first whose stop
-    position (stop_line_s, else s) is ahead of the front bumper within range_m and that has conflicts."""
+    position (the planner's: stop_line_s, else before the first conflict point, else s;
+    replay_lib.junction_stop_s) is ahead of the front bumper within range_m and that has conflicts."""
     best = None
     for j in junction_events(lane):
-        stop_s = j.get("stop_line_s") if j.get("stop_line_s") is not None else j["s"]
+        stop_s = rl.junction_stop_s(j, lane.events, lane)
         if prefab is not None:
             if j.get("prefab") == prefab and (best is None or abs(stop_s - front_s) < abs(best[0] - front_s)):
                 best = (stop_s, j)
@@ -373,7 +374,7 @@ def flow_check(bag, lane, junction, t):
                 eta = dist / speed if speed > 0.5 else math.inf
                 seen.append(f"{c['kind']} 우선 {f.get('priority')}: 차 {vid} 충돌 지점까지 {dist:.0f} m, {speed * 3.6:.0f} km/h"
                             + (f"(도착 {eta:.1f} s)" if math.isfinite(eta) else "(서 있음)"))
-                near = near or dist <= 80
+                near = near or bool(dist <= 80)
             else:
                 seen.append(f"{c['kind']} 우선 {f.get('priority')}: 접근선 위에 차 없음")
     return "; ".join(seen) if seen else "살필 흐름 없음", near
@@ -406,7 +407,13 @@ def stop_list(rows, bag, lanes, run):
             j = junction_ahead(lane, stop["s"], prefab)
             if j:
                 signs = ", ".join(n for n, on in (("정지 표지판", j.get("stop_sign")), ("양보 표지판", j.get("give_way_sign"))) if on)
-                signs += f"; 정지선 {'있음' if j.get('stop_line_s') is not None else '없음(prefab 입구에서 정지)'}, turn {j.get('turn_deg')}°"
+                # Where the planner put it (the stop point's s): at the prefab entry (before P1-8) or
+                # before the first conflict point.
+                if j.get("stop_line_s") is not None:
+                    line_text = "있음"
+                else:
+                    line_text = "없음(prefab 입구에서 정지)" if abs(stop["s"] - j["s"]) < 0.5 else "없음(첫 충돌 지점 앞에서 정지)"
+                signs += f"; 정지선 {line_text}, turn {j.get('turn_deg')}°"
         game_state = ""
         if key[0] in (1, 2):
             states = [s.get((key[1], key[2])) for s in bag.semaphores.v[max(0, bag.semaphores.index(first["t_ns"])):bag.semaphores.index(last["t_ns"]) + 1]]
@@ -431,7 +438,10 @@ def yield_list(rows, bag, lanes):
         first, last = rows[e["first"]], rows[e["last"]]
         reasons = list(dict.fromkeys(rows[i]["yield_reason"] for i in range(e["first"], e["last"] + 1) if rows[i]["yield_reason"]))
         t = first["t_ns"]
-        stop = first["_stop"]
+        # The yield's stop point (its junction): the first in the run, which can come a tick after the
+        # decision (the first row's stop point is then still the one before it).
+        stop = next((rows[i]["_stop"] for i in range(e["first"], e["last"] + 1)
+                     if rows[i]["_stop"] and rows[i]["_stop"].get("reason") == 4), first["_stop"])
         prefab = f"{stop['prefab_uid']:x}" if stop and stop.get("reason") == 4 else None
         files = lanes.files_at(t)
         lane = files.get("main")
@@ -451,8 +461,8 @@ def yield_list(rows, bag, lanes):
                             break
             else:
                 check = "앞 150 m 안에 충돌 event가 있는 교차로를 못 찾음"
-        place = lane.at(junction.get("stop_line_s") if junction and junction.get("stop_line_s") is not None else junction["s"]) if junction else (first["x"], first["y"], 0)
-        stop_line = lane.at(junction["stop_line_s"] if junction.get("stop_line_s") is not None else junction["s"]) if junction else None
+        place = lane.at(rl.junction_stop_s(junction, lane.events, lane)) if junction else (first["x"], first["y"], 0)
+        stop_line = place if junction else None
         crossed, pass_v, min_v, min_along = (passage(bag, t, last["t_ns"] + int(60e9), *stop_line, bag.front_at(t)) if stop_line
                                              else (None, math.nan, math.nan, math.nan))
         out.append({"start_ns": t, "end_ns": last["t_ns"], "start": first["clock"], "end": last["clock"], "t": first["t"],
@@ -493,8 +503,10 @@ def blinker_list(rows, bag, lanes):
             if lane is not None:
                 s_truck, _, _ = lane.project(first["x"], first["y"])
                 front = s_truck + bag.front_at(t)
+                # The planner's window (max(30 m, 3 s at the speed)) and 10 m for the tick and the lane read.
+                window = rl.blinker_lead_m((first["speed_kmh"] or 0) / 3.6) + 10
                 spans = [(b["s"], b["s_end"], j) for j in junction_events(lane) for b in j.get("blinkers", [])
-                         if b["s_end"] >= front - 5 and b["s"] <= front + 40 and (b["side"] == "left") == (side < 0)]
+                         if b["s_end"] >= front - 5 and b["s"] <= front + window and (b["side"] == "left") == (side < 0)]
                 if spans:
                     s0, s1, j = min(spans, key=lambda x: x[0])
                     entry["turn_deg"] = j.get("turn_deg")
@@ -709,7 +721,7 @@ def suspicious(stops, yields, blinkers, lane_changes, rows, stalls=()):
         if abs(b["value"]) == 2 and b["ok"] is False:
             add(b["start_ns"], b["start"], b["xy"], label, f"{b['note']} (지도 turn_deg {b['turn_deg']}, 트럭 {b['heading_change']}°)")
         if abs(b["value"]) == 2 and b["turn_deg"] is None:
-            add(b["start_ns"], b["start"], b["xy"], label, "앞 40 m 안에서 그쪽 깜빡이 구간이 있는 교차로를 못 찾음")
+            add(b["start_ns"], b["start"], b["xy"], label, "앞 깜빡이 창(30 m 또는 3 s 중 먼 쪽, +10 m) 안에서 그쪽 깜빡이 구간이 있는 교차로를 못 찾음")
         if abs(b["value"]) == 1 and b["main_kind"] != "lane_change":
             add(b["start_ns"], b["start"], b["xy"], label, f"차선 변경 판단 없이 차선 변경 깜빡이 명령(판단 '{b['why']}', 상태기계 {b['fsm']})")
     for e, why in rl.flapping([{"start": b["start_ns"] / 1e9, "end": b["end_ns"] / 1e9, "value": b["value"]} for b in blinkers]):
