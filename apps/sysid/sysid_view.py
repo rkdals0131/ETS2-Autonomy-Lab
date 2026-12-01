@@ -89,6 +89,45 @@ def no_quick_edit():
         kernel32.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)  # QUICK_EDIT off, EXTENDED_FLAGS on
 
 
+def place_window():
+    """Move this console window onto a monitor without the game, so the game's full-screen window
+    does not hide it (the viewer opens on the primary monitor by default). OT_VIEW_MONITOR=<n>
+    (1-based, in Windows' enumeration order) picks a monitor; with one monitor nothing moves.
+    Not activated, so the game keeps the focus its input needs."""
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    hwnd = kernel32.GetConsoleWindow()
+    if not hwnd:
+        return
+    monitors = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+    user32.EnumDisplayMonitors(None, None, proc(lambda h, dc, r, p: monitors.append(h) or True), 0)
+    if len(monitors) < 2:
+        return
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    def work_area(h):
+        info = MonitorInfo()
+        info.cbSize = ctypes.sizeof(MonitorInfo)
+        user32.GetMonitorInfoW(h, ctypes.byref(info))
+        return info.rcWork
+    choice = os.environ.get("OT_VIEW_MONITOR", "")
+    if choice.isdigit() and 1 <= int(choice) <= len(monitors):
+        target = monitors[int(choice) - 1]
+    else:
+        game = user32.FindWindowW(None, "Euro Truck Simulator 2")
+        avoid = user32.MonitorFromWindow(game, 1) if game else user32.MonitorFromWindow(hwnd, 1)  # MONITOR_DEFAULTTOPRIMARY
+        others = [m for m in monitors if m != avoid]
+        if not others:
+            return
+        target = others[0]
+    work = work_area(target)
+    # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    user32.SetWindowPos(hwnd, None, work.left + 40, work.top + 40, 0, 0, 0x0001 | 0x0004 | 0x0010)
+
+
 def watchdog(path):
     """Close the window from a separate thread, even if a console write is blocked: after
     the linger time once the run has ended, or when the status stops changing."""
@@ -109,6 +148,10 @@ def watchdog(path):
 
 def main():
     no_quick_edit()
+    try:
+        place_window()
+    except Exception as e:  # a failed move leaves the window where it opened
+        print(f"window not moved: {e}")
     path = sys.argv[1]
     watchdog(path)
     st, start = None, time.time()
