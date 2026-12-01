@@ -1,6 +1,6 @@
 # snowymoon 프록시(AA 켬)와 렌더 패스 동시 기록의 공존 설계 (B안)
 
-2026-10-22. 대상은 [docs/28](../../docs/28_render_pass_parallel_prototype.md) §11의 M3c·M3d 동시 기록(`ot.cmd parallel_passes parallel --order concurrent`, core 0.54.3)과 snowymoon 프록시 `dxgi.dll`(sha256 `d819c168…`)을 같은 세션에서 쓰는 방법입니다. 정적 분석만 했습니다. 게임과 DLL은 실행하지 않았고, DLL 원본과 `ot/native/`는 건드리지 않았습니다. 표시는 ✔ 코드로 확인, △ 추정입니다.
+2026-10-22. 대상은 [docs/28](../../docs/legacy/28_render_pass_parallel_prototype.md) §11의 M3c·M3d 동시 기록(`ot.cmd parallel_passes parallel --order concurrent`, core 0.54.3)과 snowymoon 프록시 `dxgi.dll`(sha256 `d819c168…`)을 같은 세션에서 쓰는 방법입니다. 정적 분석만 했습니다. 게임과 DLL은 실행하지 않았고, DLL 원본과 `ot/native/`는 건드리지 않았습니다. 표시는 ✔ 코드로 확인, △ 추정입니다.
 
 주소: `dxgi+RVA`는 프록시(이미지 베이스 `0x180000000`), 나머지는 eurotrucks2.exe 1.61.1.9 RVA입니다. 괄호 안의 1.61.1.1 주소는 docs/28과 맞추려고 적었습니다. 배경은 [README](README.md) §4·§6·§9·§10, [sensor_coexistence](sensor_coexistence.md) §3·§9입니다.
 
@@ -341,7 +341,7 @@ dxgi `.text`는 다시 배치되지 않고 `.reloc`이 RIP 상대 명령을 바�
 
 ## 14. 구현 (core 0.55.0, 2026-10-23)
 
-이 설계는 `ot/native/proxy_passes.{hpp,cpp}`와 `camera_replay.hpp`로 구현했습니다(S0–S3 코드, 게임 시험 전). 결과와 게임 순서는 [docs/28 §11.15](../../docs/28_render_pass_parallel_prototype.md#1115-스노위문-프록시와-동시-기록의-공존-b안-구현-core-0550-게임-시험-전)에 적습니다. 위 본문과 다른 점은 하나입니다: transform_p는 `0x16706E0`(uniform 이름 등록 함수)이 아니라 같은 서명의 `0x320FD0`으로 봅니다(△). 코드는 `0xC73668` 포인터를 그대로 부르므로 결과에는 영향이 없습니다.
+이 설계는 `ot/native/proxy_passes.{hpp,cpp}`와 `camera_replay.hpp`로 구현했습니다(S0–S3 코드, 게임 시험 전). 결과와 게임 순서는 [docs/28 §11.15](../../docs/legacy/28_render_pass_parallel_prototype.md#1115-스노위문-프록시와-동시-기록의-공존-b안-구현-core-0550-게임-시험-전)에 적습니다. 위 본문과 다른 점은 하나입니다: transform_p는 `0x16706E0`(uniform 이름 등록 함수)이 아니라 같은 서명의 `0x320FD0`으로 봅니다(△). 코드는 `0xC73668` 포인터를 그대로 부르므로 결과에는 영향이 없습니다.
 
 ## 15. 재현
 

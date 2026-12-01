@@ -1,6 +1,6 @@
 # Windows 네이티브 포팅 계획
 
-기준: `review-prep` 커밋 `9abe299`와 작업 트리, 2026-10-12(2차 개정). 결정 근거는 [요구사항과 결정](01_requirements_and_decisions.md) P1–P7, 목표 구조는 [시스템 구조](03_system_design.md)입니다. 표기: **✔** 코드·명령·외부 문서·실측에서 직접 확인, **△** 추론 또는 미확인. 코드 인용은 `파일:심볼`로 적습니다(P1에서 줄 번호가 바뀌므로).
+기준: `review-prep` 커밋 `9abe299`와 작업 트리, 2026-10-12(2차 개정). 결정 근거는 [요구사항과 결정](../01_requirements_and_decisions.md) P1–P7, 목표 구조는 [시스템 구조](../03_system_design.md)입니다. 표기: **✔** 코드·명령·외부 문서·실측에서 직접 확인, **△** 추론 또는 미확인. 코드 인용은 `파일:심볼`로 적습니다(P1에서 줄 번호가 바뀌므로).
 
 ## 0. 2026-10-12 읽기 전용 실측
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | A1 | ✔ core 0.30.0, exe SHA 일치, tier 0 | README 현재 상태 갱신 |
 | A2 | ✔ `drive.profile_supported=false`, error "Unsupported control operator". 실제 프로필의 `j_throttle_c`·`j_brake_c`가 `no_cstm_mod?0`이고 `no_cstm_mod=(!cstm_mod_1)&…&(!cstm_mod_6)`, `cstm_mod_1=joy.b5`. ✔ `ot/native/manual_input.cpp:Parser`는 `|`·`+`·`-`·`*`·`/`·`?`만 알고 `!`·`&`가 없다. ✔ `input_device.cpp:InputDevice::sample`의 `PhysicalInput`은 x·rt·lt·키보드 8키뿐. ✔ `tests/fixtures/controls_xbox.sii`는 `j_*_c`가 `1`, 데드존 0.03/0.04(실제 0/0) | **지금은 arm이 거절된다.** W00 신설, W02·P1 회귀의 선행 |
-| A3 | ✔ Steam `AutoUpdateBehavior 0`(항상 최신), beta 미선택 → W01 미완. ✔ exe SHA가 다르면 `core.cpp:Runtime::initialize`의 version gate가 SDK 전용으로 닫음 | 업데이트는 안전 문제가 아니라 **기능 상실** 문제. [01 S3](01_requirements_and_decisions.md), §6 W01 |
+| A3 | ✔ Steam `AutoUpdateBehavior 0`(항상 최신), beta 미선택 → W01 미완. ✔ exe SHA가 다르면 `core.cpp:Runtime::initialize`의 version gate가 SDK 전용으로 닫음 | 업데이트는 안전 문제가 아니라 **기능 상실** 문제. [01 S3](../01_requirements_and_decisions.md), §6 W01 |
 | A4 | ✔ 메인 namespace `main0`: `main0/attributes_0..3`, `main0/depth_stencil`, `main0/composition_raw`, `main0/composition_out`; 백버퍼는 namespace 없는 `backbuffer`. 실내는 별도 pass(`interior defattr/defpost/decalpost`, `forward_interior`), viewport_depth [0.9, 1.0], projection P[10],P[11]=−1.01342,−0.20134. 외부(`scene defattr/defattrcu/lightsrc/defpost/decalpost`, `forward_scene`) [0.01, 0.9], P=−1.00025,−0.40005. `skybox` [0.0, 0.009]. 실행 순서 … `def.tonemap.drr.rfx`(→composition_out) → `blit_to_target`(→backbuffer) → `content`/`ui` → `imgui` → present. 현재 viewport 1920×1080(`r_scale 1`). 그래프 manager 3개가 번갈아 채워짐(△ 구축·실행 겹침) | [24](24_hud_overlay_design.md) §1·§3 교체, T1 진단 단계 삭제 |
 | A5 | ✔ 센서 끈 주행 중 SDK 프레임 약 60/s(58.98–60.32, 3 s×3). △ 프레임 리미터 가능 | P0 판정을 FPS가 아니라 frame time·busy로(§2 P0) |
 | A6 | ✔ pixi 미설치, LongPathsEnabled=1, PATH의 `python.exe`는 C:\Python27(△ pixi 밖 CMake FindPython 위험), plugins에 `Real_G27_ffb_x64.dll` 동시 로드 | [22](22_p0_spike_runbook.md) §1·§7 |
@@ -129,7 +129,7 @@
 | HUD 프레임·삽입 지점 | 스택 `base_link`+stamp → 릴레이가 world 변환 → core는 world만. 톤매핑 결과(`composition_out`)에 블릿 직전 삽입. 01 P6·03·24·25를 이 하나로 통일 |
 | 릴레이 빌드 | `ros2/src/ets2_relay` ament 패키지. `bridge/CMakeLists.txt` 삭제. `if(NOT WIN32)` 빈 패키지 분기도 두지 않음(Linux 폐기) |
 | 복사 횟수 | `Packet.data` → `SerializedMessage` 한 번 복사 |
-| 명령 시계(Windows) | `sent_steady_ns`는 QPC 기반: C++ `std::chrono::steady_clock`(MSVC=QPC), Python `time.perf_counter_ns()`. △ Python 3.12 `time.monotonic`은 GetTickCount64 기반(15.6 ms)이라 금지. 원점 일치는 P0에서 두 값을 같은 순간에 찍어 확인. [16 시계](16_ros2_bridge.md#시계복구) |
+| 명령 시계(Windows) | `sent_steady_ns`는 QPC 기반: C++ `std::chrono::steady_clock`(MSVC=QPC), Python `time.perf_counter_ns()`. △ Python 3.12 `time.monotonic`은 GetTickCount64 기반(15.6 ms)이라 금지. 원점 일치는 P0에서 두 값을 같은 순간에 찍어 확인. [16 시계](../16_ros2_bridge.md#시계복구) |
 | 종료 프로토콜 | 런처가 띄우는 모든 자체 프로세스(릴레이·스택·GT baseline·`drive_hold`·기록기)는 이름 있는 stop event(✔ 릴레이 `main.cpp:stop_watch` 방식)로 정상 종료. GT 노드·스택에 `--stop-event` 인자 추가(✔ 지금 GT 노드는 SIGINT로만 `control(false)`를 호출하므로 kill되면 `disarmed`가 아니라 `expired`). rosbag2는 ✔ 자기 콘솔로 띄우고 `AttachConsole`+`CTRL_C_EVENT`로 끝낸다(P0 §6 실측: CTRL_BREAK·kill은 `metadata.yaml`을 남기지 않음) |
 | W01 방법 | (1) 설치 폴더 전체를 다른 드라이브에 복사(기본), (2) ✔ SHA 게이트가 불일치 시 SDK 전용으로 닫으므로 업데이트는 즉시 감지됨, (3) △ Steam beta 탭에 이전 버전 브랜치(`temporary_1_61`류)가 있으면 고정. 브랜치 제공 여부는 미확인이므로 (1)·(2)가 필수, (3)은 있으면 추가 |
 | 앞차 지붕에 데칼 | **셰이더 책임**(z·법선 판정). 스택은 경로를 자르지 않는다(경로 의미를 표시 때문에 바꾸지 않음) |

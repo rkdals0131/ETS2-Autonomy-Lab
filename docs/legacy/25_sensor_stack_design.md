@@ -39,7 +39,7 @@ ros2/src/ets2_stack_msgs/       Lane.msg, Objects는 vision_msgs 사용
 ros2/src/ets2_eval/             Python. GT 대비 지표(§5). 스택과 분리
 ```
 
-`ets2_stack`과 릴레이는 별도 프로세스다([01 P5](01_requirements_and_decisions.md)). 스택은 game pipe·공유메모리를 열지 않는다.
+`ets2_stack`과 릴레이는 별도 프로세스다([01 P5](../01_requirements_and_decisions.md)). 스택은 game pipe·공유메모리를 열지 않는다.
 
 `Lane.msg`:
 
@@ -130,7 +130,7 @@ float32 confidence
 | 리스크 | 대응 |
 | --- | --- |
 | IPM 평면 가정이 경사·언덕에서 깨짐 | 유효 거리 30 m로 제한, 라이다 지면 적합으로 경사 보정 |
-| 카메라 외참의 캐빈 흔들림 | `base_link→cabin` TF가 렌더 묶음과 함께 오므로 같은 stamp로 보정(✔ [16](16_ros2_bridge.md)) |
+| 카메라 외참의 캐빈 흔들림 | `base_link→cabin` TF가 렌더 묶음과 함께 오므로 같은 stamp로 보정(✔ [16](../16_ros2_bridge.md)) |
 | 트레일러 점군이 객체로 잡힘 | 자차 후방 −2 m 이하 제외. 굴절 데이터는 [legacy/08](legacy/08_open_questions.md) 미확인 |
 | 인지 지연이 제어를 막음 | 인지는 별도 스레드, 제어 타이머는 최신 `Lane`+odometry 보상 사용. DNN은 30 Hz 입력을 10 Hz로 샘플 |
 | ONNX Runtime CUDA EP와 게임 GPU 공유 | DirectML EP 대안, 추론 해상도 축소 |

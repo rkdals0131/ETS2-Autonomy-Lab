@@ -2,7 +2,7 @@
 
 엔진 조사는 2026년 10월 8일 확보한 게임 빌드와 아래 소스 revision을 기준으로 합니다. 현재 제품의 SDK·렌더·ROS 계약과 중요한 조사 출처를 함께 보관합니다.
 
-설치 파일에 대조한 후속 결과는 [정적 분석](docs/10_installed_game_static_analysis.md)과 [도로 정차 데이터](docs/11_idle_memory_and_telemetry.md)에 있습니다. 이 조사에서는 아래 revision의 소스를 로컬에 확보했습니다.
+설치 파일에 대조한 후속 결과는 [정적 분석](docs/legacy/10_installed_game_static_analysis.md)과 [도로 정차 데이터](docs/legacy/11_idle_memory_and_telemetry.md)에 있습니다. 이 조사에서는 아래 revision의 소스를 로컬에 확보했습니다.
 
 | 소스 | 고정 revision과 확인 범위 |
 | --- | --- |

@@ -1,6 +1,6 @@
 # 로컬 조사 자료
 
-ETS2 1.61.1.1의 설치 파일·SDK·엔진 분석 원본입니다. 현재 해석은 [설치 분석](../docs/10_installed_game_static_analysis.md), [물리 상태](../docs/11_idle_memory_and_telemetry.md), [DX11 렌더](../docs/12_dx11_mirror_render_path.md)에 있습니다.
+ETS2 1.61.1.1의 설치 파일·SDK·엔진 분석 원본입니다. 현재 해석은 [설치 분석](../docs/legacy/10_installed_game_static_analysis.md), [물리 상태](../docs/legacy/11_idle_memory_and_telemetry.md), [DX11 렌더](../docs/legacy/12_dx11_mirror_render_path.md)에 있습니다.
 
 | 위치 | 용도 |
 | --- | --- |
@@ -12,7 +12,7 @@ ETS2 1.61.1.1의 설치 파일·SDK·엔진 분석 원본입니다. 현재 해�
 | extracted/fh5-mount-models/, live/2026-10-08-camera-rig/ | FH5 로케이터·표면 마운트·SDK와 모델 좌표 정렬 |
 | extracted/scania-s-mount-models/, scania-s-mount-pix/, live/2026-10-14-scania/ | Scania S 캐빈·미러·선바이저 원본과 ConverterPIX 변환, SDK 트럭 구성·native 미러 위치, 장착 확인 영상 |
 | tools/ | SCS packer·Extractor·ConverterPIX·RenderDoc·Ghidra |
-| ghidra/ | 실행 파일 Ghidra 프로젝트(`projects/`, Git 제외)와 조회 스크립트 `ghidra.py`·`scripts/`([27](../docs/27_main_thread_parallel_research.md#ghidra-영구-프로젝트)) |
+| ghidra/ | 실행 파일 Ghidra 프로젝트(`projects/`, Git 제외)와 조회 스크립트 `ghidra.py`·`scripts/`([27](../docs/legacy/27_main_thread_parallel_research.md#ghidra-영구-프로젝트)) |
 | rebase_rvas.py | 게임 업데이트 뒤 주소 옮기기(아래) |
 | live/2026-10-08-render-path/ | 카메라·물리·가시성 disassembly와 표본 |
 | live/2026-10-08-renderdoc/, live/2026-10-08-render-probe/ | frame3160 GPU 상수·깊이 복원, DLL 모델·픽셀 정합 |
@@ -79,10 +79,11 @@ py -3 research/rebase_rvas.py --old-version <이전 버전> --new-version <새 �
 - 확인한 구조체 변경: 차량의 캐빈 카메라 포인터 0x10C0 → 0x1098(0x5442C0 → 0x550010), 트레일러 차량 0x15A8 → 0x1580(4개 함수), 차량 객체 0xC98~0x15F8 구간 −0x28/−0x30. 컨트롤러 +0x31B0, +0x3260, interior +0x118, +0x13A8, camera +0x4D4는 그대로입니다. 나머지 `*_offset`은 근거 함수가 변위 변화 없이 정렬된 것까지만 확인했고, 게임에서 다시 봐야 합니다(`vehicle_drivetrain`은 정차 값만 확인: 시동 끔, 시동 켬 공회전·중립).
 - 동작 코드 변경: camera_rig `dimensions()`의 슬롯 번호 레지스터 rdi → rsi(호출부 0x4DFD33 `mov esi,eax`).
 - 0.63.0은 병렬 패스 기록을 모든 모드에서 거절했고, 0.64.0은 위 확인으로 `sites_ported=true`이며 snowymoon 2.5.15 Layout(`research/snowymoon/v2.5.15.md` §6, sha256 고정)을 넣었습니다. 링 push가 같은 카메라를 연달아 받으면 마지막 칸을 덮어쓰므로, 기각된 게이트 `proxy_gate`의 링 표시는 마지막 칸의 push 횟수(+0xE0)가 바뀌어도 다시 훑습니다. 재생·그림자 검증은 push 함수를 그대로 부르거나 그 입구만 보므로 바뀐 것이 없습니다.
-- 게임 확인(2026-11-23, core 0.64.0, 도심 정차·시동 끔, 스노위문 2.5.15 켬): 0.63.0에서 게임 실행 중 교체했습니다. SDK·물리 자세(SDK와 위치 차 수 µm, yaw 차 1e-9 rad)·교통 GT(82대, 크기·움직임 정상)·카메라 4대와 라이다 3개(10 Hz, 영상 구도 정상)는 0.63.0과 같이 동작합니다. 구동계는 위 `vehicle_drivetrain` 항목입니다. 2.5.15 배치는 프록시 sha로 인식되어 리그의 `pause_without_mirrors`가 기본으로 켜지고, 병렬 패스 기록은 `serial`, `serial --proxy-check`(불일치 0), 교대 비교, `parallel --order concurrent`(센서 켬 15분 포함)와 언로드가 모두 문제없이 돌았습니다([docs/28 §11.25](../docs/28_render_pass_parallel_prototype.md)). 주행과 HUD 데칼은 0.64.0에서 다시 보지 않았습니다. 시동 켬 정차(같은 날 09:37–09:59)에서 SDK·물리 자세(위치 차 1–7 µm, yaw 차 1e-7 rad 이하)·교통 GT(16–18대, 게임 시각 19:03)·`version`(0.64.0, exe sha 일치)을 다시 봤고, 릴레이를 띄운 동안 `/ets2/vehicle/powertrain`이 상태 주기(59.7 Hz)로 Tier 1 값을 NaN 없이 실었습니다(`drivetrain_available` true).
+- 게임 확인(2026-11-23, core 0.64.0, 도심 정차·시동 끔, 스노위문 2.5.15 켬): 0.63.0에서 게임 실행 중 교체했습니다. SDK·물리 자세(SDK와 위치 차 수 µm, yaw 차 1e-9 rad)·교통 GT(82대, 크기·움직임 정상)·카메라 4대와 라이다 3개(10 Hz, 영상 구도 정상)는 0.63.0과 같이 동작합니다. 구동계는 위 `vehicle_drivetrain` 항목입니다. 2.5.15 배치는 프록시 sha로 인식되어 리그의 `pause_without_mirrors`가 기본으로 켜지고, 병렬 패스 기록은 `serial`, `serial --proxy-check`(불일치 0), 교대 비교, `parallel --order concurrent`(센서 켬 15분 포함)와 언로드가 모두 문제없이 돌았습니다([docs/28 §11.25](../docs/legacy/28_render_pass_parallel_prototype.md)). 주행과 HUD 데칼은 0.64.0에서 다시 보지 않았습니다. 시동 켬 정차(같은 날 09:37–09:59)에서 SDK·물리 자세(위치 차 1–7 µm, yaw 차 1e-7 rad 이하)·교통 GT(16–18대, 게임 시각 19:03)·`version`(0.64.0, exe sha 일치)을 다시 봤고, 릴레이를 띄운 동안 `/ets2/vehicle/powertrain`이 상태 주기(59.7 Hz)로 Tier 1 값을 NaN 없이 실었습니다(`drivetrain_available` true).
 
 `inspect_renderdoc_capture.py`는 RenderDoc의 Python Scripting에서 실행합니다. 외부 읽기 도구 `read_live_memory.py`·`read_render_memory.py`는 해당 게임 빌드의 짧은 관측에 사용합니다. `world_probe.py`(1.62.3.3)는 신호등·차단기 상태와 AI 차량의 트레일러·이름·경로 목록을 읽기만 하는 프로브입니다([34](../docs/34_game_traffic_state.md#프로브)).
 
-- `world_probe.py --once --paths [--vehicles 12]`: 가까운 AI 차량(과, 같은 오프셋에 그럴듯한 목록이 있으면 플레이어 객체)의 경로 항목 앞 0x80바이트와 경로 규칙 객체 앞 0xA0바이트를 16진과 8바이트 단위 분류(실행 파일 안 포인터와 RVA, 힙 객체의 vtable·교통 종류·지도 item 종류와 uid, 실수, 작은 정수)로 `paths-HHMMSS.json`에 냅니다.
+- `world_probe.py --once --paths [--vehicles 12]`: 가까운 AI 차량(과, 같은 오프셋에 그럴듯한 목록이 있으면 플레이어 객체)의 경로 항목 앞 0x80바이트와 경로 규칙 객체 앞 0xA0바이트를 16진과 8바이트 단위 분류(실행 파일 안 포인터와 RVA, 힙 객체의 vtable·교통 종류·지도 item 종류와 uid, 실수, 작은 정수)로 `paths-HHMMSS.json`에 냅니다. 2026-12-01부터 경로 항목마다 [0x80, 0x100) 바이트(`tail`), 길이(+0x70), +0x18·+0x48 배열의 앞 16개 원소(차량·규칙·경로 항목을 가리키면 표시), +0x78 교통 item 객체(문서에 한 번, `traffic_items`; 그 안에서 닿는 kdop 지도 item의 종류와 uid는 `map_item`)도 냅니다. 규칙마다 객체만 잘라 낸 `alone`(다음 교통 객체가 시작하는 곳에서 자름, 못 찾으면 1.62.3.3에서 본 크기)과 그 안의 포인터(경로 항목 번호, 다른 규칙, 그 밖의 힙 객체는 `rule_targets`에 한 번)를 냅니다. 상한은 `LIMITS`의 `path_*`·`traffic_*`·`rule_*` 값입니다.
+- `ai_path_decode.py <paths 파일> [--map <provider --dump-junction-near JSON>]`: 게임 없이 `--paths` 덤프를 풉니다. 차량마다 경로 항목(종류, 길이, 경로 위 시작 거리, 풀리지 않은 칸)과 규칙(객체 경계, 종류별 칸 표와 확실도, 규칙이 놓인 항목과 그 위 구간), 관계 점검(규칙 → 항목, 항목 +0x48 배열 크기 = 규칙 수 등)을 `<입력>.decoded.json`으로 냅니다. `--map`을 주면 prefab 항목을 내비 곡선 묶음에 맞추고 우선권·깜빡이·교차 레코드·세마포어·곡률·제한속도 표지판과 대조합니다.
 - `world_probe.py --watch-raw 60 --hz 10 [--vehicles 12] [--max-mb 64]`: 시작할 때 고른 차량들의 객체 [0, 0x600)와 규칙 객체 앞 0xA0바이트, 위치·자세·속도·가속도를 표본마다 `watch-raw-HHMMSS.jsonl.gz`에 남깁니다. 첫 표본만 통째로, 그 뒤는 바뀐 구간만 적고, 압축 전 글자 수가 상한을 넘으면 멈추고 끝 줄에 그렇게 적습니다. 사라진 차량은 한 번 `gone`으로 적습니다.
 - `ai_intent_analysis.py <watch-raw 파일>`: 게임 없이 그 파일에서 깜빡이·브레이크등 후보(1–4초 뒤의 방향 변화·옆 이동, −1.0 m/s² 아래 감속과의 상관)와 경로 항목 목록이 주행에 따라 어떻게 바뀌는지를 `<입력>.intent.json`으로 냅니다. 실시간 수집·DLL 교체는 [ot 도구](../ot/README.md), 현재 지도 provider는 `tools/dotnet10`과 `sources/TruckLib` 계열의 고정 소스를 사용합니다. 제품 의존성은 [THIRD_PARTY](../ot/THIRD_PARTY.md)에 있습니다.

@@ -28,7 +28,7 @@ world → base_link → cabin → camera / lidar  (world → base_link는 gt_loc
 
 RGB8은 GPU 노출·Reinhard·sRGB 변환 결과입니다. 자동 노출 gain은 `/ets2/frame_info/exposure`에 기록합니다. CameraInfo는 실제 projection·viewport에서 계산하며 축소 영상은 보정값도 함께 축소합니다.
 
-깊이는 DSV를 실제 projection과 viewport 깊이 범위로 복원한 광축 거리(m), 32FC1입니다. 유효 깊이가 없는 픽셀은 NaN입니다. 라이다 range는 광축 깊이를 빔 방향 거리로 변환한 값입니다. [DSV와 재질 Z](12_dx11_mirror_render_path.md#잎-billboard의-z-보정과-dsv-차이).
+깊이는 DSV를 실제 projection과 viewport 깊이 범위로 복원한 광축 거리(m), 32FC1입니다. 유효 깊이가 없는 픽셀은 NaN입니다. 라이다 range는 광축 깊이를 빔 방향 거리로 변환한 값입니다. [DSV와 재질 Z](legacy/12_dx11_mirror_render_path.md#잎-billboard의-z-보정과-dsv-차이).
 
 GT 차량 박스는 해당 pass 준비 시점의 렌더 모델 자세를 사용합니다. 제출 목록의 차량은 최종 영상에서 다른 물체에 가려질 수 있습니다.
 

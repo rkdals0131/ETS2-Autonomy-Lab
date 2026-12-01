@@ -56,4 +56,4 @@ ros2 bag info <bag>
 ros2 topic echo --qos-reliability reliable /ets2/drive/state --field reason   # 재생 중
 ```
 
-재생은 `ros2 bag play <bag>`이며 `--clock`을 붙이지 않는다([04 기록](04_sensors_and_data.md#기록)).
+재생은 `ros2 bag play <bag>`이며 `--clock`을 붙이지 않는다([04 기록](../04_sensors_and_data.md#기록)).

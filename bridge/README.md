@@ -4,11 +4,11 @@
 
 게임을 Steam의 **DirectX11 (64-bit)**로 실행한 뒤 [apps/launch.cmd](../apps/launch.cmd)를 엽니다. `launch.cmd`는 pixi 환경(`pixi run launcher`)에서 런처를 띄우므로 런처가 시작하는 모든 프로세스가 같은 ROS 2 환경과 DDS 프로필을 씁니다.
 
-런처 화면과 버튼은 [런처 문서](../apps/launcher/README.md)에 있습니다(2026-10-21 재설계). 모드는 **주행 보조**(센서 슬롯을 비운 입력·상태 실행 + 크루즈 버튼 대기 자동 시작)와 **센서 수집** 둘이고, 버튼은 시작/중지 하나입니다. 실행 시간·카메라·라이다·미리보기 주기, CPU 배치, 게임 미러는 `config/bridge.local.json`에서 바꾸고 런처는 다음 시작에 그 값을 읽습니다. 기본 주기는 카메라 30 Hz·라이다 10 Hz·JPEG 미리보기 10 Hz입니다. 릴레이는 BELOW_NORMAL 우선순위로 게임에 CPU를 양보합니다. F11·게임 오류·프로세스 종료 뒤에는 사용자가 시작을 눌러 새 실행을 엽니다. 게임 세션이 바뀐 경우(세이브를 불러와 SDK 시계가 되돌아감, 다른 트럭)에는 릴레이가 코드 3으로 끝나고, 런처가 게임이 `truck_config`에 답하는 대로 릴레이만 다시 띄웁니다(2026-10-21). 크루즈 대기·provider·기록은 그대로 이어집니다. 같은 트럭의 구성이 다시 오는 경우(배송·작업·정비 화면)는 릴레이가 끝나지 않습니다([docs/17](../docs/17_sensor_expansion.md)). 50 ms 넘은 발행은 릴레이 상태 JSON의 `slow_publishes.recent`에 시각·토픽·잠금 대기·발행 시간으로 최근 16건이 남습니다. 자식 프로세스 출력은 실행마다 `bridge/recordings/logs/<시각>/`에 남습니다.
+런처 화면과 버튼은 [런처 문서](../apps/launcher/README.md)에 있습니다(2026-10-21 재설계). 모드는 **주행 보조**(센서 슬롯을 비운 입력·상태 실행 + 크루즈 버튼 대기 자동 시작)와 **센서 수집** 둘이고, 버튼은 시작/중지 하나입니다. 실행 시간·카메라·라이다·미리보기 주기, CPU 배치, 게임 미러는 `config/bridge.local.json`에서 바꾸고 런처는 다음 시작에 그 값을 읽습니다. 기본 주기는 카메라 30 Hz·라이다 10 Hz·JPEG 미리보기 10 Hz입니다. 릴레이는 BELOW_NORMAL 우선순위로 게임에 CPU를 양보합니다. F11·게임 오류·프로세스 종료 뒤에는 사용자가 시작을 눌러 새 실행을 엽니다. 게임 세션이 바뀐 경우(세이브를 불러와 SDK 시계가 되돌아감, 다른 트럭)에는 릴레이가 코드 3으로 끝나고, 런처가 게임이 `truck_config`에 답하는 대로 릴레이만 다시 띄웁니다(2026-10-21). 크루즈 대기·provider·기록은 그대로 이어집니다. 같은 트럭의 구성이 다시 오는 경우(배송·작업·정비 화면)는 릴레이가 끝나지 않습니다([docs/17](../docs/legacy/17_sensor_expansion.md)). 50 ms 넘은 발행은 릴레이 상태 JSON의 `slow_publishes.recent`에 시각·토픽·잠금 대기·발행 시간으로 최근 16건이 남습니다. 자식 프로세스 출력은 실행마다 `bridge/recordings/logs/<시각>/`에 남습니다.
 
-**CPU 배치**(기본 켬, `cpu_layout`)는 게임을 CPU 0이 속한 L3 묶음에 두고 게임 메인 스레드를 그 묶음의 두 번째 물리 코어에 혼자 둡니다. 릴레이·Foxglove 서버·기록기와 Foxglove 뷰어 앱(`Foxglove.exe`, BELOW_NORMAL)은 다른 L3 묶음으로 보냅니다. ETS2는 메인 스레드 하나가 병목이라, 같은 코어의 SMT 짝과 L3를 다른 일과 나누지 않게 하는 설정입니다. 이 머신(Ryzen 7 3700X)에서는 게임 CPU 0–7·메인 CPU 2, 나머지 CPU 8–15이며 정차 연속 A/B에서 프레임 CPU 시간이 5.9 ms 줄었습니다. 새 게임 스레드와 뒤늦게 연 뷰어 창은 5초마다 반영하고, **중지**하면 모두 되돌립니다. 런처가 비정상 종료되면 배치가 남지만, 바꾸기 전 값을 `bridge/recordings/state/cpu_layout.json`에 적어 두므로 다음에 런처를 열 때(같은 게임 프로세스가 아직 돌면) 먼저 되돌립니다. 런처 없이는 `py -3 apps/launcher/cpu_layout.py --restore`입니다. [성능](../docs/18_performance.md#cpu-병목-분석).
+**CPU 배치**(기본 켬, `cpu_layout`)는 게임을 CPU 0이 속한 L3 묶음에 두고 게임 메인 스레드를 그 묶음의 두 번째 물리 코어에 혼자 둡니다. 릴레이·Foxglove 서버·기록기와 Foxglove 뷰어 앱(`Foxglove.exe`, BELOW_NORMAL)은 다른 L3 묶음으로 보냅니다. ETS2는 메인 스레드 하나가 병목이라, 같은 코어의 SMT 짝과 L3를 다른 일과 나누지 않게 하는 설정입니다. 이 머신(Ryzen 7 3700X)에서는 게임 CPU 0–7·메인 CPU 2, 나머지 CPU 8–15이며 정차 연속 A/B에서 프레임 CPU 시간이 5.9 ms 줄었습니다. 새 게임 스레드와 뒤늦게 연 뷰어 창은 5초마다 반영하고, **중지**하면 모두 되돌립니다. 런처가 비정상 종료되면 배치가 남지만, 바꾸기 전 값을 `bridge/recordings/state/cpu_layout.json`에 적어 두므로 다음에 런처를 열 때(같은 게임 프로세스가 아직 돌면) 먼저 되돌립니다. 런처 없이는 `py -3 apps/launcher/cpu_layout.py --restore`입니다. [성능](../docs/legacy/18_performance.md#cpu-병목-분석).
 
-**게임 미러 렌더 끄기**(기본 끔, `native_mirrors:false`)는 센서를 수집하는 동안 화면에 보이는 게임 미러의 렌더를 건너뜁니다. 게임 미러는 하나마다 장면 전체를 다시 그리므로 메인 스레드를 아낍니다. 화면의 미러는 마지막 장면에서 멈추니 직접 운전할 때는 켜 두지 않습니다. 런처에 체크박스는 없고 `bridge.local.json`에 넣습니다. 2026-10-23 도심·센서 켬에서 CPU busy −3.2 ms, fps +20%였습니다([계획 C10](../docs/26_cpu_optimization_plan.md#c10-게임-미러-렌더-끄기-s-구현-완료--2026-10-23-게임-확인)).
+**게임 미러 렌더 끄기**(기본 끔, `native_mirrors:false`)는 센서를 수집하는 동안 화면에 보이는 게임 미러의 렌더를 건너뜁니다. 게임 미러는 하나마다 장면 전체를 다시 그리므로 메인 스레드를 아낍니다. 화면의 미러는 마지막 장면에서 멈추니 직접 운전할 때는 켜 두지 않습니다. 런처에 체크박스는 없고 `bridge.local.json`에 넣습니다. 2026-10-23 도심·센서 켬에서 CPU busy −3.2 ms, fps +20%였습니다([계획 C10](../docs/legacy/26_cpu_optimization_plan.md#c10-게임-미러-렌더-끄기-s-구현-완료--2026-10-23-게임-확인)).
 
 다른 프로세스가 `127.0.0.1:8765`를 쓰고 있으면 런처가 시작을 거절합니다. 기존 Foxglove 서버를 종료한 뒤 시작합니다.
 
@@ -108,7 +108,7 @@ F11·만료·릴레이 종료·pause는 전체를 해제하고, 크루즈 대기
 
 현재 provider는 설치된 지도(기본 지도와 설치된 지도 DLC)에서 주행 차로가 있는 모든 road look(고속도로·일반도로·좁은 길, 양방향·단방향·좌측통행; 보도·보행로·철도 look만 제외)의 현재 진행방향 차로를 고르고, 공유 Node로 연결되는 도로와 prefab 내비 곡선(교차로·회전교차로·램프; 본선이 없으면 방향 변화가 가장 작은 출구, `--route`가 있으면 그 경로의 출구)을 따라 런처 기준 최대 1 km까지 잇습니다. 차로 위치는 게임 AI 차로의 4.5 m 격자로, 차로 폭은 가장 가까운 다른 주행 차로 중심까지의 거리(3–4.5 m)로 구합니다. 실게임 주행으로 확인한 곳은 프랑스 고속도로뿐이고, 일반도로·교차로·DLC 지역은 오프라인 snapshot으로만 확인했습니다(△ 실게임 주행 확인 전). 막다른 길·차로 끝·페리·건널 수 없는 prefab·설치하지 않은 지도 지역·선택 거리 끝에서는 기준선이 끝나므로 감속합니다. 신호등·톨게이트에서는 기준선이 이어지고 그 위치를 `events`로 냅니다. 런처는 provider를 상주 `--follow` 모드로 띄우고(`apps/launcher/launcher.py`의 `_drive_cruise`), `drive_speed`(`gt_drive_node`)는 크루즈 모드에서 0.25 s마다 그 파일의 새 revision을 `LanePath::extend`로 이어 붙여 차로를 늘립니다(오프라인 도구는 `lat_extend`). 차로 변경은 위의 방향지시등 차로 변경(`gt_drive_node.cpp`, `control/lane_change_request.hpp`·`lane_gap.hpp`)이 하고, 런처가 지휘 모드(`command:=true`)로 띄우는 planner가 경로 출구 차로로 옮길 때 깜빡이를 내서 같은 차로 변경을 시작시킵니다(추월은 기본 정책 `confirm`에서 제안만 함). 목적지는 게임 GPS에서 정하고 provider가 그 경로(`--game-route`)로 교차로 출구를 고릅니다(△ 실게임 주행 확인 전). 신호 상태에 따른 정지는 아직 없습니다. [지도 provider 빌드·지원 범위](map_lane_provider/README.md).
 
-2026-10-10 FH4 전경 주행(이전 TCP 구성)에서 기준선 약 **453 m**를 진행했습니다. 제품 로그의 중심선 횡오차는 최대 **1.35 m**, 후반 **0.03–0.57 m**, 후반 속도는 **29.84–29.97 km/h**였습니다. 목표 30 km/h의 초기 PI 전이에서 **35.86 km/h** overshoot가 있었으며 개선 대상입니다. 목표0 제동·명시적 해제 후 최종 상태는 정지·disarmed·자동 3축0이었습니다. 먼 AI 차량은 723–819 m에서 관측됐지만 근접 앞차 추종 제동은 이 실행에서 검증하지 않았습니다. 이는 현재 도로의 짧은 주행 결과이며 차체 전체의 차로 내 유지나 일반 도로 완주를 입증하지 않습니다. Windows 네이티브에서의 재확인은 [포팅 계획](../docs/20_windows_native_port_plan.md) P1 완료 기준입니다.
+2026-10-10 FH4 전경 주행(이전 TCP 구성)에서 기준선 약 **453 m**를 진행했습니다. 제품 로그의 중심선 횡오차는 최대 **1.35 m**, 후반 **0.03–0.57 m**, 후반 속도는 **29.84–29.97 km/h**였습니다. 목표 30 km/h의 초기 PI 전이에서 **35.86 km/h** overshoot가 있었으며 개선 대상입니다. 목표0 제동·명시적 해제 후 최종 상태는 정지·disarmed·자동 3축0이었습니다. 먼 AI 차량은 723–819 m에서 관측됐지만 근접 앞차 추종 제동은 이 실행에서 검증하지 않았습니다. 이는 현재 도로의 짧은 주행 결과이며 차체 전체의 차로 내 유지나 일반 도로 완주를 입증하지 않습니다. Windows 네이티브에서의 재확인은 [포팅 계획](../docs/legacy/20_windows_native_port_plan.md) P1 완료 기준입니다.
 
 ## 운전 명령 API
 
@@ -143,7 +143,7 @@ arm은 단일 owner에 새 epoch를 발급하고 200 ms 동안 첫 명령을 기
 
 명령 만료·소유한 축의 물리 조작·F11·pause·SDK 입력 비활성·core unload·릴레이 종료는 arm을 해제합니다. resume·릴레이 재시작은 다시 arm하지 않습니다. F11은 bridge lease도 취소하므로 런처를 명시적으로 재시작합니다. SDK 한 입력 프레임의 세 축은 같은 snapshot이며 해제는 다음 입력 프레임의 세 축 0으로 반영합니다. 렌더 수집 on/off와 운전 arm은 독립입니다.
 
-수동 해제는 현재 프로필의 A/Left·D/Right·W/Up·S/Down, `joy.x/rt/lt`와 패드 버튼(`joy.bN`)을 직접 읽습니다. controls.sii의 deadzone·축 변환·custom modifier(`!`·`&`, 예: LB를 누르는 동안 스로틀 값 유지)를 적용하고, 반대 키나 키보드/패드가 서로 상쇄돼도 각 물리 source의 활동을 보고 해제합니다. modifier를 누른 채 트리거를 당겨도 활동으로 봅니다. loader 0.31까지는 소유한 축에 활동이 있으면 전부 해제합니다. loader 0.44.0부터는 축별로 다릅니다. 조향 활동 중에는 명령 조향을 더하지 않아 운전자만 조향하고 세션은 유지됩니다. 가속 페달은 상향 오버라이드입니다. 게임이 두 입력을 더하므로 명령은 운전자 값을 넘는 만큼만 보내 결과가 둘 중 큰 쪽이 되고, 그동안 브레이크는 0, 리타더는 0단, 엔진브레이크는 끕니다. 브레이크 페달은 그 epoch 동안 페달·보조 제동 축을 회수하고 남은 축(LCC)은 계속하며, 남는 축이 없으면 `manual`로 해제합니다. arm은 이전처럼 요청 축에 운전자 입력이 있으면 거절합니다. `drive_speed`는 브레이크 회수 뒤 "The driver's brake: ACC and LCC off"를 출력하고 세션을 해제하며(2026-10-21 사용자 규칙), 운전자 조향 중과 놓은 뒤 0.5 s 동안 LCC를 쉬고 3 s 이어지면 해제하고, 차로를 벗어나면 차로를 찾다가 새 차로에서 다시 잡습니다(위 GT 도로 자동 주행). ✔ 0.44.0의 축별 동작은 2026-10-20 게임에서 확인했습니다([안전 체크리스트](../docs/21_safety_checklist.md)). pad 부재는 프로필의 `?0` fallback대로 중립이며 키보드 조작은 유지합니다. pad 연결 변화는 arm을 해제하고 읽기 오류·지원하지 않는 binding(`&&`·`||` 포함)에서는 arm을 허용하지 않습니다. 프로필 변경은 권한 재읽기 또는 재시작으로 반영합니다. armed 상태의 수동 해제·F11 시험은 [안전 체크리스트](../docs/21_safety_checklist.md)에 기록합니다.
+수동 해제는 현재 프로필의 A/Left·D/Right·W/Up·S/Down, `joy.x/rt/lt`와 패드 버튼(`joy.bN`)을 직접 읽습니다. controls.sii의 deadzone·축 변환·custom modifier(`!`·`&`, 예: LB를 누르는 동안 스로틀 값 유지)를 적용하고, 반대 키나 키보드/패드가 서로 상쇄돼도 각 물리 source의 활동을 보고 해제합니다. modifier를 누른 채 트리거를 당겨도 활동으로 봅니다. loader 0.31까지는 소유한 축에 활동이 있으면 전부 해제합니다. loader 0.44.0부터는 축별로 다릅니다. 조향 활동 중에는 명령 조향을 더하지 않아 운전자만 조향하고 세션은 유지됩니다. 가속 페달은 상향 오버라이드입니다. 게임이 두 입력을 더하므로 명령은 운전자 값을 넘는 만큼만 보내 결과가 둘 중 큰 쪽이 되고, 그동안 브레이크는 0, 리타더는 0단, 엔진브레이크는 끕니다. 브레이크 페달은 그 epoch 동안 페달·보조 제동 축을 회수하고 남은 축(LCC)은 계속하며, 남는 축이 없으면 `manual`로 해제합니다. arm은 이전처럼 요청 축에 운전자 입력이 있으면 거절합니다. `drive_speed`는 브레이크 회수 뒤 "The driver's brake: ACC and LCC off"를 출력하고 세션을 해제하며(2026-10-21 사용자 규칙), 운전자 조향 중과 놓은 뒤 0.5 s 동안 LCC를 쉬고 3 s 이어지면 해제하고, 차로를 벗어나면 차로를 찾다가 새 차로에서 다시 잡습니다(위 GT 도로 자동 주행). ✔ 0.44.0의 축별 동작은 2026-10-20 게임에서 확인했습니다([안전 체크리스트](../docs/legacy/21_safety_checklist.md)). pad 부재는 프로필의 `?0` fallback대로 중립이며 키보드 조작은 유지합니다. pad 연결 변화는 arm을 해제하고 읽기 오류·지원하지 않는 binding(`&&`·`||` 포함)에서는 arm을 허용하지 않습니다. 프로필 변경은 권한 재읽기 또는 재시작으로 반영합니다. armed 상태의 수동 해제·F11 시험은 [안전 체크리스트](../docs/legacy/21_safety_checklist.md)에 기록합니다.
 
 게임 안전 시험용 명령 발행기는 `ros2 run ets2_autonomy drive_hold --ros-args -p axes:=3 -p throttle:=0.0`입니다. arm 뒤 고정 명령을 50 Hz로 보내고 Ctrl+C 또는 `--stop-event`에서 disarm하며 DriveState 해제 사유를 출력합니다.
 
@@ -180,7 +180,7 @@ ros2 param set /ets2_drive_speed target_speed_mps 0.0
 
 ## HUD 궤적 오버레이
 
-스택의 계획 궤적과 보조 상태를 게임 메인 화면의 도로 위에 칠한 표시로 그립니다([설계](../docs/24_hud_overlay_design.md)). core 0.45.0부터 색은 장면에 곱해지는 칠(조명·그늘·밤을 따름)입니다. core 0.47.0과 이 릴레이는 `Local\OT_Overlay` ABI 2(획 8개까지, 획마다 폭·색·화면 최소 두께)를 씁니다. ABI가 다른 core에서는 릴레이가 HUD만 끄고 계속 실행합니다(상태 JSON `overlay.writer.abi_mismatch`). 2026-10-21에는 ABI 2 릴레이를 core 0.46(ABI 1)에 붙여 예외가 ROS 실행 스레드에서 새어 릴레이가 멈추거나 죽었습니다.
+스택의 계획 궤적과 보조 상태를 게임 메인 화면의 도로 위에 칠한 표시로 그립니다([설계](../docs/legacy/24_hud_overlay_design.md)). core 0.45.0부터 색은 장면에 곱해지는 칠(조명·그늘·밤을 따름)입니다. core 0.47.0과 이 릴레이는 `Local\OT_Overlay` ABI 2(획 8개까지, 획마다 폭·색·화면 최소 두께)를 씁니다. ABI가 다른 core에서는 릴레이가 HUD만 끄고 계속 실행합니다(상태 JSON `overlay.writer.abi_mismatch`). 2026-10-21에는 ABI 2 릴레이를 core 0.46(ABI 1)에 붙여 예외가 ROS 실행 스레드에서 새어 릴레이가 멈추거나 죽었습니다.
 
 | 토픽·파라미터 | 계약 |
 | --- | --- |
@@ -198,7 +198,7 @@ ros2 param set /ets2_drive_speed target_speed_mps 0.0
 
 `drive_speed --ros-args -p arm:=true -p engage:=cruise -p path_file:=<provider --follow 출력>`은 상주하며 기다립니다. 게임 크루즈(프로필의 LB+RT)가 켜지면 그 속도를 설정 속도로 ACC와 LCC(차로가 아직 없으면 찾는 상태로)를 잡고, 0.05 브레이크 펄스로 게임 크루즈를 끕니다(✔ 2026-10-21 게임: 펄스 뒤 30 ms에 크루즈 0). LB가 스로틀 값을 0으로 고정한 채 RT 조작은 loader가 운전자 입력으로 보므로, 거절되면 게임 크루즈가 켜진 동안 0.1 s 간격으로 10 s까지 다시 arm합니다. 잡힌 뒤 버튼을 다시 누르면(게임 크루즈가 다시 켜짐) 같은 펄스로 끄고 해제합니다. 브레이크나 3 s 조향으로 해제된 뒤 누르면 그 속도로 다시 잡습니다. 게임 상태가 늦게 오면(끊김) 1 s까지는 마지막 명령을 다시 보내며 기다리고(그 사이 계산 없음), 게임이 일시정지되거나 일시정지로 해제되면 3 s 안에 다시 돌 때 같은 설정 속도로 스스로 다시 잡습니다(2026-10-21 저녁: 200 ms 늦음이나 짧은 일시정지 이벤트에 바로 꺼졌음). 더 길면 일시정지·해제 사유가 있어도 끝나지 않고 대기로 돌아가며, 게임이 멈춰 있으면 탐색을 기한 없이 기다립니다. 차로 파일은 잡을 때마다 새로 읽고 주행 중 0.25 s마다 쓰고 있는 차로의 파일(따라가는 차로 또는 좌우 차로)에서 revision을 이어 붙입니다. 그 파일이 다른 차로로 바뀌면(차로 변경 뒤 provider reset) 같은 차로를 가진 파일로 옮기며 진행 중인 합류를 유지합니다.
 
-릴레이 실행 중 수동 시험([설계 T5](../docs/24_hud_overlay_design.md#8-시험-계획)). header.stamp를 비워 두면 0이고, 릴레이가 받을 때마다 최신 자세의 stamp를 붙이므로 10 Hz로 보내는 동안 트럭 앞 80 m 직선이 그려지고 Ctrl+C 뒤 시뮬레이션 시각으로 0.3 s(`overlay_ttl_ms`) 안에 사라집니다:
+릴레이 실행 중 수동 시험([설계 T5](../docs/legacy/24_hud_overlay_design.md#8-시험-계획)). header.stamp를 비워 두면 0이고, 릴레이가 받을 때마다 최신 자세의 stamp를 붙이므로 10 Hz로 보내는 동안 트럭 앞 80 m 직선이 그려지고 Ctrl+C 뒤 시뮬레이션 시각으로 0.3 s(`overlay_ttl_ms`) 안에 사라집니다:
 
 ```powershell
 pixi run -- ros2 topic pub -r 10 /ets2/overlay/path nav_msgs/msg/Path "{header: {frame_id: base_link}, poses: [{pose: {position: {x: 0.0}}}, {pose: {position: {x: 40.0}}}, {pose: {position: {x: 80.0}}}]}"
@@ -217,7 +217,7 @@ pixi run -- ros2 topic pub -r 10 /ets2/overlay/path nav_msgs/msg/Path "{header: 
 
 두 종류 모두 원본 RGB·depth는 구독하지 않습니다. 상태 기록만 켜면 카메라 수집을 요구하지 않습니다. 영상·점군의 실제 수신 여부는 선택한 슬롯과 센서 구성에 따릅니다.
 
-**기록 종료**는 파일을 마무리하고 브리지를 유지합니다. 브리지 중지·창 닫기·실행 시간 만료도 기록기를 종료합니다. 기록기는 숨긴 자기 콘솔에서 실행되고, 종료는 그 콘솔에 CTRL_C를 보내는 방식입니다(rosbag2가 MCAP·`metadata.yaml`을 마무리하는 유일한 경로, [P0 실행서 §6](../docs/22_p0_spike_runbook.md)). 8초 안에 끝나지 않으면 강제 종료하고 복구가 필요할 수 있다고 표시합니다. 중복 시작은 기존 기록을 유지합니다. 화면에는 실행 상태·파일 크기·경로, 종료 후 실제 저장 메시지 수를 표시합니다.
+**기록 종료**는 파일을 마무리하고 브리지를 유지합니다. 브리지 중지·창 닫기·실행 시간 만료도 기록기를 종료합니다. 기록기는 숨긴 자기 콘솔에서 실행되고, 종료는 그 콘솔에 CTRL_C를 보내는 방식입니다(rosbag2가 MCAP·`metadata.yaml`을 마무리하는 유일한 경로, [P0 실행서 §6](../docs/legacy/22_p0_spike_runbook.md)). 8초 안에 끝나지 않으면 강제 종료하고 복구가 필요할 수 있다고 표시합니다. 중복 시작은 기존 기록을 유지합니다. 화면에는 실행 상태·파일 크기·경로, 종료 후 실제 저장 메시지 수를 표시합니다.
 
 저장 경로는 Windows 경로입니다. 지정한 폴더가 존재하고 여유 공간이 있어야 시작하며, 남은 공간이 1 GiB 아래로 내려가면 기록을 마무리합니다. 기본 차량 상태 기록은 Git에서 제외됩니다. 영상·점군용 폴더는 해당 PC의 저장 장치와 용량을 확인해 선택합니다.
 
@@ -254,7 +254,7 @@ pixi run relay bridge/config/bridge.local.json            # 또는 apps\launch.c
 | encode | JPEG·ROS CDR 메시지까지 생성하고 결과 폐기 |
 | publish | ROS 발행까지 수행하는 일반 실행 |
 
-`publish` 외에는 센서 토픽을 발행하지 않습니다. DLL의 작은 라이다·노출 버퍼 읽기는 모든 수집 단계에서 유지됩니다. 릴레이 로그의 `consumed_bundles`, `encoded_bundles`, `sent_bundles`로 실제 처리 진행을 확인합니다. 종료 뒤 일반 설정으로 실행합니다. [측정 결과](../docs/18_performance.md).
+`publish` 외에는 센서 토픽을 발행하지 않습니다. DLL의 작은 라이다·노출 버퍼 읽기는 모든 수집 단계에서 유지됩니다. 릴레이 로그의 `consumed_bundles`, `encoded_bundles`, `sent_bundles`로 실제 처리 진행을 확인합니다. 종료 뒤 일반 설정으로 실행합니다. [측정 결과](../docs/legacy/18_performance.md).
 
 ## 렌더 모드와의 충돌
 
@@ -268,6 +268,6 @@ pixi run relay bridge/config/bridge.local.json            # 또는 apps\launch.c
 
 런처는 단일 Windows mutex로 중복 창을 막고, Windows Job Object로 Foxglove 서버·릴레이·지도 provider·GT 주행·기록기를 소유합니다. 창이 비정상 종료돼도 Job이 닫히며 모두 종료됩니다. 중지는 기록기 CTRL_C → GT 노드 stop event(disarm) → 릴레이 stop event(lease 해제·Tier 0) → Job 종료 순서입니다. 릴레이가 7초 안에 끝나지 않으면 강제 종료하고 lease 만료(5초)를 기다립니다.
 
-[센서 프리셋](../docs/14_phase1_highway_sensors.md), [성능과 운영 구성](../docs/18_performance.md), [주요 시행착오](../docs/history/lessons.md).
+[센서 프리셋](../docs/legacy/14_phase1_highway_sensors.md), [성능과 운영 구성](../docs/legacy/18_performance.md), [주요 시행착오](../docs/history/lessons.md).
 
-현재 센서 기본은 `phase1-highway-fh4-private.json`이고 `bridge/configure.py`의 새 설정도 FH4를 선택합니다. Scania S(`vehicle.scania.s_2016`)에서는 `rig`를 `../../ot/presets/phase1-highway-scania-s-private.json`으로 바꿉니다. ACC/LCC만 쓸 때는 런처의 **주행 보조** 모드를 고릅니다. 다른 차량을 센서 모드로 요청하면 보정 불일치 이유를 표시하고 종료하며 자동으로 재시도하지 않습니다. [차량별 장착점과 확인 범위](../docs/14_phase1_highway_sensors.md).
+현재 센서 기본은 `phase1-highway-fh4-private.json`이고 `bridge/configure.py`의 새 설정도 FH4를 선택합니다. Scania S(`vehicle.scania.s_2016`)에서는 `rig`를 `../../ot/presets/phase1-highway-scania-s-private.json`으로 바꿉니다. ACC/LCC만 쓸 때는 런처의 **주행 보조** 모드를 고릅니다. 다른 차량을 센서 모드로 요청하면 보정 불일치 이유를 표시하고 종료하며 자동으로 재시도하지 않습니다. [차량별 장착점과 확인 범위](../docs/legacy/14_phase1_highway_sensors.md).

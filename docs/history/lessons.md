@@ -34,7 +34,7 @@ Present 번호를 +1/+2로 예측하던 방식은 캡처 한 번에 센서를 �
 
 ![렌더 생략 전후의 나무와 가로등](../images/visibility-gating-fix.png)
 
-원본 표본: 로컬 `research/live/2026-10-09-visibility/`의 실패·연속 복구 자료와 `research/live/2026-10-09-render-warmup/`의 수집 직전 렌더 방식 비교. 현재 전경 성능은 [성능 문서](../18_performance.md)에 있습니다.
+원본 표본: 로컬 `research/live/2026-10-09-visibility/`의 실패·연속 복구 자료와 `research/live/2026-10-09-render-warmup/`의 수집 직전 렌더 방식 비교. 현재 전경 성능은 [성능 문서](../legacy/18_performance.md)에 있습니다.
 
 ## 조사 중 캡처 종료 충돌
 
@@ -62,7 +62,7 @@ pause 중 센서 준비와 시계 처리를 섞으면 상태 전송이나 재개
 - 기본 미러와 attributes_0을 입력으로 쓰는 후처리 pass에서도 차량 정보를 반복 수집했습니다. 0.24.2는 요청 카메라의 형상 출력 pass로 범위를 좁혔고 같은 장면의 전체 브리지가 31.39 → 39.24 FPS로 개선됐습니다.
 - Python 기록에 XYZ를 중복 저장하자 worker를 늘려도 누락이 남았습니다. 빔 range·설정으로 XYZ를 복원하고 실시간 경로는 GPU gather로 옮겼습니다.
 
-현재 성능 표와 남은 CPU·드라이버 경합 가설은 [성능 진단](../18_performance.md)에 있습니다.
+현재 성능 표와 남은 CPU·드라이버 경합 가설은 [성능 진단](../legacy/18_performance.md)에 있습니다.
 
 ## 개발 환경
 
