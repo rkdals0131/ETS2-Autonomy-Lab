@@ -83,7 +83,7 @@ while(TRUE)
 endwhile()
 # The resident loader keeps its own version from 0.49.0 on (it was the project version before):
 # bump it only when loader code changes, since installing a loader needs a game restart.
-set(OT_LOADER_VERSION "0.50.0")
+set(OT_LOADER_VERSION "0.50.1")
 configure_file(native/build_identity.hpp.in generated/build_identity.hpp @ONLY)
 add_library(safetyhook STATIC vendor/safetyhook/safetyhook.cpp vendor/safetyhook/Zydis.c)
 target_include_directories(safetyhook PUBLIC vendor/safetyhook)

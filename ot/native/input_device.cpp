@@ -118,10 +118,19 @@ scs_result_t input_initialize(scs_u32_t version,const scs_input_init_params_t* p
         {"drive","Drive",SCS_VALUE_TYPE_bool},{"reverse","Reverse",SCS_VALUE_TYPE_bool},
         {"light","Light modes",SCS_VALUE_TYPE_bool},{"hblight","High beam",SCS_VALUE_TYPE_bool},{"flasher4way","Hazard warning",SCS_VALUE_TYPE_bool},
         {"horn","Horn",SCS_VALUE_TYPE_bool},{"liftaxle","Lift axle",SCS_VALUE_TYPE_bool},{"liftaxlet","Trailer lift axle",SCS_VALUE_TYPE_bool},
-        {"engine","Engine start/stop",SCS_VALUE_TYPE_bool},{"cruiectrl","Cruise control",SCS_VALUE_TYPE_bool},
+        {"engine","Engine start stop",SCS_VALUE_TYPE_bool},{"cruiectrl","Cruise control",SCS_VALUE_TYPE_bool},
         {"cruiectrlinc","Cruise control speed up",SCS_VALUE_TYPE_bool},{"cruiectrldec","Cruise control speed down",SCS_VALUE_TYPE_bool},
         {"cruiectrlres","Cruise control resume",SCS_VALUE_TYPE_bool}};
     static_assert(std::size(inputs)==DriveFrame::kInputs);
+    // Display names: letters, digits and spaces only. Game 1.62.3.3 refused the whole device for
+    // "Engine start/stop" (game.log: "input_register_device: invalid display_name of input 28",
+    // loader 0.50.0), which left steering and pedals unavailable too.
+    static_assert([]{
+        for(const auto& input:inputs)
+            for(const char* c=input.display_name;*c;++c)
+                if(!((*c>='a' && *c<='z') || (*c>='A' && *c<='Z') || (*c>='0' && *c<='9') || *c==' ')) return false;
+        return true;
+    }());
     static_assert([]{
         // The device's control inputs carry the press tail's names, in its order.
         const auto same=[](const char* a,const char* b) {while(*a && *a==*b) {++a;++b;} return *a==*b;};
