@@ -13,7 +13,7 @@
 | `/ets2/drive/command` | 역방향 normalized 3축 `DriveCommand`, `sent_steady_ns` 필수 (릴레이 구독) | BE depth 1 |
 | `/ets2/ground_truth/ego/pose` | SDK 시각 자차 물리 자세 `PoseStamped` | R |
 | `/ets2/ground_truth/trailer/pose` | 연결된 자차 트레일러 자세 `PoseStamped` (연결 시에만) | R |
-| `/ets2/ground_truth/traffic` | world 교통 GT `TrafficState`: AI 차량 + AI 트레일러 + 주차 차량/트레일러(`accel_mps2`, `towed_by`, `model`, `kind`, [34](34_game_traffic_state.md)) | R |
+| `/ets2/ground_truth/traffic` | world 교통 GT `TrafficState`: AI 차량 + AI 트레일러 + 주차 차량/트레일러(`accel_mps2`, `towed_by`, `model`, `kind`, [34](34_game_traffic_state.md)). 0.8.0(core 0.69.0): 가까운 AI 48대의 앞길 `path_*`(앞 구간 8개: 도로 차로나 prefab 부분, prefab 부분의 in/out 지도 node 번호와 곡선 번호), 깜빡이 구간 `blinker_*`, 지날 교차 칸 `slot_*` | R |
 | `/ets2/ground_truth/semaphores` | 주변 신호등·차단기 상태 및 신호 시간표 `SemaphoreState`(`prefab_uid`, `number`, `kind`, `state`, `time_remaining_s`, 주기·오프셋, [34](34_game_traffic_state.md)) | R |
 | `/ets2/imu/data_raw` | 섀시 고정 IMU, specific force·각속도 | R |
 | `/ets2/wheels/state` | 바퀴 index·rad/s·실제 조향 rad·반지름·접지 `WheelState` | R |

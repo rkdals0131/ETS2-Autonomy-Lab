@@ -108,8 +108,8 @@
 | E1 | AI 차량(상자·속도·가속도·이름·차종) | 교통 관리자 스폰 배열 | T `TrafficState`(id, x, y, z, yaw, speed_mps, length/width/height, accel_mps2, model, kind) | ✔ | — | ① |
 | E2 | AI 트레일러 | `+0x418`, slave `+0x2F8` | T(`towed_by`) | ✔ | — | ① |
 | E3 | 주차 차량·트레일러 | 교통 객체 배열 `+0x1E8` 종류 5·6 | T `kind` parked_vehicle/parked_trailer | 5 ✔(둘째 주행 토픽), 6 △ | — | ①② |
-| E4 | AI가 앞으로 지날 차로 | `path_items` `+0xF0`(공유 차로 객체, 길이 +0x70, node +0x76) | R(프로브만) | ✔(덤프·지도 대조) | uid·곡선 번호 얻는 길 △(P4-2b), core 출력 M | ① |
-| E5 | AI 깜빡이 의도 구간 | `path_rules` `vehicle_lights_modifier`(+0x38: 2 왼쪽, 3 오른쪽) | R(프로브) | ✔(지도 Blinker와 19개 일치) | core M | ① |
+| E4 | AI가 앞으로 지날 차로 | `path_items` `+0xF0`(공유 차로 객체, 길이 +0x70, node +0x76) | T(core 0.69.0, `TrafficState` 0.8.0 `path_*`·`slot_*`, 게임 설치 전) | ✔(덤프·지도 대조. prefab 부분의 in/out node 번호와 곡선 번호 99/99) | 교통 item의 지도 uid는 정적 분석만 △, node uid와 구간 0 진행 거리 △(프로브 한 번 더) | ① |
+| E5 | AI 깜빡이 의도 구간 | `path_rules` `vehicle_lights_modifier`(+0x38: 2 왼쪽, 3 오른쪽) | T(core 0.69.0 `blinker_*`, 게임 설치 전) | ✔(지도 Blinker와 19개 일치) | — | ① |
 | E6 | AI 실제 깜빡이 점등·브레이크등 | 차량 객체 바이트 후보(`ai_intent_analysis.py`) | ? | △(`--watch-raw` 안 돌림) | 측정 S, core S | ① |
 | E7 | AI 교차로 점유 | `intersection_slot` +0x58–+0x70 | ? | △ | M | ① |
 | E8 | 신호등 상태·남은 시간·시간표 | `traffic_light_t` | T `SemaphoreState` | ✔ | — | ① |
@@ -303,3 +303,4 @@
   - **2d:** `g_parking_difficulty` 0은 도착 화면에서 고름, 1은 쉬움, 2는 어려운 쪽, 3은 둘 중 무작위입니다(사용자 값 0, 매번 고르기로 정함). 도착 화면의 "건너뛰기"(autopark)도 `selected_target`을 보통 0으로 둡니다. 쉬움과 구별하는 것은 `job.delivered`의 `auto.park.used`뿐입니다.
   - **②-5 주차 완료 조건(후보):** 판정 함수 0x5FE770은 마지막 트레일러의 기준점이 고른 자리에서 수평 1.2 m 안, 방향 10° 안(더블이면 앞 트레일러들도 10°)인지 봅니다. 수치는 코드에서 읽었고, 이것이 완료 조건이라는 뜻은 추정입니다.
   - 게임에서 확인할 순서는 `research/job_target/README.md` 6절에 있습니다. 일 받기 전 `economy.game_time`과 SDK `game.time`이 같은지부터 봅니다.
+- 2026-12-02: E4·E5를 core 0.69.0과 `ets2_msgs` 0.8.0이 냅니다(P4-2, 커밋 `87d59a5`). 가까운 AI 48대마다 앞 구간 8개, 깜빡이 구간 4개, 지날 교차 칸(구간, 곡선) 8개가 나갑니다. 해독은 주 세션이 00:24에 읽기 전용으로 뜬 프로브 자료와 provider 지도 덤프로 했습니다(prefab 부분의 node와 곡선 99/99). 남은 것: 교통 item의 지도 uid(정적 분석만), node uid, 구간 0의 진행 거리. 게임 설치와 회전교차로 출구 대조(`ai_intent_analysis.py --check-exits`)가 다음입니다.
