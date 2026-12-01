@@ -1,0 +1,197 @@
+"""The audit's outputs (apps/audit): drive statistics, the ranking, summary.md and anomalies.csv. Pure
+(text in, text out); audit.py writes the files.
+"""
+import collections
+import csv
+import io
+import math
+
+import numpy as np
+
+import audit_lib as al
+import audit_detect as dt
+import audit_disengage as dg
+
+KIND_KO = {
+    "disengage": "해제", "collision": "충돌 의심", "blocked": "가속 중 막힘", "contact": "교통 상자 겹침", "near": "교통 상자 근접",
+    "reverse": "후진", "hitch": "트레일러 꺾임", "lcc_error": "LCC 오차", "offset_jump": "오프셋 튐", "mpc_fallback": "MPC 폴백",
+    "steer_saturation": "조향 포화", "lcc_yield": "LCC 비켜 줌", "lateral_accel": "횡가속", "overspeed": "제한속도 초과",
+    "hard_decel": "급감속", "hard_accel": "급가속", "acc_tracking": "ACC 속도 차이", "lead_gap": "앞차 간격", "acc_emergency": "ACC 비상",
+    "unexplained_stop": "이유 없는 정지", "lane_end_close": "차로 끝 가까움", "late_stop": "늦은 정지", "light_not_in_game": "게임에 없는 신호",
+    "light_state_unknown": "상태 모르는 신호", "stop_passed": "정지선 넘음", "decision_flap": "판단 깜빡임", "decision_state": "판단·어시스트 불일치",
+    "lane_change_abort": "차선 변경 중단", "blinker_mismatch": "깜빡이·회전 불일치", "policy_error": "정책 오류", "lane_end": "차로 파일 끝",
+    "no_curves": "곡선 없는 prefab", "route_mismatch": "경로 출구에 못 감", "route_off": "경로 아닌 출구", "route_recalc": "경로 다시 계산",
+    "lane_lost": "차로 없음", "lane_restart": "차로 재시작", "loop": "고리 돌기", "topic_gap": "토픽 공백", "record_gap": "기록 공백",
+    "pause": "일시정지", "state_age": "상태 나이", "relay_counter": "릴레이 카운터", "log_error": "로그 오류", "lane_change_withdrawn": "차선 변경 철회",
+    "route_flip": "경로 출구가 바뀜", "teleport": "위치 이동", "lane_end_side": "옆 차로 파일 끝",
+    "lane_change_early": "너무 이른 차선 변경", "lane_change_back": "원래 차로로 돌아옴", "lane_change_stuck": "Done에 머묾",
+    "lane_search": "LCC 차로 찾기",
+}
+
+
+def locate(anomalies, sig):
+    """Fill x, y of anomalies without a place from the truck's pose at t0."""
+    for a in anomalies:
+        if not (isinstance(a["x"], float) and math.isfinite(a["x"])):
+            x, y, _ = sig.pose_at(a["t0"], 2.0)
+            a["x"], a["y"] = x, y
+    return anomalies
+
+
+def rank(anomalies):
+    """Severity first (1 collision / disengagement cause .. 4 data), then score (larger first), then time."""
+    return sorted(anomalies, key=lambda a: (a["severity"], -a["score"], a["t0"]))
+
+
+def stats(sig, logs, sessions):
+    """Distance, time, assisted share, disengagements and driver interventions per km."""
+    out = {"duration_s": sig.end - sig.start}
+    if sig.has("pose"):
+        pt = sig.t("pose")
+        x, y = sig.f("pose", "x"), sig.f("pose", "y")
+        dist = al.path_length(x, y)
+        out["distance_km"] = float(dist[-1]) / 1000
+        # Assisted: inside drive_speed's sessions (drive.log; the relay's DriveState without logs).
+        armed = np.zeros(len(pt), dtype=bool)
+        for s in sessions:
+            armed |= (pt >= s["start"]) & (pt <= (s["end"] if s["end"] is not None else sig.end))
+        steps = np.diff(dist)
+        out["assisted_km"] = float(steps[armed[1:]].sum()) / 1000
+    else:
+        out["distance_km"] = out["assisted_km"] = math.nan
+    paused = 0.0
+    if sig.has("vehicle"):
+        t = sig.t("vehicle")
+        p = sig.f("vehicle", "paused")
+        paused = float(sum(t[b] - t[a] for a, b in al.runs(p, t)))
+    out["paused_s"] = paused
+    armed_s = sum(((s["end"] or sig.end) - s["start"]) for s in sessions)
+    out["armed_s"] = armed_s
+    driving = out["duration_s"] - paused
+    out["armed_share"] = armed_s / driving if driving > 0 else math.nan
+    out["assisted_share_distance"] = out["assisted_km"] / out["distance_km"] if out["distance_km"] else math.nan
+    ended = [s for s in sessions if s["end"] is not None]
+    out["disengagements"] = len(ended)
+    out["by_reason"] = dict(collections.Counter(s["reason"] for s in ended))
+    out["interventions"] = sum(1 for s in ended if s["reason"] in dg.DRIVER_REASONS)
+    out["interventions_per_km"] = out["interventions"] / out["assisted_km"] if out["assisted_km"] else math.nan
+    out["disengagements_per_km"] = out["disengagements"] / out["assisted_km"] if out["assisted_km"] else math.nan
+    out["sessions"] = len(sessions)
+    return out
+
+
+def _f(v, d=1):
+    return "-" if v is None or (isinstance(v, float) and not math.isfinite(v)) else f"{v:.{d}f}"
+
+
+def _md(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def csv_text(anomalies, start):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(["rank", "severity", "severity_name", "kind", "kind_ko", "clock_start", "clock_end", "t_start_s", "duration_s",
+                "x", "y", "title", "evidence", "cause", "confidence", "figure", "logs"])
+    for i, a in enumerate(anomalies, 1):
+        w.writerow([i, a["severity"], dt.SEVERITY[a["severity"]], a["kind"], KIND_KO.get(a["kind"], a["kind"]),
+                    al.clock_text(a["t0"]), al.clock_text(a["t1"]), f"{a['t0'] - start:.2f}", f"{a['t1'] - a['t0']:.2f}",
+                    _f(a["x"]), _f(a["y"]), a["title"], a["evidence"], a["cause"], a["confidence"], a.get("figure", ""),
+                    " | ".join(a["logs"])])
+    return buf.getvalue()
+
+
+def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min, per_kind=6):
+    """summary.md: the drive, the statistics, every disengagement with its estimated reason, the
+    anomalies by severity (each kind's first per_kind items, the rest counted), counts per kind, the
+    recording's size per topic."""
+    L = [f"# 주행 기록 감사: {name}", ""]
+    L.append(f"- 기록: `{info['bag']}`")
+    L.append(f"- 로그: `{info['logs'] or '없음'}`" + (f", 재생 판단: `{info['replay']}`" if info.get("replay") else ""))
+    L.append(f"- 구간: {al.clock_text(info['start'])} – {al.clock_text(info['end'])} ({st['duration_s']:.0f} s), "
+             f"일시정지 {st['paused_s']:.0f} s")
+    L.append(f"- 거리 {_f(st['distance_km'], 2)} km, 어시스트가 켜진 거리 {_f(st['assisted_km'], 2)} km "
+             f"({_f(100 * st['assisted_share_distance'], 0)}%), 켜진 시간 {st['armed_s']:.0f} s (일시정지 뺀 시간의 {_f(100 * st['armed_share'], 0)}%)")
+    reasons = ", ".join(f"{dg.REASON_KO.get(k, k)} {v}" for k, v in sorted(st["by_reason"].items(), key=lambda kv: -kv[1]))
+    L.append(f"- 해제 {st['disengagements']}번({reasons}), 운전자 개입 {st['interventions']}번 → 켜진 1 km당 개입 "
+             f"{_f(st['interventions_per_km'], 2)}, 해제 {_f(st['disengagements_per_km'], 2)}")
+    counts = collections.Counter(a["severity"] for a in ranked)
+    L.append(f"- 찾은 이상 {len(ranked)}개: " + ", ".join(f"{dt.SEVERITY[k]} {counts.get(k, 0)}" for k in sorted(dt.SEVERITY)))
+    L.append(f"- 기준값과 탐지 방법은 `apps/audit/README.md`, 전체 목록은 `anomalies.csv`입니다.")
+    L.append("")
+    L.append("## 해제마다 추정 원인")
+    L.append("")
+    if not contexts:
+        L.append("해제 없음.")
+    for i, c in enumerate(contexts, 1):
+        main, conf, rule = c["candidates"][0]
+        L.append(f"### {i}. {al.clock_text(c['t'])} {dg.REASON_KO.get(c['reason'], c['reason'])}"
+                 + (f" ({c['detail']})" if c["detail"] else "") + f", {_f(c['kmh'], 1)} km/h")
+        L.append("")
+        L.append(f"- **추정 원인({conf})**: {main}")
+        for w, cf, _ in c["candidates"][1:4]:
+            L.append(f"- 다른 가능성({cf}): {w}")
+        for line in dg.facts_text(c):
+            L.append(f"- {line}")
+        fig = c.get("figure")
+        if fig:
+            L.append(f"- 그림: [{fig}]({fig})")
+        a = c.get("anomaly")
+        if a and a["logs"]:
+            L.append("- 로그:")
+            for line in a["logs"]:
+                L.append(f"  - `{_md(line)}`")
+        L.append("")
+    L.append("## 심각도 순 목록")
+    L.append("")
+    L.append("같은 종류는 근거 크기 순으로 앞의 몇 개만 적고 나머지는 개수만 적습니다(전부는 `anomalies.csv`).")
+    L.append("")
+    for sev in sorted(dt.SEVERITY):
+        items = [a for a in ranked if a["severity"] == sev and a["kind"] != "disengage"]
+        if sev == 1:
+            items = [a for a in ranked if a["severity"] == sev]
+        if not items:
+            continue
+        L.append(f"### {sev}. {dt.SEVERITY[sev]} ({len(items)}개)")
+        L.append("")
+        by_kind = collections.OrderedDict()
+        for a in items:
+            by_kind.setdefault(a["kind"], []).append(a)
+        for kind, rows in by_kind.items():
+            L.append(f"**{KIND_KO.get(kind, kind)}** ({len(rows)}개)")
+            L.append("")
+            for a in rows[:per_kind]:
+                where = f"({_f(a['x'], 0)}, {_f(a['y'], 0)})"
+                span = al.clock_text(a["t0"]) + (f"–{al.clock_text(a['t1'])}" if a["t1"] - a["t0"] >= 0.5 else "")
+                L.append(f"- {span} {where} **{_md(a['title'])}** — {_md(a['evidence'])}")
+                if a["cause"]:
+                    L.append(f"  - 추정 원인({a['confidence'] or '-'}): {_md(a['cause'])}")
+                for line in a["logs"][:3]:
+                    L.append(f"  - `{_md(line)}`")
+                if a.get("figure"):
+                    L.append(f"  - 그림: [{a['figure']}]({a['figure']})")
+            if len(rows) > per_kind:
+                L.append(f"- 외 {len(rows) - per_kind}개")
+            L.append("")
+    L.append("## 종류별 개수")
+    L.append("")
+    L.append("| 심각도 | 종류 | 개수 |")
+    L.append("|---|---|---|")
+    kc = collections.Counter((a["severity"], a["kind"]) for a in ranked)
+    for (sev, kind), n in sorted(kc.items()):
+        L.append(f"| {dt.SEVERITY[sev]} | {KIND_KO.get(kind, kind)} | {n} |")
+    L.append("")
+    L.append("## 기록 크기")
+    L.append("")
+    L.append(f"- 메시지 바이트 합 1분에 {mb_min:.1f} MB, 파일 1분에 {file_mb_min:.1f} MB"
+             + (f" (청크 압축 {', '.join(info['chunks']['compression'])}, 압축 뒤 {info['chunks']['compressed_bytes'] / 1e6:.0f} MB / 압축 전 "
+                f"{info['chunks']['uncompressed_bytes'] / 1e6:.0f} MB)" if info.get("chunks") else ""))
+    if info.get("traffic_entries_mean"):
+        L.append(f"- 교통 GT 메시지 하나에 상자 평균 {info['traffic_entries_mean']:.0f}개(최대 {info['traffic_entries_max']})")
+    L.append("")
+    L.append("| 토픽 | 형식 | 개수 | 주기 Hz | 메시지당 바이트 | MB(압축 전) | 비율 |")
+    L.append("|---|---|---|---|---|---|---|")
+    for r in size_rows:
+        L.append(f"| `{r['topic']}` | {r['type']} | {r['count']} | {r['hz']:.1f} | {r['bytes_per_msg']:.0f} | {r['mb']:.1f} | {100 * r['share']:.1f}% |")
+    L.append("")
+    return "\n".join(L) + "\n"

@@ -1,0 +1,488 @@
+"""Why the assistance turned off (apps/audit): the sessions and disengagements of a drive (drive.log,
+disengage.jsonl, else the relay's DriveState), each disengagement's context in the seconds before and
+after it, and rules that estimate the most likely reason with how sure they are. Pure: works on
+audit_detect.Signals, audit_detect.Logs and the anomalies the other detectors found.
+"""
+from datetime import datetime
+import math
+
+import numpy as np
+
+import audit_lib as al
+import audit_detect as dt
+
+DRIVER_REASONS = ("driver_brake", "driver_steering", "driver_takeover", "cruise_button_off", "cruise_button_reengage")
+REASON_KO = {"driver_brake": "운전자 브레이크", "driver_steering": "운전자 조향 3 s", "driver_takeover": "운전자 입력(loader 해제)",
+             "cruise_button_off": "크루즈 버튼 끔", "cruise_button_reengage": "크루즈 버튼 다시 누름", "axes_disabled": "축 끔",
+             "lane_end": "차로 끝", "game_paused": "게임 일시정지", "relay_release": "릴레이 해제", "node_stopped": "노드 멈춤",
+             "acc_fault": "ACC 출력 오류", "error": "오류", "released": "해제(이유 모름)"}
+
+
+def iso_local(text):
+    """disengage.jsonl's "2026-12-01T11:10:30.756" (Korean local, no zone) as epoch seconds."""
+    try:
+        return datetime.fromisoformat(text).replace(tzinfo=al.KST).timestamp()
+    except (TypeError, ValueError):
+        return math.nan
+
+
+def sessions(sig, logs):
+    """Armed sessions: dicts start, end, set_kmh, reason, detail, kmh, line, source. From drive.log when it
+    has them, else from the relay's DriveState (armed flag; the reason from its release reason)."""
+    out = []
+    if logs.drive["armed"] or logs.drive["disengaged"]:
+        armed = list(logs.drive["armed"])
+        for d in logs.drive["disengaged"]:
+            starts = [a for a in armed if a[0] <= d["t"]]
+            start, set_kmh = (starts[-1] if starts else (d["t"] - d["armed_s"], math.nan))
+            armed = [a for a in armed if a[0] > d["t"]]
+            out.append({"start": start, "end": d["t"], "set_kmh": set_kmh, "reason": d["reason"], "detail": d["detail"],
+                        "kmh": d["kmh"], "line": d["line"], "last2s": d["last2s"], "source": "drive.log"})
+        for a in armed:
+            out.append({"start": a[0], "end": None, "set_kmh": a[1], "reason": "", "detail": "", "kmh": math.nan, "line": "",
+                        "last2s": "", "source": "drive.log"})
+        for e in logs.disengage:
+            e["_t"] = iso_local(e.get("time"))
+        for s in out:
+            if s["end"] is None:
+                continue
+            match = [e for e in logs.disengage if abs(e["_t"] - s["end"]) < 1.0]
+            s["jsonl"] = match[0] if match else None
+        return out
+    if not sig.has("drive"):
+        return out
+    t = sig.t("drive")
+    armed = sig.f("drive", "armed").astype(bool)
+    reasons = sig.f("drive", "reason")
+    for a, b in al.runs(armed, t, 0.5, 0.2):
+        end = t[b] if b + 1 < len(t) else None
+        code = int(reasons[min(b + 1, len(t) - 1)])
+        name = {3: "game_paused", 2: "driver_takeover"}.get(code, "released")
+        v = sig.at("vehicle", "speed", t[b], 0.5)
+        out.append({"start": t[a], "end": end, "set_kmh": math.nan, "reason": name if end else "", "detail": "relay state",
+                    "kmh": v * 3.6 if math.isfinite(v) else math.nan, "line": "", "last2s": "", "source": "DriveState", "jsonl": None})
+    return out
+
+
+def _onsets(sig, t, window=12.0):
+    """The driver's inputs that led up to t: per input (steering, brake, throttle) the start of its
+    activity run reaching to within 1 s of t, and its peak (steering signed, left positive)."""
+    out = {}
+    if not sig.has("drive"):
+        return out
+    a, b = sig.window("drive", t - window, t + 0.3)
+    tt = sig.t("drive")[a:b]
+    for key, field, thr in (("steering", "steering_manual", 0.1), ("brake", "brake_manual", 0.05), ("throttle", "throttle_manual", 0.05)):
+        v = sig.f("drive", field)[a:b]
+        rr = al.runs(np.abs(np.nan_to_num(v)) > thr, tt, 0.0, 1.5)
+        rr = [r for r in rr if tt[r[1]] >= t - 1.0]
+        if rr:
+            i0, i1 = rr[-1]
+            seg = v[i0:i1 + 1]
+            peak = float(seg[int(np.nanargmax(np.abs(seg)))])
+            out[key] = {"start": float(tt[i0]), "lead_s": float(t - tt[i0]), "peak": peak}
+    return out
+
+
+def divergence(sig, t, before=5.0, after=20.0, t_end=None):
+    """How the truck's path from t - before to t + after (or t_end) left the lane it followed at
+    t - before (/ets2/drive/lane): the largest distance (inside the lane's ends), when it first passed
+    TH divergence_m, the heading difference at the end and the kind: "turned" (left it at an angle over
+    20 deg), "side_lane" (parallel 2.5-5.5 m beside), "near" (stayed within the threshold), "beyond"
+    (past the lane's ends) or None without data."""
+    i = sig.ragged_index("lane", t - before, 3.0)
+    if i is None:
+        i = sig.ragged_index("lane", t, 3.0)
+    if i is None or not sig.has("pose"):
+        return None
+    r = sig.ragged("lane", i, ("x", "y"))
+    lane = al.Polyline(np.stack([r["x"], r["y"]], axis=1))
+    t1 = t + after if t_end is None else min(t + after, t_end)
+    a, b = sig.window("pose", t - before, t1)
+    if b - a < 5:
+        return None
+    step = max(1, (b - a) // 150)
+    pt, x, y, yaw = sig.t("pose")[a:b:step], sig.f("pose", "x")[a:b:step], sig.f("pose", "y")[a:b:step], sig.f("pose", "yaw")[a:b:step]
+    dev, first, last_dh, inside_any, outside_after = 0.0, None, math.nan, False, False
+    for k in range(len(pt)):
+        s, lat, inside = lane.project(x[k], y[k])
+        if not inside:
+            if inside_any:
+                outside_after = True
+            continue
+        inside_any = True
+        dh = math.degrees(float(al.angle_diff(yaw[k], lane.heading_at(s))))
+        if abs(lat) > dev:
+            dev = abs(lat)
+        if first is None and abs(lat) > dt.TH["divergence_m"]:
+            first = float(pt[k])
+        last_dh, last_lat = dh, lat
+    if not inside_any:
+        return {"kind": "beyond", "max_m": math.nan, "first": None, "heading_deg": math.nan}
+    kind = "near"
+    if dev > dt.TH["divergence_m"]:
+        kind = "turned" if abs(last_dh) > 20 else ("side_lane" if 2.5 <= abs(last_lat) <= 5.5 else "drifted")
+    elif outside_after:
+        kind = "beyond"
+    return {"kind": kind, "max_m": dev, "first": first, "heading_deg": last_dh, "lane_t": float(sig.t("lane")[i])}
+
+
+def _turn_after(sig, t, length=60.0):
+    """The truck's heading change (deg, left positive) over its next `length` m from t."""
+    if not sig.has("pose"):
+        return math.nan
+    pt = sig.t("pose")
+    i = int(np.searchsorted(pt, t))
+    if i >= len(pt):
+        return math.nan
+    # Forward travel only: stop at the first reversing sample (a driver backing up says nothing of the way).
+    j = min(len(pt), i + 3000)
+    v = sig.many("vehicle", "speed", pt[i:j], 0.5, 0.0)
+    back = np.where(v < -0.2)[0]
+    j = i + int(back[0]) if len(back) else j
+    x, y, yaw = sig.f("pose", "x")[i:j], sig.f("pose", "y")[i:j], sig.f("pose", "yaw")[i:j]
+    if len(x) < 3:
+        return math.nan
+    dist = al.path_length(x, y)
+    return al.heading_change(x, y, yaw, dist, 0.0, length)
+
+
+def _lane_turn(sig, t, length=60.0):
+    """The followed lane's heading change over `length` m ahead of the truck at t."""
+    i = sig.ragged_index("lane", t, 3.0)
+    if i is None:
+        return math.nan
+    r = sig.ragged("lane", i, ("x", "y"))
+    lane = al.Polyline(np.stack([r["x"], r["y"]], axis=1))
+    x, y, _ = sig.pose_at(t)
+    if not math.isfinite(x):
+        return math.nan
+    s, _, _ = lane.project(x, y)
+    if s + length > lane.length:
+        return math.nan
+    return math.degrees(float(al.angle_diff(lane.heading_at(s + length), lane.heading_at(s))))
+
+
+def _near(an, kinds, t0, t1):
+    return [a for a in an if a["kind"] in kinds and a["t1"] >= t0 and a["t0"] <= t1]
+
+
+def _ahead(sig, t, x, y, max_m):
+    """Whether (x, y) is within max_m of the truck at t and not behind it (or within 40 m)."""
+    px, py, yaw = sig.pose_at(t, 1.0)
+    if not (math.isfinite(px) and math.isfinite(x)):
+        return False, math.nan
+    d = math.hypot(x - px, y - py)
+    along = (x - px) * math.cos(yaw) + (y - py) * math.sin(yaw)
+    return (d <= max_m and (along > -10 or d < 40)), d
+
+
+def context(sig, logs, s, anomalies, all_sessions):
+    """The facts around one disengagement (session s) the rules use, and readable lines of them."""
+    t = s["end"]
+    c = {"t": t, "reason": s["reason"], "detail": s["detail"], "kmh": s["kmh"], "armed_s": t - s["start"], "set_kmh": s["set_kmh"]}
+    c["onsets"] = _onsets(sig, t)
+    c["collision"] = _near(anomalies, ("collision",), t - 8, t + 1.5)
+    c["blocked"] = _near(anomalies, ("blocked",), t - 8, t + 1)
+    c["reverse_before"] = [a for a in _near(anomalies, ("reverse",), t - 10, t) if a["t0"] < t]
+    c["reverse_after"] = [a for a in _near(anomalies, ("reverse",), t, t + 20) if a["t0"] >= t - 0.5]
+    nxt = [x for x in all_sessions if x["start"] > t]
+    c["next_start"] = nxt[0]["start"] if nxt else None
+    c["next_set_kmh"] = nxt[0]["set_kmh"] if nxt else math.nan
+    c["divergence"] = divergence(sig, t, 5.0, 20.0, (c["next_start"] + 2.0) if c["next_start"] else None)
+    c["turn_after"] = _turn_after(sig, t - 2.0)
+    c["lane_turn"] = _lane_turn(sig, t - 2.0)
+    c["remaining"] = sig.at("assist", "lane_remaining_m", t - 0.1, 0.5)
+    a0, a1 = sig.window("assist", t - 10, t)
+    c["remaining_min"] = float(np.nanmin(sig.f("assist", "lane_remaining_m")[a0:a1])) if a1 > a0 else math.nan
+    st = [x for x in logs.follow["status"] if x[0] <= t and x[1].get("end_reason")]
+    c["end_reason"] = st[-1][1].get("end_reason") if st else None
+    # Route facts.
+    c["route"] = dt._route_at(logs, t)
+    c["mismatch"] = []
+    for a in anomalies:
+        if a["kind"] == "route_mismatch" and math.isfinite(a["x"]):
+            ok, d = _ahead(sig, t, a["x"], a["y"], 300)
+            if ok or abs(a["t1"] - t) < 20:
+                c["mismatch"].append((a, d))
+    c["route_off"] = []
+    for a in anomalies:
+        if a["kind"] not in ("route_off", "route_flip") or not math.isfinite(a["x"]) or a["t0"] > t + 0.5:
+            continue  # only what the provider had decided by then
+        close, _ = _ahead(sig, t, a["x"], a["y"], 250)
+        in_session = s["start"] - 30 <= a["t1"] <= t + 5  # the truck got to it during this session
+        if (a["severity"] == 2 and (close or in_session)) or (in_session and a["kind"] == "route_flip"):
+            c["route_off"].append(a)
+    c["route_off"].sort(key=lambda a: (a["kind"] != "route_flip", abs(a["t1"] - t)))
+    near_recalc = _near(anomalies, ("route_recalc",), t - 40, t + 90)
+    c["recalc"] = [a for a in near_recalc if a["t0"] <= t + 0.5 and not a.get("moved")]
+    c["recalc_after"] = [a for a in near_recalc if a["t0"] > t + 0.5]
+    c["junction_notes"] = [(tt, b) for tt, b in logs.drive["events"] if t - 15 <= tt <= t
+                           and b.startswith("junction ") and ("no path keeps" in b or "wide turn" in b)]
+    c["lane_ends"] = []
+    pid_now = sig.at("assist", "lane_path_id", t - 0.3, 1.0)
+    for a in anomalies:
+        if a["kind"] == "lane_end" and math.isfinite(a["x"]):
+            ok, d = _ahead(sig, t, a["x"], a["y"], 400)
+            same_path = a.get("path_id") is not None and math.isfinite(pid_now) and int(a["path_id"]) == int(pid_now)
+            if (same_path or (ok and not math.isfinite(pid_now))) and not (d > 300):
+                c["lane_ends"].append((a, d))
+    errs = [b for tt, b in logs.follow["other"] if tt <= t and b.startswith("game route:") and "unreadable" in b]
+    c["route_error"] = errs[-1][len("game route: "):] if errs else ""
+    c["no_curves"] = [a for a in _near(anomalies, ("no_curves",), t - 30, t + 1) if a["severity"] == 2]
+    c["loop"] = _near(anomalies, ("loop",), t - 120, t + 1)
+    c["lane_change"] = []
+    if sig.has("assist"):
+        lc = sig.f("assist", "lane_change_active")[a0:a1]
+        if np.any(lc != 0):
+            j = a0 + int(np.where(lc != 0)[0][0])
+            c["lane_change"] = [(float(sig.t("assist")[j]), int(sig.f("assist", "lane_change_active")[j]))]
+    c["lane_change_logs"] = [(tt, b) for tt, b in logs.drive["events"] if t - 12 <= tt <= t and b.startswith("Lane change")]
+    c["blinker"] = 0
+    if sig.has("powertrain"):
+        p0, p1 = sig.window("powertrain", t - 5, t + 0.2)
+        left = sig.f("powertrain", "blinker_left")[p0:p1]
+        right = sig.f("powertrain", "blinker_right")[p0:p1]
+        by = sig.many("assist", "turn_signal_by", sig.t("powertrain")[p0:p1], 0.3, 0)
+        drv = by != 2
+        c["blinker"] = -1 if np.any(left & drv) else (1 if np.any(right & drv) else 0)
+    c["late_stop"] = _near(anomalies, ("late_stop",), t - 12, t)
+    c["stop_passed"] = _near(anomalies, ("stop_passed",), t - 10, t + 1)
+    c["lead"] = _near(anomalies, ("lead_gap", "acc_emergency"), t - 10, t)
+    c["overspeed"] = _near(anomalies, ("overspeed",), t - 10, t)
+    c["lcc_error"] = _near(anomalies, ("lcc_error", "offset_jump"), t - 10, t)
+    c["yields"] = len(_near(anomalies, ("lcc_yield",), t - 20, t))
+    c["contact"] = [a for a in _near(anomalies, ("contact",), t - 8, t + 1) if a["severity"] == 1]
+    c["stops"] = [e for e in dt.stop_episodes(sig) if e["end"] >= t - 10 and e["start"] <= t]
+    c["driver_throttle_s"] = 0.0
+    if sig.has("assist") and a1 > a0:
+        drv = sig.f("assist", "driver_throttle")[a0:a1].astype(bool)
+        tt = sig.t("assist")[a0:a1]
+        c["driver_throttle_s"] = float(sum(tt[b] - tt[a] for a, b in al.runs(drv, tt)))
+    c["limit_kmh"] = sig.at("powertrain", "speed_limit", t - 0.5, 1.0) * 3.6
+    c["set_now_kmh"] = sig.at("assist", "set_speed_mps", t - 0.2, 0.5) * 3.6
+    c["decision"] = str(sig.at("behavior", "decision", t - 0.3, 1.0, ""))
+    c["lcc_state"] = sig.at("assist", "lcc_state", t - 0.2, 0.5)
+    c["offset_max"] = float(np.nanmax(np.abs(sig.f("assist", "lateral_offset_m")[a0:a1]))) if a1 > a0 else math.nan
+    if a1 > a0:
+        off = sig.f("assist", "lateral_offset_m")[a0:a1]
+        c["offset_signed"] = float(off[int(np.nanargmax(np.abs(off)))])
+    else:
+        c["offset_signed"] = 0.0
+    thr = c["onsets"].get("throttle")
+    t_from = thr["start"] if thr else t - 10
+    v0 = sig.at("vehicle", "speed", t_from, 0.5)
+    c["speed_before"] = v0 * 3.6 if math.isfinite(v0) else math.nan
+    c["lat_accel"] = _near(anomalies, ("lateral_accel",), t - 6, t + 1)
+    return c
+
+
+def _route_evidence(c):
+    """Route facts near a disengagement as words (empty when none)."""
+    words = []
+    for a, d in c["mismatch"]:
+        words.append(f"{a['title']}({_dist(d)})")
+    for a in c["route_off"]:
+        words.append(a["title"] + f" (provider {al.clock_text(a['t0'])}, 트럭 지남 {al.clock_text(a['t1'])})")
+    for a in c["recalc"]:
+        words.append(a["title"] + f" {al.clock_text(a['t0'])}")
+    return words
+
+
+def _dist(d):
+    return f"{d:.0f} m" if math.isfinite(d) else "거리 모름"
+
+
+def _lane_end_words(c):
+    words = []
+    for a, d in c["lane_ends"]:
+        words.append(f"{a['title']}({_dist(d)} 앞)")
+    for a in c["no_curves"]:
+        words.append(a["title"])
+    return words
+
+
+def infer(c):
+    """Candidate reasons, most likely first: (reason, confidence 높음/중간/낮음, rule id). Every rule
+    whose facts are there adds one; the order is the rules' order below."""
+    out = []
+    reason = c["reason"]
+    route = _route_evidence(c)
+    ends = _lane_end_words(c)
+    div = c["divergence"]
+    turn, lane_turn = c["turn_after"], c["lane_turn"]
+    if reason == "game_paused":
+        out.append(("게임 일시정지(사용자가 메뉴·지도를 엶). 주행 문제 아님", "높음", "pause"))
+    if reason in ("acc_fault", "error", "relay_release", "node_stopped"):
+        out.append((f"소프트웨어 해제: {REASON_KO.get(reason, reason)} {c['detail']}", "높음", "software"))
+    if c["collision"] or c["contact"]:
+        col = (c["collision"] or c["contact"])[0]
+        why = f"충돌 {al.clock_text(col['t0'])}: {col['evidence']}"
+        before = dict(c, route_off=[a for a in c["route_off"] if a["t0"] <= col["t0"]],
+                      recalc=[a for a in c["recalc"] if a["t0"] <= col["t0"]],
+                      mismatch=[m for m in c["mismatch"] if m[0]["t0"] <= col["t0"]])
+        lead = _route_evidence(before) + ends
+        if lead:
+            why += "; 그 길로 간 까닭: " + "; ".join(lead[:3])
+        if c["reverse_after"] or c["reverse_before"]:
+            why += "; 이어서 운전자가 후진"
+        out.append((why, "높음", "collision"))
+    if reason == "lane_end":
+        why = f"차로 파일이 끝나 섬(provider 끝 이유 {c['end_reason'] or '모름'})"
+        if c["loop"]:
+            why += f"; 그 전 {c['loop'][0]['evidence']}"
+        if ends:
+            why += "; " + "; ".join(ends[:2])
+        out.append((why, "높음", "lane_end"))
+    driver = reason in DRIVER_REASONS
+    if driver and c["reverse_after"] and not c["collision"]:
+        rev = c["reverse_after"][0]
+        rev_words = f"({al.clock_text(rev['t0'])} {rev['evidence'].split(', 운전자')[0]})"
+        lc = ""
+        if c["lane_change"]:
+            t_lc, side = c["lane_change"][0]
+            lc = f"; 해제는 {'왼쪽' if side < 0 else '오른쪽'} 차선 변경 시작 {c['t'] - t_lc:.1f} s 뒤"
+        if route or ends:
+            out.append((f"운전자가 서서 후진{rev_words}: 트럭이 가려던 길이 아님(차로가 잘못된 길로 감){lc} — " + "; ".join((route + ends)[:3]),
+                        "높음" if route else "중간", "reverse_after"))
+        else:
+            why = "운전자가 서서 후진: 그때 차로는 경로를 벗어나지 않았음 — 앞이 막혔거나 회전이 좁아 다시 대려 한 것으로 봄"
+            if c["junction_notes"]:
+                why += "; drive_speed: " + " / ".join(b[:110] for _, b in c["junction_notes"][-2:])
+            if c["recalc_after"]:
+                why += f"; 이어서 {c['recalc_after'][0]['title']}"
+            out.append((why, "낮음", "reverse_after"))
+    if driver and div and div["kind"] in ("turned", "drifted") and not c["collision"] and not c["lane_change"]:
+        side = "왼쪽" if (div["heading_deg"] or 0) > 0 else "오른쪽"
+        lane_words = f"차로는 {_turn_words(lane_turn)}, 트럭은 {_turn_words(turn)}" if math.isfinite(turn) else ""
+        moved = "벗어나 " + side + "으로 감" if div["kind"] == "turned" else f"{div['max_m']:.1f} m 옆으로 벗어남"
+        if route:
+            out.append((f"차로가 경로와 갈라짐: 운전자가 차로를 {moved}({lane_words}) — " + "; ".join(route[:3]),
+                        "높음", "diverged_route"))
+        else:
+            no_route = ""
+            if not c["route"] or c["route"]["unavailable"] or c["route"]["prefabs"] == 0:
+                no_route = "; 경로 없음" + (f"(provider: {c['route_error']})" if c.get("route_error") else "") + \
+                    " — provider는 기본 규칙(직진·가장 작은 회전)으로 출구를 고름"
+            out.append((f"차로가 트럭(운전자)이 가려는 길과 갈라짐: {moved}({div['max_m']:.1f} m, {lane_words}){no_route}"
+                        + (f"; {'; '.join(ends[:2])}" if ends else ""), "중간" if not no_route else "높음", "diverged"))
+    steer = c["onsets"].get("steering")
+    straight = math.isfinite(lane_turn) and abs(lane_turn) < 15
+    if driver and c["mismatch"] and steer and straight and div and div["kind"] in ("near", "side_lane") and div["max_m"] >= 1.0 \
+            and not any(r[2] in ("diverged_route", "collision") for r in out):
+        a, d = c["mismatch"][0]
+        side = "왼쪽" if c["offset_signed"] > 0 else "오른쪽"
+        out.append((f"운전자가 곧은 길에서 {side}으로 {div['max_m']:.1f} m 옮김: 앞 {_dist(d)}의 경로 회전에 따라가는 차로가 갈 수 없음"
+                    f"(route_lane_mismatch) — 경로 출구로 가는 차로로 옮기려 한 것으로 봄", "낮음", "to_route_lane"))
+    if driver and steer and math.isfinite(lane_turn) and abs(lane_turn) >= 20 and math.isfinite(turn) and abs(turn) >= 15 \
+            and (turn > 0) == (lane_turn > 0) and (not div or div["kind"] == "near") and not c["collision"]:
+        why = (f"운전자가 {'좌' if lane_turn > 0 else '우'}회전 곡선을 직접 조향(차로 {lane_turn:+.0f}°, 트럭 {turn:+.0f}°로 같은 쪽, "
+               f"차로에서 최대 {_f(div['max_m'] if div else math.nan, 1)} m)")
+        if c["driver_throttle_s"] > 2:
+            why += f"; 그 전 가속 페달로 {c['driver_throttle_s']:.0f} s 덮어써 {_f(c['speed_before'], 0)} → {_f(c['kmh'], 0)} km/h로 빨라진 채 들어감"
+        if c["lat_accel"]:
+            why += f"; {c['lat_accel'][0]['title']} {c['lat_accel'][0]['evidence']}"
+        out.append((why, "중간" if c["driver_throttle_s"] > 2 else "낮음", "curve_takeover"))
+    if driver and div and div["kind"] == "side_lane" and not c["lane_change"]:
+        out.append((f"운전자가 옆 차로로 옮김({div['max_m']:.1f} m)", "중간", "side_lane"))
+    if driver and c["lane_change"]:
+        t_lc, side = c["lane_change"][0]
+        lc_logs = "; ".join(b for _, b in c["lane_change_logs"][-2:])
+        out.append((f"차선 변경 중 개입({'왼쪽' if side < 0 else '오른쪽'}, 시작 {c['t'] - t_lc:.1f} s 뒤){'; ' + lc_logs if lc_logs else ''}",
+                    "중간", "lane_change"))
+    if driver and c["lead"]:
+        out.append((f"앞차와 가까움: {c['lead'][0]['title']} {c['lead'][0]['evidence']}", "중간", "lead"))
+    if driver and (c["late_stop"] or c["stop_passed"]):
+        a = (c["late_stop"] or c["stop_passed"])[0]
+        out.append((f"{a['title']}: {a['evidence']}", "중간", "late_stop"))
+    if reason in ("cruise_button_off", "cruise_button_reengage") and c["next_start"] and c["next_start"] - c["t"] < 30:
+        if math.isfinite(c["next_set_kmh"]) and math.isfinite(c["set_kmh"]) and abs(c["next_set_kmh"] - c["set_kmh"]) >= 8:
+            why = f"설정 속도를 바꾸려고 껐다 켬({c['set_kmh']:.0f} → {c['next_set_kmh']:.0f} km/h, {c['next_start'] - c['t']:.0f} s 뒤 다시 켬)"
+            if c["driver_throttle_s"] > 2:
+                why += f"; 그 전 운전자가 가속 페달로 {c['driver_throttle_s']:.0f} s 덮어씀"
+            out.append((why, "중간", "set_speed"))
+    if driver and c["driver_throttle_s"] > 3 and math.isfinite(c["limit_kmh"]) and math.isfinite(c["set_now_kmh"]) \
+            and c["set_now_kmh"] < c["limit_kmh"] - 10:
+        out.append((f"설정 속도({c['set_now_kmh']:.0f} km/h)가 제한({c['limit_kmh']:.0f})보다 낮아 운전자가 가속 페달로 {c['driver_throttle_s']:.0f} s 덮어씀",
+                    "낮음", "slow_set"))
+    if driver and c["lcc_error"]:
+        out.append((f"차로 추종 오차: {c['lcc_error'][0]['title']} {c['lcc_error'][0]['evidence']}", "중간", "lcc_error"))
+    if driver and c["yields"] >= 2 and not any(r[2].startswith("diverged") for r in out):
+        out.append((f"그 전 20 s에 LCC가 운전자 조향에 {c['yields']}번 비켜 줌(운전자가 차로 안 위치를 고치려 함)", "낮음", "yields"))
+    if driver and c["overspeed"]:
+        out.append((f"{c['overspeed'][0]['title']}: {c['overspeed'][0]['evidence']}", "낮음", "overspeed"))
+    if not out:
+        inputs = ", ".join(f"{_input_ko(k)} {v['lead_s']:.1f} s 전부터(최대 {v['peak']:+.2f})" for k, v in c["onsets"].items())
+        out.append((f"원인을 가리지 못함: {REASON_KO.get(reason, reason)}" + (f", {inputs}" if inputs else ""), "낮음", "unknown"))
+    return out
+
+
+def _turn_words(deg):
+    if not math.isfinite(deg):
+        return "방향 모름"
+    if abs(deg) < 15:
+        return f"직진({deg:+.0f}°)"
+    return f"{'좌' if deg > 0 else '우'}회전({deg:+.0f}°)"
+
+
+def _input_ko(k):
+    return {"steering": "조향", "brake": "브레이크", "throttle": "가속"}.get(k, k)
+
+
+def facts_text(c):
+    """The context as short Korean lines for the report."""
+    lines = []
+    on = c["onsets"]
+    if on:
+        lines.append("운전자 입력: " + ", ".join(f"{_input_ko(k)} {v['lead_s']:.1f} s 전부터(최대 {v['peak']:+.2f})" for k, v in on.items()))
+    lines.append(f"속도 {_f(c['kmh'], 1)} km/h, 설정 {_f(c['set_now_kmh'], 0)} km/h, 제한 {_f(c['limit_kmh'], 0)} km/h, 켜진 시간 {c['armed_s']:.1f} s, "
+                 f"LCC 상태 {_f(c['lcc_state'], 0)}, 그 전 10 s 최대 옆 오프셋 {_f(c['offset_max'], 2)} m")
+    lines.append(f"차로 남음 {_f(c['remaining'], 0)} m(10 s 최소 {_f(c['remaining_min'], 0)} m), provider 끝 이유 {c['end_reason'] or '-'}")
+    d = c["divergence"]
+    if d:
+        lines.append(f"해제 앞뒤 트럭과 차로: {d['kind']}, 최대 {_f(d['max_m'], 1)} m, 끝의 방향 차 {_f(d['heading_deg'], 0)}°; "
+                     f"차로 앞 60 m {_turn_words(c['lane_turn'])}, 트럭 {_turn_words(c['turn_after'])}")
+    if c["route"]:
+        r = c["route"]
+        lines.append(f"경로: revision {r['revision']}, prefab {r['prefabs']}" + (f", {r['unavailable']}" if r["unavailable"] else ""))
+    else:
+        lines.append("경로: 없음")
+    for w in _route_evidence(c) + _lane_end_words(c):
+        lines.append("· " + w)
+    if c["stops"]:
+        lines.append("정지 지점: " + ", ".join(f"{dt.STOP_REASONS.get(e['value'][0])} {e['value'][1]}:{e['value'][2]}"
+                                           f"({al.clock_text(e['start'])}–{al.clock_text(e['end'])})" for e in c["stops"][:3]))
+    if c["decision"]:
+        lines.append(f"판단: \"{c['decision'][:120]}\"")
+    if c["next_start"]:
+        lines.append(f"다시 켬: {al.clock_text(c['next_start'])}({c['next_start'] - c['t']:.0f} s 뒤), 설정 {_f(c['next_set_kmh'], 0)} km/h")
+    return lines
+
+
+def _f(v, digits):
+    return "-" if v is None or (isinstance(v, float) and not math.isfinite(v)) else f"{v:.{digits}f}"
+
+
+def disengagements(sig, logs, anomalies):
+    """An anomaly per disengagement (kind "disengage", severity 1) with the most likely reason, plus the
+    contexts (for the report)."""
+    ss = sessions(sig, logs)
+    out, contexts = [], []
+    for s in ss:
+        if s["end"] is None:
+            continue
+        c = context(sig, logs, s, anomalies, ss)
+        cands = infer(c)
+        c["candidates"] = cands
+        contexts.append(c)
+        main, conf, rule = cands[0]
+        others = "; ".join(f"{w}({cf})" for w, cf, _ in cands[1:3])
+        logs_near = logs.lines(c["t"] - 20, c["t"] + 1, ("drive",), r"^(?!speed=)", 6) + \
+            logs.lines(c["t"] - 60, c["t"] + 1, ("follow",), r"^(end |route:|prefab .*crossed|prefab .*route ahead)", 3)
+        sev = 1 if s["reason"] != "game_paused" else 4
+        ev = f"{REASON_KO.get(s['reason'], s['reason'])}{' (' + s['detail'] + ')' if s['detail'] else ''}, {_f(s['kmh'], 1)} km/h, " \
+             f"켜진 지 {c['armed_s']:.1f} s; " + " / ".join(facts_text(c)[:2])
+        out.append(dt.anomaly("disengage", sev, s["end"] - 3.0, s["end"], f"해제: {REASON_KO.get(s['reason'], s['reason'])}",
+                              ev, main + (f" | 다른 가능성: {others}" if others else ""), conf, logs=logs_near,
+                              score=10.0 if rule in ("collision",) else 5.0, group="disengage"))
+    return out, contexts, ss

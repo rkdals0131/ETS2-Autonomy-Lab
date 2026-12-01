@@ -1,0 +1,160 @@
+# 주행 기록 자동 감사 (`apps/audit`, P1-9)
+
+주행 기록(bag)과 런처 로그만으로 주행 중의 이상을 빠짐없이 찾아 목록으로 내고, 해제마다 가장 그럴듯한 이유를 근거와 함께 추정합니다. ROS도 게임도 쓰지 않습니다. 주행이 끝나면 이 도구를 먼저 돌립니다.
+
+```
+apps/learn/.venv/Scripts/python apps/audit/audit.py bridge/recordings/20261201-110804-0631f3b5 --out apps/audit/out/drive3
+apps/learn/.venv/Scripts/python apps/audit/audit.py bridge/recordings/20261201-010731-6e11b4e7 --out apps/audit/out/drive1 --replay apps/replay/out/drive1-rules
+```
+
+- `<기록 폴더>`: `bag/*.mcap`가 있는 폴더(또는 `.mcap` 파일).
+- `--logs`: 런처 로그 폴더. 없으면 기록 이름의 시각으로 `bridge/recordings/logs/`에서 찾습니다(기록 시작 2분 안쪽 앞의 가장 늦은 폴더).
+- `--out`: 출력 폴더. 없으면 `apps/audit/out/<기록 이름>`.
+- `--replay`: planner 재생(`apps/replay`)의 출력 폴더. 그 재생의 정지·깜빡이·판단도 같은 탐지기로 감사해 `[재생]`을 붙여 목록에 더합니다(재생의 차로 파일 사본으로 정지선까지 거리를 잽니다).
+- `--no-cache`: bag을 다시 읽습니다. 보통은 출력 폴더의 `signals.npz`를 다시 씁니다.
+- `--figures N`: 그림 수(기본 20, 해제 먼저).
+
+bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다. 986 s 기록이 약 80 s, 캐시가 있으면 전체가 30–40 s입니다. 시험은 `pixi run test-python`(`tests/python/test_audit_lib.py`, `mcap`·matplotlib 없이 돕니다).
+
+## 출력
+
+| 파일 | 내용 |
+|---|---|
+| `summary.md` | 머리말(거리, 어시스트가 켜진 거리·시간의 비율, 해제 수, 켜진 1 km당 운전자 개입), 해제마다 추정 원인(확신, 다른 가능성, 앞뒤 맥락, 관련 로그 줄, 그림), 심각도 순 목록(종류별로 근거가 큰 것 6개, 나머지는 개수), 종류별 개수, 토픽별 기록 크기 |
+| `anomalies.csv` | 모든 항목: 순위, 심각도, 종류, 시작·끝 시각(한국 시각, 기록 시작부터 s), 위치(ROS world x, y), 무엇, 근거 숫자, 추정 원인, 확신, 그림, 관련 로그 줄. UTF-8(BOM) |
+| `figures/*.png` | 해제(일시정지 빼고) 전부와 심각도 1–2 상위 항목: 왼쪽은 지도(그때 따르던 차로, 트럭 경로 이전·이후, 그때의 교통 상자, 트럭·트레일러 외곽), 오른쪽은 시간에 따른 속도(제한, ACC 목표), 차로 옆 오프셋, 방향 오차, 운전자 입력. 회색 띠는 어시스트가 켜진 때 |
+| `stats.json` | 통계, 종류별 개수, 해제마다 추정 원인과 규칙 이름 |
+| `signals.npz` | bag에서 뽑은 배열(캐시) |
+
+심각도: 1 충돌·개입 원인, 2 안전, 3 편안함, 4 자료·소프트웨어. 같은 심각도 안에서는 근거 크기(`score`) 순입니다.
+
+## 구조
+
+| 파일 | 하는 일 |
+|---|---|
+| `audit.py` | 명령줄. 캐시·로그 찾기, 탐지기 실행, 교차 확인(겹침과 급감속이 1 s 안이면 하나의 접촉, Abort와 "withdrawn" 줄의 중복 제거), 출력 쓰기 |
+| `audit_bag.py` | `mcap`을 쓰는 유일한 모듈. 한 번 훑어 토픽마다 기록 시각·크기를 모으고 필요한 토픽만 디코드(교통 GT 0.1 s, 신호 0.5 s 간격으로 솎음) |
+| `audit_lib.py` | 순수 함수: 로그 파서, provider 걸음 판정, 구간(run)·깜빡임, 물리 시간 미분, 상자 간격, 폴리라인 투영, 고리 찾기 |
+| `audit_detect.py` | 탐지기와 기준값 `TH` |
+| `audit_disengage.py` | 세션·해제, 해제 맥락, 원인 규칙 |
+| `audit_report.py` | 통계, 순위, `summary.md`, CSV |
+| `audit_plots.py` | 그림(matplotlib Agg, 맑은 고딕) |
+
+읽는 토픽: `/ets2/vehicle/{state,powertrain,actuation}`, `/ets2/ground_truth/{ego/pose,trailer/pose,traffic,semaphores}`, `/ets2/drive/{state,assist,lane}`, `/ets2/planning/{behavior,stop,turn_signal,activate,policy}`, `/ets2/imu/data_raw`, `/diagnostics`, 그리고 모든 토픽의 기록 시각·크기. 없는 토픽은 그 탐지기만 건너뜁니다(첫 주행에는 `stop`·`trailer/pose`·`policy`가 없음). 로그: `drive.log`, `follow.log`, `planner.log`, `disengage.jsonl`, `relay.log`, `param.log`.
+
+## 무엇을 어떤 기준으로 찾는가
+
+가속도는 VehicleState 속도를 게임 물리 시간(`simulation_time_us`)으로 ±0.1 s 중앙 차분한 |v|의 미분입니다(로그 시각은 떨림이 있어 쓰지 않음; `acceleration_base_mps2`는 벽 충돌 때 0이라 쓰지 않음). 음수가 "움직이는 쪽으로 느려짐"이라 후진 가속을 감속으로 보지 않습니다.
+
+### 1. 해제와 원인 (`disengage`, 심각도 1, 일시정지는 4)
+
+해제는 `drive.log`의 "Disengaged:" 줄과 `disengage.jsonl`, 없으면 DriveState의 armed가 꺼진 때입니다. 해제 앞 10–20 s와 뒤 20 s에서 모으는 사실: 운전자 입력(조향·브레이크·가속이 해제 몇 초 전부터 이어졌는지, 최대값), 충돌·접촉(−8–+1.5 s), 후진(앞뒤), 해제 전 차로(그때의 `/ets2/drive/lane`)와 트럭 경로의 어긋남(최대 거리, 끝의 방향 차, 차로 앞 60 m와 트럭의 다음 60 m 방향 변화; 후진 구간은 뺌), 남은 차로와 provider의 끝 이유, 그때의 경로(revision, prefab 수, 없음), 해제 전에 provider가 내린 경로 판단(경로 출구에 갈 수 없음, 경로를 벗어나는 곳, 같은 prefab에서 출구가 바뀜, 게임의 경로 재계산; 일시정지·위치 이동 뒤 재계산은 뺌), 그때 따르던 path의 끝(300 m 안), 고리, 차선 변경, 운전자 깜빡이, 정지 지점과 늦은 정지, 앞차 간격, 제한속도 초과, LCC 오차와 비켜 준 횟수, 운전자 가속 덮어쓰기 시간, 다시 켠 시각과 설정 속도, 그때의 판단 문구.
+
+규칙(위에서부터 맞는 것을 모두 후보로 내고 첫째를 추정 원인으로):
+
+| 규칙 | 조건 | 확신 |
+|---|---|---|
+| `pause` | 이유 game_paused | 높음 |
+| `software` | acc_fault, error, relay_release, node_stopped | 높음 |
+| `collision` | 해제 −8–+1.5 s에 충돌 의심이나 움직이며 겹침. 충돌 전에 내려진 경로 판단을 "그 길로 간 까닭"으로 붙임 | 높음 |
+| `lane_end` | 이유 lane_end. provider 끝 이유, 고리, 같은 path의 끝 | 높음 |
+| `reverse_after` | 운전자 해제 뒤 20 s 안에 후진. 해제 전 경로 판단이나 차로 끝이 있으면 "차로가 잘못된 길로 감", 없으면 "차로는 경로를 따랐음, 앞이 막혔거나 회전이 좁았음"(drive_speed의 교차로 줄을 붙임) | 높음 / 중간 / 낮음 |
+| `diverged_route` / `diverged` | 운전자 해제, 트럭이 차로에서 3 m 넘게 벗어남(끝의 방향 차 20° 넘으면 돎, 아니면 옆으로), 차선 변경 중이 아님. 경로 판단이 있으면 diverged_route. 경로가 없으면 그 사실(게임 GPS를 못 읽은 줄 포함)을 붙여 높음 | 높음 / 중간 |
+| `to_route_lane` | 곧은 길(차로 방향 변화 15° 아래)에서 1 m 넘게 옆으로 옮겼고 300 m 앞에 route_lane_mismatch | 낮음 |
+| `curve_takeover` | 운전자 조향, 차로가 20° 넘게 돌고 트럭도 같은 쪽으로 돎, 어긋남 3 m 안. 가속 페달로 덮어쓴 시간·속도 변화·횡가속을 붙임 | 가속 덮어쓰기 2 s 넘으면 중간, 아니면 낮음 |
+| `side_lane` | 2.5–5.5 m 옆에 나란히(옆 차로) | 중간 |
+| `lane_change` | 해제 전 10 s 안에 차선 변경 시작 | 중간 |
+| `lead`, `late_stop` | 앞차 TTC·시간 간격 짧음, 정지가 늦게 뜸·정지선 넘음 | 중간 |
+| `set_speed` | 크루즈 버튼 끔 뒤 30 s 안에 다시 켜고 설정 속도가 8 km/h 넘게 다름 | 중간 |
+| `slow_set` | 운전자가 가속 페달로 3 s 넘게 덮어썼고 설정 속도가 제한보다 10 km/h 넘게 낮음 | 낮음 |
+| `lcc_error`, `yields`, `overspeed` | 그 전 10–20 s의 LCC 오차, LCC가 2번 넘게 비켜 줌, 속도 초과 | 중간 / 낮음 |
+| `unknown` | 맞는 규칙 없음: 운전자 입력만 적음 | 낮음 |
+
+### 2. 경로·차로 (provider)
+
+`follow.log`는 한 주기에 따르는 차로를 먼저 걷고 옆 차로를 걷습니다. 둘 다 같은 형식의 prefab 줄을 남기고, JSON 상태 줄은 따르는 차로가 새 revision을 쓸 때만 찍힙니다(provider `1baf589` 소스). 그래서 줄마다 어느 걸음인지 가립니다(`assign_walks`): 0.3 s 안에 이어진 줄이 한 주기, 진입점이 트럭 쪽으로 50 m 넘게 돌아오면 새 걸음, 주기의 마지막 줄 뒤 0.5 s 안에 `updated` 상태 줄이 있으면 첫 걸음이 따르는 차로입니다. "end" 줄은 0.5 s 안의 상태 줄이 같은 `end_reason`이면 따르는 차로의 끝이고 그 `path_id`를 붙입니다.
+
+| 종류 | 무엇 | 심각도 |
+|---|---|---|
+| `route_mismatch` | 상태 줄 `route_events`의 route_lane_mismatch(prefab마다 한 번), 트럭이 그 prefab을 지난 시각 | 2 |
+| `route_off` | 경로가 있는데 따르는 차로의 걸음이 출구가 둘 이상인 prefab에서 경로 규칙(`route`)이 아닌 출구를 고름. 경로 규칙을 따르던 다음의 첫 곳이 "벗어나는 곳"(2), 그 뒤는 3. 트럭이 지날 때의 방향 변화가 고른 출구와 30° 넘게 다르면 확신 높음 | 2 / 3 |
+| `route_flip` | 같은 prefab·같은 진입 차로에서 앞에서는 `route N`이었는데 따르는 차로의 새 걸음이 다른 출구를 고름(교차로 안에서 다시 시작해 경로 출구에 닿지 않는 곡선에서 출발). 직전 15 s의 크게 돌기 줄을 붙임 | 2 |
+| `route_recalc` | provider가 읽은 게임 경로 revision이 올라감(사이에 건너뛴 수). 사이에 일시정지·위치 이동이 있으면 3 | 2 / 3 |
+| `lane_end`, `lane_end_side` | road_end·loop·player_blocked 등으로 끝나는 차로(node마다 한 번). 따르는 차로이고 트럭이 그 끝 30 m 안에 오면 2 | 2 / 3 |
+| `no_curves` | 내비 곡선 없이 직선으로 지난 prefab | 2(따르는 차로) / 3 |
+| `lane_lost` | 어시스트가 켜진 채 provider가 "outside the nearest mapped lane" | 2 |
+| `lane_restart` | 켜진 동안 `lane_path_id`가 바뀜(차선 변경 제외), 새 차로에서 옆 1 m 넘으면 2 | 2 / 3 |
+| `loop` | 같은 곳을 같은 방향으로 다시 지남: 1 s 표본, 150 m·30 s 넘게 전에 지난 8 m 안·방향 45° 안의 점. 같은 지점을 지난 횟수와 시각 | 2 |
+| `lane_end_close` | 남은 차로가 v²/(2·1.5 m/s²) + 20 m보다 짧음(1.5 m/s²는 `stopping_deceleration_mps2`), 켜진 채 5 m/s 넘게 | 2 |
+
+### 3. 충돌·접촉
+
+| 종류 | 기준과 근거 | 심각도 |
+|---|---|---|
+| `collision` | 움직이는 쪽 감속 4.0 m/s² 넘음, 그 앞 0.6 s–뒤 0.1 s의 브레이크(적용·차량·운전자 페달 중 최대) 0.2 아래. ACC MPC의 평소 감속 한도가 3.0 m/s²(`acc_controller_params.m` `a_min_comf`)이고 브레이크 없이 트럭이 4 m/s²로 느려질 일은 없음. 게임의 적용 브레이크는 페달보다 몇 프레임 늦어 앞 0.6 s를 봄. 2 m/s 넘게 달리다 1 s 안에 멈추거나 6 m/s² 넘으면 "충돌 의심"(1) | 1 / 2 |
+| `contact`, `near` | 트럭·트레일러 외곽(HUD와 같은 추정: 트랙터 `truck_rear_m`–`truck_front_m`×2.55 m, 13.6 m 트레일러가 자세 0.5 m 앞 킹핀에서 앞 1.6 m)과 교통 GT 상자의 간격, 0.1 s마다 30 m 안. 겹침(0 m)이고 어느 쪽이든 움직이면 1, 둘 다 서 있으면 3, 0.3 m 안이면 근접(2). 상자 바닥이 트럭 높이와 4 m 넘게 다르면(입체교차) 뺌, 열차 뺌 | 1 / 2 / 3 |
+| `blocked` | 가속 페달 0.5 넘음, 속도 0.3 m/s 아래 2 s, 기어 들어감, 주차 브레이크 아님 | 2 |
+| `reverse` | 속도 −0.5 m/s 아래 1 s. 어시스트가 켜진 채면 2 | 2 / 3 |
+| `hitch` | 트랙터·트레일러 각 60° 넘음, 전진 중 | 2 |
+
+### 4. 횡방향 (LCC가 조향하는 동안, 차선 변경 제외)
+
+| 종류 | 기준과 근거 | 심각도 |
+|---|---|---|
+| `lcc_error` | 오프셋 − 합류 기준(`merge_offset_m`) 0.5 m 넘음 또는 방향 오차 − 합류 방향 0.1 rad 넘음, 0.5 s. 셋째 주행 p99.9가 0.26 m·0.097 rad이고 4.5 m 차로에 2.55 m 트럭이면 여유가 한쪽 약 1 m. 1 m 넘으면 2 | 2 / 3 |
+| `offset_jump` | 이어진 두 표본(0.2 s 안)에서 오프셋 0.3 m 넘게 바뀜(차로 기준선이 바뀜). 차선 변경·`lane_source` 변경은 뺌 | 3 |
+| `mpc_fallback` | `lcc_status` 2(QP 폴백), 4(입력 오류) | 3 / 2 |
+| `steer_saturation` | 조향 목표·적용 0.95 넘음 0.3 s | 2 |
+| `lcc_yield` | LCC가 운전자 조향에 비켜 줌(`lcc_state` 2), 구간마다 | 3 |
+| `lateral_accel` | v·요레이트 0.25 s 평균 3.0 m/s² 넘음 0.5 s(LCC가 조향한 때, 2). 운전자가 몬 때는 4.0 m/s² 넘을 때만(3) | 2 / 3 |
+| `lane_search` | drive.log "LCC: searching for a lane" | 3 |
+
+### 5. 종방향
+
+| 종류 | 기준과 근거 | 심각도 |
+|---|---|---|
+| `overspeed` | 속도 > 제한 × 1.09 + 0.5 m/s, 3 s. 1.09는 drive_speed의 `speed_limit_tolerance`(게임이 봐주는 초과), 0.5 m/s는 drive_speed 자신의 여유 0.3 m/s를 넘는 몫. 누가(어시스트·운전자 가속), 제한이 몇 초 전에 낮아졌는지. 어시스트가 10 km/h 넘게 넘으면 2 | 2 / 3 |
+| `hard_decel` | 감속 2.5 m/s² 넘음 0.3 s, 브레이크 0.2 넘음(planner의 정지 감속 한도 2.5, `signal_stop.hpp`). 어시스트가 3.0 넘으면 2. 운전자 브레이크는 4.0 넘을 때만 | 2 / 3 |
+| `hard_accel` | 어시스트가 1.2 m/s² 넘게 1 s 가속(ACC 편안함 한도 0.8 m/s²에 여유). 운전자 가속은 내지 않음(저단 출발이 2.5–4.9 m/s²) | 3 |
+| `acc_tracking` | ACC cruise 모드, 실제 앞차 없음, 운전자 가속 없음에서 목표 속도와 3 m/s 넘게 차이, 5 s | 3 |
+| `lead_gap` | 실제 앞차(`lead_id` ≠ 0; 가상 앞차와 150 m 넘는 앞차는 0)와 TTC 2.0 s 아래(ACC MPC가 EMERGENCY로 가는 값, `ttc_on`) 또는 시간 간격 0.65 s 아래 1 s(ACC 간격 1.3 s의 반), 5 m/s 넘게 | 2 |
+| `acc_emergency` | ACC 모드 6 | 2 |
+| `unexplained_stop` | ACC 켜진 채 3 s 넘게 섬, 15 m 안에 정지 지점 없음, 25 m 안에 실제 앞차 없음, 차로 15 m 넘게 남음 | 2 |
+| `stop_passed` | 정지 지점이 있는 동안 앞범퍼 s가 정지선을 0.5 m 넘음. 앞범퍼 s = `lane_s_m`(뒷차축 기준) + `truck_front_m` − (`truck_rear_m` + 1), 탠덤이면 ±0.7 m 오차 | 2(ACC 켜짐) / 3 |
+
+### 6. 판단
+
+| 종류 | 기준과 근거 | 심각도 |
+|---|---|---|
+| `late_stop` | 정지 지점이 처음 뜬 때 v²/(2(d − 2 m)) > 2.5 m/s²(planner 자신의 공식과 한도, d는 앞범퍼에서 정지선), 2 m/s 넘게 | 2 |
+| `light_not_in_game` | 신호 정지인데 그때(0–1 s) SemaphoreState에 그 prefab·번호가 없음 | 3 |
+| `light_state_unknown` | 판단 문구 "traffic light: stop (state unknown, …)"(표시만이면 표시) | 3 |
+| `decision_flap` | 정지 지점(키별)·깜빡이 명령: 1 s보다 짧게 켜졌거나 같은 값이 3 s 안에 다시. 판단 문구의 주 판단(차선 변경 등)·교차로 깜빡이: 2 s보다 짧게 켜졌다 3 s 안에 다시, 또는 한 틱만. 정지 토픽이 없는 기록에서는 신호·교차로·차단기 상태어(stop, yield)도 | 3 |
+| `decision_state` | 판단은 standby인데 어시스트가 켜짐(또는 반대) 1 s 넘게 | 3 |
+| `blinker_mismatch` | 교차로 깜빡이(±2) 구간에서 구간+20 m 동안 트럭의 방향 변화가 15° 넘게 반대쪽. LCC가 그 구간의 70% 넘게 조향했을 때만(운전자가 몰면 트럭 경로가 planner 차로와 다름), 후진이 끼면 뺌. 방향 변화가 8° 안이면 "거의 직진"(확신 낮음, 갈림길·출구일 수 있음) | 3 |
+| `lane_change_abort`, `lane_change_withdrawn` | 상태기계 Abort, drive.log "request withdrawn"(마지막 기다림 이유와 요청한 쪽), 시작한 변경이 15 s 안에 "done"이 없음 | 3 |
+| `lane_change_early` | planner가 ±1을 낸 뒤 2.5 s 안에 차선 변경 시작, 운전자 레버는 그 전에 꺼짐(어시스트 깜빡이는 3 s 뒤가 규칙, `lane_change_request.hpp`) | 3 |
+| `lane_change_back` | 변경 시작 10 s 뒤 트럭이 원래 차로에서 1.5 m 안 | 3 |
+| `lane_change_stuck` | 상태기계 Done 10 s 넘게 | 3 |
+| `policy_error` | PolicyStatus ok=false: 개수, 구간, NaN인 관측 번호(0번은 자차 속도), 게임 일시정지와 겹치는지 | 4 |
+
+### 7. 자료·소프트웨어
+
+| 종류 | 기준 | 심각도 |
+|---|---|---|
+| `topic_gap` | 평소 주기 0.2 s 아래 토픽의 메시지 간격이 max(0.25 s, 평소의 5배) 넘음, 일시정지·기록 첫 5 s·끝 2 s 제외. `/ets2/drive/*`(state 빼고)는 drive_speed가 켜진 동안만 내므로 LCC·ACC가 켜진 구간 안에서만. 겹치는 공백은 묶음 | 3(켜진 중) / 4 |
+| `record_gap` | 모든 토픽이 0.5 s 넘게 없음 | 4 |
+| `pause` | VehicleState paused 1 s 넘게 | 4 |
+| `teleport` | 트럭 위치가 한 표본에 50 m 넘게 뜀 | 4 |
+| `state_age` | drive.log "Game state late", 해제 기록의 `state_age_ms` 100 ms 넘음 | 4 |
+| `relay_counter` | `/diagnostics`의 거절·늦은 명령, 큐·상태 버림, 거절된 누름, 느린 발행 카운터가 늘어남 | 4 |
+| `log_error` | param.log 줄(실행 중 설정 실패), provider의 unreadable·error 줄, drive.log의 error·exception·refused·failed | 4 |
+
+기록 크기는 목록이 아니라 `summary.md` 끝의 표입니다(토픽별 개수, 주기, 메시지당 바이트, 압축 전 MB, 비율, 1분당 MB, 교통 GT 메시지의 평균 상자 수).
+
+## 한계
+
+- 원인 추정은 기록과 로그에서 보이는 사실의 규칙입니다. 운전자가 무엇을 보고 개입했는지(화면의 벽, 다른 차의 움직임)는 기록에 없으므로 "낮음"으로 적고 사실만 붙입니다.
+- 게임 경로 파일은 매번 덮어써져 마지막 revision만 남습니다. 중간 경로의 모양은 몰라서 경로 이탈은 provider의 판단 줄과 게임의 재계산으로만 봅니다.
+- 트럭 앞범퍼와 트레일러 외곽은 추정치라 0.3 m 근접과 서 있는 겹침은 확신 낮음입니다.
+- provider 걸음 판정은 로그 순서와 거리로 가르는 추정입니다. 옆 차로 걸음을 따르는 차로로 잘못 보면 경로 판단이 하나 더 나올 수 있습니다.

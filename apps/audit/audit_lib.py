@@ -1,0 +1,676 @@
+"""Pure parts of the drive audit (apps/audit): log parsers, geometry, signal helpers. No bag reader,
+no ROS, no game; audit.py feeds them the arrays of audit_bag.py, tests/python/test_audit_lib.py
+tests them. The detectors and the report are in audit_detect.py and audit_report.py.
+
+Times are seconds since the epoch (the bag's log times; the logs' "HH:MM:SS.mmm" Korean local
+times are converted with the bag's date). Positions are ROS world (x east, y north, m), yaw
+counterclockwise from +x (rad).
+"""
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import re
+
+import numpy as np
+
+KST = timezone(timedelta(hours=9))
+
+
+# ---- time -------------------------------------------------------------------------------------
+
+def clock_text(t, digits=1):
+    """Korean local time "HH:MM:SS.s" of an epoch time (s)."""
+    if t is None or not math.isfinite(t):
+        return "-"
+    text = datetime.fromtimestamp(t, KST).strftime("%H:%M:%S.%f")
+    return text[:9 + digits] if digits else text[:8]
+
+
+_LINE = re.compile(r"^(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?) (.*)$")
+
+
+def log_time(hms, t_ref):
+    """Epoch seconds of a log clock "HH:MM:SS[.f]" (Korean local) on the day of t_ref, moved a day
+    when that is more than 12 h from t_ref (a log across midnight)."""
+    h, m, s = hms
+    day = datetime.fromtimestamp(t_ref, KST).replace(hour=0, minute=0, second=0, microsecond=0)
+    t = (day + timedelta(hours=int(h), minutes=int(m), seconds=float(s))).timestamp()
+    if t < t_ref - 12 * 3600:
+        t += 86400
+    elif t > t_ref + 12 * 3600:
+        t -= 86400
+    return t
+
+
+def parse_log(text, t_ref):
+    """A launcher log ("HH:MM:SS.mmm text" per line) as [(t, text)]; lines without a clock are joined
+    to the one before."""
+    out = []
+    for line in text.splitlines():
+        m = _LINE.match(line.rstrip("\r"))
+        if m:
+            out.append((log_time(m.groups()[:3], t_ref), m.group(4)))
+        elif out and line.strip():
+            out[-1] = (out[-1][0], out[-1][1] + " " + line.strip())
+    return out
+
+
+def find_logs_folder(names, recording_name, max_before_s=120):
+    """The launcher's log folder (YYYYMMDD-HHMMSS) of a recording (YYYYMMDD-HHMMSS-xxxx): the latest one
+    started at most max_before_s before it. None without one."""
+    def stamp(name):
+        try:
+            return datetime.strptime(name[:15], "%Y%m%d-%H%M%S")
+        except ValueError:
+            return None
+    started = stamp(recording_name)
+    if started is None:
+        return None
+    best = None
+    for name in names:
+        t = stamp(name)
+        if t is None or len(name) != 15 or t > started or (started - t).total_seconds() > max_before_s:
+            continue
+        if best is None or t > stamp(best):
+            best = name
+    return best
+
+
+# ---- log parsers ------------------------------------------------------------------------------
+
+_DISENGAGED = re.compile(r"^Disengaged: (\w+)(?: \(([^)]*)\))? after ([\d.]+) s at (-?[\d.]+) km/h; last 2 s: (.*?); (\d+) samples")
+_ARMED = re.compile(r"^Driving armed; .*?set (-?[\d.]+) km/h")
+_KV = re.compile(r"(\w+)=(\S+)")
+
+
+def _number(text):
+    try:
+        return float(text.split("(")[0])
+    except ValueError:
+        return text
+
+
+def parse_drive_log(entries):
+    """drive.log (drive_speed): armed (t, set km/h), disengaged (t, reason, detail, armed_s, kmh, last2s),
+    status (t, {field: value}) from the once-a-second "speed=..." lines, and the other lines as events."""
+    out = {"armed": [], "disengaged": [], "status": [], "events": []}
+    for t, body in entries:
+        if body.startswith("speed="):
+            out["status"].append((t, {k: _number(v) for k, v in _KV.findall(body)}))
+            continue
+        if "RTPS_TRANSPORT_SHM" in body:
+            continue
+        m = _ARMED.match(body)
+        if m:
+            out["armed"].append((t, float(m.group(1))))
+        m = _DISENGAGED.match(body)
+        if m:
+            out["disengaged"].append({"t": t, "reason": m.group(1), "detail": m.group(2) or "", "armed_s": float(m.group(3)),
+                                      "kmh": float(m.group(4)), "last2s": m.group(5), "line": body})
+        out["events"].append((t, body))
+    return out
+
+
+_PREFAB = re.compile(r"^prefab (\S+) ([0-9a-f]+) at \((-?[\d.]+), (-?[\d.]+)\): exits \[([^\]]*)\] (\w+) (\d+), lane rank (\d+)->(\d+)")
+_END = re.compile(r"^end (\w+) at node ([0-9a-f]+) after ([0-9a-f]+), SCS \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)")
+_ROUTE = re.compile(r"^route: .*? game revision (\d+), (\d+) prefabs(?:, unavailable: (.*))?")
+_NO_CURVES = re.compile(r"^prefab (\S+) ([0-9a-f]+): crossed without curves, ([\d.]+) m at lateral (-?[\d.]+) m, turn (-?[\d.]+) deg")
+_ROUTE_AHEAD = re.compile(r"^prefab (\S+) ([0-9a-f]+): route ahead: (.*)")
+_CLOSED = re.compile(r"^prefab (\S+) ([0-9a-f]+): (?:exit (\d+) closed to the player|the route's exit (\d+) is closed to the player)(.*)")
+
+
+def parse_exits(text):
+    """"3:2:template28:90.0 2:1:template22:0.0" -> [(exit, lanes, look, turn_deg)]."""
+    out = []
+    for item in text.split():
+        parts = item.split(":")
+        if len(parts) >= 4:
+            try:
+                out.append((int(parts[0]), int(parts[1]), ":".join(parts[2:-1]), float(parts[-1])))
+            except ValueError:
+                pass
+    return out
+
+
+def parse_follow_log(entries):
+    """follow.log (map provider --follow): status (t, JSON), prefab choices, lane ends, route reads,
+    prefabs crossed without curves, route-ahead notes, exits closed to the player, other lines."""
+    out = {"status": [], "prefabs": [], "ends": [], "routes": [], "no_curves": [], "route_ahead": [], "closed": [],
+           "other": []}
+    for t, body in entries:
+        if body.startswith("{"):
+            try:
+                out["status"].append((t, json.loads(body)))
+            except ValueError:
+                pass
+            continue
+        m = _PREFAB.match(body)
+        if m:
+            exits = parse_exits(m.group(5))
+            out["prefabs"].append({"t": t, "model": m.group(1), "uid": m.group(2), "x": float(m.group(3)), "y": float(m.group(4)),
+                                   "exits": exits, "rule": m.group(6), "exit": int(m.group(7)),
+                                   "rank_in": int(m.group(8)), "rank_out": int(m.group(9)), "line": body})
+            continue
+        m = _END.match(body)
+        if m:
+            out["ends"].append({"t": t, "reason": m.group(1), "node": m.group(2), "after": m.group(3),
+                                "x": float(m.group(4)), "y": -float(m.group(6)), "line": body})
+            continue
+        m = _ROUTE.match(body)
+        if m:
+            out["routes"].append({"t": t, "revision": int(m.group(1)), "prefabs": int(m.group(2)),
+                                  "unavailable": m.group(3) or "", "line": body})
+            continue
+        m = _NO_CURVES.match(body)
+        if m:
+            out["no_curves"].append({"t": t, "model": m.group(1), "uid": m.group(2), "length_m": float(m.group(3)),
+                                     "lateral_m": float(m.group(4)), "turn_deg": float(m.group(5)), "line": body})
+            continue
+        m = _ROUTE_AHEAD.match(body)
+        if m:
+            out["route_ahead"].append({"t": t, "model": m.group(1), "uid": m.group(2), "text": m.group(3), "line": body})
+            continue
+        m = _CLOSED.match(body)
+        if m:
+            out["closed"].append({"t": t, "uid": m.group(2), "line": body})
+            continue
+        out["other"].append((t, body))
+    return out
+
+
+def assign_walks(prefabs, statuses, truck_xy=None, cycle_gap_s=0.3, back_m=50.0, status_s=0.5):
+    """Which provider walk each prefab line of follow.log came from. One cycle of the provider (lines less
+    than cycle_gap_s apart) walks the followed lane first and then the lanes beside it; each walk logs its
+    prefabs in order, moving away from the truck. A new walk starts when a line's entry point is back
+    toward the truck by more than back_m (truck_xy(t) -> (x, y); without it only cycles split). The
+    followed lane wrote a new revision in that cycle when a status line with updated true comes within
+    status_s after the cycle's last line (the provider prints its status only then): its first walk is
+    the main one (main True); the other walks, and every walk of a cycle without such a status, are lanes
+    beside it or probes (main False). Sets p["walk"], p["cycle"], p["main"] in place; returns prefabs."""
+    upd = sorted(t for t, st in statuses if st.get("updated"))
+    walk = cycle = -1
+    prev = None
+    prev_d = math.nan
+    cycle_lines = []
+    for p in prefabs:
+        if prev is None or p["t"] - prev["t"] > cycle_gap_s:
+            cycle += 1
+            walk += 1
+            cycle_lines.append([])
+            first_walk = walk
+            prev_d = math.nan
+        d = math.nan
+        if truck_xy is not None:
+            tx, ty = truck_xy(p["t"])
+            if math.isfinite(tx):
+                d = math.hypot(p["x"] - tx, p["y"] - ty)
+        if prev is not None and p["t"] - prev["t"] <= cycle_gap_s and math.isfinite(d) and math.isfinite(prev_d) \
+                and d < prev_d - back_m:
+            walk += 1
+        p["walk"], p["cycle"], p["first_walk"] = walk, cycle, first_walk
+        cycle_lines[-1].append(p)
+        prev, prev_d = p, d
+    for lines in cycle_lines:
+        last = lines[-1]["t"]
+        i = int(np.searchsorted(upd, last - 1e-6)) if upd else 0
+        wrote = bool(upd) and i < len(upd) and upd[i] - last <= status_s
+        for p in lines:
+            p["main"] = wrote and p["walk"] == p["first_walk"]
+    return prefabs
+
+
+def end_path(t, reason, statuses, status_s=0.5):
+    """The followed lane's path id an "end <reason> at node ..." line at t belongs to: the status line
+    within status_s after it that wrote a new revision with that end_reason (the followed lane's own
+    end), else None (a lane beside it or a probe walk ended there)."""
+    for ts, st in statuses:
+        if 0 <= ts - t <= status_s and st.get("updated") and st.get("end_reason") == reason:
+            return st.get("path_id")
+    return None
+
+
+def line_is_main(t, prefabs, statuses, gap_s=0.05, status_s=0.5):
+    """Whether a "crossed without curves" line at t came from the followed lane's walk: the walk of the
+    prefab line logged just before it in the same cycle, else (no such line) whether the provider wrote
+    a new revision within status_s after it."""
+    best = None
+    for p in prefabs:
+        if p["t"] <= t + 1e-6 and t - p["t"] <= gap_s:
+            best = p
+    if best is not None and "main" in best:
+        return bool(best["main"])
+    return any(st.get("updated") and 0 <= ts - t <= status_s for ts, st in statuses)
+
+
+def parse_planner_log(entries):
+    """planner.log: decisions (t, text), policy failures (t, text), the start line, other lines."""
+    out = {"decisions": [], "policy_errors": [], "start": "", "other": []}
+    for t, body in entries:
+        if "RTPS_TRANSPORT_SHM" in body:
+            continue
+        if body.startswith("Decision: "):
+            out["decisions"].append((t, body[len("Decision: "):]))
+        elif body.startswith("Policy unavailable"):
+            out["policy_errors"].append((t, body))
+        elif body.startswith("Planner ("):
+            out["start"] = body
+            out["other"].append((t, body))
+        else:
+            out["other"].append((t, body))
+    return out
+
+
+def parse_jsonl(text):
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+    return out
+
+
+def parse_relay_log(entries):
+    """relay.log: its periodic JSON status lines (t, dict) and the other lines."""
+    out = {"status": [], "other": []}
+    for t, body in entries:
+        if "RTPS_TRANSPORT_SHM" in body:
+            continue
+        if body.startswith("{"):
+            try:
+                out["status"].append((t, json.loads(body)))
+                continue
+            except ValueError:
+                pass
+        out["other"].append((t, body))
+    return out
+
+
+def replay_arrays(rows, fsm_states=()):
+    """A planner replay's outputs.jsonl rows (apps/replay: one dict per published message with "topic" and
+    "t_ns") as the recording's planner groups (behavior, stop, turn_signal, activate), keyed like
+    bag_reader's arrays. fsm_states: the state machine's names by index (the replay writes the index)."""
+    groups = {"behavior": {}, "stop": {}, "turn_signal": {}, "activate": {}}
+
+    def add(g, **kv):
+        for k, v in kv.items():
+            groups[g].setdefault(k, []).append(v)
+    for r in rows:
+        t = r.get("t_ns", 0) / 1e9
+        topic = r.get("topic", "")
+        if topic.endswith("/behavior"):
+            i = int(r.get("fsm_active", 0))
+            add("behavior", t=t, decision=r.get("decision", ""), fsm_active=float(i),
+                fsm_state=fsm_states[i] if 0 <= i < len(fsm_states) else "", fsm_note=r.get("fsm_note", ""),
+                shadow=bool(r.get("shadow", False)))
+        elif topic.endswith("/stop"):
+            s = r.get("s")
+            add("stop", t=t, path_id=float(r.get("path_id", 0)), s=math.nan if s is None else float(s),
+                reason=float(r.get("reason", 0)), prefab_uid=int(r.get("prefab_uid", 0)), number=float(r.get("number", 0)))
+        elif topic.endswith("/turn_signal"):
+            add("turn_signal", t=t, data=float(r.get("data", 0)))
+        elif topic.endswith("/activate"):
+            add("activate", t=t, data=float(r.get("data", 0)))
+    out = {}
+    for g, cols in groups.items():
+        for k, v in cols.items():
+            if k in ("decision", "fsm_state", "fsm_note"):
+                out[f"{g}/{k}"] = np.asarray(v, dtype=str)
+            elif k == "shadow":
+                out[f"{g}/{k}"] = np.asarray(v, dtype=bool)
+            elif k == "prefab_uid":
+                out[f"{g}/{k}"] = np.asarray(v, dtype=np.uint64)
+            else:
+                out[f"{g}/{k}"] = np.asarray(v, dtype=float)
+    return out
+
+
+def plain_errors(entries):
+    """Lines of a log that are not the DDS shared-memory notices every process prints at start."""
+    return [(t, b) for t, b in entries if "RTPS_TRANSPORT_SHM" not in b]
+
+
+# ---- decision words ---------------------------------------------------------------------------
+
+def decision_parts(text):
+    """The planner's decision split at "; " into its parts: main (the tree's words), light, barrier,
+    toll, destination, stop_sign, junction, junction_blinker, limit, policy, other; each without its
+    "[shown only]" (shown_only lists those)."""
+    parts = {"main": "", "light": "", "barrier": "", "toll": "", "destination": "", "stop_sign": "", "junction": "",
+             "junction_blinker": "", "limit": "", "policy": "", "other": [], "shown_only": []}
+    for i, piece in enumerate((text or "").split("; ")):
+        shown = piece.endswith(" [shown only]")
+        if shown:
+            piece = piece[:-len(" [shown only]")]
+        key = None
+        if piece.startswith("traffic light: "):
+            key, piece = "light", piece[len("traffic light: "):]
+        elif piece.startswith("barrier: stop") or piece.startswith("barrier: go"):
+            key, piece = "barrier", piece[len("barrier: "):]
+        elif piece.startswith("barrier: "):
+            key, piece = "toll", piece[len("barrier: "):]
+        elif piece.startswith("destination") or piece.startswith("arrived at the destination"):
+            key = "destination"
+        elif piece.startswith("stop sign: "):
+            key, piece = "stop_sign", piece[len("stop sign: "):]
+        elif piece.startswith("junction: "):
+            key, piece = "junction", piece[len("junction: "):]
+        elif piece.startswith("turn signal ") and piece.endswith(" for the junction"):
+            key, piece = "junction_blinker", piece[len("turn signal "):-len(" for the junction")]
+        elif re.match(r"^limit \d+ in \d+ m$", piece):
+            key = "limit"
+        elif piece.startswith("policy "):
+            key = "policy"
+        elif i == 0:
+            key = "main"
+        if key is None:
+            parts["other"].append(piece)
+            continue
+        parts[key] = piece
+        if shown:
+            parts["shown_only"].append(key)
+    return parts
+
+
+def state_word(part):
+    """"stop (red)" -> "stop"; "go (clear)" -> "go"; "" -> ""."""
+    return part.split(" (")[0].strip() if part else ""
+
+
+def main_kind(main):
+    """The tree's words as a kind: standby, keep, lane_change, propose, held, emergency, other or ""."""
+    if not main:
+        return ""
+    if main.startswith("standby"):
+        return "standby"
+    if main == "keep lane":
+        return "keep"
+    if main.startswith("lane change "):
+        return "lane_change"
+    if main.startswith("overtake possible") or main.startswith("keep right possible"):
+        return "propose"
+    if " lane change held: " in main:
+        return "held"
+    if main.startswith("emergency"):
+        return "emergency"
+    return "other"
+
+
+# ---- runs and samples ---------------------------------------------------------------------------
+
+def runs(mask, t, min_s=0.0, join_s=0.0):
+    """Index ranges (first, last) of consecutive True samples of mask over times t, joined when the gap
+    between two runs is at most join_s, kept when they last at least min_s (t[last] - t[first])."""
+    mask = np.asarray(mask, dtype=bool)
+    t = np.asarray(t, dtype=float)
+    if not len(mask):
+        return []
+    edges = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
+    starts, ends = np.where(edges == 1)[0], np.where(edges == -1)[0] - 1
+    out = []
+    for a, b in zip(starts, ends):
+        if out and t[a] - t[out[-1][1]] <= join_s:
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+    return [(a, b) for a, b in out if t[b] - t[a] >= min_s]
+
+
+def value_runs(values, t, gap_s=0.5):
+    """Runs of one value in samples (values, t sorted): dicts start, end, value, first, last. A falsy value
+    starts no run; a gap over gap_s ends one."""
+    out = []
+    cur = None
+    for i, (ti, v) in enumerate(zip(t, values)):
+        if cur is not None and (v != cur["value"] or ti - cur["end"] > gap_s):
+            out.append(cur)
+            cur = None
+        if v and cur is None:
+            cur = {"start": ti, "end": ti, "value": v, "first": i, "last": i}
+        elif cur is not None:
+            cur["end"], cur["last"] = ti, i
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
+def flapping(eps, short_s=2.0, again_s=3.0):
+    """Runs that look like flip-flopping: on shorter than short_s while the same value comes back within
+    again_s, or the same value again within again_s of the previous one's end. (run, why) pairs."""
+    out = []
+    last_end = {}
+    for i, e in enumerate(eps):
+        why = []
+        previous = last_end.get(e["value"])
+        nxt = next((f for f in eps[i + 1:] if f["value"] == e["value"]), None)
+        if e["end"] - e["start"] < short_s and nxt is not None and nxt["start"] - e["end"] < again_s:
+            why.append(f"{e['end'] - e['start']:.1f} s만 켜졌다가 {nxt['start'] - e['end']:.1f} s 뒤 다시 켜짐")
+        elif previous is not None and e["start"] - previous < again_s:
+            why.append(f"꺼진 지 {e['start'] - previous:.1f} s 만에 다시 켜짐")
+        if why:
+            out.append((e, ", ".join(why)))
+        last_end[e["value"]] = e["end"]
+    return out
+
+
+def last_at(times, values, t, stale_s=math.inf, default=math.nan):
+    """The latest value at or before t, default when none or older than stale_s."""
+    if not len(times):
+        return default
+    i = int(np.searchsorted(times, t, side="right")) - 1
+    if i < 0 or t - times[i] > stale_s:
+        return default
+    return values[i]
+
+
+def last_at_many(times, values, query, stale_s=math.inf, default=math.nan):
+    """last_at for an array of query times (values numeric)."""
+    query = np.asarray(query, dtype=float)
+    if not len(times):
+        return np.full(len(query), default, dtype=float)
+    i = np.searchsorted(times, query, side="right") - 1
+    ok = i >= 0
+    ic = np.clip(i, 0, len(times) - 1)
+    out = np.asarray(values, dtype=float)[ic].copy()
+    out[~ok | (query - np.asarray(times)[ic] > stale_s)] = default
+    return out
+
+
+def motion_accel(sim_s, speed, h=0.1):
+    """Acceleration along the motion (d|v|/dt, m/s^2; negative = slowing down whichever way the truck
+    moves) from the speed over the game's simulation time (no log-time jitter), centred over +-h s.
+    NaN where the speed or the time is not finite."""
+    sim_s = np.asarray(sim_s, dtype=float)
+    v = np.abs(np.asarray(speed, dtype=float))
+    out = np.full(len(v), math.nan)
+    ok = np.isfinite(v) & np.isfinite(sim_s)
+    idx = np.where(ok)[0]
+    if len(idx) < 3:
+        return out
+    ts, vs = sim_s[idx], v[idx]
+    keep = np.concatenate([[True], np.diff(ts) > 0])
+    idx, ts, vs = idx[keep], ts[keep], vs[keep]
+    lo = np.clip(ts - h, ts[0], ts[-1])
+    hi = np.clip(ts + h, ts[0], ts[-1])
+    span = hi - lo
+    a = np.where(span > 1e-6, (np.interp(hi, ts, vs) - np.interp(lo, ts, vs)) / np.maximum(span, 1e-6), math.nan)
+    out[idx] = a
+    return out
+
+
+def path_length(x, y, jump_m=50.0):
+    """Cumulative distance along points, steps over jump_m (a teleport) left out."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    if len(x) < 2:
+        return np.zeros(len(x))
+    step = np.hypot(np.diff(x), np.diff(y))
+    step[~np.isfinite(step) | (step > jump_m)] = 0.0
+    return np.concatenate([[0.0], np.cumsum(step)])
+
+
+def angle_diff(a, b):
+    """a - b wrapped to [-pi, pi)."""
+    return (np.asarray(a) - np.asarray(b) + math.pi) % (2 * math.pi) - math.pi
+
+
+# ---- geometry ---------------------------------------------------------------------------------
+
+def box_corners(x, y, yaw, length, width):
+    """Corners (N x 4 x 2) of boxes centred at (x, y) along yaw; scalars or arrays."""
+    x, y, yaw, length, width = (np.atleast_1d(np.asarray(v, dtype=float)) for v in (x, y, yaw, length, width))
+    c, s = np.cos(yaw), np.sin(yaw)
+    hl, hw = length / 2, width / 2
+    lx = np.stack([hl, hl, -hl, -hl], axis=-1)
+    ly = np.stack([hw, -hw, -hw, hw], axis=-1)
+    cx = x[..., None] + lx * c[..., None] - ly * s[..., None]
+    cy = y[..., None] + lx * s[..., None] + ly * c[..., None]
+    return np.stack([cx, cy], axis=-1)
+
+
+def _seg_point_dist(p, a, b):
+    """Distances from points p (..., 2) to segments a-b (..., 2), broadcasting."""
+    d = b - a
+    l2 = np.maximum((d * d).sum(-1), 1e-12)
+    u = np.clip(((p - a) * d).sum(-1) / l2, 0.0, 1.0)
+    diff = p - (a + u[..., None] * d)
+    return np.sqrt((diff * diff).sum(-1))
+
+
+def box_gap(one, others):
+    """Smallest distance between the box `one` (4 x 2 corners) and each of `others` (N x 4 x 2): 0 when
+    they overlap. Convex rectangles: separating axes for the overlap, corner-to-edge distances else."""
+    others = np.asarray(others, dtype=float).reshape(-1, 4, 2)
+    one = np.asarray(one, dtype=float).reshape(4, 2)
+    n = len(others)
+    if not n:
+        return np.zeros(0)
+    # Overlap: no separating axis among the four edge normals.
+    axes = []
+    for poly in (np.broadcast_to(one, others.shape), others):
+        e = poly[:, [1, 2], :] - poly[:, [0, 1], :]
+        axes.append(np.stack([-e[..., 1], e[..., 0]], axis=-1))
+    axes = np.concatenate(axes, axis=1)  # N x 4 x 2
+    pa = np.einsum("nkd,md->nkm", axes, one)
+    pb = np.einsum("nkd,nmd->nkm", axes, others)
+    separated = (pa.max(-1) < pb.min(-1)) | (pb.max(-1) < pa.min(-1))
+    overlap = ~separated.any(-1)
+    a1 = np.broadcast_to(one, others.shape)
+    a2 = np.roll(a1, -1, axis=1)
+    b1, b2 = others, np.roll(others, -1, axis=1)
+    d1 = _seg_point_dist(a1[:, :, None, :], b1[:, None, :, :], b2[:, None, :, :]).min(axis=(1, 2))
+    d2 = _seg_point_dist(b1[:, :, None, :], a1[:, None, :, :], a2[:, None, :, :]).min(axis=(1, 2))
+    gap = np.minimum(d1, d2)
+    gap[overlap] = 0.0
+    return gap
+
+
+def truck_boxes(x, y, yaw, front_m=5.3, rear_m=-2.5, width=2.55, trailer_yaw=None,
+                trailer_front_m=1.6, trailer_length=13.6, fifth_wheel_m=0.5):
+    """The truck's outline and its trailer's as the HUD draws them (hud_node.cpp): the tractor from
+    rear_m to front_m along yaw from the pose; the 13.6 m trailer hanging from the fifth wheel
+    (fifth_wheel_m ahead of the pose) along trailer_yaw, its front trailer_front_m ahead of the kingpin.
+    Returns [(name, 4 x 2 corners)]."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    mid = (front_m + rear_m) / 2
+    out = [("tractor", box_corners(x + mid * c, y + mid * s, yaw, front_m - rear_m, width)[0])]
+    if trailer_yaw is not None and math.isfinite(trailer_yaw):
+        kx, ky = x + fifth_wheel_m * c, y + fifth_wheel_m * s
+        centre = trailer_front_m - trailer_length / 2
+        out.append(("trailer", box_corners(kx + centre * math.cos(trailer_yaw), ky + centre * math.sin(trailer_yaw),
+                                           trailer_yaw, trailer_length, width)[0]))
+    return out
+
+
+class Polyline:
+    """A polyline (N x 2) with its arc length; projections of points onto it."""
+
+    def __init__(self, points):
+        self.p = np.asarray(points, dtype=float).reshape(-1, 2)
+        steps = np.hypot(*np.diff(self.p, axis=0).T) if len(self.p) > 1 else np.zeros(0)
+        self.s = np.concatenate([[0.0], np.cumsum(steps)])
+
+    @property
+    def length(self):
+        return float(self.s[-1]) if len(self.s) else 0.0
+
+    def project(self, x, y):
+        """(s, signed lateral (left positive), inside the ends) of the nearest point."""
+        if len(self.p) < 2:
+            return math.nan, math.nan, False
+        a, b = self.p[:-1], self.p[1:]
+        d = b - a
+        l2 = np.maximum((d * d).sum(1), 1e-12)
+        u = ((x - a[:, 0]) * d[:, 0] + (y - a[:, 1]) * d[:, 1]) / l2
+        uc = np.clip(u, 0, 1)
+        px, py = a[:, 0] + uc * d[:, 0], a[:, 1] + uc * d[:, 1]
+        dist2 = (x - px) ** 2 + (y - py) ** 2
+        i = int(np.argmin(dist2))
+        cross = d[i, 0] * (y - a[i, 1]) - d[i, 1] * (x - a[i, 0])
+        lateral = math.copysign(math.sqrt(dist2[i]), cross) if cross else 0.0
+        inside = not ((i == 0 and u[i] < 0) or (i == len(u) - 1 and u[i] > 1))
+        return float(self.s[i] + uc[i] * math.sqrt(l2[i])), lateral, inside
+
+    def heading_at(self, s):
+        if len(self.p) < 2:
+            return math.nan
+        i = min(max(int(np.searchsorted(self.s, s, side="right")) - 1, 0), len(self.p) - 2)
+        dx, dy = self.p[i + 1] - self.p[i]
+        return math.atan2(dy, dx)
+
+    def point_at(self, s):
+        if len(self.p) < 2:
+            return math.nan, math.nan
+        s = min(max(s, 0.0), self.s[-1])
+        return float(np.interp(s, self.s, self.p[:, 0])), float(np.interp(s, self.s, self.p[:, 1]))
+
+
+def heading_change(x, y, yaw, dist, start_m, length_m):
+    """Change of yaw (deg, left positive) over the stretch of a trajectory from distance start_m to
+    start_m + length_m (dist: cumulative distance of the samples); NaN when it does not reach."""
+    dist = np.asarray(dist, dtype=float)
+    if not len(dist) or dist[-1] < start_m + length_m * 0.6:
+        return math.nan
+    i0 = int(np.searchsorted(dist, start_m))
+    i1 = min(int(np.searchsorted(dist, start_m + length_m)), len(dist) - 1)
+    if i1 <= i0:
+        return math.nan
+    yw = np.unwrap(np.asarray(yaw, dtype=float)[i0:i1 + 1])
+    return math.degrees(yw[-1] - yw[0])
+
+
+def revisits(t, x, y, yaw, min_apart_m=150.0, min_apart_s=30.0, near_m=8.0, heading_deg=45.0, jump_m=50.0):
+    """Where a trajectory passes again a place it passed before, the same way: for each sample, the
+    earlier samples at least min_apart_m of travel and min_apart_s back, within near_m and heading_deg.
+    Returns [(i, j)] (the sample and the earliest such earlier one)."""
+    t, x, y, yaw = (np.asarray(v, dtype=float) for v in (t, x, y, yaw))
+    dist = path_length(x, y, jump_m)
+    out = []
+    for i in range(len(t)):
+        back = (dist[i] - dist >= min_apart_m) & (t[i] - t >= min_apart_s)
+        if not back.any():
+            continue
+        near = back & (np.hypot(x - x[i], y - y[i]) < near_m) & (np.abs(angle_diff(yaw, yaw[i])) < math.radians(heading_deg))
+        j = np.where(near)[0]
+        if len(j):
+            out.append((i, int(j[0])))
+    return out
+
+
+def needed_decel(speed, distance, margin=2.0):
+    """v^2 / (2 (d - margin)) as the planner's stop rules (front bumper to the line, stop_margin_m 2 m):
+    0 standing, infinite when the line is within the margin while moving."""
+    v = max(0.0, speed)
+    d = distance - margin
+    if v < 0.1:
+        return 0.0
+    return v * v / (2 * d) if d > 0 else math.inf
+
+
+def turn_side_ok(side, heading_change_deg, straight_deg=15.0):
+    """Whether a turn signal side (-1 left, 1 right) fits a heading change (deg, left positive):
+    True same side beyond straight_deg, False the other side beyond it, None in between."""
+    if heading_change_deg is None or not math.isfinite(heading_change_deg) or abs(heading_change_deg) < straight_deg:
+        return None
+    return (heading_change_deg > 0) == (side < 0)
