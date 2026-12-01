@@ -13,8 +13,19 @@ using System.Text.Json;
 // detected, see ParseRoute). Consecutive nodes share the road or prefab between them
 // (node_item_t backward/forward item), which gives the item chain without the map. Written to
 // <out>.route.json in the route file format (README) when the game's route task changes.
-sealed class GameRoute(string file) : IDisposable
+sealed class GameRoute : IDisposable
 {
+    readonly string file;
+    // Every file written, one JSON line each (P1-7: the route file is replaced, and the third drive kept
+    // only its last revision): the file's object with the local time first. Started anew by the provider.
+    readonly string? history;
+    public GameRoute(string file, string? history = null)
+    {
+        this.file = file;this.history = history;
+        if (history is not null)
+            try {File.WriteAllText(history, "");}
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {Console.Error.WriteLine($"game route: history {history} not started: {ex.Message}");this.history = null;}
+    }
     const uint VmRead = 0x10, QueryLimited = 0x1000;
     [DllImport("kernel32", SetLastError = true)] static extern nint OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32", SetLastError = true)] static extern bool ReadProcessMemory(nint process, nint address, byte[] buffer, nint size, out nint read);
@@ -115,8 +126,12 @@ sealed class GameRoute(string file) : IDisposable
     }
 
     // Remaining: the game's distance and time to the destination from this node (map scale: about
-    // 19x the world outside cities, 3x inside, as the GPS shows it).
-    internal sealed record Node(ulong Uid, Vector3 Position, (byte Kind, ulong Uid) Back, (byte Kind, ulong Uid) Forward, float Remaining, float RemainingTime);
+    // 19x the world outside cities, 3x inside, as the GPS shows it). Via: the prefab of the route's
+    // prefab entry right after this node (kind 4), none when the next entry is a node.
+    internal sealed record Node(ulong Uid, Vector3 Position, (byte Kind, ulong Uid) Back, (byte Kind, ulong Uid) Forward, float Remaining, float RemainingTime)
+    {
+        public (byte Kind, ulong Uid) Via {get; init;}
+    }
 
     // (written, items): reads the route task's header every call, the route only when it changed.
     public (bool written, int items) Update()
@@ -196,7 +211,18 @@ sealed class GameRoute(string file) : IDisposable
             {
                 int at = i * stride;
                 uint kind = BitConverter.ToUInt32(raw, at);
-                if (kind == 1) continue; // a prefab entry: the nodes around it share it
+                if (kind == 1)
+                {
+                    // A prefab entry (its pointer: the prefab item, ETS2LA route_item_t): the nodes around
+                    // it share that prefab. Kept for the node before it: where the route turns back through
+                    // a roundabout prefab both nodes are the same and only this entry names the prefab
+                    // (P1-7). An unreadable one is left out; it does not fail the entry size.
+                    long item = BitConverter.ToInt64(raw, at + 8);
+                    if (nodes.Count > 0 && item != 0)
+                        try {var via = Item(read, item);if (via.Item1 == 4 && via.Item2 != 0) nodes[^1] = nodes[^1] with {Via = via};}
+                        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) {}
+                    continue;
+                }
                 if (kind != 0) {why = $"entry {i} kind {kind}";return false;}
                 long pointer = BitConverter.ToInt64(raw, at + 8);
                 if (pointer == 0) {why = $"entry {i} null node";return false;}
@@ -246,8 +272,48 @@ sealed class GameRoute(string file) : IDisposable
                 Check($"entry size {stride:x}: remaining distance and time", nodes[0].Remaining == 3000 && nodes[0].RemainingTime == 300 && nodes[^1].Remaining == 0,
                     $"{nodes[0].Remaining}/{nodes[0].RemainingTime} .. {nodes[^1].Remaining}");
                 Check($"entry size {stride:x}: positions", nodes[1].Position == new Vector3(1100, 10, -2000), $"{nodes[1].Position}");
+                Check($"entry size {stride:x}: the prefab entry names the prefab between nodes 2 and 3", nodes[1].Via == (4, 0x202) && Shared(nodes[1], nodes[2]) == (4, 0x202) && nodes[0].Via == default,
+                    $"{nodes[1].Via} {Shared(nodes[1], nodes[2])}");
             }
             catch (Exception ex) {Check($"entry size {stride:x}", false, ex.Message);}
+        }
+        // A turn back through a roundabout prefab (P1-7): node B twice around the prefab entry. B touches
+        // the prefab (its backward item) and the road back to A (its forward item, which the rule without
+        // the prefab entry took).
+        foreach (int stride in new[] {0x30, 0x38})
+        {
+            var (image, data, size) = SyntheticTurnBack(stride);
+            int k = 0;
+            try
+            {
+                var nodes = ParseRoute(data, size, image.Read, ref k);
+                var chain = Enumerable.Range(0, nodes.Count - 1).Select(i => Shared(nodes[i], nodes[i + 1])).ToList();
+                Check($"turn back through a prefab, entry size {stride:x}: nodes A B B A", nodes.Select(n => n.Uid).SequenceEqual(new ulong[] {0x111, 0x112, 0x112, 0x111}), string.Join(",", nodes.Select(n => n.Uid.ToString("x"))));
+                Check($"turn back through a prefab, entry size {stride:x}: road, prefab, road", chain.SequenceEqual(new (byte, ulong)[] {(3, 0x211), (4, 0x212), (3, 0x211)}), string.Join(",", chain));
+            }
+            catch (Exception ex) {Check($"turn back through a prefab, entry size {stride:x}", false, ex.Message);}
+        }
+        // The history (P1-7): every file written is one line, the file's object with the local time first.
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "map_lane_provider-selftest-" + Environment.ProcessId);
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var (image, data, size) = SyntheticTurnBack(0x30);
+                int k = 0;
+                var nodes = ParseRoute(data, size, image.Read, ref k);
+                var route = new GameRoute(Path.Combine(dir, "x.route.json"), Path.Combine(dir, "x.route-history.jsonl"));
+                route.Write(nodes);route.Clear("no route");route.Write(nodes);
+                var lines = File.ReadAllLines(Path.Combine(dir, "x.route-history.jsonl"));
+                var docs = lines.Select(l => JsonDocument.Parse(l).RootElement).ToList();
+                Check("history: one line per file written", lines.Length == 3 && docs.Select(d => d.GetProperty("revision").GetInt32()).SequenceEqual([1, 2, 3]), $"{lines.Length} lines");
+                Check("history: local time first, then the route file's fields", lines.All(l => l.StartsWith("{\"local_time\":\"")) && docs[1].GetProperty("unavailable").GetString() == "no route"
+                    && docs[2].GetProperty("items")[1].GetProperty("uid").GetString() == "0000000000000212" && docs[2].GetRawText().Contains(File.ReadAllText(Path.Combine(dir, "x.route.json"))[1..]), lines.Length > 0 ? lines[0][..Math.Min(80, lines[0].Length)] : "");
+                new GameRoute(Path.Combine(dir, "x.route.json"), Path.Combine(dir, "x.route-history.jsonl"));
+                Check("history: started anew", new FileInfo(Path.Combine(dir, "x.route-history.jsonl")).Length == 0);
+            }
+            catch (Exception ex) {Check("history", false, ex.Message);}
+            finally {try {Directory.Delete(dir, true);} catch (IOException) {}}
         }
         {
             var (image, data, size) = SyntheticRoute(0x38, broken: true);
@@ -316,16 +382,69 @@ sealed class GameRoute(string file) : IDisposable
         image.Add(data, raw);
         return (image, data, entries.Count);
     }
+    // Entries node A, node B, prefab P, node B, node A: road R 0x211 from B to A (B's forward item, A's
+    // backward item), prefab P 0x212 ending at B (B's backward item).
+    static (Image, long data, long size) SyntheticTurnBack(int stride)
+    {
+        var image = new Image();
+        const long road = 0x31000, prefab = 0x31100, a = 0x21000, b = 0x21100;
+        foreach (var (at, kind, uid) in new[] {(road, (byte)3, 0x211UL), (prefab, (byte)4, 0x212UL)})
+        {
+            var item = new byte[0x48];
+            item[0xA] = kind;
+            BitConverter.TryWriteBytes(item.AsSpan(0x40), uid);
+            image.Add(at, item);
+        }
+        foreach (var (at, x, back, forward, uid) in new[] {(a, 900, road, 0L, 0x111UL), (b, 1000, prefab, road, 0x112UL)})
+        {
+            var node = new byte[0x38];
+            BitConverter.TryWriteBytes(node.AsSpan(0), x * 256);
+            BitConverter.TryWriteBytes(node.AsSpan(4), 10 * 256);
+            BitConverter.TryWriteBytes(node.AsSpan(8), -2000 * 256);
+            BitConverter.TryWriteBytes(node.AsSpan(0x20), back);
+            BitConverter.TryWriteBytes(node.AsSpan(0x28), forward);
+            BitConverter.TryWriteBytes(node.AsSpan(0x30), uid);
+            image.Add(at, node);
+        }
+        (uint kind, long pointer)[] entries = [(0, a), (0, b), (1, prefab), (0, b), (0, a)];
+        var raw = new byte[entries.Length * stride];
+        for (int i = 0; i < entries.Length; ++i)
+        {
+            BitConverter.TryWriteBytes(raw.AsSpan(i * stride), entries[i].kind);
+            BitConverter.TryWriteBytes(raw.AsSpan(i * stride + 8), entries[i].pointer);
+            BitConverter.TryWriteBytes(raw.AsSpan(i * stride + 0x24), 400f - 100 * i);
+            BitConverter.TryWriteBytes(raw.AsSpan(i * stride + 0x28), 40f - 10 * i);
+        }
+        const long data = 0x11000;
+        image.Add(data, raw);
+        return (image, data, entries.Length);
+    }
     // Writes when the route goes, the file is missing or the reason changes (a stale file from
     // an earlier run, or "not driving" turning into "pattern not found", is replaced).
     (bool, int) Clear(string reason, string? detail = null)
     {
         string state = reason + "\n" + detail;
         if (seen != default || !File.Exists(file) || cleared != state)
-            RollingLane.Replace(file, JsonSerializer.Serialize(new {frame_id = "world", source = "game", revision = ++revision, created = DateTime.UtcNow.ToString("o"), unavailable = reason, detail}));
+            Publish(JsonSerializer.Serialize(new {frame_id = "world", source = "game", revision = ++revision, created = DateTime.UtcNow.ToString("o"), unavailable = reason, detail}));
         seen = default;cleared = state;
         return (false, 0);
     }
+    // The route file, and its line in the history (local time first).
+    void Publish(string json)
+    {
+        RollingLane.Replace(file, json);
+        if (history is null) return;
+        try {File.AppendAllText(history, $"{{\"local_time\":\"{DateTime.Now:yyyy-MM-ddTHH:mm:ss.fff}\",{json[1..]}\n");}
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {Console.Error.WriteLine($"game route: history not written: {ex.Message}");}
+    }
+
+    // The road or prefab both nodes touch; none across a ferry or train (the game joins the ports'
+    // nodes directly). The route's prefab entry between them names it when it is one: a turn back
+    // through a roundabout prefab has the same node on both sides, which touches the prefab and the
+    // item before it (P1-7: that item was taken before).
+    internal static (byte Kind, ulong Uid) Shared(Node a, Node b) =>
+        a.Via.Uid != 0 && (a.Via == a.Forward || a.Via == a.Back) && (a.Via == b.Back || a.Via == b.Forward) ? a.Via
+            : new[] {a.Forward, a.Back}.FirstOrDefault(x => x.Uid != 0 && (x == b.Back || x == b.Forward));
 
     void Write(List<Node> nodes)
     {
@@ -337,16 +456,14 @@ sealed class GameRoute(string file) : IDisposable
         {
             var (a, b) = (nodes[i], nodes[i + 1]);
             double length = Vector2.Distance(new(a.Position.X, a.Position.Z), new(b.Position.X, b.Position.Z));
-            // The road or prefab both nodes touch; none across a ferry or train (the game joins
-            // the ports' nodes directly).
-            var shared = new[] {a.Forward, a.Back}.FirstOrDefault(x => x.Uid != 0 && (x == b.Back || x == b.Forward));
+            var shared = Shared(a, b);
             string kind = shared.Uid == 0 ? "gap" : shared.Kind == 3 ? "road" : shared.Kind == 4 ? "prefab" : $"item{shared.Kind}";
             items.Add(new {kind, uid = shared.Uid == 0 ? null : shared.Uid.ToString("x16"), entry_node = a.Uid.ToString("x16"), exit_node = b.Uid.ToString("x16"),
                 forward = kind == "road" ? shared == a.Forward : (bool?)null, exit_curves = Array.Empty<int>(), lanes_ok = Array.Empty<int>(),
                 s_start_m = R(s), length_m = R(length), game_distance_m = R(a.Remaining - b.Remaining)});
             s += length;
         }
-        RollingLane.Replace(file, JsonSerializer.Serialize(new {frame_id = "world", source = "game", revision = ++revision, created = DateTime.UtcNow.ToString("o"),
+        Publish(JsonSerializer.Serialize(new {frame_id = "world", source = "game", revision = ++revision, created = DateTime.UtcNow.ToString("o"),
             start = Ros(nodes[0].Position)[..2], goal = Ros(nodes[^1].Position)[..2], length_m = R(s), eta_s = (double?)null,
             game_distance_m = R(nodes[0].Remaining), game_time_s = R(nodes[0].RemainingTime), items, polyline = nodes.Select(n => Ros(n.Position))}));
     }

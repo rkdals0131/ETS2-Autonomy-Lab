@@ -377,6 +377,8 @@ sealed class RoutePlanner(SdMap map)
                 if (edge.Barrier != 0) item["barrier"] = ((TruckLib.Models.Ppd.SemaphoreType)edge.Barrier).ToString();
                 if ((edge.Flags & SdMap.Curveless) != 0) item["curveless"] = true;
             }
+            // The game closes it to the player (SdMap.Closed): a route takes it only when nothing else gets there.
+            if ((edge.Flags & SdMap.Closed) != 0) item["closed"] = true;
             items.Add(item);
             total += to - from;
             eta += edge.Length > 0 ? (to - from) / edge.Length * edge.Cost : 0;
@@ -401,11 +403,20 @@ sealed class RouteGuide
     public record Note(string Type, ulong Prefab, ulong Exit, int[] LanesOk, int Lane);
     readonly string file;
     Dictionary<(ulong prefab, ulong entry), ulong> exits = new();
-    Dictionary<ulong, ulong> byPrefab = new();
+    // Every pass of a prefab in route order (entry, exit): a route can pass a prefab twice (a turn
+    // back through a roundabout leaves by the node it came in at and passes the prefabs before it
+    // again the other way); a path starting inside the prefab takes the pass whose exit it reaches.
+    Dictionary<ulong, List<(ulong entry, ulong exit)>> byPrefab = new();
     DateTime stamp;
     long checkedAt;
     public int Revision {get; private set;}
     public string Source {get; private set;} = "";
+    // Prefab passes of the route (0 for a file that says "unavailable").
+    public int Count => exits.Count;
+    // The route's last road or prefab (uid, the node it leaves by) and the goal (ROS plane): the walker
+    // ends the lane there (route_end). None without a goal in the file.
+    public (ulong Uid, ulong Exit)? Last {get; private set;}
+    public Vector2? Goal {get; private set;}
     RouteGuide(string file)
     {
         this.file = Path.GetFullPath(file);
@@ -421,36 +432,49 @@ sealed class RouteGuide
         stamp = File.GetLastWriteTimeUtc(file);
         using var doc = JsonDocument.Parse(File.ReadAllText(file));
         var root = doc.RootElement;
-        var next = new Dictionary<(ulong, ulong), ulong>();var first = new Dictionary<ulong, ulong>();
+        var next = new Dictionary<(ulong, ulong), ulong>();var passes = new Dictionary<ulong, List<(ulong, ulong)>>();
+        (ulong, ulong)? last = null;
         if (root.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
             foreach (var item in items.EnumerateArray())
             {
-                if (!item.TryGetProperty("kind", out var kind) || kind.GetString() != "prefab") continue;
+                if (!item.TryGetProperty("kind", out var kind) || kind.GetString() is not ("prefab" or "road")) continue;
                 ulong? Hex(string name) => item.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && ulong.TryParse(v.GetString(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var x) ? x : null;
                 if (Hex("uid") is not ulong uid || Hex("entry_node") is not ulong entry || Hex("exit_node") is not ulong exit) continue;
+                last = (uid, exit);   // the route's last road or prefab (route_end)
+                if (kind.GetString() != "prefab") continue;
                 next[(uid, entry)] = exit;
-                first.TryAdd(uid, exit);
+                if (!passes.TryGetValue(uid, out var list)) passes[uid] = list = new();
+                list.Add((entry, exit));
             }
-        exits = next;byPrefab = first;
+        exits = next;byPrefab = passes;
+        Goal = root.TryGetProperty("goal", out var g) && g.ValueKind == JsonValueKind.Array && g.GetArrayLength() >= 2 && g[0].TryGetDouble(out var gx) && g[1].TryGetDouble(out var gy) ? new((float)gx, (float)gy) : null;
+        Last = Goal is null ? null : last;
         Revision = root.TryGetProperty("revision", out var r) && r.TryGetInt32(out var rv) ? rv : 0;
         Source = root.TryGetProperty("source", out var s) ? s.GetString() ?? "" : "";
         string unavailable = root.TryGetProperty("unavailable", out var u) ? $", unavailable: {u}" : "";
         Console.Error.WriteLine($"route: {file} {Source} revision {Revision}, {exits.Count} prefabs{unavailable}");
     }
-    // The route's exit node of a prefab entered at entry (null: the path starts inside it).
-    public ulong? Exit(ulong prefab, ulong? entry)
+    // Reads the file again when it changed (follow mode, every cycle): true when it was reloaded.
+    public bool Refresh()
     {
-        long now = Stopwatch.GetTimestamp();
-        if (now - checkedAt > Stopwatch.Frequency)
-        {
-            checkedAt = now;
-            // A missing file keeps the last route (the writer replaces it atomically).
-            try {if (File.Exists(file) && File.GetLastWriteTimeUtc(file) != stamp) Reload();}
-            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) {Console.Error.WriteLine($"route: {ex.Message}");}
-        }
-        if (entry is ulong n) return exits.TryGetValue((prefab, n), out var x) ? x : null;
-        return byPrefab.TryGetValue(prefab, out var y) ? y : null;
+        checkedAt = Stopwatch.GetTimestamp();
+        // A missing file keeps the last route (the writer replaces it atomically).
+        try {if (File.Exists(file) && File.GetLastWriteTimeUtc(file) != stamp) {Reload();return true;}}
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) {Console.Error.WriteLine($"route: {ex.Message}");}
+        return false;
     }
+    // The route's exit node of a prefab entered at entry (null: the path starts inside it; then the
+    // first pass whose exit `reaches` accepts, else the first pass).
+    public ulong? Exit(ulong prefab, ulong? entry, Func<ulong, bool>? reaches = null)
+    {
+        if (Stopwatch.GetTimestamp() - checkedAt > Stopwatch.Frequency) Refresh();
+        if (entry is ulong n) return exits.TryGetValue((prefab, n), out var x) ? x : null;
+        if (!byPrefab.TryGetValue(prefab, out var list)) return null;
+        foreach (var (_, exit) in list) if (reaches?.Invoke(exit) != false) return exit;
+        return list[0].exit;
+    }
+    // The goal when the route ends with this item left by this node.
+    public Vector2? EndsAt(ulong uid, ulong exit) => Last is {} l && l.Uid == uid && l.Exit == exit ? Goal : null;
     public static object Event(Note note, double s) => new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane};
     // Status line with the route fields appended; unchanged without --route.
     public static string Status(World world, RollingLane? lane, string json)

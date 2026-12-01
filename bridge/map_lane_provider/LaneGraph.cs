@@ -120,7 +120,7 @@ static class LaneGraphExport
         Console.WriteLine(JsonSerializer.Serialize(new {output, bytes = bytes.Length, route = source, end_reason = endReason, spine_items = spine.Count, lanes = graph.Lanes.Count,
             road_lanes = graph.Lanes.Count(l => l.Kind == "road"), junction_lanes = graph.Lanes.Count(l => l.Kind == "junction"), curveless_crossings = graph.Lanes.Count(l => l.Curveless),
             lane_length_km = Math.Round(graph.Lanes.Sum(l => l.Length) / 1000, 2), spine_length_m = Math.Round(graph.SpineLength, 1), on_route = graph.Lanes.Count(l => l.OnRoute),
-            branch_lanes = graph.Lanes.Count(l => l.Branch), entries = graph.Entries.Count, exits = graph.Exits.Count, semaphores = graph.Lanes.Sum(l => l.Semaphores.Count),
+            branch_lanes = graph.Lanes.Count(l => l.Branch), entries = graph.Entries.Count, exits = graph.Exits.Count, semaphores = graph.Lanes.Sum(l => l.Semaphores.Count), player_blocked = graph.PlayerBlocked,
             classes = graph.Lanes.GroupBy(l => l.Class).OrderBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count()), sectors = world.Sectors,
             map_ms = Math.Round(mapMs), export_ms = Math.Round(watch.Elapsed.TotalMilliseconds)}));
         return 0;
@@ -188,6 +188,7 @@ sealed class LaneGraph(World world, bool routed)
     public readonly List<GraphLane> Lanes = new();
     public readonly List<GraphLane> Entries = new(), Exits = new();
     public double SpineLength;
+    public int PlayerBlocked;   // lanes with a player_blocked field (Write)
     readonly Dictionary<(ulong, bool), RoadPart> roads = new();
     readonly Dictionary<ulong, PrefabPart> prefabs = new();
     readonly Dictionary<ulong, (ulong Entry, ulong Exit)> crossings = new();   // prefabs without curves on the strip
@@ -208,25 +209,38 @@ sealed class LaneGraph(World world, bool routed)
     }
     // The walker's paths through a prefab (LaneWalker.CrossPrefab): from the inputs along NextLines
     // to an exit node other than kIn, small-vehicle curves left out.
-    public static List<(int start, List<int> curves, int exit, float length)> Paths(PrefabView view, IEnumerable<int> inputs, int kIn, Dictionary<int, int> exitOf)
+    // uturn: also the paths back to the entry node kIn (a turn back through a roundabout, which a route
+    // can ask for); small: small-vehicle-only curves too (a route exit no truck curve reaches, P1-7).
+    public static List<(int start, List<int> curves, int exit, float length)> Paths(PrefabView view, IEnumerable<int> inputs, int kIn, Dictionary<int, int> exitOf, bool uturn = false, bool small = false)
     {
         var d = view.D;
         var paths = new List<(int start, List<int> curves, int exit, float length)>();
+        bool Follow(int c) => small ? c >= 0 && c < d.NavCurves.Count : view.Valid(c);
         void Walk(List<int> path)
         {
             if (paths.Count > 4096 || path.Count > 48) return;
             int last = path[^1];
-            if (exitOf.TryGetValue(last, out var k)) {if (k != kIn) paths.Add((path[0], path, k, path.Sum(c => d.NavCurves[c].Length)));return;}
-            foreach (var next in d.NavCurves[last].NextLines.Where(view.Valid).Distinct()) if (!path.Contains(next)) Walk([..path, next]);
+            if (exitOf.TryGetValue(last, out var k)) {if (k != kIn || uturn) paths.Add((path[0], path, k, path.Sum(c => d.NavCurves[c].Length)));return;}
+            foreach (var next in d.NavCurves[last].NextLines.Where(Follow).Distinct()) if (!path.Contains(next)) Walk([..path, next]);
         }
         foreach (var c in inputs) Walk([c]);
         return paths;
     }
-    public static Dictionary<int, int> ExitOf(PrefabView view)
+    public static Dictionary<int, int> ExitOf(PrefabView view, bool small = false)
     {
         var exitOf = new Dictionary<int, int>();
-        for (int k = 0; k < view.N; ++k) foreach (var c in view.D.Nodes[k].OutputLines.Where(view.Valid)) exitOf.TryAdd(c, k);
+        for (int k = 0; k < view.N; ++k) foreach (var c in view.D.Nodes[k].OutputLines.Where(c => small ? c >= 0 && c < view.D.NavCurves.Count : view.Valid(c))) exitOf.TryAdd(c, k);
         return exitOf;
+    }
+    // The paths the walker may take to a route exit no ordinary path of start reaches (P1-7): back to
+    // the entry node (the route turns back through a roundabout), else with small-vehicle-only curves
+    // (the game's GPS routes the player's truck along them, e.g. a left turn drawn for cars only).
+    // Fewest small-vehicle curves first. Empty when none reaches it either.
+    public static List<(int start, List<int> curves, int exit, float length)> RouteFallback(PrefabView view, int start, int kIn, int routeExit)
+    {
+        var paths = Paths(view, [start], kIn, ExitOf(view), uturn: routeExit == kIn).Where(p => p.exit == routeExit).ToList();
+        if (paths.Count == 0) paths = Paths(view, [start], kIn, ExitOf(view, small: true), uturn: routeExit == kIn, small: true).Where(p => p.exit == routeExit).ToList();
+        return paths.OrderBy(p => p.curves.Count(c => !view.Valid(c))).ToList();
     }
     int[] Inputs(PrefabView view, int k) => view.D.Nodes[k].InputLines.Where(view.Valid).Distinct().ToArray();
 
@@ -271,7 +285,8 @@ sealed class LaneGraph(World world, bool routed)
                 kIn = Enumerable.Range(0, view.N).FirstOrDefault(k => Paths(view, Inputs(view, k), k, exitOf).Any(p => p.curves.Contains(s.StartCurve)), -1);
             }
             var part = Part(prefab, view, exitOf);
-            var fromEntry = kIn >= 0 ? Paths(view, Inputs(view, kIn), kIn, exitOf) : Paths(view, [s.StartCurve], -1, exitOf);
+            // A route item back out by its entry node (a turn back through a roundabout, P1-7) takes those paths.
+            var fromEntry = kIn >= 0 ? Paths(view, Inputs(view, kIn), kIn, exitOf, uturn: kOut == kIn) : Paths(view, [s.StartCurve], -1, exitOf);
             var onRoute = fromEntry.Where(p => p.exit == kOut).ToList();
             if (onRoute.Count == 0) throw new InvalidOperationException($"prefab {prefab.Uid:x}: no curves from node {s.Entry:x} to {s.Exit:x}");
             foreach (var p in fromEntry) Include(part, p, kIn, onRoute: p.exit == kOut);
@@ -649,6 +664,19 @@ sealed class LaneGraph(World world, bool routed)
                 w.WriteBoolean("small_vehicles_only", false);
                 w.WriteNumber("length_m", R(len));
                 if (l.Curveless) w.WriteBoolean("curveless", true);
+                // Added field (P1-7): a wall the game puts across this lane for the player only (AI traffic
+                // drives through; PlayerLimiters.cs): where (2D arc length from the lane start, as the
+                // semaphores' s), its scheme name and uid. The links stay: AI traffic uses the lane.
+                if (world.Limiters.FirstCrossing(l.Points) is {} wall)
+                {
+                    double s = 0;
+                    for (int i = 1; i <= wall.Index; ++i) s += Vector2.Distance(Lane.Flat(l.Points[i - 1]), Lane.Flat(l.Points[i]));
+                    s += wall.T * Vector2.Distance(Lane.Flat(l.Points[wall.Index]), Lane.Flat(l.Points[wall.Index + 1]));
+                    w.WriteStartObject("player_blocked");
+                    w.WriteNumber("s", R(s));w.WriteString("scheme", wall.Scheme);w.WriteString("wall", Hex(wall.Uid));
+                    w.WriteEndObject();
+                    ++PlayerBlocked;
+                }
                 w.WriteStartArray("points");
                 foreach (var p in l.Points) {w.WriteStartArray();w.WriteNumberValue(R(p.X));w.WriteNumberValue(R(-p.Z));w.WriteNumberValue(R(p.Y));w.WriteEndArray();}
                 w.WriteEndArray();

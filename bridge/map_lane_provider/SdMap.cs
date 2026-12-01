@@ -42,7 +42,7 @@ record SdPlace(string Name, string City, ulong Prefab, float X, float Y);
 
 sealed class SdMap
 {
-    public const int Format = 6;              // bump when the builder changes what it stores (5: SdEdge.Barrier, resolved semaphore types; 6: prefab outputs and the entry curves' reach)
+    public const int Format = 7;              // bump when the builder changes what it stores (5: SdEdge.Barrier, resolved semaphore types; 6: prefab outputs and the entry curves' reach; 7: Closed)
     // Route cost of a semaphore on a prefab path (s, hand-chosen like the turn penalties). A
     // traffic light: the expected wait. A toll gate (BarrierAutomatic, BarrierManualTimed): the
     // truck stops at the booth every time; 20 s is the stop and restart from junction speed plus
@@ -52,7 +52,11 @@ sealed class SdMap
     public const float LightPenalty = 10, StopBarrierPenalty = 20;
     public static float BarrierPenalty(SemaphoreType type) => type is SemaphoreType.BarrierAutomatic or SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierGas ? StopBarrierPenalty : 0;
     public const int KindRoad = 0, KindPrefab = 1, KindOther = 2;
-    public const int Reversed = 1, TrafficLight = 2, GpsAvoid = 4, Curveless = 8, Hidden = 16, NoLanes = 32;
+    public const int Reversed = 1, TrafficLight = 2, GpsAvoid = 4, Curveless = 8, Hidden = 16, NoLanes = 32, Closed = 64;
+    // A road direction whose every lane, or a prefab pass whose every path (and the lane it leads into for
+    // 15 m), crosses a wall the game puts there for the player only (PlayerLimiters.cs, P1-7): this much
+    // more cost, so a route takes it only when nothing else gets there (the game's GPS does not route there).
+    public const float ClosedPenalty = 3600;
     // Roads without AI lanes (depot and yard access): both directions on the reference line.
     public const float NoLaneSpeed = 20 / 3.6f;
     public const int ReachesAny = 1, ReachesExit = 2;
@@ -181,7 +185,16 @@ sealed class SdMap
         }
         static float Length(IReadOnlyList<Vector3> p) {float s = 0;for (int i = 1; i < p.Count; ++i) s += Vector2.Distance(Lane.Flat(p[i - 1]), Lane.Flat(p[i]));return s;}
         var laneKm = new Dictionary<string, double>();
-        int roads = 0, unsupported = 0, avoid = 0, city = 0, laneless = 0;
+        int roads = 0, unsupported = 0, avoid = 0, city = 0, laneless = 0, closedRoads = 0, closedPasses = 0;
+        // Walls the game puts there for the player only (P1-7): a road direction is closed when all its
+        // lanes cross one (3 m samples), a prefab pass when all its paths do (PlayerLimiters.After past the exit).
+        var walls = world.Limiters;
+        log($"sdmap: {walls.Count} player limiter walls in {walls.Ms} ms");
+        bool RoadClosed(Road road, LaneGeometry g, int[] lanes, bool increasing)
+        {
+            int n = Math.Max(1, (int)Math.Ceiling(road.Length / 3));
+            return lanes.All(l => walls.FirstCrossing(Enumerable.Range(0, n + 1).Select(i => Lane.Point(road, increasing ? (float)i / n : 1 - (float)i / n, g.Centers[l])).ToList()) is not null);
+        }
         // City areas: rectangles from the item's node over its width (X) and height (Z), as map viewers draw them.
         var areas = source.MapItems.Values.OfType<CityArea>().Where(c => c.Node is not null && c.Width > 0 && c.Height > 0).Select(c => (x: c.Node.Position.X, z: c.Node.Position.Z, w: c.Width, h: c.Height)).ToList();
         // Roads: one edge per travel direction with drivable lanes; the polyline follows the centre
@@ -222,10 +235,12 @@ sealed class SdMap
                 foreach (float t in new[] {increasing ? 0f : 1f, increasing ? 1f : 0f})
                 foreach (var l in lanes) {var p = Lane.Point(road, t, g.Centers[l]);lanePoints.Add(p.X);lanePoints.Add(-p.Z);}
                 float length = Length(line);
-                int flags = (increasing ? 0 : Reversed) | (road.GpsAvoid ? GpsAvoid : 0) | (road.ShowInUiMap ? 0 : Hidden);
+                bool closed = RoadClosed(road, g, lanes, increasing);
+                int flags = (increasing ? 0 : Reversed) | (road.GpsAvoid ? GpsAvoid : 0) | (road.ShowInUiMap ? 0 : Hidden) | (closed ? Closed : 0);
                 if (road.GpsAvoid) ++avoid;
+                if (closed) ++closedRoads;
                 // The game's navigation avoids these (service and yard roads, closures): 3x the time.
-                float cost = length / speed * (road.GpsAvoid ? 3 : 1);
+                float cost = length / speed * (road.GpsAvoid ? 3 : 1) + (closed ? ClosedPenalty : 0);
                 var tangent0 = line[1] - line[0];var tangent1 = line[^1] - line[^2];
                 edges.Add(new SdEdge {Item = item, From = increasing ? a : b, To = increasing ? b : a, Length = length, Cost = cost, Speed = speed,
                     Turn = (float)SignedTurn(Lane.Flat(tangent0), Lane.Flat(tangent1)), Geom = Polyline(line), GeomCount = line.Count, Lanes = lanes.Length, LanePoints = lp, Flags = flags});
@@ -356,14 +371,21 @@ sealed class SdMap
                     double penalty = Math.Abs(turn) > 150 ? 60 : signed > 45 ? 8 : signed < -45 ? 3 : 0;
                     if (light) penalty += LightPenalty;
                     penalty += BarrierPenalty(barrier);
+                    bool closed = group.All(p =>
+                    {
+                        var path = PlayerLimiters.PathLine(view, p.curves);
+                        return walls.FirstCrossing([..path, ..PlayerLimiters.After(world, prefab, view, group.Key, path[^1], view.Direction(p.curves[^1], 1))]) is not null;
+                    });
+                    if (closed) {penalty += ClosedPenalty;++closedPasses;}
                     edges.Add(new SdEdge {Item = item, From = NodeOf(inNode), To = NodeOf(outNode), Length = length, Cost = (float)(length / speed + penalty), Speed = speed, Turn = (float)turn,
                         Geom = Polyline(line), GeomCount = line.Count, Inputs = firstInput, InputCount = entry.Length, Curves = firstCurve, CurveCount = curves.Count - firstCurve,
-                        Flags = light ? TrafficLight : 0, Barrier = (int)barrier, Outputs = firstOutput, OutputCount = leaving.Count});
+                        Flags = (light ? TrafficLight : 0) | (closed ? Closed : 0), Barrier = (int)barrier, Outputs = firstOutput, OutputCount = leaving.Count});
                 }
             }
         }
         log($"sdmap: {prefabs} prefabs ({curveless} curveless crossings, {ferries} ferry prefabs skipped, {noDescriptor} without descriptor) in {watch.ElapsedMilliseconds} ms");
         log($"sdmap: prefab edges with a traffic light {lights}, with a barrier {string.Join(", ", barriers.OrderBy(x => x.Key).Select(x => $"{x.Key} {x.Value}"))}; {unresolved} curves with an unresolved profile slot");
+        log($"sdmap: closed to the player: {closedRoads} road directions, {closedPasses} prefab passes");
         // Which item each node joins, for chaining edges.
         for (int i = 0; i < nodes.Count; ++i)
         {

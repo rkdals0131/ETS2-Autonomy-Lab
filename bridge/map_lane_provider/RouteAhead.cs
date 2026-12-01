@@ -126,19 +126,25 @@ sealed class RouteAhead(World world)
             int kIn = view.Ppd(at), routeExit = view.Ppd(to);
             var inputs = view.D.Nodes[kIn].InputLines.Where(view.Valid).Distinct().ToArray();
             var paths = LaneGraph.Paths(view, inputs, kIn, LaneGraph.ExitOf(view));
+            // The walker's fallback (P1-7): an entry curve no ordinary path takes to the route's exit
+            // goes back to the entry node, or along small-vehicle-only curves.
+            foreach (int start in inputs)
+                if (!paths.Any(x => x.start == start && x.exit == routeExit)) paths.AddRange(LaneGraph.RouteFallback(view, start, kIn, routeExit));
             if (paths.Count > 0) c = new(view, inputs, paths, paths.Select(x => x.start).ToHashSet(), routeExit, routeNode, ExitOffsets(view, paths, routeExit));
         }
         return crossings[key] = c;
     }
     // LaneWalker.CrossPrefab's exit ranks: the left offsets of the curves leaving exit k across the
-    // direction of the first path (walker order) to it; none when no path reaches it.
+    // direction of the first path (walker order) to it; none when no path reaches it. A small-vehicle
+    // curve counts where a path (the walker's fallback) ends on it.
     public static Dictionary<int, double> ExitOffsets(PrefabView view, List<(int start, List<int> curves, int exit, float length)> paths, int k)
     {
         if (paths.FindIndex(x => x.exit == k) is int first and >= 0)
         {
             var dir = view.Direction(paths[first].curves[^1], 1);
             var o = Lane.Flat(view.ToWorld(view.D.Nodes[k].Position));
-            return view.D.Nodes[k].OutputLines.Where(view.Valid).Distinct().ToDictionary(c => c, c => Left(Lane.Flat(view.Point(c, 1)), o, dir));
+            var ends = paths.Where(x => x.exit == k).Select(x => x.curves[^1]).ToHashSet();
+            return view.D.Nodes[k].OutputLines.Where(c => view.Valid(c) || ends.Contains(c)).Distinct().ToDictionary(c => c, c => Left(Lane.Flat(view.Point(c, 1)), o, dir));
         }
         return new();
     }
