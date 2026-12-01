@@ -1,0 +1,7 @@
+<Project>
+  <!-- Build output outside the repository (no bin/ or obj/ next to the source). -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(TEMP)\ets2_job_target\company_spots\obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(TEMP)\ets2_job_target\company_spots\bin\</BaseOutputPath>
+  </PropertyGroup>
+</Project>
