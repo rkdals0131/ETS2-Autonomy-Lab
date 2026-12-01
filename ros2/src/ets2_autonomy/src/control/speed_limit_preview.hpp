@@ -56,10 +56,22 @@ inline std::vector<SpeedLimitEvent> speed_limit_events(const nlohmann::json& eve
     return out;
 }
 
+// The map's limit at provider arc length s on the lane the events are of: the last event at or before s,
+// else start_limit (the lane file's top-level speed_limit_mps, the limit at its first point; NaN unknown).
+// 0: no limit. The autopilot's limit where the game gives none (autopilot.hpp).
+inline double map_limit_at(const std::vector<SpeedLimitEvent>& events,double start_limit,double s) {
+    double limit=start_limit;
+    if(!std::isfinite(s)) return limit;
+    for(const auto& e:events) {if(e.s>s) break;limit=e.limit_mps;}
+    return limit;
+}
+
 struct LimitPreviewSettings {
     double deceleration_mps2=.45;
     double sdk_lead_m=2,hold_m=5;
-    double tolerance=.09,margin_mps=.3;       // drive_speed's speed_limit_tolerance, speed_limit_margin_mps
+    // drive_speed's speed_limit_tolerance, speed_limit_margin_mps. The autopilot's rule l (1 + p / 100) +
+    // k / 3.6 (autopilot.hpp) is the same form: tolerance p / 100 and margin -k / 3.6.
+    double tolerance=.09,margin_mps=.3;
 };
 // The speed drive_speed keeps under the limit limit_mps (its tolerance and margin), at least 0.
 inline double limit_target(double limit_mps,const LimitPreviewSettings& s) {return std::max(0.0,limit_mps*(1+s.tolerance)-s.margin_mps);}
@@ -112,20 +124,25 @@ public:
                 std::ifstream input(file);
                 if(input) {
                     const auto data=nlohmann::json::parse(input);
-                    Version v{file,time,size,data.value("path_id",0LL),speed_limit_events(data.value("events",nlohmann::json::array()))};
+                    const auto start=data.find("speed_limit_mps");
+                    const double start_limit=start!=data.end() && start->is_number() && std::isfinite(start->get<double>()) && start->get<double>()>=0?start->get<double>():NAN;
+                    Version v{file,time,size,data.value("path_id",0LL),speed_limit_events(data.value("events",nlohmann::json::array())),start_limit};
                     ++parses_;
                     if(!error) version_=v;          // a file whose time or size is unknown is parsed again next time
-                    if(v.path_id==path_id) {kept_path_=path_id;kept_=std::move(v.events);kept_valid_=true;}
+                    if(v.path_id==path_id) {kept_path_=path_id;kept_=std::move(v.events);kept_start_=v.start_limit;kept_valid_=true;}
                 }
             } catch(const std::exception&) {}      // a file being replaced: the last events stay
-        } else if(version_->path_id==path_id) {kept_path_=path_id;kept_=version_->events;kept_valid_=true;}
+        } else if(version_->path_id==path_id) {kept_path_=path_id;kept_=version_->events;kept_start_=version_->start_limit;kept_valid_=true;}
         return kept_valid_ && kept_path_==path_id?kept_:none_;
     }
+    // The lane file's top-level speed_limit_mps (the limit at its first point) of the last events() for
+    // path_id; NaN unknown (none read for that path, or null in the file).
+    double start_limit(long long path_id) const {return kept_valid_ && kept_path_==path_id?kept_start_:NAN;}
     size_t parses() const {return parses_;}
 private:
-    struct Version {std::string file;std::filesystem::file_time_type time;std::uintmax_t size;long long path_id;std::vector<SpeedLimitEvent> events;};
+    struct Version {std::string file;std::filesystem::file_time_type time;std::uintmax_t size;long long path_id;std::vector<SpeedLimitEvent> events;double start_limit;};
     std::optional<Version> version_;
-    long long kept_path_=0;std::vector<SpeedLimitEvent> kept_;bool kept_valid_=false;
+    long long kept_path_=0;std::vector<SpeedLimitEvent> kept_;double kept_start_=NAN;bool kept_valid_=false;
     const std::vector<SpeedLimitEvent> none_;
     size_t parses_=0;
 };

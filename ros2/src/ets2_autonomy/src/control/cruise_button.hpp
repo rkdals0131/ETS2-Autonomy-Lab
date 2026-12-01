@@ -11,6 +11,10 @@
 //   without ACC (ACC disabled, LCC alone) it engages ACC again (a new session).
 // - The cruise speed unknown (NaN: paused, or no powertrain state for 1 s) is neither an off nor
 //   an on edge; the caller does not call update() then.
+// - Autopilot mode (autopilot.hpp, P1-15) engages on the pad's LB+RT, which the game also takes as its
+//   cruise control button while the truck moves: the session may start before the game's cruise comes
+//   on. A cruise that comes on before own_until (1 s after the arm) is the engaging press's own: it is
+//   cancelled the same way, without ending the session. Cruise mode: own_until is the arm (none).
 #include <algorithm>
 #include <chrono>
 
@@ -19,8 +23,9 @@ struct CruiseButton {
     bool cancel_pending;        // the game's cruise is on and the session brakes until it cancels
     bool toggle_off=false;      // a press during the session: off once cancelled
     bool seen_off=false;        // the game's cruise was off since the last press
-    Clock::time_point cancel_until;
-    CruiseButton(bool cruise_engage,Clock::time_point started):cancel_pending(cruise_engage),cancel_until(started+std::chrono::seconds(3)) {}
+    Clock::time_point cancel_until,own_until;
+    CruiseButton(bool cruise_engage,Clock::time_point started,Clock::time_point own=Clock::time_point::min())
+        :cancel_pending(cruise_engage),cancel_until(started+std::chrono::seconds(3)),own_until(std::max(own,started)) {}
 
     enum class Event {None,Off,Reengage,NotCancelled};
     // cruise: the game's cruise speed (0 off, not NaN); acc: ACC enabled this frame; throttle: the
@@ -32,7 +37,7 @@ struct CruiseButton {
             if(cancel_pending) {cancel_pending=false;if(toggle_off) return Event::Off;}
         } else if(!cancel_pending && seen_off) {
             if(!acc) return Event::Reengage;
-            cancel_pending=toggle_off=true;cancel_until=now+3s;seen_off=false;
+            cancel_pending=true;toggle_off=now>=own_until;cancel_until=now+3s;seen_off=false;
         }
         if(cancel_pending && cruise>0) {
             if(throttle>0) cancel_until=std::max(cancel_until,now+1s);

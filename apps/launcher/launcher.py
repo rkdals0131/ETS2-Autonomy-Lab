@@ -1,4 +1,5 @@
-"""Windows control window for one owned relay, Foxglove server, cruise-button assistance and recorder.
+"""Windows control window for one owned relay, Foxglove server, the driving assistance (autopilot or
+cruise button) and recorder.
 
 Run inside the pixi environment (`pixi run launcher`): every child inherits the
 activated ROS 2 environment and the shared DDS profile.
@@ -8,6 +9,7 @@ import ctypes as C
 from ctypes import wintypes as W
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -42,6 +44,18 @@ STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 
 # A separate trial switch (off by default): drive_speed's wide junction turns (junction_paths), a path
 # swung out into the junction's free space so the trailer stays off the inner corner.
 JUNCTION_PATHS_NAME = "교차로에서 크게 돌기(시험)"
+# How the assistance engages (drive_speed's engage, P1-15): "autopilot", the default since 2026-12-01 (the
+# pad's LB+RT, read by drive_speed through XInput, engages also at a standstill: engine, parking brake off,
+# drive; the truck drives to the game's GPS destination at the road's limit plus the offset and parks
+# there; without a destination it follows the lane), or "cruise" (the game's cruise control button at its
+# speed, as before). A change restarts drive_speed while nothing is armed.
+ENGAGE_NAMES = {"autopilot": "목적지 자율주행(정지에서도 켬)", "cruise": "크루즈 속도로 ACC·LCC(기존)"}
+DEFAULT_ENGAGE = "autopilot"
+# The autopilot's target over the road's limit: percent (the default, +10 %: the user's choice, 2026-12-01)
+# or km/h, with drive_speed's ranges (parameters.hpp). drive_speed takes both (speed_offset_percent,
+# speed_offset_kmh, doubles), the one not chosen 0; a change is set on the running node.
+OFFSET_UNITS = {"percent": ("%", 50.0), "kmh": ("km/h", 30.0)}
+DEFAULT_OFFSET = {"percent": 10.0, "kmh": 10.0}
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
@@ -166,13 +180,66 @@ def remove_stale_shm(directory):
     return removed, size
 
 
+def clean_offset(unit, value):
+    """The autopilot's offset as drive_speed takes it: a known unit (else percent) and a finite number in
+    its range (clamped; not a number: that unit's default), to 0.1."""
+    unit = unit if unit in OFFSET_UNITS else "percent"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = math.nan
+    if isinstance(value, bool) or not math.isfinite(number):
+        number = DEFAULT_OFFSET[unit]
+    return unit, round(min(max(number, 0.0), OFFSET_UNITS[unit][1]), 1)
+
+
+def engage_of(choices):
+    """The engage mode of the choices: autopilot unless cruise is chosen."""
+    return choices.get("engage") if choices.get("engage") in ENGAGE_NAMES else DEFAULT_ENGAGE
+
+
+def offset_parameters(choices):
+    """drive_speed's speed_offset_percent and speed_offset_kmh for the choices (the one not chosen 0), as
+    `ros2 param` values (doubles: "10.0", an integer would be refused)."""
+    unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", DEFAULT_OFFSET.get(choices.get("offset_unit"), 10.0)))
+    return [("speed_offset_percent", f"{value if unit == 'percent' else 0.0:.1f}"),
+            ("speed_offset_kmh", f"{value if unit == 'kmh' else 0.0:.1f}")]
+
+
+def describe_drive_choices(choices):
+    """One Korean phrase for the log: the engage mode and, for the autopilot, its target."""
+    engage = engage_of(choices)
+    if engage != "autopilot":
+        return ENGAGE_NAMES[engage]
+    unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", 10.0))
+    return f"{ENGAGE_NAMES[engage]}, 목표 제한속도 +{value:g}{OFFSET_UNITS[unit][0]}"
+
+
+def route_destination(route_path):
+    """Whether the game has a GPS destination, from the provider's route file (<follow output stem>.route.json):
+    True with a polyline of at least two points, False for "unavailable" (no destination), None without a
+    readable file (drive_speed's autopilot.hpp reads it the same way)."""
+    try:
+        data = json.loads(Path(route_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if "unavailable" in data:
+        return False
+    polyline = data.get("polyline")
+    return isinstance(polyline, list) and len(polyline) >= 2
+
+
 def load_assist_choices(path=None):
     """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, junction
     yields, destination, with turn signals at junctions, the toll booth's payment, the speed limit
     preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
-    shadow, command) and the wide junction turns trial. Off without a readable file; a value of the
-    wrong kind is off."""
-    choices = {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False}
+    shadow, command), the wide junction turns trial, the engage mode (autopilot, cruise) and the
+    autopilot's offset (unit and value). Off (the autopilot at +10 %) without a readable file; a value of
+    the wrong kind is the default."""
+    choices = {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False,
+               "engage": DEFAULT_ENGAGE, "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"]}
     try:
         data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
         if isinstance(data, dict):
@@ -181,6 +248,13 @@ def load_assist_choices(path=None):
                     choices[name] = data[name]
             if data.get("policy") in POLICY_NAMES:
                 choices["policy"] = data["policy"]
+            if data.get("engage") in ENGAGE_NAMES:
+                choices["engage"] = data["engage"]
+            if data.get("offset_unit") in OFFSET_UNITS:
+                choices["offset_unit"] = data["offset_unit"]
+                choices["offset_value"] = DEFAULT_OFFSET[data["offset_unit"]]
+            if "offset_value" in data:
+                choices["offset_unit"], choices["offset_value"] = clean_offset(choices["offset_unit"], data["offset_value"])
     except (OSError, ValueError):
         pass
     return choices
@@ -192,8 +266,10 @@ def save_assist_choices(choices, path=None):
         path = Path(path or CHOICES)
         temporary = path.with_name(path.name + ".tmp")
         policy = choices.get("policy") if choices.get("policy") in POLICY_NAMES else "off"
+        unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", DEFAULT_OFFSET.get(choices.get("offset_unit"), 10.0)))
         temporary.write_text(json.dumps({"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto")),
-                                         "policy": policy, "junction_paths": bool(choices.get("junction_paths"))}),
+                                         "policy": policy, "junction_paths": bool(choices.get("junction_paths")),
+                                         "engage": engage_of(choices), "offset_unit": unit, "offset_value": value}),
                              encoding="utf-8")
         os.replace(temporary, path)
         return ""
@@ -205,9 +281,11 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
     """The planner's command line: the lane file, commanding the turn signal, and the switches
     (stops: signals, barriers, destination stops, junction yield stops, stop signs, the turn signals
     at junctions and the manual toll booth's payment on, and the yield timing with drive_speed's
-    junction speed cap, which the same switch turns on there; overtake_auto: overtake_policy auto,
-    which also changes back to the right lane by itself; policy shadow or command with the model
-    file, only when that file exists)."""
+    junction speed cap, which the same switch turns on there; without it the autopilot still gets the
+    destination stop, where it parks and hands over: when the choices say engage autopilot, as the
+    launcher's always do (load_assist_choices), not for a caller that gives the switches alone such as
+    apps/replay; overtake_auto: overtake_policy auto, which also changes back to the right lane by itself;
+    policy shadow or command with the model file, only when that file exists)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
@@ -216,6 +294,8 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
         command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
                     "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",
                     "-p", "stop_signs:=true", "-p", "yield_junction_speed_cap:=true"]
+    elif choices.get("engage") == "autopilot":
+        command += ["-p", "destination_stop:=true"]
     if choices.get("overtake_auto"):
         command += ["-p", "overtake_policy:=auto"]
     model = Path(policy_model or POLICY_MODEL)
@@ -225,19 +305,24 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
 
 
 def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
-    """drive_speed's command line for the resident assistance: armed, waiting for the game's cruise
-    control button, both axes, the provider's follow file, the disengage log; with the stop switch the
-    speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its sign;
-    drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
+    """drive_speed's command line for the resident assistance: armed, waiting for its engage input (the
+    autopilot: the pad's LB+RT or the game's cruise control button; cruise: the game's cruise control
+    button), both axes, the provider's follow file, the disengage log, the autopilot's offset; with the stop
+    switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its
+    sign; drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
     slower through junction turns); with the trial switch the wide junction turns (junction_paths)."""
+    engage = engage_of(choices)
     command = ["ros2", "run", "ets2_autonomy", "drive_speed"]
     if stop_event:
         command += ["--stop-event", stop_event]
-    command += ["--ros-args", "-p", "arm:=true", "-p", "engage:=cruise", "-p", "path_file:=" + str(path_file),
+    command += ["--ros-args", "-p", "arm:=true", "-p", "engage:=" + engage, "-p", "path_file:=" + str(path_file),
                 "-p", "acc_enabled:=true", "-p", "lcc_enabled:=true"]
     if event_log:
         # Why each engagement ended, with the last 10 s, without a recording.
         command += ["-p", "event_log:=" + str(event_log)]
+    if engage == "autopilot":
+        for name, value in offset_parameters(choices):
+            command += ["-p", f"{name}:={value}"]
     if choices.get("stops"):
         command += ["-p", "limit_preview:=true", "-p", "junction_speed_cap:=true"]
     if choices.get("junction_paths"):
@@ -383,7 +468,7 @@ class Controller:
             self.logs.append(f"Fast DDS: 남은 공유 메모리 파일 {files}개({size / 2**20:.0f} MiB)를 지웠습니다.")
         self.state ={"phase": "stopped", "message": "중지됨", "game": "확인 중", "relay": {}, "foxglove": False,
                       "sensors": {"camera": False, "lidar": False}, "assist": "off", "assist_note": "", "log_dir": "",
-                      "recording": {"phase": "idle"}, "recording_error": ""}
+                      "recording": {"phase": "idle"}, "recording_error": "", "destination": None}
         self.relay = self.foxglove = self.drive = self.follow = self.sensor_change = self.job = self.hud = self.planner = self.occupancy = None
         self.map_files = None
         self.relay_stop = self.drive_stop_event = self.planner_stop_event = None
@@ -403,6 +488,9 @@ class Controller:
         # the value in flight, tries so far, when to send next, the process sending it and its output;
         # pid -> (node, name).
         self.param_wanted, self.param_pids = {}, {}
+        # The engage mode changed while drive_speed was armed: it restarts with the new mode once released.
+        self.drive_restart = False
+        self.last_route = 0.0  # the provider's route file read for the status (every 2 s)
         self.layout = None
         self.last_layout = self.last_listen = 0.0
         self.listening = False
@@ -545,8 +633,10 @@ class Controller:
         self.follow = None
 
     def _drive_cruise(self):
-        """Resident assistance: the map provider follows the truck and drive_speed waits for the
-        game's cruise control button (LB+RT), which engages at the cruise speed and disengages."""
+        """Resident assistance: the map provider follows the truck and drive_speed waits for its engage
+        input: the autopilot (the default) on the pad's LB+RT, also at a standstill, at the road's limit
+        plus the offset to the GPS destination; cruise mode on the game's cruise control button at its
+        speed. The same input disengages."""
         dotnet = PROJECT_ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
         provider = BRIDGE_ROOT / "build" / "map_lane_provider" / "Release" / "net10.0" / "map_lane_provider.dll"
         if not dotnet.is_file() or not provider.is_file():
@@ -587,6 +677,61 @@ class Controller:
         self.map_files = self.spawn(map_files_command(output), "map")
         self.update(assist="standby")
 
+    def _restart_drive(self):
+        """drive_speed again with the choices (a new engage mode), the provider and the others left running."""
+        self._release_drive()
+        self.drive_restart = False
+        self.drive_stop_event = StopEvent("drive")
+        events = self.session_log.directory / "disengage.jsonl" if self.session_log else None
+        self.drive = self.spawn(drive_speed_command(self.planner_path, self.assist_choices, self.drive_stop_event.name, events), "drive")
+        self.update(assist="standby")
+
+    def _drive_armed(self):
+        """Whether the relay's last fresh report shows drive_speed's axes armed (unknown: armed)."""
+        relay, age = self.snapshot()["relay"], time.monotonic() - self.last_relay
+        mask, _ = observed_drive(relay, age)
+        return bool(mask) or not (relay and age < 2)
+
+    def _restart_drive_if_released(self):
+        """A new engage mode chosen while armed: drive_speed restarts with it once the relay reports it released."""
+        if self.drive_restart and self.drive and self.drive.poll() is None and not self._drive_armed():
+            self._restart_drive()
+            self.log("주행 방식: 주행 보조가 해제돼 주행 노드를 새 방식으로 다시 띄웠습니다.")
+
+    def _apply_drive_choices(self, engage, offset_unit, offset_value):
+        """The engage mode and the autopilot's offset: remembered for the next launcher run. While the
+        assistance runs, a new offset is set on drive_speed (speed_offset_percent, speed_offset_kmh); a new
+        engage mode restarts drive_speed when nothing is armed (else once released, _observe) and the
+        planner (the autopilot's destination stop)."""
+        before = self.assist_choices
+        unit, value = clean_offset(offset_unit, offset_value)
+        engage = engage if engage in ENGAGE_NAMES else DEFAULT_ENGAGE
+        self.assist_choices = {**before, "engage": engage, "offset_unit": unit, "offset_value": value}
+        engage_changed = engage != engage_of(before)
+        offset_changed = offset_parameters(self.assist_choices) != offset_parameters(before)
+        error = save_assist_choices(self.assist_choices)
+        line = f"주행 방식: {describe_drive_choices(self.assist_choices)}."
+        if self.planner_path and self.job:  # the assistance was started
+            if engage_changed:
+                self._stop_planner()
+                self._spawn_planner()
+                if self.drive and self.drive.poll() is None and self._drive_armed():
+                    self.drive_restart = True
+                    line += " 주행 보조가 켜져 있어 해제되면 주행 노드를 새 방식으로 다시 띄웁니다."
+                else:
+                    self._restart_drive()
+                    line += " 주행 노드와 판단 노드를 새 방식으로 다시 띄웠습니다."
+            elif offset_changed and engage == "autopilot":
+                if self.drive and self.drive.poll() is None:
+                    for name, text in offset_parameters(self.assist_choices):
+                        self._want_parameter("/ets2_drive_speed", name, text)
+                    line += " 주행 노드에 목표 속도를 보냈습니다."
+                else:
+                    line += " 주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다."
+        else:
+            line += " 주행 보조가 켜질 때 적용합니다."
+        self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
+
     def _spawn_planner(self):
         if self.planner_stop_event:
             self.planner_stop_event.close()
@@ -620,7 +765,7 @@ class Controller:
         paths_changed = bool(junction_paths) != bool(before.get("junction_paths"))
         planner_changed = (stops_changed or bool(overtake_auto) != bool(before.get("overtake_auto"))
                            or (policy if policy in POLICY_NAMES else "off") != before.get("policy", "off"))
-        self.assist_choices = {"stops": bool(stops), "overtake_auto": bool(overtake_auto),
+        self.assist_choices = {**before, "stops": bool(stops), "overtake_auto": bool(overtake_auto),
                                "policy": policy if policy in POLICY_NAMES else "off", "junction_paths": bool(junction_paths)}
         error = save_assist_choices(self.assist_choices)
         what = describe_assist_choices(self.assist_choices)
@@ -648,10 +793,11 @@ class Controller:
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
 
     def _want_parameter(self, node, name, on):
-        """Set a bool parameter on a running node (drive_speed's switches): one `ros2 param set` at a time
-        per parameter; a newer value waits for the one in flight and is sent after it. A set that fails is
-        sent again PARAM_RETRY_S later, PARAM_TRIES times in all (_param_set_done)."""
-        value = "true" if on else "false"
+        """Set a parameter on a running node (drive_speed's switches: a bool; the autopilot's offset: its
+        text, "10.0"): one `ros2 param set` at a time per parameter; a newer value waits for the one in
+        flight and is sent after it. A set that fails is sent again PARAM_RETRY_S later, PARAM_TRIES times
+        in all (_param_set_done)."""
+        value = ("true" if on else "false") if isinstance(on, bool) else str(on)
         entry = self.param_wanted.get((node, name))
         pid = entry["pid"] if entry else None
         self.param_wanted[(node, name)] = {"value": value, "tries": 0, "due": 0.0, "pid": pid, "sent": entry["sent"] if entry else None,
@@ -771,6 +917,7 @@ class Controller:
             if self.planner_stop_event:
                 self.planner_stop_event.close()
             self.planner_stop_event = self.planner_path = None
+            self.drive_restart = False
             self.relay = self.foxglove = self.follow = self.sensor_change = self.job = self.relay_stop = self.hud = self.planner = self.occupancy = None
             self.map_files = None
             self.param_wanted, self.param_pids = {}, {}  # their processes ended with the job
@@ -782,7 +929,7 @@ class Controller:
         if self.session_log:
             self.session_log.close()
             self.session_log = None
-        self.update(phase="error" if errors else phase, foxglove=False, assist="off",
+        self.update(phase="error" if errors else phase, foxglove=False, assist="off", destination=None,
                     message="; ".join(errors) if errors else message)
 
     def _observe(self):
@@ -843,10 +990,15 @@ class Controller:
             self.follow = None
         if self.drive and self.drive.poll() is not None:
             code = self.drive.returncode
-            self.log(f"drive: 크루즈 버튼 대기 종료 (code={code}). 다시 쓰려면 중지 후 시작해 주세요.")
+            self.log(f"drive: 주행 보조 대기 종료 (code={code}). 다시 쓰려면 중지 후 시작해 주세요.")
             self._release_drive()
             self._stop_follow()
             self.update(assist=f"exited:{code}")
+        self._restart_drive_if_released()
+        # Whether the game has a GPS destination (the provider's route file), for the status, every 2 s.
+        if self.planner_path and now - self.last_route > 2:
+            self.last_route = now
+            self.update(destination=route_destination(self.planner_path.with_name(self.planner_path.stem + ".route.json")))
         self._apply_sensors(now)
         self._send_parameters(now)  # drive_speed's parameters due again after a failed set
         if self.recording:
@@ -920,6 +1072,8 @@ class Controller:
                     elif action == "assist_choices":
                         self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False),
                                                    values.get("policy", "off"), values.get("junction_paths", False))
+                    elif action == "drive_choices":
+                        self._apply_drive_choices(values.get("engage"), values.get("offset_unit"), values.get("offset_value"))
                     elif action in ("record_start", "record_stop"):
                         self._record(action, values.get("profile", "state"))
                 except queue.Empty:
@@ -966,6 +1120,30 @@ def observed_drive(relay, age):
     return (drive.get("axes", 0) if drive.get("armed") else 0), drive.get("reason", "")
 
 
+AUTOPILOT_NOTE = ("시작하면 자율주행 대기까지 켭니다. 게임에서 패드 LB+RT를 누르면 서 있어도 켜집니다(시동, 주차 브레이크 해제, D까지 스스로). "
+                  "게임 GPS 목적지가 있으면 그 경로로 제한속도에 목표만큼 더해 달리고, 목적지에 서면 주차 브레이크를 걸고 넘깁니다. "
+                  "목적지가 없으면 차로만 따라갑니다. LB+RT를 다시 누르거나 브레이크·3초 넘는 조향으로 끕니다. 방향지시등으로 차로를 바꿉니다.")
+CRUISE_NOTE = ("시작하면 크루즈 버튼 대기까지 켭니다. 게임에서 LB+RT로 ACC·LCC를 켜고 다시 누르면 끕니다. "
+               "브레이크나 3초 넘는 조향은 둘 다 끄고, 짧은 조향에는 LCC가 비켜 줍니다. 방향지시등으로 차로를 바꿉니다.")
+
+
+def assist_status(engage, mask, reason, destination, restart_pending=False):
+    """The assistance row while the standby runs: the axes the game reports armed, else what engages it,
+    the game's destination (autopilot) and the last release reason; a new mode waiting for the release."""
+    if mask:
+        text = ("자율주행 중 · " if engage == "autopilot" else "") + f"ACC {'켜짐' if mask & 2 else '꺼짐'} · LCC {'켜짐' if mask & 1 else '꺼짐'}"
+    elif engage == "autopilot":
+        text = "자율주행 대기 중 · 게임에서 패드 LB+RT(서 있어도 됨)"
+        text += {True: " · 목적지 있음", False: " · 목적지 없음(차로만 따라감)"}.get(destination, "")
+    else:
+        text = "크루즈 버튼 대기 중 · 게임에서 LB+RT"
+    if not mask and reason:
+        text += f" · 마지막 해제 {reason}"
+    if restart_pending:
+        text += " · 해제되면 새 방식으로 다시 띄움"
+    return text
+
+
 def settings_summary(config):
     """The rarely changed settings, as the next start will read them."""
     try:
@@ -986,7 +1164,7 @@ def show_window(controller):
     from tkinter import font, ttk
     window = tk.Tk()
     window.title("유로파일럿 런처")
-    window.geometry("780x700")
+    window.geometry("780x760")
     window.minsize(660, 560)
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
         font.nametofont(name).configure(family="Malgun Gothic", size=10)
@@ -1033,14 +1211,50 @@ def show_window(controller):
     row += 1
     sensor_note = value(style="Note.TLabel", wraplength=520, justify="left")
     row += 1
-    assist_note = ("시작하면 크루즈 버튼 대기까지 켭니다. 게임에서 LB+RT로 ACC·LCC를 켜고 다시 누르면 끕니다. "
-                   "브레이크나 3초 넘는 조향은 둘 다 끄고, 짧은 조향에는 LCC가 비켜 줍니다. 방향지시등으로 차로를 바꿉니다.")
-    ttk.Label(frame, text=assist_note, style="Note.TLabel", wraplength=520, justify="left").grid(
-        row=row, column=1, sticky="w", pady=2)
+    # How the assistance engages (drive_speed's engage) and the autopilot's target over the road's limit,
+    # remembered across runs. The note under them says what the pad does in the mode chosen.
+    choices = controller.assist_choices
+    engage = tk.StringVar(value=engage_of(choices))
+    offset_unit = tk.StringVar(value=choices.get("offset_unit", "percent"))
+    offset_value = tk.StringVar(value=f"{choices.get('offset_value', DEFAULT_OFFSET['percent']):g}")
+    key("주행 방식")
+    engage_frame = ttk.Frame(frame)
+    engage_frame.grid(row=row, column=1, sticky="w")
+    drive_sent = [(engage.get(), *clean_offset(offset_unit.get(), offset_value.get()))]
+    def drive_changed(*_):
+        """A choice made: the value cleaned (the unit's range) and sent when it differs from the last sent."""
+        unit, number = clean_offset(offset_unit.get(), offset_value.get())
+        if offset_value.get() != f"{number:g}":
+            offset_value.set(f"{number:g}")
+        offset_spin.config(to=OFFSET_UNITS[unit][1])
+        if (engage.get(), unit, number) != drive_sent[0]:
+            drive_sent[0] = (engage.get(), unit, number)
+            controller.request("drive_choices", engage=engage.get(), offset_unit=unit, offset_value=number)
+    engage_buttons = [ttk.Radiobutton(engage_frame, text=ENGAGE_NAMES[name], value=name, variable=engage, command=drive_changed)
+                      for name in ENGAGE_NAMES]
+    for button in engage_buttons:
+        button.pack(side="left", padx=(0, 12))
+    row += 1
+    key("목표 속도")
+    offset_frame = ttk.Frame(frame)
+    offset_frame.grid(row=row, column=1, sticky="w")
+    ttk.Label(offset_frame, text="제한속도 +").pack(side="left")
+    offset_spin = ttk.Spinbox(offset_frame, from_=0, to=OFFSET_UNITS[offset_unit.get()][1], increment=1, width=5,
+                              textvariable=offset_value, command=drive_changed)
+    offset_spin.pack(side="left", padx=(2, 6))
+    offset_spin.bind("<Return>", drive_changed)
+    offset_spin.bind("<FocusOut>", drive_changed)
+    unit_buttons = [ttk.Radiobutton(offset_frame, text=OFFSET_UNITS[name][0], value=name, variable=offset_unit, command=drive_changed)
+                    for name in OFFSET_UNITS]
+    for button in unit_buttons:
+        button.pack(side="left", padx=(0, 8))
+    offset_note = ttk.Label(offset_frame, style="Note.TLabel")
+    offset_note.pack(side="left", padx=(6, 0))
+    row += 1
+    assist_note = value(style="Note.TLabel", wraplength=520, justify="left")
     row += 1
     # What the assistance decides by itself (planner parameters), remembered across runs; a change
     # while it runs restarts only the planner.
-    choices = controller.assist_choices
     stops, overtake = tk.BooleanVar(value=choices["stops"]), tk.BooleanVar(value=choices["overtake_auto"])
     policy = tk.StringVar(value=choices.get("policy", "off"))
     junction_paths = tk.BooleanVar(value=choices.get("junction_paths", False))
@@ -1178,6 +1392,15 @@ def show_window(controller):
             put(check, state="disabled" if closing or missing else "normal")
         for check in choice_checks:
             put(check, state="disabled" if closing or phase == "stopping" else "normal")
+        mode = engage.get()
+        for button in engage_buttons:
+            put(button, state="disabled" if closing or phase == "stopping" else "normal")
+        offset_on = not closing and phase != "stopping" and mode == "autopilot"
+        put(offset_spin, state="normal" if offset_on else "disabled")
+        for button in unit_buttons:
+            put(button, state="normal" if offset_on else "disabled")
+        put(offset_note, text="" if mode == "autopilot" else "자율주행에서만 씀")
+        put(assist_note, text=AUTOPILOT_NOTE if mode == "autopilot" else CRUISE_NOTE)
         model_found = POLICY_MODEL.is_file()
         for button in policy_buttons:
             put(button, state="disabled" if closing or phase == "stopping" or not model_found else "normal")
@@ -1206,14 +1429,14 @@ def show_window(controller):
         assist = state["assist"]
         mask, reason = observed_drive(relay, time.monotonic() - controller.last_relay)
         if assist == "standby":
-            text = (f"ACC {'켜짐' if mask & 2 else '꺼짐'} · LCC {'켜짐' if mask & 1 else '꺼짐'}" if mask else
-                    "크루즈 버튼 대기 중 · 게임에서 LB+RT" + (f" · 마지막 해제 {reason}" if reason else ""))
+            text = assist_status(engage_of(controller.assist_choices), mask, reason, state.get("destination"), controller.drive_restart)
         elif assist.startswith("exited"):
             text = f"대기 종료됨 (code={assist.split(':')[1]}) · 중지 후 다시 시작해 주세요."
         elif assist == "missing":
             text = "지도 provider가 빌드되지 않아 꺼 두었습니다 · 로그 칸의 빌드 명령을 실행한 뒤 중지 후 다시 시작해 주세요."
         else:
-            text = "브리지가 연결되면 크루즈 버튼 대기를 켭니다." if not idle else "꺼짐"
+            text = ("브리지가 연결되면 " + ("자율주행 대기를" if engage_of(controller.assist_choices) == "autopilot" else "크루즈 버튼 대기를")
+                    + " 켭니다.") if not idle else "꺼짐"
         put(rows["주행 보조"], text=text, style="Error.TLabel" if assist.startswith("exited") or assist == "missing" else
             "Strong.TLabel" if assist == "standby" else "TLabel")
         note = state["assist_note"]

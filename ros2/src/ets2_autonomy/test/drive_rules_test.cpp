@@ -87,3 +87,28 @@ TEST(DrivingParameters,RuntimeChangesKeepTheGeneratedControllersConstants) {
     const auto result=check_driving_parameter_changes({rclcpp::Parameter("steering_rate_limit",.5)},mpc);
     EXPECT_NE(result.reason.find("steering_rate_limit"),std::string::npos);
 }
+
+// Autopilot mode (P1-15): engage:=autopilot is valid; the player's offset (+10 % by default) and the top
+// speed are run-time doubles within their ranges; engage_buttons is a startup option.
+TEST(DrivingParameters,AutopilotModeAndItsSpeedOffset) {
+    DrivingParameters p;
+    EXPECT_DOUBLE_EQ(p.speed_offset_percent,10);EXPECT_DOUBLE_EQ(p.speed_offset_kmh,0);EXPECT_DOUBLE_EQ(p.max_speed_kmh,90);
+    EXPECT_EQ(p.engage_buttons,"LB+RT");
+    for(const char* engage:{"start","cruise","autopilot"}) {p.engage=engage;EXPECT_TRUE(valid_driving_parameters(p))<<engage;}
+    p.engage="pilot";EXPECT_FALSE(valid_driving_parameters(p));
+    const DrivingParameters current;
+    const auto ok=[&](const std::vector<rclcpp::Parameter>& changes) {return check_driving_parameter_changes(changes,current).successful;};
+    EXPECT_TRUE(ok({rclcpp::Parameter("speed_offset_percent",15.0),rclcpp::Parameter("speed_offset_kmh",0.0)}));
+    EXPECT_TRUE(ok({rclcpp::Parameter("speed_offset_percent",0.0),rclcpp::Parameter("speed_offset_kmh",10.0)}));
+    EXPECT_TRUE(ok({rclcpp::Parameter("speed_offset_percent",50.0)}));
+    EXPECT_FALSE(ok({rclcpp::Parameter("speed_offset_percent",51.0)}));
+    EXPECT_FALSE(ok({rclcpp::Parameter("speed_offset_percent",-5.0)}));
+    EXPECT_FALSE(ok({rclcpp::Parameter("speed_offset_kmh",31.0)}));
+    EXPECT_FALSE(ok({rclcpp::Parameter("speed_offset_percent",10)}));    // an integer: the launcher sends 10.0
+    EXPECT_TRUE(ok({rclcpp::Parameter("max_speed_kmh",80.0)}));
+    EXPECT_FALSE(ok({rclcpp::Parameter("max_speed_kmh",0.0)}));
+    EXPECT_FALSE(ok({rclcpp::Parameter("no_limit_speed_kmh",140.0)}));
+    EXPECT_FALSE(ok({rclcpp::Parameter("engage_buttons",std::string("A+B"))}));
+    DrivingParameters next=current;apply_driving_parameter_changes(next,{rclcpp::Parameter("speed_offset_kmh",5.0)});
+    EXPECT_DOUBLE_EQ(next.speed_offset_kmh,5);
+}

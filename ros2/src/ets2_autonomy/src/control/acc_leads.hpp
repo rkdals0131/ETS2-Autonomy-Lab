@@ -42,6 +42,11 @@
 // truck stopped behind it and faster than 1 m/s, or beyond the 8 m creep limit: the ACC's own automatic
 // GO without its 3 s window). Not while a stop point is in force that drive_speed cannot place on its
 // lane (off the lane, no entry for the followed path): that stop still holds the truck.
+// The driver's explicit start (HoldRelease::start, P1-15: drive_speed's autopilot engaged at a
+// standstill, autopilot.hpp): the next HOLD counts as one entered from driving, with the lead the ACC
+// gets then as what the truck stopped for: no lead resumes at once, a stopped vehicle or a stop line
+// within the creep limit resumes once it goes or moves away. Pending until the ACC is in HOLD; dropped
+// once it drives (any mode but OFF and HOLD).
 #include "control/acc_mpc.hpp"
 #include "control/stop_point.hpp"
 #include <algorithm>
@@ -128,9 +133,14 @@ public:
         const char* why="";                            // "lead gone", "lead moving away"
         double gap_stop=NAN;                           // the gap the truck stopped at behind its lead
     };
+    // The header's explicit start.
+    void start() {start_=true;}
+    bool start_pending() const {return start_;}
     Output update(const Input& in) {
         Output out;
-        if(in.mode==AccMpc::Hold && last_mode_!=AccMpc::Hold) {
+        if(start_ && in.mode==AccMpc::Hold) {
+            held_=true;gap_stop_=in.lead?in.gap:NAN;start_=false;
+        } else if(in.mode==AccMpc::Hold && last_mode_!=AccMpc::Hold) {
             // Entered HOLD at the last step from driving (STOP or EMERGENCY at standstill; the others only
             // for a set speed below 0.5 m/s, where the chart ignores resume), with the last frame's lead
             // if any: the stop that made the truck stop may already have gone in that frame (a stop sign's
@@ -138,7 +148,10 @@ public:
             const bool driving=last_mode_==AccMpc::Cruise || last_mode_==AccMpc::Follow || last_mode_==AccMpc::Stop ||
                                last_mode_==AccMpc::Go || last_mode_==AccMpc::Emergency;
             held_=driving;gap_stop_=last_lead_?last_gap_:NAN;
-        } else if(in.mode!=AccMpc::Hold) held_=false;
+        } else if(in.mode!=AccMpc::Hold) {
+            held_=false;
+            if(in.mode!=AccMpc::Off) start_=false;
+        }
         if(held_ && !in.stop_unplaced) {
             // Away: more than go_gap beyond where the truck stopped, and faster than 1 m/s or beyond the creep
             // limit (a vehicle 196 m ahead creeping at 0.8 m/s held the truck: de-start seed 2).
@@ -156,7 +169,7 @@ public:
     bool held() const {return held_;}
 private:
     uint8_t last_mode_=AccMpc::Off;
-    bool last_lead_=false,held_=false;
+    bool last_lead_=false,held_=false,start_=false;
     double last_gap_=NAN,gap_stop_=NAN,resume_until_=-std::numeric_limits<double>::infinity();
 };
 } // namespace acc_leads

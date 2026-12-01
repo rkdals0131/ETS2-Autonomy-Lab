@@ -35,6 +35,8 @@
 #include "control/stop_point.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/junction_turn.hpp"
+#include "control/autopilot.hpp"
+#include "control/pad_trigger.hpp"
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
@@ -109,7 +111,11 @@ int main(int argc,char** argv) {
         }
     });
     const bool cruise_engage=initial.engage=="cruise";
-    // start: the path file is read once now. cruise: it is the provider's follow output, read at
+    // Autopilot mode (control/autopilot.hpp, P1-15): resident like cruise mode; the pad's engage_buttons
+    // (control/pad_trigger.hpp, XInput) engage and disengage, also at a standstill, the game's cruise
+    // control button too while moving. resident: cruise or autopilot mode.
+    const bool pilot_mode=initial.engage=="autopilot",resident=cruise_engage || pilot_mode;
+    // start: the path file is read once now. cruise, autopilot: it is the provider's follow output, read at
     // each engagement (it may not exist yet).
     std::unique_ptr<LanePath> lane;
     int lane_side=0; // cruise mode: the file the lane came from, 0 followed, -1/1 left/right side lane
@@ -124,7 +130,7 @@ int main(int argc,char** argv) {
     junction_turn::SpanSource junction_spans;
     junction_turn::SceneSource scene_source(junction_turn::scene_file(initial.path_file));
     junction_turn::Turns junction_turns;
-    if(!cruise_engage && !initial.path_file.empty()) try {lane=lane_source.load(0);} catch(const std::exception& e) {
+    if(!resident && !initial.path_file.empty()) try {lane=lane_source.load(0);} catch(const std::exception& e) {
         std::cerr<<e.what()<<std::endl;rclcpp::shutdown();return 1;
     }
     if(!initial.arm || !valid_driving_parameters(initial)) {
@@ -132,6 +138,25 @@ int main(int argc,char** argv) {
         std::cerr<<(initial.arm?"Invalid driving parameters":"No driving enabled; start explicitly with -p arm:=true")<<(initial.arm && !conflict.empty()?" ("+conflict+")":"")<<std::endl;
         rclcpp::shutdown();return initial.arm?1:0;
     }
+    // Autopilot: the pad (pad_trigger.hpp), the provider's route file (whether the game has a destination),
+    // and the target speed's settings from the parameters in use (autopilot.hpp).
+    const auto pad_combo=parse_pad_combo(initial.engage_buttons);
+    if(pilot_mode && !pad_combo) {
+        std::cerr<<"engage_buttons: unknown pad combination '"<<initial.engage_buttons<<"' (A B X Y LB RB LT RT BACK START LS RS UP DOWN LEFT RIGHT joined by +)"<<std::endl;
+        rclcpp::shutdown();return 1;
+    }
+    XInputPad pad;PadPress pad_press(pad_combo?*pad_combo:PadCombo{});
+    const std::string route_path=autopilot::route_file(initial.path_file);
+    const auto pilot_settings=[](const DrivingParameters& p) {
+        return autopilot::TargetSettings{p.speed_offset_percent,p.speed_offset_kmh,p.max_speed_kmh,p.no_limit_speed_kmh};
+    };
+    const auto offset_text=[](const DrivingParameters& p) {
+        std::ostringstream text;text<<"the limit";
+        if(p.speed_offset_percent>0) text<<" +"<<p.speed_offset_percent<<" %";
+        if(p.speed_offset_kmh>0) text<<" +"<<p.speed_offset_kmh<<" km/h";
+        text<<", at most "<<p.max_speed_kmh<<" km/h";
+        return text.str();
+    };
     const auto owner=controller_owner("speed");
     // The latest message of every input with its arrival time (frame_inputs.hpp: which are game
     // ground truth, which the game's telemetry); each control frame works on a snapshot of it.
@@ -176,8 +201,8 @@ int main(int argc,char** argv) {
         ++gt_dropped;
         if(const auto now=Clock::now();now-gt_reported>=5s) {std::cerr<<"Dropped outside a session: "<<what<<" ("<<gt_dropped<<" since the last report)"<<std::endl;gt_reported=now;gt_dropped=0;}
     };
-    // GT pose, geometry and traffic: for the lane, and in cruise mode for leads without one.
-    const bool ground_truth=lane || cruise_engage;
+    // GT pose, geometry and traffic: for the lane, and in cruise and autopilot mode for leads without one.
+    const bool ground_truth=lane || resident;
     if(ground_truth) {
         ps=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
             const auto& p=msg->pose.position;const auto& q=msg->pose.orientation;
@@ -357,10 +382,12 @@ int main(int argc,char** argv) {
         if(!axes()) throw std::runtime_error("Enable ACC or LCC explicitly before starting");
         // Cruise mode: the loader also refuses to arm while the driver's LB+RT is still read as
         // throttle activity (LB freezes the throttle value at 0, so the node cannot see it);
-        // the game's cruise keeps the speed meanwhile, so retry for up to 10 s.
-        for(const auto give_up=Clock::now()+10s;;) {
+        // the game's cruise keeps the speed meanwhile, so retry for up to 10 s. Autopilot: the standby
+        // armed once XInput read the combination let go; the loader's own reading may lag: up to 3 s.
+        for(const auto give_up=Clock::now()+(pilot_mode?3s:10s);;) {
             try {control(true);break;} catch(const std::exception&) {
-                if(!cruise_engage || !(cruise_speed(live)>0) || Clock::now()>=give_up || stopped()) throw;
+                const bool again=cruise_engage?cruise_speed(live)>0:pilot_mode;
+                if(!again || Clock::now()>=give_up || stopped()) throw;
             }
             for(const auto until=Clock::now()+100ms;Clock::now()<until;) {rclcpp::spin_some(node);std::this_thread::sleep_for(5ms);}
         }
@@ -372,6 +399,7 @@ int main(int argc,char** argv) {
         if(!stopped() && !confirmed()) throw std::runtime_error("The armed state did not arrive within 1 s");
         std::cout<<"Driving armed; owner="<<owner<<", epoch="<<epoch<<", axes="<<unsigned(axes());
         if(cruise_engage) std::cout<<", set "<<set_speed*3.6<<" km/h. The cruise control button disengages.";
+        else if(pilot_mode) std::cout<<", autopilot at "<<offset_text(*configuration.load())<<". The pad's "<<pad_press.combo().name<<" or the cruise control button disengages.";
         else std::cout<<". Ctrl+C releases control.";
         std::cout<<std::endl;
         auto report=Clock::now(),previous=report;
@@ -388,6 +416,14 @@ int main(int argc,char** argv) {
         // preview slows for.
         std::vector<SpeedLimitEvent> limit_events;Clock::time_point next_limit_read=started;long long limit_events_path=-1;
         double limit_said_s=NAN,limit_said_mps=NAN;
+        // The events of the lane in use, read again after 0.25 s or for a new path (the preview's, and the
+        // autopilot's limit at the truck where the game gives none).
+        const auto read_limit_events=[&](Clock::time_point now) {
+            if(now>=next_limit_read || lane->path_id!=limit_events_path) {
+                next_limit_read=now+250ms;limit_events_path=lane->path_id;
+                limit_events=speed_limits.events(lane_source.file(lane_side),lane->path_id);
+            }
+        };
         // The junction events of the lane in use (read as the limits above), the junction the log last said
         // the cap slows for, and the stop line in force last frame (provider s, NaN none) for the wide turn.
         std::vector<junction_turn::Span> junction_events;Clock::time_point next_junction_read=started;long long junction_events_path=-1;
@@ -406,7 +442,15 @@ int main(int argc,char** argv) {
         // (as the driver's brake does); a later press of the button turns it on again, which
         // reads as the driver's switch: off while ACC runs, re-engage after a brake cancel
         // (cruise_button.hpp).
-        CruiseButton cruise_button(cruise_engage,started);
+        // Autopilot: the game's cruise that comes on within 1 s of the arm is the engaging LB+RT's own.
+        CruiseButton cruise_button(resident,started,pilot_mode?started+1s:started);
+        // Autopilot mode (autopilot.hpp): the start from a standstill (the brake held and the ACC off until
+        // it is done), the ACC's start once LCC steers (at most 10 s), the arrival; the target this frame;
+        // the pad's off press (pad_trigger.hpp; the session ends 0.3 s later unless the same press turned
+        // the game's cruise on, which cruise_button cancels and then ends it); a launch that does not move.
+        autopilot::StartSequence start_sequence;autopilot::Arrival arrival;autopilot::Target pilot{};
+        bool pilot_started=false,no_move_said=false;
+        std::optional<Clock::time_point> pad_off_at,lane_wait_since,no_move_since;
         std::optional<ets2_msgs::msg::DriveCommand> last_command;bool last_steered=false;std::optional<Clock::time_point> stale_since;
         hud::Points mpc_points;
         // The debug record's state across frames (drive_debug.hpp): the followed file's last read (why it
@@ -441,12 +485,20 @@ int main(int argc,char** argv) {
             auto enabled_axes=axes();
             if(!enabled_axes) {std::cout<<"ACC and LCC disabled; releasing control"<<std::endl;return ending(End::Released,"axes_disabled");}
             const bool acc=enabled_axes&2;bool lcc=enabled_axes&1;
-            if(const auto cruise=cruise_speed(frame);cruise_engage && !std::isnan(cruise)) {
+            if(const auto cruise=cruise_speed(frame);resident && !std::isnan(cruise)) {
                 switch(cruise_button.update(cruise,acc,frame.drive->throttle_manual,now)) {
                 case CruiseButton::Event::Off: std::cout<<"Cruise control button: off"<<std::endl;return ending(End::Toggle,"cruise_button_off");
                 case CruiseButton::Event::Reengage: std::cout<<"Cruise control button: ACC again at "<<cruise*3.6<<" km/h"<<std::endl;return ending(End::Reengage,"cruise_button_reengage");
                 case CruiseButton::Event::NotCancelled: throw std::runtime_error("The game's cruise control did not cancel on a brake pulse; it keeps the speed");
                 case CruiseButton::Event::None: break;
+                }
+            }
+            // Autopilot: the pad's combination pressed again is the off switch (0.3 s for the game's cruise,
+            // which the same press turns on while moving: then the cruise button above ends the session).
+            if(pilot_mode) {
+                if(pad_press.update(pad.read(now)) && !pad_off_at) {pad_off_at=now;std::cout<<"Pad "<<pad_press.combo().name<<": off"<<std::endl;}
+                if(pad_off_at && now-*pad_off_at>=300ms && !cruise_button.cancel_pending) {
+                    std::cout<<"Autopilot off by the pad"<<std::endl;return ending(End::Toggle,"pad_button_off");
                 }
             }
             // The driver's steering overrides LCC (the loader passes it alone); LCC resumes 0.5 s
@@ -488,7 +540,7 @@ int main(int argc,char** argv) {
             // When the lane's file moved on to another lane (the provider reset after a lane
             // change), the same lane is taken from the file that has it now, keeping the merge
             // in progress; until then the loaded lane stays.
-            if(cruise_engage && lcc && now>=next_lane_read) {
+            if(resident && lcc && now>=next_lane_read) {
                 next_lane_read=now+250ms;
                 bool moved=!lane;
                 // Why the followed file did not continue the lane (the debug record, and the log once).
@@ -544,7 +596,7 @@ int main(int argc,char** argv) {
             // lane stays one lane over along it (lane_along: the stretch the merge takes).
             std::unique_ptr<LanePath> target;LateralController::Output to{};double target_rear_x=0;LaneMerge planned{};
             // The assistance's turn signal for a junction is no lane change request (lane_change_signal).
-            const auto change=lane_change.update(turn_signals.lane_change_signal(signal),now,cruise_engage && lcc,lcc_state==Lcc::Active && lane && lane_side==0 && was_on_lane,turn_signals.by==2,
+            const auto change=lane_change.update(turn_signals.lane_change_signal(signal),now,resident && lcc,lcc_state==Lcc::Active && lane && lane_side==0 && was_on_lane,turn_signals.by==2,
                 [&](int side) {
                     target=read_lane(side);
                     const auto [x,y]=rear_point(frame);
@@ -569,17 +621,26 @@ int main(int argc,char** argv) {
             // ---- The frame's set speed (cruise speed, speed limit; the limits ahead below, with the
             // lane) and the GT's freshness.
             const auto dt=std::chrono::duration<double>(now-previous).count();
+            const double session_t=std::chrono::duration<double>(now-started).count();
             // The distance driven (the stop point's countdown in a gap); a long first frame counts 0.2 s.
             if(std::isfinite(frame.vehicle->speed_mps) && std::isfinite(dt)) travelled+=std::max(0.0,frame.vehicle->speed_mps)*std::clamp(dt,0.0,.2);
             if(ground_truth) grade.update(frame.ego_x,frame.ego_y,frame.ego_z);
-            auto speed_target=cruise_engage?set_speed:settings->target_speed_mps;
+            // The road's speed limit (SDK navigation; NaN: none applies or unknown).
+            const double speed_limit=frame.powertrain && now-frame.powertrain_time<=1s && frame.powertrain->speed_limit_mps>0?frame.powertrain->speed_limit_mps:NAN;
+            // Autopilot: the set speed from the limit (the game's, else the lane file's at the reference point,
+            // as of the last frame's progress) with the player's offset, at most the top speed (autopilot.hpp).
+            if(pilot_mode) {
+                double map_limit=NAN;
+                if(lane) {read_limit_events(now);map_limit=map_limit_at(limit_events,speed_limits.start_limit(lane->path_id),junction_turns.provider_s(*lane,lane->progress));}
+                pilot=autopilot::target_speed(speed_limit,map_limit,pilot_settings(*settings));
+            }
+            auto speed_target=pilot_mode?pilot.mps:cruise_engage?set_speed:settings->target_speed_mps;
             // This frame's reasons (drive_debug.hpp): every cap as it is applied, the winner after the ACC.
             drive_debug::Frame dbg;
             dbg.caps.set(drive_debug::Set,speed_target);
-            // The road's speed limit (SDK navigation, 0 none) with the tolerated excess caps the
-            // set speed; a lower limit is reached on the ACC's set-speed ramp after the sign.
-            const double speed_limit=frame.powertrain && now-frame.powertrain_time<=1s && frame.powertrain->speed_limit_mps>0?frame.powertrain->speed_limit_mps:NAN;
-            if(std::isfinite(speed_limit)) {
+            // The road's speed limit with the tolerated excess caps the set speed; a lower limit is reached
+            // on the ACC's set-speed ramp after the sign. Not in autopilot mode: its set speed is the limit's.
+            if(!pilot_mode && std::isfinite(speed_limit)) {
                 const double road=speed_limit*(1+settings->speed_limit_tolerance)-settings->speed_limit_margin_mps;
                 dbg.caps.set(drive_debug::RoadLimit,road);
                 speed_target=std::min(speed_target,road);
@@ -629,7 +690,7 @@ int main(int argc,char** argv) {
                 fit=lane_fit(goal.offset,goal.heading_error,merge?merge->at(goal.s).offset:0,lane->width,frame.vehicle->speed_mps);
             }
             const bool on_lane=fit.on_lane;
-            const auto lcc_step=lcc_machine.update(lcc,bool(lane),cruise_engage,driver_steering,fit,lane_replaced);
+            const auto lcc_step=lcc_machine.update(lcc,bool(lane),resident,driver_steering,fit,lane_replaced);
             const auto previous_lcc=lcc_step.previous;
             if(lcc_step.merge_reset) merge.reset();
             else if(lcc_step.merge_start) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.vehicle->speed_mps);
@@ -648,7 +709,7 @@ int main(int argc,char** argv) {
             } else if(lane_replaced && merge) std::cout<<"LCC: new lane (path "<<lane->path_id<<"); merging over "<<merge->length<<" m from "<<goal.offset<<" m"<<std::endl;
             lane_replaced=false;
             // Start mode: a fixed lane that the truck left is not coming back.
-            if(lcc_state==Lcc::Search && lane && !cruise_engage && !acc) throw std::runtime_error("LCC lane reference lost; releasing assistance");
+            if(lcc_state==Lcc::Search && lane && !resident && !acc) throw std::runtime_error("LCC lane reference lost; releasing assistance");
             const bool steering=lcc_state==Lcc::Active,lane_frame=lane && on_lane;
             if(!steering) eps.reset();
             LaneMerge::Reference reference{0,0,0};
@@ -729,13 +790,12 @@ int main(int argc,char** argv) {
             // the lane came from (after a lane change the target lane's), only of the lane's path.
             double preview_cap=INFINITY;
             if(preview_on.load() && lane_frame && acc) {
-                if(now>=next_limit_read || lane->path_id!=limit_events_path) {
-                    next_limit_read=now+250ms;limit_events_path=lane->path_id;
-                    limit_events=speed_limits.events(lane_source.file(lane_side),lane->path_id);
-                }
+                read_limit_events(now);
                 LimitPreviewSettings preview_settings;
                 preview_settings.deceleration_mps2=preview_deceleration.load();
                 preview_settings.tolerance=settings->speed_limit_tolerance;preview_settings.margin_mps=settings->speed_limit_margin_mps;
+                // Autopilot: the limits ahead with its own rule, l (1 + p / 100) + k / 3.6 (speed_limit_preview.hpp).
+                if(pilot_mode) {preview_settings.tolerance=settings->speed_offset_percent/100;preview_settings.margin_mps=-settings->speed_offset_kmh/3.6;}
                 // The provider's arc length (the events'): past a wide turn's splice the lane's own differs.
                 const double reference_s=junction_turns.provider_s(*lane,lane->progress);
                 const auto preview=limit_preview(limit_events,junction_turns.provider_s(*lane,lane->progress+front_offset),reference_s,preview_settings);
@@ -766,8 +826,10 @@ int main(int argc,char** argv) {
             if(stop_frame.held_notice) std::cout<<"Stop point not given for path "<<(lane?lane->path_id:0)<<"; keeping the line "<<*stop_frame.ahead<<" m ahead, counted down, for up to "<<stop_points.hold_s<<" s"<<std::endl;
             // The line in the provider's arc length (a held distance counted down: from where the truck is).
             last_stop_s=!lane?NAN:stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
+            double line_ahead_m=NAN;  // the stop line from the reference point on the lane, NaN none placed
             if(lane_frame && acc && (stop_frame.ahead || stop_frame.s)) {
                 const double line_ahead=junction_turns.lane_s(*lane,last_stop_s)-lane->progress;
+                line_ahead_m=line_ahead;
                 dbg.stop_line_m=line_ahead;
                 if(mpc) {
                     const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
@@ -785,6 +847,46 @@ int main(int argc,char** argv) {
                 dbg.stop_s=stop_frame.s?*stop_frame.s:point.s;dbg.stop_on_path=stop_frame.s.has_value();dbg.stop_held=stop_frame.held;
                 if(stop_frame.ahead) dbg.stop_ahead_m=*stop_frame.ahead;
             }
+            // ---- Autopilot: the start (autopilot.hpp's StartSequence: engine, parking brake, drive, while the
+            // brake is held and the ACC is off), then the ACC's start once LCC steers (the truck settled in its
+            // lane; at most 10 s), given as the driver's resume (acc_leads.hpp's HoldRelease::start).
+            const auto parking_brake=frame.powertrain && now-frame.powertrain_time<=1s?std::optional<bool>(bool(frame.powertrain->parking_brake)):std::nullopt;
+            bool start_done=true;std::string pilot_wait;
+            const bool actuation_fresh=frame.actuation && now-frame.actuation_time<=200ms;
+            const auto pilot_gear=autopilot::gear_direction(actuation_fresh && (frame.actuation->engine_gear_available || frame.actuation->displayed_gear_available),
+                                                            actuation_fresh && frame.actuation->engine_gear_available?frame.actuation->engine_gear:0,
+                                                            actuation_fresh && frame.actuation->displayed_gear_available?frame.actuation->displayed_gear:0);
+            if(pilot_mode) {
+                autopilot::StartInputs si;
+                si.t=session_t;si.speed=frame.vehicle->speed_mps;si.engine_rpm=frame.vehicle->engine_rpm;si.parking_brake=parking_brake;
+                si.gear=pilot_gear;
+                // Already at the destination: its stop line within 3 m of where the front bumper stops for it.
+                si.at_destination=stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION && std::isfinite(line_ahead_m)
+                    && line_ahead_m-front_offset-settings->stop_margin_m<=3 && std::abs(frame.vehicle->speed_mps)<.5;
+                for(const auto& line:start_sequence.update(si)) std::cout<<line<<std::endl;
+                if(start_sequence.done() && !pilot_started) {
+                    if(!start_sequence.standing()) pilot_started=true;   // driving already: the ACC goes on as in cruise mode
+                    else if(!lcc || lcc_state==Lcc::Active) {
+                        pilot_started=true;hold_release.start();
+                        std::cout<<"Autopilot: starting at "<<std::lround(pilot.mps*3.6)<<" km/h (limit "
+                                 <<(std::isfinite(pilot.limit_mps)?std::to_string(std::lround(pilot.limit_mps*3.6))+" km/h from the "+pilot.source:std::string("unknown"))<<")"<<std::endl;
+                    } else {
+                        pilot_wait="lane";
+                        if(!lane_wait_since) {
+                            lane_wait_since=now;
+                            std::cout<<"Autopilot: waiting for LCC to take the lane ("<<(lane?"the truck is not settled in it, offset "+std::to_string(goal.offset)+" m":lane_problem)<<")"<<std::endl;
+                        }
+                        if(now-*lane_wait_since>10s)
+                            for(const auto& line:start_sequence.abort(si,"no lane to steer on within 10 s: "+(lane?std::string("the truck is not settled in it"):lane_problem)))
+                                std::cout<<line<<std::endl;
+                    }
+                }
+                if(start_sequence.failed()) return ending(End::Released,"autopilot_start_failed",start_sequence.failure());
+                start_done=start_sequence.done();
+                if(pilot_started && hold_release.start_pending()) pilot_wait="acc_hold";
+            }
+            // The ACC drives (its pedals and its step's enable) once the autopilot's start is done.
+            const bool acc_run=acc && start_done;
             // ---- Longitudinal: the lead, the lane end, then the command (steering, pedals, the
             // cruise button's brake pulse, the turn signal presses).
             // A stopped lead goes to the MPC only within the range its mode logic acts on (acc_leads.hpp,
@@ -826,7 +928,9 @@ int main(int argc,char** argv) {
             }
             if(lane) {
                 const bool lane_end_hold=mpc && acc && lead_id==lane_end_id && acc_mpc.output().mode==AccMpc::Hold;
-                if(steering && (lane_end_hold || (remaining<=1 && (!acc || (!mpc && std::abs(frame.vehicle->speed_mps)<0.1))))) {std::cout<<"Lane reference ended; releasing control"<<std::endl;return ending(End::Released,"lane_end",lane_end_hold?"stopped at the lane end":"lane end");}
+                // Autopilot: a lane that ends at the route's end is the destination (the arrival below).
+                const bool route_arrival=pilot_mode && lane_end_hold && lane->end_reason=="route_end";
+                if(steering && !route_arrival && (lane_end_hold || (remaining<=1 && (!acc || (!mpc && std::abs(frame.vehicle->speed_mps)<0.1))))) {std::cout<<"Lane reference ended; releasing control"<<std::endl;return ending(End::Released,"lane_end",lane_end_hold?"stopped at the lane end":"lane end");}
             }
             const auto lead=leads.update(lead_id,lead_gap,lead_speed,std::chrono::duration<double>(now-started).count(),{},lead_combination);
             last_lead=lead;
@@ -845,10 +949,10 @@ int main(int argc,char** argv) {
             const auto effort=speed_pid.update(speed_target,frame.vehicle->speed_mps,dt,
                 {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});
             previous=now;
-            command.throttle=acc?float(std::max(0.0,effort)):0.f;command.brake=acc?float(std::max(0.0,-effort)):0.f;
+            command.throttle=acc_run?float(std::max(0.0,effort)):0.f;command.brake=acc_run?float(std::max(0.0,-effort)):0.f;
             if(mpc) {
                 AccMpc::Input in;
-                in.enable=acc;in.set_speed_mps=cruise_target;in.time_gap_s=settings->following_time_s;
+                in.enable=acc_run;in.set_speed_mps=cruise_target;in.time_gap_s=settings->following_time_s;
                 in.ego_speed_mps=frame.vehicle->speed_mps;in.ego_accel_mps2=frame.vehicle->acceleration_base_mps2[0];
                 in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.accel_mps2;
                 // Resume from HOLD: the driver taps the accelerator.
@@ -877,11 +981,42 @@ int main(int argc,char** argv) {
                 const auto& out=acc_mpc.update(in,std::chrono::duration<double>(now-started).count());
                 // A non-finite MPC output: its state is lost and does not come back; the session ends
                 // without sending this frame (the release follows; the last command sent was finite).
-                if(acc && out.status==AccMpc::NonFinite) {std::cout<<"ACC MPC output not finite; releasing control"<<std::endl;return ending(End::Released,"acc_fault","ACC MPC output not finite");}
-                stop_points.holding(acc && out.mode==AccMpc::Hold && lead_id==stop_point_id);
-                command.throttle=acc?float(out.throttle):0.f;
-                if(enabled_axes&4) {command.brake=acc?float(out.brake):0.f;command.retarder_step=acc?int8_t(out.retarder_step):int8_t(0);command.engine_brake=acc && out.engine_brake;}
-                else command.brake=acc?float(AccMpc::folded_brake(out)):0.f;
+                if(acc_run && out.status==AccMpc::NonFinite) {std::cout<<"ACC MPC output not finite; releasing control"<<std::endl;return ending(End::Released,"acc_fault","ACC MPC output not finite");}
+                stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id);
+                command.throttle=acc_run?float(out.throttle):0.f;
+                if(enabled_axes&4) {command.brake=acc_run?float(out.brake):0.f;command.retarder_step=acc_run?int8_t(out.retarder_step):int8_t(0);command.engine_brake=acc_run && out.engine_brake;}
+                else command.brake=acc_run?float(AccMpc::folded_brake(out)):0.f;
+                // Autopilot: the arrival (autopilot.hpp), the ACC holding the truck at standstill at the planner's
+                // destination stop or at the lane's end where it is the route's end: the parking brake, then the
+                // session ends and the driver drives on.
+                if(pilot_mode && acc_run) {
+                    const bool standing=out.mode==AccMpc::Hold && std::abs(frame.vehicle->speed_mps)<.1;
+                    const bool at_stop=lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
+                    const bool at_route_end=lead_id==lane_end_id && lane && lane->end_reason=="route_end";
+                    for(const auto& line:arrival.update(session_t,standing && (at_stop || at_route_end),parking_brake,at_stop?"the planner's destination stop":"the route's end"))
+                        std::cout<<line<<std::endl;
+                    if(arrival.done()) {
+                        std::cout<<"Destination reached"<<(arrival.parked()?", parking brake set":", parking brake not confirmed")<<": control released, the driver takes over"<<std::endl;
+                        return ending(End::Released,"destination_arrived",arrival.parked()?"parking brake set":"parking brake not confirmed");
+                    }
+                    // A launch that does not move: the ACC in GO with throttle for 5 s and the truck standing (said once).
+                    if(pilot_started && out.mode==AccMpc::Go && out.throttle>.1 && std::abs(frame.vehicle->speed_mps)<.2) {
+                        if(!no_move_since) no_move_since=now;
+                        if(!no_move_said && now-*no_move_since>5s) {
+                            no_move_said=true;
+                            std::cout<<"Autopilot: the ACC launches (throttle "<<out.throttle<<") but the truck stands for 5 s: parking brake "
+                                     <<(parking_brake?(*parking_brake?"on":"off"):"unknown")<<", gear "<<autopilot::gear_name(pilot_gear)
+                                     <<", air pressure "<<(frame.powertrain?frame.powertrain->air_pressure_psi:NAN)<<" psi"<<std::endl;
+                        }
+                    } else no_move_since.reset();
+                }
+            }
+            // Autopilot: the start holds the brake (the ACC is off until it is done), and its and the arrival's
+            // game control presses (counted in this epoch; the relay presses each new count).
+            if(pilot_mode) {
+                if(acc && !start_done) {command.throttle=0;command.brake=std::max(command.brake,.3f);command.retarder_step=0;command.engine_brake=false;}
+                command.engine_presses=start_sequence.engine_presses;command.gear_up_presses=start_sequence.gear_up_presses;
+                command.parking_brake_presses=start_sequence.parking_brake_presses+arrival.parking_brake_presses;
             }
             if(cruise_button.brakes(acc,cruise_speed(frame))) {command.throttle=0;command.brake=std::max(command.brake,.05f);}
             // The planner's turn signal as lever presses (the relay forwards new counts). A signal
@@ -948,7 +1083,7 @@ int main(int argc,char** argv) {
                 state.lcc_status=lane && lateral_mpc?lcc_mpc.output().status:0;
                 state.wheel_angle_target_rad=wheel_angle;state.wheel_rate_target_rad_s=wheel_rate;
                 state.steering_target=steering_target;state.steering_input=command.steering;state.steering_applied=frame.drive->steering_applied;
-                state.set_speed_mps=cruise_engage?set_speed:settings->target_speed_mps;state.target_speed_mps=mpc?cruise_target:speed_target;
+                state.set_speed_mps=pilot_mode?pilot.mps:cruise_engage?set_speed:settings->target_speed_mps;state.target_speed_mps=mpc?cruise_target:speed_target;
                 if(mpc) {state.acc_mode=acc_mpc.output().mode;state.accel_target_mps2=acc_mpc.output().a_des_mps2;state.mass_kg=acc_mpc.output().mass_kg;}
                 state.lead_valid=lead.valid;state.lead_gap_m=lead.gap_m;state.lead_speed_mps=lead.speed_mps;state.grade=grade.grade;
                 state.acc_mark=mark && ground_truth?(lead_marked?2:1):0;
@@ -973,7 +1108,6 @@ int main(int argc,char** argv) {
             // ---- The reasons (drive_debug.hpp): the rest of this frame's record, a log line when the winner
             // (held 1 s; an emergency at once) or the LCC MPC status (held 1 s, while steering) changes, and the
             // record every 50 ms.
-            const double session_t=std::chrono::duration<double>(now-started).count();
             dbg.t=session_t;dbg.sequence=command.sequence;
             dbg.stamp_ns=int64_t(frame.pose_stamp.sec)*1000000000LL+int64_t(frame.pose_stamp.nanosec);
             dbg.axes=enabled_axes;dbg.taken=taken;dbg.cruise_mps=cruise_speed(frame);
@@ -994,6 +1128,11 @@ int main(int argc,char** argv) {
             dbg.file_problem=file_problem;dbg.files_checked=files_checked && !file_problem.empty();dbg.file_path_id=file_ids;
             dbg.request=lane_change.request;dbg.changing=lane_change.changing;dbg.waiting=lane_change.waiting;dbg.planner_signal=wanted_signal;
             dbg.frame_ms=frame_ms;dbg.frame_ms_max=frame_ms_max;dbg.debug_ms=debug_ms;
+            if(pilot_mode) {
+                dbg.autopilot=true;dbg.pilot_limit_mps=pilot.limit_mps;dbg.pilot_source=pilot.source;dbg.pilot_capped=pilot.capped;
+                dbg.pilot_start=autopilot::StartSequence::phase_name(start_sequence.phase());dbg.pilot_steps=start_sequence.steps();
+                dbg.pilot_started=pilot_started;dbg.pilot_wait=pilot_wait;dbg.pilot_arrival=autopilot::Arrival::phase_name(arrival.phase());
+            }
             if(acc) {
                 const auto before=winner_said.said;
                 if(winner_said.update(session_t,dbg.winner,dbg.winner=="emergency"))
@@ -1014,7 +1153,7 @@ int main(int argc,char** argv) {
             }
             {
                 DisengageSample e;
-                e.t=std::chrono::duration<double>(now-started).count();e.speed=frame.vehicle->speed_mps;e.set_speed=set_speed;e.target_speed=mpc?cruise_target:speed_target;
+                e.t=std::chrono::duration<double>(now-started).count();e.speed=frame.vehicle->speed_mps;e.set_speed=pilot_mode?pilot.mps:set_speed;e.target_speed=mpc?cruise_target:speed_target;
                 if(mpc) {e.accel_target=acc_mpc.output().a_des_mps2;e.acc_mode=acc_mpc.output().mode;}
                 e.throttle=command.throttle;e.brake=command.brake;e.steering=command.steering;e.steering_applied=frame.drive->steering_applied;
                 e.driver_throttle=frame.drive->throttle_manual;e.driver_brake=frame.drive->brake_manual;e.driver_steering=frame.drive->steering_manual;
@@ -1034,7 +1173,9 @@ int main(int argc,char** argv) {
                     <<" steering_target="<<steering_target<<" steering_applied="<<frame.drive->steering_applied<<" steering_input="<<command.steering<<" throttle="<<command.throttle<<" brake="<<command.brake
                     <<" axes="<<unsigned(frame.drive->axes)<<" accepted_sequence="<<frame.drive->sequence
                     <<" driver_throttle="<<frame.drive->throttle_manual<<" driver_steering="<<frame.drive->steering_manual<<(driver_steering?" (LCC yields)":"");
-                if(cruise_engage) std::cout<<" game_cruise="<<cruise_speed(frame);
+                if(resident) std::cout<<" game_cruise="<<cruise_speed(frame);
+                if(pilot_mode) std::cout<<" pilot_target="<<pilot.mps<<" pilot_limit="<<pilot.limit_mps<<"("<<pilot.source<<")"
+                    <<" pilot_start="<<autopilot::StartSequence::phase_name(start_sequence.phase())<<" pilot_started="<<pilot_started;
                 std::cout<<" lcc="<<(lcc_state==Lcc::Active?"steering":lcc_state==Lcc::Yield?"yield":lcc_state==Lcc::Off?"off":"search")<<" merge_offset="<<reference.offset<<" lane_source="<<lane_side<<" lane_change="<<lane_change.changing;
                 if(cap_on) std::cout<<" junction_cap="<<junction.cap;
                 if(paths_on) std::cout<<" wide_turn="<<(junction.wide.empty()?"none":"\""+junction.wide+"\"");
@@ -1079,11 +1220,27 @@ int main(int argc,char** argv) {
     // Outside a session the assistance is off: AssistState says so at once and every 0.5 s
     // after (Foxglove's indicators and the hud node read the latest message; without it the
     // last armed state stayed on screen after a brake, 2026-10-21).
+    // Autopilot's standby (drive_debug.hpp's standby record): the pad as last read, whether the game has a
+    // destination (the provider's route file, read every 2 s), the last engage attempt and when.
+    PadState pad_state;std::optional<bool> destination;
+    drive_debug::EngageAttempt last_attempt;Clock::time_point last_attempt_time{};
     const auto publish_off=[&]() {
         ets2_msgs::msg::AssistState state;state.header.stamp=live.pose_stamp;state.header.frame_id="world";
         assist_state->publish(state);
-        if(debug_on) publish_debug(drive_debug::standby_json(cruise_speed(live),last_end_reason,last_end_detail,
-                                                             last_end_reason.empty()?NAN:std::chrono::duration<double>(Clock::now()-last_end_time).count()));
+        if(!debug_on) return;
+        nlohmann::json pilot=nullptr;
+        if(pilot_mode) {
+            auto attempt=last_attempt;
+            if(!attempt.trigger.empty()) attempt.ago_s=std::chrono::duration<double>(Clock::now()-last_attempt_time).count();
+            pilot=drive_debug::standby_autopilot_json(pad_state.connected,pad_state.slot,destination,attempt);
+        }
+        publish_debug(drive_debug::standby_json(cruise_speed(live),last_end_reason,last_end_detail,
+                                                last_end_reason.empty()?NAN:std::chrono::duration<double>(Clock::now()-last_end_time).count(),pilot));
+    };
+    // An engage attempt's outcome: drive.log (the launcher's window shows it) and the standby record.
+    const auto attempted=[&](const std::string& trigger,const std::string& outcome,const std::string& why={}) {
+        last_attempt={trigger,outcome,why};last_attempt_time=Clock::now();
+        if(outcome!="engaged") std::cout<<"Autopilot not engaged ("<<trigger<<"): "<<why<<std::endl;
     };
     const auto release=[&]() {
         if(epoch) try {control(false);} catch(const std::exception& error) {std::cerr<<"Release: "<<error.what()<<std::endl;}
@@ -1093,33 +1250,69 @@ int main(int argc,char** argv) {
         return ((axes()&1) && live.drive->steering_manual!=0) || ((axes()&2) && (live.drive->throttle_manual!=0 || live.drive->brake_manual!=0));
     };
     try {
-        // Cruise mode is resident: wait for the game (it may be paused or loading) without a deadline.
-        const auto until=cruise_engage?Clock::time_point::max():Clock::now()+10s;
-        if(cruise_engage) std::cout<<"Waiting for the bridge and the game"<<std::endl;
+        // Cruise and autopilot mode are resident: wait for the game (it may be paused or loading) without a deadline.
+        const auto until=resident?Clock::time_point::max():Clock::now()+10s;
+        if(resident) std::cout<<"Waiting for the bridge and the game"<<std::endl;
         const auto discovered=[&]() {
             return live.drive && live.vehicle && (!ground_truth || (live.pose_received && live.traffic_received && live.front_axle>0 && (live.wheels_received || !live.liftable)))
-                && (!cruise_engage || live.powertrain) && service->service_is_ready() && publisher->get_subscription_count();
+                && (!resident || live.powertrain) && service->service_is_ready() && publisher->get_subscription_count();
         };
         while(!stopped() && Clock::now()<until && !discovered()) {rclcpp::spin_some(node);std::this_thread::sleep_for(10ms);}
         if(stopped()) throw std::runtime_error("Stopped before arm");
         if(!discovered()) throw std::runtime_error("Bridge discovery timed out");
-        if(!live.drive->available || !live.drive->permitted || !live.drive->profile_supported || (!cruise_engage && live.vehicle->paused)) throw std::runtime_error("Game input is unavailable or paused");
+        if(!live.drive->available || !live.drive->permitted || !live.drive->profile_supported || (!resident && live.vehicle->paused)) throw std::runtime_error("Game input is unavailable or paused");
         if(!axes()) throw std::runtime_error("Enable ACC or LCC explicitly before starting");
         if(axes()!=3 && !live.drive->independent_axes) throw std::runtime_error("Independent ACC/LCC requires the updated loader; restart the game");
         auxiliary=mpc && live.drive->auxiliary_brakes;
         if(mpc) std::cout<<"Longitudinal: MPC, retarder "<<(auxiliary?"owned":"folded into the brake (loader < 0.42)")<<std::endl;
-        if(!cruise_engage) {
+        if(!resident) {
             // The loader refuses to arm an axis the driver is using (its reason then reads only "disabled").
             if(driver_input()) throw std::runtime_error("Driver input on a requested axis; let go of the pedals and stick, then start again");
             try {session(0);log_end(nullptr);} catch(const std::exception& error) {log_end(error.what());throw;}
         } else {
-            if(!(axes()&2)) throw std::runtime_error("Cruise engage needs ACC enabled");
-            std::cout<<"Standby: the game's cruise control button engages"<<std::endl;
+            if(!(axes()&2)) throw std::runtime_error(pilot_mode?"Autopilot needs ACC enabled":"Cruise engage needs ACC enabled");
+            const std::string standby_line=pilot_mode?"Standby (autopilot): the pad's "+pad_press.combo().name+" engages, also at a standstill; the game's cruise control button while moving"
+                                                     :"Standby: the game's cruise control button engages";
+            std::cout<<standby_line<<std::endl;
+            if(pilot_mode && !pad.available()) std::cout<<"XInput is unavailable: only the game's cruise control button engages (while moving)"<<std::endl;
             bool wait_off=!(cruise_speed(live)<=0),reengage=false;
             std::optional<Clock::time_point> resume_until; // after a pause: engage again by itself until then
-            auto next_off=Clock::now();
+            auto next_off=Clock::now(),next_route=Clock::now();
+            bool pad_said=false;
+            // The session in autopilot mode or at the cruise speed, its end logged, the control released.
+            const auto engage=[&](double speed)->End {
+                taken=0;std::tie(lane,lane_side)=find_lane(live);
+                End end=End::Released;
+                try {end=session(pilot_mode?NAN:speed);log_end(nullptr);}
+                catch(const std::exception& error) {
+                    std::cerr<<error.what()<<std::endl;log_end(error.what());
+                    if(pilot_mode) {last_attempt.result="failed";last_attempt.why=error.what();}
+                }
+                release();taken=0;
+                return end;
+            };
             while(!stopped() && rclcpp::ok()) {
                 rclcpp::spin_some(node);
+                // Autopilot: the pad (its presses; its connection said when it changes) and the game's destination.
+                bool pad_pressed=false;
+                if(pilot_mode) {
+                    const bool was=pad_state.connected;
+                    pad_state=pad.read(Clock::now());
+                    pad_pressed=pad_press.update(pad_state);
+                    if(!pad_said || was!=pad_state.connected) {
+                        pad_said=true;
+                        std::cout<<(pad_state.connected?"Pad connected (XInput slot "+std::to_string(pad_state.slot)+")":std::string("No pad connected (XInput)"))<<std::endl;
+                    }
+                    if(Clock::now()>=next_route) {
+                        next_route=Clock::now()+2s;
+                        const auto now_destination=autopilot::route_present(route_path);
+                        if(now_destination!=destination) {
+                            std::cout<<(now_destination && *now_destination?"GPS destination set: the autopilot drives the route and stops there"
+                                        :"No GPS destination: the autopilot follows the lane (the main road or the least turn at junctions)")<<std::endl;
+                            destination=now_destination;
+                        }
+                    }
+                }
                 if(Clock::now()>=next_off) {next_off=Clock::now()+500ms;publish_off();}
                 // Lever changes between sessions are the driver's (nothing is pressed here).
                 if(const auto lever=signal_lever(live,Clock::now())) turn_signals.observe(signal_t(Clock::now()),*lever);
@@ -1128,42 +1321,67 @@ int main(int argc,char** argv) {
                 if(resume_until) {
                     const auto now=Clock::now();
                     const bool running=live.vehicle && live.drive && now-live.vehicle_time<=200ms && now-live.drive_time<=200ms && !live.vehicle->paused && live.drive->available;
-                    if(now>resume_until) {resume_until.reset();std::cout<<"The pause lasted over 3 s; standby: the game's cruise control button engages"<<std::endl;continue;}
+                    if(now>resume_until) {resume_until.reset();std::cout<<"The pause lasted over 3 s; "<<standby_line<<std::endl;continue;}
                     if(!running || driver_input()) {std::this_thread::sleep_for(20ms);continue;}
                     resume_until.reset();
-                    std::cout<<"The game runs again: engaging at "<<resume_speed*3.6<<" km/h"<<std::endl;
-                    taken=0;std::tie(lane,lane_side)=find_lane(live);
-                    End end=End::Released;
-                    try {end=session(resume_speed);log_end(nullptr);} catch(const std::exception& error) {std::cerr<<error.what()<<std::endl;log_end(error.what());}
-                    release();taken=0;
+                    if(pilot_mode) {std::cout<<"The game runs again: autopilot again"<<std::endl;attempted("resume after a pause","engaged");}
+                    else std::cout<<"The game runs again: engaging at "<<resume_speed*3.6<<" km/h"<<std::endl;
+                    const auto end=engage(resume_speed);
                     if(end==End::Stopped) break;
                     if(end==End::Paused) {resume_until=Clock::now()+3s;continue;}
                     reengage=end==End::Reengage;wait_off=!reengage;
-                    std::cout<<(reengage?"Re-engaging":"Standby: the game's cruise control button engages")<<std::endl;
+                    std::cout<<(reengage?"Re-engaging":standby_line)<<std::endl;
                     continue;
                 }
-                if(!reengage) {
+                std::string trigger;
+                if(pad_pressed) trigger="pad "+pad_press.combo().name;
+                else if(!reengage) {
                     const auto cruise=cruise_speed(live);
                     if(cruise<=0) wait_off=false;
                     if(wait_off || !(cruise>0)) {std::this_thread::sleep_for(20ms);continue;}
-                }
+                    trigger="cruise control button";
+                } else trigger="re-engage";
                 reengage=false;
-                // Pressing LB+RT pulls the throttle, and the loader refuses to arm a used
-                // axis: the game's cruise control keeps the speed until the driver lets go.
-                const auto give_up=Clock::now()+10s;
-                while(!stopped() && Clock::now()<give_up && cruise_speed(live)>0 && driver_input()) {rclcpp::spin_some(node);std::this_thread::sleep_for(20ms);}
-                if(stopped()) break;
-                if(!(cruise_speed(live)>0)) continue;
-                if(driver_input()) {std::cout<<"Driver input did not stop within 10 s; press the cruise control button again"<<std::endl;wait_off=true;continue;}
-                if(live.vehicle->paused) {wait_off=true;continue;}
-                taken=0;std::tie(lane,lane_side)=find_lane(live);
-                End end=End::Released;
-                try {end=session(cruise_speed(live));log_end(nullptr);} catch(const std::exception& error) {std::cerr<<error.what()<<std::endl;log_end(error.what());}
-                release();taken=0;
+                if(pad_pressed) {
+                    // The pad: arm once the combination is let go and the driver's pedals and stick are free (the
+                    // loader refuses to arm an axis in use); LB+RT may have set the game's cruise meanwhile (moving).
+                    std::cout<<"Pad "<<pad_press.combo().name<<": autopilot requested at "<<std::lround(live.vehicle->speed_mps*3.6)<<" km/h"<<std::endl;
+                    const auto give_up=Clock::now()+10s;
+                    while(!stopped() && Clock::now()<give_up && (pad_press.held() || driver_input())) {
+                        rclcpp::spin_some(node);pad_state=pad.read(Clock::now());pad_press.update(pad_state);std::this_thread::sleep_for(20ms);
+                    }
+                    if(stopped()) break;
+                    if(pad_press.held()) {attempted(trigger,"refused","the pad combination was held for 10 s");continue;}
+                    if(driver_input()) {attempted(trigger,"refused","the driver's pedals or stick were in use for 10 s");continue;}
+                } else {
+                    // Pressing LB+RT pulls the throttle, and the loader refuses to arm a used
+                    // axis: the game's cruise control keeps the speed until the driver lets go.
+                    const auto give_up=Clock::now()+10s;
+                    while(!stopped() && Clock::now()<give_up && cruise_speed(live)>0 && driver_input()) {rclcpp::spin_some(node);std::this_thread::sleep_for(20ms);}
+                    if(stopped()) break;
+                    if(!(cruise_speed(live)>0)) continue;
+                    if(driver_input()) {
+                        std::cout<<"Driver input did not stop within 10 s; press the cruise control button again"<<std::endl;wait_off=true;
+                        if(pilot_mode) attempted(trigger,"refused","the driver's pedals or stick were in use for 10 s");
+                        continue;
+                    }
+                }
+                if(live.vehicle->paused || !live.drive->available) {
+                    wait_off=true;
+                    if(pilot_mode) attempted(trigger,"refused",live.vehicle->paused?"the game is paused":"game input is unavailable");
+                    continue;
+                }
+                if(pilot_mode) {
+                    destination=autopilot::route_present(route_path);next_route=Clock::now()+2s;
+                    std::cout<<"Autopilot engaging ("<<trigger<<"): "<<(destination && *destination?"GPS destination set":"no GPS destination, lane following")
+                             <<", target "<<offset_text(*configuration.load())<<std::endl;
+                    attempted(trigger,"engaged");
+                }
+                const auto end=engage(cruise_speed(live));
                 if(end==End::Stopped) break;
                 if(end==End::Paused) {resume_until=Clock::now()+3s;continue;}
                 reengage=end==End::Reengage;wait_off=!reengage;
-                std::cout<<(reengage?"Re-engaging":"Standby: the game's cruise control button engages")<<std::endl;
+                std::cout<<(reengage?"Re-engaging":standby_line)<<std::endl;
             }
         }
     } catch(const std::exception& error) {std::cerr<<error.what()<<std::endl;result=1;}

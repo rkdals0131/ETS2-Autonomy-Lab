@@ -7,7 +7,10 @@
 // driver_steering, cruise_button_off, cruise_button_reengage, axes_disabled, lane_end,
 // game_paused, relay_release (another release reason from the relay), node_stopped, acc_fault
 // (the ACC MPC's output was not finite, acc_mpc.hpp), error
-// (an exception: lost state, lost lane, a failed arm, ...).
+// (an exception: lost state, lost lane, a failed arm, ...); autopilot mode (autopilot.hpp) adds
+// pad_button_off (the pad's combination pressed again), autopilot_start_failed (the start sequence
+// or the wait for the lane failed; the detail says why) and destination_arrived (stopped at the
+// destination, the parking brake set: the driver takes over).
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>

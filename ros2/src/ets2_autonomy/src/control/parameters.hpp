@@ -4,6 +4,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 struct DrivingParameters {
@@ -19,7 +20,13 @@ struct DrivingParameters {
     // control button engages at the speed it sets (the game's cruise is cancelled once the
     // node holds the pedals) and disengages on the next press; path_file is then the map
     // provider's --follow output, read at each engagement and extended while driving.
+    // "autopilot" (autopilot.hpp, P1-15): stand by as cruise; the pad's engage_buttons (XInput,
+    // pad_trigger.hpp) engage also at a standstill (engine, parking brake off, drive, the ACC's
+    // start) and disengage, the game's cruise control button too while moving; the target is the
+    // road's limit with the offset below; at the destination it sets the parking brake and ends.
     std::string engage="start";
+    // autopilot: the pad combination that engages and disengages ("LB+RT": the game's cruise button).
+    std::string engage_buttons="LB+RT";
     double target_speed_mps=0,steering_target=0;
     // Relative-steering inner loop (virtual_eps.hpp) and lane feedforward (lateral_controller.hpp).
     // The steering rate and self-centering are a measured speed table inside VirtualEps.
@@ -49,6 +56,11 @@ struct DrivingParameters {
     // The planner's stop point (/ets2/planning/stop, stop_point.hpp): the front bumper stops this
     // far before the stop line.
     double stop_margin_m=2;
+    // autopilot (autopilot.hpp): the target is the road's limit L at L (1 + speed_offset_percent / 100)
+    // + speed_offset_kmh / 3.6 (the player chose +10 % as the default, 2026-12-01; the launcher sets
+    // one of the two, the other 0), at most max_speed_kmh (the truck's speed limiter), and
+    // no_limit_speed_kmh where no limit is known. Instead of speed_limit_tolerance and the margin.
+    double speed_offset_percent=10,speed_offset_kmh=0,max_speed_kmh=90,no_limit_speed_kmh=40;
     uint8_t axes() const {return (lcc_enabled?1:0)|(acc_enabled?2:0);}
 };
 
@@ -56,8 +68,9 @@ struct DrivingDoubleParameter {
     const char* name;
     double DrivingParameters::*value;
     enum Range {Nonnegative,Positive,Steering} range=Nonnegative;
+    double max=std::numeric_limits<double>::infinity();
     bool accepts(double x) const {
-        return std::isfinite(x) && (range==Steering?std::abs(x)<=1:range==Positive?x>0:x>=0);
+        return std::isfinite(x) && x<=max && (range==Steering?std::abs(x)<=1:range==Positive?x>0:x>=0);
     }
 };
 inline constexpr std::array driving_double_parameters{
@@ -87,6 +100,10 @@ inline constexpr std::array driving_double_parameters{
     DrivingDoubleParameter{"speed_limit_tolerance",&DrivingParameters::speed_limit_tolerance},
     DrivingDoubleParameter{"speed_limit_margin_mps",&DrivingParameters::speed_limit_margin_mps},
     DrivingDoubleParameter{"stop_margin_m",&DrivingParameters::stop_margin_m},
+    DrivingDoubleParameter{"speed_offset_percent",&DrivingParameters::speed_offset_percent,DrivingDoubleParameter::Nonnegative,50},
+    DrivingDoubleParameter{"speed_offset_kmh",&DrivingParameters::speed_offset_kmh,DrivingDoubleParameter::Nonnegative,30},
+    DrivingDoubleParameter{"max_speed_kmh",&DrivingParameters::max_speed_kmh,DrivingDoubleParameter::Positive,130},
+    DrivingDoubleParameter{"no_limit_speed_kmh",&DrivingParameters::no_limit_speed_kmh,DrivingDoubleParameter::Positive,130},
 };
 inline DrivingParameters declare_driving_parameters(rclcpp::Node& node) {
     DrivingParameters result;
@@ -98,6 +115,7 @@ inline DrivingParameters declare_driving_parameters(rclcpp::Node& node) {
     result.longitudinal=node.declare_parameter("longitudinal",result.longitudinal);
     result.lateral=node.declare_parameter("lateral",result.lateral);
     result.engage=node.declare_parameter("engage",result.engage);
+    result.engage_buttons=node.declare_parameter("engage_buttons",result.engage_buttons);
     for(const auto& p:driving_double_parameters) result.*p.value=node.declare_parameter(p.name,result.*p.value);
     return result;
 }
@@ -118,7 +136,7 @@ inline std::string generated_lateral_conflict(const DrivingParameters& values) {
 inline bool valid_driving_parameters(const DrivingParameters& values) {
     if(values.longitudinal!="mpc" && values.longitudinal!="pid") return false;
     if(values.lateral!="mpc" && values.lateral!="pp") return false;
-    if(values.engage!="start" && values.engage!="cruise") return false;
+    if(values.engage!="start" && values.engage!="cruise" && values.engage!="autopilot") return false;
     for(const auto& p:driving_double_parameters) if(!p.accepts(values.*p.value)) return false;
     return generated_lateral_conflict(values).empty();
 }
@@ -128,7 +146,7 @@ inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(
     rcl_interfaces::msg::SetParametersResult result;result.successful=true;
     for(const auto& p:changes) {
         const auto& name=p.get_name();
-        if(name=="arm" || name=="relative_steering" || name=="path_file" || name=="longitudinal" || name=="lateral" || name=="engage") {
+        if(name=="arm" || name=="relative_steering" || name=="path_file" || name=="longitudinal" || name=="lateral" || name=="engage" || name=="engage_buttons") {
             result.successful=false;result.reason="Input mode and arm are startup options; restart explicitly";break;
         }
         if(name=="acc_enabled" || name=="lcc_enabled") {
@@ -138,7 +156,7 @@ inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(
         }
         for(const auto& field:driving_double_parameters) if(name==field.name) {
             if(p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !field.accepts(p.as_double())) {
-                result.successful=false;result.reason="Speed/gains must be finite and nonnegative (positive for steering bandwidth, wheel angle per unit, lookahead, window, lateral acceleration, curve and stopping deceleration); steering must be in [-1,1]";break;
+                result.successful=false;result.reason="Speed/gains must be finite and nonnegative (positive for steering bandwidth, wheel angle per unit, lookahead, window, lateral acceleration, curve and stopping deceleration, max and no-limit speed); steering must be in [-1,1]; speed offsets at most 50 % or 30 km/h, speeds at most 130 km/h";break;
             }
         }
         if(!result.successful) break;

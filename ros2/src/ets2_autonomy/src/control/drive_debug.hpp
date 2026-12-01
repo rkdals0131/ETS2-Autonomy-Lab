@@ -10,8 +10,11 @@
 // its own. No ROS here.
 //
 // The caps, in the order drive_speed applies them (all m/s; one not applied this frame is left out):
-//   set           the set speed (the game's cruise speed in cruise mode, else target_speed_mps)
-//   road_limit    the game's speed limit with the tolerated excess (speed_limit_tolerance, margin)
+//   set           the set speed (the game's cruise speed in cruise mode; in autopilot mode the road's
+//                 limit with the player's offset, at most the top speed: autopilot.hpp; else
+//                 target_speed_mps)
+//   road_limit    the game's speed limit with the tolerated excess (speed_limit_tolerance, margin; not
+//                 in autopilot mode, whose set speed is made from the limit)
 //   curve         the curve speed from the lane ahead (curve_speed.hpp; ACC with LCC steering)
 //   junction      the junction speed cap (junction_turn.hpp; junction_speed_cap)
 //   limit_preview a lower speed limit ahead in the lane file (speed_limit_preview.hpp; limit_preview)
@@ -34,6 +37,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace drive_debug {
 
@@ -131,6 +135,11 @@ struct Frame {
     // The planner's stop point.
     bool stop=false;int stop_reason=0;uint64_t stop_prefab=0;uint32_t stop_number=0;uint64_t stop_path_id=0;
     double stop_s=NAN,stop_ahead_m=NAN,stop_line_m=NAN;bool stop_held=false,stop_on_path=false;
+    // The autopilot (autopilot.hpp, P1-15): the limit its set speed came from and where from ("game",
+    // "map", "none"), whether the top speed capped it; the start's phase, what it pressed so far, whether
+    // the ACC's start was given (and why it waits), the arrival's phase.
+    bool autopilot=false;double pilot_limit_mps=NAN;std::string pilot_source;bool pilot_capped=false;
+    std::string pilot_start,pilot_wait,pilot_arrival;std::vector<std::string> pilot_steps;bool pilot_started=false;
     // Timing (ms): the last frame's computation, its maximum over the last second, the last record's build.
     double frame_ms=NAN,frame_ms_max=NAN,debug_ms=NAN;
 };
@@ -222,19 +231,45 @@ inline nlohmann::json to_json(const Frame& f) {
         put(stop,"s",f.stop_s,2);put(stop,"ahead_m",f.stop_ahead_m,1);put(stop,"line_m",f.stop_line_m,1);
         out["stop"]=std::move(stop);
     }
+    if(f.autopilot) {
+        nlohmann::json pilot={{"source",f.pilot_source.empty()?"none":f.pilot_source},{"started",f.pilot_started}};
+        put(pilot,"limit_mps",f.pilot_limit_mps,2);
+        if(f.pilot_capped) pilot["capped"]=true;
+        put(pilot,"start",f.pilot_start);put(pilot,"wait",f.pilot_wait);put(pilot,"arrival",f.pilot_arrival);
+        if(!f.pilot_steps.empty()) pilot["steps"]=f.pilot_steps;
+        out["autopilot"]=std::move(pilot);
+    }
     nlohmann::json timing=nlohmann::json::object();
     put(timing,"frame_ms",f.frame_ms,3);put(timing,"frame_ms_max",f.frame_ms_max,3);put(timing,"debug_ms",f.debug_ms,3);
     if(!timing.empty()) out["timing"]=std::move(timing);
     return out;
 }
 
-// The standby's record (no session): the game's cruise speed (the engage button) and the last session's end.
-inline nlohmann::json standby_json(double cruise_mps,const std::string& last_reason,const std::string& last_detail,double since_end_s) {
+// The standby's last engage attempt (autopilot mode): what asked for it ("pad LB+RT", "cruise control
+// button", "resume after a pause"), the outcome ("engaged", "refused") and why it was refused.
+struct EngageAttempt {std::string trigger,result,why;double ago_s=NAN;};
+
+// The standby's record (no session): the game's cruise speed (the engage button) and the last session's
+// end; in autopilot mode the pad (connected, its slot), whether the game has a destination (true, false,
+// none: no route file) and the last engage attempt.
+inline nlohmann::json standby_json(double cruise_mps,const std::string& last_reason,const std::string& last_detail,double since_end_s,
+                                   const nlohmann::json& autopilot=nullptr) {
     nlohmann::json out={{"armed",false}};
     detail::put(out,"cruise_mps",cruise_mps,2);
     if(!last_reason.empty()) {
         nlohmann::json end={{"reason",last_reason}};detail::put(end,"detail",last_detail);detail::put(end,"ago_s",since_end_s,1);
         out["last_end"]=std::move(end);
+    }
+    if(!autopilot.is_null()) out["autopilot"]=autopilot;
+    return out;
+}
+inline nlohmann::json standby_autopilot_json(bool pad_connected,int pad_slot,const std::optional<bool>& destination,const EngageAttempt& attempt) {
+    nlohmann::json out={{"pad",pad_connected},{"destination",destination?nlohmann::json(*destination):nlohmann::json(nullptr)}};
+    if(pad_connected) out["pad_slot"]=pad_slot;
+    if(!attempt.trigger.empty()) {
+        nlohmann::json last={{"trigger",attempt.trigger},{"result",attempt.result}};
+        detail::put(last,"why",attempt.why);detail::put(last,"ago_s",attempt.ago_s,1);
+        out["last_attempt"]=std::move(last);
     }
     return out;
 }
