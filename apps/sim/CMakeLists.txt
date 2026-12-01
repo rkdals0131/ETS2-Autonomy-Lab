@@ -63,3 +63,23 @@ if(Python3_FOUND)
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
   set_tests_properties(PythonWrapper PROPERTIES ENVIRONMENT "ETS2SIM_DLL=$<TARGET_FILE:ets2sim>" TIMEOUT 600)
 endif()
+
+# The city simulator on a real map strip (P3-3a, README section on the city simulator): its own library,
+# command and tests; the targets above are unchanged.
+add_library(ets2sim_city STATIC src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/city_sim.cpp)
+target_include_directories(ets2sim_city PUBLIC src)
+target_link_libraries(ets2sim_city PUBLIC ets2sim_core)
+target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}")
+add_executable(sim_city src/city/city_main.cpp)
+target_link_libraries(sim_city PRIVATE ets2sim_city)
+add_executable(city_test tests/city_test.cpp)
+target_link_libraries(city_test PRIVATE ets2sim_city)
+if(MSVC)
+  foreach(target ets2sim_city sim_city city_test)
+    target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
+  endforeach()
+endif()
+foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityEgoStopsAtRedLight
+             CityEgoArrives CityEgoYieldsToCrossTraffic)
+  add_test(NAME ${case} COMMAND city_test ${case})
+endforeach()

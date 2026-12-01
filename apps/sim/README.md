@@ -152,3 +152,127 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 
 - 경로 출구 event(`World.route`), 제한속도 변화, 곡선 속도(`curve_speed.hpp`: 이 도로의 곡선은 너무 완만해 걸리지 않음), 차로 끝(provider 파일 끝을 정지 차량으로 보는 규칙), 합류·분기 차로, 신호.
 - 교통 모델을 고속도로 기록에 맞추기(첫 기록은 밤 도시 6.5분이라 고속도로 속도·차선 변경 빈도·밀도를 말해 주지 않음), 추월 금지(오른쪽 추월) 규칙.
+
+# 실제 지도 시뮬레이터 (P3-3a, 2026-12-01, 1단계)
+
+실제 지도의 한 구역(계약 C1 차로 그래프, [docs/37](../../docs/37_lane_graph_file.md))에서 AI 교통과 자차를 닫힌 루프로 돌립니다. 시내(교차로, 신호, 양보, 정지 표지판, 목적지)의 판단을 게임 없이 시험하고, 학습 플래너의 자료(장면과 자차가 실제로 달린 앞 8초 궤적)를 만드는 것이 목적입니다. 위의 합성 고속도로 시뮬레이터와 Python 바인딩은 그대로이고, 새 기능은 새 소스(`src/city/`)와 새 대상(`ets2sim_city`, `sim_city`, `city_test`)입니다.
+
+## 구조
+
+```
+C1 차로 그래프(provider --export-lane-graph) ─┐
+교차로 덤프(provider --dump-junction)        ├─ Graph: 차로·연결·신호 키, 곡선 우선권, 충돌 지점
+기록의 신호 시간표(city_signal_plans.py)      ┘        │
+                                                      ▼
+            AI 교통(city_traffic): 경로 고르기 + IDM + 신호·우선권·간격 수용 + 경로 앞 점유 검사
+                                                      │ 상자(교통 GT 형식)
+자차 위치 0.5 s마다 ──▶ provider --follow --snapshot - ──▶ 차로 파일(.left/.right, 모든 event)
+      ▲                                                       │ 1초마다(planner_node와 같은 읽기)
+      │                                     planning::Context + config/behavior.xml (10 Hz)
+      │                                                       │ 정지 지점, 깜빡이
+      └── 운동학 트럭·트레일러 ◀── drive_speed 종방향 사슬(50 Hz): 제한속도, 곡선 속도, 교차로 상한,
+                                   차로 끝·정지 지점 가상 앞차, 제한속도 예고, 앞차 선택, 생성된 ACC MPC
+```
+
+- **자차의 차로 파일은 provider가 씁니다.** 게임과 같은 코드(`map_lane_provider`의 follow)가 자차 위치로 차로 파일을 만들고, planner는 그 파일을 `planner_node.cpp`와 같은 방식으로 읽습니다(신호·차단기·교차로·충돌 지점·제한속도·정지/양보 표지판 event 전부). `apps/replay`와 같은 stdin snapshot 방식이고, 시뮬레이터가 답을 받을 때까지 기다리므로 실시간보다 빨리 돌아도 결과가 같습니다. C1 그래프와 차로 파일은 같은 provider 규칙으로 만든 것이라 선이 cm 단위로 같습니다(docs/37).
+- **planner**: 저장소의 행동 트리를 그대로 돌립니다. 런처의 "교통 규칙" 스위치처럼 정지 종류 전부(신호, 차단기, 목적지, 교차로 양보, 정지 표지판), 교차로 회전 깜빡이, 양보의 교차로 속도 상한을 켭니다. 추월은 `confirm`(제안만)입니다. 이번 판에는 차선 변경 실행기가 없기 때문입니다.
+- **자차 종방향**: `gt_drive_node.cpp`의 순서 그대로입니다. 플랜트는 합성 시뮬레이터와 같은 0.4 s 지연 질점이고, 2 m/s 아래와 HOLD에서는 `longitudinal_test.cpp`의 저속 모형(페달 출력, 기어 크리프)을 씁니다. 기어와 엔진 회전수는 속도로 정합니다(약 2.2 m/s마다 한 단).
+- **자차 횡방향**: 운동학입니다. 구동축이 따라가는 차로 위(`LanePath::local`)를 정확히 따라가고, 트레일러는 `sim.cpp`의 연결각 모형입니다. LCC MPC와 크게 돌기(`junction_paths`)는 없습니다.
+- **AI 교통**: 차로 끝마다 다음 차로를 고르고(직진 3배 가중), IDM으로 앞차를 따릅니다. 교차로 진입선 앞에서 신호(적색·적색 뒤 황색은 섬, 황색은 3 m/s² 안에 설 수 있으면 섬)와 우선권을 봅니다. 우선권은 서술자의 `PriorityModifier`(planner의 충돌 event와 같은 값)이고, 우리 차로의 충돌 지점마다 우선권이 높은(같으면 먼저 오는) 흐름의 차(AI와 자차)를 그 구역에 들어가고 나오는 시각으로 계산해 앞뒤 1.5 s 안에 겹치면 기다립니다. 우선권이 낮은 흐름이라도 이미 교차로 안에 있거나 설 수 없을 만큼 빠른 차(2.5 m/s² 초과)에게는 양보합니다. 25 s 넘게 기다리면 갑니다. 경로 앞 30 m 안에서 방향이 45° 안인 상자(다른 차로의 차, 자차의 트레일러)도 앞차로 봅니다. 그래프의 `entries`에서 생기고(포아송, 경로 차로 시간당 420대, 곁가지 180대, 앞이 비었을 때만) 끝 차로에서 사라집니다. 승용차(3.9–4.9 m), 승합차(15%), 버스·단차 트럭(5%, 10–12 m)이고, 희망 속도는 50 km/h × 0.9–1.1입니다(C1에 제한속도가 없음).
+- **충돌 지점**: 덤프의 교차 레코드(교차·합쳐짐·같은 흐름 교차)를 C1 차로에 투영하고, 레코드가 없는 차로 쌍은 기하(선이 교차, 끝점 공유)로 더합니다. 덤프가 없으면 기하만 쓰고 우선권은 회전으로 추정합니다(직진 12, 우회전 11, 좌회전 10; 곁가지는 6, 5, 4).
+- **신호**: 게임처럼 신호마다 녹색·황색·적색·적색 뒤 황색 길이, 주기, 시작 차이가 있고 위치는 `(공통 시각 + 시작 차이) mod 주기`입니다([docs/34](../../docs/34_game_traffic_state.md)). 기록에서 본 신호는 그 시간표(`city_signal_plans.py`), 나머지는 기록에서 가장 흔한 쌍(Minor 16/3/32/1 s, Major 24/3/24/1 s, 주기 52 s, Major 시작 차이 30 s)입니다. 교차로마다 공통 시각의 원점을 시드로 뽑습니다. planner에는 그래프의 모든 신호가 SemaphoreState 항목으로 갑니다.
+- **player_blocked**(C1, 2026-12-01): 플레이어 트럭만 막는 건물이 가로지르는 차로입니다. AI는 지나가고, 시뮬레이터가 그래프 위에 만드는 자차의 경로(목적지 선, AI가 보는 자차 계획)는 이 차로를 피합니다. 자차 자신은 provider의 차로를 따르므로 provider가 피합니다. 칸이 없는 옛 파일은 막힘 없음으로 읽습니다.
+
+## 돌리는 법
+
+provider는 `apps/replay/out/provider`의 빌드(main)를 `apps/sim/out/provider`로 복사해 씁니다(provider가 빌드 폴더에 캐시를 쓰므로 따로 둠). 게임 압축 파일은 읽기만 합니다.
+
+```powershell
+# 빌드와 시험(자기 빌드 폴더)
+pixi run cmake -S apps/sim -B apps/sim/build-p33 -G Ninja -DCMAKE_BUILD_TYPE=Release
+pixi run cmake --build apps/sim/build-p33
+pixi run ctest --test-dir apps/sim/build-p33          # 기존 18개 + City 8개
+
+# 지도 구역 하나: C1 그래프(약 10 s)와 그 교차로 prefab 덤프(약 2분, 한 번만)
+$G = 'D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2'
+research/tools/dotnet10/dotnet.exe apps/sim/out/provider/map_lane_provider.dll --game $G --export-lane-graph --from 7084.25,18881.0,-156.75 --distance-m 2500 --out apps/sim/out/maps/de-city-2500.json
+# 그래프의 junction 차로 item(uid)을 쉼표로 이어 줍니다
+research/tools/dotnet10/dotnet.exe apps/sim/out/provider/map_lane_provider.dll --game $G --dump-junction <uid,uid,...> > apps/sim/out/maps/de-city-2500.junctions.json
+# 기록의 신호 시간표
+apps/learn/.venv/Scripts/python apps/sim/python/city_signal_plans.py bridge/recordings/20261201-010731-6e11b4e7/bag apps/sim/out/maps/drive1.signals.json
+
+# 에피소드 하나와 그림
+pixi run apps/sim/build-p33/sim_city.exe --graph apps/sim/out/maps/de-city-2500.json --junctions apps/sim/out/maps/de-city-2500.junctions.json --signals apps/sim/out/maps/drive1.signals.json --provider apps/sim/out/provider/map_lane_provider.dll --game $G --out apps/sim/out/de-city-seed1 --seed 1
+apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-city-seed1 --graph apps/sim/out/maps/de-city-2500.json
+```
+
+| `sim_city` 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `--graph`, `--junctions`, `--signals` | — | C1 그래프, 그 prefab 덤프(없으면 기하와 추정), 신호 시간표(없으면 기본값) |
+| `--provider`, `--game`, `--dotnet` | —, `ETS2_DIR`, `research/tools/dotnet10/dotnet.exe` | provider DLL, 게임 폴더, .NET |
+| `--lane-file` | — | provider 대신 고정 차로 파일(시험용) |
+| `--out` | — | 출력 폴더. provider의 차로 파일은 `<out>/work/lane` |
+| `--seconds`, `--seed` | 900, 1 | 에피소드 길이, 시드(교통, 신호 원점) |
+| `--start x,y,heading`, `--goal x,y`, `--goal-back`, `--no-goal` | 그래프의 시작, 띠 끝 60 m 전 | 출발, 목적지(planner의 경로 끝) |
+| `--set-speed`, `--start-speed` | 60, 30 km/h | ACC 설정 속도(제한속도가 덮음), 시작 속도 |
+| `--density`, `--spawn-route`, `--spawn-branch`, `--ai-speed`, `--no-traffic` | 10/km, 420/h, 180/h, 50 km/h | AI 교통 |
+| `--virtual-lead-range` | 250 m | 차로 끝·정지 지점 가상 앞차를 ACC에 주는 거리. 0이면 `drive_speed`처럼 늘(아래 "찾은 것") |
+| `--no-taps` | 켜짐 | HOLD에서 운전자의 가속 페달 누름 흉내를 끔 |
+| `--no-samples`, `--log-radius` | 켜짐, 160 m | 학습 표본, 기록에 넣는 AI 범위 |
+
+## 출력
+
+| 파일 | 내용 |
+|---|---|
+| `metrics.json` | 끝난 이유(`arrived`, `collision`, `passed_destination`, `left_strip`, `stuck`: 운전자 누름 5번에도 출발하지 못함, `lane_end`, `timeout`), 걸린 시간, 진행 거리, 평균·최고 속도, 충돌, 적색 통과(앞범퍼가 적색 신호의 정지선을 넘음), 정지 목록(시각, 위치, 길이, 이유: 신호·교차로 양보·정지 표지판·목적지·차단기·앞차·차로 끝), ACC 비상 제동 진입, 운전자 누름(`driver_taps`), 막혔을 출발(`launch_blocks`), AI 수·강제 진입·AI끼리 겹침, 단계별 비용, 실시간 대비 속도 |
+| `episode.jsonl` | 0.2 s마다 자차(위치, 방향, 속도, 가속도, 연결각), planner 정지(이유, 거리), ACC 앞차와 모드, AI 상자(차로, 대기 이유), 신호 상태 |
+| `decisions.jsonl` | planner 판단 문구가 바뀔 때, 정지가 끝날 때, 적색 통과 |
+| `samples.jsonl` | 학습 표본(1 s마다): 자차 좌표계(구동축 원점, x 앞, y 왼쪽)의 장면(자차 속도·가속도·설정 속도·제한속도, 앞 120 m 경로 선, 80 m 안 상자, 정지 이유·거리, 앞 신호 거리·상태·남은 시간, 판단 문구)과 자차가 실제로 달린 앞 8초 궤적(0.5 s마다 x, y, 방향, 속도) |
+| `overview.png`, `timeline.png`, `frames/NNNN.png` | `city_render.py`: 구역 전체의 자차 경로(속도 색)와 정지 표시, 속도와 정지 이유의 시간표, 자차 중심 140 m 그림 |
+
+## 돌려 본 결과 (2026-12-01, 시드 1–4, `apps/sim/out/batch`)
+
+두 구역: `de-city-2500`(첫 주행의 독일 도시 본선 2.5 km, 신호 23개, `--from 7084.25,18881.0,-156.75`)과 `de-start`(첫 주행 출발점부터 870 m, 신호·양보 표지판·정지 표지판 교차로, `--from 7306.35,18705.9,112.27`). 덤프, 첫 주행의 신호 시간표, 설정 속도 60 km/h.
+
+| 구역, 시드 | 끝 | 시각 | 거리 | 정지(이유) | 실시간 대비 |
+|---|---|---|---|---|---|
+| de-city 1 | 도착 | 320 s | 2,446 m | 신호 3, 앞차 1, 목적지 1 | 21.4배 |
+| de-city 2 | 도착 | 186 s | 2,446 m | 목적지 1 | 18.4배 |
+| de-city 3 | 도착 | 269 s | 2,446 m | 신호 2, 목적지 1 | 20.8배 |
+| de-city 4 | 목적지 지나침 | 230 s | 2,467 m | 신호 1 | 21.4배 |
+| de-start 1 | 충돌 | 40 s | 300 m | — | 26.2배 |
+| de-start 2 | 충돌 | 65 s | 299 m | 신호 1 | 24.7배 |
+| de-start 3 | 출발 못함 | 82 s | 496 m | 신호 1 | 26.2배 |
+| de-start 4 | 시간 끝 | 900 s | 730 m | 신호 1, 정지 표지판 1, 앞차 3 | 14.4배 |
+
+- 실시간 대비 속도는 provider의 첫 지도 열기(6.6–8.9 s)를 뺀 값입니다. 비용의 가장 큰 몫은 생성된 ACC MPC(20 Hz)와 그 밖의 `drive_speed` 사슬(곡선 속도 700 m 앞까지 5 m마다, 앞차 투영)이고, provider 답은 호출당 약 1.5 ms입니다. AI가 많아지면(de-start 4, 260대) 교통이 가장 큽니다.
+- 적색 통과 0, 정지선 넘음 0. 충돌 둘과 목적지 지나침, 출발 못함은 아래 "찾은 것"입니다. de-start 4는 AI 줄이 prefab `4cd14de42d66a369` 안까지 밀려 서로 막혔고(강제 진입 89, AI끼리 겹침 46) 자차는 그 뒤에서 690 s 기다렸습니다. AI 모형에 "교차로 안에서 서지 않기" 규칙이 없기 때문입니다.
+
+## 찾은 것 (게임 스택, 게임에서는 확인하지 않음 △)
+
+- **먼 가상 앞차 때문에 다시 출발하지 못함** △: 생성된 ACC는 GO 상태에서 서 있는 앞차(`lead_valid`, 속도 0.5 m/s 미만)가 있고 트럭이 1 m/s 아래면 거리와 상관없이 STOP으로 돌아갑니다(`apps/control/matlab/acc/generated/ACC_Controller.cpp`의 GO 상태). `drive_speed`는 차로 끝을 늘 서 있는 가상 앞차로 주고(`gt_drive_node.cpp`의 `lane_end_lead`, 600–1000 m 앞), 목적지 정지는 2 km 안에서 늘 걸려 있습니다. 그래서 신호에서 완전히 선 뒤 정지가 풀려 재출발 입력이 와도 다시 섭니다. 시뮬레이터는 이 두 가상 앞차를 250 m 안에서만 주고(`--virtual-lead-range`), 그 덕에 출발할 수 있었던 횟수를 `launch_blocks`로 셉니다. 250 m 안의 정지선으로 다가가는 출발은 시뮬레이터에서도 막힙니다: 신호에서 선 뒤 녹색이 되자 가장 가까운 정지가 17 m 앞 정지 표지판 선으로 바뀌었고, 운전자 누름을 208번 해도 GO에서 STOP으로 돌아가 900 s 동안 서 있었습니다(`de-start` 시드 3, 52.7 s부터). 이제 이런 경우는 누름 5번 뒤 `stuck`으로 끝냅니다.
+- **정지가 더 먼 정지로 바뀌면 재출발 입력이 없음** △: `StopPointState`는 정지가 취소될 때만 0.3 s 재출발 입력을 줍니다(`control/stop_point.hpp`의 `receive`). 신호가 녹색이 되어 가장 가까운 정지가 목적지(수백 m 앞)로 바뀌면 취소가 아니므로 HOLD에 남습니다. 시뮬레이터에서는 운전자 누름 흉내가 풀고 `driver_taps`로 셉니다.
+- **움직이는 앞차가 정지 지점을 가림** △: ACC는 가장 가까운 앞차 하나만 봅니다(`select_lead`). 앞차가 목적지 정지선을 지나가는 순간 서 있는 가상 앞차가 몇 m 앞에 나타나 비상 제동(5.4 m/s²)으로도 서지 못하고 지나칩니다(`de-city` 시드 4, 224–228 s: 정지선 26 m 앞에서 15 m/s로 앞차를 따르다 정지선을 넘음. 처음 돌렸을 때는 그대로 13.5 km를 더 달려 이제 정지선을 20 m 넘으면 `passed_destination`으로 끝냄). 신호에서는 앞차도 서므로 드물고, 앞차와 상관없는 정지(목적지, 우리만 서는 양보·정지 표지판)에서 생깁니다.
+- **합쳐짐 묶음의 접근선이 실제 합류점 전에서 끝남**: prefab `4cd14de47826a1d4`(첫 주행 출발 근처, 우리 쪽 양보 표지판)의 합쳐짐 묶음은 두 지점을 한 묶음으로 갖습니다(곡선 4·37은 끝점 (7104.95, 18838.46), 곡선 20·38은 곡선 31의 시작 (7109.89, 18844.08)). 차로 파일의 충돌 event는 곡선 38·20 흐름의 접근선을 실제 합류점 7.5 m 앞(곡선 31 시작)에서 끝내고, planner는 그 너머를 곧게 20 m 늘려 봅니다. 곡선 31을 따라 도는 차는 그 선에서 벗어나 planner가 "go (clear)"로 판단했고, 우선권 11인 그 차가 우선권 9인 트럭 앞에 합류해 트럭이 뒤에서 받았습니다(`de-start` 시드 1·2, 40 s·65 s). provider의 접근선을 다음 곡선으로 잇거나 planner가 묶음을 지점별로 나눠 보아야 합니다.
+
+## 게임과 다른 점
+
+- AI: 차선 변경 없음, 트레일러 달린 트럭 없음(단차 상자), 차로별 제한속도 없음(50 km/h 기준), 반대 방향 차로와 교차로를 곧게 가로지르는 흐름은 C1 띠에 없음(띠에 드나드는 흐름만 있음). 우선권 값은 게임 서술자의 것이지만 간격 수용과 시각 계산은 이 모형의 것입니다. 주차 차량 없음.
+- 신호: 공통 시각이 게임 시계와 맞지 않음(교차로마다 무작위), 휴면 없음, 게임이 만들지 않는 신호(목록에 없는 키)도 모두 있음, 차단기는 늘 열림.
+- 자차: 횡방향은 오차 없는 운동학(LCC MPC·조향 지연·크게 돌기 없음), 차선 변경 실행 없음(경로 차선 변경은 판단만), 경사 없음, 질량 사전값 없음(ACC가 20.3 t에서 학습).
+- planner 입력: 교통 GT가 늘 새것(0.5 s 오래됨 없음), 신호 목록 64개 제한 없음, 지금 제한속도는 SDK가 아니라 차로 파일의 `speed_limit` event로 정함.
+- 운전자: HOLD에서 1 s 넘게 기다릴 것이 없으면 가속 페달을 누른 것으로 봄(`driver_taps`).
+- 가상 앞차 거리 250 m(위 "찾은 것"). `--virtual-lead-range 0`이면 `drive_speed`와 같고, 그러면 첫 신호에서 선 뒤 다시 출발하지 못합니다.
+
+## 파일 (실제 지도 시뮬레이터)
+
+| 파일 | 내용 |
+|---|---|
+| `src/city/graph.*` | C1 읽기, 덤프의 우선권·교차 레코드, 기하 충돌 지점, 신호 키, 격자 찾기 |
+| `src/city/signals.*` | 신호 시간표, 상태, SemaphoreState 항목 |
+| `src/city/city_traffic.*` | AI 교통 |
+| `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일 |
+| `src/city/city_sim.*` | 자차, planner, drive_speed 사슬, 지표, 기록, 표본 |
+| `src/city/city_main.cpp` | `sim_city` 명령 |
+| `tests/city_test.cpp` | 합성 교차로 시험 8개: `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic` |
+| `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv`의 mcap·matplotlib) |
