@@ -257,7 +257,20 @@
 - 링의 형식 번호가 올라가므로 릴레이는 새로 빌드한 것이어야 합니다. 옛 릴레이는 오류를 내고 시작하지 않습니다.
 - **loader를 바꾸는 작업은 게임을 껐다 켜야 합니다.** 남은 일 중에는 벌금 이벤트(P2-7)가 여기에 해당합니다.
 
-**다음 게임 재시작 때 설치할 것: loader 0.49.0과 core 0.67.0**(S5, 게임 이벤트와 `activate`, 빌드는 `ot/dist/`)
+**설치함: loader 0.50.0과 core 0.68.0**(2026-12-01 16:35, 게임이 꺼진 동안. S19, 커밋 `27d92fb`. 이전 판 0.49.0·0.67.0은 `ot/backup/2026-12-01-before-loader-0.50.0/`. 0.49.0·0.67.0은 11:26에 설치했지만 게임에서 한 번도 돌지 않은 채 바뀜). `ros2/install`은 `ets2_msgs` 0.7.0으로, 작업 트리의 미완성 변경이 섞이지 않게 커밋된 HEAD를 따로 꺼낸 폴더(git worktree)에서 빌드함.
+
+게임을 켠 뒤 볼 것(이 세션이 읽기 전용으로):
+1. `.\ot\ot.cmd loader status`: `loader_version` 0.50.0, `features.controls`에 20개, gameplay 이벤트 등록.
+2. `.\ot\ot.cmd version`: `plugin_version` 0.68.0, `channels`의 새 채널 등록 결과(0이면 성공), `game_events.available`.
+3. `.\ot\ot.cmd snapshot`: `sdk["game.time"]`, `configs_revision`, `drive.controls`=1048575, 새 채널 값(`truck.wear.*`, `truck.light.*`, `local.scale`, `rest.stop`, `job.cargo.damage`).
+4. 런처의 릴레이가 돌 때 `/ets2/vehicle/status`, `/ets2/vehicle/trailers`, `/ets2/wheels/state`, latched인 `/ets2/game/job`·`/ets2/vehicle/configuration`(`--qos-durability transient_local --qos-reliability reliable`), `/ets2/game/events`.
+5. 일을 받은 직후 `/ets2/game/job`의 `active`, `delivery_time_min`, `shifter_type`. 연결 전 트레일러의 `pose_available`과 위치가 실제 자리와 맞는지. 사람이 T로 연결할 때 `hook_base_m`, 킹핀 `hook_position_m`, `connected`.
+6. 주행에서: 자동 요금소의 `player.tollgate.paid`, 수동 요금소에서 `activate` 한 번으로 결제되는지, 가볍게 부딪혔을 때 `wear_*`.
+7. 입력(쓰기, 릴레이를 멈추고 정차한 상태, 사용자에게 먼저 알림): `.\ot\ot.cmd press light hblight flasher4way horn`, `press parkingbrake`, 변속 mix 중 어느 것이 듣는지, `press engine`, 트레일러 근처에서 `press attach`.
+
+아래는 0.49.0 때 적은 원래 절입니다.
+
+**(지난 절) 다음 게임 재시작 때 설치할 것: loader 0.49.0과 core 0.67.0**(S5, 게임 이벤트와 `activate`, 빌드는 `ot/dist/`)
 
 1. 게임을 정상 종료합니다(사용자가 함).
 2. 설치된 `plugins/ot_loader.dll`(0.48.0)과 `plugins/ot_runtime/ot_core.dll`(0.66.0)을 `ot/backup/`에 백업합니다.
@@ -445,7 +458,7 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
 | S15 | 조사 G1: 트레일러 연결부터 주차까지 필요한 게임 GT 전체 목록(자차, 일, 길 안내, 고정 지도, 움직이는 것, 게임 이벤트, 스택이 보내야 할 입력). 항목마다 출처, 지금 상태(토픽으로 나감 / 읽지만 안 나감 / 위치는 앎 / 모름 / 얻을 수 없음), 얻는 방법, 필요한 단계. "플레이어에게 막힌 도로"의 정체 | 읽기만(scratch에 메모) | ✔ 끝남. [41](41_gt_inventory.md)로 옮김. 배정된 하차 자리는 메모리의 `player_job.target_placement*`(1.62.3.3 오프셋까지 정적으로 찾음, player 포인터는 아직). 필요한 입력은 모두 SDK semantical 경로로 가능. 외부 검토의 `parking_point_node_uid`는 주차된 교통 트럭용 정의의 칸이라 틀림. 사용자 설정에서 도로 사건·우회는 켜져 있음 |
 | S16 | P3-3a 실제 지도 시뮬레이터 1단계: 설계 초안과, 실제 시내 구역 하나에서 AI 교통(우선권·신호) + planner 판단을 받는 자차의 닫힌 루프 | L4 `apps/sim`(자기 빌드 폴더. `apps/sim/build`는 신경망 비교가 쓰는 중이라 건드리지 않음) | ✔ 끝남. 독일 도시 2.5 km에서 시드 1–3이 목적지까지(충돌 0, 적색 통과 0, 실시간 18–21배). planner와 차로 파일은 provider 오프라인 follow로 이음(게임과 같은 코드), 종방향은 drive_speed 사슬과 ACC MPC, 자차는 운동학. 1 s 장면 + 앞 8 s 궤적 표본을 냄. 게임 스택 버그 넷을 찾음: 먼 가상 앞차 때문에 재출발 못함, 정지가 더 먼 정지로 바뀌면 재출발 입력 없음, 움직이는 앞차가 정지 지점을 가림, 합쳐짐 묶음의 접근선이 합류점 전에 끝남 → P1-12(S22)와 S18. 이 세션이 시험 26개와 시드 1을 다시 돌려 확인, 커밋 `75d135f`. 2단계 제안은 `apps/sim/README.md` |
 | S17 | P1-9 주행 기록 자동 감사: bag과 로그 전체에서 이상을 빠짐없이 찾는 도구(개입마다 앞 10–20초와 추정 원인, 경로·차로 갈라짐, 충돌·근접·후진, 횡·종방향 이상, 판단 깜빡임, 자료 상태와 토픽별 크기). 세 주행에 돌려 전체 목록. 이미 알려진 문제를 스스로 찾지 못하면 탐지기를 고침 | 새 폴더 `apps/audit`, `tests/python`의 새 파일 하나 | ✔ 끝남. 세 주행의 알려진 문제를 모두 스스로 찾음(셋째 주행 해제 8번, 경로 실패, 충돌, 정책 NaN, 둘째 주행 버그 A–C, 재생의 의심 판단). 해제 원인 확신은 12번 중 높음 9, 중간 2, 낮음 1. 새로 찾은 것은 아래 "감사에서 새로 나온 것". 이 세션이 Python 150개와 둘째 주행 감사를 따로 돌려 같은 27항목을 확인, 커밋 `36399bb`. 앞으로 주행마다 먼저 돌림: `apps/learn/.venv/Scripts/python apps/audit/audit.py <기록 폴더> --out apps/audit/out/<이름>` |
-| S19 | P2-10 loader 0.50.0·core 0.68.0: core가 받지만 안 내는 GT를 토픽으로(job, 5륜·킹핀, 연결 여부와 연결 전 트레일러 자세, trailer.1–9, 마모, 등화, game.time, 남은 거리·시간 등), 트레일러 연결·주차 입력(attach, 주차 브레이크, 변속, 등화, 비상등, 경적, 축 올림, 시동), `ot_sampler` 실패 판정. 설치는 게임이 꺼진 때 | L1 | 도는 중(2026-12-01 13:35 시작) |
+| S19 | P2-10 loader 0.50.0·core 0.68.0: core가 받지만 안 내는 GT를 토픽으로(job, 5륜·킹핀, 연결 여부와 연결 전 트레일러 자세, trailer.1–9, 마모, 등화, game.time, 남은 거리·시간 등), 트레일러 연결·주차 입력(attach, 주차 브레이크, 변속, 등화, 비상등, 경적, 축 올림, 시동), `ot_sampler` 실패 판정. 설치는 게임이 꺼진 때 | L1 | ✔ 끝남. 새 토픽 넷(`/ets2/game/job`, `/ets2/vehicle/configuration`, `/ets2/vehicle/trailers`, `/ets2/vehicle/status`)과 `WheelState` 칸, 입력 20개(`DriveCommand`의 누름 칸, 주차 브레이크·변속·엔진·크루즈는 그 epoch이 페달을 가질 때만). `ot_sampler`는 샘플러가 주기마다 타이머를 다시 걸어 지연이 쌓이던 결함이었고 고침. 이 세션이 portable 13개, relay+autonomy 284개(설치 폴더의 setup을 먼저 부름)를 확인, 커밋 `27d92fb`, 게임이 꺼진 동안 설치(16:35), `ros2/install`을 HEAD의 worktree에서 다시 빌드 |
 | S20 | P3-6 학습을 GPU 기본으로(사용자: "기본은 gpu로 하고 안될때만 cpu로"). CUDA 환경 `apps/learn/.venv-cuda`(torch 2.15.0+cu132, RTX 3060 Ti 확인), 장치 선택 `auto`, CPU·GPU 결과 비교, CPU로 돌던 신경망 비교의 남은 항목을 GPU로 이어서 끝내고 평가·보고까지 | L4 `apps/learn` | ✔ 끝남. 장치 `auto`(GPU, 안 되면 CPU로 다시 학습), 기본 환경 `.venv-cuda`. CPU·GPU 최종 균형 정확도 같음. attn-1m 학습 80배 빠름(GPU 125 s). 한 관측씩 추론은 CPU가 1.7–5배 빨라 닫힌 루프는 CPU. A단계 21개 끝(결과는 [40](40_learned_planner_study.md)). 이 세션이 학습 시험 25개(두 환경)를 다시 돌려 확인, 커밋 `369e8dc` |
 | S21 | P1-10 기록 강화: provider의 차로·경로·scene 파일의 모든 판을 토픽으로 기록, drive_speed가 속도·조향을 고른 이유(`/ets2/drive/debug`)와 planner의 정지 후보·양보 근거(`/ets2/planning/debug`)를 매 tick, 해제 기록에 핵심 이유 | L3, `apps/launcher` | 도는 중(2026-12-01 14:00 시작) |
 | S18 | P1-11 provider 대량 시험: 지도 곳곳 수백 개 SD 경로로 한 번에 만들기와 follow 재생을 돌려 실패를 종류별로 모으고, 분명한 것은 고침. 감사가 찾은 provider 문제와 P1-7의 남은 한계도 함께 | L2 | 도는 중(2026-12-01 14:15 시작) |

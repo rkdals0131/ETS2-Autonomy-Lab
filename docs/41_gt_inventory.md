@@ -285,3 +285,10 @@
 ## 진행 기록
 
 - **2026-12-01**: 목록을 만들었습니다(S15). 외부 검토의 주장 가운데 `parking_point_node_uid`는 일의 주차 자리가 아니라 주차된 교통 트럭을 놓는 정의(`portal_def_override`)의 칸이었습니다. 게임이 고른 하차 자리는 `player_job`의 `target_placement*`·`selected_target`에서 읽어야 합니다. 사용자 설정에서 `g_road_events`와 `g_detours`는 켜져 있습니다(1.0).
+- **2026-12-01**: loader 0.50.0·core 0.68.0·`ets2_msgs` 0.7.0(S19, 커밋 `27d92fb`, 16:35 설치)으로 위 표의 다음 칸이 **T**가 됐습니다. 게임에서 값을 대조하기 전이라 1.62.3.3 칸은 아직 △입니다.
+  - `/ets2/game/job`(JobInfo, latched): B1, B7(기한), B8(적재 여부).
+  - `/ets2/vehicle/configuration`(latched): A7 변속 방식, A21 5륜 `hook_base_m`, A26 트레일러 구성(킹핀, 바퀴, 차체).
+  - `/ets2/vehicle/trailers`: A22 연결 여부, A23 트레일러 자세(연결 여부와 상관없이 SDK가 주는 값), A25 첫 트레일러의 속도·가속도, A27 trailer.1–9, 트레일러 마모와 화물 손상.
+  - `/ets2/vehicle/status`: A8, A9(남은 거리·경고), A11 마모, A12 화물 손상, A13 등화·비상등·실제 깜빡이 램프, A28 game.time, A29 지도 축척, B9의 휴식 시간, C3 남은 거리·시간, A20 와이퍼·차동 잠금·주행거리.
+  - `WheelState`: A4의 서스펜션 변위, 노면 종류, 리프트.
+  - 입력: G5 attach, G6 parkingbrake, G7 변속 mix 일곱(`gearup`, `geardown`, `gear0`, `geardrive`, `gearreverse`, `drive`, `reverse`), G8 `light`·`hblight`·`flasher4way`, G9 `horn`, G10 `liftaxle`·`liftaxlet`, G12 `engine`, G13 크루즈 넷이 loader에 등록됐습니다. 주차 브레이크·변속·엔진·크루즈는 그 epoch이 페달을 가질 때만 받습니다. G11 서스펜션 높이, `lighton`·`lightoff`·`lightpark`·`handbrake`·`airhorn`·`quickpark`는 넣지 않았습니다(다음 loader 변경 때).
