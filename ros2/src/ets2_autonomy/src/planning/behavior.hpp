@@ -66,6 +66,10 @@ struct Context {
     YieldSettings yield_settings;
     YieldDecision yield_stop;
     bool yields=false;
+    // With trace (the planner's debug record, planner_debug.hpp): what this tick's yield decision looked
+    // at (junction_yield.hpp's YieldTrace), cleared by begin(). Off: nothing is gathered.
+    bool trace=false;
+    YieldTrace yield_trace;
     // Stop signs (stop_sign.hpp), as the lights: the settings, this tick's decision (the StopSign
     // node, before JunctionYield, which decides on going once the stop is made) and whether the
     // planner acts on it (stop_signs), else it only shows it.
@@ -95,7 +99,7 @@ struct Context {
     // lever change on the side it commands, not attributed yet, is its own (DriverSignal).
     bool commands_signal=false;
 
-    void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);}
+    void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);yield_trace.clear();}
     void end() {
         const auto& lane=w.side(want_side==0?fsm.side():want_side);
         // The driver turning the assistance's signal off says no to its lane change.
@@ -177,7 +181,8 @@ inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 
 // KeepRightReady: back to the right lane. Holds when, continuously for keep_right.hold_s: ACC is on
 // (the set speed is the yardstick), a lane exists to the right, no lane change is under way (the
-// state machine's or drive_speed's), the right lane's gap is free (gap_problem, as LaneFree), no
+// state machine's or drive_speed's), the right lane stays one lane over along the change and
+// keep_right.range_m beyond (lane_beside_problem) and its gap is free (gap_problem, both as LaneFree), no
 // vehicle slower than the set speed less the overtake margin (SlowLead's) is within
 // keep_right.range_m ahead of the front bumper in the right lane, and the route does not want a
 // lane to the left within route_range. Its own lane change keeps it holding through Signal and
@@ -199,6 +204,7 @@ inline bool keep_right_ready(Context& c,double route_range) {
     const bool own=changing && ours;
     if(own?(w.change_active<0 || w.change_request<0):(w.change_active!=0 || w.change_request!=0)) return fail();
     if(!w.acc || !w.right) return fail();
+    if(!lane_beside_problem(w,*w.right,1,1,k.range_m).empty()) return fail();   // as LaneFree (P1-12 F): the change and its range
     if(!gap_problem(w,*w.right).empty()) return fail();
     if(slower_vehicle_ahead(w,*w.right,k.range_m,w.set_speed-c.slow.margin_mps)) return fail();
     if(route_side(w,route_range)<0) return fail();
@@ -286,10 +292,17 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         return ok(side!=0);
     },{BT::InputPort<double>("range_m"),BT::OutputPort<int>("side")});
     f.registerSimpleCondition("SlowLead",[&c,ok](BT::TreeNode&) {return ok(c.slow.update(c.w));});
+    // A lane on that side, one lane over for the overtake (lane_beside_problem: the change, the lead's gap
+    // and the change back; not while already moving over to it) and its gap free. Without the first,
+    // the third drive's overtakes (11:12:07, 11:12:16, 11:14:22, 11:14:50) signalled for a lane that
+    // merged with, left or ended beside the followed one, drive_speed waited ("within the lane change")
+    // and the planner withdrew them after 1-4 s.
     f.registerSimpleCondition("LaneFree",[&c,ok](BT::TreeNode& n) {
         const int side=n.getInput<int>("side").value_or(-1);
         const auto& lane=c.w.side(side);
-        return ok(lane && gap_problem(c.w,*lane).empty());
+        if(!lane) return ok(false);
+        const bool moving=c.fsm.state()==LaneChangeFsm::Execute && c.fsm.side()==side;
+        return ok((moving || lane_beside_problem(c.w,*lane,side,2,c.w.lead?c.w.lead_gap:0).empty()) && gap_problem(c.w,*lane).empty());
     },{BT::InputPort<int>("side")});
     f.registerSimpleCondition("OvertakePolicy",[&c,ok](BT::TreeNode& n) {return ok(c.overtake_policy==n.getInput<std::string>("is").value_or(""));},
         {BT::InputPort<std::string>("is")});
@@ -335,7 +348,7 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     });
     // Giving way at the junctions ahead (junction_yield.hpp), every tick, the same way.
     f.registerSimpleAction("JunctionYield",[&c](BT::TreeNode&) {
-        c.yield_stop=junction_yield(c.w,c.yield_settings,c.yield_stop);
+        c.yield_stop=junction_yield(c.w,c.yield_settings,c.yield_stop,c.trace?&c.yield_trace:nullptr);
         return NodeStatus::SUCCESS;
     });
     // No stop the planner acts on (the one in force: the nearest of the enabled kinds) within

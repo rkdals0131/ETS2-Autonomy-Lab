@@ -245,6 +245,14 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
     return command
 
 
+def map_files_command(path_file):
+    """The map files node's command line (ets2_autonomy map_files, P1-10): every version of the
+    provider's follow output (the lane file, the lanes beside it, the route and the scene) whole on its
+    latched topic (/ets2/map/lane_file/{main,left,right}, /ets2/map/route, /ets2/map/scene), so a
+    recording has the files drive_speed and the planner read at each moment."""
+    return ["ros2", "run", "ets2_autonomy", "map_files", "--ros-args", "-p", "path_file:=" + str(path_file)]
+
+
 # `ros2 param set` gives up after a 0.5 s discovery spin and 1 s of waiting for the node (its --timeout
 # default) and says "Node not found" although the node runs: right after each start of the 2026-12-01
 # drives (param.log 01:07:34, 02:30:31, 11:08:20, the relay's camera_enabled, 8-24 s after the set was
@@ -377,6 +385,7 @@ class Controller:
                       "sensors": {"camera": False, "lidar": False}, "assist": "off", "assist_note": "", "log_dir": "",
                       "recording": {"phase": "idle"}, "recording_error": ""}
         self.relay = self.foxglove = self.drive = self.follow = self.sensor_change = self.job = self.hud = self.planner = self.occupancy = None
+        self.map_files = None
         self.relay_stop = self.drive_stop_event = self.planner_stop_event = None
         self.planner_path = None  # the lane file the planner was started with (for a restart)
         self.assist_choices = load_assist_choices()
@@ -572,6 +581,10 @@ class Controller:
         # LiDAR occupancy fused with GT traffic: it asks for the full point clouds, which render
         # only while LiDAR is checked; without it the node idles (blocked_m NaN).
         self.occupancy = self.spawn(["ros2", "run", "ets2_autonomy", "occupancy", "--ros-args", "-p", "path_file:=" + str(output)], "occupancy")
+        # The provider's files whole on latched topics for recordings (map.log: a line a minute with the
+        # versions and bytes sent per file). drive_speed and the planner write their reasons themselves
+        # (/ets2/drive/debug, /ets2/planning/debug, on by default).
+        self.map_files = self.spawn(map_files_command(output), "map")
         self.update(assist="standby")
 
     def _spawn_planner(self):
@@ -747,7 +760,7 @@ class Controller:
                 self.layout = None
             if self.job:
                 self.job.close()  # Foxglove, provider and anything left in the job end here.
-            for process in (self.relay, self.foxglove, self.follow, self.sensor_change, self.hud, self.planner, self.occupancy):
+            for process in (self.relay, self.foxglove, self.follow, self.sensor_change, self.hud, self.planner, self.occupancy, self.map_files):
                 if process:
                     try:
                         process.wait(timeout=3)
@@ -759,6 +772,7 @@ class Controller:
                 self.planner_stop_event.close()
             self.planner_stop_event = self.planner_path = None
             self.relay = self.foxglove = self.follow = self.sensor_change = self.job = self.relay_stop = self.hud = self.planner = self.occupancy = None
+            self.map_files = None
             self.param_wanted, self.param_pids = {}, {}  # their processes ended with the job
         for reader in self.readers:
             reader.join(timeout=2)  # The last lines of each child reach its log file.
@@ -785,7 +799,8 @@ class Controller:
                         entry["lines"].append(line)
                 continue
             process = {"relay": self.relay, "foxglove": self.foxglove, "follow": self.follow,
-                       "drive": self.drive, "param": self.sensor_change, "hud": self.hud, "planner": self.planner, "occupancy": self.occupancy}.get(source)
+                       "drive": self.drive, "param": self.sensor_change, "hud": self.hud, "planner": self.planner, "occupancy": self.occupancy,
+                       "map": self.map_files}.get(source)
             if not process or process.pid != pid:
                 continue
             if line is None:
@@ -803,8 +818,10 @@ class Controller:
                         self.relay_reported_at = now
                     self.update(relay=data)
                     continue
-            # The window shows events; drive's 1 Hz status and the provider's progress stay in the files.
-            if source == "drive" and line.startswith("speed=") or source == "follow" and '"error":"' not in line:
+            # The window shows events; drive's 1 Hz status and its reasons (what set the speed, the LCC MPC's
+            # status), the provider's progress and the map files' minute summaries stay in the files.
+            if (source == "drive" and line.startswith(("speed=", "Speed set by ", "LCC MPC: "))
+                    or source == "follow" and '"error":"' not in line or source == "map" and line.startswith("Map files")):
                 continue
             if source == "drive":
                 self.update(assist_note="drive: " + line)
@@ -818,6 +835,9 @@ class Controller:
         if self.planner and self.planner.poll() is not None:
             self.log(f"planner: 판단 노드 종료 (code={self.planner.returncode}), 상황판이 멈춥니다. planner.log를 확인해 주세요.")
             self.planner = None
+        if self.map_files and self.map_files.poll() is not None:
+            self.log(f"map: 지도 파일 기록 노드 종료 (code={self.map_files.returncode}), 기록에 차로·경로·scene 파일이 더 남지 않습니다. map.log를 확인해 주세요.")
+            self.map_files = None
         if self.follow and self.follow.poll() is not None:
             self.log(f"follow: 지도 provider 종료 (code={self.follow.returncode}), LCC 차로가 더 늘지 않습니다. follow.log를 확인해 주세요.")
             self.follow = None

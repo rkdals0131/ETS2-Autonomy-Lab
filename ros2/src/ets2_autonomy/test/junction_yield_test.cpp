@@ -622,3 +622,120 @@ TEST(JunctionYield,PassingSpeedIsDriveSpeedsJunctionCap) {
     EXPECT_TRUE(with_cap.stop);EXPECT_EQ(with_cap.vehicle,7u);
     EXPECT_NEAR(with_cap.ours_out,out_new,1e-9);
 }
+
+// P1-12 D: the flow's line (yield_detail::flow_line). Prefab 4cd14de47826a1d4's merge bundle ends two
+// flows 7.5 m before the merge point, at the start of the curve that joins: a vehicle turning along that
+// curve was off the approach extended straight (its heading 45 degrees off) and the planner said go.
+// Here a merge at 115 (radius 10.5, ours 9, theirs 12), the flow coming up from the right along x = 109
+// and ending at (109, -6); the curve that joins is a quarter circle of radius 6 to (115, 0).
+namespace {
+planning::World merge_world(double path_s,std::vector<std::array<double,2>> approach) {
+    auto w=world(path_s);
+    Conflict c;c.s=115;c.prefab_uid=junction_uid;c.kind="merge";c.radius_m=10.5;c.own_priority=9;
+    ConflictFlow f;f.priority=12;f.approach=std::move(approach);c.others.push_back(f);
+    w.conflicts={c};
+    return w;
+}
+// On the joining quarter circle (centre (115, -6), radius 6) at the angle a from the centre (180 degrees
+// at (109, -6), 90 at (115, 0)), heading along it.
+TrafficObject on_arc(uint64_t id,double a_deg,double speed) {
+    const double a=a_deg*pi/180;
+    return {id,115+6*std::cos(a),-6+6*std::sin(a),a-pi/2,speed,4.5,2};
+}
+}
+
+TEST(JunctionYield,BridgesAnApproachThatEndsBeforeTheConflictPoint) {
+    // The truck 52 m from the stop line at 10 m/s: zone in 6.4 s. A vehicle half way round the joining
+    // curve at 2 m/s: in the zone now, out in 5.9 s: overlaps.
+    auto w=merge_world(40,line(109,-80,109,-6));
+    w.objects={on_arc(7,135,2)};
+    // The approach extended straight up x = 109: the vehicle 1.8 m beside it but 45 degrees off it.
+    const auto old=planning::on_approach(w.conflicts[0].others[0].approach,w.objects[0].x,w.objects[0].y,20);
+    EXPECT_LT(old.d,2.5);EXPECT_LT(std::cos(w.objects[0].yaw-old.heading),std::cos(30*pi/180));
+    // The bridge to (115, 0): chord 8.5 m, the arc's bow 1.76 m and its half turn 45 degrees allowed.
+    const auto f=planning::yield_detail::flow_line(w,{},w.conflicts[0],w.conflicts[0].others[0]);
+    EXPECT_NEAR(f.bridge_lateral_m,6*std::sqrt(2.0)/2*std::tan(pi/8),1e-9);EXPECT_NEAR(f.bridge_heading_deg,45,1e-9);
+    const auto p=planning::yield_detail::on_flow(f,w.objects[0].x,w.objects[0].y);
+    EXPECT_TRUE(p.bridge);EXPECT_NEAR(p.d,1.76,.01);EXPECT_NEAR(p.left,6*std::sqrt(2.0)/2,.05);
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,7u);EXPECT_EQ(d.reason,"a vehicle with priority 12 over our 9");
+    // The same with an approach that ends at the merge point along the arc (contract C3): the same answer.
+    std::vector<std::array<double,2>> arc=line(109,-80,109,-6);
+    for(double a=175;a>=90;a-=5) arc.push_back({115+6*std::cos(a*pi/180),-6+6*std::sin(a*pi/180)});
+    auto conforming=merge_world(40,arc);conforming.objects=w.objects;
+    EXPECT_TRUE(decide(conforming).stop);
+    // Farther round, already in the truck's lane past the merge point going its way: the truck's lead.
+    w.objects={{8,118,0,0,1,4.5,2}};
+    d=decide(w);EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+}
+
+TEST(JunctionYield,ExtendsAShortApproachBack) {
+    // The crossing flow's approach only 20 m (the provider stopped at a prefab without curves): the
+    // vehicle 70 m out at 7 m/s (GivesWayToAHigherPriorityFlowWhenTheTimesOverlap's) is on its straight
+    // extension back to 80 m.
+    auto w=world();
+    w.conflicts[0].others[0].approach=line(115,-20,115,0);
+    w.objects={crosser(7,115,70,7)};
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,7u);EXPECT_NEAR(d.theirs_in,9.25,1e-3);
+    // Off it (another road 5 m to the side): not seen.
+    w.objects={crosser(7,120,70,7)};
+    EXPECT_FALSE(decide(w).stop);
+}
+
+// P1-12 E: the roundabout 57be5087aeb0000 (third drive, 11:09:49): the exit's right turn signal span came
+// right after 45 degrees of the circle turning left; 30 m before the span the planner signalled right
+// while the truck turned left. Here a lane straight to 100 m, 45 degrees left over 100-112 m, 45 degrees
+// right over 112-140 m (the exit), straight on; a right blinker span 120-140 m; 3 m/s (30 m ahead).
+TEST(JunctionBlinker,NotWhileTheLaneTurnsTheOtherWay) {
+    std::vector<std::array<double,2>> xy;
+    double x=-200,y=0,h=0;
+    for(double s=-200;s<=600;s+=1) {
+        xy.push_back({x,y});
+        const double turn=s>=100 && s<112?45.0/12:s>=112 && s<140?-45.0/28:0;
+        h+=turn*pi/180;x+=std::cos(h);y+=std::sin(h);
+    }
+    planning::World w;
+    w.lane=LanePath(xy,3.5);w.lane->start_s=-200;w.gap_front_m=6;w.speed=3;
+    Junction j=junction(100,140,NAN);j.blinkers={{120,140,1}};w.junctions={j};
+    const auto front=[&](double f) {w.path_s=f-6;return planning::junction_blinker(w);};
+    EXPECT_EQ(front(91),0);                                            // in the left turn's lead: not yet
+    EXPECT_EQ(front(104),0);
+    EXPECT_NEAR(planning::blinker_start(w,j.blinkers[0],30),108,1.5);  // 15 degrees of left turn before the span
+    EXPECT_EQ(front(110),1);
+    EXPECT_EQ(front(125),1);
+    // A straight lane before it: 30 m ahead as before.
+    std::vector<std::array<double,2>> straight;
+    for(double s=-200;s<=600;s+=1) straight.push_back({s,0});
+    w.lane=LanePath(straight,3.5);w.lane->start_s=-200;
+    EXPECT_EQ(front(89),0);EXPECT_EQ(front(91),1);
+    // Against the turn by less than 15 degrees: no change (a road that bends a little).
+    std::vector<std::array<double,2>> bend;
+    x=-200;y=0;h=0;
+    for(double s=-200;s<=600;s+=1) {
+        bend.push_back({x,y});
+        h+=(s>=95 && s<115?10.0/20:0)*pi/180;x+=std::cos(h);y+=std::sin(h);
+    }
+    w.lane=LanePath(bend,3.5);w.lane->start_s=-200;
+    EXPECT_EQ(front(91),1);
+}
+
+// P1-12: a truck creeping to its stop inside the 2 m margin needed an infinite deceleration ("too close
+// to stop") for every stop rule; at a stop sign the yield took over, read "go (too close to stop)" with a
+// vehicle coming and the city simulator's truck was hit (de-start seed 4: 0.19 m/s).
+TEST(JunctionYield,NotTooCloseWhenCreepingInsideTheMargin) {
+    EXPECT_DOUBLE_EQ(planning::stop_decel_mps2(10,52,2),100/100.0);    // at speed: to 2 m before it
+    EXPECT_EQ(planning::stop_decel_mps2(10,1.5,2),INFINITY);
+    EXPECT_NEAR(planning::stop_decel_mps2(.19,1.5,2),.19*.19/3,1e-12);  // creeping: to the stop position
+    EXPECT_EQ(planning::stop_decel_mps2(.19,-.5,2),INFINITY);          // past it
+    EXPECT_EQ(planning::stop_decel_mps2(.05,-.5,2),0);                 // standing
+    EXPECT_TRUE(std::isnan(planning::stop_decel_mps2(1,NAN,2)));
+    // The truck's bumper 1.5 m before the stop line (98) at 0.19 m/s, a priority vehicle due: a yield.
+    auto w=world(98-1.5-6);w.speed=.19;
+    w.objects={crosser(7,115,40,7)};
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,7u);
+    // At 2 m/s there (more than 1 m/s: the margin counts): too close, as before.
+    w.speed=2;d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"too close to stop");
+}

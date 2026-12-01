@@ -1,4 +1,5 @@
 #include "city/city_sim.hpp"
+#include "control/acc_leads.hpp"
 #include "control/acc_mpc.hpp"
 #include "control/curve_speed.hpp"
 #include "control/junction_turn.hpp"
@@ -88,6 +89,8 @@ struct CitySim::Planner {
     std::unique_ptr<junction_turn::Turns> turns;
     StopPointState stops;
     LeadTracker tracker;LeadTracker::Lead lead;
+    // Which lead the ACC gets and its resume out of HOLD (control/acc_leads.hpp, as drive_speed).
+    acc_leads::LeadChoice choice;acc_leads::HoldRelease release;
     AccMpc acc;uint8_t acc_mode=0;
     std::optional<uint64_t> lead_id;
     int lever=0;                       // the turn signal lever the planner commands
@@ -141,7 +144,7 @@ void CitySim::reset() {
         P.stubbed.push_back(name);
     }
     P.tree=P.factory.createTreeFromText(xml);
-    t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
+    t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;free_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
     c1_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;
     start_pose();
     // Lane files.
@@ -512,12 +515,11 @@ void CitySim::control() {
     if(cfg_.junction_cap && junction.cap<speed_target) speed_target=junction.cap;
     double cruise_target=speed_target;
     const double remaining=lane.points.back().s-lane_s_;
-    // The lane end and the planner's stop point are stopped virtual leads, at any distance in
-    // drive_speed. The generated ACC goes back from GO to STOP whenever a valid lead stands (vl < 0.5)
-    // while the truck is below 1 m/s, at any gap (ACC_Controller.cpp, GO state): with one always there
-    // (the lane end 600-1000 m ahead, a destination stop up to 2 km ahead) the truck cannot start again
-    // after a full stop. Here each is given only within virtual_lead_range_m (0: always, as
-    // drive_speed); starts out of HOLD that one of them would have blocked are counted (launch_blocks).
+    // The lane end and the planner's stop point are stopped virtual leads (the nearer of the two), given
+    // to the ACC by drive_speed's rules (control/acc_leads.hpp: within the ACC's follow range, within the
+    // creep limit while launching out of HOLD). virtual_lead_range_m > 0 (the P3-3a workaround before
+    // those rules) drops them beyond that distance too; starts out of HOLD that one of them would have
+    // blocked then are counted (launch_blocks).
     const double far=cfg_.virtual_lead_range_m;
     bool dropped_far=false;
     const bool lane_end_far=far>0 && remaining>far;
@@ -536,30 +538,50 @@ void CitySim::control() {
         if(far>0 && line_s-path_s>far) dropped_far=true;
         else if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_lead_id;lead_speed=0;lead_ahead=line.ahead;}
     }
+    if(lead_id && !acc_leads::lead_given(lead_gap,0,v_,P.acc_mode,time_gap)) {lead_id.reset();lead_gap=lead_ahead=INFINITY;}
+    // The nearest vehicle (a stopped one by the same rules), then that or the virtual lead, whichever
+    // asks for the lower speed.
     const LeadFollowing follow{true,front_offset,v_,3.7,5,time_gap,.5};
-    const auto found=select_lead(objects_,{&lane,true,lane.offset(x_,y_,lane_s_),x_,y_,yaw_,0,NAN},follow,{speed_target,lead_id,lead_gap,lead_ahead,lead_speed});
+    auto found=select_lead(objects_,{&lane,true,lane.offset(x_,y_,lane_s_),x_,y_,yaw_,0,NAN},follow,{speed_target,std::nullopt,INFINITY,INFINITY,0});
+    if(found.id && !acc_leads::lead_given(found.gap,found.speed,v_,P.acc_mode,time_gap)) {found.id.reset();found.gap=found.ahead=INFINITY;found.combination=0;}
+    const double vehicle_accel=found.id && P.lead.valid && P.lead.id==*found.id?P.lead.accel_mps2:0;
+    if(P.choice.update(found.id?found.gap:INFINITY,found.speed,vehicle_accel,lead_id?lead_gap:INFINITY,time_gap)) {
+        found.id=lead_id;found.gap=lead_gap;found.ahead=lead_ahead;found.speed=0;found.combination=0;
+    }
     P.lead=P.tracker.update(found.id,found.gap,found.speed,t_,{},found.combination);
     P.lead_id=found.id;
+    // drive_speed's resume out of HOLD once what the truck stopped for has gone.
+    const auto release=P.release.update({t_,P.acc_mode,P.lead.valid,P.lead.valid?P.lead.gap_m:INFINITY,P.lead.speed_mps,
+                                         P.stops.active() && !(stop_frame.ahead || stop_frame.s)});
+    if(release.released) {
+        ++metrics_.stack_resumes;
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","acc resume"},{"why",release.why},{"gap_stop_m",round_to(release.gap_stop,.1)}}.dump()<<"\n";
+    }
     // The simulated driver's tap out of HOLD: in HOLD for over a second with no stop point holding the
-    // truck and the lead (if any) moving away or far.
+    // truck and the lead (if any) moving away or far, for the driver's reaction time (1 s, P1-12: before
+    // it the tap came in the same frame as drive_speed's own resume), and drive_speed has not resumed.
     bool tap=false;
     if(cfg_.driver_taps && P.acc_mode==AccMpc::Hold) {
         if(hold_since_<0) hold_since_=t_;
         // A stop point that holds the truck (its line just ahead); a farther one (the stop in force
-        // switched to the next, the destination) holds nothing, and StopPointState resumes only on a
-        // cancel.
+        // switched to the next, the destination) holds nothing.
         const bool stop_hold=found.id && *found.id==stop_point_lead_id && found.gap<15;
         const bool lane_end=found.id && *found.id==lane_end_lead_id && remaining<15;
         const bool lead_gone=!P.lead.valid || P.lead.speed_mps>1.0 || P.lead.gap_m>12;
-        if(t_-hold_since_>1.0 && !stop_hold && !lane_end && lead_gone && tap_until_<t_) {
+        const bool free=t_-hold_since_>1.0 && !stop_hold && !lane_end && lead_gone && !release.resume && !stop_frame.resume;
+        if(!free) free_since_=-1; else if(free_since_<0) free_since_=t_;
+        if(free && t_-free_since_>=1.0 && tap_until_<t_) {
             tap_until_=t_+.3;++metrics_.driver_taps;
+            if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","driver tap"},{"hold_s",round_to(t_-hold_since_,.1)},
+                                                     {"lead",P.lead.valid?nlohmann::json{P.lead.id==stop_point_lead_id?-1:P.lead.id==lane_end_lead_id?-2:(long long)P.lead.id,round_to(P.lead.gap_m,.1),round_to(P.lead.speed_mps,.1)}:nlohmann::json()},
+                                                     {"release_held",P.release.held()}}.dump()<<"\n";
             // Taps that do not get the truck going (the ACC drops back from GO to STOP with a stopped
             // lead ahead, at any distance): after five in a row the episode is over (stuck).
             if(std::hypot(x_-tap_x_,y_-tap_y_)<.5) ++failed_taps_; else failed_taps_=0;
             tap_x_=x_;tap_y_=y_;
             if(failed_taps_>=5) {done_=true;metrics_.end_reason="stuck";}
         }
-    } else hold_since_=-1;
+    } else hold_since_=free_since_=-1;
     tap=t_<tap_until_;
     AccMpc::Input in;
     in.enable=true;in.set_speed_mps=cruise_target;in.time_gap_s=time_gap;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
@@ -567,7 +589,7 @@ void CitySim::control() {
     // A 12-speed gearbox's gear and engine speed by road speed (the allocator inverts the throttle
     // map with them): about 2.2 m/s per gear, 700-1600 rpm.
     const int gear=std::clamp(1+int(v_/2.2),1,12);
-    in.resume=stop_frame.resume || tap;
+    in.resume=stop_frame.resume || release.resume || tap;
     // Counted when the ACC has no lead at all now: drive_speed's far virtual lead would be its lead.
     if(in.resume && dropped_far && P.acc_mode==AccMpc::Hold && !found.id && t_>=launch_block_until_) {
         ++metrics_.launch_blocks;launch_block_until_=t_+1;
@@ -777,6 +799,7 @@ void CitySim::finish() {
     m["max_speed_kmh"]=round_to(metrics_.max_speed_mps*3.6,.1);m["min_accel_mps2"]=round_to(metrics_.min_accel_mps2,.01);
     m["collisions"]=metrics_.collisions;m["red_violations"]=metrics_.red_violations;m["driver_taps"]=metrics_.driver_taps;
     m["launch_blocks"]=metrics_.launch_blocks;m["acc_emergencies"]=metrics_.acc_emergencies;m["virtual_lead_range_m"]=cfg_.virtual_lead_range_m;
+    m["stack_resumes"]=metrics_.stack_resumes;
     std::map<std::string,int> by_cause;double stopped_s=0;
     auto stops=nlohmann::json::array();
     for(const auto& s:metrics_.stops) {

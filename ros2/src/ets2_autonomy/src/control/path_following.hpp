@@ -23,6 +23,8 @@ struct LanePath {
     // in the provider's path (start_s), its path_id and the revision loaded last.
     double start_s=0;
     long long path_id=0,revision=0;
+    // The file's end_reason as loaded last (road_end, distance_limit, ...; "" without one): records only.
+    std::string end_reason;
     // Ego search span past progress. The ego moves <1 m per 20 ms cycle; a
     // nearest point at the span end or off the lane falls back to the full scan.
     static constexpr double track_window_m=100;
@@ -33,6 +35,7 @@ struct LanePath {
         width=data.at("lane_width_m").get<double>();
         if(!std::isfinite(width) || width<=0) throw std::runtime_error("Invalid lane width");
         start_s=data.value("start_s",0.0);path_id=data.value("path_id",0LL);revision=data.value("revision",0LL);
+        end_reason=end_reason_of(data);
         load(coordinates(data));
     }
     LanePath(const std::vector<std::array<double,2>>& xy,double lane_width):width(lane_width) {
@@ -170,7 +173,7 @@ struct LanePath {
             if(s>end+splice_tolerance_m) break;
             if(std::abs(s-end)<=splice_tolerance_m && std::hypot(all[i][0]-points.back().x,all[i][1]-points.back().y)<=splice_tolerance_m) {
                 const auto added=extend(std::vector<std::array<double,2>>(all.begin()+std::ptrdiff_t(i)+1,all.end()));
-                revision=next;
+                revision=next;end_reason=end_reason_of(data);
                 return added;
             }
         }
@@ -183,6 +186,10 @@ private:
         nlohmann::json data;input>>data;
         if(data.at("frame_id")!="world") throw std::runtime_error("Lane path must use ROS world coordinates");
         return data;
+    }
+    static std::string end_reason_of(const nlohmann::json& data) {
+        const auto it=data.find("end_reason");
+        return it!=data.end() && it->is_string()?it->get<std::string>():std::string();
     }
     static std::vector<std::array<double,2>> coordinates(const nlohmann::json& data) {
         std::vector<std::array<double,2>> out;

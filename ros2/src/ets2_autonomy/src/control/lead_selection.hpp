@@ -44,6 +44,10 @@ struct LeadSelection {
     // The lead's combination (combination_of: a trailer's tractor), 0 for none or the lane end:
     // the lead moving from a tractor to its trailer is the same vehicle to LeadTracker.
     uint64_t combination=0;
+    // The nearest vehicle ahead in the path whether or not it is the lead (a virtual car in from may
+    // be nearer): drive_speed's debug record (drive_debug.hpp). Same gap as gap, none without one.
+    std::optional<uint64_t> vehicle_id;
+    double vehicle_gap=std::numeric_limits<double>::infinity(),vehicle_speed=0;
 };
 
 // from: the speed target so far and a lead already chosen (the lane end's stopped car), if any;
@@ -76,6 +80,7 @@ inline LeadSelection select_lead(const std::vector<TrafficObject>& actors,const 
         }
         const auto bumper_gap=follow.mpc?gap-follow.front_offset:gap;
         if(bumper_gap<out.gap) {out.gap=bumper_gap;out.id=actor.id;out.speed=actor.speed;out.ahead=gap;out.combination=combination_of(actors,actor.id);}
+        if(bumper_gap<out.vehicle_gap) {out.vehicle_gap=bumper_gap;out.vehicle_id=actor.id;out.vehicle_speed=actor.speed;}
     }
     return out;
 }

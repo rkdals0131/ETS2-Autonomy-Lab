@@ -495,6 +495,25 @@ inline std::string lane_along_problem(const World& w,const LanePath& target,int 
     return lane_along_text(lane_along(*w.lane,target,p.s,merge.length,side));
 }
 
+// The same check for a manoeuvre longer than one lane change (P1-12 F): over changes lane changes of
+// that merge's length plus beyond_m. An overtake moves over, passes the lead (at least to where it is
+// now) and moves back: 2 changes and the lead's gap; the third drive's replay (11:12:08.6) started one
+// toward a lane beside the followed one for the 63 m change that merged into it at about 90 m, and
+// withdrew it 1.6 s later. "" when the lane stays one lane over, else why ("that lane merges with this
+// one within 148 m").
+inline std::string lane_beside_problem(const World& w,const LanePath& target,int side,int changes,double beyond_m,double a_max=.9,double t_min=4) {
+    if(!w.lane || w.lane->points.size()<2 || target.points.size()<2 || side==0) return "";
+    const auto p=target.project(w.x,w.y);
+    const double heading_error=std::remainder(w.yaw-target.heading(p.s),2*std::numbers::pi);
+    const auto merge=LaneMerge::start(p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min);
+    const double length=std::max(1,changes)*merge.length+(std::isfinite(beyond_m)?std::max(0.0,beyond_m):0.0);
+    const auto along=lane_along(*w.lane,target,p.s,length,side);
+    if(along==LaneAlong::Beside) return "";
+    char text[96];
+    std::snprintf(text,sizeof text,"that lane %s within %.0f m",along==LaneAlong::Leaves?"leaves this one":along==LaneAlong::Merges?"merges with this one":"ends",length);
+    return text;
+}
+
 // The first vehicle ahead on a lane (in it and going its way as lane_gap counts them, on the
 // truck's level) whose rear is 0 to range m ahead of the front bumper and that is slower than
 // below_mps; its id, none when there is none. AI trailers are boxes of their own (their

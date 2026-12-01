@@ -3,7 +3,7 @@
 //            --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
 //            [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
-//            [--no-samples] [--no-goal] [--ai-speed 50] [--virtual-lead-range 250 (0: drive_speed's, always)]
+//            [--no-samples] [--no-goal] [--ai-speed 50] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it, the P3-3a workaround)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl
 // and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -66,7 +66,7 @@ int main(int argc,char** argv) {
         cfg.traffic_params.spawn_per_hour_branch=std::stod(get("--spawn-branch","180"));
         cfg.traffic_params.speed_limit_kmh=std::stod(get("--ai-speed","50"));
         cfg.log_radius_m=std::stod(get("--log-radius","160"));
-        cfg.virtual_lead_range_m=std::stod(get("--virtual-lead-range","250"));
+        cfg.virtual_lead_range_m=std::stod(get("--virtual-lead-range","0"));
         // The provider runs as a child process: absolute paths.
         for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
             if(!path->empty()) *path=std::filesystem::absolute(*path).string();
@@ -89,7 +89,7 @@ int main(int argc,char** argv) {
         sim.finish();
         const auto& m=sim.metrics();
         std::cout<<"End: "<<m.end_reason<<" at "<<std::fixed<<std::setprecision(1)<<m.sim_s<<" s, "<<m.distance_m<<" m, "<<m.stops.size()<<" stops, "<<m.collisions<<" collisions, "
-                 <<m.red_violations<<" red crossings, "<<m.driver_taps<<" driver taps, "<<m.launch_blocks<<" launch blocks, "<<m.acc_emergencies<<" ACC emergencies; "<<m.wall_s<<" s wall, "<<m.realtime_factor()<<"x real time"<<std::endl;
+                 <<m.red_violations<<" red crossings, "<<m.driver_taps<<" driver taps, "<<m.stack_resumes<<" stack resumes, "<<m.launch_blocks<<" launch blocks, "<<m.acc_emergencies<<" ACC emergencies; "<<m.wall_s<<" s wall, "<<m.realtime_factor()<<"x real time"<<std::endl;
         for(const auto& s:m.stops) std::cout<<"  stop t "<<s.t<<" s for "<<s.duration<<" s: "<<s.cause<<(s.detail.empty()?"":" - "+s.detail)<<std::endl;
         return 0;
     } catch(const std::exception& e) {

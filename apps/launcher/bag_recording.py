@@ -15,18 +15,46 @@ import yaml
 # 30 Hz, 67-71% of the bytes of both drives of 2026-12-01) is drawn from topics recorded here
 # (assist, plan, mpc_plan, lane, GT traffic and poses), and /ets2/overlay/path and
 # /ets2/overlay/style are the relay's older HUD inputs, which no node of a drive publishes.
-STATE_TOPICS = [
-    "/clock", "/tf", "/tf_static", "/ets2/vehicle/state", "/ets2/vehicle/actuation", "/ets2/vehicle/powertrain", "/ets2/drive/state", "/ets2/drive/command",
+# The state profile's topics in groups; STATE_TOPICS below is all of them in this order. A new topic
+# goes into its group (or a new group added to STATE_TOPICS).
+RELAY_TOPICS = [
+    "/clock", "/tf", "/tf_static", "/ets2/vehicle/state", "/ets2/vehicle/actuation", "/ets2/vehicle/powertrain", "/ets2/drive/state",
     "/ets2/ground_truth/ego/pose", "/ets2/imu/data_raw", "/ets2/wheels/state",
     "/ets2/wheels/odometry", "/ets2/gnss/fix", "/ets2/sensors/config", "/diagnostics",
-    "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
-    "/ets2/ground_truth/traffic", "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",
-    # The planner's manual toll booth presses (a counter; drive_speed's go out in /ets2/drive/command).
-    "/ets2/planning/activate",
+    "/ets2/ground_truth/traffic", "/ets2/ground_truth/semaphores",
     "/ets2/ground_truth/trailer/pose",
     # SDK gameplay events (fines, tolls, ferries, jobs) as JSON lines: core 0.67.0 with loader 0.49.0.
     "/ets2/game/events",
 ]
+# The relay's further game state (ets2_msgs 0.7.0 with loader 0.50.0): the job (JobInfo, latched), the
+# truck's configuration (VehicleConfiguration, latched), the trailers' coupling and attitude (TrailerState,
+# every SDK frame, 236 B with one trailer) and the truck's status (VehicleStatus: wear, lights, game time,
+# distance and time left; 10-13 Hz, 180 B). Estimated about 50 MB an hour for the trailers and 7 MB for
+# the status before compression. Further relay topics go here.
+RELAY_EXTRA_TOPICS = ["/ets2/game/job", "/ets2/vehicle/configuration", "/ets2/vehicle/trailers", "/ets2/vehicle/status"]
+DRIVE_TOPICS = [
+    "/ets2/drive/command", "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
+]
+PLANNER_TOPICS = [
+    "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",
+    # The planner's manual toll booth presses (a counter; drive_speed's go out in /ets2/drive/command).
+    "/ets2/planning/activate",
+]
+# Why the stack did what it did (P1-10), JSON in std_msgs/String: drive_speed's every 50 ms in a session
+# (the speed caps and the one that won, the steering, the lane against the provider's files, the stop
+# point; control/drive_debug.hpp) and the planner's every tick (each stop kind and the one in force, the
+# lights, the vehicles the junction yield timed; planning/planner_debug.hpp). Measured without the game
+# (2026-12-01, the third drive's city part played back): drive_speed's about 870 B a record, 1.0 MB a
+# minute raw and 0.17 MB in the zstd chunks while armed (2 Hz in the standby); the planner's about 1.7 KB a
+# tick, 1.0 MB a minute raw and 0.08 MB in the zstd chunks.
+DEBUG_TOPICS = ["/ets2/drive/debug", "/ets2/planning/debug"]
+# The map provider's files whole at every version (ets2_autonomy map_files, latched: a recording started
+# later has the versions in force at its start): the followed lane file and the lanes beside it, the
+# game route and the scene. The third drive's poses through the provider again (16.4 min): 1.93 MB a
+# minute raw, 97% of it the scene (32 versions a minute, 57 KB each), 0.17 MB in the zstd chunks.
+MAP_TOPICS = ["/ets2/map/lane_file/main", "/ets2/map/lane_file/left", "/ets2/map/lane_file/right",
+              "/ets2/map/route", "/ets2/map/scene"]
+STATE_TOPICS = RELAY_TOPICS + RELAY_EXTRA_TOPICS + DRIVE_TOPICS + PLANNER_TOPICS + DEBUG_TOPICS + MAP_TOPICS
 # MCAP chunks compressed with zstd at its fastest level (rosbag2's MCAP storage preset; the
 # chunks were uncompressed before). Foxglove and the mcap Python reader (apps/learn/bag_traffic.py,
 # with zstandard) read such chunks as they are, unlike rosbag2's own file or message compression.

@@ -36,8 +36,13 @@
 // (std_msgs/String, one JSON object) with the side the tree wanted; policy:=command lets its
 // decisions take the place of the Overtake and Keep right branches (and implies command:=true).
 // A model that does not load or run leaves the policy off and the status says why.
+// Its reasons for recordings (planning/planner_debug.hpp, P1-10): one JSON object per tick on
+// /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
+// traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
+// flow), the toll booth and the lane change wishes. On by default (debug:=false: none).
 #include "control/drive_session.hpp"
 #include "planning/behavior.hpp"
+#include "planning/planner_debug.hpp"
 #include "planning/policy_model.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
@@ -197,6 +202,9 @@ int main(int argc,char** argv) {
         // Commanding, its lane changes go out as the planner's turn signal.
         if(c.policy=="command") command=true;
         c.commands_signal=command;
+        // The debug record (planner_debug.hpp); with it the yield decision keeps what it looked at.
+        const bool debug_on=node->declare_parameter("debug",true);
+        c.trace=debug_on;
         planning::policy::Model model;
         planning::policy::Decisions decisions;
         decisions.action_set=*policy_actions;
@@ -285,6 +293,7 @@ int main(int argc,char** argv) {
         auto turn_signal=node->create_publisher<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1));
         auto policy_record=node->create_publisher<std_msgs::msg::String>("/ets2/planning/policy",rclcpp::QoS(10));
         auto activate=node->create_publisher<std_msgs::msg::UInt32>("/ets2/planning/activate",rclcpp::QoS(1));
+        auto debug_topic=node->create_publisher<std_msgs::msg::String>("/ets2/planning/debug",rclcpp::QoS(10));
 
         BT::BehaviorTreeFactory factory;
         planning::register_nodes(factory,c);
@@ -306,6 +315,8 @@ int main(int argc,char** argv) {
         auto next_lanes=Clock::now();std::string last_decision,last_policy_error;
         double last_limit_s=NAN,last_limit_mps=NAN;   // the limit ahead last said in the log
         uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
+        planning::Context::Stop said_stop;            // the stop in force last said in the log
+        uint64_t said_yield_vehicle=0,said_yield_prefab=0;   // the yield last said in the log
         planning::policy::LaneFileFacts lane_facts;
         auto timer=node->create_wall_timer(100ms,[&] {
             const auto now=Clock::now();
@@ -315,7 +326,12 @@ int main(int argc,char** argv) {
             const bool live=assist && now-assist_time<=500ms;
             w.acc=live && assist->acc_active;w.lcc=live && assist->lcc_state!=0;
             w.set_speed=live?assist->set_speed_mps:0;w.grade=live && std::isfinite(assist->grade)?assist->grade:0;
-            w.lead=live && assist->lead_valid;w.lead_gap=live?assist->lead_gap_m:0;w.lead_speed=live?assist->lead_speed_mps:0;w.lead_id=live?assist->lead_id:0;
+            // The lead is a vehicle (P1-12): AssistState's lead is the ACC's, also drive_speed's virtual cars
+            // (the lane end, the stop line) and a vehicle beyond 150 m, which carry lead_id 0. Before, a
+            // stop line in force counted for the collision branch, SlowLead and the policy's lead inputs
+            // (the city simulator gives the planner vehicles only).
+            w.lead=live && assist->lead_valid && assist->lead_id!=0;
+            w.lead_gap=w.lead?assist->lead_gap_m:0;w.lead_speed=w.lead?assist->lead_speed_mps:0;w.lead_id=w.lead?assist->lead_id:0;
             // A session that ends (no more AssistState) during a lane change interrupts it.
             w.change_interrupted=live?assist->lane_change_interrupted:w.change_active;
             w.change_request=live?assist->lane_change_request:0;w.change_active=live?assist->lane_change_active:0;
@@ -464,6 +480,34 @@ int main(int argc,char** argv) {
                 red_passed_uid=light.prefab_uid;red_passed_number=light.number;
             }
             if(!light.light) red_passed_uid=0,red_passed_number=0;
+            // The stop in force with its numbers when it changes (the decision words carry none): the kind and
+            // key, the line, the distance and the deceleration it needs, the kind's reason; and none again.
+            {
+                const auto in_force=c.stop_in_force();
+                const bool finite=std::isfinite(in_force.s),said_finite=std::isfinite(said_stop.s);
+                const bool changed=in_force.reason!=said_stop.reason || in_force.prefab_uid!=said_stop.prefab_uid || in_force.number!=said_stop.number ||
+                                   finite!=said_finite || (finite && std::abs(in_force.s-said_stop.s)>1);
+                if(changed) {
+                    if(in_force.reason) {
+                        std::string why;
+                        for(const auto& k:planning::debug::candidates(c)) if(k.reason==in_force.reason) why=k.why;
+                        std::cout<<"Stop in force: "<<planning::debug::stop_kind(in_force.reason);
+                        if(in_force.prefab_uid) std::cout<<" "<<planning::debug::hex(in_force.prefab_uid)<<(in_force.reason<=2?":"+std::to_string(in_force.number):std::string());
+                        std::cout<<std::fixed<<std::setprecision(1)<<" at s="<<in_force.s<<", "<<in_force.distance_m<<" m ahead at "<<std::max(0.0,w.speed)*3.6
+                                 <<" km/h, needs "<<planning::debug::stop_decel(in_force.distance_m,w.speed,c.signal_settings.stop_margin_m)<<" m/s^2 ("<<why<<")"
+                                 <<std::defaultfloat<<std::endl;
+                    } else if(said_stop.reason) std::cout<<"Stop in force: none (was "<<planning::debug::stop_kind(said_stop.reason)<<")"<<std::endl;
+                    said_stop=in_force;
+                }
+            }
+            // A yield with the vehicle given way to and both intervals, once per junction and vehicle.
+            if(const auto& y=c.yield_stop;y.stop && y.vehicle && (y.vehicle!=said_yield_vehicle || y.prefab_uid!=said_yield_prefab)) {
+                std::cout<<std::fixed<<std::setprecision(1)<<"Yield at junction "<<planning::debug::hex(y.prefab_uid)<<": vehicle "<<y.vehicle<<" ("<<y.reason<<"), "
+                         <<y.distance_m<<" m before the stop position at "<<std::max(0.0,w.speed)*3.6<<" km/h; truck in the zone "<<y.ours_in<<"-"<<y.ours_out
+                         <<" s, the vehicle "<<y.theirs_in<<"-"<<y.theirs_out<<" s (margin "<<c.yield_settings.margin_s<<" s)"<<std::defaultfloat<<std::endl;
+                said_yield_vehicle=y.vehicle;said_yield_prefab=y.prefab_uid;
+            } else if(!c.yield_stop.stop) said_yield_vehicle=said_yield_prefab=0;
+            if(debug_on) {std_msgs::msg::String text;text.data=planning::debug::planner_debug(c).dump();debug_topic->publish(text);}
         });
         while(rclcpp::ok() && !stop.requested()) rclcpp::spin_some(node),std::this_thread::sleep_for(5ms);
     } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;result=1;}

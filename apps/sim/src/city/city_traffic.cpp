@@ -395,6 +395,11 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
         for(size_t e=0;e<g_->entries.size();++e) {
             if(std::uniform_real_distribution<double>(0,1)(rng_)>=spawn_rate_[e]*dt) continue;
             const int lane=g_->entries[e];
+            // Not next to the ego (TrafficParams::spawn_clear_m).
+            const auto& start=g_->lanes[size_t(lane)].points.front();
+            bool near_ego=false;
+            for(const auto& m:ego) for(const auto& b:m.boxes) near_ego|=std::hypot(b[0]-start.x,b[1]-start.y)<p_.spawn_clear_m;
+            if(near_ego) continue;
             auto v=make_vehicle(lane,0);
             v.s=std::min(v.length,g_->lanes[size_t(lane)].length);
             if(!free_at(lane,v.s,v.length+8) || !admit(v)) {--next_id_;continue;}

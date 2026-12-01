@@ -53,9 +53,12 @@
 //     same reference point, the same 0.45 m/s^2 before it. R here is the lane file's; a wide turn
 //     (drive_speed's junction_paths) drives a larger radius and so passes no slower than this assumes.
 //     Without it the old model (the curve rule alone).
-//   The other's: each vehicle within lateral_m (2.5 m) of the flow's approach line (extended straight
-//     past the conflict point by extend_m, for one that straddles it), heading within heading_deg (30
-//     degrees) of it and on the truck's level. Its distance left to the conflict point and its speed
+//   The other's: each vehicle within lateral_m (2.5 m) of the flow's line (yield_detail::flow_line: the
+//     approach, extended back to 80 m when short, bridged to the conflict point when it ends before it,
+//     on past the conflict point by extend_m along the truck's lane for a merge and straight for a
+//     crossing, for one that straddles it), heading within heading_deg (30 degrees) of it and on the
+//     truck's level; a vehicle in the truck's lane past the conflict point going its way is the truck's
+//     lead and not counted. Its distance left to the conflict point and its speed
 //     (held) give when its front reaches the zone's start and its rear end leaves the zone's end. An
 //     AI trailer is no flow of its own: it moves with its tractor (combination_of; the tractor's
 //     speed), and the combination's rear end counts the trailers behind each box. Stopped (below
@@ -83,7 +86,8 @@
 // The turn signal (junction_blinker): from the front bumper being max(before_m, before_s * speed)
 // before a blinker span's start until the truck's reference point (x, y: the drive axle) passes the
 // span's end. before_m 30 m (docs/39: about 3 s at town speed), before_s 3 s (P1-8): 30 m alone was
-// 1.3 s at 85 km/h before an exit (the 2026-12-01 drive's replay); 3 s there is 71 m. JunctionSignal
+// 1.3 s at 85 km/h before an exit (the 2026-12-01 drive's replay); 3 s there is 71 m. Not before a
+// stretch of the lane that turns more than 15 degrees against the signal (blinker_start, P1-12). JunctionSignal
 // holds a span's signal once on until that end, so a truck slowing down (the lead shrinks with the
 // speed) does not turn it off and on again.
 // Stop positions: Junction::stop_s(), the same function for the yield and the stop sign
@@ -108,6 +112,9 @@ namespace planning {
 struct YieldSettings {
     double range_m=150,margin_s=2;
     double lateral_m=2.5,heading_deg=30,extend_m=20;
+    // The flow's line (yield_detail::flow_line, P1-12 D): contract C3's approach length, and how far
+    // its last point may be from the conflict point on the path before it is bridged to it.
+    double approach_full_m=80,approach_join_m=1;
     double stopped_mps=.5,waiting_m=15,other_launch_mps2=1.5;
     double launch_mps2=.8,lateral_accel_mps2=2,curve_decel_mps2=.45;
     double merge_straight_deg=20,merge_winding_deg=45,merge_long_m=30;
@@ -137,6 +144,26 @@ struct YieldDecision {
     double ours_in=NAN,ours_out=NAN,theirs_in=NAN,theirs_out=NAN;
     double clear_since=NAN;         // a held yield whose overlap went: since when (World::t)
     bool traffic_unknown=false;     // the yield is for a flow whose traffic is unknown (stale)
+};
+
+// What junction_yield looked at in one decision, for the planner's debug record (planner_debug.hpp,
+// P1-10), when it is given one: each junction in stop position order up to the one decided, its
+// conflicts (skipped ones with why), each conflict's flows (skipped ones with why) and each vehicle
+// group of a flow it timed: the group's front vehicle, when it enters and leaves the zone (s from now,
+// NaN when not timed), its speed and the verdict. Only what the decision evaluated: a yield ends the
+// search (later junctions, conflicts and flows are not looked at), but every group of a flow it timed is.
+struct YieldTrace {
+    struct Vehicle {uint64_t id=0;double in=NAN,out=NAN,speed=0;std::string verdict;};
+    struct Flow {
+        int priority=0;
+        bool signal=false;uint64_t signal_prefab_uid=0;uint32_t signal_number=0;bool signal_known=false;uint32_t signal_state=0;
+        std::string skip;std::vector<Vehicle> vehicles;
+    };
+    struct ConflictTrace {double s=0;std::string kind;double radius_m=0;int own_priority=0;std::string skip;double ours_in=NAN,ours_out=NAN;std::vector<Flow> flows;};
+    struct JunctionTrace {uint64_t prefab_uid=0;double stop_s=NAN,distance_m=NAN,cruise=NAN,v_curve=NAN;std::string result;std::vector<ConflictTrace> conflicts;};
+    std::vector<JunctionTrace> junctions;
+    bool traffic_known=true;
+    void clear() {junctions.clear();traffic_known=true;}
 };
 
 // The truck's motion ahead for the timing: positions are its displacement from now (m). From v0,
@@ -187,15 +214,38 @@ inline OnApproach on_approach(const std::vector<std::array<double,2>>& line,doub
     return out;
 }
 
+// Where a blinker span's signal may start (provider s): lead m before the span, but not before a stretch
+// of the followed lane that turns against the signal (P1-12 E): walking back from the span's start in
+// 2 m steps, the lane's turning the other way is summed, and the signal starts where that sum passes
+// opposite_deg (15 degrees, the drive audit's "nearly straight"). The third drive (11:09:49-11:10:06,
+// roundabout 57be5087aeb0000): the exit's right turn signal span is the last 21 m of the junction (the
+// game's curve flag, right); 30 m before it the truck was still going round the circle to the left (45
+// degrees in 12 m), so the planner signalled right while turning left, the audit's "turn signal against
+// the turn". The provider's span was right; the planner's lead reached into the circle.
+inline double blinker_start(const World& w,const JunctionBlinker& b,double lead,double opposite_deg=15) {
+    double start=b.s-lead;
+    if(!w.lane || w.lane->points.size()<2) return start;
+    const auto& lane=*w.lane;
+    const double toward=b.side<0?1:-1,limit=opposite_deg*std::numbers::pi/180;
+    double against=0;
+    for(double s=b.s;s-2>=start-1e-9;s-=2) {
+        const double a=s-2-lane.start_s,e=s-lane.start_s;
+        if(a<0 || e>lane.points.back().s) break;
+        against+=std::max(0.0,-toward*std::remainder(lane.heading(e)-lane.heading(a),2*std::numbers::pi));
+        if(against>limit) return s;
+    }
+    return start;
+}
+
 // The turn signal for a junction's turn (-1 left, 1 right, 0 none): the first blinker span, in path
-// order, from when the front bumper is max(before_m, before_s * speed) before its start until the
-// truck's reference point passes its end. span: that span, when given.
-inline int junction_blinker(const World& w,double before_m=30,double before_s=3,JunctionBlinker* span=nullptr) {
+// order, from when the front bumper is max(before_m, before_s * speed) before its start (blinker_start)
+// until the truck's reference point passes its end. span: that span, when given.
+inline int junction_blinker(const World& w,double before_m=30,double before_s=3,JunctionBlinker* span=nullptr,double opposite_deg=15) {
     const double front=w.path_s+w.gap_front_m;
     const double lead=std::max(before_m,before_s*(std::isfinite(w.speed)?std::max(0.0,w.speed):0.0));
     for(const auto& j:w.junctions)
         for(const auto& b:j.blinkers)
-            if(front>=b.s-lead && w.path_s<=b.s_end) {
+            if(front>=b.s-lead && w.path_s<=b.s_end && front>=blinker_start(w,b,lead,opposite_deg)) {
                 if(span) *span=b;
                 return b.side;
             }
@@ -207,7 +257,7 @@ inline int junction_blinker(const World& w,double before_m=30,double before_s=3,
 // path from the provider moves s and drops the hold), then the window rule decides again. update()
 // once per tick (Context::begin).
 struct JunctionSignal {
-    double before_m=30,before_s=3,match_m=1;
+    double before_m=30,before_s=3,match_m=1,opposite_deg=15;
     int side=0;JunctionBlinker span;
     int update(const World& w) {
         if(side!=0)
@@ -217,10 +267,10 @@ struct JunctionSignal {
                         span=b;
                         // A span nearer in path order whose window is open comes first.
                         JunctionBlinker first;
-                        if(const int other=junction_blinker(w,before_m,before_s,&first);other!=0 && first.s<b.s-match_m) {side=other;span=first;}
+                        if(const int other=junction_blinker(w,before_m,before_s,&first,opposite_deg);other!=0 && first.s<b.s-match_m) {side=other;span=first;}
                         return side;
                     }
-        side=junction_blinker(w,before_m,before_s,&span);
+        side=junction_blinker(w,before_m,before_s,&span,opposite_deg);
         return side;
     }
 };
@@ -274,40 +324,134 @@ inline std::vector<Box> boxes(const World& w) {
 // and of its last box's rear end past the zone's end, and its speed.
 struct Group {double in=INFINITY,out=-INFINITY,speed=0;};
 
+// The line a flow's vehicles are matched on (P1-12 D): the approach of contract C3 with three changes.
+//   Short (under approach_full_m, 80 m: the provider stops at a road end or a prefab without curves): its
+//     first segment extended straight back to 80 m, so a vehicle on the road before it is seen (39 of 260
+//     flows in the recorded and simulated lane files, mostly 10-30 m).
+//   Not ending at the conflict point (contract C3 says it does: 0.03 m; prefab 4cd14de47826a1d4's merge
+//     bundle ends two flows 7.5 m before it, at the start of the curve that joins, and 4cd14de4a96693a6's
+//     13.8 m): bridged with a straight segment to the conflict point on the path, with the lateral and
+//     heading tolerances widened by the bow of a circular arc that leaves the approach tangentially and
+//     reaches that point (sagitta chord/2 tan(phi/4), half the arc's turn phi). Before, the approach was
+//     extended straight past its end and a vehicle turning along the joining curve fell outside it: the
+//     planner said "go (clear)" and the city simulator's truck was hit (de-start seeds 1 and 2).
+//   Past the conflict point: a merge's flow goes on along the truck's own lane (extend_m), a crossing
+//     flow straight on (extend_m), for a vehicle that straddles the point.
+struct FlowLine {
+    std::vector<std::array<double,2>> points;
+    double conflict_at=0;                         // arc length of the conflict point along points
+    double extend_m=0;                            // straight past the last point
+    double bridge_from=INFINITY,bridge_to=-INFINITY;   // the bridge's arc span, none when empty
+    double bridge_lateral_m=0,bridge_heading_deg=0;     // added to the tolerances on it
+};
+inline double polyline_length(const std::vector<std::array<double,2>>& line) {
+    double total=0;
+    for(size_t i=0;i+1<line.size();++i) total+=std::hypot(line[i+1][0]-line[i][0],line[i+1][1]-line[i][1]);
+    return total;
+}
+inline FlowLine flow_line(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f) {
+    FlowLine out;
+    out.points=f.approach;out.extend_m=s.extend_m;
+    if(out.points.size()<2) return out;
+    // Short: back to approach_full_m.
+    const double length=polyline_length(out.points);
+    if(length<s.approach_full_m-1) {
+        const auto& a=out.points[0];const auto& b=out.points[1];
+        const double d=std::hypot(b[0]-a[0],b[1]-a[1]),back=s.approach_full_m-length;
+        if(d>1e-6) out.points.insert(out.points.begin(),{a[0]-(b[0]-a[0])/d*back,a[1]-(b[1]-a[1])/d*back});
+    }
+    double at=polyline_length(out.points);
+    // The conflict point on the path.
+    if(!w.lane || w.lane->points.size()<2) {out.conflict_at=at;return out;}
+    const auto& lane=*w.lane;
+    const double ls=c.s-lane.start_s;
+    if(ls<0 || ls>lane.points.back().s) {out.conflict_at=at;return out;}
+    const auto P=lane.at(ls);
+    const auto& last=out.points.back();const auto& before=out.points[out.points.size()-2];
+    const double gap=std::hypot(P.x-last[0],P.y-last[1]);
+    if(gap>s.approach_join_m) {
+        const double h_end=std::atan2(last[1]-before[1],last[0]-before[0]),h_chord=std::atan2(P.y-last[1],P.x-last[0]);
+        const double phi=std::min(2*std::abs(std::remainder(h_chord-h_end,2*std::numbers::pi)),std::numbers::pi);
+        out.bridge_from=at;out.points.push_back({P.x,P.y});at+=gap;out.bridge_to=at;
+        out.bridge_lateral_m=gap/2*std::tan(phi/4);out.bridge_heading_deg=phi/2*180/std::numbers::pi;
+    }
+    out.conflict_at=at;
+    if(c.kind=="merge") {
+        // On along the truck's lane.
+        const double to=std::min(ls+s.extend_m,lane.points.back().s);
+        for(double x=ls+1.5;x<to+1e-9;x+=1.5) {const auto p=lane.at(std::min(x,to));out.points.push_back({p.x,p.y});}
+        out.extend_m=0;
+    }
+    return out;
+}
+// (x, y) against a flow line: the length left along it to the conflict point (negative past it), the
+// distance from it, its heading there and whether that is on the bridge.
+struct OnFlow {double left=NAN,d=INFINITY,heading=0;bool bridge=false;};
+inline OnFlow on_flow(const FlowLine& f,double x,double y) {
+    OnFlow out;
+    const auto& line=f.points;
+    if(line.size()<2) return out;
+    double along=0;
+    for(size_t i=0;i+1<line.size();++i) {
+        const double dx=line[i+1][0]-line[i][0],dy=line[i+1][1]-line[i][1],length=std::hypot(dx,dy);
+        if(!(length>0)) continue;
+        const bool last=i+2==line.size();
+        const double t=std::clamp(((x-line[i][0])*dx+(y-line[i][1])*dy)/(length*length),0.0,last?1+f.extend_m/length:1.0);
+        const double d=std::hypot(x-line[i][0]-t*dx,y-line[i][1]-t*dy);
+        if(d<out.d) {
+            out.d=d;out.left=f.conflict_at-(along+t*length);out.heading=std::atan2(dy,dx);
+            out.bridge=along>=f.bridge_from-1e-9 && along<f.bridge_to-1e-9;
+        }
+        along+=length;
+    }
+    return out;
+}
+
 // The first vehicle of a flow whose interval overlaps the truck's (ours_in, ours_out) with margin_s;
-// equal: the flow's priority is the truck's (first come). Writes the intervals into d.
+// equal: the flow's priority is the truck's (first come). Writes the intervals into d. With a trace,
+// every group is timed and put in it with its verdict (the answer and d stay the first overlap's).
 inline bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f,bool equal,
-                          const std::vector<Box>& traffic,double ours_in,double ours_out,YieldDecision& d) {
+                          const std::vector<Box>& traffic,double ours_in,double ours_out,YieldDecision& d,YieldTrace::Flow* trace=nullptr) {
     const double r=c.radius_m,zone_start=c.s-r/2;
     const bool light_known=f.signal && f.signal_known && w.semaphores_age_s<=s.stale_s;
-    const double heading_limit=std::cos(s.heading_deg*std::numbers::pi/180);
+    const auto line=flow_line(w,s,c,f);
     std::unordered_map<uint64_t,Group> groups;
     for(const auto& b:traffic) {
         const auto& o=*b.o;
         if(other_level(o,w.z,w.grade,c.s-w.path_s)) continue;
-        const auto p=on_approach(f.approach,o.x,o.y,s.extend_m);
-        if(!(p.d<=s.lateral_m) || std::cos(o.yaw-p.heading)<=heading_limit) continue;
+        const auto p=on_flow(line,o.x,o.y);
+        const double lateral=s.lateral_m+(p.bridge?line.bridge_lateral_m:0),heading=s.heading_deg+(p.bridge?line.bridge_heading_deg:0);
+        if(!(p.d<=lateral) || std::cos(o.yaw-p.heading)<=std::cos(heading*std::numbers::pi/180)) continue;
         // The truck's own flow: in its lane before the zone, nearer the lane than the approach line.
         if(b.lane_along && w.lane && b.lane_d<=w.lane->width/2 && b.lane_d<p.d && b.lane_s<zone_start) continue;
+        // In its lane past the conflict point, going its way: ahead of the truck (its lead, the ACC's).
+        if(b.lane_along && w.lane && b.lane_d<=w.lane->width/2 && b.lane_s>=c.s) continue;
         auto& g=groups[b.front];
         g.in=std::min(g.in,p.left-r/2-o.length/2);
         g.out=std::max(g.out,p.left+r/2+o.length/2+b.behind);
         g.speed=b.speed;
     }
+    bool found=false;
     for(const auto& [id,g]:groups) {
-        if(g.out<=0) continue;                                   // out of the zone already
+        const auto note=[&,id=id,speed=g.speed](double in,double out,const char* verdict) {
+            if(trace) trace->vehicles.push_back({id,in,out,speed,verdict});
+        };
+        if(g.out<=0) {note(NAN,NAN,"out of the zone");continue;}  // out of the zone already
         double in,out;
         if(g.speed<s.stopped_mps) {
-            if(equal || g.in>s.waiting_m || (f.signal && !light_known)) continue;   // waiting
+            if(equal || g.in>s.waiting_m || (f.signal && !light_known)) {note(NAN,NAN,"waiting");continue;}   // waiting
             in=g.in>0?std::sqrt(2*g.in/s.other_launch_mps2):0;out=std::sqrt(2*g.out/s.other_launch_mps2);
         } else {in=std::max(0.0,g.in)/g.speed;out=g.out/g.speed;}
-        if(equal && !(in<ours_in)) continue;                    // the truck arrives first
+        if(equal && !(in<ours_in)) {note(in,out,"truck arrives first");continue;}   // the truck arrives first
         if(ours_in-s.margin_s<out && in<ours_out+s.margin_s) {
-            d.vehicle=id;d.ours_in=ours_in;d.ours_out=ours_out;d.theirs_in=in;d.theirs_out=out;
-            return true;
+            note(in,out,found?"overlaps":"overlaps, given way to");
+            if(!found) {d.vehicle=id;d.ours_in=ours_in;d.ours_out=ours_out;d.theirs_in=in;d.theirs_out=out;found=true;}
+            if(!trace) return true;
+            continue;
         }
+        note(in,out,"clear");
     }
-    return false;
+    return found;
 }
 
 // The junction's passing speed on the followed lane (the curve speed rule), infinite when straight.
@@ -345,7 +489,7 @@ inline bool on_ramp_merge(const LanePath& lane,const Junction& j,const Conflict&
 }
 } // namespace yield_detail
 
-inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const YieldDecision& previous) {
+inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace=nullptr) {
     YieldDecision out;
     if(!w.lane || w.lane->points.size()<2 || w.conflicts.empty()) return out;
     const auto& lane=*w.lane;
@@ -355,6 +499,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
     std::stable_sort(order.begin(),order.end(),[](const Junction* a,const Junction* b) {return a->stop_s()<b->stop_s();});
     std::vector<yield_detail::Box> traffic;bool traffic_read=false;
     const bool traffic_known=w.traffic_age_s<=s.traffic_stale_s;
+    if(trace) trace->traffic_known=traffic_known;
     std::optional<YieldDecision> first;   // the nearest junction watched, for a go
     for(const auto* j:order) {
         const double stop=j->stop_s();
@@ -369,28 +514,41 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
         profile.curve_from=j->s-w.path_s;profile.curve_to=j->s_end-w.path_s;
         // Junctions beyond range have no conflict watched: the passing speed is not needed there.
         profile.v_curve=j->s-s.match_m-front>s.range_m?INFINITY:yield_detail::passing_speed(lane,*j,s);
+        YieldTrace::JunctionTrace* jt=nullptr;
+        if(trace) {
+            trace->junctions.push_back({j->prefab_uid,stop,d.distance_m,profile.cruise,profile.v_curve,"",{}});
+            jt=&trace->junctions.back();
+        }
         // watched: a conflict of this junction in range; yielding: a flow not below the truck's
         // priority (the reason for a go is then "clear", else "our priority"); wants: one overlaps.
         bool watched=false,yielding=false,wants=false;
         for(const auto& c:w.conflicts) {
             if(wants) break;
             if(c.prefab_uid!=j->prefab_uid || c.s<j->s-s.match_m || c.s>j->s_end+s.match_m) continue;
-            if(c.s-front>s.range_m) continue;
-            if(yield_detail::on_ramp_merge(lane,*j,c,s)) continue;
+            YieldTrace::ConflictTrace* ct=nullptr;
+            if(jt) {jt->conflicts.push_back({c.s,c.kind,c.radius_m,c.own_priority,"",NAN,NAN,{}});ct=&jt->conflicts.back();}
+            if(c.s-front>s.range_m) {if(ct) ct->skip="beyond range";continue;}
+            if(yield_detail::on_ramp_merge(lane,*j,c,s)) {if(ct) ct->skip="motorway merge";continue;}
             const double zone_in=c.s-c.radius_m/2,zone_out=c.s+c.radius_m/2;
-            if(zone_out-rear<=0) continue;                       // the truck is through
+            if(zone_out-rear<=0) {if(ct) ct->skip="passed";continue;}   // the truck is through
             watched=true;
             const double ours_in=profile.time_to(zone_in-front),ours_out=profile.time_to(zone_out-rear);
+            if(ct) {ct->ours_in=ours_in;ct->ours_out=ours_out;}
             for(const auto& f:c.others) {
-                if(f.priority<c.own_priority) continue;
+                YieldTrace::Flow* ft=nullptr;
+                if(ct) {
+                    ct->flows.push_back({f.priority,f.signal,f.signal_prefab_uid,f.signal_number,f.signal_known,f.signal_state,"",{}});
+                    ft=&ct->flows.back();
+                }
+                if(f.priority<c.own_priority) {if(ft) ft->skip="lower priority";continue;}
                 yielding=true;
                 if(f.signal && f.signal_known && w.semaphores_age_s<=s.stale_s &&
-                   (f.signal_state==signal_state::red || f.signal_state==signal_state::amber_to_green)) continue;
-                if(!traffic_known) {d.reason="traffic unknown";d.traffic_unknown=true;wants=true;break;}
+                   (f.signal_state==signal_state::red || f.signal_state==signal_state::amber_to_green)) {if(ft) ft->skip="its light is red";continue;}
+                if(!traffic_known) {d.reason="traffic unknown";d.traffic_unknown=true;wants=true;if(ft) ft->skip="traffic unknown";break;}
                 if(!traffic_read) {traffic=yield_detail::boxes(w);traffic_read=true;}
                 // A give way sign: an equal flow has priority over the truck (the header's rule).
                 const bool equal=f.priority==c.own_priority,first_come=equal && !j->give_way_sign;
-                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,d)) {
+                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,d,ft)) {
                     d.reason=first_come?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
                              equal?"a vehicle with equal priority "+std::to_string(f.priority)+" (give way sign)":
                              "a vehicle with priority "+std::to_string(f.priority)+" over our "+std::to_string(c.own_priority);
@@ -398,28 +556,31 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
                 }
             }
         }
-        if(!watched) continue;
+        const auto result=[&jt](const std::string& r) {if(jt) jt->result=r;};
+        if(!watched) {result("not watched");continue;}
         const bool held=previous.stop && previous.prefab_uid==j->prefab_uid && std::abs(previous.s-stop)<s.match_m;
         if(wants) {
             if(!held) {
-                const double margin=d.distance_m-s.stop_margin_m;
-                const double decel=margin>0?v*v/(2*margin):v<.1?0:INFINITY;
+                const double decel=stop_decel_mps2(v,d.distance_m,s.stop_margin_m);
                 if(decel>s.decel_mps2) {
                     d.reason="too close to stop";d.vehicle=0;d.ours_in=d.ours_out=d.theirs_in=d.theirs_out=NAN;d.traffic_unknown=false;
+                    result("go: too close to stop");
                     if(!first) first=d;
                     continue;
                 }
             }
             d.stop=true;
+            result("yield: "+d.reason);
             return d;
         }
         // A held yield for unknown traffic is released at once: nothing was seen to clear.
         if(held && !previous.traffic_unknown) {
             d.clear_since=std::isfinite(previous.clear_since)?previous.clear_since:w.t;
-            if(w.t-d.clear_since<s.release_s) {d.stop=true;d.reason="clearing";return d;}
+            if(w.t-d.clear_since<s.release_s) {d.stop=true;d.reason="clearing";result("yield: clearing");return d;}
             d.clear_since=NAN;
         }
         d.reason=yielding?"clear":"our priority";
+        result("go: "+d.reason);
         if(!first) first=d;
     }
     return first?*first:out;

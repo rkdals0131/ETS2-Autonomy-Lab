@@ -13,6 +13,8 @@
 #include "control/kinematic_axles.hpp"
 #include "control/lead_tracker.hpp"
 #include "control/acc_mpc.hpp"
+#include "control/acc_leads.hpp"
+#include "control/acc_mass_prior.hpp"
 #include "control/lcc_mpc.hpp"
 #include "control/hud_path.hpp"
 #include "control/road_grade.hpp"
@@ -28,6 +30,7 @@
 #include "control/speed_pid.hpp"
 #include "control/curve_speed.hpp"
 #include "control/disengage_log.hpp"
+#include "control/drive_debug.hpp"
 #include "control/stale_hold.hpp"
 #include "control/stop_point.hpp"
 #include "control/speed_limit_preview.hpp"
@@ -243,6 +246,17 @@ int main(int argc,char** argv) {
     // Controller internals for recordings (50 Hz while armed) and the lane in use (1 Hz).
     auto assist_state=node->create_publisher<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10));
     auto lane_path=node->create_publisher<nav_msgs::msg::Path>("/ets2/drive/lane",rclcpp::QoS(1));
+    // Why it did what it did, for recordings (control/drive_debug.hpp, P1-10): one JSON object every
+    // 50 ms in a session (the speed caps and the winner, the steering, the lane against the provider's
+    // files, the lane change, the stop point, the frame's time), every 0.5 s in the standby and once at
+    // each session end. On by default (debug:=false: none).
+    const bool debug_on=node->declare_parameter("debug",true);
+    auto debug_topic=node->create_publisher<std_msgs::msg::String>("/ets2/drive/debug",rclcpp::QoS(10));
+    const auto publish_debug=[&](const nlohmann::json& record) {
+        std_msgs::msg::String text;text.data=record.dump();debug_topic->publish(text);
+    };
+    // The last session's end for the standby's record.
+    std::string last_end_reason,last_end_detail;Clock::time_point last_end_time{};
     uint64_t epoch=0,sequence=0;int result=0;
     // With loader 0.42+ the MPC also owns the retarder and engine brake (axes bit 4, only
     // together with the pedals); otherwise its retarder steps are folded into the brake.
@@ -364,6 +378,9 @@ int main(int argc,char** argv) {
         SpeedPid speed_pid;speed_pid.previous_speed=live.vehicle->speed_mps; // speed_pid.hpp
         VirtualEps eps;
         LeadTracker leads;AccMpc acc_mpc;LccMpc lcc_mpc;RoadGrade grade;const auto started=Clock::now();
+        // Which lead the ACC gets (the vehicle or a virtual one) and the resume out of HOLD once what the
+        // truck stopped for has gone (acc_leads.hpp, P1-12); the lead of the last frame (its acceleration).
+        acc_leads::LeadChoice lead_choice;acc_leads::HoldRelease hold_release;LeadTracker::Lead last_lead;
         if(lane) std::cout<<"Lateral: "<<(lateral_mpc?"MPC":"pure pursuit")<<std::endl;
         uint64_t pedal_sequence=0;Clock::time_point next_lane_read=started+500ms,next_hud=started,next_lane_publish=started;
         // The speed limits ahead (limit_preview): the events of the lane in use (read every 0.25 s, and at
@@ -392,6 +409,13 @@ int main(int argc,char** argv) {
         CruiseButton cruise_button(cruise_engage,started);
         std::optional<ets2_msgs::msg::DriveCommand> last_command;bool last_steered=false;std::optional<Clock::time_point> stale_since;
         hud::Points mpc_points;
+        // The debug record's state across frames (drive_debug.hpp): the followed file's last read (why it
+        // did not continue the lane, and the paths the three files had then), the winner and the LCC MPC
+        // status said in the log, and the frame times (ms: the last frame, the maximum over the last second).
+        std::string file_problem;std::array<long long,3> file_ids{0,0,0};bool files_checked=false;
+        drive_debug::HeldChange winner_said,mpc_status_said;
+        Clock::time_point next_debug=started,frame_window_end=started+1s;
+        double frame_ms=NAN,frame_ms_max=NAN,frame_ms_window=0,debug_ms=NAN;
         resume_speed=set_speed;
         // Fixed 50 Hz schedule: sleep_until the next 20 ms deadline keeps the mean
         // period at 20 ms even with Windows' coarse sleep granularity; after an
@@ -467,23 +491,40 @@ int main(int argc,char** argv) {
             if(cruise_engage && lcc && now>=next_lane_read) {
                 next_lane_read=now+250ms;
                 bool moved=!lane;
+                // Why the followed file did not continue the lane (the debug record, and the log once).
+                std::string problem;
                 // Through junction_turns: a lane with a wide turn spliced in is extended from its unspliced copy.
-                if(lane) try {junction_turns.extend(*lane,lane_source.file(lane_side));} catch(const std::exception&) {moved=true;}
+                if(lane) try {junction_turns.extend(*lane,lane_source.file(lane_side));} catch(const std::exception& e) {moved=true;problem=e.what();}
                 if(!lane || !was_on_lane) {
                     if(auto [fresh,side]=find_lane(frame);fresh) {lane=std::move(fresh);lane_side=side;lane_replaced=true;}
+                    problem.clear();files_checked=false;
                 } else if(moved) {
                     const auto [x,y]=rear_point(frame);
                     const auto offset=lane->offset(x,y,lane->progress),heading=lane->heading(lane->progress);
+                    bool taken_over=false;std::array<long long,3> seen{0,0,0};
                     for(const int side:{0,-1,1}) {
                         auto fresh=read_lane(side);
                         if(!fresh) continue;
+                        seen[size_t(side+1)]=fresh->path_id;
                         const auto p=fresh->track(x,y);
                         if(std::abs(fresh->offset(x,y,p.s)-offset)>.3 || std::abs(std::remainder(fresh->heading(p.s)-heading,2*std::numbers::pi))>.05) continue;
                         if(merge) merge->s0+=p.s-lane->progress;
-                        lane=std::move(fresh);lane_side=side;
+                        std::cout<<"Lane file: took path "<<fresh->path_id<<" revision "<<fresh->revision<<" from the "<<drive_debug::side_name(side)<<" file (path "
+                                 <<lane->path_id<<" revision "<<lane->revision<<": "<<problem<<")"<<std::endl;
+                        lane=std::move(fresh);lane_side=side;taken_over=true;
                         break;
                     }
-                }
+                    if(taken_over) {problem.clear();files_checked=false;}
+                    else {
+                        // The lane stays until a file has the lane the truck is on: say so once per problem and files.
+                        if(problem!=file_problem || !files_checked || seen[1]!=file_ids[1])
+                            std::cout<<"Lane file: "<<problem<<"; keeping path "<<lane->path_id<<" revision "<<lane->revision<<" ("<<std::lround(lane->remaining())
+                                     <<" m left"<<(lane->end_reason.empty()?"":", "+lane->end_reason)<<") until a file has the lane the truck is on (files: main path "
+                                     <<seen[1]<<", left "<<seen[0]<<", right "<<seen[2]<<")"<<std::endl;
+                        file_ids=seen;files_checked=true;
+                    }
+                } else files_checked=false;
+                file_problem=problem;
             }
             // Turn signal lane change (lane_change_request.hpp), from the lever in the relay's
             // powertrain state (the driver's or the assistance's own signal). It is checked while LCC
@@ -532,10 +573,17 @@ int main(int argc,char** argv) {
             if(std::isfinite(frame.vehicle->speed_mps) && std::isfinite(dt)) travelled+=std::max(0.0,frame.vehicle->speed_mps)*std::clamp(dt,0.0,.2);
             if(ground_truth) grade.update(frame.ego_x,frame.ego_y,frame.ego_z);
             auto speed_target=cruise_engage?set_speed:settings->target_speed_mps;
+            // This frame's reasons (drive_debug.hpp): every cap as it is applied, the winner after the ACC.
+            drive_debug::Frame dbg;
+            dbg.caps.set(drive_debug::Set,speed_target);
             // The road's speed limit (SDK navigation, 0 none) with the tolerated excess caps the
             // set speed; a lower limit is reached on the ACC's set-speed ramp after the sign.
             const double speed_limit=frame.powertrain && now-frame.powertrain_time<=1s && frame.powertrain->speed_limit_mps>0?frame.powertrain->speed_limit_mps:NAN;
-            if(std::isfinite(speed_limit)) speed_target=std::min(speed_target,speed_limit*(1+settings->speed_limit_tolerance)-settings->speed_limit_margin_mps);
+            if(std::isfinite(speed_limit)) {
+                const double road=speed_limit*(1+settings->speed_limit_tolerance)-settings->speed_limit_margin_mps;
+                dbg.caps.set(drive_debug::RoadLimit,road);
+                speed_target=std::min(speed_target,road);
+            }
             auto steering_target=settings->steering_target;double steering_rate=0;
             double path_error=0,path_offset=0,remaining=0,lead_gap=std::numeric_limits<double>::infinity(),lead_ahead=lead_gap;
             std::optional<uint64_t> lead_id;double lead_speed=0;uint64_t lead_combination=0;
@@ -624,6 +672,8 @@ int main(int argc,char** argv) {
                     const auto& out=lcc_mpc.update(in);
                     // Status 4 (inputs out of range): the baseline steers this frame.
                     if(in.enable && out.status!=LccMpc::BadInput) {wheel_angle=out.wheel_angle_rad;wheel_rate=out.wheel_rate_rad_s;}
+                    dbg.mpc_status=out.status;
+                    if(in.enable) dbg.steer=out.status!=LccMpc::BadInput?"mpc":"baseline";
                     // Its plan in the world: sample i is i*dt ahead at the current speed, moved left
                     // of the lane by the reference (the merge) plus the planned error.
                     mpc_points.clear();
@@ -635,12 +685,20 @@ int main(int argc,char** argv) {
                             mpc_points.push_back({c.x-std::sin(h)*r,c.y+std::cos(h)*r});
                         }
                 }
+                dbg.baseline_wheel_rad=goal.wheel_angle;
+                if(steering && dbg.steer.empty()) dbg.steer="baseline";
                 if(steering) {
                     steering_target=std::clamp(wheel_angle/settings->steering_angle_per_unit_rad,-1.0,1.0);
                     steering_rate=wheel_rate/settings->steering_angle_per_unit_rad;
                     if(acc) {
                         // Curve speed from the lane ahead (curve_speed.hpp).
-                        speed_target=std::min(speed_target,curve_speed(*lane,goal.s,settings->lateral_acceleration_mps2,settings->curve_deceleration_mps2));
+                        const double curve=curve_speed(*lane,goal.s,settings->lateral_acceleration_mps2,settings->curve_deceleration_mps2);
+                        dbg.caps.set(drive_debug::Curve,curve);
+                        speed_target=std::min(speed_target,curve);
+                        if(cap_on && std::isfinite(junction.cap)) {
+                            dbg.caps.set(drive_debug::Junction,junction.cap);
+                            dbg.junction_prefab=junction.cap_prefab;dbg.junction_radius_m=junction.cap_radius_m;dbg.junction_distance_m=junction.cap_distance_m;
+                        }
                         // The junction speed cap (junction_speed.hpp), said once per junction when it slows the truck.
                         if(cap_on && junction.cap<speed_target) {
                             if(junction.cap_prefab!=junction_cap_said) {
@@ -655,8 +713,12 @@ int main(int argc,char** argv) {
                         // The PID stops at the lane end on a speed ramp; the MPC sees a stopped car
                         // there, placed so its 5 m standstill gap leaves the rear point 1 m short
                         // (stop_point.hpp).
-                        if(mpc) {const auto end=lane_end_lead(remaining);lead_gap=end.gap;lead_id=lane_end_id;lead_speed=0;lead_ahead=end.ahead;}
-                        else speed_target=std::min(speed_target,std::sqrt(2*settings->stopping_deceleration_mps2*std::max(0.0,remaining-1)));
+                        if(mpc) {const auto end=lane_end_lead(remaining);lead_gap=end.gap;lead_id=lane_end_id;lead_speed=0;lead_ahead=end.ahead;dbg.lane_end_gap=end.gap;}
+                        else {
+                            const double end=std::sqrt(2*settings->stopping_deceleration_mps2*std::max(0.0,remaining-1));
+                            dbg.caps.set(drive_debug::LaneEnd,end);
+                            speed_target=std::min(speed_target,end);
+                        }
                     }
                 }
             }
@@ -677,6 +739,10 @@ int main(int argc,char** argv) {
                 // The provider's arc length (the events'): past a wide turn's splice the lane's own differs.
                 const double reference_s=junction_turns.provider_s(*lane,lane->progress);
                 const auto preview=limit_preview(limit_events,junction_turns.provider_s(*lane,lane->progress+front_offset),reference_s,preview_settings);
+                if(std::isfinite(preview.cap)) {
+                    dbg.caps.set(drive_debug::LimitPreview,preview.cap);
+                    dbg.preview_limit_mps=preview.limit_mps;dbg.preview_s=preview.s;dbg.preview_distance_m=preview.distance_m;dbg.preview_passed=preview.passed;
+                }
                 if(preview.cap<speed_target) {
                     preview_cap=preview.cap;
                     if(!preview.passed && (preview.s!=limit_said_s || preview.limit_mps!=limit_said_mps)) {
@@ -702,27 +768,68 @@ int main(int argc,char** argv) {
             last_stop_s=!lane?NAN:stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
             if(lane_frame && acc && (stop_frame.ahead || stop_frame.s)) {
                 const double line_ahead=junction_turns.lane_s(*lane,last_stop_s)-lane->progress;
+                dbg.stop_line_m=line_ahead;
                 if(mpc) {
                     const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
+                    dbg.stop_line_gap=line.gap;
                     if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
-                } else speed_target=std::min(speed_target,stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2));
+                } else {
+                    const double line=stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2);
+                    dbg.caps.set(drive_debug::StopLine,line);
+                    speed_target=std::min(speed_target,line);
+                }
+            }
+            if(stop_points.active()) {
+                const auto& point=stop_points.stop();
+                dbg.stop=true;dbg.stop_reason=point.reason;dbg.stop_prefab=point.prefab_uid;dbg.stop_number=point.number;dbg.stop_path_id=point.path_id;
+                dbg.stop_s=stop_frame.s?*stop_frame.s:point.s;dbg.stop_on_path=stop_frame.s.has_value();dbg.stop_held=stop_frame.held;
+                if(stop_frame.ahead) dbg.stop_ahead_m=*stop_frame.ahead;
             }
             // ---- Longitudinal: the lead, the lane end, then the command (steering, pedals, the
             // cruise button's brake pulse, the turn signal presses).
+            // A stopped lead goes to the MPC only within the range its mode logic acts on (acc_leads.hpp,
+            // P1-12: its follow range, plus 30 m while following or stopping; while launching out of HOLD
+            // below 1 m/s the 8 m creep limit): the virtual cars (the nearer of the lane end and the stop
+            // line) here, a stopped vehicle below.
+            const uint8_t acc_mode_last=acc_mpc.output().mode;
+            if(mpc) {
+                const double range=acc_leads::stopped_lead_range(frame.vehicle->speed_mps,acc_mode_last,settings->following_time_s);
+                dbg.stopped_lead_range_m=range;
+                dbg.lane_end_withheld=std::isfinite(dbg.lane_end_gap) && dbg.lane_end_gap>range;
+                dbg.stop_line_withheld=std::isfinite(dbg.stop_line_gap) && dbg.stop_line_gap>range;
+                if(lead_id && !acc_leads::lead_given(lead_gap,0,frame.vehicle->speed_mps,acc_mode_last,settings->following_time_s)) {
+                    lead_id.reset();lead_gap=lead_ahead=std::numeric_limits<double>::infinity();
+                }
+            }
             // The lead from the traffic (lead_selection.hpp): along the lane when on it, else along
             // the heading; the PID's target lowered per vehicle ahead.
             if(ground_truth && acc) {
                 const LeadFollowing follow{mpc,front_offset,frame.vehicle->speed_mps,frame.front_axle,settings->standstill_gap_m,settings->following_time_s,settings->following_gain};
-                const auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade},follow,
-                                             {speed_target,lead_id,lead_gap,lead_ahead,lead_speed});
-                speed_target=found.speed_target;lead_id=found.id;lead_gap=found.gap;lead_ahead=found.ahead;lead_speed=found.speed;
-                lead_combination=found.combination;
+                // From an infinite target, then the lower of it and the target so far (the same as from the
+                // target so far): the PID's lead cap on its own for the record. The nearest vehicle alone;
+                // the virtual car is weighed against it below.
+                auto found=select_lead(frame.actors,{lane.get(),lane_frame,goal.offset,frame.ego_x,frame.ego_y,frame.ego_yaw,frame.ego_z,grade.grade},follow,
+                                       {std::numeric_limits<double>::infinity(),std::nullopt,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),0});
+                if(!mpc && std::isfinite(found.speed_target)) dbg.caps.set(drive_debug::Lead,found.speed_target);
+                speed_target=std::min(speed_target,found.speed_target);
+                dbg.vehicle_id=found.vehicle_id;dbg.vehicle_gap=found.vehicle_gap;dbg.vehicle_speed=found.vehicle_speed;
+                if(mpc && found.id && !acc_leads::lead_given(found.gap,found.speed,frame.vehicle->speed_mps,acc_mode_last,settings->following_time_s)) {
+                    dbg.vehicle_withheld=true;found.id.reset();found.gap=found.ahead=std::numeric_limits<double>::infinity();found.combination=0;
+                }
+                // The vehicle or the virtual car, whichever asks for the lower speed on the MPC's own
+                // approach profile (P1-12: a moving vehicle hid a stop line it drove past); the PID has
+                // no virtual car.
+                const double vehicle_accel=found.id && last_lead.valid && last_lead.id==*found.id?last_lead.accel_mps2:0;
+                if(mpc && lead_choice.update(found.id?found.gap:std::numeric_limits<double>::infinity(),found.speed,vehicle_accel,
+                                             lead_id?lead_gap:std::numeric_limits<double>::infinity(),settings->following_time_s)) lead_combination=0;
+                else {lead_id=found.id;lead_gap=found.gap;lead_ahead=found.ahead;lead_speed=found.speed;lead_combination=found.combination;}
             }
             if(lane) {
                 const bool lane_end_hold=mpc && acc && lead_id==lane_end_id && acc_mpc.output().mode==AccMpc::Hold;
                 if(steering && (lane_end_hold || (remaining<=1 && (!acc || (!mpc && std::abs(frame.vehicle->speed_mps)<0.1))))) {std::cout<<"Lane reference ended; releasing control"<<std::endl;return ending(End::Released,"lane_end",lane_end_hold?"stopped at the lane end":"lane end");}
             }
             const auto lead=leads.update(lead_id,lead_gap,lead_speed,std::chrono::duration<double>(now-started).count(),{},lead_combination);
+            last_lead=lead;
             ets2_msgs::msg::DriveCommand command;
             command.owner=owner;command.epoch=epoch;command.sequence=++sequence;
             command.sent_steady_ns=steady_ns();
@@ -746,13 +853,24 @@ int main(int argc,char** argv) {
                 in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.accel_mps2;
                 // Resume from HOLD: the driver taps the accelerator.
                 // Or a stop point that held the truck was cancelled (stop_point.hpp: the ACC leaves
-                // HOLD by itself only for a real lead pulling away within 3 s).
-                in.resume=(std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2) || stop_frame.resume;
+                // HOLD by itself only for a real lead pulling away within 3 s), or what the truck stopped
+                // for has gone (acc_leads.hpp's HoldRelease, P1-12: a stop moved farther, a vehicle that
+                // left or drives off after the 3 s), unless a stop point is in force that is not placed on
+                // the lane (off it, no entry for the followed path).
+                const bool stop_unplaced=stop_points.active() && !(lane_frame && (stop_frame.ahead || stop_frame.s));
+                const auto release=hold_release.update({std::chrono::duration<double>(now-started).count(),acc_mode_last,lead.valid,
+                                                        lead.valid?lead.gap_m:std::numeric_limits<double>::infinity(),lead.speed_mps,stop_unplaced});
+                if(release.released) {
+                    std::cout<<"ACC resume: "<<release.why<<" (stopped "<<std::lround(release.gap_stop*10)/10.0<<" m behind it)"<<std::endl;
+                    dbg.resume=release.why;
+                }
+                in.resume=(std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2) || stop_frame.resume || release.resume;
                 in.engine_rpm=frame.vehicle->engine_rpm;
                 in.gear=frame.actuation && now-frame.actuation_time<=200ms && frame.actuation->engine_gear_available?frame.actuation->engine_gear:0;
-                // Mass estimator: grade (NaN unknown), no prior yet (learns from 20.3 t), and the
+                // Mass estimator: grade (NaN unknown), the prior (acc_mass_prior.hpp, P1-12: the truck
+                // alone without a trailer pose for 2 s, else none and it learns from 20.3 t), and the
                 // applied pedals and retarder so the driver's own throttle teaches it too.
-                in.pitch_rad=grade.grade;in.mass_prior_kg=0;
+                in.pitch_rad=grade.grade;in.mass_prior_kg=acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count());
                 in.actuation_valid=frame.actuation && now-frame.actuation_time<=200ms;
                 if(in.actuation_valid) {in.throttle_applied=frame.actuation->throttle_applied;in.brake_applied=frame.actuation->brake_applied;}
                 in.retarder_applied=frame.powertrain && now-frame.powertrain_time<=200ms?int32_t(frame.powertrain->retarder_step):-1;
@@ -852,6 +970,48 @@ int main(int argc,char** argv) {
                 }
                 lane_path->publish(path);
             }
+            // ---- The reasons (drive_debug.hpp): the rest of this frame's record, a log line when the winner
+            // (held 1 s; an emergency at once) or the LCC MPC status (held 1 s, while steering) changes, and the
+            // record every 50 ms.
+            const double session_t=std::chrono::duration<double>(now-started).count();
+            dbg.t=session_t;dbg.sequence=command.sequence;
+            dbg.stamp_ns=int64_t(frame.pose_stamp.sec)*1000000000LL+int64_t(frame.pose_stamp.nanosec);
+            dbg.axes=enabled_axes;dbg.taken=taken;dbg.cruise_mps=cruise_speed(frame);
+            dbg.acc=acc;dbg.mpc=mpc;dbg.speed=frame.vehicle->speed_mps;dbg.target=mpc?cruise_target:speed_target;dbg.speed_limit_mps=speed_limit;
+            if(mpc) dbg.acc_mode=acc_mpc.output().mode;
+            dbg.lead=acc?drive_debug::lead_kind(lead_id):drive_debug::LeadKind::None;
+            dbg.winner=drive_debug::winner(dbg.caps,acc,mpc,dbg.acc_mode,dbg.lead);
+            dbg.lcc=lcc;dbg.on_lane=fit.on_lane;dbg.settled=fit.settled;dbg.driver_steering=driver_steering;
+            if(steering) dbg.wheel_rad=wheel_angle;
+            if(merge) {dbg.merge_length_m=merge->length;dbg.merge_left_m=merge->s0+merge->length-goal.s;}
+            dbg.wide_turn=junction.wide;
+            dbg.trailer=now-frame.trailer_time<=200ms;
+            if(dbg.trailer) dbg.hitch_rad=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
+            if(lane) {
+                dbg.lane=true;dbg.path_id=lane->path_id;dbg.revision=lane->revision;dbg.side=lane_side;dbg.end_reason=lane->end_reason;
+                dbg.start_s=lane->start_s;dbg.progress_m=lane->progress;dbg.provider_s=path_s;dbg.distance_m=goal.distance;dbg.remaining_m=remaining;dbg.width_m=lane->width;
+            } else dbg.lane_problem=lane_problem;
+            dbg.file_problem=file_problem;dbg.files_checked=files_checked && !file_problem.empty();dbg.file_path_id=file_ids;
+            dbg.request=lane_change.request;dbg.changing=lane_change.changing;dbg.waiting=lane_change.waiting;dbg.planner_signal=wanted_signal;
+            dbg.frame_ms=frame_ms;dbg.frame_ms_max=frame_ms_max;dbg.debug_ms=debug_ms;
+            if(acc) {
+                const auto before=winner_said.said;
+                if(winner_said.update(session_t,dbg.winner,dbg.winner=="emergency"))
+                    std::cout<<"Speed set by "<<drive_debug::winner_text(dbg)<<" (was "<<(before.empty()?"none":before)<<")"<<std::endl;
+            }
+            if(steering && lateral_mpc && dbg.mpc_status>=0) {
+                const auto before=mpc_status_said.said;const std::string status=drive_debug::lcc_status_name(uint8_t(dbg.mpc_status));
+                if(mpc_status_said.update(session_t,status) && !(before.empty() && status=="mpc"))
+                    std::cout<<"LCC MPC: "<<status<<" (was "<<(before.empty()?"none":before)<<") at "<<std::lround(frame.vehicle->speed_mps*3.6)<<" km/h"<<std::endl;
+            }
+            if(debug_on && now>=next_debug) {
+                // On a 50 ms schedule over the 20 ms frames (60 and 40 ms apart, 50 on average); after a stall it restarts.
+                next_debug+=50ms;
+                if(next_debug<=now) next_debug=now+50ms;
+                const auto built=Clock::now();
+                publish_debug(drive_debug::to_json(dbg));
+                debug_ms=std::chrono::duration<double,std::milli>(Clock::now()-built).count();
+            }
             {
                 DisengageSample e;
                 e.t=std::chrono::duration<double>(now-started).count();e.speed=frame.vehicle->speed_mps;e.set_speed=set_speed;e.target_speed=mpc?cruise_target:speed_target;
@@ -863,6 +1023,10 @@ int main(int argc,char** argv) {
                 if(lead.valid) {e.lead_gap=lead.gap_m;e.lead_speed=lead.speed_mps;}
                 e.cruise=cruise_speed(frame);e.axes=frame.drive->axes;
                 e.state_age_ms=std::chrono::duration<double,std::milli>(now-std::min(frame.drive_time,frame.vehicle_time)).count();
+                e.limit=dbg.winner;e.lead_kind=drive_debug::lead_name(dbg.lead);
+                if(lane) {e.lane_path_id=lane->path_id;e.lane_revision=lane->revision;e.lane_side=lane_side;e.lane_distance=goal.distance;}
+                e.file_problem=file_problem;
+                if(dbg.stop) {e.stop_reason=dbg.stop_reason;e.stop_ahead=dbg.stop_ahead_m;}
                 events.sample(e);
             }
             if(now>=report) {
@@ -882,6 +1046,13 @@ int main(int argc,char** argv) {
                 std::cout<<std::endl;
                 report=now+1s;
             }
+            // The frame's computation (the debug record's timing), and its maximum over each second.
+            {
+                const auto end=Clock::now();
+                frame_ms=std::chrono::duration<double,std::milli>(end-now).count();
+                frame_ms_window=std::max(frame_ms_window,frame_ms);
+                if(end>=frame_window_end) {frame_ms_max=frame_ms_window;frame_ms_window=0;frame_window_end=end+1s;}
+            }
             next+=20ms;
             if(next<Clock::now()) next=Clock::now(); // overrun: restart the schedule
             std::this_thread::sleep_until(next);
@@ -899,7 +1070,11 @@ int main(int argc,char** argv) {
         const auto age=[&](Clock::time_point t) {return std::round(std::chrono::duration<double,std::milli>(now-t).count());};
         at_end["drive_age_ms"]=age(live.drive_time);at_end["vehicle_age_ms"]=age(live.vehicle_time);
         at_end["pose_age_ms"]=age(live.pose_time);at_end["traffic_age_ms"]=age(live.traffic_time);
-        std::cout<<events.write(end_reason,failure?std::string(failure):end_detail,at_end)<<std::endl;
+        const auto detail=failure?std::string(failure):end_detail;
+        std::cout<<events.write(end_reason,detail,at_end)<<std::endl;
+        // The debug topic's record of the end (drive_debug.hpp), and the standby's after it.
+        last_end_reason=end_reason;last_end_detail=detail;last_end_time=now;
+        if(debug_on) publish_debug(drive_debug::end_json(events.history().empty()?NAN:events.history().back().t,end_reason,detail));
     };
     // Outside a session the assistance is off: AssistState says so at once and every 0.5 s
     // after (Foxglove's indicators and the hud node read the latest message; without it the
@@ -907,6 +1082,8 @@ int main(int argc,char** argv) {
     const auto publish_off=[&]() {
         ets2_msgs::msg::AssistState state;state.header.stamp=live.pose_stamp;state.header.frame_id="world";
         assist_state->publish(state);
+        if(debug_on) publish_debug(drive_debug::standby_json(cruise_speed(live),last_end_reason,last_end_detail,
+                                                             last_end_reason.empty()?NAN:std::chrono::duration<double>(Clock::now()-last_end_time).count()));
     };
     const auto release=[&]() {
         if(epoch) try {control(false);} catch(const std::exception& error) {std::cerr<<"Release: "<<error.what()<<std::endl;}

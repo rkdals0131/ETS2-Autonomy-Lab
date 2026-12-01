@@ -25,14 +25,21 @@ ACC·LCC 선택 체크는 없앴습니다. 시험용으로 LCC만 끄려면 `ros
 
 **기록**은 **차량 상태 기록**과 **센서 포함 기록**(카메라나 라이다를 켰을 때, 시작할 때 켜진 센서의 토픽만) 중 하나로 시작하고 **기록 종료**로 마무리합니다. MCAP 청크를 zstd로 압축합니다(`--storage-preset-profile zstd_fast`). Foxglove와 `mcap` Python 리더가 그대로 읽습니다. 표시용 토픽(`/ets2/hud/markers`, `/ets2/overlay/path`, `/ets2/overlay/style`)은 기록하지 않습니다. 첫 주행 기록(2026-12-01)으로 다시 써 보면 1분에 115.5 MB이던 것이 7.5 MB입니다. bag 경로와 실행 로그 폴더는 각각 **복사**로 클립보드에 넣습니다.
 
+기록 토픽은 `bag_recording.py`에 묶음으로 있습니다(릴레이, 릴레이의 추가 게임 상태, `drive_speed`, `planner`, 판단 이유, 지도 파일. 새 토픽은 그 묶음에 더함). 주행 뒤에 왜 그렇게 움직였는지를 기록만으로 다시 볼 수 있게 셋을 함께 남깁니다(P1-10).
+- `/ets2/drive/debug`: `drive_speed`가 켜져 있는 동안 50 ms마다 JSON 한 개(`std_msgs/String`). 속도 상한 하나하나(설정 속도, 제한속도, 곡선, 교차로 감속, 제한속도 예고, 차로 끝, 정지선, 앞차)와 이긴 것, ACC 모드와 따라가는 앞차·가상 차의 간격, 조향(MPC 상태, MPC를 썼는지, 기준 조향각), 쓰는 차로(path, revision, 어느 파일, provider s, `end_reason`)와 provider 파일이 그 차로를 잇지 못한 이유, 차선 변경 대기 이유, planner의 정지 지점, 그 프레임 계산 시간. 대기 중에는 0.5 s마다, 꺼질 때는 이유와 함께 한 번 냅니다. `AssistState`(`/ets2/drive/assist`)에 있는 값은 되풀이하지 않습니다.
+- `/ets2/planning/debug`: `planner`의 틱(10 Hz)마다 JSON 한 개. 정지 종류마다 판단과 어느 것이 왜 적용되는지(나머지는 정지 아님·꺼져서 보여 주기만·더 멂), 차로 위 신호등마다 게임 상태(목록에 있는지, 남은 시간), 교차로 양보가 살핀 교차로·충돌점·흐름과 그 흐름의 차마다 진입·이탈 시각과 판정, 요금소 결제, 차선 변경 바람(트리·경로·옆 차로 간격·정책).
+- `/ets2/map/lane_file/{main,left,right}`, `/ets2/map/route`, `/ets2/map/scene`: 노드 `map_files`가 provider 출력 파일이 바뀔 때마다 그 내용 전체를 냅니다(latched, 0.1 s마다 확인, `map.log`에 1분마다 판 수와 크기). 기록을 중간부터 읽어도 그때까지의 최신 판이 있습니다.
+
+셋째 주행(2026-12-01, 16.4분)의 위치로 provider를 다시 돌려 잰 지도 파일 토픽은 1분에 원본 1.93 MB(대부분 scene, 1분에 약 32판·판마다 평균 57 KB), zstd 청크 MCAP으로 0.17 MB입니다.
+
 실행 시간·카메라·라이다·미리보기 주기·CPU 배치·게임 미러 렌더는 `bridge/config/bridge.local.json`에서만 바꿉니다(**설정 파일 열기**). 창은 다음 시작에 읽을 값을 요약해 보여 주고, 파일을 저장하면 바로 갱신합니다.
 
 ## 실행 로그
 
-시작할 때마다 `bridge/recordings/logs/<YYYYMMDD-HHMMSS>/`를 만들고 자식 출력을 `<source>.log`(`relay`, `foxglove`, `follow`, `drive`, `hud`, `planner`, `occupancy`, `param`)에 줄마다 시각(ms)을 붙여 남깁니다. `drive.log`에는 `drive_speed`의 1 Hz 상태 줄이 모두 남고, `relay.log`의 1 Hz 상태 JSON은 5초에 한 줄만 남깁니다. 런처 자체의 알림과 오류는 `launcher.log`에 남습니다. 창의 로그 칸은 사건만 보여 주며 1 Hz 상태 줄과 provider 진행 줄은 파일에만 있습니다. 기록기 출력은 bag 폴더의 `recorder.log`에 따로 남습니다.
+시작할 때마다 `bridge/recordings/logs/<YYYYMMDD-HHMMSS>/`를 만들고 자식 출력을 `<source>.log`(`relay`, `foxglove`, `follow`, `drive`, `hud`, `planner`, `occupancy`, `map`, `param`)에 줄마다 시각(ms)을 붙여 남깁니다. `drive.log`에는 `drive_speed`의 1 Hz 상태 줄이 모두 남고, `relay.log`의 1 Hz 상태 JSON은 5초에 한 줄만 남깁니다. 런처 자체의 알림과 오류는 `launcher.log`에 남습니다. 창의 로그 칸은 사건만 보여 주며 1 Hz 상태 줄, `drive_speed`의 이유 줄(`Speed set by ...`: 속도를 정한 상한이 1 s 넘게 바뀌었을 때, 비상은 바로; `LCC MPC: ...`: 조향 중 MPC 상태가 1 s 넘게 바뀌었을 때), provider 진행 줄과 `map.log`의 1분 요약은 파일에만 있습니다. `drive_speed`가 provider 파일이 지금 차로를 잇지 못해 옛 차로를 계속 쓰거나 다른 파일의 차로로 옮길 때 남기는 `Lane file: ...` 줄과, `planner`가 적용하는 정지가 바뀔 때의 `Stop in force: ...`(거리·필요 감속·이유)와 양보를 시작할 때의 `Yield at junction ...`(상대 차와 두 진입·이탈 시각) 줄은 창에도 보입니다. 기록기 출력은 bag 폴더의 `recorder.log`에 따로 남습니다.
 
 어시스트가 꺼질 때마다(운전자 브레이크·조향·인계, 크루즈 버튼, 차로 끝, 게임 일시정지, 상태·GT 끊김 같은 오류, 켜지다 실패한 경우 포함) `drive_speed`가 같은 폴더의 `disengage.jsonl`에 한 줄을 씁니다. bag을 따지 않아도 남습니다.
-- 내용: 이유 코드(`reason`: `driver_takeover`, `driver_brake`, `driver_steering`, `cruise_button_off`, `cruise_button_reengage`, `axes_disabled`, `lane_end`, `game_paused`, `relay_release`, `node_stopped`, `acc_fault`(ACC MPC 출력이 유한하지 않아 제어를 놓음, `detail` "ACC MPC output not finite"), `error`)와 `detail`(오류 문구 등), 켜져 있던 시간, 설정 속도, 끝난 순간의 릴레이 drive 상태와 게임 상태·GT 나이(`at_end`), 직전 10초의 0.1초 표본(`history`: 속도·목표, 가감속 목표, 명령과 적용 조향, 운전자 페달·조향, LCC 상태, 차로 오프셋, 앞차 거리, 게임 크루즈 속도, 축, 상태 나이)입니다.
+- 내용: 이유 코드(`reason`: `driver_takeover`, `driver_brake`, `driver_steering`, `cruise_button_off`, `cruise_button_reengage`, `axes_disabled`, `lane_end`, `game_paused`, `relay_release`, `node_stopped`, `acc_fault`(ACC MPC 출력이 유한하지 않아 제어를 놓음, `detail` "ACC MPC output not finite"), `error`)와 `detail`(오류 문구 등), 켜져 있던 시간, 설정 속도, 끝난 순간의 릴레이 drive 상태와 게임 상태·GT 나이(`at_end`), 직전 10초의 0.1초 표본(`history`: 속도·목표, 가감속 목표, 명령과 적용 조향, 운전자 페달·조향, LCC 상태, 차로 오프셋, 앞차 거리, 게임 크루즈 속도, 축, 상태 나이, 그리고 P1-10부터 속도를 정한 상한 `limit`과 따라간 앞차 종류 `lead_kind`, 쓰던 차로 `lane_path_id`·`lane_revision`·`lane_side`·`lane_distance`, provider 파일이 차로를 잇지 못한 이유 `file_problem`, 정지 지점 `stop_reason`·`stop_ahead`)입니다. `drive.log`의 해제 요약 줄에도 마지막 표본의 상한·차로·정지 지점과 직전 2초의 `file_problem`이 붙습니다.
 - 같은 때 `drive.log`와 창의 로그 칸에 `Disengaged: <이유> after N s at V km/h; last 2 s: driver throttle/brake/steering …` 요약 한 줄이 나옵니다. 런처는 이유 코드를 번역하지 않고 그대로 보여 줍니다.
 
 ## 종료

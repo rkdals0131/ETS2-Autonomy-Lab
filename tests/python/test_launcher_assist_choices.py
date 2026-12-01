@@ -374,7 +374,7 @@ class ParameterSetTest(unittest.TestCase):
         for line in ("x [RTPS_TRANSPORT_SHM Error] Failed init_port", "Set parameter successful", None):
             c.lines.put(("param", pid, line))
         # _observe's start: only the parameter lines (the rest of it needs the relay and the rest).
-        c.relay = c.foxglove = c.follow = c.sensor_change = c.hud = c.occupancy = None
+        c.relay = c.foxglove = c.follow = c.sensor_change = c.hud = c.occupancy = c.map_files = None
         c.recording, c.desired = None, False
         c.relay_restart = False
         c.state = {"relay": {}}

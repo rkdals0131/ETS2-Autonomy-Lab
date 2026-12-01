@@ -667,3 +667,55 @@ TEST(BehaviorTree,RouteLaneChangeWaitsForALaneThatLeaves) {
     p.tick(3.2);
     EXPECT_EQ(p.c.decision,"lane change right (route): gap free, would start");
 }
+
+// P1-12 F: the overtake and keep right start only toward a lane that stays one lane over along the change
+// (lane_along_problem, drive_speed's check). The third drive's overtakes (11:12:07, 11:12:16, 11:14:22,
+// 11:14:50) signalled for a lane that merged with, left or ended beside the followed one; drive_speed
+// waited and the planner withdrew them after 1-4 s.
+namespace {
+// A lane at y = 3.5 (left) that runs into the followed one (y = 0) between x = 20 and 60.
+LanePath merging_left() {
+    std::vector<std::array<double,2>> xy;
+    for(double x=-300;x<=600;x+=5) xy.push_back({x,x<20?3.5:x<60?3.5*(60-x)/40:0});
+    return LanePath(xy,3.5);
+}
+}
+
+TEST(BehaviorTree,NoOvertakeIntoALaneThatMerges) {
+    planning::Context c;c.overtake_policy="auto";
+    BT::BehaviorTreeFactory factory;
+    planning::register_nodes(factory,c);
+    auto tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+    const auto tick=[&](double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();return c.decision;};
+    c.w.acc=c.w.lcc=true;c.w.speed=c.w.set_speed=25;c.w.lane=straight(0);c.w.left=merging_left();
+    c.w.gap_front_m=6;c.w.gap_rear_m=15;
+    c.w.lead=true;c.w.lead_gap=60;c.w.lead_speed=20;c.w.lead_id=9;
+    ASSERT_EQ(planning::lane_along_problem(c.w,*c.w.left,-1),"that lane merges with this one within the lane change");
+    for(double t=0;t<12;t+=.1) tick(t);
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Idle);EXPECT_EQ(c.decision,"keep lane");
+    EXPECT_EQ(planning::turn_signal(c),0);
+    // One that stays beside for the lane change but merges before the truck is past the lead and back
+    // (the replay's 11:12:08.6: beside for the 63 m change, merged at about 90 m): no overtake either.
+    std::vector<std::array<double,2>> later;
+    for(double x=-300;x<=600;x+=5) later.push_back({x,x<200?3.5:x<240?3.5*(240-x)/40:0});
+    c.w.left=LanePath(later,3.5);c.slow=planning::SlowLead{};
+    ASSERT_EQ(planning::lane_along_problem(c.w,*c.w.left,-1),"");
+    EXPECT_EQ(planning::lane_beside_problem(c.w,*c.w.left,-1,2,60).rfind("that lane merges with this one within",0),0u);
+    for(double t=12;t<24;t+=.1) tick(t);
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Idle);EXPECT_EQ(c.decision,"keep lane");
+    // A left lane that stays beside: the overtake as before.
+    c.w.left=straight(3.5);
+    for(double t=24;t<25;t+=.1) tick(t);
+    EXPECT_EQ(c.fsm.side(),-1);EXPECT_EQ(c.decision,"lane change left (overtake): signalling");
+}
+
+TEST(BehaviorTree,KeepRightNotIntoALaneThatLeaves) {
+    KeepRightPlanner p("auto");
+    // The right lane splits off at 7.2 degrees (RouteLaneChangeWaitsForALaneThatLeaves's exit lane).
+    std::vector<std::array<double,2>> xy;
+    for(double x=-300;x<=1000;x+=2) xy.push_back({x,x<0?-3.5:-3.5-std::tan(7.2*std::numbers::pi/180)*x});
+    p.c.w.right=LanePath(xy,3.5);
+    ASSERT_EQ(planning::lane_along_problem(p.c.w,*p.c.w.right,1),"that lane leaves this one within the lane change");
+    EXPECT_EQ(p.run(0,200),-1);
+    EXPECT_EQ(p.c.decision,"keep lane");
+}

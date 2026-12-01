@@ -45,6 +45,21 @@
 
 namespace planning {
 
+// The deceleration a stop needs (the stop rules' "too close to stop": this light's, the yield's, the
+// stop sign's), for a stop position distance m ahead of the front bumper at speed v: to margin m before
+// it (where drive_speed stops), v^2 / (2 (distance - margin)). Below 1 m/s (P1-12) to the stop position
+// itself: there the ACC stops within centimetres (GO goes back to STOP for a stopped lead below 1 m/s,
+// STOP applies no throttle within 3 m of its gap), and with the margin a truck creeping to its stop
+// inside the margin needed an infinite deceleration: the city simulator's truck, stopped at a stop sign
+// and creeping at 0.19 m/s, read "too close to stop", went, and was hit by a vehicle with priority
+// (de-start seed 4). Past it while moving: infinite; standing (below 0.1 m/s): 0.
+inline double stop_decel_mps2(double v,double distance,double margin) {
+    v=std::isfinite(v)?std::max(0.0,v):0.0;
+    if(!std::isfinite(distance)) return NAN;
+    const double room=v<1?distance:distance-margin;
+    return room>0?v*v/(2*room):v<.1?0:INFINITY;
+}
+
 // unknown_decel_mps2: 2.5, below the ACC's emergency threshold (acc_controller_params.m:
 // C.mode.dreq_on 3.2 m/s^2); a stop for a light whose state is unknown is no emergency stop.
 // red_decel_mps2: 3.2, that emergency threshold itself. Below it the ACC brakes for the stop point in
@@ -133,7 +148,7 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
     out.light=true;out.s=light.s;out.prefab_uid=light.prefab_uid;out.number=light.number;
     out.distance_m=light.s-front;
     const double v=std::isfinite(w.speed)?std::max(0.0,w.speed):0.0,d=out.distance_m-s.stop_margin_m;
-    out.decel_mps2=d>0?v*v/(2*d):v<.1?0:INFINITY;
+    out.decel_mps2=stop_decel_mps2(v,out.distance_m,s.stop_margin_m);
     const bool topic=w.semaphores_age_s<=s.stale_s,fresh=light.known && topic;
     const bool same=previous.light && previous.prefab_uid==light.prefab_uid && previous.number==light.number;
     out.listed=fresh || (same && previous.listed);

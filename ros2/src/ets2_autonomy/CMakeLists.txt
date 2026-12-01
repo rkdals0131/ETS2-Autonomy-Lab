@@ -66,7 +66,13 @@ target_compile_features(occupancy PRIVATE cxx_std_20)
 target_include_directories(occupancy PRIVATE src)
 target_link_libraries(occupancy nlohmann_json::nlohmann_json)
 ament_target_dependencies(occupancy rclcpp ets2_msgs geometry_msgs nav_msgs sensor_msgs std_msgs visualization_msgs tf2 tf2_ros)
-install(TARGETS drive_speed drive_hold hud planner occupancy DESTINATION lib/${PROJECT_NAME})
+# The map provider's files whole on latched topics for recordings (record/map_files.hpp, P1-10).
+add_executable(map_files src/map_files_node.cpp)
+target_compile_features(map_files PRIVATE cxx_std_20)
+target_include_directories(map_files PRIVATE src)
+target_link_libraries(map_files nlohmann_json::nlohmann_json)
+ament_target_dependencies(map_files rclcpp std_msgs)
+install(TARGETS drive_speed drive_hold hud planner occupancy map_files DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
@@ -86,7 +92,7 @@ if(BUILD_TESTING)
   target_include_directories(longitudinal_test PRIVATE src)
   target_link_libraries(longitudinal_test acc_controller)
   ament_add_gtest(planning_test test/planning_test.cpp test/signal_stop_test.cpp test/barrier_destination_test.cpp test/junction_yield_test.cpp
-    test/stop_sign_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    test/stop_sign_test.cpp test/planner_debug_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(planning_test PRIVATE cxx_std_20)
   target_include_directories(planning_test PRIVATE src)
   target_link_libraries(planning_test behaviortree_cpp::behaviortree_cpp)
@@ -115,16 +121,17 @@ if(BUILD_TESTING)
   # drive_speed's frame logic without ROS (the pieces moved out of gt_drive_node.cpp's session).
   ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
     test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
-    test/junction_turn_test.cpp ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)
-  target_link_libraries(drive_logic_test nlohmann_json::nlohmann_json)
+  # drive_debug.hpp names the ACC's modes (acc_mpc.hpp, the generated controller's header).
+  target_link_libraries(drive_logic_test nlohmann_json::nlohmann_json acc_controller)
 endif()
 # Warnings: this package's own code at /W4 (without a flag MSVC builds at /W1). Headers included
 # with <...> (ROS, nlohmann_json, BehaviorTree.CPP, gtest, the standard library) and the
 # generated controllers' (SYSTEM above) are external, at /W0; the generated sources keep /W0.
 if(MSVC)
-  foreach(target drive_speed drive_hold hud planner occupancy lateral_sim_test longitudinal_test planning_test
+  foreach(target drive_speed drive_hold hud planner occupancy map_files lateral_sim_test longitudinal_test planning_test
                  occupancy_test disengage_log_test drive_rules_test drive_logic_test policy_test)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE /W4 /external:anglebrackets /external:W0)

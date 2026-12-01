@@ -56,10 +56,9 @@ struct CityConfig {
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
     bool driver_taps=true;                     // the simulated accelerator tap out of HOLD
-    // The lane end's and the stop point's virtual leads only this close (control(): drive_speed gives
-    // them at any distance, and then the generated ACC cannot start after a full stop); 0: always, as
-    // drive_speed.
-    double virtual_lead_range_m=250;
+    // The lane end's and the stop point's virtual leads also only this close (the P3-3a workaround from
+    // before drive_speed's rules in control/acc_leads.hpp); 0: drive_speed's rules alone.
+    double virtual_lead_range_m=0;
 };
 
 struct StopEvent {
@@ -73,6 +72,7 @@ struct CityMetrics {
     int collisions=0,red_violations=0,driver_taps=0;
     int launch_blocks=0;                       // starts out of HOLD a far virtual lead (drive_speed's) would have stopped
     int acc_emergencies=0;                     // entries into the ACC's EMERGENCY mode
+    int stack_resumes=0;                       // resumes out of HOLD by drive_speed's rule (acc_leads.hpp's HoldRelease)
     long long planner_ticks=0,provider_calls=0,lane_reloads=0,control_steps=0,planner_lane_loads=0;
     double provider_ms=0,planner_ms=0,traffic_ms=0,acc_ms=0,provider_start_ms=0,control_ms=0,match_ms=0,log_ms=0;
     std::vector<StopEvent> stops;
@@ -111,7 +111,7 @@ private:
     double t_=0;long long frame_=0;bool done_=false;
     // Ego.
     double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0;
-    double hold_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
+    double hold_since_=-1,free_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
     // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
     int c1_lane_=-1;double c1_s_=0;std::vector<int> c1_plan_,c1_back_;
     std::vector<TrafficObject> objects_;

@@ -41,6 +41,11 @@ struct TrafficParams {
     double stopped_mps=.5,waiting_far_m=15;          // stopped this far from a zone: a waiting vehicle, not traffic
     double lookahead_m=160,stop_margin_m=1.0;
     double keep_clear_m=40;                          // no vehicle is placed this close to the ego
+    // No vehicle enters at an entry this close to the ego (P1-12): entries at the strip's edge can be
+    // inside a junction (de-start's prefab 4cd14de47826a1d4), and a vehicle appearing there 26-30 m from
+    // the truck 3 s before the conflict hit it (de-start seeds 1 and 2), which no planner could see coming.
+    // 150 m: the planner's World holds objects from 150 m behind to 250 m ahead, a flow's approach line 80 m.
+    double spawn_clear_m=150;
     bool spawn=true;
 };
 
