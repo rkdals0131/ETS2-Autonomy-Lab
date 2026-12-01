@@ -3,4 +3,5 @@ inline constexpr char OT_GAME_SHA256[] = "@OT_GAME_SHA256@";
 inline constexpr char OT_VERSION[] = "@PROJECT_VERSION@";
 // The resident loader's own version (ot/CMakeLists.txt OT_LOADER_VERSION).
 inline constexpr char OT_LOADER_VERSION[] = "@OT_LOADER_VERSION@";
-inline constexpr char OT_SCHEMA[] = R"otschema(@OT_SCHEMA@)otschema";
+// fields.json as adjacent raw literals (ot/CMakeLists.txt OT_SCHEMA_LITERAL: MSVC's per-literal limit).
+inline constexpr char OT_SCHEMA[] = @OT_SCHEMA_LITERAL@;

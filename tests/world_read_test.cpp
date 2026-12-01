@@ -326,6 +326,9 @@ json base_state(const json& schema) {
         return f;
     };
     for(const auto& field:schema.at("sdk_fields")) sdk[field.at("name").get<std::string>()]={{"available",true},{"observed_frame",123456},{"value",value(field.at("type"))}};
+    // The second to tenth trailer (core 0.68.0), all present: the widest case.
+    for(const auto& field:schema.value("sdk_extra_trailer_fields",json::array()))
+        sdk[field.at("name").get<std::string>()]={{"available",true},{"observed_frame",123456},{"value",value(field.at("type"))}};
     for(int i=0;i<10;++i) for(const auto& field:schema.at("sdk_wheel_fields"))
         sdk[field.at("name").get<std::string>()+"["+std::to_string(i)+"]"]={{"available",true},{"observed_frame",123456},{"value",value(field.at("type"))}};
     for(int i=0;i<8;++i) for(const auto& field:schema.at("sdk_trailer_wheel_fields"))
@@ -333,7 +336,8 @@ json base_state(const json& schema) {
     json drive={{"available",true},{"permitted",true},{"profile_supported",true},{"armed",true},{"active",true},{"reason","command"},
         {"owner","drive_speed-0123456789abcdef"},{"epoch",12},{"sequence",123456},{"deadline_ms",1234567890},{"command_window_ms",200},
         {"steering",double(float(.1234567))},{"throttle",double(float(.2345678))},{"brake",0.0},{"manual_steering",0.0},{"manual_throttle",0.0},
-        {"manual_brake",0.0},{"error",""},{"axes",7},{"independent_axes",true},{"auxiliary_brakes",true},{"retarder",2},{"engine_brake",false},{"turn_signals",true}};
+        {"manual_brake",0.0},{"error",""},{"axes",7},{"independent_axes",true},{"auxiliary_brakes",true},{"retarder",2},{"engine_brake",false},{"turn_signals",true},
+        {"activate",true},{"controls",1048575}};
     json mirrors=json::array();
     for(int i=0;i<7;++i) {
         std::vector<double> projection;for(int k=0;k<16;++k) projection.push_back(double(float(.987654321*(k+1)/(i+1))));
@@ -351,7 +355,7 @@ json base_state(const json& schema) {
             {"gear_ratio",double(float(6.912345))},{"clutch",double(float(.9876543))},{"retarder_level",double(float(.3456789))},{"engine_brake",double(float(.2345678))},
             {"wheel_brake_torque_nm",torques},{"trailer_wheel_brake_torque_nm",std::vector<double>(6,double(float(345.6789)))}}},
         {"mirrors",mirrors}};
-    return {{"frame_id",1234567},{"truck_generation",3},{"phase","sdk_frame_end"},{"render_frame_id",nullptr},{"render_coherent",false},{"paused",false},
+    return {{"frame_id",1234567},{"truck_generation",3},{"configs_revision",123456},{"phase","sdk_frame_end"},{"render_frame_id",nullptr},{"render_coherent",false},{"paused",false},
         {"render_time_us",123456789012},{"simulation_time_us",123456789012},{"paused_simulation_time_us",123456789012},{"timer_flags",0},
         {"tier",1},{"sdk",sdk},{"drive",drive},{"engine",engine}};
 }

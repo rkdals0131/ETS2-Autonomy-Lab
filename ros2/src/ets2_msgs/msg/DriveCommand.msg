@@ -32,3 +32,33 @@ uint32 right_signal_presses
 # count the relay has not seen in this owner's epoch, starting from the count in the first command
 # it sees. A press holds the input 100 ms, 100 ms apart. Needs core 0.67.0 and loader 0.49.0.
 uint32 activate_presses
+# Presses of game controls since arming, counted up by the sender with the same rule (one press for
+# each count the relay has not seen in this owner's epoch, starting from the count in the first
+# command it sees; 100 ms each, 100 ms apart). Each presses the game's semantical mix named in
+# brackets; both user profiles bind these mixes to semantical inputs already. The loader keeps one
+# queue (8) for all of them, so they reach the game in the order sent; within one command the relay
+# sends them in the order of these fields. The parking brake, gear, engine and cruise control
+# presses need the pedals (axes bit 2) in this epoch, the others any axes. Needs core 0.68.0 and
+# loader 0.50.0; older ones refuse them and the relay counts them as rejected (diagnostics
+# drive_commands.rejected_control_presses). Which gear mixes act depends on the shifter type
+# (VehicleConfiguration.shifter_type); what each does in the game is to be checked in game.
+uint32 attach_presses               # [attach] trailer connect or disconnect (T)
+uint32 parking_brake_presses        # [parkingbrake] toggle (Space)
+uint32 gear_up_presses              # [gearup]
+uint32 gear_down_presses            # [geardown]
+uint32 gear_neutral_presses         # [gear0]
+uint32 gear_drive_presses           # [geardrive]
+uint32 gear_reverse_presses         # [gearreverse]
+uint32 drive_presses                # [drive]
+uint32 reverse_presses              # [reverse]
+uint32 light_presses                # [light] cycles the lights (L)
+uint32 high_beam_presses            # [hblight] (K)
+uint32 hazard_presses               # [flasher4way] (F)
+uint32 horn_presses                 # [horn] 100 ms of horn (H)
+uint32 lift_axle_presses            # [liftaxle] the truck's lift axle (U)
+uint32 trailer_lift_axle_presses    # [liftaxlet]
+uint32 engine_presses               # [engine] start or stop (E)
+uint32 cruise_control_presses       # [cruiectrl] set (or off)
+uint32 cruise_speed_up_presses      # [cruiectrlinc]
+uint32 cruise_speed_down_presses    # [cruiectrldec]
+uint32 cruise_resume_presses        # [cruiectrlres]

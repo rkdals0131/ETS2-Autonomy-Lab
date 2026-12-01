@@ -45,12 +45,25 @@ void ThreadSampler::run(DWORD id,double hz,double seconds,unsigned depth) noexce
         const NT_TIB* tib=depth?thread_tib(thread.h):nullptr;
         Handle timer(CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS));
         if(!timer) throw std::runtime_error("CreateWaitableTimerExW failed: "+std::to_string(GetLastError()));
-        LARGE_INTEGER due{};due.QuadPart=-static_cast<LONGLONG>(1e7/hz);
-        const auto end=qpc_now()+static_cast<uint64_t>(seconds*static_cast<double>(qpc_frequency()));
+        // Samples are due on a fixed QPC schedule. Re-arming the timer for one full period after
+        // each sample (before 0.68.0) added the wake-up delay and the suspension to every period:
+        // under CPU load (a below-normal training job on all cores) a nominal 1 kHz run took 360-600
+        // samples a second. A sample that comes late is followed by the next due one; a stall of
+        // more than a period drops the missed ones instead of taking them in a burst.
+        const auto frequency=qpc_frequency();
+        const auto period=std::max<uint64_t>(1,static_cast<uint64_t>(static_cast<double>(frequency)/hz));
+        const auto start=qpc_now(),end=start+static_cast<uint64_t>(seconds*static_cast<double>(frequency));
+        auto due_at=start;
         const HANDLE waits[]{stop_event_.h,timer.h};
         while(qpc_now()<end && rips.size()<capacity) {
-            if(!SetWaitableTimer(timer.h,&due,0,nullptr,nullptr,FALSE)) throw std::runtime_error("SetWaitableTimer failed");
-            if(WaitForMultipleObjects(2,waits,FALSE,INFINITE)!=WAIT_OBJECT_0+1) break;
+            due_at+=period;
+            const auto now=qpc_now();
+            if(due_at+period<now) due_at=now; // behind by more than a period: skip, do not burst
+            if(due_at>now) {
+                LARGE_INTEGER due{};due.QuadPart=-std::max<LONGLONG>(1,static_cast<LONGLONG>(static_cast<double>(due_at-now)*1e7/static_cast<double>(frequency)));
+                if(!SetWaitableTimer(timer.h,&due,0,nullptr,nullptr,FALSE)) throw std::runtime_error("SetWaitableTimer failed");
+                if(WaitForMultipleObjects(2,waits,FALSE,INFINITE)!=WAIT_OBJECT_0+1) break;
+            } else if(WaitForSingleObject(stop_event_.h,0)==WAIT_OBJECT_0) break;
             CONTEXT context{};context.ContextFlags=depth?CONTEXT_CONTROL|CONTEXT_INTEGER:CONTEXT_CONTROL;
             size_t count=0;StackEnd stack_end=StackEnd::depth;
             const auto begin=qpc_now();

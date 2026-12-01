@@ -30,6 +30,10 @@ public:
         std::lock_guard lock(mutex_);
         return control_.activate(request,GetTickCount64(),result);
     }
+    bool press(const OtDriveRequest& request,uint32_t control,OtDriveStatus& result) noexcept {
+        std::lock_guard lock(mutex_);
+        return control_.press(request,GetTickCount64(),control,result);
+    }
     void release(OtDriveReason reason) {std::lock_guard lock(mutex_);control_.release(reason);}
     void pause(bool paused) {std::lock_guard lock(mutex_);control_.paused(paused);}
     void available(bool value) {std::lock_guard lock(mutex_);available_=value;if(!value) active_=false;control_.configure(available_,permitted_,bool(profile_),error_.c_str());}
@@ -84,7 +88,9 @@ const OtDriveHost host{1,sizeof(OtDriveHost),&device,
     [](void* context,const OtDriveRequest* request,uint32_t axes,const OtDriveAux* aux,OtDriveStatus* result,uint32_t* actual,OtDriveAux* actual_aux){
         return static_cast<InputDevice*>(context)->request(*request,*result,axes,actual,aux,actual_aux,ot_drive_all_aux);},
     [](void* context,const OtDriveRequest* request,int32_t side,OtDriveStatus* result){return static_cast<InputDevice*>(context)->signal(*request,side,*result);},
-    [](void* context,const OtDriveRequest* request,OtDriveStatus* result){return static_cast<InputDevice*>(context)->activate(*request,*result);}};
+    [](void* context,const OtDriveRequest* request,OtDriveStatus* result){return static_cast<InputDevice*>(context)->activate(*request,*result);},
+    [](void* context,const OtDriveRequest* request,uint32_t control,OtDriveStatus* result){return static_cast<InputDevice*>(context)->press(*request,control,*result);},
+    ot_drive_all_controls};
 }
 const OtDriveHost* drive_host() {return &host;}
 void input_release(OtDriveReason reason) {device.release(reason);}
@@ -98,12 +104,31 @@ scs_result_t input_initialize(scs_u32_t version,const scs_input_init_params_t* p
     // Order matches DriveFrame. Semantical inputs feed the mixes of the same name
     // (controls.sii "semantical.retarder3?0"), so no binding is needed. activate: the profiles'
     // "mix activate `keyboard.enter?0 | joy.b1?0 | semantical.activate?0`" (1.62.3.3 controls.sii).
-    static const scs_input_device_input_t inputs[]={{"steering","Steering",SCS_VALUE_TYPE_float},{"aforward","Throttle",SCS_VALUE_TYPE_float},{"abackward","Brake",SCS_VALUE_TYPE_float},
+    // The game controls from 13 on (loader 0.50.0) in OtDriveControl order: both profiles' mixes of
+    // these names end in "| semantical.<name>?0" (e.g. "mix attach `keyboard.t?0 || ... |
+    // semantical.attach?0`", "mix drive `semantical.drive?0`"; 1.62.3.3, read only).
+    static constexpr scs_input_device_input_t inputs[]={{"steering","Steering",SCS_VALUE_TYPE_float},{"aforward","Throttle",SCS_VALUE_TYPE_float},{"abackward","Brake",SCS_VALUE_TYPE_float},
         {"retarder0","Retarder off",SCS_VALUE_TYPE_bool},{"retarder1","Retarder 1",SCS_VALUE_TYPE_bool},{"retarder2","Retarder 2",SCS_VALUE_TYPE_bool},
         {"retarder3","Retarder 3",SCS_VALUE_TYPE_bool},{"retarder4","Retarder 4",SCS_VALUE_TYPE_bool},{"retarder5","Retarder 5",SCS_VALUE_TYPE_bool},
         {"motorbrake","Engine brake",SCS_VALUE_TYPE_bool},{"lblinker","Left turn signal",SCS_VALUE_TYPE_bool},{"rblinker","Right turn signal",SCS_VALUE_TYPE_bool},
-        {"activate","Activate",SCS_VALUE_TYPE_bool}};
+        {"activate","Activate",SCS_VALUE_TYPE_bool},
+        {"attach","Attach or detach trailer",SCS_VALUE_TYPE_bool},{"parkingbrake","Parking brake",SCS_VALUE_TYPE_bool},
+        {"gearup","Shift up",SCS_VALUE_TYPE_bool},{"geardown","Shift down",SCS_VALUE_TYPE_bool},{"gear0","Neutral",SCS_VALUE_TYPE_bool},
+        {"geardrive","Gear drive",SCS_VALUE_TYPE_bool},{"gearreverse","Gear reverse",SCS_VALUE_TYPE_bool},
+        {"drive","Drive",SCS_VALUE_TYPE_bool},{"reverse","Reverse",SCS_VALUE_TYPE_bool},
+        {"light","Light modes",SCS_VALUE_TYPE_bool},{"hblight","High beam",SCS_VALUE_TYPE_bool},{"flasher4way","Hazard warning",SCS_VALUE_TYPE_bool},
+        {"horn","Horn",SCS_VALUE_TYPE_bool},{"liftaxle","Lift axle",SCS_VALUE_TYPE_bool},{"liftaxlet","Trailer lift axle",SCS_VALUE_TYPE_bool},
+        {"engine","Engine start/stop",SCS_VALUE_TYPE_bool},{"cruiectrl","Cruise control",SCS_VALUE_TYPE_bool},
+        {"cruiectrlinc","Cruise control speed up",SCS_VALUE_TYPE_bool},{"cruiectrldec","Cruise control speed down",SCS_VALUE_TYPE_bool},
+        {"cruiectrlres","Cruise control resume",SCS_VALUE_TYPE_bool}};
     static_assert(std::size(inputs)==DriveFrame::kInputs);
+    static_assert([]{
+        // The device's control inputs carry the press tail's names, in its order.
+        const auto same=[](const char* a,const char* b) {while(*a && *a==*b) {++a;++b;} return *a==*b;};
+        for(uint32_t i=0;i<static_cast<uint32_t>(OtDriveControl::count);++i)
+            if(!same(inputs[DriveFrame::kControlFirst+i].name,ot_drive_control_names[i])) return false;
+        return true;
+    }());
     scs_input_device_t description{};description.name="ot_drive";description.display_name="OT Driving Commands";
     description.type=SCS_INPUT_DEVICE_TYPE_semantical;description.input_count=DriveFrame::kInputs;description.inputs=inputs;
     description.callback_context=&device;description.input_event_callback=InputDevice::event;description.input_active_callback=InputDevice::active;

@@ -8,6 +8,7 @@
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +22,25 @@
 namespace bridge {
 using namespace std::chrono_literals;
 static bool valid_owner(const std::string& owner) {return !owner.empty() && owner.size()<=128 && owner.find('\0')==std::string::npos;}
+namespace {
+// DriveCommand's game control press counters (ets2_msgs 0.7.0) and the core's control names
+// (ot/native/drive_api.hpp OtDriveControl), in the message's field order: presses of one command go
+// down the pipe in this order.
+using Command=ets2_msgs::msg::DriveCommand;
+struct ControlField {const char* control;uint32_t Command::* count;};
+constexpr ControlField control_fields[]={
+    {"attach",&Command::attach_presses},{"parkingbrake",&Command::parking_brake_presses},
+    {"gearup",&Command::gear_up_presses},{"geardown",&Command::gear_down_presses},{"gear0",&Command::gear_neutral_presses},
+    {"geardrive",&Command::gear_drive_presses},{"gearreverse",&Command::gear_reverse_presses},
+    {"drive",&Command::drive_presses},{"reverse",&Command::reverse_presses},
+    {"light",&Command::light_presses},{"hblight",&Command::high_beam_presses},{"flasher4way",&Command::hazard_presses},
+    {"horn",&Command::horn_presses},{"liftaxle",&Command::lift_axle_presses},{"liftaxlet",&Command::trailer_lift_axle_presses},
+    {"engine",&Command::engine_presses},{"cruiectrl",&Command::cruise_control_presses},{"cruiectrlinc",&Command::cruise_speed_up_presses},
+    {"cruiectrldec",&Command::cruise_speed_down_presses},{"cruiectrlres",&Command::cruise_resume_presses}};
+constexpr size_t kControls=std::size(control_fields);
+// The loader's shared control queue (ot_drive_press_queue): at most this many wait for the pipe.
+constexpr size_t kControlQueue=8;
+}
 
 struct RosEndpoint::Impl {
     struct Publisher {rclcpp::GenericPublisher::SharedPtr publisher;std::mutex mutex;rclcpp::SerializedMessage message;};
@@ -57,6 +77,11 @@ struct RosEndpoint::Impl {
     // the turn signal presses in the same owner's epoch.
     uint32_t activate_seen=0;
     std::vector<std::pair<std::string,uint64_t>> activate_presses;
+    // Game control presses (core 0.68.0 and loader 0.50.0), counted like activate in the same
+    // owner's epoch, one count per control_fields entry; pending ones carry the control's index.
+    std::array<uint32_t,kControls> control_seen{};
+    std::vector<std::tuple<std::string,uint64_t,size_t>> control_presses;
+    std::array<std::atomic<uint64_t>,kControls> control_sent{},control_refused{};
     Latency command_age;
     std::atomic<uint64_t> stale{0},rejected{0},forwarded{0},signals{0},signals_rejected{0},activations{0},activations_rejected{0};
     // Publishes that took 50 ms or more, newest 16 with wall time, to line
@@ -124,6 +149,7 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
                 if(command->owner!=m.signal_owner || command->epoch!=m.signal_epoch) {
                     m.signal_owner=command->owner;m.signal_epoch=command->epoch;m.signal_left=command->left_signal_presses;m.signal_right=command->right_signal_presses;
                     m.activate_seen=command->activate_presses;
+                    for(size_t i=0;i<kControls;++i) m.control_seen[i]=(*command).*control_fields[i].count;
                 }
                 // At most the loader's queue (4) per command; the rest follow with later commands.
                 for(int side:{-1,1}) {
@@ -132,6 +158,13 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
                 }
                 while(m.activate_seen!=command->activate_presses && m.activate_presses.size()<4) {
                     ++m.activate_seen;m.activate_presses.emplace_back(command->owner,command->epoch);
+                }
+                // The controls share the loader's queue of 8, in field order.
+                for(size_t i=0;i<kControls;++i) {
+                    const auto count=(*command).*control_fields[i].count;
+                    while(m.control_seen[i]!=count && m.control_presses.size()<kControlQueue) {
+                        ++m.control_seen[i];m.control_presses.emplace_back(command->owner,command->epoch,i);
+                    }
                 }
             }
             m.drive_ready.notify_one();
@@ -227,12 +260,13 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
             json request;uint64_t sent=0,received=0;
             std::vector<std::tuple<std::string,uint64_t,int>> presses;
             std::vector<std::pair<std::string,uint64_t>> activations;
+            std::vector<std::tuple<std::string,uint64_t,size_t>> controls;
             {
                 std::unique_lock lock(m.drive_mutex);
                 m.drive_ready.wait(lock,[&]{return m.stopping || m.drive_request.has_value();});
                 if(m.stopping) return;
                 request=std::move(*m.drive_request);m.drive_request.reset();sent=m.drive_sent_ns;received=m.drive_received_ns;
-                presses.swap(m.signal_presses);activations.swap(m.activate_presses);
+                presses.swap(m.signal_presses);activations.swap(m.activate_presses);controls.swap(m.control_presses);
             }
             // The command waited in the slot while the pipe served the previous call (an arm,
             // a slow reply): age it again. Its window runs from receipt, so the wait comes off
@@ -272,6 +306,19 @@ RosEndpoint::RosEndpoint(int argc,char** argv,Control control,MarksSink overlay)
                 } catch(const std::exception& e) {
                     ++m.activations_rejected;
                     RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Activate press failed: %s",e.what());
+                }
+            }
+            // A core before 0.68.0 or a loader before 0.50.0 refuses them (an unknown action, or the
+            // loader's missing tail), and so does the loader for a pedal control without the pedals:
+            // counted as rejected, per control.
+            for(const auto& [owner,epoch,index]:controls) {
+                const auto* name=control_fields[index].control;
+                try {
+                    if(m.control({{"cmd","drive"},{"action","press"},{"control",name},{"drive_owner",owner},{"epoch",epoch}}).value("accepted",false)) ++m.control_sent[index];
+                    else ++m.control_refused[index];
+                } catch(const std::exception& e) {
+                    ++m.control_refused[index];
+                    RCLCPP_WARN_THROTTLE(m.node->get_logger(),*m.node->get_clock(),1000,"Game control press (%s) failed: %s",name,e.what());
                 }
             }
         }
@@ -331,10 +378,18 @@ bool RosEndpoint::capture_wanted() const {return impl_->capture.load();}
 bool RosEndpoint::overlay_wanted() const {return impl_->overlay.load();}
 json RosEndpoint::sensors_enabled() const {return {{"camera",impl_->camera_enabled.load()},{"lidar",impl_->lidar_enabled.load()}};}
 json RosEndpoint::diagnostics() {
+    // Game control presses: totals, and per control only those with any press.
+    uint64_t sent=0,refused=0;json by_control=json::object();
+    for(size_t i=0;i<kControls;++i) {
+        const auto s=impl_->control_sent[i].load(),r=impl_->control_refused[i].load();
+        sent+=s;refused+=r;
+        if(s || r) by_control[control_fields[i].control]={{"pressed",s},{"rejected",r}};
+    }
     return {{"command_age",impl_->command_age.snapshot()},{"forwarded_commands",impl_->forwarded.load()},
         {"stale_commands",impl_->stale.load()},{"rejected_commands",impl_->rejected.load()},
         {"signal_presses",impl_->signals.load()},{"rejected_signal_presses",impl_->signals_rejected.load()},
         {"activate_presses",impl_->activations.load()},{"rejected_activate_presses",impl_->activations_rejected.load()},
+        {"control_presses",sent},{"rejected_control_presses",refused},{"control_presses_by_name",std::move(by_control)},
         {"overlay_paths",impl_->overlay_received.load()},{"rejected_overlay_paths",impl_->overlay_rejected.load()}};
 }
 }

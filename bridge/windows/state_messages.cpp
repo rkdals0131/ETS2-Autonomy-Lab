@@ -1,10 +1,81 @@
 #include "ros_cdr.hpp"
 #include "telemetry.hpp"
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
+#include <map>
 #include <numbers>
 
 namespace bridge {
+namespace {
+constexpr double kNan=std::numeric_limits<double>::quiet_NaN();
+// A JSON integer that is not negative (the core writes SDK u32/u64 values as unsigned).
+bool whole_number(const json& v) {return v.is_number_unsigned() || (v.is_number_integer() && v.get<int64_t>()>=0);}
+// An SDK channel's value in this state, when the frame carries one (available and not null).
+const json* sdk_value(const json& sdk,const std::string& key) {
+    const auto found=sdk.find(key);
+    if(found==sdk.end() || !found->is_object() || !found->value("available",false)) return nullptr;
+    const auto value=found->find("value");
+    return value==found->end() || value->is_null()?nullptr:&*value;
+}
+double sdk_number(const json& sdk,const std::string& key) {const auto* v=sdk_value(sdk,key);return v && v->is_number()?v->get<double>():kNan;}
+bool sdk_flag(const json& sdk,const std::string& key) {const auto* v=sdk_value(sdk,key);return v && v->is_boolean() && v->get<bool>();}
+// An SDK vector in a vehicle's model space turned to ROS axes (x forward, y left, z up); scale 2*pi
+// for SDK rotations per second.
+V sdk_vector(const json& sdk,const std::string& key,double factor=1) {
+    const auto* v=sdk_value(sdk,key);
+    if(!v || !v->is_array() || v->size()!=3) return {kNan,kNan,kNan};
+    return scale(mul(transpose(base_to_model),v->get<V>()),factor);
+}
+// World (east, north, up) rotation of a frame with ROS axes from an SDK placement's euler angles in
+// turns: heading about the SCS up axis, then pitch, then roll (scssdk_value.h).
+M placement_rotation(const json& euler) {
+    const double turn=2*std::numbers::pi;
+    const auto h=euler.at(0).get<double>()*turn,p=euler.at(1).get<double>()*turn,r=euler.at(2).get<double>()*turn;
+    const M ry{std::cos(h),0,std::sin(h),0,1,0,-std::sin(h),0,std::cos(h)};
+    const M rx{1,0,0,0,std::cos(p),-std::sin(p),0,std::sin(p),std::cos(p)};
+    const M rz{std::cos(r),-std::sin(r),0,std::sin(r),std::cos(r),0,0,0,1};
+    return mul(mul(enu,mul(mul(ry,rx),rz)),base_to_model);
+}
+// An SDK configuration's attribute list ([{"name","index","value"}], as the core keeps it) as
+// {"name": value}, "name[i]" when indexed.
+json attribute_map(const json& configuration) {
+    json result=json::object();
+    if(!configuration.is_object()) return result;
+    const auto list=configuration.find("attributes");
+    if(list==configuration.end() || !list->is_array()) return result;
+    for(const auto& a:*list) {
+        if(!a.is_object() || !a.contains("name") || !a.at("name").is_string()) continue;
+        auto name=a.at("name").get<std::string>();
+        if(a.contains("index") && whole_number(a.at("index"))) name+="["+std::to_string(a.at("index").get<uint64_t>())+"]";
+        result[name]=a.value("value",json(nullptr));
+    }
+    return result;
+}
+std::string text(const json& map,const std::string& key) {const auto f=map.find(key);return f!=map.end() && f->is_string()?f->get<std::string>():std::string{};}
+double number(const json& map,const std::string& key) {const auto f=map.find(key);return f!=map.end() && f->is_number()?f->get<double>():kNan;}
+bool truth(const json& map,const std::string& key) {const auto f=map.find(key);return f!=map.end() && f->is_boolean() && f->get<bool>();}
+V position(const json& map,const std::string& key) {
+    const auto f=map.find(key);
+    return f!=map.end() && f->is_array() && f->size()==3?f->get<V>():V{kNan,kNan,kNan};
+}
+bool finite_vector(const V& v) {return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);}
+// The configuration's wheels by SDK index ("wheels.count", "wheel.position[i]", ...).
+struct Wheels {std::vector<double> x,y,z,radius;std::vector<bool> steerable,simulated,powered,liftable;};
+Wheels wheels(const json& map,const std::function<V(V)>& to_ros) {
+    Wheels w;const auto count=map.contains("wheels.count") && whole_number(map.at("wheels.count"))?map.at("wheels.count").get<uint32_t>():0u;
+    for(uint32_t i=0;i<count && i<64;++i) {
+        const auto suffix="["+std::to_string(i)+"]";
+        const auto p=position(map,"wheel.position"+suffix);
+        const auto ros=finite_vector(p)?to_ros(p):V{kNan,kNan,kNan};
+        w.x.push_back(ros[0]);w.y.push_back(ros[1]);w.z.push_back(ros[2]);w.radius.push_back(number(map,"wheel.radius"+suffix));
+        w.steerable.push_back(truth(map,"wheel.steerable"+suffix));w.simulated.push_back(truth(map,"wheel.simulated"+suffix));
+        w.powered.push_back(truth(map,"wheel.powered"+suffix));w.liftable.push_back(truth(map,"wheel.liftable"+suffix));
+    }
+    return w;
+}
+}
 void add_sensor_configuration(Packet& packet,const json& configuration) {
     const auto text=configuration.dump();
     append_cdr(packet,"/ets2/sensors/config",text.size()+32,[&](Cdr& c){c<<text;});
@@ -13,7 +84,8 @@ void append_motion_messages(Packet& packet,const MotionSample& sample,const Dema
     const auto us=sample.stamp_us;
     const auto& w=sample.wheels;
     if(!w.indices.empty() && demand.contains("/ets2/wheels/state"))
-        append_cdr(packet,"/ets2/wheels/state",256+w.indices.size()*32,[&](Cdr& c){header(c,us,"base_link");c<<w.indices<<w.angular<<w.steering<<w.radius<<w.ground;});
+        append_cdr(packet,"/ets2/wheels/state",256+w.indices.size()*56,[&](Cdr& c){header(c,us,"base_link");
+            c<<w.indices<<w.angular<<w.steering<<w.radius<<w.ground<<w.deflection<<w.substance<<w.lift;});
     if(sample.odometry && demand.contains("/ets2/wheels/odometry")) {
         const auto& o=*sample.odometry;
         append_cdr(packet,"/ets2/wheels/odometry",1024,[&](Cdr& c){
@@ -92,6 +164,145 @@ json GameEventPublisher::status() const {
     result["published"]=published_;result["lost"]=lost_;result["before_start"]=before_start_;result["invalid"]=invalid_;
     return result;
 }
+ConfigPublisher::Fetched ConfigPublisher::run_fetch(const Fetch& fetch) {
+    Fetched result;
+    try {
+        result.configs=fetch("configs");if(!result.configs.is_object()) result.configs=json::object();
+        result.truck=fetch("truck_config");if(!result.truck.is_object()) result.truck=json::object();
+        result.ok=true;
+    } catch(const std::exception& e) {result.error=e.what();}
+    return result;
+}
+void ConfigPublisher::append(Packet& packet,const json& state,uint64_t now_ms) {
+    if(pending_.valid()) {
+        if(pending_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+        auto fetched=pending_.get();
+        publish(packet,state,now_ms,std::move(fetched));
+        return;
+    }
+    const auto found=state.find("configs_revision");
+    const bool tracked=found!=state.end() && whole_number(*found);
+    const std::pair<uint64_t,uint64_t> key{state.value("truck_generation",uint64_t{0}),tracked?found->get<uint64_t>():0};
+    // Core 0.68.0: only when the truck generation or the configuration revision moved (or to retry).
+    // Older cores: every kPollMs; only a changed content is published.
+    if(now_ms<next_ms_ || (tracked && seen_ && *seen_==key)) return;
+    ++fetches_;pending_key_=key;pending_tracked_=tracked;
+    // The pipe has one instance shared with the drive commands: fetch off the state thread.
+    if(asynchronous_) pending_=std::async(std::launch::async,[fetch=fetch_]{return run_fetch(fetch);});
+    else publish(packet,state,now_ms,run_fetch(fetch_));
+}
+void ConfigPublisher::publish(Packet& packet,const json& state,uint64_t now_ms,Fetched fetched) {
+    // A partial fetch publishes nothing (an empty trailer list would replace the latched one).
+    if(!fetched.ok) {++failures_;error_=fetched.error;next_ms_=now_ms+kRetryMs;return;}
+    seen_=pending_key_;next_ms_=pending_tracked_?0:now_ms+kPollMs;
+    const auto& configs=fetched.configs;const auto& truck=fetched.truck;const auto& key=pending_key_;
+    const auto us=state.value("paused_simulation_time_us",uint64_t{0});
+    {
+        const auto job_entry=configs.value("job",json::object());
+        const auto job=attribute_map(job_entry);
+        if(job_!=job) {
+            job_=job;++job_published_;
+            const auto attributes=job.dump(-1,' ',false,json::error_handler_t::replace);
+            const auto whole=[&](const char* name,int64_t missing) {
+                const auto f=job.find(name);return f!=job.end() && f->is_number_integer()?f->get<int64_t>():missing;
+            };
+            append_cdr(packet,"/ets2/game/job",1024+attributes.size()*2,[&](Cdr& c){
+                header(c,us,"");c<<!job.empty()<<text(job,"cargo.id")<<text(job,"cargo")<<number(job,"cargo.mass")<<number(job,"cargo.unit.mass");
+                c<<static_cast<uint32_t>(std::max<int64_t>(0,whole("cargo.unit.count",0)))<<truth(job,"cargo.loaded");
+                for(const auto* name:{"source.city.id","source.city","source.company.id","source.company",
+                                      "destination.city.id","destination.city","destination.company.id","destination.company"}) c<<text(job,name);
+                const auto income=job.find("income");
+                c<<(income!=job.end() && whole_number(*income)?income->get<uint64_t>():uint64_t{0});
+                c<<whole("delivery.time",-1)<<whole("planned_distance.km",-1)<<text(job,"job.market")<<truth(job,"is.special.job");
+                c<<attributes<<job_entry.value("revision",uint64_t{0});
+            });
+        }
+    }
+    {
+        // What the message carries, to publish only a change.
+        json content={{"truck",attribute_map(truck)},{"controls",attribute_map(configs.value("controls",json::object()))},
+            {"substances",attribute_map(configs.value("substances",json::object()))},{"trailers",json::object()}};
+        for(int n=0;n<10;++n) {
+            const auto id="trailer."+std::to_string(n);
+            auto map=attribute_map(configs.value(id,json::object()));
+            if(!map.empty()) content["trailers"][id]=std::move(map);
+        }
+        if(configuration_!=content) {
+            configuration_=content;++configuration_published_;
+            const auto& t=content.at("truck");
+            const auto base=base_;
+            const auto to_base=[&](V p) {return mul(transpose(base_to_model),sub(p,V{base[0],base[1],base[2]}));};
+            const auto hook=position(t,"hook.position"),cabin=position(t,"cabin.position");
+            const auto nan3=V{kNan,kNan,kNan};
+            const auto hook_base=finite_vector(hook)?to_base(hook):nan3,cabin_base=finite_vector(cabin)?to_base(cabin):nan3;
+            std::map<uint64_t,std::string> by_index;
+            for(const auto& [name,value]:content.at("substances").items()) {
+                if(!name.starts_with("id[") || name.back()!=']' || name.size()<5 || !value.is_string()) continue;
+                const auto digits=name.substr(3,name.size()-4);
+                if(digits.size()>3 || digits.find_first_not_of("0123456789")!=std::string::npos) continue;
+                by_index[std::stoull(digits)]=value.get<std::string>();
+            }
+            std::vector<std::string> substances;
+            for(const auto& [index,name]:by_index) {if(index>=256) break;substances.resize(index+1);substances[index]=name;}
+            const auto truck_generation=truck.value("truck_generation",state.value("truck_generation",uint64_t{0}));
+            append_cdr(packet,"/ets2/vehicle/configuration",8192+content.dump().size(),[&](Cdr& c){
+                header(c,us,"base_link");c<<truck_generation<<key.second;
+                c<<text(t,"id")<<text(t,"brand")<<text(t,"name")<<text(content.at("controls"),"shifter.type");
+                c<<finite_vector(hook);c.serialize_array(hook_base.data(),3);c.serialize_array(cabin_base.data(),3);
+                c<<substances<<uint32_t(content.at("trailers").size());
+                for(const auto& [id,map]:content.at("trailers").items()) {
+                    c<<static_cast<uint8_t>(std::stoi(id.substr(8)));
+                    for(const auto* name:{"id","brand_id","brand","name","cargo.accessory.id","body.type","chain.type","license.plate","license.plate.country.id"}) c<<text(map,name);
+                    const auto kingpin=position(map,"hook.position");
+                    const auto ros=finite_vector(kingpin)?mul(transpose(base_to_model),kingpin):nan3;
+                    c<<finite_vector(kingpin);c.serialize_array(ros.data(),3);
+                    const auto w=wheels(map,[](V p){return mul(transpose(base_to_model),p);});
+                    c<<w.x<<w.y<<w.z<<w.radius<<w.steerable<<w.simulated<<w.powered<<w.liftable;
+                }
+            });
+        }
+    }
+}
+json ConfigPublisher::status() const {
+    return {{"fetches",fetches_},{"failures",failures_},{"last_error",error_},{"job_published",job_published_},
+        {"configuration_published",configuration_published_},{"truck_generation",seen_?json(seen_->first):json(nullptr)},
+        {"configs_revision",seen_?json(seen_->second):json(nullptr)}};
+}
+void StatusPublisher::append(Packet& packet,const json& state,uint64_t now_ms) {
+    const auto found=state.find("sdk");
+    if(found==state.end() || !found->is_object()) return;
+    const auto& sdk=*found;
+    const auto lamp=[&](const char* key)->uint8_t {
+        const auto* v=sdk_value(sdk,key);return v && whole_number(*v)?static_cast<uint8_t>(std::min<uint64_t>(v->get<uint64_t>(),254)):uint8_t{255};
+    };
+    static constexpr const char* flag_keys[]={"truck.engine.enabled","truck.electric.enabled",
+        "truck.light.parking","truck.light.beam.low","truck.light.beam.high","truck.light.brake","truck.light.reverse","truck.light.beacon",
+        "truck.light.lblinker","truck.light.rblinker"};
+    static constexpr const char* other_flags[]={"truck.hazard.warning","truck.wipers","truck.differential_lock","truck.lift_axle.indicator",
+        "truck.trailer.lift_axle","truck.trailer.lift_axle.indicator","truck.brake.air.pressure.warning","truck.brake.air.pressure.emergency"};
+    std::vector<uint8_t> flags;
+    for(const auto* key:flag_keys) flags.push_back(sdk_flag(sdk,key));
+    const auto aux_front=lamp("truck.light.aux.front"),aux_roof=lamp("truck.light.aux.roof");
+    flags.push_back(aux_front);flags.push_back(aux_roof);
+    for(const auto* key:other_flags) flags.push_back(sdk_flag(sdk,key));
+    const bool fuel_warning=sdk_flag(sdk,"truck.fuel.warning"),adblue_warning=sdk_flag(sdk,"truck.adblue.warning");
+    flags.push_back(fuel_warning);flags.push_back(adblue_warning);
+    if(last_ms_ && now_ms-*last_ms_<kPeriodMs && flags==flags_) return;
+    last_ms_=now_ms;flags_=flags;++published_;
+    const auto us=state.value("paused_simulation_time_us",uint64_t{0});
+    const auto whole=[&](const char* key,int64_t missing) {const auto* v=sdk_value(sdk,key);return v && v->is_number_integer()?v->get<int64_t>():missing;};
+    append_cdr(packet,"/ets2/vehicle/status",512,[&](Cdr& c){
+        header(c,us,"base_link");c<<state.value("frame_id",uint64_t{0});
+        c<<whole("game.time",-1)<<sdk_number(sdk,"local.scale");
+        c<<static_cast<int32_t>(whole("rest.stop",INT32_MIN))<<static_cast<int32_t>(whole("mandatory.break",INT32_MIN));
+        for(const auto* key:{"truck.wear.engine","truck.wear.transmission","truck.wear.cabin","truck.wear.chassis","truck.wear.wheels","job.cargo.damage"}) c<<sdk_number(sdk,key);
+        for(size_t i=0;i<std::size(flag_keys);++i) c<<(flags[i]!=0);
+        c<<aux_front<<aux_roof;
+        for(const auto* key:other_flags) c<<sdk_flag(sdk,key);
+        c<<sdk_number(sdk,"truck.fuel.range")<<fuel_warning<<adblue_warning<<sdk_number(sdk,"truck.adblue.consumption.average");
+        c<<sdk_number(sdk,"truck.navigation.distance")<<sdk_number(sdk,"truck.navigation.time")<<sdk_number(sdk,"truck.odometer");
+    });
+}
 Packet state_messages(const json& state,const std::string& session,const V& base,bool gt_localization_tf) {
     const auto us=state.at("paused_simulation_time_us").get<uint64_t>();
     Packet packet{{{"session",session}}, {}};
@@ -162,6 +373,42 @@ Packet state_messages(const json& state,const std::string& session,const V& base
             const V world{position[0],-position[2],position[1]};const Q q{0,0,std::sin(yaw/2),std::cos(yaw/2)};
             append_cdr(packet,"/ets2/ground_truth/trailer/pose",256,[&](Cdr& c){header(c,us,"world");pose(c,world,q);});
         }
+        // Every trailer whose channels the state carries (trailer.0 always; 1-9 from core 0.68.0 once
+        // reported), connected or not.
+        std::vector<int> present;
+        for(int n=0;n<10;++n) {
+            const auto prefix="trailer."+std::to_string(n)+".";
+            if(sdk.contains(prefix+"connected") || sdk.contains(prefix+"world.placement")) present.push_back(n);
+        }
+        if(!present.empty()) append_cdr(packet,"/ets2/vehicle/trailers",256+present.size()*320,[&](Cdr& c){
+            header(c,us,"world");c<<state.at("frame_id").get<uint64_t>()<<uint32_t(present.size());
+            for(const int n:present) {
+                const auto prefix="trailer."+std::to_string(n)+".";
+                const auto* linked=sdk_value(sdk,prefix+"connected");
+                const bool linked_known=linked && linked->is_boolean();
+                c<<static_cast<uint8_t>(n)<<linked_known<<(linked_known && linked->get<bool>());
+                const auto* where=sdk_value(sdk,prefix+"world.placement");
+                V position_m{kNan,kNan,kNan};Q q{kNan,kNan,kNan,kNan};double yaw=kNan;
+                const auto triple=[&](const char* key) {
+                    const auto f=where->find(key);
+                    return f!=where->end() && f->is_array() && f->size()==3 && std::all_of(f->begin(),f->end(),[](const json& x){return x.is_number();});
+                };
+                const bool valid=where && where->is_object() && triple("position_m") && triple("euler_rotations");
+                if(valid) {
+                    position_m=mul(enu,where->at("position_m").get<V>());
+                    const auto& euler=where->at("euler_rotations");
+                    q=quaternion(placement_rotation(euler));
+                    yaw=euler.at(0).get<double>()*2*std::numbers::pi+std::numbers::pi/2;
+                }
+                c<<valid;c.serialize_array(position_m.data(),3);c.serialize_array(q.data(),4);c<<yaw;
+                const auto turn=2*std::numbers::pi;
+                for(const auto& [name,factor]:std::initializer_list<std::pair<const char*,double>>{{"velocity.linear",1.0},{"velocity.angular",turn},
+                                                                                                  {"acceleration.linear",1.0},{"acceleration.angular",turn}}) {
+                    const auto v=sdk_vector(sdk,prefix+name,factor);c.serialize_array(v.data(),3);
+                }
+                for(const auto* name:{"cargo.damage","wear.body","wear.chassis","wear.wheels"}) c<<sdk_number(sdk,prefix+name);
+            }
+        });
     }
     if(state.contains("engine") && state["engine"].contains("vehicle") && state["engine"]["vehicle"].value("available",false)) {
         const auto& p=state["engine"]["vehicle"]["pose_physics"];

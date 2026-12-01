@@ -8,6 +8,81 @@ import uuid
 from pathlib import Path
 from . import Client, LoaderClient, StateReader
 
+# The resident loader's game controls (ot/native/drive_api.hpp OtDriveControl, loader 0.50.0) and
+# those that need the pedals in the driving session (ot_drive_pedal_controls).
+CONTROL_NAMES = ("attach", "parkingbrake", "gearup", "geardown", "gear0", "geardrive", "gearreverse", "drive", "reverse",
+                 "light", "hblight", "flasher4way", "horn", "liftaxle", "liftaxlet", "engine", "cruiectrl", "cruiectrlinc",
+                 "cruiectrldec", "cruiectrlres")
+PEDAL_CONTROLS = {"parkingbrake", "gearup", "geardown", "gear0", "geardrive", "gearreverse", "drive", "reverse", "engine",
+                  "cruiectrl", "cruiectrlinc", "cruiectrldec", "cruiectrlres"}
+
+
+def press_controls(client, controls, wait_s, gap_s):
+    """Arm (steering, plus the pedals for a pedal control), press each control with the core's drive
+    press (activate: the activate action), keep the session alive with zero commands in between, then
+    disarm and release the lease. Prints one JSON line per press."""
+    import ctypes
+    ticks = ctypes.windll.kernel32.GetTickCount64
+    ticks.restype = ctypes.c_uint64
+    owner = "press-" + uuid.uuid4().hex[:8]
+    axes = 3 if any(control in PEDAL_CONTROLS for control in controls) else 1
+
+    def owned(command, **arguments):
+        return client.request(command, owner=owner, **arguments)
+
+    owned("lease", action="claim")
+    epoch = None
+    try:
+        print(f"Bring the game window to the front; arming (axes {axes}) for up to {wait_s:.0f} s", file=sys.stderr, flush=True)
+        deadline = time.monotonic() + wait_s
+        heartbeat = time.monotonic()
+        while True:
+            reply = owned("drive", action="arm", drive_owner=owner, axes=axes)
+            if reply.get("accepted"):
+                epoch = reply["epoch"]
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Not armed: {reply.get('reason')} {reply.get('error')}")
+            time.sleep(0.2)
+            if time.monotonic() - heartbeat > 1:
+                owned("lease", action="heartbeat")
+                heartbeat = time.monotonic()
+        sequence = 0
+
+        def hold(seconds):
+            nonlocal sequence
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                sequence += 1
+                reply = owned("drive", action="command", drive_owner=owner, epoch=epoch, sequence=sequence,
+                              deadline_ms=int(ticks()) + 190, steering=0.0, throttle=0.0, brake=0.0, axes=axes)
+                if not reply.get("armed"):
+                    raise RuntimeError(f"Released by the game side: {reply.get('reason')}")
+                time.sleep(0.05)
+            owned("lease", action="heartbeat")
+
+        hold(0.2)
+        for control in controls:
+            if control == "activate":
+                reply = owned("drive", action="activate", drive_owner=owner, epoch=epoch)
+            else:
+                reply = owned("drive", action="press", control=control, drive_owner=owner, epoch=epoch)
+            print(json.dumps({"control": control, "accepted": reply.get("accepted"), "reason": reply.get("reason"),
+                              "needs_pedals": reply.get("needs_pedals")}), flush=True)
+            hold(gap_s)
+        hold(0.3)
+    finally:
+        if epoch is not None:
+            try:
+                owned("drive", action="disarm", drive_owner=owner, epoch=epoch)
+            except Exception as error:
+                print(f"Disarm: {error}", file=sys.stderr)
+        try:
+            owned("lease", action="release")
+        except Exception as error:
+            print(f"Lease release: {error}", file=sys.stderr)
+    return 0
+
 
 def main():
     parser = argparse.ArgumentParser(description="ot_core local client (Windows x64)")
@@ -139,6 +214,13 @@ def main():
     overlay.add_argument("--slope-deg", type=float, help="Road slope tolerance in degrees (core default 8)")
     overlay.add_argument("--out", help="With capture: absolute or relative directory; default the core log directory")
     overlay.add_argument("--png", action="store_true", help="With capture: also write PNGs (NumPy, Pillow)")
+    press = sub.add_parser("press", help="In-game check of the game controls (loader 0.50.0, core 0.68.0): claims the bridge "
+                           "lease (stop the launcher's relay first), arms a short driving session once the game window is in "
+                           "front, presses each control in order, then disarms. Needs allow_drive and a drive profile in "
+                           "ot_config.json. Steering is held at 0 (and the pedals at 0 with a pedal control) while armed")
+    press.add_argument("controls", nargs="+", choices=CONTROL_NAMES + ("activate",))
+    press.add_argument("--wait", type=float, default=15.0, help="Seconds to wait for the game window and the arm")
+    press.add_argument("--gap", type=float, default=0.5, help="Seconds between presses (a press takes 0.2 s)")
     watch = sub.add_parser("watch", help="Print newest shared state as JSON lines; Ctrl+C closes the reader. "
                            "OT_State gives each frame to one reader: watch takes the reader lock and refuses to run "
                            "beside another Python reader; with the launcher's relay running, read its ROS topics instead")
@@ -330,6 +412,10 @@ def main():
                     parser.error("--proxy-check applies to serial (concurrent order hooks the proxy by itself)")
                 options["proxy_check"] = True
             result = client.request("parallel_passes", **options)
+        elif args.command == "press":
+            if not math.isfinite(args.wait) or args.wait <= 0 or not math.isfinite(args.gap) or args.gap < 0.25:
+                parser.error("--wait must be positive and --gap at least 0.25 s")
+            return press_controls(client, args.controls, args.wait, args.gap)
         elif args.command == "camera_rig":
             if (args.rig_only or args.frames) and args.mode != "apply":
                 parser.error("--rig-only and --frames require camera_rig apply")

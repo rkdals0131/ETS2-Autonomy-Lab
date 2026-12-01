@@ -173,3 +173,42 @@ loader 0.49.0과 core 0.67.0은 빌드와 게임 없는 시험만 마쳤고 게�
 **호환.** module API에 선택적 꼬리 `attach_loader`(`OtLoaderInfo`: loader 버전과 기능 비트)를 더했습니다. loader 0.49.0은 module 크기가 닿는 꼬리만 부르므로, 크기가 40바이트인 core 0.66.0에는 `attach_drive`만 부르고 core는 전처럼 동작합니다(게임 이벤트는 loader가 받아 `unforwarded`에 셉니다). loader 0.48.0은 `attach_loader`를 부르지 않으므로 core 0.67.0은 게임 이벤트를 등록하지 않습니다. 이때 상태의 `game_events.reason`은 `loader_before_0.49.0`, `drive.activate`는 false이고, `drive` 동작 `activate`는 loader 0.49.0이 필요하다는 오류로 거절됩니다. 나머지 기능과 실행 파일 해시 게이트는 그대로입니다. 확인할 곳은 `ot.cmd loader status`의 `loader_version`·`features`·`gameplay_events`(`received`, `unforwarded`)와 `ot.cmd version`의 `loader`·`game_events`입니다. 게임 없는 시험은 `cmake --build build --target ot_game_events_test ot_drive_test`이고, `pixi run test-portable`에도 들어 있습니다.
 
 **설치(게임을 껐다 켤 때).** 게임을 정상 종료한 뒤 `dist/ot_loader.dll`을 `bin/win_x64/plugins/`에, `dist/ot_core.dll`을 `plugins/ot_runtime/`에 넣고 게임을 다시 켭니다. 릴레이와 스택(`ros2/install`)은 바뀐 `DriveCommand`로 함께 다시 빌드합니다. 예전 빌드와 섞으면 새 릴레이가 예전 노드의 짧은 메시지를 읽지 못해 운전 명령이 빠질 수 있습니다. 게임에서 아직 확인하지 않은 것(△): SDK가 실제로 이벤트를 보내는지와 속성 값, 이벤트가 오는 프레임, 100 ms 누르기로 수동 요금소 결제가 되는지, Enter를 같이 쓰는 다른 상호작용(주유소, 회사 입구 등)에서 activate가 무엇을 하는지.
+
+## 게임 GT 토픽과 트레일러·주차 입력 (loader 0.50.0, core 0.68.0)
+
+loader 0.50.0과 core 0.68.0은 빌드와 게임 없는 시험만 마쳤고 게임에는 아직 설치하지 않았습니다(P2-10, [docs/41](../docs/41_gt_inventory.md)의 칸 번호). 함께 바뀐 릴레이와 `ets2_msgs` 0.7.0을 같이 설치해야 새 토픽과 입력이 나옵니다.
+
+**core 0.68.0: 더 읽는 SDK 채널.** `schema/1.62.3.3/fields.json`의 `sdk_fields`에 마모(`truck.wear.engine/transmission/cabin/chassis/wheels`, `trailer.0.wear.body/chassis/wheels`, A11), `job.cargo.damage`(A12), 실제 램프(`truck.light.lblinker/rblinker/beacon/aux.front/aux.roof`, A13), `truck.fuel.warning`·`truck.adblue.warning`·`truck.adblue.consumption.average`(A9), 축 올림 표시(`truck.lift_axle.indicator`, `truck.trailer.lift_axle(.indicator)`), `local.scale`(A29), `rest.stop`·`mandatory.break`, `trailer.0.acceleration.angular`를 더했습니다. 새 목록 `sdk_extra_trailer_fields`는 둘째부터 열째 트레일러(`trailer.1`–`trailer.9`)의 `connected`, `world.placement`, `cargo.damage`, `wear.*`입니다(A27). 이 목록만 `no_value` 플래그 없이 등록하므로, 없는 트레일러는 상태에 아무것도 더하지 않고, 있다가 빠진 트레일러는 마지막 칸이 `available: false`로 남습니다. 모두 SDK 채널이라 loader와 상관없이 core만 바꿔도 읽힙니다.
+- 상태 맨 위에 `configs_revision`이 생겼습니다. 트럭 외 SDK 구성(`job`, `trailer.N`, `controls`, `substances` 등)이 올 때마다 1씩 늘고, 파이프 `configs`의 각 id에도 그때의 `revision`이 붙습니다. 릴레이는 이 값이나 `truck_generation`이 바뀔 때 `configs`·`truck_config`를 다시 읽습니다.
+- 상태 크기: `tests/world_read_test.cpp`의 가장 넓은 기본 상태가 21,215 → 29,452바이트입니다(새 채널 전부와 트레일러 열 개 모두 있을 때. 기본 상태 허용치 106,496 안). `OT_State` ABI는 2 그대로입니다.
+- `fields.json`이 16,380바이트를 넘어 MSVC의 문자열 리터럴 한도(C2026)에 걸리므로, `CMakeLists.txt`가 스키마를 약 8,000바이트마다 줄 끝에서 나눈 raw 리터럴 여러 개로 내장합니다(`OT_SCHEMA_LITERAL`, 컴파일러가 이어 붙임).
+- `version`의 capabilities에 `drive_controls`, `configs_revision`, `trailers_1_to_9`, `wear_lights_job_damage`를, `loader`에 `controls`(loader가 등록한 입력 이름)를 더했습니다. 상태의 `drive.controls`는 누를 수 있는 입력의 비트(OtDriveControl)입니다.
+
+**loader 0.50.0: 게임 입력 20개(G5–G13).** `ot_drive` 장치의 13번부터 32번에 semantical 입력 `attach`, `parkingbrake`, `gearup`, `geardown`, `gear0`, `geardrive`, `gearreverse`, `drive`, `reverse`, `light`, `hblight`, `flasher4way`, `horn`, `liftaxle`, `liftaxlet`, `engine`, `cruiectrl`, `cruiectrlinc`, `cruiectrldec`, `cruiectrlres`를 이 순서로 등록했습니다(SDK 한도 400개). 사용자 프로필 두 개의 `controls.sii`에서 이 mix가 모두 `| semantical.<이름>?0`으로 끝나는 것을 확인했습니다(읽기만 함). docs/41 5b의 결론대로 `hlight`·`hblinker`는 없고 상향등은 `hblight`, 비상등은 `flasher4way`입니다. 변속 방식(A7)을 아직 게임에서 보지 못해 변속 mix 일곱 개를 모두 넣었습니다. 어느 것이 듣는지는 `VehicleConfiguration.shifter_type`과 게임에서 확인합니다.
+- 운전 API에 ABI-1 꼬리 `press(control)`와 `controls`(등록한 입력의 비트)를 더했습니다(`drive_api.hpp`의 `OtDriveControl`, 번호는 ABI라 뒤에만 더함). core 파이프 `drive` 동작 `press`는 `control`(위 이름)과 `epoch`를 받습니다.
+- 받아들이는 규칙은 activate와 같습니다: 무장된 소유자와 epoch이면 축과 상관없이 받고, 한 번 누르면 100 ms 누르고 100 ms 쉽니다. 다른 점 둘. (1) 주차 브레이크·변속·엔진·크루즈(`ot_drive_pedal_controls`)는 그 epoch이 페달을 가진 동안만 받습니다. 리타더·엔진브레이크가 페달을 따라가는 것과 같은 이유로, 사람이 페달을 잡은 LCC 단독 주행이나 운전자가 브레이크로 페달을 되찾은 뒤에는 스택이 차의 움직임을 바꾸는 입력을 넣지 않습니다. 연결·등화·경적·축 올림은 축과 상관없이 받습니다. (2) 입력 20개가 대기열 하나(8개)를 같이 써서 보낸 순서대로 게임에 갑니다(예: 중립 → 후진). 해제하면 대기 중인 것을 버리고 누르고 있던 것은 마칩니다. 속도로 막는 규칙은 넣지 않았습니다. 게임 안에서만 결과가 생기고, 잘못 누른 것은 기록(`drive_commands.control_presses_by_name`)에 남기 때문입니다.
+- 스택 없이 게임에서 눌러 보려면 `.\ot\ot.cmd press attach`(여러 개는 순서대로, 예: `press parkingbrake gear0 reverse`, `activate`도 됨)를 씁니다. 브리지 lease를 잡으므로 런처의 릴레이를 먼저 멈추고, 게임 창을 앞에 두면 arm한 뒤(페달 입력이 있으면 축 3, 없으면 1) 누르고 해제합니다. arm 동안 조향은 0, 페달 입력이 있으면 페달도 0으로 잡습니다. `ot_config.json`의 `allow_drive`와 운전 프로필이 필요합니다.
+- `DriveCommand`에 `attach_presses`부터 `cruise_resume_presses`까지 누른 횟수 칸 20개를 더했습니다(activate_presses와 같은 규칙). 릴레이는 같은 소유자의 epoch에서 처음 본 count부터 새 count마다 한 번씩, 한 명령 안에서는 칸 순서대로 `press`를 보내고, 1 Hz 상태의 `control_presses`, `rejected_control_presses`, `control_presses_by_name`(누른 것만)에 셉니다.
+
+**릴레이의 새 토픽(ets2_msgs 0.7.0).**
+- `/ets2/game/job` `ets2_msgs/JobInfo`(latched, 바뀔 때만, B1): 화물 id·이름·질량·단위, 적재 여부, 출발·도착 도시와 회사(id와 이름), 수입, 기한(`delivery_time_min`, 게임 시각), 계획 거리, 시장, 특수 여부, 모든 속성의 JSON(`attributes_json`), 구성 revision. 일이 없으면 `active: false`.
+- `/ets2/vehicle/configuration` `ets2_msgs/VehicleConfiguration`(latched, 바뀔 때만, A7·A21·A26): 트럭 id·브랜드·이름, `shifter_type`, 5륜(`hook_base_m`)과 캐빈 관절(`cabin_base_m`, base_link), 노면 이름 표(`substances`), 속성이 있는 트레일러마다 `TrailerConfiguration`(킹핀 `hook_position_m`과 바퀴 위치·반경·플래그는 트레일러 원점의 ROS 축, 차체·체인 종류, 번호판).
+- `/ets2/vehicle/trailers` `ets2_msgs/TrailerState`(SDK 프레임마다, A22·A23·A27): 상태에 채널이 있는 트레일러마다 `TrailerStatus`(연결 여부와 그 유효 여부, 연결과 상관없이 SDK가 준 world 위치·자세 쿼터니언·yaw, 첫 트레일러의 속도·각속도·가속도·각가속도, 화물 손상, 마모). 예전 `/ets2/ground_truth/trailer/pose`는 그대로입니다.
+- `/ets2/vehicle/status` `ets2_msgs/VehicleStatus`(100 ms마다, 그리고 플래그·램프가 바뀌는 즉시, A8·A9·A11·A12·A13·A28·A29·C3): 게임 시각, 지도 축척, 휴식까지 남은 시간, 마모, 일의 화물 손상, 엔진·전기, 램프, 비상등 스위치, 와이퍼, 차동 잠금, 축 올림 표시, 공기압 경고, 연료 남은 거리·경고, AdBlue 경고·평균 소비, 내비 남은 거리·시간, 주행거리계.
+- `/ets2/wheels/state`에 같은 순서로 `suspension_deflection_m`, `substance`, `lift`를 더했습니다(A4, core가 이미 읽던 채널).
+- 구성은 상태 스레드를 막지 않도록 따로 읽고, 둘 중 하나라도 실패하면 아무것도 내지 않고 1초 뒤 다시 읽습니다. 1 Hz 진단에 `configurations`(읽은 횟수, 실패와 마지막 오류, 발행 수, 본 revision)와 `status_published`가 있습니다.
+
+**섞인 조합.**
+- loader 0.49.0 + core 0.68.0: 새 채널, 트레일러 1–9, `configs_revision`은 그대로 됩니다(SDK 채널은 loader를 거치지 않음). 0.49.0의 운전 호스트는 activate에서 끝나므로 `drive.controls`는 0이고 `press`는 "resident loader 0.50.0" 오류로 거절되어 릴레이가 `rejected_control_presses`에 셉니다. 이벤트·activate·깜빡이는 그대로입니다.
+- loader 0.50.0 + core 0.67.0: core는 호스트를 activate까지만 읽어 전처럼 동작합니다. 입력 20개는 등록되지만 누를 길이 없습니다. module API는 0.49.0과 같습니다(크기 48).
+- loader 0.48.0 + core 0.68.0: 0.67.0 때와 같습니다(이벤트·activate·입력 없음).
+- 새 릴레이 + core 0.67.0: `configs_revision`이 없으면 구성을 2초마다 읽어 바뀐 것만 냅니다. 0.68.0 채널은 모름 값(NaN, `-1`, `255`, `INT32_MIN`)으로 나가고 트레일러는 첫째만 나옵니다. `press`는 core가 모르는 동작이라 거절로 셉니다.
+- 예전 릴레이 + core 0.68.0: 상태의 새 칸을 무시하고 전처럼 동작합니다(ABI 2 그대로).
+- 스택과 릴레이는 같은 `ets2_msgs`(0.7.0)로 다시 빌드합니다. `DriveCommand`의 타입이 달라 섞으면 운전 명령이 이어지지 않을 수 있습니다.
+- 게임 없는 시험: `pixi run test-portable`의 `drive_control`(입력 대기열·페달 규칙·장치 입력 순서), `ot_game_events`(꼬리 크기), `ot_world_read`(상태 크기), colcon `ets2_relay`의 `messages_test`(새 메시지 네 개와 바퀴 칸을 생성된 타입으로 역직렬화, 구성 발행 규칙, 옛 core의 모름 값), `ros_endpoint_test`(칸 순서, 대기열 8, 옛 core 거절, epoch).
+
+**`ot_sampler` 시험.** `main_profile`의 샘플러가 매 표본 뒤 타이머를 한 주기로 다시 걸어, 깨어나는 지연과 정지 시간이 주기마다 더해졌습니다. 모든 코어가 바쁠 때(낮은 우선순위 학습 작업, CPU 80–97%) 1 kHz 요청이 초당 360–650개로 떨어져 시험의 50% 기준 아래로 내려갔습니다(교착이나 실패는 없었음). 0.68.0의 `thread_sampler.cpp`는 QPC로 정한 시각표에 맞춰 표본을 뜨고, 한 주기 넘게 밀리면 몰아서 뜨지 않고 건너뜁니다. 같은 부하에서 97–100%였습니다. 시험은 "스스로 끝남(교착 없음), 오류 없음, 길이 안에 끝남"과 "요청의 5% 이상(도중에 멈추지 않음)"으로 나눠 보고, 실제 비율은 줄마다 출력합니다. 보통 우선순위의 부하는 샘플러 스레드의 CPU도 가져가므로(이 시험 여섯 개를 학습·빌드와 동시에 돌리면 스택 실행이 18–19%) 비율 자체는 시험 조건으로 두지 않았습니다.
+
+**설치(게임을 껐다 켤 때).** 게임을 정상 종료한 뒤 `dist/ot_loader.dll`을 `bin/win_x64/plugins/`에, `dist/ot_core.dll`을 `plugins/ot_runtime/`에 넣고 게임을 다시 켭니다. 릴레이와 스택(`ros2/install`)은 `ets2_msgs` 0.7.0으로 함께 다시 빌드합니다. 이전 파일은 `dist/backups/`(`ot_loader-0.49.0.dll`, `ot_core-0.67.0.dll`과 pdb, `ot_schema-0.67.0.json`)에 있습니다. core만 0.68.0으로 먼저 바꿀 수도 있습니다(게임을 켠 채 위 "상태·패닉·DLL 교체"의 `loader unload` → 교체 → `loader load`. 그러면 loader 0.49.0 + core 0.68.0 조합이라 입력 20개는 없음).
+
+**게임에서 아직 확인하지 않은 것(△).** 새 채널 값(특히 마모가 충돌 때 오르는지, 램프·비상등, `local.scale`), 연결하지 않은 트레일러에서 `trailer.0.world.placement`가 나오는지와 그 값, `trailer.1`–`trailer.9`가 더블 트레일러에서 나오는지, 각 입력이 100 ms 누르기로 듣는지(특히 `attach`, `engine`, `horn`), 변속 방식에 따라 어느 변속 mix가 드는지.

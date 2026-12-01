@@ -125,6 +125,9 @@ int main(int argc,char** argv) {
             // Gameplay events from this session on (the core's steady clock is this host's).
             GameEventPublisher game_events(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count()));
+            // The job, truck and trailer configurations (latched, on change) and the slow status.
+            ConfigPublisher configs([](const char* cmd){return command({{"cmd",cmd}});},base);
+            StatusPublisher status;
             while(workers.alive) {Packet packet{{{"session",session}}, {}};
                 // Wakes when StateSource stores a sample (the newest wins), or after 20 ms for the
                 // 1 Hz diagnostics and shutdown; the frame check skips a sample already sent.
@@ -136,12 +139,15 @@ int main(int argc,char** argv) {
                         last_frame=frame;last_stamp=telemetry.at("paused_simulation_time_us").get<uint64_t>();
                         packet=state_messages(telemetry,session,base,gt_localization_tf);append_motion_messages(packet,sample->motion,*ros.demand(),last_gnss_us);
                         game_events.append(packet,telemetry);
+                        status.append(packet,telemetry,ticks());
                         if(const auto pose=engine_base_pose(telemetry,base)) poses.push(last_stamp,*pose);
                     }
+                    // Also between new frames, so a finished fetch is published while paused.
+                    configs.append(packet,telemetry,ticks());
                 }
                 if(ticks()-diagnostic_time>=1000) {add_diagnostics(packet,{{"stamp_us",last_stamp},{"sent_bundles",sent.load()},{"bytes",bytes_sent.load()},
                     {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"capture_active",capture_active.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
-                    {"game_events",game_events.status()},{"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}});diagnostic_time=ticks();}
+                    {"game_events",game_events.status()},{"configurations",configs.status()},{"status_published",status.published()},{"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}});diagnostic_time=ticks();}
                 if(!packet.data.empty()) ros.publish(packet);}
         });
         workers.start([&]{std::unique_ptr<Mapping> mapping;Bytes bytes;GpuReadback gpu;while(workers.alive) {

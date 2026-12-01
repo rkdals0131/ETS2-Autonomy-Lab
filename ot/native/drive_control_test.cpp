@@ -169,7 +169,7 @@ int main(int argc,char** argv) try {
         check(at(3101).activate && !at(3102).activate && !at(3201).activate && at(3202).activate && !at(3302).activate);
         DriveFrame device;device.begin({},DriveAuxFrame{-1,false,0,true});uint32_t i;float v;
         for(uint32_t k=0;k<DriveFrame::kInputs;++k) check(device.next(i,v) && i==k && v==(i==DriveFrame::kActivate?1.f:0.f) && (i<3 || DriveFrame::is_button(i)));
-        check(DriveFrame::kActivate==DriveFrame::kInputs-1);
+        check(DriveFrame::kActivate==12 && DriveFrame::kActivate==DriveFrame::kControlFirst-1); // 0.49.0's last input, the game controls after it
         for(int k=0;k<4;++k) check(c.activate(press,3400,s));
         check(!c.activate(press,3400,s)); // queue full
         check(!at(3401).activate && at(3402).activate); // 100 ms after the last press ended
@@ -178,6 +178,58 @@ int main(int argc,char** argv) try {
         c.frame(3502,true,{},0);check(!c.aux_frame().activate);
         c.frame(3700,true,{},0);check(!c.aux_frame().activate); // the three queued ones were dropped
         check(!c.activate(press,3701,s));
+    }
+    { // Game control presses (loader 0.50.0): owner and epoch like activate; one queue of
+      // ot_drive_press_queue for all controls, sent in order; the pedal controls (parking brake,
+      // gears, engine, cruise control) need the pedals in this epoch; the device inputs follow
+      // OtDriveControl after activate.
+        DriveControl c;c.configure(true,true,true);c.paused(false);c.frame(4000,true,{},0);OtDriveStatus s;
+        OtDriveRequest a;a.action=OtDriveAction::arm;a.owner="controller";
+        const auto id=[](OtDriveControl k){return static_cast<uint32_t>(k);};
+        OtDriveRequest early=a;early.action=OtDriveAction::command;check(!c.press(early,4000,id(OtDriveControl::attach),s)); // not armed
+        check(c.request(a,4000,s,ot_drive_steering)); // LCC only: no pedals
+        OtDriveRequest press=a;press.action=OtDriveAction::command;press.epoch=s.epoch;
+        auto keep=press;keep.sequence=0;
+        const auto at=[&](uint64_t t,uint32_t axes=ot_drive_steering) {keep.sequence++;keep.deadline_ms=t+190;check(c.request(keep,t,s,axes));
+                                       c.frame(t,true,{},0);return c.aux_frame();};
+        auto stranger=press;stranger.owner="someone";check(!c.press(stranger,4001,id(OtDriveControl::attach),s));
+        auto stale=press;stale.epoch=s.epoch+1;check(!c.press(stale,4001,id(OtDriveControl::attach),s));
+        check(!c.press(press,4001,static_cast<uint32_t>(OtDriveControl::count),s)); // unknown control
+        // Without the pedals: attach, lights and the horn go; the parking brake, gears and engine do not.
+        for(auto k:{OtDriveControl::parkingbrake,OtDriveControl::reverse,OtDriveControl::gearreverse,OtDriveControl::engine,OtDriveControl::cruiectrl})
+            check(!c.press(press,4001,id(k),s));
+        check(c.press(press,4001,id(OtDriveControl::attach),s) && c.press(press,4001,id(OtDriveControl::horn),s) && c.activate(press,4001,s));
+        const auto first=at(4002);check(first.control==int32_t(id(OtDriveControl::attach)) && first.activate); // runs alongside activate
+        check(at(4101).control==int32_t(id(OtDriveControl::attach)) && at(4102).control==-1 && at(4201).control==-1);
+        check(at(4202).control==int32_t(id(OtDriveControl::horn)) && at(4302).control==-1);
+        // With the pedals (a new epoch): the pedal controls go, in the order pressed.
+        c.release(OtDriveReason::disarmed);
+        check(c.request(a,4400,s,ot_drive_all));press.epoch=s.epoch;keep=press;keep.sequence=0;
+        check(c.press(press,4401,id(OtDriveControl::parkingbrake),s) && c.press(press,4401,id(OtDriveControl::gear0),s) && c.press(press,4401,id(OtDriveControl::reverse),s));
+        check(at(4402,ot_drive_all).control==int32_t(id(OtDriveControl::parkingbrake)) && at(4502,ot_drive_all).control==-1 &&
+              at(4602,ot_drive_all).control==int32_t(id(OtDriveControl::gear0)) && at(4702,ot_drive_all).control==-1 &&
+              at(4802,ot_drive_all).control==int32_t(id(OtDriveControl::reverse)));
+        // The device frame: the held control's input is 1, all others 0; controls are buttons.
+        DriveFrame device;DriveAuxFrame aux;aux.control=int32_t(id(OtDriveControl::engine));device.begin({},aux);uint32_t i;float v;
+        for(uint32_t k=0;k<DriveFrame::kInputs;++k) check(device.next(i,v) && i==k && v==(i==DriveFrame::kControlFirst+id(OtDriveControl::engine)?1.f:0.f) && (i<3 || DriveFrame::is_button(i)));
+        check(DriveFrame::kControlFirst==DriveFrame::kActivate+1 && DriveFrame::kInputs==DriveFrame::kControlFirst+id(OtDriveControl::count));
+        // The shared queue holds ot_drive_press_queue; a release drops the rest, the press in progress completes.
+        c.release(OtDriveReason::disarmed);
+        check(c.request(a,5000,s,ot_drive_all));press.epoch=s.epoch;keep=press;keep.sequence=0;
+        for(uint32_t k=0;k<ot_drive_press_queue;++k) check(c.press(press,5000,id(OtDriveControl::light),s));
+        check(!c.press(press,5000,id(OtDriveControl::light),s));
+        check(at(5002,ot_drive_all).control==int32_t(id(OtDriveControl::light))); // 100 ms after the reverse press ended
+        c.release(OtDriveReason::disarmed);
+        c.frame(5050,true,{},0);check(c.aux_frame().control==int32_t(id(OtDriveControl::light)));
+        c.frame(5102,true,{},0);check(c.aux_frame().control==-1);
+        c.frame(5400,true,{},0);check(c.aux_frame().control==-1);
+        // The driver's brake takes the pedals back: pedal controls stop, the others still go.
+        check(c.request(a,6000,s,ot_drive_all));press.epoch=s.epoch;keep=press;keep.sequence=0;
+        c.frame(6001,true,{0,0,1},ot_manual_brake);
+        check(!c.press(press,6002,id(OtDriveControl::parkingbrake),s) && c.press(press,6002,id(OtDriveControl::hblight),s));
+        // Masks: every control registered, the pedal set inside it.
+        check(ot_drive_all_controls==(uint64_t{1}<<id(OtDriveControl::count))-1 && (ot_drive_pedal_controls&~ot_drive_all_controls)==0);
+        check(!(ot_drive_pedal_controls&ot_drive_control_bit(OtDriveControl::attach)) && (ot_drive_pedal_controls&ot_drive_control_bit(OtDriveControl::engine)));
     }
     if(argc>2) { // Live profile: pedals gate on a custom modifier, deadzones 0/0.
         ManualInput profile{std::filesystem::path(argv[2])};PhysicalInput input{true};
@@ -202,5 +254,5 @@ int main(int argc,char** argv) try {
         check(loads("keyboard.a?0 & (! keyboard.d?0)"));check(!loads("keyboard.a?0 && keyboard.d?0"));check(!loads("keyboard.a?0 || keyboard.d?0"));
         std::filesystem::remove(path);
     }
-    std::cout<<"Driving owner, epoch, expiry, takeover and override, auxiliary brake, turn signal, activate and SDK frame contracts passed\n";
+    std::cout<<"Driving owner, epoch, expiry, takeover and override, auxiliary brake, turn signal, activate, game control and SDK frame contracts passed\n";
 } catch(const std::exception& e) {std::cerr<<e.what()<<"\n";return 1;}

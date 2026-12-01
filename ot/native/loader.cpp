@@ -230,7 +230,11 @@ json Loader::status() const {
         {"sdk_thread_id",sdk_thread_},{"module_state",state_},{"module_version",module_version_},
         {"module_path",path_.generic_string()},{"module_handle",reinterpret_cast<uintptr_t>(payload_)},
         {"generation",generation_},{"sdk_frames",frames_.load()},{"simulation_paused",paused_.load()},
-        {"features",{{"gameplay_events",gameplay_},{"activate",true}}},
+        {"features",{{"gameplay_events",gameplay_},{"activate",true},{"controls",[]{
+            // The game controls of the drive host's press tail (loader 0.50.0).
+            json names=json::array();
+            for(uint32_t i=0;i<static_cast<uint32_t>(OtDriveControl::count);++i) if(drive_host()->controls&(uint64_t{1}<<i)) names.push_back(ot_drive_control_names[i]);
+            return names;}()}}},
         {"gameplay_events",{{"registered",gameplay_},{"received",gameplay_events_.load()},{"unforwarded",gameplay_unforwarded_.load()}}},
         {"operation",operation_},{"last_error",error_}};
 }

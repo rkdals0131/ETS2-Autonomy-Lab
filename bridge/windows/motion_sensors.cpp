@@ -50,6 +50,10 @@ MotionSample MotionSensors::update(const json& state) {
         const bool on_ground=sdk.at(contact).at("value").get<bool>();
         wheels.indices.push_back(wheel.index);wheels.angular.push_back(omega);wheels.steering.push_back(delta);
         wheels.radius.push_back(wheel.radius);wheels.ground.push_back(on_ground);
+        wheels.deflection.push_back(channel(state,("truck.wheel.suspension.deflection"+suffix).c_str()));
+        wheels.lift.push_back(channel(state,("truck.wheel.lift"+suffix).c_str()));
+        const auto substance=channel(state,("truck.wheel.substance"+suffix).c_str());
+        wheels.substance.push_back(std::isfinite(substance)?static_cast<uint32_t>(substance):0xFFFFFFFFu);
         if(on_ground && wheel.simulated) {
             const auto a=std::cos(delta),b=-wheel.position[1]*a+wheel.position[0]*std::sin(delta),speed=omega*wheel.radius;
             aa+=a*a;ab+=a*b;bb+=b*b;as+=a*speed;bs+=b*speed;

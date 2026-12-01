@@ -5,7 +5,7 @@
 
 namespace bridge {
 // ets2_msgs/package.xml version whose layouts the relay serializes (checked by tests/topics_test).
-inline constexpr std::string_view msgs_version="0.6.0";
+inline constexpr std::string_view msgs_version="0.7.0";
 // state: reliable, published from the SDK-frame path. latched: transient local. depth: history
 // (0: 1 latched, 3 otherwise).
 struct Topic {std::string name,type;bool state=false,latched=false;size_t depth=0;};
@@ -28,6 +28,15 @@ inline std::vector<Topic> topics() {
         // SDK gameplay events (fines, tolls, ferries, jobs) as JSON lines, each once; several can
         // come in one SDK frame, so a deeper history (core 0.67.0 with loader 0.49.0).
         {"/ets2/game/events","std_msgs/msg/String",true,false,50},
+        // SDK configurations, latched and published when they change: the job (B1), the truck's
+        // fifth wheel, the trailers' kingpins and wheels, the shifter type (A7, A21, A26).
+        {"/ets2/game/job","ets2_msgs/msg/JobInfo",true,true},
+        {"/ets2/vehicle/configuration","ets2_msgs/msg/VehicleConfiguration",true,true},
+        // Every SDK frame: each trailer's connection, pose, motion, damage and wear (A22, A23, A27).
+        {"/ets2/vehicle/trailers","ets2_msgs/msg/TrailerState",true},
+        // Every 100 ms and on each switch: wear, lamps, engine, fuel warnings, navigation, game time
+        // (A8, A9, A11, A12, A13, A28, A29, C3).
+        {"/ets2/vehicle/status","ets2_msgs/msg/VehicleStatus",true},
         {"/diagnostics","diagnostic_msgs/msg/DiagnosticArray",true},
         {"/tf_static","tf2_msgs/msg/TFMessage",true,true},
         // Reliable: the SDK-frame path publishes world TF; render bundles add the cabin frame.

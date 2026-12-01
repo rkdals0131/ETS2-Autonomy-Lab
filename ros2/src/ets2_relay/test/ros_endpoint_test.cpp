@@ -270,6 +270,84 @@ TEST(RosEndpoint,CommandsThatWaitedForThePipeAgeAndKeepTheirWindow) {
     }
 }
 
+// A core that answers like core 0.67.0 (refuses the press action) until made new, or like the
+// loader refusing a pedal control without the pedals.
+struct ControlCore {
+    std::mutex mutex;std::vector<json> calls;bool old=true;std::string refuse; // refuse: a control the loader turns down
+    json operator()(json request) {
+        std::lock_guard lock(mutex);calls.push_back(request);
+        if(request.value("action","")=="press") {
+            if(old) throw std::runtime_error("Unknown driving action");
+            return {{"accepted",request.at("control")!=refuse},{"control",request.at("control")}};
+        }
+        return {{"accepted",true},{"epoch",7},{"reason","armed"}};
+    }
+    std::vector<std::string> pressed() {
+        std::lock_guard lock(mutex);std::vector<std::string> names;
+        for(const auto& call:calls) if(call.value("action","")=="press") names.push_back(call.at("control"));
+        return names;
+    }
+    bool commanded(uint64_t epoch) {
+        std::lock_guard lock(mutex);
+        for(const auto& call:calls) if(call.value("action","")=="command" && call.at("epoch")==epoch) return true;
+        return false;
+    }
+    void reset(bool make_old,std::string turn_down="") {std::lock_guard lock(mutex);old=make_old;refuse=std::move(turn_down);calls.clear();}
+};
+
+TEST(RosEndpoint,ForwardsGameControlPressesInFieldOrder) {
+    ControlCore core;
+    bridge::RosEndpoint endpoint(0,nullptr,[&](json request){return core(std::move(request));});
+    auto node=std::make_shared<rclcpp::Node>("ros_endpoint_control_test");
+    auto commands=node->create_publisher<ets2_msgs::msg::DriveCommand>("/ets2/drive/command",rclcpp::QoS(1).best_effort());
+    ASSERT_TRUE(spin_until(node,[&]{return commands->get_subscription_count()>0;}));
+    ets2_msgs::msg::DriveCommand command;command.owner="test";command.epoch=7;command.axes=2;command.throttle=.3f;command.sequence=0;
+    const auto send=[&]{++command.sequence;command.sent_steady_ns=steady_ns();commands->publish(command);};
+    const auto diagnostics=[&]{return endpoint.diagnostics();};
+    // The first command of the epoch sets the counts: nothing is pressed for them.
+    command.attach_presses=5;command.horn_presses=2;
+    ASSERT_TRUE(spin_until(node,[&]{send();return core.commanded(7);}));
+    // Core 0.67.0 (or loader 0.49.0): each new count is tried and counted as rejected.
+    command.attach_presses=6;
+    ASSERT_TRUE(spin_until(node,[&]{send();return diagnostics().at("rejected_control_presses").get<uint64_t>()==1;}));
+    spin_until(node,[]{return false;},200ms);
+    EXPECT_EQ(diagnostics().at("control_presses").get<uint64_t>(),0u);
+    EXPECT_EQ(diagnostics().at("control_presses_by_name").at("attach").at("rejected"),1);
+    EXPECT_EQ(core.pressed(),(std::vector<std::string>{"attach"}));
+    // Core 0.68.0 with loader 0.50.0: one command with several new counts goes in field order
+    // (attach, parking brake, gears, ..., engine, cruise control), each control's presses together.
+    core.reset(false);
+    command.attach_presses=7;command.parking_brake_presses=1;command.reverse_presses=2;command.engine_presses=1;command.cruise_resume_presses=1;
+    ASSERT_TRUE(spin_until(node,[&]{send();return core.pressed().size()==6;}));
+    spin_until(node,[]{return false;},200ms);
+    EXPECT_EQ(core.pressed(),(std::vector<std::string>{"attach","parkingbrake","reverse","reverse","engine","cruiectrlres"}));
+    {
+        std::lock_guard lock(core.mutex);
+        for(const auto& call:core.calls) if(call.value("action","")=="press") {EXPECT_EQ(call.at("drive_owner"),"test");EXPECT_EQ(call.at("epoch"),7);}
+    }
+    EXPECT_EQ(diagnostics().at("control_presses").get<uint64_t>(),6u);
+    // The loader turns a press down (e.g. the parking brake without the pedals): rejected, not retried.
+    core.reset(false,"parkingbrake");
+    command.parking_brake_presses=2;
+    ASSERT_TRUE(spin_until(node,[&]{send();return core.pressed().size()==1;}));
+    spin_until(node,[]{return false;},200ms);
+    EXPECT_EQ(core.pressed().size(),1u);
+    EXPECT_EQ(diagnostics().at("control_presses_by_name").at("parkingbrake").at("rejected"),1);
+    // More new counts than the loader's queue (8): the rest follow with later commands, none lost.
+    core.reset(false);
+    command.light_presses=12;
+    ASSERT_TRUE(spin_until(node,[&]{send();return core.pressed().size()==12;}));
+    spin_until(node,[]{return false;},200ms);
+    EXPECT_EQ(core.pressed().size(),12u);
+    // A new epoch starts from its first command's counts.
+    core.reset(false);
+    command.epoch=8;command.light_presses=40;command.horn_presses=9;
+    for(int i=0;i<3;++i) {send();spin_until(node,[]{return false;},20ms);}
+    ASSERT_TRUE(spin_until(node,[&]{return core.commanded(8);}));
+    spin_until(node,[]{return false;},200ms);
+    EXPECT_TRUE(core.pressed().empty());
+}
+
 int main(int argc,char** argv) {
     // The test node publishes drive commands and HUD paths on the relay's topics. In the
     // relay's domain (pixi: 42) they would reach a running relay, so the test runs only in

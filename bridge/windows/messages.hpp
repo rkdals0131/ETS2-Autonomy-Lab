@@ -2,6 +2,8 @@
 #include "topics.hpp"
 #include "motion_sensors.hpp"
 #include <cstdint>
+#include <functional>
+#include <future>
 #include <optional>
 #include <set>
 #include <vector>
@@ -39,6 +41,49 @@ private:
     std::optional<uint64_t> last_;
     uint64_t published_=0,lost_=0,before_start_=0,invalid_=0;
     json core_={{"available",false},{"reason","no state yet"}};
+};
+// /ets2/game/job (JobInfo) and /ets2/vehicle/configuration (VehicleConfiguration): the SDK job,
+// truck, trailer, controls and substances configurations, latched, each published when its content
+// changes. fetch(cmd) runs a core pipe command ("configs", "truck_config"). With core 0.68.0 a state's
+// configs_revision or truck_generation change triggers the fetch; with an older core (no
+// configs_revision) it runs every kPollMs. A failed fetch is retried after kRetryMs and publishes
+// nothing. base: the base_link origin in the truck's model frame (the rig's base_origin).
+// asynchronous: the fetch runs on its own thread and a later append publishes its result (the
+// relay); false fetches and publishes within append (tests). One state worker calls append.
+class ConfigPublisher {
+public:
+    using Fetch=std::function<json(const char*)>;
+    static constexpr uint64_t kPollMs=2000,kRetryMs=1000;
+    ConfigPublisher(Fetch fetch,const std::array<double,3>& base,bool asynchronous=true):
+        fetch_(std::move(fetch)),base_(base),asynchronous_(asynchronous) {}
+    void append(Packet& packet,const json& state,uint64_t now_ms);
+    // fetches, failures (and the last error), job and configuration publishes, the revision seen.
+    json status() const;
+private:
+    struct Fetched {json configs,truck;bool ok=false;std::string error;};
+    static Fetched run_fetch(const Fetch& fetch);
+    void publish(Packet& packet,const json& state,uint64_t now_ms,Fetched fetched);
+    Fetch fetch_;
+    std::array<double,3> base_;
+    bool asynchronous_;
+    std::future<Fetched> pending_;
+    std::pair<uint64_t,uint64_t> pending_key_{};bool pending_tracked_=false;
+    std::optional<std::pair<uint64_t,uint64_t>> seen_; // truck_generation, configs_revision
+    uint64_t next_ms_=0,fetches_=0,failures_=0,job_published_=0,configuration_published_=0;
+    std::string error_;
+    json job_=nullptr,configuration_=nullptr; // the content last published
+};
+// /ets2/vehicle/status (VehicleStatus): every kPeriodMs of wall time, and at once when a flag or a
+// lamp changes. One state worker calls append.
+class StatusPublisher {
+public:
+    static constexpr uint64_t kPeriodMs=100;
+    void append(Packet& packet,const json& state,uint64_t now_ms);
+    uint64_t published() const {return published_;}
+private:
+    std::optional<uint64_t> last_ms_;
+    std::vector<uint8_t> flags_; // the discrete fields last published
+    uint64_t published_=0;
 };
 Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride);
 }

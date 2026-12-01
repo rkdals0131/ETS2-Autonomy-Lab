@@ -161,6 +161,13 @@ int main() try {
         constexpr size_t host_048_size=offsetof(OtDriveHost,signal)+sizeof(OtDriveHost::signal);
         check(host_048_size<offsetof(OtDriveHost,activate)+sizeof(OtDriveHost::activate) && sizeof(OtDriveHost)>host_048_size,"activate is a tail past 0.48.0's host");
         check(offsetof(OtLoaderInfo,features)+sizeof(OtLoaderInfo::features)<=sizeof(OtLoaderInfo),"features inside the info");
+        // Loader 0.50.0's press tail (game controls): a 0.49.0 host ends after activate, so core
+        // 0.68.0 sees no controls there; core 0.67.0 reads a 0.50.0 host only up to activate.
+        constexpr size_t host_049_size=offsetof(OtDriveHost,activate)+sizeof(OtDriveHost::activate);
+        constexpr size_t controls_end=offsetof(OtDriveHost,controls)+sizeof(OtDriveHost::controls);
+        check(host_049_size<offsetof(OtDriveHost,press)+sizeof(OtDriveHost::press) && controls_end==sizeof(OtDriveHost),"press and controls are tails past 0.49.0's host");
+        check(sizeof(OtDriveHost)>=host_049_size,"core 0.67.0 finds activate in a 0.50.0 host");
+        check(ot_drive_all_controls==(uint64_t{1}<<static_cast<uint32_t>(OtDriveControl::count))-1,"every control has a bit");
     }
     std::cout<<"Gameplay event marshalling, window and module API tail contracts passed\n";
 } catch(const std::exception& e) {std::cerr<<e.what()<<"\n";return 1;}

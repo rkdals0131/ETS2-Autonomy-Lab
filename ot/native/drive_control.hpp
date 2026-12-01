@@ -8,34 +8,36 @@
 namespace ot {
 // What the game reads from the semantical device besides the three axes: one
 // retarderN pulse (-1 none), the engine brake held, a turn signal press (-1 left,
-// 1 right, 0 none) and an activate press.
+// 1 right, 0 none), an activate press and a press of one game control (OtDriveControl, -1 none).
 struct DriveAuxFrame {
     int32_t retarder_pulse=-1;
     bool engine_brake=false;
     int32_t signal_pulse=0;
     bool activate=false;
+    int32_t control=-1;
     bool operator==(const DriveAuxFrame&) const=default;
 };
-// Presses of one game input, sent one at a time: each holds the input for press_ms (several game
-// frames), then leaves gap_ms before the next, so each press reads as one. Up to
-// ot_drive_signal_queue wait; drop() discards them (a press in progress completes).
+// Presses of one game input (or of several, by value), sent one at a time: each holds the input
+// for press_ms (several game frames), then leaves gap_ms before the next, so each press reads as
+// one. Up to Capacity wait; drop() discards them (a press in progress completes).
+template<uint32_t Capacity=ot_drive_signal_queue>
 class PressQueue {
 public:
     bool push(int32_t value) {
-        if(count_>=ot_drive_signal_queue) return false;
-        queue_[(head_+count_++)%ot_drive_signal_queue]=value;return true;
+        if(count_>=Capacity) return false;
+        queue_[(head_+count_++)%Capacity]=value;return true;
     }
     void drop() {count_=0;}
     // The value held in this frame, 0 between presses.
     int32_t frame(uint64_t now,uint64_t press_ms,uint64_t gap_ms) {
         if(count_ && now>=ready_) {
-            value_=queue_[head_];head_=(head_+1)%ot_drive_signal_queue;--count_;
+            value_=queue_[head_];head_=(head_+1)%Capacity;--count_;
             until_=now+press_ms;ready_=until_+gap_ms;
         }
         return now<until_?value_:0;
     }
 private:
-    std::array<int32_t,ot_drive_signal_queue> queue_{};
+    std::array<int32_t,Capacity> queue_{};
     uint32_t head_=0,count_=0;
     int32_t value_=0;
     uint64_t until_=0,ready_=0;
@@ -109,6 +111,17 @@ public:
         result=snapshot_locked(now);
         return accepted;
     }
+    // One press of a game control (OtDriveControl) by the armed owner and epoch; the controls in
+    // ot_drive_pedal_controls only while this epoch holds the pedals. One queue for all controls,
+    // so they reach the game in the order pressed.
+    bool press(const OtDriveRequest& request,uint64_t now,uint32_t control,OtDriveStatus& result) {
+        std::lock_guard lock(mutex_);expire(now);
+        const bool known=control<static_cast<uint32_t>(OtDriveControl::count);
+        const bool pedals=known && (!(ot_drive_pedal_controls&(uint64_t{1}<<control)) || (axes_&ot_drive_pedals));
+        const bool accepted=owned_locked(request) && known && pedals && presses_.push(static_cast<int32_t>(control)+1);
+        result=snapshot_locked(now);
+        return accepted;
+    }
     std::array<float,3> frame(uint64_t now,bool source_available,const std::array<float,3>& manual,uint32_t manual_axes) {
         std::lock_guard lock(mutex_);expire(now);
         source_available_=source_available;
@@ -151,7 +164,7 @@ private:
     void release_locked(OtDriveReason reason) {
         status_.armed=status_.active=0;status_.deadline_ms=0;status_.steering=status_.throttle=status_.brake=0;
         axes_=revoked_=0;end_aux_locked();
-        signals_.drop();activations_.drop(); // a press in progress completes; queued ones are dropped
+        signals_.drop();activations_.drop();presses_.drop(); // a press in progress completes; queued ones are dropped
         status_.reason=reason;status_.owner[0]=0;
     }
     // suspended: the driver's throttle override hands the retarder (step 0 once) and the
@@ -167,6 +180,7 @@ private:
         result.engine_brake=on && aux_.engine_brake;
         result.signal_pulse=signals_.frame(now,kSignalPulseMs,kSignalGapMs);
         result.activate=activations_.frame(now,kSignalPulseMs,kSignalGapMs)!=0;
+        result.control=presses_.frame(now,kSignalPulseMs,kSignalGapMs)-1;
         return result;
     }
     OtDriveStatus snapshot_locked(uint64_t now) const {auto result=status_;result.command_window_ms=status_.armed?now+200:0;return result;}
@@ -178,15 +192,18 @@ private:
     bool aux_active_=false,release_pulse_=false;
     int32_t pulse_step_=-1;
     uint64_t pulse_until_=0,last_pulse_=0;
-    PressQueue signals_,activations_; // turn signal sides (-1, 1); activate presses (1)
+    PressQueue<> signals_,activations_; // turn signal sides (-1, 1); activate presses (1)
+    PressQueue<ot_drive_press_queue> presses_; // game controls, OtDriveControl+1
     DriveAuxFrame aux_frame_{};
 };
 // SDK asks for each input separately. Only first_in_frame replaces this snapshot.
 // Inputs 0..2 are the float axes, 3..8 the retarder0..5 buttons, 9 motorbrake, 10 and 11
-// the left and right turn signal lever, 12 activate (loader 0.49.0).
+// the left and right turn signal lever, 12 activate (loader 0.49.0), 13.. the game controls in
+// OtDriveControl order (loader 0.50.0).
 class DriveFrame {
 public:
-    static constexpr uint32_t kInputs=13,kRetarderFirst=3,kMotorbrake=9,kLeftSignal=10,kRightSignal=11,kActivate=12;
+    static constexpr uint32_t kRetarderFirst=3,kMotorbrake=9,kLeftSignal=10,kRightSignal=11,kActivate=12,kControlFirst=13;
+    static constexpr uint32_t kInputs=kControlFirst+static_cast<uint32_t>(OtDriveControl::count);
     void begin(std::array<float,3> values,DriveAuxFrame aux={}) {
         for(size_t i=0;i<3;++i) values_[i]=values[i];
         for(uint32_t i=kRetarderFirst;i<kInputs;++i) values_[i]=0;
@@ -194,6 +211,7 @@ public:
         values_[kMotorbrake]=aux.engine_brake?1.f:0.f;
         values_[kLeftSignal]=aux.signal_pulse<0?1.f:0.f;values_[kRightSignal]=aux.signal_pulse>0?1.f:0.f;
         values_[kActivate]=aux.activate?1.f:0.f;
+        if(aux.control>=0 && aux.control<static_cast<int32_t>(OtDriveControl::count)) values_[kControlFirst+aux.control]=1;
         next_=0;
     }
     bool next(uint32_t& index,float& value) {if(next_==kInputs) return false;index=next_;value=values_[next_++];return true;}

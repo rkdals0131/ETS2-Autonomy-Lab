@@ -18,6 +18,10 @@
 #include <ets2_msgs/msg/traffic_state.hpp>
 #include <ets2_msgs/msg/vehicle_state.hpp>
 #include <ets2_msgs/msg/wheel_state.hpp>
+#include <ets2_msgs/msg/job_info.hpp>
+#include <ets2_msgs/msg/trailer_state.hpp>
+#include <ets2_msgs/msg/vehicle_configuration.hpp>
+#include <ets2_msgs/msg/vehicle_status.hpp>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -234,7 +238,7 @@ TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
 
 TEST(Messages,MotionStaticAndDiagnosticMessagesMatchTheGeneratedTypes) {
     bridge::MotionSample sample;sample.stamp_us=us;
-    sample.wheels={{0,3},{3.5,3.6},{.05,0},{.5,.52},{true,false}};
+    sample.wheels={{0,3},{3.5,3.6},{.05,0},{.5,.52},{true,false},{.012,-.004},{0,1},{7,0xFFFFFFFF}};
     sample.odometry=bridge::WheelOdometry{1.5,-2,.3,10,.02};
     sample.imu=bridge::ImuMeasurement{{.1,.2,9.8},{.01,.02,.03}};
     sample.gnss=bridge::GnssMeasurement{5200000,{48.1,11.5,520}};
@@ -247,6 +251,9 @@ TEST(Messages,MotionStaticAndDiagnosticMessagesMatchTheGeneratedTypes) {
     EXPECT_EQ(wheels.index,(std::vector<uint32_t>{0,3}));EXPECT_EQ(wheels.angular_velocity_radps,(std::vector<double>{3.5,3.6}));
     EXPECT_EQ(wheels.steering_angle_rad,(std::vector<double>{.05,0}));EXPECT_EQ(wheels.radius_m,(std::vector<double>{.5,.52}));
     ASSERT_EQ(wheels.on_ground.size(),2u);EXPECT_TRUE(wheels.on_ground[0]);EXPECT_FALSE(wheels.on_ground[1]);
+    // ets2_msgs 0.7.0: suspension, surface and lift in the same order.
+    EXPECT_EQ(wheels.suspension_deflection_m,(std::vector<double>{.012,-.004}));EXPECT_EQ(wheels.lift,(std::vector<double>{0,1}));
+    EXPECT_EQ(wheels.substance,(std::vector<uint32_t>{7,0xFFFFFFFF}));
 
     const auto odometry=decode<nav_msgs::msg::Odometry>(packet,"/ets2/wheels/odometry");
     expect_stamp(odometry.header.stamp,us);EXPECT_EQ(odometry.header.frame_id,"wheel_odom");EXPECT_EQ(odometry.child_frame_id,"base_link");
@@ -365,6 +372,203 @@ TEST(Messages,GameEventsArePublishedOnceInSeqOrder) {
     // A malformed entry is counted and skipped, never thrown.
     packet={};EXPECT_NO_THROW(late.append(packet,with_events({json{{"id","x"}},game_event(12,start+31)},12)));
     EXPECT_EQ(game_event_lines(packet).size(),1u);EXPECT_EQ(late.status().at("invalid"),1);
+}
+
+namespace {
+size_t count_messages(const bridge::Packet& packet,const std::string& topic) {
+    size_t n=0;
+    if(packet.meta.is_object() && packet.meta.contains("messages")) for(const auto& m:packet.meta.at("messages")) if(m.at("topic")==topic) ++n;
+    return n;
+}
+// v rotated by the unit quaternion q (x, y, z, w).
+V rotate(const std::array<double,4>& q,V v) {
+    const V u{q[0],q[1],q[2]};const auto w=q[3];
+    const auto t=bridge::scale(bridge::cross(u,v),2);
+    return bridge::add(bridge::add(v,bridge::scale(t,w)),bridge::cross(u,t));
+}
+// One attribute of an SDK configuration as the core keeps it.
+json attribute(const char* name,json value,json index=nullptr) {return {{"name",name},{"index",std::move(index)},{"value",std::move(value)}};}
+json configuration(std::vector<json> attributes,uint64_t revision) {
+    json list=json::array();for(auto& a:attributes) list.push_back(std::move(a));
+    return {{"truck_generation",1},{"revision",revision},{"attributes",std::move(list)}};
+}
+}
+
+TEST(Messages,TrailerStateCarriesEachReportedTrailer) {
+    auto state=telemetry();auto& sdk=state["sdk"];
+    sdk["trailer.0.velocity.linear"]=channel({1.0,2.0,3.0});sdk["trailer.0.velocity.angular"]=channel({.01,.02,.03});
+    sdk["trailer.0.acceleration.linear"]=channel({.4,.5,.6});sdk["trailer.0.acceleration.angular"]=channel({.1,.2,.3});
+    sdk["trailer.0.cargo.damage"]=channel(.125);sdk["trailer.0.wear.body"]=channel(.25);sdk["trailer.0.wear.chassis"]=channel(.375);sdk["trailer.0.wear.wheels"]=channel(.5);
+    // Core 0.68.0: a second trailer, not connected, nose up 45 degrees; a fourth one seen before and gone.
+    sdk["trailer.1.connected"]=channel(false);
+    sdk["trailer.1.world.placement"]=channel({{"position_m",{10.0,3.0,-20.0}},{"euler_rotations",{0.0,.125,0.0}}});
+    sdk["trailer.1.wear.chassis"]=channel(.75);
+    sdk["trailer.3.connected"]={{"available",false},{"value",true}};
+    sdk["trailer.3.world.placement"]={{"available",false},{"value",nullptr}};
+    const auto packet=bridge::state_messages(state,"session",base,true);
+    const auto message=decode<ets2_msgs::msg::TrailerState>(packet,"/ets2/vehicle/trailers");
+    expect_stamp(message.header.stamp,us);EXPECT_EQ(message.header.frame_id,"world");EXPECT_EQ(message.sdk_frame,1234u);
+    ASSERT_EQ(message.trailers.size(),3u);
+    const auto& first=message.trailers[0];
+    EXPECT_EQ(first.index,0);EXPECT_TRUE(first.connected_available);EXPECT_TRUE(first.connected);EXPECT_TRUE(first.pose_available);
+    EXPECT_EQ(first.position_m,(std::array<double,3>{100,200,2}));
+    const auto yaw=.25*2*std::numbers::pi+std::numbers::pi/2;
+    EXPECT_DOUBLE_EQ(first.yaw_rad,yaw);
+    EXPECT_NEAR(first.orientation_xyzw[0],0,1e-12);EXPECT_NEAR(first.orientation_xyzw[1],0,1e-12);
+    EXPECT_NEAR(first.orientation_xyzw[2],std::sin(yaw/2),1e-12);EXPECT_NEAR(first.orientation_xyzw[3],std::cos(yaw/2),1e-12);
+    const auto turn=2*std::numbers::pi;
+    for(size_t i=0;i<3;++i) {
+        EXPECT_DOUBLE_EQ(first.velocity_mps[i],(V{-3,-1,2})[i]);EXPECT_DOUBLE_EQ(first.angular_velocity_radps[i],(V{-.03,-.01,.02})[i]*turn);
+        EXPECT_DOUBLE_EQ(first.acceleration_mps2[i],(V{-.6,-.4,.5})[i]);EXPECT_DOUBLE_EQ(first.angular_acceleration_radps2[i],(V{-.3,-.1,.2})[i]*turn);
+    }
+    EXPECT_EQ(first.cargo_damage,.125);EXPECT_EQ(first.wear_body,.25);EXPECT_EQ(first.wear_chassis,.375);EXPECT_EQ(first.wear_wheels,.5);
+    // Not connected, still placed: heading 0 (north) and pitch 0.125 turn put its x axis north and 45 degrees up.
+    const auto& second=message.trailers[1];
+    EXPECT_EQ(second.index,1);EXPECT_TRUE(second.connected_available);EXPECT_FALSE(second.connected);EXPECT_TRUE(second.pose_available);
+    EXPECT_EQ(second.position_m,(std::array<double,3>{10,20,3}));EXPECT_DOUBLE_EQ(second.yaw_rad,std::numbers::pi/2);
+    const auto forward=rotate(second.orientation_xyzw,{1,0,0}),left=rotate(second.orientation_xyzw,{0,1,0});
+    EXPECT_NEAR(forward[0],0,1e-12);EXPECT_NEAR(forward[1],std::sqrt(.5),1e-12);EXPECT_NEAR(forward[2],std::sqrt(.5),1e-12);
+    EXPECT_NEAR(left[0],-1,1e-12);EXPECT_NEAR(left[1],0,1e-12);EXPECT_NEAR(left[2],0,1e-12);
+    EXPECT_TRUE(std::isnan(second.velocity_mps[0]));EXPECT_TRUE(std::isnan(second.cargo_damage));EXPECT_EQ(second.wear_chassis,.75);
+    // Gone: listed with nothing available.
+    const auto& gone=message.trailers[2];
+    EXPECT_EQ(gone.index,3);EXPECT_FALSE(gone.connected_available);EXPECT_FALSE(gone.connected);EXPECT_FALSE(gone.pose_available);
+    EXPECT_TRUE(std::isnan(gone.position_m[0]) && std::isnan(gone.orientation_xyzw[3]) && std::isnan(gone.yaw_rad));
+    // The trailer pose topic stays as it was: the connected first trailer only.
+    EXPECT_EQ(count_messages(packet,"/ets2/ground_truth/trailer/pose"),1u);
+}
+
+TEST(Messages,VehicleStatusEvery100MsAndOnEachSwitch) {
+    // A core before 0.68.0: the new channels are unknown.
+    {
+        bridge::StatusPublisher publisher;bridge::Packet packet;publisher.append(packet,telemetry(),0);
+        const auto old=decode<ets2_msgs::msg::VehicleStatus>(packet,"/ets2/vehicle/status");
+        EXPECT_EQ(old.game_time_min,-1);EXPECT_TRUE(std::isnan(old.local_scale));EXPECT_EQ(old.rest_stop_min,INT32_MIN);
+        EXPECT_TRUE(std::isnan(old.wear_engine));EXPECT_EQ(old.light_aux_front,255);EXPECT_FALSE(old.light_beacon);
+    }
+    auto state=telemetry();auto& sdk=state["sdk"];
+    sdk["game.time"]=channel(4925);sdk["local.scale"]=channel(19.0);sdk["rest.stop"]=channel(610);sdk["mandatory.break"]={{"available",false},{"value",nullptr}};
+    sdk["truck.wear.engine"]=channel(.01);sdk["truck.wear.transmission"]=channel(.02);sdk["truck.wear.cabin"]=channel(.03);
+    sdk["truck.wear.chassis"]=channel(.04);sdk["truck.wear.wheels"]=channel(.05);sdk["job.cargo.damage"]=channel(.06);
+    sdk["truck.engine.enabled"]=channel(true);sdk["truck.electric.enabled"]=channel(true);
+    sdk["truck.light.parking"]=channel(true);sdk["truck.light.beam.low"]=channel(true);sdk["truck.light.beam.high"]=channel(false);
+    sdk["truck.light.brake"]=channel(true);sdk["truck.light.reverse"]=channel(false);sdk["truck.light.beacon"]=channel(true);
+    sdk["truck.light.lblinker"]=channel(true);sdk["truck.light.rblinker"]=channel(false);sdk["truck.light.aux.front"]=channel(2);
+    sdk["truck.hazard.warning"]=channel(true);sdk["truck.wipers"]=channel(true);sdk["truck.differential_lock"]=channel(false);
+    sdk["truck.lift_axle.indicator"]=channel(true);sdk["truck.trailer.lift_axle"]=channel(true);sdk["truck.trailer.lift_axle.indicator"]=channel(false);
+    sdk["truck.brake.air.pressure.warning"]=channel(true);sdk["truck.brake.air.pressure.emergency"]=channel(false);
+    sdk["truck.fuel.range"]=channel(1234.5);sdk["truck.fuel.warning"]=channel(false);sdk["truck.adblue.warning"]=channel(true);
+    sdk["truck.adblue.consumption.average"]=channel(.02);sdk["truck.navigation.distance"]=channel(15000.0);sdk["truck.navigation.time"]=channel(900.0);
+    sdk["truck.odometer"]=channel(123456.5);
+    bridge::StatusPublisher publisher;
+    bridge::Packet packet;publisher.append(packet,state,1000);
+    const auto status=decode<ets2_msgs::msg::VehicleStatus>(packet,"/ets2/vehicle/status");
+    expect_stamp(status.header.stamp,us);EXPECT_EQ(status.sdk_frame,1234u);
+    EXPECT_EQ(status.game_time_min,4925);EXPECT_EQ(status.local_scale,19);EXPECT_EQ(status.rest_stop_min,610);EXPECT_EQ(status.mandatory_break_min,INT32_MIN);
+    EXPECT_EQ(status.wear_engine,.01);EXPECT_EQ(status.wear_transmission,.02);EXPECT_EQ(status.wear_cabin,.03);
+    EXPECT_EQ(status.wear_chassis,.04);EXPECT_EQ(status.wear_wheels,.05);EXPECT_EQ(status.job_cargo_damage,.06);
+    EXPECT_TRUE(status.engine_enabled);EXPECT_TRUE(status.electric_enabled);
+    EXPECT_TRUE(status.light_parking);EXPECT_TRUE(status.light_low_beam);EXPECT_FALSE(status.light_high_beam);EXPECT_TRUE(status.light_brake);
+    EXPECT_FALSE(status.light_reverse);EXPECT_TRUE(status.light_beacon);EXPECT_TRUE(status.light_left_turn);EXPECT_FALSE(status.light_right_turn);
+    EXPECT_EQ(status.light_aux_front,2);EXPECT_EQ(status.light_aux_roof,255);
+    EXPECT_TRUE(status.hazard_warning);EXPECT_TRUE(status.wipers);EXPECT_FALSE(status.differential_lock);EXPECT_TRUE(status.lift_axle_indicator);
+    EXPECT_TRUE(status.trailer_lift_axle_raised);EXPECT_FALSE(status.trailer_lift_axle_indicator);
+    EXPECT_TRUE(status.air_pressure_warning);EXPECT_FALSE(status.air_pressure_emergency);
+    EXPECT_EQ(status.fuel_range_km,1234.5);EXPECT_FALSE(status.fuel_warning);EXPECT_TRUE(status.adblue_warning);EXPECT_EQ(status.adblue_consumption_average_lpkm,.02);
+    EXPECT_EQ(status.navigation_distance_m,15000);EXPECT_EQ(status.navigation_time_s,900);EXPECT_EQ(status.odometer_km,123456.5);
+    // Within 100 ms with nothing switched: nothing. A lamp switches: at once, and the 100 ms run from there.
+    packet={};publisher.append(packet,state,1050);EXPECT_EQ(count_messages(packet,"/ets2/vehicle/status"),0u);
+    auto blink=state;blink["sdk"]["truck.light.lblinker"]=channel(false);
+    packet={};publisher.append(packet,blink,1060);
+    EXPECT_FALSE(decode<ets2_msgs::msg::VehicleStatus>(packet,"/ets2/vehicle/status").light_left_turn);
+    packet={};publisher.append(packet,blink,1150);EXPECT_EQ(count_messages(packet,"/ets2/vehicle/status"),0u);
+    auto worn=blink;worn["sdk"]["truck.wear.cabin"]=channel(.5); // a value, not a flag: waits for the period
+    packet={};publisher.append(packet,worn,1155);EXPECT_EQ(count_messages(packet,"/ets2/vehicle/status"),0u);
+    packet={};publisher.append(packet,worn,1160);EXPECT_EQ(decode<ets2_msgs::msg::VehicleStatus>(packet,"/ets2/vehicle/status").wear_cabin,.5);
+    EXPECT_EQ(publisher.published(),3u);
+}
+
+TEST(Messages,ConfigurationsArePublishedWhenTheyChange) {
+    json configs={
+        {"job",configuration({},3)},
+        {"controls",configuration({attribute("shifter.type","automatic")},1)},
+        {"substances",configuration({attribute("id","static",0u),attribute("id","dirt",2u)},2)},
+        {"trailer.0",configuration({attribute("id","scs.box.single_3"),attribute("brand_id","scs"),attribute("brand","SCS"),attribute("name","Box"),
+            attribute("cargo.accessory.id",""),attribute("body.type","dryvan"),attribute("chain.type","single"),attribute("license.plate","AB 123"),
+            attribute("license.plate.country.id","de"),attribute("hook.position",{0.0,1.2,-5.07}),attribute("wheels.count",2u),
+            attribute("wheel.position",{1.0,.5,1.54},0u),attribute("wheel.position",{-1.0,.5,1.54},1u),attribute("wheel.radius",.5,0u),attribute("wheel.radius",.52,1u),
+            attribute("wheel.simulated",true,0u),attribute("wheel.simulated",true,1u),attribute("wheel.liftable",true,0u),attribute("wheel.liftable",false,1u)},4)},
+        {"trailer.1",configuration({},4)},
+        {"trailer",configuration({attribute("id","scs.box.single_3")},4)}}; // the SDK's first-trailer alias: not listed again
+    json truck={{"source","SDK truck configuration"},{"truck_generation",1},{"attributes",json::array({attribute("id","vehicle.scania.s_2016"),
+        attribute("brand","Scania"),attribute("name","S"),attribute("hook.position",{0.0,1.1,0.8}),attribute("cabin.position",{0.0,1.5,-2.0})})}};
+    int fetches=0;bool fail=false;
+    const auto fetch=[&](const char* cmd)->json {++fetches;if(fail) throw std::runtime_error("Game pipe timed out");return std::string(cmd)=="configs"?configs:truck;};
+    bridge::ConfigPublisher publisher(fetch,base,false);
+    auto state=telemetry();state["configs_revision"]=5;
+    bridge::Packet packet;publisher.append(packet,state,1000);
+    EXPECT_EQ(fetches,2);
+    // No job: published once as inactive.
+    const auto none=decode<ets2_msgs::msg::JobInfo>(packet,"/ets2/game/job");
+    expect_stamp(none.header.stamp,us);EXPECT_FALSE(none.active);EXPECT_TRUE(std::isnan(none.cargo_mass_kg));
+    EXPECT_EQ(none.delivery_time_min,-1);EXPECT_EQ(none.planned_distance_km,-1);EXPECT_EQ(none.attributes_json,"{}");EXPECT_EQ(none.revision,3u);
+    const auto vehicle=decode<ets2_msgs::msg::VehicleConfiguration>(packet,"/ets2/vehicle/configuration");
+    EXPECT_EQ(vehicle.header.frame_id,"base_link");EXPECT_EQ(vehicle.truck_generation,1u);EXPECT_EQ(vehicle.configs_revision,5u);
+    EXPECT_EQ(vehicle.truck_id,"vehicle.scania.s_2016");EXPECT_EQ(vehicle.truck_brand,"Scania");EXPECT_EQ(vehicle.truck_name,"S");
+    EXPECT_EQ(vehicle.shifter_type,"automatic");
+    // Fifth wheel and cabin in base_link: model point minus the base origin (.1,-.5,2), SCS -Z forward.
+    EXPECT_TRUE(vehicle.hook_available);
+    for(size_t i=0;i<3;++i) {EXPECT_NEAR(vehicle.hook_base_m[i],(V{1.2,.1,1.6})[i],1e-12);EXPECT_NEAR(vehicle.cabin_base_m[i],(V{4.0,.1,2.0})[i],1e-12);}
+    EXPECT_EQ(vehicle.substances,(std::vector<std::string>{"static","","dirt"}));
+    ASSERT_EQ(vehicle.trailers.size(),1u);
+    const auto& trailer=vehicle.trailers[0];
+    EXPECT_EQ(trailer.index,0);EXPECT_EQ(trailer.id,"scs.box.single_3");EXPECT_EQ(trailer.brand_id,"scs");EXPECT_EQ(trailer.brand,"SCS");EXPECT_EQ(trailer.name,"Box");
+    EXPECT_EQ(trailer.body_type,"dryvan");EXPECT_EQ(trailer.chain_type,"single");EXPECT_EQ(trailer.license_plate,"AB 123");EXPECT_EQ(trailer.license_plate_country_id,"de");
+    EXPECT_TRUE(trailer.hook_available);
+    for(size_t i=0;i<3;++i) EXPECT_NEAR(trailer.hook_position_m[i],(V{5.07,0,1.2})[i],1e-12);
+    EXPECT_EQ(trailer.wheel_x_m,(std::vector<double>{-1.54,-1.54}));EXPECT_EQ(trailer.wheel_y_m,(std::vector<double>{-1,1}));
+    EXPECT_EQ(trailer.wheel_z_m,(std::vector<double>{.5,.5}));EXPECT_EQ(trailer.wheel_radius_m,(std::vector<double>{.5,.52}));
+    EXPECT_EQ(trailer.wheel_simulated,(std::vector<bool>{true,true}));EXPECT_EQ(trailer.wheel_liftable,(std::vector<bool>{true,false}));
+    EXPECT_EQ(trailer.wheel_steerable,(std::vector<bool>{false,false}));
+    // The same revision: no fetch.
+    packet={};publisher.append(packet,state,1100);EXPECT_EQ(fetches,2);EXPECT_EQ(count_messages(packet,"/ets2/game/job"),0u);
+    // A job taken: the revision moves; only the job changed, so only JobInfo goes.
+    configs["job"]=configuration({attribute("cargo.id","apples"),attribute("cargo","Apples"),attribute("cargo.mass",12000.5),attribute("cargo.unit.mass",500.0),
+        attribute("cargo.unit.count",24u),attribute("cargo.loaded",false),attribute("source.city.id","calais"),attribute("source.city","Calais"),
+        attribute("source.company.id","tradeaux"),attribute("source.company","Tradeaux"),attribute("destination.city.id","dover"),
+        attribute("destination.city","Dover"),attribute("destination.company.id","posped"),attribute("destination.company","Posped"),
+        attribute("income",uint64_t{9'000'000'123}),attribute("delivery.time",5000u),attribute("planned_distance.km",512u),
+        attribute("job.market","freight_market"),attribute("is.special.job",false),attribute("future.attribute",7)},6);
+    state["configs_revision"]=6;
+    packet={};publisher.append(packet,state,1200);EXPECT_EQ(fetches,4);
+    EXPECT_EQ(count_messages(packet,"/ets2/vehicle/configuration"),0u);
+    const auto job=decode<ets2_msgs::msg::JobInfo>(packet,"/ets2/game/job");
+    EXPECT_TRUE(job.active);EXPECT_EQ(job.cargo_id,"apples");EXPECT_EQ(job.cargo,"Apples");EXPECT_EQ(job.cargo_mass_kg,12000.5);
+    EXPECT_EQ(job.cargo_unit_mass_kg,500);EXPECT_EQ(job.cargo_unit_count,24u);EXPECT_FALSE(job.cargo_loaded);
+    EXPECT_EQ(job.source_city_id,"calais");EXPECT_EQ(job.source_city,"Calais");EXPECT_EQ(job.source_company_id,"tradeaux");EXPECT_EQ(job.source_company,"Tradeaux");
+    EXPECT_EQ(job.destination_city_id,"dover");EXPECT_EQ(job.destination_city,"Dover");EXPECT_EQ(job.destination_company_id,"posped");EXPECT_EQ(job.destination_company,"Posped");
+    EXPECT_EQ(job.income,9'000'000'123u);EXPECT_EQ(job.delivery_time_min,5000);EXPECT_EQ(job.planned_distance_km,512);
+    EXPECT_EQ(job.job_market,"freight_market");EXPECT_FALSE(job.special_job);EXPECT_EQ(job.revision,6u);
+    EXPECT_EQ(json::parse(job.attributes_json).at("future.attribute"),7);
+    // A failed fetch publishes nothing and is tried again after kRetryMs.
+    state["configs_revision"]=7;fail=true;
+    packet={};publisher.append(packet,state,1300);EXPECT_EQ(count_messages(packet,"/ets2/game/job"),0u);
+    EXPECT_EQ(publisher.status().at("failures"),1);EXPECT_NE(publisher.status().at("last_error").get<std::string>().find("timed out"),std::string::npos);
+    const auto tried=fetches;
+    packet={};publisher.append(packet,state,1400);EXPECT_EQ(fetches,tried);
+    fail=false;packet={};publisher.append(packet,state,1300+bridge::ConfigPublisher::kRetryMs);EXPECT_EQ(fetches,tried+2);
+    EXPECT_EQ(count_messages(packet,"/ets2/game/job"),0u);EXPECT_EQ(count_messages(packet,"/ets2/vehicle/configuration"),0u); // unchanged
+    // An older core (no configs_revision): fetched every kPollMs; the trailer detached goes out once.
+    bridge::ConfigPublisher old(fetch,base,false);
+    const auto legacy=telemetry();
+    packet={};old.append(packet,legacy,0);EXPECT_EQ(count_messages(packet,"/ets2/vehicle/configuration"),1u);
+    const auto before=fetches;
+    packet={};old.append(packet,legacy,1000);EXPECT_EQ(fetches,before);
+    packet={};old.append(packet,legacy,bridge::ConfigPublisher::kPollMs);EXPECT_EQ(fetches,before+2);EXPECT_EQ(count_messages(packet,"/ets2/vehicle/configuration"),0u);
+    configs["trailer.0"]=configuration({},9);
+    packet={};old.append(packet,legacy,2*bridge::ConfigPublisher::kPollMs);
+    const auto detached=decode<ets2_msgs::msg::VehicleConfiguration>(packet,"/ets2/vehicle/configuration",false);
+    EXPECT_TRUE(detached.trailers.empty());EXPECT_EQ(detached.configs_revision,0u);
 }
 
 TEST(Messages,SensorMessagesMatchTheGeneratedTypes) {

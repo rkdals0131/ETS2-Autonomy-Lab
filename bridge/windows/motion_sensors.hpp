@@ -7,6 +7,9 @@ struct WheelMeasurement {
     std::vector<uint32_t> indices;
     std::vector<double> angular,steering,radius;
     std::vector<bool> ground;
+    // SDK suspension deflection (m), substance index (0xFFFFFFFF unknown) and lift (0..1); NaN unknown.
+    std::vector<double> deflection,lift;
+    std::vector<uint32_t> substance;
 };
 struct ImuMeasurement {V force,gyro;};
 struct WheelOdometry {double x,y,yaw,speed,yaw_rate;};

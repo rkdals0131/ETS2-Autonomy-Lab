@@ -27,13 +27,24 @@ static bool aux_brakes() {return has_tail(offsetof(OtDriveHost,request_aux)+size
 static bool turn_signals() {return has_tail(offsetof(OtDriveHost,signal)+sizeof(OtDriveHost::signal)) && input_host->signal;}
 // Loader 0.49.0 and newer: the game's activate input (P2-3b).
 static bool activate_presses() {return has_tail(offsetof(OtDriveHost,activate)+sizeof(OtDriveHost::activate)) && input_host->activate;}
+// Loader 0.50.0 and newer: the game controls (OtDriveControl bits) its press tail can press; 0 with
+// an older loader (its host ends before press).
+static uint64_t press_controls() {
+    return has_tail(offsetof(OtDriveHost,controls)+sizeof(OtDriveHost::controls)) && input_host->press?input_host->controls&ot_drive_all_controls:0;
+}
+static json control_names(uint64_t mask) {
+    json names=json::array();
+    for(uint32_t i=0;i<static_cast<uint32_t>(OtDriveControl::count);++i) if(mask&(uint64_t{1}<<i)) names.push_back(ot_drive_control_names[i]);
+    return names;
+}
 // What the resident loader announced through attach_loader before initialize (loader 0.49.0 and
 // newer); a loader up to 0.48.0 never calls it, so nothing is known about it.
 struct LoaderInfo {bool known=false;std::string version;uint32_t features=0;};
 static LoaderInfo loader_info;
 static json loader_status() {
     return {{"announced",loader_info.known},{"version",loader_info.known?json(loader_info.version):json(nullptr)},
-        {"gameplay_events",(loader_info.features&ot_loader_gameplay_events)!=0},{"activate",activate_presses()}};
+        {"gameplay_events",(loader_info.features&ot_loader_gameplay_events)!=0},{"activate",activate_presses()},
+        {"controls",control_names(press_controls())}};
 }
 static json drive_status(OtDriveStatus status) {
     const char* reasons[]={"disabled","disarmed","armed","command","expired","manual","paused","panic","disconnected","unloaded","input_unavailable","profile_unsupported"};
@@ -54,7 +65,9 @@ static json current_drive() {
     else if(split_axes()) input_host->request_axes(input_host->context,&request,ot_drive_all,&status,&axes);
     auto result=drive_status(status);result["axes"]=axes;result["independent_axes"]=split_axes();
     result["auxiliary_brakes"]=aux_brakes();result["retarder"]=aux.retarder;result["engine_brake"]=aux.engine_brake!=0;result["turn_signals"]=turn_signals();
-    result["activate"]=activate_presses();return result;
+    result["activate"]=activate_presses();
+    // The game controls the press action can press (OtDriveControl bits, loader 0.50.0; 0 before).
+    result["controls"]=press_controls();return result;
 }
 static void configure_drive(const json& settings) {
     if(!input_host) return;
@@ -178,9 +191,11 @@ private:
     // Per-wheel channels of the truck and the first trailer, re-registered on each configuration.
     std::map<std::string,std::deque<Channel>> wheel_channels_;
     void register_wheels(const std::string& owner,uint32_t count,const json& fields);
-    // Other SDK configurations (trailer.N, job, controls, ...) by id.
+    // Other SDK configurations (trailer.N, job, controls, ...) by id. configs_revision_ counts them
+    // (0.68.0, in each state): a reader fetches the pipe's configs when it changes.
     json configs_store_=json::object();
     std::atomic<std::shared_ptr<const json>> configs_;
+    uint64_t configs_revision_=0;
     std::vector<scs_event_t> events_;
     // SDK gameplay events for the state (game-thread only), loader 0.49.0 and newer.
     game_events::Log game_events_;
@@ -219,9 +234,15 @@ void Runtime::initialize() {
     for(const auto& field:fields) {
         channels_.push_back({this,field.at("name"),sdk_value_type(field.at("type"))});
     }
-    for(auto& channel:channels_) {
-        channel.registration=api_.register_for_channel(channel.name.c_str(),SCS_U32_NIL,channel.type,
-            SCS_TELEMETRY_CHANNEL_FLAG_each_frame|SCS_TELEMETRY_CHANNEL_FLAG_no_value,channel_callback,&channel);
+    // The second to tenth trailer (0.68.0): without the no_value flag, so a trailer that is not there
+    // adds nothing to the state; one that leaves keeps its last entries with available false.
+    const auto& extra=schema_.value("sdk_extra_trailer_fields",json::array());
+    const auto present_only=channels_.size();
+    for(const auto& field:extra) channels_.push_back({this,field.at("name"),sdk_value_type(field.at("type"))});
+    for(size_t i=0;i<channels_.size();++i) {
+        auto& channel=channels_[i];
+        const auto flags=SCS_TELEMETRY_CHANNEL_FLAG_each_frame|(i<present_only?SCS_TELEMETRY_CHANNEL_FLAG_no_value:SCS_TELEMETRY_CHANNEL_FLAG_none);
+        channel.registration=api_.register_for_channel(channel.name.c_str(),SCS_U32_NIL,channel.type,flags,channel_callback,&channel);
         registration_[channel.name]=channel.registration;
     }
     registered_.store(std::make_shared<const json>(registration_));
@@ -383,6 +404,8 @@ void Runtime::event(scs_event_t event,const void* data) {
                 trailer_wheel_count_=wheel_count;
             }
             configs_store_[id]={{"truck_generation",generation_},{"attributes",std::move(attributes)}};
+            ++configs_revision_;
+            configs_store_[id]["revision"]=configs_revision_;
             configs_.store(std::make_shared<const json>(configs_store_));
         }
     } else if(event==SCS_TELEMETRY_EVENT_gameplay) {
@@ -398,7 +421,7 @@ void Runtime::event(scs_event_t event,const void* data) {
         // Explicitly distinguish a missing callback in this frame from a fresh zero.
         for(auto& item:values_.items()) item.value()["available"]=false;
     } else if(event==SCS_TELEMETRY_EVENT_frame_end) {
-        json state={{"frame_id",frame_},{"truck_generation",generation_},{"phase","sdk_frame_end"},
+        json state={{"frame_id",frame_},{"truck_generation",generation_},{"configs_revision",configs_revision_},{"phase","sdk_frame_end"},
             {"render_frame_id",nullptr},{"render_coherent",false},{"paused",paused_},
             {"render_time_us",clock_.render_time},{"simulation_time_us",clock_.simulation_time},
             {"paused_simulation_time_us",clock_.paused_simulation_time},{"timer_flags",clock_.flags},
@@ -620,6 +643,23 @@ json Runtime::command(const json& request) {
             const bool accepted=input_host->activate(input_host->context,&decoded,&status);
             auto result=drive_status(status);result["accepted"]=accepted;result["activate"]=true;return result;
         }
+        // One press of a game control by name (OtDriveControl: attach, parkingbrake, gears, lights,
+        // horn, lift axles, engine, cruise control) by the armed owner; parking brake, gears, engine
+        // and cruise control only while the session holds the pedals (the loader decides).
+        if(action=="press") {
+            const auto name=request.at("control").get<std::string>();
+            uint32_t control=0;
+            while(control<static_cast<uint32_t>(OtDriveControl::count) && name!=ot_drive_control_names[control]) ++control;
+            if(control==static_cast<uint32_t>(OtDriveControl::count)) throw std::runtime_error("Unknown game control: "+name);
+            const auto available=press_controls();
+            if(!available) throw std::runtime_error("Game control presses require the resident loader 0.50.0; exit and restart the game");
+            if(!(available&(uint64_t{1}<<control))) throw std::runtime_error("The resident loader has no "+name+" control");
+            decoded.epoch=request.at("epoch").get<uint64_t>();
+            OtDriveStatus status;
+            const bool accepted=input_host->press(input_host->context,&decoded,control,&status);
+            auto result=drive_status(status);result["accepted"]=accepted;result["control"]=name;
+            result["needs_pedals"]=(ot_drive_pedal_controls&(uint64_t{1}<<control))!=0;return result;
+        }
         if(action=="arm") decoded.action=OtDriveAction::arm;
         else if(action=="disarm") decoded.action=OtDriveAction::disarm;
         else if(action=="command") decoded.action=OtDriveAction::command;
@@ -651,7 +691,7 @@ json Runtime::command(const json& request) {
     if(cmd=="version") return {{"plugin_version",OT_VERSION},{"schema_game_version",schema_.at("game_version")},
         {"sdk_game_version",api_.common.game_version},{"expected_exe_sha256",OT_GAME_SHA256},
         {"observed_exe_sha256",executable_hash_},{"internal_access_allowed",gate_ok_ && allow_tier1_},
-        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","drive_activate","game_events","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2"}},
+        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","drive_activate","drive_controls","configs_revision","trailers_1_to_9","wear_lights_job_damage","game_events","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2"}},
         // What the resident loader provides (game events, activate); unavailable ones say why.
         {"loader",loader_status()},
         {"game_events",{{"available",game_events_.available()},{"reason",game_events_.reason()}}},
