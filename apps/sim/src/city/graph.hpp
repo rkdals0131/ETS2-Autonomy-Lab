@@ -56,6 +56,13 @@ struct Lane {
     // junction lane of the same prefab): index into Graph::signals, -1 none. signal_lane: the lane
     // carrying it (where the stop line is), signal_s: the stop line's s on that lane.
     int signal=-1,signal_lane=-1;double signal_s=0;
+    // Junction lanes with the dump (the AI's intent, P1-17): the map node index (the prefab's node list
+    // in map order, the provider's map_index) where the curve enters / leaves the prefab, -1 inside or
+    // unknown; the intersection records on the curve (every kind: the game keeps a slot for each, docs/34),
+    // their point's s on the lane (the lane's end when it lies past it) and radius, in s order.
+    int node_in=-1,node_out=-1;
+    struct Record {double s=0,radius=0;int kind=0;};
+    std::vector<Record> records;
 };
 
 // A conflict between two junction lanes of one prefab at a point: s on each lane and the zone's
@@ -82,10 +89,15 @@ public:
     std::string source;          // route source of the file
     int dump_prefabs=0,dump_records=0,geometric_conflicts=0;
 
-    // The C1 file and, when not empty, the provider's --dump-junction JSON for its prefabs.
-    static Graph load(const std::string& lane_graph,const std::string& junction_dump="");
+    // The C1 file and, when not empty, the provider's --dump-junction JSON for its prefabs. complete_prefabs
+    // (P1-17): the dump's curves of a strip prefab that its strip curves lead to but the strip left out (a
+    // roundabout's exits to the roads the strip does not follow) become junction lanes too, from the dump's
+    // points; one that ends at a prefab node without a strip road beyond is an exit (the vehicle leaves).
+    // Without it the strip's AI cannot leave a roundabout by such an exit.
+    static Graph load(const std::string& lane_graph,const std::string& junction_dump="",bool complete_prefabs=false);
     // Built from a parsed C1 document (tests).
-    static Graph from_json(const std::string& text,const std::string& junction_dump_text="");
+    static Graph from_json(const std::string& text,const std::string& junction_dump_text="",bool complete_prefabs=false);
+    int completed_curves=0;   // junction lanes complete_prefabs added
 
     int find(const std::string& id) const {auto it=index_.find(id);return it==index_.end()?-1:it->second;}
     Pose at(int lane,double s) const;           // beyond either end: along the end segment
@@ -102,6 +114,7 @@ private:
     std::unordered_map<int64_t,std::vector<int>> grid_;   // 32 m cells -> lanes
     static constexpr double cell_=32;
     void finish(const std::string& dump_text);
+    void complete_from_dump(const std::string& dump_text);
     void build_grid();
     void build_conflicts_from_dump(const std::string& dump_text);
     void build_conflicts_geometric(uint64_t prefab,const std::vector<int>& lanes_of_prefab);

@@ -40,11 +40,11 @@ uint64_t parse_uid(const std::string& hex) {
 }
 std::string uid_hex(uint64_t uid) {std::ostringstream s;s<<std::hex<<uid;return s.str();}
 
-Graph Graph::load(const std::string& lane_graph,const std::string& junction_dump) {
-    return from_json(read_text(lane_graph),junction_dump.empty()?std::string():read_text(junction_dump));
+Graph Graph::load(const std::string& lane_graph,const std::string& junction_dump,bool complete_prefabs) {
+    return from_json(read_text(lane_graph),junction_dump.empty()?std::string():read_text(junction_dump),complete_prefabs);
 }
 
-Graph Graph::from_json(const std::string& text,const std::string& dump_text) {
+Graph Graph::from_json(const std::string& text,const std::string& dump_text,bool complete_prefabs) {
     const auto data=nlohmann::json::parse(text);
     if(data.value("format","")!="ets2-lane-graph") throw std::runtime_error("Not a lane graph file (format ets2-lane-graph)");
     Graph g;
@@ -106,14 +106,85 @@ Graph Graph::from_json(const std::string& text,const std::string& dump_text) {
     }
     g.entries=ids(data.value("entries",nlohmann::json::array()));
     g.exits=ids(data.value("exits",nlohmann::json::array()));
+    if(complete_prefabs && !dump_text.empty()) g.complete_from_dump(dump_text);
     g.finish(dump_text);
     return g;
+}
+
+// complete_prefabs (graph.hpp): per prefab with strip curves, the dump's curves reached from them by the
+// descriptor's next links that the strip lacks, as junction lanes (the dump's ROS points, z of the prefab's
+// first strip lane, its width), linked to each other and to the strip curves by next/prev; one without a
+// next curve is an exit.
+void Graph::complete_from_dump(const std::string& dump_text) {
+    const auto data=nlohmann::json::parse(dump_text);
+    for(const auto& p:data.value("prefabs",nlohmann::json::array())) {
+        const uint64_t prefab=parse_uid(p.value("uid",""));
+        const auto& curves=p.value("curves",nlohmann::json::array());
+        std::map<int,int> lane_of;   // curve -> lane index
+        for(int i=0;i<int(lanes.size());++i) if(lanes[size_t(i)].junction && lanes[size_t(i)].item==prefab) lane_of[lanes[size_t(i)].rank]=i;
+        if(lane_of.empty()) continue;
+        std::map<int,const nlohmann::json*> by_curve;
+        for(const auto& c:curves) if(c.contains("curve") && c.at("curve").is_number_integer()) by_curve[c.at("curve").get<int>()]=&c;
+        const auto links=[](const nlohmann::json& c,const char* key) {
+            std::vector<int> out;
+            if(c.contains(key) && c.at(key).is_array()) for(const auto& v:c.at(key)) if(v.is_number_integer() && v.get<int>()>=0) out.push_back(v.get<int>());
+            return out;
+        };
+        const auto& model=lanes[size_t(lane_of.begin()->second)];
+        const double z=model.points.front().z,width=model.width;
+        // The curves reached from the strip's.
+        std::vector<int> frontier;
+        for(const auto& [curve,lane]:lane_of) frontier.push_back(curve);
+        std::set<int> added;
+        while(!frontier.empty()) {
+            const int c=frontier.back();frontier.pop_back();
+            const auto it=by_curve.find(c);
+            if(it==by_curve.end()) continue;
+            for(const int n:links(*it->second,"next")) {
+                if(lane_of.count(n) || added.count(n) || !by_curve.count(n)) continue;
+                const auto& d=*by_curve.at(n);
+                if(!d.contains("points") || !d.at("points").is_array() || d.at("points").size()<2) continue;
+                Lane lane;
+                lane.id="j:"+uid_hex(prefab)+":"+std::to_string(n);lane.junction=true;lane.item=prefab;lane.rank=n;lane.width=width;lane.cls="completed";
+                for(const auto& q:d.at("points")) {
+                    const double x=q.at(0).get<double>(),y=q.at(1).get<double>();
+                    if(!lane.points.empty() && std::hypot(x-lane.points.back().x,y-lane.points.back().y)<1e-6) continue;
+                    const double s=lane.points.empty()?0:lane.points.back().s+std::hypot(x-lane.points.back().x,y-lane.points.back().y);
+                    lane.points.push_back({x,y,z,s});
+                }
+                if(lane.points.size()<2) continue;
+                lane.length=lane.points.back().s;
+                const auto& a=lane.points[0];const auto& b=lane.points[1];const auto& e=lane.points[lane.points.size()-2];const auto& f=lane.points.back();
+                lane.turn_deg=wrap(std::atan2(f.y-e.y,f.x-e.x)-std::atan2(b.y-a.y,b.x-a.x))*180/std::numbers::pi;
+                index_[lane.id]=int(lanes.size());
+                lane_of[n]=int(lanes.size());
+                lanes.push_back(std::move(lane));
+                added.insert(n);++completed_curves;
+                frontier.push_back(n);
+            }
+        }
+        if(added.empty()) continue;
+        // Links within the prefab for every lane that touches an added curve.
+        const auto link=[&](int from,int to) {
+            auto& a=lanes[size_t(lane_of.at(from))];auto& b=lanes[size_t(lane_of.at(to))];
+            const int ia=lane_of.at(from),ib=lane_of.at(to);
+            if(std::find(a.next.begin(),a.next.end(),ib)==a.next.end()) a.next.push_back(ib);
+            if(std::find(b.prev.begin(),b.prev.end(),ia)==b.prev.end()) b.prev.push_back(ia);
+        };
+        for(const auto& [curve,lane]:lane_of) {
+            const auto it=by_curve.find(curve);
+            if(it==by_curve.end()) continue;
+            for(const int n:links(*it->second,"next")) if(lane_of.count(n) && (added.count(curve) || added.count(n))) link(curve,n);
+        }
+        for(const int c:added) if(lanes[size_t(lane_of.at(c))].next.empty()) exits.push_back(lane_of.at(c));
+    }
 }
 
 void Graph::finish(const std::string& dump_text) {
     build_grid();
     conflicts_of.assign(lanes.size(),{});
     if(!dump_text.empty()) build_conflicts_from_dump(dump_text);
+    for(auto& lane:lanes) std::stable_sort(lane.records.begin(),lane.records.end(),[](const Lane::Record& a,const Lane::Record& b) {return a.s<b.s;});
     // Then the geometry for every pair of lanes of a prefab the dump gave no conflict for (all pairs
     // without the dump): the descriptor's records do not cover every crossing of two C1 lanes.
     std::map<uint64_t,std::vector<int>> by_prefab;
@@ -204,16 +275,48 @@ void Graph::build_conflicts_from_dump(const std::string& text) {
     for(int i=0;i<int(lanes.size());++i) if(lanes[size_t(i)].junction) curve_lane[{lanes[size_t(i)].item,lanes[size_t(i)].rank}]=i;
     for(const auto& p:data.value("prefabs",nlohmann::json::array())) {
         const uint64_t prefab=parse_uid(p.value("uid",""));
+        // Descriptor node -> map node index (the AI intent's node numbers).
+        std::map<int,int> map_index;
+        for(const auto& n:p.value("nodes",nlohmann::json::array()))
+            if(n.contains("node") && n.at("node").is_number_integer() && n.contains("map_index") && n.at("map_index").is_number_integer())
+                map_index[n.at("node").get<int>()]=n.at("map_index").get<int>();
+        const auto node_of=[&](const nlohmann::json& c,const char* key) {
+            if(!c.contains(key) || !c.at(key).is_number_integer()) return -1;
+            const auto it=map_index.find(c.at(key).get<int>());
+            return it==map_index.end()?-1:it->second;
+        };
         bool any=false;
         for(const auto& c:p.value("curves",nlohmann::json::array())) {
             const auto it=curve_lane.find({prefab,c.value("curve",-1)});
             if(it==curve_lane.end()) continue;
             auto& lane=lanes[size_t(it->second)];
             lane.priority=c.value("priority_modifier",0)&0xff;lane.priority_known=true;any=true;
+            lane.node_in=node_of(c,"from_node");lane.node_out=node_of(c,"to_node");
         }
         if(!any) continue;
         ++dump_prefabs;
         const auto& records=p.value("intersections",nlohmann::json::array());
+        // Every record on a curve of the strip, as a slot the AI holds (P1-17): its point's s on the lane.
+        for(size_t i=0;i<records.size();) {
+            const auto flags=std::stoul(records[i].value("flags","0x0"),nullptr,16);
+            const size_t size=std::max<size_t>(1,(flags>>4)&0xf);
+            const int kind=int((flags>>16)&7);
+            for(size_t k=i;k<i+size && k<records.size();++k) {
+                const auto& r=records[k];
+                const auto it=curve_lane.find({prefab,r.value("curve",-1)});
+                if(it==curve_lane.end()) continue;
+                auto& lane=lanes[size_t(it->second)];
+                double s=lane.length;
+                for(const char* key:{"at_if_parameter","at_if_metres"}) {
+                    if(!r.contains(key) || !r.at(key).is_array() || r.at(key).size()<2 || !r.at(key)[0].is_number() || !r.at(key)[1].is_number()) continue;
+                    const auto hit=project(it->second,r.at(key)[0].get<double>(),r.at(key)[1].get<double>());
+                    if(hit.d<=2.5) s=hit.s;
+                    break;
+                }
+                lane.records.push_back({s,r.value("radius",6.0),kind});
+            }
+            i+=size;
+        }
         for(size_t i=0;i<records.size();) {
             const auto flags=std::stoul(records[i].value("flags","0x0"),nullptr,16);
             const size_t size=std::max<size_t>(1,(flags>>4)&0xf);

@@ -488,5 +488,77 @@ class ExitCheckTest(unittest.TestCase):
                          [(8, "other_exit", "other_node"), (9, "unknown", "not_reached")])
 
 
+class YieldIntentCheckTest(unittest.TestCase):
+    """--check-yield-intent (P1-17): the planner's verdicts in /ets2/planning/debug against the tracks."""
+    # A flow along +x from (-80, 0) to the record point (0, 0); the conflict of prefab "abc" at s 115.
+    APPROACH = [[-80.0 + 3 * k, 0.0] for k in range(27)] + [[0.0, 0.0]]
+    LANE = {"path_id": 4, "revision": 2, "events": [
+        {"type": "conflict", "s": 115.0, "prefab": "abc", "kind": "merge", "radius_m": 6.0, "own_priority": 6,
+         "others": [{"priority": 12, "curve": 33, "approach": APPROACH}]}]}
+
+    @staticmethod
+    def record(t, vehicles):
+        return (t, {"lane": {"path_id": 4, "revision": 2},
+                    "junctions": [{"prefab": "abc", "conflicts": [{"s": 115.0, "kind": "merge", "radius_m": 6.0,
+                                                                   "flows": [{"priority": 12, "curve": 33, "vehicles": vehicles}]}]}],
+                    "yield_intent": {"mode": "shadow", "with_intent": {"stop": False}, "differs": True}})
+
+    @staticmethod
+    def vehicle(vid, exit_, verdict="overlaps, given way to", kept=False, uid=None, position="unknown"):
+        intent = {"exit": exit_, "why": "", "uid": uid or exit_, "position": position, "by": "uid"}
+        if kept:
+            intent["kept"] = True
+        return {"id": vid, "verdict": verdict, "intent": intent}
+
+    def test_flow_outcome(self):
+        through = [(t, -40 + 8 * t, 0.2) for t in range(8)]
+        self.assertEqual(ai.flow_outcome(self.APPROACH, through), ("passed", 5))
+        # off the line 20 m before the point: left
+        exits = [(0, -40, 0), (1, -30, 0.5), (2, -22, 4), (3, -18, 9), (4, -15, 16)]
+        self.assertEqual(ai.flow_outcome(self.APPROACH, exits), ("left", 3))
+        # on the line, never at the point: unknown
+        self.assertEqual(ai.flow_outcome(self.APPROACH, [(0, -40, 0), (1, -35, 0)]), ("unknown", None))
+        self.assertEqual(ai.flow_outcome(self.APPROACH, []), ("unknown", None))
+
+    def test_lane_file_doc(self):
+        wrapped = json.dumps({"exists": True, "file": "f.json", "side": "main", "version": 3, "content": self.LANE})
+        self.assertEqual(ai.lane_file_doc(wrapped)["revision"], 2)
+        self.assertEqual(ai.lane_file_doc(json.dumps(self.LANE))["path_id"], 4)
+        self.assertIsNone(ai.lane_file_doc(json.dumps({"exists": False, "content": None})))
+        self.assertIsNone(ai.lane_file_doc("not json"))
+
+    def test_lane_conflict_flow(self):
+        self.assertEqual(ai.lane_conflict_flow(self.LANE, "ABC", 115.04, 33)[-1], [0.0, 0.0])
+        self.assertIsNotNone(ai.lane_conflict_flow(self.LANE, "abc", 115.0, None, 0))   # by index
+        self.assertIsNone(ai.lane_conflict_flow(self.LANE, "abc", 117.0, 33))
+        self.assertIsNone(ai.lane_conflict_flow(self.LANE, "abd", 115.0, 33))
+
+    def test_verdicts_against_the_tracks(self):
+        # 1 leaves and left (right: on would drop it), 2 leaves and passed (wrong), 3 passes and passed,
+        # 4 leaves but kept near the zone and passed (not dropped), 5 unknown and left.
+        debug = [self.record(10.0, [self.vehicle(1, "leaves"), self.vehicle(2, "leaves", "overlaps"), self.vehicle(3, "passes", "clear"),
+                                    self.vehicle(4, "leaves", "clear", kept=True), self.vehicle(5, "unknown", "clear")]),
+                 self.record(10.1, [self.vehicle(1, "leaves")])]
+        left = [(10 + k, -40 + 5 * k, 0 if k < 3 else 4 * (k - 2)) for k in range(8)]
+        passed = [(10 + k, -40 + 8 * k, 0.0) for k in range(8)]
+        tracks = {1: left, 2: passed, 3: passed, 4: passed, 5: left}
+        result = ai.check_yield_intent(debug, {(4, 2): self.LANE}, tracks)
+        self.assertEqual(result["keys"], 5)
+        self.assertEqual(result["outcome"], {"passed": 3, "left": 2, "unknown": 0})
+        self.assertEqual(result["said"]["leaves"], {"passed": 2, "left": 1, "unknown": 0})
+        self.assertEqual(result["said"]["passes"], {"passed": 1, "left": 0, "unknown": 0})
+        self.assertEqual(result["dropped_by_on"], {"passed": 1, "left": 1, "unknown": 0})
+        self.assertEqual(result["given_way_to_and_dropped"], {"passed": 0, "left": 1, "unknown": 0})
+        self.assertEqual(result["kept_near_zone"], {"passed": 1, "left": 0, "unknown": 0})
+        self.assertEqual([(w["vehicle"], w["outcome"]) for w in result["wrong"]], [(2, "passed")])
+        self.assertEqual(result["other_way"]["ticks"], 2)
+        self.assertEqual(result["other_way"]["differs_ticks"], 2)
+        self.assertAlmostEqual(result["other_way"]["differs_s"], 0.1, places=6)
+        # A lane file version the record names but the recording lacks: a note, no key.
+        result = ai.check_yield_intent(debug, {}, tracks)
+        self.assertEqual(result["keys"], 0)
+        self.assertTrue(any("lane file version" in n for n in result["notes"]))
+
+
 if __name__ == "__main__":
     unittest.main()

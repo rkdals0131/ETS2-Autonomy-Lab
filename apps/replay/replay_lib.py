@@ -37,6 +37,35 @@ OUTPUT_TOPICS = {
     "/ets2/planning/activate": "std_msgs/msg/UInt32",
 }
 POSE = "/ets2/ground_truth/ego/pose"
+TRAFFIC = "/ets2/ground_truth/traffic"
+
+# ets2_msgs 0.8.0 (core 0.69.0, P4-2) adds 21 sequences (the AI's intent: path_*, blinker_*, slot_*) at the
+# end of TrafficState. A recording from before (0.7.0) carries none, and its raw CDR does not deserialize
+# as the new type (Fast CDR runs out of bytes: the planner drops every traffic message and yields for
+# "traffic unknown", report.py stops). with_empty_intent appends them empty: the CDR body padded to 4
+# bytes, a zero length per sequence, the encapsulation options cleared (the end is 4-aligned). Only for
+# a bag whose traffic messages need it (traffic_needs_intent: the first one does not deserialize as is).
+TRAFFIC_INTENT_SEQUENCES = 21
+
+
+def with_empty_intent(data):
+    """Raw CDR of a TrafficState without the 0.8.0 intent sequences, with them empty."""
+    body = len(data) - 4
+    out = bytearray(data) + b"\0" * ((-body) % 4) + b"\0\0\0\0" * TRAFFIC_INTENT_SEQUENCES
+    out[2] = out[3] = 0
+    return bytes(out)
+
+
+def traffic_needs_intent(data, deserialize):
+    """Whether this bag's TrafficState CDR needs with_empty_intent: deserialize(data) (the installed
+    type's) fails and works after it. deserialize raises on a bad buffer."""
+    try:
+        deserialize(data)
+        return False
+    except Exception:  # noqa: BLE001 (rclpy raises its own RMWError)
+        pass
+    deserialize(with_empty_intent(data))   # raises when the appended sequences are not the difference
+    return True
 
 # The planner's bool switches that the launcher's traffic rules switch turns on (launcher.planner_command,
 # choices["stops"]), in its order.

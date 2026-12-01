@@ -6,8 +6,9 @@ record what the planner decides. No game: the provider reads the game's archives
 
 What runs (all in ROS domain 72, discovery on localhost only, below normal priority unless --priority normal):
 - this process: publishes the bag's planner inputs (replay_lib.INPUT_TOPICS) as recorded (raw CDR, the
-  message definitions are unchanged since the 1.62 recordings) at their log times, and records the
-  planner's outputs (OUTPUT_TOPICS) with the bag time they arrived at;
+  message definitions are unchanged since the 1.62 recordings, but for TrafficState: a recording before
+  ets2_msgs 0.8.0 gets the empty intent sequences appended, replay_lib.with_empty_intent) at their log
+  times, and records the planner's outputs (OUTPUT_TOPICS) with the bag time they arrived at;
 - the provider (--follow --snapshot -): every 0.5 s of bag time the latest recorded ego pose as a snapshot
   line, writing <out>/lane/follow-lane.json (+ .left/.right) that the planner reads as path_file; each lane
   file revision is copied to <out>/lanes/;
@@ -378,6 +379,11 @@ def main(argv=None):
     node = rclpy.create_node("ets2_replay")
     qos = QoSProfile(depth=10)
     publishers = {topic: node.create_publisher(get_message(kind), topic, qos) for topic, kind in rl.INPUT_TOPICS.items()}
+    # A recording from before ets2_msgs 0.8.0 against an install with it: its TrafficState gets the empty
+    # intent sequences (replay_lib.with_empty_intent), decided on the first traffic message.
+    from rclpy.serialization import deserialize_message
+    traffic_type = get_message(rl.INPUT_TOPICS[rl.TRAFFIC])
+    traffic_upgrade = None
     outputs = open(out / "outputs.jsonl", "w", encoding="utf-8", newline="\n")
     output_lock = threading.Lock()
     tree = {}
@@ -469,6 +475,14 @@ def main(argv=None):
                 time.sleep(wait)
             else:
                 late.append(-wait)
+            if topic == rl.TRAFFIC:
+                if traffic_upgrade is None:
+                    traffic_upgrade = rl.traffic_needs_intent(data, lambda d: deserialize_message(d, traffic_type))
+                    run["traffic_intent_appended"] = traffic_upgrade
+                    if traffic_upgrade:
+                        print("traffic: a recording before ets2_msgs 0.8.0, its TrafficState sent with empty intent arrays", flush=True)
+                if traffic_upgrade:
+                    data = rl.with_empty_intent(data)
             before = time.perf_counter()
             publishers[topic].publish(data)
             took = time.perf_counter() - before

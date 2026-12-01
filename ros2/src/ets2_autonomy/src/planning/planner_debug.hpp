@@ -5,7 +5,8 @@
 // junction yield looked at (junction_yield.hpp's YieldTrace: per junction its conflicts, flows and the
 // vehicles timed, with when they enter and leave the zone), the barrier and the toll booth, the
 // destination, the lane change wishes (the tree's, the route's, the gaps beside) and the policy's
-// last decision. The node publishes one JSON object per tick (10 Hz) on /ets2/planning/debug
+// last decision; with the AI's exit intent looked at (P1-17), each timed vehicle's intent and the yield
+// decision the other way ("yield_intent"). The node publishes one JSON object per tick (10 Hz) on /ets2/planning/debug
 // (std_msgs/String). Not repeated: the decision words, the tree's node states and the state machine's
 // note (BehaviorStatus on /ets2/planning/behavior) and the policy's own record (/ets2/planning/policy).
 // No ROS here.
@@ -90,6 +91,7 @@ inline nlohmann::json yield_json(const YieldTrace& trace,size_t* quiet=nullptr) 
             nlohmann::json flows=nlohmann::json::array();
             for(const auto& f:c.flows) {
                 nlohmann::json flow={{"priority",f.priority}};
+                if(f.curve>=0) flow["curve"]=f.curve;   // the lane file's others[].curve (P1-17)
                 if(f.signal) {
                     nlohmann::json light={{"prefab",hex(f.signal_prefab_uid)},{"number",f.signal_number},{"known",f.signal_known}};
                     if(f.signal_known) light["state"]=light_state_name(f.signal_state);
@@ -101,6 +103,14 @@ inline nlohmann::json yield_json(const YieldTrace& trace,size_t* quiet=nullptr) 
                     nlohmann::json vehicle={{"id",v.id},{"speed",num(v.speed,2)},{"verdict",v.verdict}};
                     if(std::isfinite(v.in)) vehicle["in_s"]=num(v.in,2);
                     if(std::isfinite(v.out)) vehicle["out_s"]=num(v.out,2);
+                    // The exit intent (junction_intent.hpp): the verdict, the way that gave it, why, each way's own.
+                    if(!v.intent.empty()) {
+                        nlohmann::json intent={{"exit",v.intent},{"why",v.intent_why},{"uid",v.intent_uid},{"position",v.intent_position}};
+                        if(!v.intent_by.empty()) intent["by"]=v.intent_by;
+                        if(v.intent_kept) intent["kept"]=true;
+                        if(std::isfinite(v.front_m)) intent["front_m"]=num(v.front_m,1);
+                        vehicle["intent"]=std::move(intent);
+                    }
                     vehicles.push_back(std::move(vehicle));
                 }
                 if(!vehicles.empty()) flow["vehicles"]=std::move(vehicles);
@@ -189,6 +199,23 @@ inline nlohmann::json planner_debug(const Context& c) {
         if(quiet) out["junctions_without_conflicts"]=quiet;
     }
     if(!c.yield_trace.traffic_known) out["yield_traffic_unknown"]=true;
+    // The AI's exit intent in the yield (P1-17): the mode, whether this tick's traffic carried intent, and
+    // the decision the other way (shadow: with the intent; on: without it) when a junction is watched.
+    if(c.yield_settings.intent!=YieldSettings::Intent::Off) {
+        nlohmann::json intent={{"mode",intent_use_name(c.yield_settings.intent)},{"match",intent_match_name(c.yield_settings.intent_match)},
+                               {"available",w.intents_known},{"vehicles",w.intents.size()}};
+        const auto& o=c.yield_other;
+        if(o.junction || c.yield_stop.junction) {
+            nlohmann::json other={{"stop",o.stop},{"reason",o.reason}};
+            if(o.junction) other["prefab"]=hex(o.prefab_uid);
+            if(o.vehicle) other["vehicle"]=o.vehicle;
+            if(!o.intent.empty()) other["intent"]=o.intent;
+            intent[c.yield_settings.intent==YieldSettings::Intent::On?"without_intent":"with_intent"]=std::move(other);
+            intent["differs"]=o.stop!=c.yield_stop.stop;
+        }
+        if(c.yield_stop.stop && !c.yield_stop.intent.empty()) intent["given_way_to"]=c.yield_stop.intent;
+        out["yield_intent"]=std::move(intent);
+    }
     // The manual toll booth's payment.
     if(c.toll.current || !c.toll.status.empty()) {
         nlohmann::json toll={{"presses",c.toll.presses},{"tries",c.toll.tries},{"paid",c.toll.paid}};

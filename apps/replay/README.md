@@ -14,7 +14,7 @@ bag(MCAP) ──replay.py: 기록 시각대로 원래 CDR 그대로 발행──
                                     planner 출력 ──replay.py가 받은 bag 시각과 함께 기록──▶ outputs.jsonl
 ```
 
-- `replay.py`(pixi 파이썬, rclpy): planner가 구독하는 토픽 7개(`/ets2/ground_truth/ego/pose`, `trailer/pose`, `traffic`, `semaphores`, `/ets2/vehicle/state`, `powertrain`, `/ets2/drive/assist`)를 bag의 기록 시각(log time)에 맞춰 냅니다. 메시지 정의가 1.62 기록 때와 같아서(MCAP에 저장된 정의와 비교함) 변환 없이 원래 바이트를 냅니다. planner 출력 4개(`/ets2/planning/stop`, `behavior`, `turn_signal`, `activate`)를 받아 받은 순간의 bag 시각과 함께 적습니다.
+- `replay.py`(pixi 파이썬, rclpy): planner가 구독하는 토픽 7개(`/ets2/ground_truth/ego/pose`, `trailer/pose`, `traffic`, `semaphores`, `/ets2/vehicle/state`, `powertrain`, `/ets2/drive/assist`)를 bag의 기록 시각(log time)에 맞춰 냅니다. 메시지 정의가 1.62 기록 때와 같아서(MCAP에 저장된 정의와 비교함) 변환 없이 원래 바이트를 냅니다. 다만 `ets2_msgs` 0.8.0 이전 기록의 `TrafficState`에는 빈 의도 배열을 붙입니다(아래 "한계"). planner 출력 4개(`/ets2/planning/stop`, `behavior`, `turn_signal`, `activate`)를 받아 받은 순간의 bag 시각과 함께 적습니다.
 - provider: 이 폴더에 따로 빌드한 `map_lane_provider`를 `--follow --snapshot -`로 띄우고, bag 시각 0.5 s마다 가장 최근 ego 위치를 snapshot으로 넣습니다(실게임 follow의 `--period-s 0.5`와 같은 주기). 차로 파일(`.left`·`.right` 포함)이 바뀔 때마다 `lanes/`에 사본을 남깁니다. 게임 압축 파일은 읽기만 합니다.
 - planner: `ros2/install`(또는 `--install`로 고른 폴더)의 `planner.exe`를 런처의 `planner_command()` 명령줄 그대로 띄웁니다(`command:=true`). `--switches rules`는 런처의 "교통 규칙" 스위치와 같은 매개변수입니다.
 - 모든 ROS 프로세스는 `ROS_DOMAIN_ID=72`, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, 낮은 우선순위(BELOW_NORMAL)로 돕니다. 런처가 쓰는 기본 도메인(42)에는 아무것도 내지 않습니다.
@@ -138,4 +138,5 @@ pixi run python apps/replay/replay.py bridge/recordings/20261201-023026-702b3e07
 - 트레일러 자세(`/ets2/ground_truth/trailer/pose`)는 기록에 있으면 그대로 냅니다(넷째 주행 2026-12-01 21:06부터 기록됨, P1-13). 없는 기록(첫째–셋째 주행, 트레일러 없음, drive.log `trailer=0`)에서는 planner가 뒤끝을 3 m로 봅니다. P1-13 전의 재생은 트레일러 자세를 내지 않아, 넷째 주행에서도 뒤끝을 3 m로 봤습니다.
 - 기록에 없는 입력: `/ets2/game/events`(요금 낸 event가 없어 수동 요금소 결제 누름이 그 차단기에서 끝나지 않을 수 있음), `/ets2/perception/blocked_m`.
 - 교통 GT는 `traffic` 토픽 그대로라 끊김도 기록대로입니다. 보고서는 교통을 0.2 s, 신호를 0.5 s 간격으로만 읽습니다.
+- `ets2_msgs` 0.8.0(core 0.69.0, AI 의도 배열 21개를 `TrafficState` 끝에 더함) 이전 기록을 0.8.0 빌드로 재생하면, 원래 CDR이 새 형식으로 풀리지 않습니다. 그러면 planner는 교통 메시지를 모두 버리고 "traffic unknown"으로 양보하며, `report.py`는 멈춥니다(2026-12-02 P1-17에서 확인). 그래서 첫 교통 메시지가 그대로 풀리지 않으면 그 기록의 교통 메시지마다 빈 의도 배열을 붙여 냅니다(`replay_lib.with_empty_intent`). 이렇게 붙였는지는 `run.json`의 `traffic_intent_appended`에 남습니다. 다섯째 주행의 메시지로 확인했습니다(붙인 뒤 0.8.0 형식으로 풀리고 차량 수·위치가 같음).
 - 게임 GPS 경로가 없던 첫 주행에서는 provider가 기본 규칙(본선, 가장 작은 꺾임)으로 차로를 고르므로, 운전자가 다른 쪽으로 꺾은 교차로에서는 차로 파일이 트럭과 갈라졌다가 다시 시작합니다(실게임과 같음).

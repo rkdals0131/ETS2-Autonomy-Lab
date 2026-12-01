@@ -80,6 +80,6 @@ if(MSVC)
   endforeach()
 endif()
 foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityEgoStopsAtRedLight
-             CityEgoArrives CityEgoYieldsToCrossTraffic)
+             CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()

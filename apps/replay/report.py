@@ -84,6 +84,7 @@ class Bag:
         self.rec_stop, self.rec_behavior, self.rec_turn, self.drive_lane = Series(), Series(), Series(), Series()
         self.traffic, self.semaphores = Series(), Series()
         last_traffic = last_semaphores = -10**18
+        traffic_upgrade = None
         while reader.has_next():
             topic, data, t = reader.read_next()
             if topic == "/ets2/ground_truth/ego/pose":
@@ -94,6 +95,11 @@ class Bag:
                 continue
             if topic == "/ets2/ground_truth/semaphores" and t - last_semaphores < semaphores_dt * 1e9:
                 continue
+            if topic == rl.TRAFFIC:   # a recording before ets2_msgs 0.8.0 (replay_lib.with_empty_intent)
+                if traffic_upgrade is None:
+                    traffic_upgrade = rl.traffic_needs_intent(data, lambda d: deserialize_message(d, types[rl.TRAFFIC]))
+                if traffic_upgrade:
+                    data = rl.with_empty_intent(data)
             m = deserialize_message(data, types[topic])
             if topic == "/ets2/vehicle/state":
                 self.speed.add(t, m.speed_mps)

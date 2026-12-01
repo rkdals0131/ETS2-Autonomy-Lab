@@ -8,6 +8,7 @@
 #include "control/speed_limit_preview.hpp"
 #include "control/stop_point.hpp"
 #include "planning/behavior.hpp"
+#include "planning/planner_debug.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
@@ -101,7 +102,7 @@ struct CitySim::Planner {
 };
 
 struct CitySim::Log {
-    std::ofstream episode,decisions;
+    std::ofstream episode,decisions,planner_debug;
     double next=0,next_sample=0;
     struct Trace {double t,x,y,yaw,v;};
     std::vector<Trace> trace;          // every 0.1 s
@@ -109,12 +110,14 @@ struct CitySim::Log {
 };
 
 CitySim::CitySim(CityConfig config):cfg_(std::move(config)) {
-    graph_=Graph::load(cfg_.graph_file,cfg_.junction_dump);
+    graph_=Graph::load(cfg_.graph_file,cfg_.junction_dump,cfg_.complete_prefabs);
 }
 
 CitySim::~CitySim()=default;
 
 int CitySim::stop_reason() const {return planner_?planner_->c.stop_in_force().reason:0;}
+const planning::YieldDecision& CitySim::yield_decision() const {return planner_->c.yield_stop;}
+const planning::YieldDecision& CitySim::yield_other() const {return planner_->c.yield_other;}
 std::string CitySim::decision() const {return planner_?planner_->c.decision:"";}
 
 void CitySim::reset() {
@@ -126,6 +129,13 @@ void CitySim::reset() {
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
+    {
+        const auto use=planning::intent_use_from(cfg_.yield_intent);
+        const auto match=planning::intent_match_from(cfg_.intent_match);
+        if(!use) throw std::runtime_error("yield intent must be off, shadow or on");
+        if(!match) throw std::runtime_error("intent match must be auto, uid or position");
+        c.yield_settings.intent=*use;c.yield_settings.intent_match=*match;
+    }
     planning::register_nodes(P.factory,c);
     const auto tree_file=cfg_.behavior_tree.empty()?std::string(ETS2_BEHAVIOR_TREE):cfg_.behavior_tree;
     const auto xml=read_file(tree_file);
@@ -201,9 +211,58 @@ void CitySim::reset() {
         log_=std::make_unique<Log>();
         log_->episode.open((std::filesystem::path(cfg_.out_dir)/"episode.jsonl").string(),std::ios::binary);
         log_->decisions.open((std::filesystem::path(cfg_.out_dir)/"decisions.jsonl").string(),std::ios::binary);
+        if(cfg_.planner_debug) log_->planner_debug.open((std::filesystem::path(cfg_.out_dir)/"planner_debug.jsonl").string(),std::ios::binary);
     }
+    // The trace also for the intent's self-check (check_intents).
+    c.trace=cfg_.planner_debug || c.yield_settings.intent!=planning::YieldSettings::Intent::Off;
+    intent_checks_.clear();intent_keys_.clear();
     plan_tick();
     wall_start_=std::chrono::steady_clock::now();
+}
+
+// The yield's intent verdicts against what the AI then does (P1-17), each planner tick: every vehicle the
+// trace judged "passes" or "leaves" (not kept near the zone; the on mode drops those), once per vehicle and
+// conflict point (the followed lane's point at the conflict's s), is watched until its box centre comes within
+// 3 m of that point (it passed), it has gone (left the strip) or 60 s have passed.
+void CitySim::check_intents() {
+    const auto& c=planner_->c;const auto& w=c.w;
+    if(c.yield_settings.intent==planning::YieldSettings::Intent::Off || !w.lane || w.lane->points.size()<2) return;
+    for(const auto& j:c.yield_trace.junctions)
+        for(const auto& ct:j.conflicts) {
+            const double ls=ct.s-w.lane->start_s;
+            if(ls<0 || ls>w.lane->points.back().s) continue;
+            const auto p=w.lane->at(ls);
+            for(const auto& f:ct.flows)
+                for(const auto& v:f.vehicles) {
+                    const bool leaves=v.intent=="leaves" && !v.intent_kept,passes=v.intent=="passes";
+                    if(!leaves && !passes) continue;
+                    const auto key=std::to_string(v.id)+":"+std::to_string(std::lround(p.x))+":"+std::to_string(std::lround(p.y))+(leaves?":l":":p");
+                    if(!intent_keys_.insert(key).second) continue;
+                    intent_checks_.push_back({v.id,p.x,p.y,t_,leaves,uid_hex(j.prefab_uid),v.intent_why});
+                    (leaves?metrics_.intent_leaves_checked:metrics_.intent_passes_checked)++;
+                }
+        }
+    for(size_t i=0;i<intent_checks_.size();) {
+        const auto& k=intent_checks_[i];
+        const Vehicle* v=nullptr;
+        for(const auto& a:traffic_.vehicles) if(a.id==k.id) {v=&a;break;}
+        bool done=false,passed=false;
+        if(v) {
+            const auto b=traffic_.box(*v);
+            if(std::hypot(b.x-k.x,b.y-k.y)<=3) done=passed=true;
+        }
+        if(!v || t_-k.t0>60) done=true;
+        if(!done) {++i;continue;}
+        if(k.leaves && passed) {
+            ++metrics_.intent_leaves_passed;
+            if(metrics_.intent_wrong.size()<10) metrics_.intent_wrong.push_back({{"t",round_to(k.t0,.1)},{"vehicle",k.id},{"prefab",k.prefab},{"said","leaves"},{"why",k.why}});
+        }
+        if(!k.leaves && !passed) {
+            ++metrics_.intent_passes_left;
+            if(metrics_.intent_wrong.size()<10) metrics_.intent_wrong.push_back({{"t",round_to(k.t0,.1)},{"vehicle",k.id},{"prefab",k.prefab},{"said","passes"},{"why",k.why}});
+        }
+        intent_checks_.erase(intent_checks_.begin()+ptrdiff_t(i));
+    }
 }
 
 void CitySim::start_pose() {
@@ -417,6 +476,57 @@ bool CitySim::collides() const {
     return false;
 }
 
+// An AI vehicle's plan as the game's intent would give it (world.hpp's AiIntent, core 0.69.0's rules):
+// segment 0 is the road (the road lanes between two prefabs, joined) or the prefab part (a prefab's
+// junction lanes in a row) the vehicle's front is on, from its start; then its plan in such segments,
+// at most 8. A part's map uid is its prefab's, a road's the smallest of its lanes' items (both 0 without
+// intent_uid); its map nodes are its first lane's entry and its last lane's exit node (the dump's
+// map_index, -1 inside); its curves are its lanes' curve numbers. Slots: the dump's intersection records
+// on its junction lanes in path order, at most 8, without the ones it has passed: on lanes behind it, and
+// on its current lane those whose span (the radius before the record's point, docs/34) its front has
+// entered: the earliest the game may drop a slot (when it does is not measured), so the planner's exception
+// near the zone is what keeps it safe. Progress along segment 0 unknown (NaN), as core 0.69.0.
+planning::AiIntent CitySim::ai_intent(const Vehicle& v) const {
+    planning::AiIntent a;a.id=v.id;
+    const auto& lanes=graph_.lanes;
+    if(v.plan.empty()) return a;
+    const auto& now=lanes[size_t(v.plan[0])];
+    const auto same=[&lanes](const Lane& l,int next) {
+        const auto& n=lanes[size_t(next)];
+        return l.junction?n.junction && n.item==l.item:!n.junction;
+    };
+    std::vector<int> chain;
+    for(const int b:v.back) {if(!same(now,b)) break;chain.insert(chain.begin(),b);}
+    const size_t current=chain.size();
+    chain.insert(chain.end(),v.plan.begin(),v.plan.end());
+    for(size_t i=0;i<chain.size() && a.segments.size()<planning::AiIntent::max_segments;) {
+        const auto& first=lanes[size_t(chain[i])];
+        size_t j=i;
+        while(j+1<chain.size() && same(first,chain[j+1])) ++j;
+        planning::AiIntent::Segment s;
+        s.kind=first.junction?planning::AiIntent::prefab_part:planning::AiIntent::road_lane;
+        s.length=0;
+        uint64_t uid=first.item;
+        for(size_t k=i;k<=j;++k) {s.length+=lanes[size_t(chain[k])].length;uid=std::min(uid,lanes[size_t(chain[k])].item);}
+        if(first.junction) {
+            const auto& last=lanes[size_t(chain[j])];
+            s.item_uid=first.item;s.node_in=first.node_in;s.node_out=last.node_out;s.curve_first=first.rank;s.curve_last=last.rank;
+            for(size_t k=i;k<=j;++k) {
+                if(k<current) continue;                                   // lanes passed
+                const auto& lane=lanes[size_t(chain[k])];
+                for(const auto& r:lane.records) {
+                    if(k==current && r.s-r.radius<=v.s) continue;          // its front is in the slot's span
+                    if(a.slots.size()<planning::AiIntent::max_slots) a.slots.push_back({int(a.segments.size()),lane.rank});
+                }
+            }
+        } else s.item_uid=uid;
+        if(!cfg_.intent_uid) s.item_uid=0;
+        a.segments.push_back(s);
+        i=j+1;
+    }
+    return a;
+}
+
 // One planner tick (planner_node.cpp's timer body without ROS).
 void CitySim::plan_tick() {
     auto& P=*planner_;auto& c=P.c;auto& w=c.w;
@@ -430,6 +540,19 @@ void CitySim::plan_tick() {
     w.signal=P.lever;w.signal_by=P.lever?2:0;w.signal_cancelled=false;
     w.gap_front_m=ego_front;w.gap_rear_m=15;
     w.objects=objects_;w.parked.clear();w.traffic_age_s=0;w.blocked_m=NAN;
+    // The AI's intent (P1-17), as the core publishes it: the nearest intent_vehicles vehicles.
+    w.intents.clear();w.intents_known=false;
+    if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off) {
+        std::vector<std::pair<double,size_t>> order;
+        for(size_t i=0;i<traffic_.vehicles.size();++i) {
+            const auto b=traffic_.box(traffic_.vehicles[i]);
+            order.push_back({std::hypot(b.x-x_,b.y-y_),i});
+        }
+        const size_t n=std::min(order.size(),cfg_.intent_vehicles);
+        std::partial_sort(order.begin(),order.begin()+ptrdiff_t(n),order.end());
+        for(size_t k=0;k<n;++k) w.intents.push_back(ai_intent(traffic_.vehicles[order[k].second]));
+        w.intents_known=true;
+    }
     // The lane files once a second, as planner_node; parsed again only when one of them changed (the
     // same World as reading them anew).
     if(t_>=P.next_lanes) {
@@ -461,6 +584,11 @@ void CitySim::plan_tick() {
     c.begin();
     P.tree.tickOnce();
     c.end();
+    if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off && (c.yield_stop.junction || c.yield_other.junction)) {
+        ++metrics_.intent_junction_ticks;
+        if(c.yield_stop.stop!=c.yield_other.stop) ++metrics_.intent_differs_ticks;
+    }
+    check_intents();
     // The stop point drive_speed gets.
     if(auto stop=planning::stop_output(c)) {
         StopPointState::Stop m;
@@ -489,6 +617,12 @@ void CitySim::plan_tick() {
                                         {"stop_distance_m",std::isfinite(stop.distance_m)?round_to(stop.distance_m,.1):-1.0},{"speed_kmh",round_to(v_*3.6,.1)}}.dump()<<"\n";
     }
     P.last_decision=c.decision;
+    // The planner's debug record (planner_debug.hpp) on ticks with a junction watched (planner_debug option).
+    if(log_ && log_->planner_debug.is_open() && (c.yield_stop.junction || c.yield_other.junction)) {
+        auto record=planning::debug::planner_debug(c);
+        record["sim_t"]=round_to(t_,.01);
+        log_->planner_debug<<record.dump()<<"\n";
+    }
     metrics_.planner_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
 
@@ -814,13 +948,18 @@ void CitySim::finish() {
     for(const auto& c:traffic_.contact_list)
         contacts.push_back({{"t",round_to(c.t,.1)},{"ids",{c.a,c.b}},{"x",round_to(c.x,.1)},{"y",round_to(c.y,.1)},{"lanes",{c.lane_a,c.lane_b}},{"why",{c.why_a,c.why_b}}});
     m["ai_contact_list"]=contacts;
-    m["graph"]={{"lanes",graph_.lanes.size()},{"conflicts",graph_.conflicts.size()},{"dump_prefabs",graph_.dump_prefabs},{"geometric_conflicts",graph_.geometric_conflicts},
+    m["graph"]={{"lanes",graph_.lanes.size()},{"conflicts",graph_.conflicts.size()},{"dump_prefabs",graph_.dump_prefabs},{"geometric_conflicts",graph_.geometric_conflicts},{"completed_curves",graph_.completed_curves},
                 {"signals",graph_.signals.size()},{"recorded_signal_plans",signals_.recorded()}};
     m["cost_ms"]={{"provider",round_to(metrics_.provider_ms,.1)},{"planner",round_to(metrics_.planner_ms,.1)},{"traffic",round_to(metrics_.traffic_ms,.1)},{"acc_mpc",round_to(metrics_.acc_ms,.1)},
                     {"control_with_acc",round_to(metrics_.control_ms,.1)},{"ego_on_graph",round_to(metrics_.match_ms,.1)},{"logs",round_to(metrics_.log_ms,.1)}};
     m["counts"]={{"control_steps",metrics_.control_steps},{"planner_ticks",metrics_.planner_ticks},{"provider_calls",metrics_.provider_calls},{"lane_reloads",metrics_.lane_reloads},
                  {"planner_lane_loads",metrics_.planner_lane_loads}};
     m["provider_start_ms"]=round_to(metrics_.provider_start_ms,1);
+    m["yield_intent"]={{"mode",cfg_.yield_intent},{"match",cfg_.intent_match},{"uid",cfg_.intent_uid},{"vehicles",cfg_.intent_vehicles},
+                       {"junction_ticks",metrics_.intent_junction_ticks},{"differs_ticks",metrics_.intent_differs_ticks},
+                       {"leaves_checked",metrics_.intent_leaves_checked},{"leaves_passed",metrics_.intent_leaves_passed},
+                       {"passes_checked",metrics_.intent_passes_checked},{"passes_left",metrics_.intent_passes_left},
+                       {"unresolved",intent_checks_.size()},{"wrong",metrics_.intent_wrong}};
     m["stubbed_nodes"]=planner_->stubbed;
     m["seed"]=cfg_.seed;
     std::ofstream((std::filesystem::path(cfg_.out_dir)/"metrics.json").string(),std::ios::binary)<<m.dump(2)<<"\n";

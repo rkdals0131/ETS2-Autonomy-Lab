@@ -92,11 +92,26 @@
 //       follow_headway_s (1 s) * its speed behind the truck's rear (projected onto its line by the
 //       distance to the point, as a merging vehicle is seen by the one behind).
 //     1 m/s^2: the AI on the circle slowed at 0.8-1.2 m/s^2 when it stopped for the truck (21:22:45-53).
-//     The vehicle's way after the conflict point is not in the ground truth (no turn signal, no route):
-//     one on the circle before an exit is taken to come on to the point until it leaves the flow's line
-//     (2.5 m, 30 degrees), as before; in the fourth drive 8 of the 18 vehicles given way to at the
-//     roundabouts left by the exit before the truck's entry. A standing vehicle near the zone keeps the
-//     overlap rule (it may start now); an equal flow (first come) and crossings keep it too.
+//     Without the intent below a vehicle on the circle before an exit is taken to come on to the point
+//     until it leaves the flow's line (2.5 m, 30 degrees); in the fourth drive 8 of the 18 vehicles given
+//     way to at the roundabouts left by the exit before the truck's entry. A standing vehicle near the
+//     zone keeps the overlap rule (it may start now); an equal flow (first come) and crossings keep it too.
+//   The AI's exit intent (P1-17, YieldSettings::intent; the planner's yield_use_intent, default shadow):
+//     for each vehicle group timed, junction_intent.hpp's verdict from the game's plan for its front
+//     vehicle (passes the conflict / leaves the prefab before it / unknown). shadow: judged and put in the
+//     trace, the decision as without it (the planner node decides the other way too, behavior.hpp's
+//     yield_other, for the record). on: a vehicle that leaves is no one to give way to, unless its front
+//     is within the slot's span or near it: within radius_m + intent_keep_m (3 m) of the conflict point
+//     (the zone's start + r/2 + 3 m), or in the zone. The game's slot for a merge or a crossing spans the
+//     record's radius before the point (docs/34: +0x4C = max(0, position - radius), 48/48), and when it
+//     drops a passed slot was not measured: inside that span a missing slot may be one already passed. The
+//     front is the earliest any reference point of the vehicle can be there; 3 m: the ground truth and the
+//     flow line along the line (about 1 m) and one 10 Hz tick at 15 m/s (1.5 m). unknown: as without it.
+//     The hold (YieldDecision::intent_memo, from the previous decision): a vehicle once judged to pass a
+//     conflict stays so whatever a later verdict says; one judged to leave stays so through unknown verdicts
+//     for intent_hold_s (3 s) after its last definite one. In the city simulator (which drops a slot at the
+//     earliest moment, its span's start) a leaving vehicle's verdict turned unknown at the prefab's entry
+//     (no slot left on its part) and the truck, already going, stopped late for it (1.6 s, 2.1 m/s^2).
 // The decision, junctions in the order of their stop positions: the first with a conflict to give way
 // at is the stop, at its stop position. A new yield that needs more than decel_mps2 (2.5 m/s^2:
 // v^2 / (2 d), d the distance from the front bumper to the stop position less stop_margin_m, as
@@ -124,6 +139,7 @@
 // junction_conflict_stops, P1-8; P1-13: where the game's AI waits, its radius and 3 m before it, and the
 // front corners clear of the other lanes), else the prefab entry.
 #include "control/junction_speed.hpp"
+#include "planning/junction_intent.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
 #include <algorithm>
@@ -172,7 +188,26 @@ struct YieldSettings {
     // drive_speed's junction speed cap in the passing speed (the header's rule); off: the old model.
     bool junction_speed_cap=false;
     JunctionCapSettings junction_cap;
+    // The AI's exit intent (the header's rule, junction_intent.hpp): off (not looked at; the default here,
+    // the planner node's yield_use_intent defaults to shadow), shadow (judged and traced, the decision as
+    // off) or on (a vehicle that leaves before the conflict is no one to give way to, unless its front is
+    // within radius_m + intent_keep_m of the conflict point). intent_match: how the vehicle's part in the
+    // prefab is found; intent_position_tol_m: the position way's tolerance.
+    enum class Intent {Off,Shadow,On};
+    Intent intent=Intent::Off;
+    IntentMatch intent_match=IntentMatch::Auto;
+    double intent_keep_m=3,intent_position_tol_m=3;
+    // The hold (the header's rule): a vehicle judged to leave stays so through unknown verdicts for this
+    // long after its last definite one; one judged to pass stays so.
+    double intent_hold_s=3;
 };
+inline const char* intent_use_name(YieldSettings::Intent i) {return i==YieldSettings::Intent::On?"on":i==YieldSettings::Intent::Shadow?"shadow":"off";}
+inline std::optional<YieldSettings::Intent> intent_use_from(const std::string& s) {
+    if(s=="off") return YieldSettings::Intent::Off;
+    if(s=="shadow") return YieldSettings::Intent::Shadow;
+    if(s=="on") return YieldSettings::Intent::On;
+    return std::nullopt;
+}
 
 struct YieldDecision {
     bool stop=false;
@@ -187,6 +222,13 @@ struct YieldDecision {
     double ours_in=NAN,ours_out=NAN,theirs_in=NAN,theirs_out=NAN;
     double clear_since=NAN;         // a held yield whose overlap went: since when (World::t)
     bool traffic_unknown=false;     // the yield is for a flow whose traffic is unknown (stale)
+    // The vehicle's exit intent (junction_intent.hpp's intent_text, ", kept near the zone" when it leaves
+    // but is near the zone); "" with the intent off or not in the traffic.
+    std::string intent;
+    // The definite intents judged in this decision, per vehicle, prefab and flow curve (the header's hold
+    // rule; the next decision gets it back as previous): the verdict and, for leaves, since when it holds.
+    struct IntentMemo {uint64_t vehicle=0,prefab=0;int curve=-1;ExitIntent exit=ExitIntent::Unknown;double since=0;};
+    std::vector<IntentMemo> intent_memo;
 };
 
 // What junction_yield looked at in one decision, for the planner's debug record (planner_debug.hpp,
@@ -195,12 +237,20 @@ struct YieldDecision {
 // group of a flow it timed: the group's front vehicle, when it enters and leaves the zone (s from now,
 // NaN when not timed), its speed and the verdict. Only what the decision evaluated: a yield ends the
 // search (later junctions, conflicts and flows are not looked at), but every group of a flow it timed is.
+// With the intent looked at (YieldSettings::intent shadow or on, the traffic with intent arrays): each
+// timed vehicle's exit intent (junction_intent.hpp: the verdict, the way that gave it, why, each way's own
+// verdict) and whether it leaves but was kept as near the zone; intent "" otherwise.
 struct YieldTrace {
-    struct Vehicle {uint64_t id=0;double in=NAN,out=NAN,speed=0;std::string verdict;};
+    struct Vehicle {
+        uint64_t id=0;double in=NAN,out=NAN,speed=0;std::string verdict;
+        std::string intent,intent_by,intent_why,intent_uid,intent_position;bool intent_kept=false;
+        double front_m=NAN;   // judged: its front to the zone's start along the flow line (negative: in the zone)
+    };
     struct Flow {
         int priority=0;
         bool signal=false;uint64_t signal_prefab_uid=0;uint32_t signal_number=0;bool signal_known=false;uint32_t signal_state=0;
         std::string skip;std::vector<Vehicle> vehicles;
+        int curve=-1;   // the flow's record curve (ConflictFlow::curve), -1 unknown
     };
     struct ConflictTrace {double s=0;std::string kind;double radius_m=0;int own_priority=0;std::string skip;double ours_in=NAN,ours_out=NAN;std::vector<Flow> flows;};
     struct JunctionTrace {uint64_t prefab_uid=0;double stop_s=NAN,distance_m=NAN,cruise=NAN,v_curve=NAN;std::string result;std::vector<ConflictTrace> conflicts;};
@@ -384,8 +434,9 @@ inline std::vector<Box> boxes(const World& w) {
 }
 
 // A combination's interval at a conflict: the distance of its first box's front to the zone's start
-// and of its last box's rear end past the zone's end, and its speed.
-struct Group {double in=INFINITY,out=-INFINITY,speed=0;};
+// and of its last box's rear end past the zone's end, and its speed; that first box's centre along the
+// flow line (OnFlow::left) and its length (the exit intent's question).
+struct Group {double in=INFINITY,out=-INFINITY,speed=0,front_left=NAN,front_length=0;};
 
 // The line a flow's vehicles are matched on (P1-12 D): the approach of contract C3 with three changes.
 //   Short (under approach_full_m, 80 m: the provider stops at a road end or a prefab without curves): its
@@ -406,6 +457,10 @@ struct FlowLine {
     double extend_m=0;                            // straight past the last point
     double bridge_from=INFINITY,bridge_to=-INFINITY;   // the bridge's arc span, none when empty
     double bridge_lateral_m=0,bridge_heading_deg=0;     // added to the tolerances on it
+    // Arc length of the prefab's entry along points: the approach's last point less the flow's
+    // in_prefab_m (P1-17, the position way of junction_intent.hpp); NaN without in_prefab_m. Negative or
+    // before the first point: the whole line is in the prefab.
+    double entry_at=NAN;
 };
 inline double polyline_length(const std::vector<std::array<double,2>>& line) {
     double total=0;
@@ -424,6 +479,7 @@ inline FlowLine flow_line(const World& w,const YieldSettings& s,const Conflict& 
         if(d>1e-6) out.points.insert(out.points.begin(),{a[0]-(b[0]-a[0])/d*back,a[1]-(b[1]-a[1])/d*back});
     }
     double at=polyline_length(out.points);
+    if(std::isfinite(f.in_prefab_m)) out.entry_at=at-f.in_prefab_m;
     // The conflict point on the path.
     if(!w.lane || w.lane->points.size()<2) {out.conflict_at=at;return out;}
     const auto& lane=*w.lane;
@@ -538,17 +594,54 @@ inline bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_
     return false;
 }
 
+// The record curves of a conflict's other flows for the exit intent: empty when the asking flow's own
+// curve is not in the lane file (its intent is then unknown).
+inline std::vector<int> intent_curves(const Conflict& c,const ConflictFlow& f) {
+    std::vector<int> out;
+    if(f.curve<0) return out;
+    for(const auto& o:c.others) if(o.curve>=0 && std::find(out.begin(),out.end(),o.curve)==out.end()) out.push_back(o.curve);
+    return out;
+}
+
 // The first vehicle of a flow whose interval overlaps the truck's (ours_in, ours_out) with the margin;
 // equal: the flow's priority is the truck's (first come). merge: the truck going now at a merge into a
 // flow above it (the header's merge rule; none: the overlap rule alone). Writes the intervals into d.
 // With a trace, every group is timed and put in it with its verdict (the answer and d stay the first
-// overlap's).
+// overlap's). With the intent looked at (s.intent shadow or on and w.intents_known) each group's front
+// vehicle is judged (the header's intent rule); on: one that leaves is passed over.
+// The intents of the previous decision and the ones judged now (the header's hold rule).
+struct IntentMemory {
+    const std::vector<YieldDecision::IntentMemo>* previous=nullptr;
+    std::vector<YieldDecision::IntentMemo> now;
+    const YieldDecision::IntentMemo* find(uint64_t vehicle,uint64_t prefab,int curve) const {
+        if(previous) for(const auto& m:*previous) if(m.vehicle==vehicle && m.prefab==prefab && m.curve==curve) return &m;
+        return nullptr;
+    }
+};
+// The hold on a verdict: one judged to pass before stays so (the vehicle is coming whatever a later
+// verdict says); one judged to leave stays so through unknown verdicts for intent_hold_s after its last
+// definite one. Records the definite verdict in memory.
+inline void hold_intent(const World& w,const YieldSettings& s,uint64_t id,uint64_t prefab,int curve,IntentVerdict& v,IntentMemory& memory) {
+    const auto* p=memory.find(id,prefab,curve);
+    double since=w.t;
+    if(p && p->exit==ExitIntent::Passes && v.exit!=ExitIntent::Passes) {
+        v.why="held: it was judged to pass (now "+std::string(exit_intent_name(v.exit))+": "+v.why+")";v.exit=ExitIntent::Passes;v.by="held";
+    } else if(p && p->exit==ExitIntent::Leaves && v.exit==ExitIntent::Unknown && w.t-p->since<=s.intent_hold_s) {
+        char text[64];std::snprintf(text,sizeof text,"held %.1f s: it was judged to leave (now unknown: ",w.t-p->since);
+        v.why=text+v.why+")";v.exit=ExitIntent::Leaves;v.by="held";since=p->since;
+    } else if(p && p->exit==v.exit) since=p->since;
+    if(v.exit==ExitIntent::Leaves && v.by!="held") since=w.t;
+    if(v.exit!=ExitIntent::Unknown) memory.now.push_back({id,prefab,curve,v.exit,since});
+}
+
 inline bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f,bool equal,
                           const std::vector<Box>& traffic,double ours_in,double ours_out,YieldDecision& d,YieldTrace::Flow* trace=nullptr,
-                          const MergeMotion* merge=nullptr) {
+                          const MergeMotion* merge=nullptr,IntentMemory* memory=nullptr) {
     const double r=c.radius_m,zone_start=c.s-r/2;
     const bool light_known=f.signal && f.signal_known && w.semaphores_age_s<=s.stale_s;
     const auto line=flow_line(w,s,c,f);
+    const bool intent=s.intent!=YieldSettings::Intent::Off && w.intents_known;
+    const auto curves=intent?intent_curves(c,f):std::vector<int>{};
     std::unordered_map<uint64_t,Group> groups;
     for(const auto& b:traffic) {
         const auto& o=*b.o;
@@ -561,16 +654,33 @@ inline bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& 
         // In its lane past the conflict point, going its way: ahead of the truck (its lead, the ACC's).
         if(b.lane_along && w.lane && b.lane_d<=w.lane->width/2 && b.lane_s>=c.s) continue;
         auto& g=groups[b.front];
-        g.in=std::min(g.in,p.left-r/2-o.length/2);
+        if(const double in=p.left-r/2-o.length/2;in<g.in) {g.in=in;g.front_left=p.left;g.front_length=o.length;}
         g.out=std::max(g.out,p.left+r/2+o.length/2+b.behind);
         g.speed=b.speed;
     }
     bool found=false;
     for(const auto& [id,g]:groups) {
+        IntentVerdict iv;bool kept=false,judged=false;
         const auto note=[&,id=id,speed=g.speed](double in,double out,const char* verdict) {
-            if(trace) trace->vehicles.push_back({id,in,out,speed,verdict});
+            if(!trace) return;
+            YieldTrace::Vehicle v{id,in,out,speed,verdict};
+            if(judged) {
+                v.intent=exit_intent_name(iv.exit);v.intent_by=iv.by;v.intent_why=iv.why;
+                v.intent_uid=exit_intent_name(iv.uid);v.intent_position=exit_intent_name(iv.position);v.intent_kept=kept;v.front_m=g.in;
+            }
+            trace->vehicles.push_back(std::move(v));
         };
         if(g.out<=0) {note(NAN,NAN,"out of the zone");continue;}  // out of the zone already
+        // The exit intent of its front vehicle (the header's intent rule).
+        if(intent) {
+            IntentQuery q;q.prefab=c.prefab_uid;q.curves=curves;q.length_m=g.front_length;
+            if(std::isfinite(line.entry_at) && std::isfinite(g.front_left)) q.to_entry_m=line.entry_at-(line.conflict_at-g.front_left);
+            iv=exit_intent(intent_of(w,id),q,s.intent_match,s.intent_position_tol_m);judged=true;
+            if(memory) hold_intent(w,s,id,c.prefab_uid,f.curve,iv,*memory);
+            kept=iv.exit==ExitIntent::Leaves && g.in<=r/2+s.intent_keep_m;   // its front within r + keep_m of the point
+            if(iv.exit==ExitIntent::Leaves && !kept && s.intent==YieldSettings::Intent::On) {note(NAN,NAN,"leaves before the conflict (intent)");continue;}
+        }
+        const auto intent_note=[&] {return judged?intent_text(iv)+(kept?", kept near the zone":""):std::string();};
         double in,out;
         if(g.speed<s.stopped_mps) {
             if(equal || g.in>s.waiting_m || (f.signal && !light_known)) {note(NAN,NAN,"waiting");continue;}   // waiting
@@ -588,7 +698,7 @@ inline bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& 
                 if(can_follow(s,*merge,g.in+r/2,g.speed)) {note(in,out,"follows the truck");continue;}
             }
             note(in,out,found?"overlaps":"overlaps, given way to");
-            if(!found) {d.vehicle=id;d.ours_in=ours_in;d.ours_out=ours_out;d.theirs_in=in;d.theirs_out=out;found=true;}
+            if(!found) {d.vehicle=id;d.ours_in=ours_in;d.ours_out=ours_out;d.theirs_in=in;d.theirs_out=out;d.intent=intent_note();found=true;}
             if(!trace) return true;
             continue;
         }
@@ -630,9 +740,19 @@ inline bool on_ramp_merge(const LanePath& lane,const Junction& j,const Conflict&
     return c.kind=="merge" && std::abs(j.turn_deg)<s.merge_straight_deg && (!j.blinkers.empty() || c.radius_m>=s.merge_long_m) &&
            winding_deg(lane,j)<s.merge_winding_deg;
 }
+// The decision (junction_yield below) with the intents judged going to memory.
+inline YieldDecision decide(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace,IntentMemory* memory);
 } // namespace yield_detail
 
+// The decision (the header's rules), with this decision's intents in intent_memo for the next one.
 inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace=nullptr) {
+    yield_detail::IntentMemory memory;memory.previous=&previous.intent_memo;
+    auto d=yield_detail::decide(w,s,previous,trace,s.intent!=YieldSettings::Intent::Off?&memory:nullptr);
+    d.intent_memo=std::move(memory.now);
+    return d;
+}
+
+inline YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace,IntentMemory* memory) {
     YieldDecision out;
     if(!w.lane || w.lane->points.size()<2 || w.conflicts.empty()) return out;
     const auto& lane=*w.lane;
@@ -688,7 +808,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
             for(const auto& f:c.others) {
                 YieldTrace::Flow* ft=nullptr;
                 if(ct) {
-                    ct->flows.push_back({f.priority,f.signal,f.signal_prefab_uid,f.signal_number,f.signal_known,f.signal_state,"",{}});
+                    ct->flows.push_back({f.priority,f.signal,f.signal_prefab_uid,f.signal_number,f.signal_known,f.signal_state,"",{},f.curve});
                     ft=&ct->flows.back();
                 }
                 if(f.priority<c.own_priority) {if(ft) ft->skip="lower priority";continue;}
@@ -699,7 +819,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
                 if(!traffic_read) {traffic=yield_detail::boxes(w);traffic_read=true;}
                 // A give way sign: an equal flow has priority over the truck (the header's rule).
                 const bool equal=f.priority==c.own_priority,first_come=equal && !j->give_way_sign;
-                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,d,ft,merge?&*merge:nullptr)) {
+                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,d,ft,merge?&*merge:nullptr,memory)) {
                     d.reason=first_come?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
                              equal?"a vehicle with equal priority "+std::to_string(f.priority)+" (give way sign)":
                              "a vehicle with priority "+std::to_string(f.priority)+" over our "+std::to_string(c.own_priority);
@@ -714,7 +834,7 @@ inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const 
             if(!held) {
                 const double decel=stop_decel_mps2(v,d.distance_m,s.stop_margin_m);
                 if(decel>s.decel_mps2) {
-                    d.reason="too close to stop";d.vehicle=0;d.ours_in=d.ours_out=d.theirs_in=d.theirs_out=NAN;d.traffic_unknown=false;
+                    d.reason="too close to stop";d.vehicle=0;d.ours_in=d.ours_out=d.theirs_in=d.theirs_out=NAN;d.traffic_unknown=false;d.intent.clear();
                     result("go: too close to stop");
                     if(!first) first=d;
                     continue;

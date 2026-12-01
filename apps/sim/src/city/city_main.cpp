@@ -4,6 +4,8 @@
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
 //            [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
 //            [--no-samples] [--no-goal] [--ai-speed 50] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it, the P3-3a workaround)]
+//            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield, P1-17)] [--intent-match auto|uid|position] [--intent-no-uid]
+//            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl
 // and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -32,7 +34,7 @@ int main(int argc,char** argv) {
         for(int i=1;i<argc;++i) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
-            static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps"};
+            static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
             opt[a]=argv[++i];
@@ -67,6 +69,8 @@ int main(int argc,char** argv) {
         cfg.traffic_params.speed_limit_kmh=std::stod(get("--ai-speed","50"));
         cfg.log_radius_m=std::stod(get("--log-radius","160"));
         cfg.virtual_lead_range_m=std::stod(get("--virtual-lead-range","0"));
+        cfg.yield_intent=get("--yield-intent","off");cfg.intent_match=get("--intent-match","auto");cfg.intent_uid=!opt.count("--intent-no-uid");
+        cfg.planner_debug=opt.count("--planner-debug")>0;cfg.complete_prefabs=opt.count("--complete-prefabs")>0;
         // The provider runs as a child process: absolute paths.
         for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
             if(!path->empty()) *path=std::filesystem::absolute(*path).string();

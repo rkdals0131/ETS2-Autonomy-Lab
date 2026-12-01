@@ -289,6 +289,40 @@ P1-12에서 고친 것(`control/acc_leads.hpp`의 머리말과 docs의 P1-12 기
 - planner 입력: 교통 GT가 늘 새것(0.5 s 오래됨 없음), 신호 목록 64개 제한 없음, 지금 제한속도는 SDK가 아니라 차로 파일의 `speed_limit` event로 정함.
 - 운전자: HOLD에 1 s 넘게 있고 기다릴 것(가까운 정지선, 서 있는 가까운 앞차)이 없는 상태가 1 s(반응 시간) 이어졌는데 `drive_speed`가 재출발 입력을 주지 않았으면 가속 페달을 누른 것으로 봄(`driver_taps`). P1-12 전에는 반응 시간이 없어 `drive_speed`의 재출발과 같은 프레임에 누름이 세어졌습니다.
 
+## AI 출구 의도 (P1-17, 2026-12-02)
+
+planner의 교차로 양보가 AI의 앞길(`TrafficState` 0.8.0의 `path_*`·`slot_*`, core 0.69.0)을 쓰는 규칙(`planning/junction_intent.hpp`, `junction_yield.hpp` 머리말)을 시뮬레이터에서 돌립니다.
+
+- **AI의 의도(`CitySim::ai_intent`)**: core처럼 자차에서 가까운 AI 48대에 줍니다. 구간 0은 차 앞범퍼가 있는 도로(두 prefab 사이의 도로 차로를 이은 것) 또는 prefab 부분(한 prefab의 교차로 차로를 이은 것)이고 그 시작부터 셉니다. 그 뒤로 계획을 같은 식으로 최대 8구간 냅니다. prefab 부분에는 prefab uid, 덤프의 `map_index`로 들어오고 나가는 node(안이면 −1), 곡선 첫·끝 번호가 들어갑니다. 교차 칸은 덤프의 교차 레코드(모든 종류) 가운데 지나지 않은 것을 경로 순서로 최대 8개 냅니다. 지금 차로에서는 앞범퍼가 칸의 구간(레코드 점 앞 반경)에 들어서면 그 칸을 뺍니다. 게임이 칸을 언제 빼는지는 재지 않았으므로 가장 이른 쪽을 고른 것입니다. 그래서 planner의 "구역 가까이면 빼지 않음" 예외를 시험할 수 있습니다. 구간 0의 진행 거리는 core 0.69.0처럼 모름(NaN)입니다.
+- **이 의도는 정확합니다**(차가 그 계획대로 갑니다). 그래서 `on`의 결과는 게임 의도로 얻을 수 있는 것의 **상한**입니다.
+- 의도 판정 자체 점검(`metrics.json`의 `yield_intent`): planner 추적에서 "지난다"와 "나간다"(구역 가까이라 남긴 것은 뺌)로 판정된 차를 차와 충돌 지점마다 한 번씩 지켜봅니다. 상자 중심이 그 지점 3 m 안에 오면 지난 것이고, 사라지거나 60 s가 지나면 지나지 않은 것입니다. `leaves_passed`(나간다고 했는데 지남)와 `passes_left`(지난다고 했는데 안 옴)를 세고, 틀린 것 10개까지 `wrong`에 남깁니다.
+
+| `sim_city` 옵션 | 기본값 | 뜻 |
+|---|---|---|
+| `--yield-intent` | `off` | planner의 `yield_use_intent`(`off`/`shadow`/`on`). 런처의 planner는 기본이 `shadow` |
+| `--intent-match` | `auto` | prefab 부분을 찾는 법(`auto`/`uid`/`position`) |
+| `--intent-no-uid` | 꺼짐 | 의도의 지도 uid를 0으로(위치 방식만 쓰게) |
+| `--planner-debug` | 꺼짐 | 교차로를 보는 틱마다 planner debug 기록(`planner_debug.hpp`)을 `planner_debug.jsonl`에 |
+| `--complete-prefabs` | 꺼짐 | 덤프에서 띠가 뺀 prefab 곡선(회전교차로에서 띠 밖 도로로 나가는 출구 등)을 교차로 차로로 더함. 다음 곡선이 없으면 출구(차가 사라짐) |
+
+### 돌려 본 결과 (2026-12-02, `out/p117`(off), `out/p117f`(off), `out/p117h`(on, 유지 규칙 포함))
+
+넷째 주행 21:21:30 지점부터 2 km(`maps/drive4-rb.*`), 시드 1–12, 600 s. **시뮬레이터 AI의 의도는 정확하므로 아래 on의 이득은 상한입니다.**
+
+| 세트 | off | on |
+|---|---|---|
+| `rb`(P1-13 띠, 기본 교통) 12 | 도착 11, 충돌 1, 평균 220.1 s, 양보 정지 0 | 같음(끝·시각 12개 모두 같음), 판단이 다른 틱 0 / 13,426 |
+| `rbd`(P1-13 띠, 밀도 20/km, 생성 ×2) 12 | 도착 8, 충돌 4, 평균 289.5 s, 양보 정지 0 | 같음, 다른 틱 0 / 20,342 |
+| `cr`(`--complete-prefabs`, 기본 교통) 12 | 도착 12, 평균 216.5 s | 도착 12, 평균 215.6 s(시드 8: 224.1 → 213.9 s), 다른 틱 28 / 13,469 |
+| `cdh`(`--complete-prefabs`, 밀도 20, 경로 ×2, 곁가지 ×6) 12 | 도착 8, 충돌 4, 양보 정지 1(5.2 s), 평균 234.8 s | 도착 7, 충돌 5, 양보 정지 0(시드 8: 264.4 → 254.5 s, 시드 11: 219.3 → 216.6 s), 다른 틱 231 / 13,000 |
+| `cdh` on을 uid 없이(위치 방식만) | — | `cdh` on과 끝·시각이 모두 같음 |
+
+- **P1-13 띠에서는 차이가 없습니다.** C1 띠에는 트럭 진입 지점 앞에서 원을 떠나 띠 밖 도로로 가는 출구 곡선이 없습니다(예: `2f99e8188a475262`의 곡선 9 다음은 13뿐이고, 덤프에는 출구 12도 있음). 그래서 AI가 우리 지점 전에 나갈 수 없고, 이 planner(P1-13)는 이 띠에서 양보로 서지도 않았습니다. 출구를 더한 `--complete-prefabs`로 비교했습니다. `rbd`는 P1-13 보고의 dense 세트와 시작 AI 수(55)는 같지만 시드 1 결과가 달라 옵션이 같은지 확인하지 못했습니다.
+- `cdh`의 충돌: 넷은 off와 같은 시드·같은 시각이고, 늘 T자 `2f99e8184fc7538c`에서 우선권이 낮은 AI(곡선 15)가 우선인 트럭 앞으로 들어온 것입니다(트럭 "go (our priority)", P1-13 보고와 같은 종류). on에서 새로 생긴 하나(시드 1, 179.6 s)도 같은 종류입니다(T자 `2f99e81857875150` 곡선 15). on이 앞 회전교차로(129.5 s, off는 잠깐 양보)를 먼저 지나는 바람에 다른 시각에 그 T자에 닿았습니다. 의도 판정은 틀리지 않았습니다(아래 점검). 교착은 두 모드 모두 0입니다.
+- 의도 판정 자체 점검(on 다섯 세트 합, uid 없는 `cdh` 포함): "나간다"(구역 가까이라 남긴 것 제외) 82건 중 지점을 지난 것 0, "지난다" 116건 중 오지 않은 것 0.
+- 칸을 가장 이르게 빼는 이 시뮬레이터에서는, 지나가는 차가 칸 구간 안에서 "나간다"로 잘못 판정됩니다(`rbd` 섀도 debug 기록). 그런 차는 모두 앞범퍼가 구역 시작에서 4.2 m 안이었고, 예외 범위(r/2 + 3 m, 반경 8.2 m에서 7.1 m)가 남겼습니다.
+- **유지 규칙**(`junction_yield.hpp` 머리말): 처음 배치(`out/p117f`, 유지 규칙 없음)의 `cdh` 시드 8에서는 "나간다"던 차의 판정이 prefab 입구에서 "모른다"로 바뀌었습니다(그 부분에 남은 칸이 없음). 이미 가던 트럭이 정지선 8.7 m 앞에서 양보해 2.1 m/s²로 섰습니다(ACC 비상 진입 1). 유지 규칙을 넣은 뒤(`out/p117h`) 그 시드에서는 늦은 양보와 비상 진입이 없습니다.
+
 ## 파일 (실제 지도 시뮬레이터)
 
 | 파일 | 내용 |
@@ -299,5 +333,5 @@ P1-12에서 고친 것(`control/acc_leads.hpp`의 머리말과 docs의 P1-12 기
 | `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일 |
 | `src/city/city_sim.*` | 자차, planner, drive_speed 사슬, 지표, 기록, 표본 |
 | `src/city/city_main.cpp` | `sim_city` 명령 |
-| `tests/city_test.cpp` | 합성 교차로 시험 8개: `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic` |
+| `tests/city_test.cpp` | 합성 교차로 시험 11개: `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs` |
 | `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv`의 mcap·matplotlib) |

@@ -66,6 +66,10 @@ struct Context {
     YieldSettings yield_settings;
     YieldDecision yield_stop;
     bool yields=false;
+    // With the AI's exit intent looked at (yield_settings.intent shadow or on, junction_yield.hpp): the
+    // decision the other way, every tick with its own hold (shadow: with the intent, on: without it), for
+    // the record ("would the truck have gone"). Empty with the intent off.
+    YieldDecision yield_other;
     // With trace (the planner's debug record, planner_debug.hpp): what this tick's yield decision looked
     // at (junction_yield.hpp's YieldTrace), cleared by begin(). Off: nothing is gathered.
     bool trace=false;
@@ -346,9 +350,16 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         c.stop_sign=stop_sign(c.w,c.stop_sign_settings,c.stop_sign);
         return NodeStatus::SUCCESS;
     });
-    // Giving way at the junctions ahead (junction_yield.hpp), every tick, the same way.
+    // Giving way at the junctions ahead (junction_yield.hpp), every tick, the same way; with the AI's exit
+    // intent looked at, also the decision the other way (Context::yield_other).
     f.registerSimpleAction("JunctionYield",[&c](BT::TreeNode&) {
         c.yield_stop=junction_yield(c.w,c.yield_settings,c.yield_stop,c.trace?&c.yield_trace:nullptr);
+        if(c.yield_settings.intent==YieldSettings::Intent::Off) c.yield_other={};
+        else {
+            auto other=c.yield_settings;
+            other.intent=other.intent==YieldSettings::Intent::On?YieldSettings::Intent::Off:YieldSettings::Intent::On;
+            c.yield_other=junction_yield(c.w,other,c.yield_other);
+        }
         return NodeStatus::SUCCESS;
     });
     // No stop the planner acts on (the one in force: the nearest of the enabled kinds) within

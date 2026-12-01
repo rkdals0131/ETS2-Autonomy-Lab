@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -270,13 +271,139 @@ void CityEgoYieldsToCrossTraffic() {
     CHECK(t.forced_goes==0);
     std::printf("ego min speed before the crossing %.2f m/s\n",min_v);
 }
+
+// The AI's exit intent (P1-17): the crossing with a dump and a right turn off the south-north road before
+// the crossing (curve 3 from the south node to an east road at y = -5, r:f). Nodes: 0 west, 1 east, 2
+// south, 3 north, 4 the turn's exit. Records: the crossing of curves 0 and 1 at the origin (radius 6), the
+// split of curves 1 and 3 at the south node (radius 5). The south-north flow (12) is above the ego's (6).
+std::string turn_crossing() {
+    auto doc=json::parse(crossing(false,false));
+    json pts=json::array();
+    for(int k=0;k<=12;++k) {const double a=std::numbers::pi*k/24;pts.push_back({5-5*std::cos(a),-10+5*std::sin(a),0.0});}   // a quarter circle, radius 5
+    for(auto& l:doc["lanes"]) if(l["id"]=="r:c:f:0") l["next"].push_back("j:abc:3");
+    doc["lanes"].push_back(lane("j:abc:3","junction",prefab,3,false,pts,{"r:f:f:0"},{"r:c:f:0"}));
+    doc["lanes"].push_back(lane("r:f:f:0","road","f1",0,false,line(5,-5,300,-5),{},{"j:abc:3"}));
+    doc["exits"].push_back("r:f:f:0");
+    return doc.dump();
+}
+std::string turn_dump() {
+    json nodes=json::array();
+    for(int k=0;k<5;++k) nodes.push_back({{"node",k},{"map_index",k}});
+    const json curves=json::array({{{"curve",0},{"priority_modifier",6},{"from_node",0},{"to_node",1}},{{"curve",1},{"priority_modifier",12},{"from_node",2},{"to_node",3}},
+                                   {{"curve",3},{"priority_modifier",12},{"from_node",2},{"to_node",4}}});
+    const json records=json::array({{{"curve",0},{"radius",6.0},{"flags","0x00000020"},{"at_if_parameter",{0.0,0.0}}},{{"curve",1},{"radius",6.0},{"flags","0x00000000"},{"at_if_parameter",{0.0,0.0}}},
+                                    {{"curve",1},{"radius",5.0},{"flags","0x00010020"},{"at_if_parameter",{0.0,-10.0}}},{{"curve",3},{"radius",5.0},{"flags","0x00000000"},{"at_if_parameter",{0.0,-10.0}}}});
+    return json{{"prefabs",json::array({{{"uid",prefab},{"nodes",nodes},{"curves",curves},{"intersections",records}}})}}.dump();
+}
+json turn_events() {
+    json approach=json::array();
+    for(double y=-80;y<=1e-9;y+=3) approach.push_back({0.0,y});
+    approach.push_back({0.0,0.0});
+    return json::array({
+        {{"type","junction"},{"s",290.0},{"s_end",310.0},{"prefab",prefab},{"turn_deg",0},{"priority",6},{"stop_line_s",nullptr},{"blinkers",json::array()}},
+        {{"type","conflict"},{"s",300.0},{"prefab",prefab},{"kind","cross"},{"radius_m",6.0},{"own_priority",6},
+         {"others",json::array({{{"priority",12},{"curve",1},{"signal",nullptr},{"approach",approach},{"approach_m",80},{"in_prefab_m",10}}})}}});
+}
+
+void CityAiIntent() {
+    const auto dir=folder("intent");
+    write(dir/"dump.json",turn_dump());
+    auto cfg=ego_config(dir,turn_crossing(),turn_events());
+    cfg.junction_dump=(dir/"dump.json").string();cfg.out_dir=(dir/"out").string();
+    city::CitySim sim(cfg);
+    sim.reset();
+    const auto& g=sim.graph();
+    const int c=g.find("r:c:f:0"),through=g.find("j:abc:1"),turn=g.find("j:abc:3");
+    CHECK(g.lanes[size_t(turn)].node_in==2 && g.lanes[size_t(turn)].node_out==4 && g.lanes[size_t(turn)].records.size()==1);
+    CHECK(g.lanes[size_t(through)].records.size()==2);
+    // On the road before the prefab, through it: the split and the crossing on curve 1, it passes.
+    auto v=car(1,c,200,10);v.plan={c,through,g.find("r:d:f:0")};
+    auto a=sim.ai_intent(v);
+    CHECK(a.segments.size()==3 && a.segments[0].kind==planning::AiIntent::road_lane && a.segments[1].kind==planning::AiIntent::prefab_part);
+    CHECK(a.segments[1].item_uid==city::parse_uid(prefab) && a.segments[1].node_in==2 && a.segments[1].node_out==3);
+    CHECK(a.slots.size()==2 && a.slots[0].segment==1 && a.slots[0].curve==1);
+    planning::IntentQuery q;q.prefab=city::parse_uid(prefab);q.curves={1};q.length_m=4.5;
+    CHECK(planning::exit_intent(&a,q).exit==planning::ExitIntent::Passes);
+    // Turning off: only the split on curve 3, out at node 4: it leaves before the crossing.
+    v.plan={c,turn,g.find("r:f:f:0")};
+    a=sim.ai_intent(v);
+    CHECK(a.slots.size()==1 && a.slots[0].curve==3 && a.segments[1].node_out==4);
+    CHECK(planning::exit_intent(&a,q).exit==planning::ExitIntent::Leaves);
+    // In the prefab on curve 1 with its front 7 m in (past the crossing slot's start, 10 - 6): its slots
+    // there are gone (the earliest the game may drop them), segment 0 starts at the part's start.
+    v=car(1,through,7,5);v.back={c};v.plan={through,g.find("r:d:f:0")};
+    a=sim.ai_intent(v);
+    CHECK(a.segments.size()==2 && a.segments[0].kind==planning::AiIntent::prefab_part && a.slots.empty());
+    // Without the uid (intent_uid false) the parts carry 0.
+    cfg.intent_uid=false;
+    city::CitySim plain(cfg);plain.reset();
+    v=car(1,c,200,10);v.plan={c,turn,g.find("r:f:f:0")};
+    CHECK(plain.ai_intent(v).segments[1].item_uid==0 && plain.ai_intent(v).segments[0].item_uid==0);
+}
+
+// Graph::load's complete_prefabs: the strip without the turn (crossing()), the dump with it (curve 3, its
+// points) and curve 1 leading to it: the turn becomes a junction lane linked after curve 1, an exit.
+void CityCompletePrefabs() {
+    auto dump=json::parse(turn_dump());
+    auto& curves=dump["prefabs"][0]["curves"];
+    json pts=json::array();
+    for(int k=0;k<=12;++k) {const double a=std::numbers::pi*k/24;pts.push_back({5-5*std::cos(a),-10+5*std::sin(a)});}
+    for(auto& c:curves) {
+        if(c["curve"]==1) c["next"]=json::array({3});
+        if(c["curve"]==3) c["points"]=pts;
+    }
+    const auto plain=city::Graph::from_json(crossing(false,false),dump.dump());
+    CHECK(plain.find("j:abc:3")<0 && plain.completed_curves==0);
+    const auto g=city::Graph::from_json(crossing(false,false),dump.dump(),true);
+    const int turn=g.find("j:abc:3"),through=g.find("j:abc:1");
+    CHECK(turn>=0 && g.completed_curves==1);
+    if(turn<0) return;
+    const auto& l=g.lanes[size_t(turn)];
+    CHECK(l.junction && l.item==city::parse_uid(prefab) && l.rank==3 && l.node_in==2 && l.node_out==4);
+    CHECK_NEAR(l.length,5*std::numbers::pi/2,.05);
+    CHECK(l.records.size()==1 && l.priority==12);
+    CHECK(std::find(g.lanes[size_t(through)].next.begin(),g.lanes[size_t(through)].next.end(),turn)!=g.lanes[size_t(through)].next.end());
+    CHECK(l.prev.size()==1 && l.prev[0]==through && l.next.empty());
+    CHECK(std::find(g.exits.begin(),g.exits.end(),turn)!=g.exits.end());
+}
+
+// Closed loop: the car on the south-north road (12) timed to meet the ego but turning off before the
+// crossing. Without the intent the ego gives way; with it the ego goes on, and nothing hits.
+void CityEgoGoesWhenTheCarTurnsOff() {
+    double yield_s[2]{},crossed[2]{-1,-1};int collisions[2]{};
+    for(int on=0;on<2;++on) {
+        const auto dir=folder(on?"turn_on":"turn_off");
+        write(dir/"dump.json",turn_dump());
+        auto cfg=ego_config(dir,turn_crossing(),turn_events());
+        cfg.junction_dump=(dir/"dump.json").string();cfg.out_dir=(dir/"out").string();cfg.start_x=-250;
+        cfg.yield_intent=on?"on":"off";
+        city::CitySim sim(cfg);
+        sim.reset();
+        auto& t=sim.traffic();
+        const auto& g=sim.graph();
+        auto v=car(1,g.find("r:c:f:0"),35,13.5);v.plan={g.find("r:c:f:0"),g.find("j:abc:3"),g.find("r:f:f:0")};
+        t.vehicles.push_back(v);
+        for(int i=0;i<60*50 && sim.step();++i) {
+            if(sim.stop_reason()==4) yield_s[on]+=.02;
+            if(crossed[on]<0 && sim.ego().x+5.2>0) crossed[on]=sim.time();
+        }
+        sim.finish();
+        collisions[on]=sim.metrics().collisions;
+    }
+    CHECK(yield_s[0]>1);                 // off: it gives way to a car that never comes
+    CHECK(yield_s[1]==0);                // on: no yield at all
+    CHECK(collisions[0]==0 && collisions[1]==0);
+    CHECK(crossed[1]>0 && (crossed[0]<0 || crossed[1]<crossed[0]));
+    std::printf("yield %.1f s off, %.1f s on; front at the crossing at %.1f s off, %.1f s on\n",yield_s[0],yield_s[1],crossed[0],crossed[1]);
+}
 } // namespace
 
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
         {"CityGraphLinks",CityGraphLinks},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
-        {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic}};
+        {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
+        {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

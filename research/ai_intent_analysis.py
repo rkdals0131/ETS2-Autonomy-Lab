@@ -45,6 +45,24 @@ Two checks of the AI intent (docs/34, core 0.69.0) against the provider's map:
     becomes the vehicle's segment 0, map-free) and, with --map, the vehicle's positions (it passes
     within 6 m of that node's map position before any other node of the prefab). Without --map it
     also prints the prefab uids and the provider command for the map dump.
+
+The planner's own verdicts (P1-17, planning/junction_intent.hpp, yield_use_intent shadow or on) against
+what the vehicles then did:
+
+  py -3 research/ai_intent_analysis.py --check-yield-intent <bag directory or .mcap> [--out PATH]
+        [--pass-m 3] [--leave-m 5] [--horizon-s 60]
+    /ets2/planning/debug (each vehicle the junction yield timed, with its intent: passes / leaves /
+    unknown, the way that gave it, each way's own verdict, kept near the zone), /ets2/map/lane_file/main
+    (the conflict event's flow line: others[].approach, matched by prefab, s and curve) and
+    /ets2/ground_truth/traffic (where the vehicle went). Per vehicle and conflict (one key per vehicle,
+    prefab, flow curve and conflict point), from the first tick it was judged: passed (its centre came
+    within --pass-m of the flow line's last point, the record point, within --horizon-s), left (it went
+    more than --leave-m off the flow line while still more than --pass-m before that point along it, and
+    did not come back to the point), unknown (neither, or its track ended). Counts per verdict said at
+    any tick (the combined one, uid's, position's, and the leaves the on mode would have dropped: not
+    kept), the wrong ones (said leaves, passed: the dangerous kind; said passes, left), the vehicles given
+    way to that were judged to leave, and the yield the other way (yield_intent: ticks and seconds where
+    it differs). Needs the mcap readers (apps/learn/.venv, or pixi's python with mcap and mcap-ros2-support).
 """
 import argparse
 import json
@@ -740,6 +758,178 @@ def exit_nodes(junctions):
     return out
 
 
+# ---- the planner's yield intent against the vehicles' tracks (P1-17) -----------------------------------
+def flow_outcome(approach, track, pass_m=3.0, leave_m=5.0):
+    """What a vehicle did against a flow line (the conflict event's approach, towards its last point, the
+    record point): ("passed", t) when its centre came within pass_m of the last point; ("left", t) when it
+    went more than leave_m off the line while more than pass_m before that point along it, and did not
+    reach the point later; ("unknown", None) otherwise. track: [(t, x, y)] from the judgement on."""
+    points = [tuple(p) for p in approach]
+    if len(points) < 2 or not track:
+        return "unknown", None
+    along = [0.0]
+    for a, b in zip(points, points[1:]):
+        along.append(along[-1] + math.dist(a, b))
+    end = points[-1]
+    left_at = None
+    for t, x, y in track:
+        if math.dist((x, y), end) <= pass_m:
+            return "passed", t
+        if left_at is None:
+            s, off = project(points, along, (x, y))
+            if s is not None and off > leave_m and along[-1] - s > pass_m:
+                left_at = t
+    return ("left", left_at) if left_at is not None else ("unknown", None)
+
+
+def lane_conflict_flow(lane_doc, prefab, s, curve=None, index=None, match_m=0.6):
+    """The approach of a conflict event's flow in a lane file: the event of that prefab within match_m of s,
+    its flow with that curve (else the index-th, the planner's order). None when not found."""
+    for e in lane_doc.get("events", []):
+        if e.get("type") != "conflict" or str(e.get("prefab", "")).lower() != prefab.lower():
+            continue
+        if not isinstance(e.get("s"), (int, float)) or abs(e["s"] - s) > match_m:
+            continue
+        others = [o for o in e.get("others", []) if isinstance(o.get("approach"), list) and len(o["approach"]) >= 2]
+        if curve is not None:
+            for o in others:
+                if o.get("curve") == curve:
+                    return o["approach"]
+        if index is not None and 0 <= index < len(others):
+            return others[index]["approach"]
+    return None
+
+
+def judgements(debug_records, lanes):
+    """The vehicles the yield judged, per key (vehicle, prefab, flow curve, record point to 1 m): ticks
+    [(t, intent dict, verdict)] and the flow line. debug_records: [(t, record)]; lanes: {(path_id,
+    revision): lane file}. Also the yield the other way per tick. Returns (keys, ticks, notes)."""
+    keys, notes, other = {}, set(), []
+    for t, r in debug_records:
+        yi = r.get("yield_intent")
+        if yi:
+            o = yi.get("with_intent") or yi.get("without_intent")
+            other.append((t, yi.get("mode"), bool(o and yi.get("differs")), bool(o)))
+        lane = r.get("lane") or {}
+        doc = lanes.get((lane.get("path_id"), lane.get("revision")))
+        for j in r.get("junctions", []):
+            for c in j.get("conflicts", []):
+                for k, f in enumerate(c.get("flows", [])):
+                    judged = [v for v in f.get("vehicles", []) if v.get("intent")]
+                    if not judged:
+                        continue
+                    if doc is None:
+                        notes.add("a lane file version the debug record names is not in the recording")
+                        continue
+                    approach = lane_conflict_flow(doc, j.get("prefab", ""), c.get("s", float("nan")), f.get("curve"), k)
+                    if approach is None:
+                        notes.add("a conflict of the debug record not found in its lane file")
+                        continue
+                    point = tuple(round(v) for v in approach[-1])
+                    for v in judged:
+                        key = (v["id"], j.get("prefab"), f.get("curve", k), point)
+                        entry = keys.setdefault(key, {"approach": approach, "ticks": [], "kind": c.get("kind"), "radius_m": c.get("radius_m")})
+                        entry["ticks"].append((t, v["intent"], v.get("verdict", "")))
+    return keys, other, notes
+
+
+def check_yield_intent(debug_records, lanes, tracks, pass_m=3.0, leave_m=5.0, horizon_s=60.0):
+    """The planner's intent verdicts against the vehicles' tracks (see the module text). tracks: {id: [(t,
+    x, y)] in time order}. Returns a JSON-ready dict."""
+    keys, other, notes = judgements(debug_records, lanes)
+    tally = lambda: {"passed": 0, "left": 0, "unknown": 0}  # noqa: E731
+    out = {"keys": len(keys), "outcome": tally(), "said": {}, "by_uid": {}, "by_position": {}, "dropped_by_on": tally(),
+           "kept_near_zone": tally(), "given_way_to_and_dropped": tally(), "flipped_keys": 0, "methods": {},
+           "wrong": [], "notes": sorted(notes)}
+    for verdict in ("passes", "leaves", "unknown"):
+        out["said"][verdict] = tally()
+        out["by_uid"][verdict] = tally()
+        out["by_position"][verdict] = tally()
+    for (vid, prefab, curve, point), e in sorted(keys.items(), key=lambda kv: kv[1]["ticks"][0][0]):
+        t0 = e["ticks"][0][0]
+        track = [p for p in tracks.get(vid, []) if t0 <= p[0] <= t0 + horizon_s]
+        outcome, when = flow_outcome(e["approach"], track, pass_m, leave_m)
+        out["outcome"][outcome] += 1
+        said = {i.get("exit") for _, i, _ in e["ticks"]}
+        out["flipped_keys"] += len(said & {"passes", "leaves"}) == 2
+        for verdict in said:
+            out["said"].setdefault(verdict, tally())[outcome] += 1
+        for way, name in (("uid", "by_uid"), ("position", "by_position")):
+            for verdict in {i.get(way) for _, i, _ in e["ticks"] if i.get(way)}:
+                out[name].setdefault(verdict, tally())[outcome] += 1
+        for _, i, _ in e["ticks"]:
+            if i.get("by"):
+                out["methods"][i["by"]] = out["methods"].get(i["by"], 0) + 1
+        dropped = [(t, i, v) for t, i, v in e["ticks"] if i.get("exit") == "leaves" and not i.get("kept")]
+        if dropped:
+            out["dropped_by_on"][outcome] += 1
+            if any("given way to" in v for _, _, v in dropped):
+                out["given_way_to_and_dropped"][outcome] += 1
+        if any(i.get("kept") for _, i, _ in e["ticks"]):
+            out["kept_near_zone"][outcome] += 1
+        wrong = (dropped and outcome == "passed") or ("passes" in said and outcome == "left")
+        if wrong and len(out["wrong"]) < 30:
+            first = dropped[0] if dropped and outcome == "passed" else next((t, i, v) for t, i, v in e["ticks"] if i.get("exit") == "passes")
+            out["wrong"].append({"vehicle": vid, "prefab": prefab, "curve": curve, "point": list(point), "kind": e["kind"], "t_judged": round(first[0], 2),
+                                 "said": first[1], "outcome": outcome, "t_outcome": round(when, 2) if when is not None else None})
+    # The yield the other way: ticks it was given, ticks it differed, and those as seconds (tick spacing).
+    differs_s, previous = 0.0, None
+    for t, _, differs, _ in other:
+        if previous is not None and differs and t - previous < 1.0:
+            differs_s += t - previous
+        previous = t
+    out["other_way"] = {"ticks": sum(1 for o in other if o[3]), "differs_ticks": sum(1 for o in other if o[2]), "differs_s": round(differs_s, 1),
+                        "modes": sorted({o[1] for o in other if o[1]})}
+    if not keys:
+        out["notes"].append("no vehicle with an intent in the debug records (a planner before P1-17, yield_use_intent off, "
+                            "or a core / relay without the intent arrays)")
+    return out
+
+
+def lane_file_doc(text):
+    """The lane file of a /ets2/map/lane_file/main message (record/map_files.hpp: {exists, file, mtime,
+    side, size, version, content: the file's JSON}), or a bare lane file; None when it has none."""
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(doc, dict) and "content" in doc:
+        doc = doc["content"]
+    return doc if isinstance(doc, dict) and "path_id" in doc else None
+
+
+def read_yield_intent_bag(path, every_s=0.1):
+    """(debug records [(t, dict)], lane files {(path_id, revision): dict}, tracks {id: [(t, x, y)]}) of a
+    bag directory or .mcap; the traffic thinned to one frame per every_s."""
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+    files = sorted(path.glob("*.mcap")) if path.is_dir() else [path]
+    debug, lanes, tracks, last = [], {}, {}, None
+    topics = ["/ets2/planning/debug", "/ets2/map/lane_file/main", "/ets2/ground_truth/traffic"]
+    for file in files:
+        with open(file, "rb") as f:
+            reader = make_reader(f, decoder_factories=[DecoderFactory()])
+            for _, channel, message, m in reader.iter_decoded_messages(topics=topics):
+                t = message.log_time / 1e9
+                if channel.topic == "/ets2/planning/debug":
+                    try:
+                        debug.append((t, json.loads(m.data)))
+                    except json.JSONDecodeError:
+                        pass
+                elif channel.topic == "/ets2/map/lane_file/main":
+                    doc = lane_file_doc(m.data)
+                    if doc is not None:
+                        lanes[(doc.get("path_id"), doc.get("revision"))] = doc
+                elif m.available and (last is None or t - last >= every_s):
+                    last = t
+                    for i, vid in enumerate(m.id):
+                        tracks.setdefault(vid, []).append((t, m.x[i], m.y[i]))
+    debug.sort(key=lambda d: d[0])
+    for v in tracks.values():
+        v.sort()
+    return debug, lanes, tracks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("input", type=Path, nargs="?", help="watch-raw-*.jsonl.gz from world_probe.py --watch-raw")
@@ -748,7 +938,28 @@ def main():
     parser.add_argument("--check-parts", type=Path, metavar="PATHS_JSON", help="a world_probe.py --once --paths dump")
     parser.add_argument("--check-exits", type=Path, metavar="BAG", help="a recording with /ets2/ground_truth/traffic (ets2_msgs 0.8.0)")
     parser.add_argument("--map", type=Path, help="provider --dump-junction(-near) JSON")
+    parser.add_argument("--check-yield-intent", type=Path, metavar="BAG", help="a recording with /ets2/planning/debug from a planner with P1-17")
+    parser.add_argument("--pass-m", type=float, default=3.0)
+    parser.add_argument("--leave-m", type=float, default=5.0)
+    parser.add_argument("--horizon-s", type=float, default=60.0)
     args = parser.parse_args()
+    if args.check_yield_intent:
+        debug, lanes, tracks = read_yield_intent_bag(args.check_yield_intent)
+        result = check_yield_intent(debug, lanes, tracks, args.pass_m, args.leave_m, args.horizon_s)
+        result["debug_records"], result["lane_files"] = len(debug), len(lanes)
+        out = args.out or (args.check_yield_intent if args.check_yield_intent.is_dir() else args.check_yield_intent.parent) / "yield-intent-check.json"
+        out.write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")
+        print(f"output: {out}")
+        print(f"debug records {len(debug)}, lane files {len(lanes)}, vehicle-conflict keys {result['keys']}, outcome {result['outcome']}")
+        for name in ("said", "by_uid", "by_position"):
+            print(f"{name}: " + ", ".join(f"{k} {v}" for k, v in result[name].items()))
+        print(f"dropped by on (leaves, not kept): {result['dropped_by_on']}; of them given way to: {result['given_way_to_and_dropped']}")
+        print(f"kept near the zone: {result['kept_near_zone']}; flipped keys {result['flipped_keys']}; deciding way {result['methods']}")
+        print(f"the yield the other way: {result['other_way']}")
+        print(f"wrong: {len(result['wrong'])} (said leaves and passed, or said passes and left)")
+        for note in result["notes"]:
+            print("note:", note)
+        return
     if args.check_parts:
         if not args.map:
             parser.error("--check-parts needs --map")
@@ -779,7 +990,7 @@ def main():
                   f"--dump-junction {','.join(result['prefabs'][:400])} > exits-map.json")
         return
     if not args.input:
-        parser.error("input (a watch-raw file), --check-parts or --check-exits")
+        parser.error("input (a watch-raw file), --check-parts, --check-exits or --check-yield-intent")
     result = analyse(args.input, args.top)
     out = args.out or args.input.with_name(args.input.name.split(".")[0] + ".intent.json")
     out.write_text(json.dumps(result, indent=1), encoding="utf-8", newline="\n")

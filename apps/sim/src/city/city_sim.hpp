@@ -25,9 +25,12 @@
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
 #include "city/signals.hpp"
+#include "planning/junction_yield.hpp"
+#include <nlohmann/json.hpp>
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,6 +62,19 @@ struct CityConfig {
     // The lane end's and the stop point's virtual leads also only this close (the P3-3a workaround from
     // before drive_speed's rules in control/acc_leads.hpp); 0: drive_speed's rules alone.
     double virtual_lead_range_m=0;
+    // The AI's exit intent in the planner's junction yield (P1-17, planning/junction_intent.hpp): off (as
+    // before), shadow or on. The simulator gives the planner, as TrafficState 0.8.0 would, the nearest
+    // intent_vehicles AI vehicles' plans (CitySim::ai_intent); intent_uid false leaves the map uids 0 (the
+    // planner then finds the prefab by position alone). This intent is exact (the vehicle drives that
+    // plan): results with it are an upper bound of what the game's intent can give.
+    std::string yield_intent="off",intent_match="auto";
+    bool intent_uid=true;size_t intent_vehicles=48;
+    // The planner's debug record (planner_debug.hpp, with the yield's trace) on every tick with a junction
+    // watched, to <out>/planner_debug.jsonl.
+    bool planner_debug=false;
+    // Graph::load's complete_prefabs: a strip prefab's curves the strip left out (a roundabout's exits)
+    // from the junction dump, so the AI can leave a roundabout before the ego's entry.
+    bool complete_prefabs=false;
 };
 
 struct StopEvent {
@@ -74,6 +90,12 @@ struct CityMetrics {
     int acc_emergencies=0;                     // entries into the ACC's EMERGENCY mode
     int stack_resumes=0;                       // resumes out of HOLD by drive_speed's rule (acc_leads.hpp's HoldRelease)
     long long planner_ticks=0,provider_calls=0,lane_reloads=0,control_steps=0,planner_lane_loads=0;
+    // With the yield's intent looked at: planner ticks whose yield decision the other way differs (shadow:
+    // with the intent the truck would go / wait; on: without it), ticks with a junction watched.
+    long long intent_differs_ticks=0,intent_junction_ticks=0;
+    // CitySim::check_intents: verdicts watched and the wrong ones (leaves but passed, passes but did not).
+    long long intent_leaves_checked=0,intent_leaves_passed=0,intent_passes_checked=0,intent_passes_left=0;
+    std::vector<nlohmann::json> intent_wrong;
     double provider_ms=0,planner_ms=0,traffic_ms=0,acc_ms=0,provider_start_ms=0,control_ms=0,match_ms=0,log_ms=0;
     std::vector<StopEvent> stops;
     std::string end_reason;
@@ -103,6 +125,11 @@ public:
     bool done() const {return done_;}
     int ego_lane() const {return c1_lane_;}
     const std::vector<int>& ego_plan() const {return c1_plan_;}
+    // An AI vehicle's plan as the game's intent (TrafficState 0.8.0's path_* and slot_* arrays, P1-17).
+    planning::AiIntent ai_intent(const Vehicle& v) const;
+    // The planner's yield decision and the one the other way (Context::yield_other).
+    const planning::YieldDecision& yield_decision() const;
+    const planning::YieldDecision& yield_other() const;
 private:
     struct Planner;std::unique_ptr<Planner> planner_;
     CityConfig cfg_;
@@ -130,6 +157,10 @@ private:
     std::vector<Mover> ego_movers() const;
     bool collides() const;
     void measure_stops();
+    // The yield's intent verdicts against what the AI then does (city_sim.cpp).
+    struct IntentCheck {uint64_t id;double x,y,t0;bool leaves;std::string prefab,why;};
+    std::vector<IntentCheck> intent_checks_;std::set<std::string> intent_keys_;
+    void check_intents();
     void write_log();
     void sample_scene();
 };

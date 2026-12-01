@@ -93,12 +93,16 @@ struct Junction {
 // priority; the key of the first traffic light up that flow in the prefab (signal false: none) and,
 // when a fresh SemaphoreState entry has that key (join_conflict_signals), its state (SemaphoreState's
 // values); the flow's centre line towards the conflict point (ROS world, about 3 m apart, the last
-// point the conflict point).
+// point the conflict point). curve: the descriptor curve of the flow's intersection record (-1 when the
+// file has none); in_prefab_m: the flow's length inside the prefab from its entry to the record point
+// (the descriptor curves walked back, NaN when the file has none). Both for the AI's exit intent
+// (junction_intent.hpp, P1-17).
 struct ConflictFlow {
     int priority=0;
     bool signal=false;uint64_t signal_prefab_uid=0;uint32_t signal_number=0;
     bool signal_known=false;uint32_t signal_state=0;
     std::vector<std::array<double,2>> approach;
+    int curve=-1;double in_prefab_m=NAN;
 };
 // A point where the followed lane crosses or merges with other flows in a prefab (the provider's
 // conflict event): its s on the path, the prefab, the kind (cross, merge, cross_same_flow), the zone's
@@ -110,6 +114,27 @@ struct Conflict {
     std::string kind;
     double radius_m=0;int own_priority=0;
     std::vector<ConflictFlow> others;
+};
+
+// What the game has planned for one AI vehicle (TrafficState 0.8.0 from core 0.69.0, docs/34 "AI
+// intent", docs/41 E4 and E5): its path segments ahead in path order (segment 0 the lane or prefab part
+// it is on; a prefab part with its map prefab, the map node indices where it enters and leaves that
+// prefab, -1 inside, and its first and last descriptor curve), the junction conflict slots it will pass
+// (segment index, the record's descriptor curve; the game drops a slot once the vehicle has passed it)
+// and its turn signal spans (side -1 left, 1 right; metres from the start of segment 0). progress_m: how
+// far it is along segment 0, NaN unknown (core 0.69.0). At most max_segments segments and max_slots
+// slots: a list at the limit may have been cut.
+struct AiIntent {
+    static constexpr uint8_t road_lane=1,prefab_part=2;
+    static constexpr size_t max_segments=8,max_slots=8,max_blinkers=4;
+    struct Segment {uint8_t kind=0;double length=NAN;uint64_t item_uid=0;int node_in=-1,node_out=-1,curve_first=-1,curve_last=-1;};
+    struct Slot {int segment=0,curve=0;};
+    struct Blinker {int side=0;double start=NAN,end=NAN;};
+    uint64_t id=0;
+    std::vector<Segment> segments;
+    std::vector<Slot> slots;
+    std::vector<Blinker> blinkers;
+    double progress_m=NAN;
 };
 
 struct World {
@@ -172,6 +197,11 @@ struct World {
     // The ids among objects of parked vehicles and trailers (traffic GT kind parked_vehicle,
     // parked_trailer): boxes, not traffic that moves.
     std::vector<uint64_t> parked;
+    // The AI vehicles' intent from the same TrafficState as objects (AiIntent: the nearest 48 with a
+    // path), and whether that message carried the intent arrays at all (ets2_msgs 0.8.0 from core
+    // 0.69.0; false for older recordings and relays, and when the arrays did not line up).
+    std::vector<AiIntent> intents;
+    bool intents_known=false;
     // The game's speed limit now (PowertrainState speed_limit_mps within 1 s: m/s, 0 none; NaN
     // unknown) and the followed lane's speed_limit events (contract C4, s order), for the status's
     // limit ahead (limit_ahead). drive_speed acts on them itself (control/speed_limit_preview.hpp).
@@ -346,6 +376,9 @@ inline std::optional<Conflict> conflict_event(const nlohmann::json& e) {
                     if(!std::isfinite(x) || !std::isfinite(y)) {valid=false;break;}
                     f.approach.push_back({x,y});
                 }
+            f.curve=int(json_integer(o,"curve",-1));
+            if(f.curve<0) f.curve=-1;
+            if(const double m=json_number(o,"in_prefab_m");std::isfinite(m) && m>=0) f.in_prefab_m=m;
             if(valid && f.approach.size()>=2) c.others.push_back(std::move(f));
         }
     return c;

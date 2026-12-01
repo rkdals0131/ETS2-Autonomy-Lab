@@ -289,5 +289,36 @@ class PassageTest(unittest.TestCase):
         self.assertIsNone(crossed)
 
 
+class TrafficIntentUpgradeTest(unittest.TestCase):
+    """with_empty_intent (P1-17): an ets2_msgs 0.7.0 TrafficState's CDR with the 0.8.0 intent sequences
+    appended empty (checked against the fifth drive's messages and the installed 0.8.0 type in the session)."""
+
+    def test_appended_empty_and_aligned(self):
+        old = bytes([0, 1, 0, 2]) + b"\x07" * 10   # body of 10 bytes, options saying 2 padding bytes
+        new = rl.with_empty_intent(old)
+        self.assertEqual(len(new), 4 + 10 + 2 + 4 * rl.TRAFFIC_INTENT_SEQUENCES)
+        self.assertEqual(new[:4], bytes([0, 1, 0, 0]))
+        self.assertEqual(new[4:14], old[4:])
+        self.assertEqual(set(new[14:]), {0})
+        aligned = bytes([0, 1, 0, 0]) + b"\x07" * 8
+        self.assertEqual(len(rl.with_empty_intent(aligned)), 12 + 4 * rl.TRAFFIC_INTENT_SEQUENCES)
+
+    def test_needs_it_only_when_it_helps(self):
+        old = bytes([0, 1, 0, 0]) + b"\x07" * 8
+        new_len = len(rl.with_empty_intent(old))
+
+        def deserialize(data):
+            if len(data) != new_len:
+                raise RuntimeError("Fast CDR exception")
+            return data
+        self.assertTrue(rl.traffic_needs_intent(old, deserialize))
+        self.assertFalse(rl.traffic_needs_intent(rl.with_empty_intent(old), deserialize))
+
+        def never(data):
+            raise RuntimeError("broken")
+        with self.assertRaises(RuntimeError):
+            rl.traffic_needs_intent(old, never)
+
+
 if __name__ == "__main__":
     unittest.main()
