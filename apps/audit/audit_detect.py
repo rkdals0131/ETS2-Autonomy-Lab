@@ -13,7 +13,7 @@ import numpy as np
 
 import audit_lib as al
 
-SEVERITY = {1: "충돌·개입", 2: "안전", 3: "편안함", 4: "자료·소프트웨어"}
+SEVERITY = {1: "충돌·개입", 2: "안전", 3: "편안함", 4: "자료·소프트웨어", 5: "참고(이상 아님)"}
 
 # Thresholds (README.md "기준값" gives the grounds).
 TH = {
@@ -763,10 +763,14 @@ def decisions(sig, flap_eps=None):
                                f"{e['end'] - e['start']:.1f} s; " + ", ".join(f"\"{w}\"" for w in words),
                                "지도의 신호가 게임 목록에 아직 없음(먼 신호거나 게임에 없는 신호)", "중간", score=e["end"] - e["start"],
                                plot=False))
-        # Decision vs drive_speed's arming.
+        # Decision vs drive_speed's arming, where the relay's DriveState is known (a sample within 0.5 s): the
+        # recorder subscribes to the topics one by one, and the fifth drive's DriveState came 2.1 s after the
+        # planner's first decision (23:41:00.3 / 02.4) while drive_speed was armed (drive.log 23:40:59.9).
         armed = _armed_mask(sig, t)
+        known = np.isfinite(sig.many("drive", "armed", t, 0.5, math.nan))
         standby = np.array([p["main"].startswith("standby") for p in parts])
-        for mask, what in ((armed & standby, "판단은 standby인데 어시스트가 켜져 있음"), (~armed & ~standby & (dec != ""), "어시스트가 꺼졌는데 판단은 주행 중")):
+        for mask, what in ((known & armed & standby, "판단은 standby인데 어시스트가 켜져 있음"),
+                           (known & ~armed & ~standby & (dec != ""), "어시스트가 꺼졌는데 판단은 주행 중")):
             for i0, i1 in al.runs(mask, t, 1.0, 0.3):
                 out.append(anomaly("decision_state", 3, t[i0], t[i1], what, f"{t[i1] - t[i0]:.1f} s; \"{str(dec[i0])[:90]}\"",
                                    "planner가 어시스트 상태를 늦게 받음", "중간", score=t[i1] - t[i0], plot=False))
@@ -954,11 +958,54 @@ def _passes(sig, x, y, t_from, near_m=25.0):
     return out
 
 
+# The ends where the lane stops at the route's end or an entry (the provider's P1-7 and P1-14 end reasons):
+# no dead end chosen instead of the route.
+SITE_END_REASONS = ("route_end", "site_entry", "ferry")
+
+
+def site_end_verdict(reason, site=None, route=False, goal_m=math.nan, dest_stops=(), route_gone=None, main=True):
+    """What a lane end at the route's end or an entry is (P1-16): (severity, title, cause, confidence).
+    reason: route_end, site_entry or ferry; site: audit_lib's site line at the end (kind, name) or None;
+    route: a game route was loaded when the provider wrote the end; goal_m: the lane's end to the route's goal
+    (the provider's "the route ends" line); dest_stops: the planner's destination stop runs (start, end) near
+    it; route_gone: (t, distance of the truck from the end) when the game's route disappeared after the truck
+    came near, or None. route_end is the destination (the provider writes it where the route ends, at a
+    facility's entry too); ferry, a terminal the route takes or the walker's default rule reached; site_entry
+    with a route, a facility the route does not end at: the walk left the route or the route crosses a facility
+    without a truck curve (2); without a route the default rule's end there, as a dead end."""
+    where = al.site_text(site)
+    lane = "따르는" if main else "옆"
+    names = {"route_end": "경로 끝(route_end)", "site_entry": "시설 입구(site_entry)", "ferry": "페리·열차 입구(ferry)"}
+    title = f"{lane} 차로 파일이 {names.get(reason, reason)}에서 끝남" + (f": {where}" if where else "")
+    facts = []
+    if math.isfinite(goal_m):
+        facts.append(f"차로 끝이 경로 goal에서 {goal_m:.1f} m")
+    dest_stops = sorted(dest_stops)
+    if dest_stops:
+        # From the first run to the last (a nearer stop, e.g. a junction's yield, breaks it into runs).
+        facts.append(f"planner 목적지 정지 {al.clock_text(dest_stops[0][0])}–{al.clock_text(dest_stops[-1][1])}"
+                     + (f"(그 사이 {len(dest_stops) - 1}번 다른 정지가 앞섬)" if len(dest_stops) > 1 else ""))
+    if route_gone:
+        facts.append(f"게임 경로가 {al.clock_text(route_gone[0])}에 사라짐" +
+                     (f"(트럭이 그 끝 {route_gone[1]:.0f} m 앞)" if math.isfinite(route_gone[1]) else ""))
+    tail = ("; " + "; ".join(facts)) if facts else ""
+    if reason == "route_end":
+        return 5, title, "목적지: 게임 경로의 끝" + (f"({where} 입구)" if where else "") + tail, "높음"
+    if reason == "ferry":
+        why = "경로가 페리(열차)로 이어짐: 자율주행은 터미널 입구에서 섬" if route else "경로 없이 기본 규칙 차로가 페리 터미널로 감"
+        return 5, title, why + tail, "높음"
+    if route:
+        return (2 if main else 3), title, ("경로가 있는데 경로 끝이 아닌 시설 입구에서 끝남: 차로가 경로를 벗어났거나 경로가 트럭 곡선 없는 "
+                                           "시설을 지남") + tail, "중간"
+    return 5, title, "경로 없이 기본 규칙 차로가 시설로 들어가는 길에서 끝남(막다른 길과 같음)" + tail, "높음"
+
+
 def provider(sig, logs):
     """From follow.log (and the recording): lane ends (road_end, loop, player_blocked, ...) where the truck
-    got to them, prefabs crossed without curves, route_lane_mismatch events, exits chosen off the route
-    while a route is loaded, the game route recalculated (revision jumps), the provider losing the lane
-    while the assistance is armed, lane restarts (path id changes) and their speed."""
+    got to them (the route's end and entries: site_end_verdict), prefabs crossed without curves,
+    route_lane_mismatch events, exits chosen off the route while a route is loaded, the game route
+    recalculated (revision jumps), the provider losing the lane while the assistance is armed, lane restarts
+    (path id changes) and their speed."""
     out = []
     f = logs.follow
     # Which walk each prefab line came from: the followed lane's (main) or the lanes beside it.
@@ -972,9 +1019,37 @@ def provider(sig, logs):
         key = (e["reason"], e["node"])
         if key not in seen or (e["main"] and not seen[key]["main"]):
             seen[key] = e
+    dest_eps = [e for e in stop_episodes(sig) if e["value"] and e["value"][0] == 3]
     for (reason, node), e in seen.items():
         passes = _passes(sig, e["x"], e["y"], e["t"], 30.0)
         t_at = passes[0] if passes else e["t"]
+        if reason in SITE_END_REASONS:
+            # The route's end or an entry: what it is, with its evidence (the site, the goal, the planner's
+            # destination stop, the game's route disappearing after the truck came near).
+            site = al.site_at(f.get("sites", []), e["t"])
+            r = _route_at(logs, e["t"])
+            route = bool(r and not r["unavailable"] and r["prefabs"] > 0)
+            ends = [x for x in f.get("route_ends", []) if abs(x["t"] - e["t"]) <= 0.05]
+            goal_m = ends[-1]["goal_m"] if ends else math.nan
+            # The planner's destination stops on the same provider path (its stop point's path_id) around then.
+            stops = [(d["start"], d["end"]) for d in dest_eps if d["end"] >= e["t"] - 5 and d["start"] <= t_at + 60
+                     and (e["path_id"] is None or d["value"][3] == int(e["path_id"]))]
+            gone = None
+            for rr in f["routes"]:
+                if rr["t"] > e["t"] and rr["unavailable"] and rr["t"] <= t_at + 120:
+                    x, y, _ = sig.pose_at(rr["t"], 2.0) if sig.has("pose") else (math.nan, math.nan, math.nan)
+                    gone = (rr["t"], math.hypot(x - e["x"], y - e["y"]) if math.isfinite(x) else math.nan)
+                    break
+            sev, title, cause, conf = site_end_verdict(reason, site, route, goal_m, stops, gone, e["main"])
+            logs_ = [e["line"]] + ([site["line"]] if site else []) + ([ends[-1]["line"]] if ends else [])
+            out.append(anomaly("lane_end_site" if e["main"] else "lane_end_side", sev if passes or sev != 2 else 3, e["t"], t_at, title,
+                               f"node {node} (prefab {e['after']} 뒤), ({e['x']:.0f}, {e['y']:.0f})" +
+                               (f"; 트럭이 {al.clock_text(t_at)}에 그 끝 30 m 안에 옴" if passes else "; 트럭은 그 끝에 가지 않음"),
+                               cause, conf, logs=logs_, score=(2.0 if passes else 0.5) + (1.0 if e["main"] else 0.0), x=e["x"], y=e["y"],
+                               plot=e["main"] and sev <= 2))
+            out[-1]["path_id"] = e["path_id"]
+            out[-1]["end_reason"] = reason
+            continue
         label = {"road_end": "길 끝(road_end)", "loop": "순환(loop)", "player_blocked": "플레이어에게 막힌 길"}.get(reason, reason)
         out.append(anomaly("lane_end" if e["main"] else "lane_end_side", 2 if (passes and e["main"]) else 3, e["t"], t_at,
                            f"{'따르는' if e['main'] else '옆'} 차로 파일이 {label}에서 끝남",

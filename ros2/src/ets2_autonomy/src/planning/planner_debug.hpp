@@ -154,6 +154,7 @@ inline nlohmann::json planner_debug(const Context& c) {
         if(k.reason==3) {
             stop["goal_m"]=num(c.destination_stop.goal_m,1);stop["remaining_m"]=num(c.destination_stop.remaining_m,1);
             if(c.destination_stop.arrived) stop["arrived"]=true;
+            if(c.destination_stop.route_gone) stop["route_gone"]=true;   // kept after the game's route ended (P1-16)
         }
         if(k.reason==5 && std::isfinite(c.stop_sign.still_since)) stop["still_s"]=num(w.t-c.stop_sign.still_since,1);
         if(k.reason==4) {

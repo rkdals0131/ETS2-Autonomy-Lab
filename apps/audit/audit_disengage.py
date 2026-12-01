@@ -11,11 +11,16 @@ import numpy as np
 import audit_lib as al
 import audit_detect as dt
 
-DRIVER_REASONS = ("driver_brake", "driver_steering", "driver_takeover", "cruise_button_off", "cruise_button_reengage")
+# The player turning the assistance off counts as an intervention, by the game's cruise button or by
+# the autopilot's pad combination alike (decided 2026-12-02: the same act).
+DRIVER_REASONS = ("driver_brake", "driver_steering", "driver_takeover", "cruise_button_off", "cruise_button_reengage", "pad_button_off")
 REASON_KO = {"driver_brake": "운전자 브레이크", "driver_steering": "운전자 조향 3 s", "driver_takeover": "운전자 입력(loader 해제)",
              "cruise_button_off": "크루즈 버튼 끔", "cruise_button_reengage": "크루즈 버튼 다시 누름", "axes_disabled": "축 끔",
              "lane_end": "차로 끝", "game_paused": "게임 일시정지", "relay_release": "릴레이 해제", "node_stopped": "노드 멈춤",
-             "acc_fault": "ACC 출력 오류", "error": "오류", "released": "해제(이유 모름)"}
+             "acc_fault": "ACC 출력 오류", "error": "오류", "released": "해제(이유 모름)",
+             # The autopilot's (P1-15, P1-16).
+             "pad_button_off": "패드로 끔", "autopilot_start_failed": "자율주행 시작 실패", "destination_arrived": "목적지 도착",
+             "autopilot_no_lane": "조향 없음: 세우고 넘김"}
 
 
 def iso_local(text):
@@ -221,8 +226,11 @@ def context(sig, logs, s, anomalies, all_sessions):
                            and b.startswith("junction ") and ("no path keeps" in b or "wide turn" in b)]
     c["lane_ends"] = []
     pid_now = sig.at("assist", "lane_path_id", t - 0.3, 1.0)
+    # The autopilot (drive.log's armed line of this session, P1-15).
+    c["autopilot"] = any(b.startswith("Driving armed;") and "autopilot at" in b for tt, b in logs.drive["events"]
+                         if s["start"] - 1.5 <= tt <= s["start"] + 1.5)
     for a in anomalies:
-        if a["kind"] == "lane_end" and math.isfinite(a["x"]):
+        if a["kind"] in ("lane_end", "lane_end_site") and math.isfinite(a["x"]):
             ok, d = _ahead(sig, t, a["x"], a["y"], 400)
             same_path = a.get("path_id") is not None and math.isfinite(pid_now) and int(a["path_id"]) == int(pid_now)
             if (same_path or (ok and not math.isfinite(pid_now))) and not (d > 300):
@@ -328,12 +336,29 @@ def infer(c):
             why += "; 이어서 운전자가 후진"
         out.append((why, "높음", "collision"))
     if reason == "lane_end":
-        why = f"차로 파일이 끝나 섬(provider 끝 이유 {c['end_reason'] or '모름'})"
+        end = c["end_reason"] or ""
+        if end in dt.SITE_END_REASONS:
+            # The route's end or an entry (P1-16): no dead end. The autopilot parks there (destination_arrived at
+            # the route's end, lane_end with the parking brake elsewhere); a lane_end without it is the fifth
+            # drive's (drive_speed before P1-16 lost the end reason after the lane's first revision).
+            why = {"route_end": "목적지(경로 끝)에서 차로가 끝나 섬", "site_entry": "시설 입구에서 차로가 끝나 섬",
+                   "ferry": "페리·열차 입구에서 차로가 끝나 섬"}[end] + f"(provider 끝 이유 {end})"
+            if c.get("autopilot") and "parking brake" not in (c["detail"] or ""):
+                why += "; 자율주행인데 주차 브레이크 없이 lane_end로 넘김" + ("(도착 처리 destination_arrived가 아님)" if end == "route_end" else "")
+        else:
+            why = f"차로 파일이 끝나 섬(provider 끝 이유 {end or '모름'})"
         if c["loop"]:
             why += f"; 그 전 {c['loop'][0]['evidence']}"
         if ends:
             why += "; " + "; ".join(ends[:2])
         out.append((why, "높음", "lane_end"))
+    # The autopilot's own ends (P1-15, P1-16): the detail says what happened.
+    if reason == "destination_arrived":
+        out.append(("목적지에 서서 주차 브레이크를 걸고 넘김" + (f"({c['detail']})" if c["detail"] else ""), "높음", "arrived"))
+    if reason == "autopilot_start_failed":
+        out.append((f"자율주행 시작 실패: {c['detail'] or '이유 없음'}", "높음", "start_failed"))
+    if reason == "autopilot_no_lane":
+        out.append((f"아무도 조향하지 않아(LCC 차로 잃음) 세우고 주차 브레이크를 걸고 넘김: {c['detail']}", "높음", "no_lane"))
     driver = reason in DRIVER_REASONS
     if driver and c["reverse_after"] and not c["collision"]:
         rev = c["reverse_after"][0]
@@ -411,6 +436,10 @@ def infer(c):
         out.append((f"그 전 20 s에 LCC가 운전자 조향에 {c['yields']}번 비켜 줌(운전자가 차로 안 위치를 고치려 함)", "낮음", "yields"))
     if driver and c["overspeed"]:
         out.append((f"{c['overspeed'][0]['title']}: {c['overspeed'][0]['evidence']}", "낮음", "overspeed"))
+    if not out and reason == "pad_button_off":
+        inputs = ", ".join(f"{_input_ko(k)} {v['lead_s']:.1f} s 전부터(최대 {v['peak']:+.2f})" for k, v in c["onsets"].items())
+        lcc = {0: "꺼짐", 1: "조향 중", 2: "운전자에게 비켜 줌", 3: "차로 찾는 중"}.get(int(c["lcc_state"]) if math.isfinite(c["lcc_state"]) else -1, "모름")
+        out.append((f"운전자가 패드 조합으로 끔(LCC {lcc}, 켜진 지 {c['armed_s']:.1f} s" + (f"; {inputs}" if inputs else "") + ")", "낮음", "pad_off"))
     if not out:
         inputs = ", ".join(f"{_input_ko(k)} {v['lead_s']:.1f} s 전부터(최대 {v['peak']:+.2f})" for k, v in c["onsets"].items())
         out.append((f"원인을 가리지 못함: {REASON_KO.get(reason, reason)}" + (f", {inputs}" if inputs else ""), "낮음", "unknown"))

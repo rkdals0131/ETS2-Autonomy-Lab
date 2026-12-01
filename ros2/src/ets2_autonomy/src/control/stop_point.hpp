@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
 #include <vector>
 
 inline constexpr double acc_standstill_gap_m=5;
@@ -33,6 +34,15 @@ inline VirtualLead stop_line_lead(double line_ahead,double front_offset,double m
 // The PID's speed toward the same place at the given deceleration.
 inline double stop_line_speed(double line_ahead,double front_offset,double margin,double deceleration) {
     return std::sqrt(2*deceleration*std::max(0.0,line_ahead-front_offset-margin));
+}
+// A lane that ends at an entry (the provider's end_reason route_end: the route's end, site_entry: a
+// facility the lane does not drive into, ferry: a ferry or train terminal): the truck stops before it
+// as at a stop line there, the front bumper margin m short (P1-16; with lane_end_lead the fifth drive
+// stood with the rear point 2.7 m short of the route's end, the front bumper about 2 m past it, and the
+// planner's destination line at the same place stopped it 4-5 m earlier). Other ends keep
+// lane_end_lead (a road's end: the rear point 1 m short).
+inline bool lane_end_is_entry(const std::string& end_reason) {
+    return end_reason=="route_end" || end_reason=="site_entry" || end_reason=="ferry";
 }
 
 // The planner's stop point in drive_speed. A message replaces the one before (s NaN: no stop);

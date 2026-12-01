@@ -26,7 +26,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `stats.json` | 통계, 종류별 개수, 해제마다 추정 원인과 규칙 이름 |
 | `signals.npz` | bag에서 뽑은 배열(캐시) |
 
-심각도: 1 충돌·개입 원인, 2 안전, 3 편안함, 4 자료·소프트웨어. 같은 심각도 안에서는 근거 크기(`score`) 순입니다.
+심각도: 1 충돌·개입 원인, 2 안전, 3 편안함, 4 자료·소프트웨어, 5 참고(이상 아님: 목적지·페리 입구 같은 차로 끝, P1-16). 같은 심각도 안에서는 근거 크기(`score`) 순입니다. 머리말의 "찾은 이상" 수에 5는 넣지 않고 따로 적습니다.
 
 ## 구조
 
@@ -57,7 +57,9 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `pause` | 이유 game_paused | 높음 |
 | `software` | acc_fault, error, relay_release, node_stopped | 높음 |
 | `collision` | 해제 −8–+1.5 s에 충돌 의심이나 움직이며 겹침. 충돌 전에 내려진 경로 판단을 "그 길로 간 까닭"으로 붙임 | 높음 |
-| `lane_end` | 이유 lane_end. provider 끝 이유, 고리, 같은 path의 끝 | 높음 |
+| `lane_end` | 이유 lane_end. provider 끝 이유, 고리, 같은 path의 끝. 끝 이유가 `route_end`·`site_entry`·`ferry`면 "목적지(경로 끝)·시설 입구·페리 입구에서 차로가 끝나 섬"이고, 자율주행 세션(drive.log의 arm 줄 "autopilot at")인데 `detail`에 주차 브레이크가 없으면 "주차 브레이크 없이 lane_end로 넘김"(경로 끝이면 "도착 처리 destination_arrived가 아님")을 붙임(P1-16) | 높음 |
+| `arrived`, `start_failed`, `no_lane` | 자율주행의 `destination_arrived`, `autopilot_start_failed`, `autopilot_no_lane`: `detail`을 붙임(P1-16) | 높음 |
+| `pad_off` | `pad_button_off`에 다른 규칙이 없을 때: 그때 LCC 상태, 켜진 시간, 운전자 입력. 개입 수에 넣음(크루즈 버튼 끔과 같은 행동: 사용자가 직접 끔, 2026-12-02 정함) | 낮음 |
 | `reverse_after` | 운전자 해제 뒤 20 s 안에 후진. 해제 전 경로 판단이나 차로 끝이 있으면 "차로가 잘못된 길로 감", 없으면 "차로는 경로를 따랐음, 앞이 막혔거나 회전이 좁았음"(drive_speed의 교차로 줄을 붙임) | 높음 / 중간 / 낮음 |
 | `diverged_route` / `diverged` | 운전자 해제, 트럭이 차로에서 3 m 넘게 벗어남(끝의 방향 차 20° 넘으면 돎, 아니면 옆으로), 차선 변경 중이 아님. 경로 판단이 있으면 diverged_route. 경로가 없으면 그 사실(게임 GPS를 못 읽은 줄 포함)을 붙여 높음 | 높음 / 중간 |
 | `to_route_lane` | 곧은 길(차로 방향 변화 15° 아래)에서 1 m 넘게 옆으로 옮겼고 300 m 앞에 route_lane_mismatch | 낮음 |
@@ -80,7 +82,8 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `route_off` | 경로가 있는데 따르는 차로의 걸음이 출구가 둘 이상인 prefab에서 경로 규칙(`route`)이 아닌 출구를 고름. 경로 규칙을 따르던 다음의 첫 곳이 "벗어나는 곳"(2), 그 뒤는 3. 트럭이 지날 때의 방향 변화가 고른 출구와 30° 넘게 다르면 확신 높음 | 2 / 3 |
 | `route_flip` | 같은 prefab·같은 진입 차로에서 앞에서는 `route N`이었는데 따르는 차로의 새 걸음이 다른 출구를 고름(교차로 안에서 다시 시작해 경로 출구에 닿지 않는 곡선에서 출발). 직전 15 s의 크게 돌기 줄을 붙임 | 2 |
 | `route_recalc` | provider가 읽은 게임 경로 revision이 올라감(사이에 건너뛴 수). 사이에 일시정지·위치 이동이 있으면 3 | 2 / 3 |
-| `lane_end`, `lane_end_side` | road_end·loop·player_blocked 등으로 끝나는 차로(node마다 한 번). 따르는 차로이고 트럭이 그 끝 30 m 안에 오면 2 | 2 / 3 |
+| `lane_end`, `lane_end_side` | road_end·loop·player_blocked 등으로 끝나는 차로(node마다 한 번). 따르는 차로이고 트럭이 그 끝 30 m 안에 오면 2. 원인은 "경로가 있는 길이면 provider가 경로 대신 막다른 길을 고름" | 2 / 3 |
+| `lane_end_site`(옆 차로는 `lane_end_side`) | `route_end`·`site_entry`·`ferry`로 끝나는 차로(P1-16, `site_end_verdict`). 막다른 길이 아니라 목적지·시설·페리 입구로 보고 근거를 붙임: provider의 시설 줄(`…: company eolo_lines marseille … at node …; the lane ends at its entry`, `end_site`와 같은 내용), 경로 끝 줄의 goal까지 거리, 그 앞뒤 planner 목적지 정지(`/ets2/planning/stop` 이유 3), 트럭이 다가온 뒤 게임 경로가 사라진 시각과 그때 트럭과 끝의 거리. `route_end`는 목적지(5), `ferry`는 경로가 페리로 이어지거나 경로 없음(5), `site_entry`는 경로가 있으면 경로 끝이 아닌 시설 입구(provider는 경로가 거기서 끝나면 `route_end`를 씀: 차로가 경로를 벗어났거나 경로가 트럭 곡선 없는 시설을 지남, 따르는 차로이고 트럭이 오면 2, 아니면 3), 경로가 없으면 기본 규칙의 끝(5) | 2 / 3 / 5 |
 | `no_curves` | 내비 곡선 없이 직선으로 지난 prefab | 2(따르는 차로) / 3 |
 | `lane_lost` | 어시스트가 켜진 채 provider가 "outside the nearest mapped lane" | 2 |
 | `lane_restart` | 켜진 동안 `lane_path_id`가 바뀜(차선 변경 제외), 새 차로에서 옆 1 m 넘으면 2 | 2 / 3 |
@@ -130,7 +133,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `light_not_in_game` | 신호 정지인데 그때(0–1 s) SemaphoreState에 그 prefab·번호가 없음 | 3 |
 | `light_state_unknown` | 판단 문구 "traffic light: stop (state unknown, …)"(표시만이면 표시) | 3 |
 | `decision_flap` | 정지 지점(키별)·깜빡이 명령: 1 s보다 짧게 켜졌거나 같은 값이 3 s 안에 다시. 판단 문구의 주 판단(차선 변경 등)·교차로 깜빡이: 2 s보다 짧게 켜졌다 3 s 안에 다시, 또는 한 틱만. 정지 토픽이 없는 기록에서는 신호·교차로·차단기 상태어(stop, yield)도 | 3 |
-| `decision_state` | 판단은 standby인데 어시스트가 켜짐(또는 반대) 1 s 넘게 | 3 |
+| `decision_state` | 판단은 standby인데 어시스트가 켜짐(또는 반대) 1 s 넘게. 릴레이 DriveState를 아는 때(0.5 s 안의 표본)만 봄: 기록기는 토픽을 하나씩 구독해서, 다섯째 주행은 DriveState가 planner 첫 판단보다 2.1 s 늦게 기록되기 시작했고 그 사이를 "꺼짐"으로 읽었음(P1-16) | 3 |
 | `blinker_mismatch` | 교차로 깜빡이(±2) 구간에서 구간+20 m 동안 트럭의 방향 변화가 15° 넘게 반대쪽. LCC가 그 구간의 70% 넘게 조향했을 때만(운전자가 몰면 트럭 경로가 planner 차로와 다름), 후진이 끼면 뺌. 방향 변화가 8° 안이면 "거의 직진"(확신 낮음, 갈림길·출구일 수 있음) | 3 |
 | `lane_change_abort`, `lane_change_withdrawn` | 상태기계 Abort, drive.log "request withdrawn"(마지막 기다림 이유와 요청한 쪽), 시작한 변경이 15 s 안에 "done"이 없음 | 3 |
 | `lane_change_early` | planner가 ±1을 낸 뒤 2.5 s 안에 차선 변경 시작, 운전자 레버는 그 전에 꺼짐(어시스트 깜빡이는 3 s 뒤가 규칙, `lane_change_request.hpp`) | 3 |

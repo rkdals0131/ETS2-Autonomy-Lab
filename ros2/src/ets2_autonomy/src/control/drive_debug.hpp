@@ -137,9 +137,11 @@ struct Frame {
     double stop_s=NAN,stop_ahead_m=NAN,stop_line_m=NAN;bool stop_held=false,stop_on_path=false;
     // The autopilot (autopilot.hpp, P1-15): the limit its set speed came from and where from ("game",
     // "map", "none"), whether the top speed capped it; the start's phase, what it pressed so far, whether
-    // the ACC's start was given (and why it waits), the arrival's phase.
+    // the ACC's start was given (and why it waits), the arrival's phase and what the truck stands at (P1-16:
+    // the destination stop or the lane's end with its end reason), nobody steering ("coasting", "braking",
+    // "stopped"; "" while someone steers).
     bool autopilot=false;double pilot_limit_mps=NAN;std::string pilot_source;bool pilot_capped=false;
-    std::string pilot_start,pilot_wait,pilot_arrival;std::vector<std::string> pilot_steps;bool pilot_started=false;
+    std::string pilot_start,pilot_wait,pilot_arrival,pilot_arrival_at,pilot_unsteered;std::vector<std::string> pilot_steps;bool pilot_started=false;
     // Timing (ms): the last frame's computation, its maximum over the last second, the last record's build.
     double frame_ms=NAN,frame_ms_max=NAN,debug_ms=NAN;
 };
@@ -236,6 +238,7 @@ inline nlohmann::json to_json(const Frame& f) {
         put(pilot,"limit_mps",f.pilot_limit_mps,2);
         if(f.pilot_capped) pilot["capped"]=true;
         put(pilot,"start",f.pilot_start);put(pilot,"wait",f.pilot_wait);put(pilot,"arrival",f.pilot_arrival);
+        put(pilot,"arrival_at",f.pilot_arrival_at);put(pilot,"unsteered",f.pilot_unsteered);
         if(!f.pilot_steps.empty()) pilot["steps"]=f.pilot_steps;
         out["autopilot"]=std::move(pilot);
     }

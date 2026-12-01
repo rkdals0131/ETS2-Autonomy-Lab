@@ -308,7 +308,7 @@ public:
         if(!holds(lane) || splices_.empty()) return lane.extend(file);
         const auto before=base_->points.size();
         const auto added=base_->extend(file);
-        lane.revision=base_->revision;
+        lane.revision=base_->revision;lane.end_reason=base_->end_reason;
         if(added) {
             std::vector<std::array<double,2>> tail;
             for(auto i=before;i<base_->points.size();++i) tail.push_back({base_->points[i].x,base_->points[i].y});
@@ -452,7 +452,9 @@ private:
         }
         for(;i<base.points.size();++i) push(base.points[i].x,base.points[i].y);
         LanePath out(xy,base.width);
-        out.start_s=base.start_s;out.path_id=base.path_id;out.revision=base.revision;out.fit_half_m=lane.fit_half_m;
+        // The file's fields with the points (end_reason: the fifth drive's route end arrival never matched
+        // after the lane's first revision, 2026-12-01 23:47:11, P1-16).
+        out.start_s=base.start_s;out.path_id=base.path_id;out.revision=base.revision;out.end_reason=base.end_reason;out.fit_half_m=lane.fit_half_m;
         out.progress=std::max(0.0,to_lane(progress_base));out.tracked=tracked;
         lane=std::move(out);
         remember(lane);++geometry_;

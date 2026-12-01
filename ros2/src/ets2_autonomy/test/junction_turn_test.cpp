@@ -385,8 +385,9 @@ struct Dir {
     std::string file(const char* name) const {return (path/name).string();}
 };
 // A provider lane file: the points, path_id 7, start_s 1000, one junction event and one other event.
-void write_lane(const std::string& file,const Points& xy,long long revision,long long path_id=7) {
+void write_lane(const std::string& file,const Points& xy,long long revision,long long path_id=7,const char* end_reason="distance_limit") {
     nlohmann::json data={{"frame_id","world"},{"lane_width_m",4.5},{"path_id",path_id},{"revision",revision},{"start_s",1000},{"points",nlohmann::json::array()},
+                         {"end_reason",end_reason},
                          {"events",nlohmann::json::array({{{"type","junction"},{"s",1150},{"s_end",1150+5*pi},{"prefab",uid},{"turn_deg",90}},
                                                           {{"type","speed_limit"},{"s",1100},{"limit_mps",13.9}}})}};
     for(const auto& p:xy) data["points"].push_back({p[0],p[1]});
@@ -429,6 +430,38 @@ TEST(JunctionTurn,NewerRevisionsAreExtendedIntoTheSplicedLane) {
     write_lane(file,longer,2);
     jt::Turns idle;
     EXPECT_EQ(idle.extend(plain,file),longer.size()-xy.size());
+}
+
+// P1-16: the lane file's end_reason survives the Turns object's rebuild of the lane (each revision after the
+// first with the junction speed cap or wide turns on) and the extension of a spliced lane: the fifth drive's
+// route end arrival never matched (revision 5 of a lane ending route_end read as no end reason).
+TEST(JunctionTurn,TheLaneEndReasonSurvivesRevisions) {
+    Dir dir("end_reason");
+    const auto file=dir.file("follow.json");
+    // The cap alone (no splice): revision 1 continues, revision 2 ends at the route's end.
+    auto xy=arc_turn(10,1,0,150,100);
+    write_lane(file,xy,1);
+    auto d=left_turn();
+    d.lane=LanePath(file);
+    EXPECT_EQ(d.lane.end_reason,"distance_limit");
+    d.at(1000,true,false);d.at(1001,true,false);
+    write_lane(file,arc_turn(10,1,0,150,160),2,7,"route_end");
+    ASSERT_GT(d.turns.extend(d.lane,file),0u);
+    EXPECT_EQ(d.lane.end_reason,"route_end");
+    d.at(1002,true,false);                        // the lane changed: the Turns object rebuilds it
+    EXPECT_EQ(d.lane.revision,2);EXPECT_EQ(d.lane.end_reason,"route_end");
+    // A spliced lane (a wide turn in use): the extension through the unspliced copy carries it too.
+    write_lane(file,xy,1);
+    auto w=left_turn();
+    w.lane=LanePath(file);
+    w.drive(1000,1150-60);
+    ASSERT_TRUE(w.turns.state(uid).wide);ASSERT_EQ(w.turns.splices(),1u);
+    EXPECT_EQ(w.lane.end_reason,"distance_limit");
+    write_lane(file,arc_turn(10,1,0,150,160),2,7,"site_entry");
+    ASSERT_GT(w.turns.extend(w.lane,file),0u);
+    EXPECT_EQ(w.lane.end_reason,"site_entry");
+    w.drive(1150-59.75,1150-58);
+    EXPECT_EQ(w.lane.end_reason,"site_entry");EXPECT_EQ(w.lane.revision,2);
 }
 
 TEST(JunctionTurn,FileSourcesAndEvents) {

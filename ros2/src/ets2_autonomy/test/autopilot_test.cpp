@@ -202,6 +202,84 @@ TEST(AutopilotStart,RefusedOrFailed) {
     {autopilot::StartSequence s;SimGame g;run_start(s,g,2,-1);EXPECT_EQ(s.parking_brake_presses,0u);}
 }
 
+// P1-16: standing, nothing is pressed before LCC steers; without LCC within 3 s no start ("not on a lane",
+// the fifth drive's parking space 7.6 m from the lane), the parking brake untouched. LCC taking the lane
+// within the 3 s: the sequence goes on from then.
+TEST(AutopilotStart,StandingNothingPressedBeforeLccSteers) {
+    const auto run=[](autopilot::StartSequence& s,SimGame& g,double lane_from,double seconds) {
+        std::vector<std::string> lines;
+        for(int k=0;k<=int(seconds/.02);++k) {
+            const double t=k*.02;
+            g.step(t);
+            autopilot::StartInputs in;in.t=t;in.speed=0;in.engine_rpm=g.rpm;in.gear=g.gear();in.parking_brake=g.parking;
+            in.lane=t>=lane_from;in.no_lane="lane file is 7.56 m from the truck, 0.00 m ahead";
+            for(const auto& l:s.update(in)) lines.push_back(l);
+            g.presses(s.engine_presses,s.parking_brake_presses,s.gear_up_presses,t);
+            if(s.done() || s.failed()) return std::pair<double,std::vector<std::string>>{t,lines};
+        }
+        return std::pair<double,std::vector<std::string>>{NAN,lines};
+    };
+    {
+        autopilot::StartSequence s;SimGame g;g.rpm=0;g.parking=true;g.shown=-1;
+        const auto [t,lines]=run(s,g,INFINITY,10);
+        ASSERT_TRUE(s.failed());EXPECT_NEAR(t,3,.03);
+        EXPECT_EQ(s.failure(),"not on a lane (lane file is 7.56 m from the truck, 0.00 m ahead): drive onto the lane, then engage");
+        EXPECT_EQ(s.engine_presses+s.parking_brake_presses+s.gear_up_presses,0u);EXPECT_TRUE(g.parking);
+        ASSERT_FALSE(lines.empty());EXPECT_EQ(lines.front(),"Autopilot: waiting for LCC to take the lane (lane file is 7.56 m from the truck, 0.00 m ahead)");
+    }
+    {
+        autopilot::StartSequence s;SimGame g;g.rpm=0;g.parking=true;g.shown=-1;
+        const auto [t,lines]=run(s,g,1.5,10);
+        ASSERT_TRUE(s.done())<<s.failure();EXPECT_GT(t,1.5);EXPECT_EQ(s.engine_presses,1u);EXPECT_FALSE(g.parking);
+    }
+    // Driving already: no lane check (nobody steering while driving is SteerWatch's).
+    {
+        autopilot::StartSequence s;autopilot::StartInputs in;in.t=0;in.speed=10;in.engine_rpm=1200;in.parking_brake=false;in.gear=Gear::Forward;in.lane=false;
+        s.update(in);EXPECT_TRUE(s.done());EXPECT_FALSE(s.standing());
+    }
+}
+
+// P1-16: nobody steering while driving: the throttle off at once, the ACC off and the brake ramped on after
+// 1 s, held at 0.3 once standing; steering again while braking: the ACC on again (resumed once).
+TEST(AutopilotSteerWatch,NoThrottleThenTheBrakeThenStopped) {
+    autopilot::SteerWatch w;std::vector<std::string> lines;
+    auto o=w.update(0,true,15,"",lines);
+    EXPECT_FALSE(o.throttle_off);EXPECT_FALSE(o.acc_off);EXPECT_TRUE(lines.empty());
+    o=w.update(.02,false,15,"offset 2.50 m",lines);
+    EXPECT_TRUE(o.throttle_off);EXPECT_FALSE(o.acc_off);EXPECT_EQ(w.state(),autopilot::SteerWatch::State::Coasting);
+    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Autopilot: nobody steers (offset 2.50 m) at 54 km/h: no throttle");
+    o=w.update(1.0,false,15,"offset 2.50 m",lines);EXPECT_FALSE(o.acc_off);
+    o=w.update(1.02,false,15,"offset 2.50 m",lines);
+    EXPECT_TRUE(o.acc_off);EXPECT_FLOAT_EQ(o.brake,0);EXPECT_EQ(w.state(),autopilot::SteerWatch::State::Braking);
+    o=w.update(1.27,false,14,"x",lines);EXPECT_NEAR(o.brake,.125,1e-6);
+    o=w.update(2,false,12,"x",lines);EXPECT_FLOAT_EQ(o.brake,.25f);
+    // Steered again while it moves: resumed, nothing held.
+    o=w.update(2.02,true,12,"",lines);
+    EXPECT_TRUE(o.resumed);EXPECT_FALSE(o.acc_off);EXPECT_FALSE(o.throttle_off);EXPECT_EQ(w.state(),autopilot::SteerWatch::State::Steered);
+    EXPECT_EQ(lines.back(),"Autopilot: steered again at 43 km/h: the ACC drives on");
+    // Lost again; standing: stopped, held to the end even when LCC comes back.
+    w.update(3,false,5,"LCC off",lines);w.update(4.1,false,3,"LCC off",lines);
+    o=w.update(6,false,.05,"LCC off",lines);
+    EXPECT_TRUE(w.stopped());EXPECT_FLOAT_EQ(o.brake,.3f);EXPECT_EQ(w.why(),"LCC off");
+    o=w.update(6.02,true,0,"",lines);
+    EXPECT_TRUE(o.acc_off);EXPECT_FLOAT_EQ(o.brake,.3f);EXPECT_FALSE(o.resumed);
+    EXPECT_STREQ(autopilot::SteerWatch::state_name(w.state()),"stopped");
+}
+
+TEST(AutopilotArrival,WhereAndHowTheSessionEnds) {
+    auto a=autopilot::arrival_at(true,"route_end");
+    EXPECT_EQ(a.reason,"destination_arrived");EXPECT_EQ(a.where,"the planner's destination stop");
+    a=autopilot::arrival_at(false,"route_end");EXPECT_EQ(a.reason,"destination_arrived");EXPECT_EQ(a.where,"the route's end (route_end)");
+    for(const char* r:{"site_entry","ferry","road_end","player_blocked"}) {
+        a=autopilot::arrival_at(false,r);EXPECT_EQ(a.reason,"lane_end");EXPECT_EQ(a.where,std::string("the lane's end (")+r+")");
+    }
+    EXPECT_EQ(autopilot::arrival_at(false,"").where,"the lane's end (no end reason)");
+    // Where the truck stops for the lane's end: at an entry the front bumper 2 m short (as a stop line), else
+    // the rear point 1 m short (stop_point.hpp).
+    EXPECT_TRUE(lane_end_is_entry("route_end"));EXPECT_TRUE(lane_end_is_entry("site_entry"));EXPECT_TRUE(lane_end_is_entry("ferry"));
+    EXPECT_FALSE(lane_end_is_entry("road_end"));EXPECT_FALSE(lane_end_is_entry("distance_limit"));EXPECT_FALSE(lane_end_is_entry(""));
+}
+
 TEST(AutopilotArrival,ParksThenHandsOver) {
     autopilot::Arrival arrival;bool parking=false;double pressed_at=NAN;
     std::vector<std::string> lines;
@@ -346,6 +424,10 @@ TEST(AutopilotDebug,TheRecordsFields) {
     EXPECT_EQ(j.at("source"),"game");EXPECT_DOUBLE_EQ(j.at("limit_mps").get<double>(),13.89);EXPECT_EQ(j.at("start"),"done");
     EXPECT_EQ(j.at("steps"),nlohmann::json::array({"parking brake","gear"}));EXPECT_TRUE(j.at("started").get<bool>());
     EXPECT_EQ(j.at("wait"),"acc_hold");EXPECT_FALSE(j.contains("capped"));
+    EXPECT_FALSE(j.contains("arrival_at"));EXPECT_FALSE(j.contains("unsteered"));
+    f.pilot_arrival_at="the route's end (route_end)";f.pilot_unsteered="braking";
+    const auto k=drive_debug::to_json(f).at("autopilot");
+    EXPECT_EQ(k.at("arrival_at"),"the route's end (route_end)");EXPECT_EQ(k.at("unsteered"),"braking");
     // The standby: the pad, the destination, the last attempt.
     drive_debug::EngageAttempt attempt{"pad LB+RT","refused","the game is paused",2.5};
     const auto s=drive_debug::standby_json(0,"",{},NAN,drive_debug::standby_autopilot_json(true,0,true,attempt));
@@ -356,45 +438,74 @@ TEST(AutopilotDebug,TheRecordsFields) {
 }
 
 namespace {
-// drive_speed's autopilot chain at 50 Hz: the start sequence against SimGame while the brake is held and
-// the ACC is off, then the generated ACC with the explicit start (HoldRelease::start), the stop point and
-// one vehicle as in stop_point_test.cpp's run_chain (P1-12's rules), the arrival with the parking brake.
-// The truck: no motion while the parking brake is on or the gear is not drive; below 2 m/s and in HOLD
-// the pedals act directly (throttle 3.4 m/s^2 per unit, docs/29's crawl; brake 8.1), above it the
-// acceleration follows the ACC's demand with a 0.4 s lag. The reference point starts at s 0 with the
-// front bumper 7.5 m ahead; the game's limit is limit_kmh.
+// drive_speed's autopilot chain at 50 Hz (gt_drive_node.cpp's order): the start sequence against SimGame
+// while the brake is held and the ACC is off, until LCC steers (P1-16: standing, nothing pressed before it;
+// after the sequence, 10 s at most), then the generated ACC with the explicit start (HoldRelease::start), the
+// stop point and one vehicle as in stop_point_test.cpp's run_chain (P1-12's rules), the lane's end (an entry
+// as a stop line, stop_point.hpp), nobody steering (SteerWatch: no throttle, the brake, then the parking
+// brake), the arrival with the parking brake. The driver's accelerator over 0.2 is a resume input as in
+// drive_speed. The truck: no motion while the parking brake is on or the gear is not drive; below 2 m/s, in
+// HOLD or with the ACC off the pedals act directly (throttle 3.4 m/s^2 per unit, docs/29's crawl; brake
+// 8.1), above it the acceleration follows the ACC's demand with a 0.4 s lag. The reference point starts at
+// s 0 with the front bumper 7.5 m ahead; the game's limit is limit_kmh.
 struct PilotRun {
     double started_at=NAN,moved_at=NAN,x=0,v=0,max_v=0,peak_decel=0,min_vehicle_gap=INFINITY,overshoot=-INFINITY;
-    bool emergency=false,arrived=false,parked=false;double arrived_at=NAN;
+    bool emergency=false,arrived=false,parked=false;double arrived_at=NAN,ended_at=NAN;
     std::vector<double> stand_x;   // the front bumper where the truck stood still after driving
+    std::string end,detail;        // how the session ended (drive_speed's reason and detail), "" not
+    uint32_t presses=0;            // engine, parking brake and gearup presses in all
+    double x_unsteered=NAN;        // the reference point when nobody steered first
 };
-PilotRun run_pilot(double seconds,double limit_kmh,const std::function<std::pair<double,uint8_t>(double)>& line,
-                   const std::function<std::pair<double,double>(double)>& vehicle,SimGame game) {
-    autopilot::StartSequence start;autopilot::Arrival arrival;
+struct PilotScene {
+    double seconds=60,limit_kmh=50;
+    std::function<std::pair<double,uint8_t>(double)> line=[](double) {return std::pair<double,uint8_t>{NAN,0};};
+    std::function<std::pair<double,double>(double)> vehicle=[](double) {return std::pair<double,double>{NAN,0};};
+    std::function<bool(double,double)> lcc=[](double,double) {return true;};   // LCC steers at (t, x)
+    std::function<double(double)> driver_throttle=[](double) {return 0.0;};
+    double lane_end_s=3000;std::string end_reason="distance_limit";
+};
+PilotRun run_pilot(const PilotScene& scene,SimGame game) {
+    autopilot::StartSequence start;autopilot::Arrival arrival,park;autopilot::SteerWatch steer;autopilot::ArrivalAt at;
     AccMpc acc;StopPointState stops;LeadTracker tracker;acc_leads::LeadChoice choice;acc_leads::HoldRelease release;
     PilotRun r;
     const double dt=.02,front=7.5,margin=2,th=1.3;
-    const auto target=autopilot::target_speed(limit_kmh/3.6,NAN,{});
-    double a=0,last_line=NAN,travelled=0;uint8_t mode=AccMpc::Off;bool started=false,standing=true;
-    for(int k=0;k<=int(seconds/dt);++k) {
+    const auto target=autopilot::target_speed(scene.limit_kmh/3.6,NAN,{});
+    double a=0,last_line=NAN,travelled=0,wait_since=NAN;uint8_t mode=AccMpc::Off;bool started=false,standing=true;
+    for(int k=0;k<=int(scene.seconds/dt);++k) {
         const double t=k*dt,x=r.x,v=r.v;
         game.step(t);
         if(k%5==0) {
-            const auto [s,reason]=line(t);
+            const auto [s,reason]=scene.line(t);
             if(std::isfinite(s) || std::isfinite(last_line)) stops.receive({1,s,uint8_t(std::isfinite(s)?reason:0),0,0},t);
             last_line=s;
         }
-        // The start, then the ACC's start (LCC steers from the first frame here).
+        // The start (standing: LCC first), then the ACC's start once LCC steers (at most 10 s after the sequence).
+        const bool lcc=scene.lcc(t,x);
         autopilot::StartInputs si;si.t=t;si.speed=v;si.engine_rpm=game.rpm;si.parking_brake=game.parking;si.gear=game.gear();
+        si.lane=lcc;si.no_lane="not settled";
         start.update(si);
-        EXPECT_FALSE(start.failed())<<start.failure();
-        if(start.done() && !started) {started=true;r.started_at=t;release.start();}
-        const bool run=start.done();
+        if(start.done() && !started) {
+            if(!start.standing() || lcc) {started=true;r.started_at=t;if(start.standing()) release.start();}
+            else {
+                if(!std::isfinite(wait_since)) wait_since=t;
+                if(t-wait_since>10) start.abort(si,"no lane to steer on within 10 s: not settled");
+            }
+        }
+        if(start.failed()) {r.end="autopilot_start_failed";r.detail=start.failure();r.ended_at=t;break;}
+        autopilot::SteerWatch::Output so;
+        if(started) {
+            std::vector<std::string> lines;
+            so=steer.update(t,lcc,v,"not settled",lines);
+            if(!std::isfinite(r.x_unsteered) && !lcc) r.x_unsteered=x;
+            if(so.resumed) release.start();
+        }
+        const bool run=start.done() && started && !so.acc_off;
         const auto f=stops.update(t,1,x,travelled);
-        const auto end=lane_end_lead(3000-x);
+        const double remaining=scene.lane_end_s-x;
+        const auto end=lane_end_is_entry(scene.end_reason)?stop_line_lead(remaining,front,margin):lane_end_lead(remaining);
         double vgap=end.gap;uint64_t vid=lane_end_lead_id;
         if(f.ahead) {const auto l=stop_line_lead(*f.ahead,front,margin);if(l.gap<vgap) {vgap=l.gap;vid=stop_point_lead_id;}}
-        const auto [rear,vs]=vehicle(t);
+        const auto [rear,vs]=scene.vehicle(t);
         double cgap=std::isfinite(rear)?rear-x-front:INFINITY;
         if(std::isfinite(cgap)) r.min_vehicle_gap=std::min(r.min_vehicle_gap,cgap);
         if(!acc_leads::lead_given(vgap,0,v,mode,th)) vgap=INFINITY;
@@ -407,18 +518,27 @@ PilotRun run_pilot(double seconds,double limit_kmh,const std::function<std::pair
         in.gear=v<.15?0:v<5?4:v<10?8:12;
         in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.accel_mps2;
         const bool unplaced=stops.active() && !f.ahead;
-        in.resume=f.resume || release.update({t,mode,lead.valid,lead.valid?lead.gap_m:INFINITY,lead.speed_mps,unplaced}).resume;
+        in.resume=f.resume || release.update({t,mode,lead.valid,lead.valid?lead.gap_m:INFINITY,lead.speed_mps,unplaced}).resume || scene.driver_throttle(t)>.2;
         const auto& out=acc.update(in,t);
         stops.holding(run && out.mode==AccMpc::Hold && id && *id==stop_point_lead_id);
         mode=out.mode;r.emergency|=run && out.mode==AccMpc::Emergency;
-        double throttle=run?out.throttle:0,brake=run?AccMpc::folded_brake(out):.3;
-        // The arrival: holding at the destination's line.
+        double throttle=run?out.throttle:0,brake=run?AccMpc::folded_brake(out):started && so.acc_off?so.brake:.3;
+        if(so.throttle_off) throttle=0;
+        // The arrival: holding at the destination's line or at the lane's end.
         if(run && !arrival.done()) {
-            const bool at=out.mode==AccMpc::Hold && std::abs(v)<.1 && id && *id==stop_point_lead_id && stops.active() && stops.stop().reason==3;
-            arrival.update(t,at,game.parking,"the planner's destination stop");
-            if(arrival.done() && !r.arrived) {r.arrived=true;r.arrived_at=t;r.parked=arrival.parked();}
+            const bool hold=out.mode==AccMpc::Hold && std::abs(v)<.1;
+            const bool at_stop=id && *id==stop_point_lead_id && stops.active() && stops.stop().reason==3,at_end=id && *id==lane_end_lead_id;
+            if(hold && (at_stop || at_end)) at=autopilot::arrival_at(at_stop,scene.end_reason);
+            arrival.update(t,hold && (at_stop || at_end),game.parking,at.where);
+            if(arrival.done() && !r.arrived) {r.arrived=true;r.arrived_at=r.ended_at=t;r.parked=arrival.parked();r.end=at.reason;r.detail=at.where;}
         }
-        game.presses(start.engine_presses,start.parking_brake_presses+arrival.parking_brake_presses,start.gear_up_presses,t);
+        // Nobody steering: standing, the parking brake, then the end.
+        if(steer.stopped()) {
+            park.update(t,true,game.parking,"a standstill without steering");
+            if(park.done()) {r.end="autopilot_no_lane";r.parked=park.parked();r.ended_at=t;r.detail=steer.why();}
+        }
+        game.presses(start.engine_presses,start.parking_brake_presses+arrival.parking_brake_presses+park.parking_brake_presses,start.gear_up_presses,t);
+        r.presses=start.engine_presses+start.parking_brake_presses+arrival.parking_brake_presses+park.parking_brake_presses+start.gear_up_presses;
         // The truck.
         const bool free=!game.parking && game.gear()==Gear::Forward;
         const bool low=v<2 || out.mode==AccMpc::Hold || !run;
@@ -431,8 +551,15 @@ PilotRun run_pilot(double seconds,double limit_kmh,const std::function<std::pair
         if(f.ahead && f.s) r.overshoot=std::max(r.overshoot,r.x+front-*f.s);
         if(!standing && r.v<.01) {standing=true;r.stand_x.push_back(r.x+front);}
         if(r.v>.5) standing=false;
-        if(r.arrived) break;
+        if(!r.end.empty()) break;
     }
+    return r;
+}
+PilotRun run_pilot(double seconds,double limit_kmh,const std::function<std::pair<double,uint8_t>(double)>& line,
+                   const std::function<std::pair<double,double>(double)>& vehicle,SimGame game) {
+    PilotScene scene;scene.seconds=seconds;scene.limit_kmh=limit_kmh;scene.line=line;scene.vehicle=vehicle;
+    const auto r=run_pilot(scene,game);
+    EXPECT_NE(r.end,"autopilot_start_failed")<<r.detail;
     return r;
 }
 SimGame parked_in_reverse() {SimGame g;g.rpm=550;g.parking=true;g.shown=-1;return g;}
@@ -490,4 +617,91 @@ TEST(AutopilotClosedLoop,StopsAndParksAtTheDestination) {
     ASSERT_FALSE(r.stand_x.empty());EXPECT_NEAR(r.stand_x.back(),398,1.2);EXPECT_LT(r.overshoot,0);
     EXPECT_FALSE(r.emergency);EXPECT_LT(r.peak_decel,2.5);
     std::printf("[ pilot    ] destination: stood at %.1f m (line 400), parked and handed over at %.1f s\n",r.stand_x.back(),r.arrived_at);
+}
+
+// P1-16 A (the fifth drive, 23:40:59): engaged standing 7.5 m off the lane, ready to go (engine on, no parking
+// brake, drive); LCC never steers. The driver's accelerator at 2 s and 6.5 s (a resume input) moves nothing:
+// the start fails at 3 s without a press. In the fifth drive the ACC ran in HOLD once the sequence was done
+// and the accelerator launched it to 14 km/h unsteered.
+TEST(AutopilotClosedLoop,OffTheLaneStandingNothingMovesTheTruck) {
+    PilotScene scene;scene.seconds=20;
+    scene.lcc=[](double,double) {return false;};
+    scene.driver_throttle=[](double t) {return (t>=2 && t<2.6) || (t>=6.5 && t<7.1)?1.0:0.0;};
+    SimGame ready;ready.rpm=550;ready.parking=false;ready.shown=3;
+    const auto r=run_pilot(scene,ready);
+    EXPECT_EQ(r.end,"autopilot_start_failed");EXPECT_NE(r.detail.find("not on a lane"),std::string::npos)<<r.detail;
+    EXPECT_NEAR(r.ended_at,3,.05);EXPECT_EQ(r.presses,0u);
+    EXPECT_FALSE(std::isfinite(r.moved_at));EXPECT_EQ(r.x,0);
+    // LCC steers while the sequence starts a parked truck (1 s), then the driver's stick takes it: the ACC stays off
+    // and the brake held through the accelerator at 5 s; 10 s after the sequence the start fails and sets the
+    // parking brake it released again.
+    PilotScene lost;lost.seconds=30;
+    lost.lcc=[](double t,double) {return t<1;};
+    lost.driver_throttle=[](double t) {return t>=5 && t<5.6?1.0:0.0;};
+    SimGame game=parked_in_reverse();
+    const auto l=run_pilot(lost,game);
+    EXPECT_EQ(l.end,"autopilot_start_failed");EXPECT_NE(l.detail.find("within 10 s"),std::string::npos)<<l.detail;
+    EXPECT_FALSE(std::isfinite(l.moved_at));EXPECT_EQ(l.x,0);
+    std::printf("[ pilot    ] off the lane: no start at %.2f s, %u presses, moved %.2f m; lost after the sequence: no start at %.1f s, moved %.2f m\n",
+                r.ended_at,r.presses,r.x,l.ended_at,l.x);
+}
+
+// P1-16 B: the destination's line at 250 m with a vehicle standing 10 m before it until 60 s: the truck stops
+// behind the vehicle (no arrival there), and once it leaves drives on to the line, stops 2 m before it, parks
+// and hands over (destination_arrived).
+TEST(AutopilotClosedLoop,DestinationBehindAStandingVehicle) {
+    PilotScene scene;scene.seconds=150;
+    scene.line=[](double) {return std::pair<double,uint8_t>{250,3};};
+    scene.vehicle=[](double t) {
+        const double go=t-60;
+        return std::pair<double,double>{240+(go<=0?0:go<=10?.5*go*go:50+10*(go-10)),go>0?std::min(go,10.0):0};
+    };
+    const auto r=run_pilot(scene,parked_in_reverse());
+    ASSERT_EQ(r.end,"destination_arrived")<<r.detail;EXPECT_TRUE(r.parked);EXPECT_GT(r.arrived_at,60);
+    ASSERT_GE(r.stand_x.size(),2u);
+    EXPECT_LT(r.stand_x.front(),240-3.5);                       // behind the vehicle first
+    EXPECT_NEAR(r.stand_x.back(),248,1.2);EXPECT_LT(r.overshoot,0);EXPECT_GT(r.min_vehicle_gap,3.5);EXPECT_FALSE(r.emergency);
+    std::printf("[ pilot    ] destination behind a vehicle: stood at %.1f m behind it, then at %.1f m (line 250), parked at %.1f s\n",
+                r.stand_x.front(),r.stand_x.back(),r.arrived_at);
+}
+
+// P1-16 B: the lane ending at the route's end (route_end) 300 m ahead without the planner's stop: the truck stops
+// with the front bumper 2 m before it, parks and hands over (destination_arrived). At a facility's entry
+// (site_entry) the same place, but the session ends as lane_end (the route goes on); at a road's end
+// (road_end) the rear point 1 m short as before, parked, lane_end.
+TEST(AutopilotClosedLoop,LaneEndsAtTheRoutesEndAndOtherEnds) {
+    const auto at=[](const char* reason) {
+        PilotScene scene;scene.seconds=120;scene.lane_end_s=300;scene.end_reason=reason;
+        return run_pilot(scene,parked_in_reverse());
+    };
+    const auto route=at("route_end");
+    ASSERT_EQ(route.end,"destination_arrived");EXPECT_TRUE(route.parked);EXPECT_EQ(route.detail,"the route's end (route_end)");
+    ASSERT_FALSE(route.stand_x.empty());EXPECT_NEAR(route.stand_x.back(),298,1.2);EXPECT_LT(route.stand_x.back(),300);
+    const auto site=at("site_entry");
+    EXPECT_EQ(site.end,"lane_end");EXPECT_TRUE(site.parked);EXPECT_EQ(site.detail,"the lane's end (site_entry)");
+    ASSERT_FALSE(site.stand_x.empty());EXPECT_NEAR(site.stand_x.back(),298,1.2);
+    const auto road=at("road_end");
+    EXPECT_EQ(road.end,"lane_end");EXPECT_TRUE(road.parked);
+    ASSERT_FALSE(road.stand_x.empty());EXPECT_GT(road.stand_x.back(),300+7.5-1-3.5);EXPECT_LT(road.stand_x.back(),300+7.5-1+.5);
+    std::printf("[ pilot    ] lane ends at 300 m: route_end stood at %.1f m (front bumper), site_entry %.1f m, road_end %.1f m\n",
+                route.stand_x.back(),site.stand_x.back(),road.stand_x.back());
+}
+
+// P1-16 A: nobody steering while driving (LCC loses the lane at 40 s at 55 km/h): no throttle at once, the
+// brake after 1 s, a stop within about 80 m, the parking brake and the end (autopilot_no_lane). LCC back at
+// 43 s (while braking): the ACC drives on to 55 km/h.
+TEST(AutopilotClosedLoop,NobodySteeringStopsAndParks) {
+    PilotScene scene;scene.seconds=120;
+    scene.lcc=[](double t,double) {return t<40;};
+    const auto r=run_pilot(scene,parked_in_reverse());
+    ASSERT_EQ(r.end,"autopilot_no_lane");EXPECT_TRUE(r.parked);
+    ASSERT_TRUE(std::isfinite(r.x_unsteered));
+    EXPECT_LT(r.x-r.x_unsteered,90);EXPECT_LT(r.peak_decel,2.6);EXPECT_EQ(r.v,0);
+    EXPECT_LT(r.ended_at,40+1+12);
+    PilotScene back;back.seconds=120;
+    back.lcc=[](double t,double) {return t<40 || t>=43;};
+    const auto b=run_pilot(back,parked_in_reverse());
+    EXPECT_TRUE(b.end.empty())<<b.end;EXPECT_NEAR(b.v*3.6,55,1.5);
+    std::printf("[ pilot    ] nobody steering at 40 s: stopped %.1f m on, parked, ended at %.1f s (peak %.2f m/s^2); steered again at 43 s: %.1f km/h at 120 s\n",
+                r.x-r.x_unsteered,r.ended_at,r.peak_decel,b.v*3.6);
 }

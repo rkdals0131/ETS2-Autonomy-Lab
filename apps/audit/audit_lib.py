@@ -117,6 +117,11 @@ _ROUTE = re.compile(r"^route: .*? game revision (\d+), (\d+) prefabs(?:, unavail
 _NO_CURVES = re.compile(r"^prefab (\S+) ([0-9a-f]+): crossed without curves, ([\d.]+) m at lateral (-?[\d.]+) m, turn (-?[\d.]+) deg")
 _ROUTE_AHEAD = re.compile(r"^prefab (\S+) ([0-9a-f]+): route ahead: (.*)")
 _CLOSED = re.compile(r"^prefab (\S+) ([0-9a-f]+): (?:exit (\d+) closed to the player|the route's exit (\d+) is closed to the player)(.*)")
+# The provider's site end (P1-14, Program.cs EndAt: "<why>: <kind>[ name][ city][ prefab X] at node N; the lane
+# ends at its entry", just before its "end" line) and the route's end (P1-7: "<where>: the route ends; the lane
+# ends X m from the route's end (x, y), Y m from its goal (x, y)"; before P1-11 "... X m from its goal (x, y)").
+_SITE = re.compile(r"^(?P<why>.*): (?P<kind>[a-z_]+)(?P<rest>.*?) at node (?P<node>[0-9a-f]+); the lane ends at its entry$")
+_ROUTE_ENDS = re.compile(r"^(.*?): the route ends; the lane ends ([\d.]+) m from (?:the route's end \([^)]*\), ([\d.]+) m from )?its goal")
 
 
 def parse_exits(text):
@@ -134,9 +139,10 @@ def parse_exits(text):
 
 def parse_follow_log(entries):
     """follow.log (map provider --follow): status (t, JSON), prefab choices, lane ends, route reads,
-    prefabs crossed without curves, route-ahead notes, exits closed to the player, other lines."""
+    prefabs crossed without curves, route-ahead notes, exits closed to the player, the sites a lane ends at
+    (kind, name and city, prefab, entry node), the route's ends (the lane's end to the goal), other lines."""
     out = {"status": [], "prefabs": [], "ends": [], "routes": [], "no_curves": [], "route_ahead": [], "closed": [],
-           "other": []}
+           "sites": [], "route_ends": [], "other": []}
     for t, body in entries:
         if body.startswith("{"):
             try:
@@ -174,8 +180,41 @@ def parse_follow_log(entries):
         if m:
             out["closed"].append({"t": t, "uid": m.group(2), "line": body})
             continue
+        m = _SITE.match(body)
+        if m:
+            words = m.group("rest").split()
+            prefab = ""
+            if "prefab" in words:
+                i = words.index("prefab")
+                prefab = words[i + 1] if i + 1 < len(words) else ""
+                words = words[:i] + words[i + 2:]
+            out["sites"].append({"t": t, "kind": m.group("kind"), "name": " ".join(words), "prefab": prefab,
+                                 "node": m.group("node"), "why": m.group("why"), "line": body})
+            continue
+        m = _ROUTE_ENDS.match(body)
+        if m:
+            goal = m.group(3) if m.group(3) is not None else m.group(2)
+            out["route_ends"].append({"t": t, "where": m.group(1), "goal_m": float(goal), "line": body})
+            continue
         out["other"].append((t, body))
     return out
+
+
+def site_at(sites, t, before_s=0.05):
+    """The site line (parse_follow_log's "sites") the provider printed just before an "end" line at t (the
+    same walk), else None."""
+    near = [s for s in sites if -before_s <= t - s["t"] <= before_s]
+    return near[-1] if near else None
+
+
+def site_text(site):
+    """A site as short Korean words: "회사 eolo_lines marseille", "페리 porto_vec"."""
+    kinds = {"company": "회사", "gas_station": "주유소", "service_station": "정비소", "truck_dealer": "트럭 판매점",
+             "parking": "주차장", "recruitment": "직업소개소", "weigh_station": "계량소", "garage": "차고",
+             "ferry": "페리", "train": "열차", "yard": "부지"}
+    if not site:
+        return ""
+    return (kinds.get(site["kind"], site["kind"]) + (" " + site["name"] if site["name"] else "")).strip()
 
 
 def assign_walks(prefabs, statuses, truck_xy=None, cycle_gap_s=0.3, back_m=50.0, status_s=0.5):

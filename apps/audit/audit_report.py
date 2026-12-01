@@ -25,7 +25,7 @@ KIND_KO = {
     "pause": "일시정지", "state_age": "상태 나이", "relay_counter": "릴레이 카운터", "log_error": "로그 오류", "lane_change_withdrawn": "차선 변경 철회",
     "route_flip": "경로 출구가 바뀜", "teleport": "위치 이동", "lane_end_side": "옆 차로 파일 끝",
     "lane_change_early": "너무 이른 차선 변경", "lane_change_back": "원래 차로로 돌아옴", "lane_change_stuck": "Done에 머묾",
-    "lane_search": "LCC 차로 찾기",
+    "lane_search": "LCC 차로 찾기", "lane_end_site": "경로 끝·시설 입구 차로 끝",
 }
 
 
@@ -39,7 +39,8 @@ def locate(anomalies, sig):
 
 
 def rank(anomalies):
-    """Severity first (1 collision / disengagement cause .. 4 data), then score (larger first), then time."""
+    """Severity first (1 collision / disengagement cause .. 4 data, 5 for reference: no anomaly), then score
+    (larger first), then time."""
     return sorted(anomalies, key=lambda a: (a["severity"], -a["score"], a["t0"]))
 
 
@@ -116,7 +117,9 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
     L.append(f"- 해제 {st['disengagements']}번({reasons}), 운전자 개입 {st['interventions']}번 → 켜진 1 km당 개입 "
              f"{_f(st['interventions_per_km'], 2)}, 해제 {_f(st['disengagements_per_km'], 2)}")
     counts = collections.Counter(a["severity"] for a in ranked)
-    L.append(f"- 찾은 이상 {len(ranked)}개: " + ", ".join(f"{dt.SEVERITY[k]} {counts.get(k, 0)}" for k in sorted(dt.SEVERITY)))
+    anomalous = [k for k in sorted(dt.SEVERITY) if k <= 4]
+    L.append(f"- 찾은 이상 {sum(counts.get(k, 0) for k in anomalous)}개: " + ", ".join(f"{dt.SEVERITY[k]} {counts.get(k, 0)}" for k in anomalous)
+             + (f"; 참고(이상 아님) {counts[5]}개" if counts.get(5) else ""))
     L.append(f"- 기준값과 탐지 방법은 `apps/audit/README.md`, 전체 목록은 `anomalies.csv`입니다.")
     L.append("")
     L.append("## 해제마다 추정 원인")

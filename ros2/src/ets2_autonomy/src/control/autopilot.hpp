@@ -22,6 +22,13 @@
 //   0. At once: already at the destination (its stop line where the truck stands): no start. Rolling
 //      backwards: no start. Driving forward (over 1 m/s, the gear not reverse): nothing to do (no brake).
 //      Else first_press_s (0.2 s) after the arm: the relay takes the first command's press counts as its base.
+//      Standing, nothing is pressed before LCC steers (the truck settled in its lane: lcc_state.hpp's
+//      lane_fit, within the lane's half width less 0.4 m of its centre and 0.1 rad of its direction; LCC
+//      merges from there as at every engagement). Not within lane_wait_s (3 s: the provider's lane file and
+//      drive_speed's 0.25 s reading of it): no start, "not on a lane" (P1-16). Standing, the truck cannot
+//      get into that envelope by itself, and outside it it stands in a car park, a yard or beside the road,
+//      where leaving is a manoeuvre for the yard planner (later), not a lane merge: the fifth drive
+//      (2026-12-01 23:40:59) engaged 7.6 m from the nearest mapped lane, in a parking space.
 //   1. The engine off (below 100 rpm): press engine, wait for 300 rpm (5 s); once more, else fail.
 //   2. The parking brake on: press parkingbrake, wait for it off (2 s); once more, else fail. Unknown
 //      (no powertrain state) for 1 s: fail.
@@ -31,19 +38,38 @@
 //      gear's (the automatic shows its start gear with the engine gear 0; turn_model.gear_dir).
 //   A failure after the parking brake was released by it (and the wait for the lane after the sequence,
 //   abort()) sets the parking brake again first (one press, at most 2 s), then the session ends.
-// Then the ACC starts and drive_speed gives its resume input as the driver's start (acc_leads.hpp
-// HoldRelease::start): at once when nothing holds the truck, else once what holds it goes (a stopped
-// vehicle or a stop line within the ACC's creep limit; a stop point that is not placed on the lane).
-// With LCC on, the start waits for LCC to steer (the truck settled in a lane), at most 10 s (drive_speed).
+// Then, once LCC steers (drive_speed: at most 10 s after the sequence, the driver's stick may have made it
+// yield meanwhile; else the start fails as above), the ACC starts and drive_speed gives its resume input as
+// the driver's start (acc_leads.hpp HoldRelease::start): at once when nothing holds the truck, else once
+// what holds it goes (a stopped vehicle or a stop line within the ACC's creep limit; a stop point that is
+// not placed on the lane). Until then the ACC is off and drive_speed holds the brake, so no resume input
+// moves the truck: in the fifth drive (23:41:06) the ACC ran in HOLD once the sequence was done, and the
+// driver's accelerator (a resume) launched it while LCC searched 7.6 m off the lane; it drove 4 s straight
+// to 14 km/h before the 10 s wait failed. The autopilot needs LCC enabled (drive_speed refuses it without).
 //
-// The arrival (Arrival): the ACC holding the truck at standstill at the planner's destination stop (stop
-// reason 3), or at the lane's end where the lane file ends at the route's end (end_reason route_end:
-// without the planner's destination stop), for hold_s (1 s): press parkingbrake, wait for it on (3 s;
-// once more), then the session ends (destination_arrived) and the driver drives on.
+// Nobody steering while driving (SteerWatch, P1-16), after the start or engaged on the move: LCC not
+// steering (searching: off its lane or no lane; off) and the driver's stick not steering. The throttle goes
+// to 0 at once; after grace_s (1 s: LCC takes a lane within a frame of the truck settling in it) the ACC is
+// off and the brake on (brake 0.25, about 2 m/s^2 by docs/29's 8.1 m/s^2 per unit, over ramp_s 0.5 s).
+// Someone steering again while it moves: the ACC drives on (from HOLD with the explicit start). Standing
+// (below 0.1 m/s): the brake 0.3 held, the parking brake as at the arrival, and the session ends
+// (autopilot_no_lane). The driver's stick (LCC yields, or the driver steering off the lane) is steering: the
+// ACC goes on as in cruise mode (steering for steering_takeover_s ends the session).
+//
+// The arrival (Arrival): the ACC holding the truck at standstill for hold_s (1 s) at the planner's
+// destination stop (stop reason 3) or at the lane's end (its virtual lead): press parkingbrake, wait for it
+// on (3 s; once more), then the session ends and the driver drives on. destination_arrived at the
+// destination stop and where the lane file ends at the route's end (end_reason route_end); lane_end at the
+// other ends, the parking brake set first all the same (a standing truck is handed over with it: the
+// release takes the ACC's brake away, and nothing else holds it on a slope). A facility's entry (site_entry) and a ferry
+// or train terminal (ferry) are no arrival: the provider writes route_end where the route ends there, so
+// at these the route goes on (into the facility, onto the ferry) or there is none (the walker's default
+// rule); the lane ends at them because the autopilot does not drive into a yard or onto a ferry.
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -125,6 +151,7 @@ struct StartSettings {
     double gear_wait_s=1.5,gear_settle_s=.3;int gear_presses=3;
     double moving_mps=1,backwards_mps=-.5;
     int presses=2;                          // engine and parking brake: presses before giving up
+    double lane_wait_s=3;                   // standing: LCC steers within this, else no start
 };
 struct StartInputs {
     double t=0;                             // s since the session armed
@@ -133,6 +160,8 @@ struct StartInputs {
     std::optional<bool> parking_brake;      // none: no current powertrain state
     Gear gear=Gear::Unknown;
     bool at_destination=false;              // the destination's stop line is where the truck stands
+    bool lane=true;                         // LCC steers this frame (the truck settled in its lane)
+    std::string no_lane;                    // why not (the log and the failure)
 };
 class StartSequence {
 public:
@@ -163,6 +192,12 @@ public:
                 phase_=Phase::Done;standing_=false;lines.push_back("Autopilot: already driving, no start needed");return lines;
             }
             if(in.t<settings.first_press_s) return lines;
+            // Standing: nothing is pressed before LCC steers.
+            if(!in.lane) {
+                if(!lane_said_) {lane_said_=true;lines.push_back("Autopilot: waiting for LCC to take the lane ("+in.no_lane+")");}
+                if(in.t>=settings.lane_wait_s) fail("not on a lane ("+in.no_lane+"): drive onto the lane, then engage");
+                return lines;
+            }
             enter(Phase::Engine);continue;
         case Phase::Engine: {
             const bool off=std::isfinite(in.engine_rpm) && in.engine_rpm<settings.engine_off_rpm;
@@ -255,11 +290,69 @@ private:
         }
         phase_=Phase::Failed;lines.push_back("Autopilot start failed: "+failure_);
     }
-    Phase phase_=Phase::Wait;double since_=0,changed_at_=NAN;int tries_=0;Gear pressed_gear_=Gear::Unknown;bool standing_=true,released_parking_=false;
+    Phase phase_=Phase::Wait;double since_=0,changed_at_=NAN;int tries_=0;Gear pressed_gear_=Gear::Unknown;bool standing_=true,released_parking_=false,lane_said_=false;
     std::string failure_;std::vector<std::string> done_;
 };
 
+// ---- Nobody steering while driving (the header's rule).
+struct SteerSettings {double grace_s=1,brake=.25,ramp_s=.5,hold_brake=.3,standing_mps=.1;};
+class SteerWatch {
+public:
+    enum class State : uint8_t {Steered,Coasting,Braking,Stopped};
+    SteerSettings settings;
+    struct Output {
+        bool throttle_off=false;            // the ACC's throttle to 0 (its brake stays)
+        bool acc_off=false;                 // the ACC off, brake applied instead
+        float brake=0;                      // with acc_off
+        bool resumed=false;                 // someone steers again while braking: the ACC on again (from HOLD: start it)
+    };
+    // Each control frame after the start: t (s), whether LCC or the driver steers, the speed (m/s), why
+    // nobody steers (the log); the lines for drive.log.
+    Output update(double t,bool steered,double speed,const std::string& why,std::vector<std::string>& lines) {
+        Output out;
+        const auto kmh=[&] {return std::to_string(std::lround(std::abs(speed)*3.6))+" km/h";};
+        if(state_==State::Stopped) {out.throttle_off=out.acc_off=true;out.brake=float(settings.hold_brake);return out;}
+        if(steered) {
+            if(state_==State::Braking) {out.resumed=true;lines.push_back("Autopilot: steered again at "+kmh()+": the ACC drives on");}
+            state_=State::Steered;why_.clear();return out;
+        }
+        if(state_==State::Steered) {state_=State::Coasting;since_=t;why_=why;lines.push_back("Autopilot: nobody steers ("+why+") at "+kmh()+": no throttle");}
+        out.throttle_off=true;
+        if(state_==State::Coasting && t-since_>=settings.grace_s) {
+            char grace[16];std::snprintf(grace,sizeof grace,"%.1f",settings.grace_s);
+            state_=State::Braking;since_=t;lines.push_back(std::string("Autopilot: nobody steers for ")+grace+" s ("+why+"): braking to a stop from "+kmh());
+        }
+        if(state_!=State::Braking) return out;
+        out.acc_off=true;
+        if(std::abs(speed)<settings.standing_mps) {
+            state_=State::Stopped;out.brake=float(settings.hold_brake);
+            lines.push_back("Autopilot: stopped without steering ("+why_+")");
+            return out;
+        }
+        out.brake=float(settings.brake*std::clamp((t-since_)/settings.ramp_s,0.0,1.0));
+        return out;
+    }
+    State state() const {return state_;}
+    bool stopped() const {return state_==State::Stopped;}
+    // Why nobody steered when it began (the session's end detail).
+    const std::string& why() const {return why_;}
+    static const char* state_name(State s) {
+        switch(s) {case State::Steered: return "";case State::Coasting: return "coasting";case State::Braking: return "braking";case State::Stopped: return "stopped";}
+        return "?";
+    }
+private:
+    State state_=State::Steered;double since_=0;std::string why_;
+};
+
 // ---- The arrival (the header's rule).
+// What the truck stands at and how the session ends there: the planner's destination stop or the lane's end
+// (the lane file's end_reason).
+struct ArrivalAt {std::string reason,where;};
+inline ArrivalAt arrival_at(bool destination_stop,const std::string& end_reason) {
+    if(destination_stop) return {"destination_arrived","the planner's destination stop"};
+    if(end_reason=="route_end") return {"destination_arrived","the route's end (route_end)"};
+    return {"lane_end","the lane's end ("+(end_reason.empty()?std::string("no end reason"):end_reason)+")"};
+}
 struct ArrivalSettings {double hold_s=1,brake_wait_s=3;int presses=2;};
 class Arrival {
 public:
@@ -272,7 +365,7 @@ public:
         std::vector<std::string> lines;
         switch(phase_) {
         case Phase::Driving:
-            if(holding) {phase_=Phase::Standing;since_=t;lines.push_back("Autopilot: stopped at the destination ("+where+")");}
+            if(holding) {phase_=Phase::Standing;since_=t;lines.push_back("Autopilot: stopped at "+where);}
             break;
         case Phase::Standing:
             if(!holding) {phase_=Phase::Driving;break;}

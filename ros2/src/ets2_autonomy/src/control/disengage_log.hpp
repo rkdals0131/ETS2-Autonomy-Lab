@@ -9,8 +9,10 @@
 // (the ACC MPC's output was not finite, acc_mpc.hpp), error
 // (an exception: lost state, lost lane, a failed arm, ...); autopilot mode (autopilot.hpp) adds
 // pad_button_off (the pad's combination pressed again), autopilot_start_failed (the start sequence
-// or the wait for the lane failed; the detail says why) and destination_arrived (stopped at the
-// destination, the parking brake set: the driver takes over).
+// or the wait for the lane failed, "not on a lane" standing off it; the detail says why),
+// destination_arrived (stopped at the destination or the route's end, the parking brake set: the
+// driver takes over) and autopilot_no_lane (P1-16: nobody steered while driving, stopped and parked);
+// its lane_end comes after the parking brake too (the detail: where, the parking brake).
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>

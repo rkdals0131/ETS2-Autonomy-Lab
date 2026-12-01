@@ -73,6 +73,26 @@ class TimeAndLogs(unittest.TestCase):
         self.assertTrue(f["status"][0][1]["reset"])
         self.assertEqual(len(f["other"]), 1)
 
+    def test_parse_follow_log_sites_and_route_ends(self):
+        # P1-14's site line before its end line, P1-7's route end line in both formats.
+        f = al.parse_follow_log(lines(
+            "21:24:07.390 prefab dlc_no_39 2f99e8189c075e90 is a ferry entrance: ferry porto_vec prefab 30626420c1830001 "
+            "at node 2f99e8186307ef87; the lane ends at its entry\n"
+            "21:24:07.391 end ferry at node 2f99e8186307ef87 after 30e6b74c28430001, SCS (-7362.6, 1.7, 51072.0)\n"
+            "21:27:01.790 prefab dlc_no_35 2fee5d0c44c30001 (no curves, the route ends there): company eolo_lines marseille "
+            "prefab 2fee5d0c44c30001 at node 2f9ae59453430000; the lane ends at its entry\n"
+            "23:46:43.855 prefab 399 4bdf5dad1c80001: the route ends; the lane ends 2.3 m from the route's end (-23196.6, -38990.9), "
+            "2.3 m from its goal (-23196.7, -38990.9)\n"
+            "21:28:45.167 road 2f9ae5707a430000 template22: the route ends; the lane ends 2.2 m from its goal (-22427.6, -40369.5)\n"))
+        self.assertEqual([(s["kind"], s["name"], s["prefab"], s["node"]) for s in f["sites"]],
+                         [("ferry", "porto_vec", "30626420c1830001", "2f99e8186307ef87"),
+                          ("company", "eolo_lines marseille", "2fee5d0c44c30001", "2f9ae59453430000")])
+        self.assertEqual(al.site_text(f["sites"][1]), "회사 eolo_lines marseille")
+        self.assertIs(al.site_at(f["sites"], f["ends"][0]["t"]), f["sites"][0])
+        self.assertIsNone(al.site_at(f["sites"], f["ends"][0]["t"] + 1))
+        self.assertEqual([r["goal_m"] for r in f["route_ends"]], [2.3, 2.2])
+        self.assertEqual(f["other"], [])
+
     def test_find_logs_folder(self):
         names = ["20261201-110751", "20261201-023018", "bash.exe.stackdump", "20261201-110900"]
         self.assertEqual(al.find_logs_folder(names, "20261201-110804-0631f3b5"), "20261201-110751")
@@ -316,10 +336,95 @@ def context(**over):
     return c
 
 
+class SiteEnds(unittest.TestCase):
+    """P1-16: a lane ending at the route's end, a facility's entry or a ferry is no dead end chosen instead
+    of the route; the evidence goes with it."""
+
+    def test_verdicts(self):
+        site = {"kind": "company", "name": "eolo_lines marseille"}
+        sev, title, cause, conf = dt.site_end_verdict("route_end", site, True, 2.3, [(T0, T0 + 20)], (T0 + 25, 13.0))
+        self.assertEqual(sev, 5)
+        self.assertIn("경로 끝(route_end)", title)
+        self.assertIn("회사 eolo_lines marseille", title)
+        self.assertTrue(cause.startswith("목적지: 게임 경로의 끝"))
+        for words in ("goal에서 2.3 m", "planner 목적지 정지", "게임 경로가", "13 m 앞"):
+            self.assertIn(words, cause)
+        self.assertNotIn("막다른", cause)
+        self.assertEqual(dt.site_end_verdict("ferry", {"kind": "ferry", "name": "porto_vec"}, True)[0], 5)
+        self.assertIn("페리", dt.site_end_verdict("ferry", None, False)[2])
+        # A facility's entry with a route: the lane did not end at the route's end (2); without one, the default rule's.
+        sev, _, cause, conf = dt.site_end_verdict("site_entry", site, True)
+        self.assertEqual((sev, conf), (2, "중간"))
+        self.assertIn("벗어났거나", cause)
+        self.assertEqual(dt.site_end_verdict("site_entry", site, True, main=False)[0], 3)
+        self.assertEqual(dt.site_end_verdict("site_entry", None, False)[0], 5)
+
+    def test_provider_classifies_the_route_end(self):
+        follow = al.parse_follow_log(lines(
+            "11:08:20.000 route: C:\\x\\follow-lane.route.json game revision 1, 16 prefabs\n"
+            "11:08:30.000 prefab 399 4bdf5dad1c80001: the route ends; the lane ends 2.3 m from the route's end (100.0, 0.0), "
+            "2.3 m from its goal (100.0, 0.0)\n"
+            "11:08:30.001 end route_end at node 4bdf5dacaa80003 after 4bdf5dad1c80001, SCS (100.0, 8.8, -0.0)\n"
+            '11:08:30.010 {"revision":2,"path_id":1,"updated":true,"reset":false,"end_reason":"route_end"}\n'
+            "11:08:31.001 end road_end at node 5dd after 5ee, SCS (300.0, 8.8, -0.0)\n"
+            '11:08:31.010 {"revision":3,"path_id":1,"updated":true,"reset":false,"end_reason":"road_end"}\n'
+            "11:09:00.000 route: C:\\x\\follow-lane.route.json game revision 2, 0 prefabs, unavailable: no route\n"))
+        t = T0 + np.arange(0, 60, 0.1)
+        pose = {"t": t, "x": np.linspace(0, 98, len(t)), "y": np.zeros(len(t)), "yaw": np.zeros(len(t))}
+        dest = (t >= T0 + 20) & (t < T0 + 45)
+        stop = {"t": t, "s": np.where(dest, 100.0, np.nan), "reason": np.where(dest, 3.0, 0.0), "prefab_uid": np.zeros(len(t)),
+                "number": np.zeros(len(t)), "path_id": np.ones(len(t))}
+        found = dt.provider(signals(pose=pose, stop=stop), dt.Logs(follow=follow))
+        site = [a for a in found if a["kind"] == "lane_end_site"]
+        self.assertEqual(len(site), 1)
+        self.assertEqual(site[0]["severity"], 5)
+        self.assertIn("목적지", site[0]["cause"])
+        self.assertIn("planner 목적지 정지 11:08:39.0", site[0]["cause"])
+        self.assertIn("게임 경로가 11:09:00.0에 사라짐", site[0]["cause"])
+        self.assertEqual(site[0]["end_reason"], "route_end")
+        # A real dead end keeps the provider cause.
+        dead = [a for a in found if a["kind"] == "lane_end"]
+        self.assertEqual(len(dead), 1)
+        self.assertIn("막다른 길", dead[0]["cause"])
+
+    def test_decision_state_only_where_the_drive_state_is_known(self):
+        # The planner decides from T0, the relay's DriveState is recorded from T0 + 2.1 (the fifth drive's start).
+        t = T0 + np.arange(0, 10, 0.1)
+        behavior = {"t": t, "decision": np.array(["keep lane"] * len(t), dtype=object), "fsm_state": np.array(["Idle"] * len(t), dtype=object),
+                    "fsm_note": np.array([""] * len(t), dtype=object)}
+        td = T0 + np.arange(2.1, 10, 0.02)
+        drive = {"t": td, "armed": np.ones(len(td), bool)}
+        found = [a for a in dt.decisions(signals(behavior=behavior, drive=drive)) if a["kind"] == "decision_state"]
+        self.assertEqual(found, [])
+        # Known and off for over a second while the decision drives: still found.
+        drive = {"t": t, "armed": t > T0 + 5}
+        found = [a for a in dt.decisions(signals(behavior=behavior, drive=drive)) if a["kind"] == "decision_state"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["title"], "어시스트가 꺼졌는데 판단은 주행 중")
+
+
 class Reasons(unittest.TestCase):
     def test_pause_and_lane_end(self):
         self.assertEqual(dg.infer(context(reason="game_paused"))[0][2], "pause")
         self.assertEqual(dg.infer(context(reason="lane_end", end_reason="loop"))[0][2], "lane_end")
+
+    def test_lane_end_at_the_route_end_and_the_autopilots_ends(self):
+        top = dg.infer(context(reason="lane_end", end_reason="route_end", autopilot=True, detail="stopped at the lane end"))[0]
+        self.assertEqual(top[2], "lane_end")
+        self.assertIn("목적지(경로 끝)", top[0])
+        self.assertIn("주차 브레이크 없이", top[0])
+        top = dg.infer(context(reason="lane_end", end_reason="site_entry", autopilot=True,
+                               detail="stopped at the lane's end (site_entry): parking brake set"))[0]
+        self.assertIn("시설 입구", top[0])
+        self.assertNotIn("없이", top[0])
+        self.assertEqual(dg.infer(context(reason="destination_arrived", detail="parking brake set"))[0][2], "arrived")
+        top = dg.infer(context(reason="autopilot_start_failed", detail="not on a lane (x): drive onto the lane, then engage"))[0]
+        self.assertEqual(top[2], "start_failed")
+        self.assertIn("not on a lane", top[0])
+        self.assertEqual(dg.infer(context(reason="autopilot_no_lane", detail="nobody steered (LCC off): stopped"))[0][2], "no_lane")
+        top = dg.infer(context(reason="pad_button_off", lcc_state=3))[0]
+        self.assertEqual(top[2], "pad_off")
+        self.assertIn("차로 찾는 중", top[0])
 
     def test_collision_comes_first(self):
         col = dt.anomaly("collision", 1, T0 - 4, T0 - 3.8, "충돌 의심", "감속 15.8 m/s²")

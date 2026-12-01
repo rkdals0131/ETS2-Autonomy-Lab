@@ -399,6 +399,75 @@ TEST(DestinationStop,KeptOnThePathThenArrived) {
     ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0].path_id,7u);EXPECT_DOUBLE_EQ(lines[0].s,600);EXPECT_EQ(lines[0].number,0u);
 }
 
+// P1-16 (the fifth drive, 23:47:03): the game ends its route 14 m before the destination line. The stop
+// decided within 100 m stays (on the same path, and placed anew on another), until the front bumper is
+// 10 m past it, the truck 300 m from the goal, or a route comes again; a route cancelled farther away
+// cancels the stop as before.
+TEST(DestinationStop,KeptWhenTheGamesRouteEndsNearIt) {
+    auto w=destination_world();
+    w.x=w.path_s=480;                                                   // front bumper at 486, the line at 500
+    auto d=arrive(w);ASSERT_TRUE(d.stop);EXPECT_NEAR(d.distance_m,14,1e-9);EXPECT_FALSE(d.route_gone);
+    w.route_goal.reset();
+    d=arrive(w,d);
+    ASSERT_TRUE(d.stop);EXPECT_TRUE(d.route_gone);EXPECT_DOUBLE_EQ(d.s,500);EXPECT_TRUE(std::isnan(d.remaining_m));
+    EXPECT_EQ(d.reason,"destination (the game's route ended near it)");EXPECT_FALSE(d.reached);
+    // The lane files beside take the remembered goal.
+    w.left=lane_at(3.5,7,100);
+    const auto lines=planning::destination_side_stop_lines(w,d);
+    ASSERT_EQ(lines.size(),1u);EXPECT_DOUBLE_EQ(lines[0].s,600);
+    w.left.reset();
+    // On to the line: arrived; on another path afterwards (out of the yard by its entry): forgotten.
+    {
+        auto at=w;at.x=at.path_s=492;at.speed=.05;
+        const auto reached=arrive(at,d);
+        ASSERT_TRUE(reached.stop);EXPECT_TRUE(reached.arrived);EXPECT_TRUE(reached.reached);EXPECT_EQ(reached.reason,"arrived at the destination: take over");
+        at.speed=3;const auto still=arrive(at,reached);EXPECT_TRUE(still.stop);EXPECT_TRUE(still.reached);
+        at.lane->path_id=9;at.lane->start_s=0;at.x=at.path_s=470;
+        const auto left=arrive(at,still);
+        EXPECT_FALSE(left.stop);EXPECT_FALSE(left.route_gone);EXPECT_EQ(left.reason,"destination reached, forgotten on another path");
+    }
+    // Another path (the provider restarted it) before arriving: placed anew ahead of the truck.
+    w.speed=5;w.x=470;w.lane->path_id=2;w.lane->start_s=1000;w.path_s=1470;
+    auto again=arrive(w,d);
+    ASSERT_TRUE(again.stop);EXPECT_EQ(again.path_id,2);EXPECT_DOUBLE_EQ(again.s,1500);EXPECT_TRUE(again.route_gone);
+    // The goal behind the truck on a new path: not placed, still remembered.
+    w.lane->path_id=3;w.x=520;w.path_s=1520;
+    const auto behind=arrive(w,again);
+    EXPECT_FALSE(behind.stop);EXPECT_TRUE(behind.route_gone);EXPECT_EQ(behind.reason,"destination remembered, not ahead on this lane");
+    // Passed by more than 10 m on its path: dropped and forgotten.
+    w.lane->path_id=2;w.x=505;w.path_s=1505;                            // front bumper 11 m past the line at 1500
+    const auto passed=arrive(w,again);
+    EXPECT_FALSE(passed.stop);EXPECT_FALSE(passed.route_gone);EXPECT_EQ(passed.reason,"destination passed after the route ended");
+    EXPECT_FALSE(arrive(w,passed).stop);EXPECT_FALSE(arrive(w,passed).route_gone);
+    // 300 m from the goal: forgotten.
+    w.x=850;w.path_s=1850;
+    const auto far_away=arrive(w,behind);
+    EXPECT_FALSE(far_away.stop);EXPECT_FALSE(far_away.route_gone);EXPECT_EQ(far_away.reason,"destination forgotten: the truck is far from it");
+    // A route again (another goal): decided from it.
+    w=destination_world();w.x=w.path_s=480;
+    d=arrive(w);w.route_goal.reset();d=arrive(w,d);ASSERT_TRUE(d.route_gone);
+    w.route_goal=route(700,2);
+    const auto next=arrive(w,d);
+    ASSERT_TRUE(next.stop);EXPECT_DOUBLE_EQ(next.s,700);EXPECT_FALSE(next.route_gone);
+    // Arrived while the route was there (the fourth drive: the driver took over at the line, the game cleared
+    // the route 18 s later): remembered, and forgotten once the truck is on another path.
+    {
+        auto at=destination_world();at.x=at.path_s=492;at.speed=.05;
+        auto r=arrive(at);ASSERT_TRUE(r.arrived);EXPECT_TRUE(r.reached);EXPECT_FALSE(r.route_gone);
+        at.speed=3;at.x=at.path_s=494;r=arrive(at,r);EXPECT_FALSE(r.arrived);EXPECT_TRUE(r.reached);
+        at.route_goal.reset();r=arrive(at,r);
+        ASSERT_TRUE(r.stop);EXPECT_TRUE(r.route_gone);EXPECT_TRUE(r.reached);
+        at.lane->path_id=9;r=arrive(at,r);
+        EXPECT_FALSE(r.stop);EXPECT_FALSE(r.route_gone);EXPECT_EQ(r.reason,"destination reached, forgotten on another path");
+    }
+    // A route cancelled 194 m before the line (over 100 m): the stop goes, as before.
+    w=destination_world();w.x=w.path_s=300;
+    d=arrive(w);ASSERT_TRUE(d.stop);EXPECT_NEAR(d.distance_m,194,1e-9);
+    w.route_goal.reset();
+    const auto cancelled=arrive(w,d);
+    EXPECT_FALSE(cancelled.stop);EXPECT_FALSE(cancelled.route_gone);EXPECT_TRUE(cancelled.reason.empty());
+}
+
 namespace {
 // The planner's tree (config/behavior.xml) over a context: ACC and LCC on, a lane with one to the
 // right, a route event that wants the right lane, a closed barrier 99 m ahead of the bumper.
