@@ -12,9 +12,11 @@ Parity: random observations in the observation's value range and random masks wi
 allowed (with the action set applied), at batch sizes 1, 7 and 256, plus observations from the
 simulator when --sim-samples > 0; the largest absolute difference of the allowed logits, the
 argmax agreement and the metadata read back are printed, and the exit status is 1 when the
-check fails.
+check fails. Export and parity run on the CPU (a network on the GPU is copied there), as the
+planner runs the model: onnxruntime's CPU provider.
 """
 import argparse
+import copy
 import pathlib
 import sys
 import warnings
@@ -26,7 +28,13 @@ import contract as C
 import model as M
 
 
+def on_cpu(net):
+    """The network itself when it is on the CPU, else a CPU copy (the export and parity run there)."""
+    return net if next(net.parameters()).device.type == "cpu" else copy.deepcopy(net).cpu()
+
+
 def export(net, path, action_set="all"):
+    net = on_cpu(net)
     net.eval()
     wrapper = M.OnnxPolicy(net)
     obs = torch.zeros(2, C.OBS_SIZE)
@@ -90,8 +98,9 @@ def parity(net, path, sim_samples=0, seed=0, tolerance=1e-4, action_set="all", e
     """extra: more (obs, mask) batches to compare (float32 numpy), e.g. recorded observations."""
     import onnx
     import onnxruntime as ort
+    net = on_cpu(net)
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    names = [i.name for i in session.get_inputs()], [o.name for o in session.get_outputs()]
+    names =[i.name for i in session.get_inputs()], [o.name for o in session.get_outputs()]
     assert names == ([C.ONNX_OBS, C.ONNX_MASK], [C.ONNX_LOGITS]), names
     shapes = [i.shape for i in session.get_inputs()], [o.shape for o in session.get_outputs()]
     ok = shapes == ([["N", C.OBS_SIZE], ["N", C.ACTION_COUNT]], [["N", C.ACTION_COUNT]])

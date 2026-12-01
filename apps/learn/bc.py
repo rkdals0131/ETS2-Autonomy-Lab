@@ -24,6 +24,7 @@ train: cross entropy over the masked logits with class weights (changes are rare
 split by episode for validation, cosine learning-rate decay, then accuracy, per-class recall and
 precision, and the confusion matrix. --structure and --size pick the network (model.py; default
 today's slots network); --labels mixed (default: the tree, IDM+MOBIL where it has none) or tree.
+--device auto (default: the GPU when CUDA works, else the CPU; devices.py), cuda or cpu.
 """
 import argparse
 import json
@@ -35,6 +36,7 @@ import torch
 import torch.nn.functional as F
 
 import contract as C
+import devices as D
 import model as M
 from vecenv import VecEnv
 
@@ -164,28 +166,65 @@ def balanced_accuracy(pred, action):
 
 
 def predict(net, obs, mask, batch=4096):
-    """argmax of the masked logits, in batches (numpy in, numpy out)."""
+    """argmax of the masked logits, in batches on the network's device (numpy in, numpy out)."""
+    device = D.of(net)
     out = []
     with torch.no_grad():
         for i in range(0, len(obs), batch):
-            o = torch.from_numpy(np.ascontiguousarray(obs[i:i + batch], dtype=np.float32))
-            m = torch.from_numpy(np.ascontiguousarray(mask[i:i + batch], dtype=np.float32))
-            out.append(net.logits(o, m).argmax(1).numpy())
+            o = torch.from_numpy(np.ascontiguousarray(obs[i:i + batch], dtype=np.float32)).to(device)
+            m = torch.from_numpy(np.ascontiguousarray(mask[i:i + batch], dtype=np.float32)).to(device)
+            out.append(net.logits(o, m).argmax(1).cpu().numpy())
     return np.concatenate(out) if out else np.zeros(0, dtype=np.int64)
 
 
 def fit(net, obs, mask, action, epochs=30, batch=256, lr=1e-3, max_weight=10, warmup=0.0, val=None, patience=0,
-        log=print, log_every=None):
+        log=print, log_every=None, device="cpu", cpu_fallback=False):
     """Cross entropy over the masked logits with class weights (class_weights over action, also
     used for the validation loss), Adam, linear warmup over the first warmup share of the steps,
     then cosine decay to 5 % of lr. val = (obs, mask, action): after every epoch the weighted
     validation loss and balanced accuracy; the epoch with the lowest validation loss is kept and
-    training stops after patience epochs without a better one (0: never). Returns a summary dict."""
+    training stops after patience epochs without a better one (0: never). Returns a summary dict.
+    device: where to train; the network moves there and the arrays are copied there once. The
+    initial weights and the batch order (torch.randperm on the CPU generator) do not depend on the
+    device, so a GPU run differs from a CPU run by rounding only. cpu_fallback: a CUDA error during
+    training (out of GPU memory) starts again from the initial weights and random state on the CPU;
+    the result's "device" is then cpu and "fallback" holds the error."""
+    device = torch.device(device)
+    if device.type != "cuda":
+        return _fit(net, obs, mask, action, epochs, batch, lr, max_weight, warmup, val, patience, log, log_every, device)
+    initial = {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
+    rng = torch.get_rng_state()
+    start = time.perf_counter()
+    try:
+        return _fit(net, obs, mask, action, epochs, batch, lr, max_weight, warmup, val, patience, log, log_every, device)
+    except Exception as exc:
+        if not (cpu_fallback and D.is_cuda_error(exc)):
+            raise
+        reason = D.short(exc)
+        lost = time.perf_counter() - start
+        log(f"CUDA error after {lost:.0f} s of training ({reason}); training again from the start on the CPU")
+        net.to("cpu")
+        net.load_state_dict(initial)
+        D.release()
+        torch.set_rng_state(rng)
+        result = _fit(net, obs, mask, action, epochs, batch, lr, max_weight, warmup, val, patience, log, log_every,
+                      torch.device("cpu"))
+        result.update(fallback=reason, fallback_lost_s=lost)
+        return result
+
+
+def _fit(net, obs, mask, action, epochs, batch, lr, max_weight, warmup, val, patience, log, log_every, device):
     weights = class_weights(action, max_weight)
-    o = torch.from_numpy(np.ascontiguousarray(obs, dtype=np.float32))
-    m = torch.from_numpy(np.ascontiguousarray(mask, dtype=np.float32))
-    a = torch.from_numpy(np.ascontiguousarray(action, dtype=np.int64))
-    w = torch.tensor(weights, dtype=torch.float32)
+    net.to(device)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    o = torch.from_numpy(np.ascontiguousarray(obs, dtype=np.float32)).to(device)
+    m = torch.from_numpy(np.ascontiguousarray(mask, dtype=np.float32)).to(device)
+    a = torch.from_numpy(np.ascontiguousarray(action, dtype=np.int64)).to(device)
+    w = torch.tensor(weights, dtype=torch.float32, device=device)
+    if val is not None:
+        val = tuple(torch.from_numpy(np.ascontiguousarray(x, dtype=t)).to(device)
+                    for x, t in zip(val, (np.float32, np.float32, np.int64)))
     opt = torch.optim.Adam(net.parameters(), lr=lr)
     total_steps = max(1, epochs * ((len(a) + batch - 1) // batch))
     warm = int(warmup * total_steps)
@@ -202,8 +241,10 @@ def fit(net, obs, mask, action, epochs=30, batch=256, lr=1e-3, max_weight=10, wa
     samples = 0
     for epoch in range(epochs):
         net.train()
-        perm = torch.randperm(len(a))
-        total = 0.0
+        # On the CPU generator whatever the device: the same batches on the GPU and the CPU.
+        perm = torch.randperm(len(a)).to(device)
+        # Summed on the device in float64 (no wait for the GPU at every step), as a Python float would.
+        total = torch.zeros((), dtype=torch.float64, device=device)
         for i in range(0, len(a), batch):
             idx = perm[i:i + batch]
             loss = F.cross_entropy(net.logits(o[idx], m[idx]), a[idx], weight=w)
@@ -211,24 +252,25 @@ def fit(net, obs, mask, action, epochs=30, batch=256, lr=1e-3, max_weight=10, wa
             loss.backward()
             opt.step()
             sched.step()
-            total += float(loss.detach()) * len(idx)
+            total += loss.detach().double() * len(idx)
         samples += len(a)
-        row = {"epoch": epoch + 1, "loss": total / max(1, len(a)), "lr": sched.get_last_lr()[0], "wall_s": time.perf_counter() - start}
+        row = {"epoch": epoch + 1, "loss": float(total) / max(1, len(a)), "lr": sched.get_last_lr()[0], "wall_s": time.perf_counter() - start}
         if val is not None:
             net.eval()
             vo, vm, va = val
             with torch.no_grad():
-                loss_sum, weight_sum, preds = 0.0, 0.0, []
+                loss_sum = torch.zeros((), dtype=torch.float64, device=device)
+                weight_sum = torch.zeros((), dtype=torch.float64, device=device)
+                preds = []
                 for i in range(0, len(va), 4096):
-                    logits = net.logits(torch.from_numpy(np.ascontiguousarray(vo[i:i + 4096], dtype=np.float32)),
-                                        torch.from_numpy(np.ascontiguousarray(vm[i:i + 4096], dtype=np.float32)))
-                    target = torch.from_numpy(np.ascontiguousarray(va[i:i + 4096], dtype=np.int64))
-                    loss_sum += float(F.cross_entropy(logits, target, weight=w, reduction="sum"))
-                    weight_sum += float(w[target].sum())
-                    preds.append(logits.argmax(1).numpy())
+                    logits = net.logits(vo[i:i + 4096], vm[i:i + 4096])
+                    target = va[i:i + 4096]
+                    loss_sum += F.cross_entropy(logits, target, weight=w, reduction="sum").double()
+                    weight_sum += w[target].sum().double()
+                    preds.append(logits.argmax(1))
             # The weighted mean, as the training loss.
-            row["val_loss"] = loss_sum / max(weight_sum, 1e-9)
-            row["val_bacc"] = balanced_accuracy(np.concatenate(preds), np.asarray(va))
+            row["val_loss"] = float(loss_sum) / max(float(weight_sum), 1e-9)
+            row["val_bacc"] = balanced_accuracy(torch.cat(preds).cpu().numpy(), va.cpu().numpy())
             if row["val_loss"] < best_loss:
                 best_loss, best_epoch = row["val_loss"], epoch + 1
                 best = {k: v.detach().clone() for k, v in net.state_dict().items()}
@@ -244,9 +286,12 @@ def fit(net, obs, mask, action, epochs=30, batch=256, lr=1e-3, max_weight=10, wa
         net.load_state_dict(best)
     net.eval()
     wall = time.perf_counter() - start
-    return {"epochs_planned": epochs, "epochs_run": len(history), "best_epoch": best_epoch or len(history),
-            "samples": samples, "wall_s": wall, "samples_per_s": samples / max(wall, 1e-9),
-            "class_weights": {C.ACTIONS[k]: float(v) for k, v in enumerate(weights)}, "history": history}
+    out = {"epochs_planned": epochs, "epochs_run": len(history), "best_epoch": best_epoch or len(history),
+           "samples": samples, "wall_s": wall, "samples_per_s": samples / max(wall, 1e-9), "device": device.type,
+           "class_weights": {C.ACTIONS[k]: float(v) for k, v in enumerate(weights)}, "history": history}
+    if device.type == "cuda":
+        out["cuda_peak_mib"] = torch.cuda.max_memory_allocated(device) / 2**20
+    return out
 
 
 def train(args):
@@ -266,15 +311,18 @@ def train(args):
     print("train samples", int(tr.sum()), "validation", int(val.sum()), "labels", args.labels, "class weights",
           {C.ACTIONS[a]: round(float(w), 1) for a, w in enumerate(weights) if counts[a]})
     net = M.build(args.structure, args.size or None)
+    device = D.pick(args.device)
+    print("device", D.describe(device))
     result = fit(net, obs[tr], mask[tr], action[tr], epochs=args.epochs, batch=args.batch, lr=args.lr,
-                 max_weight=args.max_weight, warmup=args.warmup)
-    print(f"trained in {result['wall_s']:.0f} s, {M.parameter_count(net)} parameters ({M.actor_parameter_count(net)} on the actor path), "
-          f"structure {args.structure} {args.size or '(defaults)'}")
+                 max_weight=args.max_weight, warmup=args.warmup, device=device, cpu_fallback=args.device == "auto")
+    print(f"trained in {result['wall_s']:.0f} s on {result['device']}, {M.parameter_count(net)} parameters "
+          f"({M.actor_parameter_count(net)} on the actor path), structure {args.structure} {args.size or '(defaults)'}")
     report(net, obs[tr], mask[tr], action[tr], "train")
     acc = report(net, obs[val], mask[val], action[val], "validation")
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    M.save(out, net, action_set=args.actions, kind="bc", data=str(args.data), labels=args.labels, validation_accuracy=acc)
+    M.save(out, net, action_set=args.actions, kind="bc", data=str(args.data), labels=args.labels, validation_accuracy=acc,
+           device=result["device"])
     print("saved", out)
 
 
@@ -307,6 +355,7 @@ def main():
     t.add_argument("--val-share", type=float, default=0.2)
     t.add_argument("--seed", type=int, default=1)
     t.add_argument("--threads", type=int, default=2)
+    D.add_argument(t)
     args = ap.parse_args()
     collect(args) if args.command == "collect" else train(args)
 

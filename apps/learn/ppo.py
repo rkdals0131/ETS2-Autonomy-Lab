@@ -17,7 +17,9 @@ updates, the current policy (argmax) drives --eval-seeds fixed seeds per --eval-
 
 Logs under runs/<run>/: progress.csv (one row per update), episodes.csv (every finished
 episode), eval.csv, args.json, checkpoints every --save-every updates and final.pt. Checkpoints
-record the action set (--actions all or lane: 3-6 always masked).
+record the action set (--actions all or lane: 3-6 always masked). --device auto (default: the GPU
+when CUDA works, else the CPU; devices.py), cuda or cpu: the network, the rollout buffers and the
+update; the simulators stay in their CPU worker processes.
 """
 import argparse
 import csv
@@ -30,6 +32,7 @@ import torch
 import torch.nn.functional as F
 
 import contract as C
+import devices as D
 import model as M
 from vecenv import VecEnv
 
@@ -66,6 +69,7 @@ def parse():
     ap.add_argument("--reward-scale", type=float, default=0.1, help="rewards x this for the value and advantages")
     ap.add_argument("--save-every", type=int, default=20)
     ap.add_argument("--threads", type=int, default=2, help="torch threads in the learner")
+    D.add_argument(ap)
     ap.add_argument("--priority", default="below_normal", choices=["below_normal", "normal"])
     ap.add_argument("--runs", default="runs")
     return ap.parse_args()
@@ -73,6 +77,7 @@ def parse():
 
 def evaluate_now(net, args, ets2sim):
     """The current policy (argmax) on fixed seeds; returns one row of means."""
+    dev = D.of(net)
     rows = []
     for scenario in (int(s) for s in args.eval_scenarios.split(",")):
         for k in range(args.eval_seeds):
@@ -82,7 +87,8 @@ def evaluate_now(net, args, ets2sim):
             changes_wanted = 0
             while not done:
                 with torch.no_grad():
-                    logits = net.logits(torch.from_numpy(obs[None]), torch.from_numpy(info["action_mask"][None].astype(np.float32)))[0]
+                    logits = net.logits(torch.from_numpy(obs[None]).to(dev),
+                                        torch.from_numpy(info["action_mask"][None].astype(np.float32)).to(dev))[0]
                 action = int(logits.argmax())
                 changes_wanted += action in (C.CHANGE_LEFT, C.CHANGE_RIGHT)
                 obs, reward, term, trunc, info = env.step(action)
@@ -112,7 +118,10 @@ def main():
         net, data = M.load(args.init)
         if data["action_set"] != args.actions:
             print(f"note: {args.init} was trained with actions={data['action_set']}, this run uses {args.actions}")
-    print(f"{M.parameter_count(net)} parameters ({M.arch_of(net)['structure']}), init {args.init}, actions {args.actions}")
+    device = D.pick(args.device)
+    net.to(device)
+    print(f"{M.parameter_count(net)} parameters ({M.arch_of(net)['structure']}), init {args.init}, actions {args.actions}, "
+          f"device {D.describe(device)}")
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, eps=1e-5)
     from vecenv import import_sim
     ets2sim = import_sim()
@@ -123,13 +132,13 @@ def main():
     overrides = {"episode_s": args.episode_s}
     if args.randomize:
         overrides["randomize"] = 1
-    obs_b = torch.zeros(T, W, C.OBS_SIZE)
-    mask_b = torch.zeros(T, W, C.ACTION_COUNT)
-    act_b = torch.zeros(T, W, dtype=torch.long)
-    logp_b = torch.zeros(T, W)
-    rew_b = torch.zeros(T, W)
-    done_b = torch.zeros(T, W)
-    val_b = torch.zeros(T, W)
+    obs_b = torch.zeros(T, W, C.OBS_SIZE, device=device)
+    mask_b = torch.zeros(T, W, C.ACTION_COUNT, device=device)
+    act_b = torch.zeros(T, W, dtype=torch.long, device=device)
+    logp_b = torch.zeros(T, W, device=device)
+    rew_b = torch.zeros(T, W, device=device)
+    done_b = torch.zeros(T, W, device=device)
+    val_b = torch.zeros(T, W, device=device)
     progress = open(out / "progress.csv", "w", newline="")
     plog = None
     episodes_f = open(out / "episodes.csv", "w", newline="")
@@ -140,8 +149,8 @@ def main():
     with VecEnv(workers=W, policy="external", scenarios=scenarios, seed=args.seed, priority=args.priority,
                 action_set=args.actions, **overrides) as env:
         o, m = env.reset()
-        obs = torch.from_numpy(o)
-        mask = torch.from_numpy(m.astype(np.float32))
+        obs = torch.from_numpy(o).to(device)
+        mask = torch.from_numpy(m.astype(np.float32)).to(device)
         while decisions < args.decisions and (args.minutes <= 0 or time.perf_counter() - start < args.minutes * 60):
             update += 1
             # Linear learning-rate decay over the run's length (time or decisions).
@@ -160,7 +169,7 @@ def main():
                     dist = torch.distributions.Categorical(logits=logits)
                     action = dist.sample()
                 obs_b[t], mask_b[t], act_b[t], logp_b[t], val_b[t] = obs, mask, action, dist.log_prob(action), value
-                o, m, r, term, trunc, infos = env.step(action.numpy())
+                o, m, r, term, trunc, infos = env.step(action.cpu().numpy())
                 raw_reward += float(r.sum())
                 r = torch.from_numpy(r) * args.reward_scale
                 for w, info in enumerate(infos):
@@ -169,19 +178,19 @@ def main():
                         finished.append(ep)
                         if trunc[w] and not term[w]:   # bootstrap the time limit
                             with torch.no_grad():
-                                _, v_last = net(torch.from_numpy(info["final_obs"][None]))
+                                _, v_last = net(torch.from_numpy(info["final_obs"][None]).to(device))
                             r[w] += args.gamma * float(v_last[0])
-                rew_b[t] = r
-                done_b[t] = torch.from_numpy((term | trunc).astype(np.float32))
-                obs = torch.from_numpy(o)
-                mask = torch.from_numpy(m.astype(np.float32))
+                rew_b[t] = r.to(device)
+                done_b[t] = torch.from_numpy((term | trunc).astype(np.float32)).to(device)
+                obs = torch.from_numpy(o).to(device)
+                mask = torch.from_numpy(m.astype(np.float32)).to(device)
             decisions += T * W
             rollout_s = time.perf_counter() - t_rollout
             # GAE.
             with torch.no_grad():
                 _, next_value = net(obs, mask)
-            adv = torch.zeros(T, W)
-            last = torch.zeros(W)
+            adv = torch.zeros(T, W, device=device)
+            last = torch.zeros(W, device=device)
             for t in reversed(range(T)):
                 nv = next_value if t == T - 1 else val_b[t + 1]
                 nonterminal = 1.0 - done_b[t]
@@ -198,7 +207,7 @@ def main():
             stats = {"pg_loss": 0.0, "v_loss": 0.0, "entropy": 0.0, "approx_kl": 0.0, "clipfrac": 0.0}
             count = 0
             for _ in range(args.epochs):
-                perm = torch.randperm(n)
+                perm = torch.randperm(n).to(device)   # the CPU generator on every device
                 for i in range(0, n, mb):
                     idx = perm[i:i + mb]
                     logits, value = net(b_obs[idx], b_mask[idx])
@@ -230,7 +239,7 @@ def main():
             for k in stats:
                 stats[k] /= max(1, count)
             recent = (recent + finished)[-20:]
-            hist = np.bincount(b_act.numpy(), minlength=C.ACTION_COUNT) / n
+            hist = np.bincount(b_act.cpu().numpy(), minlength=C.ACTION_COUNT) / n
             wall = time.perf_counter() - start
             row = {"update": update, "decisions": decisions, "wall_s": round(wall, 1), "lr": f"{lr:.2e}",
                    "decisions_per_s": round(T * W / (rollout_s + update_s), 1), "rollout_s": round(rollout_s, 2),

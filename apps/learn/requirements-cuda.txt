@@ -1,0 +1,39 @@
+# apps/learn/.venv-cuda (py -3, Python 3.13): the default environment since 2026-12-01. PyTorch
+# with CUDA 13.2 from its own index (2.15.0 is only on cu132, not on cu126, cu128 or cu130); the
+# CUDA libraries come inside the torch wheel (no nvidia-* packages). Checked on an RTX 3060 Ti.
+#   .venv-cuda\Scripts\python -m pip install -r requirements-cuda.txt --extra-index-url https://download.pytorch.org/whl/cu132
+# Everything else as in requirements.txt (the CPU-only environment .venv, for a PC without CUDA).
+torch==2.15.0+cu132
+numpy==2.5.5
+onnx==1.23.2
+onnxruntime==1.32.0
+# torch's dependencies
+filelock==4.2.4
+fsspec==2026.9.0
+Jinja2==3.1.6
+MarkupSafe==3.0.3
+mpmath==1.3.0
+networkx==3.7
+setuptools==78.1.0
+sympy==1.14.0
+typing_extensions==4.16.0
+# onnx and onnxruntime's dependencies
+flatbuffers==25.12.19
+ml_dtypes==0.7.0
+packaging==26.4
+protobuf==7.36.2
+# bag_traffic.py: drive recordings (MCAP, ROS 2 CDR) without ROS
+mcap==1.6.0
+mcap-ros2-support==0.6.0
+lz4==4.4.5
+zstandard==0.25.0
+# sweep.py report: plots (PNG)
+matplotlib==3.11.2
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+kiwisolver==1.5.1
+pillow==13.0.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+tzdata==2026.6

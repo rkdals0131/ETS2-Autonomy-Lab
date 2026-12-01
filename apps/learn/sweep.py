@@ -64,6 +64,7 @@ import time
 import numpy as np
 
 import contract as C
+import devices as D
 import model as M
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -302,8 +303,10 @@ def _init_worker(threads, priority):
     torch.set_num_threads(threads)
 
 
-def train_entry(run, entry, tcfg):
-    """One behavior-cloning entry; writes model.pt, train.log and (last) train.json."""
+def train_entry(run, entry, tcfg, device="auto"):
+    """One behavior-cloning entry; writes model.pt, train.log and (last) train.json. device: auto
+    (the GPU when CUDA works, else the CPU; a CUDA error part way trains again on the CPU), cuda
+    or cpu (devices.py). train.json records where it ran ("device")."""
     import torch
     import bc
     run = pathlib.Path(run)
@@ -330,23 +333,28 @@ def train_entry(run, entry, tcfg):
         log_f.write(text + "\n")
         log_f.flush()
 
+    dev = D.pick(device, log)
     log(f"{name}: {M.actor_parameter_count(net)} actor parameters ({M.parameter_count(net)} with the critic), "
         f"{int(fit_m.sum())} fit + {int(val_m.sum())} validation decisions from {len(np.unique(episode))} episodes, "
-        f"labels {tcfg['labels']}, {epochs} epochs at most, threads {torch.get_num_threads()}")
+        f"labels {tcfg['labels']}, {epochs} epochs at most, threads {torch.get_num_threads()}, device {D.describe(dev)}")
     val = (obs[val_m], mask[val_m], labels[val_m]) if val_m.any() else None
     fit_obs = obs[fit_m]
     del obs   # one copy of the observations in memory, not two
     result = bc.fit(net, fit_obs, mask[fit_m], labels[fit_m], epochs=epochs, batch=tcfg["batch"], lr=lr_for(entry["structure"], tcfg),
-                    max_weight=tcfg["max_weight"], warmup=tcfg["warmup"], val=val, patience=tcfg["patience"], log=log, log_every=1)
+                    max_weight=tcfg["max_weight"], warmup=tcfg["warmup"], val=val, patience=tcfg["patience"], log=log, log_every=1,
+                    device=dev, cpu_fallback=device == "auto")
+    log(f"trained on {result['device']} in {result['wall_s']:.0f} s")
     log_f.close()
-    M.save(out / "model.pt", net, action_set="lane", kind="sweep", entry=entry, labels=tcfg["labels"])
+    M.save(out / "model.pt", net, action_set="lane", kind="sweep", entry=entry, labels=tcfg["labels"], device=result["device"])
     best = result["history"][result["best_epoch"] - 1]
     write_json(out / "train.json", {**entry, "name": name, "labels": tcfg["labels"], "params_actor": M.actor_parameter_count(net),
                                     "params_total": M.parameter_count(net), "n_fit": int(fit_m.sum()), "n_val": int(val_m.sum()),
                                     "episodes": int(len(np.unique(episode))), "threads": torch.get_num_threads(),
+                                    "torch": torch.__version__, "device_name": D.name(result["device"]),
                                     "val_loss": best.get("val_loss"), "val_bacc": best.get("val_bacc"),
                                     **{k: v for k, v in result.items() if k != "class_weights"}, "class_weights": result["class_weights"]})
-    return name, f"{result['wall_s']:.0f} s, {result['epochs_run']} epochs (best {result['best_epoch']}), val bacc {best.get('val_bacc')}"
+    return name, (f"{result['wall_s']:.0f} s on {result['device']}{' (CUDA failed, trained again on the CPU)' if 'fallback' in result else ''}, "
+                  f"{result['epochs_run']} epochs (best {result['best_epoch']}), val bacc {best.get('val_bacc')}")
 
 
 def cost_proxy(entry, n_train):
@@ -379,11 +387,12 @@ def cmd_train(args):
         return pool_n if n is None else min(n, pool_n)
 
     todo.sort(key=lambda e: -cost_proxy(e, epochs_for(n_of(e), tcfg) * n_of(e)))
-    print(f"{len(todo)} entries to train ({done} done), {jobs} at a time x {threads} threads, priority {args.priority}")
+    print(f"{len(todo)} entries to train ({done} done), {jobs} at a time x {threads} threads, priority {args.priority}, "
+          f"device {args.device}, python {sys.executable}")
     start = time.perf_counter()
     with cf.ProcessPoolExecutor(max_workers=jobs, mp_context=mp.get_context("spawn"), initializer=_init_worker,
                                 initargs=(threads, args.priority)) as ex:
-        futures = {ex.submit(train_entry, str(run), e, tcfg): entry_name(e) for e in todo}
+        futures = {ex.submit(train_entry, str(run), e, tcfg, args.device): entry_name(e) for e in todo}
         for f in cf.as_completed(futures):
             try:
                 name, note = f.result()
@@ -408,7 +417,7 @@ def heldout_arrays(run, labels_kind):
     return obs, mask, labels, tree, idm
 
 
-def open_loop_entry(run, name):
+def open_loop_entry(run, name, device="auto"):
     import bc
     out = pathlib.Path(run) / "entries" / name
     if (out / "open_loop.json").exists():
@@ -416,12 +425,21 @@ def open_loop_entry(run, name):
     info = json.loads((out / "train.json").read_text())
     net, _ = M.load(out / "model.pt")
     obs, mask, labels, tree, _ = heldout_arrays(run, info["labels"])
+    dev = D.pick(device)
     start = time.perf_counter()
-    pred = bc.predict(net, obs, mask)
+    try:
+        pred = bc.predict(net.to(dev), obs, mask)
+    except Exception as exc:
+        if not (device == "auto" and dev.type == "cuda" and D.is_cuda_error(exc)):
+            raise
+        print(f"open loop {name}: CUDA failed ({D.short(exc)}); predicting on the CPU", flush=True)
+        D.release()
+        dev = D.pick("cpu")
+        pred = bc.predict(net.to(dev), obs, mask)
     wall = time.perf_counter() - start
     result = open_loop_metrics(pred, labels, situations(obs))
     result.update({"labels": info["labels"], "agree_tree": float((pred == tree).mean()), "bacc_tree": balanced_accuracy(pred, tree),
-                   "predict_s": wall})
+                   "predict_s": wall, "predict_device": dev.type})
     write_json(out / "open_loop.json", result)
     return name, f"balanced accuracy {result['balanced_accuracy']:.4f}, accuracy {result['accuracy']:.4f}"
 
@@ -573,12 +591,13 @@ def cmd_eval(args):
     jobs, threads = args.jobs or plan["train"]["jobs"], args.threads or plan["train"]["threads"]
     names = [entry_name(e) for e in selected(plan["entries"], args.only) if (run / "entries" / entry_name(e) / "model.pt").exists()
              and (run / "entries" / entry_name(e) / "train.json").exists()]
-    print(f"eval: {len(names)} trained entries")
+    print(f"eval: {len(names)} trained entries; open loop on device {args.device}; latency (onnxruntime) and closed loop "
+          "(one observation at a time) on the CPU")
     start = time.perf_counter()
     if not args.skip_open:
         with cf.ProcessPoolExecutor(max_workers=jobs, mp_context=mp.get_context("spawn"), initializer=_init_worker,
                                     initargs=(threads, args.priority)) as ex:
-            for f in cf.as_completed([ex.submit(open_loop_entry, str(run), n) for n in names]):
+            for f in cf.as_completed([ex.submit(open_loop_entry, str(run), n, args.device) for n in names]):
                 name, note = f.result()
                 print(f"[{time.perf_counter() - start:6.0f} s] open loop {name}: {note}", flush=True)
         ref = run / "open_loop_references.json"
@@ -611,9 +630,11 @@ def collect_rows(run, plan):
         tr = read_json(out / "train.json")
         if not tr:
             continue
+        # train.json before the device field (2026-12-01): trained with the CPU-only torch build.
         row = {"entry": name, "structure": e["structure"], "size": e["size"], "data": e["data"], "labels": tr.get("labels"),
                "n_fit": tr.get("n_fit"), "params_actor": tr.get("params_actor"), "params_total": tr.get("params_total"),
-               "epochs_run": tr.get("epochs_run"), "best_epoch": tr.get("best_epoch"), "train_s": tr.get("wall_s"),
+               "epochs_run": tr.get("epochs_run"), "best_epoch": tr.get("best_epoch"), "train_device": tr.get("device", "cpu"),
+               "train_fallback": tr.get("fallback", ""), "train_s": tr.get("wall_s"),
                "train_samples_per_s": tr.get("samples_per_s"), "val_bacc": tr.get("val_bacc")}
         row.update({f"ol_{k}": v for k, v in read_json(out / "open_loop.json").items() if not isinstance(v, (list, dict, str))})
         row.update({f"cl_{k}": v for k, v in read_json(out / "closed.json").items() if not isinstance(v, (list, dict, str))})
@@ -639,12 +660,14 @@ def fmt(v, digits=3):
 
 def markdown(rows):
     sits = " | ".join(SITUATIONS)
-    lines = [f"| entry | actor params | fit decisions | bacc | acc | left R/P | right R/P | {sits} | CL return | CL out of right % | CL lane changes | CL collisions | shadow agree | shadow bacc | latency median/p99 us |",
-             "|" + "---|" * (14 + len(SITUATIONS))]
+    lines = [f"| entry | actor params | fit decisions | trained on, s | bacc | acc | left R/P | right R/P | {sits} | CL return | CL out of right % | CL lane changes | CL collisions | shadow agree | shadow bacc | latency median/p99 us |",
+             "|" + "---|" * (15 + len(SITUATIONS))]
     for r in rows:
         sit = " | ".join(f"{fmt(r.get(f'ol_sit_{s}_acc'))} ({r.get(f'ol_sit_{s}_n', '-')})" for s in SITUATIONS)
         lat = f"{fmt(r.get('lat_median_us'), 0)} / {fmt(r.get('lat_p99_us'), 0)}" if r.get("lat_median_us") is not None else "-"
-        lines.append(f"| {r['entry']} | {r.get('params_actor', '-')} | {r.get('n_fit', '-')} | {fmt(r.get('ol_balanced_accuracy'))} | "
+        trained = (f"{r['train_device']}{'*' if r.get('train_fallback') else ''} {fmt(r.get('train_s'), 0)}"
+                   if r.get("train_device") else "-")
+        lines.append(f"| {r['entry']} | {r.get('params_actor', '-')} | {r.get('n_fit', '-')} | {trained} | {fmt(r.get('ol_balanced_accuracy'))} | "
                      f"{fmt(r.get('ol_accuracy'))} | {fmt(r.get('ol_change_left_recall'), 2)}/{fmt(r.get('ol_change_left_precision'), 2)} | "
                      f"{fmt(r.get('ol_change_right_recall'), 2)}/{fmt(r.get('ol_change_right_precision'), 2)} | {sit} | "
                      f"{fmt(r.get('cl_return'), 1)} | {fmt(r.get('cl_out_of_right_pct'), 0)} | {fmt(r.get('cl_lane_changes'), 1)} | "
@@ -806,7 +829,10 @@ def cmd_report(args):
     head = (f"# Stage A sweep: {run.name}\n\nPlan `{plan.get('name', '?')}`; held-out {split.get('heldout_decisions', '?')} decisions "
             f"({len(split.get('heldout_episodes', []))} episodes); labels {plan['train']['labels']}. Situation accuracy cells: "
             "accuracy (decisions). CL = closed loop (the network drives, means over episodes; collisions summed); shadow = the tree "
-            "drives and the network decides. Reference rows: idm_mobil (open loop: its stored wish), keep, tree.\n\n")
+            "drives and the network decides. Reference rows: idm_mobil (open loop: its stored wish), keep, tree. "
+            "Trained on: cpu or cuda and the training wall time in seconds (cpu*: CUDA failed part way and the entry was "
+            "trained again on the CPU); the device changes rounding only (same initial weights and batch order), the "
+            "wall times are not comparable across devices or with other trainings running at the same time.\n\n")
     (out / "results.md").write_text(head + table + "\n", encoding="utf-8", newline="\n")
     made = plots(rows, out)
     print(table)
@@ -814,17 +840,20 @@ def cmd_report(args):
 
 
 # ---- plan and estimate --------------------------------------------------------------------------
-def _bench_one(structure, size, batch, seconds):
+def _bench_one(structure, size, batch, seconds, device="cpu"):
     """Training (forward, backward, Adam) and inference samples/s of one preset on random data:
     5 warm-up steps (the first ones are several times slower), then steps for at least seconds."""
     import torch
     import torch.nn.functional as F
+    dev = D.pick(device)
+    sync = torch.cuda.synchronize if dev.type == "cuda" else (lambda: None)
     torch.manual_seed(0)
-    net = M.build(structure, size)
+    net = M.build(structure, size).to(dev)
     obs = torch.rand(batch, C.OBS_SIZE) * 2 - 1
     obs[:, C.OBS_VEHICLES_AT::C.OBS_SLOT] = (torch.rand(batch, M.SLOT_COUNT) > 0.4).float()
-    mask = torch.ones(batch, C.ACTION_COUNT)
-    target = torch.randint(0, 3, (batch,))
+    obs = obs.to(dev)
+    mask = torch.ones(batch, C.ACTION_COUNT, device=dev)
+    target = torch.randint(0, 3, (batch,)).to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=1e-4)
 
     def step():
@@ -835,18 +864,22 @@ def _bench_one(structure, size, batch, seconds):
 
     for _ in range(5):
         step()
+    sync()
     steps, start = 0, time.perf_counter()
     while steps < 5 or time.perf_counter() - start < seconds:
         step()
         steps += 1
+    sync()
     train_rate = steps * batch / (time.perf_counter() - start)
-    big, ones = torch.rand(4096, C.OBS_SIZE), torch.ones(4096, C.ACTION_COUNT)
+    big, ones = torch.rand(4096, C.OBS_SIZE, device=dev), torch.ones(4096, C.ACTION_COUNT, device=dev)
     with torch.no_grad():
         net.logits(big, ones)
+        sync()
         calls, start = 0, time.perf_counter()
         while calls < 2 or time.perf_counter() - start < seconds / 3:
             net.logits(big, ones)
             calls += 1
+        sync()
     infer_rate = calls * 4096 / (time.perf_counter() - start)
     return structure, size, train_rate, infer_rate
 
@@ -866,16 +899,17 @@ DEFAULT_RATES = {
 }
 
 
-def measure_train_rates(entries, tcfg, jobs, threads, priority, seconds=6):
+def measure_train_rates(entries, tcfg, jobs, threads, priority, seconds=6, device="cpu"):
     """Every preset of the entries, jobs at a time (as train runs them)."""
     presets = sorted({(e["structure"], e["size"]) for e in entries})
     rates, infer = {}, {}
     with cf.ProcessPoolExecutor(max_workers=jobs, mp_context=mp.get_context("spawn"), initializer=_init_worker,
                                 initargs=(threads, priority)) as ex:
-        for f in cf.as_completed([ex.submit(_bench_one, s, z, tcfg["batch"], seconds) for s, z in presets]):
+        for f in cf.as_completed([ex.submit(_bench_one, s, z, tcfg["batch"], seconds, device) for s, z in presets]):
             s, z, tr, inf = f.result()
             rates[f"{s}-{z}"], infer[f"{s}-{z}"] = tr, inf
-            print(f"  {s}-{z}: train {tr:.0f} samples/s, inference {inf:.0f} samples/s ({threads} threads, {jobs} at a time)", flush=True)
+            print(f"  {s}-{z}: train {tr:.0f} samples/s, inference {inf:.0f} samples/s ({threads} threads, {jobs} at a time, "
+                  f"device {device})", flush=True)
     return rates, infer
 
 
@@ -942,12 +976,13 @@ def cmd_plan(args):
         rates["train"].update(saved.get("train", {}))
         rates["infer"].update(saved.get("infer", {}))
     if args.measure:
-        print(f"measuring training throughput ({jobs} at a time x {threads} threads, batch {tcfg['batch']}):")
-        tr, inf = measure_train_rates(plan["entries"], tcfg, jobs, threads, args.priority)
+        print(f"measuring training throughput ({jobs} at a time x {threads} threads, batch {tcfg['batch']}, device {args.device}):")
+        tr, inf = measure_train_rates(plan["entries"], tcfg, jobs, threads, args.priority, device=args.device)
         rates["train"].update(tr)
         rates["infer"].update(inf)
         if args.rates_from:
-            write_json(pathlib.Path(args.rates_from) / "train_rates.json", {"train": tr, "infer": inf, "jobs": jobs, "threads": threads})
+            write_json(pathlib.Path(args.rates_from) / "train_rates.json",
+                       {"train": tr, "infer": inf, "jobs": jobs, "threads": threads, "device": args.device})
     text, _ = estimate(plan, rates, jobs, threads, workers)
     print("estimate:\n" + text)
 
@@ -971,7 +1006,9 @@ def main():
     t.add_argument("--jobs", type=int, default=0, help="trainings at a time (default: the plan's)")
     t.add_argument("--threads", type=int, default=0, help="torch threads per training (default: the plan's)")
     t.add_argument("--only", default="", help="comma-separated entry names or patterns, e.g. 'attn-*'")
+    D.add_argument(t)
     e = common(sub.add_parser("eval"))
+    D.add_argument(e, help="open loop: auto (the GPU when CUDA works, else the CPU), cuda or cpu; latency and closed loop stay on the CPU")
     e.add_argument("--jobs", type=int, default=0)
     e.add_argument("--threads", type=int, default=0)
     e.add_argument("--workers", type=int, default=0, help="closed-loop processes (default: the plan's)")
@@ -988,6 +1025,7 @@ def main():
     p.add_argument("--jobs", type=int, default=0)
     p.add_argument("--threads", type=int, default=0)
     p.add_argument("--workers", type=int, default=0)
+    D.add_argument(p, help="--measure on: auto (the GPU when CUDA works, else the CPU), cuda or cpu (DEFAULT_RATES are the CPU's)")
     args = ap.parse_args()
     if args.command != "plan" and args.priority != "normal":
         lower_priority()

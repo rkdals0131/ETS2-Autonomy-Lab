@@ -13,7 +13,10 @@ episodes with a collision, episodes off the road, return (the simulator's reward
 --shadow adds each checkpoint in shadow mode on the same seeds (shadow_episode: the tree drives,
 the checkpoint decides every decision and is compared with the tree's label): agreement, and
 recall and precision of the tree's lane changes; rows in <out stem>_shadow.csv.
-Checkpoints of any structure (model.py) load from their stored arch.
+Checkpoints of any structure (model.py) load from their stored arch. Their inference is one
+observation per call next to the simulator, on the CPU by default (--device cpu): measured
+2026-12-01, a call on the GPU took 1.7-5 times longer than on one CPU thread for every structure
+and size (launch and transfer per call; README); --device auto or cuda puts it on the GPU.
 """
 import argparse
 import csv
@@ -27,18 +30,26 @@ import numpy as np
 from vecenv import import_sim, lower_priority
 
 
+def _load_net(path, device):
+    """A checkpoint for one-observation-at-a-time inference on device (cpu by default; auto or
+    cuda through devices.pick, auto falling back to the CPU)."""
+    import torch
+    import devices as D
+    import model as M
+    torch.set_num_threads(1)
+    net, _ = M.load(path)
+    return net.eval().to(D.pick(device))
+
+
 def run_episode(job):
-    policy, label, scenario, seed, episode_s, sample, overrides, priority, action_set = job
+    policy, label, scenario, seed, episode_s, sample, overrides, priority, action_set, *rest = job
+    device = rest[0] if rest else "cpu"
     if priority != "normal":
         lower_priority()
     ets2sim = import_sim()
     net = None
     if policy.startswith("ckpt:"):
-        import torch
-        import model as M
-        torch.set_num_threads(1)
-        net, _ = M.load(policy[5:])
-        net.eval()
+        net = _load_net(policy[5:], device)
         sim_policy = "external"
     else:
         sim_policy = {"tree": "behavior_tree", "idm_mobil": "idm_mobil", "keep": "external"}[policy]
@@ -52,8 +63,10 @@ def run_episode(job):
         action = 0
         if net is not None:
             import torch
+            dev = next(net.parameters()).device
             with torch.no_grad():
-                logits = net.logits(torch.from_numpy(obs[None]), torch.from_numpy(info["action_mask"][None].astype(np.float32)))[0]
+                logits = net.logits(torch.from_numpy(obs[None]).to(dev),
+                                    torch.from_numpy(info["action_mask"][None].astype(np.float32)).to(dev))[0].cpu()
             if sample:
                 p = torch.softmax(logits, 0).numpy().astype(np.float64)
                 action = int(rng.choice(len(p), p=p / p.sum()))
@@ -79,15 +92,13 @@ def shadow_episode(job):
     (Sim::teacher_action, the same rule as bc.py's labels: keep where the mask at the decision
     forbids the tree's side). Returns the 7x7 confusion (rows tree, columns checkpoint) and the
     share of decisions that agree."""
-    path, label, scenario, seed, episode_s, overrides, priority, action_set = job
+    path, label, scenario, seed, episode_s, overrides, priority, action_set, *rest = job
     if priority != "normal":
         lower_priority()
     import torch
     import contract as C
-    import model as M
-    torch.set_num_threads(1)
-    net, _ = M.load(path)
-    net.eval()
+    net = _load_net(path, rest[0] if rest else "cpu")
+    dev = next(net.parameters()).device
     ets2sim = import_sim()
     env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=scenario, episode_s=episode_s, action_set=action_set, **overrides)
     obs, info = env.reset(seed=seed)
@@ -97,7 +108,7 @@ def shadow_episode(job):
     while not done:
         mask = info["action_mask"]
         with torch.no_grad():
-            pred = int(net.logits(torch.from_numpy(obs[None]), torch.from_numpy(mask[None].astype(np.float32)))[0].argmax())
+            pred = int(net.logits(torch.from_numpy(obs[None]).to(dev), torch.from_numpy(mask[None].astype(np.float32)).to(dev))[0].argmax())
         obs, _, terminated, truncated, info = env.step(0)
         tree = info["teacher_action"]
         confusion[tree if mask[tree] else C.KEEP, pred] += 1
@@ -163,15 +174,18 @@ def main():
     ap.add_argument("--randomize", action="store_true", help="domain randomization on (scenario field randomize=1)")
     ap.add_argument("--shadow", action="store_true", help="also each checkpoint in shadow mode: the tree drives, agreement with its labels")
     ap.add_argument("--out", default="runs/eval/episodes.csv")
+    import devices as D
+    D.add_argument(ap, default="cpu", help="checkpoint inference, one observation per call: cpu (default; faster than "
+                                           "the GPU for every size, README), auto or cuda")
     args = ap.parse_args()
     policies = [(p, p) for p in args.policies.split(",") if p]
     for c in args.checkpoint:
         label, _, path = c.rpartition("=")
         policies.append(("ckpt:" + str(pathlib.Path(path).resolve()), label or pathlib.Path(path).stem))
     overrides = {"randomize": 1} if args.randomize else {}
-    jobs = [(p, label, s, 1000 + k, args.minutes * 60, args.sample, overrides, args.priority, args.actions)
+    jobs = [(p, label, s, 1000 + k, args.minutes * 60, args.sample, overrides, args.priority, args.actions, args.device)
             for p, label in policies for s in (int(x) for x in args.scenarios.split(",")) for k in range(args.seeds)]
-    shadow_jobs = [(p[5:], label, s, 1000 + k, args.minutes * 60, overrides, args.priority, args.actions)
+    shadow_jobs = [(p[5:], label, s, 1000 + k, args.minutes * 60, overrides, args.priority, args.actions, args.device)
                    for p, label in policies if p.startswith("ckpt:") and args.shadow
                    for s in (int(x) for x in args.scenarios.split(",")) for k in range(args.seeds)]
     start = time.perf_counter()

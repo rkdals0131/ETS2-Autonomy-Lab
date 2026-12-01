@@ -1,5 +1,6 @@
 # apps/learn/.venv (py -3, Python 3.13). CPU-only PyTorch from its own index:
 #   .venv\Scripts\python -m pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# Since 2026-12-01 the default is .venv-cuda (requirements-cuda.txt); this one is for a PC without CUDA.
 torch==2.15.0+cpu
 numpy==2.5.5
 onnx==1.23.2

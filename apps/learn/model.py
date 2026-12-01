@@ -229,11 +229,16 @@ def save(path, net, action_set="all", **extra):
     """A checkpoint; action_set ("all" or "lane") is the action set it was trained with."""
     if action_set not in C.ACTION_SETS:
         raise ValueError(f"action_set must be one of {C.ACTION_SETS}")
-    torch.save({"model": net.state_dict(), "obs_size": C.OBS_SIZE, "actions": C.ACTIONS,
+    # Weights on the CPU whatever the training device (load maps to the CPU as well).
+    state = net.state_dict()
+    for k, v in state.items():
+        state[k] = v.detach().cpu()
+    torch.save({"model": state, "obs_size": C.OBS_SIZE, "actions": C.ACTIONS,
                 "contract_version": C.CONTRACT_VERSION, "action_set": action_set, "arch": arch_of(net), **extra}, path)
 
 
 def load(path):
+    """(net on the CPU, checkpoint dict), whatever device wrote it; move the net with .to(device)."""
     data = torch.load(path, map_location="cpu", weights_only=False)
     if data.get("obs_size") != C.OBS_SIZE or tuple(data.get("actions", ())) != C.ACTIONS:
         raise ValueError(f"{path}: observation or actions differ from contract.py")

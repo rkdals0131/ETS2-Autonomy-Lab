@@ -1,18 +1,25 @@
 """Quick checks of the learning pipeline. From apps/learn:
-    .venv\\Scripts\\python -m unittest -v test_learn
+    .venv-cuda\\Scripts\\python -m unittest -v test_learn      (the GPU environment)
+    .venv\\Scripts\\python -m unittest -v test_learn           (the CPU-only one: the CUDA checks skip)
 Network structures and sizes, old and new checkpoints, ONNX parity per structure, the stage-A
 sweep's situations, held-out split by episode, nested data subsets and resumable entries
-(sweep.py), and the simulator's worker processes.
+(sweep.py), the report's device column, device choice (devices.py: auto falls back to the CPU
+without CUDA or when it fails; a training that runs out of GPU memory trains again on the CPU;
+GPU and CPU fits agree to rounding), and the simulator's worker processes.
 """
 import json
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
 
 import contract as C
+import devices as D
 import model as M
+
+HAS_CUDA = torch.cuda.is_available()
 
 
 class NetworkTest(unittest.TestCase):
@@ -311,6 +318,8 @@ class SweepDataTest(unittest.TestCase):
             out = pathlib.Path(d) / "entries" / name
             info = json.loads((out / "train.json").read_text())
             self.assertEqual((info["n_fit"] + info["n_val"], info["epochs_run"]), (200, 2))
+            self.assertEqual(info["device"], "cuda" if HAS_CUDA else "cpu")   # auto
+            self.assertEqual(info["torch"], torch.__version__)
             stamp = os.stat(out / "train.json").st_mtime_ns
             self.assertEqual(sweep.train_entry(d, entry, tcfg), (name, "skipped"))
             self.assertEqual(os.stat(out / "train.json").st_mtime_ns, stamp)
@@ -318,7 +327,20 @@ class SweepDataTest(unittest.TestCase):
             result = json.loads((out / "open_loop.json").read_text())
             self.assertEqual(result["n"], 120)   # 3 held-out episodes of 40
             self.assertIn("sit_changing_acc", result)
+            self.assertEqual(result["predict_device"], "cuda" if HAS_CUDA else "cpu")
             self.assertEqual(sweep.open_loop_entry(d, name), (name, "skipped"))
+
+    def test_report_marks_the_training_device(self):
+        import sweep
+        rows = [{"entry": "mlp-10k-all", "structure": "mlp", "train_device": "cuda", "train_s": 12.3},
+                {"entry": "attn-1m-all", "structure": "attn", "train_device": "cpu", "train_fallback": "OutOfMemoryError: x",
+                 "train_s": 99.0},
+                {"entry": "tree", "structure": "reference"}]
+        lines = sweep.markdown(rows).splitlines()
+        self.assertEqual({line.count("|") for line in lines}, {lines[0].count("|")})   # every row as wide as the header
+        self.assertIn("| cuda 12 |", lines[2])
+        self.assertIn("| cpu* 99 |", lines[3])
+        self.assertIn("| tree | - | - | - |", lines[4])
 
     def test_fit_keeps_the_best_validation_epoch(self):
         import bc
@@ -333,6 +355,115 @@ class SweepDataTest(unittest.TestCase):
         losses = [h["val_loss"] for h in result["history"]]
         self.assertEqual(result["best_epoch"], int(np.argmin(losses)) + 1)
         self.assertGreater(result["history"][result["best_epoch"] - 1]["val_bacc"], 0.8)
+
+
+def _learnable(n=2000, seed=5):
+    rng = np.random.default_rng(seed)
+    obs = rng.uniform(-1, 1, (n, C.OBS_SIZE)).astype(np.float32)
+    return obs, np.ones((n, C.ACTION_COUNT), np.float32), (obs[:, 0] > 0.3).astype(np.int64)
+
+
+class DeviceTest(unittest.TestCase):
+    def test_auto_picks_the_cpu_without_cuda(self):
+        said = []
+        with mock.patch.object(torch.cuda, "is_available", return_value=False):
+            self.assertEqual(D.pick("auto", log=said.append), torch.device("cpu"))
+            self.assertEqual(len(said), 1)
+            self.assertIn("CUDA is not available", said[0])
+            with self.assertRaises(RuntimeError):   # a forced device does not change silently
+                D.pick("cuda", log=said.append)
+        self.assertEqual(D.pick("cpu", log=said.append), torch.device("cpu"))
+        with self.assertRaises(ValueError):
+            D.pick("gpu")
+
+    def test_auto_picks_the_cpu_when_cuda_fails(self):
+        said = []
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+                mock.patch.object(torch, "ones", side_effect=RuntimeError("CUDA error: all CUDA-capable devices are busy")):
+            self.assertEqual(D.pick("auto", log=said.append), torch.device("cpu"))
+        self.assertIn("CUDA failed", said[0])
+
+    def test_cuda_errors(self):
+        self.assertTrue(D.is_cuda_error(torch.OutOfMemoryError("CUDA out of memory")))
+        self.assertTrue(D.is_cuda_error(RuntimeError("CUDA error: an illegal memory access was encountered")))
+        self.assertTrue(D.is_cuda_error(RuntimeError("CUBLAS_STATUS_ALLOC_FAILED when calling cublasCreate")))
+        self.assertFalse(D.is_cuda_error(RuntimeError("mat1 and mat2 shapes cannot be multiplied")))
+        self.assertFalse(D.is_cuda_error(ValueError("CUDA")))
+
+    def test_fit_trains_again_on_the_cpu_after_a_cuda_error(self):
+        """Out of GPU memory part way (simulated, so it runs without a GPU): the fit starts again
+        from the same initial weights and random state on the CPU, as if it had run there."""
+        import bc
+        obs, mask, action = _learnable()
+        args = dict(epochs=3, batch=64, lr=3e-3, val=(obs[1600:], mask[1600:], action[1600:]), log=lambda _: None)
+        real = bc._fit
+
+        def gpu_runs_out(net, *rest):
+            if rest[-1].type == "cuda":
+                raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 20.00 MiB (test)")
+            return real(net, *rest)
+
+        torch.manual_seed(7)
+        plain = M.build("mlp", "10k")
+        expect = bc.fit(plain, obs[:1600], mask[:1600], action[:1600], device="cpu", **args)
+        torch.manual_seed(7)
+        net = M.build("mlp", "10k")
+        with mock.patch.object(bc, "_fit", side_effect=gpu_runs_out):
+            result = bc.fit(net, obs[:1600], mask[:1600], action[:1600], device="cuda", cpu_fallback=True, **args)
+            self.assertEqual(result["device"], "cpu")
+            self.assertIn("OutOfMemoryError", result["fallback"])
+            self.assertEqual([h["loss"] for h in result["history"]], [h["loss"] for h in expect["history"]])
+            for (k, a), b in zip(net.state_dict().items(), plain.state_dict().values()):
+                torch.testing.assert_close(a, b, rtol=0, atol=0, msg=k)
+            with self.assertRaises(torch.OutOfMemoryError):   # without the fallback the error stands
+                bc.fit(M.build("mlp", "10k"), obs[:1600], mask[:1600], action[:1600], device="cuda", **args)
+
+    @unittest.skipUnless(HAS_CUDA, "no CUDA")
+    def test_real_out_of_gpu_memory_trains_on_the_cpu(self):
+        import bc
+        obs, mask, action = _learnable()
+        said = []
+        torch.cuda.empty_cache()   # no free cached blocks to reuse
+        torch.cuda.set_per_process_memory_fraction(1e-6)   # a few KiB: the first copy to the GPU fails
+        try:
+            result = bc.fit(M.build("mlp", "10k"), obs, mask, action, epochs=1, batch=64, device="cuda", cpu_fallback=True,
+                            log=said.append)
+        finally:
+            torch.cuda.set_per_process_memory_fraction(1.0)
+            torch.cuda.empty_cache()
+        self.assertEqual(result["device"], "cpu")
+        self.assertIn("OutOfMemoryError", result["fallback"])
+        self.assertTrue(any("training again from the start on the CPU" in s for s in said))
+
+    @unittest.skipUnless(HAS_CUDA, "no CUDA")
+    def test_gpu_and_cpu_fits_agree_to_rounding(self):
+        import bc
+        obs, mask, action = _learnable()
+        results, nets = {}, {}
+        for dev in ("cpu", "cuda"):
+            torch.manual_seed(8)
+            nets[dev] = M.build("attn", "10k")
+            results[dev] = bc.fit(nets[dev], obs[:1600], mask[:1600], action[:1600], epochs=2, batch=64, lr=1e-3,
+                                  val=(obs[1600:], mask[1600:], action[1600:]), log=lambda _: None, device=dev)
+        self.assertEqual(results["cuda"]["device"], "cuda")
+        self.assertEqual(D.of(nets["cuda"]).type, "cuda")
+        for a, b in zip(results["cpu"]["history"], results["cuda"]["history"]):
+            self.assertAlmostEqual(a["loss"], b["loss"], delta=1e-4)
+            self.assertAlmostEqual(a["val_loss"], b["val_loss"], delta=1e-4)
+        # Predictions on the network's device; checkpoints and the ONNX export from a GPU network.
+        import copy
+        gpu_copy = copy.deepcopy(nets["cpu"]).to("cuda")
+        np.testing.assert_array_equal(bc.predict(gpu_copy, obs[1600:], mask[1600:]), bc.predict(nets["cpu"], obs[1600:], mask[1600:]))
+        import export_onnx
+        with tempfile.TemporaryDirectory() as d:
+            M.save(f"{d}/gpu.pt", nets["cuda"], action_set="lane")
+            loaded, _ = M.load(f"{d}/gpu.pt")
+            self.assertEqual(D.of(loaded).type, "cpu")
+            for k, v in nets["cuda"].state_dict().items():
+                torch.testing.assert_close(loaded.state_dict()[k], v.cpu(), rtol=0, atol=0)
+            path = export_onnx.export(_scaled_head(nets["cuda"]), f"{d}/policy.onnx", "lane")
+            self.assertTrue(export_onnx.parity(nets["cuda"], path, sim_samples=0, action_set="lane"))
+            self.assertEqual(D.of(nets["cuda"]).type, "cuda")   # the export copies, it does not move
 
 
 class VecEnvTest(unittest.TestCase):
