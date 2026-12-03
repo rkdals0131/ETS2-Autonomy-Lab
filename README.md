@@ -48,8 +48,8 @@ ETS2(1.62.3.3, DX11 64-bit) 안에서 Windows 네이티브 ROS 2 Jazzy 스택으
 | 사용·설치 | [브리지와 런처](bridge/README.md), [런처 상세](apps/launcher/README.md), [DLL 개발 도구](ot/README.md), [ROS 패키지](ros2/README.md) |
 | 기준·구조 | [01 요구사항과 결정](docs/01_requirements_and_decisions.md), [03 시스템 구조](docs/03_system_design.md), [04 좌표·시각·데이터](docs/04_sensors_and_data.md), [16 ROS 2 토픽 계약](docs/16_ros2_bridge.md) |
 | 차량·제어 | [29 트럭 동역학 식별](docs/29_reference_truck_dynamics.md), [30 CAN 유사 신호](docs/30_can_like_signals.md), [31 플랜트 파라미터](docs/31_plant_parameters.md) |
-| 판단·자율주행 | [32 판단 계층](docs/32_behavior_planner.md), [34 게임 메모리 교통·신호 GT](docs/34_game_traffic_state.md), [35 남은 작업과 진행 현황](docs/35_remaining_work_plan.md), [36 교차로 회전 경로](docs/36_junction_turn_path.md), [39 교차로 충돌 지점과 양보](docs/39_junction_conflicts.md) |
-| 학습·시뮬레이터 | [33 학습형 판단 조사](docs/33_learned_planner_research.md), [37 차로 그래프 형식](docs/37_lane_graph_file.md), [38 전술 정책 계약(C2)](docs/38_policy_contract.md) |
+| 판단·자율주행 | [32 판단 계층](docs/32_behavior_planner.md), [34 게임 메모리 교통·신호 GT](docs/34_game_traffic_state.md), [35 남은 작업과 진행 현황](docs/35_remaining_work_plan.md), [36 교차로 회전 경로](docs/36_junction_turn_path.md), [39 교차로 충돌 지점과 양보](docs/39_junction_conflicts.md), [41 게임 GT 전체 목록](docs/41_gt_inventory.md) |
+| 학습·시뮬레이터 | [33 학습형 판단 조사](docs/33_learned_planner_research.md), [37 차로 그래프 형식](docs/37_lane_graph_file.md), [38 전술 정책 계약(C2)](docs/38_policy_contract.md), [40 신경망 판단 모듈 비교](docs/40_learned_planner_study.md), [42 궤적·야드 파일·장면 표본 계약(C5–C7)](docs/42_trajectory_yard_sample_contracts.md) |
 | 이력·참고 | [시행착오와 재발 조건](docs/history/lessons.md), [레거시 문서 목록](docs/legacy/README.md), [의존성·라이선스](ot/THIRD_PARTY.md) |
 
 게임 파일·SDK 원본·추출 자산·기록·로컬 설정(`bridge/config/bridge.local.json`)은 Git에서 제외합니다. 소용량 차량 상태 기록은 `bridge/recordings/`, 영상·라이다 기록은 별도 지정 폴더를 사용합니다.

@@ -1,0 +1,164 @@
+# 42. 계약 C5–C7: 궤적, 야드 파일, 장면 표본
+
+2026-12-03에 정한 형식입니다. [35](35_remaining_work_plan.md)의 "계약 먼저" 규칙대로, 묶음 6(S33–S37)이 병렬로 시작하기 전에 고정합니다. 배경은 외부 검토(Gemini) 검토 뒤의 두 트랙 계획입니다: 규칙 스택을 트레일러 연결부터 주차까지 끝내는 트랙과, 학습 플래너 B단계([40](40_learned_planner_study.md))를 코드로 먼저 준비하는 트랙.
+
+| 계약 | 무엇 | 만드는 쪽 | 읽는 쪽 |
+|---|---|---|---|
+| C5 궤적 | 기준 궤적 하나(점, 방향 구간, 끝 조건). C++ 구조체와 ROS 메시지 | S34(C++ 헤더, 야드 계획의 출력), S35(ROS 메시지) | 다음 묶음의 drive_speed maneuver 모드와 궤적 추종기, 학습 플래너 |
+| C6 야드 파일 | 회사 야드 하나의 자리·윤곽·장애물·입구 | S33(provider `--export-yard`) | 다음 묶음의 `yard_planner_node`. S34는 같은 뜻의 구조체를 씀 |
+| C7 장면 표본 v2 | 학습 표본 한 줄(장면 + 자차의 앞 궤적) | S36(`sim_city`) | S37(`apps/learn`) |
+
+공통 규칙(C1과 같음):
+- 형식을 바꿔야 하면 이 문서를 먼저 고치고 `version`을 올립니다.
+- 읽는 쪽은 모르는 칸을 무시합니다. 쓰는 쪽은 여기 없는 칸을 더할 수 있지만, 여기 적힌 칸의 뜻은 바꾸지 않습니다.
+- 좌표는 ROS world(`x` = SCS X, `y` = −SCS Z, `z` = SCS Y, 미터, [04](04_sensors_and_data.md))입니다. 방향(yaw)은 world +x에서 반시계로 잰 라디안이고 (−π, π]로 둡니다.
+- 자차 기준점은 `gt/base_link`(구동 후축 중심 아래 지면점, [04](04_sensors_and_data.md))입니다. 꺾임각 β는 견인차 방향 − 트레일러 방향이고 (−π, π]입니다(트레일러가 견인차의 오른쪽 뒤로 꺾이면, 즉 왼쪽으로 돌 때 +).
+
+## C5 궤적
+
+야드 계획(주차·연결)과 학습 플래너가 내는 기준 궤적을 drive_speed 한 곳이 따라가게 하는 형식입니다. `/ets2/drive/command`를 내는 곳이 하나여야 운전자 개입·stale hold 같은 지금의 안전 장치가 그대로 걸립니다([research/yard_parking](../research/yard_parking/README.md)의 "스택에 넣는 방법").
+
+### 점 하나
+
+| 칸 | 단위 | 뜻 |
+|---|---|---|
+| `t_s` | s | 궤적 stamp부터의 시각. 시각이 없는 경로(야드 계획)는 NaN |
+| `s_m` | m | 첫 점부터 기준점이 지나온 거리의 누적. 방향과 상관없이 늘어남. 구간 안에서는 반드시 늘고, 방향이 바뀌는 곳에서 같은 점을 두 번 넣은 구간 경계에서만 같아도 됨(줄면 안 됨) |
+| `x_m`, `y_m` | m | 기준점의 world 위치 |
+| `yaw_rad` | rad | 견인차 코 방향(후진 중에도 코 방향) |
+| `hitch_rad` | rad | 꺾임각 β. 트레일러가 없거나 계획이 모르면 NaN |
+| `curvature_per_m` | 1/m | 기준점 경로의 곡률. 앞바퀴를 왼쪽으로 꺾은 쪽이 +(진행 방향과 상관없이 같은 부호) |
+| `steer_wheel_rad` | rad | 앞먹임 앞바퀴각(왼쪽 +). 운동학 모형의 앞바퀴각 δ(조향 적용값 1당 0.698 rad, [29](29_reference_truck_dynamics.md)의 L1(δ) 맞춤에 쓴 값). SDK의 바퀴 조향각과 같은 값인지는 △. 없으면 NaN |
+| `v_mps` | m/s | 목표 속도의 크기(≥ 0) |
+| `a_mps2` | m/s² | 진행 방향 기준 목표 가속. 없으면 NaN |
+| `direction` | — | +1 전진, −1 후진 |
+
+### 궤적 하나
+
+| 칸 | 뜻 |
+|---|---|
+| `header` | stamp는 계획한 순간의 시뮬레이션 시각(일시정지 시간, 다른 토픽과 같음), `frame_id` `world` |
+| `source` | 1 `yard_park`(하차 자리 후진 주차), 2 `yard_couple`(트레일러 연결 후진, 견인차만), 3 `learned`(학습 플래너), 4 `rule`(규칙 스택의 기록용) |
+| `plan_id` | 계획 번호. 새로 계획할 때마다 늘어남. 같은 계획을 다시 보내면 같은 번호 |
+| `points` | 위의 점들. **비어 있으면 그 source의 궤적을 취소**합니다 |
+| `stop_at_end` | 끝점에서 서야 함(야드는 true) |
+| `goal_kind` | 0 없음, 1 `trailer_spot`(마지막 트레일러의 판정점을 자리에 맞춤), 2 `kingpin`(5륜을 킹핀에 맞춤) |
+| `goal_x_m`, `goal_y_m`, `goal_yaw_rad` | 맞출 점과 방향(world). `trailer_spot`은 자리 node 위치와 트레일러 코 방향(C6의 자리와 같은 뜻), `kingpin`은 킹핀 위치와 트레일러 코 방향. 연결 계획은 5륜이 킹핀 위에 오는 것을 목표로 하지만 게임은 5륜이 킹핀 0.55–0.56 m 앞일 때 붙으므로([29](29_reference_truck_dynamics.md)), `attach`를 누르는 시점은 drive_speed의 maneuver 모드가 정함 |
+| `tol_long_m`, `tol_lat_m`, `tol_yaw_rad` | 끝 판정의 허용(자리 축 기준 앞뒤·옆, 방향). 게임의 판정 후보는 수평 반경 1.2 m·10°([research/job_target](../research/job_target/README.md) 3절, 추정)이고, 야드 계획(S34)은 상자 1.2 m / 1.2 m / 10°로 냄 |
+| `hitch_offset_m` | 계획이 쓴 c(견인차 무미끄럼점에서 5륜까지, [29](29_reference_truck_dynamics.md)). 트레일러 없으면 NaN |
+| `trailer_wheelbase_m` | 계획이 쓴 L2(킹핀에서 트레일러 무미끄럼점까지). 없으면 NaN |
+
+**규칙**
+- 방향이 바뀌는 곳에서 구간이 나뉩니다. 각 구간의 마지막 점은 `v_mps` 0이고, 다음 구간의 첫 점은 같은 위치(차이 1 cm 안)입니다. 따라가는 쪽은 구간 끝에서 서고, 정차 중 다음 구간 첫 점의 `steer_wheel_rad`로 조향을 맞춘 뒤 출발합니다.
+- 점 사이는 기준점 거리 1.0 m 이하, 시각이 있으면 0.5 s 이하입니다. 야드 계획은 0.1–0.5 m 간격을 권합니다.
+- 학습 궤적(`learned`)은 앞 5–8 s, 0.1–0.5 s 간격이고 모두 전진입니다. 따라가는 쪽은 stamp가 0.5 s보다 오래된 학습 궤적을 없는 것으로 봅니다. 야드 궤적은 바뀌거나 취소될 때까지 유효합니다.
+- `x_m`·`y_m`·`yaw_rad`·`s_m`·`v_mps`는 유한값이어야 합니다. 검사 함수(아래)가 어긋남을 문장으로 돌려줍니다.
+
+### C++ (rclcpp 없음)
+
+`ros2/src/ets2_autonomy/src/control/trajectory.hpp`, 이름공간 `control`:
+
+```cpp
+struct TrajectoryPoint {double t_s,s_m,x_m,y_m,yaw_rad,hitch_rad,curvature_per_m,steer_wheel_rad,v_mps,a_mps2;int direction;};
+enum class TrajectorySource : std::uint8_t {YardPark=1,YardCouple=2,Learned=3,Rule=4};
+enum class TrajectoryGoal : std::uint8_t {None=0,TrailerSpot=1,Kingpin=2};
+struct Trajectory {
+    double stamp_s;TrajectorySource source;std::uint64_t plan_id;std::vector<TrajectoryPoint> points;bool stop_at_end;
+    TrajectoryGoal goal_kind;double goal_x_m,goal_y_m,goal_yaw_rad,tol_long_m,tol_lat_m,tol_yaw_rad,hitch_offset_m,trailer_wheelbase_m;
+};
+// 구간 나누기(방향이 바뀌는 곳), 위 규칙의 검사(빈 문자열이면 맞음), 가장 가까운 점 투영(구간 안에서).
+std::vector<std::span<const TrajectoryPoint>> segments(const Trajectory&);
+std::string validate(const Trajectory&);
+```
+
+칸 이름과 뜻은 위 표와 같습니다. 기본값(NaN 등)과 투영 함수의 모양은 S34가 정하고 헤더 주석에 적습니다.
+
+### ROS
+
+- `ets2_msgs/msg/TrajectoryPoint.msg`, `ets2_msgs/msg/Trajectory.msg`: 위 표의 칸 그대로(`header`는 `std_msgs/Header`, `source`·`goal_kind`는 `uint8` 상수, `direction`은 `int8`).
+- 토픽: `/ets2/planning/yard_path`(`yard_planner_node`, reliable + transient_local), `/ets2/planning/trajectory`(학습 플래너, 10 Hz, volatile).
+- 메시지와 구조체 사이의 변환은 노드를 붙이는 다음 묶음에서 L3가 만듭니다.
+
+## C6 야드 파일
+
+provider가 회사 야드 하나를 JSON 하나로 냅니다. 내용은 [research/yard_parking](../research/yard_parking/README.md)의 `extract`가 꺼낸 것과 같은 뜻이고, 좌표를 world 절대 좌표로 바꾸고 이름을 고정했습니다.
+
+```json
+{
+  "format": "ets2-yard",
+  "version": 1,
+  "frame_id": "world",
+  "created": "ISO 시각",
+  "game_version": "1.62.3.3",
+  "company": "kaarfor",
+  "city": "lyon",
+  "company_item_uid": "16진 문자열",
+  "prefab_uid": "40c8c804fe4f1977",
+  "descriptor": "/prefab2/supermarket/supermarket_01_fr.ppd",
+  "model": "dlc_fr_38",
+  "company_point": [x, y],
+  "height_m": 51.77,
+  "spots": [
+    {"index": 0, "uid": "node uid", "depot": "load" | "unload", "difficulty": "easy" | "medium" | "hard" | "rigid" | null,
+     "trailer_length_m": 25.0 | null, "trailer_type": "any" | "...", "x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0}
+  ],
+  "outlines": [[[x, y], ...]],
+  "obstacles": [[[x, y], ...]],
+  "yard_roads": [[[x, y], ...]],
+  "entrances": [
+    {"x": 0.0, "y": 0.0, "yaw_in": 0.0, "how": "node_joins_road" | "node_joins_prefab" | "prefab_exit",
+     "node_uid": "16진" | null, "joins_uid": "16진" | null}
+  ],
+  "gates": [{"uid": "16진", "x": 0.0, "y": 0.0, "yaw": 0.0, "type": "trigger_activated" | "always_open" | "always_closed"}],
+  "triggers": [{"action": "문자열", "x": 0.0, "y": 0.0, "range_m": 0.0, "manual": true}],
+  "nearby": {"radius_m": 160, "roads": [[[x, y], ...]], "curves": [[[x, y], ...]]}
+}
+```
+
+- **자리**: 지도 `Company` item의 SpawnPoints. `x, y, z`는 자리 node 위치이고, 게임이 `player_job.target_placement*`에 복사하는 점과 같습니다(S23 정적 분석). 트레일러 뒤끝 쪽 기준점입니다. `yaw`는 트레일러의 뒤끝에서 코로 향하는 방향입니다. `difficulty`는 Load 자리에서 null, 지도 플래그 1·2·3이 easy·medium·hard, prefab의 `UnloadRigid`가 rigid입니다. `trailer_length_m`은 플래그의 길이(값 + 14 m), 제한 없음(15)은 null입니다.
+- **윤곽**(`outlines`): 서술자 MapPoints 중 `Light` 색 다각형(색 값의 아래 3비트가 Light인 것. TruckLib.Models가 넷째 비트까지 읽어 `9`로 나오는 것도 포함; road_over가 꺼진 Light 다각형은 1.62.3.3 지도 전체에서 0개). 야드 바닥입니다. **장애물**(`obstacles`): 그 밖의 다각형(건물, 도크 칸막이, 녹지). 계획은 윤곽 밖과 장애물 안을 막힌 곳으로 봅니다. 울타리·기둥·장식 물체는 이 파일에 없습니다(형상 파서 없음, [41](41_gt_inventory.md) D9).
+- **입구**: 도로나 다른 prefab에 이어진 제어 node, 또는 이웃 없는 UI 지도 출구점. 윤곽 위(3 m 안)이고 15 m 안에 주변 도로나 prefab 곡선이 있는 것. 3 m 안에 하나도 없는 야드만 10 m까지 넓혀 찾고, 그 거리를 `outline_gap_m`에 적습니다(따르는 쪽은 3 m보다 크면 후보와 윤곽 사이 길을 따로 다룸). 후보를 모두 보고 2 m 안에 겹치는 것은 하나로 칩니다. `x, y`는 윤곽 위에서 후보에 가장 가까운 점이고, 후보 자체는 `point`입니다. `yaw_in`은 야드 안으로 들어가는 방향입니다.
+- **문과 trigger**: 야드 둘레(윤곽에서 30 m 안)의 지도 `Gate` item과 서술자 TriggerPoints. 지금 계획에는 쓰지 않고 기록합니다.
+- **짝짓기**: 게임의 목표 자리(S35의 `/ets2/game/job_target`, `JobTarget.spots[i]`의 `x_m`, `y_m`, `yaw_rad`)와 이 파일의 자리는 거리 0.05 m·방향 0.5° 안이면 같은 자리로 봅니다. 두 쪽의 방향 식이 1e-5 rad 안에서 같은 것은 S35가 시험으로 확인했습니다(게임 값은 △).
+
+- **provider가 더한 칸**(S33, 계약의 뜻은 그대로): `spots[].ppd_type`(서술자 spawn point 종류; 서술자에 spawn point가 없는 custom depot의 자리 59개는 null), `entrances[].point`·`outline`·`outline_gap_m`, `gates[].model`, `triggers[].id`·`sphere`·`neighbors`. 1.62.3.3 회사 서술자에는 `UnloadRigid`가 없어 `rigid`는 나오지 않습니다. `yard_roads`는 UI 지도 선 점들의 이웃을 이웃이 둘인 점에서 이어 붙인 선입니다.
+
+**목록 파일**(`--export-yard-catalog`): 지도 전체의 회사 item마다 한 줄(CSV): `company, city, company_item_uid, prefab_uid, descriptor, x, y, load, easy, medium, hard, rigid, entrances, entrance_how, has_nav_curves`. 입구를 하나도 못 찾은 회사의 수를 따로 셉니다. provider는 열 `outlines, entrance_miss, entrance_gap_m`을 더 냅니다(`entrance_how`는 `;`로 잇고 `has_nav_curves`는 1/0).
+
+## C7 장면 표본 v2
+
+`sim_city`의 `samples.jsonl`(지금은 v1, [apps/sim](../apps/sim/README.md)의 "출력")을 학습 플래너 B단계에 맞게 넓힌 것입니다. 한 줄이 JSON 하나입니다. 나중에 게임 기록(MCAP)에서 같은 표본을 만드는 변환기도 이 형식을 씁니다.
+
+- 각 줄에 `"v": 2`가 있습니다. `"v"`가 없는 줄은 v1이고, 읽는 쪽은 v1의 칸만 있는 것으로 읽습니다(없는 칸은 마스크).
+- 자차 좌표계: 원점 `base_link`(구동축), x 앞, y 왼쪽. 방향은 자차 방향 기준(−π, π]. 단위 m, s, rad, m/s, m/s².
+- 같은 폴더의 `samples.meta.json`: `{"format": "ets2-scene-samples", "version": 2, "map": "구역 이름", "seed": 1, "commit": "git sha", "sample_every_s": 0.5, "future_step_s": 0.1, "future_s": 8.0, "past_step_s": 0.5, "past_s": 1.0, "teacher": {"behavior_xml_sha256": "...", "options": {...}}, "lateral": "설명 문자열"}`.
+
+| 칸 | 모양 | 뜻 |
+|---|---|---|
+| `v` | 2 | 판 |
+| `t` | s | 에피소드 시각 |
+| `ego` | 객체 | `v`, `a`, `yaw_rate`, `hitch`, `steer`(적용된 앞바퀴각), `set_speed`, `speed_limit`(−1 모름), `lever`(깜빡이 −1/0/1), `lane_change`: `{"state": "none" \| "signal" \| "wait_gap" \| "execute", "side": -1 \| 0 \| 1}`, `trailer`: `{"c_m", "l2_m", "length_m"}` 또는 null |
+| `route` | `[[x, y], ...]` | v1과 같음: 자차가 따르는 경로 선, −20 m부터 +120 m까지 2 m마다 |
+| `lanes` | 배열 | 자차 80 m 안 차로 중심선들: `{"id": C1 차로 id, "rel": 0 지금 차로 / −1 왼쪽 / +1 오른쪽 / null 그 밖, "on_route": bool, "kind": "road" \| "junction", "width_m", "speed_limit": m/s 또는 −1, "pts": [[x, y], ...] 2 m마다, 자차에서 80 m 안만}` |
+| `objects` | `[[x, y, yaw, v, length, width, a, kind, id], ...]` | 앞 6칸은 v1과 같음. `kind`: 0 차, 1 트럭, 2 트레일러, 3 주차 차량, 4 주차 트레일러, 9 모름. `id`는 에피소드 안에서 고유한 정수 |
+| `objects_past` | `{"id": [[dt, x, y, yaw, v], ...]}` | 그 물체의 과거(`dt` 음수, `past_step_s`마다 `past_s`까지), 지금 자차 좌표계 |
+| `stop` | 객체 | v1과 같음: `{"reason", "distance_m"}` |
+| `lights` | `[[d, state, remaining], ...]` | v1과 같음 |
+| `junctions` | 배열 | 경로 앞 150 m 안 교차로: `{"d_m": 진입까지 경로 거리, "turn": "straight" \| "left" \| "right", "stop_sign": bool, "give_way_sign": bool, "conflicts": [[d_m, x, y, 우리 우선권, 상대 우선권], ...]}` |
+| `goal` | 객체 또는 null | `{"d_m": 경로 거리, "x", "y"}` |
+| `decision` | 문자열 | v1과 같음: planner 판단 문구 |
+| `teacher` | 객체 | 선택: `{"want_side": -1/0/1, "yield_wait": bool}` 같은 규칙 스택의 판단 라벨 |
+| `future` | `[[dt, x, y, yaw, v, hitch], ...]` | 자차가 실제로 달린 앞 궤적, `future_step_s`마다 `future_s`까지. v1은 다섯 칸(hitch 없음), 0.5 s 간격 |
+
+- 표본 간격(`sample_every_s`)과 궤적 간격(`future_step_s`)은 meta에 적고, 읽는 쪽은 meta를 따릅니다. 기본값은 0.5 s와 0.1 s입니다.
+- `sim_city`의 구현(S36)에서 정한 것: `lanes[].speed_limit`은 C1에 제한속도가 없어 늘 −1입니다(C1의 `speed_mps`는 provider의 주행 속도이고 제한속도가 아님). `junctions[].conflicts`의 상대 우선권은 그 충돌 지점의 상대 흐름 가운데 가장 높은 값이고, `turn`은 진입–진출 방향 차이 ±30°로 나눕니다. 시뮬레이터 AI에는 트레일러·주차 차량이 없어 `kind`는 0(승용·승합)과 1(버스·단차)만 나옵니다. meta에는 `commit_dirty`가 더 있습니다.
+- `future`의 앞 궤적은 기준점 위치입니다. 학습 플래너의 출력(C5 `learned`)도 같은 기준점과 간격의 점들로 만듭니다.
+- 학습 모델의 ONNX 입출력(텐서 이름·모양)은 이 계약에 넣지 않습니다. 모델을 플래너에 붙이는 묶음에서 C2처럼 따로 정합니다.
+
+## 진행 기록
+
+- **2026-12-03**: C5–C7을 정했습니다. 묶음 6(S33–S37)의 지시서가 이 문서를 가리킵니다.
+- **2026-12-04**: C5를 헤더로 구현했습니다(S34, `control/trajectory.hpp`). 처음 문장의 `s_m` 규칙(같은 값 허용 안 함)은 "방향이 바뀌는 곳에서 같은 점을 두 번 넣는다"는 규칙과 맞지 않아 고쳤습니다(이 세션의 실수). `steer_wheel_rad`의 뜻, 야드 허용 오차, 연결 시점을 표에 적었습니다. 쓰는 쪽이 아직 S34뿐이라 `version`은 1 그대로입니다.
+- **2026-12-04**: C5의 ROS 메시지 `Trajectory`·`TrajectoryPoint`가 ets2_msgs 0.9.0에 들어갔습니다(S35, 상수 `SOURCE_*`, `GOAL_*`, 실수는 float64). 발행하는 노드는 다음 묶음입니다.
+- **2026-12-04**: C7 v2를 `sim_city`가 쓰고(S36) `apps/learn/traj`가 읽습니다(S37). 실제 배치 6,285줄이 빠진 칸 없이 읽혔습니다.
+- **2026-12-04**: C6을 provider가 구현했습니다(S33, `bridge/map_lane_provider/YardExport.cs`). 구현에서 정한 윤곽 색 규칙, 입구를 10 m까지 넓히는 규칙, 더한 칸을 위 C6 절에 적었습니다. 형식의 뜻은 바뀌지 않아 `version`은 1 그대로입니다.
