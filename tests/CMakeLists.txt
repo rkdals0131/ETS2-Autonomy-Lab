@@ -85,6 +85,11 @@ if(MSVC)
   target_link_libraries(ot_world_read_test PRIVATE nlohmann_json::nlohmann_json)
   add_test(NAME ot_world_read COMMAND ot_world_read_test "${ROOT}/ot/schema/1.62.3.3/fields.json")
 
+  # Job target reader (core 0.70.0) on the fixture's memory images, against job_probe.py's readings.
+  add_executable(ot_job_target_test "${OT}/job_target_test.cpp")
+  target_include_directories(ot_job_target_test PRIVATE "${OT}")
+  target_link_libraries(ot_job_target_test PRIVATE nlohmann_json::nlohmann_json)
+  add_test(NAME ot_job_target COMMAND ot_job_target_test "${ROOT}/ot/schema/1.62.3.3/fields.json" "${ROOT}/ot/test/job_target_fixture.json")
 
   # SDK gameplay events (P2-7): the core's copy of each event of the SDK header, the state's
   # window, and the module API tails between loaders 0.48.0/0.49.0 and cores 0.66.0/0.67.0.

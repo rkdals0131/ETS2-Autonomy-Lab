@@ -241,3 +241,24 @@ core 0.69.0은 빌드와 게임 없는 시험만 마쳤고 게임에는 아직 �
 **호환.** 예전 릴레이 + core 0.69.0: `path`를 무시합니다(ABI 그대로). 새 릴레이 + 예전 core: 의도 배열의 개수가 모두 0입니다. 스택(`ros2/install`)과 릴레이는 `ets2_msgs` 0.8.0으로 함께 다시 빌드합니다.
 
 **설치(게임을 켠 채).** 위 "상태·패닉·DLL 교체"의 `loader unload` → `dist/ot_core.dll` 교체 → `loader load`. 스키마는 DLL 안에 들어 있습니다.
+
+## 일의 주차 자리와 일 트레일러 (core 0.70.0, ets2_msgs 0.9.0)
+
+core 0.70.0은 빌드와 게임 없는 시험만 마쳤고 게임에는 아직 넣지 않았습니다(P5-2, [research/job_target](../research/job_target/README.md), [docs/42](../docs/42_trajectory_yard_sample_contracts.md) C6). loader는 0.50.1 그대로입니다. 이전 core는 `dist/backups/ot_core-0.69.0.dll`(pdb, `ot_schema-0.69.0.json`)에 있습니다.
+
+**무엇을 내는지.** Tier 1 상태에 `job_target`이 붙습니다. economy와 지금 일이 있는지, 일의 하차 자리 넷(쉬움·보통·어려움·rigid, 일에 없는 자리는 `valid` false)과 출발 자리, 고른 자리(`selected_target`, 고르기 전 0xFFFFFFFF), 출발·도착 회사 id(회사 sort name, SDK `source.company.id`·`destination.company.id`와 같은 뜻), 일 트레일러(플레이어 actor +0xC8)의 연결 여부·자세·사슬 길이·판정점(사슬 마지막 트레일러의 local (0, 0, [+0x2C]))입니다. 좌표는 ROS world(x = SCS X, y = −SCS Z, z = SCS Y)이고 yaw는 트레일러 뒤끝에서 코로 향하는 방향입니다. 릴레이가 `/ets2/game/job_target`(`ets2_msgs/JobTarget`, latched)으로 내용이 바뀔 때 냅니다.
+
+**읽는 방법.** economy 전역은 core가 실행 파일의 두 코드 자리(`job_probe.py`와 같은 두 패턴)에서 직접 찾고, 둘이 한 값을 가리키지 않을 때만 스키마의 1.62.3.3 값(0x30AA900)을 씁니다. 찾기는 처음 Tier 1 프레임 끝에 별도 스레드에서 한 번 합니다(설치된 실행 파일을 게임 없이 같은 방법으로 훑은 시간 약 0.46초). 그 뒤 SDK 프레임 끝(게임 메인 스레드)에서 500 ms마다(`read_period_ms`) 읽고, 일시정지 중에도 읽습니다. 게임 함수를 부르지 않고 메모리에 쓰지 않습니다. 클래스 이름은 서술자 getter의 코드를 풀어 확인하고, 다른 클래스면 그 값을 읽지 않고 `error`에 적습니다. 오프셋과 근거는 `schema/1.62.3.3/fields.json`의 `job_target`에 있습니다. 실행 파일 SHA 게이트는 전과 같습니다.
+
+**확인 명령.** `ot.cmd job_target`은 찾은 전역과 두 코드 자리, 마지막 프레임 끝 읽기, 그리고 파이프 스레드에서 지금 한 번 더 읽은 값(`fresh`, 버전 게이트와 `allow_tier1` 필요, lease 불필요)을 돌려줍니다. 비용은 `ot.cmd sdk_timing`의 `job_target`(QPC 틱)·`job_target_reads_last`로 봅니다.
+
+**게임 없는 시험.** `py -3 ot/test/job_target_fixture.py`가 가짜 메모리 일곱 장면(economy 없음, 일 없음, 일 받은 직후, 연결 뒤 선택 전, 쉬움 선택, 2연결 트레일러와 보통 선택, 트레일러가 아닌 unit)과 그 메모리를 `job_probe.py`가 읽은 값을 `test/job_target_fixture.json`에 씁니다(`--check`는 다시 만들어 비교). `ot_job_target_test`(이 폴더 CMake, `EXCLUDE_FROM_ALL`)가 같은 메모리를 core 경로로 읽어 비교하고, 실행 파일을 주면 두 코드 자리도 `job_probe.py`의 결과와 비교합니다:
+
+```powershell
+cmake --build ot\build --target ot_job_target_test
+ot\build\ot_job_target_test.exe ot\schema\1.62.3.3\fields.json ot\test\job_target_fixture.json "<게임>\bin\win_x64\eurotrucks2.exe"
+```
+
+**호환.** 예전 릴레이 + core 0.70.0: `job_target`을 무시합니다(ABI 그대로). 새 릴레이 + 예전 core 또는 Tier 0: `available` false 메시지 하나를 냅니다. 스택(`ros2/install`)과 릴레이는 `ets2_msgs` 0.9.0으로 함께 다시 빌드합니다.
+
+**설치(게임을 켠 채).** 위 "상태·패닉·DLL 교체"의 `loader unload` → `dist/ot_core.dll` 교체 → `loader load`. 스키마는 DLL 안에 들어 있습니다.

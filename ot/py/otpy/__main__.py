@@ -91,7 +91,7 @@ def main():
     sub.add_parser("loader", help="Resident loader control; module changes run at SDK frame end").add_argument(
         "action", choices=("status", "load", "unload", "reload"), default="status", nargs="?")
     for name in ("ping", "version", "hooks", "frames", "schema", "snapshot", "state", "panic", "dump", "reload_permissions", "truck_config", "configs",
-                 "sdk_timing", "traffic"):
+                 "sdk_timing", "traffic", "job_target"):
         sub.add_parser(name)
     sub.add_parser("read").add_argument("field")
     profile = sub.add_parser("main_profile", help="Sample the game main thread's instruction pointer; read-only, bounded")

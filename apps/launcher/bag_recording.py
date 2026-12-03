@@ -30,8 +30,11 @@ RELAY_TOPICS = [
 # truck's configuration (VehicleConfiguration, latched), the trailers' coupling and attitude (TrailerState,
 # every SDK frame, 236 B with one trailer) and the truck's status (VehicleStatus: wear, lights, game time,
 # distance and time left; 10-13 Hz, 180 B). Estimated about 50 MB an hour for the trailers and 7 MB for
-# the status before compression. Further relay topics go here.
-RELAY_EXTRA_TOPICS = ["/ets2/game/job", "/ets2/vehicle/configuration", "/ets2/vehicle/trailers", "/ets2/vehicle/status"]
+# the status before compression. The job's parking spots and the job trailer from the game's memory
+# (JobTarget, ets2_msgs 0.9.0 with core 0.70.0 at Tier 1; latched, published on change: 2 Hz at most while
+# the trailer moves). Further relay topics go here.
+RELAY_EXTRA_TOPICS = ["/ets2/game/job", "/ets2/vehicle/configuration", "/ets2/vehicle/trailers", "/ets2/vehicle/status",
+                      "/ets2/game/job_target"]
 DRIVE_TOPICS = [
     "/ets2/drive/command", "/ets2/drive/assist", "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan",
 ]

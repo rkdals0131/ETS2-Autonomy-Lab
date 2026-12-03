@@ -364,5 +364,33 @@
     "rule_limit": 64,
     "read_limit": 4096,
     "evidence": "Hints (docs/01 S4), checked at every read (core 0.69.0, docs/34 AI intent, P4-2). AI vehicle list_dyn path_items +0xF0 / path_rules +0x198 (static: list destructors in 0x128EB80; live 2026-11-30/12-01). Path items are the game's lane objects shared by the vehicles on a lane: vtable 0x24141E0 traffic_road_lane (type 0x500000), 0x2414CA0 traffic_prefab_part (0x600000); +0x70 f32 length; +0x74 u32 flags: prefab part bits 16-19 = entry map node index + 1, bits 20-23 = exit map node index + 1 (0: inside the prefab), bits 24-31 (+0x77) = index of its map prefab in the traffic prefab's list; +0x78 the traffic_road (0x100000) / traffic_prefab (0x200000); prefab part +0x80 / +0x84 u32 = first / last descriptor navigation curve. Live check (research/live/2026-12-02-world-probe/paths-002428.json against the provider's --dump-junction-near map, research/ai_intent_analysis.py --check-parts): 99 of 99 prefab parts whose prefab is in the map dump: the curve chain +0x80..+0x84 has the length +0x70 within 0.05 m and the entry / exit map nodes of the nibbles; +0x77 picks one distinct map prefab per index in the 5 traffic prefabs made of several, in ascending uid order. Static (Ghidra 1.62.3.3): 0x1263030 creates the objects (traffic_road 0x2B0 bytes, prefab part 0xF0), 0x12AC8A0 base layout (kdop +0x38, +0x250 = -1), 0x12C6F50 traffic road init (+0x258 array of {map road item*, f32 start} 16 bytes, +0x250 = the smallest uid of the joined map roads, lane flags), 0x12CCED0 / 0x12CAF00 traffic prefab init (+0x258 sorted array of 24-byte prefab_item_info {map prefab item*, u32 border node mask, ..}, +0x250 = uid of entry 0), 0x12CCBF0 / 0x12CB2C0 parts (+0x77 indexes +0x258, +0x80 / +0x84 compared with the descriptor node input / output lanes, flags 0x100/0x200 border entry/exit, node index + 1 at bits 16/20). The +0x250 / +0x258 values are not yet read live: the core cross-checks them (map item type byte +0xA = 3 road / 4 prefab, uid +0x40, entry 0 of a prefab equal to +0x250, road +0x250 not above entry 0) and leaves the uid 0 when a check fails. Rules: +0x18 the path item, +0x20 f32 start on it, +0x28 f32 length (FLT_MAX open); vehicle_lights_modifier 0x6000 +0x38 u32 2 left / 3 right (19 of 19 equal to the map Blinker, 2026-12-01); intersection_slot 0x10000 +0x48 u32 descriptor curve of the intersection record (48 of 48 records). The lane's own rule array (+0x48) holds the vehicle's rules on it (229 of 229 items live). The distance along path item 0 (progress_offset) and the map node uids are not known on 1.62.3.3: no key, published as unknown."
+  },
+  "job_target": {
+    "economy_global_rva_hint": 51030272,
+    "economy_player_offset": 24,
+    "economy_game_time_offset": 412,
+    "player_current_job_offset": 40,
+    "job_source_company_offset": 40,
+    "job_target_company_offset": 48,
+    "job_start_time_offset": 60,
+    "job_planned_distance_offset": 64,
+    "job_company_trailer_offset": 96,
+    "job_target_placement_offsets": [104, 136, 168, 200],
+    "job_choice_flag_offset": 232,
+    "job_selected_target_offset": 236,
+    "job_source_placement_offset": 240,
+    "job_time_lower_limit_offset": 272,
+    "job_time_upper_limit_offset": 276,
+    "job_trailer_loaded_offset": 316,
+    "company_permanent_offset": 104,
+    "company_sort_name_offset": 48,
+    "actor_trailer_offset": 200,
+    "trailer_reference_offset": 44,
+    "trailer_slave_offset": 4184,
+    "trailer_chain_limit": 4,
+    "unit_class_getter_offset": 40,
+    "classes": {"economy": "economy", "player": "player", "job": "player_job", "company": "company", "trailer": "game_trailer_actor"},
+    "read_period_ms": 500,
+    "evidence": "Hints (docs/01 S4) from the static analysis of 1.62.3.3 (S23, research/job_target/README.md; job_probe.py --static-only resolved the same offsets by name from the unit descriptors' field tables on 2026-12-04, no warnings). Economy instance [exe + global]: the core resolves the global itself from two code sites as job_probe.py does (cmp qword [rip+X],0 within 32 bytes before the lea of \"Economy not present.\" 0x3FDE45; mov [rip+X],rcx right before the lea of \"game.time\" in 0x4A2E10) and uses this hint only when they do not name one value. economy +0x18 player (link), +0x19C game_time (u32 minutes); player +0x28 current_job (player_job, 0 without a job); job_info +0x28 / +0x30 source / target company (named link) -> company +0x68 permanent_data -> company_permanent +0x30 sort_name (string {vtable, char*, u32 size, u32 capacity}), +0x3C start_time (u32), +0x40 planned_distance_km (u16); player_job +0x60 company_trailer (link), +0x68 / +0x88 / +0xA8 / +0xC8 target_placement / _medium / _hard / _rigid and +0xF0 source_placement (placement_t: f32 x, y, z in the 512 m cell, i16 cell x, z, quaternion w, x, y, z; a spot the job lacks has y = 1e20, 0x787130), +0xE8 u8 (1: an easy spot and a medium or hard one, 0x5A5590), +0xEC selected_target (u32: 0xFFFFFFFF none, 0 easy, 1 medium, 2 hard, 3 rigid), +0x110 / +0x114 time_lower / upper_limit (u32), +0x13C is_trailer_loaded (u8). Job trailer: [base_ctrl (controller_pointer_rva)] + player_offset -> player actor + 0xC8 (game_trailer_actor, set by 0x5F7850 when the job is taken; before coupling: inferred); its pose by the vehicle_physics path; coupled when the truck vehicle's vehicle_drivetrain.trailer_vehicle_offset points at it; parking check point (0x5FE770, 0x776D50): the last trailer of the chain (+0x1058 slave) plus local (0, 0, [trailer + 0x2C]). Unit classes: vtable slot 5 (+0x28) is `lea rax,[descriptor]; ret`, descriptor +0 -> name slot -> C string (decoded, never called). Not yet read in game."
   }
 }

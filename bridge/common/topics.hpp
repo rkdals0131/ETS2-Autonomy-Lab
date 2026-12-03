@@ -5,7 +5,7 @@
 
 namespace bridge {
 // ets2_msgs/package.xml version whose layouts the relay serializes (checked by tests/topics_test).
-inline constexpr std::string_view msgs_version="0.8.0";
+inline constexpr std::string_view msgs_version="0.9.0";
 // state: reliable, published from the SDK-frame path. latched: transient local. depth: history
 // (0: 1 latched, 3 otherwise).
 struct Topic {std::string name,type;bool state=false,latched=false;size_t depth=0;};
@@ -31,6 +31,9 @@ inline std::vector<Topic> topics() {
         // SDK configurations, latched and published when they change: the job (B1), the truck's
         // fifth wheel, the trailers' kingpins and wheels, the shifter type (A7, A21, A26).
         {"/ets2/game/job","ets2_msgs/msg/JobInfo",true,true},
+        // The current job's parking spots and the job trailer read from the game's memory (core
+        // 0.70.0, Tier 1), latched and published when they change (docs/42 C6, P5-2).
+        {"/ets2/game/job_target","ets2_msgs/msg/JobTarget",true,true},
         {"/ets2/vehicle/configuration","ets2_msgs/msg/VehicleConfiguration",true,true},
         // Every SDK frame: each trailer's connection, pose, motion, damage and wear (A22, A23, A27).
         {"/ets2/vehicle/trailers","ets2_msgs/msg/TrailerState",true},

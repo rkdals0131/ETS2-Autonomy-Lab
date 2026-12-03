@@ -22,6 +22,8 @@
 #include <ets2_msgs/msg/trailer_state.hpp>
 #include <ets2_msgs/msg/vehicle_configuration.hpp>
 #include <ets2_msgs/msg/vehicle_status.hpp>
+#include <ets2_msgs/msg/job_target.hpp>
+#include <ets2_msgs/msg/trajectory.hpp>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -39,6 +41,9 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <cstring>
+#include <fstream>
+#include <map>
+#include "job_target.hpp" // ot/native: the core's reader and its state JSON
 
 using bridge::json;
 using bridge::V;
@@ -791,6 +796,122 @@ TEST(Messages,LidarSourcesOfOneFrameApartEndTheSession) {
     EXPECT_THROW(two_source_lidar({500,1300,{10,3,-20}},{500,1300,{10.01,3,-20}}),std::runtime_error);
     try {two_source_lidar({500,1300,{10,3,-20}},{500,1300,{10.01,3,-20}});}
     catch(const std::runtime_error& e) {EXPECT_NE(std::string(e.what()).find("not co-located"),std::string::npos)<<e.what();}
+}
+
+namespace {
+// The core's job_target JSON (ot/native/job_target.hpp) for one memory image of the core's fixture
+// (ot/test/job_target_fixture.json, the bytes job_probe.py also read).
+json core_job_target(const char* scenario,uint64_t frame,uint64_t stamp_us) {
+    struct Memory {
+        std::map<uintptr_t,std::vector<uint8_t>> regions;
+        bool read(uintptr_t a,void* out,size_t n) const {
+            auto it=regions.upper_bound(a);
+            if(it==regions.begin()) return false;
+            --it;
+            if(a<it->first || a+n>it->first+it->second.size()) return false;
+            std::memcpy(out,it->second.data()+(a-it->first),n);return true;
+        }
+    };
+    std::ifstream schema_file(ETS2_OT_SCHEMA),fixture_file(ETS2_JOB_FIXTURE);
+    const auto schema=json::parse(schema_file),fixture=json::parse(fixture_file);
+    const auto hex=[](const json& v){return static_cast<uintptr_t>(std::stoull(v.get<std::string>(),nullptr,16));};
+    Memory memory;
+    for(const auto& s:fixture.at("scenarios")) {
+        if(s.at("name")!=scenario) continue;
+        for(const auto& r:s.at("regions")) {
+            auto& bytes=memory.regions[hex(r.at("address"))];bytes.assign(r.at("size").get<size_t>(),0);
+            for(const auto& run:r.at("data")) {
+                const auto text=run.at(1).get<std::string>();const auto offset=run.at(0).get<size_t>();
+                for(size_t i=0;i<text.size()/2;++i) bytes.at(offset+i)=static_cast<uint8_t>(std::stoul(text.substr(2*i,2),nullptr,16));
+            }
+        }
+    }
+    EXPECT_FALSE(memory.regions.empty())<<scenario;
+    const auto image_base=hex(fixture.at("image").at("base"));
+    ot::job::Static scanned;scanned.economy_rva=hex(fixture.at("image").at("economy_rva"));scanned.resolved=true;
+    ot::job::ClassNames classes;
+    const auto reading=ot::job::read(memory,ot::ImageRange{image_base,image_base+hex(fixture.at("image").at("size"))},ot::job::Layout::from_schema(schema),&scanned,classes);
+    return ot::job::reading_json(reading,frame,stamp_us);
+}
+}
+
+TEST(Messages,JobTargetFromTheCoreReadingOnChange) {
+    using ets2_msgs::msg::JobTarget;
+    const auto expect_spot=[](const ets2_msgs::msg::JobSpot& spot,const json& core,const std::string& what) {
+        EXPECT_EQ(spot.valid,core.at("valid").get<bool>())<<what;
+        for(const auto& [value,key]:std::initializer_list<std::pair<double,const char*>>{{spot.x_m,"x"},{spot.y_m,"y"},{spot.z_m,"z"},{spot.yaw_rad,"yaw"}}) {
+            if(spot.valid) EXPECT_DOUBLE_EQ(value,core.at(key).get<double>())<<what<<" "<<key;
+            else EXPECT_TRUE(std::isnan(value))<<what<<" "<<key;
+        }
+    };
+    // Easy selected, the trailer coupled 0.4 m beside the easy spot.
+    const auto core=core_job_target("easy_selected",1234,us);
+    ASSERT_TRUE(core.at("available").get<bool>());ASSERT_TRUE(core.at("job").get<bool>());
+    auto state=telemetry();state["job_target"]=core;
+    bridge::JobTargetPublisher publisher;bridge::Packet packet;publisher.append(packet,state);
+    const auto m=decode<JobTarget>(packet,"/ets2/game/job_target");
+    expect_stamp(m.header.stamp,us);EXPECT_EQ(m.header.frame_id,"world");EXPECT_EQ(m.sdk_frame,1234u);
+    EXPECT_TRUE(m.available);EXPECT_EQ(m.error,"");EXPECT_TRUE(m.economy);EXPECT_EQ(m.game_time_min,core.at("game_time_min").get<int64_t>());
+    EXPECT_TRUE(m.job);EXPECT_EQ(m.source_company_id,"tradeaux");EXPECT_EQ(m.target_company_id,"kaarfor");
+    EXPECT_EQ(m.start_time_min,4860900);EXPECT_EQ(m.planned_distance_km,512);EXPECT_EQ(m.time_lower_limit_min,4861400);EXPECT_EQ(m.time_upper_limit_min,4862300);
+    EXPECT_TRUE(m.trailer_loaded);EXPECT_FALSE(m.company_trailer);
+    for(size_t i=0;i<4;++i) expect_spot(m.spots[i],core.at("spots").at(i),"spot "+std::to_string(i));
+    EXPECT_TRUE(m.spots[JobTarget::SPOT_EASY].valid);EXPECT_TRUE(m.spots[JobTarget::SPOT_MEDIUM].valid);
+    EXPECT_FALSE(m.spots[JobTarget::SPOT_HARD].valid);EXPECT_FALSE(m.spots[JobTarget::SPOT_RIGID].valid);
+    expect_spot(m.source_spot,core.at("source_spot"),"source");
+    EXPECT_EQ(m.selected_target,JobTarget::SPOT_EASY);EXPECT_EQ(m.selected_target_name,"easy");EXPECT_EQ(m.choice_flag,1);
+    const auto& t=core.at("trailer");
+    EXPECT_TRUE(m.trailer_present);EXPECT_TRUE(m.trailer_coupled);EXPECT_EQ(m.trailer_chain,1);
+    EXPECT_DOUBLE_EQ(m.trailer_x_m,t.at("x").get<double>());EXPECT_DOUBLE_EQ(m.trailer_y_m,t.at("y").get<double>());
+    EXPECT_DOUBLE_EQ(m.trailer_z_m,t.at("z").get<double>());EXPECT_DOUBLE_EQ(m.trailer_yaw_rad,t.at("yaw").get<double>());
+    EXPECT_NEAR(m.parking_reference_local_z_m,7.05,1e-4);
+    EXPECT_DOUBLE_EQ(m.parking_reference_x_m,t.at("reference").at(0).get<double>());EXPECT_DOUBLE_EQ(m.parking_reference_y_m,t.at("reference").at(1).get<double>());
+    EXPECT_DOUBLE_EQ(m.parking_reference_z_m,t.at("reference").at(2).get<double>());EXPECT_DOUBLE_EQ(m.parking_reference_yaw_rad,t.at("reference_yaw").get<double>());
+    // The fixture puts the check point 0.4 m beside the easy spot with the nose 3 degrees off.
+    const auto& easy=m.spots[JobTarget::SPOT_EASY];
+    EXPECT_NEAR(std::hypot(m.parking_reference_x_m-easy.x_m,m.parking_reference_y_m-easy.y_m),0.412,2e-3);
+    EXPECT_NEAR(std::abs(std::remainder(m.parking_reference_yaw_rad-easy.yaw_rad,2*std::numbers::pi)),3*std::numbers::pi/180,1e-3);
+    // The same content in a later frame, with another time and read count: nothing.
+    auto later=state;later["frame_id"]=1300;later["job_target"]["frame"]=1300;later["job_target"]["paused_simulation_time_us"]=us+500000;
+    later["job_target"]["reads"]=99;
+    packet={};publisher.append(packet,later);EXPECT_EQ(count_messages(packet,"/ets2/game/job_target"),0u);
+    // The trailer moved: published, with the reading's own stamp and frame.
+    auto moved=later;moved["job_target"]["trailer"]["x"]=t.at("x").get<double>()+0.5;
+    packet={};publisher.append(packet,moved);
+    const auto after=decode<JobTarget>(packet,"/ets2/game/job_target");
+    EXPECT_DOUBLE_EQ(after.trailer_x_m,t.at("x").get<double>()+0.5);EXPECT_EQ(after.sdk_frame,1300u);expect_stamp(after.header.stamp,us+500000);
+    // Before the selection, no economy (the main menu): the core's own readings.
+    const auto before=core_job_target("coupled_before_selection",1400,us);
+    auto pending=telemetry();pending["job_target"]=before;
+    packet={};publisher.append(packet,pending);
+    const auto none=decode<JobTarget>(packet,"/ets2/game/job_target");
+    EXPECT_EQ(none.selected_target,JobTarget::SELECTED_NONE);EXPECT_EQ(none.selected_target_name,"none");EXPECT_TRUE(none.trailer_coupled);
+    auto menu=telemetry();menu["job_target"]=core_job_target("no_economy",1500,us);
+    packet={};publisher.append(packet,menu);
+    const auto empty=decode<JobTarget>(packet,"/ets2/game/job_target");
+    EXPECT_TRUE(empty.available);EXPECT_FALSE(empty.economy);EXPECT_FALSE(empty.job);EXPECT_EQ(empty.game_time_min,-1);EXPECT_EQ(empty.start_time_min,-1);
+    EXPECT_FALSE(empty.trailer_present);EXPECT_EQ(empty.trailer_chain,0);EXPECT_TRUE(std::isnan(empty.trailer_x_m));
+    EXPECT_TRUE(std::isnan(empty.parking_reference_local_z_m));EXPECT_EQ(empty.selected_target,JobTarget::SELECTED_NONE);
+    for(const auto& s:empty.spots) EXPECT_FALSE(s.valid);
+    // A double trailer: the check point is the rear trailer's.
+    auto double_trailer=telemetry();double_trailer["job_target"]=core_job_target("double_medium_selected",1600,us);
+    packet={};publisher.append(packet,double_trailer);
+    const auto rear=decode<JobTarget>(packet,"/ets2/game/job_target");
+    EXPECT_EQ(rear.trailer_chain,2);EXPECT_NEAR(rear.parking_reference_local_z_m,6.2,1e-4);EXPECT_EQ(rear.selected_target_name,"medium");
+    // A state without job_target (Tier 0, a core before 0.70.0): one message saying so, then nothing.
+    packet={};publisher.append(packet,telemetry());
+    const auto old=decode<JobTarget>(packet,"/ets2/game/job_target");
+    EXPECT_FALSE(old.available);EXPECT_NE(old.error.find("core before 0.70.0"),std::string::npos);EXPECT_EQ(old.header.frame_id,"world");
+    EXPECT_EQ(old.sdk_frame,1234u);expect_stamp(old.header.stamp,us);EXPECT_FALSE(old.job);EXPECT_FALSE(old.trailer_present);
+    for(const auto& s:old.spots) {EXPECT_FALSE(s.valid);EXPECT_TRUE(std::isnan(s.x_m));}
+    packet={};publisher.append(packet,telemetry());EXPECT_EQ(count_messages(packet,"/ets2/game/job_target"),0u);
+    const auto status=publisher.status();
+    EXPECT_EQ(status.at("published"),6);EXPECT_EQ(status.at("available"),false);
+    // The trajectory contract's constants (docs/42 C5; no publisher yet).
+    static_assert(ets2_msgs::msg::Trajectory::SOURCE_YARD_PARK==1 && ets2_msgs::msg::Trajectory::SOURCE_YARD_COUPLE==2 &&
+                  ets2_msgs::msg::Trajectory::SOURCE_LEARNED==3 && ets2_msgs::msg::Trajectory::SOURCE_RULE==4);
+    static_assert(ets2_msgs::msg::Trajectory::GOAL_NONE==0 && ets2_msgs::msg::Trajectory::GOAL_TRAILER_SPOT==1 && ets2_msgs::msg::Trajectory::GOAL_KINGPIN==2);
+    static_assert(JobTarget::SELECTED_NONE==0xFFFFFFFFu && JobTarget::SPOT_RIGID==3);
 }
 
 int main(int argc,char** argv) {

@@ -1,5 +1,6 @@
 #include "ros_cdr.hpp"
 #include "telemetry.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -322,6 +323,67 @@ json ConfigPublisher::status() const {
     return {{"fetches",fetches_},{"failures",failures_},{"last_error",error_},{"job_published",job_published_},
         {"configuration_published",configuration_published_},{"truck_generation",seen_?json(seen_->first):json(nullptr)},
         {"configs_revision",seen_?json(seen_->second):json(nullptr)}};
+}
+void JobTargetPublisher::append(Packet& packet,const json& state) {
+    const auto found=state.find("job_target");
+    json target=found!=state.end() && found->is_object()?*found:
+        json{{"available",false},{"error","no job_target in the state (core before 0.70.0, or Tier 0)"}};
+    json content=target;
+    for(const auto* key:{"frame","paused_simulation_time_us","reads"}) content.erase(key);
+    if(content==content_) return;
+    content_=content;++published_;
+    const auto stamp=target.find("paused_simulation_time_us"),frame=target.find("frame");
+    const auto us=stamp!=target.end() && whole_number(*stamp)?stamp->get<uint64_t>():state.value("paused_simulation_time_us",uint64_t{0});
+    const auto sdk_frame=frame!=target.end() && whole_number(*frame)?frame->get<uint64_t>():state.value("frame_id",uint64_t{0});
+    const auto whole=[](const json& map,const char* key)->int64_t {
+        const auto f=map.find(key);return f!=map.end() && f->is_number_integer() && f->get<int64_t>()>=0?f->get<int64_t>():-1;
+    };
+    const auto object=[](const json& map,const char* key)->const json& {
+        static const json empty=json::object();
+        const auto f=map.find(key);return f!=map.end() && f->is_object()?*f:empty;
+    };
+    // JobSpot: valid, x, y, z, yaw (NaN where the core wrote null or the spot is not valid).
+    const auto spot=[&](Cdr& c,const json& s) {
+        const bool valid=truth(s,"valid");
+        c<<valid;
+        for(const auto* key:{"x","y","z","yaw"}) c<<(valid?number(s,key):kNan);
+    };
+    const auto error=text(target,"error");
+    const auto selected=target.find("selected_target");
+    const uint32_t selected_target=selected!=target.end() && selected->is_number_unsigned() && selected->get<uint64_t>()<=0xFFFFFFFFull?
+        selected->get<uint32_t>():0xFFFFFFFFu;
+    const auto name=text(target,"selected_target_name");
+    const auto flag=target.find("choice_flag");
+    const auto choice=static_cast<uint8_t>(flag!=target.end() && flag->is_number_unsigned()?std::min<uint64_t>(flag->get<uint64_t>(),255):0);
+    const auto& trailer=object(target,"trailer");
+    const bool present=truth(trailer,"present");
+    const auto chain_value=trailer.find("chain");
+    const auto chain=static_cast<uint8_t>(present && chain_value!=trailer.end() && chain_value->is_number_unsigned()?
+        std::min<uint64_t>(chain_value->get<uint64_t>(),255):0);
+    const auto reference=trailer.find("reference");
+    const bool reference_known=present && reference!=trailer.end() && reference->is_array() && reference->size()==3 &&
+        std::all_of(reference->begin(),reference->end(),[](const json& v){return v.is_number();});
+    const auto spots=target.find("spots");
+    append_cdr(packet,"/ets2/game/job_target",1024+error.size()+name.size()+text(target,"source_company").size()+text(target,"target_company").size(),[&](Cdr& c){
+        header(c,us,"world");
+        c<<sdk_frame<<truth(target,"available")<<error<<truth(target,"economy")<<whole(target,"game_time_min")<<truth(target,"job");
+        c<<text(target,"source_company")<<text(target,"target_company");
+        for(const auto* key:{"start_time_min","planned_distance_km","time_lower_limit_min","time_upper_limit_min"}) c<<whole(target,key);
+        c<<truth(target,"trailer_loaded")<<truth(target,"company_trailer");
+        for(size_t i=0;i<4;++i) spot(c,spots!=target.end() && spots->is_array() && i<spots->size() && spots->at(i).is_object()?spots->at(i):json::object());
+        spot(c,object(target,"source_spot"));
+        c<<selected_target<<(name.empty()?std::string("none"):name)<<choice;
+        c<<present<<(present && truth(trailer,"coupled"))<<chain;
+        for(const auto* key:{"x","y","z","yaw"}) c<<(present?number(trailer,key):kNan);
+        c<<(present?number(trailer,"reference_local_z_m"):kNan);
+        for(size_t i=0;i<3;++i) c<<(reference_known?reference->at(i).get<double>():kNan);
+        c<<(reference_known?number(trailer,"reference_yaw"):kNan);
+    });
+}
+json JobTargetPublisher::status() const {
+    const auto known=content_.is_object();
+    return {{"published",published_},{"available",known && truth(content_,"available")},{"error",known?text(content_,"error"):std::string{}},
+        {"job",known && truth(content_,"job")},{"selected_target_name",known?text(content_,"selected_target_name"):std::string{}}};
 }
 void StatusPublisher::append(Packet& packet,const json& state,uint64_t now_ms) {
     const auto found=state.find("sdk");

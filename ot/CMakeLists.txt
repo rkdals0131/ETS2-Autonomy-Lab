@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ot_core VERSION 0.69.0 LANGUAGES C CXX)
+project(ot_core VERSION 0.70.0 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "ot_core requires MSVC x64 on Windows")
 endif()
@@ -169,3 +169,10 @@ target_compile_options(ot_sensor_rest_test PRIVATE /W4 /EHsc /utf-8 /permissive-
 add_executable(ot_proxy_gate_test EXCLUDE_FROM_ALL native/proxy_gate_test.cpp native/proxy_gate.cpp)
 target_compile_definitions(ot_proxy_gate_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(ot_proxy_gate_test PRIVATE /W4 /EHsc /utf-8 /permissive-)
+# Job target reader (0.70.0) on the fixture's memory images, against job_probe.py's readings of the
+# same bytes, and the economy global's code sites in the pinned executable:
+#   ot_job_target_test schema/1.62.3.3/fields.json test/job_target_fixture.json <ETS2_EXE>
+add_executable(ot_job_target_test EXCLUDE_FROM_ALL native/job_target_test.cpp)
+target_include_directories(ot_job_target_test PRIVATE vendor)
+target_compile_definitions(ot_job_target_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(ot_job_target_test PRIVATE /W4 /EHsc /utf-8 /permissive-)

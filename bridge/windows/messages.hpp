@@ -73,6 +73,19 @@ private:
     std::string error_;
     json job_=nullptr,configuration_=nullptr; // the content last published
 };
+// /ets2/game/job_target (JobTarget): the state's job_target (core 0.70.0 at Tier 1: the current job's
+// parking spots and the job trailer read from the game's memory), latched, published when its content
+// changes (the reading's frame, time and read count aside). A state without one (a core before 0.70.0,
+// Tier 0) publishes one message with available false that says so. One state worker calls append.
+class JobTargetPublisher {
+public:
+    void append(Packet& packet,const json& state);
+    // published, and available, error and selected target of the content last published.
+    json status() const;
+private:
+    json content_=nullptr; // the content last published
+    uint64_t published_=0;
+};
 // /ets2/vehicle/status (VehicleStatus): every kPeriodMs of wall time, and at once when a flag or a
 // lamp changes. One state worker calls append.
 class StatusPublisher {

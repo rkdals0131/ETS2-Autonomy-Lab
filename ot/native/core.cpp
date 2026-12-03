@@ -7,6 +7,7 @@
 #include "thread_sampler.hpp"
 #include "module_api.hpp"
 #include "game_events.hpp"
+#include "job_target.hpp"
 #include <scssdk_telemetry.h>
 #include <array>
 #include <chrono>
@@ -75,6 +76,23 @@ static void configure_drive(const json& settings) {
     input_host->configure(input_host->context,settings.value("allow_drive",false) && settings.value("singleplayer_research",false),path.c_str());
 }
 class Runtime;
+// Memory the job target reads (job_target.hpp). Frame-end and pipe reads: guarded copies, as the
+// traffic reads. The executable scan: only committed, readable pages that are not guard pages.
+struct JobMemory {
+    bool read(uintptr_t address,void* data,size_t size) const {return copy_memory(address,data,size);}
+};
+struct ImageMemory {
+    bool read(uintptr_t address,void* data,size_t size) const {
+        for(uintptr_t at=address;at<address+size;) {
+            MEMORY_BASIC_INFORMATION page{};
+            if(!VirtualQuery(reinterpret_cast<const void*>(at),&page,sizeof page) || page.State!=MEM_COMMIT ||
+               (page.Protect&(PAGE_GUARD|PAGE_NOACCESS)) ||
+               !(page.Protect&(PAGE_READONLY|PAGE_READWRITE|PAGE_WRITECOPY|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY))) return false;
+            at=reinterpret_cast<uintptr_t>(page.BaseAddress)+page.RegionSize;
+        }
+        return copy_memory(address,data,size);
+    }
+};
 // Schema field type -> SDK value type for channel registration.
 static scs_value_type_t sdk_value_type(const std::string& type) {
     if(type=="dplacement") return SCS_VALUE_TYPE_dplacement;
@@ -149,10 +167,26 @@ public:
     CallbackTiming channel_timing_,frame_start_timing_,frame_end_timing_,other_event_timing_,publish_timing_;
     // The AI intent walk inside the frame-end traffic capture (0.69.0, game main thread).
     CallbackTiming intent_timing_;
+    // The job target reading at the frame end (0.70.0, every read_period_ms at Tier 1).
+    CallbackTiming job_target_timing_;
+    std::atomic<uint32_t> job_target_reads_{0};
     std::atomic<DWORD> main_thread_{0}; // The game thread that runs SDK frames, render and present.
 private:
     json engine_snapshot(TrafficCapture* traffic,SemaphoreCapture* semaphores);
     json snapshot() const;
+    // Job target (0.70.0, P5-2; job_target.hpp): the economy global from the executable's code, found
+    // once on its own thread from the first Tier 1 frame end (or a pipe job_target read), then a
+    // reading every read_period_ms at the SDK frame end with Tier 1, also while paused (game thread).
+    // The last reading goes into every Tier 1 state as "job_target".
+    std::shared_ptr<const json> job_target_frame();
+    bool start_job_scan(bool wait);
+    job::Layout job_layout_;
+    std::atomic<std::shared_ptr<const job::Static>> job_static_;
+    std::atomic<bool> job_scan_started_{false};
+    std::thread job_scan_;
+    job::ClassNames job_classes_;              // game thread
+    std::shared_ptr<const json> job_latest_;   // game thread
+    uint64_t job_next_=0;                      // game thread, QPC ticks
     // docs/28 §11.20: the SDK frame end runs on the game's main thread, so the
     // traffic JSON, the ring text and freeing the last state happen here.
     struct Published {
@@ -235,6 +269,8 @@ void Runtime::initialize() {
     read_accepted_patches(config_);
     render_probe_=std::make_unique<RenderProbe>();
     world_=std::make_unique<WorldReader>(schema_);
+    job_layout_=job::Layout::from_schema(schema_);
+    if(!job_layout_.usable) log("Job target off: "+job_layout_.error);
     if(!world_->traffic.actors) log("AI trailers and names off: "+world_->traffic.actors_error);
     if(!world_->semaphores.usable) log("Semaphores off: "+world_->semaphores.error);
     if(!world_->intent.usable) log("AI intent off: "+world_->intent.error);
@@ -301,6 +337,8 @@ bool Runtime::shutdown() noexcept {
     if(input_host) input_host->release(input_host->context,OtDriveReason::unloaded);
     sampler_.stop();
     tier_=0;
+    // The executable scan reads only the image; it ends on its own (well under a second).
+    if(job_scan_.joinable()) job_scan_.join();
     for(auto event:events_) api_.unregister_from_event(event);
     events_.clear();
     for(auto& channel:channels_) {
@@ -447,7 +485,9 @@ void Runtime::event(scs_event_t event,const void* data) {
             if(observe_semaphores_) item.semaphores=std::make_unique<SemaphoreCapture>();
             state["engine"]=engine_snapshot(item.traffic.get(),item.semaphores.get());
         }
-        if(tier_==0) state.erase("engine");
+        // The job's spots and trailer (0.70.0): with Tier 1, also while paused (the spot is chosen in a menu).
+        if(tier_>=1) if(const auto target=job_target_frame()) state["job_target"]=*target;
+        if(tier_==0) {state.erase("engine");state.erase("job_target");}
         // The render probe needs this state before the frame's passes compile
         // (sensor metadata: timing, SDK values, ego pose); traffic is not part of it.
         item.state=std::make_shared<const json>(std::move(state));
@@ -598,8 +638,52 @@ json Runtime::snapshot() const {
     auto state=latest_.load();
     if(!state) return {{"available",false},{"reason","no_sdk_frame_yet"}};
     json copy=*state;
-    if(tier_==0) copy.erase("engine");
+    if(tier_==0) {copy.erase("engine");copy.erase("job_target");}
     return copy;
+}
+// Starts the executable scan once (at most one runs); wait: run it on this thread instead (the pipe).
+bool Runtime::start_job_scan(bool wait) {
+    if(!job_layout_.usable || job_scan_started_.exchange(true)) return false;
+    const auto base=world_->image.begin;const auto hint=job_layout_.economy_hint;
+    auto scan=[this,base,hint]() noexcept {
+        try {
+            const auto start=qpc_now();
+            auto result=std::make_shared<const job::Static>(job::resolve_static(ImageMemory{},base,hint));
+            std::string notes;
+            for(const auto& n:result->notes) notes+="; "+n;
+            char text[96];std::snprintf(text,sizeof text,"Job target: economy global 0x%llx (%s), %.0f ms",
+                static_cast<unsigned long long>(result->economy_rva),result->resolved?"code sites agree":"hint",
+                double(qpc_now()-start)*1000.0/double(qpc_frequency()));
+            log(text+notes);
+            job_static_.store(std::move(result));
+        } catch(const std::exception& e) {log(std::string("Job target scan failed: ")+e.what());}
+        catch(...) {log("Job target scan failed");}
+    };
+    if(wait) scan();
+    else try {job_scan_=std::thread(scan);} catch(const std::exception& e) {log(std::string("Job target scan not started: ")+e.what());}
+    return true;
+}
+// Game thread (SDK frame end, Tier 1): the last reading, renewed every read_period_ms.
+std::shared_ptr<const json> Runtime::job_target_frame() {
+    if(!job_layout_.usable) {
+        if(!job_latest_) job_latest_=std::make_shared<const json>(json{{"available",false},{"error",job_layout_.error}});
+        return job_latest_;
+    }
+    start_job_scan(false);
+    const auto now=qpc_now();
+    if(job_latest_ && now<job_next_) return job_latest_;
+    job_next_=now+qpc_frequency()*job_layout_.period_ms/1000;
+    // Never a panic for this optional reading: a failure is the reading's error.
+    try {
+        const auto scanned=job_static_.load();
+        const auto reading=job::read(JobMemory{},world_->image,job_layout_,scanned.get(),job_classes_);
+        job_target_reads_.store(reading.reads,std::memory_order_relaxed);
+        job_latest_=std::make_shared<const json>(job::reading_json(reading,frame_,clock_.paused_simulation_time));
+    } catch(const std::exception& e) {
+        job_latest_=std::make_shared<const json>(json{{"available",false},{"frame",frame_},{"error",std::string("job target read failed: ")+e.what()}});
+    }
+    job_target_timing_.add(qpc_now()-now);
+    return job_latest_;
 }
 json Runtime::command(const json& request) {
     const auto cmd=request.at("cmd").get<std::string>();
@@ -716,7 +800,7 @@ json Runtime::command(const json& request) {
     if(cmd=="version") return {{"plugin_version",OT_VERSION},{"schema_game_version",schema_.at("game_version")},
         {"sdk_game_version",api_.common.game_version},{"expected_exe_sha256",OT_GAME_SHA256},
         {"observed_exe_sha256",executable_hash_},{"internal_access_allowed",gate_ok_ && allow_tier1_},
-        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","drive_activate","drive_controls","configs_revision","trailers_1_to_9","wear_lights_job_damage","game_events","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2","traffic_intent"}},
+        {"gate_error",gate_error_},{"tier",tier_.load()},{"capabilities",{"sdk","truck_config","configs","pipe","state_ring","mirror_read","vehicle_physics_read","drivetrain_read","render_probe","frames","stream","manual_dump","panic","drive","drive_auxiliary_brakes","drive_turn_signals","drive_activate","drive_controls","configs_revision","trailers_1_to_9","wear_lights_job_damage","game_events","parallel_passes","overlay","proxy_sensor_coexistence","traffic_trailers","semaphores","state_abi_2","traffic_intent","job_target"}},
         // What the resident loader provides (game events, activate); unavailable ones say why.
         {"loader",loader_status()},
         {"game_events",{{"available",game_events_.available()},{"reason",game_events_.reason()}}},
@@ -744,6 +828,27 @@ json Runtime::command(const json& request) {
     }
     if(cmd=="reload_permissions") return reload_permissions();
     if(cmd=="hooks") return render_probe_->status();
+    if(cmd=="job_target") {
+        // Read-only: the executable scan's result, the last frame-end reading (Tier 1) and, unless
+        // fresh is false, a guarded read now from this pipe thread (as traffic: the version gate and
+        // allow_tier1, no lease). Without a finished scan this command runs it here first.
+        json result={{"layout_usable",job_layout_.usable},{"layout_error",job_layout_.error},{"read_period_ms",job_layout_.period_ms},
+            {"scan_started",job_scan_started_.load()},{"static",nullptr},{"latest",nullptr},{"fresh",nullptr},{"fresh_error",""}};
+        const auto latest=latest_.load();
+        if(latest && tier_>=1 && latest->contains("job_target")) result["latest"]=latest->at("job_target");
+        if(request.value("fresh",true)) {
+            if(!gate_ok_ || !allow_tier1_) result["fresh_error"]="job target reads require the version gate and allow_tier1";
+            else {
+                start_job_scan(true);
+                const auto scanned=job_static_.load();
+                if(!scanned) result["fresh_error"]="executable scan still running";
+                job::ClassNames classes;
+                result["fresh"]=job::reading_json(job::read(JobMemory{},world_->image,job_layout_,scanned.get(),classes),0,0);
+            }
+        }
+        if(const auto scanned=job_static_.load()) result["static"]=scanned->to_json();
+        return result;
+    }
     if(cmd=="traffic") {
         // Read-only count for performance runs (scene load changes with traffic).
         // Guarded reads from this pipe thread; needs the pinned executable.
@@ -778,7 +883,8 @@ json Runtime::command(const json& request) {
         {"frame_start",frame_start_timing_.snapshot()},{"frame_end",frame_end_timing_.snapshot()},{"other_events",other_event_timing_.snapshot()},
         {"publish",publish_timing_.snapshot()},{"publish_dropped",publish_dropped_.load()},
         {"semaphore_reads_last_frame",semaphore_reads_.load()},{"intent",intent_timing_.snapshot()},
-        {"intent_reads_last_frame",intent_reads_.load()},{"intent_vehicles_last_frame",intent_vehicles_.load()}};
+        {"intent_reads_last_frame",intent_reads_.load()},{"intent_vehicles_last_frame",intent_vehicles_.load()},
+        {"job_target",job_target_timing_.snapshot()},{"job_target_reads_last",job_target_reads_.load()}};
     if(cmd=="frames") return render_probe_->frames(request.value("after_id",uint64_t(0)));
     if(cmd=="camera_rig") {
         std::lock_guard lock(control_);
