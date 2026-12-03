@@ -63,7 +63,7 @@ ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options)
     SetHandleInformation(process_->out_read,HANDLE_FLAG_INHERIT,0);
     process_->log=CreateFileW(widen(options.log_file.empty()?options.out_file+".provider.log":options.log_file).c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     std::wstring command=quote(options.dotnet)+L" "+quote(options.dll)+L" --game "+quote(options.game)+L" --follow --snapshot - --out "+quote(options.out_file)+
-                         L" --distance-m "+widen(std::to_string(int(options.distance_m)))+L" --scene-radius-m 0";
+                         L" --distance-m "+widen(std::to_string(int(options.distance_m)))+L" --scene-radius-m "+widen(std::to_string(int(options.scene_radius_m)));
     if(!options.route_file.empty()) command+=L" --route "+quote(options.route_file);
     STARTUPINFOW si{};si.cb=sizeof si;si.dwFlags=STARTF_USESTDHANDLES;
     si.hStdInput=in_read;si.hStdOutput=out_write;si.hStdError=process_->log!=INVALID_HANDLE_VALUE?process_->log:GetStdHandle(STD_ERROR_HANDLE);

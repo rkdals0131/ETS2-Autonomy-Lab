@@ -169,15 +169,19 @@ C1 차로 그래프(provider --export-lane-graph) ─┐
 자차 위치 0.5 s마다 ──▶ provider --follow --snapshot - ──▶ 차로 파일(.left/.right, 모든 event)
       ▲                                                       │ 1초마다(planner_node와 같은 읽기)
       │                                     planning::Context + config/behavior.xml (10 Hz)
-      │                                                       │ 정지 지점, 깜빡이
-      └── 운동학 트럭·트레일러 ◀── drive_speed 종방향 사슬(50 Hz): 제한속도, 곡선 속도, 교차로 상한,
+      │                                                       │ 정지 지점, 깜빡이 요청
+      │                               drive_speed 횡방향 사슬(50 Hz, S36): 쓰는 차로(0.25 s마다 세 파일),
+      │                               깜빡이 레버 누름, 깜빡이 차선 변경, 교차로 회전, LCC 상태·합류,
+      │                               생성된 LCC MPC, VirtualEps ─▶ 상대 조향 입력
+      │                                                       │
+      └── 측정 플랜트(조향 1차 + 굴절차) ◀── drive_speed 종방향 사슬(50 Hz): 제한속도, 곡선 속도, 교차로 상한,
                                    차로 끝·정지 지점 가상 앞차, 제한속도 예고, 앞차 선택, 생성된 ACC MPC
 ```
 
 - **자차의 차로 파일은 provider가 씁니다.** 게임과 같은 코드(`map_lane_provider`의 follow)가 자차 위치로 차로 파일을 만들고, planner는 그 파일을 `planner_node.cpp`와 같은 방식으로 읽습니다(신호·차단기·교차로·충돌 지점·제한속도·정지/양보 표지판 event 전부). `apps/replay`와 같은 stdin snapshot 방식이고, 시뮬레이터가 답을 받을 때까지 기다리므로 실시간보다 빨리 돌아도 결과가 같습니다. C1 그래프와 차로 파일은 같은 provider 규칙으로 만든 것이라 선이 cm 단위로 같습니다(docs/37).
-- **planner**: 저장소의 행동 트리를 그대로 돌립니다. 런처의 "교통 규칙" 스위치처럼 정지 종류 전부(신호, 차단기, 목적지, 교차로 양보, 정지 표지판), 교차로 회전 깜빡이, 양보의 교차로 속도 상한을 켭니다. 추월은 `confirm`(제안만)입니다. 이번 판에는 차선 변경 실행기가 없기 때문입니다.
+- **planner**: 저장소의 행동 트리를 그대로 돌립니다. 런처의 "교통 규칙" 스위치처럼 정지 종류 전부(신호, 차단기, 목적지, 교차로 양보, 정지 표지판), 교차로 회전 깜빡이, 양보의 교차로 속도 상한을 켭니다. 추월은 런처 기본값처럼 `confirm`(제안만)이고, `--overtake auto`이면 추월과 오른쪽 차로 복귀를 스스로 합니다(S36부터 차선 변경을 실행함).
 - **자차 종방향**: `gt_drive_node.cpp`의 순서 그대로입니다. 플랜트는 합성 시뮬레이터와 같은 0.4 s 지연 질점이고, 2 m/s 아래와 HOLD에서는 `longitudinal_test.cpp`의 저속 모형(페달 출력, 기어 크리프)을 씁니다. 기어와 엔진 회전수는 속도로 정합니다(약 2.2 m/s마다 한 단).
-- **자차 횡방향**: 운동학입니다. 구동축이 따라가는 차로 위(`LanePath::local`)를 정확히 따라가고, 트레일러는 `sim.cpp`의 연결각 모형입니다. LCC MPC와 크게 돌기(`junction_paths`)는 없습니다.
+- **자차 횡방향**(S36, `--lateral drive`가 기본): 아래 "횡방향 사슬과 표본 v2"를 봅니다. `gt_drive_node.cpp`의 횡방향 사슬을 같은 순서로 돌려 측정 플랜트(조향 1차, 굴절차 운동학)를 몹니다. S36 전 모형(구동축이 따라가는 차로 위 `LanePath::local`을 정확히 따라가고 트레일러는 `sim.cpp`의 연결각 모형)은 `--lateral snap`으로 남겼습니다.
 - **AI 교통**: 차로 끝마다 다음 차로를 고르고(직진 3배 가중), IDM으로 앞차를 따릅니다. 교차로 진입선 앞에서 신호(적색·적색 뒤 황색은 섬, 황색은 3 m/s² 안에 설 수 있으면 섬)와 우선권을 봅니다. 우선권은 서술자의 `PriorityModifier`(planner의 충돌 event와 같은 값)이고, 우리 차로의 충돌 지점마다 우선권이 높은(같으면 먼저 오는) 흐름의 차(AI와 자차)를 그 구역에 들어가고 나오는 시각으로 계산해 앞뒤 1.5 s 안에 겹치면 기다립니다. 우선권이 낮은 흐름이라도 이미 교차로 안에 있거나 설 수 없을 만큼 빠른 차(2.5 m/s² 초과)에게는 양보합니다. 25 s 넘게 기다리면 갑니다. 경로 앞 30 m 안에서 방향이 45° 안인 상자(다른 차로의 차, 자차의 트레일러)도 앞차로 봅니다. 그래프의 `entries`에서 생기고(포아송, 경로 차로 시간당 420대, 곁가지 180대, 앞이 비었을 때만) 끝 차로에서 사라집니다. 승용차(3.9–4.9 m), 승합차(15%), 버스·단차 트럭(5%, 10–12 m)이고, 희망 속도는 50 km/h × 0.9–1.1입니다(C1에 제한속도가 없음).
 - **충돌 지점**: 덤프의 교차 레코드(교차·합쳐짐·같은 흐름 교차)를 C1 차로에 투영하고, 레코드가 없는 차로 쌍은 기하(선이 교차, 끝점 공유)로 더합니다. 덤프가 없으면 기하만 쓰고 우선권은 회전으로 추정합니다(직진 12, 우회전 11, 좌회전 10; 곁가지는 6, 5, 4).
 - **신호**: 게임처럼 신호마다 녹색·황색·적색·적색 뒤 황색 길이, 주기, 시작 차이가 있고 위치는 `(공통 시각 + 시작 차이) mod 주기`입니다([docs/34](../../docs/34_game_traffic_state.md)). 기록에서 본 신호는 그 시간표(`city_signal_plans.py`), 나머지는 기록에서 가장 흔한 쌍(Minor 16/3/32/1 s, Major 24/3/24/1 s, 주기 52 s, Major 시작 차이 30 s)입니다. 교차로마다 공통 시각의 원점을 시드로 뽑습니다. planner에는 그래프의 모든 신호가 SemaphoreState 항목으로 갑니다.
@@ -189,9 +193,9 @@ provider는 `apps/replay/out/provider`의 빌드(main)를 `apps/sim/out/provider
 
 ```powershell
 # 빌드와 시험(자기 빌드 폴더)
-pixi run cmake -S apps/sim -B apps/sim/build-p33 -G Ninja -DCMAKE_BUILD_TYPE=Release
-pixi run cmake --build apps/sim/build-p33
-pixi run ctest --test-dir apps/sim/build-p33          # 기존 18개 + City 8개
+pixi run cmake -S apps/sim -B apps/sim/build-s36 -G Ninja -DCMAKE_BUILD_TYPE=Release
+pixi run cmake --build apps/sim/build-s36 -j 2
+pixi run ctest --test-dir apps/sim/build-s36          # 기존 18개 + City 16개
 
 # 지도 구역 하나: C1 그래프(약 10 s)와 그 교차로 prefab 덤프(약 2분, 한 번만)
 $G = 'D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2'
@@ -202,7 +206,7 @@ research/tools/dotnet10/dotnet.exe apps/sim/out/provider/map_lane_provider.dll -
 apps/learn/.venv/Scripts/python apps/sim/python/city_signal_plans.py bridge/recordings/20261201-010731-6e11b4e7/bag apps/sim/out/maps/drive1.signals.json
 
 # 에피소드 하나와 그림
-pixi run apps/sim/build-p33/sim_city.exe --graph apps/sim/out/maps/de-city-2500.json --junctions apps/sim/out/maps/de-city-2500.junctions.json --signals apps/sim/out/maps/drive1.signals.json --provider apps/sim/out/provider/map_lane_provider.dll --game $G --out apps/sim/out/de-city-seed1 --seed 1
+pixi run apps/sim/build-s36/sim_city.exe --graph apps/sim/out/maps/de-city-2500.json --junctions apps/sim/out/maps/de-city-2500.junctions.json --signals apps/sim/out/maps/drive1.signals.json --provider apps/sim/out/provider/map_lane_provider.dll --game $G --out apps/sim/out/de-city-seed1 --seed 1
 apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-city-seed1 --graph apps/sim/out/maps/de-city-2500.json
 ```
 
@@ -219,15 +223,22 @@ apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-c
 | `--virtual-lead-range` | 0 | 0보다 크면 차로 끝·정지 지점 가상 앞차를 이 거리 안에서만 더 줌(P3-3a의 우회). 0이면 `drive_speed`의 규칙(`control/acc_leads.hpp`)만 씀 |
 | `--no-taps` | 켜짐 | HOLD에서 운전자의 가속 페달 누름 흉내를 끔 |
 | `--no-samples`, `--log-radius` | 켜짐, 160 m | 학습 표본, 기록에 넣는 AI 범위 |
+| `--lateral` | `drive` | 자차 횡방향: `drive`(S36, `drive_speed`의 횡방향 사슬과 측정 플랜트), `snap`(S36 전: 차로 위에 고정) |
+| `--junction-paths` | 꺼짐 | `drive_speed`의 크게 돌기(`junction_paths`, 런처의 시험 스위치). 켜면 provider가 장면 파일(반경 180 m)도 씀 |
+| `--overtake` | `confirm` | planner의 `overtake_policy`. `auto`면 추월과 오른쪽 차로 복귀를 실행함(`drive`만) |
+| `--lane-departure-s` | 1 | 움직이는데 LCC가 이만큼 조향하지 않으면 끝냄(`lane_departure`) |
+| `--sample-every`, `--future-step`, `--future-s`, `--past-step`, `--past-s` | 0.5, 0.1, 8, 0.5, 1 s | 표본 간격, 앞 궤적 간격과 길이, 물체 과거 간격과 길이(C7 v2) |
+| `--map-name`, `--commit` | 그래프 파일 이름, `git rev-parse HEAD` | `samples.meta.json`의 `map`, `commit` |
 
 ## 출력
 
 | 파일 | 내용 |
 |---|---|
-| `metrics.json` | 끝난 이유(`arrived`, `collision`, `passed_destination`, `left_strip`, `stuck`: 운전자 누름 5번에도 출발하지 못함, `lane_end`, `timeout`), 걸린 시간, 진행 거리, 평균·최고 속도, 충돌, 적색 통과(앞범퍼가 적색 신호의 정지선을 넘음), 정지 목록(시각, 위치, 길이, 이유: 신호·교차로 양보·정지 표지판·목적지·차단기·앞차·차로 끝), ACC 비상 제동 진입, 운전자 누름(`driver_taps`), `drive_speed`가 스스로 준 재출발 입력(`stack_resumes`, `acc_leads.hpp`의 `HoldRelease`), 막혔을 출발(`launch_blocks`), AI 수·강제 진입·AI끼리 겹침, 단계별 비용, 실시간 대비 속도 |
-| `episode.jsonl` | 0.2 s마다 자차(위치, 방향, 속도, 가속도, 연결각), planner 정지(이유, 거리), ACC 앞차와 모드, AI 상자(차로, 대기 이유), 신호 상태 |
-| `decisions.jsonl` | planner 판단 문구가 바뀔 때, 정지가 끝날 때, 적색 통과, `drive_speed`의 재출발 입력(`acc resume`, 이유), 운전자 누름(`driver tap`) |
-| `samples.jsonl` | 학습 표본(1 s마다): 자차 좌표계(구동축 원점, x 앞, y 왼쪽)의 장면(자차 속도·가속도·설정 속도·제한속도, 앞 120 m 경로 선, 80 m 안 상자, 정지 이유·거리, 앞 신호 거리·상태·남은 시간, 판단 문구)과 자차가 실제로 달린 앞 8초 궤적(0.5 s마다 x, y, 방향, 속도) |
+| `metrics.json` | 끝난 이유(`arrived`, `collision`, `passed_destination`, `left_strip`, `stuck`: 운전자 누름 5번에도 출발하지 못함, `lane_end`, `lane_departure`: 움직이는데 LCC가 1 s 넘게 조향하지 않음, `timeout`), 걸린 시간, 진행 거리, 평균·최고 속도, 충돌, 적색 통과(앞범퍼가 적색 신호의 정지선을 넘음), 정지 목록(시각, 위치, 길이, 이유: 신호·교차로 양보·정지 표지판·목적지·차단기·앞차·차로 끝), ACC 비상 제동 진입, 운전자 누름(`driver_taps`), `drive_speed`가 스스로 준 재출발 입력(`stack_resumes`, `acc_leads.hpp`의 `HoldRelease`), 막혔을 출발(`launch_blocks`), AI 수·강제 진입·AI끼리 겹침, 단계별 비용(`lateral`, 그 가운데 `lcc_mpc`, `junction_turns`), 실시간 대비 속도, 횡방향 지표(`lateral`: 아래 "횡방향 사슬과 표본 v2"), 쓴 표본 수 |
+| `episode.jsonl` | 0.2 s마다 자차(위치, 방향, 속도, 가속도, 연결각), planner 정지(이유, 거리), 깜빡이 레버, `lat`(`drive`: 적용 조향, 쓰는 차로에서의 횡 위치, 그 자리의 합류 경로 횡 위치, LCC 상태 0 꺼짐·1 조향·3 찾는 중, 차로 파일 0 따르는 파일·−1/1 옆, 진행 중 차선 변경, LCC MPC 상태), ACC 앞차와 모드, AI 상자(차로, 대기 이유), 신호 상태 |
+| `decisions.jsonl` | planner 판단 문구가 바뀔 때, 정지가 끝날 때, 적색 통과, `drive_speed`의 재출발 입력(`acc resume`, 이유), 운전자 누름(`driver tap`), LCC 상태 바뀜(`lcc`), 차선 변경(`lane change waits`·`start`·`done`·`interrupted`, 요청 철회), 크게 돌기 기록(`junction turn`), 차로 이탈(`lane departure`) |
+| `samples.jsonl` | 학습 표본, 계약 C7 v2([docs/42](../../docs/42_trajectory_yard_sample_contracts.md)): 0.5 s마다 자차 좌표계(구동축 원점, x 앞, y 왼쪽)의 장면(아래 "횡방향 사슬과 표본 v2")과 자차가 실제로 달린 앞 8초 궤적(0.1 s마다 x, y, 방향, 속도, 연결각) |
+| `samples.meta.json` | 표본의 지도 이름, 시드, 커밋(`commit_dirty`: 추적 파일에 고친 것이 있었음, 계약에 없는 칸), 간격, 교사(행동 트리 SHA-256, planner 스위치), 횡방향 모형 설명 |
 | `overview.png`, `timeline.png`, `frames/NNNN.png` | `city_render.py`: 구역 전체의 자차 경로(속도 색)와 정지 표시, 속도와 정지 이유의 시간표, 자차 중심 140 m 그림 |
 
 ## 돌려 본 결과 (2026-12-01, 시드 1–4, `apps/sim/out/batch`)
@@ -285,9 +296,41 @@ P1-12에서 고친 것(`control/acc_leads.hpp`의 머리말과 docs의 P1-12 기
 
 - AI: 차선 변경 없음, 트레일러 달린 트럭 없음(단차 상자), 차로별 제한속도 없음(50 km/h 기준), 반대 방향 차로와 교차로를 곧게 가로지르는 흐름은 C1 띠에 없음(띠에 드나드는 흐름만 있음). 우선권 값은 게임 서술자의 것이지만 간격 수용과 시각 계산은 이 모형의 것입니다. 주차 차량 없음. 자차 150 m 안의 진입 차로에서는 생기지 않음(`spawn_clear_m`, P1-12: 띠 가장자리의 진입 차로가 교차로 안일 수 있음). 경로 앞 45° 밖의 상자(비스듬히 선 트레일러)는 보지 못함.
 - 신호: 공통 시각이 게임 시계와 맞지 않음(교차로마다 무작위), 휴면 없음, 게임이 만들지 않는 신호(목록에 없는 키)도 모두 있음, 차단기는 늘 열림.
-- 자차: 횡방향은 오차 없는 운동학(LCC MPC·조향 지연·크게 돌기 없음), 차선 변경 실행 없음(경로 차선 변경은 판단만), 경사 없음, 질량 사전값 없음(ACC가 20.3 t에서 학습; 플랜트가 질량을 쓰지 않으므로 `drive_speed`의 트레일러 없는 사전값 규칙은 넣지 않음).
+- 자차: 횡방향 플랜트는 측정한 조향 1차와 굴절차 운동학이고 타이어 미끄러짐이 없음(조향 지연은 게임에서 0프레임으로 쟀으므로 넣지 않음, [docs/29](../../docs/29_reference_truck_dynamics.md)의 "트레일러 저속 선회·후진"; 3프레임은 그 전 `research/junction_turn`의 가정)(`--lateral snap`은 S36 전의 오차 없는 운동학), 경사 없음, 질량 사전값 없음(ACC가 20.3 t에서 학습; 플랜트가 질량을 쓰지 않으므로 `drive_speed`의 트레일러 없는 사전값 규칙은 넣지 않음).
 - planner 입력: 교통 GT가 늘 새것(0.5 s 오래됨 없음), 신호 목록 64개 제한 없음, 지금 제한속도는 SDK가 아니라 차로 파일의 `speed_limit` event로 정함.
 - 운전자: HOLD에 1 s 넘게 있고 기다릴 것(가까운 정지선, 서 있는 가까운 앞차)이 없는 상태가 1 s(반응 시간) 이어졌는데 `drive_speed`가 재출발 입력을 주지 않았으면 가속 페달을 누른 것으로 봄(`driver_taps`). P1-12 전에는 반응 시간이 없어 `drive_speed`의 재출발과 같은 프레임에 누름이 세어졌습니다.
+
+## 횡방향 사슬과 표본 v2 (S36, 2026-12-04)
+
+자차를 차로 위에 고정하지 않고, 게임 스택의 횡방향 사슬로 측정 플랜트를 몹니다. 학습 표본의 앞 궤적이 이제 실제 조향(LCC MPC의 추적 오차, 회전에서 안쪽으로 붙기, 차선 변경)을 담습니다.
+
+- **플랜트**(`src/city/truck_plant.hpp`): 조향은 1차(`d적용/dt = a(v)·입력 − c(v)·적용`, 지연 없음, 적용 한계 1.0, 변화율 0.83 /s까지), 앞바퀴각 = 0.707 × 적용입니다. a(v)는 정지·5·10·15 km/h에서 저속 회전 측정(2026-12-01: 0.74, 0.63, 0.60, 0.61), 20–80 km/h에서 태그 액슬을 든 2026-10-20 sysid(0.569, 0.488, 0.404, 0.315), 그 위는 `VirtualEps`의 표이고, c(v)는 같은 sysid입니다(0–20 km/h는 0에서 0.933까지 직선). 트랙터는 구동축(`base_link`) 둘레의 자전거 모형이고 유효 축거 L1 = 3.126 + 0.276·δ²입니다. 트레일러는 구동축 0.513 m 뒤 오륜에서 운동학으로 끌리고, 킹핀에서 무미끄럼점까지 7.937 m입니다([docs/29](../../docs/29_reference_truck_dynamics.md)의 측정).
+- **사슬**(`CitySim::lateral_frame`): `gt_drive_node.cpp`의 순항 모드 순서 그대로입니다. 0.25 s마다 쓰는 차로(따르는 파일의 새 판으로 늘림, 트럭이 차로를 벗어나 있으면 세 파일에서 지금 차로를 찾음, provider가 다른 차로로 넘어가면 같은 차로를 가진 파일에서 이어받고 합류는 유지) → 깜빡이 레버 관찰 → 깜빡이 차선 변경(`LaneChangeRequest`, 옆 차로 파일과 `lane_along`, `lane_gap`, 시작하면 `LaneMerge` 0.9 m/s²·4 s로 옆 파일 차로를 씀) → 교차로 회전(`junction_turn::Turns`: 속도 상한, `--junction-paths`면 크게 돌기) → 구동축에서의 차로 오차(`LateralController`, 6 m + 0.7 s) → `lane_fit`, `LccState`, 합류 시작·끝, 차선 변경 끝 → 생성된 LCC MPC(`lateral=mpc`, 입력이 나쁘면 기본 순수 추종) → `VirtualEps`(6.5 rad/s) → 상대 조향 입력입니다. 제어기 쪽 값은 `drive_speed`의 것(축거 3.158 m, 0.70 rad/단위, 트레일러 연결, 연결각)이고 플랜트의 측정값(0.707, L1(δ))과 다릅니다. 곡선 속도·교차로 상한·차로 끝은 LCC가 조향할 때만, 제한속도 예고·정지선·앞차는 트럭이 차로 위에 있을 때만 줍니다(`drive_speed`와 같음).
+- **깜빡이**: planner의 요청(`turn_signal_command`, 차선 변경 ±1, 교차로 회전 ±2)을 `TurnSignalControl`이 레버 누름으로 바꾸고, 게임처럼 누름이 그쪽 레버를 켜고 끕니다. planner에는 레버, 누가 켰는지, 운전자 취소, `drive_speed`의 차선 변경 요청·진행·중단이 `AssistState`처럼 갑니다.
+- **끝**: 움직이는데(1 m/s 넘게) LCC가 1 s 넘게 조향하지 않으면 `lane_departure`로 끝냅니다(`--lane-departure-s`).
+- **횡방향 지표**(`metrics.json`의 `lateral`, 움직일 때 0.1 s마다): 조향하는 경로(차로, 합류 중이면 합류 경로)에 대한 구동축의 오차 RMS·p95·최대, 합류 밖 차로 중심에서의 최대 횡 위치, 트랙터 네 모서리가 쓰는 차로 가장자리를 넘은 최대와 0.3 m 넘은 시간, 트레일러 양옆 네 점(앞, 가운데, 축, 뒤)이 쓰는 차로를 넘은 최대(교차로 구간 안과 도로 따로)와 그 시각, 트레일러가 그래프의 모든 차로 밖으로 나간 최대(가장 가까운 차로 8 m 안만, 처음 25 m 제외: C1 띠가 트럭 위치에서 시작함)와 시간, LCC가 찾는 중인 시간, 조향 한계에 닿은 시간, 최대 연결각·앞바퀴각, LCC MPC 상태별 프레임 수, 차선 변경 시작·끝·중단, 차로 찾기·이어받기 수입니다. 차선 변경 중에는 쓰는 차로 기준의 넘음을 세지 않습니다.
+- **표본 v2**(계약 C7): 각 줄에 `"v": 2`. `ego`에 `yaw_rate`, `steer`(적용 앞바퀴각; `snap`은 운동학 요 각속도에 해당하는 각), `lane_change`(planner 차선 변경 상태기계의 Signal/WaitGap/Execute → `signal`/`wait_gap`/`execute`, 그 밖은 `none`), `trailer`(0.513, 7.937, 13.6 m; `snap`은 0.478, 7.851)를 더했습니다. `lanes`는 자차 80 m 안 C1 차로(점 2 m마다)이고, `rel`은 자차의 C1 사슬(지나온 차로, 지금, 앞 150 m 계획)이 0, 그 왼쪽·오른쪽 차로가 −1/+1, 그 밖은 null입니다. `speed_limit`은 늘 −1입니다(C1에 제한속도가 없음). `objects`는 9칸이고 `kind`는 승용차·승합차 0, 버스·단차 1, `a`와 `id`는 시뮬레이터 교통의 값입니다. `objects_past`는 지금 나열한 물체의 0.5 s, 1.0 s 전 상자 중심(지금 자차 좌표계)입니다. `junctions`는 planner가 따르는 경로의 150 m 안(지나는 중인 것 포함) 교차로이고, `turn`은 진입–진출 방향 차 ±30°로 나눴고, `conflicts`는 충돌 지점마다 한 줄에 상대 흐름 가운데 가장 높은 우선권을 씁니다. `goal`은 planner의 경로 목적지까지 그 선을 따라 잰 거리입니다. `teacher`는 행동 트리의 이번 틱 `want_side`와 교차로 양보 정지(`yield_stop.stop`)입니다. `future`는 0.1 s마다 8 s까지 `[dt, x, y, yaw, v, hitch]`이고, 표본은 0.5 s마다입니다. 옆에 `samples.meta.json`을 씁니다.
+
+### 돌려 본 결과 (2026-12-04, `apps/sim/out/batch-s36`)
+
+P1-12 뒤 표와 같은 두 구역, 같은 시드, 같은 지도 파일입니다. 기본값(`--lateral drive`, 추월 `confirm`, 크게 돌기 꺼짐)으로 돌렸습니다. 다른 작업이 CPU를 함께 쓰는 동안 두 개씩, 낮은 우선순위로 돌렸으므로 실시간 대비 속도는 그때의 부하에 따라 다릅니다(de-city는 부하가 더 컸을 때, de-start는 차로 밖 측정을 고친 뒤 다시 돌린 것이고 끝·지표는 처음 돌린 것과 같음).
+
+| 구역, 시드 | 끝, 시각, 거리 | P1-12 뒤 | 정지(이유) | 실시간 대비 | 추적 오차 RMS / 최대 | 트랙터 차로 밖 최대 | 트레일러 차로 밖 최대(교차로) | 트레일러 모든 차로 밖 최대 | 최대 연결각 |
+|---|---|---|---|---|---|---|---|---|---|
+| de-city 1 | 도착 322.5 s, 2,446 m | 도착 322.5 s | 신호 2, 앞차 2, 목적지 1 | 6.8배 | 0.008 / 0.064 m | 0 | 0 | 0 | 4.3° |
+| de-city 2 | 도착 184.2 s | 도착 184.2 s | 목적지 1 | 5.5배 | 0.010 / 0.064 m | 0 | 0 | 0 | 4.3° |
+| de-city 3 | 도착 265.6 s | 도착 265.6 s | 신호 2, 목적지 1 | 5.3배 | 0.009 / 0.069 m | 0 | 0 | 0 | 4.3° |
+| de-city 4 | 도착 223.5 s | 도착 223.5 s | 신호 1, 목적지 1 | 6.0배 | 0.010 / 0.068 m | 0 | 0 | 0 | 4.3° |
+| de-start 1 | 충돌 219.5 s, 775 m | 충돌 222.6 s, 775 m | 신호 1, 정지 표지판 1, 앞차 2 | 8.1배 | 0.062 / 0.404 m | 0.89 m | 1.51 m | 1.51 m | 38.5° |
+| de-start 2 | 도착 214.4 s, 809 m | 도착 214.4 s | 신호 2, 정지 표지판 1, 앞차 1, 목적지 1 | 8.6배 | 0.066 / 0.410 m | 0.90 m | 1.51 m | 1.51 m | 38.5° |
+| de-start 3 | 시간 끝 900 s, 792 m | 시간 끝 900 s | 신호 2, 정지 표지판 1, 앞차 2 | 10.0배 | 0.063 / 0.395 m | 0.87 m | 1.51 m | 1.51 m | 38.5° |
+| de-start 4 | 도착 155.4 s, 805 m | 도착 155.4 s | 정지 표지판 1, 앞차 3 | 11.4배 | 0.055 / 0.374 m | 0.83 m | 1.51 m | 1.51 m | 38.5° |
+
+- **끝은 P1-12 뒤와 같습니다.** 일곱은 끝·시각·거리가 같고, 적색 통과도 같은 신호입니다(de-start 2 109.7 s, de-start 3 135.6 s(P1-12 뒤 136.1 s), 황색 "can stop" 정지선을 ACC가 넘김, 위 "찾은 것"). 충돌은 de-start 1의 하나뿐이고 P1-12 뒤와 같은 것입니다(775 m, 앞차 69 뒤에 선 트럭의 트레일러를 prefab `4cd14de42d66a369`의 교차로 차로를 비스듬히(17°) 지나던 AI 14가 받음, 연결각 0). 3.1 s 이르게 일어났습니다. 모든 에피소드에서 LCC가 조향을 놓친 시간은 0이고 `lane_departure`도 0입니다. 조향 한계(1.0)에 닿은 시간도 0이고, 가장 큰 앞바퀴각은 33.0°(적용 0.82)입니다.
+- **트레일러가 회전 안쪽으로 붙습니다.** de-start의 차로 밖 값은 모두 같은 좌회전(prefab `4cd14de4ea66a021`, 약 10 km/h, 85°)에서 나왔습니다. 트랙터 앞 모서리가 바깥으로 0.9 m, 트레일러가 안쪽으로 1.5 m 나가고, 트레일러는 그 자리의 C1 차로 모두에서도 1.5 m 밖입니다(교차로 안쪽 모서리, C1 차로가 덮지 않는 곳). 같은 시드의 `--lateral snap`(`snap-de-start-s2`)도 트레일러 차로 밖이 1.60 m여서(옛 상수 0.478·7.851 m), 이 값은 대부분 굴절차의 회전 안쪽 붙음이고 제어 오차는 작습니다. 크게 돌기(`paths-de-start-s2`)는 이 교차로에서 "넓은 경로 중 트랙터를 차로 안에 두면서 트레일러를 더 안에 넣는 것이 없음"으로 차로를 그대로 썼고, 끝의 `4cd14de4ece6a3aa`에서 AI가 비운 뒤 왼쪽으로 1.25 m 넓혀 돌았습니다(202.9 s, 도착 11 s 전). 끝과 지표의 최대값은 크게 돌기를 끈 것과 같습니다.
+- **실시간 대비 속도**: 5.3–11.4배(P1-12 뒤 19.0–29.1배). 같은 부하에서 돌린 de-start 2는 `snap` 19.2배, `drive` 8.6–10.1배로 절반 아래입니다. 비용의 가장 큰 몫은 생성된 LCC MPC입니다(프레임당 0.8–1.6 ms, 횡방향 사슬 비용의 73–80%, 벽시계의 38–50%). 정지해 있어도(저속 상태) 매 프레임 돕니다. 내부 관측기가 있어 20 ms마다 불러야 하므로 줄이지 않았습니다.
+- **앞 궤적이 이제 차로 중심선과 다릅니다**(표본의 `future` 점과 같은 표본의 `route` 선 사이 거리의 표본별 최대, 8개 에피소드 4,839개). 회전(앞 8 s에 방향이 0.5 rad 넘게 바뀜) 236개: 중앙값 0.08 m, p90 0.40 m, 최대 0.43 m. 직진 4,603개: 중앙값 0.007 m, p90 0.05 m, p99 0.19 m. `snap`은 같은 시드의 회전 43개에서 최대 0.09 m(`LanePath::local`의 평활)입니다. 차선 변경: `--overtake auto`(`auto-de-city-2500-s1`)에서 planner가 15.3 s에 오른쪽 복귀를 신호했고, `drive_speed`가 3 s 뒤 오른쪽 파일 차로로 합류를 시작해(81 m, 처음 4.47 m 옆) 23.8 s에 끝냈습니다. provider가 새 차로로 넘어간 뒤 같은 차로를 가운데 파일에서 이어받았습니다(이어받기 1). 그 차선 변경 표본 17개(Signal·Execute)는 중앙값 4.16 m, 최대 4.52 m입니다. 도착 319.1 s(기본 322.5 s)입니다.
+- 기본 실행 8개에는 차선 변경이 없습니다. 추월이 `confirm`이고, 두 띠의 차로 파일은 `--route` 없이 만들어 경로 차선 변경 event(`route_lane_mismatch`)가 없기 때문입니다. 행동 트리에는 차로 끝 차선 변경 가지가 없습니다(차로 끝은 policy 입력에만 있음). 경로 출구 차선 변경은 합성 시험(`CityEgoChangesLane`)에서만 돌렸습니다.
 
 ## AI 출구 의도 (P1-17, 2026-12-02)
 
@@ -331,7 +374,8 @@ planner의 교차로 양보가 AI의 앞길(`TrafficState` 0.8.0의 `path_*`·`s
 | `src/city/signals.*` | 신호 시간표, 상태, SemaphoreState 항목 |
 | `src/city/city_traffic.*` | AI 교통 |
 | `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일 |
-| `src/city/city_sim.*` | 자차, planner, drive_speed 사슬, 지표, 기록, 표본 |
+| `src/city/city_sim.*` | 자차, planner, drive_speed 횡방향·종방향 사슬, 지표, 기록, 표본(C7 v2), `samples.meta.json` |
+| `src/city/truck_plant.hpp` | 자차 횡방향 플랜트(S36): 측정 조향 1차와 굴절차 운동학 |
 | `src/city/city_main.cpp` | `sim_city` 명령 |
-| `tests/city_test.cpp` | 합성 교차로 시험 11개: `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs` |
+| `tests/city_test.cpp` | 합성 교차로 시험 16개: `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs`, S36의 `CityPlantTurns`(플랜트만: 조향 1차의 정상값, 효과 축거의 요 각속도, 원 위의 연결각, 정지 상태의 상한), `CityEgoTracksTheLane`(0.6 m 옆에서 LCC 합류로 중심에 돌아옴, 2.4 m 옆은 1 s 뒤 `lane_departure`, snap은 차로 위), `CityEgoTurnsAtTheJunction`(반경 15 m 좌회전: 추적 오차 0.17 m, 트레일러가 안쪽으로 0.99 m 차로 밖, 연결각 0.52 rad), `CityEgoChangesLane`(경로 출구 event로 planner가 왼쪽 깜빡이, 3 s 뒤 `drive_speed`의 깜빡이 차선 변경이 왼쪽 차로 파일로 합류), `CitySamplesV2`(C7 v2의 모든 칸, 앞 궤적 0.1 s 간격 80점, 자차 좌표계, 물체 과거, meta, SHA-256) |
 | `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv`의 mcap·matplotlib) |

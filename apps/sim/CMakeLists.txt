@@ -64,12 +64,25 @@ if(Python3_FOUND)
   set_tests_properties(PythonWrapper PROPERTIES ENVIRONMENT "ETS2SIM_DLL=$<TARGET_FILE:ets2sim>" TIMEOUT 600)
 endif()
 
+# The generated LCC MPC (drive_speed's lateral=mpc), compiled as ros2/src/ets2_autonomy/CMakeLists.txt
+# does: the rt_nonfinite/rtGet*/coder_posix_time support files are the ACC library's.
+set(LCC_GENERATED ${REPO}/apps/control/matlab/lcc/generated)
+add_library(sim_lcc_controller STATIC ${LCC_GENERATED}/LCC_Controller.cpp ${LCC_GENERATED}/LCC_Controller_data.cpp)
+target_include_directories(sim_lcc_controller SYSTEM PUBLIC ${LCC_GENERATED})
+target_link_libraries(sim_lcc_controller PUBLIC sim_acc_controller)
+target_compile_definitions(sim_lcc_controller PRIVATE div_nde_s32_floor=lcc_div_nde_s32_floor
+  rt_hypotd_snf=lcc_rt_hypotd_snf rt_powd_snf=lcc_rt_powd_snf)
+if(MSVC)
+  target_compile_options(sim_lcc_controller PRIVATE /bigobj /W0)
+endif()
+
 # The city simulator on a real map strip (P3-3a, README section on the city simulator): its own library,
-# command and tests; the targets above are unchanged.
+# command and tests; the targets above are unchanged. S36: the ego steered by drive_speed's lateral chain
+# (the LCC MPC above).
 add_library(ets2sim_city STATIC src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/city_sim.cpp)
 target_include_directories(ets2sim_city PUBLIC src)
-target_link_libraries(ets2sim_city PUBLIC ets2sim_core)
-target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}")
+target_link_libraries(ets2sim_city PUBLIC ets2sim_core sim_lcc_controller)
+target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}" ETS2_REPO="${REPO}")
 add_executable(sim_city src/city/city_main.cpp)
 target_link_libraries(sim_city PRIVATE ets2sim_city)
 add_executable(city_test tests/city_test.cpp)
@@ -80,6 +93,7 @@ if(MSVC)
   endforeach()
 endif()
 foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityEgoStopsAtRedLight
-             CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs)
+             CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
+             CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()

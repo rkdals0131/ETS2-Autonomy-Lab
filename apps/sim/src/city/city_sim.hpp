@@ -16,8 +16,17 @@
 //             from the traffic (control/lead_selection.hpp, control/lead_tracker.hpp) and the
 //             generated ACC MPC (control/acc_mpc.hpp) on the highway simulator's plant (acceleration
 //             follows the request with a 0.4 s lag)
-//   lateral   kinematic: the drive axle on the followed lane (the smoothed LanePath::local), the
-//             trailer by the kinematic hitch model of sim.cpp
+//   lateral   lateral "drive" (S36, the default): drive_speed's lateral chain in gt_drive_node.cpp's
+//             order on the measured plant (city/truck_plant.hpp): the lane in use read from the
+//             provider's three files every 0.25 s (the followed file, a lane beside after a lane
+//             change, the same lane taken from whichever file has it once the provider moved on), the
+//             turn signal lane change (control/lane_change_request.hpp from the simulated lever that
+//             control/turn_signal.hpp presses, control/lane_merge.hpp), the junction speed cap and the
+//             wide turns (control/junction_turn.hpp, junction_paths), LCC's state (control/lcc_state.hpp)
+//             and the generated LCC MPC (control/lcc_mpc.hpp, drive_speed's default lateral=mpc) through
+//             VirtualEps into the steering. "snap" (before S36): the drive axle exactly on the followed
+//             lane (the smoothed LanePath::local), the trailer by the kinematic hitch model of sim.cpp,
+//             no lane change executor
 // The ACC leaves HOLD by itself only for a lead that pulls away within 3 s; in the game the driver
 // taps the accelerator otherwise. Here a simulated tap does that after 1 s in HOLD with nothing to
 // wait for, and is counted (driver_taps).
@@ -25,6 +34,7 @@
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
 #include "city/signals.hpp"
+#include "city/truck_plant.hpp"
 #include "planning/junction_yield.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
@@ -54,7 +64,24 @@ struct CityConfig {
     uint64_t seed=1;
     bool traffic=true;TrafficParams traffic_params;
     std::string out_dir;double log_dt=.2,log_radius_m=160;bool samples=true;
-    double sample_every_s=1,sample_future_s=8,sample_step_s=.5,sample_radius_m=80;
+    // Training samples (contract C7 v2, docs/42): a scene every sample_every_s with the future every
+    // sample_step_s to sample_future_s, the objects' past every sample_past_step_s to sample_past_s;
+    // objects within sample_radius_m, lanes within sample_lane_radius_m, junctions within
+    // sample_junction_m along the path. map_name (default: the graph file's stem) and commit (default:
+    // git rev-parse HEAD of the repo) for samples.meta.json.
+    double sample_every_s=.5,sample_future_s=8,sample_step_s=.1,sample_radius_m=80;
+    double sample_past_step_s=.5,sample_past_s=1,sample_lane_radius_m=80,sample_junction_m=150;
+    std::string map_name,commit;
+    // The ego's lateral model: "drive" (drive_speed's chain on the measured plant) or "snap" (before S36).
+    std::string lateral="drive";
+    // drive_speed's junction_paths (the launcher's wide turn trial switch, off by default) and the
+    // planner's overtake_policy (confirm: proposed only, the launcher's default; auto: also back to the
+    // right lane by itself). Lane changes are executed with lateral "drive" only.
+    bool junction_paths=false;
+    std::string overtake_policy="confirm";
+    // LCC not steering (searching: the truck off the lane it follows) for this long while moving ends the
+    // episode (lane_departure): the autopilot brakes to a stop and hands over when nobody steers.
+    double lane_departure_s=1;
     // The planner's switches (all of the launcher's traffic rules switch).
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
@@ -96,6 +123,25 @@ struct CityMetrics {
     // CitySim::check_intents: verdicts watched and the wrong ones (leaves but passed, passes but did not).
     long long intent_leaves_checked=0,intent_leaves_passed=0,intent_passes_checked=0,intent_passes_left=0;
     std::vector<nlohmann::json> intent_wrong;
+    // The lateral measures (every 0.1 s while moving faster than 1 m/s): the reference point's error
+    // against the path LCC steers on (the lane, the merge's path in a merge or lane change) and its offset
+    // from the followed lane's centre; how far the tractor's corners and the trailer's sides go past the
+    // followed lane's edge (in junction spans and on roads) and past every lane of the graph (outside the
+    // strip's lanes: the curb, the junction's inner corner where the strip has no lane); seconds with
+    // any of it over 0.3 m; LCC not steering, the steering at its limit; the LCC MPC's statuses; lane changes.
+    struct Lateral {
+        std::vector<float> error_m;                 // |offset - merge offset|, every 0.1 s moving
+        double offset_max_m=0;                      // |offset| from the lane centre outside merges
+        double tractor_out_max_m=0,tractor_out_s=0;
+        double trailer_lane_junction_max_m=0,trailer_lane_road_max_m=0,trailer_lane_s=0;
+        double trailer_graph_max_m=0,trailer_graph_s=0;
+        double trailer_lane_junction_max_t=NAN,trailer_lane_road_max_t=NAN,trailer_graph_max_t=NAN;   // when each maximum was
+        double lcc_search_s=0,saturated_s=0,max_hitch_rad=0,max_wheel_rad=0;
+        long long mpc_status[5]{};                  // frames per LccMpc status (Off, Mpc, QpFallback, LowSpeed, BadInput)
+        int changes_started=0,changes_done=0,changes_interrupted=0,lane_takeovers=0,lane_finds=0;
+        double lateral_ms=0,mpc_ms=0,junction_ms=0;
+    } lateral;
+    long long samples_written=0;
     double provider_ms=0,planner_ms=0,traffic_ms=0,acc_ms=0,provider_start_ms=0,control_ms=0,match_ms=0,log_ms=0;
     std::vector<StopEvent> stops;
     std::string end_reason;
@@ -119,6 +165,14 @@ public:
     double time() const {return t_;}
     struct Ego {double x,y,z,yaw,v,a,hitch;};
     Ego ego() const {return {x_,y_,z_,yaw_,v_,a_,hitch_};}
+    // The lateral chain now (lateral "drive"; tests): the reference point's offset from the lane in use and
+    // the merge's offset there, the side file the lane came from (0 the followed file), LCC steering,
+    // drive_speed's lane change (request, changing), the applied steering and the front wheel angle, the
+    // yaw rate, the lane in use's path id.
+    struct LateralNow {double offset=0,merge_offset=0;int lane_side=0;bool steering=false;int request=0,changing=0;double applied=0,wheel=0,yaw_rate=0;long long path_id=0;int lever=0;};
+    LateralNow lateral_now() const;
+    // Place the ego (tests): at (x, y) heading yaw, the trailer in line.
+    void place(double x,double y,double yaw);
     // The planner's stop in force (reason 0 none) and its decision words.
     int stop_reason() const;
     std::string decision() const;
@@ -137,7 +191,13 @@ private:
     std::unique_ptr<LaneSource> lanes_;
     double t_=0;long long frame_=0;bool done_=false;
     // Ego.
-    double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0;
+    double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0,yaw_rate_=0;
+    bool drive_=true;                  // lateral "drive" (else "snap")
+    TruckPlant plant_;                 // lateral "drive": the steering and the articulated kinematics
+    // The trailer: fifth wheel behind the drive axle and the trailer's no-slip point behind it
+    // (drive: the measured 0.513 and 7.937 m; snap: 0.478 and 7.851 m as before S36).
+    double hitch_m_=.478,trailer_axle_m_=7.851;
+    double lcc_off_since_=-1;
     double hold_since_=-1,free_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
     // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
     int c1_lane_=-1;double c1_s_=0;std::vector<int> c1_plan_,c1_back_;
@@ -151,6 +211,13 @@ private:
     void start_pose();
     void provider_update();
     void reload_ego_lane();
+    // lateral "drive": drive_speed's lane in use (find_lane, the 0.25 s read), the frame's lateral chain
+    // before the longitudinal one (lane change, junction turns, the errors, LCC, the MPC) and the
+    // measures after the plant's step.
+    bool find_lane();
+    void read_lanes();
+    void lateral_frame();
+    void lateral_measures();
     void control();
     void plan_tick();
     void match_c1();
@@ -163,6 +230,10 @@ private:
     void check_intents();
     void write_log();
     void sample_scene();
+    void write_samples_meta() const;
 };
+
+// SHA-256 of a byte string as 64 hex digits (samples.meta.json's behavior_xml_sha256).
+std::string sha256_hex(const std::string& data);
 
 } // namespace city

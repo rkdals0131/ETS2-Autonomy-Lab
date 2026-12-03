@@ -5,6 +5,7 @@
 #include "city/city_sim.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -396,6 +397,263 @@ void CityEgoGoesWhenTheCarTurnsOff() {
     CHECK(crossed[1]>0 && (crossed[0]<0 || crossed[1]<crossed[0]));
     std::printf("yield %.1f s off, %.1f s on; front at the crossing at %.1f s off, %.1f s on\n",yield_s[0],yield_s[1],crossed[0],crossed[1]);
 }
+
+// ---- S36: the ego on drive_speed's lateral chain and the measured plant; samples v2 (contract C7).
+
+// A provider lane file through these points (every 1.5 m along them), its width and events.
+std::string lane_file(const std::vector<std::array<double,2>>& corners,double width,const json& events,long long path_id=1) {
+    json pts=json::array();
+    for(size_t i=0;i+1<corners.size();++i) {
+        const auto& a=corners[i];const auto& b=corners[i+1];
+        const double L=std::hypot(b[0]-a[0],b[1]-a[1]);const int n=std::max(1,int(std::ceil(L/1.5)));
+        for(int k=0;k<n;++k) pts.push_back({a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n});
+    }
+    pts.push_back({corners.back()[0],corners.back()[1]});
+    return json{{"frame_id","world"},{"lane_width_m",width},{"points",pts},{"end_reason","road_end"},{"revision",1},{"path_id",path_id},{"start_s",0},
+                {"events",events},{"lane_rank",0},{"lane_count",1},{"speed_limit_mps",50/3.6}}.dump();
+}
+
+// The plant alone: the steering's first order (a u / c at speed, a u per second at standstill up to the
+// limit 1.0), the yaw rate of the effective wheelbase and the trailer's steady hitch angle on a circle.
+void CityPlantTurns() {
+    city::TruckPlant p;
+    const double v=40/3.6;
+    for(int i=0;i<20*50;++i) p.step(.5,v,.02);
+    const auto [a,c]=city::TruckPlant::steering(v);
+    CHECK_NEAR(a,.488,1e-9);CHECK_NEAR(c,1.622,1e-9);
+    CHECK_NEAR(p.applied,a*.5/c,1e-4);
+    const double delta=.707*p.applied;
+    CHECK_NEAR(p.yaw_rate,v*std::tan(delta)/(3.126+.276*delta*delta),1e-9);
+    // Steady on the circle: the trailer turns as fast as the tractor (v sin b - c w cos b = L2 w).
+    CHECK_NEAR(v*std::sin(p.hitch)-.513*p.yaw_rate*std::cos(p.hitch),7.937*p.yaw_rate,1e-3);
+    CHECK(p.hitch>.05);
+    // Standstill: c = 0, the applied steering rises at a u (0.74 /s) and stops at 1.0; the truck stays.
+    city::TruckPlant s;
+    for(int i=0;i<50;++i) s.step(1,0,.02);
+    CHECK_NEAR(s.applied,.74,1e-6);
+    for(int i=0;i<100;++i) s.step(1,0,.02);
+    CHECK_NEAR(s.applied,1.0,1e-12);CHECK(s.x==0 && s.y==0);
+    // Straight on: a hitch angle dies out behind the truck.
+    city::TruckPlant h;h.hitch=.2;
+    for(int i=0;i<30*50;++i) h.step(0,v,.02);
+    CHECK(std::abs(h.hitch)<.01);
+    std::printf("applied %.4f at 40 km/h, hitch %.4f rad on the circle\n",p.applied,p.hitch);
+}
+
+// On a straight lane: the truck put 0.6 m left of it comes back to the centre on LCC's merge (no snap);
+// put 2.4 m off (beyond half the lane), LCC does not take the lane and the episode ends (lane_departure).
+void CityEgoTracksTheLane() {
+    {
+        const auto dir=folder("track");
+        auto cfg=ego_config(dir,crossing(true,false),json::array());
+        city::CitySim sim(cfg);
+        sim.reset();
+        sim.place(-200,.6,.02);
+        double first=NAN,max_applied=0;bool steering=true;
+        for(int i=0;i<20*50 && sim.step();++i) {
+            const auto l=sim.lateral_now();
+            if(i==0) first=l.offset;
+            steering&=l.steering;max_applied=std::max(max_applied,std::abs(l.applied));
+        }
+        const auto l=sim.lateral_now();
+        CHECK_NEAR(first,.6,.05);
+        CHECK(steering);
+        CHECK(std::abs(l.offset)<.05);
+        CHECK(std::abs(sim.ego().y)<.05 && std::abs(sim.ego().yaw)<.01);
+        CHECK(max_applied>.005 && max_applied<1);
+        sim.finish();
+        CHECK(sim.metrics().end_reason.empty() && sim.metrics().collisions==0);
+        CHECK(sim.metrics().lateral.mpc_status[1]>0);     // the LCC MPC steered
+        std::printf("offset %.3f -> %.4f m, applied at most %.3f\n",first,l.offset,max_applied);
+    }
+    {
+        const auto dir=folder("depart");
+        auto cfg=ego_config(dir,crossing(true,false),json::array());
+        city::CitySim sim(cfg);
+        sim.reset();
+        sim.place(-200,2.4,0);
+        int frames=0;
+        while(sim.step() && frames<10*50) ++frames;
+        CHECK(sim.metrics().end_reason=="lane_departure");
+        CHECK(sim.time()>1 && sim.time()<1.5);
+        CHECK(!sim.lateral_now().steering);
+    }
+    {
+        // The snap model: the drive axle on the lane at once (before S36).
+        const auto dir=folder("snap");
+        auto cfg=ego_config(dir,crossing(true,false),json::array());
+        cfg.lateral="snap";
+        city::CitySim sim(cfg);
+        sim.reset();
+        for(int i=0;i<5*50 && sim.step();++i) {}
+        CHECK(std::abs(sim.ego().y)<1e-6);
+    }
+}
+
+// A 90 degree left turn of radius 15 m through prefab "abc": the truck follows it at the junction cap's
+// speed, the trailer cuts the inside of the turn (out of the lane in the junction), and the truck comes
+// out on the north road on its centre.
+std::string left_turn_graph() {
+    json arc=json::array();
+    for(int k=0;k<=24;++k) {const double t=std::numbers::pi/2*k/24;arc.push_back({-15+15*std::sin(t),15-15*std::cos(t),0.0});}
+    json lanes=json::array();
+    lanes.push_back(lane("r:a:f:0","road","a1",0,true,line(-300,0,-15,0),{"j:abc:0"},{}));
+    lanes.push_back(lane("j:abc:0","junction",prefab,0,true,arc,{"r:b:f:0"},{"r:a:f:0"}));
+    lanes.push_back(lane("r:b:f:0","road","b1",0,true,line(0,15,0,300),{},{"j:abc:0"}));
+    return json{{"format","ets2-lane-graph"},{"version",1},{"frame_id","world"},
+                {"route",{{"source","none"},{"start",{-300,0}},{"goal",{0,300}}}},{"lanes",lanes},
+                {"entries",{"r:a:f:0"}},{"exits",{"r:b:f:0"}}}.dump();
+}
+std::vector<std::array<double,2>> left_turn_path() {
+    std::vector<std::array<double,2>> pts{{-300,0}};
+    for(int k=0;k<=48;++k) {const double t=std::numbers::pi/2*k/48;pts.push_back({-15+15*std::sin(t),15-15*std::cos(t)});}
+    pts.push_back({0,300});
+    return pts;
+}
+city::CityMetrics::Lateral turn_run(const std::string& lateral,double& end_x,double& end_yaw,double& max_hitch,std::string& end) {
+    const auto dir=folder("turn_"+lateral);
+    write(dir/"graph.json",left_turn_graph());
+    const double arc=15*std::numbers::pi/2;
+    const json events=json::array({{{"type","junction"},{"s",285.0},{"s_end",285+arc},{"prefab",prefab},{"turn_deg",90},{"priority",12},{"stop_line_s",nullptr},{"blinkers",json::array()}}});
+    write(dir/"lane.json",lane_file(left_turn_path(),4.5,events));
+    city::CityConfig cfg;
+    cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
+    cfg.start_x=-120;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=30;cfg.set_speed_kmh=50;
+    cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=60;cfg.lateral=lateral;
+    city::CitySim sim(cfg);
+    sim.reset();
+    max_hitch=0;
+    for(int i=0;i<60*50 && sim.step();++i) {
+        max_hitch=std::max(max_hitch,std::abs(sim.ego().hitch));
+        if(sim.ego().y>80) break;
+    }
+    sim.finish();
+    end_x=sim.ego().x;end_yaw=sim.ego().yaw;end=sim.metrics().end_reason;
+    return sim.metrics().lateral;
+}
+void CityEgoTurnsAtTheJunction() {
+    double x=0,yaw=0,hitch=0;std::string end;
+    const auto l=turn_run("drive",x,yaw,hitch,end);
+    CHECK(end.empty());
+    CHECK(l.lcc_search_s==0);
+    CHECK(std::abs(x)<.3 && std::abs(yaw-std::numbers::pi/2)<.05);
+    double worst=0;for(const float e:l.error_m) worst=std::max(worst,double(e));
+    CHECK(worst>.02 && worst<.8);                 // it does not sit on the lane, nor leave it
+    CHECK(l.tractor_out_max_m<.5);
+    CHECK(l.trailer_lane_junction_max_m>.3);      // the trailer cuts the inside of the turn
+    CHECK(hitch>.3);
+    double sx=0,syaw=0,shitch=0;std::string send;
+    const auto s=turn_run("snap",sx,syaw,shitch,send);
+    double snap_worst=0;for(const float e:s.error_m) snap_worst=std::max(snap_worst,double(e));
+    CHECK(snap_worst<.02 && worst>snap_worst);
+    std::printf("drive: tracking error max %.3f m, tractor out %.2f m, trailer out %.2f m in the junction, %.2f m on roads, hitch %.2f rad; snap: error %.4f m, trailer out %.2f m\n",
+                worst,l.tractor_out_max_m,l.trailer_lane_junction_max_m,l.trailer_lane_road_max_m,hitch,snap_worst,s.trailer_lane_junction_max_m);
+}
+
+// A route exit to the left (the provider's route_lane_mismatch event): the planner signals left, drive_speed's
+// turn signal lane change waits the assistance's 3 s, takes the left lane file and merges onto it.
+void CityEgoChangesLane() {
+    const auto dir=folder("change");
+    auto doc=json::parse(crossing(true,false));
+    auto& lanes=doc["lanes"];
+    auto left=lane("r:a:f:1","road","a1",0,true,line(-300,3.75,-10,3.75),{},{});
+    for(auto& l:lanes) if(l["id"]=="r:a:f:0") {l["left"]="r:a:f:1";l["rank"]=1;}
+    left["right"]="r:a:f:0";
+    lanes.push_back(left);
+    write(dir/"graph.json",doc.dump());
+    const json events=json::array({{{"type","route_lane_mismatch"},{"s",250.0},{"lanes_ok",{0}},{"lane",1}}});
+    write(dir/"lane.json",lane_file({{-300,0},{300,0}},3.75,events));
+    write(dir/"lane.left.json",lane_file({{-300,3.75},{300,3.75}},3.75,json::array(),2));
+    city::CityConfig cfg;
+    cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
+    cfg.start_x=-250;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=40;cfg.set_speed_kmh=50;
+    cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=40;cfg.out_dir=(dir/"out").string();
+    city::CitySim sim(cfg);
+    sim.reset();
+    double started=-1,lever_on=-1,max_y=-1;int side=0;
+    for(int i=0;i<25*50 && sim.step();++i) {
+        const auto l=sim.lateral_now();
+        if(lever_on<0 && l.lever==-1) lever_on=sim.time();
+        if(started<0 && l.changing) {started=sim.time();side=l.changing;}
+        max_y=std::max(max_y,sim.ego().y);
+    }
+    sim.finish();
+    const auto& m=sim.metrics();
+    CHECK(lever_on>0 && started>0 && side==-1);
+    CHECK(started-lever_on>=3-.05);                // the assistance's own signal on for 3 s first
+    CHECK(m.lateral.changes_started==1 && m.lateral.changes_done==1 && m.lateral.changes_interrupted==0);
+    CHECK(sim.lateral_now().lane_side==-1 && !sim.lateral_now().changing);
+    CHECK(std::abs(sim.ego().y-3.75)<.1 && max_y<3.75+.3);
+    CHECK(m.collisions==0 && m.end_reason!="lane_departure");
+    std::printf("lever on at %.2f s, lane change from %.2f s, y %.3f m at the end\n",lever_on,started,sim.ego().y);
+}
+
+// Contract C7 v2: every field on every line, the future every 0.1 s to 8 s with the hitch, the ego frame
+// (a car ahead in the lane is ahead: x > 0, y about 0; its past behind it), samples.meta.json.
+void CitySamplesV2() {
+    const auto dir=folder("samples");
+    const json events=json::array({{{"type","junction"},{"s",290.0},{"s_end",310.0},{"prefab",prefab},{"turn_deg",0},{"priority",12},{"stop_line_s",nullptr},{"blinkers",json::array()}}});
+    auto cfg=ego_config(dir,crossing(true,false),events);
+    cfg.samples=true;cfg.route_goal=true;cfg.goal_x=250;cfg.goal_y=0;cfg.out_dir=(dir/"out").string();cfg.episode_s=30;
+    city::CitySim sim(cfg);
+    sim.reset();
+    sim.traffic().vehicles.push_back(car(7,sim.graph().find("r:a:f:0"),160,9));
+    sim.run();
+    std::ifstream in(dir/"out"/"samples.jsonl");
+    std::string text;int lines=0,with_car=0,with_junction=0,with_past=0;
+    double last_t=-1;
+    for(;std::getline(in,text);++lines) {
+        const auto s=json::parse(text);
+        CHECK(s.value("v",0)==2);
+        for(const char* k:{"t","ego","route","lanes","objects","objects_past","stop","lights","junctions","goal","decision","teacher","future"}) CHECK(s.contains(k));
+        const auto& e=s["ego"];
+        for(const char* k:{"v","a","yaw_rate","hitch","steer","set_speed","speed_limit","lever","lane_change","trailer"}) CHECK(e.contains(k));
+        CHECK(e["lane_change"].contains("state") && e["lane_change"].contains("side"));
+        CHECK(e["trailer"].is_object() && std::abs(e["trailer"]["c_m"].get<double>()-.513)<1e-9 && std::abs(e["trailer"]["l2_m"].get<double>()-7.937)<1e-9);
+        if(last_t>=0) CHECK_NEAR(s["t"].get<double>()-last_t,.5,1e-6);
+        last_t=s["t"].get<double>();
+        const auto& f=s["future"];
+        CHECK(f.size()==80);
+        for(size_t k=0;k<f.size();++k) {CHECK(f[k].size()==6);CHECK_NEAR(f[k][0].get<double>(),.1*double(k+1),1e-6);}
+        // The ego frame: the truck moves forward along x.
+        const double v=e["v"].get<double>();
+        CHECK(f[0][1].get<double>()>0 && std::abs(f[0][2].get<double>())<.05);
+        CHECK_NEAR(f[0][1].get<double>(),v*.1,.05);
+        for(const auto& o:s["objects"]) {
+            CHECK(o.size()==9);
+            if(o[8]!=7) continue;
+            ++with_car;
+            CHECK(o[0].get<double>()>0 && std::abs(o[1].get<double>())<.2 && o[7]==0);
+            const auto key=std::string("7");
+            if(s["objects_past"].contains(key)) {
+                ++with_past;
+                const auto& p=s["objects_past"][key];
+                CHECK(p.size()<=2);
+                for(const auto& q:p) {CHECK(q.size()==5);CHECK(q[0].get<double>()<0);CHECK(q[1].get<double>()<o[0].get<double>());}
+            }
+        }
+        for(const auto& j:s["junctions"]) {
+            ++with_junction;
+            CHECK(j["d_m"].get<double>()<=150 && j["turn"]=="straight");
+        }
+        bool current=false;
+        for(const auto& l:s["lanes"]) {current|=l["rel"]==0;CHECK(l.contains("id") && l.contains("pts") && l["speed_limit"]==-1.0);}
+        CHECK(current);
+        CHECK(s["goal"].is_object() && s["goal"]["d_m"].get<double>()>0);
+        CHECK(s["teacher"].contains("want_side") && s["teacher"].contains("yield_wait"));
+    }
+    CHECK(lines>=40);
+    CHECK(with_car>0 && with_past>0 && with_junction>0);
+    const auto meta=json::parse(std::ifstream(dir/"out"/"samples.meta.json"));
+    CHECK(meta["format"]=="ets2-scene-samples" && meta["version"]==2 && meta["map"]=="graph");
+    CHECK_NEAR(meta["sample_every_s"].get<double>(),.5,1e-12);CHECK_NEAR(meta["future_step_s"].get<double>(),.1,1e-12);CHECK_NEAR(meta["future_s"].get<double>(),8,1e-12);
+    CHECK_NEAR(meta["past_step_s"].get<double>(),.5,1e-12);CHECK_NEAR(meta["past_s"].get<double>(),1,1e-12);
+    CHECK(meta["teacher"]["behavior_xml_sha256"].get<std::string>().size()==64 && meta["teacher"].contains("options"));
+    CHECK(meta.contains("commit") && meta["lateral"].get<std::string>().rfind("drive",0)==0);
+    CHECK(city::sha256_hex("abc")=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(city::sha256_hex("")=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    std::printf("%d samples, %d with the car, %d with its past, %d with the junction\n",lines,with_car,with_past,with_junction);
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -403,7 +661,9 @@ int main(int argc,char** argv) {
         {"CityGraphLinks",CityGraphLinks},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
-        {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs}};
+        {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs},
+        {"CityPlantTurns",CityPlantTurns},{"CityEgoTracksTheLane",CityEgoTracksTheLane},{"CityEgoTurnsAtTheJunction",CityEgoTurnsAtTheJunction},
+        {"CityEgoChangesLane",CityEgoChangesLane},{"CitySamplesV2",CitySamplesV2}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

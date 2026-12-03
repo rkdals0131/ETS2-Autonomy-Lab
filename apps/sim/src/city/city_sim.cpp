@@ -3,20 +3,32 @@
 #include "control/acc_mpc.hpp"
 #include "control/curve_speed.hpp"
 #include "control/junction_turn.hpp"
+#include "control/lane_change_request.hpp"
+#include "control/lane_gap.hpp"
+#include "control/lane_merge.hpp"
+#include "control/lane_source.hpp"
+#include "control/lateral_controller.hpp"
+#include "control/lcc_mpc.hpp"
+#include "control/lcc_state.hpp"
 #include "control/lead_selection.hpp"
 #include "control/lead_tracker.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/stop_point.hpp"
+#include "control/turn_signal.hpp"
+#include "control/virtual_eps.hpp"
 #include "planning/behavior.hpp"
 #include "planning/planner_debug.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <regex>
@@ -27,6 +39,9 @@
 #ifndef ETS2_BEHAVIOR_TREE
 #define ETS2_BEHAVIOR_TREE ""
 #endif
+#ifndef ETS2_REPO
+#define ETS2_REPO ""
+#endif
 
 namespace city {
 
@@ -36,12 +51,24 @@ constexpr int planner_every=5;              // 10 Hz
 constexpr double provider_period=.5;        // the live provider's --period-s
 constexpr double planner_lane_period=1.0;   // planner_node reads the lane files once a second
 // The ego (sim.hpp's EgoGeometry): drive axle reference point, front bumper 5.2 m ahead, a 13.6 m
-// semitrailer behind the hitch.
+// semitrailer behind the hitch (the fifth wheel and the trailer's axle: CitySim::hitch_m_, trailer_axle_m_).
 constexpr double ego_front=5.2,ego_rear_overhang=1.0,ego_width=2.5;
-constexpr double ego_hitch=.478,ego_trailer_axle=7.851,ego_trailer_front=1.2,ego_trailer_length=13.6,ego_trailer_width=2.55;
+constexpr double ego_hitch=.478,ego_trailer_front=1.2,ego_trailer_length=13.6,ego_trailer_width=2.55;
 constexpr double ego_length=ego_front+ego_hitch+ego_trailer_length-ego_trailer_front;   // front bumper to trailer rear
 // drive_speed's settings (control/parameters.hpp defaults).
 constexpr double lateral_acceleration=2,curve_deceleration=.45,time_gap=1.3,stop_margin=2,limit_tolerance=.09,limit_margin=.3;
+// drive_speed's lateral settings (control/parameters.hpp defaults, which include rclcpp: copied):
+// lookahead 6 m + 0.7 s, no curvature preview, a 6 m curvature window (LateralController::Settings'
+// own defaults), VirtualEps bandwidth 6.5 rad/s without a rate limit, 0.70 rad of wheel per steering
+// unit (the generated LCC MPC's built-in value), the lane change's 0.9 m/s^2 and 4 s. The controller's
+// wheelbase: kinematic_axles.hpp with the tag axle raised, the steering axle 3.158 m ahead of the drive
+// axle (base_link, the rear point: rear_x 0). The lane gap's rear: 15 m with a trailer (gt_drive_node.cpp).
+constexpr double steering_per_unit=.70,lane_change_accel=.9,lane_change_min_s=4,control_wheelbase=3.158,gap_rear_trailer=15;
+constexpr double lane_read_period=.25;      // drive_speed reads the lane files every 0.25 s
+LaneChangeRequest::Clock::time_point time_point(double t) {
+    using Clock=LaneChangeRequest::Clock;
+    return Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(t)));
+}
 
 std::string read_file(const std::string& path) {
     std::ifstream in(path,std::ios::binary);
@@ -99,14 +126,37 @@ struct CitySim::Planner {
     std::string last_decision;
     std::string lane_stamp;            // sizes and times of the lane files last parsed
     std::string ego_stamp;             // drive_speed's lane file, the same
+    // ---- lateral "drive": drive_speed's lateral state (gt_drive_node.cpp's session variables).
+    std::unique_ptr<::LaneSource> files;               // the provider's three files, parsed once per version
+    int lane_side=0;                                   // the file the lane in use came from (0 followed, -1/1 beside)
+    bool lane_replaced=false,was_on_lane=false;
+    double next_lane_read=0,next_junction_read=0;long long junction_path=-1,limit_path=-1;double next_limit_read=0;
+    junction_turn::SpanSource span_source;std::unique_ptr<junction_turn::SceneSource> scene;
+    SpeedLimitSource limit_source;
+    double last_stop_s=NAN;                            // the stop line in force last frame (provider s, NaN none)
+    LccState lcc;std::optional<LaneMerge> merge;
+    LaneChangeRequest lane_change;
+    TurnSignalControl turn_signals;int game_lever=0;   // the game's lever, toggled by turn_signals' presses
+    uint32_t presses_left=0,presses_right=0;
+    int wanted=0;                                      // the planner's turn signal request (-2..2), current
+    VirtualEps eps;std::unique_ptr<LccMpc> lcc_mpc;
+    // This frame's lateral results for the longitudinal chain and the plant.
+    LateralController::Output goal{};LaneFit fit;LaneMerge::Reference reference{0,0,0};
+    bool steering=false,lane_frame=false;double steering_target=0,steering_rate=0,input=0;
+    junction_turn::Frame junction;
+    uint8_t mpc_status=0;
 };
 
 struct CitySim::Log {
     std::ofstream episode,decisions,planner_debug;
     double next=0,next_sample=0;
-    struct Trace {double t,x,y,yaw,v;};
-    std::vector<Trace> trace;          // every 0.1 s
+    struct Trace {double t,x,y,yaw,v,hitch;};
+    std::vector<Trace> trace;          // every control frame
     std::vector<std::pair<double,nlohmann::json>> scenes;
+    // The AI's past for the samples' objects_past: every 0.1 s, the vehicles' boxes by id.
+    struct Seen {uint64_t id;double x,y,yaw,v;};
+    std::deque<std::pair<double,std::vector<Seen>>> past;
+    double next_past=0;
 };
 
 CitySim::CitySim(CityConfig config):cfg_(std::move(config)) {
@@ -125,7 +175,12 @@ void CitySim::reset() {
     planner_=std::make_unique<Planner>();
     auto& P=*planner_;
     auto& c=P.c;
-    c.overtake_policy="confirm";   // no lane change executor in this first version
+    if(cfg_.lateral!="drive" && cfg_.lateral!="snap") throw std::runtime_error("lateral must be drive or snap");
+    if(cfg_.overtake_policy!="confirm" && cfg_.overtake_policy!="auto") throw std::runtime_error("overtake policy must be confirm or auto");
+    drive_=cfg_.lateral=="drive";
+    // The snap model has no lane change executor: the planner only proposes (as before S36).
+    c.overtake_policy=drive_?cfg_.overtake_policy:"confirm";
+    hitch_m_=drive_?plant_.hitch_m:.478;trailer_axle_m_=drive_?plant_.trailer_axle_m:7.851;
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
@@ -155,7 +210,7 @@ void CitySim::reset() {
     }
     P.tree=P.factory.createTreeFromText(xml);
     t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;free_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
-    c1_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;
+    c1_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;yaw_rate_=0;lcc_off_since_=-1;
     start_pose();
     // Lane files.
     if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
@@ -164,7 +219,15 @@ void CitySim::reset() {
         o.dotnet=cfg_.dotnet;o.dll=cfg_.provider_dll;o.game=cfg_.game_dir;o.route_file=cfg_.route_file;
         o.out_file=(std::filesystem::path(cfg_.work_dir)/"lane"/"follow-lane.json").string();
         o.log_file=(std::filesystem::path(cfg_.work_dir)/"provider.log").string();
+        // The wide turns plan in the provider's scene file (the game's default radius).
+        o.scene_radius_m=drive_ && cfg_.junction_paths?180:0;
         lanes_=std::make_unique<ProviderLaneSource>(o);
+    }
+    if(drive_) {
+        P.files=std::make_unique<::LaneSource>(lanes_->path_file());
+        P.scene=std::make_unique<junction_turn::SceneSource>(junction_turn::scene_file(lanes_->path_file()));
+        P.lcc_mpc=std::make_unique<LccMpc>();
+        P.turns=std::make_unique<junction_turn::Turns>();   // one for the session, as drive_speed's junction_turns
     }
     {
         const auto t0=std::chrono::steady_clock::now();
@@ -172,8 +235,18 @@ void CitySim::reset() {
         metrics_.provider_start_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
         metrics_.provider_ms=0;metrics_.provider_calls=0;
     }
-    if(!P.lane) throw std::runtime_error("No lane file at the start ("+P.lane_problem+")");
-    lane_s_=P.lane->project(x_,y_).s;
+    if(drive_) {
+        if(!find_lane()) throw std::runtime_error("No lane file at the start ("+P.lane_problem+")");
+        P.next_lane_read=lane_read_period;
+        // The truck on its lane (LCC takes it at once: settled), the steering at the lane's curvature.
+        const auto p=P.lane->track(x_,y_);
+        plant_.x=x_;plant_.y=y_;plant_.yaw=yaw_;plant_.hitch=0;
+        plant_.applied=std::clamp(std::atan(control_wheelbase*P.lane->curvature(p.s,6))/plant_.wheel_per_unit,-1.0,1.0);
+        lane_s_=P.lane->progress;
+    } else {
+        if(!P.lane) throw std::runtime_error("No lane file at the start ("+P.lane_problem+")");
+        lane_s_=P.lane->project(x_,y_).s;
+    }
     match_c1();
     // Destination: the planner's route end (world.hpp RouteGoal) along the strip's route lanes.
     if(cfg_.route_goal) {
@@ -212,6 +285,7 @@ void CitySim::reset() {
         log_->episode.open((std::filesystem::path(cfg_.out_dir)/"episode.jsonl").string(),std::ios::binary);
         log_->decisions.open((std::filesystem::path(cfg_.out_dir)/"decisions.jsonl").string(),std::ios::binary);
         if(cfg_.planner_debug) log_->planner_debug.open((std::filesystem::path(cfg_.out_dir)/"planner_debug.jsonl").string(),std::ios::binary);
+        log_->trace.reserve(size_t(cfg_.episode_s/control_dt)+2);
     }
     // The trace also for the intent's self-check (check_intents).
     c.trace=cfg_.planner_debug || c.yield_settings.intent!=planning::YieldSettings::Intent::Off;
@@ -291,7 +365,259 @@ void CitySim::provider_update() {
     } catch(const std::exception& e) {P.lane_problem=e.what();throw;}
     metrics_.provider_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.provider_calls;
-    reload_ego_lane();
+    // lateral "drive": drive_speed reads the files on its own clock (read_lanes, every 0.25 s).
+    if(!drive_) reload_ego_lane();
+}
+
+// drive_speed's find_lane (gt_drive_node.cpp): the lane the truck is in (its rear point within half the
+// lane's width, more than 50 m of it ahead), the nearest of the three files; lane_replaced.
+bool CitySim::find_lane() {
+    auto& P=*planner_;
+    std::unique_ptr<LanePath> best;int best_side=0;double best_d=0;
+    P.lane_problem.clear();
+    for(const int side:{0,-1,1}) {
+        std::unique_ptr<LanePath> fresh;
+        try {fresh=P.files->load(side);}
+        catch(const std::exception& e) {if(!side) P.lane_problem=std::string("lane file unusable: ")+e.what();continue;}
+        const auto p=fresh->track(x_,y_);
+        if(p.d<=fresh->width/2 && fresh->remaining()>50) {if(!best || p.d<best_d) {best_d=p.d;best=std::move(fresh);best_side=side;}}
+        else if(!side) P.lane_problem="lane file is "+std::to_string(p.d)+" m from the truck, "+std::to_string(fresh->remaining())+" m ahead";
+    }
+    if(!best) return false;
+    P.lane_problem.clear();
+    P.lane=std::move(*best);P.lane_side=best_side;P.lane_replaced=true;
+    ++metrics_.lateral.lane_finds;
+    return true;
+}
+
+// drive_speed's lane in use, every 0.25 s (gt_drive_node.cpp, "Cruise mode, every 0.25 s"): a newer revision
+// of its file extends it (through junction_turns: a lane with a wide turn spliced in is extended from its
+// unspliced copy); a truck off its lane takes the lane it is in from any of the three files; when the lane's
+// file moved on to another lane (the provider restarted after a lane change), the same lane is taken from
+// the file that has it now (offset within 0.3 m, heading within 0.05 rad at the truck), keeping the merge.
+void CitySim::read_lanes() {
+    auto& P=*planner_;
+    if(t_<P.next_lane_read) return;
+    P.next_lane_read=t_+lane_read_period;
+    bool moved=!P.lane;
+    if(P.lane) try {P.turns->extend(*P.lane,P.files->file(P.lane_side));} catch(const std::exception&) {moved=true;}
+    if(!P.lane || !P.was_on_lane) {find_lane();return;}
+    if(!moved) return;
+    const double offset=P.lane->offset(x_,y_,P.lane->progress),heading=P.lane->heading(P.lane->progress);
+    for(const int side:{0,-1,1}) {
+        std::unique_ptr<LanePath> fresh;
+        try {fresh=P.files->load(side);} catch(const std::exception&) {continue;}
+        const auto p=fresh->track(x_,y_);
+        if(std::abs(fresh->offset(x_,y_,p.s)-offset)>.3 || std::abs(std::remainder(fresh->heading(p.s)-heading,2*std::numbers::pi))>.05) continue;
+        if(P.merge) P.merge->s0+=p.s-P.lane->progress;
+        P.lane=std::move(*fresh);P.lane_side=side;++metrics_.lateral.lane_takeovers;
+        return;
+    }
+    // The lane stays until a file has the lane the truck is on.
+}
+
+// lateral "drive": drive_speed's lateral chain for one 50 Hz frame, in gt_drive_node.cpp's order (the
+// session loop's cruise mode with ACC and LCC on, the driver not steering): the lane in use (read_lanes),
+// the turn signal lane change, the junction turns (cap, wide turns), the lane errors and LCC's state, the
+// merge, the LCC MPC (lateral=mpc; the baseline LateralController when its inputs are bad) and VirtualEps
+// into the relative steering input. Parts that live only in the node (find_lane, the lane take-over, the
+// lane change's target and gap lambdas, the LCC MPC's inputs) are rewritten here in its order.
+void CitySim::lateral_frame() {
+    auto& P=*planner_;
+    const auto t0=std::chrono::steady_clock::now();
+    read_lanes();
+    const LateralController::Settings settings{};    // lateral_settings(): the parameter defaults (6 m, 0.7 s, 0, 6 m)
+    // The turn signal lane change (lane_change_request.hpp) from the lever: the observe() before the
+    // request with the planner's current request, then the request on the followed lane.
+    const std::optional<int> wanted=P.wanted;
+    P.turn_signals.observe(t_,P.game_lever,wanted);
+    std::unique_ptr<LanePath> target;LateralController::Output to{};LaneMerge planned{};
+    const auto change=P.lane_change.update(P.turn_signals.lane_change_signal(P.game_lever),time_point(t_),true,
+        P.lcc.state==Lcc::Active && P.lane && P.lane_side==0 && P.was_on_lane,P.turn_signals.by==2,
+        [&](int side) {
+            target=P.files->read(side);
+            if(!target) return LaneChangeRequest::Target{};
+            to=LateralController::update(*target,x_,y_,yaw_,v_,control_wheelbase,settings);
+            planned=LaneMerge::start(to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s);
+            return LaneChangeRequest::Target{true,to.offset,target->width,lane_along(*P.lane,*target,to.s,planned.length,side)};
+        },
+        [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
+    if(log_ && change.wait_changed)
+        log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change waits"},{"side",P.lane_change.request},{"why",P.lane_change.waiting}}.dump()<<"\n";
+    if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"}}.dump()<<"\n";
+    if(change.start) {
+        P.merge=planned;P.lane=std::move(*target);P.lane_side=P.lane_change.changing;
+        ++metrics_.lateral.changes_started;
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change start"},{"side",P.lane_change.changing},{"length_m",round_to(P.merge->length,.1)},
+                                                 {"offset_m",round_to(to.offset,.01)},{"speed_kmh",round_to(v_*3.6,.1)}}.dump()<<"\n";
+    }
+    // The junction events of the lane in use (every 0.25 s, at once on a new path) and the junction turns.
+    P.junction={};
+    const auto j0=std::chrono::steady_clock::now();
+    if(P.lane && (cfg_.junction_cap || cfg_.junction_paths)) {
+        if(t_>=P.next_junction_read || P.lane->path_id!=P.junction_path) {
+            P.next_junction_read=t_+lane_read_period;P.junction_path=P.lane->path_id;
+            P.spans=P.span_source.spans(P.files->file(P.lane_side),P.lane->path_id);
+        }
+        junction_turn::Inputs in;
+        in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=curve_deceleration;in.cap=cfg_.junction_cap;in.paths=cfg_.junction_paths;
+        in.actors=&objects_;in.ego_z=z_;in.stop_s=P.last_stop_s;
+        in.scene=[&P] {return P.scene->scene();};
+        P.junction=P.turns->update(*P.lane,P.spans,in);
+        if(log_) for(const auto& line:P.junction.log) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","junction turn"},{"log",line}}.dump()<<"\n";
+    }
+    metrics_.lateral.junction_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-j0).count();
+    // The speed limit events of the lane in use (read_limit_events: every 0.25 s or for a new path).
+    if(P.lane && (t_>=P.next_limit_read || P.lane->path_id!=P.limit_path)) {
+        P.next_limit_read=t_+lane_read_period;P.limit_path=P.lane->path_id;
+        P.limits=P.limit_source.events(P.files->file(P.lane_side),P.lane->path_id);
+        P.start_limit=P.limit_source.start_limit(P.lane->path_id);
+    }
+    // Lane errors at the rear point (the drive axle) and LCC's state.
+    P.goal={};P.fit={};
+    if(P.lane) {
+        P.goal=LateralController::update(*P.lane,x_,y_,yaw_,v_,control_wheelbase,settings);
+        P.fit=lane_fit(P.goal.offset,P.goal.heading_error,P.merge?P.merge->at(P.goal.s).offset:0,P.lane->width,v_);
+    }
+    const auto step=P.lcc.update(true,bool(P.lane),true,false,P.fit,P.lane_replaced);
+    if(step.merge_reset) P.merge.reset();
+    else if(step.merge_start) P.merge=LaneMerge::start(P.goal.s,P.goal.offset,P.goal.heading_error,v_);
+    if(P.merge && P.merge->done(P.goal.s)) P.merge.reset();
+    if(const auto ended=P.lane_change.finish(P.merge.has_value(),P.lcc.state==Lcc::Active);ended.side) {
+        ++(ended.interrupted?metrics_.lateral.changes_interrupted:metrics_.lateral.changes_done);
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event",ended.interrupted?"lane change interrupted":"lane change done"},{"side",ended.side}}.dump()<<"\n";
+    }
+    P.was_on_lane=P.lane && P.fit.on_lane;
+    if(log_ && P.lcc.state!=step.previous)
+        log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lcc"},{"state",P.lcc.state==Lcc::Active?"steering":P.lcc.state==Lcc::Search?"searching":"off"},
+                                         {"offset_m",round_to(P.goal.offset,.01)},{"heading_error",round_to(P.goal.heading_error,.001)}}.dump()<<"\n";
+    P.lane_replaced=false;
+    P.steering=P.lcc.state==Lcc::Active;P.lane_frame=P.lane && P.fit.on_lane;
+    if(!P.steering) P.eps.reset();
+    // The steering: the LCC MPC (the baseline pure pursuit for bad inputs), the merge's path as reference.
+    P.reference={0,0,0};
+    double wheel=0,rate=0;
+    if(P.lane) {
+        if(P.merge) P.reference=P.merge->at(P.goal.s);
+        wheel=P.goal.wheel_angle;rate=P.goal.wheel_rate;
+        LccMpc::Input in;
+        in.enable=P.steering;in.speed_mps=v_;
+        in.lateral_error_m=P.goal.offset-P.reference.offset;in.heading_error_rad=P.goal.heading_error-P.reference.heading;
+        for(int i=0;i<LccMpc::preview_points;++i) {
+            const double s=P.goal.s+i*LccMpc::preview_step_m;
+            in.curvature_preview[size_t(i)]=P.lane->curvature(s,settings.curvature_window_m)+(P.merge?P.merge->at(s).curvature:0);
+        }
+        in.wheel_angle_rad=steering_per_unit*plant_.applied;in.wheelbase_m=control_wheelbase;
+        in.trailer_connected=true;in.hitch_angle_rad=std::remainder(hitch_,2*std::numbers::pi);
+        const auto m0=std::chrono::steady_clock::now();
+        const auto& out=P.lcc_mpc->update(in);
+        metrics_.lateral.mpc_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-m0).count();
+        if(in.enable && out.status!=LccMpc::BadInput) {wheel=out.wheel_angle_rad;rate=out.wheel_rate_rad_s;}
+        P.mpc_status=out.status;
+        if(in.enable) ++metrics_.lateral.mpc_status[std::min<int>(out.status,4)];
+    }
+    P.steering_target=P.steering?std::clamp(wheel/steering_per_unit,-1.0,1.0):0;
+    P.steering_rate=P.steering?rate/steering_per_unit:0;
+    // The relative steering input (relative_steering: VirtualEps from the applied steering); 0 when LCC
+    // does not steer (the stick let go).
+    P.input=P.steering?P.eps.command(P.steering_target,P.steering_rate,plant_.applied,v_,control_dt,{6.5,0}):0;
+    if(P.lane) lane_s_=P.lane->progress;
+    // Nobody steering while moving: the episode ends (lane_departure).
+    if(!P.steering && v_>1) {if(lcc_off_since_<0) lcc_off_since_=t_;} else lcc_off_since_=-1;
+    if(P.lcc.state==Lcc::Search && v_>1) metrics_.lateral.lcc_search_s+=control_dt;
+    if(!done_ && lcc_off_since_>=0 && t_-lcc_off_since_>cfg_.lane_departure_s) {
+        done_=true;metrics_.end_reason="lane_departure";
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane departure"},{"offset_m",round_to(P.goal.offset,.01)},
+                                                 {"merge_offset_m",round_to(P.reference.offset,.01)},{"lane_width_m",P.lane?P.lane->width:0.0}}.dump()<<"\n";
+    }
+    metrics_.lateral.lateral_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+}
+
+// The lateral measures every 0.1 s while moving (CityMetrics::Lateral), after the plant's step.
+void CitySim::lateral_measures() {
+    auto& P=*planner_;auto& m=metrics_.lateral;
+    if(!P.lane || v_<=1 || int(std::lround(t_*100))%10!=0) return;
+    const auto& lane=*P.lane;
+    constexpr double dt=.1,over=.3;
+    const double c=std::cos(yaw_),n=std::sin(yaw_);
+    // The reference point against the path LCC steers on (drive) or the followed lane (snap).
+    const double offset=lane.offset(x_,y_,lane_s_);
+    const double error=drive_?std::abs(P.goal.offset-P.reference.offset):std::abs(offset);
+    m.error_m.push_back(float(error));
+    if(!P.merge) m.offset_max_m=std::max(m.offset_max_m,std::abs(offset));
+    m.max_hitch_rad=std::max(m.max_hitch_rad,std::abs(hitch_));
+    if(drive_) {
+        m.max_wheel_rad=std::max(m.max_wheel_rad,std::abs(plant_.wheel_angle()));
+        if(std::abs(plant_.applied)>=plant_.applied_limit-1e-9) m.saturated_s+=dt;
+    }
+    // Past the followed lane's edge (not during a lane change: the truck crosses it on purpose); in a
+    // junction span of the lane or on a road.
+    const auto in_span=[&](double s) {
+        const double ps=drive_?P.turns->provider_s(lane,s):lane.start_s+s;
+        for(const auto& sp:P.spans) if(ps>=sp.s && ps<=sp.s_end) return true;
+        return false;
+    };
+    // A point whose nearest lane point is the window's or the lane's end (behind the start of the lane in
+    // use: a new path starts at the truck) is not compared (NaN).
+    const auto lane_out=[&](double x,double y,bool* junction) {
+        const double from=std::max(0.0,lane_s_-30),to=std::min(lane.points.back().s,lane_s_+15);
+        const auto p=lane.project(x,y,from,to);
+        if(p.s<=from+1e-3 || p.s>=to-1e-3) return std::numeric_limits<double>::quiet_NaN();
+        if(junction) *junction=in_span(p.s);
+        return std::abs(p.offset)-lane.width/2;
+    };
+    // Past every lane of the graph: NaN with no lane within 8 m (outside the strip: behind its start).
+    const auto graph_out=[&](double x,double y) {
+        double best=std::numeric_limits<double>::quiet_NaN();
+        for(const auto& h:graph_.near(x,y,8)) {
+            const double out=h.d-graph_.lanes[size_t(h.lane)].width/2;
+            if(!(best<=out)) best=out;
+        }
+        return std::isfinite(best)?std::max(0.0,best):best;
+    };
+    const bool changing=drive_ && P.lane_change.changing!=0;
+    if(!changing) {
+        double worst=0;
+        for(const double along:{ego_front,-ego_rear_overhang})
+            for(const double side:{ego_width/2,-ego_width/2})
+                if(const double out=lane_out(x_+along*c-side*n,y_+along*n+side*c,nullptr);std::isfinite(out)) worst=std::max(worst,out);
+        m.tractor_out_max_m=std::max(m.tractor_out_max_m,worst);
+        if(worst>over) m.tractor_out_s+=dt;
+    }
+    // The trailer's sides: front, middle, its axle and rear, both sides.
+    const double ty=yaw_-hitch_,tc=std::cos(ty),tn=std::sin(ty);
+    const double kx=x_-hitch_m_*c,ky=y_-hitch_m_*n;
+    double lane_worst=0,graph_worst=0;
+    for(const double along:{ego_trailer_front,ego_trailer_front-ego_trailer_length/2,-trailer_axle_m_,ego_trailer_front-ego_trailer_length})
+        for(const double side:{ego_trailer_width/2,-ego_trailer_width/2}) {
+            const double px=kx+along*tc-side*tn,py=ky+along*tn+side*tc;
+            // Not in the first 25 m: the trailer starts behind the strip's first lanes.
+            if(const double out=travelled_>25?graph_out(px,py):std::numeric_limits<double>::quiet_NaN();std::isfinite(out)) graph_worst=std::max(graph_worst,out);
+            if(changing) continue;
+            bool junction=false;
+            const double out=lane_out(px,py,&junction);
+            if(!std::isfinite(out)) continue;
+            lane_worst=std::max(lane_worst,out);
+            double& max=junction?m.trailer_lane_junction_max_m:m.trailer_lane_road_max_m;
+            if(out>max) {max=out;(junction?m.trailer_lane_junction_max_t:m.trailer_lane_road_max_t)=t_;}
+        }
+    if(lane_worst>over) m.trailer_lane_s+=dt;
+    if(graph_worst>m.trailer_graph_max_m) {m.trailer_graph_max_m=graph_worst;m.trailer_graph_max_t=t_;}
+    if(graph_worst>over) m.trailer_graph_s+=dt;
+}
+
+CitySim::LateralNow CitySim::lateral_now() const {
+    const auto& P=*planner_;
+    LateralNow out;
+    out.offset=drive_?P.goal.offset:(P.lane?P.lane->offset(x_,y_,lane_s_):0);out.merge_offset=P.reference.offset;out.lane_side=P.lane_side;
+    out.steering=drive_?P.steering:true;out.request=P.lane_change.request;out.changing=P.lane_change.changing;
+    out.applied=plant_.applied;out.wheel=plant_.wheel_angle();out.yaw_rate=yaw_rate_;out.path_id=P.lane?P.lane->path_id:0;out.lever=P.lever;
+    return out;
+}
+
+void CitySim::place(double x,double y,double yaw) {
+    x_=x;y_=y;yaw_=yaw;hitch_=0;
+    plant_.x=x;plant_.y=y;plant_.yaw=yaw;plant_.hitch=0;plant_.applied=0;
 }
 
 // drive_speed's lane: a newer revision of the same path extends it, another path replaces it (the
@@ -455,7 +781,7 @@ std::vector<Mover> CitySim::ego_movers() const {
         const double c=std::cos(yaw_),n=std::sin(yaw_),ty=yaw_-hitch_;
         const double mid=(ego_front-ego_rear_overhang)/2;
         m.boxes.push_back({x_+mid*c,y_+mid*n,yaw_,ego_front+ego_rear_overhang,ego_width});
-        const double kx=x_-ego_hitch*c,ky=y_-ego_hitch*n,back=ego_trailer_length/2-ego_trailer_front;
+        const double kx=x_-hitch_m_*c,ky=y_-hitch_m_*n,back=ego_trailer_length/2-ego_trailer_front;
         m.boxes.push_back({kx-back*std::cos(ty),ky-back*std::sin(ty),ty,ego_trailer_length,ego_trailer_width});
     }
     out.push_back(std::move(m));
@@ -466,7 +792,7 @@ bool CitySim::collides() const {
     const double c=std::cos(yaw_),n=std::sin(yaw_),ty=yaw_-hitch_;
     const double mid=(ego_front-ego_rear_overhang)/2;
     const Box tractor{x_+mid*c,y_+mid*n,yaw_,ego_front+ego_rear_overhang,ego_width};
-    const double kx=x_-ego_hitch*c,ky=y_-ego_hitch*n,back=ego_trailer_length/2-ego_trailer_front;
+    const double kx=x_-hitch_m_*c,ky=y_-hitch_m_*n,back=ego_trailer_length/2-ego_trailer_front;
     const Box trailer{kx-back*std::cos(ty),ky-back*std::sin(ty),ty,ego_trailer_length,ego_trailer_width};
     for(const auto& o:objects_) {
         if(std::hypot(o.x-x_,o.y-y_)>40) continue;
@@ -536,8 +862,15 @@ void CitySim::plan_tick() {
     w.x=x_;w.y=y_;w.z=z_;w.yaw=yaw_;w.speed=v_;
     const bool real_lead=P.lead.valid && P.lead.id!=stop_point_lead_id && P.lead.id!=lane_end_lead_id;
     w.lead=real_lead;w.lead_gap=real_lead?P.lead.gap_m:0;w.lead_speed=real_lead?P.lead.speed_mps:0;w.lead_id=real_lead?P.lead.id:0;
-    w.change_interrupted=0;w.change_request=0;w.change_active=0;
-    w.signal=P.lever;w.signal_by=P.lever?2:0;w.signal_cancelled=false;
+    if(drive_) {
+        // drive_speed's AssistState (lane change, who set the lever) and the game's lever (PowertrainState).
+        if(P.game_lever!=w.signal) c.signal_since=t_;
+        w.signal=P.game_lever;w.signal_by=P.turn_signals.by;w.signal_cancelled=P.turn_signals.cancelled;
+        w.change_request=P.lane_change.request;w.change_active=P.lane_change.changing;w.change_interrupted=P.lane_change.interrupted;
+    } else {
+        w.change_interrupted=0;w.change_request=0;w.change_active=0;
+        w.signal=P.lever;w.signal_by=P.lever?2:0;w.signal_cancelled=false;
+    }
     w.gap_front_m=ego_front;w.gap_rear_m=15;
     w.objects=objects_;w.parked.clear();w.traffic_age_s=0;w.blocked_m=NAN;
     // The AI's intent (P1-17), as the core publishes it: the nearest intent_vehicles vehicles.
@@ -572,7 +905,7 @@ void CitySim::plan_tick() {
     // else the file's limit at its first point.
     double limit=P.start_limit;
     if(P.lane) {
-        const double front_s=P.lane->start_s+P.lane->progress+ego_front;
+        const double front_s=drive_?P.turns->provider_s(*P.lane,P.lane->progress+ego_front):P.lane->start_s+P.lane->progress+ego_front;
         for(const auto& e:P.limits) if(e.s<=front_s) limit=e.limit_mps;
     }
     w.speed_limit_mps=std::isfinite(limit)?limit:NAN;
@@ -596,9 +929,11 @@ void CitySim::plan_tick() {
         m.other_path_id=stop->other_path_id;m.other_s=stop->other_s;
         P.stops.receive(m,t_);
     }
-    // The lever: the planner's command (-2/2 for a junction's turn press the lever too).
+    // The lever: the planner's command (-2/2 for a junction's turn press the lever too). drive: the
+    // request drive_speed's TurnSignalControl presses the lever for; snap: the lever itself.
     const int command=planning::turn_signal_command(c);
-    P.lever=(command>0)-(command<0);
+    if(drive_) P.wanted=command;
+    else P.lever=(command>0)-(command<0);
     ++metrics_.planner_ticks;
     // Red lights the front bumper crossed since the last tick.
     if(w.lane) {
@@ -626,27 +961,38 @@ void CitySim::plan_tick() {
     metrics_.planner_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
 
-// drive_speed's longitudinal chain and the kinematic truck, one 50 Hz frame.
+// drive_speed's chain and the truck, one 50 Hz frame: the lateral chain first (lateral "drive"), then
+// the longitudinal one; the plant last.
 void CitySim::control() {
     auto& P=*planner_;
+    if(drive_) {
+        lateral_frame();
+        if(done_) return;
+    }
     if(!P.lane) return;
     auto& lane=*P.lane;
-    lane.progress=lane_s_;lane.tracked=true;
+    if(!drive_) {lane.progress=lane_s_;lane.tracked=true;}
+    // The provider's arc length of a lane distance (past a wide turn's splice the lane's own differs).
+    const auto provider_s=[&](double s) {return drive_?P.turns->provider_s(lane,s):lane.start_s+s;};
     double speed_target=cfg_.set_speed_kmh/3.6;
     const double limit=planner_->c.w.speed_limit_mps;
     if(std::isfinite(limit) && limit>0) speed_target=std::min(speed_target,limit*(1+limit_tolerance)-limit_margin);
     double lead_gap=INFINITY,lead_ahead=INFINITY,lead_speed=0;std::optional<uint64_t> lead_id;
     const double front_offset=ego_front;
-    // Junction speed cap (cap only, no wide turns).
+    // Junction speed cap (drive: lateral_frame's, with the wide turns when junction_paths; snap: cap only).
     junction_turn::Frame junction;
-    if(cfg_.junction_cap && P.turns) {
+    if(drive_) junction=P.junction;
+    else if(cfg_.junction_cap && P.turns) {
         junction_turn::Inputs in;
         in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=curve_deceleration;in.cap=true;in.paths=false;
         in.actors=&objects_;in.stop_s=NAN;
         junction=P.turns->update(lane,P.spans,in);
     }
-    speed_target=std::min(speed_target,curve_speed(lane,lane_s_,lateral_acceleration,curve_deceleration));
-    if(cfg_.junction_cap && junction.cap<speed_target) speed_target=junction.cap;
+    // As drive_speed: the curve speed, the junction cap and the lane end only while LCC steers; the
+    // limits ahead, the stop line and the lead along the lane with the truck on it.
+    const bool steering=!drive_ || P.steering,lane_frame=!drive_ || P.lane_frame;
+    if(steering) speed_target=std::min(speed_target,curve_speed(lane,lane_s_,lateral_acceleration,curve_deceleration));
+    if(steering && cfg_.junction_cap && junction.cap<speed_target) speed_target=junction.cap;
     double cruise_target=speed_target;
     const double remaining=lane.points.back().s-lane_s_;
     // The lane end and the planner's stop point are stopped virtual leads (the nearer of the two), given
@@ -658,25 +1004,28 @@ void CitySim::control() {
     bool dropped_far=false;
     const bool lane_end_far=far>0 && remaining>far;
     dropped_far|=lane_end_far;
-    if(!lane_end_far) {const auto end=lane_end_lead(remaining);lead_gap=end.gap;lead_id=lane_end_lead_id;lead_speed=0;lead_ahead=end.ahead;}
-    if(cfg_.limit_preview) {
+    if(steering && !lane_end_far) {const auto end=lane_end_lead(remaining);lead_gap=end.gap;lead_id=lane_end_lead_id;lead_speed=0;lead_ahead=end.ahead;}
+    if(cfg_.limit_preview && lane_frame) {
         LimitPreviewSettings s;s.tolerance=limit_tolerance;s.margin_mps=limit_margin;
-        const auto preview=limit_preview(P.limits,lane.start_s+lane_s_+front_offset,lane.start_s+lane_s_,s);
+        const auto preview=limit_preview(P.limits,provider_s(lane_s_+front_offset),provider_s(lane_s_),s);
         speed_target=std::min(speed_target,preview.cap);cruise_target=std::min(cruise_target,preview.cap);
     }
-    const double path_s=lane.start_s+lane_s_;
+    const double path_s=provider_s(lane_s_);
     const auto stop_frame=P.stops.update(t_,std::optional<long long>(lane.path_id),path_s,travelled_);
-    if(stop_frame.ahead || stop_frame.s) {
-        const double line_s=stop_frame.ahead?path_s+*stop_frame.ahead:*stop_frame.s;
-        const auto line=stop_line_lead(line_s-path_s,front_offset,stop_margin);
-        if(far>0 && line_s-path_s>far) dropped_far=true;
+    // The line in the provider's arc length (wide turns: last_stop_s for junction_turns next frame).
+    P.last_stop_s=stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
+    if(lane_frame && (stop_frame.ahead || stop_frame.s)) {
+        const double line_s=P.last_stop_s;
+        const double line_ahead=drive_?P.turns->lane_s(lane,line_s)-lane_s_:line_s-path_s;
+        const auto line=stop_line_lead(line_ahead,front_offset,stop_margin);
+        if(far>0 && line_ahead>far) dropped_far=true;
         else if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_lead_id;lead_speed=0;lead_ahead=line.ahead;}
     }
     if(lead_id && !acc_leads::lead_given(lead_gap,0,v_,P.acc_mode,time_gap)) {lead_id.reset();lead_gap=lead_ahead=INFINITY;}
     // The nearest vehicle (a stopped one by the same rules), then that or the virtual lead, whichever
     // asks for the lower speed.
     const LeadFollowing follow{true,front_offset,v_,3.7,5,time_gap,.5};
-    auto found=select_lead(objects_,{&lane,true,lane.offset(x_,y_,lane_s_),x_,y_,yaw_,0,NAN},follow,{speed_target,std::nullopt,INFINITY,INFINITY,0});
+    auto found=select_lead(objects_,{&lane,lane_frame,drive_?P.goal.offset:lane.offset(x_,y_,lane_s_),x_,y_,yaw_,0,NAN},follow,{speed_target,std::nullopt,INFINITY,INFINITY,0});
     if(found.id && !acc_leads::lead_given(found.gap,found.speed,v_,P.acc_mode,time_gap)) {found.id.reset();found.gap=found.ahead=INFINITY;found.combination=0;}
     const double vehicle_accel=found.id && P.lead.valid && P.lead.id==*found.id?P.lead.accel_mps2:0;
     if(P.choice.update(found.id?found.gap:INFINITY,found.speed,vehicle_accel,lead_id?lead_gap:INFINITY,time_gap)) {
@@ -747,14 +1096,28 @@ void CitySim::control() {
     v_=std::max(0.0,v_+a_*control_dt);
     if(v_==0) a_=std::max(0.0,a_);
     metrics_.min_accel_mps2=std::min(metrics_.min_accel_mps2,a_);
-    // Kinematic: the drive axle on the smoothed lane; the trailer's hitch angle.
     const double ds=v_*control_dt;
-    lane_s_+=ds;travelled_+=ds;metrics_.distance_m+=ds;
-    const auto l=lane.local(lane_s_);
-    const double yaw_rate=std::remainder(l.heading-yaw_,2*std::numbers::pi)/control_dt;
-    hitch_+=(yaw_rate-(v_*std::sin(hitch_)-ego_hitch*yaw_rate*std::cos(hitch_))/ego_trailer_axle)*control_dt;
-    x_=l.x;y_=l.y;yaw_=yaw_+yaw_rate*control_dt;
-    lane.progress=lane_s_;
+    travelled_+=ds;metrics_.distance_m+=ds;
+    if(drive_) {
+        // The measured plant: the steering input into the applied steering, the truck and trailer.
+        plant_.step(P.input,v_,control_dt);
+        x_=plant_.x;y_=plant_.y;yaw_=plant_.yaw;hitch_=plant_.hitch;yaw_rate_=plant_.yaw_rate;
+        // The planner's lever command as lever presses (TurnSignalControl after the frame's control, as
+        // drive_speed's command); the game toggles that side's lamp (a press on the side that is on turns it off).
+        P.turn_signals.update(t_,std::optional<int>(P.wanted),P.game_lever);
+        if(P.turn_signals.left!=P.presses_left) {P.presses_left=P.turn_signals.left;P.game_lever=P.game_lever==-1?0:-1;}
+        if(P.turn_signals.right!=P.presses_right) {P.presses_right=P.turn_signals.right;P.game_lever=P.game_lever==1?0:1;}
+        P.lever=P.game_lever;
+    } else {
+        // Kinematic: the drive axle on the smoothed lane; the trailer's hitch angle.
+        lane_s_+=ds;
+        const auto l=lane.local(lane_s_);
+        const double yaw_rate=std::remainder(l.heading-yaw_,2*std::numbers::pi)/control_dt;
+        hitch_+=(yaw_rate-(v_*std::sin(hitch_)-hitch_m_*yaw_rate*std::cos(hitch_))/trailer_axle_m_)*control_dt;
+        x_=l.x;y_=l.y;yaw_=yaw_+yaw_rate*control_dt;yaw_rate_=yaw_rate;
+        lane.progress=lane_s_;
+    }
+    lateral_measures();
     metrics_.max_speed_mps=std::max(metrics_.max_speed_mps,v_);
     // The lane end held: the drive ends (drive_speed releases control there).
     if(out.mode==AccMpc::Hold && found.id && *found.id==lane_end_lead_id && remaining<10) {done_=true;metrics_.end_reason="lane_end";}
@@ -824,8 +1187,19 @@ bool CitySim::step() {
 
 void CitySim::write_log() {
     auto& L=*log_;auto& P=*planner_;
-    if(int(std::lround(t_*100))%10==0) L.trace.push_back({t_,x_,y_,yaw_,v_});
-    if(cfg_.samples && t_+1e-9>=L.next_sample) {L.next_sample+=cfg_.sample_every_s;sample_scene();}
+    L.trace.push_back({t_,x_,y_,yaw_,v_,hitch_});
+    // The AI's boxes every 0.1 s (objects_past), as far back as the samples look.
+    if(cfg_.samples && int(std::lround(t_*100))%10==0) {
+        std::vector<Log::Seen> seen;
+        for(const auto& v:traffic_.vehicles) {
+            const auto b=traffic_.box(v);
+            if(std::hypot(b.x-x_,b.y-y_)<=cfg_.sample_radius_m+60) seen.push_back({v.id,b.x,b.y,b.yaw,v.v});
+        }
+        L.past.emplace_back(t_,std::move(seen));
+        while(!L.past.empty() && L.past.front().first<t_-cfg_.sample_past_s-.15) L.past.pop_front();
+    }
+    // A scene every sample_every_s (counted in 20 ms frames: on the episode's 0.5 s marks).
+    if(cfg_.samples && frame_%std::max(1LL,(long long)std::llround(cfg_.sample_every_s/control_dt))==0) sample_scene();
     if(t_+1e-9<L.next) return;
     L.next+=cfg_.log_dt;
     nlohmann::json r;
@@ -835,6 +1209,9 @@ void CitySim::write_log() {
     r["stop"]={stop.reason,std::isfinite(stop.distance_m)?round_to(stop.distance_m,.1):-1.0};
     r["lead"]=P.lead.valid?nlohmann::json{P.lead.id==stop_point_lead_id?-1:P.lead.id==lane_end_lead_id?-2:(long long)P.lead.id,round_to(P.lead.gap_m,.1),round_to(P.lead.speed_mps,.1)}:nlohmann::json();
     r["lever"]=P.lever;
+    // lateral "drive": the applied steering, the offset from the lane in use and the merge's there, LCC
+    // (0 off, 1 steering, 3 searching), the lane's file (0 followed, -1/1 beside), the lane change under way.
+    if(drive_) r["lat"]={round_to(plant_.applied,.0001),round_to(P.goal.offset,.01),round_to(P.reference.offset,.01),int(P.lcc.state),P.lane_side,P.lane_change.changing,int(P.mpc_status)};
     r["acc"]={P.acc_mode,round_to(P.acc.output().throttle,.001),round_to(P.acc.output().brake,.001),round_to(P.acc.output().a_des_mps2,.01)};
     auto ai=nlohmann::json::array();
     for(const auto& v:traffic_.vehicles) {
@@ -854,17 +1231,27 @@ void CitySim::write_log() {
     L.episode<<r.dump()<<"\n";
 }
 
-// A training scene now (the ego frame: x forward from the drive axle, y left), its future added at
-// the end (finish).
+// A training scene now (contract C7 v2, docs/42: the ego frame, x forward from the drive axle, y left),
+// its future added at the end (finish).
 void CitySim::sample_scene() {
-    auto& P=*planner_;
+    auto& P=*planner_;const auto& c=P.c;const auto& w=c.w;auto& L=*log_;
     if(!P.lane) return;
-    const double c=std::cos(yaw_),s=std::sin(yaw_);
-    const auto local=[&](double x,double y) {return std::array<double,2>{round_to((x-x_)*c+(y-y_)*s,.01),round_to(-(x-x_)*s+(y-y_)*c,.01)};};
+    const double cy=std::cos(yaw_),sy=std::sin(yaw_);
+    const auto local=[&](double x,double y) {return std::array<double,2>{round_to((x-x_)*cy+(y-y_)*sy,.01),round_to(-(x-x_)*sy+(y-y_)*cy,.01)};};
+    const auto heading=[&](double yaw) {return round_to(std::remainder(yaw-yaw_,2*std::numbers::pi),.001);};
     nlohmann::json scene;
+    scene["v"]=2;
     scene["t"]=round_to(t_,.01);
-    scene["ego"]={{"v",round_to(v_,.01)},{"a",round_to(a_,.01)},{"hitch",round_to(hitch_,.0001)},{"set_speed",cfg_.set_speed_kmh/3.6},
-                  {"speed_limit",std::isfinite(P.c.w.speed_limit_mps)?P.c.w.speed_limit_mps:-1.0},{"lever",P.lever}};
+    // The planner's lane change (its state machine: drive_speed's change under way is Execute).
+    const auto fsm=c.fsm.state();
+    const char* state=fsm==planning::LaneChangeFsm::Signal?"signal":fsm==planning::LaneChangeFsm::WaitGap?"wait_gap":fsm==planning::LaneChangeFsm::Execute?"execute":"none";
+    const int side=std::string(state)=="none"?0:c.fsm.side();
+    // The applied front wheel angle (snap: the one the kinematic yaw rate takes on the controller's wheelbase).
+    const double steer=drive_?plant_.wheel_angle():v_>.5?std::atan(control_wheelbase*yaw_rate_/v_):0.0;
+    scene["ego"]={{"v",round_to(v_,.01)},{"a",round_to(a_,.01)},{"yaw_rate",round_to(yaw_rate_,.0001)},{"hitch",round_to(hitch_,.0001)},{"steer",round_to(steer,.0001)},
+                  {"set_speed",cfg_.set_speed_kmh/3.6},{"speed_limit",std::isfinite(w.speed_limit_mps)?w.speed_limit_mps:-1.0},{"lever",P.lever},
+                  {"lane_change",{{"state",state},{"side",side}}},
+                  {"trailer",{{"c_m",hitch_m_},{"l2_m",trailer_axle_m_},{"length_m",ego_trailer_length}}}};
     auto path=nlohmann::json::array();
     for(double d=-20;d<=120;d+=2) {
         if(lane_s_+d<0 || lane_s_+d>P.lane->points.back().s) continue;
@@ -872,24 +1259,107 @@ void CitySim::sample_scene() {
         path.push_back(local(p.x,p.y));
     }
     scene["route"]=std::move(path);
+    // The C1 lanes within sample_lane_radius_m: the ego's chain (rel 0), the lanes left and right of it.
+    {
+        std::map<int,int> rel;
+        std::vector<int> chain=c1_back_;chain.insert(chain.end(),c1_plan_.begin(),c1_plan_.end());
+        for(const int l:chain) rel[l]=0;
+        for(const int l:chain) {
+            const auto& lane=graph_.lanes[size_t(l)];
+            if(lane.left>=0 && !rel.count(lane.left)) rel[lane.left]=-1;
+            if(lane.right>=0 && !rel.count(lane.right)) rel[lane.right]=1;
+        }
+        const double radius=cfg_.sample_lane_radius_m;
+        auto lanes=nlohmann::json::array();
+        for(const auto& h:graph_.near(x_,y_,radius)) {
+            const auto& lane=graph_.lanes[size_t(h.lane)];
+            auto pts=nlohmann::json::array();
+            for(double s=0;;s=std::min(s+2,lane.length)) {
+                const auto p=graph_.at(h.lane,s);
+                if(std::hypot(p.x-x_,p.y-y_)<=radius) pts.push_back(local(p.x,p.y));
+                if(s>=lane.length) break;
+            }
+            if(pts.empty()) continue;
+            const auto r=rel.find(h.lane);
+            lanes.push_back({{"id",lane.id},{"rel",r==rel.end()?nlohmann::json():nlohmann::json(r->second)},{"on_route",lane.on_route},
+                             {"kind",lane.junction?"junction":"road"},{"width_m",round_to(lane.width,.01)},{"speed_limit",-1.0},{"pts",std::move(pts)}});
+        }
+        scene["lanes"]=std::move(lanes);
+    }
+    // The AI within sample_radius_m: kind 0 car (cars and vans), 1 truck (buses and rigid trucks); the
+    // city's AI tows no trailers and parks nothing.
+    std::set<uint64_t> listed;
     auto objects=nlohmann::json::array();
-    for(const auto& o:objects_) {
-        if(std::hypot(o.x-x_,o.y-y_)>cfg_.sample_radius_m) continue;
-        const auto p=local(o.x,o.y);
-        objects.push_back({p[0],p[1],round_to(std::remainder(o.yaw-yaw_,2*std::numbers::pi),.001),round_to(o.speed,.01),round_to(o.length,.01),round_to(o.width,.01)});
+    for(const auto& v:traffic_.vehicles) {
+        const auto b=traffic_.box(v);
+        if(std::hypot(b.x-x_,b.y-y_)>cfg_.sample_radius_m) continue;
+        const auto p=local(b.x,b.y);
+        objects.push_back({p[0],p[1],heading(b.yaw),round_to(v.v,.01),round_to(v.length,.01),round_to(v.width,.01),round_to(v.a,.01),v.kind==2?1:0,v.id});
+        listed.insert(v.id);
     }
     scene["objects"]=std::move(objects);
-    const auto stop=P.c.stop_in_force();
+    // Their past, every sample_past_step_s to sample_past_s, in the ego frame now.
+    auto past=nlohmann::json::object();
+    for(int k=1;k*cfg_.sample_past_step_s<=cfg_.sample_past_s+1e-9;++k) {
+        const double dt=-k*cfg_.sample_past_step_s;
+        const auto it=std::find_if(L.past.begin(),L.past.end(),[&](const auto& snap) {return std::abs(snap.first-(t_+dt))<.011;});
+        if(it==L.past.end()) continue;
+        for(const auto& s:it->second) {
+            if(!listed.count(s.id)) continue;
+            const auto p=local(s.x,s.y);
+            past[std::to_string(s.id)].push_back({round_to(dt,.01),p[0],p[1],heading(s.yaw),round_to(s.v,.01)});
+        }
+    }
+    scene["objects_past"]=std::move(past);
+    const auto stop=c.stop_in_force();
     scene["stop"]={{"reason",stop.reason},{"distance_m",std::isfinite(stop.distance_m)?round_to(stop.distance_m,.1):-1.0}};
     auto lights=nlohmann::json::array();
-    for(const auto& l:P.c.w.lights) {
-        const double d=l.s-(P.c.w.path_s+ego_front);
+    for(const auto& l:w.lights) {
+        const double d=l.s-(w.path_s+ego_front);
         if(d<-5 || d>250) continue;
         lights.push_back({round_to(d,.1),l.known?int(l.state):-1,std::isfinite(l.time_remaining_s)?round_to(l.time_remaining_s,.1):-1.0});
     }
     scene["lights"]=std::move(lights);
-    scene["decision"]=P.c.decision;
-    log_->scenes.push_back({t_,std::move(scene)});
+    // The junctions on the planner's followed path within sample_junction_m (the one the truck is in
+    // too): the distance to the entry from the reference point, the turn (30 degrees either way), the
+    // signs and the conflict points (the highest priority of their other flows).
+    auto junctions=nlohmann::json::array();
+    if(w.lane) {
+        for(const auto& j:w.junctions) {
+            if(j.s_end<w.path_s || j.s-w.path_s>cfg_.sample_junction_m) continue;
+            auto conflicts=nlohmann::json::array();
+            for(const auto& k:w.conflicts) {
+                if(k.prefab_uid!=j.prefab_uid || k.s<j.s-5 || k.s>j.s_end+5) continue;
+                const double ls=std::clamp(k.s-w.lane->start_s,0.0,w.lane->points.back().s);
+                const auto p=w.lane->at(ls);const auto q=local(p.x,p.y);
+                int theirs=0;for(const auto& o:k.others) theirs=std::max(theirs,o.priority);
+                conflicts.push_back({round_to(k.s-w.path_s,.1),q[0],q[1],k.own_priority,theirs});
+            }
+            junctions.push_back({{"d_m",round_to(j.s-w.path_s,.1)},{"turn",j.turn_deg>30?"left":j.turn_deg<-30?"right":"straight"},
+                                 {"stop_sign",j.stop_sign},{"give_way_sign",j.give_way_sign},{"conflicts",std::move(conflicts)}});
+        }
+    }
+    scene["junctions"]=std::move(junctions);
+    // The destination: the route's distance from the point of its polyline nearest the truck to its end.
+    scene["goal"]=nullptr;
+    if(w.route_goal && w.route_goal->polyline.size()>=2) {
+        const auto& line=w.route_goal->polyline;
+        size_t best=0;double best_d=INFINITY,along=0;
+        for(size_t i=0;i+1<line.size();++i) {
+            const double ax=line[i][0],ay=line[i][1],bx=line[i+1][0],by=line[i+1][1];
+            const double l2=(bx-ax)*(bx-ax)+(by-ay)*(by-ay);
+            const double u=l2>0?std::clamp(((x_-ax)*(bx-ax)+(y_-ay)*(by-ay))/l2,0.0,1.0):0;
+            const double d=std::hypot(ax+u*(bx-ax)-x_,ay+u*(by-ay)-y_);
+            if(d<best_d) {best_d=d;best=i;along=u*std::sqrt(l2);}
+        }
+        double d_m=-along;
+        for(size_t i=best;i+1<line.size();++i) d_m+=std::hypot(line[i+1][0]-line[i][0],line[i+1][1]-line[i][1]);
+        const auto g=local(w.route_goal->goal[0],w.route_goal->goal[1]);
+        scene["goal"]={{"d_m",round_to(d_m,.1)},{"x",g[0]},{"y",g[1]}};
+    }
+    scene["decision"]=c.decision;
+    scene["teacher"]={{"want_side",c.want_side},{"yield_wait",c.yield_stop.stop}};
+    L.scenes.push_back({t_,std::move(scene)});
 }
 
 void CitySim::run() {
@@ -901,30 +1371,33 @@ void CitySim::finish() {
     if(stopped_) {stop_now_.duration=t_-stop_now_.t;metrics_.stops.push_back(stop_now_);stopped_=false;}
     metrics_.wall_s=std::chrono::duration<double>(std::chrono::steady_clock::now()-wall_start_).count();
     if(!log_) return;
-    auto& L=*log_;
-    // Samples with their whole future.
+    auto& L=*log_;auto& P=*planner_;
+    // Samples with their whole future (C7 v2: every sample_step_s to sample_future_s, hitch included).
     if(cfg_.samples && !L.scenes.empty()) {
         std::ofstream out((std::filesystem::path(cfg_.out_dir)/"samples.jsonl").string(),std::ios::binary);
         const auto at=[&](double t)->std::optional<Log::Trace> {
             if(L.trace.empty() || t>L.trace.back().t+1e-6) return std::nullopt;
-            const auto it=std::lower_bound(L.trace.begin(),L.trace.end(),t,[](const Log::Trace& a,double v){return a.t<v-1e-9;});
+            const auto it=std::lower_bound(L.trace.begin(),L.trace.end(),t,[](const Log::Trace& a,double v){return a.t<v-1e-6;});
             if(it==L.trace.end()) return std::nullopt;
             return *it;
         };
-        long long written=0;
         for(auto& [t,scene]:L.scenes) {
             const auto now=at(t);
             if(!now || !at(t+cfg_.sample_future_s)) continue;
             const double c=std::cos(now->yaw),s=std::sin(now->yaw);
             auto future=nlohmann::json::array();
-            for(double d=cfg_.sample_step_s;d<=cfg_.sample_future_s+1e-9;d+=cfg_.sample_step_s) {
+            const int n=int(std::lround(cfg_.sample_future_s/cfg_.sample_step_s));
+            for(int k=1;k<=n;++k) {
+                const double d=k*cfg_.sample_step_s;
                 const auto p=at(t+d);
+                if(!p) break;
                 future.push_back({round_to(d,.01),round_to((p->x-now->x)*c+(p->y-now->y)*s,.01),round_to(-(p->x-now->x)*s+(p->y-now->y)*c,.01),
-                                  round_to(std::remainder(p->yaw-now->yaw,2*std::numbers::pi),.0001),round_to(p->v,.01)});
+                                  round_to(std::remainder(p->yaw-now->yaw,2*std::numbers::pi),.0001),round_to(p->v,.01),round_to(p->hitch,.0001)});
             }
             scene["future"]=std::move(future);
-            out<<scene.dump()<<"\n";++written;
+            out<<scene.dump()<<"\n";++metrics_.samples_written;
         }
+        write_samples_meta();
     }
     nlohmann::json m;
     m["end_reason"]=metrics_.end_reason;
@@ -950,7 +1423,7 @@ void CitySim::finish() {
     m["ai_contact_list"]=contacts;
     m["graph"]={{"lanes",graph_.lanes.size()},{"conflicts",graph_.conflicts.size()},{"dump_prefabs",graph_.dump_prefabs},{"geometric_conflicts",graph_.geometric_conflicts},{"completed_curves",graph_.completed_curves},
                 {"signals",graph_.signals.size()},{"recorded_signal_plans",signals_.recorded()}};
-    m["cost_ms"]={{"provider",round_to(metrics_.provider_ms,.1)},{"planner",round_to(metrics_.planner_ms,.1)},{"traffic",round_to(metrics_.traffic_ms,.1)},{"acc_mpc",round_to(metrics_.acc_ms,.1)},
+    m["cost_ms"]={{"provider",round_to(metrics_.provider_ms,.1)},{"lateral",round_to(metrics_.lateral.lateral_ms,.1)},{"lcc_mpc",round_to(metrics_.lateral.mpc_ms,.1)},{"junction_turns",round_to(metrics_.lateral.junction_ms,.1)},{"planner",round_to(metrics_.planner_ms,.1)},{"traffic",round_to(metrics_.traffic_ms,.1)},{"acc_mpc",round_to(metrics_.acc_ms,.1)},
                     {"control_with_acc",round_to(metrics_.control_ms,.1)},{"ego_on_graph",round_to(metrics_.match_ms,.1)},{"logs",round_to(metrics_.log_ms,.1)}};
     m["counts"]={{"control_steps",metrics_.control_steps},{"planner_ticks",metrics_.planner_ticks},{"provider_calls",metrics_.provider_calls},{"lane_reloads",metrics_.lane_reloads},
                  {"planner_lane_loads",metrics_.planner_lane_loads}};
@@ -960,10 +1433,133 @@ void CitySim::finish() {
                        {"leaves_checked",metrics_.intent_leaves_checked},{"leaves_passed",metrics_.intent_leaves_passed},
                        {"passes_checked",metrics_.intent_passes_checked},{"passes_left",metrics_.intent_passes_left},
                        {"unresolved",intent_checks_.size()},{"wrong",metrics_.intent_wrong}};
+    {
+        // The lateral measures (CityMetrics::Lateral).
+        const auto& l=metrics_.lateral;
+        auto e=l.error_m;std::sort(e.begin(),e.end());
+        double sq=0;for(const float v:e) sq+=double(v)*v;
+        const auto pct=[&](double q) {return e.empty()?0.0:double(e[std::min(e.size()-1,size_t(q*double(e.size())))]);};
+        m["lateral"]={{"model",cfg_.lateral},{"junction_paths",cfg_.junction_paths},{"overtake_policy",P.c.overtake_policy},
+                      {"error_rms_m",round_to(e.empty()?0:std::sqrt(sq/double(e.size())),.001)},{"error_p95_m",round_to(pct(.95),.001)},{"error_max_m",round_to(e.empty()?0:double(e.back()),.001)},
+                      {"offset_max_m",round_to(l.offset_max_m,.001)},{"tractor_out_max_m",round_to(l.tractor_out_max_m,.01)},{"tractor_out_s",round_to(l.tractor_out_s,.1)},
+                      {"trailer_lane_junction_max_m",round_to(l.trailer_lane_junction_max_m,.01)},{"trailer_lane_road_max_m",round_to(l.trailer_lane_road_max_m,.01)},
+                      {"trailer_lane_s",round_to(l.trailer_lane_s,.1)},{"trailer_lane_junction_max_t",round_to(l.trailer_lane_junction_max_t,.1)},{"trailer_lane_road_max_t",round_to(l.trailer_lane_road_max_t,.1)},{"trailer_graph_max_t",round_to(l.trailer_graph_max_t,.1)},{"trailer_graph_max_m",round_to(l.trailer_graph_max_m,.01)},{"trailer_graph_s",round_to(l.trailer_graph_s,.1)},
+                      {"lcc_search_s",round_to(l.lcc_search_s,.01)},{"saturated_s",round_to(l.saturated_s,.1)},{"max_hitch_deg",round_to(l.max_hitch_rad*180/std::numbers::pi,.1)},
+                      {"max_wheel_deg",round_to(l.max_wheel_rad*180/std::numbers::pi,.1)},
+                      {"mpc_frames",{{"off",l.mpc_status[0]},{"mpc",l.mpc_status[1]},{"qp_fallback",l.mpc_status[2]},{"low_speed",l.mpc_status[3]},{"bad_input",l.mpc_status[4]}}},
+                      {"lane_changes",{{"started",l.changes_started},{"done",l.changes_done},{"interrupted",l.changes_interrupted}}},
+                      {"lane_finds",l.lane_finds},{"lane_takeovers",l.lane_takeovers},{"samples",e.size()}};
+    }
     m["stubbed_nodes"]=planner_->stubbed;
     m["seed"]=cfg_.seed;
+    m["samples_written"]=metrics_.samples_written;
     std::ofstream((std::filesystem::path(cfg_.out_dir)/"metrics.json").string(),std::ios::binary)<<m.dump(2)<<"\n";
     L.episode.close();L.decisions.close();
+}
+
+
+// samples.meta.json next to samples.jsonl (contract C7 v2): the map, the seed, the commit, the spacings,
+// the teacher (the behavior tree's SHA-256 and the planner's switches) and the lateral model. commit_dirty
+// (not in the contract): the working tree had changes to tracked files when the samples were written.
+void CitySim::write_samples_meta() const {
+    const auto run=[](const std::string& command) {
+        std::string out;
+#ifdef _WIN32
+        FILE* pipe=_popen(command.c_str(),"r");
+#else
+        FILE* pipe=popen(command.c_str(),"r");
+#endif
+        if(!pipe) return out;
+        char buffer[256];
+        while(std::fgets(buffer,sizeof buffer,pipe)) out+=buffer;
+#ifdef _WIN32
+        _pclose(pipe);
+#else
+        pclose(pipe);
+#endif
+        while(!out.empty() && (out.back()=='\n' || out.back()=='\r')) out.pop_back();
+        return out;
+    };
+    std::string commit=cfg_.commit;bool dirty=false;
+    const std::string repo=ETS2_REPO;
+    if(commit.empty() && !repo.empty()) {
+        commit=run("git -C \""+repo+"\" rev-parse HEAD 2>"+std::string(
+#ifdef _WIN32
+            "NUL"
+#else
+            "/dev/null"
+#endif
+            ));
+        dirty=!run("git -C \""+repo+"\" status --porcelain --untracked-files=no 2>"+std::string(
+#ifdef _WIN32
+            "NUL"
+#else
+            "/dev/null"
+#endif
+            )).empty();
+    }
+    const auto tree_file=cfg_.behavior_tree.empty()?std::string(ETS2_BEHAVIOR_TREE):cfg_.behavior_tree;
+    std::string tree_sha;
+    try {tree_sha=sha256_hex(read_file(tree_file));} catch(const std::exception&) {}
+    const auto& c=planner_->c;
+    std::string lateral;
+    if(drive_) {
+        lateral="drive: drive_speed's lateral chain in gt_drive_node.cpp's order (the lane in use from the provider's three files every 0.25 s, "
+                "the turn signal lane change with LaneMerge 0.9 m/s^2 and 4 s, junction turns with the speed cap"+std::string(cfg_.junction_paths?" and the wide turns":", no wide turns")+
+                ", LateralController 6 m + 0.7 s at the drive axle, LCC's state and merge, the LCC MPC (lateral=mpc), VirtualEps 6.5 rad/s; controller wheelbase 3.158 m, "
+                "0.70 rad per unit) on the measured plant (steering first order a(v), c(v), rate at most 0.83 /s, applied within 1.0, wheel 0.707 rad per unit, no delay; "
+                "tractor L1 = 3.126 + 0.276 delta^2 m about the drive axle; fifth wheel 0.513 m behind it, trailer axle 7.937 m behind the kingpin); overtake "+c.overtake_policy;
+    } else lateral="snap: the drive axle on the smoothed followed lane (LanePath::local), the trailer kinematic (fifth wheel 0.478 m, trailer axle 7.851 m); no lane change executor";
+    nlohmann::json m;
+    m["format"]="ets2-scene-samples";m["version"]=2;
+    m["map"]=cfg_.map_name.empty()?std::filesystem::path(cfg_.graph_file).stem().string():cfg_.map_name;
+    m["seed"]=cfg_.seed;m["commit"]=commit;m["commit_dirty"]=dirty;
+    m["sample_every_s"]=cfg_.sample_every_s;m["future_step_s"]=cfg_.sample_step_s;m["future_s"]=cfg_.sample_future_s;
+    m["past_step_s"]=cfg_.sample_past_step_s;m["past_s"]=cfg_.sample_past_s;
+    m["teacher"]={{"behavior_xml_sha256",tree_sha},
+                  {"options",{{"signals",cfg_.signals},{"barriers",cfg_.barriers},{"destination",cfg_.destination},{"yields",cfg_.yields},{"stop_signs",cfg_.stop_signs},
+                              {"turn_blinkers",cfg_.turn_blinkers},{"junction_speed_cap",cfg_.junction_cap},{"limit_preview",cfg_.limit_preview},{"junction_paths",cfg_.junction_paths},
+                              {"overtake_policy",c.overtake_policy},{"yield_intent",cfg_.yield_intent},{"intent_match",cfg_.intent_match},{"set_speed_kmh",cfg_.set_speed_kmh},
+                              {"driver_taps",cfg_.driver_taps},{"traffic",cfg_.traffic}}}};
+    m["lateral"]=lateral;
+    std::ofstream((std::filesystem::path(cfg_.out_dir)/"samples.meta.json").string(),std::ios::binary)<<m.dump(2)<<"\n";
+}
+
+// FIPS 180-4 SHA-256.
+std::string sha256_hex(const std::string& data) {
+    static constexpr uint32_t k[64]{
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,
+        0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,
+        0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,
+        0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+    uint32_t h[8]{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    std::string msg=data;
+    const uint64_t bits=uint64_t(data.size())*8;
+    msg.push_back(static_cast<char>(static_cast<unsigned char>(0x80u)));
+    while(msg.size()%64!=56) msg.push_back(0);
+    for(int i=7;i>=0;--i) msg.push_back(char((bits>>(i*8))&0xff));
+    const auto rotr=[](uint32_t x,int n) {return (x>>n)|(x<<(32-n));};
+    for(size_t off=0;off<msg.size();off+=64) {
+        uint32_t w[64];
+        for(int i=0;i<16;++i)
+            w[i]=uint32_t(uint8_t(msg[off+size_t(4*i)]))<<24|uint32_t(uint8_t(msg[off+size_t(4*i+1)]))<<16|uint32_t(uint8_t(msg[off+size_t(4*i+2)]))<<8|uint32_t(uint8_t(msg[off+size_t(4*i+3)]));
+        for(int i=16;i<64;++i) {
+            const uint32_t s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>3),s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>10);
+            w[i]=w[i-16]+s0+w[i-7]+s1;
+        }
+        uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+        for(int i=0;i<64;++i) {
+            const uint32_t t1=hh+(rotr(e,6)^rotr(e,11)^rotr(e,25))+((e&f)^(~e&g))+k[i]+w[i];
+            const uint32_t t2=(rotr(a,2)^rotr(a,13)^rotr(a,22))+((a&b)^(a&c)^(b&c));
+            hh=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+t2;
+        }
+        h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=hh;
+    }
+    char out[65];
+    for(int i=0;i<8;++i) std::snprintf(out+i*8,9,"%08x",h[i]);
+    return std::string(out,64);
 }
 
 } // namespace city
