@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--yard-selftest") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -31,6 +31,7 @@ try
     }
     // ParseRoute on synthetic memory images; needs neither the game nor its files.
     if (options.ContainsKey("--game-route-selftest")) return GameRoute.SelfTest();
+    if (options.ContainsKey("--yard-selftest")) return YardExport.SelfTest();
     string game = options.GetValueOrDefault("--game") ?? Environment.GetEnvironmentVariable("ETS2_DIR")
         ?? throw new ArgumentException("Pass --game <ETS2 install directory> or set ETS2_DIR");
     if (options.TryGetValue("--audit-looks", out var audit))
@@ -46,6 +47,7 @@ try
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
     if (JunctionDump.Handles(options)) return JunctionDump.Run(options, game);
     if (SpeedLimits.Handles(options)) return SpeedLimits.Run(options, game);
+    if (YardExport.Handles(options)) return YardExport.Run(options, game);
     double distance = Number("--distance-m", 1000);
     bool follow = options.ContainsKey("--follow");
     // Rolling mode: extend once less than extend-below is left ahead, drop points keep-behind past the truck.
@@ -483,6 +485,8 @@ sealed class World : IDisposable
     public bool Invisible(IMapObject? item) => item switch {Road r => Invisible(r), Prefab p => Invisible(p), _ => false};
     // The site a prefab is (its company, service or garage item; Sites.cs), null for other prefabs.
     public (string Kind, string? Name, string? City)? Site(Prefab prefab) => index.Site(prefab.Uid);
+    // Roads and prefabs of the current map by cell (YardExport's search for traffic near a yard).
+    public ItemIndex Index => index;
     // A look without any AI lanes (yard and depot access roads, dirt tracks), unlike rail and
     // tram tracks, which have lanes of their own: drivable, but not by the lane model.
     public bool LaneLess(Road road)

@@ -125,7 +125,7 @@ static class LaneGraphExport
             map_ms = Math.Round(mapMs), export_ms = Math.Round(watch.Elapsed.TotalMilliseconds)}));
         return 0;
     }
-    static string GameVersion(string game)
+    public static string GameVersion(string game)
     {
         var exe = Path.Combine(game, "bin", "win_x64", "eurotrucks2.exe");
         if (!File.Exists(exe)) return "";
