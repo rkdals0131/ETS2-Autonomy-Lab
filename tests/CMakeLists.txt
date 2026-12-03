@@ -39,6 +39,17 @@ target_include_directories(junction_path_test PRIVATE "${ROOT}/ros2/src/ets2_aut
 target_link_libraries(junction_path_test PRIVATE nlohmann_json::nlohmann_json)
 add_test(NAME junction_path COMMAND junction_path_test "${ROOT}/research/junction_turn")
 
+# Yard trajectory, planner and follower (S34, docs/42 C5/C6): trajectory rules and the rig model; a
+# synthetic C6 yard closed loop (fixtures/yard_synthetic.json). The study's seven yards
+# (research/yard_parking/out/scen, git-ignored) run only by hand: yard_parking_test --study research/yard_parking.
+add_executable(trajectory_test trajectory_test.cpp)
+target_include_directories(trajectory_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
+add_test(NAME trajectory COMMAND trajectory_test)
+add_executable(yard_parking_test yard_parking_test.cpp)
+target_include_directories(yard_parking_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
+target_link_libraries(yard_parking_test PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/yard_synthetic.json")
+
 # ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned
 # executable, so they run here. Target names, definitions and libraries as there
 # (ot_sampler_test checks that samples land in "ot_sampler_test.exe").
@@ -73,6 +84,7 @@ if(MSVC)
   target_include_directories(ot_world_read_test PRIVATE "${OT}")
   target_link_libraries(ot_world_read_test PRIVATE nlohmann_json::nlohmann_json)
   add_test(NAME ot_world_read COMMAND ot_world_read_test "${ROOT}/ot/schema/1.62.3.3/fields.json")
+
 
   # SDK gameplay events (P2-7): the core's copy of each event of the SDK header, the state's
   # window, and the module API tails between loaders 0.48.0/0.49.0 and cores 0.66.0/0.67.0.

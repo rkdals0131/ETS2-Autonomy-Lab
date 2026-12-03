@@ -1,0 +1,188 @@
+{
+ "format": "ets2-yard",
+ "version": 1,
+ "frame_id": "world",
+ "created": "2026-12-04T00:00:00Z",
+ "game_version": "1.62.3.3",
+ "company": "synthetic_depot",
+ "city": "testville",
+ "company_item_uid": "00000000000000c1",
+ "prefab_uid": "00000000000000p1",
+ "descriptor": "/prefab2/test/synthetic_yard.ppd",
+ "model": "test",
+ "company_point": [
+  -24355.0,
+  -23770.0
+ ],
+ "height_m": 50.0,
+ "spots": [
+  {
+   "index": 0,
+   "uid": "0000000000000a01",
+   "depot": "unload",
+   "difficulty": "easy",
+   "trailer_length_m": null,
+   "trailer_type": "any",
+   "x": -24378.0,
+   "y": -23748.8,
+   "z": 50.0,
+   "yaw": -1.570796
+  },
+  {
+   "index": 1,
+   "uid": "0000000000000a02",
+   "depot": "unload",
+   "difficulty": "medium",
+   "trailer_length_m": 25.0,
+   "trailer_type": "any",
+   "x": -24366.0,
+   "y": -23748.8,
+   "z": 50.0,
+   "yaw": -1.570796
+  },
+  {
+   "index": 2,
+   "uid": "0000000000000b01",
+   "depot": "load",
+   "difficulty": null,
+   "trailer_length_m": null,
+   "trailer_type": "any",
+   "x": -24397.0,
+   "y": -23778.0,
+   "z": 50.0,
+   "yaw": 0.0
+  },
+  {
+   "index": 3,
+   "uid": "0000000000000b02",
+   "depot": "load",
+   "difficulty": null,
+   "trailer_length_m": null,
+   "trailer_type": "any",
+   "x": -24397.0,
+   "y": -23790.0,
+   "z": 50.0,
+   "yaw": 0.0
+  }
+ ],
+ "outlines": [
+  [
+   [
+    -24400.0,
+    -23800.0
+   ],
+   [
+    -24310.0,
+    -23800.0
+   ],
+   [
+    -24310.0,
+    -23740.0
+   ],
+   [
+    -24400.0,
+    -23740.0
+   ]
+  ]
+ ],
+ "obstacles": [
+  [
+   [
+    -24390.0,
+    -23748.0
+   ],
+   [
+    -24340.0,
+    -23748.0
+   ],
+   [
+    -24340.0,
+    -23740.0
+   ],
+   [
+    -24390.0,
+    -23740.0
+   ]
+  ],
+  [
+   [
+    -24372.2,
+    -23753.0
+   ],
+   [
+    -24371.8,
+    -23753.0
+   ],
+   [
+    -24371.8,
+    -23748.0
+   ],
+   [
+    -24372.2,
+    -23748.0
+   ]
+  ],
+  [
+   [
+    -24340.0,
+    -23800.0
+   ],
+   [
+    -24325.0,
+    -23800.0
+   ],
+   [
+    -24325.0,
+    -23792.0
+   ],
+   [
+    -24340.0,
+    -23792.0
+   ]
+  ]
+ ],
+ "yard_roads": [
+  [
+   [
+    -24286.0,
+    -23780.0
+   ],
+   [
+    -24330.0,
+    -23780.0
+   ],
+   [
+    -24360.0,
+    -23770.0
+   ]
+  ]
+ ],
+ "entrances": [
+  {
+   "x": -24310.0,
+   "y": -23780.0,
+   "yaw_in": 3.141593,
+   "how": "node_joins_road",
+   "node_uid": "00000000000000d1",
+   "joins_uid": "00000000000000e1"
+  }
+ ],
+ "gates": [],
+ "triggers": [],
+ "nearby": {
+  "radius_m": 160,
+  "roads": [
+   [
+    [
+     -24310.0,
+     -23780.0
+    ],
+    [
+     -24260.0,
+     -23780.0
+    ]
+   ]
+  ],
+  "curves": []
+ }
+}

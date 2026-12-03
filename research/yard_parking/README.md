@@ -22,6 +22,7 @@
 - **(b) 연결 후진(견인차만): 28/28 성공**, 계획 28 ms(최대 0.27 s), 5륜–킹핀 오차 중앙값 0.10 m·최대 0.21 m, 방향 2.5° 안, 모두 한 번 전환.
 - **민감도(계획·추종은 기본 모형, 플랜트만 바꿈)**: 가장 큰 것은 **조향 속도**(정지 조향 속도가 절반이면 18/24, 재계획 74번, 꺾임각 68°, 침범 0.40 m)와 **크리프 속도 지연**(1.0 s면 주차는 판정 후보 안이지만 앞뒤로 0.5–0.64 m 넘어가 엄격 기준 12/24, 침범 0.25 m; 연결은 15/28로 트레일러 다리 쪽으로 밀고 들어감). 5륜 위치(0.0·0.9 m, 기본 0.478)는 트레일러 자세를 측정해 쓰면 주차 오차는 그대로이고 재계획이 늘며(0.0 m에서 22/24), 연결은 그 오차가 그대로 앞뒤 오차(0.41–0.50 m)가 되므로 구성 토픽의 5륜 위치를 써야 합니다. 트레일러 축거(7.2·8.5 m), 조향 한계(0.75), 조향 이득(0.6), 지연(최대 12프레임)은 모두 24/24이고 재계획이 조금 늘 뿐입니다.
 - **스택**: 판단은 `planner_node` 행동 트리의 새 가지, 계획은 새 노드(`yard_planner_node`), 추종은 drive_speed(`gt_drive_node`)의 새 "maneuver" 모드. 먼저 평지 시험으로 조향 속도·크리프·5륜·꺾임각 한계·연결 허용 오차를 잽니다(아래 절차).
+- **헤더로 옮김(S34, 아래 절)**: 계획·추종을 rclcpp 없는 헤더(`ros2/src/ets2_autonomy/src/{control,planning}/`)로 옮겼습니다. 옛 모형으로 돌리면 `yard_sim`과 같은 결과(52개 중 46개는 확장 수까지 같음, 계획 길이·전환 수는 52개 모두 같음)이고, 2026-12-01 측정 모형으로는 주차 23/24(실패 1개는 CPU 부하 속 20 s 시간 한도, 단독으로는 17 s에 성공), 연결 28/28입니다.
 
 ## 조사: 굴절차 후진 주차의 표준 방법
 
@@ -250,6 +251,63 @@
 
 1–7은 평지에서, 8은 실제 회사에서 합니다. 2–4의 결과는 `apps/control/matlab/lcc`의 플랜트 맞춤과 같은 방식(시험 기록 → 매개변수 맞춤)으로 정리하면 이 시뮬레이터와 drive_speed가 같은 값을 씁니다.
 
+## 헤더로 옮김 (S34, 2026-12-03)
+
+위 "스택에 넣는 방법"의 3번입니다. `yard_sim.cpp`의 계획·추종을 rclcpp 없는 헤더로 옮기고, 2026-12-01 평지 측정 모형([docs/29](../../docs/29_reference_truck_dynamics.md), `turn-20261201-182135`)을 넣어 이 연구의 7개 야드를 다시 돌렸습니다. 게임 없이 한 일이고, 숫자는 모두 운동학 모형 위의 값입니다(✔ 계산, 게임 확인 전). 궤적과 야드의 형식은 [docs/42](../../docs/42_trajectory_yard_sample_contracts.md)의 C5·C6입니다.
+
+**헤더**(`ros2/src/ets2_autonomy/src/`; 기존 파일·CMake·노드는 고치지 않았습니다)
+
+| 헤더 | 내용 |
+|---|---|
+| `control/trajectory.hpp` | C5 궤적: `TrajectoryPoint`, `Trajectory`, `segments()`(방향이 바뀌는 곳에서 나눔), `validate()`(계약 규칙 위반을 문장으로, 맞으면 ""), `project()`(한 구간 안에서 가장 가까운 점으로 사영: 옆 오차, 끝을 지난 거리, 남은 거리) |
+| `control/rig_model.hpp` | 굴절차 운동학 `RigModel`(기본값 = 측정, 태그축 올림; `tag_axle_lowered()`, `trailer_first_axle_raised()`, `research_s24()`), 트레일러 축 위치에서 L2 계산(`trailer_wheelbase_from_axles`), 적분, 정상 꺾임각, 방향별 LQR 이득 |
+| `planning/yard_map.hpp` | C6 야드 `YardMap`(파일 읽기 없음), `make_scenarios.py`와 같은 규칙의 점유 격자(`build_yard_grid`), 목표별 격자(`build_yard_world`: 목표 자리 비우기, 다른 Load 자리의 트레일러, 연결 대상 트레일러 상자) |
+| `planning/yard_planner.hpp` | Hybrid A*(주차·연결; 세밀 3 s → 거친 단계, 모두 20 s 한도; 재계획은 1.5 s / 8 s), 입구 시작 상태(`yard_start_at_entrance`). 출력은 `control::Trajectory`(source YardPark/YardCouple, 방향 구간, 점마다 꺾임각·곡률·바퀴각·속도, 목표와 허용 오차, c와 L2) |
+| `control/yard_follow.hpp` | `YardFollower`: 방향별 LQR + 조향 앞먹임, 정차 중 조향 맞추기, 구간 끝마다 정지, 재계획 신호(옆 0.7 m, 방향 12°, 꺾임각 12°, 마지막 오차), 페달 크리프 속도 루프(`CrawlSpeed`). 기어는 "기어를 바꿔야 함"(`ChangeGear`) 상태만 내고 순서는 maneuver 모드의 몫입니다 |
+
+**시험**(`tests/`, 빌드는 `tests/build-s34`): `trajectory_test`(계약 규칙, 구간, 사영; 모형의 정상 꺾임각이 측정 63.07°·−25.31°와 0.5° 안, 변형 두 개, L2, LQR, 크리프 속도 루프), `yard_parking_test --fixture tests/fixtures/yard_synthetic.json`(합성 C6 야드를 nlohmann으로 읽어 측정 모형으로 주차, 12 s에 옆으로 1 m 밀린 주차(재계획 1번), 연결을 닫힌 루프로; ctest `yard_parking`), `yard_parking_test --study research/yard_parking`(이 연구의 7개 야드, 아래 표; `out/scen`이 없으면 건너뜀).
+
+닫힌 루프 플랜트는 두 가지입니다.
+
+- 측정 모형: 실제 차 = `RigModel` 기본값(L1(δ) = 3.126 + 0.276 δ², c 0.513, L2 7.937, 0.698 rad/단위, 적용 한계 1.0). 조향은 `turn-20261201-182135`의 속도별 a·c 표(후진 3 km/h, 정지, 5·10·15 km/h, 그 위는 VirtualEps), 속도는 페달 플랜트(아이들 크리프 없음, 가속 페달·브레이크 표, 맞물림 0.35 s), 정차 중 기어 바꿈 0.6 s(가정).
+- S24 모형: `yard_sim` nominal 그대로(3.158 / 0.478 / 7.851, VirtualEps 조향, 3프레임 지연, 1차 속도 지연). 옮긴 코드가 같은 결과를 내는지 보려는 것입니다.
+
+**결과**(전체는 [report/header_table.md](report/header_table.md); 2026-12-04, 다른 프로젝트가 CPU를 거의 100% 쓰는 중에 두 모형을 동시에 낮은 우선순위로 돌림)
+
+| 출처 | 방식 | 성공(판정 후보 1.2 m, 10°) | 엄격 기준(옆 0.3, 앞뒤 0.5 m, 3°) | 첫 계획 시간 중앙값 / 최대 ms | 판정점 오차 중앙값 / 최대 m | 방향 오차 최대 ° | 최대 꺾임각 ° | 전환 수 중앙값 / 최대 | 최대 침범 m |
+|---|---|---|---|---|---|---|---|---|---|
+| `yard_sim`(S24, 2026-12-01) | 주차 | 24/24 | 24/24 | 216 / 9 107 | 0.10 / 0.16 | 2.5 | 51 | 1 / 1 | 0.00 |
+| 헤더 + S24 모형 | 주차 | 24/24 | 24/24 | 614 / 12 157 | 0.10 / 0.16 | 2.5 | 51 | 1 / 1 | 0.00 |
+| 헤더 + 측정 모형 | 주차 | **23/24**(쉬움 7/7, 보통 8/8, 어려움 8/9) | 23/24 | 507 / 4 993(실패 1개 20 016 빼고) | 0.07 / 0.28 | 2.8 | 51 | 1 / 1 | 0.00 |
+| `yard_sim`(S24, 2026-12-01) | 연결 | 28/28 | 28/28 | 28 / 272 | 0.10 / 0.21(5륜–킹핀) | 2.5 | – | 1 / 1 | 0.00 |
+| 헤더 + S24 모형 | 연결 | 28/28 | 28/28 | 15 / 456 | 0.10 / 0.21 | 2.5 | – | 1 / 1 | 0.00 |
+| 헤더 + 측정 모형 | 연결 | 28/28 | 28/28 | 18 / 409 | 0.08 / 0.12 | 2.2 | – | 1 / 1 | 0.00 |
+
+- **옮긴 코드가 같은 결과를 냄 ✔**: S24 모형으로 52개 중 46개는 탐색 확장 수까지 `yard_sim`과 같고(나머지 6개는 세밀 단계가 3 s 시간으로 끝나는 자리라 기계 속도에 따라 다름), 계획 길이·전환 수는 52개 모두 같습니다. 닫힌 루프 오차 차이는 최대 6 mm, 0.1°, 꺾임각 0.2°입니다. 격자는 7개 야드 모두 `make_scenarios.py`의 `.grid`와 칸 하나 다르지 않습니다.
+- **궤적 검사 ✔**: 두 모형의 모든 계획(재계획 포함)이 `validate()`를 통과했고 점 간격 최대는 0.100 m입니다.
+- **측정 모형의 실패 1개는 시간 한도입니다 ✔**: `trameri_lyon` 8번(어려움)이 20 s 한도에 걸렸습니다. 같은 자리를 혼자 돌리면 17.3 s(거친 단계, 확장 118 479개)에 성공하고, 경로는 길이 107.9 m에 전환 1번, 마지막 오차 옆 −0.04 m, 앞뒤 −0.03 m, 1.0°입니다. 이 자리는 옛 결과에서도 가장 느렸습니다(2026-12-01 `yard_sim` 9.1 s, 확장 150 430개). 같은 조건에서 번갈아 재면 옛 모형으로도 `yard_sim` 19.2 s / 16.9 s, 헤더 18.4 s / 14.8 s여서 헤더가 느린 것이 아니라 오늘의 기계가 12-01보다 약 2배 느립니다. 측정 모형이 탐색을 더 어렵게 만든 것도 아닙니다(확장 수는 옛 모형보다 적음). 따라서 성공 수 감소는 기계 부하 때문이고, 다만 이 자리는 부하가 있는 PC에서 20 s 한도에 가깝다는 뜻입니다. 게임과 함께 돌릴 때는 계획 스레드 우선순위, 한도, 또는 입구에 다가오는 동안 미리 계획하기를 정해야 합니다 △.
+- **측정 모형에서 달라진 것**: 보통 자리 몇 개는 확장 수가 늘고(eurogoodies 3번 5 862 → 24 389, stokes 5번 1 871 → 12 556) 몇 개는 줄었습니다(globeur 7번 6 607 → 1 809). 주행 거리 중앙값은 비슷하고(주차 90 → 87 m, 연결 67 → 68 m) 걸린 시간은 깁니다(주차 75 → 84 s, 연결 72 → 81 s). 페달 플랜트의 출발(크리프 없음)과 정차 중 기어 바꿈·조향 맞추기 때문으로 봅니다 △(따로 나눠 재지 않음). 연결의 5륜–킹핀 오차는 줄었습니다(최대 0.21 → 0.12 m).
+- **앞으로 들어가 끝나는 쉬운 자리**: `trameri_lyon` 5번은 측정 모형에서 판정점 옆 −0.28 m(꺾임각 −5.2°)로 엄격 기준 0.3 m에 가장 가깝습니다. 추종 오차는 0.02 m이므로 추종이 아니라 계획이 목표 허용(1.2 m, 10°) 안에서 트레일러가 다 펴지기 전에 끝나는 것입니다. 옛 모형은 −0.10 m였습니다.
+
+**남은 차이**
+
+- 주차 허용 오차: 궤적의 `tol_long_m`·`tol_lat_m`·`tol_yaw_rad`는 상자(앞뒤 1.2 m, 옆 1.2 m, 10°)로 냅니다. S23 판정 후보는 반경 1.2 m여서 시험은 반경으로 셉니다.
+- 연결 목표: C5대로 5륜이 킹핀 위(`couple_fifth_wheel_ahead_m` 기본 0)입니다. 평지 측정에서는 5륜이 킹핀 0.55–0.56 m 앞일 때 붙었으므로(docs/29), maneuver 모드가 그 앞에서 `attach`를 누를지, 이 값을 0.55로 둘지 정해야 합니다.
+- 정차 조향: 기존 `VirtualEps`의 정지 centering은 0이고 측정은 0.485/s입니다. 시험 플랜트는 측정 표를 쓰고, 추종기의 조향 맞추기(0.04 rad)는 이 차이에서도 통과합니다.
+- 계획 시간은 이 기계의 부하에 따라 두 배까지 달라집니다. 표의 시간은 한 번의 측정입니다.
+
+다시 돌리기(낮은 우선순위; 출력은 CSV와 로그뿐, 궤적은 `--trace-dir`를 줄 때만):
+
+```powershell
+pixi run cmake -S tests -B tests/build-s34 -G Ninja -DCMAKE_BUILD_TYPE=Release
+pixi run cmake --build tests/build-s34 -j 2 --target trajectory_test yard_parking_test
+tests\build-s34\yard_parking_test.exe --study research/yard_parking --models s24 --out research/yard_parking/out/header/s24.csv
+tests\build-s34\yard_parking_test.exe --study research/yard_parking --models measured --out research/yard_parking/out/header/measured.csv
+apps\learn\.venv\Scripts\python research\yard_parking\compare_header.py
+```
+
+한 자리만: `--yards trameri --modes park --spots 8 --debug`(단계 전환과 계획을 찍음), 탐색 시간 배율: `--time-scale 2`.
+
 ## 다시 만들기
 
 ```powershell
@@ -278,5 +336,6 @@ apps\learn\.venv\Scripts\python research\yard_parking\run_study.py --jobs 4
 | `yard_sim.cpp`, `CMakeLists.txt` | Hybrid A* 계획, LQR 추종, 조향·속도 플랜트, 변형, 결과 CSV와 궤적 |
 | `run_study.py` | 전체 실행(주차 20개 변형, 연결 13개 변형), `report/table.md`·`results.csv`·그림 |
 | `plot_yards.py`, `plot_runs.py` | 야드 그림, 실행 그림 |
+| `compare_header.py` | 헤더 실행(`tests/yard_parking_test --study`, `out/header/*.csv`)과 `yard_sim` nominal 비교 → `report/header_table.md` |
 | `report/` | 결과 표, 결과 CSV, 그림(README가 참조) |
 | `yards/`, `out/`, `build/` | Git 제외: 지도에서 꺼낸 야드, 시나리오 격자, 실행 결과·궤적, 빌드 |
