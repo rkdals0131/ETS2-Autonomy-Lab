@@ -280,6 +280,8 @@
 - 링의 형식 번호가 올라가므로 릴레이는 새로 빌드한 것이어야 합니다. 옛 릴레이는 오류를 내고 시작하지 않습니다.
 - **loader를 바꾸는 작업은 게임을 껐다 켜야 합니다.** 남은 일 중에는 벌금 이벤트(P2-7)가 여기에 해당합니다.
 
+**설치함: core 0.70.0**(2026-12-04 05:40, 게임이 꺼진 동안 DLL만 교체, 해시 `E55B1665…`, 커밋 `71158c0`. 이전 0.69.0은 `ot/backup/2026-12-04-before-core-0.70.0/`(설치돼 있던 DLL과 `ot_config.json`)와 `ot/dist/backups/`. loader는 0.50.1 그대로). `ros2/install`은 `fd7af9d`(ets2_msgs 0.9.0, 묶음 6)로 다시 빌드했습니다(7분 34초). 새 설치본으로 relay `messages_test` 12개와 `ros_endpoint_test` 3개가 통과했습니다(S35가 예전 설치본에서 본 실패는 사라짐). 게임에서는 아직 돌리지 않음 △. 다음에 일을 받은 채 `ros2 topic echo /ets2/game/job_target`과 `ot.cmd job_target`으로 [research/job_target](../research/job_target/README.md) 6절 1–5단계를 봄.
+
 **설치함: core 0.69.0**(2026-12-02 01:26, 게임이 꺼진 동안 DLL만 교체, 해시 `BD3AF2FC…`, 커밋 `87d59a5`. 이전 0.68.0은 `ot/backup/2026-12-02-before-core-0.69.0/`. 설치된 `ot_config.json`은 그대로이며 `traffic_intent_vehicles`가 없으면 48). `ros2/install`은 `7ecbd8e`(메시지 0.8.0, P1-16)로 다시 빌드했고, 04:17에 `5afa4c7`(P1-17, 양보의 AI 출구 의도 섀도)로 한 번 더 빌드했습니다. 게임에서는 아직 돌리지 않음 △. 다음 주행에서 `ot.cmd version`의 `traffic_intent`, `sdk_timing`의 `intent`, 교통 토픽의 `path_count`, planner debug의 `yield_intent.available`을 봄.
 
 **설치함: loader 0.50.0과 core 0.68.0**(2026-12-01 16:35, 게임이 꺼진 동안. S19, 커밋 `27d92fb`. 이전 판 0.49.0·0.67.0은 `ot/backup/2026-12-01-before-loader-0.50.0/`. 0.49.0·0.67.0은 11:26에 설치했지만 게임에서 한 번도 돌지 않은 채 바뀜). `ros2/install`은 `ets2_msgs` 0.7.0으로, 작업 트리의 미완성 변경이 섞이지 않게 커밋된 HEAD를 따로 꺼낸 폴더(git worktree)에서 빌드함.
@@ -650,3 +652,5 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
   - S35(core 0.70.0, 일의 목표 자리 GT)가 끝났습니다. **묶음 6의 다섯이 모두 끝났습니다.** 이 세션이 S35의 시험 등록 줄을 `tests/CMakeLists.txt`에 넣고(S34가 끝난 뒤라 충돌 없음) 휴대용 시험 16개와 relay 메시지 시험 12개를 다시 돌렸습니다. [16](16_ros2_bridge.md)에 `/ets2/game/job_target`을, [41](41_gt_inventory.md)에 B3+ 줄을 더했습니다.
   - 설치 방법(게임이 켜져 있어도 됨): `ot.cmd loader unload` → `ot\dist\ot_core.dll`을 게임 `bin\win_x64\plugins\ot_runtime\`로 교체 → `ot.cmd loader load`. loader는 0.50.1 그대로입니다. ROS 쪽은 릴레이를 멈춘 뒤 `pixi run build`로 `ros2/install`을 ets2_msgs 0.9.0으로 다시 만듭니다(예전 `ros2/install`이 먼저 잡히면 새 메시지 시험이 실패하는 것을 S35가 봄). 되돌리기는 `ot/dist/backups/ot_core-0.69.0.dll`.
   - 다음 묶음(묶음 7) 후보: drive_speed의 maneuver 모드와 C5 변환, `yard_planner_node`와 행동 트리 가지·도착 상태기계(L3), 시뮬레이터에 옮겨 쓴 drive_speed 코드를 헤더로(L3), 경로 파일로 경로 차선 변경 표본 늘리기와 에피소드 병렬(L4), 시뮬레이터 안 궤적 추종기(L4). 게임이 필요한 일: core 0.70.0 설치 뒤 일을 받은 채 `/ets2/game/job_target` 확인(1–5단계), `ETS_SysID`에서 연결 옆·각도 허용 오차.
+  - 사용자 요청으로 커밋(묶음 6을 구역별 6개, `9905631`–`fd7af9d`), core 0.70.0 설치, `ros2/install` 다시 빌드를 했습니다. `ot/README.md`의 다른 세션 변경(docs/legacy 링크 8줄)은 커밋에 넣지 않고 작업 트리에 그대로 두었습니다.
+  - 예전 서브에이전트 빌드 폴더 57개(약 7.1 GB, `ros2/build|install|log-p*·v*·pl1`, `apps/sim/build-p*·v18`, `tests/build-p41·p42`, `research/junction_turn/build-p113`)는 지우지 않고 바탕화면 `삭제후보\ETS2-Autonomy-Lab\`로 경로 그대로 옮겼습니다(사용자 요청: 삭제는 사용자가 직접). 같은 드라이브라 공간은 그 폴더를 지워야 늘어납니다. 남긴 것은 런처용 `ros2/build·install·log`, 각 기본 `build`, 묶음 6의 `-s33`–`-s37`입니다.

@@ -244,7 +244,7 @@ core 0.69.0은 빌드와 게임 없는 시험만 마쳤고 게임에는 아직 �
 
 ## 일의 주차 자리와 일 트레일러 (core 0.70.0, ets2_msgs 0.9.0)
 
-core 0.70.0은 빌드와 게임 없는 시험만 마쳤고 게임에는 아직 넣지 않았습니다(P5-2, [research/job_target](../research/job_target/README.md), [docs/42](../docs/42_trajectory_yard_sample_contracts.md) C6). loader는 0.50.1 그대로입니다. 이전 core는 `dist/backups/ot_core-0.69.0.dll`(pdb, `ot_schema-0.69.0.json`)에 있습니다.
+core 0.70.0은 2026-12-04 05:40에 게임이 꺼진 동안 설치했고(해시 `E55B1665…`), 게임에서는 아직 돌리지 않았습니다(P5-2, [research/job_target](../research/job_target/README.md), [docs/42](../docs/42_trajectory_yard_sample_contracts.md) C6). loader는 0.50.1 그대로입니다. 이전 core는 `dist/backups/ot_core-0.69.0.dll`(pdb, `ot_schema-0.69.0.json`)에 있습니다.
 
 **무엇을 내는지.** Tier 1 상태에 `job_target`이 붙습니다. economy와 지금 일이 있는지, 일의 하차 자리 넷(쉬움·보통·어려움·rigid, 일에 없는 자리는 `valid` false)과 출발 자리, 고른 자리(`selected_target`, 고르기 전 0xFFFFFFFF), 출발·도착 회사 id(회사 sort name, SDK `source.company.id`·`destination.company.id`와 같은 뜻), 일 트레일러(플레이어 actor +0xC8)의 연결 여부·자세·사슬 길이·판정점(사슬 마지막 트레일러의 local (0, 0, [+0x2C]))입니다. 좌표는 ROS world(x = SCS X, y = −SCS Z, z = SCS Y)이고 yaw는 트레일러 뒤끝에서 코로 향하는 방향입니다. 릴레이가 `/ets2/game/job_target`(`ets2_msgs/JobTarget`, latched)으로 내용이 바뀔 때 냅니다.
 
