@@ -1,0 +1,20 @@
+{
+ "format": "ets2-scene-samples",
+ "version": 2,
+ "map": "fixture-straight",
+ "seed": 3,
+ "commit": "fixture",
+ "sample_every_s": 0.5,
+ "future_step_s": 0.1,
+ "future_s": 8.0,
+ "past_step_s": 0.5,
+ "past_s": 1.0,
+ "teacher": {
+  "behavior_xml_sha256": "fixture",
+  "options": {
+   "signals": true,
+   "yields": true
+  }
+ },
+ "lateral": "hand-made fixture (test_traj.py)"
+}

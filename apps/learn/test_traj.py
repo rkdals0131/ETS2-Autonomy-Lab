@@ -1,0 +1,340 @@
+"""Checks of the stage B trajectory pipeline (traj/). From apps/learn:
+    .venv-cuda\\Scripts\\python -m unittest -v test_traj      (the GPU environment)
+    .venv\\Scripts\\python -m unittest -v test_traj           (the CPU-only one)
+Reading C7 samples (docs/42): real v1 lines and hand-made v2 fixtures (traj/fixtures), masks of
+the fields v1 lacks, resampling of the future and of the object past, the cache (duplicate files
+and lines, groups, a split by group), the network (sizes, padding that does not change the
+output, the winner-takes-all loss), the baselines, the metrics (lateral and longitudinal errors,
+stop compliance), and one training step, evaluation, report and ONNX round trip on the fixtures.
+"""
+import json
+import math
+import pathlib
+import shutil
+import tempfile
+import unittest
+
+import numpy as np
+import torch
+
+from traj import metrics as MX
+from traj import nets as N
+from traj import scene as S
+from traj import train as T
+
+HERE = pathlib.Path(__file__).resolve().parent
+FIX = HERE / "traj" / "fixtures"
+
+
+def lines(path):
+    return [json.loads(x) for x in pathlib.Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+class ReadTest(unittest.TestCase):
+    def test_v1_line_masks_what_v1_lacks(self):
+        d = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[1]
+        g = S.Grid()
+        s = S.tensorize(d, g)
+        self.assertEqual(int(s["version"]), 1)
+        self.assertEqual(len(d["route"]), 71)
+        # 71 route points: 8 chunks of 10 sharing their ends, the last one of 8 points.
+        self.assertEqual(s["map_mask"][:g.route_chunks].sum(1).tolist(), [10] * 7 + [8])
+        self.assertEqual(s["map_mask"][g.route_chunks:].sum(), 0)                  # no lanes in v1
+        np.testing.assert_allclose(s["map_pts"][1, 0, :2] * S.POS, d["route"][9], atol=1e-4)   # chunks share points
+        n = len(d["objects"])
+        self.assertEqual(s["obj_mask"][:, 0].sum(), min(n, g.objects))
+        self.assertEqual(s["obj_mask"][:, 1:].sum(), 0)                            # no object past in v1
+        self.assertEqual(s["obj_attr"][:, 3:].sum(), 0)                            # a, kind, past unknown
+        for k in ("junction_mask", "conflict_mask", "goal_mask"):
+            self.assertEqual(float(np.sum(s[k])), 0.0, k)
+        self.assertEqual(s["ego"][20], 0)                                          # the v2 flag
+        self.assertEqual(s["ego"][2], 0)
+        self.assertEqual(s["ego"][11:16].sum(), 0)                                 # no lane change state
+        # The 0.5 s future on the 0.5 s grid is the future itself.
+        fut = np.array(d["future"])
+        np.testing.assert_allclose(s["target"][:, :2], fut[:, 1:3], atol=1e-4)
+        np.testing.assert_allclose(s["target"][:, 3], fut[:, 4], atol=1e-4)
+        self.assertEqual(s["target_mask"].sum(), 16)
+        self.assertTrue(s["situation"][S.SITUATIONS.index("following")])
+
+    def test_v2_fixture_fields(self):
+        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
+        meta = S.read_meta(FIX / "v2" / "junction-a")
+        self.assertTrue(meta["found"])
+        self.assertEqual((meta["future_step_s"], meta["past_step_s"]), (0.1, 0.5))
+        g = S.Grid()
+        s = S.tensorize(a, g, meta)
+        self.assertEqual(int(s["version"]), 2)
+        lanes = s["map_attr"][g.route_chunks:]
+        used = s["map_mask"][g.route_chunks:].sum(1) > 0
+        # The ego's lane first, then the junction lane on the route, the left lane, the crossing road.
+        rel = [int(np.argmax(x[2:6])) for x in lanes[used]]
+        self.assertEqual(rel[0], 0)
+        self.assertTrue(lanes[used][0][6])                                         # on the route
+        self.assertIn(1, rel)                                                      # rel -1
+        self.assertEqual(int(used.sum()), 3 + 2 + 3 + 5)                           # 26, 12, 26 and 41 points in chunks of 10
+        # Objects by distance: 10.0 (parked, no past), -15 (two past), 25 (two past), 45 (one past).
+        o = s["obj_mask"]
+        self.assertEqual(o[:4].sum(1).tolist(), [1, 3, 3, 2])
+        self.assertEqual(int(np.argmax(s["obj_attr"][0, 4:10])), 3)                # parked car
+        self.assertEqual(int(np.argmax(s["obj_attr"][3, 4:10])), 2)                # trailer
+        self.assertAlmostEqual(float(s["obj_attr"][2, 2] * S.ACC), 0.3, places=5)  # a
+        # Object 11's past at -0.5 and -1.0 s, x/POS.
+        np.testing.assert_allclose(s["obj_pts"][2, 1:, 0] * S.POS, [21.8, 18.6], atol=1e-4)
+        np.testing.assert_allclose(s["obj_pts"][2, 1:, 5], [-0.5, -1.0])
+        self.assertEqual(s["junction_mask"].sum(), 1)
+        self.assertEqual(s["junction"][0, 2], 1)                                   # left
+        self.assertEqual(s["conflict_mask"].sum(), 2)
+        self.assertEqual(s["conflict"][0, 5], 1)                                   # theirs (12) over ours (10)
+        self.assertEqual(s["stop"][1], 1)
+        self.assertAlmostEqual(float(s["stop"][6] * S.DIST), 21.8, places=4)
+        self.assertEqual(float(s["goal_mask"]), 1)
+        self.assertEqual(s["light_mask"].sum(), 1)
+        self.assertEqual(int(np.argmax(s["light"][0, 3:])), S.LIGHT_STATES.index(2))   # red
+        e = s["ego"]
+        self.assertEqual((e[8], e[12], e[16], e[20]), (1, 0, 1, 1))                # lever -1, lane change none, trailer, v2
+        self.assertEqual(e[11], 1)
+        # Future every 0.1 s resampled to 0.5 s: the braking profile at 1 s, stopped at the line.
+        a_brake = 64 / (2 * 21.8)
+        self.assertAlmostEqual(float(s["target"][1, 0]), 8 - 0.5 * a_brake, places=2)
+        self.assertAlmostEqual(float(s["target"][-1, 0]), 21.8, places=2)
+        self.assertTrue(s["situation"][S.SITUATIONS.index("light_stop")])
+        self.assertTrue(s["situation"][S.SITUATIONS.index("junction_turn")])
+        self.assertFalse(s["situation"][S.SITUATIONS.index("following")])          # the car at 25 m is in the left lane
+        # The yield line: a field C7 does not know is ignored; the teacher label counts.
+        sc = S.tensorize(c, g, meta)
+        self.assertTrue(sc["situation"][S.SITUATIONS.index("yield_wait")])
+        self.assertEqual(int(sc["teacher_yield"]), 1)
+        self.assertEqual(float(sc["goal_mask"]), 0)
+        self.assertEqual(sc["ego"][16], 0)                                         # no trailer
+        (b,) = lines(FIX / "v2" / "straight-b" / "samples.jsonl")
+        sb = S.tensorize(b, g, S.read_meta(FIX / "v2" / "straight-b"))
+        self.assertTrue(sb["situation"][S.SITUATIONS.index("lane_change")])
+        self.assertTrue(sb["situation"][S.SITUATIONS.index("following")])
+        self.assertEqual(int(sb["teacher_side"]), -1)
+        self.assertEqual(sb["ego"][14], 1)                                         # execute
+        self.assertEqual(sb["ego"][15], -1)
+
+    def test_resampling(self):
+        # 0.1 s output from 0.5 s points: linear between them (and from the state now).
+        fut = [[0.5, 1.0, 0.0, 0.0, 2.0], [1.0, 2.0, 0.0, 0.0, 2.0]]
+        out, mask = S.resample_future(fut, 2.0, 0.1 * np.arange(1, 16))
+        np.testing.assert_allclose(out[:10, 0], 0.2 * np.arange(1, 11), atol=1e-6)
+        self.assertEqual(mask.tolist(), [1] * 10 + [0] * 5)                         # never extrapolated
+        # Yaw across +-pi: interpolated the short way.
+        out, _ = S.resample_future([[1.0, 0, 0, 3.1, 1], [2.0, 0, 0, -3.1, 1]], 1.0, np.array([1.5]))
+        self.assertAlmostEqual(abs(float(out[0, 2])), math.pi, places=3)
+        # Past: none older than the oldest point.
+        past, pm = S.resample_past([[-0.6, 0.0, 0.0, 0.0, 1.0]], (1.0, 0.0, 0.0, 1.0), S.Grid())
+        self.assertEqual(pm.tolist(), [1, 0])
+        self.assertAlmostEqual(float(past[0, 1]), 1.0 - 0.5 / 0.6, places=6)
+
+    def test_route_projection(self):
+        route = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
+        s, lat, head = S.route_project(np.array([[5.0, 1.0], [11.0, 5.0], [10.0, 15.0], [-3.0, 0.0]]), route)
+        np.testing.assert_allclose(s, [5.0, 15.0, 25.0, -3.0])
+        np.testing.assert_allclose(lat, [1.0, -1.0, 0.0, 0.0])
+        np.testing.assert_allclose(head, [0.0, math.pi / 2, math.pi / 2, 0.0])
+
+
+class CacheTest(unittest.TestCase):
+    def test_duplicates_groups_and_split(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp = pathlib.Path(tmp)
+            src = tmp / "src"
+            shutil.copytree(FIX, src)
+            # The same episode copied elsewhere, and an episode that starts like another one.
+            shutil.copytree(src / "v1" / "de-city-2500-s1", src / "again" / "de-city-2500-s1")
+            first = (src / "v1" / "de-start-s2" / "samples.jsonl").read_text(encoding="utf-8").splitlines()[0]
+            (src / "again" / "rb-new-s2").mkdir(parents=True)
+            extra = lines(src / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
+            extra["t"] = 99.0
+            (src / "again" / "rb-new-s2" / "samples.jsonl").write_text(first + "\n" + json.dumps(extra) + "\n", encoding="utf-8")
+            info = S.build_cache([src], tmp / "cache", log=lambda *_: None)
+            self.assertEqual(info["files"], 6)
+            self.assertEqual(info["duplicate_files"], 1)
+            self.assertEqual(info["duplicate_lines"], 1)
+            self.assertEqual(info["samples"], 5 + 3 + 1)
+            self.assertEqual(info["versions"], {"1": 6, "2": 3})
+            groups = {pathlib.Path(e["path"]).parent.name: e["group"] for e in info["episode_list"]}
+            self.assertEqual(groups["de-city-2500-s1"], "de|seed 1")
+            self.assertEqual(groups["rb-new-s2"], "rb|seed 2")
+            self.assertEqual(groups["junction-a"], "fixture-junction|seed 7")
+            arrays, info2 = S.load_cache(tmp / "cache", mmap=False)
+            self.assertEqual(arrays["map_pts"].shape[1:], (56, 10, 4))
+            self.assertEqual(len(arrays["episode"]), 9)
+            split = S.split_groups(info2, 0.2, 0.2, seed=3)
+            self.assertEqual(split["unit"], "group")
+            parts = {}
+            for part in ("train", "val", "test"):
+                for e in split[part]:
+                    parts.setdefault(info2["episode_list"][e]["group"], set()).add(part)
+            self.assertTrue(all(len(p) == 1 for p in parts.values()))                 # a group never straddles
+            self.assertEqual(sorted(sum((split[p] for p in ("train", "val", "test")), [])), list(range(5)))
+
+
+def batch_of(samples):
+    return [torch.from_numpy(np.stack([s[k] for s in samples]).astype(np.float32)) for k in S.INPUT_NAMES]
+
+
+class NetTest(unittest.TestCase):
+    def test_sizes_within_ten_percent(self):
+        for size in N.SIZES:
+            n = N.parameter_count(N.build(size))
+            self.assertLess(abs(n - N.SIZE_TARGETS[size]) / N.SIZE_TARGETS[size], 0.10, (size, n))
+
+    def test_forward_shapes_and_padding_is_ignored(self):
+        torch.manual_seed(0)
+        g = S.Grid()
+        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
+        v1 = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
+        samples = [S.tensorize(x, g) for x in (a, c, v1)]
+        for head, k in (("single", 1), ("multi", 4)):
+            net = N.build("100k", head=head, modes=4, steps=g.steps).eval()
+            inputs = batch_of(samples)
+            traj, logits = net(*inputs)
+            self.assertEqual(tuple(traj.shape), (3, k, g.steps, 4))
+            self.assertEqual(tuple(logits.shape), (3, k))
+            self.assertTrue(bool(torch.isfinite(traj).all()))
+            # Garbage where the masks say nothing is: the same output.
+            noisy = [x.clone() for x in inputs]
+            names = list(S.INPUT_NAMES)
+            for data, mask in (("map_pts", "map_mask"), ("obj_pts", "obj_mask")):
+                m = noisy[names.index(mask)] < 0.5
+                noisy[names.index(data)][m] = 37.0
+            for data, mask in (("light", "light_mask"), ("junction", "junction_mask"), ("conflict", "conflict_mask")):
+                m = noisy[names.index(mask)] < 0.5
+                noisy[names.index(data)][m] = -11.0
+            noisy[names.index("goal")][noisy[names.index("goal_mask")] < 0.5] = 5.0
+            # Attributes of empty map and object tokens too.
+            for attr, mask in (("map_attr", "map_mask"), ("obj_attr", "obj_mask")):
+                empty = noisy[names.index(mask)].amax(-1) < 0.5
+                noisy[names.index(attr)][empty] = 9.0
+            t2, l2 = net(*noisy)
+            torch.testing.assert_close(traj, t2, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(logits, l2, atol=1e-5, rtol=1e-5)
+
+    def test_winner_takes_all(self):
+        target = torch.zeros(2, 3, 4)
+        target[..., 0] = torch.tensor([1.0, 2.0, 3.0])
+        tmask = torch.ones(2, 3)
+        traj = torch.zeros(2, 2, 3, 4)
+        traj[:, 0] = target + torch.tensor([0.0, 5.0, 0.0, 0.0])       # 5 m off
+        traj[:, 1] = target + torch.tensor([0.0, 0.1, 0.0, 0.0])       # 0.1 m off: the winner
+        traj.requires_grad_(True)
+        logits = torch.zeros(2, 2, requires_grad=True)
+        loss, terms = N.loss_terms(traj, logits, target, tmask, detail=True)
+        loss.backward()
+        self.assertEqual(float(traj.grad[:, 0].abs().sum()), 0.0)        # the loser gets no regression gradient
+        self.assertGreater(float(traj.grad[:, 1].abs().sum()), 0.0)
+        self.assertGreater(float(logits.grad[:, 1].neg().min()), 0.0)    # its logit is pushed up
+        self.assertAlmostEqual(terms["pos"], 0.5 * 0.1 ** 2, places=6)
+        self.assertAlmostEqual(terms["cls"], math.log(2), places=5)
+        # A sample without a valid target point does not count.
+        loss2, _ = N.loss_terms(traj.detach(), logits.detach(), target, torch.tensor([[1.0, 1, 1], [0, 0, 0]]))
+        loss1, _ = N.loss_terms(traj.detach()[:1], logits.detach()[:1], target[:1], tmask[:1])
+        self.assertAlmostEqual(float(loss2), float(loss1), places=6)
+
+
+class BaselineMetricTest(unittest.TestCase):
+    def test_baselines(self):
+        times = np.array([1.0, 2.0])
+        cv = N.cv_straight(np.array([5.0]), times)
+        np.testing.assert_allclose(cv[0, :, 0], [5, 10])
+        # A quarter circle of radius 10 from (0, 0) to the left, starting 10 m behind.
+        s = np.linspace(0, 10 * math.pi / 2, 30)
+        route = np.vstack([[[-10.0, 0.0]], np.stack([10 * np.sin(s / 10), 10 * (1 - np.cos(s / 10))], 1)])
+        rc = N.route_cv(np.array([5.0]), route[None], np.array([len(route)]), times)
+        r = np.linalg.norm(rc[0, :, :2] - np.array([0.0, 10.0]), axis=1)
+        np.testing.assert_allclose(r, 10.0, atol=0.05)                    # on the arc
+        np.testing.assert_allclose(rc[0, :, 2], [0.5, 1.0], atol=0.06)    # heading = arc length / radius
+        self.assertEqual(rc[0, 1, 3], 5.0)
+
+    def test_errors_and_stop_compliance(self):
+        times = 0.5 * np.arange(1, 17)
+        target = np.zeros((2, 16, 4))
+        target[..., 0] = np.minimum(5 * times, 20.0)            # stops 20 m ahead
+        target[1, :, 2] = math.pi / 2                           # second sample heads left
+        pred = target.copy()
+        pred[..., 1] += 1.0                                     # 1 m to the left in the ego frame
+        mask = np.ones((2, 16))
+        mask[1, 8:] = 0                                         # the second reaches 4 s only
+        s = MX.summary(pred, target, mask, times)
+        self.assertAlmostEqual(s["ade"], 1.0)
+        self.assertEqual((s["n_1"], s["n_3"], s["n_5"], s["n_8"]), (2, 2, 1, 1))
+        self.assertAlmostEqual(s["lat"], 0.5)                   # across the first target's yaw, along the second's
+        self.assertAlmostEqual(s["lon"], 0.5)
+        route = np.stack([np.arange(-20, 121, 2.0), np.zeros(71)], 1)[None].repeat(2, 0)
+        over = target.copy()
+        over[0, :, 0] = 5 * times                               # runs past the line at 20 m
+        st = MX.stop_compliance(over, target, mask, route, np.array([71, 71]), np.array([1, 0]), np.array([19.5, -1.0]))
+        self.assertEqual(st["n"], 1)
+        self.assertEqual((st["target_cross"], st["pred_cross"], st["violation"]), (0.0, 1.0, 1.0))
+        self.assertAlmostEqual(st["overshoot_m"], 40 - 19.5)
+        self.assertEqual(st["by_reason"]["light"]["n"], 1)
+        self.assertEqual(st["by_reason"]["yield"]["n"], 0)
+
+
+class EndToEndTest(unittest.TestCase):
+    def test_one_step_eval_report_and_onnx_on_the_fixtures(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp = pathlib.Path(tmp)
+            S.build_cache([FIX], tmp / "cache", log=lambda *_: None)
+            run = tmp / "run"
+            quiet = lambda *_: None
+            T.open_run(run, tmp / "cache", log=quiet)
+            plan = T.plan_of("tiny")
+            cfg = T.train_cfg(plan)
+            for entry in plan["entries"]:
+                summary = T.train_entry(run, entry, cfg, device="cpu", log=quiet)
+                self.assertEqual(summary["steps"], 1)
+            base = T.eval_baselines(run, log=quiet)
+            self.assertEqual(set(base), {"cv_straight", "route_cv"})
+            for entry in plan["entries"]:
+                ev = T.eval_entry(run, entry["name"], device="cpu", log=quiet)
+                self.assertGreater(ev["all"]["n"], 0)
+                self.assertEqual(set(ev["situations"]), set(S.SITUATIONS))
+                lat = T.export_entry(run, entry["name"], calls=20, log=quiet)
+                self.assertTrue(lat["parity"]["ok"], lat["parity"])
+                self.assertEqual(lat["parity"]["metadata"]["steps"], "16")
+            self.assertIn("min_of_k", T.read_json(run / "entries" / "multi-100k" / "eval.json"))
+            # Resumable: a second call skips.
+            self.assertEqual(T.train_entry(run, plan["entries"][0], cfg, device="cpu", log=quiet)["steps"], 1)
+            from traj import report
+            path = report.write(run)
+            self.assertIn("route_cv", path.read_text(encoding="utf-8"))
+            for fig in ("displacement_vs_time.png", "situations_fde.png", "examples.png"):
+                self.assertTrue((run / "report" / fig).exists(), fig)
+
+    def test_point_one_second_grid(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            info = S.build_cache([FIX], pathlib.Path(tmp) / "c", S.Grid(step=0.1), log=lambda *_: None)
+            arrays, _ = S.load_cache(pathlib.Path(tmp) / "c", mmap=False)
+            self.assertEqual(arrays["target"].shape[1:], (80, 4))
+            self.assertEqual(info["future_upsampled_from"], [0.5])           # v1 interpolated, and said so
+            v2 = np.asarray(arrays["version"]) == 2
+            self.assertTrue(bool((np.asarray(arrays["target_mask"])[v2].sum(1) == 80).all()))
+            net = N.build("100k", steps=80)
+            traj, _ = net(*[torch.from_numpy(np.asarray(arrays[k][:2], dtype=np.float32)) for k in S.INPUT_NAMES])
+            self.assertEqual(tuple(traj.shape), (2, 1, 80, 4))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "no CUDA")
+    def test_gpu_step_matches_the_cpu(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp = pathlib.Path(tmp)
+            S.build_cache([FIX], tmp / "cache", log=lambda *_: None)
+            out = {}
+            for dev in ("cpu", "cuda"):
+                run = tmp / dev
+                T.open_run(run, tmp / "cache", log=lambda *_: None)
+                plan = T.plan_of("tiny")
+                cfg = T.train_cfg(plan, {"max_steps": 3, "epochs": 3})
+                T.train_entry(run, plan["entries"][0], cfg, device=dev, log=lambda *_: None)
+                net, _ = T.load_model(run / "entries" / "single-100k" / "model.pt")
+                out[dev] = {k: v for k, v in net.state_dict().items()}
+            for k in out["cpu"]:
+                torch.testing.assert_close(out["cpu"][k], out["cuda"][k], atol=1e-4, rtol=1e-3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -40,6 +40,8 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 | `data/` | 기록의 교통 통계 JSON(작음, 저장소에 넣음) |
 | `models/` | 게임에 주는 모델 `policy-lane.onnx`(런처가 찾는 자리, 저장소에 넣음)와 그 설명 `models/README.md` |
 | `test_learn.py` | 빠른 시험 25개(CPU 환경에서는 CUDA 시험 2개를 건너뜀) |
+| `traj/` | 학습 플래너 B단계([아래](#학습-플래너-b단계-traj-2026-12-03)): 장면 표본(C7 v1·v2) 읽기와 캐시(`scene.py`), 벡터 장면 인코더와 궤적 머리·기준선(`nets.py`), 지표(`metrics.py`), 학습·평가·ONNX·추론 시간(`train.py`), 보고서(`report.py`), 픽스처(`fixtures/`: v1 실제 5줄, v2 손으로 만든 3줄과 그 생성기 `make_v2.py`) |
+| `test_traj.py` | B단계 시험 13개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
 | `requirements-cuda.txt`, `requirements.txt` | `.venv-cuda`(기본)와 `.venv`(CPU)의 고정 버전 |
 
 ## 명령
@@ -49,6 +51,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 ```powershell
 cd apps/learn
 .venv-cuda/Scripts/python -m unittest -v test_learn                        # 시험 25개
+.venv-cuda/Scripts/python -m unittest -v test_traj                         # B단계 시험 13개(아래 B단계 절)
 .venv-cuda/Scripts/python bench.py --workers 1,2,4 --seconds 40            # 처리량
 .venv-cuda/Scripts/python bc.py collect --decisions 60000 --workers 4 --actions lane --out runs/c2/demos.npz
 .venv-cuda/Scripts/python bc.py train --data runs/c2/demos.npz --out runs/c2/bc.pt --epochs 20
@@ -428,6 +431,91 @@ cd apps/learn
 - ppo_scratch의 보상이 가장 높은 이유는 설정 속도 90 km/h입니다. 기준선들은 85 km/h에 머뭅니다. 빈 도로(시나리오 3)에서도 왼쪽으로 가서 머뭅니다. 보상이 오른쪽 차로 유지보다 속도를 훨씬 크게 쳐 주고, 진행을 맨 오른쪽 차로 기준선의 호 길이로 재기 때문입니다(왼쪽 곡선 안쪽 차로에서 더 크게 잡힘 △).
 - ONNX: 두 PPO 체크포인트 모두 대조 통과, 허용된 로짓 최대 차이 3.3e-6, argmax 464/464 일치 ✔.
 
+## 학습 플래너 B단계 (`traj/`, 2026-12-03)
+
+[docs/40](../../docs/40_learned_planner_study.md)의 B단계 코드입니다. 규칙 스택이 실제로 달린 앞 궤적을 장면 표본(계약 C7, [docs/42](../../docs/42_trajectory_yard_sample_contracts.md))에서 모방합니다. A단계의 코드(`model.py`, `bc.py`, `sweep.py`)와 결과 파일은 바꾸지 않았고, `model._Block`(ONNX용으로 풀어 쓴 주의 층)과 `devices.py`만 가져다 씁니다. 본 데이터 수집과 학습은 교사(규칙 스택)가 자리 잡은 뒤에 합니다. 지금은 v1 표본으로 끝까지 도는 것만 확인했습니다.
+
+**읽기와 캐시**(`traj/scene.py`)
+
+- 줄에 `"v": 2`가 있으면 v2, 없으면 v1입니다. v1에 없는 칸(차로들, 물체 과거·가속·종류, 교차로·충돌 지점, 목적지, 자차의 yaw rate·조향·차선 변경 상태·트레일러, 교사 라벨)은 0으로 두고 마스크합니다. `v`가 2보다 크면 v2로 읽고 모르는 칸은 무시합니다(C7 규칙). 같은 폴더의 `samples.meta.json`이 간격을 정하고, 없으면(v1) 표본 1 s, 앞 궤적 0.5 s × 8 s, 물체 과거 없음입니다.
+- 텐서(자차 좌표계, 원점 `base_link`): 폴리라인(경로를 먼저, 그다음 v2의 차로 중심선. 10점씩 끝점을 나누는 토막, 지금 차로 → 경로 위 차로 → 옆 차로 → 나머지 순서와 가까운 순서로 앞 48토막), 물체(가까운 32개, 지금 + 과거 격자 0.5 s × 1 s를 점 3개의 궤적으로), 신호 4, 교차로 4, 충돌 지점 12, 정지 이유·거리, 목적지, 자차 21칸과 칸마다 마스크입니다. 칸의 뜻은 `scene.py` 머리 주석에 있습니다.
+- 앞 궤적은 지금 상태(0, 0, 0, v)에서 선형으로 출력 격자(`--step`, 기본 0.5 s × 16점 = 8 s, 0.1 s도 됨)에 다시 표본합니다. 방향은 풀어서(unwrap) 보간합니다. 마지막 점 뒤는 마스크합니다(밖으로 늘이지 않음). v1을 0.1 s로 읽으면 0.5 s 점 사이를 보간했다고 `cache.json`의 `future_upsampled_from`에 적습니다 ✔(시험).
+- 캐시는 폴더 하나(`arrays/*.npy`, 메모리 매핑 가능)와 `cache.json`입니다. 바이트가 같은 `samples.jsonl`은 한 에피소드로 한 번만 읽고, 이미 읽은 줄과 같은 줄은 버립니다(같은 시드로 같은 출발을 한 에피소드). 다시 만들면 같은 폴더의 배열을 지우고 씁니다(한 벌만).
+- 분할은 묶음 단위입니다. v2는 meta의 (map, seed), v1은 폴더 이름의 첫 토막과 `-s<시드>`(예: `rb-new-s3`, `rb-off-s3`은 같은 지도·시드의 다른 스택 판이라 한 묶음)입니다. 묶음의 20%가 시험, 나머지의 10%가 조기 종료용 검증입니다(시드 1, `split.json`). 한 묶음이 두 쪽에 걸치지 않습니다 ✔(시험).
+- `python -m traj inspect --src <폴더>`는 캐시 없이 읽기만 해서 판별, 빠진 C7 v2 칸, 모르는 칸, meta, 토큰 사용과 잘림, 궤적 격자, 상황 수를 찍습니다(새 쓰는 쪽의 계약 점검).
+
+**망**(`traj/nets.py`)
+
+- 벡터 장면 인코더(VectorNet·Wayformer의 축소판): 폴리라인 토막과 물체 궤적은 소그래프(점 MLP → 유효한 점의 최대 풀링 → 풀링 값을 점마다 붙여 둘째 MLP → 최대 풀링, 2층), 신호·교차로·충돌·정지·목적지·자차는 작은 MLP입니다. 토큰 종류 임베딩을 더하고 전역 자기 주의(A단계 `attn`과 같은 `_Block`, 가산 마스크)를 지납니다. 자차 토큰은 가리지 않아 행 전체가 가려지는 일이 없습니다. 자차 토큰의 출력과 모든 유효 토큰의 최대 풀링이 머리로 갑니다. 가려진 점·토큰에 아무 값을 넣어도 출력이 같습니다 ✔(시험).
+- 머리: `single`(궤적 하나, 점마다 x, y, yaw, v)와 `multi`(K개 궤적 + 모드 로짓, 승자 독식: 평균 변위가 가장 작은 모드만 회귀하고 그 번호가 모드 분류의 정답). 둘 다 `(traj [N, K, T, 4], mode_logits [N, K])`를 냅니다. C단계의 다봉 비교가 이 머리에 붙습니다.
+- 손실: 위치 smooth L1(β 1 m), 방향(감싼 차이, β 0.1 rad, 가중 5), 속도(β 1 m/s, 가중 1), 유효한 점의 평균. 유효한 점이 없는 표본은 세지 않습니다 ✔(시험).
+- 크기(`single`, 16점): `100k` 99,200(d 52, 2층), `300k` 296,208(d 80, 3층), `1m` 976,264(d 140, 4층). `multi`(K 6)는 머리만큼 더 큽니다(100k가 약 13만).
+- 기준선: `cv_straight`(지금 속도로 곧게), `route_cv`(경로 선을 따라 지금 속도로).
+
+**학습·평가·내보내기**(`traj/train.py`, `traj/metrics.py`, `traj/report.py`)
+
+- 학습: AdamW(5e-4, 가중 감쇠 1e-4), 앞 3% 직선 증가 뒤 코사인(5%까지), 기울기 노름 1, 고정 시드(망과 배치 순서: CPU 난수의 `randperm`), epoch마다 검증, 검증 손실이 가장 낮은 epoch를 남김, `patience` 뒤 멈춤, 벽시계 상한(`minutes`). 학습률 일정은 epoch 수로 정해지므로, 그 epoch 수가 상한 안에 들지 않으면 두 번째 epoch 뒤에 epoch 수를 줄여 일정이 상한 안에서 끝나게 합니다(로그 `epochs 100 -> N`, `train.json`의 `epochs_planned`) ✔(픽스처로 200 → 9 확인). 장치는 `devices.py` 규칙(GPU 기본, CUDA 오류면 처음부터 CPU). 학습 데이터가 `--gpu-data-mib`(기본 1,536) 아래면 GPU로 한 번 올립니다. 데이터 읽기 작업 프로세스는 쓰지 않습니다. 같은 시드로 GPU와 CPU 세 step의 가중치가 반올림 차이 안에서 같습니다 ✔(시험). 체크포인트는 항목마다 가장 좋은 것 하나(`model.pt`)입니다.
+- 지표(시험 분할, `multi`는 가장 그럴듯한 모드): ADE·FDE(1, 3, 5, 8 s), 목표 점의 방향 기준 옆·앞뒤 오차, 속도·방향 오차, `multi`의 minADE·minFDE, 시간별 평균 변위. 상황(겹칠 수 있음): `light_stop`(정지 이유 1 신호), `yield_wait`(4 양보 또는 5 정지 표지판, v2는 교사의 `yield_wait`도), `following`(경로 선 2 m 안, 방향 45° 안의 물체가 50 m 안), `free`(100 m 안에 그런 물체도 정지도 없음), `junction_turn`(판단 문구의 "for the junction", v2는 40 m 안 좌·우회전 교차로도), `lane_change`(판단 문구가 "lane change"로 시작, v2는 `ego.lane_change.state`도). 정지 지키기: 80 m 안에 정지가 걸린 표본에서 경로를 따라 가장 멀리 간 점이 정지선을 1 m 넘게 지나면 넘은 것으로 셉니다. 목표 궤적·예측 궤적이 넘은 비율, 예측만 넘은 비율(위반)과 그때 넘은 거리, 정지 이유별.
+- ONNX: opset 17, TorchScript 내보내기(A단계와 같음), 입력 16개(`scene.INPUT_NAMES`), 출력 `traj`, `mode_logits`, 배치 축만 동적. 이름·모양은 계약이 아닙니다(C7: 플래너에 붙이는 묶음에서 정함). 메타데이터에 격자·모드·좌표계를 적습니다. 대조는 시험 분할 1·7·64개, 추론 시간은 onnxruntime CPU 스레드 1, 한 장면씩 50번 데운 뒤 1,000번의 중앙값과 p99입니다(A단계 `sweep.py`와 같은 방식).
+- 보고서: `report/results.md`(오차 표, 상황별 ADE/FDE, 정지 지키기), `results.json`, 그림 `displacement_vs_time.png`, `situations_fde.png`, `examples.png`.
+
+**명령**(`apps/learn`에서)
+
+```powershell
+.venv-cuda/Scripts/python -m unittest -v test_traj                       # 시험 13개
+.venv-cuda/Scripts/python -m traj inspect --src ../sim/out/batch-s36       # 읽기만: C7 v2 점검
+# 확인 실행의 v1 캐시(폴더 11개)
+.venv-cuda/Scripts/python -m traj cache --src ../sim/out/batch ../sim/out/p112-after2 ../sim/out/p112-before ../sim/out/p112-final ../sim/out/p113 ../sim/out/p117-dbg ../sim/out/p117 ../sim/out/p117c ../sim/out/p117f ../sim/out/p117h ../sim/out/verify-s1 --out runs/traj/cache-v1
+.venv-cuda/Scripts/python -m traj all --cache runs/traj/cache-v1 --run runs/traj/check --plan check
+# 한 단계씩: train(--name, --size, --head, --modes로 하나만), eval, export, report. 끝난 것은 건너뜁니다.
+```
+
+**v1 확인 실행**(2026-12-04, `runs/traj/check`, RTX 3060 Ti, 우선순위 보통 미만, `all` 403 s)
+
+- 캐시 `runs/traj/cache-v1`(550 MB, 53 s): `apps/sim/out`의 v1 폴더 11개(`batch`, `p112-*` 셋, `p113`, `p117*` 다섯, `verify-s1`)에 있는 `samples.jsonl` 333개에서 바이트가 같은 205개와 이미 읽은 줄 6,171개를 빼고 128 에피소드, 29,499 표본, 묶음 60개. 분할: 학습 21,508(87 에피소드), 검증 2,091(15), 시험 5,900(26).
+- `100k` 두 개를 30 epoch씩(GPU에서 epoch당 약 5.4 s, 각 160 s 안팎, 둘 다 마지막 무렵이 가장 좋음). 체크포인트·ONNX·시험 예측을 합쳐 13 MB.
+
+| 행 | 파라미터 | ADE | FDE@1 | FDE@3 | FDE@5 | FDE@8 | 옆 | 앞뒤 | 정지 위반(1,932개 중) | ONNX 중앙값 / p99 ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `cv_straight` | - | 4.81 | 0.24 | 2.06 | 5.35 | 12.39 | 2.71 | 3.08 | 0.122 | - |
+| `route_cv` | - | 2.87 | 0.14 | 1.20 | 3.16 | 7.50 | 0.13 | 2.86 | 0.138 | - |
+| `single-100k` | 99,200 | 0.93 | 0.19 | 0.54 | 1.00 | 2.19 | 0.28 | 0.82 | 0.013 | 1.89 / 41.5 |
+| `multi-100k`(K 6) | 130,870 | 1.04 | 0.18 | 0.51 | 1.12 | 2.49 | 0.25 | 0.94 | 0.021 | 1.95 / 40.0 |
+
+- 단위는 m(ADE는 8 s 평균, 옆·앞뒤는 전 구간 평균). `multi`는 가장 그럴듯한 모드이고, minADE / minFDE(6개 중 가장 가까운 모드)는 0.53 / 0.98입니다.
+- **숫자는 참고용입니다.** v1은 시뮬레이터가 자차를 차로에 붙여 두므로 목표 궤적의 옆 성분이 차로 중심선이고(`route_cv`의 옆 오차가 0.13 m인 까닭), 차선 변경 표본이 없습니다(`lane_change` 0개). 망이 앞뒤(속도 계획)를 기준선보다 3배 넘게 잘 맞힌다는 것과, 파이프라인이 읽기부터 ONNX까지 끝까지 돈다는 것만 봅니다.
+- 상황별 FDE@8(`single-100k`, 표본 수): 따라가기 1.78(3,066), 교차로 회전 1.97(388), 빈 길 2.46(1,988), 신호 정지 2.73(489), 양보 대기 4.94(67). 양보 대기가 가장 나쁘고 표본도 가장 적습니다.
+- 정지 지키기(80 m 안에 정지가 걸린 표본): 목표 궤적이 정지선을 넘는 비율 0.033(8 s 안에 정지가 풀려 지나가는 표본으로 봅니다), `single-100k` 예측 0.032. 예측만 넘은 25개(1.3%)는 신호 272개 중 6.2%, 양보 39개 중 17.9%, 정지 표지판 28개 중 3.6%이고 목적지 1,593개에서는 0입니다. 기준선은 12~14%입니다.
+- ONNX: 두 망 모두 대조 PASS(최대 차이 2~4e-5), 426 KiB와 549 KiB. 중앙값은 2 ms로 100 ms 주기 안입니다. 표의 p99 40 ms는 우선순위 보통 미만으로, 같은 PC에서 다른 작업(다른 저장소의 파이썬 프로세스 여러 개)이 도는 동안 잰 값입니다. 같은 ONNX를 우선순위 보통으로 두 번씩 다시 재면 `single-100k` 중앙값 1.6~1.7 ms, p99 3.2~3.5 ms, `multi-100k` 중앙값 1.9~2.0 ms, p99 11~12 ms(가장 긴 한 번 82 ms)입니다.
+- S36의 v2 출력(`apps/sim/out/batch-s36`, 2026-12-04 02:05 무렵의 `samples.jsonl` 11개, 6,285줄, 앞 궤적 0.1 s)을 `inspect`로 읽으면 모두 v2이고 빠진 칸·모르는 칸·meta 없음·오류가 없습니다. 같은 길(캐시 → 학습 1 step → 평가 → ONNX 대조 PASS)을 지납니다(임시 폴더, 지움). 캐시는 5,859 표본(같은 출발의 판 `paths-`·`snap-`·`auto-`에서 겹치는 426줄을 버림), meta의 (map, seed)로 묶음 8개라 판끼리 시험·학습에 갈리지 않습니다.
+- 그 배치에서 줄마다 차로 토막은 중앙값 46, p99 72, 최대 77입니다. 48을 넘는 줄이 23%, 64를 넘는 줄이 2.5%라 v2 캐시는 `--lane-chunks 64`로 만듭니다(80이면 하나도 안 잘림, 표본당 3.9 KB 더). 잘리는 것은 지금 차로·경로 위 차로·옆 차로 다음의 먼 토막입니다.
+- 같은 배치의 상황 수: 신호 정지 2,688, 교차로 회전 2,742, 빈 길 2,407, 따라가기 2,264, 양보 대기 355, 차선 변경 17(0.3%). v2에서도 `route_cv`의 옆 오차가 0.11 m로, 자차가 차로 중심을 거의 그대로 따라갑니다. 차선 변경을 배우려면 그런 장면이 더 있어야 합니다 △.
+- 에피소드가 하나뿐이면 분할에 남길 것이 없어 시험을 학습 에피소드 그대로 하고 `split.json`과 보고서에 그렇게 적습니다(S36의 첫 출력 105줄에서 확인).
+
+**본 학습 명령과 걸리는 시간**(교사가 자리 잡고 v2 배치가 나온 뒤)
+
+```powershell
+.venv-cuda/Scripts/python -m traj inspect --src <v2 배치 폴더>                       # 계약 점검, 읽기만
+.venv-cuda/Scripts/python -m traj cache --src <v2 배치 폴더> --out runs/traj/cache-v2 --lane-chunks 64
+.venv-cuda/Scripts/python -m traj bench --cache runs/traj/cache-v2                  # 크기별 처리량
+.venv-cuda/Scripts/python -m traj all --cache runs/traj/cache-v2 --run runs/traj/full --plan full
+```
+
+학습 처리량(`bench`: v1 캐시 4,096 표본, 배치 256, RTX 3060 Ti, 학습 step만, 2026-12-04):
+
+| 크기 | 머리 | 파라미터 | 표본/s | 1만 표본 epoch, s |
+|---|---|---|---|---|
+| `100k` | `single` | 99,200 | 6,549 | 1.5 |
+| `100k` | `multi` | 130,870 | 6,555 | 1.5 |
+| `300k` | `single` | 296,208 | 4,384 | 2.3 |
+| `300k` | `multi` | 353,814 | 3,385 | 3.0 |
+| `1m` | `single` | 976,264 | 2,601 | 3.8 |
+| `1m` | `multi` | 1,060,190 | 2,618 | 3.8 |
+
+- 확인 실행의 epoch(5.4 s)는 처리량으로 계산한 값(3.3 s)의 약 1.6배였습니다(검증·기록 포함). epoch 시간 ≈ 1.6 × 학습 표본 수 ÷ 표본/s로 잡습니다. v2 캐시는 차로 토막이 늘어 조금 더 느릴 것입니다 △.
+- `full`은 항목 여섯 개, 항목마다 100 epoch·30분 상한입니다. 학습 표본이 5만 개면 `100k` 둘이 20분 안팎, 나머지 넷이 30분씩(일정을 줄여서)이라 모두 약 2.7시간, 가장 길게 3시간 10분(6 × 30분 + 평가·내보내기)입니다.
+- 디스크: 캐시는 표본당 19.5 KB(`--lane-chunks 64`면 23.4 KB, 0.1 s 격자면 1.3 KB 더)라 10만 표본이 1.8~2.3 GiB입니다. 캐시는 폴더마다 한 벌이고 다시 만들면 덮어씁니다. 실행 폴더는 항목마다 수 MB입니다(시험 예측 `pred_test.npz`가 가장 큼: `multi` 5,900 표본에 8.3 MB).
+
 ## 빠진 것
 
 - 긴 학습(결정 200만 번)은 하지 않았습니다. 게임을 끈 뒤 돌립니다(명령은 위).
@@ -437,3 +525,7 @@ cd apps/learn
 - 경로 출구, 제한속도 변화, 차로 끝, 합류 차로가 시뮬레이터에 없습니다. 그래서 보상에도 경로 출구 성공이 없습니다.
 - 앞지른 뒤 오른쪽으로 돌아오는 것. 4분 학습의 PPO 정책은 거의 돌아오지 않습니다(오른쪽 유지 벌점 0.15/s로는 부족하거나 학습이 짧음).
 - 정책 여러 개가 갈리면 규칙으로 물러나는 앙상블([docs/33](../../docs/33_learned_planner_research.md#추천-구성)의 설계 규칙)은 아직 없습니다.
+- B단계 본 학습(v2 배치, `--plan full`)은 하지 않았습니다. 교사가 자리 잡고 v2 배치가 나온 뒤에 돌립니다(명령은 [B단계](#학습-플래너-b단계-traj-2026-12-03)).
+- B단계 망의 출력은 점마다 x, y, yaw, v뿐입니다. C5 학습 경로 점의 나머지 칸(호 길이, 곡률, 조향 등)은 플래너에 붙이는 묶음에서 이 넷으로부터 만듭니다. ONNX 입출력 이름과 모양도 그때 계약으로 정합니다(지금은 메타데이터 `contract: ets2-traj-draft`).
+- B단계 평가는 열린 고리(기록된 장면에서 궤적 오차)뿐입니다. 망이 시뮬레이터에서 직접 모는 닫힌 고리 평가는 없습니다.
+- v1 표본의 분할 묶음은 폴더 이름에서 짐작합니다(meta가 없어 지도·시드를 모름). v1을 0.1 s 격자로 읽으면 0.5 s 점 사이를 보간한 목표입니다.
