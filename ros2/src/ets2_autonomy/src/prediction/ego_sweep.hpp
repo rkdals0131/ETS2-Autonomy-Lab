@@ -43,7 +43,7 @@
 
 namespace prediction {
 
-inline constexpr int c9_version=1;
+inline constexpr int c9_version=2;   // 2: 43-1b (contact, follower, approach cap, crawl, the wait held, creeps per turn)
 using Xy=std::array<double,2>;
 
 enum class Space : std::uint8_t {Own=0,SameWay=1,Oncoming=2,Junction=3,OffRoad=4,Unknown=9};

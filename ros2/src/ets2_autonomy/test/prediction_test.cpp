@@ -159,6 +159,11 @@ TEST(SpeedDecision,GoWaitBlocked) {
     const auto blocked=decide(parked);
     EXPECT_EQ(blocked.plan,pr::Plan::Blocked);
     EXPECT_LE(blocked.wait_s,w.wait_s);
+    // 43-1b: standing short of that line, it stays where it stands.
+    in.speed=0;
+    const auto still=decide(parked);
+    EXPECT_EQ(still.plan,pr::Plan::Blocked);
+    EXPECT_NEAR(still.wait_s,in.s_now,1e-9);
 }
 
 TEST(SpeedDecision,NoSlowIntoTheSpaceWhileACellInItLasts) {
@@ -182,4 +187,228 @@ TEST(SpeedDecision,NoSlowIntoTheSpaceWhileACellInItLasts) {
     ASSERT_GE(late.deciding,0)<<late.text;
     const auto& cell=late.conflicts[size_t(late.deciding)];
     EXPECT_GE(late.ego_in,cell.t_out+cell.margin_s-1e-6)<<late.text;
+}
+
+// 43-1b: a vehicle braking hard also gets the same path braking to a stop, standing where it stops.
+TEST(Predict,ABrakingVehicleMayStandWhereItStops) {
+    pr::Actor a;a.id=1;a.front=1;a.x=100;a.y=3;a.yaw=pi;a.speed=8;a.accel=-2;a.length=4.5;a.width=1.9;
+    const auto p=pr::predict({a},pr::PredictContext{},pr::PredictSettings{});
+    ASSERT_EQ(p.hypotheses.size(),2u);
+    EXPECT_EQ(p.hypotheses[0].why,"heading");
+    const auto& b=p.hypotheses[1];
+    EXPECT_EQ(b.why,"braking to a stop");
+    EXPECT_NEAR(b.boxes.back().x,100-8.0*8/(2*2),1e-3);   // 16 m on, then standing
+    EXPECT_NEAR(b.boxes[16].x,b.boxes.back().x,1e-3);      // stopped after 4 s
+    a.accel=-.5;                                           // easing off: no stop hypothesis
+    EXPECT_EQ(pr::predict({a},pr::PredictContext{},pr::PredictSettings{}).hypotheses.size(),1u);
+}
+
+// 43-1b: a standing car queued behind another standing one cannot start first: no launch (the head's is the
+// queue's).
+TEST(Predict,AQueuedCarDoesNotLaunch) {
+    const auto launches=[](const std::vector<TrafficObject>& cars) {
+        std::map<uint64_t,int> n;
+        for(const auto& h:pr::predict(pr::actors_from(cars,nullptr,0),pr::PredictContext{},pr::PredictSettings{}).hypotheses)
+            if(h.source!=pr::Source::Standing) ++n[h.actor];
+        return n;
+    };
+    const auto queued=launches({car(1,10,0,0,0),car(2,3,0,0,0)});   // 2.5 m between them
+    EXPECT_EQ(queued.count(1),1u);EXPECT_EQ(queued.count(2),0u);
+    const auto apart=launches({car(1,30,0,0,0),car(2,3,0,0,0)});    // 22.5 m between them
+    EXPECT_EQ(apart.count(2),1u);
+    const auto beside=launches({car(1,10,3.5,0,0),car(2,3,0,0,0)}); // in the next lane
+    EXPECT_EQ(beside.count(2),1u);
+}
+
+// 43-1b: a vehicle behind the truck going its way (its own box meets the truck's body now before any cell)
+// gives no cells; the same vehicle without the truck's body there would.
+TEST(SpeedDecision,AFollowerBehindTheTruckDoesNotMakeItWait) {
+    const Case c;
+    const auto w=c.sweep();
+    ASSERT_TRUE(std::isfinite(w.leave_s));
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=3;in.s_now=w.leave_s-13;in.caps={{0.f,3.f}};in.what="turn x";
+    const auto now=pr::ego_now(w,in.s_now);
+    ASSERT_TRUE(now.valid && now.trailer_ok);
+    // 4 m behind the trailer, half over the centre line, at 5 m/s: straight on it leaves the lane's band where
+    // the truck's path does.
+    const double rear=now.trailer.cx-now.trailer.hl;
+    const auto p=pr::predict(pr::actors_from({car(77,rear-4-2.25,1.2,0,5)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    bool cells=false;
+    for(const auto& k:pr::st_conflicts(w,p,pr::Right::Theirs)) cells|=k.front==77;
+    EXPECT_TRUE(cells);
+    const auto d=pr::decide(w,p,in,set);
+    for(const auto& k:d.conflicts) EXPECT_NE(k.front,77u)<<d.text;
+    EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+}
+
+// 43-1b: a standing vehicle counts only where its own box touches the path: touching, the truck is blocked
+// (before the space, or inside it before the vehicle); near the path but clear of it, its launch is what counts,
+// a Wait the interaction may creep out of (not a Blocked without a way out).
+TEST(SpeedDecision,AStandingVehicleBlocksOnlyWhereItTouchesThePath) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=3;in.s_now=w.leave_s-13;in.caps={{0.f,3.f}};in.what="turn x";
+    std::vector<pr::Xy> zone;
+    for(const auto& st:w.stations) if(pr::others(st.space)) for(const auto& q:st.tractor) zone.push_back(q);
+    const auto decide=[&](double y) {
+        auto actors=pr::actors_from({car(9,65,y,0,0)},nullptr,0);
+        actors[0].stopped_s=5;
+        pr::PredictContext ctx;ctx.zone=&zone;
+        return pr::decide(w,pr::predict(actors,ctx,pr::PredictSettings{}),in,set);
+    };
+    // The body reaches y 2.75 at x 65 (1.5 m left, 1.25 m half width): the car's side at y 2.65 touches it.
+    const auto touching=decide(3.6);
+    EXPECT_EQ(touching.plan,pr::Plan::Blocked)<<touching.text;
+    ASSERT_GE(touching.deciding,0);
+    EXPECT_TRUE(std::isfinite(touching.conflicts[size_t(touching.deciding)].contact_s));
+    // Its side at y 3.5, 0.75 m off the body (the prediction's growth and the tracking margin still meet it, its
+    // own box grown 0.3 m does not): not blocked; its launch is what counts.
+    const auto near=decide(4.45);
+    EXPECT_NE(near.plan,pr::Plan::Blocked)<<near.text;
+    for(const auto& k:near.conflicts) if(k.source==pr::Source::Standing) EXPECT_TRUE(std::isnan(k.contact_s));
+    // Inside the space, the touching car ahead: the truck stops before it (where it would rather not).
+    in.s_now=w.leave_s+3;in.speed=2;
+    const auto inside=decide(3.6);
+    EXPECT_TRUE(inside.inside);
+    EXPECT_EQ(inside.plan,pr::Plan::Blocked)<<inside.text;
+    ASSERT_GE(inside.deciding,0);
+    EXPECT_LE(inside.wait_s,inside.conflicts[size_t(inside.deciding)].contact_s-set.blocked_back_m+1e-6)<<inside.text;
+    EXPECT_NE(inside.text.find("inside the space: stopping before standing vehicle 9"),std::string::npos)<<inside.text;
+}
+
+// 43-1b: the wait does not slide away with the truck: one that was stopping and slid into the space still
+// stops (as soon as it can); one that was going on goes on.
+TEST(SpeedDecision,AStopThatSlidIntoTheSpaceStillStops) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=.4;in.s_now=w.leave_s+.5;in.caps={{0.f,3.f}};in.what="turn x";
+    const auto p=pr::predict(pr::actors_from({car(4711,120,3,pi,5)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    in.last=pr::Plan::Wait;
+    const auto held=pr::decide(w,p,in,set);
+    EXPECT_TRUE(held.inside);
+    EXPECT_EQ(held.plan,pr::Plan::Wait)<<held.text;
+    EXPECT_NEAR(held.wait_s,in.s_now+.4*.4/(2*set.wait_max_decel_mps2),.05)<<held.text;
+    in.last=pr::Plan::Go;
+    const auto on=pr::decide(w,p,in,set);
+    EXPECT_EQ(on.plan,pr::Plan::Go)<<on.text;
+    EXPECT_EQ(on.key,"inside")<<on.text;
+    // Slid further than hold_in_m: in the space, it goes on.
+    in.last=pr::Plan::Wait;in.s_now=w.leave_s+set.hold_in_m+.5;
+    EXPECT_EQ(pr::decide(w,p,in,set).plan,pr::Plan::Go);
+}
+
+// 43-1b: inside the space, a vehicle crossing the path ahead that the truck would meet with no margin at all,
+// far enough to stop before: the truck stops before it.
+TEST(SpeedDecision,InsideTheSpaceItStopsBeforeACrossingVehicle) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=3;in.s_now=w.leave_s+5;in.caps={{0.f,3.f}};in.what="turn x";
+    // Crossing the path at x 75 from the left at 4 m/s, 40 m away: there in about 9-12 s, when the truck at 3 m/s
+    // would be.
+    const auto p=pr::predict(pr::actors_from({car(31,75,1.5+40,-pi/2,4)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    const auto d=pr::decide(w,p,in,set);
+    EXPECT_TRUE(d.inside);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    ASSERT_GE(d.deciding,0);
+    const auto& cell=d.conflicts[size_t(d.deciding)];
+    EXPECT_EQ(cell.front,31u);
+    EXPECT_GE(d.wait_s,in.s_now+3.0*3/(2*set.wait_max_decel_mps2)-1e-6);
+    EXPECT_LE(d.wait_s,cell.s_lo-set.blocked_back_m+1e-6);
+    EXPECT_NE(d.text.find("inside the space: stopping"),std::string::npos)<<d.text;
+    // Already past it in time (it crossed before): on.
+    const auto gone=pr::predict(pr::actors_from({car(31,75,1.5-12,-pi/2,4)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    EXPECT_EQ(pr::decide(w,gone,in,set).plan,pr::Plan::Go);
+    // Braking to a stop well short of the path (2 m/s^2 from 4 m/s: 4 m, 36 m before it): it may stand there for
+    // the truck; its grown box is no reason to stop in the space: on (drive4-road3). Braking to a stop on the path:
+    // the truck stops before it.
+    auto slowing=car(31,75,1.5+40,-pi/2,4);slowing.accel=-2;
+    const auto on=pr::decide(w,pr::predict(pr::actors_from({slowing},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
+    EXPECT_EQ(on.plan,pr::Plan::Go)<<on.text;
+    EXPECT_TRUE(on.inside);
+    auto onto=car(31,75,1.5+9,-pi/2,4);onto.accel=-1.5;   // stops 5.3 m on: 3.7 m from the lane's centre
+    const auto stops=pr::decide(w,pr::predict(pr::actors_from({onto},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
+    EXPECT_EQ(stops.plan,pr::Plan::Wait)<<stops.text;
+}
+
+// 43-1b: with a vehicle there about when the truck would be, it comes to the wait at no more than the approach
+// cap (2 m/s there, rising at 0.7 m/s^2 before it); with none near in time, no cap.
+TEST(SpeedDecision,ApproachesTheWaitSoItCanStillStopThere) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=8;in.s_now=w.wait_s-20;in.caps={{0.f,8.f}};in.what="turn x";
+    const auto decide=[&](double x,double speed) {
+        return pr::decide(w,pr::predict(pr::actors_from({car(4711,x,3,pi,speed)},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
+    };
+    const auto far=decide(600,10);
+    EXPECT_EQ(far.plan,pr::Plan::Go);EXPECT_FALSE(far.approach);EXPECT_TRUE(std::isinf(far.cap_mps));
+    // The oncoming car nearer: every Go or Slow given is at the approach cap 8 m (1 s at 8 m/s) ahead, or slower.
+    const double at=std::sqrt(set.approach_floor_mps*set.approach_floor_mps+2*set.approach_decel_mps2*(20-8*set.approach_lookahead_s));
+    int capped=0;
+    for(double x=60;x<=300;x+=10) {
+        const auto d=decide(x,10);
+        if(d.plan!=pr::Plan::Go && d.plan!=pr::Plan::Slow) continue;
+        if(!d.approach && d.plan==pr::Plan::Go) continue;
+        ++capped;
+        EXPECT_LE(d.cap_mps,at+1e-6)<<x<<" "<<d.text;
+    }
+    EXPECT_GT(capped,0);
+}
+
+// 43-1b: while the truck waits, a sweep again from the truck that puts the wait a metre and a half further does
+// not move the wait on (the truck crawled after it, drive4-rb); a truck that went past it waits where it stops.
+TEST(SpeedDecision,TheWaitDoesNotMoveOnWhileTheTruckWaits) {
+    const Case c;
+    const auto w=c.sweep();
+    auto later=w;later.leave_s+=1.5;later.wait_s+=1.5;
+    pr::SpeedSettings set;
+    pr::Interaction ia;
+    pr::SpeedInputs in;in.t=0;in.speed=0;in.s_now=w.wait_s-.5;in.caps={{0.f,3.f}};in.what="turn x";
+    const auto p=pr::predict(pr::actors_from({car(4711,100,3,pi,5)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    const auto first=pr::plan_speed(w,p,in,ia,set);
+    ASSERT_EQ(first.plan,pr::Plan::Wait)<<first.text;
+    EXPECT_NEAR(first.wait_s,w.wait_s,1e-9);
+    ASSERT_EQ(ia.phase,pr::Interaction::Waiting);
+    in.t=.1;in.last=first.plan;
+    const auto again=pr::plan_speed(later,p,in,ia,set);
+    ASSERT_EQ(again.plan,pr::Plan::Wait)<<again.text;
+    EXPECT_NEAR(again.wait_s,w.wait_s,1e-9)<<again.text;
+    EXPECT_NEAR(again.wait_line_s,later.path_s_at(w.wait_s+later.front_m+in.stop_margin_m),1e-6);
+    // Past it (the idle creep): where it stands.
+    in.t=.2;in.s_now=w.wait_s+.6;
+    const auto past=pr::plan_speed(later,p,in,ia,set);
+    ASSERT_EQ(past.plan,pr::Plan::Wait)<<past.text;
+    EXPECT_NEAR(past.wait_s,in.s_now,1e-9)<<past.text;
+}
+
+// 43-1b: the creeps and the truck's waiting time are the turn's: another vehicle to wait for keeps them.
+TEST(Interaction,CreepsAreCountedPerTurn) {
+    pr::InteractionSettings s;
+    pr::Interaction ia;
+    const auto wait_for=[](uint64_t front) {
+        pr::SpeedDecision d;d.plan=pr::Plan::Wait;d.wait_s=10;
+        pr::StConflict k;k.front=front;d.conflicts={k};d.deciding=0;
+        return d;
+    };
+    pr::InteractionInputs in;in.s_now=10;in.ego_speed=0;in.creep_to_s=13;in.other_speed=0;in.other_accel=0;in.other_space_m=5;
+    double t=0;
+    const auto step=[&](const pr::SpeedDecision& d,double speed=0) {in.t=t;in.other_speed=speed;in.other_stopped_s=speed>0?0:t;ia.update(d,pr::Prediction{},in,s);t+=.1;};
+    // Vehicle 1: waited for, the truck creeps, it moves: creep 1 broken off.
+    while(t<10 && ia.phase!=pr::Interaction::Creeping) step(wait_for(1));
+    ASSERT_EQ(ia.phase,pr::Interaction::Creeping);
+    step(wait_for(1),2);
+    EXPECT_EQ(ia.creeps,1);
+    EXPECT_EQ(ia.phase,pr::Interaction::Waiting);
+    // Now vehicle 2 is the one waited for: the count goes on (it started over before).
+    for(int k=0;k<5;++k) step(wait_for(2));
+    EXPECT_EQ(ia.other,2u);
+    EXPECT_EQ(ia.creeps,1);
+    // A wait that ends and starts again in the same turn keeps it too.
+    ia.reset();
+    EXPECT_EQ(ia.creeps,1);
+    EXPECT_EQ(ia.phase,pr::Interaction::None);
 }

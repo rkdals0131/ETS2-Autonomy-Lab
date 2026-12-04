@@ -18,6 +18,12 @@
 // yielding: the creep's confirmation, interaction.hpp) gets one Standing hypothesis with yields true.
 // A vehicle on another level (lane_gap.hpp other_level, along the truck's heading) gets none; one that
 // cannot reach the zone within the horizon (its speed, or the launch) gets none either.
+// A moving vehicle braking harder than braking_mps2 (1 m/s^2, its GT acceleration) gets, beside each of its
+// paths, the same path braking at that rate to a stop and standing there ("braking to a stop", 43-1b: an
+// AI stopping for the truck stands where it stops, which may be on the truck's path).
+// A standing vehicle with another standing vehicle ahead of it (held_gap_m, 10 m, between them, within the
+// wider's width to the side) is queued: it cannot start before that one, so it gets no launch (43-1b; that
+// one's launch is the queue's).
 // Boxes every dt_s (0.25 s) from 0 to horizon_s (30 s); the box's size is the actor's.
 #include "control/lane_gap.hpp"
 #include "prediction/ego_sweep.hpp"
@@ -88,6 +94,8 @@ struct PredictSettings {
     double launch_max_mps=13.9;
     double line_match_m=2.5,line_heading_deg=30,line_ahead_m=40;
     int max_branches=6;
+    double braking_mps2=1;       // 43-1b: braking harder than this, a moving vehicle also gets a stop hypothesis; 0 none
+    double held_gap_m=10;        // 43-1b: a standing vehicle this close behind another standing one gets no launch; 0 off
 };
 
 namespace detail {
@@ -189,7 +197,18 @@ inline Prediction predict(const std::vector<Actor>& actors,const PredictContext&
         const bool yielding=std::find(c.yielding.begin(),c.yielding.end(),a.front?a.front:a.id)!=c.yielding.end();
         const bool parked=a.kind==ParkedKind;
         const double zone_d=zr>=0?zone_distance(a):0.0;
-        const bool launch=stopped && !parked && !yielding && (zr<0 || zone_d-a.length/2<=s.waiting_m);
+        // Queued behind another standing vehicle (not of its own combination): no launch.
+        const auto held=[&] {
+            if(!(s.held_gap_m>0)) return false;
+            const double c0=std::cos(a.yaw),s0=std::sin(a.yaw);
+            for(const auto& b:actors) {
+                if(b.id==a.id || b.front==a.id || (a.front && b.id==a.front) || (std::isfinite(b.speed) && b.speed>=s.stopped_mps)) continue;
+                const double dx=b.x-a.x,dy=b.y-a.y,ahead=dx*c0+dy*s0,side=std::abs(-dx*s0+dy*c0);
+                if(ahead>0 && ahead-a.length/2-b.length/2<=s.held_gap_m && side<=std::max(a.width,b.width)) return true;
+            }
+            return false;
+        };
+        const bool launch=stopped && !parked && !yielding && (zr<0 || zone_d-a.length/2<=s.waiting_m) && !held();
         // Out of reach of the zone within the horizon.
         if(zr>=0) {
             const double reach=stopped?(launch?launch_s(out.horizon_s):0.0):speed*out.horizon_s;
@@ -205,12 +224,20 @@ inline Prediction predict(const std::vector<Actor>& actors,const PredictContext&
             if(!launch) continue;
         }
         const auto distance=[&](double t) {return stopped?launch_s(t):speed*t;};
+        // Braking (moving only): on at its deceleration to a stop, then standing there.
+        const double brake=!stopped && s.braking_mps2>0 && std::isfinite(a.accel) && a.accel<-s.braking_mps2?-a.accel:0.0;
+        const auto braking=[&](double t) {const double ts=speed/brake;return t<ts?speed*t-.5*brake*t*t:.5*speed*ts;};
         std::vector<std::pair<detail::Route,int>> paths;
         if(s.predictor=="line" && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
         if(paths.empty()) {
             Hypothesis h{a.id,Source::Velocity,false,stopped?"launch from standing":"heading",{}};
             h.boxes=boxes(detail::straight(a.x,a.y,a.yaw),distance);
             out.hypotheses.push_back(std::move(h));
+            if(brake>0) {
+                Hypothesis b{a.id,Source::Velocity,false,"braking to a stop",{}};
+                b.boxes=boxes(detail::straight(a.x,a.y,a.yaw),braking);
+                out.hypotheses.push_back(std::move(b));
+            }
             continue;
         }
         for(const auto& [route,line]:paths) {
@@ -218,6 +245,12 @@ inline Prediction predict(const std::vector<Actor>& actors,const PredictContext&
             Hypothesis h{a.id,Source::Line,false,why,{}};
             h.boxes=boxes(route,distance);
             out.hypotheses.push_back(std::move(h));
+            if(brake>0) {
+                std::snprintf(why,sizeof why,"braking to a stop along line %d",line);
+                Hypothesis b{a.id,Source::Line,false,why,{}};
+                b.boxes=boxes(route,braking);
+                out.hypotheses.push_back(std::move(b));
+            }
         }
     }
     return out;

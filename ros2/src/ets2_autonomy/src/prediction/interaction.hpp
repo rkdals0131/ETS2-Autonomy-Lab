@@ -2,16 +2,21 @@
 // Showing the truck's intent and reading the other's (docs/43 contract C9-4, section on interaction). No ROS.
 //
 // Interaction follows one wait (one conflict): the vehicle the wait is for (its combination's front:
-// "the other"), how long the truck has stood at the wait and the other has stood, and the creeps.
+// "the other"), how long the truck has stood at the wait and the other has stood, and the creeps. The
+// truck's waiting time and the creeps are the turn's (43-1b): another vehicle to wait for keeps them.
 //   Waiting     the decision is Wait (or Blocked). The truck stands at the wait (within at_line_m, below
-//               standing_ego_mps) from ego_waiting_since.
+//               standing_ego_mps) from ego_waiting_since. The wait does not move on while the truck waits
+//               (43-1b; plan_speed), unless the truck went past it.
 //   Creeping    started when (all): the truck has stood at the wait creep_after_s (4 s), the other below
 //               moving_mps for standing_s (2 s) within near_m (15 m) of the space, no standing vehicle
 //               within ahead_clear_m (10 m) ahead of it, no stop the truck keeps on its side
 //               (InteractionInputs::must_stop), fewer than max_creeps creeps. The truck goes at creep_mps
 //               (1 m/s) to creep_to_s (the wait + creep_max_m 3 m, for turns at most leave_s -
-//               creep_leave_m 0.5 m). The other moving (faster than moving_mps or accelerating more than
-//               moving_accel_mps2): the truck stops where it is, Waiting, one creep counted.
+//               creep_leave_m 0.5 m; 43-1b: a truck standing with no room for that before the space, and no
+//               cell counting but the other's, creeps creep_max_m on from where it stands, into the space:
+//               shown there, its intent is what the other waits for). The other moving (faster than
+//               moving_mps or accelerating more than moving_accel_mps2): the truck stops where it is,
+//               Waiting, one creep counted.
 //   Confirming  at the creep's end, standing: the other still standing after creep_confirm_s (1.5 s): it
 //               yields (Going), else as above.
 //   Going       the other yields: the caller's next prediction gives it one Standing hypothesis with
@@ -51,7 +56,7 @@ struct Interaction {
     std::uint64_t other=0;       // the other (its combination's front)
     double since=NAN;            // when this phase began
     double ego_waiting_since=NAN,other_standing_since=NAN;
-    int creeps=0;                // creeps in this conflict
+    int creeps=0;                // creeps in this turn (43-1b; docs/43: in this conflict)
     std::string why;
     // Beyond docs/43:
     double wait_s=NAN;           // the wait the truck holds (EgoSweep s)
@@ -72,7 +77,8 @@ struct Interaction {
     std::vector<std::uint64_t> yielding() const {return yielded?std::vector<std::uint64_t>{yielded}:std::vector<std::uint64_t>{};}
     double waited(double t) const {return std::isfinite(ego_waiting_since)?t-ego_waiting_since:0.0;}
     double other_standing(double t) const {return std::isfinite(other_standing_since)?t-other_standing_since:0.0;}
-    void reset() {*this=Interaction{};}
+    // A new wait starts here; the creeps are the turn's and stay (43-1b).
+    void reset() {const int c=creeps;*this=Interaction{};creeps=c;}
 
     void update(const SpeedDecision& last,const Prediction&,const InteractionInputs& in,const InteractionSettings& s) {
         const bool waiting=last.plan==Plan::Wait || last.plan==Plan::Blocked;
@@ -104,7 +110,7 @@ struct Interaction {
         switch(phase) {
         case None:
             if(waiting && deciding) {
-                other=deciding;creeps=0;yielded=0;wait_s=last.wait_s;ego_waiting_since=NAN;other_standing_since=NAN;clear_since=NAN;deadlock_noted=false;
+                other=deciding;yielded=0;wait_s=last.wait_s;ego_waiting_since=NAN;other_standing_since=NAN;clear_since=NAN;deadlock_noted=false;
                 enter(Waiting,"waiting for vehicle "+std::to_string(other));
             }
             break;
@@ -117,8 +123,11 @@ struct Interaction {
             clear_since=NAN;
             if(std::isfinite(last.wait_s)) wait_s=last.wait_s;
             if(deciding && deciding!=other) {
-                other=deciding;creeps=0;ego_waiting_since=NAN;other_standing_since=NAN;deadlock_noted=false;
-                enter(Waiting,"waiting for vehicle "+std::to_string(other));
+                // Another vehicle to wait for: the truck's own wait and the creeps go on (43-1b: they are the turn's;
+                // counted per vehicle they started over whenever the deciding vehicle changed, and no creep came).
+                other=deciding;other_standing_since=NAN;deadlock_noted=false;
+                if(phase==Waiting) enter(Waiting,"waiting for vehicle "+std::to_string(other));
+                else why="waiting for vehicle "+std::to_string(other);
             }
             if(at_wait) {if(!std::isfinite(ego_waiting_since)) ego_waiting_since=in.t;}
             else ego_waiting_since=NAN;
@@ -157,10 +166,10 @@ struct Interaction {
             }
             break;
         case Going:
-            if(last.inside || last.key=="passed") break;   // in the space: on (the ACC acts on what comes)
+            if((last.inside && last.plan==Plan::Go) || last.key=="passed") break;   // in the space: on (the ACC acts on what comes)
             if(moving) {stop_here("before the truck was in the space");break;}
             if(waiting && deciding && deciding!=other) {
-                other=deciding;creeps=0;yielded=0;ego_waiting_since=NAN;other_standing_since=NAN;wait_s=last.wait_s;deadlock_noted=false;
+                other=deciding;yielded=0;ego_waiting_since=NAN;other_standing_since=NAN;wait_s=last.wait_s;deadlock_noted=false;
                 enter(Waiting,"waiting for vehicle "+std::to_string(other));
             }
             break;
@@ -203,10 +212,17 @@ inline SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const Spee
         const double from=std::isfinite(ia.wait_s)?ia.wait_s:d.wait_s;
         ii.creep_to_s=std::min(from+is.creep_max_m,w.leave_s-is.creep_leave_m);
     }
+    const std::uint64_t waited_for=ia.phase!=Interaction::None?ia.other:0;
+    if(waited_for && std::isfinite(w.leave_s) && !(ii.creep_to_s>in.s_now+is.creep_room_m) && !(in.s_now>=w.back_s)) {
+        bool only_other=!d.live.empty();
+        for(const int i:d.live) only_other&=d.conflicts[std::size_t(i)].front==waited_for;
+        if(only_other) ii.creep_to_s=in.s_now+is.creep_max_m;
+    }
     const std::uint64_t deciding=d.deciding>=0 && std::size_t(d.deciding)<d.conflicts.size()?d.conflicts[std::size_t(d.deciding)].front:0;
     const std::uint64_t other=ia.phase!=Interaction::None?ia.other:deciding;
     if(other) detail::other_facts(w,p,other,is,ii);
     const auto before=ia.phase;const int deadlocks_before=ia.deadlocks;
+    const double held_wait=ia.wait_s;
     ia.update(d,p,ii,is);
     if(ia.phase==Interaction::Going && before!=Interaction::Going && ia.yielded) {
         // Confirmed now: decide again as from the next decision on (PredictContext::yielding: the yielding
@@ -217,6 +233,16 @@ inline SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const Spee
     }
     const std::string head=in.what.empty()?std::string():in.what+": ";
     const auto line_of=[&](double s){return w.path_s_at(s+w.front_m+in.stop_margin_m);};
+    // 43-1b: the wait does not move on while the truck waits there, unless the truck itself went past it (then where
+    // it stops). The sweep again from the truck moves leave_s by a metre or so, and the truck crawled after it into
+    // the space (drive4-rb: into the path of a car that then stood there for it).
+    const auto waits=[](Interaction::Phase ph){return ph==Interaction::Waiting || ph==Interaction::Deadlock;};
+    if(waits(before) && waits(ia.phase) && (d.plan==Plan::Wait || d.plan==Plan::Blocked) && !d.inside
+       && std::isfinite(held_wait) && std::isfinite(d.wait_s) && d.wait_s>held_wait) {
+        const double v=ii.ego_speed;
+        d.wait_s=std::max(held_wait,std::min(d.wait_s,in.s_now+v*v/(2*set.wait_max_decel_mps2)));
+        d.wait_line_s=line_of(d.wait_s);ia.wait_s=d.wait_s;
+    }
     char text[240];
     switch(ia.phase) {
     case Interaction::Creeping:
@@ -269,7 +295,7 @@ inline SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const Spee
         break;
     default: break;
     }
-    if(d.inside && ia.phase!=Interaction::None && ia.phase!=Interaction::Going) ia.reset();
+    if(d.inside && d.plan==Plan::Go && ia.phase!=Interaction::None && ia.phase!=Interaction::Going) ia.reset();
     if(d.key=="passed" || d.key=="clear") {if(ia.phase!=Interaction::None) ia.reset();}
     return d;
 }

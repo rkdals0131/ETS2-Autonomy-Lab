@@ -557,6 +557,7 @@ struct ConflictDrive {
     Drive d;
     double s=0,v=0,v_set=8,front_m=4.66;
     bool paths=true;
+    std::string predictor;   // Inputs::predictor (empty: the Settings')
     jt::Frame f;
     std::string trace;   // plan changes, for failure messages
     explicit ConflictDrive(Drive drive):d(std::move(drive)) {}
@@ -565,6 +566,7 @@ struct ConflictDrive {
         jt::Inputs in;
         in.t=d.t;in.front_m=front_m;in.speed=v;in.accel=0;in.cap=true;in.paths=paths;in.conflicts=true;in.actors=&d.actors;in.set_speed=v_set;
         in.scene=[this] {return d.has_scene?jt::Scene{&d.scene,d.scene_version}:jt::Scene{};};
+        in.predictor=predictor;
         const auto before=f.plan+(f.creep?"*":"");
         f=d.turns.update(d.lane,d.spans,in);
         d.log.insert(d.log.end(),f.log.begin(),f.log.end());
@@ -692,6 +694,25 @@ TEST(TurnConflicts,CreepsThenGoesWhenTheOtherStaysStanding) {
     EXPECT_TRUE(c.d.said("it yields"))<<c.trace;
 }
 
+// 43-1b: standing at the space's edge (no room to creep before it), with only the waited-for car's cells in the
+// way, the truck creeps on into the space; the car stays, the truck turns (it waited for ever before).
+TEST(TurnConflicts,CreepsIntoTheSpaceFromItsEdge) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.step();
+    const double leave=c.leave();
+    c.d.actors={vehicle(4711,150+8+4,3,pi,0)};
+    c.s=leave-.3;c.v=0;
+    bool creep=false,going=false;
+    for(int k=0;k<900 && c.s<leave+30;++k) {
+        c.step();creep|=c.f.plan=="creep";
+        if(const auto* ia=c.d.turns.interaction(uid)) going|=ia->phase==prediction::Interaction::Going;
+    }
+    EXPECT_TRUE(creep)<<c.trace;
+    EXPECT_TRUE(going)<<c.trace;                   // the car stayed: it yields
+    EXPECT_GE(c.s,leave+30)<<c.trace;
+}
+
 TEST(TurnConflicts,CreepsBrokenOffThreeTimesAreADeadlock) {
     ConflictDrive c(right_turn());
     c.s=1100;
@@ -716,6 +737,70 @@ TEST(TurnConflicts,CreepsBrokenOffThreeTimesAreADeadlock) {
     EXPECT_LT(c.s,leave)<<c.trace;                 // still waiting outside the space
     EXPECT_EQ(c.f.plan,"wait")<<c.trace;
     EXPECT_TRUE(c.d.said("deadlock"))<<c.trace;
+}
+
+// 43-1b: the last metres to a Wait's line go with CrawlSpeed (Frame::creep, its cap at least the creep's speed), so
+// the truck stops at the line and holds there; the frame says when the body is in the space, and what the
+// decisions cost.
+TEST(TurnConflicts,TheLastMetresToAWaitGoWithCrawlSpeed) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.step();
+    const double leave=c.leave();
+    c.s=leave-2-6;c.v=2;
+    c.d.actors={vehicle(4711,150+8+42,3,pi,8)};
+    bool waited=false,crawled=true,inside=false,inside_before=false,cost=false;double stood_at=-INFINITY,line=NAN;
+    for(int k=0;k<600 && c.s<leave+40;++k) {
+        c.step();
+        cost|=c.f.cost_ms>0;
+        if(c.f.plan=="wait") {
+            waited=true;line=c.f.wait_line_s-2-c.front_m;
+            if(line-c.s<=5.9) crawled&=c.f.creep && c.f.conflict_cap>=1 && c.f.conflict_cap<=3;
+        }
+        if(c.v<.05) stood_at=std::max(stood_at,c.s);
+        if(c.f.inside) (c.s<leave-1?inside_before:inside)=true;
+    }
+    EXPECT_TRUE(waited)<<c.trace;
+    EXPECT_TRUE(crawled)<<c.trace;
+    EXPECT_GT(stood_at,line-1)<<c.trace;        // it stood at the line (its hold brake from its speed then:
+    EXPECT_LT(stood_at,line+.3)<<c.trace;       // the frame's line is that much before the wait)
+    EXPECT_TRUE(inside)<<c.trace;
+    EXPECT_FALSE(inside_before)<<c.trace;
+    EXPECT_TRUE(cost);
+}
+
+// 43-1b: a car standing near the truck's swing but clear of it (only the prediction's growth meets the path)
+// does not block the turn for good: its launch is what counts, and standing for the truck it is passed.
+TEST(TurnConflicts,AStandingCarClearOfThePathDoesNotBlockForGood) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.step();
+    const double leave=c.leave();
+    // The widest swing of the tractor into the oncoming lane.
+    double x_at=NAN,y_max=-INFINITY;
+    for(const auto& st:c.sweep().stations) if(prediction::others(st.space)) for(const auto& q:st.tractor) if(q[1]>y_max) {y_max=q[1];x_at=q[0];}
+    ASSERT_TRUE(std::isfinite(x_at));
+    // Its right side 0.75 m off it (touching: its box grown 0.3 m against the tractor's 0.35 m tracking margin).
+    c.d.actors={vehicle(4711,x_at,y_max+.75+.95,pi,0)};
+    for(int k=0;k<30;++k) c.step();                // it has stood 3 s
+    c.v=3;
+    bool blocked=false;
+    for(int k=0;k<900 && c.s<leave+30;++k) {c.step();blocked|=c.f.plan=="blocked";}
+    EXPECT_FALSE(blocked)<<c.trace;
+    EXPECT_GE(c.s,leave+30)<<c.trace;              // turned
+}
+
+// 43-1b: drive_speed's turn_predictor (Inputs::predictor) chooses the prediction; empty, the Settings'.
+TEST(TurnConflicts,ThePredictorIsAnInput) {
+    for(const std::string predictor:{"","line"}) {
+        ConflictDrive c(right_turn());
+        c.predictor=predictor;
+        c.d.actors={vehicle(4711,150+8+42,3,pi,8)};
+        c.s=1120;c.v=3;
+        c.step();
+        ASSERT_TRUE(c.f.prediction.is_object())<<predictor;
+        EXPECT_EQ(c.f.prediction.value("predictor",""),predictor.empty()?"velocity":predictor);
+    }
 }
 
 TEST(TurnConflicts,OffChangesNothing) {

@@ -303,6 +303,13 @@ struct Settings {
     double standing_margin_m=.3;       // a standing vehicle's box grown by this (yard_session.hpp)
     double lead_heading_deg=45;        // a vehicle in the own band heading within this of the lane: a lead, not an obstacle
     double sweep_before_m=30,sweep_after_m=5,sweep_every_m=2;
+    // 43-1b: the last crawl_m to a Wait's or a Blocked's line, reached at crawl_mps or slower, go with CrawlSpeed's
+    // pedals (Frame::creep): the ACC's stop below 2 m/s comes late against the gearbox's idle creep (S50, S51).
+    // CrawlSpeed brakes hard (its hold brake) only at the line: a truck faster than the creep's speed and than
+    // drive_speed's creep profile (sqrt(2 crawl_profile_mps2 d) to the line) is given the wait less its stop from
+    // the present speed at crawl_hold_mps2 after crawl_lag_s (not behind the truck; until it nearly stands,
+    // crawl_still_mps, never forward again): it stops at the wait, then crawls on to it if short.
+    double crawl_m=6,crawl_mps=3,crawl_profile_mps2=.5,crawl_hold_mps2=1.5,crawl_lag_s=.4,crawl_still_mps=.3;
     prediction::SweepOptions sweep;    // tolerance, wait_back_m (own, provider_s, front_m, trailer, path are set per call)
     prediction::PredictSettings predict;
     prediction::SpeedSettings speed;
@@ -325,6 +332,7 @@ struct Inputs {
     double hitch=NAN;                  // tractor yaw - trailer yaw, rad (NaN: straight)
     bool trailer=true;                 // a trailer is coupled
     bool must_stop=false;              // the stop line in force is one the truck keeps (red, stop sign, barrier): no creep
+    std::string predictor;             // "velocity" | "line" (drive_speed's turn_predictor); empty: Settings::predict's
 };
 
 struct Frame {
@@ -335,9 +343,12 @@ struct Frame {
     std::vector<std::string> log;      // lines for drive.log
     // Turn conflicts (docs/43; empty with conflicts off):
     std::string plan;                  // "go", "slow", "wait", "creep", "blocked" of the span that decides; "" none
-    double conflict_cap=INFINITY;      // m/s: Slow's and Creep's cap (drive_speed's cap `conflict`)
+    double conflict_cap=INFINITY;      // m/s: Slow's and Creep's cap, Go's approach cap (drive_speed's cap `conflict`)
     double wait_line_s=NAN;            // provider s, StopPoint meaning: Wait's line, Creep's end, Blocked's
-    bool creep=false;                  // the wait line is a creep's end (drive_speed crawls to it)
+    bool creep=false;                  // drive_speed crawls to the wait line (CrawlSpeed) and holds there: a creep's end, or the
+                                       // last crawl_m of a Wait or a Blocked (43-1b; the plan says which)
+    bool inside=false;                 // 43-1b: the deciding span's body is in someone else's space (SpeedDecision::inside)
+    double cost_ms=0;                  // 43-1b: the C9 time of every span decided in this update (0: none this frame)
     std::string turn;                  // the span that decides (its prefab uid)
     uint64_t deciding=0;               // the vehicle it decides on (front of its combination)
     double waited_s=0;                 // the truck stood at the wait this long
@@ -438,6 +449,8 @@ private:
         prediction::EgoSweep sweep;bool swept=false;double sweep_from=NAN;uint64_t sweep_geometry=0;bool sweep_shifted=false;
         prediction::Interaction ia;
         prediction::SpeedDecision d;bool decided=false;
+        bool crawl=false;              // the last metres to its Wait's or Blocked's line go with CrawlSpeed
+        double crawl_s=INFINITY;       // the crawl's line (sweep s) while the truck moves
         std::string said,need_said;
         nlohmann::json record;
     };
@@ -786,7 +799,7 @@ private:
                 scene_space_version_=scene.version;
             }
         }
-        const Conflict* deciding=nullptr;const Conflict* nearest=nullptr;
+        Conflict* deciding=nullptr;Conflict* nearest=nullptr;
         for(const auto& span:spans) {
             const double la=to_lane(span.s-base.start_s),end=end_of(span);
             if(x>end+s_.rear_m || la-(x+in.front_m)>s_.plan_ahead_m) continue;
@@ -796,17 +809,35 @@ private:
             if(!c.decided) continue;
             if(!nearest) nearest=&c;
             const auto plan=c.d.plan;
-            if(plan==prediction::Plan::Slow || plan==prediction::Plan::Creep) out.conflict_cap=std::min(out.conflict_cap,c.d.cap_mps);
+            // Slow's and Creep's cap, and Go's approach cap (43-1b).
+            if(plan==prediction::Plan::Slow || plan==prediction::Plan::Creep || plan==prediction::Plan::Go) out.conflict_cap=std::min(out.conflict_cap,c.d.cap_mps);
             if((plan==prediction::Plan::Wait || plan==prediction::Plan::Creep || plan==prediction::Plan::Blocked) && std::isfinite(c.d.wait_line_s)
                && (!deciding || !std::isfinite(deciding->d.wait_line_s) || c.d.wait_line_s<deciding->d.wait_line_s)) deciding=&c;
             else if(plan==prediction::Plan::Slow && !deciding) deciding=&c;
         }
-        const Conflict* c=deciding?deciding:nearest;
+        Conflict* c=deciding?deciding:nearest;
         if(!c) return;
         const auto& d=c->d;
-        out.plan=prediction::plan_name(d.plan);out.turn=c->span.prefab;
+        out.plan=prediction::plan_name(d.plan);out.turn=c->span.prefab;out.inside=d.inside;
         if(d.plan==prediction::Plan::Wait || d.plan==prediction::Plan::Creep || d.plan==prediction::Plan::Blocked) {
             out.wait_line_s=d.wait_line_s;out.creep=d.plan==prediction::Plan::Creep;
+        }
+        // The last crawl_m to a Wait's or a Blocked's line, reached at crawl_mps or slower: CrawlSpeed's pedals to it
+        // and its brake there (43-1b), until the plan changes.
+        const bool stop=(d.plan==prediction::Plan::Wait || d.plan==prediction::Plan::Blocked) && std::isfinite(d.wait_line_s) && std::isfinite(d.wait_s);
+        const double to=stop?d.wait_s-x:NAN;
+        for(auto& [k,other]:conflicts_) if(&other!=c) {other.crawl=false;other.crawl_s=INFINITY;}
+        if(!(to<=s_.crawl_m)) c->crawl=false;
+        else if(!c->crawl && std::isfinite(in.speed) && in.speed<=s_.crawl_mps) c->crawl=true;
+        if(!c->crawl) c->crawl_s=INFINITY;
+        else {
+            const double v=std::isfinite(in.speed)?std::max(0.0,in.speed):0.0;
+            out.creep=true;
+            out.conflict_cap=std::min(out.conflict_cap,std::max(s_.speed.interaction.creep_mps,std::min(v,s_.crawl_mps)));
+            const bool fast=v>std::max(s_.speed.interaction.creep_mps,std::sqrt(2*s_.crawl_profile_mps2*std::max(0.0,to)));
+            if(v<s_.crawl_still_mps) c->crawl_s=INFINITY;
+            else if(fast) c->crawl_s=std::min(c->crawl_s,std::max(x,d.wait_s-(v*v/(2*s_.crawl_hold_mps2)+v*s_.crawl_lag_s)));
+            if(std::isfinite(c->crawl_s)) out.wait_line_s=c->sweep.path_s_at(std::min(d.wait_s,c->crawl_s)+c->sweep.front_m+s_.stop_margin_m);
         }
         if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) out.deciding=d.conflicts[size_t(d.deciding)].front;
         out.waited_s=c->ia.waited(in.t);out.phase=prediction::Interaction::phase_name(c->ia.phase);
@@ -848,8 +879,11 @@ private:
         // Stage 3: predictions.
         std::vector<prediction::Actor> actors;
         if(in.actors) actors=prediction::actors_from(*in.actors,&standing_,in.t);
+        const prediction::PredictSettings* ps=&s_.predict;
+        prediction::PredictSettings chosen;
+        if(!in.predictor.empty() && in.predictor!=s_.predict.predictor) {chosen=s_.predict;chosen.predictor=in.predictor;ps=&chosen;}
         prediction::PredictContext ctx;
-        ctx.lines=s_.predict.predictor=="line"?&scene_space_.junction:nullptr;
+        ctx.lines=ps->predictor=="line"?&scene_space_.junction:nullptr;
         ctx.ego_z=in.ego_z;ctx.grade=in.grade;ctx.stamp_s=in.t;
         {const auto here=lane.at(x);ctx.ego_x=here.x;ctx.ego_y=here.y;ctx.ego_yaw=lane.heading(x);}
         std::vector<Xy> zone;
@@ -860,7 +894,7 @@ private:
             if(std::isfinite(st.trailer[0][0])) for(const auto& q:st.trailer) zone.push_back(q);
         }
         ctx.zone=&zone;ctx.yielding=c.ia.yielding();
-        const auto pred=prediction::predict(actors,ctx,s_.predict);
+        const auto pred=prediction::predict(actors,ctx,*ps);
         // Stage 4 with the interaction.
         prediction::SpeedInputs si;
         si.t=in.t;si.speed=in.speed;si.accel=std::isfinite(in.accel)?in.accel:0.0;si.s_now=x;si.stop_line_s=in.stop_s;
@@ -888,6 +922,7 @@ private:
         c.d=prediction::plan_speed(c.sweep,pred,si,c.ia,s_.speed);c.decided=true;
         if(c.d.key!=c.said) {if(!c.d.text.empty()) out.log.push_back(c.d.text);c.said=c.d.key;}
         const double cost=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        out.cost_ms+=cost;
         c.record=record(c,pred,what,cost);
     }
     nlohmann::json record(const Conflict& c,const prediction::Prediction& p,const std::string& what,double cost_ms) const {
@@ -896,7 +931,8 @@ private:
         nlohmann::json j={{"c9",prediction::c9_version},{"predictor",p.predictor},{"plan",prediction::plan_name(d.plan)},{"what",what},
             {"leave_s",r1(std::isfinite(w.leave_s)?w.path_s_at(w.leave_s):NAN)},{"back_s",r1(std::isfinite(w.back_s)?w.path_s_at(w.back_s):NAN)},
             {"wait_line_s",r1(d.wait_line_s)},{"cap_mps",r1(d.cap_mps)},{"go_in_s",r1(d.go_in_s)},
-            {"conflicts",d.conflicts.size()},{"hypotheses",p.hypotheses.size()},{"cost_ms",std::round(cost_ms*100)/100}};
+            {"conflicts",d.conflicts.size()},{"hypotheses",p.hypotheses.size()},{"cost_ms",std::round(cost_ms*100)/100},
+            {"inside",d.inside},{"approach",d.approach},{"crawl",c.crawl}};
         if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) {
             const auto& k=d.conflicts[size_t(d.deciding)];
             const std::string why=k.hypothesis>=0 && size_t(k.hypothesis)<p.hypotheses.size()?p.hypotheses[size_t(k.hypothesis)].why:std::string();

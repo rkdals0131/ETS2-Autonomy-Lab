@@ -102,6 +102,16 @@ int main(int argc,char** argv) {
     // stop line, the nearer), slows (cap conflict), or creeps at CrawlSpeed to show its intent to a vehicle
     // standing for it; the wide turn's choice then no longer falls back to the lane as is (junction_turn.hpp).
     std::atomic<bool> turn_conflicts_on{node->declare_parameter("turn_conflicts",false)};
+    // turn_predictor ("velocity" or "line"; default junction_turn's, velocity; can be set while running; 43-1b): the
+    // turn conflicts' prediction of the traffic, straight on at each vehicle's velocity or along the scene's lanes.
+    // Another value at the start: a warning, and the default.
+    const std::string turn_predictor_default=junction_turn::Settings{}.predict.predictor;
+    std::atomic<bool> turn_line_on{turn_predictor_default=="line"};
+    {
+        const auto given=node->declare_parameter<std::string>("turn_predictor",turn_predictor_default);
+        if(given=="line" || given=="velocity") turn_line_on=given=="line";
+        else std::cerr<<"turn_predictor "<<given<<" is neither velocity nor line: "<<turn_predictor_default<<std::endl;
+    }
     // The yard mode (S43, P2-11f; planning/yard_drive.hpp, yard_session.hpp, control/maneuver.hpp), autopilot mode
     // only: off a lane in a known yard the start button couples the job's trailer and leaves the yard onto a lane
     // (then the autopilot drives on), and after the arrival and the player's choice it parks and drops the trailer.
@@ -125,6 +135,9 @@ int main(int argc,char** argv) {
             if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths" || p.get_name()=="turn_conflicts" || p.get_name()=="yard") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
                 refused.reason=p.get_name()+" must be bool";return refused;
             }
+            if(p.get_name()=="turn_predictor" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_STRING || (p.as_string()!="velocity" && p.as_string()!="line"))) {
+                refused.reason="turn_predictor must be velocity or line";return refused;
+            }
             if(p.get_name()=="limit_preview_deceleration_mps2" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !std::isfinite(p.as_double()) || !(p.as_double()>0))) {
                 refused.reason="limit_preview_deceleration_mps2 must be finite and positive";return refused;
             }
@@ -141,6 +154,7 @@ int main(int argc,char** argv) {
             else if(p.get_name()=="junction_speed_cap") {junction_cap_on=p.as_bool();std::cout<<"Junction speed cap "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="junction_paths") {junction_paths_on=p.as_bool();std::cout<<"Junction wide turns "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="turn_conflicts") {turn_conflicts_on=p.as_bool();std::cout<<"Turn conflicts "<<(p.as_bool()?"on":"off")<<std::endl;}
+            else if(p.get_name()=="turn_predictor") {turn_line_on=p.as_string()=="line";std::cout<<"Turn conflicts' predictor "<<p.as_string()<<std::endl;}
             else if(p.get_name()=="yard") {yard_on=p.as_bool();std::cout<<"Yard mode "<<(p.as_bool()?"on":"off")<<std::endl;}
         }
     });
@@ -776,6 +790,7 @@ int main(int argc,char** argv) {
                     in.trailer=now-frame.trailer_time<=200ms;
                     if(in.trailer) in.hitch=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
                     in.set_speed=speed_target;
+                    in.predictor=turn_line_on.load()?"line":"velocity";
                     in.must_stop=stop_points.active() && stop_points.stop().reason!=ets2_msgs::msg::StopPoint::REASON_YIELD && std::isfinite(last_stop_s)
                                  && last_stop_s-junction_turns.provider_s(*lane,lane->progress)<150;
                 }
