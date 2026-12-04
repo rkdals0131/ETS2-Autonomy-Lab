@@ -44,6 +44,10 @@ STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 
 # A separate trial switch (off by default): drive_speed's wide junction turns (junction_paths), a path
 # swung out into the junction's free space so the trailer stays off the inner corner.
 JUNCTION_PATHS_NAME = "교차로에서 크게 돌기(시험)"
+# A second trial switch (off by default): drive_speed's turn conflicts (turn_conflicts, docs/43 bundle 43-1): in
+# a junction turn that needs space outside its lane the truck waits at a wait line, slows or creeps by what the
+# other vehicles will do. Saved only when on (the choices file before it reads the same).
+TURN_CONFLICTS_NAME = "회전할 때 다른 차를 보고 기다리기(시험)"
 # drive_speed's yard mode (S43, autopilot only; on by default): off a lane in a company yard the pad's LB+RT
 # couples the job's trailer and leaves the yard onto a lane (then the autopilot drives on), and at the
 # destination, after the player chose the spot (Enter on the company's marker), it backs the trailer into
@@ -254,6 +258,8 @@ def load_assist_choices(path=None):
             for name in ("stops", "overtake_auto", "junction_paths", "yard_auto"):
                 if isinstance(data.get(name), bool):
                     choices[name] = data[name]
+            if data.get("turn_conflicts") is True:
+                choices["turn_conflicts"] = True
             if data.get("policy") in POLICY_NAMES:
                 choices["policy"] = data["policy"]
             if data.get("engage") in ENGAGE_NAMES:
@@ -275,11 +281,13 @@ def save_assist_choices(choices, path=None):
         temporary = path.with_name(path.name + ".tmp")
         policy = choices.get("policy") if choices.get("policy") in POLICY_NAMES else "off"
         unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", DEFAULT_OFFSET.get(choices.get("offset_unit"), 10.0)))
-        temporary.write_text(json.dumps({"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto")),
-                                         "policy": policy, "junction_paths": bool(choices.get("junction_paths")),
-                                         "yard_auto": bool(choices.get("yard_auto", True)),
-                                         "engage": engage_of(choices), "offset_unit": unit, "offset_value": value}),
-                             encoding="utf-8")
+        data = {"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto")),
+                "policy": policy, "junction_paths": bool(choices.get("junction_paths")),
+                "yard_auto": bool(choices.get("yard_auto", True)),
+                "engage": engage_of(choices), "offset_unit": unit, "offset_value": value}
+        if choices.get("turn_conflicts"):
+            data["turn_conflicts"] = True
+        temporary.write_text(json.dumps(data), encoding="utf-8")
         os.replace(temporary, path)
         return ""
     except OSError as error:
@@ -319,7 +327,8 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
     button), both axes, the provider's follow file, the disengage log, the autopilot's offset; with the stop
     switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its
     sign; drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
-    slower through junction turns); with the trial switch the wide junction turns (junction_paths). The
+    slower through junction turns); with the trial switches the wide junction turns (junction_paths) and
+    the turn conflicts (turn_conflicts). The
     autopilot with a yard library root: the yard mode (yard: the yard switch, on unless chosen off;
     yard_library; yard_game_version, the game's exe version, when known: drive_speed reads that folder,
     else the newest with a warning)."""
@@ -339,6 +348,8 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
         command += ["-p", "limit_preview:=true", "-p", "junction_speed_cap:=true"]
     if choices.get("junction_paths"):
         command += ["-p", "junction_paths:=true"]
+    if choices.get("turn_conflicts"):
+        command += ["-p", "turn_conflicts:=true"]
     if engage == "autopilot" and yard_library:
         command += ["-p", "yard:=" + ("true" if choices.get("yard_auto", True) else "false"), "-p", "yard_library:=" + str(yard_library)]
         if yard_game_version:
@@ -442,6 +453,8 @@ def describe_assist_choices(choices, policy_model=None):
             text += "(모델 파일이 없어 끈 채로 띄움)"
     if choices.get("junction_paths"):
         text += f", {JUNCTION_PATHS_NAME} 켬"
+    if choices.get("turn_conflicts"):
+        text += f", {TURN_CONFLICTS_NAME} 켬"
     if not choices.get("yard_auto", True):
         text += f", {YARD_AUTO_NAME} 끔"
     return text
@@ -847,7 +860,7 @@ class Controller:
             self.planner_stop_event.close()
         self.planner = self.planner_stop_event = None
 
-    def _apply_assist_choices(self, stops, overtake_auto, policy="off", junction_paths=False, yard_auto=None):
+    def _apply_assist_choices(self, stops, overtake_auto, policy="off", junction_paths=False, yard_auto=None, turn_conflicts=None):
         """The assistance switches: remembered for the next launcher run, and while the assistance
         runs, the planner alone restarts with them (drive_speed, the provider and the relay go on).
         A planner started with the stops off cancels a stop the previous one left in drive_speed.
@@ -855,22 +868,29 @@ class Controller:
         set on the running node when that switch changed; the wide junction turns switch is drive_speed's
         alone: set on it, the planner left running when only that one changed. The yard switch (yard_auto; None:
         unchanged) is drive_speed's yard parameter, set the same way; turned on, the library is exported when
-        it is missing."""
+        it is missing. The turn conflicts switch (turn_conflicts; None: unchanged) is drive_speed's alone, set
+        the same way."""
         before = self.assist_choices
         yard_auto = before.get("yard_auto", True) if yard_auto is None else bool(yard_auto)
         stops_changed = bool(stops) != bool(before.get("stops"))
         paths_changed = bool(junction_paths) != bool(before.get("junction_paths"))
         yard_changed = yard_auto != bool(before.get("yard_auto", True))
+        turn_conflicts = bool(before.get("turn_conflicts")) if turn_conflicts is None else bool(turn_conflicts)
+        conflicts_changed = turn_conflicts != bool(before.get("turn_conflicts"))
         planner_changed = (stops_changed or bool(overtake_auto) != bool(before.get("overtake_auto"))
                            or (policy if policy in POLICY_NAMES else "off") != before.get("policy", "off"))
         self.assist_choices = {**before, "stops": bool(stops), "overtake_auto": bool(overtake_auto),
                                "policy": policy if policy in POLICY_NAMES else "off", "junction_paths": bool(junction_paths),
                                "yard_auto": yard_auto}
+        if turn_conflicts:
+            self.assist_choices["turn_conflicts"] = True
+        else:
+            self.assist_choices.pop("turn_conflicts", None)
         error = save_assist_choices(self.assist_choices)
         what = describe_assist_choices(self.assist_choices)
         if self.planner_path and self.job:  # the assistance was started (also when the planner exited since)
             line = f"판단: {what}."
-            if planner_changed or not (paths_changed or yard_changed):
+            if planner_changed or not (paths_changed or yard_changed or conflicts_changed):
                 self._stop_planner()
                 self._spawn_planner()
                 line += " 판단 노드를 다시 시작했습니다."
@@ -888,7 +908,10 @@ class Controller:
                 if yard_changed:
                     self._want_parameter("/ets2_drive_speed", "yard", yard_auto)
                     line += f" 주행 노드에 {YARD_AUTO_NAME} {'켜기' if yard_auto else '끄기'}를 보냈습니다."
-            elif paths_changed or yard_changed:
+                if conflicts_changed:
+                    self._want_parameter("/ets2_drive_speed", "turn_conflicts", turn_conflicts)
+                    line += f" 주행 노드에 {TURN_CONFLICTS_NAME} {'켜기' if turn_conflicts else '끄기'}를 보냈습니다."
+            elif paths_changed or yard_changed or conflicts_changed:
                 line += " 주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다."
             if yard_changed and yard_auto:
                 self._yard_library()
@@ -1181,7 +1204,8 @@ class Controller:
                         self.update(sensors=dict(self.sensors))
                     elif action == "assist_choices":
                         self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False),
-                                                   values.get("policy", "off"), values.get("junction_paths", False), values.get("yard_auto"))
+                                                   values.get("policy", "off"), values.get("junction_paths", False), values.get("yard_auto"),
+                                                   values.get("turn_conflicts"))
                     elif action == "drive_choices":
                         self._apply_drive_choices(values.get("engage"), values.get("offset_unit"), values.get("offset_value"))
                     elif action in ("record_start", "record_stop"):
@@ -1368,13 +1392,14 @@ def show_window(controller):
     stops, overtake = tk.BooleanVar(value=choices["stops"]), tk.BooleanVar(value=choices["overtake_auto"])
     policy = tk.StringVar(value=choices.get("policy", "off"))
     junction_paths = tk.BooleanVar(value=choices.get("junction_paths", False))
+    turn_conflicts = tk.BooleanVar(value=choices.get("turn_conflicts", False))
     yard_auto = tk.BooleanVar(value=choices.get("yard_auto", True))
     key("판단")
     choice_frame = ttk.Frame(frame)
     choice_frame.grid(row=row, column=1, sticky="w")
     def choices_changed():
         controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get(), policy=policy.get(),
-                           junction_paths=junction_paths.get(), yard_auto=yard_auto.get())
+                           junction_paths=junction_paths.get(), yard_auto=yard_auto.get(), turn_conflicts=turn_conflicts.get())
     choice_checks = [ttk.Checkbutton(choice_frame, text=text, variable=variable, command=choices_changed)
                      for text, variable in ((STOPS_NAME, stops), ("추월·복귀 자동", overtake))]
     for check in choice_checks:
@@ -1385,6 +1410,12 @@ def show_window(controller):
     paths_check = ttk.Checkbutton(frame, text=JUNCTION_PATHS_NAME, variable=junction_paths, command=choices_changed)
     paths_check.grid(row=row, column=1, sticky="w")
     choice_checks.append(paths_check)
+    row += 1
+    # The turn conflicts (drive_speed's turn_conflicts, docs/43), the second trial: its own row, off unless chosen;
+    # a change sets it on the running drive_speed only.
+    conflicts_check = ttk.Checkbutton(frame, text=TURN_CONFLICTS_NAME, variable=turn_conflicts, command=choices_changed)
+    conflicts_check.grid(row=row, column=1, sticky="w")
+    choice_checks.append(conflicts_check)
     row += 1
     # The yard mode (drive_speed's yard, S43; the autopilot only, so disabled in cruise mode as the offset): on
     # unless chosen off; a change sets it on the running drive_speed only. What it does is said in the log
