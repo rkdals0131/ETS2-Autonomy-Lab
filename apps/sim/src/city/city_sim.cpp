@@ -456,8 +456,9 @@ void CitySim::lateral_frame() {
             target=P.files->read(side);
             if(!target) return LaneChangeRequest::Target{};
             to=LateralController::update(*target,x_,y_,yaw_,v_,control_wheelbase,settings);
-            planned=LaneMerge::start(to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s);
-            return LaneChangeRequest::Target{true,to.offset,target->width,lane_along(*P.lane,*target,to.s,planned.length,side)};
+            const auto plan=plan_lane_change(*P.lane,*target,to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s,side);
+            planned=plan.merge;
+            return LaneChangeRequest::Target{true,to.offset,target->width,plan.along};
         },
         [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
     if(log_ && change.wait_changed)
