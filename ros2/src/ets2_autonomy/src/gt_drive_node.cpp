@@ -96,6 +96,12 @@ int main(int argc,char** argv) {
     // running (ros2 param set /ets2_drive_speed junction_paths true).
     std::atomic<bool> junction_cap_on{node->declare_parameter("junction_speed_cap",false)};
     std::atomic<bool> junction_paths_on{node->declare_parameter("junction_paths",false)};
+    // turn_conflicts (default false; the launcher's turn conflicts checkbox; can be set while running): docs/43
+    // bundle 43-1. In a junction turn the truck's occupancy on the path followed is checked against the
+    // traffic's predictions: it waits at a wait line before it leaves its lane (merged with the planner's
+    // stop line, the nearer), slows (cap conflict), or creeps at CrawlSpeed to show its intent to a vehicle
+    // standing for it; the wide turn's choice then no longer falls back to the lane as is (junction_turn.hpp).
+    std::atomic<bool> turn_conflicts_on{node->declare_parameter("turn_conflicts",false)};
     // The yard mode (S43, P2-11f; planning/yard_drive.hpp, yard_session.hpp, control/maneuver.hpp), autopilot mode
     // only: off a lane in a known yard the start button couples the job's trailer and leaves the yard onto a lane
     // (then the autopilot drives on), and after the arrival and the player's choice it parks and drops the trailer.
@@ -116,7 +122,7 @@ int main(int argc,char** argv) {
         for(const auto& p:values) {
             rcl_interfaces::msg::SetParametersResult refused;refused.successful=false;
             if(p.get_name()=="limit_preview" && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {refused.reason="limit_preview must be bool";return refused;}
-            if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths" || p.get_name()=="yard") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
+            if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths" || p.get_name()=="turn_conflicts" || p.get_name()=="yard") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
                 refused.reason=p.get_name()+" must be bool";return refused;
             }
             if(p.get_name()=="limit_preview_deceleration_mps2" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !std::isfinite(p.as_double()) || !(p.as_double()>0))) {
@@ -134,6 +140,7 @@ int main(int argc,char** argv) {
             else if(p.get_name()=="limit_preview_deceleration_mps2") preview_deceleration=p.as_double();
             else if(p.get_name()=="junction_speed_cap") {junction_cap_on=p.as_bool();std::cout<<"Junction speed cap "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="junction_paths") {junction_paths_on=p.as_bool();std::cout<<"Junction wide turns "<<(p.as_bool()?"on":"off")<<std::endl;}
+            else if(p.get_name()=="turn_conflicts") {turn_conflicts_on=p.as_bool();std::cout<<"Turn conflicts "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="yard") {yard_on=p.as_bool();std::cout<<"Yard mode "<<(p.as_bool()?"on":"off")<<std::endl;}
         }
     });
@@ -282,6 +289,9 @@ int main(int argc,char** argv) {
                 Actor a{msg->id[i],msg->x[i],msg->y[i],msg->yaw[i],msg->speed_mps[i],msg->length_m[i],msg->width_m[i],msg->z[i],msg->height_m[i],
                         msg->towed_by.empty()?0:msg->towed_by[i]};
                 if(!std::isfinite(a.x)||!std::isfinite(a.y)||!std::isfinite(a.yaw)||!std::isfinite(a.speed)||!std::isfinite(a.length)||!std::isfinite(a.width)||a.length<=0||a.width<=0) return invalid_gt("Invalid GT traffic actor");
+                // The predictions of docs/43 (turn_conflicts): acceleration and the parked kinds (array absent: unknown).
+                if(i<msg->accel_mps2.size()) a.accel=msg->accel_mps2[i];
+                if(i<msg->kind.size()) a.parked=msg->kind[i]=="parked_vehicle" || msg->kind[i]=="parked_trailer";
                 fresh.push_back(a);
             }
             live.actors=std::move(fresh);live.traffic_received=true;live.traffic_time=Clock::now();
@@ -495,6 +505,8 @@ int main(int argc,char** argv) {
         // the cap slows for, and the stop line in force last frame (provider s, NaN none) for the wide turn.
         std::vector<junction_turn::Span> junction_events;Clock::time_point next_junction_read=started;long long junction_events_path=-1;
         std::string junction_cap_said="(none)";double last_stop_s=NAN;
+        // Turn conflicts' creep (docs/43): the pedals that hold the creep's speed (the yard's CrawlSpeed).
+        control::CrawlSpeed turn_crawl;bool turn_crawling=false;
         // LCC steers (merging softly onto the lane at every (re)engagement), yields to the
         // driver's steering, or searches (lcc_state.hpp).
         LccState lcc_machine;std::optional<LaneMerge> merge;bool lane_replaced=false,was_on_lane=false;
@@ -743,8 +755,8 @@ int main(int argc,char** argv) {
             // (junction_speed_cap, applied with the curve speed below). The lane may be rebuilt here, ahead of
             // the truck only. The lane file's junction events are read every 0.25 s, at once on a new path.
             junction_turn::Frame junction;
-            const bool cap_on=junction_cap_on.load(),paths_on=junction_paths_on.load();
-            if(lane && (cap_on || paths_on)) {
+            const bool cap_on=junction_cap_on.load(),paths_on=junction_paths_on.load(),conflicts_on=turn_conflicts_on.load();
+            if(lane && (cap_on || paths_on || conflicts_on)) {
                 if(now>=next_junction_read || lane->path_id!=junction_events_path) {
                     next_junction_read=now+250ms;junction_events_path=lane->path_id;
                     junction_events=junction_spans.spans(lane_source.file(lane_side),lane->path_id);
@@ -755,6 +767,18 @@ int main(int argc,char** argv) {
                 in.cap=cap_on;in.paths=paths_on;
                 in.actors=&frame.actors;in.ego_z=frame.ego_z;in.grade=grade.grade;in.stop_s=last_stop_s;
                 in.scene=[&] {return scene_source.scene();};
+                // Turn conflicts (docs/43): the truck's acceleration and hitch angle, its cap before the curve and
+                // junction caps (set speed and road limit) for the decision's Go profile, and a planner stop the truck
+                // keeps within 150 m (any reason but a yield: no creep past it). last_stop_s stays the planner's line.
+                in.conflicts=conflicts_on;
+                if(conflicts_on) {
+                    in.accel=frame.vehicle->acceleration_base_mps2[0];
+                    in.trailer=now-frame.trailer_time<=200ms;
+                    if(in.trailer) in.hitch=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
+                    in.set_speed=speed_target;
+                    in.must_stop=stop_points.active() && stop_points.stop().reason!=ets2_msgs::msg::StopPoint::REASON_YIELD && std::isfinite(last_stop_s)
+                                 && last_stop_s-junction_turns.provider_s(*lane,lane->progress)<150;
+                }
                 junction=junction_turns.update(*lane,junction_events,in);
                 for(const auto& line:junction.log) std::cout<<line<<std::endl;
             }
@@ -904,6 +928,12 @@ int main(int argc,char** argv) {
                     speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);
                 }
             }
+            // Turn conflicts' cap (docs/43, junction_turn.hpp): a junction turn's Slow, and its creep's speed (CrawlSpeed's
+            // pedals drive the creep below).
+            if(acc && lane_frame && std::isfinite(junction.conflict_cap)) {
+                dbg.caps.set(drive_debug::Conflict,junction.conflict_cap);
+                speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
+            }
             // The planner's stop point (stop_point.hpp) on the followed path while the truck is on the
             // lane: the MPC sees a stopped car placed so the front bumper stops stop_margin_m before
             // the line (the nearer of it and the lane end); the PID stops there on a speed ramp.
@@ -917,11 +947,16 @@ int main(int argc,char** argv) {
             if(stop_frame.held_notice) std::cout<<"Stop point not given for path "<<(lane?lane->path_id:0)<<"; keeping the line "<<*stop_frame.ahead<<" m ahead, counted down, for up to "<<stop_points.hold_s<<" s"<<std::endl;
             // The line in the provider's arc length (a held distance counted down: from where the truck is).
             last_stop_s=!lane?NAN:stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
-            double line_ahead_m=NAN;  // the stop line from the reference point on the lane, NaN none placed
-            if(lane_frame && acc && (stop_frame.ahead || stop_frame.s)) {
-                const double line_ahead=junction_turns.lane_s(*lane,last_stop_s)-lane->progress;
-                line_ahead_m=line_ahead;
-                dbg.stop_line_m=line_ahead;
+            double line_ahead_m=NAN;  // the planner's stop line from the reference point on the lane, NaN none placed
+            // Turn conflicts (docs/43): a junction turn's wait line (Wait, Blocked) nearer than the planner's line is the
+            // line given instead, the same way (the planner's stays last_stop_s, the wide turn's condition). A creep's end
+            // is not given: CrawlSpeed stops there.
+            const bool planner_line=lane_frame && acc && (stop_frame.ahead || stop_frame.s);
+            const bool turn_wait=lane_frame && acc && std::isfinite(junction.wait_line_s) && !junction.creep && (!planner_line || junction.wait_line_s<last_stop_s);
+            if(planner_line || turn_wait) {
+                if(planner_line) {line_ahead_m=junction_turns.lane_s(*lane,last_stop_s)-lane->progress;dbg.stop_line_m=line_ahead_m;}
+                const double line_ahead=turn_wait?junction_turns.lane_s(*lane,junction.wait_line_s)-lane->progress:line_ahead_m;
+                if(turn_wait) {dbg.turn_wait=true;dbg.turn_line_m=line_ahead;}
                 if(mpc) {
                     const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
                     dbg.stop_line_gap=line.gap;
@@ -1102,7 +1137,7 @@ int main(int argc,char** argv) {
                 // A non-finite MPC output: its state is lost and does not come back; the session ends
                 // without sending this frame (the release follows; the last command sent was finite).
                 if(acc_run && out.status==AccMpc::NonFinite) {std::cout<<"ACC MPC output not finite; releasing control"<<std::endl;return ending(End::Released,"acc_fault","ACC MPC output not finite");}
-                stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id);
+                stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !turn_wait);
                 command.throttle=acc_run?float(out.throttle):0.f;
                 if(enabled_axes&4) {command.brake=acc_run?float(out.brake):0.f;command.retarder_step=acc_run?int8_t(out.retarder_step):int8_t(0);command.engine_brake=acc_run && out.engine_brake;}
                 else command.brake=acc_run?float(AccMpc::folded_brake(out)):0.f;
@@ -1111,7 +1146,7 @@ int main(int argc,char** argv) {
                 // drives on (destination_arrived at the destination stop and the route's end, else lane_end).
                 if(pilot_mode && acc_run) {
                     const bool standing=out.mode==AccMpc::Hold && std::abs(frame.vehicle->speed_mps)<.1;
-                    const bool at_stop=lead_id==stop_point_id && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
+                    const bool at_stop=lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
                     const bool at_end=lead_id==lane_end_id && lane;
                     const bool holding=standing && (at_stop || at_end);
                     if(holding) arrival_at=autopilot::arrival_at(at_stop,lane?lane->end_reason:std::string());
@@ -1137,6 +1172,22 @@ int main(int argc,char** argv) {
                     } else no_move_since.reset();
                 }
             }
+            // Turn conflicts' creep (docs/43): CrawlSpeed holds the creep's speed with the pedals to its end, the front
+            // bumper stop_margin_m before the line (the ACC's STOP gives no throttle below 1 m/s within 3 m of a
+            // stopped lead, acc_leads.hpp), and holds the brake there. Not past the planner's line nearer than its end,
+            // not in the ACC's emergency, not with a vehicle lead within 5 m beyond its end: the ACC's pedals then.
+            const double creep_end=lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
+                                   ?junction_turns.lane_s(*lane,junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
+            const bool creeping=acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
+                                && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
+                                && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
+            if(creeping) {
+                const double to_end=creep_end;
+                const double creep=std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0;
+                const auto pedals=turn_crawl.update(to_end>.05?std::min(creep,std::sqrt(2*.5*std::max(0.0,to_end))):0.0,0.0,frame.vehicle->speed_mps,dt);
+                command.throttle=float(pedals.throttle);command.brake=float(pedals.brake);command.retarder_step=0;command.engine_brake=false;
+            } else if(turn_crawling) turn_crawl.reset();
+            turn_crawling=creeping;
             // Autopilot: the start holds the brake (the ACC is off until it is done and LCC steers); nobody steering
             // cuts the throttle, then brakes to a stop (the ACC off) and parks: the session ends once the parking
             // brake is on (autopilot_no_lane). The start's, the arrival's and the park's game control presses
@@ -1256,7 +1307,7 @@ int main(int argc,char** argv) {
             dbg.lcc=lcc;dbg.on_lane=fit.on_lane;dbg.settled=fit.settled;dbg.driver_steering=driver_steering;
             if(steering) dbg.wheel_rad=wheel_angle;
             if(merge) {dbg.merge_length_m=merge->length;dbg.merge_left_m=merge->s0+merge->length-goal.s;}
-            dbg.wide_turn=junction.wide;
+            dbg.wide_turn=junction.wide;dbg.prediction=junction.prediction;
             dbg.trailer=now-frame.trailer_time<=200ms;
             if(dbg.trailer) dbg.hitch_rad=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
             if(lane) {
@@ -1306,6 +1357,7 @@ int main(int argc,char** argv) {
                 if(lane) {e.lane_path_id=lane->path_id;e.lane_revision=lane->revision;e.lane_side=lane_side;e.lane_distance=goal.distance;}
                 e.file_problem=file_problem;
                 if(dbg.stop) {e.stop_reason=dbg.stop_reason;e.stop_ahead=dbg.stop_ahead_m;}
+                if(!junction.plan.empty()) {e.turn_plan=junction.plan;e.turn_phase=junction.phase;e.turn_vehicle=junction.deciding;e.turn_waited_s=junction.waited_s;}
                 events.sample(e);
             }
             if(now>=report) {
@@ -1319,6 +1371,7 @@ int main(int argc,char** argv) {
                 std::cout<<" lcc="<<(lcc_state==Lcc::Active?"steering":lcc_state==Lcc::Yield?"yield":lcc_state==Lcc::Off?"off":"search")<<" merge_offset="<<reference.offset<<" lane_source="<<lane_side<<" lane_change="<<lane_change.changing;
                 if(cap_on) std::cout<<" junction_cap="<<junction.cap;
                 if(paths_on) std::cout<<" wide_turn="<<(junction.wide.empty()?"none":"\""+junction.wide+"\"");
+                if(conflicts_on && !junction.plan.empty()) std::cout<<" turn="<<junction.turn<<":"<<junction.plan<<(creeping?"(creeping)":"");
                 if(lane && lateral_mpc) std::cout<<" lcc_status="<<unsigned(lcc_mpc.output().status)<<" trailer="<<(now-frame.trailer_time<=200ms)
                     <<" hitch="<<std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
                 if(mpc) std::cout<<" acc_mode="<<unsigned(acc_mpc.output().mode)<<" a_des="<<acc_mpc.output().a_des_mps2

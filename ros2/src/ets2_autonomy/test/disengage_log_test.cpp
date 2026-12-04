@@ -24,6 +24,8 @@ TEST(DisengageLog,EventAndSummaryNameTheCause) {
     for(int i=0;i<50;++i) {
         DisengageSample s;s.t=i*.1;s.speed=24;s.lcc=1;s.lead_gap=40;
         if(i>=45) s.driver_brake=.3;   // the last half second: the driver's brake
+        // turn_conflicts (docs/43): the last second waiting at a junction turn's wait line for vehicle 4711.
+        if(i>=40) {s.turn_plan="wait";s.turn_phase="waiting";s.turn_vehicle=4711;s.turn_waited_s=.1*(i-40);}
         log.sample(s);
     }
     const auto line=log.write("driver_brake","",{{"paused",false}});
@@ -40,6 +42,10 @@ TEST(DisengageLog,EventAndSummaryNameTheCause) {
     EXPECT_EQ(event["history"].back()["driver_brake"],.3);
     EXPECT_TRUE(event["history"].back()["lane_offset"].is_null());   // NaN: no lane value
     EXPECT_EQ(event["at_end"]["paused"],false);
+    EXPECT_FALSE(event["history"].front().contains("turn_plan"));  // no turn decision: the sample as before
+    EXPECT_EQ(event["history"].back()["turn_plan"],"wait");
+    EXPECT_EQ(event["history"].back()["turn_vehicle"],4711);
+    EXPECT_DOUBLE_EQ(event["history"].back()["turn_waited_s"].get<double>(),.9);
     EXPECT_DOUBLE_EQ(event["set_speed_kmh"].get<double>(),90);
     EXPECT_EQ(nlohmann::json::parse(second)["detail"],"The armed state did not arrive within 1 s");
     in.close();std::filesystem::remove(file);

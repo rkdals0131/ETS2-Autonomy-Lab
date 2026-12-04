@@ -106,6 +106,15 @@ TEST(DriveDebug,JsonCarriesTheReasonsRoundedAndOnlyWhatApplies) {
     EXPECT_EQ(b["lane"]["in_use"],false);EXPECT_EQ(b["lane"]["problem"],"no path_file");EXPECT_FALSE(b["lane"].contains("path_id"));
     EXPECT_EQ(b["steer"]["source"],"off");EXPECT_EQ(b["speed"]["caps"].size(),1u);
     EXPECT_EQ(b.dump().find("NaN"),std::string::npos);EXPECT_EQ(b.dump().find("Infinity"),std::string::npos);
+    EXPECT_FALSE(b.contains("prediction"));EXPECT_FALSE(b["speed"].contains("turn_wait_m"));
+    // turn_conflicts (docs/43): the conflict cap, a junction turn's wait line given instead of the planner's
+    // line, the C9-5 record.
+    Frame turn;turn.acc=true;turn.caps.set(Set,10);turn.caps.set(Conflict,1);turn.turn_wait=true;turn.turn_line_m=12.34;
+    turn.prediction={{"c9",1},{"plan","wait"}};
+    const auto t=to_json(turn);
+    EXPECT_DOUBLE_EQ(t["speed"]["caps"]["conflict"].get<double>(),1);
+    EXPECT_DOUBLE_EQ(t["speed"]["turn_wait_m"].get<double>(),12.3);
+    EXPECT_EQ(t["prediction"]["plan"],"wait");
 }
 
 TEST(DriveDebug,StandbyAndEndRecords) {

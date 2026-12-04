@@ -2,13 +2,16 @@
 // docs/36 P2-4c): the speed cap's profile before and in a junction's span, the wide turn planned once
 // per lane or scene version, the fall back to the lane as is while the space it needs is occupied,
 // the splice (continuity, the provider's arc length past it), no switching once committed, the lane
-// file's revisions extended into a spliced lane, and the file sources.
+// file's revisions extended into a spliced lane, and the file sources. With turn conflicts (docs/43 bundle
+// 43-1) on a 3 m lane right turn: a wait for an oncoming car, no wait for a far standing one, blocked by
+// one standing in the space, the creep and its confirmation, and three broken creeps as a deadlock.
 #include "control/junction_turn.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <numbers>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -522,4 +525,206 @@ TEST(JunctionTurn,OccupantAndPassingTime) {
     EXPECT_LT(jt::passing_time(100,14,3,80,.45),100/3.0);
     EXPECT_GT(jt::passing_time(100,14,3,80,.45),20/3.0+80/14.0);
     EXPECT_EQ(jt::passing_time(-1,5,3,0,.45),0);
+}
+
+// ---------------------------------------------------------------- turn conflicts (docs/43 bundle 43-1)
+
+namespace {
+// A right turn of radius r on 3 m lanes at a T junction: the approach along +x (lane centre y 0) with the
+// main road going on past the junction, its oncoming lane at y +3 beyond the centre line at y +1.5 (scene
+// "centre" lines before and after the junction, a "junction" curve for the oncoming lane through it), the
+// side road down -y with its centre line 1.5 m to the exit lane's left. The provider's arc length from
+// 1000, the span from 1150.
+Drive right_turn(double r=8) {
+    const double before=150,x_exit=before+r;
+    const jt::Span span{1150,1150+r*pi/2,uid};
+    nlohmann::json scene={{"frame_id","world"},{"revision",1},{"lines",nlohmann::json::array()}};
+    const auto line=[&](const char* kind,std::vector<std::array<double,2>> points) {
+        nlohmann::json p=nlohmann::json::array();
+        for(const auto& q:points) p.push_back({q[0],q[1],0});
+        scene["lines"].push_back({{"kind",kind},{"s0",0},{"points",p}});
+    };
+    line("centre",{{0,1.5},{before-5,1.5}});
+    line("centre",{{x_exit+5,1.5},{x_exit+150,1.5}});
+    line("centre",{{x_exit+1.5,-r-5},{x_exit+1.5,-r-150}});
+    line("junction",{{x_exit+10,3},{before+r/2,3},{before-10,3}});
+    return Drive(arc_turn(r,-1),3,1000,span,scene);
+}
+// The truck with turn conflicts on, 0.1 s steps: its reference point at provider s, its speed obeying
+// the frame (the junction cap, the conflict cap, a stop at the wait line at up to 2 m/s^2, the creep at
+// up to 1 m/s to its end), the traffic moving at constant velocity.
+struct ConflictDrive {
+    Drive d;
+    double s=0,v=0,v_set=8,front_m=4.66;
+    bool paths=true;
+    jt::Frame f;
+    std::string trace;   // plan changes, for failure messages
+    explicit ConflictDrive(Drive drive):d(std::move(drive)) {}
+    void step(double dt=.1) {
+        d.lane.progress=d.turns.lane_s(d.lane,s);d.lane.tracked=true;
+        jt::Inputs in;
+        in.t=d.t;in.front_m=front_m;in.speed=v;in.accel=0;in.cap=true;in.paths=paths;in.conflicts=true;in.actors=&d.actors;in.set_speed=v_set;
+        in.scene=[this] {return d.has_scene?jt::Scene{&d.scene,d.scene_version}:jt::Scene{};};
+        const auto before=f.plan+(f.creep?"*":"");
+        f=d.turns.update(d.lane,d.spans,in);
+        d.log.insert(d.log.end(),f.log.begin(),f.log.end());
+        for(const auto& l:f.log) trace+="\n  "+std::to_string(d.t).substr(0,5)+" "+l;
+        if(f.plan+(f.creep?"*":"")!=before) trace+="\n  "+std::to_string(d.t).substr(0,5)+" plan "+f.plan+(f.creep?" (creep)":"")+" s "+std::to_string(s)+" v "+std::to_string(v);
+        double target=std::min({v_set,f.cap,f.conflict_cap});
+        if(std::isfinite(f.wait_line_s)) {
+            const double to=f.wait_line_s-2-front_m-s;   // the reference point to where it stops
+            target=std::min(target,f.creep?std::min(1.0,std::sqrt(2*.5*std::max(0.0,to))):std::sqrt(2*2.0*std::max(0.0,to)));
+            if(to<.02) target=0;
+        }
+        v=target>v?std::min(target,v+.7*dt):std::max(target,v-3.0*dt);
+        s+=v*dt;
+        for(auto& a:d.actors) {a.x+=std::cos(a.yaw)*a.speed*dt;a.y+=std::sin(a.yaw)*a.speed*dt;}
+        d.t+=dt;
+    }
+    const prediction::EgoSweep& sweep() const {return *d.turns.sweep(uid);}
+    double leave() const {const auto& w=sweep();return w.path_s_at(w.leave_s);}
+};
+TrafficObject vehicle(uint64_t id,double x,double y,double yaw,double speed) {return {id,x,y,yaw,speed,4.5,1.9};}
+} // namespace
+
+TEST(TurnConflicts,WaitsForAnOncomingCarThenTurns) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.step();
+    ASSERT_NE(c.d.turns.sweep(uid),nullptr);
+    ASSERT_TRUE(std::isfinite(c.sweep().leave_s))<<c.trace;
+    EXPECT_TRUE(prediction::others(c.sweep().leave_space));
+    EXPECT_EQ(c.f.plan,"go");
+    const double leave=c.leave();
+    // The truck 6 m before the wait at 2 m/s, the oncoming car 42 m past the junction at 8 m/s: it is in the
+    // space from about 5 s to 7.5 s, too soon for the truck to be through before it and too soon for a
+    // slower truck to come after it (the truck needs the space from about 3 s at 1 m/s as well).
+    c.s=leave-2-6;c.v=2;
+    c.d.actors={vehicle(4711,150+8+42,3,pi,8)};
+    bool waited=false;double stood_at=-INFINITY,car_when_in=NAN;
+    for(int k=0;k<600 && c.s<leave+40;++k) {
+        c.step();
+        waited|=c.f.plan=="wait";
+        if(c.v<.05) stood_at=std::max(stood_at,c.s);
+        if(std::isnan(car_when_in) && c.s>=leave) car_when_in=c.d.actors[0].x;
+    }
+    EXPECT_TRUE(waited)<<c.trace;
+    EXPECT_GT(stood_at,leave-6)<<c.trace;      // it stood at the wait line,
+    EXPECT_LT(stood_at,leave)<<c.trace;        // before its body left its lane
+    ASSERT_FALSE(std::isnan(car_when_in))<<c.trace;
+    EXPECT_LT(car_when_in,150-10)<<c.trace;    // and turned once the car had passed the junction
+    EXPECT_TRUE(c.d.said("wait at s"))<<c.trace;
+    EXPECT_TRUE(c.d.said("for vehicle 4711"))<<c.trace;
+}
+
+TEST(TurnConflicts,SlowsSoAnOncomingCarPassesFirst) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.step();
+    const double leave=c.leave();
+    // The same car, the truck 14 m before the wait: at 1.5 m/s it comes to the space after the car has left it
+    // (and the margin), so it slows instead of stopping.
+    c.s=leave-2-14;c.v=2;
+    c.d.actors={vehicle(4711,150+8+42,3,pi,8)};
+    bool slowed=false,waited=false;double slowest=INFINITY,car_when_in=NAN;
+    for(int k=0;k<600 && c.s<leave+40;++k) {
+        c.step();
+        slowed|=c.f.plan=="slow";waited|=c.f.plan=="wait";
+        if(c.s<leave) slowest=std::min(slowest,c.v);
+        if(std::isnan(car_when_in) && c.s>=leave) car_when_in=c.d.actors[0].x;
+    }
+    EXPECT_TRUE(slowed)<<c.trace;
+    EXPECT_FALSE(waited)<<c.trace;
+    EXPECT_GT(slowest,.9)<<c.trace;               // it never stood
+    ASSERT_FALSE(std::isnan(car_when_in))<<c.trace;
+    EXPECT_LT(car_when_in,150-10)<<c.trace;       // the car was past the junction when the truck came
+    EXPECT_TRUE(c.d.said("slow to"))<<c.trace;
+    EXPECT_TRUE(c.d.said("vehicle 4711 passes first"))<<c.trace;
+}
+
+TEST(TurnConflicts,AFarStandingCarDoesNotStopTheTurn) {
+    ConflictDrive c(right_turn());
+    c.s=1100;c.v=4;
+    c.d.actors={vehicle(4711,150+8+40,3,pi,0)};   // standing in the oncoming lane 40 m past the junction
+    double slowest=INFINITY;
+    for(int k=0;k<400 && c.s<1150+40;++k) {
+        c.step();
+        EXPECT_TRUE(c.f.plan=="go" || c.f.plan.empty())<<c.f.plan<<c.trace;
+        if(c.s>1110) slowest=std::min(slowest,c.v);
+    }
+    EXPECT_GT(slowest,1.5)<<c.trace;
+}
+
+TEST(TurnConflicts,AStandingCarInTheSpaceBlocks) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.d.actors={vehicle(4711,148,2.6,pi,0)};      // standing in the oncoming lane where the truck's body swings
+    for(int k=0;k<30;++k) c.step();                // it has stood 3 s
+    c.v=4;
+    bool blocked=false;
+    for(int k=0;k<300;++k) {c.step();blocked|=c.f.plan=="blocked";}
+    EXPECT_TRUE(blocked)<<c.trace;
+    EXPECT_EQ(c.f.plan,"blocked")<<c.trace;
+    EXPECT_LT(c.v,.05);
+    EXPECT_LT(c.s,c.leave())<<c.trace;
+    EXPECT_TRUE(c.d.said("blocked by standing vehicle 4711"))<<c.trace;
+}
+
+TEST(TurnConflicts,CreepsThenGoesWhenTheOtherStaysStanding) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.step();
+    const double leave=c.leave();
+    // A car standing in the oncoming lane just past the space (waiting for the truck, as the game's AI
+    // does): it may launch, so the truck waits; after 4 s it creeps, the car stays, the truck turns.
+    c.d.actors={vehicle(4711,150+8+4,3,pi,0)};
+    c.s=leave-2-8;c.v=1;
+    std::set<std::string> phases;bool creep=false;
+    for(int k=0;k<900 && c.s<leave+30;++k) {
+        c.step();
+        if(const auto* ia=c.d.turns.interaction(uid)) phases.insert(prediction::Interaction::phase_name(ia->phase));
+        creep|=c.f.plan=="creep";
+    }
+    EXPECT_TRUE(creep)<<c.trace;
+    EXPECT_TRUE(phases.count("waiting") && phases.count("creeping") && phases.count("confirming") && phases.count("going"))<<c.trace;
+    EXPECT_GE(c.s,leave+30)<<c.trace;              // turned
+    EXPECT_TRUE(c.d.said("creeping to s"))<<c.trace;
+    EXPECT_TRUE(c.d.said("it yields"))<<c.trace;
+}
+
+TEST(TurnConflicts,CreepsBrokenOffThreeTimesAreADeadlock) {
+    ConflictDrive c(right_turn());
+    c.s=1100;
+    c.step();
+    const double leave=c.leave();
+    c.d.actors={vehicle(4711,150+8+4,3,pi,0)};
+    c.s=leave-2-8;c.v=1;
+    int twitches=0;
+    for(int k=0;k<1200;++k) {
+        // Whenever the truck starts to creep the car starts to move (and stops again).
+        const auto* ia=c.d.turns.interaction(uid);
+        c.d.actors[0].accel=ia && ia->phase==prediction::Interaction::Creeping?.8:0.0;
+        if(c.d.actors[0].accel>0) ++twitches;
+        c.step();
+    }
+    const auto* ia=c.d.turns.interaction(uid);
+    ASSERT_NE(ia,nullptr);
+    EXPECT_EQ(ia->phase,prediction::Interaction::Deadlock)<<c.trace;
+    EXPECT_EQ(ia->creeps,3)<<c.trace;
+    EXPECT_GE(ia->deadlocks,1)<<c.trace;
+    EXPECT_GE(twitches,3);
+    EXPECT_LT(c.s,leave)<<c.trace;                 // still waiting outside the space
+    EXPECT_EQ(c.f.plan,"wait")<<c.trace;
+    EXPECT_TRUE(c.d.said("deadlock"))<<c.trace;
+}
+
+TEST(TurnConflicts,OffChangesNothing) {
+    // turn_conflicts off: no decision, no record (the frames as before; the tests above cover the rest).
+    auto d=right_turn();
+    d.actors={vehicle(4711,190,3,pi,8)};
+    const auto f=d.at(1120,true,true);
+    EXPECT_TRUE(f.plan.empty());
+    EXPECT_TRUE(f.prediction.is_null());
+    EXPECT_TRUE(std::isnan(f.wait_line_s));
+    EXPECT_EQ(d.turns.sweep(uid),nullptr);
 }

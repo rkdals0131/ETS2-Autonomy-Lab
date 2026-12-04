@@ -27,7 +27,9 @@
 // centre height and height its height, NaN when unknown. An AI trailer is an object of its own
 // (core 0.65.0): towed_by is the id of the vehicle or trailer in front of it, 0 for a vehicle.
 // Every rule here treats it as one more box (the gap sees the trailer beside the truck).
-struct TrafficObject {uint64_t id;double x,y,yaw,speed,length,width,z=NAN,height=NAN;uint64_t towed_by=0;};
+// accel: along the heading (m/s^2, TrafficState.accel_mps2; NaN unknown); parked: the GT's kind is
+// parked_vehicle or parked_trailer. Both only for the predictions of docs/43 (prediction/predict.hpp).
+struct TrafficObject {uint64_t id;double x,y,yaw,speed,length,width,z=NAN,height=NAN;uint64_t towed_by=0;double accel=NAN;bool parked=false;};
 
 // The front vehicle of the combination id belongs to (a trailer's tractor; a vehicle itself):
 // towed_by followed through objects, at most 8 links.

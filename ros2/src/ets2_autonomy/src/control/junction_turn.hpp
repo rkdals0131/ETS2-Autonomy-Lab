@@ -57,12 +57,36 @@
 //    the same path read again from its file (find_lane) keeps them.
 // Log lines (Frame::log) when a junction's choice changes, at commit, and when a lane is replaced
 // during a wide turn.
+//
+// Turn conflicts (drive_speed's turn_conflicts, docs/43 bundle 43-1, contract C9; off: everything above
+// as it was):
+//  - The plan (stage 1): candidates under min_radius_m (5.3 m) are not eligible (none left: the largest
+//    radius, logged "the truck cannot follow this path"); standing vehicles (parked, or below 0.5 m/s
+//    for 2 s; not a vehicle in the own lane's band heading within lead_heading_deg of it, the ACC's
+//    lead) grown by standing_margin_m (0.3 m) rule out the candidates touching them (all touching:
+//    Blocked); a stop line inside the shift keeps the candidates whose body waits there in the own
+//    band. A change of those (ids, a position by 0.5 m, the stop line by 1 m) plans the junction again.
+//    The choice no longer looks at the stop line or the free space: the plan's best is taken.
+//  - The decision (stages 2-4 and the interaction, prediction/*.hpp) for every span not yet left within
+//    plan_ahead_m, on the path followed (wide or the lane as is, so junction_paths off too): the
+//    truck's occupancy (EgoSweep from the truck with its hitch angle, or from sweep_before_m 30 m before
+//    the span: before that point, or a trailer whose angle is unknown, aligned there; to the rear end
+//    sweep_after_m 5 m past the span or the wide path's end), the traffic's
+//    predictions (velocity or line), the s-t decision (turns: the other vehicle always has priority)
+//    and the creep. Every check_every_s (0.1 s); the sweep again after the truck moved sweep_every_m (2 m)
+//    or the lane changed.
+//  - Frame: the nearest wait line (Wait, Creep's end, Blocked; provider s, StopPoint meaning) and its
+//    plan, the lowest cap of Slow and Creep (cap `conflict`), creep, the C9-5 record of the span that
+//    decides. A log line when a span's decision key changes ("turn <uid>: ...") and when the space its
+//    path needs changes ("turn <uid>: path ... needs the oncoming lane from s ... to ...").
 #include "junction_speed.hpp"
 #include "lane_gap.hpp"
 #include "path_following.hpp"
+#include "prediction/st_plan.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -274,6 +298,14 @@ struct Settings {
     FreeSpaceSettings free;
     junction_path::Vehicle vehicle;
     junction_path::Settings path;
+    // Turn conflicts (docs/43; the header's last section):
+    double min_radius_m=5.3;           // stage 1: the drive axle's path radius at least this (S50's evidence: MPC limit 0.63 rad gives 4.4 m, + 0.9 m)
+    double standing_margin_m=.3;       // a standing vehicle's box grown by this (yard_session.hpp)
+    double lead_heading_deg=45;        // a vehicle in the own band heading within this of the lane: a lead, not an obstacle
+    double sweep_before_m=30,sweep_after_m=5,sweep_every_m=2;
+    prediction::SweepOptions sweep;    // tolerance, wait_back_m (own, provider_s, front_m, trailer, path are set per call)
+    prediction::PredictSettings predict;
+    prediction::SpeedSettings speed;
 };
 
 struct Inputs {
@@ -285,7 +317,14 @@ struct Inputs {
     const std::vector<TrafficObject>* actors=nullptr;
     double ego_z=NAN,grade=NAN;
     double stop_s=NAN;                 // the planner's stop line in force on this path (provider s), NaN none
-    std::function<Scene()> scene;      // the scene file, called only while a junction is being planned
+    std::function<Scene()> scene;      // the scene file, called only while a junction is being planned (and by turn conflicts)
+    // Turn conflicts (docs/43), all optional:
+    bool conflicts=false;              // turn_conflicts: the C9 decision instead of the stop line and free space rules
+    double set_speed=NAN;              // m/s: drive_speed's cap without the junction and conflict caps (Go's profile); NaN: max(speed, 30 km/h)
+    double accel=NAN;                  // m/s^2 along the heading
+    double hitch=NAN;                  // tractor yaw - trailer yaw, rad (NaN: straight)
+    bool trailer=true;                 // a trailer is coupled
+    bool must_stop=false;              // the stop line in force is one the truck keeps (red, stop sign, barrier): no creep
 };
 
 struct Frame {
@@ -294,6 +333,16 @@ struct Frame {
     double cap_radius_m=INFINITY,cap_distance_m=NAN; // reference point to its start (<= 0: inside)
     std::string wide;                  // the wide turns in use ahead: "<uid> +1.25 m right", "" none
     std::vector<std::string> log;      // lines for drive.log
+    // Turn conflicts (docs/43; empty with conflicts off):
+    std::string plan;                  // "go", "slow", "wait", "creep", "blocked" of the span that decides; "" none
+    double conflict_cap=INFINITY;      // m/s: Slow's and Creep's cap (drive_speed's cap `conflict`)
+    double wait_line_s=NAN;            // provider s, StopPoint meaning: Wait's line, Creep's end, Blocked's
+    bool creep=false;                  // the wait line is a creep's end (drive_speed crawls to it)
+    std::string turn;                  // the span that decides (its prefab uid)
+    uint64_t deciding=0;               // the vehicle it decides on (front of its combination)
+    double waited_s=0;                 // the truck stood at the wait this long
+    std::string phase;                 // the interaction's phase ("none", "waiting", ...)
+    nlohmann::json prediction;         // C9-5 record (null: none)
 };
 
 class Turns {
@@ -327,9 +376,13 @@ public:
         Frame out;
         sync(lane,out);
         const double progress_base=to_base(lane.progress);
+        const bool look_c9=in.conflicts && !(in.t-last_conflict_check_<s_.check_every_s && in.t>=last_conflict_check_);
+        if(look_c9) {last_conflict_check_=in.t;if(in.actors) standing_.update(in.t,*in.actors,s_.predict.stopped_mps);}
         if(in.paths) wide_turns(lane,spans,in,progress_base,out);
         else drop_uncommitted(lane);
         if(in.cap) speed_cap(lane,spans,in,out);
+        if(in.conflicts) turn_conflicts(lane,spans,in,look_c9,out);
+        else if(!conflicts_.empty()) {conflicts_.clear();standing_.clear();}
         for(const auto& [key,turn]:turns_) if(turn.wide) out.wide+=(out.wide.empty()?"":", ")+turn.span.prefab+" "+shift_text(turn);
         held_progress_=lane.progress;
         return out;
@@ -359,6 +412,14 @@ public:
         }
         return {};
     }
+    // Turn conflicts' state of the junction with this prefab uid (nullptr: none), for tests and records.
+    const prediction::SpeedDecision* decision(const std::string& prefab) const {const auto* c=conflict(prefab);return c && c->decided?&c->d:nullptr;}
+    const prediction::Interaction* interaction(const std::string& prefab) const {const auto* c=conflict(prefab);return c?&c->ia:nullptr;}
+    const prediction::EgoSweep* sweep(const std::string& prefab) const {const auto* c=conflict(prefab);return c && c->swept?&c->sweep:nullptr;}
+    const junction_path::Plan* plan_of(const std::string& prefab) const {
+        for(const auto& [key,t]:turns_) if(t.span.prefab==prefab && t.planned) return &t.plan;
+        return nullptr;
+    }
 
 private:
     struct Turn {
@@ -369,7 +430,21 @@ private:
         std::string error;
         double occupied_t=-INFINITY;
         std::string said;
+        std::optional<junction_path::Constraints> constraints;   // turn conflicts: the plan's constraints
     };
+    // Turn conflicts per span (docs/43).
+    struct Conflict {
+        Span span;
+        prediction::EgoSweep sweep;bool swept=false;double sweep_from=NAN;uint64_t sweep_geometry=0;bool sweep_shifted=false;
+        prediction::Interaction ia;
+        prediction::SpeedDecision d;bool decided=false;
+        std::string said,need_said;
+        nlohmann::json record;
+    };
+    const Conflict* conflict(const std::string& prefab) const {
+        for(const auto& [key,c]:conflicts_) if(c.span.prefab==prefab) return &c;
+        return nullptr;
+    }
     struct Splice {std::string key;double from=0,to=0;std::vector<Xy> path;std::vector<std::pair<double,double>> knots;}; // provider s; knots (lane s, base s)
     struct Held {bool valid=false;long long path_id=0;double start_s=0;size_t n=0;std::array<double,6> xy{};};
 
@@ -380,6 +455,10 @@ private:
     Held held_;
     size_t plans_=0;uint64_t geometry_=0;
     std::map<std::string,std::pair<uint64_t,double>> radius_;   // span key -> (geometry, radius)
+    std::map<std::string,Conflict> conflicts_;
+    prediction::StandingTracker standing_;
+    prediction::SceneSpace scene_space_;long long scene_space_version_=-3;
+    double last_conflict_check_=-INFINITY;
 
     static std::string key(const Span& span) {return span.prefab+"@"+std::to_string(std::llround(span.s*10));}
     static std::string side_word(int side) {return side>0?"left":"right";}
@@ -503,7 +582,42 @@ private:
     }
 
     // ---- the wide turns
-    void plan_turn(Turn& t,const Scene& scene) {
+    // Turn conflicts' stage 1 constraints for a junction (base lane arc length for wait_s) and their key.
+    junction_path::Constraints constraints(const Span& span,const Inputs& in) const {
+        junction_path::Constraints c;
+        const auto& base=*base_;
+        const double a=span.s-base.start_s,b=span.s_end-base.start_s;
+        if(std::isfinite(in.stop_s)) c.wait_s=in.stop_s-base.start_s-s_.stop_margin_m-in.front_m;
+        if(!in.actors) return c;
+        const double progress=to_base(held_progress_);
+        for(const auto& o:*in.actors) {
+            if(!o.parked && standing_.stopped_s(o.id,in.t)<s_.predict.standing_s) continue;
+            const auto p=base.project(o.x,o.y,std::max(0.0,a-s_.plan_before_m),b+s_.plan_after_m);
+            if(!std::isfinite(p.d) || p.d>s_.near_m/2) continue;
+            if(other_level(o,in.ego_z,in.grade,p.s-progress)) continue;
+            const double lane_heading=base.segment_heading(p.s);
+            if(std::abs(p.offset)<=base.width/2 && std::cos(o.yaw-lane_heading)>std::cos(s_.lead_heading_deg*junction_path::detail::pi/180)) continue;
+            c.obstacles.push_back({o.id,o.x,o.y,o.yaw,o.length+2*s_.standing_margin_m,o.width+2*s_.standing_margin_m});
+        }
+        std::sort(c.obstacles.begin(),c.obstacles.end(),[](const auto& x,const auto& y){return x.id<y.id;});
+        return c;
+    }
+    // The same constraints for the plan: the same vehicles within 0.5 m, the wait within 1 m.
+    static bool same(const std::optional<junction_path::Constraints>& a,const std::optional<junction_path::Constraints>& b) {
+        if(!a || !b) return !a && !b;
+        if(std::isfinite(a->wait_s)!=std::isfinite(b->wait_s) || (std::isfinite(a->wait_s) && std::abs(a->wait_s-b->wait_s)>=1)) return false;
+        if(a->obstacles.size()!=b->obstacles.size()) return false;
+        for(size_t i=0;i<a->obstacles.size();++i) {
+            const auto& p=a->obstacles[i];const auto& q=b->obstacles[i];
+            if(p.id!=q.id || std::hypot(p.x-q.x,p.y-q.y)>.5) return false;
+        }
+        return true;
+    }
+    static std::string radius_note(const junction_path::Plan& p,double min_radius_m) {
+        if(p.radius_ok || !p.turn) return "";
+        return "; the truck cannot follow this path (radius "+number(p.best().min_radius_m)+" m, under "+number(min_radius_m)+" m)";
+    }
+    void plan_turn(Turn& t,const Scene& scene,const junction_path::Constraints* constraints=nullptr) {
         const auto& base=*base_;
         const double a=t.span.s-base.start_s,b=t.span.s_end-base.start_s;
         std::vector<Xy> xy,around;double first=NAN;
@@ -526,7 +640,13 @@ private:
         std::vector<double> shifts{0};
         for(const double h:s_.path.shifts) if(h>0 && h<=limit+1e-9) shifts.push_back(h);
         set.shifts=shifts;
-        try {t.plan=junction_path::plan(xy,base.width,a-first,b-first,bands,s_.vehicle,set);}
+        junction_path::Constraints c;
+        if(constraints) {
+            set.min_radius_m=s_.min_radius_m;
+            c=*constraints;
+            if(std::isfinite(c.wait_s)) c.wait_s-=first;
+        }
+        try {t.plan=junction_path::plan(xy,base.width,a-first,b-first,bands,s_.vehicle,set,c);}
         catch(const std::exception& e) {t.plan={};t.error=e.what();}
         t.offset=first+base.start_s;
     }
@@ -548,9 +668,11 @@ private:
         if(!p.turn) return {false,"",""};
         const auto& best=p.best();
         const std::string scene=t.scene?"":" (no scene file: the lane's own band only)";
+        const std::string radius=in.conflicts?radius_note(p,s_.min_radius_m):std::string();
+        const std::string radius_key=radius.empty()?"":" radius";
         if(best.shift_m<=0 && best.delay_m<=0) {
-            if(!p.clear) return {false,"blocked0",head+"no path keeps the tractor inside the junction's lanes ("+number(best.tractor_out_m)+" m out with its margin); lane as is, "+lane_text(t)+scene};
-            return {false,"zero",head+"lane as is (the plan's best: no wider path keeps the tractor in and the trailer further in), "+lane_text(t)+scene};
+            if(!p.clear) return {false,"blocked0"+radius_key,head+"no path keeps the tractor inside the junction's lanes ("+number(best.tractor_out_m)+" m out with its margin); lane as is, "+lane_text(t)+radius+scene};
+            return {false,"zero"+radius_key,head+"lane as is (the plan's best: no wider path keeps the tractor in and the trailer further in), "+lane_text(t)+radius+scene};
         }
         const std::string wide_key="wide "+number(best.shift_m);
         std::string what=head+"wide turn "+shift_text(t)+", trailer "+number(best.trailer_out_m)+" m outside the junction's lanes (lane as is: "+lane_text(t)+")";
@@ -567,6 +689,8 @@ private:
             if(sp.key==key(t.span) || sp.to<=best.s_from+t.offset || sp.from>=best.s_to+t.offset) continue;
             return {false,"overlap",head+"the wide turn overlaps the one before; lane as is"};
         }
+        // Turn conflicts: the plan kept the stop line's condition; the timing is the C9 decision's.
+        if(in.conflicts) return {true,wide_key+radius_key,what+radius+scene};
         if(std::isfinite(in.stop_s)) {
             const double wait=in.stop_s-base.start_s-s_.stop_margin_m;   // the front bumper waits there
             if(wait>from && wait<to) {
@@ -618,9 +742,11 @@ private:
             if(!t.planned) t.span=span;
             if(t.committed) continue;
             if(!scene) scene=in.scene?in.scene():Scene{};
-            if(!t.planned || t.lane_revision!=base.revision || t.scene_version!=scene->version) {
+            std::optional<junction_path::Constraints> cons;
+            if(in.conflicts) cons=constraints(span,in);
+            if(!t.planned || t.lane_revision!=base.revision || t.scene_version!=scene->version || !same(t.constraints,cons)) {
                 const auto before=t.plan.turn?t.plan.path:std::vector<Xy>{};
-                plan_turn(t,*scene);
+                plan_turn(t,*scene,cons?&*cons:nullptr);t.constraints=cons;
                 // A new path for a turn already spliced: put the new one in.
                 if(t.wide && (!t.plan.turn || t.plan.path!=before)) {t.wide=false;set_splice(t,false);changed=true;}
             }
@@ -637,6 +763,151 @@ private:
             t.committed=true;
             if(t.plan.best().shift_m>0) out.log.push_back("junction "+t.span.prefab+": committed to "+(t.wide?"the wide turn "+shift_text(t):std::string("the lane as is")));
         }
+    }
+
+    // ---- turn conflicts (docs/43)
+    void turn_conflicts(const LanePath& lane,const std::vector<Span>& spans,const Inputs& in,bool look,Frame& out) {
+        if(!base_) return;
+        const auto& base=*base_;
+        const double x=lane.progress;
+        // The end of each span's path on the followed lane: the span, or the wide path's rejoin.
+        const auto end_of=[&](const Span& span) {
+            double end=to_lane(span.s_end-base.start_s);
+            if(const auto it=turns_.find(key(span));it!=turns_.end() && it->second.wide && it->second.plan.turn)
+                end=std::max(end,to_lane(it->second.plan.best().s_to+it->second.offset-base.start_s));
+            return end;
+        };
+        std::erase_if(conflicts_,[&](const auto& item){return x>end_of(item.second.span)+s_.rear_m+s_.sweep_after_m;});
+        if(look && (in.scene || scene_space_version_!=-1)) {
+            const Scene scene=in.scene?in.scene():Scene{};
+            if(scene.version!=scene_space_version_) {
+                scene_space_={};
+                if(scene.json) try {scene_space_=prediction::scene_space(*scene.json);} catch(const std::exception&) {scene_space_={};}
+                scene_space_version_=scene.version;
+            }
+        }
+        const Conflict* deciding=nullptr;const Conflict* nearest=nullptr;
+        for(const auto& span:spans) {
+            const double la=to_lane(span.s-base.start_s),end=end_of(span);
+            if(x>end+s_.rear_m || la-(x+in.front_m)>s_.plan_ahead_m) continue;
+            auto& c=conflicts_[key(span)];
+            c.span=span;
+            if(look) decide_conflict(lane,c,la,end,in,out);
+            if(!c.decided) continue;
+            if(!nearest) nearest=&c;
+            const auto plan=c.d.plan;
+            if(plan==prediction::Plan::Slow || plan==prediction::Plan::Creep) out.conflict_cap=std::min(out.conflict_cap,c.d.cap_mps);
+            if((plan==prediction::Plan::Wait || plan==prediction::Plan::Creep || plan==prediction::Plan::Blocked) && std::isfinite(c.d.wait_line_s)
+               && (!deciding || !std::isfinite(deciding->d.wait_line_s) || c.d.wait_line_s<deciding->d.wait_line_s)) deciding=&c;
+            else if(plan==prediction::Plan::Slow && !deciding) deciding=&c;
+        }
+        const Conflict* c=deciding?deciding:nearest;
+        if(!c) return;
+        const auto& d=c->d;
+        out.plan=prediction::plan_name(d.plan);out.turn=c->span.prefab;
+        if(d.plan==prediction::Plan::Wait || d.plan==prediction::Plan::Creep || d.plan==prediction::Plan::Blocked) {
+            out.wait_line_s=d.wait_line_s;out.creep=d.plan==prediction::Plan::Creep;
+        }
+        if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) out.deciding=d.conflicts[size_t(d.deciding)].front;
+        out.waited_s=c->ia.waited(in.t);out.phase=prediction::Interaction::phase_name(c->ia.phase);
+        out.prediction=c->record;
+    }
+    void decide_conflict(const LanePath& lane,Conflict& c,double la,double end,const Inputs& in,Frame& out) {
+        const auto started=std::chrono::steady_clock::now();
+        const auto& base=*base_;
+        const double x=lane.progress;
+        const std::string what="turn "+c.span.prefab;
+        // Stage 2: the sweep of the path followed: from the truck with its hitch angle, or (a trailer whose angle
+        // is unknown) from sweep_before_m before the span, the trailer aligned there.
+        const bool from_truck=x>la-s_.sweep_before_m && (std::isfinite(in.hitch) || !in.trailer);
+        const double from=from_truck?x:la-s_.sweep_before_m,to=end+s_.rear_m+s_.sweep_after_m;
+        if(!c.swept || c.sweep_geometry!=geometry_ || (from_truck && !(std::abs(c.sweep_from-from)<s_.sweep_every_m)) || (!from_truck && c.sweep_from!=from)) {
+            auto o=s_.sweep;
+            const bool spliced=!splices_.empty() && holds(lane);
+            o.own=spliced?&base:nullptr;
+            o.provider_s=[&](double s){return provider_s(lane,s);};
+            if(spliced) o.own_s=[&](double s){return to_base(s);};
+            o.front_m=in.front_m;o.stop_margin_m=s_.stop_margin_m;o.trailer=in.trailer;o.path=s_.path;o.tractor_margin_m=s_.path.tractor_margin_m;
+            c.sweep=prediction::ego_sweep(lane,s_.vehicle,from_truck && std::isfinite(in.hitch)?in.hitch:0.0,base.width,&scene_space_,std::max(0.0,from),to,.5,o);
+            c.swept=true;c.sweep_from=from;c.sweep_geometry=geometry_;
+            // The space the path needs (a line when it changes).
+            const auto it=turns_.find(key(c.span));
+            const bool wide=it!=turns_.end() && it->second.wide;
+            const std::string path=wide?"path "+shift_text(it->second):std::string("lane as is");
+            std::string need_key=path+" "+(std::isfinite(c.sweep.leave_s)?prediction::space_name(c.sweep.leave_space):"none");
+            if(need_key!=c.need_said) {
+                char b[200];
+                if(std::isfinite(c.sweep.leave_s)) {
+                    std::snprintf(b,sizeof b,"%s: %s needs %s from s %.0f to %s (body %.1f m out of its lane)",what.c_str(),path.c_str(),prediction::space_words(c.sweep.leave_space),
+                                  c.sweep.path_s_at(c.sweep.leave_s),std::isfinite(c.sweep.back_s)?std::to_string(std::llround(c.sweep.path_s_at(c.sweep.back_s))).c_str():"its end",
+                                  double(c.sweep.max_out_m));
+                } else std::snprintf(b,sizeof b,"%s: %s stays in its lane",what.c_str(),path.c_str());
+                out.log.push_back(b);c.need_said=need_key;
+            }
+        }
+        // Stage 3: predictions.
+        std::vector<prediction::Actor> actors;
+        if(in.actors) actors=prediction::actors_from(*in.actors,&standing_,in.t);
+        prediction::PredictContext ctx;
+        ctx.lines=s_.predict.predictor=="line"?&scene_space_.junction:nullptr;
+        ctx.ego_z=in.ego_z;ctx.grade=in.grade;ctx.stamp_s=in.t;
+        {const auto here=lane.at(x);ctx.ego_x=here.x;ctx.ego_y=here.y;ctx.ego_yaw=lane.heading(x);}
+        std::vector<Xy> zone;
+        for(size_t i=0;i<c.sweep.stations.size();i+=4) {
+            const auto& st=c.sweep.stations[i];
+            if(!prediction::others(st.space)) continue;
+            for(const auto& q:st.tractor) zone.push_back(q);
+            if(std::isfinite(st.trailer[0][0])) for(const auto& q:st.trailer) zone.push_back(q);
+        }
+        ctx.zone=&zone;ctx.yielding=c.ia.yielding();
+        const auto pred=prediction::predict(actors,ctx,s_.predict);
+        // Stage 4 with the interaction.
+        prediction::SpeedInputs si;
+        si.t=in.t;si.speed=in.speed;si.accel=std::isfinite(in.accel)?in.accel:0.0;si.s_now=x;si.stop_line_s=in.stop_s;
+        si.what=what;si.right=prediction::Right::Theirs;si.stop_margin_m=s_.stop_margin_m;si.must_stop=in.must_stop;
+        si.last=c.decided?c.d.plan:prediction::Plan::Go;
+        const double vset=std::isfinite(in.set_speed)?in.set_speed:std::max(std::isfinite(in.speed)?in.speed:0.0,30/3.6);
+        double vj=INFINITY;
+        {
+            auto& cached=radius_[key(c.span)];
+            const double lb=to_lane(c.span.s_end-base.start_s);
+            if(cached.first!=geometry_) cached={geometry_,junction_radius(lane,la,lb)};
+            vj=junction_cap(cached.second,s_.cap);
+            if(x<la) si.caps={{float(x),float(vset)},{float(la),float(std::min(vset,vj))},{float(lb),float(vset)}};
+            else si.caps={{float(x),float(std::min(vset,vj))},{float(lb),float(vset)}};
+        }
+        // Stage 1's Blocked while that vehicle still stands there (a committed plan is not made again) and the
+        // truck has not passed the place.
+        if(const auto it=turns_.find(key(c.span));it!=turns_.end() && it->second.planned && it->second.plan.blocked && in.actors) {
+            const auto& t=it->second;
+            const double at=std::isfinite(t.plan.blocked_s)?to_lane(t.plan.blocked_s+t.offset-base.start_s):NAN;
+            bool standing=false;
+            for(const auto& o:*in.actors) if(o.id==t.plan.blocked_by) standing=o.parked || standing_.stopped_s(o.id,in.t)>=s_.predict.standing_s;
+            if(standing && !(at<x)) {si.blocked_by=t.plan.blocked_by;si.blocked_s=at;}
+        }
+        c.d=prediction::plan_speed(c.sweep,pred,si,c.ia,s_.speed);c.decided=true;
+        if(c.d.key!=c.said) {if(!c.d.text.empty()) out.log.push_back(c.d.text);c.said=c.d.key;}
+        const double cost=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        c.record=record(c,pred,what,cost);
+    }
+    nlohmann::json record(const Conflict& c,const prediction::Prediction& p,const std::string& what,double cost_ms) const {
+        const auto& d=c.d;const auto& w=c.sweep;
+        const auto r1=[](double v){return std::isfinite(v)?nlohmann::json(std::round(v*10)/10):nlohmann::json();};
+        nlohmann::json j={{"c9",prediction::c9_version},{"predictor",p.predictor},{"plan",prediction::plan_name(d.plan)},{"what",what},
+            {"leave_s",r1(std::isfinite(w.leave_s)?w.path_s_at(w.leave_s):NAN)},{"back_s",r1(std::isfinite(w.back_s)?w.path_s_at(w.back_s):NAN)},
+            {"wait_line_s",r1(d.wait_line_s)},{"cap_mps",r1(d.cap_mps)},{"go_in_s",r1(d.go_in_s)},
+            {"conflicts",d.conflicts.size()},{"hypotheses",p.hypotheses.size()},{"cost_ms",std::round(cost_ms*100)/100}};
+        if(d.deciding>=0 && size_t(d.deciding)<d.conflicts.size()) {
+            const auto& k=d.conflicts[size_t(d.deciding)];
+            const std::string why=k.hypothesis>=0 && size_t(k.hypothesis)<p.hypotheses.size()?p.hypotheses[size_t(k.hypothesis)].why:std::string();
+            j["deciding"]={{"actor",k.front},{"source",prediction::source_name(k.source)},{"right",prediction::right_name(k.right)},
+                           {"space",prediction::space_name(k.space)},{"s",{r1(w.path_s_at(k.s_lo)),r1(w.path_s_at(k.s_hi))}},
+                           {"t",{r1(k.t_in),r1(k.t_out)}},{"margin_s",r1(k.margin_s)},{"ego",{r1(d.ego_in),r1(d.ego_out)}},{"why",why}};
+        } else j["deciding"]=nullptr;
+        const auto& ia=c.ia;
+        j["interaction"]={{"phase",prediction::Interaction::phase_name(ia.phase)},{"other",ia.other},{"waited_s",r1(ia.waited(p.stamp_s))},
+                          {"other_standing_s",r1(ia.other_standing(p.stamp_s))},{"creeps",ia.creeps}};
+        return j;
     }
 
     // ---- the speed cap

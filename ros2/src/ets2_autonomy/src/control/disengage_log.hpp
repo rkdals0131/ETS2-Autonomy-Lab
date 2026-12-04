@@ -48,6 +48,9 @@ struct DisengageSample {
     long long lane_path_id=0,lane_revision=0;int lane_side=0;double lane_distance=NAN;
     std::string file_problem;
     int stop_reason=0;double stop_ahead=NAN;
+    // Turn conflicts (docs/43, junction_turn.hpp; written only when turn_plan is set): the decision's plan,
+    // the vehicle it decides on, how long the truck stood at the wait, and the interaction's phase.
+    std::string turn_plan,turn_phase;uint64_t turn_vehicle=0;double turn_waited_s=NAN;
 };
 
 class DisengageLog {
@@ -64,7 +67,7 @@ public:
     nlohmann::json event(const std::string& reason,const std::string& detail,const nlohmann::json& at_end={}) const {
         nlohmann::json samples=nlohmann::json::array();
         const auto text=[](const std::string& v) {return v.empty()?nlohmann::json(nullptr):nlohmann::json(v);};
-        for(const auto& s:history_) samples.push_back({
+        for(const auto& s:history_) {samples.push_back({
             {"t",round(s.t,2)},{"speed",round(s.speed,2)},{"set_speed",round(s.set_speed,2)},{"target_speed",round(s.target_speed,2)},
             {"accel_target",round(s.accel_target,3)},{"acc_mode",s.acc_mode},{"throttle",round(s.throttle,3)},{"brake",round(s.brake,3)},
             {"steering",round(s.steering,4)},{"steering_applied",round(s.steering_applied,4)},{"driver_throttle",round(s.driver_throttle,3)},
@@ -76,6 +79,12 @@ public:
             {"lane_path_id",s.lane_path_id?nlohmann::json(s.lane_path_id):nlohmann::json(nullptr)},{"lane_revision",s.lane_path_id?nlohmann::json(s.lane_revision):nlohmann::json(nullptr)},
             {"lane_side",s.lane_side},{"lane_distance",round(s.lane_distance,3)},{"file_problem",text(s.file_problem)},
             {"stop_reason",s.stop_reason},{"stop_ahead",round(s.stop_ahead,1)}});
+            if(!s.turn_plan.empty()) {
+                auto& last=samples.back();
+                last["turn_plan"]=s.turn_plan;last["turn_phase"]=text(s.turn_phase);
+                last["turn_vehicle"]=s.turn_vehicle?nlohmann::json(s.turn_vehicle):nlohmann::json(nullptr);last["turn_waited_s"]=round(s.turn_waited_s,1);
+            }
+        }
         return {{"time",stamp(std::chrono::system_clock::now())},{"session_start",stamp(started_)},{"event","disengaged"},{"reason",reason},
                 {"detail",detail},{"armed_s",history_.empty()?nlohmann::json(nullptr):nlohmann::json(round(history_.back().t,1))},
                 {"set_speed_kmh",round(set_speed_*3.6,1)},{"at_end",at_end},{"history",samples}};

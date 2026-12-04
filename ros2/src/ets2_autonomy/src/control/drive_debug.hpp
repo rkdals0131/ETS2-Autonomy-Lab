@@ -20,12 +20,14 @@
 //   limit_preview a lower speed limit ahead in the lane file (speed_limit_preview.hpp; limit_preview)
 //   lane_change_gap the speed that makes a gap behind the vehicle a waiting lane change of the
 //                 assistance has little room left for (lane_change_request.hpp gap_speed, S49)
+//   conflict      turn_conflicts (docs/43, junction_turn.hpp): a junction turn's Slow, or its creep's speed
 //   lane_end      PID: the ramp to the lane's end (the MPC: a stopped virtual car, under leads)
-//   stop_line     PID: the ramp to the planner's stop point (the MPC: a virtual car, under leads)
+//   stop_line     PID: the ramp to the planner's stop point (the MPC: a virtual car, under leads), or to a
+//                 junction turn's wait line where that is nearer (turn_conflicts; Frame::turn_wait)
 //   lead          PID: the target lowered for vehicles ahead (lead_selection.hpp)
 // The winner: with the PID the lowest cap. With the MPC the ACC's mode decides: following (Follow,
 // Stop, Hold, Go) the lead it follows wins ("lead" a vehicle, "lane_end", "stop_line" the virtual
-// cars), Emergency is "emergency", Cruise the lowest cap of set to lane_change_gap. ACC off: "".
+// cars), Emergency is "emergency", Cruise the lowest cap of set to conflict. ACC off: "".
 // The lead it follows is the one given to it (P1-12, acc_leads.hpp): a stopped one only within
 // stopped_lead_range_m (the others "withheld" under leads), a virtual car instead of a nearer vehicle
 // when it asks for the lower speed.
@@ -43,8 +45,8 @@
 
 namespace drive_debug {
 
-enum Cap : int {Set,RoadLimit,Curve,Junction,LimitPreview,LaneChangeGap,LaneEnd,StopLine,Lead,cap_count};
-inline constexpr std::array<const char*,cap_count> cap_names{"set","road_limit","curve","junction","limit_preview","lane_change_gap","lane_end","stop_line","lead"};
+enum Cap : int {Set,RoadLimit,Curve,Junction,LimitPreview,LaneChangeGap,Conflict,LaneEnd,StopLine,Lead,cap_count};
+inline constexpr std::array<const char*,cap_count> cap_names{"set","road_limit","curve","junction","limit_preview","lane_change_gap","conflict","lane_end","stop_line","lead"};
 
 struct SpeedCaps {
     std::array<double,cap_count> mps;
@@ -126,6 +128,9 @@ struct Frame {
     bool on_lane=false,settled=false,driver_steering=false;
     double merge_length_m=NAN,merge_left_m=NAN;
     std::string wide_turn;bool trailer=false;double hitch_rad=NAN;
+    // Turn conflicts (docs/43 C9-5, junction_turn.hpp): the decision's record (null: none), and whether the
+    // stop line given is a junction turn's wait line (nearer than the planner's), from the reference point.
+    nlohmann::json prediction;bool turn_wait=false;double turn_line_m=NAN;
     // The lane in use and the provider's files.
     bool lane=false;long long path_id=0,revision=0;int side=0;std::string end_reason;
     double start_s=NAN,progress_m=NAN,provider_s=NAN,distance_m=NAN,remaining_m=NAN,width_m=NAN;
@@ -184,6 +189,7 @@ inline nlohmann::json to_json(const Frame& f) {
     put(speed,"stopped_lead_range_m",f.stopped_lead_range_m,1);
     put(speed,"resume",f.resume);
     put(speed,"speed_limit_mps",f.speed_limit_mps,2);
+    if(f.turn_wait) speed["turn_wait_m"]=num(f.turn_line_m,1);
     if(!f.junction_prefab.empty()) {
         nlohmann::json j={{"prefab",f.junction_prefab}};put(j,"radius_m",f.junction_radius_m,1);put(j,"distance_m",f.junction_distance_m,1);
         speed["junction"]=std::move(j);
@@ -206,6 +212,7 @@ inline nlohmann::json to_json(const Frame& f) {
     put(steer,"wide_turn",f.wide_turn);
     if(f.trailer) {steer["trailer"]=true;put(steer,"hitch_rad",f.hitch_rad,3);}
     out["steer"]=std::move(steer);
+    if(!f.prediction.is_null()) out["prediction"]=f.prediction;
     nlohmann::json lane={{"in_use",f.lane}};
     if(f.lane) {
         lane["path_id"]=f.path_id;lane["revision"]=f.revision;lane["side"]=side_name(f.side);
@@ -319,6 +326,11 @@ inline std::string winner_text(const Frame& f) {
         return "emergency ("+(f.lead==LeadKind::Vehicle?vehicle():f.lead==LeadKind::None?std::string("no lead"):std::string(lead_name(f.lead)))+")";
     if(f.winner=="lane_end") {
         std::snprintf(text,sizeof text,"lane end in %.0f m (path %lld revision %lld%s%s)",f.remaining_m,f.path_id,f.revision,f.end_reason.empty()?"":", ",f.end_reason.c_str());
+        return text;
+    }
+    if(f.winner=="stop_line" && f.turn_wait) {
+        const std::string what=f.prediction.is_object()?f.prediction.value("what",std::string("turn")):std::string("turn");
+        std::snprintf(text,sizeof text,"%s wait line in %.0f m",what.c_str(),f.turn_line_m);
         return text;
     }
     if(f.winner=="stop_line") {

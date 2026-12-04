@@ -108,6 +108,23 @@ struct Settings {
     double own_lane_tolerance_m=.05; // a body this far out of the own band makes a span
     double own_lane_every_m=1;       // outlines checked against the own band every this much travel (chosen and zero-shift paths)
     double span_gap_m=2;             // pieces of one side out of the own band this close make one span
+    // docs/43 stage 1 (junction_turn with turn_conflicts): a candidate whose min_radius_m is under this is
+    // not eligible; none left: the largest radius, Plan::radius_ok false. 0: no check (junction_paths alone).
+    double min_radius_m=0;
+};
+
+// docs/43 stage 1, given only with turn_conflicts (junction_turn): standing vehicles the path goes
+// around, and where the truck waits.
+struct Obstacle {uint64_t id=0;double x=0,y=0,yaw=0,length=0,width=0;};   // centre, heading, size (the caller grows it)
+struct Constraints {
+    // A candidate whose tractor (grown by tractor_margin_m) or trailer outline touches one is not eligible;
+    // every candidate touching one: Plan::blocked.
+    std::vector<Obstacle> obstacles;
+    // The drive axle's lane arc length where the truck waits (a stop line inside the shift; NaN none):
+    // only candidates whose body is in the own band there (own_lane_tolerance_m), or no farther out
+    // than the lane as is, are eligible (the rule before was "the lane as is while a stop is in force").
+    double wait_s=NAN;
+    bool empty() const {return obstacles.empty() && !std::isfinite(wait_s);}
 };
 
 struct Candidate {
@@ -119,6 +136,10 @@ struct Candidate {
     double min_radius_m=kInf;        // drive-axle path from s_from to s_to, unblended (fit_half_m, curvature_window_m)
     bool tractor_inside=false;       // tractor_out_m == 0
     double s_from=0,s_to=0;          // lane arc length where the path leaves the lane and rejoins it
+    // With Constraints only:
+    uint64_t touches=0;              // the first standing vehicle the bodies touch (0 none)
+    double touch_s=NAN;              // the drive axle's lane arc length there
+    double wait_out_m=-kInf;         // the bodies' largest excess over the own band at Constraints::wait_s
 };
 
 // Where the combination is out of the followed lane's band: lane arc length, side (+1 left, -1 right
@@ -143,6 +164,12 @@ struct Plan {
     OwnLaneExcess own_lane;          // chosen
     OwnLaneExcess baseline_own_lane; // shift 0, delay 0 (the lane as the map draws it)
     double evaluated_from=0,evaluated_to=0; // lane arc length of the drive axle over which bodies were checked
+    // docs/43 stage 1 (Settings::min_radius_m, Constraints):
+    bool radius_ok=true;             // the chosen's min_radius_m is at least Settings::min_radius_m
+    bool blocked=false;              // every candidate touches a standing vehicle
+    uint64_t blocked_by=0;           // the chosen's (blocked only)
+    double blocked_s=NAN;            // where the chosen first touches it (drive axle's lane arc length)
+    bool wait_ok=true;               // a candidate keeps the body in the own band at Constraints::wait_s
     const Candidate& best() const {return candidates.at(chosen);}
 };
 
@@ -457,14 +484,16 @@ inline std::vector<Xy> outline(double front,double rear,double half,double spaci
     return out;
 }
 
-// Rolls the combination along the path (tractor exactly on it, trailer on a tractrix from aligned at
-// the first point) and calls visit(i, tractor x y cos sin, kingpin x y cos sin) every body_every_m of
-// travel while the drive axle's lane arc length is in [from, to].
-template<class F> void roll(const Path& path,const Vehicle& v,const Settings& set,double from,double to,F&& visit) {
+// Rolls the combination along the path (tractor exactly on it, trailer on a tractrix from the hitch
+// angle hitch0 at the first point: tractor yaw - trailer yaw, 0 aligned; docs/43 C9-1 starts it at the
+// truck's present angle) and calls visit(i, tractor x y cos sin, kingpin x y cos sin) every
+// body_every_m of travel while the drive axle's lane arc length is in [from, to].
+template<class F> void roll(const Path& path,const Vehicle& v,const Settings& set,double from,double to,F&& visit,double hitch0=0) {
     const size_t n=path.p.size();
     if(n<2) return;
     const auto hitch_at=[&](size_t i){return Xy{path.p[i][0]-v.hitch*std::cos(path.heading[i]),path.p[i][1]-v.hitch*std::sin(path.heading[i])};};
-    Xy hitch=hitch_at(0),axle{hitch[0]-v.trailer_axle*std::cos(path.heading[0]),hitch[1]-v.trailer_axle*std::sin(path.heading[0])};
+    const double trailer0=path.heading[0]-(std::isfinite(hitch0)?hitch0:0.0);
+    Xy hitch=hitch_at(0),axle{hitch[0]-v.trailer_axle*std::cos(trailer0),hitch[1]-v.trailer_axle*std::sin(trailer0)};
     double next=-kInf;
     for(size_t i=0;i<n;++i) {
         if(i>0) {
@@ -528,8 +557,9 @@ inline LaneHit project(const Track& t,const Xy& q,std::initializer_list<size_t> 
 // Plans the drive-axle path through the turn in [s, s_end] of the followed lane (arc length from its
 // first point). bands: the drivable region besides the lane's own band (lane_width / 2 around it).
 // About 3-5 ms for 14 candidates (tests/junction_path_test.cpp): plan once per junction, not per cycle.
+// constraints: docs/43 stage 1 (standing vehicles, the wait), empty by default.
 inline Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,double s_end,const std::vector<Band>& bands,
-                 const Vehicle& v={},const Settings& set={}) {
+                 const Vehicle& v={},const Settings& set={},const Constraints& constraints={}) {
     using namespace detail;
     if(!(lane_width>0)) throw std::invalid_argument("junction_path: invalid lane width");
     const Polyline lane(lane_xy);
@@ -583,12 +613,52 @@ inline Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,doubl
     const auto measure=[&](const std::vector<Xy>& points,double x,double y,double ca,double sa,double& max) {
         for(const auto& q:points) max=std::max(max,region.distance(x+ca*q[0]-sa*q[1],y+sa*q[0]+ca*q[1],max));
     };
+    // Standing vehicles near the paths, as oriented boxes (centre, unit heading, half length and width).
+    struct Box {uint64_t id;double cx,cy,ux,uy,hl,hw;};
+    std::vector<Box> boxes;
+    {
+        double x0=kInf,y0=kInf,x1=-kInf,y1=-kInf;
+        for(const auto& p:paths) for(const auto& q:p.p) {x0=std::min(x0,q[0]);y0=std::min(y0,q[1]);x1=std::max(x1,q[0]);y1=std::max(y1,q[1]);}
+        const double pad=v.trailer_rear+v.hitch+5;
+        for(const auto& o:constraints.obstacles) {
+            const double r=std::hypot(o.length,o.width)/2;
+            if(o.x+r<x0-pad || o.x-r>x1+pad || o.y+r<y0-pad || o.y-r>y1+pad) continue;
+            boxes.push_back({o.id,o.x,o.y,std::cos(o.yaw),std::sin(o.yaw),o.length/2,o.width/2});
+        }
+    }
+    const auto overlaps=[](const Box& a,const Box& b) {
+        const double dx=b.cx-a.cx,dy=b.cy-a.cy;
+        const std::array<std::array<double,2>,4> axes{{{a.ux,a.uy},{-a.uy,a.ux},{b.ux,b.uy},{-b.uy,b.ux}}};
+        for(const auto& n:axes) {
+            const double ra=a.hl*std::abs(a.ux*n[0]+a.uy*n[1])+a.hw*std::abs(-a.uy*n[0]+a.ux*n[1]);
+            const double rb=b.hl*std::abs(b.ux*n[0]+b.uy*n[1])+b.hw*std::abs(-b.uy*n[0]+b.ux*n[1]);
+            if(std::abs(dx*n[0]+dy*n[1])>ra+rb) return false;
+        }
+        return true;
+    };
+    const bool wait_in=std::isfinite(constraints.wait_s) && constraints.wait_s>=eval_from && constraints.wait_s<=eval_to;
     for(size_t c=0;c<grid.size();++c) {
         const auto& path=paths[c];
         Candidate cand;cand.shift_m=grid[c].first;cand.delay_m=grid[c].second;cand.s_from=path.s_from;cand.s_to=path.s_to;
-        double grown_max=0,trailer_max=0;
-        roll(path,v,set,eval_from,eval_to,[&](size_t,double x,double y,double ca,double sa,double hx,double hy,double cb,double sb) {
+        double grown_max=0,trailer_max=0;bool waited=false;
+        roll(path,v,set,eval_from,eval_to,[&](size_t i,double x,double y,double ca,double sa,double hx,double hy,double cb,double sb) {
             measure(grown,x,y,ca,sa,grown_max);measure(trailer,hx,hy,cb,sb,trailer_max);
+            if(!boxes.empty() && !cand.touches) {
+                const double tl=(front+v.cab_rear)/2+set.tractor_margin_m,tw=v.cab_half_width+set.tractor_margin_m,tc=(front-v.cab_rear)/2;
+                const Box t{0,x+ca*tc,y+sa*tc,ca,sa,tl,tw};
+                const double rl=(v.trailer_front+v.trailer_rear)/2,rc=(v.trailer_front-v.trailer_rear)/2;
+                const Box r{0,hx+cb*rc,hy+sb*rc,cb,sb,rl,v.trailer_half_width};
+                for(const auto& b:boxes) if(overlaps(t,b) || overlaps(r,b)) {cand.touches=b.id;cand.touch_s=path.lane_s[i];break;}
+            }
+            if(wait_in && !waited && path.lane_s[i]>=constraints.wait_s) {
+                waited=true;
+                const auto excess=[&](const Xy& q,double behind) {
+                    const auto hit=project(track,q,{track.index(path.lane_s[i]-behind)});
+                    cand.wait_out_m=std::max(cand.wait_out_m,std::abs(hit.offset)-lane_width/2);
+                };
+                for(const auto& q:tractor) excess({x+ca*q[0]-sa*q[1],y+sa*q[0]+ca*q[1]},-q[0]);
+                for(const auto& q:trailer) excess({hx+cb*q[0]-sb*q[1],hy+sb*q[0]+cb*q[1]},v.hitch-q[0]);
+            }
         });
         cand.tractor_out_m=grown_max;cand.trailer_out_m=trailer_max;
         cand.tractor_inside=grown_max<=0;
@@ -614,13 +684,40 @@ inline Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,doubl
         }
         return chosen;
     };
-    out.clear=std::any_of(cs.begin(),cs.end(),[](const Candidate& c){return c.tractor_inside;});
-    if(out.clear) out.chosen=pick([](const Candidate& c){return c.tractor_inside;},[](const Candidate& c){return c.trailer_out_m;});
+    // docs/43 stage 1 first (without constraints and min_radius_m every candidate stays): no standing
+    // vehicle touched (none such: all, blocked), then the radius (none: the largest radius), then the wait.
+    std::vector<char> ok(cs.size(),1);
+    const auto any_ok=[&](auto&& f) {for(size_t i=0;i<cs.size();++i) if(ok[i] && f(cs[i])) return true;return false;};
+    const auto keep=[&](auto&& f) {for(size_t i=0;i<cs.size();++i) ok[i]=ok[i] && f(cs[i]);};
+    if(!boxes.empty()) {
+        if(any_ok([](const Candidate& c){return !c.touches;})) keep([](const Candidate& c){return !c.touches;});
+        else out.blocked=true;
+    }
+    if(set.min_radius_m>0) {
+        if(any_ok([&](const Candidate& c){return c.min_radius_m>=set.min_radius_m;})) keep([&](const Candidate& c){return c.min_radius_m>=set.min_radius_m;});
+        else {
+            double r_max=-kInf;for(size_t i=0;i<cs.size();++i) if(ok[i]) r_max=std::max(r_max,cs[i].min_radius_m);
+            keep([&](const Candidate& c){return c.min_radius_m>=r_max-1e-9;});
+            out.radius_ok=false;
+        }
+    }
+    if(wait_in) {
+        double lane_as_is=kInf;
+        for(size_t c=0;c<grid.size();++c) if(grid[c].first==0 && grid[c].second==0) lane_as_is=cs[c].wait_out_m;
+        const auto waits=[&](const Candidate& c){return c.wait_out_m<=set.own_lane_tolerance_m || c.wait_out_m<=lane_as_is+set.tie_m;};
+        if(any_ok(waits)) keep(waits);
+        else out.wait_ok=false;
+        if(!any_ok([&](const Candidate& c){return c.wait_out_m<=set.own_lane_tolerance_m;})) out.wait_ok=false;
+    }
+    out.clear=any_ok([](const Candidate& c){return c.tractor_inside;});
+    if(out.clear) out.chosen=pick([&](const Candidate& c){return ok[size_t(&c-cs.data())] && c.tractor_inside;},[](const Candidate& c){return c.trailer_out_m;});
     else {
         // Least tractor excursion; within the tie the least trailer excursion (then steering).
-        double t_min=kInf;for(const auto& c:cs) t_min=std::min(t_min,c.tractor_out_m);
-        out.chosen=pick([&](const Candidate& c){return c.tractor_out_m<=t_min+set.tie_m;},[](const Candidate& c){return c.trailer_out_m;});
+        double t_min=kInf;for(size_t i=0;i<cs.size();++i) if(ok[i]) t_min=std::min(t_min,cs[i].tractor_out_m);
+        out.chosen=pick([&](const Candidate& c){return ok[size_t(&c-cs.data())] && c.tractor_out_m<=t_min+set.tie_m;},[](const Candidate& c){return c.trailer_out_m;});
     }
+    if(out.blocked) {out.blocked_by=cs[out.chosen].touches;out.blocked_s=cs[out.chosen].touch_s;}
+    out.radius_ok=out.radius_ok && (set.min_radius_m<=0 || cs[out.chosen].min_radius_m>=set.min_radius_m);
     // The chosen path where it differs from the lane, its tractor without the margin, and where the
     // bodies leave the own band.
     const auto& path=paths[out.chosen];
