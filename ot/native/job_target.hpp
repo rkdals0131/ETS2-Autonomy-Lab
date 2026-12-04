@@ -1,6 +1,7 @@
 #pragma once
 // The current job's parking spots and the trailer the player actor holds, read from the game's memory
-// (core 0.70.0, P5-2; research/job_target/README.md; schema job_target). Header-only and templated on
+// (core 0.70.0, P5-2; research/job_target/README.md; schema job_target), and the runtime state of the
+// delivery: HUD activation and state, marker colour, coupling, the job's flags (core 0.71.0). Header-only and templated on
 // the memory reader as world_read.hpp, so it runs game-free against a synthetic memory image
 // (job_target_test.cpp, which also checks it against research/job_target/job_probe.py on the same
 // memory: ot/test/job_target_fixture.json); the core reads its own process through copy_memory.
@@ -11,6 +12,18 @@
 //   [exe + base_ctrl] + 0x31B0 player actor -> +0xC8 trailer actor: pose by the vehicle_physics path,
 //     coupled when the truck vehicle's +0x1580 points at it, the parking check point of the last
 //     trailer of its chain (+0x1058) at local (0, 0, [trailer + 0x2C])
+//
+// Runtime state (core 0.71.0, schema job_target.runtime; README 9, static analysis S41, the same
+// offsets as job_probe.py's delivery_state): values the game keeps only in memory, so the 1.62.3.3
+// offsets are not found by name. Each group has its own read flag:
+//   hud       [base_ctrl + 0x2B30] the local gameplay mode (its vtable checked): +0x14 HUD activation,
+//             +0x198 delivery HUD state, +0x1A0 the 0-based spot the check accepts (own trailer path)
+//   marker    player + 0xC4: the parking marker colour (4 floats)
+//   coupling  truck vehicle + 0x14B8 coupling state, + 0x4C4 legs fraction; player actor + 0x52 / + 0x53
+//             the coupling / uncoupling disabled flags
+//   trailer   + 0xFB0 the truck it is attached to (non-zero: attached)
+//   job       + 0x130 autoload_used, + 0x131 auto park used, + 0x132 auto park not placed, + 0x134
+//             the 1-based delivered spot
 //
 // The economy global comes from two code sites of the executable (resolve_static, as job_probe.py);
 // the schema's 1.62.3.3 value is a hint, used only when the sites do not name one value. The field
@@ -60,6 +73,31 @@ struct VehiclePhysics {
               backend_flags=0,backend_buffer=0,buffer_mass_pose=0,backend_mass_pose=0,backend_world_pose=0;
     uint32_t buffered_flag=0;
 };
+// The runtime state's offsets (schema job_target.runtime, core 0.71.0). Without the section, or with a
+// broken one, the rest of the job target is read and these values are not (the reason in error).
+struct RuntimeLayout {
+    bool usable=false;std::string error;
+    uintptr_t mode=0,mode_vtable_rva=0,mode_activation=0,mode_job_state=0,mode_parked_spot=0;
+    uintptr_t player_marker=0,truck_coupling=0,truck_legs=0,actor_attach_disabled=0,actor_detach_disabled=0,trailer_attached=0;
+    uintptr_t job_autoload=0,job_autopark=0,job_autopark_not_placed=0,job_delivered_spot=0;
+    static RuntimeLayout from_schema(const json& job_target) {
+        RuntimeLayout r;
+        if(!job_target.contains("runtime")) {r.error="job_target.runtime not in schema (HUD, coupling, marker and job flags not read)";return r;}
+        try {
+            const auto& s=job_target.at("runtime");
+            const auto u=[&](const char* key){return s.at(key).get<uintptr_t>();};
+            r.mode=u("game_mode_offset");r.mode_vtable_rva=u("game_mode_vtable_rva");r.mode_activation=u("mode_activation_offset");
+            r.mode_job_state=u("mode_job_state_offset");r.mode_parked_spot=u("mode_parked_spot_offset");
+            r.player_marker=u("player_marker_rgba_offset");r.truck_coupling=u("truck_coupling_state_offset");r.truck_legs=u("truck_legs_fraction_offset");
+            r.actor_attach_disabled=u("actor_attach_disabled_offset");r.actor_detach_disabled=u("actor_detach_disabled_offset");
+            r.trailer_attached=u("trailer_attached_truck_offset");
+            r.job_autoload=u("job_autoload_used_offset");r.job_autopark=u("job_auto_park_used_offset");
+            r.job_autopark_not_placed=u("job_auto_park_not_placed_offset");r.job_delivered_spot=u("job_delivered_spot_offset");
+            r.usable=true;
+        } catch(const std::exception& e) {r.error=std::string("job_target.runtime: ")+e.what()+" (HUD, coupling, marker and job flags not read)";}
+        return r;
+    }
+};
 struct Layout {
     uintptr_t economy_hint=0,controller_rva=0,player_actor=0;
     uintptr_t coupled_trailer=0;  // truck vehicle -> its coupled trailer (vehicle_drivetrain.trailer_vehicle_offset); 0: not known
@@ -71,7 +109,12 @@ struct Layout {
     uintptr_t actor_trailer=0,trailer_reference=0,trailer_slave=0;uint32_t chain_limit=4;
     uintptr_t class_getter=0x28;
     std::string class_economy,class_player,class_job,class_company,class_trailer;
-    uint32_t period_ms=500;
+    // read_period_ms: how often the core reads (0.71.0: 100 ms, so a change of the selection, the HUD,
+    // the coupling or the job's flags reaches the state within about 0.1 s). publish_period_ms: the
+    // longest a reading of only continuous values (poses, the check point, the legs, the game time)
+    // waits before it replaces the published one (state_part).
+    uint32_t period_ms=500,publish_period_ms=500;
+    RuntimeLayout runtime;
     VehiclePhysics vehicle;
     size_t job_span=0;  // bytes of player_job read at once (every field the reader uses)
     static constexpr size_t job_block_limit=0x200;
@@ -103,6 +146,7 @@ struct Layout {
             l.class_economy=c.at("economy").get<std::string>();l.class_player=c.at("player").get<std::string>();l.class_job=c.at("job").get<std::string>();
             l.class_company=c.at("company").get<std::string>();l.class_trailer=c.at("trailer").get<std::string>();
             l.period_ms=std::clamp<uint32_t>(s.at("read_period_ms").get<uint32_t>(),50,60000);
+            l.publish_period_ms=std::max(l.period_ms,std::clamp<uint32_t>(s.value("publish_period_ms",l.period_ms),50,60000));
             auto& p=l.vehicle;
             p.actor_vehicle=u(v,"actor_vehicle_offset");p.vehicle_body=u(v,"vehicle_body_offset");p.origin_shift=u(v,"vehicle_origin_shift_offset");
             p.body_backend=u(v,"body_backend_offset");p.body_member=u(v,"body_member_offset");p.member_origin=u(v,"member_origin_offset");
@@ -116,6 +160,14 @@ struct Layout {
             if(l.class_getter%8 || l.class_getter>0x400) throw std::runtime_error("unit_class_getter_offset");
             l.usable=true;
         } catch(const std::exception& e) {l.error=std::string("job_target: ")+e.what();}
+        if(l.usable) {
+            l.runtime=RuntimeLayout::from_schema(schema.at("job_target"));
+            const auto& r=l.runtime;
+            const size_t job_end=std::max({r.job_autoload+1,r.job_autopark+1,r.job_autopark_not_placed+1,r.job_delivered_spot+4});
+            if(r.usable && job_end>job_block_limit) {
+                l.runtime=RuntimeLayout{};l.runtime.error="job_target.runtime: player_job offsets beyond the block read (HUD, coupling, marker and job flags not read)";
+            } else if(r.usable) l.job_span=std::max(l.job_span,job_end);
+        }
         return l;
     }
 };
@@ -386,8 +438,37 @@ struct Reading {
     Pose trailer_pose,last_pose;                        // the first one's and the last one's (the same object for a single)
     float reference_z=nan_f;std::optional<Vec3> reference;  // [last + 0x2C], the check point (SCS world)
     struct {std::string economy,player,job,trailer;} classes;  // decoded names (empty: not decoded or not read)
+    // Runtime state (0.71.0). A group's values mean something only with its read flag.
+    struct {bool read=false;uint32_t activation=0,job_state=0;int64_t parked_spot=-1;} hud;  // the local gameplay mode
+    uintptr_t mode_vtable_rva=0;bool mode_vtable_known=false;  // the mode's vtable (also when it is not the expected one)
+    struct {bool read=false;std::array<float,4> rgba{nan_f,nan_f,nan_f,nan_f};} marker;
+    struct {bool read=false;uint32_t state=0;float legs=nan_f;bool attach_disabled=false,detach_disabled=false;} coupling;
+    bool trailer_attached=false;  // with trailer: + 0xFB0 holds a truck
+    bool flags_read=false;        // with job and the runtime layout: the four job values below
+    bool auto_load_used=false,auto_park_used=false,auto_park_not_placed=false;uint32_t delivered_spot=0;
     uint32_t reads=0;
 };
+// Names of the runtime values (README 9; static analysis, not yet seen in the game). "" or "unknown N"
+// for a value the analysis did not name.
+inline std::string activation_name(uint32_t v) {
+    switch(v) {case 0xD: return "autopark_offer";case 0xE: return "job_delivery";case 0x13: return "load";case 0x14: return "unload";case 0x17: return "autoload_offer";}
+    return "";
+}
+inline std::string job_state_name(uint32_t v) {
+    static constexpr const char* names[]={"none","autopark_offer","stop_engine","engine_stopping","parking_brake","ready",
+                                          "other_branch_moving","other_branch_stopped","near_spot"};
+    return v<std::size(names)?names[v]:"unknown "+std::to_string(v);
+}
+inline std::string coupling_name(uint32_t v) {
+    static constexpr const char* names[]={"none","uncoupling","uncouple_requested","coupled_legs_down","coupling","coupled"};
+    return v<std::size(names)?names[v]:"unknown "+std::to_string(v);
+}
+// The parking marker colour: the two constants the HUD copies (0x2DCBE10 green, 0x2DCBE20 white).
+inline std::string marker_color(const std::array<float,4>& c) {
+    if(c==std::array<float,4>{0,1,0,1}) return "green";
+    if(c==std::array<float,4>{1,1,1,1}) return "white";
+    return "other";
+}
 inline std::string selected_name(uint32_t selected) {
     if(selected==selected_none) return "none";
     if(selected<spot_count) return spot_names[selected];
@@ -395,6 +476,7 @@ inline std::string selected_name(uint32_t selected) {
 }
 
 namespace detail {
+inline std::string hex(uintptr_t v) {char b[24];std::snprintf(b,sizeof b,"0x%llx",static_cast<unsigned long long>(v));return b;}
 // sort_name (company_permanent +0x30): {vtable, char*, u32 size, u32 capacity}; the text up to its NUL
 // within 64 bytes (job_probe.py Process.string reads 96 and cuts at NUL), printable ASCII.
 template<class M> std::string company_name(const M& m,uintptr_t at,Notes& notes) {
@@ -441,6 +523,11 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
     if(!player) {r.notes.add("economy without player");return r;}
     if(!check(player,L.class_player,"player",r.classes.player)) return r;
     r.player=true;
+    const auto& R=L.runtime;
+    if(!R.usable) r.notes.add(R.error);
+    else if(std::array<float,4> rgba{};!get(m,player+R.player_marker,rgba)) r.notes.add("parking marker unreadable");
+    else if(!std::all_of(rgba.begin(),rgba.end(),[](float v){return std::isfinite(v);})) r.notes.add("parking marker not finite");
+    else {r.marker.read=true;r.marker.rgba=rgba;}
     uintptr_t job{};
     if(!get(m,player+L.player_job,job)) r.notes.add("player current job unreadable");
     else if(job && check(job,L.class_job,"current job",r.classes.job)) {
@@ -456,6 +543,11 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
             at(L.start_time,start);at(L.planned_distance,distance);at(L.time_lower,lower);at(L.time_upper,upper);at(L.trailer_loaded,loaded);
             at(L.company_trailer,trailer_link);at(L.source_company,companies[0]);at(L.target_company,companies[1]);
             r.start_time=start;r.planned_distance=distance;r.time_lower=lower;r.time_upper=upper;r.trailer_loaded=loaded!=0;r.company_trailer=trailer_link!=0;
+            if(R.usable) {
+                uint8_t autoload,autopark,not_placed;
+                at(R.job_autoload,autoload);at(R.job_autopark,autopark);at(R.job_autopark_not_placed,not_placed);at(R.job_delivered_spot,r.delivered_spot);
+                r.auto_load_used=autoload!=0;r.auto_park_used=autopark!=0;r.auto_park_not_placed=not_placed!=0;r.flags_read=true;
+            }
             // The sort name only of a unit that decodes as a company (job_probe.py reads it so).
             std::string* names[2]{&r.source_company,&r.target_company};
             for(int side=0;side<2;++side) {
@@ -473,11 +565,42 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
     // The trailer the player actor holds (0x5F7850 puts the job's trailer there when the job is taken).
     uintptr_t controller{},actor{},truck{},coupled{},trailer{};
     if(!get(m,image.begin+L.controller_rva,controller) || !controller) return r;
+    // The local gameplay mode: its vtable must be the one whose methods the analysis read (0x2317BE0 on
+    // 1.62.3.3); another object there (another game mode) is not read.
+    if(R.usable) {
+        uintptr_t mode{},vtable{};
+        if(!get(m,controller+R.mode,mode)) r.notes.add("game mode unreadable");
+        else if(!mode) r.notes.add("no game mode (HUD not read)");
+        else if(!get(m,mode,vtable)) r.notes.add("game mode unreadable");
+        else {
+            if(image.contains(vtable)) {r.mode_vtable_rva=vtable-image.begin;r.mode_vtable_known=true;}
+            uint32_t activation{},state{};int64_t spot{};
+            if(vtable!=image.begin+R.mode_vtable_rva) {
+                r.notes.add("game mode vtable "+(r.mode_vtable_known?detail::hex(r.mode_vtable_rva):std::string("outside the image"))+
+                            ", not "+detail::hex(R.mode_vtable_rva)+" (HUD not read)");
+            } else if(!get(m,mode+R.mode_activation,activation) || !get(m,mode+R.mode_job_state,state) || !get(m,mode+R.mode_parked_spot,spot)) r.notes.add("game mode HUD values unreadable");
+            else {r.hud.read=true;r.hud.activation=activation;r.hud.job_state=state;r.hud.parked_spot=spot;}
+        }
+    }
     if(!get(m,controller+L.player_actor,actor) || !actor) return r;
     if(get(m,actor+L.vehicle.actor_vehicle,truck) && truck && L.coupled_trailer && !get(m,truck+L.coupled_trailer,coupled)) r.notes.add("truck coupled trailer unreadable");
+    // The truck's coupling state and legs, the actor's two disabled flags (0x967A90).
+    if(R.usable && truck) {
+        uint32_t state{};float legs{};uint8_t attach_off{},detach_off{};
+        if(!get(m,truck+R.truck_coupling,state) || !get(m,truck+R.truck_legs,legs) ||
+           !get(m,actor+R.actor_attach_disabled,attach_off) || !get(m,actor+R.actor_detach_disabled,detach_off)) r.notes.add("coupling state unreadable");
+        else {
+            r.coupling.read=true;r.coupling.state=state;r.coupling.attach_disabled=attach_off!=0;r.coupling.detach_disabled=detach_off!=0;
+            if(std::isfinite(legs)) r.coupling.legs=legs;else r.notes.add("legs fraction not finite");
+        }
+    }
     if(!get(m,actor+L.actor_trailer,trailer)) {r.notes.add("player actor trailer unreadable");return r;}
     if(!trailer || !check(trailer,L.class_trailer,"trailer",r.classes.trailer)) return r;
     r.trailer=true;r.coupled=trailer==coupled;
+    if(R.usable) {
+        if(uintptr_t attached{};get(m,trailer+R.trailer_attached,attached)) r.trailer_attached=attached!=0;
+        else r.notes.add("trailer attachment unreadable");
+    }
     r.trailer_pose=vehicle_pose(m,image.begin,trailer,L.vehicle);
     if(!r.trailer_pose.available) r.notes.add("trailer pose: "+r.trailer_pose.reason);
     // The last trailer of the chain (a double's rear one) is the one the parking check measures.
@@ -501,7 +624,7 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
     return r;
 }
 
-// ---- State JSON (state["job_target"], core 0.70.0) -----------------------------------------------
+// ---- State JSON (state["job_target"], core 0.70.0; hud, marker, coupling, job flags 0.71.0) ----------
 // ROS world, metres to 0.1 mm, yaw to 1e-6 rad; null where not known. The relay turns it into
 // ets2_msgs/JobTarget and publishes it when anything but frame, time and reads changes.
 inline json spot_json(const Spot& s) {
@@ -527,6 +650,18 @@ inline json reading_json(const Reading& r,uint64_t frame,uint64_t time_us) {
         trailer["reference"]={world::round_to(p[0],1e4),world::round_to(p[1],1e4),world::round_to(p[2],1e4)};
         trailer["reference_yaw"]=world::round_to(yaw_of(r.last_pose.q),1e6);
     }
+    trailer["attached"]=r.trailer && r.trailer_attached;
+    // Runtime state (0.71.0): null where a group was not read.
+    const auto& h=r.hud;
+    json hud={{"read",h.read},{"activation",h.read?json(h.activation):json(nullptr)},{"activation_name",h.read?activation_name(h.activation):std::string()},
+        {"job_state",h.read?json(h.job_state):json(nullptr)},{"job_state_name",h.read?job_state_name(h.job_state):std::string()},
+        {"parked_spot",h.read?json(h.parked_spot):json(nullptr)},{"mode_vtable_rva",r.mode_vtable_known?json(detail::hex(r.mode_vtable_rva)):json(nullptr)}};
+    json marker={{"read",r.marker.read},{"rgba",nullptr},{"color",r.marker.read?marker_color(r.marker.rgba):std::string("unknown")}};
+    if(r.marker.read) {marker["rgba"]=json::array();for(const auto v:r.marker.rgba) marker["rgba"].push_back(world::round_to(v,1e6));}
+    const auto& c=r.coupling;
+    json coupling={{"read",c.read},{"state",c.read?json(c.state):json(nullptr)},{"state_name",c.read?coupling_name(c.state):std::string()},
+        {"legs_fraction",c.read?world::number_or_null(c.legs,1e4):json(nullptr)},{"attach_disabled",c.read && c.attach_disabled},{"detach_disabled",c.read && c.detach_disabled}};
+    const bool flags=r.job && r.flags_read;
     return {{"available",r.available},{"frame",frame},{"paused_simulation_time_us",time_us},{"error",error},
         {"economy",r.economy},{"game_time_min",known(r.game_time)},{"job",r.job},
         {"spots",std::move(spots)},{"source_spot",spot_json(r.source)},
@@ -535,8 +670,21 @@ inline json reading_json(const Reading& r,uint64_t frame,uint64_t time_us) {
         {"start_time_min",known(r.start_time)},{"planned_distance_km",known(r.planned_distance)},
         {"time_lower_limit_min",known(r.time_lower)},{"time_upper_limit_min",known(r.time_upper)},
         {"trailer_loaded",r.trailer_loaded},{"company_trailer",r.company_trailer},
-        {"trailer",std::move(trailer)},
+        {"job_flags_read",flags},{"auto_load_used",flags && r.auto_load_used},{"auto_park_used",flags && r.auto_park_used},
+        {"auto_park_not_placed",flags && r.auto_park_not_placed},{"delivered_spot",flags?r.delivered_spot:0u},
+        {"trailer",std::move(trailer)},{"hud",std::move(hud)},{"marker",std::move(marker)},{"coupling",std::move(coupling)},
         {"classes",{{"economy",r.classes.economy},{"player",r.classes.player},{"job",r.classes.job},{"trailer",r.classes.trailer}}},
         {"reads",r.reads}};
+}
+
+// The part of a reading_json whose change the core publishes at once (core 0.71.0): everything but the
+// frame, the time, the read count, the game time, the trailer's pose and check point and the legs
+// fraction, which change continuously and are refreshed every publish_period_ms.
+inline json state_part(const json& reading) {
+    json out=reading;
+    for(const auto* key:{"frame","paused_simulation_time_us","reads","game_time_min"}) out.erase(key);
+    if(const auto t=out.find("trailer");t!=out.end() && t->is_object()) for(const auto* key:{"x","y","z","yaw","reference","reference_yaw"}) t->erase(key);
+    if(const auto c=out.find("coupling");c!=out.end() && c->is_object()) c->erase("legs_fraction");
+    return out;
 }
 } // namespace ot::job

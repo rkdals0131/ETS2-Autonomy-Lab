@@ -5,7 +5,7 @@
 
 namespace bridge {
 // ets2_msgs/package.xml version whose layouts the relay serializes (checked by tests/topics_test).
-inline constexpr std::string_view msgs_version="0.9.0";
+inline constexpr std::string_view msgs_version="0.10.0";
 // state: reliable, published from the SDK-frame path. latched: transient local. depth: history
 // (0: 1 latched, 3 otherwise).
 struct Topic {std::string name,type;bool state=false,latched=false;size_t depth=0;};

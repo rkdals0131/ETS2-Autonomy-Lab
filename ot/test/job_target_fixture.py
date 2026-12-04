@@ -7,7 +7,11 @@ Writes ot/test/job_target_fixture.json:
               no economy, economy without a job, a job just taken (trailer not coupled, nothing
               selected), coupled before the selection, easy selected, a double trailer with medium
               selected, and a trailer pointer whose unit is not a trailer; each with job_probe's
-              reading() of it.
+              reading() of it. Core 0.71.0: each scene also holds the runtime state job_probe's
+              delivery_state reads (the local gameplay mode's HUD values, the marker colour, the
+              truck's coupling state and legs, the actor's two flags, the trailer's attachment, the
+              job's flags); the values vary between scenes so that every one is compared, they do not
+              claim what the game shows in that scene.
   executables three small synthetic PE files for the economy global's two code sites (both agree,
               they disagree, only the first), each with job_probe's resolve_economy() of it.
   real_exe    job_probe's resolve_economy() of the installed eurotrucks2.exe (when found; its size,
@@ -41,6 +45,7 @@ ECONOMY_RVA = 0x30AA900
 BASE_CTRL_RVA = 0x3714FB0
 ALIVE = 0x80000000
 CLASSES = ["economy", "player", "player_job", "company", "game_trailer_actor"]
+GAME_MODE_VTABLE_RVA = 0x2317BE0   # the local gameplay mode's vtable (README 9.2); the core checks it, the probe does not
 
 # Field offsets and kinds as job_probe.py --static-only resolved them from the 1.62.3.3 executable's
 # unit descriptors (2026-12-04, no warnings); the probe reads each field with its kind's size.
@@ -262,8 +267,13 @@ SOURCE = ((-9020.5, 12.0, 3010.25), yaw_pitch(-2.4))
 REFERENCE_Z = 7.05
 
 
-def scenario(vp, name, economy=True, job=True, selected=0xFFFFFFFF, trailer=None, coupled=False):
-    """trailer: None, "uncoupled_far", "near_easy", "double_medium" or "not_a_trailer"."""
+GREEN, WHITE = (0.0, 1.0, 0.0, 1.0), (1.0, 1.0, 1.0, 1.0)
+
+
+def scenario(vp, name, economy=True, job=True, selected=0xFFFFFFFF, trailer=None, coupled=False, runtime=None):
+    """trailer: None, "uncoupled_far", "near_easy", "double_medium" or "not_a_trailer". runtime: the
+    0.71.0 runtime values (S41 offsets in job_probe.py), see RUNTIME_DEFAULT."""
+    rt = dict(RUNTIME_DEFAULT, **(runtime or {}))
     w = World(vp)
     m = w.m
     if not economy:
@@ -274,6 +284,7 @@ def scenario(vp, name, economy=True, job=True, selected=0xFFFFFFFF, trailer=None
     player = w.unit("player", 0x440)
     m.put(eco + 0x18, "<Q", player)
     m.put(player + 0x98, "<I", 1)
+    m.put(player + probe.S41["player_marker_rgba"], "<4f", *rt["marker"])
     if job:
         j = w.unit("player_job", 0x1F0)
         m.put(player + 0x28, "<Q", j)
@@ -294,12 +305,26 @@ def scenario(vp, name, economy=True, job=True, selected=0xFFFFFFFF, trailer=None
         m.put(j + 0x110, "<II", 4_861_400, 4_862_300)
         m.put(j + 0x118, "<ff", 3.25, 1.5)
         m.put(j + 0x13C, "<B", 1)
+        m.put(j + 0x130, "<B", rt["autoload"])
+        m.put(j + probe.S41["job_auto_park_used"], "<B", rt["auto_park"])
+        m.put(j + probe.S41["job_autopark_not_placed"], "<B", rt["not_placed"])
+        m.put(j + probe.S41["job_delivered_spot"], "<I", rt["delivered"])
     ctrl = w.heap(0x3200)
     m.put(BASE + BASE_CTRL_RVA, "<Q", ctrl)
+    mode = w.heap(0x200)
+    m.put(ctrl + probe.S41["game_mode_offset"], "<Q", mode)
+    m.put(mode, "<Q", BASE + GAME_MODE_VTABLE_RVA)
+    m.put(mode + probe.S41["mode_activation"], "<I", rt["activation"])
+    m.put(mode + probe.S41["mode_job_state"], "<I", rt["job_state"])
+    m.put(mode + probe.S41["mode_parked_spot"], "<q", rt["parked"])
     actor = w.heap(0x200)
     m.put(ctrl + 0x31B0, "<Q", actor)
+    m.put(actor + probe.S41["actor_connect_disabled"], "<B", rt["attach_disabled"])
+    m.put(actor + probe.S41["actor_disconnect_disabled"], "<B", rt["detach_disabled"])
     truck = w.heap(0x1600)
     m.put(actor + vp["actor_vehicle_offset"], "<Q", truck)
+    m.put(truck + probe.S41["truck_coupling_state"], "<I", rt["coupling"])
+    m.put(truck + probe.S41["truck_legs_fraction"], "<f", rt["legs"])
     t = 0
     if trailer == "uncoupled_far":
         t = w.trailer((-9015.0, 12.4, 3004.0), yaw_pitch(-2.4, 0.003), REFERENCE_Z, shift=(0.0, 0.1, 0.35),
@@ -329,18 +354,31 @@ def scenario(vp, name, economy=True, job=True, selected=0xFFFFFFFF, trailer=None
         t = w.trailer((-9015.0, 12.4, 3004.0), yaw_pitch(-2.4), REFERENCE_Z, cls="company")
     m.put(actor + probe.HINTS["actor_trailer_offset"], "<Q", t)
     m.put(truck + 5504, "<Q", t if coupled else 0)
+    if t and rt["attached"]:
+        m.put(t + probe.S41["trailer_attached_truck"], "<Q", truck)
     return w
 
 
+# Runtime values (0.71.0) of a scene unless it says otherwise.
+RUNTIME_DEFAULT = {"activation": 0, "job_state": 0, "parked": -1, "marker": WHITE, "coupling": 0, "legs": 0.0,
+                   "attach_disabled": 0, "detach_disabled": 0, "attached": False,
+                   "autoload": 0, "auto_park": 0, "not_placed": 0, "delivered": 0}
 SCENARIOS = [
     # name, arguments, what the test compares
     ("no_economy", {"economy": False}),
     ("economy_without_job", {"job": False}),
     ("job_taken_uncoupled", {"trailer": "uncoupled_far"}),
-    ("coupled_before_selection", {"trailer": "coupled_moving", "coupled": True}),
-    ("easy_selected", {"trailer": "near_easy", "coupled": True, "selected": 0}),
-    ("double_medium_selected", {"trailer": "double_medium", "coupled": True, "selected": 1}),
-    ("trailer_pointer_not_a_trailer", {"trailer": "not_a_trailer", "coupled": True}),
+    ("coupled_before_selection", {"trailer": "coupled_moving", "coupled": True,
+                                  "runtime": {"activation": 0xE, "coupling": 5, "legs": 1.0, "attached": True}}),
+    ("easy_selected", {"trailer": "near_easy", "coupled": True, "selected": 0,
+                       "runtime": {"marker": GREEN, "coupling": 5, "legs": 1.0, "attached": True}}),
+    ("double_medium_selected", {"trailer": "double_medium", "coupled": True, "selected": 1,
+                                "runtime": {"activation": 0xD, "job_state": 1, "coupling": 4, "legs": 0.375, "attached": True,
+                                            "attach_disabled": 1, "autoload": 1, "delivered": 2}}),
+    ("trailer_pointer_not_a_trailer", {"trailer": "not_a_trailer", "coupled": True,
+                                       "runtime": {"activation": 0x14, "job_state": 5, "parked": 0, "marker": (0.5, 0.25, 0.0, 1.0),
+                                                   "coupling": 1, "legs": 0.625, "attached": True, "detach_disabled": 1,
+                                                   "auto_park": 1, "not_placed": 1}}),
 ]
 
 
@@ -416,8 +454,9 @@ def pe_identity(path):
 def build(exe):
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     vp = {k: v for k, v in schema["vehicle_physics"].items() if k != "evidence"}
-    out = {"format": "ot-job-target-fixture", "version": 1,
-           "image": {"base": hex(BASE), "size": hex(IMAGE_SIZE), "economy_rva": hex(ECONOMY_RVA)},
+    out = {"format": "ot-job-target-fixture", "version": 2,
+           "image": {"base": hex(BASE), "size": hex(IMAGE_SIZE), "economy_rva": hex(ECONOMY_RVA),
+                     "game_mode_vtable_rva": hex(GAME_MODE_VTABLE_RVA)},
            "scenarios": [], "executables": [], "real_exe": None, "yaw_cases": []}
     for name, args in SCENARIOS:
         w = scenario(vp, name, **args)

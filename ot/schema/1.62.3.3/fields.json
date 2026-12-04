@@ -250,7 +250,6 @@
     {"name": "truck.light.beacon", "type": "bool"},
     {"name": "truck.fuel.warning", "type": "bool"},
     {"name": "truck.adblue.warning", "type": "bool"},
-    {"name": "truck.adblue.consumption.average", "type": "float"},
     {"name": "truck.lift_axle.indicator", "type": "bool"},
     {"name": "truck.trailer.lift_axle", "type": "bool"},
     {"name": "truck.trailer.lift_axle.indicator", "type": "bool"},
@@ -390,7 +389,26 @@
     "trailer_chain_limit": 4,
     "unit_class_getter_offset": 40,
     "classes": {"economy": "economy", "player": "player", "job": "player_job", "company": "company", "trailer": "game_trailer_actor"},
-    "read_period_ms": 500,
+    "read_period_ms": 100,
+    "publish_period_ms": 500,
+    "runtime": {
+      "game_mode_offset": 11056,
+      "game_mode_vtable_rva": 36797408,
+      "mode_activation_offset": 20,
+      "mode_job_state_offset": 408,
+      "mode_parked_spot_offset": 416,
+      "player_marker_rgba_offset": 196,
+      "truck_coupling_state_offset": 5304,
+      "truck_legs_fraction_offset": 1220,
+      "actor_attach_disabled_offset": 82,
+      "actor_detach_disabled_offset": 83,
+      "trailer_attached_truck_offset": 4016,
+      "job_autoload_used_offset": 304,
+      "job_auto_park_used_offset": 305,
+      "job_auto_park_not_placed_offset": 306,
+      "job_delivered_spot_offset": 308,
+      "evidence": "Runtime-only values (core 0.71.0), found by static analysis of 1.62.3.3 (S41, research/job_target/README.md 9; Ghidra read-only) and read with the same offsets by job_probe.py delivery_state; not serialized, so not resolved by name. Not yet read in game. [base_ctrl + 0x2B30] local gameplay mode (vtable 0x2317BE0, constructor 0x877930; another vtable is not read): +0x14 u32 HUD activation (0x9307E0: 0xD adviser autopark offer, 0xE job_delivery (Enter opens the choice screen, 0x6E3EF0 / 0x92B2A0), 0x13 load, 0x14 unload, 0x17 autoload offer), +0x198 u32 delivery HUD state 0-8 and +0x1A0 s64 the 0-based spot the check accepts or -1 (0x92CCB0 -> 0x92F740, own-trailer path only). player +0xC4 4 x f32 parking marker colour: 0x2DCBE10 (0,1,0,1) when the check 0x5FE770 accepts, else 0x2DCBE20 (1,1,1,1) (0x92C160, 0x92CCB0). Truck vehicle +0x14B8 u32 coupling state (0 none, 1 uncoupling legs down 3 s, 2 uncouple requested, 3 coupled legs down, 4 coupling legs up 3 s, 5 coupled: 0x5D7DC0, 0x5DC350, 0x5DC600, 0x5DBFA0, 0x5DC170), +0x4C4 f32 legs fraction moving 1/3 per second. Player actor +0x52 / +0x53 u8 trailer connection / disconnection disabled (0x967A90). Trailer actor +0xFB0 the truck it is attached to, 0 when not (the choice screen autopark button 0x10A6FC0). player_job +0x130 autoload_used (serialized), +0x131 u8 auto park used (0x9302C0; job.delivered auto.park.used 0x1096A40), +0x132 u8 set when the autopark delivered although the move 0x5DCAF0 failed, +0x134 u32 1-based delivered spot (0x92FDC0)."
+    },
     "evidence": "Hints (docs/01 S4) from the static analysis of 1.62.3.3 (S23, research/job_target/README.md; job_probe.py --static-only resolved the same offsets by name from the unit descriptors' field tables on 2026-12-04, no warnings). Economy instance [exe + global]: the core resolves the global itself from two code sites as job_probe.py does (cmp qword [rip+X],0 within 32 bytes before the lea of \"Economy not present.\" 0x3FDE45; mov [rip+X],rcx right before the lea of \"game.time\" in 0x4A2E10) and uses this hint only when they do not name one value. economy +0x18 player (link), +0x19C game_time (u32 minutes); player +0x28 current_job (player_job, 0 without a job); job_info +0x28 / +0x30 source / target company (named link) -> company +0x68 permanent_data -> company_permanent +0x30 sort_name (string {vtable, char*, u32 size, u32 capacity}), +0x3C start_time (u32), +0x40 planned_distance_km (u16); player_job +0x60 company_trailer (link), +0x68 / +0x88 / +0xA8 / +0xC8 target_placement / _medium / _hard / _rigid and +0xF0 source_placement (placement_t: f32 x, y, z in the 512 m cell, i16 cell x, z, quaternion w, x, y, z; a spot the job lacks has y = 1e20, 0x787130), +0xE8 u8 (1: an easy spot and a medium or hard one, 0x5A5590), +0xEC selected_target (u32: 0xFFFFFFFF none, 0 easy, 1 medium, 2 hard, 3 rigid), +0x110 / +0x114 time_lower / upper_limit (u32), +0x13C is_trailer_loaded (u8). Job trailer: [base_ctrl (controller_pointer_rva)] + player_offset -> player actor + 0xC8 (game_trailer_actor, set by 0x5F7850 when the job is taken; before coupling: inferred); its pose by the vehicle_physics path; coupled when the truck vehicle's vehicle_drivetrain.trailer_vehicle_offset points at it; parking check point (0x5FE770, 0x776D50): the last trailer of the chain (+0x1058 slave) plus local (0, 0, [trailer + 0x2C]). Unit classes: vtable slot 5 (+0x28) is `lea rax,[descriptor]; ret`, descriptor +0 -> name slot -> C string (decoded, never called). Not yet read in game."
   }
 }

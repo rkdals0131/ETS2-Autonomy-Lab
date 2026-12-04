@@ -84,6 +84,66 @@ def press_controls(client, controls, wait_s, gap_s):
     return 0
 
 
+def job_target_line(reading):
+    """One line of the job target's state (core 0.71.0 runtime values; README 9 meanings are static
+    analysis): the selection, HUD activation and state, marker colour, coupling, the job's flags and the
+    check point's distance and heading to the selected spot."""
+    if not reading:
+        return "no reading"
+    if not reading.get("available"):
+        return f"not available: {reading.get('error')}"
+    hud, marker, coupling, trailer = (reading.get(k) or {} for k in ("hud", "marker", "coupling", "trailer"))
+    parts = [f"job={'yes' if reading.get('job') else 'no'}", f"selected={reading.get('selected_target_name')}"]
+    if hud.get("read"):
+        name = hud.get("activation_name") or ""
+        parts.append(f"activation={hud['activation']:#x}{'(' + name + ')' if name else ''} job_state={hud['job_state']}({hud.get('job_state_name')})"
+                     f" parked_spot={hud.get('parked_spot')}")
+    else:
+        parts.append("hud=not read")
+    parts.append(f"marker={marker.get('color')}")
+    if coupling.get("read"):
+        legs = coupling.get("legs_fraction")
+        parts.append(f"coupling={coupling['state']}({coupling.get('state_name')}) legs={'-' if legs is None else f'{legs:.2f}'}"
+                     + (" attach_disabled" if coupling.get("attach_disabled") else "") + (" detach_disabled" if coupling.get("detach_disabled") else ""))
+    else:
+        parts.append("coupling=not read")
+    if trailer.get("present"):
+        parts.append("trailer=" + (",".join(k for k in ("coupled", "attached") if trailer.get(k)) or "present"))
+        selected, spots, ref = reading.get("selected_target"), reading.get("spots") or [], trailer.get("reference")
+        if isinstance(selected, int) and 0 <= selected < len(spots) and spots[selected].get("valid") and ref:
+            spot = spots[selected]
+            heading = math.degrees(abs(math.remainder(trailer["reference_yaw"] - spot["yaw"], 2 * math.pi)))
+            parts.append(f"to_spot={math.hypot(ref[0] - spot['x'], ref[1] - spot['y']):.2f}m/{heading:.1f}deg")
+    else:
+        parts.append("trailer=none")
+    if reading.get("job_flags_read"):
+        parts.append(f"auto_park={int(reading['auto_park_used'])} auto_load={int(reading['auto_load_used'])}"
+                     f" not_placed={int(reading['auto_park_not_placed'])} delivered_spot={reading['delivered_spot']}")
+    if reading.get("error"):
+        parts.append(f"error={reading['error']}")
+    return " ".join(parts)
+
+
+def watch_job_target(client, seconds, hz, out):
+    """Reads the job target from the pipe (a guarded read on the pipe thread, as job_target does) at hz
+    and prints a line when job_target_line changes; out: every changed reading as a JSON line."""
+    start, last, period = time.monotonic(), None, 1.0 / hz
+    with ExitStack() as resources:
+        sink = resources.enter_context(open(out, "x", encoding="utf-8")) if out else None
+        while seconds is None or time.monotonic() - start < seconds:
+            begin = time.monotonic()
+            result = client.request("job_target")
+            reading = result.get("fresh") or result.get("latest")
+            line = job_target_line(reading) if reading else f"no reading ({result.get('fresh_error')})"
+            if line != last:
+                print(f"{time.monotonic() - start:8.2f}s {line}", flush=True)
+                if sink:
+                    print(json.dumps({"t_s": round(time.monotonic() - start, 3), "reading": reading}, ensure_ascii=False), file=sink, flush=True)
+                last = line
+            time.sleep(max(0.0, period - (time.monotonic() - begin)))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="ot_core local client (Windows x64)")
     parser.add_argument("--timeout", type=float, default=5.0)
@@ -91,8 +151,13 @@ def main():
     sub.add_parser("loader", help="Resident loader control; module changes run at SDK frame end").add_argument(
         "action", choices=("status", "load", "unload", "reload"), default="status", nargs="?")
     for name in ("ping", "version", "hooks", "frames", "schema", "snapshot", "state", "panic", "dump", "reload_permissions", "truck_config", "configs",
-                 "sdk_timing", "traffic", "job_target"):
+                 "sdk_timing", "traffic"):
         sub.add_parser(name)
+    job_target = sub.add_parser("job_target", help="Job spots, job trailer and (core 0.71.0) HUD, marker, coupling and job flags; "
+                                "read-only. Without --watch: the full reply (scan, last frame-end reading, a fresh read)")
+    job_target.add_argument("--watch", type=float, metavar="SECONDS", help="Print one line whenever the state changes (0: until Ctrl+C)")
+    job_target.add_argument("--hz", type=float, default=5.0)
+    job_target.add_argument("--out", help="With --watch: a new JSONL file of every changed reading")
     sub.add_parser("read").add_argument("field")
     profile = sub.add_parser("main_profile", help="Sample the game main thread's instruction pointer; read-only, bounded")
     profile.add_argument("action", choices=("start", "status", "stop", "stacks"), default="status", nargs="?")
@@ -299,6 +364,13 @@ def main():
                         print(json.dumps(value, ensure_ascii=False), file=output, flush=True)
                     time.sleep(1 / args.hz)
             return 0
+        elif args.command == "job_target":
+            if args.watch is None:
+                result = client.request("job_target")
+            else:
+                if not 0 < args.hz <= 20:
+                    parser.error("--hz must be in (0, 20]")
+                return watch_job_target(client, args.watch or None, args.hz, args.out)
         elif args.command == "perf":
             from .perf import line, sample
             summary = sample(client, args.label, args.seconds, args.out, args.profile_hz, args.profile_depth)

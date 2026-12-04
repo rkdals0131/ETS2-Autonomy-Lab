@@ -867,6 +867,17 @@ TEST(Messages,JobTargetFromTheCoreReadingOnChange) {
     EXPECT_NEAR(m.parking_reference_local_z_m,7.05,1e-4);
     EXPECT_DOUBLE_EQ(m.parking_reference_x_m,t.at("reference").at(0).get<double>());EXPECT_DOUBLE_EQ(m.parking_reference_y_m,t.at("reference").at(1).get<double>());
     EXPECT_DOUBLE_EQ(m.parking_reference_z_m,t.at("reference").at(2).get<double>());EXPECT_DOUBLE_EQ(m.parking_reference_yaw_rad,t.at("reference_yaw").get<double>());
+    // Runtime state (core 0.71.0): the core's values of this scene (the fixture's bytes, which job_probe.py
+    // reads alike: ot_job_target_test), field for field.
+    const auto& hud=core.at("hud");const auto& coupling=core.at("coupling");
+    EXPECT_TRUE(m.hud_read);EXPECT_EQ(m.hud_activation,hud.at("activation").get<uint32_t>());EXPECT_EQ(m.hud_job_state,hud.at("job_state").get<uint32_t>());
+    EXPECT_EQ(m.hud_parked_spot,hud.at("parked_spot").get<int64_t>());EXPECT_EQ(m.hud_parked_spot,-1);
+    EXPECT_TRUE(m.marker_read);EXPECT_EQ(m.parking_marker,JobTarget::MARKER_GREEN);
+    for(size_t i=0;i<4;++i) EXPECT_DOUBLE_EQ(m.parking_marker_rgba[i],core.at("marker").at("rgba").at(i).get<double>());
+    EXPECT_TRUE(m.coupling_read);EXPECT_EQ(m.coupling_state,coupling.at("state").get<uint32_t>());EXPECT_EQ(m.coupling_state,JobTarget::COUPLING_COUPLED);
+    EXPECT_DOUBLE_EQ(m.legs_fraction,coupling.at("legs_fraction").get<double>());EXPECT_FALSE(m.attach_disabled);EXPECT_FALSE(m.detach_disabled);
+    EXPECT_TRUE(m.trailer_attached);
+    EXPECT_TRUE(m.job_flags_read);EXPECT_FALSE(m.auto_load_used);EXPECT_FALSE(m.auto_park_used);EXPECT_FALSE(m.auto_park_not_placed);EXPECT_EQ(m.delivered_spot,0u);
     // The fixture puts the check point 0.4 m beside the easy spot with the nose 3 degrees off.
     const auto& easy=m.spots[JobTarget::SPOT_EASY];
     EXPECT_NEAR(std::hypot(m.parking_reference_x_m-easy.x_m,m.parking_reference_y_m-easy.y_m),0.412,2e-3);
@@ -886,6 +897,8 @@ TEST(Messages,JobTargetFromTheCoreReadingOnChange) {
     packet={};publisher.append(packet,pending);
     const auto none=decode<JobTarget>(packet,"/ets2/game/job_target");
     EXPECT_EQ(none.selected_target,JobTarget::SELECTED_NONE);EXPECT_EQ(none.selected_target_name,"none");EXPECT_TRUE(none.trailer_coupled);
+    EXPECT_EQ(none.hud_activation,before.at("hud").at("activation").get<uint32_t>());EXPECT_EQ(none.hud_activation,JobTarget::ACTIVATION_JOB_DELIVERY);
+    EXPECT_EQ(none.parking_marker,JobTarget::MARKER_WHITE);
     auto menu=telemetry();menu["job_target"]=core_job_target("no_economy",1500,us);
     packet={};publisher.append(packet,menu);
     const auto empty=decode<JobTarget>(packet,"/ets2/game/job_target");
@@ -893,23 +906,52 @@ TEST(Messages,JobTargetFromTheCoreReadingOnChange) {
     EXPECT_FALSE(empty.trailer_present);EXPECT_EQ(empty.trailer_chain,0);EXPECT_TRUE(std::isnan(empty.trailer_x_m));
     EXPECT_TRUE(std::isnan(empty.parking_reference_local_z_m));EXPECT_EQ(empty.selected_target,JobTarget::SELECTED_NONE);
     for(const auto& s:empty.spots) EXPECT_FALSE(s.valid);
+    // No economy: no runtime group read, every value unknown.
+    const auto expect_runtime_unknown=[](const JobTarget& j,const std::string& what) {
+        EXPECT_FALSE(j.hud_read)<<what;EXPECT_EQ(j.hud_activation,JobTarget::VALUE_UNKNOWN)<<what;EXPECT_EQ(j.hud_job_state,JobTarget::VALUE_UNKNOWN)<<what;
+        EXPECT_EQ(j.hud_parked_spot,-1)<<what;EXPECT_FALSE(j.marker_read)<<what;EXPECT_EQ(j.parking_marker,JobTarget::MARKER_UNKNOWN)<<what;
+        for(const auto v:j.parking_marker_rgba) EXPECT_TRUE(std::isnan(v))<<what;
+        EXPECT_FALSE(j.coupling_read)<<what;EXPECT_EQ(j.coupling_state,JobTarget::VALUE_UNKNOWN)<<what;EXPECT_TRUE(std::isnan(j.legs_fraction))<<what;
+        EXPECT_FALSE(j.attach_disabled)<<what;EXPECT_FALSE(j.detach_disabled)<<what;EXPECT_FALSE(j.trailer_attached)<<what;
+        EXPECT_FALSE(j.job_flags_read)<<what;EXPECT_FALSE(j.auto_park_used)<<what;EXPECT_EQ(j.delivered_spot,0u)<<what;
+    };
+    expect_runtime_unknown(empty,"no economy");
     // A double trailer: the check point is the rear trailer's.
-    auto double_trailer=telemetry();double_trailer["job_target"]=core_job_target("double_medium_selected",1600,us);
+    const auto double_core=core_job_target("double_medium_selected",1600,us);
+    auto double_trailer=telemetry();double_trailer["job_target"]=double_core;
     packet={};publisher.append(packet,double_trailer);
     const auto rear=decode<JobTarget>(packet,"/ets2/game/job_target");
     EXPECT_EQ(rear.trailer_chain,2);EXPECT_NEAR(rear.parking_reference_local_z_m,6.2,1e-4);EXPECT_EQ(rear.selected_target_name,"medium");
+    // This scene's other runtime values (the core's reading of the fixture).
+    EXPECT_EQ(rear.hud_activation,double_core.at("hud").at("activation").get<uint32_t>());EXPECT_EQ(rear.hud_job_state,double_core.at("hud").at("job_state").get<uint32_t>());
+    EXPECT_EQ(rear.coupling_state,double_core.at("coupling").at("state").get<uint32_t>());EXPECT_DOUBLE_EQ(rear.legs_fraction,double_core.at("coupling").at("legs_fraction").get<double>());
+    EXPECT_EQ(rear.attach_disabled,double_core.at("coupling").at("attach_disabled").get<bool>());EXPECT_TRUE(rear.attach_disabled);
+    EXPECT_EQ(rear.auto_load_used,double_core.at("auto_load_used").get<bool>());EXPECT_TRUE(rear.auto_load_used);
+    EXPECT_EQ(rear.delivered_spot,double_core.at("delivered_spot").get<uint32_t>());EXPECT_EQ(rear.delivered_spot,2u);
+    // A core 0.70.0 reading (no runtime keys): its values as before, the runtime ones unknown.
+    auto older=double_trailer;
+    for(const auto* key:{"hud","marker","coupling","job_flags_read","auto_load_used","auto_park_used","auto_park_not_placed","delivered_spot"}) older["job_target"].erase(key);
+    older["job_target"]["trailer"].erase("attached");
+    packet={};publisher.append(packet,older);
+    const auto from_older=decode<JobTarget>(packet,"/ets2/game/job_target");
+    EXPECT_EQ(from_older.trailer_chain,2);EXPECT_EQ(from_older.selected_target_name,"medium");EXPECT_TRUE(from_older.job);
+    expect_runtime_unknown(from_older,"core 0.70.0");
     // A state without job_target (Tier 0, a core before 0.70.0): one message saying so, then nothing.
     packet={};publisher.append(packet,telemetry());
     const auto old=decode<JobTarget>(packet,"/ets2/game/job_target");
     EXPECT_FALSE(old.available);EXPECT_NE(old.error.find("core before 0.70.0"),std::string::npos);EXPECT_EQ(old.header.frame_id,"world");
     EXPECT_EQ(old.sdk_frame,1234u);expect_stamp(old.header.stamp,us);EXPECT_FALSE(old.job);EXPECT_FALSE(old.trailer_present);
     for(const auto& s:old.spots) {EXPECT_FALSE(s.valid);EXPECT_TRUE(std::isnan(s.x_m));}
+    expect_runtime_unknown(old,"no job_target");
     packet={};publisher.append(packet,telemetry());EXPECT_EQ(count_messages(packet,"/ets2/game/job_target"),0u);
     const auto status=publisher.status();
-    EXPECT_EQ(status.at("published"),6);EXPECT_EQ(status.at("available"),false);
-    // The trajectory contract's constants (docs/42 C5; no publisher yet).
+    EXPECT_EQ(status.at("published"),7);EXPECT_EQ(status.at("available"),false);EXPECT_TRUE(status.at("coupling_state").is_null());
+    // The trajectory contract's constants (docs/42 C5; no publisher yet). 0.10.0: the yard exit source.
     static_assert(ets2_msgs::msg::Trajectory::SOURCE_YARD_PARK==1 && ets2_msgs::msg::Trajectory::SOURCE_YARD_COUPLE==2 &&
-                  ets2_msgs::msg::Trajectory::SOURCE_LEARNED==3 && ets2_msgs::msg::Trajectory::SOURCE_RULE==4);
+                  ets2_msgs::msg::Trajectory::SOURCE_LEARNED==3 && ets2_msgs::msg::Trajectory::SOURCE_RULE==4 &&
+                  ets2_msgs::msg::Trajectory::SOURCE_YARD_EXIT==5);
+    static_assert(JobTarget::VALUE_UNKNOWN==0xFFFFFFFFu && JobTarget::COUPLING_COUPLED==5 && JobTarget::ACTIVATION_JOB_DELIVERY==0xE &&
+                  JobTarget::ACTIVATION_AUTOPARK_OFFER==0xD && JobTarget::MARKER_GREEN==2);
     static_assert(ets2_msgs::msg::Trajectory::GOAL_NONE==0 && ets2_msgs::msg::Trajectory::GOAL_TRAILER_SPOT==1 && ets2_msgs::msg::Trajectory::GOAL_KINGPIN==2);
     static_assert(JobTarget::SELECTED_NONE==0xFFFFFFFFu && JobTarget::SPOT_RIGID==3);
 }

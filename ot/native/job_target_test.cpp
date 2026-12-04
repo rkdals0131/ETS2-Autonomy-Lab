@@ -1,9 +1,12 @@
-// ot/native/job_target.hpp without the game (core 0.70.0, P5-2):
+// ot/native/job_target.hpp without the game (core 0.70.0, P5-2; runtime state 0.71.0):
 //  - the reader on the memory images of ot/test/job_target_fixture.json against what
 //    research/job_target/job_probe.py read from the same bytes (spots, selection, companies, times,
-//    the trailer's coupling, pose, chain and parking check point), and the state JSON it gives;
+//    the trailer's coupling, pose, chain and parking check point; 0.71.0: delivery_state's HUD
+//    activation and state, marker colour, coupling state and legs, the actor's flags, the trailer's
+//    attachment, the job's flags), and the state JSON it gives;
 //  - checks that drop a value: a class that does not decode, a looping trailer chain, no scan yet,
-//    a schema without the section;
+//    a schema without the section, another game mode object, a schema without the runtime section;
+//  - which changes the core publishes at once (state_part) and which wait for publish_period_ms;
 //  - the economy global's code sites on the fixture's synthetic executables and, when given and the
 //    same build, the installed eurotrucks2.exe, against job_probe's resolve_economy();
 //  - spot yaw against research/yard_parking/extract's Yaw() (System.Numerics) and the SDK heading.
@@ -129,6 +132,61 @@ void compare_spot(const json& core,const json& probe,const std::string& what) {
     near_angle(d(core.at("yaw")),probe_yaw(probe.at("forward_xz")),1e-4,what+" yaw");
 }
 
+// The runtime state (core 0.71.0) against job_probe.py's delivery_state of the same bytes: only that
+// both read the same values; what a value means in the game is not checked here (README 9 is static
+// analysis, not yet seen in the game).
+void runtime_values(const json& j,const json& probe,const std::string& name) {
+    const json* S=probe.contains("delivery_state") && probe.at("delivery_state").is_object()?&probe.at("delivery_state"):nullptr;
+    const auto& hud=j.at("hud");const auto& marker=j.at("marker");const auto& coupling=j.at("coupling");
+    if(!S) {  // no economy: job_probe stops before the actor; the core reads nothing of it either
+        check(!hud.at("read").get<bool>() && !marker.at("read").get<bool>() && !coupling.at("read").get<bool>() && !j.at("job_flags_read").get<bool>(),
+              name+": no runtime values without the economy");
+        check(hud.at("activation").is_null() && coupling.at("state").is_null() && marker.at("rgba").is_null() && marker.at("color")=="unknown",name+": runtime values null");
+        return;
+    }
+    check(!S->contains("error"),name+": job_probe read every runtime value");
+    // HUD (the local gameplay mode).
+    check(hud.at("read").get<bool>()==S->contains("hud_activation"),name+": HUD read as job_probe");
+    if(hud.at("read").get<bool>()) {
+        check(hud.at("activation")==S->at("hud_activation"),name+": HUD activation");
+        check(hud.at("job_state")==S->at("hud_job_state"),name+": HUD job state");
+        check(hud.at("parked_spot")==S->at("hud_parked_spot"),name+": HUD parked spot");
+        check(hud.at("mode_vtable_rva")=="0x2317be0",name+": mode vtable reported");
+    }
+    // The parking marker colour (player + 0xC4).
+    check(marker.at("read").get<bool>()==S->contains("parking_marker_rgba"),name+": marker read as job_probe");
+    if(marker.at("read").get<bool>()) {
+        for(int i=0;i<4;++i) near(d(marker.at("rgba").at(i)),S->at("parking_marker_rgba").at(i).get<double>(),1e-6,name+" marker "+std::to_string(i));
+        std::array<float,4> rgba{};for(int i=0;i<4;++i) rgba[i]=S->at("parking_marker_rgba").at(i).get<float>();
+        check(marker.at("color")==job::marker_color(rgba),name+": marker colour name");
+    }
+    // The truck's coupling state and legs, the actor's flags.
+    check(coupling.at("read").get<bool>()==S->contains("coupling_state"),name+": coupling read as job_probe");
+    if(coupling.at("read").get<bool>()) {
+        check(coupling.at("state")==S->at("coupling_state"),name+": coupling state");
+        check(coupling.at("state_name")==job::coupling_name(S->at("coupling_state").get<uint32_t>()),name+": coupling state name");
+        near(d(coupling.at("legs_fraction")),S->at("legs_fraction").get<double>(),1e-4,name+" legs fraction");
+        check(coupling.at("attach_disabled").get<bool>()==(S->at("connect_disabled").get<int>()!=0),name+": attach disabled");
+        check(coupling.at("detach_disabled").get<bool>()==(S->at("disconnect_disabled").get<int>()!=0),name+": detach disabled");
+    }
+    // The trailer's attachment (+0xFB0): the core reads it only of a unit that is a trailer.
+    const auto& t=j.at("trailer");
+    if(t.at("present").get<bool>()) check(t.at("attached").get<bool>()==(S->at("trailer_attached_truck")!="0x0"),name+": trailer attached as job_probe");
+    else check(!t.at("attached").get<bool>(),name+": not attached without a trailer");
+    // The job's flags.
+    const bool job=j.at("job").get<bool>();
+    check(j.at("job_flags_read").get<bool>()==job,name+": job flags read with the job");
+    if(job) {
+        const auto& J=probe.at("job");
+        check(j.at("auto_load_used").get<bool>()==(J.at("autoload_used").get<int>()!=0),name+": auto load used (serialized autoload_used)");
+        check(j.at("auto_park_used").get<bool>()==(S->at("job_auto_park_used").get<int>()!=0),name+": auto park used");
+        check(j.at("auto_park_not_placed").get<bool>()==(S->at("job_autopark_not_placed").get<int>()!=0),name+": auto park not placed");
+        check(j.at("delivered_spot")==S->at("job_delivered_spot"),name+": delivered spot");
+    } else {
+        check(!j.at("auto_park_used").get<bool>() && j.at("delivered_spot")==0,name+": no job flags without a job");
+    }
+}
+
 void scenarios(const json& schema,const json& fixture) {
     const auto layout=job::Layout::from_schema(schema);
     check(layout.usable,"layout from the schema: "+layout.error);
@@ -207,6 +265,7 @@ void scenarios(const json& schema,const json& fixture) {
         } else {
             check(t.at("x").is_null() && t.at("reference").is_null() && t.at("chain")==0,name+": no trailer values");
         }
+        runtime_values(j,probe,name);
     }
 }
 
@@ -288,6 +347,108 @@ void dropped_values(const json& schema,const json& fixture) {
         broken=schema;broken["job_target"]["job_time_upper_limit_offset"]=0x400;
         check(!job::Layout::from_schema(broken).usable,"layout reading past the job block refused");
     }
+    // Runtime state (0.71.0).
+    const auto mode_of=[&](const FakeMemory& m){return m.get<uintptr_t>(m.get<uintptr_t>(base+layout.controller_rva)+layout.runtime.mode);};
+    {   // Another object as the game mode (another vtable): the HUD is not read, the rest is.
+        auto m=FakeMemory::from(find("coupled_before_selection").at("regions"));
+        m.put<uintptr_t>(mode_of(m),base+0x2000);
+        job::ClassNames classes;
+        const auto r=job::read(m,image,layout,&scanned,classes);
+        const auto j=job::reading_json(r,1,1);
+        check(!r.hud.read && r.coupling.read && r.marker.read && r.trailer && r.job,"other game mode: HUD not read, the rest read");
+        check(j.at("hud").at("activation").is_null() && j.at("hud").at("mode_vtable_rva")=="0x2000","other game mode: null, its vtable shown");
+        check(r.notes.text().find("game mode vtable 0x2000, not 0x2317be0 (HUD not read)")!=std::string::npos,"other game mode noted: "+r.notes.text());
+    }
+    {   // No game mode set.
+        auto m=FakeMemory::from(find("coupled_before_selection").at("regions"));
+        m.put<uintptr_t>(m.get<uintptr_t>(base+layout.controller_rva)+layout.runtime.mode,0);
+        job::ClassNames classes;
+        const auto r=job::read(m,image,layout,&scanned,classes);
+        check(!r.hud.read && r.coupling.read && r.notes.text().find("no game mode")!=std::string::npos,"no game mode: "+r.notes.text());
+    }
+    {   // A schema without the runtime section: the 0.70.0 values are read, the runtime ones are not.
+        auto without=schema;without["job_target"].erase("runtime");
+        const auto l=job::Layout::from_schema(without);
+        check(l.usable && !l.runtime.usable,"layout without the runtime section: usable, runtime off");
+        const auto m=FakeMemory::from(find("double_medium_selected").at("regions"));
+        job::ClassNames classes;
+        const auto r=job::read(m,image,l,&scanned,classes);
+        const auto j=job::reading_json(r,1,1);
+        check(r.job && r.trailer && r.selected==1 && !r.hud.read && !r.marker.read && !r.coupling.read && !r.flags_read,"no runtime section: runtime values not read");
+        check(!j.at("job_flags_read").get<bool>() && j.at("delivered_spot")==0 && !j.at("trailer").at("attached").get<bool>(),"no runtime section: job flags and attachment false");
+        check(j.at("error").get<std::string>().find("job_target.runtime not in schema")!=std::string::npos,"no runtime section: error says so");
+        auto broken=schema;broken["job_target"]["runtime"]["job_delivered_spot_offset"]=0x1FE;
+        const auto beyond=job::Layout::from_schema(broken);
+        check(beyond.usable && !beyond.runtime.usable && beyond.runtime.error.find("beyond the block")!=std::string::npos,"runtime job offset past the block: runtime off");
+        broken=schema;broken["job_target"]["runtime"].erase("truck_coupling_state_offset");
+        check(!job::Layout::from_schema(broken).runtime.usable,"runtime section missing a key: runtime off");
+    }
+    {   // A marker that is not finite and legs that are not finite are left out.
+        auto m=FakeMemory::from(find("easy_selected").at("regions"));
+        const auto player=m.get<uintptr_t>(economy_of(m)+layout.economy_player);
+        m.put<float>(player+layout.runtime.player_marker+4,std::numeric_limits<float>::quiet_NaN());
+        const auto truck=m.get<uintptr_t>(m.get<uintptr_t>(m.get<uintptr_t>(base+layout.controller_rva)+layout.player_actor)+layout.vehicle.actor_vehicle);
+        m.put<float>(truck+layout.runtime.truck_legs,std::numeric_limits<float>::infinity());
+        job::ClassNames classes;
+        const auto r=job::read(m,image,layout,&scanned,classes);
+        const auto j=job::reading_json(r,1,1);
+        check(!r.marker.read && j.at("marker").at("color")=="unknown" && r.coupling.read && j.at("coupling").at("legs_fraction").is_null(),"non-finite marker and legs dropped");
+        check(j.at("coupling").at("state")==5,"coupling state kept beside non-finite legs");
+    }
+    // The layout's periods: read every 100 ms, publish continuous changes every 500 ms (never faster than reading).
+    check(layout.period_ms==100 && layout.publish_period_ms==500,"periods from the schema");
+    {
+        auto fast=schema;fast["job_target"]["publish_period_ms"]=20;
+        check(job::Layout::from_schema(fast).publish_period_ms==100,"publish period not below the read period");
+    }
+}
+
+// What makes the core replace the published reading at once (state_part) and what waits for
+// publish_period_ms: the same scene with only continuous values changed has the same state part.
+void publish_rule(const json& schema,const json& fixture) {
+    const auto layout=job::Layout::from_schema(schema);
+    const auto base=hex(fixture.at("image").at("base"));
+    const ImageRange image{base,base+hex(fixture.at("image").at("size"))};
+    job::Static scanned;scanned.economy_rva=hex(fixture.at("image").at("economy_rva"));scanned.resolved=true;
+    json scene;
+    for(const auto& s:fixture.at("scenarios")) if(s.at("name")=="double_medium_selected") scene=s;
+    const auto reading=[&](const FakeMemory& m,uint64_t frame){job::ClassNames classes;return job::reading_json(job::read(m,image,layout,&scanned,classes),frame,frame*1000);};
+    const auto m0=FakeMemory::from(scene.at("regions"));
+    const auto first=reading(m0,1);
+    const auto controller=m0.get<uintptr_t>(base+layout.controller_rva);
+    const auto actor=m0.get<uintptr_t>(controller+layout.player_actor);
+    const auto truck=m0.get<uintptr_t>(actor+layout.vehicle.actor_vehicle);
+    const auto mode=m0.get<uintptr_t>(controller+layout.runtime.mode);
+    const auto economy=m0.get<uintptr_t>(base+scanned.economy_rva);
+    const auto job_unit=m0.get<uintptr_t>(m0.get<uintptr_t>(economy+layout.economy_player)+layout.player_job);
+    {   // Continuous: the legs move, the game time goes on, the trailer moves (its PhysX world pose), a new frame.
+        auto m=m0;
+        m.put<float>(truck+layout.runtime.truck_legs,0.5f);
+        m.put<uint32_t>(economy+layout.economy_time,m.get<uint32_t>(economy+layout.economy_time)+1);
+        const auto trailer=m.get<uintptr_t>(actor+layout.actor_trailer);
+        const auto backend=m.get<uintptr_t>(m.get<uintptr_t>(trailer+layout.vehicle.vehicle_body)+layout.vehicle.body_backend);
+        m.put<float>(backend+layout.vehicle.backend_world_pose+16,m.get<float>(backend+layout.vehicle.backend_world_pose+16)+0.25f);
+        const auto moved=reading(m,9);
+        check(moved!=first && moved.at("trailer").at("x")!=first.at("trailer").at("x") && moved.at("coupling").at("legs_fraction")!=first.at("coupling").at("legs_fraction"),
+              "continuous change: the reading differs");
+        check(job::state_part(moved)==job::state_part(first),"continuous change: the same state part (waits for publish_period_ms)");
+    }
+    // Each runtime value and the selection: a different state part (published at once).
+    const std::vector<std::pair<std::string,std::function<void(FakeMemory&)>>> changes{
+        {"coupling state",[&](FakeMemory& m){m.put<uint32_t>(truck+layout.runtime.truck_coupling,5);}},
+        {"HUD activation",[&](FakeMemory& m){m.put<uint32_t>(mode+layout.runtime.mode_activation,0xE);}},
+        {"HUD job state",[&](FakeMemory& m){m.put<uint32_t>(mode+layout.runtime.mode_job_state,2);}},
+        {"marker colour",[&](FakeMemory& m){m.put<float>(m.get<uintptr_t>(economy+layout.economy_player)+layout.runtime.player_marker,0.0f);}},
+        {"auto park used",[&](FakeMemory& m){m.put<uint8_t>(job_unit+layout.runtime.job_autopark,1);}},
+        {"delivered spot",[&](FakeMemory& m){m.put<uint32_t>(job_unit+layout.runtime.job_delivered_spot,1);}},
+        {"selected target",[&](FakeMemory& m){m.put<uint32_t>(job_unit+layout.selected,0);}},
+        {"trailer uncoupled",[&](FakeMemory& m){m.put<uintptr_t>(truck+layout.coupled_trailer,0);}},
+        {"attach disabled",[&](FakeMemory& m){m.put<uint8_t>(actor+layout.runtime.actor_attach_disabled,0);}},
+    };
+    for(const auto& [what,change]:changes) {
+        auto m=m0;change(m);
+        check(job::state_part(reading(m,9))!=job::state_part(first),what+": a different state part (published at once)");
+    }
 }
 
 void static_sites(const json& fixture,const char* exe_path) {
@@ -354,7 +515,20 @@ int main(int argc,char** argv) {
     if(argc<3) {std::cerr<<"usage: job_target_test <fields.json> <job_target_fixture.json> [eurotrucks2.exe]\n";return 2;}
     try {
         const auto schema=load(argv[1]),fixture=load(argv[2]);
-        scenarios(schema,fixture);dropped_values(schema,fixture);static_sites(fixture,argc>3?argv[3]:nullptr);yaw(fixture);
+        scenarios(schema,fixture);dropped_values(schema,fixture);publish_rule(schema,fixture);static_sites(fixture,argc>3?argv[3]:nullptr);yaw(fixture);
+        // The size the job target adds to every Tier 1 state (the state budget, tests/world_read_test.cpp).
+        size_t widest=0;uint32_t most_reads=0;
+        {
+            const auto layout=job::Layout::from_schema(schema);
+            const auto base=hex(fixture.at("image").at("base"));
+            job::Static scanned;scanned.economy_rva=hex(fixture.at("image").at("economy_rva"));scanned.resolved=true;
+            for(const auto& sc:fixture.at("scenarios")) {
+                job::ClassNames classes;
+                const auto r=job::read(FakeMemory::from(sc.at("regions")),ImageRange{base,base+hex(fixture.at("image").at("size"))},layout,&scanned,classes);
+                widest=std::max(widest,job::reading_json(r,123456789,123456789012).dump().size());most_reads=std::max(most_reads,r.reads);
+            }
+        }
+        std::cout<<"widest job_target JSON in the fixture: "<<widest<<" bytes, most guarded reads in one reading: "<<most_reads<<"\n";
     } catch(const std::exception& e) {std::cerr<<"FAILED with exception: "<<e.what()<<"\n";return 1;}
     if(failures) {std::cerr<<failures<<" of "<<checks<<" check(s) failed\n";return 1;}
     std::cout<<"Job target tests passed ("<<checks<<" checks)\n";

@@ -1,6 +1,7 @@
 #include "ros_cdr.hpp"
 #include "telemetry.hpp"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -364,7 +365,22 @@ void JobTargetPublisher::append(Packet& packet,const json& state) {
     const bool reference_known=present && reference!=trailer.end() && reference->is_array() && reference->size()==3 &&
         std::all_of(reference->begin(),reference->end(),[](const json& v){return v.is_number();});
     const auto spots=target.find("spots");
-    append_cdr(packet,"/ets2/game/job_target",1024+error.size()+name.size()+text(target,"source_company").size()+text(target,"target_company").size(),[&](Cdr& c){
+    // Runtime state (core 0.71.0; older cores have none of these keys): a group without its read flag
+    // gives VALUE_UNKNOWN, -1, NaN, 0 or false.
+    const auto u32_or=[](const json& map,const char* key,uint32_t unknown)->uint32_t {
+        const auto f=map.find(key);return f!=map.end() && f->is_number_unsigned() && f->get<uint64_t>()<=0xFFFFFFFFull?f->get<uint32_t>():unknown;
+    };
+    const auto& hud=object(target,"hud");const auto& marker=object(target,"marker");const auto& coupling=object(target,"coupling");
+    const bool hud_read=truth(hud,"read"),marker_read=truth(marker,"read"),coupling_read=truth(coupling,"read"),flags_read=truth(target,"job_flags_read");
+    const auto parked=hud.find("parked_spot");
+    const int64_t parked_spot=hud_read && parked!=hud.end() && parked->is_number_integer()?parked->get<int64_t>():-1;
+    std::array<double,4> rgba{kNan,kNan,kNan,kNan};
+    const auto rgba_value=marker.find("rgba");
+    if(marker_read && rgba_value!=marker.end() && rgba_value->is_array() && rgba_value->size()==4)
+        for(size_t i=0;i<4;++i) if(rgba_value->at(i).is_number()) rgba[i]=rgba_value->at(i).get<double>();
+    const auto color=text(marker,"color");
+    const uint8_t marker_kind=!marker_read?0:color=="white"?1:color=="green"?2:3;
+    append_cdr(packet,"/ets2/game/job_target",1280+error.size()+name.size()+text(target,"source_company").size()+text(target,"target_company").size(),[&](Cdr& c){
         header(c,us,"world");
         c<<sdk_frame<<truth(target,"available")<<error<<truth(target,"economy")<<whole(target,"game_time_min")<<truth(target,"job");
         c<<text(target,"source_company")<<text(target,"target_company");
@@ -378,12 +394,27 @@ void JobTargetPublisher::append(Packet& packet,const json& state) {
         c<<(present?number(trailer,"reference_local_z_m"):kNan);
         for(size_t i=0;i<3;++i) c<<(reference_known?reference->at(i).get<double>():kNan);
         c<<(reference_known?number(trailer,"reference_yaw"):kNan);
+        constexpr uint32_t unknown=0xFFFFFFFFu;
+        c<<hud_read<<(hud_read?u32_or(hud,"activation",unknown):unknown)<<(hud_read?u32_or(hud,"job_state",unknown):unknown)<<parked_spot;
+        c<<marker_read<<marker_kind;c.serialize_array(rgba.data(),4);
+        c<<coupling_read<<(coupling_read?u32_or(coupling,"state",unknown):unknown)<<(coupling_read?number(coupling,"legs_fraction"):kNan);
+        c<<(coupling_read && truth(coupling,"attach_disabled"))<<(coupling_read && truth(coupling,"detach_disabled"));
+        c<<(present && truth(trailer,"attached"));
+        c<<flags_read<<(flags_read && truth(target,"auto_load_used"))<<(flags_read && truth(target,"auto_park_used"))<<(flags_read && truth(target,"auto_park_not_placed"));
+        c<<(flags_read?u32_or(target,"delivered_spot",0):0u);
     });
 }
 json JobTargetPublisher::status() const {
     const auto known=content_.is_object();
+    const auto group=[&](const char* name,const char* key)->json {
+        if(!known) return nullptr;
+        const auto g=content_.find(name);
+        if(g==content_.end() || !g->is_object() || !truth(*g,"read")) return nullptr;
+        const auto v=g->find(key);return v!=g->end()?*v:json(nullptr);
+    };
     return {{"published",published_},{"available",known && truth(content_,"available")},{"error",known?text(content_,"error"):std::string{}},
-        {"job",known && truth(content_,"job")},{"selected_target_name",known?text(content_,"selected_target_name"):std::string{}}};
+        {"job",known && truth(content_,"job")},{"selected_target_name",known?text(content_,"selected_target_name"):std::string{}},
+        {"hud_activation",group("hud","activation")},{"coupling_state",group("coupling","state")},{"marker",group("marker","color")}};
 }
 void StatusPublisher::append(Packet& packet,const json& state,uint64_t now_ms) {
     const auto found=state.find("sdk");

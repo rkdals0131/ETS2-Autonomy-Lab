@@ -262,3 +262,34 @@ ot\build\ot_job_target_test.exe ot\schema\1.62.3.3\fields.json ot\test\job_targe
 **호환.** 예전 릴레이 + core 0.70.0: `job_target`을 무시합니다(ABI 그대로). 새 릴레이 + 예전 core 또는 Tier 0: `available` false 메시지 하나를 냅니다. 스택(`ros2/install`)과 릴레이는 `ets2_msgs` 0.9.0으로 함께 다시 빌드합니다.
 
 **설치(게임을 켠 채).** 위 "상태·패닉·DLL 교체"의 `loader unload` → `dist/ot_core.dll` 교체 → `loader load`. 스키마는 DLL 안에 들어 있습니다.
+
+## 배달 진행 상태: HUD·연결·표시 색·일의 플래그 (core 0.71.0, ets2_msgs 0.10.0)
+
+core 0.71.0은 2026-12-04에 `dist/`에 빌드만 했고 게임에는 넣지 않았습니다(S46, 해시 `956AD593…1AA1`). loader는 0.50.1 그대로입니다(`dist/ot_loader.dll`도 다시 만들지 않음). 이전 core는 `dist/backups/ot_core-0.70.0.dll`(pdb, `ot_schema-0.70.0.json`)에 있습니다.
+
+**무엇을 더 내는지.** `job_target`에 게임이 메모리에만 두는 값을 더했습니다. 위치와 뜻은 1.62.3.3 정적 분석([research/job_target](../research/job_target/README.md) 9절, S41)이고 `job_probe.py`의 `delivery_state`와 같은 오프셋입니다. 게임에서는 아직 읽지 않았습니다(△). 무리마다 `read`가 있어서, 그 객체가 없거나(economy·player·트럭·일·트레일러 없음) 검사에 걸리면 false이고 값은 null입니다.
+
+| 칸 | 자리 | 뜻(정적 분석) |
+|---|---|---|
+| `hud.activation` | `[base_ctrl+0x2B30]` 로컬 게임 모드(vtable 0x2317BE0일 때만 읽음) +0x14 | Enter가 지금 시작할 것: 0xE 배달(선택 화면), 0xD 도우미 자동 주차 제안, 0x14 하차·0x13 상차(자기 트레일러), 0x17 자동 상차 제안 |
+| `hud.job_state` | 모드 +0x198 | 0–8(9.2 표). 자기 트레일러 경로에서만 씀 |
+| `hud.parked_spot` | 모드 +0x1A0 (s64) | 판정이 받아들인 자리(0부터), −1 없음. 자기 트레일러 경로 |
+| `marker.rgba`, `marker.color` | player +0xC4 (float 4개) | 판정(1.2 m·10°)이 맞으면 녹색 (0,1,0,1), 아니면 흰색 (1,1,1,1) |
+| `coupling.state`, `coupling.legs_fraction` | 트럭 vehicle +0x14B8, +0x4C4 | 0 없음, 1 분리 중(지지대 내림 3초), 2 분리 요청, 3 연결·지지대 내림, 4 연결 중(지지대 올림 3초), 5 연결됨. 지지대 위치 0–1 |
+| `coupling.attach_disabled`, `detach_disabled` | 플레이어 actor +0x52, +0x53 | 연결·분리 금지 |
+| `trailer.attached` | 일 트레일러 +0xFB0 ≠ 0 | 트럭에 붙어 있음(선택 화면 autopark 버튼 조건) |
+| `auto_load_used`, `auto_park_used`, `auto_park_not_placed`, `delivered_spot` | 일 +0x130, +0x131, +0x132, +0x134 | 자동 상차, 자동 주차(건너뛰기·도우미), 자동 주차가 옮기지 못하고 배달함(뜻 △), 배달된 자리(1부터, 0 아직) |
+
+오프셋과 근거는 `schema/1.62.3.3/fields.json`의 `job_target.runtime`에 있습니다. 이 칸이 없는 스키마(다른 게임 판을 새로 분석할 때)에서는 0.70.0 값만 읽고 `error`에 이유를 적습니다. 실행 파일 SHA 게이트는 그대로입니다.
+
+**주기.** 100 ms마다 읽습니다(`read_period_ms`). 자세·판정점·지지대 위치·게임 시각을 뺀 부분(`job_target.hpp`의 `state_part`: 선택, HUD, 표시 색, 연결 상태, 일의 플래그, 일과 트레일러의 유무 등)이 바뀌면 그 읽기를 곧바로 상태에 넣고, 그 밖에는 500 ms마다(`publish_period_ms`) 넣습니다. 그래서 선택·연결·분리·배달은 약 0.1 s(+ 한 프레임과 릴레이) 안에 `/ets2/game/job_target`에 나오고, 트레일러가 움직일 때의 발행 빈도는 0.70.0과 같은 초당 2번입니다. 읽기 한 번은 보호된 복사 100번 아래입니다(fixture 장면에서 많아야 79번, 상태 JSON은 많아야 1,572바이트. `ot.cmd sdk_timing`의 `job_target`, `job_target_reads_last`, `job_target_published`).
+
+**SDK 채널.** 1.62에 없는 `truck.adblue.consumption.average`를 `sdk_fields`에서 뺐습니다. game.log의 등록 오류 한 줄이 사라지고, `VehicleStatus.adblue_consumption_average_lpkm`은 NaN입니다(전에도 값이 없었음).
+
+**확인 명령.** `ot.cmd job_target`은 전처럼 전체 응답을 내고, `read_period_ms`·`publish_period_ms`·`runtime_usable`·`runtime_error`가 붙었습니다. `ot.cmd job_target --watch 0`(초, 0은 Ctrl+C까지)은 파이프에서 5 Hz로 읽어 상태가 바뀔 때만 한 줄을 냅니다: 선택, HUD 활성·상태, 표시 색, 연결 상태와 지지대, 트레일러 연결, 판정점에서 고른 자리까지의 거리·각도, 일의 플래그. `--out <파일>`은 바뀐 읽기 전체를 JSONL로 남깁니다.
+
+**게임 없는 시험.** `job_target_fixture.py`(fixture 판 2)의 일곱 장면에 실행 중 값의 메모리를 더했고, `ot_job_target_test`가 같은 메모리를 `delivery_state`가 읽은 값과 맞춰 봅니다. 장면마다 값을 바꿔 두었을 뿐 그 장면에서 게임이 그 값을 낸다는 뜻은 아닙니다. 다른 모드 객체(vtable)·모드 없음·runtime 칸 없는 스키마·유한하지 않은 값, 그리고 곧바로 내는 변화와 500 ms를 기다리는 변화(`state_part`)도 봅니다. relay `messages_test`는 core의 JSON을 `JobTarget`으로 옮긴 값과 0.70.0 JSON(새 칸 없음)의 모름 값을 봅니다.
+
+**호환.** 예전 릴레이 + core 0.71.0: 새 칸을 무시합니다(ABI 그대로). 새 릴레이 + core 0.70.0: 새 칸이 모두 `*_read` false, `VALUE_UNKNOWN`·NaN·−1입니다. `ets2_msgs` 0.10.0은 `JobTarget` 끝에 칸을 더하고 `Trajectory.SOURCE_YARD_EXIT=5`를 더했으므로 릴레이와 스택(`ros2/install`)을 함께 다시 빌드합니다.
+
+**설치(게임을 켠 채).** 위 "상태·패닉·DLL 교체"의 `loader unload` → `dist/ot_core.dll` 교체 → `loader load`. 스키마는 DLL 안에 들어 있습니다.

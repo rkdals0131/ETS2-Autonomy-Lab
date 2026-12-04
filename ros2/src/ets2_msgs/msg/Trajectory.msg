@@ -11,6 +11,7 @@ uint8 SOURCE_YARD_PARK=1    # backing the trailer into a drop-off spot
 uint8 SOURCE_YARD_COUPLE=2  # reversing the tractor alone under a trailer
 uint8 SOURCE_LEARNED=3      # the learned planner
 uint8 SOURCE_RULE=4         # the rule stack, for recording
+uint8 SOURCE_YARD_EXIT=5    # driving the coupled rig out of a yard onto a lane (ets2_msgs 0.10.0)
 uint8 source
 uint64 plan_id            # grows with each new plan; a plan sent again keeps its number
 TrajectoryPoint[] points  # empty: cancels this source's trajectory

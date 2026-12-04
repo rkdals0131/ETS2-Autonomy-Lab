@@ -74,13 +74,15 @@ private:
     json job_=nullptr,configuration_=nullptr; // the content last published
 };
 // /ets2/game/job_target (JobTarget): the state's job_target (core 0.70.0 at Tier 1: the current job's
-// parking spots and the job trailer read from the game's memory), latched, published when its content
+// parking spots and the job trailer read from the game's memory; core 0.71.0: also the HUD activation
+// and state, the marker colour, the coupling state and the job's flags), latched, published when its content
 // changes (the reading's frame, time and read count aside). A state without one (a core before 0.70.0,
 // Tier 0) publishes one message with available false that says so. One state worker calls append.
 class JobTargetPublisher {
 public:
     void append(Packet& packet,const json& state);
-    // published, and available, error and selected target of the content last published.
+    // published, and available, error, selected target, HUD activation, coupling state and marker
+    // colour of the content last published.
     json status() const;
 private:
     json content_=nullptr; // the content last published

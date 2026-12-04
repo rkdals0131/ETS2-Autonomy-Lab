@@ -53,7 +53,7 @@ bool air_pressure_emergency
 float64 fuel_range_km
 bool fuel_warning                   # 0.68.0
 bool adblue_warning                 # 0.68.0
-float64 adblue_consumption_average_lpkm   # 0.68.0
+float64 adblue_consumption_average_lpkm   # 0.68.0; NaN: the 1.62 SDK has no such channel (core 0.71.0 no longer registers it)
 
 # Navigation as the route advisor shows it (SDK truck.navigation.*); the speed limit is
 # PowertrainState.speed_limit_mps.

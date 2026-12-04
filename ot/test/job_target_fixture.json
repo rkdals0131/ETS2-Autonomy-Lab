@@ -1,10 +1,11 @@
 {
  "format": "ot-job-target-fixture",
- "version": 1,
+ "version": 2,
  "image": {
   "base": "0x140000000",
   "size": "0x4000000",
-  "economy_rva": "0x30aa900"
+  "economy_rva": "0x30aa900",
+  "game_mode_vtable_rva": "0x2317be0"
  },
  "scenarios": [
   {
@@ -176,6 +177,10 @@
       [
        152,
        "01"
+      ],
+      [
+       198,
+       "803f0000803f0000803f0000803f"
       ]
      ]
     },
@@ -184,8 +189,12 @@
      "size": 12800,
      "data": [
       [
-       12721,
+       11057,
        "900020"
+      ],
+      [
+       12721,
+       "b00020"
       ]
      ]
     },
@@ -194,13 +203,27 @@
      "size": 512,
      "data": [
       [
-       25,
-       "b00020"
+       0,
+       "e07b314201"
+      ],
+      [
+       416,
+       "ffffffffffffffff"
       ]
      ]
     },
     {
      "address": "0x2000b000",
+     "size": 512,
+     "data": [
+      [
+       25,
+       "d00020"
+      ]
+     ]
+    },
+    {
+     "address": "0x2000d000",
      "size": 5632,
      "data": []
     },
@@ -398,14 +421,34 @@
      "error": "unmapped 0x28+8"
     },
     "truck": {
-     "vehicle": "0x2000b000",
+     "vehicle": "0x2000d000",
      "pose": {
       "available": false,
       "reason": "unmapped 0xf8+8"
      },
      "coupled_trailer": "0x0"
     },
-    "trailer": null
+    "trailer": null,
+    "delivery_state": {
+     "hud_activation": 0,
+     "hud_job_state": 0,
+     "hud_job_state_name": "none",
+     "hud_parked_spot": -1,
+     "parking_marker_rgba": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+     ],
+     "coupling_state": 0,
+     "coupling_state_name": "none",
+     "legs_fraction": 0.0,
+     "truck_speed_kmh": 0.0,
+     "engine_state": 0,
+     "parking_brake": 0,
+     "connect_disabled": 0,
+     "disconnect_disabled": 0
+    }
    }
   },
   {
@@ -444,6 +487,10 @@
       [
        152,
        "01"
+      ],
+      [
+       198,
+       "803f0000803f0000803f0000803f"
       ]
      ]
     },
@@ -562,8 +609,12 @@
      "size": 12800,
      "data": [
       [
-       12721,
+       11057,
        "700120"
+      ],
+      [
+       12721,
+       "900120"
       ]
      ]
     },
@@ -572,22 +623,36 @@
      "size": 512,
      "data": [
       [
-       25,
-       "900120"
+       0,
+       "e07b314201"
       ],
       [
-       201,
-       "c00120"
+       416,
+       "ffffffffffffffff"
       ]
      ]
     },
     {
      "address": "0x20019000",
+     "size": 512,
+     "data": [
+      [
+       25,
+       "b00120"
+      ],
+      [
+       201,
+       "e00120"
+      ]
+     ]
+    },
+    {
+     "address": "0x2001b000",
      "size": 5632,
      "data": []
     },
     {
-     "address": "0x2001c000",
+     "address": "0x2001e000",
      "size": 4352,
      "data": [
       [
@@ -596,7 +661,7 @@
       ],
       [
        44,
-       "9a99e14000f00120"
+       "9a99e14000100220"
       ],
       [
        1128,
@@ -605,21 +670,21 @@
      ]
     },
     {
-     "address": "0x2001f000",
+     "address": "0x20021000",
      "size": 256,
      "data": [
       [
        89,
-       "300220"
+       "500220"
       ],
       [
        249,
-       "100220"
+       "300220"
       ]
      ]
     },
     {
-     "address": "0x20021000",
+     "address": "0x20023000",
      "size": 512,
      "data": [
       [
@@ -641,7 +706,7 @@
      ]
     },
     {
-     "address": "0x20023000",
+     "address": "0x20025000",
      "size": 288,
      "data": [
       [
@@ -1032,7 +1097,7 @@
      "error": "unmapped 0x28+8"
     },
     "truck": {
-     "vehicle": "0x20019000",
+     "vehicle": "0x2001b000",
      "pose": {
       "available": false,
       "reason": "unmapped 0xf8+8"
@@ -1040,7 +1105,7 @@
      "coupled_trailer": "0x0"
     },
     "trailer": {
-     "address": "0x2001c000",
+     "address": "0x2001e000",
      "class": "game_trailer_actor",
      "descriptor_rva": "0x3040",
      "alive": true,
@@ -1087,6 +1152,30 @@
        "within_game_thresholds": false
       }
      }
+    },
+    "delivery_state": {
+     "hud_activation": 0,
+     "hud_job_state": 0,
+     "hud_job_state_name": "none",
+     "hud_parked_spot": -1,
+     "parking_marker_rgba": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+     ],
+     "coupling_state": 0,
+     "coupling_state_name": "none",
+     "legs_fraction": 0.0,
+     "truck_speed_kmh": 0.0,
+     "engine_state": 0,
+     "parking_brake": 0,
+     "connect_disabled": 0,
+     "disconnect_disabled": 0,
+     "trailer_attached_truck": "0x0",
+     "job_auto_park_used": 0,
+     "job_autopark_not_placed": 0,
+     "job_delivered_spot": 0
     }
    }
   },
@@ -1126,6 +1215,10 @@
       [
        152,
        "01"
+      ],
+      [
+       198,
+       "803f0000803f0000803f0000803f"
       ]
      ]
     },
@@ -1244,8 +1337,12 @@
      "size": 12800,
      "data": [
       [
-       12721,
+       11057,
        "700120"
+      ],
+      [
+       12721,
+       "900120"
       ]
      ]
     },
@@ -1254,27 +1351,53 @@
      "size": 512,
      "data": [
       [
-       25,
-       "900120"
+       0,
+       "e07b314201"
       ],
       [
-       201,
-       "c00120"
+       20,
+       "0e"
+      ],
+      [
+       416,
+       "ffffffffffffffff"
       ]
      ]
     },
     {
      "address": "0x20019000",
-     "size": 5632,
+     "size": 512,
      "data": [
       [
-       5505,
-       "c00120"
+       25,
+       "b00120"
+      ],
+      [
+       201,
+       "e00120"
       ]
      ]
     },
     {
-     "address": "0x2001c000",
+     "address": "0x2001b000",
+     "size": 5632,
+     "data": [
+      [
+       1222,
+       "803f"
+      ],
+      [
+       5304,
+       "05"
+      ],
+      [
+       5505,
+       "e00120"
+      ]
+     ]
+    },
+    {
+     "address": "0x2001e000",
      "size": 4352,
      "data": [
       [
@@ -1283,30 +1406,34 @@
       ],
       [
        44,
-       "9a99e14000f00120"
+       "9a99e14000100220"
       ],
       [
        1128,
        "cdcccc3d3333b33e"
-      ]
-     ]
-    },
-    {
-     "address": "0x2001f000",
-     "size": 256,
-     "data": [
-      [
-       89,
-       "300220"
       ],
       [
-       249,
-       "100220"
+       4017,
+       "b00120"
       ]
      ]
     },
     {
      "address": "0x20021000",
+     "size": 256,
+     "data": [
+      [
+       89,
+       "500220"
+      ],
+      [
+       249,
+       "300220"
+      ]
+     ]
+    },
+    {
+     "address": "0x20023000",
      "size": 512,
      "data": [
       [
@@ -1315,7 +1442,7 @@
       ],
       [
        113,
-       "500220"
+       "700220"
       ],
       [
        320,
@@ -1328,7 +1455,7 @@
      ]
     },
     {
-     "address": "0x20023000",
+     "address": "0x20025000",
      "size": 288,
      "data": [
       [
@@ -1338,7 +1465,7 @@
      ]
     },
     {
-     "address": "0x20025000",
+     "address": "0x20027000",
      "size": 256,
      "data": [
       [
@@ -1729,15 +1856,15 @@
      "error": "unmapped 0x28+8"
     },
     "truck": {
-     "vehicle": "0x20019000",
+     "vehicle": "0x2001b000",
      "pose": {
       "available": false,
       "reason": "unmapped 0xf8+8"
      },
-     "coupled_trailer": "0x2001c000"
+     "coupled_trailer": "0x2001e000"
     },
     "trailer": {
-     "address": "0x2001c000",
+     "address": "0x2001e000",
      "class": "game_trailer_actor",
      "descriptor_rva": "0x3040",
      "alive": true,
@@ -1784,6 +1911,30 @@
        "within_game_thresholds": false
       }
      }
+    },
+    "delivery_state": {
+     "hud_activation": 14,
+     "hud_job_state": 0,
+     "hud_job_state_name": "none",
+     "hud_parked_spot": -1,
+     "parking_marker_rgba": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+     ],
+     "coupling_state": 5,
+     "coupling_state_name": "coupled",
+     "legs_fraction": 1.0,
+     "truck_speed_kmh": 0.0,
+     "engine_state": 0,
+     "parking_brake": 0,
+     "connect_disabled": 0,
+     "disconnect_disabled": 0,
+     "trailer_attached_truck": "0x2001b000",
+     "job_auto_park_used": 0,
+     "job_autopark_not_placed": 0,
+     "job_delivered_spot": 0
     }
    }
   },
@@ -1823,6 +1974,10 @@
       [
        152,
        "01"
+      ],
+      [
+       202,
+       "803f000000000000803f"
       ]
      ]
     },
@@ -1945,8 +2100,12 @@
      "size": 12800,
      "data": [
       [
-       12721,
+       11057,
        "700120"
+      ],
+      [
+       12721,
+       "900120"
       ]
      ]
     },
@@ -1955,27 +2114,49 @@
      "size": 512,
      "data": [
       [
-       25,
-       "900120"
+       0,
+       "e07b314201"
       ],
       [
-       201,
-       "c00120"
+       416,
+       "ffffffffffffffff"
       ]
      ]
     },
     {
      "address": "0x20019000",
-     "size": 5632,
+     "size": 512,
      "data": [
       [
-       5505,
-       "c00120"
+       25,
+       "b00120"
+      ],
+      [
+       201,
+       "e00120"
       ]
      ]
     },
     {
-     "address": "0x2001c000",
+     "address": "0x2001b000",
+     "size": 5632,
+     "data": [
+      [
+       1222,
+       "803f"
+      ],
+      [
+       5304,
+       "05"
+      ],
+      [
+       5505,
+       "e00120"
+      ]
+     ]
+    },
+    {
+     "address": "0x2001e000",
      "size": 4352,
      "data": [
       [
@@ -1984,30 +2165,34 @@
       ],
       [
        44,
-       "9a99e14000f00120"
+       "9a99e14000100220"
       ],
       [
        1128,
        "cdcccc3d3333b33e"
-      ]
-     ]
-    },
-    {
-     "address": "0x2001f000",
-     "size": 256,
-     "data": [
-      [
-       89,
-       "300220"
       ],
       [
-       249,
-       "100220"
+       4017,
+       "b00120"
       ]
      ]
     },
     {
      "address": "0x20021000",
+     "size": 256,
+     "data": [
+      [
+       89,
+       "500220"
+      ],
+      [
+       249,
+       "300220"
+      ]
+     ]
+    },
+    {
+     "address": "0x20023000",
      "size": 512,
      "data": [
       [
@@ -2016,7 +2201,7 @@
       ],
       [
        113,
-       "500220"
+       "700220"
       ],
       [
        320,
@@ -2029,7 +2214,7 @@
      ]
     },
     {
-     "address": "0x20023000",
+     "address": "0x20025000",
      "size": 288,
      "data": [
       [
@@ -2039,7 +2224,7 @@
      ]
     },
     {
-     "address": "0x20025000",
+     "address": "0x20027000",
      "size": 256,
      "data": [
       [
@@ -2430,15 +2615,15 @@
      "error": "unmapped 0x28+8"
     },
     "truck": {
-     "vehicle": "0x20019000",
+     "vehicle": "0x2001b000",
      "pose": {
       "available": false,
       "reason": "unmapped 0xf8+8"
      },
-     "coupled_trailer": "0x2001c000"
+     "coupled_trailer": "0x2001e000"
     },
     "trailer": {
-     "address": "0x2001c000",
+     "address": "0x2001e000",
      "class": "game_trailer_actor",
      "descriptor_rva": "0x3040",
      "alive": true,
@@ -2485,6 +2670,30 @@
        "within_game_thresholds": false
       }
      }
+    },
+    "delivery_state": {
+     "hud_activation": 0,
+     "hud_job_state": 0,
+     "hud_job_state_name": "none",
+     "hud_parked_spot": -1,
+     "parking_marker_rgba": [
+      0.0,
+      1.0,
+      0.0,
+      1.0
+     ],
+     "coupling_state": 5,
+     "coupling_state_name": "coupled",
+     "legs_fraction": 1.0,
+     "truck_speed_kmh": 0.0,
+     "engine_state": 0,
+     "parking_brake": 0,
+     "connect_disabled": 0,
+     "disconnect_disabled": 0,
+     "trailer_attached_truck": "0x2001b000",
+     "job_auto_park_used": 0,
+     "job_autopark_not_placed": 0,
+     "job_delivered_spot": 0
     }
    }
   },
@@ -2524,6 +2733,10 @@
       [
        152,
        "01"
+      ],
+      [
+       198,
+       "803f0000803f0000803f0000803f"
       ]
      ]
     },
@@ -2556,8 +2769,8 @@
        "010000000100000000804343000040410020e143eeff0500f586b93e000000001d9a6ebf00000000d82d4a005c314a00000050400000c03f"
       ],
       [
-       316,
-       "01"
+       304,
+       "01000000020000000000000001"
       ]
      ]
     },
@@ -2642,8 +2855,12 @@
      "size": 12800,
      "data": [
       [
-       12721,
+       11057,
        "700120"
+      ],
+      [
+       12721,
+       "900120"
       ]
      ]
     },
@@ -2652,27 +2869,57 @@
      "size": 512,
      "data": [
       [
-       25,
-       "900120"
+       0,
+       "e07b314201"
       ],
       [
-       201,
-       "500220"
+       20,
+       "0d"
+      ],
+      [
+       408,
+       "0100000000000000ffffffffffffffff"
       ]
      ]
     },
     {
      "address": "0x20019000",
-     "size": 5632,
+     "size": 512,
      "data": [
       [
-       5505,
-       "500220"
+       25,
+       "b00120"
+      ],
+      [
+       82,
+       "01"
+      ],
+      [
+       201,
+       "700220"
       ]
      ]
     },
     {
-     "address": "0x2001c000",
+     "address": "0x2001b000",
+     "size": 5632,
+     "data": [
+      [
+       1222,
+       "c03e"
+      ],
+      [
+       5304,
+       "04"
+      ],
+      [
+       5505,
+       "700220"
+      ]
+     ]
+    },
+    {
+     "address": "0x2001e000",
      "size": 4352,
      "data": [
       [
@@ -2681,7 +2928,7 @@
       ],
       [
        44,
-       "6666c64000f00120"
+       "6666c64000100220"
       ],
       [
        1128,
@@ -2690,21 +2937,21 @@
      ]
     },
     {
-     "address": "0x2001f000",
+     "address": "0x20021000",
      "size": 256,
      "data": [
       [
        89,
-       "300220"
+       "500220"
       ],
       [
        249,
-       "100220"
+       "300220"
       ]
      ]
     },
     {
-     "address": "0x20021000",
+     "address": "0x20023000",
      "size": 512,
      "data": [
       [
@@ -2726,7 +2973,7 @@
      ]
     },
     {
-     "address": "0x20023000",
+     "address": "0x20025000",
      "size": 288,
      "data": [
       [
@@ -2736,7 +2983,7 @@
      ]
     },
     {
-     "address": "0x20025000",
+     "address": "0x20027000",
      "size": 4352,
      "data": [
       [
@@ -2745,34 +2992,38 @@
       ],
       [
        44,
-       "9a99794000800220"
+       "9a99794000a00220"
       ],
       [
        1128,
        "cdcc4c3dcdcc4c3e"
       ],
       [
-       4185,
-       "c00120"
-      ]
-     ]
-    },
-    {
-     "address": "0x20028000",
-     "size": 256,
-     "data": [
-      [
-       89,
-       "c00220"
+       4017,
+       "b00120"
       ],
       [
-       249,
-       "a00220"
+       4185,
+       "e00120"
       ]
      ]
     },
     {
      "address": "0x2002a000",
+     "size": 256,
+     "data": [
+      [
+       89,
+       "e00220"
+      ],
+      [
+       249,
+       "c00220"
+      ]
+     ]
+    },
+    {
+     "address": "0x2002c000",
      "size": 512,
      "data": [
       [
@@ -2794,7 +3045,7 @@
      ]
     },
     {
-     "address": "0x2002c000",
+     "address": "0x2002e000",
      "size": 288,
      "data": [
       [
@@ -3174,7 +3425,7 @@
      "fuel_consumed": 1.5,
      "total_fines": 0,
      "is_trailer_loaded": 1,
-     "autoload_used": 0,
+     "autoload_used": 1,
      "online_job_id": 0,
      "selected_target_name": "medium",
      "choice_flag_0xE8": 1,
@@ -3185,20 +3436,20 @@
      "error": "unmapped 0x28+8"
     },
     "truck": {
-     "vehicle": "0x20019000",
+     "vehicle": "0x2001b000",
      "pose": {
       "available": false,
       "reason": "unmapped 0xf8+8"
      },
-     "coupled_trailer": "0x20025000"
+     "coupled_trailer": "0x20027000"
     },
     "trailer": {
-     "address": "0x20025000",
+     "address": "0x20027000",
      "class": "game_trailer_actor",
      "descriptor_rva": "0x3040",
      "alive": true,
      "is_coupled_trailer": true,
-     "slave_trailer": "0x2001c000",
+     "slave_trailer": "0x2001e000",
      "pose": {
       "available": true,
       "world_xyz": [
@@ -3224,7 +3475,7 @@
      },
      "parking_reference_local_z": 3.9000000953674316,
      "last_trailer": {
-      "address": "0x2001c000",
+      "address": "0x2001e000",
       "pose": {
        "available": true,
        "world_xyz": [
@@ -3267,6 +3518,30 @@
        "within_game_thresholds": true
       }
      }
+    },
+    "delivery_state": {
+     "hud_activation": 13,
+     "hud_job_state": 1,
+     "hud_job_state_name": "autopark offer (adviser)",
+     "hud_parked_spot": -1,
+     "parking_marker_rgba": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+     ],
+     "coupling_state": 4,
+     "coupling_state_name": "coupling (legs going up, 3 s)",
+     "legs_fraction": 0.375,
+     "truck_speed_kmh": 0.0,
+     "engine_state": 0,
+     "parking_brake": 0,
+     "connect_disabled": 1,
+     "disconnect_disabled": 0,
+     "trailer_attached_truck": "0x2001b000",
+     "job_auto_park_used": 0,
+     "job_autopark_not_placed": 0,
+     "job_delivered_spot": 2
     }
    }
   },
@@ -3306,6 +3581,10 @@
       [
        152,
        "01"
+      ],
+      [
+       199,
+       "3f0000803e000000000000803f"
       ]
      ]
     },
@@ -3336,6 +3615,10 @@
       [
        232,
        "01000000ffffffff00804343000040410020e143eeff0500f586b93e000000001d9a6ebf00000000d82d4a005c314a00000050400000c03f"
+      ],
+      [
+       305,
+       "0101"
       ],
       [
        316,
@@ -3424,8 +3707,12 @@
      "size": 12800,
      "data": [
       [
-       12721,
+       11057,
        "700120"
+      ],
+      [
+       12721,
+       "900120"
       ]
      ]
     },
@@ -3434,27 +3721,57 @@
      "size": 512,
      "data": [
       [
-       25,
-       "900120"
+       0,
+       "e07b314201"
       ],
       [
-       201,
-       "c00120"
+       20,
+       "14"
+      ],
+      [
+       408,
+       "05"
       ]
      ]
     },
     {
      "address": "0x20019000",
-     "size": 5632,
+     "size": 512,
      "data": [
       [
-       5505,
-       "c00120"
+       25,
+       "b00120"
+      ],
+      [
+       83,
+       "01"
+      ],
+      [
+       201,
+       "e00120"
       ]
      ]
     },
     {
-     "address": "0x2001c000",
+     "address": "0x2001b000",
+     "size": 5632,
+     "data": [
+      [
+       1222,
+       "203f"
+      ],
+      [
+       5304,
+       "01"
+      ],
+      [
+       5505,
+       "e00120"
+      ]
+     ]
+    },
+    {
+     "address": "0x2001e000",
      "size": 4352,
      "data": [
       [
@@ -3463,26 +3780,30 @@
       ],
       [
        44,
-       "9a99e14000f00120"
-      ]
-     ]
-    },
-    {
-     "address": "0x2001f000",
-     "size": 256,
-     "data": [
-      [
-       89,
-       "300220"
+       "9a99e14000100220"
       ],
       [
-       249,
-       "100220"
+       4017,
+       "b00120"
       ]
      ]
     },
     {
      "address": "0x20021000",
+     "size": 256,
+     "data": [
+      [
+       89,
+       "500220"
+      ],
+      [
+       249,
+       "300220"
+      ]
+     ]
+    },
+    {
+     "address": "0x20023000",
      "size": 512,
      "data": [
       [
@@ -3504,7 +3825,7 @@
      ]
     },
     {
-     "address": "0x20023000",
+     "address": "0x20025000",
      "size": 288,
      "data": [
       [
@@ -3895,15 +4216,15 @@
      "error": "unmapped 0x28+8"
     },
     "truck": {
-     "vehicle": "0x20019000",
+     "vehicle": "0x2001b000",
      "pose": {
       "available": false,
       "reason": "unmapped 0xf8+8"
      },
-     "coupled_trailer": "0x2001c000"
+     "coupled_trailer": "0x2001e000"
     },
     "trailer": {
-     "address": "0x2001c000",
+     "address": "0x2001e000",
      "class": "company",
      "descriptor_rva": "0x3030",
      "alive": true,
@@ -3950,6 +4271,30 @@
        "within_game_thresholds": false
       }
      }
+    },
+    "delivery_state": {
+     "hud_activation": 20,
+     "hud_job_state": 5,
+     "hud_job_state_name": "parked: ready",
+     "hud_parked_spot": 0,
+     "parking_marker_rgba": [
+      0.5,
+      0.25,
+      0.0,
+      1.0
+     ],
+     "coupling_state": 1,
+     "coupling_state_name": "decoupling (legs going down, 3 s)",
+     "legs_fraction": 0.625,
+     "truck_speed_kmh": 0.0,
+     "engine_state": 0,
+     "parking_brake": 0,
+     "connect_disabled": 0,
+     "disconnect_disabled": 1,
+     "trailer_attached_truck": "0x2001b000",
+     "job_auto_park_used": 1,
+     "job_autopark_not_placed": 1,
+     "job_delivered_spot": 0
     }
    }
   }
