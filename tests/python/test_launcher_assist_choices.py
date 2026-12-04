@@ -2,7 +2,8 @@
 command lines for each choice (the learned policy only with its model file; the traffic rules switch's
 junction speed cap on both; the wide junction turns trial on drive_speed alone; the engage mode, the
 autopilot's offset and its destination stop), the remembered choices file, and a change applied while
-the assistance runs or not.
+the assistance runs or not. Only the values passed on and what is started are checked, never the Korean
+labels or log sentences (docs/35, where tests are not written).
 
 Run: py -3 -m unittest discover -s tests/python -v
 """
@@ -85,10 +86,9 @@ class PlannerCommandTest(unittest.TestCase):
         self.assertEqual(launcher.param_set_command("/ets2_relay", "camera_enabled", "false"),
                          ["ros2", "param", "set", "--timeout", "10", "/ets2_relay", "camera_enabled", "false"])
         self.assertEqual(launcher.drive_speed_parameter_command("junction_speed_cap", False)[-1], "false")
-        # The trial's label, and the log's phrase only when it is on.
-        self.assertEqual(launcher.JUNCTION_PATHS_NAME, "교차로에서 크게 돌기(시험)")
-        self.assertNotIn("크게 돌기", launcher.describe_assist_choices({"stops": True}))
-        self.assertTrue(launcher.describe_assist_choices({"junction_paths": True}).endswith(", 교차로에서 크게 돌기(시험) 켬"))
+        # The log names the trial only when it is on (whatever its label is).
+        self.assertNotIn(launcher.JUNCTION_PATHS_NAME, launcher.describe_assist_choices({"stops": True}))
+        self.assertIn(launcher.JUNCTION_PATHS_NAME, launcher.describe_assist_choices({"junction_paths": True}))
 
     def test_drive_speed_in_autopilot_mode(self):
         """The default: engage:=autopilot with the offset as two doubles (the one not chosen 0)."""
@@ -104,9 +104,6 @@ class PlannerCommandTest(unittest.TestCase):
                                  "-p", "limit_preview:=true", "-p", "junction_speed_cap:=true"])
         # An unknown mode is the autopilot.
         self.assertIn("engage:=autopilot", launcher.drive_speed_command("lane.json", {"engage": "fly"}))
-        self.assertEqual(launcher.describe_drive_choices({}), "목적지 자율주행(정지에서도 켬), 목표 제한속도 +10%")
-        self.assertEqual(launcher.describe_drive_choices({"offset_unit": "kmh", "offset_value": 7.5}), "목적지 자율주행(정지에서도 켬), 목표 제한속도 +7.5km/h")
-        self.assertEqual(launcher.describe_drive_choices({"engage": "cruise"}), "크루즈 속도로 ACC·LCC(기존)")
 
     def test_offset_values(self):
         self.assertEqual(launcher.clean_offset("percent", 10), ("percent", 10.0))
@@ -131,12 +128,9 @@ class PlannerCommandTest(unittest.TestCase):
             self.assertIs(launcher.route_destination(route), True)
             route.write_text("{half", encoding="utf-8")
             self.assertIsNone(launcher.route_destination(route))
-        self.assertEqual(launcher.assist_status("autopilot", 0, "", True), "자율주행 대기 중 · 게임에서 패드 LB+RT(서 있어도 됨) · 목적지 있음")
-        self.assertEqual(launcher.assist_status("autopilot", 0, "manual", False),
-                         "자율주행 대기 중 · 게임에서 패드 LB+RT(서 있어도 됨) · 목적지 없음(차로만 따라감) · 마지막 해제 manual")
-        self.assertEqual(launcher.assist_status("autopilot", 3, "", None), "자율주행 중 · ACC 켜짐 · LCC 켜짐")
-        self.assertEqual(launcher.assist_status("cruise", 2, "", None), "ACC 켜짐 · LCC 꺼짐")
-        self.assertEqual(launcher.assist_status("cruise", 0, "", None, True), "크루즈 버튼 대기 중 · 게임에서 LB+RT · 해제되면 새 방식으로 다시 띄움")
+        # The status row shows the relay's last release reason only while nothing is armed.
+        self.assertIn("manual", launcher.assist_status("autopilot", 0, "manual", False))
+        self.assertNotIn("manual", launcher.assist_status("autopilot", 3, "manual", None))
 
     def test_policy_only_with_the_model_file(self):
         base = launcher.planner_command("lane.json", {"stops": False, "overtake_auto": False}, "E")
@@ -146,19 +140,16 @@ class PlannerCommandTest(unittest.TestCase):
                 choices = {"stops": False, "overtake_auto": False, "policy": policy}
                 # No file: the planner starts without the policy.
                 self.assertEqual(launcher.planner_command("lane.json", choices, "E", policy_model=model), base)
-                self.assertIn("모델 파일이 없어", launcher.describe_assist_choices(choices, policy_model=model))
             model.write_bytes(b"onnx")
             for policy in ("shadow", "command"):
                 choices = {"stops": True, "overtake_auto": False, "policy": policy}
                 command = launcher.planner_command("lane.json", choices, "E", policy_model=model)
                 self.assertEqual(command[-4:], ["-p", "policy:=" + policy, "-p", "policy_model:=" + str(model)])
                 self.assertIn("signals:=true", command)
-                self.assertEqual(launcher.describe_assist_choices(choices, policy_model=model),
-                                 "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속) 켬, 추월·복귀 자동 끔, 학습 정책 " + launcher.POLICY_NAMES[policy])
             off = {"stops": False, "overtake_auto": False, "policy": "off"}
             self.assertEqual(launcher.planner_command("lane.json", off, "E", policy_model=model), base)
-        # Labels shown; the stored values stay off/shadow/command.
-        self.assertEqual(launcher.POLICY_NAMES, {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "차선 변경에 적용"})
+        # The stored values are off/shadow/command (the labels shown for them may change).
+        self.assertEqual(set(launcher.POLICY_NAMES), {"off", "shadow", "command"})
         # The default model path is the repository's apps/learn/models/policy-lane.onnx.
         self.assertEqual(launcher.POLICY_MODEL, ROOT / "apps" / "learn" / "models" / "policy-lane.onnx")
 
@@ -263,9 +254,6 @@ class ApplyChoicesTest(unittest.TestCase):
             finally:
                 launcher.CHOICES = saved
         self.assertEqual(spawned, [])
-        self.assertEqual(list(c.logs)[0], "판단: 교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속) 켬, 추월·복귀 자동 끔. 주행 보조가 켜질 때 적용합니다.")
-        self.assertTrue(list(c.logs)[1].startswith("판단: 교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속) 끔, 추월·복귀 자동 끔, 학습 정책 차선 변경에 적용"))
-        self.assertTrue(list(c.logs)[2].endswith(", 교차로에서 크게 돌기(시험) 켬. 주행 보조가 켜질 때 적용합니다."))
 
     def test_while_running_only_the_planner_restarts_with_the_policy(self):
         c = launcher.Controller.__new__(launcher.Controller)
@@ -293,8 +281,6 @@ class ApplyChoicesTest(unittest.TestCase):
             self.assertEqual(source, "planner")
             self.assertIn("policy:=shadow", command)
             self.assertIn("policy_model:=" + str(Path(directory) / "policy-lane.onnx"), command)
-        self.assertEqual(list(c.logs), ["판단: 교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속) 끔, 추월·복귀 자동 끔, 학습 정책 기록만(섀도 모드). "
-                                          "판단 노드를 다시 시작했습니다."])
 
     def test_the_stop_switch_while_running_sets_drive_speeds_preview(self):
         spawned = []
@@ -325,15 +311,7 @@ class ApplyChoicesTest(unittest.TestCase):
         self.assertIn("yield_junction_speed_cap:=true", spawned[0][0])
         self.assertEqual(spawned[5][0], launcher.limit_preview_command(False))
         self.assertEqual(spawned[6][0], launcher.drive_speed_parameter_command("junction_speed_cap", False))
-        logs = list(c.logs)
-        self.assertTrue(logs[0].endswith("판단 노드를 다시 시작했습니다. 주행 노드에 제한속도 예고·교차로 감속 켜기를 보냈습니다."))
-        # Each set's outcome in the log.
-        self.assertEqual(logs[1:3], ["param: 주행 노드 limit_preview=true 설정함.", "param: 주행 노드 junction_speed_cap=true 설정함."])
-        self.assertTrue(logs[3].endswith("판단 노드를 다시 시작했습니다."))
-        self.assertTrue(logs[4].endswith("주행 노드에 제한속도 예고·교차로 감속 끄기를 보냈습니다."))
-        self.assertEqual(logs[5:7], ["param: 주행 노드 limit_preview=false 설정함.", "param: 주행 노드 junction_speed_cap=false 설정함."])
-        self.assertTrue(logs[7].endswith("판단 노드를 다시 시작했습니다."))
-        self.assertEqual(c.param_wanted, {})
+        self.assertEqual(c.param_wanted, {})   # every set ended as done
 
     def test_the_wide_turns_switch_while_running_sets_drive_speed_only(self):
         spawned = []
@@ -364,13 +342,6 @@ class ApplyChoicesTest(unittest.TestCase):
         self.assertEqual(spawned[0][0], launcher.drive_speed_parameter_command("junction_paths", True))
         self.assertEqual(spawned[1][0], launcher.drive_speed_parameter_command("junction_paths", False))
         self.assertNotIn("junction_paths:=true", spawned[2][0])
-        logs = [line for line in c.logs if not line.startswith("param: ")]
-        self.assertEqual(logs[0], "판단: 교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속) 켬, 추월·복귀 자동 끔, "
-                                  "교차로에서 크게 돌기(시험) 켬. 주행 노드에 교차로에서 크게 돌기(시험) 켜기를 보냈습니다.")
-        self.assertTrue(logs[1].endswith("주행 노드에 교차로에서 크게 돌기(시험) 끄기를 보냈습니다."))
-        self.assertTrue(logs[2].endswith("판단 노드를 다시 시작했습니다. 주행 노드에 교차로에서 크게 돌기(시험) 켜기를 보냈습니다."))
-        self.assertEqual(logs[3], "판단: 교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속) 켬, 추월·복귀 자동 켬. "
-                                  "주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다.")
 
 
 # The engage mode and the autopilot's offset (P1-15): remembered; while the assistance runs a new offset is
@@ -400,8 +371,6 @@ class DriveChoicesTest(unittest.TestCase):
         c._apply_drive_choices("autopilot", "kmh", 99)
         self.assertEqual(launcher.load_assist_choices(), full(offset_unit="kmh", offset_value=30.0))
         self.assertEqual(spawned, [])
-        self.assertEqual(list(c.logs), ["주행 방식: 크루즈 속도로 ACC·LCC(기존). 주행 보조가 켜질 때 적용합니다.",
-                                        "주행 방식: 목적지 자율주행(정지에서도 켬), 목표 제한속도 +30km/h. 주행 보조가 켜질 때 적용합니다."])
 
     def test_a_new_offset_is_set_on_drive_speed(self):
         spawned = []
@@ -411,9 +380,8 @@ class DriveChoicesTest(unittest.TestCase):
         self.assertEqual([command for command, _ in spawned],
                          [launcher.param_set_command("/ets2_drive_speed", "speed_offset_percent", "0.0"),
                           launcher.param_set_command("/ets2_drive_speed", "speed_offset_kmh", "5.0")])
-        self.assertTrue(list(c.logs)[-1].endswith("주행 노드에 목표 속도를 보냈습니다."))
         finish_parameter_sets(c, ["Set parameter successful"])
-        self.assertIn("param: 주행 노드 speed_offset_kmh=5.0 설정함.", list(c.logs))
+        self.assertEqual(c.param_wanted, {})
         # The same values again (the spin box left without a change): nothing sent.
         spawned.clear()
         c._apply_drive_choices("autopilot", "kmh", 5.0)
@@ -433,7 +401,6 @@ class DriveChoicesTest(unittest.TestCase):
         self.assertEqual([source for _, source in spawned], ["planner"])
         self.assertNotIn("destination_stop:=true", spawned[0][0])
         self.assertTrue(c.drive_restart)
-        self.assertTrue(list(c.logs)[-1].endswith("주행 보조가 켜져 있어 해제되면 주행 노드를 새 방식으로 다시 띄웁니다."))
         c._restart_drive_if_released()
         self.assertEqual(len(spawned), 1)
         self.relay(c, 0)                      # released
@@ -448,7 +415,6 @@ class DriveChoicesTest(unittest.TestCase):
         self.assertIn("destination_stop:=true", spawned[2][0])
         self.assertIn("engage:=autopilot", spawned[3][0])
         self.assertIn("speed_offset_percent:=10.0", spawned[3][0])
-        self.assertTrue(list(c.logs)[-1].endswith("주행 노드와 판단 노드를 새 방식으로 다시 띄웠습니다."))
         # No fresh relay report: counted as armed (wait).
         c.last_relay = time.monotonic() - 10
         c._apply_drive_choices("cruise", "percent", 10)
@@ -465,8 +431,10 @@ class ParameterSetTest(unittest.TestCase):
         self.assertEqual(launcher.param_set_result(["Setting parameter failed: read only"]), "Setting parameter failed: read only")
         self.assertEqual(launcher.param_set_result(["Traceback (most recent call last):", "RuntimeError: Wait for service timed out"]),
                          "RuntimeError: Wait for service timed out")
-        self.assertEqual(launcher.param_set_result(["2026 [RTPS_TRANSPORT_SHM Error] Failed init_port"]), "응답 없음")
-        self.assertEqual(launcher.param_set_result([]), "응답 없음")
+        # Fast DDS's shared memory notices alone are no answer, the same as no output at all.
+        silent = launcher.param_set_result([])
+        self.assertNotEqual(silent, "ok")
+        self.assertEqual(launcher.param_set_result(["2026 [RTPS_TRANSPORT_SHM Error] Failed init_port"]), silent)
 
     def test_a_failed_set_is_sent_again_until_it_takes(self):
         spawned = []
@@ -474,19 +442,17 @@ class ParameterSetTest(unittest.TestCase):
         c._want_parameter("/ets2_drive_speed", "junction_speed_cap", True)
         self.assertEqual(spawned, [(launcher.drive_speed_parameter_command("junction_speed_cap", True), "param")])
         finish_parameter_sets(c, ["Node not found"], now=100.0)
-        self.assertEqual(list(c.logs)[-1], "param: 주행 노드 junction_speed_cap=true 설정 실패(Node not found). 2초 뒤 다시 보냅니다(1/3).")
         c._send_parameters(101.9)
         self.assertEqual(len(spawned), 1)                                      # not yet
         c._send_parameters(102.0)
         self.assertEqual(len(spawned), 2)
         self.assertEqual(spawned[1][0], spawned[0][0])
         finish_parameter_sets(c, ["Set parameter successful"], now=103.0)
-        self.assertEqual(list(c.logs)[-1], "param: 주행 노드 junction_speed_cap=true 설정함(2번째 시도).")
         self.assertEqual(c.param_wanted, {})
         c._send_parameters(200.0)
         self.assertEqual(len(spawned), 2)
 
-    def test_three_tries_then_it_says_so(self):
+    def test_three_tries_then_it_gives_up(self):
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c._want_parameter("/ets2_drive_speed", "limit_preview", False)
@@ -494,8 +460,6 @@ class ParameterSetTest(unittest.TestCase):
             finish_parameter_sets(c, ["Node not found"], now=10.0 * k)
             c._send_parameters(10.0 * k + 2)
         self.assertEqual(len(spawned), 3)
-        self.assertEqual(list(c.logs)[-1], "param: 주행 노드 limit_preview=false 설정 실패(Node not found). 3번 보냈습니다. "
-                                           "스위치를 다시 눌러 주세요(param.log, drive.log).")
         self.assertEqual(c.param_wanted, {})
 
     def test_a_newer_value_waits_for_the_set_in_flight(self):
@@ -505,10 +469,10 @@ class ParameterSetTest(unittest.TestCase):
         c._want_parameter("/ets2_drive_speed", "junction_paths", False)        # the switch pressed again at once
         self.assertEqual(len(spawned), 1)                                      # never two sets of one parameter at once
         finish_parameter_sets(c, ["Set parameter successful"], now=5.0)
-        self.assertEqual(list(c.logs)[-1], "param: 주행 노드 junction_paths=true 설정함, 새 값 false을 보냅니다.")
         self.assertEqual(spawned[1][0], launcher.drive_speed_parameter_command("junction_paths", False))
         finish_parameter_sets(c, ["Set parameter successful"], now=6.0)
-        self.assertEqual(list(c.logs)[-1], "param: 주행 노드 junction_paths=false 설정함.")
+        self.assertEqual(len(spawned), 2)
+        self.assertEqual(c.param_wanted, {})
 
     def test_dropped_when_drive_speed_is_gone(self):
         spawned = []
@@ -518,7 +482,6 @@ class ParameterSetTest(unittest.TestCase):
         c.drive = FakeProcess(running=False)
         c._send_parameters(5.0)
         self.assertEqual(len(spawned), 1)
-        self.assertEqual(list(c.logs)[-1], "param: 주행 노드가 없어 limit_preview=true 설정을 그만둡니다.")
         self.assertEqual(c.param_wanted, {})
 
     def test_the_output_lines_reach_the_set_through_observe(self):
@@ -535,7 +498,9 @@ class ParameterSetTest(unittest.TestCase):
         c.relay_restart = False
         c.state = {"relay": {}}
         c._observe()
-        self.assertEqual(list(c.logs)[-1], "param: 주행 노드 limit_preview=true 설정함.")
+        # "Set parameter successful" reached the set: it ended as done (no output would have kept it for a retry).
+        self.assertEqual(c.param_wanted, {})
+        self.assertEqual(c.param_pids, {})
 
 
 # The relay's first 1 Hz lines show its defaults (sensors on) before it reads its command line's

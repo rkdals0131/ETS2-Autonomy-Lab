@@ -1,6 +1,7 @@
 """The drive audit's pure parts (apps/audit) without a bag, mcap, matplotlib, ROS or the game: log
 parsers, the provider walk attribution, geometry, signal runs, detectors on synthetic signals, the
-disengagement reason rules, the ranking and the CSV.
+disengagement reason rules, the ranking and the CSV. The report's Korean sentences are not compared:
+only the kinds, severities, confidence values and the numbers and names the evidence carries (docs/35).
 
 Run: py -3 -m unittest tests.python.test_audit_lib -v   (or pixi run test-python)
 """
@@ -87,7 +88,7 @@ class TimeAndLogs(unittest.TestCase):
         self.assertEqual([(s["kind"], s["name"], s["prefab"], s["node"]) for s in f["sites"]],
                          [("ferry", "porto_vec", "30626420c1830001", "2f99e8186307ef87"),
                           ("company", "eolo_lines marseille", "2fee5d0c44c30001", "2f9ae59453430000")])
-        self.assertEqual(al.site_text(f["sites"][1]), "회사 eolo_lines marseille")
+        self.assertIn("eolo_lines marseille", al.site_text(f["sites"][1]))
         self.assertIs(al.site_at(f["sites"], f["ends"][0]["t"]), f["sites"][0])
         self.assertIsNone(al.site_at(f["sites"], f["ends"][0]["t"] + 1))
         self.assertEqual([r["goal_m"] for r in f["route_ends"]], [2.3, 2.2])
@@ -185,12 +186,13 @@ class Geometry(unittest.TestCase):
         self.assertEqual(g[3], 0.0)                    # inside
 
     def test_truck_boxes(self):
-        boxes = dict(al.truck_boxes(0, 0, 0, 5.3, -2.5, trailer_yaw=0.0))
+        # The trailer's size is an input (the HUD's default trailer is not measured per trailer): the
+        # front trailer_front_m ahead of the kingpin, the kingpin fifth_wheel_m ahead of the pose.
+        boxes = dict(al.truck_boxes(0, 0, 0, 5.3, -2.5, trailer_yaw=0.0, trailer_front_m=1.0, trailer_length=10.0, fifth_wheel_m=0.4))
         self.assertAlmostEqual(boxes["tractor"][:, 0].max(), 5.3)
         self.assertAlmostEqual(boxes["tractor"][:, 0].min(), -2.5)
-        # Trailer: front 1.6 m ahead of the kingpin (0.5 m ahead of the pose), 13.6 m long.
-        self.assertAlmostEqual(boxes["trailer"][:, 0].max(), 2.1)
-        self.assertAlmostEqual(boxes["trailer"][:, 0].min(), 2.1 - 13.6)
+        self.assertAlmostEqual(boxes["trailer"][:, 0].max(), 1.4)
+        self.assertAlmostEqual(boxes["trailer"][:, 0].min(), 1.4 - 10.0)
 
     def test_polyline(self):
         line = al.Polyline([[0, 0], [10, 0], [10, 10]])
@@ -262,8 +264,7 @@ class Detectors(unittest.TestCase):
         n = len(v)
         found = dt.collisions(signals(vehicle=veh, actuation={"t": veh["t"], "brake_applied": np.zeros(n), "throttle_applied": np.zeros(n)}))
         self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["severity"], 1)
-        self.assertIn("충돌", found[0]["title"])
+        self.assertEqual((found[0]["kind"], found[0]["severity"]), ("collision", 1))
         braking = np.zeros(n)
         braking[100:150] = 1.0  # the pedal a little before the drop: the applied brake lags
         found = dt.collisions(signals(vehicle=veh, actuation={"t": veh["t"], "brake_applied": braking, "throttle_applied": np.zeros(n)}))
@@ -301,8 +302,8 @@ class Detectors(unittest.TestCase):
                   "truck_rear_m": np.full(n, -2.5)}
         veh = {"t": t, "speed": np.full(n, 12.0)}
         found = [x for x in dt.stops(signals(stop=stop, assist=assist, vehicle=veh)) if x["kind"] == "late_stop"]
-        self.assertEqual(len(found), 1)  # front bumper 120 - (105 + 6.8) = 8.2 m at 12 m/s
-        self.assertIn("필요 감속", found[0]["evidence"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("8.2 m", found[0]["evidence"])  # front bumper 120 - (105 + 6.8) = 8.2 m at 12 m/s
 
     def test_lane_change_withdrawn_and_cross_check(self):
         sys.path.insert(0, str(ROOT / "apps" / "audit"))
@@ -344,18 +345,16 @@ class SiteEnds(unittest.TestCase):
         site = {"kind": "company", "name": "eolo_lines marseille"}
         sev, title, cause, conf = dt.site_end_verdict("route_end", site, True, 2.3, [(T0, T0 + 20)], (T0 + 25, 13.0))
         self.assertEqual(sev, 5)
-        self.assertIn("경로 끝(route_end)", title)
-        self.assertIn("회사 eolo_lines marseille", title)
-        self.assertTrue(cause.startswith("목적지: 게임 경로의 끝"))
-        for words in ("goal에서 2.3 m", "planner 목적지 정지", "게임 경로가", "13 m 앞"):
-            self.assertIn(words, cause)
-        self.assertNotIn("막다른", cause)
+        self.assertIn("route_end", title)
+        self.assertIn("eolo_lines marseille", title)
+        # The evidence's values: the lane end to the goal, the planner's destination stop, the route gone and where.
+        for value in ("2.3 m", al.clock_text(T0), al.clock_text(T0 + 20), al.clock_text(T0 + 25), "13 m"):
+            self.assertIn(value, cause)
         self.assertEqual(dt.site_end_verdict("ferry", {"kind": "ferry", "name": "porto_vec"}, True)[0], 5)
-        self.assertIn("페리", dt.site_end_verdict("ferry", None, False)[2])
+        self.assertEqual(dt.site_end_verdict("ferry", None, False)[0], 5)
         # A facility's entry with a route: the lane did not end at the route's end (2); without one, the default rule's.
         sev, _, cause, conf = dt.site_end_verdict("site_entry", site, True)
         self.assertEqual((sev, conf), (2, "중간"))
-        self.assertIn("벗어났거나", cause)
         self.assertEqual(dt.site_end_verdict("site_entry", site, True, main=False)[0], 3)
         self.assertEqual(dt.site_end_verdict("site_entry", None, False)[0], 5)
 
@@ -378,14 +377,12 @@ class SiteEnds(unittest.TestCase):
         site = [a for a in found if a["kind"] == "lane_end_site"]
         self.assertEqual(len(site), 1)
         self.assertEqual(site[0]["severity"], 5)
-        self.assertIn("목적지", site[0]["cause"])
-        self.assertIn("planner 목적지 정지 11:08:39.0", site[0]["cause"])
-        self.assertIn("게임 경로가 11:09:00.0에 사라짐", site[0]["cause"])
+        self.assertIn("11:08:39.0", site[0]["cause"])   # the planner's destination stop from T0 + 20
+        self.assertIn("11:09:00.0", site[0]["cause"])   # the game's route gone
         self.assertEqual(site[0]["end_reason"], "route_end")
-        # A real dead end keeps the provider cause.
+        # A real dead end stays a lane end.
         dead = [a for a in found if a["kind"] == "lane_end"]
         self.assertEqual(len(dead), 1)
-        self.assertIn("막다른 길", dead[0]["cause"])
 
     def test_decision_state_only_where_the_drive_state_is_known(self):
         # The planner decides from T0, the relay's DriveState is recorded from T0 + 2.1 (the fifth drive's start).
@@ -400,7 +397,6 @@ class SiteEnds(unittest.TestCase):
         drive = {"t": t, "armed": t > T0 + 5}
         found = [a for a in dt.decisions(signals(behavior=behavior, drive=drive)) if a["kind"] == "decision_state"]
         self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["title"], "어시스트가 꺼졌는데 판단은 주행 중")
 
 
 class Reasons(unittest.TestCase):
@@ -411,20 +407,15 @@ class Reasons(unittest.TestCase):
     def test_lane_end_at_the_route_end_and_the_autopilots_ends(self):
         top = dg.infer(context(reason="lane_end", end_reason="route_end", autopilot=True, detail="stopped at the lane end"))[0]
         self.assertEqual(top[2], "lane_end")
-        self.assertIn("목적지(경로 끝)", top[0])
-        self.assertIn("주차 브레이크 없이", top[0])
         top = dg.infer(context(reason="lane_end", end_reason="site_entry", autopilot=True,
                                detail="stopped at the lane's end (site_entry): parking brake set"))[0]
-        self.assertIn("시설 입구", top[0])
-        self.assertNotIn("없이", top[0])
+        self.assertEqual(top[2], "lane_end")
         self.assertEqual(dg.infer(context(reason="destination_arrived", detail="parking brake set"))[0][2], "arrived")
         top = dg.infer(context(reason="autopilot_start_failed", detail="not on a lane (x): drive onto the lane, then engage"))[0]
         self.assertEqual(top[2], "start_failed")
         self.assertIn("not on a lane", top[0])
         self.assertEqual(dg.infer(context(reason="autopilot_no_lane", detail="nobody steered (LCC off): stopped"))[0][2], "no_lane")
-        top = dg.infer(context(reason="pad_button_off", lcc_state=3))[0]
-        self.assertEqual(top[2], "pad_off")
-        self.assertIn("차로 찾는 중", top[0])
+        self.assertEqual(dg.infer(context(reason="pad_button_off", lcc_state=3))[0][2], "pad_off")
 
     def test_collision_comes_first(self):
         col = dt.anomaly("collision", 1, T0 - 4, T0 - 3.8, "충돌 의심", "감속 15.8 m/s²")
@@ -442,7 +433,6 @@ class Reasons(unittest.TestCase):
         top = dg.infer(context(divergence=div, lane_turn=0.0, turn_after=92.0,
                                route={"revision": 5, "prefabs": 0, "unavailable": "no route"}))[0]
         self.assertEqual(top[2], "diverged")
-        self.assertIn("경로 없음", top[0])
         self.assertEqual(top[1], "높음")
 
     def test_set_speed_change_and_curve_takeover(self):
@@ -455,9 +445,7 @@ class Reasons(unittest.TestCase):
         self.assertEqual(top[1], "중간")
 
     def test_unknown(self):
-        top = dg.infer(context(onsets={"brake": {"start": T0, "lead_s": 0.0, "peak": 1.0}}))[0]
-        self.assertEqual(top[2], "unknown")
-        self.assertIn("브레이크", top[0])
+        self.assertEqual(dg.infer(context(onsets={"brake": {"start": T0, "lead_s": 0.0, "peak": 1.0}}))[0][2], "unknown")
 
 
 class Report(unittest.TestCase):

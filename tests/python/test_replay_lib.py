@@ -208,8 +208,8 @@ class RunsAndMatchingTest(unittest.TestCase):
         flagged = rl.flapping(eps)
         self.assertEqual(len(flagged), 1)
         self.assertIs(flagged[0][0], eps[1])
-        self.assertIn("0.5 s만", flagged[0][1])
-        self.assertIn("1.0 s 만에", flagged[0][1])
+        self.assertIn("0.5 s", flagged[0][1])   # how long it lasted
+        self.assertIn("1.0 s", flagged[0][1])   # how soon it came back
 
     def test_change_events_and_matching(self):
         self.assertEqual(rl.change_events([(0, 1), (1, 1), (2, 2), (3, 1)]), [(0, 1), (2, 2), (3, 1)])
@@ -284,7 +284,6 @@ class PassageTest(unittest.TestCase):
         self.assertGreater(crossed, int(10e9))
         self.assertEqual(min_v, 0.0)
         self.assertAlmostEqual(min_along, 3.0, places=1)
-        self.assertIn("섰음", report.did_text(crossed, pass_v, min_v, min_along))
         crossed, _, _, _ = report.passage(bag, 0, int(5e9), line_x, 0.0, 0.0, 6.0)
         self.assertIsNone(crossed)
 
