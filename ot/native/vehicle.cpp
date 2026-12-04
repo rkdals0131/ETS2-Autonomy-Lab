@@ -38,20 +38,27 @@ ImageRange executable_image() {
 }
 }
 WorldReader::WorldReader(const json& schema):traffic(world::TrafficLayout::from_schema(schema)),
-    semaphores(world::SemaphoreLayout::from_schema(schema)),intent(world::IntentLayout::from_schema(schema)),image(executable_image()) {}
+    semaphores(world::SemaphoreLayout::from_schema(schema)),intent(world::IntentLayout::from_schema(schema)),
+    blinkers(world::BlinkerLayout::from_schema(schema)),junctions(world::JunctionLayout::from_schema(schema)),image(executable_image()) {}
 // vehicle: engine.vehicle (read_vehicle_physics); its world position ranks traffic and semaphores.
 static std::optional<Vec3> ego_position(const json& vehicle) {
     if(!vehicle.is_object() || !vehicle.value("available",false)) return std::nullopt;
     return vehicle.at("pose_physics").at("position_m").get<Vec3>();
 }
-void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture,uint64_t* intent_ticks) {
+void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture,uint64_t* intent_ticks,uint64_t* slot_ticks) {
     world::capture_traffic(ProcessMemory{},reader.image,reader.traffic,reader.types,capture);
     capture.ego=ego_position(vehicle);
     // AI intent of the nearest AI vehicles (0.69.0): same frame end, same thread.
     if(!capture.error.empty()) return;
     const auto start=qpc_now();
     reader.intent_reader.capture(ProcessMemory{},reader.image,reader.intent,reader.types,capture);
-    if(intent_ticks) *intent_ticks=qpc_now()-start;
+    const auto intent_end=qpc_now();
+    if(intent_ticks) *intent_ticks=intent_end-start;
+    // AI turn signals and the junction conflict slots (0.72.0, docs/41 E6/E7): the slots start
+    // from the rules the intent walk just read, in the same frame.
+    world::capture_blinkers(ProcessMemory{},reader.image,reader.blinkers,capture);
+    reader.intent_reader.capture_junctions(ProcessMemory{},reader.image,reader.intent,reader.junctions,reader.types,capture);
+    if(slot_ticks) *slot_ticks=qpc_now()-intent_end;
 }
 void capture_semaphores(WorldReader& reader,const json& vehicle,SemaphoreCapture& capture) {
     reader.semaphore_reader.capture(ProcessMemory{},reader.image,reader.semaphores,reader.types,ego_position(vehicle),capture);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ot_core VERSION 0.71.0 LANGUAGES C CXX)
+project(ot_core VERSION 0.72.0 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "ot_core requires MSVC x64 on Windows")
 endif()
@@ -115,6 +115,9 @@ foreach(stage IN ITEMS vs ps)
       /Fh "${CMAKE_CURRENT_BINARY_DIR}/generated/overlay_${stage}.hpp" "${CMAKE_CURRENT_SOURCE_DIR}/native/overlay_decal.hlsl"
     DEPENDS native/overlay_decal.hlsl VERBATIM)
 endforeach()
+# Where ot_core, ot_loader and ot_ipc land: dist/ (the installed copy) unless a parallel build
+# passes a folder of its own (-DOT_OUTPUT_DIR=...), which then also gets ot_config.json and ot_schema.json.
+set(OT_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dist" CACHE PATH "Output folder of ot_core, ot_loader and ot_ipc")
 add_library(ot_core SHARED native/core.cpp native/platform.cpp native/transport.cpp native/vehicle.cpp native/render_probe.cpp native/camera_rig.cpp native/gpu_capture.cpp native/gpu_segments.cpp native/gpu_pack.cpp native/capture_stream.cpp native/pass_commands.cpp native/render_sample.cpp native/thread_sampler.cpp native/stack_unwind.cpp native/hook_support.cpp native/parallel_passes.cpp native/pool_guard.cpp native/proxy_passes.cpp native/proxy_gate.cpp native/overlay_decal.cpp native/ot_core.def
   "${CMAKE_CURRENT_BINARY_DIR}/generated/overlay_vs.hpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/overlay_ps.hpp"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/pack_depth.hpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/pack_color.hpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/gather_lidar.hpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/auto_exposure.hpp")
@@ -123,14 +126,14 @@ target_compile_definitions(ot_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_W
 target_compile_options(ot_core PRIVATE /W4 /EHsc /utf-8 /permissive- /guard:cf)
 target_link_options(ot_core PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 target_link_libraries(ot_core PRIVATE safetyhook bcrypt advapi32 user32 dbghelp psapi)
-set_target_properties(ot_core PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist")
+set_target_properties(ot_core PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${OT_OUTPUT_DIR}")
 add_library(ot_loader SHARED native/loader.cpp native/input_device.cpp native/manual_input.cpp native/transport.cpp native/platform.cpp native/ot_loader.def)
 target_include_directories(ot_loader PRIVATE "${SCS_SDK}" vendor "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ot_loader PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 OT_RESIDENT_LOADER)
 target_compile_options(ot_loader PRIVATE /W4 /EHsc /utf-8 /permissive- /guard:cf)
 target_link_options(ot_loader PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 target_link_libraries(ot_loader PRIVATE bcrypt advapi32 user32 dbghelp xinput)
-set_target_properties(ot_loader PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist")
+set_target_properties(ot_loader PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${OT_OUTPUT_DIR}")
 add_custom_command(TARGET ot_core POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/ot_config.json" "$<TARGET_FILE_DIR:ot_core>/ot_config.json"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "${OT_SCHEMA_DIR}/fields.json" "$<TARGET_FILE_DIR:ot_core>/ot_schema.json")
@@ -139,7 +142,7 @@ add_library(ot_ipc SHARED native/ipc_reader.cpp)
 target_compile_definitions(ot_ipc PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(ot_ipc PRIVATE /W4 /EHsc /utf-8 /guard:cf)
 target_link_options(ot_ipc PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
-set_target_properties(ot_ipc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist")
+set_target_properties(ot_ipc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${OT_OUTPUT_DIR}")
 add_executable(ot_sampler_test EXCLUDE_FROM_ALL native/thread_sampler_test.cpp native/thread_sampler.cpp native/stack_unwind.cpp native/platform.cpp)
 target_compile_definitions(ot_sampler_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_compile_options(ot_sampler_test PRIVATE /W4 /EHsc /utf-8 /permissive-)

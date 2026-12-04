@@ -132,6 +132,64 @@ struct Intent {
         c<<blinker_first<<blinker_count<<side<<start<<end<<slot_first<<slot_count<<slot_segment<<slot_curve;
     }
 };
+// Turn signals and junction conflict slots (core 0.72.0, TrafficState 0.11.0): an entry's
+// "blinker" (absent: unknown), the "junctions" and "slot_entries" rows flattened as the message
+// keeps them. A row of the wrong shape is left out; so is an entry row of a junction left out,
+// and a waits-for row index then points to the row's new place or becomes -1.
+struct JunctionSlots {
+    static constexpr uint8_t blinker_unknown=128;
+    bool available=false;
+    std::vector<uint64_t> prefab_uid,actor,waits_actor;std::vector<int8_t> kind;std::vector<uint16_t> slot_count,junction,priority_value;
+    std::vector<int16_t> slot,curve,waits_for;std::vector<uint8_t> list,actor_kind,waits_kind,waits_state,priority_class;
+    std::vector<float> distance,arrival,pass,wait;std::vector<uint32_t> priority,priority_base,flags;
+    static uint8_t blinker(const json& actor) {
+        const auto f=actor.find("blinker");
+        return f!=actor.end() && Intent::small(*f,0,3)?f->get<uint8_t>():blinker_unknown;
+    }
+    static bool u32(const json& v) {return Intent::unsigned_value(v) && v.get<uint64_t>()<=0xFFFFFFFFull;}
+    static bool number_or_null(const json& v) {return v.is_null() || v.is_number();}
+    void read(const json& traffic) {
+        const auto f=traffic.find("slots_available");
+        available=f!=traffic.end() && f->is_boolean() && f->get<bool>();
+        if(!available) return;
+        std::vector<int> junction_index,row_index;
+        if(const auto* rows=Intent::list(traffic,"junctions")) for(const auto& r:*rows) {
+            // prefab uid, kind, slot count
+            if(prefab_uid.size()>=65535 || !r.is_array() || r.size()!=3 || !Intent::unsigned_value(r[0]) || !Intent::small(r[1],-128,127) || !Intent::small(r[2],0,65535)) {
+                junction_index.push_back(-1);continue;
+            }
+            junction_index.push_back(int(prefab_uid.size()));
+            prefab_uid.push_back(r[0].get<uint64_t>());kind.push_back(r[1].get<int8_t>());slot_count.push_back(r[2].get<uint16_t>());
+        }
+        if(const auto* rows=Intent::list(traffic,"slot_entries")) for(const auto& r:*rows) {
+            // junction, slot, curve, list, actor, actor kind, waits-for row, its actor, its kind, waits state,
+            // distance, arrival, pass, priority, base priority, wait, flags
+            const bool ok=actor.size()<32767 && r.is_array() && r.size()==17 && Intent::small(r[0],0,65535) && size_t(r[0].get<int64_t>())<junction_index.size() &&
+                junction_index[size_t(r[0].get<int64_t>())]>=0 && Intent::small(r[1],-32768,32767) && Intent::small(r[2],-32768,32767) &&
+                Intent::small(r[3],0,255) && Intent::unsigned_value(r[4]) && Intent::small(r[5],0,255) && Intent::small(r[6],-32768,32767) &&
+                Intent::unsigned_value(r[7]) && Intent::small(r[8],0,255) && Intent::small(r[9],0,255) && number_or_null(r[10]) && number_or_null(r[11]) &&
+                number_or_null(r[12]) && u32(r[13]) && u32(r[14]) && number_or_null(r[15]) && u32(r[16]);
+            if(!ok) {row_index.push_back(-1);continue;}
+            row_index.push_back(int(actor.size()));
+            junction.push_back(uint16_t(junction_index[size_t(r[0].get<int64_t>())]));slot.push_back(r[1].get<int16_t>());curve.push_back(r[2].get<int16_t>());
+            list.push_back(r[3].get<uint8_t>());actor.push_back(r[4].get<uint64_t>());actor_kind.push_back(r[5].get<uint8_t>());
+            waits_for.push_back(r[6].get<int16_t>());waits_actor.push_back(r[7].get<uint64_t>());waits_kind.push_back(r[8].get<uint8_t>());
+            waits_state.push_back(r[9].get<uint8_t>());
+            distance.push_back(Intent::number(r[10]));arrival.push_back(Intent::number(r[11]));pass.push_back(Intent::number(r[12]));
+            const auto p=r[13].get<uint32_t>();
+            priority.push_back(p);priority_base.push_back(r[14].get<uint32_t>());priority_class.push_back(uint8_t((p>>16)&15));priority_value.push_back(uint16_t(p&0xFFFF));
+            wait.push_back(Intent::number(r[15]));flags.push_back(r[16].get<uint32_t>());
+        }
+        for(auto& w:waits_for) w=w>=0 && size_t(w)<row_index.size()?int16_t(row_index[size_t(w)]):int16_t(-1);
+    }
+    // CDR bytes: 22 sequence lengths with alignment and the flag, per junction 8 + 1 + 2, per entry
+    // 2 + 2 + 2 + 1 + 8 + 1 + 2 + 8 + 1 + 1 + 4 x 4 + 1 + 2 + 3 x 4 (rounded up).
+    size_t bytes() const {return 22*12+8+prefab_uid.size()*12+actor.size()*64;}
+    void write(Cdr& c) const {
+        c<<available<<prefab_uid<<kind<<slot_count<<junction<<slot<<curve<<list<<actor<<actor_kind<<waits_for<<waits_actor<<waits_kind<<waits_state;
+        c<<distance<<arrival<<pass<<wait<<priority_class<<priority_value<<priority<<priority_base<<flags;
+    }
+};
 }
 void add_sensor_configuration(Packet& packet,const json& configuration) {
     const auto text=configuration.dump();
@@ -582,6 +640,8 @@ Packet state_messages(const json& state,const std::string& session,const V& base
         // AI intent (core 0.69.0, ets2_msgs 0.8.0): per entry the first index and count into the
         // flat segment, turn signal and slot arrays; entries without a "path" get count 0.
         Intent intent;
+        // Turn signals per entry and the junction conflict slots (core 0.72.0, ets2_msgs 0.11.0).
+        std::vector<uint8_t> blinker;JunctionSlots slots;
         size_t text=0;
         if(traffic.at("available").get<bool>()) for(const auto& actor:traffic.at("vehicles")) {
             ids.push_back(actor.at("id").get<uint64_t>());int i=0;
@@ -591,14 +651,16 @@ Packet state_messages(const json& state,const std::string& session,const V& base
             towed_by.push_back(actor.value("towed_by",uint64_t{0}));
             model.push_back(actor.value("model",std::string{}));kind.push_back(actor.value("kind",std::string{}));
             text+=model.back().size()+kind.back().size();
-            intent.add(actor);
+            intent.add(actor);blinker.push_back(JunctionSlots::blinker(actor));
         }
+        if(traffic.at("available").get<bool>()) slots.read(traffic);
         const auto error=traffic.value("error",std::string{});
-        append_cdr(packet,"/ets2/ground_truth/traffic",640+error.size()+text+ids.size()*136+intent.bytes(),[&](Cdr& c){
+        append_cdr(packet,"/ets2/ground_truth/traffic",640+error.size()+text+ids.size()*137+intent.bytes()+slots.bytes(),[&](Cdr& c){
             header(c,us,"world");c<<state.at("frame_id").get<uint64_t>()<<traffic.at("available").get<bool>()<<error;
             c<<ids;for(size_t i=0;i<8;++i) c<<values[i];
             c<<values[8]<<towed_by<<model<<kind;
             intent.write(c);
+            c<<blinker;slots.write(c);
         });
     }
     if(state.contains("engine") && state["engine"].contains("semaphores")) {

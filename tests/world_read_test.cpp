@@ -456,6 +456,187 @@ void intent(const json& schema) {
     }
 }
 
+// Junction conflict slots (0.72.0, docs/41 E7) and AI turn signals (E6): junctions, slots,
+// entries, the player's traffic vehicle and the AI model objects as the static analysis lays them out.
+struct JunctionWorld {
+    World& w;IntentWorld& iw;JunctionLayout J;BlinkerLayout B;
+    JunctionWorld(World& world,IntentWorld& intent):w(world),iw(intent),J(JunctionLayout::from_schema(world.schema)),B(BlinkerLayout::from_schema(world.schema)) {}
+    uintptr_t junction(int32_t kind) {
+        const auto j=w.object(J.junction_type,J.junction_size);w.m.put(j+J.junction_kind,kind);w.m.put(j+J.junction_slots,j+J.junction_slots_end);return j;
+    }
+    uintptr_t slot(uintptr_t part,uint32_t curve,float start,float reference) {
+        const auto s=iw.rule(iw.L.slot_type,part,start,4,curve);w.m.put(s+J.slot_start,start);w.m.put(s+J.slot_reference,reference);return s;
+    }
+    // Slots in list order: each node is slot + slot_node; the last one's next is the end marker.
+    void slots(uintptr_t junction,const std::vector<uintptr_t>& list) {
+        uintptr_t next=junction+J.junction_slots_end;
+        for(size_t i=list.size();i-->0;) {w.m.put(list[i]+J.slot_node,next);w.m.put(list[i]+J.slot_junction,junction);next=list[i]+J.slot_node;}
+        w.m.put(junction+J.junction_slots,next);
+    }
+    struct E {uintptr_t actor=0,slot=0,waits=0;float position=0,arrival=0,pass=0,wait=0;uint32_t base=0,priority=0,flags=0;};
+    uintptr_t entry(const E& e) {
+        const auto a=w.m.alloc(J.entry_size);w.m.put(a,base+J.entry_vtable_rva);
+        w.m.put(a+J.entry_actor,e.actor);w.m.put(a+J.entry_slot,e.slot);w.m.put(a+J.entry_waits_for,e.waits);w.m.put(a+J.entry_position,e.position);
+        w.m.put(a+J.entry_arrival,e.arrival);w.m.put(a+J.entry_pass,e.pass);w.m.put(a+J.entry_priority_base,e.base);w.m.put(a+J.entry_priority,e.priority);
+        w.m.put(a+J.entry_wait,e.wait);w.m.put(a+J.entry_flags,e.flags);
+        return a;
+    }
+    void list(uintptr_t head,uintptr_t count,const std::vector<uintptr_t>& entries) {
+        for(size_t i=0;i<entries.size();++i) w.m.put(entries[i]+J.entry_next,i+1<entries.size()?entries[i+1]:uintptr_t(0));
+        w.m.put(head,entries.empty()?uintptr_t(0):entries.front());w.m.put(head+8,entries.empty()?uintptr_t(0):entries.back());
+        w.m.put(count,uint32_t(entries.size()));
+    }
+    void approaching(uintptr_t slot,const std::vector<uintptr_t>& e) {list(slot+J.slot_entries,slot+J.slot_entry_count,e);}
+    void inside(uintptr_t junction,const std::vector<uintptr_t>& e) {list(junction+J.junction_inside,junction+J.junction_inside_count,e);}
+    uintptr_t player(const std::vector<uintptr_t>& rules) {
+        const auto p=w.object(J.player_vehicle_type,0x400);iw.list(p+J.player_rules,rules);w.array(w.manager+J.player_vehicles,{p},8);return p;
+    }
+    void lights(uintptr_t vehicle,uint32_t bits,bool model_vtable=true) {
+        const auto l=w.m.alloc(0x328);w.m.put(l,model_vtable?base+B.lights_vtable_rva:base+0x2400008);w.m.put(l+B.state,bits);w.m.put(vehicle+B.lights,l);
+    }
+};
+
+void junction_slots(const json& schema) {
+    World w(schema);IntentWorld iw(w);JunctionWorld jw(w,iw);const auto& L=iw.L;const auto& J=jw.J;
+    check(J.usable && jw.B.usable,"traffic_junction_slots and traffic_blinkers parse: "+J.error+jw.B.error);
+    check(J.player_vehicles==0x210 && J.player_rules==0x198 && J.junction_type==0x5000 && J.entry_vtable_rva==0x24180C0 && J.entry_size==0x58 &&
+          J.slot_size==0x78 && J.junction_size==0x78 && jw.B.lights==0x210 && jw.B.lights_vtable_rva==0x2416BE8 && jw.B.state==0x1B8,"schema values");
+    const float flt_max=std::numeric_limits<float>::max();
+    // A roundabout prefab (map uid 0x2000) with three slots; a second junction (prefab 0x7000) met on
+    // an AI path only; a third one on a far AI vehicle's path (outside ai_radius).
+    const auto ring=iw.traffic(true,0x2000,{iw.map_item(4,0x2000)});
+    const auto other=iw.traffic(true,0x7000,{iw.map_item(4,0x7000)});
+    const auto far_prefab=iw.traffic(true,0x9000,{iw.map_item(4,0x9000)});
+    const auto road=iw.traffic(false,0x100,{iw.map_item(3,0x100)});
+    const auto lane=iw.lane(road,50);
+    const auto p0=iw.part(ring,6,0,-1,0,1,1),p1=iw.part(ring,9,-1,-1,0,2,2),p2=iw.part(ring,5,-1,1,0,3,3);
+    const auto q0=iw.part(other,7,0,1,0,4,4),f0=iw.part(far_prefab,7,0,1,0,5,5);
+    const auto j1=jw.junction(3),j2=jw.junction(4),j3=jw.junction(1);
+    const auto s0=jw.slot(p0,11,2,40),s1=jw.slot(p1,12,3,40),s2=jw.slot(p2,13,1,40),t0=jw.slot(q0,21,2,10),u0=jw.slot(f0,31,0,0);
+    jw.slots(j1,{s0,s1,s2});jw.slots(j2,{t0});jw.slots(j3,{u0});
+    // AI vehicles: a and b approach the ring, c is inside it, d approaches the second junction,
+    // e is 400 m away on the third one.
+    const auto a=w.vehicle(0,-20,"traffic.car.a","car"),b=w.vehicle(5,-25,"traffic.car.b","car"),c=w.vehicle(8,-30,"traffic.car.c","car");
+    const auto d=w.vehicle(-5,-35,"traffic.car.d","car"),e=w.vehicle(0,-400,"traffic.car.e","car");
+    iw.path(a,{lane,p0,p1},{s0});iw.path(b,{lane,p1},{s1});iw.path(c,{p2},{});iw.path(d,{lane,q0},{t0});iw.path(e,{lane,f0},{u0});
+    w.spawned({a,b,c,d,e});
+    // The player's traffic vehicle: a speed limit rule, then the ring's slot 0.
+    const auto player=jw.player({iw.rule(0x1000,lane,0,10),s0});
+    // An entry of a junction not read (released): b waits for it.
+    const auto gone_actor=w.object(1,0x100);
+    const auto gone=jw.entry({gone_actor,u0,0,5,flt_max,flt_max,0,0,0,8});
+    // Slot 0: a (waits for b), then the player; slot 1: b (waits for the released entry); inside: c.
+    const auto eb=jw.entry({b,s1,gone,40+3+12.5f,2.5f,4.25f,0,0x50003,0x50003,0});
+    const auto ea=jw.entry({a,s0,eb,40+2+4.f,1.25f,3.5f,7.75f,0x30001,0x30001,1});
+    const auto ep=jw.entry({player,s0,0,40+2+18.f,flt_max,flt_max,0,0x80030002,0x80000000,0});
+    const auto ec=jw.entry({c,s2,0,40+1-3.f,-0.5f,1.f,0,0x40000,0x40000,2});
+    jw.approaching(s0,{ea,ep});jw.approaching(s1,{eb});jw.inside(j1,{ec});
+    const auto ed=jw.entry({d,t0,0,10+2+30.f,6,8,0,0x20000,0,0});jw.approaching(t0,{ed});
+    const auto ee=jw.entry({e,u0,0,5,3,4,0,0,0,0});jw.approaching(u0,{ee});
+    // Turn signals: a left, b hazard (both), c off, d its model object of another vtable (unknown), e right.
+    jw.lights(a,1u<<20);jw.lights(b,3u<<20|0x40);jw.lights(c,0x1C0);jw.lights(d,1u<<21,false);jw.lights(e,1u<<21);
+    TypeCache types;TrafficCapture cap;IntentReader reader;
+    capture_traffic(w.m,w.image,w.tl,types,cap);cap.ego=Vec3{0,30,0};
+    reader.capture(w.m,w.image,L,types,cap);
+    capture_blinkers(w.m,w.image,jw.B,cap);
+    reader.capture_junctions(w.m,w.image,L,J,types,cap);
+    const auto notes=cap.notes.text();
+    check(cap.error.empty() && cap.junctions_read,"junction slots read: "+cap.error);
+    const auto find=[&](uintptr_t id)->const TrafficCapture::Vehicle* {for(const auto& v:cap.vehicles) if(v.id==id) return &v;return nullptr;};
+    check(find(a)->blinker==Intent::left && find(b)->blinker==(Intent::left|Intent::right) && find(c)->blinker==0 && find(d)->blinker==blinker_unknown &&
+          find(e)->blinker==Intent::right,"turn signals: left, hazard, off, unknown, right");
+    check(notes.find("AI model object vtable unexpected (blinker unknown)")!=std::string::npos,"note for the unexpected model object: "+notes);
+    check(cap.blinker_reads==14,"3 reads per AI vehicle (2 for the one whose check fails), got "+std::to_string(cap.blinker_reads));
+    check(cap.junctions.size()==2,"the player's ring, then the second junction (the far one outside ai_radius), got "+std::to_string(cap.junctions.size()));
+    if(cap.junctions.size()==2) {
+        check(cap.junctions[0].prefab_uid==0x2000 && cap.junctions[0].kind==3 && cap.junctions[0].slot_count==3,"ring row: prefab, kind, three slots");
+        check(cap.junctions[1].prefab_uid==0x7000 && cap.junctions[1].kind==4 && cap.junctions[1].slot_count==1,"second junction row");
+    }
+    check(cap.slot_entries.size()==5,"five entries (a, player, b, c, d), got "+std::to_string(cap.slot_entries.size()));
+    if(cap.slot_entries.size()==5) {
+        const auto& r=cap.slot_entries;
+        check(r[0].actor==a && r[0].actor_kind==SlotEntryRow::actor_ai && r[0].junction==0 && r[0].slot==0 && r[0].curve==11 && r[0].list==SlotEntryRow::approaching,"a on slot 0");
+        check(std::abs(r[0].distance-4)<1e-4 && std::abs(r[0].arrival-1.25f)<1e-6 && std::abs(r[0].pass-3.5f)<1e-6 && std::abs(r[0].wait-7.75f)<1e-6 &&
+              r[0].priority==0x30001 && r[0].priority_base==0x30001 && r[0].flags==1,"a: distance = entry - reference - start, times, wait, priority, flags");
+        check(r[0].waits_for==2 && r[0].waits_actor==b && r[0].waits_kind==SlotEntryRow::actor_ai && r[0].waits_state==SlotEntryRow::waits_entry,"a waits for b (row 2)");
+        check(r[1].actor==0 && r[1].actor_kind==SlotEntryRow::actor_player && std::abs(r[1].distance-18)<1e-4 && std::isnan(r[1].arrival) && std::isnan(r[1].pass) &&
+              r[1].priority==0x80000000 && r[1].priority_base==0x80030002 && r[1].waits_state==SlotEntryRow::waits_none && r[1].waits_for==-1,"the player: id 0, FLT_MAX times unknown");
+        check(r[2].actor==b && r[2].slot==1 && r[2].curve==12 && r[2].waits_for==-1 && r[2].waits_actor==gone_actor && r[2].waits_kind==SlotEntryRow::actor_other &&
+              r[2].waits_state==SlotEntryRow::waits_released,"b waits for an entry outside the rows, released");
+        check(r[3].actor==c && r[3].list==SlotEntryRow::inside && r[3].slot==2 && r[3].curve==13 && std::abs(r[3].distance+3)<1e-4 && std::abs(r[3].arrival+.5f)<1e-6,"c inside on slot 2");
+        check(r[4].actor==d && r[4].junction==1 && r[4].slot==0 && r[4].curve==21 && std::abs(r[4].distance-30)<1e-4,"d on the second junction");
+    }
+    std::cout<<"junction slots, 2 junctions, 4 slots, 5 entries + 1 waited-for entry read once: "<<cap.junction_reads<<" guarded reads, notes: "<<(notes.empty()?"-":notes)<<"\n";
+    // JSON: compact rows, the turn signal key on AI entries read.
+    const auto j=traffic_json(cap);
+    check(j.at("slots_available").get<bool>() && j.at("junctions").size()==2 && j.at("slot_entries").size()==5,"JSON keys");
+    if(j.at("slot_entries").size()==5) {
+        std::cout<<"slot entry rows: "<<j.at("slot_entries").dump()<<"\n";
+        check(j.at("junctions")[0]==json({0x2000,3,3}),"junction row: prefab uid, kind, slot count");
+        check(j.at("slot_entries")[0]==json({0,0,11,1,a,1,2,b,1,1,4.0,1.25,3.5,0x30001,0x30001,7.75,1}),"entry row in order");
+        check(j.at("slot_entries")[1][11].is_null() && j.at("slot_entries")[1][12].is_null(),"unknown times are null");
+    }
+    size_t with_blinker=0;for(const auto& v:j.at("vehicles")) if(v.contains("blinker")) ++with_blinker;
+    check(with_blinker==4,"four entries carry a turn signal, got "+std::to_string(with_blinker));
+    // Checks that cut: an entry of another vtable ends its list, a slot of another junction ends the
+    // slot list, an entry listing itself as next ends its list, the waited-for entry unreadable.
+    {
+        World w2(schema);IntentWorld i2(w2);JunctionWorld j2w(w2,i2);
+        const auto prefab=i2.traffic(true,0x2000,{i2.map_item(4,0x2000)});const auto part=i2.part(prefab,6,0,-1,0,1,1);
+        const auto jj=j2w.junction(1),stray=j2w.junction(1);
+        const auto x0=j2w.slot(part,1,0,0),x1=j2w.slot(part,2,0,0),x2=j2w.slot(part,3,0,0);
+        j2w.slots(jj,{x0,x1,x2});w2.m.put(x2+j2w.J.slot_junction,stray);  // x2 says it belongs elsewhere
+        const auto v=w2.vehicle(0,-20,"m","car"),u=w2.vehicle(0,-30,"m","car");
+        i2.path(v,{part},{x0});i2.path(u,{part},{x1});w2.spawned({v,u});
+        const auto good=j2w.entry({v,x0,0x7FFF0000,10,1,2,0,0,0,0});    // waits for unmapped memory
+        const auto bad=j2w.entry({u,x0,0,10,1,2,0,0,0,0});w2.m.put(bad,base+0x2400010);  // not an entry
+        j2w.approaching(x0,{good,bad});
+        const auto self=j2w.entry({u,x1,0,10,1,2,0,0,0,0});j2w.approaching(x1,{self});w2.m.put(self+j2w.J.entry_next,self);w2.m.put(x1+j2w.J.slot_entry_count,uint32_t(3));
+        TypeCache t;TrafficCapture cc;IntentReader rr;
+        capture_traffic(w2.m,w2.image,w2.tl,t,cc);cc.ego=Vec3{0,30,0};rr.capture(w2.m,w2.image,i2.L,t,cc);
+        rr.capture_junctions(w2.m,w2.image,i2.L,j2w.J,t,cc);
+        const auto n=cc.notes.text();
+        check(cc.junctions.size()==1 && cc.junctions[0].slot_count==2,"the stray slot ends the slot list");
+        check(cc.slot_entries.size()==2 && cc.slot_entries[0].actor==v && cc.slot_entries[0].waits_state==SlotEntryRow::waits_unreadable && cc.slot_entries[1].actor==u,
+              "the bad entry ends its list, the self-linked one is read once");
+        for(const char* reason:{"slot entry is not an intersection slot entry (list cut)","junction slot belongs to another junction (slots cut)",
+                                "slot entry listed twice (list cut)","waited-for slot entry unreadable"})
+            check(n.find(reason)!=std::string::npos,std::string("note: ")+reason+" in: "+n);
+    }
+    // The publish cap: 2 slots of 30 entries each -> the first 48 rows, a note; waits-for into a
+    // dropped row is read on its own.
+    {
+        World w3(schema);IntentWorld i3(w3);JunctionWorld j3w(w3,i3);
+        const auto prefab=i3.traffic(true,0x2000,{i3.map_item(4,0x2000)});const auto part=i3.part(prefab,6,0,-1,0,1,1);
+        const auto jj=j3w.junction(2);const auto x0=j3w.slot(part,1,0,0),x1=j3w.slot(part,2,0,0);j3w.slots(jj,{x0,x1});
+        const auto v=w3.vehicle(0,-20,"m","car");i3.path(v,{part},{x0});w3.spawned({v});
+        std::vector<uintptr_t> l0,l1;
+        for(int i=0;i<30;++i) l1.push_back(j3w.entry({w3.object(1,0x100),x1,0,float(i),1,2,0,0,0,0}));
+        for(int i=0;i<30;++i) l0.push_back(j3w.entry({w3.object(1,0x100),x0,l1.back(),float(i),1,2,0,0,0,0}));
+        j3w.approaching(x0,l0);j3w.approaching(x1,l1);
+        TypeCache t;TrafficCapture cc;IntentReader rr;
+        capture_traffic(w3.m,w3.image,w3.tl,t,cc);cc.ego=Vec3{0,30,0};rr.capture(w3.m,w3.image,i3.L,t,cc);
+        rr.capture_junctions(w3.m,w3.image,i3.L,j3w.J,t,cc);
+        check(cc.slot_entries.size()==slot_entry_publish_limit && cc.notes.text().find("slot entries over the publish limit")!=std::string::npos,"publish cap 48 with a note");
+        check(cc.slot_entries[0].waits_for==-1 && cc.slot_entries[0].waits_state==SlotEntryRow::waits_entry && cc.slot_entries[0].waits_actor!=0,"waits-for a dropped row: read on its own");
+        auto tight=j3w.J;tight.read_limit=20;
+        rr.capture(w3.m,w3.image,i3.L,t,cc);rr.capture_junctions(w3.m,w3.image,i3.L,tight,t,cc);
+        check(cc.slot_entries.size()<slot_entry_publish_limit && cc.notes.text().find("junction slot read budget reached")!=std::string::npos,"read budget: "+std::to_string(cc.slot_entries.size()));
+    }
+    // Older schemas: no section -> no junctions, no blinkers, a note each; traffic as before.
+    {
+        auto old=schema;old.erase("traffic_junction_slots");old.erase("traffic_blinkers");
+        const auto oj=JunctionLayout::from_schema(old);const auto ob=BlinkerLayout::from_schema(old);
+        check(!oj.usable && oj.error=="traffic_junction_slots not in schema" && !ob.usable && ob.error=="traffic_blinkers not in schema","no sections: not usable");
+        TrafficCapture cc;IntentReader rr;TypeCache t;capture_traffic(w.m,w.image,w.tl,t,cc);cc.ego=Vec3{0,30,0};
+        rr.capture(w.m,w.image,L,t,cc);capture_blinkers(w.m,w.image,ob,cc);rr.capture_junctions(w.m,w.image,L,oj,t,cc);
+        const auto jj=traffic_json(cc);
+        check(!cc.junctions_read && !jj.at("slots_available").get<bool>() && !jj.contains("slot_entries") && cc.vehicles.size()==5,"older schema: slots_available false, no rows");
+        size_t blinkers=0;for(const auto& v:jj.at("vehicles")) if(v.contains("blinker")) ++blinkers;
+        check(!blinkers && cc.notes.text().find("AI blinkers not read")!=std::string::npos && cc.notes.text().find("junction slots not read")!=std::string::npos,"older schema: notes");
+    }
+}
+
 TrafficCapture::Vehicle entry(uintptr_t id,float x,float z,bool trailer,uintptr_t towed) {
     TrafficCapture::Vehicle v;v.id=id;v.p={x,30,z,0,0,1,0,0,0};
     const float b[6]{-1.25f,0,-3,1.25f,3.8f,3};std::copy(b,b+6,v.bounds);v.speed=12.345678f;v.accel=-.4567f;
@@ -580,7 +761,7 @@ void sizes(const json& schema) {
         v.p.x=-4095.9999f;v.p.z=-4095.9999f;v.p.y=-4095.9999f;v.p.cx=-1024;v.p.cz=-1024;
         v.p.w=-.31234567f;v.p.qx=-.31234567f;v.p.qy=-.81234567f;v.p.qz=-.31234567f;
         const float b[6]{-39.123456f,-39.123456f,-39.123456f,.876543f,.876543f,.876543f};std::copy(b,b+6,v.bounds);
-        v.speed=-3.4e38f;v.accel=-29.123456f;v.towed_by=UINT64_MAX;
+        v.speed=-3.4e38f;v.accel=-29.123456f;v.towed_by=UINT64_MAX;v.blinker=Intent::left|Intent::right;
         std::memset(v.model.text,'"',63);v.model.size=63;std::memset(v.kind.text,'\\',63);v.kind.size=63;
         wide.vehicles.push_back(v);
     }
@@ -592,7 +773,7 @@ void sizes(const json& schema) {
     // acceleration 0, no tow link; widest and a live-like one.
     {
         TrafficCapture parked;parked.captured=true;
-        auto v=wide.vehicles[0];v.speed=0;v.accel=0;v.towed_by=0;v.model=Name{};v.kind=Name{};
+        auto v=wide.vehicles[0];v.speed=0;v.accel=0;v.towed_by=0;v.model=Name{};v.kind=Name{};v.blinker=blinker_unknown;
         std::memcpy(v.kind.text,"parked_trailer",14);v.kind.size=14;parked.vehicles.push_back(v);
         TrafficCapture::Vehicle live;live.id=0x16609d59f08;live.p={-115.8f,2.7f,-222.8f,9,-34,.70710677f,0,.70710677f,0};
         const float b[6]{-1.08f,.18f,-.92f,1.08f,1.69f,3.87f};std::copy(b,b+6,live.bounds);live.speed=0;live.accel=0;
@@ -700,7 +881,7 @@ void intent_sizes(const json& schema) {
     wide.p.x=-4095.9999f;wide.p.z=-4095.9999f;wide.p.y=-4095.9999f;wide.p.cx=-1024;wide.p.cz=-1024;
     wide.p.w=-.31234567f;wide.p.qx=-.31234567f;wide.p.qy=-.81234567f;wide.p.qz=-.31234567f;
     const float b[6]{-39.123456f,-39.123456f,-39.123456f,.876543f,.876543f,.876543f};std::copy(b,b+6,wide.bounds);
-    wide.speed=-3.4e38f;wide.accel=-29.123456f;wide.towed_by=UINT64_MAX;
+    wide.speed=-3.4e38f;wide.accel=-29.123456f;wide.towed_by=UINT64_MAX;wide.blinker=Intent::left|Intent::right;
     std::memset(wide.model.text,'"',63);wide.model.size=63;std::memset(wide.kind.text,'\\',63);wide.kind.size=63;
     one.vehicles.push_back(wide);
     const auto without=traffic_json(one).at("vehicles")[0].dump().size();
@@ -766,6 +947,95 @@ void intent_sizes(const json& schema) {
     }
 }
 
+// Junction conflict slots and turn signals (0.72.0): the widest rows the caps allow, the whole
+// worst case with them, and the frame-end reads for a crowd (time on the fake memory).
+SlotEntryRow widest_slot_entry() {
+    SlotEntryRow e;e.junction=uint16_t(junction_publish_limit-1);e.slot=-1;e.curve=4095;e.list=SlotEntryRow::approaching;
+    e.actor=0x7FFFFFFEFFF8ull;e.actor_kind=SlotEntryRow::actor_other;e.waits_for=-1;e.waits_actor=0x7FFFFFFEFFF8ull;e.waits_kind=SlotEntryRow::actor_other;
+    e.waits_state=SlotEntryRow::waits_unreadable;e.distance=-9999.999f;e.arrival=-3599.999f;e.pass=-3599.999f;e.wait=9998.999f;
+    e.priority=UINT32_MAX;e.priority_base=UINT32_MAX;e.flags=UINT32_MAX;
+    return e;
+}
+void junction_sizes(const json& schema) {
+    TrafficCapture c;c.captured=true;c.junctions_read=true;
+    for(size_t i=0;i<junction_publish_limit+4;++i) c.junctions.push_back({UINT64_MAX,-1,uint16_t(64)});
+    for(size_t i=0;i<slot_entry_publish_limit;++i) c.slot_entries.push_back(widest_slot_entry());
+    const auto j=traffic_json(c);
+    size_t row_max=0,entry_max=0;
+    for(const auto& r:j.at("junctions")) row_max=std::max(row_max,r.dump().size()+1);
+    for(const auto& r:j.at("slot_entries")) entry_max=std::max(entry_max,r.dump().size()+1);
+    const auto section=j.dump().size()-traffic_json(TrafficCapture{}).dump().size();
+    std::cout<<"widest junction row "<<row_max<<" bytes, widest slot entry row "<<entry_max<<" bytes; "<<j.at("junctions").size()<<" junction rows and "
+             <<j.at("slot_entries").size()<<" widest entry rows: "<<section<<" bytes of max_junction_section_bytes "<<max_junction_section_bytes<<"\n";
+    check(row_max<=max_junction_row_bytes && entry_max<=max_slot_entry_bytes,"widest rows within their caps");
+    check(section<=max_junction_section_bytes,"the junction section within max_junction_section_bytes");
+    // A live-like entry row: an AI 23 m before its slot, 2.6 s away.
+    SlotEntryRow live;live.junction=0;live.slot=2;live.curve=17;live.list=SlotEntryRow::approaching;live.actor=0x16609d70f60;live.actor_kind=SlotEntryRow::actor_ai;
+    live.waits_for=0;live.waits_actor=0;live.waits_kind=SlotEntryRow::actor_player;live.waits_state=SlotEntryRow::waits_entry;
+    live.distance=23.456789f;live.arrival=2.6123f;live.pass=4.0123f;live.wait=0;live.priority=0x30000;live.priority_base=0x30000;
+    TrafficCapture lc;lc.captured=true;lc.junctions_read=true;lc.slot_entries.push_back(live);
+    std::cout<<"live-like slot entry row: "<<traffic_json(lc).at("slot_entries")[0].dump()<<"\n";
+    // The base state with the gameplay event window full must fit what is left for it.
+    const auto base_bytes=base_state(schema).dump().size();
+    std::cout<<"base state "<<base_bytes<<" + event window 16384 = "<<base_bytes+16384<<" of max_base_state_bytes "<<max_base_state_bytes<<" ("<<max_base_state_bytes-base_bytes-16384<<" left for job_target)\n";
+    check(base_bytes+16384<=max_base_state_bytes,"base state and a full event window within max_base_state_bytes");
+    // Every list at its widest together.
+    TrafficCapture worst;worst.captured=true;worst.junctions_read=true;worst.junctions=c.junctions;worst.junctions.resize(junction_publish_limit);worst.slot_entries=c.slot_entries;
+    for(int i=0;i<300;++i) {
+        auto v=entry(UINT64_MAX-uint64_t(i),-3.4e38f,3.4e38f,false,0);
+        v.p.x=-4095.9999f;v.p.z=-4095.9999f;v.p.y=-4095.9999f;v.p.cx=-1024;v.p.cz=-1024;
+        v.p.w=-.31234567f;v.p.qx=-.31234567f;v.p.qy=-.81234567f;v.p.qz=-.31234567f;
+        const float b[6]{-39.123456f,-39.123456f,-39.123456f,.876543f,.876543f,.876543f};std::copy(b,b+6,v.bounds);
+        v.speed=-3.4e38f;v.accel=-29.123456f;v.towed_by=UINT64_MAX;v.blinker=Intent::left|Intent::right;v.ai=true;
+        std::memset(v.model.text,'"',63);v.model.size=63;std::memset(v.kind.text,'\\',63);v.kind.size=63;
+        if(i<int(intent_publish_limit)) {v.intent=int16_t(i);worst.intents.push_back(widest_intent());}
+        worst.vehicles.push_back(v);
+    }
+    SemaphoreCapture wide_lights;wide_lights.captured=true;
+    for(int i=0;i<64;++i) {
+        auto s=light(i);s.prefab_uid=UINT64_MAX;s.number=UINT32_MAX;s.type_raw=UINT32_MAX;
+        s.p={-4095.9999f,-4095.9999f,-4095.9999f,-1024,-1024,-.5123456f,-.5123456f,-.4876543f,-.4876543f};s.state=32;s.remaining=3599.1234f;
+        for(auto& t:s.plan_s) t=3599.123456;s.cycle_s=3599.123456;s.offset_s=3599.123456;s.sleep_from=1440;s.sleep_to=1440;
+        wide_lights.items.push_back(s);
+    }
+    auto top=base_state(schema);top["engine"]["traffic"]=traffic_json(worst);top["engine"]["semaphores"]=semaphores_json(wide_lights);
+    const auto top_bytes=top.dump().size();
+    std::cout<<"capped worst case with paths, turn signals and junction slots: "<<top_bytes<<" bytes (+ 16384 event window = "<<top_bytes+16384<<") of "<<slot_bytes<<"\n";
+    check(top_bytes+16384<=slot_bytes,"capped worst case with junction slots and a full event window fits the slot");
+    // Frame end: 128 AI vehicles with their model objects, 16 junctions of 4 slots with 3 entries
+    // each (192 entries, 48 published), every AI vehicle with a slot rule on its path.
+    World w(schema);IntentWorld iw(w);JunctionWorld jw(w,iw);
+    const auto prefab=iw.traffic(true,0x2000,{iw.map_item(4,0x2000)});
+    std::vector<uintptr_t> ai,slot_rules;
+    for(int k=0;k<16;++k) {
+        const auto jj=jw.junction(k%6);std::vector<uintptr_t> ss;
+        for(int s=0;s<4;++s) ss.push_back(jw.slot(iw.part(prefab,8,0,-1,0,uint32_t(s),uint32_t(s)),uint32_t(s),1,10));
+        jw.slots(jj,ss);slot_rules.insert(slot_rules.end(),ss.begin(),ss.end());
+    }
+    for(int i=0;i<128;++i) {
+        const auto v=w.vehicle(float(i%7),-float(5+i),"traffic.car","car");jw.lights(v,i%3?0:1u<<20);
+        const auto rule=slot_rules[size_t(i)*4%slot_rules.size()];/* the nearest 48 (with intent) reach all 16 junctions */uintptr_t part{};w.m.read(rule+iw.L.rule_item,&part,8);
+        iw.path(v,{part},{rule});ai.push_back(v);
+    }
+    w.spawned(ai);
+    for(size_t k=0;k<slot_rules.size();++k) {
+        std::vector<uintptr_t> es;
+        for(int e=0;e<3;++e) es.push_back(jw.entry({ai[(k*3+size_t(e))%ai.size()],slot_rules[k],0,15+float(e)*8,1.5f+e,3+float(e),0,0x30000,0x30000,0}));
+        jw.approaching(slot_rules[k],es);
+    }
+    TypeCache types;TrafficCapture cc;IntentReader reader;
+    capture_traffic(w.m,w.image,w.tl,types,cc);cc.ego=Vec3{0,30,0};
+    reader.capture(w.m,w.image,iw.L,types,cc);
+    const auto blinker_ms=ms_per([&]{capture_blinkers(w.m,w.image,jw.B,cc);},20);
+    const auto junction_ms=ms_per([&]{reader.capture(w.m,w.image,iw.L,types,cc);reader.capture_junctions(w.m,w.image,iw.L,jw.J,types,cc);},20)-
+                           ms_per([&]{reader.capture(w.m,w.image,iw.L,types,cc);},20);
+    reader.capture(w.m,w.image,iw.L,types,cc);reader.capture_junctions(w.m,w.image,iw.L,jw.J,types,cc);
+    std::cout<<"frame end, 128 AI vehicles, 16 junctions x 4 slots x 3 entries: turn signals "<<blinker_ms*1000<<" us ("<<cc.blinker_reads<<" reads), junction slots "
+             <<junction_ms*1000<<" us ("<<cc.junction_reads<<" reads, "<<cc.junctions.size()<<" junctions, "<<cc.slot_entries.size()<<" rows) on the fake memory\n";
+    check(cc.junctions.size()==junction_publish_limit && cc.slot_entries.size()==slot_entry_publish_limit,"crowd: 16 junctions, 48 rows");
+    check(cc.junction_reads<=jw.J.read_limit+slot_entry_publish_limit,"crowd: reads within read_limit");
+}
+
 void fallback(const json& schema) {
     auto state=base_state(schema);
     TrafficCapture traffic;traffic.captured=true;for(int i=0;i<50;++i) traffic.vehicles.push_back(entry(i+1,float(i),0,false,0));
@@ -791,7 +1061,8 @@ int main(int argc,char** argv) {
     if(argc<2) {std::cerr<<"usage: world_read_test <fields.json>\n";return 2;}
     try {
         const auto schema=load(argv[1]);
-        traffic_and_trailers(schema);parked_objects(schema);semaphores(schema);intent(schema);publish_cap();sizes(schema);intent_sizes(schema);fallback(schema);
+        traffic_and_trailers(schema);parked_objects(schema);semaphores(schema);intent(schema);junction_slots(schema);publish_cap();sizes(schema);intent_sizes(schema);
+        junction_sizes(schema);fallback(schema);
     } catch(const std::exception& e) {std::cerr<<"FAILED with exception: "<<e.what()<<"\n";return 1;}
     if(failures) {std::cerr<<failures<<" check(s) failed\n";return 1;}
     std::cout<<"World read tests passed\n";

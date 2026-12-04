@@ -1,5 +1,6 @@
 #pragma once
-// Traffic, AI trailers, parked vehicles and trailers, and semaphores (traffic lights, barriers) read from the game's memory at
+// Traffic, AI trailers, parked vehicles and trailers, semaphores (traffic lights, barriers), the AI's path
+// ahead, its turn signals and the junction conflict slots (0.72.0) read from the game's memory at
 // the SDK frame end (docs/34 "메시지 설계"). Header-only and templated on the memory reader so
 // the parsing runs game-free against a synthetic memory image (tests/world_read_test.cpp);
 // the core reads its own process through copy_memory (vehicle.cpp).
@@ -186,19 +187,47 @@ struct Intent {
     std::array<Slot,intent_max_slots> slots{};uint8_t slot_count=0;
     float progress=nan_f;  // metres along segment 0; NaN: the offset is not known
 };
+// The turn signals an AI vehicle has on (core 0.72.0, docs/41 E6): Intent::left | Intent::right
+// (both: hazard lights), 0 off, blinker_unknown when not read (trailers, parked vehicles, a failed check).
+inline constexpr uint8_t blinker_unknown=128;
+// Junction conflict slots (core 0.72.0, docs/41 E7): who is registered on which slot of a junction
+// and whom the game makes it wait for. Values only, from one frame-end read.
+inline constexpr size_t junction_publish_limit=16,slot_entry_publish_limit=48;
+struct JunctionRow {
+    uint64_t prefab_uid=0;  // map prefab of the junction's slots (their prefab parts); 0 unknown
+    int8_t kind=-1;         // the game's junction kind (+0x68), 0-5; -1 unset or implausible
+    uint16_t slot_count=0;  // slots read from its list
+};
+struct SlotEntryRow {
+    static constexpr uint8_t approaching=1,inside=2;
+    static constexpr uint8_t actor_none=0,actor_ai=1,actor_player=2,actor_other=3;
+    static constexpr uint8_t waits_none=0,waits_entry=1,waits_released=2,waits_unreadable=3;
+    uint16_t junction=0;              // index into junctions
+    int16_t slot=-1,curve=-1;         // the slot's index in its junction's list and its descriptor curve; -1 unknown
+    uint8_t list=0;                   // approaching the slot, or inside the junction
+    uint64_t actor=0;uint8_t actor_kind=actor_none;        // traffic id (the actor address); 0 for the player truck
+    int16_t waits_for=-1;             // row it waits for; -1 none or not published
+    uint64_t waits_actor=0;uint8_t waits_kind=actor_none,waits_state=waits_none;
+    float distance=nan_f,arrival=nan_f,pass=nan_f,wait=nan_f;  // m to the slot start, s to reach it, s to leave it, s stopped
+    uint32_t priority=0,priority_base=0,flags=0;           // raw +0x48, +0x44, +0x50
+};
 struct TrafficCapture {
     struct Vehicle {
         uintptr_t id=0;Placement p{};float bounds[6]{};float speed=0,accel=nan_f;
         uintptr_t towed_by=0;bool trailer=false,ai=false;Name model,kind;
         int16_t intent=-1;  // index into intents, -1 without
+        uint8_t blinker=blinker_unknown;
     };
     std::vector<Vehicle> vehicles;  // each AI vehicle followed by its trailers, then the parked ones
     std::vector<Intent> intents;    // the nearest AI vehicles' (IntentReader)
+    std::vector<JunctionRow> junctions;std::vector<SlotEntryRow> slot_entries;  // the truck's junctions first
     std::optional<Vec3> ego;        // the truck (SCS world): the publish cap keeps the nearest
     std::string error;  // the capture failed (available false)
     Notes notes;        // items or fields dropped (available stays true)
     bool captured=false;
-    uint32_t intent_reads=0;  // guarded reads of the intent walk this frame
+    bool junctions_read=false;  // the junction slot reader ran ("slots_available")
+    uint32_t intent_reads=0;    // guarded reads of the intent walk this frame
+    uint32_t junction_reads=0,blinker_reads=0;  // the same for the junction slots and the turn signals
 };
 
 template<class M> void capture_parked(const M& memory,const ImageRange& image,const TrafficLayout& L,TypeCache& types,uintptr_t manager,
@@ -207,6 +236,7 @@ template<class M> void capture_parked(const M& memory,const ImageRange& image,co
 template<class M> void capture_traffic(const M& memory,const ImageRange& image,const TrafficLayout& L,TypeCache& types,TrafficCapture& capture) {
     struct Array {uintptr_t vtable,data;uint64_t size,capacity;};
     capture.vehicles.clear();capture.intents.clear();capture.error.clear();capture.notes.clear();capture.captured=true;capture.intent_reads=0;
+    capture.junctions.clear();capture.slot_entries.clear();capture.junctions_read=false;capture.junction_reads=0;capture.blinker_reads=0;
     uintptr_t manager{};
     if(!get(memory,image.begin+L.traffic_rva,manager) || !manager) {capture.error="Traffic manager unavailable";return;}
     std::vector<uintptr_t> actors;
@@ -390,6 +420,83 @@ struct IntentLayout {
         return l;
     }
 };
+// AI turn signals (core 0.72.0, docs/41 E6; schema traffic_blinkers): the AI vehicle's model
+// object (render_vehicle ai_actor_model_offset +0x210, vtable model_vtable_rva compared exactly as
+// the camera object GT does) keeps the turn signal request in +0x1B8 bits 20 (left) and 21 (right),
+// steady while the lamp flashes (the lamp phase is +0x1C0, cleared and set again every frame).
+// Absent or invalid keys -> no blinkers, error says why.
+struct BlinkerLayout {
+    uintptr_t lights=0,lights_vtable_rva=0,state=0;uint32_t left_bit=20,right_bit=21;
+    bool usable=false;std::string error;
+    static BlinkerLayout from_schema(const json& schema) {
+        BlinkerLayout l;
+        if(!schema.contains("traffic_blinkers")) {l.error="traffic_blinkers not in schema";return l;}
+        try {
+            const auto& s=schema.at("traffic_blinkers");const auto& r=schema.at("render_vehicle");
+            l.lights=r.at("ai_actor_model_offset");l.lights_vtable_rva=r.at("model_vtable_rva");l.state=s.at("blinker_state_offset");
+            l.left_bit=s.at("left_bit");l.right_bit=s.at("right_bit");
+            if(l.left_bit>31 || l.right_bit>31 || l.left_bit==l.right_bit) throw std::runtime_error("blinker bits");
+            if(!l.lights_vtable_rva || l.lights>0x1000 || l.state>0x1000) throw std::runtime_error("offsets implausible");
+            l.usable=true;
+        } catch(const std::exception& e) {l.error=std::string("traffic_blinkers: ")+e.what();}
+        return l;
+    }
+};
+// Junction conflict slots (core 0.72.0, docs/41 E7; schema traffic_junction_slots). The slot is
+// the intersection_slot path rule (IntentLayout slot_rule_type; its path item, curve from there);
+// it points to its junction, which lists its slots and the entries inside it; each slot lists the
+// entries approaching it. An entry is one actor (AI vehicle or the player's traffic vehicle) on
+// one slot: distance, times, priority, seconds stopped, flags and the entry it waits for. Entry
+// vtable compared exactly (no type getter). Absent or invalid keys -> no junctions, error says why.
+struct JunctionLayout {
+    uintptr_t traffic_rva=0,player_vehicles=0,player_rules=0;uint32_t player_vehicle_type=2,junction_type=0x5000;
+    uintptr_t slot_junction=0,slot_node=0,slot_start=0,slot_reference=0,slot_entries=0,slot_entry_count=0,slot_size=0;
+    uintptr_t junction_slots=0,junction_slots_end=0,junction_inside=0,junction_inside_count=0,junction_kind=0,junction_size=0;
+    uintptr_t entry_vtable_rva=0,entry_actor=0,entry_slot=0,entry_next=0,entry_waits_for=0,entry_position=0,entry_arrival=0,entry_pass=0,
+              entry_priority_base=0,entry_priority=0,entry_wait=0,entry_flags=0,entry_size=0;
+    uint32_t released_flag=8;float ai_radius=150;
+    uint32_t junction_limit=junction_publish_limit,slot_limit=32,entry_limit=32,publish_limit=slot_entry_publish_limit,read_limit=2048;
+    static constexpr size_t block_limit=0x100;  // per slot / junction / entry read
+    bool usable=false;std::string error;
+    static JunctionLayout from_schema(const json& schema) {
+        JunctionLayout l;
+        if(!schema.contains("traffic_junction_slots")) {l.error="traffic_junction_slots not in schema";return l;}
+        try {
+            const auto& s=schema.at("traffic_junction_slots");
+            l.traffic_rva=schema.at("render_vehicle").at("traffic_pointer_rva");
+            l.player_vehicles=s.at("player_vehicles_offset");l.player_vehicle_type=s.at("player_vehicle_type");l.player_rules=s.at("player_rules_offset");
+            l.junction_type=s.at("junction_type");
+            l.slot_junction=s.at("slot_junction_offset");l.slot_node=s.at("slot_node_offset");l.slot_start=s.at("slot_start_offset");
+            l.slot_reference=s.at("slot_reference_offset");l.slot_entries=s.at("slot_entries_offset");l.slot_entry_count=s.at("slot_entry_count_offset");
+            l.slot_size=s.at("slot_size");
+            l.junction_slots=s.at("junction_slots_offset");l.junction_slots_end=s.at("junction_slots_end_offset");
+            l.junction_inside=s.at("junction_inside_offset");l.junction_inside_count=s.at("junction_inside_count_offset");
+            l.junction_kind=s.at("junction_kind_offset");l.junction_size=s.at("junction_size");
+            l.entry_vtable_rva=s.at("entry_vtable_rva");l.entry_actor=s.at("entry_actor_offset");l.entry_slot=s.at("entry_slot_offset");
+            l.entry_next=s.at("entry_next_offset");l.entry_waits_for=s.at("entry_waits_for_offset");l.entry_position=s.at("entry_position_offset");
+            l.entry_arrival=s.at("entry_arrival_offset");l.entry_pass=s.at("entry_pass_offset");
+            l.entry_priority_base=s.at("entry_priority_base_offset");l.entry_priority=s.at("entry_priority_offset");
+            l.entry_wait=s.at("entry_wait_offset");l.entry_flags=s.at("entry_flags_offset");l.entry_size=s.at("entry_size");
+            l.released_flag=s.at("entry_released_flag");l.ai_radius=s.at("ai_radius_m");
+            l.junction_limit=std::min<uint32_t>(s.at("junction_limit").get<uint32_t>(),uint32_t(junction_publish_limit));
+            l.slot_limit=std::min<uint32_t>(s.at("slot_limit").get<uint32_t>(),64);
+            l.entry_limit=std::min<uint32_t>(s.at("entry_limit").get<uint32_t>(),64);
+            l.publish_limit=std::min<uint32_t>(s.at("publish_limit").get<uint32_t>(),uint32_t(slot_entry_publish_limit));
+            l.read_limit=std::min<uint32_t>(s.at("read_limit").get<uint32_t>(),65536);
+            if(l.slot_size>block_limit || l.junction_size>block_limit || l.entry_size>block_limit) throw std::runtime_error("block sizes beyond the block read");
+            for(const auto end:{l.slot_junction+8,l.slot_node+8,l.slot_start+4,l.slot_reference+4,l.slot_entries+8,l.slot_entry_count+4})
+                if(end>l.slot_size) throw std::runtime_error("slot offsets beyond the slot size");
+            for(const auto end:{l.junction_slots+8,l.junction_slots_end,l.junction_inside+8,l.junction_inside_count+4,l.junction_kind+4})
+                if(end>l.junction_size) throw std::runtime_error("junction offsets beyond the junction size");
+            for(const auto end:{l.entry_actor+8,l.entry_slot+8,l.entry_next+8,l.entry_waits_for+8,l.entry_position+4,l.entry_arrival+4,l.entry_pass+4,
+                                l.entry_priority_base+4,l.entry_priority+4,l.entry_wait+4,l.entry_flags+4})
+                if(end>l.entry_size) throw std::runtime_error("entry offsets beyond the entry size");
+            if(!l.entry_vtable_rva || !l.slot_node || !l.released_flag || !std::isfinite(l.ai_radius) || l.ai_radius<0) throw std::runtime_error("values implausible");
+            l.usable=true;
+        } catch(const std::exception& e) {l.error=std::string("traffic_junction_slots: ")+e.what();}
+        return l;
+    }
+};
 template<class M> struct CountingMemory {
     const M& memory;uint32_t& reads;
     bool read(uintptr_t a,void* o,size_t n) const {++reads;return memory.read(a,o,n);}
@@ -399,6 +506,24 @@ template<class M> struct CountingMemory {
 struct ListHead {uintptr_t vtable=0;uint64_t size=0;uintptr_t begin=0,end=0,allocator[2]{},empty=0;};
 static_assert(sizeof(ListHead)==0x38);
 struct ListNode {uintptr_t next=0,prev=0,item=0;};
+
+// The turn signals of every AI vehicle in the capture (docs/41 E6). Reads per AI vehicle: 3
+// (model object pointer, its vtable, the request bits). A failed check leaves that vehicle unknown.
+template<class M> void capture_blinkers(const M& memory,const ImageRange& image,const BlinkerLayout& L,TrafficCapture& capture) {
+    capture.blinker_reads=0;
+    for(auto& v:capture.vehicles) v.blinker=blinker_unknown;
+    if(!L.usable) {capture.notes.add("AI blinkers not read (traffic_blinkers missing or invalid in the schema)");return;}
+    const CountingMemory<M> m{memory,capture.blinker_reads};
+    const auto vtable=image.begin+L.lights_vtable_rva;
+    for(auto& v:capture.vehicles) {
+        if(!v.ai) continue;
+        uintptr_t lights{},found{};uint32_t state{};
+        if(!get(m,v.id+L.lights,lights) || !object_pointer(lights)) capture.notes.add("AI model object pointer implausible (blinker unknown)");
+        else if(!get(m,lights,found) || found!=vtable) capture.notes.add("AI model object vtable unexpected (blinker unknown)");
+        else if(!get(m,lights+L.state,state)) capture.notes.add("AI turn signal state unreadable (blinker unknown)");
+        else v.blinker=uint8_t(((state>>L.left_bit)&1u)*Intent::left | ((state>>L.right_bit)&1u)*Intent::right);
+    }
+}
 
 // Reads the intent of the nearest AI vehicles at the frame end (the game's main thread, like
 // the rest of the traffic capture). Items, rules and traffic items are shared by the vehicles on
@@ -415,7 +540,7 @@ public:
         for(auto& v:capture.vehicles) v.intent=-1;
         if(!L.usable) {capture.notes.add("AI intent not read (traffic_intent missing or invalid in the schema)");return;}
         const CountingMemory<M> m{memory,capture.intent_reads};
-        items_.clear();rules_.clear();uids_.clear();order_.clear();
+        items_.clear();rules_.clear();uids_.clear();order_.clear();slot_rules_.clear();fresh_=true;
         for(size_t i=0;i<capture.vehicles.size();++i) {
             const auto& v=capture.vehicles[i];
             if(!v.ai) continue;
@@ -430,6 +555,7 @@ public:
         for(size_t k=0;k<count;++k) {
             if(capture.intent_reads>=L.read_limit) {skipped=count-k;break;}
             auto& v=capture.vehicles[order_[k].second];
+            vehicle_distance_=capture.ego?order_[k].first:0.0;
             Intent intent;
             if(!read_vehicle(m,image,L,types,v.id,intent,capture.notes)) continue;
             v.intent=int16_t(capture.intents.size());
@@ -437,7 +563,210 @@ public:
         }
         if(skipped) capture.notes.add("AI intent read budget reached (farther vehicles without intent)");
     }
+    // Junction conflict slots (docs/41 E7), after capture() in the same frame: the junctions of the
+    // slot rules on the player's traffic vehicle (path order), then of those capture() met on the
+    // nearest AI vehicles' paths within ai_radius, up to junction_limit. Per junction: its block,
+    // its slots (one block each; cached with the rules), the entries approaching each slot and those
+    // inside the junction (one block each); a waited-for entry outside the rows costs one read.
+    // Reads: 3 for the player's vehicle (+2 once for its vtable's type), 1 list head + 1 per player
+    // rule node (+1-2 per rule capture() did not read), per junction 1 + 1 per slot + 1 per entry,
+    // and the prefab uid from a slot's path item (cached with the intent's). read_limit stops it.
+    template<class M> void capture_junctions(const M& memory,const ImageRange& image,const IntentLayout& L,const JunctionLayout& J,TypeCache& types,TrafficCapture& capture) {
+        capture.junctions.clear();capture.slot_entries.clear();capture.junctions_read=false;capture.junction_reads=0;
+        auto& notes=capture.notes;
+        if(!J.usable) {notes.add("junction slots not read (traffic_junction_slots missing or invalid in the schema)");return;}
+        if(!L.usable) {notes.add("junction slots not read (traffic_intent missing or invalid in the schema)");return;}
+        if(L.slot_curve+4>J.slot_size || L.rule_item+8>J.slot_size) {notes.add("junction slots not read (slot curve or path item beyond the slot size)");return;}
+        if(!fresh_) {items_.clear();rules_.clear();uids_.clear();slot_rules_.clear();}  // no capture() this frame
+        fresh_=false;
+        slots_.clear();junction_addresses_.clear();entry_rows_.clear();waits_.clear();sources_.clear();ai_ids_.clear();
+        const CountingMemory<M> m{memory,capture.junction_reads};
+        capture.junctions_read=true;
+        for(const auto& v:capture.vehicles) if(v.ai) ai_ids_.push_back(v.id);
+        std::sort(ai_ids_.begin(),ai_ids_.end());
+        // The player's traffic vehicle: the first entry of the manager's player vehicle array, type checked.
+        player_=0;
+        {
+            uintptr_t manager{},first{};struct {uintptr_t first,data;uint64_t size,capacity;} a{};
+            if(!get(m,image.begin+J.traffic_rva,manager) || !object_pointer(manager)) notes.add("traffic manager unavailable (no player slots)");
+            else if(!get(m,manager+J.player_vehicles,a) || a.size>a.capacity || a.capacity>64 || (a.size && !object_pointer(a.data))) notes.add("player vehicle array implausible (no player slots)");
+            else if(!a.size) notes.add("no player traffic vehicle (no player slots)");
+            else if(!get(m,a.data,first) || !object_pointer(first)) notes.add("player traffic vehicle pointer implausible (no player slots)");
+            else if(const auto t=types.type_of(m,image,first,L.type_slot);!t || *t!=J.player_vehicle_type) notes.add("player traffic vehicle type is not traffic_player_vehicle (no player slots)");
+            else player_=first;
+        }
+        if(player_) {
+            ListHead head{};
+            if(!list_head(m,image,L,player_+J.player_rules,head)) notes.add("player path rule list implausible (no player slots)");
+            else {
+                uintptr_t node=head.begin;
+                for(uint64_t i=0;i<head.size && i<L.rule_limit;++i) {
+                    ListNode n{};
+                    if(!object_pointer(node) || !get(m,node,n)) {notes.add("player path rule list node unreadable (rules cut)");break;}
+                    if(n.item==head.empty) break;
+                    node=n.next;
+                    if(!object_pointer(n.item)) {notes.add("player path rule pointer implausible (skipped)");continue;}
+                    const auto& r=rule(m,image,L,types,n.item);
+                    if(r.ok && r.type==L.slot_type) sources_.push_back(n.item);
+                }
+            }
+        }
+        for(const auto& [distance,address]:slot_rules_) if(distance<=J.ai_radius) sources_.push_back(address);
+        bool budget=false;
+        for(const auto address:sources_) {
+            if(capture.junction_reads>=J.read_limit) {budget=true;break;}
+            const auto& s=slot(m,image,L,J,types,address);
+            if(!s.ok) {notes.add(s.reason);continue;}
+            if(std::find(junction_addresses_.begin(),junction_addresses_.end(),s.junction)!=junction_addresses_.end()) continue;
+            if(junction_addresses_.size()>=J.junction_limit) {notes.add("junctions over the limit (farther ones cut)");break;}
+            junction_addresses_.push_back(s.junction);
+        }
+        size_t dropped=0;
+        for(const auto junction:junction_addresses_) {
+            if(capture.junction_reads>=J.read_limit) {budget=true;break;}
+            if(!read_junction(m,image,L,J,types,junction,capture,dropped)) {budget=true;break;}
+        }
+        if(budget) notes.add("junction slot read budget reached (farther junctions cut)");
+        if(dropped) notes.add("slot entries over the publish limit (farther junctions' cut)");
+        // Whom each row waits for: a row of this frame, else the entry read once.
+        for(size_t i=0;i<capture.slot_entries.size();++i) {
+            auto& r=capture.slot_entries[i];const auto target=waits_[i];
+            if(!target) continue;
+            if(const auto found=entry_rows_.find(target);found!=entry_rows_.end() && found->second<capture.slot_entries.size()) {
+                const auto& t=capture.slot_entries[found->second];
+                r.waits_for=int16_t(found->second);r.waits_actor=t.actor;r.waits_kind=t.actor_kind;
+                r.waits_state=(t.flags&J.released_flag)?SlotEntryRow::waits_released:SlotEntryRow::waits_entry;
+                continue;
+            }
+            Entry e;
+            if(entry(m,image,J,target,e)) {r.waits_state=SlotEntryRow::waits_unreadable;notes.add("waited-for slot entry unreadable");continue;}
+            r.waits_kind=actor_kind(e.actor,r.waits_actor);
+            r.waits_state=(e.flags&J.released_flag)?SlotEntryRow::waits_released:SlotEntryRow::waits_entry;
+        }
+    }
 private:
+    struct Slot {
+        bool ok=false;const char* reason=nullptr;
+        uintptr_t junction=0,item=0,next=0,entries=0;uint32_t entry_count=0;float start=nan_f,reference=nan_f;int32_t curve=-1;
+    };
+    struct Entry {uintptr_t actor=0,slot=0,next=0,waits=0;float position=nan_f,arrival=nan_f,pass=nan_f,wait=nan_f;uint32_t priority=0,priority_base=0,flags=0;};
+    std::unordered_map<uintptr_t,Slot> slots_;
+    std::unordered_map<uintptr_t,size_t> entry_rows_;  // entry address -> row (rows past the publish limit: their would-be index)
+    std::vector<uintptr_t> junction_addresses_,junction_slots_,sources_,waits_,ai_ids_;
+    std::vector<std::pair<double,uintptr_t>> slot_rules_;  // (vehicle distance, slot rule) met by capture()
+    double vehicle_distance_=0;uintptr_t player_=0;bool fresh_=false;
+
+    uint8_t actor_kind(uintptr_t actor,uint64_t& id) const {
+        if(player_ && actor==player_) {id=0;return SlotEntryRow::actor_player;}
+        id=actor;
+        return std::binary_search(ai_ids_.begin(),ai_ids_.end(),actor)?SlotEntryRow::actor_ai:SlotEntryRow::actor_other;
+    }
+    template<class M> const Slot& slot(const M& m,const ImageRange& image,const IntentLayout& L,const JunctionLayout& J,TypeCache& types,uintptr_t address) {
+        if(const auto found=slots_.find(address);found!=slots_.end()) return found->second;
+        Slot s;std::array<uint8_t,JunctionLayout::block_limit> b{};uintptr_t vtable{};
+        if(!object_pointer(address) || !m.read(address,b.data(),J.slot_size)) s.reason="junction slot unreadable";
+        else {
+            std::memcpy(&vtable,b.data(),8);
+            const auto type=types.type_of_vtable(m,image,vtable,L.type_slot);
+            if(!type || *type!=L.slot_type) s.reason="junction slot is not an intersection slot";
+            else {
+                std::memcpy(&s.junction,b.data()+J.slot_junction,8);std::memcpy(&s.item,b.data()+L.rule_item,8);std::memcpy(&s.next,b.data()+J.slot_node,8);
+                std::memcpy(&s.entries,b.data()+J.slot_entries,8);std::memcpy(&s.entry_count,b.data()+J.slot_entry_count,4);
+                std::memcpy(&s.start,b.data()+J.slot_start,4);std::memcpy(&s.reference,b.data()+J.slot_reference,4);std::memcpy(&s.curve,b.data()+L.slot_curve,4);
+                if(!object_pointer(s.junction)) s.reason="junction slot's junction pointer implausible";
+                else if(s.entries && !object_pointer(s.entries)) s.reason="junction slot entry list implausible";
+                else s.ok=true;
+            }
+        }
+        return slots_.emplace(address,s).first->second;
+    }
+    template<class M> const char* entry(const M& m,const ImageRange& image,const JunctionLayout& J,uintptr_t address,Entry& e) {
+        std::array<uint8_t,JunctionLayout::block_limit> b{};uintptr_t vtable{};
+        if(!object_pointer(address) || !m.read(address,b.data(),J.entry_size)) return "slot entry unreadable (list cut)";
+        std::memcpy(&vtable,b.data(),8);
+        if(vtable!=image.begin+J.entry_vtable_rva) return "slot entry is not an intersection slot entry (list cut)";
+        std::memcpy(&e.actor,b.data()+J.entry_actor,8);std::memcpy(&e.slot,b.data()+J.entry_slot,8);std::memcpy(&e.next,b.data()+J.entry_next,8);
+        std::memcpy(&e.waits,b.data()+J.entry_waits_for,8);std::memcpy(&e.position,b.data()+J.entry_position,4);
+        std::memcpy(&e.arrival,b.data()+J.entry_arrival,4);std::memcpy(&e.pass,b.data()+J.entry_pass,4);
+        std::memcpy(&e.priority_base,b.data()+J.entry_priority_base,4);std::memcpy(&e.priority,b.data()+J.entry_priority,4);
+        std::memcpy(&e.wait,b.data()+J.entry_wait,4);std::memcpy(&e.flags,b.data()+J.entry_flags,4);
+        if(!object_pointer(e.actor)) return "slot entry actor implausible (list cut)";
+        if(e.next && !object_pointer(e.next)) return "slot entry next pointer implausible (list cut)";
+        if(e.waits && !object_pointer(e.waits)) e.waits=0;  // not an entry: published as waiting for nobody
+        return nullptr;
+    }
+    // One junction: its row, then its entries (slot by slot, then inside). False: read budget spent.
+    template<class M> bool read_junction(const M& m,const ImageRange& image,const IntentLayout& L,const JunctionLayout& J,TypeCache& types,uintptr_t junction,
+                                         TrafficCapture& capture,size_t& dropped) {
+        auto& notes=capture.notes;
+        std::array<uint8_t,JunctionLayout::block_limit> b{};
+        if(!m.read(junction,b.data(),J.junction_size)) {notes.add("junction unreadable (skipped)");return true;}
+        uintptr_t vtable{},node{},inside{};uint32_t inside_count{};int32_t kind{};
+        std::memcpy(&vtable,b.data(),8);std::memcpy(&node,b.data()+J.junction_slots,8);std::memcpy(&inside,b.data()+J.junction_inside,8);
+        std::memcpy(&inside_count,b.data()+J.junction_inside_count,4);std::memcpy(&kind,b.data()+J.junction_kind,4);
+        const auto type=types.type_of_vtable(m,image,vtable,L.type_slot);
+        if(!type || *type!=J.junction_type) {notes.add("junction is not an intersection (skipped)");return true;}
+        JunctionRow row;
+        if(kind>=-1 && kind<=127) row.kind=int8_t(kind);else notes.add("junction kind implausible");
+        auto& slots=junction_slots_;slots.clear();
+        const auto end=junction+J.junction_slots_end;
+        while(node!=end) {
+            if(slots.size()>=J.slot_limit) {notes.add("junction slots over the limit (cut)");break;}
+            if(!object_pointer(node) || node<J.slot_node) {notes.add("junction slot node implausible (slots cut)");break;}
+            const auto address=node-J.slot_node;
+            if(std::find(slots.begin(),slots.end(),address)!=slots.end()) {notes.add("junction slot list loops (cut)");break;}
+            const auto& s=slot(m,image,L,J,types,address);
+            if(!s.ok) {notes.add(s.reason);break;}
+            if(s.junction!=junction) {notes.add("junction slot belongs to another junction (slots cut)");break;}
+            slots.push_back(address);node=s.next;
+        }
+        row.slot_count=uint16_t(slots.size());
+        // The map prefab: the first slot whose path item is a prefab part with a uid.
+        for(const auto address:slots) {
+            const auto item_address=slots_.at(address).item;
+            if(!object_pointer(item_address)) continue;
+            const auto& it=item(m,image,L,types,item_address,notes);
+            if(it.ok && it.segment.kind==Intent::prefab_part && it.segment.item_uid) {row.prefab_uid=it.segment.item_uid;break;}
+        }
+        const auto index=uint16_t(capture.junctions.size());
+        capture.junctions.push_back(row);
+        const auto value=[](float v,float low,float high){return std::isfinite(v) && v>=low && v<=high?v:nan_f;};
+        for(size_t k=0;k<=slots.size();++k) {
+            const bool in=k==slots.size();
+            uintptr_t address=in?inside:slots_.at(slots[k]).entries;
+            const uint32_t count=in?inside_count:slots_.at(slots[k]).entry_count;
+            if(address && !object_pointer(address)) {notes.add("junction inside list implausible (skipped)");continue;}
+            if(count>J.entry_limit) notes.add("slot entries over the limit (cut)");
+            const uint32_t limit=std::min(count,J.entry_limit);
+            uint32_t n=0;
+            for(;address && n<limit;++n) {
+                if(capture.junction_reads>=J.read_limit) return false;
+                Entry e;
+                if(const auto reason=entry(m,image,J,address,e)) {notes.add(reason);break;}
+                if(entry_rows_.count(address)) {notes.add("slot entry listed twice (list cut)");break;}
+                SlotEntryRow r;r.junction=index;r.list=in?SlotEntryRow::inside:SlotEntryRow::approaching;
+                const auto own=in?std::find(slots.begin(),slots.end(),e.slot)-slots.begin():ptrdiff_t(k);
+                if(!in && e.slot!=slots[k]) {notes.add("slot entry names another slot (list cut)");break;}
+                if(own<ptrdiff_t(slots.size())) {
+                    const auto& s=slots_.at(slots[size_t(own)]);
+                    r.slot=int16_t(own);r.curve=s.curve>=-1 && s.curve<=4095?int16_t(s.curve):int16_t(-1);
+                    // As the game's 0x12FC960: entry distance - slot reference - slot start; FLT_MAX until set.
+                    r.distance=value(e.position-s.reference-s.start,-10000.f,10000.f);
+                } else notes.add("inside entry on a slot outside the junction's list");
+                r.arrival=value(e.arrival,-3600.f,3600.f);r.pass=value(e.pass,-3600.f,3600.f);r.wait=value(e.wait,0.f,9999.f);
+                r.priority=e.priority;r.priority_base=e.priority_base;r.flags=e.flags;
+                r.actor_kind=actor_kind(e.actor,r.actor);
+                if(capture.slot_entries.size()<J.publish_limit) {
+                    entry_rows_.emplace(address,capture.slot_entries.size());
+                    capture.slot_entries.push_back(r);waits_.push_back(e.waits);
+                } else {entry_rows_.emplace(address,SIZE_MAX);++dropped;}
+                address=e.next;
+            }
+            if(address && n>=limit && count<=J.entry_limit) notes.add("slot entry list longer than its count (cut)");
+            else if(!address && n<limit) notes.add("slot entry list shorter than its count");
+        }
+        return true;
+    }
     struct Item {bool ok=false;const char* reason=nullptr;Intent::Segment segment;};
     struct Rule {bool ok=false;uint32_t type=0;uintptr_t item=0;float start=nan_f,length=nan_f;uint32_t value=0;};
     std::unordered_map<uintptr_t,Item> items_;
@@ -572,6 +901,7 @@ private:
                 b.end=r.length<=100000?float(starts[segment]+r.start+r.length):nan_f;  // FLT_MAX: open end
             } else if(r.type==L.slot_type) {
                 if(out.segments[segment].kind!=Intent::prefab_part) continue;
+                slot_rules_.push_back({vehicle_distance_,n.item});  // the junction slot reader starts from these
                 if(r.value>4095) {notes.add("AI intersection slot curve implausible (skipped)");continue;}
                 if(out.slot_count>=intent_max_slots) {notes.add("AI intersection slots over the limit (cut)");continue;}
                 out.slots[out.slot_count++]={uint8_t(segment),uint16_t(r.value)};
@@ -627,7 +957,20 @@ inline json traffic_json(const TrafficCapture& capture,size_t limit=traffic_publ
                 {"towed_by",v.towed_by},{"model",std::string(v.model.view())},{"kind",std::string(v.kind.view())}});
             // AI intent (0.69.0): only the nearest AI vehicles carry it (intent_publish_limit).
             if(v.intent>=0 && size_t(v.intent)<capture.intents.size()) list.back()["path"]=intent_json(capture.intents[size_t(v.intent)]);
+            // Turn signals on now (0.72.0, docs/41 E6): only when read.
+            if(v.blinker!=blinker_unknown) list.back()["blinker"]=int(v.blinker);
         }
+    }
+    // Junction conflict slots (0.72.0, docs/41 E7): compact rows, the truck's junctions first.
+    result["slots_available"]=capture.junctions_read;
+    if(capture.junctions_read) {
+        json junctions=json::array(),entries=json::array();
+        for(const auto& j:capture.junctions) junctions.push_back({j.prefab_uid,int(j.kind),int(j.slot_count)});
+        for(const auto& e:capture.slot_entries)
+            entries.push_back({int(e.junction),int(e.slot),int(e.curve),int(e.list),e.actor,int(e.actor_kind),int(e.waits_for),e.waits_actor,int(e.waits_kind),
+                int(e.waits_state),number_or_null(e.distance,1e3),number_or_null(e.arrival,1e3),number_or_null(e.pass,1e3),e.priority,e.priority_base,
+                number_or_null(e.wait,1e3),e.flags});
+        result["junctions"]=std::move(junctions);result["slot_entries"]=std::move(entries);
     }
     std::string error=capture.error;
     if(!capture.notes.empty()) error+=(error.empty()?"":"; ")+capture.notes.text();
@@ -844,21 +1187,29 @@ inline json semaphores_json(const SemaphoreCapture& capture) {
 //   intent      intent_publish_limit 48   x max_intent_bytes 1,024       =  49,152 (0.69.0: the
 //               "path" of the nearest AI vehicles, 8 segments with room for both node uids,
 //               4 turn signal spans, 8 slots)
+//   junctions   max_junction_section_bytes 7,168 (0.72.0: junction_publish_limit 16 rows x
+//               max_junction_row_bytes 32 + slot_entry_publish_limit 48 rows x
+//               max_slot_entry_bytes 136 + 128 for the keys; widest rows 29 and 128 bytes)
 //   base        SDK, wheels, drive, ego, drivetrain, mirrors: measured 21,100 (10 truck and
 //               8 trailer wheels, 7 mirrors), plus the gameplay event window (0.67.0, at most
 //               game_events.hpp kWindowBytes 16,384); 0.68.0's wear, lamp, job and map channels
 //               and nine more trailers all present: 29,452 in world_read_test (21,215 with the
-//               0.67.0 schema); allowed max_base_state_bytes = 57,344 (106,496 before 0.69.0)
+//               0.67.0 schema); allowed max_base_state_bytes = 50,176 (57,344 before 0.72.0,
+//               106,496 before 0.69.0): 29,452 + 16,384 leaves 4,340 for job_target
 //   total                                                                  262,144
 // tests/world_read_test.cpp builds the widest entries the caps allow (20-digit ids, every number
 // at its widest, 63-character names of characters JSON escapes) - 496 and 338 bytes, a widest
 // path of 980 bytes - and checks the maxima and the whole worst case (178,268 bytes without
 // paths, 225,308 with 48 widest paths, 0.69.0) against the slot. A realistic rounded entry is
-// about 220 bytes, a live-like path about 300. Parked entries (0.66.0) share the 256 cap and have the same keys
+// about 220 bytes, a live-like path about 300. The turn signal key (0.72.0) adds at most 12 bytes
+// to an AI entry (the widest is then 508). Parked entries (0.66.0) share the 256 cap and have the same keys
 // with an empty model and a 14-character kind, so they are narrower than the widest AI entry
 // (the test prints both). fit_state is the one-shot fallback should the arithmetic be wrong.
-inline constexpr size_t max_traffic_entry_bytes=512,max_semaphores=64,max_semaphore_bytes=384,max_intent_bytes=1024,max_base_state_bytes=57344;
-static_assert(traffic_publish_limit*max_traffic_entry_bytes+max_semaphores*max_semaphore_bytes+intent_publish_limit*max_intent_bytes+max_base_state_bytes<=262144);
+inline constexpr size_t max_traffic_entry_bytes=512,max_semaphores=64,max_semaphore_bytes=384,max_intent_bytes=1024,max_base_state_bytes=50176;
+inline constexpr size_t max_junction_row_bytes=32,max_slot_entry_bytes=136,max_junction_section_bytes=7168;
+static_assert(junction_publish_limit*max_junction_row_bytes+slot_entry_publish_limit*max_slot_entry_bytes+128<=max_junction_section_bytes);
+static_assert(traffic_publish_limit*max_traffic_entry_bytes+max_semaphores*max_semaphore_bytes+intent_publish_limit*max_intent_bytes+
+              max_junction_section_bytes+max_base_state_bytes<=262144);
 struct FitResult {std::string text;bool fallback=false;};
 inline void append_error(json& section,const std::string& text) {
     const auto old=section.value("error",std::string{});
@@ -871,7 +1222,10 @@ inline FitResult fit_state(json& state,size_t limit) {
     if(r.text.size()<=limit || !state.contains("engine")) return r;
     auto& engine=state["engine"];
     if(engine.contains("semaphores")) {engine["semaphores"]["items"]=json::array();append_error(engine["semaphores"],"state slot full: all semaphores dropped");}
-    if(engine.contains("traffic")) {engine["traffic"]["vehicles"]=json::array();append_error(engine["traffic"],"state slot full: all traffic dropped");}
+    if(engine.contains("traffic")) {
+        engine["traffic"]["vehicles"]=json::array();append_error(engine["traffic"],"state slot full: all traffic dropped");
+        if(engine["traffic"].contains("slot_entries")) {engine["traffic"]["junctions"]=json::array();engine["traffic"]["slot_entries"]=json::array();}
+    }
     r.text=state.dump();r.fallback=true;
     return r;
 }

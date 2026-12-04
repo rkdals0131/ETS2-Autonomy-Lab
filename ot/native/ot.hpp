@@ -44,11 +44,13 @@ json read_world_traffic(const json& schema);
 // Layout, type cache and the semaphore cache live with the caller's thread.
 struct WorldReader {
     world::TrafficLayout traffic;world::SemaphoreLayout semaphores;world::IntentLayout intent;
+    world::BlinkerLayout blinkers;world::JunctionLayout junctions;
     world::TypeCache types;world::SemaphoreReader semaphore_reader;world::IntentReader intent_reader;ImageRange image;
     explicit WorldReader(const json& schema);
 };
-// intent_ticks (optional): QPC ticks of the AI intent walk inside the traffic capture.
-void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture,uint64_t* intent_ticks=nullptr);
+// intent_ticks (optional): QPC ticks of the AI intent walk inside the traffic capture;
+// slot_ticks (optional): of the turn signal and junction slot reads after it (0.72.0).
+void capture_world_traffic(WorldReader& reader,const json& vehicle,TrafficCapture& capture,uint64_t* intent_ticks=nullptr,uint64_t* slot_ticks=nullptr);
 void capture_semaphores(WorldReader& reader,const json& vehicle,SemaphoreCapture& capture);
 using world::traffic_json;
 using world::semaphores_json;

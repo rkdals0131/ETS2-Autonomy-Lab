@@ -51,7 +51,9 @@ using bridge::V;
 namespace {
 // exact_length false: messages whose sequences are all empty, for which the generated type's
 // serializer reports a longer buffer than it writes (its content matches the relay's bytes; seen
-// 2026-11-30 with rmw_fastrtps on Jazzy), so only the fields are compared.
+// 2026-11-30 with rmw_fastrtps on Jazzy), so only the fields are compared. The same holds for
+// some empty sequences among filled ones (TrafficState 0.11.0 without paths or junction slots:
+// 8-20 bytes more, measured 2026-12-05; exact once every sequence has an element).
 template<class T> T decode(const bridge::Packet& packet,const std::string& topic,bool exact_length=true) {
     const json* found=nullptr;int count=0;
     for(const auto& message:packet.meta.at("messages")) if(message.at("topic")==topic) {found=&message;++count;}
@@ -105,11 +107,12 @@ json telemetry() {
         {"output_torque_nm",9000.0},{"gear_ratio",6.9},{"retarder_level",.3},{"engine_brake",.2},
         {"wheel_brake_torque_nm",{10.0,20.0,30.0,40.0}},{"trailer_wheel_brake_torque_nm",{5.0,6.0}}};
     json traffic={{"available",true},{"vehicles",{
-        {{"id",11},{"x",1.0},{"y",2.0},{"yaw",.3},{"speed_mps",4.0},{"length_m",12.0},{"width_m",2.5},{"z",.5},{"height_m",3.0}},
-        {{"id",12},{"x",5.0},{"y",6.0},{"yaw",.7},{"speed_mps",8.0},{"length_m",4.5},{"width_m",1.8}}, // a core before 0.47.1: no heights
+        // Core 0.72.0: the turn signals on (3: both, hazard lights); a value of the wrong shape is unknown.
+        {{"id",11},{"x",1.0},{"y",2.0},{"yaw",.3},{"speed_mps",4.0},{"length_m",12.0},{"width_m",2.5},{"z",.5},{"height_m",3.0},{"blinker",3}},
+        {{"id",12},{"x",5.0},{"y",6.0},{"yaw",.7},{"speed_mps",8.0},{"length_m",4.5},{"width_m",1.8},{"blinker","left"}}, // a core before 0.47.1: no heights
         // Core 0.65.0: acceleration (null: unknown), towing, names; a trailer as its own entry.
         {{"id",13},{"x",9.0},{"y",1.0},{"yaw",.1},{"speed_mps",20.0},{"length_m",6.1},{"width_m",2.5},{"z",.4},{"height_m",3.9},
-         {"accel_mps2",-1.25},{"towed_by",0},{"model","traffic.volvo.fh_2024.gt_4x2"},{"kind","truck_semi"},
+         {"accel_mps2",-1.25},{"towed_by",0},{"model","traffic.volvo.fh_2024.gt_4x2"},{"kind","truck_semi"},{"blinker",1},
          // Core 0.69.0: the AI intent. A road lane, two prefab parts (the second with both node uids),
          // a row of the wrong shape (left out); a left span and an open right span; two slots.
          {"path",{{"progress_m",nullptr},
@@ -118,7 +121,16 @@ json telemetry() {
                   {"blinkers",{{1,93.537,103.537},{2,125.026,nullptr}}},{"slots",{{2,3},{2,17}}}}}},
         {{"id",14},{"x",-.8},{"y",1.0},{"yaw",.1},{"speed_mps",19.5},{"length_m",13.6},{"width_m",2.6},{"z",.3},{"height_m",3.6},
          {"accel_mps2",nullptr},{"towed_by",13},{"model",""},{"kind","trailer"}}}},
-        {"error","trailer owner is not the towing actor"}};
+        {"error","trailer owner is not the towing actor"},
+        // Core 0.72.0: junction conflict slots. Junction 1 and entry rows 1 (of junction 1) and 2
+        // (wrong shape) are left out; row 0 waits for row 3, which becomes row 1.
+        {"slots_available",true},
+        {"junctions",{{uint64_t{0x0530b9f278c80001},3,3},{1,"bad"},{0x7000,-1,1}}},
+        {"slot_entries",{{0,0,11,1,13,1,3,0,2,1,4.0,1.25,3.5,0x30001,0x30001,7.75,1},
+                         {1,0,1,1,12,1,-1,0,0,0,1.0,1.0,1.0,0,0,0.0,0},
+                         {0,1,"x"},
+                         {0,2,13,2,0,2,-1,0,0,0,-3.0,nullptr,nullptr,uint64_t{0x80000000},uint64_t{0x80030002},0.0,8},
+                         {2,0,21,1,99,3,1,0,0,0,30.0,6.0,8.0,0,0x20000,0.0,0}}}};
     json semaphores={{"available",true},{"phase","sdk_frame_end"},{"error","traffic light state outside 0/1/2/4/8/32"},{"items",{
         {{"prefab_uid",uint64_t{0x057be2c3c76b0001}},{"number",1},{"type_raw",3},{"kind",1},{"x",11.5},{"y",-2.0},{"z",32.9},{"yaw",1.57},
          {"state",8},{"time_remaining_s",5.899},{"green_s",16.0},{"amber_s",3.0},{"red_s",24.0},{"red_amber_s",0.0},{"cycle_s",43.0},{"offset_s",22.0},
@@ -237,6 +249,36 @@ TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
     EXPECT_EQ(traffic.blinker_start_m,(std::vector<float>{93.537f,125.026f}));EXPECT_EQ(traffic.blinker_end_m[0],103.537f);EXPECT_TRUE(std::isnan(traffic.blinker_end_m[1]));
     EXPECT_EQ(traffic.slot_first,(std::vector<uint32_t>{0,0,0,2}));EXPECT_EQ(traffic.slot_count,(std::vector<uint8_t>{0,0,2,0}));
     EXPECT_EQ(traffic.slot_segment,(std::vector<uint8_t>{2,2}));EXPECT_EQ(traffic.slot_curve,(std::vector<uint16_t>{3,17}));
+    // ets2_msgs 0.11.0: turn signals per entry, the junction conflict slots flattened.
+    EXPECT_EQ(traffic.blinker_state,(std::vector<uint8_t>{TS::BLINKER_LEFT|TS::BLINKER_RIGHT,TS::BLINKER_UNKNOWN,TS::BLINKER_LEFT,TS::BLINKER_UNKNOWN}));
+    EXPECT_TRUE(traffic.slots_available);
+    EXPECT_EQ(traffic.junction_prefab_uid,(std::vector<uint64_t>{0x0530b9f278c80001,0x7000}));EXPECT_EQ(traffic.junction_kind,(std::vector<int8_t>{3,-1}));
+    EXPECT_EQ(traffic.junction_slot_count,(std::vector<uint16_t>{3,1}));
+    EXPECT_EQ(traffic.slot_entry_junction,(std::vector<uint16_t>{0,0,1}));EXPECT_EQ(traffic.slot_entry_slot,(std::vector<int16_t>{0,2,0}));
+    EXPECT_EQ(traffic.slot_entry_curve,(std::vector<int16_t>{11,13,21}));
+    EXPECT_EQ(traffic.slot_entry_list,(std::vector<uint8_t>{TS::SLOT_ENTRY_APPROACHING,TS::SLOT_ENTRY_INSIDE,TS::SLOT_ENTRY_APPROACHING}));
+    EXPECT_EQ(traffic.slot_entry_actor,(std::vector<uint64_t>{13,0,99}));
+    EXPECT_EQ(traffic.slot_entry_actor_kind,(std::vector<uint8_t>{TS::ACTOR_AI_VEHICLE,TS::ACTOR_PLAYER,TS::ACTOR_OTHER}));
+    EXPECT_EQ(traffic.slot_entry_waits_for,(std::vector<int16_t>{1,-1,-1}));EXPECT_EQ(traffic.slot_entry_waits_for_actor,(std::vector<uint64_t>{0,0,0}));
+    EXPECT_EQ(traffic.slot_entry_waits_for_kind,(std::vector<uint8_t>{TS::ACTOR_PLAYER,TS::ACTOR_NONE,TS::ACTOR_NONE}));
+    EXPECT_EQ(traffic.slot_entry_waits_state,(std::vector<uint8_t>{TS::WAITS_ENTRY,TS::WAITS_NONE,TS::WAITS_NONE}));
+    EXPECT_EQ(traffic.slot_entry_distance_m,(std::vector<float>{4,-3,30}));EXPECT_EQ(traffic.slot_entry_wait_s,(std::vector<float>{7.75f,0,0}));
+    ASSERT_EQ(traffic.slot_entry_arrival_s.size(),3u);ASSERT_EQ(traffic.slot_entry_pass_s.size(),3u);
+    EXPECT_EQ(traffic.slot_entry_arrival_s[0],1.25f);EXPECT_TRUE(std::isnan(traffic.slot_entry_arrival_s[1]));EXPECT_EQ(traffic.slot_entry_arrival_s[2],6.f);
+    EXPECT_EQ(traffic.slot_entry_pass_s[0],3.5f);EXPECT_TRUE(std::isnan(traffic.slot_entry_pass_s[1]));EXPECT_EQ(traffic.slot_entry_pass_s[2],8.f);
+    EXPECT_EQ(traffic.slot_entry_priority,(std::vector<uint32_t>{0x30001,0x80000000,0}));EXPECT_EQ(traffic.slot_entry_priority_base,(std::vector<uint32_t>{0x30001,0x80030002,0x20000}));
+    EXPECT_EQ(traffic.slot_entry_priority_class,(std::vector<uint8_t>{3,0,0}));EXPECT_EQ(traffic.slot_entry_priority_value,(std::vector<uint16_t>{1,0,0}));
+    EXPECT_EQ(traffic.slot_entry_flags,(std::vector<uint32_t>{1,TS::SLOT_FLAG_RELEASED,0}));
+    EXPECT_EQ((traffic.slot_entry_priority[1]&TS::PRIORITY_AGAINST_SLOT_BIT),TS::PRIORITY_AGAINST_SLOT_BIT);
+    EXPECT_EQ((traffic.slot_entry_priority_base[0]>>TS::PRIORITY_CLASS_SHIFT)&TS::PRIORITY_CLASS_MASK,3u);
+    // A core before 0.72.0: no slots, every turn signal unknown.
+    {
+        auto older=state;auto& tr=older["engine"]["traffic"];tr.erase("slots_available");tr.erase("junctions");tr.erase("slot_entries");
+        for(auto& v:tr["vehicles"]) v.erase("blinker");
+        const auto o=decode<ets2_msgs::msg::TrafficState>(bridge::state_messages(older,"session",base,true),"/ets2/ground_truth/traffic",false);
+        EXPECT_FALSE(o.slots_available);EXPECT_TRUE(o.junction_prefab_uid.empty() && o.slot_entry_actor.empty() && o.slot_entry_flags.empty());
+        EXPECT_EQ(o.blinker_state,std::vector<uint8_t>(4,TS::BLINKER_UNKNOWN));
+    }
 
     const auto lights=decode<ets2_msgs::msg::SemaphoreState>(packet,"/ets2/ground_truth/semaphores");
     expect_stamp(lights.header.stamp,us);EXPECT_EQ(lights.header.frame_id,"world");EXPECT_EQ(lights.sdk_frame,1234u);
@@ -261,6 +303,7 @@ TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
     EXPECT_FALSE(off_lights.available);EXPECT_EQ(off_lights.error,"traffic_semaphores not in schema");EXPECT_TRUE(off_lights.state.empty());
     const auto off_traffic=decode<ets2_msgs::msg::TrafficState>(off_packet,"/ets2/ground_truth/traffic",false);
     EXPECT_FALSE(off_traffic.available);EXPECT_TRUE(off_traffic.id.empty() && off_traffic.kind.empty() && off_traffic.path_first.empty() && off_traffic.slot_curve.empty());
+    EXPECT_TRUE(!off_traffic.slots_available && off_traffic.blinker_state.empty() && off_traffic.junction_kind.empty() && off_traffic.slot_entry_wait_s.empty());
 }
 
 // The core's caps (256 entries, 48 of them with the widest path: 8 segments with node uids, 4
@@ -271,7 +314,7 @@ TEST(Messages,TrafficIntentAtTheCaps) {
     for(int i=0;i<256;++i) {
         json v={{"id",uint64_t(UINT64_MAX-i)},{"x",-123456.789},{"y",123456.789},{"yaw",-3.1416},{"speed_mps",-33.333},{"length_m",13.789},
                 {"width_m",2.654},{"z",-4095.999},{"height_m",4.321},{"accel_mps2",-29.123},{"towed_by",uint64_t(UINT64_MAX)},
-                {"model",std::string(63,'m')},{"kind",std::string(63,'k')}};
+                {"model",std::string(63,'m')},{"kind",std::string(63,'k')},{"blinker",3}};
         if(i<48) {
             json segments=json::array(),blinkers=json::array(),slots=json::array();
             for(int k=0;k<8;++k) segments.push_back({2,99999.992,uint64_t(UINT64_MAX),14,14,4095,4095,uint64_t(UINT64_MAX),uint64_t(UINT64_MAX)});
@@ -281,13 +324,64 @@ TEST(Messages,TrafficIntentAtTheCaps) {
         }
         vehicles.push_back(v);
     }
-    state["engine"]["traffic"]={{"available",true},{"vehicles",vehicles},{"error",std::string(2000,'e')}};
+    // 0.72.0 caps: 16 junction rows and 48 entry rows at their widest.
+    json junctions=json::array(),entries=json::array();
+    for(int k=0;k<16;++k) junctions.push_back({uint64_t(UINT64_MAX),-1,64});
+    for(int k=0;k<48;++k) entries.push_back({15,-1,4095,1,uint64_t{0x7FFFFFFEFFF8},3,47-k,uint64_t{0x7FFFFFFEFFF8},3,3,-9999.999,-3599.999,-3599.999,
+                                             uint64_t{UINT32_MAX},uint64_t{UINT32_MAX},9998.999,uint64_t{UINT32_MAX}});
+    state["engine"]["traffic"]={{"available",true},{"vehicles",vehicles},{"error",std::string(2000,'e')},{"slots_available",true},
+                                {"junctions",junctions},{"slot_entries",entries}};
     const auto packet=bridge::state_messages(state,"session",base,true);
     const auto traffic=decode<ets2_msgs::msg::TrafficState>(packet,"/ets2/ground_truth/traffic");
     ASSERT_EQ(traffic.id.size(),256u);
+    EXPECT_EQ(traffic.blinker_state,std::vector<uint8_t>(256,3));EXPECT_EQ(traffic.junction_kind.size(),16u);ASSERT_EQ(traffic.slot_entry_flags.size(),48u);
+    EXPECT_EQ(traffic.slot_entry_waits_for.front(),47);EXPECT_EQ(traffic.slot_entry_priority_class.back(),15u);EXPECT_EQ(traffic.slot_entry_priority_value.back(),65535u);
     EXPECT_EQ(traffic.path_kind.size(),48u*8);EXPECT_EQ(traffic.blinker_side.size(),48u*4);EXPECT_EQ(traffic.slot_curve.size(),48u*8);
     EXPECT_EQ(traffic.path_first[47],47u*8);EXPECT_EQ(traffic.path_count[47],8u);EXPECT_EQ(traffic.path_count[48],0u);EXPECT_EQ(traffic.path_first[255],48u*8);
     EXPECT_EQ(traffic.path_node_out_uid.back(),UINT64_MAX);EXPECT_EQ(traffic.slot_curve.back(),4095u);
+}
+
+// The core's own JSON (world_read.hpp traffic_json, core 0.72.0) for turn signals and junction
+// slots, through the relay, field for field.
+TEST(Messages,CoreJunctionSlotsReachTheMessage) {
+    using namespace ot::world;
+    using TS=ets2_msgs::msg::TrafficState;
+    TrafficCapture capture;capture.captured=true;capture.junctions_read=true;
+    TrafficCapture::Vehicle v;v.id=0x16609d70f60;v.p={10,30,-20,0,0,1,0,0,0};
+    const float box[6]{-1.25f,0,-3,1.25f,3.8f,3};std::copy(box,box+6,v.bounds);v.speed=8;v.ai=true;v.blinker=Intent::right;
+    auto trailer=v;trailer.id=0x16609d71f60;trailer.trailer=true;trailer.ai=false;trailer.towed_by=v.id;trailer.blinker=blinker_unknown;
+    capture.vehicles={v,trailer};
+    // A path with every intent array filled, so the length check is exact (see decode).
+    Intent path;path.segments[0].kind=Intent::prefab_part;path.segments[0].length=12.5f;path.segments[0].item_uid=0x0530b9f278c80001;
+    path.segments[0].node_in=1;path.segment_count=1;path.blinkers[0]={Intent::right,1,5};path.blinker_count=1;path.slots[0]={0,17};path.slot_count=1;
+    capture.intents={path};capture.vehicles[0].intent=0;
+    capture.junctions.push_back({0x0530b9f278c80001,5,4});
+    SlotEntryRow a;a.junction=0;a.slot=1;a.curve=17;a.list=SlotEntryRow::approaching;a.actor=v.id;a.actor_kind=SlotEntryRow::actor_ai;
+    a.waits_for=1;a.waits_actor=0;a.waits_kind=SlotEntryRow::actor_player;a.waits_state=SlotEntryRow::waits_entry;
+    a.distance=23.456f;a.arrival=2.5f;a.pass=4.25f;a.wait=1.5f;a.priority=0x50002;a.priority_base=0x50002;a.flags=1;
+    SlotEntryRow p;p.junction=0;p.slot=3;p.curve=-1;p.list=SlotEntryRow::inside;p.actor=0;p.actor_kind=SlotEntryRow::actor_player;
+    p.priority=0x80000000;p.priority_base=0x80030000;p.flags=2;  // distance and times unknown (NaN)
+    capture.slot_entries={a,p};
+    auto state=telemetry();state["engine"]["traffic"]=traffic_json(capture);
+    const auto traffic=decode<TS>(bridge::state_messages(state,"session",base,true),"/ets2/ground_truth/traffic");
+    EXPECT_EQ(traffic.id,(std::vector<uint64_t>{0x16609d70f60,0x16609d71f60}));
+    EXPECT_EQ(traffic.blinker_state,(std::vector<uint8_t>{TS::BLINKER_RIGHT,TS::BLINKER_UNKNOWN}));
+    EXPECT_TRUE(traffic.slots_available);
+    EXPECT_EQ(traffic.junction_prefab_uid,(std::vector<uint64_t>{0x0530b9f278c80001}));EXPECT_EQ(traffic.junction_kind,(std::vector<int8_t>{5}));
+    EXPECT_EQ(traffic.junction_slot_count,(std::vector<uint16_t>{4}));
+    EXPECT_EQ(traffic.slot_entry_slot,(std::vector<int16_t>{1,3}));EXPECT_EQ(traffic.slot_entry_curve,(std::vector<int16_t>{17,-1}));
+    EXPECT_EQ(traffic.slot_entry_list,(std::vector<uint8_t>{TS::SLOT_ENTRY_APPROACHING,TS::SLOT_ENTRY_INSIDE}));
+    EXPECT_EQ(traffic.slot_entry_actor,(std::vector<uint64_t>{0x16609d70f60,0}));
+    EXPECT_EQ(traffic.slot_entry_actor_kind,(std::vector<uint8_t>{TS::ACTOR_AI_VEHICLE,TS::ACTOR_PLAYER}));
+    EXPECT_EQ(traffic.slot_entry_waits_for,(std::vector<int16_t>{1,-1}));
+    EXPECT_EQ(traffic.slot_entry_waits_for_kind,(std::vector<uint8_t>{TS::ACTOR_PLAYER,TS::ACTOR_NONE}));
+    EXPECT_EQ(traffic.slot_entry_waits_state,(std::vector<uint8_t>{TS::WAITS_ENTRY,TS::WAITS_NONE}));
+    ASSERT_EQ(traffic.slot_entry_distance_m.size(),2u);
+    EXPECT_FLOAT_EQ(traffic.slot_entry_distance_m[0],23.456f);EXPECT_TRUE(std::isnan(traffic.slot_entry_distance_m[1]));
+    EXPECT_EQ(traffic.slot_entry_arrival_s[0],2.5f);EXPECT_TRUE(std::isnan(traffic.slot_entry_arrival_s[1]));
+    EXPECT_EQ(traffic.slot_entry_pass_s[0],4.25f);EXPECT_TRUE(std::isnan(traffic.slot_entry_wait_s[1]));EXPECT_EQ(traffic.slot_entry_wait_s[0],1.5f);
+    EXPECT_EQ(traffic.slot_entry_priority_class,(std::vector<uint8_t>{5,0}));EXPECT_EQ(traffic.slot_entry_priority_value,(std::vector<uint16_t>{2,0}));
+    EXPECT_EQ(traffic.slot_entry_priority_base,(std::vector<uint32_t>{0x50002,0x80030000}));EXPECT_EQ(traffic.slot_entry_flags,(std::vector<uint32_t>{1,2}));
 }
 
 TEST(Messages,MotionStaticAndDiagnosticMessagesMatchTheGeneratedTypes) {
