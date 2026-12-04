@@ -96,7 +96,7 @@ if(BUILD_TESTING)
   target_include_directories(longitudinal_test PRIVATE src)
   target_link_libraries(longitudinal_test acc_controller)
   ament_add_gtest(planning_test test/planning_test.cpp test/signal_stop_test.cpp test/barrier_destination_test.cpp test/junction_yield_test.cpp
-    test/stop_sign_test.cpp test/planner_debug_test.cpp test/junction_intent_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    test/stop_sign_test.cpp test/planner_debug_test.cpp test/junction_intent_test.cpp test/junction_c9_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(planning_test PRIVATE cxx_std_20)
   target_include_directories(planning_test PRIVATE src)
   target_link_libraries(planning_test behaviortree_cpp::behaviortree_cpp)
@@ -126,7 +126,7 @@ if(BUILD_TESTING)
   ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
     test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
     test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp test/yard_drive_test.cpp
-    test/prediction_test.cpp
+    test/prediction_test.cpp test/intent_predictor_test.cpp
     ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)

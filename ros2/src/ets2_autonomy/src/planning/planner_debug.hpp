@@ -6,7 +6,9 @@
 // vehicles timed, with when they enter and leave the zone), the barrier and the toll booth, the
 // destination, the lane change wishes (the tree's, the route's, the gaps beside) and the policy's
 // last decision; with the AI's exit intent looked at (P1-17), each timed vehicle's intent and the yield
-// decision the other way ("yield_intent"). The node publishes one JSON object per tick (10 Hz) on /ets2/planning/debug
+// decision the other way ("yield_intent"); with C9 on the junction entry (junction_yield.hpp), the
+// junction decided as a "prediction" object (its cells, the interaction) and, with
+// junction_c9_compare, the decision without C9 ("yield_plain"). The node publishes one JSON object per tick (10 Hz) on /ets2/planning/debug
 // (std_msgs/String). Not repeated: the decision words, the tree's node states and the state machine's
 // note (BehaviorStatus on /ets2/planning/behavior) and the policy's own record (/ets2/planning/policy).
 // No ROS here.
@@ -128,6 +130,46 @@ inline nlohmann::json yield_json(const YieldTrace& trace,size_t* quiet=nullptr) 
     return junctions;
 }
 
+// The "prediction" object for the junction entry (junction_yield.hpp's C9 rules): the junction decided;
+// null without C9 or a junction. With every cell (its slack to the truck going now, the front of
+// its vehicle to the zone's start), what C9 changed, the approach cap.
+inline nlohmann::json yield_prediction_json(const YieldDecision& y,const YieldSettings& s,double t) {
+    if(!s.c9 || !y.junction) return nullptr;
+    nlohmann::json p={{"c9",prediction::c9_version},{"predictor",s.c9_predictor},{"plan",prediction::plan_name(y.plan)},{"what","junction "+hex(y.prefab_uid)}};
+    if(y.stop) p["wait_line_s"]=num(y.s,1);
+    if(std::isfinite(y.cap_mps)) p["cap_mps"]=num(y.cap_mps,2);
+    if(y.approach) p["approach"]=true;
+    if(!y.change.empty()) p["change"]=y.change;
+    const auto cell_json=[&](size_t i) {
+        const auto& c=y.cells[i];
+        nlohmann::json k={{"actor",c.front},{"source",prediction::source_name(c.source)},{"right",prediction::right_name(c.right)},{"space",prediction::space_name(c.space)},
+                          {"s",{num(c.s_lo,1),num(c.s_hi,1)}},{"t",{num(c.t_in,2),num(c.t_out,2)}},{"margin_s",num(c.margin_s,2)}};
+        if(i<y.cell_front_m.size()) k["front_m"]=num(y.cell_front_m[i],1);
+        if(i<y.cell_slack_s.size()) k["slack_s"]=num(y.cell_slack_s[i],2);
+        if(c.yields) k["yields"]=true;
+        return k;
+    };
+    if(y.deciding>=0 && size_t(y.deciding)<y.cells.size()) {
+        auto k=cell_json(size_t(y.deciding));
+        const bool chosen=std::isfinite(y.ego_in);
+        k["ego"]={num(chosen?y.ego_in:y.ours_in,2),num(chosen?y.ego_out:y.ours_out,2)};
+        k["why"]=y.reason;
+        p["deciding"]=std::move(k);
+    }
+    p["conflicts"]=y.cells.size();p["hypotheses"]=y.cells.size();
+    nlohmann::json cells=nlohmann::json::array();
+    for(size_t i=0;i<y.cells.size();++i) cells.push_back(cell_json(i));
+    if(!cells.empty()) p["cells"]=std::move(cells);
+    const auto& ia=y.interaction;
+    nlohmann::json interaction={{"phase",prediction::Interaction::phase_name(ia.phase)},{"creeps",ia.creeps}};
+    if(ia.other) interaction["other"]=ia.other;
+    if(ia.phase!=prediction::Interaction::None) {interaction["waited_s"]=num(ia.waited(t),1);interaction["other_standing_s"]=num(ia.other_standing(t),1);}
+    if(ia.deadlocks) interaction["deadlocks"]=ia.deadlocks;
+    if(!ia.why.empty() && ia.phase!=prediction::Interaction::None) interaction["why"]=ia.why;
+    p["interaction"]=std::move(interaction);
+    return p;
+}
+
 inline nlohmann::json planner_debug(const Context& c) {
     const auto& w=c.w;
     nlohmann::json out={{"t",num(w.t,2)},{"speed",num(w.speed,2)},{"path_s",w.lane?num(w.path_s,2):nlohmann::json(nullptr)},
@@ -171,6 +213,7 @@ inline nlohmann::json planner_debug(const Context& c) {
             const auto& y=c.yield_stop;
             if(y.vehicle) {stop["vehicle"]=y.vehicle;stop["ours_s"]={num(y.ours_in,2),num(y.ours_out,2)};stop["theirs_s"]={num(y.theirs_in,2),num(y.theirs_out,2)};}
             if(y.traffic_unknown) stop["traffic_unknown"]=true;
+            if(c.yield_settings.c9) {stop["plan"]=prediction::plan_name(y.plan);if(std::isfinite(y.cap_mps)) stop["cap_mps"]=num(y.cap_mps,2);}
             if(std::isfinite(y.clear_since)) stop["clear_s"]=num(w.t-y.clear_since,1);
         }
         stops.push_back(std::move(stop));
@@ -199,6 +242,19 @@ inline nlohmann::json planner_debug(const Context& c) {
         if(quiet) out["junctions_without_conflicts"]=quiet;
     }
     if(!c.yield_trace.traffic_known) out["yield_traffic_unknown"]=true;
+    // C9 on the junction entry: the junction decided, the speed cap given, the decision without C9.
+    if(c.yield_settings.c9) {
+        out["prediction"]=yield_prediction_json(c.yield_stop,c.yield_settings,w.t);
+        const double cap=c.speed_cap();
+        out["speed_cap_mps"]=std::isfinite(cap)?num(cap,2):nlohmann::json(nullptr);
+        if(c.yield_compare && (c.yield_plain.junction || c.yield_stop.junction)) {
+            const auto& o=c.yield_plain;
+            nlohmann::json plain={{"stop",o.stop},{"reason",o.reason},{"differs",o.stop!=c.yield_stop.stop}};
+            if(o.junction) plain["prefab"]=hex(o.prefab_uid);
+            if(o.vehicle) plain["vehicle"]=o.vehicle;
+            out["yield_plain"]=std::move(plain);
+        }
+    }
     // The AI's exit intent in the yield (P1-17): the mode, whether this tick's traffic carried intent, and
     // the decision the other way (shadow: with the intent; on: without it) when a junction is watched.
     if(c.yield_settings.intent!=YieldSettings::Intent::Off) {

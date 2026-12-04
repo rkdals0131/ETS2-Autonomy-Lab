@@ -65,10 +65,14 @@ inline const char* space_words(Space s) {
 inline bool others(Space s) {return s==Space::SameWay || s==Space::Oncoming || s==Space::Junction || s==Space::Unknown;}
 
 // The lines that tell what lies beside the own lane (all optional).
+// A scene junction line's prefab (map uid) and navigation curve (the descriptor's index, as C1's
+// j:<uid>:<curve> and the game's AI plan E4); 0 and -1 when the provider does not give them.
+struct LineTag {std::uint64_t prefab=0;int curve=-1;};
 struct SceneSpace {
     std::vector<std::vector<Xy>> centre;     // lines between the two directions of a road
     std::vector<std::vector<Xy>> lane;       // lines between two lanes of one direction
     std::vector<std::vector<Xy>> junction;   // junction navigation curves
+    std::vector<LineTag> junction_tags;      // junction's prefab and curve, one each (the intent predictor)
     std::vector<const LanePath*> side_lanes; // lanes beside the own one going its way (the provider's side files)
     double junction_half_m=2.25;             // a junction curve's band (docs/43)
     double reach_m=6;                        // a centre or lane line counts within this of the point
@@ -89,7 +93,16 @@ inline SceneSpace scene_space(const nlohmann::json& scene) {
             const Xy q{p.at(0).get<double>(),p.at(1).get<double>()};
             if(std::isfinite(q[0]) && std::isfinite(q[1]) && (points.empty() || q!=points.back())) points.push_back(q);
         }
-        if(points.size()>=2) to->push_back(std::move(points));
+        if(points.size()<2) continue;
+        to->push_back(std::move(points));
+        if(to==&out.junction) {
+            LineTag tag;
+            if(line.contains("prefab") && line.at("prefab").is_string()) {
+                try {tag.prefab=std::stoull(line.at("prefab").get<std::string>(),nullptr,16);} catch(...) {tag.prefab=0;}
+            }
+            if(line.contains("curve") && line.at("curve").is_number_integer()) tag.curve=line.at("curve").get<int>();
+            out.junction_tags.push_back(tag);
+        }
     }
     return out;
 }

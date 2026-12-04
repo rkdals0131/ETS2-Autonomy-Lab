@@ -332,7 +332,8 @@ struct Inputs {
     double hitch=NAN;                  // tractor yaw - trailer yaw, rad (NaN: straight)
     bool trailer=true;                 // a trailer is coupled
     bool must_stop=false;              // the stop line in force is one the truck keeps (red, stop sign, barrier): no creep
-    std::string predictor;             // "velocity" | "line" (drive_speed's turn_predictor); empty: Settings::predict's
+    std::string predictor;             // "velocity" | "line" | "intent" (drive_speed's turn_predictor); empty: Settings::predict's
+    const prediction::PlannedCurves* planned=nullptr;   // intent: the AI's planned junction curves (TrafficState's E4)
 };
 
 struct Frame {
@@ -883,7 +884,8 @@ private:
         prediction::PredictSettings chosen;
         if(!in.predictor.empty() && in.predictor!=s_.predict.predictor) {chosen=s_.predict;chosen.predictor=in.predictor;ps=&chosen;}
         prediction::PredictContext ctx;
-        ctx.lines=ps->predictor=="line"?&scene_space_.junction:nullptr;
+        ctx.lines=ps->predictor=="line" || ps->predictor=="intent"?&scene_space_.junction:nullptr;
+        if(ps->predictor=="intent") {ctx.line_tags=&scene_space_.junction_tags;ctx.planned=in.planned;}
         ctx.ego_z=in.ego_z;ctx.grade=in.grade;ctx.stamp_s=in.t;
         {const auto here=lane.at(x);ctx.ego_x=here.x;ctx.ego_y=here.y;ctx.ego_yaw=lane.heading(x);}
         std::vector<Xy> zone;

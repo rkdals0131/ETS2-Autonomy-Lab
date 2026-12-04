@@ -70,6 +70,11 @@ struct Context {
     // decision the other way, every tick with its own hold (shadow: with the intent, on: without it), for
     // the record ("would the truck have gone"). Empty with the intent off.
     YieldDecision yield_other;
+    // C9 (junction_yield.hpp's C9 rules, yield_settings.c9) with yield_compare (the planner's
+    // junction_c9_compare): the decision without C9 too, every tick with its own hold, and in the decision
+    // words where it differs ("junction without C9: ..."), for the record. Empty otherwise.
+    bool yield_compare=false;
+    YieldDecision yield_plain;
     // With trace (the planner's debug record, planner_debug.hpp): what this tick's yield decision looked
     // at (junction_yield.hpp's YieldTrace), cleared by begin(). Off: nothing is gathered.
     bool trace=false;
@@ -141,10 +146,15 @@ struct Context {
         if(!toll.status.empty()) decision+="; barrier: "+toll.status+(barriers && toll_activate?"":" [shown only]");
         if(destination_stop.stop) decision+=std::string("; ")+(destination_stop.arrived?destination_stop.reason:"destination: stop")+(destination_stops?"":" [shown only]");
         if(stop_sign.junction) decision+="; stop sign: "+stop_sign.reason+(stop_signs?"":" [shown only]");
-        if(yield_stop.junction) decision+=std::string("; junction: ")+(yield_stop.stop?"yield":"go")+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
+        if(yield_stop.junction) decision+=std::string("; junction: ")+yield_words(yield_stop)+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
+        if(yield_settings.c9 && yield_compare && (yield_stop.junction || yield_plain.junction) && yield_stop.stop!=yield_plain.stop)
+            decision+=std::string("; junction without C9: ")+(yield_plain.stop?"yield":"go")+" ("+yield_plain.reason+")";
         if(const int side=junction_side)
             decision+=std::string("; turn signal ")+(side<0?"left":"right")+" for the junction"+(turn_blinkers?"":" [shown only]");
     }
+    // The planner's speed cap (/ets2/planning/speed_cap): the yield's (C9: Slow, the approach
+    // cap, the creep) when the planner acts on it; INFINITY none.
+    double speed_cap() const {return yields && yield_settings.c9 && yield_stop.junction?yield_stop.cap_mps:INFINITY;}
     // Any stop kind on: the planner publishes the stop point.
     bool stops_on() const {return signals || barriers || destination_stops || yields || stop_signs;}
     // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason
@@ -378,6 +388,10 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     // intent looked at, also the decision the other way (Context::yield_other).
     f.registerSimpleAction("JunctionYield",[&c](BT::TreeNode&) {
         c.yield_stop=junction_yield(c.w,c.yield_settings,c.yield_stop,c.trace?&c.yield_trace:nullptr);
+        if(c.yield_settings.c9 && c.yield_compare) {
+            auto plain=c.yield_settings;plain.c9=false;
+            c.yield_plain=junction_yield(c.w,plain,c.yield_plain);
+        } else c.yield_plain={};
         if(c.yield_settings.intent==YieldSettings::Intent::Off) c.yield_other={};
         else {
             auto other=c.yield_settings;

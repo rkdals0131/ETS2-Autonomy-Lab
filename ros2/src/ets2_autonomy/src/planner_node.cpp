@@ -59,6 +59,7 @@
 #include <ets2_msgs/msg/vehicle_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <std_msgs/msg/float32.hpp>
+#include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int8.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/u_int32.hpp>
@@ -191,6 +192,26 @@ int main(int argc,char** argv) {
             c.yield_settings.intent=*use;c.yield_settings.intent_match=*match;
         }
         c.yield_settings.intent_keep_m=node->declare_parameter("yield_intent_keep_m",c.yield_settings.intent_keep_m);
+        // The junction entry on C9 (junction_yield.hpp's C9 rules). junction_c9 (default false:
+        // the yield rule alone, no speed cap published): the cells, Slow, the approach cap, the creep and deadlock, the
+        // defence, and the speed cap on /ets2/planning/speed_cap (std_msgs/Float64, m/s, NaN none; every tick).
+        // junction_c9_rear, _slow, _approach, _creep, _defend (default true): each part with junction_c9 (false: as the
+        // rule alone). junction_c9_predictor: line (default, the flow lines; the exit intent as yield_use_intent says) or
+        // intent (the flow lines narrowed by the AI's plan: yield_use_intent on). junction_c9_compare (default false):
+        // the decision without C9 too, in the decision words where it differs and in the debug record.
+        c.yield_settings.c9=node->declare_parameter("junction_c9",false);
+        c.yield_settings.c9_rear=node->declare_parameter("junction_c9_rear",true);
+        c.yield_settings.c9_slow=node->declare_parameter("junction_c9_slow",true);
+        c.yield_settings.c9_approach=node->declare_parameter("junction_c9_approach",true);
+        c.yield_settings.c9_creep=node->declare_parameter("junction_c9_creep",true);
+        c.yield_settings.c9_defend=node->declare_parameter("junction_c9_defend",true);
+        c.yield_compare=node->declare_parameter("junction_c9_compare",false);
+        {
+            const auto predictor=node->declare_parameter<std::string>("junction_c9_predictor","line");
+            if(predictor!="line" && predictor!="intent") throw std::runtime_error("junction_c9_predictor must be line or intent");
+            c.yield_settings.c9_predictor=predictor;
+            if(c.yield_settings.c9 && predictor=="intent") c.yield_settings.intent=planning::YieldSettings::Intent::On;
+        }
         for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.margin_per_s,c.yield_settings.traffic_stale_s,c.yield_settings.follow_decel_mps2,
                             c.yield_settings.intent_keep_m})
             if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s, yield_margin_per_s, yield_traffic_stale_s, yield_follow_decel_mps2 and yield_intent_keep_m "
@@ -333,6 +354,8 @@ int main(int argc,char** argv) {
         auto policy_record=node->create_publisher<std_msgs::msg::String>("/ets2/planning/policy",rclcpp::QoS(10));
         auto activate=node->create_publisher<std_msgs::msg::UInt32>("/ets2/planning/activate",rclcpp::QoS(1));
         auto debug_topic=node->create_publisher<std_msgs::msg::String>("/ets2/planning/debug",rclcpp::QoS(10));
+        // The speed cap only with junction_c9: without it nothing is published.
+        auto speed_cap=c.yield_settings.c9?node->create_publisher<std_msgs::msg::Float64>("/ets2/planning/speed_cap",rclcpp::QoS(1)):nullptr;
 
         BT::BehaviorTreeFactory factory;
         planning::register_nodes(factory,c);
@@ -357,6 +380,7 @@ int main(int argc,char** argv) {
         uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
         planning::Context::Stop said_stop;            // the stop in force last said in the log
         uint64_t said_yield_vehicle=0,said_yield_prefab=0;   // the yield last said in the log
+        double said_cap=INFINITY;   // the speed cap last said in the log (C9)
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
         auto timer=node->create_wall_timer(100ms,[&] {
@@ -380,6 +404,8 @@ int main(int argc,char** argv) {
             // drive_speed's gap numbers (lane_gap.hpp): its front bumper (0 in the standby's
             // AssistState: the old 6 m), 15 m behind with a trailer (pose within 200 ms), else 3 m.
             w.gap_front_m=live && assist->truck_front_m>0?assist->truck_front_m:6;w.gap_rear_m=now-trailer_time<=200ms?15:3;
+            // The body's real rear (C9, junction_yield.hpp): the hitch and trailer with a trailer, the cab without.
+            w.body_rear_m=planning::body_rear_m(now-trailer_time<=200ms);
             if(now-traffic_time>500ms) {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
             w.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
             if(now-blocked_time>500ms) w.blocked_m=NAN;
@@ -564,6 +590,16 @@ int main(int argc,char** argv) {
                              <<(o.stop?"yield to vehicle "+std::to_string(o.vehicle)+" ("+o.reason+(o.intent.empty()?"":"; its intent: "+o.intent)+")":"go ("+o.reason+")")<<std::endl;
                     said_intent_prefab=key_prefab;said_intent_vehicle=key_vehicle;
                 } else if(!differs) said_intent_prefab=said_intent_vehicle=0;
+            }
+            if(speed_cap) {
+                // The yield's cap when the planner acts on it, else NaN: drive_speed takes a value for 0.5 s.
+                std_msgs::msg::Float64 cap;const double value=c.speed_cap();cap.data=std::isfinite(value)?value:NAN;speed_cap->publish(cap);
+                if(std::isfinite(value)!=std::isfinite(said_cap) || (std::isfinite(value) && std::abs(value-said_cap)>.25)) {
+                    if(std::isfinite(value)) std::cout<<std::fixed<<std::setprecision(1)<<"Speed cap: "<<value<<" m/s ("<<planning::yield_words(c.yield_stop)<<" at junction "
+                                                    <<planning::debug::hex(c.yield_stop.prefab_uid)<<": "<<c.yield_stop.reason<<")"<<std::defaultfloat<<std::endl;
+                    else std::cout<<"Speed cap: none"<<std::endl;
+                    said_cap=value;
+                }
             }
             if(debug_on) {std_msgs::msg::String text;text.data=planning::debug::planner_debug(c).dump();debug_topic->publish(text);}
         });

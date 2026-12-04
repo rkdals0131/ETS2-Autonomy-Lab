@@ -11,6 +11,14 @@
 //             line_ahead_m (40 m) ahead of it within line_match_m of its heading line and with that
 //             heading (straight on to the start, then along it): one hypothesis each (a branch), past
 //             the line's end straight on. None found: velocity. Trailers: velocity.
+//   intent    line's branches narrowed by the game's plan for the vehicle (PredictContext::planned,
+//             planned_curves: the junction curves of its plan E4 by prefab uid and descriptor curve index, the
+//             scene's junction lines named by PredictContext::line_tags): the branches on a
+//             planned curve (Source Intent). None of them planned (no plan for the vehicle, lines without
+//             tags, the plan's curves not among the branches): line's branches (Source Line); none: velocity.
+//             A prefab part's plan names its first and last curve and the curves of its slots (every
+//             intersection record on its chain, 12-02 probe): a chain curve between without a record is not
+//             named, so a vehicle on one keeps the branch it heads into next, or all of them.
 // Vehicles below stopped_mps (0.5 m/s): a Standing hypothesis (where it is, all the time), and unless
 // parked or farther than waiting_m (15 m) from the zone (PredictContext::zone, the space decided about),
 // a launch now at launch_mps2 (1.5 m/s^2, up to launch_max_mps) along the predictor's paths. A parked
@@ -37,7 +45,6 @@
 #include <string>
 #include <vector>
 
-namespace planning {struct AiIntent;}   // planning/world.hpp (E4); the intent predictor is 43-2's
 
 namespace prediction {
 
@@ -76,9 +83,13 @@ struct Prediction {
         return nullptr;
     }
 };
+// The junction curves of each vehicle's plan (front id; planned_curves below).
+using PlannedCurves=std::map<std::uint64_t,std::vector<LineTag>>;
 struct PredictContext {          // what is there; the rest stays empty
     const std::vector<std::vector<Xy>>* lines=nullptr;      // C3 flow lines, scene junction curves
-    const std::vector<planning::AiIntent>* intents=nullptr;  // E4 (core 0.69.0 or later); not used in 43-1
+    // The intent predictor: lines' prefab and curve (one each; SceneSpace::junction_tags) and the plans.
+    const std::vector<LineTag>* line_tags=nullptr;
+    const PlannedCurves* planned=nullptr;
     double ego_z=NAN,grade=NAN;  // another level left out (lane_gap.hpp's other_level)
     // Beyond docs/43:
     double ego_x=NAN,ego_y=NAN,ego_yaw=NAN;   // other_level's distance along the truck's heading
@@ -97,6 +108,28 @@ struct PredictSettings {
     double braking_mps2=1;       // 43-1b: braking harder than this, a moving vehicle also gets a stop hypothesis; 0 none
     double held_gap_m=10;        // 43-1b: a standing vehicle this close behind another standing one gets no launch; 0 off
 };
+
+// The junction curves of each vehicle's plan (the game's E4, planning::AiIntent: segments with kind,
+// item_uid, curve_first and curve_last; slots with segment and curve): per prefab part its map prefab
+// with its first and last curve and its slots' curves. A part without its map uid (0) names nothing.
+template<class Intent> PlannedCurves planned_curves(const std::vector<Intent>& intents) {
+    PlannedCurves out;
+    for(const auto& a:intents) {
+        auto& tags=out[a.id];
+        const auto add=[&](std::uint64_t prefab,int curve) {
+            if(!prefab || curve<0) return;
+            for(const auto& q:tags) if(q.prefab==prefab && q.curve==curve) return;
+            tags.push_back({prefab,curve});
+        };
+        for(std::size_t k=0;k<a.segments.size();++k) {
+            const auto& g=a.segments[k];
+            if(g.kind!=Intent::prefab_part) continue;
+            add(g.item_uid,g.curve_first);add(g.item_uid,g.curve_last);
+            for(const auto& sl:a.slots) if(sl.segment==int(k)) add(g.item_uid,sl.curve);
+        }
+    }
+    return out;
+}
 
 namespace detail {
 // A path to move a box along: points with arc length; straight on past the end.
@@ -185,7 +218,7 @@ inline Prediction predict(const std::vector<Actor>& actors,const PredictContext&
         }
         return b;
     };
-    char why[64];
+    char why[112];
     for(const auto& a:actors) {
         // Another level.
         if(std::isfinite(a.z) && std::isfinite(a.height) && std::isfinite(c.ego_z)) {
@@ -228,7 +261,22 @@ inline Prediction predict(const std::vector<Actor>& actors,const PredictContext&
         const double brake=!stopped && s.braking_mps2>0 && std::isfinite(a.accel) && a.accel<-s.braking_mps2?-a.accel:0.0;
         const auto braking=[&](double t) {const double ts=speed/brake;return t<ts?speed*t-.5*brake*t*t:.5*speed*ts;};
         std::vector<std::pair<detail::Route,int>> paths;
-        if(s.predictor=="line" && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
+        const bool intent=s.predictor=="intent";
+        if((s.predictor=="line" || intent) && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
+        // The intent predictor: the branches on the vehicle's planned curves (the header's rule).
+        bool planned=false;
+        if(intent && !paths.empty() && c.line_tags && c.planned) {
+            const auto it=c.planned->find(a.front?a.front:a.id);
+            if(it!=c.planned->end()) {
+                std::vector<std::pair<detail::Route,int>> kept;
+                for(auto& p:paths) {
+                    if(std::size_t(p.second)>=c.line_tags->size()) continue;
+                    const auto& tag=(*c.line_tags)[std::size_t(p.second)];
+                    for(const auto& q:it->second) if(q.prefab==tag.prefab && q.curve==tag.curve) {kept.push_back(p);break;}
+                }
+                if(!kept.empty()) {paths=std::move(kept);planned=true;}
+            }
+        }
         if(paths.empty()) {
             Hypothesis h{a.id,Source::Velocity,false,stopped?"launch from standing":"heading",{}};
             h.boxes=boxes(detail::straight(a.x,a.y,a.yaw),distance);
@@ -240,14 +288,17 @@ inline Prediction predict(const std::vector<Actor>& actors,const PredictContext&
             }
             continue;
         }
+        const Source source=planned?Source::Intent:Source::Line;
         for(const auto& [route,line]:paths) {
-            std::snprintf(why,sizeof why,"%sline %d",stopped?"launch along ":"",line);
-            Hypothesis h{a.id,Source::Line,false,why,{}};
+            char tag[48]="";
+            if(planned) {const auto& q=(*c.line_tags)[std::size_t(line)];std::snprintf(tag,sizeof tag," (prefab %llx curve %d)",(unsigned long long)q.prefab,q.curve);}
+            std::snprintf(why,sizeof why,"%s%sline %d%s",planned?"intent: ":"",stopped?"launch along ":"",line,tag);
+            Hypothesis h{a.id,source,false,why,{}};
             h.boxes=boxes(route,distance);
             out.hypotheses.push_back(std::move(h));
             if(brake>0) {
-                std::snprintf(why,sizeof why,"braking to a stop along line %d",line);
-                Hypothesis b{a.id,Source::Line,false,why,{}};
+                std::snprintf(why,sizeof why,"%sbraking to a stop along line %d%s",planned?"intent: ":"",line,tag);
+                Hypothesis b{a.id,source,false,why,{}};
                 b.boxes=boxes(route,braking);
                 out.hypotheses.push_back(std::move(b));
             }

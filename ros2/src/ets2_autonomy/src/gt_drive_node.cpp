@@ -5,6 +5,7 @@
 #include <ets2_msgs/msg/vehicle_state.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int8.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/u_int32.hpp>
@@ -35,6 +36,8 @@
 #include "control/stop_point.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/junction_turn.hpp"
+#include "control/planner_cap.hpp"
+#include "planning/junction_intent.hpp"
 #include "control/autopilot.hpp"
 #include "control/pad_trigger.hpp"
 #include "control/maneuver.hpp"
@@ -51,11 +54,13 @@
 #include <ets2_msgs/msg/wheel_state.hpp>
 #include <ets2_msgs/srv/drive_control.hpp>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <iostream>
 #include <numbers>
 #include <optional>
@@ -102,16 +107,28 @@ int main(int argc,char** argv) {
     // stop line, the nearer), slows (cap conflict), or creeps at CrawlSpeed to show its intent to a vehicle
     // standing for it; the wide turn's choice then no longer falls back to the lane as is (junction_turn.hpp).
     std::atomic<bool> turn_conflicts_on{node->declare_parameter("turn_conflicts",false)};
-    // turn_predictor ("velocity" or "line"; default junction_turn's, velocity; can be set while running; 43-1b): the
-    // turn conflicts' prediction of the traffic, straight on at each vehicle's velocity or along the scene's lanes.
-    // Another value at the start: a warning, and the default.
+    // turn_predictor ("velocity", "line" or "intent"; default junction_turn's, velocity; can be set while
+    // running): the turn conflicts' prediction of the traffic, straight on at each vehicle's velocity, along
+    // the scene's lanes, or along the scene's lanes the game's plan for the vehicle runs on (the traffic's E4 arrays,
+    // prediction/predict.hpp's intent: line where it names none). Another value at the start: a warning, and the default.
     const std::string turn_predictor_default=junction_turn::Settings{}.predict.predictor;
-    std::atomic<bool> turn_line_on{turn_predictor_default=="line"};
+    static constexpr std::array<const char*,3> turn_predictors{"velocity","line","intent"};
+    const auto predictor_index=[](const std::string& name) {
+        for(size_t i=0;i<turn_predictors.size();++i) if(name==turn_predictors[i]) return int(i);
+        return -1;
+    };
+    std::atomic<int> turn_predictor{std::max(0,predictor_index(turn_predictor_default))};
     {
         const auto given=node->declare_parameter<std::string>("turn_predictor",turn_predictor_default);
-        if(given=="line" || given=="velocity") turn_line_on=given=="line";
-        else std::cerr<<"turn_predictor "<<given<<" is neither velocity nor line: "<<turn_predictor_default<<std::endl;
+        if(const int i=predictor_index(given);i>=0) turn_predictor=i;
+        else std::cerr<<"turn_predictor "<<given<<" is not velocity, line or intent: "<<turn_predictor_default<<std::endl;
     }
+    // The planner's speed cap (planner_cap.hpp): /ets2/planning/speed_cap, the cap "planner" while a
+    // value is at most 0.5 s old; the planner publishes it with its junction_c9 only.
+    PlannerCap planner_cap;
+    const auto clock_s=[] {return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();};
+    // The AI's planned junction curves (the traffic's E4 arrays) for the intent predictor; null: none.
+    std::shared_ptr<const prediction::PlannedCurves> ai_planned;
     // The yard mode (S43, P2-11f; planning/yard_drive.hpp, yard_session.hpp, control/maneuver.hpp), autopilot mode
     // only: off a lane in a known yard the start button couples the job's trailer and leaves the yard onto a lane
     // (then the autopilot drives on), and after the arrival and the player's choice it parks and drops the trailer.
@@ -135,8 +152,8 @@ int main(int argc,char** argv) {
             if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths" || p.get_name()=="turn_conflicts" || p.get_name()=="yard") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
                 refused.reason=p.get_name()+" must be bool";return refused;
             }
-            if(p.get_name()=="turn_predictor" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_STRING || (p.as_string()!="velocity" && p.as_string()!="line"))) {
-                refused.reason="turn_predictor must be velocity or line";return refused;
+            if(p.get_name()=="turn_predictor" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_STRING || predictor_index(p.as_string())<0)) {
+                refused.reason="turn_predictor must be velocity, line or intent";return refused;
             }
             if(p.get_name()=="limit_preview_deceleration_mps2" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !std::isfinite(p.as_double()) || !(p.as_double()>0))) {
                 refused.reason="limit_preview_deceleration_mps2 must be finite and positive";return refused;
@@ -154,7 +171,7 @@ int main(int argc,char** argv) {
             else if(p.get_name()=="junction_speed_cap") {junction_cap_on=p.as_bool();std::cout<<"Junction speed cap "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="junction_paths") {junction_paths_on=p.as_bool();std::cout<<"Junction wide turns "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="turn_conflicts") {turn_conflicts_on=p.as_bool();std::cout<<"Turn conflicts "<<(p.as_bool()?"on":"off")<<std::endl;}
-            else if(p.get_name()=="turn_predictor") {turn_line_on=p.as_string()=="line";std::cout<<"Turn conflicts' predictor "<<p.as_string()<<std::endl;}
+            else if(p.get_name()=="turn_predictor") {turn_predictor=predictor_index(p.as_string());std::cout<<"Turn conflicts' predictor "<<p.as_string()<<std::endl;}
             else if(p.get_name()=="yard") {yard_on=p.as_bool();std::cout<<"Yard mode "<<(p.as_bool()?"on":"off")<<std::endl;}
         }
     });
@@ -227,6 +244,9 @@ int main(int argc,char** argv) {
     // starts no lane change: turn_signal.hpp), current for 1 s.
     auto wss=node->create_subscription<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1),[&](std_msgs::msg::Int8::SharedPtr value) {
         live.wanted_signal=std::clamp(int(value->data),-2,2);live.wanted_signal_time=Clock::now();
+    });
+    auto pcs=node->create_subscription<std_msgs::msg::Float64>("/ets2/planning/speed_cap",rclcpp::QoS(1),[&](std_msgs::msg::Float64::SharedPtr value) {
+        planner_cap.receive(clock_s(),value->data);
     });
     // The planner's activate presses asked so far (a manual toll booth; activate_press.hpp).
     auto acs=node->create_subscription<std_msgs::msg::UInt32>("/ets2/planning/activate",rclcpp::QoS(1),[&](std_msgs::msg::UInt32::SharedPtr value) {
@@ -309,6 +329,11 @@ int main(int argc,char** argv) {
                 fresh.push_back(a);
             }
             live.actors=std::move(fresh);live.traffic_received=true;live.traffic_time=Clock::now();
+            // The intent predictor's plans (only with it chosen: none otherwise).
+            if(turn_predictor.load()==2) {
+                if(auto intents=planning::intents_from_message(*msg)) ai_planned=std::make_shared<const prediction::PlannedCurves>(prediction::planned_curves(*intents));
+                else ai_planned.reset();
+            } else ai_planned.reset();
             if(pilot_mode) {
                 yard_traffic.clear();
                 for(size_t i=0;i<n;++i) yard_traffic.push_back({msg->id[i],msg->x[i],msg->y[i],msg->yaw[i],msg->length_m[i],msg->width_m[i],msg->speed_mps[i],
@@ -790,7 +815,7 @@ int main(int argc,char** argv) {
                     in.trailer=now-frame.trailer_time<=200ms;
                     if(in.trailer) in.hitch=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
                     in.set_speed=speed_target;
-                    in.predictor=turn_line_on.load()?"line":"velocity";
+                    in.predictor=turn_predictors[size_t(std::clamp(turn_predictor.load(),0,2))];in.planned=ai_planned.get();
                     in.must_stop=stop_points.active() && stop_points.stop().reason!=ets2_msgs::msg::StopPoint::REASON_YIELD && std::isfinite(last_stop_s)
                                  && last_stop_s-junction_turns.provider_s(*lane,lane->progress)<150;
                 }
@@ -948,6 +973,14 @@ int main(int argc,char** argv) {
             if(acc && lane_frame && std::isfinite(junction.conflict_cap)) {
                 dbg.caps.set(drive_debug::Conflict,junction.conflict_cap);
                 speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
+            }
+            // The planner's cap: the junction entry's Slow, approach cap or creep (junction_c9); a value
+            // older than 0.5 s is none, said once.
+            const double planner_cap_now=planner_cap.update(clock_s());
+            if(planner_cap.lapse) std::cout<<"Planner speed cap: no value for "<<planner_cap.fresh_s<<" s, not applied"<<std::endl;
+            if(acc && lane_frame && std::isfinite(planner_cap_now)) {
+                dbg.caps.set(drive_debug::Planner,planner_cap_now);
+                speed_target=std::min(speed_target,planner_cap_now);cruise_target=std::min(cruise_target,planner_cap_now);
             }
             // The planner's stop point (stop_point.hpp) on the followed path while the truck is on the
             // lane: the MPC sees a stopped car placed so the front bumper stops stop_margin_m before
@@ -1196,13 +1229,21 @@ int main(int argc,char** argv) {
             const bool creeping=acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
                                 && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                                 && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
-            if(creeping) {
-                const double to_end=creep_end;
-                const double creep=std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0;
+            // The planner's creep (C9 junction entry, junction_yield.hpp): its yield line (reason 4) moved
+            // creep_max_m on with the creep's speed as its cap (at most 1.05 m/s) and the truck within 6 m of it: the
+            // same pedals, to the line given (the same exceptions).
+            const double planner_creep_end=planner_line && stop_points.active() && stop_points.stop().reason==4 && planner_cap_now<=1.05 && std::isfinite(line_ahead_m)
+                                           ?line_ahead_m-front_offset-settings->stop_margin_m:NAN;
+            const bool planner_creeping=!creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
+                                        && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
+                                        && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,planner_creep_end)+5);
+            if(creeping || planner_creeping) {
+                const double to_end=creeping?creep_end:planner_creep_end;
+                const double creep=creeping?(std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0):planner_cap_now;
                 const auto pedals=turn_crawl.update(to_end>.05?std::min(creep,std::sqrt(2*.5*std::max(0.0,to_end))):0.0,0.0,frame.vehicle->speed_mps,dt);
                 command.throttle=float(pedals.throttle);command.brake=float(pedals.brake);command.retarder_step=0;command.engine_brake=false;
             } else if(turn_crawling) turn_crawl.reset();
-            turn_crawling=creeping;
+            turn_crawling=creeping || planner_creeping;
             // Autopilot: the start holds the brake (the ACC is off until it is done and LCC steers); nobody steering
             // cuts the throttle, then brakes to a stop (the ACC off) and parks: the session ends once the parking
             // brake is on (autopilot_no_lane). The start's, the arrival's and the park's game control presses
