@@ -74,6 +74,33 @@ KINDS = {0x27: ("<I", 4), 0x25: ("<i", 4), 0x05: ("<f", 4), 0x39: ("<B", 1), 0x3
          0x2B: ("<H", 2), 0x3D: ("<Q", 8), 0x3F: ("<Q", 8), 0x41: ("<Q", 8), 0x3B: ("<I", 4)}
 TARGETS = ["target_placement", "target_placement_medium", "target_placement_hard", "target_placement_rigid"]
 TARGET_NAMES = {0xFFFFFFFF: "none", 0: "easy", 1: "medium", 2: "hard", 3: "rigid"}
+# Runtime-only state found in S41 (README section 9). Not serialized, so these 1.62.3.3 offsets are hints
+# that are not resolved by name; a wrong value after a game update shows up as nonsense, not as an error.
+S41 = {
+    "game_mode_offset": 0x2B30,          # base_ctrl -> local_gameplay_mode (vtable 0x2317BE0, ctor 0x877930)
+    "mode_activation": 0x14,             # u32 HUD activation (0x9307E0): 0xD autopark offer, 0x17 autoload offer, 0xE job_delivery, 0x13 load, 0x14 unload
+    "mode_job_state": 0x198,             # u32 (0x92F740, own-trailer path only): see JOB_STATE_NAMES
+    "mode_parked_spot": 0x1A0,           # s64 0-based spot 0x5FE770 accepts (own-trailer path only), -1 none
+    "player_marker_rgba": 0xC4,          # player unit, 4 floats: (0,1,0,1) when 0x5FE770 accepts, else (1,1,1,1); both paths (0x92C160, 0x92CCB0)
+    "truck_coupling_state": 0x14B8,      # truck vehicle u32: see COUPLING_NAMES
+    "truck_legs_fraction": 0x4C4,        # truck vehicle float 0..1, moves 1/3 per second (0x5D7F80)
+    "truck_speed_mps": 0x2F0,            # truck vehicle float, m/s (attach needs |v|*3.6 < 1, 0x967A90)
+    "actor_engine_state": 0x1B8,         # player actor u32: 0 off, 2 running, 3 turning off (0x92F740, 0x92B2A0)
+    "actor_parking_brake": 0x1C4,        # player actor byte: 0 released (0x92F740)
+    "actor_connect_disabled": 0x52,      # player actor byte: "Trailer connection disabled" (0x967A90)
+    "actor_disconnect_disabled": 0x53,   # player actor byte: "Trailer disconnection disabled"
+    "trailer_attached_truck": 0xFB0,     # trailer actor pointer, 0 when not attached (0x10A6FC0 autopark button)
+    "job_auto_park_used": 0x131,         # player_job byte, set by autopark 0x9302C0; job.delivered auto.park.used (0x1096A40)
+    "job_autopark_not_placed": 0x132,    # player_job byte, autopark delivered although the teleport failed (0x9302C0)
+    "job_delivered_spot": 0x134,         # player_job u32, 1-based spot index written at delivery (0x92FDC0)
+}
+JOB_STATE_NAMES = {0: "none", 1: "autopark offer (adviser)", 2: "parked: stop engine", 3: "parked: engine turning off",
+                   4: "parked: engage parking brake", 5: "parked: ready",
+                   6: "0x92CE20 branch, moving (meaning unknown)",
+                   7: "0x92CE20 branch, stopped below 0.4 m/s (meaning unknown)",
+                   8: "within 200 m of the spot (preset difficulty)"}
+COUPLING_NAMES = {0: "none", 1: "decoupling (legs going down, 3 s)", 2: "decouple requested",
+                  3: "coupled, legs down", 4: "coupling (legs going up, 3 s)", 5: "coupled"}
 INVALID_Y = 1e20                    # spots the job lacks hold y = 1e20 (0x787130); valid means y < 1e20
 PARK_DISTANCE_M = 1.2               # 0x5FE770: horizontal distance^2 < 1.44
 PARK_COS = 0.9848077                # 0x5FE770: forward vectors within 10 degrees
@@ -455,6 +482,43 @@ def describe_unit(proc, address):
         return {"address": hex(address), "error": str(exc)}
 
 
+def delivery_state(proc, ctrl, actor, truck, trailer, player, job):
+    """S41 runtime state: HUD job state, coupling state, engine and brake, autopark flags (hint offsets)."""
+    S = {}
+    try:
+        u32 = lambda a: struct.unpack("<I", proc.read(a, 4))[0]
+        f32 = lambda a: struct.unpack("<f", proc.read(a, 4))[0]
+        mode = proc.ptr(ctrl + S41["game_mode_offset"]) if ctrl else 0
+        if mode:
+            state = u32(mode + S41["mode_job_state"])
+            S["hud_activation"] = u32(mode + S41["mode_activation"])
+            S["hud_job_state"] = state
+            S["hud_job_state_name"] = JOB_STATE_NAMES.get(state, f"unknown {state}")
+            S["hud_parked_spot"] = struct.unpack("<q", proc.read(mode + S41["mode_parked_spot"], 8))[0]
+        if player:
+            S["parking_marker_rgba"] = list(struct.unpack("<4f", proc.read(player + S41["player_marker_rgba"], 16)))
+        if truck:
+            coupling = u32(truck + S41["truck_coupling_state"])
+            S["coupling_state"] = coupling
+            S["coupling_state_name"] = COUPLING_NAMES.get(coupling, f"unknown {coupling}")
+            S["legs_fraction"] = round(f32(truck + S41["truck_legs_fraction"]), 4)
+            S["truck_speed_kmh"] = round(f32(truck + S41["truck_speed_mps"]) * 3.6, 3)
+        if actor:
+            S["engine_state"] = u32(actor + S41["actor_engine_state"])
+            S["parking_brake"] = proc.read(actor + S41["actor_parking_brake"], 1)[0]
+            S["connect_disabled"] = proc.read(actor + S41["actor_connect_disabled"], 1)[0]
+            S["disconnect_disabled"] = proc.read(actor + S41["actor_disconnect_disabled"], 1)[0]
+        if trailer:
+            S["trailer_attached_truck"] = hex(proc.ptr(trailer + S41["trailer_attached_truck"]))
+        if job:
+            S["job_auto_park_used"] = proc.read(job + S41["job_auto_park_used"], 1)[0]
+            S["job_autopark_not_placed"] = proc.read(job + S41["job_autopark_not_placed"], 1)[0]
+            S["job_delivered_spot"] = u32(job + S41["job_delivered_spot"])
+    except (OSError, ValueError) as exc:
+        S["error"] = str(exc)
+    return S
+
+
 def reading(proc, info):
     L = info["layout"]
     out = {"time": datetime.now().isoformat(timespec="milliseconds")}
@@ -545,6 +609,7 @@ def reading(proc, info):
                 point = [a + b for a, b in zip(pose["world_xyz"], rotate(q, (0.0, 0.0, ref)))]
                 T["parking_reference_xyz"] = [round(v, 4) for v in point]
                 T["to_spots"] = {k: spot_check(point, q, s) for k, s in spots.items() if s["valid"]}
+        out["delivery_state"] = delivery_state(proc, ctrl, actor, truck, trailer, player, job)
         if out["truck"]["pose"] and out["truck"]["pose"].get("available") and out.get("job") and spots:
             sel = out["job"].get("selected_spot")
             if sel:

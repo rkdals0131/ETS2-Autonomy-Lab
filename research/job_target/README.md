@@ -173,3 +173,210 @@ py -3 research/job_target/job_probe.py --watch 120 --hz 5 --label <상태> --out
 - `source_placement`이 회사 트레일러 일에서 채워지는지 모릅니다.
 - GPS 목적지가 고른 자리로 바뀌는지 모릅니다(provider route.json `goal`로 봄).
 - economy는 프로필을 불러온 뒤에만 있습니다(메뉴에서는 0). 다른 빌드에서는 프로브가 오프셋을 다시 찾지만 두 패턴이 어긋나면 경고합니다.
+
+## 9. 판정 기준과 선택 화면(정적 분석, S41)
+
+2026-12-04에 1.62.3.3 실행 파일을 Ghidra 12.1.4 headless(`-readOnly -noanalysis`, 프로젝트 저장 없음)로 더 읽었습니다. 게임은 켜지 않았고 메모리 값은 여전히 없습니다. 이 절의 표기는 S41 요청을 따릅니다: **✔** = 함수 구조와 상수로 확인, **△** = 이름·흐름으로 추정, **모름**. 게임에서 볼 것은 9.8에 모았습니다.
+
+두 프로필(`4554535F…`, `48336E72…`)의 `config.cfg` 값: `g_trailer_advanced_coupling 0`(간단 연결), `g_parking_difficulty 0`(도착해서 고름), `g_cargo_load_require_engine_off 1`, `g_cargo_load_require_park_brake 0`, `g_simple_parking_doubles 1`, `g_adviser_auto_parking 1`, `g_cutscenes 1`. 아래 "이 프로필에서"는 이 값 기준입니다.
+
+| cvar | 객체 RVA | cvar | 객체 RVA |
+|---|---|---|---|
+| g_parking_difficulty | 0x2D9ACC0 | g_trailer_advanced_coupling | 0x2D9AE00 |
+| g_adviser_auto_parking | 0x2D98C40 | g_simple_parking_doubles | 0x2D9AB80 |
+| g_cargo_load_require_park_brake | 0x2D9D4C0 | g_cargo_load_require_engine_off | 0x2D9D380 |
+| g_cutscenes | 0x2DA8A60 | g_debug_parking | 0x2DA4460 |
+
+cvar 값은 0x1D3180으로 읽습니다. 이름은 정적 초기화 코드(예: 0x2663C `g_parking_difficulty`, 0x3827C `g_cutscenes`)에서 짝지었습니다. ✔
+
+### 9.1 주차 판정 0x5FE770(player, mode)
+
+```
+if no current_job or no player actor or actor+0xC8(일 트레일러) 없음 or selected_target == 0xFFFFFFFF: return 0
+spot = [+0x68, +0x88, +0xA8, +0xC8][selected_target]          # 쉬움/보통/어려움/단차
+if mode == 0:                                                   # 주차 판정
+    last = 트레일러 사슬의 마지막(+0x1058을 따라감)
+    p    = last의 자세(vf+0xF8) ∘ 지역점 (0, 0, [last + 0x2C])    # 0x776D50, 0x13CFA50
+    if (p.x − spot.x)² + (p.z − spot.z)² ≥ 1.44: return 0       # 수평 1.2 m, 높이는 안 봄
+    for 사슬의 모든 트레일러 t:                                    # 더블이면 앞뒤 둘 다
+        if dot(forward(t), forward(spot)) < 0.9848077: return 0  # 10°, forward = 지역 −Z
+    return selected_target + 1
+else:                                                           # mode 1: 가까이 왔는지만 봄(위 판정 없음)
+    if 트럭이 그 회사 영역으로 표시되어 있지 않고(truck+0x298 → +0x40) 트럭 위치가 회사 경계 상자 밖: return 0
+    return |truck − spot|² < 1225                                # 35 m, 3차원
+```
+
+| 항목 | 값 | 근거 | 등급 |
+|---|---|---|---|
+| 판정점 | 마지막 트레일러의 자세에 지역 (0, 0, `[트레일러+0x2C]`)를 더한 점 | 0x776D50 | ✔ |
+| `[트레일러+0x2C]`의 뜻 | 트레일러 경계 상자의 max z, 즉 트레일러 뒤 끝(앞쪽이 −Z이므로) | 경계 상자 배치(+0x18 min, +0x24 max)는 트럭에서 0xA60690으로 확인. 트레일러도 같은 배치라는 것은 추정. 4절의 세이브 차 +7.045 m와 맞음 | △ |
+| 거리 | 수평 거리² < 1.44(1.2 m), 높이 무시 | 0x5FEABC가 상수 0x25720F8을 읽음 | ✔ |
+| 방향 | 트레일러 앞쪽과 자리 앞쪽의 내적 ≥ 0.9848077(10°). 한 방향만 받음(180° 돌린 것은 실패) | 0x5FED02, 0x5FEE67 | ✔ |
+| 더블 | 사슬의 모든 트레일러가 10° 안. 거리는 마지막 트레일러만 | 0x5FE770 반복문 | ✔ |
+| 난이도별 차이 | 없음. 쉬움·보통·어려움·단차가 자리만 다르고 상수는 같음 | 상수가 함수 안에 하나씩만 있음 | ✔ |
+| 연결 여부 | 판정 자체는 연결을 보지 않음(actor+0xC8만 씀) | 0x5FE770 | ✔ |
+| 정지·엔진·브레이크 | 판정에는 없음. 배달 경로(9.3)에서 따로 봄 | 0x5FE770 | ✔ |
+| mode 1 | 1.2 m·10° 판정 없이, 트럭이 회사 경계 상자 안이고 고른 자리에서 35 m(거리² < 1225) 안이면 1. 도우미 자동 주차 제안에 씀 | 0x5FEA5C | ✔ |
+
+같은 1.2 m·10°를 쓰는 함수가 둘 더 있습니다. 0x5FC6E0은 상차 쪽(`source_placement` +0xF0) 판정이고, 0x136BFE0은 가상 함수로만 불리는데 뜻은 모름입니다(FloatRefs, `floats-thresholds.csv`).
+
+### 9.2 HUD 상태 0x92F740과 표시 색
+
+로컬 게임 모드 객체는 `[base_ctrl + 0x2B30]`(vtable 0x2317BE0, 생성자 0x877930)입니다. 자기 트레일러 경로(9.3의 B)에서 0x92CCB0이 0x92F740을 불러 `mode+0x198`(상태)과 `mode+0x1A0`(받아들인 자리 번호, 0부터, 없으면 −1)을 씁니다. ✔
+
+| `mode+0x198` | 조건 | 이 프로필에서 |
+|---|---|---|
+| 0 | 일 없음, 또는 아래 어느 것도 아님 | |
+| 1 | 주차 판정 실패, `g_adviser_auto_parking` 켜짐, mode 1 판정 맞음 → 자동 주차 제안(활성 0xD, 상차 단계면 0x17) | 나타남 |
+| 8 | 주차 판정 실패, `g_parking_difficulty ≠ 0`, 자리에서 200 m(거리² < 40000) 안 | 나타나지 않음 |
+| 4 | 판정 맞음, 주차 브레이크 풀림(actor+0x1C4 == 0), `g_cargo_load_require_park_brake` 켜짐 | 나타나지 않음 |
+| 3 | 판정 맞음, `…engine_off` 켜짐, 엔진 상태(actor+0x1B8) == 3(끄는 중) | 나타남 |
+| 2 | 판정 맞음, `…engine_off` 켜짐, 엔진 상태 ≠ 0 | 나타남 |
+| 5 | 판정 맞음, 위 조건을 모두 넘음(준비됨) | |
+
+상태 2–5에서 활성 0x14(하차, 상차 단계면 0x13)가 걸립니다. 6·7은 다른 분기 0x92CE20(player 플래그 비트 23 또는 다른 조건)에서만 쓰고 뜻은 모름입니다.
+
+주차 표시 색은 두 경로 모두 player 유닛 +0xC4..+0xD0(float 4개)에 씁니다: 판정이 맞으면 0x2DCBE10(녹색 0,1,0,1), 아니면 0x2DCBE20(흰색 1,1,1,1). 0x92C160, 0x92CCB0. ✔
+
+### 9.3 배달이 끝나는 때 (0x92C160에서 나뉨)
+
+0x92C160은 `0x41F3E0(player, 0)`으로 경로를 나눕니다. 이 함수는 `player_vehicles.trailer`가 지금 차량 묶음의 트레일러와 같은지 봅니다. 참이면 자기 트레일러, 거짓이면 회사 트레일러로 봅니다(뜻은 △, 구조는 ✔).
+
+**A. 회사 트레일러(화물 시장 일, 보통의 경우)**
+1. 주차 판정이 맞으면 표시가 녹색이 되고 HUD 문구 `@@unload_load@@ [attach]`가 나옵니다(0x67FB50). 엔진·브레이크 조건은 없습니다. ✔
+2. 사람이 연결 키(attach)로 분리를 시작합니다. 키 처리 0x967A90은 |v|·3.6 < 1 km/h, truck+0x470 == 0, actor+0x53(분리 금지) == 0을 봅니다. ✔
+3. 상태 5 → 0x5D7DC0(상태 2, 분리 요청) → 0x5DC350(상태 1, 지지대 내림) → 지지대 비율 truck+0x4C4가 초당 1/3씩 움직여 **3초** → 0x5DC600(상태 0). ✔
+4. 0x5DC600이 모드 vf+0x140 = 0x92FD80을 부르고, 회사 트레일러이면 `0x92FDC0(mode, 0)`이 0x5FE770을 다시 봅니다. 0이면 아무 일도 없고(트레일러만 내려놓은 채 일이 계속됨), 맞으면 `job+0x134 = 자리 번호(1부터)`를 쓰고 배달을 마칩니다. ✔
+
+**B. 자기 트레일러**
+1. 0x92CCB0이 9.2의 상태를 만들고 활성 0x14(job_unload)를 겁니다. 이 프로필에서는 엔진을 꺼야 상태 5가 됩니다. ✔
+2. 상태 5에서 Enter(activate)를 누르면 0x92AF40 → 0x92B2A0 → `0x92FDC0(mode, 0)`. ✔
+
+**배달 마침 0x92FDC0(mode, force) → 0x92FF30**
+- force가 0이면 0x5FE770이 0일 때 그냥 돌아갑니다. force가 1이면 자리 번호를 1로 둡니다. ✔
+- `g_cutscenes`가 켜져 있고 도착 회사에 배달 컷신이 있으면 컷신을 시작하고 `mode+0x1AD = 1`로 두고 돌아갑니다. 0x92FF30도 컷신이 도는 동안에는 `mode+0x1AD = 1`로 두고 미룹니다. 배달 마침이 컷신 뒤로 늦어질 수 있습니다. △
+- 0x92FF30(vf+0x148)은 오프라인 일이면 0x5E0F20(화물 정리로 보임, △)과 0x6813C0(배달 결과 화면, HUD 상태 3)을 부릅니다. ✔
+- 배달 이벤트 0x1096A40은 `auto.park.used` = `job+0x131`, `auto.load.used` = `job+0x130`을 씁니다. ✔
+
+### 9.4 선택 화면이 뜨는 조건 (`/ui/job_delivery.sii`, `job_delivery_hdl`)
+
+```
+회사 활성 표시 0x6E3EF0 (회사마다):
+  표시 위치 = 회사가 붙은 prefab 항목(종류 4)의 세계 자세 ∘ prefab 모델의 locator `comp_off`(token 0x1B5ED690F1F)
+  트럭이 표시 위치에서 650 m(거리² 422500)보다 멀면 모델을 내림
+  if current_job.target_company == 이 회사 and is_trailer_loaded:
+      if g_parking_difficulty ≠ 0 and selected_target ∈ {0,1,2}: 선택 화면 없음
+      else: 모델 /model/activation/unload_select.pmd
+            if 0xA60690(표시점이 트럭 경계 상자 안, 높이 무시) and |v| < 1.5 m/s:
+                활성 0xE(job_delivery) 시작 → HUD "@@job_delivery@@ [activate]"
+            표시점이 상자 밖으로 나가면 활성을 끔(vf+0x1A0)
+Enter(activate, 모드 입력 +0x1F0 상태 2): 0x92AF40 → 0x92B2A0의 활성 0xE → 0x682810(actor HUD, 1) = 선택 화면
+```
+
+| 항목 | 값 | 등급 |
+|---|---|---|
+| 뜨는 때 | 트럭(트랙터)의 경계 상자 x·z 안에 표시점이 들어오고 속력 < 1.5 m/s(5.4 km/h)일 때 활성이 걸리고, **Enter를 눌러야** 화면이 뜸. 자동으로 뜨지 않음 | ✔ |
+| 거리·회사 영역 | 회사 경계 상자나 거리 문턱은 없음. 표시점 하나가 트럭 아래에 오면 됨. 650 m는 모델을 불러 두는 거리 | ✔ |
+| 표시점 위치 | prefab 자세 ∘ `comp_off` locator. locator 값은 prefab 모델(.pmg)에 있고 provider·TruckLib은 읽지 않음 | 구조 ✔, 좌표 모름 |
+| yard `triggers[].action`과의 관계 | 없음. prefab TriggerPoint를 쓰지 않음. S33 yard 파일도 `triggers: []`, `gates: []` | ✔ |
+| C6 `company_point`와의 관계 | `company_point`는 회사 item node(YardExport.cs `c.Node.Position`)이고 표시점과 다름 | ✔ |
+| `g_parking_difficulty ≠ 0` | 선택 화면이 없음. 일을 받을 때 `selected_target`이 정해짐(3절) | ✔ |
+
+### 9.5 버튼과 건너뛰기(자동 주차)
+
+3절의 버튼 표를 고칩니다. 220(autopark)이 켜지는 조건은 **일 트레일러가 연결되어 있음**(actor+0xC8의 트레일러 +0xFB0 ≠ 0)입니다(0x10A6FC0). 210은 쉬운 자리가 유효할 때, 200은 보통이나 어려움 자리가 유효하고 더블 간단 주차가 아닐 때 켜집니다. ✔
+
+```
+0x10A7D90 버튼 220: selected_target = (쉬움 유효 ? 0 : 1 또는 2); 모드 vf+0x150
+0x9302C0(mode, 0)  자동 주차:
+  spot = selected_target의 자리(0/1/2가 아니면 0을 돌려주고 끝)
+  if 오프라인 일(online_job_id == −1):
+      place = spot ∘ 0x873A40(트럭, 트레일러)              # 트레일러 판정점을 자리에 맞추는 트럭 자세로 보임 △
+      job+0x131 = 1                                       # auto.park.used
+      ok = 0x5DCAF0(actor, place, 0, 1, 0)                # 트럭과 트레일러를 옮김. 자리에 다른 트레일러가 있으면 실패
+      if not ok: 0x92FDC0(mode, 1); job+0x132 = 1         # 옮기지 못해도 배달을 마침(자리 번호 1)
+      elif 회사 트레일러: 0x5DBD20(actor, 1, 0)            # 즉시 분리: 상태 0, 지지대 0 → 0x92FD80 → 판정 → 마침
+      else: 0x92FDC0(mode, …)                             # 자기 트레일러: 바로 마침
+  else: 온라인 일은 서버 요청으로 넘김
+```
+
+| 항목 | 값 | 등급 |
+|---|---|---|
+| 순간 이동 | 함. 0x5DCAF0은 성공하면 참("[actor] Teleported from … to …"), 자리가 다른 트레일러로 막혀 있으면 거짓("Teleport position is occupied by trailer!") | ✔ |
+| 옮긴 뒤 | 회사 트레일러는 3초 지지대 없이 즉시 분리되고 같은 판정(0x5FE770)으로 배달을 마침 | ✔ |
+| 실패해도 | 강제로 배달을 마치고 `job+0x132 = 1` | 구조 ✔, 0x132의 뜻 △ |
+| `selected_target` | 쉬움이 유효하면 0. 쉬움과 구별하려면 `auto.park.used`(job+0x131) | ✔ |
+| 도우미 제안 | 상태 1(9.2)의 활성 0xD에서 Enter를 눌러도 같은 0x9302C0으로 감 | ✔ |
+
+### 9.6 트레일러 연결
+
+```
+연결 키 처리 0x967A90 (입력 actor+0x1E6C8):
+  누름 and |truck+0x2F0|·3.6 < 1.0 km/h and truck+0x470 == 0 and actor+0x52(연결 금지) == 0
+  상태 0 and 간단 연결: 0x5DB530(actor, 0, 1)
+      0x62D470:
+        0x62D7F0: dot(트럭 앞, 트레일러 앞) ≥ −0.30901694 (굴절각 ≤ 108°), 트레일러 기울기 cos ≥ 0.64278764 (≤ 50°)
+        0x62D500: 트럭 좌표의 x·z 평면에서 5륜(truck+0x200 → +0x740)과 킹핀(trailer+0x200 → +0x740)의 거리²
+                  ≤ 1.0 (간단, 1.0 m 원, 높이 무시) / ≤ 0.01 (고급, 0.1 m)
+      맞으면 상태 3 → 0x5DBFA0 상태 4 "@@trailer_coupling@@" → 3초 → 0x5DC170 상태 5(연결됨)
+  상태 5: 분리 (9.3 A의 3)
+고급 연결이면 상태 0, < 1 km/h에서 입력 없이 자동 연결(actor+0x1E68로 한 번만)
+```
+
+| 항목 | 값 | 근거 | 등급 |
+|---|---|---|---|
+| 거리 창 | 간단 연결: 수평 1.0 m 원(앞뒤·좌우 구별 없음), 높이 안 봄. 고급: 0.1 m | 0x62D500, 상수 0x257189C(0.01)와 1.0 | ✔ |
+| S26과 비교 | 0.55 m 성공, 1.1 m 실패와 맞음 | | ✔ |
+| 굴절각 | 트럭과 트레일러 앞쪽 사이 ≤ 108° | 0x62DB84 | ✔ |
+| 트레일러 기울기 | ≤ 50° | 0x62DCD5 | ✔ |
+| 속력 | 키를 누를 때 < 1.0 km/h(트럭 +0x2F0, m/s) | 0x967A90 | ✔ |
+| 걸리는 시간 | 키를 누른 뒤 약 3초(지지대 올림) 뒤 상태 5 | 0x5DBFA0, 0x5DC170, +0x4C4 | ✔ |
+| 연결할 수 있는 트레일러 | actor+0xC8의 트레일러 하나뿐(일 트레일러나 자기 트레일러). 다른 트레일러는 안 됨 | 0x5DB530이 actor+0xC8만 씀 | ✔ |
+| 간단 연결의 맞춤 도움 | 킹핀이 5륜 뒤에 있고 거리² < 1.5625(1.25 m)이면 0x5D73F0이 둘 사이에 물리 구속을 만들고, 1.6625(1.29 m)를 넘으면 지움 | 0x5D762B, 0x5D7B90 | 상수 ✔, 뜻 △ |
+| 일을 받을 때 자동 연결 | 0x7890F0은 호출자가 준 플래그가 켜져 있으면 `0x5DB530(actor, 1, 0)`, 즉 창 검사 없이 바로 상태 5로 연결함. 어느 경우(호출자 0x4AE0E0, 0x10EC120, 0x10F94A0)에 켜지는지는 모름 | 0x7890F0 | 구조 ✔, 쓰임 모름 |
+
+트럭 연결 상태 truck+0x14B8: 0 없음, 1 분리 중(지지대 내림, 3초), 2 분리 요청, 3 연결·지지대 내림, 4 연결 중(지지대 올림, 3초), 5 연결됨. ✔
+
+### 9.7 3절과 8절에서 고칠 것
+
+- 3절 버튼 220의 "켜지는 조건"은 "일 트레일러가 연결되어 있음"입니다(9.5). ✔
+- 3절의 "자동 주차가 트레일러를 그 자리로 옮기는지는 게임 △"와 8절의 같은 항목: **옮깁니다**(0x5DCAF0). 기준점이 자리와 얼마나 맞는지는 0x873A40의 계산에 달려 있고 게임에서 봅니다. ✔
+- 3절의 판정 서술 중 "앞쪽 벡터"는 트레일러 자세의 지역 −Z와 자리 회전의 지역 −Z입니다(전역 상수 0x2DCB3E0, 0x2DCBFD0 = (0, 0, −1)). ✔
+- 0x5FE770이 "주차 완료 조건"이라는 것: 배달 마침 0x92FDC0이 이 함수가 0이면 돌아가므로 **배달 조건**으로 확인했습니다. ✔
+
+### 9.8 게임에서 확인할 절차 (짧게)
+
+`job_probe.py`의 `delivery_state`가 이 절의 실행 중 값(`hud_activation`, `hud_job_state`, `coupling_state`, `legs_fraction`, `truck_speed_kmh`, `engine_state`, `parking_brake`, `parking_marker_rgba`, `trailer_attached_truck`, `job_auto_park_used`, `job_delivered_spot`)을 읽습니다. 세이브에 없는 칸이라 1.62.3.3 오프셋을 그대로 씁니다(이름으로 다시 찾지 않음). 가짜 메모리로만 돌려 보았습니다.
+
+| # | 상태 | 볼 것 | 맞으면 |
+|---|---|---|---|
+| 1 | 트레일러 앞에서 후진 | 킹핀까지 0.9 m와 1.1 m(S26 방식)에서 연결 키. `coupling_state` 3→4→5, `legs_fraction` 3초 | 0.9 m 성공, 1.1 m 실패. 상태 5까지 약 3초 |
+| 2 | 도착 회사로 들어가며 | `hud_activation`이 0xE(14)가 되는 곳에서 정지. 1.4 m/s와 1.6 m/s로 지나가 보기 | 0xE는 표시점이 트럭 아래일 때만, 1.5 m/s 아래에서만. Enter 전에는 화면 없음 |
+| 3 | 쉬움을 고르고 주차 | `trailer.to_spots.easy`의 `horizontal_m`, `heading_deg`와 `parking_marker_rgba` | 녹색이 1.2 m·10° 경계와 맞음. 트레일러를 거꾸로 넣으면 녹색이 안 됨 |
+| 4 | 자리 안에서 분리 | `coupling_state` 5→2→1→0, 3초 뒤 `job.delivered`, `job_delivered_spot` | 분리가 끝나는 순간 배달. 자리 밖에서 분리하면 배달 없음 |
+| 5 | 다른 일에서 건너뛰기 | 누르기 전부터 `--watch`. 트레일러 자세가 한 번에 바뀌는지, `job_auto_park_used == 1`, 이벤트의 `auto.park.used` | 순간 이동과 즉시 분리. 옮긴 뒤 판정점이 자리와 얼마나 맞는지 기록 |
+| 6 | 자리 35 m 안에서 맞지 않게 섬 | `hud_activation == 0xD`(13), `hud_job_state == 1`(자기 트레일러만) | 도우미 자동 주차 제안. 이때 Enter를 누르면 자동 주차가 됨 |
+
+### 9.9 도구
+
+| 파일 | 하는 일 |
+|---|---|
+| `research/job_target/ghidra_query.py` | 1.62.3.3 Ghidra 프로젝트를 `-readOnly -noanalysis`로 열어 질의합니다. 보통보다 낮은 우선순위, 잠금 파일로 한 번에 하나. `decompile <RVA>…` → `research/ghidra/out/<버전>/s41/decomp/<RVA>.c`, `refs <이름> <RVA>…` → `refs-<이름>.csv`, `floats <이름> <값>…` → `floats-<이름>.csv`. 로그는 같은 폴더의 `logs/` |
+| `research/ghidra/scripts/ReferenceTree.java` | RVA마다 참조하는 명령과 함수를 적고, 데이터 참조는 한 단계 더 따라갑니다(vtable 칸 → vtable을 쓰는 곳) |
+| `research/ghidra/scripts/FloatRefs.java` | 읽기 전용 메모리에서 float(4바이트 정렬)·double 상수를 찾아 그 값을 읽는 명령을 적습니다. 값은 10진수나 `0x…` float 비트 |
+| `job_probe.py`의 `delivery_state` | 9.8의 실행 중 값. 오프셋은 파일 위쪽 `S41` 표 |
+
+```powershell
+py -3 research/job_target/ghidra_query.py decompile 5FE770 9302C0
+py -3 research/job_target/ghidra_query.py refs vt 2317BE0
+py -3 research/job_target/ghidra_query.py floats thresholds 1.44 0.9848077 1225 0x3C23D70B
+```
+
+### 9.10 모르는 것
+
+- `comp_off` locator의 좌표(prefab .pmg 안). 아직 뽑지 않았습니다. 그래서 선택 화면 표시점을 지도 데이터만으로 계산할 수 없습니다.
+- 0x873A40이 만드는 자동 주차 트럭 자세가 판정점을 자리에 정확히 맞추는지. 0x5DCAF0의 셋째·다섯째 인자의 뜻.
+- 0x92D090·0x92CE20 분기(player 플래그 비트 23, 어떤 유닛의 +0x150)가 어떤 일 종류인지, 그 HUD 상태 6·7의 뜻.
+- 0x136BFE0(같은 1.2 m·10°·35 m)의 쓰임. truck+0x470의 뜻.
+- 일을 받을 때 즉시 연결하는 플래그가 켜지는 경우.
+- 컷신이 있는 회사에서 배달 마침이 얼마나 늦어지는지.
