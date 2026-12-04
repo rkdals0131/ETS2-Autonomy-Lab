@@ -458,12 +458,13 @@ void CitySim::lateral_frame() {
             to=LateralController::update(*target,x_,y_,yaw_,v_,control_wheelbase,settings);
             const auto plan=plan_lane_change(*P.lane,*target,to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s,side);
             planned=plan.merge;
-            return LaneChangeRequest::Target{true,to.offset,target->width,plan.along};
+            // As drive_speed: how long the target lane stays beside at this speed (a short room makes a gap, S49).
+            return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_)};
         },
         [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
     if(log_ && change.wait_changed)
         log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change waits"},{"side",P.lane_change.request},{"why",P.lane_change.waiting}}.dump()<<"\n";
-    if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"}}.dump()<<"\n";
+    if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"},{"why",change.withdrawn_waiting}}.dump()<<"\n";
     if(change.start) {
         P.merge=planned;P.lane=std::move(*target);P.lane_side=P.lane_change.changing;
         ++metrics_.lateral.changes_started;
@@ -1099,6 +1100,12 @@ void CitySim::control() {
         LimitPreviewSettings s;s.tolerance=limit_tolerance;s.margin_mps=limit_margin;
         const auto preview=limit_preview(P.limits,provider_s(lane_s_+front_offset),provider_s(lane_s_),s);
         speed_target=std::min(speed_target,preview.cap);cruise_target=std::min(cruise_target,preview.cap);
+    }
+    // As drive_speed: a waiting lane change of the assistance with little room left slows the truck to go
+    // behind the vehicle in the way (lane_change_request.hpp gap_speed, S49).
+    if(drive_ && lane_frame) {
+        const double gap_cap=P.lane_change.gap_speed(cruise_target);
+        if(std::isfinite(gap_cap)) {speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);}
     }
     const double path_s=provider_s(lane_s_);
     const auto stop_frame=P.stops.update(t_,std::optional<long long>(lane.path_id),path_s,travelled_);
