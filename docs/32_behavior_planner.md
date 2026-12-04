@@ -34,8 +34,8 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 | Emergency | 앞차 TTC < 2 s, 또는 GT로 설명되지 않는 라이다 장애물이 멈출 거리(1 s + 4 m/s² 제동 + 8 m) 안 | EmergencyBrake (지금은 표시만) |
 | Assistance off | ACC·LCC 둘 다 꺼짐 | Standby |
 | Driver intent | 운전자 깜빡이 | ChangeLane(그쪽, driver) |
-| Route exit | 1.5 km 안의 `route_lane_mismatch` | ChangeLane(출구로 가는 쪽, route) |
-| Overtake | 설정 속도보다 10 km/h 넘게 느린 앞차(100 m 안)가 8 s 이어짐, 왼쪽 차로 간격 비었음 | 정책 `auto`: ChangeLane(왼쪽, overtake). `confirm`(기본): ProposeOvertake("signal left to confirm"), 운전자가 왼쪽 깜빡이를 켜면 Driver intent 가지가 받음 |
+| Route exit | 1.5 km 안의 `route_lane_mismatch`. 이벤트의 차로 번호는 그 prefab의 것이라, 트럭과 이벤트 사이에서 따르는 차로의 왼쪽부터 순위가 바뀌면 `route_side`는 0(기다림, S49 `route_lanes_hold`). 차로 수 변화는 보지 않음 | ChangeLane(출구로 가는 쪽, route). 출구가 max(150 m, 10 s×속도) 안이면 그쪽 차로가 생기기 전에 깜빡이를 켬(S49 이른 신호, `route_early_m`·`route_early_s`) |
+| Overtake | 설정 속도보다 10 km/h 넘게 느린 앞차(100 m 안)가 8 s 이어짐, 왼쪽 차로 간격 비었음, 왼쪽 차로가 경로 출구를 지금 차로보다 먼저 놓치지 않음(S49 `RouteAllows`, 1.5 km 안) | 정책 `auto`: ChangeLane(왼쪽, overtake). `confirm`(기본): ProposeOvertake("signal left to confirm"), 운전자가 왼쪽 깜빡이를 켜면 Driver intent 가지가 받음 |
 | Keep right (2026-11-30) | 아래 조건이 6 s(`keep_right_hold_s`) 이어짐 | 정책 `auto`: ChangeLane(오른쪽, keep right). `confirm`(기본): ProposeKeepRight("signal right to confirm"), 깜빡이는 내지 않음 |
 | (나머지) | — | KeepLane |
 
@@ -46,6 +46,7 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 - 오른쪽 차로의 간격 판정(`gap_problem`)이 비어 있습니다. 트레일러도 상자 하나로 셉니다.
 - 오른쪽 차로의 앞 150 m(`keep_right_range_m`) 안에 설정 속도보다 10 km/h 넘게 느린 차가 없습니다.
 - 경로가 왼쪽 차로를 요구하지 않습니다(`route_side` ≥ 0, 1.5 km 안).
+- 오른쪽 차로가 경로 출구를 지금 차로보다 먼저 놓치지 않습니다(S49 `route_allows`). 경로 변경이 차로를 기다리는 동안에도 추월과 keep right는 나오지 않습니다.
 - 정지가 걸린 신호가 가까우면 시작하지 않습니다(`StopNotNear`).
 - 위 가지(Overtake 등)가 이겨서 이 노드가 0.5 s 넘게 평가되지 않으면 6 s를 처음부터 다시 셉니다. 한 번 옮긴 뒤에도 다시 셉니다. 3차로에서 맨 오른쪽까지는 두 번에 나눠 갑니다.
 
@@ -60,7 +61,11 @@ Control: drive_speed (50 Hz) ACC·LCC MPC
 | Done / Abort | 끝남 / 이유가 사라졌거나, 그쪽 차로가 없거나, 다른 쪽을 원함, 또는 실행기의 차선 변경이 중단됨 | 이유가 사라질 때까지 유지 → Idle. 예외 둘은 아래 |
 
 - Done과 Abort는 이유가 남아 있는 동안 유지합니다. 차선 변경 뒤 운전자 깜빡이가 켜진 채로 남아 있어도 같은 깜빡이로 두 번 바꾸지 않습니다.
-- 예외(운전자 깜빡이가 아닌 이유만): Done에서 새 차로를 따라가고 레버가 꺼졌는데 같은 쪽을 계속 원하면 다시 Signal입니다(P1-1, `4abed52`). "그쪽 차로 없음"으로 Abort가 된 뒤 같은 쪽을 계속 원하면, 그쪽 차로가 1 s 동안 이어서 있고 레버가 꺼졌을 때 다시 Signal입니다(P2-5c와 같이, `restart_hold_s`). 다른 Abort(이유 사라짐, 실행기 중단, 다른 쪽을 원함)는 그대로 유지합니다.
+- 예외(운전자 깜빡이가 아닌 이유만): Done에서 새 차로를 따라가고 레버가 꺼졌는데 같은 쪽을 계속 원하면 다시 Signal입니다(P1-1, `4abed52`). "그쪽 차로 없음"으로 Abort가 된 뒤 같은 쪽을 계속 원하면, 그쪽 차로가 1 s 동안 이어서 있고 레버가 꺼졌을 때 다시 Signal입니다(P2-5c와 같이, `restart_hold_s`). 재시작 대기는 S49부터 0.5 s입니다. 다른 Abort(이유 사라짐, 실행기 중단, 다른 쪽을 원함)는 그대로 유지합니다. Abort에서 다른 쪽으로 다시 시작하게 했더니 경로 대기와 추월이 매 tick 번갈아 바뀌어(S49 stuttgart, 결정 105번) 지웠습니다.
+- S49: Done에서 운전자 깜빡이가 아닌 이유가 다른 쪽을 원하면(새 차로를 따라가고 진행 중인 변경이 없을 때) 그쪽으로 다시 Signal입니다. 자동 추월의 Done(왼쪽)에 머무는 동안 경로가 오른쪽을 원해 koln 출구를 놓치던 것을 고쳤습니다.
+- S49: 이번 변경에서 한 번 본 목표 차로가 Signal·WaitGap에서 사라져도 2.5 s(`lane_gone_hold_s`) 안이면 상태를 유지합니다("no lane on that side for now"). 옆 차로 파일 하나를 잠깐 못 읽거나, provider가 잃은 옆 차로를 다시 찾는 동안(최대 2 s마다) 경로 변경이 중단되고 재시작에 4–9 s가 걸리던 것입니다. 변경을 시작할 때 이미 없는 차로는 곧바로 Abort이고, 이른 신호(`early`)일 때만 "no lane on that side yet: signalling"으로 기다립니다.
+- S49: 경로 변경을 끝내 못 하고 출구를 지나면 결정 문구에 `keep lane; the route's lane change to the right not made (…)`처럼 이유가 남습니다.
+- S49 틈 만들기(`control/lane_change_request.hpp`, drive_speed): 보조가 켠 깜빡이로 간격을 기다리는 차선 변경은, 목표 차로가 한 차로 옆으로 남는 거리(`lane_room`)를 지금 속도로 나눈 값이 20 s 미만이고 막는 차가 옆이나 앞에 있으면, 막는 차 속도 −4 m/s로 늦춥니다(순항 목표의 절반 아래로는 내리지 않음, 디버그 상한 `lane_change_gap`). 대기 문구에 `; slowing to go behind it`이 붙고, 틈이 오기 전에 차로가 끝나면 `; no gap came in time`이 붙습니다. 운전자가 켠 깜빡이에는 걸지 않습니다. 시뮬레이터 실행에서는 아직 발동한 적이 없습니다.
 - 실행기(`drive_speed`)가 차선을 옮기기 시작하면, 계획이 무엇이었든 Execute로 따라갑니다.
 - `drive_speed`의 차선 변경은 합류가 끝날 때 끝남(done), 그 전에 LCC가 조향을 멈추면(운전자 조향, 합류 경로에서 벗어남, LCC 꺼짐) 중단(interrupted)입니다(`control/lane_change_request.hpp`의 `finish`). 중단된 쪽은 `AssistState.lane_change_interrupted`에 다음 차선 변경이 시작될 때까지 남습니다. 게임에서는 아직 시험하지 않았습니다(2026-11-23).
 - 간격 판정(`gap_problem`, `planning/world.hpp`)은 `drive_speed`가 쓰는 함수 `lane_gap`(`control/lane_gap.hpp`)을 그대로 부릅니다(앞: 앞범퍼에서 5 m + 0.5 s + 3 s 접근 속도, 뒤: 뒤끝에서 5 m + 3 s 접근 속도). 다른 층의 차(입체교차)는 뺍니다. planner 쪽 입력은 앞범퍼가 `AssistState.truck_front_m`(0이거나 0.5 s 안에 AssistState가 없으면 6 m), 뒤끝이 200 ms 안에 트레일러 자세(`/ets2/ground_truth/trailer/pose`)가 왔으면 15 m, 아니면 3 m이고, 거리는 `base_link`(구동축)에서 잽니다. `drive_speed`는 기구학 뒤 기준점(`kinematic_axles.hpp`의 rear point)에서 재므로, 뒤쪽 한계가 그 기준점의 오프셋(0–0.5 m)만큼 `drive_speed`에서 더 뒤에 있습니다.
