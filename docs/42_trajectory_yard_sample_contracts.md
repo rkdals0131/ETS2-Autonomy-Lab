@@ -119,6 +119,8 @@ provider가 회사 야드 하나를 JSON 하나로 냅니다. 내용은 [researc
 - **윤곽**(`outlines`): 서술자 MapPoints 중 `Light` 색 다각형(색 값의 아래 3비트가 Light인 것. TruckLib.Models가 넷째 비트까지 읽어 `9`로 나오는 것도 포함; road_over가 꺼진 Light 다각형은 1.62.3.3 지도 전체에서 0개). 야드 바닥입니다. **장애물**(`obstacles`): 그 밖의 다각형(건물, 도크 칸막이, 녹지). 계획은 윤곽 밖과 장애물 안을 막힌 곳으로 봅니다. 울타리·기둥·장식 물체는 이 파일에 없습니다(형상 파서 없음, [41](41_gt_inventory.md) D9).
 - **입구**: 도로나 다른 prefab에 이어진 제어 node, 또는 이웃 없는 UI 지도 출구점. 윤곽 위(3 m 안)이고 15 m 안에 주변 도로나 prefab 곡선이 있는 것. 3 m 안에 하나도 없는 야드만 10 m까지 넓혀 찾고, 그 거리를 `outline_gap_m`에 적습니다(따르는 쪽은 3 m보다 크면 후보와 윤곽 사이 길을 따로 다룸). 후보를 모두 보고 2 m 안에 겹치는 것은 하나로 칩니다. `x, y`는 윤곽 위에서 후보에 가장 가까운 점이고, 후보 자체는 `point`입니다. `yaw_in`은 야드 안으로 들어가는 방향입니다.
 - **문과 trigger**: 야드 둘레(윤곽에서 30 m 안)의 지도 `Gate` item과 서술자 TriggerPoints. 지금 계획에는 쓰지 않고 기록합니다.
+- **장애물 규칙**(2026-12-04, S40 대량 시험 → S45): 자리 축 위 점(자리점 앞 2, 6.8, 11.6 m) 3개 중 2개를 품은 다각형과, 입구 축 위 0.5–4.5 m 점을 품은 다각형은 장애물이 아닙니다(게임 확인 전). 더하는 칸(`version` 1 그대로): `obstacle_colors`(`obstacles`와 같은 순서의 UI 지도 색), `dropped_obstacles`(`{"points", "color", "why"}`), `marker`(`{"x", "y", "z", "source": "comp_off"}` 또는 null, 선택 화면 표시점).
+- **선택 화면과는 관계없음**(S41 정적 분석): 난이도 선택 화면은 trigger나 `company_point`가 아니라, 회사 prefab 자세에 prefab 모델(.pmg)의 locator `comp_off`를 적용한 표시점이 트랙터 경계 상자(x, z) 안에 들고 속력이 1.5 m/s 아래일 때 활성이 걸리고 Enter를 누르면 열립니다. 그 점은 아직 뽑지 않았습니다(provider·TruckLib이 .pmg를 읽지 않음).
 - **짝짓기**: 게임의 목표 자리(S35의 `/ets2/game/job_target`, `JobTarget.spots[i]`의 `x_m`, `y_m`, `yaw_rad`)와 이 파일의 자리는 거리 0.05 m·방향 0.5° 안이면 같은 자리로 봅니다. 두 쪽의 방향 식이 1e-5 rad 안에서 같은 것은 S35가 시험으로 확인했습니다(게임 값은 △).
 
 - **provider가 더한 칸**(S33, 계약의 뜻은 그대로): `spots[].ppd_type`(서술자 spawn point 종류; 서술자에 spawn point가 없는 custom depot의 자리 59개는 null), `entrances[].point`·`outline`·`outline_gap_m`, `gates[].model`, `triggers[].id`·`sphere`·`neighbors`. 1.62.3.3 회사 서술자에는 `UnloadRigid`가 없어 `rigid`는 나오지 않습니다. `yard_roads`는 UI 지도 선 점들의 이웃을 이웃이 둘인 점에서 이어 붙인 선입니다.
@@ -155,6 +157,43 @@ provider가 회사 야드 하나를 JSON 하나로 냅니다. 내용은 [researc
 - `future`의 앞 궤적은 기준점 위치입니다. 학습 플래너의 출력(C5 `learned`)도 같은 기준점과 간격의 점들로 만듭니다.
 - 학습 모델의 ONNX 입출력(텐서 이름·모양)은 이 계약에 넣지 않습니다. 모델을 플래너에 붙이는 묶음에서 C2처럼 따로 정합니다.
 
+## C8 야드 라이브러리
+
+provider가 지도 전체의 야드 파일(C6)을 한 폴더에 한 번에 내고, 주행 스택이 지금 일의 자리나 트럭 위치로 야드 파일을 찾습니다(2026-12-04 고정, 묶음 7의 S39가 쓰고 S38·S43이 읽음).
+
+- **위치**: `bridge/recordings/yards/<game_version>/`(git 밖). `<game_version>`은 C6의 `game_version`과 같은 문자열입니다.
+- **명령**: `map_lane_provider --game <게임 폴더> --export-yard-library <뿌리 폴더> [--force]`. 지도 전체를 한 번 읽어 `<뿌리>/<game_version>.tmp-<pid>/`에 모두 쓴 뒤 이름을 `<game_version>`으로 바꿉니다. `<뿌리>/<game_version>/index.json`이 있고 그 `version`이 같으면 아무것도 쓰지 않고 `up to date`를 찍고 0으로 끝냅니다. `--force`면 옛 폴더를 `<game_version>.old-<시각>`으로 옮긴 뒤 바꿉니다(지우지 않음).
+- **내용**: C6 파일들(지금 이름 규칙 `<company>_<city>_<prefab uid>.json` 그대로), `companies.csv`(C6 목록 CSV), `index.json`.
+
+```json
+{
+  "format": "ets2-yard-index",
+  "version": 1,
+  "game_version": "1.62.3.3",
+  "created": "ISO 시각",
+  "provider": "git 커밋 또는 빌드 표시",
+  "yards": [
+    {"file": "kaarfor_lyon_40c8c804fe4f1977.json", "company": "kaarfor", "city": "lyon",
+     "company_item_uid": "16진", "prefab_uid": "16진", "company_point": [x, y],
+     "bbox": [x_min, y_min, x_max, y_max],
+     "spots": [{"index": 0, "depot": "load" | "unload", "difficulty": "easy" | "medium" | "hard" | "rigid" | null,
+                "x": 0.0, "y": 0.0, "yaw": 0.0}],
+     "entrances": 2, "outlines": 1}
+  ]
+}
+```
+
+- `bbox`는 그 파일의 윤곽·자리·입구 점을 모두 덮는 world 상자입니다(여유 없음). 윤곽이 없으면 자리·입구·회사 점으로 만듭니다. `spots`는 C6 파일의 칸을 그대로 옮긴 것입니다(짝짓기용).
+- **찾는 규칙**(읽는 쪽):
+  1. 일의 자리로: `JobTarget.spots[i]` 또는 `source_spot`의 (x, y, yaw)가 C6 짝짓기 규칙(0.05 m, 0.5°)으로 맞는 자리를 가진 야드. 둘 이상이면 `company`·`city`가 JobTarget의 회사 id와 맞는 것, 그래도 둘 이상이면 찾지 못한 것으로 봅니다.
+  2. 트럭 위치로: (x, y)가 `bbox`를 20 m 넓힌 상자 안인 야드 가운데 `company_point`가 가장 가까운 것.
+- **입구의 차로**(C6에 더하는 칸, C6 `version` 1 그대로, 못 찾으면 빈 배열): `entrances[].lanes_in`, `entrances[].lanes_out`. 원소는 `{"lane": "C1 차로 id", "width_m": 3.5, "pts": [[x, y], ...]}`입니다.
+  - `lanes_in`: 이 입구로 들어오는 C1 차로. `pts`는 중심선을 2 m 간격으로, 입구에서 바깥쪽으로 40 m 길이, 진행 방향 순서(마지막 점이 입구 쪽)입니다.
+  - `lanes_out`: 이 입구에서 나가는 C1 차로. 갈림이 있으면 갈래마다 하나이고, `pts`는 입구 쪽에서 시작해 40 m입니다.
+  - 차로가 입구에 닿는다는 기준은 provider README의 "야드 라이브러리(S39)"에 있습니다(`node`, `way`, `dead_end`, `passes`). C1 id는 같은 provider·게임 판의 `--export-lane-graph` 띠(C1, [37](37_lane_graph_file.md))의 id와 같습니다(S39가 41개를 0.05 m 안에서 대조). `--follow`가 쓰는 차로 파일에는 C1 id가 없고 점만 있으므로, 주행 스택은 점으로 맞춥니다.
+  - provider가 더한 칸(뜻은 그대로라 `version` 1): 원소마다 `lane_ids`, `touch`, `gap_m`(입구 점에서 차로까지), `way_m`(`way`일 때 차로 없는 길의 길이), `drawn`(그려지는 차로인지). `lanes_in`도 합류마다 갈래로 나눕니다. 연결이 떨어진 곳에서는 점이 틈을 곧게 건너고, 막다른 곳·고리에서는 40 m보다 짧습니다.
+- **판**: 읽는 쪽은 `index.json`의 `game_version`이 SDK의 게임 판과 달라도 경고만 하고 씁니다(버전 게이트를 두지 않음, [01 S4](01_requirements_and_decisions.md)).
+
 ## 진행 기록
 
 - **2026-12-03**: C5–C7을 정했습니다. 묶음 6(S33–S37)의 지시서가 이 문서를 가리킵니다.
@@ -162,3 +201,8 @@ provider가 회사 야드 하나를 JSON 하나로 냅니다. 내용은 [researc
 - **2026-12-04**: C5의 ROS 메시지 `Trajectory`·`TrajectoryPoint`가 ets2_msgs 0.9.0에 들어갔습니다(S35, 상수 `SOURCE_*`, `GOAL_*`, 실수는 float64). 발행하는 노드는 다음 묶음입니다.
 - **2026-12-04**: C7 v2를 `sim_city`가 쓰고(S36) `apps/learn/traj`가 읽습니다(S37). 실제 배치 6,285줄이 빠진 칸 없이 읽혔습니다.
 - **2026-12-04**: C6을 provider가 구현했습니다(S33, `bridge/map_lane_provider/YardExport.cs`). 구현에서 정한 윤곽 색 규칙, 입구를 10 m까지 넓히는 규칙, 더한 칸을 위 C6 절에 적었습니다. 형식의 뜻은 바뀌지 않아 `version`은 1 그대로입니다.
+- **2026-12-04**: C8(야드 라이브러리)을 고정했습니다. 묶음 7에서 provider(S39)가 쓰고 주행 스택(S38 헤더, S43 노드)이 읽습니다. 입구의 들어오고 나가는 차로(`lanes_in`, `lanes_out`)를 C6에 더합니다.
+- **2026-12-04**: S41의 정적 분석으로 주차 판정(마지막 트레일러 뒤 끝 수평 1.2 m, 모든 트레일러 10°, 같은 방향만, 난이도와 관계없음)과 연결 창(5륜–킹핀 수평 1.0 m)이 ✔가 됐습니다. C5의 허용치 칸(`tol_long_m`, `tol_lat_m`, `tol_yaw_rad`)은 스택이 이보다 좁게 씁니다. C6에 선택 화면 표시점이 trigger와 관계없다는 줄을 더했습니다.
+- **2026-12-04**: provider가 C8을 구현했습니다(S39). `bridge/recordings/yards/1.62.3.3/`에 야드 807곳, 24.2 MB, 지도 읽기 포함 혼자 153 s. 입구 889개 가운데 879개에 차로가 있고, 없는 10개는 지도에 연결이 없어 얻을 수 없는 것입니다.
+- **2026-12-04**: 야드 세션 헤더(S38)가 C5를 씁니다. 연결 궤적은 `yard_couple`/`kingpin`, 주차는 `yard_park`/`trailer_spot`이고, 나가기도 지금은 `yard_park`와 가상 자리 목표를 씁니다(새 source 상수는 메시지 변경이라 뒤로 미룸). 허용치 칸은 스택이 게임 판정보다 좁게 씁니다: 주차 계획 끝 0.5 m·3°(받아들임 0.9 m·7°, 게임 1.2 m·10°), 나가기 3 m·0.6 m·0.08 rad. 실행기는 activate를 내지 않습니다.
+- **2026-12-04**: S43이 C8을 drive_speed에 연결했습니다. drive_speed는 `yard_library/<yard_game_version>`을 읽고, 그 폴더가 없으면 있는 폴더 중 가장 새 것을 경고와 함께 씁니다(`.tmp-`·`.old-`는 건너뜀, 거절하지 않음). 게임 판은 런처가 `eurotrucks2.exe`의 파일 판으로 읽어 넘깁니다(provider가 폴더 이름을 같은 방식으로 짓기 때문). 실제 라이브러리(1.62.3.3)에서 회사 점 807/807, 자리 5,447/5,447이 위치 규칙으로 자기 야드를 찾고 모호한 것은 0입니다(49.7 ms에 읽음). C5 나가기 궤적은 `SOURCE_YARD_EXIT`가 생길 때까지(S46) `SOURCE_YARD_PARK`로 나갑니다.
