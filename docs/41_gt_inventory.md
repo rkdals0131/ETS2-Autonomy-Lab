@@ -114,8 +114,8 @@
 | E3 | 주차 차량·트레일러 | 교통 객체 배열 `+0x1E8` 종류 5·6 | T `kind` parked_vehicle/parked_trailer | 5 ✔(둘째 주행 토픽), 6 △ | — | ①② |
 | E4 | AI가 앞으로 지날 차로 | `path_items` `+0xF0`(공유 차로 객체, 길이 +0x70, node +0x76) | T(core 0.69.0, `TrafficState` 0.8.0 `path_*`·`slot_*`, 게임 설치 전) | ✔(덤프·지도 대조. prefab 부분의 in/out node 번호와 곡선 번호 99/99) | 교통 item의 지도 uid는 정적 분석만 △, node uid와 구간 0 진행 거리 △(프로브 한 번 더) | ① |
 | E5 | AI 깜빡이 의도 구간 | `path_rules` `vehicle_lights_modifier`(+0x38: 2 왼쪽, 3 오른쪽) | T(core 0.69.0 `blinker_*`, 게임 설치 전) | ✔(지도 Blinker와 19개 일치) | — | ① |
-| E6 | AI 실제 깜빡이 점등·브레이크등 | 차량 객체 바이트 후보(`ai_intent_analysis.py`) | ? | △(`--watch-raw` 안 돌림) | 측정 S, core S | ① |
-| E7 | AI 교차로 점유 | `intersection_slot` +0x58–+0x70 | ? | △ | M | ① |
+| E6 | AI 실제 깜빡이 점등·브레이크등 | 깜빡이: AI 플래그 u64 `veh+0x4C0`의 50비트 `left_blink_on`, 51비트 `right_blink_on`(디버그 표시 함수 `0x561390`, 1.62.3.3, S56 정적 분석 ✔). 브레이크등: 못 찾음(등화 객체 `veh+0x210` 추정 △) | 깜빡이 ✔ 자리, 브레이크등 ? | 추출 안 함 | core S | ① [research/ai_reaction](../research/ai_reaction/README.md) |
+| E7 | AI 교차로 점유 | `intersection_slot` +0x58 다가오는 차 목록 머리, +0x60 꼬리, +0x68 수, +0x70 플래그. 항목 0x58바이트(vtable `0x24180C0`): +0x08 행위자(플레이어 포함), +0x28 **이 차가 기다리는 상대 항목**, +0x38 거리, +0x3C/+0x40 도착·통과 시각, +0x48 우선값, +0x4C 대기 시간, +0x50 플래그(0비트 맨 앞 5 m 안 대기, 3비트 해제). 등록 `0x12FD010`, 갱신 `0x12FDC20`, 판정 `0x12FB380`(1.62.3.3, S56 ✔) | ✔ 구조 | 추출 안 함(L1로 가능: core가 찾는 칸 규칙에서 +0x58 목록을 +0x18로 걷기, 한 프레임 안에서) | core M | ① [research/ai_reaction](../research/ai_reaction/README.md) |
 | E8 | 신호등 상태·남은 시간·시간표 | `traffic_light_t` | T `SemaphoreState` | ✔ | — | ① |
 | E9 | 차단기 상태(톨·건널목·부지 문) | `traffic_semaphore_actor` +0x108 | T `SemaphoreState`(kind 2) | ✔(셋째 주행 수동 요금소에서 열림 판단) | — | ①② |
 | E10 | 게임이 목록에 올리는 거리 | 주변 item 배열 | 측정 중(S14) | △ | — | ① |
