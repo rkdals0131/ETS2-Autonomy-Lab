@@ -192,6 +192,7 @@ sealed class LaneGraph(World world, bool routed)
     readonly Dictionary<(ulong, bool), RoadPart> roads = new();
     readonly Dictionary<ulong, PrefabPart> prefabs = new();
     readonly Dictionary<ulong, (ulong Entry, ulong Exit)> crossings = new();   // prefabs without curves on the strip
+    readonly HashSet<ulong> areaCrossings = new();   // BuildArea: prefabs without curves, crossed from any joined node
     readonly HashSet<ulong> spinePrefabs = new();
 
     static IMapObject? Other(INode node, ulong from) =>
@@ -317,6 +318,39 @@ sealed class LaneGraph(World world, bool routed)
             if (lane.Prev.Count == 0 && !lane.BeforeIncluded) Entries.Add(lane);
             if (lane.Next.Count == 0 && !lane.BeyondIncluded) Exits.Add(lane);
         }
+    }
+
+    // The lanes of an area instead of a strip (yard entrances, contract C8, YardLanes.cs): every lane of the roads in
+    // both directions, every truck curve of the prefabs on a path from one node to another, and the straight crossing
+    // (as in Build) of each prefab without curves that is not a site, from every lane arriving at it. Joined by
+    // Build's rules (Connect) and widths as in Build. No spine and no side branches: on_route and route_item false.
+    public void BuildArea(IEnumerable<Road> areaRoads, IEnumerable<Prefab> areaPrefabs)
+    {
+        foreach (var road in areaRoads)
+        {
+            if (road.Node is null || road.ForwardNode is null) continue;
+            LaneGeometry g;
+            try {g = world.Geometry(road);} catch (InvalidOperationException) {continue;}
+            foreach (bool inc in new[] {true, false})
+                if (!roads.ContainsKey((road.Uid, inc)) && g.Lanes(inc).Length > 0) AddRoad(road, inc, inc ? 0 : 1, inc ? 1 : 0, branch: true);
+        }
+        foreach (var prefab in areaPrefabs)
+        {
+            if (prefabs.ContainsKey(prefab.Uid) || areaCrossings.Contains(prefab.Uid)) continue;
+            if (PrefabView.Of(world, prefab) is not PrefabView view)
+            {
+                if (world.Site(prefab) is null && prefab.Ferry is null && !prefab.IsFerryEntrance && prefab.Nodes.Count(n => Other(n, prefab.Uid) is not null) >= 2) areaCrossings.Add(prefab.Uid);
+                continue;
+            }
+            var exitOf = ExitOf(view);
+            var part = Part(prefab, view, exitOf);
+            for (int k = 0; k < view.N; ++k) foreach (var p in Paths(view, Inputs(view, k), k, exitOf)) Include(part, p, k, onRoute: false);
+        }
+        foreach (var part in prefabs.Values) CurveLanes(part);
+        var queue = new Queue<GraphLane>(Lanes);
+        while (queue.Count > 0) Connect(queue.Dequeue(), queue);
+        foreach (var lane in Lanes.Where(l => l.Kind == "junction"))
+            lane.Width = lane.Next.Select(n => n.To).Concat(lane.Prev).FirstOrDefault(l => l.Kind == "road")?.Width ?? World.LaneSpacing;
     }
 
     PrefabPart Part(Prefab prefab, PrefabView view, Dictionary<int, int> exitOf)
@@ -516,6 +550,12 @@ sealed class LaneGraph(World world, bool routed)
             if (Crossing(lane, prefab, node, crossing.Exit) is GraphLane through) {Lanes.Add(through);queue.Enqueue(through);Link(lane, through, 0);}
             return;
         }
+        if (areaCrossings.Contains(prefab.Uid))
+        {
+            lane.BeyondIncluded = true;
+            if (Crossing(lane, prefab, node, null) is GraphLane through) {Lanes.Add(through);queue.Enqueue(through);Link(lane, through, 0);}
+            return;
+        }
         if (!prefabs.TryGetValue(prefab.Uid, out var pp)) return;
         var view = pp.View;
         int entry = prefab.Nodes.FindIndex(x => x.Uid == node.Uid);
@@ -540,14 +580,15 @@ sealed class LaneGraph(World world, bool routed)
 
     // LaneWalker.PassThrough: a prefab without curves crossed at the entry's lateral offset to its
     // straightest other node. One synthetic junction lane per lane arriving at the entry.
-    GraphLane? Crossing(GraphLane from, Prefab prefab, INode node, ulong exitUid)
+    // exitUid: the strip's exit node (null in an area: whichever node is straightest).
+    GraphLane? Crossing(GraphLane from, Prefab prefab, INode node, ulong? exitUid)
     {
         var frontier = from.Points[^1];var heading = from.EndHeading;
         var f0 = new Vector3(heading.X, 0, -heading.Y);
         float lateral = Vector3.Dot(frontier - node.Position, new Vector3(-f0.Z, 0, f0.X));
         Vector3 Out(INode x) {var f = Vector3.Transform(-Vector3.UnitZ, x.Rotation);f = Vector3.Normalize(new Vector3(f.X, 0, f.Z));return Vector3.Dot(f, x.Position - node.Position) < 0 ? -f : f;}
         var exit = prefab.Nodes.Where(x => x.Uid != node.Uid && (x.ForwardItem is not null || x.BackwardItem is not null)).MinBy(x => Lane.Turn(heading, Lane.Flat(Out(x))));
-        if (exit is null || exit.Uid != exitUid) return null;
+        if (exit is null || exitUid is ulong want && exit.Uid != want) return null;
         var f1 = Out(exit);
         var endPoint = exit.Position + new Vector3(-f1.Z, 0, f1.X) * lateral;
         float length = Vector3.Distance(frontier, endPoint);

@@ -102,6 +102,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--limiter-stats` | — | 값 없음. 지도 전체의 플레이어를 막는 건물(scheme·DLC guard·충돌별 개수, guard 있는 것이 놓인 지도 archive), 주행 차로를 가로지르는 building scheme(막는 건물과 "event wall", 충돌이 켜진 다른 scheme 전부), direction blocker를 건너는 차로 방향(일방통행·양방향 도로·prefab 곡선별), walker의 출구 검사로 닫히는 prefab 출구(직선 15 m, 차로를 따라 15·30·60 m)를 JSON으로 씀. `--out <파일>`이면 막는 건물을 건너는 차로마다 한 줄. `--limiter-stats-part exits`는 개수와 출구 검사만(약 3분, 전체 약 6분) |
 | `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(`prefabs`). `descriptors`에는 그런 서술자 전부(개수 제한 없음)의 prefab 수, 예시 uid, node별 진입 곡선(소형차 전용 표시, 그 곡선에서 `NextLines`로 닿는 신호 곡선), 신호 곡선(`SemaphoreId`, 해석한 형식, 소형차 전용), 서술자 semaphore 목록이 있음(약 50 s) |
 | `--export-yard` / `--export-yard-catalog` | — | 회사 야드 파일(docs/42 C6)을 `--out <폴더>`에 회사 item마다 하나(`--prefab-uid`·`--company`·`--near`로 고름) / 지도 전체 회사 목록 CSV와 요약. 아래 "회사 야드 파일". 게임이 필요 없음 |
+| `--export-yard-library [--force]` | — | `<뿌리 폴더>`. 지도 전체 야드 파일과 입구의 차로를 `<뿌리>/<게임 판>/`에 한 번에 씀(docs/42 C8). 아래 "야드 라이브러리". 게임이 필요 없음 |
 | `--yard-selftest` | — | 값 없음. 야드 파일 규칙의 합성 입력 점검(게임 폴더 필요 없음, 실패 시 종료 코드 1) |
 
 지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). archive 확인과 road look 읽기는 시작할 때 약 2.3초입니다. prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다.
@@ -865,7 +866,7 @@ planner는 SDK에서 제한속도를 표지판을 지난 뒤에야 받습니다.
 
 ## 회사 야드 파일(`--export-yard`, 2026-12-03, S33)
 
-회사 item 하나의 자리·윤곽·장애물·입구·문·trigger를 야드 파일 하나로 냅니다. 다음 묶음의 `yard_planner_node`가 읽습니다. 형식은 [docs/42](../../docs/42_trajectory_yard_sample_contracts.md)의 C6(`version` 1)이고 여기서는 되풀이하지 않습니다. 연구 S24([research/yard_parking](../../research/yard_parking/README.md))의 `extract/`(C#: 자리, UI 지도 점, trigger, 주변 도로·곡선)와 `make_scenarios.py`(다각형 고리, 입구 규칙, 안쪽 법선)를 옮긴 것입니다. 코드는 `YardExport.cs`이고, `Program.cs`에는 옵션 처리와 `World.Index`(셀별 도로·prefab, 입구 옆 교통 찾기)만, `LaneGraph.cs`에는 `GameVersion`을 공개로 바꾼 것만 더했습니다. 게임이 필요 없습니다.
+회사 item 하나의 자리·윤곽·장애물·입구·문·trigger를 야드 파일 하나로 냅니다. 다음 묶음의 `yard_planner_node`가 읽습니다. 형식은 [docs/42](../../docs/42_trajectory_yard_sample_contracts.md)의 C6(`version` 1)이고 여기서는 되풀이하지 않습니다. 연구 S24([research/yard_parking](../../research/yard_parking/README.md))의 `extract/`(C#: 자리, UI 지도 점, trigger, 주변 도로·곡선)와 `make_scenarios.py`(다각형 고리, 입구 규칙, 안쪽 법선)를 옮긴 것입니다. 코드는 `YardExport.cs`이고, `Program.cs`에는 옵션 처리와 `World.Index`(셀별 도로·prefab, 입구 옆 교통 찾기)만, `LaneGraph.cs`에는 `GameVersion`을 공개로 바꾼 것만 더했습니다. 게임이 필요 없습니다. 지도 전체를 한 폴더로 내는 야드 라이브러리(C8)와 입구의 차로는 아래 "야드 라이브러리"(S39)에 있습니다.
 
 ```powershell
 # 연구 야드 7곳과 지도 전체 목록(지도 전체를 읽음, 약 1.5–3분)
@@ -873,8 +874,12 @@ research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --expor
 # 회사와 도시로(지도 전체), 지점 근처로(그 주변 sector만 읽음, 약 15 s)
 research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --export-yard --company kaarfor.lyon --out <폴더>
 research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --export-yard --near -24414,-23781 --radius-m 300 --out <폴더>
-# 연구 추출과 대조(표준 라이브러리만), 합성 입력 자체 점검
+# 야드 라이브러리(C8): 지도 전체를 한 번 읽어 <뿌리>/<게임 판>/에 씀(약 3분). 같은 판이 있으면 바로 up to date
+research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --export-yard-library bridge/recordings/yards [--force]
+# 연구 추출과 대조(표준 라이브러리만), 라이브러리·입구 차로 점검, C1 파일과 대조, 합성 입력 자체 점검
 py -3 bridge/map_lane_provider/yard_check.py --yards <폴더> --catalog <companies.csv>
+py -3 bridge/map_lane_provider/yard_check.py --library bridge/recordings/yards/1.62.3.3 --yards bridge/recordings/yards/1.62.3.3 --catalog bridge/recordings/yards/1.62.3.3/companies.csv
+py -3 bridge/map_lane_provider/yard_check.py --yards <폴더> --graph <C1 파일> [...]
 research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --yard-selftest
 ```
 
@@ -886,7 +891,9 @@ research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --yard-
 | `--near`, `--radius-m` | —, 300 | `x,y`(ROS world, m). 회사 점이 반경 안인 item. `--near`만 주면 지도 전체 대신 그 둘레 sector만 읽음 |
 | `--nearby-radius-m` | 160 | 파일의 `nearby`(회사 점 둘레 도로·다른 prefab 곡선) 반경 |
 | `--export-yard-catalog` | — | `<파일.csv>`. 지도 전체 회사 item마다 C6의 목록 열 한 줄, 끝에 요약 JSON을 stdout. `--export-yard`와 함께 써도 됨(지도를 한 번 읽음) |
-| `--yard-selftest` | — | 값 없음. 다각형 고리, 야드 길 묶기, 입구 규칙(3 m·10 m, 안쪽 법선, 중복), 문 거리, 자리 플래그, 색 판정, yaw 규약을 합성 입력으로 검사. 게임 폴더가 필요 없음. 실패 시 종료 코드 1 |
+| `--export-yard-library` | — | `<뿌리 폴더>`. C8 야드 라이브러리를 `<뿌리>/<게임 판>/`에 씀(아래). 다른 야드 옵션과 함께 쓰지 않음. 끝에 요약 JSON 한 줄(`status`가 `written` 또는 `up to date`) |
+| `--force` | — | 값 없음. `--export-yard-library`에서 같은 판이 있어도 다시 쓰고 옛 폴더를 `<게임 판>.old-<시각>`으로 옮김 |
+| `--yard-selftest` | — | 값 없음. 다각형 고리, 야드 길 묶기, 입구 규칙(3 m·10 m, 안쪽 법선, 중복), 문 거리, 자리 플래그, 색 판정, yaw 규약, 입구 차로 잇기(2 m 간격·40 m, 갈래, 지나가는 차로 자르기, 고리, 갈래 상한), 라이브러리 폴더(임시 폴더에 쓰고 이름 바꾸기, up to date, `--force`, 다른 판의 색인, 쓰다 실패), 장애물 규칙(자리 축, 입구 축, custom 자리, 차량 상자 겹침, 표시점, 순서와 색), 차로로 `yaw_in` 뒤집기, `comp_off` 찾기를 합성 입력으로 검사. 게임 폴더가 필요 없음. 실패 시 종료 코드 1 |
 
 **규칙**(C6에 적힌 것 말고 여기서 정한 것)
 
@@ -927,6 +934,157 @@ research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --yard-
 - 10 m로 넓혀 찾은 입구 31곳은 후보와 윤곽 사이 3.4–9.5 m를 바닥으로 볼지 계획이 정해야 합니다(`outline_gap_m`). 이런 야드에서 계획해 본 적은 없습니다 △.
 - 문(`gates`)과 trigger는 찾은 그대로 적을 뿐이고 문이 열리는 조건이나 trigger의 뜻은 보지 않았습니다.
 - 지도 전체를 읽는 실행은 이 PC에서 다른 학습과 함께 돌아 1.5–3분 걸렸습니다(지도 열기 76–156 s).
+
+## 야드 라이브러리(`--export-yard-library`, 2026-12-04, S39)
+
+지도 전체의 회사 야드 파일(C6)을 한 폴더에 한 번에 냅니다. 형식은 [docs/42](../../docs/42_trajectory_yard_sample_contracts.md)의 C8입니다. 주행 스택(S38 `planning/yard_library.hpp`, S43 노드)이 `bridge/recordings/yards/<게임 판>/`을 읽습니다. 코드는 `YardExport.cs`(폴더 쓰기, `index.json`), `YardLanes.cs`(입구의 차로), `LaneGraph.cs`의 `BuildArea`(둘레 차로 그래프)입니다. 게임이 필요 없습니다.
+
+**폴더 쓰기**
+
+- 지도 전체를 한 번 읽어 회사 item마다 C6 파일(`--export-yard`와 같은 이름·내용에 입구의 차로를 더함), `companies.csv`(`--export-yard-catalog`와 바이트 단위로 같은 목록), `index.json`(마지막에 씀)을 `<뿌리>/<게임 판>.tmp-<pid>/`에 쓰고 이름을 `<게임 판>`으로 바꿉니다.
+- `<뿌리>/<게임 판>/index.json`이 형식 `ets2-yard-index`, `version` 1, 같은 `game_version`이면 지도를 읽지 않고 `"status":"up to date"`를 찍고 0으로 끝냅니다. 그 밖의 경우(색인 없음, 읽을 수 없음, 다른 색인 판)와 `--force`는 다시 쓰고, 있던 폴더를 `<게임 판>.old-<지역 시각 yyyyMMdd-HHmmss>`(같은 이름이 있으면 `-2`, `-3` ...)로 옮깁니다. 옛 폴더는 지우지 않습니다.
+- 쓰다 실패하면 임시 폴더를 지우고 있던 라이브러리는 그대로 둡니다. 마지막 이름 바꾸기가 실패하면 옮긴 옛 폴더를 되돌립니다.
+- 게임 판은 `bin/win_x64/eurotrucks2.exe`의 파일 판입니다. 없으면 `unknown` 폴더에 쓰고 경고만 합니다(버전 게이트 없음).
+- `index.json`의 `provider`는 `map_lane_provider <InformationalVersion> built <dll 시각>`입니다(지금 `1.0.0`, git 커밋은 들어가지 않음). 항목의 `bbox`는 파일에 적힌 반올림 값으로 만든 윤곽 꼭짓점(윤곽이 없으면 회사 점)·자리·입구 점의 상자입니다(여유 없음). `spots`는 `index`, `depot`, `difficulty`, `x`, `y`, `yaw`입니다.
+- 끝에 요약 JSON 한 줄: `library`, `status`, `game_version`, `yards`, `old`, `summary`(입구 차로 통계, 파일 바이트, 지도 읽기 ms), `ms`.
+
+**입구의 차로**(`entrances[].lanes_in`, `lanes_out`)
+
+차로는 C1 차로입니다. 입구 둘레(닿는 node와 입구 점에서 70 m 안에 표본점·node가 있는 도로와 prefab, 야드 prefab 자신은 빼고)를 `LaneGraph.BuildArea`로 만듭니다. `BuildArea`는 띠(`--export-lane-graph`)와 같은 `AddRoad`·`Include`·`CurveLanes`·`Connect`를 쓰므로 id(`r:<uid>:f|b:<번호>`, `j:<uid>:<곡선>`)·너비·중심선 점·연결이 띠와 같습니다. 다른 점은 경로 없이 둘레의 도로(양방향)와 곡선 있는 prefab을 모두 넣는 것, 곡선 없는 prefab(사이트·페리가 아니고 둘 이상에 이어진 것)을 띠의 곡선 없는 통과(`x:` 차로)처럼 어느 node에서 들어와도 건너는 것입니다. 띠 실행은 바뀌지 않습니다(아래 확인).
+
+차로가 입구에 닿는 기준(앞의 것이 있으면 뒤의 것은 보지 않음):
+
+| `touch` | 기준 | 점 |
+|---|---|---|
+| `node` | 야드 prefab의 node(입구의 `node_uid`)에 이어진 그려진 도로(AI 차로가 있음) 또는 그 node에 트럭 곡선이 드나드는 그려진 prefab. 그 node에서 끝나는 차로가 `lanes_in`, 시작하는 차로가 `lanes_out`. walker도 여기서 끝납니다(`site_entry`, P1-14) | 닿는 점 = 그 node |
+| `way` | 야드 node가 차로 없는 길(AI 차로 없는 도로 모양, 게임이 그리지 않는 도로나 prefab, 사이트·페리가 아닌 곡선 없는 prefab)에 이어지면, 그 길을 따라 1,000 m·item 64개까지 가서 그려진 도로·prefab이 붙는 node마다 위와 같이. `way_m` = 야드 node에서 그 node까지 길의 길이. walker는 사이트로만 이어지는 그런 길의 시작에서 끝납니다(P1-14) | 그 node |
+| `node`(선) | 위 길이 게임이 그리지 않지만 차로가 끝까지 있는 선이고, 그려진 item에서 이 선으로 오는 walker가 선을 따라가면(선이 그려진 item으로도 이어짐: `Sites.Into` null, P1-14 규칙 3) walker는 야드 node까지 옵니다. 그때는 야드 node에서 그 선의 차로가 `node`이고 `drawn` false입니다 | 야드 node |
+| `dead_end` | 입구가 출구점(`prefab_exit`, node 없음)이면 먼저 15 m 안의 야드 prefab node(이어진 것) 둘로 위 둘을 찾고, 없으면 출구점 15 m 안의 그려진 item(차로 있음) node 가운데 아무것에도 이어지지 않거나 야드에만 이어진 것(옛 depot의 `dock_entrance`, 열린 교차로 팔) | 그 node |
+| `passes` | 위가 없거나 위의 node에 차로가 하나도 닿지 않으면(교차로 팔에 트럭 곡선이 없음), 입구 점 15 m 안을 지나는 그려진 item의 차로를 가장 가까운 점에서 자름: 거기까지가 `lanes_in`, 거기부터가 `lanes_out` | 가장 가까운 점 |
+
+- **점**: C1 중심선(닿는 차로와 C1 연결로 이어진 차로)을 따라 2 m 간격, 40 m. `lanes_in`은 바깥 40 m에서 시작해 닿는 점에서 끝나고, `lanes_out`은 닿는 점에서 시작합니다. 막다른 곳·같은 차로가 다시 나오는 곳에서는 짧습니다. 끝점이 마지막 2 m 점에서 5 mm 안이면 넣지 않습니다(파일은 1 mm로 반올림). 두 점 사이 곧은 거리는 선이 꺾이는 곳에서 2 m보다 짧습니다(지도 전체 최소 1.70 m). C1 연결이 떨어진 두 차로를 잇는 곳(도로 → prefab 4.6 m, 같은 등급 6 m 안)에서는 점이 그 틈을 곧게 건넙니다. 1.70 m는 폴라리스라인 킬의 도로 차로 0에서 4.5 m 옆 진입 곡선으로 가는 연결입니다.
+- **갈래**: 연결이 갈라지면 갈래마다 원소 하나입니다. `lanes_out`은 앞으로, `lanes_in`은 뒤로(합류하는 차로마다) 갈라집니다. C1 연결은 도로에서 prefab으로 들어갈 때 walker가 고르는 진입 곡선 하나만 가리키므로, 같은 node에서 그 곡선 시작점 1 m 안에서 시작하는 다른 진입 곡선(한 차로에서 좌회전·우회전)도 갈래로 봅니다. 원소는 입구 하나의 같은 쪽에 8개까지이고 넘는 수는 요약 `branches_cut`에 셉니다(지도 전체 0). 같은 id 줄은 한 번만, 점이 2개 미만인 원소는 넣지 않습니다.
+- **원소의 칸**: C8의 `lane`(닿는 차로), `width_m`, `pts`에 더해 `lane_ids`(점이 지나는 C1 차로 id, 점 순서), `touch`, `gap_m`(닿는 점에서 입구 `x, y`까지), `way_m`(`way`만, 아니면 null), `drawn`(원소의 차로가 모두 게임이 그리는 item 위인지).
+- **id와 C1·walker**: id는 같은 판·같은 provider의 `--export-lane-graph` 띠와 같은 코드로 만듭니다. 한 번 실행·`--follow`의 차로 파일(docs/37 이전의 walker 파일)에는 C1 id가 없고 점만 있으므로, walker와는 점으로 비교했습니다(아래 확인).
+- 진단 출력: 환경 변수 `YARD_LANES_DEBUG=1`이면 입구마다 길을 따라간 item, 닿는 곳, 원소 수를 stderr에 씁니다.
+
+```powershell
+research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --export-yard-library bridge/recordings/yards
+py -3 bridge/map_lane_provider/yard_check.py --library bridge/recordings/yards/1.62.3.3 --yards bridge/recordings/yards/1.62.3.3 --catalog bridge/recordings/yards/1.62.3.3/companies.csv
+```
+
+`yard_check.py --library`는 색인 머리(형식, 판 1, 폴더 이름 = `game_version`), 색인이 파일마다 한 번씩 있는지, 항목이 파일의 칸을 되풀이하는지, `bbox`가 정확한지, 파일의 게임 판, `companies.csv` 줄을 봅니다. 입구 차로마다 C1 id 형식, 너비, 점 2개 이상, `lane_ids`가 닿는 차로로 끝나는지(`lanes_in`)·시작하는지(`lanes_out`), 곧은 간격 1.5–2 m(먼 끝은 더 짧아도 됨), 길이 40 m 이하, 120° 넘는 꺾임 없음, `gap_m`, `touch`와 `way_m`, 지나가는 차로가 한 점에서 갈리는지를 봅니다. 닿는 점이 node이고 10 m 안이면 그 점의 방향을 `yaw_in`과 견주어 다르면 note로 적습니다(실패 아님). `--graph <C1 파일> ...`은 id가 그 파일에 모두 있는 원소의 점이 그 차로들 위 0.05 m 안인지, 뒤로 가지 않는지, 그 차로를 따라 2 m 간격인지(0.01 m), 닿는 차로의 너비가 같은지를 봅니다. 너비는 그 파일에서 도로 차로에서 온 값일 때만 견줍니다(C1 교차로 차로의 너비는 같은 파일에서 이어진 도로 차로의 너비이고, 띠에 그 도로가 없으면 4.5 m라서 띠마다 다를 수 있음).
+
+**지도 전체 통계**(1.62.3.3, 지도 DLC 3개)
+
+- 야드 807곳 중 입구가 있는 755곳 모두에 입구 차로가 하나 이상 있습니다. 입구 889개 중 879개에 차로가 있습니다(`lanes_in` 있음 875, `lanes_out` 있음 878, 둘 다 874). 원소는 `lanes_in` 1,667개, `lanes_out` 1,737개, 갈래 상한으로 뺀 것은 0입니다.
+- 닿는 기준(입구 수, 한 입구에 둘 이상일 수 있음): `node` 619, `dead_end` 160, `way` 99, `passes` 1. `dead_end`는 모두 출구점 입구(`prefab_exit`)이고 거의 옛 depot의 `dock_entrance` prefab입니다.
+- `gap_m`(원소 수 기준, 중앙값/최대): `node` 2.25/13.67 m, `dead_end` 2.52/8.67 m, `way` 37.8/300.6 m, `passes` 9.3/13.8 m. `way_m` 중앙값 42.7 m, 최대 468.9 m(itcc 도르트문트).
+- `drawn` false 원소 30개(야드 15곳): 그려지지 않는 선 위 차로(`node` 21, 함부르크 컨테이너 항구, 뒤스부르크 itcc 등)와, 닿는 곳 뒤로 이어지는 그려지지 않는 도로(`way` 9).
+- 40 m보다 짧은 원소 113개(`node` 98, `way` 13, `dead_end` 2). 104개는 먼 끝이 prefab 곡선(`j:`)입니다. C1 연결이 더 없는 곳(앞뒤가 없는 곡선, 막다른 도로)이나 같은 차로가 다시 나오는 곳(돌아 나오는 고리)에서 멈춘 것으로 보이지만, 하나씩 열어 보지는 않았습니다 △.
+- 한쪽만 있는 입구 5개: 일방통행 팔(`cesare_smar` 사사리 0·`costruzi_hal` 제노바 0·`han_expo` 하노버 1은 나가는 것만, `han_expo` 하노버 0은 들어오는 것만), `posped` 베로나 0(`dead_end`, 나가는 것만).
+- 차로가 없는 입구 10개: `rt_log` 함부르크 1–4·트라베뮌데 0–3(AI 차로 없는 `unr` 도로 149 m + 72 m가 아무것에도 이어지지 않은 node에서 끝남), `ika_bohag` 킬 1(그려지지 않는 12 m 도로의 다른 끝이 이어지지 않음), `lkwlog` 뉘른베르크 1(출구점 15 m 안에 그려진 차로가 없음: 그려지지 않는 도로 10.2 m, 교차로 차로 19.2 m). 지도에 연결이 없어 꺼낼 수 없는 것입니다.
+- 파일 807개 + `companies.csv` + `index.json`, 24.2 MB(24,197,644 B). 혼자 돌 때 152.8 s(지도 읽기 83 s), 다른 실행과 함께 돌 때 229.6–257.9 s(지도 읽기 110–145 s). 같은 빌드로 두 번 낸 폴더는 `created`·`provider` 말고 같았습니다.
+
+**확인**(✔ 2026-12-04, 1.62.3.3, 게임 없이 설치 지도로)
+
+- ✔ 실제 폴더 `bridge/recordings/yards/1.62.3.3`: `yard_check.py --library --yards --catalog` 통과. 연구 야드 7곳·목록 항목은 S33과 같은 수로 통과하고, 라이브러리 6항목과 입구 차로 1항목이 더해졌습니다. note 10개는 아래 `yaw_in` 건입니다. `companies.csv`가 S33의 `--export-yard-catalog` 출력과 바이트 단위로 같습니다(입구 있는 회사 755/807 그대로). 연구 야드 7곳의 파일은 S33 출력과 `created`·`lanes_in`·`lanes_out` 말고 같습니다.
+- ✔ 다시 실행하면 지도를 읽지 않고 `up to date`입니다(색인 확인 0.13 s, 프로세스 3 s). 임시 사본에서 `--force`는 옛 폴더를 `1.62.3.3.old-<시각>`으로 옮기고 새로 썼습니다. 두 폴더는 `created`와 아래 고친 파일 하나 말고 같았습니다.
+- ✔ C1 띠와 대조(`--export-lane-graph --from`, 8곳의 입구 차로 첫 점에서 150 m씩 32개 띠, `yard_check.py --lanes --graph`): 원소 53개 중 id가 모두 띠에 있는 41개가 같은 id의 C1 차로 위 0.05 m 안, 같은 방향, 차로를 따라 2 m 간격이고 너비도 같습니다. 닿는 기준 넷이 모두 들어 있습니다(`node` 리옹 kaarfor 입구 둘·하노버 han_expo 일방통행 팔 둘·리옹 batisse 뒤로 세 갈래·킬 폴라리스라인, `way` 리옹 trameri 16.9 m, `dead_end` 버밍엄 bcp, `passes` 카발라 syschema, 그려지지 않는 선 위 `node` 뒤스부르크 itcc 입구 1). 비교하지 못한 12개는 띠가 앞으로만 가서 들어 있지 않은 뒤쪽 갈래와 고르지 않은 입구입니다.
+- ✔ walker(한 번 실행, `--follow`와 같은 walker)와 대조: `lanes_in` 닿는 점 10 m 앞에서 출발하면, 도로로 닿는 입구(뒤스부르크 itcc 0, 바스티아 mvm_carriere, 킬 폴라리스라인 차로 둘)는 닿는 점에서 0.00 m에 끝나고 `site_entry`(이 야드, 입구 node)입니다. 버밍엄 bcp(`dead_end`)는 닿는 점에서 0.00 m에 `road_end`입니다. 하노버 han_expo는 walker가 `lanes_in` 위를 0.01 m 안으로 달려 닿는 점을 지나 야드의 트럭 곡선으로 들어갑니다(트럭 곡선이 있는 시설은 들어감, P1-14). `lanes_out` 첫 점에서 출발한 walker는 8곳 가운데 6곳에서 갈래 하나와 0.001 m 안으로 겹칩니다. 카발라(지나가는 차로를 중간에서 자름)는 0.9 m 안, 킬 폴라리스라인은 4.4 m(위의 4.5 m 연결에서 walker는 옆 차로로 옮겨 감)입니다.
+- ✔ 띠는 바뀌지 않음: 수정 전(HEAD) 빌드와 새 빌드의 `--export-lane-graph --from`(README 예 30 km, 리옹 600 m)이 `created` 말고 바이트 단위로 같고 stdout도 경로·시간 말고 같습니다. `--junction-selftest --out` 차로 파일 35개와 `--sign-selftest --out` 4개가 바이트 단위로 같고 실패 0, `--game-route-selftest` 27항목 통과(출력은 기록 줄의 시각만 다름).
+- ✔ `--yard-selftest` 33항목 통과(S33의 18항목에 15항목을 더함). 입구 차로 잇기(갈래, 뒤로 40 m, 막다른 곳, 지나가는 차로 자르기, 고리, 40 m 너머 갈래, 갈래 상한, 2 m 다시 뽑기, 끝 5 mm)와 라이브러리 폴더(임시 폴더를 거쳐 쓰고 남기지 않음, up to date, `--force`가 쓰는 동안 옛 폴더를 두고 끝에 옮김, 다른 색인 판, 다른 게임 판, 쓰다 실패) 항목입니다.
+- 고친 것: 첫 전체 실행에서 노보고로드 eskadra의 `lanes_in` 하나에 같은 점이 두 번 있었습니다(길이가 2 m의 배수에서 0.0001 m 남음). 5 mm 안의 끝점을 넣지 않게 고쳤습니다.
+- note(실패 아님): `yaw_in`과 닿는 차로 방향이 반대인 입구 5개(오슬로 ms_stein, 바스티아 mvm_carriere, 옌셰핑 nord_sten, 함부르크 cont_port 1, 오슬로 cont_port 1). 앞의 셋은 `lanes_in` 끝 방향이 회사 점·자리 쪽이고 `yaw_in`은 가장 가까운 윤곽의 중심 쪽이라, C6 입구가 자리 있는 마당이 아닌 다른 Light 다각형에 붙은 것으로 보입니다(S33 규칙, 이번에 바꾸지 않음) △. → S45에서 앞의 셋을 차로로 고쳤습니다(아래 "장애물 규칙·표시점·입구 방향").
+
+**한계**
+
+- 게임 안에서 이 차로로 야드에 들어가 본 적은 없습니다 △.
+- `way`는 차로 없는 길을 1,000 m·item 64개까지 따라가 첫 그려진 차로에 닿습니다. 길 위의 경로(어느 갈래로 야드에 닿는지)는 파일에 없고 `way_m`(길이)만 있습니다. 길 자체는 계획이 야드 길·윤곽으로 다뤄야 합니다.
+- `passes`와 `dead_end`의 기준(15 m)과 둘레(70 m)는 지도 전체 결과를 보고 정한 값입니다. `passes`는 지도 전체에서 카발라 하나만 남았습니다.
+- 그려지지 않는 선 위의 차로(`drawn` false)는 walker가 그 선을 따라갈 때만 냅니다. `--from`은 그 선 위에서 시작하지 못하므로 walker로는 확인하지 않았습니다 △.
+- 입구가 없는 52곳은 S33 그대로입니다(줄이는 규칙은 넣지 않음).
+
+## 장애물 규칙·표시점·입구 방향(2026-12-04, S45)
+
+S40 대량 시험([research/yard_parking/report/mass_test.md](../../research/yard_parking/report/mass_test.md))에서 게임에서는 트럭이 서는 자리·입구를 C6 장애물이 막은 것이 실패의 큰 몫이었습니다. 그 규칙을 C6 파일에 넣고, 칸 넷을 더했습니다(`version` 1 그대로, 읽는 쪽 S38 `yard_map.hpp`는 모르는 칸을 무시함). 코드는 `YardExport.cs`(`DropWhy`, `Classify`, `TurnByLanes`, `CompOff`)와 `Program.cs`의 `World.CompOff`(회사 prefab 모델을 TruckLib.Models로 열어 locator를 읽음)입니다. `--export-yard`와 `--export-yard-library`가 같은 코드로 씁니다.
+
+**장애물 규칙**(UI 지도에서 Light가 아닌 다각형 가운데 빼는 것; 빼는 다각형은 지우지 않고 `dropped_obstacles`에 적음)
+
+| `why` | 기준 | 지도 전체(1.62.3.3) |
+|---|---|---|
+| `spot` | `ppd_type`이 custom이 아닌 자리의 축 위 점(자리점에서 `yaw` 방향 2, 6.8, 11.6 m) 3개 중 2개 이상을 품음 | 240개 |
+| `entrance` | 입구 점에서 `yaw_in` 방향 0.5, 1.5, 2.5, 3.5, 4.5 m 점 중 하나라도 품음(`yaw_in`은 아래 차로로 고친 값) | 24개 |
+| `custom_spot` | `ppd_type`이 custom인 자리에 `spot`과 같은 축 규칙 | 26개(18곳: `oil_storage_balt` 16, `construction_site_02_blkw` 4, `car_factory_01_de` 2, `chem_oil_industry_01_poc` 2, `building_mat_store_rus` 1, `sugar_beet_factory_01_lux` 1) |
+| `spot_box` | 어느 자리든 차량 상자(자리점 뒤 0.3 m부터 앞 21.5 m, 좌우 1.6 m, 69.76 m²)의 40 % 이상을 덮음 | 11개(`rafinery_01_it` 4곳의 5번 자리 옆 판, 입구 없는 `gas_plaza_01_fr_company` 7곳의 None+8 바닥) |
+| `marker` | 표시점(`marker`, 아래)을 품음 | 25개(입구 있는 곳은 `car_factory_01_at` 4곳의 색 10 띠뿐; 나머지 21개는 입구 없는 `custom_depot_base_un_*` 12·`gas_plaza_*` 8·`animal_farm_balt` 1) |
+
+- 위에서부터 보고 처음 맞는 것을 적습니다. 안에 드는지는 짝홀 규칙입니다(`Inside`, S40은 matplotlib `contains_point`; 지도 전체에서 결과가 같음). 남은 다각형과 빠진 다각형은 원래 순서를 지킵니다.
+- 지도 전체 다각형 5,499개 중 326개가 빠져 5,173개가 남고, 바뀐 야드는 201곳(입구 있는 곳 166)입니다. `spot`·`entrance`는 S40 `mass_test.py rule`의 사본(`research/yard_parking/out/mass/yards_rule/`)과 야드마다 같은 다각형입니다(164곳).
+
+**더한 칸**
+
+| 칸 | 내용 |
+|---|---|
+| `obstacle_colors` | `obstacles`와 같은 순서의 UI 지도 색(정수, 비트 묶음 Light 1, Dark 2, Green 4, 넷째 비트 8; 위 "윤곽 색"). Light(아래 3비트가 1)는 없습니다 |
+| `dropped_obstacles` | `[{"points":[[x,y],...],"color":int,"why":<이름>}]`. 위 규칙으로 뺀 다각형이고 `why`는 위 표의 이름(`spot`, `entrance`, `custom_spot`, `spot_box`, `marker`) |
+| `marker` | `{"x","y","z","source"}`, ROS world(x = SCS X, y = −SCS Z, z = SCS Y), m. 난이도 선택 화면이 열리는 표시점(아래). 회사 item마다 있어 null은 나오지 않습니다 |
+| `entrances[].yaw_in_by` | `outline`(S33 규칙: 가장 가까운 윤곽의 안쪽 법선) 또는 `lanes`(아래에서 뒤집음) |
+
+**표시점(`marker`)**: S41 정적 분석(research/job_target/README.md §9.4, `6E3EF0`·`6E5A80`)으로 게임은 회사 prefab 모델(.pmd/.pmg)의 locator `comp_off`를 prefab 자세로 놓은 점이 트랙터 경계 상자(x, z) 안에 들고 속력이 1.5 m/s 아래일 때 선택 화면을 엽니다(Enter).
+
+- `source` `comp_off`: 서술자와 같은 이름의 모델(`model_desc`, 표는 `prefab-model-cache.json`에 캐시)을 TruckLib.Models 0.4.2(pmd v4, pmg v21)로 열어 모든 part의 locator 중 첫 `comp_off`를 찾고 `PrefabView.ToWorld`(서술자 좌표 = 모델 좌표)로 놓습니다.
+- `source` `company_point`: 모델에 `comp_off`가 없으면 회사 item 위치(`company_point`, `height_m`)입니다. 위 함수에서 locator를 찾지 못하면 오프셋이 0으로 남아 표시점이 회사 item 위치가 된다고 읽은 것입니다(정적 분석, 게임에서 확인 안 함 △).
+- 지도 전체: `comp_off` 9곳(모두 `ika_01_fr`), `company_point` 798곳. 회사 prefab 모델 가운데 `comp_off`가 있는 것은 `ika_01_fr` 하나였습니다.
+- 자리가 그럴듯한지(✔ 지도 전체): 입구 있는 755곳 모두 표시점이 바닥 윤곽 안이고, 가장 가까운 입구까지 중앙값 6.5 m, p90 17.5 m, 741곳이 30 m 안입니다(먼 14곳은 `logistic_company_sc_03` 5곳 등 큰 부지, 최대 232 m). `ika_01_fr`의 `comp_off`는 입구에서 21 m, 자리에서 48 m인데 회사 item 위치는 그 점에서 141 m 떨어져 있어, 이 모델에서는 locator가 회사 item 위치를 대신한다는 읽기와 맞습니다. 연구 야드 7곳은 모두 `company_point`이고 입구에서 5.1–19.0 m입니다.
+
+**입구 방향(`yaw_in`)**: 입구 node에 닿는(`touch` `node`) 차로 가운데 `gap_m` 10 m 안이고 점이 2개 이상인 것이 하나 이상 있고, 그 모두가 `yaw_in`과 반대로 가면(cos ≤ −0.5; `lanes_in`은 마지막 구간, `lanes_out`은 첫 구간을 뒤집어 봄) `yaw_in`을 π 돌리고 `yaw_in_by`를 `lanes`로 적습니다. 지도 전체에서 3개(오슬로 ms_stein, 바스티아 mvm_carriere, 옌셰핑 nord_sten)가 바뀝니다. 셋 다 `quarry_sc_03`입니다. 입구 후보 node에서 마당 윤곽(937 m²)과 그 옆의 작은 Light 다각형(81 m²)까지 거리가 같아(2.09 m) 부동소수 차로 어느 쪽이 골라지는지가 갈렸고, 작은 다각형이 골라진 이 셋에서 S33 규칙이 그 다각형의 안쪽(마당 밖)을 가리켰습니다. 같은 prefab의 다른 3곳(보르도·르망·포르토베키오)은 마당 윤곽이 골라져 원래 맞았습니다. 고친 뒤 6곳 모두 첫 자리에 대한 `yaw_in`이 −139°로 같습니다. 함부르크·오슬로 cont_port 1은 차로 일부만 반대라 그대로입니다(위 note).
+
+**규칙을 고른 시험**(S40의 `research/yard_parking/build-s40/mass_yard.exe`, 측정 모형, 읽고 돌리기만 함; 결과는 이 PC의 임시 폴더)
+
+- `spot`·`entrance`(S40 규칙)를 넣은 뒤 남은 실패는 자리 옆·앞만 덮는 다각형이었습니다. 후보 규칙마다 C6 사본을 만들고, 그 규칙이 바꾸는 야드(입구 있는 곳)의 모든 자리(내리는 자리는 주차, 싣는 자리는 연결과 나가기)를 앞뒤로 돌렸습니다. 셋 다 성공이 실패로 바뀐 것이 없어 넣었습니다.
+
+| 후보 | 바뀐 야드(입구 있음) | 실행 | 성공 앞 → 뒤 | 성공 → 실패 |
+|---|---|---|---|---|
+| `custom_spot` | 18 | 215 | 148 → 214 | 0 |
+| `spot_box`(40 %, `custom_spot`과 겹치지 않는 야드) | 4(`rafinery_01_it`) | 52 | 48 → 52 | 0 |
+| `marker` | 4(`car_factory_01_at`) | 36 | 33 → 36 | 0 |
+
+- `spot_box`의 40 %: 입구 있는 야드에서 `spot`·`entrance`·`custom_spot` 뒤에 남은 다각형 가운데 차량 상자를 가장 많이 덮는 것이 `rafinery_01_it` 판(43 %), 그다음이 `chemical_factory_01_blkw`(26 %)·`quarry_blke`(25 %)·`oil_storage_sc_01`(24 %)라서 그 사이에 둔 값입니다. 다른 지도 판에서는 다시 봐야 합니다.
+- `marker` 띠(`car_factory_01_at` 색 10, 374 m²)는 1번 싣는 자리 앞에 있고 2번 내리는 자리의 뒤끝에 걸칩니다. 빼기 전에는 연결 1번 4곳 중 3곳이 시간 끝이었고, 주차 쉬움 2번은 성공해도 10.7–17.4 s 걸렸습니다(빼고 0.5–0.9 ms). S40 표본(규칙 사본)에서는 이 2번 주차 둘(bcp 뮌헨·슈투트가르트)이 시간 끝으로 실패했습니다.
+- 표시점을 품은 다각형을 빼는 것은 표시점 자리(`company_point` 대체)가 맞다는 데 기댑니다 △.
+
+**S40 측정 장면 전체를 새 C6로 다시 돌림**(1,234개, 3샤드 낮은 우선순위, 848 s; 앞은 S40의 `results/shard*.csv`)
+
+| 장면 | 실행 | S40(S39의 C6) | S40 규칙 사본(S40의 계산) | S45 C6 |
+|---|---|---|---|---|
+| 주차 쉬움 | 754 | 706 (93.6 %) | 741 (98.3 %) | 749 (99.3 %) |
+| 주차 보통 | 120 | 111 (92.5 %) | 118 (98.3 %) | 119 (99.2 %) |
+| 주차 어려움 | 120 | 101 (84.2 %) | 112 (93.3 %) | 115 (95.8 %) |
+| 연결 | 120 | 114 (95.0 %) | 118 (98.3 %) | 120 (100 %) |
+| 나가기 | 120 | 106 (88.3 %) | 115 (95.8 %) | 117 (97.5 %) |
+| 합 | 1,234 | 1,138 (92.2 %) | 1,204 (97.6 %) | **1,220 (98.9 %)** |
+
+- 실패 → 성공 82, 성공 → 실패 0입니다. 계획 입력(장애물·윤곽·자리·입구)이 바뀐 야드 169곳의 274개가 194 → 269(+75)이고, 바뀐 야드에서 둘 다 성공한 194개의 첫 계획 시간 비(뒤/앞)는 중앙값 0.60, p90 0.91입니다. 안 바뀐 야드의 960개 중 7개는 S40에서 20 s 시간 끝으로 실패했던 것이 이번에 5.1–19.6 s에 끝난 것으로, 규칙과 관계없는 계산 시간 차입니다(규칙만의 몫은 1,213, 98.3 %).
+- 남은 실패 14개: 시간 끝 12(`ika_01_fr` 4번 자리 3곳·5번 1곳·나가기 1곳, `generic_warehouse_01_at` 5번 어려움 2곳(`transinet` 만하임·`gnt` 크리스티안산), `vitas_pwr` 로스토크, `charmey` 제네바, `fcp` 베를린 8번, `ns_oil` 올보르, `wgcc` 만하임), 길 없음 2(`oil_storage_sc_01` 나가기 1번, `huilant` 보르도·라크). S40 보고서가 계획기 설정(시간·목표 거리)과 시작 둘레로 본 것들이고, 장애물 다각형 규칙으로 더 줄이지 않았습니다.
+- 같은 C6 입력에서는 S40과 결과가 같았습니다(S40 규칙 사본과 겹치는 13개 모두 같음).
+
+**확인**(✔ 2026-12-04, 1.62.3.3, 게임 없이 설치 지도로)
+
+- ✔ `--yard-selftest` 43항목 통과(S39의 33항목에 10항목을 더함: 자리 축 셋, custom 자리, 차량 상자 겹침 넓이(안·반·옆·오목·돌림), `spot_box` 문턱, 표시점, 남김·뺌의 순서와 색, 차로로 `yaw_in` 뒤집기, `comp_off` 찾기).
+- ✔ `yard_check.py`: 새 항목 `c6 extras`가 `obstacle_colors`(길이, 정수, Light 없음), `dropped_obstacles`(점 3개 이상, 색, `why`), `marker`(칸, `source`, `company_point`일 때 `company_point`·`height_m`과 같음), `yaw_in_by`를 보고, 장애물 규칙을 파일의 반올림 값으로 다시 계산합니다(빠진 다각형마다 같은 `why`, 남은 다각형은 어느 규칙에도 맞지 않음; 모서리 5 mm 안의 점과 문턱 ±0.05 m²는 양쪽을 허용). 연구 야드 대조는 `obstacles`와 `dropped_obstacles`를 원래 순서로 합쳐 연구 `blocks`와 견줍니다.
+- ✔ 연구 야드 7곳: 자리·입구 대조는 S33·S39와 같은 값으로 통과하고, 7곳 모두 빠진 다각형이 없어 장애물 43개가 그대로입니다.
+- ✔ `spot`·`entrance`로 빠지는 다각형이 S40 `yards_rule/`과 야드마다 같습니다(264개, 164곳; 이 둘만 넣은 첫 빌드로 비교).
+- ✔ 차로로 `yaw_in`을 뒤집은 입구는 3개뿐이고, `yard_check.py --lanes`의 `yaw_in` note가 10개에서 2개(cont_port 둘)로 줄었습니다.
+- ✔ 기존 점검: 수정 전 빌드와 새 빌드의 `--junction-selftest --out`·`--sign-selftest --out` 차로 파일이 바이트 단위로 같고 stdout도 같으며 실패 0, `--game-route-selftest` 통과(기록 줄의 시각만 다름).
+- ✔ 실제 폴더 `bridge/recordings/yards/1.62.3.3`를 `--export-yard-library --force`로 다시 냈습니다(133.9 s, 지도 읽기 63 s). 옛 폴더는 `1.62.3.3.old-20261204-123410`으로 옮겨졌습니다(지우지 않음). `yard_check.py --library --yards --catalog` 70항목 통과, note 2개(cont_port 둘). 옛 폴더와 견주면 바뀐 것은 모든 파일의 새 칸 셋(`obstacle_colors`, `dropped_obstacles`, `marker`)과 `entrances[].yaw_in_by`, 201개 파일의 `obstacles`(새 `obstacles`와 `dropped_obstacles`를 합치면 옛 `obstacles`와 같음), 3개 파일의 `yaw_in`뿐이고, `index.json`(`created`·`provider` 말고)과 `companies.csv`는 같습니다. 24.3 MB(24,336,727 B).
+
+**한계**
+
+- 게임에서 확인한 규칙은 없습니다 △. 다각형을 통째로 빼므로 빠진 다각형 안의 실제 막힌 것도 같이 사라집니다. 예: `light_factory`(11곳)의 입구 띠(`entrance`)는 prefab 모델 충돌 형상으로 보면 입구 축 위에 1.85 × 4.6 × 6.2 m 고체 상자(경비 초소로 보임)가 있고 트럭 차로는 그 양옆(±3.5 m)으로 들어옵니다. 띠를 빼면 계획이 초소를 지나갈 수 있습니다(S40 규칙 그대로 둠). 모델 높이로 가르는 규칙은 도크 다각형에도 높은 형상이 있어 쓸 수 없었습니다.
+- `spot_box` 40 %는 이 지도 판의 분포로 정한 값입니다.
+- `company_point` 표시점과 `marker` 규칙은 정적 분석으로 읽은 대체 동작에 기댑니다 △. 표시점이 바닥 윤곽 밖인 야드는 입구 없는 52곳 중 39곳입니다.
+- `comp_off`가 있는 모델은 `ika_01_fr` 하나였습니다. 다른 모델의 locator 이름은 세지 않았습니다.
 
 ## 한계·미검증
 

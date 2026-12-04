@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--yard-selftest") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--yard-selftest" or "--force") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -296,6 +296,8 @@ sealed class World : IDisposable
     readonly Dictionary<string, LaneGeometry> geometries = new();
     readonly Dictionary<string, string> unsupported = new();
     readonly Dictionary<string, PrefabDescriptor?> descriptors = new();
+    readonly Dictionary<string, string> modelPaths = new();
+    readonly Dictionary<string, Vector3?> compOff = new();
     Dictionary<string, bool>? lightProfiles;
     readonly Dictionary<string, string[]> profileSlots = new();
     readonly HashSet<SectorCoordinate> loaded = new();
@@ -349,25 +351,44 @@ sealed class World : IDisposable
     // Prefab unit -> .ppd path, read when the lane first reaches a prefab. Parsing the
     // prefab SII takes about 5 s, so the table is cached beside the provider build,
     // keyed by the installed def.scs and definition-carrying DLC archives (size, time).
-    Dictionary<string, string> PrefabPaths()
+    Dictionary<string, string> PrefabPaths() => UnitTable(prefabPaths, "prefab_desc", "prefab-desc-cache.json", "prefab definitions");
+    // Prefab unit -> model .pmd path (model_desc), only for the yard files' marker (comp_off); its own cache file.
+    Dictionary<string, string> ModelPaths() => UnitTable(modelPaths, "model_desc", "prefab-model-cache.json", "prefab models");
+    Dictionary<string, string> UnitTable(Dictionary<string, string> table, string attribute, string cacheName, string what)
     {
-        if (prefabPaths.Count > 0) return prefabPaths;
-        string cache = Path.Combine(AppContext.BaseDirectory, "prefab-desc-cache.json");
+        if (table.Count > 0) return table;
+        string cache = Path.Combine(AppContext.BaseDirectory, cacheName);
         try
         {
             var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(cache));
-            if (stored is not null && stored.Remove("", out var storedKey) && storedKey == defKey) {foreach (var (k, v) in stored) prefabPaths[k] = v;return prefabPaths;}
+            if (stored is not null && stored.Remove("", out var storedKey) && storedKey == defKey) {foreach (var (k, v) in stored) table[k] = v;return table;}
         }
         catch (Exception) {} // missing or stale cache: rebuild below
         var watch = Stopwatch.StartNew();
         foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("prefab") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
         foreach (var unit in SiiFile.Open(file, fs).Units)
-            if (unit.Attributes.TryGetValue("prefab_desc", out var desc)) prefabPaths[unit.Name] = ((string)desc.ToString()).Trim('"');
-        Console.Error.WriteLine($"prefab definitions: {prefabPaths.Count} in {watch.ElapsedMilliseconds} ms");
+            if (unit.Attributes.TryGetValue(attribute, out var desc)) table[unit.Name] = ((string)desc.ToString()).Trim('"');
+        Console.Error.WriteLine($"{what}: {table.Count} in {watch.ElapsedMilliseconds} ms");
         // Atomic replace: another provider process may read the cache at the same time.
-        try {var staging = cache + "." + Environment.ProcessId + ".tmp";File.WriteAllText(staging, JsonSerializer.Serialize(new Dictionary<string, string>(prefabPaths) {[""] = defKey}));File.Move(staging, cache, true);}
-        catch (Exception ex) {Console.Error.WriteLine($"prefab cache not written: {ex.Message}");}
-        return prefabPaths;
+        try {var staging = cache + "." + Environment.ProcessId + ".tmp";File.WriteAllText(staging, JsonSerializer.Serialize(new Dictionary<string, string>(table) {[""] = defKey}));File.Move(staging, cache, true);}
+        catch (Exception ex) {Console.Error.WriteLine($"{what} cache not written: {ex.Message}");}
+        return table;
+    }
+    // The locator comp_off of the prefab's model (.pmg; its first one in part order), in model space, which is the
+    // descriptor's space (PrefabView.ToWorld places it). Null when the model has none or cannot be read. The game puts
+    // the company's unload select marker there (research/job_target 9.4, S41; S45 for the fallback), cached by unit.
+    public Vector3? CompOff(Prefab prefab)
+    {
+        string key = "prefab." + prefab.Model;
+        if (compOff.TryGetValue(key, out var cached)) return cached;
+        Vector3? found = null;
+        try
+        {
+            if (ModelPaths().TryGetValue(key, out var pmd))
+                found = YardExport.CompOff(TruckLib.Models.Model.Open(pmd, fs).Parts.SelectMany(p => p.Locators).Select(l => (l.Name.ToString(), l.Position)));
+        }
+        catch (Exception ex) {Console.Error.WriteLine($"{key} model: {ex.Message}");}
+        return compOff[key] = found;
     }
     public void Dispose()
     {
