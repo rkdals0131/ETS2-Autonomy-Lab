@@ -95,7 +95,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--dump-junction-near` / `--dump-junction` | — | `x,y[,radius]`(ROS world, 기본 60 m) / `<uid>[,<uid>...]`(16진). prefab마다 node, 모든 내비 곡선(우선권 칸, 약 1 m 점), 교차 레코드, 서술자 표지판·semaphore, 주변 40 m의 지도 표지판(모델 경로)을 JSON으로 씀(아래 "교차로 우선권 자료") |
 | `--junction-stats` | — | 값 없음. 지도 전체 서술자의 `TrafficRule`·`Blinker`·`PriorityModifier`·교차 레코드 표(prefab 수 가중)와 교통 규칙 정의. `--out <파일>`이면 서술자마다 한 줄 JSON(곡선 점, 경로, 레코드)도 씀(약 45 s) |
 | `--junction-signs` | — | `<정규식>`. 모델 토큰·경로·이름이 맞는 지도 표지판과 30 m 안 prefab의 서술자(예: `give_road\|stop`) |
-| `--junction-selftest` | — | 값 없음. 저장 snapshot과 지도 위치 몇 곳에서 한 번 실행 차로를 만들고 `junction`·`conflict` event를 검사함(아래 "교차로·충돌 event"). 실패 시 종료 코드 1. `--out <폴더>`면 각 차로 파일도 씀 |
+| `--junction-selftest` | — | 값 없음. 저장 snapshot과 지도 위치 몇 곳에서 한 번 실행 차로를 만들고 `junction`·`conflict` event와 출발점 둘레 scene 파일의 `junction` 선(`prefab`·`curve`)을 검사함(아래 "교차로·충돌 event"). 실패 시 종료 코드 1. `--out <폴더>`면 각 차로 파일과 scene 파일(`<이름>.scene.json`)도 씀 |
 | `--sign-selftest` | — | 값 없음. 제한속도 정의 해석, 두 주행 기록 위치의 한 번 실행 차로와 그때 SDK 제한속도 변화, 정지·양보 표지판 교차로를 검사함(아래 "제한속도와 정지 표지판"). 실패 시 종료 코드 1. `--out <폴더>`면 주행 위치의 차로 파일도 씀(약 15 s) |
 | `--sign-stats` | — | 값 없음. 지도 전체의 규칙 있는 표지판·곡선·교통 구역 수, 표지판과 그 규칙이 붙는 차로 사이 거리, 나라별 트럭 기본값을 JSON으로 씀 |
 | `--speed-trace` | — | `<궤적 JSON>`(`{"points": [[x, y, z, SDK 제한속도 m/s], ...]}`, ROS world, 약 2 m 간격). 기록 주행을 따라 규칙 있는 표지판(붙는 차로와 주행 차로), 지나간 곡선의 `TrafficRule`, 교통 구역 출입, 차로 종류·등급·나라, SDK 제한속도 변화를 s 순서의 JSON 줄로 씀 |
@@ -201,17 +201,19 @@ follow는 따라가는 차로 양옆의 같은 방향 차로도 `<out>.left.json
 
 ### 주변 지도(scene)
 
-follow는 Foxglove 표시용으로 트럭 주변 `--scene-radius-m`(기본 180 m, 지면 평면 거리) 안의 지도도 `<out>.scene.json`(예: `follow-lane.scene.json`)에 씁니다. 자율주행 화면처럼 내 차 주변의 차선·도로 경계·교차로·신호등을 보여 주기 위한 것이고, 제어에는 쓰지 않습니다.
+follow는 Foxglove 표시용으로 트럭 주변 `--scene-radius-m`(기본 180 m, 지면 평면 거리) 안의 지도도 `<out>.scene.json`(예: `follow-lane.scene.json`)에 씁니다. 자율주행 화면처럼 내 차 주변의 차선·도로 경계·교차로·신호등을 보여 주기 위한 것으로 시작했고, 지금은 L3도 읽습니다(회전 경로의 차로 띠 `junction_path.hpp` `bands_from_scene`, 점유 칸 `prediction/ego_sweep.hpp` `scene_space`).
 
 ```json
 {"frame_id": "world", "revision": 12, "center": [x, y, z], "radius_m": 40,
- "lines": [{"kind": "edge" | "lane" | "centre" | "junction", "s0": 14.2, "points": [[x, y, z], ...]}, ...],
+ "lines": [{"kind": "edge" | "lane" | "centre" | "junction", "s0": 14.2, "points": [[x, y, z], ...]},
+           {"kind": "junction", "s0": 0, "points": [[x, y, z], ...], "prefab": "4ba12bfc0170000", "curve": 10}, ...],
  "signals": [{"type": "traffic_light", "position": [x, y, z], "height_m": 6.44, "heading": 1.57}, ...]}
 ```
 
 - 좌표는 다른 파일과 같은 ROS world `[SCS X, -SCS Z]`에 높이 `SCS Y`를 더한 `[x, y, z]` 미터입니다(소수 둘째 자리). `center`는 그 주기의 트럭 위치입니다.
 - **Road**(양방향 모두): 차로 모델(위 "차로 위치")의 주행 차로마다 중심 ± 폭/2를 경계로 두고, 이웃 차로의 마주 보는 경계가 0.75 m 안이면 한 선으로 합칩니다. `lane`은 같은 방향 차로 사이, `centre`는 반대 방향 사이, `edge`는 그 밖(도로 바깥 가장자리, 중앙분리대 양쪽)입니다. 철도·트램 궤도 차로와 차로가 없는 look(보도)은 그리지 않습니다.
 - **prefab**(교차로·회전교차로·램프 조각 등): 내비 곡선(소형차 전용 제외)을 `junction` 선으로 냅니다. prefab 안의 도로 경계는 내지 않습니다(아래 한계).
+- **`junction` 선의 prefab과 곡선**(2026-12-05, docs/43의 43-2p): `junction` 선에는 다른 칸 뒤에 `prefab`과 `curve`가 붙습니다. `prefab`은 그 prefab의 uid를 소문자 16진 문자열(앞 0 없음)로 쓴 것으로, 차로 파일 `junction`·`conflict` event의 `prefab`(C3), C1 그래프 차로의 `item`과 같은 형식입니다. `curve`는 서술자의 내비 곡선 번호(정수)로, C1 차로 id `j:<uid>:<curve>`, C3 `others[].curve`와 같은 번호입니다(게임 AI 계획 E4의 곡선 번호도 L3가 이 번호로 비교함, `junction_intent.hpp`). 다른 종류의 선에는 붙지 않습니다. 한 곡선이 반경 경계에서 여러 조각으로 나뉘면 조각마다 같은 값이 붙습니다. 이 두 칸 말고는 예전과 바이트 단위로 같습니다(아래 ✔). 쓰는 곳: `intent` 예측이 AI의 E4 곡선을 scene 곡선에 맞출 때(43-2).
 - 선은 약 2 m 간격으로 샘플링하고 반경 안의 연속 구간만 냅니다. `s0`는 첫 점의 그 선(Road·곡선 하나) 시작부터의 거리로, 점선 무늬를 땅에 고정하는 데 씁니다.
 - **신호등**: prefab 서술자의 semaphore locator마다 그 locator의 해석한 형식으로 정합니다(2026-11-30, 위 "신호 event의 지도 키"와 같은 해석). 명시 신호등 형식이거나 `UseProfile`의 profile(`/def/world/semaphore_profile*.sii`) 칸 `type[SemaphoreId]`가 `traffic_light*`이면 냅니다. 논리 없는 등 머리도 냅니다. 칸이 없는 번호의 `UseProfile` locator와 명시 `ModelOnly` locator는 그 profile에 `traffic_light*` 칸이 있을 때만 냅니다(신호 교차로의 가로대 등·보조 기둥 등; 독일 `ger_r1_x_r1_t_narrow_tmpl`의 번호 10·15·17). 차단기(톨게이트·회사 부지·주유소·건널목), `model_only` 칸, 논리 전용(virtual), 신호등 칸이 없는 profile의 칸 없는 번호(톨게이트 부스)는 뺍니다. 2026-11-30 전에는 profile에 `traffic_light*` 칸이 하나라도 있으면 그 profile의 `UseProfile`·`ModelOnly` locator를 모두 냈습니다. 지면 평면 1 m 안의 locator(기둥 밑동과 그 등)는 하나로 합칩니다. `position`의 z는 가장 가까운 내비 곡선 점의 높이(지면), `height_m`은 그 위 가장 높은 등의 높이입니다(0은 지면에 놓인 기둥 모델, 약 1.9 m는 기둥 등, 4.5 m 이상은 차로 위 가로대 등). `heading`은 locator의 -Z 축으로, 그 신호가 통제하는 교통의 진행 방향입니다(등은 반대쪽을 봅니다). ✔ 독일 신호 교차로 3곳에서 각 진입로의 오른쪽 정지선 부근에 진행 방향으로 나왔습니다.
 - **신호 상태는 없습니다.** 게임 SDK가 신호등 상태를 내보내지 않으므로 위치와 방향만 냅니다.
@@ -222,6 +224,7 @@ follow는 Foxglove 표시용으로 트럭 주변 `--scene-radius-m`(기본 180 m
 - ✔ 2026-10-22 반경 180 m 같은 재생(실시간 대기 없이, 게임 실행 중): 그 전 주기까지 쓴 파일이 트럭 앞 50 m 지점 주변 70 m를 매 위치에서 덮었습니다(여유 최소 35 m, 90 km/h 0.5 s 지연 12.5 m보다 큼). 교체 718/1040회, 주기 중앙값 2.8 ms·p95 13.9 ms, 파일 중앙값 44 KB·최대 153 KB입니다.
 - ✔ 2026-11-30 locator별 판정, 커밋 f93f557 빌드와 비교(`--follow --snapshot -`, 위 차로 비교 경로 31개를 300 m마다 놓은 위치 237곳, 그중 반경 안에 신호가 있는 곳 51곳, 톨게이트 `tollgate_big_01_fr` 앞 포함): 237곳 모두 `signals`와 `lines`가 같았습니다(신호 439개). 톨게이트에서는 두 빌드 모두 신호를 내지 않았습니다(`ab_toll`에 신호등 칸이 없음).
 - ✔ 바뀌는 것은 신호 profile의 `model_only` 칸 locator뿐입니다. `--dump-semaphores-find`로 지도 전체 서술자 485개(prefab 6,855개)를 보면, 신호등 칸과 차단기 칸을 함께 가진 profile은 없습니다. 신호 profile 안에서 신호등이 아닌 칸은 `cr_1x1`·`cr_2x1`·`cr_1x2`의 `model_only`(prefab 388개)뿐입니다. 그 예 두 곳에서 그 locator만 빠졌습니다(`221989839f70135` 신호 4 → 3, 교차로 모서리의 홀로 선 locator; `255831b48d860001` 주변 31 → 29). `cr_1x1`의 `model[4]`는 빈 문자열입니다. △ 게임 화면에 그 자리 등이 보이는지는 확인하지 않았습니다.
+- ✔ 2026-12-05 `prefab`·`curve` 칸(43-2p), 커밋 f5cd50b 빌드와 비교(둘 다 별도 출력·obj 폴더): C1 내보내기 세 곳(`--from` 독일 시내 `7084.25,18881.0,-156.75`, 프랑스 시내 `-29944.2,-35825.3,181.6`, S47 origin 띠 출발 `-29433.03,-35539.44,-11.6`, 2.5 km)의 그래프가 `created` 말고 같고 상태 줄도 경로·시간 말고 같습니다. 그 세 그래프의 경로 차로를 15 m마다 `--follow --snapshot -`로 넣은 재생(385위치)에서 scene 파일 303개가 모두, 새 빌드 파일에서 `,"prefab":"…","curve":N` 두 칸만 지우면 수정 전 파일과 바이트 단위로 같았습니다. `junction` 선 29,261개가 모두 두 칸을 가졌고(prefab 101개), 다른 선에는 없었습니다. 파일 크기는 5.8% 늘었습니다. 마지막 차로 파일도 바이트 단위로 같습니다. `--junction-selftest`는 실패 0, 차로 파일 35개가 바이트 단위로 같고 stdout은 새 `scene` 칸 말고 같습니다(아래 "교차로·충돌 event"의 자체 점검).
 
 한계: 교차로·램프 prefab 안의 도로 가장자리는 없습니다(서술자의 지도용 `MapPoints`로 만들 수 있지만 단순하지 않아 하지 않았습니다). 내비 곡선이 없는 prefab(건널목·다리 조각 등) 구간에서는 선이 끊깁니다. look 전환에서 차로 위치가 바뀌는 곳은 경계도 계단처럼 끊깁니다(차로 기준선만 S자로 흡수). 경계는 AI 차로 격자(4.5 m, 좁은 길 3 m) 기준이라 실제 노면 도색과 폭이 다를 수 있고, 점선·실선 구분은 지도에 없어 종류(`lane`/`centre`/`edge`)로만 나눕니다. Road 위 신호등(prefab 밖)과 신호 상태는 내지 않습니다.
 
@@ -460,6 +463,17 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 - 새 revision으로 차로를 다시 만드는 것은 트럭이 그 차로 위(차로 폭 0.75배 안)일 때만이고, 교차로 안에서 다른 곡선을 잡으면 하지 않습니다. 새 차로는 새 `path_id`라 소비자가 파일을 새로 읽습니다.
 - 경로 끝은 경로 파일의 마지막 item과 경로가 끝나는 점(`polyline`의 마지막 점, 없으면 `goal`; 2026-12-01 P1-11)으로 정합니다. 게임 경로는 마지막 node가 goal이라 그 node에서, SD 경로는 마지막 도로에서 경로 끝점에 가장 가까운 차로 점에서 끝납니다.
 - 게임 경로의 prefab 항목 읽기와 기록 파일은 실행 중인 게임에서 확인하지 않았습니다 △. revision 15의 U턴은 기록에서 추정했습니다(prefab·node 수, walk 기록).
+
+### origin 띠의 막힌 입구 (S53, 2026-12-05, 읽기 전용 조사)
+
+S47 시뮬레이터 띠 `s47-sd-origin`의 모든 회전 계획이 약 720 m에서 차로 끝(`player_blocked`)이 된 곳입니다. invisible wall `6adeb9d0f130001`이 도로 `4ba1dcd16f70001`(template28, 2+2 차로 expressway)을 교차로 `4ba12bfc0170000`(`fr_r2_x_r1_narrow_tmpl`) 입구에서 막습니다. 지도 자료로는 맞는 판단이고, 고치지 않았습니다.
+
+- **벽의 놓임.** 벽은 47.3 m 직선으로, 그 도로 좌표에서 교차로 node부터 0.24–1.68 m에 옆으로 −23.9 ~ +23.4 m를 덮습니다(차로 중심 ±3.25·±7.75 m). 네 차로를 87.8–88.6°로 가로지릅니다. 길가를 따라 놓인 벽이 아닙니다. 같은 node의 교차로 안 0.1–0.5 m에 "dead end"(`6811ba5aa1b0002`, `/dlc/dead_end_dlc.pmd`, 충돌 켬)가 옆으로 −10.5 ~ +10.6 m, 곧 도로 폭만큼 놓여 진입 곡선 10·30과 진출 곡선 11·34를 88–89°로 가로지릅니다. 이 교차로의 node 0 갈래(막다른 `fr_road1_sw_end_tmpl` 쪽)도 dead end `685179299ab0001`과 invisible wall `6adebd3dd130001`로 막혀 있습니다. 도로의 반대쪽 끝(`5602d6da3db0001`)에는 막는 건물이 없습니다.
+- **UI 지도.** 그 도로와 그 앞의 띠 item 9개(`5729be6b4ab0001`부터 `4ba1dcd16f70001`까지, 띠 경로 0–757 m)가 모두 UI 지도에 없습니다(`ShowInUiMap` false). 교차로 `4ba12bfc0170000`부터는 보입니다. 띠의 출처 경로(`city_koln.route.json`, 2026-11-30, 막는 건물 규칙 전의 SD 지도로 계획)는 이 숨은 길로 보이는 회전교차로 `57be5087aeb0000`의 출구 2(도로 `572ebaaab8b0001` 쪽)로 들어갔는데, 그 출구도 dead end `677d4e9592b0001`과 invisible wall `6b03e391e830001`로 막혀 있습니다(68–73°, 위 "검증"의 `city`). 곧 이 띠의 앞 757 m는 출처 경로가 들어간 곳과 나오는 곳이 모두 막힌 숨은 도로 위입니다(그 숨은 도로망에 막히지 않은 다른 입구가 있는지는 보지 않았습니다).
+- **AI.** 그 도로는 `AiVehicles` true이고 차로 형식이 `traffic_lane.road.expressway`라 C1 class도 `expressway`입니다(`no_vehicles` 아님). AI 교통이 쓰고, AI는 막는 건물을 지나갑니다(위 셋째 주행).
+- **지도 전체의 같은 꼴.** 막는 건물(walker 기준, 충돌 켜짐·guard 0) 36,065개를 트럭 곡선 415,175개와 도로 103,012개의 모든 주행 차로에 대 보면, invisible wall이 도로 차로를 가로지르는 곳은 4,932곳(벽 2,426개)입니다. 그중 89%(4,375)가 80–90°이고 30° 아래는 54곳(1.1%)뿐입니다. 99.4%(4,901)가 UI 지도에 없는 도로이고, 62%(3,063)가 도로 끝 3 m 안, 77%(3,790)는 5 m 안에 dead end가 함께 있습니다. dead end도 98.5%가 80–90°, 99.5%가 숨은 도로입니다. origin의 벽은 이 흔한 꼴(숨은 도로를 보이는 도로망과의 이음매에서 dead end와 함께 직각으로 막음)입니다.
+- **다른 곳의 의심 사례**(이번에 고치지 않음): UI 지도에 보이는 도로에서 invisible wall이 30° 아래로 차로를 지나는 곳이 3곳(벽 둘)입니다. `6155888dc3b90001`이 도로 `574dc28efb910211`의 한 차로를 11.1°·6.9°로 두 번 지나는데(길가를 따라 놓인 벽으로 보임), 같은 차로 시작점을 다른 벽 `6155873c90b90001`이 88°로 막고 있습니다. `60e639cbc2390002`는 도로 `574dfa1c7511056b`(slow_road, `AiVehicles` false)를 9.5°로 한 번 지납니다. △ 게임에서 막히는지 모릅니다.
+- △ 게임에서 트럭이 이 입구에서 실제로 멈추는지는 확인하지 않았습니다. 시뮬레이터 쪽에서는 이 띠의 출발점을 교차로 `4ba12bfc0170000` 뒤로 옮기거나 지금 SD 지도(형식 7 이상, 막힌 길을 앎)로 다시 계획하는 것이 맞습니다.
 
 ### 지도 전체 대량 시험 (P1-11, 2026-12-01)
 
@@ -732,6 +746,9 @@ research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --junct
 - `approach` 마지막 점이 경로의 `s` 점에서 교차·종류 4는 0.5 m, 합쳐짐은 1 m 안. 아니면 그 점이 같은 `junction` 안의 경로 점에서 같은 거리 안(상대 흐름이 `s` 점 전에 경로로 들어감, `others_joining_before_s`로 셈; 2026-12-01 P1-11). 연속 점 간격 4 m 이하. 끝 방향이 교차는 경로와 5–175°, 합쳐짐은 45° 안. `approach_m`이 점 간격 합과 같고 80 m 이하, `in_prefab_m` > 0.
 - `conflict`가 같은 prefab `junction`의 `s`–`s_end` 안. 경로의 `s` 점이 우리 곡선의 충돌 지점에서 0.5 m 안. `own_priority`가 그 경로 곡선의 `PriorityModifier`. `priority`가 경로 곡선의 0 아닌 첫 값. 방향지시등 구간과 정지선이 그 `junction` 안.
 - 정리: 경로가 안에 있는 교차로 가운데에서 `Trim`하면 `junction`과 `conflict`가 남고, `s_end` 뒤로 `Trim`하면 빠짐.
+- scene(2026-12-05, 43-2p): 출발점에서 follow처럼 반경 180 m scene 파일을 한 번 써서 읽습니다. `junction` 선마다 `prefab`이 소문자 16진 uid이고 읽은 지도의 prefab이며, `curve`가 그 prefab의 트럭 곡선이고, 점이 그 곡선을 `Scene.Step`(2 m)마다 뽑은 점의 `s0`부터와 0.01 m 안에서 같음. 다른 선에는 두 칸이 없음. 차로의 `junction` event 곡선 중 반경 안에 다 들어오는 트럭 곡선은 event의 `prefab` 문자열 그대로와 그 곡선 번호의 `junction` 선이 있음. 출력의 `scene` 칸에 파일·선·`junction` 선·prefab 수와 찾은 event 곡선 수를 씁니다.
+
+✔ 2026-12-05 scene 점검: 파일 35개, 선 3,162개, `junction` 선 1,810개(파일마다 센 prefab 수의 합 121), event 곡선 132개를 찾았고 실패 0입니다. 곡선 0을 1로 적도록 바꾼 시험 빌드에서는 실패로 잡혔습니다(출력 상한 40개가 모두 "points from s0 0.00 are not that curve's samples", 종료 코드 1). 다른 칸(차로 35, `junction` 239, `conflict` 270, `others` 283, 신호 165, 정리 검사 26)은 수정 전(f5cd50b) 빌드와 같습니다.
 
 ✔ 2026-12-01 결과: 차로 35개, `junction` 220, `conflict` 262(교차 142, 합쳐짐 116, 종류 4 4), `others` 279(신호 163), 방향지시등 구간 35, 정지선 1, 정리 검사 26, 실패 0. 마지막 점 거리 최대 교차 0.029 m, 합쳐짐 0.005 m. 점 간격 최대 3 m. 끝 방향은 교차 최소 29.4°, 합쳐짐 최대 29.5°. 80 m 전에 끝난 `approach`는 36개입니다(길 끝 22: 다른 item이 붙지 않은 교차로 갈래, 곡선 없는 prefab 12, 차로 없는 look 2). 경로 끝(3 km) 너머라 쓰지 않은 `conflict`가 4개입니다. `--route-selftest`(11항목)와 `--game-route-selftest`도 통과했습니다.
 

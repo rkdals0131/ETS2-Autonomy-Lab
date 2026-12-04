@@ -435,6 +435,7 @@ static class JunctionEvents
         var failures = new List<string>();
         var stops = new Dictionary<string, int>();var shortOnes = new List<string>();
         int lanes = 0, junctions = 0, conflicts = 0, beyond = 0, others = 0, blinkers = 0, stopLines = 0, signals = 0, trims = 0, joinsEarlier = 0;
+        int sceneFiles = 0, sceneLines = 0, sceneJunctionLines = 0, scenePrefabs = 0, sceneEventCurves = 0;
         double worstCross = 0, worstMerge = 0, worstJump = 0, minCrossAngle = 180, maxMergeAngle = 0;
         var kinds = new Dictionary<string, int>();
         var runs = new List<object>();
@@ -538,6 +539,13 @@ static class JunctionEvents
                     }
                 }
             }
+            // The scene file around the start (43-2p): its junction lines name their prefab and curve.
+            try
+            {
+                var (lines, junctionLines, prefabs, expected) = SceneCheck(world, start.position, lane, dump is null ? null : Path.Combine(dump, name + ".scene.json"), Fail);
+                ++sceneFiles;sceneLines += lines;sceneJunctionLines += junctionLines;scenePrefabs += prefabs;sceneEventCurves += expected;
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException or KeyNotFoundException) {Fail($"scene: {ex.Message}");}
             // Follow trimming: a junction the path is inside stays with its conflicts until its end is behind.
             if (lane.Junctions.FirstOrDefault(j => j.Conflicts.Count > 0 && j.SEnd - j.S > 2 && j.S > lane.StartS + 1) is {} inside)
             {
@@ -556,7 +564,66 @@ static class JunctionEvents
             worst_cross_end_m = Math.Round(worstCross, 3), worst_merge_end_m = Math.Round(worstMerge, 3), worst_jump_m = Math.Round(worstJump, 2),
             min_cross_angle_deg = Math.Round(minCrossAngle, 1), max_merge_angle_deg = Math.Round(maxMergeAngle, 1), approach_stops = stops, short_approaches = shortOnes,
             failures = failures.Take(40), runs,
+            scene = new {files = sceneFiles, lines = sceneLines, junction_lines = sceneJunctionLines, prefabs = scenePrefabs, event_curves_found = sceneEventCurves},
         }, new JsonSerializerOptions {WriteIndented = true}));
         return failures.Count == 0 ? 0 : 1;
+    }
+
+    // The scene file (Scene, follow mode) written once at the start (keep: where, else a temp file removed
+    // after). Every junction line names a prefab of the loaded map and one of its truck curves, and its points
+    // are that curve's samples (Scene.Step apart) from s0 on, as written; other lines name neither. Every truck
+    // curve of the path's junction events lying wholly within the radius is a junction line under the event's
+    // own prefab string (contract C3) and curve. Returns the lines, junction lines, prefabs and event curves found.
+    const double SceneRadius = 180;
+    static (int Lines, int Junction, int Prefabs, int EventCurves) SceneCheck(World world, Vector3 at, RollingLane lane, string? keep, Action<string> fail)
+    {
+        string file = keep ?? Path.Combine(Path.GetTempPath(), $"junction-selftest-{Environment.ProcessId}.scene.json");
+        try
+        {
+            new Scene(file, SceneRadius).Update(world, at);
+            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+            int lines = 0, junction = 0, found = 0;
+            var named = new HashSet<(string Prefab, int Curve)>();
+            foreach (var line in doc.RootElement.GetProperty("lines").EnumerateArray())
+            {
+                ++lines;
+                string kind = line.GetProperty("kind").GetString() ?? "";
+                bool hasPrefab = line.TryGetProperty("prefab", out var p), hasCurve = line.TryGetProperty("curve", out var cv);
+                if (kind != "junction") {if (hasPrefab || hasCurve) fail($"scene {kind} line names a prefab or curve");continue;}
+                ++junction;
+                if (!hasPrefab || p.ValueKind != JsonValueKind.String || !hasCurve || cv.ValueKind != JsonValueKind.Number || !cv.TryGetInt32(out int c)) {fail("scene junction line without prefab and curve");continue;}
+                string text = p.GetString()!;
+                string where = $"scene junction {text} curve {c}";
+                if (!ulong.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var uid) || uid.ToString("x") != text) {fail($"{where}: prefab is not a lower-case hex uid");continue;}
+                if (!world.Map.MapItems.TryGetValue(uid, out var item) || item is not Prefab prefab || PrefabView.Of(world, prefab, curves: false) is not {} view) {fail($"{where}: no such prefab in the loaded map");continue;}
+                if (!view.Valid(c)) {fail($"{where}: not a truck curve of {view.D.NavCurves.Count}");continue;}
+                named.Add((text, c));
+                // That curve's samples and arc lengths as Scene writes them, rounded to the file's 0.01.
+                int n = Math.Max(1, (int)Math.Ceiling(view.D.NavCurves[c].Length / Scene.Step));
+                var samples = Enumerable.Range(0, n + 1).Select(i => view.Point(c, (float)i / n)).ToArray();
+                var s = new float[samples.Length];
+                for (int i = 1; i < samples.Length; ++i) s[i] = s[i - 1] + Vector2.Distance(Lane.Flat(samples[i - 1]), Lane.Flat(samples[i]));
+                double s0 = line.GetProperty("s0").GetDouble();
+                var pts = line.GetProperty("points").EnumerateArray().Select(q => (X: q[0].GetDouble(), Y: q[1].GetDouble(), Z: q[2].GetDouble())).ToList();
+                int k = Array.FindIndex(s, v => Math.Abs(Math.Round(v, 2) - s0) <= .011);
+                bool same = k >= 0 && k + pts.Count <= samples.Length && pts.Select((q, m) => (q, w: samples[k + m]))
+                    .All(x => Math.Abs(x.q.X - Math.Round(x.w.X, 2)) <= .011 && Math.Abs(x.q.Y - Math.Round(-x.w.Z, 2)) <= .011 && Math.Abs(x.q.Z - Math.Round(x.w.Y, 2)) <= .011);
+                if (!same) fail($"{where}: points from s0 {s0:F2} are not that curve's samples");
+            }
+            var here = Lane.Flat(at);
+            foreach (var j in lane.Junctions)
+            {
+                if (!world.Map.MapItems.TryGetValue(j.Prefab, out var item) || item is not Prefab prefab || PrefabView.Of(world, prefab, curves: false) is not {} view) continue;
+                foreach (int c in j.Curves.Where(view.Valid).Distinct())
+                {
+                    int n = Math.Max(1, (int)Math.Ceiling(view.D.NavCurves[c].Length / Scene.Step));
+                    if (Enumerable.Range(0, n + 1).Any(i => Vector2.Distance(Lane.Flat(view.Point(c, (float)i / n)), here) > SceneRadius - 1)) continue;
+                    if (named.Contains((j.Prefab.ToString("x"), c))) ++found;
+                    else fail($"scene: junction event {j.Prefab:x} curve {c} lies within {SceneRadius} m but has no junction line");
+                }
+            }
+            return (lines, junction, named.Select(x => x.Prefab).Distinct().Count(), found);
+        }
+        finally {if (keep is null && File.Exists(file)) File.Delete(file);}
     }
 }

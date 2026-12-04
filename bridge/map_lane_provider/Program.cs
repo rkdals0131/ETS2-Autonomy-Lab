@@ -1998,11 +1998,13 @@ sealed class Neighbour(int side, string file)
 // model, the navigation curves of prefabs (junctions) and their traffic lights. Geometry is
 // cached per map item; the file is replaced when the truck moved more than a tenth of the
 // radius or the items in range changed (a map reopen, a look or prefab read for the first time).
+// A junction line also names its prefab (uid, hex as the lane file's junction events) and its
+// navigation curve (the descriptor's index, as C1's j:<uid>:<curve> lanes), after the other fields.
 sealed class Scene(string file, double radius)
 {
-    const float Step = 2;          // m between samples along a line
+    public const float Step = 2;   // m between samples along a line
     const float MergeGap = .75f;   // m: edges of adjacent lanes closer than this are one boundary
-    sealed record Line(string Kind, Vector3[] Points, float[] S);
+    sealed record Line(string Kind, Vector3[] Points, float[] S, ulong? Prefab = null, int? Curve = null);
     // Position on the ground (SCS), the highest light above it and the heading of the
     // traffic it controls (the light faces the other way).
     sealed record Signal(Vector3 Position, float Height, double? Heading, string Type);
@@ -2053,7 +2055,9 @@ sealed class Scene(string file, double radius)
                 if (!In(line.Points[i])) {++i;continue;}
                 int j = i;
                 while (j + 1 < line.Points.Length && In(line.Points[j + 1])) ++j;
-                if (j > i) lines.Add(new {kind = line.Kind, s0 = R(line.S[i]), points = line.Points[i..(j + 1)].Select(Xyz)});
+                if (j > i) lines.Add(line.Prefab is ulong prefab
+                    ? (object)new {kind = line.Kind, s0 = R(line.S[i]), points = line.Points[i..(j + 1)].Select(Xyz), prefab = prefab.ToString("x"), curve = line.Curve}
+                    : new {kind = line.Kind, s0 = R(line.S[i]), points = line.Points[i..(j + 1)].Select(Xyz)});
                 i = j + 1;
             }
         var signals = near.SelectMany(n => n.shape.Signals).Where(s => In(s.Position))
@@ -2149,7 +2153,7 @@ sealed class Scene(string file, double radius)
             if (!view.Valid(c)) continue;
             int n = Math.Max(1, (int)Math.Ceiling(view.D.NavCurves[c].Length / Step));
             var points = Enumerable.Range(0, n + 1).Select(i => view.Point(c, (float)i / n)).ToArray();
-            lines.Add(new("junction", points, Lengths(points)));
+            lines.Add(new("junction", points, Lengths(points), prefab.Uid, c));
         }
         // Traffic lights (the game reports no state). Each locator by its own type (World.Resolve):
         // an explicit traffic light type, or a UseProfile one whose profile slot for its
