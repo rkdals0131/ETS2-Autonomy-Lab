@@ -1948,12 +1948,14 @@ sealed class LaneWalker
 // The lane beside the followed one (side -1 left, +1 right of travel): started one lane
 // width across from the followed lane's centre at the truck, rolled with it, and started
 // again after the followed lane resets, when it no longer runs beside the truck (a lane
-// drop or a new lane) or when it ended, at most every 2 s.
+// drop or a new lane) or when it ended. With no lane on that side it looks again every 2 s
+// or every 10 m of the truck along the followed lane, whichever comes first.
 sealed class Neighbour(int side, string file)
 {
     public RollingLane? Lane;
     int revision;
     long retryAfter;
+    double triedAtS = double.NaN;
     public void Update(World world, RollingLane main, double truckS, float height, double x, double y, bool mainUpdated, bool reset, double distance, double keepBehind, ref int pathId)
     {
         var (cx, cy) = main.At(truckS);
@@ -1969,8 +1971,10 @@ sealed class Neighbour(int side, string file)
         }
         if (beside) return;
         long now = Stopwatch.GetTimestamp();
-        if (Lane is null && !reset && now < retryAfter) return;
-        retryAfter = now + 2 * Stopwatch.Frequency;
+        // The distance too (S49b): wall time alone missed a short added lane (an exit lane of 80-100 m) when the
+        // simulator ran 8-10 times faster than real time, and at 25 m/s in the game 2 s is 50 m of such a lane.
+        if (Lane is null && !reset && now < retryAfter && !(Math.Abs(truckS - triedAtS) >= 10)) return;
+        retryAfter = now + 2 * Stopwatch.Frequency;triedAtS = truckS;
         RollingLane? next = null;
         try
         {
