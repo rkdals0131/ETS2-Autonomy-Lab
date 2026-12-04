@@ -1,0 +1,459 @@
+# 43. 예측을 보고 정하는 판단 (계약 C9와 설계)
+
+2026-12-04에 쓴 설계입니다. 구현 전입니다. 사용자 결정을 규칙 스택(L3, `ros2/src/ets2_autonomy`)의 구조로 옮기고, 그 구조가 주고받는 자료의 형식(계약 C9)과 옮기는 순서를 정합니다.
+
+> "크게 돌기라는것도, 그리고 그걸 포함해서 가능한 한 많은, 나아가 모든 행동에 대해서 '상황을 보고' '예측해서' 사람처럼 행동하게 하면 좋지 않을까 싶어. 차가 없으면 크게 돈다가 아니라, 부딪힐것같으면 여유를 두고 행동하는게 맞잖아, 근데 차랑 부딪히면 안되니까 차를 보는게 당연한거고. 순서가 다르단말이지." (2026-12-04, 설계 승인 "ㅇㅇ")
+
+표시: ✔는 코드·기록·측정으로 확인한 것입니다. "추론"은 확인한 사실에서 이 문서가 끌어낸 것입니다. △는 게임에서 봐야 아는 것입니다. 줄 번호는 HEAD `0f73ecb` 기준입니다(작업 트리의 미커밋 변경은 보지 않음).
+
+## 왜
+
+지금은 행동마다 따로 문이 있습니다. "그 공간이 비었으면 그 동작을 하고, 아니면 기본 동작으로 돌아간다"는 순서입니다.
+
+| 행동 | 지금 순서 | 막혔을 때 | 문제 |
+|---|---|---|---|
+| 크게 돌기(`junction_paths`, 시험, 런처 "교차로에서 크게 돌기(시험)") | 경로 계획 → 크게 돌 때 더 쓰는 자기 차로 밖 공간에 교통 GT가 들어오는지 봄(등속, 0.25 s 간격, 트레일러 뒤끝이 나갈 때까지 최대 30 s) → 비었으면 크게 돎([36](36_junction_turn_path.md) P2-4c "빈 공간 확인", `control/junction_turn.hpp:29-43`, `:578-596`) | 차로 그대로 돌고, 1 s 비면 다시 크게 돎(`:268`, `:596`). 옮김 시작 3 m 앞에서 고정(`:266`, `:632-639`) | 차로 그대로도 남의 차로를 씁니다. 그 사용은 계획에 없고 교통과 맞춰 보지 않습니다 |
+| 교차로 진입(`planning/junction_yield.hpp`) | 충돌 구역에 우리와 상대가 드는·나는 시각이 여유를 두고 겹치는지 봄 | 정지 지점(StopPoint 이유 4). 2.5 m/s² 넘게 줄여야 하면 통과(`:835-838`) | 서거나 가거나 둘뿐입니다. 트럭 때문에 선 차를 "곧 출발"로 봐서 교착이 생깁니다 |
+| 차선 변경(`control/lane_gap.hpp`) | 지금 한 순간의 앞·뒤 간격 규칙(`:79-80`) | 기다림. 여유가 20 s 미만이면 틈 만들기(`control/lane_change_request.hpp:232`, `:243-246`) | 합류 경로를 지나는 동안의 점유를 시간으로 보지 않습니다 |
+
+**회전(S49, 2026-12-04, 시뮬레이터 ✔).** S49 보고는 저장소 밖에 있습니다. 실행 목록과 S47 값은 [apps/sim README](../apps/sim/README.md)의 "L3에 넘기는 것"에 있습니다.
+- 차로 그대로 돌면 좁은 길 회전 6개에서 견인차가 맞은편 차로로 0.89–2.35 m 들어갑니다.
+- 약 1 m인 4개는 반경 5–7 m 회전에서 앞 오버행이 바깥으로 도는 경우입니다. 도로 차로는 3 m(띠의 폭), 교차로 차로는 4.5 m입니다. LCC 추종 오차는 0.28–0.39 m로 작습니다.
+- t30n0(2.07 m)과 t24n0(2.35 m)은 경로 반경 4.4–5.8 m가 트럭의 최소 반경(S49 보고 약 5.3 m)보다 작은 경우입니다. 추종 오차가 1.2–1.6 m(README의 최대 1.50·1.61 m)이고, 속도는 이미 2–4 m/s였습니다.
+- `junction_paths`를 켜도 t30n0 2.07 → 1.04 m, t27n0 1.00 → 1.00 m, t24n0 2.35 → 2.54 m입니다. 지금의 대체 동작("차가 오면 차로 그대로")도 남의 차로를 계획 없이 씁니다.
+- 6개 모두 AI가 다니지 않는 `no_vehicles` 길이라 충돌은 없었습니다. AI가 다니는 좁은 길이면 맞은편 차와 만납니다(README, 추론).
+- 원인 둘(추론):
+  - `junction_path`가 후보 경로의 반경을 트럭이 낼 수 있는 반경과 비교하지 않습니다. `min_radius_m`은 속도 상한에만 씁니다(`control/junction_path.hpp:119`, `:705-710`).
+  - 차로 그대로의 자기 차로 밖 양은 숫자로만 계산되고(`baseline_own_lane`, `:144`, `:685`) 로그 문구에만 쓰입니다(`junction_turn.hpp:534`).
+
+**교차로 진입(넷째 주행, ✔ [39](39_junction_conflicts.md) P1-13).**
+- 회전교차로에서 기다린 대상 18건 가운데 8건이 우리 진입 전에 앞 출구로 나갔습니다.
+- f9874f92의 41.5 s 교착: 원 위의 차 셋이 트럭 때문에 합류점 12 m 앞에서 4–5 s씩 섰습니다. planner는 15 m 안에 선 차를 "지금 1.5 m/s²로 출발한다"로 보고(`junction_yield.hpp:166`, `:685-687`) 계속 기다렸습니다. 상대가 우리에게 반응한다는 것을 예측에 넣지 않아서 생긴 일입니다.
+- 교착을 푸는 규칙은 아직 없습니다([39](39_junction_conflicts.md) P1-13 "남은 것").
+
+**순서.** 사람은 이렇게 합니다.
+1. 이 일에 필요한 경로를 정합니다. 크게 돌기는 고를 수 있는 선택지가 아니라 기하가 요구하는 경로입니다.
+2. 그 경로로 언제 어디를 차지하는지 압니다.
+3. 다른 차가 그때 거기 올지 봅니다.
+4. 여유를 두고 기다리거나, 늦추거나, 갑니다.
+
+실제 자율주행 스택도 경로와 속도를 나눕니다(경로–속도 분해). 정한 경로 위에서 거리–시간 평면(ST 그래프)으로 속도를 정합니다. 적색 신호, 정지선, 우선권 규칙은 이 계산의 제약으로 그대로 지킵니다.
+
+## 지금 있는 예측과 점유 계산
+
+L3와 시뮬레이터 교사(L4)에서 남을 예측하거나 자차 점유를 계산하는 곳 전부입니다. 빈 곳의 종류는 프로젝트 규칙대로 셋으로 나눕니다: **얻을 수 없음**, **추출 안 함**(있을 수 있지만 꺼내지 않음), **연결 안 함**(자료는 있지만 쓰지 않음).
+
+| 곳 | 자차 점유 | 남의 예측 | 시간 범위 | 여유 | 막히면 | 빈 곳 |
+|---|---|---|---|---|---|---|
+| 크게 돌기 빈 공간: `junction_turn.hpp:186-243`(`occupant`), `:247-257`(`passing_time`), `:578-596` | 고른 경로가 자기 차로 밖으로 나가는 구간 가운데 회전 바깥쪽과 견인차 구간(공간만) | 지금 방향으로 등속 직선. AI 트레일러는 견인차 속도. 다른 층은 뺌 | 0.25 s 간격, 트레일러 뒤끝(기준점 뒤 12.59 m, `:267`)이 마지막 구간을 나갈 때까지, 최대 30 s | 길이 방향 2 m, 옆 0.5 m(`:196`) | 차로 그대로. 1 s 비면 다시 | 자차 점유에 시각이 없습니다: 창 전체에서 한 번이라도 들어오면 막힘(연결 안 함, `passing_time`이 이미 속도 윤곽을 셈). 차로 그대로의 자기 차로 밖은 교통과 맞추지 않음(연결 안 함). 안쪽 트레일러 구간은 설계상 안 봄 |
+| 회전 경로 기하: `junction_path.hpp:461-486`(`roll`), `:580-581`, `:641-685` | 견인차는 경로를 정확히 따른다고 보고 외곽 + 0.35 m(`:97`), 트레일러는 tractrix | — | — | 견인차 0.35 m | `clear=false`면 차체가 드는 덜 나쁜 후보, 아니면 차로 그대로 | 최소 반경 검사 없음(규칙 없음). 반경 6 m 아래에서 실제 추종 오차가 0.35 m 여유를 넘음(S49) |
+| 교차로 양보: `junction_yield.hpp:36-114`, `:266-307`(`YieldProfile`), `:530`(`margin`), `:637-708`(`flow_overlaps`), `:755-860` | 충돌 구역(지점 ± r/2)에 앞범퍼가 드는 시각부터 뒤끝이 나가는 시각까지. 뒤끝은 기준점 뒤 15 m(`planner_node.cpp:382`). 출발 0.75 s 뒤 0.7 m/s², 통과 속도의 94 % | C3 흐름 선 위에서 지금 속도 그대로. 선 차는 구역 15 m 안이면 지금 1.5 m/s²로 출발, 밖이면 기다리는 차로 뺌. 합쳐짐에서는 상대가 1 m/s² 이하로 따라올 수 있으면 양보하지 않음(`:82-96`, 반응 모형). 출구 의도는 섀도(`:99-114`) | 150 m 안 교차로, 따라오기 검사 30 s | 1.0 s + 0.2 s × 상대 도착 시각 | StopPoint 4, 겹침이 사라지고 0.5 s 뒤 풂 | 선 차가 트럭 때문에 섰는지 모름(E7 칸 점유 추출 안 함). 의도 `on` 연결 안 함(게임 대조 전). 우리가 우선일 때의 방어 없음(규칙 없음). 천천히 다가가기 없음(속도 창구 없음). 뒤끝 15 m와 실제 12.59 m가 다름 |
+| 차선 변경 간격: `lane_gap.hpp:68-84`, `planning/world.hpp:531-533`, `gt_drive_node.cpp:686` | 지금 위치의 앞범퍼–뒤끝(트레일러가 있으면 15 m, 없으면 3 m) | 암묵적 등속(3 s 동안의 접근 속도) | 한 순간 | 앞 5 m + 0.5 s × 속도 + 3 s × 접근 속도, 뒤 5 m + 3 s × 접근 속도 | 기다림. 여유 20 s 미만이고 막는 차가 옆·앞이면 그 차 속도 −4 m/s(순항의 절반 이상)로 늦춤 | 합류 경로(`LaneMerge`, 20 m 이상) 동안의 시간 점유 없음(연결 안 함). 목표 차로로 들어올 차를 안 봄. AI 앞길·깜빡이 의도(E4, E5) 연결 안 함([39](39_junction_conflicts.md) P1-17 "더 할 수 있는 판단" 3) |
+| ACC 앞차: `control/lead_selection.hpp:1-13`, `:55`, `control/lead_tracker.hpp`, ACC MPC([acc README](../apps/control/matlab/acc/README.md) "MPC 예측 모델") | 지금 차로 띠(차로 밖이면 진행 방향 직선) | 앞차 가속도 일정(앞차가 2 s 안에 서는 만큼까지만 감속), 가속도는 속도의 저역 통과 | 4 s(80 스텝) | 시간 간격 1.3 s 기본 | ACC가 따름 | 끼어들기 예측 없음(E4·E5 있음, 연결 안 함). 교통 GT의 AI 가속도(`TrafficState.accel_mps2`, [34](34_game_traffic_state.md) 대조 △)는 `TrafficObject`(`lane_gap.hpp:30`)에 칸이 없어 안 씀(연결 안 함) |
+| 비상 가지: `planning/behavior.hpp:283-300`, `:346`, `world.hpp:521-525` | — | 앞차 TTC(지금 속도), GT로 설명되지 않는 라이다 장애물 | — | TTC 2 s | 표시만(`EmergencyBrake`는 아무것도 하지 않음, `:346`). 실제 제동은 ACC의 EMERGENCY | 이 문서에서 바꾸지 않음 |
+| 추월·오른쪽 복귀: `world.hpp:577-597`, `:660-672` | — | 느린 앞차 스냅숏 | 8 s / 6 s 이어짐 | 10 km/h | 제안 안 함 | 앞차가 다음 교차로에서 나가는지(의도) 연결 안 함 |
+| 야드: `planning/yard_session.hpp:84-90`, `:846-853`, `control/maneuver.hpp` | 계획 때 야드 영역 | 주차 차와 0.3 m/s 아래 차를 정지 상자 + 0.3 m로 | 계획 순간 | 0.3 m | 길 없음, 재계획 | 움직이는 차는 계획에도 실행 중에도 안 봄(연결 안 함: 교통 GT가 세션 입력에 있음). AI가 야드 안에서 움직이는지 △ |
+| 시뮬레이터 AI가 보는 자차: `apps/sim/src/city/city_traffic.hpp:18-25`, `:62-65`, `city_sim.cpp:821-855` | 자차 상자 + 3 s 예측(0.5 s마다, C1 계획 위 pure pursuit, 지금 가속도 유지, 최소 반경 3.8 m `:833`) | — | 3 s | 시각 ±1 s, 합류는 3 s 먼저 | AI가 진입선에서 섬, 차로 안에서 비킴, 길 위에서 섬 | 게임 AI와 맞추지 않음(△, [40](40_learned_planner_study.md) C단계) |
+| 시뮬레이터 AI끼리의 양보: `city_traffic.hpp:6-15`, `:49` | — | 충돌 구역 시각(자차 포함) | — | 1.5 s | 기다림, 25 s 뒤 강제 진입(자차 대기는 강제 없음) | — |
+
+**다른 빈 곳**
+- 보행자: 교통 GT에 없고 읽을 근거를 아직 못 찾았습니다(추출 안 함, [34](34_game_traffic_state.md) "게임 메모리에 있는 것").
+- AI 실제 깜빡이 점등·브레이크등(E6)과 교차 칸의 점유(E7, `intersection_slot` +0x58–+0x70): 추출 안 함([41](41_gt_inventory.md)).
+- 맞은편 차로의 중심선: follow 모드의 scene 파일에는 경계선(`lane`, `centre`, `edge`)과 교차로 내비 곡선(`junction`)만 있습니다. 도로 차로 중심선은 C1 내보내기(오프라인 띠)에만 있습니다(follow에는 추출 안 함). scene의 `junction` 선에는 prefab uid와 곡선 번호가 없습니다(추출 안 함, [provider README](../bridge/map_lane_provider/README.md) "주변 지도(scene)").
+- 트레일러 실제 길이: SDK 설정에 길이 칸이 없습니다(SDK로는 얻을 수 없음). 스택은 `rig_model.hpp`의 킹핀–뒤끝 12.111 m 하나를 씁니다. 게임 정의에서 읽는 것은 해 보지 않았습니다(추출 안 함).
+- 교차로 안의 실제 연석·기둥: 서술자의 지도용 점으로 만들 수 있지만 하지 않았습니다(추출 안 함, [36](36_junction_turn_path.md)).
+
+## 구조
+
+### 네 단계와 부품
+
+| 단계 | 하는 일 | 헤더 | 실행 위치·주기 | 기록 |
+|---|---|---|---|---|
+| 1 경로 | 일에 필요한 경로를 정합니다. 회전은 트럭 기하(최소 반경, 곡률 변화율, 트레일러 tractrix)가 정합니다. 서 있는 차는 이 단계의 장애물입니다. 움직이는 교통 때문에 경로를 바꾸지 않습니다 | 고침 `control/junction_path.hpp`. 차선 변경은 `lane_change_request.hpp`의 `plan_lane_change` 그대로, 야드는 C5 궤적 그대로 | drive_speed, 차로 파일이나 scene 파일의 판이 바뀔 때(지금처럼 4–7 ms) | 지금의 `junction …` 줄에 "path … needs …" |
+| 2 점유 | 그 경로를 기준점이 0.5 m씩 갈 때의 견인차·트레일러 외곽, 자기 차로 밖으로 나간 양과 그곳의 종류, 처음 남의 공간에 드는 자리(`leave_s`)와 대기선을 구합니다. 시각은 4단계의 속도 윤곽이 붙입니다 | 새 `prediction/ego_sweep.hpp`(C9-1). `junction_path::detail::roll`(`junction_path.hpp:461`)을 씁니다 | 경로가 바뀔 때 | debug `prediction.leave_s`, `wait_line_s` |
+| 3 예측 | 다른 차가 언제 어디 있을지를 가설 목록으로 냅니다. 예측기는 바꿔 끼웁니다: `velocity`(지금) → `line`(지도 선) → `intent`(게임 메모리의 AI 앞길) → `learned` | 새 `prediction/predict.hpp`(C9-2) | drive_speed 0.1 s, planner 10 Hz | 가설마다 `why` |
+| 4 속도·시점 | 거리–시간 평면에서 충돌 칸을 여유를 두고 피하는 속도 윤곽을 고릅니다: 감, 늦춤, 대기, 조금 나가기, 막힘. 우선권과 상대의 반응은 상호작용 규칙이 붙입니다 | 새 `prediction/st_plan.hpp`(C9-3), `prediction/interaction.hpp`(C9-4) | drive_speed는 0.1 s마다 계산하고 매 프레임(50 Hz) 적용, planner는 10 Hz | 판단이 바뀔 때 drive.log·planner.log 한 줄, debug `prediction` |
+
+- 새 헤더는 모두 ROS 없는 헤더입니다. `src/prediction/`에 둡니다. `apps/sim`은 `ros2/src/ets2_autonomy/src`를 포함 경로로 컴파일하므로(`apps/sim/CMakeLists.txt:17`, `:32`) 시뮬레이터 교사가 같은 코드를 씁니다.
+- **지키는 규칙.** 적색·적색 뒤 황색, 정지 표지판의 완전 정지, 차단기, 목적지는 planner의 StopPoint로 오고, 4단계는 그 정지선을 넘는 윤곽을 만들지 않습니다. 우선권 값([39](39_junction_conflicts.md))은 충돌마다 "누가 먼저인가" 표시(`Right`)로 들어갑니다. 상대가 우선인데 움직이는 차 앞으로 가는 윤곽은 고르지 않습니다. 예외는 상호작용 절의 "서서 트럭을 기다리는 차"뿐입니다.
+- **남의 공간 안에서 서지 않기.** 차체가 `leave_s`를 지나 남의 공간에 들어간 뒤(`back_s`까지)는 계획상 서지 않습니다. 그 안에서 위험해지면 ACC(앞차·EMERGENCY)에 맡깁니다. 그래서 4단계는 "들어가기 전의 대기선"에서 정합니다.
+- **경로 고정과 시점.** 경로는 지금처럼 옮김 시작 3 m 앞에서 고정합니다. 시점(감, 늦춤, 대기)은 `leave_s`까지 계속 다시 정합니다.
+
+### 어느 노드가 무엇을
+
+| 판단 | 노드 | 입력 | 출력 |
+|---|---|---|---|
+| 회전(자기 차로 밖 공간) | drive_speed | 따르는 차로(splice 포함), scene, 교통 GT, planner의 정지선 | 내부 대기선(planner 정지선과 가까운 쪽), 상한 `conflict` |
+| 교차로 진입(충돌 지점) | planner | World(conflict event, 신호, 의도, 교통) | StopPoint 4(대기선, 조금 나가기는 s를 앞으로 옮김), `/ets2/planning/speed_cap`(43-2부터) |
+| 차선 변경·틈 | drive_speed(실행기). planner는 같은 함수로 섀도(지금의 `lane_gap` 공유와 같음) | 옆 차로 파일, 교통 GT | 시작 / 기다림 / 상한(지금의 `lane_change_gap`을 대신함) |
+| 합류·차로 끝 | drive_speed | `lanes`·`lane_end` event, 옆 차로 파일 | 위와 같음 |
+| 야드 | drive_speed(maneuver) | C5 궤적, 교통 GT | 구간 앞에서 세움 / 감 |
+
+### 단계별로 정한 것
+
+**1 경로**
+- 최소 반경: 후보마다 기준점 경로의 최소 반경이 `R_min + 여유`보다 작으면 버립니다. `R_min`의 값은 아래 "정하지 않은 것" 1입니다. 남는 후보가 없으면 반경이 가장 큰 후보를 쓰고, 그 반경으로 속도 상한을 정하고(`junction_speed.hpp`의 규칙), 기록에 "the truck cannot follow this path"를 남깁니다.
+- 차로 그대로는 대체 동작이 아닙니다. 기하가 옮김 0을 고를 때만 씁니다. 그때도 2–4단계를 똑같이 거칩니다. 그래서 `junction_paths`가 꺼져 있어도 차로 그대로의 남의 차로 사용이 시점 판단을 받습니다.
+- 서 있는 차(주차 차, 또는 0.5 m/s 아래로 2 s 넘게 선 차)는 영역에서 뺍니다. 상자에 0.3 m를 더합니다(야드 계획과 같은 값, `yard_session.hpp:231`). 뺀 뒤 견인차를 넣을 경로가 없으면 `Blocked`입니다.
+- 정지선이 옮김 구간 안에 있으면, 그 정지선에서 기다릴 때 차체가 자기 차로 띠 안에 남는 후보만 씁니다. 지금 규칙("정지가 걸린 동안 차로 그대로", `junction_turn.hpp:570-577`)을 대신합니다.
+- 3 m 길에서는 옮김이 1.25 m로 막혀 있습니다(provider가 차로 폭 0.75배 밖에서 새 경로를 시작함, `junction_turn.hpp:24-28`, provider README "follow"). 기하가 더 필요하면 L2 변경이 필요할 수 있습니다("정하지 않은 것" 6).
+
+**2 점유**
+- 점유는 시각과 무관한 정거장 목록입니다. 트럭은 운동학 모형대로 경로를 따르고 트레일러는 tractrix로 굴립니다(P2-4a: 반경 6 m 이상에서 트레일러 자취는 속도에 거의 무관 ✔). 시각은 4단계가 속도 윤곽 s(t)로 붙입니다.
+- 트레일러는 지금의 꺾임각에서 시작합니다(`/ets2/ground_truth/trailer/pose`). 지금 `roll`은 첫 점에서 곧게 시작합니다.
+- 곳의 종류: 자기 차로 띠 밖의 점이 scene의 `centre` 선 너머면 맞은편 차로, 옆 차로 파일의 띠 안이면 같은 방향 차로, 다른 `junction` 곡선의 띠(반폭 2.25 m) 안이면 교차로 안 다른 곡선, 어디에도 없으면 차로 밖입니다. scene에는 차로 방향이 없고 `centre`만 방향이 바뀌는 곳을 알려 주므로 근사입니다(추론).
+- 대기선: `leave_s` 앞에서 차체 전체가 자기 차로 띠 안에 0.5 m 남는 가장 먼 자리입니다. StopPoint와 같은 뜻(앞범퍼가 `stop_margin_m` 2 m 앞에 섬)의 provider s로 냅니다.
+
+**3 예측**
+- `velocity`: 지금 방향으로 등속 직선입니다(지금 `occupant`와 같음). AI 트레일러는 견인차 속도이고 다른 층은 뺍니다.
+- `line`: 지도 선 위에서 지금 속도로 갑니다. 교차로 진입은 C3 흐름 선(지금 `flow_line`)을, 회전은 scene `junction` 곡선 가운데 위치와 방향(30° 안)이 맞는 것을 씁니다. 갈림길에서는 갈래마다 가설 하나입니다. 도로 위는 `velocity`와 같습니다(맞은편 차로 중심선이 없음).
+- `intent`: E4의 AI 앞길로 갈래를 하나로 줄입니다. 교차로 진입은 지금의 `junction_intent.hpp` 판정을 가설 거르기로 씁니다. 회전에 쓰려면 scene `junction` 선에 prefab uid와 곡선 번호가 필요합니다(43-2p, L2).
+- 선 차(0.5 m/s 아래)는 가설 둘입니다: 그대로 서 있음(`Standing`)과 지금 1.5 m/s²로 출발함. 적색 신호에서 기다리거나 구역에서 15 m 넘게 떨어진 차는 출발 가설을 만들지 않습니다(지금 규칙 그대로).
+- 가설은 합집합으로 씁니다. 모든 가설에 대해 여유가 지켜져야 갑니다. 예외는 상호작용 규칙이 만든 `yields`(그 차가 트럭에게 양보함) 가설로, 그 차의 다른 가설을 대신합니다.
+- 여유: 겹침 검사에서 상대 상자를 길이 방향 2 m, 옆 0.5 m 키웁니다(`junction_turn.hpp:196`). 시각 여유는 1.0 s + 0.2 s × t입니다(`junction_yield.hpp:530`. 근거는 등속 예측이 이르게 틀린 쪽의 5백분위, P1-13 ✔). 견인차에는 추종 오차 0.35 m를 더합니다.
+
+**4 속도·시점**
+- 충돌 칸: 가설의 상자마다, 그 시각에 그 상자와 겹치는 자차 정거장 범위 `[s_lo, s_hi]`를 구합니다. 같은 가설의 이어지는 시각을 묶어 `[t_in, t_out]`인 칸 하나로 만듭니다(거리–시간 평면의 사각형).
+- 후보 윤곽(0.1 s로 적분):
+  - `Go`: drive_speed가 그대로 달릴 윤곽입니다(곡선·교차로·제한속도 상한, 0.7 m/s² 가속).
+  - `Slow`: 0.5 또는 1.0 m/s²로 줄여 v_k(지금의 75, 50, 25 %, 최저 조금 나가기 속도)로 갑니다. 결정한 칸의 `t_out + 여유`까지 유지한 뒤 다시 가속합니다.
+  - `Wait`: 대기선에 섭니다(2.5 m/s² 넘게 필요하면 후보가 아님). 그 뒤 0.25 s 격자의 가장 이른 출발 시각에 `YieldProfile`(0.75 s 뒤 0.7 m/s², `junction_yield.hpp:266`)로 출발합니다.
+- 고르는 순서: 모든 칸을 여유를 두고 피하는 첫 후보를 `Go`, `Slow`(빠른 것부터), `Wait`(이른 출발부터) 순으로 고릅니다. 30 s 안에 출발할 수 없으면 `Wait`이고 문구는 "no gap within 30 s"입니다.
+- 상대가 우선(`Theirs`)인 칸은 "앞으로 지나가기"가 상대를 줄이게 하지 않을 때만 허용합니다. 즉 우리 뒤끝이 `t_in − 여유` 전에 칸을 나가야 합니다. 우리가 우선(`Ours`)인 칸은 상대가 설 수 있으면(정지 위치까지 2.5 m/s² 이하) 상대가 양보한다고 봅니다. 설 수 없으면 `Theirs`로 바꿉니다(방어, 상호작용 절).
+- 풀기: 대기는 칸이 사라지고 0.5 s 뒤에 풉니다(`junction_yield`의 `release_s`). `junction_turn`의 `free_hold_s` 1 s는 없앱니다.
+- 비용: drive_speed에서 한 번 계산이 p99 2 ms 아래여야 합니다. 시뮬레이터의 `cost_ms`에 `prediction`을 더해 잽니다.
+
+### 기록이 스스로 설명하게
+
+수동 표시 없이, 개입한 순간의 기록만 보고 트럭이 왜 서 있었는지 알 수 있어야 합니다.
+- **drive.log**(drive_speed 표준 출력): 판단의 `key`(숫자를 뺀 판단)가 바뀔 때마다 한 줄입니다. 지금 `junction_turn`의 `said` 방식과 같습니다. 문구는 영어입니다(시험에서 한국어 문구를 비교하지 않는 규칙).
+  ```
+  turn 8a475262: path +1.25 m right needs the oncoming lane from s 812 to 836 (tractor 1.6 m over the centre line)
+  turn 8a475262: wait at s 806 for vehicle 4711 (oncoming lane, velocity, in 3.1-6.4 s, margin 1.6 s; the truck there 2.0-9.5 s)
+  turn 8a475262: slow to 2.5 m/s, vehicle 4711 passes first (in 0.0-2.4 s)
+  turn 8a475262: go (vehicle 4711 clear by 2.3 s), waited 5.2 s
+  turn 8a475262: vehicle 4711 standing 4.0 s 6 m before the space, nothing ahead of it: creeping to s 808 at 1.0 m/s
+  turn 8a475262: vehicle 4711 moved during the creep: waiting again (creep 2 of 3)
+  turn 8a475262: blocked by standing vehicle 4711 inside the space; no path around it
+  ```
+- **planner.log와 결정 문구**(BehaviorStatus.decision): 지금 양보 줄에 이렇게 더합니다: `yield: vehicle 4711 (flow 9, line, in 3.1-6.4 s); slowing to 4.2 m/s to arrive after it`, `yield: deadlock with vehicle 4711 (standing 6.0 s, waiting for the truck): creeping`.
+- **debug JSON**: `/ets2/drive/debug`(50 ms마다)와 `/ets2/planning/debug`(틱마다)에 C9-5의 `prediction` 객체를 넣습니다.
+- **해제 기록**: `disengage_log.hpp`의 표본에 `prediction.plan`, 결정한 차 id, 기다린 시간, 상호작용 단계를 넣습니다.
+- HUD에는 이 문서에서 아무것도 더하지 않습니다(UI 필요성은 따로 따짐).
+
+## 계약 C9
+
+C9는 예측과 점유를 주고받는 헤더의 구조체와 기록 칸입니다. 쓰는 쪽은 `prediction/` 헤더이고, 읽는 쪽은 drive_speed, planner, 시뮬레이터, 학습 쪽 분석입니다.
+
+공통 규칙(C1, C5와 같음):
+- 형식을 바꿔야 하면 이 문서를 먼저 고치고 `c9_version`(지금 1)을 올립니다. 읽는 쪽은 모르는 칸을 무시합니다.
+- 좌표는 ROS world, 단위는 m, s, rad, m/s입니다.
+- 기준점은 그 경로를 따르는 점입니다. drive_speed는 기구학 뒤 기준점(`kinematic_axles.hpp`, 태그축 올림의 구동축)이고, `junction_path::Vehicle`과 같습니다.
+- 경로 거리 `s`는 그 경로 자체의 호 길이이고, `path_s`는 provider 호 길이(차로 파일 event와 StopPoint의 축)입니다. 크게 돌기 splice 뒤에는 `junction_turn::Turns::provider_s`/`lane_s`로 바꿉니다.
+
+### C9-1 자차 점유 (`prediction/ego_sweep.hpp`)
+
+```cpp
+namespace prediction {
+using Xy=std::array<double,2>;
+enum class Space : std::uint8_t {Own=0,SameWay=1,Oncoming=2,Junction=3,OffRoad=4,Unknown=9};
+struct Station {
+    double s=0;                  // 기준점의 경로 호 길이(0.5 m 간격)
+    double path_s=NAN;           // 같은 자리의 provider s
+    double x=0,y=0,yaw=0;        // 기준점 자세
+    double hitch=NAN;            // 꺾임각 β(견인차 − 트레일러). 트레일러 없으면 NaN
+    std::array<Xy,4> tractor{};  // 견인차 외곽 모서리(앞왼, 앞오, 뒤오, 뒤왼), 여유 없이
+    std::array<Xy,4> trailer{};  // 트레일러 외곽. 없으면 모두 NaN
+    float out_m=-INFINITY;       // 자기 차로 띠 밖으로 나간 최대 거리(음수: 안쪽)
+    std::int8_t side=0;          // 나간 쪽 +1 왼, −1 오른, 0 안
+    Space space=Space::Own;      // 나간 곳의 종류(구조 2단계의 규칙)
+};
+struct EgoSweep {
+    std::uint64_t path_id=0;long long revision=-1;std::string splice;  // 어느 경로·판·splice의 것인지
+    double step_m=.5,tractor_margin_m=.35;
+    double front_m=0,rear_m=0;   // 기준점에서 앞범퍼, 트레일러 뒤끝까지(직선일 때)
+    std::vector<Station> stations;
+    double leave_s=NAN;          // 차체가 처음 SameWay·Oncoming·Junction에 드는 s. 없으면 NaN
+    double back_s=NAN;           // 그 뒤 트레일러 뒤끝까지 다시 자기 차로 띠 안인 첫 s
+    double wait_line_s=NAN;      // 대기선(provider s, StopPoint 뜻). leave_s가 없으면 NaN
+};
+// path: 따르는 차로(splice 포함), vehicle: junction_path::Vehicle(rig_model.hpp 값), hitch_now: 지금 꺾임각,
+// own_width: 자기 차로 폭, scene: 곳 종류를 가를 선들(없으면 Unknown), from_s..to_s: 계산 범위.
+EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,double hitch_now,double own_width,
+                   const SceneSpace* scene,double from_s,double to_s,double step_m=.5);
+}
+```
+
+- 범위는 기준점에서 앞으로, 회전은 그 junction 구간 끝 + 트레일러 뒤끝까지, 차선 변경은 합류 길이 + 트레일러 뒤끝까지입니다.
+- 야드는 C5 궤적의 점을 경로로 씁니다. 후진 구간도 같은 정거장 목록이고, `s`는 C5의 `s_m`입니다.
+
+### C9-2 예측 (`prediction/predict.hpp`)
+
+```cpp
+enum class Source : std::uint8_t {Velocity=0,Line=1,Intent=2,Learned=3,Standing=4};
+struct Actor {                   // TrafficObject에 가속도와 종류를 더한 것
+    std::uint64_t id=0,front=0;  // front: 연결 차량의 맨 앞(combination_of)
+    double x=0,y=0,z=NAN,yaw=0,speed=0,accel=NAN,length=0,width=0,height=NAN;
+    std::uint8_t kind=0;         // TrafficState.kind(주차 차량은 Standing 가설 하나)
+};
+struct BoxAt {float t=0,x=0,y=0,yaw=0;};   // 상자 크기는 Actor의 것
+struct Hypothesis {
+    std::uint64_t actor=0;Source source=Source::Velocity;
+    bool yields=false;           // "이 차가 트럭에게 양보한다"를 가정함(상호작용 규칙만 만듦)
+    std::string why;             // "heading", "flow line of conflict 9 at 8a475262", "intent: leaves 8a475262 before curve 9", "standing 4.0 s"
+    std::vector<BoxAt> boxes;    // t = 0, dt, ..., horizon
+};
+struct Prediction {
+    double stamp_s=NAN,dt_s=.25,horizon_s=30;
+    std::string predictor;       // "velocity" | "line" | "intent" | "learned:<모델 sha256 앞 12자>"
+    std::vector<Actor> actors;
+    std::vector<Hypothesis> hypotheses;   // 한 차에 여럿(갈래, 선 차의 그대로·출발)
+};
+struct PredictContext {          // 있는 것만 채움
+    const std::vector<std::vector<Xy>>* lines=nullptr;     // C3 흐름 선, scene junction 곡선
+    const std::vector<planning::AiIntent>* intents=nullptr; // E4(core 0.69.0 이상)
+    double ego_z=NAN,grade=NAN;  // 다른 층 거르기(lane_gap.hpp의 other_level)
+};
+struct PredictSettings {
+    std::string predictor="velocity";
+    double dt_s=.25,horizon_s=30,stopped_mps=.5,standing_s=2,launch_mps2=1.5,waiting_m=15;
+    double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2;
+};
+Prediction predict(const std::vector<Actor>&,const PredictContext&,const PredictSettings&);
+}
+```
+
+- 예측기를 바꿔도 다른 단계는 바뀌지 않습니다. 학습 예측기는 같은 `Prediction`을 ONNX 출력에서 만듭니다(입출력 텐서는 그 묶음에서 C2처럼 따로 정함).
+- `horizon_s`는 상한입니다. 실제로는 자차 뒤끝이 마지막 칸 범위를 나가는 시각까지만 굴립니다.
+
+### C9-3 거리–시간 판단 (`prediction/st_plan.hpp`)
+
+```cpp
+enum class Right : std::uint8_t {Ours=0,Theirs=1,Equal=2};
+struct StConflict {
+    std::uint64_t actor=0;int hypothesis=-1;Source source=Source::Velocity;Right right=Right::Theirs;
+    Space space=Space::Unknown;  // 어디서 만나나
+    double s_lo=0,s_hi=0;        // 그 상자와 겹치는 자차 기준점 s 범위(EgoSweep::s)
+    double t_in=0,t_out=0;       // 그 범위가 막히는 처음과 끝(지금부터 s), 여유 전
+    double margin_s=0;           // margin_s + margin_per_s × t_in
+};
+enum class Plan : std::uint8_t {Go=0,Slow=1,Wait=2,Creep=3,Blocked=4};
+struct SpeedDecision {
+    Plan plan=Plan::Go;
+    double cap_mps=INFINITY;     // 지금 거는 상한(Slow, Creep)
+    double wait_line_s=NAN;      // provider s, StopPoint 뜻(Wait, Creep: 조금 나가기의 끝, Blocked)
+    double go_in_s=NAN;          // 계획상 대기에서 떠나는 시각(지금부터). 모르면 NaN
+    std::vector<std::array<float,2>> profile;   // 고른 윤곽 (s, v), 1 m마다
+    int deciding=-1;             // conflicts 안의 번호(판단을 정한 칸)
+    double ego_in=NAN,ego_out=NAN;   // 고른 윤곽으로 그 칸의 s 범위에 들고 나는 시각
+    std::vector<StConflict> conflicts;   // 본 칸 모두(기록용)
+    std::string key,text;        // key: 숫자 뺀 판단, text: 로그 한 줄
+};
+struct SpeedInputs {
+    double t=0,speed=0,accel=0;  // 자차
+    double s_now=0;              // EgoSweep 위 기준점
+    double stop_line_s=NAN;      // planner 정지선(provider s). 넘지 않음
+    std::vector<std::array<float,2>> caps;   // (s, v) drive_speed의 상한(곡선·교차로·제한속도)
+};
+SpeedDecision plan_speed(const EgoSweep&,const Prediction&,const SpeedInputs&,const SpeedSettings&,Interaction&);
+```
+
+- `Right`는 부르는 쪽이 칸마다 붙입니다. 회전의 SameWay·Oncoming은 늘 `Theirs`입니다(우리가 차로를 벗어남). 교차로 진입은 C3의 `own_priority`와 상대 우선권으로 정합니다(지금 규칙).
+- drive_speed에서 `Slow`·`Creep`의 `cap_mps`는 `drive_debug::Cap`에 새 이름 `conflict`로 겁니다. `Wait`·`Creep`·`Blocked`의 `wait_line_s`는 planner 정지선과 같은 길(`stop_line_lead`/`stop_line_speed`)로 넣고, 둘 중 가까운 것을 씁니다. 대기선이 없어지면 HOLD에서 떠나는 규칙은 정지 지점 취소와 같습니다(`acc_leads.hpp` `HoldRelease`).
+
+### C9-4 상호작용 상태 (`prediction/interaction.hpp`)
+
+```cpp
+struct Interaction {
+    enum Phase : std::uint8_t {None,Waiting,Creeping,Confirming,Going,Deadlock} phase=None;
+    std::uint64_t other=0;       // 상대(연결 차량 맨 앞)
+    double since=NAN;            // 이 단계에 든 시각
+    double ego_waiting_since=NAN,other_standing_since=NAN;
+    int creeps=0;                // 이 충돌에서 조금 나가기 횟수
+    std::string why;
+    void update(const SpeedDecision& last,const Prediction&,const InteractionInputs&,const InteractionSettings&);
+};
+```
+
+규칙과 값은 아래 "상호작용"에 있습니다.
+
+### C9-5 기록 칸
+
+`/ets2/drive/debug`와 `/ets2/planning/debug`(planner는 교차로마다 하나)의 `prediction` 객체입니다.
+
+```json
+{"c9": 1, "predictor": "velocity", "plan": "go | slow | wait | creep | blocked",
+ "what": "turn 8a475262 | junction 8a475262 | lane_change left | merge | yard",
+ "leave_s": 812.0, "back_s": 851.5, "wait_line_s": 808.4, "cap_mps": 2.5, "go_in_s": 4.2,
+ "deciding": {"actor": 4711, "source": "velocity", "right": "theirs", "space": "oncoming",
+              "s": [812.0, 836.0], "t": [3.1, 6.4], "margin_s": 1.6, "ego": [2.0, 9.5], "why": "heading"},
+ "conflicts": 3, "hypotheses": 14,
+ "interaction": {"phase": "waiting", "other": 4711, "waited_s": 5.2, "other_standing_s": 0.0, "creeps": 0},
+ "cost_ms": 0.8}
+```
+
+- 판단이 바뀌지 않으면 칸은 같은 값으로 다시 나갑니다(기록 50 ms마다). drive.log 줄은 `key`가 바뀔 때만입니다.
+
+### C9-6 메시지
+
+- `ets2_msgs`(L1)는 바꾸지 않습니다.
+- 43-1, 43-3, 43-4, 43-5는 drive_speed 안에서 끝나므로 새 창구가 없습니다.
+- 43-2부터 planner가 속도를 낮출 창구로 새 토픽 `/ets2/planning/speed_cap`(`std_msgs/Float64`)을 씁니다. 값은 planner가 지금 원하는 상한(m/s)이고, NaN은 없음입니다. drive_speed는 0.5 s 안에 온 값만 상한 `planner`로 걸고, 끊기면 한 번 적고 상한을 풉니다. `/ets2/planning/turn_signal`(Int8), `/ets2/planning/activate`(UInt32)와 같은 방식입니다. 계약 C2의 `policy_actions` `all`이 기다리는 "planner의 속도 창구"([38](38_policy_contract.md) "정하지 않은 것")도 이것을 씁니다.
+- 대기와 조금 나가기는 지금의 StopPoint 이유 4(`REASON_YIELD`)로 냅니다. 조금 나가기는 s를 앞으로 옮기는 것입니다.
+- 쓰지 않은 대안: StopPoint에 `approach_speed_mps`를 더하는 L1 변경. 형이 있는 칸이 필요해지면(기록 분석 등) 그때 바꿉니다.
+
+## 상호작용
+
+### 누가 먼저
+
+| 상황 | 먼저 | 근거 |
+|---|---|---|
+| 신호가 있는 흐름 | 녹색인 쪽. 적색·적색 뒤 황색 흐름은 비었다고 봄(0.5 s 안의 상태) | 지금 규칙 ✔ |
+| 우선권 값이 다름 | 큰 쪽. 우리가 작으면 겹칠 때 양보 | [39](39_junction_conflicts.md) ✔ |
+| 우선권 값이 같음 | 먼저 도착하는 쪽. 양보 표지판이 우리를 보면 상대를 높게 봄 | ✔ |
+| 회전으로 자기 차로를 벗어남(SameWay, Oncoming) | 그 차로에 있는 차 | 추론(교통 규칙: 차로를 벗어나는 쪽이 양보) |
+| 우리가 우선인데 상대가 설 수 없음(정지 위치까지 2.5 m/s² 넘게 필요) | 상대로 보고 양보(방어) | 새 규칙. 시뮬레이터 충돌이 모두 이 종류(낮은 우선 AI가 우선인 트럭 앞으로, P1-13·P1-17) |
+| 상대가 우선인데 서서 트럭을 기다림(아래 판정) | 조금 나가기로 확인한 뒤 우리 | 새 규칙 |
+
+### 의도 보이기
+
+- **깜빡이**: 회전 깜빡이는 지금처럼 구간 시작 max(30 m, 3 s × 속도) 전부터입니다(`junction_yield.hpp`의 `junction_blinker`). 크게 돌 때도 같습니다. AI가 플레이어 깜빡이를 보는지는 모릅니다(△).
+- **조금 나가기(creep)**: 서서 기다리는 상대에게 "우리가 가려 한다"를 보이고, 상대가 정말 서 있는지 확인하는 동작입니다.
+  - 시작 조건(모두): 우리가 대기선에 4 s(`creep_after_s`) 넘게 서 있음, 결정한 상대가 0.5 m/s 아래로 2 s(`standing_s`) 넘게 서 있음, 상대 앞 10 m 안에 선 다른 차가 없음, 상대 흐름이 적색이거나 상태를 모르는 신호가 아님, 우리 쪽에 지켜야 할 정지(적색, 정지 표지판 전 완전 정지 전, 차단기)가 없음.
+  - 동작: 상한 1.0 m/s(`creep_mps`)로, 상대의 길(상자가 갈 선을 옆으로 0.5 m 넓힌 띠)에 앞범퍼가 1.0 m 남을 때까지, 한 번에 최대 3 m 나갑니다. 회전은 `leave_s` 0.5 m 앞까지입니다.
+  - 확인: 끝에 서서 1.5 s(`creep_confirm_s`) 동안 상대가 계속 서 있으면 상대에게 `yields` 가설을 주고 `Go`로 출발합니다. 그 사이 상대가 움직이면(0.5 m/s 넘음 또는 가속 0.3 m/s² 넘음) 그 자리에서 서고 `Waiting`으로 돌아가며 `creeps`를 셉니다.
+  - 출발한 뒤 앞범퍼가 상대의 길에 들기 전에 상대가 움직이면 섭니다. 든 뒤에는 서지 않고 ACC·EMERGENCY에 맡깁니다.
+  - 3번(`max_creeps`) 실패하면 `Deadlock`으로 적고 계속 기다립니다. 운전자가 가속 페달로 출발시킬 수 있습니다(지금 HOLD 규칙).
+- **저속 나가기의 제약 ✔**: ACC STOP 모드는 목표 간격 3 m 안에서 1 m/s 아래로 스로틀을 주지 않습니다(`control/acc_leads.hpp:24-27`, `:62`). 그래서 몇 m 앞의 대기선으로 조금씩 가는 것은 지금 ACC로 되지 않습니다. drive_speed는 `Creep`일 때 야드의 `CrawlSpeed`(`control/yard_follow.hpp:70`, 기준 자동변속기에 크리프가 없어 페달로 속도를 지킴)를 씁니다.
+
+### 교착 알아보기와 풀기
+
+- **판정**: 우리가 대기선에 6 s(`deadlock_s`) 넘게 서 있고, 결정한 상대도 충돌 구역(회전은 점유 범위) 15 m 안에서 6 s 넘게 서 있고, 상대가 선 이유(앞차, 적색, 모르는 신호)가 보이지 않으면 "서로 기다림"으로 봅니다(추론. 상대가 트럭을 기다리는지 직접 읽지는 못함). 조금 나가기의 시작 조건(4 s)이 보통 먼저 걸리므로, 이 판정은 기록에 `deadlock`을 남기고 조금 나가기가 아직 시작되지 않았으면 시작하게 합니다.
+- **f9874f92에서 기대하는 것**(추론, 재생으로 확인할 것): 원 위의 선 차 셋은 6 s 안에 다시 갔으므로 판정 전입니다. 이 경우를 줄이는 것은 P1-13의 정지 위치(이미 들어감)와, 선 차의 출발 가설을 "앞이 비었고 트럭이 그 길에 없을 때만"으로 좁히는 것입니다. 트럭이 상대의 길을 덮고 있으면(정지 위치가 깊음) 상대가 트럭 때문에 섰다고 봅니다.
+- **E7(교차 칸 점유)**: 읽을 수 있으면 "그 차가 우리 칸을 기다린다"를 직접 압니다. 자리만 알고 칸의 뜻은 모릅니다(추출 안 함, [41](41_gt_inventory.md) E7). 읽게 되면 판정의 근거를 그것으로 바꿉니다.
+
+### 상대의 반응을 예측에 넣는 법
+
+- 반응은 가설로 넣습니다. `yields=true`는 상호작용 규칙(조금 나가기 확인, 우리가 우선이고 상대가 설 수 있음)만 만듭니다. 그 밖에는 상대가 우리 때문에 바뀐다고 보지 않습니다(안전한 쪽).
+- 합쳐짐의 지금 규칙("상대가 1 m/s² 이하로 따라올 수 있으면 양보하지 않음", `junction_yield.hpp:82-96`)은 `yields` 가설의 한 예로 옮깁니다. 값 1 m/s²는 넷째 주행에서 원 위 AI가 트럭 때문에 설 때 잰 감속(0.8–1.2)입니다 ✔.
+
+**게임 AI가 트럭에게 하는 일**
+
+| 항목 | 아는 것 | 표시 |
+|---|---|---|
+| 길 위의 트럭 때문에 섬·늦춤 | 넷째 주행 회전교차로에서 기다린 대상 18건 가운데 6건이 트럭 때문에 섰거나 늦춤. 설 때 0.8–1.2 m/s² | ✔ 기록([39](39_junction_conflicts.md) P1-13) |
+| 트럭 때문에 선 뒤 다시 가는 때 | f9874f92: 4–5 s 서 있다 감 | ✔ 한 사례 |
+| 진입로에서 기다리는 자리 | 충돌 지점 앞 r + 3.0–3.8 m(15번) | ✔ |
+| 우선권대로 양보하는지 | 모름 | △ |
+| 자기 차로로 들어오는 트럭(크게 돌기)에 서는지, 비키는지, 그냥 오는지 | 모름. 시뮬레이터 AI는 차로 안에서 비키고 겹치면 섬(가정, apps/sim README "AI 규칙" 5) | △ 게임 필요 |
+| 조금 나가는 트럭을 보고 서는지 가는지 | 모름 | △ |
+| 플레이어 깜빡이를 보는지 | 모름 | △ |
+| AI 앞길(E4)·깜빡이 의도(E5) | core 0.69.0이 냄. 양보에서 섀도로만 씀 | ✔ 자료, 연결은 일부 |
+| AI 실제 깜빡이 점등·브레이크등(E6), 교차 칸 점유(E7) | 자리 후보만 | 추출 안 함 |
+
+- 게임 기록으로 재는 법(읽기 전용, 교통 GT와 자차 자세): 트럭이 상대의 길 안에 있을 때 그 차의 감속과 정지 거리, 크게 도는 트럭을 만난 맞은편 차의 옆 이동과 감속, 조금 나가기 전후 상대의 출발 시각. 스크립트는 `research/`(L5)에 두고 43-1·43-2의 게임 확인 뒤 돌립니다.
+
+## 옮기는 순서
+
+| 번호 | 내용 | 구역 | 크기 | 선행 |
+|---|---|---|---|---|
+| 43-1 | 회전. 공통 헤더 첫 판(C9-1–C9-4: `velocity`·`line` 예측, 거리–시간 판단, 대기와 조금 나가기), `junction_path` 최소 반경과 서 있는 차, `junction_turn` 판단 교체, drive_speed의 대기선·상한·저속 나가기·기록 | L3 | L | — |
+| 43-1s | 시뮬레이터: 맞은편 차가 오는 좁은 회전 장면, 새 지표, `--turn-conflicts`, 배치 | L4 | M | 43-1과 병렬. 최종 숫자는 43-1 HEAD 헤더로 |
+| 43-2 | 교차로 진입: `junction_yield`를 C9 위로(흐름 선 예측, 늦추기, 조금 나가기, 교착, 우선일 때 방어), `/ets2/planning/speed_cap` | L3 | L | 43-1 |
+| 43-2p | scene `junction` 선에 prefab uid와 곡선 번호를 더함(`intent` 예측의 기하) | L2 | S | — |
+| 43-3 | 차선 변경·틈: `lane_gap` 자리에 합류 경로의 거리–시간 판단, 틈 고르기와 속도 맞추기(S49 틈 만들기를 일반화). planner 섀도도 같은 함수 | L3 | M | 43-1 |
+| 43-4 | 합류·차로 끝: 가속 차로와 `lane_end`를 마감이 있는 차선 변경으로 | L3 | M | 43-3 |
+| 43-5 | 야드 교통: 실행 중인 C5 궤적의 점유와 움직이는 차 | L3 | M | 43-1, 야드 안 AI 측정 |
+
+- 런처 스위치(구역 공유 파일 `apps/launcher/`)는 43-1의 서브에이전트 하나가 고칩니다.
+- 43-1과 43-1s를 같이 돌리면 시뮬레이터가 작업 트리의 L3 헤더를 컴파일합니다. 최종 숫자는 HEAD L3 헤더 빌드로 냅니다(`apps/sim/README.md`의 "L3 헤더").
+
+### 43-1 회전
+
+- **파일**:
+  - 새 헤더: `src/prediction/ego_sweep.hpp`, `predict.hpp`, `st_plan.hpp`, `interaction.hpp`.
+  - 고침: `control/junction_path.hpp`(최소 반경, 서 있는 차 빼기, 정지선 조건, 처음 꺾임각), `control/junction_turn.hpp`(`decide`의 빈 공간 확인과 "차로 그대로" 대체 동작을 C9 판단으로 바꿈. 옮김이 0이어도 점유를 봄), `control/drive_debug.hpp`(상한 `conflict`, `prediction` 객체), `control/disengage_log.hpp`, `gt_drive_node.cpp`(대기선과 정지선 합치기, `Creep`의 `CrawlSpeed`, 로그), 시험.
+  - 매개변수: `turn_conflicts`(새, 기본 꺼짐). `junction_paths`는 그대로입니다. `turn_conflicts`를 켜면 따라가는 경로가 무엇이든(크게 돌기든 차로 그대로든) 점유와 시점 판단을 거칩니다.
+- **시뮬레이터 전·후(43-1s)**:
+  - 장면: 좁은 길 회전 6개(t27n0, t30n0, t8n0, t1n0, t34n0, t24n0; `plan-same.json` 인자)는 AI가 없는 길입니다. 그래서 (a) 장면마다 출구 길의 맞은편 차로에 AI를 정한 시각에 넣는 옵션, (b) `research/junction_turn/out/cases.csv`의 3 m 길 회전 가운데 AI가 다니는 길, (c) `apps/sim/tests/city_test.cpp`에 합성 시험(3 m 차로, 맞은편 차가 오는 우회전: 대기선에서 기다렸다 지나간 뒤 돔; 멀리 선 차는 그냥 돔; 점유 범위 안에 선 차는 Blocked)을 둡니다.
+  - 새 지표(`metrics.json`): 회전마다 `encroach`(점유 범위에 든 동안 가장 가까운 AI 상자와의 시각 차와 거리, 계획한 나감과 실제 나감의 차), `ai_for_ego`(AI가 `why` "ego"로 서거나 늦춘 횟수와 최대 감속), `ego_waits`(이유, 길이), `deadlocks`(둘 다 10 s 넘게 섬), `cost_ms.prediction`.
+  - 기준(전): 견인차 맞은편 나감 0.89–2.35 m, 추종 오차 최대 0.28–1.61 m, `junction_paths` 켬 t30n0 1.04 / t27n0 1.00 / t24n0 2.54 m. S47 같은 계획 114개: 충돌 0, 서 있음 0, 도착 17.
+  - 볼 것(후): 반경 6 m 아래 회전의 추종 오차 0.4 m 아래(P2-4a 기준), 실제 나감이 계획한 나감 + 0.4 m 안, AI 상자가 여유 안에 있는 동안의 나감 0, 충돌 0, `ai_for_ego` 감속 2 m/s² 넘음 0, 교착 0, 회전당 기다림(중앙값·최대), 114개 계획에서 도착·충돌·서 있음이 나빠지지 않음.
+  - 배치: 43-1 뒤 시뮬레이터 배치는 `--junction-paths --turn-conflicts`로 돌립니다.
+- **게임에서 볼 것**(△):
+  - 좁은 회전에서 맞은편 차가 올 때 차로를 벗어나기 전에 서는지(drive.log의 `wait at s … for vehicle …`).
+  - 맞은편 AI가 크게 도는 트럭에 서는지, 비키는지, 그냥 오는지.
+  - 지나간 뒤 출발 시각.
+  - 크게 돌 때 연석·기둥(G5).
+  - 3 m 길에서 provider가 새 경로를 시작하는지.
+  - 계산 시간이 주행 루프를 흔드는지.
+
+### 43-2 교차로 진입
+
+- **파일**: `planning/junction_yield.hpp`(시각 겹침을 C9 칸으로. 자차 점유는 `EgoSweep`의 실제 뒤끝 12.59 m. 늦추기, 조금 나가기, 교착, 방어), `planning/behavior.hpp`(결정 문구), `planning/planner_debug.hpp`, `planner_node.cpp`(`speed_cap` 발행), `gt_drive_node.cpp`(`speed_cap` 받기), 시험. 의도 예측은 43-2p 뒤에 켭니다.
+- **회귀 확인**: 늦추기·조금 나가기·방어가 걸리지 않는 틱은 지금 판단과 같아야 합니다. 넷째 주행 재생(`apps/replay`)으로 P1-17처럼 짝지어 봅니다.
+- **시뮬레이터 전·후**:
+  - 넷째 주행 21:21:30 지점부터 2 km(회전교차로 3개, 시드 12–24): 양보 시간, 교착, 충돌(낮은 우선 AI가 우선인 트럭 앞으로 들어온 종류, P1-17 off 4·on 5), `ai_for_ego`, 평균 도착(216.5 / 215.6 s).
+  - 재생: 넷째 주행 둘째 구간의 양보 시간(35.8 s), 첫 구간(11.9 s), f9874f92 구간.
+- **게임에서 볼 것**(△): 회전교차로 진입에서 늦춰 들어가는지, 조금 나가기에 원 위 AI가 서는지 가는지, 트럭 때문에 선 AI가 다시 가는 시각, `speed_cap`이 끊길 때.
+
+### 43-3 차선 변경·틈
+
+- **파일**: 새 `control/lane_gap.hpp` 함수(합류 경로 `plan_lane_change`의 `EgoSweep`과 목표 차로 위 `line` 예측의 거리–시간 판단). `lane_change_request.hpp`는 `gap()` 자리에 이것을 쓰고, `gap_speed`는 고른 틈의 속도 윤곽으로 바꿉니다(앞 틈·뒤 틈 가운데 고름, 마감은 `lane_room`). `planning/world.hpp`의 `gap_problem`은 같은 함수를 부릅니다. 시험도 고칩니다.
+- **시뮬레이터 전·후**: S49 마지막 판의 142개(`Temp/s49/after/head-main`, `head-new`, [35](35_remaining_work_plan.md) 진행 기록), koln 출구, 여러 차로 도시 띠 4개. 볼 것: 출구 전 경로 차선 변경 성공, `no gap came in time` 수, WaitGap 시간, 뒤차가 트럭 때문에 2 m/s² 넘게 줄인 수, 합류 뒤 뒤차와의 최소 시간 간격.
+- **게임에서 볼 것**(△): 고속도로 출구 앞 교통에서 틈을 골라 들어가는지, 뒤 AI의 감속.
+
+### 43-4 합류·차로 끝
+
+- **파일**: 가속 차로(지금 양보에서 거르는 `on_ramp_merge`, `junction_yield.hpp:16-24`)와 `lane_end` event를 43-3의 판단에 마감으로 넣습니다. 차로 끝 정지(`stop_point.hpp`의 `lane_end_lead`)는 마지막 수단으로 남깁니다.
+- **시뮬레이터 전·후**: 가속 차로가 있는 고속도로 띠(새로 고름), `lane_end`로 끝난 실행 수(S47 같은 계획 23개. 띠 끝 때문인지 먼저 나눔), 합류 성공, 최소 간격.
+- **게임에서 볼 것**(△): 고속도로 진입 합류.
+
+### 43-5 야드 교통
+
+- **먼저 잴 것**(게임, 읽기 전용): 야드 윤곽 안에서 움직이는 AI가 있는지. 없으면 이 꾸러미는 "계획 뒤 움직인 차가 남은 궤적의 점유에 드는지"만 봅니다.
+- **파일**: `planning/yard_session.hpp`, `control/maneuver.hpp`(Follow 중에 남은 C5 궤적의 `EgoSweep`과 `velocity` 예측. 충돌 칸이 있으면 그 구간 앞 정지점에서 브레이크로 세우고, 풀리면 갑니다. 서 있는 차는 재계획).
+- **시뮬레이터 전·후**: 야드 측정(S40 `mass_yard`)에 움직이는 상자를 넣은 장면. 성공률과 세운 횟수.
+
+## 학습 planner에 미치는 것
+
+- **교사가 바뀝니다.** 교사는 시뮬레이터 안의 규칙 스택입니다. 지금 배치는 `junction_paths`가 꺼져 있어(`apps/sim/python/city_batch.py`에 `--junction-paths` 없음 ✔) 시연에 크게 돌기가 없습니다. 차로 그대로의 맞은편 나감이 시연에 들어 있습니다. 본 수집([40](40_learned_planner_study.md) 2026-12-04의 688실행 계획)은 43-1 뒤(`--junction-paths --turn-conflicts`), 가능하면 43-2 뒤에 돌립니다.
+- **예측한 점유를 모델 입력으로 넣지 않습니다.** B단계의 목표는 물체의 지금과 과거(`objects`, `objects_past`)에서 암묵적으로 예측하는 것입니다. 규칙 예측기의 상자를 입력으로 주면 모델이 그 예측기의 판(등속의 오차 포함)에 묶입니다(추론).
+- **대신 C7 표본에 칸을 더합니다.** C7의 "쓰는 쪽은 여기 없는 칸을 더할 수 있음" 규칙 안이므로 `v` 2 그대로입니다. [42](42_trajectory_yard_sample_contracts.md)에 이 칸을 가리키는 줄이 필요합니다.
+  - `teacher.plan`("go" | "slow" | "wait" | "creep" | "blocked"), `teacher.deciding`(`{"id", "source", "space", "t": [in, out], "right"}`), `teacher.wait_line_m`(경로 거리): 상황별 평가와 실패 분석용 라벨입니다.
+  - `objects_future`(`{"id": [[dt, x, y, yaw, v], ...]}`, 자차 좌표계, `future_step_s`마다 `future_s`까지): 다른 차의 실제 앞길(시뮬레이터 GT)입니다. 보조 예측 머리와 예측기 비교에 씁니다.
+  - `objects_intent`(`{"id": [[x, y], ...]}`, 앞 60 m를 2 m마다): AI의 계획(시뮬레이터는 C1 계획, 게임은 E4)입니다. C단계의 "의도 GT 대 추정" 비교용입니다.
+- **예측기 고르기에 숫자를 씁니다.** `objects_future`로 `velocity`, `line`, `intent`, 학습 예측기의 ADE/FDE를 같은 표본에서 냅니다. 그 숫자로 L3의 예측기를 바꿀지 정합니다(3단계는 바꿔 끼우는 자리).
+- **C단계 비교([40](40_learned_planner_study.md))**: 같은 충돌 장면(넷째 주행 회전교차로처럼 기다린 18건 가운데 8건이 앞 출구로 나간 곳)에서 넷을 비교합니다. 지표는 양보 시간, 교착, 충돌, `ai_for_ego`입니다.
+  - (a) 규칙 판단 + 의도 GT(시뮬레이터 계획, 게임 E4)
+  - (b) 규칙 판단 + `velocity`/`line`
+  - (c) 규칙 판단 + 학습 예측기
+  - (d) 궤적 신경망(암묵적 예측)
+- **DAgger**: 학생이 간 상태에 교사가 다시 라벨을 붙입니다. 규칙 예측기는 결정적이라 같은 상태에 같은 라벨이 나옵니다.
+- **강화학습 보상의 "AI를 세우거나 강하게 줄이게 한 것"**은 `ai_for_ego`로 셉니다. 시뮬레이터 AI의 반응(비키기, 진입선에서 서기)은 가정이므로, 상호작용 숫자를 믿기 전에 게임 기록과 맞춥니다(위 "게임 AI가 트럭에게 하는 일").
+
+## 정하지 않은 것
+
+1. **트럭의 최소 회전 반경.** 값이 셋입니다: S49 보고 약 5.3 m, [36](36_junction_turn_path.md)의 계산 4.1 m(태그 올림) / 4.8 m(내림)(10 km/h 아래), 시뮬레이터 예측 모형 3.8 m(`city_sim.cpp:833`의 `tan(0.707)/3.26`). LCC MPC의 각 제약에서 오는 값인지 확인한 뒤 하나로 정합니다(43-1의 첫 일).
+2. 게임 AI가 자기 차로로 들어오는 트럭과 조금 나가는 트럭에 어떻게 하는지(△). 43-1·43-2의 게임 확인에서 봅니다.
+3. E7(교차 칸 점유)을 읽을 수 있는지. 읽으면 교착 판정의 근거가 됩니다(L1·L5 조사).
+4. 기본값: `turn_conflicts`, `junction_paths`, planner `speed_cap` 사용. 시뮬레이터 배치는 43-1부터 켭니다. 게임의 기본은 G5와 43-1 게임 확인 뒤 사용자가 정합니다.
+5. 초기값(`creep_after_s` 4, `standing_s` 2, `creep_mps` 1.0, `creep_confirm_s` 1.5, `max_creeps` 3, `deadlock_s` 6)은 시뮬레이터에서 정합니다. 게임 AI의 반응을 안 뒤 다시 봅니다.
+6. 3 m 길에서 기하가 1.25 m보다 큰 옮김을 요구할 때 provider의 새 경로 시작 거리(차로 폭 0.75배)를 교차로 구간에서 넓힐지(L2).
+7. 가설을 합집합으로 둘지 확률로 둘지. 지금은 합집합이고, 학습 예측기가 들어올 때 다시 봅니다.
+8. 좁은 회전에서 트레일러 안쪽 깎기(연석)를 비용으로 넣을지. G5 전에는 넣지 않습니다.
+9. 야드 안 AI의 움직임(△, 43-5 전에 잼).
+10. 상황판에 drive_speed의 대기 이유를 보일지. UI 필요성부터 따집니다.
+11. 보행자: GT가 없습니다(추출 안 함).
+12. 다른 길이의 트레일러: 스택은 12.111 m 하나만 씁니다.
+
+## 진행 기록
+
+- **2026-12-04**: 사용자 결정("상황을 보고 예측해서 여유를 두고", 순서를 경로 → 점유 → 예측 → 속도·시점으로)을 받아 이 문서를 썼습니다. 계약 C9(`c9_version` 1)를 정했고, 옮기는 순서는 43-1(회전)부터 43-5(야드)입니다. 쓰면서 확인한 것:
+  - 회전 후보의 최소 반경을 검사하지 않음(`junction_path.hpp:119`, `:705-710`).
+  - 차로 그대로의 자기 차로 밖 양은 로그에만 쓰임(`junction_path.hpp:685`, `junction_turn.hpp:534`).
+  - planner의 트럭 뒤끝은 15 m이고 회전은 12.59 m임.
+  - ACC STOP 모드는 3 m 안에서 저속 스로틀을 주지 않음(`acc_leads.hpp:24-27`).
+  - planner가 drive_speed에 내는 것은 StopPoint와 깜빡이 말고 `activate`(UInt32)도 있음. 속도 창구는 없음.
+  - 좁은 회전 6개는 모두 AI가 없는 길이라 맞은편 교통 장면을 새로 만들어야 함.
+  - 최소 반경 값이 문서·코드마다 다름("정하지 않은 것" 1).
