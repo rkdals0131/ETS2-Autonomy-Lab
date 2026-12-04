@@ -42,6 +42,9 @@ PLANNER_TOPICS = [
     "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop", "/ets2/planning/policy",
     # The planner's manual toll booth presses (a counter; drive_speed's go out in /ets2/drive/command).
     "/ets2/planning/activate",
+    # drive_speed's yard mode (S43): the plan it drives (C5 Trajectory, latched; empty when cancelled) and the
+    # yard session's status (JSON, latched: 10 Hz while a task is under way, also in the standby).
+    "/ets2/planning/yard_path", "/ets2/planning/yard_status",
 ]
 # Why the stack did what it did (P1-10), JSON in std_msgs/String: drive_speed's every 50 ms in a session
 # (the speed caps and the one that won, the steering, the lane against the provider's files, the stop

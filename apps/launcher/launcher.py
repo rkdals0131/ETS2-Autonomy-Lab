@@ -44,6 +44,14 @@ STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 
 # A separate trial switch (off by default): drive_speed's wide junction turns (junction_paths), a path
 # swung out into the junction's free space so the trailer stays off the inner corner.
 JUNCTION_PATHS_NAME = "교차로에서 크게 돌기(시험)"
+# drive_speed's yard mode (S43, autopilot only; on by default): off a lane in a company yard the pad's LB+RT
+# couples the job's trailer and leaves the yard onto a lane (then the autopilot drives on), and at the
+# destination, after the player chose the spot (Enter on the company's marker), it backs the trailer into
+# the spot and drops it. drive_speed's yard parameter (set on the running node); the yard library (C8, the
+# provider's --export-yard-library) is YARD_LIBRARY/<the game's exe version>/, exported in the background at
+# the assistance's start when its index.json is missing.
+YARD_AUTO_NAME = "야드 자동(연결·나가기·주차)"
+YARD_LIBRARY = BRIDGE_ROOT / "recordings" / "yards"
 # How the assistance engages (drive_speed's engage, P1-15): "autopilot", the default since 2026-12-01 (the
 # pad's LB+RT, read by drive_speed through XInput, engages also at a standstill: engine, parking brake off,
 # drive; the truck drives to the game's GPS destination at the road's limit plus the offset and parks
@@ -235,15 +243,15 @@ def load_assist_choices(path=None):
     """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, junction
     yields, destination, with turn signals at junctions, the toll booth's payment, the speed limit
     preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
-    shadow, command), the wide junction turns trial, the engage mode (autopilot, cruise) and the
-    autopilot's offset (unit and value). Off (the autopilot at +10 %) without a readable file; a value of
-    the wrong kind is the default."""
-    choices = {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False,
+    shadow, command), the wide junction turns trial, the yard mode (on by default), the engage mode
+    (autopilot, cruise) and the autopilot's offset (unit and value). Off (the yard mode on, the autopilot at
+    +10 %) without a readable file; a value of the wrong kind is the default."""
+    choices = {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "yard_auto": True,
                "engage": DEFAULT_ENGAGE, "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"]}
     try:
         data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            for name in ("stops", "overtake_auto", "junction_paths"):
+            for name in ("stops", "overtake_auto", "junction_paths", "yard_auto"):
                 if isinstance(data.get(name), bool):
                     choices[name] = data[name]
             if data.get("policy") in POLICY_NAMES:
@@ -269,6 +277,7 @@ def save_assist_choices(choices, path=None):
         unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", DEFAULT_OFFSET.get(choices.get("offset_unit"), 10.0)))
         temporary.write_text(json.dumps({"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto")),
                                          "policy": policy, "junction_paths": bool(choices.get("junction_paths")),
+                                         "yard_auto": bool(choices.get("yard_auto", True)),
                                          "engage": engage_of(choices), "offset_unit": unit, "offset_value": value}),
                              encoding="utf-8")
         os.replace(temporary, path)
@@ -304,13 +313,16 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
     return command
 
 
-def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
+def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yard_library=None, yard_game_version=""):
     """drive_speed's command line for the resident assistance: armed, waiting for its engage input (the
     autopilot: the pad's LB+RT or the game's cruise control button; cruise: the game's cruise control
     button), both axes, the provider's follow file, the disengage log, the autopilot's offset; with the stop
     switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its
     sign; drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
-    slower through junction turns); with the trial switch the wide junction turns (junction_paths)."""
+    slower through junction turns); with the trial switch the wide junction turns (junction_paths). The
+    autopilot with a yard library root: the yard mode (yard: the yard switch, on unless chosen off;
+    yard_library; yard_game_version, the game's exe version, when known: drive_speed reads that folder,
+    else the newest with a warning)."""
     engage = engage_of(choices)
     command = ["ros2", "run", "ets2_autonomy", "drive_speed"]
     if stop_event:
@@ -327,7 +339,52 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None):
         command += ["-p", "limit_preview:=true", "-p", "junction_speed_cap:=true"]
     if choices.get("junction_paths"):
         command += ["-p", "junction_paths:=true"]
+    if engage == "autopilot" and yard_library:
+        command += ["-p", "yard:=" + ("true" if choices.get("yard_auto", True) else "false"), "-p", "yard_library:=" + str(yard_library)]
+        if yard_game_version:
+            command += ["-p", "yard_game_version:=" + str(yard_game_version)]
     return command
+
+
+def game_file_version(game):
+    """The game's exe version, FileMajor.FileMinor.FileBuild.FilePrivate of bin/win_x64/eurotrucks2.exe: the
+    yard library's folder name (map_lane_provider names it so, LaneGraph.cs GameVersion). "" when unreadable."""
+    exe = str(Path(game) / "bin" / "win_x64" / "eurotrucks2.exe")
+    try:
+        version = C.WinDLL("version")
+        version.GetFileVersionInfoSizeW.argtypes = [W.LPCWSTR, C.POINTER(W.DWORD)]
+        version.GetFileVersionInfoSizeW.restype = W.DWORD
+        version.GetFileVersionInfoW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, C.c_void_p]
+        version.GetFileVersionInfoW.restype = W.BOOL
+        version.VerQueryValueW.argtypes = [C.c_void_p, W.LPCWSTR, C.POINTER(C.c_void_p), C.POINTER(W.UINT)]
+        version.VerQueryValueW.restype = W.BOOL
+        size = version.GetFileVersionInfoSizeW(exe, None)
+        if not size:
+            return ""
+        data = C.create_string_buffer(size)
+        if not version.GetFileVersionInfoW(exe, 0, size, data):
+            return ""
+        info, length = C.c_void_p(), W.UINT()
+        if not version.VerQueryValueW(data, "\\", C.byref(info), C.byref(length)) or length.value < 52 or not info.value:
+            return ""
+        fixed = C.cast(info, C.POINTER(W.DWORD * 13)).contents   # VS_FIXEDFILEINFO
+        if fixed[0] != 0xFEEF04BD:
+            return ""
+        return f"{fixed[2] >> 16}.{fixed[2] & 0xFFFF}.{fixed[3] >> 16}.{fixed[3] & 0xFFFF}"
+    except (OSError, AttributeError, ValueError):
+        return ""
+
+
+def yard_library_ready(root, game_version):
+    """Whether the yard library of this game version is there (its index.json, written last)."""
+    return bool(game_version) and (Path(root) / game_version / "index.json").is_file()
+
+
+def yard_export_command(dotnet, provider, game, root):
+    """map_lane_provider's yard library export (C8): every company yard of the game's map into
+    <root>/<the game's exe version>/ (about 3 minutes; a temporary folder renamed when complete; one summary
+    JSON line, status "written" or "up to date")."""
+    return [str(dotnet), str(provider), "--game", str(game), "--export-yard-library", str(root)]
 
 
 def map_files_command(path_file):
@@ -385,6 +442,8 @@ def describe_assist_choices(choices, policy_model=None):
             text += "(모델 파일이 없어 끈 채로 띄움)"
     if choices.get("junction_paths"):
         text += f", {JUNCTION_PATHS_NAME} 켬"
+    if not choices.get("yard_auto", True):
+        text += f", {YARD_AUTO_NAME} 끔"
     return text
 
 
@@ -471,6 +530,11 @@ class Controller:
                       "recording": {"phase": "idle"}, "recording_error": "", "destination": None}
         self.relay = self.foxglove = self.drive = self.follow = self.sensor_change = self.job = self.hud = self.planner = self.occupancy = None
         self.map_files = None
+        # The yard library's export (map_lane_provider --export-yard-library, when the game version's folder is
+        # missing), the game's exe version (drive_speed's yard_game_version) and what the export needs.
+        self.yard_export = None
+        self.yard_game_version = ""
+        self.yard_export_args = None
         self.relay_stop = self.drive_stop_event = self.planner_stop_event = None
         self.planner_path = None  # the lane file the planner was started with (for a restart)
         self.assist_choices = load_assist_choices()
@@ -655,10 +719,14 @@ class Controller:
         route = output.with_name(output.stem + ".route.json")
         self.follow = self.spawn([str(dotnet), str(provider), "--game", str(game), "--follow", "--game-route", "--route", str(route),
                                   "--out", str(output), "--distance-m", "1000"], "follow")
+        # The yard mode's library for this game version (drive_speed reads it, retrying every 10 s).
+        self.yard_game_version = game_file_version(game)
+        self.yard_export_args = (dotnet, provider, game)
+        self._yard_library()
         self.drive_stop_event = StopEvent("drive")
         # With the stop switch on, its speed limit preview too (a change later: _apply_assist_choices).
         self.drive = self.spawn(drive_speed_command(output, self.assist_choices, self.drive_stop_event.name,
-                                                    self.session_log.directory / "disengage.jsonl"), "drive")
+                                                    self.session_log.directory / "disengage.jsonl", YARD_LIBRARY, self.yard_game_version), "drive")
         # HUD marks from the assistance state, apart from the control loop (ends with the job).
         self.hud = self.spawn(["ros2", "run", "ets2_autonomy", "hud", "--ros-args", "-p", "path_file:=" + str(output)], "hud")
         # Behavior tree and lane change state machine (Foxglove status board, /ets2/planning/behavior).
@@ -683,8 +751,34 @@ class Controller:
         self.drive_restart = False
         self.drive_stop_event = StopEvent("drive")
         events = self.session_log.directory / "disengage.jsonl" if self.session_log else None
-        self.drive = self.spawn(drive_speed_command(self.planner_path, self.assist_choices, self.drive_stop_event.name, events), "drive")
+        self.drive = self.spawn(drive_speed_command(self.planner_path, self.assist_choices, self.drive_stop_event.name, events,
+                                                    YARD_LIBRARY, self.yard_game_version), "drive")
         self.update(assist="standby")
+        self._yard_library()   # now the autopilot: its yard library, exported when missing
+
+    def _yard_library(self):
+        """The yard mode's library (C8) of the game's exe version: said when it is there; else exported in the
+        background (map_lane_provider --export-yard-library, about 3 minutes, yards.log) while the autopilot
+        and the yard switch are on. drive_speed looks for it every 10 s (the newest folder with a warning when
+        the game's is missing; never refused)."""
+        if (engage_of(self.assist_choices) != "autopilot" or not self.assist_choices.get("yard_auto", True) or not self.yard_export_args
+                or not self.job):
+            return
+        version = self.yard_game_version
+        if yard_library_ready(YARD_LIBRARY, version):
+            self.log(f"야드: 게임 {version}의 야드 목록을 씁니다({YARD_LIBRARY / version}).")
+            return
+        if self.yard_export and self.yard_export.poll() is None:
+            return
+        what = f"게임 {version}의 야드 목록이 없어" if version else "게임 버전을 읽지 못해"
+        self.log(f"야드: {what} 지도 provider로 만듭니다(약 3분, yards.log). 끝나면 주행 노드가 읽습니다.")
+        try:
+            YARD_LIBRARY.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self.log(f"야드: 야드 목록 폴더를 만들지 못했습니다: {error}")
+            return
+        dotnet, provider, game = self.yard_export_args
+        self.yard_export = self.spawn(yard_export_command(dotnet, provider, game, YARD_LIBRARY), "yards")
 
     def _drive_armed(self):
         """Whether the relay's last fresh report shows drive_speed's axes armed (unknown: armed)."""
@@ -753,25 +847,30 @@ class Controller:
             self.planner_stop_event.close()
         self.planner = self.planner_stop_event = None
 
-    def _apply_assist_choices(self, stops, overtake_auto, policy="off", junction_paths=False):
+    def _apply_assist_choices(self, stops, overtake_auto, policy="off", junction_paths=False, yard_auto=None):
         """The assistance switches: remembered for the next launcher run, and while the assistance
         runs, the planner alone restarts with them (drive_speed, the provider and the relay go on).
         A planner started with the stops off cancels a stop the previous one left in drive_speed.
         drive_speed's part of the stop switch (the speed limit preview and the junction speed cap) is
         set on the running node when that switch changed; the wide junction turns switch is drive_speed's
-        alone: set on it, the planner left running when only that one changed."""
+        alone: set on it, the planner left running when only that one changed. The yard switch (yard_auto; None:
+        unchanged) is drive_speed's yard parameter, set the same way; turned on, the library is exported when
+        it is missing."""
         before = self.assist_choices
+        yard_auto = before.get("yard_auto", True) if yard_auto is None else bool(yard_auto)
         stops_changed = bool(stops) != bool(before.get("stops"))
         paths_changed = bool(junction_paths) != bool(before.get("junction_paths"))
+        yard_changed = yard_auto != bool(before.get("yard_auto", True))
         planner_changed = (stops_changed or bool(overtake_auto) != bool(before.get("overtake_auto"))
                            or (policy if policy in POLICY_NAMES else "off") != before.get("policy", "off"))
         self.assist_choices = {**before, "stops": bool(stops), "overtake_auto": bool(overtake_auto),
-                               "policy": policy if policy in POLICY_NAMES else "off", "junction_paths": bool(junction_paths)}
+                               "policy": policy if policy in POLICY_NAMES else "off", "junction_paths": bool(junction_paths),
+                               "yard_auto": yard_auto}
         error = save_assist_choices(self.assist_choices)
         what = describe_assist_choices(self.assist_choices)
         if self.planner_path and self.job:  # the assistance was started (also when the planner exited since)
             line = f"판단: {what}."
-            if planner_changed or not paths_changed:
+            if planner_changed or not (paths_changed or yard_changed):
                 self._stop_planner()
                 self._spawn_planner()
                 line += " 판단 노드를 다시 시작했습니다."
@@ -786,8 +885,13 @@ class Controller:
                 if paths_changed:
                     self._want_parameter("/ets2_drive_speed", "junction_paths", bool(junction_paths))
                     line += f" 주행 노드에 {JUNCTION_PATHS_NAME} {'켜기' if junction_paths else '끄기'}를 보냈습니다."
-            elif paths_changed:
+                if yard_changed:
+                    self._want_parameter("/ets2_drive_speed", "yard", yard_auto)
+                    line += f" 주행 노드에 {YARD_AUTO_NAME} {'켜기' if yard_auto else '끄기'}를 보냈습니다."
+            elif paths_changed or yard_changed:
                 line += " 주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다."
+            if yard_changed and yard_auto:
+                self._yard_library()
         else:
             line = f"판단: {what}. 주행 보조가 켜질 때 적용합니다."
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
@@ -906,7 +1010,8 @@ class Controller:
                 self.layout = None
             if self.job:
                 self.job.close()  # Foxglove, provider and anything left in the job end here.
-            for process in (self.relay, self.foxglove, self.follow, self.sensor_change, self.hud, self.planner, self.occupancy, self.map_files):
+            for process in (self.relay, self.foxglove, self.follow, self.sensor_change, self.hud, self.planner, self.occupancy, self.map_files,
+                            self.yard_export):
                 if process:
                     try:
                         process.wait(timeout=3)
@@ -919,7 +1024,7 @@ class Controller:
             self.planner_stop_event = self.planner_path = None
             self.drive_restart = False
             self.relay = self.foxglove = self.follow = self.sensor_change = self.job = self.relay_stop = self.hud = self.planner = self.occupancy = None
-            self.map_files = None
+            self.map_files = self.yard_export = self.yard_export_args = None
             self.param_wanted, self.param_pids = {}, {}  # their processes ended with the job
         for reader in self.readers:
             reader.join(timeout=2)  # The last lines of each child reach its log file.
@@ -947,7 +1052,7 @@ class Controller:
                 continue
             process = {"relay": self.relay, "foxglove": self.foxglove, "follow": self.follow,
                        "drive": self.drive, "param": self.sensor_change, "hud": self.hud, "planner": self.planner, "occupancy": self.occupancy,
-                       "map": self.map_files}.get(source)
+                       "map": self.map_files, "yards": self.yard_export}.get(source)
             if not process or process.pid != pid:
                 continue
             if line is None:
@@ -988,6 +1093,11 @@ class Controller:
         if self.follow and self.follow.poll() is not None:
             self.log(f"follow: 지도 provider 종료 (code={self.follow.returncode}), LCC 차로가 더 늘지 않습니다. follow.log를 확인해 주세요.")
             self.follow = None
+        if self.yard_export and self.yard_export.poll() is not None:
+            code = self.yard_export.returncode
+            self.log("야드: 야드 목록을 만들었습니다. 주행 노드가 10초 안에 읽습니다(drive.log의 Yard library 줄)." if code == 0 else
+                     f"야드: 야드 목록 만들기 실패 (code={code}). yards.log를 확인해 주세요. 야드 자동은 목록이 생길 때까지 쉽니다.")
+            self.yard_export = None
         if self.drive and self.drive.poll() is not None:
             code = self.drive.returncode
             self.log(f"drive: 주행 보조 대기 종료 (code={code}). 다시 쓰려면 중지 후 시작해 주세요.")
@@ -1071,7 +1181,7 @@ class Controller:
                         self.update(sensors=dict(self.sensors))
                     elif action == "assist_choices":
                         self._apply_assist_choices(values.get("stops", False), values.get("overtake_auto", False),
-                                                   values.get("policy", "off"), values.get("junction_paths", False))
+                                                   values.get("policy", "off"), values.get("junction_paths", False), values.get("yard_auto"))
                     elif action == "drive_choices":
                         self._apply_drive_choices(values.get("engage"), values.get("offset_unit"), values.get("offset_value"))
                     elif action in ("record_start", "record_stop"):
@@ -1258,12 +1368,13 @@ def show_window(controller):
     stops, overtake = tk.BooleanVar(value=choices["stops"]), tk.BooleanVar(value=choices["overtake_auto"])
     policy = tk.StringVar(value=choices.get("policy", "off"))
     junction_paths = tk.BooleanVar(value=choices.get("junction_paths", False))
+    yard_auto = tk.BooleanVar(value=choices.get("yard_auto", True))
     key("판단")
     choice_frame = ttk.Frame(frame)
     choice_frame.grid(row=row, column=1, sticky="w")
     def choices_changed():
         controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get(), policy=policy.get(),
-                           junction_paths=junction_paths.get())
+                           junction_paths=junction_paths.get(), yard_auto=yard_auto.get())
     choice_checks = [ttk.Checkbutton(choice_frame, text=text, variable=variable, command=choices_changed)
                      for text, variable in ((STOPS_NAME, stops), ("추월·복귀 자동", overtake))]
     for check in choice_checks:
@@ -1274,6 +1385,12 @@ def show_window(controller):
     paths_check = ttk.Checkbutton(frame, text=JUNCTION_PATHS_NAME, variable=junction_paths, command=choices_changed)
     paths_check.grid(row=row, column=1, sticky="w")
     choice_checks.append(paths_check)
+    row += 1
+    # The yard mode (drive_speed's yard, S43; the autopilot only, so disabled in cruise mode as the offset): on
+    # unless chosen off; a change sets it on the running drive_speed only. What it does is said in the log
+    # (drive: Yard ... lines).
+    yard_check = ttk.Checkbutton(frame, text=YARD_AUTO_NAME, variable=yard_auto, command=choices_changed)
+    yard_check.grid(row=row, column=1, sticky="w")
     row += 1
     # The learned policy (docs/38): off, record only (shadow: recorded and compared with the tree),
     # apply to lane changes (command: its lane changes instead of overtaking and keep right).
@@ -1397,6 +1514,7 @@ def show_window(controller):
             put(button, state="disabled" if closing or phase == "stopping" else "normal")
         offset_on = not closing and phase != "stopping" and mode == "autopilot"
         put(offset_spin, state="normal" if offset_on else "disabled")
+        put(yard_check, state="normal" if offset_on else "disabled")
         for button in unit_buttons:
             put(button, state="normal" if offset_on else "disabled")
         put(offset_note, text="" if mode == "autopilot" else "자율주행에서만 씀")

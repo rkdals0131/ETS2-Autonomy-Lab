@@ -24,8 +24,8 @@ DRIVE_DEFAULTS = {"engage": "autopilot", "offset_unit": "percent", "offset_value
 
 
 def full(**switches):
-    """A whole choices dict: the switches given, the rest their defaults."""
-    return {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, **DRIVE_DEFAULTS, **switches}
+    """A whole choices dict: the switches given, the rest their defaults (the yard mode on, S43)."""
+    return {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "yard_auto": True, **DRIVE_DEFAULTS, **switches}
 
 
 class PlannerCommandTest(unittest.TestCase):
@@ -226,6 +226,7 @@ def controller(spawned, drive=None, running=True):
     c.drive_stop_event = type("Event", (), {"name": "D", "close": lambda self: None, "set": lambda self: None})()
     c.drive_restart, c.last_route = False, 0.0
     c.param_wanted, c.param_pids = {}, {}
+    c.yard_export, c.yard_game_version, c.yard_export_args = None, "", None
     def spawn(command, source, extra_flags=0):
         spawned.append((command, source))
         return FakeProcess()
@@ -564,6 +565,60 @@ class SensorSetTest(unittest.TestCase):
         c.last_relay, c.relay_reported_at = 1000.0, None
         c._apply_sensors(1000.5)
         self.assertEqual(spawned, [])
+
+
+# drive_speed's yard mode (S43): the switch (on by default, remembered), its parameters on drive_speed's command line
+# in autopilot mode, the game's exe version, the library export, the switch set on the running node.
+class YardModeTest(unittest.TestCase):
+    def test_command_line_and_library(self):
+        base = launcher.drive_speed_command("lane.json", {}, "D", "disengage.jsonl")
+        with_yard = launcher.drive_speed_command("lane.json", {}, "D", "disengage.jsonl", Path("yards"), "1.62.3.3")
+        self.assertEqual(with_yard, base + ["-p", "yard:=true", "-p", "yard_library:=yards", "-p", "yard_game_version:=1.62.3.3"])
+        off = launcher.drive_speed_command("lane.json", {"yard_auto": False}, "D", "disengage.jsonl", Path("yards"))
+        self.assertEqual(off[len(base):], ["-p", "yard:=false", "-p", "yard_library:=yards"])   # the version unknown: none
+        cruise = launcher.drive_speed_command("lane.json", {"engage": "cruise"}, "D", "disengage.jsonl", Path("yards"), "1.62.3.3")
+        self.assertFalse(any(part.startswith("yard") for part in cruise))
+        self.assertEqual(launcher.YARD_LIBRARY, ROOT / "bridge" / "recordings" / "yards")
+        self.assertEqual(launcher.yard_export_command("dotnet.exe", "p.dll", "G", "R"), ["dotnet.exe", "p.dll", "--game", "G", "--export-yard-library", "R"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertFalse(launcher.yard_library_ready(root, "1.62.3.3"))
+            (root / "1.62.3.3").mkdir()
+            self.assertFalse(launcher.yard_library_ready(root, "1.62.3.3"))
+            (root / "1.62.3.3" / "index.json").write_text("{}", encoding="utf-8")
+            self.assertTrue(launcher.yard_library_ready(root, "1.62.3.3"))
+            self.assertFalse(launcher.yard_library_ready(root, ""))
+            self.assertEqual(launcher.game_file_version(root), "")   # no exe there
+        # The log's phrase only when the switch is off.
+        self.assertNotIn(launcher.YARD_AUTO_NAME, launcher.describe_assist_choices({}))
+        self.assertIn(launcher.YARD_AUTO_NAME, launcher.describe_assist_choices({"yard_auto": False}))
+
+    def test_remembered(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "launcher.local.json"
+            self.assertTrue(launcher.load_assist_choices(path)["yard_auto"])
+            launcher.save_assist_choices(full(yard_auto=False), path)
+            self.assertFalse(launcher.load_assist_choices(path)["yard_auto"])
+            path.write_text('{"yard_auto": "no"}', encoding="utf-8")
+            self.assertTrue(launcher.load_assist_choices(path)["yard_auto"])
+
+    def test_the_switch_while_running_sets_drive_speed_only(self):
+        spawned = []
+        c = controller(spawned, drive=FakeProcess())
+        c.assist_choices = full()
+        with tempfile.TemporaryDirectory() as directory:
+            saved = launcher.CHOICES
+            launcher.CHOICES = Path(directory) / "launcher.local.json"
+            try:
+                c._apply_assist_choices(False, False, "off", False, False)
+                self.assertFalse(launcher.load_assist_choices()["yard_auto"])
+                finish_parameter_sets(c, ["Set parameter successful"])
+                c._apply_assist_choices(False, False, "off", False, None)   # unchanged
+                self.assertFalse(launcher.load_assist_choices()["yard_auto"])
+            finally:
+                launcher.CHOICES = saved
+        self.assertEqual(spawned[0], (launcher.drive_speed_parameter_command("yard", False), "param"))
+        self.assertEqual(len([1 for _, source in spawned if source == "param"]), 1)
 
 
 if __name__ == "__main__":

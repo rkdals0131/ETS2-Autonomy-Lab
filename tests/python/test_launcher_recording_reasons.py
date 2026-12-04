@@ -41,7 +41,10 @@ class RecordedReasonsTest(unittest.TestCase):
                   "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop",
                   "/ets2/planning/policy", "/ets2/planning/activate", "/ets2/ground_truth/trailer/pose", "/ets2/game/events"}
         self.assertLessEqual(before, set(bag_recording.STATE_TOPICS))
-        self.assertEqual(len(bag_recording.STATE_TOPICS), len(before) + 7 + len(bag_recording.RELAY_EXTRA_TOPICS))
+        added = {"/ets2/drive/debug", "/ets2/planning/debug", "/ets2/map/lane_file/main", "/ets2/map/lane_file/left",
+                 "/ets2/map/lane_file/right", "/ets2/map/route", "/ets2/map/scene", "/ets2/planning/yard_path", "/ets2/planning/yard_status"}
+        self.assertLessEqual(added, set(bag_recording.STATE_TOPICS))
+        self.assertEqual(set(bag_recording.STATE_TOPICS), before | added | set(bag_recording.RELAY_EXTRA_TOPICS))
 
 
 if __name__ == "__main__":
