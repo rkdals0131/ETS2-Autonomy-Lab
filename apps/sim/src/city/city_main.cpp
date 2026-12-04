@@ -8,7 +8,7 @@
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
 //            [--lateral drive|snap (S36: drive_speed's lateral chain on the measured plant, the default; snap: the drive
 //             axle on the lane as before)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
-//            [--lane-departure-s 1] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
+//            [--lane-departure-s 1] [--max-standing-s 0 (S42: > 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
@@ -78,6 +78,7 @@ int main(int argc,char** argv) {
         cfg.planner_debug=opt.count("--planner-debug")>0;cfg.complete_prefabs=opt.count("--complete-prefabs")>0;
         cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.overtake_policy=get("--overtake","confirm");
         cfg.lane_departure_s=std::stod(get("--lane-departure-s","1"));
+        cfg.max_standing_s=std::stod(get("--max-standing-s","0"));
         cfg.sample_every_s=std::stod(get("--sample-every","0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
         cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));cfg.sample_past_s=std::stod(get("--past-s","1"));
         if(!(cfg.sample_every_s>0) || !(cfg.sample_step_s>0) || !(cfg.sample_future_s>0) || !(cfg.sample_past_step_s>0) || !(cfg.sample_past_s>=0))

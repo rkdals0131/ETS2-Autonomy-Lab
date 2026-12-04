@@ -10,10 +10,12 @@
 pixi run cmake -S apps/sim -B apps/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 pixi run cmake --build apps/sim/build
 pixi run ctest --test-dir apps/sim/build --output-on-failure      # C++ 시험 17개 + Python 시험
+$env:ETS2_SLOW_TESTS = '1'; pixi run ctest --test-dir apps/sim/build -R "BaselineTenMinutes|PythonWrapper"   # 느린 시험의 원래 길이
 pixi run apps/sim/build/sim_baseline.exe --seeds 1,2,3            # 행동 트리 기준선과 속도
 pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # 두 번째 기준선
 ```
 
+- 환경 변수 `ETS2_SLOW_TESTS`(S42, 2026-12-04): 기본 실행에서 느린 시험 둘을 줄입니다. `BaselineTenMinutes`(10분 시뮬레이션 3번, 약 1분)는 `ETS2_SLOW_TESTS=1`일 때만 돌고 아니면 건너뜀으로 나옵니다(종료 코드 77, ctest `SKIP_RETURN_CODE`). `PythonWrapper`는 기본으로 ctypes 연결 확인에 필요한 만큼만 돕니다(무작위 결정 50번, 10초 에피소드, 몇 초). `ETS2_SLOW_TESTS=1`이면 원래 길이(결정 1,000번, 60초 에피소드, 약 40초)입니다.
 - `sim_baseline.exe` 옵션: `--scenario <id>`, `--minutes <분>`, `--policy bt|idm_mobil|keep|random`, `--tree <behavior.xml>`.
 - 학습 파이프라인(병렬 환경, 모방, PPO, 평가, ONNX)은 [apps/learn](../learn/README.md)에 있습니다.
 - Python 래퍼는 `apps/sim/python/ets2sim.py`입니다. pixi의 Python과 `py -3` 모두에서 됩니다(numpy 필요). DLL이 쓰는 BehaviorTree.CPP는 `.pixi/envs/default/Library/bin`에서 찾습니다.
@@ -195,7 +197,7 @@ provider는 `apps/replay/out/provider`의 빌드(main)를 `apps/sim/out/provider
 # 빌드와 시험(자기 빌드 폴더)
 pixi run cmake -S apps/sim -B apps/sim/build-s36 -G Ninja -DCMAKE_BUILD_TYPE=Release
 pixi run cmake --build apps/sim/build-s36 -j 2
-pixi run ctest --test-dir apps/sim/build-s36          # 기존 18개 + City 16개
+pixi run ctest --test-dir apps/sim/build-s36          # 기존 18개 + City 16개 (S42부터 + StripTools; BaselineTenMinutes는 ETS2_SLOW_TESTS=1일 때만)
 
 # 지도 구역 하나: C1 그래프(약 10 s)와 그 교차로 prefab 덤프(약 2분, 한 번만)
 $G = 'D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2'
@@ -227,6 +229,8 @@ apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-c
 | `--junction-paths` | 꺼짐 | `drive_speed`의 크게 돌기(`junction_paths`, 런처의 시험 스위치). 켜면 provider가 장면 파일(반경 180 m)도 씀 |
 | `--overtake` | `confirm` | planner의 `overtake_policy`. `auto`면 추월과 오른쪽 차로 복귀를 실행함(`drive`만) |
 | `--lane-departure-s` | 1 | 움직이는데 LCC가 이만큼 조향하지 않으면 끝냄(`lane_departure`) |
+| `--route` | — | provider follow에 넘기는 경로 파일(`--route`). walker가 경로 위 prefab에서 경로의 출구를 고르고, 지금 차로로 그 출구에 못 가면 `route_lane_mismatch`를 내서 planner가 차선을 바꿈(아래 "경로 띠와 병렬 배치") |
+| `--max-standing-s` | 0 | 0보다 크면 이만큼 서 있으면 끝냄(`standing`, S42). 교차로 안에서 막힌 AI 줄 뒤에서 서 있는 표본이 배치를 채우지 않게 함 |
 | `--sample-every`, `--future-step`, `--future-s`, `--past-step`, `--past-s` | 0.5, 0.1, 8, 0.5, 1 s | 표본 간격, 앞 궤적 간격과 길이, 물체 과거 간격과 길이(C7 v2) |
 | `--map-name`, `--commit` | 그래프 파일 이름, `git rev-parse HEAD` | `samples.meta.json`의 `map`, `commit` |
 
@@ -234,7 +238,7 @@ apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-c
 
 | 파일 | 내용 |
 |---|---|
-| `metrics.json` | 끝난 이유(`arrived`, `collision`, `passed_destination`, `left_strip`, `stuck`: 운전자 누름 5번에도 출발하지 못함, `lane_end`, `lane_departure`: 움직이는데 LCC가 1 s 넘게 조향하지 않음, `timeout`), 걸린 시간, 진행 거리, 평균·최고 속도, 충돌, 적색 통과(앞범퍼가 적색 신호의 정지선을 넘음), 정지 목록(시각, 위치, 길이, 이유: 신호·교차로 양보·정지 표지판·목적지·차단기·앞차·차로 끝), ACC 비상 제동 진입, 운전자 누름(`driver_taps`), `drive_speed`가 스스로 준 재출발 입력(`stack_resumes`, `acc_leads.hpp`의 `HoldRelease`), 막혔을 출발(`launch_blocks`), AI 수·강제 진입·AI끼리 겹침, 단계별 비용(`lateral`, 그 가운데 `lcc_mpc`, `junction_turns`), 실시간 대비 속도, 횡방향 지표(`lateral`: 아래 "횡방향 사슬과 표본 v2"), 쓴 표본 수 |
+| `metrics.json` | 끝난 이유(`arrived`, `collision`, `passed_destination`, `left_strip`, `stuck`: 운전자 누름 5번에도 출발하지 못함, `lane_end`, `lane_departure`: 움직이는데 LCC가 1 s 넘게 조향하지 않음, `standing`: `--max-standing-s`보다 오래 서 있음, `timeout`), 걸린 시간, 진행 거리, 평균·최고 속도, 충돌, 적색 통과(앞범퍼가 적색 신호의 정지선을 넘음), 정지 목록(시각, 위치, 길이, 이유: 신호·교차로 양보·정지 표지판·목적지·차단기·앞차·차로 끝), ACC 비상 제동 진입, 운전자 누름(`driver_taps`), `drive_speed`가 스스로 준 재출발 입력(`stack_resumes`, `acc_leads.hpp`의 `HoldRelease`), 막혔을 출발(`launch_blocks`), AI 수·강제 진입·AI끼리 겹침, 단계별 비용(`lateral`, 그 가운데 `lcc_mpc`, `junction_turns`), 실시간 대비 속도, 횡방향 지표(`lateral`: 아래 "횡방향 사슬과 표본 v2"), 쓴 표본 수 |
 | `episode.jsonl` | 0.2 s마다 자차(위치, 방향, 속도, 가속도, 연결각), planner 정지(이유, 거리), 깜빡이 레버, `lat`(`drive`: 적용 조향, 쓰는 차로에서의 횡 위치, 그 자리의 합류 경로 횡 위치, LCC 상태 0 꺼짐·1 조향·3 찾는 중, 차로 파일 0 따르는 파일·−1/1 옆, 진행 중 차선 변경, LCC MPC 상태), ACC 앞차와 모드, AI 상자(차로, 대기 이유), 신호 상태 |
 | `decisions.jsonl` | planner 판단 문구가 바뀔 때, 정지가 끝날 때, 적색 통과, `drive_speed`의 재출발 입력(`acc resume`, 이유), 운전자 누름(`driver tap`), LCC 상태 바뀜(`lcc`), 차선 변경(`lane change waits`·`start`·`done`·`interrupted`, 요청 철회), 크게 돌기 기록(`junction turn`), 차로 이탈(`lane departure`) |
 | `samples.jsonl` | 학습 표본, 계약 C7 v2([docs/42](../../docs/42_trajectory_yard_sample_contracts.md)): 0.5 s마다 자차 좌표계(구동축 원점, x 앞, y 왼쪽)의 장면(아래 "횡방향 사슬과 표본 v2")과 자차가 실제로 달린 앞 8초 궤적(0.1 s마다 x, y, 방향, 속도, 연결각) |
@@ -366,6 +370,114 @@ planner의 교차로 양보가 AI의 앞길(`TrafficState` 0.8.0의 `path_*`·`s
 - 칸을 가장 이르게 빼는 이 시뮬레이터에서는, 지나가는 차가 칸 구간 안에서 "나간다"로 잘못 판정됩니다(`rbd` 섀도 debug 기록). 그런 차는 모두 앞범퍼가 구역 시작에서 4.2 m 안이었고, 예외 범위(r/2 + 3 m, 반경 8.2 m에서 7.1 m)가 남겼습니다.
 - **유지 규칙**(`junction_yield.hpp` 머리말): 처음 배치(`out/p117f`, 유지 규칙 없음)의 `cdh` 시드 8에서는 "나간다"던 차의 판정이 prefab 입구에서 "모른다"로 바뀌었습니다(그 부분에 남은 칸이 없음). 이미 가던 트럭이 정지선 8.7 m 앞에서 양보해 2.1 m/s²로 섰습니다(ACC 비상 진입 1). 유지 규칙을 넣은 뒤(`out/p117h`) 그 시드에서는 늦은 양보와 비상 진입이 없습니다.
 
+## 경로 띠와 병렬 배치 (S42, 2026-12-04)
+
+S36의 v2 시험 배치(6,285줄)는 차선 변경 중인 줄이 0.3%뿐이었습니다. 띠의 차로 파일을 `--route` 없이 만들어 경로 차선 변경 event(`route_lane_mismatch`)가 없었고, 추월은 `--overtake auto` 한 에피소드(17줄)에서만 나왔기 때문입니다. 그래서 띠마다 경로 파일을 붙이고, 띠·시드·옵션 목록을 둘씩 낮은 우선순위로 돌리는 실행기를 더했습니다.
+
+### 띠 만들기 (`python/city_strips.py`)
+
+```powershell
+# 경로 파일(게임 GPS 경로, SD 경로)에서 띠 하나: 자르기, C1 그래프, 덤프, 차로별 출발, 회전 이탈 경로
+py -3 apps/sim/python/city_strips.py make --route apps/replay/out/routes/drive4-rev3.route.json --from-item 0 --to-item 42 --name s42-drive4-road1 --maps apps/sim/out/maps-s42 --sdmap-cache apps/sim/out/maps-s42/sdmap-cache.bin
+# 경로 없이 만든 띠(apps/sim/out/maps)에 C1과 덤프로 경로 파일과 회전 이탈 경로를 만듦
+py -3 apps/sim/python/city_strips.py c1route --graph apps/sim/out/maps/de-city-2500.json --junctions apps/sim/out/maps/de-city-2500.junctions.json --signals apps/sim/out/maps/drive1.signals.json --name s42-de-city-2500 --maps apps/sim/out/maps-s42
+py -3 apps/sim/python/city_strips.py info --strip apps/sim/out/maps-s42/s42-de-city-2500.strip.json
+```
+
+- **`make`**: 경로 파일의 item `[from, to)`를 잘라(`gap` item에서 멈춤, 선은 s로 자르고 `start`·`goal`을 새로 둠) provider의 `--export-lane-graph --from <경로 시작> --route <자른 경로>`로 C1 그래프를 만듭니다. 게임 GPS 경로가 트럭이 갈 수 없는 곡선을 쓰면 export가 "prefab X: no curves from node"로 실패하므로, 그 prefab 앞에서 다시 자르고 다시 만듭니다(drive5 item 26, drive4 rev3 item 155). 그다음 그래프의 교차로 item을 덤프하고(`<n>.junctions.json`), 첫 도로의 같은 방향 차로마다 10 m 들어간 출발 자세(`lane_starts`, rank 0 = 가장 왼쪽)를 적습니다.
+- **`c1route`**: 경로 없이 만든 띠의 경로 파일을 C1에서 만듭니다. `route_item` 차로를 첫 도로에서 거리 순으로 따라가 prefab마다 들어오는 node(그 prefab 밖에서 오는 곡선의 시작 node)와 나가는 node를 덤프의 `input_curves`·`output_curves`로 찾습니다. prefab item만 있고 `goal`과 선은 없습니다(provider의 walker는 prefab의 uid와 들어오고 나가는 node만 읽음).
+- **회전 이탈 경로**(`<n>-t<k>n<j>.route.json`, 두 명령 모두): 경로의 k번째 prefab에서 경로가 아닌 차로로 나가는 곡선이 있고 그 너머 가지가 120 m 넘으면(`player_blocked` 아님), 경로를 그 prefab까지 자르고 나가는 node를 그 가지의 node j로 바꿉니다. `goal`이 없으므로 `sim_city --no-goal`로 돌립니다. 여러 차로 도로에서는 walker가 "지금 차로로는 이 출구에 못 감"(`route_lane_mismatch`)을 내고 planner가 경로 차선 변경을 합니다. 가지 방향이 30°보다 크게 돌면 `left`/`right`, 아니면 `straight`(고속도로 출구 등)입니다.
+- 결과 `<n>.strip.json`: 원 경로와 자른 범위, 그래프·덤프·경로 파일, 출발 자세, 그래프 요약(차로 길이, 여러 차로 도로 길이, 최대 차로 수, 경로 밖 같은 방향 차로, 신호, 교차로 수), 회전 이탈 경로 목록.
+
+이번에 만든 띠(`apps/sim/out/maps-s42`, 81 MB, provider의 SD 캐시 74 MB 포함). 게임 경로는 읽기만 했습니다.
+
+| 띠 | 경로 출처 | 경로 길이 | 여러 차로 도로 | 최대 차로 | 출발 차로 | 회전 이탈 |
+|---|---|---|---|---|---|---|
+| `s42-de-city-2500` | C1(`apps/sim/out/maps`, 신호 drive1) | 2,557 m | 2,178 m | 2 | 2 | 10 |
+| `s42-de-start` | C1(신호 drive1) | 871 m | 0 | 1 | 1 | 2 |
+| `s42-drive4-rb` | C1 | 2,100 m | 0 | 1 | 1 | 5 |
+| `s42-drive2-exit` | `apps/replay/out/routes/drive2-rev1-reconstructed` item 0–46(47번이 페리 `gap`) | 3,957 m | 807 m | 3 | 3 | 5 |
+| `s42-drive3-city` | `bridge/recordings/logs/20261201-110751/follow-lane.route.json`(rev 17) item 2–43 | 1,214 m | 0 | 1 | 1 | 8 |
+| `s42-drive4-town` | `drive4-rev1` item 1–29 | 1,533 m | 178 m | 2 | 1 | 5 |
+| `s42-drive4-road1`, `road2`, `road3` | `drive4-rev3` item 0–41, 42–101, 102–154(159–161은 18.5 km 페리 `gap`) | 2,982, 3,049, 2,739 m | 236, 0, 0 m | 2, 1, 1 | 1 | 5, 3, 5 |
+| `s42-drive5-city` | `drive5-rev1` item 0–25 | 2,011 m | 0 | 1 | 1 | 4 |
+| `s42-sd-dijon` | `research/junction_turn/lanes/tmp/city_dijon.route.json`(SD 경로) item 270–306 | 3,023 m | 1,905 m | 2 | 2 | 5 |
+| `s42-sd-koln` | `city_koln.route.json` item 380–426(고속도로) | 3,019 m | 2,166 m | 4 | 3 | 5 |
+
+- 사용자 주행의 경로 파일은 대부분 한 차로 길입니다(drive3, drive5, drive4의 시골길). 경로 차선 변경은 drive2의 고속도로 출구, de-city의 회전 이탈, SD 경로의 dijon·koln에서 나옵니다. `gt-path`의 `follow-lane.route.json`은 "no route"(rev 2)이고, 그 rev 1은 drive5-rev1과 같습니다.
+
+### 배치 (`python/city_batch.py`)
+
+```powershell
+py -3 apps/sim/python/city_batch.py plan --maps apps/sim/out/maps-s42 --seeds 1-4 --auto-share 0.5 --seconds 600 --extra "s42-sd-koln=--set-speed 90 --ai-speed 70 --max-standing-s 120" ... --out apps/sim/out/batch-s42/plan.json
+py -3 apps/sim/python/city_batch.py run --plan apps/sim/out/batch-s42/plan.json --out apps/sim/out/batch-s42 --jobs 2 --minutes 75 --gzip-episode
+py -3 apps/sim/python/city_batch.py summary --out apps/sim/out/batch-s42 --plan apps/sim/out/batch-s42/plan.json
+```
+
+- **plan**: 띠마다 (자기 경로 + 회전 이탈 경로) × 출발 차로 × 시드. 여러 차로 띠에서는 `--auto-share`만큼 `--overtake auto`(1이면 같은 실행을 `confirm`과 `auto`로 한 번씩, 아니면 시드로 뽑음). `--extra "<띠>=<sim_city 옵션>"`은 띠별 옵션, `--skip`은 뺄 회전 이탈 경로, `--traffic-per-route`는 경로마다 다른 교통(시드 1000 × 시드 + 경로 번호). 표본의 지도 이름은 띠 이름이므로 traj의 나눔은 (띠, 시드)를 한쪽에 둡니다. 이름은 `<띠>-<own|tKnJ>-l<출발 차로>-<confirm|auto>-s<시드>`이고 순서는 시드 먼저입니다(`--minutes`로 끊어도 모든 띠가 들어감).
+- **run**: `--jobs`개(기본 2)를 낮은 우선순위(`BELOW_NORMAL_PRIORITY_CLASS`, provider 자식도 물려받음)로 돌립니다. `<out>/<이름>/metrics.json`이 있으면 끝난 것이고, 다시 돌리면 건너뜁니다. 끝나지 않은 폴더는 지우고 처음부터 돌립니다. `--minutes` 뒤에는 새 실행을 시작하지 않습니다. `--gzip-episode`는 끝난 실행의 `episode.jsonl`을 gzip합니다(`city_render.py`의 입력, 약 5 KB/표본).
+- **summary**: 실행마다, 그리고 묶음(전체, 추월 방식, 경로 종류, 띠/종류/추월)마다 끝 이유, 시뮬레이션 시간, 벽시계, 실시간 대비, 표본 수, 차선 변경 줄(`ego.lane_change.state`가 none이 아닌 줄)과 그 이유(판단 문구 "lane change left (route): ..."의 괄호; "other"는 planner가 이미 "keep lane"인데 `drive_speed`가 아직 옮기는 줄)를 `summary.json`·`summary.md`에 씁니다.
+
+### `sim_city`에서 고친 것
+
+- **경로가 차선 변경을 요구하는 띠의 목적지 선**: 목적지 선(planner의 경로 끝)을 `route_item` 차로의 `next`로 잇다가 이어지는 차로가 없으면 멈췄습니다. 경로가 옆 차로로 옮겨 가야 하는 곳(drive2의 고속도로 출구)에서 목적지가 879 m에 생겨 거기서 "도착"했습니다. 이제 같은 도로의 옆 차로(왼쪽 먼저, 6개까지) 가운데 이어지는 것으로 바꿔 잇습니다.
+- **`--max-standing-s`**(기본 0, 꺼짐): 이만큼 서 있으면 `standing`으로 끝냅니다. drive2 시험에서 자차가 교차로 안에 막힌 AI 줄(AI 94) 뒤에서 627.7 s 서 있다 시간 끝이 됐습니다. 배치는 120 s를 줍니다.
+- **띠 출구를 지난 자차를 AI가 계속 봄**(시험 배치 뒤): 자차 앞범퍼가 띠의 출구 차로(`next` 없음) 끝을 지나면 자차의 C1 차로가 없어져 AI에게서 사라졌습니다. 회전 이탈 가지가 띠 끝 바로 너머에서 끝나는 길(provider 차로 끝 `road_end`)이면 자차가 차로 끝에 서는데, 그 뒤에 섰던 AI가 다시 출발해 트레일러를 받았습니다(drive3 t18n3: 앞범퍼가 출구 차로 `r:40c8c8046b0f209d:b:0` 끝(118.06 m) 4.8 m 너머, AI 68이 20 m 뒤에 섰다가 다시 가속). 이제 앞범퍼가 그 끝에서 30 m 안이면 AI에게는 자차가 그 차로 끝에 있습니다. `left_strip`은 그대로 셉니다. 시험 배치의 충돌 31개를 고친 빌드로 다시 돌리니(`apps/sim/out/batch-s42-fix`) 10개가 충돌 없이 끝났습니다(`lane_end` 9, `left_strip` 1).
+
+### 시험 배치 결과 (2026-12-04, `apps/sim/out/batch-s42`)
+
+12개 띠, 시드 1–4, 여러 차로 띠의 `--auto-share 0.5`(시드로 뽑음), `--seconds 600`, 시골길·고속도로 띠는 `--set-speed 90`(drive4·koln은 `--ai-speed 70`), 모든 띠 `--max-standing-s 120`. 계획 400개 가운데 75.1분 동안 212개를 돌렸습니다(시드 1·2 전부, 시드 3의 12개). 다른 작업이 CPU를 함께 쓰는 동안 둘씩, 낮은 우선순위였습니다.
+
+| 묶음 | 실행 | 끝 | 표본 | 차선 변경 줄 | 이유 |
+|---|---|---|---|---|---|
+| 전체 | 212 | 도착 21, 띠 벗어남 126, 차로 끝 22, 충돌 31, 서 있음 12 | 74,555 | 2,338 (3.14%) | 경로 1,201, 추월 593, 오른쪽 복귀 336, 기타 208 |
+| 추월 `confirm` | 140 | | 51,880 | 510 (0.98%) | 경로 470, 기타 40 |
+| 추월 `auto` | 72 | | 22,675 | 1,828 (8.06%) | 경로 731, 추월 593, 오른쪽 복귀 336, 기타 168 |
+| 여러 차로 띠, `confirm` | 69 | | 30,735 | 510 (1.66%) | 자기 경로 3.36%, 회전 이탈 1.17% |
+| 여러 차로 띠, `auto` | 72 | | 22,675 | 1,828 (8.06%) | 자기 경로 6.92%, 회전 이탈 8.40% |
+| 한 차로 띠 | 71 | | 21,145 | 0 | |
+| 자기 경로 / 회전 이탈 | 40 / 172 | | 16,724 / 57,831 | 3.51% / 3.03% | |
+
+| 띠 | 실행 | 끝 | 실시간 대비 | 표본 | 차선 변경 줄 | 이유 |
+|---|---|---|---|---|---|---|
+| de-city-2500 | 45 | 도착 4, 충돌 6, 차로 끝 8, 띠 벗어남 27 | 5.5배 | 15,957 | 766 (4.8%) | 경로 440, 오른쪽 복귀 163, 추월 104, 기타 59 |
+| drive2-exit | 33 | 충돌 8, 띠 벗어남 16, 서 있음 9 | 5.7배 | 12,967 | 456 (3.5%) | 경로 180, 추월 169, 오른쪽 복귀 68, 기타 39 |
+| sd-dijon | 26 | 도착 3, 충돌 2, 띠 벗어남 21 | 6.0배 | 12,950 | 565 (4.4%) | 경로 246, 추월 145, 오른쪽 복귀 93, 기타 81 |
+| sd-koln | 12 | 띠 벗어남 12 | 5.1배 | 2,476 | 539 (21.8%) | 경로 335, 추월 175, 기타 29 |
+| drive4-road1 | 12 | 도착 2, 충돌 1, 띠 벗어남 9 | 5.4배 | 4,659 | 12 (0.3%) | 오른쪽 복귀 12 |
+| 나머지 7개(de-start, drive3-city, drive4-rb·road2·road3·town, drive5-city) | 84 | | 6.3–7.9배 | 25,546 | 0 | |
+
+- **차선 변경 줄이 v2 배치의 0.3%에서 3.1%가 됐습니다.** 경로 차선 변경은 `confirm`에서도 나오고(여러 차로 띠 1.7%), 추월과 오른쪽 복귀는 `auto`에서만 나옵니다. `auto`가 같은 띠의 차선 변경 줄을 약 5배로 늘립니다. 차선 변경 줄은 여러 차로 도로가 긴 네 띠(de-city, drive2-exit, dijon, koln)에서만 나옵니다. drive4-town(178 m)과 road1(236 m)은 여러 차로 구간이 짧아 거의 없습니다.
+- **traj의 상황 분류로는 6.4%입니다.** v2 캐시(`apps/learn/runs/traj/cache-s42`, `--lane-chunks 64`)는 표본 56,886개(207 에피소드, (띠, 시드) 31묶음), 1,271 MB(22.3 KB/표본)입니다. 상황 `lane_change` 3,668개(6.4%)는 판단 문구가 "lane change"로 시작하는 줄(신호 전 대기 포함)도 셉니다. 같은 줄 17,068개(23%)와 같은 파일 5개를 뺐습니다. 회전 이탈 경로는 같은 시드·출발 차로·추월 방식이면 회전 prefab 전까지 자기 경로와 똑같이 달리기 때문입니다(아래 계획의 `--traffic-per-route`).
+- **짧은 GPU 학습**(`apps/learn/.venv-cuda`, `single-100k`, 5 epoch, 31 s, RTX 3060 Ti; `runs/traj/s42-check`): 나눔은 묶음 단위(train 42,069 / val 1,247 / test 13,570). 시험 13,570개에서 ADE 2.11 m, FDE@8 5.75 m(route_cv 3.72 / 9.80 m)입니다. 상황별 평가에 `lane_change` 칸이 시험 표본 1,918개로 들어가고, 이 칸이 가장 어렵습니다(ADE 2.83 m, FDE 7.85 m; route_cv 4.22 / 10.72 m). 31묶음뿐이라 차선 변경이 많은 묶음(de-city 시드 2, dijon 시드 1·3, koln 시드 1, drive2 시드 3)이 시험으로 가서 차선 변경 표본의 52%가 시험에 있습니다.
+- **실시간 대비**는 전체 6.1배(실행별 1.7–12.0배, 중앙값 7.6배)였습니다. 다른 작업의 부하가 줄어든 뒤반부가 빨랐습니다. 실행 하나는 평균 352표본, 프로세스로 약 42 s(provider 시작 포함)입니다.
+
+### 찾은 것 (시뮬레이터에서만 본 것 △)
+
+- **충돌 31개**(212개 가운데, 같은 사건을 묶으면 27개). 위의 띠 출구 문제를 고친 뒤 21개(17개 사건)가 남았습니다. 교차로에서 AI가 자차 옆이나 트레일러로 들어옴 7(de-city t4n0·t7n2, drive2 t15n1·t30n0, drive4-road1 t12n2, drive5 t24n0; drive2 t15n1은 자차가 "go (our priority)"), 맞은편 AI와 스침 7(회전 중 트랙터 앞 모서리나 트레일러, 좁은 양방향 길의 직진. drive2 t27n0에서는 우회전 중 트랙터 왼쪽 앞 모서리가 맞은편 차로 중심에서 0.21 m), 끼어든 AI 때문에 자차가 세게 줄인 뒤 뒤 AI가 받음 1(dijon, AI 98), 합류하는 AI를 자차가 받음 1(drive4-road2, "emergency: lead 0.1 s away"), S36의 de-start 1입니다. AI 모형(차로 점유만 보고 자차 상자의 휩쓸린 영역은 보지 않음)과 좁은 길의 기하를 더 봐야 합니다. 충돌까지의 표본은 스택의 주행이므로 그대로 씁니다.
+- **koln에서 고속도로 출구를 놓침**: 경로 차선 변경이 오른쪽 차로로 가야 할 때 그 차로가 "that lane leaves this one within the lane change"(차선 변경 길이 안에서 갈라짐)로 기다리다 요청이 철회되고(104.2 s), 자차가 경로 밖 차로로 가서 띠를 벗어났습니다(12개 모두 `left_strip`). 갈라지는 출구 차로로 들어가는 차선 변경을 더 일찍 시작하거나 허용하는 일은 planner·`drive_speed` 쪽입니다.
+- **교차로 안에 막힌 AI 줄**: drive2-exit의 `standing` 9개(그리고 drive4-road2 3개)는 교차로 안에서 서로 막힌 AI 줄 뒤에서 120 s 서 있은 것입니다. AI 교통의 교착 규칙(지금은 오래 기다린 AI를 강제로 보냄)을 더 봐야 합니다.
+
+### 모으기 계획 (규칙 교사가 정해진 뒤, 아직 돌리지 않음)
+
+```powershell
+py -3 apps/sim/python/city_batch.py plan --maps apps/sim/out/maps-s42 --seeds 1-4 --auto-share 1 --traffic-per-route --seconds 600 `
+  --extra "s42-drive2-exit=--set-speed 90 --max-standing-s 120" --extra "s42-sd-dijon=--set-speed 90 --max-standing-s 120" `
+  --extra "s42-sd-koln=--set-speed 90 --ai-speed 70 --max-standing-s 120" --extra "s42-drive4-road1=--set-speed 90 --ai-speed 70 --max-standing-s 120" `
+  --extra "s42-drive4-road2=--set-speed 90 --ai-speed 70 --max-standing-s 120" --extra "s42-drive4-road3=--set-speed 90 --ai-speed 70 --max-standing-s 120" `
+  --extra "s42-drive4-town=--set-speed 90 --ai-speed 70 --max-standing-s 120" --extra "s42-de-city-2500=--max-standing-s 120" `
+  --extra "s42-de-start=--max-standing-s 120" --extra "s42-drive3-city=--max-standing-s 120" --extra "s42-drive4-rb=--max-standing-s 120" `
+  --extra "s42-drive5-city=--max-standing-s 120" --out apps/sim/out/collect/plan.json
+py -3 apps/sim/python/city_batch.py run --plan apps/sim/out/collect/plan.json --out apps/sim/out/collect --jobs 2 --gzip-episode
+```
+
+- **띠 × 시드 × 옵션**: 12개 띠(회전 이탈 경로는 지금의 `strip.json` 그대로, koln 4개와 drive2 1개가 시험 배치 뒤 더해짐), 시드 1–4, 여러 차로 띠는 모두 `auto`, `--traffic-per-route`. 실행 460개(여러 차로 띠 328, 한 차로 띠 132)입니다.
+- **추월은 `auto`만**: 같은 장면에서 `confirm`은 느린 앞차 뒤에 남고 `auto`는 추월하므로, 섞으면 교사 궤적이 장면만으로 정해지지 않습니다(조건 없는 궤적 정책에는 서로 다른 답). 학습할 정책은 운전자 확인 없이 도는 스택이므로 `auto`로 모읍니다. `confirm`은 따로 평가용으로 둘 수 있습니다(시드 9, `--auto-share 0`).
+- **`--traffic-per-route`**: 시험 배치의 같은 줄 23%를 없애고, (띠, 시드) 묶음이 경로마다 따로 생겨 나눔이 고르게 됩니다(시험 배치는 31묶음뿐이라 차선 변경 표본의 52%가 시험으로 감).
+- **예상**(시험 배치의 종류별 평균: 실행당 표본, 차선 변경 비율, 프로세스 시간): 표본 약 142,000개, 차선 변경 줄 약 8,300개(5.9%, `ego.lane_change.state` 기준; traj 상황 기준은 더 높음), 벽시계 약 2.5시간(둘씩, 시험 배치와 같은 부하). 디스크는 v2 캐시 약 3.3 GB(23.4 KB/표본), `samples.jsonl` 약 1.6 GB(11.6 KB/표본), `episode.jsonl.gz` 약 0.03 GB(0.23 KB/표본)로 모두 약 5 GB입니다. 같은 줄이 줄어드는 만큼 캐시는 이보다 작을 수 있습니다.
+- **차선 변경 줄의 목표는 5–8%(그리고 모두 5,000줄 이상)입니다.** 이유: 여러 차로 길에서 `auto` 교사가 스스로 내는 비율이 8%이고 한 차로 길은 0%이므로, 그보다 훨씬 높게 맞추면 교사가 실제로 하지 않는 만큼 차선 변경을 더 보게 됩니다(단일 궤적 머리는 차선 유지와 변경을 평균 내는 쪽으로 흔들림). 반대로 상황별 평가에서 `lane_change` 칸이 안정하려면 시험 쪽에 1,000개쯤 있어야 하고, 시험 몫 20%면 모두 5,000개가 필요합니다. 더 필요하면 모을 때가 아니라 학습할 때 표본 가중으로 올립니다. 위 계획은 5.9%, 8,300줄로 이 안에 듭니다.
+- 여러 차로 도시 띠가 de-city와 dijon뿐입니다. SD 경로(`--plan-route`)로 여러 차로 도시 띠를 더 만들면 경로 차선 변경과 추월이 도시에서 더 나옵니다.
+
 ## 파일 (실제 지도 시뮬레이터)
 
 | 파일 | 내용 |
@@ -379,3 +491,6 @@ planner의 교차로 양보가 AI의 앞길(`TrafficState` 0.8.0의 `path_*`·`s
 | `src/city/city_main.cpp` | `sim_city` 명령 |
 | `tests/city_test.cpp` | 합성 교차로 시험 16개: `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs`, S36의 `CityPlantTurns`(플랜트만: 조향 1차의 정상값, 효과 축거의 요 각속도, 원 위의 연결각, 정지 상태의 상한), `CityEgoTracksTheLane`(0.6 m 옆에서 LCC 합류로 중심에 돌아옴, 2.4 m 옆은 1 s 뒤 `lane_departure`, snap은 차로 위), `CityEgoTurnsAtTheJunction`(반경 15 m 좌회전: 추적 오차 0.17 m, 트레일러가 안쪽으로 0.99 m 차로 밖, 연결각 0.52 rad), `CityEgoChangesLane`(경로 출구 event로 planner가 왼쪽 깜빡이, 3 s 뒤 `drive_speed`의 깜빡이 차선 변경이 왼쪽 차로 파일로 합류), `CitySamplesV2`(C7 v2의 모든 칸, 앞 궤적 0.1 s 간격 80점, 자차 좌표계, 물체 과거, meta, SHA-256) |
 | `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv`의 mcap·matplotlib) |
+| `python/city_strips.py` | S42: 경로 파일을 따라 띠 만들기(자르기, provider `--export-lane-graph --route`, 덤프, 차로별 출발 자세), 경로 없이 만든 띠의 경로 파일과 회전 이탈 경로(C1과 덤프로) |
+| `python/city_batch.py` | S42: 띠·시드·옵션 목록(plan), 병렬 실행(run: 기본 2개, 낮은 우선순위, 끝난 것 건너뜀), 요약(summary: 끝 이유, 실시간 대비, 차선 변경 줄) |
+| `python/test_city_strips.py` | S42: 위 두 도구의 시험(합성 띠, 게임·provider 없음). ctest 이름 `StripTools` |

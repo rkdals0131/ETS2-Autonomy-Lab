@@ -57,11 +57,16 @@ foreach(case Determinism IdmFollowsAtItsTimeGap MobilPassesASlowTruck AccFollows
              ObservationLayout SustainedLaneChange MaskRule)
   add_test(NAME ${case} COMMAND sim_test ${case})
 endforeach()
-set_tests_properties(BaselineTenMinutes PROPERTIES TIMEOUT 900)
+# BaselineTenMinutes (about a minute) runs only with ETS2_SLOW_TESTS=1 set; otherwise sim_test exits 77
+# and ctest reports it skipped. PythonWrapper runs its short form unless ETS2_SLOW_TESTS=1.
+set_tests_properties(BaselineTenMinutes PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
 if(Python3_FOUND)
   add_test(NAME PythonWrapper COMMAND ${Python3_EXECUTABLE} -m unittest -v test_ets2sim
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
   set_tests_properties(PythonWrapper PROPERTIES ENVIRONMENT "ETS2SIM_DLL=$<TARGET_FILE:ets2sim>" TIMEOUT 600)
+  # S42: the strip and batch tools (city_strips.py, city_batch.py) on a synthetic strip.
+  add_test(NAME StripTools COMMAND ${Python3_EXECUTABLE} -m unittest -v test_city_strips
+           WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
 endif()
 
 # The generated LCC MPC (drive_speed's lateral=mpc), compiled as ros2/src/ets2_autonomy/CMakeLists.txt

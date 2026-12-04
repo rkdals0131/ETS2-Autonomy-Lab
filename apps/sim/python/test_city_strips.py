@@ -1,0 +1,123 @@
+"""city_strips.py and city_batch.py on a synthetic strip (no game, no provider): S42.
+
+  py -3 -m unittest -v test_city_strips      (in apps/sim/python)
+"""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import city_batch
+import city_strips
+
+
+def line(x0, y0, x1, y1, n=20):
+    return [[x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 0.0] for i in range(n + 1)]
+
+
+def lane(id_, kind, item, rank, pts, nxt=(), prv=(), left=None, right=None, route_item=True, group=1):
+    import math
+    length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+    return {"id": id_, "kind": kind, "item": item, "rank": rank, "lanes_in_group": group, "on_route": route_item, "route_item": route_item,
+            "width_m": 4.5, "class": "local", "speed_mps": 13.9, "length_m": length, "points": pts, "next": list(nxt), "prev": list(prv),
+            "left": left, "right": right, "semaphores": []}
+
+
+def strip():
+    """Road a1 (2 lanes, +x, 0-100 m) -> prefab b2 (straight curves 0, 1 to the strip's exit node n1; curve 2
+    from the left lane turns left to node n2) -> road d4 (2 lanes, 110-300 m); branch c3 (+y, 190 m)."""
+    L = [
+        lane("r:a1:0", "road", "a1", 0, line(0, 4.5, 100, 4.5), nxt=["j:b2:1", "j:b2:2"], right="r:a1:1", group=2),
+        lane("r:a1:1", "road", "a1", 1, line(0, 0, 100, 0), nxt=["j:b2:0"], left="r:a1:0", group=2),
+        lane("j:b2:0", "junction", "b2", 0, line(100, 0, 110, 0, 5), nxt=["r:d4:1"], prv=["r:a1:1"]),
+        lane("j:b2:1", "junction", "b2", 1, line(100, 4.5, 110, 4.5, 5), nxt=["r:d4:0"], prv=["r:a1:0"]),
+        lane("j:b2:2", "junction", "b2", 2, [[100, 4.5, 0], [103, 5.5, 0], [105, 8, 0], [105, 10, 0]], nxt=["r:c3:0"], prv=["r:a1:0"], route_item=False),
+        lane("r:d4:0", "road", "d4", 0, line(110, 4.5, 300, 4.5), prv=["j:b2:1"], right="r:d4:1", group=2),
+        lane("r:d4:1", "road", "d4", 1, line(110, 0, 300, 0), prv=["j:b2:0"], left="r:d4:0", group=2),
+        lane("r:c3:0", "road", "c3", 0, line(105, 10, 105, 200), prv=["j:b2:2"], route_item=False),
+    ]
+    graph = {"format": "ets2-lane-graph", "version": 1, "route": {"source": "none", "length_m": 300, "start": [0.0, 2.0], "goal": [300, 0]},
+             "lanes": L, "entries": ["r:a1:0", "r:a1:1"], "exits": ["r:d4:0", "r:d4:1", "r:c3:0"]}
+    dump = {"prefabs": [{"uid": "b2", "nodes": [
+        {"node": 0, "uid": "n0", "input_curves": [0, 1, 2, -1], "output_curves": [-1]},
+        {"node": 1, "uid": "n1", "input_curves": [-1], "output_curves": [0, 1, -1]},
+        {"node": 2, "uid": "n2", "input_curves": [-1], "output_curves": [2, -1]}]}]}
+    return graph, dump
+
+
+class StripTools(unittest.TestCase):
+    def test_cut_route(self):
+        items = [{"kind": k, "uid": u, "entry_node": "e", "exit_node": "x", "s_start_m": s, "length_m": 100.0}
+                 for k, u, s in [("road", "1", 0), ("prefab", "2", 100), ("road", "3", 200), ("gap", None, 300), ("road", "5", 400)]]
+        route = {"source": "game", "length_m": 500.0, "items": items, "polyline": [[100.0 * i, 0.0, 0.0] for i in range(6)],
+                 "game_distance_m": 1.0}
+        cut = city_strips.cut_route(route, 1, None)
+        self.assertEqual([i["uid"] for i in cut["items"]], ["2", "3"])        # the gap ends the cut
+        self.assertEqual(cut["items"][0]["s_start_m"], 0)
+        self.assertEqual(cut["items"][1]["s_start_m"], 100)
+        self.assertAlmostEqual(cut["length_m"], 200.0)
+        self.assertEqual(cut["start"], [100.0, 0.0])
+        self.assertEqual(cut["goal"], [300.0, 0.0])
+        self.assertEqual(cut["cut"]["to_item"], 3)
+        self.assertNotIn("game_distance_m", cut)
+        self.assertEqual(route["items"][1]["s_start_m"], 100)               # the input is left as it was
+
+    def test_c1_route_and_turn_offs(self):
+        graph, dump = strip()
+        route = city_strips.c1_route(graph, dump)
+        self.assertEqual(len(route["items"]), 1)
+        it = route["items"][0]
+        self.assertEqual((it["uid"], it["entry_node"], it["exit_node"]), ("b2", "n0", "n1"))
+        self.assertNotIn("goal", route)
+        turns = city_strips.turn_offs(graph, dump, route)
+        self.assertEqual(len(turns), 1)
+        t = turns[0]
+        self.assertEqual((t["exit_node"], t["turn"]), ("n2", "left"))
+        self.assertGreater(t["turn_deg"], 30)
+        self.assertEqual(t["route"]["items"][-1]["exit_node"], "n2")
+        self.assertEqual(route["items"][0]["exit_node"], "n1")               # the strip's own route is unchanged
+        # A short branch is skipped.
+        self.assertEqual(city_strips.turn_offs(graph, dump, route, min_branch_m=500), [])
+
+    def test_lane_starts(self):
+        graph, _ = strip()
+        starts = city_strips.lane_starts(graph, 0.0, 2.0)
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(starts[0][:2], [10.0, 4.5])                         # rank 0 (left) first
+        self.assertEqual(starts[1][:2], [10.0, 0.0])
+        self.assertAlmostEqual(starts[0][2], 0.0)
+
+    def test_plan_and_counts(self):
+        graph, dump = strip()
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            route = city_strips.c1_route(graph, dump)
+            turns = city_strips.turn_offs(graph, dump, route)
+            s = {"name": "s42-x", "graph": "g.json", "junctions": "j.json", "route": "r.json", "max_lanes": 2,
+                 "lane_starts": city_strips.lane_starts(graph, 0, 2),
+                 "turn_routes": [{"name": "s42-x-t0n2", "route": "t.json"}] * len(turns)}
+            (d / "s42-x.strip.json").write_text(json.dumps(s), encoding="utf-8")
+            args = type("A", (), {"maps": str(d), "strips": None, "extra": ["s42-x=--set-speed 90"], "draw_seed": 1, "lanes": "all",
+                                  "turns": "all", "seeds": "1-2", "seconds": 600, "auto_share": 1.0, "paired": True})
+            runs = city_batch.plan(args)
+            # (own + 1 turn) x 2 lanes x 2 seeds x (confirm, auto).
+            self.assertEqual(len(runs), 16)
+            self.assertEqual([r["seed"] for r in runs[:8]], [1] * 8)          # seed-major
+            r = next(r for r in runs if r["turn"] != "own" and r["overtake"] == "auto")
+            self.assertIn("--no-goal", r["args"])
+            self.assertIn("--start", r["args"])
+            self.assertEqual(r["args"][r["args"].index("--overtake") + 1], "auto")
+            self.assertEqual(r["args"][r["args"].index("--map-name") + 1], "s42-x")
+            self.assertIn("90", r["args"])
+            # Lane change rows by the planner's reason.
+            rows = [{"decision": "keep lane", "ego": {"lane_change": {"side": 0, "state": "none"}}},
+                    {"decision": "lane change left (route): signalling", "ego": {"lane_change": {"side": -1, "state": "signal"}}},
+                    {"decision": "lane change right (keep right): moving over", "ego": {"lane_change": {"side": 1, "state": "execute"}}}]
+            f = d / "samples.jsonl"
+            f.write_text("".join(json.dumps(x, separators=(",", ":"), sort_keys=True) + "\n" for x in rows), encoding="utf-8")
+            c = city_batch.count_samples(f)
+            self.assertEqual((c["samples"], c["lane_change"], c["reason:route"], c["reason:keep right"]), (3, 2, 1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,10 @@
-"""The Python wrapper over the simulator DLL: reset, 1,000 random masked decisions, observation
-length, determinism, the behavior tree policy. Run from apps/sim/python (ctest does):
+"""The Python wrapper over the simulator DLL: reset, random masked decisions, observation length,
+determinism, the behavior tree policy. Run from apps/sim/python (ctest does):
     python -m unittest -v test_ets2sim
+By default the short form (enough for the ctypes binding: 50 random decisions, 10 s episodes, a
+few seconds in all); ETS2_SLOW_TESTS=1 runs the original lengths (1,000 decisions, 60 s episodes).
 """
+import os
 import time
 import unittest
 
@@ -9,16 +12,21 @@ import numpy as np
 
 import ets2sim
 
+SLOW = os.environ.get("ETS2_SLOW_TESTS") == "1"
+DECISIONS = 1000 if SLOW else 50
+EPISODE_S = 60 if SLOW else 10
+TRACE = 30 if SLOW else 10
+
 
 class WrapperTest(unittest.TestCase):
-    def test_random_masked_actions_for_1000_decisions(self):
+    def test_random_masked_decisions(self):
         env = ets2sim.Ets2SimEnv(scenario=0)
         rng = np.random.default_rng(5)
         obs, info = env.reset(seed=11)
         self.assertEqual(obs.shape, (ets2sim.OBS_SIZE,))
         self.assertEqual(obs.dtype, np.float32)
         episodes, total, start = 1, 0.0, time.perf_counter()
-        for _ in range(1000):
+        for _ in range(DECISIONS):
             mask = info["action_mask"]
             self.assertTrue(mask[0])  # keep is always allowed
             action = int(rng.choice(np.flatnonzero(mask)))
@@ -32,7 +40,7 @@ class WrapperTest(unittest.TestCase):
                 episodes += 1
         wall = time.perf_counter() - start
         m = env.metrics()
-        print(f"\n1000 decisions in {wall:.1f} s ({1000 / wall:.0f}/s), {episodes} episode(s), reward {total:.1f}, "
+        print(f"\n{DECISIONS} decisions in {wall:.1f} s ({DECISIONS / wall:.0f}/s), {episodes} episode(s), reward {total:.1f}, "
               f"lane changes {m['lane_changes_started']:.0f}, collisions {m['collisions']:.0f}")
         env.close()
 
@@ -42,7 +50,7 @@ class WrapperTest(unittest.TestCase):
             env = ets2sim.Ets2SimEnv(scenario=4)
             obs, info = env.reset(seed=3)
             trace = [obs]
-            for k in range(30):
+            for k in range(TRACE):
                 obs, *_ = env.step([1, 0, 3, 0, 5, 0][k % 6])
                 trace.append(obs)
             runs.append(np.stack(trace))
@@ -80,21 +88,21 @@ class WrapperTest(unittest.TestCase):
             ets2sim.Ets2SimEnv(action_set="speed")
 
     def test_behavior_tree_policy(self):
-        env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=60)
+        env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=EPISODE_S)
         env.reset(seed=2)
         truncated = False
         while not truncated:
             _, _, terminated, truncated, info = env.step(0)
             self.assertFalse(terminated)
-        self.assertAlmostEqual(info["metrics"]["time_s"], 60, places=3)
+        self.assertAlmostEqual(info["metrics"]["time_s"], EPISODE_S, places=3)
         env.close()
 
     def test_teacher_action_and_idm_mobil(self):
-        env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=60)
+        env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=EPISODE_S)
         _, info = env.reset(seed=2)
         self.assertEqual(info["teacher_action"], 0)
         labels = set()
-        for _ in range(60):
+        for _ in range(EPISODE_S):
             *_, info = env.step(0)
             labels.add(info["teacher_action"])
         self.assertTrue(labels <= {0, 1, 2})

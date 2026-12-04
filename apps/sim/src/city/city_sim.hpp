@@ -82,6 +82,8 @@ struct CityConfig {
     // LCC not steering (searching: the truck off the lane it follows) for this long while moving ends the
     // episode (lane_departure): the autopilot brakes to a stop and hands over when nobody steers.
     double lane_departure_s=1;
+    // S42: end the episode ("standing") after standing still this long; 0 off.
+    double max_standing_s=0;
     // The planner's switches (all of the launcher's traffic rules switch).
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
@@ -198,9 +200,11 @@ private:
     // (drive: the measured 0.513 and 7.937 m; snap: 0.478 and 7.851 m as before S36).
     double hitch_m_=.478,trailer_axle_m_=7.851;
     double lcc_off_since_=-1;
-    double hold_since_=-1,free_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
+    double hold_since_=-1,free_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,standing_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
     // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
     int c1_lane_=-1;double c1_s_=0;std::vector<int> c1_plan_,c1_back_;
+    // S42: the strip exit lane the front has just run past (the ego stays at its end for the AI), or -1.
+    int exit_lane_=-1;
     std::vector<TrafficObject> objects_;
     CityMetrics metrics_;
     // Stop event being measured.

@@ -8,9 +8,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -615,10 +617,25 @@ int main(int argc,char** argv) {
         {"BaselineTenMinutes",BaselineTenMinutes},{"TeacherActionFromTree",TeacherActionFromTree},{"KeepRightReward",KeepRightReward},
         {"IdmMobilKeepsRightAndPasses",IdmMobilKeepsRightAndPasses},{"DomainRandomization",DomainRandomization},
         {"ObservationLayout",ObservationLayout},{"SustainedLaneChange",SustainedLaneChange},{"MaskRule",MaskRule}};
-    if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
-    else {
+    // Slow cases (BaselineTenMinutes, about a minute) run only with ETS2_SLOW_TESTS=1; otherwise they
+    // are skipped: exit code 77, ctest's SKIP_RETURN_CODE (CMakeLists.txt).
+    const std::set<std::string> slow{"BaselineTenMinutes"};
+    std::string slow_env;
+#ifdef _WIN32
+    {char* value=nullptr;size_t size=0;if(_dupenv_s(&value,&size,"ETS2_SLOW_TESTS")==0 && value) {slow_env=value;free(value);}}
+#else
+    if(const char* value=std::getenv("ETS2_SLOW_TESTS")) slow_env=value;
+#endif
+    const bool run_slow=slow_env=="1";
+    if(argc<2) {
+        for(const auto& [name,f]:cases) {
+            if(slow.count(name) && !run_slow) {std::printf("== %s skipped (ETS2_SLOW_TESTS=1 runs it)\n",name.c_str());continue;}
+            std::printf("== %s\n",name.c_str());f();
+        }
+    } else {
         const auto it=cases.find(argv[1]);
         if(it==cases.end()) {std::printf("unknown case %s\n",argv[1]);return 2;}
+        if(slow.count(it->first) && !run_slow) {std::printf("%s skipped: a slow case, ETS2_SLOW_TESTS=1 runs it\n",argv[1]);return 77;}
         it->second();
     }
     std::printf(failures?"%d check(s) failed\n":"passed\n",failures);

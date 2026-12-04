@@ -209,8 +209,8 @@ void CitySim::reset() {
         P.stubbed.push_back(name);
     }
     P.tree=P.factory.createTreeFromText(xml);
-    t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;free_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
-    c1_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;yaw_rate_=0;lcc_off_since_=-1;
+    t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;free_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;standing_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
+    c1_lane_=-1;exit_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;yaw_rate_=0;lcc_off_since_=-1;
     start_pose();
     // Lane files.
     if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
@@ -253,12 +253,30 @@ void CitySim::reset() {
         planning::RouteGoal goal;
         // The route polyline: the ego's C1 plan walked to the strip's end.
         std::vector<int> chain=c1_plan_;
-        for(int guard=0;guard<4000 && !chain.empty();++guard) {
-            const auto& last=graph_.lanes[size_t(chain.back())];
+        const auto continuation=[&](int lane) {
             int best=-1;
-            for(const int n:last.next)
+            for(const int n:graph_.lanes[size_t(lane)].next)
                 if(graph_.lanes[size_t(n)].route_item && !graph_.lanes[size_t(n)].player_blocked() &&
                    (best<0 || std::abs(graph_.lanes[size_t(n)].turn_deg)<std::abs(graph_.lanes[size_t(best)].turn_deg))) best=n;
+            return best;
+        };
+        for(int guard=0;guard<4000 && !chain.empty();++guard) {
+            int best=continuation(chain.back());
+            if(best<0) {
+                // A route that needs a lane change (S42, a route file's exit only some lanes reach): the
+                // nearest same-direction lane of this road that goes on along the strip takes the last
+                // lane's place (the polyline steps sideways at that road's start).
+                int swap=-1;
+                for(const bool left:{true,false})
+                    for(int k=0,n=chain.back();k<6 && swap<0;++k) {
+                        n=left?graph_.lanes[size_t(n)].left:graph_.lanes[size_t(n)].right;
+                        if(n<0) break;
+                        if(continuation(n)>=0 && (swap<0)) swap=n;
+                    }
+                if(swap<0 || std::find(chain.begin(),chain.end(),swap)!=chain.end()) break;
+                chain.back()=swap;
+                best=continuation(swap);
+            }
             if(best<0 || std::find(chain.begin(),chain.end(),best)!=chain.end()) break;
             chain.push_back(best);
         }
@@ -758,8 +776,22 @@ void CitySim::match_c1() {
         if(best>=0 && best_sc<3) {
             if(best!=c1_lane_) {c1_back_.clear();for(const int p:graph_.lanes[size_t(best)].prev) {c1_back_.push_back(p);break;}}
             c1_lane_=best;c1_s_=best_s;found=true;
-        } else {c1_lane_=-1;c1_plan_.clear();return;}
+        } else {
+            // S42: the front has run past the end of a strip exit lane (no next). The ego stays at that lane's
+            // end for the AI traffic until the front is 30 m past it; otherwise the AI behind loses it and
+            // drives into its trailer (a road that ends just past the strip, README "경로 띠와 병렬 배치").
+            // left_strip still counts from here (c1_lane_ -1).
+            const int last=c1_lane_>=0?c1_lane_:exit_lane_;
+            exit_lane_=-1;
+            if(last>=0 && graph_.lanes[size_t(last)].next.empty()) {
+                const auto& L=graph_.lanes[size_t(last)];
+                const auto end=graph_.at(last,L.length);
+                if(std::hypot(fx-end.x,fy-end.y)<30) exit_lane_=last;
+            }
+            c1_lane_=-1;c1_plan_.clear();return;
+        }
     }
+    exit_lane_=-1;
     // z for the provider's placement.
     z_=graph_.at(c1_lane_,c1_s_).z;
     // The plan ahead (150 m).
@@ -774,8 +806,10 @@ void CitySim::match_c1() {
 
 std::vector<Mover> CitySim::ego_movers() const {
     std::vector<Mover> out;
-    if(c1_lane_<0) return out;
-    Mover m;m.id=0;m.ego=true;m.plan=c1_plan_;m.s=c1_s_;m.v=v_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;
+    if(c1_lane_<0 && exit_lane_<0) return out;
+    Mover m;m.id=0;m.ego=true;m.v=v_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;
+    if(c1_lane_>=0) {m.plan=c1_plan_;m.s=c1_s_;}
+    else {m.plan={exit_lane_};m.s=graph_.lanes[size_t(exit_lane_)].length;}
     m.waiting=v_<.5;
     {
         const double c=std::cos(yaw_),n=std::sin(yaw_),ty=yaw_-hitch_;
@@ -1181,6 +1215,11 @@ bool CitySim::step() {
     if(c1_lane_>=0) off_strip_since_=-1;
     else if(off_strip_since_<0) off_strip_since_=t_;
     if(!done_ && off_strip_since_>=0 && t_-off_strip_since_>5) {done_=true;metrics_.end_reason="left_strip";}
+    // S42: standing still this long (an AI queue jammed in a junction ahead, README "찾은 것"): over, so a
+    // batch does not fill with standing samples. 0: off (the default).
+    if(v_>=.1) standing_since_=-1;
+    else if(standing_since_<0) standing_since_=t_;
+    if(!done_ && cfg_.max_standing_s>0 && standing_since_>=0 && t_-standing_since_>cfg_.max_standing_s) {done_=true;metrics_.end_reason="standing";}
     if(t_>=cfg_.episode_s-1e-9 && !done_) {done_=true;metrics_.end_reason="timeout";}
     return !done_;
 }
