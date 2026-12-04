@@ -434,7 +434,7 @@ struct Interaction {
 
 ## 정하지 않은 것
 
-1. **트럭의 최소 회전 반경.** 값이 셋입니다: S49 보고 약 5.3 m, [36](36_junction_turn_path.md)의 계산 4.1 m(태그 올림) / 4.8 m(내림)(10 km/h 아래), 시뮬레이터 예측 모형 3.8 m(`city_sim.cpp:833`의 `tan(0.707)/3.26`). LCC MPC의 각 제약에서 오는 값인지 확인한 뒤 하나로 정합니다(43-1의 첫 일).
+1. **트럭의 최소 회전 반경.** 값이 셋입니다: S49 보고 약 5.3 m, [36](36_junction_turn_path.md)의 계산 4.1 m(태그 올림) / 4.8 m(내림)(10 km/h 아래), 시뮬레이터 예측 모형 3.8 m(`city_sim.cpp:833`의 `tan(0.707)/3.26`). LCC MPC의 각 제약에서 오는 값인지 확인한 뒤 하나로 정합니다(43-1의 첫 일). → **5.3 m로 정함(S50, `2533408`)**: MPC 조향 한계 `C.delta_max=0.63`(`apps/control/matlab/lcc/lcc_controller_params.m:22`)에 휠베이스 3.158 m면 4.33 m, 측정 휠베이스 식(3.126+0.276δ²)으로 약 4.44 m이고, 여기에 0.9 m 여유를 더함(한계의 0.85배 조향각과 같음). `research/junction_turn`에서 6 m 아래는 조향이 한계(0.78–0.90)에 닿고 추종 오차가 커짐. `turn_conflicts`를 켰을 때만 후보를 거릅니다. 3.8 m(시뮬레이터 예측 모형)는 그대로입니다.
 2. 게임 AI가 자기 차로로 들어오는 트럭과 조금 나가는 트럭에 어떻게 하는지(△). 43-1·43-2의 게임 확인에서 봅니다.
 3. E7(교차 칸 점유)을 읽을 수 있는지. 읽으면 교착 판정의 근거가 됩니다(L1·L5 조사).
 4. 기본값: `turn_conflicts`, `junction_paths`, planner `speed_cap` 사용. 시뮬레이터 배치는 43-1부터 켭니다. 게임의 기본은 G5와 43-1 게임 확인 뒤 사용자가 정합니다.
@@ -457,3 +457,46 @@ struct Interaction {
   - planner가 drive_speed에 내는 것은 StopPoint와 깜빡이 말고 `activate`(UInt32)도 있음. 속도 창구는 없음.
   - 좁은 회전 6개는 모두 AI가 없는 길이라 맞은편 교통 장면을 새로 만들어야 함.
   - 최소 반경 값이 문서·코드마다 다름("정하지 않은 것" 1).
+- **2026-12-05, 43-1 끝(S50, 커밋 `2533408` 주행 스택, `4baf91b` 런처)**:
+  - 새 헤더 `src/prediction/`:
+    - `ego_sweep.hpp`(C9-1)
+    - `predict.hpp`(C9-2, 기본 `velocity`, `line`은 장면의 교차로 곡선)
+    - `st_plan.hpp`(C9-3)
+    - `interaction.hpp`(C9-4)
+    - 시험은 `test/prediction_test.cpp`(drive_logic_test에 들어감), `junction_turn_test.cpp`의 `TurnConflicts.*`입니다.
+  - 고친 곳:
+    - `junction_path`: 최소 반경, 서 있는 차와 대기선을 `Constraints`로 받음.
+    - `junction_turn`: `turn_conflicts` 켬이면 정지선·빈 공간 규칙 대신 C9 판단. 차로 그대로 도는 경로도 점유를 봄.
+    - drive_speed: 대기선을 정지선과 합침(planner의 정지 가상 선두를 다시 씀), 상한 `conflict`(`lane_end` 앞), 조금 나가기는 `CrawlSpeed`, 기록(`disengage_log`의 `turn_plan`·`phase`·`vehicle`·`waited_s`, 디버그 `prediction`, `turn_wait_m`).
+    - 런처 시험 스위치 "회전할 때 다른 차를 보고 기다리기(시험)": 켰을 때만 저장.
+    - 끄면 바뀌는 것이 없음(`TurnConflicts.OffChangesNothing`). colcon test 344개 실패 0·건너뜀 7.
+  - 시험에서 보이는 동작(켬):
+    - 3 m 차로 우회전에 맞은편 차: `wait at s 1153 for vehicle 4711 (…in 5.2-7.5 s…)` → `go (vehicle 4711 clear by …), waited 3.6 s`. 14 m 앞이면 서지 않고 늦춰 차를 먼저 보냄.
+    - 멀리 선 차: 그냥 돎.
+    - 공간 안에 선 차: `blocked by standing vehicle 4711 inside the space; no path around it`.
+    - 조금 나가기 뒤 확인: `creeping to s … at 1.0 m/s` → `stayed standing 1.6 s after the creep: it yields, going`.
+    - 세 번 끊기면 `(deadlock: 3 creeps broken off, waiting on)`.
+  - C9와 다른 점(계약 첫 판의 실제 모양):
+    - `wait_back_m`=2.
+    - `plan_speed(w,p,in,Interaction&,set)`는 `interaction.hpp`에 있고 `st_plan.hpp`가 포함함.
+    - 새 칸: `PredictContext`, `SpeedInputs`의 `what`·`right`·`stop_margin`·`must_stop`·`blocked_by`·`blocked_s`·`last`.
+    - Blocked는 단계 1 말고도 서 있는 칸(주차, 또는 2 s 넘게 섬, 아직 지나지 않음)에서 나옴.
+    - 닿지 않는 행위자와 자기 진입 가지의 교차로 곡선은 뺌.
+    - 예측 끝까지 겹치는 칸은 끝이 열린 칸(t_out=∞)으로 둠.
+    - Slow에 "지금 속도 유지" 후보와 `slow_keep_s`=0.5(Slow↔Go 흔들림 막기)를 둠.
+    - 공간 앞에서 설 수 있는 트럭(2.5 m/s² 기준)은 상대 칸이 끝나기 전에 공간에 드는 Slow를 고르지 않고 Wait를 고름. 이것이 없어서 시뮬레이터 첫 실행에서 충돌이 났음.
+    - hitch를 모르고 트레일러가 있으면 점유 시작을 고정(구간 30 m 앞).
+    - 교착은 Wait에서만 셈.
+    - `must_stop`은 150 m 안의 양보 아닌 모든 정지.
+  - 하지 않은 것:
+    - 조금 나가기의 신호 조건(상대 흐름이 빨강·미상이 아닐 것): 신호 상태는 있으나 연결 안 함.
+    - 장면 공간에 옆 차로 넣기: 자료는 있으나 연결 안 함.
+    - E4 의도와 E7은 43-2.
+    - planner `speed_cap`은 43-2.
+    - 공간 안에서는 상대 칸이 남아 있어도 계속 감(예측이 틀린 경우의 규칙, 그대로 둠).
+    - 장면 차로의 진행 방향은 장면 자료에서 얻을 수 없음.
+  - 시뮬레이터에서 찾은 것:
+    - 시뮬레이터 ACC가 가상 정지 선두에 늦게 섬(필요 감속 1.41 m/s²에 실제 −0.3~−0.8 m/s², 브레이크 0.07–0.19).
+    - 그래서 대기점이 "설 수 있는 곳"으로 밀리고, 공간 가장자리에 0.9 m/s로 닿아 계속 갔음(충돌 없음, 가장 가까운 AI 9.84 m).
+    - 시뮬레이터 장면과 전후 숫자는 S51이 냄.
+  - 게임에서 볼 것(△): 위 "43-1 회전"의 목록에 더해, 게임 ACC가 회전 대기선에 제때 서는지, 5.3 m에서의 추종 오차, 게임 안 계산 시간과 루프 주기, 실제 장면 선 종류(lane, centre, junction curve).
