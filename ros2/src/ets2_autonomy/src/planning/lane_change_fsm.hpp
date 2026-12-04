@@ -72,6 +72,8 @@ public:
     State state() const {return state_;}
     int side() const {return side_;}
     const std::string& note() const {return note_;}
+    // Abort for want of a lane on that side (it starts over once the lane is there, or early).
+    bool waits_for_lane() const {return state_==Abort && no_lane_;}
     void reset() {state_=Idle;side_=0;note_.clear();again_=false;no_lane_=false;lane_since_=NAN;lane_seen_=false;lane_gone_since_=NAN;}
 
     // Once per planner tick, after the behavior tree said what it wants.

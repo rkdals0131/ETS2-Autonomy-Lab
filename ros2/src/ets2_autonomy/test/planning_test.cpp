@@ -780,6 +780,10 @@ TEST(BehaviorTree,NoOvertakeWhileARouteChangeWaitsForItsLane) {
     for(double t=0;t<20;t+=.1) {c.w.t=t;c.begin();tree.tickOnce();c.end();}
     EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Abort);EXPECT_EQ(c.fsm.side(),1);
     EXPECT_EQ(planning::turn_signal(c),0);
+    // The lane there: the route change starts over (the overtake did not take its place, S49b).
+    c.w.right=straight(-3.5);
+    for(double t=20;t<21;t+=.1) {c.w.t=t;c.begin();tree.tickOnce();c.end();}
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Signal);EXPECT_EQ(c.fsm.side(),1);EXPECT_EQ(c.want_reason,"route");
 }
 
 TEST(BehaviorTree,NoOvertakeIntoALaneThatMerges) {

@@ -269,7 +269,10 @@ private:
         if(c_.fsm.side()!=side) return BT::NodeStatus::RUNNING;
         switch(c_.fsm.state()) {
         case LaneChangeFsm::Done: return BT::NodeStatus::SUCCESS;
-        case LaneChangeFsm::Abort: return BT::NodeStatus::FAILURE;
+        // A change of a reason other than the driver's signal that waits for its lane keeps the branch
+        // (S49b: a route change aborted for want of a lane failed its branch, the overtake below took
+        // the want, and the route change could not start over when its lane came: origin t28n2).
+        case LaneChangeFsm::Abort: return c_.fsm.waits_for_lane() && c_.want_reason!="driver"?BT::NodeStatus::RUNNING:BT::NodeStatus::FAILURE;
         default: return BT::NodeStatus::RUNNING;
         }
     }
