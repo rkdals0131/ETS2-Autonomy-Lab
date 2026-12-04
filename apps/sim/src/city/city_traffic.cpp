@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <stdexcept>
 
 namespace city {
 
@@ -42,7 +43,7 @@ void CityTraffic::reset(const Graph* graph,const Signals* signals,const TrafficP
 #endif
     g_=graph;sig_=signals;p_=params;rng_.seed(seed*0xD1B54A32D192ED03ull+17);
     vehicles.clear();next_id_=1;t_=0;steps_=0;
-    spawned=despawned=forced_goes=red_passes=ai_contacts=0;contacts_.clear();contact_list.clear();
+    spawned=despawned=forced_goes=red_passes=ai_contacts=injected=injected_gone=0;contacts_.clear();contact_list.clear();
     const auto& lanes=g_->lanes;
     occ_.assign(lanes.size(),{});
     vcurve_.assign(lanes.size(),{});
@@ -106,9 +107,9 @@ Vehicle CityTraffic::make_vehicle(int lane,double s) {
     return v;
 }
 
-int CityTraffic::choose_next(int lane) {
+int CityTraffic::choose_next(int lane,bool any_road) {
     std::vector<int> next;
-    for(const int n:g_->lanes[size_t(lane)].next) if(ai_lane_[size_t(n)]) next.push_back(n);
+    for(const int n:g_->lanes[size_t(lane)].next) if(any_road || ai_lane_[size_t(n)]) next.push_back(n);
     if(next.empty()) return -1;     // the end of the strip, or only no_vehicles roads on: gone at the lane's end
     if(next.size()==1) return next[0];
     double total=0;std::vector<double> w;
@@ -122,7 +123,7 @@ void CityTraffic::extend_plan(Vehicle& v) {
     double ahead=-v.s;
     for(const int l:v.plan) ahead+=g_->lanes[size_t(l)].length;
     while(ahead<p_.lookahead_m && v.plan.size()<64) {
-        const int n=choose_next(v.plan.back());
+        const int n=choose_next(v.plan.back(),v.injected);
         if(n<0) break;
         v.plan.push_back(n);ahead+=g_->lanes[size_t(n)].length;
     }
@@ -187,7 +188,7 @@ bool CityTraffic::admit(Vehicle& v) const {
     return true;
 }
 
-void CityTraffic::leader(const Vehicle& v,int self,double& gap,double& speed) const {
+void CityTraffic::leader(const Vehicle& v,int self,double& gap,double& speed,int* who) const {
     gap=INFINITY;speed=0;
     double base=-v.s;
     for(size_t idx=0;idx<v.plan.size();++idx) {
@@ -197,7 +198,7 @@ void CityTraffic::leader(const Vehicle& v,int self,double& gap,double& speed) co
             if(mover==self) return;
             if(idx==0 && front<=v.s+.01) return;           // behind (or the vehicle itself)
             const double gp=std::max(.1,base+rear);
-            if(gp<gap) {gap=gp;speed=sp;}
+            if(gp<gap) {gap=gp;speed=sp;if(who) *who=mover;}
         };
         for(const auto& o:occ_[size_t(lane)]) consider(o.rear,o.front,o.v,o.mover);
         // Lanes that start where this one starts (a split) or end where it ends (a merge): their
@@ -227,7 +228,7 @@ void CityTraffic::leader(const Vehicle& v,int self,double& gap,double& speed) co
 // vehicle's rear on lanes it left). Crossing traffic (more than 45 degrees) is the right of way's to
 // handle. S47: the ego's boxes by overlap with the path, whatever their heading (ego_in_path), and its
 // predicted ones too while the vehicle gives way at a merge ahead (Vehicle::merge_ahead).
-void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed) const {
+void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,int* source) const {
     constexpr double corridor_m=30,step=2;
     const auto front=g_->at(v.plan[0],v.s);
     // The path ahead, sampled (the vehicle's shift in its lane included).
@@ -244,8 +245,8 @@ void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed) 
     }
     {
         const double look=std::max(p_.ego_look_m,v.v*v.v/(2*2.0)+10);
-        double sp;const double d=ego_in_path(v,0,look,v.merge_ahead,sp);
-        if(d<gap) {gap=std::max(.1,d);speed=sp;}
+        double sp;bool predicted=false;const double d=ego_in_path(v,0,look,v.merge_ahead,sp,&predicted);
+        if(d<gap) {gap=std::max(.1,d);speed=sp;if(source) *source=predicted?3:2;}
     }
     if(path.size()<2) return;
     for(size_t k=0;k<obstacles_.size();++k) {
@@ -265,12 +266,13 @@ void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed) 
         const double along=at*step-o.length/2;
         if(along<-.5) continue;   // overlapping already: the lane bookkeeping's to sort out
         const double gp=std::max(.1,along);
-        if(gp<gap) {gap=gp;speed=o.v;}
+        if(gp<gap) {gap=gp;speed=o.v;if(source) *source=0;}
     }
 }
 
-double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed) const {
+double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed,bool* predicted) const {
     speed=0;
+    if(predicted) *predicted=false;
     if(!ego_ || ego_reach_.empty() || v.plan.empty()) return INFINITY;
     constexpr double step=2;
     const auto front=g_->at(v.plan[0],v.s);
@@ -309,7 +311,7 @@ double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swep
                 const bool along_path=std::cos(b[2]-p.yaw)>std::cos(std::numbers::pi/6);
                 const bool meets=along_path?(t_in>b[5]-p_.merge_headway_s && t_in<b[5]+p_.sweep_margin_s)
                                            :(t_in<b[5]+p_.sweep_margin_s && t_out>b[5]-p_.sweep_margin_s);
-                if(meets && overlap(P,{b[0],b[1],b[2],b[3],b[4]})) {speed=0;return a;}
+                if(meets && overlap(P,{b[0],b[1],b[2],b[3],b[4]})) {speed=0;if(predicted) *predicted=true;return a;}
             }
         }
     }
@@ -565,9 +567,13 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
             v.merge_ahead=merging(v);
             v.shift_target=shift_for_ego(v);
         } else if(std::isfinite(v.stop_dist)) v.stop_dist-=v.v*dt;
-        double gap,speed;leader(v,i,gap,speed);
+        if(v.standing) {v.a=0;v.v=0;v.for_ego=0;continue;}
+        // S51: what gives the gap when that is the ego (bookkeeping, metrics.json's ai_for_ego).
+        int who=0,source=-1;
+        double gap,speed;leader(v,i,gap,speed,&who);
         const double lane_gap=gap;
-        corridor(v,i,gap,speed);
+        corridor(v,i,gap,speed,&source);
+        v.for_ego=source>=0?source:who<0?1:0;
         if(debug_id_ && v.id==debug_id_ && t_>debug_from_ && t_<debug_from_+6) {
             std::printf("dbg t %.2f id %llu plan",t_,(unsigned long long)v.id);
             for(size_t k=0;k<std::min<size_t>(4,v.plan.size());++k) std::printf(" %s",g_->lanes[size_t(v.plan[k])].id.c_str());
@@ -575,12 +581,13 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
         }
         if(std::isfinite(v.stop_dist)) {
             const double d=v.stop_dist-p_.stop_margin_m;
-            if(d<gap) {gap=std::max(.1,d);speed=0;}
+            if(d<gap) {gap=std::max(.1,d);speed=0;v.for_ego=v.why=="ego"?4:v.why=="yield 0"?5:0;}
         }
         auto idm=v.idm;idm.v0=free_speed(v);
         v.a=sim::idm_accel(idm,v.v,gap,speed);
     }
     for(auto& v:vehicles) {
+        if(v.standing) {v.v=0;v.a=0;continue;}
         v.v=std::max(0.0,v.v+v.a*dt);
         v.s+=v.v*dt;
         v.shift+=std::clamp(v.shift_target-v.shift,-p_.shift_rate_mps*dt,p_.shift_rate_mps*dt);
@@ -595,9 +602,12 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
         else if(!v.forced) v.committed_prefab=0;
         extend_plan(v);
     }
+    // S51: an injected vehicle that leaves the lanes is counted apart (spawned / despawned stay the traffic's).
+    long long gone_injected=0;
+    for(const auto& v:vehicles) if(v.plan.empty() && v.injected) ++gone_injected;
     const auto before=vehicles.size();
     vehicles.erase(std::remove_if(vehicles.begin(),vehicles.end(),[](const Vehicle& v){return v.plan.empty();}),vehicles.end());
-    despawned+=(long long)(before-vehicles.size());
+    despawned+=(long long)(before-vehicles.size())-gone_injected;injected_gone+=gone_injected;
     // Entries.
     if(p_.spawn) {
         build_occupancy(ego);
@@ -617,6 +627,102 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
     }
     if(decide) count_contacts();
     ego_=nullptr;ego_reach_.clear();
+}
+
+Injection parse_injection(const std::string& text) {
+    Injection in;
+    const auto numbers=[](const std::string& v) {
+        std::vector<double> out;size_t at=0;
+        while(at<=v.size()) {
+            const size_t comma=v.find(',',at);
+            out.push_back(std::stod(v.substr(at,comma==std::string::npos?std::string::npos:comma-at)));
+            if(comma==std::string::npos) break;
+            at=comma+1;
+        }
+        return out;
+    };
+    size_t at=0;
+    while(at<text.size()) {
+        size_t end=text.find(';',at);if(end==std::string::npos) end=text.size();
+        const std::string part=text.substr(at,end-at);at=end+1;
+        if(part.empty()) continue;
+        const size_t eq=part.find('=');
+        if(eq==std::string::npos) throw std::runtime_error("injection: '"+part+"' is not key=value");
+        const std::string k=part.substr(0,eq),v=part.substr(eq+1);
+        try {
+            if(k=="name") in.name=v;
+            else if(k=="lane") in.lane=v;
+            else if(k=="back") in.back_m=std::stod(v);
+            else if(k=="s") in.s=std::stod(v);
+            else if(k=="pos") {const auto n=numbers(v);if(n.size()<2) throw std::runtime_error("pos needs x,y[,heading]");in.x=n[0];in.y=n[1];if(n.size()>2) in.heading_deg=n[2];}
+            else if(k=="at") in.at_s=std::stod(v);
+            else if(k=="near") {const auto n=numbers(v);if(n.size()!=3) throw std::runtime_error("near needs x,y,m");in.near_x=n[0];in.near_y=n[1];in.near_m=n[2];}
+            else if(k=="delay") in.delay_s=std::stod(v);
+            else if(k=="speed") in.speed_kmh=std::stod(v);
+            else if(k=="kind") {if(v=="car") in.kind=0;else if(v=="van") in.kind=1;else if(v=="bus") in.kind=2;else throw std::runtime_error("kind is car, van or bus");}
+            else if(k=="length") in.length_m=std::stod(v);
+            else if(k=="stand") in.standing=v=="1" || v=="true";
+            else throw std::runtime_error("unknown key");
+        } catch(const std::runtime_error& e) {throw std::runtime_error("injection '"+text+"': "+k+": "+e.what());}
+        catch(const std::exception&) {throw std::runtime_error("injection '"+text+"': bad value for "+k);}
+    }
+    if(in.lane.empty() && !(std::isfinite(in.x) && std::isfinite(in.y))) throw std::runtime_error("injection '"+text+"': needs lane= or pos=");
+    if(!std::isfinite(in.at_s) && !std::isfinite(in.near_m)) throw std::runtime_error("injection '"+text+"': needs at= or near=");
+    if(in.name.empty()) in.name=text;
+    return in;
+}
+
+bool CityTraffic::inject(const Injection& spec,uint64_t id,const std::vector<Mover>& ego,std::string* error) {
+    const auto fail=[&](const std::string& e) {if(error) *error=e;return false;};
+    std::vector<int> chain;double s=0;
+    if(!spec.lane.empty()) {
+        const int target=g_->find(spec.lane);
+        if(target<0) return fail("no lane "+spec.lane);
+        chain={target};
+        if(std::isfinite(spec.back_m)) {
+            s=g_->lanes[size_t(target)].length-spec.back_m;
+            // Back over the lanes before it (the first of prev; a junction lane only when there is no road).
+            while(s<0) {
+                const auto& prev=g_->lanes[size_t(chain.front())].prev;
+                if(prev.empty()) {s=0;break;}
+                int pick=prev.front();
+                for(const int q:prev) if(!g_->lanes[size_t(q)].junction) {pick=q;break;}
+                chain.insert(chain.begin(),pick);s+=g_->lanes[size_t(pick)].length;
+            }
+        } else s=std::isfinite(spec.s)?std::clamp(spec.s,0.0,g_->lanes[size_t(target)].length):0.0;
+    } else {
+        const double heading=std::isfinite(spec.heading_deg)?spec.heading_deg*std::numbers::pi/180:NAN;
+        Graph::Hit best;
+        for(const auto& h:g_->near(spec.x,spec.y,8)) {
+            if(std::isfinite(heading) && std::abs(std::remainder(h.heading-heading,2*std::numbers::pi))>std::numbers::pi/4) continue;
+            if(h.d<best.d) best=h;
+        }
+        if(best.lane<0) return fail("no lane near the injection's place");
+        chain={best.lane};s=best.s;
+    }
+    Vehicle v;
+    v.id=id;v.kind=spec.kind;v.injected=true;v.standing=spec.standing;
+    v.length=std::isfinite(spec.length_m)?spec.length_m:spec.kind==2?11.0:spec.kind==1?6.0:4.4;
+    v.width=spec.kind==2?2.5:spec.kind==1?2.1:1.85;
+    v.v0=std::max(.5,spec.speed_kmh/3.6);
+    v.idm={v.v0,spec.kind==2?1.8:1.3,2.0,spec.kind==2?1.0:1.5,2.0};
+    v.plan=chain;v.s=std::max(s,std::min(v.length,g_->lanes[size_t(chain.front())].length));
+    v.v=spec.standing?0.0:std::min(v.v0,double(curve_speed(chain.front(),v.s)));
+    extend_plan(v);
+    // Room: no vehicle (or the ego) within its length and 8 m ahead, nor its box on the ego's.
+    build_occupancy(ego);
+    if(!free_at(chain.front(),v.s,v.length+2)) return fail("no room");
+    {
+        double gap,speed;leader(v,-1000000,gap,speed);
+        if(gap<6) return fail("no room");
+        if(std::isfinite(gap) && !spec.standing) v.v=std::min(v.v,std::max(speed,(gap-6)/1.5));
+    }
+    const auto b=box(v);
+    for(const auto& m:ego) for(const auto& e:m.boxes)
+        if(overlap({b.x,b.y,b.yaw,v.length+2,v.width+1},{e[0],e[1],e[2],e[3],e[4]})) return fail("on the ego");
+    vehicles.push_back(std::move(v));
+    ++injected;
+    return true;
 }
 
 Pose CityTraffic::rear_pose(int lane,double r,const std::vector<int>& back) const {

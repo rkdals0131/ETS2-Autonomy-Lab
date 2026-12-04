@@ -10,6 +10,10 @@
 //             axle on the lane as before)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (S42: > 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
+//            [--inject "<spec>" (S51, repeatable: an AI vehicle put on the lanes at a set time, city_traffic.hpp Injection:
+//             lane=<C1 id>;back=<m>|s=<m> or pos=<x>,<y>[,<heading_deg>]; at=<s> or near=<x>,<y>,<m>; delay=<s>; speed=<km/h>;
+//             kind=car|van|bus; length=<m>; stand=1; name=<text>; it may drive no_vehicles roads)]
+//            [--turn-conflicts (S51: drive_speed's turn_conflicts, C9 of docs/43; needs the prediction headers)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -39,9 +43,11 @@ int main(int argc,char** argv) {
         for(int i=1;i<argc;++i) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
-            static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths"};
+            static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
+                                                        "--turn-conflicts"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
+            if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
             opt[a]=argv[++i];
         }
         const auto get=[&](const char* k,const std::string& fallback="") {auto it=opt.find(k);return it==opt.end()?fallback:it->second;};
@@ -76,7 +82,7 @@ int main(int argc,char** argv) {
         cfg.virtual_lead_range_m=std::stod(get("--virtual-lead-range","0"));
         cfg.yield_intent=get("--yield-intent","off");cfg.intent_match=get("--intent-match","auto");cfg.intent_uid=!opt.count("--intent-no-uid");
         cfg.planner_debug=opt.count("--planner-debug")>0;cfg.complete_prefabs=opt.count("--complete-prefabs")>0;
-        cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.overtake_policy=get("--overtake","confirm");
+        cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.turn_conflicts=opt.count("--turn-conflicts")>0;cfg.overtake_policy=get("--overtake","confirm");
         cfg.lane_departure_s=std::stod(get("--lane-departure-s","1"));
         cfg.max_standing_s=std::stod(get("--max-standing-s","0"));
         cfg.sample_every_s=std::stod(get("--sample-every","0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));

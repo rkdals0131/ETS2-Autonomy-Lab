@@ -38,6 +38,7 @@
 #include "planning/junction_yield.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -104,6 +105,12 @@ struct CityConfig {
     // Graph::load's complete_prefabs: a strip prefab's curves the strip left out (a roundabout's exits)
     // from the junction dump, so the AI can leave a roundabout before the ego's entry.
     bool complete_prefabs=false;
+    // S51 (43-1s): AI vehicles put on the lanes at set times (sim_city --inject, CityTraffic::inject); only these
+    // drive no_vehicles roads.
+    std::vector<Injection> injections;
+    // drive_speed's turn_conflicts (contract C9, docs/43: the space a turn takes outside the own lane, the
+    // traffic predicted into it, go / slow / wait / creep / blocked). Needs the prediction headers (43-1).
+    bool turn_conflicts=false;
 };
 
 struct StopEvent {
@@ -148,6 +155,44 @@ struct CityMetrics {
     std::vector<StopEvent> stops;
     std::string end_reason;
     nlohmann::json collision;                  // S47: the collision's record (who, which part, where); null without
+    // S51 (43-1s): per junction span of the followed lane the truck drove through (CitySim::watch_turns, every 0.1 s
+    // from its front 40 m before the span until its rear is past it). The truck's outline (tractor corners and side
+    // middles, trailer sides every 2.3 m) against the C1 lanes: its own (every lane the C1 tracker was on, had
+    // behind it or planned 6 ahead while the record was open) and the others (inside another lane's band: their space; oncoming: heading over 120 deg
+    // from its own lane there). out: past the own lanes' band, any side.
+    struct Turn {
+        std::string prefab;double s=0,s_end=0,radius_m=INFINITY;
+        double t_first=NAN,t_last=NAN;
+        double out_m=0,tractor_out_m=0,trailer_out_m=0,others_m=0,oncoming_m=0,others_s=0,t_in=NAN,t_out=NAN;
+        double lane_tractor_out_m=0,lane_trailer_out_m=0,error_max_m=0;   // against the followed lane (CityMetrics::Lateral's)
+        // C9 (turn_conflicts): the turn's EgoSweeps while the record was open, their largest out_m (any space, 0 when
+        // inside) and their largest out in someone else's space (EgoSweep::max_out_m); NaN without.
+        double planned_out_m=NAN,planned_others_m=NAN;
+        // The AI boxes against the truck's points in the others' space: closest box distance (to the truck's boxes,
+        // while it is in their space), the least time between a point and a box over it (raw, grown 2 m along and
+        // 0.5 m aside), the 0.1 s samples with a grown box over a point within 1 s.
+        double min_distance_m=INFINITY,time_gap_s=INFINITY,time_gap_grown_s=INFINITY;uint64_t distance_ai=0,gap_ai=0;
+        int inside_margin=0;
+        bool open=true;double closing_t=NAN;
+        struct Point {float t,x,y;};
+        struct AiBox {float t,x,y,yaw,length,width;uint64_t id;};
+        std::vector<Point> points;std::vector<AiBox> ai;std::vector<int> own;
+        int own_seeds=0;                       // 1 once the lanes along the followed path were added to own
+        std::vector<std::string> own_ids;      // own's lane ids, kept at the close (metrics: own_lanes)
+        nlohmann::json c9;                     // C9's record of the turn (plans seen, waits), null without
+    };
+    std::vector<Turn> turns;
+    // S51: AI vehicles whose following gap the ego set (Vehicle::for_ego 2-5: the ego's box or its predicted one in
+    // the path, holding at the stop line for it, giving way to it) while they slowed or stood: one event per vehicle
+    // until 1 s without it.
+    struct ForEgo {uint64_t id=0;int source=0;double t0=0,t1=0,max_decel=0;bool stopped=false,injected=false;};
+    std::vector<ForEgo> for_ego;
+    // S51: the truck standing over 10 s for an AI vehicle (its ACC lead, the junction yield's or the turn conflict's vehicle)
+    // while that vehicle, held by the truck (as above), stands over 10 s: waiting for each other.
+    struct Deadlock {double t0=0,t1=0;uint64_t ai=0;};
+    std::vector<Deadlock> deadlocks;
+    std::vector<nlohmann::json> injections;    // S51: what each injection did
+    double prediction_ms=0;std::vector<float> prediction_call_ms;   // C9's own time (turn_conflicts)
     double realtime_factor() const {return wall_s>0?sim_s/wall_s:0;}
 };
 
@@ -237,6 +282,20 @@ private:
     struct IntentCheck {uint64_t id;double x,y,t0;bool leaves;std::string prefab,why;};
     std::vector<IntentCheck> intent_checks_;std::set<std::string> intent_keys_;
     void check_intents();
+    // S51 (43-1s): the injections due (CityConfig::injections), the turns' measures (CityMetrics::Turn), the AI held
+    // by the ego and the deadlocks.
+    struct Injecting {Injection spec;uint64_t id=0;double due=NAN,trigger_t=NAN;bool done=false;std::string last_error;};
+    std::vector<Injecting> injecting_;
+    void inject_due();
+    struct Held {size_t event=0;double last=-1e9,stand_since=-1;};
+    std::map<uint64_t,Held> held_;
+    double ego_stand_since_=-1;std::map<uint64_t,size_t> deadlock_open_;
+    void watch_ai_for_ego();
+    // The lateral measures' last 0.1 s values (lateral_measures), for watch_turns.
+    struct LatTick {double t=-1,error=0,tractor=0,trailer=0;} lat_tick_;
+    void watch_turns();
+    void fill_objects();
+    void close_turn(CityMetrics::Turn& turn);
     void write_log();
     void sample_scene();
     void write_samples_meta() const;

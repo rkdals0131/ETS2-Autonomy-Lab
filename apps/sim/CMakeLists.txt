@@ -101,6 +101,13 @@ foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtR
              CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
-             CityAiKeepsOffNoVehicleRoads)
+             CityAiKeepsOffNoVehicleRoads CityInjectedVehicle)
   add_test(NAME ${case} COMMAND city_test ${case})
+endforeach()
+# S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.
+foreach(case CityTurnWaitsForOncoming CityTurnGoesPastFarStandingCar CityTurnBlockedByStandingVan)
+  add_test(NAME ${case} COMMAND city_test ${case})
+  if(NOT EXISTS ${AUTONOMY_SRC}/prediction/st_plan.hpp)
+    set_tests_properties(${case} PROPERTIES DISABLED TRUE)
+  endif()
 endforeach()

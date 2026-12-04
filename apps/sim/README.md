@@ -227,6 +227,8 @@ apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-c
 | `--no-samples`, `--log-radius` | 켜짐, 160 m | 학습 표본, 기록에 넣는 AI 범위 |
 | `--lateral` | `drive` | 자차 횡방향: `drive`(S36, `drive_speed`의 횡방향 사슬과 측정 플랜트), `snap`(S36 전: 차로 위에 고정) |
 | `--junction-paths` | 꺼짐 | `drive_speed`의 크게 돌기(`junction_paths`, 런처의 시험 스위치). 켜면 provider가 장면 파일(반경 180 m)도 씀 |
+| `--turn-conflicts` | 꺼짐 | S51: `drive_speed`의 `turn_conflicts`(C9, docs/43). 예측 헤더가 든 L3 빌드에서만(아래 "좁은 회전과 맞은편 차") |
+| `--inject` | — | S51: 정해진 때 AI 차 하나를 놓음(여러 번). 형식은 아래 "좁은 회전과 맞은편 차" |
 | `--overtake` | `confirm` | planner의 `overtake_policy`. `auto`면 추월과 오른쪽 차로 복귀를 실행함(`drive`만) |
 | `--lane-departure-s` | 1 | 움직이는데 LCC가 이만큼 조향하지 않으면 끝냄(`lane_departure`) |
 | `--route` | — | provider follow에 넘기는 경로 파일(`--route`). walker가 경로 위 prefab에서 경로의 출구를 고르고, 지금 차로로 그 출구에 못 가면 `route_lane_mismatch`를 내서 planner가 차선을 바꿈(아래 "경로 띠와 병렬 배치") |
@@ -611,19 +613,106 @@ cmake --build <폴더>/apps/sim/build -j 2
   - drive5-city t24n0 l0 s2(우회전): 2.35 m / 6.4 s, 2.57 m(252.3 s), 1.61 m.
   - 재현 명령은 각 실행의 `plan-same.json` 인자에 `--provider apps/sim/out/provider/map_lane_provider.dll --game <게임 폴더> --out <폴더>`를 붙입니다. drive4-rb는 시드 1과 2가 같은 값이었습니다.
 
+## 좁은 회전과 맞은편 차 (S51, 2026-12-04, docs/43 묶음 43-1s)
+
+docs/43의 회전 충돌 판단(계약 C9, `drive_speed`의 `turn_conflicts`)을 시뮬레이터에서 보려고 넣은 것입니다. 새 옵션을 주지 않으면 동작은 그대로입니다(같은 실행의 `episode.jsonl`·`decisions.jsonl`·`samples.jsonl`이 바이트 단위로 같고 `metrics.json`에 칸만 늘어남).
+
+### 옵션
+
+- **`--inject "<spec>"`**(여러 번 줄 수 있음): 정해진 때 AI 차 하나를 차로에 놓습니다(`city_traffic.hpp`의 `Injection`). 자리는 `lane=<C1 id>;back=<m>`(그 차로 끝에서 m 뒤, 모자라면 앞 차로로 거슬러 감) 또는 `s=<m>`, 또는 `pos=<x>,<y>[,<방향 deg>]`(8 m 안, 방향 45° 안의 가장 가까운 차로). 때는 `at=<s>` 또는 `near=<x>,<y>,<m>`(자차 앞범퍼가 그 점에서 m 안에 들어올 때), 그 뒤 `delay=<s>`. 나머지는 `speed=<km/h>`(기본 40), `kind=car|van|bus`, `length=<m>`, `stand=1`(서 있는 차: 움직이지 않고 C9 예측에는 주차 차로 넘김), `name=`입니다. 놓은 차만 `no_vehicles` 길을 다닐 수 있습니다(다음 차로 고르기). 자리가 없거나("no room") 자차 상자와 겹치면("on the ego") 20 s까지 다시 해 봅니다. 놓은 차는 `despawned`에 세지 않고 `ai.injected`, `ai.injected_gone`에 셉니다. 결과는 `metrics.json`의 `injections`와 `decisions.jsonl`의 `inject` event입니다.
+- **`--turn-conflicts`**: `drive_speed`의 `turn_conflicts`(C9)를 `gt_drive_node.cpp`와 같은 자리에 넣습니다. `junction_turn::Inputs`에 `conflicts`, 가속도, 연결각, 트레일러, 곡선·교차로 상한 전의 속도(설정 속도와 제한속도), 지키는 정지(150 m 안의 planner 정지, 양보가 아닌 것)를 주고, AI 목록(`TrafficObject`)에 가속도와 주차 여부를 채웁니다. `Frame`의 `conflict_cap`은 속도 상한으로, `wait_line_s`(Wait, Blocked)는 planner 정지선보다 가까우면 그 대신 ACC의 정지선으로, Creep은 `CrawlSpeed`의 페달로 씁니다. 이 정지는 `stops`에 "turn conflict"로 남습니다. 예측 헤더(`prediction/st_plan.hpp`)가 없는 L3로 빌드하면 이 옵션은 오류를 냅니다(시험 세 개는 ctest에서 꺼짐).
+
+### `metrics.json`의 새 칸
+
+- **`turns`**: 따르는 차로의 교차로 구간(`junction` event)마다 하나. 앞범퍼가 구간 40 m 앞에 올 때부터 트레일러 끝이 구간을 지날 때까지 0.1 s마다 잽니다. 트랙터 6점(앞·가운데·뒤 × 양옆)과 트레일러 14점(길이 7곳 × 양옆)을 C1 차로와 비교합니다. 자기 차로는 두 가지를 합친 것입니다. 첫째, 기록이 열릴 때(구간 40 m 앞) C1 추적의 차로에서 시작해 구간 30 m 뒤까지 그래프를 따라간 차로입니다. 갈림마다 따르는 경로에서 가장 덜 벗어나는 다음 차로를 고릅니다(점들의 최대 거리, 한 차로 더 앞까지 보고, 3.5 m 안; 넓은 회전의 경로는 곡선 1.5 m 옆). 둘째, 기록이 열려 있는 동안 C1 추적이 지난·있던·앞으로 갈(6개) 차로입니다. C1 추적만으로는 여러 조각으로 갈라진 곡선에서 다른 갈래를 잡는 일이 있었습니다. 그때는 반경 10 m 회전에서 경로 곡선 밖 1.0 m인 트레일러를 5.4 m로 잰 적이 있어(2026-12-05) 첫째를 더했습니다. 쓴 차로 id는 `own_lanes`에 남습니다.
+  - `encroach`: `out_m`(자기 차로 띠 밖 최대, 트랙터·트레일러 따로), `others_m`(남의 차로 띠 안으로 들어간 최대; 같은 높이, 6 m 안), `oncoming_m`(그 가운데 방향이 120°보다 다른 차로), `others_s`, `t_in`·`t_out`, 따르는 차로 기준 값(`lane_tractor_out_m`, `lane_trailer_out_m`, `error_max_m`: 추적 오차), 남의 공간에 있는 동안 가장 가까운 AI 상자 거리(`min_distance_m`, `distance_ai`), 같은 자리를 자차 점과 AI 상자가 지난 시각 차의 최소(`time_gap_s`, 상자를 길이 방향 2 m·옆 0.5 m 키운 값 `time_gap_grown_s`), 키운 상자가 1 s 안에 덮은 0.1 s 표본 수(`inside_margin`), C9의 계획 값(`planned_out_m`: 그 구간 EgoSweep들의 `out_m` 최대, `planned_others_m`: 남의 공간 안 최대)과 차이(`out_over_planned_m`, `others_over_planned_m`).
+  - `ai_for_ego`: 그 회전 동안(끝 뒤 8 s까지) 자차 때문에 줄이거나 선 AI 사건 수, 선 수, 최대 감속, 2 m/s² 넘은 수. `ego_waits`: 그 동안의 자차 정지(이유, 길이 `duration_s`). `wait_s`, `conflict_wait_s`("turn conflict" 정지만), `deadlocks`. `c9`: `turn_conflicts`일 때 계획이 바뀐 시각과 계획·단계·차(`plans`), 가장 긴 대기, 접근(creep) 수, 마지막 C9-5 기록.
+- **`ai_for_ego`**(실행 전체): AI 차의 `for_ego`(1 자차가 그 차로 앞에, 2 자차 상자가 길에, 3 예측 상자, 4 정지선에서 "ego", 5 정지선에서 자차에게 양보 "yield 0")가 2 이상이고 줄이거나 서 있던 구간마다 사건 하나(1 s 끊기면 새 사건): 수, 선 수, 줄인 수, 최대 감속, 2 m/s² 넘은 수, 놓은 차 수, 목록 40개.
+- **`deadlocks`**: 자차가 어떤 AI 차 때문에(ACC 앞차, planner 교차로 양보의 차, C9의 차) 10 s 넘게 서 있고 그 차도 자차 때문에 10 s 넘게 서 있는 경우(서로 기다림). 자차가 기다리는 차가 바뀌었다가 돌아오면 새 사건으로 셉니다. 그래서 `turn_scenes.py summary`는 사건 수(`deadlocks`)와 함께 교착이 있었던 실행 수(`deadlock_runs`), 실행별 차 수의 합(`deadlock_pairs`)도 냅니다.
+- **`cost_ms.prediction`**, **`prediction_cost`**(`calls`, `p99_ms`, `max_ms`): 결정을 내린 구간의 C9 기록이 새로 만들어질 때마다 그 기록의 `cost_ms`. 모든 구간의 C9 시간은 `cost_ms.junction_turns`에 들어 있습니다.
+- `episode.jsonl`의 `c9`(`turn_conflicts`일 때만): [구간, 계획, 대기선까지 provider 거리, 상한, creep, 차, 단계, ACC에 준 대기선까지 앞범퍼 거리].
+
+### 장면 (`python/turn_scenes.py`)
+
+```powershell
+# 연구 사례 띠(provider 실행만, SD 캐시는 사본)
+py -3 -I apps/sim/python/turn_scenes.py strips --sdmap-cache <sdmap-cache.bin 사본>
+# 계획 세 개(apps/sim/out/batch-s51)
+py -3 -I apps/sim/python/turn_scenes.py plan
+# C9 헤더가 든 빌드 하나로 전(--junction-paths)과 후(--junction-paths --turn-conflicts)를 한 개씩 동시에, 요약과 비교까지
+py -3 -I apps/sim/python/turn_scenes.py both --exe <sim_city.exe> --out <폴더>
+# 빌드 둘(예: C9 전 L3의 빌드와 C9 L3의 빌드)로 나눠 돌릴 때: run을 한 개씩 동시에, 그다음 summary와 compare
+py -3 -I apps/sim/python/turn_scenes.py run --set before --jobs 1 --exe <전 빌드> --out <폴더>/before
+py -3 -I apps/sim/python/turn_scenes.py run --set after --jobs 1 --exe <후 빌드> --out <폴더>/after
+py -3 -I apps/sim/python/turn_scenes.py summary --out <폴더>/after
+py -3 -I apps/sim/python/turn_scenes.py compare --before <폴더>/before --after <폴더>/after
+```
+
+- `plan-narrow.json`(48): S47의 좁은 회전 여섯(t27n0, t30n0, t8n0, t1n0, t34n0, t24n0: 모두 `no_vehicles` 길)에 `plan-same.json`의 인자 그대로, 출구 길의 맞은편 차로에 차 하나를 놓습니다. 그 차로가 교차로에 닿는 점에서 앞범퍼가 40 m 안에 오면 20·50·80·110 m 뒤에 30 km/h로. 시드는 그 실행의 것과 3.
+- `plan-research.json`(30): `research/junction_turn/out/cases.csv`의 3 m 길 사례 셋. 사례와 이 띠들의 3 m 차로(S42–S51 띠의 149개)는 C1에서 모두 `no_vehicles`입니다(게임 AI가 다니지 않음). 그래서 3 m 길에서 AI가 다니는 4.5 m `local` 길로 나가는 몽펠리에 `narrow_x_r1_minim_t`의 우회전 02R(반경 3.5 m, 사례 가운데 가장 좁음)과 좌회전 01L, 그리고 양쪽이 3 m인 하노버 `minim_t` 10R(놓은 차만)을 골랐습니다. C1 띠는 자기 길의 반대 방향 차로를 넣지 않으므로, 각 회전을 그 교차로를 다른 쪽으로 지나는 띠의 회전 이탈로 만듭니다(출구 길의 교차로로 오는 차로가 그 띠의 들어오는 곁가지). 02R의 출구 곁가지는 83 m 뒤 플레이어만 막는 벽("dead end")에서 끝나 `lane_end`로 끝납니다. 시드 1·2마다 놓지 않은 실행 하나와 위와 같은 네 가지.
+- `plan-same.json`(114): S47의 것 그대로.
+- 모든 실행에 `--junction-paths`. 이름이 두 묶음에서 같아 `compare`가 짝짓습니다. provider는 `apps/sim/out/provider-f5cd50b`(고치지 않음)입니다. 이 provider는 옆 차로 찾기를 벽시계 2 s마다도 하므로 같은 실행도 부하에 따라 조금 달라질 수 있습니다. 전후는 같은 부하(한 개씩 동시에)로 돌립니다.
+
+### 결과 (2026-12-05, `apps/sim/out/batch-s51`)
+
+- **빌드.**
+  - 전(before): L3 85f8178(C9 헤더 없음)에 지금 작업 트리의 `apps/sim`을 얹은 빌드, `--junction-paths`.
+  - 후(after): L3 2533408(S50의 C9 커밋, 00:30) 뒤 00:52에 만든 작업 트리 빌드, `--junction-paths --turn-conflicts`.
+  - 두 빌드의 해시는 `final-headers.txt`에 있습니다. C9를 켜지 않으면 후 빌드는 전 빌드와 같습니다(t27n0 실행의 `episode`·`decisions`·`samples`가 바이트 단위로 같음).
+- **실행 조건.**
+  - provider는 `provider-f5cd50b`이고, 끝난 뒤 31개 파일의 크기와 시각이 그대로였습니다.
+  - 한 개씩 동시에 돌렸습니다. 다만 전이 12분 먼저 끝나, 후의 같은 계획 마지막 16회쯤은 혼자 돌았습니다.
+  - 실행마다 실시간 대비(rtf)는 `results-*/run.log`와 `turns-summary.json`에 있습니다. 중앙값은 다음과 같습니다(전 → 후).
+
+    | 묶음 | rtf 중앙값 |
+    |---|---|
+    | 좁은 회전 | 9.45 → 8.73 |
+    | 연구 | 8.82 → 8.58 |
+    | 같은 계획 | 9.34 → 8.89 |
+
+- **결과 파일.** 비교는 `compare.txt`, 경로 판정은 `results-*/route-check.txt`(S49의 `route_check.py`)입니다.
+
+| | 좁은 회전 48 | 연구 30 | 같은 계획 114 |
+|---|---|---|---|
+| 충돌 | 21 → 19 | 6 → 3 | 0 → 0 |
+| 끝까지 서 있음(120 s) | 0 → 12 | 0 → 5 | 0 → 17 |
+| 도착 | – | – | 19 → 19 |
+| 교착이 있었던 실행(차 수) | 0 → 12 (14) | 0 → 0 | 0 → 17 (17) |
+| 반경 6 m 아래 추적 오차 0.4 m 넘음 | 16 → 7 (최대 1.80 m, t24n0) | 12 → 10 (02R, 1.99 m) | 3 → 2 |
+| 남의 공간 이탈이 계획 + 0.4 m 넘음 | – → 0 | – → 0 | – → 0 |
+| 남의 공간에서 키운 AI 상자 1 s 안(실행 수) | 27 → 17 | 12 → 3 | 0 → 1 |
+| 회전 중 AI 감속 2 m/s² 넘음 | 57 → 66 | 11 → 4 | 64 → 61 |
+| 회전 충돌 대기(서 있음으로 끝나지 않은 실행의 회전) | 9회, 중앙값 3.8 s, 최대 7.6 s | 10회, 8.6 s, 11.1 s | 14회, 6.6 s, 36.2 s |
+| C9 기록 시간 p99(실행별 중앙값/최대) | 2.4/3.4 ms | 2.1/2.4 ms | 2.5/10.3 ms |
+
+- 같은 계획의 경로 판정에서 경로를 벗어난 실행 37개는 전후가 같은 줄입니다. 그 가운데 32개는 출발 0 s에 벗어난 것으로, 경로 파일에 출발 길이 없어서 생깁니다. 마지막 prefab에서 다른 쪽으로 간 실행은 0 → 10이고, 모두 회전을 마치지 못하고 서 있음으로 끝난 실행입니다.
+- docs/43 "볼 것(후)"
+  - 맞은 것: 남의 공간 이탈이 계획 + 0.4 m를 넘은 회전은 없습니다.
+  - 아닌 것: 충돌 0, 교착 0, AI 2 m/s² 넘는 감속 0, 반경 6 m 아래 추적 오차 0.4 m 미만, 같은 계획 114회에서 서 있음이 늘지 않음.
+- **원인.** 후 빌드의 기록으로 본 것이며, 고치는 것은 L3입니다.
+  - **충돌:** 자차에게 양보하려고 정지선에 선 AI 차를 받았습니다. Wait나 Blocked가 나도 대기선이 "멈출 수 있는 곳"(`st_plan.hpp:346`, 2.5 m/s² 가정)으로 트럭을 따라 밀립니다. 그러다 `leave_s`에 닿으면 "inside the space: going on"(`st_plan.hpp:355`)이 되고, 그 뒤로는 Blocked도 보지 않습니다(`:343`). ACC는 맞은편이나 다른 곡선에 선 차를 앞차로 보지 않습니다. 2 m/s 아래 저속 제동은 공회전 밀림 때문에 0.2–0.7 m/s²밖에 내지 못합니다.
+  - **교착(좁은 회전 t27n0·t30n0·t8n0의 8회, 같은 계획 17회 가운데 상대의 자리를 본 15회):** C9가 기다린 차는 트럭 18–26 m 뒤에 같은 쪽(−5°~−41°)을 보고 서 있는 차입니다. 트럭 뒤에 줄 선 차, 또는 빨간불이나 "ego" 때문에 선 차입니다. 이런 차에도 서 있음에서 출발하는 직선 가설이 붙어(`predict.hpp:192`) 트럭의 공간을 지나는 것으로 예측됩니다. 또 기다리는 차가 바뀔 때마다 creep 조건이 처음부터 다시 셉니다(`interaction.hpp:119`).
+  - **t34n0 서 있음 4회:** 자차에게 양보하는 AI 차가 공간 안에 서 있어 Blocked가 났고, 둘이 서로 기다렸습니다.
+  - **연구 장면 서 있음 5회:** 하노버 10R 시드 2는 앞 교차로(`456b66acd9ec0389`)에서 차가 끊이지 않아 120 s를 기다렸습니다.
+
+### 시험
+
+`CityInjectedVehicle`(합성 교차로: `no_vehicles` 출구로 가는 놓은 차, 서 있는 승합차, 잘못된 자리·속도)와 S51의 C9 시험 셋입니다. C9 시험 셋의 조건은 3 m 차로 우회전, 반경 8 m T자, 출구는 3 m 양방향 길, 맞은편 차로는 T를 곧게 지남, 장면 파일 없음입니다. 세 시험은 다음과 같습니다: `CityTurnWaitsForOncoming`(15 km/h 버스가 회전할 때쯤 T에 옴. 대기선 앞에서 1 m/s 아래로 줄이고, 몸이 맞은편 차로에 들어가는 때가 버스가 지난 뒤여야 함. 버스는 앞범퍼가 T에서 40 m일 때 놓아 대기를 대기선 30 m쯤 앞에서 정하게 함. 처음처럼 12 m 앞에서 정하면(6 m/s, 1.4 m/s² 필요) 2 m/s 아래 저속 제동이 공회전 밀림을 이기지 못해 0.2–0.7 m/s²밖에 못 줄였음. 그러면 대기선이 트럭을 따라 공간까지 밀리고 "inside the space"로 지나감. 끝까지 서는 것은 요구하지 않음: 대기가 먼저 풀릴 수 있음), `CityTurnGoesPastFarStandingCar`(150 m 밖에 선 차: 서지 않고 돎), `CityTurnBlockedByStandingVan`(앞이 돌아 나갈 자리에 선 승합차: Blocked, 차로를 벗어나기 전에 섬). 세 시험은 예측 헤더가 없는 L3에서는 ctest에서 꺼집니다.
+
 ## 파일 (실제 지도 시뮬레이터)
 
 | 파일 | 내용 |
 |---|---|
 | `src/city/graph.*` | C1 읽기, 덤프의 우선권·교차 레코드, 기하 충돌 지점, 신호 키, 격자 찾기 |
 | `src/city/signals.*` | 신호 시간표, 상태, SemaphoreState 항목 |
-| `src/city/city_traffic.*` | AI 교통(S47: `no_vehicles` 길 안 씀, 자차 상자와 3 s 휩쓸 영역, 합류는 3 s 안에 올 자차 뒤로, 맞은편 자차에게 차로 안에서 비키기, 줄 뒤 차·먼저 기다린 차 규칙, 높이 차 3 m) |
+| `src/city/city_traffic.*` | AI 교통(S47: `no_vehicles` 길 안 씀, 자차 상자와 3 s 휩쓸 영역, 합류는 3 s 안에 올 자차 뒤로, 맞은편 자차에게 차로 안에서 비키기, 줄 뒤 차·먼저 기다린 차 규칙, 높이 차 3 m); S51: 놓는 차(`Injection`, `inject`), 자차 때문에 줄인 까닭(`for_ego`) |
 | `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일 |
-| `src/city/city_sim.*` | 자차, planner, drive_speed 횡방향·종방향 사슬, 지표, 기록, 표본(C7 v2), `samples.meta.json`; S47: AI에게 넘기는 자차 상자와 휩쓸 영역 예측(`predict_sweep`), 충돌 기록(`metrics.json`의 `collision`) |
+| `src/city/city_sim.*` | 자차, planner, drive_speed 횡방향·종방향 사슬, 지표, 기록, 표본(C7 v2), `samples.meta.json`; S47: AI에게 넘기는 자차 상자와 휩쓸 영역 예측(`predict_sweep`), 충돌 기록(`metrics.json`의 `collision`); S51: 놓기, 회전 기록(`watch_turns`), AI 감속과 서로 기다림(`watch_ai_for_ego`), `--turn-conflicts`(C9) |
 | `src/city/truck_plant.hpp` | 자차 횡방향 플랜트(S36): 측정 조향 1차와 굴절차 운동학 |
 | `src/city/city_main.cpp` | `sim_city` 명령 |
-| `tests/city_test.cpp` | 합성 교차로 시험 20개: `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs`, S36의 `CityPlantTurns`(플랜트만: 조향 1차의 정상값, 효과 축거의 요 각속도, 원 위의 연결각, 정지 상태의 상한), `CityEgoTracksTheLane`(0.6 m 옆에서 LCC 합류로 중심에 돌아옴, 2.4 m 옆은 1 s 뒤 `lane_departure`, snap은 차로 위), `CityEgoTurnsAtTheJunction`(반경 15 m 좌회전: 추적 오차 0.17 m, 트레일러가 안쪽으로 0.99 m 차로 밖, 연결각 0.52 rad), `CityEgoChangesLane`(경로 출구 event로 planner가 왼쪽 깜빡이, 3 s 뒤 `drive_speed`의 깜빡이 차선 변경이 왼쪽 차로 파일로 합류), `CitySamplesV2`(C7 v2의 모든 칸, 앞 궤적 0.1 s 간격 80점, 자차 좌표계, 물체 과거, meta, SHA-256), S47의 `CityAiKeepsOutOfTheEgoSweep`(차로 밖 자차의 트레일러가 가로놓인 곡선: 다가오는 차는 진입선에서 "ego"로, 교차로 안의 차는 트레일러 앞에서 섬; 진입선 바로 너머를 덮는 예측 상자가 있는 동안 기다리다 없어지면 지나감), `CityAiQueueHeadGoes`(직진 곡선을 가로지르는 회전 곡선의 줄 맨 앞 차가 바로 뒤 직진 차에게 양보하지 않음; S47 전 규칙으로는 26.7 s에 강제 진입), `CityAiMergesBehindTheEgo`(한 prefab 안에서 자차 차로로 합쳐지는 곡선의 느린 차가 3 s 안에 합류 지점에 올 20 m/s 자차 뒤로 들어감; S47 전 규칙으로는 예측 상자를 자차 속도의 앞차로 보고 트레일러 옆으로 들어감), `CityAiKeepsOffNoVehicleRoads`(`no_vehicles`로 표시한 남북 도로에는 처음 배치·진입 생성·다음 차로 고르기 모두 없음) |
+| `tests/city_test.cpp` | 합성 교차로 시험 24개(S51의 `CityInjectedVehicle`, `CityTurnWaitsForOncoming`, `CityTurnGoesPastFarStandingCar`, `CityTurnBlockedByStandingVan`은 위 "좁은 회전과 맞은편 차"): `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs`, S36의 `CityPlantTurns`(플랜트만: 조향 1차의 정상값, 효과 축거의 요 각속도, 원 위의 연결각, 정지 상태의 상한), `CityEgoTracksTheLane`(0.6 m 옆에서 LCC 합류로 중심에 돌아옴, 2.4 m 옆은 1 s 뒤 `lane_departure`, snap은 차로 위), `CityEgoTurnsAtTheJunction`(반경 15 m 좌회전: 추적 오차 0.17 m, 트레일러가 안쪽으로 0.99 m 차로 밖, 연결각 0.52 rad), `CityEgoChangesLane`(경로 출구 event로 planner가 왼쪽 깜빡이, 3 s 뒤 `drive_speed`의 깜빡이 차선 변경이 왼쪽 차로 파일로 합류), `CitySamplesV2`(C7 v2의 모든 칸, 앞 궤적 0.1 s 간격 80점, 자차 좌표계, 물체 과거, meta, SHA-256), S47의 `CityAiKeepsOutOfTheEgoSweep`(차로 밖 자차의 트레일러가 가로놓인 곡선: 다가오는 차는 진입선에서 "ego"로, 교차로 안의 차는 트레일러 앞에서 섬; 진입선 바로 너머를 덮는 예측 상자가 있는 동안 기다리다 없어지면 지나감), `CityAiQueueHeadGoes`(직진 곡선을 가로지르는 회전 곡선의 줄 맨 앞 차가 바로 뒤 직진 차에게 양보하지 않음; S47 전 규칙으로는 26.7 s에 강제 진입), `CityAiMergesBehindTheEgo`(한 prefab 안에서 자차 차로로 합쳐지는 곡선의 느린 차가 3 s 안에 합류 지점에 올 20 m/s 자차 뒤로 들어감; S47 전 규칙으로는 예측 상자를 자차 속도의 앞차로 보고 트레일러 옆으로 들어감), `CityAiKeepsOffNoVehicleRoads`(`no_vehicles`로 표시한 남북 도로에는 처음 배치·진입 생성·다음 차로 고르기 모두 없음) |
 | `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv`의 mcap·matplotlib) |
 | `python/city_strips.py` | S42: 경로 파일을 따라 띠 만들기(자르기, provider `--export-lane-graph --route`, 덤프, 차로별 출발 자세), 경로 없이 만든 띠의 경로 파일과 회전 이탈 경로(C1과 덤프로) |
 | `python/city_batch.py` | S42: 띠·시드·옵션 목록(plan), 병렬 실행(run: 기본 2개, 낮은 우선순위, 끝난 것 건너뜀), 요약(summary: 끝 이유, 실시간 대비, 차선 변경 줄) |
+| `python/turn_scenes.py` | S51: 연구 사례 띠, 좁은 회전 장면 계획(맞은편 차 놓기), 전후 실행(`run`, `both`), 회전 요약과 비교 |
 | `python/test_city_strips.py` | S42: 위 두 도구의 시험(합성 띠, 게임·provider 없음). ctest 이름 `StripTools` |

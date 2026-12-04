@@ -2,6 +2,7 @@
 #include "control/acc_leads.hpp"
 #include "control/acc_mpc.hpp"
 #include "control/curve_speed.hpp"
+#include "control/junction_speed.hpp"
 #include "control/junction_turn.hpp"
 #include "control/lane_change_request.hpp"
 #include "control/lane_gap.hpp"
@@ -35,6 +36,15 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+
+// S51 (43-1s): drive_speed's turn_conflicts (contract C9, docs/43) when the L3 headers this build compiles have it.
+#if __has_include("prediction/st_plan.hpp")
+#define ETS2_SIM_C9 1
+#include "control/yard_follow.hpp"
+#include "prediction/st_plan.hpp"
+#else
+#define ETS2_SIM_C9 0
+#endif
 
 #ifndef ETS2_BEHAVIOR_TREE
 #define ETS2_BEHAVIOR_TREE ""
@@ -145,6 +155,13 @@ struct CitySim::Planner {
     bool steering=false,lane_frame=false;double steering_target=0,steering_rate=0,input=0;
     junction_turn::Frame junction;
     uint8_t mpc_status=0;
+    // S51: turn conflicts (C9, docs/43) as drive_speed: this frame's wait line given to the ACC instead of the planner's
+    // (front bumper to it, m), the creep's pedals, the last C9 record counted (its cost).
+    bool turn_wait=false;double turn_wait_ahead_m=NAN;
+#if ETS2_SIM_C9
+    control::CrawlSpeed turn_crawl;bool turn_crawling=false;
+#endif
+    std::string prediction_seen;
 };
 
 struct CitySim::Log {
@@ -211,6 +228,12 @@ void CitySim::reset() {
     P.tree=P.factory.createTreeFromText(xml);
     t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;free_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;standing_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
     c1_lane_=-1;exit_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;yaw_rate_=0;lcc_off_since_=-1;
+    // S51: the injections (ids from 900001, far above the traffic's own) and the measures' state.
+    injecting_.clear();
+    for(size_t k=0;k<cfg_.injections.size();++k) {Injecting in;in.spec=cfg_.injections[k];in.id=900001+k;injecting_.push_back(std::move(in));}
+    held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};
+    if(cfg_.turn_conflicts && (!ETS2_SIM_C9 || cfg_.lateral!="drive"))
+        throw std::runtime_error(ETS2_SIM_C9?"turn conflicts need lateral drive":"turn conflicts: this build has no prediction headers (C9, docs/43)");
     start_pose();
     // Lane files.
     if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
@@ -294,7 +317,7 @@ void CitySim::reset() {
     traffic_.reset(&graph_,&signals_,cfg_.traffic_params,cfg_.seed);
     if(cfg_.traffic) traffic_.populate(ego_movers());
     else {auto p=cfg_.traffic_params;p.spawn=false;traffic_.reset(&graph_,&signals_,p,cfg_.seed);}
-    objects_.clear();traffic_.objects(x_,y_,300,objects_);
+    objects_.clear();traffic_.objects(x_,y_,300,objects_);fill_objects();
     // Logs.
     log_.reset();
     if(!cfg_.out_dir.empty()) {
@@ -474,7 +497,7 @@ void CitySim::lateral_frame() {
     // The junction events of the lane in use (every 0.25 s, at once on a new path) and the junction turns.
     P.junction={};
     const auto j0=std::chrono::steady_clock::now();
-    if(P.lane && (cfg_.junction_cap || cfg_.junction_paths)) {
+    if(P.lane && (cfg_.junction_cap || cfg_.junction_paths || cfg_.turn_conflicts)) {
         if(t_>=P.next_junction_read || P.lane->path_id!=P.junction_path) {
             P.next_junction_read=t_+lane_read_period;P.junction_path=P.lane->path_id;
             P.spans=P.span_source.spans(P.files->file(P.lane_side),P.lane->path_id);
@@ -483,8 +506,33 @@ void CitySim::lateral_frame() {
         in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=curve_deceleration;in.cap=cfg_.junction_cap;in.paths=cfg_.junction_paths;
         in.actors=&objects_;in.ego_z=z_;in.stop_s=P.last_stop_s;
         in.scene=[&P] {return P.scene->scene();};
+#if ETS2_SIM_C9
+        // Turn conflicts as drive_speed (gt_drive_node.cpp): the truck's acceleration and hitch angle, its cap before the
+        // curve and junction caps (set speed and road limit), a planner stop it keeps within 150 m (not a yield).
+        in.conflicts=cfg_.turn_conflicts;
+        if(cfg_.turn_conflicts) {
+            in.accel=a_;in.trailer=true;in.hitch=std::remainder(hitch_,2*std::numbers::pi);
+            double vset=cfg_.set_speed_kmh/3.6;
+            const double road=P.c.w.speed_limit_mps;
+            if(std::isfinite(road) && road>0) vset=std::min(vset,road*(1+limit_tolerance)-limit_margin);
+            in.set_speed=vset;
+            in.must_stop=P.stops.active() && P.stops.stop().reason!=4 && std::isfinite(P.last_stop_s)
+                         && P.last_stop_s-P.turns->provider_s(*P.lane,P.lane->progress)<150;
+        }
+#endif
         P.junction=P.turns->update(*P.lane,P.spans,in);
         if(log_) for(const auto& line:P.junction.log) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","junction turn"},{"log",line}}.dump()<<"\n";
+#if ETS2_SIM_C9
+        // C9's own time: the deciding span's record (cost_ms) each time it is made anew.
+        if(cfg_.turn_conflicts && P.junction.prediction.is_object()) {
+            auto seen=P.junction.prediction.dump();
+            if(seen!=P.prediction_seen) {
+                const double cost=P.junction.prediction.value("cost_ms",0.0);
+                metrics_.prediction_ms+=cost;metrics_.prediction_call_ms.push_back(float(cost));
+                P.prediction_seen=std::move(seen);
+            }
+        }
+#endif
     }
     metrics_.lateral.junction_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-j0).count();
     // The speed limit events of the lane in use (read_limit_events: every 0.25 s or for a new path).
@@ -559,11 +607,13 @@ void CitySim::lateral_measures() {
     if(!P.lane || v_<=1 || int(std::lround(t_*100))%10!=0) return;
     const auto& lane=*P.lane;
     constexpr double dt=.1,over=.3;
+    lat_tick_={t_,0,0,0};
     const double c=std::cos(yaw_),n=std::sin(yaw_);
     // The reference point against the path LCC steers on (drive) or the followed lane (snap).
     const double offset=lane.offset(x_,y_,lane_s_);
     const double error=drive_?std::abs(P.goal.offset-P.reference.offset):std::abs(offset);
     m.error_m.push_back(float(error));
+    lat_tick_.error=error;
     if(!P.merge) m.offset_max_m=std::max(m.offset_max_m,std::abs(offset));
     m.max_hitch_rad=std::max(m.max_hitch_rad,std::abs(hitch_));
     if(drive_) {
@@ -603,6 +653,7 @@ void CitySim::lateral_measures() {
                 if(const double out=lane_out(x_+along*c-side*n,y_+along*n+side*c,nullptr);std::isfinite(out)) worst=std::max(worst,out);
         m.tractor_out_max_m=std::max(m.tractor_out_max_m,worst);
         if(worst>over) m.tractor_out_s+=dt;
+        lat_tick_.tractor=worst;
     }
     // The trailer's sides: front, middle, its axle and rear, both sides.
     const double ty=yaw_-hitch_,tc=std::cos(ty),tn=std::sin(ty);
@@ -622,6 +673,7 @@ void CitySim::lateral_measures() {
             if(out>max) {max=out;(junction?m.trailer_lane_junction_max_t:m.trailer_lane_road_max_t)=t_;}
         }
     if(lane_worst>over) m.trailer_lane_s+=dt;
+    lat_tick_.trailer=lane_worst;
     if(graph_worst>m.trailer_graph_max_m) {m.trailer_graph_max_m=graph_worst;m.trailer_graph_max_t=t_;}
     if(graph_worst>over) m.trailer_graph_s+=dt;
 }
@@ -1107,13 +1159,29 @@ void CitySim::control() {
         const double gap_cap=P.lane_change.gap_speed(cruise_target);
         if(std::isfinite(gap_cap)) {speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);}
     }
+#if ETS2_SIM_C9
+    // Turn conflicts' cap (Slow, and the creep's speed), as drive_speed.
+    if(drive_ && lane_frame && std::isfinite(junction.conflict_cap)) {
+        speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
+    }
+#endif
     const double path_s=provider_s(lane_s_);
     const auto stop_frame=P.stops.update(t_,std::optional<long long>(lane.path_id),path_s,travelled_);
     // The line in the provider's arc length (wide turns: last_stop_s for junction_turns next frame).
     P.last_stop_s=stop_frame.ahead?path_s+*stop_frame.ahead:stop_frame.s?*stop_frame.s:NAN;
-    if(lane_frame && (stop_frame.ahead || stop_frame.s)) {
-        const double line_s=P.last_stop_s;
+    // Turn conflicts (as drive_speed): a junction turn's wait line (Wait, Blocked) nearer than the planner's line is the
+    // line given instead (a creep's end is not: CrawlSpeed stops there); the planner's stays last_stop_s.
+    const bool planner_line=lane_frame && (stop_frame.ahead || stop_frame.s);
+    bool turn_wait=false;double turn_line_s=NAN;
+#if ETS2_SIM_C9
+    turn_wait=drive_ && lane_frame && std::isfinite(junction.wait_line_s) && !junction.creep && (!planner_line || junction.wait_line_s<P.last_stop_s);
+    turn_line_s=junction.wait_line_s;
+#endif
+    P.turn_wait=turn_wait;P.turn_wait_ahead_m=NAN;
+    if(planner_line || turn_wait) {
+        const double line_s=turn_wait?turn_line_s:P.last_stop_s;
         const double line_ahead=drive_?P.turns->lane_s(lane,line_s)-lane_s_:line_s-path_s;
+        if(turn_wait) P.turn_wait_ahead_m=line_ahead-front_offset;
         const auto line=stop_line_lead(line_ahead,front_offset,stop_margin);
         if(far>0 && line_ahead>far) dropped_far=true;
         else if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_lead_id;lead_speed=0;lead_ahead=line.ahead;}
@@ -1179,13 +1247,34 @@ void CitySim::control() {
     metrics_.acc_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-a0).count();
     if(out.mode==AccMpc::Emergency && P.acc_mode!=AccMpc::Emergency) ++metrics_.acc_emergencies;
     P.acc_mode=out.mode;
-    P.stops.holding(out.mode==AccMpc::Hold && found.id && *found.id==stop_point_lead_id);
+    P.stops.holding(out.mode==AccMpc::Hold && found.id && *found.id==stop_point_lead_id && !turn_wait);
     // The plant (longitudinal_test.cpp's): the acceleration follows the request with a 0.4 s lag;
     // below 2 m/s and while holding, from the pedals as that test's low speed plant (the
     // gearbox's idle creep 14 kN on 20.3 t while rolling without throttle, 8.1 m/s^2 per unit of
     // brake, 1.2 per unit of throttle): the controller holds the truck with the brake, not with a_des.
     double target=out.a_des_mps2;
-    if(v_<2 || out.mode==AccMpc::Hold) {
+    // Turn conflicts' creep (as drive_speed): CrawlSpeed's pedals hold the creep's speed to its end (the front bumper
+    // stop_margin before the line) and the brake there; not past the planner's line nearer than its end, not in the
+    // ACC's emergency, not with a vehicle lead within 5 m beyond its end.
+    bool creeping=false;double creep_throttle=0,creep_brake=0;
+#if ETS2_SIM_C9
+    {
+        const double creep_end=drive_ && lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
+                               ?P.turns->lane_s(lane,junction.wait_line_s)-lane_s_-front_offset-stop_margin:NAN;
+        creeping=std::isfinite(creep_end) && !(planner_line && P.last_stop_s<=junction.wait_line_s) && out.mode!=AccMpc::Emergency
+                 && !(P.lead.valid && P.lead.id!=stop_point_lead_id && P.lead.id!=lane_end_lead_id && P.lead.gap_m<std::max(0.0,creep_end)+5);
+        if(creeping) {
+            const double speed=std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0;
+            const auto pedals=P.turn_crawl.update(creep_end>.05?std::min(speed,std::sqrt(2*.5*std::max(0.0,creep_end))):0.0,0.0,v_,control_dt);
+            creep_throttle=pedals.throttle;creep_brake=pedals.brake;
+        } else if(P.turn_crawling) P.turn_crawl.reset();
+        P.turn_crawling=creeping;
+    }
+#endif
+    if(creeping) {
+        const double idle=v_>.05 && creep_throttle==0?14000/20300.0:0;
+        target=creep_throttle*1.2-creep_brake*8.1+idle;
+    } else if(v_<2 || out.mode==AccMpc::Hold) {
         const double creep=v_>.05 && out.throttle==0?14000/20300.0:0;
         target=out.throttle*1.2-out.brake*8.1+creep;
     }
@@ -1229,7 +1318,17 @@ void CitySim::measure_stops() {
         const auto stop=c.stop_in_force();
         const auto& lead=planner_->lead;
         const bool real_lead=lead.valid && lead.id!=stop_point_lead_id && lead.id!=lane_end_lead_id && lead.gap_m<15;
-        if(stop.reason && std::isfinite(stop.distance_m) && stop.distance_m<12 && !real_lead) {
+        // S51: at a turn conflict's wait (Wait, Blocked) or a creep's end (turn_conflicts).
+        double turn_ahead=NAN;std::string turn_detail;
+#if ETS2_SIM_C9
+        if(const auto& J=planner_->junction;cfg_.turn_conflicts && planner_->lane && std::isfinite(J.wait_line_s) && (J.plan=="wait" || J.plan=="blocked" || J.plan=="creep")) {
+            turn_ahead=planner_->turns->lane_s(*planner_->lane,J.wait_line_s)-lane_s_-ego_front;
+            turn_detail="turn "+J.turn+": "+J.plan+" for "+std::to_string(J.deciding)+" ("+J.phase+")";
+        }
+#endif
+        if(std::isfinite(turn_ahead) && turn_ahead<12 && !real_lead) {
+            stop_now_.cause="turn conflict";stop_now_.distance_m=turn_ahead;stop_now_.detail=turn_detail;
+        } else if(stop.reason && std::isfinite(stop.distance_m) && stop.distance_m<12 && !real_lead) {
             stop_now_.cause=stop_name(stop.reason);stop_now_.distance_m=stop.distance_m;
             stop_now_.detail=c.decision;
         } else if(real_lead) {
@@ -1259,9 +1358,13 @@ bool CitySim::step() {
     const auto t0=std::chrono::steady_clock::now();
     metrics_.control_ms+=std::chrono::duration<double,std::milli>(c1-c0).count();
     metrics_.match_ms+=std::chrono::duration<double,std::milli>(t0-c1).count();
+    inject_due();
     traffic_.step(control_dt,t_,ego_movers());
-    objects_.clear();traffic_.objects(x_,y_,300,objects_);
+    objects_.clear();traffic_.objects(x_,y_,300,objects_);fill_objects();
     metrics_.traffic_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    // S51: the AI held by the ego, the deadlocks and the turns' measures (read only: the episode is the same).
+    watch_ai_for_ego();
+    if(int(std::lround(t_*100))%10==0) watch_turns();
     t_+=control_dt;++frame_;++metrics_.control_steps;metrics_.sim_s=t_;
     if(collides()) {++metrics_.collisions;done_=true;metrics_.end_reason="collision";}
     if(frame_%planner_every==0) plan_tick();
@@ -1285,6 +1388,338 @@ bool CitySim::step() {
     if(!done_ && cfg_.max_standing_s>0 && standing_since_>=0 && t_-standing_since_>cfg_.max_standing_s) {done_=true;metrics_.end_reason="standing";}
     if(t_>=cfg_.episode_s-1e-9 && !done_) {done_=true;metrics_.end_reason="timeout";}
     return !done_;
+}
+
+// S51 (43-1s): the injections whose time has come (CityConfig::injections): triggered at their time or by the
+// front bumper within near_m of their point, put on delay_s later; tried every frame until there is room
+// (20 s at most), the outcome kept for metrics.json.
+void CitySim::inject_due() {
+    if(injecting_.empty()) return;
+    const double fx=x_+ego_front*std::cos(yaw_),fy=y_+ego_front*std::sin(yaw_);
+    std::optional<std::vector<Mover>> movers;
+    for(auto& in:injecting_) {
+        if(in.done) continue;
+        const auto& s=in.spec;
+        if(!std::isfinite(in.due)) {
+            const bool now=std::isfinite(s.at_s)?t_>=s.at_s:std::hypot(fx-s.near_x,fy-s.near_y)<=s.near_m;
+            if(!now) continue;
+            in.trigger_t=t_;in.due=t_+s.delay_s;
+        }
+        if(t_<in.due) continue;
+        if(!movers) movers=ego_movers();
+        std::string error;
+        const bool put=traffic_.inject(s,in.id,*movers,&error);
+        if(!put && t_-in.due<20 && error.rfind("no lane",0)!=0) {in.last_error=error;continue;}
+        in.done=true;
+        nlohmann::json r{{"name",s.name},{"id",in.id},{"trigger_t",round_to(in.trigger_t,.01)},{"t",put?nlohmann::json(round_to(t_,.01)):nlohmann::json()}};
+        if(put) {
+            const auto& v=traffic_.vehicles.back();
+            const auto b=traffic_.box(v);
+            r.update({{"lane",graph_.lanes[size_t(v.plan[0])].id},{"s",round_to(v.s,.1)},{"x",round_to(b.x,.01)},{"y",round_to(b.y,.01)},{"speed_kmh",round_to(v.v*3.6,.1)},
+                      {"standing",v.standing},{"ego_front_m",round_to(std::hypot(b.x-fx,b.y-fy),.1)}});
+        } else r["error"]=error;
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","inject"},{"what",r}}.dump()<<"\n";
+        metrics_.injections.push_back(std::move(r));
+    }
+}
+
+// S51: the AI vehicles the ego holds (Vehicle::for_ego 2-5 while slowing or standing) as events, and the
+// deadlocks: the truck standing over 10 s for such a vehicle (its ACC lead, the planner's junction yield's
+// vehicle or the turn conflict's) while that vehicle stands over 10 s held by the truck. Every frame.
+void CitySim::watch_ai_for_ego() {
+    for(const auto& v:traffic_.vehicles) {
+        const bool held=v.for_ego>=2 && (v.a<-.1 || v.v<.3);
+        auto it=held_.find(v.id);
+        if(!held) {
+            if(it!=held_.end()) it->second.stand_since=-1;
+            continue;
+        }
+        auto& h=held_[v.id];
+        if(h.event==0 || t_-h.last>1.0) {
+            CityMetrics::ForEgo e;e.id=v.id;e.source=v.for_ego;e.t0=e.t1=t_;e.injected=v.injected;
+            metrics_.for_ego.push_back(e);h.event=metrics_.for_ego.size();
+        }
+        auto& e=metrics_.for_ego[h.event-1];
+        e.t1=t_;e.max_decel=std::max(e.max_decel,-v.a);e.stopped|=v.v<.3;h.last=t_;
+        if(v.v<.3) {if(h.stand_since<0) h.stand_since=t_;}
+        else h.stand_since=-1;
+    }
+    if(v_<.3) {if(ego_stand_since_<0) ego_stand_since_=t_;}
+    else ego_stand_since_=-1;
+    // The vehicles the truck waits for now.
+    std::vector<uint64_t> waits_for;
+    if(planner_) {
+        const auto& P=*planner_;
+        if(P.lead.valid) waits_for.push_back(P.lead.id);
+        if(P.c.yield_stop.stop && P.c.yield_stop.vehicle) waits_for.push_back(P.c.yield_stop.vehicle);
+#if ETS2_SIM_C9
+        if(P.junction.deciding) waits_for.push_back(P.junction.deciding);
+#endif
+    }
+    const auto waited=[&](uint64_t id) {return std::find(waits_for.begin(),waits_for.end(),id)!=waits_for.end();};
+    // Open deadlocks end when the truck moves, waits no more for that vehicle, or it is no longer standing held by it.
+    for(auto it=deadlock_open_.begin();it!=deadlock_open_.end();) {
+        const auto h=held_.find(it->first);
+        const bool still=ego_stand_since_>=0 && waited(it->first) && h!=held_.end() && h->second.stand_since>=0 && h->second.last>=t_-1e-9;
+        if(still) {metrics_.deadlocks[it->second].t1=t_;++it;}
+        else it=deadlock_open_.erase(it);
+    }
+    if(ego_stand_since_<0 || t_-ego_stand_since_<=10) return;
+    for(const auto& [id,h]:held_) {
+        if(h.stand_since<0 || h.last<t_-1e-9 || t_-h.stand_since<=10 || deadlock_open_.count(id) || !waited(id)) continue;
+        deadlock_open_[id]=metrics_.deadlocks.size();
+        metrics_.deadlocks.push_back({t_,t_,id});
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","deadlock"},{"ai",id},{"ego_standing_s",round_to(t_-ego_stand_since_,.1)},
+                                                 {"ai_standing_s",round_to(t_-h.stand_since,.1)}}.dump()<<"\n";
+    }
+}
+
+namespace {
+// The distance between two boxes (x, y, yaw, length, width); 0 when they overlap.
+double box_distance(const Box& a,const Box& b) {
+    if(overlap(a,b)) return 0;
+    const auto corners=[](const Box& q) {
+        const double c=std::cos(q.yaw),s=std::sin(q.yaw),l=q.length/2,w=q.width/2;
+        return std::array<std::array<double,2>,4>{{{q.x+l*c-w*s,q.y+l*s+w*c},{q.x+l*c+w*s,q.y+l*s-w*c},{q.x-l*c+w*s,q.y-l*s-w*c},{q.x-l*c-w*s,q.y-l*s+w*c}}};
+    };
+    const auto ca=corners(a),cb=corners(b);
+    const auto seg=[](const std::array<double,2>& p,const std::array<double,2>& u,const std::array<double,2>& v) {
+        const double dx=v[0]-u[0],dy=v[1]-u[1],l2=dx*dx+dy*dy;
+        const double f=l2>0?std::clamp(((p[0]-u[0])*dx+(p[1]-u[1])*dy)/l2,0.0,1.0):0;
+        return std::hypot(p[0]-u[0]-f*dx,p[1]-u[1]-f*dy);
+    };
+    double best=INFINITY;
+    for(int i=0;i<4;++i) for(int j=0;j<4;++j) {
+        best=std::min(best,seg(ca[size_t(i)],cb[size_t(j)],cb[size_t((j+1)%4)]));
+        best=std::min(best,seg(cb[size_t(i)],ca[size_t(j)],ca[size_t((j+1)%4)]));
+    }
+    return best;
+}
+bool in_box(double x,double y,double bx,double by,double yaw,double half_l,double half_w) {
+    const double dx=x-bx,dy=y-by,c=std::cos(yaw),s=std::sin(yaw);
+    return std::abs(dx*c+dy*s)<=half_l && std::abs(-dx*s+dy*c)<=half_w;
+}
+} // namespace
+
+// S51 (43-1s): the turns' measures every 0.1 s (CityMetrics::Turn). A junction span of the followed lane is
+// watched from the front bumper 40 m before it until the trailer's rear is past it; its record closes 8 s
+// later (the AI after the truck). Each outline point counts for the watched span nearest it along the lane
+// (within 25 m of it).
+// S51: the AI's acceleration and parked kind for C9's predictions (turn_conflicts only; objects() keeps the vehicles'
+// order). An injected standing vehicle is a parked one.
+void CitySim::fill_objects() {
+#if ETS2_SIM_C9
+    if(!cfg_.turn_conflicts) return;
+    size_t k=0;
+    for(const auto& v:traffic_.vehicles) if(k<objects_.size() && objects_[k].id==v.id) {objects_[k].accel=v.a;objects_[k].parked=v.standing;++k;}
+#endif
+}
+
+void CitySim::watch_turns() {
+    auto& P=*planner_;
+    if(!drive_ || !P.lane || !P.turns) return;
+    const auto& lane=*P.lane;
+    const double ref=P.turns->provider_s(lane,lane_s_);
+    const double front=ref+ego_front,rear=ref-(hitch_m_+ego_trailer_length-ego_trailer_front);
+    auto& turns=metrics_.turns;
+    std::vector<size_t> reach;
+    for(const auto& sp:P.spans) {
+        if(front<sp.s-40 || rear>sp.s_end+2) continue;
+        size_t k=turns.size();
+        for(size_t i=0;i<turns.size();++i) if(turns[i].open && turns[i].prefab==sp.prefab) {k=i;break;}
+        if(k==turns.size()) {CityMetrics::Turn u;u.prefab=sp.prefab;u.t_first=t_;turns.push_back(std::move(u));}
+        auto& u=turns[k];
+        u.s=sp.s;u.s_end=sp.s_end;u.t_last=t_;u.closing_t=NAN;
+        // The followed lane's smallest radius in the span (the wide turn's when it is spliced in), from the
+        // front's entry into it.
+        if(front>=sp.s && !std::isfinite(u.radius_m)) u.radius_m=junction_radius(lane,P.turns->lane_s(lane,sp.s),P.turns->lane_s(lane,sp.s_end));
+        // The own lanes start with the graph lanes along the followed path from the C1 tracker's lane at the
+        // record's open (the approach, 40 m before the span) to 30 m past the span: at each branch the successor
+        // whose points stay nearest the followed path (the largest distance over its points and, looking one lane
+        // further, its best successor's; within 3.5 m: a wide turn's path runs 1.5 m beside the curve). The
+        // tracker alone misses curve pieces: on a curve split in branches it may take the other branch, and the
+        // trailer then counted 5.4 m out on a 10 m turn where it was 1.0 m out of the route's curve (S51,
+        // 2026-12-05).
+        if(!u.own_seeds && c1_lane_>=0) {
+            u.own_seeds=1;
+            const double a=std::max(0.0,P.turns->lane_s(lane,sp.s)-30),b=std::min(lane.points.back().s,P.turns->lane_s(lane,sp.s_end)+30);
+            const auto far=[&](int l) {
+                double most=-1;
+                for(const auto& q:graph_.lanes[size_t(l)].points) {
+                    const auto pr=lane.project(q.x,q.y,std::max(0.0,a-40),b+5);
+                    if(pr.s<a-40 || pr.s>b+1) continue;
+                    most=std::max(most,pr.d);
+                }
+                return most<0?INFINITY:most;
+            };
+            const auto fit=[&](int l) {
+                double next=graph_.lanes[size_t(l)].next.empty()?0.0:INFINITY;
+                for(const int n:graph_.lanes[size_t(l)].next) next=std::min(next,far(n));
+                return std::max(far(l),std::isfinite(next)?next:0.0);
+            };
+            int cur=c1_lane_;
+            for(int step=0;cur>=0 && step<16;++step) {
+                if(std::find(u.own.begin(),u.own.end(),cur)==u.own.end()) u.own.push_back(cur);
+                const auto& L=graph_.lanes[size_t(cur)];
+                const auto& end=L.points.back();
+                if(lane.project(end.x,end.y,std::max(0.0,a-40),b+5).s>=b-1) break;
+                int best=-1;double best_d=3.5;
+                for(const int n:L.next) {const double d=fit(n);if(d<best_d) {best_d=d;best=n;}}
+                cur=best;
+            }
+        }
+        if(std::find(reach.begin(),reach.end(),k)==reach.end()) reach.push_back(k);
+    }
+    // Close the records out of reach 8 s on.
+    for(auto& u:turns) {
+        if(!u.open || u.t_last>=t_-1e-9) continue;
+        if(!std::isfinite(u.closing_t)) u.closing_t=t_;
+        if(t_-u.closing_t>=8) close_turn(u);
+    }
+    // The AI boxes near the truck for every open record (PET at the close).
+    bool any_open=false;for(const auto& u:turns) any_open|=u.open;
+    if(!any_open) return;
+    std::vector<CityMetrics::Turn::AiBox> ai;
+    for(const auto& v:traffic_.vehicles) {
+        const auto b=traffic_.box(v);
+        if(std::hypot(b.x-x_,b.y-y_)>60 || std::abs(b.z-z_)>cfg_.traffic_params.level_dz_m) continue;
+        ai.push_back({float(t_),float(b.x),float(b.y),float(b.yaw),float(v.length),float(v.width),v.id});
+    }
+    for(auto& u:turns) if(u.open) u.ai.insert(u.ai.end(),ai.begin(),ai.end());
+    if(reach.empty()) return;
+#if ETS2_SIM_C9
+    // C9's view of the turns in reach: the EgoSweep's out (planned), the decisions (plan, phase, the vehicle, the wait).
+    if(cfg_.turn_conflicts) for(const size_t k:reach) {
+        auto& u=turns[k];
+        if(const auto* w=P.turns->sweep(u.prefab)) {
+            float most=-INFINITY;for(const auto& st:w->stations) most=std::max(most,st.out_m);
+            if(std::isfinite(most)) u.planned_out_m=std::max(std::isfinite(u.planned_out_m)?u.planned_out_m:0.0,std::max(0.0,double(most)));
+            if(std::isfinite(w->max_out_m)) u.planned_others_m=std::max(std::isfinite(u.planned_others_m)?u.planned_others_m:0.0,std::max(0.0,double(w->max_out_m)));
+            if(std::isfinite(w->leave_s)) u.c9["leave_space"]=prediction::space_name(w->leave_space);
+        }
+        const auto& J=P.junction;
+        if(J.turn!=u.prefab || J.plan.empty()) continue;
+        if(!u.c9.contains("plans")) u.c9["plans"]=nlohmann::json::array();
+        auto& plans=u.c9["plans"];
+        const nlohmann::json now{J.plan,J.phase,J.deciding};
+        if(plans.empty() || plans.back()[1]!=now[0] || plans.back()[2]!=now[1] || plans.back()[3]!=now[2])
+            plans.push_back({round_to(t_,.1),J.plan,J.phase,J.deciding});
+        u.c9["max_waited_s"]=std::max(u.c9.value("max_waited_s",0.0),round_to(J.waited_s,.1));
+        if(J.prediction.is_object()) {
+            u.c9["last"]=J.prediction;
+            const int creeps=J.prediction.contains("interaction")?J.prediction["interaction"].value("creeps",0):0;
+            u.c9["creeps"]=std::max(u.c9.value("creeps",0),creeps);
+        }
+    }
+#endif
+    if(c1_lane_<0) return;
+    // The followed lane's values of this tick (lateral_measures) for the spans in reach.
+    if(lat_tick_.t==t_) for(const size_t k:reach) {
+        auto& u=turns[k];
+        u.lane_tractor_out_m=std::max(u.lane_tractor_out_m,lat_tick_.tractor);u.lane_trailer_out_m=std::max(u.lane_trailer_out_m,lat_tick_.trailer);
+        u.error_max_m=std::max(u.error_max_m,lat_tick_.error);
+    }
+    // The own lanes of each record: every lane the C1 tracker was on, had behind it or planned (6) since the record
+    // opened. Kept, not taken anew each tick: a tracker that finds the lane again after a wide turn keeps one lane
+    // behind it, and the trailer is then still on the approach.
+    for(const size_t k:reach) {
+        auto& own=turns[k].own;
+        const auto add=[&](int l) {if(l>=0 && std::find(own.begin(),own.end(),l)==own.end()) own.push_back(l);};
+        add(c1_lane_);
+        for(const int l:c1_back_) add(l);
+        for(size_t i=0;i<c1_plan_.size() && i<6;++i) add(c1_plan_[i]);
+    }
+    const double c=std::cos(yaw_),n=std::sin(yaw_);
+    const double ty=yaw_-hitch_,tc=std::cos(ty),tn=std::sin(ty);
+    const double kx=x_-hitch_m_*c,ky=y_-hitch_m_*n;
+    struct Pt {double x,y;bool tractor;};
+    std::vector<Pt> pts;
+    const double mid=(ego_front-ego_rear_overhang)/2;
+    for(const double along:{ego_front,mid,-ego_rear_overhang})
+        for(const double side:{ego_width/2,-ego_width/2}) pts.push_back({x_+along*c-side*n,y_+along*n+side*c,true});
+    for(int i=0;i<=6;++i) {
+        const double along=ego_trailer_front-ego_trailer_length*i/6;   // 2.3 m apart, front to rear
+        for(const double side:{ego_trailer_width/2,-ego_trailer_width/2}) pts.push_back({kx+along*tc-side*tn,ky+along*tn+side*tc,false});
+    }
+    std::vector<char> others_now(turns.size(),0);
+    const double from=std::max(0.0,lane_s_-30),to=std::min(lane.points.back().s,lane_s_+20);
+    for(const auto& p:pts) {
+        // The span this point counts for.
+        const double ps=P.turns->provider_s(lane,lane.project(p.x,p.y,from,to).s);
+        size_t k=turns.size();double kd=25;
+        for(const size_t r:reach) {
+            const auto& u=turns[r];
+            const double d=ps<u.s?u.s-ps:ps>u.s_end?ps-u.s_end:0;
+            if(d<=kd) {kd=d;k=r;}
+        }
+        if(k==turns.size()) continue;
+        auto& u=turns[k];
+        const auto& own=u.own;
+        double out=INFINITY,heading=NAN;Graph::Hit nearest;
+        for(const int l:own) {
+            const auto h=graph_.project(l,p.x,p.y);
+            const double o=h.d-graph_.lanes[size_t(l)].width/2;
+            if(o<out) {out=o;heading=h.heading;nearest=h;}
+        }
+        if(!(out>0)) continue;
+        // Past the strip's ends (a lane without next or prev, the point beyond it): not measured.
+        if(nearest.lane>=0) {
+            const auto& L=graph_.lanes[size_t(nearest.lane)];
+            if((L.next.empty() && nearest.s>=L.length-.01) || (L.prev.empty() && nearest.s<=.01)) continue;
+        }
+        u.out_m=std::max(u.out_m,out);
+        (p.tractor?u.tractor_out_m:u.trailer_out_m)=std::max(p.tractor?u.tractor_out_m:u.trailer_out_m,out);
+        bool others=false,oncoming=false;
+        for(const auto& h:graph_.near(p.x,p.y,6)) {
+            if(std::find(own.begin(),own.end(),h.lane)!=own.end() || h.d>=graph_.lanes[size_t(h.lane)].width/2) continue;
+            if(std::abs(graph_.at(h.lane,h.s).z-z_)>cfg_.traffic_params.level_dz_m) continue;
+            others=true;
+            if(std::isfinite(heading) && std::abs(std::remainder(h.heading-heading,2*std::numbers::pi))>2*std::numbers::pi/3) oncoming=true;
+        }
+        if(!others) continue;
+        u.others_m=std::max(u.others_m,out);
+        if(oncoming) u.oncoming_m=std::max(u.oncoming_m,out);
+        if(!std::isfinite(u.t_in)) u.t_in=t_;
+        u.t_out=t_;
+        others_now[k]=1;
+        u.points.push_back({float(t_),float(p.x),float(p.y)});
+    }
+    // While in the others' space: the closest AI box to the truck's boxes.
+    const auto eb=ego_boxes_at(x_,y_,yaw_,hitch_);
+    for(size_t k=0;k<turns.size();++k) {
+        if(!others_now[k]) continue;
+        auto& u=turns[k];
+        u.others_s+=.1;
+        for(const auto& a:ai) {
+            const Box o{a.x,a.y,a.yaw,a.length,a.width};
+            for(const auto& e:eb) {
+                const double d=box_distance({e[0],e[1],e[2],e[3],e[4]},o);
+                if(d<u.min_distance_m) {u.min_distance_m=d;u.distance_ai=a.id;}
+            }
+        }
+    }
+}
+
+// The record's time gaps from its points in the others' space and the AI boxes kept (within 15 s of each
+// other), then its kept samples go.
+void CitySim::close_turn(CityMetrics::Turn& u) {
+    u.open=false;
+    std::set<float> margin_times;
+    for(const auto& a:u.ai) {
+        const double hl=a.length/2,hw=a.width/2;
+        for(const auto& p:u.points) {
+            const double dt=std::abs(double(p.t)-a.t);
+            if(dt>15 || std::hypot(p.x-a.x,p.y-a.y)>hl+hw+3) continue;
+            if(in_box(p.x,p.y,a.x,a.y,a.yaw,hl,hw) && dt<u.time_gap_s) {u.time_gap_s=dt;u.gap_ai=a.id;}
+            if(in_box(p.x,p.y,a.x,a.y,a.yaw,hl+2,hw+.5)) {
+                u.time_gap_grown_s=std::min(u.time_gap_grown_s,dt);
+                if(dt<=1.0+1e-6) margin_times.insert(p.t);
+            }
+        }
+    }
+    u.inside_margin=int(margin_times.size());
+    for(const int l:u.own) u.own_ids.push_back(graph_.lanes[size_t(l)].id);
+    u.points.clear();u.points.shrink_to_fit();u.ai.clear();u.ai.shrink_to_fit();u.own.clear();u.own.shrink_to_fit();
 }
 
 void CitySim::write_log() {
@@ -1315,6 +1750,17 @@ void CitySim::write_log() {
     // (0 off, 1 steering, 3 searching), the lane's file (0 followed, -1/1 beside), the lane change under way.
     if(drive_) r["lat"]={round_to(plant_.applied,.0001),round_to(P.goal.offset,.01),round_to(P.reference.offset,.01),int(P.lcc.state),P.lane_side,P.lane_change.changing,int(P.mpc_status)};
     r["acc"]={P.acc_mode,round_to(P.acc.output().throttle,.001),round_to(P.acc.output().brake,.001),round_to(P.acc.output().a_des_mps2,.01)};
+#if ETS2_SIM_C9
+    // S51, turn_conflicts only: the turn decision in use (plan, the wait line from the reference point in provider s,
+    // the conflict cap, creep, the vehicle, the interaction's phase, the wait line given to the ACC from the front).
+    if(cfg_.turn_conflicts && !P.junction.plan.empty() && P.lane) {
+        const auto& J=P.junction;
+        const double here=P.turns->provider_s(*P.lane,lane_s_);
+        r["c9"]={J.turn,J.plan,std::isfinite(J.wait_line_s)?nlohmann::json(round_to(J.wait_line_s-here,.01)):nlohmann::json(),
+                 std::isfinite(J.conflict_cap)?nlohmann::json(round_to(J.conflict_cap,.01)):nlohmann::json(),J.creep,J.deciding,J.phase,
+                 std::isfinite(P.turn_wait_ahead_m)?nlohmann::json(round_to(P.turn_wait_ahead_m,.01)):nlohmann::json()};
+    }
+#endif
     auto ai=nlohmann::json::array();
     for(const auto& v:traffic_.vehicles) {
         const auto b=traffic_.box(v);
@@ -1471,6 +1917,7 @@ void CitySim::run() {
 
 void CitySim::finish() {
     if(stopped_) {stop_now_.duration=t_-stop_now_.t;metrics_.stops.push_back(stop_now_);stopped_=false;}
+    for(auto& u:metrics_.turns) if(u.open) close_turn(u);
     metrics_.wall_s=std::chrono::duration<double>(std::chrono::steady_clock::now()-wall_start_).count();
     if(!log_) return;
     auto& L=*log_;auto& P=*planner_;
@@ -1552,6 +1999,58 @@ void CitySim::finish() {
                       {"mpc_frames",{{"off",l.mpc_status[0]},{"mpc",l.mpc_status[1]},{"qp_fallback",l.mpc_status[2]},{"low_speed",l.mpc_status[3]},{"bad_input",l.mpc_status[4]}}},
                       {"lane_changes",{{"started",l.changes_started},{"done",l.changes_done},{"interrupted",l.changes_interrupted}}},
                       {"lane_finds",l.lane_finds},{"lane_takeovers",l.lane_takeovers},{"samples",e.size()}};
+    }
+    {
+        // S51 (43-1s): the turns (CityMetrics::Turn) with the truck's stops and the AI held by it in each one's time,
+        // the AI held by the ego, the deadlocks, the injections. Distances in m, times in s; null: none.
+        const auto num=[](double v,double step)->nlohmann::json {return std::isfinite(v)?nlohmann::json(round_to(v,step)):nlohmann::json();};
+        auto turns=nlohmann::json::array();
+        for(const auto& u:metrics_.turns) {
+            auto waits=nlohmann::json::array();double wait_s=0,conflict_wait_s=0;
+            for(const auto& s:metrics_.stops) {
+                if(s.t<u.t_first-1e-6 || s.t>u.t_last+1e-6) continue;
+                waits.push_back({{"t",round_to(s.t,.1)},{"duration_s",round_to(s.duration,.1)},{"cause",s.cause},{"detail",s.detail}});wait_s+=s.duration;
+                if(s.cause=="turn conflict") conflict_wait_s+=s.duration;
+            }
+            int events=0,ai_stops=0,over2=0;double decel=0;
+            for(const auto& e:metrics_.for_ego) {
+                if(e.t0<u.t_first-1e-6 || e.t0>u.t_last+8+1e-6) continue;
+                ++events;ai_stops+=e.stopped;over2+=e.max_decel>2;decel=std::max(decel,e.max_decel);
+            }
+            int locks=0;for(const auto& d:metrics_.deadlocks) locks+=d.t0>=u.t_first-1e-6 && d.t0<=u.t_last+8+1e-6;
+            nlohmann::json enc{{"out_m",round_to(u.out_m,.01)},{"tractor_out_m",round_to(u.tractor_out_m,.01)},{"trailer_out_m",round_to(u.trailer_out_m,.01)},
+                               {"others_m",round_to(u.others_m,.01)},{"oncoming_m",round_to(u.oncoming_m,.01)},{"others_s",round_to(u.others_s,.1)},{"t_in",num(u.t_in,.1)},{"t_out",num(u.t_out,.1)},
+                               {"planned_out_m",num(u.planned_out_m,.01)},{"out_over_planned_m",num(u.out_m-u.planned_out_m,.01)},
+                               {"planned_others_m",num(u.planned_others_m,.01)},{"others_over_planned_m",num(u.others_m-u.planned_others_m,.01)},
+                               {"lane_tractor_out_m",round_to(u.lane_tractor_out_m,.01)},{"lane_trailer_out_m",round_to(u.lane_trailer_out_m,.01)},{"error_max_m",round_to(u.error_max_m,.001)},
+                               {"min_distance_m",num(u.min_distance_m,.01)},{"distance_ai",u.distance_ai?nlohmann::json(u.distance_ai):nlohmann::json()},
+                               {"time_gap_s",num(u.time_gap_s,.1)},{"gap_ai",u.gap_ai?nlohmann::json(u.gap_ai):nlohmann::json()},{"time_gap_grown_s",num(u.time_gap_grown_s,.1)},
+                               {"inside_margin",u.inside_margin}};
+            nlohmann::json r{{"prefab",u.prefab},{"s",round_to(u.s,.1)},{"s_end",round_to(u.s_end,.1)},{"t",{round_to(u.t_first,.1),round_to(u.t_last,.1)}},{"radius_m",num(u.radius_m,.01)},
+                             {"encroach",enc},{"ai_for_ego",{{"events",events},{"stops",ai_stops},{"max_decel_mps2",round_to(decel,.01)},{"over_2",over2}}},
+                             {"ego_waits",waits},{"wait_s",round_to(wait_s,.1)},{"conflict_wait_s",round_to(conflict_wait_s,.1)},{"deadlocks",locks}};
+            if(!u.c9.is_null()) r["c9"]=u.c9;
+            if(!u.own_ids.empty()) r["own_lanes"]=u.own_ids;
+            turns.push_back(std::move(r));
+        }
+        m["turns"]=std::move(turns);
+        int ai_stops=0,over2=0,injected=0;double decel=0;auto list=nlohmann::json::array();
+        for(const auto& e:metrics_.for_ego) {
+            ai_stops+=e.stopped;over2+=e.max_decel>2;injected+=e.injected;decel=std::max(decel,e.max_decel);
+            if(list.size()<40) list.push_back({{"id",e.id},{"source",e.source==2?"box":e.source==3?"sweep":e.source==4?"stop line":"yield"},{"t",{round_to(e.t0,.1),round_to(e.t1,.1)}},
+                                               {"max_decel_mps2",round_to(e.max_decel,.01)},{"stopped",e.stopped},{"injected",e.injected}});
+        }
+        m["ai_for_ego"]={{"events",metrics_.for_ego.size()},{"stops",ai_stops},{"slows",int(metrics_.for_ego.size())-ai_stops},{"max_decel_mps2",round_to(decel,.01)},{"over_2",over2},
+                         {"injected",injected},{"list",list}};
+        auto locks=nlohmann::json::array();
+        for(const auto& d:metrics_.deadlocks) locks.push_back({{"t",{round_to(d.t0,.1),round_to(d.t1,.1)}},{"ai",d.ai}});
+        m["deadlocks"]={{"count",metrics_.deadlocks.size()},{"list",locks}};
+        m["injections"]=metrics_.injections;
+        m["ai"]["injected"]=traffic_.injected;m["ai"]["injected_gone"]=traffic_.injected_gone;
+        auto c=metrics_.prediction_call_ms;std::sort(c.begin(),c.end());
+        m["cost_ms"]["prediction"]=round_to(metrics_.prediction_ms,.1);
+        m["prediction_cost"]={{"turn_conflicts",cfg_.turn_conflicts},{"calls",c.size()},{"p99_ms",c.empty()?0.0:round_to(c[std::min(c.size()-1,size_t(.99*double(c.size())))],.001)},
+                              {"max_ms",c.empty()?0.0:round_to(c.back(),.001)}};
     }
     m["stubbed_nodes"]=planner_->stubbed;
     m["seed"]=cfg_.seed;

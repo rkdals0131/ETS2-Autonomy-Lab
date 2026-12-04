@@ -4,6 +4,7 @@
 // south-north road through it (curve 1), crossing at the origin; roads 290 m long each side.
 #include "city/city_sim.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cmath>
 #include <array>
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <numbers>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -347,6 +349,39 @@ void CityAiKeepsOffNoVehicleRoads() {
     CHECK(!on_marked);
     CHECK(t.spawned>10);
     std::printf("%lld vehicles, none on the no_vehicles road\n",t.spawned);
+}
+
+// S51 (43-1s): an injected vehicle drives the no_vehicles road the traffic keeps off (the lane given, back_m
+// before its end, at its speed); a standing one stays where it is put; a bad specification is refused.
+void CityInjectedVehicle() {
+    auto j=json::parse(crossing(true,false));
+    for(auto& l:j["lanes"]) if(l["id"]=="r:c:f:0" || l["id"]=="r:d:f:0") l["class"]="no_vehicles";
+    const auto g=city::Graph::from_json(j.dump());
+    city::Signals s;s.reset(g,1);
+    city::TrafficParams p;p.spawn=false;
+    city::CityTraffic t;t.reset(&g,&s,p,1);
+    const auto moving=city::parse_injection("lane=r:c:f:0;back=60;at=0;speed=36;name=north");
+    const auto standing=city::parse_injection("pos=-150,0,0;at=0;stand=1;kind=van");
+    CHECK(t.inject(moving,900001,{}));
+    CHECK(t.inject(standing,900002,{}));
+    CHECK(!t.inject(city::parse_injection("lane=r:x:f:0;at=0"),900003,{}));
+    bool threw=false;try {city::parse_injection("lane=r:c:f:0;speed=fast;at=0");} catch(const std::exception&) {threw=true;}
+    CHECK(threw);
+    CHECK(t.injected==2 && t.vehicles.size()==2);
+    const int c=g.find("r:c:f:0"),d=g.find("r:d:f:0"),a=g.find("r:a:f:0");
+    CHECK(t.vehicles[0].plan[0]==c);
+    CHECK_NEAR(t.vehicles[0].s,g.lanes[size_t(c)].length-60,1e-6);
+    CHECK(t.vehicles[1].plan[0]==a && t.vehicles[1].standing);
+    const double parked=t.vehicles[1].s;
+    bool reached=false;double time=0;
+    for(int i=0;i<20*50;++i) {
+        t.step(.02,time,{});time+=.02;
+        for(const auto& v:t.vehicles) if(v.id==900001 && v.plan[0]==d) reached=true;
+    }
+    CHECK(reached);
+    const auto it=std::find_if(t.vehicles.begin(),t.vehicles.end(),[](const city::Vehicle& v){return v.id==900002;});
+    CHECK(it!=t.vehicles.end() && it->v==0 && it->s==parked);
+    std::printf("injected %lld (gone %lld): the car reached the no_vehicles exit road, the van stands at s %.1f\n",t.injected,t.injected_gone,parked);
 }
 
 city::CityConfig ego_config(const std::filesystem::path& dir,const std::string& graph,const json& events) {
@@ -815,6 +850,117 @@ void CitySamplesV2() {
 }
 } // namespace
 
+// ---- S51 (43-1s): drive_speed's turn conflicts (contract C9, docs/43) in a 3 m lane's right turn.
+// A T junction "abc": the truck's 3 m lane eastbound along y = 0 turns right (curve 0, radius r about (-r, -r))
+// onto the southbound lane x = 0 of a two-way 3 m road; its northbound lane x = 3 runs straight through the T
+// (curve 1). No scene file: everything outside the own lane is someone else's (EgoSweep's Unknown). The
+// truck's front swings into the northbound lane in the turn.
+std::string right_turn_graph(double r) {
+    json arc=json::array();
+    for(int k=0;k<=24;++k) {const double a=std::numbers::pi/2*k/24;arc.push_back({-r+r*std::sin(a),-r+r*std::cos(a),0.0});}
+    json lanes=json::array();
+    lanes.push_back(lane("r:a:f:0","road","a1",0,true,line(-300,0,-r,0),{"j:abc:0"},{}));
+    lanes.push_back(lane("j:abc:0","junction",prefab,0,true,arc,{"r:b:f:0"},{"r:a:f:0"}));
+    lanes.push_back(lane("r:b:f:0","road","b1",0,true,line(0,-r,0,-300),{},{"j:abc:0"}));
+    lanes.push_back(lane("r:c:f:0","road","c1",0,false,line(3,-300,3,-r),{"j:abc:1"},{}));
+    lanes.push_back(lane("j:abc:1","junction",prefab,1,false,line(3,-r,3,r,1),{"r:d:f:0"},{"r:c:f:0"}));
+    lanes.push_back(lane("r:d:f:0","road","d1",0,false,line(3,r,3,300),{},{"j:abc:1"}));
+    for(auto& l:lanes) l["width_m"]=3.0;
+    return json{{"format","ets2-lane-graph"},{"version",1},{"frame_id","world"},
+                {"route",{{"source","none"},{"start",{-300,0}},{"goal",{0,-300}}}},{"lanes",lanes},
+                {"entries",{"r:a:f:0","r:c:f:0"}},{"exits",{"r:b:f:0","r:d:f:0"}}}.dump();
+}
+struct TurnRun {
+    std::string end;int collisions=0;double turn_conflict_s=0,other_stops_s=0,entered_t=NAN,car_past_t=NAN,exit_t=NAN;
+    std::set<std::string> plans;double planned_out=NAN,out=NAN,min_distance=INFINITY;
+    double space_t=NAN;            // the body first in someone else's space (the turn record's t_in)
+    double slowest=INFINITY;       // the truck's lowest speed while 900001 is in and not past
+};
+// The truck from x = -150 at 30 km/h through the right turn (radius r), with these injections, for up to 90 s.
+// entered_t: its front past x = -r - 2 (the turn's start); car_past_t: the injected 900001's rear north of
+// y = 0 (past the space); exit_t: the drive axle south of y = -40.
+TurnRun right_turn_run(const std::string& name,double r,const std::vector<std::string>& injections,bool conflicts=true) {
+    const auto dir=folder("c9_"+name);
+    write(dir/"graph.json",right_turn_graph(r));
+    std::vector<std::array<double,2>> pts{{-300,0}};
+    for(int k=0;k<=48;++k) {const double a=std::numbers::pi/2*k/48;pts.push_back({-r+r*std::sin(a),-r+r*std::cos(a)});}
+    pts.push_back({0,-300});
+    const double arc=r*std::numbers::pi/2;
+    const json events=json::array({{{"type","junction"},{"s",300-r},{"s_end",300-r+arc},{"prefab",prefab},{"turn_deg",-90},{"priority",12},{"stop_line_s",nullptr},{"blinkers",json::array()}}});
+    write(dir/"lane.json",lane_file(pts,3.0,events));
+    city::CityConfig cfg;
+    cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
+    cfg.start_x=-150;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=30;cfg.set_speed_kmh=50;
+    cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=90;cfg.max_standing_s=40;
+    cfg.turn_conflicts=conflicts;
+    for(const auto& s:injections) cfg.injections.push_back(city::parse_injection(s));
+    cfg.out_dir=dir.string();cfg.work_dir=(dir/"work").string();
+    city::CitySim sim(cfg);
+    sim.reset();
+    TurnRun out;
+    while(sim.step()) {
+        const auto e=sim.ego();
+        if(!std::isfinite(out.entered_t) && e.x+5.2*std::cos(e.yaw)>-r-2) out.entered_t=sim.time();
+        if(!std::isfinite(out.exit_t) && e.y<-40) {out.exit_t=sim.time();break;}
+        for(const auto& v:sim.traffic().vehicles) if(v.id==900001 && !std::isfinite(out.car_past_t)) {
+            if(sim.traffic().box(v).y-v.length/2>0) out.car_past_t=sim.time();
+            else out.slowest=std::min(out.slowest,e.v);
+        }
+    }
+    sim.finish();
+    const auto& m=sim.metrics();
+    out.end=m.end_reason;out.collisions=m.collisions;
+    for(const auto& s:m.stops) (s.cause=="turn conflict"?out.turn_conflict_s:out.other_stops_s)+=s.duration;
+    for(const auto& u:m.turns) if(u.prefab==prefab) {
+        out.planned_out=u.planned_out_m;out.out=u.out_m;out.min_distance=u.min_distance_m;out.space_t=u.t_in;
+        if(u.c9.is_object() && u.c9.contains("plans")) for(const auto& p:u.c9["plans"]) out.plans.insert(p[1].get<std::string>());
+    }
+    std::string plans;for(const auto& p:out.plans) plans+=p+" ";
+    std::printf("%s: end '%s', %d collisions, turn conflict stops %.1f s, other stops %.1f s, entered %.1f s, in someone else's space %.1f s, "
+                "car past %.1f s (the truck at %.2f m/s or less before), out of the lane at %.1f s; plans: %s; out %.2f m (planned %.2f m), closest AI box %.2f m\n",
+                name.c_str(),out.end.c_str(),out.collisions,out.turn_conflict_s,out.other_stops_s,out.entered_t,out.space_t,out.car_past_t,out.slowest,out.exit_t,
+                plans.c_str(),out.out,out.planned_out,out.min_distance);
+    return out;
+}
+#if __has_include("prediction/st_plan.hpp")
+// An oncoming bus (15 km/h) on the northbound lane reaches the T as the truck would turn: the truck waits (slows
+// to a crawl at the wait line; it need not stand, the wait may end first) and its body enters the northbound lane
+// only after the bus has passed. The bus comes when the truck's front is 40 m from the turn, so the wait is
+// decided some 30 m before the wait line. Decided 12 m before it at 6 m/s (1.4 m/s^2 needed), the truck did not
+// stop: below 2 m/s the ACC's brake (0.07-0.19) gives 0.2-0.7 m/s^2 against the idle creep, the wait line went
+// with it to the space and "inside the space" let it go on (S50 and S51, 2026-12-05).
+void CityTurnWaitsForOncoming() {
+    const auto r=right_turn_run("oncoming",8,{"lane=r:c:f:0;back=32;near=-8,0,40;speed=15;kind=bus;name=oncoming"});
+    CHECK(r.collisions==0 && r.end.empty());
+    CHECK(r.plans.count("wait"));
+    CHECK(r.slowest<1.0);
+    CHECK(std::isfinite(r.car_past_t) && std::isfinite(r.space_t) && r.space_t>r.car_past_t);
+    CHECK(std::isfinite(r.exit_t) && r.exit_t>r.car_past_t);
+    CHECK(r.min_distance>.3);
+}
+// A car standing far down the northbound lane (150 m): the truck turns without a turn conflict stop.
+void CityTurnGoesPastFarStandingCar() {
+    const auto r=right_turn_run("far",8,{"lane=r:c:f:0;back=150;at=0;stand=1;name=far"});
+    CHECK(r.collisions==0 && r.end.empty());
+    CHECK(r.turn_conflict_s==0 && r.other_stops_s==0);
+    CHECK(std::isfinite(r.exit_t));
+}
+// A van standing on the northbound lane where the truck's front swings: Blocked, the truck stands before it
+// leaves its lane, no collision.
+void CityTurnBlockedByStandingVan() {
+    const auto r=right_turn_run("blocked",8,{"pos=3,-3,90;at=0;stand=1;kind=van;name=van"});
+    CHECK(r.collisions==0);
+    CHECK(r.plans.count("blocked"));
+    CHECK(r.turn_conflict_s>5);
+    CHECK(!std::isfinite(r.exit_t));
+    CHECK(r.end=="standing" || r.end=="timeout");
+}
+#else
+void CityTurnWaitsForOncoming() {std::printf("skipped: this build has no prediction headers (C9, docs/43)\n");}
+void CityTurnGoesPastFarStandingCar() {CityTurnWaitsForOncoming();}
+void CityTurnBlockedByStandingVan() {CityTurnWaitsForOncoming();}
+#endif
+
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
         {"CityGraphLinks",CityGraphLinks},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
@@ -825,7 +971,9 @@ int main(int argc,char** argv) {
         {"CityEgoChangesLane",CityEgoChangesLane},{"CitySamplesV2",CitySamplesV2},
         {"CityAiKeepsOutOfTheEgoSweep",CityAiKeepsOutOfTheEgoSweep},{"CityAiQueueHeadGoes",CityAiQueueHeadGoes},
         {"CityAiMergesBehindTheEgo",CityAiMergesBehindTheEgo},
-        {"CityAiKeepsOffNoVehicleRoads",CityAiKeepsOffNoVehicleRoads}};
+        {"CityAiKeepsOffNoVehicleRoads",CityAiKeepsOffNoVehicleRoads},{"CityInjectedVehicle",CityInjectedVehicle},
+        {"CityTurnWaitsForOncoming",CityTurnWaitsForOncoming},{"CityTurnGoesPastFarStandingCar",CityTurnGoesPastFarStandingCar},
+        {"CityTurnBlockedByStandingVan",CityTurnBlockedByStandingVan}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

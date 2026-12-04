@@ -92,7 +92,31 @@ struct Vehicle {
     double stop_dist=INFINITY;           // the stop line ahead it holds for (decided at 10 Hz)
     double shift=0,shift_target=0;       // S47: its offset in the lane (left positive), away from an oncoming ego
     bool merge_ahead=false;              // S47: gives way at a merge ahead: looks at the ego's predicted boxes
+    // S51 (43-1s): put in by an injection (CityTraffic::inject): it may drive no_vehicles roads; standing:
+    // it never moves (a stopped or parked car, speed and acceleration 0).
+    bool injected=false,standing=false;
+    // S51: what set its following gap this step when that was the ego (bookkeeping only, it changes nothing):
+    // 0 not the ego, 1 the ego ahead on its lanes (behind), 2 the ego's box in its path, 3 a predicted ego box
+    // (the sweep), 4 holding at its stop line for the ego (why "ego"), 5 giving way to the ego there (why "yield 0":
+    // the ego is mover 0).
+    int for_ego=0;
 };
+
+// S51 (43-1s): an AI vehicle put on the lanes at a set time for a scene (sim_city --inject). Where: on lane
+// (a C1 lane id) back_m before its end, walking back over the lanes before it (the first of prev), or s from
+// its start; or on the lane nearest (x, y) heading within 45 degrees. Its plan goes forward through lane. When:
+// at sim time at_s, or delay_s after the ego's front bumper first comes within near_m of (near_x, near_y). Only
+// an injected vehicle may drive no_vehicles roads (the S47 rule keeps the others off them).
+struct Injection {
+    std::string name;
+    std::string lane;double back_m=NAN,s=NAN;
+    double x=NAN,y=NAN,heading_deg=NAN;
+    double at_s=NAN,near_x=NAN,near_y=NAN,near_m=NAN,delay_s=0;
+    double speed_kmh=40;int kind=0;double length_m=NAN;bool standing=false;
+};
+// "lane=<id>;back=<m>|s=<m>|pos=<x>,<y>,<heading_deg>;at=<s>|near=<x>,<y>,<m>;delay=<s>;speed=<km/h>;kind=car|van|bus;
+// length=<m>;stand=1;name=<text>"; throws on a bad key or value.
+Injection parse_injection(const std::string& text);
 
 class CityTraffic {
 public:
@@ -108,8 +132,8 @@ public:
     // The point r along a plan from plan[0]'s start (negative: back over the lanes passed).
     Pose rear_pose(int lane,double r,const std::vector<int>& back) const;
     std::vector<Vehicle> vehicles;
-    // Counts.
-    long long spawned=0,despawned=0,forced_goes=0,red_passes=0;
+    // Counts. S51: injected vehicles put on and gone (not in spawned, despawned).
+    long long spawned=0,despawned=0,forced_goes=0,red_passes=0,injected=0,injected_gone=0;
     // AI-AI box overlaps (pairs counted once per contact) and the first ones: time, ids, place, lanes.
     long long ai_contacts=0;
     struct Contact {double t;uint64_t a,b;double x,y;std::string lane_a,lane_b,why_a,why_b;};
@@ -119,6 +143,10 @@ public:
     double along(const std::vector<int>& plan,double s,int lane,double s_lane) const;
     // A lane's curve speed (m/s) at s, from the precomputed profile.
     double curve_speed(int lane,double s) const;
+    // S51: put the injection's vehicle on the lanes now with this id (its own random draws: the other traffic
+    // is not changed); false when there is no room at its place yet (the caller tries again) or no such lane
+    // (error says which).
+    bool inject(const Injection& spec,uint64_t id,const std::vector<Mover>& ego,std::string* error=nullptr);
 private:
     struct Occ {double rear,front,v;int mover;};   // mover: >= 0 AI index, < 0 ego entry -1-i
     const Graph* g_=nullptr;const Signals* sig_=nullptr;
@@ -133,12 +161,15 @@ private:
     std::vector<std::pair<uint64_t,uint64_t>> contacts_;
     void build_occupancy(const std::vector<Mover>& ego);
     void extend_plan(Vehicle& v);
-    int choose_next(int lane);
+    int choose_next(int lane,bool any_road=false);
     Vehicle make_vehicle(int lane,double s);
     bool free_at(int lane,double s,double length) const;
-    // The leader on the plan: gap (front to its rear) and speed; infinite gap without one.
-    void leader(const Vehicle& v,int self,double& gap,double& speed) const;
-    void corridor(const Vehicle& v,int self,double& gap,double& speed) const;
+    // The leader on the plan: gap (front to its rear) and speed; infinite gap without one. who: the mover
+    // (>= 0 AI index, < 0 ego entry -1-i), untouched without one.
+    void leader(const Vehicle& v,int self,double& gap,double& speed,int* who=nullptr) const;
+    // source (S51 bookkeeping): set to 2 (the ego's box) or 3 (a predicted one) when the ego gives the gap,
+    // to 0 when an AI box does.
+    void corridor(const Vehicle& v,int self,double& gap,double& speed,int* source=nullptr) const;
     bool admit(Vehicle& v) const;
     struct Obstacle {double x,y,z,yaw,length,width,v;int mover;};
     const std::vector<Mover>* ego_=nullptr;       // this step's ego movers
@@ -149,7 +180,7 @@ private:
     // with swept a predicted one (speed 0) when the vehicle would be there within sweep_margin_s of the
     // box's time, or for a box along the path less than merge_headway_s before it; not those of an ego
     // queued behind the vehicle on its lanes. Distance (INFINITY: none).
-    double ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed) const;
+    double ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed,bool* predicted=nullptr) const;
     // S47: whether the vehicle gives way at a merge within 60 m (Vehicle::merge_ahead).
     bool merging(const Vehicle& v) const;
     // S47: the in-lane offset that keeps the vehicle clear of an oncoming ego's boxes (0: none needed).
