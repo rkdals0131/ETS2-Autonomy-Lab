@@ -42,7 +42,7 @@
 | `/ets2/planning/stop` | `planner` | 정지선 위치·이유(신호/차단기/목적지)·옆 차로 대응 `StopPoint` |
 | `/ets2/drive/assist` | `drive_speed` | ACC·LCC·선행차·차선 변경·정지 지점 상태 `AssistState` |
 | `/ets2/drive/{lane,plan,mpc_plan}` | `drive_speed` | 추종 차로·계획 경로·MPC 예측 궤적 `Path` |
-| `/ets2/planning/yard_path` | `drive_speed` | 야드 모드의 연결·나가기·주차 궤적 `Trajectory`(C5, reliable + transient_local, [42](42_trajectory_yard_sample_contracts.md)). 나가기도 지금은 source `SOURCE_YARD_PARK` |
+| `/ets2/planning/yard_path` | `drive_speed` | 야드 모드의 연결·나가기·주차 궤적 `Trajectory`(C5, reliable + transient_local, [42](42_trajectory_yard_sample_contracts.md)). 나가기는 `SOURCE_YARD_EXIT`(S48부터) |
 | `/ets2/planning/yard_status` | `drive_speed` | 야드 세션 상태 JSON `String`: 상태·작업·이유, 계획 결과(`plan.why`에 "start in collision"·"goal in collision" 등), `drive`(켬, 도는 중, 라이브러리와 판, 차로 위, 야드 안, 도착) |
 | `/ets2/hud/markers` | `hud` | Foxglove 및 도로 데칼(`road/*`) 표시 `MarkerArray` |
 | `/ets2/overlay/{path,style}` | `hud` / 스택 | 게임 내 HUD 데칼용 `base_link` 궤적·스타일 |
