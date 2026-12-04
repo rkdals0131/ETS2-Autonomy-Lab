@@ -1,0 +1,81 @@
+{
+ "format": "ets2-yard",
+ "version": 1,
+ "frame_id": "world",
+ "created": "2026-12-04T00:00:00Z",
+ "game_version": "1.62.3.3",
+ "company": "beta",
+ "city": "twin",
+ "company_item_uid": "bbbbbbbbbbbbbbbb",
+ "prefab_uid": "0000000000000bet",
+ "descriptor": "/prefab2/test/tiny.ppd",
+ "model": "test",
+ "company_point": [
+  25.0,
+  15.0
+ ],
+ "height_m": 0.0,
+ "spots": [
+  {
+   "index": 0,
+   "uid": "b000000000000000",
+   "depot": "load",
+   "difficulty": null,
+   "trailer_length_m": null,
+   "trailer_type": "any",
+   "x": 10.0,
+   "y": 10.0,
+   "z": 0.0,
+   "yaw": 0.0
+  },
+  {
+   "index": 1,
+   "uid": "b000000000000001",
+   "depot": "load",
+   "difficulty": null,
+   "trailer_length_m": null,
+   "trailer_type": "any",
+   "x": 30.0,
+   "y": 10.0,
+   "z": 0.0,
+   "yaw": 0.0
+  }
+ ],
+ "outlines": [
+  [
+   [
+    5.0,
+    0.0
+   ],
+   [
+    45.0,
+    0.0
+   ],
+   [
+    45.0,
+    30.0
+   ],
+   [
+    5.0,
+    30.0
+   ]
+  ]
+ ],
+ "obstacles": [],
+ "yard_roads": [],
+ "entrances": [
+  {
+   "x": 45.0,
+   "y": 15.0,
+   "yaw_in": 3.141592653589793,
+   "how": "node_joins_road"
+  }
+ ],
+ "gates": [],
+ "triggers": [],
+ "nearby": {
+  "radius_m": 160,
+  "roads": [],
+  "curves": []
+ }
+}

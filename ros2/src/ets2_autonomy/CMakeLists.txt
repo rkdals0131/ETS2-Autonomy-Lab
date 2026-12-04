@@ -42,6 +42,8 @@ if(MSVC)
 endif()
 add_executable(drive_speed src/gt_drive_node.cpp)
 target_compile_features(drive_speed PRIVATE cxx_std_20)
+# The yard mode (S43) includes planning/ and control/ headers by their path under src.
+target_include_directories(drive_speed PRIVATE src)
 if(MSVC)
   target_compile_options(drive_speed PRIVATE /bigobj)  # the session lambda's many ROS template instances
 endif()
@@ -53,7 +55,7 @@ ament_target_dependencies(drive_hold rclcpp ets2_msgs)
 # HUD marks from the assistance state, apart from the control loop (hud_marks.hpp).
 add_executable(hud src/hud_node.cpp)
 target_compile_features(hud PRIVATE cxx_std_20)
-ament_target_dependencies(hud rclcpp ets2_msgs geometry_msgs nav_msgs visualization_msgs)
+ament_target_dependencies(hud rclcpp ets2_msgs geometry_msgs nav_msgs std_msgs visualization_msgs)
 # Behavior tree and lane change state machine over the world model (planning/), shadow mode.
 add_executable(planner src/planner_node.cpp)
 target_compile_features(planner PRIVATE cxx_std_20)
@@ -80,7 +82,9 @@ if(BUILD_TESTING)
   # relay and the stack, where a test publishing /ets2/drive/command or /ets2/overlay/path would
   # reach a running relay. run_test.py sets ENV for the test process and lists it in the log.
   # The closed-loop scenarios take about 170 s (CorneringWithGameDelay alone ~110 s); the
-  # default 60 s would kill them.
+  # default 60 s would kill them. The five slow ones (Float32MapLane, SoftEngagement,
+  # ModelPredictive, CorneringWithGameDelay, CorneringRackMismatch) run only with the
+  # environment variable ETS2_SLOW_TESTS=1 and are skipped otherwise (S43).
   ament_add_gtest(lateral_sim_test test/lateral_sim_test.cpp TIMEOUT 600 ENV ROS_DOMAIN_ID=65 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(lateral_sim_test PRIVATE cxx_std_20)
   target_include_directories(lateral_sim_test PRIVATE src)
@@ -121,11 +125,14 @@ if(BUILD_TESTING)
   # drive_speed's frame logic without ROS (the pieces moved out of gt_drive_node.cpp's session).
   ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
     test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
-    test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp test/yard_drive_test.cpp
+    ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)
   # drive_debug.hpp names the ACC's modes (acc_mpc.hpp, the generated controller's header).
   target_link_libraries(drive_logic_test nlohmann_json::nlohmann_json acc_controller)
+  # The yard mode's real library check reads the provider's export (C8); skipped when it is absent.
+  target_compile_definitions(drive_logic_test PRIVATE ETS2_YARD_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/recordings/yards")
 endif()
 # Warnings: this package's own code at /W4 (without a flag MSVC builds at /W1). Headers included
 # with <...> (ROS, nlohmann_json, BehaviorTree.CPP, gtest, the standard library) and the

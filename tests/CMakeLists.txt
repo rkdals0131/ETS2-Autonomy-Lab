@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 project(ets2_portable_tests LANGUAGES CXX)
 # Relay and core pieces that need neither the game nor ROS: `pixi run test-portable`
-# (also part of `pixi run test`).
+# (also part of `pixi run test`). Slow tests (ot_sampler) run only with ETS2_SLOW_TESTS=1 at test
+# time and are listed as skipped otherwise (slow_test.cmake).
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(nlohmann_json 3 REQUIRED)
@@ -49,6 +50,14 @@ add_executable(yard_parking_test yard_parking_test.cpp)
 target_include_directories(yard_parking_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
 target_link_libraries(yard_parking_test PRIVATE nlohmann_json::nlohmann_json)
 add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/yard_synthetic.json")
+# Yard library, maneuver executor and yard session (S38, docs/42 C8): unit tests and closed loops on
+# fixtures/yard_library (couple -> exit, park easy/medium/hard -> drop -> delivered, skips, the driver, a
+# failing plan, not delivered) over the shared plant tests/rig_plant.hpp. A folder of real C6 files runs
+# only by hand: yard_session_test --study <dir>.
+add_executable(yard_session_test yard_session_test.cpp)
+target_include_directories(yard_session_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
+target_link_libraries(yard_session_test PRIVATE nlohmann_json::nlohmann_json)
+add_test(NAME yard_session COMMAND yard_session_test --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" --work "${CMAKE_CURRENT_BINARY_DIR}")
 
 # ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned
 # executable, so they run here. Target names, definitions and libraries as there
@@ -106,7 +115,9 @@ if(MSVC)
   target_compile_definitions(ot_sampler_test PRIVATE _WIN32_WINNT=0x0A00)
   target_include_directories(ot_sampler_test PRIVATE "${OT}" "${ROOT}/ot/vendor")
   target_link_libraries(ot_sampler_test PRIVATE bcrypt advapi32 dbghelp psapi)
-  add_test(NAME ot_sampler COMMAND ot_sampler_test)
+  # Slow: only with ETS2_SLOW_TESTS=1 at test time (slow_test.cmake), else listed as skipped (S43).
+  add_test(NAME ot_sampler COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:ot_sampler_test> -P "${CMAKE_CURRENT_SOURCE_DIR}/slow_test.cmake")
+  set_tests_properties(ot_sampler PROPERTIES SKIP_REGULAR_EXPRESSION "ETS2 slow test skipped")
 
   # System images only: without arguments the test also maps the installed game.
   add_executable(ot_unwind_test "${OT}/stack_unwind_test.cpp" "${OT}/stack_unwind.cpp" "${OT}/platform.cpp")

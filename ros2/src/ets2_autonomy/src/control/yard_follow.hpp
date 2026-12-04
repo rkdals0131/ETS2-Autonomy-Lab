@@ -145,6 +145,10 @@ inline const char* to_string(YardReplanReason r) {
 struct YardFollowSettings {
     double v_forward_mps=1.5,v_reverse_mps=1.0,a_stop_mps2=.4,creep_mps=.15;
     double stop_lead_s=.3;                  // the braking curve starts this much travel time early (pedal and brake lag)
+    // Slow zones (S38; 0 m: off, as S34): within approach_m of every segment's end at most approach_mps,
+    // within final_slow_m of the last segment's end at most final_slow_mps (coupling's last metres); each
+    // reached on the a_stop braking curve. control/maneuver.hpp sets 3 m at 0.3 m/s and 2 m at 0.2 m/s.
+    double approach_m=0,approach_mps=.3,final_slow_m=0,final_slow_mps=.2;
     double end_m=.02,standing_mps=.01;
     double align_tol_rad=.04,align_timeout_s=4;
     double replan_lateral_m=.7,replan_yaw_rad=12*std::numbers::pi/180,replan_hitch_rad=12*std::numbers::pi/180;
@@ -217,6 +221,9 @@ public:
     bool active() const {return mode_!=Mode::Idle;}
     const Trajectory& trajectory() const {return t_;}
     const RigGains& gains() const {return gains_;}
+    std::size_t segment_count() const {return segs_.size();}
+    const RigModel& model() const {return model_;}       // the trajectory's c and L2 in place
+    const YardFollowSettings& settings() const {return s_;}
 
     YardFollowOutput update(const YardFollowInput& in) {
         YardFollowOutput o;
@@ -262,10 +269,10 @@ public:
                 if(dd<bd) {bd=dd;bi=k;bt=tt;}
             }
             idx_=bi;
-            const std::size_t near=std::min(idx_+(bt>.5?1:0),g.ref.size()-1);
-            const auto& q=t_.points[g.begin+near];
-            const auto& rp=g.ref[near];
-            o.point=g.begin+near;
+            const std::size_t at=std::min(idx_+(bt>.5?1:0),g.ref.size()-1);
+            const auto& q=t_.points[g.begin+at];
+            const auto& rp=g.ref[at];
+            o.point=g.begin+at;
             o.lateral_m=-(p.x-rp.x)*std::sin(rp.yaw)+(p.y-rp.y)*std::cos(rp.yaw);
             o.yaw_error_rad=wrap_angle(p.yaw-rp.yaw);
             o.hitch_error_rad=trailer_?wrap_angle(st.hitch-q.hitch_rad):0.0;
@@ -276,7 +283,17 @@ public:
             o.remaining_m=g.cum.back()-s_now;
             const double v=std::abs(in.speed_mps);
             const double vs=std::sqrt(2*s_.a_stop_mps2*std::max(0.0,o.remaining_m-s_.end_m-s_.stop_lead_s*v));
-            const double target=std::max(std::min(g.cruise,vs),o.remaining_m>s_.end_m?s_.creep_mps:0.0);
+            // Slow zones: the cap on the braking curve down to the zone's speed at its start.
+            double cap=g.cruise;bool zone_braking=false;
+            const auto zone=[&](double zone_m,double zone_mps) {
+                if(!(zone_m>0) || !(zone_mps>0)) return;
+                const double over=o.remaining_m-zone_m-s_.stop_lead_s*v;
+                const double z=over>0?std::sqrt(zone_mps*zone_mps+2*s_.a_stop_mps2*over):zone_mps;
+                if(z<cap) {cap=z;zone_braking=over>0;}
+            };
+            zone(s_.approach_m,s_.approach_mps);
+            if(seg_+1==segs_.size()) zone(s_.final_slow_m,s_.final_slow_mps);
+            const double target=std::max(std::min(cap,vs),o.remaining_m>s_.end_m?s_.creep_mps:0.0);
             o.speed_mps=g.dir*target;
             o.phase=YardPhase::Drive;
             if(std::abs(o.lateral_m)>s_.replan_lateral_m) replan_=YardReplanReason::Lateral;
@@ -284,7 +301,7 @@ public:
             else if(std::abs(o.hitch_error_rad)>s_.replan_hitch_rad) replan_=YardReplanReason::Hitch;
             if(replan_!=YardReplanReason::None) {o.phase=YardPhase::Replan;o.reason=replan_;return finish(o);}
             if(o.remaining_m<=s_.end_m || (idx_+2>=g.ref.size() && bt>=1)) {mode_=Mode::Stop;o.phase=YardPhase::SegmentStop;return finish(o);}
-            const auto pedals=crawl_.update(target,vs<g.cruise?-s_.a_stop_mps2:0.0,g.dir*in.speed_mps,dt);
+            const auto pedals=crawl_.update(target,vs<cap || zone_braking?-s_.a_stop_mps2:0.0,g.dir*in.speed_mps,dt);
             o.throttle=pedals.throttle;o.brake=pedals.brake;
             return finish(o);
         }

@@ -25,6 +25,19 @@
 //
 // The distance fields: clearance (cell centre to the nearest blocked cell's edge) and depth (to the
 // nearest free cell's edge), Euclidean distance transform of Felzenszwalb and Huttenlocher (2012).
+//
+// S38 (P2-11f) additions, none of which changes a yard without them:
+//   - An entrance's lanes (C8, docs/42): lanes_in end at the entrance, lanes_out start there (one per
+//     branch). build_yard_grid frees a band along each (half its width plus lane_band_extra_m, 1 m) after
+//     the obstacles, as the yard roads, and counts their points into the extent: a rig standing at a
+//     lane's end on the road outside the outline (where the autopilot stops at a company) or a goal on a
+//     lane outside (leaving the yard) is then on free cells.
+//   - Triggers (C6 "triggers"): read and kept; nothing uses them (the parking choice opens at the
+//     company's marker, not at a trigger: S41, research/job_target 9.4); not used by the grid.
+//   - build_yard_world with YardWorldExtras: more blocked boxes (the traffic GT's parked and standing
+//     vehicles), and boxes to keep free: a job trailer (A5) or a blocked box overlapping one of them is
+//     left out (the trailer to couple, the rig's own trailer standing on its Load spot). clear_target
+//     false leaves the target box as the grid has it (a goal that is not a spot: a lane outside).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -54,9 +67,25 @@ struct YardSpot {
     double x=0,y=0,z=0,yaw=0;          // spot node (trailer rear end), yaw rear -> nose
 };
 
+// A C1 lane at an entrance (C8): centre line every 2 m, 40 m long. lanes_in: in the direction of travel,
+// the last point at the entrance; lanes_out: from the entrance outward.
+struct YardLane {
+    std::string lane;                  // C1 lane id
+    double width_m=3.5;
+    std::vector<YardXy> pts;
+};
+
 struct YardEntrance {
     double x=0,y=0,yaw_in=0;           // on the outline (within 3 m); yaw_in points into the yard
     std::string how;                   // node_joins_road, node_joins_prefab, prefab_exit
+    std::vector<YardLane> lanes_in,lanes_out;   // C8; empty when the file has none
+};
+
+// A descriptor trigger point around the yard (C6 "triggers").
+struct YardTrigger {
+    std::string action,id;
+    double x=0,y=0,range_m=0;
+    bool manual=false;
 };
 
 struct YardMap {
@@ -66,6 +95,8 @@ struct YardMap {
     std::vector<YardPolygon> outlines,obstacles;
     std::vector<std::vector<YardXy>> yard_roads;
     std::vector<YardEntrance> entrances;
+    std::vector<YardTrigger> triggers;
+    std::string game_version,file;     // C6 game_version; the file it was read from (yard_library.hpp)
 };
 
 // Oriented box: centre line through (x, y) along yaw, from -behind to +ahead, +-half across.
@@ -208,6 +239,9 @@ struct YardGridSettings {
     double corridor_length_m=24,corridor_half_width_m=4.5,corridor_inside_m=1.0; // entry corridor (A3)
     // Which entrances get a corridor: all when empty.
     std::vector<std::size_t> corridor_entrances;
+    // Bands along the entrances' lanes (C8) taken as free: half the lane width plus this.
+    bool lane_bands=true;
+    double lane_band_extra_m=1.0;
     // Fixed extent (x0, y0, nx, ny) instead of the computed one (to compare with another rasterisation).
     std::optional<std::array<double,4>> extent;
 };
@@ -229,12 +263,20 @@ inline YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s={})
         if(!s.corridor_entrances.empty() && std::find(s.corridor_entrances.begin(),s.corridor_entrances.end(),e)==s.corridor_entrances.end()) continue;
         free_polys.push_back(yard_entry_corridor(map.entrances[e],s));
     }
+    // The entrances' lanes (C8), as bands.
+    std::vector<const YardLane*> lanes;
+    if(s.lane_bands) for(const auto& e:map.entrances) {
+        for(const auto& l:e.lanes_in) if(!l.pts.empty()) lanes.push_back(&l);
+        for(const auto& l:e.lanes_out) if(!l.pts.empty()) lanes.push_back(&l);
+    }
     YardGrid g;g.res=s.res_m;
     if(s.extent) {
         g.x0=(*s.extent)[0];g.y0=(*s.extent)[1];g.nx=int((*s.extent)[2]);g.ny=int((*s.extent)[3]);
     } else {
         double lo_x=1e300,hi_x=-1e300,lo_y=1e300,hi_y=-1e300;
-        for(const auto& poly:free_polys) for(const auto& p:poly) {lo_x=std::min(lo_x,p[0]);hi_x=std::max(hi_x,p[0]);lo_y=std::min(lo_y,p[1]);hi_y=std::max(hi_y,p[1]);}
+        const auto grow=[&](const YardXy& p,double r) {lo_x=std::min(lo_x,p[0]-r);hi_x=std::max(hi_x,p[0]+r);lo_y=std::min(lo_y,p[1]-r);hi_y=std::max(hi_y,p[1]+r);};
+        for(const auto& poly:free_polys) for(const auto& p:poly) grow(p,0);
+        for(const auto* l:lanes) for(const auto& p:l->pts) grow(p,l->width_m/2+s.lane_band_extra_m);
         if(!(lo_x<=hi_x)) return g;
         g.x0=std::floor(lo_x-s.margin_m);g.y0=std::floor(lo_y-s.margin_m);
         g.nx=int(std::lround((std::ceil(hi_x+s.margin_m)-g.x0)/g.res));g.ny=int(std::lround((std::ceil(hi_y+s.margin_m)-g.y0)/g.res));
@@ -243,6 +285,11 @@ inline YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s={})
     for(const auto& poly:free_polys) g.fill_cells(free,poly,1);
     for(const auto& poly:map.obstacles) g.fill_cells(free,poly,0);
     for(const auto& line:map.yard_roads) for(std::size_t k=0;k+1<line.size();++k) g.fill_segment(free,line[k],line[k+1],s.road_half_width_m,1);
+    for(const auto* l:lanes) {
+        const double half=std::max(0.5,l->width_m/2+s.lane_band_extra_m);
+        if(l->pts.size()==1) g.fill_segment(free,l->pts[0],l->pts[0],half,1);
+        for(std::size_t k=0;k+1<l->pts.size();++k) g.fill_segment(free,l->pts[k],l->pts[k+1],half,1);
+    }
     g.blocked.resize(free.size());
     for(std::size_t k=0;k<free.size();++k) g.blocked[k]=free[k]?0:1;
     return g;
@@ -261,20 +308,41 @@ struct YardWorldSettings {
     bool job_trailers_on_load_spots=true;  // A5
     double landing_gear_behind_kingpin_m=2.0;
     double same_spot_m=.05,same_spot_rad=.5*std::numbers::pi/180;  // docs/42 pairing of spots
+    bool clear_target=true;                // clear the target spot's box (false: a goal that is not a spot)
 };
+
+// More of the world than the yard file has (the header's S38 rule).
+struct YardWorldExtras {
+    std::vector<YardBox> blocked;          // filled as blocked cells (boxes already include any margin)
+    std::vector<YardBox> keep_free;        // A5 job trailers and blocked boxes overlapping one of these are left out
+};
+
+namespace yard_detail {
+inline bool overlaps_any(const YardBox& b,const std::vector<YardBox>& others) {
+    for(const auto& o:others) if(yard_box_overlap(b,o)>0) return true;
+    return false;
+}
+} // namespace yard_detail
 
 // target: the spot (park: the Unload spot; couple: the Load spot under the target trailer, its rear end
 // on the spot point). couple_kingpin_ahead_m: the trailer's kingpin distance ahead of its rear end.
 inline YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpot& target,bool couple,double couple_kingpin_ahead_m,
-                                  const YardWorldSettings& s={}) {
+                                  const YardWorldSettings& s,const YardWorldExtras& extras) {
     YardWorld w;w.grid=base;
-    w.grid.fill(yard_box_polygon({target.x,target.y,target.yaw,s.trailer_length_m+s.clear_beyond_m,s.clear_behind_m,s.trailer_half_width_m+s.clear_wider_m}),0);
+    if(s.clear_target)
+        w.grid.fill(yard_box_polygon({target.x,target.y,target.yaw,s.trailer_length_m+s.clear_beyond_m,s.clear_behind_m,s.trailer_half_width_m+s.clear_wider_m}),0);
     if(s.job_trailers_on_load_spots) {
         for(const auto& o:map.spots) {
             if(o.depot!=YardDepot::Load) continue;
             if(std::hypot(o.x-target.x,o.y-target.y)<=s.same_spot_m && std::abs(std::remainder(o.yaw-target.yaw,2*std::numbers::pi))<=s.same_spot_rad) continue;
-            w.grid.fill(yard_box_polygon({o.x,o.y,o.yaw,s.trailer_length_m,0,s.trailer_half_width_m}),1);
+            const YardBox box{o.x,o.y,o.yaw,s.trailer_length_m,0,s.trailer_half_width_m};
+            if(yard_detail::overlaps_any(box,extras.keep_free)) continue;
+            w.grid.fill(yard_box_polygon(box),1);
         }
+    }
+    for(const auto& b:extras.blocked) {
+        if(yard_detail::overlaps_any(b,extras.keep_free)) continue;
+        w.grid.fill(yard_box_polygon(b),1);
     }
     if(couple) {
         w.low=YardBox{target.x,target.y,target.yaw,couple_kingpin_ahead_m-s.landing_gear_behind_kingpin_m,0,s.trailer_half_width_m};
@@ -282,6 +350,10 @@ inline YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const 
     }
     w.grid.compute_fields();
     return w;
+}
+inline YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpot& target,bool couple,double couple_kingpin_ahead_m,
+                                  const YardWorldSettings& s={}) {
+    return build_yard_world(base,map,target,couple,couple_kingpin_ahead_m,s,YardWorldExtras{});
 }
 
 } // namespace planning

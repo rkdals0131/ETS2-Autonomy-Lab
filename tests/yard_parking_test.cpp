@@ -19,6 +19,7 @@
 #include "control/yard_follow.hpp"
 #include "planning/yard_map.hpp"
 #include "planning/yard_planner.hpp"
+#include "rig_plant.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -103,36 +104,18 @@ planning::YardMap read_scenario(const json& j) {
     return m;
 }
 
-// ---------------------------------------------------------------- plant
-struct SteerPlant {
-    std::vector<std::array<double,3>> table;   // signed speed m/s, rate a /s, centering c /s
-    bool virtual_eps=false;
-    std::pair<double,double> at(double v) const {
-        if(virtual_eps) {const auto p=VirtualEps::plant(v);return {p.rate,p.centering};}
-        if(v<=table.front()[0]) return {table.front()[1],table.front()[2]};
-        for(std::size_t i=1;i<table.size();++i) if(v<=table[i][0]) {
-            const double f=(v-table[i-1][0])/(table[i][0]-table[i-1][0]);
-            return {table[i-1][1]+f*(table[i][1]-table[i-1][1]),table[i-1][2]+f*(table[i][2]-table[i-1][2])};
-        }
-        return {table.back()[1],table.back()[2]};
-    }
-};
-
+// ---------------------------------------------------------------- plant (tests/rig_plant.hpp)
 struct PlantConfig {
     control::RigModel rig;            // the true vehicle
-    SteerPlant steer;
+    rig_plant::SteerPlant steer;
     int delay_frames=0;
     bool pedals=true;                 // pedal plant (measured) or a first-order speed lag (S24)
     double speed_tau=.3,accel_max=1.0;
-    std::vector<std::array<double,2>> throttle_table{{0,0},{.02,0},{.05,.018},{.1,.32},{.15,.47},{.2,.64},{.3,.90},{1.0,2.7}};
-    std::vector<std::array<double,2>> brake_table{{0,0},{.1,.85},{.2,2.2},{.3,3.2},{1.0,9.0}};
-    double coast=.0185,engage_s=.35,throttle_dead_s=.1,throttle_tau_s=.2,brake_dead_s=.08;
+    rig_plant::PedalSettings pedal;
     double shift_s=.6;                // the maneuver mode's gear change at a standstill (assumed)
 
     static PlantConfig measured() {
-        PlantConfig p;
-        // turn-20261201-182135 steering plant: reverse 3 km/h, standstill, 5, 10, 15 km/h; VirtualEps's 20 km/h beyond.
-        p.steer.table={{-3/3.6,.7331,.215},{0,.7367,.4853},{5/3.6,.6252,.2495},{10/3.6,.6031,.4809},{15/3.6,.6095,.7493},{20/3.6,.570,.939}};
+        PlantConfig p;p.steer=rig_plant::SteerPlant::measured();
         return p;
     }
     static PlantConfig s24() {
@@ -140,12 +123,6 @@ struct PlantConfig {
         return p;
     }
 };
-
-double table_at(const std::vector<std::array<double,2>>& t,double x) {
-    if(x<=t.front()[0]) return t.front()[1];
-    for(std::size_t i=1;i<t.size();++i) if(x<=t[i][0]) return t[i-1][1]+(t[i][1]-t[i-1][1])*(x-t[i-1][0])/(t[i][0]-t[i-1][0]);
-    return t.back()[1];
-}
 
 struct Truth {
     bool trailer=true;
@@ -187,8 +164,7 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
     bool need_plan=true;int plan_id=0;bool knocked=false;
     control::YardPhase last_phase=control::YardPhase::Idle;std::size_t last_segment=99;
     double v_target=0;control::Pedals pedals{0,.3};
-    std::deque<double> th_q(std::size_t(std::lround(P.throttle_dead_s*60)),0.0),br_q(std::size_t(std::lround(P.brake_dead_s*60)),0.0);
-    double th_eff=0,engage=0;
+    rig_plant::PedalPlant pedal_plant(P.pedal);
     constexpr double game_dt=1.0/60,control_dt=.02;
     const auto final_errors=[&] {
         const double ux=std::cos(R.truth.spot_yaw),uy=std::sin(R.truth.spot_yaw);
@@ -268,32 +244,13 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
         // Steering plant.
         const double active=pipe.empty()?command:pipe.front();
         if(!pipe.empty()) {pipe.pop_front();pipe.push_back(command);}
-        const auto [a,c]=P.steer.at(v);
-        const double centering=P.steer.virtual_eps?.974*c:c;
-        applied=std::clamp(applied+game_dt*(a*active-centering*applied),-P.rig.applied_max,P.rig.applied_max);
+        applied=P.steer.step(applied,active,v,game_dt,P.rig.applied_max);
         // Speed plant.
         double v_mid;
         if(!P.pedals) {
             const double dv=std::clamp((v_target-v)/P.speed_tau*game_dt,-P.accel_max*game_dt,P.accel_max*game_dt);
             v_mid=v+dv/2;v+=dv;
-        } else {
-            double u=pedals.throttle,b=pedals.brake;
-            if(!th_q.empty()) {th_q.push_back(u);u=th_q.front();th_q.pop_front();}
-            if(!br_q.empty()) {br_q.push_back(b);b=br_q.front();br_q.pop_front();}
-            th_eff+=(u-th_eff)*game_dt/P.throttle_tau_s;
-            const bool still=std::abs(v)<1e-4;
-            if(still) engage=(th_eff>.02 && gear!=0)?engage+game_dt:0.0;
-            const double drive=(gear!=0 && (!still || engage>=P.engage_s))?gear*table_at(P.throttle_table,th_eff):0.0;
-            const double resist=table_at(P.brake_table,b)+P.coast;
-            const double v0=v;
-            if(still) {v=std::abs(drive)>resist?(drive-(drive>0?resist:-resist))*game_dt:0.0;}
-            else {
-                const double sg=v>0?1.0:-1.0;
-                v+=(drive-sg*resist)*game_dt;
-                if(v*sg<0 && std::abs(drive)<resist) v=0;
-            }
-            v_mid=(v0+v)/2;
-        }
+        } else v_mid=pedal_plant.step(v,game_dt,pedals.throttle,pedals.brake,gear);
         if(std::abs(v_mid)>1e-9) control::rig_step(s,v_mid>0?1:-1,P.rig.front_per_unit*applied,std::abs(v_mid)*game_dt,P.rig,trailer);
         r.distance+=std::abs(v_mid)*game_dt;
         r.max_beta=std::max(r.max_beta,std::abs(s.hitch));
@@ -377,6 +334,35 @@ void fixture(const fs::path& file) {
         if(couple) check(std::abs(r.err_lat)<=.25 && std::abs(r.err_lon)<=.5 && std::abs(r.err_th)<=5*deg,std::string(cs.name)+": fifth wheel on the kingpin");
         else check(std::abs(r.err_lat)<=.3 && std::abs(r.err_lon)<=.5 && std::abs(r.err_th)<=3*deg,std::string(cs.name)+": strict parking criterion");
         if(cs.knock_at>0) check(r.replans>=1,std::string(cs.name)+": the knock made the follower ask for a new plan");
+    }
+    // S43 (S40's mass test): a start or a goal inside a building fails at once, with the depth.
+    {
+        const auto& b=map.obstacles[0];double cx=0,cy=0;for(const auto& p:b) {cx+=p[0];cy+=p[1];}
+        cx/=double(b.size());cy/=double(b.size());
+        const auto spot=*std::find_if(map.spots.begin(),map.spots.end(),[](const planning::YardSpot& sp) {return sp.depot==planning::YardDepot::Unload;});
+        auto world=std::make_shared<planning::YardWorld>(planning::build_yard_world(grid,map,spot,false,model.trailer_rear_m));
+        planning::YardPlanner planner(model);
+        planner.prepare(world,{planning::YardMode::Park,spot.x,spot.y,spot.yaw});
+        check(planner.goal_depth()==0,"the spot can be stood on (goal check 0)");
+        const auto ts=std::chrono::steady_clock::now();
+        const auto p=planner.plan({cx,cy,0,0,0});
+        const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-ts).count();
+        check(!p.ok && p.why.rfind("start in collision (",0)==0,"a start in the building: start in collision ("+p.why+")");
+        check(ms<200,"start in collision at once ("+std::to_string(ms)+" ms)");
+        planning::YardPlanner blocked(model);
+        const auto t1=std::chrono::steady_clock::now();
+        blocked.prepare(world,{planning::YardMode::Park,cx,cy,0});
+        const auto q=blocked.plan(start);
+        const double ms2=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t1).count();
+        check(blocked.goal_depth()>0 && !q.ok && q.why.rfind("goal in collision (",0)==0,"a goal in the building: goal in collision ("+q.why+")");
+        check(ms2<500,"goal in collision at once, no guides ("+std::to_string(ms2)+" ms)");
+        std::cout<<"  blocked start: "<<p.why<<" ("<<ms<<" ms); blocked goal: "<<q.why<<" ("<<ms2<<" ms)\n";
+        // rect_clear sees a blocked patch inside the body that its outline does not reach.
+        planning::YardGrid g;g.nx=200;g.ny=100;g.res=.1;g.x0=-10;g.y0=-5;g.blocked.assign(std::size_t(g.nx*g.ny),0);
+        g.fill({{-.3,-.3},{.3,-.3},{.3,.3},{-.3,.3}},1);g.compute_fields();
+        check(!planning::yard_detail::rect_clear(g,0,0,0,6,6,1.3,.15,.25),"rect_clear: a patch inside the body");
+        check(!planning::yard_detail::rect_clear(g,0,0,0,6,6,1.3,0,.25),"rect_clear: a patch inside the body, margin 0");
+        check(planning::yard_detail::rect_clear(g,0,3,0,6,6,1.3,.15,.25),"rect_clear: the body beside the patch");
     }
 }
 

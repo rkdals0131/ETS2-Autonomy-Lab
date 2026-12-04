@@ -1,0 +1,136 @@
+{
+ "format": "ets2-yard-index",
+ "version": 1,
+ "game_version": "1.62.3.3",
+ "created": "2026-12-04T00:00:00Z",
+ "provider": "tests/fixtures (S38, synthetic)",
+ "yards": [
+  {
+   "file": "synthetic_depot_testville_00000000000000p1.json",
+   "company": "synthetic_depot",
+   "city": "testville",
+   "company_item_uid": "00000000000000c1",
+   "prefab_uid": "00000000000000p1",
+   "company_point": [
+    -24355.0,
+    -23770.0
+   ],
+   "bbox": [
+    -24400.0,
+    -23800.0,
+    -24310.0,
+    -23740.0
+   ],
+   "spots": [
+    {
+     "index": 0,
+     "depot": "unload",
+     "difficulty": "easy",
+     "x": -24378.0,
+     "y": -23748.8,
+     "yaw": -1.570796
+    },
+    {
+     "index": 1,
+     "depot": "unload",
+     "difficulty": "medium",
+     "x": -24366.0,
+     "y": -23748.8,
+     "yaw": -1.570796
+    },
+    {
+     "index": 2,
+     "depot": "load",
+     "difficulty": null,
+     "x": -24397.0,
+     "y": -23778.0,
+     "yaw": 0.0
+    },
+    {
+     "index": 3,
+     "depot": "load",
+     "difficulty": null,
+     "x": -24397.0,
+     "y": -23790.0,
+     "yaw": 0.0
+    },
+    {
+     "index": 4,
+     "depot": "unload",
+     "difficulty": "hard",
+     "x": -24354.0,
+     "y": -23748.8,
+     "yaw": -1.570796
+    }
+   ],
+   "entrances": 1,
+   "outlines": 1
+  },
+  {
+   "file": "alpha_twin_0000000000000alp.json",
+   "company": "alpha",
+   "city": "twin",
+   "company_item_uid": "aaaaaaaaaaaaaaaa",
+   "prefab_uid": "0000000000000alp",
+   "company_point": [
+    20.0,
+    15.0
+   ],
+   "bbox": [
+    0.0,
+    0.0,
+    40.0,
+    30.0
+   ],
+   "spots": [
+    {
+     "index": 0,
+     "depot": "load",
+     "difficulty": null,
+     "x": 10.0,
+     "y": 10.0,
+     "yaw": 0.0
+    }
+   ],
+   "entrances": 1,
+   "outlines": 1
+  },
+  {
+   "file": "beta_twin_0000000000000bet.json",
+   "company": "beta",
+   "city": "twin",
+   "company_item_uid": "bbbbbbbbbbbbbbbb",
+   "prefab_uid": "0000000000000bet",
+   "company_point": [
+    25.0,
+    15.0
+   ],
+   "bbox": [
+    5.0,
+    0.0,
+    45.0,
+    30.0
+   ],
+   "spots": [
+    {
+     "index": 0,
+     "depot": "load",
+     "difficulty": null,
+     "x": 10.0,
+     "y": 10.0,
+     "yaw": 0.0
+    },
+    {
+     "index": 1,
+     "depot": "load",
+     "difficulty": null,
+     "x": 30.0,
+     "y": 10.0,
+     "yaw": 0.0
+    }
+   ],
+   "entrances": 1,
+   "outlines": 1
+  }
+ ]
+}

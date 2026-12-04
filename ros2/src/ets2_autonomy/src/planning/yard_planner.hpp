@@ -24,8 +24,13 @@
 // turn's hitch and front angles of the 6 m moving-average curvature as feed-forward. Accepted when
 // collision free and ending within 0.15 m, 3 deg (hitch 6 deg) of the goal axis.
 // Collision: circles over the bodies against the clearance field; where a circle touches, the exact body
-// rectangles (outline points every 0.25 m) decide. Margin 0.15 m (replans 0.05 m). Coupling: the target
-// trailer's boxes (yard_map.hpp) by a separating axis test.
+// rectangles (outline points every 0.25 m and rows inside, rect_clear) decide. Margin 0.15 m (replans
+// 0.05 m). Coupling: the target trailer's boxes (yard_map.hpp) by a separating axis test.
+// Checks before the search (S43, from S40's mass test): the start's body rectangles inside blocked space
+// (penetration() > 0) fail at once "start in collision (D m deep)"; prepare() puts the rig on the goal
+// (parking: the trailer on the spot, the tractor at every hitch angle within goal_hitch_check_rad, 50 deg,
+// in 5 deg steps; coupling: the tractor on the kingpin), and blocked at all of them plan() fails at once
+// "goal in collision (D m deep ...)" instead of searching until the time limit.
 //
 // Goal points: parking puts the trailer's parking reference point (park_ref_behind_kingpin_m behind the
 // kingpin) on the spot point with the trailer along the spot's yaw: the planner aims the trailer's
@@ -49,6 +54,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -103,12 +109,13 @@ struct YardPlannerSettings {
     double park_tol_long_m=1.2,park_tol_lat_m=1.2,park_tol_yaw_rad=10*std::numbers::pi/180;
     double couple_tol_long_m=.5,couple_tol_lat_m=.25,couple_tol_yaw_rad=5*std::numbers::pi/180;
     double couple_fifth_wheel_ahead_m=0;
+    double goal_hitch_check_rad=50*std::numbers::pi/180;   // prepare()'s goal check (the header)
     control::RigGainWeights gains;
 };
 
 struct YardPlan {
     bool ok=false;
-    std::string why;                  // when not ok: not prepared, start in collision, time limit, expansion limit, no path
+    std::string why;                  // when not ok: not prepared, start in collision (...), goal in collision (...), time limit, expansion limit, no path
     control::Trajectory trajectory;
     double ms=0;                      // search time, both stages
     int stage=0;                      // 1 fine, 2 coarse
@@ -134,18 +141,36 @@ struct Bodies {
         :tractor(cover(-m.rear_m,m.front_m,m.half_width_m,6)),trailer(cover(-m.trailer_rear_m,m.trailer_front_m,m.trailer_half_width_m,12)) {}
 };
 
-// Exact test of a body rectangle: points every `spacing` m on its outline keep `margin` from blocked cells.
+// Exact test of a body rectangle: points every `spacing` m on its outline, and rows `spacing` apart inside
+// it (each walked forward by the clearance found there less the margin, at least `spacing`), are outside
+// blocked cells (and the grid) and keep `margin` from them. Before S43 only the outline's clearance was
+// compared with the margin: clearance() is 0 inside blocked cells, so a margin of 0 never failed on the
+// grid (S40, research/yard_parking/report/mass_test.md) and a blocked patch inside the body was not seen.
+// A margin below 0 (guide_pose's "0.25 m overlap allowed") keeps that old outline test, which passes
+// everywhere: the guide stays as the S34 and S40 timings measured it.
 inline bool rect_clear(const YardGrid& g,double x,double y,double th,double ahead,double behind,double half,double margin,double spacing) {
     const double c=std::cos(th),s=std::sin(th);
+    const bool strict=margin>=0;
+    const auto hit=[&](double a,double b) {
+        const double px=x+a*c-b*s,py=y+a*s+b*c;
+        return (strict && g.is_blocked(px,py)) || g.clearance(px,py)<margin;
+    };
     const auto edge=[&](double a0,double b0,double a1,double b1) {
         const double len=std::hypot(a1-a0,b1-b0);const int n=std::max(1,int(std::ceil(len/spacing)));
-        for(int k=0;k<=n;++k) {
-            const double a=a0+(a1-a0)*k/n,b=b0+(b1-b0)*k/n;
-            if(g.clearance(x+a*c-b*s,y+a*s+b*c)<margin) return false;
-        }
+        for(int k=0;k<=n;++k) if(hit(a0+(a1-a0)*k/n,b0+(b1-b0)*k/n)) return false;
         return true;
     };
-    return edge(ahead,half,ahead,-half) && edge(ahead,-half,-behind,-half) && edge(-behind,-half,-behind,half) && edge(-behind,half,ahead,half);
+    if(!(edge(ahead,half,ahead,-half) && edge(ahead,-half,-behind,-half) && edge(-behind,-half,-behind,half) && edge(-behind,half,ahead,half))) return false;
+    if(!strict) return true;
+    const int rows=std::max(1,int(std::ceil(2*half/spacing)));
+    for(int j=1;j<rows;++j) {
+        const double b=-half+2*half*j/rows;
+        for(double a=-behind;a<ahead;) {
+            if(hit(a,b)) return false;
+            a+=std::max(spacing,g.clearance(x+a*c-b*s,y+a*s+b*c)-margin);
+        }
+    }
+    return true;
 }
 
 inline bool collision_free(const control::RigState& s,const control::RigModel& m,const Bodies& b,bool trailer,const YardWorld& w,double margin) {
@@ -531,7 +556,28 @@ public:
             const double a=m_.hitch_offset_m+p_.couple_fifth_wheel_ahead_m;
             lead_={false,goal.x_m+a*ux,goal.y_m+a*uy,goal.yaw_rad};
         }
+        goal_depth_=0;goal_hitch_=0;
         if(!world_) {prepare_ms_=0;return;}
+        // The rig standing at the goal (S40's check, research/yard_parking/report/mass_test.md): park and exit,
+        // the trailer on the goal (its parking reference point on the goal point) with the tractor turned
+        // about the kingpin by a hitch angle of 0, +-5, ... +-goal_hitch_check_rad; couple, the tractor with the
+        // fifth wheel on the kingpin. Blocked at every angle (penetration() > 0): plan() fails at once.
+        if(trailer_) {
+            const double kx=goal.x_m+m_.park_ref_behind_kingpin_m*ux,ky=goal.y_m+m_.park_ref_behind_kingpin_m*uy;
+            const int steps=int(std::floor(p_.goal_hitch_check_rad/(5*std::numbers::pi/180)+1e-9));
+            goal_depth_=std::numeric_limits<double>::infinity();
+            for(int k=0;k<=2*steps;++k) {
+                const double b=(k%2?1:-1)*((k+1)/2)*5*std::numbers::pi/180,yaw=goal.yaw_rad+b;
+                const double d=penetration({kx+m_.hitch_offset_m*std::cos(yaw),ky+m_.hitch_offset_m*std::sin(yaw),yaw,b},m_,true,*world_);
+                if(d<goal_depth_) {goal_depth_=d;goal_hitch_=b;}
+                if(d<=0) break;
+            }
+        } else goal_depth_=penetration({lead_.x,lead_.y,goal.yaw_rad,0},m_,false,*world_);
+        if(goal_depth_>0) {   // plan() fails at once: no guides
+            guide2d_={};guide_pose_={};
+            prepare_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+            return;
+        }
         guide2d_=yard_detail::guide_2d(world_->grid,lead_.x,lead_.y,p_.guide_clearance_m);
         const double o=m_.rear_point_behind_base_m;
         if(trailer_) guide_pose_=yard_detail::guide_pose(world_->grid,lead_.x,lead_.y,lead_.th,p_.pose_radius_trailer_m,m_.trailer_wheelbase_m+m_.trailer_front_m,
@@ -541,6 +587,9 @@ public:
     }
     bool prepared() const {return world_!=nullptr;}
     double prepare_ms() const {return prepare_ms_;}
+    // prepare()'s goal check: the least penetration found (0: the goal can be stood on) and its hitch angle.
+    double goal_depth() const {return goal_depth_;}
+    double goal_hitch() const {return goal_hitch_;}
     const control::RigModel& model() const {return m_;}
     const YardPlannerSettings& settings() const {return p_;}
     const control::RigGains& gains() const {return gains_;}
@@ -551,6 +600,17 @@ public:
         YardPlan out;
         if(!world_) {out.why="not prepared";return out;}
         const auto s0=control::state_from_base(start.x_m,start.y_m,start.yaw_rad,trailer_?start.hitch_rad:0.0,m_);
+        if(goal_depth_>0) {
+            char text[160];
+            if(trailer_) std::snprintf(text,sizeof text,"goal in collision (%.2f m deep at the least, hitch %.0f deg; every hitch within %.0f deg blocked)",
+                                       goal_depth_,goal_hitch_*180/std::numbers::pi,p_.goal_hitch_check_rad*180/std::numbers::pi);
+            else std::snprintf(text,sizeof text,"goal in collision (%.2f m deep)",goal_depth_);
+            out.why=text;return out;
+        }
+        if(const double depth=penetration(s0,m_,trailer_,*world_);depth>0) {
+            char text[80];std::snprintf(text,sizeof text,"start in collision (%.2f m deep)",depth);
+            out.why=text;return out;
+        }
         const double total=replan?std::min(p_.time_limit_s,p_.replan_time_limit_s):p_.time_limit_s;
         const double fine=replan?p_.fine_time_s/2:p_.fine_time_s;
         YardPlannerSettings fine_settings=p_;
@@ -633,7 +693,7 @@ private:
     control::RigModel m_;YardPlannerSettings p_;control::RigGains gains_;yard_detail::Bodies body_;
     std::vector<std::pair<double,double>> steady_;
     std::shared_ptr<const YardWorld> world_;YardGoal goal_;bool trailer_=true;yard_detail::LeadGoal lead_;
-    yard_detail::Guide2d guide2d_;yard_detail::GuidePose guide_pose_;double prepare_ms_=0;
+    yard_detail::Guide2d guide2d_;yard_detail::GuidePose guide_pose_;double prepare_ms_=0,goal_depth_=0,goal_hitch_=0;
 };
 
 } // namespace planning

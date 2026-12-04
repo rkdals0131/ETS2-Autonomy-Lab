@@ -37,6 +37,12 @@
 #include "control/junction_turn.hpp"
 #include "control/autopilot.hpp"
 #include "control/pad_trigger.hpp"
+#include "control/maneuver.hpp"
+#include "planning/yard_drive.hpp"
+#include <ets2_msgs/msg/job_target.hpp>
+#include <ets2_msgs/msg/trailer_state.hpp>
+#include <ets2_msgs/msg/trajectory.hpp>
+#include <ets2_msgs/msg/vehicle_configuration.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
@@ -47,6 +53,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <iostream>
 #include <numbers>
 #include <optional>
@@ -86,11 +95,24 @@ int main(int argc,char** argv) {
     // running (ros2 param set /ets2_drive_speed junction_paths true).
     std::atomic<bool> junction_cap_on{node->declare_parameter("junction_speed_cap",false)};
     std::atomic<bool> junction_paths_on{node->declare_parameter("junction_paths",false)};
+    // The yard mode (S43, P2-11f; planning/yard_drive.hpp, yard_session.hpp, control/maneuver.hpp), autopilot mode
+    // only: off a lane in a known yard the start button couples the job's trailer and leaves the yard onto a lane
+    // (then the autopilot drives on), and after the arrival and the player's choice it parks and drops the trailer.
+    // yard (default false; the launcher's yard switch turns it on; can be set while running); yard_library: the C8
+    // root (bridge/recordings/yards), of which the folder of yard_game_version (the game's exe version, from the
+    // launcher) is read, else the newest with a warning; yard_auto_start_parking (false: the park waits for the
+    // start button after the choice); yard_exit_lane_wait_s (10 s): after the exit, how long LCC's lane may take
+    // to appear (the provider's follow file is written again from the new position).
+    std::atomic<bool> yard_on{node->declare_parameter("yard",false)};
+    const auto yard_root=node->declare_parameter<std::string>("yard_library","");
+    const auto yard_game=node->declare_parameter<std::string>("yard_game_version","");
+    const bool yard_auto_park=node->declare_parameter("yard_auto_start_parking",false);
+    const double yard_lane_wait=node->declare_parameter("yard_exit_lane_wait_s",10.0);
     auto parameters=node->add_on_set_parameters_callback([&](const auto& values) {
         for(const auto& p:values) {
             rcl_interfaces::msg::SetParametersResult refused;refused.successful=false;
             if(p.get_name()=="limit_preview" && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {refused.reason="limit_preview must be bool";return refused;}
-            if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
+            if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths" || p.get_name()=="yard") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
                 refused.reason=p.get_name()+" must be bool";return refused;
             }
             if(p.get_name()=="limit_preview_deceleration_mps2" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !std::isfinite(p.as_double()) || !(p.as_double()>0))) {
@@ -108,6 +130,7 @@ int main(int argc,char** argv) {
             else if(p.get_name()=="limit_preview_deceleration_mps2") preview_deceleration=p.as_double();
             else if(p.get_name()=="junction_speed_cap") {junction_cap_on=p.as_bool();std::cout<<"Junction speed cap "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="junction_paths") {junction_paths_on=p.as_bool();std::cout<<"Junction wide turns "<<(p.as_bool()?"on":"off")<<std::endl;}
+            else if(p.get_name()=="yard") {yard_on=p.as_bool();std::cout<<"Yard mode "<<(p.as_bool()?"on":"off")<<std::endl;}
         }
     });
     const bool cruise_engage=initial.engage=="cruise";
@@ -161,6 +184,9 @@ int main(int argc,char** argv) {
     // The latest message of every input with its arrival time (frame_inputs.hpp: which are game
     // ground truth, which the game's telemetry); each control frame works on a snapshot of it.
     FrameInputs live;
+    // The yard mode's traffic (planning/yard_session.hpp: parked vehicles and trailers, standing traffic), from
+    // the same GT messages as live.actors.
+    std::vector<planning::YardTrafficBox> yard_traffic;
     auto ds=node->create_subscription<ets2_msgs::msg::DriveState>("/ets2/drive/state",rclcpp::QoS(1),
         [&](ets2_msgs::msg::DriveState::SharedPtr value){live.drive=std::move(value);live.drive_time=Clock::now();});
     auto vs=node->create_subscription<ets2_msgs::msg::VehicleState>("/ets2/vehicle/state",rclcpp::QoS(1),
@@ -255,7 +281,43 @@ int main(int argc,char** argv) {
                 fresh.push_back(a);
             }
             live.actors=std::move(fresh);live.traffic_received=true;live.traffic_time=Clock::now();
+            if(pilot_mode) {
+                yard_traffic.clear();
+                for(size_t i=0;i<n;++i) yard_traffic.push_back({msg->id[i],msg->x[i],msg->y[i],msg->yaw[i],msg->length_m[i],msg->width_m[i],msg->speed_mps[i],
+                                                                i<msg->kind.size()?msg->kind[i]:std::string()});
+            }
         });
+    }
+    // The yard mode's inputs (autopilot mode): the game's job (latched), its events (buffered until the yard session
+    // reads them), the trailers' states and the truck's fifth wheel (the latched configuration's hook, base_link).
+    ets2_msgs::msg::JobTarget::SharedPtr job_target;
+    std::vector<planning::YardGameEvent> yard_events;
+    ets2_msgs::msg::TrailerState::SharedPtr trailer_states;Clock::time_point trailer_states_time{};
+    std::optional<std::array<double,2>> fifth_wheel_base;
+    rclcpp::Subscription<ets2_msgs::msg::JobTarget>::SharedPtr job_sub;
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr game_events_sub;
+    rclcpp::Subscription<ets2_msgs::msg::TrailerState>::SharedPtr trailers_sub;
+    rclcpp::Subscription<ets2_msgs::msg::VehicleConfiguration>::SharedPtr vehicle_config_sub;
+    // Its outputs: the plan being driven (C5, docs/42; reliable, latched; empty points: cancelled) and the session's
+    // status (JSON, planning/yard_session.hpp, with the node's "drive" part; latched).
+    rclcpp::Publisher<ets2_msgs::msg::Trajectory>::SharedPtr yard_path_pub;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr yard_status_pub;
+    if(pilot_mode) {
+        job_sub=node->create_subscription<ets2_msgs::msg::JobTarget>("/ets2/game/job_target",rclcpp::QoS(1).transient_local(),
+            [&](ets2_msgs::msg::JobTarget::SharedPtr m) {job_target=std::move(m);});
+        game_events_sub=node->create_subscription<std_msgs::msg::String>("/ets2/game/events",rclcpp::QoS(50),[&](std_msgs::msg::String::SharedPtr m) {
+            yard_events.push_back(planning::parse_game_event(m->data));
+            if(yard_events.size()>200) yard_events.erase(yard_events.begin());
+        });
+        trailers_sub=node->create_subscription<ets2_msgs::msg::TrailerState>("/ets2/vehicle/trailers",rclcpp::QoS(1),
+            [&](ets2_msgs::msg::TrailerState::SharedPtr m) {trailer_states=std::move(m);trailer_states_time=Clock::now();});
+        vehicle_config_sub=node->create_subscription<ets2_msgs::msg::VehicleConfiguration>("/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m) {
+                if(m->hook_available && std::isfinite(m->hook_base_m[0]) && std::isfinite(m->hook_base_m[1])) fifth_wheel_base=std::array<double,2>{m->hook_base_m[0],m->hook_base_m[1]};
+                else fifth_wheel_base.reset();
+            });
+        yard_path_pub=node->create_publisher<ets2_msgs::msg::Trajectory>("/ets2/planning/yard_path",rclcpp::QoS(1).reliable().transient_local());
+        yard_status_pub=node->create_publisher<std_msgs::msg::String>("/ets2/planning/yard_status",rclcpp::QoS(1).reliable().transient_local());
     }
     auto publisher=node->create_publisher<ets2_msgs::msg::DriveCommand>("/ets2/drive/command",rclcpp::QoS(1).best_effort());
     auto service=node->create_client<ets2_msgs::srv::DriveControl>("/ets2/drive/control");
@@ -328,7 +390,8 @@ int main(int argc,char** argv) {
     // One armed epoch. set_speed is the cruise speed in cruise mode (else the parameter).
     // Paused: the game paused (or a hitch read as one); the standby engages again at the same
     // set speed if the game runs again within 3 s.
-    enum class End {Stopped,Released,Toggle,Reengage,Paused};
+    // YardReady: the yard mode's exit ended on a lane (the standby starts the autopilot at once).
+    enum class End {Stopped,Released,Toggle,Reengage,Paused,YardReady};
     double resume_speed=0; // the set speed of the last session, for a resume after a pause
     // The reason a session ended (DisengageLog's codes) and its detail.
     std::string end_reason,end_detail;
@@ -1306,6 +1369,364 @@ int main(int argc,char** argv) {
     const auto driver_input=[&]() {
         return ((axes()&1) && live.drive->steering_manual!=0) || ((axes()&2) && (live.drive->throttle_manual!=0 || live.drive->brake_manual!=0));
     };
+    // ---- The yard mode (S43, P2-11f; the parameters above). The yard library (C8) is read once, retried every 10 s
+    // until a folder with an index.json exists (the launcher exports it in the background when it is missing); the
+    // yard session (planning/yard_session.hpp) runs in the standby at 10 Hz and in the yard mode's epoch; its plans
+    // run on yard_worker's threads (up to 20 s, never in the control loop); the maneuver (control/maneuver.hpp)
+    // drives each plan at 50 Hz in the yard mode's epoch (yard_drive below). One clock for both (s since start).
+    planning::YardLibrary yard_library;bool yard_loaded=false,yard_missing_said=false;Clock::time_point next_yard_load{};
+    planning::YardLibraryChoice yard_choice;
+    planning::YardSessionSettings yard_settings;
+    yard_settings.auto_start_parking=yard_auto_park;yard_settings.exit_lane_wait_s=yard_lane_wait;
+    std::optional<planning::YardSession> yard_session;
+    planning::YardPlanWorker yard_worker;std::map<std::uint64_t,planning::YardPlanKind> yard_plan_kinds;
+    const control::RigModel yard_model{};
+    control::Maneuver maneuver(yard_model);
+    const auto yard_clock=Clock::now();
+    const auto yard_t=[&](Clock::time_point now) {return std::chrono::duration<double>(now-yard_clock).count();};
+    // The autopilot ended destination_arrived (the session's "arrived"): until the job or its company changes, or
+    // the autopilot drives again.
+    bool yard_arrived=false;std::string yard_arrived_company;
+    planning::YardRoute yard_route;Clock::time_point next_yard_route{};
+    bool yard_running=false,yard_on_lane=false,yard_in_yard=false;
+    nlohmann::json yard_last_status;
+    control::TrajectorySource yard_last_source=control::TrajectorySource::YardPark;
+    const auto load_yards=[&]() {
+        if(yard_loaded || Clock::now()<next_yard_load) return;
+        next_yard_load=Clock::now()+10s;
+        yard_choice=planning::choose_yard_library(yard_root,yard_game);
+        if(yard_choice.dir.empty()) {
+            if(!yard_missing_said) std::cout<<"Yard library: "<<yard_choice.warning<<" (the yard mode waits for it; checked every 10 s)"<<std::endl;
+            yard_missing_said=true;return;
+        }
+        const auto t0=Clock::now();
+        if(!yard_library.load(yard_choice.dir)) {
+            if(!yard_missing_said) for(const auto& w:yard_library.warnings()) std::cout<<"Yard library: "<<w<<std::endl;
+            yard_missing_said=true;return;
+        }
+        yard_loaded=true;
+        std::cout<<"Yard library: "<<yard_library.yards().size()<<" yards from "<<yard_choice.dir.string()<<" in "
+                 <<std::lround(std::chrono::duration<double,std::milli>(Clock::now()-t0).count())<<" ms"<<(yard_choice.warning.empty()?"":" ("+yard_choice.warning+")")<<std::endl;
+        for(const auto& w:yard_library.warnings()) std::cout<<"Yard library: "<<w<<std::endl;
+        if(const auto w=yard_library.check_game_version(yard_game);!w.empty()) std::cout<<"Yard library: "<<w<<std::endl;
+        yard_session.emplace(&yard_library,yard_model,yard_settings);
+    };
+    // Whether LCC could take a lane here (the session's on_lane and the start button's rule): the lane the truck
+    // is in (find_lane: within half its width, over 50 m ahead) and lane_fit's settled.
+    const auto lane_settled=[&](const FrameInputs& in)->bool {
+        if(in.front_axle<=0 || !in.vehicle) return false;
+        auto found=find_lane(in);
+        if(!found.first) return false;
+        const auto axles=kinematic_axles(in.axle_wheels,in.grounded);
+        const auto [x,y]=rear_point(in);
+        const double v=std::isfinite(in.vehicle->speed_mps)?in.vehicle->speed_mps:0;
+        const auto goal=LateralController::update(*found.first,x,y,in.ego_yaw,v,axles.wheelbase(),lateral_settings(*configuration.load()));
+        return lane_fit(goal.offset,goal.heading_error,0,found.first->width,v).settled;
+    };
+    const auto yard_job=[](const ets2_msgs::msg::JobTarget& m) {
+        planning::YardJobTarget j;
+        j.available=m.available;j.economy=m.economy;j.job=m.job;j.source_company_id=m.source_company_id;j.target_company_id=m.target_company_id;
+        for(size_t k=0;k<4;++k) j.spots[k]={bool(m.spots[k].valid),m.spots[k].x_m,m.spots[k].y_m,m.spots[k].yaw_rad};
+        j.source_spot={bool(m.source_spot.valid),m.source_spot.x_m,m.source_spot.y_m,m.source_spot.yaw_rad};
+        j.selected=m.selected_target;j.company_trailer=m.company_trailer;j.trailer_present=m.trailer_present;j.trailer_coupled=m.trailer_coupled;
+        j.trailer_x=m.trailer_x_m;j.trailer_y=m.trailer_y_m;j.trailer_yaw=m.trailer_yaw_rad;
+        j.park_ref_x=m.parking_reference_x_m;j.park_ref_y=m.parking_reference_y_m;j.park_ref_yaw=m.parking_reference_yaw_rad;
+        return j;
+    };
+    // The trailers (TrailerState, 0.5 s fresh): coupled (trailer 0's connected), the hitch angle (tractor - trailer 0
+    // yaw while connected) and every connected trailer's yaw.
+    struct YardTrailers {std::optional<bool> coupled;double hitch=NAN;std::vector<double> yaws;};
+    const auto yard_trailers=[&](const FrameInputs& in,Clock::time_point now) {
+        YardTrailers out;
+        if(!trailer_states || now-trailer_states_time>500ms) {
+            if(job_target && job_target->available) out.coupled=bool(job_target->trailer_coupled);
+            return out;
+        }
+        for(const auto& t:trailer_states->trailers)
+            if(t.connected_available && t.connected && t.pose_available && std::isfinite(t.yaw_rad)) out.yaws.push_back(t.yaw_rad);
+        if(!trailer_states->trailers.empty()) {
+            const auto& t0=trailer_states->trailers.front();
+            if(t0.connected_available) out.coupled=bool(t0.connected);
+            if(t0.connected_available && t0.connected && t0.pose_available && std::isfinite(t0.yaw_rad)) out.hitch=control::wrap_angle(in.ego_yaw-t0.yaw_rad);
+        } else if(job_target && job_target->available) out.coupled=bool(job_target->trailer_coupled);
+        return out;
+    };
+    const auto parking_brake_of=[&](const FrameInputs& in,Clock::time_point now) {
+        return in.powertrain && now-in.powertrain_time<=1s?std::optional<bool>(bool(in.powertrain->parking_brake)):std::nullopt;
+    };
+    const auto maneuver_input=[&](const FrameInputs& in,Clock::time_point now) {
+        control::ManeuverInput m;
+        m.t_s=yard_t(now);m.x_m=in.ego_x;m.y_m=in.ego_y;m.yaw_rad=in.ego_yaw;m.speed_mps=in.vehicle->speed_mps;
+        m.steer_applied=std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
+        const bool actuation=in.actuation && now-in.actuation_time<=200ms;
+        m.gear_known=actuation && in.actuation->displayed_gear_available;m.gear_displayed=m.gear_known?in.actuation->displayed_gear:0;
+        const auto tr=yard_trailers(in,now);
+        m.hitch_rad=tr.hitch;m.coupled=tr.coupled;
+        m.parking_brake=parking_brake_of(in,now);
+        m.engine_rpm=in.vehicle->engine_rpm;
+        if(fifth_wheel_base) {
+            const double c=std::cos(in.ego_yaw),s=std::sin(in.ego_yaw);
+            m.fifth_wheel_x_m=in.ego_x+(*fifth_wheel_base)[0]*c-(*fifth_wheel_base)[1]*s;
+            m.fifth_wheel_y_m=in.ego_y+(*fifth_wheel_base)[0]*s+(*fifth_wheel_base)[1]*c;
+        }
+        m.driver_stick=in.drive->steering_manual;m.driver_throttle=in.drive->throttle_manual;m.driver_brake=in.drive->brake_manual;
+        return m;
+    };
+    const auto publish_yard_path=[&](const control::Trajectory& t) {
+        ets2_msgs::msg::Trajectory m;
+        m.header.frame_id="world";m.header.stamp=live.pose_stamp;
+        m.source=uint8_t(t.points.empty()?yard_last_source:t.source);m.plan_id=t.plan_id;m.stop_at_end=t.stop_at_end;m.goal_kind=uint8_t(t.goal_kind);
+        m.goal_x_m=t.goal_x_m;m.goal_y_m=t.goal_y_m;m.goal_yaw_rad=t.goal_yaw_rad;
+        m.tol_long_m=t.tol_long_m;m.tol_lat_m=t.tol_lat_m;m.tol_yaw_rad=t.tol_yaw_rad;
+        m.hitch_offset_m=t.hitch_offset_m;m.trailer_wheelbase_m=t.trailer_wheelbase_m;
+        m.points.reserve(t.points.size());
+        for(const auto& p:t.points) {
+            ets2_msgs::msg::TrajectoryPoint q;
+            q.t_s=p.t_s;q.s_m=p.s_m;q.x_m=p.x_m;q.y_m=p.y_m;q.yaw_rad=p.yaw_rad;q.hitch_rad=p.hitch_rad;q.curvature_per_m=p.curvature_per_m;
+            q.steer_wheel_rad=p.steer_wheel_rad;q.v_mps=p.v_mps;q.a_mps2=p.a_mps2;q.direction=int8_t(p.direction<0?-1:1);
+            m.points.push_back(q);
+        }
+        if(!t.points.empty()) yard_last_source=t.source;
+        if(yard_path_pub) yard_path_pub->publish(m);
+    };
+    const auto publish_yard_status=[&](nlohmann::json status) {
+        status["drive"]={{"enabled",yard_on.load()},{"running",yard_running},{"library",yard_loaded?yard_choice.dir.string():std::string()},
+                         {"library_version",yard_loaded?yard_choice.version:std::string()},{"library_warning",yard_choice.warning},
+                         {"game_version",yard_game},{"auto_start_parking",yard_auto_park},{"on_lane",yard_on_lane},{"in_yard",yard_in_yard},
+                         {"arrived",yard_arrived},{"plans_running",yard_worker.running()}};
+        yard_last_status=status;
+        if(!yard_status_pub) return;
+        std_msgs::msg::String text;text.data=status.dump();yard_status_pub->publish(text);
+    };
+    // One session step: a finished plan handed over, the inputs, the update; then its log, a plan request to a worker
+    // thread, a trajectory to the maneuver (and C5), a drop to the maneuver; the status published.
+    const auto yard_step=[&](const FrameInputs& in,Clock::time_point now,bool start,bool cancel,const std::string& cancel_why) {
+        if(auto r=yard_worker.take()) {
+            const auto kind=yard_plan_kinds.count(r->plan_id)?yard_plan_kinds[r->plan_id]:planning::YardPlanKind::Park;
+            std::cout<<planning::yard_plan_line(*r,kind)<<std::endl;
+            yard_plan_kinds.erase(r->plan_id);
+            yard_session->on_plan(std::move(*r));
+        }
+        planning::YardSessionInput y;
+        y.t_s=yard_t(now);
+        if(job_target) y.job=yard_job(*job_target);
+        y.events.swap(yard_events);
+        y.x_m=in.ego_x;y.y_m=in.ego_y;y.yaw_rad=in.ego_yaw;y.speed_mps=in.vehicle && std::isfinite(in.vehicle->speed_mps)?in.vehicle->speed_mps:0;
+        const auto tr=yard_trailers(in,now);
+        y.hitch_rad=tr.hitch;y.trailer_yaws=tr.yaws;y.coupled=tr.coupled;
+        y.steer_applied=in.drive && std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
+        y.on_lane=yard_on_lane;y.arrived=yard_arrived;y.start=start;y.cancel=cancel;y.cancel_why=cancel_why;
+        y.route=yard_route;y.traffic=yard_traffic;y.maneuver=maneuver.report();
+        auto o=yard_session->update(y);
+        for(const auto& l:o.log) std::cout<<l<<std::endl;
+        if(o.plan) {
+            std::cout<<"Yard: plan "<<o.plan->plan_id<<" ("<<planning::to_string(o.plan->kind)<<(o.plan->replan?", again":"")<<"): "<<o.plan->candidates.size()
+                     <<" candidate(s), on a planning thread"<<std::endl;
+            yard_plan_kinds[o.plan->plan_id]=o.plan->kind;
+            yard_worker.start(*o.plan);
+        }
+        if(o.trajectory) {
+            if(o.trajectory->points.empty()) std::cout<<"Yard: the plan is cancelled (stop, parking brake)"<<std::endl;
+            if(const auto problem=maneuver.set(*o.trajectory);!problem.empty()) std::cout<<"Yard: the maneuver refused plan "<<o.trajectory->plan_id<<": "<<problem<<std::endl;
+            publish_yard_path(*o.trajectory);
+        }
+        if(o.uncouple && !maneuver.uncouple(o.reason)) std::cout<<"Yard: the maneuver could not drop the trailer (state "<<control::to_string(maneuver.state())<<")"<<std::endl;
+        publish_yard_status(o.status);
+        return o;
+    };
+    // The truck's place for the start button and the status: on a lane (every 0.5 s) and in a known yard.
+    Clock::time_point next_yard_lane{};
+    const auto yard_place=[&](const FrameInputs& in,Clock::time_point now,bool force) {
+        if(!force && now<next_yard_lane) return;
+        next_yard_lane=now+500ms;
+        yard_on_lane=lane_settled(in);
+        yard_in_yard=yard_loaded && in.pose_received && yard_library.find_by_position(in.ego_x,in.ego_y).found();
+    };
+    const auto yard_route_read=[&](Clock::time_point now) {
+        if(now<next_yard_route) return;
+        next_yard_route=now+2s;
+        yard_route=planning::read_yard_route(route_path);
+    };
+    // The yard mode's epoch: armed as the autopilot (axes, 3 s retry, the state confirmed), the session at 10 Hz and
+    // the maneuver at 50 Hz; the command is the maneuver's (steering through VirtualEps with relative steering,
+    // throttle, brake) while it drives, else the brake held (0.3 standing, 0.4 moving) with the wheel where it is.
+    // Presses: the maneuver's counters (engine, parkingbrake, gearreverse, gearup, attach; the relay presses each
+    // count above the epoch's first command, so the first command carries the counts from before its frame) and
+    // the end's parking brake (autopilot.hpp's Arrival); never activate (Enter). Ends: the session ended (done,
+    // failed, aborted, cancelled; waiting for the player; idle), the maneuver not driving, standing with the parking
+    // brake on (pressed when it is not); exit done on a lane: End::YardReady (the standby starts the autopilot);
+    // the pad's start button (cancel: the session's cancel, then that end); the driver (the relay's release or
+    // brake), a pause (End::Paused: the standby engages the yard mode again within 3 s), a lost game.
+    // start: the start button's Start: the session gets the start request until it plans (at most 5 s).
+    const auto yard_drive=[&](bool start)->End {
+        in_session=true;struct Leave {bool& flag;bool& running;~Leave() {flag=false;running=false;}} leave{in_session,yard_running};
+        yard_running=true;
+        taken=0;events.start(NAN);end_reason="error";end_detail.clear();
+        if(!axes()) throw std::runtime_error("Enable ACC or LCC explicitly before starting");
+        for(const auto give_up=Clock::now()+3s;;) {
+            try {control(true);break;} catch(const std::exception&) {if(Clock::now()>=give_up || stopped()) throw;}
+            for(const auto until=Clock::now()+100ms;Clock::now()<until;) {rclcpp::spin_some(node);std::this_thread::sleep_for(5ms);}
+        }
+        const auto confirmed=[&]{return live.drive->armed && live.drive->owner==owner && live.drive->epoch==epoch;};
+        const auto confirm_until=Clock::now()+1s;
+        while(!stopped() && Clock::now()<confirm_until && !confirmed()) {rclcpp::spin_some(node);std::this_thread::sleep_for(2ms);}
+        if(!stopped() && !confirmed()) throw std::runtime_error("The armed state did not arrive within 1 s");
+        std::cout<<"Yard mode armed; owner="<<owner<<", epoch="<<epoch<<", axes="<<unsigned(axes())<<"; "<<planning::to_string(yard_session->task())
+                 <<". The pad's "<<pad_press.combo().name<<" cancels (stop, parking brake)."<<std::endl;
+        const auto started=Clock::now();
+        auto previous=started;
+        VirtualEps eps;autopilot::Arrival end_park;
+        bool first_command=true,cancel_request=false,start_pending=start,ready=false;std::string cancel_why;
+        std::optional<ets2_msgs::msg::DriveCommand> last_command;std::optional<Clock::time_point> stale_since;
+        uint64_t pedal_sequence=0;
+        Clock::time_point next_tick=started,next_off=started;
+        yard_place(live,started,true);
+        for(auto next=Clock::now();!stopped() && rclcpp::ok();) {
+            rclcpp::spin_some(node);const auto now=Clock::now();
+            const FrameInputs frame=live;
+            // ---- The relay's release, the driver's brake, a paused or late game (as the autopilot's session).
+            if(!frame.drive->armed || frame.drive->owner!=owner || frame.drive->epoch!=epoch) {
+                if(frame.drive->reason=="paused") {std::cout<<"Yard mode: released by a game pause"<<std::endl;epoch=0;return ending(End::Paused,"game_paused","relay");}
+                if(frame.drive->reason!="manual") {end_reason="relay_release";throw std::runtime_error("Driving released: "+frame.drive->reason);}
+                std::cout<<"Yard mode: the driver took over; control released"<<std::endl;epoch=0;return ending(End::Released,"driver_takeover");
+            }
+            if(pedal_sequence && frame.drive->sequence>=pedal_sequence && !(frame.drive->axes&2) && !(taken&2)) {
+                taken|=2;std::cout<<"Yard mode: the driver's brake; control released"<<std::endl;return ending(End::Released,"driver_brake");
+            }
+            const auto settings=configuration.load();
+            const auto enabled_axes=axes();
+            if(!enabled_axes) {std::cout<<"Yard mode: ACC and LCC disabled; releasing control"<<std::endl;return ending(End::Released,"axes_disabled");}
+            if(frame.vehicle->paused) {std::cout<<"Yard mode: the game paused"<<std::endl;return ending(End::Paused,"game_paused");}
+            if(now-frame.drive_time>1s || now-frame.vehicle_time>1s || !std::isfinite(frame.vehicle->speed_mps))
+                throw std::runtime_error("Current game state is unavailable for over 1 s");
+            if(now-frame.drive_time>200ms || now-frame.vehicle_time>200ms) {
+                if(!stale_since) {stale_since=now;std::cout<<"Yard mode: game state late; holding the wheel angle and the brakes"<<std::endl;}
+                if(last_command) {
+                    auto again=stale_hold(*last_command,std::chrono::duration<double>(now-*stale_since).count(),true,settings->relative_steering,
+                                          frame.drive->steering_applied,frame.vehicle->speed_mps);
+                    again.sequence=++sequence;again.sent_steady_ns=steady_ns();publisher->publish(again);
+                }
+                next+=20ms;if(next<Clock::now()) next=Clock::now();
+                std::this_thread::sleep_until(next);
+                continue;
+            }
+            if(stale_since) {std::cout<<"Yard mode: game state back after "<<std::chrono::duration<double>(now-*stale_since).count()<<" s"<<std::endl;stale_since.reset();previous=now;}
+            const double dt=std::clamp(std::chrono::duration<double>(now-previous).count(),0.0,.1);previous=now;
+            const double t=yard_t(now);
+            // ---- Cancel: the start button again, or the yard switch turned off.
+            if(pad_press.update(pad.read(now)) && !cancel_request) {cancel_request=true;cancel_why="cancelled by the start button";std::cout<<"Pad "<<pad_press.combo().name<<": yard mode cancelled"<<std::endl;}
+            if(!yard_on.load() && !cancel_request) {cancel_request=true;cancel_why="the yard mode was switched off";std::cout<<"Yard mode switched off: cancelled"<<std::endl;}
+            yard_place(frame,now,false);yard_route_read(now);
+            if(const auto lever=signal_lever(frame,now)) turn_signals.observe(signal_t(now),*lever);
+            activate_presses.update(frame.activate_requests,false);
+            // ---- The maneuver (50 Hz).
+            const auto parking_brake=parking_brake_of(frame,now);
+            const auto before=maneuver.report();
+            control::ManeuverOutput mo;
+            if(maneuver.state()!=control::ManeuverState::Idle) {
+                mo=maneuver.update(maneuver_input(frame,now));
+                for(const auto& l:mo.log) std::cout<<l<<std::endl;
+            }
+            const auto after=maneuver.report();
+            if(after.attach_presses>before.attach_presses) {
+                char text[240];
+                if(after.state==control::ManeuverState::Uncouple || before.state==control::ManeuverState::Uncouple) {
+                    const auto& p=yard_last_status.contains("parking")?yard_last_status["parking"]:nlohmann::json();
+                    const auto num=[&](const char* k) {return p.is_object() && p.contains(k) && p[k].is_number()?p[k].get<double>():NAN;};
+                    std::snprintf(text,sizeof text,"Yard: attach pressed at %.1f s to drop the trailer; the check point %.2f m, %.1f deg from the spot (the game's check 1.2 m, 10 deg)",
+                                  t,num("distance_m"),num("yaw_deg"));
+                } else std::snprintf(text,sizeof text,"Yard: attach pressed at %.1f s to couple; the fifth wheel %.2f m ahead of the kingpin, %.2f m beside, yaw %.1f deg",
+                                     t,after.attach_ahead_m,after.attach_lateral_m,after.attach_yaw_rad*180/std::numbers::pi);
+                std::cout<<text<<std::endl;
+            }
+            // ---- The session (10 Hz).
+            if(now>=next_tick) {
+                next_tick=now+100ms;
+                if(start_pending && now-started>5s) {start_pending=false;std::cout<<"Yard: the start request was not taken within 5 s ("<<yard_session->reason()<<")"<<std::endl;}
+                const auto o=yard_step(frame,now,start_pending,cancel_request,cancel_why);
+                cancel_request=false;
+                using S=planning::YardSessionState;
+                const bool startable=o.state==S::Ready || o.state==S::Idle || o.state==S::Failed || o.state==S::Aborted || o.state==S::Cancelled;
+                if(start_pending && (o.plan || !startable)) start_pending=false;
+                ready=o.autopilot_ready;
+            }
+            // ---- The command.
+            ets2_msgs::msg::DriveCommand command;
+            command.owner=owner;command.epoch=epoch;command.sequence=++sequence;command.sent_steady_ns=steady_ns();
+            command.axes=enabled_axes;
+            const bool driving=mo.active;
+            const bool standing=std::abs(frame.vehicle->speed_mps)<.05;
+            const double applied=std::isfinite(frame.drive->steering_applied)?frame.drive->steering_applied:0;
+            const double desired=driving?mo.steer_unit:applied;
+            if(settings->relative_steering) {
+                if(!std::isfinite(frame.drive->steering_applied)) throw std::runtime_error("Applied steering feedback is unavailable");
+                command.steering=float(eps.command(desired,0,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings)));
+            } else command.steering=float(std::clamp(desired,-1.0,1.0));
+            double throttle=driving?mo.throttle:0,brake=driving?mo.brake:std::max(mo.brake,standing?.3:.4);
+            // ---- The end: the session no longer needs the truck and the maneuver does not drive.
+            using S=planning::YardSessionState;
+            const auto st=yard_session->state();
+            const bool busy=st==S::Planning || st==S::Replanning || st==S::Executing || st==S::Uncoupling || st==S::WaitDelivery || st==S::WaitLane || st==S::SkipCheck;
+            std::optional<std::pair<const char*,std::string>> finish;
+            if(!busy && !start_pending && !maneuver.controlling()) {
+                const std::string why=yard_session->reason();
+                if(ready) {
+                    std::cout<<"Yard mode: out of the yard on a lane: the autopilot starts"<<std::endl;
+                    finish.emplace("yard_ready",why);
+                } else {
+                    for(auto line:end_park.update(t,standing,parking_brake,"the yard mode's end")) {
+                        if(line.rfind("Autopilot: ",0)==0) line="Yard: "+line.substr(11);
+                        std::cout<<line<<std::endl;
+                    }
+                    if(end_park.done() || (parking_brake && *parking_brake)) {
+                        const char* code=st==S::Done?"yard_done":st==S::Failed?"yard_failed":st==S::Aborted?"yard_aborted":st==S::Cancelled?"yard_cancelled":
+                                         st==S::Idle?"yard_idle":"yard_waiting";
+                        std::cout<<"Yard mode ended: "<<planning::to_string(yard_session->task())<<" "<<planning::to_string(st)<<(why.empty()?"":" ("+why+")")
+                                 <<", parking brake "<<(parking_brake?(*parking_brake?"on":"off"):"unknown")<<": control released"<<std::endl;
+                        finish.emplace(code,why);
+                    }
+                }
+            }
+            command.throttle=float(std::clamp(throttle,0.0,1.0));command.brake=float(std::clamp(brake,0.0,1.0));
+            if(enabled_axes&4) {command.retarder_step=0;command.engine_brake=false;}
+            const auto& counts=first_command?before:after;
+            command.engine_presses=counts.engine_presses;command.gear_up_presses=counts.gear_up_presses;command.gear_reverse_presses=counts.gear_reverse_presses;
+            command.attach_presses=counts.attach_presses;
+            command.parking_brake_presses=counts.parking_brake_presses+(first_command?0u:end_park.parking_brake_presses);
+            command.left_signal_presses=turn_signals.left;command.right_signal_presses=turn_signals.right;
+            command.activate_presses=activate_presses.presses;
+            first_command=false;
+            if(enabled_axes&2) pedal_sequence=command.sequence;
+            publisher->publish(command);last_command=command;
+            // ---- AssistState off every 0.5 s (no ACC or LCC marks: the HUD draws the yard path), the event log's samples.
+            if(now>=next_off) {next_off=now+500ms;ets2_msgs::msg::AssistState off;off.header.stamp=frame.pose_stamp;off.header.frame_id="world";assist_state->publish(off);}
+            {
+                DisengageSample e;
+                e.t=std::chrono::duration<double>(now-started).count();e.speed=frame.vehicle->speed_mps;
+                e.throttle=command.throttle;e.brake=command.brake;e.steering=command.steering;e.steering_applied=frame.drive->steering_applied;
+                e.driver_throttle=frame.drive->throttle_manual;e.driver_brake=frame.drive->brake_manual;e.driver_steering=frame.drive->steering_manual;
+                e.axes=frame.drive->axes;
+                e.state_age_ms=std::max(std::chrono::duration<double,std::milli>(now-frame.drive_time).count(),std::chrono::duration<double,std::milli>(now-frame.vehicle_time).count());
+                events.sample(e);
+            }
+            if(finish) return ending(std::string(finish->first)=="yard_ready"?End::YardReady:End::Released,finish->first,finish->second);
+            next+=20ms;
+            if(next<Clock::now()) next=Clock::now();
+            std::this_thread::sleep_until(next);
+        }
+        return ending(End::Stopped,"node_stopped");
+    };
+    // After the yard mode's epoch (not a pause, not the hand-over to the autopilot): a maneuver still driving and a
+    // session still busy are cancelled (the status says why), and the maneuver goes back to idle.
+    const auto yard_stop=[&](const std::string& why) {
+        if(!yard_session) return;
+        using S=planning::YardSessionState;
+        const auto st=yard_session->state();
+        const bool busy=st==S::Planning || st==S::Replanning || st==S::Executing || st==S::Uncoupling || st==S::WaitDelivery || st==S::WaitLane || st==S::SkipCheck || st==S::Ready;
+        if(maneuver.controlling()) maneuver.cancel(why);
+        if(busy) yard_step(live,Clock::now(),false,true,why);
+        maneuver.reset();
+    };
     try {
         // Cruise and autopilot mode are resident: wait for the game (it may be paused or loading) without a deadline.
         const auto until=resident?Clock::time_point::max():Clock::now()+10s;
@@ -1341,6 +1762,8 @@ int main(int argc,char** argv) {
             // The session in autopilot mode or at the cruise speed, its end logged, the control released.
             const auto engage=[&](double speed)->End {
                 taken=0;std::tie(lane,lane_side)=find_lane(live);
+                // The autopilot drives: the yard session drops what it waited for, the arrival is new.
+                if(pilot_mode) {yard_arrived=false;if(yard_session) yard_session->to_idle("the autopilot drives");}
                 End end=End::Released;
                 try {end=session(pilot_mode?NAN:speed);log_end(nullptr);}
                 catch(const std::exception& error) {
@@ -1348,8 +1771,44 @@ int main(int argc,char** argv) {
                     if(pilot_mode) {last_attempt.result="failed";last_attempt.why=error.what();}
                 }
                 release();taken=0;
+                if(pilot_mode && end_reason=="destination_arrived") {
+                    yard_arrived=true;yard_arrived_company=job_target?job_target->target_company_id:std::string();
+                    if(yard_on.load() && yard_session) std::cout<<"Yard: arrived; the park waits for the spot's choice (Enter on the company's marker under the tractor, then a difficulty)"<<std::endl;
+                }
                 return end;
             };
+            // The yard mode's epoch (yard_drive), its end logged, the control released; a maneuver or session left
+            // running is cancelled with the end's reason (not after a pause: the standby engages it again within 3 s;
+            // not at the hand-over: the autopilot starts at once, End::YardReady).
+            bool yard_resume=false;   // the last pause ended the yard mode's epoch
+            const auto engage_yard=[&](bool start)->End {
+                taken=0;
+                End end=End::Released;
+                try {end=yard_drive(start);log_end(nullptr);}
+                catch(const std::exception& error) {
+                    std::cerr<<error.what()<<std::endl;log_end(error.what());
+                    last_attempt.result="failed";last_attempt.why=error.what();
+                }
+                release();taken=0;
+                yard_resume=end==End::Paused;
+                if(end!=End::Paused && end!=End::YardReady)
+                    yard_stop(end_reason=="driver_takeover"?std::string("the driver took over"):end_reason=="driver_brake"?std::string("the driver's brake"):
+                              "the yard mode ended ("+end_reason+(end_detail.empty()?"":": "+end_detail)+")");
+                return end;
+            };
+            // The yard mode, then (exit done on a lane) the autopilot at once.
+            const auto run_yard=[&](bool start)->End {
+                End end=engage_yard(start);
+                if(end==End::YardReady) {
+                    destination=autopilot::route_present(route_path);next_route=Clock::now()+2s;
+                    std::cout<<"Autopilot engaging (the yard exit done): "<<(destination && *destination?"GPS destination set":"no GPS destination, lane following")
+                             <<", target "<<offset_text(*configuration.load())<<std::endl;
+                    attempted("yard exit done","engaged");
+                    end=engage(NAN);
+                }
+                return end;
+            };
+            Clock::time_point next_yard_tick{},next_yard_off{};
             while(!stopped() && rclcpp::ok()) {
                 rclcpp::spin_some(node);
                 // Autopilot: the pad (its presses; its connection said when it changes) and the game's destination.
@@ -1373,6 +1832,35 @@ int main(int argc,char** argv) {
                     }
                 }
                 if(Clock::now()>=next_off) {next_off=Clock::now()+500ms;publish_off();}
+                // The yard mode in the standby (10 Hz): the library, the truck's place, the route, the session (its
+                // status); a park the session starts by itself (yard_auto_start_parking) engages the yard mode.
+                std::optional<planning::YardSessionOutput> yard_out;
+                if(pilot_mode) {
+                    const auto now=Clock::now();
+                    if(!yard_root.empty()) load_yards();
+                    if(yard_arrived && (!job_target || !job_target->job || job_target->target_company_id!=yard_arrived_company)) {
+                        yard_arrived=false;std::cout<<"Yard: the arrival no longer holds (the job changed or ended)"<<std::endl;
+                    }
+                    if(now>=next_yard_tick) {
+                        next_yard_tick=now+100ms;
+                        if(yard_session && yard_on.load()) {yard_place(live,now,false);yard_route_read(now);yard_out=yard_step(live,now,false,false,{});}
+                        else if(now>=next_yard_off) {
+                            next_yard_off=now+1s;
+                            publish_yard_status({{"v",1},{"task","none"},{"state",!yard_on.load()?"off":"no_library"},
+                                                 {"reason",!yard_on.load()?"the yard mode is off":yard_root.empty()?"no yard_library given":yard_choice.warning}});
+                        }
+                    }
+                }
+                if(yard_out && yard_out->plan) {
+                    std::cout<<"Yard: the "<<planning::to_string(yard_out->task)<<" starts by itself (yard_auto_start_parking)"<<std::endl;
+                    last_attempt={"yard auto start","yard","the session planned"};last_attempt_time=Clock::now();
+                    const auto end=run_yard(false);
+                    if(end==End::Stopped) break;
+                    if(end==End::Paused) {resume_until=Clock::now()+3s;continue;}
+                    reengage=end==End::Reengage;wait_off=!reengage;
+                    std::cout<<(reengage?"Re-engaging":standby_line)<<std::endl;
+                    continue;
+                }
                 // Lever changes between sessions are the driver's (nothing is pressed here).
                 if(const auto lever=signal_lever(live,Clock::now())) turn_signals.observe(signal_t(Clock::now()),*lever);
                 // Activate requests between sessions are seen, never pressed later.
@@ -1380,12 +1868,17 @@ int main(int argc,char** argv) {
                 if(resume_until) {
                     const auto now=Clock::now();
                     const bool running=live.vehicle && live.drive && now-live.vehicle_time<=200ms && now-live.drive_time<=200ms && !live.vehicle->paused && live.drive->available;
-                    if(now>resume_until) {resume_until.reset();std::cout<<"The pause lasted over 3 s; "<<standby_line<<std::endl;continue;}
+                    if(now>resume_until) {
+                        resume_until.reset();
+                        if(yard_resume) {yard_resume=false;yard_stop("the game paused over 3 s");}
+                        std::cout<<"The pause lasted over 3 s; "<<standby_line<<std::endl;continue;
+                    }
                     if(!running || driver_input()) {std::this_thread::sleep_for(20ms);continue;}
                     resume_until.reset();
-                    if(pilot_mode) {std::cout<<"The game runs again: autopilot again"<<std::endl;attempted("resume after a pause","engaged");}
+                    if(yard_resume) {std::cout<<"The game runs again: the yard mode again"<<std::endl;attempted("resume after a pause","yard");}
+                    else if(pilot_mode) {std::cout<<"The game runs again: autopilot again"<<std::endl;attempted("resume after a pause","engaged");}
                     else std::cout<<"The game runs again: engaging at "<<resume_speed*3.6<<" km/h"<<std::endl;
-                    const auto end=engage(resume_speed);
+                    const auto end=yard_resume?run_yard(false):engage(resume_speed);
                     if(end==End::Stopped) break;
                     if(end==End::Paused) {resume_until=Clock::now()+3s;continue;}
                     reengage=end==End::Reengage;wait_off=!reengage;
@@ -1429,6 +1922,26 @@ int main(int argc,char** argv) {
                     wait_off=true;
                     if(pilot_mode) attempted(trigger,"refused",live.vehicle->paused?"the game is paused":"game input is unavailable");
                     continue;
+                }
+                // The yard mode (planning/yard_drive.hpp's yard_button): off a lane in a known yard the start button
+                // couples, leaves the yard, or parks at the chosen spot; refused while the session waits for the player.
+                if(pilot_mode && pad_pressed && yard_session && yard_on.load()) {
+                    const auto now=Clock::now();
+                    yard_place(live,now,true);yard_route_read(now);
+                    const auto o=yard_step(live,now,false,false,{});
+                    const auto d=planning::yard_button({true,yard_loaded,false,yard_on_lane,yard_in_yard,o.task,o.state,o.reason});
+                    if(d.action==planning::YardButton::Start || o.plan) {
+                        std::cout<<"Yard: "<<planning::to_string(o.task)<<" by the pad "<<pad_press.combo().name<<" ("<<(o.plan?std::string("the session planned"):d.why)<<")"<<std::endl;
+                        last_attempt={trigger,"yard",d.why};last_attempt_time=Clock::now();
+                        const auto end=run_yard(!o.plan);
+                        if(end==End::Stopped) break;
+                        if(end==End::Paused) {resume_until=Clock::now()+3s;continue;}
+                        reengage=end==End::Reengage;wait_off=!reengage;
+                        std::cout<<(reengage?"Re-engaging":standby_line)<<std::endl;
+                        continue;
+                    }
+                    if(d.action==planning::YardButton::Refuse) {attempted(trigger,"refused","yard: "+d.why);continue;}
+                    if(yard_in_yard && !yard_on_lane) std::cout<<"Yard: nothing to start ("<<d.why<<"); the autopilot instead"<<std::endl;
                 }
                 if(pilot_mode) {
                     destination=autopilot::route_present(route_path);next_route=Clock::now()+2s;

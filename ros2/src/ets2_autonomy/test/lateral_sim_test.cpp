@@ -5,6 +5,10 @@
 // checks the controller against the plant. The baseline (pure pursuit +
 // applied-steering PI) runs in the same loop for comparison only; its metrics are
 // printed, not asserted.
+// Slow closed loops (S43): Float32MapLane, SoftEngagement, ModelPredictive, CorneringWithGameDelay and
+// CorneringRackMismatch run only with ETS2_SLOW_TESTS=1 (each skips otherwise: GTEST_SKIP, listed as
+// skipped); the default colcon test stays short. Run them after changing the lateral controller, its
+// MPC or the steering plant: set ETS2_SLOW_TESTS=1, then colcon test (or this executable).
 #include "control/lateral_controller.hpp"
 #include "control/virtual_eps.hpp"
 #include "control/kinematic_axles.hpp"
@@ -27,6 +31,9 @@
 #include <vector>
 
 namespace {
+// The slow closed loops' switch (the header).
+bool slow_tests() {const char* v=std::getenv("ETS2_SLOW_TESTS");return v && std::string(v)=="1";}
+#define SLOW_TEST_OR_SKIP() do {if(!slow_tests()) GTEST_SKIP()<<"slow closed loop: set ETS2_SLOW_TESTS=1 to run it";} while(0)
 // Wheelbase from the SDK wheel positions; wheel angle per unit at 20-80 km/h.
 constexpr double wheelbase=3.734,angle_per_unit=.70,game_dt=1.0/60,control_dt=.02;
 
@@ -363,6 +370,7 @@ Points float32_far(Points points) {
     return points;
 }
 TEST(LateralSim,Float32MapLane) {
+    SLOW_TEST_OR_SKIP();
     const auto lane=float32_far(PathBuilder{}.add(150,0).add(600,1/400.0).add(500,-1/300.0).add(900,0).add(700,1/700.0).add(400,0).points);
     for(const double speed:{60/3.6,87/3.6}) {
         Scenario s{"float32 lane, game delay "+speed_name(speed),lane,speed,0,std::min(140.0,3000/speed),10};
@@ -380,6 +388,7 @@ TEST(LateralSim,Float32MapLane) {
 // Engaging 1 m off the centre at 80 km/h: the merge reference keeps the lateral acceleration
 // near its 0.5 m/s^2 design instead of the MPC's own correction.
 TEST(LateralSim,SoftEngagement) {
+    SLOW_TEST_OR_SKIP();
     const auto speed=80/3.6;
     for(const auto [offset,name]:{std::pair{1.0,"1 m"},std::pair{2.0,"2 m (after a lane change)"}}) {
         Scenario s{std::string("engage ")+name+" off, 80 km/h",PathBuilder{}.add(speed*30+200,0).points,speed,offset,30,25};
@@ -437,6 +446,7 @@ TEST(LateralSim,GameReplayExploration) {
 // 3.158 m ahead, tag axle 1.295 m behind (docs/29).
 // The MPC on the same measured steering plant: offsets, a constant radius and an S-curve.
 TEST(LateralSim,ModelPredictive) {
+    SLOW_TEST_OR_SKIP();
     for(const double speed:{60/3.6,80/3.6,100/3.6}) {
         const auto [old,now]=compare({"MPC straight 1 m offset "+speed_name(speed),PathBuilder{}.add(speed*40+200,0).points,speed,1,40,20},lateral_mpc());
         EXPECT_LT(now.overshoot,.08);EXPECT_LT(now.settled_offset,.01);
@@ -681,6 +691,7 @@ std::vector<CornerRun> corner_runs() {
 } // namespace
 
 TEST(LateralSim,CorneringWithGameDelay) {
+    SLOW_TEST_OR_SKIP();
     std::printf("| lane | vehicle | delay | peak mm | rms mm | exit mm | x | max rate | rms accel | yaw jitter | sway m/s2 | trailer axle mm |\n");
     for(const bool trailer:{false,true}) for(const auto [delay,age]:{std::pair{3,0},std::pair{3,1},std::pair{2,0},std::pair{4,0}}) for(auto r:corner_runs()) {
         r.trailer=trailer;r.delay_frames=delay;r.measure_age_frames=age;
@@ -709,6 +720,7 @@ TEST(LateralSim,CorneringReplayLane) {
 // The MPC sends the steering input through the VirtualEps table: the rack off that table (rate
 // -30 %/+40 %, self-centering 0.5x/1.5x, as PlantUncertainty) must stay stable and in the lane.
 TEST(LateralSim,CorneringRackMismatch) {
+    SLOW_TEST_OR_SKIP();
     for(const Plant plant:{Plant{.7,1},Plant{1.4,1},Plant{1,.5},Plant{1,1.5}}) for(auto r:{CornerRun{"R400 clothoid 80 m, 90",arc_lane(400,80,300),kmh(90),true},
                                                                                       CornerRun{"R130 clothoid 40 m, 58",arc_lane(130,40,150),kmh(58),true}}) {
         r.plant=plant;char name[80];std::snprintf(name,sizeof name,"%s rate x%.1f centering x%.1f",r.name.c_str(),plant.rate_scale,plant.centering_scale);r.name=name;

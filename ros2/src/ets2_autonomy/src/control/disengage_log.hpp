@@ -12,7 +12,11 @@
 // or the wait for the lane failed, "not on a lane" standing off it; the detail says why),
 // destination_arrived (stopped at the destination or the route's end, the parking brake set: the
 // driver takes over) and autopilot_no_lane (P1-16: nobody steered while driving, stopped and parked);
-// its lane_end comes after the parking brake too (the detail: where, the parking brake).
+// its lane_end comes after the parking brake too (the detail: where, the parking brake). The yard mode
+// (S43, gt_drive_node.cpp's yard_drive) ends yard_done, yard_failed, yard_aborted (the maneuver saw the
+// driver), yard_cancelled (the start button, the switch), yard_idle (the task's conditions are gone),
+// yard_waiting (the session waits for the player: the spot's choice, a start it did not take) or
+// yard_ready (the exit done on a lane: the autopilot starts at once); the detail is the session's reason.
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>

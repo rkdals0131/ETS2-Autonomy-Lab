@@ -2,7 +2,8 @@
 // assistance state (/ets2/drive/assist), LCC's path (/ets2/drive/plan), the lane in use
 // (/ets2/drive/lane) and GT traffic. Namespaces:
 // - road/<kind>: the marks painted on the game's road (hud_marks.hpp; the relay draws
-//   LINE_STRIP markers of road/ only): lcc_path, acc, lane_change.
+//   LINE_STRIP markers of road/ only): lcc_path, acc, lane_change; yard_path while drive_speed's
+//   yard mode drives a plan (hud_yard.hpp: /ets2/planning/yard_path and yard_status, S43).
 // - scene/<kind>: Foxglove only, one question each:
 //   truck: the truck and its trailer (articulation), outlines from the axles and estimates.
 //   lane: the lane in use, centre and edges; green while a lane change goes to it.
@@ -29,9 +30,12 @@
 #include "control/drive_session.hpp"
 #include "control/hud_marks.hpp"
 #include "control/hud_scene.hpp"
+#include "control/hud_yard.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
+#include <ets2_msgs/msg/trajectory.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
@@ -85,6 +89,24 @@ int main(int argc,char** argv) {
         });
         auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),
             [&](geometry_msgs::msg::PoseStamped::SharedPtr m){ego=std::move(m);ego_time=Clock::now();});
+        // The yard mode's plan (C5, latched; empty: cancelled) and its status (the state, the maneuver's segment).
+        std::vector<hud::YardPathPoint> yard_path;
+        std::string yard_state;std::optional<std::size_t> yard_segment;Clock::time_point yard_status_time{};
+        auto yps=node->create_subscription<ets2_msgs::msg::Trajectory>("/ets2/planning/yard_path",rclcpp::QoS(1).reliable().transient_local(),
+            [&](ets2_msgs::msg::Trajectory::SharedPtr m) {
+                yard_path.clear();
+                for(const auto& p:m->points) if(std::isfinite(p.x_m) && std::isfinite(p.y_m)) yard_path.push_back({p.x_m,p.y_m,p.direction<0?-1:1});
+            });
+        auto yss=node->create_subscription<std_msgs::msg::String>("/ets2/planning/yard_status",rclcpp::QoS(1).reliable().transient_local(),
+            [&](std_msgs::msg::String::SharedPtr m) {
+                try {
+                    const auto j=nlohmann::json::parse(m->data);
+                    yard_state=j.value("state","");yard_segment.reset();
+                    if(const auto e=j.find("exec");e!=j.end() && e->is_object())
+                        if(const auto g=e->find("segment");g!=e->end() && g->is_number_unsigned()) yard_segment=g->get<std::size_t>();
+                    yard_status_time=Clock::now();
+                } catch(const std::exception&) {}
+            });
         auto markers=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/hud/markers",rclcpp::QoS(1).best_effort());
         hud::Composer composer;
         bool shown=false;auto previous=Clock::now();
@@ -134,6 +156,9 @@ int main(int argc,char** argv) {
             }
             in.ego_x=ex;in.ego_y=ey;in.ego_yaw=yaw;
             for(const auto& s:composer.update(in,dt)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,ez);
+            // The yard mode's plan while it is driven (hud_yard.hpp).
+            if(hud::yard_path_shown(yard_state,std::chrono::duration<double>(now-yard_status_time).count()))
+                for(const auto& s:hud::yard_path_strokes(yard_path,yard_segment,ex,ey)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,ez);
             const bool on=assisted && (assist->acc_active || assist->lcc_state);
             if(assisted && assist->truck_front_m>0) {truck_front=assist->truck_front_m;truck_rear=assist->truck_rear_m;}
             const auto box=[&](const std::string& ns,double cx,double cy,double h,double length,double width,double height,std::array<float,4> c) {
