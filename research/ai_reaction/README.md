@@ -179,3 +179,7 @@ py -3 -I research/ai_reaction/traffic_data_table.py
 py -3 -I research/ai_reaction/ghidra_query.py decompile 12FB380 1311310
 apps/learn/.venv/Scripts/python research/ai_reaction/ai_reaction_events.py bridge/recordings/20261201-210613-c745c98a/bag bridge/recordings/20261201-234054-3723b586/bag
 ```
+
+## 고침 (2026-12-05, S57)
+
+core 0.72.0을 만들던 S57이 E6을 다시 읽었습니다. 실제 깜빡이 요청은 AI 차량 모델 객체(`veh+0x210`, vtable `0x2416BE8`)의 +0x1B8 u32 bit 20(왼쪽)·21(오른쪽)입니다. vfunc +0x80 `0x12EB310`이 켜고 +0x88 `0x12EB370`이 끄며, 매 프레임 +0x30 `0x12EC440`이 점멸 위상을 +0x1C0에 씁니다. 위 표의 `veh+0x4C0` 50·51비트(`left_blink_on`·`right_blink_on`)는 `0x1299BA0`(비상등·특수 운송 쪽)에 들어가는 입력으로 봤습니다. core는 +0x1B8을 읽고, 어느 쪽이 실제 램프와 맞는지는 게임에서 확인합니다(△). 자세한 내용은 [docs/41](../../docs/41_gt_inventory.md) E6 행.

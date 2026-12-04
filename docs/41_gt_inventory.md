@@ -114,8 +114,8 @@
 | E3 | 주차 차량·트레일러 | 교통 객체 배열 `+0x1E8` 종류 5·6 | T `kind` parked_vehicle/parked_trailer | 5 ✔(둘째 주행 토픽), 6 △ | — | ①② |
 | E4 | AI가 앞으로 지날 차로 | `path_items` `+0xF0`(공유 차로 객체, 길이 +0x70, node +0x76) | T(core 0.69.0, `TrafficState` 0.8.0 `path_*`·`slot_*`, 게임 설치 전) | ✔(덤프·지도 대조. prefab 부분의 in/out node 번호와 곡선 번호 99/99) | 교통 item의 지도 uid는 정적 분석만 △, node uid와 구간 0 진행 거리 △(프로브 한 번 더) | ① |
 | E5 | AI 깜빡이 의도 구간 | `path_rules` `vehicle_lights_modifier`(+0x38: 2 왼쪽, 3 오른쪽) | T(core 0.69.0 `blinker_*`, 게임 설치 전) | ✔(지도 Blinker와 19개 일치) | — | ① |
-| E6 | AI 실제 깜빡이 점등·브레이크등 | 깜빡이: AI 플래그 u64 `veh+0x4C0`의 50비트 `left_blink_on`, 51비트 `right_blink_on`(디버그 표시 함수 `0x561390`, 1.62.3.3, S56 정적 분석 ✔). 브레이크등: 못 찾음(등화 객체 `veh+0x210` 추정 △) | 깜빡이 ✔ 자리, 브레이크등 ? | 추출 안 함 | core S | ① [research/ai_reaction](../research/ai_reaction/README.md) |
-| E7 | AI 교차로 점유 | `intersection_slot` +0x58 다가오는 차 목록 머리, +0x60 꼬리, +0x68 수, +0x70 플래그. 항목 0x58바이트(vtable `0x24180C0`): +0x08 행위자(플레이어 포함), +0x28 **이 차가 기다리는 상대 항목**, +0x38 거리, +0x3C/+0x40 도착·통과 시각, +0x48 우선값, +0x4C 대기 시간, +0x50 플래그(0비트 맨 앞 5 m 안 대기, 3비트 해제). 등록 `0x12FD010`, 갱신 `0x12FDC20`, 판정 `0x12FB380`(1.62.3.3, S56 ✔) | ✔ 구조 | 추출 안 함(L1로 가능: core가 찾는 칸 규칙에서 +0x58 목록을 +0x18로 걷기, 한 프레임 안에서) | core M | ① [research/ai_reaction](../research/ai_reaction/README.md) |
+| E6 | AI 실제 깜빡이 점등·브레이크등 | 깜빡이: AI 차량의 모델 객체(`veh+0x210`, vtable `0x2416BE8` 확인) +0x1B8 u32의 bit 20 왼쪽, bit 21 오른쪽(깜빡이는 동안 변하지 않는 요청 비트; vfunc +0x80 `0x12EB310`이 켜고 +0x88 `0x12EB370`이 끔; 점멸 위상은 +0x1C0의 0x40/0x80). S56이 적은 `veh+0x4C0` 50·51비트(`left_blink_on`·`right_blink_on`)는 S57이 보니 `0x1299BA0`(비상등·특수 운송 쪽)에 들어가는 입력이라 쓰지 않음(어느 쪽이 실제 램프인지 게임 확인 △). 브레이크등: 못 찾음(+0x1C0 mask 0x20 추정 △) | 깜빡이 ✔ 정적, 게임 값 △ | **core 0.72.0**(S57, `ea6a744`): `engine.traffic.vehicles[].blinker` → `TrafficState.blinker_state`(0 꺼짐, 1 왼쪽, 2 오른쪽, 3 둘 다, 128 모름). 브레이크등은 추출 안 함 | 차마다 읽기 3번 | ① [research/ai_reaction](../research/ai_reaction/README.md) |
+| E7 | AI 교차로 점유 | slot = `intersection_slot` 규칙(형 0x10000, 0x78바이트: +0x40 junction, +0x48 곡선, +0x4C start, +0x50 r, +0x58 다가오는 항목 목록, +0x68 수). junction(형 0x5000: slot 목록 +0x18–+0x28, 안에 들어온 목록 +0x38/+0x48, 종류 +0x68). 항목 0x58바이트(vtable `0x24180C0`): +0x08 행위자(플레이어 포함), +0x18 다음, +0x28 **이 차가 기다리는 상대 항목**, +0x38 위치, +0x3C/+0x40 도착·통과 시각, +0x44/+0x48 기본·쓰는 우선순위(bit 16–19 등급, 하위 16 값), +0x4C 대기 시간, +0x50 플래그(1 맨 앞 정지, 2 시작선 넘음, 8 해제). 칸까지 거리 = 위치 − r − start. 플레이어는 교통 manager +0x210의 형 2 차량, 그 +0x198 규칙. 등록 `0x12FD010`, 갱신 `0x12FDC20`, 판정 `0x12FB380`(1.62.3.3, S56·S57 ✔) | ✔ 정적, 게임 값 △ | **core 0.72.0**(S57, `ea6a744`): `engine.traffic.junctions`·`slot_entries` → `TrafficState` `junction_*`(prefab uid, 종류, 칸 수)·`slot_entry_*`(교차로·칸·곡선, 접근/안, 행위자와 종류, 기다리는 상대 줄·행위자·상태, 거리, 도착·통과, 우선 등급·값, 대기, 플래그). 트럭 경로와 가까운 AI 48대 경로의 150 m 안, 교차로 16개·줄 48개·읽기 2,048번 상한. 종류와 우선 등급의 뜻은 추출 안 함 | 가짜 메모리에서 교차로 16개 74 µs | ① [research/ai_reaction](../research/ai_reaction/README.md) |
 | E8 | 신호등 상태·남은 시간·시간표 | `traffic_light_t` | T `SemaphoreState` | ✔ | — | ① |
 | E9 | 차단기 상태(톨·건널목·부지 문) | `traffic_semaphore_actor` +0x108 | T `SemaphoreState`(kind 2) | ✔(셋째 주행 수동 요금소에서 열림 판단) | — | ①② |
 | E10 | 게임이 목록에 올리는 거리 | 주변 item 배열 | 측정 중(S14) | △ | — | ① |
@@ -309,3 +309,11 @@
   - 게임에서 확인할 순서는 `research/job_target/README.md` 6절에 있습니다. 일 받기 전 `economy.game_time`과 SDK `game.time`이 같은지부터 봅니다.
 - 2026-12-02: E4·E5를 core 0.69.0과 `ets2_msgs` 0.8.0이 냅니다(P4-2, 커밋 `87d59a5`). 가까운 AI 48대마다 앞 구간 8개, 깜빡이 구간 4개, 지날 교차 칸(구간, 곡선) 8개가 나갑니다. 해독은 주 세션이 00:24에 읽기 전용으로 뜬 프로브 자료와 provider 지도 덤프로 했습니다(prefab 부분의 node와 곡선 99/99). 남은 것: 교통 item의 지도 uid(정적 분석만), node uid, 구간 0의 진행 거리. 게임 설치와 회전교차로 출구 대조(`ai_intent_analysis.py --check-exits`)가 다음입니다.
 - 2026-12-02: planner가 E4의 교차 칸으로 교차로 양보에서 AI 출구 의도를 판정합니다(P1-17, 기본 섀도). 판정 규칙과 시뮬레이터 결과는 [39](39_junction_conflicts.md) "AI 출구 의도를 양보에 쓰기"에 있습니다. 게임 기록 대조는 다음 주행 뒤입니다(`--check-yield-intent`).
+- 2026-12-05: E6·E7을 core 0.72.0과 `ets2_msgs` 0.11.0이 냅니다(S57, 커밋 `ea6a744`, DLL 해시 `F7D0255B…`, 설치함). 위 E6·E7 행이 읽는 자리와 메시지 칸입니다. 게임 없는 시험만 했습니다(portable 16/17, 샘플러는 원래 건너뜀; relay 26). 게임에서 확인할 것:
+  1. +0x1B8 bit 20/21이 보이는 램프와 맞는지, 깜빡이는 동안 고정인지, 비상등이 3인지. S56의 `veh+0x4C0` 50·51비트와 어느 쪽이 맞는지.
+  2. 플레이어 교통 차량의 규칙에 교차 칸이 있고 플레이어 항목(행위자 종류 2)이 실제로 등록되는지.
+  3. 원형·신호 교차로에서 "기다리는 상대" 연결이 프레임 끝에 남아 있는지(갱신 `0x12FDC20`이 지우고 판정이 다시 씀; 읽는 순간과의 순서는 정적으로 못 정함).
+  4. 교차로 종류 0–5와 우선 등급 값의 뜻.
+  5. 거리가 정지선까지 거리와 맞는지, 시각 단위, FLT_MAX가 null로 나오는지.
+  6. prefab uid와 곡선 번호가 provider의 prefab·conflict 곡선 번호와 맞는지.
+  7. 실제 비용(`ot.cmd sdk_timing`의 `junction_slots`, `*_reads_last_frame`).
