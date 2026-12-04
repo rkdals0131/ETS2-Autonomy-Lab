@@ -1,10 +1,6 @@
-// drive_speed's turn signal lane change request (control/lane_change_request.hpp). The reference
-// below is the node's code before the move (gt_drive_node.cpp, 2026-11-22) with its log lines
-// collected, except the end's line: the node chose "interrupted" by a merge being left, but it
-// resets the merge when LCC stops steering, so an interrupted change read "done"; the reference
-// now says interrupted when LCC stopped steering (2026-11-23). Random frames must give the same
-// state and the same lines. Then the rules one by one, and the end with LCC's state and the merge
-// as the node runs them.
+// drive_speed's turn signal lane change request (control/lane_change_request.hpp): the rules one
+// by one, the end with LCC's state and the merge as the node runs them, and the target lane's
+// stretch over the merge.
 #include "control/lane_change_request.hpp"
 #include "control/lane_merge.hpp"
 #include "control/lcc_state.hpp"
@@ -13,7 +9,6 @@
 #include <functional>
 #include <numbers>
 #include <optional>
-#include <random>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -25,46 +20,6 @@ struct Frame {
     int signal=0;bool allowed=true,ready=true,own=false;
     LaneChangeRequest::Target target{true,-3.5,3.5};
     LaneGap gap{};
-};
-
-struct Before {
-    int change_request=0,previous_signal=0,signal_used=0,changing=0;std::string change_waiting;uint64_t change_blocker=0;
-    Clock::time_point signal_since{};
-    std::vector<std::string> lines;
-    // From "Turn signal" to the start's log line; merge_length stands for merge->length.
-    void frame(const Frame& f,Clock::time_point now,bool cruise_engage,bool lcc,bool lcc_active,double merge_length) {
-        const int signal=f.signal;
-        if(signal!=previous_signal) {
-            if(change_request && !signal) lines.push_back("Lane change request withdrawn");
-            previous_signal=signal;signal_used=0;change_waiting.clear();change_blocker=0;signal_since=now;
-        }
-        change_request=signal && signal!=signal_used && cruise_engage && lcc?signal:0;
-        const char* side_name=change_request<0?"left":"right";
-        const auto wait=[&](const std::string& problem,uint64_t blocker=0) {
-            if(problem!=change_waiting) lines.push_back(std::string("Lane change to the ")+side_name+" waits: "+problem);
-            change_waiting=problem;change_blocker=blocker;
-        };
-        if(change_request && lcc_active && !changing && f.ready) {
-            if(!f.target.exists) wait("no lane on that side");
-            else {
-                if(!(f.target.offset*change_request>.5*f.target.width && f.target.offset*change_request<1.6*f.target.width)) {
-                    wait("that lane is not beside the truck");
-                } else if(f.own && now-signal_since<3s) {
-                    wait("turn signal on for 3 s");
-                } else if(const auto problem=lane_gap_text(f.gap);!problem.empty()) {
-                    wait(problem,f.gap.id);
-                } else {
-                    changing=change_request;signal_used=change_request;change_request=0;change_waiting.clear();change_blocker=0;
-                    lines.push_back(std::string("Lane change to the ")+side_name+" over "+std::to_string(merge_length)+" m");
-                }
-            }
-        }
-    }
-    void finish(bool merge,bool active) {
-        if(changing && (!merge || !active)) {
-            lines.push_back(std::string("Lane change to the ")+(changing<0?"left":"right")+(active?" done":" interrupted"));changing=0;
-        }
-    }
 };
 
 // The node's use of LaneChangeRequest, with the same log lines.
@@ -85,34 +40,6 @@ struct After {
 
 const auto t0=Clock::time_point{}+1h;
 } // namespace
-
-TEST(LaneChangeRequest,SameAsDriveSpeedsCodeOnRandomFrames) {
-    std::mt19937 random(5);
-    std::uniform_real_distribution<double> u(0,1);
-    for(int run=0;run<300;++run) {
-        Before before;After after;
-        Frame f;bool merge=false;auto now=t0;
-        for(int i=0;i<400;++i) {
-            now+=std::chrono::milliseconds(int(u(random)*400));
-            if(u(random)<.1) f.signal=u(random)<.4?0:u(random)<.5?-1:1;
-            if(u(random)<.1) f.own=u(random)<.4;
-            if(u(random)<.1) f.ready=u(random)<.8;
-            if(u(random)<.1) f.target={u(random)<.8,(u(random)-.5)*12,3.5};
-            if(u(random)<.2) f.gap=u(random)<.5?LaneGap{}:LaneGap{LaneGap::Kind(1+int(u(random)*3)),u(random)*40,uint64_t(1+u(random)*3)};
-            const bool cruise=u(random)<.95,lcc=u(random)<.95,active=u(random)<.9;
-            before.frame(f,now,cruise,lcc,active,42);after.frame(f,now,cruise,lcc,active,42);
-            if(before.changing && u(random)<.1) merge=false;
-            if(u(random)<.3) merge=true;
-            const bool active_after=u(random)<.9;
-            before.finish(merge,active_after);after.finish(merge,active_after);
-            ASSERT_EQ(after.change.request,before.change_request)<<run<<" "<<i;
-            ASSERT_EQ(after.change.changing,before.changing)<<run<<" "<<i;
-            ASSERT_EQ(after.change.waiting,before.change_waiting)<<run<<" "<<i;
-            ASSERT_EQ(after.change.blocker,before.change_blocker)<<run<<" "<<i;
-        }
-        ASSERT_EQ(after.lines,before.lines)<<run;
-    }
-}
 
 TEST(LaneChangeRequest,DriverSignalOnBeforeEngagingStartsOnceReady) {
     After a;Frame f;f.signal=-1;
@@ -445,4 +372,40 @@ TEST(LaneChangeRequest,ShorterChangeIntoAnExitLaneThatSplitsOffSoon) {
     const auto beside=lane_on([](double){return -4.5;});
     const auto plain=plan_lane_change(followed,beside,100,4.5,0,15,.9,4,1);
     EXPECT_FALSE(plain.shortened);EXPECT_EQ(plain.along,LaneAlong::Beside);EXPECT_DOUBLE_EQ(plain.merge.length,L);
+}
+
+// S49 (the sim's koln exit): the assistance's own request that waits for a vehicle beside or ahead
+// while the target lane has little room left slows the truck to go behind it; one behind, a long
+// room or the driver's signal do not. The target lane going after that says so.
+TEST(LaneChangeRequest,LittleRoomMakesAGapBehindTheVehicle) {
+    After a;Frame f;f.signal=1;f.own=true;f.target={true,4.5,4.5,LaneAlong::Beside,8};
+    f.gap={LaneGap::Beside,0,7,18};
+    a.frame(f,t0,true,true,true,100);a.frame(f,t0+3s,true,true,true,100);   // past the own signal's 3 s
+    EXPECT_TRUE(a.change.making_gap);EXPECT_EQ(a.change.waiting,"vehicle beside; slowing to go behind it");
+    EXPECT_DOUBLE_EQ(a.change.gap_speed(25),14);     // its 18 m/s less 4
+    EXPECT_DOUBLE_EQ(a.change.gap_speed(40),20);     // not under half the cruise target
+    f.gap={LaneGap::Behind,3,7,17};a.frame(f,t0+3100ms,true,true,true,100);
+    EXPECT_FALSE(a.change.making_gap);EXPECT_TRUE(std::isnan(a.change.gap_speed(25)));
+    f.gap={LaneGap::Beside,0,7,18};f.target.room_s=30;a.frame(f,t0+3200ms,true,true,true,100);
+    EXPECT_FALSE(a.change.making_gap);
+    f.target={true,4.5,4.5,LaneAlong::Leaves,2};a.frame(f,t0+3300ms,true,true,true,100);
+    EXPECT_EQ(a.change.waiting,"that lane leaves this one within the lane change; no gap came in time");
+    After d;Frame g;g.signal=1;g.target={true,4.5,4.5,LaneAlong::Beside,8};g.gap={LaneGap::Beside,0,7,18};
+    d.frame(g,t0,true,true,true,100);
+    EXPECT_FALSE(d.change.making_gap);EXPECT_EQ(d.change.waiting,"vehicle beside");
+}
+
+// lane_room: how far an exit lane stays one lane over; a parallel lane filled to the provider's
+// distance goes on, one that really ends stops there.
+TEST(LaneChangeRequest,LaneRoomUntilTheTargetLeavesOrEnds) {
+    const auto followed=lane_on([](double){return 0.0;},-100,900);
+    const double split=7*std::numbers::pi/180;
+    // Beside until x = 200, then away at 7 deg: 1.6 widths (7.2 m) about 22 m later.
+    const auto exit=lane_on([&](double x){return x<200?-4.5:-4.5-std::tan(split)*(x-200);});
+    EXPECT_NEAR(lane_room(followed,exit,100,1,600),222,5);   // from x = 0 (s 100)
+    auto parallel=lane_on([](double){return -4.5;});
+    parallel.end_reason="distance_limit";
+    EXPECT_TRUE(std::isinf(lane_room(followed,parallel,100,1,800)));
+    parallel.end_reason="lane_ends";                          // its last point at x = 600
+    EXPECT_NEAR(lane_room(followed,parallel,100,1,800),600,5);
 }

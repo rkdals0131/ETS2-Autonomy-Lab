@@ -51,6 +51,8 @@
           <Inverter name="Rules decide (overtake)"><PolicyCommands/></Inverter>
           <SlowLead/>
           <LaneFree side="-1"/>
+          <!-- Not into a lane that misses the route's exit nearer than this one (within the route's range). -->
+          <RouteAllows side="-1" range_m="1500"/>
           <StopNotNear for="overtake"/>
           <ReactiveFallback name="Overtake policy">
             <ReactiveSequence name="Automatic">
@@ -62,7 +64,7 @@
         </ReactiveSequence>
         <!-- Back to the right lane after overtaking: a free right lane with nobody slower ahead in
              it within 150 m, for 6 s (planner parameters keep_right_range_m, keep_right_hold_s),
-             not against the route. The same policy as overtaking (confirm: proposed only). -->
+             not against the route, and not into a lane that misses the route's exit nearer than this one. The same policy as overtaking (confirm: proposed only). -->
         <ReactiveSequence name="Keep right">
           <Inverter name="Rules decide (keep right)"><PolicyCommands/></Inverter>
           <KeepRightReady route_range_m="1500"/>

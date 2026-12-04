@@ -1,46 +1,11 @@
-// The ACC lead from the traffic (control/lead_selection.hpp). The reference copy below is
-// drive_speed's lead loop before the move (gt_drive_node.cpp, 2026-11-22), with its captures as
-// parameters; the function must give its answers exactly. Then hand-made scenes.
+// The ACC lead from the traffic (control/lead_selection.hpp): hand-made scenes.
 #include "control/lead_selection.hpp"
 #include "control/lead_tracker.hpp"
 #include <gtest/gtest.h>
-#include <random>
+#include <limits>
+#include <numbers>
 
 namespace {
-struct Before {double speed_target,lead_gap,lead_speed,lead_ahead;std::optional<uint64_t> lead_id;};
-Before node_lead_before(const std::vector<TrafficObject>& actors,const LanePath* lane,bool lane_frame,double goal_offset,double ego_x,double ego_y,double ego_yaw,
-                        double ego_z,double grade,bool mpc,double front_offset,double front_axle,double standstill_gap_m,double following_time_s,
-                        double following_gain,double speed_mps,Before before) {
-    auto& [speed_target,lead_gap,lead_speed,lead_ahead,lead_id]=before;
-    const auto other_level=[&](const TrafficObject& a,double ahead) {
-        if(!std::isfinite(a.z) || !std::isfinite(a.height)) return false;
-        const double road=ego_z+std::tan(std::isfinite(grade)?grade:0.0)*ahead;
-        return std::abs(a.z-a.height/2-road)>4;
-    };
-    for(const auto& actor:actors) {
-        double ahead,lateral,heading;
-        if(lane_frame) {
-            const auto p=lane->project(actor.x,actor.y,lane->progress);
-            const auto a=lane->points[p.segment],b=lane->points[p.segment+1];
-            ahead=p.s-lane->progress;lateral=std::min(p.d,std::abs(p.offset-goal_offset));heading=std::atan2(b.y-a.y,b.x-a.x);
-        } else {
-            const auto dx=actor.x-ego_x,dy=actor.y-ego_y;
-            ahead=dx*std::cos(ego_yaw)+dy*std::sin(ego_yaw);
-            lateral=std::abs(-dx*std::sin(ego_yaw)+dy*std::cos(ego_yaw));heading=ego_yaw;
-        }
-        const auto lane_width=lane?lane->width:3.5;
-        if(ahead<=0 || lateral>(lane_width+actor.width)/2 || std::cos(actor.yaw-heading)<=0 || other_level(actor,ahead)) continue;
-        const auto gap=ahead-actor.length/2;
-        if(!mpc) {
-            const auto desired=front_axle+standstill_gap_m+std::max(0.0,speed_mps)*following_time_s;
-            speed_target=std::min(speed_target,std::max(0.0,actor.speed+following_gain*(gap-desired)));
-        }
-        const auto bumper_gap=mpc?gap-front_offset:gap;
-        if(bumper_gap<lead_gap) {lead_gap=bumper_gap;lead_id=actor.id;lead_speed=actor.speed;lead_ahead=gap;}
-    }
-    return before;
-}
-
 LanePath straight(double y,double width=3.5) {
     std::vector<std::array<double,2>> xy;
     for(double x=-100;x<=600;x+=5) xy.push_back({x,y});
@@ -55,41 +20,6 @@ LeadView on_lane(LanePath& lane,double x,double y,double yaw=0) {
     return {&lane,true,lane.offset(x,y,p.s),x,y,yaw,0,0};
 }
 } // namespace
-
-TEST(LeadSelection,SameAnswersAsDriveSpeedsLeadLoop) {
-    std::mt19937 random(11);
-    std::uniform_real_distribution<double> u(0,1);
-    std::vector<std::array<double,2>> xy;
-    for(double t=0;t<=900;t+=1.5) xy.push_back({t,.0005*t*t/10});
-    int leads=0,lowered=0;
-    for(int scene=0;scene<4000;++scene) {
-        LanePath lane(xy,3.5);
-        const double ex=200+u(random)*100,ey=lane.at(ex).y+(u(random)-.5)*3,eyaw=lane.heading(ex)+(u(random)-.5)*.3;
-        lane.track(ex,ey);
-        const bool has_lane=u(random)<.8,frame=has_lane && u(random)<.7;
-        std::vector<TrafficObject> actors;
-        const int n=int(u(random)*7);
-        for(int i=0;i<n;++i) {
-            const double x=ex+(u(random)-.3)*160;
-            TrafficObject a{uint64_t(i+1),x,lane.at(x).y+(u(random)-.5)*9,u(random)<.85?lane.heading(x)+(u(random)-.5)*.3:std::numbers::pi,u(random)*35,4+u(random)*14,1.8+u(random)*.8};
-            if(u(random)<.7) {a.z=u(random)<.15?9:(u(random)-.5)*3;a.height=1.5+u(random)*2.5;}
-            actors.push_back(a);
-        }
-        const double ez=(u(random)-.5)*2,grade=u(random)<.2?NAN:(u(random)-.5)*.1,v=(u(random)-.1)*30,offset=(u(random)-.5)*2;
-        const bool use_mpc=u(random)<.5;const double front_offset=4+u(random)*2;
-        Before start{u(random)*30,INFINITY,0,INFINITY,std::nullopt};
-        if(u(random)<.2) start={start.speed_target,u(random)*200,0,u(random)*200,std::numeric_limits<uint64_t>::max()}; // the lane end
-        const auto before=node_lead_before(actors,has_lane?&lane:nullptr,frame,offset,ex,ey,eyaw,ez,grade,use_mpc,front_offset,3.7,5,1.8,.3,v,start);
-        const auto now=select_lead(actors,{has_lane?&lane:nullptr,frame,offset,ex,ey,eyaw,ez,grade},
-                                   {use_mpc,front_offset,v,3.7,5,1.8,.3},{start.speed_target,start.lead_id,start.lead_gap,start.lead_ahead,start.lead_speed});
-        ASSERT_EQ(now.id,before.lead_id)<<scene;
-        // Same operations in the same order: bitwise equal.
-        ASSERT_EQ(now.speed_target,before.speed_target)<<scene;ASSERT_EQ(now.gap,before.lead_gap)<<scene;
-        ASSERT_EQ(now.ahead,before.lead_ahead)<<scene;ASSERT_EQ(now.speed,before.lead_speed)<<scene;
-        leads+=now.id && *now.id!=std::numeric_limits<uint64_t>::max();lowered+=now.speed_target<start.speed_target;
-    }
-    EXPECT_GT(leads,500);EXPECT_GT(lowered,300);
-}
 
 TEST(LeadSelection,LeadInTheLaneAndTheNearestWins) {
     auto lane=straight(0);

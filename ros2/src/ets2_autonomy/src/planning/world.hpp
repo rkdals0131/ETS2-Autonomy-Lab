@@ -591,17 +591,70 @@ inline std::optional<uint64_t> slower_vehicle_ahead(const World& w,const LanePat
     return std::nullopt;
 }
 
+// Whether the lane numbers at path s `to` (a route event's ranks, numbered at its prefab) number
+// the lanes at `from` the same way: the followed lane keeps its rank from the left between them, by
+// the lane file's lane_rank and "lanes" events (LanePath::lane_counts). Lanes added or ending on the
+// right keep them (S49: stuttgart's exit lane added on the right after a short lane there had
+// ended; a dropped count held the change and the truck missed the exit); unknown numbers (an older
+// provider) keep them too.
+inline bool route_lanes_hold(const LanePath& lane,double from,double to) {
+    int rank=lane.lane_rank;
+    for(const auto& c:lane.lane_counts) {
+        if(c.s<=from) {rank=c.rank;continue;}
+        if(c.s>=to) break;
+        if(rank>=0 && c.rank!=rank) return false;
+        rank=c.rank;
+    }
+    return true;
+}
+
 // The side to move to for the nearest route event within range: towards the nearest lane
 // that reaches the route's exit (lanes ranked from the left), 0 when none or already there.
+// 0 also while the event's lane numbers do not hold where the truck is (route_lanes_hold): the
+// change waits until the truck is past the junction that changes them (S49: koln's route wanted the
+// right lane of a ramp beyond the motorway exit; taken on the motorway, 1,000 m before, the right
+// lane there led into the exit's other ramp lane, which the ramp's next split sent off the route).
 inline int route_side(const World& w,double range=1500) {
     for(const auto& e:w.route) {
         const double ahead=e.s-w.path_s;
         if(ahead<0 || ahead>range || e.lanes_ok.empty()) continue;
+        if(w.lane && !route_lanes_hold(*w.lane,w.path_s,e.s)) return 0;
         int best=e.lanes_ok.front();
         for(int k:e.lanes_ok) if(std::abs(k-e.lane)<std::abs(best-e.lane)) best=k;
         return best>e.lane?1:best<e.lane?-1:0;
     }
     return 0;
+}
+
+// The distance from the truck to the route event route_side() takes its side from (m), infinite: none.
+inline double route_distance(const World& w,double range=1500) {
+    for(const auto& e:w.route) {
+        const double ahead=e.s-w.path_s;
+        if(ahead<0 || ahead>range || e.lanes_ok.empty()) continue;
+        return ahead;
+    }
+    return INFINITY;
+}
+
+// How far ahead the route's exit goes out of a lane's reach: the nearest route_lane_mismatch on its
+// file (LanePath::route_needs) between the truck's place s on it and range, m; infinite: none.
+inline double route_miss_m(const LanePath& lane,double s,double range) {
+    for(const auto& need:lane.route_needs) {
+        const double ahead=need.s-s;
+        if(ahead>=0 && ahead<=range && !need.lanes_ok.empty()) return ahead;
+    }
+    return INFINITY;
+}
+// Whether a lane change to that side keeps the route's exit within reach as well as the followed
+// lane does: the lane there does not miss the route nearer (route_miss_m within range; its place:
+// the truck projected onto it) than the followed lane (S49: koln's automatic overtakes moved left a
+// lane that misses the motorway exit 500 m on, and the truck then missed it).
+inline bool route_allows(const World& w,int side,double range=1500) {
+    const auto& lane=w.side(side);
+    if(!lane || lane->points.size()<2) return true;
+    const double there=route_miss_m(*lane,lane->start_s+lane->project(w.x,w.y).s,range);
+    const double here=w.lane?route_miss_m(*w.lane,w.path_s,range):INFINITY;
+    return !(there<here);
 }
 
 // A lead slower than the set speed (by margin) within range, continuously for hold seconds:

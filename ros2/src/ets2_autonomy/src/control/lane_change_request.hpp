@@ -19,6 +19,14 @@
 //   press is its own from the first frame (2026-12-01: checked before, it read as the driver's
 //   and the change started at once).
 // - The lever going off while a request waits withdraws it.
+// - Gap making (S49: the sim's koln exit waited on a vehicle beside the trailer until the exit lane
+//   split off): a request of the assistance's own signal that waits for a gap while the target lane
+//   stays one lane over for less than gap_room_s at the truck's speed (Target::room_s, lane_room)
+//   slows the truck to go behind the vehicle in the way, beside or ahead (gap_speed: its speed less
+//   gap_below_mps, at least gap_min_fraction of the cruise target); one behind passes or falls back
+//   by itself.
+//   The wait text says so ("...; slowing to go behind it"); when the target lane then goes
+//   before a gap came, the wait text for it ends "; no gap came in time".
 // - The change runs until its merge is done or LCC stops steering. Done: the merge reached the
 //   target lane's centre while LCC steered. Interrupted: LCC stopped steering first (the driver's
 //   steering, the truck off the merge's path, LCC off); the caller resets the merge with it, so
@@ -119,6 +127,30 @@ inline LaneAlong lane_along(const LanePath& followed,const LanePath& target,doub
     return LaneAlong::LeavesAfterMerge;
 }
 
+// How far the target lane stays one lane over the followed one ahead of the target's lane distance
+// s0 (lane_beside's rule, 5 m samples, up to max_m): the room a lane change into it has left, m.
+// A real end of either lane ends it (end_reason other than the provider's distance_limit: a lane
+// that ends; the followed lane's end makes the change necessary); a file filled only to the
+// provider's distance counts as going on.
+inline double lane_room(const LanePath& followed,const LanePath& target,double s0,int side,double max_m) {
+    if(followed.points.size()<2 || target.points.size()<2 || !std::isfinite(s0) || side==0) return INFINITY;
+    const double end=target.points.back().s,followed_end=followed.points.back().s;
+    const bool target_ends=!target.end_reason.empty() && target.end_reason!="distance_limit";
+    const bool followed_ends=!followed.end_reason.empty() && followed.end_reason!="distance_limit";
+    double previous=NAN;
+    for(double d=0;d<=max_m;d+=5) {
+        const double s=std::max(0.0,s0+d);
+        if(s>end) return target_ends?d:INFINITY;
+        const auto c=target.at(s);
+        const auto p=std::isfinite(previous)?followed.project(c.x,c.y,std::max(0.0,previous-10),previous+35):followed.project(c.x,c.y);
+        previous=p.s;
+        if(p.s>=followed_end-1e-6) return followed_ends?d:INFINITY;
+        const double beside=-p.offset*side;
+        if(beside>=1.6*target.width || beside<=.5*target.width) return d;
+    }
+    return INFINITY;
+}
+
 // The merge a lane change's start plans (LaneMerge::start from the truck's offset and heading against
 // the target with a_max and t_min) and how the target runs beside the followed lane over it
 // (lane_along with that merge). For a target that leaves within it (S48, the sim's koln exit: a
@@ -149,13 +181,21 @@ struct LaneChangeRequest {
     std::string waiting;    // why the request waits ("" not waiting or not checked yet)
     uint64_t blocker=0;     // the vehicle in the gap while it waits for one
     int interrupted=0;      // the side of the last change if it was interrupted, 0 none; kept until the next change starts
+    // Gap making (header): this frame's gap that holds the request (Free: none, or not checked) and
+    // whether the request makes one; the settings.
+    LaneGap blocking{};
+    bool making_gap=false;
+    double gap_room_s=20,gap_below_mps=4,gap_min_fraction=.5;
 
     // The target lane as the caller found it: exists, the truck's offset from it, its width, and
     // how it runs beside the followed lane over the change (lane_along; Beside when not checked;
     // Beside and LeavesAfterMerge let the change start).
-    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;};
+    // room_s: how long the target lane stays one lane over ahead at the truck's speed (lane_room over
+    // the speed), s; infinite: no limit known (no gap making).
+    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;};
     struct Events {
         bool withdrawn=false;     // the lever went off while a request waited
+        std::string withdrawn_waiting;   // withdrawn: what it waited for (empty: nothing yet)
         bool wait_changed=false;  // waiting has a new reason (log it)
         bool start=false;         // the change starts now (changing: its side)
     };
@@ -171,26 +211,38 @@ struct LaneChangeRequest {
         Events e;
         if(signal!=previous_signal_) {
             e.withdrawn=request && !signal;
-            previous_signal_=signal;used_=0;waiting.clear();blocker=0;since_=now;
+            if(e.withdrawn) e.withdrawn_waiting=waiting;
+            previous_signal_=signal;used_=0;waiting.clear();blocker=0;since_=now;made_gap_=false;
         }
         request=signal && signal!=used_ && allowed?signal:0;
+        blocking={};making_gap=false;
         const auto wait=[&](const std::string& problem,uint64_t id=0) {
             e.wait_changed=problem!=waiting;
             waiting=problem;blocker=id;
         };
         if(request && ready && !changing) {
             const Target target=read_target(request);
-            if(!target.exists) wait("no lane on that side");
-            else if(!(target.offset*request>.5*target.width && target.offset*request<1.6*target.width)) wait("that lane is not beside the truck");
-            else if(!lane_along_ok(target.along)) wait(lane_along_text(target.along));
+            // The target lane gone while the request made a gap: say so.
+            const auto lane_wait=[&](const std::string& problem) {wait(made_gap_?problem+"; no gap came in time":problem);};
+            if(!target.exists) lane_wait("no lane on that side");
+            else if(!(target.offset*request>.5*target.width && target.offset*request<1.6*target.width)) lane_wait("that lane is not beside the truck");
+            else if(!lane_along_ok(target.along)) lane_wait(lane_along_text(target.along));
             else if(own_signal && now-since_<3s) wait("turn signal on for 3 s");
-            else if(const auto g=gap();!g.free()) wait(lane_gap_text(g),g.id);
-            else {
-                changing=request;used_=request;request=0;waiting.clear();blocker=0;interrupted=0;
+            else if(const auto g=gap();!g.free()) {
+                blocking=g;making_gap=own_signal && target.room_s<gap_room_s && g.kind!=LaneGap::Behind;made_gap_=made_gap_ || making_gap;
+                wait(lane_gap_text(g)+(making_gap?"; slowing to go behind it":""),g.id);
+            } else {
+                changing=request;used_=request;request=0;waiting.clear();blocker=0;interrupted=0;made_gap_=false;
                 e.start=true;
             }
         }
         return e;
+    }
+    // The speed that makes the gap this frame (making_gap; cruise: the cruise target before it): the
+    // vehicle's speed less gap_below_mps, at least gap_min_fraction of cruise; NaN without gap making.
+    double gap_speed(double cruise) const {
+        if(!making_gap || !std::isfinite(blocking.speed) || !std::isfinite(cruise)) return NAN;
+        return std::max(blocking.speed-gap_below_mps,gap_min_fraction*cruise);
     }
     // The change that ended this frame: its side (0 none) and whether it was interrupted.
     struct Ended {int side=0;bool interrupted=false;};
@@ -206,4 +258,5 @@ struct LaneChangeRequest {
 private:
     int previous_signal_=0,used_=0;
     Clock::time_point since_{};
+    bool made_gap_=false;   // this request made a gap (until it starts or the lever changes)
 };

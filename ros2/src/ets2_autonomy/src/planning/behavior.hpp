@@ -96,6 +96,8 @@ struct Context {
     // whether it is valid (the model ran); held between decisions.
     std::string policy="off";
     int policy_side=0;bool policy_ready=false;
+    // A route lane change whose exit is this near signals before its lane is there (end(), S49).
+    double route_early_s=10,route_early_m=150;
     // When the state machine entered WaitGap (World::t; NaN while it is not there), kept by end():
     // the policy mask's wait limit (docs/38, policy_io.hpp).
     double wait_gap_since=NAN;
@@ -117,12 +119,22 @@ struct Context {
         // Another lane to the same side after Done (lane_change_fsm.hpp): the lever and the truck on
         // the planner's followed lane.
         in.lever=w.signal;in.followed=fsm.state()==LaneChangeFsm::Done && on_followed_lane(w);
+        // The route's exit within route_early_s at the speed (at least route_early_m): signal before its
+        // lane is there (lane_change_fsm.hpp early).
+        in.early=want_reason=="route" && route_distance(w)<std::max(route_early_m,route_early_s*std::max(0.0,w.speed));
+        const auto before=fsm.state();const std::string waited=fsm.note();const int waited_side=fsm.side();
         fsm.update(in);
+        // A route lane change that ends without moving over (the exit passed, or the route no longer
+        // wants it, whatever is wanted instead): the decision says so with what it waited for (S49).
+        const bool waiting=before==LaneChangeFsm::Signal || before==LaneChangeFsm::WaitGap;
+        const std::string not_made=waiting && fsm.state()==LaneChangeFsm::Abort && (!wanted || want_reason!="route") && active_reason=="route"
+            ?std::string("the route's lane change to the ")+(waited_side<0?"left":"right")+" not made ("+waited+")":"";
         if(fsm.state()!=LaneChangeFsm::WaitGap) wait_gap_since=NAN;
         else if(!std::isfinite(wait_gap_since)) wait_gap_since=w.t;
         if(wanted) active_reason=want_reason;
         if(decision.empty() && fsm.state()!=LaneChangeFsm::Idle)
             decision=std::string("lane change ")+(fsm.side()<0?"left":"right")+(want_reason.empty()?"":" ("+want_reason+")")+": "+fsm.note();
+        if(!not_made.empty()) decision+="; "+not_made;
         // The light ahead, when there is one (no numbers: the node prints the decision on change).
         if(signal_stop.light) decision+=std::string("; traffic light: ")+(signal_stop.stop?"stop":"go")+" ("+signal_stop.reason+")"+(signals?"":" [shown only]");
         if(barrier_stop.barrier) decision+=std::string("; barrier: ")+(barrier_stop.stop?"stop":"go")+" ("+barrier_stop.reason+")"+(barriers?"":" [shown only]");
@@ -212,6 +224,10 @@ inline bool keep_right_ready(Context& c,double route_range) {
     if(!gap_problem(w,*w.right).empty()) return fail();
     if(slower_vehicle_ahead(w,*w.right,k.range_m,w.set_speed-c.slow.margin_mps)) return fail();
     if(route_side(w,route_range)<0) return fail();
+    // Not into a lane that misses the route's exit nearer than this one (as the overtake's RouteAllows,
+    // S49: de-city's keep right moved back into the lane the route wanted to leave, and the route
+    // moved left again).
+    if(!route_allows(w,1,route_range)) return fail();
     if(std::isnan(k.since)) k.since=w.t;
     return own || w.t-k.since>=k.hold_s;
 }
@@ -308,6 +324,11 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         const bool moving=c.fsm.state()==LaneChangeFsm::Execute && c.fsm.side()==side;
         return ok((moving || lane_beside_problem(c.w,*lane,side,2,c.w.lead?c.w.lead_gap:0).empty()) && gap_problem(c.w,*lane).empty());
     },{BT::InputPort<int>("side")});
+    // Not against the route (route_allows): the lane on that side does not miss the route's exit
+    // within range_m nearer than the followed lane does.
+    f.registerSimpleCondition("RouteAllows",[&c,ok](BT::TreeNode& n) {
+        return ok(route_allows(c.w,n.getInput<int>("side").value_or(-1),n.getInput<double>("range_m").value_or(1500)));
+    },{BT::InputPort<int>("side"),BT::InputPort<double>("range_m")});
     f.registerSimpleCondition("OvertakePolicy",[&c,ok](BT::TreeNode& n) {return ok(c.overtake_policy==n.getInput<std::string>("is").value_or(""));},
         {BT::InputPort<std::string>("is")});
     f.registerSimpleAction("ProposeOvertake",[&c](BT::TreeNode& n) {

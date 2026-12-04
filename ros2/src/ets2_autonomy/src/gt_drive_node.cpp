@@ -678,13 +678,15 @@ int main(int argc,char** argv) {
                     const auto plan=plan_lane_change(*lane,*target,to.s,to.offset,to.heading_error,frame.vehicle->speed_mps,
                                                      settings->lane_change_lateral_acceleration_mps2,settings->lane_change_min_s,side);
                     planned=plan.merge;planned_along=plan.along;planned_short=plan.shortened;
-                    return LaneChangeRequest::Target{true,to.offset,target->width,planned_along};
+                    // How long the target lane stays beside at this speed: a short room makes a gap (S49).
+                    const double room_s=lane_room(*lane,*target,to.s,side,600)/std::max(1.0,frame.vehicle->speed_mps);
+                    return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s};
                 },
                 [&] {
                     return lane_gap(frame.actors,*target,to.s,frame.front_axle+settings->front_overhang_m-target_rear_x,(now-frame.trailer_time<=200ms?15.0:3.0),
                                     std::max(0.0,frame.vehicle->speed_mps),frame.ego_z,grade.grade);
                 });
-            if(change.withdrawn) std::cout<<"Lane change request withdrawn"<<std::endl;
+            if(change.withdrawn) std::cout<<"Lane change request withdrawn"<<(change.withdrawn_waiting.empty()?"":" (it waited: "+change.withdrawn_waiting+")")<<std::endl;
             if(change.wait_changed) std::cout<<"Lane change to the "<<(lane_change.request<0?"left":"right")<<" waits: "<<lane_change.waiting<<std::endl;
             if(change.start) {
                 merge=planned;
@@ -892,6 +894,15 @@ int main(int argc,char** argv) {
                     }
                 }
                 speed_target=std::min(speed_target,preview.cap);cruise_target=std::min(cruise_target,preview.cap);
+            }
+            // A waiting lane change of the assistance with little room left slows the truck to go behind
+            // the vehicle in the way (lane_change_request.hpp gap_speed, S49; its wait text says so).
+            if(acc && lane_frame) {
+                const double gap_cap=lane_change.gap_speed(cruise_target);
+                if(std::isfinite(gap_cap)) {
+                    dbg.caps.set(drive_debug::LaneChangeGap,gap_cap);
+                    speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);
+                }
             }
             // The planner's stop point (stop_point.hpp) on the followed path while the truck is on the
             // lane: the MPC sees a stopped car placed so the front bumper stops stop_margin_m before

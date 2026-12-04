@@ -25,6 +25,16 @@ struct LanePath {
     long long path_id=0,revision=0;
     // The file's end_reason as loaded last (road_end, distance_limit, ...; "" without one): records only.
     std::string end_reason;
+    // The file's lane numbers and route needs as loaded last, for the planner (planning/world.hpp
+    // route_side, route_misses): the lane's rank from the left and the lane count at the file's start
+    // (lane_rank, lane_count; -1 without), where they change along the path ("lanes" events), and
+    // where the route's exit is out of this lane's reach ("route_lane_mismatch" events: the ranks
+    // that reach it, this lane's rank there). s: the provider's path s, as start_s.
+    struct LaneCount {double s;int rank,count;};
+    struct RouteNeed {double s;std::vector<int> lanes_ok;int lane;};
+    int lane_rank=-1,lane_count=-1;
+    std::vector<LaneCount> lane_counts;
+    std::vector<RouteNeed> route_needs;
     // Ego search span past progress. The ego moves <1 m per 20 ms cycle; a
     // nearest point at the span end or off the lane falls back to the full scan.
     static constexpr double track_window_m=100;
@@ -35,7 +45,7 @@ struct LanePath {
         width=data.at("lane_width_m").get<double>();
         if(!std::isfinite(width) || width<=0) throw std::runtime_error("Invalid lane width");
         start_s=data.value("start_s",0.0);path_id=data.value("path_id",0LL);revision=data.value("revision",0LL);
-        end_reason=end_reason_of(data);
+        end_reason=end_reason_of(data);lanes_of(data);
         load(coordinates(data));
     }
     LanePath(const std::vector<std::array<double,2>>& xy,double lane_width):width(lane_width) {
@@ -173,7 +183,7 @@ struct LanePath {
             if(s>end+splice_tolerance_m) break;
             if(std::abs(s-end)<=splice_tolerance_m && std::hypot(all[i][0]-points.back().x,all[i][1]-points.back().y)<=splice_tolerance_m) {
                 const auto added=extend(std::vector<std::array<double,2>>(all.begin()+std::ptrdiff_t(i)+1,all.end()));
-                revision=next;end_reason=end_reason_of(data);
+                revision=next;end_reason=end_reason_of(data);lanes_of(data);
                 return added;
             }
         }
@@ -190,6 +200,28 @@ private:
     static std::string end_reason_of(const nlohmann::json& data) {
         const auto it=data.find("end_reason");
         return it!=data.end() && it->is_string()?it->get<std::string>():std::string();
+    }
+    void lanes_of(const nlohmann::json& data) {
+        const auto integer=[](const nlohmann::json& o,const char* key) {return o.contains(key) && o.at(key).is_number_integer()?o.at(key).get<int>():-1;};
+        lane_rank=integer(data,"lane_rank");lane_count=integer(data,"lane_count");
+        lane_counts.clear();route_needs.clear();
+        const auto events=data.find("events");
+        if(events==data.end() || !events->is_array()) return;
+        for(const auto& e:*events) {
+            if(!e.is_object() || !e.contains("s") || !e.at("s").is_number() || !e.contains("type") || !e.at("type").is_string()) continue;
+            const auto type=e.at("type").get<std::string>();const double s=e.at("s").get<double>();
+            if(type=="lanes") {
+                const int rank=integer(e,"rank"),count=integer(e,"count");
+                if(rank>=0 && count>0) lane_counts.push_back({s,rank,count});
+            } else if(type=="route_lane_mismatch") {
+                RouteNeed need{s,{},integer(e,"lane")};
+                if(e.contains("lanes_ok") && e.at("lanes_ok").is_array())
+                    for(const auto& k:e.at("lanes_ok")) if(k.is_number_integer()) need.lanes_ok.push_back(k.get<int>());
+                route_needs.push_back(std::move(need));
+            }
+        }
+        std::stable_sort(lane_counts.begin(),lane_counts.end(),[](const LaneCount& a,const LaneCount& b){return a.s<b.s;});
+        std::stable_sort(route_needs.begin(),route_needs.end(),[](const RouteNeed& a,const RouteNeed& b){return a.s<b.s;});
     }
     static std::vector<std::array<double,2>> coordinates(const nlohmann::json& data) {
         std::vector<std::array<double,2>> out;

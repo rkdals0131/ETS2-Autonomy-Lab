@@ -304,6 +304,14 @@ TEST(BehaviorTree,KeepRightNotAgainstTheRoute) {
     q.c.w.route={{800,{1,2},0}};
     q.tick(0);
     EXPECT_EQ(q.c.decision,"lane change right (route): signalling");
+    // The route no longer wanting it before the change: the decision says it was not made (S49).
+    q.c.w.route.clear();
+    q.tick(1);
+    EXPECT_NE(q.c.decision.find("the route's lane change to the right not made (signalling)"),std::string::npos)<<q.c.decision;
+    // The right lane misses the route's exit 500 m on and this one does not: no keep right (S49).
+    KeepRightPlanner r("auto");
+    r.c.w.right->route_needs={{800,{0},1}};
+    EXPECT_EQ(r.run(0,100),-1);
 }
 
 TEST(BehaviorTree,KeepRightOnlyProposedWhenConfirming) {
@@ -378,11 +386,14 @@ TEST(LaneChangeFsm,AnotherLaneToTheSameSideForANonDriverReason) {
     auto d=in(10,true,1);d.followed=true;d.lever=0;
     EXPECT_EQ(driver.update(d),LaneChangeFsm::Done);
     EXPECT_EQ(driver.note(),"in the new lane");
-    // The other side wanted after a non-driver change: Done holds as before (no new start).
+    // The other side wanted after a non-driver change (S49: the route back after an automatic
+    // overtake): once on the new lane, over again to that side; before that Done.
     LaneChangeFsm other;
     other.update(route(0));other.update(route(3));other.update(route(4,1));other.update(route(9));
-    auto o=in(10,true,-1);o.driver=false;o.followed=true;
-    EXPECT_EQ(other.update(o),LaneChangeFsm::Done);
+    auto o=in(10,true,-1);o.driver=false;
+    EXPECT_EQ(other.update(o),LaneChangeFsm::Done);EXPECT_EQ(other.note(),"in the new lane");
+    o.t=10.1;o.followed=true;
+    EXPECT_EQ(other.update(o),LaneChangeFsm::Signal);EXPECT_EQ(other.side(),-1);
 }
 
 namespace {
@@ -588,7 +599,7 @@ TEST(BehaviorTree,JunctionTurnSignalThreeSecondsAheadAtSpeed) {
 }
 
 // The state machine's Abort for want of a lane (P1-1's report): a route lane change toward a lane
-// that is not there yet waits in Abort; once the lane has been there 1 s it starts over with the
+// that is not there yet waits in Abort; once the lane has been there 0.5 s it starts over with the
 // signal's full 3 s, and the change follows.
 TEST(BehaviorTree,RouteLaneChangeStartsOnceTheLaneIsThere) {
     CommandedPlanner p(0,1);
@@ -597,11 +608,11 @@ TEST(BehaviorTree,RouteLaneChangeStartsOnceTheLaneIsThere) {
     EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Abort);EXPECT_EQ(p.c.fsm.note(),"no lane on that side");
     EXPECT_EQ(p.lever,0);EXPECT_TRUE(p.starts.empty());
     p.c.w.right=rank_lane(1);
-    for(int k=50;k<60;++k) p.step(k);
+    for(int k=50;k<55;++k) p.step(k);
     EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Abort);EXPECT_EQ(p.c.fsm.note(),"a lane on that side now");
-    for(int k=60;k<200;++k) p.step(k);
+    for(int k=55;k<200;++k) p.step(k);
     ASSERT_EQ(p.starts.size(),1u);
-    ASSERT_GE(p.lever_on.size(),1u);EXPECT_NEAR(p.lever_on[0],6.1,1e-9);
+    ASSERT_GE(p.lever_on.size(),1u);EXPECT_NEAR(p.lever_on[0],5.6,1e-9);
     EXPECT_NEAR(p.starts[0]-p.lever_on[0],3,.11);
     EXPECT_EQ(p.truck,1);
     EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
@@ -613,23 +624,24 @@ TEST(LaneChangeFsm,ANonDriverAbortForWantOfALaneStartsOverOnceItIsThere) {
     LaneChangeFsm fsm;
     EXPECT_EQ(fsm.update(route(0,false)),LaneChangeFsm::Abort);EXPECT_EQ(fsm.note(),"no lane on that side");
     EXPECT_EQ(fsm.update(route(5,false)),LaneChangeFsm::Abort);
-    // The lane there: held for 1 s; gone again before that, the hold starts over.
+    // The lane there: held for 0.5 s; gone again before that, the hold starts over.
     EXPECT_EQ(fsm.update(route(6,true)),LaneChangeFsm::Abort);EXPECT_EQ(fsm.note(),"a lane on that side now");
-    EXPECT_EQ(fsm.update(route(6.5,false)),LaneChangeFsm::Abort);EXPECT_EQ(fsm.note(),"no lane on that side");
+    EXPECT_EQ(fsm.update(route(6.4,false)),LaneChangeFsm::Abort);EXPECT_EQ(fsm.note(),"no lane on that side");
     EXPECT_EQ(fsm.update(route(7,true)),LaneChangeFsm::Abort);
-    EXPECT_EQ(fsm.update(route(7.9,true)),LaneChangeFsm::Abort);
+    EXPECT_EQ(fsm.update(route(7.4,true)),LaneChangeFsm::Abort);
     // The lever still on to that side: off first.
     EXPECT_EQ(fsm.update(route(8,true,1)),LaneChangeFsm::Abort);EXPECT_EQ(fsm.note(),"a lane on that side now: turn signal off first");
     EXPECT_EQ(fsm.update(route(8.1,true)),LaneChangeFsm::Signal);EXPECT_EQ(fsm.note(),"signalling");
     EXPECT_EQ(fsm.update(route(11,true)),LaneChangeFsm::Signal);           // a full 3 s from the restart
     EXPECT_EQ(fsm.update(route(11.2,true)),LaneChangeFsm::WaitGap);
-    // From WaitGap too.
+    // From WaitGap too, once the lane seen in it has been missing for lane_gone_hold_s.
     LaneChangeFsm wait;
     wait.update(route(0,true));wait.update(route(3,true));
     ASSERT_EQ(wait.state(),LaneChangeFsm::WaitGap);
-    EXPECT_EQ(wait.update(route(4,false)),LaneChangeFsm::Abort);
-    wait.update(route(5,true));
-    EXPECT_EQ(wait.update(route(6,true)),LaneChangeFsm::Signal);
+    EXPECT_EQ(wait.update(route(4,false)),LaneChangeFsm::WaitGap);
+    EXPECT_EQ(wait.update(route(6.5,false)),LaneChangeFsm::Abort);
+    wait.update(route(7,true));
+    EXPECT_EQ(wait.update(route(7.5,true)),LaneChangeFsm::Signal);
     // The driver's signal: Abort holds while it stays on (drive_speed's own request waits for the
     // lane, and Execute follows it).
     LaneChangeFsm driver;
@@ -638,8 +650,9 @@ TEST(LaneChangeFsm,ANonDriverAbortForWantOfALaneStartsOverOnceItIsThere) {
     EXPECT_EQ(driver.update(in(5,true,1)),LaneChangeFsm::Abort);
     EXPECT_EQ(driver.update(in(9,true,1)),LaneChangeFsm::Abort);
     EXPECT_EQ(driver.update(in(9.1,true,1,1)),LaneChangeFsm::Execute);
-    // Other aborts of a non-driver reason hold while it stays: the other side wanted, the executor's
-    // change interrupted.
+    // Other aborts of a non-driver reason hold while it stays: the other side wanted (a route change
+    // aborted for want of a lane and an overtake to the other side took turns every tick when it
+    // started over, S49), the executor's change interrupted.
     LaneChangeFsm other;
     other.update(route(0,true));
     auto left=in(1,true,-1);left.driver=false;
@@ -651,6 +664,64 @@ TEST(LaneChangeFsm,ANonDriverAbortForWantOfALaneStartsOverOnceItIsThere) {
     auto stopped=route(5,true);stopped.interrupted=1;
     EXPECT_EQ(interrupted.update(stopped),LaneChangeFsm::Abort);
     stopped.t=10;EXPECT_EQ(interrupted.update(stopped),LaneChangeFsm::Abort);
+}
+
+// S49 (the sim's koln route): a route event's lane numbers are its prefab's; they hold here only
+// while the followed lane keeps its rank from the left on the way. Before a junction that changes
+// it the route wants no change; past it, the change. Lanes on the right coming and going keep it.
+TEST(BehaviorTree,RouteSideWaitsForTheLanesItsEventNumbers) {
+    planning::World w;
+    w.lane=rank_lane(2);w.path_s=0;
+    w.route={{1000,{1},0}};   // rank 1 needed at a prefab 1,000 m on, the followed lane rank 0 there
+    w.lane->lane_rank=2;w.lane->lane_count=3;
+    EXPECT_EQ(planning::route_side(w),1);                       // no "lanes" events: as before
+    w.lane->lane_counts={{300,2,4},{600,0,2},{800,0,2}};        // a lane added on the right, then a branch
+    EXPECT_EQ(planning::route_side(w),0);
+    w.path_s=650;EXPECT_EQ(planning::route_side(w),1);
+    w.route={{1000,{3},2}};w.path_s=0;
+    w.lane->lane_counts={{300,2,4},{600,2,3},{900,2,4}};        // a short lane on the right, then the exit lane
+    EXPECT_EQ(planning::route_side(w),1);
+    w.lane->lane_counts={{300,1,2}};                            // the lane on the left ends on the way
+    EXPECT_EQ(planning::route_side(w),0);
+}
+
+// S49: no overtake into a lane whose file misses the route's exit nearer than the followed one.
+TEST(BehaviorTree,RouteAllowsNoLaneThatMissesTheExitSooner) {
+    planning::World w;
+    w.lane=rank_lane(1);w.left=rank_lane(0);w.x=0;w.y=-4.5;w.path_s=300;   // x = 0 is s 300 on both
+    EXPECT_TRUE(planning::route_allows(w,-1));
+    w.left->route_needs={{800,{1},0}};                          // the left lane misses it 500 m on
+    EXPECT_FALSE(planning::route_allows(w,-1));
+    w.lane->route_needs={{650,{2},1}};                          // the followed one misses one sooner
+    EXPECT_TRUE(planning::route_allows(w,-1));
+    w.left->route_needs={{2000,{1},0}};w.lane->route_needs.clear();   // beyond the range
+    EXPECT_TRUE(planning::route_allows(w,-1));
+}
+
+// S49: a target lane seen in the change and then missing for a moment (a side lane file that
+// failed to read, the provider looking for its side lane again) keeps Signal with the signal on.
+TEST(LaneChangeFsm,ShortlyMissingTargetLaneKeepsTheChange) {
+    const auto route=[](double t,bool lane) {auto i=in(t,true,1);i.driver=false;i.target_lane=lane;return i;};
+    LaneChangeFsm fsm;
+    EXPECT_EQ(fsm.update(route(0,true)),LaneChangeFsm::Signal);
+    EXPECT_EQ(fsm.update(route(1,false)),LaneChangeFsm::Signal);EXPECT_EQ(fsm.note(),"no lane on that side for now");
+    EXPECT_EQ(fsm.update(route(2,true)),LaneChangeFsm::Signal);
+    EXPECT_EQ(fsm.update(route(3,true)),LaneChangeFsm::WaitGap);   // the signal's 3 s from 0
+    EXPECT_EQ(fsm.update(route(4,false)),LaneChangeFsm::WaitGap);
+    EXPECT_EQ(fsm.update(route(6.4,false)),LaneChangeFsm::WaitGap);
+    EXPECT_EQ(fsm.update(route(6.5,false)),LaneChangeFsm::Abort);  // 2.5 s missing
+    EXPECT_EQ(fsm.note(),"no lane on that side");
+}
+
+// S49: the route's exit near (early): the signal goes on before the lane is there, and the change
+// waits for the gap as soon as it is; not near, the change aborts for want of a lane as before.
+TEST(LaneChangeFsm,NearRouteExitSignalsBeforeItsLaneIsThere) {
+    const auto route=[](double t,bool lane,bool early) {auto i=in(t,true,1);i.driver=false;i.target_lane=lane;i.early=early;return i;};
+    LaneChangeFsm fsm;
+    EXPECT_EQ(fsm.update(route(0,false,false)),LaneChangeFsm::Abort);
+    EXPECT_EQ(fsm.update(route(1,false,true)),LaneChangeFsm::Signal);
+    EXPECT_EQ(fsm.update(route(5,false,true)),LaneChangeFsm::Signal);EXPECT_EQ(fsm.note(),"no lane on that side yet: signalling");
+    EXPECT_EQ(fsm.update(route(5.1,true,true)),LaneChangeFsm::WaitGap);   // the signal's 3 s already on
 }
 
 // Problem C in the planner: a route lane change toward a lane that splits off waits with the
@@ -693,6 +764,22 @@ LanePath merging_left() {
     for(double x=-300;x<=600;x+=5) xy.push_back({x,x<20?3.5:x<60?3.5*(60-x)/40:0});
     return LanePath(xy,3.5);
 }
+}
+
+// S49 (the sim's stuttgart run): a route change to the right aborted for want of a lane holds; the
+// overtake to the left below it in the tree does not start (they took turns every tick).
+TEST(BehaviorTree,NoOvertakeWhileARouteChangeWaitsForItsLane) {
+    planning::Context c;c.overtake_policy="auto";
+    BT::BehaviorTreeFactory factory;
+    planning::register_nodes(factory,c);
+    auto tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+    c.w.acc=c.w.lcc=true;c.w.speed=c.w.set_speed=25;c.w.lane=straight(0);c.w.left=straight(3.5);
+    c.w.gap_front_m=6;c.w.gap_rear_m=15;
+    c.w.lead=true;c.w.lead_gap=60;c.w.lead_speed=20;c.w.lead_id=9;
+    c.w.route={{900,{2},1}};   // the right lane needed 900 m on; none there yet
+    for(double t=0;t<20;t+=.1) {c.w.t=t;c.begin();tree.tickOnce();c.end();}
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Abort);EXPECT_EQ(c.fsm.side(),1);
+    EXPECT_EQ(planning::turn_signal(c),0);
 }
 
 TEST(BehaviorTree,NoOvertakeIntoALaneThatMerges) {

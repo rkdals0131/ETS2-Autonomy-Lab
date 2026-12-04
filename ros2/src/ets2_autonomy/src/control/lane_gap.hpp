@@ -53,6 +53,7 @@ struct LaneGap {
     Kind kind=Free;
     double distance=0;  // m, ahead of the front bumper or behind the rear (Ahead, Behind)
     uint64_t id=0;      // the vehicle in the way
+    double speed=NAN;   // its speed, m/s (S49: the lane change's gap making, lane_change_request.hpp)
     bool free() const {return kind==Free;}
     // Without the distance (the planner's note, which must not change every metre).
     const char* what() const {return kind==Ahead?"vehicle ahead":kind==Behind?"vehicle behind":kind==Beside?"vehicle beside":"";}
@@ -75,9 +76,9 @@ inline LaneGap lane_gap(const std::vector<TrafficObject>& objects,const LanePath
         const auto& A=target.points[p.segment];const auto& B=target.points[p.segment+1];
         if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=0) continue;
         const auto ahead=p.s-a.length/2-(s+front),behind=(s-rear)-(p.s+a.length/2);
-        if(ahead>=0) {if(ahead<5+.5*v+3*std::max(0.0,v-a.speed)) return {LaneGap::Ahead,ahead,a.id};}
-        else if(behind>=0) {if(behind<5+3*std::max(0.0,a.speed-v)) return {LaneGap::Behind,behind,a.id};}
-        else return {LaneGap::Beside,0,a.id};
+        if(ahead>=0) {if(ahead<5+.5*v+3*std::max(0.0,v-a.speed)) return {LaneGap::Ahead,ahead,a.id,a.speed};}
+        else if(behind>=0) {if(behind<5+3*std::max(0.0,a.speed-v)) return {LaneGap::Behind,behind,a.id,a.speed};}
+        else return {LaneGap::Beside,0,a.id,a.speed};
     }
     return {};
 }
