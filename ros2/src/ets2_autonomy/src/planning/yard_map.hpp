@@ -34,6 +34,8 @@
 //     lane outside (leaving the yard) is then on free cells.
 //   - Triggers (C6 "triggers"): read and kept; nothing uses them (the parking choice opens at the
 //     company's marker, not at a trigger: S41, research/job_target 9.4); not used by the grid.
+//   - The marker (C6 "marker", S45): the point the yard session drives the tractor over before the
+//     choice (S48, planning/yard_session.hpp); not used by the grid.
 //   - build_yard_world with YardWorldExtras: more blocked boxes (the traffic GT's parked and standing
 //     vehicles), and boxes to keep free: a job trailer (A5) or a blocked box overlapping one of them is
 //     left out (the trailer to couple, the rig's own trailer standing on its Load spot). clear_target
@@ -96,6 +98,10 @@ struct YardMap {
     std::vector<std::vector<YardXy>> yard_roads;
     std::vector<YardEntrance> entrances;
     std::vector<YardTrigger> triggers;
+    // C6 "marker" (S45): where the choice screen opens (the company's marker under the tractor, S41 9.4).
+    // source "comp_off" (the company prefab's locator) or "company_point" (no locator: the company item's
+    // position, S41's reading of the fallback, unconfirmed); valid false when the file has none.
+    struct Marker {bool valid=false;double x=0,y=0,z=0;std::string source;} marker;
     std::string game_version,file;     // C6 game_version; the file it was read from (yard_library.hpp)
 };
 

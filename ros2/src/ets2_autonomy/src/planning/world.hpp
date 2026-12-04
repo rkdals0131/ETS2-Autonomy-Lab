@@ -542,17 +542,20 @@ inline bool on_followed_lane(const World& w) {
 // stays one lane over): drive_speed's check (lane_change_request.hpp, lane_along) over the merge
 // it would plan from here (LaneMerge::start from the truck's offset and heading against the target
 // with drive_speed's default lane_change_lateral_acceleration_mps2 and lane_change_min_s,
-// parameters.hpp), so the planner shows the reason the executor's request waits for. "" without
-// a followed lane.
+// parameters.hpp; plan_lane_change: shortened for a lane that leaves), so the planner shows the reason
+// the executor's request waits for. "" without a followed lane. A lane that leaves with the merge's
+// path on the two lanes (LeavesAfterMerge, S48: an exit lane before it splits off) is no problem here:
+// the route's change into it starts; the overtake and keep right never ask for one
+// (lane_beside_problem below).
 inline std::string lane_along_problem(const World& w,const LanePath& target,int side,double a_max=.9,double t_min=4) {
     if(!w.lane || w.lane->points.size()<2 || target.points.size()<2 || side==0) return "";
     const auto p=target.project(w.x,w.y);
     const double heading_error=std::remainder(w.yaw-target.heading(p.s),2*std::numbers::pi);
-    const auto merge=LaneMerge::start(p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min);
-    return lane_along_text(lane_along(*w.lane,target,p.s,merge.length,side));
+    return lane_along_text(plan_lane_change(*w.lane,target,p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min,side).along);
 }
 
-// The same check for a manoeuvre longer than one lane change (P1-12 F): over changes lane changes of
+// The same check for a manoeuvre longer than one lane change (P1-12 F), with lane_beside (a lane that
+// leaves is refused whatever the merge's path, S48): over changes lane changes of
 // that merge's length plus beyond_m. An overtake moves over, passes the lead (at least to where it is
 // now) and moves back: 2 changes and the lead's gap; the third drive's replay (11:12:08.6) started one
 // toward a lane beside the followed one for the 63 m change that merged into it at about 90 m, and
@@ -564,7 +567,7 @@ inline std::string lane_beside_problem(const World& w,const LanePath& target,int
     const double heading_error=std::remainder(w.yaw-target.heading(p.s),2*std::numbers::pi);
     const auto merge=LaneMerge::start(p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min);
     const double length=std::max(1,changes)*merge.length+(std::isfinite(beyond_m)?std::max(0.0,beyond_m):0.0);
-    const auto along=lane_along(*w.lane,target,p.s,length,side);
+    const auto along=lane_beside(*w.lane,target,p.s,length,side);   // never into a lane that leaves (S48: lane_along takes one)
     if(along==LaneAlong::Beside) return "";
     char text[96];
     std::snprintf(text,sizeof text,"that lane %s within %.0f m",along==LaneAlong::Leaves?"leaves this one":along==LaneAlong::Merges?"merges with this one":"ends",length);

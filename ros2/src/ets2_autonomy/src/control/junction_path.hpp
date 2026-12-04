@@ -74,8 +74,8 @@ struct Vehicle {
     double cab_half_width=1.25;      // 2.5 m tractor (estimate)
     double hitch=.478;               // fifth wheel behind the drive axle (LCC fit; configuration 0.508)
     double trailer_axle=7.851;       // hitch to the trailer's effective axle (LCC fit; configuration 7.923)
-    double trailer_front=1.73;       // kingpin to the 13.6 m body's front (scs.box *_136, body centre at the model origin assumed)
-    double trailer_rear=11.87;       // kingpin to its rear (same)
+    double trailer_front=1.73;       // kingpin to the body's front (scs.box *_136, body centre at the model origin assumed; an estimate)
+    double trailer_rear=5.066+7.045; // kingpin to its rear end: the game's parking check point (S48: rig_model.hpp trailer_rear_m; was 11.87, the centred 13.6 m body)
     double trailer_half_width=1.275; // 2.55 m (docs/36)
 };
 

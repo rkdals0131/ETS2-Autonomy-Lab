@@ -43,6 +43,12 @@
 //   Attach      wait attach_wait_s (4 s) for the trailer coupled (input coupled; never pressed while it is
 //               coupled: a press then uncouples). Not coupled: AttachStop again (press again);
 //               attach_presses (2) at most, else fail. Coupled unknown for state_wait_s: fail.
+//   The game's coupling values (S48; JobTarget coupling_*, core 0.71.0, meanings from static analysis,
+//   S41: 0 none, 1 uncoupling, 2 uncouple requested, 3 coupled legs down, 4 coupling, 5 coupled), used
+//   when coupling_read: coupled = state 5 and trailer.0.connected; attach_disabled: no press, fail after
+//   disabled_wait_s (2 s) standing with the reason; not 3, 4 or 5 attach_started_s (1 s) after the press:
+//   the press did not start the coupling, approach again (AttachCreep when short, else ReplanWait); 3 or 4
+//   at attach_wait_s: wait to twice that (never press while the game couples). Unread: the rules above.
 //   AttachCreep reversing at attach_creep_mps (0.15 m/s), the wheel held, until the fifth wheel is within
 //               attach_target_m (0.3 m) of the kingpin, under it (attach_aim_m) or attach_overshoot_m past
 //               it; then AttachStop.
@@ -50,6 +56,8 @@
 //               trailer is delivered when its drop ends inside the game's check (S41 9.3): one attach press
 //               once standing as above, then uncouple_wait_s (4 s; the legs take 3 s) for
 //               coupled false: Done (report uncoupled); still coupled: fail. Not coupled already: Done.
+//               coupling_read (S48): detach_disabled: no press, fail after disabled_wait_s; the end is
+//               state 0 and connected false (1 or 2 at uncouple_wait_s: wait to twice that).
 //   Ending: Stopping (brake to a standstill: stop_brake 0.4 moving, hold_brake 0.3 standing), then
 //   Parking (autopilot.hpp's Arrival: standing 1 s, press parkingbrake, wait 3 s for it on, once more),
 //   then the final state: Done (the trajectory's end within its tolerances, or coupled), Failed, Aborted
@@ -137,6 +145,7 @@ struct ManeuverSettings {
     double attach_stop_lead_s=.15,attach_decel_mps2=1.5;
     double attach_wait_s=4,attach_creep_mps=.15,attach_overshoot_m=.3;int attach_presses=2;
     double uncouple_wait_s=4;
+    double attach_started_s=1.0,disabled_wait_s=2;   // the game's coupling values (S48, the header)
     // The end.
     bool park_at_end=true,park_at_stop=true;
     ::autopilot::ArrivalSettings parking;      // hold 1 s, wait 3 s, 2 presses
@@ -159,6 +168,8 @@ struct ManeuverInput {
     double kingpin_x_m=std::numeric_limits<double>::quiet_NaN(),kingpin_y_m=std::numeric_limits<double>::quiet_NaN(),kingpin_yaw_rad=std::numeric_limits<double>::quiet_NaN();
     // The driver's physical controls (DriveState steering_manual, throttle_manual, brake_manual).
     double driver_stick=0,driver_throttle=0,driver_brake=0;
+    // The game's coupling values (JobTarget, core 0.71.0; S48, the header); coupling_read false: unread.
+    bool coupling_read=false;std::uint32_t coupling_state=0xFFFFFFFFu;bool attach_disabled=false,detach_disabled=false;
 };
 
 // What the session (or another node) needs to know; to_json / from_json carry it over a string topic.
@@ -238,7 +249,7 @@ public:
         follower_.set(t);
         t_=t;
         reason_.clear();end_=ManeuverState::Idle;shift_={};unknown_since_=-1;prep_={};last_={};geo_={};last_creep_t_=-1;
-        still_since_=-1;creeps_=0;uncoupled_=false;
+        still_since_=-1;creeps_=0;uncoupled_=false;disabled_since_=-1;started_=false;
         state_=ManeuverState::Prepare;since_=-1;
         log_.push_back(std::string("Maneuver: plan ")+std::to_string(t.plan_id)+(replan?" (replan "+std::to_string(replans_)+")":"")+", "+
                        std::to_string(follower_.segment_count())+" segment(s)");
@@ -249,7 +260,7 @@ public:
     // After Done: drop the trailer (the header's Uncouple). False (nothing done) in any other state.
     bool uncouple(const std::string& why) {
         if(state_!=ManeuverState::Done) return false;
-        state_=ManeuverState::Uncouple;end_=ManeuverState::Idle;reason_=why;since_=-1;still_since_=-1;unknown_since_=-1;uncoupled_=false;
+        state_=ManeuverState::Uncouple;end_=ManeuverState::Idle;reason_=why;since_=-1;still_since_=-1;unknown_since_=-1;uncoupled_=false;disabled_since_=-1;
         log_.push_back("Maneuver: dropping the trailer ("+why+")");
         return true;
     }
@@ -493,6 +504,27 @@ private:
         if(still_since_<0) still_since_=in.t_s;
         return in.t_s-still_since_>=s_.attach_standing_s;
     }
+    static const char* coupling_text(std::uint32_t c) {
+        switch(c) {case 0: return "none";case 1: return "uncoupling";case 2: return "uncouple requested";case 3: return "coupled, legs down";
+                   case 4: return "coupling";case 5: return "coupled";}
+        return "unknown";
+    }
+    // Coupled (the header): with the game's values state 5 and trailer.0.connected, else connected.
+    static bool fully_coupled(const ManeuverInput& in) {
+        if(in.coupling_read) return in.coupling_state==5 && in.coupled && *in.coupled;
+        return in.coupled && *in.coupled;
+    }
+    // The game couples or uncouples now (never press then).
+    static bool coupling_busy(const ManeuverInput& in) {
+        return in.coupling_read && in.coupling_state>=1 && in.coupling_state<=4;
+    }
+    // A press the game disables: wait disabled_wait_s standing, then fail with the reason. True: do not press.
+    bool disabled(const ManeuverInput& in,bool is_disabled,const char* what) {
+        if(!in.coupling_read || !is_disabled) {disabled_since_=-1;return false;}
+        if(disabled_since_<0) {disabled_since_=in.t_s;log_.push_back(std::string("Maneuver: the game disables ")+what+" (JobTarget "+what+"_disabled): not pressing");}
+        if(in.t_s-disabled_since_>s_.disabled_wait_s) fail(std::string("the game disables ")+what+" ("+what+"_disabled for "+fmt(s_.disabled_wait_s)+" s)");
+        return true;
+    }
     bool coupled_known(const ManeuverInput& in) {
         if(in.coupled) {unknown_since_=-1;return true;}
         if(unknown_since_<0) unknown_since_=in.t_s;
@@ -506,7 +538,7 @@ private:
     void attach_stop(const ManeuverInput& in,bool standing) {
         geo_=couple_geometry(in);
         if(!standing) {still_since_=-1;return;}
-        if(in.coupled && *in.coupled) {end_with(ManeuverState::Done,"coupled");return;}
+        if(fully_coupled(in)) {end_with(ManeuverState::Done,in.coupling_read?"coupled (coupling state 5, connected)":"coupled");return;}
         if(!std::isfinite(geo_.ahead)) {fail("no kingpin to couple to");return;}
         if(geo_.distance()>s_.attach_press_m) {
             if(geo_.ahead>s_.attach_aim_m && geo_.ahead<=s_.attach_creep_max_m && std::abs(geo_.lateral)<=s_.attach_press_m && creeps_<2) {
@@ -519,30 +551,65 @@ private:
         }
         if(std::abs(geo_.yaw)>s_.attach_max_yaw_rad) {to_replan("fifth wheel "+where());return;}
         if(!coupled_known(in) || !slow_enough(in)) return;
-        ++attach_presses_;++attach_tries_;since_=in.t_s;state_=ManeuverState::Attach;
-        log_.push_back("Maneuver: pressing attach ("+std::to_string(attach_tries_)+"), fifth wheel "+where());
+        if(disabled(in,in.attach_disabled,"attach")) return;
+        if(coupling_busy(in) || (in.coupled && *in.coupled)) {   // the game couples (or connected without state 5): wait, no press
+            if(in.t_s-still_since_>2*s_.attach_wait_s) fail("coupling state "+std::string(coupling_text(in.coupling_state))+", connected "+(in.coupled && *in.coupled?"true":"false")+
+                                                           " for "+fmt(2*s_.attach_wait_s)+" s before the press");
+            return;
+        }
+        ++attach_presses_;++attach_tries_;since_=in.t_s;started_=false;state_=ManeuverState::Attach;
+        log_.push_back("Maneuver: pressing attach ("+std::to_string(attach_tries_)+"), fifth wheel "+where()+
+                       (in.coupling_read?std::string(", coupling state ")+coupling_text(in.coupling_state):std::string()));
     }
 
     void attach(const ManeuverInput& in) {
         geo_=couple_geometry(in);
-        if(in.coupled && *in.coupled) {log_.push_back("Maneuver: coupled");end_with(ManeuverState::Done,"coupled");return;}
+        if(fully_coupled(in)) {
+            log_.push_back(in.coupling_read?"Maneuver: coupled (coupling state 5, connected)":"Maneuver: coupled");
+            end_with(ManeuverState::Done,in.coupling_read?"coupled (coupling state 5, connected)":"coupled");return;
+        }
+        if(in.coupling_read) {
+            const bool going=in.coupling_state==3 || in.coupling_state==4;
+            if(going && !started_) {started_=true;log_.push_back(std::string("Maneuver: the game couples (")+coupling_text(in.coupling_state)+")");}
+            if(!started_ && in.t_s-since_>=s_.attach_started_s) {
+                // The press started nothing: approach again (closer when short of the kingpin, else a new plan).
+                const std::string why="coupling state "+std::string(coupling_text(in.coupling_state))+" "+fmt(s_.attach_started_s)+" s after the attach press, fifth wheel "+where();
+                if(attach_tries_>=s_.attach_presses) {fail("not coupling after "+std::to_string(attach_tries_)+" attach presses ("+why+")");return;}
+                if(geo_.ahead>s_.attach_target_m && geo_.ahead<=s_.attach_creep_max_m && std::abs(geo_.lateral)<=s_.attach_press_m && creeps_<2) {
+                    ++creeps_;state_=ManeuverState::AttachCreep;crawl_.reset();last_creep_t_=-1;still_since_=-1;
+                    log_.push_back("Maneuver: "+why+": reversing closer");
+                    return;
+                }
+                to_replan(why);
+                return;
+            }
+            if(going && in.t_s-since_<2*s_.attach_wait_s) return;   // the game still couples: no press now
+        }
         if(in.t_s-since_<s_.attach_wait_s) return;
         if(attach_tries_>=s_.attach_presses) {fail("not coupled after "+std::to_string(attach_tries_)+" attach presses (fifth wheel "+where()+")");return;}
         state_=ManeuverState::AttachStop;still_since_=-1;
-        log_.push_back("Maneuver: not coupled "+fmt(s_.attach_wait_s)+" s after the press: pressing again");
+        log_.push_back("Maneuver: not coupled "+fmt(in.t_s-since_)+" s after the press"+(in.coupling_read?std::string(" (coupling state ")+coupling_text(in.coupling_state)+")":std::string())+": pressing again");
     }
 
     void drop(const ManeuverInput& in) {
         if(!coupled_known(in)) return;
+        const bool off=!*in.coupled && (!in.coupling_read || in.coupling_state==0);   // the header: state 0 and connected false
         if(since_<0) {
-            if(!*in.coupled) {uncoupled_=true;end_=ManeuverState::Done;reason_="not coupled: nothing to drop";finish();return;}
+            if(off) {uncoupled_=true;end_=ManeuverState::Done;reason_="not coupled: nothing to drop";finish();return;}
             if(!slow_enough(in)) return;
+            if(disabled(in,in.detach_disabled,"detach")) return;
+            if(coupling_busy(in)) {   // the game couples or uncouples: wait, no press
+                if(in.t_s-still_since_>2*s_.uncouple_wait_s) fail("coupling state "+std::string(coupling_text(in.coupling_state))+" for "+fmt(2*s_.uncouple_wait_s)+" s before the drop's press");
+                return;
+            }
             ++attach_presses_;since_=in.t_s;
-            log_.push_back("Maneuver: pressing attach to drop the trailer");
+            log_.push_back("Maneuver: pressing attach to drop the trailer"+(in.coupling_read?std::string(" (coupling state ")+coupling_text(in.coupling_state)+")":std::string()));
             return;
         }
-        if(!*in.coupled) {uncoupled_=true;end_=ManeuverState::Done;reason_="uncoupled";finish();return;}
-        if(in.t_s-since_>s_.uncouple_wait_s) fail("still coupled "+fmt(s_.uncouple_wait_s)+" s after the attach press");
+        if(off) {uncoupled_=true;end_=ManeuverState::Done;reason_=in.coupling_read?"uncoupled (coupling state none, connected false)":"uncoupled";finish();return;}
+        const bool going=in.coupling_read && (in.coupling_state==1 || in.coupling_state==2 || !*in.coupled);
+        if(in.t_s-since_>(going?2:1)*s_.uncouple_wait_s)
+            fail("still coupled "+fmt(in.t_s-since_)+" s after the attach press"+(in.coupling_read?std::string(" (coupling state ")+coupling_text(in.coupling_state)+", connected "+(*in.coupled?"true":"false")+")":std::string()));
     }
 
     void creep(const ManeuverInput& in,ManeuverOutput& o) {
@@ -587,7 +654,7 @@ private:
     RigModel m_;ManeuverSettings s_;YardFollower follower_;CrawlSpeed crawl_;
     Trajectory t_;bool kingpin_=false;
     ManeuverState state_=ManeuverState::Idle,end_=ManeuverState::Idle;std::string reason_;
-    double since_=-1,unknown_since_=-1,last_creep_t_=-1,still_since_=-1;int creeps_=0;bool uncoupled_=false;
+    double since_=-1,unknown_since_=-1,last_creep_t_=-1,still_since_=-1,disabled_since_=-1;int creeps_=0;bool uncoupled_=false,started_=false;
     Shift shift_;Prep prep_;CoupleGeometry geo_;
     int replans_=0,attach_tries_=0;bool parked_=false;
     ::autopilot::Arrival arrival_;std::uint32_t arrival_base_=0;

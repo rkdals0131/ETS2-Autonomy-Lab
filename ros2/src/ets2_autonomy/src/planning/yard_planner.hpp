@@ -17,6 +17,16 @@
 // of radius 16 m (8 m without a trailer), capped at 90 m. Two stages: this fine search for fine_time_s
 // (3 s; replans half), then, when it ran out of time or expansions, a coarse one (1 m, 10 deg, 10 deg,
 // weight 3) for the rest of time_limit_s (20 s; replans replan_time_limit_s, 8 s).
+// Far goals (S48, S40's proposal 5; S45's time limits were 76-163 m away): when both stages ran out
+// and the lead body's 2D distance at the start is over two_stage_from_m (70 m), two more stages get
+// two_stage_extra_s (10 s) beyond time_limit_s (the plan up to 30 s then; the one-stage plans are
+// untouched: an S48 try that cut the coarse stage at 9 s for this lost more plans than it won):
+// (A) to a waypoint on the lead body's 2D shortest path two_stage_back_m (35 m) before its goal,
+// heading along that path (within two_stage_radius_m 3 m, two_stage_yaw_rad 25 deg, hitch within
+// two_stage_hitch_rad 10 deg; heuristic: the 2D distance to the goal less two_stage_back_m, a lower
+// bound of the distance to the waypoint; on the coarse stage's grid with two_stage_coarse_a; forward
+// only with two_stage_forward_only; up to two_stage_time_s 4 s), (B) the plan (fine, then coarse)
+// from A's end for the rest, moving on from A's direction and front angle. A's points and B's make one trajectory (stage 3 in YardPlan).
 // Goal: closed-loop expansions. From a node in a cone before the goal the path follower itself is
 // simulated on the planning model (as CL-RRT, Kuwata et al. 2009): (1) straight along the goal axis
 // (reversing in, or driving in forward when forward_entry), (2) reversing on a Dubins path of the lead
@@ -110,6 +120,10 @@ struct YardPlannerSettings {
     double couple_tol_long_m=.5,couple_tol_lat_m=.25,couple_tol_yaw_rad=5*std::numbers::pi/180;
     double couple_fifth_wheel_ahead_m=0;
     double goal_hitch_check_rad=50*std::numbers::pi/180;   // prepare()'s goal check (the header)
+    // Far goals in two stages (the header; S48).
+    bool two_stage=true;
+    double two_stage_from_m=70,two_stage_extra_s=10,two_stage_back_m=35,two_stage_time_s=4,two_stage_radius_m=3;bool two_stage_forward_only=false,two_stage_coarse_a=true;
+    double two_stage_yaw_rad=25*std::numbers::pi/180,two_stage_hitch_rad=10*std::numbers::pi/180;
     control::RigGainWeights gains;
 };
 
@@ -118,7 +132,7 @@ struct YardPlan {
     std::string why;                  // when not ok: not prepared, start in collision (...), goal in collision (...), time limit, expansion limit, no path
     control::Trajectory trajectory;
     double ms=0;                      // search time, both stages
-    int stage=0;                      // 1 fine, 2 coarse
+    int stage=0;                      // 1 fine, 2 coarse, 3 two stages (forward to a waypoint, then the plan)
     int expansions=0,cl_tries=0;
     int cusps=0;double length_m=0;    // changes of direction; base_link path length
 };
@@ -274,6 +288,36 @@ inline GuidePose guide_pose(const YardGrid& f,double gx,double gy,double gth,dou
     return H;
 }
 
+// The far goals' waypoint (the header): down the 2D guide from (x, y) (8 neighbours, the lowest each
+// step; a start cell off the guide: the lowest guide cell within 3 m) to the first cell within `back` of
+// the lead goal; heading along the path over its last 6 m. False when the descent stops or is shorter.
+inline bool guide_waypoint(const Guide2d& H,double x,double y,double back,double& wx,double& wy,double& wth) {
+    if(H.nx<=0 || H.ny<=0) return false;
+    const auto h=[&](int a,int b) {return H.h[std::size_t(b)*std::size_t(H.nx)+std::size_t(a)];};
+    const auto inside=[&](int a,int b) {return a>=0 && b>=0 && a<H.nx && b<H.ny;};
+    int i=int(std::floor((x-H.x0)/H.cell)),j=int(std::floor((y-H.y0)/H.cell));
+    if(!inside(i,j)) return false;
+    if(h(i,j)>=1e5f) {
+        int bi=-1,bj=-1;float best=1e5f;
+        for(int di=-6;di<=6;++di) for(int dj=-6;dj<=6;++dj) if(inside(i+di,j+dj) && h(i+di,j+dj)<best) {best=h(i+di,j+dj);bi=i+di;bj=j+dj;}
+        if(bi<0) return false;
+        i=bi;j=bj;
+    }
+    std::vector<std::pair<int,int>> path{{i,j}};
+    while(h(i,j)>back) {
+        int bi=i,bj=j;float best=h(i,j);
+        for(int di=-1;di<=1;++di) for(int dj=-1;dj<=1;++dj) if((di || dj) && inside(i+di,j+dj) && h(i+di,j+dj)<best) {best=h(i+di,j+dj);bi=i+di;bj=j+dj;}
+        if(bi==i && bj==j) return false;
+        i=bi;j=bj;path.push_back({i,j});
+    }
+    wx=H.x0+(i+.5)*H.cell;wy=H.y0+(j+.5)*H.cell;
+    double along=0;std::size_t k=path.size()-1;
+    while(k>0 && along<6) {along+=H.cell*std::hypot(double(path[k].first-path[k-1].first),double(path[k].second-path[k-1].second));--k;}
+    if(along<2) return false;
+    wth=std::atan2(wy-(H.y0+(path[k].second+.5)*H.cell),wx-(H.x0+(path[k].first+.5)*H.cell));
+    return true;
+}
+
 // Shortest CSC Dubins path (LSL, RSR, LSR, RSL; Shkel and Lumelsky 2001) of radius R, sampled every ds
 // as {x, y, heading, curvature}; false if none or the sampled end misses the goal by over 2 cm.
 inline bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double ds,std::vector<std::array<double,4>>& out) {
@@ -313,6 +357,9 @@ struct RefPoint {double x,y,th,hitch,front;};
 struct LeadGoal {bool trailer=true;double x=0,y=0,th=0;};
 
 struct StageResult {bool ok=false;std::vector<Segment> segments;double ms=0;int expansions=0,cl_tries=0;std::string why;};
+// Stage A's goal (the header's far goals): the lead body's reference point within radius of (x, y), its yaw
+// within yaw_tol of th, the hitch within hitch_tol; back: the waypoint's 2D distance to the lead goal.
+struct Waypoint {double x=0,y=0,th=0,radius=3,yaw_tol=.44,hitch_tol=.17,back=35;};
 
 // One search stage (fine or coarse settings) over a prepared world and guides.
 class Search {
@@ -406,7 +453,11 @@ public:
         return false;
     }
 
-    StageResult run(const control::RigState& start,double start_front,const LeadGoal& goal,const Guide2d& H,const GuidePose& P) const {
+    // start_dir: the direction the rig moves in at the start (0 standing; stage B: stage A's, +1, so that going
+    // on forward is no change of direction). wp: stage A (to the waypoint, no closed-loop goal; forward only
+    // with two_stage_forward_only).
+    StageResult run(const control::RigState& start,double start_front,const LeadGoal& goal,const Guide2d& H,const GuidePose& P,
+                    int start_dir=0,const Waypoint* wp=nullptr) const {
         const auto t0=std::chrono::steady_clock::now();
         const auto elapsed=[&] {return std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();};
         StageResult out;
@@ -418,7 +469,9 @@ public:
         const double amax=p_.front_fraction*m_.front_max();
         const double hitch_lim=std::max(p_.hitch_max_rad,std::abs(start.hitch)+5*kPi/180);
         const auto heur=[&](const control::RigState& s) {
-            const auto r=lead(s);const double e=std::hypot(r.x-goal.x,r.y-goal.y);
+            const auto r=lead(s);
+            if(wp) {const double e=std::hypot(r.x-wp->x,r.y-wp->y);double h2=H.at(r.x,r.y);if(h2>=1e5) return e+20;return std::max(h2-wp->back,e);}
+            const double e=std::hypot(r.x-goal.x,r.y-goal.y);
             double h2=H.at(r.x,r.y);if(h2>=1e5) h2=e+20;
             return std::max({h2,std::min(P.at(r.x,r.y,r.yaw),P.cap),e});
         };
@@ -433,7 +486,7 @@ public:
             return key(control::RigState{std::floor(s.x/cell)*cell,std::floor(s.y/cell)*cell,std::floor(s.yaw/bin)*bin,std::floor(s.hitch/bin)*bin},dir);
         };
         if(!collision_free(start,m_,body_,trailer_,w_,0)) {out.why="start in collision";return out;}
-        nodes.push_back({start,start_front,start_front,0,0,p_.h_weight*heur(start),-1});
+        nodes.push_back({start,start_front,start_front,start_dir,0,p_.h_weight*heur(start),-1});
         open.push({nodes[0].f,0});
         const std::array<double,7> full{-1,-.66,-.33,0,.33,.66,1};
         const std::array<double,5> ramps{-1,-.5,0,.5,1};
@@ -445,11 +498,16 @@ public:
             if(++out.expansions>p_.max_expansions) {out.why="expansion limit";break;}
             if((out.expansions&255)==0 && elapsed()>p_.time_limit_s) {out.why="time limit";break;}
             const Node n=nodes[std::size_t(i)];
+            if(wp) {   // stage A: at the waypoint
+                const auto q=lead(n.s);
+                if(i>0 && std::hypot(q.x-wp->x,q.y-wp->y)<=wp->radius && std::abs(wrap(q.yaw-wp->th))<=wp->yaw_tol && (!trailer_ || std::abs(n.s.hitch)<=wp->hitch_tol)) {goal_node=i;break;}
+            }
             // Closed-loop expansion to the goal.
             const auto r=lead(n.s);
             const double ux=std::cos(goal.th),uy=std::sin(goal.th);
             const double along=(r.x-goal.x)*ux+(r.y-goal.y)*uy,lat=-(r.x-goal.x)*uy+(r.y-goal.y)*ux,eth=wrap(r.yaw-goal.th);
             for(const int d:{-1,1}) {
+                if(wp) break;
                 if(d>0 && (!trailer_ || !p_.forward_entry)) continue;
                 const bool cone=d<0?(along>.5 && along<60 && std::abs(lat)<15 && std::abs(eth)<80*kPi/180):(along<-1 && along>-60 && std::abs(lat)<10 && std::abs(eth)<60*kPi/180);
                 if(!cone || (trailer_ && std::abs(n.s.hitch)>40*kPi/180)) continue;
@@ -459,7 +517,7 @@ public:
                 if(line(n.s,n.front,d,goal,seg,n.dir!=d)) {goal_node=i;tail=std::move(seg);break;}
             }
             // Curved reverse into the spot.
-            if(goal_node<0 && p_.curved_entry && std::hypot(r.x-goal.x,r.y-goal.y)<45 && (!trailer_ || std::abs(n.s.hitch)<25*kPi/180)) {
+            if(!wp && goal_node<0 && p_.curved_entry && std::hypot(r.x-goal.x,r.y-goal.y)<45 && (!trailer_ || std::abs(n.s.hitch)<25*kPi/180)) {
                 if(tried_dubins.insert(coarse_key(n.s,1.5,10*kPi/180,0)).second) {
                     for(const double R:trailer_?p_.radii_trailer:p_.radii_tractor) {
                         for(const double pre:trailer_?p_.straight_trailer:p_.straight_tractor) {
@@ -475,6 +533,7 @@ public:
             }
             if(goal_node>=0) break;
             for(const int d:{1,-1}) {
+                if(wp && d<0 && p_.two_stage_forward_only) continue;
                 const bool cusp=n.dir!=d;
                 const double rate=(d>0?p_.rate_forward_per_m:p_.rate_reverse_per_m)*p_.step_m;
                 std::vector<double> ends;
@@ -611,23 +670,49 @@ public:
             char text[80];std::snprintf(text,sizeof text,"start in collision (%.2f m deep)",depth);
             out.why=text;return out;
         }
+        const auto t0=std::chrono::steady_clock::now();
+        const auto elapsed=[&] {return std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();};
         const double total=replan?std::min(p_.time_limit_s,p_.replan_time_limit_s):p_.time_limit_s;
         const double fine=replan?p_.fine_time_s/2:p_.fine_time_s;
-        YardPlannerSettings fine_settings=p_;
-        fine_settings.time_limit_s=p_.coarse?std::min(fine,total):total;
         const double margin=replan?std::min(p_.margin_m,p_.replan_margin_m):p_.margin_m;
-        yard_detail::Search fine_search(m_,fine_settings,*world_,trailer_,gains_,steady_,body_);fine_search.margin=margin;
-        auto r=fine_search.run(s0,start.front_rad,lead_,guide2d_,guide_pose_);
-        out.stage=1;
-        if(!r.ok && p_.coarse && (r.why=="time limit" || r.why=="expansion limit")) {
-            YardPlannerSettings coarse_settings=p_;
-            coarse_settings.time_limit_s=std::max(.5,total-fine);
-            coarse_settings.cell_m=p_.coarse_cell_m;coarse_settings.yaw_bin_rad=p_.coarse_bin_rad;coarse_settings.hitch_bin_rad=p_.coarse_bin_rad;
-            coarse_settings.h_weight=p_.coarse_h_weight;
-            yard_detail::Search coarse_search(m_,coarse_settings,*world_,trailer_,gains_,steady_,body_);coarse_search.margin=margin;
-            auto q=coarse_search.run(s0,start.front_rad,lead_,guide2d_,guide_pose_);
-            q.ms+=r.ms;q.expansions+=r.expansions;q.cl_tries+=r.cl_tries;
-            r=std::move(q);out.stage=2;
+        // Far (the header): the lead body's 2D distance at the start.
+        const auto lead0=trailer_?control::trailer_axle_pose(s0,m_):control::RigPose{s0.x,s0.y,s0.yaw};
+        const double far_m=guide2d_.at(lead0.x,lead0.y);
+        const bool far_goal=p_.two_stage && !replan && p_.coarse && far_m>p_.two_stage_from_m && far_m<1e5;
+        const auto limited=[](const yard_detail::StageResult& q) {return q.why=="time limit" || q.why=="expansion limit";};
+        auto r=search(s0,start.front_rad,0,p_.coarse?std::min(fine,total):total,p_.coarse?std::max(.5,total-fine):0,margin,out.stage);
+        if(!r.ok && far_goal && limited(r) && p_.two_stage_extra_s>1) {
+            const double until=elapsed()+p_.two_stage_extra_s;
+            double wx=0,wy=0,wth=0;
+            std::string why2;
+            if(yard_detail::guide_waypoint(guide2d_,lead0.x,lead0.y,p_.two_stage_back_m,wx,wy,wth)) {
+                yard_detail::Waypoint wp;wp.x=wx;wp.y=wy;wp.th=wth;wp.radius=p_.two_stage_radius_m;wp.yaw_tol=p_.two_stage_yaw_rad;
+                wp.hitch_tol=p_.two_stage_hitch_rad;wp.back=p_.two_stage_back_m;
+                YardPlannerSettings a_settings=p_;a_settings.time_limit_s=std::min(p_.two_stage_time_s,p_.two_stage_extra_s/2);
+                if(p_.two_stage_coarse_a) {   // A on the coarse stage's grid (its cells, bins and heuristic weight)
+                    a_settings.cell_m=p_.coarse_cell_m;a_settings.yaw_bin_rad=p_.coarse_bin_rad;a_settings.hitch_bin_rad=p_.coarse_bin_rad;a_settings.h_weight=p_.coarse_h_weight;
+                }
+                yard_detail::Search a_search(m_,a_settings,*world_,trailer_,gains_,steady_,body_);a_search.margin=margin;
+                auto a=a_search.run(s0,start.front_rad,lead_,guide2d_,guide_pose_,0,&wp);
+                r.ms+=a.ms;r.expansions+=a.expansions;
+                if(a.ok) {
+                    const auto& end=a.segments.back().back();
+                    const double rest_b=std::max(.5,until-elapsed());
+                    int stage_b=0;
+                    auto b=search(end.s,end.front,end.dir<0?-1:1,std::min(fine,rest_b),std::max(.5,rest_b-fine),margin,stage_b);
+                    r.ms+=b.ms;r.expansions+=b.expansions;r.cl_tries+=b.cl_tries;
+                    if(b.ok) {
+                        auto segs=std::move(a.segments);
+                        for(std::size_t k=0;k<b.segments.size();++k) {
+                            auto& seg=b.segments[k];
+                            if(k==0 && !segs.empty() && !seg.empty() && segs.back().back().dir==seg.front().dir) segs.back().insert(segs.back().end(),seg.begin()+1,seg.end());
+                            else segs.push_back(std::move(seg));
+                        }
+                        r.segments=std::move(segs);r.ok=true;r.why.clear();out.stage=3;
+                    } else why2="from the waypoint: "+b.why;
+                } else why2="to the waypoint: "+a.why;
+            } else why2="no waypoint on the 2D guide";
+            if(!r.ok) r.why+=" (two stages: "+why2+")";
         }
         out.ms=r.ms;out.expansions=r.expansions;out.cl_tries=r.cl_tries;
         if(!r.ok) {out.why=r.why;return out;}
@@ -636,6 +721,26 @@ public:
         if(!out.trajectory.points.empty()) out.length_m=out.trajectory.points.back().s_m;
         out.ok=true;
         return out;
+    }
+
+    // The fine search for fine_s, then (coarse_s > 0, it ran out) the coarse one for coarse_s; stage 1 or 2.
+    yard_detail::StageResult search(const control::RigState& s0,double front,int start_dir,double fine_s,double coarse_s,double margin,int& stage) const {
+        YardPlannerSettings fine_settings=p_;
+        fine_settings.time_limit_s=fine_s;
+        yard_detail::Search fine_search(m_,fine_settings,*world_,trailer_,gains_,steady_,body_);fine_search.margin=margin;
+        auto r=fine_search.run(s0,front,lead_,guide2d_,guide_pose_,start_dir);
+        stage=1;
+        if(!r.ok && coarse_s>0 && (r.why=="time limit" || r.why=="expansion limit")) {
+            YardPlannerSettings coarse_settings=p_;
+            coarse_settings.time_limit_s=coarse_s;
+            coarse_settings.cell_m=p_.coarse_cell_m;coarse_settings.yaw_bin_rad=p_.coarse_bin_rad;coarse_settings.hitch_bin_rad=p_.coarse_bin_rad;
+            coarse_settings.h_weight=p_.coarse_h_weight;
+            yard_detail::Search coarse_search(m_,coarse_settings,*world_,trailer_,gains_,steady_,body_);coarse_search.margin=margin;
+            auto q=coarse_search.run(s0,front,lead_,guide2d_,guide_pose_,start_dir);
+            q.ms+=r.ms;q.expansions+=r.expansions;q.cl_tries+=r.cl_tries;
+            r=std::move(q);stage=2;
+        }
+        return r;
     }
 
     // Deepest point of the exact body rectangles inside blocked space or the coupling boxes, m (0: none).

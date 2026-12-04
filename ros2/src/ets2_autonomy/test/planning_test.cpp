@@ -668,6 +668,20 @@ TEST(BehaviorTree,RouteLaneChangeWaitsForALaneThatLeaves) {
     EXPECT_EQ(p.c.decision,"lane change right (route): gap free, would start");
 }
 
+// S48: the route's change into an exit lane that splits off once the merge's path is on it starts (the sim's
+// koln exits waited "leaves" until the exit was passed); the overtake's check (lane_beside_problem) refuses it.
+TEST(BehaviorTree,RouteLaneChangeIntoAnExitLaneThatSplitsOffLate) {
+    CommandedPlanner p(0,1);p.c.w.x=5;
+    const double L=LaneMerge::start(0,4.5,0,p.c.w.speed,.9,4).length,x0=5+.8*L,split=15*std::numbers::pi/180;
+    std::vector<std::array<double,2>> xy;
+    for(double x=-300;x<=3000;x+=5) xy.push_back({x,x<x0?-4.5:-4.5-std::tan(split)*(x-x0)});
+    p.c.w.right=LanePath(xy,4.5);
+    EXPECT_EQ(planning::lane_along_problem(p.c.w,*p.c.w.right,1),"");
+    EXPECT_EQ(planning::lane_beside_problem(p.c.w,*p.c.w.right,1,1,0).rfind("that lane leaves this one within",0),0u);
+    for(int k=0;k<32;++k) p.tick(k/10.0);
+    EXPECT_EQ(p.c.decision,"lane change right (route): gap free, would start");
+}
+
 // P1-12 F: the overtake and keep right start only toward a lane that stays one lane over along the change
 // (lane_along_problem, drive_speed's check). The third drive's overtakes (11:12:07, 11:12:16, 11:14:22,
 // 11:14:50) signalled for a lane that merged with, left or ended beside the followed one; drive_speed

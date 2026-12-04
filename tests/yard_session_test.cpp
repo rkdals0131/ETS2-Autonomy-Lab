@@ -25,6 +25,7 @@
 #include "control/virtual_eps.hpp"
 #include "control/yard_follow.hpp"
 #include "planning/yard_library.hpp"
+#include "planning/yard_drive.hpp"
 #include "planning/yard_map.hpp"
 #include "planning/yard_planner.hpp"
 #include "planning/yard_session.hpp"
@@ -78,6 +79,9 @@ struct GameConfig {
     double attach_radius_m=1.0,attach_speed_mps=1/3.6,attach_max_yaw_rad=108*deg,attach_delay_s=3,uncouple_s=3;
     int ignore_attach=0;                 // couple presses ignored (-1: all)
     double deliver_m=1.2,deliver_rad=10*deg;
+    // JobTarget's coupling values (S48): given to the maneuver when coupling_values; the press the game
+    // disables does nothing; coupled (connected) state5_lag_s before the state reads 5 (3 until then).
+    bool coupling_values=false,attach_disabled=false,detach_disabled=false;double state5_lag_s=0;
 };
 
 class Plant {
@@ -108,9 +112,17 @@ public:
     }
     double hitch() const {return coupled?s.hitch:std::numeric_limits<double>::quiet_NaN();}
     double rpm() const {return engine?650.0:0.0;}
+    // The game's coupling state (JobTarget coupling_state): 1 dropping, 4 coupling, 3 then 5 coupled, 0 none.
+    std::uint32_t coupling_state() const {
+        if(uncouple_at_>=0) return 1;
+        if(attach_at_>=0) return 4;
+        if(coupled) return now_<coupled_at_+g.state5_lag_s?3:5;
+        return 0;
+    }
 
     void press(Press p,double t) {pending_.push_back({t+delay(p),p});}
     void controls(double t) {
+        now_=t;
         for(auto it=pending_.begin();it!=pending_.end();) {
             if(it->first>t) {++it;continue;}
             apply(it->second,t);
@@ -159,6 +171,8 @@ private:
             if(engine) engine=false;else engine_at_=t+g.engine_start_s;
             return;
         case Press::Attach: {
+            if(coupled && g.detach_disabled) {log.push_back("plant: attach pressed, detaching disabled");return;}
+            if(!coupled && g.attach_disabled) {log.push_back("plant: attach pressed, attaching disabled");return;}
             if(coupled) {
                 ++uncouple_presses;log.push_back("plant: attach pressed while coupled: dropping the trailer");
                 if(std::abs(v)<g.attach_speed_mps && uncouple_at_<0) uncouple_at_=t+g.uncouple_s;
@@ -178,12 +192,12 @@ private:
     }
     void couple_now() {
         // The trailer swings to the fifth wheel (the kingpin moves at most the window).
-        coupled=true;s.hitch=control::wrap_angle(s.yaw-kyaw);
+        coupled=true;s.hitch=control::wrap_angle(s.yaw-kyaw);coupled_at_=now_;
         log.push_back("plant: coupled");
     }
     std::vector<std::pair<double,Press>> pending_;
     VirtualEps eps_;double stick_=0;
-    double attach_at_=-1,engine_at_=-1,uncouple_at_=-1;
+    double attach_at_=-1,engine_at_=-1,uncouple_at_=-1,now_=0,coupled_at_=-1e9;
 };
 
 // The maneuver's press counters -> plant presses.
@@ -204,6 +218,7 @@ control::ManeuverInput maneuver_input(const Plant& p,double t,bool give_kingpin)
     in.t_s=t;in.x_m=b.x;in.y_m=b.y;in.yaw_rad=b.yaw;in.speed_mps=p.v;in.steer_applied=p.applied;
     in.gear_known=true;in.gear_displayed=p.gear;in.hitch_rad=p.hitch();in.coupled=p.coupled;in.parking_brake=p.parking_brake;
     in.engine_rpm=p.rpm();
+    if(p.g.coupling_values) {in.coupling_read=true;in.coupling_state=p.coupling_state();in.attach_disabled=p.g.attach_disabled;in.detach_disabled=p.g.detach_disabled;}
     if(give_kingpin && !p.coupled) {
         const auto f=p.fifth_wheel();
         in.fifth_wheel_x_m=f.x;in.fifth_wheel_y_m=f.y;
@@ -476,6 +491,41 @@ void maneuver_tests() {
         if(ac.end==ManeuverState::Done) check(p.coupled && r.reason=="coupled" && std::hypot(f.x-p.kx,f.y-p.ky)<=ms0.attach_press_m,n+": coupled within attach_press_m");
         check(p.press_v_max<ms0.attach_standing_mps && p.uncouple_presses==0,n+": pressed below attach_standing_mps, never while coupled");
     }
+    // The game's coupling values (S48): done only at state 5 with connected; a press that starts nothing (the
+    // state not 3, 4 or 5 after attach_started_s) approaches again at once; attach_disabled: no press.
+    struct ValueCase {const char* name;int ignore;bool disabled;};
+    for(const ValueCase vc:{ValueCase{"coupled",0,false},ValueCase{"press starts nothing",-1,false},ValueCase{"attach disabled",0,true}}) {
+        Plant p;p.trailer_present=true;p.coupled=false;p.kx=0;p.ky=0;p.kyaw=0;p.g.ignore_attach=vc.ignore;
+        p.g.coupling_values=true;p.g.attach_disabled=vc.disabled;p.g.state5_lag_s=.5;
+        p.place_base(12,0,0,0);
+        control::Maneuver m(model);
+        auto t=line(12,0,0,{{-1,12-model.hitch_offset_m}},false,control::TrajectorySource::YardCouple);
+        t.goal_kind=control::TrajectoryGoal::Kingpin;t.goal_x_m=0;t.goal_y_m=0;t.goal_yaw_rad=0;t.tol_long_m=.5;t.tol_lat_m=.25;t.tol_yaw_rad=5*deg;
+        const std::string n=std::string("maneuver coupling values, ")+vc.name;
+        m.set(t);
+        double press_t=-1,replan_t=-1,done_state=-1;bool in_attach=false;
+        const auto r=run_maneuver(m,p,120,true,[&](double tt,control::Maneuver& mm,Plant& pl,control::ManeuverInput& in) {
+            if(press_t<0 && mm.report().attach_presses>0) press_t=tt;
+            if(mm.state()==ManeuverState::ReplanWait && replan_t<0) {replan_t=tt;mm.cancel("test over");}
+            if(in_attach && mm.state()!=ManeuverState::Attach && done_state<0) done_state=in.coupling_state;   // the state when it left Attach
+            in_attach=mm.state()==ManeuverState::Attach;
+            (void)pl;
+        });
+        if(vc.disabled) check(r.state==ManeuverState::Failed && r.report.attach_presses==0 && r.reason.find("attach_disabled")!=std::string::npos,n+": no press, failed ("+r.reason+")");
+        else if(vc.ignore<0) check(replan_t>0 && press_t>0 && replan_t-press_t<ms0.attach_wait_s && r.report.attach_presses==1,n+": approach again before attach_wait_s ("+r.reason+")");
+        else check(r.state==ManeuverState::Done && p.coupled && done_state==5 && r.report.attach_presses==1,n+": done at state 5 ("+r.reason+")");
+    }
+    for(const bool disabled:{false,true}) {
+        Plant p;p.place_base(0,0,0,0);p.coupled=true;p.g.coupling_values=true;p.g.detach_disabled=disabled;
+        control::Maneuver m(model);
+        const std::string n=std::string("maneuver drop by the coupling values")+(disabled?", detach disabled":"");
+        m.set(line(0,0,0,{{1,5}},true));
+        run_maneuver(m,p,60,false);
+        m.uncouple("in the spot");
+        const auto r=run_maneuver(m,p,60,false);
+        if(disabled) check(r.state==ManeuverState::Failed && r.report.attach_presses==0 && p.coupled,n+": no press, failed ("+r.reason+")");
+        else check(r.state==ManeuverState::Done && r.report.uncoupled && !p.coupled && p.coupling_state()==0,n+": uncoupled at state 0 ("+r.reason+")");
+    }
     // Dropping the trailer after Done: one attach press; the trailer off -> done (uncoupled), on -> failed.
     for(const bool drops:{true,false}) {
         Plant p;p.place_base(0,0,0,0);p.coupled=true;if(!drops) p.g.uncouple_s=1e9;
@@ -552,7 +602,8 @@ planning::YardSessionInput couple_input(const DepotFixture& d) {
     in.job.source_spot=job_spot(load);
     in.job.spots[0]={true,30,10,0};
     in.job.trailer_present=true;in.job.trailer_coupled=false;
-    const double kx=load.x+11.87*std::cos(load.yaw),ky=load.y+11.87*std::sin(load.yaw);
+    const double rear=control::RigModel{}.trailer_rear_m;   // the Load spot point is the trailer's check point (S48: one value)
+    const double kx=load.x+rear*std::cos(load.yaw),ky=load.y+rear*std::sin(load.yaw);
     in.job.trailer_x=kx-kHook*std::cos(load.yaw);in.job.trailer_y=ky-kHook*std::sin(load.yaw);in.job.trailer_yaw=load.yaw;
     in.x_m=-24316;in.y_m=-23780;in.yaw_rad=pi;in.coupled=false;
     return in;
@@ -712,7 +763,7 @@ void session_tests(const fs::path& fixtures) {
         check(x.out.state==YardSessionState::WaitDelivery,"session park: waits up to deliver_wait_s");
         x.in.events.push_back(planning::parse_game_event(R"({"seq":5,"id":"job.delivered","attributes":{"auto.park.used":false,"revenue":1000}})"));
         x.tick();
-        check(x.out.state==YardSessionState::Done && x.out.reason=="delivered","session park: delivered -> done");
+        check(x.out.state==YardSessionState::Done && x.out.reason.rfind("delivered",0)==0,"session park: delivered -> done");
         x.in.job.job=false;x.tick();x.tick();
         check(x.out.state==YardSessionState::Idle,"session park: the job gone -> idle");
     }
@@ -825,7 +876,7 @@ struct LoopConfig {
 struct LoopResult {
     bool finished=false;
     YardSessionState state=YardSessionState::Idle;YardTask task=YardTask::None;std::string reason;
-    double t=0;int plans=0,failed_plans=0;double plan_ms=0,plan_ms_max=0;int replans=0;
+    double t=0;int plans=0,failed_plans=0;double plan_ms=0,plan_ms_max=0;int replans=0,preplans=0;
     double err_m=std::numeric_limits<double>::quiet_NaN(),err_yaw=std::numeric_limits<double>::quiet_NaN();
     bool delivered=false,coupled=false,autopilot_ready=false;std::string delivered_how;
     std::vector<std::string> notes;
@@ -871,7 +922,7 @@ public:
         constexpr double game_dt=1.0/60,control_dt=.02,session_dt=.1;
         double next_control=.003,next_session=.005,next_job=0,thr=0,brk=0;int drops_seen=0;
         planning::YardJobTarget published=job;
-        std::optional<std::pair<double,planning::YardPlanResult>> pending;
+        std::vector<std::pair<double,planning::YardPlanResult>> pending;   // plans and pre-plans, each after its time
         for(long n=0;;++n) {
             t=double(n)*game_dt;
             if(t>cfg_.time_limit_s) {r.reason="time limit";break;}
@@ -901,7 +952,10 @@ public:
                 thr=active?mo.throttle:0.0;brk=active?mo.brake:0.0;
                 if(next_control>=next_session) {
                     next_session+=session_dt;
-                    if(pending && pending->first<=next_control) {ses_.on_plan(std::move(pending->second));pending.reset();}
+                    for(auto it=pending.begin();it!=pending.end();) {
+                        if(it->first<=next_control) {ses_.on_plan(std::move(it->second));it=pending.erase(it);}
+                        else ++it;
+                    }
                     planning::YardSessionInput in;
                     in.t_s=next_control;in.job=published;in.events.swap(events);
                     const auto b=P.base();
@@ -917,7 +971,13 @@ public:
                         if(!res.ok) ++r.failed_plans;
                         for(const auto& q:res.notes) note(r,"  plan "+std::to_string(res.plan_id)+" "+q);
                         if(res.ok) {const auto v=control::validate(res.plan.trajectory);check(v.empty(),cfg_.name+": plan valid: "+v);}
-                        pending=std::make_pair(next_control+std::max(.1,res.ms/1000),res);
+                        pending.emplace_back(next_control+std::max(.1,res.ms/1000),res);
+                    }
+                    if(o.preplan) {   // the node runs these on a thread too (S48)
+                        const auto res=planning::run_yard_plan(*o.preplan);
+                        ++r.preplans;
+                        for(const auto& q:res.notes) note(r,"  pre-plan "+std::to_string(res.plan_id)+" "+q);
+                        pending.emplace_back(next_control+std::max(.1,res.ms/1000),res);
                     }
                     if(o.trajectory) {
                         const auto why=man_.set(*o.trajectory);
@@ -974,6 +1034,97 @@ void print_loop(const std::string& name,const LoopResult& r) {
     std::fflush(stdout);
 }
 
+// The runtime values (S48): the drop by the marker's colour, the skip by auto_park_used, only dropped, the
+// drive to the marker (a copy of the fixture library whose depot has a marker), activate at 14.
+void runtime_value_tests(const fs::path& fixtures,const fs::path& work) {
+    const int before=failures;
+    const DepotFixture d(fixtures);
+    if(!d.map) {check(false,"runtime values: the depot fixture");return;}
+    const planning::YardSessionSettings st;
+    const auto parked=[&](SessionDriver& x) {   // chosen spot 1, planned, driven: the maneuver done
+        x.in.job.selected=1;x.tick();x.run(st.skip_window_s+.5);
+        if(x.last_plan) x.s.on_plan(fake_result(*x.last_plan,true));
+        x.tick();
+        x.in.job.park_ref_x=d.spot(1).x+st.park_accept_m/2;x.in.job.park_ref_y=d.spot(1).y;x.in.job.park_ref_yaw=d.spot(1).yaw;
+    };
+    // The marker read: white (the computed check would drop) -> no drop, park again; green -> drop.
+    {
+        SessionDriver x(d.lib,st,park_input(d));parked(x);
+        x.in.job.marker_read=true;x.in.job.parking_marker=planning::kMarkerWhite;
+        x.report(ManeuverState::Done);x.tick();
+        check(x.out.state==YardSessionState::Executing && !x.out.uncouple,"runtime marker white: waits marker_settle_s, no drop");
+        x.run(st.marker_settle_s+.2);
+        check(!x.out.uncouple && x.plans==2 && x.out.status["judged"]["drop"]["drop"]==false,"runtime marker white: parked again, no drop");
+        if(x.last_plan) x.s.on_plan(fake_result(*x.last_plan,true));
+        x.tick();x.in.job.parking_marker=planning::kMarkerGreen;x.report(ManeuverState::Done);x.tick();
+        check(x.out.state==YardSessionState::Uncoupling && x.out.uncouple,"runtime marker green: drop");
+        // Dropped (coupling state none), the job still running past deliver_grace_s: only dropped; then delivered after all.
+        x.report(ManeuverState::Done);x.in.maneuver.uncoupled=true;x.in.coupled=false;x.in.job.trailer_coupled=false;
+        x.in.job.coupling_read=true;x.in.job.coupling_state=planning::kCouplingNone;x.tick();
+        check(x.out.state==YardSessionState::WaitDelivery,"runtime only dropped: waiting for the delivery");
+        x.run(st.deliver_grace_s+.3);
+        check(x.out.state==YardSessionState::Failed && x.out.status["judged"]["delivery"]["delivered"]==false,"runtime only dropped: failed after deliver_grace_s ("+x.out.reason+")");
+        x.in.events.push_back(planning::parse_game_event(R"({"id":"job.delivered","attributes":{"auto.park.used":false}})"));x.tick();
+        check(x.out.state==YardSessionState::Done,"runtime only dropped: a late job.delivered -> done");
+    }
+    // The skip by the job's auto_park_used (job flags), nothing planned.
+    {
+        SessionDriver x(d.lib,st,park_input(d));
+        x.in.job.job_flags_read=true;x.in.job.selected=0;x.tick();x.run(1);
+        x.in.job.auto_park_used=true;x.tick();
+        check(x.out.state==YardSessionState::Done && x.plans==0 && x.out.status["judged"]["skip"]["skipped"]==true,"runtime skip: auto_park_used -> done, no plan");
+    }
+    // The drive to the company's marker: a library copy with a marker in the depot.
+    const fs::path lib_dir=work/"s48_marker_library";
+    fs::remove_all(lib_dir);fs::create_directories(lib_dir);
+    for(const auto& e:fs::directory_iterator(fixtures/"yard_library")) fs::copy_file(e.path(),lib_dir/e.path().filename());
+    {
+        const auto f=lib_dir/(d.map->file);
+        std::ifstream in(f);json j=json::parse(in);in.close();
+        j["marker"]={{"x",-24330.0},{"y",-23772.0},{"z",0.0},{"source","comp_off"}};
+        std::ofstream(f)<<j.dump(1);
+    }
+    planning::YardLibrary lib;
+    check(lib.load(lib_dir),"runtime marker drive: the library copy loads");
+    for(const int c:{0,1,2}) {   // 0: activation 14, Enter pressed; 1: activation 0, the human; 2: HUD unread
+        auto stc=st;stc.press_enter_at_marker=c==0;stc.preplan=true;
+        auto first=park_input(d);first.on_lane=false;
+        SessionDriver x(lib,stc,first);x.tick();
+        const std::string n=std::string("runtime marker drive (")+(c==0?"activation 14":c==1?"activation 0":"HUD unread")+")";
+        check(x.out.state==YardSessionState::WaitChoice && x.out.marker_drive && x.out.status["marker"]["source"]=="comp_off",n+": offered");
+        check(planning::yard_button({true,true,false,false,true,x.out.task,x.out.state,x.out.reason,x.out.marker_drive}).action==planning::YardButton::Start,n+": the start button starts it");
+        x.in.start=true;x.tick();
+        check(x.out.state==YardSessionState::Planning && x.out.plan && x.out.plan->kind==planning::YardPlanKind::Marker && !x.out.plan->candidates.empty(),n+": a marker plan");
+        if(!x.out.plan) continue;
+        bool inside=true;   // each goal puts the marker inside the tractor's box
+        for(const auto& g:x.out.plan->candidates) {
+            const control::RigModel m;const double back=m.fifth_wheel_behind_base_m()+m.park_ref_behind_kingpin_m;
+            const double bx=g.goal.x_m+back*std::cos(g.goal.yaw_rad),by=g.goal.y_m+back*std::sin(g.goal.yaw_rad);
+            const double dx=-24330-bx,dy=-23772-by,ahead=dx*std::cos(g.goal.yaw_rad)+dy*std::sin(g.goal.yaw_rad),left=-dx*std::sin(g.goal.yaw_rad)+dy*std::cos(g.goal.yaw_rad);
+            inside=inside && ahead<=m.front_m-stc.marker_inside_m && ahead>=-m.rear_m+stc.marker_inside_m && std::abs(left)<=m.half_width_m-stc.marker_inside_m;
+        }
+        check(inside,n+": every goal puts the marker inside the tractor's box");
+        x.s.on_plan(fake_result(*x.out.plan,true));x.tick();
+        check(x.out.state==YardSessionState::Executing && x.out.preplan && x.out.preplan->kind==planning::YardPlanKind::Park && x.out.preplan->preplan,n+": the spots pre-planned while it drives");
+        // At the marker (the truck stands on it).
+        x.in.x_m=-24330+2;x.in.y_m=-23772;x.in.yaw_rad=pi;x.in.speed_mps=0;
+        x.in.job.hud_read=c!=2;x.in.job.hud_activation=c==0?planning::kActivationJobDelivery:0;
+        x.report(ManeuverState::Done);x.tick();
+        int presses=x.out.press_activate?1:0;
+        x.run(stc.marker_wait_s+.5);
+        for(const auto& l:x.logs) (void)l;
+        presses+=x.out.press_activate?1:0;
+        check(x.out.state==YardSessionState::WaitChoice && !x.out.reason.empty(),n+": back to the choice with the reason");
+        if(c==0) check(x.said("pressing Enter") && presses<=1,n+": activate pressed once");
+        else check(!x.said("pressing Enter"),n+": no activate press");
+        if(c==1) check(x.out.status["judged"].contains("marker"),n+": judged by the activation");
+        // The choice: the park plan (the pre-plan, not answered here, is waited for or planned again).
+        x.in.job.selected=1;x.tick();
+        check(x.out.state==YardSessionState::SkipCheck,n+": the choice -> skip check");
+    }
+    std::cout<<"runtime values: "<<(failures==before?"ok":"see failures above")<<"\n";
+}
+
 void closed_loops(const fs::path& fixtures) {
     const int before=failures;
     const DepotFixture d(fixtures);
@@ -997,7 +1148,9 @@ void closed_loops(const fs::path& fixtures) {
         L.job.source_spot=job_spot(load);L.job.spots[0]={true,30,10,0};L.job.trailer_present=true;
         if(route_lane) L.route.lane_ids={route_lane};
         bool started=false;
+        bool exit_source=false;
         L.hook=[&](Loop& l,const planning::YardSessionOutput& o) {
+            if(o.trajectory && o.task==YardTask::Exit && !o.trajectory->points.empty()) exit_source=o.trajectory->source==control::TrajectorySource::YardExit;
             if(!started && o.state==YardSessionState::Ready && o.task==YardTask::Couple) {started=true;l.start=true;}
             if(o.task==YardTask::Exit && (o.state==YardSessionState::Done || o.state==YardSessionState::Failed)) l.finish();
             if(o.state==YardSessionState::Failed || o.state==YardSessionState::Aborted) l.finish();
@@ -1008,6 +1161,7 @@ void closed_loops(const fs::path& fixtures) {
         const bool ok=r.task==YardTask::Exit && r.state==YardSessionState::Done && r.autopilot_ready && r.coupled;
         ok_count+=ok;
         check(ok,name+": coupled, left the yard, autopilot ready ("+r.reason+")");
+        check(exit_source,name+": the exit plan's source is yard_exit");
         if(route_lane) {
             const auto& tgt=r.last_status["target"];
             check(tgt.is_object() && tgt.value("lane","")==route_lane,name+": the branch on the route ("+tgt.dump()+")");
@@ -1035,6 +1189,7 @@ void closed_loops(const fs::path& fixtures) {
         const bool ok=r.task==YardTask::Park && r.state==YardSessionState::Done && r.delivered;
         ok_count+=ok;
         check(ok,name+": delivered ("+r.reason+")");
+        if(selected==0) check(r.plans==0 && r.preplans>=1,name+": the pre-plan made before the choice is driven ("+std::to_string(r.plans)+" plan(s))");
         if(r.delivered) {park_err.push_back(r.err_m);park_yaw.push_back(std::abs(r.err_yaw));}   // reported, not scored (the game's rule is unknown)
     }
     // The three skip cues: nothing planned, done.
@@ -1236,6 +1391,7 @@ int main(int argc,char** argv) {
             if(selected_test("library")) library_tests(fixtures,work);
             if(selected_test("maneuver")) maneuver_tests();
             if(selected_test("session")) session_tests(fixtures);
+            if(selected_test("runtime")) runtime_value_tests(fixtures,work);
             closed_loops(fixtures);
             std::printf("fixtures: %.1f s\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count());
         }

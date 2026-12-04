@@ -6,7 +6,8 @@
 //
 // Reading (C6 -> YardMap, yard_map_from_json): format "ets2-yard" (another format is an error; another
 // version only a warning: readers ignore unknown fields, docs/42); spots, outlines, obstacles,
-// yard_roads, entrances with their lanes_in / lanes_out (C8; absent or empty: no lanes) and triggers.
+// yard_roads, entrances with their lanes_in / lanes_out (C8; absent or empty: no lanes), triggers and the
+// marker (S45: {x, y, z, source}; absent: marker.valid false).
 // A spot's difficulty null is "", trailer_length_m null NaN.
 //
 // The index (index.json, format "ets2-yard-index"): one entry per yard file. A folder without a
@@ -112,6 +113,10 @@ inline YardMap yard_map_from_json(const nlohmann::json& j) {
         tr.x=t["x"].get<double>();tr.y=t["y"].get<double>();tr.range_m=number_or(t,"range_m",0.0);
         tr.manual=t.value("manual",false);
         m.triggers.push_back(std::move(tr));
+    }
+    if(const auto mk=j.find("marker");mk!=j.end() && mk->is_object() && mk->contains("x") && mk->contains("y") && (*mk)["x"].is_number() && (*mk)["y"].is_number()) {
+        m.marker.valid=true;m.marker.x=(*mk)["x"].get<double>();m.marker.y=(*mk)["y"].get<double>();m.marker.z=number_or(*mk,"z",0.0);
+        m.marker.source=string_of(*mk,"source");
     }
     return m;
 }

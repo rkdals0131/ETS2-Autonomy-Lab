@@ -18,8 +18,10 @@
 //     (C8 rule 2: bbox + 20 m): the autopilot as before (it says "not on a lane" itself);
 //   - the session ready for a task (couple, exit, park after the choice), or ended (failed, aborted,
 //     cancelled) with its task's conditions still there: start it (the session plans);
-//   - waiting for the player's choice, checking the choice for a skip, dropping or waiting for the
-//     delivery: refused with what to do;
+//   - waiting for the player's choice with the drive over the company's marker possible (S48: the yard
+//     file's marker not under the tractor; also on a lane): start it (the session plans that drive);
+//   - otherwise waiting for the player's choice, at the marker, checking the choice for a skip, dropping
+//     or waiting for the delivery: refused with what to do;
 //   - otherwise (nothing to do in the yard: no job, the truck not in the trailer's yard, ...): the
 //     autopilot, the session's reason said.
 //
@@ -124,6 +126,7 @@ struct YardButtonInputs {
     YardTask task=YardTask::None;
     YardSessionState state=YardSessionState::Idle;
     std::string reason;               // the session's
+    bool marker_drive=false;          // the session's: the start request would drive over the company's marker (S48)
 };
 struct YardButtonDecision {YardButton action=YardButton::Autopilot;std::string why;};
 
@@ -132,7 +135,7 @@ inline YardButtonDecision yard_button(const YardButtonInputs& in) {
     if(in.running) return {YardButton::Cancel,"the start button while the yard mode drives"};
     if(!in.enabled) return {YardButton::Autopilot,"the yard mode is off"};
     if(!in.library) return {YardButton::Autopilot,"no yard library"};
-    const bool park_chosen=in.task==YardTask::Park && in.state!=S::Idle && in.state!=S::WaitChoice;
+    const bool park_chosen=in.task==YardTask::Park && in.state!=S::Idle && (in.state!=S::WaitChoice || in.marker_drive);
     if(in.on_lane && !park_chosen) return {YardButton::Autopilot,"on a lane"};
     if(!in.in_yard) return {YardButton::Autopilot,"not in a known yard"};
     const std::string what=std::string(to_string(in.task));
@@ -143,7 +146,10 @@ inline YardButtonDecision yard_button(const YardButtonInputs& in) {
     case S::Failed:case S::Aborted:case S::Cancelled:
         if(in.task!=YardTask::None) return {YardButton::Start,what+" again (it ended "+to_string(in.state)+(in.reason.empty()?"":": "+in.reason)+")"};
         break;
-    case S::WaitChoice: return {YardButton::Refuse,"choose the parking spot first: Enter on the company's marker under the tractor, then a difficulty"};
+    case S::WaitChoice:
+        if(in.marker_drive) return {YardButton::Start,"the drive over the company's marker"};
+        return {YardButton::Refuse,in.reason.empty()?"choose the parking spot first: Enter on the company's marker under the tractor, then a difficulty":in.reason};
+    case S::AtMarker: return {YardButton::Refuse,"at the company's marker: the HUD activation is being checked"};
     case S::SkipCheck: return {YardButton::Refuse,"the choice is being checked for a skip; press again in a few seconds"};
     case S::Uncoupling:case S::WaitDelivery: return {YardButton::Refuse,"the trailer is being dropped; waiting for the delivery"};
     case S::Planning:case S::Replanning:case S::Executing:case S::WaitLane:

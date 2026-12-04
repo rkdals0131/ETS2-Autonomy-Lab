@@ -59,6 +59,7 @@
 #include <iostream>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -102,12 +103,15 @@ int main(int argc,char** argv) {
     // root (bridge/recordings/yards), of which the folder of yard_game_version (the game's exe version, from the
     // launcher) is read, else the newest with a warning; yard_auto_start_parking (false: the park waits for the
     // start button after the choice); yard_exit_lane_wait_s (10 s): after the exit, how long LCC's lane may take
-    // to appear (the provider's follow file is written again from the new position).
+    // to appear (the provider's follow file is written again from the new position); yard_press_enter_at_marker
+    // (false, S48): after the drive over the company's marker, press activate (Enter) once when the HUD's
+    // activation reads 14 and the truck stands (else the player presses it).
     std::atomic<bool> yard_on{node->declare_parameter("yard",false)};
     const auto yard_root=node->declare_parameter<std::string>("yard_library","");
     const auto yard_game=node->declare_parameter<std::string>("yard_game_version","");
     const bool yard_auto_park=node->declare_parameter("yard_auto_start_parking",false);
     const double yard_lane_wait=node->declare_parameter("yard_exit_lane_wait_s",10.0);
+    const bool yard_press_enter=node->declare_parameter("yard_press_enter_at_marker",false);
     auto parameters=node->add_on_set_parameters_callback([&](const auto& values) {
         for(const auto& p:values) {
             rcl_interfaces::msg::SetParametersResult refused;refused.successful=false;
@@ -659,8 +663,9 @@ int main(int argc,char** argv) {
             // With the planner's request: whether the assistance's own signal is a turn signal.
             if(const auto lever=signal_lever(frame,now)) turn_signals.observe(signal_t(now),*lever,wanted_signal);
             // The merge a start would plan (the same as change.start below), and whether the target
-            // lane stays one lane over along it (lane_along: the stretch the merge takes).
-            std::unique_ptr<LanePath> target;LateralController::Output to{};double target_rear_x=0;LaneMerge planned{};
+            // lane stays one lane over along it (lane_along: the stretch the merge takes; for a lane
+            // that leaves, a shorter merge that stays on the lanes: plan_lane_change, S48).
+            std::unique_ptr<LanePath> target;LateralController::Output to{};double target_rear_x=0;LaneMerge planned{};LaneAlong planned_along=LaneAlong::Beside;bool planned_short=false;
             // The assistance's turn signal for a junction is no lane change request (lane_change_signal).
             const auto change=lane_change.update(turn_signals.lane_change_signal(signal),now,resident && lcc,lcc_state==Lcc::Active && lane && lane_side==0 && was_on_lane,turn_signals.by==2,
                 [&](int side) {
@@ -670,8 +675,10 @@ int main(int argc,char** argv) {
                     if(!target) return LaneChangeRequest::Target{};
                     to=LateralController::update(*target,x,y,frame.ego_yaw,frame.vehicle->speed_mps,axles.wheelbase(),lateral_settings(*settings));
                     target_rear_x=axles.rear_x;
-                    planned=LaneMerge::start(to.s,to.offset,to.heading_error,frame.vehicle->speed_mps,settings->lane_change_lateral_acceleration_mps2,settings->lane_change_min_s);
-                    return LaneChangeRequest::Target{true,to.offset,target->width,lane_along(*lane,*target,to.s,planned.length,side)};
+                    const auto plan=plan_lane_change(*lane,*target,to.s,to.offset,to.heading_error,frame.vehicle->speed_mps,
+                                                     settings->lane_change_lateral_acceleration_mps2,settings->lane_change_min_s,side);
+                    planned=plan.merge;planned_along=plan.along;planned_short=plan.shortened;
+                    return LaneChangeRequest::Target{true,to.offset,target->width,planned_along};
                 },
                 [&] {
                     return lane_gap(frame.actors,*target,to.s,frame.front_axle+settings->front_overhang_m-target_rear_x,(now-frame.trailer_time<=200ms?15.0:3.0),
@@ -682,7 +689,9 @@ int main(int argc,char** argv) {
             if(change.start) {
                 merge=planned;
                 lane=std::move(target);lane_side=lane_change.changing;
-                std::cout<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"<<std::endl;
+                std::cout<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"
+                         <<(planned_along==LaneAlong::LeavesAfterMerge?" (into a lane that leaves this one after the change: the path stays on the lanes)":"")
+                         <<(planned_short?" (shortened to stay on the lanes)":"")<<std::endl;
             }
             // ---- The frame's set speed (cruise speed, speed limit; the limits ahead below, with the
             // lane) and the GT's freshness.
@@ -1377,9 +1386,10 @@ int main(int argc,char** argv) {
     planning::YardLibrary yard_library;bool yard_loaded=false,yard_missing_said=false;Clock::time_point next_yard_load{};
     planning::YardLibraryChoice yard_choice;
     planning::YardSessionSettings yard_settings;
-    yard_settings.auto_start_parking=yard_auto_park;yard_settings.exit_lane_wait_s=yard_lane_wait;
+    yard_settings.auto_start_parking=yard_auto_park;yard_settings.exit_lane_wait_s=yard_lane_wait;yard_settings.press_enter_at_marker=yard_press_enter;
     std::optional<planning::YardSession> yard_session;
-    planning::YardPlanWorker yard_worker;std::map<std::uint64_t,planning::YardPlanKind> yard_plan_kinds;
+    planning::YardPlanWorker yard_worker;std::map<std::uint64_t,planning::YardPlanKind> yard_plan_kinds;std::set<std::uint64_t> yard_preplans;
+    bool yard_press_pending=false;   // the session's activate press (yard_press_enter_at_marker), sent in the yard mode's next command
     const control::RigModel yard_model{};
     control::Maneuver maneuver(yard_model);
     const auto yard_clock=Clock::now();
@@ -1431,6 +1441,12 @@ int main(int argc,char** argv) {
         j.selected=m.selected_target;j.company_trailer=m.company_trailer;j.trailer_present=m.trailer_present;j.trailer_coupled=m.trailer_coupled;
         j.trailer_x=m.trailer_x_m;j.trailer_y=m.trailer_y_m;j.trailer_yaw=m.trailer_yaw_rad;
         j.park_ref_x=m.parking_reference_x_m;j.park_ref_y=m.parking_reference_y_m;j.park_ref_yaw=m.parking_reference_yaw_rad;
+        // The runtime values (core 0.71.0, ets2_msgs 0.10.0; S48): each group only with its *_read.
+        j.hud_read=m.hud_read;j.hud_activation=m.hud_activation;
+        j.marker_read=m.marker_read;j.parking_marker=m.parking_marker;
+        j.coupling_read=m.coupling_read;j.coupling_state=m.coupling_state;j.legs_fraction=m.legs_fraction;
+        j.attach_disabled=m.attach_disabled;j.detach_disabled=m.detach_disabled;
+        j.job_flags_read=m.job_flags_read;j.auto_park_used=m.auto_park_used;j.auto_park_not_placed=m.auto_park_not_placed;j.delivered_spot=m.delivered_spot;
         return j;
     };
     // The trailers (TrailerState, 0.5 s fresh): coupled (trailer 0's connected), the hitch angle (tractor - trailer 0
@@ -1470,6 +1486,11 @@ int main(int argc,char** argv) {
             m.fifth_wheel_y_m=in.ego_y+(*fifth_wheel_base)[0]*s+(*fifth_wheel_base)[1]*c;
         }
         m.driver_stick=in.drive->steering_manual;m.driver_throttle=in.drive->throttle_manual;m.driver_brake=in.drive->brake_manual;
+        // The game's coupling values (S48): JobTarget (sent when it changes, latched) with coupling_read.
+        if(job_target && job_target->available && job_target->coupling_read) {
+            m.coupling_read=true;m.coupling_state=job_target->coupling_state;
+            m.attach_disabled=job_target->attach_disabled;m.detach_disabled=job_target->detach_disabled;
+        }
         return m;
     };
     const auto publish_yard_path=[&](const control::Trajectory& t) {
@@ -1492,7 +1513,7 @@ int main(int argc,char** argv) {
     const auto publish_yard_status=[&](nlohmann::json status) {
         status["drive"]={{"enabled",yard_on.load()},{"running",yard_running},{"library",yard_loaded?yard_choice.dir.string():std::string()},
                          {"library_version",yard_loaded?yard_choice.version:std::string()},{"library_warning",yard_choice.warning},
-                         {"game_version",yard_game},{"auto_start_parking",yard_auto_park},{"on_lane",yard_on_lane},{"in_yard",yard_in_yard},
+                         {"game_version",yard_game},{"auto_start_parking",yard_auto_park},{"press_enter_at_marker",yard_press_enter},{"on_lane",yard_on_lane},{"in_yard",yard_in_yard},
                          {"arrived",yard_arrived},{"plans_running",yard_worker.running()}};
         yard_last_status=status;
         if(!yard_status_pub) return;
@@ -1503,7 +1524,8 @@ int main(int argc,char** argv) {
     const auto yard_step=[&](const FrameInputs& in,Clock::time_point now,bool start,bool cancel,const std::string& cancel_why) {
         if(auto r=yard_worker.take()) {
             const auto kind=yard_plan_kinds.count(r->plan_id)?yard_plan_kinds[r->plan_id]:planning::YardPlanKind::Park;
-            std::cout<<planning::yard_plan_line(*r,kind)<<std::endl;
+            const bool pre=yard_preplans.erase(r->plan_id)>0;
+            std::cout<<(pre?"Yard: pre-"+planning::yard_plan_line(*r,kind).substr(6):planning::yard_plan_line(*r,kind))<<std::endl;
             yard_plan_kinds.erase(r->plan_id);
             yard_session->on_plan(std::move(*r));
         }
@@ -1524,6 +1546,16 @@ int main(int argc,char** argv) {
                      <<" candidate(s), on a planning thread"<<std::endl;
             yard_plan_kinds[o.plan->plan_id]=o.plan->kind;
             yard_worker.start(*o.plan);
+        }
+        if(o.preplan) {
+            std::cout<<"Yard: pre-plan "<<o.preplan->plan_id<<" ("<<(o.preplan->candidates.empty()?std::string("?"):o.preplan->candidates.front().label)
+                     <<"), before the choice, on a planning thread"<<std::endl;
+            yard_plan_kinds[o.preplan->plan_id]=o.preplan->kind;yard_preplans.insert(o.preplan->plan_id);
+            yard_worker.start(*o.preplan);
+        }
+        if(o.press_activate) {
+            if(yard_running) yard_press_pending=true;
+            else std::cout<<"Yard: activate not pressed (the yard mode does not drive: no epoch to press in)"<<std::endl;
         }
         if(o.trajectory) {
             if(o.trajectory->points.empty()) std::cout<<"Yard: the plan is cancelled (stop, parking brake)"<<std::endl;
@@ -1577,6 +1609,8 @@ int main(int argc,char** argv) {
         auto previous=started;
         VirtualEps eps;autopilot::Arrival end_park;
         bool first_command=true,cancel_request=false,start_pending=start,ready=false;std::string cancel_why;
+        Clock::time_point press_hold_until{};   // after the activate press: the epoch stays so the relay presses it
+        yard_press_pending=false;
         std::optional<ets2_msgs::msg::DriveCommand> last_command;std::optional<Clock::time_point> stale_since;
         uint64_t pedal_sequence=0;
         Clock::time_point next_tick=started,next_off=started;
@@ -1666,7 +1700,8 @@ int main(int argc,char** argv) {
             // ---- The end: the session no longer needs the truck and the maneuver does not drive.
             using S=planning::YardSessionState;
             const auto st=yard_session->state();
-            const bool busy=st==S::Planning || st==S::Replanning || st==S::Executing || st==S::Uncoupling || st==S::WaitDelivery || st==S::WaitLane || st==S::SkipCheck;
+            const bool busy=st==S::Planning || st==S::Replanning || st==S::Executing || st==S::Uncoupling || st==S::WaitDelivery || st==S::WaitLane || st==S::SkipCheck ||
+                            st==S::AtMarker || yard_press_pending || now<press_hold_until;
             std::optional<std::pair<const char*,std::string>> finish;
             if(!busy && !start_pending && !maneuver.controlling()) {
                 const std::string why=yard_session->reason();
@@ -1694,6 +1729,13 @@ int main(int argc,char** argv) {
             command.attach_presses=counts.attach_presses;
             command.parking_brake_presses=counts.parking_brake_presses+(first_command?0u:end_park.parking_brake_presses);
             command.left_signal_presses=turn_signals.left;command.right_signal_presses=turn_signals.right;
+            // The session's activate press at the company's marker (yard_press_enter_at_marker, S48): one count up
+            // after the epoch's first command (the relay presses counts above that); the epoch stays 1 s after.
+            if(yard_press_pending && !first_command) {
+                ++activate_presses.presses;yard_press_pending=false;press_hold_until=now+1s;
+                char text[160];std::snprintf(text,sizeof text,"Yard: activate press %u at %.1f s (the company's marker, HUD activation 14)",unsigned(activate_presses.presses),t);
+                std::cout<<text<<std::endl;
+            }
             command.activate_presses=activate_presses.presses;
             first_command=false;
             if(enabled_axes&2) pedal_sequence=command.sequence;
@@ -1722,7 +1764,8 @@ int main(int argc,char** argv) {
         if(!yard_session) return;
         using S=planning::YardSessionState;
         const auto st=yard_session->state();
-        const bool busy=st==S::Planning || st==S::Replanning || st==S::Executing || st==S::Uncoupling || st==S::WaitDelivery || st==S::WaitLane || st==S::SkipCheck || st==S::Ready;
+        const bool busy=st==S::Planning || st==S::Replanning || st==S::Executing || st==S::Uncoupling || st==S::WaitDelivery || st==S::WaitLane || st==S::SkipCheck || st==S::Ready ||
+                        st==S::AtMarker;
         if(maneuver.controlling()) maneuver.cancel(why);
         if(busy) yard_step(live,Clock::now(),false,true,why);
         maneuver.reset();
@@ -1773,7 +1816,8 @@ int main(int argc,char** argv) {
                 release();taken=0;
                 if(pilot_mode && end_reason=="destination_arrived") {
                     yard_arrived=true;yard_arrived_company=job_target?job_target->target_company_id:std::string();
-                    if(yard_on.load() && yard_session) std::cout<<"Yard: arrived; the park waits for the spot's choice (Enter on the company's marker under the tractor, then a difficulty)"<<std::endl;
+                    if(yard_on.load() && yard_session) std::cout<<"Yard: arrived; the park waits for the spot's choice: the start button drives over the company's marker"
+                                                                 " (when the yard file has one), then Enter and a difficulty"<<std::endl;
                 }
                 return end;
             };
@@ -1929,7 +1973,7 @@ int main(int argc,char** argv) {
                     const auto now=Clock::now();
                     yard_place(live,now,true);yard_route_read(now);
                     const auto o=yard_step(live,now,false,false,{});
-                    const auto d=planning::yard_button({true,yard_loaded,false,yard_on_lane,yard_in_yard,o.task,o.state,o.reason});
+                    const auto d=planning::yard_button({true,yard_loaded,false,yard_on_lane,yard_in_yard,o.task,o.state,o.reason,o.marker_drive});
                     if(d.action==planning::YardButton::Start || o.plan) {
                         std::cout<<"Yard: "<<planning::to_string(o.task)<<" by the pad "<<pad_press.combo().name<<" ("<<(o.plan?std::string("the session planned"):d.why)<<")"<<std::endl;
                         last_attempt={trigger,"yard",d.why};last_attempt_time=Clock::now();

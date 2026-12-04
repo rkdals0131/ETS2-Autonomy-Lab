@@ -405,3 +405,44 @@ TEST(LaneChangeRequest,TargetLaneMustStayBesideOverTheMerge) {
     f.target.along=LaneAlong::Beside;a.frame(f,t0+40ms,true,true,true,207);
     EXPECT_EQ(a.change.changing,1);
 }
+
+// S48 (the sim's koln exits): an exit lane beside the followed one that splits off late in the merge,
+// when the merge's path is already on it, is a target (LeavesAfterMerge: the route's change into it
+// starts); lane_beside (the planner's overtake and keep right) still says Leaves. One that splits off
+// early, with the path between the two lanes, stays Leaves.
+TEST(LaneChangeRequest,ExitLaneThatSplitsOffAfterThePathIsOnIt) {
+    const auto followed=lane_on([](double){return 0.0;});
+    const auto merge=LaneMerge::start(100,4.5,0,23.7,.9,4);   // from x = 0 (s 100)
+    const double L=merge.length,split=15*std::numbers::pi/180;
+    const auto late=lane_on([&](double x){return x<.8*L?-4.5:-4.5-std::tan(split)*(x-.8*L);});
+    EXPECT_EQ(lane_beside(followed,late,100,L,1),LaneAlong::Leaves);
+    EXPECT_EQ(lane_along(followed,late,100,L,1),LaneAlong::LeavesAfterMerge);
+    EXPECT_EQ(lane_along(followed,late,100,L,1,&merge),LaneAlong::LeavesAfterMerge);
+    const auto early=lane_on([&](double x){return x<.2*L?-4.5:-4.5-std::tan(7*std::numbers::pi/180)*(x-.2*L);});
+    EXPECT_EQ(lane_along(followed,early,100,L,1),LaneAlong::Leaves);
+    // The request starts toward it with no reason.
+    After a;Frame f;f.signal=1;f.target={true,4.5,4.5,LaneAlong::LeavesAfterMerge};
+    a.frame(f,t0,true,true,true,L);
+    EXPECT_EQ(a.change.waiting,"");EXPECT_EQ(a.change.changing,1);
+}
+
+// plan_lane_change (S48): an exit lane that splits off within the planned change at 15 m/s; a shorter
+// merge (higher lateral acceleration, up to 1.8 m/s^2) stays on the lanes; one that splits off at once
+// fits none and stays Leaves with the first merge.
+TEST(LaneChangeRequest,ShorterChangeIntoAnExitLaneThatSplitsOffSoon) {
+    const auto followed=lane_on([](double){return 0.0;});
+    const auto first=LaneMerge::start(100,4.5,0,15,.9,4);
+    const double L=first.length;
+    const auto soon=lane_on([&](double x){return x<.3*L?-4.5:-4.5-std::tan(8*std::numbers::pi/180)*(x-.3*L);});
+    ASSERT_EQ(lane_along(followed,soon,100,L,1,&first),LaneAlong::Leaves);
+    const auto plan=plan_lane_change(followed,soon,100,4.5,0,15,.9,4,1);
+    EXPECT_TRUE(plan.shortened);EXPECT_EQ(plan.along,LaneAlong::LeavesAfterMerge);
+    EXPECT_LT(plan.merge.length,L);EXPECT_GE(plan.merge.length,15*2.5-1e-9);
+    const auto at_once=lane_on([&](double x){return x<0?-4.5:-4.5-std::tan(20*std::numbers::pi/180)*x;});
+    const auto none=plan_lane_change(followed,at_once,100,4.5,0,15,.9,4,1);
+    EXPECT_FALSE(none.shortened);EXPECT_EQ(none.along,LaneAlong::Leaves);EXPECT_DOUBLE_EQ(none.merge.length,L);
+    // A lane beside all along: the first merge as before.
+    const auto beside=lane_on([](double){return -4.5;});
+    const auto plain=plan_lane_change(followed,beside,100,4.5,0,15,.9,4,1);
+    EXPECT_FALSE(plain.shortened);EXPECT_EQ(plain.along,LaneAlong::Beside);EXPECT_DOUBLE_EQ(plain.merge.length,L);
+}

@@ -1,7 +1,7 @@
 #pragma once
 // C5 trajectory (docs/42): one reference path of the base_link point (the ground point under the drive
-// axle) with direction segments and an end condition. The yard planner (P2-11, sources yard_park and
-// yard_couple, planning/yard_planner.hpp) and the learned planner produce it; drive_speed's maneuver
+// axle) with direction segments and an end condition. The yard planner (P2-11, sources yard_park,
+// yard_couple and yard_exit, planning/yard_planner.hpp) and the learned planner produce it; drive_speed's maneuver
 // mode follows it (control/yard_follow.hpp for the yard). No ROS here; the message conversion belongs
 // to the node that publishes it.
 //
@@ -78,7 +78,9 @@ struct TrajectoryPoint {
     int direction=1;                      // +1 forward, -1 reverse
 };
 
-enum class TrajectorySource : std::uint8_t {YardPark=1,YardCouple=2,Learned=3,Rule=4};
+// YardExit (5, ets2_msgs 0.10.0 SOURCE_YARD_EXIT, S48): the yard session's plan out of the yard onto a lane
+// (planning/yard_session.hpp); planned and driven as yard_park (the trailer on), only the source differs.
+enum class TrajectorySource : std::uint8_t {YardPark=1,YardCouple=2,Learned=3,Rule=4,YardExit=5};
 enum class TrajectoryGoal : std::uint8_t {None=0,TrailerSpot=1,Kingpin=2};
 
 struct Trajectory {
