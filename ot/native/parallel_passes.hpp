@@ -40,8 +40,8 @@ public:
     void enable(Mode mode,const GateInputs& gate,const Options& options={});
     // Returns to the original path at a frame boundary, then disables hooks.
     void disable() noexcept;
-    // On failure the caller must retain this object and its module reference.
-    bool close() noexcept;
+    // false: a hook may still be returning through this object, so it and its module reference are kept.
+    [[nodiscard]] bool close() noexcept;
     void sdk_frame(DWORD main_thread,bool paused) noexcept {main_thread_.store(main_thread);paused_.store(paused);}
     json status();
     bool active() const noexcept {return requested_.load()!=0;}

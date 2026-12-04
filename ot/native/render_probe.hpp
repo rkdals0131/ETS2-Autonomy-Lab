@@ -18,9 +18,8 @@ public:
     // observe with overlay=true shares the observation hooks with the decal.
     void enable(bool vehicle_metadata=false,const std::string& mode="observe",bool frame_timing=false,bool draw_metadata=true,bool overlay=false);
     void disable() noexcept;
-    // On failure the caller must retain this object and its module reference.
-    // Code may still be returning through the hook; destruction would be unsafe.
-    bool close() noexcept;
+    // false: a hook may still be returning through this object; destroying it or unloading the module is unsafe.
+    [[nodiscard]] bool close() noexcept;
     // Returns the state it replaces, so the caller can free it off this thread.
     std::shared_ptr<const json> sdk_frame(std::shared_ptr<const json> state) noexcept {
         sdk_frame_.store(state->at("frame_id").get<uint64_t>());

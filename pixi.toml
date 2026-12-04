@@ -40,3 +40,7 @@ launcher = { cmd = "cmd /c start \"\" pythonw apps/launcher/launcher.py" }
 test-portable = { cmd = "cmake -S tests -B tests/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build tests/build && ctest --test-dir tests/build --output-on-failure" }
 test-python = { cmd = "python -m unittest discover -s tests/python -v" }
 test = { cmd = "colcon test --merge-install --packages-select ets2_relay ets2_sensor_degradation ets2_autonomy && colcon test-result --verbose", cwd = "ros2", depends-on = ["build", "test-portable", "test-python"] }
+# Comment lint (tools/lint_comments.py): lint-comments checks only the comment lines changed against HEAD
+# (exit 1 on any finding); lint-comments-all checks every hand-written production file.
+lint-comments = { cmd = "python tools/lint_comments.py --diff HEAD" }
+lint-comments-all = { cmd = "python tools/lint_comments.py --all" }
