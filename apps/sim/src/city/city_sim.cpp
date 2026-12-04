@@ -804,34 +804,89 @@ void CitySim::match_c1() {
     }
 }
 
+std::array<std::array<double,5>,2> CitySim::ego_boxes_at(double x,double y,double yaw,double hitch) const {
+    const double c=std::cos(yaw),n=std::sin(yaw),ty=yaw-hitch;
+    const double mid=(ego_front-ego_rear_overhang)/2;
+    const double kx=x-hitch_m_*c,ky=y-hitch_m_*n,back=ego_trailer_length/2-ego_trailer_front;
+    return {{{x+mid*c,y+mid*n,yaw,ego_front+ego_rear_overhang,ego_width},
+             {kx-back*std::cos(ty),ky-back*std::sin(ty),ty,ego_trailer_length,ego_trailer_width}}};
+}
+
+// The area the truck sweeps in the next 3 s, every 0.5 s: its drive axle steered at the C1 plan ahead
+// (pure pursuit, the point 4 m + 0.6 s past the front bumper's place on it, the wheel within its 40.5 deg),
+// the trailer by the plant's kinematics; off the plan its yaw rate held. Speed: the current one with its
+// acceleration kept, within 0 and the larger of the current speed and 14 m/s.
+void CitySim::predict_sweep(Mover& m) const {
+    std::vector<std::array<double,2>> path;   // the plan's centre line from the front's place, every 1 m
+    if(c1_lane_>=0 && !c1_plan_.empty()) {
+        double base=-c1_s_;size_t idx=0;
+        const double ahead=std::max(v_,0.0)*3+30;
+        for(double d=0;d<=ahead;d+=1) {
+            while(idx<c1_plan_.size() && base+graph_.lanes[size_t(c1_plan_[idx])].length<d) {base+=graph_.lanes[size_t(c1_plan_[idx])].length;++idx;}
+            if(idx>=c1_plan_.size()) break;
+            const auto p=graph_.at(c1_plan_[idx],d-base);path.push_back({p.x,p.y});
+        }
+    }
+    double x=x_,y=y_,yaw=yaw_,hitch=hitch_,v=std::max(0.0,v_);
+    const double vcap=std::max(v_,14.0),kmax=std::tan(.707)/3.26;
+    constexpr double dt=.1;
+    size_t near=0;
+    for(int k=1;k<=30;++k) {
+        double rate=yaw_rate_;
+        if(path.size()>=2) {
+            const double fx=x+ego_front*std::cos(yaw),fy=y+ego_front*std::sin(yaw);
+            double bd=1e9;size_t best=near;
+            for(size_t i=near;i<path.size() && i<near+40;++i) {const double d=std::hypot(path[i][0]-fx,path[i][1]-fy);if(d<bd) {bd=d;best=i;}}
+            near=best;
+            const size_t ti=std::min(path.size()-1,near+size_t(std::lround(4+.6*v)));
+            const double dx=path[ti][0]-x,dy=path[ti][1]-y,ld=std::max(1.0,std::hypot(dx,dy));
+            const double alpha=std::remainder(std::atan2(dy,dx)-yaw,2*std::numbers::pi);
+            rate=v*std::clamp(2*std::sin(alpha)/ld,-kmax,kmax);
+        }
+        const double turn=rate*dt;
+        x+=v*std::cos(yaw+turn/2)*dt;y+=v*std::sin(yaw+turn/2)*dt;
+        hitch+=(rate-(v*std::sin(hitch)-hitch_m_*rate*std::cos(hitch))/trailer_axle_m_)*dt;
+        yaw+=turn;
+        v=std::clamp(v+a_*dt,0.0,vcap);
+        if(k%5==0) for(const auto& b:ego_boxes_at(x,y,yaw,hitch)) m.swept.push_back({b[0],b[1],b[2],b[3],b[4],k*dt});
+    }
+}
+
+// S47: the ego is a mover whatever lanes it is on: off the strip's lanes its boxes and their sweep still
+// count (de-city's ego left the C1 lanes inside a prefab and the bus behind ran into its trailer).
 std::vector<Mover> CitySim::ego_movers() const {
     std::vector<Mover> out;
-    if(c1_lane_<0 && exit_lane_<0) return out;
-    Mover m;m.id=0;m.ego=true;m.v=v_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;
+    Mover m;m.id=0;m.ego=true;m.v=v_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;m.z=z_;
     if(c1_lane_>=0) {m.plan=c1_plan_;m.s=c1_s_;}
-    else {m.plan={exit_lane_};m.s=graph_.lanes[size_t(exit_lane_)].length;}
+    else if(exit_lane_>=0) {m.plan={exit_lane_};m.s=graph_.lanes[size_t(exit_lane_)].length;}
+    else m.back.clear();
     m.waiting=v_<.5;
-    {
-        const double c=std::cos(yaw_),n=std::sin(yaw_),ty=yaw_-hitch_;
-        const double mid=(ego_front-ego_rear_overhang)/2;
-        m.boxes.push_back({x_+mid*c,y_+mid*n,yaw_,ego_front+ego_rear_overhang,ego_width});
-        const double kx=x_-hitch_m_*c,ky=y_-hitch_m_*n,back=ego_trailer_length/2-ego_trailer_front;
-        m.boxes.push_back({kx-back*std::cos(ty),ky-back*std::sin(ty),ty,ego_trailer_length,ego_trailer_width});
-    }
+    for(const auto& b:ego_boxes_at(x_,y_,yaw_,hitch_)) m.boxes.push_back(b);
+    predict_sweep(m);
     out.push_back(std::move(m));
     return out;
 }
 
-bool CitySim::collides() const {
-    const double c=std::cos(yaw_),n=std::sin(yaw_),ty=yaw_-hitch_;
-    const double mid=(ego_front-ego_rear_overhang)/2;
-    const Box tractor{x_+mid*c,y_+mid*n,yaw_,ego_front+ego_rear_overhang,ego_width};
-    const double kx=x_-hitch_m_*c,ky=y_-hitch_m_*n,back=ego_trailer_length/2-ego_trailer_front;
-    const Box trailer{kx-back*std::cos(ty),ky-back*std::sin(ty),ty,ego_trailer_length,ego_trailer_width};
-    for(const auto& o:objects_) {
-        if(std::hypot(o.x-x_,o.y-y_)>40) continue;
-        const Box b{o.x,o.y,o.yaw,o.length,o.width};
-        if(overlap(tractor,b) || overlap(trailer,b)) return true;
+// The truck's boxes against the AI's; S47: not across levels (drive2-exit: an AI on the motorway under the
+// local road the truck was on), and the collision's record kept.
+bool CitySim::collides() {
+    const auto eb=ego_boxes_at(x_,y_,yaw_,hitch_);
+    const Box part[2]{{eb[0][0],eb[0][1],eb[0][2],eb[0][3],eb[0][4]},{eb[1][0],eb[1][1],eb[1][2],eb[1][3],eb[1][4]}};
+    for(const auto& v:traffic_.vehicles) {
+        const auto b=traffic_.box(v);
+        if(std::hypot(b.x-x_,b.y-y_)>40) continue;
+        if(std::abs(b.z-z_)>cfg_.traffic_params.level_dz_m) continue;
+        const Box o{b.x,b.y,b.yaw,v.length,v.width};
+        for(int k=0;k<2;++k) {
+            if(!overlap(part[k],o)) continue;
+            const auto& lane=graph_.lanes[size_t(v.plan[0])];
+            metrics_.collision={{"t",round_to(t_,.01)},{"ai",v.id},{"ai_kind",v.kind},{"ai_lane",lane.id},{"ai_junction",lane.junction},
+                                {"ai_why",v.why},{"ai_waiting",v.waiting},{"ai_speed",round_to(v.v,.01)},{"ai_shift",round_to(v.shift,.01)},
+                                {"part",k==0?"tractor":"trailer"},{"relative_heading_deg",round_to(std::remainder(b.yaw-part[k].yaw,2*std::numbers::pi)*180/std::numbers::pi,.1)},
+                                {"dz",round_to(b.z-z_,.01)},{"ego_lane",c1_lane_>=0?graph_.lanes[size_t(c1_lane_)].id:std::string()},
+                                {"ego_speed",round_to(v_,.01)},{"hitch_deg",round_to(hitch_*180/std::numbers::pi,.1)}};
+            return true;
+        }
     }
     return false;
 }
@@ -1440,6 +1495,7 @@ void CitySim::finish() {
     }
     nlohmann::json m;
     m["end_reason"]=metrics_.end_reason;
+    if(!metrics_.collision.is_null()) m["collision"]=metrics_.collision;
     m["sim_s"]=round_to(metrics_.sim_s,.01);m["wall_s"]=round_to(metrics_.wall_s,.01);m["realtime_factor"]=round_to(metrics_.realtime_factor(),.01);
     m["distance_m"]=round_to(metrics_.distance_m,.1);m["mean_speed_kmh"]=round_to(metrics_.sim_s>0?metrics_.distance_m/metrics_.sim_s*3.6:0,.1);
     m["max_speed_kmh"]=round_to(metrics_.max_speed_mps*3.6,.1);m["min_accel_mps2"]=round_to(metrics_.min_accel_mps2,.01);

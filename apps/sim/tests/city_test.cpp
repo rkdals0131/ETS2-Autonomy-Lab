@@ -190,6 +190,165 @@ void CityAiYieldsToPriority() {
     std::printf("min speeds %.2f %.2f m/s, first clear at %.2f s, second enters at %.2f s\n",min_v[0],min_v[1],a_clear,b_enter);
 }
 
+// S47: the AI looks at the ego's boxes whatever lane the ego is on (here none), and at the area the ego
+// sweeps in the next seconds before it enters a junction. A trailer across the south-north curve stops a car
+// approaching it and one already in the prefab short of it; a predicted sweep just past the stop line holds a
+// waiting car there until it is gone.
+void CityAiKeepsOutOfTheEgoSweep() {
+    const auto g=city::Graph::from_json(crossing(true,false));
+    city::Signals s;s.reset(g,1);
+    city::TrafficParams p;p.spawn=false;
+    city::Mover ego;ego.ego=true;ego.v=0;ego.length=18;ego.width=2.55;
+    {
+        // The trailer over x -6.8..6.8, y 1.7..4.3, the tractor east of it.
+        city::CityTraffic t;t.reset(&g,&s,p,1);
+        t.vehicles.push_back(car(1,g.find("r:c:f:0"),240,10));
+        t.vehicles.push_back(car(2,g.find("j:abc:1"),2,6));
+        ego.boxes={{0,3,0,13.6,2.55},{9.9,3,0,6.2,2.5}};
+        double time=0,max_front[2]{-1e9,-1e9};bool held=false;
+        for(int i=0;i<20*50;++i) {
+            t.step(.02,time,{ego});time+=.02;
+            for(const auto& v:t.vehicles) {
+                const auto b=t.box(v);
+                max_front[v.id-1]=std::max(max_front[v.id-1],b.y+v.length/2);
+                held|=v.id==1 && v.why=="ego";
+            }
+        }
+        CHECK(t.vehicles.size()==2);
+        CHECK(max_front[0]<-9);         // held at its stop line (y -10)
+        CHECK(max_front[1]<1.7);        // in the prefab: stopped short of the trailer
+        CHECK(held);
+        for(const auto& v:t.vehicles) CHECK(v.v<.1);
+        std::printf("fronts %.2f %.2f m\n",max_front[0],max_front[1]);
+    }
+    {
+        // Waiting at its stop line; the truck still far west (off the lanes), its sweep over y -8.8..-6.2.
+        city::CityTraffic t;t.reset(&g,&s,p,1);
+        t.vehicles.push_back(car(1,g.find("r:c:f:0"),284,0));
+        ego.boxes={{-60,0,0,6.2,2.5},{-70,0,0,13.6,2.55}};
+        ego.swept.clear();
+        for(const double tau:{.5,1.0,1.5,2.0,2.5,3.0}) ego.swept.push_back({0,-7.5,0,13.6,2.55,tau});
+        double time=0,max_front=-1e9;
+        for(int i=0;i<8*50;++i) {
+            t.step(.02,time,{ego});time+=.02;
+            if(!t.vehicles.empty()) max_front=std::max(max_front,t.box(t.vehicles[0]).y+t.vehicles[0].length/2);
+        }
+        CHECK(max_front<-9);
+        CHECK(!t.vehicles.empty() && t.vehicles[0].why=="ego");
+        ego.swept.clear();
+        bool through=false;
+        for(int i=0;i<15*50 && !t.vehicles.empty();++i) {t.step(.02,time,{ego});time+=.02;through|=t.vehicles[0].plan[0]==g.find("r:d:f:0");}
+        CHECK(through);
+        CHECK(t.ai_contacts==0);
+    }
+}
+
+// S47: a queue's head is not held by the vehicle queued behind it. One approach, a right turn that first
+// swings across the straight curve (a geometric conflict, the straight one of higher priority): the head
+// turns, the car behind it goes straight. Before S47 the head gave way to the car behind it until it was
+// forced through after wait_force_s (drive2, drive4-road2).
+void CityAiQueueHeadGoes() {
+    json lanes=json::array();
+    json turn=json::array();
+    for(const auto& seg:std::vector<std::array<double,4>>{{-10,0,-5,1},{-5,1,0,-1},{0,-1,3,-5},{3,-5,4,-10}}) {
+        auto pts=line(seg[0],seg[1],seg[2],seg[3],1);
+        for(size_t i=turn.empty()?0:1;i<pts.size();++i) turn.push_back(pts[i]);
+    }
+    lanes.push_back(lane("r:a:f:0","road","a1",0,true,line(-300,0,-10,0),{"j:d0:0","j:d0:2"},{}));
+    lanes.push_back(lane("j:d0:0","junction","d0",0,true,line(-10,0,10,0,1),{"r:b:f:0"},{"r:a:f:0"}));
+    lanes.push_back(lane("j:d0:2","junction","d0",2,true,turn,{"r:e:f:0"},{"r:a:f:0"}));
+    lanes.push_back(lane("r:b:f:0","road","b1",0,true,line(10,0,300,0),{},{"j:d0:0"}));
+    lanes.push_back(lane("r:e:f:0","road","e1",0,true,line(4,-10,4,-300),{},{"j:d0:2"}));
+    const auto g=city::Graph::from_json(json{{"format","ets2-lane-graph"},{"version",1},{"frame_id","world"},
+        {"route",{{"source","none"},{"start",{-300,0}},{"goal",{300,0}}}},{"lanes",lanes},
+        {"entries",{"r:a:f:0"}},{"exits",{"r:b:f:0","r:e:f:0"}}}.dump());
+    const int a=g.find("r:a:f:0"),straight=g.find("j:d0:0"),right=g.find("j:d0:2");
+    CHECK(g.conflicts.size()==1);
+    CHECK(g.lanes[size_t(straight)].effective_priority>g.lanes[size_t(right)].effective_priority);
+    city::Signals s;s.reset(g,1);
+    city::TrafficParams p;p.spawn=false;
+    city::CityTraffic t;t.reset(&g,&s,p,1);
+    auto head=car(1,a,288,0);head.plan={a,right,g.find("r:e:f:0")};
+    auto behind=car(2,a,281.5,0);behind.plan={a,straight,g.find("r:b:f:0")};
+    t.vehicles.push_back(head);t.vehicles.push_back(behind);
+    double time=0,head_in=-1,behind_in=-1;bool gave_way_back=false;
+    for(int i=0;i<30*50;++i) {
+        t.step(.02,time,{});time+=.02;
+        for(const auto& v:t.vehicles) {
+            if(v.id==1 && head_in<0 && v.plan[0]!=a) head_in=time;
+            if(v.id==2 && behind_in<0 && v.plan[0]!=a) behind_in=time;
+            gave_way_back|=v.id==1 && v.why=="yield 2";
+        }
+    }
+    CHECK(!gave_way_back);
+    CHECK(head_in>0 && head_in<5);
+    CHECK(behind_in>head_in);
+    CHECK(t.forced_goes==0);
+    CHECK(t.ai_contacts==0);
+    std::printf("head in the prefab at %.2f s, the car behind at %.2f s\n",head_in,behind_in);
+}
+
+// S47: a slow car about to merge into the truck's lane (inside one prefab) falls in behind the truck when the
+// truck gets to the merge within 3 s. The truck at 20 m/s on the straight curve, its front 3 s before the
+// curves get closer than the widths (x -1.6); the car's front 6 m before that at 6 m/s. Before S47 the car
+// took the predicted boxes for a leader at the truck's speed and merged in front of it (drive4-road2).
+void CityAiMergesBehindTheEgo() {
+    json lanes=json::array();
+    json side=line(-60,-4,-10,-4,1);
+    for(const auto& p:line(-10,-4,10,0,1)) if(p[0].get<double>()>-10) side.push_back(p);
+    lanes.push_back(lane("j:d1:0","junction","d1",0,true,line(-60,0,10,0,1),{"r:b:f:0"},{}));
+    lanes.push_back(lane("j:d1:1","junction","d1",1,false,side,{"r:b:f:0"},{}));
+    lanes.push_back(lane("r:b:f:0","road","b1",0,true,line(10,0,300,0),{},{"j:d1:0","j:d1:1"}));
+    const auto g=city::Graph::from_json(json{{"format","ets2-lane-graph"},{"version",1},{"frame_id","world"},
+        {"route",{{"source","none"},{"start",{-60,0}},{"goal",{300,0}}}},{"lanes",lanes},
+        {"entries",{"j:d1:0","j:d1:1"}},{"exits",{"r:b:f:0"}}}.dump());
+    city::Signals s;s.reset(g,1);
+    city::TrafficParams p;p.spawn=false;
+    city::CityTraffic t;t.reset(&g,&s,p,1);
+    auto c=car(1,g.find("j:d1:1"),52,6);c.plan={g.find("j:d1:1"),g.find("r:b:f:0")};
+    t.vehicles.push_back(c);
+    city::Mover ego;ego.ego=true;ego.v=20;ego.length=18.8;ego.width=2.55;
+    const auto boxes_at=[](double front) {return std::array<std::array<double,5>,2>{{{front-3.1,0,0,6.2,2.5},{front-12,0,0,13.6,2.55}}};};
+    double time=0,front=-61,car_at_merge=-1,ego_rear_at_merge=-1,max_lead=-1e9;
+    for(int i=0;i<12*50 && !t.vehicles.empty();++i) {
+        const auto now=boxes_at(front);
+        ego.boxes={now[0],now[1]};ego.swept.clear();
+        for(const double tau:{.5,1.0,1.5,2.0,2.5,3.0})
+            for(const auto& b:boxes_at(front+20*tau)) ego.swept.push_back({b[0],b[1],b[2],b[3],b[4],tau});
+        t.step(.02,time,{ego});time+=.02;front+=20*.02;
+        const auto& v=t.vehicles[0];
+        const double car_front=t.box(v).x+v.length/2;
+        if(car_at_merge<0 && car_front>10) car_at_merge=time;
+        if(ego_rear_at_merge<0 && front-18.8>10) ego_rear_at_merge=time;
+        if(car_front>0 && car_front<10) max_lead=std::max(max_lead,car_front-(front-18.8));
+    }
+    CHECK(car_at_merge>0 && ego_rear_at_merge>0 && car_at_merge>ego_rear_at_merge);
+    CHECK(max_lead<0);      // never beside the trailer where the curves are closer than the widths
+    std::printf("the truck's rear past the merge at %.2f s, the car's front at %.2f s\n",ego_rear_at_merge,car_at_merge);
+}
+
+// S47: no AI vehicle on a road whose traffic lane type is no_vehicles (the game runs no AI traffic there):
+// the south-north road of the crossing marked so gets none, the west-east one its usual traffic.
+void CityAiKeepsOffNoVehicleRoads() {
+    auto j=json::parse(crossing(true,false));
+    for(auto& l:j["lanes"]) if(l["id"]=="r:c:f:0" || l["id"]=="r:d:f:0") l["class"]="no_vehicles";
+    const auto g=city::Graph::from_json(j.dump());
+    city::Signals s;s.reset(g,1);
+    city::TrafficParams p;p.spawn_per_hour_route=p.spawn_per_hour_branch=1800;
+    city::CityTraffic t;t.reset(&g,&s,p,1);
+    t.populate({});
+    const int c=g.find("r:c:f:0"),sn=g.find("j:abc:1"),d=g.find("r:d:f:0");
+    bool on_marked=false;
+    double time=0;
+    for(int i=0;i<120*50;++i) {
+        t.step(.02,time,{});time+=.02;
+        for(const auto& v:t.vehicles) on_marked|=v.plan[0]==c || v.plan[0]==sn || v.plan[0]==d;
+    }
+    CHECK(!on_marked);
+    CHECK(t.spawned>10);
+    std::printf("%lld vehicles, none on the no_vehicles road\n",t.spawned);
+}
+
 city::CityConfig ego_config(const std::filesystem::path& dir,const std::string& graph,const json& events) {
     write(dir/"graph.json",graph);
     write(dir/"lane.json",we_lane_file(events));
@@ -663,7 +822,10 @@ int main(int argc,char** argv) {
         {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
         {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs},
         {"CityPlantTurns",CityPlantTurns},{"CityEgoTracksTheLane",CityEgoTracksTheLane},{"CityEgoTurnsAtTheJunction",CityEgoTurnsAtTheJunction},
-        {"CityEgoChangesLane",CityEgoChangesLane},{"CitySamplesV2",CitySamplesV2}};
+        {"CityEgoChangesLane",CityEgoChangesLane},{"CitySamplesV2",CitySamplesV2},
+        {"CityAiKeepsOutOfTheEgoSweep",CityAiKeepsOutOfTheEgoSweep},{"CityAiQueueHeadGoes",CityAiQueueHeadGoes},
+        {"CityAiMergesBehindTheEgo",CityAiMergesBehindTheEgo},
+        {"CityAiKeepsOffNoVehicleRoads",CityAiKeepsOffNoVehicleRoads}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

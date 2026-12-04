@@ -16,11 +16,21 @@
 // Vehicles enter at the graph's entries (Poisson, a rate per entry) and leave at lanes without a
 // next lane. The ego takes part through Mover entries the simulator sets each step: AI vehicles
 // follow it and time it at conflicts like any other vehicle; it is never moved here.
+// S47 (README "AI 규칙과 충돌 원인 (S47)"): no vehicle on a road whose traffic lane type is no_vehicles
+// (C1 class; the game runs no AI traffic there), nor on a prefab curve that only leads to one. The ego's boxes and the area it sweeps in the next 3 s (Mover::swept)
+// are looked at as boxes, whatever lane the ego is on (or none): a vehicle holds at its stop line while
+// that area covers its path through the prefab ("ego"), and on the way it stops short of the ego's boxes
+// in its path and of the predicted ones it would meet; an oncoming ego that comes into its lane makes it
+// move aside within its lane (Vehicle::shift). Right of way leaves out the vehicles queued behind on the
+// vehicle's own lanes and a vehicle holding at its stop line that started waiting later; the time waited
+// for right of way survives a brief release while stopped. Boxes more than level_dz_m apart in height
+// (an overpass) never meet.
 #include "city/graph.hpp"
 #include "city/signals.hpp"
 #include "control/lane_gap.hpp"
 #include "traffic.hpp"
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <random>
 #include <string>
@@ -47,6 +57,14 @@ struct TrafficParams {
     // 150 m: the planner's World holds objects from 150 m behind to 250 m ahead, a flow's approach line 80 m.
     double spawn_clear_m=150;
     bool spawn=true;
+    // S47: a predicted ego box (Mover::swept) counts where the vehicle would be within this of its time;
+    // the ego is looked for this far ahead (at least; more at speed, to stop at 2 m/s^2).
+    double sweep_margin_s=1.0,ego_look_m=30;
+    // S47: along the vehicle's path (a merge, a turn into the ego's road) it goes ahead of the ego's predicted
+    // boxes only this much before the ego gets there.
+    double merge_headway_s=3.0;
+    double level_dz_m=3.0;                           // boxes this far apart in height are on different levels
+    double shift_rate_mps=.6,shift_clear_m=.3;       // the move aside in the lane: speed, clearance it wants
 };
 
 // Something on the lanes: an AI vehicle or the ego. s: its front on plan[0]; back: the lanes before
@@ -56,6 +74,9 @@ struct Mover {
     std::vector<int> plan;double s=0,v=0,length=4.5,width=1.9;std::vector<int> back;
     bool waiting=false;
     std::vector<std::array<double,5>> boxes;   // its boxes (x, y, yaw, length, width), for the AI's corridor check
+    // S47: its boxes predicted ahead (x, y, yaw, length, width, seconds ahead): the area it sweeps.
+    std::vector<std::array<double,6>> swept;
+    double z=NAN;                              // the height of its road (NaN: unknown)
 };
 
 struct Vehicle {
@@ -67,8 +88,10 @@ struct Vehicle {
     bool forced=false;                   // gave up waiting: goes into the prefab ahead
     bool waiting=false;                  // held at a stop line (red or giving way)
     std::string why;                     // "red", "amber", "yield <id>", "forced", ""
-    double wait_since=-1;
+    double wait_since=-1;                // holding for right of way (or the ego) since; -1 not
     double stop_dist=INFINITY;           // the stop line ahead it holds for (decided at 10 Hz)
+    double shift=0,shift_target=0;       // S47: its offset in the lane (left positive), away from an oncoming ego
+    bool merge_ahead=false;              // S47: gives way at a merge ahead: looks at the ego's predicted boxes
 };
 
 class CityTraffic {
@@ -80,7 +103,7 @@ public:
     void step(double dt,double t,const std::vector<Mover>& ego);
     // Boxes as the game's traffic ground truth gives them (control/lane_gap.hpp), within radius.
     void objects(double x,double y,double radius,std::vector<TrafficObject>& out) const;
-    // Box of one vehicle: centre, yaw.
+    // Box of one vehicle: centre (its in-lane shift included), yaw, z of its front.
     Pose box(const Vehicle& v) const;
     // The point r along a plan from plan[0]'s start (negative: back over the lanes passed).
     Pose rear_pose(int lane,double r,const std::vector<int>& back) const;
@@ -106,6 +129,7 @@ private:
     std::vector<std::vector<Occ>> occ_;            // per lane, sorted by front
     std::vector<std::vector<float>> vcurve_;       // per lane, every 2.5 m
     std::vector<double> spawn_rate_;               // per entry, vehicles per second
+    std::vector<char> ai_lane_;                    // per lane: the AI may drive it (S47: not a no_vehicles road)
     std::vector<std::pair<uint64_t,uint64_t>> contacts_;
     void build_occupancy(const std::vector<Mover>& ego);
     void extend_plan(Vehicle& v);
@@ -116,7 +140,20 @@ private:
     void leader(const Vehicle& v,int self,double& gap,double& speed) const;
     void corridor(const Vehicle& v,int self,double& gap,double& speed) const;
     bool admit(Vehicle& v) const;
-    struct Obstacle {double x,y,yaw,length,width,v;int mover;};
+    struct Obstacle {double x,y,z,yaw,length,width,v;int mover;};
+    const std::vector<Mover>* ego_=nullptr;       // this step's ego movers
+    struct Reach {double x,y,r;};
+    std::vector<Reach> ego_reach_;                 // per ego mover: a circle around all its boxes
+    // S47: the first point of the vehicle's path between from and to m ahead of its front (every 2 m, its
+    // width plus 0.2 m, its shift) an ego box covers: a box now always (speed: the ego's along the path);
+    // with swept a predicted one (speed 0) when the vehicle would be there within sweep_margin_s of the
+    // box's time, or for a box along the path less than merge_headway_s before it; not those of an ego
+    // queued behind the vehicle on its lanes. Distance (INFINITY: none).
+    double ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed) const;
+    // S47: whether the vehicle gives way at a merge within 60 m (Vehicle::merge_ahead).
+    bool merging(const Vehicle& v) const;
+    // S47: the in-lane offset that keeps the vehicle clear of an oncoming ego's boxes (0: none needed).
+    double shift_for_ego(const Vehicle& v) const;
     unsigned long long debug_id_=0;double debug_from_=0;   // ETS2_CITY_DEBUG=<id>:<t>: one vehicle's following, 6 s
     std::vector<Obstacle> obstacles_;
     // The stop line the vehicle holds for (signal or yield), distance from its front; infinite: none.

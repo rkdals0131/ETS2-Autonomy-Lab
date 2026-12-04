@@ -147,6 +147,7 @@ struct CityMetrics {
     double provider_ms=0,planner_ms=0,traffic_ms=0,acc_ms=0,provider_start_ms=0,control_ms=0,match_ms=0,log_ms=0;
     std::vector<StopEvent> stops;
     std::string end_reason;
+    nlohmann::json collision;                  // S47: the collision's record (who, which part, where); null without
     double realtime_factor() const {return wall_s>0?sim_s/wall_s:0;}
 };
 
@@ -226,7 +227,11 @@ private:
     void plan_tick();
     void match_c1();
     std::vector<Mover> ego_movers() const;
-    bool collides() const;
+    // The truck's boxes (tractor, trailer: x, y, yaw, length, width) at a pose with a hitch angle.
+    std::array<std::array<double,5>,2> ego_boxes_at(double x,double y,double yaw,double hitch) const;
+    // S47: the boxes the truck sweeps in the next 3 s (Mover::swept).
+    void predict_sweep(Mover& m) const;
+    bool collides();                           // fills metrics_.collision
     void measure_stops();
     // The yield's intent verdicts against what the AI then does (city_sim.cpp).
     struct IntentCheck {uint64_t id;double x,y,t0;bool leaves;std::string prefab,why;};
