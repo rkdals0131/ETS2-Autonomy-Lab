@@ -11,6 +11,8 @@
 #include "control/lateral_controller.hpp"
 #include "control/lcc_mpc.hpp"
 #include "control/lcc_state.hpp"
+#include "control/make_room.hpp"
+#include "control/maneuver.hpp"
 #include "control/lead_selection.hpp"
 #include "control/lead_tracker.hpp"
 #include "control/speed_limit_preview.hpp"
@@ -94,6 +96,12 @@ junction_turn::Settings turn_settings(const CityConfig& cfg) {
     s.speed.inside_yield_decel_mps2=cfg.inside_yield_decel;
     return s;
 }
+control::MakeRoomSettings make_room_settings() {
+    control::MakeRoomSettings s;
+    s.rear_m=planning::body_rear_m(true);
+    return s;
+}
+
 std::optional<LanePath> read_lane(const std::string& file) {
     try {return LanePath(file);} catch(const std::exception&) {return std::nullopt;}
 }
@@ -155,6 +163,9 @@ struct CitySim::Planner {
     uint32_t presses_left=0,presses_right=0;
     int wanted=0;                                      // the planner's turn signal request (-2..2), current
     VirtualEps eps;std::unique_ptr<LccMpc> lcc_mpc;
+    // Making room at a turn (control/make_room.hpp): the reverse as drive_speed's maneuver, the gear the game shows.
+    control::MakeRoom make_room{make_room_settings()};std::unique_ptr<control::Maneuver> room;
+    int gear=1;std::vector<std::pair<double,int>> gear_due;uint32_t room_reverse=0,room_up=0;
     // This frame's lateral results for the longitudinal chain and the plant.
     LateralController::Output goal{};LaneFit fit;LaneMerge::Reference reference{0,0,0};
     bool steering=false,lane_frame=false;double steering_target=0,steering_rate=0,input=0;
@@ -612,6 +623,64 @@ void CitySim::lateral_frame() {
     metrics_.lateral.lateral_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
 
+// Making room (--make-room): true while the reverse drives the truck this frame.
+bool CitySim::make_room_step() {
+    auto& P=*planner_;
+    auto& R=P.make_room;
+    R.record(x_,y_,yaw_,hitch_,v_);
+    for(auto it=P.gear_due.begin();it!=P.gear_due.end();) {
+        if(it->first>t_) {++it;continue;}
+        P.gear=it->second<0?-1:std::min(1,P.gear+1);
+        it=P.gear_due.erase(it);
+    }
+    const auto say=[&](const std::string& text) {
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","make room"},{"text",text}}.dump()<<"\n";
+    };
+    if(!P.room || !P.room->controlling()) {
+        const auto& J=P.junction;
+        const auto d=R.decide(t_,x_,y_,yaw_,hitch_,v_,J.plan,J.inside,J.deciding,J.turn,objects_);
+        if(d.call==control::MakeRoomCall::None) return false;
+        say(d.text);
+        if(d.call==control::MakeRoomCall::Stuck) {++metrics_.make_room_stuck;return false;}
+        control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
+        P.room=std::make_unique<control::Maneuver>(control::RigModel{},ms);
+        if(const auto problem=P.room->set(d.reverse);!problem.empty()) {
+            say("reverse refused: "+problem);++metrics_.make_room_failed;R.finished(x_,y_);P.room.reset();return false;
+        }
+        ++metrics_.make_room_reverses;metrics_.make_room_m+=d.step_m;P.room_reverse=0;P.room_up=0;
+    }
+    if(const auto who=R.behind_now(x_,y_,objects_)) P.room->cancel("vehicle "+std::to_string(who)+" behind");
+    control::ManeuverInput in;
+    in.t_s=t_;in.x_m=x_;in.y_m=y_;in.yaw_rad=yaw_;in.speed_mps=v_;in.steer_applied=plant_.applied;
+    in.gear_known=true;in.gear_displayed=P.gear;in.hitch_rad=hitch_;in.parking_brake=false;in.engine_rpm=700;
+    const auto o=P.room->update(in);
+    for(const auto& l:o.log) say(l);
+    constexpr double gear_delay_s=.25;
+    for(;P.room_reverse<o.gear_reverse_presses;++P.room_reverse) P.gear_due.push_back({t_+gear_delay_s,-1});
+    for(;P.room_up<o.gear_up_presses;++P.room_up) P.gear_due.push_back({t_+gear_delay_s,1});
+    P.input=P.eps.command(o.steer_unit,0,plant_.applied,v_,control_dt,eps_settings(drive_defaults));
+    // The low speed pedals of control()'s plant along the gear, without the idle creep (the automatic has none in R).
+    const double drive=P.gear*o.throttle*1.2,brake=o.brake*8.1;
+    double target=drive;
+    if(std::abs(v_)>.01) target-=std::copysign(brake,v_);
+    else target=std::abs(drive)>brake?drive-std::copysign(brake,drive):0.0;
+    a_+=(target-a_)*control_dt/.4;
+    const double v=v_+a_*control_dt;
+    if(brake>0 && v*v_<0) {v_=0;a_=0;} else v_=v;
+    if(std::abs(v_)<1e-4 && brake>0) {v_=0;a_=0;}
+    plant_.step(P.input,v_,control_dt);
+    x_=plant_.x;y_=plant_.y;yaw_=plant_.yaw;hitch_=plant_.hitch;yaw_rate_=plant_.yaw_rate;
+    if(v_<0) metrics_.make_room_driven_m+=-v_*control_dt;
+    if(P.lane) {P.lane->rewind(x_,y_,5);lane_s_=P.lane->progress;}
+    if(control::maneuver_final(P.room->state())) {
+        R.finished(x_,y_);
+        if(P.room->state()==control::ManeuverState::Cancelled) ++metrics_.make_room_cancelled;
+        else if(P.room->state()!=control::ManeuverState::Done) ++metrics_.make_room_failed;
+        v_=std::abs(v_)<.05?0.0:v_;a_=0;
+    }
+    return true;
+}
+
 // The lateral measures every 0.1 s while moving (CityMetrics::Lateral), after the plant's step.
 void CitySim::lateral_measures() {
     auto& P=*planner_;auto& m=metrics_.lateral;
@@ -978,7 +1047,7 @@ void CitySim::predict_path(Mover& m) const {
 // count (de-city's ego left the C1 lanes inside a prefab and the bus behind ran into its trailer).
 std::vector<Mover> CitySim::ego_movers() const {
     std::vector<Mover> out;
-    Mover m;m.id=0;m.ego=true;m.v=v_;m.a=a_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;m.z=z_;
+    Mover m;m.id=0;m.ego=true;m.v=std::max(0.0,v_);m.a=a_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;m.z=z_;
     if(c1_lane_>=0) {m.plan=c1_plan_;m.s=c1_s_;}
     else if(exit_lane_>=0) {m.plan={exit_lane_};m.s=graph_.lanes[size_t(exit_lane_)].length;}
     else m.back.clear();
@@ -1205,6 +1274,7 @@ void CitySim::control() {
     if(drive_) {
         lateral_frame();
         if(done_) return;
+        if(cfg_.make_room && make_room_step()) return;
     }
     if(!P.lane) return;
     auto& lane=*P.lane;
@@ -1482,7 +1552,7 @@ bool CitySim::step() {
     if(!done_ && off_strip_since_>=0 && t_-off_strip_since_>5) {done_=true;metrics_.end_reason="left_strip";}
     // Standing still this long (an AI queue jammed in a junction ahead, README "찾은 것"): over, so a
     // batch does not fill with standing samples. 0: off (the default).
-    if(v_>=.1) standing_since_=-1;
+    if(std::abs(v_)>=.1) standing_since_=-1;
     else if(standing_since_<0) standing_since_=t_;
     if(!done_ && cfg_.max_standing_s>0 && standing_since_>=0 && t_-standing_since_>cfg_.max_standing_s) {done_=true;metrics_.end_reason="standing";}
     if(t_>=cfg_.episode_s-1e-9 && !done_) {done_=true;metrics_.end_reason="timeout";}
@@ -2093,6 +2163,9 @@ void CitySim::finish() {
                        {"passes_checked",metrics_.intent_passes_checked},{"passes_left",metrics_.intent_passes_left},
                        {"unresolved",intent_checks_.size()},{"wrong",metrics_.intent_wrong}};
     // The junction entry on C9 (junction_c9) and the turn predictor.
+    m["make_room"]={{"on",cfg_.make_room},{"reverses",metrics_.make_room_reverses},{"planned_m",round_to(metrics_.make_room_m,.1)},
+                    {"driven_m",round_to(metrics_.make_room_driven_m,.1)},{"stuck",metrics_.make_room_stuck},
+                    {"cancelled",metrics_.make_room_cancelled},{"failed",metrics_.make_room_failed}};
     m["junction_c9"]={{"on",cfg_.junction_c9},{"turn_predictor",cfg_.turn_predictor},{"junction_ticks",metrics_.c9_junction_ticks},
                       {"slow_ticks",metrics_.c9_slow_ticks},{"creep_ticks",metrics_.c9_creep_ticks},{"defend_ticks",metrics_.c9_defend_ticks},
                       {"approach_ticks",metrics_.c9_approach_ticks},{"deadlock_ticks",metrics_.c9_deadlock_ticks},{"deadlocks",metrics_.c9_deadlocks}};

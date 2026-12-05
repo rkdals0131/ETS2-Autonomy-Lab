@@ -17,6 +17,7 @@
 //            [--turn-predictor velocity|line|intent (drive_speed's turn_predictor; default L3's)]
 //            [--junction-c9 (the planner's junction_c9: the junction entry on C9 and its speed cap)]
 //            [--inside-yield-decel 0 (drive_speed's turn_inside_yield_decel, m/s^2; 0 off)]
+//            [--make-room (reverse along the driven path when the AI waits in front at a turn)]
 //            [--ai-ego-timing game|s47 (the AI times the truck for right of way as game 1.62.3.3 times the player;
 //             s47: as an AI vehicle)] [--ai-ego-far-m 5] [--ai-ego-accel 0.7] [--ai-ego-margin-s 2] [--ai-move-aside 1 (0: no move
 //             aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
@@ -52,7 +53,7 @@ int main(int argc,char** argv) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
             static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
-                                                        "--turn-conflicts","--junction-c9"};
+                                                        "--turn-conflicts","--junction-c9","--make-room"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
             if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
@@ -92,7 +93,7 @@ int main(int argc,char** argv) {
         cfg.planner_debug=opt.count("--planner-debug")>0;cfg.complete_prefabs=opt.count("--complete-prefabs")>0;
         cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.turn_conflicts=opt.count("--turn-conflicts")>0;cfg.overtake_policy=get("--overtake","confirm");
         cfg.lane_departure_s=std::stod(get("--lane-departure-s","1"));
-        cfg.turn_predictor=get("--turn-predictor");cfg.junction_c9=opt.count("--junction-c9")>0;cfg.inside_yield_decel=std::stod(get("--inside-yield-decel","0"));
+        cfg.turn_predictor=get("--turn-predictor");cfg.junction_c9=opt.count("--junction-c9")>0;cfg.make_room=opt.count("--make-room")>0;cfg.inside_yield_decel=std::stod(get("--inside-yield-decel","0"));
         if(!cfg.turn_predictor.empty() && cfg.turn_predictor!="velocity" && cfg.turn_predictor!="line" && cfg.turn_predictor!="intent")
             throw std::runtime_error("--turn-predictor is velocity, line or intent");
         {

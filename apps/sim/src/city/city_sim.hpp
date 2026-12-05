@@ -116,6 +116,8 @@ struct CityConfig {
     // The planner's junction_c9 (junction_yield.hpp's C9 rules, the speed cap drive_speed applies as
     // "planner" and its creep).
     bool junction_c9=false;
+    // Making room at a turn: reverse along the driven path (control/make_room.hpp).
+    bool make_room=false;
     // drive_speed's turn_inside_yield_decel (st_plan.hpp SpeedSettings::inside_yield_decel_mps2); 0 off.
     double inside_yield_decel=0;
 };
@@ -138,6 +140,7 @@ struct CityMetrics {
     long long intent_differs_ticks=0,intent_junction_ticks=0;
     // junction_c9: planner ticks with a junction decided, with a Slow, a creep, a defence, the approach cap,
     // the deadlock rule's change (and its episodes: runs of such ticks).
+    long long make_room_reverses=0,make_room_stuck=0,make_room_cancelled=0,make_room_failed=0;double make_room_m=0,make_room_driven_m=0;
     long long c9_junction_ticks=0,c9_slow_ticks=0,c9_creep_ticks=0,c9_defend_ticks=0,c9_approach_ticks=0,c9_deadlock_ticks=0,c9_deadlocks=0;
     // CitySim::check_intents: verdicts watched and the wrong ones (leaves but passed, passes but did not).
     long long intent_leaves_checked=0,intent_leaves_passed=0,intent_passes_checked=0,intent_passes_left=0;
@@ -284,6 +287,7 @@ private:
     bool find_lane();
     void read_lanes();
     void lateral_frame();
+    bool make_room_step();
     void lateral_measures();
     void control();
     void plan_tick();
