@@ -41,6 +41,8 @@
 #include "control/autopilot.hpp"
 #include "control/pad_trigger.hpp"
 #include "control/maneuver.hpp"
+#include "control/make_room.hpp"
+#include "planning/junction_yield.hpp"
 #include "planning/yard_drive.hpp"
 #include <ets2_msgs/msg/job_target.hpp>
 #include <ets2_msgs/msg/trailer_state.hpp>
@@ -107,6 +109,9 @@ int main(int argc,char** argv) {
     // stop line, the nearer), slows (cap conflict), or creeps at CrawlSpeed to show its intent to a vehicle
     // standing for it; the wide turn's choice then no longer falls back to the lane as is (junction_turn.hpp).
     std::atomic<bool> turn_conflicts_on{node->declare_parameter("turn_conflicts",false)};
+    // make_room (default true; can be set while running): the autopilot reverses along the path it drove when
+    // a vehicle waits in front of it at a turn (control/make_room.hpp).
+    std::atomic<bool> make_room_on{node->declare_parameter("make_room",true)};
     // turn_predictor ("velocity", "line" or "intent"; default junction_turn's, velocity; can be set while
     // running): the turn conflicts' prediction of the traffic, straight on at each vehicle's velocity, along
     // the scene's lanes, or along the scene's lanes the game's plan for the vehicle runs on (the traffic's E4 arrays,
@@ -149,7 +154,7 @@ int main(int argc,char** argv) {
         for(const auto& p:values) {
             rcl_interfaces::msg::SetParametersResult refused;refused.successful=false;
             if(p.get_name()=="limit_preview" && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {refused.reason="limit_preview must be bool";return refused;}
-            if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths" || p.get_name()=="turn_conflicts" || p.get_name()=="yard") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
+            if((p.get_name()=="junction_speed_cap" || p.get_name()=="junction_paths" || p.get_name()=="turn_conflicts" || p.get_name()=="make_room" || p.get_name()=="yard") && p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
                 refused.reason=p.get_name()+" must be bool";return refused;
             }
             if(p.get_name()=="turn_predictor" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_STRING || predictor_index(p.as_string())<0)) {
@@ -172,6 +177,7 @@ int main(int argc,char** argv) {
             else if(p.get_name()=="junction_paths") {junction_paths_on=p.as_bool();std::cout<<"Junction wide turns "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="turn_conflicts") {turn_conflicts_on=p.as_bool();std::cout<<"Turn conflicts "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="turn_predictor") {turn_predictor=predictor_index(p.as_string());std::cout<<"Turn conflicts' predictor "<<p.as_string()<<std::endl;}
+            else if(p.get_name()=="make_room") {make_room_on=p.as_bool();std::cout<<"Make room "<<(p.as_bool()?"on":"off")<<std::endl;}
             else if(p.get_name()=="yard") {yard_on=p.as_bool();std::cout<<"Yard mode "<<(p.as_bool()?"on":"off")<<std::endl;}
         }
     });
@@ -570,6 +576,9 @@ int main(int argc,char** argv) {
         // that does not move.
         autopilot::StartSequence start_sequence;autopilot::Arrival arrival,park;autopilot::SteerWatch steer_watch;autopilot::Target pilot{};
         autopilot::ArrivalAt arrival_at;
+        control::MakeRoomSettings room_settings;room_settings.rear_m=planning::body_rear_m(true);
+        control::MakeRoom make_room(room_settings);std::unique_ptr<control::Maneuver> room;
+        std::uint32_t room_reverse=0,room_up=0,room_reverse_base=0,room_up_base=0;
         bool pilot_started=false,no_move_said=false;
         std::optional<Clock::time_point> pad_off_at,lane_wait_since,no_move_since;
         std::optional<ets2_msgs::msg::DriveCommand> last_command;bool last_steered=false;std::optional<Clock::time_point> stale_since;
@@ -1262,6 +1271,44 @@ int main(int argc,char** argv) {
                 }
                 command.engine_presses=start_sequence.engine_presses;command.gear_up_presses=start_sequence.gear_up_presses;
                 command.parking_brake_presses=start_sequence.parking_brake_presses+arrival.parking_brake_presses+park.parking_brake_presses;
+            }
+            if(pilot_mode && start_done && make_room_on.load()) {
+                const bool trailer=now-frame.trailer_time<=200ms;
+                const double hitch=trailer?std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi):NAN;
+                const double v=frame.vehicle->speed_mps;
+                make_room.record(frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v);
+                if(!room || !room->controlling()) {
+                    const auto d=make_room.decide(session_t,frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v,junction.plan,junction.inside,junction.deciding,junction.turn,frame.actors);
+                    if(!d.text.empty()) std::cout<<"Make room: "<<d.text<<std::endl;
+                    if(d.call==control::MakeRoomCall::Reverse) {
+                        control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
+                        room=std::make_unique<control::Maneuver>(control::RigModel{},ms);
+                        if(const auto problem=room->set(d.reverse);!problem.empty()) {
+                            std::cout<<"Make room: reverse refused: "<<problem<<std::endl;make_room.finished(frame.ego_x,frame.ego_y);room.reset();
+                        } else {room_reverse_base=room_reverse;room_up_base=room_up;}
+                    }
+                }
+                if(room && room->controlling()) {
+                    if(const auto who=make_room.behind_now(frame.ego_x,frame.ego_y,frame.actors)) room->cancel("vehicle "+std::to_string(who)+" behind");
+                    control::ManeuverInput m;
+                    m.t_s=session_t;m.x_m=frame.ego_x;m.y_m=frame.ego_y;m.yaw_rad=frame.ego_yaw;m.speed_mps=v;
+                    m.steer_applied=std::isfinite(frame.drive->steering_applied)?frame.drive->steering_applied:0;
+                    m.gear_known=actuation_fresh && frame.actuation->displayed_gear_available;m.gear_displayed=m.gear_known?frame.actuation->displayed_gear:0;
+                    m.hitch_rad=hitch;m.parking_brake=parking_brake;m.engine_rpm=frame.vehicle->engine_rpm;
+                    m.driver_stick=frame.drive->steering_manual;m.driver_throttle=frame.drive->throttle_manual;m.driver_brake=frame.drive->brake_manual;
+                    const auto mo=room->update(m);
+                    for(const auto& l:mo.log) std::cout<<"Make room: "<<l<<std::endl;
+                    room_reverse=room_reverse_base+mo.gear_reverse_presses;room_up=room_up_base+mo.gear_up_presses;
+                    if(settings->relative_steering) {
+                        if(!std::isfinite(frame.drive->steering_applied)) throw std::runtime_error("Applied steering feedback is unavailable");
+                        command.steering=float(eps.command(mo.steer_unit,0,frame.drive->steering_applied,v,dt,eps_settings(*settings)));
+                    } else command.steering=float(std::clamp(mo.steer_unit,-1.0,1.0));
+                    command.throttle=float(std::clamp(mo.throttle,0.0,1.0));command.brake=float(std::clamp(mo.brake,0.0,1.0));
+                    command.retarder_step=0;command.engine_brake=false;
+                    if(lane) {const auto [rx,ry]=rear_point(frame);lane->rewind(rx,ry,5);}
+                    if(control::maneuver_final(room->state())) make_room.finished(frame.ego_x,frame.ego_y);
+                }
+                command.gear_up_presses+=room_up;command.gear_reverse_presses=room_reverse;
             }
             if(cruise_button.brakes(acc,cruise_speed(frame))) {command.throttle=0;command.brake=std::max(command.brake,.05f);}
             // The planner's turn signal as lever presses (the relay forwards new counts). A signal

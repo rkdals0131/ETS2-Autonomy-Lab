@@ -76,6 +76,12 @@ struct LanePath {
         tracked=true;progress=std::max(progress,p.s);
         return p;
     }
+    // Reversing: progress follows the truck back, at most back_m.
+    void rewind(double x,double y,double back_m) {
+        if(!tracked) return;
+        const auto p=project(x,y,std::max(0.0,progress-back_m),progress);
+        if(p.s<progress && p.d<=width) progress=p.s;
+    }
     Point at(double s) const {
         // Continue the last segment past the end. A lookahead clamped to the end
         // point would shrink toward the vehicle and saturate steering there.

@@ -126,7 +126,7 @@ if(BUILD_TESTING)
   ament_add_gtest(drive_logic_test test/lane_gap_test.cpp test/lead_selection_test.cpp test/lane_change_request_test.cpp
     test/engagement_test.cpp test/lane_source_test.cpp test/speed_pid_test.cpp test/activate_press_test.cpp test/speed_limit_preview_test.cpp
     test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp test/yard_drive_test.cpp
-    test/prediction_test.cpp test/intent_predictor_test.cpp
+    test/prediction_test.cpp test/intent_predictor_test.cpp test/make_room_test.cpp
     ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)
