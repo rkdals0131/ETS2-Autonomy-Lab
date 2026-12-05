@@ -322,6 +322,8 @@
 
 **설치함: 주행 스택 `cfd26a9`(S48)**(2026-12-04 17:51). HEAD 사본 폴더를 `cfd26a9`로 옮겨 런처용 `ros2/install`에 `ets2_autonomy`만 다시 빌드(2분 27초, 메시지는 0.10.0 그대로). 새 빌드로 `planning_test` 132개, `drive_logic_test` 107개 통과. 시뮬레이터는 S47 소스 + S48 헤더 + `plan_lane_change` 후속 수정으로 `apps/sim/build-s47`에서 빌드해 ctest 39개 중 38 통과(1 건너뜀); 본 수집은 이 빌드(또는 그 뒤 다시 빌드한 것)로 돌림.
 
+**설치함: 주행 스택 `7a7cb2d`(`control/defaults.hpp` 분리)**(2026-12-05 15:4x). HEAD 작업 트리에서 `ets2_autonomy`만 `ros2/build-py314`로 다시 빌드해 `ros2/install`에 넣었습니다. planning 147, drive_logic 133, messages 13 통과. 동작은 바뀌지 않습니다.
+
 **설치함: pixi 환경 Python 3.14와 `ros2/install` 전체(`ets2_msgs` 0.11.0, relay, sensor_degradation, 주행 스택 `c2c08a0`, 43-2)**(2026-12-05 12:12–12:19, 커밋 `758bd76`). pixi의 python·icu·mkl을 AC-Autonomy-Lab 환경과 맞춰 두 프로젝트가 같은 패키지를 캐시에서 하드링크로 씁니다(457개 중 435개가 AC와 같음, 링크된 캐시 20.2 → 14.4 GB). 옛 CMake 캐시가 섞이지 않게 HEAD 작업 트리에서 새 빌드 폴더 `ros2/build-py314`로 네 패키지를 모두 다시 빌드했습니다(병렬 1). planning 147, drive_logic 133, messages 13, tests/python 136 통과. 런처를 다시 열면 적용됩니다. 어느 환경도 쓰지 않는 캐시 패키지는 `py -3 -I tools/pixi_cache_unused.py`(목록), `--delete`(지움)로 정리합니다. 지우는 것은 사용자가 합니다.
 
 **설치함: core 0.72.0**(2026-12-05 07:3x에 `ot/dist`만 바꾸고 게임의 `plugins/ot_runtime/ot_core.dll`은 빠뜨림 → 10:2x에 게임이 꺼진 동안 그쪽도 교체해 해시 `F7D0255B…` 확인. 게임 쪽 `ot_config.json`은 그대로. 게임이 꺼진 동안 DLL만 교체, 해시 `F7D0255B…`, 커밋 `ea6a744`. 이전 0.71.0(`956AD593…`)과 `ot_config.json`은 `ot/backup/2026-12-05-before-core-0.72.0/`와 `ot/dist/backups/ot_core-0.71.0.dll`. loader 0.50.1 그대로). **`ets2_msgs` 0.11.0과 relay는 아직 `ros2/install`에 설치하지 않았습니다**: 07:36 설치가 S55의 재생 실험이 쥔 `ros2/install/bin/ets2_msgs__*.dll`에서 멈췄고, 헤더와 메시지 정의만 0.11.0으로 바뀐 섞인 상태를 07:42에 0.10.0(`dc846da`)으로 되돌렸습니다(DLL은 계속 0.10.0). 지금 조합(core 0.72.0 + relay 0.10.0)은 새 칸을 무시하고 그대로 돕니다. 0.11.0은 S55를 넘겨받은 뒤 주행 스택과 함께 설치합니다.
@@ -720,7 +722,7 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
    - 도구 `tools/lint_comments.py`와 pixi 작업 `lint-comments`(바꾼 주석 줄만), `lint-comments-all`.
    - 규칙 파일은 루트 `CLAUDE.md`입니다. 커밋은 `4db620d`.
    - 커밋은 사용자 확인 없이 자주 합니다(사용자: "커밋은 자주자주 그냥 해줘도 됨").
-   - 남은 구조 정리: 시뮬레이터가 `control/parameters.hpp`(rclcpp를 include) 대신 쓸 순수 상수 헤더 `control/defaults.hpp`를 분리하고, 시뮬레이터의 상수 사본과 `__has_include`·`requires` 우회를 없앱니다. S54·S55가 넘긴 뒤에 합니다(두 구역 파일이 지금 고쳐지는 중).
+   - 구조 정리 끝남(2026-12-05, 커밋 `7a7cb2d` L3, `a23e82b` L4): `DrivingParameters`와 조향 설정 함수를 rclcpp 없는 `control/defaults.hpp`로 옮겼고, 두 시뮬레이터는 상수 사본 대신 그 기본값을 읽습니다. 차선 변경 뒤 간격 15 m/3 m는 이름 있는 상수가 됐습니다. 시뮬레이터의 `__has_include`·`requires` 우회는 없앴습니다. 고친 파일의 주석에서 작업·문서 번호를 뺐습니다. 같은 실행을 바꾸기 전후로 돌려 `episode.jsonl`·`decisions.jsonl`이 바이트까지 같았습니다(C9 켬·끔 둘 다).
 
 ## 진행 기록
 
