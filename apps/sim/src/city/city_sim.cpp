@@ -93,7 +93,7 @@ std::string side_file(const std::string& path,const char* side) {
 // drive_speed's junction_turns settings: the defaults with the simulator's options.
 junction_turn::Settings turn_settings(const CityConfig& cfg) {
     junction_turn::Settings s;
-    s.speed.inside_yield_decel_mps2=cfg.inside_yield_decel;
+    if(std::isfinite(cfg.inside_yield_decel)) s.speed.inside_yield_decel_mps2=cfg.inside_yield_decel;
     return s;
 }
 control::MakeRoomSettings make_room_settings() {

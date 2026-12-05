@@ -118,8 +118,8 @@ struct CityConfig {
     bool junction_c9=false;
     // Making room at a turn: reverse along the driven path (control/make_room.hpp).
     bool make_room=false;
-    // drive_speed's turn_inside_yield_decel (st_plan.hpp SpeedSettings::inside_yield_decel_mps2); 0 off.
-    double inside_yield_decel=0;
+    // st_plan.hpp SpeedSettings::inside_yield_decel_mps2 (0 off); NaN: its default.
+    double inside_yield_decel=NAN;
 };
 
 struct StopEvent {
