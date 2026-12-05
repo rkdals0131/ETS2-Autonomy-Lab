@@ -305,7 +305,7 @@ TEST(SpeedDecision,AStopThatSlidIntoTheSpaceStillStops) {
 TEST(SpeedDecision,InsideTheSpaceItStopsBeforeACrossingVehicle) {
     const Case c;
     const auto w=c.sweep();
-    pr::SpeedSettings set;
+    pr::SpeedSettings set;set.inside_yield_decel_mps2=0;
     pr::SpeedInputs in;in.t=0;in.speed=3;in.s_now=w.leave_s+5;in.caps={{0.f,3.f}};in.what="turn x";
     // Crossing the path at x 75 from the left at 4 m/s, 40 m away: there in about 9-12 s, when the truck at 3 m/s
     // would be.
@@ -332,6 +332,22 @@ TEST(SpeedDecision,InsideTheSpaceItStopsBeforeACrossingVehicle) {
     auto onto=car(31,75,1.5+9,-pi/2,4);onto.accel=-1.5;   // stops 5.3 m on: 3.7 m from the lane's centre
     const auto stops=pr::decide(w,pr::predict(pr::actors_from({onto},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
     EXPECT_EQ(stops.plan,pr::Plan::Wait)<<stops.text;
+}
+
+// Inside the space, a vehicle that can stop before the path at inside_yield_decel_mps2 (3) or less does not stop the
+// truck: the crossing car 40 m away at 4 m/s needs 4^2 / (2 * ~38) = 0.2 m/s^2. Off (0), the same car stops it.
+TEST(SpeedDecision,InsideTheSpaceAVehicleThatCanStopDoesNotStopIt) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedInputs in;in.t=0;in.speed=3;in.s_now=w.leave_s+5;in.caps={{0.f,3.f}};in.what="turn x";
+    const auto p=pr::predict(pr::actors_from({car(31,75,1.5+40,-pi/2,4)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    const pr::SpeedSettings on;
+    ASSERT_EQ(on.inside_yield_decel_mps2,3);
+    const auto d=pr::decide(w,p,in,on);
+    EXPECT_TRUE(d.inside);
+    EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+    pr::SpeedSettings off;off.inside_yield_decel_mps2=0;
+    EXPECT_EQ(pr::decide(w,p,in,off).plan,pr::Plan::Wait);
 }
 
 // 43-1b: with a vehicle there about when the truck would be, it comes to the wait at no more than the approach
