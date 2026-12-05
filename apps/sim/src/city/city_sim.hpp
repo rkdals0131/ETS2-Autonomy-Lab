@@ -116,6 +116,8 @@ struct CityConfig {
     // The planner's junction_c9 (junction_yield.hpp's C9 rules, the speed cap drive_speed applies as
     // "planner" and its creep).
     bool junction_c9=false;
+    // drive_speed's turn_inside_yield_decel (st_plan.hpp SpeedSettings::inside_yield_decel_mps2); 0 off.
+    double inside_yield_decel=0;
 };
 
 struct StopEvent {

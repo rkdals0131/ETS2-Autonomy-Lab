@@ -88,6 +88,12 @@ std::string side_file(const std::string& path,const char* side) {
     const auto dot=path.rfind('.');
     return path.substr(0,dot)+"."+side+(dot==std::string::npos?"":path.substr(dot));
 }
+// drive_speed's junction_turns settings: the defaults with the simulator's options.
+junction_turn::Settings turn_settings(const CityConfig& cfg) {
+    junction_turn::Settings s;
+    s.speed.inside_yield_decel_mps2=cfg.inside_yield_decel;
+    return s;
+}
 std::optional<LanePath> read_lane(const std::string& file) {
     try {return LanePath(file);} catch(const std::exception&) {return std::nullopt;}
 }
@@ -249,7 +255,7 @@ void CitySim::reset() {
         P.files=std::make_unique<::LaneSource>(lanes_->path_file());
         P.scene=std::make_unique<junction_turn::SceneSource>(junction_turn::scene_file(lanes_->path_file()));
         P.lcc_mpc=std::make_unique<LccMpc>();
-        P.turns=std::make_unique<junction_turn::Turns>();   // one for the session, as drive_speed's junction_turns
+        P.turns=std::make_unique<junction_turn::Turns>(turn_settings(cfg_));   // one for the session, as drive_speed's junction_turns
     }
     {
         const auto t0=std::chrono::steady_clock::now();
@@ -725,7 +731,7 @@ void CitySim::reload_ego_lane() {
         auto lane=read_lane(file);
         if(!lane) {P.lane_problem="lane file unreadable";return;}
         P.lane=std::move(lane);replaced=true;++metrics_.lane_reloads;
-        P.turns=std::make_unique<junction_turn::Turns>();
+        P.turns=std::make_unique<junction_turn::Turns>(turn_settings(cfg_));
         lane_s_=P.lane->project(x_,y_).s;
         P.start_limit=data.contains("speed_limit_mps") && data.at("speed_limit_mps").is_number()?data.at("speed_limit_mps").get<double>():NAN;
     }
