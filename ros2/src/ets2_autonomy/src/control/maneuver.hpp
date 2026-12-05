@@ -148,6 +148,9 @@ struct ManeuverSettings {
     double attach_started_s=1.0,disabled_wait_s=2;   // the game's coupling values (S48, the header)
     // The end.
     bool park_at_end=true,park_at_stop=true;
+    // The gear wanted after Done (+1 forward, -1 reverse, 0 as it is): shifted standing as between segments,
+    // before parking; a shift that fails ends Failed.
+    int end_gear=0;
     ::autopilot::ArrivalSettings parking;      // hold 1 s, wait 3 s, 2 presses
     // The driver: |stick|, throttle, brake above these abort (0: any non-zero, as drive_speed).
     double driver_stick=0,driver_throttle=0,driver_brake=0;
@@ -631,6 +634,15 @@ private:
         const bool park=end_==ManeuverState::Done?s_.park_at_end:s_.park_at_stop;
         if(state_==ManeuverState::Stopping) {
             if(!standing) return;
+            if(s_.end_gear!=0 && end_==ManeuverState::Done) {
+                const int cur=in.gear_displayed>0?1:in.gear_displayed<0?-1:0;
+                if(!in.gear_known || cur!=s_.end_gear) {
+                    end_=ManeuverState::Idle;          // shift() fails through end_with
+                    shift(in,s_.end_gear,standing);
+                    if(end_==ManeuverState::Idle) end_=ManeuverState::Done;
+                    return;
+                }
+            }
             if(!park) {finish();return;}
             state_=ManeuverState::Parking;arrival_=::autopilot::Arrival{};arrival_.settings=s_.parking;arrival_base_=0;
         }

@@ -390,6 +390,32 @@ void maneuver_tests() {
         check(std::abs(b.x)<.3 && std::abs(b.y)<.3,"maneuver gears: back at the start");
         check(p.gear==1,"maneuver gears: in D at the end");
     }
+    // A reverse alone ending in D without parking (end_gear): one gearreverse, then R -> N -> D (two gearup), no
+    // parking brake press.
+    {
+        Plant p;p.place_base(0,0,0,0);p.coupled=false;p.trailer_present=false;p.gear=1;p.parking_brake=false;
+        control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;
+        control::Maneuver m(model,ms);
+        check(m.set(line(0,0,0,{{-1,6}},false)).empty(),"maneuver end gear: taken");
+        const auto r=run_maneuver(m,p,60,false);
+        check(r.state==ManeuverState::Done,"maneuver end gear: done ("+r.reason+")");
+        check(p.gear==1 && r.report.gear_reverse_presses==1 && r.report.gear_up_presses==2,"maneuver end gear: in D, presses "+
+              std::to_string(r.report.gear_reverse_presses)+", "+std::to_string(r.report.gear_up_presses));
+        check(r.report.parking_brake_presses==0 && !p.parking_brake,"maneuver end gear: no parking brake");
+        check(p.shift_moving==0,"maneuver end gear: every gear press at a standstill");
+        check(std::abs(p.base().x+6)<.3,"maneuver end gear: 6 m back");
+    }
+    // The end gear that does not change: fails.
+    {
+        Plant p;p.place_base(0,0,0,0);p.coupled=false;p.trailer_present=false;p.gear=1;
+        control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
+        control::Maneuver m(model,ms);
+        m.set(line(0,0,0,{{-1,6}},false));
+        const auto r=run_maneuver(m,p,60,false,[&](double,control::Maneuver& mm,Plant& pl,control::ManeuverInput&) {
+            pl.g.ignore_gear=mm.state()==ManeuverState::Stopping;
+        });
+        check(r.state==ManeuverState::Failed && r.reason.find("gear")!=std::string::npos,"maneuver end gear fails: failed ("+r.reason+")");
+    }
     // A gear that does not change: one more press, then fail.
     {
         Plant p;p.place_base(0,0,0,0);p.trailer_present=false;p.g.ignore_gear=true;
