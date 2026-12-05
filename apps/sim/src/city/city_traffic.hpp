@@ -79,6 +79,9 @@ struct TrafficParams {
     double ego_still_mps=.01,ego_far_m=5,ego_braking_mps2=1,ego_accel_mps2=.7,ego_vmax_mps=25,ego_yield_margin_s=2;
     // The move aside for an oncoming ego (Vehicle::shift). false: never.
     bool ego_shift=true;
+    // false: a vehicle waiting for the truck never gives up (wait_force_s counts only between AI vehicles), as
+    // game 1.62.3.3: it honks and waits.
+    bool ego_force=true;
     // A vehicle holding for right of way or for the ego (not a light) stops short of the ego's path ahead
     // (Mover::path, ego_path_m of the ego's travel along its plan): before the first point of its way to the stop
     // line that path comes within short_clear_m of (each side of the vehicle), when it can stop there at

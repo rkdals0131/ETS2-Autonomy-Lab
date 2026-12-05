@@ -2165,7 +2165,7 @@ void CitySim::finish() {
         const auto& tp=cfg_.traffic_params;
         m["ai_rules"]={{"ego_game_timing",tp.ego_game_timing},{"ego_still_mps",tp.ego_still_mps},{"ego_far_m",tp.ego_far_m},{"ego_braking_mps2",tp.ego_braking_mps2},
                        {"ego_accel_mps2",tp.ego_accel_mps2},{"ego_vmax_mps",tp.ego_vmax_mps},{"ego_yield_margin_s",tp.ego_yield_margin_s},{"yield_margin_s",tp.yield_margin_s},
-                       {"ego_shift",tp.ego_shift},{"stop_short",tp.stop_short},{"short_parallel_deg",tp.short_parallel_deg},{"short_pass_m",tp.short_pass_m},{"ego_path_m",tp.ego_path_m},{"short_decel_mps2",tp.short_decel_mps2},{"short_clear_m",tp.short_clear_m},{"wait_force_s",tp.wait_force_s}};
+                       {"ego_shift",tp.ego_shift},{"stop_short",tp.stop_short},{"short_parallel_deg",tp.short_parallel_deg},{"short_pass_m",tp.short_pass_m},{"ego_path_m",tp.ego_path_m},{"short_decel_mps2",tp.short_decel_mps2},{"short_clear_m",tp.short_clear_m},{"wait_force_s",tp.wait_force_s},{"ego_force",tp.ego_force}};
         auto c=metrics_.prediction_call_ms;std::sort(c.begin(),c.end());
         m["cost_ms"]["prediction"]=round_to(metrics_.prediction_ms,.1);
         m["prediction_cost"]={{"turn_conflicts",cfg_.turn_conflicts},{"calls",c.size()},{"p99_ms",c.empty()?0.0:round_to(c[std::min(c.size()-1,size_t(.99*double(c.size())))],.001)},

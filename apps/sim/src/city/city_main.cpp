@@ -19,7 +19,7 @@
 //            [--ai-ego-timing game|s47 (the AI times the truck for right of way as game 1.62.3.3 times the player;
 //             s47: as an AI vehicle)] [--ai-ego-far-m 5] [--ai-ego-accel 0.7] [--ai-ego-margin-s 2] [--ai-move-aside 1 (0: no move
 //             aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
-//             its stop line)]
+//             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
 //            [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
@@ -104,6 +104,7 @@ int main(int argc,char** argv) {
             tp.ego_yield_margin_s=std::stod(get("--ai-ego-margin-s",std::to_string(tp.ego_yield_margin_s)));
             tp.ego_shift=std::stoi(get("--ai-move-aside",tp.ego_shift?"1":"0"))!=0;
             tp.stop_short=std::stoi(get("--ai-stop-short",tp.stop_short?"1":"0"))!=0;
+            tp.ego_force=std::stoi(get("--ai-ego-force",tp.ego_force?"1":"0"))!=0;
             tp.ego_path_m=std::stod(get("--ai-ego-path-m",std::to_string(tp.ego_path_m)));
             tp.short_decel_mps2=std::stod(get("--ai-short-decel",std::to_string(tp.short_decel_mps2)));
             tp.short_clear_m=std::stod(get("--ai-short-clear",std::to_string(tp.short_clear_m)));

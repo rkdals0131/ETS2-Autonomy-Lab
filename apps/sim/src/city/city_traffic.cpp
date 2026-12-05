@@ -595,7 +595,7 @@ double CityTraffic::decide_stop(Vehicle& v,int self,const std::vector<Mover>& eg
 yield:
     // Too close to stop: it goes (and the conflict is the other's to solve).
     if(!v.waiting && brake_need>4.5) {v.why.clear();return INFINITY;}
-    if(v.waiting && v.wait_since>=0 && t_-v.wait_since>p_.wait_force_s) {++forced_goes;v.why="forced";v.forced=true;v.committed_prefab=item;return INFINITY;}
+    if(v.waiting && v.wait_since>=0 && t_-v.wait_since>p_.wait_force_s && (p_.ego_force || v.why!="yield 0")) {++forced_goes;v.why="forced";v.forced=true;v.committed_prefab=item;return INFINITY;}
     return short_of_ego(v,d_entry);
 }
 
