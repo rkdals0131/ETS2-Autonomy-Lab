@@ -20,6 +20,11 @@ cmake = "*"
 ninja = "*"
 pkg-config = "*"
 ros-jazzy-behaviortree-cpp = ">=4.10.0,<5"
+# python, icu and mkl follow the AC-Autonomy-Lab environment so both resolve to the same packages
+# and share the pixi package cache through hardlinks.
+python = "3.14.*"
+icu = "78.*"
+mkl = ">=2026.2"
 onnxruntime-cpp = { version = "1.32.*", build = "*cpu" }
 
 [activation]
