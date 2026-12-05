@@ -2,10 +2,12 @@
 
   turn_scenes.py strips  [--maps apps/sim/out/maps-s51] [--provider <dll>] [--game <folder>] [--sdmap-cache <bin>]
   turn_scenes.py plan    --out <dir> [--backs 20,50,80,110] [--speed 30] [--near 40] [--seeds same,3]
-  turn_scenes.py run     --set before|after --exe <sim_city.exe> --out <batch dir> [--plans <dir>] [--jobs 2]
-                         [--only narrow,research,same] [--provider <dll>]
+  turn_scenes.py run     --set before|after|line --exe <sim_city.exe> --out <batch dir> [--plans <dir>] [--jobs 2]
+                         [--only narrow,research,same] [--provider <dll>] [--sim-args "<more sim_city arguments>"]
   turn_scenes.py summary --out <batch dir> [--plans <dir>]
   turn_scenes.py compare --before <batch dir> --after <batch dir> [--plans <dir>]
+  turn_scenes.py identity --a <batch dir> --b <batch dir> [--only ...]   (S54: run by run, wall time left out)
+  turn_scenes.py table   --col <label>=<batch dir> [--col ...]           (S54: the summaries side by side)
   turn_scenes.py both    --exe <sim_city.exe with the C9 headers> --out <dir> [--only ...] [--match ...]
                          (before and after at once, one process each, then summary and compare: the rerun)
 
@@ -26,12 +28,17 @@ plan: three plan files in --out (city_batch.py's format, args lists):
                      seed (same: plan-same's own; then the others)
   plan-research.json the strips' turns the same way, and once without an injection
   plan-same.json     plan-same.json of S47 (114 runs) as it is
-Every run gets --junction-paths; run --set after adds --turn-conflicts (C9). Run names stay the same in
-both sets, so compare pairs them.
+Every run gets --junction-paths; run --set after adds --turn-conflicts (C9), --set line also --turn-predictor
+line (S54: junction_turn::Inputs::predictor). --sim-args go after them (S54: the AI rules, e.g. "--ai-ego-timing
+s47 --ai-stop-short 0" for the simulator before S54). Run names stay the same in all sets, so compare pairs them.
+Each run's samples.jsonl is deleted when it ends (city_batch.py --drop-samples).
 
 run: city_batch.py run for each plan into <batch dir>/<narrow|research|same> (below normal priority,
 episode.jsonl gzipped). summary: per run and per scene group from metrics.json (the turn of the scene:
 its prefab's record in "turns"), into <batch dir>/turns-summary.json and .md. compare: the two side by side.
+identity (S54): two batches run by run: metrics.json, decisions.jsonl and episode.jsonl(.gz) equal except the
+wall-time measures (WALL_KEYS, keys ending _ms) and what only one side writes (S54's metrics, its "deadlock
+ended" events). table (S54): the summaries' measures (TABLE_KEYS) per plan, one column per batch, as S52's table.
 """
 from __future__ import annotations
 
@@ -274,7 +281,8 @@ def run(a) -> int:
     plans = Path(a.plans)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    extra = ["--junction-paths"] + (["--turn-conflicts"] if a.set == "after" else [])
+    extra = ["--junction-paths"] + (["--turn-conflicts"] if a.set in ("after", "line") else []) + (["--turn-predictor", "line"] if a.set == "line" else [])
+    extra += a.sim_args.split()
     for kind in a.only.split(","):
         src = json.loads((plans / f"plan-{kind}.json").read_text(encoding="utf-8"))
         runs = [dict(r, args=r["args"] + extra) for r in src["runs"] if re.search(a.match, r["name"])]
@@ -283,7 +291,7 @@ def run(a) -> int:
         p = out / f"plan-{kind}.json"
         p.write_text(json.dumps(dict(src, set=a.set, runs=runs), indent=1), encoding="utf-8", newline="\n")
         cmd = [sys.executable, str(ROOT / "apps/sim/python/city_batch.py"), "run", "--plan", str(p), "--out", str(out / kind), "--jobs", str(a.jobs),
-               "--gzip-episode", "--exe", str(Path(a.exe).resolve()), "--provider", a.provider, "--game", a.game]
+               "--gzip-episode", "--drop-samples", "--exe", str(Path(a.exe).resolve()), "--provider", a.provider, "--game", a.game]
         print(" ".join(cmd), flush=True)
         r = subprocess.run(cmd, cwd=ROOT)
         if r.returncode:
@@ -318,11 +326,18 @@ def _runs(batch: Path, plans: Path) -> list[dict]:
                     prefab = _load(route)["items"][-1]["uid"].lstrip("0")
             t = _turn(m, prefab)
             inj = m.get("injections") or []
+            dl = m.get("deadlocks", {})
+            dl_ends: dict[str, int] = {}
+            for x in dl.get("list", []):
+                dl_ends[x.get("end") or "never"] = dl_ends.get(x.get("end") or "never", 0) + 1
+            pc = m.get("prediction_cost") or {}
             rows.append({"kind": kind, "name": r["name"], "group": r.get("group", r["name"]), "back": r.get("back"), "seed": r.get("seed"),
                          "end": m["end_reason"], "collision": m.get("collision"), "rtf": m["realtime_factor"], "sim_s": m["sim_s"],
                          "error_max_m": m["lateral"]["error_max_m"], "tractor_out_max_m": m["lateral"]["tractor_out_max_m"],
                          "ai_for_ego": {k: m["ai_for_ego"][k] for k in ("events", "stops", "max_decel_mps2", "over_2")} if "ai_for_ego" in m else None,
-                         "deadlocks": m.get("deadlocks", {}).get("count"),
+                         "deadlocks": dl.get("count"), "deadlocks_resolved": dl.get("resolved"), "deadlocks_never": dl.get("never_resolved"),
+                         "deadlock_ends": dl_ends, "ai_releases": m.get("ai", {}).get("ego_releases"), "ai_short_stops": m.get("ai", {}).get("short_stops"),
+                         "ai_forced": m.get("ai", {}).get("forced_goes"), "every_span": pc.get("every_span"), "inside_s": pc.get("inside_s"),
                          "deadlock_ai": sorted({x["ai"] for x in m.get("deadlocks", {}).get("list", [])}), "prediction": m.get("prediction_cost"),
                          "cost_prediction_ms": m.get("cost_ms", {}).get("prediction"),
                          "injected": [(i.get("t"), i.get("error")) for i in inj], "turn": t})
@@ -334,6 +349,14 @@ def _stats(values: list[float]) -> dict:
     if not v:
         return {"n": 0}
     return {"n": len(v), "median": round(statistics.median(v), 2), "max": round(max(v), 2)}
+
+
+def _sum_counts(counts: list[dict]) -> dict:
+    out: dict[str, int] = {}
+    for c in counts:
+        for k, n in c.items():
+            out[k] = out.get(k, 0) + n
+    return out
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -366,6 +389,16 @@ def summarize(rows: list[dict]) -> dict:
             "deadlocks": sum(r["deadlocks"] or 0 for r in rs),
             # a deadlock event per (re)start; the same vehicle again later in the run is one pair
             "deadlock_runs": sum(1 for r in rs if r["deadlocks"]), "deadlock_pairs": sum(len(r["deadlock_ai"]) for r in rs),
+            # Deadlocks resolved (how) and never resolved; the AI's releases, stops short of the truck's path, forced
+            # goes (the simulator's deadlock guard); every span's C9 time per update and the time inside someone's space.
+            "deadlocks_never": sum(r.get("deadlocks_never") or 0 for r in rs),
+            "deadlock_ends": _sum_counts([r.get("deadlock_ends") or {} for r in rs]),
+            "deadlock_runs_never": sum(1 for r in rs if r.get("deadlocks_never")),
+            "ai_releases": sum(r.get("ai_releases") or 0 for r in rs), "ai_short_stops": sum(r.get("ai_short_stops") or 0 for r in rs),
+            "ai_forced": sum(r.get("ai_forced") or 0 for r in rs),
+            "span_cost_p99_ms": _stats([(r.get("every_span") or {}).get("p99_ms") for r in rs if (r.get("every_span") or {}).get("updates")]),
+            "span_cost_max_ms": _stats([(r.get("every_span") or {}).get("max_ms") for r in rs if (r.get("every_span") or {}).get("updates")]),
+            "inside_s": _stats([r.get("inside_s") for r in rs if r.get("inside_s") is not None]),
             "wait_s_per_turn": _stats([t["wait_s"] for t in turns]),
             "conflict_wait_s_per_turn": _stats([t.get("conflict_wait_s") for t in turns]),
             "others_over_planned_over_0_4": sum(1 for e in enc if e.get("others_over_planned_m") is not None and e["others_over_planned_m"] > .4),
@@ -442,6 +475,121 @@ def compare(a) -> int:
     return 0
 
 
+# Measures of wall time (they differ run to run) and of the provider's start; keys ending _ms too.
+WALL_KEYS = {"wall_s", "realtime_factor", "cost_ms", "prediction_cost", "provider_start_ms", "planner_lane_loads", "wall"}
+
+
+def _strip_wall(x):
+    if isinstance(x, dict):
+        return {k: _strip_wall(v) for k, v in x.items() if k not in WALL_KEYS and not k.endswith("_ms")}
+    if isinstance(x, list):
+        return [_strip_wall(v) for v in x]
+    return x
+
+
+def _common(a, b, path=""):
+    """The first difference of a and b over the keys both have ('' none)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) & set(b)):
+            d = _common(a[k], b[k], f"{path}.{k}")
+            if d:
+                return d
+        return ""
+    if isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return f"{path}: {len(a)} vs {len(b)} items"
+        for i, (x, y) in enumerate(zip(a, b)):
+            d = _common(x, y, f"{path}[{i}]")
+            if d:
+                return d
+        return ""
+    return "" if a == b else f"{path}: {json.dumps(a)[:80]} vs {json.dumps(b)[:80]}"
+
+
+def _lines(d: Path, name: str, skip_events=()):
+    import gzip
+    f = d / name
+    if not f.exists() and (d / (name + ".gz")).exists():
+        with gzip.open(d / (name + ".gz"), "rt", encoding="utf-8") as fh:
+            text = fh.read()
+    elif f.exists():
+        text = f.read_text(encoding="utf-8")
+    else:
+        return None
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        x = json.loads(line)
+        if isinstance(x, dict) and x.get("event") in skip_events:
+            continue
+        out.append(_strip_wall(x))
+    return out
+
+
+def identity(a) -> int:
+    """Two batches run by run: equal except wall time and what only one side writes."""
+    A, B = Path(a.a), Path(a.b)
+    same = differ = 0
+    for kind in a.only.split(","):
+        if not (A / kind).exists() or not (B / kind).exists():
+            continue
+        names = sorted(p.parent.name for p in (A / kind).glob("*/metrics.json") if (B / kind / p.parent.name / "metrics.json").exists())
+        for n in names:
+            da, db = A / kind / n, B / kind / n
+            ma = _strip_wall(json.loads((da / "metrics.json").read_text(encoding="utf-8")))
+            mb = _strip_wall(json.loads((db / "metrics.json").read_text(encoding="utf-8")))
+            d = _common(ma, mb, "metrics")
+            if not d:
+                for f in ("decisions.jsonl", "episode.jsonl"):
+                    la, lb = _lines(da, f, ("deadlock ended",)), _lines(db, f, ("deadlock ended",))
+                    if la is None or lb is None:
+                        continue
+                    d = _common(la, lb, f)
+                    if d:
+                        break
+            if d:
+                differ += 1
+                print(f"differ {kind}/{n}: {d}")
+            else:
+                same += 1
+    print(f"identical {same}, different {differ}")
+    return 1 if differ else 0
+
+
+TABLE_KEYS = ["runs", "ends", "collisions", "rtf", "deadlocks", "deadlock_runs", "deadlocks_never", "deadlock_runs_never", "deadlock_ends",
+              "ai_releases", "ai_short_stops", "ai_forced", "wait_s_per_turn", "conflict_wait_s_per_turn", "ai_for_ego_turn_over_2",
+              "ai_for_ego_run_over_2", "out_over_planned_over_0_4", "others_over_planned_over_0_4", "inside_margin_runs", "min_distance_m",
+              "c9_plans", "prediction_p99_ms", "span_cost_p99_ms", "span_cost_max_ms", "inside_s", "tracking_error_tight_over_0_4"]
+
+
+def table(a) -> int:
+    """The summaries side by side (S52's table: one column per batch, one table per plan)."""
+    cols = []
+    for c in a.col:
+        label, d = c.split("=", 1)
+        f = Path(d) / "turns-summary.json"
+        cols.append((label, json.loads(f.read_text(encoding="utf-8"))["summary"] if f.exists() else {}))
+
+    def fmt(v):
+        if isinstance(v, dict):
+            if "median" in v:
+                return f"med {v['median']} / max {v['max']} (n {v['n']})"
+            if v.get("n") == 0:
+                return "-"
+            return ", ".join(f"{k} {n}" for k, n in sorted(v.items(), key=lambda kv: -kv[1] if isinstance(kv[1], (int, float)) else 0))
+        return "-" if v is None else str(v)
+    for plan_name in ("narrow", "research", "same"):
+        if not any(plan_name in s for _, s in cols):
+            continue
+        print(f"\n### {plan_name}\n")
+        print("| | " + " | ".join(c for c, _ in cols) + " |")
+        print("|---|" + "---|" * len(cols))
+        for k in TABLE_KEYS:
+            print(f"| {k} | " + " | ".join(fmt(s.get(plan_name, {}).get(k)) for _, s in cols) + " |")
+    return 0
+
+
 def both(a) -> int:
     """Before (--junction-paths) and after (--junction-paths --turn-conflicts) with one build, at once (one
     process each: the same load), then each summary and the comparison (<out>/compare.txt)."""
@@ -450,7 +598,7 @@ def both(a) -> int:
     procs = []
     for s in ("before", "after"):
         cmd = [sys.executable, str(Path(__file__).resolve()), "run", "--set", s, "--exe", a.exe, "--out", str(out / s), "--plans", a.plans,
-               "--jobs", "1", "--only", a.only, "--match", a.match, "--provider", a.provider, "--game", a.game]
+               "--jobs", "1", "--only", a.only, "--match", a.match, "--provider", a.provider, "--game", a.game, "--sim-args", ""]
         procs.append(subprocess.Popen(cmd, cwd=ROOT, stdout=open(out / f"{s}.log", "w", encoding="utf-8"), stderr=subprocess.STDOUT))
     codes = [p.wait() for p in procs]
     for s in ("before", "after"):
@@ -482,7 +630,7 @@ def main() -> int:
     p.add_argument("--near", type=float, default=40)
     p.add_argument("--seeds", default="same,3")
     r = sub.add_parser("run")
-    r.add_argument("--set", required=True, choices=["before", "after"])
+    r.add_argument("--set", required=True, choices=["before", "after", "line"])
     r.add_argument("--exe", required=True)
     r.add_argument("--out", required=True)
     r.add_argument("--plans", default=str(PLANS))
@@ -491,6 +639,13 @@ def main() -> int:
     r.add_argument("--match", default="", help="only the runs whose name matches this regular expression")
     r.add_argument("--provider", default=PROVIDER)
     r.add_argument("--game", default=DEFAULT_GAME)
+    r.add_argument("--sim-args", default="", help="more sim_city arguments for every run (S54), one string")
+    i = sub.add_parser("identity")
+    i.add_argument("--a", required=True)
+    i.add_argument("--b", required=True)
+    i.add_argument("--only", default="narrow,research,same")
+    t = sub.add_parser("table")
+    t.add_argument("--col", action="append", required=True, help="<label>=<batch dir> (its turns-summary.json)")
     m = sub.add_parser("summary")
     m.add_argument("--out", required=True)
     m.add_argument("--plans", default=str(PLANS))
@@ -507,7 +662,8 @@ def main() -> int:
     b.add_argument("--provider", default=PROVIDER)
     b.add_argument("--game", default=DEFAULT_GAME)
     a = ap.parse_args()
-    return {"strips": strips, "plan": plan, "run": run, "summary": summary, "compare": compare, "both": both}[a.cmd](a)
+    return {"strips": strips, "plan": plan, "run": run, "summary": summary, "compare": compare, "both": both,
+            "identity": identity, "table": table}[a.cmd](a)
 
 
 if __name__ == "__main__":

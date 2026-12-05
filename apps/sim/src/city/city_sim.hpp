@@ -89,8 +89,8 @@ struct CityConfig {
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
     bool junction_cap=true,limit_preview=true;
     bool driver_taps=true;                     // the simulated accelerator tap out of HOLD
-    // The lane end's and the stop point's virtual leads also only this close (the P3-3a workaround from
-    // before drive_speed's rules in control/acc_leads.hpp); 0: drive_speed's rules alone.
+    // The lane end's and the stop point's virtual leads also only this close; 0: drive_speed's rules alone
+    // (control/acc_leads.hpp).
     double virtual_lead_range_m=0;
     // The AI's exit intent in the planner's junction yield (P1-17, planning/junction_intent.hpp): off (as
     // before), shadow or on. The simulator gives the planner, as TrafficState 0.8.0 would, the nearest
@@ -111,6 +111,9 @@ struct CityConfig {
     // drive_speed's turn_conflicts (contract C9, docs/43: the space a turn takes outside the own lane, the
     // traffic predicted into it, go / slow / wait / creep / blocked). Needs the prediction headers (43-1).
     bool turn_conflicts=false;
+    // drive_speed's turn_predictor ("velocity", "line"; junction_turn::Inputs::predictor); empty: L3's
+    // default. An L3 without the input takes only "".
+    std::string turn_predictor;
 };
 
 struct StopEvent {
@@ -189,10 +192,17 @@ struct CityMetrics {
     std::vector<ForEgo> for_ego;
     // S51: the truck standing over 10 s for an AI vehicle (its ACC lead, the junction yield's or the turn conflict's vehicle)
     // while that vehicle, held by the truck (as above), stands over 10 s: waiting for each other.
-    struct Deadlock {double t0=0,t1=0;uint64_t ai=0;};
+    // How it ended: "forced" (the vehicle's forced go, TrafficParams::wait_force_s, the simulator's deadlock guard),
+    // "released" (it gave up its hold because the truck stopped coming: TrafficParams::ego_game_timing), "creep" (the
+    // truck moved creeping, C9), "truck went", "ai went", "ai gone", "other" (the truck
+    // waits no more for it, standing); "" still open at the end (never resolved).
+    struct Deadlock {double t0=0,t1=0;uint64_t ai=0;std::string end;};
     std::vector<Deadlock> deadlocks;
     std::vector<nlohmann::json> injections;    // S51: what each injection did
     double prediction_ms=0;std::vector<float> prediction_call_ms;   // C9's own time (turn_conflicts)
+    // C9's time of every span decided per update (junction_turn::Frame::cost_ms), updates with any; and the
+    // frames whose deciding span's body was in someone else's space (Frame::inside).
+    double span_cost_ms=0;std::vector<float> span_cost_call_ms;long long inside_frames=0;bool span_cost_known=false;
     double realtime_factor() const {return wall_s>0?sim_s/wall_s:0;}
 };
 
@@ -276,6 +286,9 @@ private:
     std::array<std::array<double,5>,2> ego_boxes_at(double x,double y,double yaw,double hitch) const;
     // S47: the boxes the truck sweeps in the next 3 s (Mover::swept).
     void predict_sweep(Mover& m) const;
+    // The truck's boxes along its plan ahead (Mover::path), made every 0.1 s.
+    void predict_path(Mover& m) const;
+    mutable std::vector<std::array<double,5>> path_cache_;mutable double path_cache_t_=-1;
     bool collides();                           // fills metrics_.collision
     void measure_stops();
     // The yield's intent verdicts against what the AI then does (city_sim.cpp).

@@ -14,11 +14,16 @@ find_package(behaviortree_cpp REQUIRED)
 find_package(Python3 COMPONENTS Interpreter)
 
 set(REPO ${CMAKE_CURRENT_SOURCE_DIR}/../..)
-set(AUTONOMY_SRC ${REPO}/ros2/src/ets2_autonomy/src)
-set(BEHAVIOR_TREE ${REPO}/ros2/src/ets2_autonomy/config/behavior.xml)
+# The stack the simulator compiles (ros2/src/ets2_autonomy and the generated MPCs under apps/control) may come
+# from another tree, e.g. `git archive <commit> ros2/src/ets2_autonomy apps/control/matlab/acc/generated
+# apps/control/matlab/lcc/generated` while the work tree's L3 is being edited: -DETS2_STACK_ROOT=<that folder>.
+# Default: this repository. The commit written into samples.meta.json stays this repository's.
+set(ETS2_STACK_ROOT ${REPO} CACHE PATH "the tree whose ros2/src/ets2_autonomy and apps/control generated code the simulator compiles")
+set(AUTONOMY_SRC ${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/src)
+set(BEHAVIOR_TREE ${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/config/behavior.xml)
 
 # The generated ACC MPC, compiled as ros2/src/ets2_autonomy/CMakeLists.txt does.
-set(ACC_GENERATED ${REPO}/apps/control/matlab/acc/generated)
+set(ACC_GENERATED ${ETS2_STACK_ROOT}/apps/control/matlab/acc/generated)
 add_library(sim_acc_controller STATIC
   ${ACC_GENERATED}/ACC_Controller.cpp ${ACC_GENERATED}/ACC_Controller_data.cpp ${ACC_GENERATED}/rtGetInf.cpp
   ${ACC_GENERATED}/rtGetNaN.cpp ${ACC_GENERATED}/rt_nonfinite.cpp ${ACC_GENERATED}/coder_posix_time.c)
@@ -71,7 +76,7 @@ endif()
 
 # The generated LCC MPC (drive_speed's lateral=mpc), compiled as ros2/src/ets2_autonomy/CMakeLists.txt
 # does: the rt_nonfinite/rtGet*/coder_posix_time support files are the ACC library's.
-set(LCC_GENERATED ${REPO}/apps/control/matlab/lcc/generated)
+set(LCC_GENERATED ${ETS2_STACK_ROOT}/apps/control/matlab/lcc/generated)
 add_library(sim_lcc_controller STATIC ${LCC_GENERATED}/LCC_Controller.cpp ${LCC_GENERATED}/LCC_Controller_data.cpp)
 target_include_directories(sim_lcc_controller SYSTEM PUBLIC ${LCC_GENERATED})
 target_link_libraries(sim_lcc_controller PUBLIC sim_acc_controller)
@@ -101,7 +106,7 @@ foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtR
              CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
-             CityAiKeepsOffNoVehicleRoads CityInjectedVehicle)
+             CityAiKeepsOffNoVehicleRoads CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.

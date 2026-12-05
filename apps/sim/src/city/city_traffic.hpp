@@ -24,7 +24,9 @@
 // move aside within its lane (Vehicle::shift). Right of way leaves out the vehicles queued behind on the
 // vehicle's own lanes and a vehicle holding at its stop line that started waiting later; the time waited
 // for right of way survives a brief release while stopped. Boxes more than level_dz_m apart in height
-// (an overpass) never meet.
+// (an overpass) never meet. The ego is timed for right of way as game 1.62.3.3 times the player
+// (TrafficParams::ego_game_timing), and a hold for right of way or for the ego stops short of the ego's path ahead
+// (Mover::path, TrafficParams::stop_short).
 #include "city/graph.hpp"
 #include "city/signals.hpp"
 #include "control/lane_gap.hpp"
@@ -46,6 +48,7 @@ struct TrafficParams {
     double van_share=.15,bus_share=.05;
     double car_length[2]{3.9,4.9},van_length[2]{5.2,6.8},bus_length[2]{10,12};
     double lateral_accel_mps2=2.5;                   // the curve speed of AI drivers
+    // wait_force_s: the simulator's deadlock guard. Game 1.62.3.3 has no timeout for a vehicle waiting for the player.
     double yield_margin_s=1.5,wait_force_s=25,amber_decel_mps2=3.0;
     double launch_mps2=1.5;                          // a waiting vehicle's start, for the timing
     double stopped_mps=.5,waiting_far_m=15;          // stopped this far from a zone: a waiting vehicle, not traffic
@@ -65,6 +68,24 @@ struct TrafficParams {
     double merge_headway_s=3.0;
     double level_dz_m=3.0;                           // boxes this far apart in height are on different levels
     double shift_rate_mps=.6,shift_clear_m=.3;       // the move aside in the lane: speed, clearance it wants
+    // The ego in right of way as game 1.62.3.3 times the player (junction judge 0x12FB380, the player's arrival
+    // 0x12BE100). Standing (below ego_still_mps: the game takes the player's speed below 0.01 m/s as 0) more than
+    // ego_far_m short of the conflict: not coming. Braking harder than ego_braking_mps2: arriving at d/v; otherwise
+    // accelerating at ego_accel_mps2 up to max(v, ego_vmax_mps). Overlap within ego_yield_margin_s (the game's 2.0 s;
+    // the AI among themselves keep yield_margin_s). A standing ego's predicted boxes (Mover::swept) are not looked
+    // at, its boxes now are. false: the ego timed as an AI vehicle (launch_mps2 to 8 m/s, yield_margin_s; a waiting
+    // ego more than 3 m short not coming).
+    bool ego_game_timing=true;
+    double ego_still_mps=.01,ego_far_m=5,ego_braking_mps2=1,ego_accel_mps2=.7,ego_vmax_mps=25,ego_yield_margin_s=2;
+    // The move aside for an oncoming ego (Vehicle::shift). false: never.
+    bool ego_shift=true;
+    // A vehicle holding for right of way or for the ego (not a light) stops short of the ego's path ahead
+    // (Mover::path, ego_path_m of the ego's travel along its plan): before the first point of its way to the stop
+    // line that path comes within short_clear_m of (each side of the vehicle), when it can stop there at
+    // short_decel_mps2 or stands already. The path's boxes within short_parallel_deg of the way's heading (either
+    // direction: the truck passing in the next lane, or ahead in this one) count within short_pass_m only (0: only
+    // where the two cannot pass at all). false: at the stop line.
+    bool stop_short=true;double ego_path_m=60,short_decel_mps2=3.0,short_clear_m=.5,short_parallel_deg=25,short_pass_m=0;
 };
 
 // Something on the lanes: an AI vehicle or the ego. s: its front on plan[0]; back: the lanes before
@@ -76,7 +97,11 @@ struct Mover {
     std::vector<std::array<double,5>> boxes;   // its boxes (x, y, yaw, length, width), for the AI's corridor check
     // S47: its boxes predicted ahead (x, y, yaw, length, width, seconds ahead): the area it sweeps.
     std::vector<std::array<double,6>> swept;
+    // Its boxes along its plan ahead, whatever its speed (x, y, yaw, length, width): the space its turn takes
+    // (TrafficParams::stop_short).
+    std::vector<std::array<double,5>> path;
     double z=NAN;                              // the height of its road (NaN: unknown)
+    double a=0;                                // its acceleration along its heading (the ego's, for its timing)
 };
 
 struct Vehicle {
@@ -100,6 +125,8 @@ struct Vehicle {
     // (the sweep), 4 holding at its stop line for the ego (why "ego"), 5 giving way to the ego there (why "yield 0":
     // the ego is mover 0).
     int for_ego=0;
+    // Its stop line held short of the ego's path (TrafficParams::stop_short) at the last decision.
+    bool short_of_ego=false;
 };
 
 // S51 (43-1s): an AI vehicle put on the lanes at a set time for a scene (sim_city --inject). Where: on lane
@@ -134,6 +161,10 @@ public:
     std::vector<Vehicle> vehicles;
     // Counts. S51: injected vehicles put on and gone (not in spawned, despawned).
     long long spawned=0,despawned=0,forced_goes=0,red_passes=0,injected=0,injected_gone=0;
+    // Holds for right of way given up because the ego stopped coming (TrafficParams::ego_game_timing: it stands
+    // more than ego_far_m short; why "released"), holds moved short of the ego's path (each time a vehicle's stop
+    // line moves there).
+    long long ego_releases=0,short_stops=0;
     // AI-AI box overlaps (pairs counted once per contact) and the first ones: time, ids, place, lanes.
     long long ai_contacts=0;
     struct Contact {double t;uint64_t a,b;double x,y;std::string lane_a,lane_b,why_a,why_b;};
@@ -180,7 +211,15 @@ private:
     // with swept a predicted one (speed 0) when the vehicle would be there within sweep_margin_s of the
     // box's time, or for a box along the path less than merge_headway_s before it; not those of an ego
     // queued behind the vehicle on its lanes. Distance (INFINITY: none).
-    double ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed,bool* predicted=nullptr) const;
+    // pad: the width added to the vehicle's.
+    double ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed,bool* predicted=nullptr,double pad=.2) const;
+    // The first point of the vehicle's path between 0 and to m ahead of its front (every 2 m, its width plus
+    // short_clear_m each side) a box of an ego's path (Mover::path) covers, not of an ego queued behind it;
+    // INFINITY: none.
+    double ego_path_in_way(const Vehicle& v,double to) const;
+    // The stop line of a hold (d_entry ahead) moved short of the ego's path (TrafficParams::stop_short).
+    double short_of_ego(Vehicle& v,double d_entry);
+    std::vector<Reach> path_reach_;                // per ego mover: a circle around its path's boxes
     // S47: whether the vehicle gives way at a merge within 60 m (Vehicle::merge_ahead).
     bool merging(const Vehicle& v) const;
     // S47: the in-lane offset that keeps the vehicle clear of an oncoming ego's boxes (0: none needed).

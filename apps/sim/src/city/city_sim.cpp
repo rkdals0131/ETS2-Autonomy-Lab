@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -67,7 +68,7 @@ constexpr double ego_hitch=.478,ego_trailer_front=1.2,ego_trailer_length=13.6,eg
 constexpr double ego_length=ego_front+ego_hitch+ego_trailer_length-ego_trailer_front;   // front bumper to trailer rear
 // drive_speed's settings (control/parameters.hpp defaults).
 constexpr double lateral_acceleration=2,curve_deceleration=.45,time_gap=1.3,stop_margin=2,limit_tolerance=.09,limit_margin=.3;
-// drive_speed's lateral settings (control/parameters.hpp defaults, which include rclcpp: copied):
+// drive_speed's lateral settings (the values of control/parameters.hpp's defaults; that header includes rclcpp):
 // lookahead 6 m + 0.7 s, no curvature preview, a 6 m curvature window (LateralController::Settings'
 // own defaults), VirtualEps bandwidth 6.5 rad/s without a rate limit, 0.70 rad of wheel per steering
 // unit (the generated LCC MPC's built-in value), the lane change's 0.9 m/s^2 and 4 s. The controller's
@@ -91,6 +92,20 @@ std::string side_file(const std::string& path,const char* side) {
 }
 std::optional<LanePath> read_lane(const std::string& file) {
     try {return LanePath(file);} catch(const std::exception&) {return std::nullopt;}
+}
+// junction_turn::Inputs::predictor, Frame::inside and Frame::cost_ms, when the L3 tree has them. Without them the
+// simulator still builds; a predictor asked for is then an error.
+template<class I> void set_turn_predictor(I& in,const std::string& predictor) {
+    if constexpr(requires {in.predictor=predictor;}) in.predictor=predictor;
+    else if(!predictor.empty()) throw std::runtime_error("--turn-predictor: this L3 has no junction_turn::Inputs::predictor");
+}
+template<class F> bool frame_inside(const F& f) {
+    if constexpr(requires {bool(f.inside);}) return f.inside;
+    else return false;
+}
+template<class F> double frame_cost_ms(const F& f) {
+    if constexpr(requires {double(f.cost_ms);}) return f.cost_ms;
+    else return NAN;
 }
 struct Box {double x,y,yaw,length,width;};
 bool overlap(const Box& a,const Box& b) {
@@ -231,7 +246,7 @@ void CitySim::reset() {
     // S51: the injections (ids from 900001, far above the traffic's own) and the measures' state.
     injecting_.clear();
     for(size_t k=0;k<cfg_.injections.size();++k) {Injecting in;in.spec=cfg_.injections[k];in.id=900001+k;injecting_.push_back(std::move(in));}
-    held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};
+    held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
     if(cfg_.turn_conflicts && (!ETS2_SIM_C9 || cfg_.lateral!="drive"))
         throw std::runtime_error(ETS2_SIM_C9?"turn conflicts need lateral drive":"turn conflicts: this build has no prediction headers (C9, docs/43)");
     start_pose();
@@ -518,6 +533,7 @@ void CitySim::lateral_frame() {
             in.set_speed=vset;
             in.must_stop=P.stops.active() && P.stops.stop().reason!=4 && std::isfinite(P.last_stop_s)
                          && P.last_stop_s-P.turns->provider_s(*P.lane,P.lane->progress)<150;
+            set_turn_predictor(in,cfg_.turn_predictor);
         }
 #endif
         P.junction=P.turns->update(*P.lane,P.spans,in);
@@ -531,6 +547,15 @@ void CitySim::lateral_frame() {
                 metrics_.prediction_ms+=cost;metrics_.prediction_call_ms.push_back(float(cost));
                 P.prediction_seen=std::move(seen);
             }
+        }
+        // Every span's C9 time per update (Frame::cost_ms) and the deciding span inside someone else's space.
+        if(cfg_.turn_conflicts) {
+            const double cost=frame_cost_ms(P.junction);
+            if(std::isfinite(cost)) {
+                metrics_.span_cost_known=true;
+                if(cost>0) {metrics_.span_cost_ms+=cost;metrics_.span_cost_call_ms.push_back(float(cost));}
+            }
+            if(frame_inside(P.junction)) ++metrics_.inside_frames;
         }
 #endif
     }
@@ -906,17 +931,75 @@ void CitySim::predict_sweep(Mover& m) const {
     }
 }
 
+// The truck's boxes along the path it steers on ahead (Mover::path), whatever its speed: TrafficParams::ego_path_m
+// of the drive axle's travel from where it is, a pair every 2 m: its boxes now, then the drive axle on the followed
+// lane (as LCC steers it and L3's sweep places it) with the trailer's kinematics. Made anew every 0.1 s (the AI
+// decides at 10 Hz); none with TrafficParams::stop_short off.
+void CitySim::predict_path(Mover& m) const {
+    const auto& tp=cfg_.traffic_params;
+    if(!tp.stop_short || !(tp.ego_path_m>0)) return;
+    if(path_cache_t_>=0 && t_>=path_cache_t_ && t_-path_cache_t_<.1-1e-9) {m.path=path_cache_;return;}
+    path_cache_t_=t_;path_cache_.clear();
+    for(const auto& b:ego_boxes_at(x_,y_,yaw_,hitch_)) path_cache_.push_back(b);
+    // The path the truck steers on (the followed lane, which goes on where the strip's lanes end: a turn-off onto a
+    // road the strip has only the incoming lane of; past its end straight on), the drive axle on it as LCC and L3's
+    // sweep have it (LanePath::local: point, heading, curvature) every 0.25 m, the trailer's kinematics from the
+    // hitch angle now; boxes every 2 m. Without a followed lane the C1 plan's lanes the same way.
+    constexpr double ds=.25,every=2;
+    const int per=int(std::lround(every/ds));
+    double hitch=hitch_,prev_yaw=NAN;
+    const auto put=[&](int k,double x,double y,double yaw) {
+        const double kappa=std::isfinite(prev_yaw)?std::remainder(yaw-prev_yaw,2*std::numbers::pi)/ds:0;
+        prev_yaw=yaw;
+        hitch+=(kappa-(std::sin(hitch)-hitch_m_*kappa*std::cos(hitch))/trailer_axle_m_)*ds;
+        if(k>0 && k%per==0) for(const auto& b:ego_boxes_at(x,y,yaw,hitch)) path_cache_.push_back(b);
+    };
+    if(const auto* L=planner_ && planner_->lane?&*planner_->lane:nullptr;L && L->points.size()>=2) {
+        for(int k=0;k*ds<=tp.ego_path_m+1e-9;++k) {
+            const auto l=L->local(lane_s_+k*ds);
+            put(k,l.x,l.y,l.heading);
+        }
+    } else if(c1_lane_>=0 && !c1_plan_.empty()) {
+        double base=-c1_s_,x=NAN,y=NAN,yaw=NAN;size_t idx=0;
+        for(int k=0;k*ds<=tp.ego_path_m+1e-9;++k) {
+            const double d=k*ds-ego_front;   // c1_s_ is the front's
+            while(idx<c1_plan_.size() && base+graph_.lanes[size_t(c1_plan_[idx])].length<d) {base+=graph_.lanes[size_t(c1_plan_[idx])].length;++idx;}
+            if(idx<c1_plan_.size()) {const auto p=graph_.at(c1_plan_[idx],d-base);x=p.x;y=p.y;yaw=p.yaw;}
+            else if(std::isfinite(yaw)) {x+=ds*std::cos(yaw);y+=ds*std::sin(yaw);}
+            if(std::isfinite(x)) put(k,x,y,yaw);
+        }
+    }
+    m.path=path_cache_;
+    // ETS2_CITY_PATH_AT=<t>: the path's boxes printed once at that time (a debugging aid).
+    static const double print_at=[] {
+        double at=-1;
+#ifdef _WIN32
+        char* value=nullptr;size_t size=0;
+        if(_dupenv_s(&value,&size,"ETS2_CITY_PATH_AT")==0 && value) {at=std::atof(value);free(value);}
+#else
+        if(const char* value=std::getenv("ETS2_CITY_PATH_AT")) at=std::atof(value);
+#endif
+        return at;
+    }();
+    if(print_at>=0 && t_>=print_at-.05 && t_<print_at+.05) {
+        std::printf("path at %.2f:",t_);
+        for(const auto& b:path_cache_) std::printf(" [%.2f,%.2f,%.3f,%.1f,%.2f]",b[0],b[1],b[2],b[3],b[4]);
+        std::printf("\n");
+    }
+}
+
 // S47: the ego is a mover whatever lanes it is on: off the strip's lanes its boxes and their sweep still
 // count (de-city's ego left the C1 lanes inside a prefab and the bus behind ran into its trailer).
 std::vector<Mover> CitySim::ego_movers() const {
     std::vector<Mover> out;
-    Mover m;m.id=0;m.ego=true;m.v=v_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;m.z=z_;
+    Mover m;m.id=0;m.ego=true;m.v=v_;m.a=a_;m.length=ego_length;m.width=ego_trailer_width;m.back=c1_back_;m.z=z_;
     if(c1_lane_>=0) {m.plan=c1_plan_;m.s=c1_s_;}
     else if(exit_lane_>=0) {m.plan={exit_lane_};m.s=graph_.lanes[size_t(exit_lane_)].length;}
     else m.back.clear();
     m.waiting=v_<.5;
     for(const auto& b:ego_boxes_at(x_,y_,yaw_,hitch_)) m.boxes.push_back(b);
     predict_sweep(m);
+    predict_path(m);
     out.push_back(std::move(m));
     return out;
 }
@@ -1140,8 +1223,8 @@ void CitySim::control() {
     const double remaining=lane.points.back().s-lane_s_;
     // The lane end and the planner's stop point are stopped virtual leads (the nearer of the two), given
     // to the ACC by drive_speed's rules (control/acc_leads.hpp: within the ACC's follow range, within the
-    // creep limit while launching out of HOLD). virtual_lead_range_m > 0 (the P3-3a workaround before
-    // those rules) drops them beyond that distance too; starts out of HOLD that one of them would have
+    // creep limit while launching out of HOLD). virtual_lead_range_m > 0 drops them beyond that
+    // distance too; starts out of HOLD that one of them would have
     // blocked then are counted (launch_blocks).
     const double far=cfg_.virtual_lead_range_m;
     bool dropped_far=false;
@@ -1458,11 +1541,30 @@ void CitySim::watch_ai_for_ego() {
     }
     const auto waited=[&](uint64_t id) {return std::find(waits_for.begin(),waits_for.end(),id)!=waits_for.end();};
     // Open deadlocks end when the truck moves, waits no more for that vehicle, or it is no longer standing held by it.
+    // How (CityMetrics::Deadlock::end): the vehicle's side first (its forced go, its release, gone), then the
+    // truck's (creeping under C9, going), then the vehicle going for another reason.
     for(auto it=deadlock_open_.begin();it!=deadlock_open_.end();) {
         const auto h=held_.find(it->first);
-        const bool still=ego_stand_since_>=0 && waited(it->first) && h!=held_.end() && h->second.stand_since>=0 && h->second.last>=t_-1e-9;
-        if(still) {metrics_.deadlocks[it->second].t1=t_;++it;}
-        else it=deadlock_open_.erase(it);
+        const bool ai_stands=h!=held_.end() && h->second.stand_since>=0 && h->second.last>=t_-1e-9;
+        const bool still=ego_stand_since_>=0 && waited(it->first) && ai_stands;
+        if(still) {metrics_.deadlocks[it->second].t1=t_;++it;continue;}
+        const Vehicle* w=nullptr;
+        for(const auto& v:traffic_.vehicles) if(v.id==it->first) {w=&v;break;}
+        std::string end;
+        if(!w) end="ai gone";
+        else if(w->forced || w->why=="forced") end="forced";
+        else if(w->why=="released") end="released";
+        else if(ego_stand_since_<0) {
+            end="truck went";
+#if ETS2_SIM_C9
+            if(planner_ && planner_->junction.plan=="creep") end="creep";
+#endif
+        } else if(!ai_stands) end="ai went";
+        else end="other";
+        metrics_.deadlocks[it->second].end=end;
+        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","deadlock ended"},{"ai",it->first},{"end",end},
+                                                 {"duration_s",round_to(t_-metrics_.deadlocks[it->second].t0,.1)}}.dump()<<"\n";
+        it=deadlock_open_.erase(it);
     }
     if(ego_stand_since_<0 || t_-ego_stand_since_<=10) return;
     for(const auto& [id,h]:held_) {
@@ -1605,6 +1707,8 @@ void CitySim::watch_turns() {
         if(plans.empty() || plans.back()[1]!=now[0] || plans.back()[2]!=now[1] || plans.back()[3]!=now[2])
             plans.push_back({round_to(t_,.1),J.plan,J.phase,J.deciding});
         u.c9["max_waited_s"]=std::max(u.c9.value("max_waited_s",0.0),round_to(J.waited_s,.1));
+        // The time the deciding span's body was in someone else's space (Frame::inside).
+        if(frame_inside(J)) u.c9["inside_s"]=round_to(u.c9.value("inside_s",0.0)+.1,.1);
         if(J.prediction.is_object()) {
             u.c9["last"]=J.prediction;
             const int creeps=J.prediction.contains("interaction")?J.prediction["interaction"].value("creeps",0):0;
@@ -2043,14 +2147,35 @@ void CitySim::finish() {
         m["ai_for_ego"]={{"events",metrics_.for_ego.size()},{"stops",ai_stops},{"slows",int(metrics_.for_ego.size())-ai_stops},{"max_decel_mps2",round_to(decel,.01)},{"over_2",over2},
                          {"injected",injected},{"list",list}};
         auto locks=nlohmann::json::array();
-        for(const auto& d:metrics_.deadlocks) locks.push_back({{"t",{round_to(d.t0,.1),round_to(d.t1,.1)}},{"ai",d.ai}});
-        m["deadlocks"]={{"count",metrics_.deadlocks.size()},{"list",locks}};
+        // Resolved (how, CityMetrics::Deadlock::end) and never resolved (still open at the end).
+        std::map<std::string,int> resolved;int never=0;
+        for(const auto& d:metrics_.deadlocks) {
+            locks.push_back({{"t",{round_to(d.t0,.1),round_to(d.t1,.1)}},{"ai",d.ai},{"end",d.end.empty()?nlohmann::json():nlohmann::json(d.end)}});
+            if(d.end.empty()) ++never;
+            else ++resolved[d.end];
+        }
+        m["deadlocks"]={{"count",metrics_.deadlocks.size()},{"resolved",resolved},{"never_resolved",never},{"list",locks}};
         m["injections"]=metrics_.injections;
         m["ai"]["injected"]=traffic_.injected;m["ai"]["injected_gone"]=traffic_.injected_gone;
+        // The AI's holds for the ego released and moved short of its path, and those rules' settings.
+        m["ai"]["ego_releases"]=traffic_.ego_releases;m["ai"]["short_stops"]=traffic_.short_stops;
+        const auto& tp=cfg_.traffic_params;
+        m["ai_rules"]={{"ego_game_timing",tp.ego_game_timing},{"ego_still_mps",tp.ego_still_mps},{"ego_far_m",tp.ego_far_m},{"ego_braking_mps2",tp.ego_braking_mps2},
+                       {"ego_accel_mps2",tp.ego_accel_mps2},{"ego_vmax_mps",tp.ego_vmax_mps},{"ego_yield_margin_s",tp.ego_yield_margin_s},{"yield_margin_s",tp.yield_margin_s},
+                       {"ego_shift",tp.ego_shift},{"stop_short",tp.stop_short},{"short_parallel_deg",tp.short_parallel_deg},{"short_pass_m",tp.short_pass_m},{"ego_path_m",tp.ego_path_m},{"short_decel_mps2",tp.short_decel_mps2},{"short_clear_m",tp.short_clear_m},{"wait_force_s",tp.wait_force_s}};
         auto c=metrics_.prediction_call_ms;std::sort(c.begin(),c.end());
         m["cost_ms"]["prediction"]=round_to(metrics_.prediction_ms,.1);
         m["prediction_cost"]={{"turn_conflicts",cfg_.turn_conflicts},{"calls",c.size()},{"p99_ms",c.empty()?0.0:round_to(c[std::min(c.size()-1,size_t(.99*double(c.size())))],.001)},
                               {"max_ms",c.empty()?0.0:round_to(c.back(),.001)}};
+        // Every span's C9 time per update (Frame::cost_ms; null: this L3 has no such field), the predictor asked
+        // for ("": L3's default) and the time the deciding span was inside someone else's space.
+        if(cfg_.turn_conflicts) {
+            auto e=metrics_.span_cost_call_ms;std::sort(e.begin(),e.end());
+            m["prediction_cost"]["predictor"]=cfg_.turn_predictor;
+            m["prediction_cost"]["every_span"]=metrics_.span_cost_known?nlohmann::json{{"updates",e.size()},{"total_ms",round_to(metrics_.span_cost_ms,.1)},
+                {"p99_ms",e.empty()?0.0:round_to(e[std::min(e.size()-1,size_t(.99*double(e.size())))],.001)},{"max_ms",e.empty()?0.0:round_to(e.back(),.001)}}:nlohmann::json();
+            m["prediction_cost"]["inside_s"]=round_to(double(metrics_.inside_frames)*control_dt,.01);
+        }
     }
     m["stubbed_nodes"]=planner_->stubbed;
     m["seed"]=cfg_.seed;

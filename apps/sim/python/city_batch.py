@@ -2,8 +2,9 @@
 
   city_batch.py plan    --maps <dir> --out <plan.json> [--strips a,b] [--seeds 1-3] [--auto-share 0.5]
                         [--lanes all|first] [--turns all|none] [--seconds 900] [--extra "<strip>=<args>"]
-                        [--skip <turn route>,<turn route>] [--traffic-per-route] [--paired]
+                        [--skip <turn route>,<turn route>] [--traffic-per-route] [--paired] [--common-args "<args>"]
   city_batch.py run     --plan <plan.json> --out <batch dir> [--jobs 2] [--minutes 80] [--priority below_normal]
+                        [--gzip-episode] [--drop-samples]
   city_batch.py summary --out <batch dir> [--plan <plan.json>]
 
 plan: the runs of the strips' <name>.strip.json (city_strips.py) in <maps>: each strip's route (own
@@ -17,7 +18,7 @@ same class), each run in <out>/<name> with its log <out>/<name>.log. A run is do
 metrics.json exists; a rerun skips those and starts the others again from scratch (their folders are
 removed first). --minutes stops launching new runs after that much wall time (the rest is left for a
 later run of the same command). Seed-major order, so a cut batch still covers every strip.
---gzip-episode gzips episode.jsonl (city_render.py's input) when a run ends.
+--gzip-episode gzips episode.jsonl (city_render.py's input) when a run ends; --drop-samples deletes samples.jsonl (S54).
 
 summary: per run and per group (strip, route kind, start lane, overtake) the end reasons, real-time
 factor, samples and the samples taken during a lane change (ego.lane_change.state not none), split by
@@ -88,6 +89,7 @@ def plan(args) -> list[dict]:
                 for li, start in enumerate(starts):
                     lane_tag = f"l{li}" if len(starts) > 1 else "l0"
                     run_args = base + ["--route", route, "--seed", str(seed), "--seconds", str(args.seconds)] + opts + extra.get(s["name"], [])
+                    run_args += (getattr(args, "common_args", None) or "").split()   # every run's (e.g. --junction-paths --turn-conflicts)
                     if start is not None and len(starts) > 1:
                         run_args += ["--start", ",".join(str(v) for v in start)]
                     modes = ["confirm"]
@@ -157,6 +159,9 @@ def run(args) -> int:
                 with src.open("rb") as fi, gzip.open(str(src) + ".gz", "wb", compresslevel=6) as fo:
                     shutil.copyfileobj(fi, fo)
                 src.unlink()
+            if args.drop_samples:
+                # The learning samples are not wanted (a batch for the run's measures).
+                (out / r["name"] / "samples.jsonl").unlink(missing_ok=True)
             msg = f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}, {time.monotonic() - t0:.0f} s; {line}"
             print(msg, flush=True)
             log.write(msg + "\n")
@@ -263,6 +268,7 @@ def main() -> int:
     p.add_argument("--skip", default=None, help="turn route names to leave out, comma separated (s42-x-t4n0)")
     p.add_argument("--traffic-per-route", action="store_true", help="seed 1000 x seed + route index for each route")
     p.add_argument("--paired", action="store_true", help="with --auto-share 1: each run with confirm and with auto")
+    p.add_argument("--common-args", default=None, help="sim_city options for every run, one string (S54)")
     r = sub.add_parser("run")
     r.add_argument("--plan", required=True)
     r.add_argument("--out", required=True)
@@ -270,6 +276,7 @@ def main() -> int:
     r.add_argument("--minutes", type=float, default=None)
     r.add_argument("--priority", default="below_normal", choices=["below_normal", "normal"])
     r.add_argument("--gzip-episode", action="store_true", help="gzip each run's episode.jsonl when it ends")
+    r.add_argument("--drop-samples", action="store_true", help="delete each run's samples.jsonl when it ends (S54)")
     r.add_argument("--exe", default="apps/sim/build-s42/sim_city.exe")
     r.add_argument("--provider", default="apps/sim/out/provider/map_lane_provider.dll")
     r.add_argument("--game", default=DEFAULT_GAME)

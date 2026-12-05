@@ -224,10 +224,11 @@ void CityAiKeepsOutOfTheEgoSweep() {
         std::printf("fronts %.2f %.2f m\n",max_front[0],max_front[1]);
     }
     {
-        // Waiting at its stop line; the truck still far west (off the lanes), its sweep over y -8.8..-6.2.
+        // Waiting at its stop line; the truck still far west (off the lanes), moving (S54: a standing truck's sweep is
+        // not looked at, as the game does not time a standing player), its sweep over y -8.8..-6.2.
         city::CityTraffic t;t.reset(&g,&s,p,1);
         t.vehicles.push_back(car(1,g.find("r:c:f:0"),284,0));
-        ego.boxes={{-60,0,0,6.2,2.5},{-70,0,0,13.6,2.55}};
+        ego.boxes={{-60,0,0,6.2,2.5},{-70,0,0,13.6,2.55}};ego.v=8;
         ego.swept.clear();
         for(const double tau:{.5,1.0,1.5,2.0,2.5,3.0}) ego.swept.push_back({0,-7.5,0,13.6,2.55,tau});
         double time=0,max_front=-1e9;
@@ -242,6 +243,156 @@ void CityAiKeepsOutOfTheEgoSweep() {
         for(int i=0;i<15*50 && !t.vehicles.empty();++i) {t.step(.02,time,{ego});time+=.02;through|=t.vehicles[0].plan[0]==g.find("r:d:f:0");}
         CHECK(through);
         CHECK(t.ai_contacts==0);
+    }
+}
+
+// S54: the truck on the west-east road (of priority) standing (or moving at v) with its front at x front_x, heading east:
+// boxes (tractor, trailer), the same predicted for 3 s (standing still) and along its path ahead (Mover::path) up
+// to ahead_m. A south-north car gives way to it ("yield 0") when it comes.
+city::Mover standing_truck(const city::Graph& g,double front_x,double v=0,double ahead_m=20) {
+    city::Mover m;m.id=0;m.ego=true;m.v=v;m.length=18.3;m.width=2.55;m.waiting=v<.5;
+    m.plan={g.find("j:abc:0"),g.find("r:b:f:0")};m.s=front_x+10;m.back={g.find("r:a:f:0")};
+    if(front_x<-10) {m.plan.insert(m.plan.begin(),g.find("r:a:f:0"));m.s=front_x+300;m.back.clear();}
+    if(front_x>10) {m.plan={g.find("r:b:f:0")};m.s=front_x-10;m.back={g.find("j:abc:0"),g.find("r:a:f:0")};}
+    const auto at=[](double x) {return std::array<std::array<double,5>,2>{{{x-3.1,0,0,6.2,2.5},{x-12.2,0,0,13.6,2.55}}};};
+    for(const auto& b:at(front_x)) m.boxes.push_back(b);
+    for(const double tau:{.5,1.0,1.5,2.0,2.5,3.0}) for(const auto& b:at(front_x+v*tau)) m.swept.push_back({b[0],b[1],b[2],b[3],b[4],tau});
+    for(double d=0;d<=ahead_m+1e-9;d+=2) for(const auto& b:at(front_x+d)) m.path.push_back(b);
+    return m;
+}
+
+// The truck's distance to the crossing's zone start (the conflict's zone on the west-east lane, S56's "slot start")
+// from its front at x: the zone starts at zone_start_x(g).
+double zone_start_x(const city::Graph& g) {
+    const int we=g.find("j:abc:0"),sn=g.find("j:abc:1");
+    for(const auto& c:g.conflicts) if((c.a==we && c.b==sn) || (c.a==sn && c.b==we)) return -10+(c.a==we?c.sa:c.sb)-c.radius/2;
+    return NAN;
+}
+
+// S54 (README "AI 규칙" 9, S56's reading of the game ✔): the car times the truck as the game times the player.
+// (1) A truck creeping (0.4 m/s, not braking) toward the crossing comes (it accelerates at 0.7 m/s^2 in the car's
+// timing): the car gives way ("yield 0"); once it stands more than 5 m short of the zone it no longer comes and the
+// car goes ("released"). The S47 timing ignored the creeping truck (a waiting ego more than 3 m short).
+// (2) A truck standing 4 m short still comes (within 5 m): the car waits (S47: it went).
+// (3) The truck moving off (3 m/s) the moment the car is released: the car holds again short of the crossing until
+// the truck's rear is past it, then goes.
+void CityAiTimesTheTruckAsTheGame() {
+    const auto g=city::Graph::from_json(crossing(true,false));
+    city::Signals s;s.reset(g,1);
+    const double zx=zone_start_x(g);
+    CHECK(std::isfinite(zx) && zx>-6 && zx<0);
+    // (1) Creeping for 8 s from 11 m short, then standing 7.8 m short.
+    for(const bool game:{true,false}) {
+        city::TrafficParams p;p.spawn=false;p.ego_game_timing=game;
+        city::CityTraffic t;t.reset(&g,&s,p,1);
+        t.vehicles.push_back(car(1,g.find("r:c:f:0"),240,10));
+        double time=0,released=-1,in=-1;bool yielded=false;
+        for(int i=0;i<20*50;++i) {
+            const bool creeping=time<8;
+            t.step(.02,time,{standing_truck(g,zx-11+.4*std::min(time,8.0),creeping?.4:0)});time+=.02;
+            if(t.vehicles.empty()) break;
+            const auto& v=t.vehicles[0];
+            yielded|=v.why=="yield 0";
+            if(released<0 && v.why=="released") released=time;
+            if(in<0 && v.plan[0]!=g.find("r:c:f:0")) in=time;
+        }
+        CHECK(t.ai_contacts==0);
+        CHECK(in>0);
+        if(game) {
+            CHECK(yielded);
+            CHECK(released>8 && released<8.35);
+            CHECK(in>released);
+            CHECK(t.ego_releases==1);
+        } else {
+            CHECK(!yielded && released<0 && in<8 && t.ego_releases==0);
+        }
+        std::printf("creeping truck, %s timing: yielded %d, released at %.2f s, in the prefab at %.2f s\n",game?"game":"S47",int(yielded),released,in);
+    }
+    // (2) Standing 4 m short from the start.
+    for(const bool game:{true,false}) {
+        city::TrafficParams p;p.spawn=false;p.ego_game_timing=game;
+        city::CityTraffic t;t.reset(&g,&s,p,1);
+        t.vehicles.push_back(car(1,g.find("r:c:f:0"),240,10));
+        const auto truck=standing_truck(g,zx-4);
+        double time=0,in=-1;bool yielded=false;
+        for(int i=0;i<20*50;++i) {
+            t.step(.02,time,{truck});time+=.02;
+            if(t.vehicles.empty()) break;
+            yielded|=t.vehicles[0].why=="yield 0";
+            if(in<0 && t.vehicles[0].plan[0]!=g.find("r:c:f:0")) in=time;
+        }
+        CHECK(t.ai_contacts==0);
+        if(game) CHECK(yielded && in<0 && t.ego_releases==0 && t.vehicles[0].why=="yield 0");
+        else CHECK(!yielded && in>0);
+        std::printf("truck standing 4 m short, %s timing: yielded %d, in the prefab at %.2f s\n",game?"game":"S47",int(yielded),in);
+    }
+    // (3) Released, then the truck moves off.
+    {
+        city::TrafficParams p;p.spawn=false;
+        city::CityTraffic t;t.reset(&g,&s,p,1);
+        t.vehicles.push_back(car(1,g.find("r:c:f:0"),240,10));
+        double time=0,front_x=zx-11,released=-1,max_front_while_crossing=-1e9,in=-1;bool held_again=false;
+        for(int i=0;i<30*50;++i) {
+            const bool moving=released>=0,creeping=time<8;
+            if(moving) front_x+=3*.02;
+            else if(creeping) front_x+=.4*.02;
+            t.step(.02,time,{standing_truck(g,front_x,moving?3:creeping?.4:0)});time+=.02;
+            if(t.vehicles.empty()) break;
+            const auto& v=t.vehicles[0];
+            if(released<0 && v.why=="released") released=time;
+            if(released>=0 && (v.why=="ego" || v.why=="yield 0")) held_again=true;
+            const auto b=t.box(v);
+            // The truck's boxes over the car's lane (x within 1.3 m of 0): from front_x-19 to front_x.
+            if(front_x>-1.3 && front_x-19<1.3) max_front_while_crossing=std::max(max_front_while_crossing,b.y+v.length/2);
+            if(in<0 && v.plan[0]!=g.find("r:c:f:0")) in=time;
+        }
+        CHECK(released>0);
+        CHECK(held_again);
+        CHECK(max_front_while_crossing<-1.3);
+        CHECK(in>0);
+        CHECK(t.ai_contacts==0);
+        std::printf("released at %.2f s, held again; front while the truck crossed %.2f m; in the prefab at %.2f s\n",released,max_front_while_crossing,in);
+    }
+}
+
+// S54 (README "AI 규칙" 10): a car giving way to the truck stops short of the space the truck's path takes on the
+// way to its stop line (here a box across the south road 4.7-7.3 m before the stop line at y -10, as a trailer's
+// sweep), not at the line inside it; with stop_short off it stops at the line; once that path no longer covers
+// its way it moves up to the line.
+void CityAiStopsShortOfTheTruckPath() {
+    const auto g=city::Graph::from_json(crossing(true,false));
+    city::Signals s;s.reset(g,1);
+    for(const bool off:{false,true}) {
+        city::TrafficParams p;p.spawn=false;
+        if(off) p.stop_short=false;
+        city::CityTraffic t;t.reset(&g,&s,p,1);
+        t.vehicles.push_back(car(1,g.find("r:c:f:0"),240,10));
+        auto truck=standing_truck(g,-2);
+        truck.path.push_back({0,-16,0,13.6,2.55});
+        double time=0,max_front=-1e9,front_short=NAN;bool yielded=false,short_seen=false;
+        for(int i=0;i<15*50;++i) {
+            t.step(.02,time,{truck});time+=.02;
+            if(t.vehicles.empty()) break;
+            const auto& v=t.vehicles[0];
+            yielded|=v.why=="yield 0";short_seen|=v.short_of_ego;
+            max_front=std::max(max_front,t.box(v).y+v.length/2);
+        }
+        CHECK(yielded);
+        CHECK(!t.vehicles.empty() && t.vehicles[0].v<.1);
+        if(off) {
+            CHECK(max_front>-14.7 && max_front<-10);
+            CHECK(!short_seen && t.short_stops==0);
+        } else {
+            CHECK(max_front<-17.3 && max_front>-30);
+            CHECK(short_seen && t.short_stops==1);
+            front_short=max_front;
+            // The truck's path changes: the space before the line is free again.
+            truck.path.pop_back();
+            for(int i=0;i<8*50;++i) {t.step(.02,time,{truck});time+=.02;if(!t.vehicles.empty()) max_front=std::max(max_front,t.box(t.vehicles[0]).y+t.vehicles[0].length/2);}
+            CHECK(max_front>-14.7 && max_front<-10);
+        }
+        CHECK(t.ai_contacts==0);
+        std::printf("stop short %s: front %.2f m (short of the path: %.2f m)\n",off?"off":"on",max_front,front_short);
     }
 }
 
@@ -973,7 +1124,8 @@ int main(int argc,char** argv) {
         {"CityAiMergesBehindTheEgo",CityAiMergesBehindTheEgo},
         {"CityAiKeepsOffNoVehicleRoads",CityAiKeepsOffNoVehicleRoads},{"CityInjectedVehicle",CityInjectedVehicle},
         {"CityTurnWaitsForOncoming",CityTurnWaitsForOncoming},{"CityTurnGoesPastFarStandingCar",CityTurnGoesPastFarStandingCar},
-        {"CityTurnBlockedByStandingVan",CityTurnBlockedByStandingVan}};
+        {"CityTurnBlockedByStandingVan",CityTurnBlockedByStandingVan},
+        {"CityAiTimesTheTruckAsTheGame",CityAiTimesTheTruckAsTheGame},{"CityAiStopsShortOfTheTruckPath",CityAiStopsShortOfTheTruckPath}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

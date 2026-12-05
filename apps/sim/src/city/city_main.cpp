@@ -14,6 +14,12 @@
 //             lane=<C1 id>;back=<m>|s=<m> or pos=<x>,<y>[,<heading_deg>]; at=<s> or near=<x>,<y>,<m>; delay=<s>; speed=<km/h>;
 //             kind=car|van|bus; length=<m>; stand=1; name=<text>; it may drive no_vehicles roads)]
 //            [--turn-conflicts (S51: drive_speed's turn_conflicts, C9 of docs/43; needs the prediction headers)]
+//            [--turn-predictor velocity|line (drive_speed's turn_predictor; default L3's)]
+//            [--ai-ego-timing game|s47 (the AI times the truck for right of way as game 1.62.3.3 times the player;
+//             s47: as an AI vehicle)] [--ai-ego-far-m 5] [--ai-ego-accel 0.7] [--ai-ego-margin-s 2] [--ai-move-aside 1 (0: no move
+//             aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
+//             its stop line)]
+//            [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -84,6 +90,24 @@ int main(int argc,char** argv) {
         cfg.planner_debug=opt.count("--planner-debug")>0;cfg.complete_prefabs=opt.count("--complete-prefabs")>0;
         cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.turn_conflicts=opt.count("--turn-conflicts")>0;cfg.overtake_policy=get("--overtake","confirm");
         cfg.lane_departure_s=std::stod(get("--lane-departure-s","1"));
+        cfg.turn_predictor=get("--turn-predictor");
+        if(!cfg.turn_predictor.empty() && cfg.turn_predictor!="velocity" && cfg.turn_predictor!="line") throw std::runtime_error("--turn-predictor is velocity or line");
+        {
+            auto& tp=cfg.traffic_params;
+            const auto timing=get("--ai-ego-timing","game");
+            if(timing!="game" && timing!="s47") throw std::runtime_error("--ai-ego-timing is game or s47");
+            tp.ego_game_timing=timing=="game";
+            tp.ego_far_m=std::stod(get("--ai-ego-far-m",std::to_string(tp.ego_far_m)));
+            tp.ego_accel_mps2=std::stod(get("--ai-ego-accel",std::to_string(tp.ego_accel_mps2)));
+            tp.ego_yield_margin_s=std::stod(get("--ai-ego-margin-s",std::to_string(tp.ego_yield_margin_s)));
+            tp.ego_shift=std::stoi(get("--ai-move-aside",tp.ego_shift?"1":"0"))!=0;
+            tp.stop_short=std::stoi(get("--ai-stop-short",tp.stop_short?"1":"0"))!=0;
+            tp.ego_path_m=std::stod(get("--ai-ego-path-m",std::to_string(tp.ego_path_m)));
+            tp.short_decel_mps2=std::stod(get("--ai-short-decel",std::to_string(tp.short_decel_mps2)));
+            tp.short_clear_m=std::stod(get("--ai-short-clear",std::to_string(tp.short_clear_m)));
+            tp.short_parallel_deg=std::stod(get("--ai-short-parallel-deg",std::to_string(tp.short_parallel_deg)));
+            tp.short_pass_m=std::stod(get("--ai-short-pass",std::to_string(tp.short_pass_m)));
+        }
         cfg.max_standing_s=std::stod(get("--max-standing-s","0"));
         cfg.sample_every_s=std::stod(get("--sample-every","0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
         cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));cfg.sample_past_s=std::stod(get("--past-s","1"));
