@@ -167,6 +167,9 @@ struct SpeedSettings {
     double approach_lookahead_s=1;        // the cap given is the approach cap this far ahead (the ACC's lag)
     double hold_in_m=3;                   // a truck that was stopping and slid this far into the space still stops
     double inside_moving_mps=1,inside_braking_mps2=1;   // 43-1b: in the space, a vehicle this fast stops it; braking harder, only its stop
+    // In the space, a vehicle that can stop before the cell at this deceleration or less does not stop the truck: the game's
+    // AI stops for a truck in its path (external: 1.62.3.3 measured -4.2 to -4.8 m/s^2 for a turning truck). 0: off.
+    double inside_yield_decel_mps2=0;
 };
 
 namespace detail {
@@ -487,6 +490,7 @@ inline SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInp
             const Actor* a=p.actor(c.actor);
             if(!a || !(a->speed>=set.inside_moving_mps)) continue;
             const bool braking=std::isfinite(a->accel) && a->accel<-set.inside_braking_mps2;
+            if(set.inside_yield_decel_mps2>0 && std::isfinite(c.t_in) && c.t_in>0 && a->speed*a->speed/(2*a->speed*c.t_in)<=set.inside_yield_decel_mps2) continue;
             if(std::isfinite(c.t_out)?braking:!std::isfinite(c.contact_s)) continue;
             const double t0=go.reach(c.s_lo),t1=go.reach_past(c.s_hi);
             const bool meets=std::isfinite(t0)?t0<=c.t_out && t1>=c.t_in:!std::isfinite(c.t_out);
