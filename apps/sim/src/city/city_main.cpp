@@ -1,19 +1,19 @@
-// sim_city: one closed loop episode of the city simulator (P3-3a, README section on the city simulator).
+// sim_city: one closed loop episode of the city simulator (README section on the city simulator).
 //   sim_city --graph <C1 lane graph> [--junctions <provider --dump-junction JSON>] [--signals <plans>]
 //            --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
 //            [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
-//            [--no-samples] [--no-goal] [--ai-speed 50] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it, the P3-3a workaround)]
-//            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield, P1-17)] [--intent-match auto|uid|position] [--intent-no-uid]
+//            [--no-samples] [--no-goal] [--ai-speed 50] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
+//            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
-//            [--lateral drive|snap (S36: drive_speed's lateral chain on the measured plant, the default; snap: the drive
-//             axle on the lane as before)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
-//            [--lane-departure-s 1] [--max-standing-s 0 (S42: > 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
+//            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
+//             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
+//            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
-//            [--inject "<spec>" (S51, repeatable: an AI vehicle put on the lanes at a set time, city_traffic.hpp Injection:
+//            [--inject "<spec>" (repeatable: an AI vehicle put on the lanes at a set time, city_traffic.hpp Injection:
 //             lane=<C1 id>;back=<m>|s=<m> or pos=<x>,<y>[,<heading_deg>]; at=<s> or near=<x>,<y>,<m>; delay=<s>; speed=<km/h>;
 //             kind=car|van|bus; length=<m>; stand=1; name=<text>; it may drive no_vehicles roads)]
-//            [--turn-conflicts (S51: drive_speed's turn_conflicts, C9 of docs/43; needs the prediction headers)]
+//            [--turn-conflicts (drive_speed's turn_conflicts)]
 //            [--turn-predictor velocity|line|intent (drive_speed's turn_predictor; default L3's)]
 //            [--junction-c9 (the planner's junction_c9: the junction entry on C9 and its speed cap)]
 //            [--ai-ego-timing game|s47 (the AI times the truck for right of way as game 1.62.3.3 times the player;

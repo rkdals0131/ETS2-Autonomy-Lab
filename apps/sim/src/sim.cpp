@@ -212,7 +212,7 @@ double Sim::set_speed_ceiling() const {
 void Sim::apply(int action) {
     const double kmh=1/3.6;
     if(action<0 || action>=ActionCount) throw std::runtime_error("Unknown action "+std::to_string(action));
-    // The wished side holds until the next decision; any other action is no wish (docs/38).
+    // The wished side holds until the next decision; any other action is no wish.
     intent_=action==ChangeLeft?-1:action==ChangeRight?1:0;
     if(action>=SpeedUp) ++metrics_.setting_actions;
     switch(action) {
@@ -248,7 +248,8 @@ void Sim::control_step() {
         },
         [&] {return lane_gap(objects_,*target,to.s,geometry_.front,geometry_.gap_rear,std::max(0.0,v_),0,NAN);});
     if(change.start) {
-        merge_=LaneMerge::start(to.s,to.offset,to.heading_error,v_,.9,4);   // parameters.hpp lane_change_*
+        merge_=LaneMerge::start(to.s,to.offset,to.heading_error,v_,DrivingParameters{}.lane_change_lateral_acceleration_mps2,
+                                 DrivingParameters{}.lane_change_min_s);
         lane_-=lane_change_.changing;      // left (-1) is the next lane index up
         ctx_.w.lane=std::move(*target);
         const int n=scenario_.lanes;const double from=window_from_,end=window_from_+1200;
@@ -343,7 +344,7 @@ void Sim::plan_tick() {
         const auto state=ctx_.fsm.state();
         tree_->tree.tickOnce();
         // The teacher signal: the side the tree wants at the step's first tick that wants one, not
-        // counting ticks in Execute (docs/38): moving over finishes under keep too, and a wish
+        // counting ticks in Execute: moving over finishes under keep too, and a wish
         // held into the step where it ends would start another change to the same side (Done ->
         // Signal). Signal, WaitGap, and Idle, Done or Abort ticks that want a side count.
         if(!teacher_set_ && ctx_.want_side!=0 && state!=planning::LaneChangeFsm::Execute) {

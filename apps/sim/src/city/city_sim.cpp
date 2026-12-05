@@ -38,16 +38,11 @@
 #include <sstream>
 #include <stdexcept>
 
-// S51 (43-1s): drive_speed's turn_conflicts (contract C9, docs/43) when the L3 headers this build compiles have it.
-#if __has_include("prediction/st_plan.hpp")
-#define ETS2_SIM_C9 1
+#include "control/defaults.hpp"
+#include "control/planner_cap.hpp"
 #include "control/yard_follow.hpp"
 #include "prediction/st_plan.hpp"
-#include "control/planner_cap.hpp"
 #include <memory>
-#else
-#define ETS2_SIM_C9 0
-#endif
 
 #ifndef ETS2_BEHAVIOR_TREE
 #define ETS2_BEHAVIOR_TREE ""
@@ -68,15 +63,16 @@ constexpr double planner_lane_period=1.0;   // planner_node reads the lane files
 constexpr double ego_front=5.2,ego_rear_overhang=1.0,ego_width=2.5;
 constexpr double ego_hitch=.478,ego_trailer_front=1.2,ego_trailer_length=13.6,ego_trailer_width=2.55;
 constexpr double ego_length=ego_front+ego_hitch+ego_trailer_length-ego_trailer_front;   // front bumper to trailer rear
-// drive_speed's settings (control/parameters.hpp defaults).
-constexpr double lateral_acceleration=2,curve_deceleration=.45,time_gap=1.3,stop_margin=2,limit_tolerance=.09,limit_margin=.3;
-// drive_speed's lateral settings (the values of control/parameters.hpp's defaults; that header includes rclcpp):
-// lookahead 6 m + 0.7 s, no curvature preview, a 6 m curvature window (LateralController::Settings'
-// own defaults), VirtualEps bandwidth 6.5 rad/s without a rate limit, 0.70 rad of wheel per steering
-// unit (the generated LCC MPC's built-in value), the lane change's 0.9 m/s^2 and 4 s. The controller's
-// wheelbase: kinematic_axles.hpp with the tag axle raised, the steering axle 3.158 m ahead of the drive
-// axle (base_link, the rear point: rear_x 0). The lane gap's rear: 15 m with a trailer (gt_drive_node.cpp).
-constexpr double steering_per_unit=.70,lane_change_accel=.9,lane_change_min_s=4,control_wheelbase=3.158,gap_rear_trailer=15;
+// drive_speed's settings: their defaults.
+const DrivingParameters drive_defaults;
+const double lateral_acceleration=drive_defaults.lateral_acceleration_mps2,curve_deceleration=drive_defaults.curve_deceleration_mps2,
+             time_gap=drive_defaults.following_time_s,stop_margin=drive_defaults.stop_margin_m,
+             limit_tolerance=drive_defaults.speed_limit_tolerance,limit_margin=drive_defaults.speed_limit_margin_mps,
+             lane_change_accel=drive_defaults.lane_change_lateral_acceleration_mps2,lane_change_min_s=drive_defaults.lane_change_min_s;
+// The wheel angle per steering unit the generated LCC MPC has built in. The controller's wheelbase:
+// kinematic_axles.hpp with the tag axle raised, the steering axle 3.158 m ahead of the drive axle
+// (base_link, the rear point: rear_x 0).
+constexpr double steering_per_unit=lcc_mpc_angle_per_unit_rad,control_wheelbase=3.158,gap_rear_trailer=lane_gap_rear_trailer_m;
 constexpr double lane_read_period=.25;      // drive_speed reads the lane files every 0.25 s
 LaneChangeRequest::Clock::time_point time_point(double t) {
     using Clock=LaneChangeRequest::Clock;
@@ -94,15 +90,6 @@ std::string side_file(const std::string& path,const char* side) {
 }
 std::optional<LanePath> read_lane(const std::string& file) {
     try {return LanePath(file);} catch(const std::exception&) {return std::nullopt;}
-}
-// Frame::inside and Frame::cost_ms, when the L3 tree has them.
-template<class F> bool frame_inside(const F& f) {
-    if constexpr(requires {bool(f.inside);}) return f.inside;
-    else return false;
-}
-template<class F> double frame_cost_ms(const F& f) {
-    if constexpr(requires {double(f.cost_ms);}) return f.cost_ms;
-    else return NAN;
 }
 struct Box {double x,y,yaw,length,width;};
 bool overlap(const Box& a,const Box& b) {
@@ -167,14 +154,12 @@ struct CitySim::Planner {
     bool steering=false,lane_frame=false;double steering_target=0,steering_rate=0,input=0;
     junction_turn::Frame junction;
     uint8_t mpc_status=0;
-    // S51: turn conflicts (C9, docs/43) as drive_speed: this frame's wait line given to the ACC instead of the planner's
+    // Turn conflicts (C9) as drive_speed: this frame's wait line given to the ACC instead of the planner's
     // (front bumper to it, m), the creep's pedals, the last C9 record counted (its cost).
     bool turn_wait=false;double turn_wait_ahead_m=NAN;
     // The planner's speed cap as drive_speed receives it, the AI's planned curves for the intent predictor.
     PlannerCap planner_cap;std::shared_ptr<const prediction::PlannedCurves> planned;std::string last_c9_change;
-#if ETS2_SIM_C9
     control::CrawlSpeed turn_crawl;bool turn_crawling=false;
-#endif
     std::string prediction_seen;
 };
 
@@ -209,14 +194,13 @@ void CitySim::reset() {
     if(cfg_.lateral!="drive" && cfg_.lateral!="snap") throw std::runtime_error("lateral must be drive or snap");
     if(cfg_.overtake_policy!="confirm" && cfg_.overtake_policy!="auto") throw std::runtime_error("overtake policy must be confirm or auto");
     drive_=cfg_.lateral=="drive";
-    // The snap model has no lane change executor: the planner only proposes (as before S36).
+    // The snap model has no lane change executor: the planner only proposes.
     c.overtake_policy=drive_?cfg_.overtake_policy:"confirm";
     hitch_m_=drive_?plant_.hitch_m:.478;trailer_axle_m_=drive_?plant_.trailer_axle_m:7.851;
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
     c.yield_settings.c9=cfg_.junction_c9;
-    if((cfg_.junction_c9 || !cfg_.turn_predictor.empty()) && !ETS2_SIM_C9) throw std::runtime_error("junction_c9 and the turn predictor need the prediction headers");
     {
         const auto use=planning::intent_use_from(cfg_.yield_intent);
         const auto match=planning::intent_match_from(cfg_.intent_match);
@@ -244,12 +228,11 @@ void CitySim::reset() {
     P.tree=P.factory.createTreeFromText(xml);
     t_=0;frame_=0;done_=false;metrics_={};stopped_=false;hold_since_=-1;free_since_=-1;tap_until_=-1;launch_block_until_=-1;travelled_=0;moving_since_=-1;off_strip_since_=-1;standing_since_=-1;failed_taps_=0;tap_x_=tap_y_=NAN;
     c1_lane_=-1;exit_lane_=-1;c1_plan_.clear();c1_back_.clear();last_front_s_=NAN;yaw_rate_=0;lcc_off_since_=-1;
-    // S51: the injections (ids from 900001, far above the traffic's own) and the measures' state.
+    // The injections (ids from 900001, far above the traffic's own) and the measures' state.
     injecting_.clear();
     for(size_t k=0;k<cfg_.injections.size();++k) {Injecting in;in.spec=cfg_.injections[k];in.id=900001+k;injecting_.push_back(std::move(in));}
     held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
-    if(cfg_.turn_conflicts && (!ETS2_SIM_C9 || cfg_.lateral!="drive"))
-        throw std::runtime_error(ETS2_SIM_C9?"turn conflicts need lateral drive":"turn conflicts: this build has no prediction headers (C9, docs/43)");
+    if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
     // Lane files.
     if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
@@ -302,7 +285,7 @@ void CitySim::reset() {
         for(int guard=0;guard<4000 && !chain.empty();++guard) {
             int best=continuation(chain.back());
             if(best<0) {
-                // A route that needs a lane change (S42, a route file's exit only some lanes reach): the
+                // A route that needs a lane change (a route file's exit only some lanes reach): the
                 // nearest same-direction lane of this road that goes on along the strip takes the last
                 // lane's place (the polyline steps sideways at that road's start).
                 int swap=-1;
@@ -351,7 +334,7 @@ void CitySim::reset() {
     wall_start_=std::chrono::steady_clock::now();
 }
 
-// The yield's intent verdicts against what the AI then does (P1-17), each planner tick: every vehicle the
+// The yield's intent verdicts against what the AI then does, each planner tick: every vehicle the
 // trace judged "passes" or "leaves" (not kept near the zone; the on mode drops those), once per vehicle and
 // conflict point (the followed lane's point at the conflict's s), is watched until its box centre comes within
 // 3 m of that point (it passed), it has gone (left the strip) or 60 s have passed.
@@ -483,7 +466,7 @@ void CitySim::lateral_frame() {
     auto& P=*planner_;
     const auto t0=std::chrono::steady_clock::now();
     read_lanes();
-    const LateralController::Settings settings{};    // lateral_settings(): the parameter defaults (6 m, 0.7 s, 0, 6 m)
+    const LateralController::Settings settings=lateral_settings(drive_defaults);
     // The turn signal lane change (lane_change_request.hpp) from the lever: the observe() before the
     // request with the planner's current request, then the request on the followed lane.
     const std::optional<int> wanted=P.wanted;
@@ -497,7 +480,7 @@ void CitySim::lateral_frame() {
             to=LateralController::update(*target,x_,y_,yaw_,v_,control_wheelbase,settings);
             const auto plan=plan_lane_change(*P.lane,*target,to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s,side);
             planned=plan.merge;
-            // As drive_speed: how long the target lane stays beside at this speed (a short room makes a gap, S49).
+            // As drive_speed: how long the target lane stays beside at this speed (a short room makes a gap).
             return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_)};
         },
         [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
@@ -522,7 +505,6 @@ void CitySim::lateral_frame() {
         in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=curve_deceleration;in.cap=cfg_.junction_cap;in.paths=cfg_.junction_paths;
         in.actors=&objects_;in.ego_z=z_;in.stop_s=P.last_stop_s;
         in.scene=[&P] {return P.scene->scene();};
-#if ETS2_SIM_C9
         // Turn conflicts as drive_speed (gt_drive_node.cpp): the truck's acceleration and hitch angle, its cap before the
         // curve and junction caps (set speed and road limit), a planner stop it keeps within 150 m (not a yield).
         in.conflicts=cfg_.turn_conflicts;
@@ -536,10 +518,8 @@ void CitySim::lateral_frame() {
                          && P.last_stop_s-P.turns->provider_s(*P.lane,P.lane->progress)<150;
             in.predictor=cfg_.turn_predictor;in.planned=P.planned.get();
         }
-#endif
         P.junction=P.turns->update(*P.lane,P.spans,in);
         if(log_) for(const auto& line:P.junction.log) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","junction turn"},{"log",line}}.dump()<<"\n";
-#if ETS2_SIM_C9
         // C9's own time: the deciding span's record (cost_ms) each time it is made anew.
         if(cfg_.turn_conflicts && P.junction.prediction.is_object()) {
             auto seen=P.junction.prediction.dump();
@@ -551,14 +531,13 @@ void CitySim::lateral_frame() {
         }
         // Every span's C9 time per update (Frame::cost_ms) and the deciding span inside someone else's space.
         if(cfg_.turn_conflicts) {
-            const double cost=frame_cost_ms(P.junction);
+            const double cost=P.junction.cost_ms;
             if(std::isfinite(cost)) {
                 metrics_.span_cost_known=true;
                 if(cost>0) {metrics_.span_cost_ms+=cost;metrics_.span_cost_call_ms.push_back(float(cost));}
             }
-            if(frame_inside(P.junction)) ++metrics_.inside_frames;
+            if(P.junction.inside) ++metrics_.inside_frames;
         }
-#endif
     }
     metrics_.lateral.junction_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-j0).count();
     // The speed limit events of the lane in use (read_limit_events: every 0.25 s or for a new path).
@@ -614,7 +593,7 @@ void CitySim::lateral_frame() {
     P.steering_rate=P.steering?rate/steering_per_unit:0;
     // The relative steering input (relative_steering: VirtualEps from the applied steering); 0 when LCC
     // does not steer (the stick let go).
-    P.input=P.steering?P.eps.command(P.steering_target,P.steering_rate,plant_.applied,v_,control_dt,{6.5,0}):0;
+    P.input=P.steering?P.eps.command(P.steering_target,P.steering_rate,plant_.applied,v_,control_dt,eps_settings(drive_defaults)):0;
     if(P.lane) lane_s_=P.lane->progress;
     // Nobody steering while moving: the episode ends (lane_departure).
     if(!P.steering && v_>1) {if(lcc_off_since_<0) lcc_off_since_=t_;} else lcc_off_since_=-1;
@@ -857,7 +836,7 @@ void CitySim::match_c1() {
             if(best!=c1_lane_) {c1_back_.clear();for(const int p:graph_.lanes[size_t(best)].prev) {c1_back_.push_back(p);break;}}
             c1_lane_=best;c1_s_=best_s;found=true;
         } else {
-            // S42: the front has run past the end of a strip exit lane (no next). The ego stays at that lane's
+            // The front has run past the end of a strip exit lane (no next). The ego stays at that lane's
             // end for the AI traffic until the front is 30 m past it; otherwise the AI behind loses it and
             // drives into its trailer (a road that ends just past the strip, README "경로 띠와 병렬 배치").
             // left_strip still counts from here (c1_lane_ -1).
@@ -989,7 +968,7 @@ void CitySim::predict_path(Mover& m) const {
     }
 }
 
-// S47: the ego is a mover whatever lanes it is on: off the strip's lanes its boxes and their sweep still
+// The ego is a mover whatever lanes it is on: off the strip's lanes its boxes and their sweep still
 // count (de-city's ego left the C1 lanes inside a prefab and the bus behind ran into its trailer).
 std::vector<Mover> CitySim::ego_movers() const {
     std::vector<Mover> out;
@@ -1005,7 +984,7 @@ std::vector<Mover> CitySim::ego_movers() const {
     return out;
 }
 
-// The truck's boxes against the AI's; S47: not across levels (drive2-exit: an AI on the motorway under the
+// The truck's boxes against the AI's, not across levels (drive2-exit: an AI on the motorway under the
 // local road the truck was on), and the collision's record kept.
 bool CitySim::collides() {
     const auto eb=ego_boxes_at(x_,y_,yaw_,hitch_);
@@ -1036,7 +1015,7 @@ bool CitySim::collides() {
 // intent_uid); its map nodes are its first lane's entry and its last lane's exit node (the dump's
 // map_index, -1 inside); its curves are its lanes' curve numbers. Slots: the dump's intersection records
 // on its junction lanes in path order, at most 8, without the ones it has passed: on lanes behind it, and
-// on its current lane those whose span (the radius before the record's point, docs/34) its front has
+// on its current lane those whose span (the radius before the record's point) its front has
 // entered: the earliest the game may drop a slot (when it does is not measured), so the planner's exception
 // near the zone is what keeps it safe. Progress along segment 0 unknown (NaN), as core 0.69.0.
 planning::AiIntent CitySim::ai_intent(const Vehicle& v) const {
@@ -1101,7 +1080,7 @@ void CitySim::plan_tick() {
     w.gap_front_m=ego_front;w.gap_rear_m=15;
     w.body_rear_m=planning::body_rear_m(true);   // the sim's truck always tows its trailer
     w.objects=objects_;w.parked.clear();w.traffic_age_s=0;w.blocked_m=NAN;
-    // The AI's intent (P1-17), as the core publishes it: the nearest intent_vehicles vehicles.
+    // The AI's intent, as the core publishes it: the nearest intent_vehicles vehicles.
     w.intents.clear();w.intents_known=false;
     if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off) {
         std::vector<std::pair<double,size_t>> order;
@@ -1145,7 +1124,6 @@ void CitySim::plan_tick() {
     c.begin();
     P.tree.tickOnce();
     c.end();
-#if ETS2_SIM_C9
     // The speed cap drive_speed gets (/ets2/planning/speed_cap, NaN none) and C9's counts.
     if(cfg_.junction_c9) {
         const double cap=c.speed_cap();
@@ -1170,7 +1148,6 @@ void CitySim::plan_tick() {
         for(size_t k=0;k<n;++k) plans.push_back(ai_intent(traffic_.vehicles[order[k].second]));
         P.planned=std::make_shared<const prediction::PlannedCurves>(prediction::planned_curves(plans));
     }
-#endif
     if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off && (c.yield_stop.junction || c.yield_other.junction)) {
         ++metrics_.intent_junction_ticks;
         if(c.yield_stop.stop!=c.yield_other.stop) ++metrics_.intent_differs_ticks;
@@ -1265,13 +1242,12 @@ void CitySim::control() {
         speed_target=std::min(speed_target,preview.cap);cruise_target=std::min(cruise_target,preview.cap);
     }
     // As drive_speed: a waiting lane change of the assistance with little room left slows the truck to go
-    // behind the vehicle in the way (lane_change_request.hpp gap_speed, S49).
+    // behind the vehicle in the way (lane_change_request.hpp gap_speed).
     if(drive_ && lane_frame) {
         const double gap_cap=P.lane_change.gap_speed(cruise_target);
         if(std::isfinite(gap_cap)) {speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);}
     }
     double planner_cap=INFINITY;
-#if ETS2_SIM_C9
     // Turn conflicts' cap (Slow, and the creep's speed), as drive_speed.
     if(drive_ && lane_frame && std::isfinite(junction.conflict_cap)) {
         speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
@@ -1281,7 +1257,6 @@ void CitySim::control() {
     if(drive_ && lane_frame && std::isfinite(planner_cap)) {
         speed_target=std::min(speed_target,planner_cap);cruise_target=std::min(cruise_target,planner_cap);
     }
-#endif
     const double path_s=provider_s(lane_s_);
     const auto stop_frame=P.stops.update(t_,std::optional<long long>(lane.path_id),path_s,travelled_);
     // The line in the provider's arc length (wide turns: last_stop_s for junction_turns next frame).
@@ -1290,10 +1265,8 @@ void CitySim::control() {
     // line given instead (a creep's end is not: CrawlSpeed stops there); the planner's stays last_stop_s.
     const bool planner_line=lane_frame && (stop_frame.ahead || stop_frame.s);
     bool turn_wait=false;double turn_line_s=NAN;
-#if ETS2_SIM_C9
     turn_wait=drive_ && lane_frame && std::isfinite(junction.wait_line_s) && !junction.creep && (!planner_line || junction.wait_line_s<P.last_stop_s);
     turn_line_s=junction.wait_line_s;
-#endif
     P.turn_wait=turn_wait;P.turn_wait_ahead_m=NAN;
     if(planner_line || turn_wait) {
         const double line_s=turn_wait?turn_line_s:P.last_stop_s;
@@ -1306,7 +1279,7 @@ void CitySim::control() {
     if(lead_id && !acc_leads::lead_given(lead_gap,0,v_,P.acc_mode,time_gap)) {lead_id.reset();lead_gap=lead_ahead=INFINITY;}
     // The nearest vehicle (a stopped one by the same rules), then that or the virtual lead, whichever
     // asks for the lower speed.
-    const LeadFollowing follow{true,front_offset,v_,3.7,5,time_gap,.5};
+    const LeadFollowing follow{true,front_offset,v_,3.7,drive_defaults.standstill_gap_m,time_gap,drive_defaults.following_gain};
     auto found=select_lead(objects_,{&lane,lane_frame,drive_?P.goal.offset:lane.offset(x_,y_,lane_s_),x_,y_,yaw_,0,NAN},follow,{speed_target,std::nullopt,INFINITY,INFINITY,0});
     if(found.id && !acc_leads::lead_given(found.gap,found.speed,v_,P.acc_mode,time_gap)) {found.id.reset();found.gap=found.ahead=INFINITY;found.combination=0;}
     const double vehicle_accel=found.id && P.lead.valid && P.lead.id==*found.id?P.lead.accel_mps2:0;
@@ -1323,8 +1296,8 @@ void CitySim::control() {
         if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","acc resume"},{"why",release.why},{"gap_stop_m",round_to(release.gap_stop,.1)}}.dump()<<"\n";
     }
     // The simulated driver's tap out of HOLD: in HOLD for over a second with no stop point holding the
-    // truck and the lead (if any) moving away or far, for the driver's reaction time (1 s, P1-12: before
-    // it the tap came in the same frame as drive_speed's own resume), and drive_speed has not resumed.
+    // truck and the lead (if any) moving away or far, for the driver's reaction time (1 s; without it the tap
+    // would come in the same frame as drive_speed's own resume), and drive_speed has not resumed.
     bool tap=false;
     if(cfg_.driver_taps && P.acc_mode==AccMpc::Hold) {
         if(hold_since_<0) hold_since_=t_;
@@ -1374,7 +1347,6 @@ void CitySim::control() {
     // stop_margin before the line) and the brake there; not past the planner's line nearer than its end, not in the
     // ACC's emergency, not with a vehicle lead within 5 m beyond its end.
     bool creeping=false;double creep_throttle=0,creep_brake=0;
-#if ETS2_SIM_C9
     {
         const double creep_end=drive_ && lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
                                ?P.turns->lane_s(lane,junction.wait_line_s)-lane_s_-front_offset-stop_margin:NAN;
@@ -1394,7 +1366,6 @@ void CitySim::control() {
         P.turn_crawling=creeping || planner_creeping;
         creeping=creeping || planner_creeping;
     }
-#endif
     if(creeping) {
         const double idle=v_>.05 && creep_throttle==0?14000/20300.0:0;
         target=creep_throttle*1.2-creep_brake*8.1+idle;
@@ -1442,14 +1413,12 @@ void CitySim::measure_stops() {
         const auto stop=c.stop_in_force();
         const auto& lead=planner_->lead;
         const bool real_lead=lead.valid && lead.id!=stop_point_lead_id && lead.id!=lane_end_lead_id && lead.gap_m<15;
-        // S51: at a turn conflict's wait (Wait, Blocked) or a creep's end (turn_conflicts).
+        // At a turn conflict's wait (Wait, Blocked) or a creep's end (turn_conflicts).
         double turn_ahead=NAN;std::string turn_detail;
-#if ETS2_SIM_C9
         if(const auto& J=planner_->junction;cfg_.turn_conflicts && planner_->lane && std::isfinite(J.wait_line_s) && (J.plan=="wait" || J.plan=="blocked" || J.plan=="creep")) {
             turn_ahead=planner_->turns->lane_s(*planner_->lane,J.wait_line_s)-lane_s_-ego_front;
             turn_detail="turn "+J.turn+": "+J.plan+" for "+std::to_string(J.deciding)+" ("+J.phase+")";
         }
-#endif
         if(std::isfinite(turn_ahead) && turn_ahead<12 && !real_lead) {
             stop_now_.cause="turn conflict";stop_now_.distance_m=turn_ahead;stop_now_.detail=turn_detail;
         } else if(stop.reason && std::isfinite(stop.distance_m) && stop.distance_m<12 && !real_lead) {
@@ -1486,7 +1455,7 @@ bool CitySim::step() {
     traffic_.step(control_dt,t_,ego_movers());
     objects_.clear();traffic_.objects(x_,y_,300,objects_);fill_objects();
     metrics_.traffic_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
-    // S51: the AI held by the ego, the deadlocks and the turns' measures (read only: the episode is the same).
+    // The AI held by the ego, the deadlocks and the turns' measures (read only: the episode is the same).
     watch_ai_for_ego();
     if(int(std::lround(t_*100))%10==0) watch_turns();
     t_+=control_dt;++frame_;++metrics_.control_steps;metrics_.sim_s=t_;
@@ -1505,7 +1474,7 @@ bool CitySim::step() {
     if(c1_lane_>=0) off_strip_since_=-1;
     else if(off_strip_since_<0) off_strip_since_=t_;
     if(!done_ && off_strip_since_>=0 && t_-off_strip_since_>5) {done_=true;metrics_.end_reason="left_strip";}
-    // S42: standing still this long (an AI queue jammed in a junction ahead, README "찾은 것"): over, so a
+    // Standing still this long (an AI queue jammed in a junction ahead, README "찾은 것"): over, so a
     // batch does not fill with standing samples. 0: off (the default).
     if(v_>=.1) standing_since_=-1;
     else if(standing_since_<0) standing_since_=t_;
@@ -1514,7 +1483,7 @@ bool CitySim::step() {
     return !done_;
 }
 
-// S51 (43-1s): the injections whose time has come (CityConfig::injections): triggered at their time or by the
+// The injections whose time has come (CityConfig::injections): triggered at their time or by the
 // front bumper within near_m of their point, put on delay_s later; tried every frame until there is room
 // (20 s at most), the outcome kept for metrics.json.
 void CitySim::inject_due() {
@@ -1547,7 +1516,7 @@ void CitySim::inject_due() {
     }
 }
 
-// S51: the AI vehicles the ego holds (Vehicle::for_ego 2-5 while slowing or standing) as events, and the
+// The AI vehicles the ego holds (Vehicle::for_ego 2-5 while slowing or standing) as events, and the
 // deadlocks: the truck standing over 10 s for such a vehicle (its ACC lead, the planner's junction yield's
 // vehicle or the turn conflict's) while that vehicle stands over 10 s held by the truck. Every frame.
 void CitySim::watch_ai_for_ego() {
@@ -1570,15 +1539,13 @@ void CitySim::watch_ai_for_ego() {
     }
     if(v_<.3) {if(ego_stand_since_<0) ego_stand_since_=t_;}
     else ego_stand_since_=-1;
-    // The vehicles the truck waits for now.
+    // The vehicles the truck is waiting for.
     std::vector<uint64_t> waits_for;
     if(planner_) {
         const auto& P=*planner_;
         if(P.lead.valid) waits_for.push_back(P.lead.id);
         if(P.c.yield_stop.stop && P.c.yield_stop.vehicle) waits_for.push_back(P.c.yield_stop.vehicle);
-#if ETS2_SIM_C9
         if(P.junction.deciding) waits_for.push_back(P.junction.deciding);
-#endif
     }
     const auto waited=[&](uint64_t id) {return std::find(waits_for.begin(),waits_for.end(),id)!=waits_for.end();};
     // Open deadlocks end when the truck moves, waits no more for that vehicle, or it is no longer standing held by it.
@@ -1597,9 +1564,7 @@ void CitySim::watch_ai_for_ego() {
         else if(w->why=="released") end="released";
         else if(ego_stand_since_<0) {
             end="truck went";
-#if ETS2_SIM_C9
             if(planner_ && planner_->junction.plan=="creep") end="creep";
-#endif
         } else if(!ai_stands) end="ai went";
         else end="other";
         metrics_.deadlocks[it->second].end=end;
@@ -1644,18 +1609,16 @@ bool in_box(double x,double y,double bx,double by,double yaw,double half_l,doubl
 }
 } // namespace
 
-// S51 (43-1s): the turns' measures every 0.1 s (CityMetrics::Turn). A junction span of the followed lane is
+// The turns' measures every 0.1 s (CityMetrics::Turn). A junction span of the followed lane is
 // watched from the front bumper 40 m before it until the trailer's rear is past it; its record closes 8 s
 // later (the AI after the truck). Each outline point counts for the watched span nearest it along the lane
 // (within 25 m of it).
-// S51: the AI's acceleration and parked kind for C9's predictions (turn_conflicts only; objects() keeps the vehicles'
+// The AI's acceleration and parked kind for C9's predictions (turn_conflicts only; objects() keeps the vehicles'
 // order). An injected standing vehicle is a parked one.
 void CitySim::fill_objects() {
-#if ETS2_SIM_C9
     if(!cfg_.turn_conflicts) return;
     size_t k=0;
     for(const auto& v:traffic_.vehicles) if(k<objects_.size() && objects_[k].id==v.id) {objects_[k].accel=v.a;objects_[k].parked=v.standing;++k;}
-#endif
 }
 
 void CitySim::watch_turns() {
@@ -1681,8 +1644,7 @@ void CitySim::watch_turns() {
         // whose points stay nearest the followed path (the largest distance over its points and, looking one lane
         // further, its best successor's; within 3.5 m: a wide turn's path runs 1.5 m beside the curve). The
         // tracker alone misses curve pieces: on a curve split in branches it may take the other branch, and the
-        // trailer then counted 5.4 m out on a 10 m turn where it was 1.0 m out of the route's curve (S51,
-        // 2026-12-05).
+        // trailer then counted 5.4 m out on a 10 m turn where it was 1.0 m out of the route's curve.
         if(!u.own_seeds && c1_lane_>=0) {
             u.own_seeds=1;
             const double a=std::max(0.0,P.turns->lane_s(lane,sp.s)-30),b=std::min(lane.points.back().s,P.turns->lane_s(lane,sp.s_end)+30);
@@ -1730,7 +1692,6 @@ void CitySim::watch_turns() {
     }
     for(auto& u:turns) if(u.open) u.ai.insert(u.ai.end(),ai.begin(),ai.end());
     if(reach.empty()) return;
-#if ETS2_SIM_C9
     // C9's view of the turns in reach: the EgoSweep's out (planned), the decisions (plan, phase, the vehicle, the wait).
     if(cfg_.turn_conflicts) for(const size_t k:reach) {
         auto& u=turns[k];
@@ -1749,14 +1710,13 @@ void CitySim::watch_turns() {
             plans.push_back({round_to(t_,.1),J.plan,J.phase,J.deciding});
         u.c9["max_waited_s"]=std::max(u.c9.value("max_waited_s",0.0),round_to(J.waited_s,.1));
         // The time the deciding span's body was in someone else's space (Frame::inside).
-        if(frame_inside(J)) u.c9["inside_s"]=round_to(u.c9.value("inside_s",0.0)+.1,.1);
+        if(J.inside) u.c9["inside_s"]=round_to(u.c9.value("inside_s",0.0)+.1,.1);
         if(J.prediction.is_object()) {
             u.c9["last"]=J.prediction;
             const int creeps=J.prediction.contains("interaction")?J.prediction["interaction"].value("creeps",0):0;
             u.c9["creeps"]=std::max(u.c9.value("creeps",0),creeps);
         }
     }
-#endif
     if(c1_lane_<0) return;
     // The followed lane's values of this tick (lateral_measures) for the spans in reach.
     if(lat_tick_.t==t_) for(const size_t k:reach) {
@@ -1895,8 +1855,7 @@ void CitySim::write_log() {
     // (0 off, 1 steering, 3 searching), the lane's file (0 followed, -1/1 beside), the lane change under way.
     if(drive_) r["lat"]={round_to(plant_.applied,.0001),round_to(P.goal.offset,.01),round_to(P.reference.offset,.01),int(P.lcc.state),P.lane_side,P.lane_change.changing,int(P.mpc_status)};
     r["acc"]={P.acc_mode,round_to(P.acc.output().throttle,.001),round_to(P.acc.output().brake,.001),round_to(P.acc.output().a_des_mps2,.01)};
-#if ETS2_SIM_C9
-    // S51, turn_conflicts only: the turn decision in use (plan, the wait line from the reference point in provider s,
+    // turn_conflicts only: the turn decision in use (plan, the wait line from the reference point in provider s,
     // the conflict cap, creep, the vehicle, the interaction's phase, the wait line given to the ACC from the front).
     if(cfg_.turn_conflicts && !P.junction.plan.empty() && P.lane) {
         const auto& J=P.junction;
@@ -1905,7 +1864,6 @@ void CitySim::write_log() {
                  std::isfinite(J.conflict_cap)?nlohmann::json(round_to(J.conflict_cap,.01)):nlohmann::json(),J.creep,J.deciding,J.phase,
                  std::isfinite(P.turn_wait_ahead_m)?nlohmann::json(round_to(P.turn_wait_ahead_m,.01)):nlohmann::json()};
     }
-#endif
     auto ai=nlohmann::json::array();
     for(const auto& v:traffic_.vehicles) {
         const auto b=traffic_.box(v);
@@ -1924,7 +1882,7 @@ void CitySim::write_log() {
     L.episode<<r.dump()<<"\n";
 }
 
-// A training scene now (contract C7 v2, docs/42: the ego frame, x forward from the drive axle, y left),
+// A training scene now (C7 v2: the ego frame, x forward from the drive axle, y left),
 // its future added at the end (finish).
 void CitySim::sample_scene() {
     auto& P=*planner_;const auto& c=P.c;const auto& w=c.w;auto& L=*log_;
@@ -2150,7 +2108,7 @@ void CitySim::finish() {
                       {"lane_finds",l.lane_finds},{"lane_takeovers",l.lane_takeovers},{"samples",e.size()}};
     }
     {
-        // S51 (43-1s): the turns (CityMetrics::Turn) with the truck's stops and the AI held by it in each one's time,
+        // The turns (CityMetrics::Turn) with the truck's stops and the AI held by it in each one's time,
         // the AI held by the ego, the deadlocks, the injections. Distances in m, times in s; null: none.
         const auto num=[](double v,double step)->nlohmann::json {return std::isfinite(v)?nlohmann::json(round_to(v,step)):nlohmann::json();};
         auto turns=nlohmann::json::array();
@@ -2230,7 +2188,7 @@ void CitySim::finish() {
 }
 
 
-// samples.meta.json next to samples.jsonl (contract C7 v2): the map, the seed, the commit, the spacings,
+// samples.meta.json next to samples.jsonl (C7 v2): the map, the seed, the commit, the spacings,
 // the teacher (the behavior tree's SHA-256 and the planner's switches) and the lateral model. commit_dirty
 // (not in the contract): the working tree had changes to tracked files when the samples were written.
 void CitySim::write_samples_meta() const {

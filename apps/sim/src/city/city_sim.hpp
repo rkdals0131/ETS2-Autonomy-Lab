@@ -1,5 +1,5 @@
 #pragma once
-// The city simulator (P3-3a): a real map strip (contract C1 lane graph), AI traffic on it with
+// The city simulator: a real map strip (C1 lane graph), AI traffic on it with
 // traffic lights and right of way (city/city_traffic.hpp), and the ego truck driven by the game
 // stack's own code in closed loop:
 //   lanes     the map provider in offline follow mode writes the ego's lane files from the ego's
@@ -16,7 +16,7 @@
 //             from the traffic (control/lead_selection.hpp, control/lead_tracker.hpp) and the
 //             generated ACC MPC (control/acc_mpc.hpp) on the highway simulator's plant (acceleration
 //             follows the request with a 0.4 s lag)
-//   lateral   lateral "drive" (S36, the default): drive_speed's lateral chain in gt_drive_node.cpp's
+//   lateral   lateral "drive" (the default): drive_speed's lateral chain in gt_drive_node.cpp's
 //             order on the measured plant (city/truck_plant.hpp): the lane in use read from the
 //             provider's three files every 0.25 s (the followed file, a lane beside after a lane
 //             change, the same lane taken from whichever file has it once the provider moved on), the
@@ -24,7 +24,7 @@
 //             control/turn_signal.hpp presses, control/lane_merge.hpp), the junction speed cap and the
 //             wide turns (control/junction_turn.hpp, junction_paths), LCC's state (control/lcc_state.hpp)
 //             and the generated LCC MPC (control/lcc_mpc.hpp, drive_speed's default lateral=mpc) through
-//             VirtualEps into the steering. "snap" (before S36): the drive axle exactly on the followed
+//             VirtualEps into the steering. "snap": the drive axle exactly on the followed
 //             lane (the smoothed LanePath::local), the trailer by the kinematic hitch model of sim.cpp,
 //             no lane change executor
 // The ACC leaves HOLD by itself only for a lead that pulls away within 3 s; in the game the driver
@@ -65,7 +65,7 @@ struct CityConfig {
     uint64_t seed=1;
     bool traffic=true;TrafficParams traffic_params;
     std::string out_dir;double log_dt=.2,log_radius_m=160;bool samples=true;
-    // Training samples (contract C7 v2, docs/42): a scene every sample_every_s with the future every
+    // Training samples (C7 v2): a scene every sample_every_s with the future every
     // sample_step_s to sample_future_s, the objects' past every sample_past_step_s to sample_past_s;
     // objects within sample_radius_m, lanes within sample_lane_radius_m, junctions within
     // sample_junction_m along the path. map_name (default: the graph file's stem) and commit (default:
@@ -73,7 +73,7 @@ struct CityConfig {
     double sample_every_s=.5,sample_future_s=8,sample_step_s=.1,sample_radius_m=80;
     double sample_past_step_s=.5,sample_past_s=1,sample_lane_radius_m=80,sample_junction_m=150;
     std::string map_name,commit;
-    // The ego's lateral model: "drive" (drive_speed's chain on the measured plant) or "snap" (before S36).
+    // The ego's lateral model: "drive" (drive_speed's chain on the measured plant) or "snap" (the drive axle on the lane).
     std::string lateral="drive";
     // drive_speed's junction_paths (the launcher's wide turn trial switch, off by default) and the
     // planner's overtake_policy (confirm: proposed only, the launcher's default; auto: also back to the
@@ -83,7 +83,7 @@ struct CityConfig {
     // LCC not steering (searching: the truck off the lane it follows) for this long while moving ends the
     // episode (lane_departure): the autopilot brakes to a stop and hands over when nobody steers.
     double lane_departure_s=1;
-    // S42: end the episode ("standing") after standing still this long; 0 off.
+    // End the episode ("standing") after standing still this long; 0 off.
     double max_standing_s=0;
     // The planner's switches (all of the launcher's traffic rules switch).
     bool signals=true,barriers=true,destination=true,yields=true,stop_signs=true,turn_blinkers=true;
@@ -92,7 +92,7 @@ struct CityConfig {
     // The lane end's and the stop point's virtual leads also only this close; 0: drive_speed's rules alone
     // (control/acc_leads.hpp).
     double virtual_lead_range_m=0;
-    // The AI's exit intent in the planner's junction yield (P1-17, planning/junction_intent.hpp): off (as
+    // The AI's exit intent in the planner's junction yield (planning/junction_intent.hpp): off (as
     // before), shadow or on. The simulator gives the planner, as TrafficState 0.8.0 would, the nearest
     // intent_vehicles AI vehicles' plans (CitySim::ai_intent); intent_uid false leaves the map uids 0 (the
     // planner then finds the prefab by position alone). This intent is exact (the vehicle drives that
@@ -105,7 +105,7 @@ struct CityConfig {
     // Graph::load's complete_prefabs: a strip prefab's curves the strip left out (a roundabout's exits)
     // from the junction dump, so the AI can leave a roundabout before the ego's entry.
     bool complete_prefabs=false;
-    // S51 (43-1s): AI vehicles put on the lanes at set times (sim_city --inject, CityTraffic::inject); only these
+    // AI vehicles put on the lanes at set times (sim_city --inject, CityTraffic::inject); only these
     // drive no_vehicles roads.
     std::vector<Injection> injections;
     // drive_speed's turn_conflicts (C9: the space a turn takes outside the own lane, the traffic predicted
@@ -162,8 +162,8 @@ struct CityMetrics {
     double provider_ms=0,planner_ms=0,traffic_ms=0,acc_ms=0,provider_start_ms=0,control_ms=0,match_ms=0,log_ms=0;
     std::vector<StopEvent> stops;
     std::string end_reason;
-    nlohmann::json collision;                  // S47: the collision's record (who, which part, where); null without
-    // S51 (43-1s): per junction span of the followed lane the truck drove through (CitySim::watch_turns, every 0.1 s
+    nlohmann::json collision;                  // The collision's record (who, which part, where); null without
+    // Per junction span of the followed lane the truck drove through (CitySim::watch_turns, every 0.1 s
     // from its front 40 m before the span until its rear is past it). The truck's outline (tractor corners and side
     // middles, trailer sides every 2.3 m) against the C1 lanes: its own (every lane the C1 tracker was on, had
     // behind it or planned 6 ahead while the record was open) and the others (inside another lane's band: their space; oncoming: heading over 120 deg
@@ -190,12 +190,12 @@ struct CityMetrics {
         nlohmann::json c9;                     // C9's record of the turn (plans seen, waits), null without
     };
     std::vector<Turn> turns;
-    // S51: AI vehicles whose following gap the ego set (Vehicle::for_ego 2-5: the ego's box or its predicted one in
+    // AI vehicles whose following gap the ego set (Vehicle::for_ego 2-5: the ego's box or its predicted one in
     // the path, holding at the stop line for it, giving way to it) while they slowed or stood: one event per vehicle
     // until 1 s without it.
     struct ForEgo {uint64_t id=0;int source=0;double t0=0,t1=0,max_decel=0;bool stopped=false,injected=false;};
     std::vector<ForEgo> for_ego;
-    // S51: the truck standing over 10 s for an AI vehicle (its ACC lead, the junction yield's or the turn conflict's vehicle)
+    // The truck standing over 10 s for an AI vehicle (its ACC lead, the junction yield's or the turn conflict's vehicle)
     // while that vehicle, held by the truck (as above), stands over 10 s: waiting for each other.
     // How it ended: "forced" (the vehicle's forced go, TrafficParams::wait_force_s, the simulator's deadlock guard),
     // "released" (it gave up its hold because the truck stopped coming: TrafficParams::ego_game_timing), "creep" (the
@@ -203,7 +203,7 @@ struct CityMetrics {
     // waits no more for it, standing); "" still open at the end (never resolved).
     struct Deadlock {double t0=0,t1=0;uint64_t ai=0;std::string end;};
     std::vector<Deadlock> deadlocks;
-    std::vector<nlohmann::json> injections;    // S51: what each injection did
+    std::vector<nlohmann::json> injections;    // What each injection did
     double prediction_ms=0;std::vector<float> prediction_call_ms;   // C9's own time (turn_conflicts)
     // C9's time of every span decided per update (junction_turn::Frame::cost_ms), updates with any; and the
     // frames whose deciding span's body was in someone else's space (Frame::inside).
@@ -242,7 +242,7 @@ public:
     bool done() const {return done_;}
     int ego_lane() const {return c1_lane_;}
     const std::vector<int>& ego_plan() const {return c1_plan_;}
-    // An AI vehicle's plan as the game's intent (TrafficState 0.8.0's path_* and slot_* arrays, P1-17).
+    // An AI vehicle's plan as the game's intent (TrafficState 0.8.0's path_* and slot_* arrays).
     planning::AiIntent ai_intent(const Vehicle& v) const;
     // The planner's yield decision and the one the other way (Context::yield_other).
     const planning::YieldDecision& yield_decision() const;
@@ -258,13 +258,13 @@ private:
     bool drive_=true;                  // lateral "drive" (else "snap")
     TruckPlant plant_;                 // lateral "drive": the steering and the articulated kinematics
     // The trailer: fifth wheel behind the drive axle and the trailer's no-slip point behind it
-    // (drive: the measured 0.513 and 7.937 m; snap: 0.478 and 7.851 m as before S36).
+    // (drive: the measured 0.513 and 7.937 m; snap: 0.478 and 7.851 m).
     double hitch_m_=.478,trailer_axle_m_=7.851;
     double lcc_off_since_=-1;
     double hold_since_=-1,free_since_=-1,tap_until_=-1,launch_block_until_=-1,off_strip_since_=-1,standing_since_=-1,tap_x_=NAN,tap_y_=NAN;int failed_taps_=0;
     // The C1 lanes the ego is on (its front) and its plan ahead, for the AI traffic.
     int c1_lane_=-1;double c1_s_=0;std::vector<int> c1_plan_,c1_back_;
-    // S42: the strip exit lane the front has just run past (the ego stays at its end for the AI), or -1.
+    // The strip exit lane the front has just run past (the ego stays at its end for the AI), or -1.
     int exit_lane_=-1;
     std::vector<TrafficObject> objects_;
     CityMetrics metrics_;
@@ -289,7 +289,7 @@ private:
     std::vector<Mover> ego_movers() const;
     // The truck's boxes (tractor, trailer: x, y, yaw, length, width) at a pose with a hitch angle.
     std::array<std::array<double,5>,2> ego_boxes_at(double x,double y,double yaw,double hitch) const;
-    // S47: the boxes the truck sweeps in the next 3 s (Mover::swept).
+    // The boxes the truck sweeps in the next 3 s (Mover::swept).
     void predict_sweep(Mover& m) const;
     // The truck's boxes along its plan ahead (Mover::path), made every 0.1 s.
     void predict_path(Mover& m) const;
@@ -300,7 +300,7 @@ private:
     struct IntentCheck {uint64_t id;double x,y,t0;bool leaves;std::string prefab,why;};
     std::vector<IntentCheck> intent_checks_;std::set<std::string> intent_keys_;
     void check_intents();
-    // S51 (43-1s): the injections due (CityConfig::injections), the turns' measures (CityMetrics::Turn), the AI held
+    // The injections due (CityConfig::injections), the turns' measures (CityMetrics::Turn), the AI held
     // by the ego and the deadlocks.
     struct Injecting {Injection spec;uint64_t id=0;double due=NAN,trigger_t=NAN;bool done=false;std::string last_error;};
     std::vector<Injecting> injecting_;

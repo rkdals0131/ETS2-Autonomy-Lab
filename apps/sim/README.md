@@ -35,7 +35,7 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 
 ### 횡방향 모델
 
-견인차의 횡위치는 `LaneMerge`의 기준선(차선 변경은 `lane_change_lateral_acceleration_mps2`=0.9, `lane_change_min_s`=4, `parameters.hpp`의 기본값)을 오차 없이 따릅니다. `lateral_sim_test.cpp`에서 LCC가 기준선을 cm 단위로 따르므로 차선 변경 시간은 실제 합류 길이로 정해집니다(80 km/h에서 시작 뒤 5.4 s). LCC MPC와 측정 조향 계통을 매 프레임 돌리지 않는 이유는 속도입니다. ACC MPC 한 번이 이미 0.77 ms이고, 조향 계통은 판단 수준의 관측에 거의 영향이 없습니다. 트레일러는 연결점(구동축 뒤 0.478 m)과 유효 축거 7.851 m의 운동학 모델로 따라오며, 충돌과 교통의 차로 점유에 트레일러 상자를 씁니다.
+견인차의 횡위치는 `LaneMerge`의 기준선(차선 변경은 `lane_change_lateral_acceleration_mps2`=0.9, `lane_change_min_s`=4, `control/defaults.hpp`의 기본값)을 오차 없이 따릅니다. `lateral_sim_test.cpp`에서 LCC가 기준선을 cm 단위로 따르므로 차선 변경 시간은 실제 합류 길이로 정해집니다(80 km/h에서 시작 뒤 5.4 s). LCC MPC와 측정 조향 계통을 매 프레임 돌리지 않는 이유는 속도입니다. ACC MPC 한 번이 이미 0.77 ms이고, 조향 계통은 판단 수준의 관측에 거의 영향이 없습니다. 트레일러는 연결점(구동축 뒤 0.478 m)과 유효 축거 7.851 m의 운동학 모델로 따라오며, 충돌과 교통의 차로 점유에 트레일러 상자를 씁니다.
 
 ## 도로와 교통
 

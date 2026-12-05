@@ -1,5 +1,5 @@
 #pragma once
-// The game-free simulator for the decision layer (docs/33, docs/35 P3-1). It is one more adapter
+// The game-free simulator for the decision layer. It is one more adapter
 // that fills planning::World: the behavior tree, the lane change state machine and a learned
 // policy see the same World as in the game, and the ego executes decisions through drive_speed's
 // own code:
@@ -17,6 +17,7 @@
 //             same lane change state machine, whose turn signal the executor follows (command mode)
 // Control runs at 50 Hz, the planner at 10 Hz, decisions every decision_dt_s (1 s).
 #include "control/acc_mpc.hpp"
+#include "control/defaults.hpp"
 #include "control/lane_change_request.hpp"
 #include "control/lane_merge.hpp"
 #include "control/lead_tracker.hpp"
@@ -32,7 +33,7 @@
 
 namespace sim {
 
-// Discrete tactical actions, contract C2 (docs/38; the enum is planning::policy::Action, see
+// Discrete tactical actions, C2 (the enum is planning::policy::Action, see
 // observation.hpp). change_left / change_right mean "the side wanted now", held until the next
 // decision: the lane change state machine signals (3 s), waits for the gap and moves over while
 // the policy keeps choosing that side; keep (and actions 3-6) withdraws the wish, which cancels a
@@ -42,7 +43,7 @@ namespace sim {
 // chooses keep once the truck moves over.
 const char* action_name(int action);
 
-// Domain randomization (docs/33's design rules): when enabled, reset() draws these per episode
+// Domain randomization: when enabled, reset() draws these per episode
 // from the seed (randomized() below) over the scenario's own values. Off by default: today's
 // behaviour. Each pair is a uniform range [min, max].
 struct Randomization {
@@ -64,14 +65,14 @@ struct Scenario {
     bool traffic=true;Traffic::Params traffic_params;
     int ego_lane=0;double ego_start_s=600,ego_speed_kmh=80;
     // The road's speed limit for the truck (0: none) and drive_speed's ceiling over it
-    // (parameters.hpp speed_limit_tolerance, speed_limit_margin_mps): the set speed stays at or
+    // (speed_limit_tolerance, speed_limit_margin_mps): the set speed stays at or
     // below min(set_speed_max_kmh, limit x (1 + tolerance) - margin). The traffic's desired speeds
     // (Traffic::Params, given for 80 km/h) scale with limit / 80.
-    double speed_limit_kmh=80,speed_limit_tolerance=.09,speed_limit_margin_mps=.3;
+    double speed_limit_kmh=80,speed_limit_tolerance=DrivingParameters{}.speed_limit_tolerance,speed_limit_margin_mps=DrivingParameters{}.speed_limit_margin_mps;
     double set_speed_kmh=85,set_speed_min_kmh=40,set_speed_max_kmh=100,set_speed_step_kmh=5;
-    double time_gap_s=1.3,time_gap_min_s=1.0,time_gap_max_s=3.0,time_gap_step_s=.3;
+    double time_gap_s=DrivingParameters{}.following_time_s,time_gap_min_s=1.0,time_gap_max_s=3.0,time_gap_step_s=.3;
     double episode_s=600,decision_dt_s=1.0;
-    // Action set "lane" (docs/38): actions 3-6 always masked off.
+    // Action set "lane": actions 3-6 always masked off.
     bool lane_only=false;
     // The traffic the World holds (the game's GT range), along the road from the truck.
     double objects_back_m=150,objects_front_m=250;
@@ -149,7 +150,7 @@ public:
     // behavior tree, the side its ChangeLane wanted at the first planner tick of the step that
     // wanted one (ChangeLeft, ChangeRight), else Keep: with the sustained meaning this is the
     // policy action that does what the tree did. Ticks that begin with the state machine in
-    // Execute do not count (docs/38, 2026-12-01): moving over finishes under keep, and a wish held
+    // Execute do not count (2026-12-01): moving over finishes under keep, and a wish held
     // to its end would start another change to the same side; Signal and WaitGap ticks count, and
     // so do Idle, Done and Abort ticks in which the tree wants a side. For IdmMobil the action it
     // applied; for External the caller's action. Keep after reset.
