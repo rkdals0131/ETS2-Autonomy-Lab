@@ -107,7 +107,7 @@ inline double wait_gap_s(const Context& c) {
 }
 
 // The set speed's ceiling (index 18): the speed limit (m/s, 0 or NaN none) with drive_speed's
-// tolerated excess (parameters.hpp speed_limit_tolerance, speed_limit_margin_mps), at most the
+// tolerated excess (defaults.hpp speed_limit_tolerance, speed_limit_margin_mps), at most the
 // cruise maximum, never under the setting minimum.
 inline double set_speed_ceiling(double speed_limit_mps,double cruise_max_mps,double tolerance=.09,double margin_mps=.3,
                                 double set_speed_min_mps=SettingLimits{}.set_speed_min_mps) {

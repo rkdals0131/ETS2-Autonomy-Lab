@@ -44,7 +44,7 @@
 //     standing still launch_delay_s (0.75 s) when it stands (below stopped_mps), then from the current
 //     speed accelerating at launch_mps2 (0.7 m/s^2) up to the cruise speed (the set speed, or the
 //     current speed when higher), and slowing on drive_speed's curve speed rule (lateral_accel_mps2 2,
-//     curve_decel_mps2 0.45: parameters.hpp's defaults) to passing_fraction (0.94) of the junction's
+//     curve_decel_mps2 0.45: defaults.hpp) to passing_fraction (0.94) of the junction's
 //     passing speed sqrt(lateral_accel_mps2 / the largest |curvature| over the junction's span, 10 m
 //     mean) while the truck's reference point is in the junction. With junction_speed_cap (the
 //     planner's yield_junction_speed_cap; the launcher sets it with drive_speed's junction_speed_cap)

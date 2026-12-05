@@ -22,7 +22,7 @@
 //     hold_m at most.
 //   limit 0 (no limit) lowers nothing; an event without a limit (null: the provider could not tell)
 //     is left out.
-// deceleration_mps2: 0.45 like the curve speed rule (curve_speed.hpp, parameters.hpp): under the
+// deceleration_mps2: 0.45 like the curve speed rule (curve_speed.hpp, defaults.hpp): under the
 // ACC's set-speed ramp of at most 0.5 m/s^2 (acc README), so the ramp arrives on time.
 #include <nlohmann/json.hpp>
 #include <algorithm>

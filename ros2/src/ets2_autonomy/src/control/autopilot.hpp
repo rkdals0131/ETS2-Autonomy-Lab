@@ -15,7 +15,7 @@
 // ferry port read 0) no_limit_kmh. The curve speed, the junction cap, the speed limit preview (the same
 // rule for the limits ahead), the stop points and the leads lower it as in cruise mode. Cruise mode's
 // road cap (speed_limit_tolerance 9 %, less speed_limit_margin_mps) is not applied on top: the offset
-// takes its place, so +10 % is 10 % (the game's own tolerance is 9 %, parameters.hpp: a fine is possible).
+// takes its place, so +10 % is 10 % (the game's own tolerance is 9 %, defaults.hpp: a fine is possible).
 //
 // The start (StartSequence), in an armed session with the pedals (the game control presses need them in
 // the epoch, and the game window in front) while drive_speed holds the brake and the ACC waits:

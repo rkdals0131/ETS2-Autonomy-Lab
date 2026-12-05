@@ -546,7 +546,7 @@ inline bool on_followed_lane(const World& w) {
 // stays one lane over): drive_speed's check (lane_change_request.hpp, lane_along) over the merge
 // it would plan from here (LaneMerge::start from the truck's offset and heading against the target
 // with drive_speed's default lane_change_lateral_acceleration_mps2 and lane_change_min_s,
-// parameters.hpp; plan_lane_change: shortened for a lane that leaves), so the planner shows the reason
+// defaults.hpp; plan_lane_change: shortened for a lane that leaves), so the planner shows the reason
 // the executor's request waits for. "" without a followed lane. A lane that leaves with the merge's
 // path on the two lanes (LeavesAfterMerge, S48: an exit lane before it splits off) is no problem here:
 // the route's change into it starts; the overtake and keep right never ask for one

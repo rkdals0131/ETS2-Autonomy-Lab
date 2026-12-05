@@ -69,7 +69,7 @@ inline constexpr double kInf=std::numeric_limits<double>::infinity();
 // README model table.
 struct Vehicle {
     double wheelbase=3.158;          // steering axle ahead of the drive axle, tag axle raised (docs/31, kinematic_axles.hpp)
-    double front_overhang=1.5;       // steering axle to the front bumper (parameters.hpp front_overhang_m, an estimate)
+    double front_overhang=1.5;       // steering axle to the front bumper (defaults.hpp front_overhang_m, an estimate)
     double cab_rear=2.0;             // drive axle to the tractor frame's end (estimate: tag axle 1.295 m + 0.7 m)
     double cab_half_width=1.25;      // 2.5 m tractor (estimate)
     double hitch=.478;               // fifth wheel behind the drive axle (LCC fit; configuration 0.508)
