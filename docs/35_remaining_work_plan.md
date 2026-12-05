@@ -332,6 +332,8 @@
 
 **설치함: 주행 스택 `cfd26a9`(S48)**(2026-12-04 17:51). HEAD 사본 폴더를 `cfd26a9`로 옮겨 런처용 `ros2/install`에 `ets2_autonomy`만 다시 빌드(2분 27초, 메시지는 0.10.0 그대로). 새 빌드로 `planning_test` 132개, `drive_logic_test` 107개 통과. 시뮬레이터는 S47 소스 + S48 헤더 + `plan_lane_change` 후속 수정으로 `apps/sim/build-s47`에서 빌드해 ctest 39개 중 38 통과(1 건너뜀); 본 수집은 이 빌드(또는 그 뒤 다시 빌드한 것)로 돌림.
 
+**정리함(2026-12-05 20:1x): 약 4.4 GB를 `삭제후보`로 옮김.** `ros2/build`(10-12, Python 3.14 전 환경)·`ros2/build-head`·`log-head`(지금은 `build-py314`만 씀), `apps/sim/build-s47`·`build-s54`(최신은 `build-defaults`), `apps/sim/out`의 끝난 출력 `p112*`·`p113`·`p117*`·`verify-s1`·`batch-s36`·`batch-s42`·`batch-s42-fix`·`batch-s47`. `turn_scenes.py`가 쓰는 `batch-s47/plan*.json`은 자리에 남겼고, 학습은 이미 만든 `apps/learn/runs/traj/cache-s42`를 씁니다. 사용자가 정할 것(옮기지 않음): `bridge/recordings`(4.2 GB, 게임 녹화), `research/live/2026-10-08-renderdoc`(1.8 GB), `apps/learn/runs/traj`(1.8 GB), `research/downloads`(963 MB, 설치 파일), `ot/dist/backups`(693 MB, 옛 core DLL·pdb, ot 구역).
+
 **설치함: 주행 스택 `7a7cb2d`(`control/defaults.hpp` 분리)**(2026-12-05 15:4x). HEAD 작업 트리에서 `ets2_autonomy`만 `ros2/build-py314`로 다시 빌드해 `ros2/install`에 넣었습니다. planning 147, drive_logic 133, messages 13 통과. 동작은 바뀌지 않습니다.
 
 **설치함: pixi 환경 Python 3.14와 `ros2/install` 전체(`ets2_msgs` 0.11.0, relay, sensor_degradation, 주행 스택 `c2c08a0`, 43-2)**(2026-12-05 12:12–12:19, 커밋 `758bd76`). pixi의 python·icu·mkl을 AC-Autonomy-Lab 환경과 맞춰 두 프로젝트가 같은 패키지를 캐시에서 하드링크로 씁니다(457개 중 435개가 AC와 같음, 링크된 캐시 20.2 → 14.4 GB). 옛 CMake 캐시가 섞이지 않게 HEAD 작업 트리에서 새 빌드 폴더 `ros2/build-py314`로 네 패키지를 모두 다시 빌드했습니다(병렬 1). planning 147, drive_logic 133, messages 13, tests/python 136 통과. 런처를 다시 열면 적용됩니다. 어느 환경도 쓰지 않는 캐시 패키지는 `py -3 -I tools/pixi_cache_unused.py`(목록), `--delete`(지움)로 정리합니다. 지우는 것은 사용자가 합니다.
