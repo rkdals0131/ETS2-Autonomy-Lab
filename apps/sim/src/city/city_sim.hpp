@@ -108,12 +108,14 @@ struct CityConfig {
     // S51 (43-1s): AI vehicles put on the lanes at set times (sim_city --inject, CityTraffic::inject); only these
     // drive no_vehicles roads.
     std::vector<Injection> injections;
-    // drive_speed's turn_conflicts (contract C9, docs/43: the space a turn takes outside the own lane, the
-    // traffic predicted into it, go / slow / wait / creep / blocked). Needs the prediction headers (43-1).
+    // drive_speed's turn_conflicts (C9: the space a turn takes outside the own lane, the traffic predicted
+    // into it, go / slow / wait / creep / blocked). Needs the prediction headers.
     bool turn_conflicts=false;
-    // drive_speed's turn_predictor ("velocity", "line"; junction_turn::Inputs::predictor); empty: L3's
-    // default. An L3 without the input takes only "".
+    // drive_speed's turn_predictor ("velocity", "line", "intent"; junction_turn::Inputs::predictor); empty: L3's default.
     std::string turn_predictor;
+    // The planner's junction_c9 (junction_yield.hpp's C9 rules, the speed cap drive_speed applies as
+    // "planner" and its creep).
+    bool junction_c9=false;
 };
 
 struct StopEvent {
@@ -132,6 +134,9 @@ struct CityMetrics {
     // With the yield's intent looked at: planner ticks whose yield decision the other way differs (shadow:
     // with the intent the truck would go / wait; on: without it), ticks with a junction watched.
     long long intent_differs_ticks=0,intent_junction_ticks=0;
+    // junction_c9: planner ticks with a junction decided, with a Slow, a creep, a defence, the approach cap,
+    // the deadlock rule's change (and its episodes: runs of such ticks).
+    long long c9_junction_ticks=0,c9_slow_ticks=0,c9_creep_ticks=0,c9_defend_ticks=0,c9_approach_ticks=0,c9_deadlock_ticks=0,c9_deadlocks=0;
     // CitySim::check_intents: verdicts watched and the wrong ones (leaves but passed, passes but did not).
     long long intent_leaves_checked=0,intent_leaves_passed=0,intent_passes_checked=0,intent_passes_left=0;
     std::vector<nlohmann::json> intent_wrong;

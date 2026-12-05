@@ -43,6 +43,8 @@
 #define ETS2_SIM_C9 1
 #include "control/yard_follow.hpp"
 #include "prediction/st_plan.hpp"
+#include "control/planner_cap.hpp"
+#include <memory>
 #else
 #define ETS2_SIM_C9 0
 #endif
@@ -93,12 +95,7 @@ std::string side_file(const std::string& path,const char* side) {
 std::optional<LanePath> read_lane(const std::string& file) {
     try {return LanePath(file);} catch(const std::exception&) {return std::nullopt;}
 }
-// junction_turn::Inputs::predictor, Frame::inside and Frame::cost_ms, when the L3 tree has them. Without them the
-// simulator still builds; a predictor asked for is then an error.
-template<class I> void set_turn_predictor(I& in,const std::string& predictor) {
-    if constexpr(requires {in.predictor=predictor;}) in.predictor=predictor;
-    else if(!predictor.empty()) throw std::runtime_error("--turn-predictor: this L3 has no junction_turn::Inputs::predictor");
-}
+// Frame::inside and Frame::cost_ms, when the L3 tree has them.
 template<class F> bool frame_inside(const F& f) {
     if constexpr(requires {bool(f.inside);}) return f.inside;
     else return false;
@@ -173,6 +170,8 @@ struct CitySim::Planner {
     // S51: turn conflicts (C9, docs/43) as drive_speed: this frame's wait line given to the ACC instead of the planner's
     // (front bumper to it, m), the creep's pedals, the last C9 record counted (its cost).
     bool turn_wait=false;double turn_wait_ahead_m=NAN;
+    // The planner's speed cap as drive_speed receives it, the AI's planned curves for the intent predictor.
+    PlannerCap planner_cap;std::shared_ptr<const prediction::PlannedCurves> planned;std::string last_c9_change;
 #if ETS2_SIM_C9
     control::CrawlSpeed turn_crawl;bool turn_crawling=false;
 #endif
@@ -216,6 +215,8 @@ void CitySim::reset() {
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
+    c.yield_settings.c9=cfg_.junction_c9;
+    if((cfg_.junction_c9 || !cfg_.turn_predictor.empty()) && !ETS2_SIM_C9) throw std::runtime_error("junction_c9 and the turn predictor need the prediction headers");
     {
         const auto use=planning::intent_use_from(cfg_.yield_intent);
         const auto match=planning::intent_match_from(cfg_.intent_match);
@@ -533,7 +534,7 @@ void CitySim::lateral_frame() {
             in.set_speed=vset;
             in.must_stop=P.stops.active() && P.stops.stop().reason!=4 && std::isfinite(P.last_stop_s)
                          && P.last_stop_s-P.turns->provider_s(*P.lane,P.lane->progress)<150;
-            set_turn_predictor(in,cfg_.turn_predictor);
+            in.predictor=cfg_.turn_predictor;in.planned=P.planned.get();
         }
 #endif
         P.junction=P.turns->update(*P.lane,P.spans,in);
@@ -1098,6 +1099,7 @@ void CitySim::plan_tick() {
         w.signal=P.lever;w.signal_by=P.lever?2:0;w.signal_cancelled=false;
     }
     w.gap_front_m=ego_front;w.gap_rear_m=15;
+    w.body_rear_m=planning::body_rear_m(true);   // the sim's truck always tows its trailer
     w.objects=objects_;w.parked.clear();w.traffic_age_s=0;w.blocked_m=NAN;
     // The AI's intent (P1-17), as the core publishes it: the nearest intent_vehicles vehicles.
     w.intents.clear();w.intents_known=false;
@@ -1143,6 +1145,32 @@ void CitySim::plan_tick() {
     c.begin();
     P.tree.tickOnce();
     c.end();
+#if ETS2_SIM_C9
+    // The speed cap drive_speed gets (/ets2/planning/speed_cap, NaN none) and C9's counts.
+    if(cfg_.junction_c9) {
+        const double cap=c.speed_cap();
+        P.planner_cap.receive(t_,std::isfinite(cap)?cap:NAN);
+        const auto& y=c.yield_stop;
+        if(y.junction) {
+            ++metrics_.c9_junction_ticks;
+            metrics_.c9_slow_ticks+=y.plan==prediction::Plan::Slow;metrics_.c9_creep_ticks+=y.plan==prediction::Plan::Creep;
+            metrics_.c9_defend_ticks+=y.change=="defend";metrics_.c9_approach_ticks+=y.approach;
+            metrics_.c9_deadlock_ticks+=y.change=="deadlock";
+            if(y.change=="deadlock" && P.last_c9_change!="deadlock") ++metrics_.c9_deadlocks;
+        }
+        P.last_c9_change=y.junction?y.change:std::string();
+    }
+    // The AI's planned junction curves for the intent predictor (the nearest intent_vehicles, as the core).
+    if(cfg_.turn_predictor=="intent") {
+        std::vector<std::pair<double,size_t>> order;
+        for(size_t i=0;i<traffic_.vehicles.size();++i) {const auto b=traffic_.box(traffic_.vehicles[i]);order.push_back({std::hypot(b.x-x_,b.y-y_),i});}
+        const size_t n=std::min(order.size(),cfg_.intent_vehicles);
+        std::partial_sort(order.begin(),order.begin()+ptrdiff_t(n),order.end());
+        std::vector<planning::AiIntent> plans;
+        for(size_t k=0;k<n;++k) plans.push_back(ai_intent(traffic_.vehicles[order[k].second]));
+        P.planned=std::make_shared<const prediction::PlannedCurves>(prediction::planned_curves(plans));
+    }
+#endif
     if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off && (c.yield_stop.junction || c.yield_other.junction)) {
         ++metrics_.intent_junction_ticks;
         if(c.yield_stop.stop!=c.yield_other.stop) ++metrics_.intent_differs_ticks;
@@ -1242,10 +1270,16 @@ void CitySim::control() {
         const double gap_cap=P.lane_change.gap_speed(cruise_target);
         if(std::isfinite(gap_cap)) {speed_target=std::min(speed_target,gap_cap);cruise_target=std::min(cruise_target,gap_cap);}
     }
+    double planner_cap=INFINITY;
 #if ETS2_SIM_C9
     // Turn conflicts' cap (Slow, and the creep's speed), as drive_speed.
     if(drive_ && lane_frame && std::isfinite(junction.conflict_cap)) {
         speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
+    }
+    // The planner's cap (junction_c9), as drive_speed's "planner".
+    planner_cap=P.planner_cap.update(t_);
+    if(drive_ && lane_frame && std::isfinite(planner_cap)) {
+        speed_target=std::min(speed_target,planner_cap);cruise_target=std::min(cruise_target,planner_cap);
     }
 #endif
     const double path_s=provider_s(lane_s_);
@@ -1346,12 +1380,19 @@ void CitySim::control() {
                                ?P.turns->lane_s(lane,junction.wait_line_s)-lane_s_-front_offset-stop_margin:NAN;
         creeping=std::isfinite(creep_end) && !(planner_line && P.last_stop_s<=junction.wait_line_s) && out.mode!=AccMpc::Emergency
                  && !(P.lead.valid && P.lead.id!=stop_point_lead_id && P.lead.id!=lane_end_lead_id && P.lead.gap_m<std::max(0.0,creep_end)+5);
-        if(creeping) {
-            const double speed=std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0;
-            const auto pedals=P.turn_crawl.update(creep_end>.05?std::min(speed,std::sqrt(2*.5*std::max(0.0,creep_end))):0.0,0.0,v_,control_dt);
+        // The planner's creep (junction_c9), as drive_speed: its yield line with the creep's speed as its cap.
+        const double planner_end=drive_ && planner_line && P.stops.active() && P.stops.stop().reason==4 && planner_cap<=1.05 && std::isfinite(P.last_stop_s)
+                                 ?P.turns->lane_s(lane,P.last_stop_s)-lane_s_-front_offset-stop_margin:NAN;
+        const bool planner_creeping=!creeping && std::isfinite(planner_end) && planner_end<=6 && out.mode!=AccMpc::Emergency
+                                    && !(P.lead.valid && P.lead.id!=stop_point_lead_id && P.lead.id!=lane_end_lead_id && P.lead.gap_m<std::max(0.0,planner_end)+5);
+        if(creeping || planner_creeping) {
+            const double end=creeping?creep_end:planner_end;
+            const double speed=creeping?(std::isfinite(junction.conflict_cap)?junction.conflict_cap:1.0):planner_cap;
+            const auto pedals=P.turn_crawl.update(end>.05?std::min(speed,std::sqrt(2*.5*std::max(0.0,end))):0.0,0.0,v_,control_dt);
             creep_throttle=pedals.throttle;creep_brake=pedals.brake;
         } else if(P.turn_crawling) P.turn_crawl.reset();
-        P.turn_crawling=creeping;
+        P.turn_crawling=creeping || planner_creeping;
+        creeping=creeping || planner_creeping;
     }
 #endif
     if(creeping) {
@@ -2087,6 +2128,10 @@ void CitySim::finish() {
                        {"leaves_checked",metrics_.intent_leaves_checked},{"leaves_passed",metrics_.intent_leaves_passed},
                        {"passes_checked",metrics_.intent_passes_checked},{"passes_left",metrics_.intent_passes_left},
                        {"unresolved",intent_checks_.size()},{"wrong",metrics_.intent_wrong}};
+    // The junction entry on C9 (junction_c9) and the turn predictor.
+    m["junction_c9"]={{"on",cfg_.junction_c9},{"turn_predictor",cfg_.turn_predictor},{"junction_ticks",metrics_.c9_junction_ticks},
+                      {"slow_ticks",metrics_.c9_slow_ticks},{"creep_ticks",metrics_.c9_creep_ticks},{"defend_ticks",metrics_.c9_defend_ticks},
+                      {"approach_ticks",metrics_.c9_approach_ticks},{"deadlock_ticks",metrics_.c9_deadlock_ticks},{"deadlocks",metrics_.c9_deadlocks}};
     {
         // The lateral measures (CityMetrics::Lateral).
         const auto& l=metrics_.lateral;
