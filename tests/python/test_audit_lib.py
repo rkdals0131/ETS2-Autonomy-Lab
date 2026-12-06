@@ -5,6 +5,7 @@ only the kinds, severities, confidence values and the numbers and names the evid
 
 Run: py -3 -m unittest tests.python.test_audit_lib -v   (or pixi run test-python)
 """
+from datetime import datetime
 import json
 import math
 from pathlib import Path
@@ -319,7 +320,7 @@ class Detectors(unittest.TestCase):
         col = dt.anomaly("collision", 2, T0 + 0.5, T0 + 0.6, "k", "감속 4.7 m/s², x")
         abort = dt.anomaly("lane_change_abort", 3, found[0]["t0"] + 0.2, found[0]["t0"] + 0.2, "차선 변경 중단(상태기계 Abort)", "")
         out = audit.cross_check([contact, col, abort] + found)
-        self.assertEqual(contact["confidence"], "높음")
+        self.assertEqual(contact["confidence"], "high")
         self.assertEqual(col["severity"], 1)
         self.assertNotIn(abort, out)
 
@@ -332,7 +333,8 @@ def context(**over):
          "junction_notes": [], "lane_ends": [], "no_curves": [], "loop": [], "lane_change": [], "lane_change_logs": [],
          "blinker": 0, "late_stop": [], "stop_passed": [], "lead": [], "overspeed": [], "lcc_error": [], "yields": 0,
          "contact": [], "stops": [], "driver_throttle_s": 0.0, "limit_kmh": 50.0, "set_now_kmh": 50.0, "decision": "",
-         "lcc_state": 1, "offset_max": 0.1, "offset_signed": 0.1, "speed_before": 30.0, "lat_accel": [], "route_error": ""}
+         "lcc_state": 1, "offset_max": 0.1, "offset_signed": 0.1, "speed_before": 30.0, "lat_accel": [], "route_error": "",
+         "yard_no_job": False, "lane_far_m": math.nan, "no_steer": None, "capture": None, "lane_changes": [], "let_go": None}
     c.update(over)
     return c
 
@@ -354,7 +356,7 @@ class SiteEnds(unittest.TestCase):
         self.assertEqual(dt.site_end_verdict("ferry", None, False)[0], 5)
         # A facility's entry with a route: the lane did not end at the route's end (2); without one, the default rule's.
         sev, _, cause, conf = dt.site_end_verdict("site_entry", site, True)
-        self.assertEqual((sev, conf), (2, "중간"))
+        self.assertEqual((sev, conf), (2, "medium"))
         self.assertEqual(dt.site_end_verdict("site_entry", site, True, main=False)[0], 3)
         self.assertEqual(dt.site_end_verdict("site_entry", None, False)[0], 5)
 
@@ -433,7 +435,7 @@ class Reasons(unittest.TestCase):
         top = dg.infer(context(divergence=div, lane_turn=0.0, turn_after=92.0,
                                route={"revision": 5, "prefabs": 0, "unavailable": "no route"}))[0]
         self.assertEqual(top[2], "diverged")
-        self.assertEqual(top[1], "높음")
+        self.assertEqual(top[1], "high")
 
     def test_set_speed_change_and_curve_takeover(self):
         top = dg.infer(context(reason="cruise_button_off", set_kmh=37.0, next_start=T0 + 5, next_set_kmh=91.0))[0]
@@ -442,10 +444,175 @@ class Reasons(unittest.TestCase):
                                lane_turn=-39.0, turn_after=-43.0, divergence={"kind": "near", "max_m": 1.7, "first": None, "heading_deg": 2},
                                driver_throttle_s=7.0))[0]
         self.assertEqual(top[2], "curve_takeover")
-        self.assertEqual(top[1], "중간")
+        self.assertEqual(top[1], "medium")
 
     def test_unknown(self):
         self.assertEqual(dg.infer(context(onsets={"brake": {"start": T0, "lead_s": 0.0, "peak": 1.0}}))[0][2], "unknown")
+
+
+# The yard drive of 2026-12-07 (bridge/recordings/20261207-021022-6a40681f, logs 20261207-021016): its log
+# lines cut short and its recorded values.
+T_YARD = datetime(2026, 12, 7, 2, 10, 22, tzinfo=al.KST).timestamp()
+NO_LANE_1 = ("02:11:21.921 Disengaged: autopilot_no_lane (nobody steered (offset 2.25 m, heading error 0.144 rad from the lane; "
+             "LCC takes it within 1.85 m of its centre and 0.1 rad): stopped, parking brake set) after 14.0 s at -0.0 km/h; last 2 s: "
+             "driver throttle 0.00 brake 0.00 steering 0.00, LCC searching (searching 18 samples), speed set by set, lane path 8 revision 3, "
+             "state age max 16 ms; 90 samples in C:\\x\\disengage.jsonl\n")
+START_FAILED = ("02:10:42.574 Disengaged: autopilot_start_failed (not on a lane (lane file is 54010.850079 m from the truck, 0.000000 m ahead): "
+                "drive onto the lane, then engage) after 2.9 s at -0.0 km/h; last 2 s: driver throttle 0.00 brake 0.00 steering 1.00, "
+                "LCC searching (searching 19 samples), speed set by set, state age max 15 ms; 27 samples in C:\\x\\disengage.jsonl\n")
+SECOND_NO_LANE = (
+    "02:14:56.469 Lane file: took path 24 revision 9 from the main file (path 23 revision 11: Cannot open lane file C:\\x\\follow-lane.right.json)\n"
+    "02:14:58.225 Lane change to the right done\n"
+    "02:15:02.144 LCC: searching for a lane (offset 2.25921 m, heading error -0.00578812 rad, lane width 4.5 m)\n"
+    "02:15:02.145 Autopilot: nobody steers (offset 2.26 m, heading error -0.006 rad from the lane; LCC takes it within 1.85 m of its centre "
+    "and 0.1 rad) at 54 km/h: no throttle\n"
+    "02:15:03.146 Autopilot: nobody steers for 1.0 s (offset 2.24 m, heading error -0.001 rad from the lane; LCC takes it within 1.85 m of "
+    "its centre and 0.1 rad): braking to a stop from 54 km/h\n"
+    "02:15:07.164 Autopilot: stopped without steering (offset 2.26 m, heading error -0.006 rad from the lane; LCC takes it within 1.85 m of "
+    "its centre and 0.1 rad)\n"
+    "02:15:08.222 Disengaged: autopilot_no_lane (nobody steered (offset 2.26 m, heading error -0.006 rad from the lane; LCC takes it within "
+    "1.85 m of its centre and 0.1 rad): stopped, parking brake set) after 197.0 s at -0.0 km/h; last 2 s: driver throttle 0.00, "
+    "LCC searching (searching 18 samples); 90 samples in C:\\x\\disengage.jsonl\n"
+    "02:15:22.512 LCC: steering; merging over 24.3374 m from 0.844925 m\n")
+
+
+def yard_lines(text):
+    return al.parse_log(text, T_YARD)
+
+
+def clock(hms):
+    return al.log_time(tuple(hms.split(":")), T_YARD)
+
+
+class YardDrive(unittest.TestCase):
+    def test_disengaged_lines_with_parentheses_in_the_detail(self):
+        d = al.parse_drive_log(yard_lines(
+            "02:10:39.563 Driving armed; owner=speed-1, epoch=1, axes=7, autopilot at the limit +9 %, at most 90 km/h. The pad's LB+RT "
+            "or the cruise control button disengages.\n"
+            "02:20:52.084 Yard mode armed; owner=speed-1, epoch=8, axes=7; couple. The pad's LB+RT cancels (stop, parking brake).\n"
+            + START_FAILED + NO_LANE_1))
+        self.assertEqual([x["reason"] for x in d["disengaged"]], ["autopilot_start_failed", "autopilot_no_lane"])
+        self.assertEqual([x["armed_s"] for x in d["disengaged"]], [2.9, 14.0])
+        self.assertTrue(d["disengaged"][1]["detail"].endswith("stopped, parking brake set"))
+        self.assertEqual(al.lane_far_m(d["disengaged"][0]["detail"]), 54010.850079)
+        # Both armed lines are session starts, without a set speed.
+        self.assertEqual([round(t - T_YARD, 3) for t, _ in d["armed"]], [17.563, 630.084])
+        self.assertTrue(all(math.isnan(v) for _, v in d["armed"]))
+
+    def test_lcc_capture_range(self):
+        cap = al.lcc_capture(al.parse_drive_log(yard_lines(NO_LANE_1))["disengaged"][0]["detail"])
+        self.assertEqual((cap["offset_m"], cap["heading_rad"], cap["within_m"], cap["within_rad"]), (2.25, 0.144, 1.85, 0.1))
+        self.assertEqual(cap["outside"], ["offset", "heading"])
+        cap = al.lcc_capture("LCC: searching for a lane (offset 2.25921 m, heading error -0.00578812 rad, lane width 4.5 m) "
+                             "Autopilot: nobody steers (offset 2.26 m, heading error -0.006 rad from the lane; LCC takes it within 1.85 m "
+                             "of its centre and 0.1 rad) at 54 km/h: no throttle")
+        self.assertEqual(cap["offset_m"], 2.25921)
+        self.assertEqual(cap["outside"], ["offset"])
+
+    def test_lane_file_changes_and_no_steer_episode(self):
+        ev = al.parse_drive_log(yard_lines(SECOND_NO_LANE + "02:11:18.313 Lane file: Lane file belongs to another path; keeping path 1 "
+                                           "revision 1 (941 m left, distance_limit)\n02:11:19.711 junction 456b66b0d36c382b: the lane was "
+                                           "replaced during the wide turn; following the new lane as is\n"))["events"]
+        ev.sort(key=lambda e: e[0])
+        changes = al.lane_file_changes(ev, clock("02:15:02.144") - 8.0, clock("02:15:02.144") + 2.0)
+        self.assertEqual([(round(t - T_YARD, 3), k) for t, k, _ in changes], [(274.469, "took")])
+        changes = al.lane_file_changes(ev, clock("02:11:19.075") - 8.0, clock("02:11:19.075") + 2.0)
+        self.assertEqual([k for _, k, _ in changes], ["other_path", "wide_turn"])
+        eps = al.no_steer_episodes(ev)
+        self.assertEqual(len(eps), 1)
+        self.assertEqual((eps[0]["start"], eps[0]["braking"], eps[0]["end"]),
+                         (clock("02:15:02.145"), clock("02:15:03.146"), clock("02:15:08.222")))
+
+    def test_jsonl_disengagements_missing_from_drive_log(self):
+        jsonl = [{"event": "disengaged", "reason": "autopilot_start_failed", "time": "2026-12-07T02:10:42.573",
+                  "session_start": "2026-12-07T02:10:39.517", "armed_s": 2.9, "detail": "not on a lane (lane file is 54010.850079 m "
+                  "from the truck, 0.000000 m ahead): drive onto the lane, then engage"},
+                 {"event": "disengaged", "reason": "pad_button_off", "time": "2026-12-07T02:10:46.046",
+                  "session_start": "2026-12-07T02:10:43.474", "armed_s": 2.4, "detail": ""}]
+        drive = al.parse_drive_log(yard_lines(
+            "02:10:39.563 Driving armed; owner=speed-1, epoch=1, axes=7, autopilot at the limit +9 %, at most 90 km/h.\n"
+            "02:10:43.520 Driving armed; owner=speed-1, epoch=2, axes=7, autopilot at the limit +9 %, at most 90 km/h.\n"
+            "02:10:46.047 Disengaged: pad_button_off after 2.4 s at -0.0 km/h; last 2 s: driver throttle 0.00; 23 samples in x\n"))
+        for e in jsonl:
+            e["_t"] = dg.iso_local(e["time"])
+        self.assertEqual([e["reason"] for e in al.unmatched_disengagements(jsonl, [d["t"] for d in drive["disengaged"]])],
+                         ["autopilot_start_failed"])
+        ss = dg.sessions(signals(), dt.Logs(drive=drive, disengage=jsonl))
+        self.assertEqual([(s["reason"], s["end"] is not None) for s in ss],
+                         [("autopilot_start_failed", True), ("pad_button_off", True)])
+        self.assertEqual(round(ss[0]["start"] - T_YARD, 3), 17.517)
+
+    def test_decelerations_the_brake_does_not_explain(self):
+        # 02:15:04.0: 34.8 m/s^2 with the brake at 0.25; 02:15:05-07 the autopilot's stop held 2.5-2.7 m/s^2 at 0.25;
+        # 02:18:31.4: 70.5 m/s^2 into the barrier with the brake at 0.02.
+        self.assertEqual(list(dt.unexplained_decel([34.8, 2.7, 70.5], [0.25, 0.25, 0.02])), [True, False, True])
+
+    def test_closed_barrier_ahead_of_the_bumper(self):
+        # 02:18:31.384: the truck's pose, the front bumper 4.66 m ahead of it, and the five barriers of that moment's
+        # SemaphoreState (all prefab_uid 0, number 0); the first one opening (2) since 02:18:30.90, closed (1) before.
+        x, y, yaw, front = -1964.6790093170766, 8324.937457768965, -1.5704264137091128, 4.657975077629089
+        bars = [(-1962.507, 8319.137, 2), (-1945.328, 8396.718, 1), (-1950.129, 8401.102, 1), (-1921.845, 8525.371, 1), (-1917.46, 8530.172, 1)]
+        items = [{"kind": 2, "state": st, "x": bx, "y": by, "prefab_uid": 0, "number": 0} for bx, by, st in bars]
+        hits = al.barriers_ahead(x, y, yaw, front, items, 8.0, 3.0, 6.0)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual((hits[0]["x"], hits[0]["y"]), (-1962.507, 8319.137))
+        self.assertAlmostEqual(hits[0]["along"], 1.14, places=2)
+        self.assertAlmostEqual(hits[0]["side"], 2.17, places=2)
+        # Open, it is no cause; 40 m back up the road, it is out of reach.
+        self.assertEqual(al.barriers_ahead(x, y, yaw, front, [dict(items[0], state=3)], 8.0, 3.0, 6.0), [])
+        self.assertEqual(al.barriers_ahead(x, y + 40.0, yaw, front, items, 8.0, 3.0, 6.0), [])
+        times = [T_YARD + k for k in (488.84, 489.35, 489.88, 490.38, 490.90, 491.41)]
+        self.assertEqual(al.state_changes(times, [1, 1, 1, 1, 2, 2]), [(times[4], 1, 2)])
+
+    def test_barrier_at_a_collision(self):
+        ts = T_YARD + np.array([488.38, 488.90, 489.41])
+        bx, by = [-1962.507, -1945.328], [8319.137, 8396.718]
+        sema = {"t": ts, "off": np.array([0, 2, 4, 6]), "prefab_uid": np.zeros(6, dtype=np.uint64), "number": np.zeros(6),
+                "kind": np.full(6, 2.0), "x": np.array(bx * 3), "y": np.array(by * 3), "state": np.array([1, 1, 2, 1, 2, 1], dtype=float)}
+        tc = T_YARD + 489.384
+        pose = {"t": np.array([tc]), "x": np.array([-1964.6790093170766]), "y": np.array([8324.937457768965]),
+                "yaw": np.array([-1.5704264137091128])}
+        assist = {"t": np.array([tc]), "truck_front_m": np.array([4.657975077629089])}
+        b = dt.barrier_at(signals(semaphores=sema, pose=pose, assist=assist), tc)
+        self.assertEqual((b["x"], int(b["state"])), (-1962.507, 2))
+        self.assertEqual(b["changes"], [(float(ts[1]), 1, 2)])
+
+    def test_findings_while_nobody_steers(self):
+        ep = {"start": clock("02:15:02.145"), "end": clock("02:15:08.222"), "braking": clock("02:15:03.146"),
+              "line": "Autopilot: nobody steers (offset 2.26 m, heading error -0.006 rad from the lane; LCC takes it within 1.85 m of its "
+                      "centre and 0.1 rad) at 54 km/h: no throttle"}
+        lat = dt.anomaly("lateral_accel", 1, clock("02:14:59.9"), clock("02:15:02.6"), "a", "최대 14.1 m/s²")
+        col = dt.anomaly("collision", 1, clock("02:15:04.0"), clock("02:15:04.1"), "c", "감속 34.8 m/s²")
+        stop = dt.anomaly("hard_decel", 3, clock("02:15:04.6"), clock("02:15:07.0"), "d", "최대 2.8 m/s²")
+        before = dt.anomaly("lcc_error", 2, clock("02:15:01.3"), clock("02:15:02.1"), "e", "최대 2.22 m")
+        later = dt.anomaly("collision", 1, clock("02:18:31.3"), clock("02:18:31.5"), "b", "감속 70.5 m/s²")
+        dt.no_steer([lat, col, stop, before, later], [ep], T_YARD + 1000)
+        self.assertEqual([a.get("no_steer") for a in (lat, col, stop, before, later)], [ep["start"]] * 3 + [None, None])
+        self.assertIn(al.clock_text(ep["start"]), col["cause"])
+        self.assertIn(al.clock_text(ep["braking"]), stop["cause"])
+
+    def test_reasons_of_the_autopilots_releases(self):
+        top = dg.infer(context(reason="autopilot_start_failed", yard_no_job=True, lane_far_m=54010.850079,
+                               detail="not on a lane (lane file is 54010.850079 m from the truck, 0.000000 m ahead)"))[0]
+        self.assertEqual((top[1], top[2]), ("high", "start_failed"))
+        self.assertIn("54011 m", top[0])
+        go = clock("02:15:02.144")
+        ep = {"start": clock("02:15:02.145"), "end": clock("02:15:08.222"), "braking": clock("02:15:03.146"), "line": ""}
+        cap = al.lcc_capture("offset 2.25921 m, heading error -0.00578812 rad; LCC takes it within 1.85 m of its centre and 0.1 rad")
+        took = (clock("02:14:56.469"), "took", "Lane file: took path 24 revision 9 from the main file")
+        col = dt.anomaly("collision", 1, clock("02:15:04.0"), clock("02:15:04.1"), "c", "감속 34.8 m/s²; x")
+        c = context(reason="autopilot_no_lane", t=clock("02:15:08.222"), no_steer=ep, let_go=go, capture=cap,
+                    lane_changes=[took], collision=[col])
+        cands = dg.infer(c)
+        # The lane file changed 5.7 s before LCC let go: the swap, less sure than one within 3 s; the collision folded in.
+        self.assertEqual((cands[0][1], cands[0][2]), ("medium", "no_lane_swap"))
+        for value in ("-5.7 s", "2.26 m", "1.85 m", al.clock_text(col["t0"]), "34.8 m/s²"):
+            self.assertIn(value, cands[0][0])
+        self.assertEqual(cands[1][2], "collision")
+        other = (clock("02:11:18.313"), "other_path", "Lane file: Lane file belongs to another path")
+        top = dg.infer(dict(c, let_go=clock("02:11:19.075"), lane_changes=[other], collision=[]))[0]
+        self.assertEqual((top[1], top[2]), ("high", "no_lane_swap"))
+        self.assertEqual(dg.infer(dict(c, lane_changes=[], collision=[]))[0][2], "no_lane")
 
 
 class Report(unittest.TestCase):

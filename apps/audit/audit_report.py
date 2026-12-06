@@ -89,6 +89,10 @@ def _md(text):
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def _conf(code):
+    return dg.CONFIDENCE_KO.get(code, code)
+
+
 def csv_text(anomalies, start):
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
@@ -97,7 +101,7 @@ def csv_text(anomalies, start):
     for i, a in enumerate(anomalies, 1):
         w.writerow([i, a["severity"], dt.SEVERITY[a["severity"]], a["kind"], KIND_KO.get(a["kind"], a["kind"]),
                     al.clock_text(a["t0"]), al.clock_text(a["t1"]), f"{a['t0'] - start:.2f}", f"{a['t1'] - a['t0']:.2f}",
-                    _f(a["x"]), _f(a["y"]), a["title"], a["evidence"], a["cause"], a["confidence"], a.get("figure", ""),
+                    _f(a["x"]), _f(a["y"]), a["title"], a["evidence"], a["cause"], _conf(a["confidence"]), a.get("figure", ""),
                     " | ".join(a["logs"])])
     return buf.getvalue()
 
@@ -116,6 +120,9 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
     reasons = ", ".join(f"{dg.REASON_KO.get(k, k)} {v}" for k, v in sorted(st["by_reason"].items(), key=lambda kv: -kv[1]))
     L.append(f"- 해제 {st['disengagements']}번({reasons}), 운전자 개입 {st['interventions']}번 → 켜진 1 km당 개입 "
              f"{_f(st['interventions_per_km'], 2)}, 해제 {_f(st['disengagements_per_km'], 2)}")
+    rules = collections.Counter(c["candidates"][0][2] for c in contexts)
+    if rules:
+        L.append("- 해제의 추정 원인 규칙: " + ", ".join(f"`{k}` {v}" for k, v in sorted(rules.items(), key=lambda kv: (-kv[1], kv[0]))))
     counts = collections.Counter(a["severity"] for a in ranked)
     anomalous = [k for k in sorted(dt.SEVERITY) if k <= 4]
     L.append(f"- 찾은 이상 {sum(counts.get(k, 0) for k in anomalous)}개: " + ", ".join(f"{dt.SEVERITY[k]} {counts.get(k, 0)}" for k in anomalous)
@@ -131,9 +138,9 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
         L.append(f"### {i}. {al.clock_text(c['t'])} {dg.REASON_KO.get(c['reason'], c['reason'])}"
                  + (f" ({c['detail']})" if c["detail"] else "") + f", {_f(c['kmh'], 1)} km/h")
         L.append("")
-        L.append(f"- **추정 원인({conf})**: {main}")
+        L.append(f"- **추정 원인({_conf(conf)})**: {main}")
         for w, cf, _ in c["candidates"][1:4]:
-            L.append(f"- 다른 가능성({cf}): {w}")
+            L.append(f"- 다른 가능성({_conf(cf)}): {w}")
         for line in dg.facts_text(c):
             L.append(f"- {line}")
         fig = c.get("figure")
@@ -168,7 +175,7 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
                 span = al.clock_text(a["t0"]) + (f"–{al.clock_text(a['t1'])}" if a["t1"] - a["t0"] >= 0.5 else "")
                 L.append(f"- {span} {where} **{_md(a['title'])}** — {_md(a['evidence'])}")
                 if a["cause"]:
-                    L.append(f"  - 추정 원인({a['confidence'] or '-'}): {_md(a['cause'])}")
+                    L.append(f"  - 추정 원인({_conf(a['confidence']) or '-'}): {_md(a['cause'])}")
                 for line in a["logs"][:3]:
                     L.append(f"  - `{_md(line)}`")
                 if a.get("figure"):

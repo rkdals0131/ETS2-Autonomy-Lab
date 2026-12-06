@@ -20,7 +20,12 @@ REASON_KO = {"driver_brake": "운전자 브레이크", "driver_steering": "운�
              "acc_fault": "ACC 출력 오류", "error": "오류", "released": "해제(이유 모름)",
              # The autopilot's (P1-15, P1-16).
              "pad_button_off": "패드로 끔", "autopilot_start_failed": "자율주행 시작 실패", "destination_arrived": "목적지 도착",
-             "autopilot_no_lane": "조향 없음: 세우고 넘김"}
+             "autopilot_no_lane": "조향 없음: 세우고 넘김",
+             "yard_done": "야드 작업 끝", "yard_idle": "야드 모드 끝", "yard_failed": "야드 작업 실패", "yard_aborted": "야드 작업 중단",
+             "yard_cancelled": "야드 작업 취소", "yard_waiting": "야드 기다림"}
+CONFIDENCE_KO = {"high": "높음", "medium": "중간", "low": "낮음"}
+LANE_CHANGE_KO = {"took": "다른 path의 차로 파일을 씀", "other_path": "차로 파일이 다른 path 것이라 옛 차로를 붙듦",
+                  "wide_turn": "크게 돌기 중 차로가 바뀜"}
 
 
 def iso_local(text):
@@ -48,6 +53,15 @@ def sessions(sig, logs):
                         "last2s": "", "source": "drive.log"})
         for e in logs.disengage:
             e["_t"] = iso_local(e.get("time"))
+        # Disengagements disengage.jsonl has and drive.log's lines do not.
+        for e in al.unmatched_disengagements(logs.disengage, [s["end"] for s in out if s["end"] is not None]):
+            start = iso_local(e.get("session_start"))
+            if not math.isfinite(start):
+                start = e["_t"] - float(e.get("armed_s") or 0.0)
+            out = [s for s in out if not (s["end"] is None and start - 1.5 <= s["start"] <= e["_t"])]
+            out.append({"start": start, "end": e["_t"], "set_kmh": e.get("set_speed_kmh") or math.nan, "reason": e.get("reason", ""),
+                        "detail": e.get("detail", ""), "kmh": math.nan, "line": "", "last2s": "", "source": "disengage.jsonl"})
+        out.sort(key=lambda s: s["start"])
         for s in out:
             if s["end"] is None:
                 continue
@@ -282,6 +296,24 @@ def context(sig, logs, s, anomalies, all_sessions):
     v0 = sig.at("vehicle", "speed", t_from, 0.5)
     c["speed_before"] = v0 * 3.6 if math.isfinite(v0) else math.nan
     c["lat_accel"] = _near(anomalies, ("lateral_accel",), t - 6, t + 1)
+    ev = logs.drive["events"]
+    c["yard_no_job"] = any(b.startswith("Yard: nothing to start") and "(no job)" in b for tt, b in ev if s["start"] - 2.0 <= tt <= s["start"] + 1.0)
+    c["lane_far_m"] = al.lane_far_m(c["detail"])
+    if not math.isfinite(c["lane_far_m"]):
+        far = [al.lane_far_m(b) for tt, b in ev if s["start"] <= tt <= t and "lane file is" in b]
+        c["lane_far_m"] = far[-1] if far else math.nan
+    eps = [e for e in al.no_steer_episodes(ev) if s["start"] - 0.5 <= e["start"] <= t + 0.5]
+    c["no_steer"] = eps[-1] if eps else None
+    c["capture"], c["lane_changes"], c["let_go"] = None, [], None
+    if c["no_steer"]:
+        t_go = c["no_steer"]["start"]
+        search = [(tt, b) for tt, b in ev if t_go - 2.0 <= tt <= t_go + 0.5 and b.startswith("LCC: searching for a lane")]
+        if search:
+            t_go = min(t_go, search[-1][0])
+        c["let_go"] = t_go
+        # The search line's offset (logged first, full precision) and the autopilot line's capture range.
+        c["capture"] = al.lcc_capture((search[-1][1] + " " if search else "") + c["no_steer"]["line"])
+        c["lane_changes"] = al.lane_file_changes(ev, t_go - dt.TH["lane_swap_before_s"], t_go + dt.TH["lane_swap_after_s"])
     return c
 
 
@@ -311,7 +343,7 @@ def _lane_end_words(c):
 
 
 def infer(c):
-    """Candidate reasons, most likely first: (reason, confidence 높음/중간/낮음, rule id). Every rule
+    """Candidate reasons, most likely first: (reason, confidence high/medium/low, rule id). Every rule
     whose facts are there adds one; the order is the rules' order below."""
     out = []
     reason = c["reason"]
@@ -320,9 +352,16 @@ def infer(c):
     div = c["divergence"]
     turn, lane_turn = c["turn_after"], c["lane_turn"]
     if reason == "game_paused":
-        out.append(("게임 일시정지(사용자가 메뉴·지도를 엶). 주행 문제 아님", "높음", "pause"))
+        out.append(("게임 일시정지(사용자가 메뉴·지도를 엶). 주행 문제 아님", "high", "pause"))
     if reason in ("acc_fault", "error", "relay_release", "node_stopped"):
-        out.append((f"소프트웨어 해제: {REASON_KO.get(reason, reason)} {c['detail']}", "높음", "software"))
+        out.append((f"소프트웨어 해제: {REASON_KO.get(reason, reason)} {c['detail']}", "high", "software"))
+    if reason == "autopilot_start_failed":
+        out.append(_start_failed(c))
+    if reason == "autopilot_no_lane":
+        out.append(_no_lane(c))
+    if reason.startswith("yard_"):
+        out.append((f"야드 모드가 끝나 넘김: {REASON_KO.get(reason, reason)}" + (f"({c['detail']})" if c["detail"] else ""),
+                    "high", "yard"))
     if c["collision"] or c["contact"]:
         col = (c["collision"] or c["contact"])[0]
         why = f"충돌 {al.clock_text(col['t0'])}: {col['evidence']}"
@@ -334,7 +373,7 @@ def infer(c):
             why += "; 그 길로 간 까닭: " + "; ".join(lead[:3])
         if c["reverse_after"] or c["reverse_before"]:
             why += "; 이어서 운전자가 후진"
-        out.append((why, "높음", "collision"))
+        out.append((why, "high", "collision"))
     if reason == "lane_end":
         end = c["end_reason"] or ""
         if end in dt.SITE_END_REASONS:
@@ -351,14 +390,10 @@ def infer(c):
             why += f"; 그 전 {c['loop'][0]['evidence']}"
         if ends:
             why += "; " + "; ".join(ends[:2])
-        out.append((why, "높음", "lane_end"))
+        out.append((why, "high", "lane_end"))
     # The autopilot's own ends (P1-15, P1-16): the detail says what happened.
     if reason == "destination_arrived":
-        out.append(("목적지에 서서 주차 브레이크를 걸고 넘김" + (f"({c['detail']})" if c["detail"] else ""), "높음", "arrived"))
-    if reason == "autopilot_start_failed":
-        out.append((f"자율주행 시작 실패: {c['detail'] or '이유 없음'}", "높음", "start_failed"))
-    if reason == "autopilot_no_lane":
-        out.append((f"아무도 조향하지 않아(LCC 차로 잃음) 세우고 주차 브레이크를 걸고 넘김: {c['detail']}", "높음", "no_lane"))
+        out.append(("목적지에 서서 주차 브레이크를 걸고 넘김" + (f"({c['detail']})" if c["detail"] else ""), "high", "arrived"))
     driver = reason in DRIVER_REASONS
     if driver and c["reverse_after"] and not c["collision"]:
         rev = c["reverse_after"][0]
@@ -369,28 +404,28 @@ def infer(c):
             lc = f"; 해제는 {'왼쪽' if side < 0 else '오른쪽'} 차선 변경 시작 {c['t'] - t_lc:.1f} s 뒤"
         if route or ends:
             out.append((f"운전자가 서서 후진{rev_words}: 트럭이 가려던 길이 아님(차로가 잘못된 길로 감){lc} — " + "; ".join((route + ends)[:3]),
-                        "높음" if route else "중간", "reverse_after"))
+                        "high" if route else "medium", "reverse_after"))
         else:
             why = "운전자가 서서 후진: 그때 차로는 경로를 벗어나지 않았음 — 앞이 막혔거나 회전이 좁아 다시 대려 한 것으로 봄"
             if c["junction_notes"]:
                 why += "; drive_speed: " + " / ".join(b[:110] for _, b in c["junction_notes"][-2:])
             if c["recalc_after"]:
                 why += f"; 이어서 {c['recalc_after'][0]['title']}"
-            out.append((why, "낮음", "reverse_after"))
+            out.append((why, "low", "reverse_after"))
     if driver and div and div["kind"] in ("turned", "drifted") and not c["collision"] and not c["lane_change"]:
         side = "왼쪽" if (div["heading_deg"] or 0) > 0 else "오른쪽"
         lane_words = f"차로는 {_turn_words(lane_turn)}, 트럭은 {_turn_words(turn)}" if math.isfinite(turn) else ""
         moved = "벗어나 " + side + "으로 감" if div["kind"] == "turned" else f"{div['max_m']:.1f} m 옆으로 벗어남"
         if route:
             out.append((f"차로가 경로와 갈라짐: 운전자가 차로를 {moved}({lane_words}) — " + "; ".join(route[:3]),
-                        "높음", "diverged_route"))
+                        "high", "diverged_route"))
         else:
             no_route = ""
             if not c["route"] or c["route"]["unavailable"] or c["route"]["prefabs"] == 0:
                 no_route = "; 경로 없음" + (f"(provider: {c['route_error']})" if c.get("route_error") else "") + \
                     " — provider는 기본 규칙(직진·가장 작은 회전)으로 출구를 고름"
             out.append((f"차로가 트럭(운전자)이 가려는 길과 갈라짐: {moved}({div['max_m']:.1f} m, {lane_words}){no_route}"
-                        + (f"; {'; '.join(ends[:2])}" if ends else ""), "중간" if not no_route else "높음", "diverged"))
+                        + (f"; {'; '.join(ends[:2])}" if ends else ""), "medium" if not no_route else "high", "diverged"))
     steer = c["onsets"].get("steering")
     straight = math.isfinite(lane_turn) and abs(lane_turn) < 15
     if driver and c["mismatch"] and steer and straight and div and div["kind"] in ("near", "side_lane") and div["max_m"] >= 1.0 \
@@ -398,7 +433,7 @@ def infer(c):
         a, d = c["mismatch"][0]
         side = "왼쪽" if c["offset_signed"] > 0 else "오른쪽"
         out.append((f"운전자가 곧은 길에서 {side}으로 {div['max_m']:.1f} m 옮김: 앞 {_dist(d)}의 경로 회전에 따라가는 차로가 갈 수 없음"
-                    f"(route_lane_mismatch) — 경로 출구로 가는 차로로 옮기려 한 것으로 봄", "낮음", "to_route_lane"))
+                    f"(route_lane_mismatch) — 경로 출구로 가는 차로로 옮기려 한 것으로 봄", "low", "to_route_lane"))
     if driver and steer and math.isfinite(lane_turn) and abs(lane_turn) >= 20 and math.isfinite(turn) and abs(turn) >= 15 \
             and (turn > 0) == (lane_turn > 0) and (not div or div["kind"] == "near") and not c["collision"]:
         why = (f"운전자가 {'좌' if lane_turn > 0 else '우'}회전 곡선을 직접 조향(차로 {lane_turn:+.0f}°, 트럭 {turn:+.0f}°로 같은 쪽, "
@@ -407,43 +442,94 @@ def infer(c):
             why += f"; 그 전 가속 페달로 {c['driver_throttle_s']:.0f} s 덮어써 {_f(c['speed_before'], 0)} → {_f(c['kmh'], 0)} km/h로 빨라진 채 들어감"
         if c["lat_accel"]:
             why += f"; {c['lat_accel'][0]['title']} {c['lat_accel'][0]['evidence']}"
-        out.append((why, "중간" if c["driver_throttle_s"] > 2 else "낮음", "curve_takeover"))
+        out.append((why, "medium" if c["driver_throttle_s"] > 2 else "low", "curve_takeover"))
     if driver and div and div["kind"] == "side_lane" and not c["lane_change"]:
-        out.append((f"운전자가 옆 차로로 옮김({div['max_m']:.1f} m)", "중간", "side_lane"))
+        out.append((f"운전자가 옆 차로로 옮김({div['max_m']:.1f} m)", "medium", "side_lane"))
     if driver and c["lane_change"]:
         t_lc, side = c["lane_change"][0]
         lc_logs = "; ".join(b for _, b in c["lane_change_logs"][-2:])
         out.append((f"차선 변경 중 개입({'왼쪽' if side < 0 else '오른쪽'}, 시작 {c['t'] - t_lc:.1f} s 뒤){'; ' + lc_logs if lc_logs else ''}",
-                    "중간", "lane_change"))
+                    "medium", "lane_change"))
     if driver and c["lead"]:
-        out.append((f"앞차와 가까움: {c['lead'][0]['title']} {c['lead'][0]['evidence']}", "중간", "lead"))
+        out.append((f"앞차와 가까움: {c['lead'][0]['title']} {c['lead'][0]['evidence']}", "medium", "lead"))
     if driver and (c["late_stop"] or c["stop_passed"]):
         a = (c["late_stop"] or c["stop_passed"])[0]
-        out.append((f"{a['title']}: {a['evidence']}", "중간", "late_stop"))
+        out.append((f"{a['title']}: {a['evidence']}", "medium", "late_stop"))
     if reason in ("cruise_button_off", "cruise_button_reengage") and c["next_start"] and c["next_start"] - c["t"] < 30:
         if math.isfinite(c["next_set_kmh"]) and math.isfinite(c["set_kmh"]) and abs(c["next_set_kmh"] - c["set_kmh"]) >= 8:
             why = f"설정 속도를 바꾸려고 껐다 켬({c['set_kmh']:.0f} → {c['next_set_kmh']:.0f} km/h, {c['next_start'] - c['t']:.0f} s 뒤 다시 켬)"
             if c["driver_throttle_s"] > 2:
                 why += f"; 그 전 운전자가 가속 페달로 {c['driver_throttle_s']:.0f} s 덮어씀"
-            out.append((why, "중간", "set_speed"))
+            out.append((why, "medium", "set_speed"))
     if driver and c["driver_throttle_s"] > 3 and math.isfinite(c["limit_kmh"]) and math.isfinite(c["set_now_kmh"]) \
             and c["set_now_kmh"] < c["limit_kmh"] - 10:
         out.append((f"설정 속도({c['set_now_kmh']:.0f} km/h)가 제한({c['limit_kmh']:.0f})보다 낮아 운전자가 가속 페달로 {c['driver_throttle_s']:.0f} s 덮어씀",
-                    "낮음", "slow_set"))
+                    "low", "slow_set"))
     if driver and c["lcc_error"]:
-        out.append((f"차로 추종 오차: {c['lcc_error'][0]['title']} {c['lcc_error'][0]['evidence']}", "중간", "lcc_error"))
+        out.append((f"차로 추종 오차: {c['lcc_error'][0]['title']} {c['lcc_error'][0]['evidence']}", "medium", "lcc_error"))
     if driver and c["yields"] >= 2 and not any(r[2].startswith("diverged") for r in out):
-        out.append((f"그 전 20 s에 LCC가 운전자 조향에 {c['yields']}번 비켜 줌(운전자가 차로 안 위치를 고치려 함)", "낮음", "yields"))
+        out.append((f"그 전 20 s에 LCC가 운전자 조향에 {c['yields']}번 비켜 줌(운전자가 차로 안 위치를 고치려 함)", "low", "yields"))
     if driver and c["overspeed"]:
-        out.append((f"{c['overspeed'][0]['title']}: {c['overspeed'][0]['evidence']}", "낮음", "overspeed"))
+        out.append((f"{c['overspeed'][0]['title']}: {c['overspeed'][0]['evidence']}", "low", "overspeed"))
     if not out and reason == "pad_button_off":
         inputs = ", ".join(f"{_input_ko(k)} {v['lead_s']:.1f} s 전부터(최대 {v['peak']:+.2f})" for k, v in c["onsets"].items())
         lcc = {0: "꺼짐", 1: "조향 중", 2: "운전자에게 비켜 줌", 3: "차로 찾는 중"}.get(int(c["lcc_state"]) if math.isfinite(c["lcc_state"]) else -1, "모름")
-        out.append((f"운전자가 패드 조합으로 끔(LCC {lcc}, 켜진 지 {c['armed_s']:.1f} s" + (f"; {inputs}" if inputs else "") + ")", "낮음", "pad_off"))
+        out.append((f"운전자가 패드 조합으로 끔(LCC {lcc}, 켜진 지 {c['armed_s']:.1f} s" + (f"; {inputs}" if inputs else "") + ")", "low", "pad_off"))
     if not out:
         inputs = ", ".join(f"{_input_ko(k)} {v['lead_s']:.1f} s 전부터(최대 {v['peak']:+.2f})" for k, v in c["onsets"].items())
-        out.append((f"원인을 가리지 못함: {REASON_KO.get(reason, reason)}" + (f", {inputs}" if inputs else ""), "낮음", "unknown"))
+        out.append((f"원인을 가리지 못함: {REASON_KO.get(reason, reason)}" + (f", {inputs}" if inputs else ""), "low", "unknown"))
     return out
+
+
+def _start_failed(c):
+    """autopilot_start_failed: the truck off the map's lanes, in a yard with no job, the lane file far."""
+    why = "자율주행 시작 실패: 지도 차로 밖"
+    if c["yard_no_job"]:
+        why += "; 야드 안(일 없음: \"Yard: nothing to start ... (no job)\")"
+    far = c["lane_far_m"]
+    if math.isfinite(far):
+        why += (f"; 차로 파일이 트럭에서 {far:.0f} m(다른 곳의 차로)" if far > dt.TH["lane_far_m"]
+                else f"; 트럭이 차로 파일에서 {far:.1f} m 벗어남")
+    return why + (f" — {c['detail']}" if c["detail"] else ""), "high", "start_failed"
+
+
+def _capture_words(cap):
+    """The truck against LCC's capture range when it let go, as words."""
+    if not cap:
+        return ""
+    parts = []
+    if math.isfinite(cap["offset_m"]):
+        parts.append(f"옆 {cap['offset_m']:+.2f} m" + (f" > 잡는 범위 {cap['within_m']:.2f} m" if "offset" in cap["outside"] else
+                                                     (f"(잡는 범위 {cap['within_m']:.2f} m 안)" if math.isfinite(cap["within_m"]) else "")))
+    if math.isfinite(cap["heading_rad"]):
+        parts.append(f"방향 {cap['heading_rad']:+.3f} rad" + (f" > 잡는 범위 {cap['within_rad']:.2f} rad" if "heading" in cap["outside"] else
+                                                          (f"(잡는 범위 {cap['within_rad']:.2f} rad 안)" if math.isfinite(cap["within_rad"]) else "")))
+    return ", ".join(parts)
+
+
+def _no_lane(c):
+    """autopilot_no_lane: LCC let go of the lane (after the lane file changed, when it did), nobody
+    steered, the autopilot stopped and handed over; a collision while nobody steered folded in."""
+    t_go = c["let_go"] if c["let_go"] is not None else c["t"]
+    changes = c["lane_changes"]
+    if changes:
+        why = "차로 파일이 바뀌어 LCC가 놓음: " + "; ".join(
+            f"{al.clock_text(tt)} {LANE_CHANGE_KO[kind]}({tt - t_go:+.1f} s, \"{body[:90]}\")" for tt, kind, body in changes[:3])
+        conf, rule = ("high" if any(-3.0 <= tt - t_go <= dt.TH["lane_swap_after_s"] for tt, _, _ in changes) else "medium"), "no_lane_swap"
+    else:
+        why, conf, rule = "LCC가 차로를 놓음(그 앞뒤에 차로 파일 바뀜 없음)", "medium", "no_lane"
+    cap = _capture_words(c["capture"])
+    if cap:
+        why += f"; 놓을 때 {cap}"
+    ep = c["no_steer"]
+    why += f"; {al.clock_text(t_go)}부터 아무도 조향하지 않음"
+    if ep and ep["braking"] is not None:
+        why += f", {al.clock_text(ep['braking'])}에 세우기 시작"
+    why += ", 서서 주차 브레이크를 걸고 넘김"
+    hits = [a for a in c["collision"] + c["contact"] if a["t1"] >= t_go - 0.5]
+    if hits:
+        why += f"; 조향 없던 중 충돌 {al.clock_text(hits[0]['t0'])}: {hits[0]['evidence'].split(';')[0]}"
+    return why, conf, rule
 
 
 def _turn_words(deg):
@@ -505,7 +591,7 @@ def disengagements(sig, logs, anomalies):
         c["candidates"] = cands
         contexts.append(c)
         main, conf, rule = cands[0]
-        others = "; ".join(f"{w}({cf})" for w, cf, _ in cands[1:3])
+        others = "; ".join(f"{w}({CONFIDENCE_KO.get(cf, cf)})" for w, cf, _ in cands[1:3])
         logs_near = logs.lines(c["t"] - 20, c["t"] + 1, ("drive",), r"^(?!speed=)", 6) + \
             logs.lines(c["t"] - 60, c["t"] + 1, ("follow",), r"^(end |route:|prefab .*crossed|prefab .*route ahead)", 3)
         sev = 1 if s["reason"] != "game_paused" else 4

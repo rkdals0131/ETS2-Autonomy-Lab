@@ -23,7 +23,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `summary.md` | 머리말(거리, 어시스트가 켜진 거리·시간의 비율, 해제 수, 켜진 1 km당 운전자 개입), 해제마다 추정 원인(확신, 다른 가능성, 앞뒤 맥락, 관련 로그 줄, 그림), 심각도 순 목록(종류별로 근거가 큰 것 6개, 나머지는 개수), 종류별 개수, 토픽별 기록 크기 |
 | `anomalies.csv` | 모든 항목: 순위, 심각도, 종류, 시작·끝 시각(한국 시각, 기록 시작부터 s), 위치(ROS world x, y), 무엇, 근거 숫자, 추정 원인, 확신, 그림, 관련 로그 줄. UTF-8(BOM) |
 | `figures/*.png` | 해제(일시정지 빼고) 전부와 심각도 1–2 상위 항목: 왼쪽은 지도(그때 따르던 차로, 트럭 경로 이전·이후, 그때의 교통 상자, 트럭·트레일러 외곽), 오른쪽은 시간에 따른 속도(제한, ACC 목표), 차로 옆 오프셋, 방향 오차, 운전자 입력. 회색 띠는 어시스트가 켜진 때 |
-| `stats.json` | 통계, 종류별 개수, 해제마다 추정 원인과 규칙 이름 |
+| `stats.json` | 통계, 종류별 개수, 해제마다 추정 원인과 규칙 이름. 확신은 코드 값(`high`·`medium`·`low`)이고 `summary.md`·CSV를 쓸 때만 높음·중간·낮음으로 바꿈 |
 | `signals.npz` | bag에서 뽑은 배열(캐시) |
 
 심각도: 1 충돌·개입 원인, 2 안전, 3 편안함, 4 자료·소프트웨어, 5 참고(이상 아님: 목적지·페리 입구 같은 차로 끝, P1-16). 같은 심각도 안에서는 근거 크기(`score`) 순입니다. 머리말의 "찾은 이상" 수에 5는 넣지 않고 따로 적습니다.
@@ -48,7 +48,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 
 ### 1. 해제와 원인 (`disengage`, 심각도 1, 일시정지는 4)
 
-해제는 `drive.log`의 "Disengaged:" 줄과 `disengage.jsonl`, 없으면 DriveState의 armed가 꺼진 때입니다. 해제 앞 10–20 s와 뒤 20 s에서 모으는 사실: 운전자 입력(조향·브레이크·가속이 해제 몇 초 전부터 이어졌는지, 최대값), 충돌·접촉(−8–+1.5 s), 후진(앞뒤), 해제 전 차로(그때의 `/ets2/drive/lane`)와 트럭 경로의 어긋남(최대 거리, 끝의 방향 차, 차로 앞 60 m와 트럭의 다음 60 m 방향 변화; 후진 구간은 뺌), 남은 차로와 provider의 끝 이유, 그때의 경로(revision, prefab 수, 없음), 해제 전에 provider가 내린 경로 판단(경로 출구에 갈 수 없음, 경로를 벗어나는 곳, 같은 prefab에서 출구가 바뀜, 게임의 경로 재계산; 일시정지·위치 이동 뒤 재계산은 뺌), 그때 따르던 path의 끝(300 m 안), 고리, 차선 변경, 운전자 깜빡이, 정지 지점과 늦은 정지, 앞차 간격, 제한속도 초과, LCC 오차와 비켜 준 횟수, 운전자 가속 덮어쓰기 시간, 다시 켠 시각과 설정 속도, 그때의 판단 문구.
+해제는 `drive.log`의 "Disengaged:" 줄(이유 뒤 괄호 안에 괄호가 또 있어도 읽음), 그 줄이 없는 `disengage.jsonl`의 해제(1 s 안에 같은 해제가 없을 때), 로그가 없으면 DriveState의 armed가 꺼진 때입니다. 세션 시작은 "Driving armed;"·"Yard mode armed;" 줄(자율주행 줄은 설정 속도 없음)입니다. 해제 앞 10–20 s와 뒤 20 s에서 모으는 사실: 운전자 입력(조향·브레이크·가속이 해제 몇 초 전부터 이어졌는지, 최대값), 충돌·접촉(−8–+1.5 s), 후진(앞뒤), 해제 전 차로(그때의 `/ets2/drive/lane`)와 트럭 경로의 어긋남(최대 거리, 끝의 방향 차, 차로 앞 60 m와 트럭의 다음 60 m 방향 변화; 후진 구간은 뺌), 남은 차로와 provider의 끝 이유, 그때의 경로(revision, prefab 수, 없음), 해제 전에 provider가 내린 경로 판단(경로 출구에 갈 수 없음, 경로를 벗어나는 곳, 같은 prefab에서 출구가 바뀜, 게임의 경로 재계산; 일시정지·위치 이동 뒤 재계산은 뺌), 그때 따르던 path의 끝(300 m 안), 고리, 차선 변경, 운전자 깜빡이, 정지 지점과 늦은 정지, 앞차 간격, 제한속도 초과, LCC 오차와 비켜 준 횟수, 운전자 가속 덮어쓰기 시간, 다시 켠 시각과 설정 속도, 그때의 판단 문구. 자율주행에는 더해서: 시작 2 s 앞–1 s 뒤의 "Yard: nothing to start ... (no job)"(야드 안, 일 없음), "lane file is N m from the truck"의 N, LCC가 차로를 놓은 때(그 세션의 "Autopilot: nobody steers" 구간 시작, 바로 앞 "LCC: searching for a lane" 줄이 있으면 그 시각)와 그때의 옆·방향 오차를 "LCC takes it within A m ... and B rad"의 잡는 범위와 견줌, 놓기 8 s 앞–2 s 뒤의 차로 파일 바뀜(`lane_swap_before_s`·`lane_swap_after_s`: "Lane file: took path", "belongs to another path", "the lane was replaced during the wide turn").
 
 규칙(위에서부터 맞는 것을 모두 후보로 내고 첫째를 추정 원인으로):
 
@@ -56,9 +56,12 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 |---|---|---|
 | `pause` | 이유 game_paused | 높음 |
 | `software` | acc_fault, error, relay_release, node_stopped | 높음 |
-| `collision` | 해제 −8–+1.5 s에 충돌 의심이나 움직이며 겹침. 충돌 전에 내려진 경로 판단을 "그 길로 간 까닭"으로 붙임 | 높음 |
+| `start_failed` | `autopilot_start_failed`: 지도 차로 밖. 야드 안(일 없음)이면 그 사실, 차로 파일이 `lane_far_m`(50 m)보다 멀면 "다른 곳의 차로", 가까우면 트럭이 차로에서 벗어난 거리 | 높음 |
+| `no_lane_swap` / `no_lane` | `autopilot_no_lane`: 놓기 앞뒤에 차로 파일이 바뀌었으면 "차로 파일이 바뀌어 LCC가 놓음"(바뀐 시각과 놓기와의 차), 아니면 "LCC가 차로를 놓음". 놓을 때 잡는 범위를 넘은 값, 조향 없이 세우기 시작한 시각("braking to a stop"), 그 사이의 충돌을 붙임 | 바뀜이 놓기 3 s 앞–2 s 뒤면 높음, 더 앞이면 중간 / 중간 |
+| `yard` | `yard_done`·`yard_idle`·`yard_failed`·`yard_aborted`·`yard_cancelled`·`yard_waiting`: 야드 모드의 끝과 `detail` | 높음 |
+| `collision` | 해제 −8–+1.5 s에 충돌 의심이나 움직이며 겹침. 충돌 전에 내려진 경로 판단을 "그 길로 간 까닭"으로 붙임. 자율주행이 스스로 넘긴 해제(`start_failed`, `no_lane`)에서는 그 뒤 후보 | 높음 |
 | `lane_end` | 이유 lane_end. provider 끝 이유, 고리, 같은 path의 끝. 끝 이유가 `route_end`·`site_entry`·`ferry`면 "목적지(경로 끝)·시설 입구·페리 입구에서 차로가 끝나 섬"이고, 자율주행 세션(drive.log의 arm 줄 "autopilot at")인데 `detail`에 주차 브레이크가 없으면 "주차 브레이크 없이 lane_end로 넘김"(경로 끝이면 "도착 처리 destination_arrived가 아님")을 붙임(P1-16) | 높음 |
-| `arrived`, `start_failed`, `no_lane` | 자율주행의 `destination_arrived`, `autopilot_start_failed`, `autopilot_no_lane`: `detail`을 붙임(P1-16) | 높음 |
+| `arrived` | 자율주행의 `destination_arrived`: `detail`을 붙임(P1-16) | 높음 |
 | `pad_off` | `pad_button_off`에 다른 규칙이 없을 때: 그때 LCC 상태, 켜진 시간, 운전자 입력. 개입 수에 넣음(크루즈 버튼 끔과 같은 행동: 사용자가 직접 끔, 2026-12-02 정함) | 낮음 |
 | `reverse_after` | 운전자 해제 뒤 20 s 안에 후진. 해제 전 경로 판단이나 차로 끝이 있으면 "차로가 잘못된 길로 감", 없으면 "차로는 경로를 따랐음, 앞이 막혔거나 회전이 좁았음"(drive_speed의 교차로 줄을 붙임) | 높음 / 중간 / 낮음 |
 | `diverged_route` / `diverged` | 운전자 해제, 트럭이 차로에서 3 m 넘게 벗어남(끝의 방향 차 20° 넘으면 돎, 아니면 옆으로), 차선 변경 중이 아님. 경로 판단이 있으면 diverged_route. 경로가 없으면 그 사실(게임 GPS를 못 읽은 줄 포함)을 붙여 높음 | 높음 / 중간 |
@@ -94,7 +97,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 
 | 종류 | 기준과 근거 | 심각도 |
 |---|---|---|
-| `collision` | 움직이는 쪽 감속 4.0 m/s² 넘음, 그 앞 0.6 s–뒤 0.1 s의 브레이크(적용·차량·운전자 페달 중 최대) 0.2 아래. ACC MPC의 평소 감속 한도가 3.0 m/s²(`acc_controller_params.m` `a_min_comf`)이고 브레이크 없이 트럭이 4 m/s²로 느려질 일은 없음. 게임의 적용 브레이크는 페달보다 몇 프레임 늦어 앞 0.6 s를 봄. 2 m/s 넘게 달리다 1 s 안에 멈추거나 6 m/s² 넘으면 "충돌 의심"(1) | 1 / 2 |
+| `collision` | 브레이크로 설명되지 않는 감속(`unexplained_decel`): 움직이는 쪽 감속 4.0 m/s² 넘음이고, 그 앞 0.6 s–뒤 0.1 s의 브레이크 b(적용·차량·운전자 페달 중 최대)가 0.2 아래이거나 감속이 4.0 + b × 10 m/s²(`brake_full_decel`, 끝까지 밟아도 타이어가 내는 약 1 g) 넘음. ACC MPC의 평소 감속 한도가 3.0 m/s²(`acc_controller_params.m` `a_min_comf`)이고 브레이크 없이 트럭이 4 m/s²로 느려질 일은 없음. 2026-12-07 야드 주행에서 브레이크 0.25는 2.5–2.7 m/s²를 냈고, 같은 브레이크로 34.8 m/s²가 나온 때가 충돌. 게임의 적용 브레이크는 페달보다 몇 프레임 늦어 앞 0.6 s를 봄. 2 m/s 넘게 달리다 1 s 안에 멈추거나 6 m/s² 넘으면 "충돌 의심"(1). 그때 앞범퍼 앞 −3–8 m(`barrier_behind_m`·`barrier_ahead_m`)·옆 6 m(`barrier_side_m`) 안에 열림(3)이 아닌 차단기(SemaphoreState kind 2, prefab_uid 상관없음; 같은 차단기는 위치 1 m 안으로 찾음)가 있으면 원인 "닫힌 차단기", 근거에 그 차단기의 앞·옆 거리, 상태, 앞 30 s의 상태 변화 시각, 그때 planner 정지 지점(1) | 1 / 2 |
 | `contact`, `near` | 트럭·트레일러 외곽(HUD와 같은 추정: 트랙터 `truck_rear_m`–`truck_front_m`×2.55 m, 13.6 m 트레일러가 자세 0.5 m 앞 킹핀에서 앞 1.6 m)과 교통 GT 상자의 간격, 0.1 s마다 30 m 안. 겹침(0 m)이고 어느 쪽이든 움직이면 1, 둘 다 서 있으면 3, 0.3 m 안이면 근접(2). 상자 바닥이 트럭 높이와 4 m 넘게 다르면(입체교차) 뺌, 열차 뺌 | 1 / 2 / 3 |
 | `blocked` | 가속 페달 0.5 넘음, 속도 0.3 m/s 아래 2 s, 기어 들어감, 주차 브레이크 아님 | 2 |
 | `reverse` | 속도 −0.5 m/s 아래 1 s. 어시스트가 켜진 채면 2 | 2 / 3 |
@@ -109,7 +112,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `mpc_fallback` | `lcc_status` 2(QP 폴백), 4(입력 오류) | 3 / 2 |
 | `steer_saturation` | 조향 목표·적용 0.95 넘음 0.3 s | 2 |
 | `lcc_yield` | LCC가 운전자 조향에 비켜 줌(`lcc_state` 2), 구간마다 | 3 |
-| `lateral_accel` | v·요레이트 0.25 s 평균 3.0 m/s² 넘음 0.5 s(LCC가 조향한 때, 2). 운전자가 몬 때는 4.0 m/s² 넘을 때만(3) | 2 / 3 |
+| `lateral_accel` | v·요레이트 0.25 s 평균 3.0 m/s² 넘음 0.5 s(LCC가 조향한 때, 2). 운전자가 몬 때는 4.0 m/s² 넘을 때만(3). 최대가 10 m/s²(`tire_lat_mps2`, 타이어 약 1 g) 넘으면 곡선이 아니라 부딪힘·긁힘 수준(1). 충돌과 0.5 s 안에 겹치면 원인을 "충돌의 흔들림"으로 | 1 / 2 / 3 |
 | `lane_search` | drive.log "LCC: searching for a lane" | 3 |
 
 ### 5. 종방향
@@ -117,7 +120,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | 종류 | 기준과 근거 | 심각도 |
 |---|---|---|
 | `overspeed` | 속도 > 제한 × 1.09 + 0.5 m/s, 3 s. 1.09는 drive_speed의 `speed_limit_tolerance`(게임이 봐주는 초과), 0.5 m/s는 drive_speed 자신의 여유 0.3 m/s를 넘는 몫. 누가(어시스트·운전자 가속), 제한이 몇 초 전에 낮아졌는지. 어시스트가 10 km/h 넘게 넘으면 2 | 2 / 3 |
-| `hard_decel` | 감속 2.5 m/s² 넘음 0.3 s, 브레이크 0.2 넘음(planner의 정지 감속 한도 2.5, `signal_stop.hpp`). 어시스트가 3.0 넘으면 2. 운전자 브레이크는 4.0 넘을 때만 | 2 / 3 |
+| `hard_decel` | 감속 2.5 m/s² 넘음 0.3 s, 브레이크 0.2 넘음(planner의 정지 감속 한도 2.5, `signal_stop.hpp`). 어시스트가 3.0 넘으면 2. 운전자 브레이크는 4.0 넘을 때만. 브레이크로 설명되지 않는 표본이 있으면 `collision`으로 내고 여기서는 뺌 | 2 / 3 |
 | `hard_accel` | 어시스트가 1.2 m/s² 넘게 1 s 가속(ACC 편안함 한도 0.8 m/s²에 여유). 운전자 가속은 내지 않음(저단 출발이 2.5–4.9 m/s²) | 3 |
 | `acc_tracking` | ACC cruise 모드, 실제 앞차 없음, 운전자 가속 없음에서 목표 속도와 3 m/s 넘게 차이, 5 s | 3 |
 | `lead_gap` | 실제 앞차(`lead_id` ≠ 0; 가상 앞차와 150 m 넘는 앞차는 0)와 TTC 2.0 s 아래(ACC MPC가 EMERGENCY로 가는 값, `ttc_on`) 또는 시간 간격 0.65 s 아래 1 s(ACC 간격 1.3 s의 반), 5 m/s 넘게 | 2 |
@@ -155,9 +158,15 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 
 기록 크기는 목록이 아니라 `summary.md` 끝의 표입니다(토픽별 개수, 주기, 메시지당 바이트, 압축 전 MB, 비율, 1분당 MB, 교통 GT 메시지의 평균 상자 수).
 
+### 조향이 없는 동안
+
+자율주행이 "Autopilot: nobody steers"를 낸 때부터 "LCC: steering"·"Disengaged:"·"Autopilot off" 줄까지는 아무도 조향하지 않습니다. 이 구간과 겹치는 `collision`·`contact`·`lateral_accel`·`hard_decel`은 원인 앞에 "차로를 잃어 조향하지 않던 중"(구간 시작, 옆·방향 오차와 잡는 범위)을 붙이고, 구간 시작 0.5 s보다 앞에서 시작한 사건은 "이 사건 중 LCC가 차로를 잃음"으로 적습니다. "braking to a stop" 뒤의 `hard_decel`은 원인을 "자율주행이 조향 없이 세움"으로 바꿉니다.
+
 ## 한계
 
 - 원인 추정은 기록과 로그에서 보이는 사실의 규칙입니다. 운전자가 무엇을 보고 개입했는지(화면의 벽, 다른 차의 움직임)는 기록에 없으므로 "낮음"으로 적고 사실만 붙입니다.
 - 게임 경로 파일은 매번 덮어써져 마지막 revision만 남습니다. 중간 경로의 모양은 몰라서 경로 이탈은 provider의 판단 줄과 게임의 재계산으로만 봅니다.
 - 트럭 앞범퍼와 트레일러 외곽은 추정치라 0.3 m 근접과 서 있는 겹침은 확신 낮음입니다.
 - provider 걸음 판정은 로그 순서와 거리로 가르는 추정입니다. 옆 차로 걸음을 따르는 차로로 잘못 보면 경로 판단이 하나 더 나올 수 있습니다.
+- 차단기는 SemaphoreState의 한 점(팔의 축으로 봄)과 0.5 s마다 솎은 상태로만 봅니다. 팔의 길이와 각도는 없어서, 앞범퍼 앞·옆 거리의 기준값으로 가립니다. 충돌 때의 상태는 최대 0.5 s 전의 값입니다.
+- "조향이 없는 동안"은 자율주행의 drive.log 줄로만 정합니다. 크루즈 세션에서 LCC가 차로를 찾는 동안은 운전자가 조향하므로 넣지 않습니다.

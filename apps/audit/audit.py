@@ -135,6 +135,7 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
     an += dt.loops(sig)
     an += lane_change_logs(logs)
     an = cross_check(an)
+    dt.no_steer(an, al.no_steer_episodes(logs.drive["events"]), sig.end)
     dis, contexts, sessions = dg.disengagements(sig, logs, an)
     an += dis
     an += dt.data_health(sig, logs)
@@ -195,19 +196,25 @@ def _json(v):
 
 def cross_check(an):
     """Findings that confirm or repeat each other: a box overlap and a brakeless hard stop within 1 s are
-    one contact (both get the other's numbers, confidence high); a state machine Abort within 1.5 s of a
+    one contact (both get the other's numbers, confidence high); a lateral acceleration around a
+    collision is its jolt, not a curve taken fast; a state machine Abort within 1.5 s of a
     drive.log "request withdrawn" is the same event (the log line, with its waiting reason, stays)."""
     collisions = [a for a in an if a["kind"] == "collision"]
     for a in an:
         if a["kind"] == "contact" and a["severity"] == 1:
             near = [c for c in collisions if abs(c["t0"] - a["t0"]) <= 1.0]
             if near:
-                a["confidence"] = "높음"
+                a["confidence"] = "high"
                 a["evidence"] += f"; 같은 때 브레이크 없는 감속 {near[0]['evidence'].split(',')[0]}"
                 for c in near:
                     c["cause"] = "교통 차량과 접촉(GT 상자 겹침이 같은 때)"
-                    c["confidence"] = "높음"
+                    c["confidence"] = "high"
                     c["severity"] = 1
+    for a in an:
+        if a["kind"] == "lateral_accel":
+            hit = [c for c in collisions if a["t0"] - 0.5 <= c["t0"] <= a["t1"] + 0.5]
+            if hit and "부딪힘" not in a["cause"]:
+                a["cause"] = f"충돌({al.clock_text(hit[0]['t0'])})과 같은 때의 흔들림(곡선 속도가 아님)"
     withdrawn = [a["t0"] for a in an if a["kind"] == "lane_change_withdrawn"]
     return [a for a in an if not (a["kind"] == "lane_change_abort" and a["title"].startswith("차선 변경 중단(상태기계")
                                   and any(abs(a["t0"] - w) <= 1.5 for w in withdrawn))]
@@ -221,7 +228,7 @@ def lane_change_logs(logs):
     for i, (t, body) in enumerate(ev):
         if body.startswith("LCC: searching for a lane"):
             out.append(dt.anomaly("lane_search", 3, t, t, "LCC가 차로를 찾는 중(트럭이 차로를 벗어남)", body[len("LCC: "):],
-                                  "운전자 조향으로 차로를 벗어났거나 차로가 트럭 밑에서 바뀜", "높음",
+                                  "운전자 조향으로 차로를 벗어났거나 차로가 트럭 밑에서 바뀜", "high",
                                   logs=[f"drive.log {al.clock_text(t, 3)} {body}"], score=1.0, plot=False))
         if body.startswith("Lane change request withdrawn"):
             waits = [b for tt, b in ev[max(0, i - 40):i] if b.startswith("Lane change to the") and "waits" in b and t - tt < 15]
@@ -230,14 +237,14 @@ def lane_change_logs(logs):
             m = re.match(r"^lane change \w+ \(([^)]*)\)", asked[-1]) if asked else None
             who = ("운전자 깜빡이" if m.group(1) == "driver" else f"planner {m.group(1)}") if m else "누가 냈는지 모름"
             out.append(dt.anomaly("lane_change_withdrawn", 3, t, t, f"차선 변경 요청 철회({who})", f"마지막 기다림 이유: {why}",
-                                  "옆 차로가 없거나 곧 합류·분기, 또는 깜빡이를 끔", "높음", logs=[f"drive.log {al.clock_text(t, 3)} {body}"]
+                                  "옆 차로가 없거나 곧 합류·분기, 또는 깜빡이를 끔", "high", logs=[f"drive.log {al.clock_text(t, 3)} {body}"]
                                   + ([f"drive.log ... {waits[-1]}"] if waits else []), score=0.5, plot=False))
         m = body.startswith("Lane change to the") and " over " in body
         if m:
             done = [b for tt, b in ev[i + 1:i + 60] if b.endswith(" done") and tt - t < 15]
             if not done:
                 out.append(dt.anomaly("lane_change_abort", 3, t, t + 15, "시작한 차선 변경이 15 s 안에 끝나지 않음", body,
-                                      "운전자 개입이나 해제로 끊김", "중간", logs=[f"drive.log {al.clock_text(t, 3)} {body}"], score=1.0))
+                                      "운전자 개입이나 해제로 끊김", "medium", logs=[f"drive.log {al.clock_text(t, 3)} {body}"], score=1.0))
     return out
 
 

@@ -59,10 +59,22 @@ TH = {
     "state_age_ms": 100.0,
     "lane_end_decel": 1.5,         # drive_speed's stopping_deceleration_mps2
     "divergence_m": 3.0,           # truck off the lane it had: more than half a 4.5 m lane plus margin
+    "brake_full_decel": 10.0,      # m/s^2 a full brake can give at most (tire friction about 1 g)
+    "tire_lat_mps2": 10.0,         # lateral acceleration tires can give at most (about 1 g)
+    "barrier_ahead_m": 8.0,        # a barrier's point ahead of the front bumper at a collision
+    "barrier_behind_m": 3.0,       # ... or this far behind it (semaphores are sampled every 0.5 s)
+    "barrier_side_m": 6.0,         # ... and this far to either side (the point is the arm's pivot)
+    "lane_swap_before_s": 8.0,     # a lane file change this long before LCC let go of the lane
+    "lane_swap_after_s": 2.0,      # ... or this long after
+    "lane_far_m": 50.0,            # the lane file this far from the truck: another place's lane
 }
 
 ACC_MODES = {0: "off", 1: "cruise", 2: "follow", 3: "stop", 4: "hold", 5: "go", 6: "emergency"}
 STOP_REASONS = {0: "없음", 1: "신호", 2: "차단기", 3: "목적지", 4: "교차로 양보", 5: "정지 표지판"}
+# SemaphoreState: kind 2 is a barrier; its states.
+BARRIER_KIND = 2
+BARRIER_OPEN = 3
+BARRIER_STATES = {0: "닫히는 중", 1: "닫힘", 2: "열리는 중", 3: "열림", 4: "모름"}
 
 
 def anomaly(kind, severity, t0, t1, title, evidence, cause="", confidence="", logs=(), score=0.0, x=math.nan,
@@ -249,14 +261,64 @@ def brake_recent(sig, t, before_s=0.6, after_s=0.1):
             out[i] = max(out[i], float(vv[lo[i]:hi[i]].max()))
     return out
 
+def unexplained_decel(decel, brake):
+    """Whether a deceleration (m/s^2, positive) is more than the brake explains: over TH collision_decel
+    with the brake under collision_brake, or over collision_decel plus the brake's share of
+    brake_full_decel."""
+    decel, brake = np.asarray(decel, dtype=float), np.asarray(brake, dtype=float)
+    return (decel > TH["collision_decel"]) & ((brake < TH["collision_brake"])
+                                              | (decel > TH["collision_decel"] + brake * TH["brake_full_decel"]))
+
+
+def barrier_at(sig, t, history_s=30.0):
+    """A barrier not open in front of the bumper at t (SemaphoreState, TH barrier_*): dict prefab_uid,
+    number, state, along, side, x, y and changes [(t, before, after)] of its state over history_s up
+    to t (the entry within 1 m of it in each sample); None without one."""
+    if not sig.has("semaphores"):
+        return None
+    i = sig.ragged_index("semaphores", t, 1.0)
+    x, y, yaw = sig.pose_at(t, 0.5)
+    if i is None or not math.isfinite(x):
+        return None
+    fields = ("prefab_uid", "number", "kind", "x", "y", "state")
+    r = sig.ragged("semaphores", i, fields)
+    items = [{k: r[k][j] for k in fields} for j in range(len(r["kind"]))]
+    front = sig.at("assist", "truck_front_m", t, 1.0)
+    front = front if front > 0 else 5.3
+    hits = al.barriers_ahead(x, y, yaw, front, items, TH["barrier_ahead_m"], TH["barrier_behind_m"], TH["barrier_side_m"],
+                             BARRIER_OPEN, BARRIER_KIND)
+    if not hits:
+        return None
+    b = hits[0]
+    a0, a1 = sig.window("semaphores", t - history_s, t)
+    times, states = [], []
+    for j in range(a0, a1):
+        rj = sig.ragged("semaphores", j, ("kind", "x", "y", "state"))
+        near = [k for k in range(len(rj["kind"])) if int(rj["kind"][k]) == BARRIER_KIND
+                and math.hypot(rj["x"][k] - b["x"], rj["y"][k] - b["y"]) < 1.0]
+        if near:
+            times.append(float(sig.t("semaphores")[j]))
+            states.append(int(rj["state"][near[0]]))
+    b["changes"] = al.state_changes(times, states)
+    return b
+
+
+def barrier_words(b):
+    """A barrier_at() result as evidence."""
+    changes = "; ".join(f"{al.clock_text(t)} {BARRIER_STATES.get(p, p)}({p})→{BARRIER_STATES.get(q, q)}({q})" for t, p, q in b["changes"][-3:])
+    return (f"차단기 {_uid(b['prefab_uid'])}:{int(b['number'])}가 앞범퍼 앞 {b['along']:.1f} m·옆 {b['side']:+.1f} m, "
+            f"상태 {BARRIER_STATES.get(int(b['state']), int(b['state']))}({int(b['state'])})" + (f"; 상태 변화 {changes}" if changes else ""))
+
+
 def collisions(sig):
-    """Uncommanded hard stops: deceleration along the motion over TH collision_decel with the applied
-    brake under collision_brake (a wall, a vehicle: the speed drops without braking)."""
+    """Uncommanded hard stops: deceleration along the motion the brake does not explain
+    (unexplained_decel: a wall, a vehicle, a barrier). A barrier not open in front of the bumper then
+    (barrier_at) is named as the cause."""
     t, v, a = sig.accel()
     if not len(t):
         return []
     brake = brake_recent(sig, t)
-    mask = (a < -TH["collision_decel"]) & (brake < TH["collision_brake"]) & ~_paused_mask(sig, t)
+    mask = unexplained_decel(-a, brake) & ~_paused_mask(sig, t)
     out = []
     for i0, i1 in al.runs(mask, t, 0.0, 1.0):
         i = i0 + int(np.nanargmin(a[i0:i1 + 1]))
@@ -270,11 +332,21 @@ def collisions(sig):
         ev = (f"감속 {-a[i]:.1f} m/s² (브레이크 {np.nanmax(brake[i0:i1 + 1]):.2f}, 가속 페달 {_fmt(thr, 2)}), "
               f"{v_before:.1f} m/s → {np.nanmin(np.abs(v[i0:i1 + 30])):.1f} m/s"
               + (f", {stop_s:.2f} s 만에 멈춤" if math.isfinite(stop_s) else "") + f", {'어시스트 켜짐' if armed else '운전자 주행'}")
+        braked = float(np.nanmax(brake[i0:i1 + 1]))
+        if braked >= TH["collision_brake"]:
+            ev += f"; 브레이크 {braked:.2f}로 설명되는 감속 {TH['collision_decel'] + braked * TH['brake_full_decel']:.1f} m/s²를 넘음"
         hard = (math.isfinite(stop_s) and stop_s < 1.0 and v_before > 1.5) or -a[i] > 6.0
-        out.append(anomaly("collision", 1 if hard or drop > 2.0 else 2, t[i0], t[i1],
-                           "충돌 의심(브레이크 없이 급정지)" if hard else "브레이크 없는 급감속",
-                           ev, "벽·차량 등과 부딪힘(브레이크 없이 속도가 떨어짐)" if hard else "충돌이나 연석 등",
-                           "높음" if hard else "중간", score=-a[i]))
+        cause = "벽·차량 등과 부딪힘(브레이크로 설명되지 않게 속도가 떨어짐)" if hard else "충돌이나 연석 등"
+        conf = "high" if hard else "medium"
+        b = barrier_at(sig, t[i0])
+        if b is not None:
+            ev += "; " + barrier_words(b)
+            cause, conf = "닫힌 차단기에 부딪힘(열림이 아닌 차단기가 앞범퍼 앞에 있었음)", "high"
+            stop = sig.at("stop", "reason", t[i0], 0.5)
+            ev += f"; 그때 planner 정지 지점 {STOP_REASONS.get(int(stop), stop) if math.isfinite(stop) else '없음'}"
+        out.append(anomaly("collision", 1 if hard or drop > 2.0 or b is not None else 2, t[i0], t[i1],
+                           "충돌 의심(브레이크로 설명되지 않는 급정지)" if hard else "브레이크로 설명되지 않는 급감속",
+                           ev, cause, conf, score=-a[i]))
     return out
 
 
@@ -292,7 +364,7 @@ def blocked(sig):
     for i0, i1 in al.runs(mask, t, TH["blocked_s"], 0.3):
         out.append(anomaly("blocked", 2, t[i0], t[i1], "가속 페달을 밟는데 서 있음",
                            f"가속 {np.nanmean(thr[i0:i1 + 1]):.2f}, 속도 < 0.3 m/s가 {t[i1] - t[i0]:.1f} s, 기어 {gear[i0]:.0f}",
-                           "무엇인가에 막힘(충돌 뒤 밀기 등)", "중간", score=t[i1] - t[i0]))
+                           "무엇인가에 막힘(충돌 뒤 밀기 등)", "medium", score=t[i1] - t[i0]))
     return out
 
 
@@ -312,7 +384,7 @@ def reversing(sig):
         out.append(anomaly("reverse", 2 if armed.any() else 3, t[i0], t[i1], "후진",
                            f"{t[i1] - t[i0]:.1f} s, 최대 {-np.nanmin(v[i0:i1 + 1]) * 3.6:.1f} km/h, {_fmt(dist)} m"
                            + (f", 어시스트가 켜진 채 {armed.mean() * 100:.0f}%" if armed.any() else ", 운전자"),
-                           "운전자가 되돌아감(길을 잘못 들었거나 충돌 뒤)", "중간", score=t[i1] - t[i0]))
+                           "운전자가 되돌아감(길을 잘못 들었거나 충돌 뒤)", "medium", score=t[i1] - t[i0]))
     return out
 
 
@@ -389,11 +461,11 @@ def traffic_contacts(sig, step=1):
             label = {"tractor": "트랙터", "trailer": "트레일러"}[name]
             contact = gmin <= 0.0
             if contact and moving:
-                sev, title, conf = 1, f"교통 상자와 겹침({label})", "중간"
+                sev, title, conf = 1, f"교통 상자와 겹침({label})", "medium"
             elif contact:
-                sev, title, conf = 3, f"교통 상자와 겹침({label}, 둘 다 섬)", "낮음"
+                sev, title, conf = 3, f"교통 상자와 겹침({label}, 둘 다 섬)", "low"
             else:
-                sev, title, conf = 2, f"교통 상자에 아주 가까움({label})", "낮음"
+                sev, title, conf = 2, f"교통 상자에 아주 가까움({label})", "low"
             out.append(anomaly("contact" if contact else "near", sev, ep[0][0], ep[-1][0], title,
                                f"{kind} {vid:x}(길이 {ep[0][5]:.1f} m) 상자 간격 최소 {gmin:.2f} m, 상대 속도 최대 {rv:.1f} m/s, {len(ep)}개 표본",
                                "접촉" if contact and moving else "상자 추정(트럭 앞범퍼·트레일러는 추정치) 오차일 수 있음",
@@ -414,7 +486,7 @@ def hitch(sig):
     for i0, i1 in al.runs(mask, t, 0.5, 1.0):
         out.append(anomaly("hitch", 2, t[i0], t[i1], "트레일러 꺾임 큼",
                            f"트랙터·트레일러 각 최대 {np.nanmax(ang[i0:i1 + 1]):.0f}°, 속도 {np.nanmean(v[i0:i1 + 1]):.1f} m/s",
-                           "급회전이나 잭나이프 직전", "중간", score=np.nanmax(ang[i0:i1 + 1])))
+                           "급회전이나 잭나이프 직전", "medium", score=np.nanmax(ang[i0:i1 + 1])))
     return out
 
 
@@ -438,7 +510,7 @@ def lateral(sig):
                 peak = float(np.nanmax(np.abs(vals[i0:i1 + 1]))) * scale
                 out.append(anomaly("lcc_error", 2 if (what == "옆 오차" and peak > 1.0) else 3, t[i0], t[i1],
                                    f"LCC {what} 큼", f"최대 {peak:.2f} {unit}, {t[i1] - t[i0]:.1f} s, 속도 {sig.at('vehicle', 'speed', t[i0], 0.5):.1f} m/s",
-                                   "차로 기준선이 바뀌었거나(교차로·재시작) 추종이 늦음", "중간", score=peak))
+                                   "차로 기준선이 바뀌었거나(교차로·재시작) 추종이 늦음", "medium", score=peak))
         # Jumps of the offset while steering (the lane under the truck replaced).
         d_off = np.abs(np.diff(sig.f("assist", "lateral_offset_m")))
         same = (lcc[1:] == 1) & (lcc[:-1] == 1) & (np.diff(t) < 0.2)
@@ -451,24 +523,24 @@ def lateral(sig):
                 continue  # a lane change moves the reference to the side lane by design
             out.append(anomaly("offset_jump", 3, t[i], t[i + 1], "차로 오프셋이 튐",
                                f"{sig.f('assist', 'lateral_offset_m')[i]:+.2f} → {sig.f('assist', 'lateral_offset_m')[i + 1]:+.2f} m "
-                               f"(path {pid[i]:.0f} → {pid[i + 1]:.0f})", "차로 파일이 바뀜(재시작·revision)", "중간",
+                               f"(path {pid[i]:.0f} → {pid[i + 1]:.0f})", "차로 파일이 바뀜(재시작·revision)", "medium",
                                score=float(d_off[i])))
         status = sig.f("assist", "lcc_status")
         for code, name in ((2, "QP 폴백"), (4, "입력 오류")):
             for i0, i1 in al.runs((lcc == 1) & (status == code), t, 0.0, 0.5):
                 out.append(anomaly("mpc_fallback", 2 if code == 4 else 3, t[i0], t[i1], f"LCC MPC {name}",
-                                   f"상태 {code}가 {t[i1] - t[i0]:.2f} s", "MPC가 풀지 못함", "높음", score=t[i1] - t[i0]))
+                                   f"상태 {code}가 {t[i1] - t[i0]:.2f} s", "MPC가 풀지 못함", "high", score=t[i1] - t[i0]))
         sat = np.maximum(np.abs(sig.f("assist", "steering_target")), np.abs(sig.f("assist", "steering_applied")))
         for i0, i1 in al.runs((lcc == 1) & (sat >= TH["steer_sat"]), t, TH["steer_sat_s"], 0.3):
             out.append(anomaly("steer_saturation", 2, t[i0], t[i1], "조향 포화",
-                               f"|조향| ≥ {TH['steer_sat']}가 {t[i1] - t[i0]:.1f} s", "회전이 트럭이 돌 수 있는 것보다 급함", "중간",
+                               f"|조향| ≥ {TH['steer_sat']}가 {t[i1] - t[i0]:.1f} s", "회전이 트럭이 돌 수 있는 것보다 급함", "medium",
                                score=t[i1] - t[i0]))
         # LCC yields to the driver's steering (counted per episode).
         yields = al.runs(lcc == 2, t, 0.0, 0.3)
         for i0, i1 in yields:
             out.append(anomaly("lcc_yield", 3, t[i0], t[i1], "LCC가 운전자 조향에 비켜 줌",
                                f"{t[i1] - t[i0]:.1f} s, 운전자 조향 최대 {np.nanmax(np.abs(sig.many('drive', 'steering_manual', t[i0:i1 + 1], 0.3))):.2f}",
-                               "운전자가 조향함", "높음", score=t[i1] - t[i0], plot=False))
+                               "운전자가 조향함", "high", score=t[i1] - t[i0], plot=False))
     if sig.has("vehicle"):
         t = sig.t("vehicle")
         v = np.nan_to_num(sig.f("vehicle", "speed"))
@@ -483,10 +555,45 @@ def lateral(sig):
             if not assisted and np.nanmax(lat[i0:i1 + 1]) < TH["driver_lat_accel_mps2"]:
                 continue  # the driver's own turns: only the hard ones
             who = "어시스트(LCC 조향)" if assisted else ("운전자(어시스트 켜짐, LCC 비킴)" if _armed_mask(sig, tt).any() else "운전자")
-            out.append(anomaly("lateral_accel", 2 if assisted else 3, t[i0], t[i1], "횡가속 큼",
-                               f"최대 {np.nanmax(lat[i0:i1 + 1]):.1f} m/s², {np.nanmean(v[i0:i1 + 1]) * 3.6:.0f} km/h, {who}",
-                               "곡선에서 빠름", "중간", score=np.nanmax(lat[i0:i1 + 1])))
+            peak = float(np.nanmax(lat[i0:i1 + 1]))
+            beyond = peak > TH["tire_lat_mps2"]
+            out.append(anomaly("lateral_accel", 1 if beyond else (2 if assisted else 3), t[i0], t[i1], "횡가속 큼",
+                               f"최대 {peak:.1f} m/s², {np.nanmean(v[i0:i1 + 1]) * 3.6:.0f} km/h, {who}"
+                               + (f"; 타이어가 낼 수 있는 {TH['tire_lat_mps2']:.0f} m/s²를 넘음" if beyond else ""),
+                               "부딪힘·긁힘 수준(곡선 속도로는 설명되지 않음)" if beyond else "곡선에서 빠름", "medium", score=peak))
     return out
+
+
+NO_STEER_KINDS = ("collision", "contact", "lateral_accel", "hard_decel")
+
+
+def no_steer(anomalies, episodes, t_end):
+    """Leads the cause of the motion findings (NO_STEER_KINDS) that overlap an episode of the autopilot
+    driving with nobody steering (audit_lib.no_steer_episodes; one still open ends at t_end) with that
+    fact: when the episode started, and for a deceleration after its "braking to a stop" that the
+    autopilot was stopping. Marks them with "no_steer" (the episode's start). Returns the anomalies."""
+    for a in anomalies:
+        if a["kind"] not in NO_STEER_KINDS:
+            continue
+        for e in episodes:
+            end = e["end"] if e["end"] is not None else t_end
+            if not (a["t1"] >= e["start"] and a["t0"] <= end):
+                continue
+            cap = al.lcc_capture(e["line"])
+            within = (f"; 옆 {cap['offset_m']:+.2f} m·방향 {cap['heading_rad']:+.3f} rad, 잡는 범위 {cap['within_m']:.2f} m·{cap['within_rad']:.2f} rad"
+                      if math.isfinite(cap["offset_m"]) and math.isfinite(cap["within_m"]) else "")
+            if a["t0"] >= e["start"] - 0.5:
+                lead = f"차로를 잃어 조향하지 않던 중({al.clock_text(e['start'])}부터 \"nobody steers\"{within})"
+            else:
+                lead = f"이 사건 중 {al.clock_text(e['start'])}에 LCC가 차로를 잃고 조향을 멈춤(\"nobody steers\"{within})"
+            if a["kind"] == "hard_decel" and e["braking"] is not None and a["t0"] >= e["braking"] - 0.5:
+                a["cause"] = lead + f"; 자율주행이 조향 없이 세움({al.clock_text(e['braking'])} \"braking to a stop\")"
+            else:
+                a["cause"] = lead + (f"; {a['cause']}" if a["cause"] else "")
+            a["no_steer"] = e["start"]
+            a["logs"] = [f"drive.log {al.clock_text(e['start'], 3)} {e['line'][:200]}"] + a["logs"]
+            break
+    return anomalies
 
 
 # ---- longitudinal ---------------------------------------------------------------------------------
@@ -519,7 +626,7 @@ def longitudinal(sig):
             out.append(anomaly("overspeed", sev, t[i0], t[i1], "제한속도 초과",
                                f"제한 {np.nanmedian(lim[i0:i1 + 1]) * 3.6:.0f} km/h에 최대 +{over:.1f} km/h(허용 9% + 0.5 m/s 넘음), "
                                f"{t[i1] - t[i0]:.1f} s, {who}" + (f", 제한이 {since:.0f} s 전에 낮아짐" if since < 60 else ""),
-                               cause, "중간", score=over))
+                               cause, "medium", score=over))
     t, v, a = sig.accel()
     if len(t):
         armed = _armed_mask(sig, t)
@@ -527,14 +634,17 @@ def longitudinal(sig):
         thr_drv = sig.many("drive", "throttle_manual", t, 0.3, 0.0)
         brake = sig.many("actuation", "brake_applied", t, 0.3, 0.0)
         paused = _paused_mask(sig, t)
+        brake_any = brake_recent(sig, t)
         for i0, i1 in al.runs((a < -TH["comfort_decel"]) & ~paused & (brake >= TH["collision_brake"]), t, TH["comfort_decel_s"], 0.3):
+            if unexplained_decel(-a[i0:i1 + 1], brake_any[i0:i1 + 1]).any():
+                continue  # collisions() reports it
             who = "운전자 브레이크" if np.nanmax(brake_drv[i0:i1 + 1]) > 0.05 else ("어시스트" if armed[i0:i1 + 1].any() else "운전자")
             peak = float(-np.nanmin(a[i0:i1 + 1]))
             if who != "어시스트" and peak < TH["driver_decel"]:
                 continue
             out.append(anomaly("hard_decel", 3 if who != "어시스트" or peak < 3.0 else 2, t[i0], t[i1], "급감속",
                                f"최대 {peak:.1f} m/s², {t[i1] - t[i0]:.1f} s, {np.abs(v[i0]):.1f} m/s에서, {who}",
-                               "어시스트의 늦은 감속" if who == "어시스트" else "운전자가 세게 밟음", "중간", score=peak,
+                               "어시스트의 늦은 감속" if who == "어시스트" else "운전자가 세게 밟음", "medium", score=peak,
                                plot=who == "어시스트"))
         for i0, i1 in al.runs((a > TH["comfort_accel"]) & ~paused, t, TH["comfort_accel_s"], 0.3):
             who = "운전자 가속" if np.nanmax(thr_drv[i0:i1 + 1]) > 0.05 else ("어시스트" if armed[i0:i1 + 1].any() else "운전자")
@@ -543,7 +653,7 @@ def longitudinal(sig):
                 continue  # the driver's own throttle: launches in low gear reach 2.5-4.9 m/s^2 (drive 3), not the stack's
             out.append(anomaly("hard_accel", 3, t[i0], t[i1], "급가속",
                                f"최대 {peak:.1f} m/s², {t[i1] - t[i0]:.1f} s, {who}",
-                               "어시스트" if who == "어시스트" else "운전자", "낮음", score=peak, plot=False))
+                               "어시스트" if who == "어시스트" else "운전자", "low", score=peak, plot=False))
     if sig.has("assist"):
         t = sig.t("assist")
         acc = sig.f("assist", "acc_active").astype(bool)
@@ -559,7 +669,7 @@ def longitudinal(sig):
             for i0, i1 in al.runs(mask, t, TH["acc_speed_err_s"], 1.0):
                 out.append(anomaly("acc_tracking", 3, t[i0], t[i1], f"ACC 속도가 {what}",
                                    f"차이 최대 {np.nanmax(sign * err[i0:i1 + 1]):.1f} m/s, {t[i1] - t[i0]:.1f} s, 모드 {ACC_MODES.get(int(mode[i0]), mode[i0])}",
-                                   "내리막·오르막이나 가속 한계", "낮음", score=float(np.nanmax(sign * err[i0:i1 + 1]))))
+                                   "내리막·오르막이나 가속 한계", "low", score=float(np.nanmax(sign * err[i0:i1 + 1]))))
         # Real leads only (lead_id != 0: drive_speed marks virtual leads and those past 150 m with 0).
         lead = sig.f("assist", "lead_valid").astype(bool) & (sig.f("assist", "lead_id").astype(float) != 0)
         gap = sig.f("assist", "lead_gap_m")
@@ -574,10 +684,10 @@ def longitudinal(sig):
                 low = float(np.nanmin(arr[i0:i1 + 1]))
                 out.append(anomaly("lead_gap", 2, t[i0], t[i1], what,
                                    f"최소 {low:.2f} s(기준 {lim} s), 간격 {np.nanmin(gap[i0:i1 + 1]):.1f} m, 속도 {np.nanmean(v[i0:i1 + 1]):.1f} m/s, "
-                                   f"앞차 {np.nanmean(lv[i0:i1 + 1]):.1f} m/s", "끼어들기나 앞차 급정지, 늦은 감속", "중간", score=lim - low))
+                                   f"앞차 {np.nanmean(lv[i0:i1 + 1]):.1f} m/s", "끼어들기나 앞차 급정지, 늦은 감속", "medium", score=lim - low))
         for i0, i1 in al.runs(acc & (mode == 6), t, 0.0, 0.5):
             out.append(anomaly("acc_emergency", 2, t[i0], t[i1], "ACC 비상 모드",
-                               f"{t[i1] - t[i0]:.1f} s, 간격 {np.nanmin(gap[i0:i1 + 1]):.1f} m", "앞차와 TTC 2 s 아래", "높음",
+                               f"{t[i1] - t[i0]:.1f} s, 간격 {np.nanmin(gap[i0:i1 + 1]):.1f} m", "앞차와 TTC 2 s 아래", "high",
                                score=t[i1] - t[i0]))
     return out
 
@@ -606,7 +716,7 @@ def unexplained_stops(sig):
         dec = str(sig.at("behavior", "decision", tm, 0.5, ""))
         out.append(anomaly("unexplained_stop", 2, t[i0], t[i1], "이유 없이 섬(ACC 켜짐)",
                            f"{t[i1] - t[i0]:.1f} s, 앞차 {_fmt(lead_gap)} m, 차로 남음 {_fmt(remaining)} m, 판단 \"{dec[:80]}\"",
-                           "판단의 정지(양보 등)이거나 ACC가 출발하지 않음", "낮음", score=t[i1] - t[i0]))
+                           "판단의 정지(양보 등)이거나 ACC가 출발하지 않음", "low", score=t[i1] - t[i0]))
     return out
 
 
@@ -624,7 +734,7 @@ def lane_end_risk(sig):
     for i0, i1 in al.runs(mask, t, 0.5, 1.0):
         out.append(anomaly("lane_end_close", 2, t[i0], t[i1], "차로 끝이 정지 거리보다 가까움",
                            f"남은 차로 최소 {np.nanmin(rem[i0:i1 + 1]):.0f} m, 속도 {np.nanmax(v[i0:i1 + 1]) * 3.6:.0f} km/h "
-                           f"(1.5 m/s²로 서려면 {np.nanmax(need[i0:i1 + 1]):.0f} m)", "차로 파일이 늦게 이어지거나 끝남", "중간",
+                           f"(1.5 m/s²로 서려면 {np.nanmax(need[i0:i1 + 1]):.0f} m)", "차로 파일이 늦게 이어지거나 끝남", "medium",
                            score=float(np.nanmax(need[i0:i1 + 1] - rem[i0:i1 + 1]))))
     return out
 
@@ -687,7 +797,7 @@ def stops(sig, eps=None):
             if need > TH["stop_decel"] and v > 2.0:
                 out.append(anomaly("late_stop", 2, t0, e["end"], f"정지가 늦게 뜸({label})",
                                    f"처음 뜬 때 앞범퍼에서 {d:.1f} m, {v * 3.6:.0f} km/h → 필요 감속 {_fmt(need)} m/s² (> {TH['stop_decel']})",
-                                   "정지 대상을 늦게 알았거나 상태가 막 바뀜", "중간", score=min(need, 50.0)))
+                                   "정지 대상을 늦게 알았거나 상태가 막 바뀜", "medium", score=min(need, 50.0)))
         if reason == 1 and sig.has("semaphores"):
             seen = False
             for tq in (t0, t0 + 0.5, t0 + 1.0):
@@ -701,7 +811,7 @@ def stops(sig, eps=None):
             if not seen:
                 out.append(anomaly("light_not_in_game", 3, t0, e["end"], f"게임 목록에 없는 신호로 정지({label})",
                                    f"{e['end'] - e['start']:.1f} s 동안 정지 지점, 그때 게임 신호 목록에 그 키가 없음",
-                                   "지도에는 있으나 게임이 아직 목록에 올리지 않은(먼) 신호", "중간", score=e["end"] - e["start"]))
+                                   "지도에는 있으나 게임이 아직 목록에 올리지 않은(먼) 신호", "medium", score=e["end"] - e["start"]))
         # Passed the line while the stop held.
         if sig.has("assist"):
             a0, a1 = sig.window("assist", e["start"], e["end"] + 0.3)
@@ -717,7 +827,7 @@ def stops(sig, eps=None):
                                        f"정지 지점이 있는 동안 앞범퍼가 선을 {fs - e['s']:.1f} m 넘음, {vj * 3.6:.0f} km/h, "
                                        f"{'ACC 켜짐' if armed else '운전자'}; 정지 지점은 {e['start'] - tj:+.1f} s에 뜸",
                                        "늦게 뜬 정지라 설 수 없었음" if tj - e["start"] < 3 else ("어시스트가 서지 않음" if armed else "운전자가 지나감"),
-                                       "중간", score=fs - e["s"]))
+                                       "medium", score=fs - e["s"]))
                     break
     return out
 
@@ -748,11 +858,11 @@ def decisions(sig, flap_eps=None):
                 flagged.add(e["first"])
                 full = str(dec[e["first"]])
                 out.append(anomaly("decision_flap", 3, e["start"], e["end"], f"판단이 깜빡임({label}: {e['value']})",
-                                   f"{why}; \"{full[:110]}\"", "판단 입력이 경계에서 오락가락", "중간", score=1.0, plot=False))
+                                   f"{why}; \"{full[:110]}\"", "판단 입력이 경계에서 오락가락", "medium", score=1.0, plot=False))
             for e in runs_:
                 if e["first"] not in flagged and e["last"] == e["first"] and e["first"] > 0:
                     out.append(anomaly("decision_flap", 3, e["start"], e["end"], f"판단이 한 틱만 바뀜({label}: {e['value']})",
-                                       f"한 틱(0.1 s)만; \"{str(dec[e['first']])[:110]}\"", "판단 입력이 한 틱 동안 튐", "중간",
+                                       f"한 틱(0.1 s)만; \"{str(dec[e['first']])[:110]}\"", "판단 입력이 한 틱 동안 튐", "medium",
                                        score=0.5, plot=False))
         # Stops for a traffic light whose state the planner does not know (not in the game's list).
         unknown = ["stop (state unknown)" if al.state_word(p["light"]) == "stop" and "state unknown" in p["light"] else "" for p in parts]
@@ -761,7 +871,7 @@ def decisions(sig, flap_eps=None):
             words = sorted({parts[k]["light"] for k in range(e["first"], e["last"] + 1)})
             out.append(anomaly("light_state_unknown", 3, e["start"], e["end"], "상태를 모르는 신호로 정지 판단" + (" [표시만]" if shown else ""),
                                f"{e['end'] - e['start']:.1f} s; " + ", ".join(f"\"{w}\"" for w in words),
-                               "지도의 신호가 게임 목록에 아직 없음(먼 신호거나 게임에 없는 신호)", "중간", score=e["end"] - e["start"],
+                               "지도의 신호가 게임 목록에 아직 없음(먼 신호거나 게임에 없는 신호)", "medium", score=e["end"] - e["start"],
                                plot=False))
         # Decision vs drive_speed's arming, where the relay's DriveState is known (a sample within 0.5 s): the
         # recorder subscribes to the topics one by one, and the fifth drive's DriveState came 2.1 s after the
@@ -773,28 +883,28 @@ def decisions(sig, flap_eps=None):
                            (known & ~armed & ~standby & (dec != ""), "어시스트가 꺼졌는데 판단은 주행 중")):
             for i0, i1 in al.runs(mask, t, 1.0, 0.3):
                 out.append(anomaly("decision_state", 3, t[i0], t[i1], what, f"{t[i1] - t[i0]:.1f} s; \"{str(dec[i0])[:90]}\"",
-                                   "planner가 어시스트 상태를 늦게 받음", "중간", score=t[i1] - t[i0], plot=False))
+                                   "planner가 어시스트 상태를 늦게 받음", "medium", score=t[i1] - t[i0], plot=False))
         # Lane change aborts in the state machine.
         fsm = sig.f("behavior", "fsm_state")
         note = sig.f("behavior", "fsm_note")
         for e in al.value_runs([s if s == "Abort" else "" for s in fsm], t):
             out.append(anomaly("lane_change_abort", 3, e["start"], e["end"], "차선 변경 중단(상태기계 Abort)",
                                f"\"{note[e['first']]}\"; 판단 \"{str(dec[max(0, e['first'] - 1)])[:90]}\"",
-                               str(note[e["first"]]) or "이유 없어짐", "높음", score=1.0, plot=False))
+                               str(note[e["first"]]) or "이유 없어짐", "high", score=1.0, plot=False))
     if sig.has("turn_signal"):
         t = sig.t("turn_signal")
         cmd = sig.f("turn_signal", "data")
         eps = al.value_runs([int(c) for c in cmd], t)
         for e, why in _short_or_again(eps):
             out.append(anomaly("decision_flap", 3, e["start"], e["end"], f"깜빡이 명령이 깜빡임({e['value']:+d})", why,
-                               "판단 입력이 경계에서 오락가락", "중간", score=1.0, plot=False))
+                               "판단 입력이 경계에서 오락가락", "medium", score=1.0, plot=False))
         out.extend(_blinker_vs_turn(sig, eps))
     if sig.has("stop"):
         eps = stop_episodes(sig) if flap_eps is None else flap_eps
         for e, why in _short_or_again(eps):
             r, uid, n, _ = e["value"]
             out.append(anomaly("decision_flap", 3, e["start"], e["end"], f"정지 지점이 깜빡임({STOP_REASONS.get(r, r)} {uid}:{n})",
-                               why, "판단 입력이 경계에서 오락가락", "중간", score=1.0, plot=False))
+                               why, "판단 입력이 경계에서 오락가락", "medium", score=1.0, plot=False))
     return out
 
 
@@ -824,7 +934,7 @@ def lane_changes(sig):
                 if ts - c0 < early_s and not before.any():
                     out.append(anomaly("lane_change_early", 3, c0, ts, "어시스트 깜빡이 뒤 너무 일찍 시작한 차선 변경",
                                        f"planner가 {'왼쪽' if side < 0 else '오른쪽'}을 낸 지 {ts - c0:.2f} s 만에 옮기기 시작(어시스트 깜빡이는 3 s 켠 뒤가 규칙), "
-                                       "운전자 레버는 그 전에 꺼져 있었음", "어시스트가 켠 깜빡이를 운전자 것으로 본 판정 순서", "중간",
+                                       "운전자 레버는 그 전에 꺼져 있었음", "어시스트가 켠 깜빡이를 운전자 것으로 본 판정 순서", "medium",
                                        score=early_s - (ts - c0)))
             # Where the truck is 10 s after against the lane it left.
             j = sig.ragged_index("lane", ts, 2.0)
@@ -842,7 +952,7 @@ def lane_changes(sig):
             if in1 and abs(moved) < 1.5 and sig.at("vehicle", "speed", ts + 10.0, 0.5) > 3:
                 out.append(anomaly("lane_change_back", 3, ts, ts + 10.0, "차선 변경 뒤 원래 차로로 돌아옴",
                                    f"{'왼쪽' if side < 0 else '오른쪽'} 변경 시작 10 s 뒤 원래 차로에서 옆 {moved:+.1f} m(차로 하나는 3–4.5 m)",
-                                   "옮긴 차로가 합류해 끝났거나 변경이 끊김", "중간", score=1.5 - abs(moved)))
+                                   "옮긴 차로가 합류해 끝났거나 변경이 끊김", "medium", score=1.5 - abs(moved)))
     if sig.has("behavior"):
         t = sig.t("behavior")
         fsm = sig.f("behavior", "fsm_state")
@@ -851,7 +961,7 @@ def lane_changes(sig):
             if e["end"] - e["start"] > done_s:
                 out.append(anomaly("lane_change_stuck", 3, e["start"], e["end"], "차선 변경 상태기계가 Done에 오래 머묾",
                                    f"{e['end'] - e['start']:.0f} s; \"{str(dec[e['first']])[:100]}\"",
-                                   "이유(경로 차로 등)가 남아 Done에서 나오지 못함", "중간", score=e["end"] - e["start"], plot=False))
+                                   "이유(경로 차로 등)가 남아 Done에서 나오지 못함", "medium", score=e["end"] - e["start"], plot=False))
     return out
 
 
@@ -894,12 +1004,12 @@ def _blinker_vs_turn(sig, eps):
             out.append(anomaly("blinker_mismatch", 3, e["start"], e["end"],
                                f"교차로 깜빡이({'왼쪽' if side < 0 else '오른쪽'})와 반대로 돎",
                                f"깜빡이 {e['end'] - e['start']:.1f} s, 트럭의 방향 변화 {dh:+.0f}°(왼쪽 +)",
-                               "차로가 경로와 다른 쪽으로 감, 또는 깜빡이 방향 오류", "중간", score=abs(dh)))
+                               "차로가 경로와 다른 쪽으로 감, 또는 깜빡이 방향 오류", "medium", score=abs(dh)))
         elif ok is None and math.isfinite(dh) and e["end"] - e["start"] > 2.0 and abs(dh) < 8:
             out.append(anomaly("blinker_mismatch", 3, e["start"], e["end"],
                                f"교차로 깜빡이({'왼쪽' if side < 0 else '오른쪽'})를 켰는데 거의 직진",
                                f"깜빡이 {e['end'] - e['start']:.1f} s, 트럭의 방향 변화 {dh:+.0f}°",
-                               "갈림길·출구의 깜빡이(방향 변화가 작음)이거나 차로가 회전하지 않음", "낮음", score=1.0, plot=False))
+                               "갈림길·출구의 깜빡이(방향 변화가 작음)이거나 차로가 회전하지 않음", "low", score=1.0, plot=False))
     return out
 
 
@@ -928,11 +1038,11 @@ def policy(sig, logs):
             out.append(anomaly("policy_error", 4, t[bad][0], t[bad][-1], "학습 정책 실패(섀도 모드)",
                                f"{int(bad.sum())}/{len(t)} 메시지 ok=false ({', '.join(words) or '이유 없음'}), 구간 {len(spans)}개: "
                                + ", ".join(f"{al.clock_text(t[a])}–{al.clock_text(t[b])}" for a, b in spans[:6]),
-                               cause, "높음" if idx else "중간", score=float(bad.sum()), plot=False))
+                               cause, "high" if idx else "medium", score=float(bad.sum()), plot=False))
     elif logs.planner["policy_errors"]:
         pe = logs.planner["policy_errors"]
         out.append(anomaly("policy_error", 4, pe[0][0], pe[-1][0], "학습 정책 실패(로그)",
-                           f"{len(pe)}번: " + "; ".join(b for _, b in pe[:3]), "모델 출력 오류", "높음", score=len(pe), plot=False))
+                           f"{len(pe)}번: " + "; ".join(b for _, b in pe[:3]), "모델 출력 오류", "high", score=len(pe), plot=False))
     return out
 
 
@@ -990,14 +1100,14 @@ def site_end_verdict(reason, site=None, route=False, goal_m=math.nan, dest_stops
                      (f"(트럭이 그 끝 {route_gone[1]:.0f} m 앞)" if math.isfinite(route_gone[1]) else ""))
     tail = ("; " + "; ".join(facts)) if facts else ""
     if reason == "route_end":
-        return 5, title, "목적지: 게임 경로의 끝" + (f"({where} 입구)" if where else "") + tail, "높음"
+        return 5, title, "목적지: 게임 경로의 끝" + (f"({where} 입구)" if where else "") + tail, "high"
     if reason == "ferry":
         why = "경로가 페리(열차)로 이어짐: 자율주행은 터미널 입구에서 섬" if route else "경로 없이 기본 규칙 차로가 페리 터미널로 감"
-        return 5, title, why + tail, "높음"
+        return 5, title, why + tail, "high"
     if route:
         return (2 if main else 3), title, ("경로가 있는데 경로 끝이 아닌 시설 입구에서 끝남: 차로가 경로를 벗어났거나 경로가 트럭 곡선 없는 "
-                                           "시설을 지남") + tail, "중간"
-    return 5, title, "경로 없이 기본 규칙 차로가 시설로 들어가는 길에서 끝남(막다른 길과 같음)" + tail, "높음"
+                                           "시설을 지남") + tail, "medium"
+    return 5, title, "경로 없이 기본 규칙 차로가 시설로 들어가는 길에서 끝남(막다른 길과 같음)" + tail, "high"
 
 
 def provider(sig, logs):
@@ -1056,7 +1166,7 @@ def provider(sig, logs):
                            f"node {node} (prefab {e['after']} 뒤), ({e['x']:.0f}, {e['y']:.0f})" +
                            (f"; 트럭이 {al.clock_text(t_at)}에 그 끝 30 m 안에 옴" if passes else "; 트럭은 그 끝에 가지 않음"),
                            "경로가 있는 길이면 provider가 경로 대신 막다른 길을 고름" if reason != "loop" else "경로가 끝났거나 회전교차로에서 출구를 못 고름",
-                           "중간", logs=[e["line"]], score=(2.0 if passes else 0.5) + (1.0 if e["main"] else 0.0), x=e["x"], y=e["y"],
+                           "medium", logs=[e["line"]], score=(2.0 if passes else 0.5) + (1.0 if e["main"] else 0.0), x=e["x"], y=e["y"],
                            plot=e["main"]))
         out[-1]["path_id"] = e["path_id"]
     for e in f["no_curves"]:
@@ -1064,7 +1174,7 @@ def provider(sig, logs):
         out.append(anomaly("no_curves", 2 if main else 3, e["t"], e["t"],
                            f"곡선 없는 prefab을 지나는 {'따르는' if main else '옆'} 차로({e['model']} {e['uid']})",
                            f"{e['length_m']:.1f} m를 옆 {e['lateral_m']:.2f} m로 곧게 지남(회전 {e['turn_deg']:.0f}°)",
-                           "prefab에 내비 곡선이 없어 직선으로 이음", "높음", logs=[e["line"]], score=1.0, plot=main))
+                           "prefab에 내비 곡선이 없어 직선으로 이음", "high", logs=[e["line"]], score=1.0, plot=main))
     # Route events of the status lines (route_lane_mismatch): once per prefab.
     mism = {}
     for t, st in f["status"]:
@@ -1079,7 +1189,7 @@ def provider(sig, logs):
         out.append(anomaly("route_mismatch", 2, t, t_at, f"차로가 경로 출구에 갈 수 없음(prefab {uid})",
                            f"route_lane_mismatch: path {pid}의 s={ev.get('s', math.nan):.0f}, 경로 출구 node {ev.get('exit_node')}, "
                            f"갈 수 있는 차로 {ev.get('lanes_ok')} (지금 {ev.get('lane')})" + (f"; 트럭이 {al.clock_text(t_at)}에 지남" if passes else ""),
-                           "따라가는 차로가 경로의 회전 차로가 아님", "높음", score=2.0, x=xy[0] if xy else math.nan,
+                           "따라가는 차로가 경로의 회전 차로가 아님", "high", score=2.0, x=xy[0] if xy else math.nan,
                            y=xy[1] if xy else math.nan))
     # Exits chosen off the route while a route is loaded. The walk logs its prefabs in order; the first
     # multi-exit prefab not taken by the route rule after one that was is where the lane leaves the
@@ -1125,7 +1235,7 @@ def provider(sig, logs):
                                + (f"; 그 {p['t'] - wide[-1][0]:.1f} s 전 drive_speed: \"{wide[-1][1][:90]}\"" if wide else "")
                                + (f"; 트럭이 {al.clock_text(t_at)}에 지남" if passes else ""),
                                "provider가 차로를 그 prefab 안에서 다시 시작하며 경로 출구에 닿지 않는 곡선에서 출발"
-                               + ("(크게 돌기로 옮긴 위치에서 다른 곡선이 가까워짐)" if wide else ""), "높음",
+                               + ("(크게 돌기로 옮긴 위치에서 다른 곡선이 가까워짐)" if wide else ""), "high",
                                logs=[before[2], p["line"]] + [f"drive.log {al.clock_text(t, 3)} {b[:150]}" for t, b in wide[-1:]],
                                score=4.0, x=p["x"], y=p["y"]))
             continue
@@ -1151,7 +1261,7 @@ def provider(sig, logs):
                            + (f"; 트럭이 {al.clock_text(t_at)}에 지나며 방향 {_fmt(dh, 0)}°" + (" — 차로가 고른 출구와 다른 쪽으로 감" if other_way else "")
                               if passes else "; 트럭은 지나지 않음"),
                            "앞 prefab까지는 경로 출구를 따랐는데 여기서 경로 규칙이 쓰이지 않음(경로 출구가 이 차로에서 닿지 않거나 "
-                           "경로 항목과 맞추지 못함)" if leaves else "이미 경로 밖에 있는 차로", "높음" if (leaves and other_way) else "중간",
+                           "경로 항목과 맞추지 못함)" if leaves else "이미 경로 밖에 있는 차로", "high" if (leaves and other_way) else "medium",
                            logs=[p["line"]], score=(2.0 if leaves else 1.0) + (1.0 if other_way else 0.0) + (0.5 if passes else 0.0),
                            x=p["x"], y=p["y"], plot=leaves))
     # Game route recalculations: revision going up between reads (down: a new game session's numbering).
@@ -1175,7 +1285,7 @@ def provider(sig, logs):
                                + (f"; 그 사이 {jump - 1}번 더 바뀜(읽지 않음)" if jump > 1 else "")
                                + ("; 그 사이 일시정지·위치 이동이 있었음" if moved else "") + ("; 그 사이 트럭이 후진함" if reversing else ""),
                                "일시정지·위치 이동 뒤 다시 계산" if moved else "트럭이 경로를 벗어나 게임이 경로를 새로 냄(또는 목적지 변경)",
-                               "중간", logs=[b["line"]], score=float(jump)))
+                               "medium", logs=[b["line"]], score=float(jump)))
             out[-1]["moved"] = moved
     # Provider has no lane while armed.
     errs = [(t, st) for t, st in f["status"] if st.get("error")]
@@ -1185,7 +1295,7 @@ def provider(sig, logs):
         for i0, i1 in al.runs(armed, err_times, 0.0, 2.0):
             st = errs[i0][1]
             out.append(anomaly("lane_lost", 2, err_times[i0], err_times[i1], "어시스트가 켜진 채 provider 차로 없음",
-                               str(st.get("error"))[:120], "트럭이 지도 차로에서 벗어남", "높음", score=err_times[i1] - err_times[i0]))
+                               str(st.get("error"))[:120], "트럭이 지도 차로에서 벗어남", "high", score=err_times[i1] - err_times[i0]))
     # Lane restarts while armed (path id changes).
     if sig.has("assist"):
         t = sig.t("assist")
@@ -1200,7 +1310,7 @@ def provider(sig, logs):
             out.append(anomaly("lane_restart", 2 if abs(off) > 1.0 else 3, t[i + 1], t[i + 1],
                                f"차로 재시작(path {pid[i]:.0f} → {pid[i + 1]:.0f})",
                                f"{_fmt(v * 3.6 if math.isfinite(v) else v, 0)} km/h, 새 차로에서 옆 {off:+.2f} m, LCC {int(lcc[i + 1])}",
-                               "provider가 차로를 새로 시작(차로 끝·트럭이 차로를 벗어남·revision)", "중간", score=abs(off),
+                               "provider가 차로를 새로 시작(차로 끝·트럭이 차로를 벗어남·revision)", "medium", score=abs(off),
                                plot=abs(off) > 1.0))
     return out
 
@@ -1234,7 +1344,7 @@ def loops(sig):
         out.append(anomaly("loop", 2, t[a], t[b], "같은 곳을 다시 지남(고리)",
                            f"{t[b] - t[a]:.0f} s 동안 {al.clock_text(t[min(js)])}에 지난 길을 같은 방향으로 다시 지남, 한 바퀴 약 {lap:.0f} m; "
                            f"같은 지점을 {len(passes)}번 지남(" + ", ".join(al.clock_text(p) for p in passes[:6]) + ")",
-                           "회전교차로를 돎(차로 파일이 순환 차로)이거나 같은 길을 되돌아옴", "중간", score=t[b] - t[a],
+                           "회전교차로를 돎(차로 파일이 순환 차로)이거나 같은 길을 되돌아옴", "medium", score=t[b] - t[a],
                            x=float(x[a]), y=float(y[a])))
     return out
 
@@ -1297,7 +1407,7 @@ def data_health(sig, logs):
         out.append(anomaly("topic_gap", 4 if not armed else 3, grp["t0"], grp["t1"], f"토픽 공백({len(names)}개 토픽, {len(items)}번)",
                            f"가장 긴 {worst[2]} {worst[3]:.2f} s(평소 {worst[4] * 1000:.0f} ms); " + ", ".join(names[:6]) + ("…" if len(names) > 6 else "")
                            + ("; 어시스트 켜진 중" if armed else ""),
-                           "게임·릴레이가 멈춤(로딩, 창 전환) 또는 기록 지연", "중간", score=worst[3], plot=False))
+                           "게임·릴레이가 멈춤(로딩, 창 전환) 또는 기록 지연", "medium", score=worst[3], plot=False))
     # The truck jumping (the game moved it: a loaded save, a ferry, a teleport).
     if sig.has("pose"):
         pt = sig.t("pose")
@@ -1306,22 +1416,22 @@ def data_health(sig, logs):
         for j in np.where(step > 50)[0]:
             out.append(anomaly("teleport", 4, pt[j], pt[j + 1], "트럭 위치가 뛰어넘음",
                                f"{step[j]:.0f} m를 {pt[j + 1] - pt[j]:.2f} s에 ({x[j]:.0f}, {y[j]:.0f}) → ({x[j + 1]:.0f}, {y[j + 1]:.0f})",
-                               "게임에서 위치를 옮김(저장 불러오기·이동)", "높음", score=0.0, plot=False))
+                               "게임에서 위치를 옮김(저장 불러오기·이동)", "high", score=0.0, plot=False))
     if all_times:
         merged = np.sort(np.concatenate(all_times))
         dt = np.diff(merged)
         for j in np.where(dt > TH["record_gap_s"])[0]:
             out.append(anomaly("record_gap", 4, merged[j], merged[j + 1], "기록 공백(모든 토픽)",
                                f"{dt[j]:.2f} s 동안 메시지 없음" + (" (일시정지 중)" if in_pause(merged[j], merged[j + 1]) else ""),
-                               "기록기나 릴레이가 멈춤", "높음", score=dt[j], plot=False))
+                               "기록기나 릴레이가 멈춤", "high", score=dt[j], plot=False))
     for a, b in pause_runs:
         if b - a >= 1.0:
-            out.append(anomaly("pause", 4, a, b, "게임 일시정지", f"{b - a:.0f} s", "사용자가 일시정지(메뉴·지도)", "높음",
+            out.append(anomaly("pause", 4, a, b, "게임 일시정지", f"{b - a:.0f} s", "사용자가 일시정지(메뉴·지도)", "high",
                                score=0.0, plot=False))
     # State age: drive.log "Game state late" and the disengage samples.
     for t, body in logs.drive["events"]:
         if body.startswith("Game state late"):
-            out.append(anomaly("state_age", 4, t, t, "게임 상태가 늦음(drive_speed)", body, "게임이 멈춤(일시정지 직전 등)", "높음",
+            out.append(anomaly("state_age", 4, t, t, "게임 상태가 늦음(drive_speed)", body, "게임이 멈춤(일시정지 직전 등)", "high",
                                logs=[f"drive.log {al.clock_text(t, 3)} {body}"], plot=False))
     for e in logs.disengage:
         ages = [h.get("state_age_ms", 0) for h in e.get("history", [])]
@@ -1329,7 +1439,7 @@ def data_health(sig, logs):
             t = e.get("_t", math.nan)
             out.append(anomaly("state_age", 4, t, t, "해제 직전 상태 나이 큼",
                                f"최대 {max(ages):.0f} ms(기준 {TH['state_age_ms']:.0f} ms), 해제 이유 {e.get('reason')}", "게임이 멈춤",
-                               "중간", plot=False))
+                               "medium", plot=False))
     # Relay counters (diagnostics) that went up.
     if sig.has("diag"):
         t = sig.t("diag")
@@ -1345,18 +1455,18 @@ def data_health(sig, logs):
             inc = np.diff(v[ok])
             for j in np.where(inc > 0)[0]:
                 out.append(anomaly("relay_counter", 4, t[ok][j], t[ok][j + 1], f"릴레이 {what} 늘어남",
-                                   f"{v[ok][j]:.0f} → {v[ok][j + 1]:.0f}", "릴레이 진단", "높음", score=float(inc[j]), plot=False))
+                                   f"{v[ok][j]:.0f} → {v[ok][j + 1]:.0f}", "릴레이 진단", "high", score=float(inc[j]), plot=False))
     # Log errors.
     for t, body in logs.param:
         out.append(anomaly("log_error", 4, t, t, "실행 중 설정 실패(param.log)", body[:160], "런처의 ros2 param set이 노드를 못 찾음",
-                           "높음", logs=[f"param.log {al.clock_text(t, 3)} {body[:160]}"], plot=False))
+                           "high", logs=[f"param.log {al.clock_text(t, 3)} {body[:160]}"], plot=False))
     for t, body in logs.follow["other"]:
         if "unreadable" in body or "error" in body.lower() or "exception" in body.lower():
-            out.append(anomaly("log_error", 4, t, t, "provider 오류 줄", body[:160], "provider", "높음",
+            out.append(anomaly("log_error", 4, t, t, "provider 오류 줄", body[:160], "provider", "high",
                                logs=[f"follow.log {al.clock_text(t, 3)} {body[:160]}"], plot=False))
     for t, body in logs.drive["events"]:
         if re.search(r"(?<!heading )error|exception|refused|failed", body, re.I):
-            out.append(anomaly("log_error", 4, t, t, "drive_speed 오류 줄", body[:160], "drive_speed", "높음",
+            out.append(anomaly("log_error", 4, t, t, "drive_speed 오류 줄", body[:160], "drive_speed", "high",
                                logs=[f"drive.log {al.clock_text(t, 3)} {body[:160]}"], plot=False))
     return out
 

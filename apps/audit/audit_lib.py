@@ -78,8 +78,8 @@ def find_logs_folder(names, recording_name, max_before_s=120):
 
 # ---- log parsers ------------------------------------------------------------------------------
 
-_DISENGAGED = re.compile(r"^Disengaged: (\w+)(?: \(([^)]*)\))? after ([\d.]+) s at (-?[\d.]+) km/h; last 2 s: (.*?); (\d+) samples")
-_ARMED = re.compile(r"^Driving armed; .*?set (-?[\d.]+) km/h")
+_DISENGAGED = re.compile(r"^Disengaged: (\w+)(?: \((.*)\))? after ([\d.]+) s at (-?[\d.]+) km/h; last 2 s: (.*?)(?:; (\d+) samples|$)")
+_ARMED = re.compile(r"^(?:Driving|Yard mode) armed;(?:.*?set (-?[\d.]+) km/h)?")
 _KV = re.compile(r"(\w+)=(\S+)")
 
 
@@ -102,12 +102,119 @@ def parse_drive_log(entries):
             continue
         m = _ARMED.match(body)
         if m:
-            out["armed"].append((t, float(m.group(1))))
+            out["armed"].append((t, float(m.group(1)) if m.group(1) else math.nan))
         m = _DISENGAGED.match(body)
         if m:
             out["disengaged"].append({"t": t, "reason": m.group(1), "detail": m.group(2) or "", "armed_s": float(m.group(3)),
                                       "kmh": float(m.group(4)), "last2s": m.group(5), "line": body})
         out["events"].append((t, body))
+    return out
+
+
+def unmatched_disengagements(entries, ends, tol_s=1.0):
+    """disengage.jsonl "disengaged" entries (with "_t", epoch s) that no drive.log disengagement time in
+    ends is within tol_s of, oldest first."""
+    out = [e for e in entries if e.get("event", "disengaged") == "disengaged" and math.isfinite(e.get("_t", math.nan))
+           and not any(abs(e["_t"] - t) < tol_s for t in ends)]
+    return sorted(out, key=lambda e: e["_t"])
+
+
+_LANE_FAR = re.compile(r"lane file is (-?[\d.]+) m from the truck")
+_CAPTURE = re.compile(r"offset (-?[\d.]+) m, heading error (-?[\d.]+) rad")
+_CAPTURE_WITHIN = re.compile(r"LCC takes it within ([\d.]+) m of its centre and ([\d.]+) rad")
+LANE_FILE_CHANGES = (("took", re.compile(r"^Lane file: took path (\d+)")),
+                     ("other_path", re.compile(r"^Lane file: .*belongs to another path")),
+                     ("wide_turn", re.compile(r"^junction \S+: the lane was replaced during the wide turn")))
+
+
+def lane_far_m(text):
+    """drive_speed's "lane file is N m from the truck" (N, NaN without it)."""
+    m = _LANE_FAR.search(text or "")
+    return float(m.group(1)) if m else math.nan
+
+
+def lcc_capture(text):
+    """The truck against LCC's capture range in drive_speed's lines: "offset X m, heading error Y rad"
+    ("LCC: searching for a lane (...)", "Autopilot: nobody steers (...)") and "LCC takes it within A m of
+    its centre and B rad": dict offset_m, heading_rad, within_m, within_rad (NaN when missing) and
+    outside: the names ("offset", "heading") over their limits."""
+    out = {"offset_m": math.nan, "heading_rad": math.nan, "within_m": math.nan, "within_rad": math.nan}
+    m = _CAPTURE.search(text or "")
+    if m:
+        out["offset_m"], out["heading_rad"] = float(m.group(1)), float(m.group(2))
+    m = _CAPTURE_WITHIN.search(text or "")
+    if m:
+        out["within_m"], out["within_rad"] = float(m.group(1)), float(m.group(2))
+    out["outside"] = [name for name, v, lim in (("offset", out["offset_m"], out["within_m"]),
+                                                ("heading", out["heading_rad"], out["within_rad"]))
+                      if math.isfinite(v) and math.isfinite(lim) and abs(v) > lim]
+    return out
+
+
+def lane_file_changes(events, t0, t1):
+    """drive.log lines in [t0, t1] where the lane under drive_speed changed: (t, kind, text) with kind
+    "took" (it took another path's file), "other_path" (the file belongs to another path) or
+    "wide_turn" (the lane was replaced during a junction's wide turn)."""
+    out = []
+    for t, body in events:
+        if t0 <= t <= t1:
+            for kind, rx in LANE_FILE_CHANGES:
+                if rx.search(body):
+                    out.append((t, kind, body))
+                    break
+    return out
+
+
+def no_steer_episodes(events):
+    """The autopilot driving with nobody steering, from drive.log: from its first "Autopilot: nobody
+    steers" line to the next line that ends it ("LCC: steering", "Disengaged:", "Autopilot off");
+    dicts start, end (None when the log ends first), line (the first one), braking (the time of
+    "braking to a stop", None without it)."""
+    out, cur = [], None
+    for t, body in events:
+        if body.startswith("Autopilot: nobody steers"):
+            if cur is None:
+                cur = {"start": t, "end": None, "line": body, "braking": None}
+            if "braking to a stop" in body and cur["braking"] is None:
+                cur["braking"] = t
+        elif cur is not None and (body.startswith("LCC: steering") or body.startswith("Disengaged:") or body.startswith("Autopilot off")):
+            cur["end"] = t
+            out.append(cur)
+            cur = None
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
+def bumper_frame(x, y, yaw, front_m, px, py):
+    """(along, side) of point (px, py) from the front bumper's centre: along the truck's heading
+    (positive ahead) and to its left (positive), m. (x, y, yaw) is the truck's pose, front_m the bumper
+    ahead of it."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    dx, dy = px - x, py - y
+    return dx * c + dy * s - front_m, -dx * s + dy * c
+
+
+def barriers_ahead(x, y, yaw, front_m, items, ahead_m, behind_m, side_m, open_state=3, barrier_kind=2):
+    """The barriers (kind barrier_kind) not open (state != open_state) in front of the bumper: along
+    in [-behind_m, ahead_m] and |side| <= side_m. items: dicts with kind, state, x, y (more keys kept).
+    Nearest first, each a copy with along and side added."""
+    out = []
+    for it in items:
+        if int(it["kind"]) != barrier_kind or int(it["state"]) == open_state:
+            continue
+        along, side = bumper_frame(x, y, yaw, front_m, it["x"], it["y"])
+        if -behind_m <= along <= ahead_m and abs(side) <= side_m:
+            out.append(dict(it, along=along, side=side))
+    return sorted(out, key=lambda it: abs(it["along"]))
+
+
+def state_changes(times, states):
+    """(t, before, after) wherever a state differs from the one sampled before it."""
+    out = []
+    for i in range(1, len(states)):
+        if states[i] != states[i - 1]:
+            out.append((times[i], states[i - 1], states[i]))
     return out
 
 
