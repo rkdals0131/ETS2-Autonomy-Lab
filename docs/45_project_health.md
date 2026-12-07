@@ -31,7 +31,7 @@
 | S82 | 릴레이 파이프라인: 큐 대기를 조건 변수로, 매핑 읽기는 고해상도 타이머로, 빔 방향 재계산 없애기, 번들마다의 힙 할당 줄이기, 단계 사이 대기 시간을 진단 로그에 싣기 | ✔ `455f582` |
 | S84 | `gt_drive_node` 제어 주기: 타이머 해상도 1 ms, 상태 메시지가 오면 바로 틱(20 ms 마감은 예비), `drive_session.hpp`의 제어권 요청 대기를 future 대기로 | 진행 중 |
 | S85 | `gt_drive_node.cpp`를 번역 단위 여럿으로 나누기(ROS 배선을 따로): 증분 빌드 약 71 s → 35–40 s 예상 | S84 뒤(같은 파일) |
-| S83 | 세계 모델 학습 속도: 배치마다의 동기화 제거, 워커는 캐시를 mmap으로 열기, TF32·bf16·SDPA 등. 같은 결과인지 확인 | 진행 중 |
+| S83 | 세계 모델 학습 속도: 배치마다의 동기화 제거, 워커는 캐시를 mmap으로 열기, TF32·bf16·SDPA 등. 같은 결과인지 확인 | ✔ `a78ba61` |
 
 ## 디스크
 
@@ -77,3 +77,9 @@
   - **시험**: `relay_workers_test`(넣으면 2 ms 안에 깸, 닫으면 바로 깸, 최신 두 개만 남김)와 `messages_test`의 `LidarBeamsFollowAChangedGrid`를 더함. 릴레이 ctest 4/4.
   - **확인 못 한 것**: 게임 프로세스가 타이머 해상도를 올리는지. 올리지 않으면 core의 2 ms 송출 루프 자체가 15.6 ms 단위로 돌 수 있습니다(`ot/`는 다른 세션 구역).
 - 2026-12-08 설치: `3525da0`(S80·S80b·S81)으로 `ets2_relay`·`ets2_autonomy`를 다시 빌드해 설치(`planning_test` 172, `drive_logic_test` 167, `occupancy_test` 9 통과). S82가 그 빌드 도중 합쳐져서 릴레이만 `455f582`로 한 번 더 빌드해 설치했습니다(`ros_endpoint_test` 3, `overlay_writer_test` 7, `messages_test` 19, `relay_workers_test` 3 통과). S83을 띄움.
+- 2026-12-08 S83 합침(`a78ba61`). 같은 데이터·시드·배치 12로 300단계 + 검증 4,271표본을 고정해 두 번씩 쟀습니다.
+  - **결과**: 학습 98 → 166 표본/s(1.7배), 검증 46 → 15 s(3배), 한 epoch 약 191 → 100 s, GPU 최대 2.6 → 1.8 GiB, 메모리 7.4 → 5.5 GB.
+  - **무엇이 얼마나**: 작업 프로세스가 `grids.bin`을 직접 memory-map하고 비트 평면만 보내며 풀기는 GPU에서 합니다(표본 11.2 → 4.1 ms, 배치 100 → 5.2 MB; 검증 3배와 메모리 감소는 거의 이것). GPU 한 단계 87.5 → 64.6 ms: SDPA, `nonzero` 없는 `cv_prior`, 위치 부호화·`pos_weight` 캐시, fused AdamW, `cudnn.benchmark`, 단계마다의 동기화 제거, GroupNorm을 autocast 형식으로(기본은 fp32라 conv–norm–GELU마다 형 변환 복사). bf16·TF32 자체의 속도 차이는 없었고 GradScaler가 필요 없어서 기본으로 둠(`--amp-dtype fp16`, `--no-tf32`로 되돌림). channels_last는 느려져서 뺌. BC/PPO의 `devices.py`(TF32 끔)는 그대로.
+  - **같은 학습인지**: fp32로 옛 구현과 새 구현을 같은 가중치로 비교해 `cv_prior`·위치 부호화·mirror·GPU 풀기는 같고, `LatentMixer` 최대 차이 1.2e-6, 모델 전체 2.6e-6. 300단계 손실 곡선의 bf16과 fp16 차이는 fp16과 fp32 사이 폭 안이고, 검증 IoU(0.5/2/6 s)는 모든 실행이 0.8841/0.6325/0.4395. 옛 코드의 첫 300단계 손실은 S65 `b_cv_mirror`와 같아서 결정적입니다. ONNX(opset 17) 내보내기는 명시적 MatMul/Softmax 경로로 됩니다.
+  - **시험**: bev 시험 45개 통과(main, 데이터 있음). `cv_prior` 대 옛 칸 이동, GPU 풀기 대 `cache.unpack`, SDPA 대 명시적 softmax 시험을 더함.
+  - **남은 것**: 이제 GPU 계산이 상한입니다(GPU 단계 64.6 ms, 실제 72 ms). 더 줄이려면 `torch.compile`로 GroupNorm·GELU·손실을 묶어야 하는데, `.venv-cuda`에 triton이 없어서 설치 여부를 정해야 합니다. 첫 배치 약 10 s는 spawn 작업 프로세스의 torch import 시간입니다. 학습 중에는 작업 프로세스가 `grids.bin`을 열고 있어 Windows에서 그 파일을 바꿀 수 없습니다(새 기록 추가는 됨).
