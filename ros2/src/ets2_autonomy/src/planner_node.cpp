@@ -42,7 +42,10 @@
 // A model that does not load or run leaves the policy off and the status says why.
 // Obstacles the LiDAR sees on the lane that no GT vehicle explains (planning/obstacle_stop.hpp, the
 // occupancy node's /ets2/perception/blocked_m): a stop before one standing on the lane; with
-// obstacle_stop:=true (default) it takes part in the stop point as reason 6 (control/stop_reason.hpp).
+// obstacle_stop:=true (default) it takes part in the stop point as reason 6 (control/stop_reason.hpp)
+// while it acts: in a low-speed zone (planning/low_speed_zone.hpp: barriers and gates on the lane, the
+// yard library's company yards from yard_library, the route's end) and slow enough; elsewhere it is
+// shown and logged only. The driver's throttle (AssistState::driver_throttle) releases it.
 // Its reasons for recordings (planning/planner_debug.hpp, P1-10): one JSON object per tick on
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
 // traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
@@ -52,6 +55,7 @@
 #include "planning/behavior.hpp"
 #include "planning/planner_debug.hpp"
 #include "planning/policy_model.hpp"
+#include "planning/yard_drive.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
 #include <ets2_msgs/msg/assist_state.hpp>
@@ -244,8 +248,32 @@ int main(int argc,char** argv) {
         c.obstacle_settings.line_before_m=node->declare_parameter("obstacle_line_before_m",c.obstacle_settings.line_before_m);
         c.obstacle_settings.clear_s=node->declare_parameter("obstacle_clear_s",c.obstacle_settings.clear_s);
         c.obstacle_settings.unknown_s=node->declare_parameter("obstacle_unknown_s",c.obstacle_settings.unknown_s);
-        for(const double v:{c.obstacle_settings.confirm_s,c.obstacle_settings.still_m,c.obstacle_settings.line_before_m,c.obstacle_settings.clear_s,c.obstacle_settings.unknown_s})
-            if(!std::isfinite(v) || v<0) throw std::runtime_error("obstacle_confirm_s, obstacle_still_m, obstacle_line_before_m, obstacle_clear_s and obstacle_unknown_s must be finite and nonnegative");
+        // Where it acts (obstacle_stop.hpp): obstacle_zones_only (default true: in a low-speed zone only, else
+        // everywhere), at most obstacle_max_speed_kmh, the line reachable at obstacle_max_decel_mps2. The zones
+        // (low_speed_zone.hpp): zone_barrier_before_m, zone_barrier_after_m, zone_yard_margin_m, zone_route_end_m;
+        // the company yards from yard_library (the C8 root, bridge/recordings/yards; its yard_game_version
+        // folder, else the newest), none without it.
+        c.obstacle_settings.zones_only=node->declare_parameter("obstacle_zones_only",c.obstacle_settings.zones_only);
+        c.obstacle_settings.max_speed_mps=node->declare_parameter("obstacle_max_speed_kmh",c.obstacle_settings.max_speed_mps*3.6)/3.6;
+        c.obstacle_settings.max_decel_mps2=node->declare_parameter("obstacle_max_decel_mps2",c.obstacle_settings.max_decel_mps2);
+        c.zone_settings.barrier_before_m=node->declare_parameter("zone_barrier_before_m",c.zone_settings.barrier_before_m);
+        c.zone_settings.barrier_after_m=node->declare_parameter("zone_barrier_after_m",c.zone_settings.barrier_after_m);
+        c.zone_settings.yard_margin_m=node->declare_parameter("zone_yard_margin_m",c.zone_settings.yard_margin_m);
+        c.zone_settings.route_end_m=node->declare_parameter("zone_route_end_m",c.zone_settings.route_end_m);
+        for(const double v:{c.obstacle_settings.confirm_s,c.obstacle_settings.still_m,c.obstacle_settings.line_before_m,c.obstacle_settings.clear_s,c.obstacle_settings.unknown_s,
+                            c.obstacle_settings.max_speed_mps,c.obstacle_settings.max_decel_mps2,c.zone_settings.barrier_before_m,c.zone_settings.barrier_after_m,
+                            c.zone_settings.yard_margin_m,c.zone_settings.route_end_m})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("obstacle_confirm_s, obstacle_still_m, obstacle_line_before_m, obstacle_clear_s, obstacle_unknown_s, obstacle_max_speed_kmh, "
+                                                                  "obstacle_max_decel_mps2 and the zone_ distances must be finite and nonnegative");
+        {
+            const auto root=node->declare_parameter<std::string>("yard_library","");
+            const auto choice=planning::choose_yard_library(root,node->declare_parameter<std::string>("yard_game_version",""));
+            planning::YardLibrary library;
+            if(!choice.dir.empty() && library.load(choice.dir)) {
+                c.yards=planning::yard_areas(library.yards());
+                std::cout<<"Low-speed zones: "<<c.yards.size()<<" company yards from "<<choice.dir.string()<<(choice.warning.empty()?"":" ("+choice.warning+")")<<std::endl;
+            } else std::cout<<"Low-speed zones: no company yards ("<<(choice.warning.empty()?"the yard library did not load":choice.warning)<<"); barriers, gates and the route's end only"<<std::endl;
+        }
         // Where a junction without a stop line has its stop position (the stop sign's and the yield's,
         // world.hpp's junction_conflict_stops): junction_stop_standoff_m before its first conflict's zone
         // as the game's AI keeps it, and back while a front corner is within the other lane's half width
@@ -407,6 +435,7 @@ int main(int argc,char** argv) {
         planning::Context::Stop said_stop;            // the stop in force last said in the log
         uint64_t said_yield_vehicle=0,said_yield_prefab=0;   // the yield last said in the log
         double said_cap=INFINITY;   // the speed cap last said in the log (C9)
+        bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
         auto timer=node->create_wall_timer(100ms,[&] {
@@ -415,7 +444,7 @@ int main(int argc,char** argv) {
             w.t=seconds(now);
             // drive_speed's state is current only while it publishes (an armed session).
             const bool live=assist && now-assist_time<=500ms;
-            w.acc=live && assist->acc_active;w.lcc=live && assist->lcc_state!=0;
+            w.acc=live && assist->acc_active;w.lcc=live && assist->lcc_state!=0;w.driver_throttle=live && assist->driver_throttle;
             w.set_speed=live?assist->set_speed_mps:0;w.grade=live && std::isfinite(assist->grade)?assist->grade:0;
             if(live) w.brake_factor=rig_brake_factor(assist->mass_kg);   // the ACC's mass estimate (0 without the MPC ACC)
             planning::apply_style(c.yield_settings,driving_style::at_mass(*planner_style,live?assist->mass_kg:NAN));
@@ -575,13 +604,24 @@ int main(int argc,char** argv) {
                 stop_point->publish(point);
             }
             if(c.decision!=last_decision) {std::cout<<"Decision: "<<c.decision<<std::endl;last_decision=c.decision;}
-            // The obstacle stop's start with its numbers, and its end with why.
+            // The obstacle stop's start with its numbers and whether it acts (the zone, or why shown only), its
+            // acting later, its end with why, and the driver's release with its end.
             if(const auto& o=c.obstacle_stop;o.stop && o.started==w.t)
                 std::cout<<std::fixed<<std::setprecision(1)<<"Obstacle on the lane: "<<o.obstacle_m<<" m ahead of the front bumper (s="<<o.obstacle_s
                          <<"), blocked for "<<c.obstacle_settings.confirm_s<<" s within "<<o.far_s-o.obstacle_s<<" m; stop line "<<o.distance_m<<" m ahead at "
                          <<std::max(0.0,w.speed)*3.6<<" km/h, needs "<<planning::debug::stop_decel(o.distance_m,w.speed,c.signal_settings.stop_margin_m)<<" m/s^2"
-                         <<(c.obstacles?"":" [shown only]")<<std::defaultfloat<<std::endl;
+                         <<(o.acts?"; stopping ("+o.zone+")":"; shown only ("+o.shown_why+")")<<(c.obstacles?"":" [obstacle_stop off]")<<std::defaultfloat<<std::endl;
+            else if(o.stop && o.acts && !said_obstacle_acts)
+                std::cout<<std::fixed<<std::setprecision(1)<<"Obstacle stop acts now ("<<o.zone<<"): stop line "<<o.distance_m<<" m ahead at "<<std::max(0.0,w.speed)*3.6
+                         <<" km/h"<<std::defaultfloat<<std::endl;
             else if(!o.ended.empty()) std::cout<<"Obstacle stop ended: "<<o.ended<<std::endl;
+            said_obstacle_acts=c.obstacle_stop.stop && c.obstacle_stop.acts;
+            if(const auto& o=c.obstacle_stop;o.released && !said_released)
+                std::cout<<std::fixed<<std::setprecision(1)<<"Obstacle released by the driver's throttle up to s="<<o.released_s<<" ("<<o.released_s-(w.path_s+w.gap_front_m)
+                         <<" m ahead of the front bumper): no obstacle stop up to there until the front bumper is past it or the truck stops and moves again"
+                         <<std::defaultfloat<<std::endl;
+            else if(!c.obstacle_stop.released_ended.empty()) std::cout<<"Obstacle release ended: "<<c.obstacle_stop.released_ended<<std::endl;
+            said_released=c.obstacle_stop.released;
             // A red or red-amber passed because the stop would need more than signal_red_decel_mps2
             // (signal_stop.hpp, P1-8; before, every red was a stop): the numbers, once per light.
             const auto& light=c.signal_stop;

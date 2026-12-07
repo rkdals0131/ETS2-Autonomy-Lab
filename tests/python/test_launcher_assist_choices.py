@@ -38,7 +38,7 @@ USER = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_path
 class PlannerCommandTest(unittest.TestCase):
     def test_switches(self):
         base = ["ros2", "run", "ets2_autonomy", "planner", "--stop-event", "E", "--ros-args",
-                "-p", "path_file:=lane.json", "-p", "command:=true", "-p", "obstacle_stop:=false"]
+                "-p", "path_file:=lane.json", "-p", "command:=true", "-p", "yard_library:=" + str(launcher.YARD_LIBRARY)]
         off = {"stops": False, "overtake_auto": False, "engage": "cruise"}
         self.assertEqual(launcher.planner_command("lane.json", off, "E"), base)
         stops = ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",

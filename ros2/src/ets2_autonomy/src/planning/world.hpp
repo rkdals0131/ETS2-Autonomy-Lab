@@ -182,9 +182,11 @@ struct World {
     std::optional<LanePath> lane;std::optional<LanePath> left,right;
     double path_s=0;
     std::vector<RouteEvent> route;
-    // LiDAR (perception/occupancy.hpp): distance along the lane to the first obstacle no GT
-    // vehicle explains; inf clear, NaN without LiDAR.
+    // LiDAR (perception/occupancy.hpp): distance along the lane from (x, y) to where the front bumper is
+    // when the rig's swept body first meets an obstacle no GT vehicle explains; inf clear, NaN without LiDAR.
     double blocked_m=NAN;
+    // The driver presses the throttle while the ACC drives (AssistState::driver_throttle).
+    bool driver_throttle=false;
     const std::optional<LanePath>& side(int s) const {return s<0?left:right;}
     // The traffic lights on the followed lane (provider events, in path order) with their state
     // when known, and the age of the last SemaphoreState (s; infinite before the first).

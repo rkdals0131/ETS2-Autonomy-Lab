@@ -1,8 +1,10 @@
 // LiDAR occupancy over synthetic returns (perception/occupancy.hpp): ground from the lowest
-// returns, obstacles above it, GT vehicles explaining theirs, the path check.
+// returns, obstacles above it, GT vehicles explaining theirs, the columns standing on the ground, the
+// path check against the rig's swept body.
 #include "perception/occupancy.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
+#include <numbers>
 #include <vector>
 
 using perception::Box;
@@ -21,13 +23,22 @@ void block(std::vector<Point>& pts,double x0,double x1,double y0,double y1,doubl
     for(double x=x0;x<=x1;x+=.5) for(double y=y0;y<=y1;y+=.5) pts.push_back({x,y,base+height});
 }
 std::vector<std::array<double,2>> straight() {std::vector<std::array<double,2>> p;for(double x=0;x<=120;x+=2) p.push_back({x,0});return p;}
+// The tractor alone at the origin heading +x along straight(): its swept body 1 m apart (rig_model.hpp's
+// tractor: 4.658 m to the front bumper, half width 1.25 m).
+perception::Result analyze(const std::vector<Point>& pts,const std::vector<Box>& objects={},const std::vector<Box>& own={}) {
+    const control::RigModel rig;
+    return perception::analyze(pts,0,0,0,objects,own,perception::sweep(straight(),0,0,0,NAN,rig),rig.front_m);
+}
+// A face at x on the lane: the body + 0.15 m reaches it at the first 1 m station k with k + 4.658 + 0.15 >= x,
+// and blocked_m is that station's front bumper, k + 4.658.
+double met_at(double x) {return std::ceil(x-4.658-.15)+4.658;}
 } // namespace
 
 TEST(Occupancy,ObstacleOnTheLaneIsBlocked) {
     auto pts=road();block(pts,40,42,-1,1,1.5);
-    const auto r=perception::analyze(pts,0,0,0,{},{},straight());
+    const auto r=analyze(pts);
     EXPECT_GT(r.unexplained.size(),20u);
-    EXPECT_NEAR(r.blocked_m,40,.5);
+    EXPECT_NEAR(r.blocked_m,met_at(40),1e-9);
     // The grid: observed road 0, the obstacle 100 (ego-aligned, x fastest; origin 20 m behind, 20 m right).
     const auto at=[&](double u,double v){return r.cells[size_t(int((v+20)/.5))*r.nx+size_t(int((u+20)/.5))];};
     EXPECT_EQ(at(20,5),0);EXPECT_EQ(at(40.1,0),100);EXPECT_EQ(at(-10,0),-1);
@@ -35,7 +46,7 @@ TEST(Occupancy,ObstacleOnTheLaneIsBlocked) {
 
 TEST(Occupancy,GtVehicleExplainsItsReturns) {
     auto pts=road();block(pts,40,44.5,-.9,.9,1.5);
-    const auto r=perception::analyze(pts,0,0,0,{Box{42.25,0,0,4.5,1.8}},{},straight());
+    const auto r=analyze(pts,{Box{42.25,0,0,4.5,1.8}});
     EXPECT_TRUE(r.unexplained.empty());
     EXPECT_GT(r.explained.size(),20u);
     EXPECT_TRUE(std::isinf(r.blocked_m));
@@ -43,25 +54,25 @@ TEST(Occupancy,GtVehicleExplainsItsReturns) {
 
 TEST(Occupancy,SlopesStayGround) {
     for(double grade:{.08,-.08,.1}) {
-        const auto r=perception::analyze(road(grade),0,0,0,{},{},straight());
+        const auto r=analyze(road(grade));
         EXPECT_TRUE(r.unexplained.empty())<<"grade "<<grade;
         EXPECT_TRUE(std::isinf(r.blocked_m));
     }
     // On a 10 % slope a block still stands out.
     auto pts=road(.1);block(pts,60,62,-1,1,1.5,6);
-    EXPECT_NEAR(perception::analyze(pts,0,0,0,{},{},straight()).blocked_m,60,.5);
+    EXPECT_NEAR(analyze(pts).blocked_m,met_at(60),1e-9);
 }
 
 TEST(Occupancy,OwnTrailerAndRoadsideAreNotOnThePath) {
     auto pts=road();
     block(pts,-15,-2,-1.2,1.2,4);          // the trailer behind the cab
     block(pts,0,100,4,4.2,.9);             // a guardrail 4 m to the left
-    const auto r=perception::analyze(pts,0,0,0,{},{Box{-8,0,0,13.6,2.55}},straight());
+    const auto r=analyze(pts,{},{Box{-8,0,0,13.6,2.55}});
     for(const auto& q:r.unexplained) EXPECT_GT(q.y,3.5);    // the guardrail only
     EXPECT_TRUE(std::isinf(r.blocked_m));
     // A few stray returns are not a blocked stretch.
     auto stray=road();stray.push_back({30,0,1});stray.push_back({50,0,1});
-    EXPECT_TRUE(std::isinf(perception::analyze(stray,0,0,0,{},{},straight()).blocked_m));
+    EXPECT_TRUE(std::isinf(analyze(stray).blocked_m));
 }
 
 TEST(Occupancy,GtBoxGoesBackToTheCloudTime) {
@@ -69,8 +80,8 @@ TEST(Occupancy,GtBoxGoesBackToTheCloudTime) {
     const double v=80/3.6,dt=-.13;
     auto pts=road();block(pts,40-2.9,44.5-2.9,-.9,.9,1.5);
     const Box gt{42.25,0,0,4.5,1.8};
-    EXPECT_NEAR(perception::analyze(pts,0,0,0,{gt},{},straight()).blocked_m,37.1,.5);   // the live false positive
-    const auto r=perception::analyze(pts,0,0,0,{perception::moved(gt,v,dt)},{},straight());
+    EXPECT_NEAR(analyze(pts,{gt}).blocked_m,met_at(37.1),1e-9);   // the live false positive
+    const auto r=analyze(pts,{perception::moved(gt,v,dt)});
     EXPECT_TRUE(r.unexplained.empty());
     EXPECT_TRUE(std::isinf(r.blocked_m));
     // Clouds 0.1 s apart: the box covers both positions.
@@ -84,12 +95,55 @@ TEST(Occupancy,PointsOnAnAiTrailerAreExplainedByItsBox) {
     // trailer's own box). With the tractor's box alone the trailer's returns were obstacles.
     auto pts=road();block(pts,40,53.6,-1.2,1.2,3.6);block(pts,54,60,-1.2,1.2,3.6);
     const Box tractor{57,0,0,6,2.5},trailer{46.8,0,0,13.6,2.5};
-    const auto before=perception::analyze(pts,0,0,0,{tractor},{},straight());
-    EXPECT_GT(before.unexplained.size(),20u);EXPECT_NEAR(before.blocked_m,40,.5);
-    const auto after=perception::analyze(pts,0,0,0,{tractor,trailer},{},straight());
+    const auto before=analyze(pts,{tractor});
+    EXPECT_GT(before.unexplained.size(),20u);EXPECT_NEAR(before.blocked_m,met_at(40),1e-9);
+    const auto after=analyze(pts,{tractor,trailer});
     EXPECT_TRUE(after.unexplained.empty());EXPECT_TRUE(std::isinf(after.blocked_m));
     // Moving at 20 m/s, GT 0.13 s after the clouds: the box goes back to the cloud time.
     const Box ahead_trailer{46.8+20*.13,0,0,13.6,2.5},ahead_tractor{57+20*.13,0,0,6,2.5};
-    const auto moved=perception::analyze(pts,0,0,0,{perception::moved(ahead_tractor,20,-.13),perception::moved(ahead_trailer,20,-.13)},{},straight());
+    const auto moved=analyze(pts,{perception::moved(ahead_tractor,20,-.13),perception::moved(ahead_trailer,20,-.13)});
     EXPECT_TRUE(moved.unexplained.empty());
+}
+
+// Hanging over the lane with the clearance below it free (the 21:35 drive's branches and canopies: lowest
+// returns 1.86-4.2 m): overhead, shown, not counted. A post from the ground, and an arm across the lane at
+// 0.9-1.1 m, count.
+TEST(Occupancy,OnlyColumnsStandingOnTheGroundCount) {
+    auto canopy=road();
+    for(double x=30;x<=36;x+=.25) for(double y=-2;y<=2;y+=.25) for(double z=1.9;z<=4.2;z+=.3) canopy.push_back({x,y,z});
+    const auto r=analyze(canopy);
+    EXPECT_TRUE(r.unexplained.empty());
+    EXPECT_GT(r.overhead.size(),1000u);
+    EXPECT_TRUE(std::isinf(r.blocked_m));
+    auto post=road();block(post,30,30.3,-.15,.15,6);
+    EXPECT_NEAR(analyze(post).blocked_m,met_at(30),1e-9);
+    auto arm=road();
+    for(double y=-3;y<=3;y+=.1) for(double z=.9;z<=1.1;z+=.1) arm.push_back({30,y,z});
+    EXPECT_NEAR(analyze(arm).blocked_m,met_at(30),1e-9);
+}
+
+// The swept body, not a band around the lane centre: beside the tractor on a straight a post 1.25 + 0.15 m
+// out is met, 1.5 m out is not; in a 90 deg left turn of radius 15 m, a post 2.5 m inside the lane centre
+// (outside the old +-1.6 m band) is met by the trailer only: its no-slip point runs on sqrt(15^2 + 0.513^2 -
+// 7.937^2) = 12.74 m, its inner edge at 11.46 m, while the tractor's inner edge stays at 13.75 m.
+TEST(Occupancy,TheSweptBodyHasTheTrailerOffTrackingInTurns) {
+    auto edge=road();block(edge,30,30.3,1.38,1.6,1.5);
+    EXPECT_TRUE(std::isfinite(analyze(edge).blocked_m));
+    auto beyond=road();block(beyond,30,30.3,1.5,1.8,1.5);
+    EXPECT_TRUE(std::isinf(analyze(beyond).blocked_m));
+    // Straight 0..30 along +x, then the arc about (30, 15).
+    std::vector<std::array<double,2>> turn;
+    for(double x=0;x<30;x+=1) turn.push_back({x,0});
+    for(double a=0;a<=std::numbers::pi/2+1e-9;a+=1/15.0) turn.push_back({30+15*std::sin(a),15-15*std::cos(a)});
+    std::vector<Point> pts;
+    for(double x=0;x<=60;x+=.5) for(double y=-10;y<=30;y+=.5) pts.push_back({x,y,0});
+    const double a=std::numbers::pi/4,r=12.5;
+    block(pts,30+r*std::sin(a)-.15,30+r*std::sin(a)+.15,15-r*std::cos(a)-.15,15-r*std::cos(a)+.15,2);
+    const control::RigModel rig;
+    const auto with=perception::analyze(pts,0,0,0,{},{},perception::sweep(turn,0,0,0,0,rig),rig.front_m);
+    const auto without=perception::analyze(pts,0,0,0,{},{},perception::sweep(turn,0,0,0,NAN,rig),rig.front_m);
+    EXPECT_TRUE(std::isfinite(with.blocked_m));
+    EXPECT_TRUE(std::isinf(without.blocked_m));
+    // The trailer meets it after the tractor has passed it (the post is 30 + 15 pi/4 = 41.8 m along the lane).
+    EXPECT_GT(with.blocked_m,41.8);
 }

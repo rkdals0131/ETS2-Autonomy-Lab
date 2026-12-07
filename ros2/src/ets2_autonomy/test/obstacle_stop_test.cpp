@@ -1,13 +1,19 @@
 // The obstacle stop (planning/obstacle_stop.hpp) over the LiDAR's blocked distance as recorded on
 // the 2026-12-07 drive (bag 20261207-145353-a583db94, logs 20261207-144712): the obstacle the truck
 // hit at a port entrance, the returns on the motorway that never were an obstacle, and the stop's
-// place against drive_speed's stop line (control/stop_point.hpp).
+// place against drive_speed's stop line (control/stop_point.hpp); the 21:35 drive's seven false stops
+// replayed through the occupancy (perception/occupancy.hpp) and the low-speed zones; the driver's throttle.
 #include "control/defaults.hpp"
 #include "control/stop_point.hpp"
+#include "perception/occupancy.hpp"
 #include "planning/behavior.hpp"
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <cmath>
+#include <cstdint>
+#include <fstream>
 #include <optional>
+#include <string>
 #include <vector>
 
 using planning::ObstacleStopDecision;
@@ -162,12 +168,14 @@ TEST(ObstacleStop,ALaneFileChangeKeepsItsPlaceOrDropsIt) {
 }
 
 // What the planner publishes: the obstacle's line as reason 6 on the followed path, the nearer of it
-// and the other stops; with obstacle_stop off, shown only.
+// and the other stops; with obstacle_stop off, shown only. The lane inside a company yard's area (a
+// low-speed zone).
 TEST(ObstacleStop,StopPointAndTreeWords) {
     planning::Context c;
     BT::BehaviorTreeFactory factory;
     planning::register_nodes(factory,c);
     auto tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+    c.yards={planning::YardArea{{-10,-50,1300,50},"test yard"}};
     c.obstacles=true;c.w.lane=lane_at(0);c.w.gap_front_m=5.3;c.w.acc=c.w.lcc=true;c.w.set_speed=11.1;
     const auto tick=[&](double t,double path_s,double blocked,double speed) {
         c.w.t=t;c.w.path_s=path_s;c.w.x=path_s;c.w.blocked_m=blocked;c.w.speed=speed;
@@ -188,4 +196,258 @@ TEST(ObstacleStop,StopPointAndTreeWords) {
     c.obstacles=false;
     EXPECT_EQ(tick(13*.1,524.88,14,0),"emergency: obstacle on the lane [shown only]");
     EXPECT_FALSE(planning::stop_output(c).has_value());   // every stop kind off
+}
+
+// ---- The 21:35 drive's seven false stops (bag 20261207-213520-df755633) and the 15:08 port entrance.
+namespace {
+// A fixture of test/data/obstacle-<case>: the LiDAR returns of the second before the stop started (int16 cm
+// from the ego pose, the truck's own returns already removed), the ego pose, trailer yaw, speed, the lane
+// ahead and the GT boxes, relative to the ego pose's x, y.
+struct Case {
+    double x=0,y=0,z=0,yaw=0,trailer_yaw=NAN,speed=0;
+    std::vector<perception::Point> points;
+    std::vector<std::array<double,2>> path;
+    std::vector<perception::Box> boxes;
+};
+Case load_case(const std::string& name) {
+    Case c;
+    std::ifstream meta(std::string(ETS2_TEST_DATA)+"/obstacle-"+name+".json");
+    const auto j=nlohmann::json::parse(meta);
+    c.yaw=j.at("ego")[3].get<double>();c.trailer_yaw=j.at("trailer_yaw").get<double>();c.speed=j.at("speed_mps").get<double>();
+    for(const auto& p:j.at("path")) c.path.push_back({p[0].get<double>(),p[1].get<double>()});
+    for(const auto& b:j.at("gt_boxes")) c.boxes.push_back({b[0].get<double>(),b[1].get<double>(),b[2].get<double>(),b[3].get<double>(),b[4].get<double>()});
+    std::ifstream pts(std::string(ETS2_TEST_DATA)+"/obstacle-"+name+".pts",std::ios::binary);
+    int16_t q[3];
+    while(pts.read(reinterpret_cast<char*>(q),sizeof q)) c.points.push_back({q[0]/100.0,q[1]/100.0,q[2]/100.0});
+    EXPECT_EQ(c.points.size(),j.at("points").get<size_t>()) << name;
+    return c;
+}
+perception::Result analyze_case(const Case& c) {
+    const control::RigModel rig;
+    const auto body=perception::sweep(c.path,0,0,c.yaw,c.trailer_yaw,rig);
+    return perception::analyze(c.points,0,0,c.yaw,c.boxes,{},body,rig.front_m);
+}
+} // namespace
+
+// What the occupancy node now reports for each false stop, against an independent computation from the same
+// fixture (numpy: the same ground, the columns standing below 1.2 m, the swept body + 0.15 m): the overhanging branches (F, G's canopy over the lane: lowest returns 3.65-4.2 m) and the
+// roadside trees beside the swept body (C, D, E: 0.2-0.5 m outside it, passed at 0.68-1.74 m) are gone. Left:
+// the sign the followed lane's curve passes 0.8 m from (A: the rig really passed it at 0.09 m inside its own
+// footprint while the driver steered 1.5 m off the lane), the pole 1.34 m beside the lane (B: 0.1 m from the
+// swept body), and the low plants on the lane the truck drove through (G: 0.3-1.1 m high). The old band
+// (+-1.6 m of the lane centre, up to 4.2 m) had all seven.
+TEST(ObstacleStop,TheFalseStopsAgainstTheSweptBodyAndTheColumns) {
+    const std::vector<std::pair<std::string,double>> expected={
+        {"A",63.66},{"B",18.66},{"C",INFINITY},{"D",INFINITY},{"E",INFINITY},{"F",INFINITY},{"G",16.66}};
+    for(const auto& [name,blocked]:expected) {
+        const auto c=load_case(name);
+        const auto r=analyze_case(c);
+        if(std::isinf(blocked)) EXPECT_TRUE(std::isinf(r.blocked_m)) << name << " " << r.blocked_m;
+        else EXPECT_NEAR(r.blocked_m,blocked,.01) << name;
+    }
+    // The overhanging branches are overhead, not counted: F's over the lane and G's canopy.
+    EXPECT_GT(analyze_case(load_case("F")).overhead.size(),2000u);
+}
+
+// The same seven through the obstacle stop: none is in a low-speed zone (the planner had no barrier, the route's
+// end was 722 m on at 21:53:50, the nearest company yard 188 m from A and more from the others), so a stop that
+// is still made is shown and logged only and takes no part in the stop point. C (45.8 km/h) and F (40.8) are
+// also above 30 km/h.
+TEST(ObstacleStop,NoFalseStopActsOutsideTheZones) {
+    for(const std::string name:{"A","B","C","D","E","F","G"}) {
+        const auto c=load_case(name);
+        const double blocked=analyze_case(c).blocked_m;
+        planning::Context ctx;
+        ctx.obstacles=true;
+        std::vector<std::array<double,2>> xy(c.path.begin(),c.path.end());
+        ctx.w.lane=LanePath(xy,3.5);ctx.w.lane->path_id=1;ctx.w.gap_front_m=4.658;ctx.w.speed=c.speed;
+        for(int k=0;k<=30;++k) {
+            ctx.w.t=k*.1;ctx.w.path_s=ctx.w.lane->project(0,0).s;ctx.w.blocked_m=blocked;
+            ctx.zones=planning::zone_map(ctx.w,ctx.yards,ctx.zone_settings);
+            ctx.obstacle_stop=planning::obstacle_stop(ctx.w,ctx.obstacle_settings,ctx.obstacle_stop,ctx.zones);
+            EXPECT_FALSE(ctx.obstacle_acts()) << name << " " << k;
+            EXPECT_NE(ctx.stop_in_force().reason,stop_reason::obstacle) << name;
+        }
+        EXPECT_EQ(ctx.obstacle_stop.stop,std::isfinite(blocked)) << name;
+        if(ctx.obstacle_stop.stop) EXPECT_EQ(ctx.obstacle_stop.shown_why,"outside the low-speed zones") << name;
+    }
+}
+
+namespace {
+// The 15:08 port entrance (test/data/obstacle-port.json): the lane drive_speed had and the GT poses every 0.1 s
+// from 15:08:00.0 (t -5.4) to the contact (t 8.3), relative to the pose at 15:08:05.4 (t 0), where the
+// planner's path_s was 497.88; the gate's stop at provider s 571.2 (planner.log 15:07:49 "barrier at
+// s=571.2"). The object is in no recording (no LiDAR then): at the contact the front bumper was at provider
+// s 538.1 (path_s 533.44 + 4.658) on the lane (0.01 m off it), so here it is a column 1 m deep from 538.1 and
+// 1.2 m wide, 0.3-1.5 m high (it stopped the truck at its bumper), offset across the lane by `lateral`, on
+// flat road. Returns: per tick the decision.
+struct Port {
+    LanePath lane{std::vector<std::array<double,2>>{{0,0},{1,0}},3.5};
+    struct Pose {double t,x,y,yaw,trailer_yaw,speed;};
+    std::vector<Pose> poses;
+    double start_s=0;
+    Port() {
+        std::ifstream in(std::string(ETS2_TEST_DATA)+"/obstacle-port.json");
+        const auto j=nlohmann::json::parse(in);
+        std::vector<std::array<double,2>> xy;
+        for(const auto& p:j.at("lane")) xy.push_back({p[0].get<double>(),p[1].get<double>()});
+        lane=LanePath(xy,3.5);lane.path_id=5;
+        for(const auto& p:j.at("poses")) poses.push_back({p[0].get<double>(),p[1].get<double>(),p[2].get<double>(),p[3].get<double>(),p[4].get<double>(),p[5].get<double>()});
+        lane.start_s=start_s=497.88-lane.project(0,0).s;
+    }
+    std::vector<perception::Point> scene(double lateral) const {
+        std::vector<perception::Point> out;
+        for(double s=start_s+5;s<=start_s+lane.points.back().s;s+=.5) {
+            const auto p=lane.at(s-start_s);const double h=lane.heading(s-start_s),nx=-std::sin(h),ny=std::cos(h);
+            for(double d=-8;d<=8;d+=.5) out.push_back({p.x+d*nx,p.y+d*ny,0});
+            if(s>=538.1 && s<=539.1)
+                for(double d=-.6;d<=.6;d+=.2) for(double z=.3;z<=1.5;z+=.2) out.push_back({p.x+(lateral+d)*nx,p.y+(lateral+d)*ny,z});
+        }
+        return out;
+    }
+    // The truck along its recorded poses with the LiDAR seeing the column, the gate's zone: the obstacle stop.
+    std::vector<planning::ObstacleStopDecision> run(double lateral,double until_t=8.3) const {
+        const auto points=scene(lateral);
+        const control::RigModel rig;
+        planning::World w;w.lane=lane;w.gap_front_m=rig.front_m;
+        planning::Barrier gate;gate.s=571.2;gate.gate=true;w.barriers={gate};
+        const auto zones=planning::zone_map(w,{},{});
+        planning::ObstacleStopSettings settings;
+        planning::ObstacleStopDecision d;
+        std::vector<planning::ObstacleStopDecision> out;
+        for(const auto& p:poses) {
+            if(p.t>until_t+1e-9) break;
+            std::vector<std::array<double,2>> path;
+            const double s0=lane.project(p.x,p.y).s;
+            for(double s=s0;s<=std::min(s0+120,lane.points.back().s);s+=1) {const auto q=lane.at(s);path.push_back({q.x,q.y});}
+            const auto body=perception::sweep(path,p.x,p.y,p.yaw,p.trailer_yaw,rig);
+            const auto own=perception::rig_boxes(p.x,p.y,p.yaw,p.trailer_yaw,rig);
+            std::vector<perception::Box> own_boxes{own.tractor};if(own.trailer) own_boxes.push_back(*own.trailer);
+            const auto r=perception::analyze(points,p.x,p.y,p.yaw,{},own_boxes,body,rig.front_m);
+            w.t=p.t;w.x=p.x;w.y=p.y;w.speed=p.speed;w.path_s=start_s+s0;w.blocked_m=r.blocked_m;
+            d=planning::obstacle_stop(w,settings,d,zones);
+            out.push_back(d);
+        }
+        return out;
+    }
+};
+} // namespace
+
+// The true case: the stop starts 1 s after the truck first sees the column (15:08:00.0 + 1 s), acts (the gate's
+// zone: the column 32 m before the gate's line; 19 km/h), and its line keeps the front bumper short of it.
+TEST(ObstacleStop,ThePortEntranceObjectStopsTheTruckBeforeIt) {
+    const Port port;
+    const auto ticks=port.run(0);
+    std::optional<size_t> started;
+    for(size_t i=0;i<ticks.size();++i) if(ticks[i].stop && !started) started=i;
+    ASSERT_TRUE(started);
+    EXPECT_NEAR(port.poses[*started].t,-5.4+1,.05);
+    const auto& d=ticks[*started];
+    EXPECT_TRUE(d.acts) << d.shown_why;
+    EXPECT_EQ(d.zone,"gate");
+    // The body meets the column's near face (538.1) with its margin when the bumper is 0.15 m short of it, at
+    // the first 1 m station that does: the place within 537.95 .. 538.95.
+    EXPECT_GE(d.obstacle_s,538.1-.15-1e-6);EXPECT_LE(d.obstacle_s,538.1-.15+1+1e-6);
+    // Held to the contact, the line 3 m before the place: drive_speed's bumper stop (its stop_margin_m before the
+    // line) is short of the column's face by at least 2 + 3 - 0.85 m.
+    for(size_t i=*started;i<ticks.size();++i) EXPECT_TRUE(ticks[i].stop && ticks[i].acts) << port.poses[i].t;
+    const double bumper_stop=ticks.back().s-DrivingParameters{}.stop_margin_m;
+    EXPECT_LE(bumper_stop,538.1-4.1);
+    // At the start (15:08:01.0: path_s 478.40 by the lane, the bumper at 483.06, 5.315 m/s) the line is 51.89 ..
+    // 52.89 m ahead: 5.315^2 / (2 (51.89 - 2)) = 0.283 m/s^2 at most, by hand.
+    EXPECT_GE(d.distance_m,51.89-.01);EXPECT_LE(d.distance_m,52.89+.01);
+    EXPECT_LE(planning::stop_decel_mps2(port.poses[*started].speed,d.distance_m,2),.284);
+}
+
+// Across the front bumper (+-1.25 m) the column still stops the truck; beside the body it does not: the
+// trailer's edge 1.275 m, its off-tracking in this curve (heading 28 to 51 deg over about 60 m, R ~150 m:
+// 7.94^2 / (2 R) = 0.21 m), the margin 0.15 m and the column's half width 0.6 m make 2.24 m; 2.5 m off the lane.
+TEST(ObstacleStop,ThePortEntranceObjectAcrossTheBumperAndBesideTheBody) {
+    const Port port;
+    for(const double lateral:{-1.1,1.1}) {
+        const auto ticks=port.run(lateral,0);
+        EXPECT_TRUE(ticks.back().stop && ticks.back().acts) << lateral;
+    }
+    for(const double lateral:{-2.5,2.5}) {
+        const auto ticks=port.run(lateral,0);
+        EXPECT_FALSE(ticks.back().stop) << lateral;
+    }
+}
+
+namespace {
+// The obstacle stop in a yard (a zone) on lane_at(0), the obstacle at x 540, the truck at 500 (front bumper 505.3).
+struct Yarded {
+    planning::World w;planning::ObstacleStopSettings settings;planning::ObstacleStopDecision d;planning::ZoneMap zones;
+    Yarded() {
+        w.lane=lane_at(0);w.gap_front_m=5.3;
+        const std::vector<planning::YardArea> yards{{{-10,-50,1300,50},"test yard"}};
+        zones=planning::zone_map(w,yards,{});
+    }
+    const planning::ObstacleStopDecision& tick(double t,double path_s,double speed,bool throttle,double obstacle=540) {
+        w.t=t;w.path_s=path_s;w.x=path_s;w.speed=speed;w.driver_throttle=throttle;w.blocked_m=obstacle-path_s;
+        d=planning::obstacle_stop(w,settings,d,zones);
+        return d;
+    }
+};
+} // namespace
+
+// The driver's throttle ends the stop in the tick it is seen and keeps the obstacle released while the truck
+// drives up to it (no stop for it, the throttle let go or not), until the front bumper is still_m past it.
+TEST(ObstacleStop,TheDriversThrottleReleasesUntilTheObstacleIsPassed) {
+    Yarded y;
+    for(int k=0;k<=10;++k) y.tick(k*.1,500,3,false);
+    ASSERT_TRUE(y.d.stop && y.d.acts);
+    const auto& released=y.tick(1.1,500.3,3,true);
+    EXPECT_FALSE(released.stop);
+    EXPECT_EQ(released.ended,"the driver's throttle");
+    EXPECT_TRUE(released.released);
+    EXPECT_NEAR(released.released_s,540+3,1e-9);
+    // Throttle let go, the truck rolls on at 3 m/s with the obstacle still seen: no stop.
+    double s=500.3;int k=12;
+    for(;s+.3+5.3<=543;++k) {s+=.3;EXPECT_FALSE(y.tick(k*.1,s,3,false,540).stop) << s;}
+    // Past it (front bumper beyond 543): the release ends; a farther obstacle is a stop again.
+    s+=.3;const auto& past=y.tick(k*.1,s,3,false,600);
+    EXPECT_FALSE(past.released);
+    EXPECT_EQ(past.released_ended,"the front bumper is past the released obstacle");
+    for(int i=1;i<=10;++i) y.tick((k+i)*.1,s,3,false,600);
+    EXPECT_TRUE(y.d.stop && y.d.acts);
+}
+
+// Released, the truck stops (below 0.1 m/s) and moves again (above 0.5 m/s): the obstacle is a stop again after
+// confirm_s. Throttle held while a stop would start: it starts released.
+TEST(ObstacleStop,TheReleaseEndsWhenTheTruckStopsAndMovesAgain) {
+    Yarded y;
+    for(int k=0;k<=10;++k) y.tick(k*.1,500,3,false);
+    y.tick(1.1,500,3,true);
+    ASSERT_TRUE(y.d.released);
+    for(int k=12;k<=20;++k) EXPECT_FALSE(y.tick(k*.1,500,0,false).stop);   // standing
+    EXPECT_TRUE(y.d.released && y.d.stood);
+    const auto& moving=y.tick(2.1,500,.6,false);
+    EXPECT_FALSE(moving.released);
+    EXPECT_EQ(moving.released_ended,"the truck stopped and moves again");
+    for(int k=22;k<=31;++k) y.tick(k*.1,500,.6,false);
+    EXPECT_TRUE(y.d.stop && y.d.acts);
+
+    Yarded held;
+    for(int k=0;k<=9;++k) held.tick(k*.1,500,3,true);
+    EXPECT_FALSE(held.tick(1.0,500,3,true).stop);
+    EXPECT_TRUE(held.d.released);
+}
+
+// drive_speed's side (stop_point.hpp's ObstacleThrottleRelease): the line goes in the frame the throttle passes
+// 0.2, stays gone while the planner's obstacle stop is that line or nearer (its next tick may still carry it),
+// and ends with any other stop in force or an obstacle farther on.
+TEST(ObstacleStop,DriveSpeedDropsTheObstacleLineAtOnce) {
+    ObstacleThrottleRelease r;
+    EXPECT_FALSE(r.update(true,537,.1).drop);                 // a light touch: no
+    const auto first=r.update(true,537,.6);
+    EXPECT_TRUE(first.drop && first.began);
+    EXPECT_TRUE(r.update(true,537,0).drop);                   // let go, the planner's stop still in force
+    EXPECT_TRUE(r.update(true,536,0).drop);                   // moved nearer
+    const auto farther=r.update(true,560,0);                  // another obstacle farther on
+    EXPECT_FALSE(farther.drop);EXPECT_TRUE(farther.ended);
+    EXPECT_TRUE(r.update(true,560,.6).drop);
+    const auto other=r.update(false,560,0);                   // the planner released it: a barrier's or none
+    EXPECT_FALSE(other.drop);EXPECT_TRUE(other.ended);
+    EXPECT_FALSE(r.update(false,NAN,.9).drop);                // throttle without an obstacle stop: nothing
 }

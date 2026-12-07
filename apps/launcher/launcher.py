@@ -330,13 +330,14 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
     junction speed cap, which the same switch turns on there; without it the autopilot still gets the
     destination stop, where it parks and hands over: when the choices say engage autopilot, as the
     launcher's always do (load_assist_choices), not for a caller that gives the switches alone such as
-    apps/replay; the LiDAR obstacle stop always off, the planner only shows the obstacle; overtake_auto:
+    apps/replay; the LiDAR obstacle stop on its default, acting only in low-speed zones with the yard library's
+    company yards among them; overtake_auto:
     overtake_policy auto, which also changes back to the right lane by itself;
     policy shadow or command with the model file, only when that file exists)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
-    command += ["--ros-args", "-p", "path_file:=" + str(path_file), "-p", "command:=true", "-p", "obstacle_stop:=false"]
+    command += ["--ros-args", "-p", "path_file:=" + str(path_file), "-p", "command:=true", "-p", "yard_library:=" + str(YARD_LIBRARY)]
     if choices.get("stops"):
         command += ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
                     "-p", "yields:=true", "-p", "turn_blinkers:=true", "-p", "toll_activate:=true",

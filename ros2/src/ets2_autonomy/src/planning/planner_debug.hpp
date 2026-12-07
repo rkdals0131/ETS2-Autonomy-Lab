@@ -63,7 +63,8 @@ inline std::vector<Candidate> candidates(const Context& c) {
     const auto& y=c.yield_stop;
     out.push_back({4,c.yields,y.junction,y.stop,y.s,y.distance_m,stop_decel(y.distance_m,v,c.yield_settings.stop_margin_m),y.reason,y.prefab_uid,0,false});
     const auto& o=c.obstacle_stop;
-    out.push_back({stop_reason::obstacle,c.obstacles,o.stop,o.stop,o.s,o.distance_m,stop_decel(o.distance_m,v,c.signal_settings.stop_margin_m),o.reason,0,0,false});
+    out.push_back({stop_reason::obstacle,c.obstacles && o.acts,o.stop,o.stop,o.s,o.distance_m,stop_decel(o.distance_m,v,c.signal_settings.stop_margin_m),
+                   o.acts || !o.stop?o.reason:o.reason+" (shown only: "+o.shown_why+")",0,0,false});
     return out;
 }
 // Why a kind's stop is or is not the one in force: "in force", "no stop", "off (shown only)", or
@@ -192,8 +193,12 @@ inline nlohmann::json planner_debug(const Context& c) {
         nlohmann::json obstacle=nlohmann::json::object();
         if(std::isfinite(o.since)) obstacle["candidate"]={{"for_s",num(w.t-o.since,2)},{"s",{num(o.lo,2),num(o.hi,2)}}};
         if(o.stop) obstacle["stop"]={{"for_s",num(w.t-o.started,2)},{"s",{num(o.obstacle_s,2),num(o.far_s,2)}},{"obstacle_m",num(o.obstacle_m,1)},
-                                     {"clear_s",std::isfinite(o.clear_since)?num(w.t-o.clear_since,2):nlohmann::json(nullptr)}};
+                                     {"clear_s",std::isfinite(o.clear_since)?num(w.t-o.clear_since,2):nlohmann::json(nullptr)},
+                                     {"acts",o.acts},{"zone",o.zone},{"shown_why",o.shown_why}};
         if(!o.ended.empty()) obstacle["ended"]=o.ended;
+        if(o.released) obstacle["released"]={{"to_s",num(o.released_s,2)},{"stood",o.stood}};
+        if(!o.released_ended.empty()) obstacle["released_ended"]=o.released_ended;
+        if(w.driver_throttle) obstacle["driver_throttle"]=true;
         if(!obstacle.empty()) out["obstacle"]=std::move(obstacle);
     }
     // The stop kinds and the one in force.

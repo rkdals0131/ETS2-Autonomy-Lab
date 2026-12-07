@@ -6,6 +6,7 @@
 // 43-1) on a 3 m lane right turn: a wait for an oncoming car, no wait for a far standing one, blocked by
 // one standing in the space, the creep and its confirmation, and three broken creeps as a deadlock.
 #include "control/junction_turn.hpp"
+#include "control/stop_point.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
 #include <filesystem>
@@ -557,6 +558,8 @@ Drive right_turn(double r=8) {
 struct ConflictDrive {
     Drive d;
     double s=0,v=0,v_set=8,front_m=4.66;
+    double stop_s=NAN;       // Inputs::stop_s: the planner's line as drive_speed gives it (provider s)
+    double acc_line=NAN;     // the line the ACC stops the front bumper 2 m before (provider s), whatever the turn is given
     bool paths=true;
     std::string predictor;   // Inputs::predictor (empty: the Settings')
     jt::Frame f;
@@ -566,6 +569,7 @@ struct ConflictDrive {
         d.lane.progress=d.turns.lane_s(d.lane,s);d.lane.tracked=true;
         jt::Inputs in;
         in.t=d.t;in.front_m=front_m;in.speed=v;in.accel=0;in.cap=true;in.paths=paths;in.conflicts=true;in.actors=&d.actors;in.set_speed=v_set;
+        in.stop_s=stop_s;
         in.scene=[this] {return d.has_scene?jt::Scene{&d.scene,d.scene_version}:jt::Scene{};};
         in.predictor=predictor;
         const auto before=f.plan+(f.creep?"*":"");
@@ -578,6 +582,10 @@ struct ConflictDrive {
             const double to=f.wait_line_s-2-front_m-s;   // the reference point to where it stops
             target=std::min(target,f.creep?std::min(1.0,std::sqrt(2*.5*std::max(0.0,to))):std::sqrt(2*2.0*std::max(0.0,to)));
             if(to<.02) target=0;
+        }
+        if(std::isfinite(acc_line)) {
+            const double to=acc_line-2-front_m-s;
+            target=std::min(target,to<.02?0.0:std::sqrt(2*2.0*std::max(0.0,to)));
         }
         v=target>v?std::min(target,v+.7*dt):std::max(target,v-3.0*dt);
         s+=v*dt;
@@ -813,4 +821,35 @@ TEST(TurnConflicts,OffChangesNothing) {
     EXPECT_TRUE(f.prediction.is_null());
     EXPECT_TRUE(std::isnan(f.wait_line_s));
     EXPECT_EQ(d.turns.sweep(uid),nullptr);
+}
+
+// A LiDAR obstacle stop in force beyond the turn (the 21:35 drive: false stops on roadside things while a
+// junction wait was on): drive_speed gives the turn's plan no line for it (stop_point.hpp's junction_stop_line),
+// the ACC alone stops for it. The obstacle's line 4 m past where the body leaves its lane, the stop ending 3 s
+// on: without the line the turn's decision waits for the oncoming car while the obstacle holds the truck (as
+// WaitsForAnOncomingCarThenTurns), and the truck turns once the car has passed. Given the line, the Go profile
+// ends at the line short of the car's path and the decision says go with the car coming.
+TEST(TurnConflicts,AnObstacleStopLineIsNoLineForTheTurn) {
+    for(const bool given:{false,true}) {
+        ConflictDrive c(right_turn());
+        c.s=1100;c.step();
+        const double leave=c.leave(),line=leave+4;
+        StopPointState points;
+        points.receive({7,line,stop_reason::obstacle,0,0,{},{}},0);
+        c.acc_line=line;c.stop_s=given?line:junction_stop_line(points,line);
+        EXPECT_EQ(std::isnan(c.stop_s),!given);
+        c.s=leave-2-6;c.v=2;
+        c.d.actors={vehicle(4711,150+8+42,3,pi,8)};
+        bool waited_held=false;double car_when_in=NAN;
+        for(int k=0;k<600;++k) {
+            if(k==30) c.acc_line=c.stop_s=NAN;   // the obstacle stop ends 3 s on (cleared, or the driver's throttle)
+            c.step();
+            if(k<30) waited_held|=c.f.plan=="wait";
+            if(std::isnan(car_when_in) && c.s>=leave) car_when_in=c.d.actors[0].x;
+        }
+        // While the obstacle stop holds: the turn's own decision waits for the car only without the line.
+        EXPECT_EQ(waited_held,!given)<<c.trace;
+        ASSERT_FALSE(std::isnan(car_when_in))<<c.trace;
+        if(!given) EXPECT_LT(car_when_in,150-10)<<c.trace;   // it turned once the car had passed the junction
+    }
 }

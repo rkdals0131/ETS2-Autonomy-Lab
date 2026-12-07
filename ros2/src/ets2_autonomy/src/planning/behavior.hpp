@@ -8,6 +8,7 @@
 #include "planning/destination_stop.hpp"
 #include "planning/junction_yield.hpp"
 #include "planning/lane_change_fsm.hpp"
+#include "planning/low_speed_zone.hpp"
 #include "planning/obstacle_stop.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/stop_sign.hpp"
@@ -88,9 +89,16 @@ struct Context {
     StopSignDecision stop_sign;
     bool stop_signs=false;
     // Obstacles on the lane (obstacle_stop.hpp), as the lights; obstacle_emergency: ObstacleAhead held last tick.
+    // The stop takes part only while it acts (ObstacleStopDecision::acts: in a low-speed zone, slow enough).
     ObstacleStopSettings obstacle_settings;
     ObstacleStopDecision obstacle_stop;
     bool obstacles=false,obstacle_emergency=false;
+    // The low-speed zones (low_speed_zone.hpp): the settings, the company yards (the yard library's, set by
+    // the node) and this tick's map (the ObstacleStop node).
+    LowSpeedZoneSettings zone_settings;
+    std::vector<YardArea> yards;
+    ZoneMap zones;
+    bool obstacle_acts() const {return obstacle_stop.stop && obstacle_stop.acts;}
     // Where a junction without a stop line has its stop position (world.hpp's junction_conflict_stops,
     // applied where the lane files are read: the planner node).
     JunctionStopSettings junction_stop_settings;
@@ -155,7 +163,8 @@ struct Context {
         if(!toll.status.empty()) decision+="; barrier: "+toll.status+(barriers && toll_activate?"":" [shown only]");
         if(destination_stop.stop) decision+=std::string("; ")+(destination_stop.arrived?destination_stop.reason:"destination: stop")+(destination_stops?"":" [shown only]");
         if(stop_sign.junction) decision+="; stop sign: "+stop_sign.reason+(stop_signs?"":" [shown only]");
-        if(obstacle_stop.stop && !obstacle_emergency) decision+=std::string("; obstacle: stop")+(obstacles?"":" [shown only]");
+        if(obstacle_stop.stop && !obstacle_emergency)
+            decision+=std::string("; obstacle: stop")+(!obstacle_stop.acts?" [shown only: "+obstacle_stop.shown_why+"]":obstacles?"":" [shown only]");
         if(yield_stop.junction) decision+=std::string("; junction: ")+yield_words(yield_stop)+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
         if(yield_settings.c9 && yield_compare && (yield_stop.junction || yield_plain.junction) && yield_stop.stop!=yield_plain.stop)
             decision+=std::string("; junction without C9: ")+(yield_plain.stop?"yield":"go")+" ("+yield_plain.reason+")";
@@ -181,7 +190,7 @@ struct Context {
         take(destination_stops,destination_stop.stop,stop_reason::destination,destination_stop.s,destination_stop.distance_m,0,0);
         take(stop_signs,stop_sign.stop,stop_reason::stop_sign,stop_sign.s,stop_sign.distance_m,stop_sign.prefab_uid,0);
         take(yields,yield_stop.stop,stop_reason::yield,yield_stop.s,yield_stop.distance_m,yield_stop.prefab_uid,0);
-        take(obstacles,obstacle_stop.stop,stop_reason::obstacle,obstacle_stop.s,obstacle_stop.distance_m,0,0);
+        take(obstacles,obstacle_acts(),stop_reason::obstacle,obstacle_stop.s,obstacle_stop.distance_m,0,0);
         return out;
     }
     // A stop in force within signal_no_change_m of the front bumper.
@@ -320,7 +329,7 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         const double decel=n.getInput<double>("decel_mps2").value_or(4)*rig_brake_share(c.w.brake_factor),margin=n.getInput<double>("margin_m").value_or(8);
         const double v=std::max(0.0,c.w.speed),stop=v+v*v/(2*decel)+margin;
         const auto& o=c.obstacle_stop;
-        c.obstacle_emergency=o.stop && (c.obstacle_emergency || o.obstacle_m<=stop);
+        c.obstacle_emergency=c.obstacle_acts() && (c.obstacle_emergency || o.obstacle_m<=stop);
         if(c.obstacle_emergency) c.decision=std::string("emergency: obstacle on the lane")+(c.obstacles?"":" [shown only]");
         return ok(c.obstacle_emergency);
     },{BT::InputPort<double>("decel_mps2"),BT::InputPort<double>("margin_m")});
@@ -390,10 +399,12 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         c.toll.update(c.w,c.barrier_stop,c.toll_settings,c.barriers && c.toll_activate);
         return NodeStatus::SUCCESS;
     });
-    // An obstacle the LiDAR sees on the lane (obstacle_stop.hpp), every tick, the same way.
+    // An obstacle the LiDAR sees on the lane (obstacle_stop.hpp) with this tick's low-speed zones, every
+    // tick, the same way.
     f.registerSimpleAction("ObstacleStop",[&c](BT::TreeNode&) {
-        c.obstacle_stop=obstacle_stop(c.w,c.obstacle_settings,c.obstacle_stop);
-        if(!c.obstacle_stop.stop) c.obstacle_emergency=false;
+        c.zones=zone_map(c.w,c.yards,c.zone_settings);
+        c.obstacle_stop=obstacle_stop(c.w,c.obstacle_settings,c.obstacle_stop,c.zones);
+        if(!c.obstacle_acts()) c.obstacle_emergency=false;
         return NodeStatus::SUCCESS;
     });
     f.registerSimpleAction("DestinationStop",[&c](BT::TreeNode&) {

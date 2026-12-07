@@ -7,7 +7,7 @@
 #include "control/rig_model.hpp"
 #include "control/trajectory.hpp"
 #include "perception/local_map.hpp"
-#include "planning/low_speed_zone_stub.hpp"
+#include "planning/low_speed_zone.hpp"
 #include "planning/yard_map.hpp"
 #include "planning/yard_planner.hpp"
 #include "planning/zone_planner.hpp"

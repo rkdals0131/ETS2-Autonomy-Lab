@@ -119,7 +119,7 @@ int main(int argc,char** argv) {
     std::atomic<bool> make_room_on{node->declare_parameter("make_room",true)};
     // zone_detour (default false): in a low-speed zone the autopilot holds before an obstacle the rig following the
     // lane would touch and drives round it on a zone plan (planning/zone_detour_runner.hpp); zone_detour_everywhere
-    // takes every place for such a zone (planning/low_speed_zone_stub.hpp).
+    // takes every place for such a zone (planning/low_speed_zone.hpp).
     const bool zone_detour_on=node->declare_parameter("zone_detour",false);
     const bool zone_everywhere=node->declare_parameter("zone_detour_everywhere",false);
     const auto zone_clock_start=Clock::now();
@@ -596,6 +596,7 @@ int main(int argc,char** argv) {
         // the cap slows for, and the stop line in force last frame (provider s, NaN none) for the wide turn.
         std::vector<junction_turn::Span> junction_events;Clock::time_point next_junction_read=started;long long junction_events_path=-1;
         std::string junction_cap_said="(none)";double last_stop_s=NAN;
+        ObstacleThrottleRelease obstacle_release;
         // Turn conflicts' creep: the pedals that hold the creep's speed (the yard's CrawlSpeed).
         control::CrawlSpeed turn_crawl;bool turn_crawling=false;
         // LCC steers (merging softly onto the lane at every (re)engagement), yields to the
@@ -867,11 +868,11 @@ int main(int argc,char** argv) {
                 in.t=signal_t(now);in.front_m=frame.front_axle+settings->front_overhang_m-axles.rear_x;
                 in.speed=frame.vehicle->speed_mps;in.deceleration=style.curve_deceleration_mps2;
                 in.cap=cap_on;junction_turns.cap_settings(driving_style::junction_cap(style,junction_turns.settings().cap));in.paths=paths_on;
-                in.actors=&frame.actors;in.ego_z=frame.ego_z;in.grade=grade.grade;in.stop_s=last_stop_s;
+                in.actors=&frame.actors;in.ego_z=frame.ego_z;in.grade=grade.grade;in.stop_s=junction_stop_line(stop_points,last_stop_s);
                 in.scene=[&] {return scene_source.scene();};
                 // Turn conflicts: the truck's acceleration and hitch angle, its cap before the curve and
                 // junction caps (set speed and road limit) for the decision's Go profile, and a planner stop the truck
-                // keeps within 150 m (any reason but a yield: no creep past it). last_stop_s stays the planner's line.
+                // keeps within 150 m (any reason but a yield or an obstacle: no creep past it). last_stop_s stays the planner's line.
                 in.conflicts=conflicts_on;
                 if(conflicts_on) {
                     in.accel=frame.vehicle->acceleration_base_mps2[0];
@@ -879,8 +880,8 @@ int main(int argc,char** argv) {
                     if(in.trailer) in.hitch=std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
                     in.set_speed=speed_target;
                     in.predictor=turn_predictors[size_t(std::clamp(turn_predictor.load(),0,2))];in.planned=ai_planned.get();
-                    in.must_stop=stop_points.active() && stop_points.stop().reason!=ets2_msgs::msg::StopPoint::REASON_YIELD && std::isfinite(last_stop_s)
-                                 && last_stop_s-junction_turns.provider_s(*lane,lane->progress)<150;
+                    in.must_stop=stop_points.active() && stop_points.stop().reason!=ets2_msgs::msg::StopPoint::REASON_YIELD && std::isfinite(in.stop_s)
+                                 && in.stop_s-junction_turns.provider_s(*lane,lane->progress)<150;
                 }
                 junction=junction_turns.update(*lane,junction_events,in);
                 for(const auto& line:junction.log) std::cout<<line<<std::endl;
@@ -1063,7 +1064,13 @@ int main(int argc,char** argv) {
             // The reference point's provider arc length (the stop's s is the provider's; past a wide turn's
             // splice the lane's own distance differs: junction_turns maps them).
             const double path_s=lane?junction_turns.provider_s(*lane,lane->progress):NAN;
-            const auto stop_frame=stop_points.update(signal_t(now),lane?std::optional<long long>(lane->path_id):std::nullopt,path_s,travelled);
+            auto stop_frame=stop_points.update(signal_t(now),lane?std::optional<long long>(lane->path_id):std::nullopt,path_s,travelled);
+            // The driver's throttle drops an obstacle stop's line at once (stop_point.hpp's ObstacleThrottleRelease).
+            const bool obstacle_in_force=stop_points.active() && stop_points.stop().reason==stop_reason::obstacle;
+            const auto obstacle_released=obstacle_release.update(obstacle_in_force,stop_points.stop().s,frame.drive->throttle_manual);
+            if(obstacle_released.began) std::cout<<"Obstacle stop at s="<<obstacle_release.line()<<" released by the driver's throttle ("<<frame.drive->throttle_manual<<")"<<std::endl;
+            if(obstacle_released.ended) std::cout<<"Obstacle stop release ended: the planner's stop in force is "<<(obstacle_in_force?"a farther obstacle":"no obstacle stop")<<std::endl;
+            if(obstacle_released.drop) {stop_frame.s.reset();stop_frame.ahead.reset();stop_frame.held=stop_frame.held_notice=false;}
             if(stop_frame.stale_notice) std::cout<<"No stop point message for over 1 s; holding the stop at s="<<stop_points.stop().s<<std::endl;
             if(stop_frame.held_notice) std::cout<<"Stop point not given for path "<<(lane?lane->path_id:0)<<"; keeping the line "<<*stop_frame.ahead<<" m ahead, counted down, for up to "<<stop_points.hold_s<<" s"<<std::endl;
             // The line in the provider's arc length (a held distance counted down: from where the truck is).
@@ -1255,7 +1262,7 @@ int main(int argc,char** argv) {
                 // for has gone (acc_leads.hpp's HoldRelease: a stop moved farther, a vehicle that
                 // left or drives off after the 3 s), unless a stop point is in force that is not placed on
                 // the lane (off it, no entry for the followed path).
-                const bool stop_unplaced=stop_points.active() && !(lane_frame && (stop_frame.ahead || stop_frame.s));
+                const bool stop_unplaced=stop_points.active() && !obstacle_released.drop && !(lane_frame && (stop_frame.ahead || stop_frame.s));
                 const auto release=hold_release.update({std::chrono::duration<double>(now-started).count(),acc_mode_last,lead.valid,
                                                         lead.valid?lead.gap_m:std::numeric_limits<double>::infinity(),lead.speed_mps,stop_unplaced});
                 if(release.released) {
@@ -1401,7 +1408,7 @@ int main(int argc,char** argv) {
                 const double applied=std::isfinite(frame.drive->steering_applied)?frame.drive->steering_applied:0;
                 const bool holding=stop_points.active() && stop_points.stop().reason==::stop_reason::obstacle;
                 planning::ZoneRunnerInput zi;
-                zi.t_s=zone_clock();zi.enabled=lane!=nullptr;zi.zone=planning::low_speed_zone_stub(zone_everywhere,holding);
+                zi.t_s=zone_clock();zi.enabled=lane!=nullptr;zi.zone=planning::low_speed_zone_from_stop(zone_everywhere,holding);
                 zi.x=frame.ego_x;zi.y=frame.ego_y;zi.yaw=frame.ego_yaw;zi.hitch=hitch;zi.front_rad=applied*control::RigModel{}.front_per_unit;zi.speed_mps=v;
                 if(lane) {
                     for(const auto& p:lane->points) if(p.s>=lane->progress-40 && p.s<=lane->progress+200) {

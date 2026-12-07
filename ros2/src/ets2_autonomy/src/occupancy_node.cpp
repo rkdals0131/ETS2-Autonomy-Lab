@@ -1,11 +1,13 @@
 // LiDAR occupancy fused with GT traffic (plan stage 5, perception/occupancy.hpp), 10 Hz:
 // - /ets2/perception/occupancy (OccupancyGrid, world, ego-aligned 120 x 40 m, 0.5 m): -1
-//   unknown, 0 observed road, 60 an obstacle a GT vehicle explains, 100 one it does not;
-// - /ets2/perception/obstacles (MarkerArray, Foxglove): unexplained obstacle points red,
-//   explained grey, and a bar across the lane at the first blocked stretch;
+//   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle
+//   explains, 100 one it does not;
+// - /ets2/perception/obstacles (MarkerArray, Foxglove): unexplained obstacle points red, overhead
+//   orange, explained grey, the rig's swept body blue, and a bar across the lane at the first
+//   blocked stretch;
 // - /ets2/perception/blocked_m (Float32): distance along the followed lane (provider file)
-//   from the truck's latest GT pose (its origin, not the front bumper) to the first unexplained
-//   obstacle; inf when clear, NaN without LiDAR.
+//   from the truck's latest GT pose (its origin) to where the front bumper is when the rig's swept
+//   body first meets an unexplained obstacle; inf when clear, NaN without LiDAR.
 // The clouds trail GT (2026-10-22 live, 80 km/h behind a lead: traffic stamp minus cloud
 // stamp median 133 ms, p95 517 ms, and the lead's rear returns 2-3 m behind its GT box, all
 // unexplained), so the GT boxes and the truck go back to the clouds' time: traffic along
@@ -123,7 +125,7 @@ int main(int argc,char** argv) {
         }
         geometry_msgs::msg::PoseStamped::SharedPtr ego,trailer;Clock::time_point ego_time{},trailer_time{},traffic_time{};
         ets2_msgs::msg::TrafficState::SharedPtr traffic;
-        double truck_front=5.3,truck_rear=-2.5;
+        double truck_front=control::RigModel{}.front_m;
         std::deque<Pose2> ego_history; // the last 2 s of ego poses, by stamp
         auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m){
             const double t=seconds(m->header.stamp);
@@ -135,7 +137,7 @@ int main(int argc,char** argv) {
         auto trs=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m){trailer=std::move(m);trailer_time=Clock::now();});
         auto ts=node->create_subscription<ets2_msgs::msg::TrafficState>("/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m){traffic=std::move(m);traffic_time=Clock::now();});
         auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),[&](ets2_msgs::msg::AssistState::SharedPtr m) {
-            if(m->truck_front_m>0) {truck_front=m->truck_front_m;truck_rear=m->truck_rear_m;}
+            if(m->truck_front_m>0) truck_front=m->truck_front_m;
         });
         auto grid_pub=node->create_publisher<nav_msgs::msg::OccupancyGrid>("/ets2/perception/occupancy",rclcpp::QoS(1));
         auto marker_pub=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/perception/obstacles",rclcpp::QoS(1));
@@ -157,14 +159,13 @@ int main(int argc,char** argv) {
             const double cloud_t=(first+last)/2,spread=last-first;
             const auto at=pose_at(ego_history,cloud_t);
             const struct {double x,y,z;} p{at.x,at.y,ego->pose.position.z};const double yaw=at.yaw;
-            // The truck and its trailer (hud_node's estimates: fifth wheel 0.5 m ahead of the drive
-            // axle, 13.6 m trailer whose front is 1.6 m ahead of the kingpin).
-            std::vector<perception::Box> own{{p.x+(truck_front+truck_rear)/2*std::cos(yaw),p.y+(truck_front+truck_rear)/2*std::sin(yaw),yaw,truck_front-truck_rear,2.55}};
-            if(trailer && now-trailer_time<=500ms) {
-                // The trailer's yaw changes slowly; its latest is close enough.
-                const double ty=yaw_of(trailer->pose.orientation),kx=p.x+.5*std::cos(yaw),ky=p.y+.5*std::sin(yaw),centre=1.6-13.6/2;
-                own.push_back({kx+centre*std::cos(ty),ky+centre*std::sin(ty),ty,13.6,2.55});
-            }
+            // The truck and its trailer (control/rig_model.hpp's bodies and kingpin; the front bumper from
+            // drive_speed's AssistState). The trailer's yaw changes slowly; its latest is close enough.
+            control::RigModel rig;rig.front_m=truck_front;
+            const double trailer_yaw=trailer && now-trailer_time<=500ms?yaw_of(trailer->pose.orientation):NAN;
+            const auto body_now=perception::rig_boxes(p.x,p.y,yaw,trailer_yaw,rig);
+            std::vector<perception::Box> own{body_now.tractor};
+            if(body_now.trailer) own.push_back(*body_now.trailer);
             std::vector<perception::Box> objects;
             if(traffic && now-traffic_time<=500ms) {
                 const double dt=cloud_t-seconds(traffic->header.stamp);
@@ -180,9 +181,10 @@ int main(int argc,char** argv) {
             double s0=NAN;
             if(lane) {
                 s0=lane->project(p.x,p.y).s;
-                for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=2) {const auto q=lane->at(s);path.push_back({q.x,q.y});}
-            } else for(double s=0;s<=120;s+=2) path.push_back({p.x+s*std::cos(yaw),p.y+s*std::sin(yaw)});
-            const auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,path);
+                for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=1) {const auto q=lane->at(s);path.push_back({q.x,q.y});}
+            } else for(double s=0;s<=120;s+=1) path.push_back({p.x+s*std::cos(yaw),p.y+s*std::sin(yaw)});
+            const auto body=perception::sweep(path,p.x,p.y,yaw,trailer_yaw,rig);
+            const auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,body,rig.front_m);
             nav_msgs::msg::OccupancyGrid grid;
             grid.header.stamp=rclcpp::Time(int64_t(cloud_t*1e9));grid.header.frame_id="world";
             grid.info.resolution=float(r.cell);grid.info.width=uint32_t(r.nx);grid.info.height=uint32_t(r.ny);
@@ -201,7 +203,24 @@ int main(int argc,char** argv) {
                 markers.markers.push_back(std::move(m));
             };
             cloud_marker(r.unexplained,1,.25f,.2f,"perception/unexplained");
+            cloud_marker(r.overhead,.95f,.7f,.2f,"perception/overhead");
             cloud_marker(r.explained,.6f,.62f,.66f,"perception/explained");
+            // The swept body's outline (the stations' outer footprint corners), every 5th station.
+            {
+                visualization_msgs::msg::Marker m;m.header=grid.header;m.ns="perception/sweep";m.id=id++;m.type=visualization_msgs::msg::Marker::LINE_LIST;
+                m.action=visualization_msgs::msg::Marker::ADD;m.pose.orientation.w=1;m.scale.x=.08;m.color.r=.3f;m.color.g=.8f;m.color.b=1;m.color.a=.6f;
+                const auto outline=[&](const perception::Box& b) {
+                    const double c=std::cos(b.yaw),s=std::sin(b.yaw);
+                    std::array<geometry_msgs::msg::Point,4> k;
+                    for(int i=0;i<4;++i) {
+                        const double u=(i==0||i==3?1:-1)*b.length/2,v=(i<2?1:-1)*b.width/2;
+                        k[i].x=b.x+u*c-v*s;k[i].y=b.y+u*s+v*c;k[i].z=p.z+.2;
+                    }
+                    for(int i=0;i<4;++i) {m.points.push_back(k[i]);m.points.push_back(k[(i+1)%4]);}
+                };
+                for(size_t i=0;i<body.size();i+=5) {outline(body[i].body.tractor);if(body[i].body.trailer) outline(*body[i].body.trailer);}
+                if(!m.points.empty()) markers.markers.push_back(std::move(m));
+            }
             if(std::isfinite(r.blocked_m) && path.size()>=2) {
                 // A bar across the lane where the first blocked stretch begins.
                 double s=0;size_t i=0;

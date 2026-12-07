@@ -1,22 +1,33 @@
 #pragma once
 // LiDAR occupancy around the truck fused with GT traffic (plan stage 5): what the LiDAR sees
 // that ground truth does not explain (accidents, random encounters, anything on the road
-// without an AI vehicle) and how far ahead along the lane the first of it is. No ROS here.
+// without an AI vehicle) and where along the lane the rig would first meet it. No ROS here.
 // - Ground: the lowest return in 2 m tiles, taken over the tiles within ground_tiles around
 //   each (no plane assumed, so slopes and crests stay ground: a point is at most 4 m from the
 //   window's far edge, 0.32 m at 8 %, 0.4 m at 10 %; two tiles would be 0.48 m at 8 %).
-// - A return min_height..max_height above that ground is an obstacle point (below the
-//   truck's height; bridges and signs above), within ground_band of it observed road.
+// - A return min_height..max_height above that ground is an obstacle point (max_height: the rig's
+//   4.0 m plus a margin; bridges and gantries above), within ground_band of it observed road.
 // - Points on the truck and its trailer are dropped; an obstacle point inside a GT vehicle
 //   (plus margin) is explained by it.
-// - The grid (ego-aligned, x ahead) holds -1 unknown, 0 observed road, 60 explained, 100
-//   unexplained obstacle; the path check counts a stretch as blocked when min_points
-//   unexplained points lie within cluster_m along the path and half_width across.
+// - Columns: an unexplained point counts only when the lowest return above ground_band in its grid
+//   cell is at most ground_reach_m up (a thing standing on the ground: posts, vehicles, people, an arm
+//   across the lane). A column whose lowest return is higher hangs over clearance left free below it
+//   (canopies, branches, sign boards): overhead, shown, not counted.
+// - The grid (ego-aligned, x ahead) holds -1 unknown, 0 observed road, 30 overhead, 60 explained,
+//   100 counted obstacle.
+// - The path check: the rig's swept body (sweep below: tractor and trailer footprints along the
+//   followed lane, the trailer off-tracking by control/rig_model.hpp's kinematics) plus sweep_margin_m;
+//   a stretch is blocked when min_points counted points within cluster_m of each other along the path
+//   meet it. blocked_m: the lane distance from the truck to where the front bumper is when the body
+//   first meets the stretch.
+#include "control/rig_model.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numbers>
+#include <optional>
 #include <vector>
 
 namespace perception {
@@ -39,26 +50,103 @@ inline Box moved(Box b,double speed,double dt,double spread=0) {
     return b;
 }
 
+// The rig's footprints with base_link at x, y, yaw: the tractor, and the trailer about the kingpin
+// (rig_model.hpp: hitch_offset_m behind the rear point) at trailer_yaw (NaN: no trailer).
+struct RigBoxes {Box tractor;std::optional<Box> trailer;};
+inline RigBoxes rig_boxes(double x,double y,double yaw,double trailer_yaw,const control::RigModel& m) {
+    const double c=std::cos(yaw),s=std::sin(yaw),mid=(m.front_m-m.rear_m)/2;
+    RigBoxes out{{x+mid*c,y+mid*s,yaw,m.front_m+m.rear_m,2*m.half_width_m},std::nullopt};
+    if(std::isfinite(trailer_yaw)) {
+        const double back=m.fifth_wheel_behind_base_m(),kx=x-back*c,ky=y-back*s,tc=std::cos(trailer_yaw),ts=std::sin(trailer_yaw);
+        const double tmid=(m.trailer_front_m-m.trailer_rear_m)/2;
+        out.trailer=Box{kx+tmid*tc,ky+tmid*ts,trailer_yaw,m.trailer_front_m+m.trailer_rear_m,2*m.trailer_half_width_m};
+    }
+    return out;
+}
+
+// One place of the rig along its path: s, the lane distance from the truck's place (the reference
+// point's travel), and its footprints there.
+struct Station {double s;RigBoxes body;};
+struct SweepParams {
+    double step=1,ahead=100;
+    // The reference point goes from the truck's place onto the lane over converge_m (its lateral offset
+    // falls off linearly): LCC's merge onto the lane after an engagement or a driver's correction.
+    double converge_m=20;
+};
+// The rig's swept body: base_link along path (world xy, the followed lane ahead, its first point near
+// the truck) from the truck at x, y, yaw with its trailer at trailer_yaw (NaN: none), the trailer's yaw
+// following by the kinematics (rig_model.hpp: beta' = yaw' (1 + c cos beta / L2) - sin beta / L2).
+inline std::vector<Station> sweep(const std::vector<std::array<double,2>>& path,double x,double y,double yaw,double trailer_yaw,
+                                  const control::RigModel& m,const SweepParams& p={}) {
+    std::vector<Station> out;
+    if(path.size()<2) {out.push_back({0,rig_boxes(x,y,yaw,trailer_yaw,m)});return out;}
+    std::vector<double> at(path.size(),0);
+    for(size_t i=1;i<path.size();++i) at[i]=at[i-1]+std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
+    // The truck's place on the path and its signed offset (left +).
+    double best=std::numeric_limits<double>::infinity(),s0=0,offset=0;
+    for(size_t i=0;i+1<path.size();++i) {
+        const double ax=path[i][0],ay=path[i][1],dx=path[i+1][0]-ax,dy=path[i+1][1]-ay,l2=dx*dx+dy*dy;
+        if(l2<=0) continue;
+        const double t=std::clamp(((x-ax)*dx+(y-ay)*dy)/l2,0.0,1.0),qx=ax+t*dx,qy=ay+t*dy,d=std::hypot(x-qx,y-qy);
+        if(d<best) {best=d;s0=at[i]+t*(at[i+1]-at[i]);offset=(dx*(y-ay)-dy*(x-ax))/std::sqrt(l2);}
+    }
+    const auto on_path=[&](double s) {
+        const size_t i=std::min(size_t(std::upper_bound(at.begin(),at.end(),s)-at.begin()),path.size()-1);
+        const size_t a=i==0?0:i-1,b=std::max<size_t>(i,1);
+        const double l=at[b]-at[a],u=l>0?std::clamp((s-at[a])/l,0.0,1.0):0;
+        const double dx=path[b][0]-path[a][0],dy=path[b][1]-path[a][1],n=std::max(1e-9,std::hypot(dx,dy));
+        return std::array<double,4>{path[a][0]+u*dx,path[a][1]+u*dy,-dy/n,dx/n};   // point and left normal
+    };
+    const double end=std::min(at.back(),s0+p.ahead);
+    std::vector<std::array<double,2>> base;
+    for(double s=s0;s<=end+1e-9;s+=p.step) {
+        const auto q=on_path(s);const double w=offset*std::max(0.0,1-(s-s0)/std::max(p.converge_m,1e-9));
+        base.push_back({q[0]+w*q[2],q[1]+w*q[3]});
+    }
+    if(base.size()<2) {out.push_back({0,rig_boxes(x,y,yaw,trailer_yaw,m)});return out;}
+    const bool coupled=std::isfinite(trailer_yaw);
+    double heading=std::atan2(base[1][1]-base[0][1],base[1][0]-base[0][0]);
+    double hitch=coupled?std::remainder(heading-trailer_yaw,2*std::numbers::pi):0;
+    const double c=m.hitch_offset_m,L2=m.trailer_wheelbase_m;
+    for(size_t k=0;k<base.size();++k) {
+        if(k>0) {
+            const size_t a=k-1,b=k;
+            const double next=std::atan2(base[b][1]-base[a][1],base[b][0]-base[a][0]);
+            const double ds=std::max(1e-9,std::hypot(base[b][0]-base[a][0],base[b][1]-base[a][1]));
+            const double turn=std::remainder(next-heading,2*std::numbers::pi);
+            if(coupled) hitch+=turn*(1+c*std::cos(hitch)/L2)-ds*std::sin(hitch)/L2;
+            heading=next;
+        }
+        out.push_back({double(k)*p.step,rig_boxes(base[k][0],base[k][1],heading,coupled?heading-hitch:NAN,m)});
+    }
+    return out;
+}
+
 struct Params {
     double behind=20,ahead=100,side=20,cell=.5;   // grid extent (m) and cell size
     double tile=2;int ground_tiles=1;              // ground tiles and the window around each
     double min_height=.5,max_height=4.2,ground_band=.3;
     double own_margin=.4,object_margin=.6;
-    double half_width=1.6,cluster_m=2;int min_points=3;
+    // A column standing on the ground: its lowest return at most this high (posts, trunks, an arm across the
+    // lane, anything a front bumper meets); leaves and branches over the lane hang higher.
+    double ground_reach_m=1.2;
+    double sweep_margin_m=.15;                     // around the swept body
+    double cluster_m=2;int min_points=3;
 };
 
 struct Result {
     int nx=0,ny=0;double origin_x=0,origin_y=0,yaw=0,cell=0;   // grid: cell (i,j) at origin + R(yaw)*((i+.5)c,(j+.5)c)
     std::vector<int8_t> cells;
-    std::vector<Point> unexplained,explained;
-    double blocked_m=std::numeric_limits<double>::infinity();      // first blocked stretch along the path
+    // Unexplained obstacle points: counted (on the ground) and overhead (hanging); explained.
+    std::vector<Point> unexplained,overhead,explained;
+    double blocked_m=std::numeric_limits<double>::infinity();      // the first blocked stretch (the header)
 };
 
-// ego: the truck's position and heading; path: world xy polyline ahead (the followed lane),
-// its first point near the truck.
+// ego: the truck's position and heading (base_link); own: its footprints (rig_boxes); body: the swept
+// body (sweep) and front_m, the front bumper ahead of base_link.
 inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y,double ego_yaw,
                       const std::vector<Box>& objects,const std::vector<Box>& own,
-                      const std::vector<std::array<double,2>>& path,const Params& p={}) {
+                      const std::vector<Station>& body,double front_m,const Params& p={}) {
     Result r;
     r.cell=p.cell;r.yaw=ego_yaw;
     r.nx=int(std::lround((p.behind+p.ahead)/p.cell));r.ny=int(std::lround(2*p.side/p.cell));
@@ -70,7 +158,7 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
     const int tx=int(std::ceil((p.behind+p.ahead)/p.tile)),ty=int(std::ceil(2*p.side/p.tile));
     const double inf=std::numeric_limits<double>::infinity();
     std::vector<double> lowest(size_t(tx)*ty,inf);
-    struct Kept {Point w;double u,v;int ti,tj;};
+    struct Kept {Point w;double u,v;int ti,tj;double h;};
     std::vector<Kept> kept;kept.reserve(points.size());
     for(const auto& q:points) {
         if(!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z)) continue;
@@ -79,7 +167,7 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
         if(std::any_of(own.begin(),own.end(),[&](const Box& b){return b.contains(q.x,q.y,p.own_margin);})) continue;
         const int ti=int((u+p.behind)/p.tile),tj=int((v+p.side)/p.tile);
         auto& low=lowest[size_t(ti)*ty+tj];low=std::min(low,q.z);
-        kept.push_back({q,u,v,ti,tj});
+        kept.push_back({q,u,v,ti,tj,0});
     }
     std::vector<double> ground(lowest.size(),inf);
     for(int i=0;i<tx;++i) for(int j=0;j<ty;++j) {
@@ -88,34 +176,39 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
             for(int b=std::max(0,j-p.ground_tiles);b<=std::min(ty-1,j+p.ground_tiles);++b) g=std::min(g,lowest[size_t(a)*ty+b]);
         ground[size_t(i)*ty+j]=g;
     }
-    const auto set=[&](double u,double v,int8_t value) {
+    const auto index=[&](double u,double v)->std::optional<size_t> {
         const int i=int((u+p.behind)/p.cell),j=int((v+p.side)/p.cell);
-        if(i<0 || j<0 || i>=r.nx || j>=r.ny) return;
-        auto& cell=r.cells[size_t(j)*r.nx+i];   // row-major by v (OccupancyGrid: x fastest)
-        cell=std::max(cell,value);
+        if(i<0 || j<0 || i>=r.nx || j>=r.ny) return std::nullopt;
+        return size_t(j)*r.nx+i;   // row-major by v (OccupancyGrid: x fastest)
     };
-    for(const auto& k:kept) {
-        const double h=k.w.z-ground[size_t(k.ti)*ty+k.tj];
-        if(h<=p.ground_band) {set(k.u,k.v,0);continue;}
-        if(h<p.min_height || h>p.max_height) continue;
-        const bool explained=std::any_of(objects.begin(),objects.end(),[&](const Box& b){return b.contains(k.w.x,k.w.y,p.object_margin);});
-        (explained?r.explained:r.unexplained).push_back(k.w);
-        set(k.u,k.v,explained?60:100);
+    // Each cell's lowest return above ground_band (the column's foot).
+    std::vector<double> foot(r.cells.size(),inf);
+    for(auto& k:kept) {
+        k.h=k.w.z-ground[size_t(k.ti)*ty+k.tj];
+        if(k.h>p.ground_band) if(const auto i=index(k.u,k.v)) foot[*i]=std::min(foot[*i],k.h);
     }
-    // Unexplained points within half_width of the path, by arc length.
-    if(path.size()>=2) {
+    const auto set=[&](double u,double v,int8_t value) {if(const auto i=index(u,v)) r.cells[*i]=std::max(r.cells[*i],value);};
+    for(const auto& k:kept) {
+        if(k.h<=p.ground_band) {set(k.u,k.v,0);continue;}
+        if(k.h<p.min_height || k.h>p.max_height) continue;
+        const bool explained=std::any_of(objects.begin(),objects.end(),[&](const Box& b){return b.contains(k.w.x,k.w.y,p.object_margin);});
+        if(explained) {r.explained.push_back(k.w);set(k.u,k.v,60);continue;}
+        const auto i=index(k.u,k.v);
+        const bool standing=i && foot[*i]<=p.ground_reach_m;
+        (standing?r.unexplained:r.overhead).push_back(k.w);
+        set(k.u,k.v,standing?100:30);
+    }
+    // Counted points the swept body meets, by the front bumper's lane distance at the first station that does.
+    if(!body.empty()) {
+        // A circle about the tractor's centre that holds both footprints at any hitch angle: the tractor's
+        // half diagonal plus the trailer's length and width (the kingpin lies inside the tractor's footprint).
+        const auto& b0=body.front().body;
+        const double reach=std::hypot(b0.tractor.length,b0.tractor.width)/2+(b0.trailer?b0.trailer->length+b0.trailer->width:0)+p.sweep_margin_m;
         std::vector<double> along;
-        for(const auto& q:r.unexplained) {
-            double best=inf,best_s=0,s0=0;
-            for(size_t i=0;i+1<path.size();++i) {
-                const double ax=path[i][0],ay=path[i][1],bx=path[i+1][0],by=path[i+1][1];
-                const double dx=bx-ax,dy=by-ay,l2=dx*dx+dy*dy,l=std::sqrt(l2);
-                const double t=l2>0?std::clamp(((q.x-ax)*dx+(q.y-ay)*dy)/l2,0.0,1.0):0;
-                const double d=std::hypot(ax+t*dx-q.x,ay+t*dy-q.y);
-                if(d<best) {best=d;best_s=s0+t*l;}
-                s0+=l;
-            }
-            if(best<=p.half_width) along.push_back(best_s);
+        for(const auto& q:r.unexplained) for(const auto& st:body) {
+            const auto& tb=st.body.tractor;
+            if(std::hypot(q.x-tb.x,q.y-tb.y)>reach) continue;
+            if(tb.contains(q.x,q.y,p.sweep_margin_m) || (st.body.trailer && st.body.trailer->contains(q.x,q.y,p.sweep_margin_m))) {along.push_back(st.s+front_m);break;}
         }
         std::sort(along.begin(),along.end());
         for(size_t i=0;i+p.min_points<=along.size();++i)

@@ -4,6 +4,7 @@
 // planning/signal_stop.hpp), and the stop point's life in drive_speed. No ROS here.
 // The generated MPC stops 5 m (its standstill gap, built in) behind a stopped lead, bumper to
 // bumper: the virtual lead's rear is placed 5 m past where the truck should stop.
+#include "control/stop_reason.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -132,4 +133,34 @@ private:
     // The last match: the line's distance ahead, the distance travelled and the time then, the light.
     struct Last {bool valid=false;double ahead=NAN,travelled=NAN,t=-INFINITY;uint64_t prefab_uid=0;} last_;
     bool held_said_=false;
+};
+
+// The planner's line for a junction's plans (junction_turn.hpp's Inputs::stop_s; line: the stop in force's,
+// provider s): none for an obstacle stop. The turn's Go profile ends at the line it is given and its decision
+// then no longer looks at the traffic beyond it; the ACC still stops for the obstacle's line.
+inline double junction_stop_line(const StopPointState& points,double line) {
+    return points.active() && points.stop().reason==stop_reason::obstacle?NAN:line;
+}
+
+// The driver's throttle over the planner's obstacle stop (StopPoint reason obstacle): drive_speed drops that
+// line in the frame the throttle goes past throttle_min, not a planner tick later. It stays dropped while the
+// stop in force is an obstacle stop at most same_m beyond that line (the planner moves a stop's line nearer,
+// never farther); any other stop, none, or an obstacle farther on ends it. The planner releases the obstacle
+// itself and keeps it released (planning/obstacle_stop.hpp).
+class ObstacleThrottleRelease {
+public:
+    double throttle_min=.2,same_m=3;
+    struct Step {bool drop=false,began=false,ended=false;};
+    // Once per control frame: whether the stop in force is an obstacle stop, its line (provider s), the throttle.
+    Step update(bool obstacle_stop,double s,double throttle) {
+        Step out;
+        const bool obstacle=obstacle_stop && std::isfinite(s);
+        if(released_ && !(obstacle && s<=line_+same_m)) {released_=false;out.ended=true;}
+        if(!released_ && obstacle && std::isfinite(throttle) && throttle>throttle_min) {released_=true;line_=s;out.began=true;}
+        out.drop=released_;
+        return out;
+    }
+    double line() const {return line_;}
+private:
+    bool released_=false;double line_=NAN;
 };
