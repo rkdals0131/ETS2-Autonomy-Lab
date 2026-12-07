@@ -39,6 +39,20 @@ target_compile_definitions(lcc_controller PRIVATE div_nde_s32_floor=lcc_div_nde_
 if(MSVC)
   target_compile_options(lcc_controller PRIVATE /bigobj /W0)
 endif()
+# The planning, prediction and debug functions the nodes and tests share, compiled once: an edit to
+# one of these .cpp files rebuilds that file and relinks.
+add_library(ets2_autonomy_core STATIC
+  src/control/drive_debug.cpp src/control/junction_path.cpp
+  src/planning/world.cpp src/planning/junction_yield.cpp src/planning/signal_stop.cpp src/planning/stop_sign.cpp
+  src/planning/barrier_stop.cpp src/planning/destination_stop.cpp src/planning/obstacle_stop.cpp
+  src/planning/junction_intent.cpp
+  src/prediction/st_plan.cpp src/prediction/predict.cpp src/prediction/ego_sweep.cpp src/prediction/interaction.cpp)
+target_compile_features(ets2_autonomy_core PUBLIC cxx_std_20)
+target_include_directories(ets2_autonomy_core PUBLIC src)
+target_link_libraries(ets2_autonomy_core PUBLIC nlohmann_json::nlohmann_json acc_controller)
+# The behavior tree's nodes and the planner's debug record (BehaviorTree.CPP).
+add_library(ets2_behavior STATIC src/planning/behavior.cpp src/planning/planner_debug.cpp)
+target_link_libraries(ets2_behavior PUBLIC ets2_autonomy_core behaviortree_cpp::behaviortree_cpp)
 add_executable(drive_speed src/gt_drive_node.cpp)
 target_compile_features(drive_speed PRIVATE cxx_std_20)
 # The yard mode (S43) includes planning/ and control/ headers by their path under src.
@@ -152,12 +166,24 @@ if(BUILD_TESTING)
   target_link_libraries(zone_planner_test nlohmann_json::nlohmann_json)
   target_compile_definitions(zone_planner_test PRIVATE ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
 endif()
+foreach(target drive_speed hud occupancy map_files lateral_sim_test longitudinal_test occupancy_test lidar_input_test
+               disengage_log_test drive_rules_test drive_logic_test zone_planner_test)
+  if(TARGET ${target})
+    target_link_libraries(${target} ets2_autonomy_core)
+  endif()
+endforeach()
+foreach(target planner planning_test policy_test)
+  if(TARGET ${target})
+    target_link_libraries(${target} ets2_behavior)
+  endif()
+endforeach()
 # Warnings: this package's own code at /W4 (without a flag MSVC builds at /W1). Headers included
 # with <...> (ROS, nlohmann_json, BehaviorTree.CPP, gtest, the standard library) and the
 # generated controllers' (SYSTEM above) are external, at /W0; the generated sources keep /W0.
 if(MSVC)
-  foreach(target drive_speed drive_hold hud planner occupancy map_files lateral_sim_test longitudinal_test planning_test
-                 occupancy_test lidar_input_test disengage_log_test drive_rules_test drive_logic_test policy_test zone_planner_test)
+  foreach(target ets2_autonomy_core ets2_behavior drive_speed drive_hold hud planner occupancy map_files lateral_sim_test
+                 longitudinal_test planning_test occupancy_test lidar_input_test disengage_log_test drive_rules_test drive_logic_test
+                 policy_test zone_planner_test)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE /W4 /external:anglebrackets /external:W0)
     endif()
@@ -165,6 +191,7 @@ if(MSVC)
   # C4702 (unreachable code) is a code generation warning: /external does not stop it, and
   # BehaviorTree.CPP's safe_any.hpp:278 raises it in every target that includes the tree.
   target_compile_options(planner PRIVATE /wd4702)
+  target_compile_options(ets2_behavior PRIVATE /wd4702)
   if(TARGET planning_test)
     target_compile_options(planning_test PRIVATE /wd4702)
   endif()

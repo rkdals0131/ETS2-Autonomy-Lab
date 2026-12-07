@@ -1,0 +1,164 @@
+#include "prediction/predict.hpp"
+
+namespace prediction::detail {
+
+std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std::vector<Xy>>& lines,const PredictSettings& s) {
+    std::vector<std::pair<Route,int>> out;
+    const double cos_max=std::cos(s.line_heading_deg*std::numbers::pi/180);
+    const double c=std::cos(a.yaw),sn=std::sin(a.yaw);
+    for(std::size_t li=0;li<lines.size() && int(out.size())<s.max_branches;++li) {
+        const auto& l=lines[li];
+        if(l.size()<2) continue;
+        // On it: the nearest point within line_match_m, the heading there within the angle.
+        double best=INFINITY;std::size_t seg=0;double u=0;
+        for(std::size_t i=0;i+1<l.size();++i) {
+            const double dx=l[i+1][0]-l[i][0],dy=l[i+1][1]-l[i][1],l2=dx*dx+dy*dy;
+            const double t=l2>0?std::clamp(((a.x-l[i][0])*dx+(a.y-l[i][1])*dy)/l2,0.0,1.0):0;
+            const double d=std::hypot(a.x-l[i][0]-t*dx,a.y-l[i][1]-t*dy);
+            if(d<best) {best=d;seg=i;u=t;}
+        }
+        const auto dir=[&](std::size_t i){return std::atan2(l[i+1][1]-l[i][1],l[i+1][0]-l[i][0]);};
+        const bool at_start=seg==0 && u<=0,at_end=seg+2==l.size() && u>=1;
+        if(best<=s.line_match_m && !at_start && !at_end && std::cos(dir(seg)-a.yaw)>=cos_max) {
+            Route r;r.add({a.x,a.y});
+            for(std::size_t i=seg+1;i<l.size();++i) r.add(l[i]);
+            const double h=dir(l.size()-2);r.add({l.back()[0]+std::cos(h)*1000,l.back()[1]+std::sin(h)*1000});
+            out.emplace_back(std::move(r),int(li));
+            continue;
+        }
+        // Heading into it: its start ahead along the heading line.
+        const double ex=l[0][0]-a.x,ey=l[0][1]-a.y,ahead=ex*c+ey*sn,lateral=std::abs(-ex*sn+ey*c);
+        if(ahead>=0 && ahead<=s.line_ahead_m && lateral<=s.line_match_m && std::cos(dir(0)-a.yaw)>=cos_max) {
+            Route r;r.add({a.x,a.y});
+            for(const auto& q:l) r.add(q);
+            const double h=dir(l.size()-2);r.add({l.back()[0]+std::cos(h)*1000,l.back()[1]+std::sin(h)*1000});
+            out.emplace_back(std::move(r),int(li));
+        }
+    }
+    return out;
+}
+
+} // namespace prediction::detail
+
+namespace prediction {
+
+Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,const PredictSettings& s) {
+    Prediction out;
+    out.stamp_s=c.stamp_s;out.dt_s=s.dt_s>0?s.dt_s:.25;out.horizon_s=std::max(0.0,s.horizon_s);out.predictor=s.predictor;
+    out.grow_along_m=s.grow_along_m;out.grow_side_m=s.grow_side_m;out.margin_s=s.margin_s;out.margin_per_s=s.margin_per_s;
+    out.actors=actors;
+    const int steps=int(std::floor(out.horizon_s/out.dt_s+1e-9));
+    // The zone's circle.
+    double zx=0,zy=0,zr=-1;
+    if(c.zone && !c.zone->empty()) {
+        double x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
+        for(const auto& q:*c.zone) {x0=std::min(x0,q[0]);y0=std::min(y0,q[1]);x1=std::max(x1,q[0]);y1=std::max(y1,q[1]);}
+        zx=(x0+x1)/2;zy=(y0+y1)/2;zr=std::hypot(x1-x0,y1-y0)/2;
+    }
+    const auto zone_distance=[&](const Actor& a) {
+        double d=INFINITY;
+        if(c.zone) for(const auto& q:*c.zone) d=std::min(d,std::hypot(q[0]-a.x,q[1]-a.y));
+        return d;
+    };
+    const auto launch_s=[&](double t) {
+        const double a=s.launch_mps2,vmax=s.launch_max_mps,tv=vmax/a;
+        return t<=tv?.5*a*t*t:.5*a*tv*tv+vmax*(t-tv);
+    };
+    const auto boxes=[&](const detail::Route& r,auto&& distance) {
+        std::vector<BoxAt> b;b.reserve(std::size_t(steps)+1);
+        for(int k=0;k<=steps;++k) {
+            const double t=k*out.dt_s;const auto q=r.at(distance(t));
+            b.push_back({float(t),float(q[0]),float(q[1]),float(q[2])});
+        }
+        return b;
+    };
+    char why[112];
+    for(const auto& a:actors) {
+        // Another level.
+        if(std::isfinite(a.z) && std::isfinite(a.height) && std::isfinite(c.ego_z)) {
+            const double ahead=std::isfinite(c.ego_x) && std::isfinite(c.ego_yaw)?(a.x-c.ego_x)*std::cos(c.ego_yaw)+(a.y-c.ego_y)*std::sin(c.ego_yaw):0.0;
+            if(std::abs(a.z-a.height/2-(c.ego_z+std::tan(std::isfinite(c.grade)?c.grade:0.0)*ahead))>4) continue;
+        }
+        const double speed=std::isfinite(a.speed)?std::max(0.0,a.speed):0.0;
+        const bool stopped=speed<s.stopped_mps;
+        const bool yielding=std::find(c.yielding.begin(),c.yielding.end(),a.front?a.front:a.id)!=c.yielding.end();
+        const bool parked=a.kind==ParkedKind;
+        const double zone_d=zr>=0?zone_distance(a):0.0;
+        // Queued behind another standing vehicle (not of its own combination): no launch.
+        const auto held=[&] {
+            if(!(s.held_gap_m>0)) return false;
+            const double c0=std::cos(a.yaw),s0=std::sin(a.yaw);
+            for(const auto& b:actors) {
+                if(b.id==a.id || b.front==a.id || (a.front && b.id==a.front) || (std::isfinite(b.speed) && b.speed>=s.stopped_mps)) continue;
+                const double dx=b.x-a.x,dy=b.y-a.y,ahead=dx*c0+dy*s0,side=std::abs(-dx*s0+dy*c0);
+                if(ahead>0 && ahead-a.length/2-b.length/2<=s.held_gap_m && side<=std::max(a.width,b.width)) return true;
+            }
+            return false;
+        };
+        const bool launch=stopped && !parked && !yielding && (zr<0 || zone_d-a.length/2<=s.waiting_m) && !held();
+        // Out of reach of the zone within the horizon.
+        if(zr>=0) {
+            const double reach=stopped?(launch?launch_s(out.horizon_s):0.0):speed*out.horizon_s;
+            if(std::hypot(a.x-zx,a.y-zy)-std::hypot(a.length,a.width)/2-s.grow_along_m-reach>zr) continue;
+        }
+        if(stopped || parked || yielding) {
+            Hypothesis h{a.id,Source::Standing,yielding,"",{}};
+            if(yielding) h.why="yields to the truck";
+            else if(parked) h.why="parked";
+            else {std::snprintf(why,sizeof why,"standing %.1f s",a.stopped_s);h.why=why;}
+            h.boxes=boxes(detail::straight(a.x,a.y,a.yaw),[](double){return 0.0;});
+            out.hypotheses.push_back(std::move(h));
+            if(!launch) continue;
+        }
+        const auto distance=[&](double t) {return stopped?launch_s(t):speed*t;};
+        // Braking (moving only): on at its deceleration to a stop, then standing there.
+        const double brake=!stopped && s.braking_mps2>0 && std::isfinite(a.accel) && a.accel<-s.braking_mps2?-a.accel:0.0;
+        const auto braking=[&](double t) {const double ts=speed/brake;return t<ts?speed*t-.5*brake*t*t:.5*speed*ts;};
+        std::vector<std::pair<detail::Route,int>> paths;
+        const bool intent=s.predictor=="intent";
+        if((s.predictor=="line" || intent) && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
+        // The intent predictor: the branches on the vehicle's planned curves (the header's rule).
+        bool planned=false;
+        if(intent && !paths.empty() && c.line_tags && c.planned) {
+            const auto it=c.planned->find(a.front?a.front:a.id);
+            if(it!=c.planned->end()) {
+                std::vector<std::pair<detail::Route,int>> kept;
+                for(auto& p:paths) {
+                    if(std::size_t(p.second)>=c.line_tags->size()) continue;
+                    const auto& tag=(*c.line_tags)[std::size_t(p.second)];
+                    for(const auto& q:it->second) if(q.prefab==tag.prefab && q.curve==tag.curve) {kept.push_back(p);break;}
+                }
+                if(!kept.empty()) {paths=std::move(kept);planned=true;}
+            }
+        }
+        if(paths.empty()) {
+            Hypothesis h{a.id,Source::Velocity,false,stopped?"launch from standing":"heading",{}};
+            h.boxes=boxes(detail::straight(a.x,a.y,a.yaw),distance);
+            out.hypotheses.push_back(std::move(h));
+            if(brake>0) {
+                Hypothesis b{a.id,Source::Velocity,false,"braking to a stop",{}};
+                b.boxes=boxes(detail::straight(a.x,a.y,a.yaw),braking);
+                out.hypotheses.push_back(std::move(b));
+            }
+            continue;
+        }
+        const Source source=planned?Source::Intent:Source::Line;
+        for(const auto& [route,line]:paths) {
+            char tag[48]="";
+            if(planned) {const auto& q=(*c.line_tags)[std::size_t(line)];std::snprintf(tag,sizeof tag," (prefab %llx curve %d)",(unsigned long long)q.prefab,q.curve);}
+            std::snprintf(why,sizeof why,"%s%sline %d%s",planned?"intent: ":"",stopped?"launch along ":"",line,tag);
+            Hypothesis h{a.id,source,false,why,{}};
+            h.boxes=boxes(route,distance);
+            out.hypotheses.push_back(std::move(h));
+            if(brake>0) {
+                std::snprintf(why,sizeof why,"%sbraking to a stop along line %d%s",planned?"intent: ":"",line,tag);
+                Hypothesis b{a.id,source,false,why,{}};
+                b.boxes=boxes(route,braking);
+                out.hypotheses.push_back(std::move(b));
+            }
+        }
+    }
+    return out;
+}
+
+} // namespace prediction
