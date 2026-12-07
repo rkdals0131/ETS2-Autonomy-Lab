@@ -173,14 +173,16 @@ struct LanePath {
     }
     // Splices a newer revision of the provider file: its points from the one at this
     // path's last provider arc length on (start_s + s) are appended. Returns the count
-    // added, 0 for an older or the same revision. Throws when the file does not continue
-    // this path (another path_id, a reset, or more than the provider trimmed ahead of the
+    // added, 0 for the same revision. Throws when the file does not continue this path
+    // (another path_id whatever its revision, an older revision of this path_id: a restarted
+    // provider numbers from 1 again, a reset, or more than the provider trimmed ahead of the
     // vehicle); the caller then loads the file as a new LanePath.
     size_t extend(const std::string& file) {
         const auto data=read(file);
         const auto next=data.value("revision",0LL);
-        if(next<=revision) return 0;
         if(data.value("path_id",0LL)!=path_id) throw std::runtime_error("Lane file belongs to another path");
+        if(next<revision) throw std::runtime_error("Lane file revision went back");
+        if(next==revision) return 0;
         const auto end=start_s+points.back().s;
         const auto all=coordinates(data);
         double s=data.value("start_s",0.0);

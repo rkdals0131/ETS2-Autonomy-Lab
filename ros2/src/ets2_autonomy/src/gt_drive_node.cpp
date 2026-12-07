@@ -554,7 +554,8 @@ int main(int argc,char** argv) {
         control::CrawlSpeed turn_crawl;bool turn_crawling=false;
         // LCC steers (merging softly onto the lane at every (re)engagement), yields to the
         // driver's steering, or searches (lcc_state.hpp).
-        LccState lcc_machine;std::optional<LaneMerge> merge;bool lane_replaced=false,was_on_lane=false;
+        // was_kept: LCC steered on the lane last frame (off it too while the autopilot keeps it, lcc_state.hpp).
+        LccState lcc_machine;std::optional<LaneMerge> merge;bool lane_replaced=false,was_on_lane=false,was_kept=false,keep_said=false;
         const Lcc& lcc_state=lcc_machine.state;
         // Turn signal lane change (lane_change_request.hpp): the lever on to one side requests one;
         // it starts while LCC steers, once the gap on the side lane is clear, and keeps going
@@ -677,7 +678,7 @@ int main(int argc,char** argv) {
                 std::string problem;
                 // Through junction_turns: a lane with a wide turn spliced in is extended from its unspliced copy.
                 if(lane) try {junction_turns.extend(*lane,lane_source.file(lane_side));} catch(const std::exception& e) {moved=true;problem=e.what();}
-                if(!lane || !was_on_lane) {
+                if(!lane || !(was_on_lane || was_kept)) {
                     if(auto [fresh,side]=find_lane(frame);fresh) {lane=std::move(fresh);lane_side=side;lane_replaced=true;}
                     problem.clear();files_checked=false;
                 } else if(moved) {
@@ -839,15 +840,21 @@ int main(int argc,char** argv) {
                 // On the lane (the merge's path during a merge or lane change) and settled in it.
                 fit=lane_fit(goal.offset,goal.heading_error,merge?merge->at(goal.s).offset:0,lane->width,frame.vehicle->speed_mps);
             }
-            const bool on_lane=fit.on_lane;
-            const auto lcc_step=lcc_machine.update(lcc,bool(lane),resident,driver_steering,fit,lane_replaced);
+            // The autopilot drives: LCC keeps its lane while the truck still overlaps it and the lane goes on.
+            const bool keep=pilot_mode && pilot_started && frame.vehicle->speed_mps>steer_watch.settings.standing_mps && (!lane || goal.remaining>0);
+            const auto lcc_step=lcc_machine.update(lcc,bool(lane),resident,driver_steering,fit,lane_replaced,keep);
             const auto previous_lcc=lcc_step.previous;
             if(lcc_step.merge_reset) merge.reset();
             else if(lcc_step.merge_start) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.vehicle->speed_mps);
             if(merge && merge->done(goal.s)) merge.reset();
             if(const auto ended=lane_change.finish(merge.has_value(),lcc_state==Lcc::Active);ended.side)
                 std::cout<<"Lane change to the "<<(ended.side<0?"left":"right")<<(ended.interrupted?" interrupted":" done")<<std::endl;
-            was_on_lane=lane && on_lane;
+            was_on_lane=lane && fit.on_lane;was_kept=lane && lcc_state==Lcc::Active;
+            if(was_kept && !fit.on_lane && !keep_said) {
+                keep_said=true;
+                std::cout<<"LCC: "<<goal.offset<<" m off the lane, heading error "<<goal.heading_error<<" rad: keeps steering on path "<<lane->path_id
+                         <<" (the autopilot drives; it lets go beyond "<<lane->width/2+truck_half_width_m<<" m or "<<along_lane_rad<<" rad)"<<std::endl;
+            } else if(fit.on_lane) keep_said=false;
             if(lcc_state!=previous_lcc) {
                 std::cout<<"LCC: "<<(lcc_state==Lcc::Active?"steering":lcc_state==Lcc::Yield?"yields to the driver's steering":lcc_state==Lcc::Off?"off":"searching for a lane");
                 if(lcc_state==Lcc::Search) {
@@ -860,7 +867,7 @@ int main(int argc,char** argv) {
             lane_replaced=false;
             // Start mode: a fixed lane that the truck left is not coming back.
             if(lcc_state==Lcc::Search && lane && !resident && !acc) throw std::runtime_error("LCC lane reference lost; releasing assistance");
-            const bool steering=lcc_state==Lcc::Active,lane_frame=lane && on_lane;
+            const bool steering=lcc_state==Lcc::Active,lane_frame=lane && (fit.on_lane || steering);
             if(!steering) eps.reset();
             LaneMerge::Reference reference{0,0,0};
             double wheel_angle=0,wheel_rate=0;
@@ -1050,8 +1057,11 @@ int main(int argc,char** argv) {
                     else if(driver_steering) no_lane="the driver steers";
                     else {
                         char text[240];
-                        std::snprintf(text,sizeof text,"offset %.2f m, heading error %.3f rad from the lane; LCC takes it within %.2f m of its centre and 0.1 rad",
-                                      goal.offset,goal.heading_error,lane->width/2-.4);
+                        if(lcc_machine.lost)
+                            std::snprintf(text,sizeof text,"offset %.2f m, heading error %.3f rad from the lane; LCC takes it within %.2f m of its centre and %.2f rad (the lane it lost)",
+                                          goal.offset,goal.heading_error,lane->width/2,along_lane_rad);
+                        else std::snprintf(text,sizeof text,"offset %.2f m, heading error %.3f rad from the lane; LCC takes it within %.2f m of its centre and 0.1 rad",
+                                           goal.offset,goal.heading_error,lane->width/2-.4);
                         no_lane=text;
                     }
                 }
@@ -1156,7 +1166,8 @@ int main(int argc,char** argv) {
             if(steering && settings->relative_steering) {
                 if(!std::isfinite(frame.drive->steering_applied)) throw std::runtime_error("Applied steering feedback is unavailable");
                 command.steering=float(eps.command(steering_target,steering_rate,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings)));
-            }
+            } else if(!steering && steer_out.hold_wheel && lcc && !driver_steering)
+                command.steering=float(wheel_hold_input(settings->relative_steering,frame.drive->steering_applied,frame.vehicle->speed_mps));
             // The PID (speed_pid.hpp); the MPC below replaces its pedals.
             const auto effort=speed_pid.update(speed_target,frame.vehicle->speed_mps,dt,
                 {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});

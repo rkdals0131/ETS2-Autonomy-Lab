@@ -202,6 +202,7 @@ inline nlohmann::json planner_debug(const Context& c) {
             stop["state"]=barrier_state_name(c.barrier_stop.state);
             if(!c.barrier_stop.semaphore_type.empty()) stop["semaphore_type"]=c.barrier_stop.semaphore_type;
             if(c.barrier_stop.go_held) stop["go_held"]=true;
+            if(c.barrier_stop.gate) {stop["gate"]=true;stop["gate_xy"]={num(c.barrier_stop.x,2),num(c.barrier_stop.y,2)};}
         }
         if(k.reason==3) {
             stop["goal_m"]=num(c.destination_stop.goal_m,1);stop["remaining_m"]=num(c.destination_stop.remaining_m,1);

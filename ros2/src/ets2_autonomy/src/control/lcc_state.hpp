@@ -7,6 +7,9 @@
 // stick always passes alone.
 // - Taking the lane: settled in it (lane_fit) and the driver not steering. Keeping it: on it
 //   (within half the lane width of the path LCC steers on, the merge's during a merge).
+// - While the autopilot drives (keep): LCC keeps steering on its lane while the truck's body still
+//   overlaps it and heads along it (held), and takes back a lane it lost without the driver once
+//   the truck is within the lane heading along it (retake); the merge from there brings it back.
 // - The driver's steering (any non-zero stick) yields while it lasts and 0.5 s after (Yield on
 //   the lane, Search off it); ACC keeps running. Steering for the takeover time (pauses under
 //   0.3 s, the stick crossing centre, do not count as a stop) ends both.
@@ -15,12 +18,17 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 
 enum class Lcc:uint8_t {Off,Active,Yield,Search}; // AssistState.lcc_state, DisengageSample.lcc
 
 // The truck against the lane: offset and heading error from the lane (LateralController), the
 // merge's offset there (0 without one).
-struct LaneFit {bool on_lane=false,settled=false;};
+struct LaneFit {bool on_lane=false,settled=false,held=false,retake=false;};
+// The truck's half width: 2.55 m, the EU limit for a truck's width.
+inline constexpr double truck_half_width_m=1.275;
+// Heading along a lane rather than across it.
+inline constexpr double along_lane_rad=std::numbers::pi/4;
 inline LaneFit lane_fit(double offset,double heading_error,double merge_offset,double width,double speed) {
     LaneFit f;
     // On the lane: within half its width of the path LCC steers on.
@@ -29,6 +37,8 @@ inline LaneFit lane_fit(double offset,double heading_error,double merge_offset,d
     // centre, turning back takes v^2 h^2 / 2 of lateral travel at 1 m/s^2; and within 0.1 rad.
     const auto v=std::max(0.0,speed),h=heading_error;
     f.settled=std::abs(offset)+(h*offset>0?v*v*h*h/2:0)<=width/2-.4 && std::abs(h)<=.1;
+    f.held=std::abs(offset-merge_offset)<=width/2+truck_half_width_m && std::abs(h)<=along_lane_rad;
+    f.retake=std::abs(offset)<=width/2 && std::abs(h)<=along_lane_rad;
     return f;
 }
 
@@ -39,15 +49,18 @@ struct LccState {
         bool merge_reset;   // not steering: no merge
         bool merge_start;   // (re)engaged on a lane, or a new lane: a new merge from where the truck is
     };
+    // LCC lost the lane while the autopilot drove, not to the driver: it takes a lane back by retake.
+    bool lost=false;
     // lcc: LCC enabled; lane: a lane in use; cruise_engage: cruise mode (start mode otherwise);
-    // lane_replaced: the lane was taken anew this frame.
-    Step update(bool lcc,bool lane,bool cruise_engage,bool driver_steering,const LaneFit& fit,bool lane_replaced) {
+    // lane_replaced: the lane was taken anew this frame; keep: the autopilot drives.
+    Step update(bool lcc,bool lane,bool cruise_engage,bool driver_steering,const LaneFit& fit,bool lane_replaced,bool keep=false) {
         const auto previous=state;
-        if(!lcc) state=Lcc::Off;
+        if(!lcc) {state=Lcc::Off;lost=false;}
         else if(!lane && !cruise_engage) state=driver_steering?Lcc::Yield:Lcc::Active; // start mode, no lane: steering_target
-        else if(driver_steering) state=fit.on_lane?Lcc::Yield:Lcc::Search;
-        else if(state==Lcc::Active?fit.on_lane:fit.settled) state=Lcc::Active;
-        else state=Lcc::Search;
+        else if(driver_steering) {state=fit.on_lane?Lcc::Yield:Lcc::Search;lost=false;}
+        else if(state==Lcc::Active?fit.on_lane || (keep && fit.held):fit.settled || (keep && lost && fit.retake)) state=Lcc::Active;
+        else {lost=lost || (state==Lcc::Active && keep);state=Lcc::Search;}
+        if(state==Lcc::Active) lost=false;
         const bool reset=state!=Lcc::Active;
         return {previous,reset,!reset && lane && (previous!=Lcc::Active || lane_replaced)};
     }

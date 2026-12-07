@@ -247,7 +247,7 @@ TEST(AutopilotSteerWatch,NoThrottleThenTheBrakeThenStopped) {
     EXPECT_FALSE(o.throttle_off);EXPECT_FALSE(o.acc_off);EXPECT_TRUE(lines.empty());
     o=w.update(.02,false,15,"offset 2.50 m",lines);
     EXPECT_TRUE(o.throttle_off);EXPECT_FALSE(o.acc_off);EXPECT_EQ(w.state(),autopilot::SteerWatch::State::Coasting);
-    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Autopilot: nobody steers (offset 2.50 m) at 54 km/h: no throttle");
+    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Autopilot: nobody steers (offset 2.50 m) at 54 km/h: holding the wheel, no throttle");
     o=w.update(1.0,false,15,"offset 2.50 m",lines);EXPECT_FALSE(o.acc_off);
     o=w.update(1.02,false,15,"offset 2.50 m",lines);
     EXPECT_TRUE(o.acc_off);EXPECT_FLOAT_EQ(o.brake,0);EXPECT_EQ(w.state(),autopilot::SteerWatch::State::Braking);

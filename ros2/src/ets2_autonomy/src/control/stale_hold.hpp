@@ -18,14 +18,20 @@
 
 inline constexpr double stale_throttle_hold_s=.2;
 
+// The steering input that holds the road wheels at applied (relative: the inner loop's zero-rate
+// input; absolute: the position itself); 0 without a finite applied.
+inline double wheel_hold_input(bool relative,double applied,double speed) {
+    if(!std::isfinite(applied)) return 0;
+    if(!relative) return std::clamp(applied,-1.0,1.0);
+    const auto plant=VirtualEps::plant(speed);
+    return std::clamp(plant.centering*applied/plant.rate,-1.0,1.0);
+}
+
 // held_s: since the state went late; applied, speed: the last state's applied steering and speed.
 template<class Command>
 Command stale_hold(Command last,double held_s,bool steered,bool relative,double applied,double speed) {
     using Value=decltype(last.steering);
-    if(steered && relative) {
-        const auto plant=VirtualEps::plant(speed);
-        last.steering=std::isfinite(applied)?Value(std::clamp(plant.centering*applied/plant.rate,-1.0,1.0)):Value(0);
-    }
+    if(steered && relative) last.steering=Value(wheel_hold_input(true,applied,speed));
     if(!(held_s<=stale_throttle_hold_s)) last.throttle=0;
     return last;
 }

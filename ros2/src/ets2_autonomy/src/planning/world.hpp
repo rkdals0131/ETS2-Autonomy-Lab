@@ -39,12 +39,12 @@ struct TrafficLight {
     uint32_t state=0;double time_remaining_s=NAN;
     double green_s=NAN,amber_s=NAN,red_s=NAN,red_amber_s=NAN,cycle_s=NAN,offset_s=NAN;
 };
-// One SemaphoreState entry (the topic's arrays at one index), without ROS types. x, y: its
-// position (ROS world, m), NaN when the message did not carry it.
+// One SemaphoreState entry (the topic's arrays at one index), without ROS types. x, y, yaw: its
+// position (ROS world, m) and its actor's forward axis (rad), NaN when the message did not carry them.
 struct SemaphoreEntry {
     uint64_t prefab_uid=0;uint32_t number=0;uint8_t kind=0;uint32_t state=0;
     double time_remaining_s=NAN,green_s=NAN,amber_s=NAN,red_s=NAN,red_amber_s=NAN,cycle_s=NAN,offset_s=NAN;
-    double x=NAN,y=NAN;
+    double x=NAN,y=NAN,yaw=NAN;
 };
 
 // A barrier on the followed lane (toll gate booth, level crossing, ...): the provider's toll_gate
@@ -59,6 +59,12 @@ struct Barrier {
     std::string semaphore_type;
     bool known=false;                 // an entry of the last SemaphoreState joins it
     uint32_t state=4;
+    // A gate: a game entry without a lane file event (add_gate_barriers), at x, y (ROS world).
+    bool gate=false;
+    double x=NAN,y=NAN;
+    // Without an entry joined: the plan distance from the lane's point at the barrier to the nearest
+    // barrier entry the game opens and closes (kind 2, states 0 to 3, any key); infinite without one.
+    double entry_near_m=INFINITY;
 };
 
 // The end of the GPS route (map_lane_provider's <out>.route.json): the goal point and the route's
@@ -292,10 +298,10 @@ inline std::optional<Barrier> barrier_event(const nlohmann::json& e) {
 // (prefab_uid 0: the game lists some barriers that way) within match_m, in plan view, of the
 // lane's point at the barrier's s_locator (s when absent). Only uid-0 entries take part in the
 // position match, so a keyed entry of another barrier is never taken for this one. Barriers
-// without either become unknown.
+// without either become unknown, with entry_near_m.
 inline void join_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,double match_m) {
     for(auto& barrier:barriers) {
-        barrier.known=false;barrier.state=4;
+        barrier.known=false;barrier.state=4;barrier.entry_near_m=INFINITY;
         const SemaphoreEntry* found=nullptr;
         for(const auto& e:entries) if(e.kind==2 && e.prefab_uid==barrier.prefab_uid && e.number==barrier.number) {found=&e;break;}
         if(!found && lane && lane->points.size()>=2) {
@@ -303,12 +309,52 @@ inline void join_barriers(std::vector<Barrier>& barriers,const std::vector<Semap
             const auto p=lane->at(at-lane->start_s);
             double nearest=INFINITY;
             for(const auto& e:entries) {
-                if(e.kind!=2 || e.prefab_uid!=0 || !std::isfinite(e.x) || !std::isfinite(e.y)) continue;
+                if(e.kind!=2 || !std::isfinite(e.x) || !std::isfinite(e.y)) continue;
                 const double distance=std::hypot(e.x-p.x,e.y-p.y);
-                if(distance<=match_m && distance<nearest) {nearest=distance;found=&e;}
+                if(e.state<=3) barrier.entry_near_m=std::min(barrier.entry_near_m,distance);
+                if(e.prefab_uid==0 && distance<=match_m && distance<nearest) {nearest=distance;found=&e;}
             }
         }
-        if(found) {barrier.known=true;barrier.state=found->state;}
+        if(found) {barrier.known=true;barrier.state=found->state;barrier.entry_near_m=INFINITY;}
+    }
+}
+
+// Which game barriers without a lane file event are on the followed lane: the entry within the lane's
+// half width plus side_m of its centre line (the arm's pivot stands beside the lane it closes) and
+// its axis within heading_rad of the lane's, either way round: the game lists one company gate entry
+// for both directions of its road, while the gates of a crossing road lie across the lane.
+struct GateMatch {double side_m=1.5,heading_rad=std::numbers::pi/4;};
+
+// The game's barriers on the followed lane that no lane file event gives (company and depot gates
+// come without a prefab), as barriers at their place on the lane, replacing those of the last call.
+// An entry is one when it is a barrier (kind 2) in a state the game opens and closes (0 to 3; the
+// game also lists an entry of kind 2 in state 4 with the key and place of each traffic light, which
+// closes nothing), it is not joined to a lane file barrier already (the same key, or for an entry
+// without a prefab within match_m of the barrier's point), it projects between the lane's ends and
+// gate matches it. s and s_locator: its projection (provider arc length).
+inline void add_gate_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,
+                              double match_m,const GateMatch& gate={}) {
+    std::erase_if(barriers,[](const Barrier& b) {return b.gate;});
+    if(!lane || lane->points.size()<2) return;
+    const size_t from_lane=barriers.size();
+    const auto joined=[&](const SemaphoreEntry& e) {
+        for(size_t i=0;i<from_lane;++i) {
+            const auto& b=barriers[i];
+            if(e.prefab_uid!=0) {if(e.prefab_uid==b.prefab_uid && e.number==b.number) return true;continue;}
+            const auto p=lane->at((std::isfinite(b.s_locator)?b.s_locator:b.s)-lane->start_s);
+            if(std::hypot(e.x-p.x,e.y-p.y)<=match_m) return true;
+        }
+        return false;
+    };
+    for(const auto& e:entries) {
+        if(e.kind!=2 || e.state>3 || !std::isfinite(e.x) || !std::isfinite(e.y) || !std::isfinite(e.yaw) || joined(e)) continue;
+        const auto p=lane->project(e.x,e.y);
+        if(!(p.s>0 && p.s<lane->points.back().s) || p.d>lane->width/2+gate.side_m) continue;
+        if(std::abs(std::cos(e.yaw-lane->heading(p.s)))<std::cos(gate.heading_rad)) continue;
+        Barrier b;
+        b.s=b.s_locator=lane->start_s+p.s;b.prefab_uid=e.prefab_uid;b.number=e.number;
+        b.known=true;b.state=e.state;b.gate=true;b.x=e.x;b.y=e.y;
+        barriers.push_back(std::move(b));
     }
 }
 

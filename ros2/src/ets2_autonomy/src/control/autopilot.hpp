@@ -47,10 +47,12 @@
 // driver's accelerator (a resume) launched it while LCC searched 7.6 m off the lane; it drove 4 s straight
 // to 14 km/h before the 10 s wait failed. The autopilot needs LCC enabled (drive_speed refuses it without).
 //
-// Nobody steering while driving (SteerWatch, P1-16), after the start or engaged on the move: LCC not
-// steering (searching: off its lane or no lane; off) and the driver's stick not steering. The throttle goes
-// to 0 at once; after grace_s (1 s: LCC takes a lane within a frame of the truck settling in it) the ACC is
-// off and the brake on (brake 0.25, about 2 m/s^2 by docs/29's 8.1 m/s^2 per unit, over ramp_s 0.5 s).
+// Nobody steering while driving (SteerWatch), after the start or engaged on the move: LCC not steering
+// (searching: neither the lane it steered on nor a lane file's lane it can take back, lcc_state.hpp; or
+// off) and the driver's stick not steering. The wheels are held where they are (hold_wheel: the truck
+// keeps its arc instead of running straight) and the throttle goes to 0 at once; after grace_s the ACC is
+// off and the brake on (brake 0.25 over ramp_s 0.5 s, about 2 m/s^2: the game's service brake gives
+// about 8.1 m/s^2 per unit), a moderate stop, not an emergency one.
 // Someone steering again while it moves: the ACC drives on (from HOLD with the explicit start). Standing
 // (below 0.1 m/s): the brake 0.3 held, the parking brake as at the arrival, and the session ends
 // (autopilot_no_lane). The driver's stick (LCC yields, or the driver steering off the lane) is steering: the
@@ -305,19 +307,20 @@ public:
         bool acc_off=false;                 // the ACC off, brake applied instead
         float brake=0;                      // with acc_off
         bool resumed=false;                 // someone steers again while braking: the ACC on again (from HOLD: start it)
+        bool hold_wheel=false;              // nobody steers: hold the wheels where they are
     };
     // Each control frame after the start: t (s), whether LCC or the driver steers, the speed (m/s), why
     // nobody steers (the log); the lines for drive.log.
     Output update(double t,bool steered,double speed,const std::string& why,std::vector<std::string>& lines) {
         Output out;
         const auto kmh=[&] {return std::to_string(std::lround(std::abs(speed)*3.6))+" km/h";};
-        if(state_==State::Stopped) {out.throttle_off=out.acc_off=true;out.brake=float(settings.hold_brake);return out;}
+        if(state_==State::Stopped) {out.throttle_off=out.acc_off=out.hold_wheel=true;out.brake=float(settings.hold_brake);return out;}
         if(steered) {
             if(state_==State::Braking) {out.resumed=true;lines.push_back("Autopilot: steered again at "+kmh()+": the ACC drives on");}
             state_=State::Steered;why_.clear();return out;
         }
-        if(state_==State::Steered) {state_=State::Coasting;since_=t;why_=why;lines.push_back("Autopilot: nobody steers ("+why+") at "+kmh()+": no throttle");}
-        out.throttle_off=true;
+        if(state_==State::Steered) {state_=State::Coasting;since_=t;why_=why;lines.push_back("Autopilot: nobody steers ("+why+") at "+kmh()+": holding the wheel, no throttle");}
+        out.throttle_off=out.hold_wheel=true;
         if(state_==State::Coasting && t-since_>=settings.grace_s) {
             char grace[16];std::snprintf(grace,sizeof grace,"%.1f",settings.grace_s);
             state_=State::Braking;since_=t;lines.push_back(std::string("Autopilot: nobody steers for ")+grace+" s ("+why+"): braking to a stop from "+kmh());

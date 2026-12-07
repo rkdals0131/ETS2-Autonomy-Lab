@@ -92,8 +92,22 @@ TEST(BarrierStop,StopsUnlessOpen) {
     EXPECT_EQ(decide(world(bs::closing)).reason,"barrier closing");
     EXPECT_EQ(decide(world(bs::opening)).reason,"barrier opening");
     EXPECT_EQ(decide(world(bs::unknown)).reason,"barrier state unknown");
-    d=decide(world(bs::open,false));                                      // no entry
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"barrier state unknown");
+    // No entry in a fresh list that reaches it and no barrier entry near it: not in the game.
+    d=decide(world(bs::open,false));
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.barrier);EXPECT_EQ(d.reason,"barrier not in the game");
+    // No entry, but a list that ends short of it (64 entries, the farthest 120 m off), a barrier entry
+    // of the game 20 m from it, or a list that had it on this approach: unknown, a stop.
+    auto u=world(bs::open,false);u.semaphores_reach_m=120;
+    EXPECT_EQ(decide(u).reason,"barrier state unknown");
+    u=world(bs::open,false);u.barriers[0].entry_near_m=20;
+    EXPECT_EQ(decide(u).reason,"barrier state unknown");
+    d=decide(world(bs::closed));EXPECT_TRUE(d.listed);
+    d=decide(world(bs::open,false),d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"barrier state unknown");EXPECT_TRUE(d.listed);
+    // Beyond absent_near_m 150 m (the line 151 m ahead, range_m 160): unknown.
+    u=world(bs::open,false);u.barriers[0].s=u.barriers[0].s_locator=6+151+1;
+    planning::BarrierStopSettings wide;wide.range_m=160;
+    EXPECT_TRUE(planning::barrier_stop(u,wide,{}).stop);
     auto w=world(bs::open);w.semaphores_age_s=.6;                         // a stale topic
     EXPECT_TRUE(decide(w).stop);
     d=decide(world(bs::open));

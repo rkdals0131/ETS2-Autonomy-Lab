@@ -343,10 +343,10 @@ int main(int argc,char** argv) {
             if(!m->available || m->number.size()!=n || m->kind.size()!=n || m->state.size()!=n || m->time_remaining_s.size()!=n || m->green_s.size()!=n ||
                m->amber_s.size()!=n || m->red_s.size()!=n || m->red_amber_s.size()!=n || m->cycle_s.size()!=n || m->offset_s.size()!=n) return;
             semaphores_usable=true;
-            const bool placed=m->x.size()==n && m->y.size()==n;
+            const bool placed=m->x.size()==n && m->y.size()==n,turned=placed && m->yaw.size()==n;
             for(size_t i=0;i<n;++i)
                 semaphores.push_back({m->prefab_uid[i],m->number[i],m->kind[i],m->state[i],m->time_remaining_s[i],m->green_s[i],m->amber_s[i],
-                                      m->red_s[i],m->red_amber_s[i],m->cycle_s[i],m->offset_s[i],placed?m->x[i]:NAN,placed?m->y[i]:NAN});
+                                      m->red_s[i],m->red_amber_s[i],m->cycle_s[i],m->offset_s[i],placed?m->x[i]:NAN,placed?m->y[i]:NAN,turned?m->yaw[i]:NAN});
         });
         auto status=node->create_publisher<ets2_msgs::msg::BehaviorStatus>("/ets2/planning/behavior",rclcpp::QoS(1));
         auto stop_point=node->create_publisher<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1));
@@ -476,6 +476,7 @@ int main(int argc,char** argv) {
             w.semaphores_reach_m=semaphores_usable?planning::semaphore_reach(semaphores,w.x,w.y):0.0;
             planning::join_semaphores(w.lights,semaphores);
             planning::join_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m);
+            planning::add_gate_barriers(w.barriers,semaphores,w.lane,c.barrier_settings.match_m,c.barrier_settings.gate);
             planning::join_conflict_signals(w.conflicts,semaphores);
             // The policy's decision (once a second), before the tree that acts on it.
             if(c.policy!="off") {
