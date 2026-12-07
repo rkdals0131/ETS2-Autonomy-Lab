@@ -300,9 +300,8 @@ def main(argv=None):
     lane_file = lane_dir / "follow-lane.json"
     route_file = rl_side(lane_file, "route")
 
-    # Isolation: everything this replay starts talks in domain 72 on this machine only.
+    # Isolation: everything this replay starts talks in domain 72 (bridge/config/fastdds.xml: this machine only).
     os.environ["ROS_DOMAIN_ID"] = str(DOMAIN_ID)
-    os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
     kernel = ctypes.WinDLL("kernel32")
     priority = PRIORITIES[args.priority]
     kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), priority)

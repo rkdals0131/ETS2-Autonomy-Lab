@@ -7,7 +7,7 @@
 | src/ets2_autonomy | GT 기반 주행 노드. `drive_speed`(`gt_drive_node.cpp`): ACC·LCC(차로 중심 유지)를 `apps/control/matlab/{acc,lcc}/generated`의 생성 MPC로 돌리고, 파라미터 `longitudinal:=pid`·`lateral:=pp`로 속도 PID·pure pursuit(선형화 + 곡률 feedforward)를 고를 수 있음(`control/parameters.hpp`), 방향지시등 차로 변경 포함. `planner`(`planner_node.cpp`, BehaviorTree.CPP 행동 트리 + 차선 변경 상태기계, [docs/32](../docs/32_behavior_planner.md)), `occupancy`(라이다 점유 + GT 교통), `hud`(HUD 궤적), 안전 시험용 `drive_hold`. 횡제어 오프라인 폐루프 시험 `lateral_sim_test` |
 | src/ets2_sensor_degradation | `/ets2/*` 이상 센서에 seed 고정 잡음·지연·드롭을 적용해 `/sensing/*`로 재발행 |
 
-ROS 2 Jazzy는 Windows 네이티브 RoboStack 환경(저장소 루트 `pixi.toml`)에서 빌드·실행합니다. pixi activation(`ros2/activate.bat`)이 overlay, domain 42, `rmw_fastrtps_cpp`, localhost 탐색, 공유 DDS 프로필(`bridge/config/fastdds.xml`)을 모든 프로세스에 설정합니다.
+ROS 2 Jazzy는 Windows 네이티브 RoboStack 환경(저장소 루트 `pixi.toml`)에서 빌드·실행합니다. pixi activation(`ros2/activate.bat`)이 overlay, domain 42, `rmw_fastrtps_cpp`, 공유 DDS 프로필(`bridge/config/fastdds.xml`, 127.0.0.1 UDP만)을 모든 프로세스에 설정합니다.
 
 ## 빌드와 테스트
 

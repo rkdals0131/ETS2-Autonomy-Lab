@@ -14,7 +14,7 @@
 
 ## 설정
 
-릴레이와 런처는 같은 `config/bridge.local.json`을 읽습니다. ROS domain 42, `rmw_fastrtps_cpp`, localhost 탐색, `config/fastdds.xml`(공유메모리 128 MiB·최대 메시지 8 MiB)은 pixi activation(`pixi.toml`, `ros2/activate.bat`)이 모든 프로세스에 설정합니다. 강제 종료된 ROS 프로세스가 `C:\ProgramData\eprosima\fastrtps_interprocess`에 남긴 `fastrtps_*` 공유메모리 파일은 런처가 시작할 때 지우며, 실행 중인 프로세스가 연 파일은 Windows가 잠가 두므로 지우지 않고 건너뜁니다.
+릴레이와 런처는 같은 `config/bridge.local.json`을 읽습니다. ROS domain 42, `rmw_fastrtps_cpp`, `config/fastdds.xml`(127.0.0.1 UDP만, 소켓 버퍼 8 MiB, 공유메모리 없음)은 pixi activation(`pixi.toml`, `ros2/activate.bat`)이 모든 프로세스에 설정합니다(2026-12-08부터; 그 전에는 공유메모리 128 MiB였습니다). 예전 프로세스가 강제 종료된 ROS 프로세스가 `C:\ProgramData\eprosima\fastrtps_interprocess`에 남긴 `fastrtps_*` 공유메모리 파일은 런처가 시작할 때 지우며, 실행 중인 프로세스가 연 파일은 Windows가 잠가 두므로 지우지 않고 건너뜁니다.
 
 | 설정 | 용도 |
 | --- | --- |

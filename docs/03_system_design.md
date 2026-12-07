@@ -25,7 +25,7 @@ map_lane_provider (Windows C# .NET 10, GPL-2.0 별도 프로세스)
   └─ follow-lane.json (+ .left / .right / .scene / .route)
        : 차로 형상, lane_rank/lane_count, 신호·차단기 키, 차로 소멸, 톨게이트 칸, 교차로 출구
 
-Fast DDS SHM (ROS_DOMAIN_ID=42, localhost)
+Fast DDS UDP 127.0.0.1 (ROS_DOMAIN_ID=42)
   ├─ foxglove_bridge (ws://127.0.0.1:8765) · rosbag2 (MCAP)
   └─ ets2_autonomy (C++ 주행 스택)
        ├─ planner (10 Hz): 세계 모델 → 행동 트리 / ONNX 전술 정책(그림자·지휘)
@@ -49,7 +49,7 @@ Windows 런처 (apps/launcher/launcher.py, pixi 환경)
 - **운전 소유권과 안전 창**: 명령은 발행 프로세스의 QPC steady 시각을 싣고, 릴레이가 수신 시와 pipe 전달 직전에 나이를 재서 50 ms 초과 명령을 버립니다. 최신 명령에 200 ms 유효창을 부여하며, 수동 입력·일시정지·F11·연결 단절 시 즉시 해제하고 자동 재arm하지 않습니다.
 - **단일 reader 잠금**: `Local\OT_State`(ABI 2, 256 KiB)는 `Local\OT_State_Reader` mutex, `Local\OT_Bundles`는 `Local\OT_Bundles_Reader` mutex로 단일 소비자만 허용합니다.
 - **단일 제어 pipe 주의**: `\\.\pipe\ot`는 단일 인스턴스입니다. `parallel_passes` 초기 `.text` 스캔(~2.4초)과 훅 설치가 릴레이의 3초 하트비트를 막지 않도록, 런처가 **릴레이 시작 전에** `parallel_passes`를 먼저 켭니다. 표시 데이터는 별도 공유메모리(`Local\OT_Overlay`)를 씁니다.
-- **DDS 격리**: 평상시는 `ROS_DOMAIN_ID=42`(localhost, Fast DDS SHM 128 MiB, `bridge/config/fastdds.xml`)를 쓰고, colcon gtest는 61–71번 도메인을 별도로 써서 실행 중인 릴레이에 닿지 않게 합니다. 런처 시작 시 죽은 ROS 프로세스가 남긴 stale Fast DDS SHM 파일을 정리합니다.
+- **DDS 격리**: 평상시는 `ROS_DOMAIN_ID=42`를 쓰고, colcon gtest는 61–74번 도메인을 별도로 써서 실행 중인 릴레이에 닿지 않게 합니다. 전송은 모든 프로세스가 127.0.0.1 UDP만 씁니다(`bridge/config/fastdds.xml`, 소켓 버퍼 8 MiB, `ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`). Fast DDS 2.14의 Windows 공유메모리는 `C:\ProgramData\eprosima\fastrtps_interprocess`의 파일로 디스크에 계속 쓰고 강제 종료 뒤에도 남아서, 2026-12-08부터 쓰지 않습니다(docs/45). 런처는 시작할 때 예전에 남은 공유메모리 파일을 정리합니다.
 
 ## 코드 경계
 

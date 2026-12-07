@@ -1,15 +1,14 @@
 """The environment of the launcher's children: ROS 2 over UDP on 127.0.0.1, without Fast DDS shared memory.
 
-rmw_fastrtps adds a shared-memory transport of its own under ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-(pixi's setting) whatever the profile says, so the children run with SYSTEM_DEFAULT and take their
-transports from fastdds_udp.xml alone. FASTDDS_BUILTIN_TRANSPORTS=UDPv4 holds for a participant that
-reads no profile. Processes started outside the launcher (pixi's LOCALHOST and bridge/config/fastdds.xml)
-still reach these over UDP.
+pixi's activation sets the same values; the launcher sets them again so a launcher started from another
+shell still gives its children bridge/config/fastdds.xml. rmw_fastrtps adds a shared-memory transport of
+its own under ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST whatever the profile says, and
+FASTDDS_BUILTIN_TRANSPORTS=UDPv4 holds for a participant that reads no profile.
 """
 import os
 from pathlib import Path
 
-PROFILE = Path(__file__).resolve().parent / "fastdds_udp.xml"
+PROFILE = Path(__file__).resolve().parents[2] / "bridge" / "config" / "fastdds.xml"
 
 
 def ros_environment(base=None):

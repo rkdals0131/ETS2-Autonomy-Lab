@@ -17,7 +17,7 @@ bag(MCAP) ──replay.py: 기록 시각대로 원래 CDR 그대로 발행──
 - `replay.py`(pixi 파이썬, rclpy): planner가 구독하는 토픽 7개(`/ets2/ground_truth/ego/pose`, `trailer/pose`, `traffic`, `semaphores`, `/ets2/vehicle/state`, `powertrain`, `/ets2/drive/assist`)를 bag의 기록 시각(log time)에 맞춰 냅니다. 메시지 정의가 1.62 기록 때와 같아서(MCAP에 저장된 정의와 비교함) 변환 없이 원래 바이트를 냅니다. 다만 `ets2_msgs` 0.8.0 이전 기록의 `TrafficState`에는 빈 의도 배열을 붙입니다(아래 "한계"). planner 출력 4개(`/ets2/planning/stop`, `behavior`, `turn_signal`, `activate`)를 받아 받은 순간의 bag 시각과 함께 적습니다.
 - provider: 이 폴더에 따로 빌드한 `map_lane_provider`를 `--follow --snapshot -`로 띄우고, bag 시각 0.5 s마다 가장 최근 ego 위치를 snapshot으로 넣습니다(실게임 follow의 `--period-s 0.5`와 같은 주기). 차로 파일(`.left`·`.right` 포함)이 바뀔 때마다 `lanes/`에 사본을 남깁니다. 게임 압축 파일은 읽기만 합니다.
 - planner: `ros2/install`(또는 `--install`로 고른 폴더)의 `planner.exe`를 런처의 `planner_command()` 명령줄 그대로 띄웁니다(`command:=true`). `--switches rules`는 런처의 "교통 규칙" 스위치와 같은 매개변수입니다.
-- 모든 ROS 프로세스는 `ROS_DOMAIN_ID=72`, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, 낮은 우선순위(BELOW_NORMAL)로 돕니다. 런처가 쓰는 기본 도메인(42)에는 아무것도 내지 않습니다.
+- 모든 ROS 프로세스는 `ROS_DOMAIN_ID=72`(127.0.0.1 UDP, `bridge/config/fastdds.xml`), 낮은 우선순위(BELOW_NORMAL)로 돕니다. 런처가 쓰는 기본 도메인(42)에는 아무것도 내지 않습니다.
 - planner의 오래됨 판정(교통 0.5 s 등)이 벽시계를 쓰므로 1배속으로 돌립니다.
 
 ## 준비

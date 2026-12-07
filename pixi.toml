@@ -30,8 +30,9 @@ sccache = ">=0.21.0,<0.22"
 
 [activation]
 # Overlay (when built) and the shared DDS profile for every process, not only launch files.
+# UDP on 127.0.0.1 from bridge/config/fastdds.xml; LOCALHOST would make rmw_fastrtps add shared memory.
 scripts = ["ros2/activate.bat"]
-env = { ROS_DOMAIN_ID = "42", RMW_IMPLEMENTATION = "rmw_fastrtps_cpp", ROS_AUTOMATIC_DISCOVERY_RANGE = "LOCALHOST" }
+env = { ROS_DOMAIN_ID = "42", RMW_IMPLEMENTATION = "rmw_fastrtps_cpp", ROS_AUTOMATIC_DISCOVERY_RANGE = "SYSTEM_DEFAULT", FASTDDS_BUILTIN_TRANSPORTS = "UDPv4" }
 
 [tasks]
 build = { cmd = "colcon build --merge-install --packages-select ets2_msgs ets2_relay ets2_sensor_degradation ets2_autonomy --cmake-args -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON", cwd = "ros2" }

@@ -86,19 +86,19 @@ if(BUILD_TESTING)
   # default 60 s would kill them. The five slow ones (Float32MapLane, SoftEngagement,
   # ModelPredictive, CorneringWithGameDelay, CorneringRackMismatch) run only with the
   # environment variable ETS2_SLOW_TESTS=1 and are skipped otherwise (S43).
-  ament_add_gtest(lateral_sim_test test/lateral_sim_test.cpp TIMEOUT 600 ENV ROS_DOMAIN_ID=65 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(lateral_sim_test test/lateral_sim_test.cpp TIMEOUT 600 ENV ROS_DOMAIN_ID=65)
   target_compile_features(lateral_sim_test PRIVATE cxx_std_20)
   target_include_directories(lateral_sim_test PRIVATE src)
   target_link_libraries(lateral_sim_test nlohmann_json::nlohmann_json lcc_controller)
   # Real map lane from map_lane_provider; the test skips that scenario when absent.
   target_compile_definitions(lateral_sim_test PRIVATE ETS2_LANE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/recordings/gt-path/current-lane.json")
-  ament_add_gtest(longitudinal_test test/longitudinal_test.cpp test/stop_point_test.cpp ENV ROS_DOMAIN_ID=66 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(longitudinal_test test/longitudinal_test.cpp test/stop_point_test.cpp ENV ROS_DOMAIN_ID=66)
   target_compile_features(longitudinal_test PRIVATE cxx_std_20)
   target_include_directories(longitudinal_test PRIVATE src)
   target_link_libraries(longitudinal_test acc_controller)
   ament_add_gtest(planning_test test/planning_test.cpp test/signal_stop_test.cpp test/barrier_destination_test.cpp test/junction_yield_test.cpp
     test/stop_sign_test.cpp test/planner_debug_test.cpp test/junction_intent_test.cpp test/junction_c9_test.cpp test/gate_barrier_test.cpp
-    test/obstacle_stop_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    test/obstacle_stop_test.cpp ENV ROS_DOMAIN_ID=67)
   target_compile_features(planning_test PRIVATE cxx_std_20)
   target_include_directories(planning_test PRIVATE src)
   target_link_libraries(planning_test behaviortree_cpp::behaviortree_cpp)
@@ -106,28 +106,28 @@ if(BUILD_TESTING)
     ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
   # The learned policy: contract C2's observation and mask, the ONNX model runner on the small
   # model files in test/data (make_test_policy.py), the tree in command and shadow.
-  ament_add_gtest(policy_test test/policy_test.cpp ENV ROS_DOMAIN_ID=72 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(policy_test test/policy_test.cpp ENV ROS_DOMAIN_ID=72)
   target_compile_features(policy_test PRIVATE cxx_std_20)
   target_include_directories(policy_test PRIVATE src)
   target_link_libraries(policy_test nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp onnxruntime::onnxruntime)
   target_compile_definitions(policy_test PRIVATE ETS2_BEHAVIOR_TREE="${CMAKE_CURRENT_SOURCE_DIR}/config/behavior.xml"
     ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
-  ament_add_gtest(occupancy_test test/occupancy_test.cpp ENV ROS_DOMAIN_ID=68 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(occupancy_test test/occupancy_test.cpp ENV ROS_DOMAIN_ID=68)
   target_compile_features(occupancy_test PRIVATE cxx_std_20)
   target_include_directories(occupancy_test PRIVATE src)
   # The LiDAR inputs on messages recorded from the relay (test/data/lidar-*, make_lidar_fixtures.py).
-  ament_add_gtest(lidar_input_test test/lidar_input_test.cpp ENV ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(lidar_input_test test/lidar_input_test.cpp ENV ROS_DOMAIN_ID=73)
   target_compile_features(lidar_input_test PRIVATE cxx_std_20)
   target_include_directories(lidar_input_test PRIVATE src ${BRIDGE_COMMON})
   target_compile_definitions(lidar_input_test PRIVATE ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
   target_link_libraries(lidar_input_test nlohmann_json::nlohmann_json)
   ament_target_dependencies(lidar_input_test rclcpp sensor_msgs)
-  ament_add_gtest(disengage_log_test test/disengage_log_test.cpp ENV ROS_DOMAIN_ID=69 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(disengage_log_test test/disengage_log_test.cpp ENV ROS_DOMAIN_ID=69)
   target_compile_features(disengage_log_test PRIVATE cxx_std_20)
   target_include_directories(disengage_log_test PRIVATE src)
   target_link_libraries(disengage_log_test nlohmann_json::nlohmann_json)
   # drive_speed's rules outside the controllers: the stale-state hold and the parameter checks.
-  ament_add_gtest(drive_rules_test test/drive_rules_test.cpp ENV ROS_DOMAIN_ID=70 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(drive_rules_test test/drive_rules_test.cpp ENV ROS_DOMAIN_ID=70)
   target_compile_features(drive_rules_test PRIVATE cxx_std_20)
   target_include_directories(drive_rules_test PRIVATE src)
   target_link_libraries(drive_rules_test nlohmann_json::nlohmann_json)
@@ -138,7 +138,7 @@ if(BUILD_TESTING)
     test/junction_turn_test.cpp test/drive_debug_test.cpp test/map_files_test.cpp test/autopilot_test.cpp test/yard_drive_test.cpp test/hud_input_test.cpp
     test/prediction_test.cpp test/intent_predictor_test.cpp test/make_room_test.cpp test/lane_keep_test.cpp test/curve_lead_test.cpp
     test/lane_change_files_test.cpp
-    ENV ROS_DOMAIN_ID=71 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    ENV ROS_DOMAIN_ID=71)
   target_compile_features(drive_logic_test PRIVATE cxx_std_20)
   target_include_directories(drive_logic_test PRIVATE src)
   # drive_debug.hpp names the ACC's modes (acc_mpc.hpp, the generated controller's header).
@@ -146,7 +146,7 @@ if(BUILD_TESTING)
   # The yard mode's real library check reads the provider's export (C8); skipped when it is absent.
   target_compile_definitions(drive_logic_test PRIVATE ETS2_YARD_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/recordings/yards"
     ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
-  ament_add_gtest(zone_planner_test test/zone_planner_test.cpp TIMEOUT 300 ENV ROS_DOMAIN_ID=74 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  ament_add_gtest(zone_planner_test test/zone_planner_test.cpp TIMEOUT 300 ENV ROS_DOMAIN_ID=74)
   target_compile_features(zone_planner_test PRIVATE cxx_std_20)
   target_include_directories(zone_planner_test PRIVATE src)
   target_link_libraries(zone_planner_test nlohmann_json::nlohmann_json)

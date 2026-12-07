@@ -1,5 +1,5 @@
-"""The launcher's children run ROS 2 over UDP without Fast DDS shared memory (ros_transport.py), and
-still talk to a process started with pixi's environment. The ROS cases need rclpy (pixi's Python:
+"""The launcher's children and every process started with pixi's environment run ROS 2 over UDP without
+Fast DDS shared memory (bridge/config/fastdds.xml, ros_transport.py), and talk to each other. The ROS cases need rclpy (pixi's Python:
 pixi run test-python); with another Python they are skipped.
 
 Run: py -3 -m unittest discover -s tests/python -v
@@ -126,10 +126,10 @@ class RosTransportTest(unittest.TestCase):
         self.assertEqual(sent, 40)
         self.assertEqual(received, 40)
         self.assertEqual(files, set())
-        # The same exchange in pixi's environment opens shared-memory ports of the domain.
+        # pixi's environment opens no shared-memory ports of the domain either.
         _, received, files = self.exchange(os.environ, os.environ)
         self.assertEqual(received, 40)
-        self.assertNotEqual(files, set())
+        self.assertEqual(files, set())
 
     def test_udp_child_and_a_pixi_process_talk(self):
         udp = ros_transport.ros_environment()
