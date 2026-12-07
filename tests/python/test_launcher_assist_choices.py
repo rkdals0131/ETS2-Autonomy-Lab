@@ -32,7 +32,7 @@ def full(**switches):
 class PlannerCommandTest(unittest.TestCase):
     def test_switches(self):
         base = ["ros2", "run", "ets2_autonomy", "planner", "--stop-event", "E", "--ros-args",
-                "-p", "path_file:=lane.json", "-p", "command:=true"]
+                "-p", "path_file:=lane.json", "-p", "command:=true", "-p", "obstacle_stop:=false"]
         off = {"stops": False, "overtake_auto": False, "engage": "cruise"}
         self.assertEqual(launcher.planner_command("lane.json", off, "E"), base)
         stops = ["-p", "signals:=true", "-p", "barriers:=true", "-p", "destination_stop:=true",
