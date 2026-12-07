@@ -30,7 +30,7 @@
 | S81 | 노드 대기 루프(`hud`·`occupancy`·`planner`), 점유 연산, 표시 마커를 구독자 있을 때만 만들기, `/ets2/hud/road` 분리, `gt_drive_node` 대기 조사 | ✔ `b239707`, `e58be68` |
 | S82 | 릴레이 파이프라인: 큐 대기를 조건 변수로, 매핑 읽기는 고해상도 타이머로, 빔 방향 재계산 없애기, 번들마다의 힙 할당 줄이기, 단계 사이 대기 시간을 진단 로그에 싣기 | ✔ `455f582` |
 | S84 | `gt_drive_node` 제어 주기: 타이머 해상도 1 ms, 상태 메시지가 오면 바로 틱(20 ms 마감은 예비), `drive_session.hpp`의 제어권 요청 대기를 future 대기로 | ✔ 작업 트리 브랜치(아래 진행 기록). 게임에서 LCC 거동 확인 남음 |
-| S85 | `gt_drive_node.cpp`를 번역 단위 여럿으로 나누기(ROS 배선을 따로): 증분 빌드 약 71 s → 35–40 s 예상 | S84 뒤(같은 파일) |
+| S85 | `gt_drive_node.cpp`를 번역 단위 여럿으로 나누기(ROS 배선을 따로): 증분 빌드 약 71 s → 35–40 s 예상 | ✔ 작업 트리 브랜치(아래 진행 기록). 헤더 수정 뒤 다시 빌드 72.9 → 53.8 s, 이제 `planner_node.cpp`가 상한 |
 | S83 | 세계 모델 학습 속도: 배치마다의 동기화 제거, 워커는 캐시를 mmap으로 열기, TF32·bf16·SDPA 등. 같은 결과인지 확인 | ✔ `a78ba61` |
 
 ## 디스크
@@ -101,3 +101,19 @@
   - **S82 뒤의 상태 도착**: S82가 릴레이 전달 지연을 없앴으므로 묶음 도착이 줄었을 수 있습니다(게임 없이는 못 잼). 상태가 고르게 60 Hz로 오면 20 ms 틱과의 위상이 100 ms마다 한 바퀴 돌아서, 어떤 규칙이든 간격을 고르게 두는 한 나이는 0–16.7 ms에 고르게 퍼집니다(오프라인: 평균 8.3, p95 15.8 ms; 이 규칙도 고정 격자와 같음). 나이를 늘 0 근처로 두려면 간격이 16.7/33.3 ms로 갈라져야 합니다. 둘 다 원하면 LCC를 상태마다(16.7 ms) 도는 모델로 다시 만들어야 합니다.
   - **남은 것**: 게임에서 LCC 거동 확인(틱 간격이 15/31 ms에서 17–25 ms로 바뀜, 평균은 같음; 나이가 줄어 실제 지연이 LCC 모델의 3프레임 50 ms보다 짧아질 수 있음). S82 릴레이에서 상태 도착 간격을 다시 재기. p95 나이 23 ms는 60 Hz 묶음 도착과 20 ms 격자의 한계입니다(오프라인 재생 18 ms + 하네스 잡음).
 - 2026-12-08 설치: `72637ae`(S84)로 `ets2_autonomy`를 다시 설치했습니다(`planning_test` 172, `drive_logic_test` 167, `drive_rules_test` 11, `lateral_sim_test` 21 통과·7 건너뜀). 이로써 설치본에 S80–S84가 모두 들어 있습니다. 다음 주행은 런처를 다시 켜면 적용되고, S84 때문에 차로 유지 거동을 봐야 합니다.
+- 2026-12-08 S85 `gt_drive_node.cpp` 나누기(main에 합침).
+  - **먼저 잰 것**(`/Bt+ /d1reportTime /d2cgsummary`, 단독): 단위 45.6 s = front end 22.2 s + back end 23.0 s(back end 스레드 합 104.7 s, 함수 48,909개). front end 함수 정의 16.8 s 가운데 `std::` 12.8 s·`rclcpp::` 4.1 s는 대부분 구독 17종·발행 5종·제어권 클라이언트의 rclcpp 템플릿(`AnySubscriptionCallback`의 variant, intra-process 버퍼 등)입니다. back end 상위는 세션 람다 4.2 s, `main` 2.1 s, 그다음 헤더 인라인 프로젝트 함수(`YardSession` 7개 1.8 s, `junction_turn::Turns` 0.9 s, `yard_detail::Search::run`·`ZonePlanner::plan`·`StartSequence::update`·`YardLibrary::load` 각 0.3–0.5 s)입니다.
+  - **바꾼 것**: `src/drive_speed/ros_io.hpp`에 `drive_io::subscribe<M>`·`advertise<M>`(`Publisher<M>::publish`)·`control_client`·`request_control`을 선언만 하고, `ros_io.cpp`에서 노드가 쓰는 메시지 형식마다 한 번 명시적으로 인스턴스화합니다. `gt_drive_node.cpp`는 호출 42줄만 바뀌었습니다(`node->create_subscription<M>(` → `drive_io::subscribe<M>(*node,` 등). 람다·순서·QoS·스레드는 그대로이고, 콜백은 여전히 `FramePacer`·`spin_some`·`request_drive_control` 안에서만 돕니다. `ros_io.cpp`는 프로젝트 헤더를 `drive_session.hpp`만 include하므로 계획·제어 헤더를 고쳐도 다시 컴파일되지 않습니다.
+  - **효과**(16 job, 게임 꺼짐, 다른 cl.exe 0개, 두 번씩; `cmake --build`):
+
+    | | 이전 | 이후 |
+    | --- | --- | --- |
+    | (a) 패키지 깨끗한 빌드 | 107.4 / 105.7 s | 101.3 / 98.8 s |
+    | (b) `junction_yield.hpp`·`driving_style.hpp`·`gt_drive_node.cpp` 수정 뒤 | 74.5 / 71.2 s | 51.5 / 56.1 s |
+    | (c) `gt_drive_node.cpp`만 수정 뒤 | 48.3 / 48.4 s | 28.7 / 28.8 s |
+    | (c) `ros_io.cpp`만 수정 뒤 | – | 30.1 / 30.1 s |
+    | (d) 단위 단독(ninja 기록) | `gt_drive_node` 43.8 / 43.9 s | `gt_drive_node` 24.1 / 24.2 s, `ros_io` 25.6 / 25.5 s |
+
+    `/d2cgsummary`로 본 `gt_drive_node.cpp`는 함수 48,909 → 14,680개, back end 스레드 합 104.7 → 47.4 s. (b)에서 이제 `gt_drive_node.cpp`(경합 중 47 s)와 `planner_node.cpp`(46 s)가 함께 상한이고, (a)는 `ros_io.cpp`·`gt_drive_node.cpp`·`planner_node.cpp`가 83–90 s로 비슷합니다.
+  - **같은 동작인지**: 자동조종 대기 상태(`zone_detour` 켬)로 띄운 노드의 발행·구독 토픽, 형식, QoS(신뢰성·지속성), 서비스·클라이언트 목록 40줄이 분리 전후 같았습니다. S84 하네스 60 s(같은 도착 간격 파일): 명령 시점 상태 나이 평균 8.36 → 8.33 ms(p95 22.74 → 22.85), 명령 간격 평균 20.00 → 20.00 ms(p5 17.28 → 17.26, p95 25.01 → 24.86), 명령 2,942개로 같음. gtest 446건, 실패 0, 건너뜀 9.
+  - **남은 것**: 세션 람다와 야드 람다를 다른 단위로 옮기는 일은 하지 않았습니다. 둘 다 `main`의 지역 변수 수십 개를 참조로 잡고 있어 상태 구조체로 바꾸는 큰 수정이 필요하고, (b)는 이미 `planner_node.cpp`가 상한이라 (c)에서만 약 8 s를 벌 것으로 봅니다. (b)를 더 줄이려면 `planner_node.cpp`에 같은 방식(rclcpp 배선을 따로)을 쓰고, 헤더 인라인으로 남은 야드·`junction_turn`·`zone_planner` 함수를 `core_sources.cmake`의 `.cpp`로 옮깁니다(S80 방식; 시험·시뮬레이터 단위도 함께 빨라짐).
