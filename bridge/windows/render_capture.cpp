@@ -18,7 +18,7 @@ json capture_outputs(const json& rig,const json& patterns,const Demand& demand) 
         const auto mirror="mirror"+std::to_string(slot);
         if(patterns.contains(mirror)) {
             const auto lidar="/ets2/lidar/"+patterns.at(mirror).at("name").get<std::string>();
-            if(demand.contains(lidar+"/points") || demand.contains(lidar+"/preview/points")) selected.push_back("lidar");
+            if(demand.contains(lidar+"/points") || demand.contains(lidar+"/preview/points") || demand.contains(lidar+"/range") || demand.contains(lidar+"/range/compressed")) selected.push_back("lidar");
         }
         // A /tf listener alone never starts rendering; the cabin frame rides along
         // with views captured for another output.

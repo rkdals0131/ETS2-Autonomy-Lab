@@ -1,11 +1,15 @@
 #pragma once
 #include "topics.hpp"
 #include "motion_sensors.hpp"
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <map>
+#include <numbers>
 #include <optional>
 #include <set>
+#include <span>
 #include <vector>
 struct IWICImagingFactory;
 namespace bridge {
@@ -100,5 +104,65 @@ private:
     std::vector<uint8_t> flags_; // the discrete fields last published
     uint64_t published_=0;
 };
-Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride);
+class LidarRangeSchedule {
+public:
+    LidarRangeSchedule(double moving_hz=2.0,double still_hz=0.5,double move_m=0.10,double turn_deg=1.0)
+        :moving_hz_(moving_hz),still_hz_(still_hz),move_m_(move_m),
+         cos_turn_(std::cos(turn_deg*std::numbers::pi/180)) {}
+    bool due(uint64_t sim_us,const V& pos,const M& rot) {
+        if(has_last_ && sim_us==accepted_us_) return true;
+        const bool reset=!has_last_ || sim_us<last_us_;
+        bool moved=true;
+        if(!reset) {
+            const double dist=std::hypot(pos[0]-last_pos_[0],pos[1]-last_pos_[1],pos[2]-last_pos_[2]);
+            double tr=0;
+            for(size_t i=0;i<9;++i) tr+=last_rot_[i]*rot[i];
+            moved=dist>=move_m_ || tr<1+2*cos_turn_;
+        }
+        const double hz=moved?moving_hz_:still_hz_;
+        if(!(hz>0)) return false;
+        if(!reset) {
+            const auto period_us=static_cast<uint64_t>(std::llround(1e6/hz));
+            if(sim_us-last_us_+5000<period_us) return false;
+        }
+        has_last_=true;last_us_=accepted_us_=sim_us;last_pos_=pos;last_rot_=rot;
+        return true;
+    }
+private:
+    double moving_hz_,still_hz_,move_m_,cos_turn_;
+    bool has_last_=false;uint64_t last_us_=0,accepted_us_=0;
+    V last_pos_{};M last_rot_{};
+};
+Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride,LidarRangeSchedule* range_schedule=nullptr);
+// /ets2/lidar/<name>/range (16UC1): range in whole cm; no return (core status not 0) or too far: kLidarNoRange.
+inline constexpr uint16_t kLidarNoRange=65535;
+inline uint16_t lidar_range_cm(float range_m) {
+    const double cm=std::round(double(range_m)*100);
+    return std::isfinite(cm) && cm>=0 && cm<kLidarNoRange?static_cast<uint16_t>(cm):kLidarNoRange;
+}
+inline void encode_lidar_range_delta_shuffle(std::span<const uint16_t> cm,uint32_t rows,uint32_t columns,uint8_t* out) {
+    const size_t count=size_t(rows)*columns;
+    uint8_t* lo=out;uint8_t* hi=out+count;
+    for(uint32_t r=0;r<rows;++r) {
+        uint16_t prev=0;
+        for(uint32_t c=0;c<columns;++c) {
+            const size_t idx=size_t(r)*columns+c;
+            const uint16_t cur=cm[idx];
+            const int16_t d=static_cast<int16_t>(static_cast<uint16_t>(cur-prev));
+            const uint16_t z=static_cast<uint16_t>((static_cast<uint16_t>(d)<<1)^static_cast<uint16_t>(d>>15));
+            lo[idx]=static_cast<uint8_t>(z&0xFFu);
+            hi[idx]=static_cast<uint8_t>(z>>8);
+            prev=cur;
+        }
+    }
+}
+// Unit beam directions in the sensor frame, rows of elevations_deg by columns of azimuth_deg.
+std::vector<V> lidar_beam_directions(const json& description);
+// /ets2/lidar/<name>/beams (PointCloud2 x, y, z, latched): once while demanded, again on a change.
+class LidarBeamPublisher {
+public:
+    void append(Packet& packet,const SensorBundle& bundle,const Demand& demand);
+private:
+    std::map<std::string,std::vector<V>> published_;
+};
 }

@@ -73,7 +73,7 @@ SensorBundle decode_bundle(Bytes input) {
     }
     return {std::move(manifest),std::move(input),static_cast<size_t>(8+length)};
 }
-Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride) {
+Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride,LidarRangeSchedule* range_schedule) {
     const auto& manifest=bundle.manifest;const auto blobs=std::span(bundle.data).subspan(bundle.blob_offset);
     if(manifest.at("stream_id")!=stream_id) return {}; // Ready slots can survive an earlier stream.
     std::map<std::string,std::span<const uint8_t>> files;
@@ -83,7 +83,7 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
     }
     Packet packet{{{"session",session},{"frame",manifest.at("render_frame_id")},{"native_stream",stream_id}}, {}};
     size_t capacity=bundle.data.size();
-    for(const auto& [file,bytes]:files) if(file.ends_with("_lidar.bin")) capacity+=bytes.size()/16*(36-16);
+    for(const auto& [file,bytes]:files) if(file.ends_with("_lidar.bin")) capacity+=bytes.size()/16*(36-16+2);
     packet.data.reserve(capacity);
     const auto& first=manifest.at("views").at(0).at("metadata").at("geometry_pass").at("sdk_at_compile");
     // A menu transition can finish render work after the SDK has paused and
@@ -220,8 +220,8 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
             append_camera_info(packet,base+"/camera_info",view_us,frame,width,height,camera.at("projection_row_major"),vp,1);
     }
     for(auto& [name,sources]:lidars) {
-        const auto topic="/ets2/lidar/"+name+"/points",preview_topic="/ets2/lidar/"+name+"/preview/points";
-        if(!demand.contains(topic) && !demand.contains(preview_topic)) continue;
+        const auto topic="/ets2/lidar/"+name+"/points",preview_topic="/ets2/lidar/"+name+"/preview/points",range_topic="/ets2/lidar/"+name+"/range",compressed_range_topic="/ets2/lidar/"+name+"/range/compressed";
+        if(!demand.contains(topic) && !demand.contains(preview_topic) && !demand.contains(range_topic) && !demand.contains(compressed_range_topic)) continue;
         const auto& desc=sources.front().description;const auto order=desc.at("sources").get<std::vector<std::string>>();
         if(sources.size()!=order.size()) continue; // A source was not captured; never publish a partial LiDAR as complete.
         std::sort(sources.begin(),sources.end(),[&](const auto& a,const auto& b){return std::find(order.begin(),order.end(),a.camera)<std::find(order.begin(),order.end(),b.camera);});
@@ -268,18 +268,53 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
         thread_local std::map<std::string,Directions> beam_cache;
         auto& directions=beam_cache[name];
         if(directions.az!=az || directions.elevations!=elevations || directions.beams.size()!=count) {
-            directions.az=az;directions.elevations=elevations;directions.beams.resize(count);
+            directions.az=az;directions.elevations=elevations;directions.beams=lidar_beam_directions(desc);
             directions.errors.clear();
-            for(uint32_t beam=0;beam<count;++beam) {
-                const double angle=(az[0]+(beam%columns)*az[2])*std::numbers::pi/180,elevation=elevations[beam/columns]*std::numbers::pi/180;
-                directions.beams[beam]={std::cos(elevation)*std::cos(angle),std::cos(elevation)*std::sin(angle),std::sin(elevation)};
-            }
         }
         if(demand.contains(topic)) for(auto& source:sources) {
             auto& cache=directions.errors[source.camera];source.ray_errors=&cache;
             if(cache.projection!=source.projection || cache.viewport!=source.viewport || cache.rotation!=source.eye_from_sensor || cache.pixels.size()!=count) {
                 cache.projection=source.projection;cache.viewport=source.viewport;cache.rotation=source.eye_from_sensor;
                 cache.pixels.assign(count,UINT32_MAX);cache.degrees.resize(count);
+            }
+        }
+        const float nan=std::numeric_limits<float>::quiet_NaN();
+        struct Sample {float range;uint32_t status,pixel;float depth;};static_assert(sizeof(Sample)==16);
+        const auto returned=[&](uint32_t beam,const LidarSource*& source) {
+            Sample sample{nan,1,UINT32_MAX,nan};source=nullptr;
+            for(const auto& candidate:sources) {std::memcpy(&sample,candidate.data.data()+size_t(beam)*16,16);if(sample.status!=1) {source=&candidate;break;}}
+            return sample;
+        };
+        const bool want_range=demand.contains(range_topic);
+        bool want_compressed_range=demand.contains(compressed_range_topic);
+        if(want_compressed_range && range_schedule) {
+            const auto& pass=a->meta->at("geometry_pass");
+            const auto pos=pass.at("ego_at_compile").at("pose_physics").at("position_m").get<V>();
+            const auto rot=matrix(axis_camera.at("camera_rotation_row_major"));
+            want_compressed_range=range_schedule->due(lidar_us,pos,rot);
+        }
+        if(want_range || want_compressed_range) {
+            std::vector<uint16_t> cm(count);
+            const LidarSource* source=nullptr;
+            for(uint32_t beam=0;beam<count;++beam) {
+                const auto sample=returned(beam,source);
+                cm[beam]=sample.status==0?lidar_range_cm(sample.range):kLidarNoRange;
+            }
+            if(want_range) append_cdr(packet,range_topic,size_t(count)*2+512,[&](Cdr& c){
+                header(c,lidar_us,name);
+                c<<uint32_t(elevations.size())<<columns<<std::string("16UC1")<<uint8_t{0}<<uint32_t(columns*2)<<uint32_t(count*2);
+                auto* image=reinterpret_cast<uint8_t*>(c.get_current_position());
+                if(!c.jump(size_t(count)*2)) throw std::runtime_error("Range image exceeds CDR buffer");
+                std::memcpy(image,cm.data(),size_t(count)*2);
+            });
+            if(want_compressed_range) {
+                const auto fmt="16UC1; delta_zigzag_shuffle;"+std::to_string(elevations.size())+"x"+std::to_string(columns);
+                append_cdr(packet,compressed_range_topic,size_t(count)*2+512,[&](Cdr& c){
+                    header(c,lidar_us,name);c<<fmt<<uint32_t(count*2);
+                    auto* out=reinterpret_cast<uint8_t*>(c.get_current_position());
+                    if(!c.jump(size_t(count)*2)) throw std::runtime_error("Compressed range image exceeds CDR buffer");
+                    encode_lidar_range_delta_shuffle(cm,static_cast<uint32_t>(elevations.size()),columns,out);
+                });
             }
         }
         for(const bool preview:{false,true}) {
@@ -295,12 +330,9 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
         c<<false<<step<<uint32_t(out_columns*step)<<uint32_t(out_count*step);
         auto* cloud=reinterpret_cast<uint8_t*>(c.get_current_position());
         if(!c.jump(size_t(out_count)*step)) throw std::runtime_error("PointCloud2 exceeds CDR buffer");
-        const float nan=std::numeric_limits<float>::quiet_NaN();
-        struct Sample {float range;uint32_t status,pixel;float depth;};static_assert(sizeof(Sample)==16);
         for(uint32_t index=0;index<out_count;++index) {
             const uint32_t beam=(index/out_columns)*columns+(index%out_columns)*stride;
-            const LidarSource* source=nullptr;Sample sample{nan,1,UINT32_MAX,nan};
-            for(const auto& candidate:sources) {std::memcpy(&sample,candidate.data.data()+beam*16,16);if(sample.status!=1) {source=&candidate;break;}}
+            const LidarSource* source=nullptr;const auto sample=returned(beam,source);
             const auto& direction=directions.beams[beam];
             std::array<float,4> xyzr{float(direction[0]*sample.range),float(direction[1]*sample.range),float(direction[2]*sample.range),sample.range};
             auto* point=cloud+size_t(index)*step;std::memcpy(point,xyzr.data(),16);
@@ -345,5 +377,45 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
         c<<uint32_t(packet.meta["messages"].size());for(const auto& message:packet.meta["messages"]) c<<message.at("topic").get<std::string>();c<<dropped;
     });
     return packet;
+}
+std::vector<V> lidar_beam_directions(const json& description) {
+    const uint32_t columns=description.at("columns");const auto elevations=description.at("elevations_deg").get<std::vector<double>>();
+    const auto az=description.at("azimuth_deg").get<std::array<double,3>>();const uint32_t count=description.at("beam_count");
+    if(size_t(columns)*elevations.size()!=count) throw std::runtime_error("LiDAR beam grid does not match returns");
+    std::vector<V> beams(count);
+    for(uint32_t beam=0;beam<count;++beam) {
+        const double angle=(az[0]+(beam%columns)*az[2])*std::numbers::pi/180,elevation=elevations[beam/columns]*std::numbers::pi/180;
+        beams[beam]={std::cos(elevation)*std::cos(angle),std::cos(elevation)*std::sin(angle),std::sin(elevation)};
+    }
+    return beams;
+}
+void LidarBeamPublisher::append(Packet& packet,const SensorBundle& bundle,const Demand& demand) {
+    const auto topic=[](const std::string& name){return "/ets2/lidar/"+name+"/beams";};
+    std::erase_if(published_,[&](const auto& entry){return !demand.contains(topic(entry.first));});
+    for(const auto& view:bundle.manifest.at("views")) {
+        const auto& meta=view.at("metadata");const auto lidar_file=view.at("camera").get<std::string>()+"_lidar.bin";
+        for(const auto& desc:meta.at("images")) {
+            if(desc.at("file")!=lidar_file) continue;
+            const auto name=desc.at("name").get<std::string>();
+            if(!demand.contains(topic(name))) continue;
+            auto beams=lidar_beam_directions(desc);
+            if(const auto found=published_.find(name);found!=published_.end() && found->second==beams) continue;
+            const uint32_t columns=desc.at("columns"),rows=static_cast<uint32_t>(beams.size()/columns);
+            const auto us=meta.at("geometry_pass").at("sdk_at_compile").at("paused_simulation_time_us").get<uint64_t>();
+            append_cdr(packet,topic(name),beams.size()*12+1024,[&](Cdr& c){
+                header(c,us,name);c<<rows<<columns<<uint32_t{3};
+                for(const auto& [label,offset]:{std::pair{"x",0u},std::pair{"y",4u},std::pair{"z",8u}}) c<<std::string(label)<<uint32_t(offset)<<uint8_t{7}<<uint32_t{1};
+                c<<false<<uint32_t{12}<<uint32_t(columns*12)<<uint32_t(beams.size()*12);
+                auto* data=reinterpret_cast<uint8_t*>(c.get_current_position());
+                if(!c.jump(beams.size()*12)) throw std::runtime_error("LiDAR beams exceed CDR buffer");
+                for(size_t i=0;i<beams.size();++i) {
+                    const std::array<float,3> xyz{float(beams[i][0]),float(beams[i][1]),float(beams[i][2])};
+                    std::memcpy(data+i*12,xyz.data(),12);
+                }
+                c<<true;
+            });
+            published_[name]=std::move(beams);
+        }
+    }
 }
 }

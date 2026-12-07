@@ -61,6 +61,9 @@ inline std::vector<Topic> topics() {
     for(const auto* name:{"L_F","L_PL","L_PR"}) {
         result.push_back({std::string("/ets2/lidar/")+name+"/points","sensor_msgs/msg/PointCloud2"});
         result.push_back({std::string("/ets2/lidar/")+name+"/preview/points","sensor_msgs/msg/PointCloud2"});
+        result.push_back({std::string("/ets2/lidar/")+name+"/range","sensor_msgs/msg/Image"});
+        result.push_back({std::string("/ets2/lidar/")+name+"/range/compressed","sensor_msgs/msg/CompressedImage"});
+        result.push_back({std::string("/ets2/lidar/")+name+"/beams","sensor_msgs/msg/PointCloud2",true,true});
     }
     return result;
 }

@@ -74,6 +74,14 @@ class StartTest(unittest.TestCase):
         self.assertIn("/ets2/camera/C_FN/preview/image/compressed", topics)
         self.assertFalse(any(t.startswith("/ets2/lidar/") for t in topics))
 
+    def test_sensors_lidar_records_compressed_range_and_beams(self):
+        command, _ = self.start("sensors", {"camera": False, "lidar": True})
+        topics = command[command.index("--topics") + 1:]
+        for name in ("L_F", "L_PL", "L_PR"):
+            self.assertIn(f"/ets2/lidar/{name}/range/compressed", topics)
+            self.assertIn(f"/ets2/lidar/{name}/beams", topics)
+            self.assertNotIn(f"/ets2/lidar/{name}/points", topics)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,7 +60,21 @@ DEBUG_TOPICS = ["/ets2/drive/debug", "/ets2/planning/debug"]
 # minute raw, 97% of it the scene (32 versions a minute, 57 KB each), 0.17 MB in the zstd chunks.
 MAP_TOPICS = ["/ets2/map/lane_file/main", "/ets2/map/lane_file/left", "/ets2/map/lane_file/right",
               "/ets2/map/route", "/ets2/map/scene"]
-STATE_TOPICS = RELAY_TOPICS + RELAY_EXTRA_TOPICS + DRIVE_TOPICS + PLANNER_TOPICS + DEBUG_TOPICS + MAP_TOPICS
+# The occupancy node's grid and the distance to the first unexplained obstacle on the path; the node
+# publishes them only while it receives LiDAR points.
+PERCEPTION_TOPICS = ["/ets2/perception/occupancy", "/ets2/perception/blocked_m"]
+STATE_TOPICS = RELAY_TOPICS + RELAY_EXTRA_TOPICS + DRIVE_TOPICS + PLANNER_TOPICS + DEBUG_TOPICS + MAP_TOPICS + PERCEPTION_TOPICS
+LIDARS = ("L_F", "L_PL", "L_PR")
+# The sensors profile records each LiDAR as its range image and its latched beam directions
+# (apps/learn/bev/lidar_range.py rebuilds the points); the full point clouds as well only with this
+# setting true in the launcher's settings file.
+LIDAR_POINTS_SETTING = "sensor_recording_lidar_points"
+
+
+def lidar_topics(points=False):
+    """The recorded topics of the three LiDARs."""
+    topics = [f"/ets2/lidar/{name}/{kind}" for name in LIDARS for kind in ("range/compressed", "beams")]
+    return topics + ([f"/ets2/lidar/{name}/points" for name in LIDARS] if points else [])
 # MCAP chunks compressed with zstd at its fastest level (rosbag2's MCAP storage preset; the
 # chunks were uncompressed before). Foxglove and the mcap Python reader (apps/learn/bag_traffic.py,
 # with zstandard) read such chunks as they are, unlike rosbag2's own file or message compression.
@@ -130,7 +144,7 @@ class BagRecording:
                            f"/ets2/camera/{camera}/preview/camera_info",
                            f"/ets2/ground_truth/{camera}/objects"]
         if profile == "sensors" and sensors.get("lidar"):
-            topics += [f"/ets2/lidar/{name}/points" for name in ("L_F", "L_PL", "L_PR")]
+            topics += lidar_topics(settings.get(LIDAR_POINTS_SETTING) is True)
         self.directory = root / (datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8])
         self.directory.mkdir()
         self.stop_at = None

@@ -40,9 +40,11 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <numbers>
 #include "job_target.hpp" // ot/native: the core's reader and its state JSON
 
 using bridge::json;
@@ -756,7 +758,7 @@ TEST(Messages,SensorMessagesMatchTheGeneratedTypes) {
     const bridge::Demand demand{"/ets2/camera/C_FN/image_raw","/ets2/camera/C_FN/depth/image_raw","/ets2/camera/C_FN/camera_info",
         "/ets2/camera/C_FN/perception/image_raw","/ets2/camera/C_FN/preview/image/compressed",
         "/ets2/ground_truth/C_FN/objects","/ets2/ground_truth/C_FN/markers","/ets2/lidar/L_F/points","/ets2/lidar/L_F/preview/points",
-        "/ets2/frame_info","/ets2/frame_info/exposure","/tf"};
+        "/ets2/lidar/L_F/range","/ets2/frame_info","/ets2/frame_info/exposure","/tf"};
     ASSERT_TRUE(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)));
     struct ComEnd {~ComEnd(){CoUninitialize();}} com;
     Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
@@ -800,6 +802,12 @@ TEST(Messages,SensorMessagesMatchTheGeneratedTypes) {
     float range=0;std::memcpy(&range,cloud.data.data()+12,4);EXPECT_EQ(range,10.f);
     const auto preview=decode<sensor_msgs::msg::PointCloud2>(packet,"/ets2/lidar/L_F/preview/points");
     EXPECT_EQ(preview.fields.size(),4u);EXPECT_EQ(preview.point_step,16u);EXPECT_EQ(preview.data.size(),32u);
+    // Beam 0 returned at 10 m; beam 1 is outside the view (status 1).
+    const auto range_image=decode<sensor_msgs::msg::Image>(packet,"/ets2/lidar/L_F/range");
+    expect_stamp(range_image.header.stamp,view_us);EXPECT_EQ(range_image.header.frame_id,"L_F");
+    EXPECT_EQ(range_image.encoding,"16UC1");EXPECT_EQ(range_image.height,1u);EXPECT_EQ(range_image.width,2u);
+    EXPECT_EQ(range_image.step,4u);EXPECT_EQ(range_image.is_bigendian,0);
+    EXPECT_EQ(range_image.data,(std::vector<uint8_t>{0xE8,0x03,0xFF,0xFF})); // 1000 cm, 65535
 
     const auto tf=decode<tf2_msgs::msg::TFMessage>(packet,"/tf");
     ASSERT_EQ(tf.transforms.size(),1u);EXPECT_EQ(tf.transforms[0].header.frame_id,"base_link");EXPECT_EQ(tf.transforms[0].child_frame_id,"cabin");
@@ -890,6 +898,155 @@ TEST(Messages,LidarSourcesOfOneFrameApartEndTheSession) {
     EXPECT_THROW(two_source_lidar({500,1300,{10,3,-20}},{500,1300,{10.01,3,-20}}),std::runtime_error);
     try {two_source_lidar({500,1300,{10,3,-20}},{500,1300,{10.01,3,-20}});}
     catch(const std::runtime_error& e) {EXPECT_NE(std::string(e.what()).find("not co-located"),std::string::npos)<<e.what();}
+}
+
+TEST(Messages,LidarRangeInWholeCentimetres) {
+    EXPECT_EQ(bridge::lidar_range_cm(10.f),1000);
+    EXPECT_EQ(bridge::lidar_range_cm(12.344f),1234);
+    EXPECT_EQ(bridge::lidar_range_cm(12.346f),1235);
+    EXPECT_EQ(bridge::lidar_range_cm(.006f),1);
+    EXPECT_EQ(bridge::lidar_range_cm(0.f),0);
+    EXPECT_EQ(bridge::lidar_range_cm(655.34f),65534); // the largest range that fits
+    for(const float none:{655.35f,1000.f,-.5f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()})
+        EXPECT_EQ(bridge::lidar_range_cm(none),65535)<<none;
+}
+
+namespace {
+struct Return {float range;uint32_t status,pixel;float depth;};
+// L_F with 2 rows (elevations -10 and 20 deg) of 3 columns (azimuths -30, 0 and 30 deg), seen by
+// co-mounted 2x2 views mirror0 (the axis), mirror1, ... of one frame, one list of returns per view.
+bridge::SensorBundle grid_lidar(const std::vector<std::vector<Return>>& returns) {
+    const std::array<double,16> projection{1.5,0,0,0, 0,2,0,0, 0,0,-1,-.2, 0,0,-1,0};
+    const std::array<double,12> identity{1,0,0,0, 0,1,0,0, 0,0,1,0};
+    json views=json::array(),listed=json::array(),sources=json::array();bridge::Bytes blobs;
+    for(size_t i=0;i<returns.size();++i) sources.push_back("mirror"+std::to_string(i));
+    for(size_t i=0;i<returns.size();++i) {
+        const std::string mirror="mirror"+std::to_string(i);
+        const json sdk={{"paused",false},{"frame_id",1300},{"render_time_us",6990000},{"simulation_time_us",5990000},{"paused_simulation_time_us",5240000}};
+        const json lidar={{"file",mirror+"_lidar.bin"},{"name","L_F"},{"beam_count",6},{"encoding","range_f32_status_u32_pixel_u32_depth_f32"},
+            {"sources",sources},{"axis_camera","mirror0"},{"source_width",2},{"camera_from_sensor",{1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0}},
+            {"columns",3},{"elevations_deg",{-10.0,20.0}},{"azimuth_deg",{-30.0,30.0,30.0}}};
+        const json metadata={{"render_frame_id",500},
+            {"geometry_pass",{{"sdk_at_compile",sdk},
+                {"camera_at_compile",{{"projection_modifier_flag",0},{"camera_rotation_row_major",identity},{"camera_world_xyz",{10.0,3.0,-20.0}},{"projection_row_major",projection}}},
+                {"ego_at_compile",{{"pose_physics",{{"position_m",{10.0,1.0,-20.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}}}},
+            {"images",{lidar}},{"geometry_gpu",{{"viewports",{{{"x",0},{"y",0},{"width",2},{"height",2}}}}}},{"sensor_dimensions",{2,2}}};
+        views.push_back({{"camera",mirror},{"metadata",metadata}});
+        listed.push_back({{"file",mirror+"_lidar.bin"},{"offset",blobs.size()},{"length",returns[i].size()*sizeof(Return)}});
+        const auto* bytes=reinterpret_cast<const uint8_t*>(returns[i].data());blobs.insert(blobs.end(),bytes,bytes+returns[i].size()*sizeof(Return));
+    }
+    const json manifest={{"stream_id",9},{"render_frame_id",500},{"files",listed},{"views",views}};
+    const auto text=manifest.dump();const uint64_t length=text.size();
+    bridge::Bytes input(8);std::memcpy(input.data(),&length,8);input.insert(input.end(),text.begin(),text.end());input.insert(input.end(),blobs.begin(),blobs.end());
+    return bridge::decode_bundle(std::move(input));
+}
+json grid_rig(size_t views) {
+    json rig={{"base_origin",base},{"views",json::array()}};
+    const char* cameras[]{"C_FN","C_FW","C_RL","C_RR"};
+    for(size_t i=0;i<views;++i) rig["views"].push_back({{"slot",i},{"basis","cabin"},{"camera_id",cameras[i]},{"position",{.5,2.5,-1.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}});
+    return rig;
+}
+// The hand-computed unit direction at elevation and azimuth (deg).
+V direction_deg(double elevation,double azimuth) {
+    const double e=elevation*std::numbers::pi/180,a=azimuth*std::numbers::pi/180;
+    return {std::cos(e)*std::cos(a),std::cos(e)*std::sin(a),std::sin(e)};
+}
+}
+
+TEST(Messages,LidarRangeImageInTheLayoutOfThePoints) {
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    // A return at 12.344 m, invalid depth (2), beyond the maximum range (3), a return at 250 m,
+    // outside the view (1), a return at 6 mm.
+    const auto bundle=grid_lidar({{{12.344f,0,0,12},{nan,2,1,nan},{nan,3,2,300},{250.f,0,3,240},{nan,1,UINT32_MAX,nan},{.006f,0,0,.006f}}});
+    const bridge::Demand demand{"/ets2/lidar/L_F/range","/ets2/lidar/L_F/points"};
+    const auto packet=bridge::sensor_messages(bundle,"session",demand,0,9,grid_rig(1),nullptr,1);
+    const auto image=decode<sensor_msgs::msg::Image>(packet,"/ets2/lidar/L_F/range");
+    expect_stamp(image.header.stamp,5240000);EXPECT_EQ(image.header.frame_id,"L_F");
+    EXPECT_EQ(image.height,2u);EXPECT_EQ(image.width,3u);EXPECT_EQ(image.step,6u);EXPECT_EQ(image.encoding,"16UC1");
+    ASSERT_EQ(image.data.size(),12u);
+    std::array<uint16_t,6> cm{};std::memcpy(cm.data(),image.data.data(),12);
+    EXPECT_EQ(cm,(std::array<uint16_t,6>{1234,65535,65535,25000,65535,1}));
+    const auto cloud=decode<sensor_msgs::msg::PointCloud2>(packet,"/ets2/lidar/L_F/points");
+    EXPECT_EQ(cloud.height,image.height);EXPECT_EQ(cloud.width,image.width);
+}
+
+TEST(Messages,LidarBeamsArePublishedOncePerDemand) {
+    // Two source views of L_F in one bundle: one beam table.
+    const std::vector<Return> returns(6,Return{10,0,0,10});
+    const auto bundle=grid_lidar({returns,returns});
+    const bridge::Demand wanted{"/ets2/lidar/L_F/beams"},other{"/ets2/lidar/L_F/range"};
+    bridge::LidarBeamPublisher beams;
+    bridge::Packet packet{{},{}};beams.append(packet,bundle,wanted);
+    const auto table=decode<sensor_msgs::msg::PointCloud2>(packet,"/ets2/lidar/L_F/beams");
+    expect_stamp(table.header.stamp,5240000);EXPECT_EQ(table.header.frame_id,"L_F");
+    EXPECT_EQ(table.height,2u);EXPECT_EQ(table.width,3u);EXPECT_EQ(table.point_step,12u);EXPECT_EQ(table.row_step,36u);
+    ASSERT_EQ(table.fields.size(),3u);EXPECT_EQ(table.fields[2].name,"z");EXPECT_EQ(table.fields[2].offset,8u);EXPECT_EQ(table.fields[2].datatype,7);
+    EXPECT_TRUE(table.is_dense);ASSERT_EQ(table.data.size(),72u);
+    std::array<float,18> xyz{};std::memcpy(xyz.data(),table.data.data(),72);
+    const double elevations[]{-10,20},azimuths[]{-30,0,30};
+    for(size_t row=0;row<2;++row) for(size_t column=0;column<3;++column) {
+        const auto expected=direction_deg(elevations[row],azimuths[column]);
+        for(size_t k=0;k<3;++k) EXPECT_NEAR(xyz[(row*3+column)*3+k],expected[k],1e-6)<<row<<","<<column<<","<<k;
+    }
+    // Row 1, column 2 by hand: (cos 20 cos 30, cos 20 sin 30, sin 20).
+    EXPECT_NEAR(xyz[15],.8137977,1e-6);EXPECT_NEAR(xyz[16],.4698463,1e-6);EXPECT_NEAR(xyz[17],.3420201,1e-6);
+
+    bridge::Packet again{{},{}};beams.append(again,bundle,wanted);
+    EXPECT_TRUE(again.data.empty()); // still demanded: the transient local sample serves late subscribers
+    bridge::Packet none{{},{}};beams.append(none,bundle,other);
+    EXPECT_TRUE(none.data.empty());
+    bridge::Packet back{{},{}};beams.append(back,bundle,wanted);
+    EXPECT_FALSE(back.data.empty()); // demanded again after a gap
+}
+
+TEST(Messages,LidarRangeAndBeamsRebuildThePoints) {
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    const auto bundle=grid_lidar({{{12.344f,0,0,12},{nan,2,1,nan},{nan,3,2,300},{250.f,0,3,240},{nan,1,UINT32_MAX,nan},{.006f,0,0,.006f}}});
+    const bridge::Demand demand{"/ets2/lidar/L_F/range","/ets2/lidar/L_F/beams"};
+    const auto packet=bridge::sensor_messages(bundle,"session",demand,0,9,grid_rig(1),nullptr,1);
+    bridge::LidarBeamPublisher publisher;bridge::Packet latched{{},{}};publisher.append(latched,bundle,demand);
+    const auto image=decode<sensor_msgs::msg::Image>(packet,"/ets2/lidar/L_F/range");
+    const auto table=decode<sensor_msgs::msg::PointCloud2>(latched,"/ets2/lidar/L_F/beams");
+    std::array<uint16_t,6> cm{};std::memcpy(cm.data(),image.data.data(),12);
+    std::array<float,18> xyz{};std::memcpy(xyz.data(),table.data.data(),72);
+    // Beam 3 (elevation 20, azimuth -30) at 250 m: 250 * (cos 20 cos 30, -cos 20 sin 30, sin 20).
+    const V point{203.4494,-117.4616,85.5050};
+    for(size_t k=0;k<3;++k) EXPECT_NEAR(xyz[9+k]*cm[3]/100.0,point[k],1e-3);
+    // Beam 0 (elevation -10, azimuth -30) at 12.344 m within half a centimetre of range.
+    const auto first=direction_deg(-10,-30);
+    for(size_t k=0;k<3;++k) EXPECT_NEAR(xyz[k]*cm[0]/100.0,first[k]*12.344,.005);
+}
+
+TEST(Messages,LidarCompressedRangeLosslessAndScheduled) {
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    const auto bundle=grid_lidar({{{12.344f,0,0,12},{nan,2,1,nan},{nan,3,2,300},{250.f,0,3,240},{nan,1,UINT32_MAX,nan},{.006f,0,0,.006f}}});
+    const bridge::Demand demand{"/ets2/lidar/L_F/range/compressed"};
+    const auto packet=bridge::sensor_messages(bundle,"session",demand,0,9,grid_rig(1),nullptr,1);
+    const auto comp=decode<sensor_msgs::msg::CompressedImage>(packet,"/ets2/lidar/L_F/range/compressed");
+    expect_stamp(comp.header.stamp,5240000);EXPECT_EQ(comp.header.frame_id,"L_F");
+    EXPECT_EQ(comp.format,"16UC1; delta_zigzag_shuffle;2x3");
+    ASSERT_EQ(comp.data.size(),12u);
+    std::array<uint16_t,6> decoded{};
+    for(size_t r=0;r<2;++r) {
+        uint16_t acc=0;
+        for(size_t c=0;c<3;++c) {
+            const size_t i=r*3+c;
+            const uint16_t z=static_cast<uint16_t>(comp.data[i])|(static_cast<uint16_t>(comp.data[6+i])<<8);
+            const uint16_t d=static_cast<uint16_t>((z>>1)^static_cast<uint16_t>(-static_cast<int16_t>(z&1)));
+            acc=static_cast<uint16_t>(acc+d);decoded[i]=acc;
+        }
+    }
+    EXPECT_EQ(decoded,(std::array<uint16_t,6>{1234,65535,65535,25000,65535,1}));
+
+    // Schedule: 2 Hz moving (0.5 s), 0.5 Hz standstill (2.0 s), same-timestamp siblings accepted together.
+    bridge::LidarRangeSchedule sched(2.0,0.5);
+    const bridge::M eye{1,0,0,0,1,0,0,0,1};
+    EXPECT_TRUE(sched.due(1000000,{0,0,0},eye));
+    EXPECT_TRUE(sched.due(1000000,{0,0,0},eye));     // sibling LiDAR at same sim_us
+    EXPECT_FALSE(sched.due(1200000,{5,0,0},eye));    // 0.2 s < 0.5 s even moving
+    EXPECT_TRUE(sched.due(1500000,{5,0,0},eye));     // 0.5 s moving
+    EXPECT_FALSE(sched.due(2000000,{5.02,0,0},eye)); // 0.5 s standstill (< 2.0 s)
+    EXPECT_TRUE(sched.due(3500000,{5.02,0,0},eye));  // 2.0 s standstill
 }
 
 namespace {

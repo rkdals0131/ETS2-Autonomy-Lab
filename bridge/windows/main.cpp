@@ -69,6 +69,7 @@ int main(int argc,char** argv) {
         const auto duration=config.value("duration_s",60.0);
         if(!std::isfinite(duration) || duration<=0) throw std::runtime_error("duration_s must be positive");
         const auto camera_hz=config.value("camera_hz",30.0),lidar_hz=config.value("lidar_hz",10.0);
+        const auto lidar_range_hz=config.value("lidar_range_hz",2.0),lidar_range_still_hz=config.value("lidar_range_still_hz",0.5);
         const auto preview_hz=config.value("preview_hz",10.0);
         const auto preview_stride=config.value("lidar_preview_stride",4u);
         // true until a stack localization publishes odom->base_link (docs/19 D3).
@@ -77,6 +78,8 @@ int main(int argc,char** argv) {
             throw std::runtime_error("Preview rate and LiDAR preview stride must be positive");
         if(!std::isfinite(camera_hz) || camera_hz<=0 || !std::isfinite(lidar_hz) || lidar_hz<=0 || lidar_hz>camera_hz)
             throw std::runtime_error("Rates require 0 < lidar_hz <= camera_hz");
+        if(!std::isfinite(lidar_range_hz) || lidar_range_hz<=0 || !std::isfinite(lidar_range_still_hz) || lidar_range_still_hz<0)
+            throw std::runtime_error("lidar_range_hz must be positive and lidar_range_still_hz non-negative");
         const auto owner=uuid_string();
         command({{"cmd","lease"},{"action","claim"},{"owner",owner}});
         struct Lease {std::string owner;~Lease(){try{command({{"cmd","lease"},{"action","release"},{"owner",owner}});}catch(const std::exception& e){std::cerr<<"Lease cleanup: "<<e.what()<<std::endl;}}} lease{owner};
@@ -173,8 +176,14 @@ int main(int argc,char** argv) {
             struct ComEnd{~ComEnd(){CoUninitialize();}} com;
             Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
             if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&imaging)))) throw std::runtime_error("WIC initialization failed");
+            LidarBeamPublisher beams;LidarRangeSchedule range_schedule(lidar_range_hz,lidar_range_still_hz);
             while(workers.alive) {SensorBundle bundle;if(read_queue.pop(bundle)) {
-                const auto begin=microseconds();auto packet=sensor_messages(bundle,session,*ros.demand(),dropped,stream_id,rig,imaging.Get(),preview_stride);
+                const auto demand=ros.demand();
+                if(publish_sensors) {
+                    Packet latched{{{"session",session}},{}};beams.append(latched,bundle,*demand);
+                    if(!latched.data.empty()) ros.publish(latched);
+                }
+                const auto begin=microseconds();auto packet=sensor_messages(bundle,session,*demand,dropped,stream_id,rig,imaging.Get(),preview_stride,&range_schedule);
                 encode_time.add(begin);read_buffers.put(std::move(bundle.data));
                 if(const auto mixed=packet.meta.find("mixed_frame_lidars");mixed!=packet.meta.end()) mixed_frame_lidars+=mixed->size();
                 if(!packet.data.empty()) {++encoded;encoded_bytes+=packet.data.size();
