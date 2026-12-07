@@ -34,7 +34,7 @@ scripts = ["ros2/activate.bat"]
 env = { ROS_DOMAIN_ID = "42", RMW_IMPLEMENTATION = "rmw_fastrtps_cpp", ROS_AUTOMATIC_DISCOVERY_RANGE = "LOCALHOST" }
 
 [tasks]
-build = { cmd = "colcon build --merge-install --packages-select ets2_msgs ets2_relay ets2_sensor_degradation ets2_autonomy --cmake-args -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache", cwd = "ros2" }
+build = { cmd = "colcon build --merge-install --packages-select ets2_msgs ets2_relay ets2_sensor_degradation ets2_autonomy --cmake-args -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON", cwd = "ros2" }
 # Relay alone (host only): pixi run relay bridge/config/bridge.local.json [stop-event] [--input-only]
 relay = { cmd = "ros2/install/lib/ets2_relay/ets2_relay.exe" }
 # Detached GUI: the activated environment passes to pythonw and everything it starts.

@@ -55,9 +55,10 @@
   - 개발하고 고치는 동안에는 `colcon build` 전체를 돌리지 않습니다.
     - 처음 한 번 configure한 뒤에는 `cmake --build <build 폴더> --target <고친 시험이나 노드>`로 그 타깃 하나만 증분 빌드합니다.
     - 패키지 전체 빌드와 전체 `ctest`는 끝내기 전에 **딱 한 번** 돌립니다.
-  - **컴파일 캐시(sccache)**
-    - 모든 C/C++ 빌드에 `-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache`를 줍니다(pixi 환경에 sccache가 있음).
-    - git worktree에서는 pixi를 부르기 전에 `SCCACHE_BASEDIRS=<작업 트리 절대 경로>;<본 트리 절대 경로>`를 설정합니다. 그래야 트리끼리 캐시를 나눠 씁니다. 본 트리는 `ros2/activate.bat`이 본 트리 경로를 채웁니다.
+  - **컴파일 캐시(sccache)는 쓰지 않습니다**(2026-12-08 확인).
+    - 이 PC의 MSVC는 `/showIncludes` 줄을 한국어로 냅니다. sccache를 거치면 그 줄의 인코딩이 바뀌어, Ninja가 헤더 의존성을 0개로 기록합니다.
+    - 그러면 헤더를 고쳐도 다시 컴파일되지 않고, 옛 오브젝트로 인한 충돌이 납니다(planning_test 0xC0000005).
+    - sccache 패키지는 pixi 환경에 남아 있습니다. `VSLANG=1033`(영어 출력) 같은 해결을 시험해 확인하기 전까지는 launcher로 붙이지 않습니다.
 - **동시에 돌리는 양과 CPU**
   - `eurotrucks2.exe`가 실제로 실행 중일 때만 4 job 이하, 낮은 우선순위로 빌드합니다. colcon은 `-j16`을 덧붙이므로 `MAKEFLAGS=-j4`를 씁니다.
   - 게임이 꺼져 있으면 코어를 다 써서 빌드합니다.
