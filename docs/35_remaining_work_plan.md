@@ -274,9 +274,9 @@
 - 사용자 관찰: "hud.exe 가 fastrtps? 뭐 그런걸로 디스크를 ㅈㄴ게 쓰고있어. 읽기속도 1메가 쓰기속도 10메가".
   - 그때 디스크를 쓴 것은 S74의 HUD 스트레스 시험이었습니다(`hud.exe` 8개씩 80번). 지금은 끝났고, S74에는 HUD를 한 번에 하나만 띄우라고 했습니다.
 - **원리**
-  - Windows의 Fast DDS(2.14.7)는 공유 메모리를 Boost.Interprocess의 파일 흉내로 만듭니다. `C:\ProgramData\eprosimaastrtps_interprocess`의 진짜 파일을 메모리에 매핑하므로, Windows가 바뀐 페이지를 파일에 계속 써 넣습니다.
+  - Windows의 Fast DDS(2.14.7)는 공유 메모리를 Boost.Interprocess의 파일 흉내로 만듭니다. `C:\ProgramData\eprosima\fastrtps_interprocess`의 진짜 파일을 메모리에 매핑하므로, Windows가 바뀐 페이지를 파일에 계속 써 넣습니다.
   - 조각 파일은 만든 프로세스가 정상으로 끝날 때만 지워집니다. 죽거나 강제로 끝난 프로세스의 조각은 남습니다(`fastdds shm clean`으로만 치움).
-- **쌓인 양**: 857개, 30 GB였습니다. 1시간 넘은 587개(20.9 GB)를 `바탕화면\삭제후보astrtps_interprocess-20261208`로 옮겼습니다.
+- **쌓인 양**: 857개, 30 GB였습니다. 1시간 넘은 587개(20.9 GB)를 `바탕화면\삭제후보\fastrtps_interprocess-20261208`로 옮겼습니다.
 - **주행 중 C 디스크 병목의 유력한 원인**(측정 전): 라이다를 켜면 점구름 약 40 MB/s가 이 파일을 거칩니다.
 - **선택지**
   - A: `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`로 공유 메모리를 끕니다.
