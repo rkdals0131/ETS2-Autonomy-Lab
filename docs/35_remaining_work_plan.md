@@ -270,6 +270,25 @@
   - (b) prefab 안에서 차로 변경을 막기.
   - (c) 반경 5.3 m 미만인 소형차 곡선 회전 29곳을 `junction_turn`이 처리하기.
 
+**S77(A+C, `5676a77` 릴레이 코덱, `af52bf8` 점유 노드, `5fb25df` 런처, 설치함: 릴레이 01:33, 점유 노드 01:32; 런처는 다음 실행부터)**
+- **환경 변수 하나로는 공유 메모리가 꺼지지 않았습니다.**
+  - 공유 프로필 `bridge/config/fastdds.xml`(SHM + UDP)에 `useBuiltinTransports=false`가 있어서 변수가 무시됐습니다.
+  - `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`(pixi 기본값)에서는 rmw_fastrtps가 SHM 전송을 직접 더했습니다.
+- **그래서 런처의 모든 ROS 자식 프로세스에 셋을 함께 줍니다**(`apps/launcher/ros_transport.py`, `fastdds_udp.xml`). 녹화기에도 적용합니다.
+  - UDP 전용 프로필: 127.0.0.1, 소켓 버퍼 8 MiB.
+  - `ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT`
+  - `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`
+- **확인한 것**
+  - 새 조각 파일 0개.
+  - 손으로 띄운 pixi 노드와 양방향 통신이 됩니다.
+  - 1.5 MB best-effort 메시지는 기본 버퍼에서 74개 중 6개를 잃었고, 8 MiB 버퍼에서는 68/68을 받았습니다.
+- **점유 노드**
+  - `/ets2/lidar/<name>/range`(16UC1, LiDAR 속도 약 10 Hz, 85 KB)를 래치된 `/beams`와 묶어 받습니다. 매개변수 `lidar_input`: range | range/compressed | points.
+  - 녹화는 그대로 `range/compressed`(2 Hz / 0.5 Hz)라 녹화 크기는 바뀌지 않습니다.
+  - 코덱은 `bridge/common/lidar_range.hpp` 하나를 릴레이와 함께 씁니다. 실제 녹화 바이트로 시험해, 되살린 점이 기록된 xyz와 5.1 mm 안에서 맞았습니다.
+  - 종단 확인: UDP로 격자가 9.6–9.7 Hz로 나왔습니다.
+- **남은 것**: 손으로 띄운 `ros2` 명령은 여전히 SHM 파일을 만듭니다. 찌꺼기 126개(6.3 GB)를 더 삭제후보로 옮겼고, 152개(4.6 GB, 최근 것)가 남아 있습니다.
+
 **S74(HUD, `03cf1b0`, 설치함 12-08 01:10)**
 - **21:35 HUD 충돌은 메시지 내용 때문이 아니었습니다.**
   - Windows 덤프(`CrashDumps\hud.exe.27652.dmp`)를 풀어 보니, `rclcpp::Node`를 만드는 중이었습니다. 순서는 `create_participant` → `DomainParticipant::enable` → Fast DDS 2.14 `SharedMemGlobal::open_port_internal`의 포트 세그먼트 재생성 경로이고, 거기서 segment manager가 null이라 주소 0을 읽었습니다.
@@ -1271,3 +1290,4 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
   - 2026-12-08: 사용자가 Fast DDS 문제에 A + C(공유 메모리 끄고 UDP, 점유 노드는 압축 거리 영상)를 골랐습니다. S77을 띄웠습니다.
   - 2026-12-08: S72 보고를 받았습니다. 실제 86.6 t인데 ACC는 44 t로 알고 있었고, 제동 효율 학습도 하한에 걸려 있었습니다. MATLAB이 12-03에 지워져 생성 코드를 다시 만들지 못해 병합을 멈췄습니다(위 S72 절).
   - 2026-12-08: S74(HUD, `03cf1b0`)와 S71(차로 변경, `8aad9a3`)을 검증해 커밋·설치했습니다. HUD 충돌은 Fast DDS 공유 메모리 안의 시작 경쟁이었습니다. S71 작업 트리와 S74 빌드 폴더는 삭제후보로 옮겼습니다.
+  - 2026-12-08: S77(A+C)을 검증해 구역별로 커밋하고 릴레이와 점유 노드를 설치했습니다. 런처의 ROS 자식은 이제 UDP만 씁니다. S77 작업 트리는 삭제후보로 옮겼습니다.
