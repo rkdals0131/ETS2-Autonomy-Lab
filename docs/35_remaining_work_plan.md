@@ -1326,3 +1326,14 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
   - 2026-12-08: 사용자가 MATLAB을 쓰지 않기로 했습니다(기록은 남김, NMPC·sysid는 AC 랩의 acados/casadi). 2차 꾸러미 S72b·S75·S70을 띄웠습니다. 런처 정리, LiDAR 녹화 주기, S65는 사용자 답을 기다립니다.
   - 2026-12-08: 사용자가 런처 정리안, LiDAR 5 Hz, 명시적 기록 시작, S65를 승인했습니다. S78·S65를 띄웠습니다. 게임 중에는 빌드를 가볍게, GPU 학습은 게임 뒤에 하도록 모든 꾸러미에 알렸습니다.
   - 2026-12-08: S78(런처 정리, `4f969ca`)을 검증해 병합했습니다. 런처를 다시 켜면 적용됩니다. 본 화면에는 시작/중지, 센서(라이다 켬, 카메라 끔), 기록 버튼 하나, 제한속도 +N%만 남았습니다. 나머지 스위치는 `launcher.local.json`에 있고, 시작할 때 로그 칸에 한 줄로 보입니다. LiDAR는 달릴 때 5 Hz로 녹화하고(`relay.local.json`, 릴레이 재빌드 없음), `obstacles`도 녹화합니다. 런처 시험 50개와 ros_transport 4개가 통과했습니다.
+  - 2026-12-08: S72b(ACC 질량, `bd7358c`)를 검증해 병합·설치했습니다(drive_speed·planner 02:28, planning_test 165, drive_logic_test 165, 작업 트리에서 ctest 9/9·apps/sim 45/45).
+    - 질량 범위와 브레이크 하한
+      - 설치된 DLC 전체 def에서 가장 무거운 화물 단위는 dlc_oversize `czl_es1000` 80 t(lowbed73, 섀시 20 t)이고, 트럭 ≤15 t를 더하면 115 t입니다. 그래서 ACC 질량 범위를 10–120 t로 정했습니다.
+      - 브레이크 학습 하한은 0.09입니다(54 t 주행의 구간 배율 0.13–0.38을 120 t로 옮긴 값).
+      - 경계값은 `ACC_Controller.h` 상수와 static_assert로 묶었습니다. 새 출력 `brake_scale`은 상태 줄에 `brake_k`로 찍힙니다.
+    - 플래너의 정지 감속: 신호·정지 표지·양보·st_plan·장애물 비상의 정지 감속은 44 t를 넘으면 44 t/m을 곱합니다(`control/rig_braking.hpp`, AssistState.mass_kg). 시험에서 112 t, 72 km/h 적색 신호의 경우, 고정 3.2 m/s²면 정지선을 10.1 m 지나고, 배율을 쓰면 1.8 m 앞에 섭니다.
+    - MATLAB 기록은 acc·lcc README의 "MATLAB 상태" 절에 있습니다.
+    - 후속
+      - AssistState에 brake_scale을 넣어 플래너도 학습값을 쓰게 하기(ets2_msgs).
+      - SDK trailer.id → def 트레일러 질량.
+      - 트럭 최대 질량 측정.
