@@ -39,6 +39,23 @@ ACC·LCC 선택 체크는 없앴습니다. 시험용으로 LCC만 끄려면 `ros
 
 셋째 주행(2026-12-01, 16.4분)의 위치로 provider를 다시 돌려 잰 지도 파일 토픽은 1분에 원본 1.93 MB(대부분 scene, 1분에 약 32판·판마다 평균 57 KB), zstd 청크 MCAP으로 0.17 MB입니다.
 
+점유 노드 출력 `/ets2/perception/occupancy`(점유 격자)와 `/ets2/perception/blocked_m`(경로 위 첫 장애물까지 거리)은 두 profile 모두 기록합니다. 점유 노드가 라이다 점을 받을 때만(라이다를 켰을 때) 나옵니다.
+
+**센서 포함 기록의 라이다**는 전체 점군(`/ets2/lidar/{L_F,L_PL,L_PR}/points`, 10 Hz 약 79 GB/h) 대신 **무손실 공간 차분·바이트 셔플 거리 영상**과 **빔 방향표**를 기록합니다(실시간 장애물 정지용 `/points`는 메모리에서 그대로 10 Hz 유지).
+- `/ets2/lidar/<이름>/range/compressed`: `sensor_msgs/CompressedImage`, `format = "16UC1; delta_zigzag_shuffle;<행>x<열>"`. 행마다 인접 빔의 모듈러 `int16` 차분을 ZigZag 인코딩한 뒤 하위·상위 바이트 평면을 분리해 MCAP `zstd_fast` 청크 압축 효율을 높입니다(cm 반올림 기준 100% 무손실). 표준 Foxglove 확인용 `/ets2/lidar/<이름>/range`(`sensor_msgs/Image`, `16UC1`)도 구독 시 제공합니다.
+- `/ets2/lidar/<이름>/beams`: `sensor_msgs/PointCloud2`(x, y, z float32), 빔마다 단위 방향(라이다 좌표계). latched라 기록마다 한 번 들어갑니다.
+- **동작·정차 연동 녹화 주기(`bridge/config/bridge.local.json`)**:
+  - `"lidar_range_hz"` (기본 `2.0` Hz, 0.5 s 간격 — BEV 세계 모델 C7 v3·C10 표본 주기와 일치). 10 Hz 전량 녹화가 필요하면 `10.0`으로 올립니다.
+  - `"lidar_range_still_hz"` (기본 `0.5` Hz, 2.0 s 간격 — 이동 `< 0.10 m` 및 회전 `< 1.0°`인 신호 대기·야드 정차 중 자동 감속). 세 대 라이다는 같은 시뮬레이션 시각(`sim_us`) 단위로 동기화되어 함께 기록됩니다.
+- **실측 용량 비교**(2026-12-07 14:51 3대 라이다 기록 기준, MCAP `zstd_fast`, 복원 오차 최대 5.0 mm · p50 2.5 mm):
+  - 전체 점군 `PointCloud2` (10 Hz): **79.0 GB/h** (22.0 MB/s)
+  - 단순 `16UC1` 거리 영상 (10 Hz): **3.62 GB/h** (102.9 KB/스캔, 22배 절감)
+  - `delta_zigzag_shuffle` 무손실 (10 Hz): **1.58 GB/h** (44.9 KB/스캔, 50배 절감)
+  - `delta_zigzag_shuffle` 기본 주기 (**2.0 Hz 주행 / 0.5 Hz 정차**): **0.32 GB/h 주행 (~320 MB/h, 약 250배 절감) / 0.08 GB/h 정차**
+- 점 다시 만들기: `apps/learn/bev/lidar_range.py`의 `points(range_image(메시지), beam_table(방향))` (`Image` `16UC1`과 `CompressedImage` `delta_zigzag_shuffle` 모두 자동 디코드).
+- 디버깅으로 전체 점군도 남기려면 `bridge/config/bridge.local.json`에 `"sensor_recording_lidar_points": true`를 넣습니다(기본 꺼짐).
+- **카메라 녹화 참고**: 카메라 4대까지 함께 켜서 녹화할 때는 `bridge.local.json`의 `"preview_hz"`를 `2.0` 정도로 낮추면 JPEG 용량 폭증을 막을 수 있습니다. 향후 전주기 멀티카메라 mapless 학습 단계에서는 NVENC HEVC(`.mp4` 사이드카 + 타임스탬프 인덱스)로 분리합니다.
+
 실행 시간·카메라·라이다·미리보기 주기·CPU 배치·게임 미러 렌더는 `bridge/config/bridge.local.json`에서만 바꿉니다(**설정 파일 열기**). 창은 다음 시작에 읽을 값을 요약해 보여 주고, 파일을 저장하면 바로 갱신합니다.
 
 ## 실행 로그

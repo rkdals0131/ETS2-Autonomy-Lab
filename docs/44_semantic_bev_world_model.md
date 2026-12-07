@@ -130,7 +130,7 @@ meta에 더하는 것은 `"source": "game" | "sim"`, `"future_obj_step_s": 0.5`,
 | 3a | Hybrid Semantic BEV World-Model 모듈 골격(`apps/learn/bev/world_model.py`: Encoder A/B 증류, 6 s 점유 머리, K-모드 쿼리 궤적 머리) 및 실캐시 단위 시험 | L4 | — | ✔ 골격·시험 끝남 (2026-12-07, 28시험) |
 | 3 | 미래 점유 예측 머리 본 학습(GPU). 게임 기록의 실제 미래와 대조. 기준선은 등속 외삽과 L3의 회전 예측기(`turn_predictor`) | L4 | S65 | 대기 |
 | 4 | 계획 머리(후보 K개 + 점수), BC → DAgger → 강화학습. 래스터라이저를 L3의 C++ 하나로 옮김(시뮬레이터 루프와 게임 실행용) | L3, L4 | 뒤 | 대기 |
-| 5 | 센서 녹화: 다음 주행부터 LiDAR 점과 occupancy 토픽을 녹화. 인코더 B 증류 자료 | 런처, 게임 | 게임 | 준비 끝(2026-12-07), 다음 주행부터 |
+| 5 | 센서 녹화: 압축 LiDAR 거리 영상(`/range/compressed`, `delta_zigzag_shuffle` + 이동 2 Hz/정차 0.5 Hz, ~0.32 GB/h) + `/beams` + `occupancy` 녹화. 인코더 B 증류 자료 | L1, 런처, L4 | S69+ | ✔ 구현·설치 끝남 (2026-12-07, `639c458`) |
 
 - **래스터라이저를 Python으로 먼저 쓰는 이유**
   - 1–3단계에서는 칸 정의가 실험 결과에 따라 바뀝니다.
@@ -151,3 +151,4 @@ meta에 더하는 것은 `"source": "game" | "sim"`, `"future_obj_step_s": 0.5`,
 - 2026-12-07: 사용자 결정 "센서기록은 프로젝트 폴더에 넣어 별도 폴더 말고". `bridge/config/bridge.local.json`(git 밖)의 `sensor_recording_root`를 `C:/Users/kikiw/Desktop/ETS2-Autonomy-Lab/bridge/recordings`로 정했습니다. 차량 상태 녹화와 같은 폴더입니다. 런처는 녹화를 시작할 때마다 이 파일을 읽으므로 다시 켤 필요가 없습니다. 쓰는 법: 라이다를 체크하고 "센서 포함" 녹화를 누릅니다. 점유 노드 출력은 녹화하지 않습니다. 인코더 B의 입력은 LiDAR 점이고, 점유 격자는 점과 GT로 나중에 다시 만들 수 있기 때문입니다. 그래서 S63은 띄우지 않습니다. 크기는 첫 센서 녹화에서 잽니다(C: 남은 공간 130 GB, 녹화기는 1 GiB 아래에서 시작을 거부함).
 - 2026-12-07: S62(1·2a단계) 완료(`bf3b881`). 12월 실게임 기록 8편 전체(11,857표본, `samples.jsonl` 292.1 MB → 압축 캐시 30.9 MB, 9.4배 절감, 읽기 8.46 ms/표본)를 C7 v3·C10 v1으로 변환·캐시했고, `bev.test_grid` 20개 + `bev.test_bag_facts` 7개 총 27개 시험 통과.
 - 2026-12-07: B단계 단독 벡터 본 학습(`traj --plan full`)을 C단계로 통합하고, `apps/learn/bev/world_model.py`(Encoder A GT / Encoder B LiDAR 기둥 증류 → 공유 BEV 잠재 공간 + 차량·경로 토큰 교차 주의 → 6 s 점유 세계 모델 머리 + METEOR2/UniAD/VAD 스타일 K-모드 쿼리 궤적 머리)와 실캐시 단위 시험(`test_world_model.py`, BEV 총 28개 시험 통과)을 추가했습니다. 본 학습은 규칙 스택(S67) 기반 센서 포함 화물 운송 녹화를 확보한 뒤 진행합니다.
+- 2026-12-07: 첫 센서 녹화(`14:51`, 5.9 s 130 MB = ~79 GB/h)의 97.5%가 36 B/빔 `PointCloud2`임을 확인해 S69+(`639c458`, `ets2_relay` 설치 완료)를 반영했습니다. 빔 방향표(`/beams`, latched 1회) 분리 + 무손실 `delta_zigzag_shuffle` 거리 영상(`/range/compressed`, 10 Hz 기준 1.58 GB/h) + 동작 연동 녹화 주기(`lidar_range_hz = 2.0` 주행 / `lidar_range_still_hz = 0.5` 정차, **0.32 GB/h 주행 · 0.08 GB/h 정차**, 약 250배 절감, 복원 오차 ≤ 5.0 mm)로 줄였고, `apps/learn/bev/lidar_range.py`에 자동 복원기를 넣었습니다(BEV 총 34개 시험 통과).

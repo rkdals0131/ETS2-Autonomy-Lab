@@ -569,6 +569,12 @@
 - 링의 형식 번호가 올라가므로 릴레이는 새로 빌드한 것이어야 합니다. 옛 릴레이는 오류를 내고 시작하지 않습니다.
 - **loader를 바꾸는 작업은 게임을 껐다 켜야 합니다.** 남은 일 중에는 벌금 이벤트(P2-7)가 여기에 해당합니다.
 
+**설치함: 주행 스택 `86e959e`(S68), 릴레이 `639c458`(S69+)**(2026-12-07).
+- 주행 스택(S68): `ros2/build-main/ets2_autonomy`에서 빌드해 `ros2/install`에 설치했습니다(`drive_speed.exe`, `planner.exe`, `occupancy.exe`, `behavior.xml`). `planning_test` 163/163(`ObstacleStop` 포함), `drive_logic_test` 153/153, `occupancy_test` 6/6, `apps/sim`(`sim_test`·`city_test`) 통과, `lint_comments.py` 0 error.
+  - 게임에서 달라지는 것: GT로 설명되지 않는 LiDAR 차로 위 장애물이 1 s 이상 같은 자리(3 m 안)에 보이면 정지 지점(사유 6 `obstacle`, 장애물 3 m 앞 정지선 → 범퍼 약 5 m 앞 정지)으로 연결되어 브레이크 제동. `occupancy`의 `blocked_m`은 최신 GT pose 원점 기준 보정. 구즈넥/컨테이너 트레일러 결합 시 `VehicleConfiguration`의 실제 `hook_position_m` 킹핀 좌표 사용.
+- 릴레이·녹화기(S69+): `ros2/build-main/ets2_relay`에서 빌드해 `ros2/install`에 설치했습니다(`ets2_relay.exe`). `messages_test` 18/18, `overlay_writer_test` 7/7, `test_launcher_bag_recording` 5/5, `apps/learn/bev` 34/34(`test_lidar_range` 14:51 실기록 3대 라이다 167프레임 왕복 오차 ≤ 5.0 mm), `lint_comments.py` 0 error.
+  - 센서 녹화 용량 4단계 절감(14:51 실측, MCAP `zstd_fast`): 전체 `PointCloud2`(10 Hz) **79.0 GB/h** → `16UC1` 거리 영상(10 Hz) **3.62 GB/h** → 무손실 `delta_zigzag_shuffle`(`/range/compressed`, 10 Hz) **1.58 GB/h** → 동작 연동 주기(`lidar_range_hz=2.0` 주행 / `lidar_range_still_hz=0.5` 정차) **0.32 GB/h 주행 · 0.08 GB/h 정차**(약 250배 절감; 실시간 장애물 정지용 `/points`는 메모리에서 10 Hz 유지).
+
 **설치함: 주행 스택 `03b2cae`(S67)**(2026-12-07).
 - 주행 스택: `ros2/build-main/ets2_autonomy`에서 빌드해 런처용 `ros2/install`에 설치했습니다(`drive_speed.exe`, `planner.exe`). `drive_logic_test` 152/152, `planning_test` 155/155, 나머지 6개 C++ 시험 및 `apps/sim`(`sim_test`·`city_test`) 전부 통과, `lint_comments.py --diff HEAD` 0 error.
 - 게임에서 달라지는 것:
@@ -1104,3 +1110,4 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
   - 14:53 넷째 주행을 감사했습니다(위 "2026-12-07 넷째 주행" 절). 15:08 충돌은 라이다 점유가 8 s 전에 봤는데도 `EmergencyBrake`가 아무것도 하지 않아 생겼습니다. S68을 띄웠습니다.
   - G4를 고쳤습니다(저속 구역 인지는 지금). S69(센서 녹화 용량), S70(저속 구역 국소 경로, 작업 트리)를 띄웠습니다.
   - 50톤 주행을 감사했습니다. 15:43 차로 변경 중 이탈·감속과 ACC 질량 44 t 상한을 찾아 S71·S72(각자 작업 트리)를 띄웠습니다(위 "G4 고침, 센서 녹화 용량, 50톤 주행" 절).
+  - 22시 한도 리셋 전 S68(`86e959e`, LiDAR 장애물 정지 연결·최신 pose `blocked_m`·트레일러 `hook_position_m` 킹핀 결합)과 S69+(`639c458`, `/range/compressed` 무손실 `delta_zigzag_shuffle` + 이동 2 Hz/정차 0.5 Hz `LidarRangeSchedule`, 79.0 → 0.32 GB/h 주행 / 1.58 GB/h 10 Hz 전량)를 검증·빌드·`ros2/install` 설치·커밋 완료했습니다(위 "설치함" 참고). S70·S71 작업 트리(`.claude/worktrees/`)는 손대지 않고 유지했습니다.
