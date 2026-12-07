@@ -43,6 +43,9 @@
 #include "control/pad_trigger.hpp"
 #include "control/maneuver.hpp"
 #include "control/make_room.hpp"
+#include "perception/occupancy.hpp"
+#include "planning/zone_detour_runner.hpp"
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include "planning/junction_yield.hpp"
 #include "planning/yard_drive.hpp"
 #include <ets2_msgs/msg/job_info.hpp>
@@ -114,6 +117,27 @@ int main(int argc,char** argv) {
     // make_room (default true; can be set while running): the autopilot reverses along the path it drove when
     // a vehicle waits in front of it at a turn (control/make_room.hpp).
     std::atomic<bool> make_room_on{node->declare_parameter("make_room",true)};
+    // zone_detour (default false): in a low-speed zone the autopilot holds before an obstacle the rig following the
+    // lane would touch and drives round it on a zone plan (planning/zone_detour_runner.hpp); zone_detour_everywhere
+    // takes every place for such a zone (planning/low_speed_zone_stub.hpp).
+    const bool zone_detour_on=node->declare_parameter("zone_detour",false);
+    const bool zone_everywhere=node->declare_parameter("zone_detour_everywhere",false);
+    const auto zone_clock_start=Clock::now();
+    const auto zone_clock=[&] {return std::chrono::duration<double>(Clock::now()-zone_clock_start).count();};
+    planning::ZoneDetourRunner zone_runner{control::RigModel{}};
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr zone_grids;
+    if(zone_detour_on) zone_grids=node->create_subscription<nav_msgs::msg::OccupancyGrid>("/ets2/perception/occupancy",rclcpp::QoS(1),
+        [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
+            const auto& q=m->info.origin.orientation;
+            const double yaw=2*std::atan2(q.z,q.w),c=std::cos(yaw),sn=std::sin(yaw);
+            const perception::Params grid;
+            perception::GridFrame f;
+            f.nx=int(m->info.width);f.ny=int(m->info.height);f.cell=m->info.resolution;f.yaw=yaw;
+            f.origin_x=m->info.origin.position.x;f.origin_y=m->info.origin.position.y;
+            f.ego_x=f.origin_x+grid.behind*c-grid.side*sn;f.ego_y=f.origin_y+grid.behind*sn+grid.side*c;
+            f.cells=std::span<const std::int8_t>(m->data.data(),m->data.size());
+            zone_runner.on_grid(f,zone_clock());
+        });
     // turn_predictor ("velocity", "line" or "intent"; default junction_turn's, velocity; can be set while
     // running): the turn conflicts' prediction of the traffic, straight on at each vehicle's velocity, along
     // the scene's lanes, or along the scene's lanes the game's plan for the vehicle runs on (the traffic's E4 arrays,
@@ -601,6 +625,8 @@ int main(int argc,char** argv) {
         autopilot::ArrivalAt arrival_at;
         control::MakeRoomSettings room_settings;room_settings.rear_m=planning::body_rear_m(true);
         control::MakeRoom make_room(room_settings);std::unique_ptr<control::Maneuver> room;
+        std::unique_ptr<control::Maneuver> zone_drive;double zone_hold_s=NAN;
+        std::uint32_t zone_up=0,zone_up_base=0;
         std::uint32_t room_reverse=0,room_up=0,room_reverse_base=0,room_up_base=0;
         bool pilot_started=false,no_move_said=false;
         std::optional<Clock::time_point> pad_off_at,lane_wait_since,no_move_since;
@@ -1060,6 +1086,13 @@ int main(int argc,char** argv) {
                     speed_target=std::min(speed_target,line);
                 }
             }
+            if(lane_frame && acc && std::isfinite(zone_hold_s)) {
+                const double line_ahead=zone_hold_s-lane->progress+front_offset+settings->stop_margin_m;
+                if(mpc) {
+                    const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
+                    if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
+                } else speed_target=std::min(speed_target,stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2));
+            }
             if(stop_points.active()) {
                 const auto& point=stop_points.stop();
                 dbg.stop=true;dbg.stop_reason=point.reason;dbg.stop_prefab=point.prefab_uid;dbg.stop_number=point.number;dbg.stop_path_id=point.path_id;
@@ -1356,6 +1389,64 @@ int main(int argc,char** argv) {
                     if(control::maneuver_final(room->state())) make_room.finished(frame.ego_x,frame.ego_y);
                 }
                 command.gear_up_presses+=room_up;command.gear_reverse_presses=room_reverse;
+            }
+            zone_hold_s=NAN;
+            if(pilot_mode && start_done && zone_detour_on) {
+                const bool trailer=now-frame.trailer_time<=200ms;
+                const double hitch=trailer?std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi):NAN;
+                const double v=frame.vehicle->speed_mps;
+                const double applied=std::isfinite(frame.drive->steering_applied)?frame.drive->steering_applied:0;
+                const bool holding=stop_points.active() && stop_points.stop().reason==::stop_reason::obstacle;
+                planning::ZoneRunnerInput zi;
+                zi.t_s=zone_clock();zi.enabled=lane!=nullptr;zi.zone=planning::low_speed_zone_stub(zone_everywhere,holding);
+                zi.x=frame.ego_x;zi.y=frame.ego_y;zi.yaw=frame.ego_yaw;zi.hitch=hitch;zi.front_rad=applied*control::RigModel{}.front_per_unit;zi.speed_mps=v;
+                if(lane) {
+                    for(const auto& p:lane->points) if(p.s>=lane->progress-40 && p.s<=lane->progress+200) {
+                        if(zi.lane.empty()) zi.lane_s0=p.s;
+                        zi.lane.push_back({p.x,p.y});
+                    }
+                }
+                zi.actors=frame.actors;
+                zi.driving=(zone_drive && zone_drive->controlling()) || (room && room->controlling());
+                auto zo=zone_runner.step(zi);
+                for(const auto& l:zo.log) std::cout<<l<<std::endl;
+                zone_hold_s=zo.hold_s;
+                if(zo.drive) {
+                    control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
+                    zone_drive=std::make_unique<control::Maneuver>(control::RigModel{},ms);
+                    if(const auto problem=zone_drive->set(*zo.drive);!problem.empty()) {std::cout<<"Zone detour: trajectory refused: "<<problem<<std::endl;zone_drive.reset();}
+                    else zone_up_base=zone_up;
+                }
+                if(!zo.handover.empty() && !(zone_drive && zone_drive->controlling())) {
+                    for(const auto& line:park.update(session_t,true,parking_brake,"zone detour: "+zo.handover)) std::cout<<line<<std::endl;
+                    if(park.done()) {
+                        std::cout<<"Autopilot: zone detour: "<<zo.handover<<"; stopped: control released, the driver takes over"<<std::endl;
+                        return ending(End::Released,"autopilot_zone_detour",zo.handover);
+                    }
+                }
+                if(zone_drive && zone_drive->controlling()) {
+                    if(const auto who=planning::vehicle_on_path(zone_drive->trajectory(),zone_drive->report().remaining_m>0?zone_drive->trajectory().points.back().s_m-zone_drive->report().remaining_m:0,25,frame.actors,1.0))
+                        zone_drive->cancel("vehicle "+std::to_string(who)+" on the detour");
+                    control::ManeuverInput m;
+                    m.t_s=session_t;m.x_m=frame.ego_x;m.y_m=frame.ego_y;m.yaw_rad=frame.ego_yaw;m.speed_mps=v;m.steer_applied=applied;
+                    m.gear_known=actuation_fresh && frame.actuation->displayed_gear_available;m.gear_displayed=m.gear_known?frame.actuation->displayed_gear:0;
+                    m.hitch_rad=hitch;m.parking_brake=parking_brake;m.engine_rpm=frame.vehicle->engine_rpm;
+                    m.driver_stick=frame.drive->steering_manual;m.driver_throttle=frame.drive->throttle_manual;m.driver_brake=frame.drive->brake_manual;
+                    const auto mo=zone_drive->update(m);
+                    for(const auto& l:mo.log) std::cout<<"Zone detour: "<<l<<std::endl;
+                    zone_up=zone_up_base+mo.gear_up_presses;
+                    if(settings->relative_steering) {
+                        if(!std::isfinite(frame.drive->steering_applied)) throw std::runtime_error("Applied steering feedback is unavailable");
+                        command.steering=float(eps.command(mo.steer_unit,0,frame.drive->steering_applied,v,dt,eps_settings(*settings)));
+                    } else command.steering=float(std::clamp(mo.steer_unit,-1.0,1.0));
+                    command.throttle=float(std::clamp(mo.throttle,0.0,1.0));command.brake=float(std::clamp(mo.brake,0.0,1.0));
+                    command.retarder_step=0;command.engine_brake=false;
+                    if(control::maneuver_final(zone_drive->state())) {
+                        std::cout<<"Zone detour: "<<control::to_string(zone_drive->state())<<(zone_drive->reason().empty()?"":" ("+zone_drive->reason()+")")<<std::endl;
+                        zone_runner.detour_ended(zone_drive->state()==control::ManeuverState::Done);
+                    }
+                }
+                command.gear_up_presses+=zone_up;
             }
             if(cruise_button.brakes(acc,cruise_speed(frame))) {command.throttle=0;command.brake=std::max(command.brake,.05f);}
             // The planner's turn signal as lever presses (the relay forwards new counts). A signal
