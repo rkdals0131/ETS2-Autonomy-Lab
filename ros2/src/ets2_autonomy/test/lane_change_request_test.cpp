@@ -367,7 +367,10 @@ TEST(LaneChangeRequest,ShorterChangeIntoAnExitLaneThatSplitsOffSoon) {
     EXPECT_LT(plan.merge.length,L);EXPECT_GE(plan.merge.length,15*2.5-1e-9);
     const auto at_once=lane_on([&](double x){return x<0?-4.5:-4.5-std::tan(20*std::numbers::pi/180)*x;});
     const auto none=plan_lane_change(followed,at_once,100,4.5,0,15,.9,4,1);
-    EXPECT_FALSE(none.shortened);EXPECT_EQ(none.along,LaneAlong::Leaves);EXPECT_DOUBLE_EQ(none.merge.length,L);
+    // Leaving at once (20 deg from the truck on): no shorter change fits, the first merge stays (the
+    // planned change against the lanes: the target's normal tilted at its split makes it 85 m, not L).
+    EXPECT_FALSE(none.shortened);EXPECT_EQ(none.along,LaneAlong::Leaves);
+    EXPECT_DOUBLE_EQ(none.merge.length,plan_lane_change(followed,at_once,100,4.5,0,15,.9,4,1,.9).merge.length);
     // A lane beside all along: the first merge as before.
     const auto beside=lane_on([](double){return -4.5;});
     const auto plain=plan_lane_change(followed,beside,100,4.5,0,15,.9,4,1);

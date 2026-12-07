@@ -517,6 +517,26 @@ TEST(BehaviorTree,RouteTwoLanesOverChangesTwice) {
     EXPECT_EQ(p.lever,0);
 }
 
+// 2026-12-07 15:43:21.726: the provider reset its files mid-change, the followed file now the target
+// lane (the route's), and the tree's decision read "keep lane" (15:43:22.538) while drive_speed was
+// still moving over. While the executor's change lasts the decision is that change.
+TEST(BehaviorTree,ChangeUnderWayStaysTheDecisionWhenTheFilesResetToTheTarget) {
+    CommandedPlanner p(0,1);
+    int k=0;
+    for(;k<200 && p.starts.empty();++k) p.step(k);
+    ASSERT_EQ(p.starts.size(),1u);
+    p.step(k++);
+    ASSERT_EQ(p.c.fsm.state(),LaneChangeFsm::Execute);
+    EXPECT_EQ(p.c.decision,"lane change right (route): moving over");
+    p.files=1;p.place_files();
+    for(const int end=k+10;k<end;++k) {
+        p.step(k);
+        ASSERT_TRUE(p.change.changing);
+        EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Execute)<<k;
+        EXPECT_EQ(p.c.decision.rfind("lane change right",0),0u)<<k<<": "<<p.c.decision;
+    }
+}
+
 // The driver's signal is unchanged: one change, Done while it stays on, however long.
 TEST(BehaviorTree,DriverSignalChangesOnceWhileItStaysOn) {
     CommandedPlanner p(0,-1);

@@ -12,14 +12,14 @@
 //   of its width, on the far side: a left lane has the truck right of it, offset < 0); that lane
 //   still one lane over all along the change (lane_along below: not leaving, merging or ending
 //   before the merge reaches its centre; a lane that leaves, an exit lane splitting off, is taken
-//   when the merge's path stays on the two lanes, S48); the assistance's own signal on for 3 s
+//   when the merge's path stays on the two lanes); the assistance's own signal on for 3 s
 //   (the driver's starts as soon as the gap allows); the gap (lane_gap.hpp).
 // - own_signal must be the attribution of this frame's lever: the caller observes the lever in
 //   its TurnSignalControl before update(), so a lever change that follows the assistance's own
 //   press is its own from the first frame (2026-12-01: checked before, it read as the driver's
 //   and the change started at once).
 // - The lever going off while a request waits withdraws it.
-// - Gap making (S49: the sim's koln exit waited on a vehicle beside the trailer until the exit lane
+// - Gap making (the sim's koln exit waited on a vehicle beside the trailer until the exit lane
 //   split off): a request of the assistance's own signal that waits for a gap while the target lane
 //   stays one lane over for less than gap_room_s at the truck's speed (Target::room_s, lane_room)
 //   slows the truck to go behind the vehicle in the way, beside or ahead (gap_speed: its speed less
@@ -38,19 +38,25 @@
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <memory>
 #include <string>
+#include <vector>
 
 // How the target lane runs beside the followed one over a lane change: one lane over all along
 // (Beside), or it leaves (an exit lane splitting off), merges with the followed lane (a lane that
-// ends by joining ours, or ours joining it), or ends within the change. LeavesAfterMerge (S48): it
+// ends by joining ours, or ours joining it), or ends within the change. LeavesAfterMerge: it
 // leaves, but the merge's path stays on the two lanes until the truck is on it (the change can start:
-// moving into an exit lane before it splits off is the point of a route's change there).
-enum class LaneAlong {Beside,Leaves,Merges,Ends,LeavesAfterMerge};
+// moving into an exit lane before it splits off is the point of a route's change there). Across: the
+// merge from the truck's heading would carry it more than lane_change_overshoot_m past the target's
+// centre or the followed lane's (the truck still turning against the lanes, as in a junction).
+enum class LaneAlong {Beside,Leaves,Merges,Ends,LeavesAfterMerge,Across};
+inline constexpr double lane_change_overshoot_m=.5;
 inline const char* lane_along_text(LaneAlong a) {
     switch(a) {
     case LaneAlong::Leaves: return "that lane leaves this one within the lane change";
     case LaneAlong::Merges: return "that lane merges with this one within the lane change";
     case LaneAlong::Ends: return "that lane ends within the lane change";
+    case LaneAlong::Across: return "the truck heads across the lanes: the change would pass that lane's centre";
     default: return "";
     }
 }
@@ -88,7 +94,7 @@ inline LaneAlong lane_beside(const LanePath& followed,const LanePath& target,dou
     return LaneAlong::Beside;
 }
 
-// lane_beside(), and for a lane that Leaves (S48, the sim's koln exits: the route's change into an
+// lane_beside(), and for a lane that Leaves (the sim's koln exits: the route's change into an
 // exit lane waited "leaves" until the lane was gone): the merge's path over the same samples. The
 // truck's planned offset from the target's centre (merge: the change's own LaneMerge; nullptr: the
 // merge from the truck on the followed lane's centre with its heading, s0 and length as given) must
@@ -151,23 +157,66 @@ inline double lane_room(const LanePath& followed,const LanePath& target,double s
     return INFINITY;
 }
 
-// The merge a lane change's start plans (LaneMerge::start from the truck's offset and heading against
-// the target with a_max and t_min) and how the target runs beside the followed lane over it
-// (lane_along with that merge). For a target that leaves within it (S48, the sim's koln exit: a
-// vehicle in the exit lane beside the truck until the lane was splitting off, then the change waited
-// "leaves" until the lane was gone), the longest shorter merge whose path stays on the lanes
-// (LeavesAfterMerge): a_max raised by 1.25 a step up to fit_a_max (1.8 m/s^2), t_min at most fit_t_min
-// (2.5 s). None fits: the first merge, Leaves (the request waits).
+// The followed lane's centre from the target's (left +, along the target's normal) every step_m of the
+// target from s0 over range_m (LaneMerge::change's samples); it stops where either lane ends.
+inline std::vector<double> lane_spacing(const LanePath& followed,const LanePath& target,double s0,double range_m,double step_m=2) {
+    std::vector<double> out;
+    if(followed.points.size()<2 || target.points.size()<2 || !std::isfinite(s0) || !(step_m>0)) return out;
+    const double followed_end=followed.points.back().s;
+    double previous=NAN;
+    for(double x=0;x<=std::max(0.0,range_m)+1e-9;x+=step_m) {
+        const double s=std::max(0.0,s0+x);
+        if(s>target.points.back().s) break;
+        const auto c=target.local(s);
+        const double nx=-std::sin(c.heading),ny=std::cos(c.heading);
+        const auto closest=[&](double x_,double y_) {
+            return std::isfinite(previous)?followed.project(x_,y_,std::max(0.0,previous-10),previous+step_m+30):followed.project(x_,y_);
+        };
+        const auto p=closest(c.x,c.y);
+        if(p.s>=followed_end-1e-6) break;
+        // The point on the target's normal where the followed lane's centre is (Newton on its offset there).
+        double d=-p.offset;
+        for(int k=0;k<3;++k) {
+            const double qx=c.x+d*nx,qy=c.y+d*ny;
+            const auto q=closest(qx,qy);
+            const double e=followed.offset(qx,qy,q.s),cos_angle=std::cos(followed.heading(q.s)-c.heading);
+            if(!(std::abs(cos_angle)>.5)) break;
+            d-=e/cos_angle;
+        }
+        previous=p.s;
+        out.push_back(d);
+    }
+    return out;
+}
+
+// The merge a lane change's start plans (LaneMerge::change from the truck's offset and heading against
+// the target with a_max and t_min, against the followed lane's centre sampled every 2 m over twice the
+// offset's change length, never farther from the target than nearer it) and how the target runs beside the followed lane over it (lane_along with that
+// merge), Across when that merge leaves the stretch between the two lanes' centres. For a target that
+// leaves within it (the sim's koln exit: a vehicle in the exit lane beside the truck until the lane was
+// splitting off, then the change waited "leaves" until the lane was gone), the longest shorter merge
+// whose path stays on the lanes (LeavesAfterMerge) and within control::planned_lateral_limit as planned:
+// a_max raised by 1.25 a step up to fit_a_max (1.8 m/s^2), t_min at most fit_t_min (2.5 s). None fits:
+// the first merge, Leaves (the request waits).
 struct PlannedLaneChange {LaneMerge merge;LaneAlong along=LaneAlong::Beside;bool shortened=false;};
 inline PlannedLaneChange plan_lane_change(const LanePath& followed,const LanePath& target,double s,double offset,double heading_error,double speed,
                                           double a_max,double t_min,int side,double fit_a_max=1.8,double fit_t_min=2.5) {
-    PlannedLaneChange out{LaneMerge::start(s,offset,heading_error,speed,a_max,t_min)};
+    constexpr double step=2;
+    const double v=std::max(std::abs(speed),5.0),reach=std::max({20.0,v*t_min,std::sqrt(5.78*std::abs(offset)*v*v/a_max)});
+    // The reference follows the followed lane only while it comes nearer the target (a lane joining at an
+    // angle); one that moves away (an exit lane splitting off) is left, the reference keeps to the target.
+    auto spacing=lane_spacing(followed,target,s,2*reach+50,step);
+    for(size_t i=1;i<spacing.size();++i) if(std::abs(spacing[i])>std::abs(spacing[i-1])) spacing[i]=spacing[i-1];
+    const auto beside=std::make_shared<const std::vector<double>>(std::move(spacing));
+    PlannedLaneChange out{LaneMerge::change(s,offset,heading_error,speed,beside,step,a_max,t_min)};
     out.along=lane_along(followed,target,s,out.merge.length,side,&out.merge);
+    if(lane_along_ok(out.along) && out.merge.outside_m()>lane_change_overshoot_m) out.along=LaneAlong::Across;
     if(out.along!=LaneAlong::Leaves || !(fit_a_max>a_max)) return out;
     const double t_fit=std::min(t_min,fit_t_min);
     for(double a=a_max;a<fit_a_max;) {
         a=std::min(fit_a_max,a*1.25);
-        const auto merge=LaneMerge::start(s,offset,heading_error,speed,a,t_fit);
+        const auto merge=LaneMerge::change(s,offset,heading_error,speed,beside,step,a,t_fit,false);
+        if(merge.limit_ratio(speed)>1 || merge.outside_m()>lane_change_overshoot_m) continue;
         const auto along=lane_along(followed,target,s,merge.length,side,&merge);
         if(lane_along_ok(along)) return {merge,along,true};
     }

@@ -8,12 +8,16 @@
 // - Taking the lane: settled in it (lane_fit) and the driver not steering. Keeping it: on it
 //   (within half the lane width of the path LCC steers on, the merge's during a merge).
 // - While the autopilot drives (keep): LCC keeps steering on its lane while the truck's body still
-//   overlaps it and heads along it (held), and takes back a lane it lost without the driver once
-//   the truck is within the lane heading along it (retake); the merge from there brings it back.
+//   overlaps it and heads along it (held), and takes a lane without the driver once the truck is
+//   within the lane heading along it and the merge from there (LaneMerge::start, as drive_speed
+//   starts it) stays within the lane (retake): a lane it lost, or the first lane of an engagement
+//   while driving. A heading that the merge cannot turn back inside the lane is no retake: the
+//   merge would carry the truck about 0.2 L tan h across the lanes.
 // - The driver's steering (any non-zero stick) yields while it lasts and 0.5 s after (Yield on
 //   the lane, Search off it); ACC keeps running. Steering for the takeover time (pauses under
 //   0.3 s, the stick crossing centre, do not count as a stop) ends both.
 // - Start mode without a lane steers the fixed steering_target (Active) unless the driver steers.
+#include "lane_merge.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -38,7 +42,7 @@ inline LaneFit lane_fit(double offset,double heading_error,double merge_offset,d
     const auto v=std::max(0.0,speed),h=heading_error;
     f.settled=std::abs(offset)+(h*offset>0?v*v*h*h/2:0)<=width/2-.4 && std::abs(h)<=.1;
     f.held=std::abs(offset-merge_offset)<=width/2+truck_half_width_m && std::abs(h)<=along_lane_rad;
-    f.retake=std::abs(offset)<=width/2 && std::abs(h)<=along_lane_rad;
+    f.retake=std::abs(offset)<=width/2 && std::abs(h)<=along_lane_rad && LaneMerge::start(0,offset,h,speed).widest_m()<=width/2;
     return f;
 }
 
@@ -49,8 +53,9 @@ struct LccState {
         bool merge_reset;   // not steering: no merge
         bool merge_start;   // (re)engaged on a lane, or a new lane: a new merge from where the truck is
     };
-    // LCC lost the lane while the autopilot drove, not to the driver: it takes a lane back by retake.
-    bool lost=false;
+    // LCC has no lane it took itself (none yet in this engagement, or lost while the autopilot drove,
+    // not to the driver): with keep it takes one by retake.
+    bool lost=true;
     // lcc: LCC enabled; lane: a lane in use; cruise_engage: cruise mode (start mode otherwise);
     // lane_replaced: the lane was taken anew this frame; keep: the autopilot drives.
     Step update(bool lcc,bool lane,bool cruise_engage,bool driver_steering,const LaneFit& fit,bool lane_replaced,bool keep=false) {

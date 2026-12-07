@@ -703,22 +703,15 @@ int main(int argc,char** argv) {
                     problem.clear();files_checked=false;
                 } else if(moved) {
                     const auto [x,y]=rear_point(frame);
-                    const auto offset=lane->offset(x,y,lane->progress),heading=lane->heading(lane->progress);
-                    bool taken_over=false;std::array<long long,3> seen{0,0,0};
-                    for(const int side:{0,-1,1}) {
-                        auto fresh=read_lane(side);
-                        if(!fresh) continue;
-                        seen[size_t(side+1)]=fresh->path_id;
-                        const auto p=fresh->track(x,y);
-                        if(std::abs(fresh->offset(x,y,p.s)-offset)>.3 || std::abs(std::remainder(fresh->heading(p.s)-heading,2*std::numbers::pi))>.05) continue;
-                        if(merge) merge->s0+=p.s-lane->progress;
-                        std::cout<<"Lane file: took path "<<fresh->path_id<<" revision "<<fresh->revision<<" from the "<<drive_debug::side_name(side)<<" file (path "
+                    auto taken=take_over_lane(lane_source,*lane,x,y);
+                    const auto& seen=taken.seen;
+                    if(taken.lane) {
+                        if(merge) merge->s0+=taken.ds;
+                        std::cout<<"Lane file: took path "<<taken.lane->path_id<<" revision "<<taken.lane->revision<<" from the "<<drive_debug::side_name(taken.side)<<" file (path "
                                  <<lane->path_id<<" revision "<<lane->revision<<": "<<problem<<")"<<std::endl;
-                        lane=std::move(fresh);lane_side=side;taken_over=true;
-                        break;
-                    }
-                    if(taken_over) {problem.clear();files_checked=false;}
-                    else {
+                        lane=std::move(taken.lane);lane_side=taken.side;
+                        problem.clear();files_checked=false;
+                    } else {
                         // The lane stays until a file has the lane the truck is on: say so once per problem and files.
                         if(problem!=file_problem || !files_checked || seen[1]!=file_ids[1])
                             std::cout<<"Lane file: "<<problem<<"; keeping path "<<lane->path_id<<" revision "<<lane->revision<<" ("<<std::lround(lane->remaining())
@@ -1083,8 +1076,8 @@ int main(int argc,char** argv) {
                     else if(driver_steering) no_lane="the driver steers";
                     else {
                         char text[240];
-                        if(lcc_machine.lost)
-                            std::snprintf(text,sizeof text,"offset %.2f m, heading error %.3f rad from the lane; LCC takes it within %.2f m of its centre and %.2f rad (the lane it lost)",
+                        if(lcc_machine.lost && keep)
+                            std::snprintf(text,sizeof text,"offset %.2f m, heading error %.3f rad from the lane; LCC takes it within %.2f m of its centre and %.2f rad when the merge from there stays in the lane",
                                           goal.offset,goal.heading_error,lane->width/2,along_lane_rad);
                         else std::snprintf(text,sizeof text,"offset %.2f m, heading error %.3f rad from the lane; LCC takes it within %.2f m of its centre and 0.1 rad",
                                            goal.offset,goal.heading_error,lane->width/2-.4);

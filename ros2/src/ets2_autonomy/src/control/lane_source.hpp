@@ -13,9 +13,12 @@
 // whose time or size cannot be read. Splicing a newer revision into the lane in use
 // (LanePath::extend) reads the file each time, as before (4 Hz). No ROS here.
 #include "path_following.hpp"
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -61,3 +64,30 @@ private:
     std::optional<Version> cache_[3];  // left, followed, right
     size_t parses_=0;
 };
+
+// The lane in use no longer continues in its file (a side lane file gone, the followed file reset to
+// another path): the same lane from whichever of the three files has it now, in the order followed,
+// left, right. The same lane: at the truck's point (x, y) its offset from the file's lane is within
+// 0.3 m of its offset from the lane in use and the two headings within 0.05 rad. ds: the file's lane
+// distance at the truck less the lane in use's there (a merge in progress moves its start by it);
+// a truck short of the file's first point (the provider starts a reset file at the truck) has a
+// negative lane distance along the first point's tangent.
+// seen: the path ids of the files read up to the one taken (0: none, or not read).
+struct TakenLane {std::unique_ptr<LanePath> lane;int side=0;double ds=0;std::array<long long,3> seen{0,0,0};};
+inline TakenLane take_over_lane(LaneSource& source,const LanePath& lane,double x,double y) {
+    const auto here=lane.project(x,y,lane.progress,lane.progress+LanePath::track_window_m).s;
+    const auto offset=lane.offset(x,y,here),heading=lane.heading(here);
+    TakenLane out;
+    for(const int side:{0,-1,1}) {
+        auto fresh=source.read(side);
+        if(!fresh) continue;
+        out.seen[size_t(side+1)]=fresh->path_id;
+        const auto p=fresh->track(x,y);
+        if(std::abs(fresh->offset(x,y,p.s)-offset)>.3 || std::abs(std::remainder(fresh->heading(p.s)-heading,2*std::numbers::pi))>.05) continue;
+        const auto first=fresh->local(0);
+        const double along=p.s>0?p.s:std::min(0.0,(x-first.x)*std::cos(first.heading)+(y-first.y)*std::sin(first.heading));
+        out.ds=along-here;out.side=side;out.lane=std::move(fresh);
+        break;
+    }
+    return out;
+}

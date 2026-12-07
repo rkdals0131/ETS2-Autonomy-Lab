@@ -88,15 +88,22 @@ TEST(LaneKept,WideTurnIntoTheJunctionAndTheLaneTakenThere) {
 }
 
 TEST(LaneKept,TakesBackALostLaneWithinItAndNotAfterTheDriver) {
-    // A 4.5 m lane: held within 2.25 + 1.275 m, taken back within 2.25 m, both within pi/4 rad.
+    // A 4.5 m lane: held within 2.25 + 1.275 m, taken back within 2.25 m, both within pi/4 rad; taken
+    // back when the merge from there stays within the lane.
     LccState lcc;
     lcc.update(true,true,true,false,lane_fit(0,0,0,4.5,15),false,true);
     ASSERT_EQ(lcc.state,Lcc::Active);
     EXPECT_EQ((lcc.update(true,true,true,false,lane_fit(3.4,.1,0,4.5,15),false,true),lcc.state),Lcc::Active);
     EXPECT_EQ((lcc.update(true,true,true,false,lane_fit(3.6,.1,0,4.5,15),false,true),lcc.state),Lcc::Search);
     EXPECT_TRUE(lcc.lost);
-    // Back within the lane, not settled (2.0 m, 0.3 rad): taken back with a new merge.
-    auto step=lcc.update(true,true,true,false,lane_fit(2.0,-.3,0,4.5,15),false,true);
+    // Back within the lane heading 0.3 rad toward its centre at 15 m/s: turning that back takes
+    // v^2 h^2 / (2 a) = 225 * 0.09 / 2 = 10.1 m of lateral travel at the merge's 1 m/s^2, across the
+    // lane and the next: not taken.
+    EXPECT_EQ((lcc.update(true,true,true,false,lane_fit(2.0,-.3,0,4.5,15),false,true),lcc.state),Lcc::Search);
+    EXPECT_TRUE(lcc.lost);
+    // Within the lane, not settled (2.0 m, 0.05 rad toward the centre: 0.28 m to turn back): taken
+    // back with a new merge.
+    auto step=lcc.update(true,true,true,false,lane_fit(2.0,-.05,0,4.5,15),false,true);
     EXPECT_EQ(lcc.state,Lcc::Active);EXPECT_TRUE(step.merge_start);EXPECT_FALSE(lcc.lost);
     // Heading across the lane is no lane to keep.
     EXPECT_EQ((lcc.update(true,true,true,false,lane_fit(2.4,.9,0,4.5,15),false,true),lcc.state),Lcc::Search);

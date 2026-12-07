@@ -143,6 +143,9 @@ struct Context {
         if(fsm.state()!=LaneChangeFsm::WaitGap) wait_gap_since=NAN;
         else if(!std::isfinite(wait_gap_since)) wait_gap_since=w.t;
         if(wanted) active_reason=want_reason;
+        // drive_speed moving over: its change is the decision while it lasts, whatever the tree wants
+        // now (after the provider's reset the followed lane is the target and the tree keeps it).
+        if(fsm.state()==LaneChangeFsm::Execute && decision=="keep lane") decision.clear();
         if(decision.empty() && fsm.state()!=LaneChangeFsm::Idle)
             decision=std::string("lane change ")+(fsm.side()<0?"left":"right")+(want_reason.empty()?"":" ("+want_reason+")")+": "+fsm.note();
         if(!not_made.empty()) decision+="; "+not_made;
