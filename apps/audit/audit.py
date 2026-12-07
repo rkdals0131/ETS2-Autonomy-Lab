@@ -134,11 +134,24 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
     an += dt.provider(sig, logs)
     an += dt.loops(sig)
     an += lane_change_logs(logs)
+    an += dt.lane_path_mismatch(sig, logs)
+    an += dt.unknown_state_stops(sig, logs)
     an = cross_check(an)
+    dt.explain_stops(an, logs)
+    dt.explain_emergencies(an, sig, logs)
     dt.no_steer(an, al.no_steer_episodes(logs.drive["events"]), sig.end)
-    dis, contexts, sessions = dg.disengagements(sig, logs, an)
+    # One log folder can cover several recordings: only this recording's window counts.
+    sessions, outside_dis = dg.in_window(dg.sessions(sig, logs), sig.start, sig.end)
+    yards = dg.yard_windows(sessions, sig.end)
+    an, outside = dt.in_bag(an, sig.start, sig.end)
+    an, in_yard = dt.outside_yard(an, yards)
+    dis, contexts, _ = dg.disengagements(sig, logs, an, sessions, in_yard)
     an += dis
-    an += dt.data_health(sig, logs)
+    health, n = dt.in_bag(dt.data_health(sig, logs), sig.start, sig.end)
+    outside += n
+    health, more = dt.outside_yard(health, yards)
+    in_yard += more
+    an += health
     if replay:
         rsig = replay_signals(data, replay)
         extra = dt.stops(rsig) + dt.decisions(rsig)
@@ -169,17 +182,24 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
     for c in contexts:
         c["figure"] = c["anomaly"].get("figure")
     st = rp.stats(sig, logs, sessions)
+    st["outside_disengagements"], st["outside_anomalies"], st["yard_left_out"] = outside_dis, outside, len(in_yard)
+    yard_rows = [dg.yard_summary(sig, logs, s, an, in_yard) for s in sessions if s.get("yard")]
     rows, mb_min, file_mb_min = dt.sizes(sig)
     info = {"bag": str(bag), "logs": str(logs_dir) if logs_dir else "", "replay": str(replay) if replay else "",
             "start": sig.start, "end": sig.end, "chunks": sig.meta.get("chunks"),
             "traffic_entries_mean": sig.meta.get("traffic_entries_mean"), "traffic_entries_max": sig.meta.get("traffic_entries_max")}
-    (out / "summary.md").write_text(rp.summary_md(name, info, st, ranked, contexts, rows, mb_min, file_mb_min), encoding="utf-8", newline="\n")
+    (out / "summary.md").write_text(rp.summary_md(name, info, st, ranked, contexts, rows, mb_min, file_mb_min, yards=yard_rows),
+                                    encoding="utf-8", newline="\n")
     (out / "anomalies.csv").write_text(rp.csv_text(ranked, sig.start), encoding="utf-8-sig", newline="\n")
     summary = {"recording": name, "stats": st, "mb_per_min": mb_min, "file_mb_per_min": file_mb_min,
                "counts": {f"{a}": n for a, n in sorted(__import__('collections').Counter(x['kind'] for x in ranked).items())},
                "disengagements": [{"time": al.clock_text(c["t"]), "reason": c["reason"], "cause": c["candidates"][0][0],
                                    "confidence": c["candidates"][0][1], "rule": c["candidates"][0][2],
-                                   "others": [w for w, _, _ in c["candidates"][1:]]} for c in contexts]}
+                                   "others": [w for w, _, _ in c["candidates"][1:]]} for c in contexts],
+               "yard": [{"start": al.clock_text(y["start"]), "end": al.clock_text(y["end"]), "task": y["task"], "target": y["target"],
+                         "duration_s": y["duration_s"], "distance_m": y["distance_m"], "reverse_s": y["reverse_s"],
+                         "park_dist_m": y["park_dist_m"], "park_yaw_deg": y["park_yaw_deg"], "outcome": y["reason"],
+                         "detail": y["detail"], "left_out": y["left_out"]} for y in yard_rows]}
     (out / "stats.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False, default=_json), encoding="utf-8", newline="\n")
     print(f"{len(ranked)} anomalies, {len(contexts)} disengagements -> {out}")
     return ranked, contexts, st

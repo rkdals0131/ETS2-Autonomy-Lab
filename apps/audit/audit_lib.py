@@ -91,9 +91,10 @@ def _number(text):
 
 
 def parse_drive_log(entries):
-    """drive.log (drive_speed): armed (t, set km/h), disengaged (t, reason, detail, armed_s, kmh, last2s),
-    status (t, {field: value}) from the once-a-second "speed=..." lines, and the other lines as events."""
-    out = {"armed": [], "disengaged": [], "status": [], "events": []}
+    """drive.log (drive_speed): armed (t, set km/h), yard_armed (the times of the armed lines that start the
+    yard mode), disengaged (t, reason, detail, armed_s, kmh, last2s), status (t, {field: value}) from the
+    once-a-second "speed=..." lines, and the other lines as events."""
+    out = {"armed": [], "yard_armed": [], "disengaged": [], "status": [], "events": []}
     for t, body in entries:
         if body.startswith("speed="):
             out["status"].append((t, {k: _number(v) for k, v in _KV.findall(body)}))
@@ -103,6 +104,8 @@ def parse_drive_log(entries):
         m = _ARMED.match(body)
         if m:
             out["armed"].append((t, float(m.group(1)) if m.group(1) else math.nan))
+            if body.startswith("Yard mode armed;"):
+                out["yard_armed"].append(t)
         m = _DISENGAGED.match(body)
         if m:
             out["disengaged"].append({"t": t, "reason": m.group(1), "detail": m.group(2) or "", "armed_s": float(m.group(3)),
@@ -388,14 +391,54 @@ def line_is_main(t, prefabs, statuses, gap_s=0.05, status_s=0.5):
     return any(st.get("updated") and 0 <= ts - t <= status_s for ts, st in statuses)
 
 
+_STOP_IN_FORCE = re.compile(r"^Stop in force: (?:none \(was (\w+)\)|(\w+)(?: (\S+))? at s=(-?[\d.e+]+), (-?[\d.]+) m ahead "
+                            r"at (-?[\d.]+) km/h, needs (-?[\d.]+) m/s\^2 \((.*)\))$")
+
+
+def parse_stop_in_force(body):
+    """The planner's "Stop in force: ..." line as a dict: kind (traffic_light, barrier, destination, yield, ...;
+    "none" when the stop ended, with "was"), key ("<prefab>:<number>" or the prefab, "" without), s, ahead_m,
+    kmh, needs_mps2, note (the words in parentheses: "red", "barrier state unknown"), unknown (the note says
+    the state is unknown). None for other lines."""
+    m = _STOP_IN_FORCE.match(body or "")
+    if not m:
+        return None
+    if m.group(1):
+        return {"kind": "none", "was": m.group(1), "key": "", "s": math.nan, "ahead_m": math.nan, "kmh": math.nan,
+                "needs_mps2": math.nan, "note": "", "unknown": False}
+    note = m.group(8)
+    return {"kind": m.group(2), "was": "", "key": m.group(3) or "", "s": float(m.group(4)), "ahead_m": float(m.group(5)),
+            "kmh": float(m.group(6)), "needs_mps2": float(m.group(7)), "note": note, "unknown": "state unknown" in note}
+
+
+def stop_in_force_at(stops, t):
+    """The planner's stop in force at t from parse_planner_log's "stops" ((t, dict) in time order): the last
+    line at or before t, None when there is none or it ended ("none")."""
+    last = None
+    for ts, d in stops:
+        if ts > t:
+            break
+        last = (ts, d)
+    if last is None or last[1]["kind"] == "none":
+        return None
+    return last
+
+
 def parse_planner_log(entries):
-    """planner.log: decisions (t, text), policy failures (t, text), the start line, other lines."""
-    out = {"decisions": [], "policy_errors": [], "start": "", "other": []}
+    """planner.log: decisions (t, text), stops in force (t, parse_stop_in_force dict), policy failures (t,
+    text), the start line, other lines."""
+    out = {"decisions": [], "stops": [], "policy_errors": [], "start": "", "other": []}
     for t, body in entries:
         if "RTPS_TRANSPORT_SHM" in body:
             continue
         if body.startswith("Decision: "):
             out["decisions"].append((t, body[len("Decision: "):]))
+        elif body.startswith("Stop in force: "):
+            d = parse_stop_in_force(body)
+            if d:
+                d["line"] = body
+                out["stops"].append((t, d))
+            out["other"].append((t, body))
         elif body.startswith("Policy unavailable"):
             out["policy_errors"].append((t, body))
         elif body.startswith("Planner ("):
@@ -542,6 +585,170 @@ def main_kind(main):
     if main.startswith("emergency"):
         return "emergency"
     return "other"
+
+
+# ---- junction waits, yard sessions, lane paths ---------------------------------------------------------
+
+_TURN_LINE = re.compile(r"^turn ([0-9a-f]+): (.*)$")
+_VEHICLE = re.compile(r"vehicle (\d+)")
+_MEETS = re.compile(r"vehicle \d+ \(([^,;]+),")
+_CREEP_OF = re.compile(r"creep (\d+) of (\d+)")
+_CONFLICT = re.compile(r"^Speed set by conflict (-?[\d.]+) km/h")
+
+
+def junction_wait(events, t0, t1):
+    """drive_speed's own yield at a junction (its "turn <prefab>: wait at s ..." lines) in [t0, t1] of drive.log
+    events: dict prefabs (in order), vehicles (the ids it waited for, in order), waits (wait lines), no_gap
+    (the "no gap within 30 s" ones), creeps (the "creeping to s" lines), creep_of (the last "creep N of M" as
+    (N, M)), conflict_kmh (the "Speed set by conflict N km/h" speeds), went (the line it went on with, "" when
+    none), lines (the wait, creep and go lines). None when drive.log has no wait line there."""
+    out = {"prefabs": [], "vehicles": [], "meets": [], "waits": 0, "no_gap": 0, "creeps": 0, "creep_of": None, "conflict_kmh": [],
+           "went": "", "lines": []}
+    for t, body in events:
+        if not t0 <= t <= t1:
+            continue
+        m = _CONFLICT.match(body)
+        if m:
+            out["conflict_kmh"].append(float(m.group(1)))
+            continue
+        m = _TURN_LINE.match(body)
+        if not m:
+            continue
+        uid, text = m.groups()
+        waiting = text.startswith("wait at s ") or text.startswith("waiting for vehicle")
+        creep = "creeping to s" in text or _CREEP_OF.search(text) is not None
+        going = "it yields, going" in text or ("gone, leaving" in text)
+        if not (waiting or creep or going or "at the creep's end" in text):
+            continue
+        if uid not in out["prefabs"]:
+            out["prefabs"].append(uid)
+        for v in _VEHICLE.findall(text):
+            if v not in out["vehicles"]:
+                out["vehicles"].append(v)
+        for where in _MEETS.findall(text):
+            if where not in out["meets"]:
+                out["meets"].append(where)
+        if text.startswith("wait at s "):
+            out["waits"] += 1
+            if "no gap within" in text:
+                out["no_gap"] += 1
+        if "creeping to s" in text:
+            out["creeps"] += 1
+        m2 = _CREEP_OF.search(text)
+        if m2:
+            out["creep_of"] = (int(m2.group(1)), int(m2.group(2)))
+        if going:
+            out["went"] = text
+        out["lines"].append((t, body))
+    return out if out["waits"] or out["creeps"] else None
+
+
+_EMERGENCY = re.compile(r"^Speed set by emergency \((\w+)\)")
+
+
+def emergency_cause(events, t, before_s=1.0, after_s=1.0, context_s=2.0):
+    """drive.log's "Speed set by emergency (<what>)" within before_s/after_s of t: dict what (stop_line, ...),
+    t (its time), line, before and after: the drive.log lines within context_s before it and after it. None
+    without one."""
+    for te, body in events:
+        if t - before_s <= te <= t + after_s:
+            m = _EMERGENCY.match(body)
+            if m:
+                return {"what": m.group(1), "t": te, "line": body,
+                        "before": [(tb, b) for tb, b in events if te - context_s <= tb <= te and b != body],
+                        "after": [(tb, b) for tb, b in events if te < tb <= te + context_s]}
+    return None
+
+
+_YARD_TASK = re.compile(r"^Yard mode armed;.*?; (\w+)\.")
+_YARD_PLAN = re.compile(r"^Yard: plan (\d+) \((\w+)\) ready in \d+ ms: (.*?), ([\d.]+) m, (\d+) change\(s\) of direction")
+_YARD_ENDED = re.compile(r"^Yard mode ended: (.*)$")
+_YARD_CHECK = re.compile(r"^Yard: attach pressed .*?; (.*)$")
+
+
+def yard_log(events, t0, t1):
+    """The yard mode's drive.log lines in [t0, t1]: dict task (park, couple, ...; the armed line), plans (dicts
+    id, kind, label, length_m, cusps, in order), check (the attach line's words on where the trailer or the
+    fifth wheel stood), ended (the "Yard mode ended: ..." words), reverse_presses (the maneuver's "pressing
+    gearreverse" lines), lines (the state changes and the ends)."""
+    out = {"task": "", "plans": [], "check": "", "ended": "", "reverse_presses": 0, "lines": []}
+    for t, body in events:
+        if not t0 - 0.05 <= t <= t1 + 0.05:
+            continue
+        m = _YARD_TASK.match(body)
+        if m:
+            out["task"] = m.group(1)
+            continue
+        m = _YARD_PLAN.match(body)
+        if m:
+            out["plans"].append({"id": int(m.group(1)), "kind": m.group(2), "label": m.group(3), "length_m": float(m.group(4)),
+                                 "cusps": int(m.group(5))})
+        m = _YARD_CHECK.match(body)
+        if m:
+            out["check"] = m.group(1)
+        ended = _YARD_ENDED.match(body)
+        if ended:
+            out["ended"] = ended.group(1)
+        if body.startswith("Maneuver: gear") and "pressing gearreverse" in body:
+            out["reverse_presses"] += 1
+        if ended or body.startswith(("Yard park: ", "Yard couple: ", "Yard exit: ", "Maneuver done", "Maneuver cancelled")):
+            out["lines"].append((t, body))
+    return out
+
+
+def yard_status_row(d):
+    """One /ets2/planning/yard_status JSON as flat values: state, task, reason, target (its label), spot, yard
+    (company and city), parking distance and yaw to the spot, in_spot, the maneuver's phase, reason and end
+    errors (lateral, longitudinal m, yaw rad), its changes of direction, the parking marker's colour and the
+    job's delivered_spot. Missing values are NaN or ""."""
+    def num(v):
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else (1.0 if v is True else (0.0 if v is False else math.nan))
+
+    def text(v):
+        return "" if v is None else str(v)
+    target = d.get("target") or {}
+    yard = d.get("yard") or {}
+    parking = d.get("parking") or {}
+    ex = d.get("exec") or {}
+    runtime = d.get("runtime") or {}
+    return {"state": text(d.get("state")), "task": text(d.get("task")), "reason": text(d.get("reason")),
+            "target": text(target.get("label")), "spot": num(target.get("spot")),
+            "yard": " ".join(x for x in (text(yard.get("company")), text(yard.get("city"))) if x),
+            "park_dist_m": num(parking.get("distance_m")), "park_yaw_deg": num(parking.get("yaw_deg")),
+            "in_spot": num(parking.get("in_spot")), "phase": text(ex.get("phase")), "exec_reason": text(ex.get("reason")),
+            "end_lat_m": num(ex.get("end_lat_m")), "end_long_m": num(ex.get("end_long_m")), "end_yaw_rad": num(ex.get("end_yaw_rad")),
+            "cusps": num(ex.get("cusps")), "marker": text(runtime.get("parking_marker")),
+            "delivered_spot": num(runtime.get("delivered_spot"))}
+
+
+def provider_paths(statuses, t):
+    """The path ids the map provider had written by t (follow.log status lines, (t, dict) in time order): the
+    followed lane's and those beside it of its last status line (a set), and that status (None before the
+    first)."""
+    last = None
+    for ts, st in statuses:
+        if ts > t:
+            break
+        last = st
+    if last is None:
+        return set(), None
+    return {int(v) for v in (last.get("path_id"), last.get("left_path_id"), last.get("right_path_id")) if v is not None}, last
+
+
+_DRIVE_PATH = re.compile(r"path (\d+) revision (\d+)")
+
+
+def drive_path_revisions(events, t0, t1):
+    """The (path, revision) pairs drive.log names in [t0, t1] ("lane end in 133 m (path 78 revision 17, ...)",
+    "Lane file: took path 179 revision 74", the disengaged line's "lane path 78 revision 17"), in order, each once."""
+    out = []
+    for t, body in events:
+        if t0 <= t <= t1:
+            for p, r in _DRIVE_PATH.findall(body):
+                pair = (int(p), int(r))
+                if pair not in out:
+                    out.append(pair)
+    return out
 
 
 # ---- runs and samples ---------------------------------------------------------------------------

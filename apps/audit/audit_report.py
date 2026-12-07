@@ -26,6 +26,7 @@ KIND_KO = {
     "route_flip": "경로 출구가 바뀜", "teleport": "위치 이동", "lane_end_side": "옆 차로 파일 끝",
     "lane_change_early": "너무 이른 차선 변경", "lane_change_back": "원래 차로로 돌아옴", "lane_change_stuck": "Done에 머묾",
     "lane_search": "LCC 차로 찾기", "lane_end_site": "경로 끝·시설 입구 차로 끝",
+    "junction_wait": "교차로 양보 정지", "stop_state_unknown": "상태 모르는 정지 대상에 섬", "lane_path_mismatch": "provider와 다른 차로 파일",
 }
 
 
@@ -56,17 +57,22 @@ def stats(sig, logs, sessions):
         armed = np.zeros(len(pt), dtype=bool)
         for s in sessions:
             armed |= (pt >= s["start"]) & (pt <= (s["end"] if s["end"] is not None else sig.end))
+        yard = np.zeros(len(pt), dtype=bool)
+        for s in sessions:
+            if s.get("yard"):
+                yard |= (pt >= s["start"]) & (pt <= (s["end"] if s["end"] is not None else sig.end))
         steps = np.diff(dist)
         out["assisted_km"] = float(steps[armed[1:]].sum()) / 1000
+        out["yard_km"] = float(steps[yard[1:]].sum()) / 1000
     else:
-        out["distance_km"] = out["assisted_km"] = math.nan
+        out["distance_km"] = out["assisted_km"] = out["yard_km"] = math.nan
     paused = 0.0
     if sig.has("vehicle"):
         t = sig.t("vehicle")
         p = sig.f("vehicle", "paused")
         paused = float(sum(t[b] - t[a] for a, b in al.runs(p, t)))
     out["paused_s"] = paused
-    armed_s = sum(((s["end"] or sig.end) - s["start"]) for s in sessions)
+    armed_s = sum(((s["end"] or sig.end) - max(s["start"], sig.start)) for s in sessions)
     out["armed_s"] = armed_s
     driving = out["duration_s"] - paused
     out["armed_share"] = armed_s / driving if driving > 0 else math.nan
@@ -78,6 +84,7 @@ def stats(sig, logs, sessions):
     out["interventions_per_km"] = out["interventions"] / out["assisted_km"] if out["assisted_km"] else math.nan
     out["disengagements_per_km"] = out["disengagements"] / out["assisted_km"] if out["assisted_km"] else math.nan
     out["sessions"] = len(sessions)
+    out["yard_sessions"] = sum(1 for s in sessions if s.get("yard"))
     return out
 
 
@@ -106,10 +113,10 @@ def csv_text(anomalies, start):
     return buf.getvalue()
 
 
-def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min, per_kind=6):
-    """summary.md: the drive, the statistics, every disengagement with its estimated reason, the
-    anomalies by severity (each kind's first per_kind items, the rest counted), counts per kind, the
-    recording's size per topic."""
+def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min, per_kind=6, yards=()):
+    """summary.md: the drive, the statistics, the yard-mode sessions, every disengagement with its estimated
+    reason, the anomalies by severity (each kind's first per_kind items, the rest counted), counts per kind,
+    the recording's size per topic."""
     L = [f"# 주행 기록 감사: {name}", ""]
     L.append(f"- 기록: `{info['bag']}`")
     L.append(f"- 로그: `{info['logs'] or '없음'}`" + (f", 재생 판단: `{info['replay']}`" if info.get("replay") else ""))
@@ -127,8 +134,23 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
     anomalous = [k for k in sorted(dt.SEVERITY) if k <= 4]
     L.append(f"- 찾은 이상 {sum(counts.get(k, 0) for k in anomalous)}개: " + ", ".join(f"{dt.SEVERITY[k]} {counts.get(k, 0)}" for k in anomalous)
              + (f"; 참고(이상 아님) {counts[5]}개" if counts.get(5) else ""))
+    if st.get("outside_disengagements") or st.get("outside_anomalies"):
+        L.append(f"- 이 기록 구간 밖의 해제 {st.get('outside_disengagements', 0)}번과 로그 항목 {st.get('outside_anomalies', 0)}개는 뺐습니다"
+                 "(같은 로그 폴더의 다른 기록 것)")
+    if st.get("yard_sessions"):
+        L.append(f"- 야드 모드 {st['yard_sessions']}번(거리 {_f(st.get('yard_km', math.nan) * 1000, 0)} m): 그 안에서는 도로 주행 검사 "
+                 f"{st.get('yard_left_out', 0)}개를 빼고 충돌·안전 검사만 둠(아래 \"야드 모드\")")
     L.append(f"- 기준값과 탐지 방법은 `apps/audit/README.md`, 전체 목록은 `anomalies.csv`입니다.")
     L.append("")
+    if yards:
+        L.append("## 야드 모드")
+        L.append("")
+        for i, y in enumerate(yards, 1):
+            L.append(f"### 야드 {i}. {al.clock_text(y['start'])} {y['task'] or '-'}")
+            L.append("")
+            for line in dg.yard_text(y):
+                L.append(f"- {_md(line)}")
+            L.append("")
     L.append("## 해제마다 추정 원인")
     L.append("")
     if not contexts:

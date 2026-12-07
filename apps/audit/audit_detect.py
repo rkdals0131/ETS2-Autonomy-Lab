@@ -67,6 +67,10 @@ TH = {
     "lane_swap_before_s": 8.0,     # a lane file change this long before LCC let go of the lane
     "lane_swap_after_s": 2.0,      # ... or this long after
     "lane_far_m": 50.0,            # the lane file this far from the truck: another place's lane
+    "path_mismatch_s": 10.0,       # drive on a path the provider does not have for longer (a lane change takes 2-4 s)
+    "unknown_stand_s": 10.0,       # standing this long at a stop of unknown state: it held the truck
+    "yard_pad_s": 2.0,             # a finding this close to a yard session's ends is the yard's
+    "bag_pad_s": 1.0,              # a log event this close to the recording's ends is the recording's
 }
 
 ACC_MODES = {0: "off", 1: "cruise", 2: "follow", 3: "stop", 4: "hold", 5: "go", 6: "emergency"}
@@ -172,10 +176,12 @@ class Logs:
     """The launcher's logs of a drive, parsed (missing ones empty)."""
 
     def __init__(self, drive=None, follow=None, planner=None, disengage=None, relay=None, param=None, raw=None):
-        self.drive = drive or {"armed": [], "disengaged": [], "status": [], "events": []}
+        self.drive = drive or {"armed": [], "yard_armed": [], "disengaged": [], "status": [], "events": []}
+        self.drive.setdefault("yard_armed", [])
         self.follow = follow or {"status": [], "prefabs": [], "ends": [], "routes": [], "no_curves": [],
                                  "route_ahead": [], "closed": [], "other": []}
-        self.planner = planner or {"decisions": [], "policy_errors": [], "start": "", "other": []}
+        self.planner = planner or {"decisions": [], "stops": [], "policy_errors": [], "start": "", "other": []}
+        self.planner.setdefault("stops", [])
         self.disengage = disengage or []
         self.relay = relay or {"status": [], "other": []}
         self.param = param or []
@@ -1226,6 +1232,11 @@ def provider(sig, logs):
                 continue
             done.add((p["uid"], p["exit"]))
             wide = [(t, b) for t, b in logs.drive["events"] if p["t"] - 15 <= t <= p["t"] and "wide turn" in b]
+            moved = [(t, b) for t, b in logs.drive["events"] if p["t"] - 10 <= t <= p["t"] and b.startswith("Lane change to the")
+                     and " over " in b]
+            asked = [(t, d) for t, d in logs.planner["decisions"] if moved and moved[-1][0] - 20 <= t <= moved[-1][0]
+                     and re.match(r"^lane change (left|right) \(route\)", d)]
+            mover = (f"planner의 경로 차선 변경(\"{asked[0][1].split(':')[0]}\" {al.clock_text(asked[0][0])})" if asked else "차선 변경")
             passes = _passes(sig, p["x"], p["y"], p["t"], 25.0)
             t_at = passes[0] if passes else p["t"]
             chosen = next((e for e in p["exits"] if e[0] == p["exit"]), None)
@@ -1233,10 +1244,13 @@ def provider(sig, logs):
                                f"{al.clock_text(before[1])}에는 route {before[0]}, {al.clock_text(p['t'])}에는 {p['rule']} {p['exit']}"
                                f"({_fmt(chosen[3] if chosen else math.nan, 0)}°, 이번에 나열된 출구 {len(p['exits'])}개)"
                                + (f"; 그 {p['t'] - wide[-1][0]:.1f} s 전 drive_speed: \"{wide[-1][1][:90]}\"" if wide else "")
-                               + (f"; 트럭이 {al.clock_text(t_at)}에 지남" if passes else ""),
-                               "provider가 차로를 그 prefab 안에서 다시 시작하며 경로 출구에 닿지 않는 곡선에서 출발"
-                               + ("(크게 돌기로 옮긴 위치에서 다른 곡선이 가까워짐)" if wide else ""), "high",
-                               logs=[before[2], p["line"]] + [f"drive.log {al.clock_text(t, 3)} {b[:150]}" for t, b in wide[-1:]],
+                               + (f"; 트럭이 {al.clock_text(t_at)}에 지남" if passes else "")
+                               + (f"; 그 {p['t'] - moved[-1][0]:.1f} s 전 차선 변경: \"{moved[-1][1][:90]}\"" if moved else ""),
+                               (f"{mover}으로 들어간 차로가 경로 출구에 닿지 않음: 차선 변경이 들어간 차로의 결과"
+                                "(provider는 트럭이 있는 그 차로에서 다시 시작함)" if moved else
+                                "provider가 차로를 그 prefab 안에서 다시 시작하며 경로 출구에 닿지 않는 곡선에서 출발"
+                                + ("(크게 돌기로 옮긴 위치에서 다른 곡선이 가까워짐)" if wide else "")), "high",
+                               logs=[before[2], p["line"]] + [f"drive.log {al.clock_text(t, 3)} {b[:150]}" for t, b in (moved or wide)[-1:]],
                                score=4.0, x=p["x"], y=p["y"]))
             continue
         if len({e[0] for e in p["exits"]}) < 2:
@@ -1347,6 +1361,203 @@ def loops(sig):
                            "회전교차로를 돎(차로 파일이 순환 차로)이거나 같은 길을 되돌아옴", "medium", score=t[b] - t[a],
                            x=float(x[a]), y=float(y[a])))
     return out
+
+
+
+# ---- what the logs explain, the recording's window, the yard ---------------------------------------
+
+def explain_stops(anomalies, logs):
+    """Unexplained stops during which drive_speed itself waited at a junction (its "turn <prefab>: wait at s"
+    lines): kind junction_wait (severity 3) with the prefab, the vehicles it waited for, the "no gap" lines
+    and the creeps. Changes the anomalies in place and returns them."""
+    for a in anomalies:
+        if a["kind"] != "unexplained_stop":
+            continue
+        w = al.junction_wait(logs.drive["events"], a["t0"] - 15.0, a["t1"] + 2.0)
+        if not w:
+            continue
+        cars = ", ".join(w["vehicles"][:4]) + (f" 외 {len(w['vehicles']) - 4}대" if len(w["vehicles"]) > 4 else "")
+        creep = f", 조금씩 나아감 {w['creeps']}번" + (f"(creep {w['creep_of'][0]} of {w['creep_of'][1]})" if w["creep_of"] else "") \
+            if w["creeps"] or w["creep_of"] else ""
+        a["kind"] = "junction_wait"
+        a["severity"] = 3
+        a["title"] = f"교차로에서 양보하며 섬(drive_speed, prefab {', '.join(w['prefabs'])})"
+        a["evidence"] = (f"{a['t1'] - a['t0']:.1f} s 섬; 기다린 차 {len(w['vehicles'])}대({cars}), 기다림 줄 {w['waits']}개 중 "
+                         f"\"no gap within 30 s\" {w['no_gap']}개{creep}"
+                         + (f"; 속도 conflict {min(w['conflict_kmh']):.0f} km/h" if w["conflict_kmh"] else ""))
+        a["cause"] = (f"drive_speed의 교차로 양보: 트럭의 길과 만나는 차({', '.join(w['meets']) or '어디서 오는지 줄에 없음'})가 트럭보다 먼저 지남"
+                      + (f"; 다시 감: \"{w['went'][:90]}\"" if w["went"] else ""))
+        a["confidence"] = "high"
+        lines = [(t, b) for t, b in w["lines"] if a["t0"] - 15.0 <= t <= a["t1"] + 2.0]
+        a["logs"] = [f"drive.log {al.clock_text(t, 3)} {b[:200]}" for t, b in (lines[:2] + lines[-2:] if len(lines) > 4 else lines)]
+    return anomalies
+
+
+def explain_emergencies(anomalies, sig, logs):
+    """ACC emergencies drive.log names the cause of ("Speed set by emergency (stop_line)"): a stop line
+    (drive_speed's own junction wait line or a stop point) suddenly close is no vehicle; the lines just before
+    it say why the line came back. Changes the anomalies in place and returns them."""
+    for a in anomalies:
+        if a["kind"] != "acc_emergency":
+            continue
+        e = al.emergency_cause(logs.drive["events"], a["t0"])
+        if not e:
+            continue
+        lead_id = sig.at("assist", "lead_id", a["t0"] + 0.1, 0.3, math.nan)
+        gap0 = sig.at("assist", "lead_gap_m", a["t0"] + 0.1, 0.3)
+        a0, a1 = sig.window("assist", a["t0"], a["t1"] + 0.1)
+        target = float(np.nanmin(sig.f("assist", "accel_target_mps2")[a0:a1])) if a1 > a0 else math.nan
+        before = [b for _, b in e["before"] if not b.startswith("speed=")]
+        why = [b for b in before if "waiting again" in b or "wait at s" in b or b.startswith("Stop point")]
+        gone = [(tb, b) for tb, b in e["after"] if " gone" in b or "Stop point cancelled" in b]
+        if e["what"] == "stop_line":
+            a["cause"] = (f"정지선이 {_fmt(gap0)} m 앞에 갑자기 생겨 ACC가 그 선(가상 앞차"
+                          + (", 실제 앞차 아님" if lead_id == 0 else "") + f")에 비상 감속(목표 최소 {_fmt(target)} m/s²)"
+                          + (f": \"{why[-1][:120]}\"" if why else "")
+                          + (f"; {gone[0][0] - e['t']:.1f} s 뒤 \"{gone[0][1][:100]}\"" if gone else ""))
+            a["title"] = "ACC 비상 모드(정지선)"
+        else:
+            a["cause"] = f"drive_speed: 비상({e['what']})" + (f"; \"{why[-1][:120]}\"" if why else "")
+        a["confidence"] = "high"
+        a["logs"] = [f"drive.log {al.clock_text(t, 3)} {b[:200]}" for t, b in e["before"] if not b.startswith("speed=")][-3:] + \
+            [f"drive.log {al.clock_text(e['t'], 3)} {e['line'][:200]}"]
+    return anomalies
+
+
+def standing_before(sig, t, v_mps=0.3):
+    """How long the truck had stood (|speed| under v_mps) up to t (0 when it moved at t)."""
+    if not sig.has("vehicle"):
+        return 0.0
+    tt = sig.t("vehicle")
+    i = int(np.searchsorted(tt, t, side="right"))
+    if i == 0:
+        return 0.0
+    v = np.abs(np.nan_to_num(sig.f("vehicle", "speed")[:i], nan=0.0))
+    moving = np.where(v >= v_mps)[0]
+    if not len(moving):
+        return float(t - tt[0])
+    return float(t - tt[moving[-1]]) if moving[-1] < i - 1 else 0.0
+
+
+def unknown_state_stops(sig, logs):
+    """The planner holding a stop for a barrier or a light whose state it does not know (planner.log "Stop in
+    force: ... (barrier state unknown)") while the truck stood there TH unknown_stand_s or longer with the
+    assistance on: the stop that kept it standing."""
+    out = []
+    stops = logs.planner["stops"]
+    for k, (t, d) in enumerate(stops):
+        if d["kind"] == "none" or not d["unknown"]:
+            continue
+        t_end = stops[k + 1][0] if k + 1 < len(stops) else sig.end
+        if not sig.has("vehicle"):
+            continue
+        a, b = sig.window("vehicle", t, t_end)
+        tt = sig.t("vehicle")[a:b]
+        stand = np.abs(np.nan_to_num(sig.f("vehicle", "speed")[a:b], nan=1.0)) < 0.3
+        armed = _armed_mask(sig, tt)
+        rr = al.runs(stand & armed, tt, TH["unknown_stand_s"], 0.5)
+        if not rr:
+            continue
+        i0, i1 = max(rr, key=lambda r: tt[r[1]] - tt[r[0]])
+        what = {"barrier": "차단기", "traffic_light": "신호"}.get(d["kind"], d["kind"])
+        game = ""
+        if d["kind"] == "barrier":
+            near = nearest_semaphore(sig, 0.5 * (tt[i0] + tt[i1]), BARRIER_KIND)
+            game = ("; 게임 SemaphoreState 기록 없음" if near is None else
+                    f"; 게임 SemaphoreState: 앞범퍼에서 가장 가까운 차단기 {near[0]:.0f} m({BARRIER_STATES.get(near[1], near[1])})"
+                    if math.isfinite(near[0]) else "; 게임 SemaphoreState에 차단기 없음")
+        out.append(anomaly("stop_state_unknown", 2, tt[i0], tt[i1], f"상태를 모르는 {what}({d['key']})에 서서 기다림",
+                           f"{tt[i1] - tt[i0]:.1f} s 섬(어시스트 켜짐); planner 정지 {al.clock_text(t)}부터 "
+                           f"(처음 {d['ahead_m']:.0f} m 앞, {d['kmh']:.0f} km/h에서): \"{d['note']}\"{game}",
+                           f"planner가 상태를 모르는 {what}에 서서 열리기를 기다림(상태를 모르면 서는 규칙)", "high",
+                           logs=[f"planner.log {al.clock_text(t, 3)} {d['line'][:200]}"], score=float(tt[i1] - tt[i0])))
+    return out
+
+
+def nearest_semaphore(sig, t, kind):
+    """(distance from the front bumper, state) of the nearest SemaphoreState entry of kind (2 barrier) at t;
+    (inf, -1) when the message has none of that kind, None without a message."""
+    i = sig.ragged_index("semaphores", t, 1.0) if sig.has("semaphores") else None
+    x, y, yaw = sig.pose_at(t, 0.5)
+    if i is None or not math.isfinite(x):
+        return None
+    front = sig.at("assist", "truck_front_m", t, 1.0)
+    front = front if front > 0 else 5.3
+    fx, fy = x + front * math.cos(yaw), y + front * math.sin(yaw)
+    r = sig.ragged("semaphores", i, ("kind", "x", "y", "state"))
+    best = (math.inf, -1)
+    for k in range(len(r["kind"])):
+        if int(r["kind"][k]) == kind:
+            dist = math.hypot(r["x"][k] - fx, r["y"][k] - fy)
+            if dist < best[0]:
+                best = (dist, int(r["state"][k]))
+    return best
+
+
+def lane_path_mismatch(sig, logs):
+    """drive_speed following a lane path the map provider does not have (the provider's followed and side
+    paths of its last status line) for TH path_mismatch_s or longer while the assistance steers or holds
+    the pedals: drive kept another lane file, e.g. an earlier session's."""
+    statuses = logs.follow["status"]
+    if not sig.has("assist") or not statuses:
+        return []
+    t = sig.t("assist")
+    pid = np.nan_to_num(sig.f("assist", "lane_path_id")).astype(np.int64)
+    on = _assist_on(sig, t)
+    st_t = np.array([x[0] for x in statuses])
+    ids = [al.provider_paths(statuses[k:k + 1], st_t[k])[0] for k in range(len(statuses))]
+    k = np.searchsorted(st_t, t, side="right") - 1
+    mismatch = np.array([bool(on[i] and pid[i] > 0 and k[i] >= 0 and int(pid[i]) not in ids[k[i]]) for i in range(len(t))])
+    out = []
+    for i0, i1 in al.runs(mismatch, t, TH["path_mismatch_s"], 1.0):
+        drive_ids = sorted({int(x) for x in pid[i0:i1 + 1] if x > 0})
+        revs = [f"path {p} revision {r}" for p, r in al.drive_path_revisions(logs.drive["events"], t[i0] - 5, t[i1] + 2) if p in drive_ids]
+        _, st0 = al.provider_paths(statuses, t[i0])
+        _, st1 = al.provider_paths(statuses, t[i1])
+        ever = set()
+        for ts, st in statuses:
+            if ts <= t[i1]:
+                ever |= {int(v) for v in (st.get("path_id"), st.get("left_path_id"), st.get("right_path_id")) if v is not None}
+        unseen = [p for p in drive_ids if p not in ever]
+        prov = f"provider path {st0.get('path_id')} revision {st0.get('revision')}" + \
+            (f"–{st1.get('revision')}" if st1 is not st0 and st1.get("path_id") == st0.get("path_id") else
+             (f" → path {st1.get('path_id')} revision {st1.get('revision')}" if st1 is not st0 else ""))
+        cause = ("drive가 이 provider가 쓴 적 없는 path의 차로 파일을 따름: 지난 세션의 남은 차로 파일로 봄" if unseen else
+                 "drive가 provider가 지난 path의 차로 파일을 붙듦")
+        out.append(anomaly("lane_path_mismatch", 2, t[i0], t[i1], "drive가 provider와 다른 차로 파일을 따름",
+                           f"{t[i1] - t[i0]:.1f} s; drive {', '.join(revs) if revs else 'path ' + ', '.join(map(str, drive_ids))}; {prov}",
+                           cause, "high", score=float(t[i1] - t[i0]),
+                           logs=[f"drive.log {al.clock_text(tl, 3)} {b[:200]}" for tl, b in logs.drive["events"]
+                                 if t[i0] - 5 <= tl <= t[i1] + 2 and re.search(r"path \d+ revision \d+", b)][:3]))
+        out[-1]["drive_paths"] = drive_ids
+    return out
+
+
+def in_bag(anomalies, start, end, pad_s=None):
+    """The anomalies inside the recording's window (a log folder can cover several recordings; its log lines
+    outside this one belong to another) and how many were outside."""
+    pad = TH["bag_pad_s"] if pad_s is None else pad_s
+    kept = [a for a in anomalies if a["t1"] >= start - pad and a["t0"] <= end + pad]
+    return kept, len(anomalies) - len(kept)
+
+
+# Findings that hold in a yard too: contacts and safety, the recording's health. The rest are road checks
+# (lanes, routes, lane keeping, junctions, the planner's decisions) that a yard maneuver is not.
+YARD_KINDS = ("collision", "contact", "near", "hard_decel", "hitch", "blocked", "teleport", "pause", "record_gap",
+              "topic_gap", "relay_counter", "log_error", "state_age", "disengage")
+
+
+def outside_yard(anomalies, windows, pad_s=None):
+    """The anomalies without the road checks inside yard-mode sessions (windows: (start, end)); a lateral
+    acceleration beyond what tires give stays (a hit). Returns (kept, dropped)."""
+    pad = TH["yard_pad_s"] if pad_s is None else pad_s
+    kept, dropped = [], []
+    for a in anomalies:
+        inside = any(w0 - pad <= a["t0"] and a["t1"] <= w1 + pad for w0, w1 in windows)
+        stays = a["kind"] in YARD_KINDS or (a["kind"] == "lateral_accel" and a["severity"] == 1)
+        (dropped if inside and not stays else kept).append(a)
+    return kept, dropped
+
 
 
 # ---- data and logs -------------------------------------------------------------------------------

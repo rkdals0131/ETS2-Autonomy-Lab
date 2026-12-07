@@ -614,6 +614,284 @@ class YardDrive(unittest.TestCase):
         self.assertEqual((top[1], top[2]), ("high", "no_lane_swap"))
         self.assertEqual(dg.infer(dict(c, lane_changes=[], collision=[]))[0][2], "no_lane")
 
+    def test_curve_entered_too_fast(self):
+        # The bag's AssistState and VehicleState before LCC let go at 02:15:02.144: on path 24 (the route's loop ramp)
+        # at 16-17 m/s against an ACC target of 7-9 m/s, the deceleration target only -0.55 to -0.66 m/s^2.
+        times = [clock(h) for h in ("02:14:59.0", "02:14:59.5", "02:15:00.1", "02:15:00.5", "02:15:01.1", "02:15:01.5", "02:15:02.1")]
+        assist = {"t": np.array(times), "target_speed_mps": np.array([8.9, 8.4, 8.0, 7.5, 7.0, 7.2, 8.0]),
+                  "accel_target_mps2": np.array([-0.55, -0.55, -0.59, -0.61, -0.62, -0.66, -0.27]),
+                  "lane_curvature": np.array([-0.0014, -0.0054, -0.0156, -0.0283, -0.042, -0.0386, -0.0309])}
+        veh = {"t": np.array(times), "speed": np.array([17.1, 16.9, 16.7, 16.5, 16.2, 16.0, 15.2])}
+        fast = dg.curve_entry(signals(assist=assist, vehicle=veh), clock("02:15:02.144"))
+        self.assertEqual((fast["v_mps"], fast["target_mps"]), (16.2, 7.0))
+        self.assertEqual(fast["accel_min"], -0.66)
+        took = (clock("02:14:56.469"), "took", "Lane file: took path 24 revision 9 from the main file")
+        ep = {"start": clock("02:15:02.145"), "end": clock("02:15:08.222"), "braking": clock("02:15:03.146"), "line": ""}
+        c = context(reason="autopilot_no_lane", t=clock("02:15:08.222"), no_steer=ep, let_go=clock("02:15:02.144"),
+                    lane_changes=[took], curve_entry=fast)
+        top = dg.infer(c)[0]
+        self.assertEqual((top[1], top[2]), ("high", "no_lane_fast"))
+        for value in ("16.2 m/s", "7.0 m/s", "-0.66"):
+            self.assertIn(value, top[0])
+        # At the ACC's target speed the lane file change stays the reason.
+        slow = dict(fast, over_mps=0.5)
+        self.assertEqual(dg.infer(dict(c, curve_entry=slow))[0][2], "no_lane_swap")
+        # A lane file replaced as LCC let go (03:34:57.539 and 03:34:57.587 in bag 20261207-030828) stays the reason.
+        wide = (dclock("03:34:57.587"), "wide_turn", "junction 57e4c2e911330001: the lane was replaced during the wide turn")
+        top = dg.infer(dict(c, let_go=dclock("03:34:57.539"), lane_changes=[wide]))[0]
+        self.assertEqual((top[1], top[2]), ("high", "no_lane_swap"))
+        self.assertIn("16.2 m/s", top[0])
+
+
+# The destination drive of 2026-12-07 (logs bridge/recordings/logs/20261207-025734, bags 20261207-025741-3ede7dc0
+# and 20261207-030828-b303b1c8): its log lines cut short and its recorded values.
+T_DEST = datetime(2026, 12, 7, 3, 0, 0, tzinfo=al.KST).timestamp()
+BAG_0308 = (datetime(2026, 12, 7, 3, 8, 31, 400000, tzinfo=al.KST).timestamp(),
+            datetime(2026, 12, 7, 3, 39, 19, 100000, tzinfo=al.KST).timestamp())
+DEST_SESSIONS = (
+    "02:57:51.208 Driving armed; owner=speed-1, epoch=10, axes=7, autopilot at the limit +9 %, at most 90 km/h.\n"
+    "03:00:03.998 Disengaged: lane_end (stopped at the lane's end (distance_limit): parking brake set) after 132.7 s at 0.0 km/h; "
+    "last 2 s: driver throttle 0.00 brake 0.00 steering 0.00, LCC steering, lead 4.8 m, speed set by lane_end, lane path 78 revision 17; "
+    "90 samples in x\n"
+    "03:00:13.454 Driving armed; owner=speed-1, epoch=11, axes=7, autopilot at the limit +9 %, at most 90 km/h.\n"
+    "03:00:40.507 Disengaged: game_paused (relay) after 26.6 s at 19.8 km/h; last 2 s: driver throttle 0.00, lane path 1 revision 3; 89 samples in x\n"
+    "03:08:43.454 Driving armed; owner=speed-1, epoch=12, axes=7, autopilot at the limit +9 %, at most 90 km/h.\n"
+    "03:11:49.134 Disengaged: driver_brake after 185.6 s at 45.1 km/h; last 2 s: driver throttle 0.00; 90 samples in x\n"
+    "03:37:26.318 Yard mode armed; owner=speed-1, epoch=19, axes=7; park. The pad's LB+RT cancels (stop, parking brake).\n"
+    "03:37:29.314 Disengaged: yard_cancelled (cancelled by the start button) after 2.9 s at -0.0 km/h; last 2 s: driver throttle 0.00, "
+    "LCC off; 27 samples in x\n")
+YARD_PARK = (
+    "03:37:33.816 Yard mode armed; owner=speed-1, epoch=20, axes=7; park. The pad's LB+RT cancels (stop, parking brake).\n"
+    "03:37:33.817 Yard park: cancelled -> planning (planning park)\n"
+    "03:37:35.483 Yard: plan 8 (park) ready in 1628 ms: spot 6 medium, 86.4 m, 1 change(s) of direction\n"
+    "03:37:35.483 Yard park: planning -> executing (driving the park plan 8 (spot 6 medium))\n"
+    "03:38:13.013 Maneuver: gear 3: pressing gearreverse\n"
+    "03:39:00.087 Maneuver done: at the goal\n"
+    "03:39:01.763 Yard: attach pressed at 2472.5 s to drop the trailer; the check point 0.21 m, 0.2 deg from the spot "
+    "(the game's check 1.2 m, 10 deg)\n"
+    "03:39:05.009 Yard park: wait_delivery -> done (delivered (delivered_spot 2, no job.delivered yet))\n"
+    "03:39:05.009 Yard mode ended: park done (delivered (delivered_spot 2, no job.delivered yet)), parking brake on: control released\n"
+    "03:39:05.011 Disengaged: yard_done (delivered (delivered_spot 2, no job.delivered yet)) after 91.2 s at -0.0 km/h; last 2 s: "
+    "driver throttle 0.00, LCC off; 90 samples in x\n")
+# /ets2/planning/yard_status at 03:39:00.680 (its exec, parking, runtime, state, target, task, reason and yard).
+YARD_STATUS_END = (
+    '{"exec":{"attach_ahead_m":null,"attach_lateral_m":null,"attach_tries":0,"attach_yaw_rad":null,"cusps":1,'
+    '"end_lat_m":-0.02149300871510451,"end_long_m":-0.17458225535048455,"end_yaw_rad":0.003548287892748636,"hitch_error_rad":0.0,'
+    '"lateral_m":0.0,"parked":false,"phase":"done","plan_id":8,"presses":{"attach":0,"engine":0,"gear_reverse":1,"gear_up":0,'
+    '"parking_brake":1},"reason":"at the goal","remaining_m":0.0,"replan":false,"replans":0,"segment":1,"segments":2,"source":1,'
+    '"state":"parking","uncoupled":false,"yaw_error_rad":0.0},"parking":{"distance_m":0.2057125178509137,"in_spot":true,'
+    '"in_spot_s":2.8967263999998067,"reparks":0,"yaw_deg":0.20317317471918092},"runtime":{"activation":0,"activation_name":"unnamed",'
+    '"attach_disabled":false,"auto_park_used":false,"coupling_read":true,"coupling_state":"coupled","delivered_spot":0,'
+    '"detach_disabled":false,"hud_read":true,"job_flags_read":true,"legs_fraction":1.0,"marker_read":true,"parking_marker":"green"},'
+    '"state":"executing","target":{"difficulty":"medium","kind":"spot","label":"spot 6 medium","selected":"medium","spot":6,'
+    '"x":-20048.9766,"y":9120.4961,"yaw":2.078076},"task":"park","reason":"driving the park plan 8 (spot 6 medium)",'
+    '"yard":{"by":"spot","city":"rotterdam","company":"posped","file":"posped_rotterdam_574dcc16199103a9.json","game_version":"1.62.3.3"}}')
+JUNCTION = (
+    "03:09:58.804 turn 456b66b0b4ec1422: wait at s 1402, no gap within 30 s: vehicle 2400661444160 (another junction curve, launch "
+    "from standing, in 5.2-7.0 s, margin 2.0 s)\n"
+    "03:09:58.914 turn 456b66b0b4ec1422: vehicle 2400661444160 standing 15.8 s 6 m before the space, nothing ahead of it: creeping to "
+    "s 1403 at 1.0 m/s\n"
+    "03:09:59.242 turn 456b66b0b4ec1422: vehicle 2400661444160 moved during the creep: waiting again (creep 1 of 3)\n"
+    "03:10:03.925 turn 456b66b0b4ec1422: wait at s 1402 for vehicle 2385309754352 (another junction curve, heading, in 22.5-29.0 s, "
+    "margin 5.5 s; the truck there 3.9-8.1 s)\n"
+    "03:10:10.593 Speed set by conflict 4 km/h (was lead)\n"
+    "03:10:11.682 turn 456b66b0b4ec1422: wait at s 1402, no gap within 30 s: vehicle 2397335456864 (another junction curve, launch "
+    "from standing, in 3.5-5.8 s, margin 1.7 s)\n"
+    "03:10:11.788 turn 456b66b0b4ec1422: vehicle 2397335456864 standing 9.1 s 4 m before the space, nothing ahead of it: creeping to "
+    "s 1403 at 1.0 m/s\n"
+    "03:10:15.481 turn 456b66b0b4ec1422: at the creep's end, vehicle 2397335456864 still standing\n"
+    "03:10:17.055 turn 456b66b0b4ec1422: wait at s 1403 for vehicle 2385309773072 (another junction curve, heading, in 4.5-6.2 s, "
+    "margin 1.9 s; the truck there 1.5-7.1 s)\n"
+    "03:10:22.163 turn 456b66b0b4ec1422: vehicle 2397335456864 standing 19.5 s 4 m before the space, nothing ahead of it: creeping to "
+    "s 1404 at 1.0 m/s\n"
+    "03:10:24.959 turn 456b66b0b4ec1422: vehicle 2397335456864 stayed standing 1.6 s after the creep: it yields, going\n"
+    "03:10:25.973 Speed set by junction 456b66b0b4ec1422 19 km/h (was conflict)\n"
+    "03:10:33.958 turn 456b66b0b4ec1422: lane as is stays in its lane\n"
+    "03:10:33.958 turn 456b66b0b4ec1422: vehicle 2397335456864 moved before the truck was in the space: waiting again (creep 2 of 3)\n"
+    "03:10:33.972 Speed set by emergency (stop_line) (was junction)\n"
+    "03:10:34.067 turn 456b66b0b4ec1422: vehicle 2397335456864 gone, leaving in 0.5 s (waited 0.0 s)\n")
+BARRIER_STOP = ("03:35:45.161 Stop in force: barrier 574dcc14aa1103b7:0 at s=623.9, 149.5 m ahead at 45.3 km/h, needs 0.5 m/s^2 "
+                "(barrier state unknown)\n"
+                "03:36:19.966 Stop in force: destination at s=766.9, 141.0 m ahead at 9.9 km/h, needs 0.0 m/s^2 (destination)\n"
+                "03:00:35.668 Stop in force: none (was traffic_light)\n")
+# follow.log's status lines of the 02:57 bag (path 1 only) and drive.log's line on the path drive_speed used.
+FOLLOW_0257 = (
+    '02:57:58.295 {"revision":1,"path_id":1,"updated":true,"reset":true,"end_reason":"distance_limit","left_path_id":null,"right_path_id":2}\n'
+    '02:58:55.266 {"revision":2,"path_id":1,"updated":true,"reset":false,"end_reason":"distance_limit","left_path_id":null,"right_path_id":null}\n'
+    '02:59:42.375 {"revision":3,"path_id":1,"updated":true,"reset":false,"end_reason":"distance_limit","left_path_id":null,"right_path_id":22}\n')
+DRIVE_0257 = ("02:59:43.200 Stop point: s=1064.17 on path 1 (also s=354.472 on path 22) (traffic light 456b66b0e8ac09f8:3)\n"
+              "02:59:43.528 Speed set by lane end in 133 m (path 78 revision 17, distance_limit) (was set)\n")
+
+
+def dest_lines(text):
+    return al.parse_log(text, T_DEST)
+
+
+def dclock(hms):
+    return al.log_time(tuple(hms.split(":")), T_DEST)
+
+
+class DestinationDrive(unittest.TestCase):
+    def test_only_the_recordings_window_counts(self):
+        drive = al.parse_drive_log(dest_lines(DEST_SESSIONS))
+        ss = dg.sessions(signals(), dt.Logs(drive=drive))
+        kept, outside = dg.in_window(ss, *BAG_0308)
+        # The 03:00:03.9 lane_end and the 03:00:40.5 pause belong to the 02:57 bag.
+        self.assertEqual(outside, 2)
+        self.assertEqual([s["reason"] for s in kept], ["driver_brake", "yard_cancelled"])
+        late = dt.anomaly("state_age", 4, dclock("03:00:40.191"), dclock("03:00:40.191"), "x", "Game state late")
+        stop = dt.anomaly("unexplained_stop", 2, dclock("03:09:54.4"), dclock("03:10:13.3"), "x", "")
+        self.assertEqual(dt.in_bag([late, stop], *BAG_0308), ([stop], 1))
+
+    def test_yard_sessions_leave_out_the_road_checks(self):
+        drive = al.parse_drive_log(dest_lines(DEST_SESSIONS + YARD_PARK))
+        ss = dg.sessions(signals(), dt.Logs(drive=drive))
+        self.assertEqual([s["yard"] for s in ss], [False, False, False, True, True])
+        windows = dg.yard_windows(ss, BAG_0308[1])
+        self.assertEqual([(round(a - T_DEST, 3), round(b - T_DEST, 3)) for a, b in windows], [(2246.318, 2249.314), (2253.816, 2345.011)])
+        found = [dt.anomaly("lane_lost", 2, dclock("03:37:36.7"), dclock("03:39:04.9"), "a", ""),
+                 dt.anomaly("reverse", 2, dclock("03:38:15.9"), dclock("03:38:59.7"), "b", ""),
+                 dt.anomaly("decision_state", 3, dclock("03:37:33.8"), dclock("03:39:05.3"), "c", ""),
+                 dt.anomaly("decision_state", 3, dclock("03:37:26.3"), dclock("03:37:29.2"), "d", ""),
+                 dt.anomaly("collision", 1, dclock("03:38:20.0"), dclock("03:38:20.1"), "e", ""),
+                 dt.anomaly("lane_lost", 2, dclock("03:35:00.0"), dclock("03:35:04.0"), "f", "")]
+        kept, dropped = dt.outside_yard(found, windows)
+        self.assertEqual([a["title"] for a in kept], ["e", "f"])
+        self.assertEqual([a["title"] for a in dropped], ["a", "b", "c", "d"])
+
+    def test_yard_lines_and_status(self):
+        ev = al.parse_drive_log(dest_lines(YARD_PARK))["events"]
+        y = al.yard_log(ev, dclock("03:37:33.816"), dclock("03:39:05.011"))
+        self.assertEqual(y["task"], "park")
+        self.assertEqual(y["plans"], [{"id": 8, "kind": "park", "label": "spot 6 medium", "length_m": 86.4, "cusps": 1}])
+        self.assertTrue(y["check"].startswith("the check point 0.21 m, 0.2 deg from the spot"))
+        self.assertTrue(y["ended"].startswith("park done (delivered"))
+        self.assertEqual(y["reverse_presses"], 1)
+        row = al.yard_status_row(json.loads(YARD_STATUS_END))
+        self.assertEqual((row["state"], row["task"], row["target"], row["spot"], row["yard"]),
+                         ("executing", "park", "spot 6 medium", 6.0, "posped rotterdam"))
+        self.assertEqual((row["park_dist_m"], row["park_yaw_deg"], row["in_spot"]), (0.2057125178509137, 0.20317317471918092, 1.0))
+        self.assertEqual((row["end_lat_m"], row["end_long_m"], row["cusps"], row["marker"]), (-0.02149300871510451, -0.17458225535048455, 1.0, "green"))
+        self.assertTrue(math.isnan(al.yard_status_row({"exec": None})["end_lat_m"]))
+
+    def test_a_stop_at_a_junction_yield_is_explained(self):
+        ev = al.parse_drive_log(dest_lines(JUNCTION))["events"]
+        w = al.junction_wait(ev, dclock("03:10:00.4"), dclock("03:10:25.9"))
+        self.assertEqual(w["prefabs"], ["456b66b0b4ec1422"])
+        self.assertEqual(w["vehicles"], ["2385309754352", "2397335456864", "2385309773072"])
+        self.assertEqual((w["waits"], w["no_gap"], w["creeps"], w["conflict_kmh"]), (3, 1, 2, [4.0]))
+        self.assertIn("it yields, going", w["went"])
+        self.assertEqual(w["meets"], ["another junction curve"])
+        stop = dt.anomaly("unexplained_stop", 2, dclock("03:10:15.4"), dclock("03:10:23.9"), "이유 없이 섬(ACC 켜짐)", "")
+        dt.explain_stops([stop], dt.Logs(drive=al.parse_drive_log(dest_lines(JUNCTION))))
+        self.assertEqual((stop["kind"], stop["severity"], stop["confidence"]), ("junction_wait", 3, "high"))
+        self.assertIn("456b66b0b4ec1422", stop["title"])
+        self.assertIn("2397335456864", stop["evidence"])
+        # No wait line around it: it stays unexplained.
+        other = dt.anomaly("unexplained_stop", 2, dclock("03:20:00.0"), dclock("03:20:05.0"), "x", "")
+        dt.explain_stops([other], dt.Logs(drive=al.parse_drive_log(dest_lines(JUNCTION))))
+        self.assertEqual(other["kind"], "unexplained_stop")
+
+    def test_emergency_on_the_wait_line(self):
+        ev = al.parse_drive_log(dest_lines(JUNCTION))["events"]
+        e = al.emergency_cause(ev, dclock("03:10:33.9"))
+        self.assertEqual(e["what"], "stop_line")
+        self.assertTrue(any("waiting again (creep 2 of 3)" in b for _, b in e["before"]))
+        self.assertTrue(any("2397335456864 gone, leaving in 0.5 s" in b for _, b in e["after"]))
+        self.assertIsNone(al.emergency_cause(ev, dclock("03:10:20.0")))
+
+    def test_stop_for_a_barrier_of_unknown_state(self):
+        stops = al.parse_planner_log(dest_lines(BARRIER_STOP))["stops"]
+        stops.sort(key=lambda x: x[0])
+        d = stops[1][1]
+        self.assertEqual((d["kind"], d["key"], d["s"], d["ahead_m"], d["kmh"], d["unknown"]),
+                         ("barrier", "574dcc14aa1103b7:0", 623.9, 149.5, 45.3, True))
+        self.assertEqual((stops[0][1]["kind"], stops[0][1]["was"]), ("none", "traffic_light"))
+        held = al.stop_in_force_at(stops, dclock("03:36:17.128"))
+        self.assertEqual(held[1]["key"], "574dcc14aa1103b7:0")
+        self.assertEqual(al.stop_in_force_at(stops, dclock("03:36:20.0"))[1]["kind"], "destination")
+        self.assertIsNone(al.stop_in_force_at(stops, dclock("03:05:00.0")))
+        # drive.log's speed lines: 0.598 m/s at 03:36:06.526, 0.004 m/s at 03:36:07.529 and standing to 03:36:16.678.
+        times = [dclock(h) for h in ("03:36:05.514", "03:36:06.526", "03:36:07.529", "03:36:08.557", "03:36:12.634", "03:36:16.678")]
+        veh = {"t": np.array(times), "speed": np.array([0.653366, 0.598391, 0.00386299, -0.00101402, 0.000239594, -2.32296e-05])}
+        stand = dt.standing_before(signals(vehicle=veh), dclock("03:36:17.128"))
+        self.assertTrue(dclock("03:36:17.128") - dclock("03:36:07.529") <= stand <= dclock("03:36:17.128") - dclock("03:36:06.526"))
+        passed = dt.anomaly("stop_passed", 2, dclock("03:36:04.3"), dclock("03:36:19.8"), "정지선을 넘음(차단기 574dcc14aa1103b7:0)", "0.5 m")
+        top = dg.infer(context(t=dclock("03:36:17.128"), stop_unknown=held, stand_s=stand, stop_passed=[passed]))
+        self.assertEqual((top[0][1], top[0][2]), ("high", "stop_unknown"))
+        self.assertEqual(top[1][2], "late_stop")
+        self.assertEqual(dg.infer(context(stop_unknown=held, stand_s=1.0, stop_passed=[passed]))[0][2], "late_stop")
+
+    def test_drive_on_a_path_the_provider_does_not_have(self):
+        follow = al.parse_follow_log(dest_lines(FOLLOW_0257))
+        drive = al.parse_drive_log(dest_lines(DRIVE_0257))
+        # The 02:57 bag: drive_speed on path 78 from its arming at 02:57:51.2 to the lane end at 03:00:04.0.
+        t = np.arange(dclock("02:57:51.2"), dclock("03:00:04.0"), 0.1)
+        assist = {"t": t, "lane_path_id": np.full(len(t), 78), "lcc_state": np.ones(len(t)), "acc_active": np.ones(len(t), bool)}
+        found = dt.lane_path_mismatch(signals(assist=assist), dt.Logs(drive=drive, follow=follow))
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual(found[0]["t0"], dclock("02:57:58.295"), delta=0.11)
+        self.assertIn("path 78 revision 17", found[0]["evidence"])
+        self.assertIn("path 1 revision 1", found[0]["evidence"])
+        top = dg.infer(context(reason="lane_end", end_reason="distance_limit", path_mismatch=found))[0]
+        self.assertEqual((top[1], top[2]), ("high", "lane_end_stale"))
+        self.assertEqual(dg.infer(context(reason="lane_end", end_reason="distance_limit"))[0][2], "lane_end")
+        # A lane change: drive on the side path 96 for 2.6 s (03:11:41.1) before the provider's status names it.
+        t = np.arange(dclock("03:11:30.0"), dclock("03:11:49.1"), 0.1)
+        pid = np.where(t < dclock("03:11:41.1"), 1, np.where(t < dclock("03:11:43.7"), 96, 97))
+        follow = al.parse_follow_log(dest_lines(
+            '03:10:57.845 {"revision":5,"path_id":1,"updated":true,"end_reason":"player_blocked","left_path_id":null,"right_path_id":89}\n'
+            '03:11:43.525 {"revision":6,"path_id":97,"updated":true,"end_reason":"distance_limit","left_path_id":null,"right_path_id":null}\n'))
+        assist = {"t": t, "lane_path_id": pid, "lcc_state": np.ones(len(t)), "acc_active": np.ones(len(t), bool)}
+        self.assertEqual(dt.lane_path_mismatch(signals(assist=assist), dt.Logs(follow=follow)), [])
+
+
+FOLLOW_FLIP = (
+    "02:57:45.217 route: C:\\x\\follow-lane.route.json game revision 3, 118 prefabs\n"
+    "03:08:51.671 prefab mod_ger_97 456b66b0116c0976 at (-1601.4, 9236.4): exits [1:1:ger2:0.1 2:1:ger2:15.0] route 1, "
+    "lane rank 0->0, curves [1], join 0.000 m 0.00 deg\n"
+    '03:08:51.685 {"revision":4,"path_id":1,"updated":true,"reset":false,"end_reason":"distance_limit","left_path_id":null,'
+    '"right_path_id":22}\n'
+    "03:11:43.507 prefab mod_ger_97 456b66b0116c0976 at (-1599.7, 9269.9): exits [2:1:ger2:2.5] through 2, lane rank 0->0, "
+    "curves [0], join 0.000 m 0.00 deg\n"
+    '03:11:43.525 {"revision":6,"path_id":97,"updated":true,"reset":true,"end_reason":"distance_limit","left_path_id":null,'
+    '"right_path_id":null}\n')
+
+
+class RouteLaneChange(unittest.TestCase):
+    def test_reversing_after_the_planners_route_lane_change(self):
+        # 03:11:49.134 (bag 20261207-030828-b303b1c8): the planner's "lane change right (route)" from 03:11:32.466, the
+        # lane change from 03:11:41.1, the right lane misses the route's exit (prefab 456b66b0116c0976), the driver
+        # braked and reversed from 03:11:53.9.
+        t = dclock("03:11:49.134")
+        rev = dt.anomaly("reverse", 3, dclock("03:11:53.9"), dclock("03:12:10.0"), "후진", "16.1 s, 최대 25.5 km/h, 78.5 m")
+        miss = dt.anomaly("route_mismatch", 2, dclock("03:11:43.5"), dclock("03:11:52.0"), "차로가 경로 출구에 갈 수 없음(prefab 456b66b0116c0976)", "")
+        c = context(t=t, reverse_after=[rev], mismatch=[(miss, 65.0)], lane_change=[(dclock("03:11:41.1"), 1)],
+                    route_lane_change=(dclock("03:11:32.466"), "lane change right (route): no lane on that side"))
+        top = dg.infer(c)[0]
+        self.assertEqual((top[1], top[2]), ("high", "route_lane_change"))
+        self.assertIn("456b66b0116c0976", top[0])
+        # Without the planner's route lane change it stays the reversing rule.
+        self.assertEqual(dg.infer(dict(c, route_lane_change=None))[0][2], "reverse_after")
+
+    def test_route_exit_lost_by_the_lane_change_not_the_provider(self):
+        # follow.log: prefab 456b66b0116c0976 left by the route's exit 1 at 03:08:51.671, by exit 2 at 03:11:43.507 on path
+        # 97 after the planner's route lane change to the right (decision 03:11:32.466, lane change 03:11:41.148).
+        follow = al.parse_follow_log(dest_lines(FOLLOW_FLIP))
+        drive = al.parse_drive_log(dest_lines(
+            "03:11:41.148 Lane change to the right over 55.5654 m (into a lane that leaves this one after the change: the path stays "
+            "on the lanes) (shortened to stay on the lanes)\n"))
+        planner = al.parse_planner_log(dest_lines("03:11:32.466 Decision: lane change right (route): no lane on that side\n"))
+        flips = [a for a in dt.provider(signals(), dt.Logs(drive=drive, follow=follow, planner=planner)) if a["kind"] == "route_flip"]
+        self.assertEqual(len(flips), 1)
+        self.assertIn("456b66b0116c0976", flips[0]["title"])
+        self.assertIn("lane change right (route)", flips[0]["cause"])
+        self.assertFalse(flips[0]["cause"].startswith("provider"))
+        # Without the lane change line the flip stays the provider's restart inside the prefab.
+        alone = [a for a in dt.provider(signals(), dt.Logs(follow=al.parse_follow_log(dest_lines(FOLLOW_FLIP))))
+                 if a["kind"] == "route_flip"]
+        self.assertTrue(alone[0]["cause"].startswith("provider"))
+
 
 class Report(unittest.TestCase):
     def test_rank_and_csv(self):

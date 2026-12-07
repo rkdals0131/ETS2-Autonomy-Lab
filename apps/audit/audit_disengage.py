@@ -3,8 +3,11 @@ disengage.jsonl, else the relay's DriveState), each disengagement's context in t
 after it, and rules that estimate the most likely reason with how sure they are. Pure: works on
 audit_detect.Signals, audit_detect.Logs and the anomalies the other detectors found.
 """
+import collections
 from datetime import datetime
+import json
 import math
+import re
 
 import numpy as np
 
@@ -62,7 +65,9 @@ def sessions(sig, logs):
             out.append({"start": start, "end": e["_t"], "set_kmh": e.get("set_speed_kmh") or math.nan, "reason": e.get("reason", ""),
                         "detail": e.get("detail", ""), "kmh": math.nan, "line": "", "last2s": "", "source": "disengage.jsonl"})
         out.sort(key=lambda s: s["start"])
+        yard_starts = logs.drive.get("yard_armed", [])
         for s in out:
+            s["yard"] = s["reason"].startswith("yard_") or any(abs(t - s["start"]) < 0.05 for t in yard_starts)
             if s["end"] is None:
                 continue
             match = [e for e in logs.disengage if abs(e["_t"] - s["end"]) < 1.0]
@@ -79,8 +84,32 @@ def sessions(sig, logs):
         name = {3: "game_paused", 2: "driver_takeover"}.get(code, "released")
         v = sig.at("vehicle", "speed", t[b], 0.5)
         out.append({"start": t[a], "end": end, "set_kmh": math.nan, "reason": name if end else "", "detail": "relay state",
-                    "kmh": v * 3.6 if math.isfinite(v) else math.nan, "line": "", "last2s": "", "source": "DriveState", "jsonl": None})
+                    "kmh": v * 3.6 if math.isfinite(v) else math.nan, "line": "", "last2s": "", "source": "DriveState", "jsonl": None,
+                    "yard": False})
     return out
+
+
+def in_window(sessions_, start, end):
+    """The sessions of one recording (start, end: its window) from those of the whole log folder, which can
+    cover several recordings: (kept, outside) with outside the number of disengagements outside the window.
+    A session still armed when the recording ended keeps end None."""
+    kept, outside = [], 0
+    for s in sessions_:
+        e = s["end"]
+        if e is not None and not start <= e <= end:
+            outside += 1
+            if e < start or s["start"] > end:
+                continue
+            s = dict(s, end=None, reason="", detail="")
+        elif s["start"] > end:
+            continue
+        kept.append(s)
+    return kept, outside
+
+
+def yard_windows(sessions_, t_end):
+    """(start, end) of the yard-mode sessions (end t_end while still armed)."""
+    return [(s["start"], s["end"] if s["end"] is not None else t_end) for s in sessions_ if s.get("yard")]
 
 
 def _onsets(sig, t, window=12.0):
@@ -304,7 +333,7 @@ def context(sig, logs, s, anomalies, all_sessions):
         c["lane_far_m"] = far[-1] if far else math.nan
     eps = [e for e in al.no_steer_episodes(ev) if s["start"] - 0.5 <= e["start"] <= t + 0.5]
     c["no_steer"] = eps[-1] if eps else None
-    c["capture"], c["lane_changes"], c["let_go"] = None, [], None
+    c["capture"], c["lane_changes"], c["let_go"], c["curve_entry"] = None, [], None, None
     if c["no_steer"]:
         t_go = c["no_steer"]["start"]
         search = [(tt, b) for tt, b in ev if t_go - 2.0 <= tt <= t_go + 0.5 and b.startswith("LCC: searching for a lane")]
@@ -314,6 +343,15 @@ def context(sig, logs, s, anomalies, all_sessions):
         # The search line's offset (logged first, full precision) and the autopilot line's capture range.
         c["capture"] = al.lcc_capture((search[-1][1] + " " if search else "") + c["no_steer"]["line"])
         c["lane_changes"] = al.lane_file_changes(ev, t_go - dt.TH["lane_swap_before_s"], t_go + dt.TH["lane_swap_after_s"])
+        c["curve_entry"] = curve_entry(sig, t_go)
+    asked = [(tt, d) for tt, d in logs.planner["decisions"] if t - 20 <= tt <= t and re.match(r"^lane change (left|right) \(route\)", d)]
+    c["route_lane_change"] = asked[0] if asked else None
+    # The planner's stop in force at t when its state was unknown, and how long the truck had stood.
+    held = al.stop_in_force_at(logs.planner.get("stops", []), t)
+    c["stop_unknown"] = held if held and held[1]["unknown"] else None
+    c["stand_s"] = dt.standing_before(sig, t)
+    c["path_mismatch"] = [a for a in anomalies if a["kind"] == "lane_path_mismatch" and a["t0"] <= t and a["t1"] >= t - 2.0]
+    c["yard"] = None
     return c
 
 
@@ -362,6 +400,8 @@ def infer(c):
     if reason.startswith("yard_"):
         out.append((f"야드 모드가 끝나 넘김: {REASON_KO.get(reason, reason)}" + (f"({c['detail']})" if c["detail"] else ""),
                     "high", "yard"))
+    elif c.get("yard") and reason in DRIVER_REASONS:
+        out.append((f"야드 모드 중 운전자가 끔({REASON_KO.get(reason, reason)})", "medium", "yard"))
     if c["collision"] or c["contact"]:
         col = (c["collision"] or c["contact"])[0]
         why = f"충돌 {al.clock_text(col['t0'])}: {col['evidence']}"
@@ -374,6 +414,17 @@ def infer(c):
         if c["reverse_after"] or c["reverse_before"]:
             why += "; 이어서 운전자가 후진"
         out.append((why, "high", "collision"))
+    held = c.get("stop_unknown")
+    if reason in DRIVER_REASONS and held and c.get("stand_s", 0.0) >= 5.0 and not c.get("yard"):
+        th, d = held
+        what = {"barrier": "차단기", "traffic_light": "신호"}.get(d["kind"], d["kind"])
+        out.append((f"planner가 상태를 모르는 {what}({d['key']}) 앞에 세워 둔 채 {c['stand_s']:.0f} s 섬 → 운전자가 넘겨받음"
+                    f"(planner {al.clock_text(th)}부터 \"{d['note']}\", 처음 {d['ahead_m']:.0f} m 앞)",
+                    "high" if c["stand_s"] >= dt.TH["unknown_stand_s"] else "medium", "stop_unknown"))
+    if reason == "lane_end" and c.get("path_mismatch"):
+        a = c["path_mismatch"][0]
+        out.append((f"drive가 provider와 다른 차로 파일을 따라가다 그 파일 끝에서 섬({al.clock_text(a['t0'])}부터 {a['evidence']}): {a['cause']}",
+                    "high", "lane_end_stale"))
     if reason == "lane_end":
         end = c["end_reason"] or ""
         if end in dt.SITE_END_REASONS:
@@ -394,7 +445,7 @@ def infer(c):
     # The autopilot's own ends (P1-15, P1-16): the detail says what happened.
     if reason == "destination_arrived":
         out.append(("목적지에 서서 주차 브레이크를 걸고 넘김" + (f"({c['detail']})" if c["detail"] else ""), "high", "arrived"))
-    driver = reason in DRIVER_REASONS
+    driver = reason in DRIVER_REASONS and not c.get("yard")
     if driver and c["reverse_after"] and not c["collision"]:
         rev = c["reverse_after"][0]
         rev_words = f"({al.clock_text(rev['t0'])} {rev['evidence'].split(', 운전자')[0]})"
@@ -402,7 +453,10 @@ def infer(c):
         if c["lane_change"]:
             t_lc, side = c["lane_change"][0]
             lc = f"; 해제는 {'왼쪽' if side < 0 else '오른쪽'} 차선 변경 시작 {c['t'] - t_lc:.1f} s 뒤"
-        if route or ends:
+        if (route or ends) and c.get("route_lane_change") and c["lane_change"]:
+            out.append((f"운전자가 서서 후진{rev_words}: {_route_lane_change_words(c)} — " + "; ".join((route + ends)[:3]),
+                        "high", "route_lane_change"))
+        elif route or ends:
             out.append((f"운전자가 서서 후진{rev_words}: 트럭이 가려던 길이 아님(차로가 잘못된 길로 감){lc} — " + "; ".join((route + ends)[:3]),
                         "high" if route else "medium", "reverse_after"))
         else:
@@ -481,6 +535,36 @@ def infer(c):
     return out
 
 
+def _route_lane_change_words(c):
+    """The planner's route lane change the truck made before a disengagement, as words."""
+    t_ask, words = c["route_lane_change"]
+    t_lc, side = c["lane_change"][0]
+    return (f"planner의 경로 차선 변경({words.split(':')[0]}, {al.clock_text(t_ask)})으로 {'왼쪽' if side < 0 else '오른쪽'} 차로에 "
+            f"들어감(해제 {c['t'] - t_lc:.1f} s 전 시작): 그 차로가 경로 출구에 닿지 않음")
+
+
+def curve_entry(sig, t_go, before_s=3.0):
+    """How the truck came into the lane's curve in the before_s seconds up to t_go (LCC letting go): the largest
+    speed over the ACC's target (m/s) with that speed and target, the deepest deceleration target (m/s^2) and the
+    largest lateral acceleration the lane's curvature asks at the truck's speed (v^2 |curvature|). None without
+    the assist topic."""
+    if not sig.has("assist"):
+        return None
+    a, b = sig.window("assist", t_go - before_s, t_go)
+    if b - a < 2:
+        return None
+    tt = sig.t("assist")[a:b]
+    v = sig.many("vehicle", "speed", tt, 0.3)
+    tgt = sig.f("assist", "target_speed_mps")[a:b]
+    over = v - tgt
+    if not np.any(np.isfinite(over)):
+        return None
+    k = int(np.nanargmax(over))
+    return {"over_mps": float(over[k]), "v_mps": float(v[k]), "target_mps": float(tgt[k]),
+            "accel_min": float(np.nanmin(sig.f("assist", "accel_target_mps2")[a:b])),
+            "lat_need": float(np.nanmax(v ** 2 * np.abs(sig.f("assist", "lane_curvature")[a:b])))}
+
+
 def _start_failed(c):
     """autopilot_start_failed: the truck off the map's lanes, in a yard with no job, the lane file far."""
     why = "자율주행 시작 실패: 지도 차로 밖"
@@ -512,10 +596,22 @@ def _no_lane(c):
     steered, the autopilot stopped and handed over; a collision while nobody steered folded in."""
     t_go = c["let_go"] if c["let_go"] is not None else c["t"]
     changes = c["lane_changes"]
-    if changes:
+    fast = c.get("curve_entry")
+    fast = fast if fast and fast["over_mps"] > dt.TH["acc_speed_err_mps"] and fast["lat_need"] > dt.TH["lat_accel_mps2"] else None
+    close = any(-3.0 <= tt - t_go <= dt.TH["lane_swap_after_s"] for tt, _, _ in changes)
+    speed_words = (f"놓기 전 3 s에 {fast['v_mps']:.1f} m/s, ACC 목표 {fast['target_mps']:.1f} m/s(+{fast['over_mps']:.1f} m/s), 감속 목표는 "
+                   f"최소 {fast['accel_min']:.2f} m/s²뿐, 곡선이 요구한 횡가속 {fast['lat_need']:.1f} m/s²") if fast else ""
+    if fast and not close:
+        why = "곡선에 너무 빠르게 들어가 LCC가 차로를 놓음: " + speed_words
+        if changes:
+            why += "; 그 전 차로 파일 바뀜: " + "; ".join(f"{al.clock_text(tt)} {LANE_CHANGE_KO[kind]}({tt - t_go:+.1f} s)" for tt, kind, _ in changes[:2])
+        conf, rule = "high", "no_lane_fast"
+    elif changes:
         why = "차로 파일이 바뀌어 LCC가 놓음: " + "; ".join(
             f"{al.clock_text(tt)} {LANE_CHANGE_KO[kind]}({tt - t_go:+.1f} s, \"{body[:90]}\")" for tt, kind, body in changes[:3])
-        conf, rule = ("high" if any(-3.0 <= tt - t_go <= dt.TH["lane_swap_after_s"] for tt, _, _ in changes) else "medium"), "no_lane_swap"
+        conf, rule = ("high" if close else "medium"), "no_lane_swap"
+        if fast:
+            why += "; 그때 속도도 빠름: " + speed_words
     else:
         why, conf, rule = "LCC가 차로를 놓음(그 앞뒤에 차로 파일 바뀜 없음)", "medium", "no_lane"
     cap = _capture_words(c["capture"])
@@ -545,7 +641,9 @@ def _input_ko(k):
 
 
 def facts_text(c):
-    """The context as short Korean lines for the report."""
+    """The context as short Korean lines for the report (a yard session's: yard_text)."""
+    if c.get("yard"):
+        return yard_text(c["yard"])
     lines = []
     on = c["onsets"]
     if on:
@@ -578,15 +676,18 @@ def _f(v, digits):
     return "-" if v is None or (isinstance(v, float) and not math.isfinite(v)) else f"{v:.{digits}f}"
 
 
-def disengagements(sig, logs, anomalies):
+def disengagements(sig, logs, anomalies, sessions_=None, dropped=()):
     """An anomaly per disengagement (kind "disengage", severity 1) with the most likely reason, plus the
-    contexts (for the report)."""
-    ss = sessions(sig, logs)
+    contexts (for the report). sessions_: the sessions to use (default: all of the logs); dropped: the
+    road findings left out inside yard sessions (for their summary)."""
+    ss = sessions(sig, logs) if sessions_ is None else sessions_
     out, contexts = [], []
     for s in ss:
         if s["end"] is None:
             continue
         c = context(sig, logs, s, anomalies, ss)
+        if s.get("yard"):
+            c["yard"] = yard_summary(sig, logs, s, anomalies, dropped)
         cands = infer(c)
         c["candidates"] = cands
         contexts.append(c)
@@ -601,3 +702,98 @@ def disengagements(sig, logs, anomalies):
                               ev, main + (f" | 다른 가능성: {others}" if others else ""), conf, logs=logs_near,
                               score=10.0 if rule in ("collision",) else 5.0, group="disengage"))
     return out, contexts, ss
+
+
+# ---- yard sessions ---------------------------------------------------------------------------------
+
+YARD_SAFETY = ("collision", "contact", "near", "hard_decel", "hitch", "blocked", "lateral_accel")
+
+
+def yard_summary(sig, logs, s, anomalies=(), dropped=()):
+    """One yard-mode session: task, yard, target spot, plan, duration, distance, reversing, the final error to
+    the spot, the outcome, the safety findings inside it and the road findings left out. From drive.log's
+    yard lines, /ets2/planning/yard_status and /ets2/game/events, whichever has them."""
+    t0 = s["start"]
+    t1 = s["end"] if s["end"] is not None else sig.end
+    y = al.yard_log(logs.drive["events"], t0, t1)
+    out = {"start": t0, "end": t1, "duration_s": t1 - t0, "reason": s["reason"], "detail": s["detail"], "task": y["task"],
+           "plans": y["plans"], "check": y["check"], "ended": y["ended"], "lines": y["lines"], "yard": "", "target": "",
+           "distance_m": math.nan, "reverse_s": 0.0, "reverse_m": math.nan, "reverse_kmh": math.nan, "park_dist_m": math.nan,
+           "park_yaw_deg": math.nan, "end_lat_m": math.nan, "end_long_m": math.nan, "end_yaw_rad": math.nan,
+           "delivered": None}
+    if sig.has("yard"):
+        a, b = sig.window("yard", t0 - 0.5, t1 + 1.5)
+        for k in range(a, b):
+            if not out["task"] or out["task"] == "none":
+                out["task"] = str(sig.f("yard", "task")[k])
+            for key in ("yard", "target"):
+                v = str(sig.f("yard", key)[k])
+                if v:
+                    out[key] = v
+            for key in ("park_dist_m", "park_yaw_deg", "end_lat_m", "end_long_m", "end_yaw_rad"):
+                v = float(sig.f("yard", key)[k])
+                if math.isfinite(v):
+                    out[key] = v
+    if sig.has("pose"):
+        a, b = sig.window("pose", t0, t1)
+        if b - a > 1:
+            out["distance_m"] = float(al.path_length(sig.f("pose", "x")[a:b], sig.f("pose", "y")[a:b])[-1])
+    if sig.has("vehicle"):
+        a, b = sig.window("vehicle", t0, t1)
+        tt, v = sig.t("vehicle")[a:b], np.nan_to_num(sig.f("vehicle", "speed")[a:b])
+        rr = al.runs(v < -0.3, tt, 0.0, 0.3)
+        out["reverse_s"] = float(sum(tt[j] - tt[i] for i, j in rr))
+        if rr:
+            out["reverse_kmh"] = float(-np.min(v) * 3.6)
+            if sig.has("pose"):
+                dist = 0.0
+                for i, j in rr:
+                    p0, p1 = sig.window("pose", tt[i], tt[j])
+                    if p1 - p0 > 1:
+                        dist += float(al.path_length(sig.f("pose", "x")[p0:p1], sig.f("pose", "y")[p0:p1])[-1])
+                out["reverse_m"] = dist
+    if sig.has("game_event"):
+        a, b = sig.window("game_event", t0, t1 + 15.0)
+        for k in range(a, b):
+            if str(sig.f("game_event", "id")[k]) == "job.delivered":
+                try:
+                    out["delivered"] = (float(sig.t("game_event")[k]), json.loads(str(sig.f("game_event", "attributes")[k])))
+                except ValueError:
+                    out["delivered"] = (float(sig.t("game_event")[k]), {})
+    out["safety"] = [a for a in anomalies if a["kind"] in YARD_SAFETY and a["t1"] >= t0 and a["t0"] <= t1]
+    out["left_out"] = dict(collections.Counter(a["kind"] for a in dropped if a["t1"] >= t0 - 3 and a["t0"] <= t1 + 3))
+    return out
+
+
+def yard_text(y):
+    """A yard session as short Korean lines."""
+    lines = []
+    kinds = [y["task"]] if y["task"] else []
+    for p in y["plans"]:
+        if p["kind"] not in kinds:
+            kinds.append(p["kind"])
+    plans = ", ".join(f"{p['kind']} {p['label']} {p['length_m']:.1f} m·방향 바꿈 {p['cusps']}번" for p in y["plans"][-3:])
+    lines.append(f"야드 작업 {' → '.join(kinds) or '-'}" + (f": {y['yard']}" if y["yard"] else "")
+                 + (f"; 계획 {len(y['plans'])}개({plans})" if plans else ""))
+    lines.append(f"{al.clock_text(y['start'])}–{al.clock_text(y['end'])} {y['duration_s']:.0f} s, 거리 {_f(y['distance_m'], 1)} m, "
+                 f"후진 {y['reverse_s']:.0f} s" + (f"({_f(y['reverse_m'], 1)} m, 최대 {_f(y['reverse_kmh'], 1)} km/h)" if y["reverse_s"] > 0 else ""))
+    err = []
+    if math.isfinite(y["park_dist_m"]):
+        err.append(f"자리까지 {y['park_dist_m']:.2f} m·{_f(y['park_yaw_deg'], 1)}°(yard_status)")
+    if math.isfinite(y["end_lat_m"]):
+        err.append(f"계획 끝에서 옆 {y['end_lat_m']:+.2f} m·앞뒤 {y['end_long_m']:+.2f} m·방향 {math.degrees(y['end_yaw_rad']):+.1f}°")
+    if y["check"]:
+        err.append(f"drive.log: \"{y['check'][:110]}\"")
+    if err:
+        lines.append("마지막 위치: " + "; ".join(err))
+    outcome = f"{REASON_KO.get(y['reason'], y['reason']) or '켜진 채 기록 끝'}" + (f"({y['detail']})" if y["detail"] else "")
+    if y["delivered"]:
+        tdl, attr = y["delivered"]
+        outcome += (f"; 게임 job.delivered {al.clock_text(tdl)}"
+                    + (f"(화물 손상 {100 * attr['cargo.damage']:.1f}%)" if isinstance(attr.get("cargo.damage"), (int, float)) else ""))
+    lines.append("결과: " + outcome)
+    if y["safety"]:
+        lines.append("야드 안 안전 항목: " + "; ".join(f"{a['title']} {al.clock_text(a['t0'])}" for a in y["safety"][:4]))
+    if y["left_out"]:
+        lines.append("뺀 도로 주행 검사: " + ", ".join(f"`{k}` {n}" for k, n in sorted(y["left_out"].items())))
+    return lines

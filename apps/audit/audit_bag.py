@@ -17,7 +17,9 @@ from pathlib import Path
 
 import numpy as np
 
-CACHE_VERSION = 4
+import audit_lib as al
+
+CACHE_VERSION = 5
 
 VEHICLE = "/ets2/vehicle/state"
 POSE = "/ets2/ground_truth/ego/pose"
@@ -36,6 +38,8 @@ SEMAPHORES = "/ets2/ground_truth/semaphores"
 LANE = "/ets2/drive/lane"
 DIAGNOSTICS = "/diagnostics"
 IMU = "/ets2/imu/data_raw"
+YARD_STATUS = "/ets2/planning/yard_status"
+GAME_EVENTS = "/ets2/game/events"
 
 ASSIST_FIELDS = ("lcc_state", "acc_active", "lane_path_id", "lane_s_m", "lane_remaining_m", "lateral_offset_m",
                  "heading_error_rad", "merge_offset_m", "merge_heading_rad", "lane_curvature", "lane_source",
@@ -142,7 +146,8 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
     factory = DecoderFactory()
     decoders = {}
     g = {name: _Group() for name in ("vehicle", "pose", "trailer", "actuation", "drive", "powertrain", "assist",
-                                     "behavior", "stop", "turn_signal", "activate", "policy", "diag", "imu")}
+                                     "behavior", "stop", "turn_signal", "activate", "policy", "diag", "imu",
+                                     "yard", "game_event")}
     traffic, semaphores, lane = _Ragged(), _Ragged(), _Ragged()
     times, sizes, types = {}, {}, {}
     last_traffic = last_sema = -1e18
@@ -177,7 +182,7 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
                     continue
                 last_sema = t
             elif topic not in (VEHICLE, POSE, TRAILER, ACTUATION, DRIVE_STATE, POWERTRAIN, ASSIST, BEHAVIOR, STOP,
-                               TURN_SIGNAL, ACTIVATE, POLICY, LANE, DIAGNOSTICS, IMU):
+                               TURN_SIGNAL, ACTIVATE, POLICY, LANE, DIAGNOSTICS, IMU, YARD_STATUS, GAME_EVENTS):
                 continue
             key = channel.id
             if key not in decoders:
@@ -258,6 +263,18 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
             elif topic == IMU:
                 a = m.linear_acceleration
                 g["imu"].add(t=t, ax=a.x, ay=a.y, az=a.z, wz=m.angular_velocity.z)
+            elif topic == YARD_STATUS:
+                try:
+                    d = json.loads(m.data)
+                except ValueError:
+                    continue
+                g["yard"].add(t=t, **al.yard_status_row(d))
+            elif topic == GAME_EVENTS:
+                try:
+                    d = json.loads(m.data)
+                except ValueError:
+                    continue
+                g["game_event"].add(t=t, id=str(d.get("id", "")), attributes=json.dumps(d.get("attributes") or {}))
             elif topic == TRAFFIC:
                 if not m.available:
                     traffic.add(t, id=[], x=[], y=[], yaw=[], speed=[], length=[], width=[], z=[], height=[], towed_by=[],
