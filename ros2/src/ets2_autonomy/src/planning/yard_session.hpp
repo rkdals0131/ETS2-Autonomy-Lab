@@ -198,6 +198,13 @@ inline YardGameEvent parse_game_event(const std::string& text) {
 struct YardTrafficBox {std::uint64_t id=0;double x=0,y=0,yaw=0,length_m=0,width_m=0,speed_mps=0;std::string kind;};
 struct YardRoute {std::vector<std::string> lane_ids;std::vector<YardXy> polyline;};
 
+// The trailer's kingpin in the world: its SDK placement (TrailerStatus position, its yaw) and its SDK
+// hook.position (TrailerConfiguration hook_position_m: the trailer's frame, x forward, y left).
+inline std::array<double,2> trailer_kingpin(double x,double y,double yaw,double hook_x,double hook_y) {
+    const double c=std::cos(yaw),s=std::sin(yaw);
+    return {x+hook_x*c-hook_y*s,y+hook_x*s+hook_y*c};
+}
+
 struct YardSessionInput {
     double t_s=0;                               // monotonic s
     YardJobTarget job;
@@ -207,7 +214,7 @@ struct YardSessionInput {
     std::vector<double> trailer_yaws;           // every trailer's nose yaw (TrailerState); empty: parking_reference_yaw
     double steer_applied=0;
     std::optional<bool> coupled;                // SDK trailer.0.connected; none: JobTarget.trailer_coupled
-    double kingpin_x_m=kYardNaN,kingpin_y_m=kYardNaN;  // the job trailer's kingpin; NaN: trailer origin + kingpin_ahead_m
+    double kingpin_x_m=kYardNaN,kingpin_y_m=kYardNaN;  // the job trailer's kingpin (trailer_kingpin); NaN: trailer origin + kingpin_ahead_m
     bool on_lane=false;                         // LCC's lane_fit settled on a lane here
     bool arrived=false;                         // the autopilot ended destination_arrived (this job's company)
     bool start=false,cancel=false;              // the requests, true on the frame they come

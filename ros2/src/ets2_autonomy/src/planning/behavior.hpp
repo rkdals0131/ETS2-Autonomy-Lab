@@ -8,10 +8,12 @@
 #include "planning/destination_stop.hpp"
 #include "planning/junction_yield.hpp"
 #include "planning/lane_change_fsm.hpp"
+#include "planning/obstacle_stop.hpp"
 #include "planning/signal_stop.hpp"
 #include "planning/stop_sign.hpp"
 #include "planning/toll_activate.hpp"
 #include "planning/world.hpp"
+#include "control/stop_reason.hpp"
 #include <behaviortree_cpp/bt_factory.h>
 #include <cstdio>
 #include <string>
@@ -85,6 +87,10 @@ struct Context {
     StopSignSettings stop_sign_settings;
     StopSignDecision stop_sign;
     bool stop_signs=false;
+    // Obstacles on the lane (obstacle_stop.hpp), as the lights; obstacle_emergency: ObstacleAhead held last tick.
+    ObstacleStopSettings obstacle_settings;
+    ObstacleStopDecision obstacle_stop;
+    bool obstacles=false,obstacle_emergency=false;
     // Where a junction without a stop line has its stop position (world.hpp's junction_conflict_stops,
     // applied where the lane files are read: the planner node).
     JunctionStopSettings junction_stop_settings;
@@ -146,6 +152,7 @@ struct Context {
         if(!toll.status.empty()) decision+="; barrier: "+toll.status+(barriers && toll_activate?"":" [shown only]");
         if(destination_stop.stop) decision+=std::string("; ")+(destination_stop.arrived?destination_stop.reason:"destination: stop")+(destination_stops?"":" [shown only]");
         if(stop_sign.junction) decision+="; stop sign: "+stop_sign.reason+(stop_signs?"":" [shown only]");
+        if(obstacle_stop.stop && !obstacle_emergency) decision+=std::string("; obstacle: stop")+(obstacles?"":" [shown only]");
         if(yield_stop.junction) decision+=std::string("; junction: ")+yield_words(yield_stop)+" ("+yield_stop.reason+")"+(yields?"":" [shown only]");
         if(yield_settings.c9 && yield_compare && (yield_stop.junction || yield_plain.junction) && yield_stop.stop!=yield_plain.stop)
             decision+=std::string("; junction without C9: ")+(yield_plain.stop?"yield":"go")+" ("+yield_plain.reason+")";
@@ -156,9 +163,9 @@ struct Context {
     // cap, the creep) when the planner acts on it; INFINITY none.
     double speed_cap() const {return yields && yield_settings.c9 && yield_stop.junction?yield_stop.cap_mps:INFINITY;}
     // Any stop kind on: the planner publishes the stop point.
-    bool stops_on() const {return signals || barriers || destination_stops || yields || stop_signs;}
+    bool stops_on() const {return signals || barriers || destination_stops || yields || stop_signs || obstacles;}
     // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason
-    // as StopPoint's (1 traffic light, 2 barrier, 3 destination, 4 yield, 5 stop sign), 0 for none.
+    // as StopPoint's (control/stop_reason.hpp), stop_reason::none for none.
     // At the same line the kind taken first stays (the stop sign before the yield at its junction).
     struct Stop {uint8_t reason=0;double s=NAN,distance_m=NAN;uint64_t prefab_uid=0;uint32_t number=0;};
     Stop stop_in_force() const {
@@ -166,11 +173,12 @@ struct Context {
         const auto take=[&out](bool on,bool stop,uint8_t reason,double s,double distance,uint64_t uid,uint32_t number) {
             if(on && stop && std::isfinite(s) && !(std::isfinite(out.s) && s>=out.s)) out={reason,s,distance,uid,number};
         };
-        take(signals,signal_stop.stop,1,signal_stop.s,signal_stop.distance_m,signal_stop.prefab_uid,signal_stop.number);
-        take(barriers,barrier_stop.stop,2,barrier_stop.s,barrier_stop.distance_m,barrier_stop.prefab_uid,barrier_stop.number);
-        take(destination_stops,destination_stop.stop,3,destination_stop.s,destination_stop.distance_m,0,0);
-        take(stop_signs,stop_sign.stop,5,stop_sign.s,stop_sign.distance_m,stop_sign.prefab_uid,0);
-        take(yields,yield_stop.stop,4,yield_stop.s,yield_stop.distance_m,yield_stop.prefab_uid,0);
+        take(signals,signal_stop.stop,stop_reason::traffic_light,signal_stop.s,signal_stop.distance_m,signal_stop.prefab_uid,signal_stop.number);
+        take(barriers,barrier_stop.stop,stop_reason::barrier,barrier_stop.s,barrier_stop.distance_m,barrier_stop.prefab_uid,barrier_stop.number);
+        take(destination_stops,destination_stop.stop,stop_reason::destination,destination_stop.s,destination_stop.distance_m,0,0);
+        take(stop_signs,stop_sign.stop,stop_reason::stop_sign,stop_sign.s,stop_sign.distance_m,stop_sign.prefab_uid,0);
+        take(yields,yield_stop.stop,stop_reason::yield,yield_stop.s,yield_stop.distance_m,yield_stop.prefab_uid,0);
+        take(obstacles,obstacle_stop.stop,stop_reason::obstacle,obstacle_stop.s,obstacle_stop.distance_m,0,0);
         return out;
     }
     // A stop in force within signal_no_change_m of the front bumper.
@@ -182,7 +190,8 @@ struct Context {
 // What the planner publishes on /ets2/planning/stop this tick (ets2_msgs/StopPoint's fields):
 // the stop in force (Context::stop_in_force); nothing with all stop kinds off. other_path_id/
 // other_s: the same stop on the lane files beside (side_stop_lines, barrier_side_stop_lines,
-// destination_side_stop_lines, yield_side_stop_lines, stop_sign_side_stop_lines), index for index.
+// destination_side_stop_lines, yield_side_stop_lines, stop_sign_side_stop_lines; an obstacle has
+// none: it is on the followed lane), index for index.
 struct StopOutput {
     uint64_t path_id=0;double s=NAN;uint8_t reason=0;uint64_t prefab_uid=0;uint32_t number=0;
     std::vector<uint64_t> other_path_id;std::vector<double> other_s;
@@ -192,12 +201,13 @@ inline std::optional<StopOutput> stop_output(const Context& c) {
     StopOutput out;
     out.path_id=c.w.lane?uint64_t(c.w.lane->path_id):0;
     const auto stop=c.stop_in_force();
-    if(stop.reason!=0) {
+    if(stop.reason!=stop_reason::none) {
         out.s=stop.s;out.reason=stop.reason;out.prefab_uid=stop.prefab_uid;out.number=stop.number;
-        const auto lines=stop.reason==1?side_stop_lines(c.w,c.signal_stop,c.signal_settings):
-                         stop.reason==2?barrier_side_stop_lines(c.w,c.barrier_stop,c.barrier_settings):
-                         stop.reason==4?yield_side_stop_lines(c.w,c.yield_stop,c.yield_settings):
-                         stop.reason==5?stop_sign_side_stop_lines(c.w,c.stop_sign,c.yield_settings):destination_side_stop_lines(c.w,c.destination_stop);
+        const auto lines=stop.reason==stop_reason::traffic_light?side_stop_lines(c.w,c.signal_stop,c.signal_settings):
+                         stop.reason==stop_reason::barrier?barrier_side_stop_lines(c.w,c.barrier_stop,c.barrier_settings):
+                         stop.reason==stop_reason::yield?yield_side_stop_lines(c.w,c.yield_stop,c.yield_settings):
+                         stop.reason==stop_reason::stop_sign?stop_sign_side_stop_lines(c.w,c.stop_sign,c.yield_settings):
+                         stop.reason==stop_reason::destination?destination_side_stop_lines(c.w,c.destination_stop):std::vector<SideStopLine>{};
         for(const auto& line:lines) {out.other_path_id.push_back(line.path_id);out.other_s.push_back(line.s);}
     }
     return out;
@@ -300,14 +310,15 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         return ok(ttc<limit);
     },{BT::InputPort<double>("ttc_s")});
     // The driver's own signal (one the assistance turned on is its plan, not the driver's intent).
-    // An obstacle no GT vehicle explains on the lane within the distance to stop: 1 s of
-    // reaction plus braking at decel_mps2, plus a margin.
+    // The obstacle stop with its obstacle within the distance to stop from the front bumper (1 s of
+    // reaction plus braking at decel_mps2, plus a margin); once it holds, until the stop ends.
     f.registerSimpleCondition("ObstacleAhead",[&c,ok](BT::TreeNode& n) {
         const double decel=n.getInput<double>("decel_mps2").value_or(4),margin=n.getInput<double>("margin_m").value_or(8);
         const double v=std::max(0.0,c.w.speed),stop=v+v*v/(2*decel)+margin;
-        const bool hit=std::isfinite(c.w.blocked_m) && c.w.blocked_m<=stop;
-        if(hit) {char text[80];std::snprintf(text,sizeof text,"emergency: obstacle on the lane %.0f m ahead",c.w.blocked_m);c.decision=text;}
-        return ok(hit);
+        const auto& o=c.obstacle_stop;
+        c.obstacle_emergency=o.stop && (c.obstacle_emergency || o.obstacle_m<=stop);
+        if(c.obstacle_emergency) c.decision=std::string("emergency: obstacle on the lane")+(c.obstacles?"":" [shown only]");
+        return ok(c.obstacle_emergency);
     },{BT::InputPort<double>("decel_mps2"),BT::InputPort<double>("margin_m")});
     // A lever change not attributed yet (signal_by 0: drive_speed's AssistState has not caught up
     // with the lever) on the side the planner itself commands (a lane change's or a junction's turn
@@ -355,7 +366,8 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         c.decision="keep right possible: signal right to confirm";
         return NodeStatus::SUCCESS;
     });
-    // Leaves that only say what the planner would do (shadow): the executor is drive_speed.
+    // Leaves that only say what the planner would do: the executor is drive_speed (an obstacle's
+    // braking is its stop point, ObstacleStop's).
     f.registerSimpleAction("EmergencyBrake",[](BT::TreeNode&) {return NodeStatus::SUCCESS;});
     f.registerSimpleAction("Standby",[&c](BT::TreeNode&) {c.decision="standby (assistance off)";return NodeStatus::SUCCESS;});
     f.registerSimpleAction("KeepLane",[&c](BT::TreeNode&) {if(c.decision.empty()) c.decision="keep lane";return NodeStatus::SUCCESS;});
@@ -372,6 +384,12 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     f.registerSimpleAction("BarrierStop",[&c](BT::TreeNode&) {
         c.barrier_stop=barrier_stop(c.w,c.barrier_settings,c.barrier_stop);
         c.toll.update(c.w,c.barrier_stop,c.toll_settings,c.barriers && c.toll_activate);
+        return NodeStatus::SUCCESS;
+    });
+    // An obstacle the LiDAR sees on the lane (obstacle_stop.hpp), every tick, the same way.
+    f.registerSimpleAction("ObstacleStop",[&c](BT::TreeNode&) {
+        c.obstacle_stop=obstacle_stop(c.w,c.obstacle_settings,c.obstacle_stop);
+        if(!c.obstacle_stop.stop) c.obstacle_emergency=false;
         return NodeStatus::SUCCESS;
     });
     f.registerSimpleAction("DestinationStop",[&c](BT::TreeNode&) {
@@ -405,12 +423,13 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     // (Execute) carries on.
     f.registerSimpleCondition("StopNotNear",[&c,ok](BT::TreeNode& n) {
         const auto stop=c.stop_in_force();
-        const bool blocked=stop.reason!=0 && std::isfinite(stop.distance_m) && stop.distance_m<=c.signal_no_change_m && c.fsm.state()!=LaneChangeFsm::Execute;
+        const bool blocked=stop.reason!=stop_reason::none && std::isfinite(stop.distance_m) && stop.distance_m<=c.signal_no_change_m && c.fsm.state()!=LaneChangeFsm::Execute;
         // No distance in the words: the node prints the decision when it changes.
         if(blocked && c.decision.empty())
             c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: stopping at "+
-                       (stop.reason==1?"a traffic light":stop.reason==2?"a barrier":stop.reason==4?"a junction to give way":
-                        stop.reason==5?"a stop sign":"the destination");
+                       (stop.reason==stop_reason::traffic_light?"a traffic light":stop.reason==stop_reason::barrier?"a barrier":
+                        stop.reason==stop_reason::yield?"a junction to give way":stop.reason==stop_reason::stop_sign?"a stop sign":
+                        stop.reason==stop_reason::obstacle?"an obstacle":"the destination");
         return ok(!blocked);
     },{BT::InputPort<std::string>("for")});
     // The learned policy (docs/38): PolicyCommands holds while it commands (the Overtake and Keep

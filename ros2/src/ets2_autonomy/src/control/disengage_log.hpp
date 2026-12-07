@@ -17,6 +17,7 @@
 // driver), yard_cancelled (the start button, the switch), yard_idle (the task's conditions are gone),
 // yard_waiting (the session waits for the player: the spot's choice, a start it did not take) or
 // yard_ready (the exit done on a lane: the autopilot starts at once); the detail is the session's reason.
+#include "stop_reason.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>
@@ -128,9 +129,7 @@ public:
         return line.str();
     }
 private:
-    static const char* stop_name(int reason) {
-        return reason==1?"traffic light":reason==2?"barrier":reason==3?"destination":reason==4?"yield":reason==5?"stop sign":"?";
-    }
+    static const char* stop_name(int reason) {return stop_reason::words(reason);}
     static nlohmann::json round(double v,int digits) {
         if(!std::isfinite(v)) return nullptr;
         const double f=std::pow(10.0,digits);return std::round(v*f)/f;

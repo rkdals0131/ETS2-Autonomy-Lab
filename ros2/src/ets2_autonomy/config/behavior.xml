@@ -4,7 +4,7 @@
      was running. Branches are reactive sequences so their conditions are checked every tick
      (a plain Sequence resumes at its running child and would keep a lane change going after
      its reason went). The stop decisions (SignalStop, BarrierStop, DestinationStop, StopSign,
-     JunctionYield, always success) come first in a reactive root so they are made every tick,
+     JunctionYield, ObstacleStop, always success) come first in a reactive root so they are made every tick,
      whatever the lateral branches do; StopSign before JunctionYield, which decides on going once a
      stop sign's stop is made. Edit and restart the planner; no rebuild. -->
 <root BTCPP_format="4" main_tree_to_execute="Drive">
@@ -15,6 +15,7 @@
       <DestinationStop name="Destination"/>
       <StopSign name="Stop sign"/>
       <JunctionYield name="Junction yield"/>
+      <ObstacleStop name="Obstacle"/>
       <ReactiveFallback name="Drive">
         <ReactiveSequence name="Emergency">
           <ReactiveFallback name="Danger">

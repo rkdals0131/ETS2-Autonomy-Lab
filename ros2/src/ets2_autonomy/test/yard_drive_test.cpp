@@ -3,7 +3,9 @@
 #include "control/hud_yard.hpp"
 #include "planning/yard_drive.hpp"
 #include <gtest/gtest.h>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +25,30 @@ void folder(const fs::path& root,const std::string& name,bool index) {
     fs::create_directories(root/name);
     if(index) std::ofstream(root/name/"index.json")<<"{}";
 }
+}
+
+// The 2026-12-07 14:55 couple (bag 20261207-145353-a583db94): a container gooseneck trailer, its SDK hook
+// 3.4447 m ahead of its origin (VehicleConfiguration), the truck's fifth wheel 0.5083 m behind base_link.
+// Both attach presses stood 0.04-0.13 m from a box trailer's kingpin (5.066 m) and the game did not couple;
+// it began to couple (coupling state 4 at 14:55:18.75) after the driver reversed further.
+TEST(YardDrive,KingpinFromTheTrailersHook) {
+    const double tx=-18509.1161,ty=9738.0726,tyaw=0.337278,hook=3.444671630859375,fifth=0.508342981338501;
+    const auto ahead=[&](double x,double y,double yaw,std::array<double,2> k) {
+        const double fx=x-fifth*std::cos(yaw),fy=y-fifth*std::sin(yaw);
+        return std::array<double,2>{(fx-k[0])*std::cos(tyaw)+(fy-k[1])*std::sin(tyaw),std::hypot(fx-k[0],fy-k[1])};
+    };
+    const auto kingpin=planning::trailer_kingpin(tx,ty,tyaw,hook,0);
+    const auto box=planning::trailer_kingpin(tx,ty,tyaw,5.066,0);
+    // The second press (14:55:02.36): 1.66 m ahead of the trailer's kingpin, 0.04 m from the box's.
+    const auto press=ahead(-18503.819662449576,9739.921236807902,0.33556670713794073,kingpin);
+    EXPECT_NEAR(press[0],1.657,.01);
+    EXPECT_NEAR(ahead(-18503.819662449576,9739.921236807902,0.33556670713794073,box)[1],.036,.01);
+    // The game's coupling (the last pose before it, 14:55:18.65): within 0.3 m of the trailer's kingpin.
+    EXPECT_LT(ahead(-18505.130112418487,9739.495190355268,0.354562174999172,kingpin)[1],.3);
+    EXPECT_GT(ahead(-18505.130112418487,9739.495190355268,0.354562174999172,box)[1],1.3);
+    // A hook beside the trailer's axis turns with it.
+    const auto side=planning::trailer_kingpin(0,0,std::numbers::pi/2,2,1);
+    EXPECT_NEAR(side[0],-1,1e-12);EXPECT_NEAR(side[1],2,1e-12);
 }
 
 TEST(YardDrive,ComparesVersionsPartByPart) {

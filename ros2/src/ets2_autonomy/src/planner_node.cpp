@@ -40,11 +40,15 @@
 // (std_msgs/String, one JSON object) with the side the tree wanted; policy:=command lets its
 // decisions take the place of the Overtake and Keep right branches (and implies command:=true).
 // A model that does not load or run leaves the policy off and the status says why.
+// Obstacles the LiDAR sees on the lane that no GT vehicle explains (planning/obstacle_stop.hpp, the
+// occupancy node's /ets2/perception/blocked_m): a stop before one standing on the lane; with
+// obstacle_stop:=true (default) it takes part in the stop point as reason 6 (control/stop_reason.hpp).
 // Its reasons for recordings (planning/planner_debug.hpp, P1-10): one JSON object per tick on
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
 // traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
 // flow), the toll booth and the lane change wishes. On by default (debug:=false: none).
 #include "control/drive_session.hpp"
+#include "control/stop_reason.hpp"
 #include "planning/behavior.hpp"
 #include "planning/planner_debug.hpp"
 #include "planning/policy_model.hpp"
@@ -73,6 +77,10 @@
 
 using namespace std::chrono_literals;
 using Clock=std::chrono::steady_clock;
+
+static_assert(stop_reason::traffic_light==ets2_msgs::msg::StopPoint::REASON_TRAFFIC_LIGHT && stop_reason::barrier==ets2_msgs::msg::StopPoint::REASON_BARRIER &&
+              stop_reason::destination==ets2_msgs::msg::StopPoint::REASON_DESTINATION && stop_reason::yield==ets2_msgs::msg::StopPoint::REASON_YIELD &&
+              stop_reason::stop_sign==ets2_msgs::msg::StopPoint::REASON_STOP_SIGN && stop_reason::obstacle>ets2_msgs::msg::StopPoint::REASON_STOP_SIGN);
 
 namespace {
 // What each node returned in a tick: control nodes put finished children back to idle before
@@ -220,6 +228,19 @@ int main(int argc,char** argv) {
         // junction's stop position takes part in the stop point (reason 5) and in the hold of route
         // and overtake lane changes, as the lights'. Going after it is the junction yield's decision.
         c.stop_signs=node->declare_parameter("stop_signs",false);
+        // Obstacles on the lane (planning/obstacle_stop.hpp): on (default), the stop takes part in the stop
+        // point and in the hold of route and overtake lane changes; off, decided and shown only. The
+        // first blocked point's place blocked on every tick for obstacle_confirm_s within obstacle_still_m
+        // makes the stop, obstacle_line_before_m before it; it ends after obstacle_clear_s clear or
+        // obstacle_unknown_s without LiDAR.
+        c.obstacles=node->declare_parameter("obstacle_stop",true);
+        c.obstacle_settings.confirm_s=node->declare_parameter("obstacle_confirm_s",c.obstacle_settings.confirm_s);
+        c.obstacle_settings.still_m=node->declare_parameter("obstacle_still_m",c.obstacle_settings.still_m);
+        c.obstacle_settings.line_before_m=node->declare_parameter("obstacle_line_before_m",c.obstacle_settings.line_before_m);
+        c.obstacle_settings.clear_s=node->declare_parameter("obstacle_clear_s",c.obstacle_settings.clear_s);
+        c.obstacle_settings.unknown_s=node->declare_parameter("obstacle_unknown_s",c.obstacle_settings.unknown_s);
+        for(const double v:{c.obstacle_settings.confirm_s,c.obstacle_settings.still_m,c.obstacle_settings.line_before_m,c.obstacle_settings.clear_s,c.obstacle_settings.unknown_s})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("obstacle_confirm_s, obstacle_still_m, obstacle_line_before_m, obstacle_clear_s and obstacle_unknown_s must be finite and nonnegative");
         // Where a junction without a stop line has its stop position (the stop sign's and the yield's,
         // world.hpp's junction_conflict_stops): junction_stop_standoff_m before its first conflict's zone
         // as the game's AI keeps it, and back while a front corner is within the other lane's half width
@@ -370,7 +391,7 @@ int main(int argc,char** argv) {
         std::cout<<(command?"Planner (commands the turn signal): ":"Planner (shadow): ")<<tree_file<<", "<<nodes.size()<<" nodes -> /ets2/planning/behavior"
                  <<"; stops -> /ets2/planning/stop: traffic lights "<<(c.signals?"on":"shown only")<<", barriers "<<(c.barriers?"on":"shown only")
                  <<", destination "<<(c.destination_stops?"on":"shown only")<<", junction yields "<<(c.yields?"on":"shown only")
-                 <<", stop signs "<<(c.stop_signs?"on":"shown only")<<" (AI exit intent in the yield: "<<planning::intent_use_name(c.yield_settings.intent)
+                 <<", stop signs "<<(c.stop_signs?"on":"shown only")<<", obstacles "<<(c.obstacles?"on":"shown only")<<" (AI exit intent in the yield: "<<planning::intent_use_name(c.yield_settings.intent)
                  <<(c.yield_settings.intent==planning::YieldSettings::Intent::Off?"":std::string(", match ")+planning::intent_match_name(c.yield_settings.intent_match))<<")"
                  <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")
                  <<"; manual toll booths "<<(c.toll_activate && c.barriers?"paid -> /ets2/planning/activate":"shown only")<<std::endl;
@@ -547,6 +568,13 @@ int main(int argc,char** argv) {
                 stop_point->publish(point);
             }
             if(c.decision!=last_decision) {std::cout<<"Decision: "<<c.decision<<std::endl;last_decision=c.decision;}
+            // The obstacle stop's start with its numbers, and its end with why.
+            if(const auto& o=c.obstacle_stop;o.stop && o.started==w.t)
+                std::cout<<std::fixed<<std::setprecision(1)<<"Obstacle on the lane: "<<o.obstacle_m<<" m ahead of the front bumper (s="<<o.obstacle_s
+                         <<"), blocked for "<<c.obstacle_settings.confirm_s<<" s within "<<o.far_s-o.obstacle_s<<" m; stop line "<<o.distance_m<<" m ahead at "
+                         <<std::max(0.0,w.speed)*3.6<<" km/h, needs "<<planning::debug::stop_decel(o.distance_m,w.speed,c.signal_settings.stop_margin_m)<<" m/s^2"
+                         <<(c.obstacles?"":" [shown only]")<<std::defaultfloat<<std::endl;
+            else if(!o.ended.empty()) std::cout<<"Obstacle stop ended: "<<o.ended<<std::endl;
             // A red or red-amber passed because the stop would need more than signal_red_decel_mps2
             // (signal_stop.hpp, P1-8; before, every red was a stop): the numbers, once per light.
             const auto& light=c.signal_stop;

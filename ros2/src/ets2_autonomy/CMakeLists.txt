@@ -97,7 +97,7 @@ if(BUILD_TESTING)
   target_link_libraries(longitudinal_test acc_controller)
   ament_add_gtest(planning_test test/planning_test.cpp test/signal_stop_test.cpp test/barrier_destination_test.cpp test/junction_yield_test.cpp
     test/stop_sign_test.cpp test/planner_debug_test.cpp test/junction_intent_test.cpp test/junction_c9_test.cpp test/gate_barrier_test.cpp
-    ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+    test/obstacle_stop_test.cpp ENV ROS_DOMAIN_ID=67 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(planning_test PRIVATE cxx_std_20)
   target_include_directories(planning_test PRIVATE src)
   target_link_libraries(planning_test behaviortree_cpp::behaviortree_cpp)

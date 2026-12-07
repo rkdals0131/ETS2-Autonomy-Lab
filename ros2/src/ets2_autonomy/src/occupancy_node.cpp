@@ -4,7 +4,8 @@
 // - /ets2/perception/obstacles (MarkerArray, Foxglove): unexplained obstacle points red,
 //   explained grey, and a bar across the lane at the first blocked stretch;
 // - /ets2/perception/blocked_m (Float32): distance along the followed lane (provider file)
-//   to the first unexplained obstacle; inf when clear, NaN without LiDAR.
+//   from the truck's latest GT pose (its origin, not the front bumper) to the first unexplained
+//   obstacle; inf when clear, NaN without LiDAR.
 // The clouds trail GT (2026-10-22 live, 80 km/h behind a lead: traffic stamp minus cloud
 // stamp median 133 ms, p95 517 ms, and the lead's rear returns 2-3 m behind its GT box, all
 // unexplained), so the GT boxes and the truck go back to the clouds' time: traffic along
@@ -139,8 +140,9 @@ int main(int argc,char** argv) {
                 try {lane=LanePath(path_file);} catch(const std::exception&) {lane.reset();}
             }
             std::vector<std::array<double,2>> path;
+            double s0=NAN;
             if(lane) {
-                const double s0=lane->project(p.x,p.y).s;
+                s0=lane->project(p.x,p.y).s;
                 for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=2) {const auto q=lane->at(s);path.push_back({q.x,q.y});}
             } else for(double s=0;s<=120;s+=2) path.push_back({p.x+s*std::cos(yaw),p.y+s*std::sin(yaw)});
             const auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,path);
@@ -176,9 +178,15 @@ int main(int argc,char** argv) {
                 markers.markers.push_back(std::move(m));
             }
             marker_pub->publish(markers);
-            blocked.data=float(r.blocked_m);blocked_pub->publish(blocked);
-            if(std::isfinite(r.blocked_m)!=std::isfinite(last_blocked)) std::cout<<(std::isfinite(r.blocked_m)?"Path blocked at "+std::to_string(int(r.blocked_m))+" m":"Path clear")<<std::endl;
-            last_blocked=r.blocked_m;
+            // From the latest pose: the analysis is from the pose at the clouds' time, which trails it.
+            double ahead=r.blocked_m;
+            if(std::isfinite(ahead)) {
+                const auto& latest=ego_history.back();
+                ahead-=lane?lane->project(latest.x,latest.y).s-s0:(latest.x-p.x)*std::cos(yaw)+(latest.y-p.y)*std::sin(yaw);
+            }
+            blocked.data=float(ahead);blocked_pub->publish(blocked);
+            if(std::isfinite(ahead)!=std::isfinite(last_blocked)) std::cout<<(std::isfinite(ahead)?"Path blocked at "+std::to_string(int(ahead))+" m":"Path clear")<<std::endl;
+            last_blocked=ahead;
         });
         while(rclcpp::ok() && !stop.requested()) rclcpp::spin_some(node),std::this_thread::sleep_for(5ms);
     } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;result=1;}

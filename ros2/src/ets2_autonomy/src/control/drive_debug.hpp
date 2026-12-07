@@ -36,6 +36,7 @@
 #include "acc_mpc.hpp"
 #include "curve_lead.hpp"
 #include "stop_point.hpp"
+#include "stop_reason.hpp"
 #include <nlohmann/json.hpp>
 #include <array>
 #include <cmath>
@@ -87,11 +88,7 @@ inline const char* lcc_status_name(uint8_t status) {
     case 0: return "off";case 1: return "mpc";case 2: return "qp_fallback";case 3: return "low_speed";case 4: return "bad_input";default: return "?";
     }
 }
-inline const char* stop_reason_name(int reason) {
-    switch(reason) {
-    case 1: return "traffic_light";case 2: return "barrier";case 3: return "destination";case 4: return "yield";case 5: return "stop_sign";default: return "";
-    }
-}
+inline const char* stop_reason_name(int reason) {return stop_reason::key(reason);}
 inline const char* side_name(int side) {return side<0?"left":side>0?"right":"main";}
 
 // The header's rule.
@@ -242,7 +239,7 @@ inline nlohmann::json to_json(const Frame& f) {
     if(f.stop) {
         nlohmann::json stop={{"reason",stop_reason_name(f.stop_reason)},{"path_id",f.stop_path_id},{"on_path",f.stop_on_path},{"held",f.stop_held}};
         if(f.stop_prefab) stop["prefab"]=detail::hex(f.stop_prefab);
-        if(f.stop_reason==1 || f.stop_reason==2) stop["number"]=f.stop_number;
+        if(f.stop_reason==stop_reason::traffic_light || f.stop_reason==stop_reason::barrier) stop["number"]=f.stop_number;
         put(stop,"s",f.stop_s,2);put(stop,"ahead_m",f.stop_ahead_m,1);put(stop,"line_m",f.stop_line_m,1);
         out["stop"]=std::move(stop);
     }
@@ -339,7 +336,7 @@ inline std::string winner_text(const Frame& f) {
     }
     if(f.winner=="stop_line") {
         std::string key=detail::hex(f.stop_prefab);
-        if(f.stop_reason==1 || f.stop_reason==2) key+=":"+std::to_string(f.stop_number);
+        if(f.stop_reason==stop_reason::traffic_light || f.stop_reason==stop_reason::barrier) key+=":"+std::to_string(f.stop_number);
         std::snprintf(text,sizeof text,"stop line (%s %s) in %.0f m",stop_reason_name(f.stop_reason),key.c_str(),f.stop_line_m);
         return text;
     }

@@ -39,11 +39,7 @@ inline const char* barrier_state_name(uint32_t state) {
     case barrier_state::open: return "open";default: return "unknown";
     }
 }
-inline const char* stop_kind(uint8_t reason) {
-    switch(reason) {
-    case 1: return "traffic_light";case 2: return "barrier";case 3: return "destination";case 4: return "yield";case 5: return "stop_sign";default: return "";
-    }
-}
+inline const char* stop_kind(uint8_t reason) {return stop_reason::key(reason);}
 // The deceleration the stop rules use (signal_stop.hpp's stop_decel_mps2: to margin m before a line
 // distance m ahead at speed v, below 1 m/s to the line itself), infinite past it while moving.
 inline double stop_decel(double distance,double v,double margin) {return stop_decel_mps2(v,distance,margin);}
@@ -66,6 +62,8 @@ inline std::vector<Candidate> candidates(const Context& c) {
     out.push_back({5,c.stop_signs,t.junction,t.stop,t.s,t.distance_m,stop_decel(t.distance_m,v,c.stop_sign_settings.stop_margin_m),t.reason,t.prefab_uid,0,false});
     const auto& y=c.yield_stop;
     out.push_back({4,c.yields,y.junction,y.stop,y.s,y.distance_m,stop_decel(y.distance_m,v,c.yield_settings.stop_margin_m),y.reason,y.prefab_uid,0,false});
+    const auto& o=c.obstacle_stop;
+    out.push_back({stop_reason::obstacle,c.obstacles,o.stop,o.stop,o.s,o.distance_m,stop_decel(o.distance_m,v,c.signal_settings.stop_margin_m),o.reason,0,0,false});
     return out;
 }
 // Why a kind's stop is or is not the one in force: "in force", "no stop", "off (shown only)", or
@@ -186,6 +184,18 @@ inline nlohmann::json planner_debug(const Context& c) {
     out["gap_m"]={num(w.gap_front_m,2),num(w.gap_rear_m,2)};
     if(w.lead) out["lead"]={{"id",w.lead_id},{"gap",num(w.lead_gap,1)},{"speed",num(w.lead_speed,2)}};
     if(std::isfinite(w.speed_limit_mps)) out["speed_limit_mps"]=num(w.speed_limit_mps,2);
+    // The LiDAR's blocked distance as the planner has it ("clear": none, null: no LiDAR), and the
+    // obstacle stop's candidate and stop (obstacle_stop.hpp) in provider arc length.
+    out["blocked_m"]=std::isinf(w.blocked_m)?nlohmann::json("clear"):num(w.blocked_m,2);
+    {
+        const auto& o=c.obstacle_stop;
+        nlohmann::json obstacle=nlohmann::json::object();
+        if(std::isfinite(o.since)) obstacle["candidate"]={{"for_s",num(w.t-o.since,2)},{"s",{num(o.lo,2),num(o.hi,2)}}};
+        if(o.stop) obstacle["stop"]={{"for_s",num(w.t-o.started,2)},{"s",{num(o.obstacle_s,2),num(o.far_s,2)}},{"obstacle_m",num(o.obstacle_m,1)},
+                                     {"clear_s",std::isfinite(o.clear_since)?num(w.t-o.clear_since,2):nlohmann::json(nullptr)}};
+        if(!o.ended.empty()) obstacle["ended"]=o.ended;
+        if(!obstacle.empty()) out["obstacle"]=std::move(obstacle);
+    }
     // The stop kinds and the one in force.
     const auto chosen=c.stop_in_force();
     nlohmann::json stops=nlohmann::json::array();

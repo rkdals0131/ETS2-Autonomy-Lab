@@ -349,11 +349,12 @@ int main(int argc,char** argv) {
         });
     }
     // The yard mode's inputs (autopilot mode): the game's job (latched), its events (buffered until the yard session
-    // reads them), the trailers' states and the truck's fifth wheel (the latched configuration's hook, base_link).
+    // reads them), the trailers' states, the truck's fifth wheel (the latched configuration's hook, base_link) and
+    // trailer 0's kingpin (its hook, in the trailer's frame; trailer 0 is the job's trailer).
     ets2_msgs::msg::JobTarget::SharedPtr job_target;
     std::vector<planning::YardGameEvent> yard_events;
     ets2_msgs::msg::TrailerState::SharedPtr trailer_states;Clock::time_point trailer_states_time{};
-    std::optional<std::array<double,2>> fifth_wheel_base;
+    std::optional<std::array<double,2>> fifth_wheel_base,trailer_hook;
     rclcpp::Subscription<ets2_msgs::msg::JobTarget>::SharedPtr job_sub;
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr game_events_sub;
     rclcpp::Subscription<ets2_msgs::msg::TrailerState>::SharedPtr trailers_sub;
@@ -375,6 +376,16 @@ int main(int argc,char** argv) {
             [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m) {
                 if(m->hook_available && std::isfinite(m->hook_base_m[0]) && std::isfinite(m->hook_base_m[1])) fifth_wheel_base=std::array<double,2>{m->hook_base_m[0],m->hook_base_m[1]};
                 else fifth_wheel_base.reset();
+                std::optional<std::array<double,2>> hook;std::string trailer_name;
+                for(const auto& t:m->trailers)
+                    if(t.index==0 && t.hook_available && std::isfinite(t.hook_position_m[0]) && std::isfinite(t.hook_position_m[1])) {
+                        hook=std::array<double,2>{t.hook_position_m[0],t.hook_position_m[1]};trailer_name=t.id;
+                    }
+                if(hook!=trailer_hook) {
+                    if(hook) std::cout<<"Yard: trailer 0 ("<<trailer_name<<") has its kingpin "<<(*hook)[0]<<" m ahead of its origin, "<<(*hook)[1]<<" m beside"<<std::endl;
+                    else std::cout<<"Yard: trailer 0's kingpin not given; a box trailer's is assumed"<<std::endl;
+                }
+                trailer_hook=hook;
             });
         yard_path_pub=node->create_publisher<ets2_msgs::msg::Trajectory>("/ets2/planning/yard_path",rclcpp::QoS(1).reliable().transient_local());
         yard_status_pub=node->create_publisher<std_msgs::msg::String>("/ets2/planning/yard_status",rclcpp::QoS(1).reliable().transient_local());
@@ -484,6 +495,7 @@ int main(int argc,char** argv) {
         else if(m.reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION) text<<" (destination)";
         else if(m.reason==ets2_msgs::msg::StopPoint::REASON_YIELD) text<<" (yield at junction "<<m.prefab_uid<<")";
         else if(m.reason==ets2_msgs::msg::StopPoint::REASON_STOP_SIGN) text<<" (stop sign at junction "<<m.prefab_uid<<")";
+        else if(m.reason==stop_reason::obstacle) text<<" (obstacle on the lane)";
         return text.str();
     };
     uint8_t stop_reason_said=0;
@@ -1666,6 +1678,15 @@ int main(int argc,char** argv) {
         } else if(job_target && job_target->available) out.coupled=bool(job_target->trailer_coupled);
         return out;
     };
+    // The job trailer's kingpin (world x, y and the trailer's yaw) from its pose in JobTarget and trailer 0's hook;
+    // none without either.
+    const auto job_kingpin=[&]() -> std::optional<std::array<double,3>> {
+        if(!trailer_hook || !job_target || !job_target->available) return std::nullopt;
+        const double x=job_target->trailer_x_m,y=job_target->trailer_y_m,yaw=job_target->trailer_yaw_rad;
+        if(!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(yaw)) return std::nullopt;
+        const auto k=planning::trailer_kingpin(x,y,yaw,(*trailer_hook)[0],(*trailer_hook)[1]);
+        return std::array<double,3>{k[0],k[1],yaw};
+    };
     const auto parking_brake_of=[&](const FrameInputs& in,Clock::time_point now) {
         return in.powertrain && now-in.powertrain_time<=1s?std::optional<bool>(bool(in.powertrain->parking_brake)):std::nullopt;
     };
@@ -1684,6 +1705,7 @@ int main(int argc,char** argv) {
             m.fifth_wheel_x_m=in.ego_x+(*fifth_wheel_base)[0]*c-(*fifth_wheel_base)[1]*s;
             m.fifth_wheel_y_m=in.ego_y+(*fifth_wheel_base)[0]*s+(*fifth_wheel_base)[1]*c;
         }
+        if(const auto k=job_kingpin()) {m.kingpin_x_m=(*k)[0];m.kingpin_y_m=(*k)[1];m.kingpin_yaw_rad=(*k)[2];}
         m.driver_stick=in.drive->steering_manual;m.driver_throttle=in.drive->throttle_manual;m.driver_brake=in.drive->brake_manual;
         // The game's coupling values: JobTarget (sent when it changes, latched) with coupling_read.
         if(job_target && job_target->available && job_target->coupling_read) {
@@ -1738,6 +1760,7 @@ int main(int argc,char** argv) {
         y.steer_applied=in.drive && std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
         y.on_lane=yard_on_lane;y.arrived=yard_arrived;y.start=start;y.cancel=cancel;y.cancel_why=cancel_why;
         y.route=yard_route;y.traffic=yard_traffic;y.maneuver=maneuver.report();
+        if(const auto k=job_kingpin()) {y.kingpin_x_m=(*k)[0];y.kingpin_y_m=(*k)[1];}
         auto o=yard_session->update(y);
         for(const auto& l:o.log) std::cout<<l<<std::endl;
         if(o.plan) {
