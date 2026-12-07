@@ -14,8 +14,9 @@ from ros_transport import ros_environment
 
 
 # Display-only topics are not recorded: /ets2/hud/markers (the HUD's MarkerArray, 41-45 KB at
-# 30 Hz, 67-71% of the bytes of both drives of 2026-12-01) is drawn from topics recorded here
-# (assist, plan, mpc_plan, lane, GT traffic and poses), and /ets2/overlay/path and
+# 30 Hz, 67-71% of the bytes of both drives of 2026-12-01) and /ets2/hud/road (its road/* markers
+# alone) are drawn from topics recorded here (assist, plan, mpc_plan, lane, GT traffic and poses),
+# and /ets2/overlay/path and
 # /ets2/overlay/style are the relay's older HUD inputs, which no node of a drive publishes.
 # The state profile's topics in groups; STATE_TOPICS below is all of them in this order. A new topic
 # goes into its group (or a new group added to STATE_TOPICS).

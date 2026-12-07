@@ -50,7 +50,7 @@
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
 // traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
 // flow), the toll booth and the lane change wishes. On by default (debug:=false: none).
-#include "control/drive_session.hpp"
+#include "control/node_spin.hpp"
 #include "control/stop_reason.hpp"
 #include "planning/behavior.hpp"
 #include "planning/planner_debug.hpp"
@@ -690,7 +690,7 @@ int main(int argc,char** argv) {
             }
             if(debug_on) {std_msgs::msg::String text;text.data=planning::debug::planner_debug(c).dump();debug_topic->publish(text);}
         });
-        while(rclcpp::ok() && !stop.requested()) rclcpp::spin_some(node),std::this_thread::sleep_for(5ms);
+        spin_until_stopped(node,stop);
     } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;result=1;}
     rclcpp::shutdown();
     return result;

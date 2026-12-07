@@ -42,6 +42,28 @@ struct Box {
     }
 };
 
+// Box::contains for many points against one box and margin: the heading's cosine and sine once, the
+// same comparisons, and a circle around the box (radius slightly over its half diagonal) that rejects
+// far points before them.
+class BoxTest {
+public:
+    BoxTest(const Box& b,double margin)
+        :x_(b.x),y_(b.y),c_(std::cos(b.yaw)),s_(std::sin(b.yaw)),half_length_(b.length/2+margin),half_width_(b.width/2+margin),
+         radius2_((half_length_*half_length_+half_width_*half_width_)*(1+1e-9)) {}
+    bool contains(double px,double py) const {
+        const double dx=px-x_,dy=py-y_;
+        if(dx*dx+dy*dy>radius2_) return false;
+        return std::abs(dx*c_+dy*s_)<=half_length_ && std::abs(-dx*s_+dy*c_)<=half_width_;
+    }
+private:
+    double x_,y_,c_,s_,half_length_,half_width_,radius2_;
+};
+inline std::vector<BoxTest> box_tests(const std::vector<Box>& boxes,double margin) {
+    std::vector<BoxTest> out;out.reserve(boxes.size());
+    for(const auto& b:boxes) out.emplace_back(b,margin);
+    return out;
+}
+
 // A GT vehicle at another time: moved dt seconds along its heading at speed (dt < 0: back to
 // when the clouds were taken, which trail GT by about 0.13 s, p95 0.5 s), lengthened by
 // speed * spread to cover clouds taken over spread seconds.
@@ -160,11 +182,12 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
     std::vector<double> lowest(size_t(tx)*ty,inf);
     struct Kept {Point w;double u,v;int ti,tj;double h;};
     std::vector<Kept> kept;kept.reserve(points.size());
+    const auto own_tests=box_tests(own,p.own_margin),object_tests=box_tests(objects,p.object_margin);
     for(const auto& q:points) {
         if(!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z)) continue;
         const auto [u,v]=local(q.x,q.y);
         if(u< -p.behind || u>=p.ahead || v< -p.side || v>=p.side) continue;
-        if(std::any_of(own.begin(),own.end(),[&](const Box& b){return b.contains(q.x,q.y,p.own_margin);})) continue;
+        if(std::any_of(own_tests.begin(),own_tests.end(),[&](const BoxTest& b){return b.contains(q.x,q.y);})) continue;
         const int ti=int((u+p.behind)/p.tile),tj=int((v+p.side)/p.tile);
         auto& low=lowest[size_t(ti)*ty+tj];low=std::min(low,q.z);
         kept.push_back({q,u,v,ti,tj,0});
@@ -191,7 +214,7 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
     for(const auto& k:kept) {
         if(k.h<=p.ground_band) {set(k.u,k.v,0);continue;}
         if(k.h<p.min_height || k.h>p.max_height) continue;
-        const bool explained=std::any_of(objects.begin(),objects.end(),[&](const Box& b){return b.contains(k.w.x,k.w.y,p.object_margin);});
+        const bool explained=std::any_of(object_tests.begin(),object_tests.end(),[&](const BoxTest& b){return b.contains(k.w.x,k.w.y);});
         if(explained) {r.explained.push_back(k.w);set(k.u,k.v,60);continue;}
         const auto i=index(k.u,k.v);
         const bool standing=i && foot[*i]<=p.ground_reach_m;
@@ -204,11 +227,20 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
         // half diagonal plus the trailer's length and width (the kingpin lies inside the tractor's footprint).
         const auto& b0=body.front().body;
         const double reach=std::hypot(b0.tractor.length,b0.tractor.width)/2+(b0.trailer?b0.trailer->length+b0.trailer->width:0)+p.sweep_margin_m;
+        // Squared distances decide away from reach; within 1e-9 of it hypot does, as the plain test.
+        const double far2=reach*reach*(1+1e-9),near2=reach*reach*(1-1e-9);
+        struct StationTest {double s;BoxTest tractor;std::optional<BoxTest> trailer;double x,y;};
+        std::vector<StationTest> stations;stations.reserve(body.size());
+        for(const auto& st:body) {
+            std::optional<BoxTest> trailer;
+            if(st.body.trailer) trailer.emplace(*st.body.trailer,p.sweep_margin_m);
+            stations.push_back({st.s,BoxTest(st.body.tractor,p.sweep_margin_m),trailer,st.body.tractor.x,st.body.tractor.y});
+        }
         std::vector<double> along;
-        for(const auto& q:r.unexplained) for(const auto& st:body) {
-            const auto& tb=st.body.tractor;
-            if(std::hypot(q.x-tb.x,q.y-tb.y)>reach) continue;
-            if(tb.contains(q.x,q.y,p.sweep_margin_m) || (st.body.trailer && st.body.trailer->contains(q.x,q.y,p.sweep_margin_m))) {along.push_back(st.s+front_m);break;}
+        for(const auto& q:r.unexplained) for(const auto& st:stations) {
+            const double dx=q.x-st.x,dy=q.y-st.y,d2=dx*dx+dy*dy;
+            if(d2>far2 || (d2>=near2 && std::hypot(dx,dy)>reach)) continue;
+            if(st.tractor.contains(q.x,q.y) || (st.trailer && st.trailer->contains(q.x,q.y))) {along.push_back(st.s+front_m);break;}
         }
         std::sort(along.begin(),along.end());
         for(size_t i=0;i+p.min_points<=along.size();++i)

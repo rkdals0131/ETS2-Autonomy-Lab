@@ -147,3 +147,24 @@ TEST(Occupancy,TheSweptBodyHasTheTrailerOffTrackingInTurns) {
     // The trailer meets it after the tractor has passed it (the post is 30 + 15 pi/4 = 41.8 m along the lane).
     EXPECT_GT(with.blocked_m,41.8);
 }
+
+TEST(Occupancy,BoxTestAgreesWithBoxContains) {
+    // Hand-worked: a 4 x 2 m box turned 90 degrees with a 0.5 m margin spans x -1.5..1.5, y -2.5..2.5.
+    const perception::BoxTest turned({0,0,std::numbers::pi/2,4,2},.5);
+    EXPECT_TRUE(turned.contains(1.4,2.4));EXPECT_TRUE(turned.contains(-1.4,-2.4));
+    EXPECT_FALSE(turned.contains(1.6,0));EXPECT_FALSE(turned.contains(0,2.6));EXPECT_FALSE(turned.contains(2.4,1.4));
+    // Box::contains decides the rest: points around and on the corners of boxes at many headings, sizes and margins.
+    for(int k=0;k<24;++k) {
+        const Box b{1000.5+k,-2000.25-k,k*std::numbers::pi/12-3,2+k*.7,1.5+k*.1};
+        for(const double margin:{0.0,.4,.6}) {
+            const perception::BoxTest test(b,margin);
+            const double c=std::cos(b.yaw),s=std::sin(b.yaw);
+            for(const double fu:{-1.2,-1.0,-.999999,-.5,0.0,.5,.999999,1.0,1.000001,1.2})
+                for(const double fv:{-1.2,-1.0,-.5,0.0,.5,.999999,1.0,1.000001,1.2}) {
+                    const double u=fu*(b.length/2+margin),v=fv*(b.width/2+margin);
+                    const double px=b.x+u*c-v*s,py=b.y+u*s+v*c;
+                    EXPECT_EQ(test.contains(px,py),b.contains(px,py,margin)) << k << " " << margin << " " << fu << " " << fv;
+                }
+        }
+    }
+}

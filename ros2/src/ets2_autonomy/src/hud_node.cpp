@@ -1,6 +1,8 @@
-// HUD (docs/24 §0): one MarkerArray, /ets2/hud/markers at 30 Hz, from drive_speed's
-// assistance state (/ets2/drive/assist), LCC's path (/ets2/drive/plan), the lane in use
-// (/ets2/drive/lane) and GT traffic. Namespaces:
+// HUD: MarkerArrays at 30 Hz from drive_speed's assistance state
+// (/ets2/drive/assist), LCC's path (/ets2/drive/plan), the lane in use (/ets2/drive/lane) and GT
+// traffic: /ets2/hud/road, the road/* markers alone (what the relay paints), and
+// /ets2/hud/markers, every namespace below (road/* too), built only while it has subscribers
+// (Foxglove). Namespaces:
 // - road/<kind>: the marks painted on the game's road (hud_marks.hpp; the relay draws
 //   LINE_STRIP markers of road/ only): lcc_path, acc, lane_change; yard_path while drive_speed's
 //   yard mode drives a plan (hud_yard.hpp: /ets2/planning/yard_path and yard_status, S43).
@@ -27,7 +29,7 @@
 // Foxglove's 3D panel toggles each namespace. A separate process, so presentation never
 // touches the 50 Hz control loop. Assistance state older than 0.3 s (standby, released,
 // paused) clears the road marks; the scene stays while GT arrives.
-#include "control/drive_session.hpp"
+#include "control/node_spin.hpp"
 #include "control/hud_input.hpp"
 #include "control/hud_marks.hpp"
 #include "control/hud_scene.hpp"
@@ -110,10 +112,15 @@ int main(int argc,char** argv) {
                     yard_status_time=Clock::now();
                 } catch(const std::exception&) {}
             });
+        auto road=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/hud/road",rclcpp::QoS(1).best_effort());
         auto markers=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/hud/markers",rclcpp::QoS(1).best_effort());
+        const auto clear_all=[&] {
+            visualization_msgs::msg::MarkerArray array;Marker m;m.header.frame_id="world";m.action=Marker::DELETEALL;
+            array.markers.push_back(m);road->publish(array);markers->publish(array);
+        };
         hud::Composer composer;
         bool shown=false;auto previous=Clock::now();
-        std::cout<<"HUD: /ets2/drive/assist, plan, lane + GT -> /ets2/hud/markers (road/* painted, scene/* Foxglove)"<<std::endl;
+        std::cout<<"HUD: /ets2/drive/assist, plan, lane + GT -> /ets2/hud/road (painted), /ets2/hud/markers (Foxglove)"<<std::endl;
         auto timer=node->create_wall_timer(33ms,[&] {
             const auto now=Clock::now();
             const auto dt=std::chrono::duration<double>(now-previous).count();previous=now;
@@ -121,10 +128,7 @@ int main(int argc,char** argv) {
                 ego->pose.orientation.x,ego->pose.orientation.y,ego->pose.orientation.z,ego->pose.orientation.w});
             const bool assisted=live && assist && now-assist_time<=300ms;
             if(!live) {
-                if(shown) {
-                    visualization_msgs::msg::MarkerArray array;Marker m;m.header.frame_id="world";m.action=Marker::DELETEALL;
-                    array.markers.push_back(m);markers->publish(array);shown=false;
-                }
+                if(shown) {clear_all();shown=false;}
                 composer.update({},dt);
                 return;
             }
@@ -163,8 +167,10 @@ int main(int argc,char** argv) {
             // The yard mode's plan while it is driven (hud_yard.hpp).
             if(hud::yard_path_shown(yard_state,std::chrono::duration<double>(now-yard_status_time).count()))
                 for(const auto& s:hud::yard_path_strokes(yard_path,yard_segment,ex,ey)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,ez);
-            const bool on=assisted && (assist->acc_active || assist->lcc_state);
             if(assisted && assist->truck_front_m>0) {truck_front=assist->truck_front_m;truck_rear=assist->truck_rear_m;}
+            road->publish(array);shown=true;
+            if(markers->get_subscription_count()==0) return;
+            const bool on=assisted && (assist->acc_active || assist->lcc_state);
             const auto box=[&](const std::string& ns,double cx,double cy,double h,double length,double width,double height,std::array<float,4> c) {
                 auto m=marker(ns,Marker::CUBE);
                 m.pose.position.x=cx;m.pose.position.y=cy;m.pose.position.z=ez+height/2;
@@ -324,10 +330,10 @@ int main(int argc,char** argv) {
                 m.pose.position.x=ex;m.pose.position.y=ey;m.pose.position.z=ez+6;m.scale.z=1.2;colour(m,1,1,1,.95f);m.text=text;
                 array.markers.push_back(std::move(m));
             }
-            markers->publish(array);shown=true;
+            markers->publish(array);
         });
-        while(rclcpp::ok() && !stop.requested()) rclcpp::spin_some(node),std::this_thread::sleep_for(5ms);
-        if(shown) {visualization_msgs::msg::MarkerArray array;Marker m;m.header.frame_id="world";m.action=Marker::DELETEALL;array.markers.push_back(m);markers->publish(array);}
+        spin_until_stopped(node,stop);
+        if(shown) clear_all();
     } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;result=1;}
     rclcpp::shutdown();
     return result;

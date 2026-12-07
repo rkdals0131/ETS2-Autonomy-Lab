@@ -2,7 +2,8 @@
 // - /ets2/perception/occupancy (OccupancyGrid, world, ego-aligned 120 x 40 m, 0.5 m): -1
 //   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle
 //   explains, 100 one it does not;
-// - /ets2/perception/obstacles (MarkerArray, Foxglove): unexplained obstacle points red, overhead
+// - /ets2/perception/obstacles (MarkerArray, Foxglove; built only while it has subscribers):
+//   unexplained obstacle points red, overhead
 //   orange, explained grey, the rig's swept body blue, and a bar across the lane at the first
 //   blocked stretch;
 // - /ets2/perception/blocked_m (Float32): distance along the followed lane (provider file)
@@ -14,7 +15,7 @@
 // its speed, the truck from its pose history.
 // The LiDAR renders only while its topics have subscribers and the relay's lidar_enabled is
 // on, so without LiDAR this node publishes NaN and costs nothing in the game.
-#include "control/drive_session.hpp"
+#include "control/node_spin.hpp"
 #include "control/path_following.hpp"
 #include "perception/lidar_input.hpp"
 #include "perception/occupancy.hpp"
@@ -32,6 +33,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <numbers>
@@ -44,6 +46,10 @@ namespace {
 double yaw_of(const geometry_msgs::msg::Quaternion& q) {return std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));}
 double seconds(const builtin_interfaces::msg::Time& t) {return t.sec+t.nanosec*1e-9;}
 struct Pose2 {double t,x,y,yaw;};
+// One subscription template instance per message type: without /bigobj an object file holds at most
+// 65279 COFF sections, and each callback type instantiates rclcpp's subscription templates anew.
+using CloudCallback=std::function<void(sensor_msgs::msg::PointCloud2::SharedPtr)>;
+using PoseCallback=std::function<void(geometry_msgs::msg::PoseStamped::SharedPtr)>;
 // The pose at t, interpolated in the history (the nearest end outside it).
 Pose2 pose_at(const std::deque<Pose2>& history,double t) {
     if(t<=history.front().t) return history.front();
@@ -105,17 +111,17 @@ int main(int argc,char** argv) {
             const auto topic="/ets2/lidar/"+name+"/";
             if(lidar_input=="points") {
                 lidar.push_back(node->create_subscription<sensor_msgs::msg::PointCloud2>(topic+"points",rclcpp::SensorDataQoS(),
-                    [&,name](sensor_msgs::msg::PointCloud2::SharedPtr m) {
+                    CloudCallback([&,name](sensor_msgs::msg::PointCloud2::SharedPtr m) {
                         if(perception::cloud_points(*m,sensor_points)) store(name,m->header);
                         else report_once(name+"/points","LiDAR "+name+": cloud without float32 x, y, z or shorter than its layout");
-                    }));
+                    })));
                 continue;
             }
             lidar.push_back(node->create_subscription<sensor_msgs::msg::PointCloud2>(topic+"beams",rclcpp::QoS(1).reliable().transient_local(),
-                [&,name](sensor_msgs::msg::PointCloud2::SharedPtr m) {
+                CloudCallback([&,name](sensor_msgs::msg::PointCloud2::SharedPtr m) {
                     if(auto table=perception::beam_table(*m)) beams[name]=std::move(*table);
                     else report_once(name+"/table","LiDAR "+name+": beam table without float32 x, y, z");
-                }));
+                })));
             if(lidar_input=="range")
                 lidar.push_back(node->create_subscription<sensor_msgs::msg::Image>(topic+"range",rclcpp::SensorDataQoS(),
                     [&,name](sensor_msgs::msg::Image::SharedPtr m) {from_range(name,m->header,perception::range_image(*m));}));
@@ -127,14 +133,15 @@ int main(int argc,char** argv) {
         ets2_msgs::msg::TrafficState::SharedPtr traffic;
         double truck_front=control::RigModel{}.front_m;
         std::deque<Pose2> ego_history; // the last 2 s of ego poses, by stamp
-        auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m){
+        auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),PoseCallback([&](geometry_msgs::msg::PoseStamped::SharedPtr m){
             const double t=seconds(m->header.stamp);
             if(!ego_history.empty() && t<=ego_history.back().t) ego_history.clear(); // a reload or a time jump
             ego_history.push_back({t,m->pose.position.x,m->pose.position.y,yaw_of(m->pose.orientation)});
             while(ego_history.size()>2 && ego_history.back().t-ego_history.front().t>2) ego_history.pop_front();
             ego=std::move(m);ego_time=Clock::now();
-        });
-        auto trs=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m){trailer=std::move(m);trailer_time=Clock::now();});
+        }));
+        auto trs=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),
+            PoseCallback([&](geometry_msgs::msg::PoseStamped::SharedPtr m){trailer=std::move(m);trailer_time=Clock::now();}));
         auto ts=node->create_subscription<ets2_msgs::msg::TrafficState>("/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m){traffic=std::move(m);traffic_time=Clock::now();});
         auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),[&](ets2_msgs::msg::AssistState::SharedPtr m) {
             if(m->truck_front_m>0) truck_front=m->truck_front_m;
@@ -142,7 +149,9 @@ int main(int argc,char** argv) {
         auto grid_pub=node->create_publisher<nav_msgs::msg::OccupancyGrid>("/ets2/perception/occupancy",rclcpp::QoS(1));
         auto marker_pub=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/perception/obstacles",rclcpp::QoS(1));
         auto blocked_pub=node->create_publisher<std_msgs::msg::Float32>("/ets2/perception/blocked_m",rclcpp::QoS(1));
+        // The followed lane: path_file read again when its modification time changes (checked every second).
         std::optional<LanePath> lane;auto next_lane=Clock::now();
+        std::optional<std::filesystem::file_time_type> lane_written;
         std::cout<<"Occupancy: /ets2/lidar/*/"<<lidar_input<<" + GT -> /ets2/perception/{occupancy,obstacles,blocked_m}"<<std::endl;
         double last_blocked=NAN;
         auto timer=node->create_wall_timer(100ms,[&] {
@@ -175,7 +184,13 @@ int main(int argc,char** argv) {
             }
             if(!path_file.empty() && now>=next_lane) {
                 next_lane=now+1s;
-                try {lane=LanePath(path_file);} catch(const std::exception&) {lane.reset();}
+                std::error_code error;
+                const auto written=std::filesystem::last_write_time(path_file,error);
+                if(error) {lane.reset();lane_written.reset();}
+                else if(written!=lane_written) {
+                    // A file being replaced: no lane until it reads whole.
+                    try {lane=LanePath(path_file);lane_written=written;} catch(const std::exception&) {lane.reset();lane_written.reset();}
+                }
             }
             std::vector<std::array<double,2>> path;
             double s0=NAN;
@@ -192,48 +207,51 @@ int main(int argc,char** argv) {
             grid.info.origin.orientation.z=std::sin(r.yaw/2);grid.info.origin.orientation.w=std::cos(r.yaw/2);
             grid.data=r.cells;
             grid_pub->publish(grid);
-            visualization_msgs::msg::MarkerArray markers;
-            {visualization_msgs::msg::Marker clear;clear.header.frame_id="world";clear.action=visualization_msgs::msg::Marker::DELETEALL;markers.markers.push_back(clear);}
-            int id=0;
-            const auto cloud_marker=[&](const std::vector<perception::Point>& pts,float r_,float g,float b,const char* ns) {
-                if(pts.empty()) return;
-                visualization_msgs::msg::Marker m;m.header=grid.header;m.ns=ns;m.id=id++;m.type=visualization_msgs::msg::Marker::POINTS;m.action=visualization_msgs::msg::Marker::ADD;
-                m.pose.orientation.w=1;m.scale.x=m.scale.y=.25;m.color.r=r_;m.color.g=g;m.color.b=b;m.color.a=.9f;
-                for(const auto& q:pts) {geometry_msgs::msg::Point x;x.x=q.x;x.y=q.y;x.z=q.z;m.points.push_back(x);}
-                markers.markers.push_back(std::move(m));
-            };
-            cloud_marker(r.unexplained,1,.25f,.2f,"perception/unexplained");
-            cloud_marker(r.overhead,.95f,.7f,.2f,"perception/overhead");
-            cloud_marker(r.explained,.6f,.62f,.66f,"perception/explained");
-            // The swept body's outline (the stations' outer footprint corners), every 5th station.
-            {
-                visualization_msgs::msg::Marker m;m.header=grid.header;m.ns="perception/sweep";m.id=id++;m.type=visualization_msgs::msg::Marker::LINE_LIST;
-                m.action=visualization_msgs::msg::Marker::ADD;m.pose.orientation.w=1;m.scale.x=.08;m.color.r=.3f;m.color.g=.8f;m.color.b=1;m.color.a=.6f;
-                const auto outline=[&](const perception::Box& b) {
-                    const double c=std::cos(b.yaw),s=std::sin(b.yaw);
-                    std::array<geometry_msgs::msg::Point,4> k;
-                    for(int i=0;i<4;++i) {
-                        const double u=(i==0||i==3?1:-1)*b.length/2,v=(i<2?1:-1)*b.width/2;
-                        k[i].x=b.x+u*c-v*s;k[i].y=b.y+u*s+v*c;k[i].z=p.z+.2;
-                    }
-                    for(int i=0;i<4;++i) {m.points.push_back(k[i]);m.points.push_back(k[(i+1)%4]);}
+            // Foxglove and the launcher's recorder while it records.
+            if(marker_pub->get_subscription_count()>0) {
+                visualization_msgs::msg::MarkerArray markers;
+                {visualization_msgs::msg::Marker clear;clear.header.frame_id="world";clear.action=visualization_msgs::msg::Marker::DELETEALL;markers.markers.push_back(clear);}
+                int id=0;
+                const auto cloud_marker=[&](const std::vector<perception::Point>& pts,float r_,float g,float b,const char* ns) {
+                    if(pts.empty()) return;
+                    visualization_msgs::msg::Marker m;m.header=grid.header;m.ns=ns;m.id=id++;m.type=visualization_msgs::msg::Marker::POINTS;m.action=visualization_msgs::msg::Marker::ADD;
+                    m.pose.orientation.w=1;m.scale.x=m.scale.y=.25;m.color.r=r_;m.color.g=g;m.color.b=b;m.color.a=.9f;
+                    for(const auto& q:pts) {geometry_msgs::msg::Point x;x.x=q.x;x.y=q.y;x.z=q.z;m.points.push_back(x);}
+                    markers.markers.push_back(std::move(m));
                 };
-                for(size_t i=0;i<body.size();i+=5) {outline(body[i].body.tractor);if(body[i].body.trailer) outline(*body[i].body.trailer);}
-                if(!m.points.empty()) markers.markers.push_back(std::move(m));
+                cloud_marker(r.unexplained,1,.25f,.2f,"perception/unexplained");
+                cloud_marker(r.overhead,.95f,.7f,.2f,"perception/overhead");
+                cloud_marker(r.explained,.6f,.62f,.66f,"perception/explained");
+                // The swept body's outline (the stations' outer footprint corners), every 5th station.
+                {
+                    visualization_msgs::msg::Marker m;m.header=grid.header;m.ns="perception/sweep";m.id=id++;m.type=visualization_msgs::msg::Marker::LINE_LIST;
+                    m.action=visualization_msgs::msg::Marker::ADD;m.pose.orientation.w=1;m.scale.x=.08;m.color.r=.3f;m.color.g=.8f;m.color.b=1;m.color.a=.6f;
+                    const auto outline=[&](const perception::Box& b) {
+                        const double c=std::cos(b.yaw),s=std::sin(b.yaw);
+                        std::array<geometry_msgs::msg::Point,4> k;
+                        for(int i=0;i<4;++i) {
+                            const double u=(i==0||i==3?1:-1)*b.length/2,v=(i<2?1:-1)*b.width/2;
+                            k[i].x=b.x+u*c-v*s;k[i].y=b.y+u*s+v*c;k[i].z=p.z+.2;
+                        }
+                        for(int i=0;i<4;++i) {m.points.push_back(k[i]);m.points.push_back(k[(i+1)%4]);}
+                    };
+                    for(size_t i=0;i<body.size();i+=5) {outline(body[i].body.tractor);if(body[i].body.trailer) outline(*body[i].body.trailer);}
+                    if(!m.points.empty()) markers.markers.push_back(std::move(m));
+                }
+                if(std::isfinite(r.blocked_m) && path.size()>=2) {
+                    // A bar across the lane where the first blocked stretch begins.
+                    double s=0;size_t i=0;
+                    for(;i+1<path.size();++i) {const double l=std::hypot(path[i+1][0]-path[i][0],path[i+1][1]-path[i][1]);if(s+l>=r.blocked_m) break;s+=l;}
+                    const auto& a=path[std::min(i,path.size()-2)];const auto& b=path[std::min(i+1,path.size()-1)];
+                    const double h=std::atan2(b[1]-a[1],b[0]-a[0]),t=std::clamp(r.blocked_m-s,0.0,std::hypot(b[0]-a[0],b[1]-a[1]));
+                    const double cx=a[0]+t*std::cos(h),cy=a[1]+t*std::sin(h);
+                    visualization_msgs::msg::Marker m;m.header=grid.header;m.ns="perception/blocked";m.id=id++;m.type=visualization_msgs::msg::Marker::LINE_LIST;
+                    m.action=visualization_msgs::msg::Marker::ADD;m.pose.orientation.w=1;m.scale.x=.3;m.color.r=1;m.color.g=.25f;m.color.b=.2f;m.color.a=1;
+                    for(const double side:{-2.0,2.0}) {geometry_msgs::msg::Point x;x.x=cx-side*std::sin(h);x.y=cy+side*std::cos(h);x.z=p.z+.1;m.points.push_back(x);}
+                    markers.markers.push_back(std::move(m));
+                }
+                marker_pub->publish(markers);
             }
-            if(std::isfinite(r.blocked_m) && path.size()>=2) {
-                // A bar across the lane where the first blocked stretch begins.
-                double s=0;size_t i=0;
-                for(;i+1<path.size();++i) {const double l=std::hypot(path[i+1][0]-path[i][0],path[i+1][1]-path[i][1]);if(s+l>=r.blocked_m) break;s+=l;}
-                const auto& a=path[std::min(i,path.size()-2)];const auto& b=path[std::min(i+1,path.size()-1)];
-                const double h=std::atan2(b[1]-a[1],b[0]-a[0]),t=std::clamp(r.blocked_m-s,0.0,std::hypot(b[0]-a[0],b[1]-a[1]));
-                const double cx=a[0]+t*std::cos(h),cy=a[1]+t*std::sin(h);
-                visualization_msgs::msg::Marker m;m.header=grid.header;m.ns="perception/blocked";m.id=id++;m.type=visualization_msgs::msg::Marker::LINE_LIST;
-                m.action=visualization_msgs::msg::Marker::ADD;m.pose.orientation.w=1;m.scale.x=.3;m.color.r=1;m.color.g=.25f;m.color.b=.2f;m.color.a=1;
-                for(const double side:{-2.0,2.0}) {geometry_msgs::msg::Point x;x.x=cx-side*std::sin(h);x.y=cy+side*std::cos(h);x.z=p.z+.1;m.points.push_back(x);}
-                markers.markers.push_back(std::move(m));
-            }
-            marker_pub->publish(markers);
             // From the latest pose: the analysis is from the pose at the clouds' time, which trails it.
             double ahead=r.blocked_m;
             if(std::isfinite(ahead)) {
@@ -244,7 +262,7 @@ int main(int argc,char** argv) {
             if(std::isfinite(ahead)!=std::isfinite(last_blocked)) std::cout<<(std::isfinite(ahead)?"Path blocked at "+std::to_string(int(ahead))+" m":"Path clear")<<std::endl;
             last_blocked=ahead;
         });
-        while(rclcpp::ok() && !stop.requested()) rclcpp::spin_some(node),std::this_thread::sleep_for(5ms);
+        spin_until_stopped(node,stop);
     } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;result=1;}
     rclcpp::shutdown();
     return result;

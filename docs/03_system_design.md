@@ -18,7 +18,7 @@ ets2_relay (Windows C++, ROS 2 노드)
   ├─ StateSource → MotionSensors → 차량·GT·교통·신호 CDR → GenericPublisher
   ├─ RenderCapture → GPU readback → 영상·라이다 CDR·JPEG (구독 시에만)
   ├─ /ets2/drive/* 구독·서비스 → core pipe
-  └─ /ets2/hud/markers(road/*)·/ets2/overlay/path → world 변환 → Local\OT_Overlay
+  └─ /ets2/hud/road(road/*)·/ets2/overlay/path → world 변환 → Local\OT_Overlay
 
 map_lane_provider (Windows C# .NET 10, GPL-2.0 별도 프로세스)
   ├─ 설치 지도(.mbd/.ppd) + 게임 메모리 GPS 경로(--game-route, 0x38 항목)
@@ -32,7 +32,7 @@ Fast DDS UDP 127.0.0.1 (ROS_DOMAIN_ID=42)
        │    → /ets2/planning/{behavior,turn_signal,stop}
        ├─ drive_speed (50 Hz): ACC·LCC 생성 MPC + 정지선 가상 선행차 + 차선 변경
        │    → /ets2/drive/command, /ets2/drive/{assist,lane,plan,mpc_plan}
-       ├─ hud: 궤적·도로 표시 → /ets2/hud/markers
+       ├─ hud: 궤적·도로 표시 → /ets2/hud/road (노면), /ets2/hud/markers (Foxglove)
        └─ occupancy: 라이다+GT 점유 격자 (라이다 켤 때 활성)
 
 오프라인 시뮬레이터·학습 (게임·ROS 비의존)

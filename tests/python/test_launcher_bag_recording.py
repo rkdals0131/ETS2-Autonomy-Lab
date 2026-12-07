@@ -34,7 +34,7 @@ class RecordCommandTest(unittest.TestCase):
     def test_no_display_only_topics(self):
         topics = bag_recording.STATE_TOPICS
         self.assertEqual(len(topics), len(set(topics)))
-        for display in ("/ets2/hud/markers", "/ets2/overlay/path", "/ets2/overlay/style"):
+        for display in ("/ets2/hud/markers", "/ets2/hud/road", "/ets2/overlay/path", "/ets2/overlay/style"):
             self.assertNotIn(display, topics)
         # What the HUD draws from, and what the learning tools read, stays.
         # The game's gameplay events (fines, tolls) are what the evaluation and rewards count.

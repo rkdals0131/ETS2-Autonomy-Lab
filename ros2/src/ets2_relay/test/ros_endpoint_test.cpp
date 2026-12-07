@@ -172,7 +172,7 @@ TEST(RosEndpoint,PublishesDemandsAndForwardsDrive) {
     EXPECT_EQ(endpoint.diagnostics().at("rejected_overlay_paths").get<uint64_t>(),rejected);
     // HUD marks: each LINE_STRIP marker is a stroke (scale.x road width, scale.y screen width
     // in pixels, the half of which is the stroke's minimum); other types are ignored.
-    auto marks=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/hud/markers",rclcpp::QoS(1).best_effort());
+    auto marks=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/hud/road",rclcpp::QoS(1).best_effort());
     visualization_msgs::msg::MarkerArray array;
     // Two road strokes, a scene sphere and a scene line (Foxglove only: not painted).
     for(int i=0;i<4;++i) {
