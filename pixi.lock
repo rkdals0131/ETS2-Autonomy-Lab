@@ -216,6 +216,7 @@ environments:
       - conda: https://prefix.dev/conda-forge/win-64/pyyaml-6.0.3-py314h9aa99d3_4.conda
       - conda: https://prefix.dev/conda-forge/win-64/rapidjson-1.1.0.post20250205-he7359fe_1.conda
       - conda: https://prefix.dev/conda-forge/win-64/re2-2025.11.05-haef9524_4.conda
+      - conda: https://prefix.dev/conda-forge/win-64/sccache-0.21.0-h5d0c3f9_0.conda
       - conda: https://prefix.dev/conda-forge/win-64/spdlog-1.17.0-hd227c35_2.conda
       - conda: https://prefix.dev/conda-forge/win-64/sqlite-3.54.1-hdb435a2_101.conda
       - conda: https://prefix.dev/conda-forge/win-64/tbb-2023.2.0-hdd624b6_0.conda
@@ -3321,6 +3322,18 @@ packages:
     - re2
   size: 220515
   timestamp: 1794259666042
+- conda: https://prefix.dev/conda-forge/win-64/sccache-0.21.0-h5d0c3f9_0.conda
+  sha256: 3d35ff2838929e66199820b3e9dd273c3d65fa75e0c5b0040b18ffc1cf2f9aa9
+  md5: 9fb4d4751206c376320d375be04908c0
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  - ucrt >=10.0.20348.0
+  license: Apache-2.0
+  license_family: APACHE
+  run_exports: {}
+  size: 8213529
+  timestamp: 1796462458446
 - conda: https://prefix.dev/conda-forge/win-64/spdlog-1.17.0-hd227c35_2.conda
   sha256: bd14e9166389be0c654e724e16290772b65745aee8d8bb8bacc65d3179330387
   md5: 0d1e29b811d1fea9ba0fe8c869fa5e96
