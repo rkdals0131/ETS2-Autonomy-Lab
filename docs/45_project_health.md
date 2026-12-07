@@ -28,10 +28,10 @@
 | S80 | `ets2_autonomy` 빌드 구조: 번역 단위별 시간 측정(`/Bt+`, `/d1reportTime`) → 미리 컴파일한 헤더 또는 무거운 모듈의 `.cpp` 분리, `ets2_relay` 공용 소스 한 번만 컴파일. 헤더 수정 뒤 다시 빌드하는 시간을 전후로 잼 | ✔ `8846e40`(아래 진행 기록) |
 | S80b | S80이 옮긴 `.cpp`를 같은 헤더를 직접 컴파일하는 시뮬레이터(`apps/sim`), `tests/`, `research/junction_turn`·`yard_parking`에도 넣기: 소스 목록 하나를 함께 씀 | ✔ `3525da0` |
 | S81 | 노드 대기 루프(`hud`·`occupancy`·`planner`), 점유 연산, 표시 마커를 구독자 있을 때만 만들기, `/ets2/hud/road` 분리, `gt_drive_node` 대기 조사 | ✔ `b239707`, `e58be68` |
-| S82 | 릴레이 파이프라인: 큐 대기를 조건 변수로, 매핑 읽기는 고해상도 타이머로, 빔 방향 재계산 없애기, 번들마다의 힙 할당 줄이기, 단계 사이 대기 시간을 진단 로그에 싣기 | 진행 중 |
+| S82 | 릴레이 파이프라인: 큐 대기를 조건 변수로, 매핑 읽기는 고해상도 타이머로, 빔 방향 재계산 없애기, 번들마다의 힙 할당 줄이기, 단계 사이 대기 시간을 진단 로그에 싣기 | ✔ `455f582` |
 | S84 | `gt_drive_node` 제어 주기: 타이머 해상도 1 ms, 상태 메시지가 오면 바로 틱(20 ms 마감은 예비), `drive_session.hpp`의 제어권 요청 대기를 future 대기로 | 진행 중 |
 | S85 | `gt_drive_node.cpp`를 번역 단위 여럿으로 나누기(ROS 배선을 따로): 증분 빌드 약 71 s → 35–40 s 예상 | S84 뒤(같은 파일) |
-| S83 | 세계 모델 학습 속도: 배치마다의 동기화 제거, 워커는 캐시를 mmap으로 열기, TF32·bf16·SDPA 등. 같은 결과인지 확인 | S80·S81 뒤(무거운 작업 동시 2개 규칙) |
+| S83 | 세계 모델 학습 속도: 배치마다의 동기화 제거, 워커는 캐시를 mmap으로 열기, TF32·bf16·SDPA 등. 같은 결과인지 확인 | 진행 중 |
 
 ## 디스크
 
@@ -69,3 +69,11 @@
   - **`gt_drive_node` 조사**(고치지 않음): 제어 주기는 상태 도착이 아니라 20 ms 격자의 `sleep_until`이고, 입력은 틱 처음의 `spin_some`에서만 받습니다. 같은 녹화의 `/ets2/drive/command` 63,519개 간격은 평균 20.1 ms지만 14–17 ms(48%)와 30–33 ms(20%) 두 갈래입니다(15.6 ms 틱에 20 ms 마감을 맞추는 모양). 명령 시점의 가장 최근 상태 나이는 평균 11.3 ms, p95 23.4 ms입니다. → S84 후보.
   - **새로 본 것**: S81이 이 녹화를 `ros2 bag play`·`rosbag2_py`로 열려다 access violation으로 죽어서, mcap에서 직접 읽어 다시 보냈습니다(`ros2 bag info`는 됨). 원인은 아직 모릅니다. planner의 옆 차로 파일 읽기(`planner_node.cpp:98`)도 수정 시각을 보지 않습니다.
 - 2026-12-08 S80b 합침(`3525da0`): `ros2/src/ets2_autonomy/core_sources.cmake` 한 파일이 컴파일할 소스 목록과 라이브러리 만드는 함수를 갖고, `ets2_autonomy`·`apps/sim`·`tests/`·`research/junction_turn`·`research/yard_parking`이 모두 이것을 씁니다(옛 트리를 `ETS2_STACK_ROOT`·`STACK_SRC`로 주면 헤더만 씀; `8846e40` 한 커밋만 예외). 확인: `planning_test` 172, `drive_logic_test` 166(건너뜀 1), 시뮬레이터 ctest 48, `tests/` 16, 연구 빌드 2개 링크 성공. 사용자 요청으로 S84·S85를 이어서 띄우기로 함(무거운 작업 2개 규칙과 같은 파일 때문에 S84 → S85 순서). S84를 띄움.
+- 2026-12-08 S82 합침(`455f582`, 게임 없이 잰 값).
+  - **단계 사이 넘김**: `LatestQueue`에 조건 변수로 기다리는 `pop_wait`를 넣어 인코딩·송신 단계가 값이 들어오는 즉시 깹니다. 30 Hz 넣기 → 꺼내기 지연 p50 14.6–15.2 ms → 0.02 ms. 멈출 때와 워커 하나가 실패할 때 큐를 닫아 기다리던 워커가 바로 나옵니다(큐와 워커는 세션마다 새로 만듦).
+  - **번들 읽기**: core는 새 번들을 알리는 신호를 내지 않습니다(`ot/native/transport.cpp`의 `publish_bundle`은 슬롯 상태와 카운터만 바꿈; core의 송출 워커는 2 ms 루프). 그래서 고해상도 대기 타이머(`PollTimer`, `windows_support.hpp`; `state_source.cpp`도 같은 것을 씀)로 매핑이 있으면 2 ms, 없으면 20 ms마다 보고, 읽은 직후에는 바로 다시 봅니다. 2 ms 요청 시 실제 대기 p50 15.5 → 2.5 ms. 대신 깨어남이 초당 약 64 → 400회로 늘었고 CPU는 재지 않았습니다.
+  - **라이다 빔 표**: 구성(열 수, 고도각, 방위각)이 같으면 빔 방향을 다시 계산하지 않습니다. 실제 리그 구성(빔 약 108k개)에서 번들당 4.67 → 0.006 ms. 미러 이름 문자열 만들기도 슬롯 번호 비교로 바꿨습니다.
+  - **진단 로그**: 1 Hz 줄과 `/diagnostics`에 `encode_wait`(읽기 → 인코딩 시작)·`send_wait`(인코딩 끝 → 송신 시작)를 p50/p95/p99/max로 싣습니다. 다음 주행 릴레이 로그에서 실제 값을 봅니다.
+  - **시험**: `relay_workers_test`(넣으면 2 ms 안에 깸, 닫으면 바로 깸, 최신 두 개만 남김)와 `messages_test`의 `LidarBeamsFollowAChangedGrid`를 더함. 릴레이 ctest 4/4.
+  - **확인 못 한 것**: 게임 프로세스가 타이머 해상도를 올리는지. 올리지 않으면 core의 2 ms 송출 루프 자체가 15.6 ms 단위로 돌 수 있습니다(`ot/`는 다른 세션 구역).
+- 2026-12-08 설치: `3525da0`(S80·S80b·S81)으로 `ets2_relay`·`ets2_autonomy`를 다시 빌드해 설치(`planning_test` 172, `drive_logic_test` 167, `occupancy_test` 9 통과). S82가 그 빌드 도중 합쳐져서 릴레이만 `455f582`로 한 번 더 빌드해 설치했습니다(`ros_endpoint_test` 3, `overlay_writer_test` 7, `messages_test` 19, `relay_workers_test` 3 통과). S83을 띄움.
