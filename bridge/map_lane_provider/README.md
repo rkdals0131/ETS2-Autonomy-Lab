@@ -52,6 +52,7 @@
 | `site_entry` | 회사·서비스·차고 prefab의 입구(트럭 곡선이 들어가지 않는 node), 또는 그런 시설이나 막다른 곳으로만 이어지는 그려진 도로가 없는 길의 시작. 경로가 거기서 끝나지 않을 때입니다(끝나면 `route_end`). `end_site`가 그 시설입니다(2026-12-01, P1-14) |
 | `loop` / `ambiguous` / `unsupported_item` / `map_unresolved` | 같은 방향 재방문 / Node 연결 이상 / Road·prefab이 아닌 item / 설치되지 않은 지도 지역 |
 | `player_blocked` | 플레이어에게 막힌 길(AI만 지나가는 건물 item)을 가로지르는 곳. 마지막 점이 그 건물 위입니다(2026-12-01) |
+| `no_lane` | follow 파일만: 트럭 가까이 차로가 없음(점 없음). 아래 "차로 없음 파일"(2026-12-07) |
 | `route_end` | `--route` 경로의 마지막 item을 지남. 마지막 점은 경로 `goal`에 가장 가까운 차로 점입니다(2026-12-01). 경로의 남은 부분이 시설 안이나 그려진 도로가 없는 길 안에서 끝나면 그 입구에서 끝내고, 경로가 시설 입구에서 끝나면(게임 경로의 회사) 그 시설을 `end_site`에 적습니다(P1-14) |
 
 이전 버전의 `traffic_light`·`toll_gate`·`prefab_no_through`·`prefab_ambiguous`·`lane_leaves_through`는 더 이상 내지 않습니다. 제어기는 모든 끝점과 `events`의 신호 지점에서 감속해야 합니다. 신호 상태, 교통 대응, 차로 변경은 제공하지 않습니다.
@@ -104,6 +105,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--export-yard` / `--export-yard-catalog` | — | 회사 야드 파일(docs/42 C6)을 `--out <폴더>`에 회사 item마다 하나(`--prefab-uid`·`--company`·`--near`로 고름) / 지도 전체 회사 목록 CSV와 요약. 아래 "회사 야드 파일". 게임이 필요 없음 |
 | `--export-yard-library [--force]` | — | `<뿌리 폴더>`. 지도 전체 야드 파일과 입구의 차로를 `<뿌리>/<게임 판>/`에 한 번에 씀(docs/42 C8). 아래 "야드 라이브러리". 게임이 필요 없음 |
 | `--yard-selftest` | — | 값 없음. 야드 파일 규칙의 합성 입력 점검(게임 폴더 필요 없음, 실패 시 종료 코드 1) |
+| `--follow-selftest [--fixture <파일>]` | `testdata/drive-20261207.json`과 `testdata/drive-20261207-0308.json`(현재 폴더 기준 `bridge/map_lane_provider/` 아래) | 값 없음. 기록 주행의 실제 위치와 그때 게임 GPS 경로로 follow의 차로 유지, 다시 시작할 곡선, 차로 없음 파일, `leave_s`를 검사(아래 "넓게 도는 회전과 차로 없음"). 실패 시 종료 코드 1(약 20 s) |
 
 지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). archive 확인과 road look 읽기는 시작할 때 약 2.3초입니다. prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다.
 
@@ -191,7 +193,7 @@ JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`,
 - △ walker 자체는 `escort_only`·`toll_small` 같은 접근 규칙 곡선을 빼지 않습니다(소형차 전용 곡선만 뺌). 위 요금소에서 고른 칸은 둘 다 트럭 칸이었습니다.
 - △ 진입로가 본선에 새 차로로 붙고 그대로 이어지는 곳(`fr_hw2_exit_joint_tmpl`: 곡선 규칙 `lane_join`·`lane_add_o`, 합류 레코드 없음)은 차로 끝이 아니라 `lanes` 변화로만 나옵니다(`--from -14680,-37084,175`: 0/1 → 2/3, 그 뒤 1.4 km 3차로).
 
-follow는 따라가는 차로 양옆의 같은 방향 차로도 `<out>.left.json`·`<out>.right.json`(예: `follow-lane.left.json`)에 같은 형식으로 씁니다. 따라가는 차로 중심에서 차로 폭만큼 옆 점으로 시작하고, 따라가는 차로와 함께 연장·정리합니다. 따라가는 차로가 reset되거나 옆 차로가 트럭 옆을 벗어나면(차로 감소·추가) 다시 시작하며, 없으면 파일을 지웁니다(재시도 2 s마다). `path_id`는 세 파일이 한 카운터를 나눠 씁니다. 상태 줄에 `left_path_id`·`right_path_id`가 붙습니다. 용도는 방향지시등 차로 변경과 운전자 차로 변경 뒤 바로 다시 잡기입니다. ✔ 2026-10-21 고속도로 기록(왕복 2+2차로) 재생에서 옆 차로가 트럭 기준 4.5 m에 나왔고, 운전자가 차로를 바꾸자 반대쪽 차로로 바뀌었습니다.
+follow는 따라가는 차로 양옆의 같은 방향 차로도 `<out>.left.json`·`<out>.right.json`(예: `follow-lane.left.json`)에 같은 형식으로 씁니다. 따라가는 차로 중심에서 차로 폭만큼 옆 점으로 시작하고, 따라가는 차로와 함께 연장·정리합니다. 따라가는 차로가 reset되거나 옆 차로가 트럭 옆을 벗어나면(차로 감소·추가) 다시 시작하며, 없으면 파일을 지웁니다(재시도 2 s마다). 읽는 쪽이 파일을 열고 있어 교체나 삭제가 실패하면 그 revision 그대로 다음 주기에 다시 하고, stderr `side lane file: ...`를 바뀔 때만 남깁니다(2026-12-07; 예전에는 삭제 실패가 그 주기 전체를 오류로 끝내고 파일이 2 s까지 남았음). 본 차로 파일도 교체가 1 s 재시도 뒤 실패하면 다음 주기에 같은 revision으로 다시 씁니다. 차로 변경이 끝나 따라가는 차로가 새로 시작될 때 그 쪽 옆 파일이 지워지는 것은 정상입니다(03:08 주행 `drive.log`의 `Cannot open lane file ...left/right.json` 9번이 모두 이것: 그때마다 drive가 본 파일의 새 path로 넘어감). `path_id`는 세 파일이 한 카운터를 나눠 씁니다. 상태 줄에 `left_path_id`·`right_path_id`가 붙습니다. 용도는 방향지시등 차로 변경과 운전자 차로 변경 뒤 바로 다시 잡기입니다. ✔ 2026-10-21 고속도로 기록(왕복 2+2차로) 재생에서 옆 차로가 트럭 기준 4.5 m에 나왔고, 운전자가 차로를 바꾸자 반대쪽 차로로 바뀌었습니다.
 
 ### 지도 구역 읽기와 차로 찾기 (2026-10-21 저녁)
 
@@ -236,7 +238,7 @@ follow는 게임 GPS에 잡힌 경로를 실행 중인 게임 메모리에서 �
 - 도로·prefab 사슬: 이웃한 두 node가 함께 닿는 item(node의 backward/forward item, 종류 3 도로·4 prefab)이 그 구간입니다. 도로는 앞 node의 forward item이면 도로 방향(`forward` true)입니다. 지도 없이 메모리만으로 만들므로 아직 읽지 않은 sector의 경로도 나옵니다. 둘이 함께 닿는 item이 없으면 `gap`(페리·열차: 게임이 항구 node를 바로 잇습니다).
 - **prefab 항목(2026-12-01, P1-7):** 두 node 사이의 prefab 항목(종류 1, 포인터는 prefab item)이 가리키는 prefab이 두 node 모두에 닿으면 그 prefab을 구간으로 씁니다. 경로가 회전교차로 prefab 안에서 되돌아 나가면 앞뒤 node가 같은 node라, node만으로는 그 node가 닿는 다른 item(앞 prefab)을 골랐습니다. 셋째 주행의 revision 15가 그랬던 것으로 봅니다(작은 회전교차로 `40c8c804960f1f8b`에서 되돌아 나가는 경로; 아래 "셋째 주행의 경로 추종 실패"). 읽을 수 없는 prefab 항목은 무시하고 예전 규칙을 씁니다. △ 실행 중인 게임에서는 아직 확인하지 않았습니다. 항목 포인터·종류(+0xA)·uid(+0x40)는 node의 item 포인터와 같은 값으로 읽힌다고 보고 썼습니다(ETS2LA `route_item_t`: 종류 1이면 포인터가 `prefab_item_t`).
 - **기록(`<out>.route-history.jsonl`, 2026-12-01):** 경로 파일을 쓸 때마다(`unavailable` 포함) 그 JSON 객체를 한 줄로 덧붙입니다. 맨 앞에 `local_time`(로그와 같은 지역 시각, ms)이 붙습니다. provider가 시작할 때 빈 파일로 새로 씁니다. 셋째 주행에서 revision 17개 중 마지막 것만 남아 원인을 가리기 어려웠기 때문입니다. 크기는 node 하나에 약 240 바이트입니다(revision 17: node 45개 10.7 KB). 셋째 주행의 revision node 수(99, 176, 176, 319, 169×3, 133, 136, 133, 29, 52, 45)로 어림하면 16분에 약 0.43 MB입니다.
-- 쓰는 때: 매 주기(0.5 s) route task 머리(포인터·배열 주소·크기)만 읽고, 바뀌었을 때만 전체를 읽어 원자적으로 교체합니다(`revision` 1씩 증가). 읽는 중에 task가 바뀌면 그 주기를 버리고 다음 주기에 다시 읽습니다. 경로가 없거나 주행 중이 아니면 `{"source": "game", "unavailable": "no route" | "not driving", "detail": ...}`로 바꿉니다. `not driving`의 `detail`은 `base_ctrl empty` 또는 `base_ctrl holds <유닛 이름>`이라, 메뉴·로딩과 업데이트 뒤 엉뚱한 포인터를 구분할 수 있습니다. 실행 파일에서 패턴을 찾지 못하면 `"unavailable": "pattern not found"`, 패턴이 맞는 곳들이 서로 다른 값을 주면 `"pattern ambiguous"`(`detail`에 패턴 이름과 값)를 쓰고, 이 판정은 provider를 다시 띄울 때까지 유지합니다(실행 파일 스캔은 한 번만). 이유나 `detail`이 바뀔 때마다 파일을 다시 씁니다. 상태 줄에 `route_written`·`route_nodes`가 붙고, 오류는 stderr `game route: ...`로 바뀔 때만 남깁니다.
+- 쓰는 때: 매 주기(0.5 s) route task 머리(포인터·배열 주소·크기)만 읽고, 바뀌었을 때만 전체를 읽어 원자적으로 교체합니다(`revision` 1씩 증가). 읽는 중에 task가 바뀌면 그 주기를 버리고 다음 주기에 다시 읽습니다. 화물을 내린 직후 게임 경로에는 목적지 node 하나만 남습니다(2026-12-07 03:39:04, 예전에는 stderr `route nodes unreadable: no route item size passes (... 1 nodes ...)`). 이제 node가 2개 미만이면 `"unavailable": "no route"`(`detail` `1 route node`)로 씁니다. 경로가 없거나 주행 중이 아니면 `{"source": "game", "unavailable": "no route" | "not driving", "detail": ...}`로 바꿉니다. `not driving`의 `detail`은 `base_ctrl empty` 또는 `base_ctrl holds <유닛 이름>`이라, 메뉴·로딩과 업데이트 뒤 엉뚱한 포인터를 구분할 수 있습니다. 실행 파일에서 패턴을 찾지 못하면 `"unavailable": "pattern not found"`, 패턴이 맞는 곳들이 서로 다른 값을 주면 `"pattern ambiguous"`(`detail`에 패턴 이름과 값)를 쓰고, 이 판정은 provider를 다시 띄울 때까지 유지합니다(실행 파일 스캔은 한 번만). 이유나 `detail`이 바뀔 때마다 파일을 다시 씁니다. 상태 줄에 `route_written`·`route_nodes`가 붙고, 오류는 stderr `game route: ...`로 바뀔 때만 남깁니다.
 
 ```json
 {"frame_id": "world", "source": "game", "revision": 1, "created": "ISO 시각",
@@ -262,12 +264,38 @@ follow는 게임 GPS에 잡힌 경로를 실행 중인 게임 메모리에서 �
 
 follow는 매 주기 placement를 기준선에 투영합니다.
 
-- 차로 중심에서 `0.75 × lane_width_m`보다 멀어지면(차로 변경, 교차로에서 다른 방향, 다른 도로, 끝 통과) 그 위치에서 새 경로를 만듭니다. 이때 `path_id`가 1 늘고, 상태 줄의 `reset`은 `true`입니다. prefab 안에서도 새 경로를 시작합니다.
+- 차로 중심에서 `0.75 × lane_width_m`보다 멀어지면(차로 변경, 교차로에서 다른 방향, 다른 도로, 끝 통과) 그 위치에서 새 경로를 만듭니다. 이때 `path_id`가 1 늘고, 상태 줄의 `reset`은 `true`입니다. prefab 안에서도 새 경로를 시작합니다. 예외: 트럭 위치의 차로가 prefab 곡선이고 앞뒤 10 m 사이에서 15° 넘게 돌면 1.5 m를 더 봐줍니다(2026-12-07, 아래 "넓게 도는 회전과 차로 없음").
 - 계속 가능한 경로(`distance_limit`)에서 앞 남은 거리가 `--extend-below-m`보다 작으면 차량 앞 `--distance-m`까지 **뒤에 덧붙이고**, 차량 뒤 `--keep-behind-m`보다 오래된 점을 버립니다. 이미 낸 점은 바뀌지 않습니다.
 - 바뀔 때마다 `revision`을 1 늘리고 같은 디렉터리의 임시 파일을 완성한 뒤 교체합니다. 소비자가 파일을 열고 있어 교체가 실패하면 25ms 간격으로 최대 1초 재시도합니다.
 - stdout에 갱신마다 JSON 한 줄을 씁니다. 필드는 `revision`, `path_id`, `updated`, `reset`, `start_s`, `end_s`, `truck_s`, `ahead_m`, `offset_m`, `point_count`, `end_reason`, `prefabs`, `sectors`, `elapsed_ms`, `error`입니다. 오류(차로 밖·파이프 끊김·로딩·메뉴 등)는 메시지가 바뀔 때만 출력하고, 마지막 파일은 유지한 채 재시도합니다. 차로에 다시 올라오면 자동으로 새 경로를 냅니다. `--snapshot -`에서는 매 줄마다 한 줄씩 답합니다.
 
 소비자는 `LanePath::extend(file)`(`ros2/src/ets2_autonomy/src/control/path_following.hpp`) 또는 C ABI `lat_extend(handle, file)`(`apps/sysid/lateral_capi.cpp`)로 이어 붙입니다. 이 함수들은 새 파일에서 자신의 마지막 점과 같은 누적 거리(`start_s + s`, 0.01m 이내)·위치의 점을 찾고, 그 뒤 점만 덧붙입니다. 기존 점의 `s`·heading·`progress`는 그대로입니다. revision이 같거나 작으면 0을 반환합니다. `path_id`가 다르거나 이어지는 점이 없으면 실패하고(`lat_extend`는 -1), 호출자가 파일을 새로 읽습니다. 런처는 이 provider를 `--follow`로 띄우고, ROS 노드(`gt_drive_node`, `drive_speed engage:=cruise`)는 0.25 s마다 쓰는 차로 파일을 `LanePath::extend`로 이어 붙입니다(이어지지 않으면 세 파일에서 트럭이 있는 차로를 새로 읽음).
+
+### 넓게 도는 회전과 차로 없음 (2026-12-07)
+
+2026-12-07 02:10 주행(`bridge/recordings/20261207-021022-6a40681f`)의 두 문제를 고쳤습니다.
+
+- **넓게 도는 회전에서 차로 유지.** 출발 직후 교차로 `mod_ger_63` `456b66b0d36c382b`(`ger_r1_x_r1_narrow_tmpl`)에서 진입 곡선 35로 경로 출구 0(`456b66b05c2c55f0`)에 가는 길은 소형차 전용 곡선 10을 지나는 [35,10,5,14]뿐이고, 직진 [35,8,20,7]은 invisible wall `45b037c4c2ec0001`에 막힙니다. 판단 계층이 일부러 왼쪽으로 1.25 m 벗어나 돌다 차량 때문에 선 사이 트럭은 path 1에서 최대 3.60 m 떨어졌습니다(bag GT 위치). `0.75 × 4.5 = 3.375 m`를 넘자 새 경로를 잡았고, 그 자리에서 가장 가까운 곡선 20(벽으로 막힘)을 골라 `player_blocked` 21 m 차로를 냈습니다(라이브: path 1 → 4 → 8).
+  - 이제 트럭 위치의 차로 조각이 prefab 곡선이거나 10 m 뒤까지 prefab 곡선이었고, 차로가 그 앞뒤 10 m 사이에서 15° 넘게 돌면 `0.75 × 폭 + 1.5 m`(4.875 m)까지 그 차로를 유지합니다. stderr: `path N: kept with the truck 3.40 m off it in prefab ..., where it turns 83 deg (up to 4.88 m)`. 곧은 곳(차로 변경)은 예전처럼 3.375 m입니다.
+  - 새 경로를 prefab 곡선에서 시작할 때, 원래 규칙(가장 가까운 곡선 0.5 m 안에서 출구 방향 변화가 가장 작은 것)으로 고른 곡선을 한 번 걸어 보고 플레이어 벽에 막히거나 경로 출구가 아닌 출구로 나가면, 반 차로 + 1.5 m(3.75 m) 안의 다른 곡선 중 가장 가까운 열린 경로 곡선을 고릅니다(시작 허용 거리도 그만큼). stderr: `locate: prefab ... curve 20 1.14 m from the truck runs into a player wall; curve 5 3.04 m instead`. 시험 걷기의 로그 줄은 쓰지 않습니다.
+- **차로 없음 파일.** 출발 때 트럭은 야드 안(지도 차로에서 약 22 m)이었고 provider는 오류 줄만 냈습니다. 그동안 다른 세션의 `follow-lane.json`(54 km 떨어짐)이 남아 있었습니다. 이제 follow에서 차로를 시작하지 못하면(차로 밖 `off_lane`, 방향이 맞는 차로 없음 `no_lane_near`) 차로 파일을 아래처럼 바꾸고 옆 차로 파일을 지웁니다. 이유와 거리(1 m 단위)가 바뀔 때만 다시 씁니다. 이 실행에서 이미 차로를 냈고 가장 가까운 차로가 두 차로 폭(9 m) 안이면 쓰지 않고 마지막 파일을 둡니다(두 차로 사이를 지나는 한두 주기: 03:13:20.6 `456b66b0302c086e` 갈림목에서 운전자가 왼쪽으로 옮길 때). 게임 로딩·메뉴·파이프 끊김은 예전처럼 마지막 파일을 둡니다.
+
+```json
+{"frame_id":"world","points":[],"end_reason":"no_lane","revision":1,"path_id":null,"start_s":null,"events":[],
+ "no_lane":{"reason":"off_lane","distance_m":23.4,"truck":[-1217.35,10340.48],"detail":"Current vehicle is outside the nearest mapped lane (distance 23.370m)"}}
+```
+
+  - `lane_width_m`이 없고 점이 없어서 `LanePath`(L3)는 이 파일을 읽지 못해 "차로 없음"으로 다룹니다(다른 읽는 쪽 planner·hud·occupancy·`SpanSource`도 예외를 잡음). 모르는 칸 `no_lane`은 무시됩니다.
+- **둘째 문제(차선 변경 직후)는 provider 잘못이 아니었습니다.** 02:14:56 follow.log의 `[8,2,1] through 1` 줄은 왼쪽 옆 차로(path 25)이고, 본 차로 path 24는 [6,0,4]로 경로 출구 2(`456b66b0532c5287`)로 나갔습니다. 트럭은 그 차로를 0.03 m로 따라가다 출구 뒤 반지름 21–34 m 램프에서 16 m/s로 들어가 벗어났습니다.
+- ✔ `--follow-selftest` 첫 fixture 26항목 통과. 수정 전 규칙(유지 3.375 m, 곡선 선호 없음)으로 되돌린 빌드에서는 넓게 도는 회전 11항목이 실패합니다(3.38 m부터, 다시 시작한 곡선이 `456b66b086ac913c`로 나가 `player_blocked`).
+- ✔ 재생(bag 위치 0.5 s마다 551개, 경로 revision 1): 수정 전 빌드는 02:11:18.8에 path 2(`player_blocked`, 21 m)로 바꾸고 02:11:34까지 그대로였으며 옆 차로를 매 주기 다시 만들었습니다. 고친 빌드는 path 1을 끝까지 유지했습니다(reset 5 → 3번). 02:14:56 차선 변경 구간은 두 빌드가 같습니다.
+- ✔ 기존 점검: `--junction-selftest --out`(차로·scene 파일 70개)과 `--sign-selftest --out`이 수정 전 빌드와 바이트 단위로 같고 실패 0, `--route-selftest` 12항목, `--game-route-selftest`, `--yard-selftest` 통과. 이 점검들에서 곡선 선호가 쓰인 곳은 없었습니다.
+- **03:08 주행(`bridge/recordings/20261207-030828-b303b1c8`)으로 다시 본 것.**
+  - 03:34:57 `57e4c2e911330001`(`un_14098`) 우회전: 트럭이 크게 돌아 왼쪽 출구 차로까지 갔다가(차로에서 최대 4.55 m) 오른쪽 경로 차로로 돌아왔습니다. 라이브 main은 3.7 s 동안 path 166→174→177→179로 바뀌었습니다(곡선 9, 29·30, 경로 차로). 수정 전 빌드 재생도 reset 3번(`route_end`·`player_blocked`·`route_end`)이었습니다. 고친 빌드는 path 1을 끝까지 유지합니다(prefab 출구 뒤 10 m까지 유지가 필요했음: 4.11 m가 출구 바로 뒤).
+  - 03:11:43 `456b66b0116c0976`: 판단 계층이 경로 때문에 오른쪽 차로로 옮겼고(그 차로는 이 prefab에서 node 2로 빠짐: 옆 파일의 `route_lane_mismatch` s 67.7), 트럭은 곡선 1(경로)에서 6.0 m, 곡선 0에서 1.4 m였습니다. 새 path가 node 2로 나간 것은 맞는 답이고 곡선 선호(3.75 m 안)도 바꾸지 않습니다. 경로 차로가 필요한 곳은 232 m 뒤 `456b66b074ac08aa`였습니다.
+  - 03:13:19 `456b66b0302c086e`: 본 차로(순위 2)는 경로 밖 node 2로 빠지고 `route_lane_mismatch`(`lanes_ok` [0,1], `lane` 2)를 0.33 km 앞부터 냈습니다. 판단 계층이 차선 변경을 포기한 03:13:18.7에 트럭은 그 prefab 입구(s 309.3)였고 `leave_s`는 332.5(23 m 앞)였습니다.
+  - ✔ `--follow-selftest`에 둘째 fixture(`testdata/drive-20261207-0308.json`, 경로 revision 1·4) 15항목: 위 세 곳의 출구, 우회전 유지 10위치, 곧은 곳에서 3.9 m는 유지하지 않음, `leave_s`. 출구 뒤 유지와 `leave_s`를 뺀 빌드에서는 2항목이 실패합니다.
+- 한계: 도는 prefab 안(회전교차로)과 그 출구 뒤 10 m 안에서는 4.5 m 차선 변경으로 새 경로를 만들지 않습니다(유지 폭 4.875 m가 한 차로보다 넓음). 곡선 선호는 시작 곡선 하나만 바꾸고, 소형차 전용 곡선에서는 시작하지 않습니다.
 
 차량이 지도 차로 밖(회사 부지, 주차장, 갓길 바깥)에 있으면 한 번 실행은 실패하고 기존 출력을 유지합니다. 호출자는 종료 코드 0을 확인한 뒤 새 파일을 사용해야 합니다. 한 번 실행의 stdout 요약에는 시작 item(`start_item`: road/prefab), `junction_choices`(출구가 여럿인 prefab 수), `events`, `blends`·`max_blend_m`(흡수한 단차)도 나옵니다.
 
@@ -355,6 +383,7 @@ follow는 매 주기 placement를 기준선에 투영합니다.
 - follow와 한 번 실행에 `--route <경로 파일>`을 주면, walker가 prefab에 들어갈 때 경로 파일에서 그 prefab과 진입 node(prefab 안에서 시작하면 prefab만)로 경로의 출구 node를 찾습니다. 지금 차로의 진입 곡선이 그 출구에 닿으면 그 출구를 따라갑니다(같은 출구로 가는 길이 여럿이면 차로 순위 유지, 짧은 길 순). 기본 규칙(본선·분기·가장 작은 꺾임)으로 골랐을 출구와 다르면 `route_turn` event를 냅니다.
 - 경로 출구로 가는 길이 여럿이면 뒤 경로 prefab들(1.5 km 안)까지 차선 변경 없이 가장 멀리 가는 길을 고르고, 지금 차로의 길이 모두 다른 차로보다 먼저 경로를 놓치면 이 prefab에서 `route_lane_mismatch`를 미리 냅니다(2026-12-01, 아래 "이어진 prefab 너머의 경로 차로").
 - 지금 차로의 곡선이 경로 출구에 닿지 않으면 기본 규칙의 출구를 그대로 따라가고 `route_lane_mismatch` event를 냅니다. event에는 그 출구에 닿는 진입 차로(`lanes_ok`, 왼쪽부터 순위)와 지금 차로 순위(`lane`)가 있어, 판단 계층이 그 전에 차로 변경을 계획할 수 있습니다. 2026-12-01부터 `lanes_ok`는 그중 뒤 경로 prefab까지 가장 멀리 가는 차로입니다(모두 같으면 예전과 같음). walker는 차로 변경을 하지 않습니다. 그 뒤 경로를 벗어난 prefab에서는 경로 항목이 없으므로 기본 규칙입니다(경로로 돌아오면 다시 따릅니다).
+- **갈라지는 지점 `leave_s`(2026-12-07):** prefab 입구에서 들어온 차로의 `route_lane_mismatch`에는 `leave_s`가 붙습니다. 지금 차로의 길이 그 prefab의 경로 출구로 가는 모든 길에서 입구 때보다 반 차로(2.25 m) 더 멀어지는 곳의 누적 거리입니다(1 m 간격 표본). 그 뒤로는 차로 변경으로 경로 차로에 닿지 못하므로, 판단 계층은 `leave_s - 트럭 s`를 차로 변경에 남은 거리로 씁니다. prefab 안에서 끝까지 그만큼 벌어지지 않으면 붙지 않습니다(prefab 뒤에서 갈라짐). `lanes_ok`와 `lane`은 prefab 입구의 왼쪽부터 순위라 옮길 쪽과 차로 수는 둘의 차입니다. ✔ 03:08 주행 `mod_ger_95` `456b66b0302c086e`(`lanes_ok` [0,1], `lane` 2): 22.1 m, 같은 곡선을 `--dump-junction` 점으로 따로 계산한 값 22.15 m.
 - 차로가 prefab 안에서 시작했으면(차선 변경·재시작) 진입 차로가 없으므로, 그 곡선에 닿는 진입 node의 진입 곡선으로 `lanes_ok`(경로 출구에 닿는 것)와 `lane`(그 곡선에 닿되 출구에 못 가는 것)을 냅니다(2026-12-01, P1-11; 예전에는 빈 `lanes_ok`). 트럭은 이미 그 prefab 안이라, 이 event는 그 진입에서 어느 쪽 차로였어야 했는지를 알려 줄 뿐입니다.
 - event는 차로 파일 `events`에 `{"type": "route_turn" | "route_lane_mismatch", "s": 누적 거리, "prefab": "16진", "exit_node": "16진", "lanes_ok": [..], "lane": n}`로 신호등 event와 함께 s 순서로 들어가고(경로 event가 없으면 `events`는 예전과 같음), follow 상태 줄(과 한 번 실행 요약)에는 `route_revision`, `route_taken`(이 경로에서 경로 출구를 고른 prefab 수), `route_events`(지금 파일에 남은 경로 event)가 붙습니다. 옆 차로(`.left/.right`)도 같은 경로를 따릅니다.
 - 경로 파일은 수정 시각을 보고 바뀌었으면 다시 읽습니다. follow는 매 주기(0.5 s), walker는 prefab에 들어갈 때 최대 1초에 한 번 봅니다. 처음에 파일이 없어도 시작하고 생기면 읽습니다. `unavailable`만 있는 파일은 경로 없음으로, 읽기 오류는 직전 경로 유지로 처리합니다. 그래서 follow에 `--game-route --route <out>.route.json`을 함께 주면 게임 GPS 경로를 따라갑니다(런처가 2026-10-23부터 이렇게 띄움).

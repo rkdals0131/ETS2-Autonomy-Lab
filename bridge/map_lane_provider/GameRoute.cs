@@ -16,8 +16,8 @@ using System.Text.Json;
 sealed class GameRoute : IDisposable
 {
     readonly string file;
-    // Every file written, one JSON line each (P1-7: the route file is replaced, and the third drive kept
-    // only its last revision): the file's object with the local time first. Started anew by the provider.
+    // Every file written, one JSON line each (the route file itself is replaced): the file's object with the
+    // local time first. Started anew by the provider.
     readonly string? history;
     public GameRoute(string file, string? history = null)
     {
@@ -153,6 +153,7 @@ sealed class GameRoute : IDisposable
         var nodes = ParseRoute(data, size, Read, ref entrySize);
         // The task may have been replaced while reading: keep the result only if its header still holds.
         if (Pointer(gps + 8 + 0x20) != task || BitConverter.ToInt64(Read(task + 0x78 + 8, 8)) != data) throw new InvalidOperationException("route changed while reading");
+        if (nodes.Count < 2) return Clear("no route", $"{nodes.Count} route node");
         Write(nodes);
         seen = (task, data, size);
         return (true, nodes.Count);
@@ -175,17 +176,22 @@ sealed class GameRoute : IDisposable
     // kind 0 (node) or 1 (prefab), every node entry points at a readable node with a nonzero uid
     // and a plausible position, and there are at least 2 nodes; among several, the one with the
     // most consecutive node pairs sharing an item wins (the first in the hint order on a tie).
+    // With none, the nodes of a size whose entries all read but hold fewer than 2 nodes (after a delivery
+    // the game keeps the destination's node alone): no route to the caller.
     internal static List<Node> ParseRoute(long data, long size, MemoryReader read, ref int known)
     {
-        if (known != 0 && TryEntries(data, size, known, read, out var cached, out _)) return cached;
+        if (known != 0 && TryEntries(data, size, known, read, out var cached, out _) && cached.Count >= 2) return cached;
         var failures = new List<string>();
         (int size, List<Node> nodes, int pairs)? best = null;
+        List<Node>? few = null;
         foreach (int candidate in EntrySizes)
         {
             if (!TryEntries(data, size, candidate, read, out var nodes, out var why)) {failures.Add($"{candidate:x}: {why}");continue;}
+            if (nodes.Count < 2) {failures.Add($"{candidate:x}: {nodes.Count} nodes");few ??= nodes;continue;}
             int pairs = SharedPairs(nodes);
             if (best is null || pairs > best.Value.pairs) best = (candidate, nodes, pairs);
         }
+        if (best is null && few is not null) return few;
         if (best is not {} found) throw new InvalidOperationException($"route nodes unreadable: no route item size passes (tried {string.Join("; ", failures)})");
         known = found.size;
         if (reportedSize != found.size) {Console.Error.WriteLine($"game route: route item size {found.size:x}");reportedSize = found.size;}
@@ -215,8 +221,8 @@ sealed class GameRoute : IDisposable
                 {
                     // A prefab entry (its pointer: the prefab item, ETS2LA route_item_t): the nodes around
                     // it share that prefab. Kept for the node before it: where the route turns back through
-                    // a roundabout prefab both nodes are the same and only this entry names the prefab
-                    // (P1-7). An unreadable one is left out; it does not fail the entry size.
+                    // a roundabout prefab both nodes are the same and only this entry names the prefab.
+                    // An unreadable one is left out; it does not fail the entry size.
                     long item = BitConverter.ToInt64(raw, at + 8);
                     if (nodes.Count > 0 && item != 0)
                         try {var via = Item(read, item);if (via.Item1 == 4 && via.Item2 != 0) nodes[^1] = nodes[^1] with {Via = via};}
@@ -237,7 +243,6 @@ sealed class GameRoute : IDisposable
             }
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or OverflowException) {why = ex.Message;return false;}
-        if (nodes.Count < 2) {why = $"{nodes.Count} nodes";return false;}
         why = "";
         return true;
     }
@@ -277,7 +282,7 @@ sealed class GameRoute : IDisposable
             }
             catch (Exception ex) {Check($"entry size {stride:x}", false, ex.Message);}
         }
-        // A turn back through a roundabout prefab (P1-7): node B twice around the prefab entry. B touches
+        // A turn back through a roundabout prefab: node B twice around the prefab entry. B touches
         // the prefab (its backward item) and the road back to A (its forward item, which the rule without
         // the prefab entry took).
         foreach (int stride in new[] {0x30, 0x38})
@@ -293,7 +298,7 @@ sealed class GameRoute : IDisposable
             }
             catch (Exception ex) {Check($"turn back through a prefab, entry size {stride:x}", false, ex.Message);}
         }
-        // The history (P1-7): every file written is one line, the file's object with the local time first.
+        // The history: every file written is one line, the file's object with the local time first.
         {
             string dir = Path.Combine(Path.GetTempPath(), "map_lane_provider-selftest-" + Environment.ProcessId);
             Directory.CreateDirectory(dir);
@@ -314,6 +319,17 @@ sealed class GameRoute : IDisposable
             }
             catch (Exception ex) {Check("history", false, ex.Message);}
             finally {try {Directory.Delete(dir, true);} catch (IOException) {}}
+        }
+        // After a delivery the game's route holds the destination's node alone: no route, the remembered size stays.
+        {
+            var (image, data, _) = SyntheticRoute(0x38, broken: false);
+            int k = 0x38;
+            try
+            {
+                var nodes = ParseRoute(data, 1, image.Read, ref k);
+                Check("one node: no route", nodes.Count == 1 && nodes[0].Uid == 0x101 && k == 0x38, $"{nodes.Count} nodes, size {k:x}");
+            }
+            catch (Exception ex) {Check("one node: no route", false, ex.Message);}
         }
         {
             var (image, data, size) = SyntheticRoute(0x38, broken: true);
@@ -441,7 +457,7 @@ sealed class GameRoute : IDisposable
     // The road or prefab both nodes touch; none across a ferry or train (the game joins the ports'
     // nodes directly). The route's prefab entry between them names it when it is one: a turn back
     // through a roundabout prefab has the same node on both sides, which touches the prefab and the
-    // item before it (P1-7: that item was taken before).
+    // item before it (that item would be taken otherwise).
     internal static (byte Kind, ulong Uid) Shared(Node a, Node b) =>
         a.Via.Uid != 0 && (a.Via == a.Forward || a.Via == a.Back) && (a.Via == b.Back || a.Via == b.Forward) ? a.Via
             : new[] {a.Forward, a.Back}.FirstOrDefault(x => x.Uid != 0 && (x == b.Back || x == b.Forward));

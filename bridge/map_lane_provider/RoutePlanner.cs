@@ -177,7 +177,7 @@ sealed class RoutePlanner(SdMap map)
     }
 
     // lanes_ok of every item of a route (edges[i] < 0: an item the map does not have; null there).
-    // Through chained prefabs (P1-6): a prefab's lanes_ok keeps, of the entry curves reaching the
+    // Through chained prefabs: a prefab's lanes_ok keeps, of the entry curves reaching the
     // route's exit, those with a path leaving into the lane that follows the route farthest
     // without a lane change within RouteAhead.Horizon (1.5 km) by the walker's rules (After; all of
     // them when they get equally far), and the road before it takes the lanes leading onto those
@@ -400,7 +400,11 @@ sealed class RouteGuide
 {
     // A route event on the walked lane: the prefab, its route exit node, the entry lanes (ranks
     // from the left of travel) whose curves reach it, and the lane the walker came in on.
-    public record Note(string Type, ulong Prefab, ulong Exit, int[] LanesOk, int Lane);
+    public record Note(string Type, ulong Prefab, ulong Exit, int[] LanesOk, int Lane)
+    {
+        // route_lane_mismatch: metres from the prefab's entry along the lane to where it parts from the route's lanes.
+        public double? Leave {get; init;}
+    }
     readonly string file;
     Dictionary<(ulong prefab, ulong entry), ulong> exits = new();
     // Every pass of a prefab in route order (entry, exit): a route can pass a prefab twice (a turn
@@ -408,7 +412,7 @@ sealed class RouteGuide
     // again the other way); a path starting inside the prefab takes the pass whose exit it reaches.
     Dictionary<ulong, List<(ulong entry, ulong exit)>> byPrefab = new();
     // Every road, prefab and gap item in route order (a gap has uid 0), and where a road or prefab is entered
-    // (its first pass): the walker looks along the route past where it is (P1-14, Sites.cs).
+    // (its first pass): the walker looks along the route past where it is (Sites.cs).
     List<(string Kind, ulong Uid, ulong Entry, ulong Exit)> sequence = new();
     Dictionary<(ulong uid, ulong entry), int> sequenceAt = new();
     DateTime stamp;
@@ -488,8 +492,8 @@ sealed class RouteGuide
     }
     // The goal and where the route ends (End, else the goal) when the route ends with this item left by this node.
     public (Vector2 Goal, Vector2 End)? EndsAt(ulong uid, ulong exit) => Last is {} l && l.Uid == uid && l.Exit == exit && Goal is Vector2 g ? (g, End ?? g) : null;
-    // The route's items from the road or prefab it enters at node entry on, in order, gaps included (P1-14:
-    // where a way the game draws no road for leads, Sites.cs). Empty when the route does not enter it there.
+    // The route's items from the road or prefab it enters at node entry on, in order, gaps included (where
+    // a way the game draws no road for leads, Sites.cs). Empty when the route does not enter it there.
     public IEnumerable<(string Kind, ulong Uid, ulong Entry, ulong Exit)> From(ulong uid, ulong entry)
     {
         if (!sequenceAt.TryGetValue((uid, entry), out int i)) yield break;
@@ -497,7 +501,9 @@ sealed class RouteGuide
     }
     // The route's last road or prefab is this item (its goal lies in it or at the node the route leaves it by).
     public bool EndsIn(ulong uid) => Last is {} l && l.Uid == uid;
-    public static object Event(Note note, double s) => new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane};
+    public static object Event(Note note, double s) => note.Leave is double leave
+        ? new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane, leave_s = Math.Round(s + leave, 2)}
+        : new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane};
     // Status line with the route fields appended; unchanged without --route.
     public static string Status(World world, RollingLane? lane, string json)
     {
@@ -910,7 +916,7 @@ static class RouteCli
         Check(broken == 0, "route items chain through shared nodes", new {broken});
         Check(maxGap < 3 * map.Step + 15, "route polyline has no jumps", new {max_gap_m = Math.Round(maxGap, 2), step_m = map.Step});
         // 4. lanes_ok: every road right before a prefab with curves has a lane reaching the route's exit.
-        // Through chained prefabs (P1-6) a road's lanes_ok may be narrower than the next prefab's
+        // Through chained prefabs a road's lanes_ok may be narrower than the next prefab's
         // rule alone, never wider and never empty where that rule is not.
         int roadsBefore = 0, empty = 0, narrowed = 0, wider = 0, lost = 0;
         for (int tries = 0; roadsBefore < 300 && tries < 3000; ++tries)

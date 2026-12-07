@@ -1,0 +1,666 @@
+{
+ "about": "Drive 2026-12-07 02:10-02:15 (bridge/recordings/20261207-021022-6a40681f): ego poses from /ets2/ground_truth/ego/pose (ROS world x, y, z m, yaw rad, local clock) and the game GPS route then in effect (revision 1, items only).",
+ "route": {
+  "frame_id": "world",
+  "source": "game",
+  "revision": 1,
+  "goal": [
+   -2300.47,
+   8039.36
+  ],
+  "polyline": [
+   [
+    -2300.47,
+    8039.36,
+    23.59
+   ]
+  ],
+  "items": [
+   {
+    "kind": "prefab",
+    "uid": "456b66b021ac352a",
+    "entry_node": "456b66b07c6c90b9",
+    "exit_node": "456b66b0962c90b8"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b007ac354e",
+    "entry_node": "456b66b0962c90b8",
+    "exit_node": "456b66b050ac90f8"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0d36c382b",
+    "entry_node": "456b66b050ac90f8",
+    "exit_node": "456b66b05c2c55f0"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b072ac0af8",
+    "entry_node": "456b66b05c2c55f0",
+    "exit_node": "456b66b0beac55ef"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0e62c0b07",
+    "entry_node": "456b66b0beac55ef",
+    "exit_node": "456b66b005ec5609"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0956c0b51",
+    "entry_node": "456b66b005ec5609",
+    "exit_node": "456b66b05e6c567a"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b014ec0bd4",
+    "entry_node": "456b66b05e6c567a",
+    "exit_node": "456b66b0eeec572d"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b098ec0d31",
+    "entry_node": "456b66b0eeec572d",
+    "exit_node": "456b66b0f8ac5926"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0b26c0d41",
+    "entry_node": "456b66b0f8ac5926",
+    "exit_node": "456b66b0f76c593d"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0512c0d46",
+    "entry_node": "456b66b0f76c593d",
+    "exit_node": "456b66b0166c5943"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0312c0d8b",
+    "entry_node": "456b66b0166c5943",
+    "exit_node": "456b66b088ac59aa"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0286c0de4",
+    "entry_node": "456b66b088ac59aa",
+    "exit_node": "456b66b070ac5a2d"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b063ec11f8",
+    "entry_node": "456b66b070ac5a2d",
+    "exit_node": "456b66b00f6c5fa6"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b08e2c11f9",
+    "entry_node": "456b66b00f6c5fa6",
+    "exit_node": "456b66b0caac5fa7"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0536c1212",
+    "entry_node": "456b66b0caac5fa7",
+    "exit_node": "456b66b0f9ec5bc3"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b03b6c0f04",
+    "entry_node": "456b66b0f9ec5bc3",
+    "exit_node": "456b66b0f62c5bc4"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0c96c0f05",
+    "entry_node": "456b66b0f62c5bc4",
+    "exit_node": "456b66b0cc6c5bc5"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b00e6c1668",
+    "entry_node": "456b66b0cc6c5bc5",
+    "exit_node": "456b66b0a06c65fd"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b05e6c1669",
+    "entry_node": "456b66b0a06c65fd",
+    "exit_node": "456b66b0edac65fe"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0cf2c1670",
+    "entry_node": "456b66b0edac65fe",
+    "exit_node": "456b66b09d2c5fd3"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0692c121a",
+    "entry_node": "456b66b09d2c5fd3",
+    "exit_node": "456b66b097ec5fd2"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0c06c121b",
+    "entry_node": "456b66b097ec5fd2",
+    "exit_node": "456b66b0e32c5fca"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b006ac1213",
+    "entry_node": "456b66b0e32c5fca",
+    "exit_node": "456b66b04f2c5fb5"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0be2c1203",
+    "entry_node": "456b66b04f2c5fb5",
+    "exit_node": "456b66b0e8ac5f90"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0192c11e9",
+    "entry_node": "456b66b0e8ac5f90",
+    "exit_node": "456b66b02e6c5e91"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0eeec112b",
+    "entry_node": "456b66b02e6c5e91",
+    "exit_node": "456b66b0a3ec5e5e"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b06d6c1102",
+    "entry_node": "456b66b0a3ec5e5e",
+    "exit_node": "456b66b0292c5e57"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b083ec10fc",
+    "entry_node": "456b66b0292c5e57",
+    "exit_node": "456b66b076ac5e56"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0672c10fa",
+    "entry_node": "456b66b076ac5e56",
+    "exit_node": "456b66b012ac5e55"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0426c10fb",
+    "entry_node": "456b66b012ac5e55",
+    "exit_node": "456b66b00e6c5dbc"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0c82c1080",
+    "entry_node": "456b66b00e6c5dbc",
+    "exit_node": "456b66b07e2c5dbd"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b087ac1081",
+    "entry_node": "456b66b07e2c5dbd",
+    "exit_node": "456b66b0976c5dbe"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b069ec1083",
+    "entry_node": "456b66b0976c5dbe",
+    "exit_node": "456b66b0de2c52f3"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b00e6c08c4",
+    "entry_node": "456b66b0de2c52f3",
+    "exit_node": "456b66b0e56c52f4"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0406c08c8",
+    "entry_node": "456b66b0e56c52f4",
+    "exit_node": "456b66b0ceac5285"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0302c086e",
+    "entry_node": "456b66b0ceac5285",
+    "exit_node": "456b66b0532c5287"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0226c0870",
+    "entry_node": "456b66b0532c5287",
+    "exit_node": "456b66b0826c5282"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0d1ac086c",
+    "entry_node": "456b66b0826c5282",
+    "exit_node": "456b66b009ec5283"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0adec2327",
+    "entry_node": "456b66b009ec5283",
+    "exit_node": "456b66b0cfac527d"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0ae6c0868",
+    "entry_node": "456b66b0cfac527d",
+    "exit_node": "456b66b00cec5277"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0436c0863",
+    "entry_node": "456b66b00cec5277",
+    "exit_node": "456b66b01fec5278"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0db2c0864",
+    "entry_node": "456b66b01fec5278",
+    "exit_node": "456b66b009ac5279"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b090ac08ce",
+    "entry_node": "456b66b009ac5279",
+    "exit_node": "456b66b02bac52fd"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0d12c08e0",
+    "entry_node": "456b66b02bac52fd",
+    "exit_node": "456b66b0f5ac5311"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0742c08e4",
+    "entry_node": "456b66b0f5ac5311",
+    "exit_node": "456b66b0016c5316"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0832c0965",
+    "entry_node": "456b66b0016c5316",
+    "exit_node": "456b66b0e06c53b6"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0fa6c096d",
+    "entry_node": "456b66b0e06c53b6",
+    "exit_node": "456b66b09dac53bf"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b029ec09b5",
+    "entry_node": "456b66b09dac53bf",
+    "exit_node": "456b66b0a4ac5426"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b01c6c09b6",
+    "entry_node": "456b66b0a4ac5426",
+    "exit_node": "456b66b0872c5427"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b05aac09c9",
+    "entry_node": "456b66b0872c5427",
+    "exit_node": "456b66b0feec543c"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0176c09cc",
+    "entry_node": "456b66b0feec543c",
+    "exit_node": "456b66b0026c543f"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0fc6c1194",
+    "entry_node": "456b66b0026c543f",
+    "exit_node": "456b66b0282c5f20"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0eb2c11ae",
+    "entry_node": "456b66b0282c5f20",
+    "exit_node": "456b66b0eeac5f40"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0732c11b2",
+    "entry_node": "456b66b0eeac5f40",
+    "exit_node": "456b66b05c6c5f44"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0b72c130a",
+    "entry_node": "456b66b05c6c5f44",
+    "exit_node": "456b66b05cec611e"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0792c1313",
+    "entry_node": "456b66b05cec611e",
+    "exit_node": "456b66b0856c5478"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0e8ac09f8",
+    "entry_node": "456b66b0856c5478",
+    "exit_node": "456b66b0e6ec544e"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b01c2c09d7",
+    "entry_node": "456b66b0e6ec544e",
+    "exit_node": "456b66b0496c544d"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0c7ec2546",
+    "entry_node": "456b66b0496c544d",
+    "exit_node": "456b66b082ec7a36"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0f6ec2545",
+    "entry_node": "456b66b082ec7a36",
+    "exit_node": "456b66b07e2c7a35"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0996c254d",
+    "entry_node": "456b66b07e2c7a35",
+    "exit_node": "456b66b0e22c7a41"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0626c2555",
+    "entry_node": "456b66b0e22c7a41",
+    "exit_node": "456b66b0fa6c7a4e"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b021ec2561",
+    "entry_node": "456b66b0fa6c7a4e",
+    "exit_node": "456b66b0c7ac7a63"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0adec2566",
+    "entry_node": "456b66b0c7ac7a63",
+    "exit_node": "456b66b09d2c7a6c"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0372c2573",
+    "entry_node": "456b66b09d2c7a6c",
+    "exit_node": "456b66b032ec7a82"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b031ac2596",
+    "entry_node": "456b66b032ec7a82",
+    "exit_node": "456b66b0bbec7ab8"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b06dac2629",
+    "entry_node": "456b66b0bbec7ab8",
+    "exit_node": "456b66b0df6c7b8c"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0522c265a",
+    "entry_node": "456b66b0df6c7b8c",
+    "exit_node": "456b66b0baec7bd5"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b09d2c268e",
+    "entry_node": "456b66b0baec7bd5",
+    "exit_node": "456b66b0dbec7c27"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0812c268d",
+    "entry_node": "456b66b0dbec7c27",
+    "exit_node": "456b66b080ec7c26"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0b3ac26a7",
+    "entry_node": "456b66b080ec7c26",
+    "exit_node": "456b66b0076c7c4a"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0992c26b9",
+    "entry_node": "456b66b0076c7c4a",
+    "exit_node": "456b66b0322c7b79"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0abac261e",
+    "entry_node": "456b66b0322c7b79",
+    "exit_node": "456b66b0a86c7b7a"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b0286c2e15",
+    "entry_node": "456b66b0a86c7b7a",
+    "exit_node": "456b66b0046c868e"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0ceec2e04",
+    "entry_node": "456b66b0046c868e",
+    "exit_node": "456b66b0c06c8660"
+   },
+   {
+    "kind": "road",
+    "uid": "456b66b0492c2de5",
+    "entry_node": "456b66b0c06c8660",
+    "exit_node": "456b66b0146c8661"
+   },
+   {
+    "kind": "prefab",
+    "uid": "456b66b00f2c2de6",
+    "entry_node": "456b66b0146c8661",
+    "exit_node": "456b66b0ef6c8662"
+   }
+  ]
+ },
+ "poses": {
+  "yard_start": [
+   -1217.35,
+   10340.476,
+   12.994,
+   -1.8295,
+   "02:10:29.370"
+  ],
+  "before_turn": [
+   -1230.004,
+   10314.338,
+   12.998,
+   -0.38038,
+   "02:11:02.550"
+  ],
+  "turn_reset": [
+   -1180.448,
+   10302.419,
+   13.005,
+   -0.64439,
+   "02:11:18.193"
+  ],
+  "before_lane_change": [
+   -1615.685,
+   9457.753,
+   28.145,
+   -2.87241,
+   "02:14:50.003"
+  ],
+  "lane_change_done": [
+   -1735.951,
+   9424.727,
+   28.95,
+   -2.85705,
+   "02:14:56.133"
+  ],
+  "inside_exit_prefab": [
+   -1753.834,
+   9419.388,
+   28.932,
+   -2.87351,
+   "02:14:57.152"
+  ]
+ },
+ "wide_turn": [
+  [
+   -1187.522,
+   10304.73,
+   12.994,
+   -0.19133,
+   "02:11:16.505"
+  ],
+  [
+   -1185.916,
+   10304.418,
+   12.994,
+   -0.19226,
+   "02:11:16.750"
+  ],
+  [
+   -1184.313,
+   10304.074,
+   13.005,
+   -0.23914,
+   "02:11:16.991"
+  ],
+  [
+   -1182.98,
+   10303.693,
+   13.014,
+   -0.32523,
+   "02:11:17.258"
+  ],
+  [
+   -1182.102,
+   10303.358,
+   13.013,
+   -0.40558,
+   "02:11:17.493"
+  ],
+  [
+   -1181.378,
+   10303.01,
+   13.008,
+   -0.49181,
+   "02:11:17.747"
+  ],
+  [
+   -1180.786,
+   10302.657,
+   13.006,
+   -0.58223,
+   "02:11:18.002"
+  ],
+  [
+   -1180.363,
+   10302.353,
+   13.005,
+   -0.6615,
+   "02:11:18.250"
+  ],
+  [
+   -1179.977,
+   10302.025,
+   13.003,
+   -0.74894,
+   "02:11:18.503"
+  ],
+  [
+   -1179.629,
+   10301.666,
+   13.003,
+   -0.84754,
+   "02:11:18.750"
+  ],
+  [
+   -1179.353,
+   10301.323,
+   13.004,
+   -0.94123,
+   "02:11:19.003"
+  ],
+  [
+   -1179.169,
+   10301.05,
+   13.006,
+   -1.00936,
+   "02:11:19.245"
+  ],
+  [
+   -1179.029,
+   10300.813,
+   13.005,
+   -1.06249,
+   "02:11:19.491"
+  ],
+  [
+   -1178.92,
+   10300.606,
+   13.003,
+   -1.10491,
+   "02:11:19.747"
+  ],
+  [
+   -1178.824,
+   10300.403,
+   13.003,
+   -1.14379,
+   "02:11:19.998"
+  ],
+  [
+   -1178.75,
+   10300.233,
+   13.003,
+   -1.17516,
+   "02:11:20.249"
+  ],
+  [
+   -1178.684,
+   10300.066,
+   13.004,
+   -1.20349,
+   "02:11:20.504"
+  ],
+  [
+   -1178.649,
+   10299.973,
+   13.006,
+   -1.21913,
+   "02:11:20.768"
+  ],
+  [
+   -1178.644,
+   10299.959,
+   13.006,
+   -1.22176,
+   "02:11:21.007"
+  ]
+ ],
+ "wide_turn_prefab": "456b66b0d36c382b",
+ "wide_turn_route_exit": "456b66b05c2c55f0",
+ "lane_change_prefab": "456b66b0302c086e",
+ "lane_change_route_exit": "456b66b0532c5287"
+}

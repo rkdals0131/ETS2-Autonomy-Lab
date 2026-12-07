@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--yard-selftest" or "--force") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--yard-selftest" or "--follow-selftest" or "--force") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -42,6 +42,7 @@ try
     }
     if (LimiterStats.Handles(options)) return LimiterStats.Run(options, game);
     if (JunctionEvents.Handles(options)) return JunctionEvents.SelfTest(options, game);
+    if (FollowCheck.Handles(options)) return FollowCheck.SelfTest(options, game);
     if (LaneGraphExport.Handles(options)) return LaneGraphExport.Run(options, game);
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
@@ -113,7 +114,9 @@ try
     }
     RollingLane? rolling = null;
     int revision = 0, pathId = 0;
-    string? lastError = null;
+    bool unwritten = false, published = false;
+    string? lastError = null, noLane = null;
+    (int path, ulong prefab) held = default;
     // Follow mode also keeps the same-direction lane on each side (<out>.left.json,
     // <out>.right.json; no file without one) for the driver's lane change by turn signal
     // and for re-acquiring the lane the driver changed to before this lane resets.
@@ -133,15 +136,20 @@ try
             world.Swap();
             var (x, y) = ((double)placement.position.X, -(double)placement.position.Z);
             if (rolling is not null) projection = rolling.Project(x, y);
-            // A new revision of the route file (P1-7): the published lane was walked with the route it had
+            // A new revision of the route file: the published lane was walked with the route it had
             // then, and a lane that does not go on (loop, road end) was never walked again. Every cycle
             // reads a changed file.
             bool routeChanged = world.Route?.Refresh() == true;
             RollingLane? rewalked = null;
-            if (routeChanged && world.Route!.Count > 0 && rolling is not null && projection.distance <= rolling.Width * .75)
+            if (routeChanged && world.Route!.Count > 0 && rolling is not null && rolling.Holds(projection))
                 rewalked = RouteRewalk(world, rolling, projection.s, placement.position.Y, pathId + 1, distance);
+            if (rolling is not null && projection.distance > rolling.Width * .75 && rolling.Holds(projection) && rolling.TurnAt(projection.s) is {} turn && held != (rolling.PathId, turn.Prefab))
+            {
+                held = (rolling.PathId, turn.Prefab);
+                Console.Error.WriteLine($"path {rolling.PathId}: kept with the truck {projection.distance:F2} m off it in prefab {turn.Prefab:x}, where it turns {turn.Turn:F0} deg (up to {rolling.Width * .75 + Lane.WideTurn:F2} m)");
+            }
             // Off the published lane (lane change, other road, end passed): start a new path here.
-            if (rolling is null || projection.distance > rolling.Width * .75)
+            if (rolling is null || !rolling.Holds(projection))
             {
                 // A lane change or a turn off the published lane: the new path keeps the speed state of the lane
                 // left at the truck (the history behind the new start can run back where lanes join).
@@ -166,7 +174,10 @@ try
                 rolling.Trim(projection.s - keepBehind);
                 updated = true;
             }
-            if (updated) rolling.Write(output, ++revision);
+            if (updated) {++revision;unwritten = true;}
+            if (unwritten)
+                try {rolling.Write(output, revision);unwritten = false;published = true;}
+                catch (InvalidOperationException) {unwritten = false;throw;}
             foreach (var side in sides) side.Update(world, rolling, projection.s, placement.position.Y, x, y, updated, reset, distance, keepBehind, ref pathId);
             // The sectors the next cycles need: around the truck, 1.2 km along its heading, and the
             // published lane's end and 600 m on along its last direction (an extension reaches
@@ -177,7 +188,23 @@ try
                 new Vector3((float)end.X, placement.position.Y, -(float)end.Y),
                 new Vector3((float)(end.X + ex / el * 600), placement.position.Y, -(float)(end.Y + ey / el * 600))]);
         }
-        catch (Exception ex) {error = ex.Message;}
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            if (ex is NoLaneException none && rolling is null && (!published || none.Distance is not double off || off > Lane.OffRoad))
+            {
+                string state = $"{none.Reason}:{none.Distance:F0}";
+                if (state != noLane)
+                    try
+                    {
+                        RollingLane.WriteNone(output, ++revision, none, placement.position.X, -placement.position.Z);
+                        noLane = state;published = false;
+                    }
+                    catch (IOException io) {Console.Error.WriteLine($"no lane file: {io.Message}");}
+                foreach (var side in sides) side.Clear();
+            }
+        }
+        if (rolling is not null) noLane = null;
         // The scene apart from the lane: it is drawn also off the mapped lanes (yard, parking),
         // and a scene failure never stops the lane files.
         (bool written, double ms, int items)? sceneUpdate = null;
@@ -211,7 +238,7 @@ try
 }
 catch (Exception ex) {Console.Error.WriteLine(ex.Message);return 1;}
 
-// A new route revision (follow, P1-7): the lane walked again from the truck's point on the published
+// A new route revision (follow): the lane walked again from the truck's point on the published
 // lane, along it, with the new route. Returned (as path pathId) when it leaves the published lane ahead
 // by more than 1 m or ends differently (a road end, loop or route end instead of going on, or the
 // other way round, 2 m apart); null when the way ahead stays the same, and also when the new walk
@@ -281,7 +308,13 @@ record LaneGeometry(float[] Centers, bool[] Forward, float[] Widths, bool[] Driv
 
 // Where a new path starts: on a road lane (Road set, Lane = lane index) or on a prefab
 // navigation curve (Prefab set, Lane = curve index).
-record StartPoint(Road? Road, Prefab? Prefab, float T, int Lane, bool Increasing, double Distance, float Width);
+record StartPoint(Road? Road, Prefab? Prefab, float T, int Lane, bool Increasing, double Distance, float Width, float Allowance = 0);
+
+sealed class NoLaneException(string reason, string message, double? distance) : InvalidOperationException(message)
+{
+    public string Reason => reason;
+    public double? Distance => distance;
+}
 
 // Installed map assets: road looks, prefab descriptors and the loaded map sectors of the
 // base map and every installed map DLC (dlc_east, dlc_fr, dlc_north, ...).
@@ -376,7 +409,7 @@ sealed class World : IDisposable
     }
     // The locator comp_off of the prefab's model (.pmg; its first one in part order), in model space, which is the
     // descriptor's space (PrefabView.ToWorld places it). Null when the model has none or cannot be read. The game puts
-    // the company's unload select marker there (research/job_target 9.4, S41; S45 for the fallback), cached by unit.
+    // the company's unload select marker there (research/job_target 9.4 and its fallback), cached by unit.
     public Vector3? CompOff(Prefab prefab)
     {
         string key = "prefab." + prefab.Model;
@@ -417,7 +450,7 @@ sealed class World : IDisposable
         set.UnionWith(loaded.Where(s => want.Any(w => Math.Abs(w.X - s.X) <= 1 && Math.Abs(w.Z - s.Z) <= 1)));
         pendingSectors = set;pendingOpens = opens;
         var list = set.ToList();var paths = mapPaths.ToList();
-        // The limiter walls of the new map too (P1-7): built here, off the follow cycle (the schemes are
+        // The limiter walls of the new map too: built here, off the follow cycle (the schemes are
         // read once on this thread; the build only reads the map).
         var schemes = limiterSchemes ??= PlayerLimiters.Schemes(this);
         pending = Task.Run(() =>
@@ -495,7 +528,7 @@ sealed class World : IDisposable
         currentReaders = new();
         Console.Error.WriteLine($"map: {loaded.Count} sectors [{(loaded.Count > 30 ? "..." : string.Join(' ', loaded.Select(s => $"{s.X},{s.Z}")))}] in {watch.ElapsedMilliseconds} ms");
     }
-    // Ways the game draws no road for (P1-14, Sites.cs): road looks with invisible: true (GPS lines across terminals,
+    // Ways the game draws no road for (Sites.cs): road looks with invisible: true (GPS lines across terminals,
     // yards and plazas; "invis road 1" blke40 ...) and the prefabs of that network, whose descriptors lie in an /invis/
     // folder (/prefab2/fork_temp/invis, /cross_temp/invis: invisible forks and joins).
     HashSet<string>? invisibleLooks;
@@ -811,7 +844,7 @@ sealed class World : IDisposable
     }
     // Nearest drivable lane along the truck heading: a road lane, or a prefab navigation
     // curve when the truck is inside a junction, roundabout or other prefab.
-    public StartPoint Locate(Vector3 position, Vector3 forward)
+    public StartPoint Locate(Vector3 position, Vector3 forward, bool preferOpen = false)
     {
         Require([position], Map.SectorSize);
         StartPoint? selected = null;
@@ -829,7 +862,7 @@ sealed class World : IDisposable
             }
             return (road, t: bestT, distance: Math.Sqrt(bestDistance));
         }).OrderBy(item => item.distance).Take(8).ToArray();
-        // A way without a drawn road that leads only into a ferry or a site (P1-14, Sites.cs): no lane there, the driver
+        // A way without a drawn road that leads only into a ferry or a site (Sites.cs): no lane there, the driver
         // drives in the terminal or yard (the fourth drive's lane restarted on the terminal's line into the fence).
         var inside = new Dictionary<(ulong, bool), bool>();
         bool Inside(Road road, bool increasing)
@@ -877,7 +910,7 @@ sealed class World : IDisposable
             for (int c = 0; c < view.D.NavCurves.Count; ++c)
             {
                 if (!view.Valid(c)) continue;
-                // An /invis/ prefab's curve: from the node nearest its start (P1-14, as roads above).
+                // An /invis/ prefab's curve: from the node nearest its start (as roads above).
                 if (invisible && Sites.Into(this, prefab.Nodes.MinBy(x => Vector3.Distance(x.Position, view.Point(c, 0)))!, prefab) is not null) continue;
                 int steps = Math.Max(2, (int)Math.Ceiling(view.D.NavCurves[c].Length));
                 StartPoint? best = null;
@@ -894,10 +927,37 @@ sealed class World : IDisposable
         if (curves.Count > 0)
         {
             double closest = curves.Min(c => c.start.Distance);
-            if (selected is null || closest < selected.Distance) selected = curves.Where(c => c.start.Distance <= closest + .5).MinBy(c => c.turn).start;
+            if (selected is null || closest < selected.Distance)
+            {
+                selected = curves.Where(c => c.start.Distance <= closest + .5).MinBy(c => c.turn).start;
+                if (preferOpen) selected = Preferred(selected, curves.Select(c => c.start).ToList(), position, forward);
+            }
         }
-        if (selected is null) throw new InvalidOperationException("No drivable lane along the heading near the current position");
+        if (selected is null) throw new NoLaneException("no_lane_near", "No drivable lane along the heading near the current position", null);
         return selected;
+    }
+    StartPoint Preferred(StartPoint pick, List<StartPoint> curves, Vector3 position, Vector3 forward)
+    {
+        string? why = Fault(pick, position, forward);
+        if (why is null) return pick;
+        foreach (var c in curves.Where(c => c != pick && c.Distance <= LaneSpacing / 2 + Lane.WideTurn).OrderBy(c => c.Distance))
+        {
+            if (Fault(c, position, forward) is not null) continue;
+            Console.Error.WriteLine($"locate: prefab {pick.Prefab!.Model} {pick.Prefab.Uid:x} curve {pick.Lane} {pick.Distance:F2} m from the truck {why}; curve {c.Lane} {c.Distance:F2} m instead");
+            return c with {Allowance = Lane.WideTurn};
+        }
+        return pick;
+    }
+    string? Fault(StartPoint start, Vector3 position, Vector3 forward)
+    {
+        var walker = new LaneWalker(this, start, position, forward);
+        bool goes;
+        try {using (Quiet.Here()) goes = walker.Step(new List<Vector3>(), new List<(int, string, SemaphoreKey?)>());}
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {return $"fails ({ex.Message})";}
+        if (walker.Blocked) return "runs into a player wall";
+        if (walker.Piece is {Kind: 'p', OnRoute: false}) return "misses the route's exit";
+        if (!goes && walker.EndReason is not ("route_end" or "ferry" or "site_entry")) return $"ends ({walker.EndReason})";
+        return null;
     }
 }
 
@@ -909,7 +969,7 @@ sealed class ItemIndex
     public static readonly ItemIndex Empty = new();
     readonly Dictionary<(int, int), List<Road>> roads = new();
     readonly Dictionary<(int, int), List<Prefab>> prefabs = new();
-    // Site prefabs by uid (P1-14, Sites.cs): the company, service or garage item on them (a company wins).
+    // Site prefabs by uid (Sites.cs): the company, service or garage item on them (a company wins).
     readonly Dictionary<ulong, (string Kind, string? Name, string? City)> sites = new();
     public (string Kind, string? Name, string? City)? Site(ulong prefab) => sites.TryGetValue(prefab, out var s) ? s : null;
     static (int, int) Key(float x, float z) => ((int)MathF.Floor(x / Cell), (int)MathF.Floor(z / Cell));
@@ -960,6 +1020,10 @@ static class Lane
     public const float MergeLimit = 4.6f;     // m (one lane) from a lane end to the prefab entry curve that continues it, blended
     public const float RankStepLimit = 6f;    // m of lateral step between looks for the lane at the same rank (median width change)
     public const double JoinTurnLimit = 15;   // deg of heading kink allowed at such a join
+    public const float WideTurn = 1.5f;       // m a truck swings out of a junction curve the map shares with cars (measured on a game drive)
+    public const double HoldTurn = 15;
+    public const float OffRoad = 2 * World.LaneSpacing;   // m from the nearest lane: farther than a lane change or a wide turn takes the truck
+    public const double HoldSpan = 10;
     public static Vector3 Point(Road road, float t, float x)
     {
         var curve = road.InterpolateCurve(t);
@@ -1054,7 +1118,7 @@ sealed class LaneWalker
     // Lane notes of the last Step by sink index: the lane's rank and count where a road piece
     // starts ("lanes"), and where the followed lane ends ("lane_end", merge side or null).
     public readonly List<(int index, LaneNote note)> LaneNotes = new();
-    // Junction events of the last Step (contract C3, JunctionEvents.cs) by the sink index of the prefab's first point.
+    // Junction events of the last Step (JunctionEvents.cs) by the sink index of the prefab's first point.
     public readonly List<(int index, JunctionEvent junction)> Junctions = new();
     // Speed notes of the last Step (SpeedLimits.cs): sink index, metres past that point, the note.
     public readonly List<(int Index, double Offset, SpeedNote Note)> SpeedMarks = new();
@@ -1069,6 +1133,8 @@ sealed class LaneWalker
     // without curves; Entry and Exit nodes; At: the lane end after the item (SCS).
     public readonly List<(char Kind, ulong Uid, ulong Entry, ulong Exit, int StartCurve, Vector3 At)> Trace = new();
     public bool Record;   // off by default: a follow path would keep it growing
+    public (char Kind, ulong Uid, ulong Exit, bool? OnRoute)? Piece;
+    public bool Blocked => pendingEnd == "player_blocked" || EndReason == "player_blocked";
     // Road still to emit, from startT in the travel direction, or a prefab curve to start on.
     ulong roadUid;float startT;bool increasing;int lane;bool roadPending;
     ulong prefabUid;int prefabCurve = -1;
@@ -1107,7 +1173,7 @@ sealed class LaneWalker
         Console.Error.WriteLine($"end {reason} at node {nodeUid:x} after {fromUid:x}, SCS ({frontier.X:F1}, {frontier.Y:F1}, {frontier.Z:F1})");
         return false;
     }
-    // The ferry or site the lane ends at (P1-14, Sites.cs; the lane file's end_site), null at other ends.
+    // The ferry or site the lane ends at (Sites.cs; the lane file's end_site), null at other ends.
     public SiteInfo? EndSite;
     // The lane ends at the entry of a ferry (ferry), a site where the route ends (route_end: the destination
     // lies in it or at its entry) or another site (site_entry: the lane does not drive into it).
@@ -1117,7 +1183,7 @@ sealed class LaneWalker
         Console.Error.WriteLine($"{why}: {site.Describe()}; the lane ends at its entry");
         return End(site.Kind is "ferry" or "train" ? "ferry" : routeEnds ? "route_end" : "site_entry");
     }
-    // An end decided while emitting a piece (its points kept): the next Step ends with it (P1-7).
+    // An end decided while emitting a piece (its points kept): the next Step ends with it.
     string? pendingEnd;
     bool started;   // a piece was emitted: frontier is the lane's end so far
     // The lane ends where it crosses a building that closes the road to the player (PlayerLimiters.cs):
@@ -1146,8 +1212,8 @@ sealed class LaneWalker
         Console.Error.WriteLine($"{where}: closed to the player by {wall.Scheme} {wall.Uid:x} at ({wall.Point.X:F1}, {wall.Point.Y:F1}); the lane ends there");
         return true;
     }
-    // The route ends with this item, left by node exit (P1-7): the lane ends at its point nearest to where
-    // the route ends (its polyline's last point, P1-11; else the goal) when that lies within 20 m of it and
+    // The route ends with this item, left by node exit: the lane ends at its point nearest to where
+    // the route ends (its polyline's last point; else the goal) when that lies within 20 m of it and
     // past the lane's start (route_end; a path that starts at or past the end goes on by the rules). The SD
     // planner's route ends on the road nearest the goal it reaches, up to 50 m from a --to goal (and further
     // from a depot): measured from the goal, 22.7 m stopped no lane and it went on past the end.
@@ -1167,7 +1233,7 @@ sealed class LaneWalker
         }
         sink.RemoveRange(best + 1, sink.Count - best - 1);
         pendingEnd = "route_end";
-        // The route ends at the entry of a site or ferry (a game route to a company ends at the depot prefab's node; P1-14).
+        // The route ends at the entry of a site or ferry (a game route to a company ends at the depot prefab's node).
         if (world.Map.Nodes.TryGetValue(exit, out var at) && Other(at, uid) is Prefab beyond && Sites.Of(world, beyond, exit) is {} site) EndSite = site;
         Console.Error.WriteLine($"{where}: the route ends; the lane ends {distance:F1} m from the route's end ({end.X:F1}, {end.Y:F1}), {toGoal:F1} m from its goal ({goal.X:F1}, {goal.Y:F1})"
             + (EndSite is {} s ? $", at the entry of {s.Describe()}" : ""));
@@ -1207,6 +1273,7 @@ sealed class LaneWalker
     public bool Step(List<Vector3> sink, List<(int index, string type, SemaphoreKey? key)> events)
     {
         if (pendingEnd is {} pending && EndReason is null) {pendingEnd = null;return End(pending);}
+        Piece = null;
         for (int attempt = 0; EndReason is null; ++attempt)
         {
             if (attempt == 4) return End("map_unresolved");
@@ -1245,6 +1312,7 @@ sealed class LaneWalker
         EndOfRoute(sink, from, road.Uid, nodeUid, $"road {road.Uid:x} {road.RoadType}");
         frontier = sink[^1];heading = Vector2.Normalize(Lane.Flat(increasing ? tangent : -tangent));roadPending = false;started = true;
         if (Record) Trace.Add(('r', road.Uid, (increasing ? road.Node : road.ForwardNode).Uid, nodeUid, -1, frontier));
+        Piece = ('r', road.Uid, nodeUid, null);
         return true;
     }
     static IMapObject? Other(INode node, ulong from) =>
@@ -1289,7 +1357,7 @@ sealed class LaneWalker
         if (next is null) return End("road_end");
         // Unresolved reference: the item lies in a sector that is not loaded yet.
         if (next is not MapItem) return world.Require([node.Position]) ? null : End("map_unresolved");
-        // A way the game draws no road for (GPS lines across a terminal or yard, P1-14) that leads only into a ferry
+        // A way the game draws no road for (GPS lines across a terminal or yard) that leads only into a ferry
         // or a site: the lane ends where it begins (once inside one, it goes on).
         if (world.Invisible(next) && !(world.Map.MapItems.TryGetValue(fromUid, out var behind) && world.Invisible(behind)) && Sites.Into(world, node, next) is {} into)
             return EndAt(into.Site, into.RouteEnds, $"{(next is Road r ? $"road {r.Uid:x} {r.RoadType}" : $"prefab {((Prefab)next).Model} {next.Uid:x}")} (no road drawn) leads into");
@@ -1364,7 +1432,7 @@ sealed class LaneWalker
         // Restored when the route lookahead loads sectors and the step starts over.
         int startCurve = prefabCurve;var startHeading = heading;
         var view = PrefabView.Of(world, prefab);
-        // A site (company yard, service, garage; P1-14, Sites.cs) entered from a node: the lane ends at its entry when
+        // A site (company yard, service, garage; Sites.cs) entered from a node: the lane ends at its entry when
         // the route ends there or in it, or when no truck curve leads in (it used to cross one without curves straight
         // through to its other node, or end inside it). Truck curves through a site the route passes are followed.
         if (node is not null && world.Site(prefab) is not null)
@@ -1452,7 +1520,7 @@ sealed class LaneWalker
         var options = exits.SelectMany(e => paths.Where(p => p.start == start && p.exit == e.k)
             .Select(p => (exit: e, path: p, shift: node is null ? 0 : Math.Abs(Rank(e.offsets[p.curves[^1]], e.offsets.Values) - entryRank)))).ToList();
         if (options.Count == 0) {Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: curve {start} reaches no exit [{Describe()}]");return End("prefab_no_exit");}
-        // Paths the game closes to the player (P1-7, PlayerLimiters.cs): a limiter building across the
+        // Paths the game closes to the player (PlayerLimiters.cs): a limiter building across the
         // path or across the lane it leads into within 15 m past the exit node (walls stand at the
         // prefab's node). The rules below choose among the open paths; when every path is closed they
         // choose as before and the lane ends at the wall (player_blocked).
@@ -1470,7 +1538,7 @@ sealed class LaneWalker
                 Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: exit {g.Key} closed to the player by {wall.Scheme} {wall.Uid:x} at ({wall.Point.X:F1}, {wall.Point.Y:F1})");
         var open = options.Where(o => Closed(o.path.curves, o.exit.k) is null).ToList();
         // Of those, the paths without a curve traffic rule that bars trucks (toll_small, no_trucks,
-        // escort_only, buses_only, rail_tram: the toll booths' rule, P1-7 review): the road is open
+        // escort_only, buses_only, rail_tram: the toll booths' rule): the road is open
         // but not to a truck. Only when some path is left.
         bool Barred(List<int> curves) => curves.Any(c => TruckBarred(d.NavCurves[c].TrafficRule.ToString()));
         var legal = open.Where(o => !Barred(o.path.curves)).ToList();
@@ -1489,7 +1557,7 @@ sealed class LaneWalker
         // --route: the route's exit when this lane's curves reach it (route_turn when it is not the
         // exit chosen above); otherwise the choice above and route_lane_mismatch with the entry
         // lanes, ranked from the left like entryRank, whose curves reach the route's exit.
-        // The route's later prefabs (P1-6, RouteAhead): of the paths to the route's exit, the one
+        // The route's later prefabs (RouteAhead): of the paths to the route's exit, the one
         // leaving into the lane that follows the route farthest without a lane change wins when this
         // lane's usual path (the order above) falls short of it (the lane added beside this one when
         // only it leads to the next exit). When every path of this lane falls short of another entry
@@ -1498,14 +1566,16 @@ sealed class LaneWalker
         // exit, those that get farthest (all of them when they get equally far).
         RouteGuide.Note? note = null, early = null;
         string? steered = null;
+        ulong? routeWants = null;
         // A path starting inside the prefab takes the route's pass of it whose exit its curve reaches
         // (a route back through a roundabout passes the prefabs before it twice).
         bool Reaches(ulong exitNode) => options.Any(o => prefab.Nodes[view.MapIndex(o.exit.k)].Uid == exitNode);
         if (world.Route?.Exit(prefab.Uid, node?.Uid, node is null ? Reaches : null) is ulong routeNode && prefab.Nodes.FindIndex(x => x.Uid == routeNode) is int routeIndex and >= 0)
         {
+            routeWants = routeNode;
             int routeExit = view.Ppd(routeIndex);
             var onRoute = options.Where(o => o.exit.k == routeExit).OrderBy(o => o.shift).ThenBy(o => o.path.length).ToList();
-            // P1-7: no ordinary path of this lane reaches the route's exit. The route turns back through
+            // no ordinary path of this lane reaches the route's exit. The route turns back through
             // the prefab (its exit is the entry node), or only small-vehicle curves lead there (the
             // game's GPS routes the player's truck along them): those paths, fewest such curves first.
             var fallback = onRoute.Count == 0 ? LaneGraph.RouteFallback(view, start, kIn, routeExit) : [];
@@ -1566,12 +1636,38 @@ sealed class LaneWalker
             else if (node is null && lanesAhead.Length == 0 && lanesOk.Length == 0 && InsideEntry(routeExit) is {} inside)
             {
                 // A path that starts inside the prefab (a lane change or reset there) has no entry lanes of its own, so
-                // lanes_ok was empty ("no lane gets there", P1-11 follow replay): the entry lanes of the node its curve
+                // lanes_ok was empty ("no lane gets there"): the entry lanes of the node its curve
                 // comes from that reach the route's exit, and the one it came from, as if it had come in there.
                 note = new("route_lane_mismatch", prefab.Uid, routeNode, inside.ok, inside.lane);
                 Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: path inside the prefab misses the route's exit {routeExit}: entry lanes [{string.Join(',', inside.ok)}] reach it, lane {inside.lane}");
             }
-            else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead.Length > 0 ? lanesAhead : lanesOk, entryRank);
+            else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead.Length > 0 ? lanesAhead : lanesOk, entryRank)
+                {Leave = node is null ? null : Parting(best.path.curves, routePaths.Select(p => p.curves).ToList())};
+        }
+        // Metres along this lane's path from the prefab's entry to where it is half a lane farther from every path to
+        // the route's exit than at the entry (past there no lane change reaches them); null: it never gets so far.
+        double? Parting(List<int> mine, List<List<int>> route)
+        {
+            List<(double Along, Vector2 At)> Samples(List<int> curves)
+            {
+                var list = new List<(double, Vector2)>();
+                double along = 0;
+                foreach (int c in curves)
+                {
+                    float length = d.NavCurves[c].Length;
+                    int steps = Math.Max(1, (int)Math.Ceiling(length));
+                    for (int i = 0; i < steps; ++i) list.Add((along + length * i / steps, Lane.Flat(view.Point(c, (float)i / steps))));
+                    along += length;
+                }
+                return list;
+            }
+            var theirs = route.SelectMany(Samples).Select(x => x.At).ToList();
+            if (theirs.Count == 0) return null;
+            double Gap(Vector2 p) => theirs.Min(q => Vector2.Distance(p, q));
+            var own = Samples(mine);
+            double atEntry = Gap(own[0].At);
+            foreach (var (along, at) in own) if (Gap(at) > atEntry + World.LaneSpacing / 2) return along;
+            return null;
         }
         // For a path starting inside the prefab on curve start: the entry node one of whose entry curves reaches start, its
         // entry curves (1 m apart count once, ranked from the left like entryRank) that reach exit k, and the rank of the one
@@ -1702,7 +1798,7 @@ sealed class LaneWalker
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}"))}");
         }
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg");
-        // Every path closed (or the route's): the lane ends at the wall (P1-7).
+        // Every path closed (or the route's): the lane ends at the wall.
         if (Closed(chosen.curves, chosenExit.k) is not null)
             StopAtWall(sink, from, PlayerLimiters.After(world, prefab, view, chosenExit.k, sink[^1], view.Direction(chosen.curves[^1], 1)), $"prefab {prefab.Model} {prefab.Uid:x} curves [{string.Join(',', chosen.curves)}]");
         MaxJoinTurn = Math.Max(MaxJoinTurn, joinTurn);++PrefabCount;aheadLoaded = 0;
@@ -1710,6 +1806,7 @@ sealed class LaneWalker
         EndOfRoute(sink, from, prefab.Uid, nodeUid, $"prefab {prefab.Model} {prefab.Uid:x}");
         frontier = sink[^1];heading = view.Direction(chosen.curves[^1], 1);rank = exitRank;started = true;
         if (Record) Trace.Add(('p', prefab.Uid, node?.Uid ?? 0, nodeUid, node is null ? chosen.curves[0] : -1, frontier));
+        Piece = ('p', prefab.Uid, nodeUid, routeWants is ulong want ? want == nodeUid : null);
         return true;
     }
     // Whether the followed lane ends in this prefab, and where (sink index) and towards which side
@@ -1916,7 +2013,7 @@ sealed class LaneWalker
         float lateral = Vector3.Dot(frontier - node.Position, new Vector3(-f0.Z, 0, f0.X));
         // Exit direction pointing away from the entry; with several nodes, the straightest.
         Vector3 Out(INode x) {var f = Vector3.Transform(-Vector3.UnitZ, x.Rotation);f = Vector3.Normalize(new Vector3(f.X, 0, f.Z));return Vector3.Dot(f, x.Position - node.Position) < 0 ? -f : f;}
-        // Only a node with an item beyond the prefab (P1-11): a garage, agency or yard prefab without curves
+        // Only a node with an item beyond the prefab: a garage, agency or yard prefab without curves
         // whose other nodes lead nowhere is the end of the road, not a piece to cross (the lane went 18-35 m
         // through the building and ended there, road_end; first drive 661bc910f5040001, third dlc_balt_225).
         var exit = prefab.Nodes.Where(x => x.Uid != node.Uid && Other(x, prefab.Uid) is not null).MinBy(x => Lane.Turn(heading, Lane.Flat(Out(x))));
@@ -1925,7 +2022,7 @@ sealed class LaneWalker
         var end = exit.Position + new Vector3(-f1.Z, 0, f1.X) * lateral;
         float length = Vector3.Distance(frontier, end);
         double turn = Lane.Turn(heading, Lane.Flat(f1));
-        // The exit node must also lie ahead (P1-11): a yard's two gates side by side on the street face the same
+        // The exit node must also lie ahead: a yard's two gates side by side on the street face the same
         // way, so their node directions alone can look straight (SdMap does the same, format 8).
         double ahead = Lane.Turn(heading, Vector2.Normalize(Lane.Flat(exit.Position - node.Position)));
         if (length < .01f || length > 200 || turn > 60 || ahead > 60) return End("prefab_unsupported");
@@ -1941,6 +2038,7 @@ sealed class LaneWalker
         EndOfRoute(sink, first, prefab.Uid, exit.Uid, $"prefab {prefab.Model} {prefab.Uid:x}");
         frontier = sink.Count > first ? sink[^1] : end;heading = Vector2.Normalize(Lane.Flat(f1));started = true;
         if (Record) Trace.Add(('x', prefab.Uid, node.Uid, exit.Uid, -1, frontier));
+        Piece = ('x', prefab.Uid, exit.Uid, null);
         return true;
     }
 }
@@ -1956,7 +2054,35 @@ sealed class Neighbour(int side, string file)
     int revision;
     long retryAfter;
     double triedAtS = double.NaN;
+    bool unwritten;
+    string? failure;
     public void Update(World world, RollingLane main, double truckS, float height, double x, double y, bool mainUpdated, bool reset, double distance, double keepBehind, ref int pathId)
+    {
+        Decide(world, main, truckS, height, mainUpdated, reset, distance, keepBehind, ref pathId);
+        Flush();
+    }
+    public void Clear()
+    {
+        if (Lane is not null || File.Exists(file)) {Lane = null;unwritten = true;}
+        Flush();
+    }
+    // A replace or delete the reader's open handle refused is made again next cycle, with the same revision.
+    void Flush()
+    {
+        if (!unwritten) return;
+        try
+        {
+            if (Lane is not null) Lane.Write(file, revision);
+            else if (File.Exists(file)) File.Delete(file);
+            unwritten = false;failure = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (ex.Message != failure) Console.Error.WriteLine($"side lane file: {ex.Message}");
+            failure = ex.Message;
+        }
+    }
+    void Decide(World world, RollingLane main, double truckS, float height, bool mainUpdated, bool reset, double distance, double keepBehind, ref int pathId)
     {
         var (cx, cy) = main.At(truckS);
         var (hx, hy) = main.Direction(truckS);
@@ -1967,11 +2093,11 @@ sealed class Neighbour(int side, string file)
         {
             var p = Lane.Project(sx, sy);
             beside = p.distance <= Lane.Width / 2 && Lane.EndS - p.s > 50;
-            if (beside && mainUpdated && Lane.Extendable) {Lane.Fill(p.s + distance);Lane.Trim(p.s - keepBehind);Lane.Write(file, ++revision);}
+            if (beside && mainUpdated && Lane.Extendable) {Lane.Fill(p.s + distance);Lane.Trim(p.s - keepBehind);++revision;unwritten = true;}
         }
         if (beside) return;
         long now = Stopwatch.GetTimestamp();
-        // The distance too (S49b): wall time alone missed a short added lane (an exit lane of 80-100 m) when the
+        // The distance too: wall time alone missed a short added lane (an exit lane of 80-100 m) when the
         // simulator ran 8-10 times faster than real time, and at 25 m/s in the game 2 s is 50 m of such a lane.
         if (Lane is null && !reset && now < retryAfter && !(Math.Abs(truckS - triedAtS) >= 10)) return;
         retryAfter = now + 2 * Stopwatch.Frequency;triedAtS = truckS;
@@ -1983,13 +2109,13 @@ sealed class Neighbour(int side, string file)
             // Not the followed lane again (no lane on this side) and beside it here.
             var p = candidate.Project(sx, sy);
             // Points first: a side lane cut at a wall right at its start has one point, and At needs two (the cycle
-            // failed with "Index was out of range", P1-11 follow replay r040).
+            // failed with "Index was out of range", a follow replay r040).
             if (candidate.Points.Count >= 2 && main.Project(candidate.At(p.s).x, candidate.At(p.s).y).distance > main.Width / 2 && p.distance <= candidate.Width / 2) {next = candidate;++pathId;}
         }
         catch (InvalidOperationException) {}
+        if (next is not null) ++revision;
+        if (next is not null || Lane is not null || File.Exists(file)) unwritten = true;
         Lane = next;
-        if (Lane is not null) Lane.Write(file, ++revision);
-        else if (File.Exists(file)) File.Delete(file);
     }
 }
 
@@ -2198,7 +2324,7 @@ sealed class RollingLane
     // and the followed lane's ends (merge side or null).
     public readonly List<(double S, int Rank, int Count)> LaneRanks = new();
     public readonly List<(double S, string? Merge)> LaneEnds = new();
-    // Junction events (contract C3) with their conflicts, by the path's s.
+    // Junction events with their conflicts, by the path's s.
     public readonly List<JunctionEvent> Junctions = new();
     // Speed limit changes (README "제한속도와 정지 표지판"), the limit at points[0] (km/h, 0 none, null unknown) and
     // the state behind the latest point.
@@ -2211,13 +2337,14 @@ sealed class RollingLane
     // The state after each note group from s on (the first one: at the start), for a lane change in follow mode.
     readonly List<(double S, SpeedState State)> speedStates = new();
     public SpeedState? SpeedStateAt(double s) => speedStates.LastOrDefault(x => x.S <= s).State ?? speedStates.FirstOrDefault().State;
-    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note[]? notes, LaneNote[]? lanes, JunctionEvent? junction, (double Offset, SpeedNote Note)[]? speeds)> pending = new();
+    readonly Queue<(Vector3 point, (string type, SemaphoreKey? key)? mark, RouteGuide.Note[]? notes, LaneNote[]? lanes, JunctionEvent? junction, (double Offset, SpeedNote Note)[]? speeds, (char Kind, ulong Uid, ulong Exit, bool? OnRoute)? piece)> pending = new();
+    public readonly List<(double S, char Kind, ulong Uid, ulong Exit, bool? OnRoute)> Pieces = new();
     public readonly LaneWalker Walker;
     public readonly StartPoint Origin;
     public readonly float Width;
     public readonly int PathId;
     public string EndReason = "distance_limit";
-    public SiteInfo? EndSite;   // the ferry or site at the lane's end (P1-14; the file's end_site)
+    public SiteInfo? EndSite;   // the ferry or site at the lane's end (the file's end_site)
     public double StartS => Points[0].S;
     public double EndS => Points.Count == 0 ? 0 : Points[^1].S;
     public bool Extendable => EndReason == "distance_limit";
@@ -2225,8 +2352,8 @@ sealed class RollingLane
     // seed: the speed state of the lane the truck left at a lane change (follow mode), instead of the history.
     public static RollingLane Start(World world, Vector3 position, Vector3 forward, int pathId, SpeedState? seed = null)
     {
-        var choice = world.Locate(position, forward);
-        if (choice.Distance > choice.Width / 2) throw new InvalidOperationException($"Current vehicle is outside the nearest mapped lane (distance {choice.Distance:F3}m)");
+        var choice = world.Locate(position, forward, preferOpen: true);
+        if (choice.Distance > choice.Width / 2 + choice.Allowance) throw new NoLaneException("off_lane", $"Current vehicle is outside the nearest mapped lane (distance {choice.Distance:F3}m)", choice.Distance);
         SpeedRules? rules = null;
         try {rules = world.SpeedRules;} catch (Exception ex) {Console.Error.WriteLine($"speed rules: {ex.Message}");}
         var lane = new RollingLane(new LaneWalker(world, choice, position, forward), choice, pathId, rules);
@@ -2296,10 +2423,10 @@ sealed class RollingLane
                 for (int i = 0; i < buffer.Count; ++i) pending.Enqueue((buffer[i], marks.FirstOrDefault(m => m.index == i) is {type: not null} found ? ((string, SemaphoreKey?)?)(found.type, found.key) : null,
                     Walker.RouteEvents.Any(m => m.index == i) ? Walker.RouteEvents.Where(m => m.index == i).Select(m => m.note).ToArray() : null,
                     Walker.LaneNotes.Any(m => m.index == i) ? Walker.LaneNotes.Where(m => m.index == i).Select(m => m.note).ToArray() : null, Walker.Junctions.FirstOrDefault(m => m.index == i).junction,
-                    speeds.GetValueOrDefault(i)));
+                    speeds.GetValueOrDefault(i), i == 0 ? Walker.Piece : null));
                 continue;
             }
-            var (q, mark, notes, lanes, junction, speedNotes) = pending.Peek();
+            var (q, mark, notes, lanes, junction, speedNotes, piece) = pending.Peek();
             double x = q.X, y = -q.Z;
             if (Points.Count == 0) Points.Add((x, y, 0));
             else
@@ -2312,6 +2439,7 @@ sealed class RollingLane
                 }
             }
             if (mark is {} m) Events.Add((m.type, EndS, m.key));
+            if (piece is {} item) Pieces.Add((EndS, item.Kind, item.Uid, item.Exit, item.OnRoute));
             foreach (var note in notes ?? []) RouteEvents.Add((note, EndS));
             if (junction is not null) Junctions.Add(junction.Placed(EndS));
             foreach (var n in lanes ?? [])
@@ -2327,6 +2455,8 @@ sealed class RollingLane
         if (keep > 0) Points.RemoveRange(0, Math.Min(keep, Points.Count - 2));
         Events.RemoveAll(e => e.S < StartS);
         RouteEvents.RemoveAll(e => e.S < StartS);
+        int item = Pieces.FindLastIndex(e => e.S <= StartS);
+        if (item > 0) Pieces.RemoveRange(0, item);
         LaneEnds.RemoveAll(e => e.S < StartS);
         // A junction the path is inside keeps its events until its end is behind.
         Junctions.RemoveAll(j => j.SEnd < StartS);
@@ -2355,6 +2485,17 @@ sealed class RollingLane
         var (ax, ay, _) = Points[i - 1];var (bx, by, _) = Points[i];
         double n = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
         return n > 0 ? ((bx - ax) / n, (by - ay) / n) : (1, 0);
+    }
+    public bool Holds((double s, double distance) p) =>
+        p.distance <= Math.Max(Width * .75, Width / 2 + Origin.Allowance) || p.distance <= Width * .75 + Lane.WideTurn && TurnAt(p.s) is not null;
+    public (ulong Prefab, double Turn)? TurnAt(double s)
+    {
+        int at = Pieces.FindLastIndex(e => e.S <= s);
+        while (at >= 0 && Pieces[at].Kind != 'p' && Pieces[at].S > s - Lane.HoldSpan) --at;
+        if (at < 0 || Pieces[at].Kind != 'p' || at + 1 < Pieces.Count && Pieces[at + 1].S < s - Lane.HoldSpan) return null;
+        var (ax, ay) = Direction(s - Lane.HoldSpan);var (bx, by) = Direction(s + Lane.HoldSpan);
+        double turn = Lane.Turn(new Vector2((float)ax, (float)ay), new Vector2((float)bx, (float)by));
+        return turn >= Lane.HoldTurn ? (Pieces[at].Uid, turn) : null;
     }
     // Nearest point on the polyline: arc length and distance.
     public (double s, double distance) Project(double x, double y)
@@ -2385,7 +2526,7 @@ sealed class RollingLane
         var text = JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,
             speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null});
-        // end_site (P1-14): only at an end at a ferry or site, so other files stay as they were.
+        // end_site: only at an end at a ferry or site, so other files stay as they were.
         if (!Extendable && EndSite is {} site) text = text[..^1] + ",\"end_site\":" + JsonSerializer.Serialize(site.Json()) + "}";
         Replace(output, text);
     }
@@ -2405,6 +2546,9 @@ sealed class RollingLane
         o["booths"] = b.List.Select(x => new {semaphore = x.Semaphore, semaphore_type = x.Type, trucks = x.Trucks, rules = x.Rules, lanes = x.Lanes, s = Math.Round(e.S + x.Along, 2), offset_m = Math.Round(x.Lateral, 2), taken = x.Taken});
         return o;
     }
+    public static void WriteNone(string output, int revision, NoLaneException why, double x, double y) =>
+        Replace(output, JsonSerializer.Serialize(new {frame_id = "world", points = Array.Empty<double[]>(), end_reason = "no_lane", revision, path_id = (int?)null, start_s = (double?)null, events = Array.Empty<object>(),
+            no_lane = new {reason = why.Reason, distance_m = why.Distance is double d ? Math.Round(d, 1) : (double?)null, truck = new[] {Math.Round(x, 2), Math.Round(y, 2)}, detail = why.Message}}));
     // Atomic replace. A reader holding the file open makes the replace fail on Windows; retry briefly.
     public static void Replace(string output, string text)
     {
@@ -2530,4 +2674,23 @@ sealed record SemaphoreKey(ulong Prefab, uint SemaphoreId, string Type, string D
     public (Vector3 Position, Vector2 Axis)[]? Locators {get;init;}
     public double? LocatorOffset {get;init;}
     public double? LocatorLateral {get;init;}
+}
+
+sealed class Quiet : TextWriter
+{
+    readonly TextWriter inner;
+    readonly int thread = Environment.CurrentManagedThreadId;
+    Quiet(TextWriter inner) => this.inner = inner;
+    public override Encoding Encoding => inner.Encoding;
+    bool Mine => Environment.CurrentManagedThreadId == thread;
+    public override void Write(char value) {if (!Mine) inner.Write(value);}
+    public override void Write(string? value) {if (!Mine) inner.Write(value);}
+    public override void WriteLine(string? value) {if (!Mine) inner.WriteLine(value);}
+    sealed class Restore(TextWriter was) : IDisposable {public void Dispose() => Console.SetError(was);}
+    public static IDisposable Here()
+    {
+        var was = Console.Error;
+        Console.SetError(new Quiet(was));
+        return new Restore(was);
+    }
 }
