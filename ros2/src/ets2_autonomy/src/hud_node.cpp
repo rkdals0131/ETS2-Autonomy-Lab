@@ -28,6 +28,7 @@
 // touches the 50 Hz control loop. Assistance state older than 0.3 s (standby, released,
 // paused) clears the road marks; the scene stays while GT arrives.
 #include "control/drive_session.hpp"
+#include "control/hud_input.hpp"
 #include "control/hud_marks.hpp"
 #include "control/hud_scene.hpp"
 #include "control/hud_yard.hpp"
@@ -77,7 +78,9 @@ int main(int argc,char** argv) {
         geometry_msgs::msg::PoseStamped::SharedPtr ego;Clock::time_point ego_time{};
         auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),
             [&](ets2_msgs::msg::AssistState::SharedPtr m){assist=std::move(m);assist_time=Clock::now();});
-        const auto points=[](const nav_msgs::msg::Path& m) {hud::Points p;for(const auto& q:m.poses) p.push_back({q.pose.position.x,q.pose.position.y});return p;};
+        const auto points=[](const nav_msgs::msg::Path& m) {
+            return hud::finite_points(m.poses,[](const auto& q) {return std::array<double,2>{q.pose.position.x,q.pose.position.y};});
+        };
         auto ps=node->create_subscription<nav_msgs::msg::Path>("/ets2/drive/plan",rclcpp::QoS(1).best_effort(),[&](nav_msgs::msg::Path::SharedPtr m){plan=points(*m);});
         hud::Points mpc;
         auto ms=node->create_subscription<nav_msgs::msg::Path>("/ets2/drive/mpc_plan",rclcpp::QoS(1).best_effort(),[&](nav_msgs::msg::Path::SharedPtr m){mpc=points(*m);});
@@ -114,7 +117,8 @@ int main(int argc,char** argv) {
         auto timer=node->create_wall_timer(33ms,[&] {
             const auto now=Clock::now();
             const auto dt=std::chrono::duration<double>(now-previous).count();previous=now;
-            const bool live=ego && now-ego_time<=300ms;
+            const bool live=ego && now-ego_time<=300ms && hud::finite({ego->pose.position.x,ego->pose.position.y,ego->pose.position.z,
+                ego->pose.orientation.x,ego->pose.orientation.y,ego->pose.orientation.z,ego->pose.orientation.w});
             const bool assisted=live && assist && now-assist_time<=300ms;
             if(!live) {
                 if(shown) {
@@ -148,7 +152,7 @@ int main(int argc,char** argv) {
             if(assisted) {
                 const auto& a=*assist;
                 in.lcc_steering=a.lcc_state==1;in.acc=a.acc_active;in.driver_throttle=a.driver_throttle;
-                in.mark=a.acc_mark;in.mark_x=a.acc_mark_x;in.mark_y=a.acc_mark_y;in.mark_heading=a.acc_mark_heading;in.lane_width=a.lane_width_m;
+                in.mark=hud::finite({a.acc_mark_x,a.acc_mark_y,a.acc_mark_heading})?a.acc_mark:0;in.mark_x=a.acc_mark_x;in.mark_y=a.acc_mark_y;in.mark_heading=a.acc_mark_heading;in.lane_width=a.lane_width_m;
                 in.emergency=a.acc_mode==6; // AccMpc::Emergency
                 in.accel_target=a.accel_target_mps2;
                 in.change_request=a.lane_change_active?0:a.lane_change_request;
@@ -262,9 +266,11 @@ int main(int argc,char** argv) {
                 }
             }
             // Traffic: the lead green, the vehicle holding a lane change back amber, others grey.
-            if(traffic && now-traffic_time<=500ms) for(size_t i=0;i<traffic->id.size();++i) {
+            const size_t vehicles=traffic?hud::common_size({traffic->id.size(),traffic->x.size(),traffic->y.size(),traffic->yaw.size(),
+                                                           traffic->length_m.size(),traffic->width_m.size()}):0;
+            if(traffic && now-traffic_time<=500ms) for(size_t i=0;i<vehicles;++i) {
                 const double x=traffic->x[i],y=traffic->y[i];
-                if(std::hypot(x-ex,y-ey)>150) continue;
+                if(!hud::finite({x,y,traffic->yaw[i],traffic->length_m[i],traffic->width_m[i]}) || std::hypot(x-ex,y-ey)>150) continue;
                 const auto actor=traffic->id[i];
                 const auto c=on && actor==assist->lead_id?green:on && actor==assist->lane_change_blocker_id?amber:std::array<float,4>{.7f,.7f,.75f,.3f};
                 box("scene/traffic",x,y,traffic->yaw[i],traffic->length_m[i],traffic->width_m[i],3,c);
@@ -311,8 +317,8 @@ int main(int argc,char** argv) {
                 const auto& a=*assist;
                 char text[160];
                 const char* lcc[]={"LCC off","LCC","LCC yields","LCC searching"};
-                std::snprintf(text,sizeof text,"%s %.0f km/h%s%s | %s%s",a.acc_active?"ACC":"ACC off",a.set_speed_mps*3.6,
-                    a.lead_valid?"  lead ":"",a.lead_valid?(std::to_string(int(a.lead_gap_m))+" m").c_str():"",
+                std::snprintf(text,sizeof text,"%s %.0f km/h%s | %s%s",a.acc_active?"ACC":"ACC off",a.set_speed_mps*3.6,
+                    hud::lead_text(a.lead_valid,a.lead_gap_m).c_str(),
                     lcc[std::min<int>(a.lcc_state,3)],a.lane_change_active?(a.lane_change_active<0?"  <- lane change":"  lane change ->"):"");
                 auto m=marker("scene/status",Marker::TEXT_VIEW_FACING);
                 m.pose.position.x=ex;m.pose.position.y=ey;m.pose.position.z=ez+6;m.scale.z=1.2;colour(m,1,1,1,.95f);m.text=text;

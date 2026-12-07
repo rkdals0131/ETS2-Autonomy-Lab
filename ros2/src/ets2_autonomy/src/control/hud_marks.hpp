@@ -84,16 +84,17 @@ private:
     }
     static void waiting(const Inputs& in,std::vector<Stroke>& strokes) {
         // Dashes 8-26 m along the plan, one lane width over (left positive in ROS).
+        constexpr double first_m=8,last_m=26,step=.5;
         const double offset=-in.change_request*in.lane_width;
         Points dash;double s=0;
-        for(size_t i=1;i<in.plan.size() && strokes.size()<8;++i) {
+        for(size_t i=1;i<in.plan.size() && strokes.size()<8 && s<=last_m;++i) {
             const auto [ax,ay]=in.plan[i-1];const auto [bx,by]=in.plan[i];
             const double l=std::hypot(bx-ax,by-ay);
             if(!(l>1e-6)) continue;
             const double nx=-(by-ay)/l,ny=(bx-ax)/l;
-            for(double t=0;t<l;t+=.5) {
+            for(double t=0;t<l && s+t<=last_m+step;t+=step) {
                 const double at=s+t;
-                const bool on=at>=8 && at<=26 && std::fmod(at-8,2*dash_m)<dash_m;
+                const bool on=at>=first_m && at<=last_m && std::fmod(at-first_m,2*dash_m)<dash_m;
                 if(on) dash.push_back({ax+(bx-ax)*t/l+nx*offset,ay+(by-ay)*t/l+ny*offset});
                 else if(dash.size()>=2) {strokes.push_back({"lane_change",dash,.2,3,rgba(amber,.5f,in)});dash.clear();}
                 else dash.clear();

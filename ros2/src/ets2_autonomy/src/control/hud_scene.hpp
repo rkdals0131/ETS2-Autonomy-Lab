@@ -5,6 +5,7 @@
 // rewritten every few metres; the hud draws the part within a smaller radius of the truck
 // each frame, so the view stays whole around the truck between rewrites.
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <optional>
@@ -25,7 +26,8 @@ inline Scene read_scene(const nlohmann::json& data) {
     for(const auto& line:data.at("lines")) {
         std::vector<Point3> q;
         for(const auto& p:line.at("points")) q.push_back({p.at(0).get<double>(),p.at(1).get<double>(),p.at(2).get<double>()});
-        if(q.size()<2) continue;
+        if(q.size()<2 || !std::all_of(q.begin(),q.end(),[](const Point3& p) {return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);}))
+            continue;
         const std::string kind=line.at("kind");
         if(kind=="lane") {
             // 3 m dashes and gaps from the line's arc length on the road (s0), so they stay put as the file rolls.
@@ -51,7 +53,9 @@ inline Scene read_scene(const nlohmann::json& data) {
     }
     for(const auto& light:data.at("signals")) {
         const auto& p=light.at("position");
-        out.lights.push_back({{p.at(0).get<double>(),p.at(1).get<double>(),p.at(2).get<double>()},light.value("height_m",0.0),
+        const Point3 at{p.at(0).get<double>(),p.at(1).get<double>(),p.at(2).get<double>()};
+        if(!std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) continue;
+        out.lights.push_back({at,light.value("height_m",0.0),
                               light.contains("heading") && light["heading"].is_number()?std::optional<double>(light["heading"].get<double>()):std::nullopt});
     }
     out.valid=true;
