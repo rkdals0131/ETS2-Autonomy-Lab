@@ -62,10 +62,9 @@ def unpack(blob):
     inputs[list(BINARY)] = planes[:n_in]
     at = 0
     for occ, vx in OBJECT_FRAMES:
-        mask = inputs[occ:occ + 4].any(0)
-        n = int(mask.sum())
-        inputs[vx][mask], inputs[vx + 1][mask] = vel[at:at + n, 0], vel[at:at + n, 1]
-        at += n
+        cells = np.flatnonzero(planes[[BINARY.index(c) for c in range(occ, occ + 4)]].any(0))
+        inputs[vx].flat[cells], inputs[vx + 1].flat[cells] = vel[at:at + len(cells), 0], vel[at:at + len(cells), 1]
+        at += len(cells)
     if not has_target:
         return inputs, None, None
     t = planes[n_in:].reshape(G.FUTURE_STEPS, 3, G.ROWS, G.COLS)
@@ -73,10 +72,9 @@ def unpack(blob):
     target[:, :2] = t[:, :2]
     known = 1.0 - t[:, 2].astype(np.float32)
     for k in range(G.FUTURE_STEPS):
-        mask = target[k, 0] > 0.5
-        n = int(mask.sum())
-        target[k, 2][mask], target[k, 3][mask] = vel[at:at + n, 0], vel[at:at + n, 1]
-        at += n
+        cells = np.flatnonzero(t[k, 0])
+        target[k, 2].flat[cells], target[k, 3].flat[cells] = vel[at:at + len(cells), 0], vel[at:at + len(cells), 1]
+        at += len(cells)
     return inputs, target, known
 
 

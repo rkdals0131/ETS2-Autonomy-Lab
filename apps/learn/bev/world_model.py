@@ -83,21 +83,24 @@ class SceneTokenEncoder(nn.Module):
 class OccupancyWorldHead(nn.Module):
     """Decodes 12-step (0.5..6.0 s) future occupancy logits [B, 12, 2, H, W] and velocity [B, 12, 2, H, W]."""
 
-    def __init__(self, d_model=128, steps=G.FUTURE_STEPS):
+    def __init__(self, d_model=128, steps=G.FUTURE_STEPS, c_full=0):
         super().__init__()
         self.steps = steps
         c_mid = d_model // 2
         self.up1 = ConvBlock(d_model + c_mid, c_mid)
         self.up2 = ConvBlock(c_mid, 48)
+        self.refine = nn.Sequential(ConvBlock(48 + c_full, 48), ConvBlock(48, 48)) if c_full else None
         self.occ_out = nn.Conv2d(48, steps * 2, 1)
         self.vel_out = nn.Conv2d(48, steps * 2, 1)
 
-    def forward(self, latent, skip):
+    def forward(self, latent, skip, full=None):
         h = F.interpolate(latent, size=skip.shape[-2:], mode="bilinear", align_corners=False)
         h = self.up1(torch.cat([h, skip], dim=1))
         h = F.interpolate(h, size=(G.ROWS // 2, G.COLS // 2), mode="bilinear", align_corners=False)
         h = self.up2(h)
         h = F.interpolate(h, size=(G.ROWS, G.COLS), mode="bilinear", align_corners=False)
+        if self.refine is not None:
+            h = self.refine(torch.cat([h, full], dim=1))
         occ_logits = self.occ_out(h).view(h.shape[0], self.steps, 2, G.ROWS, G.COLS)
         vel = self.vel_out(h).view(h.shape[0], self.steps, 2, G.ROWS, G.COLS)
         return occ_logits, vel
@@ -179,6 +182,78 @@ class QueryTrajectoryHead(nn.Module):
         trajs = self.traj_proj(q).view(b, self.modes, self.horizon, 4)
         logits = self.score_proj(q).squeeze(-1)
         return trajs, logits
+
+
+class LatentMixer(nn.Module):
+    """Self-attention over the [B, D, 40, 20] latent cells, so a cell sees the whole grid (a car at
+    30 m/s moves 180 m in 6 s, beyond the stem's receptive field)."""
+
+    def __init__(self, d_model=128, layers=2, heads=4):
+        super().__init__()
+        self.layers = nn.ModuleList([CrossAttnLayer(d_model, heads=heads) for _ in range(layers)])
+
+    def forward(self, latent):
+        b, d, h, w = latent.shape
+        tok = latent.flatten(2).transpose(1, 2) + _sin_cos_2d(h, w, d, latent.device).to(latent.dtype)
+        for layer in self.layers:
+            tok = layer(tok, tok)
+        return tok.transpose(1, 2).reshape(b, d, h, w)
+
+
+OBJECT_NOW = slice(8, 12)      # C10 object occupancy at t (car, heavy, trailer, parked)
+HEAVY_NOW = slice(9, 11)
+VELOCITY_NOW = (12, 13)
+
+
+def cv_prior(grid, steps=G.FUTURE_STEPS, step_s=G.FUTURE_STEP_S):
+    """Every occupied cell of t moved by its own velocity channel (constant velocity, translation only):
+    [B, steps, 2, H, W] (all, heavy and trailer), from the C10 grid alone."""
+    b_, _, rows, cols = grid.shape
+    out = torch.zeros(b_, steps, 2, rows, cols, dtype=grid.dtype, device=grid.device)
+    occ = grid[:, OBJECT_NOW].amax(1) > 0.5
+    b, i, j = occ.nonzero(as_tuple=True)
+    if not len(b):
+        return out
+    heavy = grid[:, HEAVY_NOW].amax(1)[b, i, j] > 0.5
+    vx = grid[b, VELOCITY_NOW[0], i, j].float() * G.SPEED_SCALE
+    vy = grid[b, VELOCITY_NOW[1], i, j].float() * G.SPEED_SCALE
+    t = step_s * torch.arange(1, steps + 1, device=grid.device, dtype=torch.float32)[:, None]
+    ni = torch.floor((G.X_MIN + G.CELL * (i.float() + 0.5) + vx * t - G.X_MIN) / G.CELL).long()
+    nj = torch.floor((G.Y_MIN + G.CELL * (j.float() + 0.5) + vy * t - G.Y_MIN) / G.CELL).long()
+    k = torch.arange(steps, device=grid.device)[:, None].expand_as(ni)
+    bb = b[None].expand_as(ni)
+    ok = (ni >= 0) & (ni < rows) & (nj >= 0) & (nj < cols)
+    out[bb[ok], k[ok], 0, ni[ok], nj[ok]] = 1.0
+    ok &= heavy[None]
+    out[bb[ok], k[ok], 1, ni[ok], nj[ok]] = 1.0
+    return out
+
+
+class OccupancyForecaster(nn.Module):
+    """Encoder A + latent mixer + occupancy world head: the world model without the plan head. A
+    full-resolution feature of the grid (c_full channels, 0: none) joins the head at 0.5 m cells, so
+    box edges need not come from the 2 m skip. With prior, cv_prior of the grid joins that feature and
+    adds prior_gain (learned per step and plane) x (2 prior - 1) to the logits: the net learns the
+    correction to constant velocity. encoder_a's parameter names are HybridBevWorldPlanner's."""
+
+    def __init__(self, d_model=128, mixer_layers=2, heads=4, c_full=32, prior=False):
+        super().__init__()
+        self.prior = prior
+        self.encoder_a = BevStemA(d_model=d_model)
+        self.full_a = ConvBlock(len(G.CHANNELS), c_full) if c_full else None
+        self.mixer = LatentMixer(d_model, mixer_layers, heads) if mixer_layers > 0 else nn.Identity()
+        self.world_head = OccupancyWorldHead(d_model=d_model, c_full=c_full + (2 * G.FUTURE_STEPS if prior else 0))
+        self.prior_gain = nn.Parameter(torch.full((1, G.FUTURE_STEPS, 2, 1, 1), 3.0)) if prior else None
+
+    def forward(self, grid):
+        latent, skip = self.encoder_a(grid)
+        full = self.full_a(grid) if self.full_a is not None else None
+        if not self.prior:
+            return self.world_head(self.mixer(latent), skip, full)
+        p = cv_prior(grid)
+        full = torch.cat([full, p.flatten(1, 2).to(full.dtype)], 1) if full is not None else p.flatten(1, 2)
+        occ, vel = self.world_head(self.mixer(latent), skip, full)
+        return occ + self.prior_gain * (2 * p - 1), vel
 
 
 class HybridBevWorldPlanner(nn.Module):

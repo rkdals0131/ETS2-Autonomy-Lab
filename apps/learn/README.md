@@ -42,7 +42,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 | `test_learn.py` | 빠른 시험 25개(CPU 환경에서는 CUDA 시험 2개를 건너뜀) |
 | `traj/` | 벡터 궤적 기준선([아래](#학습-플래너-b단계-traj-2026-12-03), 본 학습은 C단계 BEV로 통합): 장면 표본(C7 v1·v2) 읽기와 캐시(`scene.py`), 벡터 장면 인코더와 궤적 머리·기준선(`nets.py`), 지표(`metrics.py`), 학습·평가·ONNX·추론 시간(`train.py`), 보고서(`report.py`), 픽스처(`fixtures/`) |
 | `test_traj.py` | 벡터 기준선 시험 13개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
-| `bev/` | 의미 BEV 격자 및 Hybrid 세계 모델([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), LiDAR 거리 영상(`16UC1`·`delta_zigzag_shuffle`) 복원기(`lidar_range.py`), Hybrid BEV 세계 모델·쿼리 궤적 플래너 골격(`world_model.py`), 시험 34개(`test_grid.py` 20 + `test_bag_facts.py` 7 + `test_lidar_range.py` 6 + `test_world_model.py` 1) |
+| `bev/` | 의미 BEV 격자 및 Hybrid 세계 모델([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), LiDAR 거리 영상(`16UC1`·`delta_zigzag_shuffle`) 복원기(`lidar_range.py`), Hybrid BEV 세계 모델·쿼리 궤적 플래너 골격(`world_model.py`), 미래 점유 지표·기준선(`occupancy.py`)과 학습·평가(`train_world.py`, `eval_world.py`, [아래](#미래-점유-학습과-평가-bevtrain_worldpy-beveval_worldpy-2026-12-08), 시험 `test_occupancy.py` 8개), 앞선 시험 34개(`test_grid.py` 20 + `test_bag_facts.py` 7 + `test_lidar_range.py` 6 + `test_world_model.py` 1) |
 | `requirements-cuda.txt`, `requirements.txt` | `.venv-cuda`(기본)와 `.venv`(CPU)의 고정 버전 |
 
 ## 명령
@@ -542,10 +542,83 @@ cd apps/learn
 | `20261207-025741-3ede7dc0` | 312 | 10.5 | 0.7 | 2,267 | 47.0 | 19.6 |
 | `20261207-030828-b303b1c8` | 3,554 | 118.3 | 10.8 | 3,049 | 36.9 | 178.7 |
 | **합계** | **11,857** | **292.1** | **30.9** | **2,610** | **17.2–47.0** | — |
+| `20261207-145353-a583db94`(2026-12-08 추가) | 2,162 | 59.5 | 5.4 | 2,494 | 74.6 | 216.0 |
+| `20261207-161436-4174c783`(86.6 t, 추가) | 1,682 | 51.1 | 6.4 | 3,792 | 76.7 | 173.2 |
+| `20261207-213520-df755633`(LiDAR 거리 영상 포함, 추가) | 2,745 | 106.9 | 9.6 | 3,503 | 64.9 | 233.4 |
+| **11편 합계** | **18,446** | **509.6** | **52.3** | — | — | — |
+
+- 추가 3편의 래스터화 ms는 학습과 동시에 "보통 미만" 우선순위로 돌린 값이라 앞 8편과 견줄 수 없습니다.
+- 이 3편에는 provider가 차로를 못 찾은 구간(야드, `end_reason: no_lane`, `path_id: null`)의 차로 파일이 있어 변환기가 멈췄습니다. `bag_scene.py`는 이제 그런 파일을 "따라가는 차로 없음"으로 읽습니다(앞 8편의 출력은 그대로).
 
 - **저장 방식**: 0/1 평면은 `np.packbits`, 점유 셀의 `(vx, vy)`만 `float16`으로 묶어 `zlib` 압축합니다. 전체 11,857표본이 30.9 MB(`samples.jsonl` 대비 9.4배 절감)이고, 단일 프로세스 `cache.Reader` 읽기 속도는 **8.46 ms/표본(118 표본/s)**으로 매번 래스터화(평균 ~34 ms/표본)보다 약 4배 빠릅니다.
 - **검증**: `bev.test_grid` 20개(손으로 푼 기하·정지선·목표·정적 윤곽 회귀) + `bev.test_bag_facts` 7개(02:18 차단기 충돌·열림 위치·정지선, 신호·양보 로그 대조) + `bev.test_lidar_range` 6개(손 계산·`delta_zigzag_shuffle` 무손실 왕복·14:51 실기록 3대 라이다 167프레임 복원 오차 ≤ 5.0 mm) + `bev.test_world_model` 1개(실캐시 BEV 격자에서 `HybridBevWorldPlanner` 정방향·손실·증류 검증) 총 **34개 통과** ✔.
 - **Hybrid BEV 세계 모델 골격(`bev/world_model.py`)**: `BevStemA`(28채널 GT BEV)와 `PillarStemB`(12채널 LiDAR 높이 띠 증류 학생)가 `[B, D, 40, 20]` 공유 BEV 잠재 공간을 만들고, `SceneTokenEncoder`가 자차/경로·차량 토큰을 인코딩합니다. 그 위에서 `OccupancyWorldHead`(12스텝 0.5–6.0 s 점유·속도장, `known` 마스크 손실)와 `QueryTrajectoryHead`(METEOR2/VAD/UniAD 방식 K-모드 의도 쿼리, ONNX 호환 `CrossAttnLayer`, 승자독식 `minADE` + 모드 CE 손실)를 함께 학습하도록 설계했습니다.
+
+## 미래 점유 학습과 평가 (`bev/train_world.py`, `bev/eval_world.py`, 2026-12-08)
+
+세계 모델 3단계([docs/44](../../docs/44_semantic_bev_world_model.md))입니다. 인코더 A(C10 GT 격자)만 쓰고 LiDAR는 쓰지 않습니다.
+
+```powershell
+cd apps/learn
+.venv-cuda/Scripts/python -m unittest bev.test_occupancy -v                     # 손으로 푼 지표·기준선·반전·사전 분포 시험
+.venv-cuda/Scripts/python -m bev.train_world --run runs/bev/wm/<이름> --prior cv [--mirror 0.5] [--epochs 8] [--resume]
+.venv-cuda/Scripts/python -m bev.eval_world baselines --run runs/bev/wm/<이름> --jobs 4   # CPU, 게임과 같이 돌려도 됨
+.venv-cuda/Scripts/python -m bev.eval_world model --run runs/bev/wm/<이름>                # 게임이 켜져 있으면 CPU
+.venv-cuda/Scripts/python -m bev.eval_world report --run runs/bev/wm/<이름>               # eval/report.md, report.json
+```
+
+**자료와 나눔**
+- 11편 18,446표본입니다. 검증은 기록 통째로 뺀 2편입니다: `20261207-021022-6a40681f`(1,526, 야드 34%·교차로 81%)와 `20261207-213520-df755633`(2,745, 차로 변경 10.6%·교차로 70%, LiDAR 거리 영상이 있는 유일한 기록). 학습은 나머지 9편 14,175표본입니다.
+- 학습 스크립트는 `eurotrucks2.exe`를 20 s마다 찾습니다. 보이면 `last.pt`를 저장하고 코드 3으로 끝납니다. `--resume`은 멈춘 배치부터 이어갑니다(epoch 순서는 시드와 epoch로 정해짐).
+
+**모델**(`world_model.OccupancyForecaster`, 0.95 M 매개변수)
+- `BevStemA` → `LatentMixer`(40×20 잠재 칸 위 자기 주의 2층) → `OccupancyWorldHead`.
+  - 자기 주의를 넣은 이유: 6 s에 30 m/s 차는 180 m를 가는데, 합성곱 줄기의 수용 영역은 그보다 훨씬 좁습니다.
+- 머리에 0.5 m 해상도 가지(`full_a`, 32채널)를 더했습니다. 앞선 예비 학습에서 이 가지가 없으면 상자 가장자리가 2 m 해상도로 흐려져 0.5 s IoU가 0.55에 머물렀습니다(1 epoch).
+- `--prior cv`: 격자의 t 점유 칸을 그 칸의 속도 채널대로 옮긴 등속 그림(`cv_prior`, 격자만으로 계산)을 머리에 넣고, 로짓에 `gain × (2 prior − 1)`을 더합니다. 신경망은 등속에서 고칠 것을 배웁니다.
+- 손실은 `world_model_loss`(점유 BCE `pos_weight` 6 + 점유 칸 속도 Smooth-L1, `known` 마스크)입니다. AdamW 4e-4, 배치 12, fp16 autocast, 코사인 학습률입니다.
+- 판정 문턱값은 학습 기록 600표본에서 6개 지평의 평균 IoU가 가장 높은 값입니다(A: 0.7). 검증 기록으로 고르지 않습니다.
+
+**지표**(`bev/occupancy.py`, 검증 4,271표본 전체에서 칸 수를 더한 뒤 나눔)
+- IoU: 목표의 "모든 차" 평면, `known` 칸.
+- 새 IoU: t에 아무 물체도 없던 칸만의 IoU입니다. 움직임을 맞힌 몫이고, "모두 제자리"는 0점입니다.
+- 길목 놓침: 자차가 실제로 간 6 s 경로의 띠(트랙터 폭, 끝에서 앞 범퍼까지) 안 점유 칸 가운데 예측이 놓친 비율입니다. 길목 헛점유는 띠 안에서 잘못 채운 칸 수(표본당)입니다.
+- 기준선
+  - `constant_velocity`: `objects`의 각 차가 제 방향·속도로 갑니다.
+  - `line`: L3 `prediction/predict.hpp` predictor `line`(`gt_drive_node`의 `turn_predictor`)을 Python으로 옮긴 것입니다. 장면의 교차로 곡선을 따라가는 가지, 정지 차의 출발(1.5 m/s²), 감속 정지 가지, 줄 선 차, 주차 차를 다룹니다. 가설의 합집합을 점유로 봅니다.
+    - C7에 없는 것은 뺐습니다: 판단 구역(`zone`), 높이(다른 층), 양보 확인, 트레일러의 앞차 속도(트레일러는 제 속도).
+    - `intent`(E4 AI 계획)는 C7로 뽑지 않았으므로 돌리지 않았습니다.
+  - `current`: 모두 제자리(바닥값).
+
+**결과 A**(`runs/bev/wm/a_cv`, `--prior cv`, 16 epoch 계획 중 9 epoch에서 멈춤, 검증 손실 최저인 epoch 5의 `best.pt`, 문턱 0.7) ✔:
+
+| 방법 | 지표 | 0.5 s | 1 s | 2 s | 3 s | 4 s | 6 s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 모델 A | IoU | 0.884 | 0.796 | **0.653** | **0.577** | **0.526** | **0.463** |
+| 등속 | IoU | **0.933** | **0.832** | 0.650 | 0.548 | 0.479 | 0.403 |
+| L3 `line` | IoU | 0.915 | 0.824 | 0.644 | 0.532 | 0.459 | 0.378 |
+| 제자리 | IoU | 0.562 | 0.477 | 0.456 | 0.439 | 0.420 | 0.393 |
+| 모델 A | 새 IoU | 0.684 | 0.533 | 0.293 | 0.175 | 0.115 | 0.057 |
+| 등속 | 새 IoU | **0.807** | **0.619** | 0.337 | 0.204 | 0.132 | 0.067 |
+| L3 `line` | 새 IoU | 0.759 | 0.610 | **0.353** | **0.221** | **0.150** | **0.083** |
+| 모델 A | 길목 놓침 | 16.3% | 30.3% | 69.3% | 85.7% | 93.4% | 97.0% |
+| 등속 | 길목 놓침 | 9.0% | 26.5% | 65.5% | 78.2% | 88.6% | 94.5% |
+| L3 `line` | 길목 놓침 | **8.2%** | **23.6%** | **57.4%** | **68.7%** | **82.0%** | **91.7%** |
+| 모델 A | 길목 헛점유 칸/표본 | 0.2 | 0.4 | 1.1 | 2.3 | 3.1 | 4.4 |
+| 등속 | 길목 헛점유 칸/표본 | 0.2 | 0.5 | 1.3 | 3.2 | 4.7 | 6.5 |
+| L3 `line` | 길목 헛점유 칸/표본 | 0.2 | 0.5 | 1.8 | 5.1 | 7.4 | 10.5 |
+
+- 상황별 표(교차로 2,480, 앞차 따라감 285, 차로 변경 378, 야드 783, 자차 정지 975, 그 밖 1,161)는 `runs/bev/wm/a_cv/eval/report.md`에 있습니다. 모든 상황에서 같은 모양입니다: 모델은 2 s 뒤 IoU에서 앞서고, 0.5–1 s IoU, 새 IoU, 길목 놓침에서 뒤집니다.
+- 모델의 2–6 s IoU 우위는 움직임을 맞힌 것이 아닙니다(새 IoU는 모든 지평에서 기준선보다 낮음). 서 있는 차와 주차 차를 지키고, 불확실한 앞쪽을 덜 채워 헛점유가 적은 몫입니다.
+- 과적합: 학습 손실은 0.20 → 0.060(9 epoch)으로 계속 내려가는데, 검증 손실은 epoch 5의 0.1195가 최저이고 그 뒤 0.1305–0.1325로 올랐습니다.
+- 문턱값을 0.2–0.8로 바꿔도(검증 기록에서 본 값, 고르는 데 쓰지 않음, `report.md` 끝 표) 0.5 s IoU는 0.884를 넘지 못합니다. 헛점유를 등속만큼 허용해도 길목 놓침이 등속보다 적어지는 문턱은 없습니다(예: 0.5에서 2 s 놓침 67.7%, 헛점유 1.5칸/표본; 등속은 65.5%, 1.3칸).
+- **B**(`runs/bev/wm/b_cv_mirror`, A + 좌우 반전 50%, 8 epoch, 최저 검증 손실 0.1265 epoch 6, 문턱 0.7): IoU 0.883 / 0.793 / 0.650 / 0.573 / 0.523 / 0.460, 길목 놓침 13.1% / 28.9% / 69.4% / 85.6% / 93.6% / 97.4%. A와 같은 수준이고 과적합도 줄지 않았습니다(학습 0.082, 검증 0.127).
+- **신경망 없이 `cv_prior`만**(`runs/bev/wm/cv_prior_alone.log`): IoU 0.884 / 0.790 / 0.632 / 0.553 / 0.500 / 0.439.
+  - 모델의 0.5 s IoU(0.884)는 이 사전 분포 그대로입니다. 신경망이 더한 것은 2–6 s IoU의 +0.02–0.03뿐입니다.
+  - 사전 분포가 물체 단위 등속(0.933)보다 낮은 이유: 칸을 옮기는 방식이라, 기울어진 상자를 옮긴 자리에서 다시 그린 칸과 가장자리가 어긋납니다(추정, 칸 단위 대조는 하지 않음).
+- **판정: 기준선을 넘지 못함(4단계 진행 안 함).** 길목 놓침이 모든 지평에서 L3 `line`보다 나쁘고, 0.5–1 s IoU가 등속보다 낮습니다.
+
+**비용**: RTX 3060 Ti 8 GB, 학습 처리량 80–90 표본/s(작업 프로세스 6개가 캐시를 푸는 데 묶임, GPU 사용률 25–75%)입니다. epoch당 학습 2.6–2.9 min + 검증 0.6 min이고, A의 epoch 5까지 학습 시간은 18.1 min입니다. GPU 최대 할당은 2,629 MiB(배치 12, fp16)입니다. 검증 추론은 25 ms/표본(GPU), 233 ms/표본(CPU)입니다. 기준선 계산은 CPU 4개로 4,271표본에 244 s입니다. 학습 프로세스는 Windows commit 메모리를 많이 씁니다(본체 약 6.7 GB + 작업 프로세스마다 약 1.4 GB). 그래서 학습 두 개를 동시에 돌리지 않았습니다.
 
 ## 빠진 것
 

@@ -618,7 +618,7 @@ class Converter:
     # Lane files.
     def on_lane_version(self, side):
         def apply(content):
-            if not content:
+            if not content or content.get("path_id") is None:
                 self.side_path[side] = None
                 return
             pid = int(content.get("path_id", -1))
