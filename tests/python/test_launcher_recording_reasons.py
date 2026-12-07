@@ -31,7 +31,7 @@ class RecordedReasonsTest(unittest.TestCase):
 
     def test_state_profile_is_its_groups(self):
         groups = (bag_recording.RELAY_TOPICS, bag_recording.RELAY_EXTRA_TOPICS, bag_recording.DRIVE_TOPICS,
-                  bag_recording.PLANNER_TOPICS, bag_recording.DEBUG_TOPICS, bag_recording.MAP_TOPICS)
+                  bag_recording.PLANNER_TOPICS, bag_recording.DEBUG_TOPICS, bag_recording.MAP_TOPICS, bag_recording.PERCEPTION_TOPICS)
         self.assertEqual(bag_recording.STATE_TOPICS, [t for group in groups for t in group])
         # The topics recorded before P1-10 are all still there.
         before = {"/clock", "/tf", "/tf_static", "/ets2/vehicle/state", "/ets2/vehicle/actuation", "/ets2/vehicle/powertrain",
@@ -42,7 +42,8 @@ class RecordedReasonsTest(unittest.TestCase):
                   "/ets2/planning/policy", "/ets2/planning/activate", "/ets2/ground_truth/trailer/pose", "/ets2/game/events"}
         self.assertLessEqual(before, set(bag_recording.STATE_TOPICS))
         added = {"/ets2/drive/debug", "/ets2/planning/debug", "/ets2/map/lane_file/main", "/ets2/map/lane_file/left",
-                 "/ets2/map/lane_file/right", "/ets2/map/route", "/ets2/map/scene", "/ets2/planning/yard_path", "/ets2/planning/yard_status"}
+                 "/ets2/map/lane_file/right", "/ets2/map/route", "/ets2/map/scene", "/ets2/planning/yard_path", "/ets2/planning/yard_status",
+                 "/ets2/perception/occupancy", "/ets2/perception/blocked_m"}
         self.assertLessEqual(added, set(bag_recording.STATE_TOPICS))
         self.assertEqual(set(bag_recording.STATE_TOPICS), before | added | set(bag_recording.RELAY_EXTRA_TOPICS))
 

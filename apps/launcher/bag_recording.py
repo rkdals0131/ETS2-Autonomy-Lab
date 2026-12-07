@@ -10,6 +10,8 @@ import uuid
 
 import yaml
 
+from ros_transport import ros_environment
+
 
 # Display-only topics are not recorded: /ets2/hud/markers (the HUD's MarkerArray, 41-45 KB at
 # 30 Hz, 67-71% of the bytes of both drives of 2026-12-01) is drawn from topics recorded here
@@ -155,7 +157,7 @@ class BagRecording:
             with (self.directory / "recorder.log").open("w") as log:
                 # In the launcher's job before it runs (Job.popen): ros2.exe starts python at once.
                 start = self.job.popen if self.job else subprocess.Popen
-                self.process = start(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                self.process = start(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=ros_environment(),
                                      creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=_hidden_console())
         except OSError:
             self.status["phase"] = "error"

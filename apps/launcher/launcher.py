@@ -2,7 +2,7 @@
 cruise button) and recorder.
 
 Run inside the pixi environment (`pixi run launcher`): every child inherits the
-activated ROS 2 environment and the shared DDS profile.
+activated ROS 2 environment, with ROS 2 over UDP instead of shared memory (ros_transport.py).
 """
 from collections import deque
 import ctypes as C
@@ -73,6 +73,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
 from bag_recording import BagRecording
 import cpu_layout
+from ros_transport import ros_environment
 
 K = C.WinDLL("kernel32", use_last_error=True)
 for name, result, args in [
@@ -125,8 +126,9 @@ class Job:
         """subprocess.Popen with the child in this job before it runs any code: created suspended,
         assigned, then resumed. Assigned after Popen returns, a child that starts its own child at
         once (`ros2` is ros2.exe -> python -> the node) could leave that one outside the job, so
-        outside KILL_ON_JOB_CLOSE and the helper-core affinity."""
+        outside KILL_ON_JOB_CLOSE and the helper-core affinity. Without env, ros_environment()."""
         options["creationflags"] = options.get("creationflags", 0) | CREATE_SUSPENDED
+        options.setdefault("env", ros_environment())
         process = subprocess.Popen(command, **options)
         self.add(process)
         status = NT.NtResumeProcess(W.HANDLE(int(process._handle)))
@@ -750,8 +752,8 @@ class Controller:
         # change restarts only this process (_apply_assist_choices).
         self.planner_path = output
         self._spawn_planner()
-        # LiDAR occupancy fused with GT traffic: it asks for the full point clouds, which render
-        # only while LiDAR is checked; without it the node idles (blocked_m NaN).
+        # LiDAR occupancy fused with GT traffic: it asks for the range images and beam tables, which
+        # render only while LiDAR is checked; without it the node idles (blocked_m NaN).
         self.occupancy = self.spawn(["ros2", "run", "ets2_autonomy", "occupancy", "--ros-args", "-p", "path_file:=" + str(output)], "occupancy")
         # The provider's files whole on latched topics for recordings (map.log: a line a minute with the
         # versions and bytes sent per file). drive_speed and the planner write their reasons themselves
