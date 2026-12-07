@@ -277,7 +277,7 @@ def main() -> int:
     r.add_argument("--priority", default="below_normal", choices=["below_normal", "normal"])
     r.add_argument("--gzip-episode", action="store_true", help="gzip each run's episode.jsonl when it ends")
     r.add_argument("--drop-samples", action="store_true", help="delete each run's samples.jsonl when it ends (S54)")
-    r.add_argument("--exe", default="apps/sim/build-s42/sim_city.exe")
+    r.add_argument("--exe", default="apps/sim/build/sim_city.exe")
     r.add_argument("--provider", default="apps/sim/out/provider/map_lane_provider.dll")
     r.add_argument("--game", default=DEFAULT_GAME)
     s = sub.add_parser("summary")

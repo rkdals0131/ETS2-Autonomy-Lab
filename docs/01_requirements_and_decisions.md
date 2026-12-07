@@ -31,6 +31,7 @@
 | S2 | TF | `world→gt/base_link` 항상, `world→base_link`는 `gt_localization_tf`(기본 true)일 때 | localization 추가 시 false로 전환 |
 | S3 | 안전·업데이트 대비 | 프로필 파서(`profile_supported`), 게임 업데이트 대비(EXE SHA 게이트), armed 안전 시험 완료([legacy/21](legacy/21_safety_checklist.md)) | EXE SHA 변경 시 core는 안전하게 SDK 전용으로 닫힘 |
 | S4 | 외부 도구 버전·오프셋 | 게임 밖 읽기 전용 도구(`research/world_probe.py`, `GameRoute.cs` 등)는 게임 버전·해시가 달라도 거절하지 않고 패턴·값 검사로 다시 찾는다. **게임 안 `ot_core`의 해시 게이트(S3)는 유지한다.** core 내부 읽기도 항목별 값 검사로 실패 항목만 제외한다 | 사용자 결정 2026-11-30. core는 프로세스 내 후킹·패치를 하므로 오프셋 불일치 시 크래시 방지 |
+| P8 | ROS 전송 | 모든 ROS 프로세스(런처 자식, `pixi run`, colcon gtest, `ros2 bag play`, replay)가 127.0.0.1 UDP만 쓴다(`bridge/config/fastdds.xml`, 소켓 버퍼 8 MiB, `ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`). Fast DDS 공유메모리는 쓰지 않는다 | 사용자 결정 2026-12-08("실제라면 라이다에서 udp로 센서 데이터가 올거니까 a + c"). Fast DDS 2.14의 Windows 공유메모리는 `ProgramData`의 파일로 디스크에 계속 쓰고 강제 종료 뒤에도 남음. 런처 자식은 S77, 나머지는 [45](45_project_health.md) |
 | L1 | 라이선스 | 루트 Apache-2.0, `map_lane_provider`는 GPL-2.0 별도 프로세스 | [legacy/19 D5·D7](legacy/19_real_stack_interface_plan.md) |
 
 ## 유지하는 전제

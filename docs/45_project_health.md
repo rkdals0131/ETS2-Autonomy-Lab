@@ -1,0 +1,52 @@
+# 45 프로젝트 체질개선(빌드·실행 지연·학습 속도·디스크)
+
+2026-12-08에 시작했습니다. 다른 세션이 코드·빌드·실행·학습·디스크를 읽기만 하며 훑은 개선 목록을 받아, 이 세션이 항목마다 실제 코드와 대조한 뒤 꾸러미로 나눴습니다. 기능은 바꾸지 않고, 같은 결과를 더 빨리·덜 쓰고 내는 것이 목표입니다.
+
+## 항목과 확인 결과
+
+| 층 | 항목 | 확인 결과 | 처리 |
+| --- | --- | --- | --- |
+| 빌드 | `ets2_autonomy`의 큰 모듈이 헤더 전용이라 한 번역 단위가 무겁고, 헤더 하나를 고치면 노드와 시험 수십 개가 다시 컴파일됨 | 맞음. 마지막 -j16 전체 빌드의 `.ninja_log`: `gt_drive_node.cpp` 108 s, `planner_node.cpp` 68 s, planning_test 번역 단위 10개가 각 34–54 s | S80 |
+| 빌드 | `ets2_relay`가 `ros_endpoint.cpp` 등 4개를 실행 파일과 시험에서 두 번씩 컴파일 | 맞음(`ros_endpoint.cpp` 한 번에 약 38 s) | S80 |
+| 빌드 | sccache를 빠뜨린 곳 3군데(`test-portable`, `apps/sim`, `ot/build.cmd`) | 해당 없음. sccache는 2026-12-08에 쓰지 않기로 했습니다(CLAUDE.md 4절) | 없음 |
+| 빌드 | `ot/build.cmd`가 `--parallel 2`, RelWithDebInfo(`/Zi`, `/INCREMENTAL`)로 `ot_core.pdb` 157 MB·`.ilk` 43 MB를 만듦 | 사실이지만 `ot/`는 다른 세션의 구역입니다 | 제안으로만 남김 |
+| 실행 | 런처 밖의 모든 ROS 프로세스(`pixi run`, colcon gtest, `ros2 bag play`, replay)가 아직 Fast DDS 공유메모리 128 MiB 프로필을 씀 | 맞음 | ✔ `43c7a63`: `bridge/config/fastdds.xml`을 127.0.0.1 UDP 전용으로 바꾸고 pixi 환경을 `SYSTEM_DEFAULT` + `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`로 바꿈 |
+| 실행 | 릴레이 센서 파이프라인 3단(읽기 → 인코딩 → 송신)이 `sleep_for(2ms)`로 폴링해서, Windows 타이머 15.6 ms 단위로 늦어짐 | 맞음(`bridge/windows/main.cpp:173,191,195`, `relay_workers.hpp`의 `LatestQueue`에 대기 수단 없음) | S82 |
+| 실행 | `hud`·`occupancy`·`planner` 노드가 `spin_some` + `sleep_for(5ms)`로 돎 | 맞음(`hud_node.cpp:329`, `occupancy_node.cpp:247`, `planner_node.cpp:693`) | S81 |
+| 실행 | `gt_drive_node`·`drive_session.hpp`의 대기도 같은 방식 | 맞음. 제어 주기에 직접 닿으므로 이번에는 측정과 제안만 합니다 | S81 조사 |
+| 실행 | `/ets2/hud/markers`(30 Hz, 41–45 KB)에 게임 노면용 `road/*`와 Foxglove용 `scene/*`·`debug/*`가 섞여서, 릴레이가 늘 구독하는 탓에 장면 전체를 매번 만듦 | 맞음 | S81: 릴레이용 `/ets2/hud/road`를 따로 내고, `/ets2/hud/markers`는 구독자가 있을 때만 만듦. 사용자 Foxglove 배치는 그대로 동작 |
+| 실행 | `/ets2/perception/obstacles` 마커를 구독자 확인 없이 매번 만듦 | 맞음 | S81. 녹화에는 계속 넣습니다(개입 원인을 기록만으로 설명하려고) |
+| 연산 | `occupancy.hpp`의 상자 판정이 점마다 같은 yaw의 cos/sin을 다시 계산하고, 경로 거리 계산이 점×선분마다 sqrt/hypot를 부름. 경로 파일을 수정 시각 확인 없이 1초마다 다시 읽음 | 맞음 | S81(결과가 같은 칸인지 기록 라이다로 대조) |
+| 연산 | 릴레이 `LidarBeamPublisher::append`가 번들마다 빔 방향 전체를 다시 계산해 비교함 | 확인 예정 | S82 |
+| 학습 | 세계 모델 학습이 배치마다 GPU 동기화(`cv_prior`의 `nonzero`, `float(loss)`), 워커마다 캐시 전체 복사, TF32 꺼짐, 수동 attention 등으로 느림(83–105 표본/s) | 확인 예정 | S83(GPU, 2차) |
+| 디스크 | 죽은 빌드 폴더, 옛 CPU venv, MATLAB 캐시, 옛 회전 시험 기록, 방치된 작업 트리 | 일부만 맞음. 아래 "디스크" | 이 세션 |
+
+## 꾸러미
+
+| 꾸러미 | 내용 | 상태 |
+| --- | --- | --- |
+| S80 | `ets2_autonomy` 빌드 구조: 번역 단위별 시간 측정(`/Bt+`, `/d1reportTime`) → 미리 컴파일한 헤더 또는 무거운 모듈의 `.cpp` 분리, `ets2_relay` 공용 소스 한 번만 컴파일. 헤더 수정 뒤 다시 빌드하는 시간을 전후로 잼 | 진행 중 |
+| S81 | 노드 대기 루프(`hud`·`occupancy`·`planner`), 점유 연산, 표시 마커를 구독자 있을 때만 만들기, `/ets2/hud/road` 분리, `gt_drive_node` 대기 조사 | 진행 중 |
+| S82 | 릴레이 파이프라인: 큐 대기를 조건 변수로, 매핑 읽기는 고해상도 타이머로, 빔 방향 재계산 없애기, 번들마다의 힙 할당 줄이기 | S81 뒤 |
+| S83 | 세계 모델 학습 속도: 배치마다의 동기화 제거, 워커는 캐시를 mmap으로 열기, TF32·bf16·SDPA 등. 같은 결과인지 확인 | S80·S81 뒤(무거운 작업 동시 2개 규칙) |
+
+## 디스크
+
+옮긴 것은 `C:\Users\kikiw\Desktop\삭제후보\ETS2-Autonomy-Lab\` 아래 같은 상대 경로에 있습니다(합계 약 4.3 GB). 지우는 것은 사용자가 합니다.
+
+- **옮김(2026-12-08)**
+  - `ros2/build-py314`·`build-s58`·`-s67`·`-s68`·`-s69`, `install-s58`–`-s69`, `log-py314`, `log-s58`–`-s69`: 끝난 꾸러미의 빌드 폴더입니다. 지금 쓰는 것은 `build-main`·`install`·`log-main`·`log`입니다. `build-py314`는 2026-12-05에 HEAD 사본(`%TEMP%\ets2-head`, `ebab19d`)을 소스로 configure돼 있어서, 거기서 빌드하면 옛 코드가 설치되는 함정이었습니다.
+  - `%TEMP%\ets2-head`(방치된 작업 트리, `ebab19d`): `삭제후보\ETS2-Autonomy-Lab\_temp\ets2-head`로 옮기고 `git worktree prune`으로 목록에서 뺐습니다.
+  - `apps/sim/build-defaults`·`build-s58`·`build-s68`: 지금 쓰는 시뮬레이터 빌드는 `apps/sim/build`(2026-12-08 03:29)입니다. `city_batch.py run`의 기본 `--exe`가 없는 `build-s42`를 가리키고 있어서 `apps/sim/build/sim_city.exe`로 고쳤습니다.
+  - `apps/control/matlab/{acc,lcc}/{slprj,cache}`: Simulink 빌드 캐시입니다. MATLAB 기록(모델 `.slx`, 스크립트 `.m`, `generated/`, `results/`, README)과 코드 생성 보고서가 든 `codegen/`은 남겼습니다.
+  - 저장소 곳곳의 `bash.exe.stackdump` 18개.
+
+- **남김**
+  - `bridge/recordings/turn-20261201-*`: 옛 회전 시험 클립이 아니라 2026-12-01 동역학 식별 원자료입니다. docs/29, `rig_model.hpp`, `tests/rig_plant.hpp`, 야드 연구가 참조합니다.
+  - `apps/learn/.venv`(CPU용 PyTorch): 감사 도구(`apps/audit`, `mcap`)와 bev 스크립트·시험 안내가 이 환경을 씁니다. `.venv-cuda`로 합치려면 `mcap` 등을 옮기고 안내를 바꾸는 일이 따로 필요합니다.
+  - `ot/.tools`(`ot/build.cmd`가 쓰는 CMake·Ninja), `ot/dist/backups`(ot README가 적은 되돌리기용 사본): `ot/`는 다른 세션의 구역입니다.
+  - `ros2/log`: pixi `build` 작업의 기본 로그 폴더입니다.
+
+## 진행 기록
+
+- 2026-12-08: 목록을 코드와 대조했습니다. sccache 항목은 해당 없음, 디스크 항목 일부는 틀림(위 "남김"). DDS 공유메모리를 모든 프로세스에서 없앴습니다(`43c7a63`: 런처 전송 시험 4/4, pixi 환경도 공유메모리 포트 0개; `ros_endpoint_test` 3/3, `longitudinal_test` 31/31, `occupancy_test` 8/8을 각자 도메인에서 UDP로 통과; `fastrtps_interprocess`에 새 파일 없음). S80·S81을 띄웠습니다.
