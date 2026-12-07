@@ -1,4 +1,6 @@
 #include "control/drive_session.hpp"
+#include "control/frame_pacer.hpp"
+#include "control/node_spin.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/drive_command.hpp>
 #include <ets2_msgs/msg/drive_state.hpp>
@@ -80,6 +82,7 @@ using Clock=std::chrono::steady_clock;
 
 int main(int argc,char** argv) {
     rclcpp::init(argc,argv,rclcpp::InitOptions(),rclcpp::SignalHandlerOptions::None);
+    const TimerResolution timer_resolution;
     std::optional<StopSignal> stop;
     try {stop.emplace(argc,argv);} catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;rclcpp::shutdown();return 1;}
     const auto stopped=[&]{return stop->requested();};
@@ -380,6 +383,11 @@ int main(int argc,char** argv) {
             }
         });
     }
+    // A control frame starts on a new game frame's drive and vehicle state, with GT once its pose and traffic are in
+    // too (frame_pacer.hpp), on a grid of the LCC's fixed step.
+    const auto frame_fresh=[&](Clock::time_point since) {return live.drive_time>since && live.vehicle_time>since;};
+    const auto frame_complete=[&] {return !ground_truth || (live.pose_time>=live.drive_time && live.traffic_time>=live.drive_time);};
+    const FramePacing frame_pacing{LccMpc::step,17ms,5ms,2ms};
     // The yard mode's inputs (autopilot mode): the game's job (latched), its events (buffered until the yard session
     // reads them), the trailers' states, the truck's fifth wheel (the latched configuration's hook, base_link) and
     // trailer 0's kingpin (its hook, in the trailer's frame; trailer 0 is the job's trailer).
@@ -641,11 +649,8 @@ int main(int argc,char** argv) {
         Clock::time_point next_debug=started,frame_window_end=started+1s;
         double frame_ms=NAN,frame_ms_max=NAN,frame_ms_window=0,debug_ms=NAN;
         resume_speed=set_speed;
-        // Fixed 50 Hz schedule: sleep_until the next 20 ms deadline keeps the mean
-        // period at 20 ms even with Windows' coarse sleep granularity; after an
-        // overrun the schedule restarts from now instead of bursting to catch up.
-        for(auto next=Clock::now();!stopped() && rclcpp::ok();) {
-            rclcpp::spin_some(node);const auto now=Clock::now();
+        for(FramePacer pacer(node,frame_pacing);!stopped() && rclcpp::ok();) {
+            const auto now=pacer.wait(frame_fresh,frame_complete);
             // This frame's inputs (frame_inputs.hpp): nothing below spins, so they are the live
             // ones until the next frame.
             const FrameInputs frame=live;
@@ -709,8 +714,6 @@ int main(int argc,char** argv) {
                                           frame.drive->steering_applied,frame.vehicle->speed_mps);
                     again.sequence=++sequence;again.sent_steady_ns=steady_ns();publisher->publish(again);
                 }
-                next+=20ms;if(next<Clock::now()) next=Clock::now();
-                std::this_thread::sleep_until(next);
                 continue;
             }
             if(stale_since) {
@@ -1639,9 +1642,6 @@ int main(int argc,char** argv) {
                 frame_ms_window=std::max(frame_ms_window,frame_ms);
                 if(end>=frame_window_end) {frame_ms_max=frame_ms_window;frame_ms_window=0;frame_window_end=end+1s;}
             }
-            next+=20ms;
-            if(next<Clock::now()) next=Clock::now(); // overrun: restart the schedule
-            std::this_thread::sleep_until(next);
         }
         return ending(End::Stopped,"node_stopped");
     };
@@ -1942,8 +1942,8 @@ int main(int argc,char** argv) {
         uint64_t pedal_sequence=0;
         Clock::time_point next_tick=started,next_off=started;
         yard_place(live,started,true);
-        for(auto next=Clock::now();!stopped() && rclcpp::ok();) {
-            rclcpp::spin_some(node);const auto now=Clock::now();
+        for(FramePacer pacer(node,frame_pacing);!stopped() && rclcpp::ok();) {
+            const auto now=pacer.wait(frame_fresh,frame_complete);
             const FrameInputs frame=live;
             // ---- The relay's release, the driver's brake, a paused or late game (as the autopilot's session).
             if(!frame.drive->armed || frame.drive->owner!=owner || frame.drive->epoch!=epoch) {
@@ -1967,8 +1967,6 @@ int main(int argc,char** argv) {
                                           frame.drive->steering_applied,frame.vehicle->speed_mps);
                     again.sequence=++sequence;again.sent_steady_ns=steady_ns();publisher->publish(again);
                 }
-                next+=20ms;if(next<Clock::now()) next=Clock::now();
-                std::this_thread::sleep_until(next);
                 continue;
             }
             if(stale_since) {std::cout<<"Yard mode: game state back after "<<std::chrono::duration<double>(now-*stale_since).count()<<" s"<<std::endl;stale_since.reset();previous=now;}
@@ -2079,9 +2077,6 @@ int main(int argc,char** argv) {
                 events.sample(e);
             }
             if(finish) return ending(std::string(finish->first)=="yard_ready"?End::YardReady:End::Released,finish->first,finish->second);
-            next+=20ms;
-            if(next<Clock::now()) next=Clock::now();
-            std::this_thread::sleep_until(next);
         }
         return ending(End::Stopped,"node_stopped");
     };

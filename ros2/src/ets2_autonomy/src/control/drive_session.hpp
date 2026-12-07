@@ -82,11 +82,10 @@ inline uint64_t request_drive_control(const rclcpp::Node::SharedPtr& node,const 
     auto request=std::make_shared<ets2_msgs::srv::DriveControl::Request>();
     request->owner=owner;request->arm=arm;request->epoch=epoch;request->axes=arm?axes:0;
     auto future=service->async_send_request(request);
-    const auto until=std::chrono::steady_clock::now()+1s;
-    while(std::chrono::steady_clock::now()<until && future.wait_for(0s)!=std::future_status::ready) {
-        rclcpp::spin_some(node);std::this_thread::sleep_for(2ms);
+    if(rclcpp::spin_until_future_complete(node,future,1s)!=rclcpp::FutureReturnCode::SUCCESS) {
+        service->remove_pending_request(future);
+        throw std::runtime_error("DriveControl timed out");
     }
-    if(future.wait_for(0s)!=std::future_status::ready) throw std::runtime_error("DriveControl timed out");
     const auto response=future.get();
     if(!response->success) throw std::runtime_error(response->message);
     return arm?response->epoch:epoch;

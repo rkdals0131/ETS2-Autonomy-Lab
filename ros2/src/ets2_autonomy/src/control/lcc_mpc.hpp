@@ -15,12 +15,14 @@
 #include "LCC_Controller.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 
 class LccMpc {
 public:
+    static constexpr std::chrono::milliseconds step{20}; // the generated model's fixed step (lcc_codegen_config.m)
     static constexpr int preview_points=61;
     static constexpr double preview_step_m=1;
     static constexpr int predicted_points=16; // t = 0, 0.1, ... 1.5 s (predicted_dt_s)
