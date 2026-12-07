@@ -4,6 +4,8 @@
 
 ## 화면
 
+본 화면에는 켜고 끄는 무게가 같은 것만 둡니다(2026-12-08): **시작/중지**, **센서**(라이다 기본 켬, 카메라 기본 끔), **기록 시작/기록 종료** 버튼 하나, **목표 속도**(제한속도 +N, 단위는 설정 파일의 것). 주행 방식, 목표 속도 단위, 아래 **판단**의 스위치와 학습 정책은 화면에서 빠졌고 `bridge/config/launcher.local.json`에서만 바꿉니다. 파일이 없거나 값이 잘못되면 목적지 자율주행, % 단위, 교통 규칙·추월 자동·크게 돌기·회전 양보·야드 자동 켬, 학습 정책 기록만(shadow)입니다. 시작할 때 로그 칸에 그 값을 한 줄로 보여 줍니다. 아래 항목 설명의 체크와 라디오 버튼은 이 파일의 키를 뜻합니다.
+
 **시작**을 누릅니다. 같은 버튼이 실행 중에는 **중지**입니다. 릴레이는 설정의 rig로 뜨고, 주행 보조와 센서는 함께 쓸 수 있습니다(2026-10-21 전에는 주행 보조와 센서 수집이 서로 배제되는 모드였습니다).
 
 - **주행 방식과 목표 속도(P1-15, 기본 목적지 자율주행):** 주행 보조를 어떻게 켤지 고릅니다. 마지막 선택은 아래 판단 체크와 같은 `launcher.local.json`에 남습니다.
@@ -24,13 +26,13 @@
     - 설정 속도·시간 간격 행동은 적용하지 않습니다(planner 기본 `policy_actions:=lane`).
   - 마지막 선택은 `bridge/config/launcher.local.json`에 남아 다음 런처 실행에서도 그대로입니다(git에 올라가지 않음). 릴레이가 읽는 `bridge.local.json`과는 따로 둡니다. 릴레이가 모르는 키를 받지 않기 때문입니다.
   - 주행 보조가 켜져 있을 때 바꾸면 `planner` 프로세스만 새 인자로 다시 띄웁니다. `drive_speed`·provider·릴레이는 계속 돕니다. 정지를 끄고 다시 띄운 `planner`는 처음 3초 동안 정지 취소를 보내, 이전 `planner`가 남긴 정지가 `drive_speed`에 남지 않게 합니다. 교통 규칙 체크가 바뀌었으면 도는 `drive_speed`에 `ros2 param set /ets2_drive_speed limit_preview true|false`와 `junction_speed_cap true|false`를 보냅니다(`param.log`). 교차로에서 크게 돌기만 바꾸면 `planner`는 다시 띄우지 않고 `drive_speed`에 `junction_paths true|false`만 보냅니다. 이미 고른 회전(시작 3 m 전을 지난 것)은 끄더라도 끝까지 그대로 갑니다. 로그 칸에 적용한 내용이 한 줄 나오고, 설정마다 결과가 `param: 주행 노드 limit_preview=true 설정함` 또는 `설정 실패(이유)`로 나옵니다. `ros2 param set`은 노드를 10초까지 기다리고(`--timeout 10`; 기본 1초는 데몬이 없는 첫 호출에서 떠 있는 노드도 "Node not found"로 놓쳤습니다), 실패하면 2초 뒤 다시, 모두 세 번까지 보냅니다. 한 매개변수에는 한 번에 하나만 보내고, 그사이 스위치를 다시 누르면 앞의 것이 끝난 뒤 새 값을 보냅니다.
-- **센서(카메라·라이다 체크, 기본 꺼짐):** 비용이 드는 선택은 게임 안 렌더링과 readback뿐이라 이것만 고릅니다. 켜 둔 센서는 Foxglove 패널이나 센서 포함 기록이 구독할 때만 렌더링하고, 꺼 둔 센서는 구독이 있어도 렌더링하지 않습니다. 실행 중에 바꾸면 `ros2 param set /ets2_relay camera_enabled|lidar_enabled`로 적용하고, 릴레이 1 Hz 줄의 `sensors.enabled`가 같아질 때까지 세 번까지 다시 보냅니다. 릴레이를 띄운 뒤 첫 1 Hz 줄부터 3초 동안은 비교하지 않습니다(첫 줄은 명령줄의 선택을 읽기 전의 기본값 "켬"을 보여, 필요 없는 설정을 보냈습니다). 라이다는 미러 뷰의 depth로 만들므로 카메라를 꺼도 그 뷰는 렌더링합니다. 현재 트럭이 rig 보정과 다르면 릴레이는 센서 없이 계속 돌고(`sensors.available` false), 체크를 막고 이유를 보여 줍니다.
+- **센서(카메라·라이다 체크, 라이다만 기본 켬):** 비용이 드는 선택은 게임 안 렌더링과 readback뿐이라 이것만 고릅니다. 켜 둔 센서는 Foxglove 패널이나 센서 포함 기록이 구독할 때만 렌더링하고, 꺼 둔 센서는 구독이 있어도 렌더링하지 않습니다. 실행 중에 바꾸면 `ros2 param set /ets2_relay camera_enabled|lidar_enabled`로 적용하고, 릴레이 1 Hz 줄의 `sensors.enabled`가 같아질 때까지 세 번까지 다시 보냅니다. 릴레이를 띄운 뒤 첫 1 Hz 줄부터 3초 동안은 비교하지 않습니다(첫 줄은 명령줄의 선택을 읽기 전의 기본값 "켬"을 보여, 필요 없는 설정을 보냈습니다). 라이다는 미러 뷰의 depth로 만들므로 카메라를 꺼도 그 뷰는 렌더링합니다. 현재 트럭이 rig 보정과 다르면 릴레이는 센서 없이 계속 돌고(`sensors.available` false), 체크를 막고 이유를 보여 줍니다.
 
 ACC·LCC 선택 체크는 없앴습니다. 시험용으로 LCC만 끄려면 `ros2 param set /ets2_drive_speed lcc_enabled false`를 씁니다.
 
 상태 줄은 게임 SDK 연결, 브리지 단계(운전 명령 전달·지연 폐기 수, 센서를 수집한 적이 있으면 수집 여부·발행 묶음·큐 누락·50 ms 넘은 발행 수), 게임이 보고한 실제 ACC/LCC 켜짐(`drive.axes` 1=LCC, 2=ACC)과 `drive_speed`의 마지막 알림, Foxglove 서버(`ws://127.0.0.1:8765`)를 보여 줍니다.
 
-**기록**은 **차량 상태 기록**과 **센서 포함 기록**(카메라나 라이다를 켰을 때, 시작할 때 켜진 센서의 토픽만) 중 하나로 시작하고 **기록 종료**로 마무리합니다. MCAP 청크를 zstd로 압축합니다(`--storage-preset-profile zstd_fast`). Foxglove와 `mcap` Python 리더가 그대로 읽습니다. 표시용 토픽(`/ets2/hud/markers`, `/ets2/overlay/path`, `/ets2/overlay/style`)은 기록하지 않습니다. 첫 주행 기록(2026-12-01)으로 다시 써 보면 1분에 115.5 MB이던 것이 7.5 MB입니다. bag 경로와 실행 로그 폴더는 각각 **복사**로 클립보드에 넣습니다.
+**기록**은 버튼 하나입니다. 누를 때만 시작하고(자동 시작 없음) 다시 누르면 마무리합니다. 상태 토픽에 그때 켜진 센서의 토픽을 더해 기록합니다(센서가 모두 꺼져 있거나 트럭에 센서 보정이 없으면 상태 토픽만). 저장 폴더는 센서를 켰으면 `sensor_recording_root`, 없으면 `recording_root`, 둘 다 없으면 `bridge/recordings`이고, 카메라를 켠 기록만 `sensor_recording_root`가 꼭 있어야 합니다. 점유 노드의 `/ets2/perception/occupancy`, `blocked_m`, `obstacles`는 상태 토픽에 들어 있습니다. MCAP 청크를 zstd로 압축합니다(`--storage-preset-profile zstd_fast`). Foxglove와 `mcap` Python 리더가 그대로 읽습니다. 표시용 토픽(`/ets2/hud/markers`, `/ets2/overlay/path`, `/ets2/overlay/style`)은 기록하지 않습니다. 첫 주행 기록(2026-12-01)으로 다시 써 보면 1분에 115.5 MB이던 것이 7.5 MB입니다. bag 경로와 실행 로그 폴더는 각각 **복사**로 클립보드에 넣습니다.
 
 기록 토픽은 `bag_recording.py`에 묶음으로 있습니다(릴레이, 릴레이의 추가 게임 상태, `drive_speed`, `planner`, 판단 이유, 지도 파일. 새 토픽은 그 묶음에 더함). 주행 뒤에 왜 그렇게 움직였는지를 기록만으로 다시 볼 수 있게 셋을 함께 남깁니다(P1-10).
 - `/ets2/drive/debug`: `drive_speed`가 켜져 있는 동안 50 ms마다 JSON 한 개(`std_msgs/String`). 속도 상한 하나하나(설정 속도, 제한속도, 곡선, 교차로 감속, 제한속도 예고, 차로 끝, 정지선, 앞차)와 이긴 것, ACC 모드와 따라가는 앞차·가상 차의 간격, 조향(MPC 상태, MPC를 썼는지, 기준 조향각), 쓰는 차로(path, revision, 어느 파일, provider s, `end_reason`)와 provider 파일이 그 차로를 잇지 못한 이유, 차선 변경 대기 이유, planner의 정지 지점, 그 프레임 계산 시간. 대기 중에는 0.5 s마다, 꺼질 때는 이유와 함께 한 번 냅니다. 자율주행이면 프레임 기록에 `autopilot`(목표 속도를 만든 제한과 그 출처 `game`·`map`·`none`, 최고 속도로 깎였는지, 시작 단계 `start`와 한 일 `steps`, ACC 출발을 줬는지 `started`와 기다리는 이유 `wait`, 도착 단계 `arrival`)이, 대기 기록에 `autopilot`(패드 연결과 슬롯, 목적지가 있는지, 마지막 켜기 시도 `last_attempt`의 트리거·결과·거절 이유)이 붙습니다. `AssistState`(`/ets2/drive/assist`)에 있는 값은 되풀이하지 않습니다.
@@ -44,8 +46,8 @@ ACC·LCC 선택 체크는 없앴습니다. 시험용으로 LCC만 끄려면 `ros
 **센서 포함 기록의 라이다**는 전체 점군(`/ets2/lidar/{L_F,L_PL,L_PR}/points`, 10 Hz 약 79 GB/h) 대신 **무손실 공간 차분·바이트 셔플 거리 영상**과 **빔 방향표**를 기록합니다(실시간 장애물 정지용 `/points`는 메모리에서 그대로 10 Hz 유지).
 - `/ets2/lidar/<이름>/range/compressed`: `sensor_msgs/CompressedImage`, `format = "16UC1; delta_zigzag_shuffle;<행>x<열>"`. 행마다 인접 빔의 모듈러 `int16` 차분을 ZigZag 인코딩한 뒤 하위·상위 바이트 평면을 분리해 MCAP `zstd_fast` 청크 압축 효율을 높입니다(cm 반올림 기준 100% 무손실). 표준 Foxglove 확인용 `/ets2/lidar/<이름>/range`(`sensor_msgs/Image`, `16UC1`)도 구독 시 제공합니다.
 - `/ets2/lidar/<이름>/beams`: `sensor_msgs/PointCloud2`(x, y, z float32), 빔마다 단위 방향(라이다 좌표계). latched라 기록마다 한 번 들어갑니다.
-- **동작·정차 연동 녹화 주기(`bridge/config/bridge.local.json`)**:
-  - `"lidar_range_hz"` (기본 `2.0` Hz, 0.5 s 간격 — BEV 세계 모델 C7 v3·C10 표본 주기와 일치). 10 Hz 전량 녹화가 필요하면 `10.0`으로 올립니다.
+- **동작·정차 연동 녹화 주기**: 런처가 릴레이를 띄울 때 `bridge.local.json`에 이 키가 없으면 5 Hz·0.5 Hz를 넣은 `bridge/config/relay.local.json`을 만들어 그 파일로 띄웁니다. `bridge.local.json`에 적은 값이 우선합니다:
+  - `"lidar_range_hz"` (런처 기본 `5.0` Hz, 2026-12-08. 릴레이 자체 기본은 `2.0` Hz). 10 Hz 전량 녹화가 필요하면 `10.0`으로 올립니다.
   - `"lidar_range_still_hz"` (기본 `0.5` Hz, 2.0 s 간격 — 이동 `< 0.10 m` 및 회전 `< 1.0°`인 신호 대기·야드 정차 중 자동 감속). 세 대 라이다는 같은 시뮬레이션 시각(`sim_us`) 단위로 동기화되어 함께 기록됩니다.
 - **실측 용량 비교**(2026-12-07 14:51 3대 라이다 기록 기준, MCAP `zstd_fast`, 복원 오차 최대 5.0 mm · p50 2.5 mm):
   - 전체 점군 `PointCloud2` (10 Hz): **79.0 GB/h** (22.0 MB/s)

@@ -3,15 +3,18 @@ the profile's cache), the recorded topics (no display-only ones) and the command
 
 Run: py -3 -m unittest discover -s tests/python -v
 """
+from collections import deque
 from pathlib import Path
 import json
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "apps" / "launcher"))
 import bag_recording  # noqa: E402
+import launcher  # noqa: E402
 
 
 class RecordCommandTest(unittest.TestCase):
@@ -42,11 +45,11 @@ class RecordCommandTest(unittest.TestCase):
 
 
 class StartTest(unittest.TestCase):
-    def start(self, profile, sensors=None):
+    def start(self, profile, sensors=None, keys=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            key = "sensor_recording_root" if profile == "sensors" else "recording_root"
-            (root / "bridge.local.json").write_text(json.dumps({key: str(root)}), encoding="utf-8")
+            keys = keys or (("sensor_recording_root",) if profile == "sensors" else ("recording_root",))
+            (root / "bridge.local.json").write_text(json.dumps({key: str(root) for key in keys}), encoding="utf-8")
             started = []
 
             class Job:
@@ -81,6 +84,60 @@ class StartTest(unittest.TestCase):
             self.assertIn(f"/ets2/lidar/{name}/range/compressed", topics)
             self.assertIn(f"/ets2/lidar/{name}/beams", topics)
             self.assertNotIn(f"/ets2/lidar/{name}/points", topics)
+        self.assertFalse(any(t.startswith("/ets2/camera/") for t in topics))
+        self.assertEqual(topics[:len(bag_recording.STATE_TOPICS)], bag_recording.STATE_TOPICS)
+
+    def test_occupancy_outputs_are_state_topics(self):
+        for topic in ("/ets2/perception/occupancy", "/ets2/perception/blocked_m", "/ets2/perception/obstacles"):
+            self.assertIn(topic, bag_recording.STATE_TOPICS)
+
+    def test_lidar_only_without_a_sensor_folder(self):
+        # LiDAR is on by default, so the one button records it into recording_root (or the default folder).
+        command, status = self.start("sensors", {"camera": False, "lidar": True}, keys=("recording_root",))
+        self.assertEqual(status["phase"], "recording")
+        self.assertIn("/ets2/lidar/L_F/range/compressed", command)
+
+    def test_camera_needs_the_sensor_folder(self):
+        with self.assertRaises(ValueError):
+            self.start("sensors", {"camera": True, "lidar": True}, keys=("recording_root",))
+
+
+class RecordButtonTest(unittest.TestCase):
+    """The one button: what Controller._record hands the recorder for the sensors on at the press."""
+    def press(self, sensors, relay=None, action="record_start", phase="running"):
+        c = launcher.Controller.__new__(launcher.Controller)
+        c.lock, c.logs = threading.Lock(), deque()
+        c.state = {"phase": phase, "relay": relay or {}, "recording_error": ""}
+        c.sensors = sensors
+        calls = []
+
+        class Recording:
+            def start(self, profile, chosen):
+                calls.append((profile, chosen))
+
+            def stop(self):
+                calls.append("stop")
+        c.recording = Recording()
+        c._record(action)
+        return calls, c.state["recording_error"]
+
+    def test_profile_follows_the_sensors(self):
+        lidar = {"camera": False, "lidar": True}
+        self.assertEqual(self.press(lidar)[0], [("sensors", lidar)])
+        both = {"camera": True, "lidar": True}
+        self.assertEqual(self.press(both)[0], [("sensors", both)])
+        off = {"camera": False, "lidar": False}
+        self.assertEqual(self.press(off)[0], [("state", off)])
+
+    def test_truck_without_sensor_calibration_records_state(self):
+        calls, _ = self.press({"camera": True, "lidar": True}, relay={"sensors": {"available": False}})
+        self.assertEqual(calls, [("state", {"camera": False, "lidar": False})])
+
+    def test_stop_and_not_before_the_bridge(self):
+        self.assertEqual(self.press({"camera": False, "lidar": True}, action="record_stop")[0], ["stop"])
+        calls, error = self.press({"camera": False, "lidar": True}, phase="connecting")
+        self.assertEqual(calls, [])
+        self.assertTrue(error)
 
 
 if __name__ == "__main__":

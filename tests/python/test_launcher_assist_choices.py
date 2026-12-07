@@ -25,8 +25,14 @@ DRIVE_DEFAULTS = {"engage": "autopilot", "offset_unit": "percent", "offset_value
 
 
 def full(**switches):
-    """A whole choices dict: the switches given, the rest their defaults (the yard mode on, S43)."""
-    return {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "yard_auto": True, **DRIVE_DEFAULTS, **switches}
+    """A whole choices dict: the switches given, the rest off but the yard mode."""
+    return {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "turn_conflicts": False,
+            "yard_auto": True, **DRIVE_DEFAULTS, **switches}
+
+
+# The user's choices when the main screen lost the switches (2026-12-08); a missing file or value reads as these.
+USER = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "turn_conflicts": True,
+        "yard_auto": True, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0}
 
 
 class PlannerCommandTest(unittest.TestCase):
@@ -158,20 +164,28 @@ class ChoicesFileTest(unittest.TestCase):
     def test_round_trip_and_bad_files(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "launcher.local.json"
-            off = full()
-            self.assertEqual(launcher.load_assist_choices(path), off)  # no file
-            self.assertEqual(launcher.save_assist_choices({"stops": True, "overtake_auto": False}, path), "")
+            self.assertEqual(launcher.load_assist_choices(path), USER)  # no file
+            # The user's file as it was: read as it is, and written back the same.
+            mine = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "yard_auto": True,
+                    "engage": "autopilot", "offset_unit": "percent", "offset_value": 9.0, "turn_conflicts": True}
+            path.write_text(json.dumps(mine), encoding="utf-8")
+            self.assertEqual(launcher.load_assist_choices(path), mine)
+            self.assertEqual(launcher.save_assist_choices(launcher.load_assist_choices(path), path), "")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), mine)
+            # A switch turned off stays off, the turn conflicts trial too.
+            self.assertEqual(launcher.save_assist_choices(full(stops=True), path), "")
             self.assertEqual(launcher.load_assist_choices(path), full(stops=True))
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), full(stops=True))
-            self.assertEqual(launcher.save_assist_choices({"stops": False, "overtake_auto": True, "policy": "shadow", "junction_paths": True}, path), "")
-            self.assertEqual(launcher.load_assist_choices(path), full(overtake_auto=True, policy="shadow", junction_paths=True))
+            # A switch not given is saved at its default.
+            self.assertEqual(launcher.save_assist_choices({"stops": False}, path), "")
+            self.assertEqual(launcher.load_assist_choices(path), {**USER, "stops": False})
             path.write_text("{half", encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), off)
-            path.write_text('{"stops": "yes", "overtake_auto": true, "policy": "always", "junction_paths": 1, "engage": "fly"}', encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), full(overtake_auto=True))
-            # A file written before the policy switch, the wide turns trial and the autopilot existed.
-            path.write_text('{"stops": true, "overtake_auto": false}', encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), full(stops=True))
+            self.assertEqual(launcher.load_assist_choices(path), USER)
+            path.write_text('{"stops": "yes", "overtake_auto": false, "policy": "always", "junction_paths": 1, "engage": "fly"}', encoding="utf-8")
+            self.assertEqual(launcher.load_assist_choices(path), {**USER, "overtake_auto": False})
+            # A file written before the later switches existed: those take their defaults.
+            path.write_text('{"stops": false, "overtake_auto": false}', encoding="utf-8")
+            self.assertEqual(launcher.load_assist_choices(path), {**USER, "stops": False, "overtake_auto": False})
             # An unknown policy is saved as off.
             launcher.save_assist_choices({"policy": "always"}, path)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["policy"], "off")
@@ -179,11 +193,11 @@ class ChoicesFileTest(unittest.TestCase):
             launcher.save_assist_choices(full(engage="cruise", offset_unit="kmh", offset_value=12.5), path)
             self.assertEqual(launcher.load_assist_choices(path), full(engage="cruise", offset_unit="kmh", offset_value=12.5))
             path.write_text('{"offset_unit": "percent", "offset_value": 80}', encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), full(offset_value=50.0))
+            self.assertEqual(launcher.load_assist_choices(path), {**USER, "offset_value": 50.0})
             path.write_text('{"offset_unit": "kmh"}', encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), full(offset_unit="kmh", offset_value=10.0))
+            self.assertEqual(launcher.load_assist_choices(path), {**USER, "offset_unit": "kmh", "offset_value": 10.0})
             path.write_text('{"offset_unit": "furlong", "offset_value": "fast"}', encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), off)
+            self.assertEqual(launcher.load_assist_choices(path), USER)
 
     def test_not_in_the_relay_settings(self):
         self.assertEqual(launcher.CHOICES.name, "launcher.local.json")

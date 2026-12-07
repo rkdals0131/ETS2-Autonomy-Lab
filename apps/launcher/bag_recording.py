@@ -62,9 +62,9 @@ DEBUG_TOPICS = ["/ets2/drive/debug", "/ets2/planning/debug"]
 # minute raw, 97% of it the scene (32 versions a minute, 57 KB each), 0.17 MB in the zstd chunks.
 MAP_TOPICS = ["/ets2/map/lane_file/main", "/ets2/map/lane_file/left", "/ets2/map/lane_file/right",
               "/ets2/map/route", "/ets2/map/scene"]
-# The occupancy node's grid and the distance to the first unexplained obstacle on the path; the node
-# publishes them only while it receives LiDAR points.
-PERCEPTION_TOPICS = ["/ets2/perception/occupancy", "/ets2/perception/blocked_m"]
+# The occupancy node's grid, the distance to the first unexplained obstacle on the path and its obstacle
+# markers (unexplained points and the GT vehicles); the node publishes them only while it receives LiDAR range images.
+PERCEPTION_TOPICS = ["/ets2/perception/occupancy", "/ets2/perception/blocked_m", "/ets2/perception/obstacles"]
 STATE_TOPICS = RELAY_TOPICS + RELAY_EXTRA_TOPICS + DRIVE_TOPICS + PLANNER_TOPICS + DEBUG_TOPICS + MAP_TOPICS + PERCEPTION_TOPICS
 LIDARS = ("L_F", "L_PL", "L_PR")
 # The sensors profile records each LiDAR as its range image and its latched beam directions
@@ -77,6 +77,11 @@ def lidar_topics(points=False):
     """The recorded topics of the three LiDARs."""
     topics = [f"/ets2/lidar/{name}/{kind}" for name in LIDARS for kind in ("range/compressed", "beams")]
     return topics + ([f"/ets2/lidar/{name}/points" for name in LIDARS] if points else [])
+
+
+def recording_profile(sensors):
+    """The profile of the one recording button: sensors while a rendered sensor is on, else state."""
+    return "sensors" if sensors and (sensors.get("camera") or sensors.get("lidar")) else "state"
 # MCAP chunks compressed with zstd at its fastest level (rosbag2's MCAP storage preset; the
 # chunks were uncompressed before). Foxglove and the mcap Python reader (apps/learn/bag_traffic.py,
 # with zstandard) read such chunks as they are, unlike rosbag2's own file or message compression.
@@ -122,9 +127,11 @@ class BagRecording:
         if profile not in ("state", "sensors"):
             raise ValueError("Unknown recording profile")
         settings = json.loads(self.config.read_text(encoding="utf-8"))
-        selected = settings.get("sensor_recording_root" if profile == "sensors" else "recording_root")
-        if profile == "sensors" and not selected:
-            raise ValueError("센서 포함 기록은 설정의 sensor_recording_root에 저장 폴더를 지정해 주세요.")
+        # The sensors enabled at the start (all of them without a choice).
+        sensors = sensors or {"camera": True, "lidar": True}
+        selected = (profile == "sensors" and settings.get("sensor_recording_root")) or settings.get("recording_root")
+        if profile == "sensors" and sensors.get("camera") and not settings.get("sensor_recording_root"):
+            raise ValueError("카메라를 켠 기록은 설정의 sensor_recording_root에 저장 폴더를 지정해 주세요.")
         if selected:
             root = Path(selected).expanduser().resolve()
             if not root.is_dir():
@@ -137,8 +144,6 @@ class BagRecording:
         if free < 1024**3:
             raise OSError("기록 저장 공간이 1 GiB 미만입니다: " + str(root))
         topics = list(STATE_TOPICS)
-        # The sensors enabled at the start (all without a choice, as before).
-        sensors = sensors or {"camera": True, "lidar": True}
         if profile == "sensors" and sensors.get("camera"):
             topics += ["/ets2/frame_info", "/ets2/frame_info/exposure"]
             for camera in ("C_FN", "C_FW", "C_RL", "C_RR"):

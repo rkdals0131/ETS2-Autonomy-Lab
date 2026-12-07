@@ -7,6 +7,7 @@ Run: py -3 -m unittest discover -s tests/python -v
 from collections import deque
 import ctypes as C
 from ctypes import wintypes as W
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -52,6 +53,47 @@ class RelayWaitTest(unittest.TestCase):
             self.assertEqual(launcher.relay_wait(now, c.last_relay, {"sent_bundles": 5}, 0.0), "timeout")
         finally:
             c.relay_stop.close()
+
+
+class RelayConfigTest(unittest.TestCase):
+    """The LiDAR range image cadence the relay is started with: 5 Hz moving, 0.5 Hz still (the user's choice,
+    2026-12-08), unless bridge.local.json sets its own."""
+    def test_cadence_keys_are_the_relays(self):
+        source = (ROOT / "bridge" / "windows" / "main.cpp").read_text(encoding="utf-8")
+        for key in ("lidar_range_hz", "lidar_range_still_hz"):
+            self.assertIn(f'config.value("{key}"', source)
+
+    def test_values(self):
+        self.assertEqual(launcher.relay_settings({}), {"lidar_range_hz": 5.0, "lidar_range_still_hz": 0.5})
+        own = {"rig": "r.json", "lidar_range_hz": 2.0}
+        self.assertEqual(launcher.relay_settings(own), {**own, "lidar_range_still_hz": 0.5})
+
+    def test_file_beside_the_settings_and_the_relays_command_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "bridge.local.json"
+            settings = {"rig": "../../ot/presets/rig.json", "lidar": "../../ot/presets/lidar.json", "camera_hz": 30.0}
+            config.write_text(json.dumps(settings), encoding="utf-8")
+            c = bare_controller()
+            c.config = config
+            c._spawn_relay()
+            try:
+                command = c.spawned[0][1]
+            finally:
+                c.relay_stop.close()
+            written = Path(directory) / "relay.local.json"
+            self.assertEqual(command[1], str(written))
+            self.assertEqual(json.loads(written.read_text(encoding="utf-8")),
+                             {**settings, "lidar_range_hz": 5.0, "lidar_range_still_hz": 0.5})
+            self.assertEqual(json.loads(config.read_text(encoding="utf-8")), settings)   # untouched
+            self.assertIn("camera_enabled:=false", command)
+
+    def test_unreadable_settings_go_to_the_relay_as_they_are(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "bridge.local.json"
+            self.assertEqual(launcher.write_relay_config(missing), missing)
+            missing.write_text("{half", encoding="utf-8")
+            self.assertEqual(launcher.write_relay_config(missing), missing)
+            self.assertFalse((Path(directory) / "relay.local.json").exists())
 
 
 class MissingProviderTest(unittest.TestCase):

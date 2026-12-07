@@ -41,12 +41,11 @@ POLICY_NAMES = {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "
 # speed limit preview (the lane file's lower limits ahead are reached by their sign) and junction
 # speed cap (slower through junction turns; the planner's yield timing assumes it too).
 STOPS_NAME = "교통 규칙(신호·정지·양보·회전 깜빡이·요금소 결제·제한속도 예고·교차로 감속)"
-# A separate trial switch (off by default): drive_speed's wide junction turns (junction_paths), a path
-# swung out into the junction's free space so the trailer stays off the inner corner.
+# A separate trial switch: drive_speed's wide junction turns (junction_paths), a path swung out into the
+# junction's free space so the trailer stays off the inner corner.
 JUNCTION_PATHS_NAME = "교차로에서 크게 돌기(시험)"
-# A second trial switch (off by default): drive_speed's turn conflicts (turn_conflicts, docs/43 bundle 43-1): in
-# a junction turn that needs space outside its lane the truck waits at a wait line, slows or creeps by what the
-# other vehicles will do. Saved only when on (the choices file before it reads the same).
+# A second trial switch: drive_speed's turn conflicts (turn_conflicts): in a junction turn that needs space
+# outside its lane the truck waits at a wait line, slows or creeps by what the other vehicles will do.
 TURN_CONFLICTS_NAME = "회전할 때 다른 차를 보고 기다리기(시험)"
 # drive_speed's yard mode (S43, autopilot only; on by default): off a lane in a company yard the pad's LB+RT
 # couples the job's trailer and leaves the yard onto a lane (then the autopilot drives on), and at the
@@ -68,9 +67,21 @@ DEFAULT_ENGAGE = "autopilot"
 # speed_offset_kmh, doubles), the one not chosen 0; a change is set on the running node.
 OFFSET_UNITS = {"percent": ("%", 50.0), "kmh": ("km/h", 30.0)}
 DEFAULT_OFFSET = {"percent": 10.0, "kmh": 10.0}
+# The choices file's values without a file or a valid value. The window shows only the offset; the rest
+# are set in the file.
+DEFAULT_CHOICES = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True,
+                   "turn_conflicts": True, "yard_auto": True, "engage": DEFAULT_ENGAGE,
+                   "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"]}
+CHOICE_SWITCHES = ("stops", "overtake_auto", "junction_paths", "turn_conflicts", "yard_auto")
+# The relay's LiDAR range image cadence on range/compressed (its lidar_range_hz while the truck moves,
+# lidar_range_still_hz while it stands), written into RELAY_CONFIG unless bridge.local.json sets them.
+LIDAR_RANGE_HZ = 5.0
+LIDAR_RANGE_STILL_HZ = 0.5
+RELAY_CONFIG = "relay.local.json"
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
 from otpy.client import Client, LoaderClient
+import bag_recording
 from bag_recording import BagRecording
 import cpu_layout
 from ros_transport import ros_environment
@@ -249,19 +260,16 @@ def load_assist_choices(path=None):
     """The assistance switches as last chosen: stops (traffic lights, barriers, stop signs, junction
     yields, destination, with turn signals at junctions, the toll booth's payment, the speed limit
     preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
-    shadow, command), the wide junction turns trial, the yard mode (on by default), the engage mode
-    (autopilot, cruise) and the autopilot's offset (unit and value). Off (the yard mode on, the autopilot at
-    +10 %) without a readable file; a value of the wrong kind is the default."""
-    choices = {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "yard_auto": True,
-               "engage": DEFAULT_ENGAGE, "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"]}
+    shadow, command), the wide junction turns and turn conflicts trials, the yard mode, the engage mode
+    (autopilot, cruise) and the autopilot's offset (unit and value). DEFAULT_CHOICES without a readable
+    file; a value of the wrong kind is the default."""
+    choices = dict(DEFAULT_CHOICES)
     try:
         data = json.loads(Path(path or CHOICES).read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            for name in ("stops", "overtake_auto", "junction_paths", "yard_auto"):
+            for name in CHOICE_SWITCHES:
                 if isinstance(data.get(name), bool):
                     choices[name] = data[name]
-            if data.get("turn_conflicts") is True:
-                choices["turn_conflicts"] = True
             if data.get("policy") in POLICY_NAMES:
                 choices["policy"] = data["policy"]
             if data.get("engage") in ENGAGE_NAMES:
@@ -281,19 +289,38 @@ def save_assist_choices(choices, path=None):
     try:
         path = Path(path or CHOICES)
         temporary = path.with_name(path.name + ".tmp")
-        policy = choices.get("policy") if choices.get("policy") in POLICY_NAMES else "off"
+        policy = choices.get("policy", DEFAULT_CHOICES["policy"])
         unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", DEFAULT_OFFSET.get(choices.get("offset_unit"), 10.0)))
-        data = {"stops": bool(choices.get("stops")), "overtake_auto": bool(choices.get("overtake_auto")),
-                "policy": policy, "junction_paths": bool(choices.get("junction_paths")),
-                "yard_auto": bool(choices.get("yard_auto", True)),
-                "engage": engage_of(choices), "offset_unit": unit, "offset_value": value}
-        if choices.get("turn_conflicts"):
-            data["turn_conflicts"] = True
+        data = {name: bool(choices.get(name, DEFAULT_CHOICES[name])) for name in CHOICE_SWITCHES}
+        data.update(policy=policy if policy in POLICY_NAMES else "off", engage=engage_of(choices), offset_unit=unit, offset_value=value)
         temporary.write_text(json.dumps(data), encoding="utf-8")
         os.replace(temporary, path)
         return ""
     except OSError as error:
         return str(error)
+
+
+def relay_settings(settings):
+    """The relay's settings: bridge.local.json's, with the LiDAR range cadence where that file has none."""
+    return {"lidar_range_hz": LIDAR_RANGE_HZ, "lidar_range_still_hz": LIDAR_RANGE_STILL_HZ, **settings}
+
+
+def write_relay_config(config):
+    """RELAY_CONFIG beside config (the relay resolves the rig and LiDAR files from its config's folder), with
+    relay_settings of config; the path the relay is started with. config itself when it cannot be read or
+    the file not written (the relay then says what is wrong with it)."""
+    config = Path(config)
+    try:
+        settings = json.loads(config.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            return config
+        path = config.with_name(RELAY_CONFIG)
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps(relay_settings(settings), indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+        return path
+    except (OSError, ValueError):
+        return config
 
 
 def planner_command(path_file, choices, stop_event=None, policy_model=None):
@@ -635,6 +662,7 @@ class Controller:
         self.started = time.monotonic()
         self.session_log = SessionLog()
         self.update(sensors=dict(self.sensors), assist="off", assist_note="", log_dir=str(self.session_log.directory))
+        self.log(f"주행 설정({CHOICES.name}): {describe_drive_choices(self.assist_choices)}; {describe_assist_choices(self.assist_choices)}.")
         placement = settings.get("cpu_layout", True)
         plan = None
         if placement:
@@ -665,7 +693,7 @@ class Controller:
         if self.relay_stop:
             self.relay_stop.close()
         self.relay_stop = StopEvent("relay")
-        command = [str(RELAY), str(self.config), self.relay_stop.name, "--ros-args",
+        command = [str(RELAY), str(write_relay_config(self.config)), self.relay_stop.name, "--ros-args",
                    "-p", f"camera_enabled:={str(self.sensors['camera']).lower()}",
                    "-p", f"lidar_enabled:={str(self.sensors['lidar']).lower()}"]
         self.relay = self.spawn(command, "relay")
@@ -884,11 +912,7 @@ class Controller:
                            or (policy if policy in POLICY_NAMES else "off") != before.get("policy", "off"))
         self.assist_choices = {**before, "stops": bool(stops), "overtake_auto": bool(overtake_auto),
                                "policy": policy if policy in POLICY_NAMES else "off", "junction_paths": bool(junction_paths),
-                               "yard_auto": yard_auto}
-        if turn_conflicts:
-            self.assist_choices["turn_conflicts"] = True
-        else:
-            self.assist_choices.pop("turn_conflicts", None)
+                               "yard_auto": yard_auto, "turn_conflicts": turn_conflicts}
         error = save_assist_choices(self.assist_choices)
         what = describe_assist_choices(self.assist_choices)
         if self.planner_path and self.job:  # the assistance was started (also when the planner exited since)
@@ -992,14 +1016,19 @@ class Controller:
         if self.sensor_tries == 3:
             self.log("param: 릴레이가 센서 설정을 반영하지 않습니다. param.log와 relay.log를 확인해 주세요.")
 
-    def _record(self, action, profile="state"):
+    def _record(self, action):
+        """The one recording button: the state topics, with the sensors on at its press (none when the relay
+        reports this truck has no sensor calibration)."""
         if action == "record_start":
-            if self.snapshot()["phase"] != "running" or not self.recording:
+            state = self.snapshot()
+            if state["phase"] != "running" or not self.recording:
                 self.update(recording_error="브리지 연결 후 기록을 시작해 주세요.")
                 return
             self.update(recording_error="")
+            available = (state["relay"].get("sensors") or {}).get("available") is not False
+            sensors = dict(self.sensors) if available else {"camera": False, "lidar": False}
             try:
-                self.recording.start(profile, self.sensors)
+                self.recording.start(bag_recording.recording_profile(sensors), sensors)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 self.update(recording_error=str(error))
         elif self.recording:
@@ -1212,7 +1241,7 @@ class Controller:
                     elif action == "drive_choices":
                         self._apply_drive_choices(values.get("engage"), values.get("offset_unit"), values.get("offset_value"))
                     elif action in ("record_start", "record_stop"):
-                        self._record(action, values.get("profile", "state"))
+                        self._record(action)
                 except queue.Empty:
                     pass
                 except Exception as error:
@@ -1257,13 +1286,6 @@ def observed_drive(relay, age):
     return (drive.get("axes", 0) if drive.get("armed") else 0), drive.get("reason", "")
 
 
-AUTOPILOT_NOTE = ("시작하면 자율주행 대기까지 켭니다. 게임에서 패드 LB+RT를 누르면 서 있어도 켜집니다(시동, 주차 브레이크 해제, D까지 스스로). "
-                  "게임 GPS 목적지가 있으면 그 경로로 제한속도에 목표만큼 더해 달리고, 목적지에 서면 주차 브레이크를 걸고 넘깁니다. "
-                  "목적지가 없으면 차로만 따라갑니다. LB+RT를 다시 누르거나 브레이크·3초 넘는 조향으로 끕니다. 방향지시등으로 차로를 바꿉니다.")
-CRUISE_NOTE = ("시작하면 크루즈 버튼 대기까지 켭니다. 게임에서 LB+RT로 ACC·LCC를 켜고 다시 누르면 끕니다. "
-               "브레이크나 3초 넘는 조향은 둘 다 끄고, 짧은 조향에는 LCC가 비켜 줍니다. 방향지시등으로 차로를 바꿉니다.")
-
-
 def assist_status(engage, mask, reason, destination, restart_pending=False):
     """The assistance row while the standby runs: the axes the game reports armed, else what engages it,
     the game's destination (autopilot) and the last release reason; a new mode waiting for the release."""
@@ -1284,12 +1306,13 @@ def assist_status(engage, mask, reason, destination, restart_pending=False):
 def settings_summary(config):
     """The rarely changed settings, as the next start will read them."""
     try:
-        settings = json.loads(Path(config).read_text(encoding="utf-8"))
+        settings = relay_settings(json.loads(Path(config).read_text(encoding="utf-8")))
         duration = float(settings.get("duration_s", 60))
         limit = f"{duration / 3600:g}시간" if duration >= 3600 else f"{duration / 60:g}분" if duration >= 60 else f"{duration:g}초"
         return (f"센서 수집 rig {Path(str(settings.get('rig', ''))).stem or '없음'}\n"
                 f"카메라 {float(settings.get('camera_hz', 30)):g} Hz · 라이다 {float(settings.get('lidar_hz', 10)):g} Hz"
                 f" · 미리보기 {float(settings.get('preview_hz', 10)):g} Hz"
+                f" · 라이다 기록 {float(settings['lidar_range_hz']):g} Hz(정지 {float(settings['lidar_range_still_hz']):g} Hz)"
                 f" · 게임 미러 렌더 {'켬' if settings.get('native_mirrors', True) else '끔'}\n"
                 f"CPU 배치 {'켬' if settings.get('cpu_layout', True) else '끔'} · 실행 제한 {limit}")
     except (OSError, ValueError, TypeError, AttributeError) as error:
@@ -1327,8 +1350,9 @@ def show_window(controller):
         row += 1
 
     # The one start/stop button, and the rendered sensors: the only choice that costs (GPU
-    # renders and readback); state, input and the assistance always run.
-    camera, lidar = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+    # renders and readback); state, input and the assistance always run. LiDAR starts checked, the
+    # camera not.
+    camera, lidar = tk.BooleanVar(value=False), tk.BooleanVar(value=True)
     key("센서")
     sensor_frame = ttk.Frame(frame)
     sensor_frame.grid(row=row, column=1, sticky="w")
@@ -1338,6 +1362,7 @@ def show_window(controller):
                      for text, variable in (("카메라", camera), ("라이다", lidar))]
     for check in sensor_checks:
         check.pack(side="left", padx=(0, 16))
+    sensors_changed()
     def toggle():
         if controller.snapshot()["phase"] in ("stopped", "error"):
             controller.request("start", camera=camera.get(), lidar=lidar.get())
@@ -1348,96 +1373,32 @@ def show_window(controller):
     row += 1
     sensor_note = value(style="Note.TLabel", wraplength=520, justify="left")
     row += 1
-    # How the assistance engages (drive_speed's engage) and the autopilot's target over the road's limit,
-    # remembered across runs. The note under them says what the pad does in the mode chosen.
+    # The autopilot's target over the road's limit, remembered across runs. The engage mode, the offset's unit
+    # and the planner's and drive_speed's switches are set in the choices file (CHOICES).
     choices = controller.assist_choices
-    engage = tk.StringVar(value=engage_of(choices))
-    offset_unit = tk.StringVar(value=choices.get("offset_unit", "percent"))
+    offset_unit = choices.get("offset_unit", "percent")
     offset_value = tk.StringVar(value=f"{choices.get('offset_value', DEFAULT_OFFSET['percent']):g}")
-    key("주행 방식")
-    engage_frame = ttk.Frame(frame)
-    engage_frame.grid(row=row, column=1, sticky="w")
-    drive_sent = [(engage.get(), *clean_offset(offset_unit.get(), offset_value.get()))]
-    def drive_changed(*_):
-        """A choice made: the value cleaned (the unit's range) and sent when it differs from the last sent."""
-        unit, number = clean_offset(offset_unit.get(), offset_value.get())
-        if offset_value.get() != f"{number:g}":
-            offset_value.set(f"{number:g}")
-        offset_spin.config(to=OFFSET_UNITS[unit][1])
-        if (engage.get(), unit, number) != drive_sent[0]:
-            drive_sent[0] = (engage.get(), unit, number)
-            controller.request("drive_choices", engage=engage.get(), offset_unit=unit, offset_value=number)
-    engage_buttons = [ttk.Radiobutton(engage_frame, text=ENGAGE_NAMES[name], value=name, variable=engage, command=drive_changed)
-                      for name in ENGAGE_NAMES]
-    for button in engage_buttons:
-        button.pack(side="left", padx=(0, 12))
-    row += 1
     key("목표 속도")
     offset_frame = ttk.Frame(frame)
     offset_frame.grid(row=row, column=1, sticky="w")
+    drive_sent = [clean_offset(offset_unit, offset_value.get())]
+    def drive_changed(*_):
+        """A value entered: cleaned (the unit's range) and sent when it differs from the last sent."""
+        unit, number = clean_offset(offset_unit, offset_value.get())
+        if offset_value.get() != f"{number:g}":
+            offset_value.set(f"{number:g}")
+        if (unit, number) != drive_sent[0]:
+            drive_sent[0] = (unit, number)
+            controller.request("drive_choices", engage=engage_of(controller.assist_choices), offset_unit=unit, offset_value=number)
     ttk.Label(offset_frame, text="제한속도 +").pack(side="left")
-    offset_spin = ttk.Spinbox(offset_frame, from_=0, to=OFFSET_UNITS[offset_unit.get()][1], increment=1, width=5,
+    offset_spin = ttk.Spinbox(offset_frame, from_=0, to=OFFSET_UNITS[offset_unit][1], increment=1, width=5,
                               textvariable=offset_value, command=drive_changed)
-    offset_spin.pack(side="left", padx=(2, 6))
+    offset_spin.pack(side="left", padx=(2, 4))
     offset_spin.bind("<Return>", drive_changed)
     offset_spin.bind("<FocusOut>", drive_changed)
-    unit_buttons = [ttk.Radiobutton(offset_frame, text=OFFSET_UNITS[name][0], value=name, variable=offset_unit, command=drive_changed)
-                    for name in OFFSET_UNITS]
-    for button in unit_buttons:
-        button.pack(side="left", padx=(0, 8))
+    ttk.Label(offset_frame, text=OFFSET_UNITS[offset_unit][0]).pack(side="left")
     offset_note = ttk.Label(offset_frame, style="Note.TLabel")
-    offset_note.pack(side="left", padx=(6, 0))
-    row += 1
-    assist_note = value(style="Note.TLabel", wraplength=520, justify="left")
-    row += 1
-    # What the assistance decides by itself (planner parameters), remembered across runs; a change
-    # while it runs restarts only the planner.
-    stops, overtake = tk.BooleanVar(value=choices["stops"]), tk.BooleanVar(value=choices["overtake_auto"])
-    policy = tk.StringVar(value=choices.get("policy", "off"))
-    junction_paths = tk.BooleanVar(value=choices.get("junction_paths", False))
-    turn_conflicts = tk.BooleanVar(value=choices.get("turn_conflicts", False))
-    yard_auto = tk.BooleanVar(value=choices.get("yard_auto", True))
-    key("판단")
-    choice_frame = ttk.Frame(frame)
-    choice_frame.grid(row=row, column=1, sticky="w")
-    def choices_changed():
-        controller.request("assist_choices", stops=stops.get(), overtake_auto=overtake.get(), policy=policy.get(),
-                           junction_paths=junction_paths.get(), yard_auto=yard_auto.get(), turn_conflicts=turn_conflicts.get())
-    choice_checks = [ttk.Checkbutton(choice_frame, text=text, variable=variable, command=choices_changed)
-                     for text, variable in ((STOPS_NAME, stops), ("추월·복귀 자동", overtake))]
-    for check in choice_checks:
-        check.pack(side="left", padx=(0, 16))
-    row += 1
-    # The wide junction turns (drive_speed's junction_paths), a trial apart from the traffic rules: its own
-    # row, off unless chosen; a change sets it on the running drive_speed only.
-    paths_check = ttk.Checkbutton(frame, text=JUNCTION_PATHS_NAME, variable=junction_paths, command=choices_changed)
-    paths_check.grid(row=row, column=1, sticky="w")
-    choice_checks.append(paths_check)
-    row += 1
-    # The turn conflicts (drive_speed's turn_conflicts, docs/43), the second trial: its own row, off unless chosen;
-    # a change sets it on the running drive_speed only.
-    conflicts_check = ttk.Checkbutton(frame, text=TURN_CONFLICTS_NAME, variable=turn_conflicts, command=choices_changed)
-    conflicts_check.grid(row=row, column=1, sticky="w")
-    choice_checks.append(conflicts_check)
-    row += 1
-    # The yard mode (drive_speed's yard, S43; the autopilot only, so disabled in cruise mode as the offset): on
-    # unless chosen off; a change sets it on the running drive_speed only. What it does is said in the log
-    # (drive: Yard ... lines).
-    yard_check = ttk.Checkbutton(frame, text=YARD_AUTO_NAME, variable=yard_auto, command=choices_changed)
-    yard_check.grid(row=row, column=1, sticky="w")
-    row += 1
-    # The learned policy (docs/38): off, record only (shadow: recorded and compared with the tree),
-    # apply to lane changes (command: its lane changes instead of overtaking and keep right).
-    # Disabled while the model file is missing.
-    policy_frame = ttk.Frame(frame)
-    policy_frame.grid(row=row, column=1, sticky="w")
-    ttk.Label(policy_frame, text="학습 정책").pack(side="left", padx=(0, 10))
-    policy_buttons = [ttk.Radiobutton(policy_frame, text=POLICY_NAMES[name], value=name, variable=policy, command=choices_changed)
-                      for name in POLICY_NAMES]
-    for button in policy_buttons:
-        button.pack(side="left", padx=(0, 10))
-    policy_note = ttk.Label(policy_frame, style="Note.TLabel")
-    policy_note.pack(side="left", padx=(6, 0))
+    offset_note.pack(side="left", padx=(10, 0))
     row += 1
     rule()
 
@@ -1451,17 +1412,13 @@ def show_window(controller):
     note_labels = frame.grid_slaves(row=rows[""].grid_info()["row"])
     rule()
 
-    # Recording and the paths sent after a drive.
+    # One recording button: the state topics with the sensors on at its press; the paths sent after a drive.
     key("기록")
-    record_actions = ttk.Frame(frame)
-    record_actions.grid(row=row, column=1, columnspan=2, sticky="w")
-    record_state = ttk.Button(record_actions, text="차량 상태 기록",
-                              command=lambda: controller.request("record_start", profile="state"))
-    record_sensors = ttk.Button(record_actions, text="센서 포함 기록",
-                                command=lambda: controller.request("record_start", profile="sensors"))
-    record_stop = ttk.Button(record_actions, text="기록 종료", command=lambda: controller.request("record_stop"))
-    for button in (record_state, record_sensors, record_stop):
-        button.pack(side="left", padx=(0, 6))
+    def toggle_record():
+        writing = controller.snapshot()["recording"].get("phase") in ("starting", "recording")
+        controller.request("record_stop" if writing else "record_start")
+    record_button = ttk.Button(frame, text="기록 시작", command=toggle_record)
+    record_button.grid(row=row, column=1, sticky="w")
     row += 1
     recording_text = value(wraplength=540, justify="left")
     row += 1
@@ -1541,22 +1498,9 @@ def show_window(controller):
         put(start, text="시작" if idle else "중지", state="disabled" if closing or phase == "stopping" else "normal")
         for check in sensor_checks:
             put(check, state="disabled" if closing or missing else "normal")
-        for check in choice_checks:
-            put(check, state="disabled" if closing or phase == "stopping" else "normal")
-        mode = engage.get()
-        for button in engage_buttons:
-            put(button, state="disabled" if closing or phase == "stopping" else "normal")
-        offset_on = not closing and phase != "stopping" and mode == "autopilot"
+        offset_on = not closing and phase != "stopping" and engage_of(controller.assist_choices) == "autopilot"
         put(offset_spin, state="normal" if offset_on else "disabled")
-        put(yard_check, state="normal" if offset_on else "disabled")
-        for button in unit_buttons:
-            put(button, state="normal" if offset_on else "disabled")
-        put(offset_note, text="" if mode == "autopilot" else "자율주행에서만 씀")
-        put(assist_note, text=AUTOPILOT_NOTE if mode == "autopilot" else CRUISE_NOTE)
-        model_found = POLICY_MODEL.is_file()
-        for button in policy_buttons:
-            put(button, state="disabled" if closing or phase == "stopping" or not model_found else "normal")
-        put(policy_note, text="" if model_found else "모델 파일 없음(apps/learn/models/policy-lane.onnx)")
+        put(offset_note, text="" if engage_of(controller.assist_choices) == "autopilot" else "자율주행에서만 씀")
         wanted, applied = state["sensors"], sensors.get("enabled")
         if missing:
             truck = sensors.get("reason", "").split("current ")[-1].split(";")[0]
@@ -1564,7 +1508,7 @@ def show_window(controller):
         elif live and applied is not None and applied != wanted:
             text = "릴레이에 반영하는 중입니다."
         elif wanted["camera"] or wanted["lidar"]:
-            text = ("Foxglove 패널이나 센서 포함 기록이 구독할 때만 게임에서 렌더링합니다." +
+            text = ("Foxglove 패널, 점유 노드(라이다), 기록이 구독할 때만 게임에서 렌더링합니다. 켠 센서는 기록에 함께 남습니다." +
                     (" 라이다는 미러 뷰의 depth로 만들어 카메라를 꺼도 그 뷰는 렌더링합니다." if wanted["lidar"] and not wanted["camera"] else ""))
         else:
             text = "꺼 두면 구독이 있어도 렌더링하지 않습니다. 실행 중에 바꾸면 바로 적용됩니다."
@@ -1601,10 +1545,8 @@ def show_window(controller):
         recording = state["recording"]
         record_phase = recording.get("phase", "idle")
         writing = record_phase in ("starting", "recording", "stopping")
-        can_start = phase == "running" and not writing and not closing
-        put(record_state, state="normal" if can_start else "disabled")
-        put(record_sensors, state="normal" if can_start and not missing and (wanted["camera"] or wanted["lidar"]) else "disabled")
-        put(record_stop, state="normal" if writing and record_phase != "stopping" and not closing else "disabled")
+        usable = not closing and record_phase != "stopping" and (writing or phase == "running")
+        put(record_button, text="기록 종료" if writing else "기록 시작", state="normal" if usable else "disabled")
         labels = {"idle": "기록 안 함", "starting": "기록 준비", "recording": "기록 중", "stopping": "파일 마무리 중",
                   "saved": "저장 완료", "error": "기록 오류"}
         record_label = labels.get(record_phase, record_phase)
