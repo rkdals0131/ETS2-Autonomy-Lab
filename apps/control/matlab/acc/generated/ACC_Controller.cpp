@@ -32694,8 +32694,15 @@ namespace ets2
       vset_ref[low_ip1] = x;
     }
 
+    const double accel_max = std::isfinite(ACC_Controller_U.accel_max_mps2) &&
+      (ACC_Controller_U.accel_max_mps2 > 0.0) ? ACC_Controller_U.accel_max_mps2 :
+      acc_accel_max_default_mps2;
+    const double set_speed_down = std::isfinite
+      (ACC_Controller_U.set_speed_down_mps2) &&
+      (ACC_Controller_U.set_speed_down_mps2 > 0.0) ?
+      ACC_Controller_U.set_speed_down_mps2 : acc_set_speed_down_default_mps2;
     if (x < ACC_Controller_DW.vs_f) {
-      sig0 = std::fmin(0.5, 0.8 * std::fmax(-u1min, 0.05)) * 0.05;
+      sig0 = std::fmin(set_speed_down, 0.8 * std::fmax(-u1min, 0.05)) * 0.05;
       ACC_Controller_DW.vs_f = std::fmax(x, std::fmin(ACC_Controller_DW.vs_f -
         sig0, ACC_Controller_DW.v + 0.3));
       for (high_i = 0; high_i < 80; high_i++) {
@@ -32743,7 +32750,7 @@ namespace ets2
 
     umin[1] = std::fmax(static_cast<double>(low_ip1), u1min - Te_req * ttc *
                         0.95) - u1min;
-    umax[0] = std::fmax(std::fmin(0.8, ((th + 0.070632) * 20300.0 /
+    umax[0] = std::fmax(std::fmin(accel_max, ((th + 0.070632) * 20300.0 /
       ACC_Controller_DW.m_out - 0.070632) * 0.85), 0.05);
     if ((ACC_Controller_Y.mode == 2) || (ACC_Controller_Y.mode == 3) ||
         (ACC_Controller_Y.mode == 5) || (ACC_Controller_Y.mode == 6)) {

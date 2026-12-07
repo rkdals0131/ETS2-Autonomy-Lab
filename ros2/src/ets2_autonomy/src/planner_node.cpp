@@ -181,6 +181,11 @@ int main(int argc,char** argv) {
         // (control/junction_speed.hpp), as drive_speed drives it with its junction_speed_cap on (the launcher
         // sets both with its traffic rules switch); off (default), the curve speed rule alone.
         c.yield_settings.junction_speed_cap=node->declare_parameter("yield_junction_speed_cap",c.yield_settings.junction_speed_cap);
+        // driving_style: drive_speed's (control/driving_style.hpp, "brisk" or "relaxed") for the truck's motion in the
+        // yield, at the ACC's mass estimate.
+        const auto style_name=node->declare_parameter<std::string>("driving_style","brisk");
+        const auto planner_style=driving_style::named(style_name);
+        if(!planner_style) throw std::runtime_error("driving_style must be brisk or relaxed");
         // yield_use_intent (P1-17, junction_yield.hpp's intent rule, junction_intent.hpp): the AI's exit intent
         // from the traffic GT (ets2_msgs 0.8.0). off: not looked at; shadow (default): each timed vehicle's
         // intent and the decision with it go to the debug record and the log, the decision is as off; on: a
@@ -413,6 +418,7 @@ int main(int argc,char** argv) {
             w.acc=live && assist->acc_active;w.lcc=live && assist->lcc_state!=0;
             w.set_speed=live?assist->set_speed_mps:0;w.grade=live && std::isfinite(assist->grade)?assist->grade:0;
             if(live) w.brake_factor=rig_brake_factor(assist->mass_kg);   // the ACC's mass estimate (0 without the MPC ACC)
+            planning::apply_style(c.yield_settings,driving_style::at_mass(*planner_style,live?assist->mass_kg:NAN));
             // The lead is a vehicle (P1-12): AssistState's lead is the ACC's, also drive_speed's virtual cars
             // (the lane end, the stop line) and a vehicle beyond 150 m, which carry lead_id 0. Before, a
             // stop line in force counted for the collision branch, SlowLead and the policy's lead inputs

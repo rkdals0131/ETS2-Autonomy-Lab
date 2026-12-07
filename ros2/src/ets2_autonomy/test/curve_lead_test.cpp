@@ -1,4 +1,4 @@
-// The curve lead (control/curve_lead.hpp) and the curve speed settings (control/defaults.hpp) on the
+// The curve lead (control/curve_lead.hpp) and the curve speed settings (control/driving_style.hpp) on the
 // 2026-12-07 drive's loop ramp (test/data/drive-20261207-loop-ramp-ahead.json, bag
 // 20261207-021022-6a40681f): the lane drive_speed steered on right after the route's lane change to
 // the right at 02:14:52.526, when the ramp ahead first showed, the truck's pose and speed (no trailer)
@@ -82,26 +82,27 @@ TEST(CurveLead,RecordedDriveEnteredTheRampTooFast) {
 
 namespace {
 struct CurveRun {double worst=-INFINITY,worst_s=NAN,peak=0;bool emergency=false,followed=false,given=false;};
-CurveRun drive_curve(const LanePath& lane,double s,double v,double set,bool trailer,bool curve_lead,double turn_from,double turn_to) {
+CurveRun drive_curve(const LanePath& lane,double s,double v,double set,bool trailer,bool curve_lead,double turn_from,double turn_to,
+                     const driving_style::Values& style) {
     DrivingParameters p;
-    const double a_lat=curve_lateral_acceleration(p,trailer),th=p.following_time_s;
+    const double a_lat=driving_style::curve_lateral(style,trailer),th=p.following_time_s;
     double a=0;
     CurveRun r;AccMpc acc;curve_lead::Gate gate;
     const double dt=.02;
     const auto input=[&](double set_speed) {
         AccMpc::Input in;
         in.enable=true;in.set_speed_mps=set_speed;in.time_gap_s=th;in.ego_speed_mps=v;in.ego_accel_mps2=a;
-        in.engine_rpm=1200;in.gear=12;
+        in.engine_rpm=1200;in.gear=12;in.accel_max_mps2=style.accel_mps2;in.set_speed_down_mps2=style.set_speed_down_mps2;
         return in;
     };
     int k=0;
     for(;k<3*50;++k) acc.update(input(v),k*dt);
     for(const int end=k+120*50;k<end && s<turn_to;++k) {
-        auto in=input(std::min(set,curve_speed(lane,s,a_lat,p.curve_deceleration_mps2,700,5,10,p.curve_early_s)));
+        auto in=input(std::min(set,curve_speed(lane,s,a_lat,style.curve_deceleration_mps2,700,5,10,p.curve_early_s)));
         if(curve_lead) {
             std::vector<curve_lead::Point> points;
             curve_lead::lane_points(lane,s,a_lat,points);
-            const auto lead=curve_lead::choose(points,p.curve_braking_mps2,th,p.curve_early_s);
+            const auto lead=curve_lead::choose(points,style.curve_braking_mps2,th,p.curve_early_s);
             if(gate.update(lead,v)) {in.lead_valid=true;in.lead_gap_m=lead.gap;in.lead_speed_mps=lead.speed;in.lead_accel_mps2=0;r.given=true;}
         }
         const auto& out=acc.update(in,k*dt);
@@ -113,36 +114,68 @@ CurveRun drive_curve(const LanePath& lane,double s,double v,double set,bool trai
 }
 // From the recorded state at the lane change (20.55 m/s, the set speed 24.2 m/s, no trailer) through
 // the ramp's turns (s 170-340).
-CurveRun drive_ramp(bool curve_lead) {
+CurveRun drive_ramp(bool curve_lead,const driving_style::Values& style) {
     const auto lane=ramp_lane();
     const auto& first=ramp().at("samples").at(0);
     return drive_curve(lane,lane_s(lane,first,0),first.at("speed").get<double>(),ramp().at("set_speed_mps").get<double>(),
-                       ramp().at("trailer").get<bool>(),curve_lead,170,340);
+                       ramp().at("trailer").get<bool>(),curve_lead,170,340,style);
 }
 } // namespace
 
 // With the curve lead the truck is at or below the ramp's curve speed all through it (0.3 m/s for
-// the plant's lag), without an emergency stop; the set speed alone on the ACC's ramp is not.
+// the plant's lag), without an emergency stop; the set speed alone on the ACC's ramp is not. Both styles.
 TEST(CurveLead,LoopRampReachedAtItsCurveSpeed) {
-    const auto with=drive_ramp(true),without=drive_ramp(false);
-    EXPECT_TRUE(with.followed);EXPECT_FALSE(with.emergency);
-    EXPECT_LE(with.worst,.3)<<"at s "<<with.worst_s;
-    EXPECT_GT(without.worst,1)<<"at s "<<without.worst_s;
-    std::printf("curve lead: peak deceleration %.2f m/s^2, at most %.2f m/s over the curve speed (s %.0f); "
-                "set speed alone: %.2f m/s^2, %.2f m/s over (s %.0f)\n",with.peak,with.worst,with.worst_s,without.peak,without.worst,without.worst_s);
+    for(const auto& style:{driving_style::relaxed,driving_style::brisk}) {
+        const auto with=drive_ramp(true,style),without=drive_ramp(false,style);
+        EXPECT_TRUE(with.followed);EXPECT_FALSE(with.emergency);
+        EXPECT_LE(with.worst,.3)<<"at s "<<with.worst_s;
+        EXPECT_GT(without.worst,1)<<"at s "<<without.worst_s;
+        std::printf("a_lat %.1f: curve lead: peak deceleration %.2f m/s^2, at most %.2f m/s over the curve speed (s %.0f); "
+                    "set speed alone: %.2f m/s^2, %.2f m/s over (s %.0f)\n",style.curve_lateral_solo_mps2,with.peak,with.worst,with.worst_s,without.peak,without.worst,without.worst_s);
+    }
 }
 
 // A curve seen early: 800 m straight, then a quarter circle of R 60 m, with a trailer at 80 km/h. The
-// set speed's ramp alone brings the truck to sqrt(2.5 * 60) = 12.2 m/s (0.3 m/s for the plant's lag):
-// the curve lead is not given and the ACC brakes no harder than its ramp (0.5 m/s^2 and the lag).
+// relaxed set speed's ramp alone brings the truck to sqrt(2.5 * 60) = 12.2 m/s (0.3 m/s for the plant's
+// lag): the curve lead is not given and the ACC brakes no harder than its ramp (0.5 m/s^2 and the lag).
+// Brisk: sqrt(3.0 * 60) = 13.4 m/s, no harder than its curve lead's braking (1.2 m/s^2 and the lag).
 TEST(CurveLead,EarlyCurveOnTheSetSpeedRamp) {
     std::vector<std::array<double,2>> xy;
     for(int i=0;i<=160;++i) xy.push_back({5.0*i,0});
     for(int i=1;i<=30;++i) {const double t=i*(std::numbers::pi/2)/30;xy.push_back({800+60*std::sin(t),60-60*std::cos(t)});}
     const LanePath lane(xy,4.5);
-    const auto r=drive_curve(lane,0,80/3.6,80/3.6,true,true,810,840);
+    const auto r=drive_curve(lane,0,80/3.6,80/3.6,true,true,810,840,driving_style::relaxed);
     EXPECT_FALSE(r.given);EXPECT_FALSE(r.emergency);
     EXPECT_LE(r.worst,.3)<<"at s "<<r.worst_s;
-    EXPECT_LE(r.peak,.6);std::printf("early: peak %.2f worst %.2f\n",r.peak,r.worst);
+    EXPECT_LE(r.peak,.6);std::printf("relaxed: peak %.2f worst %.2f\n",r.peak,r.worst);
     EXPECT_NEAR(curve_at(lane,825,2.5),std::sqrt(2.5*60),.2);
+    const auto b=drive_curve(lane,0,80/3.6,80/3.6,true,true,810,840,driving_style::brisk);
+    EXPECT_FALSE(b.emergency);
+    EXPECT_LE(b.worst,.3)<<"at s "<<b.worst_s;
+    EXPECT_LE(b.peak,1.3);std::printf("brisk: peak %.2f worst %.2f, curve lead %s\n",b.peak,b.worst,b.given?"given":"not given");
+}
+
+// The style at the rig's mass: as named up to 30 t, halfway at 37 t, the relaxed values from 44 t with the
+// curve decelerations at 44 t / m of them (a 88 t rig: half); an unknown mass as 44 t.
+TEST(DrivingStyle,MassBlend) {
+    const auto light=driving_style::at_mass(driving_style::brisk,20300);
+    EXPECT_DOUBLE_EQ(light.curve_lateral_mps2,3.0);EXPECT_DOUBLE_EQ(light.accel_mps2,1.2);EXPECT_DOUBLE_EQ(light.curve_deceleration_mps2,driving_style::brisk.curve_deceleration_mps2);
+    const auto mid=driving_style::at_mass(driving_style::brisk,37000);
+    EXPECT_NEAR(mid.curve_lateral_mps2,2.75,1e-12);EXPECT_NEAR(mid.accel_mps2,1.0,1e-12);EXPECT_NEAR(mid.junction_wide_mps2,2.75,1e-12);
+    const auto heavy=driving_style::at_mass(driving_style::brisk,88000);
+    EXPECT_DOUBLE_EQ(heavy.curve_lateral_mps2,2.5);EXPECT_DOUBLE_EQ(heavy.accel_mps2,.8);
+    EXPECT_NEAR(heavy.curve_deceleration_mps2,.225,1e-12);EXPECT_NEAR(heavy.curve_braking_mps2,.5,1e-12);
+    const auto unknown=driving_style::at_mass(driving_style::brisk,NAN);
+    EXPECT_DOUBLE_EQ(unknown.curve_lateral_mps2,2.5);EXPECT_DOUBLE_EQ(unknown.curve_deceleration_mps2,.45);
+    // Relaxed stays relaxed up to 44 t.
+    EXPECT_DOUBLE_EQ(driving_style::at_mass(driving_style::relaxed,20300).curve_lateral_mps2,2.5);
+    // Never looser than relaxed from 44 t on, for either style.
+    for(double m=44000;m<=120000;m+=4000) for(const auto& s:{driving_style::brisk,driving_style::relaxed}) {
+        const auto v=driving_style::at_mass(s,m);
+        EXPECT_LE(v.curve_lateral_mps2,driving_style::relaxed.curve_lateral_mps2);EXPECT_LE(v.accel_mps2,driving_style::relaxed.accel_mps2);
+        EXPECT_LE(v.curve_deceleration_mps2,driving_style::relaxed.curve_deceleration_mps2);EXPECT_LE(v.junction_wide_mps2,driving_style::relaxed.junction_wide_mps2);
+    }
+    EXPECT_DOUBLE_EQ(driving_style::rig_mass_kg(0,20300),20300);EXPECT_DOUBLE_EQ(driving_style::rig_mass_kg(60000,20300),60000);
+    EXPECT_TRUE(std::isnan(driving_style::rig_mass_kg(0,NAN)));
+    EXPECT_FALSE(driving_style::named("fast"));
 }

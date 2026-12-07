@@ -1,6 +1,7 @@
 #pragma once
 // drive_speed's settings and their defaults (the ROS parameters of the same names, parameters.hpp), without
 // ROS, for the node and the simulators.
+#include "driving_style.hpp"
 #include "lateral_controller.hpp"
 #include "virtual_eps.hpp"
 #include <cstdint>
@@ -32,8 +33,8 @@ struct DrivingParameters {
     double throttle_gain=.2,brake_gain=.2,speed_integral_gain=.08,speed_derivative_gain=0;
     // Measured front wheel angle per applied steering unit: 0.698-0.700 rad at 20-80 km/h (0.7087 at standstill).
     double lookahead_m=6,lookahead_time_s=.7,steering_angle_per_unit_rad=.70;
-    double lateral_acceleration_mps2=2.5,lateral_acceleration_solo_mps2=3,curve_deceleration_mps2=.45;
-    double curve_braking_mps2=1,curve_early_s=2;
+    std::string driving_style="brisk";
+    double curve_early_s=2;
     double stopping_deceleration_mps2=1.5;
     double following_time_s=1.3,standstill_gap_m=5,following_gain=.5;
     double front_overhang_m=1.5;
@@ -49,8 +50,8 @@ struct DrivingParameters {
 inline constexpr double lcc_mpc_angle_per_unit_rad=.70;
 inline constexpr double lane_gap_rear_trailer_m=15,lane_gap_rear_cab_m=3;
 
-inline double curve_lateral_acceleration(const DrivingParameters& values,bool trailer) {
-    return trailer?values.lateral_acceleration_mps2:values.lateral_acceleration_solo_mps2;
+inline driving_style::Values style_values(const DrivingParameters& values) {
+    return driving_style::named(values.driving_style).value_or(driving_style::relaxed);
 }
 
 inline VirtualEps::Settings eps_settings(const DrivingParameters& values) {

@@ -42,9 +42,9 @@
 //     behind (x, y): 15 m with a trailer, 3 m without, the planner's lane change rear; the trailer's
 //     real length is not published) leaving the zone's end, along a speed profile (YieldProfile):
 //     standing still launch_delay_s (0.75 s) when it stands (below stopped_mps), then from the current
-//     speed accelerating at launch_mps2 (0.7 m/s^2) up to the cruise speed (the set speed, or the
-//     current speed when higher), and slowing on drive_speed's curve speed rule (lateral_accel_mps2 2,
-//     curve_decel_mps2 0.45: defaults.hpp) to passing_fraction (0.94) of the junction's
+//     speed accelerating at launch_mps2 up to the cruise speed (the set speed, or the
+//     current speed when higher), and slowing on drive_speed's curve speed rule (lateral_accel_mps2,
+//     curve_decel_mps2: its driving style, apply_style) to passing_fraction (0.94) of the junction's
 //     passing speed sqrt(lateral_accel_mps2 / the largest |curvature| over the junction's span, 10 m
 //     mean) while the truck's reference point is in the junction. With junction_speed_cap (the
 //     planner's yield_junction_speed_cap; the launcher sets it with drive_speed's junction_speed_cap)
@@ -180,6 +180,7 @@
 //     junction: the interaction starts over.
 // The speed cap (YieldDecision::cap_mps: Slow's speed, the approach cap, the creep's speed) goes to
 // drive_speed on /ets2/planning/speed_cap when the planner acts on the yield.
+#include "control/driving_style.hpp"
 #include "control/junction_speed.hpp"
 #include "planning/junction_intent.hpp"
 #include "planning/signal_stop.hpp"
@@ -210,8 +211,8 @@ struct YieldSettings {
     // The truck's motion (YieldProfile, P1-13: drive_speed's launches after a yield in the fourth drive):
     // from standstill launch_delay_s before it moves, then launch_mps2 (also when moving) up to the
     // cruise speed; through a junction passing_fraction of its passing speed (the ACC holds below the cap).
-    double launch_mps2=.7,launch_delay_s=.75,passing_fraction=.94;
-    double lateral_accel_mps2=2.5,curve_decel_mps2=.45;
+    double launch_mps2=driving_style::relaxed.launch_mps2,launch_delay_s=.75,passing_fraction=.94;
+    double lateral_accel_mps2=driving_style::relaxed.curve_lateral_mps2,curve_decel_mps2=driving_style::relaxed.curve_deceleration_mps2;
     // A merge into a flow above ours (P1-13, the header's merge rule): a vehicle that would overlap may
     // still come behind the truck when it can follow it braking at most follow_decel_mps2, without
     // stopping, keeping follow_gap_m + follow_headway_s * its speed; and one ahead of the truck only has
@@ -256,6 +257,13 @@ struct YieldSettings {
     // rule on; the planner node sets intent On with it).
     std::string c9_predictor="line";
 };
+
+// drive_speed's driving style (control/driving_style.hpp) in the truck's motion: the curve rule with a trailer,
+// the junction cap and the launch.
+inline void apply_style(YieldSettings& s,const driving_style::Values& v) {
+    s.lateral_accel_mps2=v.curve_lateral_mps2;s.curve_decel_mps2=v.curve_deceleration_mps2;s.launch_mps2=v.launch_mps2;
+    s.junction_cap=driving_style::junction_cap(v,s.junction_cap);
+}
 // World::body_rear_m for a truck with or without a trailer (junction_path::Vehicle's values, as EgoSweep's rear_m).
 inline double body_rear_m(bool trailer) {const junction_path::Vehicle v;return trailer?v.hitch+v.trailer_rear:v.cab_rear;}
 inline const char* intent_use_name(YieldSettings::Intent i) {return i==YieldSettings::Intent::On?"on":i==YieldSettings::Intent::Shadow?"shadow":"off";}

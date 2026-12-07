@@ -1112,6 +1112,122 @@ void CityTurnGoesPastFarStandingCar() {CityTurnWaitsForOncoming();}
 void CityTurnBlockedByStandingVan() {CityTurnWaitsForOncoming();}
 #endif
 
+// The driving style (control/driving_style.hpp) in closed loop, relaxed against brisk on the measured plant
+// (lateral "drive"), 20.3 t: an open curve, the junction turn of radius 15 m and a launch.
+struct StyleRun {double time=NAN,max_lat=0,error=0,tractor_out=0,saturated=0,max_accel=0;std::string end;};
+StyleRun style_metrics(city::CitySim& sim,double time,double max_accel) {
+    sim.finish();
+    StyleRun r;r.time=time;r.end=sim.metrics().end_reason;r.max_accel=max_accel;
+    const auto& l=sim.metrics().lateral;
+    r.max_lat=l.max_lateral_accel_mps2;r.tractor_out=l.tractor_out_max_m;r.saturated=l.saturated_s;
+    for(const float e:l.error_m) r.error=std::max(r.error,double(e));
+    return r;
+}
+// 400 m straight east, a quarter circle of radius 80 m to the left, 400 m north; the limit and the set
+// speed 80 km/h, the truck at 80 km/h 380 m before the curve; the time until the reference point is
+// 300 m north of the curve.
+StyleRun curve_run(const std::string& style) {
+    const auto dir=folder("curve_"+style);
+    std::vector<std::array<double,2>> path{{-400,0}};
+    for(int k=1;k<=60;++k) {const double t=std::numbers::pi/2*k/60;path.push_back({80*std::sin(t),80-80*std::cos(t)});}
+    path.push_back({80,480});
+    json pts=json::array();for(const auto& p:path) pts.push_back({p[0],p[1],0.0});
+    auto road=lane("r:a:f:0","road","a1",0,true,pts,{},{});road["speed_mps"]=80/3.6;
+    write(dir/"graph.json",json{{"format","ets2-lane-graph"},{"version",1},{"frame_id","world"},
+                                {"route",{{"source","none"},{"start",{-400,0}},{"goal",{80,480}}}},{"lanes",json::array({road})},
+                                {"entries",{"r:a:f:0"}},{"exits",{"r:a:f:0"}}}.dump());
+    auto file=json::parse(lane_file(path,4.5,json::array()));file["speed_limit_mps"]=80/3.6;
+    write(dir/"lane.json",file.dump());
+    city::CityConfig cfg;
+    cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
+    cfg.start_x=-380;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=80;cfg.set_speed_kmh=80;
+    cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=90;cfg.driving_style=style;
+    city::CitySim sim(cfg);
+    sim.reset();
+    double done=NAN,max_accel=0;
+    for(int i=0;i<90*50 && sim.step();++i) {
+        max_accel=std::max(max_accel,sim.ego().a);
+        if(sim.ego().y>380) {done=sim.time();break;}
+    }
+    return style_metrics(sim,done,max_accel);
+}
+void CityStyleCurve() {
+    const auto relaxed=curve_run("relaxed"),brisk=curve_run("brisk");
+    for(const auto* r:{&relaxed,&brisk}) {
+        CHECK(r->end.empty() && std::isfinite(r->time));
+        CHECK(r->tractor_out<.3 && r->error<.5);
+    }
+    // The curve rule's speed sqrt(a R) with a trailer (2.5, 3.0 m/s^2): the tractor's peak over its a (the
+    // steering's entry into the curve) no larger with the brisk a than with the relaxed one.
+    CHECK(brisk.max_lat>relaxed.max_lat);
+    CHECK(brisk.max_lat/3.0<relaxed.max_lat/2.5+.05);
+    // The time lost against 80 km/h by hand, (dv)^2 / (2 a v) for the slowing and the arc at sqrt(a R):
+    // relaxed 3.3 + 3.2 s, brisk 1.8 + 2.4 s, and less at 1.2 m/s^2 out of the curve: at least a quarter less.
+    const double free_s=(380+80*std::numbers::pi/2+300)/(80/3.6);
+    CHECK(brisk.time-free_s<.75*(relaxed.time-free_s));
+    std::printf("curve R 80 m: relaxed %.1f s (lat max %.2f m/s^2, error %.3f m, tractor out %.2f m), brisk %.1f s (lat %.2f, error %.3f, out %.2f); at 80 km/h %.1f s\n",
+                relaxed.time,relaxed.max_lat,relaxed.error,relaxed.tractor_out,brisk.time,brisk.max_lat,brisk.error,brisk.tractor_out,free_s);
+}
+// The 90 degree left turn of radius 15 m through a junction (left_turn_graph): the time from 120 m before
+// it until the reference point is 80 m north of it.
+StyleRun junction_run(const std::string& style) {
+    const auto dir=folder("style_turn_"+style);
+    write(dir/"graph.json",left_turn_graph());
+    const double arc=15*std::numbers::pi/2;
+    const json events=json::array({{{"type","junction"},{"s",285.0},{"s_end",285+arc},{"prefab",prefab},{"turn_deg",90},{"priority",12},{"stop_line_s",nullptr},{"blinkers",json::array()}}});
+    write(dir/"lane.json",lane_file(left_turn_path(),4.5,events));
+    city::CityConfig cfg;
+    cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
+    cfg.start_x=-120;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=30;cfg.set_speed_kmh=50;
+    cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=60;cfg.driving_style=style;
+    city::CitySim sim(cfg);
+    sim.reset();
+    double done=NAN,max_accel=0;
+    for(int i=0;i<60*50 && sim.step();++i) {
+        max_accel=std::max(max_accel,sim.ego().a);
+        if(sim.ego().y>80) {done=sim.time();break;}
+    }
+    return style_metrics(sim,done,max_accel);
+}
+void CityStyleJunctionTurn() {
+    const auto relaxed=junction_run("relaxed"),brisk=junction_run("brisk");
+    for(const auto* r:{&relaxed,&brisk}) {
+        CHECK(r->end.empty() && std::isfinite(r->time));
+        CHECK(r->error<.8 && r->tractor_out<.5);      // CityEgoTurnsAtTheJunction's bounds
+    }
+    // The cap sqrt(a(15 m) R), 2.5 and 3.0 m/s^2: the peak over its a no larger with the brisk a.
+    CHECK(brisk.max_lat/3.0<relaxed.max_lat/2.5+.05);
+    CHECK(brisk.time<relaxed.time);
+    std::printf("turn R 15 m: relaxed %.1f s (lat max %.2f m/s^2, error %.3f m, tractor out %.2f m, saturated %.1f s), "
+                "brisk %.1f s (lat %.2f, error %.3f, out %.2f, saturated %.1f s)\n",
+                relaxed.time,relaxed.max_lat,relaxed.error,relaxed.tractor_out,relaxed.saturated,brisk.time,brisk.max_lat,brisk.error,brisk.tractor_out,brisk.saturated);
+}
+// From 10 km/h on the straight west-east lane (limit 50 km/h, set 50): the time to 40 km/h and the largest
+// acceleration. The ACC's ceiling (0.8, 1.2 m/s^2) holds with 0.05 m/s^2 for the plant's lag.
+StyleRun launch_run(const std::string& style) {
+    const auto dir=folder("launch_"+style);
+    auto cfg=ego_config(dir,crossing(true,false),json::array());
+    cfg.start_x=-280;cfg.start_speed_kmh=10;cfg.driving_style=style;
+    city::CitySim sim(cfg);
+    sim.reset();
+    double done=NAN,max_accel=0;
+    for(int i=0;i<40*50 && sim.step();++i) {
+        max_accel=std::max(max_accel,sim.ego().a);
+        if(sim.ego().v>=40/3.6) {done=sim.time();break;}
+    }
+    return style_metrics(sim,done,max_accel);
+}
+void CityStyleLaunch() {
+    const auto relaxed=launch_run("relaxed"),brisk=launch_run("brisk");
+    CHECK(std::isfinite(relaxed.time) && std::isfinite(brisk.time));
+    CHECK(relaxed.max_accel<.8+.05 && brisk.max_accel<1.2+.05);
+    CHECK(brisk.max_accel>1.0);
+    const double dv=(40-10)/3.6;
+    std::printf("10 to 40 km/h: relaxed %.2f s (mean %.2f, max %.2f m/s^2), brisk %.2f s (mean %.2f, max %.2f m/s^2); ratio of the means %.3f\n",
+                relaxed.time,dv/relaxed.time,relaxed.max_accel,brisk.time,dv/brisk.time,brisk.max_accel,relaxed.time/brisk.time);
+}
+
+
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
         {"CityGraphLinks",CityGraphLinks},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
@@ -1125,7 +1241,8 @@ int main(int argc,char** argv) {
         {"CityAiKeepsOffNoVehicleRoads",CityAiKeepsOffNoVehicleRoads},{"CityInjectedVehicle",CityInjectedVehicle},
         {"CityTurnWaitsForOncoming",CityTurnWaitsForOncoming},{"CityTurnGoesPastFarStandingCar",CityTurnGoesPastFarStandingCar},
         {"CityTurnBlockedByStandingVan",CityTurnBlockedByStandingVan},
-        {"CityAiTimesTheTruckAsTheGame",CityAiTimesTheTruckAsTheGame},{"CityAiStopsShortOfTheTruckPath",CityAiStopsShortOfTheTruckPath}};
+        {"CityAiTimesTheTruckAsTheGame",CityAiTimesTheTruckAsTheGame},{"CityAiStopsShortOfTheTruckPath",CityAiStopsShortOfTheTruckPath},
+        {"CityStyleCurve",CityStyleCurve},{"CityStyleJunctionTurn",CityStyleJunctionTurn},{"CityStyleLaunch",CityStyleLaunch}};
     if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
     else {
         const auto it=cases.find(argv[1]);

@@ -106,7 +106,8 @@ foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtR
              CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
-             CityAiKeepsOffNoVehicleRoads CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath)
+             CityAiKeepsOffNoVehicleRoads CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
+             CityStyleCurve CityStyleJunctionTurn CityStyleLaunch)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.

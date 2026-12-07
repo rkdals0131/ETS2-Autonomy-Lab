@@ -61,6 +61,9 @@ struct CityConfig {
     // no destination (the planner has no route end).
     double goal_x=NAN,goal_y=NAN,goal_back_m=60;bool route_goal=true;
     double set_speed_kmh=60;                   // the cruise set speed (the limit caps it)
+    // drive_speed's and the planner's driving_style (control/driving_style.hpp) at the rig's mass.
+    std::string driving_style="brisk";
+    double rig_mass_kg=20300;
     double episode_s=900;
     uint64_t seed=1;
     bool traffic=true;TrafficParams traffic_params;
@@ -159,6 +162,7 @@ struct CityMetrics {
         double trailer_graph_max_m=0,trailer_graph_s=0;
         double trailer_lane_junction_max_t=NAN,trailer_lane_road_max_t=NAN,trailer_graph_max_t=NAN;   // when each maximum was
         double lcc_search_s=0,saturated_s=0,max_hitch_rad=0,max_wheel_rad=0;
+        double max_lateral_accel_mps2=0;            // the tractor's speed times yaw rate
         long long mpc_status[5]{};                  // frames per LccMpc status (Off, Mpc, QpFallback, LowSpeed, BadInput)
         int changes_started=0,changes_done=0,changes_interrupted=0,lane_takeovers=0,lane_finds=0;
         double lateral_ms=0,mpc_ms=0,junction_ms=0;

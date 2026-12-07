@@ -52,6 +52,8 @@ namespace ets2
   constexpr double acc_mass_min_kg = 10000.0;
   constexpr double acc_mass_max_kg = 120000.0;
   constexpr double acc_brake_scale_min = 0.09;
+  constexpr double acc_accel_max_default_mps2 = 0.8;
+  constexpr double acc_set_speed_down_default_mps2 = 0.5;
   static_assert(acc_mass_min_kg < acc_mass_ref_kg && acc_mass_ref_kg <
                 acc_mass_max_kg, "the reference rig inside the range");
   static_assert(acc_brake_scale_min < acc_mass_ref_kg / acc_mass_max_kg,
@@ -181,6 +183,8 @@ namespace ets2
       double throttle_applied;         // '<Root>/throttle_applied'
       double brake_applied;            // '<Root>/brake_applied'
       int32_t retarder_applied;        // '<Root>/retarder_applied'
+      double accel_max_mps2;           // not finite or <= 0: acc_accel_max_default_mps2
+      double set_speed_down_mps2;      // not finite or <= 0: acc_set_speed_down_default_mps2
     };
 
     // External outputs (root outports fed by signals with default storage)

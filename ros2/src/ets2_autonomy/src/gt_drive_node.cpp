@@ -102,7 +102,7 @@ int main(int argc,char** argv) {
     // Junctions (control/junction_turn.hpp), with ACC and LCC on the lane:
     // junction_speed_cap (default false; the launcher's traffic rules switch turns it on) caps the speed
     // in a junction's span at max(8 km/h, sqrt(1.0 m/s^2 R)) on the path driven (control/junction_speed.hpp)
-    // and slows for it before at curve_deceleration_mps2; junction_paths (default false; the launcher's
+    // and slows for it before at the driving style's curve deceleration; junction_paths (default false; the launcher's
     // wide turn trial checkbox) splices a wide turn path (control/junction_path.hpp) into the lane ahead
     // of a junction when the space it needs outside the lane is free of traffic. Both can be set while
     // running (ros2 param set /ets2_drive_speed junction_paths true).
@@ -662,7 +662,10 @@ int main(int argc,char** argv) {
             }
             const auto settings=configuration.load();
             // The PID path's stop deceleration for the rig's mass prior (the MPC ACC brakes for its own estimate).
-            const double stopping_mps2=settings->stopping_deceleration_mps2*rig_brake_factor(acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count(),acc_cargo).kg);
+            const double mass_prior_kg=acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count(),acc_cargo).kg;
+            const double stopping_mps2=settings->stopping_deceleration_mps2*rig_brake_factor(mass_prior_kg);
+            const auto style=driving_style::at_mass(style_values(*settings),driving_style::rig_mass_kg(mass_prior_kg,mpc?acc_mpc.output().mass_kg:NAN));
+            const double style_lateral=driving_style::curve_lateral(style,now-frame.trailer_time<=200ms);
             auto enabled_axes=axes();
             if(!enabled_axes) {std::cout<<"ACC and LCC disabled; releasing control"<<std::endl;return ending(End::Released,"axes_disabled");}
             const bool acc=enabled_axes&2;bool lcc=enabled_axes&1;
@@ -862,8 +865,8 @@ int main(int argc,char** argv) {
                 }
                 junction_turn::Inputs in;
                 in.t=signal_t(now);in.front_m=frame.front_axle+settings->front_overhang_m-axles.rear_x;
-                in.speed=frame.vehicle->speed_mps;in.deceleration=settings->curve_deceleration_mps2;
-                in.cap=cap_on;in.paths=paths_on;
+                in.speed=frame.vehicle->speed_mps;in.deceleration=style.curve_deceleration_mps2;
+                in.cap=cap_on;junction_turns.cap_settings(driving_style::junction_cap(style,junction_turns.settings().cap));in.paths=paths_on;
                 in.actors=&frame.actors;in.ego_z=frame.ego_z;in.grade=grade.grade;in.stop_s=last_stop_s;
                 in.scene=[&] {return scene_source.scene();};
                 // Turn conflicts: the truck's acceleration and hitch angle, its cap before the curve and
@@ -959,9 +962,8 @@ int main(int argc,char** argv) {
                     steering_target=std::clamp(wheel_angle/settings->steering_angle_per_unit_rad,-1.0,1.0);
                     steering_rate=wheel_rate/settings->steering_angle_per_unit_rad;
                     if(acc) {
-                        const bool has_trailer=now-frame.trailer_time<=200ms;
-                        const double a_lat=curve_lateral_acceleration(*settings,has_trailer);
-                        const double curve=curve_speed(*lane,goal.s,a_lat,settings->curve_deceleration_mps2,700,5,10,settings->curve_early_s);
+                        const double a_lat=style_lateral;
+                        const double curve=curve_speed(*lane,goal.s,a_lat,style.curve_deceleration_mps2,700,5,10,settings->curve_early_s);
                         dbg.caps.set(drive_debug::Curve,curve);
                         speed_target=std::min(speed_target,curve);
                         if(cap_on && std::isfinite(junction.cap)) {
@@ -983,7 +985,7 @@ int main(int argc,char** argv) {
                             curve_lead::lane_points(*lane,goal.s,a_lat,cpoints);
                             if(cap_on && std::isfinite(junction.cap_span_mps) && std::isfinite(junction.cap_distance_m))
                                 cpoints.push_back({junction.cap_distance_m,junction.cap_span_mps});
-                            clead=curve_lead::choose(cpoints,settings->curve_braking_mps2,settings->following_time_s,settings->curve_early_s);
+                            clead=curve_lead::choose(cpoints,style.curve_braking_mps2,settings->following_time_s,settings->curve_early_s);
                             clead_active=curve_lead_gate.update(clead,frame.vehicle->speed_mps);
                             if(clead_active) {dbg.curve_lead_gap=clead.gap;dbg.curve_lead_speed=clead.speed;}
                         }
@@ -1266,7 +1268,8 @@ int main(int argc,char** argv) {
                 // Mass estimator: grade (NaN unknown), the prior (acc_mass_prior.hpp: the truck
                 // alone, or with a trailer and the job's cargo), and the applied pedals and retarder
                 // so the driver's own throttle teaches it too.
-                in.pitch_rad=grade.grade;in.mass_prior_kg=acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count(),acc_cargo).kg;
+                in.pitch_rad=grade.grade;in.mass_prior_kg=mass_prior_kg;
+                in.accel_max_mps2=style.accel_mps2;in.set_speed_down_mps2=style.set_speed_down_mps2;
                 in.actuation_valid=frame.actuation && now-frame.actuation_time<=200ms;
                 if(in.actuation_valid) {in.throttle_applied=frame.actuation->throttle_applied;in.brake_applied=frame.actuation->brake_applied;}
                 in.retarder_applied=frame.powertrain && now-frame.powertrain_time<=200ms?int32_t(frame.powertrain->retarder_step):-1;
@@ -1520,7 +1523,7 @@ int main(int argc,char** argv) {
                 state.acc_mark_x=mark_pose[0];state.acc_mark_y=mark_pose[1];state.acc_mark_heading=mark_pose[2];
                 state.lane_width_m=lane?lane->width:0;state.driver_throttle=acc && frame.drive->throttle_manual>0;
                 state.lead_id=lead_marked?lead.id:0;state.lane_change_blocker_id=lane_change.request?lane_change.blocker:0;
-                state.target_gap_m=5+settings->following_time_s*v;state.curve_lateral_acceleration_mps2=settings->lateral_acceleration_mps2;
+                state.target_gap_m=5+settings->following_time_s*v;state.curve_lateral_acceleration_mps2=style_lateral;
                 // Truck outline: front bumper (estimate, front_overhang_m) and 1 m behind the last axle.
                 double last_axle=0;for(const auto& [index,w]:frame.axle_wheels) last_axle=std::min(last_axle,w.x);
                 state.truck_front_m=frame.front_axle+settings->front_overhang_m;state.truck_rear_m=last_axle-1;
@@ -1611,6 +1614,7 @@ int main(int argc,char** argv) {
                     <<" pilot_start="<<autopilot::StartSequence::phase_name(start_sequence.phase())<<" pilot_started="<<pilot_started;
                 std::cout<<" lcc="<<(lcc_state==Lcc::Active?"steering":lcc_state==Lcc::Yield?"yield":lcc_state==Lcc::Off?"off":"search")<<" merge_offset="<<reference.offset<<" lane_source="<<lane_side<<" lane_change="<<lane_change.changing;
                 if(cap_on) std::cout<<" junction_cap="<<junction.cap;
+                std::cout<<" style="<<settings->driving_style<<"(lat "<<style_lateral<<", decel "<<style.curve_deceleration_mps2<<", accel "<<style.accel_mps2<<")";
                 if(paths_on) std::cout<<" wide_turn="<<(junction.wide.empty()?"none":"\""+junction.wide+"\"");
                 if(conflicts_on && !junction.plan.empty()) std::cout<<" turn="<<junction.turn<<":"<<junction.plan<<(creeping?"(creeping)":"");
                 if(lane && lateral_mpc) std::cout<<" lcc_status="<<unsigned(lcc_mpc.output().status)<<" trailer="<<(now-frame.trailer_time<=200ms)

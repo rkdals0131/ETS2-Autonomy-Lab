@@ -320,7 +320,7 @@ struct Inputs {
     double t=0;                        // s, monotonic
     double front_m=4.66;               // reference point to the front bumper, m
     double speed=0;                    // m/s
-    double deceleration=DrivingParameters{}.curve_deceleration_mps2;   // the curve speed rule's
+    double deceleration=driving_style::relaxed.curve_deceleration_mps2;   // the curve speed rule's (drive_speed: its driving style's)
     bool cap=false,paths=false;        // junction_speed_cap, junction_paths
     const std::vector<TrafficObject>* actors=nullptr;
     double ego_z=NAN,grade=NAN;
@@ -363,6 +363,7 @@ class Turns {
 public:
     explicit Turns(Settings settings={}):s_(std::move(settings)) {}
     const Settings& settings() const {return s_;}
+    void cap_settings(const JunctionCapSettings& cap) {s_.cap=cap;}
 
     // A newer revision of the lane file (LanePath::extend): spliced into the unspliced copy, and its
     // new points appended to the followed lane. Throws as LanePath::extend does (the caller then reads

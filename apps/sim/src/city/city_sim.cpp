@@ -1,7 +1,9 @@
 #include "city/city_sim.hpp"
 #include "control/acc_leads.hpp"
 #include "control/acc_mpc.hpp"
+#include "control/curve_lead.hpp"
 #include "control/curve_speed.hpp"
+#include "control/driving_style.hpp"
 #include "control/junction_speed.hpp"
 #include "control/junction_turn.hpp"
 #include "control/lane_change_request.hpp"
@@ -67,8 +69,7 @@ constexpr double ego_hitch=.478,ego_trailer_front=1.2,ego_trailer_length=13.6,eg
 constexpr double ego_length=ego_front+ego_hitch+ego_trailer_length-ego_trailer_front;   // front bumper to trailer rear
 // drive_speed's settings: their defaults.
 const DrivingParameters drive_defaults;
-const double lateral_acceleration=drive_defaults.lateral_acceleration_mps2,curve_deceleration=drive_defaults.curve_deceleration_mps2,
-             time_gap=drive_defaults.following_time_s,stop_margin=drive_defaults.stop_margin_m,
+const double time_gap=drive_defaults.following_time_s,stop_margin=drive_defaults.stop_margin_m,
              limit_tolerance=drive_defaults.speed_limit_tolerance,limit_margin=drive_defaults.speed_limit_margin_mps,
              lane_change_accel=drive_defaults.lane_change_lateral_acceleration_mps2,lane_change_min_s=drive_defaults.lane_change_min_s;
 // The wheel angle per steering unit the generated LCC MPC has built in. The controller's wheelbase:
@@ -90,9 +91,15 @@ std::string side_file(const std::string& path,const char* side) {
     const auto dot=path.rfind('.');
     return path.substr(0,dot)+"."+side+(dot==std::string::npos?"":path.substr(dot));
 }
-// drive_speed's junction_turns settings: the defaults with the simulator's options.
+driving_style::Values city_style(const CityConfig& cfg) {
+    const auto style=driving_style::named(cfg.driving_style);
+    if(!style) throw std::runtime_error("driving style must be brisk or relaxed");
+    return driving_style::at_mass(*style,cfg.rig_mass_kg);
+}
+// drive_speed's junction_turns settings: the defaults with the simulator's options and the driving style's cap.
 junction_turn::Settings turn_settings(const CityConfig& cfg) {
     junction_turn::Settings s;
+    s.cap=driving_style::junction_cap(city_style(cfg),s.cap);
     if(std::isfinite(cfg.inside_yield_decel)) s.speed.inside_yield_decel_mps2=cfg.inside_yield_decel;
     return s;
 }
@@ -143,6 +150,7 @@ struct CitySim::Planner {
     // Which lead the ACC gets and its resume out of HOLD (control/acc_leads.hpp, as drive_speed).
     acc_leads::LeadChoice choice;acc_leads::HoldRelease release;
     AccMpc acc;uint8_t acc_mode=0;
+    driving_style::Values style{};curve_lead::Gate curve_gate;
     std::optional<uint64_t> lead_id;
     int lever=0;                       // the turn signal lever the planner commands
     std::string lane_problem;
@@ -217,6 +225,8 @@ void CitySim::reset() {
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
     c.yield_settings.junction_speed_cap=cfg_.junction_cap;
+    P.style=city_style(cfg_);
+    planning::apply_style(c.yield_settings,P.style);
     c.yield_settings.c9=cfg_.junction_c9;
     {
         const auto use=planning::intent_use_from(cfg_.yield_intent);
@@ -519,7 +529,7 @@ void CitySim::lateral_frame() {
             P.spans=P.span_source.spans(P.files->file(P.lane_side),P.lane->path_id);
         }
         junction_turn::Inputs in;
-        in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=curve_deceleration;in.cap=cfg_.junction_cap;in.paths=cfg_.junction_paths;
+        in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=P.style.curve_deceleration_mps2;in.cap=cfg_.junction_cap;in.paths=cfg_.junction_paths;
         in.actors=&objects_;in.ego_z=z_;in.stop_s=P.last_stop_s;
         in.scene=[&P] {return P.scene->scene();};
         // Turn conflicts as drive_speed (gt_drive_node.cpp): the truck's acceleration and hitch angle, its cap before the
@@ -696,6 +706,7 @@ void CitySim::lateral_measures() {
     lat_tick_.error=error;
     if(!P.merge) m.offset_max_m=std::max(m.offset_max_m,std::abs(offset));
     m.max_hitch_rad=std::max(m.max_hitch_rad,std::abs(hitch_));
+    m.max_lateral_accel_mps2=std::max(m.max_lateral_accel_mps2,std::abs(v_*yaw_rate_));
     if(drive_) {
         m.max_wheel_rad=std::max(m.max_wheel_rad,std::abs(plant_.wheel_angle()));
         if(std::abs(plant_.applied)>=plant_.applied_limit-1e-9) m.saturated_s+=dt;
@@ -1291,15 +1302,24 @@ void CitySim::control() {
     if(drive_) junction=P.junction;
     else if(cfg_.junction_cap && P.turns) {
         junction_turn::Inputs in;
-        in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=curve_deceleration;in.cap=true;in.paths=false;
+        in.t=t_;in.front_m=ego_front;in.speed=v_;in.deceleration=P.style.curve_deceleration_mps2;in.cap=true;in.paths=false;
         in.actors=&objects_;in.stop_s=NAN;
         junction=P.turns->update(lane,P.spans,in);
     }
     // As drive_speed: the curve speed, the junction cap and the lane end only while LCC steers; the
     // limits ahead, the stop line and the lead along the lane with the truck on it.
     const bool steering=!drive_ || P.steering,lane_frame=!drive_ || P.lane_frame;
-    if(steering) speed_target=std::min(speed_target,curve_speed(lane,lane_s_,lateral_acceleration,curve_deceleration));
+    if(steering) speed_target=std::min(speed_target,curve_speed(lane,lane_s_,P.style.curve_lateral_mps2,P.style.curve_deceleration_mps2,700,5,10,drive_defaults.curve_early_s));
     if(steering && cfg_.junction_cap && junction.cap<speed_target) speed_target=junction.cap;
+    // drive_speed's curve lead: a virtual car where the set speed's ramp comes too late for a curve or a junction span.
+    curve_lead::Lead clead;bool clead_active=false;
+    if(steering) {
+        std::vector<curve_lead::Point> points;
+        curve_lead::lane_points(lane,lane_s_,P.style.curve_lateral_mps2,points);
+        if(cfg_.junction_cap && std::isfinite(junction.cap_span_mps) && std::isfinite(junction.cap_distance_m)) points.push_back({junction.cap_distance_m,junction.cap_span_mps});
+        clead=curve_lead::choose(points,P.style.curve_braking_mps2,time_gap,drive_defaults.curve_early_s);
+        clead_active=P.curve_gate.update(clead,v_);
+    } else P.curve_gate.on=false;
     double cruise_target=speed_target;
     const double remaining=lane.points.back().s-lane_s_;
     // The lane end and the planner's stop point are stopped virtual leads (the nearer of the two), given
@@ -1362,6 +1382,12 @@ void CitySim::control() {
     if(P.choice.update(found.id?found.gap:INFINITY,found.speed,vehicle_accel,lead_id?lead_gap:INFINITY,time_gap)) {
         found.id=lead_id;found.gap=lead_gap;found.ahead=lead_ahead;found.speed=0;found.combination=0;
     }
+    if(clead_active) {
+        const double accel=found.id && P.lead.valid && P.lead.id==*found.id?P.lead.accel_mps2:0;
+        if(!found.id || clead.aim<acc_leads::profile_speed(found.gap,found.speed,accel,time_gap)) {
+            found.id=curve_lead_id;found.gap=clead.gap;found.ahead=clead.distance;found.speed=clead.speed;found.combination=0;
+        }
+    }
     P.lead=P.tracker.update(found.id,found.gap,found.speed,t_,{},found.combination);
     P.lead_id=found.id;
     // drive_speed's resume out of HOLD once what the truck stopped for has gone.
@@ -1399,7 +1425,8 @@ void CitySim::control() {
     tap=t_<tap_until_;
     AccMpc::Input in;
     in.enable=true;in.set_speed_mps=cruise_target;in.time_gap_s=time_gap;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
-    in.lead_valid=P.lead.valid;in.lead_gap_m=P.lead.gap_m;in.lead_speed_mps=P.lead.speed_mps;in.lead_accel_mps2=P.lead.accel_mps2;
+    in.lead_valid=P.lead.valid;in.lead_gap_m=P.lead.gap_m;in.lead_speed_mps=P.lead.speed_mps;in.lead_accel_mps2=P.lead.id==curve_lead_id?0.0:P.lead.accel_mps2;
+    in.accel_max_mps2=P.style.accel_mps2;in.set_speed_down_mps2=P.style.set_speed_down_mps2;
     // A 12-speed gearbox's gear and engine speed by road speed (the allocator inverts the throttle
     // map with them): about 2.2 m/s per gear, 700-1600 rpm.
     const int gear=std::clamp(1+int(v_/2.2),1,12);

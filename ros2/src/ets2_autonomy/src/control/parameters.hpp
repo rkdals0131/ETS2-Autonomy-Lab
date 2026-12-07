@@ -29,10 +29,6 @@ inline constexpr std::array driving_double_parameters{
     DrivingDoubleParameter{"lookahead_m",&DrivingParameters::lookahead_m,DrivingDoubleParameter::Positive},
     DrivingDoubleParameter{"lookahead_time_s",&DrivingParameters::lookahead_time_s},
     DrivingDoubleParameter{"steering_angle_per_unit_rad",&DrivingParameters::steering_angle_per_unit_rad,DrivingDoubleParameter::Positive},
-    DrivingDoubleParameter{"lateral_acceleration_mps2",&DrivingParameters::lateral_acceleration_mps2,DrivingDoubleParameter::Positive},
-    DrivingDoubleParameter{"lateral_acceleration_solo_mps2",&DrivingParameters::lateral_acceleration_solo_mps2,DrivingDoubleParameter::Positive},
-    DrivingDoubleParameter{"curve_deceleration_mps2",&DrivingParameters::curve_deceleration_mps2,DrivingDoubleParameter::Positive},
-    DrivingDoubleParameter{"curve_braking_mps2",&DrivingParameters::curve_braking_mps2,DrivingDoubleParameter::Positive},
     DrivingDoubleParameter{"curve_early_s",&DrivingParameters::curve_early_s},
     DrivingDoubleParameter{"stopping_deceleration_mps2",&DrivingParameters::stopping_deceleration_mps2,DrivingDoubleParameter::Positive},
     DrivingDoubleParameter{"following_time_s",&DrivingParameters::following_time_s},
@@ -61,6 +57,7 @@ inline DrivingParameters declare_driving_parameters(rclcpp::Node& node) {
     result.lateral=node.declare_parameter("lateral",result.lateral);
     result.engage=node.declare_parameter("engage",result.engage);
     result.engage_buttons=node.declare_parameter("engage_buttons",result.engage_buttons);
+    result.driving_style=node.declare_parameter("driving_style",result.driving_style);
     for(const auto& p:driving_double_parameters) result.*p.value=node.declare_parameter(p.name,result.*p.value);
     return result;
 }
@@ -81,6 +78,7 @@ inline bool valid_driving_parameters(const DrivingParameters& values) {
     if(values.longitudinal!="mpc" && values.longitudinal!="pid") return false;
     if(values.lateral!="mpc" && values.lateral!="pp") return false;
     if(values.engage!="start" && values.engage!="cruise" && values.engage!="autopilot") return false;
+    if(!driving_style::named(values.driving_style)) return false;
     for(const auto& p:driving_double_parameters) if(!p.accepts(values.*p.value)) return false;
     return generated_lateral_conflict(values).empty();
 }
@@ -93,6 +91,9 @@ inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(
         if(name=="arm" || name=="relative_steering" || name=="path_file" || name=="longitudinal" || name=="lateral" || name=="engage" || name=="engage_buttons") {
             result.successful=false;result.reason="Input mode and arm are startup options; restart explicitly";break;
         }
+        if(name=="driving_style" && (p.get_type()!=rclcpp::ParameterType::PARAMETER_STRING || !driving_style::named(p.as_string()))) {
+            result.successful=false;result.reason="driving_style must be brisk or relaxed";break;
+        }
         if(name=="acc_enabled" || name=="lcc_enabled") {
             if(p.get_type()!=rclcpp::ParameterType::PARAMETER_BOOL) {
                 result.successful=false;result.reason="ACC/LCC modes must be bool";break;
@@ -100,7 +101,7 @@ inline rcl_interfaces::msg::SetParametersResult check_driving_parameter_changes(
         }
         for(const auto& field:driving_double_parameters) if(name==field.name) {
             if(p.get_type()!=rclcpp::ParameterType::PARAMETER_DOUBLE || !field.accepts(p.as_double())) {
-                result.successful=false;result.reason="Speed/gains must be finite and nonnegative (positive for steering bandwidth, wheel angle per unit, lookahead, window, lateral acceleration, curve and stopping deceleration, max and no-limit speed); steering must be in [-1,1]; speed offsets at most 50 % or 30 km/h, speeds at most 130 km/h";break;
+                result.successful=false;result.reason="Speed/gains must be finite and nonnegative (positive for steering bandwidth, wheel angle per unit, lookahead, window, stopping deceleration, max and no-limit speed); steering must be in [-1,1]; speed offsets at most 50 % or 30 km/h, speeds at most 130 km/h";break;
             }
         }
         if(!result.successful) break;
@@ -116,6 +117,7 @@ inline void apply_driving_parameter_changes(DrivingParameters& values,const std:
         const auto& name=p.get_name();
         if(name=="acc_enabled") values.acc_enabled=p.as_bool();
         else if(name=="lcc_enabled") values.lcc_enabled=p.as_bool();
+        else if(name=="driving_style") values.driving_style=p.as_string();
         else for(const auto& field:driving_double_parameters) if(name==field.name) values.*field.value=p.as_double();
     }
 }
