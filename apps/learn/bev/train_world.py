@@ -12,6 +12,7 @@ run saves last.pt and exits with code 3 (--wait-game: it waits instead, polling 
 the model and optimizer moved off the GPU, then continues).
 """
 import argparse
+import importlib.util
 import json
 import math
 import pathlib
@@ -257,6 +258,8 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--max-batches", type=int, default=0, help="stop each epoch after this many (smoke runs)")
     ap.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
+    ap.add_argument("--compile", action=argparse.BooleanOptionalAction, default=None,
+                    help="torch.compile the training step (default: on with CUDA when triton is installed)")
     args = ap.parse_args(argv)
 
     run = pathlib.Path(args.run)
@@ -276,6 +279,7 @@ def main(argv=None):
     device = pick(args.device, log)
     amp = device.type == "cuda" and not args.no_amp
     amp_dtype = AMP_DTYPES[args.amp_dtype] if amp else None
+    compile_step = args.compile if args.compile is not None else device.type == "cuda" and importlib.util.find_spec("triton") is not None
     if device.type == "cuda":
         set_tf32(not args.no_tf32)
         torch.backends.cudnn.benchmark = True
@@ -288,10 +292,10 @@ def main(argv=None):
     train_names = [n for n in all_names if n not in val_names]
     t0 = time.time()
     train_set, val_set = CacheSet(train_names, args.root), CacheSet(val_names, args.root)
-    log(f"device {describe(device)}, amp {args.amp_dtype if amp else 'off'}, tf32 {device.type == 'cuda' and not args.no_tf32}; train {len(train_set)} samples from {len(train_names)} recordings, "
+    log(f"device {describe(device)}, amp {args.amp_dtype if amp else 'off'}, tf32 {device.type == 'cuda' and not args.no_tf32}, compile {compile_step}; train {len(train_set)} samples from {len(train_names)} recordings, "
         f"validation {len(val_set)} from {val_names}; loaded in {time.time() - t0:.1f} s")
     config = {k.replace("-", "_"): v for k, v in vars(args).items()}
-    config.update(train=train_names, val_names=val_names, n_train=len(train_set), n_val=len(val_set))
+    config.update(train=train_names, val_names=val_names, n_train=len(train_set), n_val=len(val_set), compile=compile_step)
 
     model = OccupancyForecaster(d_model=args.d_model, mixer_layers=args.mixer_layers, heads=args.heads,
                                 c_full=args.c_full, prior=args.prior == "cv").to(device)
@@ -315,6 +319,13 @@ def main(argv=None):
     (run / "config.json").write_text(json.dumps(dict(config, n_params=n_params), indent=1), encoding="utf-8")
     log(f"OccupancyForecaster d_model {args.d_model}, mixer {args.mixer_layers}, full {args.c_full}, prior {args.prior}, {n_params / 1e6:.2f} M parameters; "
         f"{per_epoch} batches of {args.batch} per epoch, {args.epochs} epochs")
+
+    def forward_loss(x, target, known):
+        with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp):
+            occ, vel = model(x)
+        return world_model_loss(occ.float(), vel.float(), target, known, pos_weight=args.pos_weight)
+
+    train_loss = torch.compile(forward_loss) if compile_step else forward_loss
 
     val_loader = DataLoader(val_set, batch_size=args.batch, shuffle=False, num_workers=min(2, args.workers), collate_fn=collate,
                             pin_memory=device.type == "cuda", persistent_workers=args.workers > 0)
@@ -342,9 +353,7 @@ def main(argv=None):
                 x, target, known = mirror(x, target, known, torch.rand(len(x), device=device) < args.mirror)
             for group in opt.param_groups:
                 group["lr"] = lr_at(state["step"], total, args.lr, args.warmup)
-            with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp):
-                occ, vel = model(x)
-            loss = world_model_loss(occ.float(), vel.float(), target, known, pos_weight=args.pos_weight)
+            loss = train_loss(x, target, known)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -372,7 +381,7 @@ def main(argv=None):
                         for k, v in st.items():
                             if torch.is_tensor(v):
                                 st[k] = v.cpu()
-                    del x, target, known, occ, vel, loss
+                    del x, target, known, loss
                     torch.cuda.empty_cache()
                     while game_running():
                         time.sleep(300)

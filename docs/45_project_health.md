@@ -118,6 +118,7 @@
   - **같은 동작인지**: 자동조종 대기 상태(`zone_detour` 켬)로 띄운 노드의 발행·구독 토픽, 형식, QoS(신뢰성·지속성), 서비스·클라이언트 목록 40줄이 분리 전후 같았습니다. S84 하네스 60 s(같은 도착 간격 파일): 명령 시점 상태 나이 평균 8.36 → 8.33 ms(p95 22.74 → 22.85), 명령 간격 평균 20.00 → 20.00 ms(p5 17.28 → 17.26, p95 25.01 → 24.86), 명령 2,942개로 같음. gtest 446건, 실패 0, 건너뜀 9.
   - **남은 것**: 세션 람다와 야드 람다를 다른 단위로 옮기는 일은 하지 않았습니다. 둘 다 `main`의 지역 변수 수십 개를 참조로 잡고 있어 상태 구조체로 바꾸는 큰 수정이 필요하고, (b)는 이미 `planner_node.cpp`가 상한이라 (c)에서만 약 8 s를 벌 것으로 봅니다. (b)를 더 줄이려면 `planner_node.cpp`에 같은 방식(rclcpp 배선을 따로)을 쓰고, 헤더 인라인으로 남은 야드·`junction_turn`·`zone_planner` 함수를 `core_sources.cmake`의 `.cpp`로 옮깁니다(S80 방식; 시험·시뮬레이터 단위도 함께 빨라짐).
 - 2026-12-08 1차 끝(S80–S85 모두 main에 합치고 설치). 마지막 설치는 `42f0941`(S85): `planning_test` 172, `drive_logic_test` 167, `drive_rules_test` 11, `lateral_sim_test` 21 통과·7 건너뜀. 끝난 에이전트 작업 트리는 `삭제후보\ETS2-Autonomy-Lab\.claude\worktrees`로 옮겼습니다.
+- 2026-12-08 학습 `torch.compile`(사용자 결정: triton 설치). `triton-windows==3.9.0.post30`(torch 2.15 짝), 학습 단계 컴파일 기본(CUDA + triton). 학습 1.5–1.75배(224–228 표본/s), 검증 IoU 같음, 검증 손실 차이는 eager끼리의 차이 안. 자세한 것은 docs/44와 `apps/learn/README.md`.
 
 ## 남은 일
 
@@ -129,7 +130,7 @@
 | 빌드 | `planner_node.cpp`의 rclcpp 배선을 S85처럼 따로 빼기: 이제 헤더 수정 뒤 다시 빌드(53.8 s)의 상한 | |
 | 빌드 | 헤더에 인라인으로 남은 야드(`YardSession`, `yard_detail::Search::run`, `YardLibrary::load`)·`junction_turn::Turns`·`ZonePlanner::plan`·`StartSequence::update`를 `core_sources.cmake`의 `.cpp`로 | 시험과 시뮬레이터도 빨라짐 |
 | 빌드 | 시험 타깃에 nlohmann·gtest·BT 미리 컴파일한 헤더: 깨끗한 빌드 CPU 약 60 s | 벽시계 효과는 작음 |
-| 학습 | `torch.compile`로 GroupNorm·GELU·손실 묶기: `.venv-cuda`에 triton 설치 필요 | 사용자 결정 |
+| 학습 | ~~`torch.compile`~~ ✔ 학습 1.5–1.75배(아래 진행 기록) | 끝남 |
 | 도구 | `ros2 bag play`·`rosbag2_py`가 2026-12-07 21:35 녹화를 열다 access violation(`bag info`는 됨) | 원인 모름 |
 | 실행 | planner의 옆 차로 파일 읽기(`planner_node.cpp`)도 수정 시각을 보지 않음; `drive_hold`의 대기 루프 | 작음 |
 | 디스크 | `apps/learn/.venv`를 `.venv-cuda`로 합치기(`mcap` 등 옮기고 안내 고치기) | |

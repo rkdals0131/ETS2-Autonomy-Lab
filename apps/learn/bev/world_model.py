@@ -135,7 +135,7 @@ def _sin_cos_2d(h, w, d_model, device, dtype=torch.float32):
 
 
 def _pos_2d(h, w, d_model, device, dtype=torch.float32):
-    if torch.onnx.is_in_onnx_export() or torch.jit.is_tracing():
+    if torch.onnx.is_in_onnx_export() or torch.jit.is_tracing() or torch.compiler.is_compiling():
         return _sin_cos_2d.__wrapped__(h, w, d_model, device, dtype)
     return _sin_cos_2d(h, w, d_model, torch.device(device), dtype)
 
@@ -316,7 +316,10 @@ def _scalar(value, device, dtype):
 def world_model_loss(occ_logits, pred_vel, target, known, pos_weight=6.0):
     """Masked binary cross-entropy on occupancy + masked Smooth-L1 on occupied-cell velocities."""
     w = known.unsqueeze(2)
-    pw = _scalar(pos_weight, occ_logits.device, occ_logits.dtype)
+    if torch.compiler.is_compiling():
+        pw = torch.tensor(pos_weight, device=occ_logits.device, dtype=occ_logits.dtype)
+    else:
+        pw = _scalar(pos_weight, occ_logits.device, occ_logits.dtype)
     bce = F.binary_cross_entropy_with_logits(occ_logits, target[:, :, :2], pos_weight=pw, reduction="none")
     occ_loss = (bce * w).sum() / w.sum().clamp_min(1.0)
     occ_mask = (target[:, :, :1] > 0.5).to(pred_vel.dtype) * w
