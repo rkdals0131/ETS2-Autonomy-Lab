@@ -44,12 +44,12 @@ endif()
 # simulator, tests/ and research/ trees build from too.
 include(${CMAKE_CURRENT_SOURCE_DIR}/core_sources.cmake)
 ets2_autonomy_add_libraries(ets2_autonomy_core BEHAVIOR ets2_behavior ACC acc_controller)
-add_executable(drive_speed src/gt_drive_node.cpp)
+add_executable(drive_speed src/gt_drive_node.cpp src/drive_speed/ros_io.cpp)
 target_compile_features(drive_speed PRIVATE cxx_std_20)
 # The yard mode (S43) includes planning/ and control/ headers by their path under src.
 target_include_directories(drive_speed PRIVATE src)
 if(MSVC)
-  target_compile_options(drive_speed PRIVATE /bigobj)  # the session lambda's many ROS template instances
+  target_compile_options(drive_speed PRIVATE /bigobj)  # ros_io.cpp's many ROS template instances
 endif()
 target_link_libraries(drive_speed nlohmann_json::nlohmann_json acc_controller lcc_controller)
 ament_target_dependencies(drive_speed rclcpp ets2_msgs geometry_msgs nav_msgs std_msgs)

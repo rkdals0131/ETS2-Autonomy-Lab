@@ -1,6 +1,7 @@
 #include "control/drive_session.hpp"
 #include "control/frame_pacer.hpp"
 #include "control/node_spin.hpp"
+#include "drive_speed/ros_io.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/drive_command.hpp>
 #include <ets2_msgs/msg/drive_state.hpp>
@@ -128,8 +129,8 @@ int main(int argc,char** argv) {
     const auto zone_clock_start=Clock::now();
     const auto zone_clock=[&] {return std::chrono::duration<double>(Clock::now()-zone_clock_start).count();};
     planning::ZoneDetourRunner zone_runner{control::RigModel{}};
-    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr zone_grids;
-    if(zone_detour_on) zone_grids=node->create_subscription<nav_msgs::msg::OccupancyGrid>("/ets2/perception/occupancy",rclcpp::QoS(1),
+    drive_io::Subscription zone_grids;
+    if(zone_detour_on) zone_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy",rclcpp::QoS(1),
         [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
             const auto& q=m->info.origin.orientation;
             const double yaw=2*std::atan2(q.z,q.w),c=std::cos(yaw),sn=std::sin(yaw);
@@ -264,27 +265,27 @@ int main(int argc,char** argv) {
     // The yard mode's traffic (planning/yard_session.hpp: parked vehicles and trailers, standing traffic), from
     // the same GT messages as live.actors.
     std::vector<planning::YardTrafficBox> yard_traffic;
-    auto ds=node->create_subscription<ets2_msgs::msg::DriveState>("/ets2/drive/state",rclcpp::QoS(1),
+    auto ds=drive_io::subscribe<ets2_msgs::msg::DriveState>(*node,"/ets2/drive/state",rclcpp::QoS(1),
         [&](ets2_msgs::msg::DriveState::SharedPtr value){live.drive=std::move(value);live.drive_time=Clock::now();});
-    auto vs=node->create_subscription<ets2_msgs::msg::VehicleState>("/ets2/vehicle/state",rclcpp::QoS(1),
+    auto vs=drive_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),
         [&](ets2_msgs::msg::VehicleState::SharedPtr value){live.vehicle=std::move(value);live.vehicle_time=Clock::now();});
     // The MPC's allocator uses the engine gear (throttle map, shift freeze).
-    auto as=node->create_subscription<ets2_msgs::msg::ActuationState>("/ets2/vehicle/actuation",rclcpp::QoS(1),
+    auto as=drive_io::subscribe<ets2_msgs::msg::ActuationState>(*node,"/ets2/vehicle/actuation",rclcpp::QoS(1),
         [&](ets2_msgs::msg::ActuationState::SharedPtr value){live.actuation=std::move(value);live.actuation_time=Clock::now();});
     // The game's cruise control speed (0 when off) is the engage button in cruise mode; the
     // retarder step applied feeds the ACC's mass estimator.
-    auto pts=node->create_subscription<ets2_msgs::msg::PowertrainState>("/ets2/vehicle/powertrain",rclcpp::QoS(1),
+    auto pts=drive_io::subscribe<ets2_msgs::msg::PowertrainState>(*node,"/ets2/vehicle/powertrain",rclcpp::QoS(1),
         [&](ets2_msgs::msg::PowertrainState::SharedPtr value){live.powertrain=std::move(value);live.powertrain_time=Clock::now();});
     // The turn signal the planner wants (-1 left, 0 off, 1 right; -2/2 a junction's turn signal, which
     // starts no lane change: turn_signal.hpp), current for 1 s.
-    auto wss=node->create_subscription<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1),[&](std_msgs::msg::Int8::SharedPtr value) {
+    auto wss=drive_io::subscribe<std_msgs::msg::Int8>(*node,"/ets2/planning/turn_signal",rclcpp::QoS(1),[&](std_msgs::msg::Int8::SharedPtr value) {
         live.wanted_signal=std::clamp(int(value->data),-2,2);live.wanted_signal_time=Clock::now();
     });
-    auto pcs=node->create_subscription<std_msgs::msg::Float64>("/ets2/planning/speed_cap",rclcpp::QoS(1),[&](std_msgs::msg::Float64::SharedPtr value) {
+    auto pcs=drive_io::subscribe<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1),[&](std_msgs::msg::Float64::SharedPtr value) {
         planner_cap.receive(clock_s(),value->data);
     });
     // The planner's activate presses asked so far (a manual toll booth; activate_press.hpp).
-    auto acs=node->create_subscription<std_msgs::msg::UInt32>("/ets2/planning/activate",rclcpp::QoS(1),[&](std_msgs::msg::UInt32::SharedPtr value) {
+    auto acs=drive_io::subscribe<std_msgs::msg::UInt32>(*node,"/ets2/planning/activate",rclcpp::QoS(1),[&](std_msgs::msg::UInt32::SharedPtr value) {
         live.activate_requests=value->data;
     });
     const bool mpc=initial.longitudinal=="mpc",lateral_mpc=initial.lateral=="mpc";
@@ -292,14 +293,14 @@ int main(int argc,char** argv) {
     // geometry and wheel contact (the rear point and wheelbase follow the grounded axles,
     // kinematic_axles.hpp, so a lowered lift axle moves them), trailer and traffic.
     using Actor=TrafficObject;
-    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr ps;
-    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr config;
-    rclcpp::Subscription<ets2_msgs::msg::WheelState>::SharedPtr ws;
-    rclcpp::Subscription<ets2_msgs::msg::TrafficState>::SharedPtr ts;
+    drive_io::Subscription ps;
+    drive_io::Subscription config;
+    drive_io::Subscription ws;
+    drive_io::Subscription ts;
     // Connected trailer (relay: SDK placement, only while connected) for the MPC's hitch angle.
-    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr trs;
+    drive_io::Subscription trs;
     // The SDK job's cargo (latched) for the ACC's mass prior.
-    rclcpp::Subscription<ets2_msgs::msg::JobInfo>::SharedPtr cargo_sub;std::optional<AccCargo> acc_cargo;
+    drive_io::Subscription cargo_sub;std::optional<AccCargo> acc_cargo;
     // An invalid GT message ends a session (the exception leaves its spin). Outside a session (the
     // resident standby, discovery) it is dropped and reported at most every 5 s: one bad message
     // must not end the process.
@@ -312,7 +313,7 @@ int main(int argc,char** argv) {
     // GT pose, geometry and traffic: for the lane, and in cruise and autopilot mode for leads without one.
     const bool ground_truth=lane || resident;
     if(ground_truth) {
-        ps=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+        ps=drive_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
             const auto& p=msg->pose.position;const auto& q=msg->pose.orientation;
             if(msg->header.frame_id!="world" || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w))
                 return invalid_gt("Invalid GT ego pose");
@@ -321,7 +322,7 @@ int main(int argc,char** argv) {
         // The relay's latched configuration. A copy that does not parse (2026-10-21 20:16: one
         // arrived as Foxglove connected and ended the session) is dropped: the geometry already
         // known stays, and without one the session waits for a good copy.
-        config=node->create_subscription<std_msgs::msg::String>("/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr msg) {
+        config=drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr msg) {
             try {
                 const auto data=nlohmann::json::parse(msg->data);double front=0;
                 std::map<uint32_t,AxleWheel> wheels;
@@ -339,22 +340,22 @@ int main(int argc,char** argv) {
                     <<(live.front_axle>0?"keeping the known geometry":"waiting for a valid one")<<std::endl;
             }
         });
-        trs=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+        trs=drive_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
             const auto& q=msg->pose.orientation;
             if(msg->header.frame_id!="world" || !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) return invalid_gt("Invalid GT trailer pose");
             live.trailer_yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));live.trailer_time=Clock::now();
         });
-        cargo_sub=node->create_subscription<ets2_msgs::msg::JobInfo>("/ets2/game/job",rclcpp::QoS(1).transient_local(),[&](ets2_msgs::msg::JobInfo::SharedPtr m) {
+        cargo_sub=drive_io::subscribe<ets2_msgs::msg::JobInfo>(*node,"/ets2/game/job",rclcpp::QoS(1).transient_local(),[&](ets2_msgs::msg::JobInfo::SharedPtr m) {
             acc_cargo=AccCargo{m->active,m->cargo_loaded,m->cargo_mass_kg,m->cargo_unit_mass_kg};
             const auto with_trailer=acc_mass_prior(0,acc_cargo);
             std::cout<<"Job "<<(m->active?m->cargo_id:"none")<<", cargo "<<m->cargo_mass_kg<<" kg: ACC mass prior with a trailer "<<with_trailer.kg/1000<<" t (1-sigma "<<with_trailer.sigma_kg/1000<<" t)"<<std::endl;
         });
-        ws=node->create_subscription<ets2_msgs::msg::WheelState>("/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr msg) {
+        ws=drive_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr msg) {
             if(msg->index.size()!=msg->on_ground.size()) return invalid_gt("Misaligned wheel state arrays");
             for(size_t i=0;i<msg->index.size();++i) live.grounded[msg->index[i]]=msg->on_ground[i];
             live.wheels_received=true;
         });
-        ts=node->create_subscription<ets2_msgs::msg::TrafficState>("/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr msg) {
+        ts=drive_io::subscribe<ets2_msgs::msg::TrafficState>(*node,"/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr msg) {
             if(!msg->available || msg->header.frame_id!="world") return invalid_gt("GT traffic unavailable: "+msg->error);
             const auto n=msg->id.size();
             if(msg->x.size()!=n || msg->y.size()!=n || msg->yaw.size()!=n || msg->speed_mps.size()!=n || msg->length_m.size()!=n || msg->width_m.size()!=n ||
@@ -395,24 +396,24 @@ int main(int argc,char** argv) {
     std::vector<planning::YardGameEvent> yard_events;
     ets2_msgs::msg::TrailerState::SharedPtr trailer_states;Clock::time_point trailer_states_time{};
     std::optional<std::array<double,2>> fifth_wheel_base,trailer_hook;
-    rclcpp::Subscription<ets2_msgs::msg::JobTarget>::SharedPtr job_sub;
-    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr game_events_sub;
-    rclcpp::Subscription<ets2_msgs::msg::TrailerState>::SharedPtr trailers_sub;
-    rclcpp::Subscription<ets2_msgs::msg::VehicleConfiguration>::SharedPtr vehicle_config_sub;
+    drive_io::Subscription job_sub;
+    drive_io::Subscription game_events_sub;
+    drive_io::Subscription trailers_sub;
+    drive_io::Subscription vehicle_config_sub;
     // Its outputs: the plan being driven (C5; reliable, latched; empty points: cancelled) and the session's
     // status (JSON, planning/yard_session.hpp, with the node's "drive" part; latched).
-    rclcpp::Publisher<ets2_msgs::msg::Trajectory>::SharedPtr yard_path_pub;
-    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr yard_status_pub;
+    std::shared_ptr<const drive_io::Publisher<ets2_msgs::msg::Trajectory>> yard_path_pub;
+    std::shared_ptr<const drive_io::Publisher<std_msgs::msg::String>> yard_status_pub;
     if(pilot_mode) {
-        job_sub=node->create_subscription<ets2_msgs::msg::JobTarget>("/ets2/game/job_target",rclcpp::QoS(1).transient_local(),
+        job_sub=drive_io::subscribe<ets2_msgs::msg::JobTarget>(*node,"/ets2/game/job_target",rclcpp::QoS(1).transient_local(),
             [&](ets2_msgs::msg::JobTarget::SharedPtr m) {job_target=std::move(m);});
-        game_events_sub=node->create_subscription<std_msgs::msg::String>("/ets2/game/events",rclcpp::QoS(50),[&](std_msgs::msg::String::SharedPtr m) {
+        game_events_sub=drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/game/events",rclcpp::QoS(50),[&](std_msgs::msg::String::SharedPtr m) {
             yard_events.push_back(planning::parse_game_event(m->data));
             if(yard_events.size()>200) yard_events.erase(yard_events.begin());
         });
-        trailers_sub=node->create_subscription<ets2_msgs::msg::TrailerState>("/ets2/vehicle/trailers",rclcpp::QoS(1),
+        trailers_sub=drive_io::subscribe<ets2_msgs::msg::TrailerState>(*node,"/ets2/vehicle/trailers",rclcpp::QoS(1),
             [&](ets2_msgs::msg::TrailerState::SharedPtr m) {trailer_states=std::move(m);trailer_states_time=Clock::now();});
-        vehicle_config_sub=node->create_subscription<ets2_msgs::msg::VehicleConfiguration>("/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
+        vehicle_config_sub=drive_io::subscribe<ets2_msgs::msg::VehicleConfiguration>(*node,"/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
             [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m) {
                 if(m->hook_available && std::isfinite(m->hook_base_m[0]) && std::isfinite(m->hook_base_m[1])) fifth_wheel_base=std::array<double,2>{m->hook_base_m[0],m->hook_base_m[1]};
                 else fifth_wheel_base.reset();
@@ -427,29 +428,29 @@ int main(int argc,char** argv) {
                 }
                 trailer_hook=hook;
             });
-        yard_path_pub=node->create_publisher<ets2_msgs::msg::Trajectory>("/ets2/planning/yard_path",rclcpp::QoS(1).reliable().transient_local());
-        yard_status_pub=node->create_publisher<std_msgs::msg::String>("/ets2/planning/yard_status",rclcpp::QoS(1).reliable().transient_local());
+        yard_path_pub=drive_io::advertise<ets2_msgs::msg::Trajectory>(*node,"/ets2/planning/yard_path",rclcpp::QoS(1).reliable().transient_local());
+        yard_status_pub=drive_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/yard_status",rclcpp::QoS(1).reliable().transient_local());
     }
-    auto publisher=node->create_publisher<ets2_msgs::msg::DriveCommand>("/ets2/drive/command",rclcpp::QoS(1).best_effort());
-    auto service=node->create_client<ets2_msgs::srv::DriveControl>("/ets2/drive/control");
+    auto publisher=drive_io::advertise<ets2_msgs::msg::DriveCommand>(*node,"/ets2/drive/command",rclcpp::QoS(1).best_effort());
+    auto service=drive_io::control_client(*node,"/ets2/drive/control");
     // HUD inputs: LCC's path while it steers (empty otherwise, and at release) at 20 Hz; the
     // ACC mark rides on AssistState. hud_node turns them into the decal and Foxglove markers.
-    auto plan_path=node->create_publisher<nav_msgs::msg::Path>("/ets2/drive/plan",rclcpp::QoS(1).best_effort());
+    auto plan_path=drive_io::advertise<nav_msgs::msg::Path>(*node,"/ets2/drive/plan",rclcpp::QoS(1).best_effort());
     // The lateral MPC's own plan for the rear point over 1.5 s (debug, 20 Hz; empty unless it
     // steers on the MPC): what it intends, against what the truck then does.
-    auto mpc_plan=node->create_publisher<nav_msgs::msg::Path>("/ets2/drive/mpc_plan",rclcpp::QoS(1).best_effort());
+    auto mpc_plan=drive_io::advertise<nav_msgs::msg::Path>(*node,"/ets2/drive/mpc_plan",rclcpp::QoS(1).best_effort());
     const auto plan_clear=[&]() {
         nav_msgs::msg::Path path;path.header.frame_id="world";path.header.stamp=live.pose_stamp;plan_path->publish(path);mpc_plan->publish(path);
     };
     // Controller internals for recordings (50 Hz while armed) and the lane in use (1 Hz).
-    auto assist_state=node->create_publisher<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10));
-    auto lane_path=node->create_publisher<nav_msgs::msg::Path>("/ets2/drive/lane",rclcpp::QoS(1));
+    auto assist_state=drive_io::advertise<ets2_msgs::msg::AssistState>(*node,"/ets2/drive/assist",rclcpp::QoS(10));
+    auto lane_path=drive_io::advertise<nav_msgs::msg::Path>(*node,"/ets2/drive/lane",rclcpp::QoS(1));
     // Why it did what it did, for recordings (control/drive_debug.hpp): one JSON object every
     // 50 ms in a session (the speed caps and the winner, the steering, the lane against the provider's
     // files, the lane change, the stop point, the frame's time), every 0.5 s in the standby and once at
     // each session end. On by default (debug:=false: none).
     const bool debug_on=node->declare_parameter("debug",true);
-    auto debug_topic=node->create_publisher<std_msgs::msg::String>("/ets2/drive/debug",rclcpp::QoS(10));
+    auto debug_topic=drive_io::advertise<std_msgs::msg::String>(*node,"/ets2/drive/debug",rclcpp::QoS(10));
     const auto publish_debug=[&](const nlohmann::json& record) {
         std_msgs::msg::String text;text.data=record.dump();debug_topic->publish(text);
     };
@@ -463,7 +464,7 @@ int main(int argc,char** argv) {
     // it does not re-engage by itself. LCC keeps its axis: without a lane it searches.
     uint8_t taken=0;
     const auto axes=[&]() {const auto a=configuration.load()->axes()&~taken;return uint8_t(a|(auxiliary && (a&2)?4:0));};
-    const auto control=[&](bool enabled) {epoch=request_drive_control(node,service,owner,enabled,epoch,enabled?axes():0);};
+    const auto control=[&](bool enabled) {epoch=drive_io::request_control(node,service,owner,enabled,epoch,enabled?axes():0);};
     // The game's cruise control speed, 0 when off; NaN while unknown (paused, or no state for 1 s),
     // which is neither an "off" nor an "on" edge.
     // Read at the call (Clock::now()), like the GT's freshness checks.
@@ -539,7 +540,7 @@ int main(int argc,char** argv) {
         return text.str();
     };
     uint8_t stop_reason_said=0;
-    auto sps=node->create_subscription<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1),[&](ets2_msgs::msg::StopPoint::SharedPtr m) {
+    auto sps=drive_io::subscribe<ets2_msgs::msg::StopPoint>(*node,"/ets2/planning/stop",rclcpp::QoS(1),[&](ets2_msgs::msg::StopPoint::SharedPtr m) {
         if(stop_points.receive({m->path_id,m->s,m->reason,m->prefab_uid,m->number,m->other_path_id,m->other_s},signal_t(Clock::now()))) {
             stop_reason_said=stop_points.active()?m->reason:0;
             if(!stop_points.active()) {std::cout<<"Stop point cancelled"<<std::endl;return;}
