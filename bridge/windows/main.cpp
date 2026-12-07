@@ -114,13 +114,14 @@ int main(int argc,char** argv) {
         RenderCapture capture(owned,rig,patterns,config);
         std::atomic<uint64_t> stream_id{0};
         std::atomic<bool> capture_active{false};
-        std::atomic<uint64_t> dropped{0},sent{0},bytes_sent{0};Latency copy_time,encode_time,send_time;
+        std::atomic<uint64_t> dropped{0},sent{0},bytes_sent{0};Latency copy_time,encode_time,send_time,encode_wait,send_wait;
         std::atomic<uint64_t> consumed{0},encoded{0},encoded_bytes{0};
         // LiDAR scans left out of a bundle because their source views came from different frames.
         std::atomic<uint64_t> mixed_frame_lidars{0};
         LatestQueue<SensorBundle> read_queue;LatestQueue<Packet> send_queue;ReadBuffers read_buffers;
         std::mutex capture_access;
         Workers workers;
+        workers.wake_on_stop([&]{read_queue.close();send_queue.close();});
         workers.start([&]{
             auto fixed=static_messages(rig,patterns,session,source.configuration());add_sensor_configuration(fixed,source.configuration());ros.publish(fixed);
             uint64_t diagnostic_time=0,last_stamp=0,last_frame=0,last_gnss_us=0;
@@ -153,14 +154,17 @@ int main(int argc,char** argv) {
                 }
                 if(ticks()-diagnostic_time>=1000) {add_diagnostics(packet,{{"stamp_us",last_stamp},{"sent_bundles",sent.load()},{"bytes",bytes_sent.load()},
                     {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"capture_active",capture_active.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
-                    {"game_events",game_events.status()},{"configurations",configs.status()},{"status_published",status.published()},{"job_target",job_target.status()},{"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}});diagnostic_time=ticks();}
+                    {"game_events",game_events.status()},{"configurations",configs.status()},{"status_published",status.published()},{"job_target",job_target.status()},{"copy_elapsed",copy_time.snapshot()},{"encode_wait",encode_wait.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_wait",send_wait.snapshot()},{"send_elapsed",send_time.snapshot()}});diagnostic_time=ticks();}
                 if(!packet.data.empty()) ros.publish(packet);}
         });
-        workers.start([&]{std::unique_ptr<Mapping> mapping;Bytes bytes;GpuReadback gpu;while(workers.alive) {
+        // The core signals no event for OT_Bundles: its stream worker publishes finished bundles
+        // from a 2 ms loop, and the mapping appears with the first bundle.
+        workers.start([&]{std::unique_ptr<Mapping> mapping;Bytes bytes;GpuReadback gpu;PollTimer timer;while(workers.alive) {
             std::unique_lock access(capture_access);
             if(!mapping || !mapping->available()) mapping=std::make_unique<Mapping>(true);
+            bool got=false;
             if(mapping->available()) {if(bytes.empty()) bytes=read_buffers.take();const auto begin=microseconds();
-                if(mapping->read(bytes)) {
+                if((got=mapping->read(bytes))) {
                     auto bundle=decode_bundle(std::move(bytes));
                     if(bundle.manifest.at("stream_id")==stream_id.load()) {
                         gpu.read(bundle,mapping->producer(),map_images);copy_time.add(begin);++consumed;
@@ -170,14 +174,17 @@ int main(int argc,char** argv) {
                         } else read_buffers.put(std::move(bundle.data));
                     } else read_buffers.put(std::move(bundle.data));
                 }}
-            access.unlock();std::this_thread::sleep_for(2ms);
+            const bool mapped=mapping->available();
+            access.unlock();
+            if(!got) timer.sleep(mapped?2ms:20ms);
         }});
         if(encode_sensors) workers.start([&]{const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(hr)) throw std::runtime_error("COM worker initialization failed");
             struct ComEnd{~ComEnd(){CoUninitialize();}} com;
             Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
             if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&imaging)))) throw std::runtime_error("WIC initialization failed");
             LidarBeamPublisher beams;LidarRangeSchedule range_schedule(lidar_range_hz,lidar_range_still_hz);
-            while(workers.alive) {SensorBundle bundle;if(read_queue.pop(bundle)) {
+            while(workers.alive) {SensorBundle bundle;uint64_t pushed_us{};if(read_queue.pop_wait(bundle,100ms,&pushed_us)) {
+                encode_wait.add(pushed_us);
                 const auto demand=ros.demand();
                 if(publish_sensors) {
                     Packet latched{{{"session",session}},{}};beams.append(latched,bundle,*demand);
@@ -188,11 +195,12 @@ int main(int argc,char** argv) {
                 if(const auto mixed=packet.meta.find("mixed_frame_lidars");mixed!=packet.meta.end()) mixed_frame_lidars+=mixed->size();
                 if(!packet.data.empty()) {++encoded;encoded_bytes+=packet.data.size();
                     if(publish_sensors && send_queue.push(std::move(packet))) ++dropped;}
-            }else std::this_thread::sleep_for(2ms);}
+            }}
         });
         workers.start([&]{while(workers.alive) {
-            Packet packet;if(send_queue.pop(packet)) {if(packet.meta.at("native_stream")!=stream_id.load()) continue;const auto begin=microseconds();ros.publish(packet);send_time.add(begin);++sent;bytes_sent+=packet.data.size();}
-            else std::this_thread::sleep_for(2ms);
+            Packet packet;uint64_t pushed_us{};
+            if(send_queue.pop_wait(packet,100ms,&pushed_us)) {send_wait.add(pushed_us);if(packet.meta.at("native_stream")!=stream_id.load()) continue;
+                const auto begin=microseconds();ros.publish(packet);send_time.add(begin);++sent;bytes_sent+=packet.data.size();}
         }});
         const auto start=ticks();uint64_t report=0;Demand previous_demand;json outputs=json::object();bool overlay_was=false;
         while(workers.alive && !stopped && lease_ok && ticks()-start<remaining*1000) {
@@ -233,7 +241,8 @@ int main(int argc,char** argv) {
                 {"encoded_bundles",encoded.load()},{"encoded_bytes",encoded_bytes.load()},
                 {"camera_hz",camera_hz},{"lidar_hz",lidar_hz},
                 {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
-                {"copy_elapsed",copy_time.snapshot()},{"encode_elapsed",encode_time.snapshot()},{"send_elapsed",send_time.snapshot()}}.dump()<<std::endl;report=ticks();}
+                {"copy_elapsed",copy_time.snapshot()},{"encode_wait",encode_wait.snapshot()},{"encode_elapsed",encode_time.snapshot()},
+                {"send_wait",send_wait.snapshot()},{"send_elapsed",send_time.snapshot()}}.dump()<<std::endl;report=ticks();}
             std::this_thread::sleep_for(20ms);
         }
         workers.stop();

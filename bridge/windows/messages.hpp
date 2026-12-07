@@ -142,6 +142,11 @@ class LidarBeamPublisher {
 public:
     void append(Packet& packet,const SensorBundle& bundle,const Demand& demand);
 private:
-    std::map<std::string,std::vector<V>> published_;
+    // The beam grid as described; the directions follow from it alone.
+    struct Grid {
+        uint32_t columns=0;std::vector<double> elevations;std::array<double,3> azimuth{};
+        bool operator==(const Grid&) const=default;
+    };
+    std::map<std::string,Grid> published_;
 };
 }

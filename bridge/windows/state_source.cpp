@@ -23,14 +23,8 @@ StateSource::StateSource(const VehicleProfile& vehicle,const json& settings,cons
             struct ReaderEnd {HANDLE h;~ReaderEnd(){ReleaseMutex(h);}} reader_end{reader.h};
             Mapping mapping(false);
             if(!mapping.available()) throw std::runtime_error("SDK shared state unavailable");
-            // Poll OT_State every 1 ms; the game offers no event to wait on. sleep_for rounds up
-            // to the system timer resolution (15.6 ms by default, and nothing here raises it);
-            // a high-resolution waitable timer keeps the period without timeBeginPeriod.
-            HANDLE raw=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
-            if(!raw) raw=CreateWaitableTimerExW(nullptr,nullptr,0,TIMER_ALL_ACCESS); // before Windows 10 1803
-            Handle timer(raw);
-            if(!timer.h) throw std::runtime_error("Cannot create the SDK state poll timer");
-            LARGE_INTEGER period{};period.QuadPart=-10000; // 1 ms, relative, in 100 ns
+            // Poll OT_State every 1 ms; the game offers no event to wait on.
+            PollTimer timer;
             uint64_t last_stamp=0,last_frame=0;
             Bytes bytes;
             while(!stop.stop_requested()) {
@@ -65,8 +59,7 @@ StateSource::StateSource(const VehicleProfile& vehicle,const json& settings,cons
                         ready_.notify_all();
                     }
                 }
-                if(!SetWaitableTimer(timer.h,&period,0,nullptr,nullptr,FALSE) || WaitForSingleObject(timer.h,INFINITE)!=WAIT_OBJECT_0)
-                    throw std::runtime_error("SDK state poll timer failed");
+                timer.sleep(std::chrono::milliseconds(1));
             }
         } catch(...) {{std::lock_guard lock(mutex_);error_=std::current_exception();}ready_.notify_all();}
     });

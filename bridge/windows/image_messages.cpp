@@ -1,6 +1,8 @@
 #include "ros_cdr.hpp"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <algorithm>
+#include <charconv>
 #include <limits>
 #include <map>
 #include <immintrin.h>
@@ -39,6 +41,19 @@ static Bytes jpeg(IWICImagingFactory* factory,std::span<const uint8_t> rgba,uint
     STATSTG stat{};check(stream->Stat(&stat,STATFLAG_NONAME));Bytes data(static_cast<size_t>(stat.cbSize.QuadPart));
     LARGE_INTEGER zero{};check(stream->Seek(zero,STREAM_SEEK_SET,nullptr));ULONG read{};check(stream->Read(data.data(),static_cast<ULONG>(data.size()),&read));
     if(read!=data.size()) throw std::runtime_error("Incomplete JPEG output");return data;
+}
+// The core names a view "mirror" followed by its engine slot.
+static std::optional<int> mirror_slot(std::string_view camera) {
+    constexpr std::string_view prefix="mirror";
+    if(!camera.starts_with(prefix)) return std::nullopt;
+    int slot{};const auto* end=camera.data()+camera.size();
+    const auto [ptr,error]=std::from_chars(camera.data()+prefix.size(),end,slot);
+    if(error!=std::errc{} || ptr!=end) return std::nullopt;
+    return slot;
+}
+static json::const_iterator rig_view(const json& rig,std::string_view camera) {
+    const auto& views=rig.at("views");const auto slot=mirror_slot(camera);
+    return slot?std::find_if(views.begin(),views.end(),[&](const json& v){return v.at("slot").get<int>()==*slot;}):views.end();
 }
 static void append_camera_info(Packet& packet,const std::string& topic,uint64_t us,const std::string& frame,uint32_t width,uint32_t height,const json& projection,const json& vp,double scale) {
     const auto p=projection.get<std::array<double,16>>();
@@ -104,8 +119,7 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
         cabin_frames.push_back(frame_id);
         const auto& camera=pass.at("camera_at_compile");
         const auto& body=pass.at("ego_at_compile").at("pose_physics");
-        const auto view_name=view.at("camera").get<std::string>();
-        const auto mount=std::find_if(rig.at("views").begin(),rig.at("views").end(),[&](const auto& v){return "mirror"+std::to_string(v.at("slot").template get<int>())==view_name;});
+        const auto mount=rig_view(rig,view.at("camera").get_ref<const std::string&>());
         if(mount==rig.at("views").end()) throw std::runtime_error("Unconfigured render camera");
         // Derive the moving cabin parent from the actual rendered view and its fixed
         // mount. This includes render interpolation/suspension and excludes head pose.
@@ -131,8 +145,8 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
     };
     std::map<std::string,std::vector<LidarSource>> lidars;
     for(const auto& view:manifest.at("views")) {
-        const std::string mirror=view.at("camera");
-        const auto mount=std::find_if(rig.at("views").begin(),rig.at("views").end(),[&](const json& v){return "mirror"+std::to_string(v.at("slot").get<int>())==mirror;});
+        const auto& mirror=view.at("camera").get_ref<const std::string&>();
+        const auto mount=rig_view(rig,mirror);
         if(mount==rig.at("views").end()) throw std::runtime_error("Bundle camera is not in the configured rig");
         const auto name=mount->at("camera_id").get<std::string>(),base="/ets2/camera/"+name,frame=name+"_optical";
         const auto& meta=view.at("metadata");const auto& pass=meta.at("geometry_pass");const auto& camera=pass.at("camera_at_compile");
@@ -398,9 +412,10 @@ void LidarBeamPublisher::append(Packet& packet,const SensorBundle& bundle,const 
             if(desc.at("file")!=lidar_file) continue;
             const auto name=desc.at("name").get<std::string>();
             if(!demand.contains(topic(name))) continue;
-            auto beams=lidar_beam_directions(desc);
-            if(const auto found=published_.find(name);found!=published_.end() && found->second==beams) continue;
-            const uint32_t columns=desc.at("columns"),rows=static_cast<uint32_t>(beams.size()/columns);
+            Grid grid{desc.at("columns").get<uint32_t>(),desc.at("elevations_deg").get<std::vector<double>>(),desc.at("azimuth_deg").get<std::array<double,3>>()};
+            if(const auto found=published_.find(name);found!=published_.end() && found->second==grid) continue;
+            const auto beams=lidar_beam_directions(desc);
+            const uint32_t columns=grid.columns,rows=static_cast<uint32_t>(beams.size()/columns);
             const auto us=meta.at("geometry_pass").at("sdk_at_compile").at("paused_simulation_time_us").get<uint64_t>();
             append_cdr(packet,topic(name),beams.size()*12+1024,[&](Cdr& c){
                 header(c,us,name);c<<rows<<columns<<uint32_t{3};
@@ -414,7 +429,7 @@ void LidarBeamPublisher::append(Packet& packet,const SensorBundle& bundle,const 
                 }
                 c<<true;
             });
-            published_[name]=std::move(beams);
+            published_[name]=std::move(grid);
         }
     }
 }

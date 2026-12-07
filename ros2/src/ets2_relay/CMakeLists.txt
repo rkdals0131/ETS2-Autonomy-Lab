@@ -57,6 +57,12 @@ if(BUILD_TESTING)
   target_compile_definitions(overlay_writer_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
   target_compile_options(overlay_writer_test PRIVATE /W4 /EHsc /utf-8 /permissive- /external:anglebrackets /external:W0)
   target_link_libraries(overlay_writer_test relay_overlay_writer nlohmann_json::nlohmann_json ole32)
+  # The sensor pipeline's hand-off queue, without the game or ROS.
+  ament_add_gtest(relay_workers_test test/relay_workers_test.cpp TIMEOUT 60 ENV ROS_DOMAIN_ID=64)
+  target_compile_features(relay_workers_test PRIVATE cxx_std_20)
+  target_compile_definitions(relay_workers_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+  target_compile_options(relay_workers_test PRIVATE /W4 /EHsc /utf-8 /permissive- /external:anglebrackets /external:W0)
+  target_link_libraries(relay_workers_test relay_messages)
   # The hand-written serializers against the generated types of every topic they fill.
   foreach(package sensor_msgs geometry_msgs tf2_msgs rosgraph_msgs diagnostic_msgs vision_msgs)
     find_package(${package} REQUIRED)

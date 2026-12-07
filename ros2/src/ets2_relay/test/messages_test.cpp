@@ -915,7 +915,8 @@ namespace {
 struct Return {float range;uint32_t status,pixel;float depth;};
 // L_F with 2 rows (elevations -10 and 20 deg) of 3 columns (azimuths -30, 0 and 30 deg), seen by
 // co-mounted 2x2 views mirror0 (the axis), mirror1, ... of one frame, one list of returns per view.
-bridge::SensorBundle grid_lidar(const std::vector<std::vector<Return>>& returns) {
+// azimuth: first, last and step in degrees.
+bridge::SensorBundle grid_lidar(const std::vector<std::vector<Return>>& returns,std::array<double,3> azimuth={-30,30,30}) {
     const std::array<double,16> projection{1.5,0,0,0, 0,2,0,0, 0,0,-1,-.2, 0,0,-1,0};
     const std::array<double,12> identity{1,0,0,0, 0,1,0,0, 0,0,1,0};
     json views=json::array(),listed=json::array(),sources=json::array();bridge::Bytes blobs;
@@ -925,7 +926,7 @@ bridge::SensorBundle grid_lidar(const std::vector<std::vector<Return>>& returns)
         const json sdk={{"paused",false},{"frame_id",1300},{"render_time_us",6990000},{"simulation_time_us",5990000},{"paused_simulation_time_us",5240000}};
         const json lidar={{"file",mirror+"_lidar.bin"},{"name","L_F"},{"beam_count",6},{"encoding","range_f32_status_u32_pixel_u32_depth_f32"},
             {"sources",sources},{"axis_camera","mirror0"},{"source_width",2},{"camera_from_sensor",{1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0}},
-            {"columns",3},{"elevations_deg",{-10.0,20.0}},{"azimuth_deg",{-30.0,30.0,30.0}}};
+            {"columns",3},{"elevations_deg",{-10.0,20.0}},{"azimuth_deg",azimuth}};
         const json metadata={{"render_frame_id",500},
             {"geometry_pass",{{"sdk_at_compile",sdk},
                 {"camera_at_compile",{{"projection_modifier_flag",0},{"camera_rotation_row_major",identity},{"camera_world_xyz",{10.0,3.0,-20.0}},{"projection_row_major",projection}}},
@@ -997,6 +998,24 @@ TEST(Messages,LidarBeamsArePublishedOncePerDemand) {
     EXPECT_TRUE(none.data.empty());
     bridge::Packet back{{},{}};beams.append(back,bundle,wanted);
     EXPECT_FALSE(back.data.empty()); // demanded again after a gap
+}
+
+TEST(Messages,LidarBeamsFollowAChangedGrid) {
+    const std::vector<Return> returns(6,Return{10,0,0,10});
+    const bridge::Demand wanted{"/ets2/lidar/L_F/beams"};
+    bridge::LidarBeamPublisher beams;
+    bridge::Packet first{{},{}};beams.append(first,grid_lidar({returns}),wanted);
+    ASSERT_FALSE(first.data.empty());
+    // The same three columns, now at -15, 0 and 15 deg: a new table with the new directions.
+    const auto narrow=grid_lidar({returns},{-15,15,15});
+    bridge::Packet changed{{},{}};beams.append(changed,narrow,wanted);
+    const auto table=decode<sensor_msgs::msg::PointCloud2>(changed,"/ets2/lidar/L_F/beams");
+    ASSERT_EQ(table.data.size(),72u);
+    std::array<float,18> xyz{};std::memcpy(xyz.data(),table.data.data(),72);
+    // Row 0, column 0 by hand: (cos 10 cos 15, -cos 10 sin 15, -sin 10).
+    EXPECT_NEAR(xyz[0],.9512513,1e-6);EXPECT_NEAR(xyz[1],-.2548870,1e-6);EXPECT_NEAR(xyz[2],-.1736482,1e-6);
+    bridge::Packet same{{},{}};beams.append(same,narrow,wanted);
+    EXPECT_TRUE(same.data.empty());
 }
 
 TEST(Messages,LidarRangeAndBeamsRebuildThePoints) {
