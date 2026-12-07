@@ -1,5 +1,6 @@
 #pragma once
 #include "topics.hpp"
+#include "lidar_range.hpp"
 #include "motion_sensors.hpp"
 #include <cmath>
 #include <cstdint>
@@ -134,28 +135,6 @@ private:
     V last_pos_{};M last_rot_{};
 };
 Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride,LidarRangeSchedule* range_schedule=nullptr);
-// /ets2/lidar/<name>/range (16UC1): range in whole cm; no return (core status not 0) or too far: kLidarNoRange.
-inline constexpr uint16_t kLidarNoRange=65535;
-inline uint16_t lidar_range_cm(float range_m) {
-    const double cm=std::round(double(range_m)*100);
-    return std::isfinite(cm) && cm>=0 && cm<kLidarNoRange?static_cast<uint16_t>(cm):kLidarNoRange;
-}
-inline void encode_lidar_range_delta_shuffle(std::span<const uint16_t> cm,uint32_t rows,uint32_t columns,uint8_t* out) {
-    const size_t count=size_t(rows)*columns;
-    uint8_t* lo=out;uint8_t* hi=out+count;
-    for(uint32_t r=0;r<rows;++r) {
-        uint16_t prev=0;
-        for(uint32_t c=0;c<columns;++c) {
-            const size_t idx=size_t(r)*columns+c;
-            const uint16_t cur=cm[idx];
-            const int16_t d=static_cast<int16_t>(static_cast<uint16_t>(cur-prev));
-            const uint16_t z=static_cast<uint16_t>((static_cast<uint16_t>(d)<<1)^static_cast<uint16_t>(d>>15));
-            lo[idx]=static_cast<uint8_t>(z&0xFFu);
-            hi[idx]=static_cast<uint8_t>(z>>8);
-            prev=cur;
-        }
-    }
-}
 // Unit beam directions in the sensor frame, rows of elevations_deg by columns of azimuth_deg.
 std::vector<V> lidar_beam_directions(const json& description);
 // /ets2/lidar/<name>/beams (PointCloud2 x, y, z, latched): once while demanded, again on a change.

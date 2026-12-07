@@ -308,7 +308,7 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
                 std::memcpy(image,cm.data(),size_t(count)*2);
             });
             if(want_compressed_range) {
-                const auto fmt="16UC1; delta_zigzag_shuffle;"+std::to_string(elevations.size())+"x"+std::to_string(columns);
+                const auto fmt=lidar_range_compressed_format({static_cast<uint32_t>(elevations.size()),columns});
                 append_cdr(packet,compressed_range_topic,size_t(count)*2+512,[&](Cdr& c){
                     header(c,lidar_us,name);c<<fmt<<uint32_t(count*2);
                     auto* out=reinterpret_cast<uint8_t*>(c.get_current_position());
