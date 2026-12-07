@@ -1565,6 +1565,7 @@ sealed class LaneWalker
         // added here is the only way. A mismatch's lanes_ok keep, of the lanes reaching the route's
         // exit, those that get farthest (all of them when they get equally far).
         RouteGuide.Note? note = null, early = null;
+        string? mergeAtEntry = null;
         string? steered = null;
         ulong? routeWants = null;
         // A path starting inside the prefab takes the route's pass of it whose exit its curve reaches
@@ -1579,14 +1580,19 @@ sealed class LaneWalker
             // the prefab (its exit is the entry node), or only small-vehicle curves lead there (the
             // game's GPS routes the player's truck along them): those paths, fewest such curves first.
             var fallback = onRoute.Count == 0 ? LaneGraph.RouteFallback(view, start, kIn, routeExit) : [];
-            if (fallback.Count > 0)
+            // The route's exit as an entry of exits, its lanes counted with the small-vehicle curves these paths end on.
+            (int k, int lanes, bool sameLook, double turn, Dictionary<int, double> offsets, IMapObject? item) RouteExitEntry(List<(int start, List<int> curves, int exit, float length)> to)
             {
-                var exitDir = view.Direction(fallback[0].curves[^1], 1);
+                var exitDir = view.Direction(to[0].curves[^1], 1);
                 var exitAt = Lane.Flat(view.ToWorld(d.Nodes[routeExit].Position));
-                var ends = fallback.Select(p => p.curves[^1]).ToHashSet();
+                var ends = to.Select(p => p.curves[^1]).ToHashSet();
                 var exitOffsets = d.Nodes[routeExit].OutputLines.Where(c => view.Valid(c) || ends.Contains(c)).Distinct().ToDictionary(c => c, c => Left(Lane.Flat(view.Point(c, 1)), exitAt, exitDir));
                 var exitItem = Other(prefab.Nodes[routeIndex], prefab.Uid);
-                var exitEntry = (k: routeExit, lanes: Lanes(exitOffsets.Values), sameLook: exitItem is Road exitRoad && exitRoad.RoadType.ToString() == roadType, turn: Lane.Turn(entryHeading, exitDir), offsets: exitOffsets, item: exitItem);
+                return (routeExit, Lanes(exitOffsets.Values), exitItem is Road exitRoad && exitRoad.RoadType.ToString() == roadType, Lane.Turn(entryHeading, exitDir), exitOffsets, exitItem);
+            }
+            if (fallback.Count > 0)
+            {
+                var exitEntry = RouteExitEntry(fallback);
                 onRoute = fallback.Select(p => (exit: exitEntry, path: p, shift: node is null ? 0 : Math.Abs(Rank(exitEntry.offsets[p.curves[^1]], exitEntry.offsets.Values) - entryRank)))
                     .OrderBy(x => x.path.curves.Count(c => !view.Valid(c))).ThenBy(x => x.shift).ThenBy(x => x.path.length).ToList();
                 Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route exit {routeExit} only {(routeExit == kIn ? "back through the entry node" : "along small-vehicle curves")}: curves [{string.Join(',', onRoute[0].path.curves)}]");
@@ -1595,7 +1601,10 @@ sealed class LaneWalker
             if (onRoute.Any(x => Closed(x.path.curves, routeExit) is null)) onRoute = onRoute.Where(x => Closed(x.path.curves, routeExit) is null).ToList();
             else if (onRoute.Count > 0) Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: the route's exit {routeExit} is closed to the player");
             if (onRoute.Any(x => !Barred(x.path.curves))) onRoute = onRoute.Where(x => !Barred(x.path.curves)).ToList();
+            // Every entry lane's paths to the route's exit; an entry lane no ordinary path takes there, its fallback.
             var routePaths = paths.Where(p => p.exit == routeExit).Concat(fallback).ToList();
+            foreach (int c in inputs)
+                if (c != start && !routePaths.Any(p => p.start == c)) routePaths.AddRange(LaneGraph.RouteFallback(view, c, kIn, routeExit));
             var lanesOk = routePaths.Select(p => node is null ? 0 : Rank(Left(Lane.Flat(view.Point(p.start, 0)), entryPoint, heading), entryOffsets)).Distinct().Order().ToArray();
             var routeOffsets = RouteAhead.ExitOffsets(view, routePaths, routeExit);
             ahead.Reset();
@@ -1643,6 +1652,25 @@ sealed class LaneWalker
             }
             else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead.Length > 0 ? lanesAhead : lanesOk, entryRank)
                 {Leave = node is null ? null : Parting(best.path.curves, routePaths.Select(p => p.curves).ToList())};
+            // Every path of this lane closed to the player while an open path of another entry lane, one lane away, takes the
+            // route on: this lane ends at the entry and merges into that one, instead of running to the wall.
+            if (onRoute.Count == 0 && node is not null && open.Count == 0)
+            {
+                var merges = routePaths.Where(p => p.start != start && Closed(p.curves, routeExit) is null)
+                    .Select(p => (path: p, gap: Vector2.Distance(Lane.Flat(view.Point(p.start, 0)), entryPoint)))
+                    .Where(x => x.gap <= Lane.MergeLimit && Lane.Turn(entryHeading, view.Direction(x.path.start, 0)) <= Lane.JoinTurnLimit)
+                    .OrderBy(x => Barred(x.path.curves)).ThenBy(x => x.gap).ThenBy(x => x.path.curves.Count(c => !view.Valid(c))).ThenBy(x => x.path.length).ToList();
+                if (merges.Count > 0)
+                {
+                    var into = merges[0].path;
+                    var exitEntry = RouteExitEntry(routePaths.Where(p => p.exit == routeExit).ToList());
+                    best = (exitEntry, into, Math.Abs(Rank(exitEntry.offsets[into.curves[^1]], exitEntry.offsets.Values) - entryRank));
+                    string side = Left(Lane.Flat(view.Point(into.start, 0)), entryPoint, entryHeading) > 0 ? "left" : "right";
+                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: every path of lane rank {entryRank} is closed to the player: it merges {side} into entry curve {into.start} {merges[0].gap:F2} m away, curves [{string.Join(',', into.curves)}] to the route's exit {routeExit}");
+                    start = into.start;join = merges[0].gap;joinTurn = Lane.Turn(entryHeading, view.Direction(start, 0));
+                    mergeAtEntry = side;rule = "route_merge";++RouteTaken;
+                }
+            }
         }
         // Metres along this lane's path from the prefab's entry to where it is half a lane farther from every path to
         // the route's exit than at the entry (past there no lane change reaches them); null: it never gets so far.
@@ -1674,22 +1702,25 @@ sealed class LaneWalker
         // reaching start that does not reach k (the lane the truck is in). Null when there is none, or none reaches k.
         (int[] ok, int lane)? InsideEntry(int k)
         {
-            HashSet<int> Reach(int c0)
+            bool Exists(int c) => c >= 0 && c < d.NavCurves.Count;
+            HashSet<int> Reach(int c0, Func<int, bool> follow)
             {
                 var seen = new HashSet<int>();var stack = new Stack<int>([c0]);
-                while (stack.Count > 0) {int x = stack.Pop();if (!seen.Add(x)) continue;foreach (var y in d.NavCurves[x].NextLines.Where(view.Valid)) stack.Push(y);}
+                while (stack.Count > 0) {int x = stack.Pop();if (!seen.Add(x)) continue;foreach (var y in d.NavCurves[x].NextLines.Where(follow)) stack.Push(y);}
                 return seen;
             }
             var outs = d.Nodes[k].OutputLines.Where(view.Valid).ToHashSet();
+            var smallOuts = d.Nodes[k].OutputLines.Where(Exists).ToHashSet();
             for (int kk = 0; kk < n; ++kk)
             {
                 var ins = d.Nodes[kk].InputLines.Where(view.Valid).Distinct().ToArray();
-                var reach = ins.ToDictionary(c => c, Reach);
+                var reach = ins.ToDictionary(c => c, c => Reach(c, view.Valid));
                 int from = Array.FindIndex(ins, c => reach[c].Contains(start) && !reach[c].Overlaps(outs));
                 if (from < 0) continue;
                 var o = Lane.Flat(view.Point(ins[from], 0));var h = view.Direction(ins[from], 0);
                 var offsets = ins.Select(c => Left(Lane.Flat(view.Point(c, 0)), o, h)).ToArray();
-                var ok = ins.Where(c => reach[c].Overlaps(outs)).Select(c => Rank(Left(Lane.Flat(view.Point(c, 0)), o, h), offsets)).Distinct().Order().ToArray();
+                // The walker's fallback: an entry lane reaching k only along small-vehicle curves reaches it too.
+                var ok = ins.Where(c => reach[c].Overlaps(outs) || Reach(c, Exists).Overlaps(smallOuts)).Select(c => Rank(Left(Lane.Flat(view.Point(c, 0)), o, h), offsets)).Distinct().Order().ToArray();
                 return ok.Length == 0 ? null : (ok, Rank(0, offsets));
             }
             return null;
@@ -1734,7 +1765,8 @@ sealed class LaneWalker
         // Lane notes: where the path starts inside the prefab, the rank and count of the exit (no
         // road before); and whether the followed lane ends in this prefab (LaneEndIn).
         if (node is null) LaneNotes.Add((from, new("lanes", exitRank, chosenExit.lanes, null)));
-        if (LaneEndIn(view, node, kIn, start, chosen.curves, chosenExit.k, exitOf, paths, sink, from, entryPoint, entryOffsets, e => Rank(chosenExit.offsets[e], chosenExit.offsets.Values)) is {} end)
+        if (mergeAtEntry is not null) LaneNotes.Add((from, LaneNote.End(mergeAtEntry)));
+        else if (LaneEndIn(view, node, kIn, start, chosen.curves, chosenExit.k, exitOf, paths, sink, from, entryPoint, entryOffsets, e => Rank(chosenExit.offsets[e], chosenExit.offsets.Values)) is {} end)
         {
             LaneNotes.Add((end.index, LaneNote.End(end.merge)));
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: lane at rank {entryRank} ends {end.why}, merges {end.merge}");

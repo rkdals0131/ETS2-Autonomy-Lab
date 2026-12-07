@@ -19,7 +19,7 @@ static class FollowCheck
     public static int SelfTest(Dictionary<string, string> options, string game)
     {
         string testdata = Path.Combine(Environment.CurrentDirectory, "bridge", "map_lane_provider", "testdata");
-        string[] fixtures = options.TryGetValue("--fixture", out var one) ? [one] : [Path.Combine(testdata, "drive-20261207.json"), Path.Combine(testdata, "drive-20261207-0308.json")];
+        string[] fixtures = options.TryGetValue("--fixture", out var one) ? [one] : [Path.Combine(testdata, "drive-20261207.json"), Path.Combine(testdata, "drive-20261207-0308.json"), Path.Combine(testdata, "drive-20261207-2135.json")];
         int failures = 0, checks = 0;
         void Check(bool ok, string what)
         {
@@ -65,7 +65,8 @@ static class FollowCheck
 
     // lanes: a lane started at from leaves prefab by exit; kept: the lane started at from holds the truck at every pose
     // (held) or at none; mismatch: the lane started at from has the route_lane_mismatch at prefab with lanes_ok and lane,
-    // and leave_s that far (leave_m, within within_m) from it.
+    // and leave_s that far (leave_m, within within_m) from it, or none (leave_m null); lane_end: the lane started at from
+    // has a lane_end merging to the side merge within within_m of the point at.
     static void Generic(World world, JsonElement root, Action<bool, string> Check)
     {
         var routes = root.GetProperty("routes");
@@ -98,12 +99,26 @@ static class FollowCheck
             ulong prefab = Hex(c.GetProperty("prefab"));
             var ok = c.GetProperty("lanes_ok").EnumerateArray().Select(x => x.GetInt32()).ToArray();
             int rank = c.GetProperty("lane").GetInt32();
-            double leave = c.GetProperty("leave_m").GetDouble(), within = c.GetProperty("within_m").GetDouble();
+            double? leave = c.GetProperty("leave_m").ValueKind == JsonValueKind.Null ? null : c.GetProperty("leave_m").GetDouble();
+            double within = c.TryGetProperty("within_m", out var w) ? w.GetDouble() : 0;
             var lane = Lane(world, from, 600);
             var found = lane.RouteEvents.Where(e => e.Note.Type == "route_lane_mismatch" && e.Note.Prefab == prefab).Select(e => e.Note).FirstOrDefault();
-            Check(found is not null && found.LanesOk.SequenceEqual(ok) && found.Lane == rank && found.Leave is double l && Math.Abs(l - leave) <= within,
-                $"{c.GetProperty("name").GetString()}: the lane from {from} has route_lane_mismatch at {prefab:x}, lanes [{string.Join(',', ok)}], lane {rank}, parting {leave:F1} m in"
+            Check(found is not null && found.LanesOk.SequenceEqual(ok) && found.Lane == rank && (leave is double want ? found.Leave is double l && Math.Abs(l - want) <= within : found.Leave is null),
+                $"{c.GetProperty("name").GetString()}: the lane from {from} has route_lane_mismatch at {prefab:x}, lanes [{string.Join(',', ok)}], lane {rank}, {(leave is null ? "no parting point" : $"parting {leave:F1} m in")}"
                 + (found is null ? " (none)" : $" (lanes [{string.Join(',', found.LanesOk)}], lane {found.Lane}, parting {found.Leave:F1} m in)"));
+        }
+        foreach (var c in Section("lane_end"))
+        {
+            world.Route = UseRoute(routes.GetProperty(c.GetProperty("route").GetString()!));
+            var from = Read(c.GetProperty("from"));
+            string merge = c.GetProperty("merge").GetString()!;
+            var at = new Vector2((float)c.GetProperty("at")[0].GetDouble(), (float)c.GetProperty("at")[1].GetDouble());
+            double within = c.GetProperty("within_m").GetDouble();
+            var lane = Lane(world, from, 300);
+            var ends = lane.LaneEnds.Select(e => (e.Merge, At: lane.Points.MinBy(q => Math.Abs(q.S - e.S)))).Select(e => (e.Merge, Off: Vector2.Distance(new((float)e.At.X, (float)e.At.Y), at))).ToList();
+            Check(ends.Any(e => e.Merge == merge && e.Off <= within),
+                $"{c.GetProperty("name").GetString()}: the lane from {from} ends merging {merge} within {within:F1} m of ({at.X:F1}, {at.Y:F1})"
+                + $" ({(ends.Count == 0 ? "no lane end" : string.Join("; ", ends.Select(e => $"merging {e.Merge ?? "nowhere"} {e.Off:F2} m away")))})");
         }
     }
 
