@@ -588,7 +588,7 @@ TEST(JunctionYield,PassingSpeedIsDriveSpeedsJunctionCap) {
     const double capped=planning::yield_detail::passing_speed(lane,j,on);
     EXPECT_LT(capped,curve);
     EXPECT_NEAR(capped,junction_cap(junction_radius(lane,j.s,j.s_end)),1e-12);
-    EXPECT_NEAR(capped*3.6,std::sqrt(1.5*10.0)*3.6,.6);                // about 13.9 km/h at R 10 (a 1.5 there)
+    EXPECT_NEAR(capped*3.6,std::sqrt(2.0*10.0)*3.6,.6);                // about 16.1 km/h at R 10 (a 2.0 there)
     // drive_speed's cap on the same lane, the reference point at x: the yield profile's cap there.
     junction_turn::Turns turns;
     LanePath driven=lane;

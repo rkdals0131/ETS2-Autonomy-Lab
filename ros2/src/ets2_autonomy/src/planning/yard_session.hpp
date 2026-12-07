@@ -470,7 +470,8 @@ private:
             if(std::isfinite(prev_trailer_[0]) && t_-prev_trailer_t_<=s_.trailer_jump_age_s &&
                std::hypot(in.job.trailer_x-prev_trailer_[0],in.job.trailer_y-prev_trailer_[1])>s_.trailer_jump_m) {
                 trailer_jump_t_=t_;
-                log_.push_back("Yard: the trailer moved "+fmt(std::hypot(in.job.trailer_x-prev_trailer_[0],in.job.trailer_y-prev_trailer_[1]))+" m in one reading");
+                if(task_!=YardTask::None)
+                    log_.push_back("Yard: the trailer moved "+fmt(std::hypot(in.job.trailer_x-prev_trailer_[0],in.job.trailer_y-prev_trailer_[1]))+" m in one reading");
             }
             prev_trailer_={in.job.trailer_x,in.job.trailer_y};prev_trailer_t_=t_;
         }

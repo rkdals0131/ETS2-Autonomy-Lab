@@ -79,6 +79,7 @@
 //    plan, the lowest cap of Slow and Creep (cap `conflict`), creep, the C9-5 record of the span that
 //    decides. A log line when a span's decision key changes ("turn <uid>: ...") and when the space its
 //    path needs changes ("turn <uid>: path ... needs the oncoming lane from s ... to ...").
+#include "defaults.hpp"
 #include "junction_speed.hpp"
 #include "lane_gap.hpp"
 #include "path_following.hpp"
@@ -319,7 +320,7 @@ struct Inputs {
     double t=0;                        // s, monotonic
     double front_m=4.66;               // reference point to the front bumper, m
     double speed=0;                    // m/s
-    double deceleration=.45;           // the curve speed rule's (curve_deceleration_mps2)
+    double deceleration=DrivingParameters{}.curve_deceleration_mps2;   // the curve speed rule's
     bool cap=false,paths=false;        // junction_speed_cap, junction_paths
     const std::vector<TrafficObject>* actors=nullptr;
     double ego_z=NAN,grade=NAN;
@@ -340,6 +341,7 @@ struct Frame {
     double cap=INFINITY;               // m/s (cap on); infinite: no junction caps the speed
     std::string cap_prefab;            // the span that gives it, its radius and the distance from the
     double cap_radius_m=INFINITY,cap_distance_m=NAN; // reference point to its start (<= 0: inside)
+    double cap_span_mps=INFINITY;      // that span's own cap (cap is its profile before the span)
     std::string wide;                  // the wide turns in use ahead: "<uid> +1.25 m right", "" none
     std::vector<std::string> log;      // lines for drive.log
     // Turn conflicts (docs/43; empty with conflicts off):
@@ -960,7 +962,7 @@ private:
             const double v=junction_cap(cached.second,s_.cap);
             if(!std::isfinite(v)) continue;
             const double cap=x>=la?v:std::sqrt(v*v+2*in.deceleration*(la-x));
-            if(cap<out.cap) {out.cap=cap;out.cap_prefab=span.prefab;out.cap_radius_m=cached.second;out.cap_distance_m=la-x;}
+            if(cap<out.cap) {out.cap=cap;out.cap_prefab=span.prefab;out.cap_radius_m=cached.second;out.cap_distance_m=la-x;out.cap_span_mps=v;}
         }
     }
 };

@@ -34,6 +34,7 @@
 // stopped_lead_range_m (the others "withheld" under leads), a virtual car instead of a nearer vehicle
 // when it asks for the lower speed.
 #include "acc_mpc.hpp"
+#include "curve_lead.hpp"
 #include "stop_point.hpp"
 #include <nlohmann/json.hpp>
 #include <array>
@@ -63,16 +64,16 @@ struct SpeedCaps {
     }
 };
 
-// The lead the ACC follows this frame: a vehicle, the lane end's or the stop point's virtual car.
-enum class LeadKind {None,Vehicle,LaneEnd,StopLine};
+enum class LeadKind {None,Vehicle,LaneEnd,StopLine,Curve};
 inline LeadKind lead_kind(const std::optional<uint64_t>& id) {
     if(!id) return LeadKind::None;
     if(*id==lane_end_lead_id) return LeadKind::LaneEnd;
     if(*id==stop_point_lead_id) return LeadKind::StopLine;
+    if(*id==curve_lead_id) return LeadKind::Curve;
     return LeadKind::Vehicle;
 }
 inline const char* lead_name(LeadKind k) {
-    return k==LeadKind::Vehicle?"lead":k==LeadKind::LaneEnd?"lane_end":k==LeadKind::StopLine?"stop_line":"";
+    return k==LeadKind::Vehicle?"lead":k==LeadKind::LaneEnd?"lane_end":k==LeadKind::StopLine?"stop_line":k==LeadKind::Curve?"curve_lead":"";
 }
 inline const char* acc_mode_name(uint8_t mode) {
     switch(mode) {
@@ -116,7 +117,7 @@ struct Frame {
     SpeedCaps caps;std::string winner;uint8_t acc_mode=0;
     LeadKind lead=LeadKind::None;
     std::optional<uint64_t> vehicle_id;double vehicle_gap=NAN,vehicle_speed=NAN;  // the nearest vehicle ahead (lead or not)
-    double lane_end_gap=NAN,stop_line_gap=NAN;   // the MPC's virtual cars' gaps when placed this frame
+    double lane_end_gap=NAN,stop_line_gap=NAN,curve_lead_gap=NAN,curve_lead_speed=NAN;
     // P1-12 (acc_leads.hpp): the range a stopped lead goes to the MPC within, the leads placed but not
     // given for being stopped beyond it, and why drive_speed resumed out of HOLD this frame.
     double stopped_lead_range_m=NAN;bool lane_end_withheld=false,stop_line_withheld=false,vehicle_withheld=false;
@@ -187,6 +188,7 @@ inline nlohmann::json to_json(const Frame& f) {
     }
     if(std::isfinite(f.lane_end_gap)) {leads["lane_end"]={{"gap",num(f.lane_end_gap,1)}};if(f.lane_end_withheld) leads["lane_end"]["withheld"]=true;}
     if(std::isfinite(f.stop_line_gap)) {leads["stop_line"]={{"gap",num(f.stop_line_gap,1)}};if(f.stop_line_withheld) leads["stop_line"]["withheld"]=true;}
+    if(std::isfinite(f.curve_lead_gap)) {nlohmann::json cv={{"gap",num(f.curve_lead_gap,1)}};put(cv,"speed",f.curve_lead_speed,2);leads["curve"]=std::move(cv);}
     if(!leads.empty()) speed["leads"]=std::move(leads);
     put(speed,"stopped_lead_range_m",f.stopped_lead_range_m,1);
     put(speed,"resume",f.resume);

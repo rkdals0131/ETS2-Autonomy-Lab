@@ -211,7 +211,7 @@ struct YieldSettings {
     // from standstill launch_delay_s before it moves, then launch_mps2 (also when moving) up to the
     // cruise speed; through a junction passing_fraction of its passing speed (the ACC holds below the cap).
     double launch_mps2=.7,launch_delay_s=.75,passing_fraction=.94;
-    double lateral_accel_mps2=2,curve_decel_mps2=.45;
+    double lateral_accel_mps2=2.5,curve_decel_mps2=.45;
     // A merge into a flow above ours (P1-13, the header's merge rule): a vehicle that would overlap may
     // still come behind the truck when it can follow it braking at most follow_decel_mps2, without
     // stopping, keeping follow_gap_m + follow_headway_s * its speed; and one ahead of the truck only has

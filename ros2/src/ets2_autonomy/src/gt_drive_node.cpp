@@ -29,6 +29,7 @@
 #include "control/lane_source.hpp"
 #include "control/frame_inputs.hpp"
 #include "control/speed_pid.hpp"
+#include "control/curve_lead.hpp"
 #include "control/curve_speed.hpp"
 #include "control/disengage_log.hpp"
 #include "control/drive_debug.hpp"
@@ -437,7 +438,7 @@ int main(int argc,char** argv) {
         for(const int side:{0,-1,1}) {
             std::unique_ptr<LanePath> fresh;
             try {fresh=lane_source.load(side);}
-            catch(const std::exception& e) {if(!side) lane_problem=std::string("lane file unusable: ")+e.what();continue;}
+            catch(const std::exception& e) {if(!side) lane_problem=is_no_lane_error(e.what())?std::string(e.what()):std::string("lane file unusable: ")+e.what();continue;}
             const auto p=fresh->track(x,y);
             if(p.d<=fresh->width/2 && fresh->remaining()>50) {if(!best.first || p.d<best_d) {best_d=p.d;best={std::move(fresh),side};}}
             else if(!side) lane_problem="lane file is "+std::to_string(p.d)+" m from the truck, "+std::to_string(fresh->remaining())+" m ahead";
@@ -531,6 +532,7 @@ int main(int argc,char** argv) {
         // Which lead the ACC gets (the vehicle or a virtual one) and the resume out of HOLD once what the
         // truck stopped for has gone (acc_leads.hpp); the lead of the last frame (its acceleration).
         acc_leads::LeadChoice lead_choice;acc_leads::HoldRelease hold_release;LeadTracker::Lead last_lead;
+        curve_lead::Gate curve_lead_gate;
         if(lane) std::cout<<"Lateral: "<<(lateral_mpc?"MPC":"pure pursuit")<<std::endl;
         uint64_t pedal_sequence=0;Clock::time_point next_lane_read=started+500ms,next_hud=started,next_lane_publish=started;
         // The speed limits ahead (limit_preview): the events of the lane in use (read every 0.25 s, and at
@@ -678,7 +680,13 @@ int main(int argc,char** argv) {
                 std::string problem;
                 // Through junction_turns: a lane with a wide turn spliced in is extended from its unspliced copy.
                 if(lane) try {junction_turns.extend(*lane,lane_source.file(lane_side));} catch(const std::exception& e) {moved=true;problem=e.what();}
-                if(!lane || !(was_on_lane || was_kept)) {
+                if(lane_side!=0 && problem.starts_with("Cannot open lane file ")) problem="side lane gone with the main reset";
+                const bool turn_hold_main=lane && !moved && lane_side==0 && !driver_steering && lane->remaining()>50 &&
+                    lane->project(rear_point(frame)[0],rear_point(frame)[1],lane->progress,lane->progress+LanePath::track_window_m).d<=0.75*lane->width+1.5;
+                if(moved && lane_side==0 && is_no_lane_error(problem)) {
+                    if(problem!=file_problem) std::cout<<"Lane file: "<<problem<<"; dropping path "<<lane->path_id<<std::endl;
+                    lane.reset();merge.reset();lane_problem=problem;files_checked=false;
+                } else if((!lane || !(was_on_lane || was_kept)) && !turn_hold_main) {
                     if(auto [fresh,side]=find_lane(frame);fresh) {lane=std::move(fresh);lane_side=side;lane_replaced=true;}
                     problem.clear();files_checked=false;
                 } else if(moved) {
@@ -786,6 +794,7 @@ int main(int argc,char** argv) {
             auto steering_target=settings->steering_target;double steering_rate=0;
             double path_error=0,path_offset=0,remaining=0,lead_gap=std::numeric_limits<double>::infinity(),lead_ahead=lead_gap;
             std::optional<uint64_t> lead_id;double lead_speed=0;uint64_t lead_combination=0;
+            curve_lead::Lead clead{};bool clead_active=false;
             // MPC lead: bumper-to-bumper gap; front_offset is the gap reference point to the front bumper.
             double front_offset=frame.front_axle+settings->front_overhang_m,cruise_target=speed_target;
             if(ground_truth && (now-frame.pose_time>200ms || now-frame.traffic_time>200ms)) throw std::runtime_error("Current GT pose/traffic observation is unavailable");
@@ -909,15 +918,15 @@ int main(int argc,char** argv) {
                     steering_target=std::clamp(wheel_angle/settings->steering_angle_per_unit_rad,-1.0,1.0);
                     steering_rate=wheel_rate/settings->steering_angle_per_unit_rad;
                     if(acc) {
-                        // Curve speed from the lane ahead (curve_speed.hpp).
-                        const double curve=curve_speed(*lane,goal.s,settings->lateral_acceleration_mps2,settings->curve_deceleration_mps2);
+                        const bool has_trailer=now-frame.trailer_time<=200ms;
+                        const double a_lat=curve_lateral_acceleration(*settings,has_trailer);
+                        const double curve=curve_speed(*lane,goal.s,a_lat,settings->curve_deceleration_mps2,700,5,10,settings->curve_early_s);
                         dbg.caps.set(drive_debug::Curve,curve);
                         speed_target=std::min(speed_target,curve);
                         if(cap_on && std::isfinite(junction.cap)) {
                             dbg.caps.set(drive_debug::Junction,junction.cap);
                             dbg.junction_prefab=junction.cap_prefab;dbg.junction_radius_m=junction.cap_radius_m;dbg.junction_distance_m=junction.cap_distance_m;
                         }
-                        // The junction speed cap (junction_speed.hpp), said once per junction when it slows the truck.
                         if(cap_on && junction.cap<speed_target) {
                             if(junction.cap_prefab!=junction_cap_said) {
                                 std::cout<<"Junction speed cap: "<<std::lround(junction.cap*36)/10.0<<" km/h for junction "<<junction.cap_prefab<<" (R "
@@ -928,10 +937,15 @@ int main(int argc,char** argv) {
                             speed_target=junction.cap;
                         }
                         cruise_target=speed_target;
-                        // The PID stops at the lane end on a speed ramp; the MPC sees a stopped car
-                        // there, placed so its 5 m standstill gap leaves the rear point 1 m short; at an
-                        // entry (the route's end, a facility, a ferry: stop_point.hpp's lane_end_is_entry)
-                        // the front bumper stop_margin_m short, as at a stop line there.
+                        if(mpc) {
+                            std::vector<curve_lead::Point> cpoints;
+                            curve_lead::lane_points(*lane,goal.s,a_lat,cpoints);
+                            if(cap_on && std::isfinite(junction.cap_span_mps) && std::isfinite(junction.cap_distance_m))
+                                cpoints.push_back({junction.cap_distance_m,junction.cap_span_mps});
+                            clead=curve_lead::choose(cpoints,settings->curve_braking_mps2,settings->following_time_s,settings->curve_early_s);
+                            clead_active=curve_lead_gate.update(clead,frame.vehicle->speed_mps);
+                            if(clead_active) {dbg.curve_lead_gap=clead.gap;dbg.curve_lead_speed=clead.speed;}
+                        }
                         const bool entry=lane_end_is_entry(lane->end_reason);
                         if(mpc) {
                             const auto end=entry?stop_line_lead(remaining,front_offset,settings->stop_margin_m):lane_end_lead(remaining);
@@ -1144,7 +1158,14 @@ int main(int argc,char** argv) {
                 if(mpc && lead_choice.update(found.id?found.gap:std::numeric_limits<double>::infinity(),found.speed,vehicle_accel,
                                              lead_id?lead_gap:std::numeric_limits<double>::infinity(),settings->following_time_s)) lead_combination=0;
                 else {lead_id=found.id;lead_gap=found.gap;lead_ahead=found.ahead;lead_speed=found.speed;lead_combination=found.combination;}
+                if(mpc && clead_active) {
+                    const double cur_accel=(lead_id && found.id && *lead_id==*found.id)?vehicle_accel:0.0;
+                    if(!lead_id || clead.aim<acc_leads::profile_speed(lead_gap,lead_speed,cur_accel,settings->following_time_s)) {
+                        lead_id=curve_lead_id;lead_gap=clead.gap;lead_speed=clead.speed;lead_ahead=clead.distance;lead_combination=0;
+                    }
+                }
             }
+            if(!steering || !acc_run) curve_lead_gate.on=false;
             if(lane) {
                 const bool lane_end_hold=mpc && acc && lead_id==lane_end_id && acc_mpc.output().mode==AccMpc::Hold;
                 // Autopilot: standing at the lane's end is the arrival below (the parking brake first; the route's
@@ -1177,7 +1198,7 @@ int main(int argc,char** argv) {
                 AccMpc::Input in;
                 in.enable=acc_run;in.set_speed_mps=cruise_target;in.time_gap_s=settings->following_time_s;
                 in.ego_speed_mps=frame.vehicle->speed_mps;in.ego_accel_mps2=frame.vehicle->acceleration_base_mps2[0];
-                in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.accel_mps2;
+                in.lead_valid=lead.valid;in.lead_gap_m=lead.gap_m;in.lead_speed_mps=lead.speed_mps;in.lead_accel_mps2=lead.id==curve_lead_id?0.0:lead.accel_mps2;
                 // Resume from HOLD: the driver taps the accelerator.
                 // Or a stop point that held the truck was cancelled (stop_point.hpp: the ACC leaves
                 // HOLD by itself only for a real lead pulling away within 3 s), or what the truck stopped

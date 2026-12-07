@@ -698,6 +698,25 @@ TEST(BehaviorTree,RouteAllowsNoLaneThatMissesTheExitSooner) {
     EXPECT_TRUE(planning::route_allows(w,-1));
 }
 
+TEST(BehaviorTree,RouteSideBlocksPrematureExitLaneAndUsesLeaveS) {
+    planning::World w;
+    w.lane=rank_lane(0);w.right=rank_lane(1);w.x=0;w.y=0;w.path_s=300;
+    w.lane->route_needs={{532,{1},0,532}};
+    w.route={{532,{1},0,532}};
+    w.right->route_needs={{367.7,{0},1,367.7}};
+    EXPECT_EQ(planning::route_side(w),0);
+    EXPECT_TRUE(std::isinf(planning::route_distance(w)));
+    w.right->route_needs.clear();
+    EXPECT_EQ(planning::route_side(w),1);
+    EXPECT_NEAR(planning::route_distance(w),232.0,1e-6);
+
+    w.route={{309.3,{0,1},2,332.5}};
+    w.lane->route_needs={{309.3,{0,1},2,332.5}};
+    w.path_s=315.0;
+    EXPECT_EQ(planning::route_side(w),-1);
+    EXPECT_NEAR(planning::route_distance(w),17.5,1e-6);
+}
+
 // S49: a target lane seen in the change and then missing for a moment (a side lane file that
 // failed to read, the provider looking for its side lane again) keeps Signal with the signal on.
 TEST(LaneChangeFsm,ShortlyMissingTargetLaneKeepsTheChange) {

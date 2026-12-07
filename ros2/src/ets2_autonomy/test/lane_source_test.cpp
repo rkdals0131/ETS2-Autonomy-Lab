@@ -158,3 +158,17 @@ TEST(LaneSource,ExtendReadsTheFile) {
     EXPECT_EQ(source.extend(*lane,0),20u);
     EXPECT_EQ(lane->revision,2);
 }
+
+TEST(LaneSource,ExplicitNoLaneRaisesReasonAndDistance) {
+    Dir dir("no_lane");
+    const auto file=dir.file("follow.json");
+    {
+        std::ofstream out(file,std::ios::trunc);
+        out<<R"({"frame_id":"world","points":[],"end_reason":"no_lane","revision":1,"path_id":null,"start_s":null,"events":[],"no_lane":{"reason":"off_lane","distance_m":23.4,"truck":[-1217.35,10340.48],"detail":"outside"}})";
+    }
+    const auto err=error_of(file);
+    EXPECT_EQ(err,"no lane: off_lane, 23.4 m");
+    EXPECT_TRUE(is_no_lane_error(err));
+    LaneSource source(file);
+    EXPECT_EQ(source.read(0),nullptr);
+}

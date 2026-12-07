@@ -375,7 +375,7 @@ int main(int argc,char** argv) {
                  <<"; junction turn signals "<<(c.turn_blinkers && command?"on":"shown only")
                  <<"; manual toll booths "<<(c.toll_activate && c.barriers?"paid -> /ets2/planning/activate":"shown only")<<std::endl;
 
-        auto next_lanes=Clock::now();std::string last_decision,last_policy_error;
+        auto next_lanes=Clock::now();std::string last_decision,last_policy_error,said_no_lane;
         double last_limit_s=NAN,last_limit_mps=NAN;   // the limit ahead last said in the log
         uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
         planning::Context::Stop said_stop;            // the stop in force last said in the log
@@ -422,9 +422,20 @@ int main(int argc,char** argv) {
                     const auto data=nlohmann::json::parse(input);
                     lane_facts=planning::policy::lane_file_facts(data);
                     if(data.contains("end_reason") && data.at("end_reason").is_string()) w.lane_end_reason=data.at("end_reason").get<std::string>();
+                    if(w.lane_end_reason=="no_lane") {
+                        std::string msg="no lane";
+                        if(data.contains("no_lane") && data.at("no_lane").is_object()) {
+                            const auto& nl=data.at("no_lane");
+                            msg+=": "+nl.value("reason",std::string("off_lane"));
+                            if(nl.contains("distance_m") && nl.at("distance_m").is_number()) {
+                                char buf[40];std::snprintf(buf,sizeof buf,", %.1f m",nl.at("distance_m").get<double>());msg+=buf;
+                            }
+                        }
+                        if(msg!=said_no_lane) {std::cout<<"Lane file: "<<msg<<std::endl;said_no_lane=msg;}
+                    } else if(w.lane) said_no_lane.clear();
                     for(const auto& e:data.value("events",nlohmann::json::array())) {
                         if(e.value("type","")=="route_lane_mismatch")
-                            w.route.push_back({e.value("s",0.0),e.value("lanes_ok",std::vector<int>{}),e.value("lane",0)});
+                            w.route.push_back({e.value("s",0.0),e.value("lanes_ok",std::vector<int>{}),e.value("lane",0),e.value("leave_s",e.value("s",0.0))});
                         else if(auto light=planning::traffic_light_event(e)) w.lights.push_back(std::move(*light));
                         else if(auto barrier=planning::barrier_event(e)) w.barriers.push_back(std::move(*barrier));
                         else if(auto junction=planning::junction_event(e)) w.junctions.push_back(std::move(*junction));

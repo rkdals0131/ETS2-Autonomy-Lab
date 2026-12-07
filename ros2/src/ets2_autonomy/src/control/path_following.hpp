@@ -4,12 +4,16 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
+
+inline bool is_no_lane_error(std::string_view what) {return what.starts_with("no lane");}
 
 struct LanePath {
     struct Point {double x,y,s;};
@@ -31,7 +35,7 @@ struct LanePath {
     // where the route's exit is out of this lane's reach ("route_lane_mismatch" events: the ranks
     // that reach it, this lane's rank there). s: the provider's path s, as start_s.
     struct LaneCount {double s;int rank,count;};
-    struct RouteNeed {double s;std::vector<int> lanes_ok;int lane;};
+    struct RouteNeed {double s;std::vector<int> lanes_ok;int lane;double leave_s=NAN;};
     int lane_rank=-1,lane_count=-1;
     std::vector<LaneCount> lane_counts;
     std::vector<RouteNeed> route_needs;
@@ -42,6 +46,7 @@ struct LanePath {
     static constexpr double splice_tolerance_m=.01;
     explicit LanePath(const std::string& file) {
         const auto data=read(file);
+        check_no_lane(data);
         width=data.at("lane_width_m").get<double>();
         if(!std::isfinite(width) || width<=0) throw std::runtime_error("Invalid lane width");
         start_s=data.value("start_s",0.0);path_id=data.value("path_id",0LL);revision=data.value("revision",0LL);
@@ -179,6 +184,7 @@ struct LanePath {
     // vehicle); the caller then loads the file as a new LanePath.
     size_t extend(const std::string& file) {
         const auto data=read(file);
+        check_no_lane(data);
         const auto next=data.value("revision",0LL);
         if(data.value("path_id",0LL)!=path_id) throw std::runtime_error("Lane file belongs to another path");
         if(next<revision) throw std::runtime_error("Lane file revision went back");
@@ -209,6 +215,21 @@ private:
         const auto it=data.find("end_reason");
         return it!=data.end() && it->is_string()?it->get<std::string>():std::string();
     }
+    static void check_no_lane(const nlohmann::json& data) {
+        const bool explicit_none=end_reason_of(data)=="no_lane" || (data.contains("no_lane") && data.at("no_lane").is_object());
+        if(!explicit_none) return;
+        std::string reason="off_lane";double dist=NAN;
+        if(data.contains("no_lane") && data.at("no_lane").is_object()) {
+            const auto& nl=data.at("no_lane");
+            if(nl.contains("reason") && nl.at("reason").is_string() && !nl.at("reason").get<std::string>().empty()) reason=nl.at("reason").get<std::string>();
+            if(nl.contains("distance_m") && nl.at("distance_m").is_number()) dist=nl.at("distance_m").get<double>();
+        }
+        if(std::isfinite(dist)) {
+            char buf[48];std::snprintf(buf,sizeof buf,", %.1f m",dist);
+            throw std::runtime_error("no lane: "+reason+buf);
+        }
+        throw std::runtime_error("no lane: "+reason);
+    }
     void lanes_of(const nlohmann::json& data) {
         const auto integer=[](const nlohmann::json& o,const char* key) {return o.contains(key) && o.at(key).is_number_integer()?o.at(key).get<int>():-1;};
         lane_rank=integer(data,"lane_rank");lane_count=integer(data,"lane_count");
@@ -222,7 +243,8 @@ private:
                 const int rank=integer(e,"rank"),count=integer(e,"count");
                 if(rank>=0 && count>0) lane_counts.push_back({s,rank,count});
             } else if(type=="route_lane_mismatch") {
-                RouteNeed need{s,{},integer(e,"lane")};
+                const double leave_s=e.contains("leave_s") && e.at("leave_s").is_number()?e.at("leave_s").get<double>():s;
+                RouteNeed need{s,{},integer(e,"lane"),leave_s};
                 if(e.contains("lanes_ok") && e.at("lanes_ok").is_array())
                     for(const auto& k:e.at("lanes_ok")) if(k.is_number_integer()) need.lanes_ok.push_back(k.get<int>());
                 route_needs.push_back(std::move(need));

@@ -104,16 +104,17 @@ double max_gap(const LanePath& lane) {
 } // namespace
 
 TEST(JunctionSpeed,CapRule) {
-    // P1-13: the lateral acceleration 1.0 m/s^2 to R 8 m, 2.0 from 12 m, linear between.
-    EXPECT_DOUBLE_EQ(junction_lateral_acceleration(5),1);EXPECT_DOUBLE_EQ(junction_lateral_acceleration(8),1);
-    EXPECT_DOUBLE_EQ(junction_lateral_acceleration(10),1.5);
-    EXPECT_DOUBLE_EQ(junction_lateral_acceleration(12),2);EXPECT_DOUBLE_EQ(junction_lateral_acceleration(25),2);
-    EXPECT_NEAR(junction_cap(7.0)/kmh,std::sqrt(7.0)*3.6,1e-9);        // P2-4a's rule below 8 m
-    EXPECT_NEAR(junction_cap(8.5)/kmh,11.1,.05);                      // R 8.5 m: 11.1 km/h (P2-4a 10.5)
-    EXPECT_NEAR(junction_cap(11.4)/kmh,16.5,.05);                     // the fourth drive's roundabout (12.1 before)
+    // Lateral acceleration 1.0 m/s^2 to R 6 m, 1.5 at 8 m, 2.5 from 12 m, piecewise linear between.
+    EXPECT_DOUBLE_EQ(junction_lateral_acceleration(5),1);EXPECT_DOUBLE_EQ(junction_lateral_acceleration(6),1);
+    EXPECT_DOUBLE_EQ(junction_lateral_acceleration(8),1.5);
+    EXPECT_DOUBLE_EQ(junction_lateral_acceleration(10),2);
+    EXPECT_DOUBLE_EQ(junction_lateral_acceleration(12),2.5);EXPECT_DOUBLE_EQ(junction_lateral_acceleration(25),2.5);
+    EXPECT_NEAR(junction_cap(7.0)/kmh,std::sqrt(1.25*7.0)*3.6,1e-9);
+    EXPECT_NEAR(junction_cap(8.5)/kmh,13.38,.05);
+    EXPECT_NEAR(junction_cap(11.4)/kmh,18.63,.05);
     EXPECT_NEAR(junction_cap(4.0)/kmh,8,1e-9);                        // the 8 km/h floor
-    EXPECT_NEAR(junction_cap(29.9),std::sqrt(2*29.9),1e-12);
-    JunctionCapSettings flat;flat.wide_lateral_acceleration_mps2=1;    // P2-4a's rule
+    EXPECT_NEAR(junction_cap(29.9),std::sqrt(2.5*29.9),1e-12);
+    JunctionCapSettings flat;flat.lateral_acceleration_mps2=1;flat.wide_lateral_acceleration_mps2=1;
     EXPECT_NEAR(junction_cap(8.5,flat)/kmh,10.5,.05);
     EXPECT_NEAR(junction_cap(29.9,flat),std::sqrt(29.9),1e-12);
     EXPECT_TRUE(std::isinf(junction_cap(30)));                        // the curve rule alone from 30 m
