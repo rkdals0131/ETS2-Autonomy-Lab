@@ -40,9 +40,9 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 | `data/` | 기록의 교통 통계 JSON(작음, 저장소에 넣음) |
 | `models/` | 게임에 주는 모델 `policy-lane.onnx`(런처가 찾는 자리, 저장소에 넣음)와 그 설명 `models/README.md` |
 | `test_learn.py` | 빠른 시험 25개(CPU 환경에서는 CUDA 시험 2개를 건너뜀) |
-| `traj/` | 학습 플래너 B단계([아래](#학습-플래너-b단계-traj-2026-12-03)): 장면 표본(C7 v1·v2) 읽기와 캐시(`scene.py`), 벡터 장면 인코더와 궤적 머리·기준선(`nets.py`), 지표(`metrics.py`), 학습·평가·ONNX·추론 시간(`train.py`), 보고서(`report.py`), 픽스처(`fixtures/`: v1 실제 5줄, v2 손으로 만든 3줄과 그 생성기 `make_v2.py`) |
-| `test_traj.py` | B단계 시험 13개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
-| `bev/` | 의미 BEV 격자([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), 손으로 푼 시험(`test_grid.py`), 기록 사실 대조(`test_bag_facts.py`) |
+| `traj/` | 벡터 궤적 기준선([아래](#학습-플래너-b단계-traj-2026-12-03), 본 학습은 C단계 BEV로 통합): 장면 표본(C7 v1·v2) 읽기와 캐시(`scene.py`), 벡터 장면 인코더와 궤적 머리·기준선(`nets.py`), 지표(`metrics.py`), 학습·평가·ONNX·추론 시간(`train.py`), 보고서(`report.py`), 픽스처(`fixtures/`) |
+| `test_traj.py` | 벡터 기준선 시험 13개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
+| `bev/` | 의미 BEV 격자 및 Hybrid 세계 모델([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), Hybrid BEV 세계 모델·쿼리 궤적 플래너 골격(`world_model.py`), 시험 28개(`test_grid.py` 20 + `test_bag_facts.py` 7 + `test_world_model.py` 1) |
 | `requirements-cuda.txt`, `requirements.txt` | `.venv-cuda`(기본)와 `.venv`(CPU)의 고정 버전 |
 
 ## 명령
@@ -544,7 +544,8 @@ cd apps/learn
 | **합계** | **11,857** | **292.1** | **30.9** | **2,610** | **17.2–47.0** | — |
 
 - **저장 방식**: 0/1 평면은 `np.packbits`, 점유 셀의 `(vx, vy)`만 `float16`으로 묶어 `zlib` 압축합니다. 전체 11,857표본이 30.9 MB(`samples.jsonl` 대비 9.4배 절감)이고, 단일 프로세스 `cache.Reader` 읽기 속도는 **8.46 ms/표본(118 표본/s)**으로 매번 래스터화(평균 ~34 ms/표본)보다 약 4배 빠릅니다.
-- **검증**: `bev.test_grid` 20개(손으로 푼 기하·정지선·목표·정적 윤곽 회귀) + `bev.test_bag_facts` 7개(02:18 차단기 충돌·열림 위치·정지선, 신호·양보 로그 대조) 총 27개 통과 ✔.
+- **검증**: `bev.test_grid` 20개(손으로 푼 기하·정지선·목표·정적 윤곽 회귀) + `bev.test_bag_facts` 7개(02:18 차단기 충돌·열림 위치·정지선, 신호·양보 로그 대조) + `bev.test_world_model` 1개(실캐시 BEV 격자에서 `HybridBevWorldPlanner` 정방향·손실·증류 검증) 총 **28개 통과** ✔.
+- **Hybrid BEV 세계 모델 골격(`bev/world_model.py`)**: `BevStemA`(28채널 GT BEV)와 `PillarStemB`(12채널 LiDAR 높이 띠 증류 학생)가 `[B, D, 40, 20]` 공유 BEV 잠재 공간을 만들고, `SceneTokenEncoder`가 자차/경로·차량 토큰을 인코딩합니다. 그 위에서 `OccupancyWorldHead`(12스텝 0.5–6.0 s 점유·속도장, `known` 마스크 손실)와 `QueryTrajectoryHead`(METEOR2/VAD/UniAD 방식 K-모드 의도 쿼리, ONNX 호환 `CrossAttnLayer`, 승자독식 `minADE` + 모드 CE 손실)를 함께 학습하도록 설계했습니다.
 
 ## 빠진 것
 
@@ -555,7 +556,8 @@ cd apps/learn
 - 경로 출구, 제한속도 변화, 차로 끝, 합류 차로가 시뮬레이터에 없습니다. 그래서 보상에도 경로 출구 성공이 없습니다.
 - 앞지른 뒤 오른쪽으로 돌아오는 것. 4분 학습의 PPO 정책은 거의 돌아오지 않습니다(오른쪽 유지 벌점 0.15/s로는 부족하거나 학습이 짧음).
 - 정책 여러 개가 갈리면 규칙으로 물러나는 앙상블([docs/33](../../docs/33_learned_planner_research.md#추천-구성)의 설계 규칙)은 아직 없습니다.
-- B단계 본 학습(v2 배치, `--plan full`)은 하지 않았습니다. 교사가 자리 잡고 v2 배치가 나온 뒤에 돌립니다(명령은 [B단계](#학습-플래너-b단계-traj-2026-12-03)).
+- B단계 단독 벡터 본 학습(`traj --plan full`)은 C단계(Hybrid BEV 세계 모델, `bev/world_model.py`)로 통합해 별도로 돌리지 않습니다(`traj/`는 벡터 기준선으로 유지, [docs/40](../../docs/40_learned_planner_study.md)·[docs/44](../../docs/44_semantic_bev_world_model.md)).
+- BEV 세계 모델(`bev/world_model.py`) 본 학습과 LiDAR 인코더 B 증류는 센서 포함 주행 녹화 확보 뒤 진행합니다.
 - B단계 망의 출력은 점마다 x, y, yaw, v뿐입니다. C5 학습 경로 점의 나머지 칸(호 길이, 곡률, 조향 등)은 플래너에 붙이는 묶음에서 이 넷으로부터 만듭니다. ONNX 입출력 이름과 모양도 그때 계약으로 정합니다(지금은 메타데이터 `contract: ets2-traj-draft`).
 - B단계 평가는 열린 고리(기록된 장면에서 궤적 오차)뿐입니다. 망이 시뮬레이터에서 직접 모는 닫힌 고리 평가는 없습니다.
 - v1 표본의 분할 묶음은 폴더 이름에서 짐작합니다(meta가 없어 지도·시드를 모름). v1을 0.1 s 격자로 읽으면 0.5 s 점 사이를 보간한 목표입니다.

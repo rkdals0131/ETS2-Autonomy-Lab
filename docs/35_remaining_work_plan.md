@@ -501,6 +501,13 @@
 - 링의 형식 번호가 올라가므로 릴레이는 새로 빌드한 것이어야 합니다. 옛 릴레이는 오류를 내고 시작하지 않습니다.
 - **loader를 바꾸는 작업은 게임을 껐다 켜야 합니다.** 남은 일 중에는 벌금 이벤트(P2-7)가 여기에 해당합니다.
 
+**설치함: 주행 스택 `03b2cae`(S67)**(2026-12-07).
+- 주행 스택: `ros2/build-main/ets2_autonomy`에서 빌드해 런처용 `ros2/install`에 설치했습니다(`drive_speed.exe`, `planner.exe`). `drive_logic_test` 152/152, `planning_test` 155/155, 나머지 6개 C++ 시험 및 `apps/sim`(`sim_test`·`city_test`) 전부 통과, `lint_comments.py --diff HEAD` 0 error.
+- 게임에서 달라지는 것:
+  - `curve_lead` 가상 앞차로 급한 루프 램프·교차로 캡에서 ACC가 서비스 브레이크로 감속(02:14 램프 재생 오버슈트 7.84 → 0.11 m/s). 조기 곡선에서는 ACC 순항 여유(`0.3 m/s`) 안에서 `curve_lead`가 개입하지 않고 부드러운 리타더 감속(`0.45 m/s²`, 조기 `2.0 s`)만 사용.
+  - 곡선 횡가속 `2.5`(트레일러) / `3.0`(단독) m/s², 교차로 `a(R)` `(6 m, 1.0) → (8 m, 1.5) → (12 m, 2.5)` 및 `YieldSettings::lateral_accel_mps2 = 2.5` 동기화.
+  - 경로 차선 변경에 `route_allows`와 `leave_s` 마감점 적용, `no_lane` 파일 명시적 차로 상실 처리, 회전 유지 구간 옆 차로 파일 보호, 야드 작업 없을 때 `"trailer moved"` 로그 억제.
+
 **설치함: 주행 스택 `65182e1`(S58), provider `7bc40b7`(S59)**(2026-12-07 12:1x).
 - 주행 스택: L3가 모두 커밋된 작업 트리에서 `ets2_autonomy`만 새 빌드 폴더 `ros2/build-main`으로 빌드해 런처용 `ros2/install`에 넣었습니다(2분 29초). 새 빌드로 `planning_test` 154개, `drive_logic_test` 147개 통과.
   - 처음에는 `ros2/build-py314`로 빌드했는데 3초 만에 끝났습니다. 그 폴더의 CMake 소스가 HEAD 사본(`%TEMP%/ets2-head`, `ebab19d`)이어서, 예전 코드가 다시 설치된 것이었습니다(시험 147/141개). 그 사본에는 커밋되지 않은 수정 두 개(`prediction/st_plan.hpp`, `test/prediction_test.cpp`)가 있어 건드리지 않았습니다. 앞으로 설치는 `build-main`을 씁니다.
@@ -1022,3 +1029,6 @@ G1의 기록이 필요한 것은 A의 P1-1(주행에서 나온 문제 수정)과
     - 다시 돌린 결과는 `apps/audit/out/20261207-{0257,dest,yard}-s66`입니다. 02:10 기록은 해제 9번, 어시스트 4.57 km 그대로이고, 이상 항목은 110 → 104개입니다. 빠진 6개는 모두 야드 안의 도로 검사입니다.
     - S66이 본 것: 03:36:20–03:36:53에 `/ets2/planning/yard_status`가 32.5 s 비었습니다(야드 밖에서 발행을 멈추는지 확인 안 함).
   - 사용자 결정: 센서 녹화도 프로젝트 안 `bridge/recordings`에 저장합니다(`sensor_recording_root`, docs/44 진행 기록). 다음 주행부터 라이다를 체크하고 "센서 포함" 녹화를 누르면 세계 모델 인코더 B의 자료가 쌓입니다.
+  - S62(의미 BEV 래스터라이저·게임 bag→C7 v3 변환·압축 캐시)를 마무리해 `bf3b881`로 커밋했습니다(12월 8편 11,857표본, 캐시 30.9 MB, 27개 시험 통과). 이어 `docs/figures/`에 BEV·MPC·지도·경로·궤적 중심 영문 도표 6장을 추가했습니다(`0a9cbfc`).
+  - S67(L3: `curve_lead` 가상 앞차, S61 곡선·교차로 속도, `route_allows`·`leave_s`, 명시적 `no_lane`, 회전 유지 옆 차로 보호, 야드 로그 정리)을 완료해 `03b2cae`로 커밋하고 `ros2/install`에 설치했습니다(`drive_logic_test` 152, `planning_test` 155, `apps/sim` 통과).
+  - B단계 단독 벡터 본 학습을 C단계로 통합하고, `apps/learn/bev/world_model.py`(GT/LiDAR 증류 BEV 잠재 공간 + 차량·경로 토큰 교차 주의 + 6 s 점유 세계 모델 머리 + METEOR2/UniAD/VAD 스타일 K-모드 쿼리 궤적 머리)와 실캐시 단위 시험(`test_world_model.py`, BEV 28개 시험 통과)을 추가했습니다. 다음 단계는 런처에서 **"라이다"** 체크 + **"센서 포함"** 녹화를 켜고 화물 운송 주행 1편을 기록하는 것입니다.

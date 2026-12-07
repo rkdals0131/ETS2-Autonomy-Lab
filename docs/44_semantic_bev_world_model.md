@@ -35,6 +35,11 @@
   - 강화학습은 센서가 없는 시뮬레이터에서 합니다. 그래서 계획은 A의 격자로 배웁니다.
   - 게임에서는 B가 A와 같은 격자 특징을 내도록 게임 기록으로 증류합니다(Learning by Cheating, 2019; [40](40_learned_planner_study.md)의 METEOR 메모).
   - 판단 부분은 격자만 보므로 A를 B로 바꿔 끼울 수 있습니다.
+- **참조 PyTorch 골격(`apps/learn/bev/world_model.py`, 2026-12-07)**:
+  - `BevStemA`(28채널 C10 GT BEV)와 `PillarStemB`(12채널 높이 띠 LiDAR/깊이 기둥, `BevStemA`와 잠재 공간 `[B, D, 40, 20]`에서 증류)가 같은 BEV 특징을 냅니다.
+  - `SceneTokenEncoder`가 자차/경로 문맥과 주변 차량 토큰(깜빡이, 우선권, 앞길 의도)을 인코딩합니다.
+  - `OccupancyWorldHead`가 0.5–6.0 s(12스텝) 미래 점유 로짓과 속도장 `(vx, vy)`를 `known` 마스크로 학습합니다.
+  - `QueryTrajectoryHead`가 학습 가능한 K개 의도 쿼리(METEOR2·VAD·UniAD 방식)로 BEV 특징과 차량 토큰에 ONNX 호환 `CrossAttnLayer`로 교차 주의를 수행해 다봉 후보 궤적 K개와 모드 로짓을 냅니다. 마지막은 C5·C9 규칙 확인과 MPC 추종입니다.
 - **하지 않는 것**
   - 학습한 세계 모델 안에서 강화학습을 하지 않습니다(Dreamer 방식). 시뮬레이터가 있으므로 세계 모델은 표현, 예측, 궤적 점수에만 씁니다.
   - 테슬라식 카메라 → 3D 복셀 신경망을 만들지 않습니다. 게임 깊이 버퍼가 거리의 정답을 주므로, 그 어려운 부분은 풀 필요가 없습니다.
@@ -119,10 +124,11 @@ meta에 더하는 것은 `"source": "game" | "sim"`, `"future_obj_step_s": 0.5`,
 
 | 단계 | 할 일 | 구역 | 꾸러미 | 상태 |
 |---|---|---|---|---|
-| 1 | C10 래스터라이저 기준 구현(Python, `apps/learn`), 손으로 푼 장면으로 시험 | L4 | S62 | 2026-12-07 진행 중 |
-| 2a | 게임 bag → C7 v3 변환기, 12월 게임 기록으로 데이터셋, 장면 그림으로 눈 확인 | L4 | S62 | 2026-12-07 진행 중 |
+| 1 | C10 래스터라이저 기준 구현(Python, `apps/learn`), 손으로 푼 장면으로 시험 | L4 | S62 | ✔ 끝남 (2026-12-07, `bf3b881`, 20시험) |
+| 2a | 게임 bag → C7 v3 변환기, 12월 게임 기록 8편 데이터셋(11,857표본, 캐시 30.9 MB), 눈 확인 | L4 | S62 | ✔ 끝남 (2026-12-07, `bf3b881`, 7시험) |
 | 2b | `sim_city`가 C7 v3를 냄(`objects_future`, `semaphores`, `scene_lines`, `static`), 시뮬레이터 배치 데이터셋, 게임과 분포 비교 | L4 | S64(S62 뒤) | 대기 |
-| 3 | 미래 점유 예측 머리 학습(GPU). 게임 기록의 실제 미래와 대조. 기준선은 등속 외삽과 L3의 회전 예측기(`turn_predictor`) | L4 | S65 | 대기 |
+| 3a | Hybrid Semantic BEV World-Model 모듈 골격(`apps/learn/bev/world_model.py`: Encoder A/B 증류, 6 s 점유 머리, K-모드 쿼리 궤적 머리) 및 실캐시 단위 시험 | L4 | — | ✔ 골격·시험 끝남 (2026-12-07, 28시험) |
+| 3 | 미래 점유 예측 머리 본 학습(GPU). 게임 기록의 실제 미래와 대조. 기준선은 등속 외삽과 L3의 회전 예측기(`turn_predictor`) | L4 | S65 | 대기 |
 | 4 | 계획 머리(후보 K개 + 점수), BC → DAgger → 강화학습. 래스터라이저를 L3의 C++ 하나로 옮김(시뮬레이터 루프와 게임 실행용) | L3, L4 | 뒤 | 대기 |
 | 5 | 센서 녹화: 다음 주행부터 LiDAR 점과 occupancy 토픽을 녹화. 인코더 B 증류 자료 | 런처, 게임 | 게임 | 준비 끝(2026-12-07), 다음 주행부터 |
 
@@ -143,3 +149,5 @@ meta에 더하는 것은 `"source": "game" | "sim"`, `"future_obj_step_s": 0.5`,
 - 2026-12-07: 사용 한도가 풀린 뒤 S62(1·2a단계)를 띄웠습니다. 게임 bag에서 C7 표본을 만드는 변환기는 아직 없었으므로 S62가 만듭니다(docs/42에는 "나중에"로만 적혀 있었음). 12월 게임 기록 8개가 대상입니다.
 - 2026-12-07: 5단계(센서 녹화)를 확인했습니다. 런처에는 이미 "센서 포함" 녹화 버튼(`bag_recording.py` profile `sensors`: 카메라 미리보기, LiDAR `L_F`·`L_PL`·`L_PR` 전체 점)과 라이다 체크가 있습니다. 빠진 것은 저장 폴더 `sensor_recording_root`(`bridge/config/bridge.local.json`, 지금 비어 있음)뿐입니다. 점유 노드 출력(`/ets2/perception/occupancy`)은 이 profile에 들어 있지 않습니다. 저장 폴더가 정해지면 S63에서 더하고 크기를 잽니다.
 - 2026-12-07: 사용자 결정 "센서기록은 프로젝트 폴더에 넣어 별도 폴더 말고". `bridge/config/bridge.local.json`(git 밖)의 `sensor_recording_root`를 `C:/Users/kikiw/Desktop/ETS2-Autonomy-Lab/bridge/recordings`로 정했습니다. 차량 상태 녹화와 같은 폴더입니다. 런처는 녹화를 시작할 때마다 이 파일을 읽으므로 다시 켤 필요가 없습니다. 쓰는 법: 라이다를 체크하고 "센서 포함" 녹화를 누릅니다. 점유 노드 출력은 녹화하지 않습니다. 인코더 B의 입력은 LiDAR 점이고, 점유 격자는 점과 GT로 나중에 다시 만들 수 있기 때문입니다. 그래서 S63은 띄우지 않습니다. 크기는 첫 센서 녹화에서 잽니다(C: 남은 공간 130 GB, 녹화기는 1 GiB 아래에서 시작을 거부함).
+- 2026-12-07: S62(1·2a단계) 완료(`bf3b881`). 12월 실게임 기록 8편 전체(11,857표본, `samples.jsonl` 292.1 MB → 압축 캐시 30.9 MB, 9.4배 절감, 읽기 8.46 ms/표본)를 C7 v3·C10 v1으로 변환·캐시했고, `bev.test_grid` 20개 + `bev.test_bag_facts` 7개 총 27개 시험 통과.
+- 2026-12-07: B단계 단독 벡터 본 학습(`traj --plan full`)을 C단계로 통합하고, `apps/learn/bev/world_model.py`(Encoder A GT / Encoder B LiDAR 기둥 증류 → 공유 BEV 잠재 공간 + 차량·경로 토큰 교차 주의 → 6 s 점유 세계 모델 머리 + METEOR2/UniAD/VAD 스타일 K-모드 쿼리 궤적 머리)와 실캐시 단위 시험(`test_world_model.py`, BEV 총 28개 시험 통과)을 추가했습니다. 본 학습은 규칙 스택(S67) 기반 센서 포함 화물 운송 녹화를 확보한 뒤 진행합니다.
