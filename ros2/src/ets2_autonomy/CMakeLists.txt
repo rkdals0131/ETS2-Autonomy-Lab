@@ -198,9 +198,10 @@ if(MSVC)
   if(TARGET policy_test)
     target_compile_options(policy_test PRIVATE /wd4702)
   endif()
-  # The planner's ROS template instances (with the SemaphoreState subscription) pass the
-  # default object section limit, as drive_speed's do.
+  # The planner's and the occupancy node's ROS template instances reach the default object
+  # section limit (65279), as drive_speed's do.
   target_compile_options(planner PRIVATE /bigobj)
+  target_compile_options(occupancy PRIVATE /bigobj)
   # std::getenv for the sim's opt-in variables; C4996 stays on for [[deprecated]].
   if(TARGET lateral_sim_test)
     target_compile_definitions(lateral_sim_test PRIVATE _CRT_SECURE_NO_WARNINGS)
