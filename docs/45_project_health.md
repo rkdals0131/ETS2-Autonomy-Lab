@@ -135,3 +135,31 @@
 | 실행 | planner의 옆 차로 파일 읽기(`planner_node.cpp`)도 수정 시각을 보지 않음; `drive_hold`의 대기 루프 | 작음 |
 | 디스크 | `apps/learn/.venv`를 `.venv-cuda`로 합치기(`mcap` 등 옮기고 안내 고치기) | |
 | 다른 세션 | `ot/build.cmd`의 `--parallel 2`, RelWithDebInfo `/Zi`·`/INCREMENTAL`(pdb 157 MB, ilk 43 MB) | 제안만 |
+
+## 2차: 학습 방향·구조 부채 검토 (2026-12-08)
+
+사용자가 다른 세션의 검토를 붙여 넣었습니다(세계 모델 방향 1건, 구조 부채 6건). 각 주장을 코드와 기록에 대 보았습니다.
+
+| 항목 | 주장 | 확인 | 판정 |
+| --- | --- | --- | --- |
+| 학습 ① | S65는 데이터 부족이 아니라 문제 설정이 맞지 않음 | `runs/bev/wm/a_cv/eval/report.md` 수치(0.5 s IoU 0.884 대 등속 0.933, 2 s 길목 놓침 69.3 % 대 `line` 57.4 %, 6 s 97.0 %)와 epoch 5 뒤 검증 손실 상승은 그대로 맞음. 모델의 0.5 s가 격자 칸 이동 사전 분포와 같고 물체 단위 등속에 진다는 것도 기록과 같음 | 맞음. "벡터 궤적 모델과 40배 효율 차이"는 자차 궤적과 모든 물체의 점유를 비교한 것이라 같은 일의 비교가 아님 |
+| 학습 ② | 사용자가 막힌 것(지도에 없는 장애물)과 S65가 푼 것(GT에서 6 s 뒤 차량 점유)이 다름 | 2026-12-07 넷째 주행의 사용자 말(docs/35)과 S65 과제를 대 보면 맞음. 다만 G4(2026-12-07)가 이미 저속 구역은 라이다 점유(S68 정지, S70 국소 경로), 카메라는 3단계로 정해 둠 | 맞음. 새로운 것은 "픽셀 미래 예측을 접고 현재 정적 인지로", "구역 고해상도 점유", "닫힌 고리 평가 먼저" |
+| 학습 ③ | `apps/learn`에 A(C2 이산 정책)·B(`traj/`)·C(`bev/`) 세 갈래가 연결 없이 있음 | 맞음 | 맞음 |
+| 구조 ① | `gt_drive_node`가 제어 + 교차로 회전 + 야드 + 구역 우회 플래너를 다 가진 노드 | 2,329줄, `main`의 `[&]` 람다들, `junction_turn`·`YardSession`·`ZonePlanner`가 이 프로세스 안. 야드·구역 플래너는 이미 C5 궤적을 내고, 도로(`LanePath`)와 광폭 회전(`junction_path`)은 각자 형식 | 맞음(경로 형식은 절반: 야드·구역은 C5) |
+| 구조 ② | 차량 치수 정본이 깨짐 | `hud_node.cpp:195`가 킹핀을 기준점 0.5 m **앞**에 둠. `rig_model.hpp`는 오륜이 기준점 0.48–0.51 m **뒤**라서, HUD 트레일러 상자가 약 1 m 앞으로 그려짐. HUD 트레일러는 13.6 m·앞 1.6 m, 정본은 13.84 m·앞 1.73 m. `junction_path.hpp:70-80`이 `RigModel` 값을 숫자로 베껴 둠. `bev/grid.py`의 트레일러 앞 1.489 m·트랙터 뒤 2.29 m는 정본(1.73, 2.0)과 다름. `bag_scene.py`의 12.111 m는 정본 5.066 + 7.045와 같고, `junction_turn.hpp`의 4.66은 4.658의 반올림 | 대체로 맞음(HUD는 표시만 틀림, 12.111은 주장이 틀림) |
+| 구조 ②' | 폴리라인 투영과 회전 상자가 여러 벌 | 투영: `LanePath::project`, `zone_planner.hpp:78`, `junction_path.hpp:431`, `trajectory.hpp:176`, Python. 상자: `perception::Box`, `junction_yield.hpp:463` `Box`, `YardBox` | 맞음 |
+| 구조 ③ | 야드·구역 플래너가 Hybrid A*를 따로 구현, 로컬 지도가 0.5 m 격자를 0.25 m로 쪼갬 | 탐색 반복문은 두 벌(`yard_planner.hpp:468`, `zone_planner.hpp:303`)이지만 충돌 판정·휴리스틱·차체는 `yard_detail`을 같이 씀. `LocalObstacleMap`은 0.5 m 칸을 0.25 m 점으로 나눠 넣음. S70이 이미 "0.5 m에서는 4.0 m 부스가 2.9 m로 보여 못 지나감"을 찾음(docs/35) | 절반 맞음(탐색만 두 벌) / 맞음 |
+| 구조 ④ | C++ 예측기를 Python으로 손으로 옮김 | `bev/occupancy.py`의 `LineSettings`가 `predict.hpp` 기본값을 베낌. docs/44 표 아래에 이미 "C++로 옮기고 Python이 그것을 부름" 계획이 있음 | 맞음 |
+| 구조 ⑤ | 지도 입력이 파일 감시에 기댐 | `gt_drive_node`(`lane_source.hpp`, `junction_turn.hpp`, `speed_limit_preview.hpp`), `planner_node`(수정 시각 안 봄), `hud_node`, `occupancy_node`가 각자 파일을 읽음. `map_files_node`는 내용 전체를 래치 토픽 `/ets2/map/*`로 냄(녹화용). `apps/replay`는 provider를 다시 돌려 파일을 만듦 | 맞음 |
+| 구조 ⑥ | 헤더에만 있는 큰 파일 5,000줄 이상 | `yard_session.hpp` 1,319, `junction_turn.hpp` 971, `yard_planner.hpp` 804, `control/maneuver.hpp`, `zone_planner.hpp` 510, `yard_map.hpp` 365, `control/yard_follow.hpp`. `planner_node.cpp`의 ROS 배선도 그대로 | 맞음 |
+
+**꾸러미**
+
+| 꾸러미 | 내용 | 상태 |
+| --- | --- | --- |
+| S86 | 차량 치수 한 곳: HUD 트럭·트레일러를 `RigModel`로(킹핀 위치 고침), `junction_path`의 `Vehicle`을 `RigModel`에서 만들기, 다른 복사본 목록. Python 상수는 근거만 조사(바꾸면 C10 격자와 캐시가 바뀜) | 띄움 |
+| S87 | 빌드 2차: `planner_node.cpp`의 rclcpp 배선을 따로, 헤더에 인라인으로 남은 야드·`junction_turn`·구역 플래너 등을 `core_sources.cmake`의 `.cpp`로 | 띄움 |
+| S88 | `gt_drive_node` `main`의 주행 세션·야드 람다를 상태 구조체로(동작 같음, S84 하네스·배선 비교) | S87 뒤 |
+| S89 | 지도 입력을 `/ets2/map/*` 토픽으로 통일(재생이 녹화만으로 되게). 먼저 지금 파일 읽기와 토픽 경로의 지연을 잼 | 후보(S86·S87과 같은 파일을 고침) |
+| S90 | 저속 구역 점유를 고해상도(0.2 m 안팎, 좁은 범위)로, `LocalObstacleMap`이 그 칸 크기를 그대로 받기 | 후보(게임 확인 필요) |
+| 학습 | 픽셀 미래 점유를 접을지, 현재 시점 정적 BEV(라이다 → 카메라)와 벡터 동적 예측으로 나눌지, 닫힌 고리 평가를 먼저 붙일지 | 사용자 결정 |
