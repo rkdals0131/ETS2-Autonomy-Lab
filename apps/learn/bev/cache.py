@@ -32,6 +32,9 @@ BINARY = tuple(c for c in range(len(G.CHANNELS)) if c not in VELOCITY)
 OBJECT_FRAMES = ((8, 12), (14, 18), (20, 24))     # (first occupancy channel, vx channel) of t, t-0.5, t-1.0
 PLANE = G.ROWS * G.COLS
 HEADER = binary.Struct("<BI")                     # has target, packed bits length
+BINARY_INDEX = np.array(BINARY)
+OCC_PLANES = tuple(slice(BINARY.index(occ), BINARY.index(occ) + 4) for occ, _ in OBJECT_FRAMES)
+assert all(BINARY[s][0] == occ and BINARY[s][-1] == occ + 3 for s, (occ, _) in zip(OCC_PLANES, OBJECT_FRAMES))
 
 
 def pack(inputs, target=None, known=None):
@@ -50,27 +53,28 @@ def pack(inputs, target=None, known=None):
     return zlib.compress(HEADER.pack(int(target is not None), len(bits)) + bits + v, 6)
 
 
-def unpack(blob):
+def unpack(blob, dtype=np.float32):
+    """The stored values are 0/1 and float16 velocities, so dtype float16 loses nothing."""
     raw = zlib.decompress(blob)
     has_target, n_bits = HEADER.unpack_from(raw)
     bits = np.frombuffer(raw, np.uint8, n_bits, HEADER.size)
-    vel = np.frombuffer(raw, np.float16, offset=HEADER.size + n_bits).astype(np.float32).reshape(-1, 2)
+    vel = np.frombuffer(raw, np.float16, offset=HEADER.size + n_bits).astype(dtype).reshape(-1, 2)
     n_in = len(BINARY)
     n_planes = n_in + (3 * G.FUTURE_STEPS if has_target else 0)
     planes = np.unpackbits(bits, count=n_planes * PLANE).reshape(n_planes, G.ROWS, G.COLS)
-    inputs = np.zeros((len(G.CHANNELS), G.ROWS, G.COLS), np.float32)
-    inputs[list(BINARY)] = planes[:n_in]
+    inputs = np.zeros((len(G.CHANNELS), G.ROWS, G.COLS), dtype)
+    inputs[BINARY_INDEX] = planes[:n_in]
     at = 0
-    for occ, vx in OBJECT_FRAMES:
-        cells = np.flatnonzero(planes[[BINARY.index(c) for c in range(occ, occ + 4)]].any(0))
+    for occ_planes, (_, vx) in zip(OCC_PLANES, OBJECT_FRAMES):
+        cells = np.flatnonzero(planes[occ_planes].any(0))
         inputs[vx].flat[cells], inputs[vx + 1].flat[cells] = vel[at:at + len(cells), 0], vel[at:at + len(cells), 1]
         at += len(cells)
     if not has_target:
         return inputs, None, None
     t = planes[n_in:].reshape(G.FUTURE_STEPS, 3, G.ROWS, G.COLS)
-    target = np.zeros((G.FUTURE_STEPS, 4, G.ROWS, G.COLS), np.float32)
+    target = np.zeros((G.FUTURE_STEPS, 4, G.ROWS, G.COLS), dtype)
     target[:, :2] = t[:, :2]
-    known = 1.0 - t[:, 2].astype(np.float32)
+    known = 1 - t[:, 2].astype(dtype)
     for k in range(G.FUTURE_STEPS):
         cells = np.flatnonzero(t[k, 0])
         target[k, 2].flat[cells], target[k, 3].flat[cells] = vel[at:at + len(cells), 0], vel[at:at + len(cells), 1]

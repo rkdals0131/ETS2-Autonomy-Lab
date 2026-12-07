@@ -1,4 +1,5 @@
 """Hybrid Semantic BEV World Model & Query-Based Trajectory Planner."""
+import functools
 import math
 import torch
 import torch.nn as nn
@@ -7,11 +8,23 @@ import torch.nn.functional as F
 from bev import grid as G
 
 
+class GroupNorm(nn.GroupNorm):
+    """Under autocast it runs in the autocast type (statistics still accumulate in fp32) instead of
+    autocast's fp32, so the conv-norm-GELU chain does not round-trip through fp32."""
+
+    def forward(self, x):
+        if not torch.is_autocast_enabled(x.device.type):
+            return super().forward(x)
+        dtype = torch.get_autocast_dtype(x.device.type)
+        with torch.autocast(x.device.type, enabled=False):
+            return F.group_norm(x.to(dtype), self.num_groups, self.weight.to(dtype), self.bias.to(dtype), self.eps)
+
+
 class ConvBlock(nn.Module):
     def __init__(self, c_in, c_out, stride=1):
         super().__init__()
         self.conv = nn.Conv2d(c_in, c_out, 3, stride=stride, padding=1, bias=False)
-        self.norm = nn.GroupNorm(min(8, c_out), c_out)
+        self.norm = GroupNorm(min(8, c_out), c_out)
         self.act = nn.GELU()
 
     def forward(self, x):
@@ -23,7 +36,7 @@ class ResBlock(nn.Module):
         super().__init__()
         self.c1 = ConvBlock(channels, channels)
         self.c2 = nn.Conv2d(channels, channels, 3, padding=1, bias=False)
-        self.n2 = nn.GroupNorm(min(8, channels), channels)
+        self.n2 = GroupNorm(min(8, channels), channels)
         self.act = nn.GELU()
 
     def forward(self, x):
@@ -106,20 +119,29 @@ class OccupancyWorldHead(nn.Module):
         return occ_logits, vel
 
 
-def _sin_cos_2d(h, w, d_model, device):
+@functools.lru_cache(maxsize=16)
+def _sin_cos_2d(h, w, d_model, device, dtype=torch.float32):
+    """[1, h * w, d_model], built once per (shape, device, dtype); a constant, not an autograd leaf."""
     assert d_model % 4 == 0
     quarter = d_model // 4
-    omega = torch.exp(torch.arange(quarter, device=device, dtype=torch.float32) * (-math.log(10000.0) / quarter))
-    ys = torch.linspace(-1.0, 1.0, h, device=device)
-    xs = torch.linspace(-1.0, 1.0, w, device=device)
-    gy, gx = torch.meshgrid(ys, xs, indexing="ij")
-    ey = gy.reshape(-1, 1) * omega.unsqueeze(0)
-    ex = gx.reshape(-1, 1) * omega.unsqueeze(0)
-    return torch.cat([ey.sin(), ey.cos(), ex.sin(), ex.cos()], dim=-1).unsqueeze(0)
+    with torch.inference_mode(False), torch.no_grad():
+        omega = torch.exp(torch.arange(quarter, device=device, dtype=torch.float32) * (-math.log(10000.0) / quarter))
+        ys = torch.linspace(-1.0, 1.0, h, device=device)
+        xs = torch.linspace(-1.0, 1.0, w, device=device)
+        gy, gx = torch.meshgrid(ys, xs, indexing="ij")
+        ey = gy.reshape(-1, 1) * omega.unsqueeze(0)
+        ex = gx.reshape(-1, 1) * omega.unsqueeze(0)
+        return torch.cat([ey.sin(), ey.cos(), ex.sin(), ex.cos()], dim=-1).unsqueeze(0).to(dtype)
+
+
+def _pos_2d(h, w, d_model, device, dtype=torch.float32):
+    if torch.onnx.is_in_onnx_export() or torch.jit.is_tracing():
+        return _sin_cos_2d.__wrapped__(h, w, d_model, device, dtype)
+    return _sin_cos_2d(h, w, d_model, torch.device(device), dtype)
 
 
 class CrossAttnLayer(nn.Module):
-    """Explicit MatMul/Softmax cross-attention + FFN for deterministic ONNX export."""
+    """Cross-attention + FFN; the ONNX export gets explicit MatMul/Softmax (deterministic, any opset)."""
 
     def __init__(self, d_model, heads=4):
         super().__init__()
@@ -142,11 +164,14 @@ class CrossAttnLayer(nn.Module):
         kvn = self.n_kv(kv)
         kh = self.wk(kvn).view(b, nk, self.heads, self.d_head).transpose(1, 2)
         vh = self.wv(kvn).view(b, nk, self.heads, self.d_head).transpose(1, 2)
-        scores = torch.matmul(qh, kh.transpose(-2, -1)) * (self.d_head ** -0.5)
-        if kv_mask is not None:
-            scores = scores + (~kv_mask[:, None, None, :]).to(scores.dtype) * (-1e9)
-        attn = torch.softmax(scores, dim=-1)
-        out = torch.matmul(attn, vh).transpose(1, 2).contiguous().view(b, nq, d)
+        bias = None if kv_mask is None else (~kv_mask[:, None, None, :]).to(qh.dtype) * (-1e9)
+        if torch.onnx.is_in_onnx_export():
+            scores = torch.matmul(qh, kh.transpose(-2, -1)) * (self.d_head ** -0.5)
+            attn = torch.softmax(scores if bias is None else scores + bias, dim=-1)
+            out = torch.matmul(attn, vh)
+        else:
+            out = F.scaled_dot_product_attention(qh, kh, vh, attn_mask=bias)
+        out = out.transpose(1, 2).contiguous().view(b, nq, d)
         x = q + self.wo(out)
         return x + self.ff(self.n_ff(x))
 
@@ -168,7 +193,7 @@ class QueryTrajectoryHead(nn.Module):
     def forward(self, bev_latent, scene_tokens=None, scene_mask=None):
         pooled = self.pool(bev_latent)
         b, d, h, w = pooled.shape
-        bev_tok = pooled.flatten(2).transpose(1, 2) + _sin_cos_2d(h, w, d, pooled.device)
+        bev_tok = pooled.flatten(2).transpose(1, 2) + _pos_2d(h, w, d, pooled.device)
         bev_mask = torch.ones((b, h * w), dtype=torch.bool, device=pooled.device)
         if scene_tokens is not None:
             kv = torch.cat([bev_tok, scene_tokens], dim=1)
@@ -194,7 +219,7 @@ class LatentMixer(nn.Module):
 
     def forward(self, latent):
         b, d, h, w = latent.shape
-        tok = latent.flatten(2).transpose(1, 2) + _sin_cos_2d(h, w, d, latent.device).to(latent.dtype)
+        tok = latent.flatten(2).transpose(1, 2) + _pos_2d(h, w, d, latent.device, latent.dtype)
         for layer in self.layers:
             tok = layer(tok, tok)
         return tok.transpose(1, 2).reshape(b, d, h, w)
@@ -209,24 +234,27 @@ def cv_prior(grid, steps=G.FUTURE_STEPS, step_s=G.FUTURE_STEP_S):
     """Every occupied cell of t moved by its own velocity channel (constant velocity, translation only):
     [B, steps, 2, H, W] (all, heavy and trailer), from the C10 grid alone."""
     b_, _, rows, cols = grid.shape
-    out = torch.zeros(b_, steps, 2, rows, cols, dtype=grid.dtype, device=grid.device)
-    occ = grid[:, OBJECT_NOW].amax(1) > 0.5
-    b, i, j = occ.nonzero(as_tuple=True)
-    if not len(b):
-        return out
-    heavy = grid[:, HEAVY_NOW].amax(1)[b, i, j] > 0.5
-    vx = grid[b, VELOCITY_NOW[0], i, j].float() * G.SPEED_SCALE
-    vy = grid[b, VELOCITY_NOW[1], i, j].float() * G.SPEED_SCALE
-    t = step_s * torch.arange(1, steps + 1, device=grid.device, dtype=torch.float32)[:, None]
-    ni = torch.floor((G.X_MIN + G.CELL * (i.float() + 0.5) + vx * t - G.X_MIN) / G.CELL).long()
-    nj = torch.floor((G.Y_MIN + G.CELL * (j.float() + 0.5) + vy * t - G.Y_MIN) / G.CELL).long()
-    k = torch.arange(steps, device=grid.device)[:, None].expand_as(ni)
-    bb = b[None].expand_as(ni)
-    ok = (ni >= 0) & (ni < rows) & (nj >= 0) & (nj < cols)
-    out[bb[ok], k[ok], 0, ni[ok], nj[ok]] = 1.0
-    ok &= heavy[None]
-    out[bb[ok], k[ok], 1, ni[ok], nj[ok]] = 1.0
-    return out
+    dev = grid.device
+    occ = (grid[:, OBJECT_NOW].amax(1) > 0.5)[:, None]
+    heavy = (grid[:, HEAVY_NOW].amax(1) > 0.5)[:, None]
+    vx = grid[:, VELOCITY_NOW[0]].float()[:, None] * G.SPEED_SCALE
+    vy = grid[:, VELOCITY_NOW[1]].float()[:, None] * G.SPEED_SCALE
+    t = step_s * torch.arange(1, steps + 1, device=dev, dtype=torch.float32)[None, :, None, None]
+    i = torch.arange(rows, device=dev, dtype=torch.float32)[None, None, :, None]
+    j = torch.arange(cols, device=dev, dtype=torch.float32)[None, None, None, :]
+    ni = torch.floor((G.X_MIN + G.CELL * (i + 0.5) + vx * t - G.X_MIN) / G.CELL)
+    nj = torch.floor((G.Y_MIN + G.CELL * (j + 0.5) + vy * t - G.Y_MIN) / G.CELL)
+    ok = occ & (ni >= 0) & (ni < rows) & (nj >= 0) & (nj < cols)
+    plane = rows * cols
+    frame = (torch.arange(b_, device=dev)[:, None] * steps + torch.arange(steps, device=dev)[None]) * 2 * plane
+    cell = (ni * cols + nj).clamp(-1, plane).int()
+    dest = frame[:, :, None, None] + cell
+    dummy = b_ * steps * 2 * plane
+    flat = torch.zeros(dummy + 1, dtype=grid.dtype, device=dev)
+    ones = torch.ones((), dtype=grid.dtype, device=dev).expand(dest.shape)
+    flat.index_put_((torch.where(ok, dest, dummy).reshape(-1),), ones.reshape(-1))
+    flat.index_put_((torch.where(ok & heavy, dest + plane, dummy).reshape(-1),), ones.reshape(-1))
+    return flat[:dummy].view(b_, steps, 2, rows, cols)
 
 
 class OccupancyForecaster(nn.Module):
@@ -279,10 +307,16 @@ class HybridBevWorldPlanner(nn.Module):
         return out
 
 
+@functools.lru_cache(maxsize=16)
+def _scalar(value, device, dtype):
+    with torch.inference_mode(False):
+        return torch.tensor(value, device=device, dtype=dtype)
+
+
 def world_model_loss(occ_logits, pred_vel, target, known, pos_weight=6.0):
     """Masked binary cross-entropy on occupancy + masked Smooth-L1 on occupied-cell velocities."""
     w = known.unsqueeze(2)
-    pw = torch.tensor(pos_weight, device=occ_logits.device, dtype=occ_logits.dtype)
+    pw = _scalar(pos_weight, occ_logits.device, occ_logits.dtype)
     bce = F.binary_cross_entropy_with_logits(occ_logits, target[:, :, :2], pos_weight=pw, reduction="none")
     occ_loss = (bce * w).sum() / w.sum().clamp_min(1.0)
     occ_mask = (target[:, :, :1] > 0.5).to(pred_vel.dtype) * w

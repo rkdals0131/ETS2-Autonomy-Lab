@@ -561,7 +561,7 @@ cd apps/learn
 ```powershell
 cd apps/learn
 .venv-cuda/Scripts/python -m unittest bev.test_occupancy -v                     # 손으로 푼 지표·기준선·반전·사전 분포 시험
-.venv-cuda/Scripts/python -m bev.train_world --run runs/bev/wm/<이름> --prior cv [--mirror 0.5] [--epochs 8] [--resume]
+.venv-cuda/Scripts/python -m bev.train_world --run runs/bev/wm/<이름> --prior cv [--mirror 0.5] [--epochs 8] [--resume] [--amp-dtype bf16|fp16] [--no-tf32]
 .venv-cuda/Scripts/python -m bev.eval_world baselines --run runs/bev/wm/<이름> --jobs 4   # CPU, 게임과 같이 돌려도 됨
 .venv-cuda/Scripts/python -m bev.eval_world model --run runs/bev/wm/<이름>                # 게임이 켜져 있으면 CPU
 .venv-cuda/Scripts/python -m bev.eval_world report --run runs/bev/wm/<이름>               # eval/report.md, report.json
@@ -576,7 +576,7 @@ cd apps/learn
   - 자기 주의를 넣은 이유: 6 s에 30 m/s 차는 180 m를 가는데, 합성곱 줄기의 수용 영역은 그보다 훨씬 좁습니다.
 - 머리에 0.5 m 해상도 가지(`full_a`, 32채널)를 더했습니다. 앞선 예비 학습에서 이 가지가 없으면 상자 가장자리가 2 m 해상도로 흐려져 0.5 s IoU가 0.55에 머물렀습니다(1 epoch).
 - `--prior cv`: 격자의 t 점유 칸을 그 칸의 속도 채널대로 옮긴 등속 그림(`cv_prior`, 격자만으로 계산)을 머리에 넣고, 로짓에 `gain × (2 prior − 1)`을 더합니다. 신경망은 등속에서 고칠 것을 배웁니다.
-- 손실은 `world_model_loss`(점유 BCE `pos_weight` 6 + 점유 칸 속도 Smooth-L1, `known` 마스크)입니다. AdamW 4e-4, 배치 12, fp16 autocast, 코사인 학습률입니다.
+- 손실은 `world_model_loss`(점유 BCE `pos_weight` 6 + 점유 칸 속도 Smooth-L1, `known` 마스크)입니다. AdamW 4e-4, 배치 12, 코사인 학습률입니다. A·B는 fp16 autocast + GradScaler로 학습했고, 2026-12-08 S83부터 기본은 bf16 autocast(GradScaler 없음) + TF32입니다(아래 "학습 속도").
 - 판정 문턱값은 학습 기록 600표본에서 6개 지평의 평균 IoU가 가장 높은 값입니다(A: 0.7). 검증 기록으로 고르지 않습니다.
 
 **지표**(`bev/occupancy.py`, 검증 4,271표본 전체에서 칸 수를 더한 뒤 나눔)
@@ -618,7 +618,31 @@ cd apps/learn
   - 사전 분포가 물체 단위 등속(0.933)보다 낮은 이유: 칸을 옮기는 방식이라, 기울어진 상자를 옮긴 자리에서 다시 그린 칸과 가장자리가 어긋납니다(추정, 칸 단위 대조는 하지 않음).
 - **판정: 기준선을 넘지 못함(4단계 진행 안 함).** 길목 놓침이 모든 지평에서 L3 `line`보다 나쁘고, 0.5–1 s IoU가 등속보다 낮습니다.
 
-**비용**: RTX 3060 Ti 8 GB, 학습 처리량 80–90 표본/s(작업 프로세스 6개가 캐시를 푸는 데 묶임, GPU 사용률 25–75%)입니다. epoch당 학습 2.6–2.9 min + 검증 0.6 min이고, A의 epoch 5까지 학습 시간은 18.1 min입니다. GPU 최대 할당은 2,629 MiB(배치 12, fp16)입니다. 검증 추론은 25 ms/표본(GPU), 233 ms/표본(CPU)입니다. 기준선 계산은 CPU 4개로 4,271표본에 244 s입니다. 학습 프로세스는 Windows commit 메모리를 많이 씁니다(본체 약 6.7 GB + 작업 프로세스마다 약 1.4 GB). 그래서 학습 두 개를 동시에 돌리지 않았습니다.
+**비용**: RTX 3060 Ti 8 GB, 학습 처리량 80–90 표본/s(작업 프로세스 6개가 캐시를 푸는 데 묶임, GPU 사용률 25–75%)입니다. epoch당 학습 2.6–2.9 min + 검증 0.6 min이고, A의 epoch 5까지 학습 시간은 18.1 min입니다. GPU 최대 할당은 2,629 MiB(배치 12, fp16)입니다. 검증 추론은 25 ms/표본(GPU), 233 ms/표본(CPU)입니다. 기준선 계산은 CPU 4개로 4,271표본에 244 s입니다. 학습 프로세스는 Windows commit 메모리를 많이 씁니다(본체 약 6.7 GB + 작업 프로세스마다 약 1.4 GB). 그래서 학습 두 개를 동시에 돌리지 않았습니다(위 수치는 아래 S83 전).
+
+**학습 속도**(2026-12-08 S83)
+
+- 바꾼 것
+  - 작업 프로세스는 `grids.bin`을 스스로 memory-map하고(경로와 offset만 받음), 압축을 푼 비트 평면과 속도의 위치·값만 보냅니다(`train_world.sparse_record`, 배치 100 MB → 5.2 MB, 표본당 11.2 → 4.1 ms). 비트 평면 풀기와 속도 채우기는 GPU에서 합니다(`to_device`, 결과는 `cache.unpack`과 비트 단위로 같음 ✔ 시험).
+  - 단계마다의 GPU→CPU 동기화를 없앴습니다: `cv_prior`는 고정 크기 scatter(`nonzero` 없음), 반전은 `torch.where`, 손실 합은 GPU에서 더해 기록할 때만 읽음, GradScaler는 fp16일 때만.
+  - `LatentMixer`·`CrossAttnLayer`는 `F.scaled_dot_product_attention`(ONNX 내보내기 중에는 예전의 명시적 MatMul/Softmax), 위치 부호화와 `pos_weight` 텐서는 한 번 만들어 둠, fused AdamW, `cudnn.benchmark`.
+  - `GroupNorm`은 autocast 안에서 autocast 형식으로 돕니다(통계는 fp32로 더함). autocast 기본 규칙은 GroupNorm을 fp32로 돌려 conv–norm–GELU마다 fp32 왕복 복사가 생겼습니다.
+  - 기본 정밀도: `--amp-dtype bf16`(GradScaler 없음), TF32 켬(`--no-tf32`로 끔). `devices.py`의 BC/PPO 기본(TF32 끔)은 그대로입니다. `eval_world model`도 bf16 autocast입니다.
+  - channels_last는 재 봤지만 느려서(64.6 → 68.9 ms/단계) 넣지 않았습니다.
+- 고정 짧은 실행(같은 데이터, 시드 0, 배치 12, `--prior cv --mirror 0.5 --workers 4`, 300단계 + 검증 4,271표본 한 번, RTX 3060 Ti). 결과는 작업 트리의 `runs/bench/*.json`.
+
+| | 학습 표본/s (51–300단계) | 첫 배치 | 검증 | GPU 최대 할당 | 프로세스 묶음 RAM(working set 최대 / commit 최대) |
+|---|---:|---:|---:|---:|---:|
+| 전(fp16, 2회) | 97.8–98.6 | 12.5–14.3 s | 45.5–46.5 s | 2,629 MiB | 7.4 GB / 16.7 GB |
+| 후(bf16 + TF32, 2회) | 166.1–166.3 | 10.2–10.7 s | 15.2–15.3 s | 1,785 MiB | 5.5 GB / 14.7 GB |
+| 후, fp16·TF32 끔(절제) | 165.5 | 10.9 s | 15.5 s | 1,785 MiB | 5.7 GB / 14.9 GB |
+
+- 학습 1.7배, 검증 3.0배입니다. 전체 epoch(1,181배치 + 검증)는 약 191 s → 100 s(1.9배)로 계산됩니다.
+- GPU 한 단계(상주 배치, 정방향·역방향·AdamW): 87.5 ms(전) → 77.5 ms(SDPA·동기화 없는 `cv_prior`·fused AdamW 등) → 64.6 ms(GroupNorm 형식, `cv_prior` 정수 폭). 지금은 GPU 단계(64.6 ms)와 실제 단계(72 ms)가 가깝습니다.
+- bf16·TF32는 속도에 보탬이 없었습니다(절제 165.5 대 166 표본/s). 기본으로 둔 이유는 GradScaler 없이 넘침 걱정이 없어서입니다.
+- 손실 곡선(50단계마다 평균): 전 fp16 0.7507 0.6063 0.5171 0.4582 0.4157 0.3863, 검증 0.2103–0.2106 / 후 bf16 0.7453 0.6031 0.5144 0.4550 0.4128 0.3839, 검증 0.2125–0.2127 / 후 fp16 0.7508 0.6063 0.5172 0.4585 0.4159 0.3864, 검증 0.2132 / 전 fp32(`--no-amp`, 정밀도만의 차이 기준) 0.7451 0.6031 0.5142 0.4548 0.4126 0.3836, 검증 0.2143. 검증 IoU(0.5 s, 2 s, 6 s)는 다섯 실행 모두 0.8841 0.6325 0.4395입니다. 같은 fp16이면 곡선이 소수 넷째 자리까지 같고, bf16 곡선은 fp32 곡선 쪽에 붙습니다.
+- 동등성(fp32, 같은 가중치): `cv_prior` 실배치 20개·무작위 10개 동일, 위치 부호화 동일, `LatentMixer` 최대 차 1.2e-6(출력 크기 ~5.6), 마스크 있는 `CrossAttnLayer` 2.4e-7, `OccupancyForecaster` 전체 2.6e-6, 반전 동일, GPU 해제 = `cache.unpack` 240표본 동일.
+- `--resume`: fp16 GradScaler 상태가 든 예전 `last.pt`도 읽습니다(bf16이면 그 상태를 쓰지 않음).
 
 ## 빠진 것
 

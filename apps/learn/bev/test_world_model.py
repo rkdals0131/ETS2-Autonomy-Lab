@@ -1,13 +1,14 @@
 """Tests for HybridBevWorldPlanner shapes, masked losses, distillation, and cache integration."""
 import pathlib
 import unittest
+import unittest.mock
 
 import numpy as np
 import torch
 
 from bev import cache
 from bev import grid as G
-from bev.world_model import HybridBevWorldPlanner, distillation_loss, trajectory_loss, world_model_loss
+from bev.world_model import CrossAttnLayer, HybridBevWorldPlanner, distillation_loss, trajectory_loss, world_model_loss
 
 
 class WorldModelTest(unittest.TestCase):
@@ -52,6 +53,19 @@ class WorldModelTest(unittest.TestCase):
         total = l_wm + l_dist + l_traj
         self.assertTrue(torch.isfinite(total).item())
         total.backward()
+
+    def test_attention_matches_the_explicit_softmax_the_onnx_export_gets(self):
+        torch.manual_seed(1)
+        layer = CrossAttnLayer(64, heads=4).eval()
+        q, kv = torch.randn(3, 6, 64), torch.randn(3, 50, 64)
+        mask = torch.rand(3, 50) > 0.4
+        mask[:, 0] = True
+        with torch.no_grad():
+            fast = [layer(q, kv, mask), layer(kv, kv)]
+            with unittest.mock.patch("torch.onnx.is_in_onnx_export", return_value=True):
+                explicit = [layer(q, kv, mask), layer(kv, kv)]
+        for a, b in zip(fast, explicit):
+            self.assertLess(float((a - b).abs().max()), 1e-5)
 
 
 if __name__ == "__main__":

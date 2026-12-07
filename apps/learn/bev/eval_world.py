@@ -107,7 +107,7 @@ def _model_counts(model, folder, index, device, thresholds, corridor_bits=None, 
         truth = torch.from_numpy(np.stack([r[1][:, 0] for r in recs]) > 0.5).to(device)
         known = torch.from_numpy(np.stack([r[2] for r in recs]) > 0.5).to(device)
         now = torch.from_numpy(np.stack([O.occupied_now(r[0]) for r in recs])).to(device)
-        with torch.no_grad(), torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda"):
+        with torch.no_grad(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             occ, _ = model(x)
         p = torch.sigmoid(occ[:, :, 0].float())[None] > thr
         t, m = truth[None], known[None]

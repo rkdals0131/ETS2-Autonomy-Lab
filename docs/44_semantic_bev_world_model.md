@@ -164,3 +164,4 @@ meta에 더하는 것은 `"source": "game" | "sim"`, `"future_obj_step_s": 0.5`,
   - **다음 후보**: 물체 단위 사전 분포(차량 토큰으로 옮긴 상자를 다시 그림), 학습 기록 늘리기.
   - **인코더 B의 전제**: LiDAR 거리 영상이 있는 기록이 213520 한 편뿐이고 그것도 검증용입니다. 센서 녹화(달릴 때 5 Hz)를 더 쌓아야 합니다.
   - 자세한 결과는 `apps/learn/README.md` "미래 점유 학습과 평가"와 `apps/learn/runs/bev/wm/*/eval/report.md`에 있습니다.
+- 2026-12-08: S83(학습 속도). 같은 모델·데이터에서 학습 98 → 166 표본/s(1.7배), 검증 46 → 15 s(3.0배), epoch 약 1.9배, GPU 2.6 → 1.8 GB. 작업 프로세스가 비트 평면만 보내고 GPU에서 풀기, 단계마다의 동기화 제거, SDPA, autocast 형식의 GroupNorm, bf16 + TF32 기본. 손실 곡선은 정밀도 차이(fp16 대 fp32) 안에 있습니다. 표와 절제는 `apps/learn/README.md` "학습 속도". 더 빠르게 하려면 GroupNorm·GELU·손실의 융합(`torch.compile`, triton 필요, 설치 안 됨)이 남았습니다.
