@@ -23,9 +23,15 @@ if(MSVC)
   target_compile_options(jt_lcc_controller PRIVATE /bigobj /W0)
 endif()
 
+# The stack's compiled functions (ros2/src/ets2_autonomy/core_sources.cmake).
+include(${REPO}/ros2/src/ets2_autonomy/core_sources.cmake)
+ets2_autonomy_add_libraries(jt_autonomy_core)
+
 add_executable(junction_sim junction_sim.cpp)
 target_include_directories(junction_sim PRIVATE ${AUTONOMY_SRC})
-target_link_libraries(junction_sim PRIVATE nlohmann_json::nlohmann_json jt_lcc_controller)
+target_link_libraries(junction_sim PRIVATE nlohmann_json::nlohmann_json jt_lcc_controller jt_autonomy_core)
 if(MSVC)
-  target_compile_options(junction_sim PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0)
+  foreach(target jt_autonomy_core junction_sim)
+    target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0)
+  endforeach()
 endif()

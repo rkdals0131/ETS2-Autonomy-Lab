@@ -33,9 +33,20 @@ if(MSVC)
   target_compile_options(sim_acc_controller PRIVATE /bigobj /W0)
 endif()
 
+# The stack's compiled functions (ros2/src/ets2_autonomy/core_sources.cmake of ETS2_STACK_ROOT); a stack tree
+# from before them is header-only.
+set(SIM_STACK_TARGETS)
+if(EXISTS ${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/core_sources.cmake)
+  include(${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/core_sources.cmake)
+  ets2_autonomy_add_libraries(sim_autonomy_core BEHAVIOR sim_behavior ACC sim_acc_controller)
+  set_target_properties(sim_autonomy_core sim_behavior PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  set(SIM_STACK_TARGETS sim_autonomy_core sim_behavior)
+endif()
+
 add_library(ets2sim_core STATIC src/road.cpp src/traffic.cpp src/sim.cpp)
 target_include_directories(ets2sim_core PUBLIC src ${AUTONOMY_SRC})
-target_link_libraries(ets2sim_core PUBLIC nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp sim_acc_controller)
+target_link_libraries(ets2sim_core PUBLIC nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp sim_acc_controller
+  ${SIM_STACK_TARGETS})
 target_compile_definitions(ets2sim_core PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}")
 set_target_properties(ets2sim_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -50,7 +61,7 @@ add_executable(sim_test tests/sim_test.cpp)
 target_link_libraries(sim_test PRIVATE ets2sim_core)
 
 if(MSVC)
-  foreach(target ets2sim_core ets2sim sim_baseline sim_test)
+  foreach(target ${SIM_STACK_TARGETS} ets2sim_core ets2sim sim_baseline sim_test)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
   endforeach()
 endif()

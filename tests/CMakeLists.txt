@@ -33,30 +33,31 @@ target_include_directories(motion_sensors_test PRIVATE "${ROOT}/bridge/windows")
 target_link_libraries(motion_sensors_test PRIVATE nlohmann_json::nlohmann_json)
 add_test(NAME motion_sensors COMMAND motion_sensors_test)
 
+# The stack's compiled functions (ros2/src/ets2_autonomy/core_sources.cmake) for the tests on its headers.
+include("${ROOT}/ros2/src/ets2_autonomy/core_sources.cmake")
+ets2_autonomy_add_libraries(portable_autonomy_core)
+
 # Junction turn path (P2-4b, docs/36): synthetic turns, and the P2-4a study's real turns when its
 # git-ignored research/junction_turn/lanes/ is present (skipped otherwise).
 add_executable(junction_path_test junction_path_test.cpp)
-target_include_directories(junction_path_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
-target_link_libraries(junction_path_test PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(junction_path_test PRIVATE portable_autonomy_core)
 add_test(NAME junction_path COMMAND junction_path_test "${ROOT}/research/junction_turn")
 
 # Yard trajectory, planner and follower (S34, docs/42 C5/C6): trajectory rules and the rig model; a
 # synthetic C6 yard closed loop (fixtures/yard_synthetic.json). The study's seven yards
 # (research/yard_parking/out/scen, git-ignored) run only by hand: yard_parking_test --study research/yard_parking.
 add_executable(trajectory_test trajectory_test.cpp)
-target_include_directories(trajectory_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
+target_link_libraries(trajectory_test PRIVATE portable_autonomy_core)
 add_test(NAME trajectory COMMAND trajectory_test)
 add_executable(yard_parking_test yard_parking_test.cpp)
-target_include_directories(yard_parking_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
-target_link_libraries(yard_parking_test PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(yard_parking_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/yard_synthetic.json")
 # Yard library, maneuver executor and yard session (S38, docs/42 C8): unit tests and closed loops on
 # fixtures/yard_library (couple -> exit, park easy/medium/hard -> drop -> delivered, skips, the driver, a
 # failing plan, not delivered) over the shared plant tests/rig_plant.hpp. A folder of real C6 files runs
 # only by hand: yard_session_test --study <dir>.
 add_executable(yard_session_test yard_session_test.cpp)
-target_include_directories(yard_session_test PRIVATE "${ROOT}/ros2/src/ets2_autonomy/src")
-target_link_libraries(yard_session_test PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(yard_session_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_session COMMAND yard_session_test --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" --work "${CMAKE_CURRENT_BINARY_DIR}")
 
 # ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned

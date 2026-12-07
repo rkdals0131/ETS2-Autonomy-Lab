@@ -40,19 +40,10 @@ if(MSVC)
   target_compile_options(lcc_controller PRIVATE /bigobj /W0)
 endif()
 # The planning, prediction and debug functions the nodes and tests share, compiled once: an edit to
-# one of these .cpp files rebuilds that file and relinks.
-add_library(ets2_autonomy_core STATIC
-  src/control/drive_debug.cpp src/control/junction_path.cpp
-  src/planning/world.cpp src/planning/junction_yield.cpp src/planning/signal_stop.cpp src/planning/stop_sign.cpp
-  src/planning/barrier_stop.cpp src/planning/destination_stop.cpp src/planning/obstacle_stop.cpp
-  src/planning/junction_intent.cpp
-  src/prediction/st_plan.cpp src/prediction/predict.cpp src/prediction/ego_sweep.cpp src/prediction/interaction.cpp)
-target_compile_features(ets2_autonomy_core PUBLIC cxx_std_20)
-target_include_directories(ets2_autonomy_core PUBLIC src)
-target_link_libraries(ets2_autonomy_core PUBLIC nlohmann_json::nlohmann_json acc_controller)
-# The behavior tree's nodes and the planner's debug record (BehaviorTree.CPP).
-add_library(ets2_behavior STATIC src/planning/behavior.cpp src/planning/planner_debug.cpp)
-target_link_libraries(ets2_behavior PUBLIC ets2_autonomy_core behaviortree_cpp::behaviortree_cpp)
+# one of these .cpp files rebuilds that file and relinks. The list is core_sources.cmake, which the
+# simulator, tests/ and research/ trees build from too.
+include(${CMAKE_CURRENT_SOURCE_DIR}/core_sources.cmake)
+ets2_autonomy_add_libraries(ets2_autonomy_core BEHAVIOR ets2_behavior ACC acc_controller)
 add_executable(drive_speed src/gt_drive_node.cpp)
 target_compile_features(drive_speed PRIVATE cxx_std_20)
 # The yard mode (S43) includes planning/ and control/ headers by their path under src.
