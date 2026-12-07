@@ -171,10 +171,10 @@ Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,double s_end
     {
         double x0=kInf,y0=kInf,x1=-kInf,y1=-kInf;
         for(const auto& p:paths) for(const auto& q:p.p) {x0=std::min(x0,q[0]);y0=std::min(y0,q[1]);x1=std::max(x1,q[0]);y1=std::max(y1,q[1]);}
-        const double pad=std::max(v.wheelbase+v.front_overhang,v.cab_half_width)+2;
+        const double pad=std::max(v.front,v.cab_half_width)+2;
         region.index(x0-pad,y0-pad,x1+pad,y1+pad,set.cell_m);
     }
-    const double front=v.wheelbase+v.front_overhang;
+    const double front=v.front;
     const auto tractor=outline(front,-v.cab_rear,v.cab_half_width,set.outline_spacing_m);
     const auto grown=outline(front,-v.cab_rear,v.cab_half_width,set.outline_spacing_m,set.tractor_margin_m);
     const auto trailer=outline(v.trailer_front,-v.trailer_rear,v.trailer_half_width,set.outline_spacing_m);

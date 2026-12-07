@@ -36,7 +36,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
     EgoSweep out;
     out.path_id=std::uint64_t(path.path_id);out.revision=path.revision;
     out.step_m=step_m>0?step_m:.5;out.tractor_margin_m=options.tractor_margin_m;
-    out.front_m=std::isfinite(options.front_m)?options.front_m:vehicle.wheelbase+vehicle.front_overhang;
+    out.front_m=std::isfinite(options.front_m)?options.front_m:vehicle.front;
     out.rear_m=options.trailer?vehicle.hitch+vehicle.trailer_rear:vehicle.cab_rear;
     out.own_half_m=own_width/2;
     if(path.points.size()<2 || !(own_width>0) || !std::isfinite(from_s) || !std::isfinite(to_s) || to_s<=from_s) return out;
@@ -140,7 +140,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
         return Space::OffRoad;
     };
     // Rolled.
-    const double front=vehicle.wheelbase+vehicle.front_overhang,rear=-vehicle.cab_rear;
+    const double front=vehicle.front,rear=-vehicle.cab_rear;
     const auto tractor_points=jd::outline(front,rear,vehicle.cab_half_width,set.outline_spacing_m);
     const auto trailer_points=jd::outline(vehicle.trailer_front,-vehicle.trailer_rear,vehicle.trailer_half_width,set.outline_spacing_m);
     std::vector<std::size_t> hint_t(tractor_points.size(),SIZE_MAX),hint_r(trailer_points.size(),SIZE_MAX);

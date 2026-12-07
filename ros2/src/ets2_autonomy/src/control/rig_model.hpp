@@ -1,6 +1,7 @@
 #pragma once
-// Kinematic model of the tractor-semitrailer at yard speeds (P2-11), shared by the yard planner
-// (planning/yard_planner.hpp) and the yard path follower (control/yard_follow.hpp). No ROS.
+// Kinematic model and bodies of the tractor-semitrailer, shared by the yard planner (planning/yard_planner.hpp),
+// the yard path follower (control/yard_follow.hpp), the junction paths (junction_path::Vehicle), the
+// occupancy and the HUD (perception::rig_boxes). No ROS.
 //
 // Measured on the reference rig (docs/29 "트레일러 저속 선회·후진", 2026-12-01, game 1.62.3.3: Scania S
 // 6x2 with the tag axle raised, empty scs.box 3-axle trailer, all trailer axles down; apps/sysid
@@ -49,16 +50,15 @@ struct RigModel {
     // Bodies (estimates as research/yard_parking): tractor about base_link, trailer about the kingpin, m.
     double front_m=4.658,rear_m=2.0,half_width_m=1.25;
     double cab_back_m=2.36;                // cab back ahead of base_link (coupling: only the cab meets the raised trailer nose)
-    // trailer_rear_m (S48): kingpin to the trailer's rear end = to the game's parking check point (below),
-    // one value for the body, the coupling goal (a trailer on a Load spot has its check point on the spot
-    // point: research/job_target 4, the S23 save's -7.045 m) and the parking goal. It was 11.87 (5.066 +
-    // 6.8: a 13.6 m body assumed centred on the model origin, junction_path.hpp's estimate), 0.24 m short
-    // of the check point. trailer_front_m stays the estimate (not measured; 13.84 m box, the front 0.24 m
-    // more than a 13.6 m body ending at the check point would have).
+    // trailer_rear_m: kingpin to the trailer's rear end = to the game's parking check point (below), one
+    // value for the body, the coupling goal (a trailer on a Load spot has its check point on the spot
+    // point: research/job_target 4) and the parking goal. trailer_front_m is not measured: a 13.6 m body
+    // centred on the trailer's model origin (5.066 m behind the kingpin) would end 1.73 m ahead of the
+    // kingpin; with the measured rear the box is 13.84 m.
     double trailer_front_m=1.73,trailer_rear_m=5.066+7.045,trailer_half_width_m=1.275;
     // Kingpin to the game's parking reference point: hook 5.066 m ahead of the trailer's model origin plus
-    // 7.045 m behind it (S23 static analysis, 3-axle box trailer; research/job_target). The bounding box's
-    // rear end (the check point is the last trailer's local (0, 0, bbox max z)): the same as trailer_rear_m.
+    // 7.045 m behind it (a save's static analysis, 3-axle box trailer; research/job_target). The bounding
+    // box's rear end (the check point is the last trailer's local (0, 0, bbox max z)): the same as trailer_rear_m.
     double park_ref_behind_kingpin_m=5.066+7.045;
 
     double front_max() const {return applied_max*front_per_unit;}
@@ -99,7 +99,8 @@ struct RigModel {
         RigModel m;m.wheelbase_m=3.142;m.wheelbase_per_rad2=.323;m.hitch_offset_m=.500;m.trailer_wheelbase_m=8.58;
         return m;
     }
-    // The model research/yard_parking used before the measurement (S24, 2026-12-01): for comparisons.
+    // The LCC's fit (research/junction_turn model table: wheelbase from the configuration, hitch and trailer
+    // axle fitted) that research/yard_parking used before the measurement; junction_path::Vehicle's default.
     static RigModel research_s24() {
         RigModel m;m.wheelbase_m=3.158;m.wheelbase_per_rad2=0;m.hitch_offset_m=.478;m.trailer_wheelbase_m=7.851;m.front_per_unit=.70;m.applied_max=.94;
         return m;

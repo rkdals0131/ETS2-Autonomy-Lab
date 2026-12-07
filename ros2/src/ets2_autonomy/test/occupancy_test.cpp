@@ -34,6 +34,31 @@ perception::Result analyze(const std::vector<Point>& pts,const std::vector<Box>&
 double met_at(double x) {return std::ceil(x-4.658-.15)+4.658;}
 } // namespace
 
+// The trailer's box as the HUD and the occupancy draw it, against the game's geometry of the 3-axle box
+// trailer: the kingpin 0.50 m behind base_link (recordings 20261207-021022 and -213520: the GT trailer
+// pose's origin plus its configuration hook, median -0.499 and -0.502 m along the tractor, 0.000 across),
+// the trailer's origin 5.066 m behind the kingpin (configuration hook), the parking check point, the body's
+// rear end, 7.045 m behind the origin (job target). A turned rig, so the yaws cannot stand in for each other.
+TEST(Occupancy,TrailerBoxHangsFromTheKingpin) {
+    const double x=10,y=-4,yaw=.3,trailer_yaw=-.2,kingpin=.50,rear=5.066+7.045;
+    const auto body=perception::rig_boxes(x,y,yaw,trailer_yaw,control::RigModel{});
+    ASSERT_TRUE(body.trailer.has_value());
+    const auto& t=*body.trailer;
+    EXPECT_DOUBLE_EQ(t.yaw,trailer_yaw);
+    const double kx=x-kingpin*std::cos(yaw),ky=y-kingpin*std::sin(yaw);
+    // The rear edge's middle: the check point.
+    const double rx=t.x-t.length/2*std::cos(trailer_yaw),ry=t.y-t.length/2*std::sin(trailer_yaw);
+    EXPECT_NEAR(rx,kx-rear*std::cos(trailer_yaw),.03);
+    EXPECT_NEAR(ry,ky-rear*std::sin(trailer_yaw),.03);
+    // The box's front is ahead of the kingpin and its centre line runs through it.
+    const double fx=t.x+t.length/2*std::cos(trailer_yaw),fy=t.y+t.length/2*std::sin(trailer_yaw);
+    EXPECT_GT((fx-kx)*std::cos(trailer_yaw)+(fy-ky)*std::sin(trailer_yaw),0);
+    EXPECT_NEAR(-(t.x-kx)*std::sin(trailer_yaw)+(t.y-ky)*std::cos(trailer_yaw),0,.03);
+    EXPECT_DOUBLE_EQ(t.width,2.55);   // the EU limit for a semitrailer's width
+    // Without a trailer pose no trailer.
+    EXPECT_FALSE(perception::rig_boxes(x,y,yaw,NAN,control::RigModel{}).trailer.has_value());
+}
+
 TEST(Occupancy,ObstacleOnTheLaneIsBlocked) {
     auto pts=road();block(pts,40,42,-1,1,1.5);
     const auto r=analyze(pts);

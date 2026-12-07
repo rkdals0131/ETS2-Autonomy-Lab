@@ -45,6 +45,7 @@
 // followed lane's band (lane arc length, side, by how much, tractor or trailer): a wide turn needs
 // that space free. junction_speed_cap gives the P2-4c speed cap v <= sqrt(a_lat R) on the chosen
 // path's unblended curvature, a_lat 1.0 m/s^2, floor 8 km/h (P2-4a).
+#include "rig_model.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -64,19 +65,24 @@ namespace junction_path {
 using Xy=std::array<double,2>;
 inline constexpr double kInf=std::numeric_limits<double>::infinity();
 
-// Distances along the combination, m. Tractor values from its drive axle (the path's reference point:
-// the kinematic rear point with the tag axle raised), forward +. Sources: research/junction_turn
-// README model table.
+// Distances along the combination, m, from a RigModel. Tractor values from its drive axle (the path's
+// reference point: the kinematic rear point with the tag axle raised), forward +. The default is
+// RigModel::research_s24(): the LCC's fit of the hitch and the trailer axle (research/junction_turn
+// README model table) with the measured bodies.
 struct Vehicle {
-    double wheelbase=3.158;          // steering axle ahead of the drive axle, tag axle raised (docs/31, kinematic_axles.hpp)
-    double front_overhang=1.5;       // steering axle to the front bumper (defaults.hpp front_overhang_m, an estimate)
-    double cab_rear=2.0;             // drive axle to the tractor frame's end (estimate: tag axle 1.295 m + 0.7 m)
-    double cab_half_width=1.25;      // 2.5 m tractor (estimate)
-    double hitch=.478;               // fifth wheel behind the drive axle (LCC fit; configuration 0.508)
-    double trailer_axle=7.851;       // hitch to the trailer's effective axle (LCC fit; configuration 7.923)
-    double trailer_front=1.73;       // kingpin to the body's front (scs.box *_136, body centre at the model origin assumed; an estimate)
-    double trailer_rear=5.066+7.045; // kingpin to its rear end: the game's parking check point (S48: rig_model.hpp trailer_rear_m; was 11.87, the centred 13.6 m body)
-    double trailer_half_width=1.275; // 2.55 m (docs/36)
+    double wheelbase;                // steering axle ahead of the drive axle
+    double front;                    // drive axle to the front bumper
+    double cab_rear;                 // drive axle to the tractor frame's end
+    double cab_half_width;
+    double hitch;                    // fifth wheel behind the drive axle
+    double trailer_axle;             // hitch to the trailer's effective axle
+    double trailer_front;            // kingpin to the body's front
+    double trailer_rear;             // kingpin to its rear end (the game's parking check point)
+    double trailer_half_width;
+    explicit Vehicle(const control::RigModel& m)
+        :wheelbase(m.wheelbase_m),front(m.front_m),cab_rear(m.rear_m),cab_half_width(m.half_width_m),hitch(m.fifth_wheel_behind_base_m()),
+         trailer_axle(m.trailer_wheelbase_m),trailer_front(m.trailer_front_m),trailer_rear(m.trailer_rear_m),trailer_half_width(m.trailer_half_width_m) {}
+    Vehicle():Vehicle(control::RigModel::research_s24()) {}
 };
 
 // A piece of drivable region: points of a centre line and the half width around it.

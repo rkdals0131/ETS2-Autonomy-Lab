@@ -7,7 +7,7 @@
 //   LINE_STRIP markers of road/ only): lcc_path, acc, lane_change; yard_path while drive_speed's
 //   yard mode drives a plan (hud_yard.hpp: /ets2/planning/yard_path and yard_status, S43).
 // - scene/<kind>: Foxglove only, one question each:
-//   truck: the truck and its trailer (articulation), outlines from the axles and estimates.
+//   truck: the truck and its trailer (articulation), control/rig_model.hpp's bodies.
 //   lane: the lane in use, centre and edges; green while a lane change goes to it.
 //   lanes: the provider's other lanes beside (path_file's .left/.right); amber when a turn
 //     signal lane change waits for it.
@@ -34,6 +34,8 @@
 #include "control/hud_marks.hpp"
 #include "control/hud_scene.hpp"
 #include "control/hud_yard.hpp"
+#include "control/rig_model.hpp"
+#include "perception/occupancy.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
@@ -74,8 +76,8 @@ int main(int argc,char** argv) {
         hud::Scene scene;
         std::filesystem::file_time_type scene_written{};
         auto next_scene=Clock::now();
-        // Truck outline, from the last armed AssistState (the off messages carry none).
-        double truck_front=5.3,truck_rear=-2.5;
+        // The rig's bodies, the front bumper from the last armed AssistState (the off messages carry none).
+        control::RigModel rig;
         double trailer_yaw=0;Clock::time_point trailer_time{};
         geometry_msgs::msg::PoseStamped::SharedPtr ego;Clock::time_point ego_time{};
         auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),
@@ -167,7 +169,7 @@ int main(int argc,char** argv) {
             // The yard mode's plan while it is driven (hud_yard.hpp).
             if(hud::yard_path_shown(yard_state,std::chrono::duration<double>(now-yard_status_time).count()))
                 for(const auto& s:hud::yard_path_strokes(yard_path,yard_segment,ex,ey)) line("road/"+s.kind,s.points,s.width_m,s.screen_px,s.rgba,ez);
-            if(assisted && assist->truck_front_m>0) {truck_front=assist->truck_front_m;truck_rear=assist->truck_rear_m;}
+            if(assisted && assist->truck_front_m>0) rig.front_m=assist->truck_front_m;
             road->publish(array);shown=true;
             if(markers->get_subscription_count()==0) return;
             const bool on=assisted && (assist->acc_active || assist->lcc_state);
@@ -188,13 +190,10 @@ int main(int argc,char** argv) {
                 return out;
             };
             constexpr std::array<float,4> grey{.6f,.65f,.7f,.5f},green{.35f,.95f,.45f,.8f},amber{1,.62f,.15f,.8f};
-            // Truck and trailer. The trailer hangs from the fifth wheel (0.5 m ahead of the
-            // drive axle, estimate) along its own yaw: 13.6 m, front 1.6 m ahead of the kingpin.
-            box("scene/truck",ex+(truck_front+truck_rear)/2*std::cos(yaw),ey+(truck_front+truck_rear)/2*std::sin(yaw),yaw,truck_front-truck_rear,2.55,3.8,{.3f,.55f,.95f,.6f});
-            if(now-trailer_time<=500ms) {
-                const double kx=ex+.5*std::cos(yaw),ky=ey+.5*std::sin(yaw),centre=1.6-13.6/2;
-                box("scene/truck",kx+centre*std::cos(trailer_yaw),ky+centre*std::sin(trailer_yaw),trailer_yaw,13.6,2.55,4,{.3f,.55f,.95f,.35f});
-            }
+            // Truck and trailer as the occupancy and the planners see them (ego pose = base_link).
+            const auto body=perception::rig_boxes(ex,ey,yaw,now-trailer_time<=500ms?trailer_yaw:NAN,rig);
+            box("scene/truck",body.tractor.x,body.tractor.y,body.tractor.yaw,body.tractor.length,body.tractor.width,3.8,{.3f,.55f,.95f,.6f});
+            if(body.trailer) box("scene/truck",body.trailer->x,body.trailer->y,body.trailer->yaw,body.trailer->length,body.trailer->width,4,{.3f,.55f,.95f,.35f});
             const double width=on && assist->lane_width_m>0?assist->lane_width_m:3.5;
             // Lanes: the one in use (green while changing to it), the provider's beside (amber
             // while a lane change waits for that side).
