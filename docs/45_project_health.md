@@ -127,6 +127,7 @@
   - **다른 복사본(고치지 않음)**: `junction_turn.hpp:292` `rear_m=.478+5.066+7.045`, `:321` `front_m=4.66`(S87 구역). `yard_session.hpp:231` `kingpin_ahead_m=5.066`(S87 구역). `gt_drive_node.cpp:1540` `truck_rear_m=last_axle-1`(2.295, 정본 2.0과 다름. 지금은 Python만 읽음). `defaults.hpp:40` `front_overhang_m=1.5`(구성 앞축에 더하는 매개변수). `lcc_state.hpp:33`·`world.hpp:393` `truck_half_width_m=1.275`(EU 폭 상한으로 쓰는 여유값). `yard_map.hpp:312` 남의 job 트레일러 13.6 m. 그 밖: `apps/audit/audit_lib.py:922`(HUD의 옛 식을 그대로 베낌: 오륜 0.5 m 앞, 13.6 m, 앞 1.6), `apps/sim/src/sim.hpp:109`·`city_sim.cpp:68`(오륜 0.478, 트레일러 앞 1.2, 13.6 m), `apps/sim/src/city/truck_plant.hpp:30`(측정값 0.513·7.937 복사), `apps/sim/python/city_render.py:30`, `research/junction_turn/junction_sim.cpp:68-83`, `research/yard_parking/yard_sim.cpp`.
   - **남은 것**: 교차로 경로를 `RigModel{}`(측정 운동학)로 바꿀지 사용자 결정(경로 선택이 바뀜, 게임 확인 필요). `trailer_front_m` 1.73 → 약 1.49(바꾸면 야드·구역·교차로 차체와 점유가 바뀜). `apps/audit`의 HUD 식 고치기. AssistState `truck_rear_m`을 `RigModel`에서 낼지(바꾸면 새 녹화의 C10 자차 상자가 바뀜).
 - 2026-12-08 S86 합침(`1c3e298`·`fcaaf8c`를 main으로). 이어서 `apps/audit`의 트럭 상자(`audit_lib.truck_boxes`)를 HUD와 같은 `RigModel` 기준으로 고쳤습니다. 예전 식은 HUD를 베껴 킹핀을 기준점 0.5 m 앞에 두었습니다. 이제 0.513 m 뒤이고, 트레일러 13.84 m, 트랙터 뒤 2.0 m·폭 2.5 m입니다. 곧은 자세와 90° 꺾인 자세를 손 계산과 대조했습니다. S86이 남긴 결정 둘(교차로 경로의 운동학이 LCC 맞춤값, 트레일러 앞 1.73 대 1.489 m)은 사용자에게 올렸습니다. 설치는 S87과 함께 합니다.
+- 2026-12-08 사용자가 S92(교차로 경로 모델 비교, 트레일러 앞 길이 측정)를 승인했습니다("그래"). 순서: S87 합침·설치 → S90 → S92(무거운 빌드 2개 상한).
 
 ## 남은 일
 
@@ -170,5 +171,6 @@
 | S88 | `gt_drive_node` `main`의 주행 세션·야드 람다를 상태 구조체로(동작 같음, S84 하네스·배선 비교) | S87 뒤 |
 | S89 | 지도 입력을 `/ets2/map/*` 토픽으로 통일(재생이 녹화만으로 되게). 먼저 지금 파일 읽기와 토픽 경로의 지연을 잼 | 후보(S86·S87과 같은 파일을 고침) |
 | S90 | 저속 구역 점유를 고해상도(0.2 m 안팎, 좁은 범위)로, `LocalObstacleMap`이 그 칸 크기를 그대로 받기(docs/46 Stage 0) | S87 뒤(게임 확인 필요) |
-| S91 | 시뮬레이터 닫힌 고리 평가: 학습 궤적 망이 `sim_city`에서 몰고 규칙 교사와 비교(docs/46 2b) | 무거운 빌드 자리 나면 |
+| S91 | 시뮬레이터 닫힌 고리 평가: 학습 궤적 망이 `sim_city`에서 몰고 규칙 교사와 비교(docs/46 2b) | 띄움 |
+| S92 | S86이 남긴 결정 둘: 교차로 경로 운동학을 측정 모델(`RigModel{}`)로 바꿀지 51곳 교차로 계획을 오프라인 비교, 트레일러 앞 길이(1.73 대 1.489 m)를 게임 파일의 모델 앞 끝으로 재서 정본 고치기 | 사용자 승인("그래"), S87 뒤 |
 | 학습 | 픽셀 미래 점유를 접고 지금 시점 정적 BEV와 벡터·토큰 동역학으로 나눔 | ✔ 사용자 결정 2026-12-08, [46](46_learning_direction_v2.md) |
