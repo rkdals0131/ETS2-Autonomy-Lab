@@ -6,6 +6,7 @@
 #include "control/lane_gap.hpp"
 #include "control/lane_merge.hpp"
 #include "control/path_following.hpp"
+#include "control/rig_braking.hpp"
 #include "control/speed_limit_preview.hpp"
 #include <algorithm>
 #include <array>
@@ -160,6 +161,9 @@ struct World {
     double body_rear_m=NAN;
     bool acc=false,lcc=false;
     double set_speed=0;
+    // The factor on the truck's own stop decelerations for its mass (control/rig_braking.hpp): 1 up to
+    // 44 t, below it for a heavier rig, whose brake decelerates it less.
+    double brake_factor=1;
     bool lead=false;double lead_gap=0,lead_speed=0;uint64_t lead_id=0;
     // The turn signal lever: -1 left, 1 right, 0 off (both on: hazards, 0); who set it (0 off,
     // 1 the driver, 2 the assistance) and whether the driver turned the assistance's off.

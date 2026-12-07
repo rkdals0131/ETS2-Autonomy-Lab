@@ -2,6 +2,12 @@
 
 레퍼런스 트럭(Scania S 6x2 태그리프트, 태그 올림, 빈 박스 트레일러 연결 약 20.3 t 또는 트럭 단독, [docs/31](../../../../docs/31_plant_parameters.md))의 차로 유지 제어기입니다. 상위는 속도마다 예측 모델을 바꾸는 Adaptive MPC(MPC Toolbox)이고, 2026-10-21부터 게임의 상대 조향 입력 u 자체를 계획합니다(아래 "게임 지연 반영 재설계"). 출력 계약은 그대로 앞바퀴각 목표와 각속도이고, 노드의 [VirtualEps](../../../../ros2/src/ets2_autonomy/src/control/virtual_eps.hpp)가 이것을 u로 바꿉니다. MPC가 조향하는 동안 목표는 측정 바퀴각이라 VirtualEps의 P항이 0이고, 각속도 피드포워드가 계획한 u를 그대로 만듭니다. `LCC_Controller` 하나를 Embedded Coder로 C++ 클래스 `ets2::LccController`로 만듭니다. 비교 기준(베이스라인)은 지금의 [lateral_controller.hpp](../../../../ros2/src/ets2_autonomy/src/control/lateral_controller.hpp)(곡률 피드포워드 + 선형화 pure pursuit)를 MATLAB으로 옮긴 `lcc_baseline.m`이고, 같은 플랜트에서 돌립니다. 폴더 구조와 코드 생성 방식은 [ACC](../acc/README.md)와 같습니다.
 
+## MATLAB 상태 (2026-12-08)
+
+- 이 PC의 MATLAB R2026b는 2026-12-03에 지워졌고, 사용자는 MATLAB을 다시 쓰지 않기로 했습니다(2026-12-08). 앞으로의 NMPC·시스템 식별은 acados/casadi로 합니다.
+- `generated/`의 C++가 이제 직접 고치는 코드이고, `.m`·`.slx` 파일은 기록으로 남깁니다. 2026-12-08 기준 LCC의 C++는 생성된 그대로이고 바꾼 리터럴은 없습니다.
+- 앞으로 C++를 고치면 이 절에 무엇을 왜 바꿨는지 적고, 파라미터는 `lcc_controller_params.m`에도 같은 값으로 고쳐 둡니다. MATLAB이 다시 생기면 그 변경을 `.m`에 옮긴 뒤 `generate_lcc_code()`와 `verify_lcc_codegen()`으로 다시 만들고 비교합니다.
+
 ## 실행
 
 MATLAB에서 이 폴더로 이동한 뒤:

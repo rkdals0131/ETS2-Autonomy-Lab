@@ -498,3 +498,20 @@ TEST(SignalStop,AFarUnknownLightWaitsUntilAStopIsNeeded) {
     EXPECT_FALSE(decide(w,d).stop);
     EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_wait_decel_mps2,1.0);
 }
+
+// Amber 98 m ahead (with the margin) at 22 m/s needs 22^2 / (2 * 98) = 2.47 m/s^2. A 20 t rig (and one
+// of 40 t) stops as before. The 80 t cargo rig of 112 t (a 12 t truck, a 20 t special transport lowbed)
+// reaches about 9.6 * 0.257 * 86.6 / 112 = 1.9 m/s^2 at full brake at this speed (the 86.6 t rig's
+// measured gain over the 20.3 t brake map, its brake force fixed): it goes.
+TEST(SignalStop,AmberGoesWhenTheHeavyRigCannotStop) {
+    for(const double rig:{20000.0,40000.0}) {
+        auto w=world(st::amber_to_red,2,22);w.brake_factor=rig_brake_factor(rig);
+        const auto d=decide(w);
+        EXPECT_TRUE(d.stop) << rig;EXPECT_EQ(d.reason,"amber, can stop");
+    }
+    auto w=world(st::amber_to_red,2,22);w.brake_factor=rig_brake_factor(11967+20000+80000);
+    const auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");
+    // At 11 m/s (0.62 m/s^2) it stops.
+    w.speed=11;EXPECT_TRUE(decide(w).stop);
+}

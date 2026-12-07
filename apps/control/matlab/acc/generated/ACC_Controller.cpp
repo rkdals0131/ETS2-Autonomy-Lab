@@ -32429,8 +32429,8 @@ namespace ets2
     if (!std::isinf(ACC_Controller_U.mass_prior_kg) && !std::isnan
         (ACC_Controller_U.mass_prior_kg) && (ACC_Controller_U.mass_prior_kg >
          0.0)) {
-      ttc = std::fmin(std::fmax(ACC_Controller_U.mass_prior_kg, 10000.0),
-                      44000.0);
+      ttc = std::fmin(std::fmax(ACC_Controller_U.mass_prior_kg,
+        acc_mass_min_kg), acc_mass_max_kg);
       sig0 = 0.1;
     } else {
       ttc = 20300.0;
@@ -32556,7 +32556,7 @@ namespace ets2
       ACC_Controller_DW.theta += th * ACC_Controller_DW.P / Te_req * a;
       ACC_Controller_DW.P = std::fmin(ACC_Controller_DW.P / Te_req, ttc);
       ACC_Controller_DW.theta = std::fmin(std::fmax(ACC_Controller_DW.theta,
-        0.46136363636363636), 2.03);
+        acc_mass_ref_kg / acc_mass_max_kg), acc_mass_ref_kg / acc_mass_min_kg);
       ACC_Controller_DW.s2 = a * a * 0.0012499999999999734 + 0.99875 *
         ACC_Controller_DW.s2;
       ACC_Controller_DW.t_info += 0.05;
@@ -32622,13 +32622,16 @@ namespace ets2
       }
 
       ACC_Controller_DW.kb_tot += (std::fmin(std::fmax(ACC_Controller_DW.meas_f /
-        ACC_Controller_DW.pred_f, 0.3), ttc) - ACC_Controller_DW.kb_tot) * 0.1;
+        ACC_Controller_DW.pred_f, acc_brake_scale_min), ttc) -
+        ACC_Controller_DW.kb_tot) * 0.1;
       ACC_Controller_DW.kb_n++;
     }
 
     if (ACC_Controller_DW.kb_n > 0.0) {
       ttc = ACC_Controller_DW.kb_tot;
     }
+
+    ACC_Controller_Y.brake_scale = ttc;
 
     // MATLAB Function: '<S1>/MPC_Prep' incorporates:
     //   MATLAB Function: '<S1>/Allocator'

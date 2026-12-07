@@ -82,7 +82,7 @@ inline StopSignDecision stop_sign(const World& w,const StopSignSettings& s,const
         if(out.made(j->prefab_uid)) {out.reason="stopped, checking the junction";return out;}
         if(!held) {
             const double decel=stop_decel_mps2(v,out.distance_m,s.stop_margin_m);
-            if(decel>s.decel_mps2) {out.reason="too close to stop";return out;}
+            if(decel>s.decel_mps2*rig_brake_share(w.brake_factor)) {out.reason="too close to stop";return out;}
         }
         out.stop=true;out.reason="stopping";
         if(v<s.stopped_mps && out.distance_m<=s.near_m) {

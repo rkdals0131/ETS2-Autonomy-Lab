@@ -45,6 +45,7 @@
 #include "control/make_room.hpp"
 #include "planning/junction_yield.hpp"
 #include "planning/yard_drive.hpp"
+#include <ets2_msgs/msg/job_info.hpp>
 #include <ets2_msgs/msg/job_target.hpp>
 #include <ets2_msgs/msg/trailer_state.hpp>
 #include <ets2_msgs/msg/trajectory.hpp>
@@ -270,6 +271,8 @@ int main(int argc,char** argv) {
     rclcpp::Subscription<ets2_msgs::msg::TrafficState>::SharedPtr ts;
     // Connected trailer (relay: SDK placement, only while connected) for the MPC's hitch angle.
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr trs;
+    // The SDK job's cargo (latched) for the ACC's mass prior.
+    rclcpp::Subscription<ets2_msgs::msg::JobInfo>::SharedPtr cargo_sub;std::optional<AccCargo> acc_cargo;
     // An invalid GT message ends a session (the exception leaves its spin). Outside a session (the
     // resident standby, discovery) it is dropped and reported at most every 5 s: one bad message
     // must not end the process.
@@ -313,6 +316,11 @@ int main(int argc,char** argv) {
             const auto& q=msg->pose.orientation;
             if(msg->header.frame_id!="world" || !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) return invalid_gt("Invalid GT trailer pose");
             live.trailer_yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));live.trailer_time=Clock::now();
+        });
+        cargo_sub=node->create_subscription<ets2_msgs::msg::JobInfo>("/ets2/game/job",rclcpp::QoS(1).transient_local(),[&](ets2_msgs::msg::JobInfo::SharedPtr m) {
+            acc_cargo=AccCargo{m->active,m->cargo_loaded,m->cargo_mass_kg,m->cargo_unit_mass_kg};
+            const auto with_trailer=acc_mass_prior(0,acc_cargo);
+            std::cout<<"Job "<<(m->active?m->cargo_id:"none")<<", cargo "<<m->cargo_mass_kg<<" kg: ACC mass prior with a trailer "<<with_trailer.kg/1000<<" t (1-sigma "<<with_trailer.sigma_kg/1000<<" t)"<<std::endl;
         });
         ws=node->create_subscription<ets2_msgs::msg::WheelState>("/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr msg) {
             if(msg->index.size()!=msg->on_ground.size()) return invalid_gt("Misaligned wheel state arrays");
@@ -627,6 +635,8 @@ int main(int argc,char** argv) {
                 taken|=2;std::cout<<"The driver's brake: ACC and LCC off"<<std::endl;return ending(End::Released,"driver_brake");
             }
             const auto settings=configuration.load();
+            // The PID path's stop deceleration for the rig's mass prior (the MPC ACC brakes for its own estimate).
+            const double stopping_mps2=settings->stopping_deceleration_mps2*rig_brake_factor(acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count(),acc_cargo).kg);
             auto enabled_axes=axes();
             if(!enabled_axes) {std::cout<<"ACC and LCC disabled; releasing control"<<std::endl;return ending(End::Released,"axes_disabled");}
             const bool acc=enabled_axes&2;bool lcc=enabled_axes&1;
@@ -956,8 +966,8 @@ int main(int argc,char** argv) {
                             const auto end=entry?stop_line_lead(remaining,front_offset,settings->stop_margin_m):lane_end_lead(remaining);
                             lead_gap=end.gap;lead_id=lane_end_id;lead_speed=0;lead_ahead=end.ahead;dbg.lane_end_gap=end.gap;
                         } else {
-                            const double end=entry?stop_line_speed(remaining,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2)
-                                                  :std::sqrt(2*settings->stopping_deceleration_mps2*std::max(0.0,remaining-1));
+                            const double end=entry?stop_line_speed(remaining,front_offset,settings->stop_margin_m,stopping_mps2)
+                                                  :std::sqrt(2*stopping_mps2*std::max(0.0,remaining-1));
                             dbg.caps.set(drive_debug::LaneEnd,end);
                             speed_target=std::min(speed_target,end);
                         }
@@ -1045,7 +1055,7 @@ int main(int argc,char** argv) {
                     dbg.stop_line_gap=line.gap;
                     if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
                 } else {
-                    const double line=stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2);
+                    const double line=stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,stopping_mps2);
                     dbg.caps.set(drive_debug::StopLine,line);
                     speed_target=std::min(speed_target,line);
                 }
@@ -1221,9 +1231,9 @@ int main(int argc,char** argv) {
                 in.engine_rpm=frame.vehicle->engine_rpm;
                 in.gear=frame.actuation && now-frame.actuation_time<=200ms && frame.actuation->engine_gear_available?frame.actuation->engine_gear:0;
                 // Mass estimator: grade (NaN unknown), the prior (acc_mass_prior.hpp: the truck
-                // alone without a trailer pose for 2 s, else none and it learns from 20.3 t), and the
-                // applied pedals and retarder so the driver's own throttle teaches it too.
-                in.pitch_rad=grade.grade;in.mass_prior_kg=acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count());
+                // alone, or with a trailer and the job's cargo), and the applied pedals and retarder
+                // so the driver's own throttle teaches it too.
+                in.pitch_rad=grade.grade;in.mass_prior_kg=acc_mass_prior(std::chrono::duration<double>(now-frame.trailer_time).count(),acc_cargo).kg;
                 in.actuation_valid=frame.actuation && now-frame.actuation_time<=200ms;
                 if(in.actuation_valid) {in.throttle_applied=frame.actuation->throttle_applied;in.brake_applied=frame.actuation->brake_applied;}
                 in.retarder_applied=frame.powertrain && now-frame.powertrain_time<=200ms?int32_t(frame.powertrain->retarder_step):-1;
@@ -1516,7 +1526,7 @@ int main(int argc,char** argv) {
                     <<" hitch="<<std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi);
                 if(mpc) std::cout<<" acc_mode="<<unsigned(acc_mpc.output().mode)<<" a_des="<<acc_mpc.output().a_des_mps2
                     <<" retarder="<<int(command.retarder_step)<<" engine_brake="<<command.engine_brake
-                    <<" mass_t="<<acc_mpc.output().mass_kg/1000<<(acc_mpc.output().mass_valid?"":"(learning)")<<" grade="<<grade.grade<<" lead="<<(!lead.valid?"none":lead.id==lane_end_id?"lane_end":lead.id==stop_point_id?"stop_point":std::to_string(lead.id));
+                    <<" mass_t="<<acc_mpc.output().mass_kg/1000<<(acc_mpc.output().mass_valid?"":"(learning)")<<" brake_k="<<acc_mpc.output().brake_scale<<" grade="<<grade.grade<<" lead="<<(!lead.valid?"none":lead.id==lane_end_id?"lane_end":lead.id==stop_point_id?"stop_point":std::to_string(lead.id));
                 std::cout<<std::endl;
                 report=now+1s;
             }

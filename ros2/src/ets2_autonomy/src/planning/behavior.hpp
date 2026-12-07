@@ -314,9 +314,10 @@ inline void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     },{BT::InputPort<double>("ttc_s")});
     // The driver's own signal (one the assistance turned on is its plan, not the driver's intent).
     // The obstacle stop with its obstacle within the distance to stop from the front bumper (1 s of
-    // reaction plus braking at decel_mps2, plus a margin); once it holds, until the stop ends.
+    // reaction plus braking at decel_mps2 times World::brake_factor, plus a margin); once it holds, until
+    // the stop ends.
     f.registerSimpleCondition("ObstacleAhead",[&c,ok](BT::TreeNode& n) {
-        const double decel=n.getInput<double>("decel_mps2").value_or(4),margin=n.getInput<double>("margin_m").value_or(8);
+        const double decel=n.getInput<double>("decel_mps2").value_or(4)*rig_brake_share(c.w.brake_factor),margin=n.getInput<double>("margin_m").value_or(8);
         const double v=std::max(0.0,c.w.speed),stop=v+v*v/(2*decel)+margin;
         const auto& o=c.obstacle_stop;
         c.obstacle_emergency=o.stop && (c.obstacle_emergency || o.obstacle_m<=stop);

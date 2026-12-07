@@ -13,11 +13,14 @@
 // braking ACC keeps braking, a coasting one does not brake suddenly); drive_speed then ends the
 // session (acc_fault).
 #include "ACC_Controller.h"
+#include "control/rig_braking.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+
+static_assert(rig_reference_mass_kg==ets2::acc_mass_ref_kg);
 
 class AccMpc {
 public:
@@ -36,6 +39,7 @@ public:
         double throttle=0,brake=0;int32_t retarder_step=0;bool engine_brake=false;
         double a_des_mps2=0;uint8_t mode=Off;
         double mass_kg=0,mass_sigma_kg=0;bool mass_valid=false;
+        double brake_scale=1;     // service brake deceleration per unit input against the 20.3 t table (learnt or from the mass)
         uint8_t status=Ok;
     };
     // The generated step's output (unclamped) against the last output: clamped, or the safe
@@ -64,7 +68,7 @@ public:
         u.actuation_valid=in.actuation_valid;u.throttle_applied=in.throttle_applied;u.brake_applied=in.brake_applied;u.retarder_applied=in.retarder_applied;
         controller_->setExternalInputs(&u);controller_->step();
         const auto& y=controller_->getExternalOutputs();
-        output_=checked({y.throttle,y.brake,y.retarder_step,y.engine_brake,y.a_des_mps2,y.mode,y.mass_est_kg,y.mass_sigma_kg,y.mass_valid},output_);
+        output_=checked({y.throttle,y.brake,y.retarder_step,y.engine_brake,y.a_des_mps2,y.mode,y.mass_est_kg,y.mass_sigma_kg,y.mass_valid,y.brake_scale},output_);
         next_=stepped_ && t-next_<period_s?next_+period_s:t+period_s;stepped_=true;
         return output_;
     }

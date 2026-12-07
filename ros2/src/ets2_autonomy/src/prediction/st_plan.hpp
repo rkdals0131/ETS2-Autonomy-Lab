@@ -172,6 +172,14 @@ struct SpeedSettings {
     double inside_yield_decel_mps2=3;
 };
 
+// The truck's own decelerations above (its stops, Wait's limit, Slow's, the approach cap's) times factor
+// (World::brake_factor: a heavier rig brakes less); the other vehicles' stay.
+inline SpeedSettings with_brake_factor(SpeedSettings s,double factor) {
+    s.stop_decel_mps2*=factor;s.wait_max_decel_mps2*=factor;s.approach_decel_mps2*=factor;
+    for(auto& a:s.slow_decel_mps2) a*=factor;
+    return s;
+}
+
 namespace detail {
 struct Obb {double cx,cy,ux,uy,hl,hw;};   // centre, forward unit, half length, half width
 inline Obb obb(const std::array<Xy,4>& c,double grow) {

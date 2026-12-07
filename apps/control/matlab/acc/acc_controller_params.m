@@ -97,7 +97,9 @@ C.veh.brk_light_k = [0.6 1.0];
 % changes is excluded too). The estimate is held otherwise.
 C.est.m_ref = C.veh.m;              % kg, default when no prior is given
 C.est.m_min = 10000;                % kg physical range: truck alone 12.0 t (docs/31) ...
-C.est.m_max = 44000;                % ... to a 44 t combination
+C.est.m_max = 120000;               % ... to the heaviest rig the game builds, 115 t: an 80 t cargo unit
+                                    % (dlc_oversize czl_es1000) on a 20 t lowbed (scs_lowbed/ch_7_3) behind a
+                                    % truck of at most 15 t; trailer_defs allow at most 99 t gross trailer weight
 C.est.prior_sigma_known = 0.10;     % relative 1-sigma of mass_prior_kg (truck + trailer + SDK cargo)
 C.est.prior_sigma_unknown = 0.40;   % relative 1-sigma of the 20.3 t default
 C.est.prior_reset_kg = 1000;        % a prior change larger than this restarts the estimate
@@ -128,7 +130,9 @@ C.est.kb_lag = 0.3;                 % s, first-order lag from the brake input to
 C.est.kb_filter = 0.1;              % s, filter on the measured deceleration
 C.est.kb_tau = 0.5;                 % s, learning time constant of the brake effectiveness
 C.est.kb_pred_min = 0.3;            % m/s^2 expected brake deceleration needed to learn
-C.est.kb_min = 0.3;                 % lowest brake effectiveness relative to the table (40 t: about 0.5)
+C.est.kb_min = 0.09;                % lowest brake effectiveness relative to the table: the game's brake forces do
+                                    % not grow with the load; a 86.6 t rig gave 0.13-0.38 (small to large inputs),
+                                    % 0.095-0.27 at m_max
 C.est.kb_max_rel = 1.0;             % at most this times acc_brake_scale: learning only makes the brake weaker
                                     % than the table says (the table errs on the weak side at large inputs)
 C.est.rate_kgps = 1500;             % kg/s, limit on the mass the controller uses

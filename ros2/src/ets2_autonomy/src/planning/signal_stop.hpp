@@ -60,6 +60,7 @@ inline double stop_decel_mps2(double v,double distance,double margin) {
     return room>0?v*v/(2*room):v<.1?0:INFINITY;
 }
 
+// Each deceleration limit below is for a rig up to 44 t and times World::brake_factor for a heavier one.
 // unknown_decel_mps2: 2.5, below the ACC's emergency threshold (acc_controller_params.m:
 // C.mode.dreq_on 3.2 m/s^2); a stop for a light whose state is unknown is no emergency stop.
 // red_decel_mps2: 3.2, that emergency threshold itself. Below it the ACC brakes for the stop point in
@@ -149,6 +150,9 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
     out.distance_m=light.s-front;
     const double v=std::isfinite(w.speed)?std::max(0.0,w.speed):0.0,d=out.distance_m-s.stop_margin_m;
     out.decel_mps2=stop_decel_mps2(v,out.distance_m,s.stop_margin_m);
+    const double factor=rig_brake_share(w.brake_factor);
+    const double amber_decel=s.amber_decel_mps2*factor,red_decel=s.red_decel_mps2*factor;
+    const double unknown_decel=s.unknown_decel_mps2*factor,unknown_wait_decel=s.unknown_wait_decel_mps2*factor;
     const bool topic=w.semaphores_age_s<=s.stale_s,fresh=light.known && topic;
     const bool same=previous.light && previous.prefab_uid==light.prefab_uid && previous.number==light.number;
     out.listed=fresh || (same && previous.listed);
@@ -170,11 +174,11 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
     }
     if(!fresh) {
         // Far and not needed yet: wait for a state.
-        if(out.distance_m>s.unknown_wait_far_m && out.decel_mps2<s.unknown_wait_decel_mps2) return decide(false,"state unknown, not needed yet");
-        return out.decel_mps2<=s.unknown_decel_mps2?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
+        if(out.distance_m>s.unknown_wait_far_m && out.decel_mps2<unknown_wait_decel) return decide(false,"state unknown, not needed yet");
+        return out.decel_mps2<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
     }
-    const auto amber=[&](const char* can,const char* cannot) {return out.decel_mps2<=s.amber_decel_mps2?decide(true,can):decide(false,cannot);};
-    const auto red_rule=[&](const char* stop,const char* cannot) {return out.decel_mps2<=s.red_decel_mps2?decide(true,stop):decide(false,cannot);};
+    const auto amber=[&](const char* can,const char* cannot) {return out.decel_mps2<=amber_decel?decide(true,can):decide(false,cannot);};
+    const auto red_rule=[&](const char* stop,const char* cannot) {return out.decel_mps2<=red_decel?decide(true,stop):decide(false,cannot);};
     switch(light.state) {
     case red: return red_rule("red","red, too close to stop");
     case amber_to_green: return red_rule("red-amber","red-amber, too close to stop");
@@ -206,7 +210,7 @@ inline SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s
     }
     case asleep: return decide(false,"asleep");
     case off: return decide(false,"off");
-    default: return out.decel_mps2<=s.unknown_decel_mps2?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
+    default: return out.decel_mps2<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
     }
 }
 

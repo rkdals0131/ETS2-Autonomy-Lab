@@ -3,6 +3,7 @@
 // generated ACC stopping at a stop line and driving off again on the longitudinal test plant.
 #include "control/acc_mpc.hpp"
 #include "control/stop_point.hpp"
+#include "planning/signal_stop.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
 
@@ -189,7 +190,11 @@ TEST(StopPoint,TheKeptDistanceBelongsToItsLight) {
 #include "control/acc_leads.hpp"
 #include "control/acc_mass_prior.hpp"
 #include "control/lead_tracker.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdio>
 #include <functional>
+#include <numbers>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -293,14 +298,148 @@ TEST(AccLeads,HoldReleaseOnceWhatTheTruckStoppedForHasGone) {
 }
 
 TEST(AccMassPrior,TheTruckAloneWithoutATrailer) {
-    EXPECT_EQ(acc_mass_prior(0),0);EXPECT_EQ(acc_mass_prior(1.9),0);    // a trailer (or a late message)
-    EXPECT_EQ(acc_mass_prior(2),11967);EXPECT_EQ(acc_mass_prior(INFINITY),11967);
-    EXPECT_EQ(acc_mass_prior(NAN),0);
+    const AccCargo stacker{true,true,54000,54000};
+    EXPECT_EQ(acc_mass_prior(0).kg,0);EXPECT_EQ(acc_mass_prior(1.9).kg,0);   // a trailer (or a late message), no job yet
+    EXPECT_EQ(acc_mass_prior(2).kg,11967);EXPECT_EQ(acc_mass_prior(INFINITY).kg,11967);
+    EXPECT_EQ(acc_mass_prior(2,stacker).kg,11967);                           // the job's trailer left behind
+    EXPECT_EQ(acc_mass_prior(NAN).kg,0);EXPECT_EQ(acc_mass_prior(NAN,stacker).kg,0);
+    EXPECT_EQ(acc_mass_prior(0,AccCargo{true,true,NAN,NAN}).kg,0);          // a job without its cargo mass
     // The generated ACC takes it: the estimate starts there.
     AccMpc acc;AccMpc::Input in;in.enable=true;in.set_speed_mps=20;in.ego_speed_mps=20;in.gear=12;in.engine_rpm=1200;
-    in.mass_prior_kg=acc_mass_prior(INFINITY);
+    in.mass_prior_kg=acc_mass_prior(INFINITY).kg;
     for(int k=0;k<20;++k) acc.update(in,k*.05);
     EXPECT_NEAR(acc.output().mass_kg,11967,600);
+}
+
+// The prior with a trailer against the rig's mass measured in the game: the engine torque over the
+// acceleration, rolling resistance and grade in the throttle windows of a recording.
+TEST(AccMassPrior,TheJobsCargoWithATrailer) {
+    // 2026-12-07 16:14: a 54 t log stacker (one unit) on a 4-axle lowloader; 86.6 t over 450 s.
+    const auto stacker=acc_mass_prior(0,AccCargo{true,true,54000,54000});
+    EXPECT_LT(std::abs(stacker.kg-86600),stacker.sigma_kg);EXPECT_LT(stacker.sigma_kg,.12*stacker.kg);
+    // 2026-12-07 21:35: 2,825 kg of harvest bins (33 units of 85.6 kg) on a curtain sider; 20.45 t over 112 s.
+    const auto bins=acc_mass_prior(0,AccCargo{true,true,2824.8,85.6});
+    EXPECT_LT(std::abs(bins.kg-20450),bins.sigma_kg);
+    // No job, or the cargo not loaded yet: the empty reference box trailer, 19.9-20.6 t with the truck.
+    for(const auto& empty:{AccCargo{},AccCargo{true,false,54000,54000}}) {
+        const auto p=acc_mass_prior(0,empty);
+        EXPECT_LT(std::abs(p.kg-20300),p.sigma_kg);EXPECT_LT(std::abs(p.kg-20300),400);
+    }
+    // The generated ACC holds the heavy prior, far above the 44 t it was capped at.
+    AccMpc acc;AccMpc::Input in;in.enable=true;in.set_speed_mps=20;in.ego_speed_mps=20;in.gear=12;in.engine_rpm=1200;
+    in.mass_prior_kg=stacker.kg;
+    for(int k=0;k<20;++k) acc.update(in,k*.05);
+    EXPECT_NEAR(acc.output().mass_kg,stacker.kg,.02*stacker.kg);
+}
+
+// The loaded rig of 2026-12-07 16:14 in the game, as a pedal plant: 86.6 t (above); per unit of input its
+// service brake gave 0.257 of the deceleration of the brake map measured with the empty trailer (20.3 t,
+// the controller's C.veh.brk_a), over 31 braking windows of that recording; retarder steps 1-4 as output
+// shaft torque slopes (Nm per rad/s) and step 5 as 2.3 m/s^2 at 20.3 t, both forces fixed; the throttle
+// as the part-load shape 1 - (1 - thr)^1.33 of the full-throttle acceleration measured at 20.3 t;
+// rolling resistance 0.0072 g, air 3.0 v^2 N; the acceleration follows with 0.3 s. Flat road. A stop
+// line line_m ahead of the front bumper from the start, as the node's virtual lead (stop_line_lead); the
+// result is where the front bumper came to rest (or 10 m past the line) relative to the line. Another
+// rig mass m keeps those brake and retarder forces (the brake gain 0.257 * 86.6 t / m).
+namespace {
+struct HeavyStop {double overshoot=0,peak_decel=0,mass_kg=0;bool emergency=false;};
+HeavyStop heavy_stop(double prior_kg,double v0,double line_m,double m=86600) {
+    const double k_brake=.257*86600/m,dt=.02,margin=2,g=9.81,ratio_fd_r=2.59/.506;
+    const std::array<double,4> brk_v{0,5.6,12,30};
+    const std::array<double,10> brk_b{0,.02,.05,.1,.2,.3,.4,.5,.75,1};
+    const std::array<double,10> lo{0,.36,.85,1.70,3.25,3.95,4.25,5.45,7.20,8.50},hi{0,.48,1.17,2.29,3.30,4.15,4.90,6.00,8.50,9.60};
+    const std::array<double,10> full_v{0,2.8,5.6,7,11,12.5,15.3,18,20.8,25},full_a{2.0,2.4,2.4,1.85,1.7,1.25,1.1,.95,.72,.45};
+    const std::array<double,4> ret_slope{4.33,9.04,14.69,21.03};
+    const std::array<double,14> ratio{20.81,16.16,12.57,9.76,7.56,5.87,4.55,3.53,2.77,2.15,1.66,1.29,1.0,.78};
+    const auto lerp=[](const auto& x,const auto& y,double q) {
+        q=std::clamp(q,x.front(),x.back());
+        size_t i=1;while(i+1<x.size() && q>x[i]) ++i;
+        return y[i-1]+(y[i]-y[i-1])*(q-x[i-1])/(x[i]-x[i-1]);
+    };
+    AccMpc acc;HeavyStop r;double x=0,v=v0,a=0;
+    for(int k=0;k<=int(90/dt);++k) {
+        const double t=k*dt;
+        int gear=1;while(gear<14 && v*ratio[gear]*ratio_fd_r*60/(2*std::numbers::pi)>1000) ++gear;
+        AccMpc::Input in;in.enable=true;in.set_speed_mps=v0;in.time_gap_s=1.3;in.ego_speed_mps=v;in.ego_accel_mps2=a;
+        in.lead_valid=true;in.lead_gap_m=stop_line_lead(line_m-x,0,margin).gap;in.lead_speed_mps=0;in.gear=v<2?2:gear;
+        in.engine_rpm=std::max(700.0,v*ratio[in.gear-1]*ratio_fd_r*60/(2*std::numbers::pi));in.mass_prior_kg=prior_kg;
+        const auto& out=acc.update(in,t);
+        r.emergency|=out.mode==AccMpc::Emergency;r.mass_kg=out.mass_kg;
+        const std::array<double,10> row=[&] {std::array<double,10> w{};for(size_t j=0;j<w.size();++j) w[j]=lerp(brk_v,std::array<double,4>{lo[j],lo[j],hi[j],hi[j]},v);return w;}();
+        const double brake=lerp(brk_b,row,out.brake)*k_brake;
+        const int step=out.retarder_step;
+        const double ret=step>=5?2.3*20300/m:step>=1?ret_slope[step-1]*v*ratio_fd_r*ratio_fd_r/m*(out.brake>0?.75:1):0;
+        const double drive=(1-std::pow(1-std::clamp(out.throttle,0.0,1.0),1.33))*(lerp(full_v,full_a,v)+.0072*g)*20300/m;
+        const double target=drive-brake-ret-(v>.05?.0072*g+3.0*v*v/m:0);
+        a+=(target-a)*dt/.3;v=std::max(0.0,v+a*dt);if(v==0) a=std::max(0.0,a);
+        x+=v*dt;r.peak_decel=std::max(r.peak_decel,-a);
+        if((v==0 && out.mode==AccMpc::Hold) || x>line_m+10) break;
+    }
+    r.overshoot=x-line_m;
+    return r;
+}
+}
+
+// 72 km/h towards a stop line 200 m ahead, then one 35 m ahead at 36 km/h (1.5 m/s^2 to the stop point
+// 2 m before it; the loaded rig brakes 2.3-3.3 m/s^2 at full input): with the job's prior the controller
+// asks the brake the heavy rig needs and stops at the stop point, before the line.
+TEST(AccMassPrior,TheLoadedRigStopsAtALine) {
+    const double prior=acc_mass_prior(0,AccCargo{true,true,54000,54000}).kg;
+    for(const auto& [v0,line]:{std::pair{20.0,200.0},std::pair{10.0,35.0}}) {
+        const auto known=heavy_stop(prior,v0,line);
+        const auto unknown=heavy_stop(0,v0,line);
+        EXPECT_LT(known.overshoot,0);EXPECT_NEAR(known.overshoot,-2,1.5);EXPECT_GT(known.mass_kg,80000);
+        std::printf("[ heavy    ] %.0f m/s, line %.0f m: prior %.1f t: %+.1f m, peak %.2f m/s^2%s; no prior (%.1f t at the end): %+.1f m, peak %.2f m/s^2%s\n",
+                    v0,line,prior/1000,known.overshoot,known.peak_decel,known.emergency?", emergency":"",unknown.mass_kg/1000,unknown.overshoot,unknown.peak_decel,unknown.emergency?", emergency":"");
+    }
+}
+
+// The heaviest rig the game builds (def files): an 80 t cargo unit (dlc_oversize czl_es1000) on the
+// special transport lowbed (scs_lowbed/ch_7_3, trailer_mass 20 t) behind a truck of at most 15 t; the
+// heaviest gross trailer weight of the trailer_defs is 99 t (scs.lowloader.single_4_1). The ACC holds
+// its prior, and its brake scale is no stronger than the measured gain at that mass.
+TEST(AccMassRange,CoversTheHeaviestRigOfTheGame) {
+    EXPECT_GE(ets2::acc_mass_max_kg,15000+20000+80000.0);EXPECT_GE(ets2::acc_mass_max_kg,15000+99000.0);
+    EXPECT_LE(ets2::acc_mass_min_kg,11000);   // the truck alone, as the estimator reads it (11.0-11.1 t)
+    const double rig=acc_truck_alone_kg+20000+80000;
+    const auto prior=acc_mass_prior(0,AccCargo{true,true,80000,80000});
+    EXPECT_LT(std::abs(prior.kg-rig),prior.sigma_kg);EXPECT_LE(prior.kg,ets2::acc_mass_max_kg);
+    AccMpc acc;AccMpc::Input in;in.enable=true;in.set_speed_mps=20;in.ego_speed_mps=20;in.gear=12;in.engine_rpm=1200;
+    in.mass_prior_kg=prior.kg;
+    for(int k=0;k<20;++k) acc.update(in,k*.05);
+    EXPECT_NEAR(acc.output().mass_kg,prior.kg,.02*prior.kg);
+    EXPECT_LE(acc.output().brake_scale,.257*86600/prior.kg);
+}
+
+// The learnt brake scale's floor: the smallest gain of the 86.6 t rig's braking windows (0.13, small
+// inputs) at the heaviest mass the estimator takes.
+TEST(AccMassRange,TheBrakeFloorIsBelowTheMeasuredGain) {
+    EXPECT_LE(ets2::acc_brake_scale_min,.13*86600/ets2::acc_mass_max_kg);
+}
+
+// The red light's "can stop" at 72 km/h for the 80 t cargo rig (above), with the planner's brake factor
+// for the ACC's mass (its prior) against the stack's fixed limit: the stop line at the nearest distance
+// the planner stops for, then the generated ACC on the pedal plant of that rig.
+TEST(RigBraking,TheHeaviestRigStopsWhereThePlannerStops) {
+    const double v0=20,rig=acc_truck_alone_kg+20000+80000;
+    const double prior=acc_mass_prior(0,AccCargo{true,true,80000,80000}).kg;
+    const auto nearest_stop=[&](double factor) {
+        planning::World w;
+        std::vector<std::array<double,2>> xy;for(double x=-50;x<=600;x+=5) xy.push_back({x,0});
+        w.lane=LanePath(xy,3.5);w.path_s=0;w.gap_front_m=0;w.speed=v0;w.brake_factor=factor;w.semaphores_age_s=.05;
+        planning::TrafficLight l;l.prefab_uid=1;l.known=true;l.state=planning::signal_state::red;l.time_remaining_s=20;
+        for(double d=20;d<=250;d+=.5) {
+            l.s=d;w.lights={l};
+            if(planning::signal_stop(w,planning::SignalStopSettings{},{}).stop) return d;
+        }
+        return double(NAN);
+    };
+    const double fixed=nearest_stop(1),heavy=nearest_stop(rig_brake_factor(prior));
+    const auto at_fixed=heavy_stop(prior,v0,fixed,rig),at_heavy=heavy_stop(prior,v0,heavy,rig);
+    std::printf("[ heaviest ] %.1f t (prior %.1f t), red at 72 km/h: fixed limit from %.1f m: %+.1f m; scaled from %.1f m: %+.1f m, peak %.2f m/s^2\n",
+                rig/1000,prior/1000,fixed,at_fixed.overshoot,heavy,at_heavy.overshoot,at_heavy.peak_decel);
+    EXPECT_GT(at_fixed.overshoot,0);   // the fixed limit stops it where it cannot stop
+    EXPECT_LT(at_heavy.overshoot,0);
 }
 
 // drive_speed's longitudinal chain on the generated ACC and the longitudinal test plant (as

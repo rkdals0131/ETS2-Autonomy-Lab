@@ -43,6 +43,20 @@ extern "C"
 // Class declaration for model ACC_Controller
 namespace ets2
 {
+  // The mass estimator's range and the floor of the learnt brake scale
+  // (acc_controller_params.m: C.est.m_ref, m_min, m_max, kb_min). The game's
+  // heaviest rig: a 15 t truck, a 20 t special transport lowbed
+  // (scs_lowbed/ch_7_3 trailer_mass) and an 80 t cargo unit (dlc_oversize
+  // czl_es1000) is 115 t.
+  constexpr double acc_mass_ref_kg = 20300.0;
+  constexpr double acc_mass_min_kg = 10000.0;
+  constexpr double acc_mass_max_kg = 120000.0;
+  constexpr double acc_brake_scale_min = 0.09;
+  static_assert(acc_mass_min_kg < acc_mass_ref_kg && acc_mass_ref_kg <
+                acc_mass_max_kg, "the reference rig inside the range");
+  static_assert(acc_brake_scale_min < acc_mass_ref_kg / acc_mass_max_kg,
+                "the floor below the brake scale at the heaviest rig");
+
   class AccController final
   {
     // public data and function members
@@ -180,6 +194,7 @@ namespace ets2
       double mass_est_kg;              // '<Root>/mass_est_kg'
       double mass_sigma_kg;            // '<Root>/mass_sigma_kg'
       bool mass_valid;                 // '<Root>/mass_valid'
+      double brake_scale;              // service brake deceleration per unit input relative to the 20.3 t table
     };
 
     // Real-time Model Data Structure

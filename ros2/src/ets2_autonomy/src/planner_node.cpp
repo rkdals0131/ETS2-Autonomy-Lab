@@ -412,6 +412,7 @@ int main(int argc,char** argv) {
             const bool live=assist && now-assist_time<=500ms;
             w.acc=live && assist->acc_active;w.lcc=live && assist->lcc_state!=0;
             w.set_speed=live?assist->set_speed_mps:0;w.grade=live && std::isfinite(assist->grade)?assist->grade:0;
+            if(live) w.brake_factor=rig_brake_factor(assist->mass_kg);   // the ACC's mass estimate (0 without the MPC ACC)
             // The lead is a vehicle (P1-12): AssistState's lead is the ACC's, also drive_speed's virtual cars
             // (the lane end, the stop line) and a vehicle beyond 150 m, which carry lead_id 0. Before, a
             // stop line in force counted for the collision branch, SlowLead and the policy's lead inputs

@@ -952,8 +952,14 @@ inline YieldDecision decide(const World& w,const YieldSettings& s,const YieldDec
 
 // The decision (the header's rules), with this decision's intents in intent_memo for the next one; with
 // c9 and c9_creep the interaction on the junction decided (the header's rules).
-inline YieldDecision junction_yield(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace=nullptr) {
+inline YieldDecision junction_yield(const World& w,const YieldSettings& settings,const YieldDecision& previous,YieldTrace* trace=nullptr) {
     using prediction::Interaction;
+    // A heavier rig (World::brake_factor below 1): the truck's own stop decelerations scaled. defend_decel_mps2
+    // is the other vehicles'; follow_decel_mps2 (theirs and the truck's) stays.
+    const double factor=rig_brake_share(w.brake_factor);
+    std::optional<YieldSettings> heavy;
+    if(factor<1) {heavy=settings;heavy->decel_mps2*=factor;heavy->c9_speed=prediction::with_brake_factor(settings.c9_speed,factor);}
+    const YieldSettings& s=heavy?*heavy:settings;
     const bool interact=s.c9 && s.c9_creep;
     uint64_t yielded=0,yielded_prefab=0;
     if(interact && previous.interaction.phase==Interaction::Going && previous.interaction.yielded) {yielded=previous.interaction.yielded;yielded_prefab=previous.interaction_prefab;}

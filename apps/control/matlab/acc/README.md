@@ -2,6 +2,19 @@
 
 레퍼런스 트럭(Scania S 6x2, DC16 520, G33CM-R 리타더, 빈 박스 트레일러 연결 약 20.3 t, [docs/31](../../../../docs/31_plant_parameters.md))의 ACC입니다. 게임의 리얼 오토매틱이 변속하고, 제어기는 스로틀·서비스 브레이크·리타더 단만 냅니다. 상위는 선형 MPC(MPC Toolbox, 비교용 두 제어기를 Multiple MPC 블록으로 전환), 하위는 측정 맵으로 만든 액추에이터 배분기, 모드는 Stateflow이고, `ACC_Controller` 하나를 Embedded Coder로 C++ 클래스(`ets2::AccController`)로 만듭니다. 폐루프 검증용 플랜트는 [종방향 플랜트](../../../sysid/matlab/longitudinal/README.md)에 자동 변속 모델을 붙인 것입니다. 질량은 고정값이 아닙니다. `MassEstimator`가 식별된 구동력 모델로 질량을 온라인 추정하고(재귀 최소제곱, 정보 구간에서만 갱신), 배분기 맵과 MPC의 도달 가능 범위가 그 질량을 씁니다.
 
+## MATLAB 상태 (2026-12-08)
+
+- 이 PC의 MATLAB R2026b는 2026-12-03에 지워졌고, 사용자는 MATLAB을 다시 쓰지 않기로 했습니다(2026-12-08). 앞으로의 NMPC·시스템 식별은 acados/casadi로 합니다.
+- 그래서 `generated/`의 C++가 이제 직접 고치는 코드입니다. `ros2/src/ets2_autonomy`의 `acc_controller` 라이브러리가 이 파일을 그대로 컴파일합니다.
+- `.m`·`.slx` 파일은 기록으로 남깁니다. 파라미터(`acc_controller_params.m`)는 C++와 같은 값으로 고쳐 두지만, `.slx` 구조와 아래 C++만의 변경은 MATLAB에서 확인하지 않았습니다.
+- 2026-12-08에 C++에서 고친 것:
+  - 질량 범위 10–44 t → 10–120 t: 사전값 자르기 `fmin(fmax(prior, 10000), 44000)`, θ 자르기 하한 `0.46136…`(= 20.3/44) → 20.3/120. 근거는 위 "질량 추정"의 범위(가장 무거운 조합 115 t)와 54 t 화물 주행에서 추정이 44 t에 묶인 일입니다.
+  - 브레이크 학습 하한 `C.est.kb_min` 0.3 → 0.09(위 "브레이크 효율").
+  - 이 세 값을 `ACC_Controller.h`의 상수 `ets2::acc_mass_ref_kg`, `acc_mass_min_kg`, `acc_mass_max_kg`, `acc_brake_scale_min`으로 옮겨 리터럴 대신 씁니다. 같은 헤더의 `static_assert`가 순서(최소 < 기준 < 최대)와 하한 < 20.3/120을, `acc_mpc.hpp`의 `static_assert`가 노드 쪽 기준 질량(`rig_reference_mass_kg`)과 20.3 t가 같은지를 봅니다. θ 경계는 상수의 나눗셈이라 생성했던 리터럴과 비트까지 같습니다(20300/120000 = 0.16916666666666666, 20300/10000 = 2.03).
+  - 출력 `brake_scale` 추가(`ExtY`의 마지막 필드). Simulink 모델에는 이 출력 포트가 없습니다.
+  - 시험: `longitudinal_test`의 `AccMassRange.*`(def의 가장 무거운 조합과 측정 브레이크 배율에 대한 범위), `RigBraking.TheHeaviestRigStopsWhereThePlannerStops`, `AccMassPrior.*`.
+- MATLAB이 다시 생기면: 먼저 위 C++만의 변경(상수 헤더, `brake_scale` 출력)을 `build_acc_controller.m`의 출력 포트와 `acc_mass_estimate.m`에 옮기고, `generate_acc_code()`로 다시 만든 뒤 `verify_acc_codegen()`으로 SIL 비교를 돌립니다. 생성기는 상수 헤더와 `static_assert`를 지우므로 다시 넣어야 합니다.
+
 ## 실행
 
 MATLAB에서 이 폴더로 이동한 뒤:
@@ -86,12 +99,12 @@ compile_generated();      % generated/만으로 MSVC 컴파일 + example/acc_smo
 **질량 추정**(`MassEstimator`, `acc_mass_estimate.m`, 파라미터 `C.est`):
 - 모델: 클러치가 붙어 있을 때의 힘 균형을 기준 질량 m_ref = 20.3 t로 나눈 꼴입니다. y = a + g·(c + sin θ), φ = (lag(F_구동 − 3.0·v²) − J·(기어비·2.59/0.506)²·a)/m_ref, y = θ·φ, θ = m_ref/m. F_구동 = η·기어비·2.59/0.506·Te이고, Te는 적용 스로틀에서 부분 부하 맵(1 − (1 − thr)^1.33)·전부하 곡선·마찰선으로 구한 뒤 터보 지연 표(토크·rpm별 상승률, 종방향 맞춤)로 오름만 제한합니다. 배분기가 뒤집는 맵과 같은 맵이라, 추정값은 "이 스로틀 맵이 맞는 질량"입니다. lag는 차체 지연 0.2 s, J 4.6 kg·m², c 0.0072, 양변에 같은 0.4 s 1차 필터. 힘 수지가 닫히지 않는 출력 토크·바퀴 브레이크 토크 채널은 쓰지 않습니다(docs/31). 기록에서 이 맵 기반 힘으로 얻은 질량은 기록된 엔진 토크(Tier 1)로 같은 회귀를 한 값과 0.1–0.5 % 안에서 같았습니다(`acc-20261020-192243` 19,561 대 19,528, `gear-20261020-151650` 19,693 대 19,669, `acc-20261020-190844` 19,720 대 19,637 kg).
 - 정보 구간: 적용 스로틀 ≥ 0.1, 서비스 브레이크 < 0.002, 리타더 0, 엔진브레이크 꺼짐, 1–14단에 클러치 붙음(|rpm − 차속에서 본 rpm| ≤ 4 % + 30 rpm), 같은 단, 5 m/s 이상, 850–2,250 rpm, 토크 모델이 요구보다 500 Nm 넘게 뒤처지지 않음, φ ≥ 0.25 m/s², |피치| ≤ 0.1 rad. 이 조건이 표본 앞 1.5 s(필터·차체 지연·토크 상승)와 뒤 1.0 s 동안 계속 참일 때만 그 표본을 씁니다(1.0 s 지연선). SDK 단 번호는 클러치가 열리기 시작하고 0.5 s 뒤에 바뀌므로, 뒤쪽 1 s가 변속 시작과 브레이크 직전을 걸러 냅니다. 정속 주행(φ 0.07–0.14)은 쓰지 않습니다. 구름 저항(0.0069–0.0082)과 경사 오차가 그대로 질량 오차가 되기 때문입니다.
-- 추정: θ의 스칼라 RLS, 망각은 정보 구간 40 s, 표본 잡음 0.15 m/s²(20 Hz 표본의 상관을 셈), 잔차는 예측 σ의 3배에서 자릅니다. 정보 구간이 아니면 θ와 P를 그대로 둡니다. 범위 10–44 t.
+- 추정: θ의 스칼라 RLS, 망각은 정보 구간 40 s, 표본 잡음 0.15 m/s²(20 Hz 표본의 상관을 셈), 잔차는 예측 σ의 3배에서 자릅니다. 정보 구간이 아니면 θ와 P를 그대로 둡니다. 범위 10–120 t: 게임 def(base + 설치된 DLC 전부)에서 가장 무거운 조합 115 t까지입니다. 가장 무거운 화물 단위는 특수 운송 DLC(`dlc_oversize`)의 `czl_es1000` 80 t이고 lowbed `scs_lowbed73`(섀시 부속 `scs_lowbed/ch_7_3` trailer_mass 20 t)에 실리며, 트럭은 15 t 이하로 봅니다(측정한 Scania S 6x2 단독 11.97 t, 8x4 섀시 여유). 일반 트레일러의 총중량 한도는 가장 큰 값이 99 t(`scs.lowloader.single_4_1`), HCT 96 t입니다. 2026-12-07까지는 44 t였고, 54 t 화물 주행(bag `20261207-161436`, 회귀로 잰 조합 86.6 t)에서 추정이 44 t에 묶였습니다.
 - 사전값: `mass_prior_kg` > 0이면 그 값(상대 σ 10 %), 0이나 NaN이면 20.3 t(σ 40 %)에서 시작합니다. 사전값이 1 t 넘게 바뀌면 다시 시작합니다.
 - 변화 감지: 정규화 잔차의 평균(정보 구간 2 s)이 2.5를 넘으면 공분산을 사전값 수준으로 다시 엽니다. 사전값 없이 트레일러를 달거나 떼도 몇 초 안에 따라갑니다(수렴 뒤의 RLS는 잔차 자르기 때문에 1분 넘게 걸림). 기록 9개에서 잘못 다시 연 적은 없습니다.
 - 출력: `mass_est_kg`(추정), `mass_sigma_kg`(1σ, P와 max(가정, 관측) 잔차 σ), `mass_valid`(정보 구간 8 s 이상이고 σ/m ≤ 5 %, 즉 주행 자료로 확인됨). 제어기는 추정값을 1.5 t/s로 제한해서 씁니다. `C.est.adaptive = false`면 제어기는 20.3 t 고정이고 추정기는 계속 돕니다(예전 제어기와 비교용).
 - 입력원: `actuation_valid`가 true면 `throttle_applied`·`brake_applied`·`retarder_applied`(SDK 적용값; NaN이나 음수인 항목은 자기 명령), false면 한 스텝 전의 자기 명령을 씁니다. 적용 스로틀은 변속 중 스로틀 차단을 보여 주므로 더 낫고, ACC가 꺼져 있을 때(운전자 주행)도 배웁니다. 자기 명령만 쓰면 ACC가 켜져 있을 때만 배웁니다.
-- 브레이크 효율 `k_brake`(측정 표 대비 단위 입력당 감속): 처음에는 추정 질량에서 정한 배율(`acc_brake_scale`)이고, 브레이크가 0.4 s 넘게 걸려 있고 3 m/s 이상·리타더 5단과 엔진브레이크가 아니면 측정 감속(타력과 리타더 몫을 뺀 것)을 같은 0.3 s 지연을 건 표 감속과 비교해 0.5 s 시정수로 배웁니다. 표보다 센 쪽으로는 배우지 않습니다(표가 큰 입력에서 일부러 약하게 잡혀 있음). 사전값 없이 가속 한 번 없이 바로 제동하는 무거운 트럭은 질량 추정이 20.3 t에 머무는데, 이 학습이 없으면 40 t에서 브레이크가 절반만 들어 `lead_emergency_stop`과 `stopped_vehicle`에서 충돌했습니다(학습 뒤 최소 간격 4.6 / 4.5 m). 학습값은 질량을 이미 담고 있으므로 그 뒤 질량 추정이 바뀌어도 곱하지 않고, 추정기를 다시 시작하거나 공분산을 다시 열면 잊습니다. 게임 기록 재생에서 브레이크 중 학습값은 트레일러 연결 0.95–0.98(측정 표가 게임과 맞음), 트럭 단독 0.60(가벼운 쪽 배율 그대로)이었습니다.
+- 브레이크 효율 `k_brake`(측정 표 대비 단위 입력당 감속): 처음에는 추정 질량에서 정한 배율(`acc_brake_scale`)이고, 브레이크가 0.4 s 넘게 걸려 있고 3 m/s 이상·리타더 5단과 엔진브레이크가 아니면 측정 감속(타력과 리타더 몫을 뺀 것)을 같은 0.3 s 지연을 건 표 감속과 비교해 0.5 s 시정수로 배웁니다. 표보다 센 쪽으로는 배우지 않습니다(표가 큰 입력에서 일부러 약하게 잡혀 있음). 사전값 없이 가속 한 번 없이 바로 제동하는 무거운 트럭은 질량 추정이 20.3 t에 머무는데, 이 학습이 없으면 40 t에서 브레이크가 절반만 들어 `lead_emergency_stop`과 `stopped_vehicle`에서 충돌했습니다(학습 뒤 최소 간격 4.6 / 4.5 m). 학습값은 질량을 이미 담고 있으므로 그 뒤 질량 추정이 바뀌어도 곱하지 않고, 추정기를 다시 시작하거나 공분산을 다시 열면 잊습니다. 게임 기록 재생에서 브레이크 중 학습값은 트레일러 연결 0.95–0.98(측정 표가 게임과 맞음), 트럭 단독 0.60(가벼운 쪽 배율 그대로)이었습니다. 학습값의 하한은 0.09입니다. 54 t 화물 주행에서 제동 31구간의 측정값은 0.257(구간별 0.13–0.38, 작은 입력일수록 작음, 브레이크 15–200 °C)이고, 브레이크 힘이 짐에 따라 커지지 않으므로 120 t에서는 0.095–0.27이 됩니다. 예전 하한 0.3에서는 표보다 약한 브레이크를 다 배우지 못했습니다.
 
 **질량이 들어가는 곳**:
 - 배분기: 타력 감속(구름 저항은 m에 비례, 공기·엔진 마찰은 힘이라 1/m), 리타더 1–4단(1/m), 5단(2.3 × 20.3/m), 역스로틀 맵(m + 엔진 쪽 관성, 구름 저항), 역브레이크 표(`acc_brake_scale`): 20.3 t보다 무거우면 단위 입력당 감속 × 20.3/m(브레이크 토크 고정), 가벼우면 12 t에서 0.6까지 보간. 트럭 단독은 트레일러 브레이크가 없어 단위 입력당 덜 섭니다(0.1 → 1.35 대 2.38, 0.3 → 3.57 대 4.72 m/s², docs/31 서비스 브레이크, 비율 0.57 / 0.76).
@@ -284,7 +297,8 @@ acc.setExternalInputs(&in);
 acc.step();
 const auto &out = acc.getExternalOutputs();         // throttle, brake, retarder_step(int32_t),
                                                      // engine_brake(bool), a_des_mps2, mode(uint8_t),
-                                                     // mass_est_kg, mass_sigma_kg, mass_valid(bool)
+                                                     // mass_est_kg, mass_sigma_kg, mass_valid(bool),
+                                                     // brake_scale (C++에만 있음, 아래 MATLAB 상태)
 ets2::AccController::terminate();
 ```
 
@@ -295,9 +309,9 @@ ets2::AccController::terminate();
 - `mass_prior_kg`: 트럭 + 트레일러 + 화물 질량(SDK 잡 화물 등). 0이나 NaN이면 20.3 t에서 시작. 1 t 넘게 바뀌면 추정기를 다시 시작합니다(트레일러 연결·분리, 화물 적재 때 보내면 됨).
 - `actuation_valid`, `throttle_applied`, `brake_applied`, `retarder_applied`: true면 SDK 적용값(`ActuationState.throttle_applied`, `brake_applied`, SDK `truck.brake.retarder`)을 씁니다. NaN(스로틀·브레이크)이나 음수(리타더)인 항목은 제어기의 한 스텝 전 명령으로 대신합니다. 로더 0.42 미만에서 리타더를 브레이크로 접어 보내면 `brake_applied`에 그 몫이 들어가 정보 구간에서 빠지므로 그대로 두면 됩니다.
 - `ego_accel_mps2`는 운동학적 가속도(dv/dt, 중력 미포함)여야 합니다. 기록에서 −`a_lin[2]`(SDK 로컬 z는 뒤쪽)가 dv/dt와 계수 1.01–1.03으로 맞고 g·sin(피치) 성분은 0.04–0.07배로 없다고 봐도 됩니다.
-- 출력 `mass_est_kg`·`mass_sigma_kg`·`mass_valid`는 HUD·기록용입니다. 제어기는 안에서 같은 추정을 1.5 t/s로 제한해 씁니다. 추정 상태는 객체 수명 동안 유지됩니다(`initialize()`가 처음으로 돌림).
+- 출력 `mass_est_kg`·`mass_sigma_kg`·`mass_valid`는 HUD·기록용입니다. `brake_scale`은 배분기가 지금 쓰는 단위 입력당 브레이크 감속의 표 대비 배율(학습값, 학습 전에는 `acc_brake_scale(m)`)입니다. 제어기는 안에서 같은 추정을 1.5 t/s로 제한해 씁니다. 추정 상태는 객체 수명 동안 유지됩니다(`initialize()`가 처음으로 돌림).
 
-제품 노드 연결: `drive_speed`(`ros2/src/ets2_autonomy`)가 `longitudinal:=mpc`(기본)에서 이 코드를 씁니다. CMake가 `generated/`를 `acc_controller` 정적 라이브러리로 묶고, `src/control/acc_mpc.hpp`가 50 Hz 루프 안에서 50 ms 일정으로 `step()`을 부릅니다. 2026-10-21부터 노드는 `pitch_rad`를 GT 자세 높이의 최근 약 20 m 기울기(`src/control/road_grade.hpp`, 처음 10 m 전에는 NaN)로, `actuation_valid`·`throttle_applied`·`brake_applied`를 `/ets2/vehicle/actuation`에서, `retarder_applied`를 `/ets2/vehicle/powertrain`의 리타더 단에서 넣고, `mass_prior_kg`는 0(모름)으로 둡니다. 1 Hz 상태 줄에 `mass_t`와 `grade`가 나옵니다. `longitudinal_test`의 `AccMpc.StopsAndHoldsWithoutLead`는 설정 속도 0·선행차 없음에서 크리프 플랜트(브레이크 0.085와 균형)로 HOLD까지 가는지 봅니다. 시간 간격은 노드 파라미터 `following_time_s`(`src/control/parameters.hpp`, 2026-10-21부터 기본 1.3 s)가 `time_gap_s`로 들어가고, 선행차가 없을 때 HUD 막대(앞범퍼 + 5 m + th·v)도 같은 값을 씁니다. `AccMpc.ApproachesASlowerLeadLateAndGently`(90 km/h로 150 m 앞 70 km/h 선행차: 감속 시작 40–70 m, 최대 감속 < 1.2 m/s², 목표 간격 아래로 2 m 넘게 들어가지 않음, 35 s 안에 5 + 1.3·v_lead)와 `AccMpc.CatchesUpALeadThatPulledAway`(60 → 80 km/h로 멀어진 선행차를 가속 끝에서 15 s 안에 따라잡음)가 1.3 s를 노드 주기(50 Hz)와 점질량 플랜트로 확인합니다(점질량에서는 시작 59 m, 최대 0.77 m/s², 25.3 s; 따라잡기 12.6 s).
+제품 노드 연결: `drive_speed`(`ros2/src/ets2_autonomy`)가 `longitudinal:=mpc`(기본)에서 이 코드를 씁니다. CMake가 `generated/`를 `acc_controller` 정적 라이브러리로 묶고, `src/control/acc_mpc.hpp`가 50 Hz 루프 안에서 50 ms 일정으로 `step()`을 부릅니다. 2026-10-21부터 노드는 `pitch_rad`를 GT 자세 높이의 최근 약 20 m 기울기(`src/control/road_grade.hpp`, 처음 10 m 전에는 NaN)로, `actuation_valid`·`throttle_applied`·`brake_applied`를 `/ets2/vehicle/actuation`에서, `retarder_applied`를 `/ets2/vehicle/powertrain`의 리타더 단에서 넣습니다. `mass_prior_kg`는 `src/control/acc_mass_prior.hpp`가 냅니다. 트레일러 자세가 2 s 없으면 트럭 단독 11,967 kg, 트레일러가 있으면 트럭 + 트레일러 추정(박스 8.36 t ± 3.5 t, 12.5 t 넘는 화물 단위는 로우베드·로우보이 def 질량, 그 적재 한도 69 t를 넘는 화물은 특수 운송 트레일러 13.5–35 t) + SDK 화물(`/ets2/game/job`의 `cargo_mass_kg`), job 메시지가 오기 전에는 0(모름)입니다. 12.5 t 넘는 화물 단위 56종은 모두 lowbed·lowboy·특수 운송 차체에만 실립니다. 트레일러 질량을 SDK `trailer.id`로 def에서 찾는 것은 아직 하지 않았습니다. 1 Hz 상태 줄에 `mass_t`, `brake_k`(`brake_scale`), `grade`가 나옵니다. 플래너는 `AssistState.mass_kg`(이 추정값)로 정지 감속 한계에 배율을 곱합니다(`src/control/rig_braking.hpp`: 44 t까지 1, 그 위는 44 t/m). `longitudinal_test`의 `AccMpc.StopsAndHoldsWithoutLead`는 설정 속도 0·선행차 없음에서 크리프 플랜트(브레이크 0.085와 균형)로 HOLD까지 가는지 봅니다. 시간 간격은 노드 파라미터 `following_time_s`(`src/control/parameters.hpp`, 2026-10-21부터 기본 1.3 s)가 `time_gap_s`로 들어가고, 선행차가 없을 때 HUD 막대(앞범퍼 + 5 m + th·v)도 같은 값을 씁니다. `AccMpc.ApproachesASlowerLeadLateAndGently`(90 km/h로 150 m 앞 70 km/h 선행차: 감속 시작 40–70 m, 최대 감속 < 1.2 m/s², 목표 간격 아래로 2 m 넘게 들어가지 않음, 35 s 안에 5 + 1.3·v_lead)와 `AccMpc.CatchesUpALeadThatPulledAway`(60 → 80 km/h로 멀어진 선행차를 가속 끝에서 15 s 안에 따라잡음)가 1.3 s를 노드 주기(50 Hz)와 점질량 플랜트로 확인합니다(점질량에서는 시작 59 m, 최대 0.77 m/s², 25.3 s; 따라잡기 12.6 s).
 - 입력: 선행차는 GT 교통의 가장 가까운 차(`LeadTracker`가 가속도 추정), 간격은 앞범퍼 기준(앞 오버행 `front_overhang_m` 1.5 m, 미측정 추정). `gear`는 `/ets2/vehicle/actuation`의 엔진 단, `ego_accel_mps2`는 `VehicleState.acceleration_base_mps2[0]`, `resume`은 운전자가 가속 페달을 0.2 넘게 밟을 때입니다.
 - 차로 끝: LCC 경로가 끝나는 곳에 정지한 가상 선행차를 두어 MPC가 세우고, HOLD가 되면 제어를 놓습니다.
 - 리타더: 로더 0.42+이면 axes 4로 단과 엔진브레이크를 직접 냅니다(semantical `retarderN`). 아니면 단별 같은 감속의 브레이크 입력으로 접습니다(`AccMpc::folded_brake`).
@@ -315,7 +329,7 @@ ets2::AccController::terminate();
 - 리타더 5단: 사다리 2.10 대 게임 2.46 m/s², 5단 + 브레이크 0.05/0.1은 2.90/3.51 대 2.47/3.07로 과대. 5단 해제 직후 저속(9 km/h) 감속 0.08 대 0.39. 배분기는 5단을 거의 쓰지 않으므로(시나리오에서 0회) 폐루프 영향은 작지만, 5단 경로는 폐루프로 검증되지 않았습니다. 평지 ACC에서 5단 감속(2.3–2.5 m/s²)은 대부분의 상황에 너무 크고, 쓸모는 내리막(플랜트 `grade` 입력은 있으나 미시험)에 있습니다.
 - 브레이크: 0.02/0.05의 저속 값, 저속 ↔ 고속 전환 속도(20 → 43 km/h)는 측정이 없어 가정했습니다. 온도 페이드는 폐루프에서 80 °C 고정입니다. 9 km/h 아래 제동 곡선 1.6배(docs/31)는 넣지 않았습니다.
 - 질량 추정은 게임에서 돌려 보지 않았고 기록 재생만 했습니다. 재생 결과는 트레일러 연결 19.5–19.8 t(공칭 20.3 t 대비 −1…−5 %), 트럭 단독 11.0–11.1 t입니다(docs/31의 11.97 t는 출력 토크 채널 회귀로 기준이 다름). 추정값은 "식별된 스로틀 맵이 맞는 질량"이라 배분기에는 이 값이 맞지만, HUD에 실제 질량으로 보이면 3–8 % 작게 보입니다. 맞추려면 `C.est`에 보정 배율을 둘 수 있지만 그러면 시뮬레이션 플랜트에서 3 % 크게 나와 넣지 않았습니다.
-- 화물을 실은 트레일러 기록이 없어 30–40 t는 시뮬레이션뿐입니다. 무거울 때 브레이크가 20.3/m으로 약해진다는 가정(브레이크 토크 고정)도 확인하지 않았습니다. 게임의 트레일러 브레이크가 화물에 따라 세지면 실제로는 더 세게 서고(안전한 쪽), 반대면 `k_brake` 학습이 1–1.5 s 안에 따라갑니다.
+- 폐루프 시뮬레이션은 40 t까지입니다. 게임 기록은 54 t 화물(조합 86.6 t) 한 번이 있고, 그 제동 31구간에서 단위 입력당 감속은 표의 0.257배였습니다(브레이크 토크 고정 가정이면 20.3/86.6 = 0.234). 작은 입력(0.1 미만)은 대부분 0.13–0.24, 큰 입력(0.2–0.54)은 0.26–0.38로 입력이 클수록 표에 가까워집니다. 게임의 트레일러 브레이크가 화물에 따라 세지면 실제로는 더 세게 서고(안전한 쪽), 반대면 `k_brake` 학습이 1–1.5 s 안에 따라갑니다.
 - 경사: 피치 입력 없이 오르막에서 가속하면 오르막 힘을 질량으로 봅니다. `mass_mixed`에 +2 % / −1 % 경사를 넣고 피치를 주지 않으면 20.3 t가 30.6 t(+51 %), 40 t가 42.0 t(+5 %)로 나옵니다(피치를 주면 +1.2 % / +0.3 %). 정보 구간이 가속 구간뿐이라 처음 가속이 오르막이면 크게 틀립니다. 위치 기반 경사(권장)나 차체 피치(질량 −3…−4 % 치우침)를 꼭 넣어야 합니다. 1 % 경사 = 0.1 m/s²입니다.
 - 정속 주행만 하거나 가속 없이 제동만 하면 질량 추정은 움직이지 않습니다(사전값 그대로). 그 동안의 안전은 브레이크 효율 학습이 맡습니다(40 t·사전값 없음에서 비상 정지 최소 간격 4.6 m). 구동 쪽(스로틀 맵)은 추정 전까지 20.3 t 기준이라 무거운 트럭의 첫 가속은 PI 적분이 메울 때까지 느립니다.
 - 12 t(트럭 단독)에서 사전값이 맞을 때 `lead_brake_4`의 최대 감속이 4.1 m/s²(평상 한계 3.0을 넘음), 저크 5.4 m/s³입니다. 가벼운 쪽 브레이크 배율 0.6이 큰 입력(게임 0.3에서 0.76)에서는 작고, 학습은 표보다 센 쪽으로 가지 않기 때문입니다(보수적 선택). `C.veh.brk_light_k`로 조정합니다.
