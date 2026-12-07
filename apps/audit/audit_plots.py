@@ -69,11 +69,10 @@ def figure(sig, a, path, before=20.0, after=15.0):
         ex, ey, eyaw = sig.pose_at(a["t0"], 2.0)
         if math.isfinite(ex):
             front = sig.at("assist", "truck_front_m", a["t0"], 1.0)
-            rear = sig.at("assist", "truck_rear_m", a["t0"], 1.0)
             if not (front > 0):
-                front, rear = 5.3, -2.5
+                front = al.RIG_FRONT_M
             tyaw = sig.at("trailer", "yaw", a["t0"], 0.5) if sig.has("trailer") else None
-            for _, box in al.truck_boxes(ex, ey, eyaw, front, rear, trailer_yaw=tyaw):
+            for _, box in al.truck_boxes(ex, ey, eyaw, front, trailer_yaw=tyaw):
                 b = np.vstack([box, box[:1]])
                 ax_map.fill(b[:, 0], b[:, 1], color=BLUE, alpha=0.25, linewidth=0)
                 ax_map.plot(b[:, 0], b[:, 1], color=BLUE, linewidth=1)

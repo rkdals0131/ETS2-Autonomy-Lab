@@ -420,11 +420,10 @@ def traffic_contacts(sig, step=1):
             ts.append(t); gaps.append(math.inf); ids.append(0); rel.append(0.0)
             continue
         front = sig.at("assist", "truck_front_m", t, 1.0)
-        rear = sig.at("assist", "truck_rear_m", t, 1.0)
         if not (front > 0):
-            front, rear = 5.3, -2.5
+            front = al.RIG_FRONT_M
         tyaw = sig.at("trailer", "yaw", t, 0.5) if has_trailer else None
-        boxes = al.truck_boxes(x, y, yaw, front, rear, trailer_yaw=tyaw)
+        boxes = al.truck_boxes(x, y, yaw, front, trailer_yaw=tyaw)
         k = np.where(near)[0]
         others = al.box_corners(r["x"][k], r["y"][k], r["yaw"][k], r["length"][k], r["width"][k])
         # Other levels (bridges): box bottom far from the truck's height.

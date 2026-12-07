@@ -919,20 +919,25 @@ def box_gap(one, others):
     return gap
 
 
-def truck_boxes(x, y, yaw, front_m=5.3, rear_m=-2.5, width=2.55, trailer_yaw=None,
-                trailer_front_m=1.6, trailer_length=13.6, fifth_wheel_m=0.5):
-    """The truck's outline and its trailer's as the HUD draws them (hud_node.cpp): the tractor from
-    rear_m to front_m along yaw from the pose; the 13.6 m trailer hanging from the fifth wheel
-    (fifth_wheel_m ahead of the pose) along trailer_yaw, its front trailer_front_m ahead of the kingpin.
-    Returns [(name, 4 x 2 corners)]."""
+# control/rig_model.hpp RigModel's defaults (the bodies the HUD, the occupancy node and the planners use), m.
+RIG_FRONT_M, RIG_REAR_M, RIG_HALF_WIDTH_M = 4.658, 2.0, 1.25
+RIG_FIFTH_WHEEL_BEHIND_M = 0.513
+RIG_TRAILER_FRONT_M, RIG_TRAILER_REAR_M, RIG_TRAILER_HALF_WIDTH_M = 1.73, 5.066 + 7.045, 1.275
+
+
+def truck_boxes(x, y, yaw, front_m=RIG_FRONT_M, trailer_yaw=None):
+    """The truck's outline and its trailer's as hud_node.cpp draws them (perception::rig_boxes): the
+    tractor from RIG_REAR_M behind the pose (base_link) to front_m ahead; the trailer from the kingpin
+    RIG_FIFTH_WHEEL_BEHIND_M behind the pose, along trailer_yaw, RIG_TRAILER_FRONT_M ahead of it and
+    RIG_TRAILER_REAR_M behind. Returns [(name, 4 x 2 corners)]."""
     c, s = math.cos(yaw), math.sin(yaw)
-    mid = (front_m + rear_m) / 2
-    out = [("tractor", box_corners(x + mid * c, y + mid * s, yaw, front_m - rear_m, width)[0])]
+    mid = (front_m - RIG_REAR_M) / 2
+    out = [("tractor", box_corners(x + mid * c, y + mid * s, yaw, front_m + RIG_REAR_M, 2 * RIG_HALF_WIDTH_M)[0])]
     if trailer_yaw is not None and math.isfinite(trailer_yaw):
-        kx, ky = x + fifth_wheel_m * c, y + fifth_wheel_m * s
-        centre = trailer_front_m - trailer_length / 2
-        out.append(("trailer", box_corners(kx + centre * math.cos(trailer_yaw), ky + centre * math.sin(trailer_yaw),
-                                           trailer_yaw, trailer_length, width)[0]))
+        kx, ky = x - RIG_FIFTH_WHEEL_BEHIND_M * c, y - RIG_FIFTH_WHEEL_BEHIND_M * s
+        tmid = (RIG_TRAILER_FRONT_M - RIG_TRAILER_REAR_M) / 2
+        out.append(("trailer", box_corners(kx + tmid * math.cos(trailer_yaw), ky + tmid * math.sin(trailer_yaw), trailer_yaw,
+                                           RIG_TRAILER_FRONT_M + RIG_TRAILER_REAR_M, 2 * RIG_TRAILER_HALF_WIDTH_M)[0]))
     return out
 
 
