@@ -14,6 +14,7 @@
 // on, so without LiDAR this node publishes NaN and costs nothing in the game.
 #include "control/drive_session.hpp"
 #include "control/path_following.hpp"
+#include "perception/lidar_input.hpp"
 #include "perception/occupancy.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
@@ -32,6 +33,7 @@
 #include <iostream>
 #include <map>
 #include <numbers>
+#include <set>
 
 using namespace std::chrono_literals;
 using Clock=std::chrono::steady_clock;
@@ -57,33 +59,68 @@ int main(int argc,char** argv) {
         StopSignal stop(argc,argv);
         auto node=std::make_shared<rclcpp::Node>("ets2_occupancy");
         const auto path_file=node->declare_parameter<std::string>("path_file","");
+        // /ets2/lidar/<name>/<lidar_input>: "range" (16UC1 at the LiDAR's rate), "range/compressed"
+        // (the recordings' range images) or "points" (the full clouds).
+        const auto lidar_input=node->declare_parameter<std::string>("lidar_input","range");
+        if(lidar_input!="range" && lidar_input!="range/compressed" && lidar_input!="points")
+            throw std::invalid_argument("lidar_input must be range, range/compressed or points, not "+lidar_input);
         tf2_ros::Buffer tf(node->get_clock());tf2_ros::TransformListener listener(tf);
         // The latest cloud of each LiDAR in world coordinates, with its arrival.
         struct Cloud {std::vector<perception::Point> points;Clock::time_point at;double stamp;};
         std::map<std::string,Cloud> clouds;
-        std::vector<rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr> lidar;
-        for(const char* name:{"L_F","L_PL","L_PR"})
-            lidar.push_back(node->create_subscription<sensor_msgs::msg::PointCloud2>(std::string("/ets2/lidar/")+name+"/points",rclcpp::SensorDataQoS(),
+        std::map<std::string,perception::BeamTable> beams;
+        std::set<std::string> reported;
+        const auto report_once=[&](const std::string& key,const std::string& line) {if(reported.insert(key).second) std::cout<<line<<std::endl;};
+        std::vector<perception::SensorPoint> sensor_points;
+        const auto store=[&](const std::string& name,const std_msgs::msg::Header& header) {
+            geometry_msgs::msg::TransformStamped t;
+            try {t=tf.lookupTransform("world",header.frame_id,rclcpp::Time(header.stamp));}
+            catch(const tf2::TransformException&) {
+                try {t=tf.lookupTransform("world",header.frame_id,tf2::TimePointZero);} catch(const tf2::TransformException&) {return;}
+            }
+            const auto& r=t.transform.rotation;const auto& o=t.transform.translation;
+            const tf2::Matrix3x3 R(tf2::Quaternion(r.x,r.y,r.z,r.w));
+            auto& cloud=clouds[name];cloud.points.clear();cloud.points.reserve(sensor_points.size());
+            for(const auto& q:sensor_points) {
+                const tf2::Vector3 w=R*tf2::Vector3(q[0],q[1],q[2]);
+                cloud.points.push_back({w.x()+o.x,w.y()+o.y,w.z()+o.z});
+            }
+            cloud.at=Clock::now();cloud.stamp=seconds(header.stamp);
+        };
+        const auto from_range=[&](const std::string& name,const std_msgs::msg::Header& header,const std::optional<perception::RangeImage>& image) {
+            if(!image) {report_once(name+"/image","LiDAR "+name+": range image not readable ("+lidar_input+")");return;}
+            const auto table=beams.find(name);
+            if(table==beams.end()) {report_once(name+"/beams","LiDAR "+name+": waiting for /ets2/lidar/"+name+"/beams");return;}
+            if(!perception::range_points(*image,table->second,sensor_points)) {
+                report_once(name+"/shape","LiDAR "+name+": range image "+std::to_string(image->shape.rows)+"x"+std::to_string(image->shape.columns)+
+                            " and beam table "+std::to_string(table->second.shape.rows)+"x"+std::to_string(table->second.shape.columns)+" differ");
+                return;
+            }
+            store(name,header);
+        };
+        std::vector<rclcpp::SubscriptionBase::SharedPtr> lidar;
+        for(const std::string name:{"L_F","L_PL","L_PR"}) {
+            const auto topic="/ets2/lidar/"+name+"/";
+            if(lidar_input=="points") {
+                lidar.push_back(node->create_subscription<sensor_msgs::msg::PointCloud2>(topic+"points",rclcpp::SensorDataQoS(),
+                    [&,name](sensor_msgs::msg::PointCloud2::SharedPtr m) {
+                        if(perception::cloud_points(*m,sensor_points)) store(name,m->header);
+                        else report_once(name+"/points","LiDAR "+name+": cloud without float32 x, y, z or shorter than its layout");
+                    }));
+                continue;
+            }
+            lidar.push_back(node->create_subscription<sensor_msgs::msg::PointCloud2>(topic+"beams",rclcpp::QoS(1).reliable().transient_local(),
                 [&,name](sensor_msgs::msg::PointCloud2::SharedPtr m) {
-                    int ox=-1,oy=-1,oz=-1;
-                    for(const auto& f:m->fields) if(f.datatype==sensor_msgs::msg::PointField::FLOAT32) {if(f.name=="x") ox=int(f.offset);else if(f.name=="y") oy=int(f.offset);else if(f.name=="z") oz=int(f.offset);}
-                    if(ox<0 || oy<0 || oz<0) return;
-                    geometry_msgs::msg::TransformStamped t;
-                    try {t=tf.lookupTransform("world",m->header.frame_id,rclcpp::Time(m->header.stamp));}
-                    catch(const tf2::TransformException&) {
-                        try {t=tf.lookupTransform("world",m->header.frame_id,tf2::TimePointZero);} catch(const tf2::TransformException&) {return;}
-                    }
-                    const auto& r=t.transform.rotation;const auto& o=t.transform.translation;
-                    const tf2::Matrix3x3 R(tf2::Quaternion(r.x,r.y,r.z,r.w));
-                    auto& cloud=clouds[name];cloud.points.clear();cloud.points.reserve(size_t(m->width)*m->height);
-                    for(size_t i=0;i+m->point_step<=m->data.size();i+=m->point_step) {
-                        float x,y,z;std::memcpy(&x,&m->data[i+ox],4);std::memcpy(&y,&m->data[i+oy],4);std::memcpy(&z,&m->data[i+oz],4);
-                        if(!std::isfinite(x)) continue;
-                        const tf2::Vector3 w=R*tf2::Vector3(x,y,z);
-                        cloud.points.push_back({w.x()+o.x,w.y()+o.y,w.z()+o.z});
-                    }
-                    cloud.at=Clock::now();cloud.stamp=seconds(m->header.stamp);
+                    if(auto table=perception::beam_table(*m)) beams[name]=std::move(*table);
+                    else report_once(name+"/table","LiDAR "+name+": beam table without float32 x, y, z");
                 }));
+            if(lidar_input=="range")
+                lidar.push_back(node->create_subscription<sensor_msgs::msg::Image>(topic+"range",rclcpp::SensorDataQoS(),
+                    [&,name](sensor_msgs::msg::Image::SharedPtr m) {from_range(name,m->header,perception::range_image(*m));}));
+            else
+                lidar.push_back(node->create_subscription<sensor_msgs::msg::CompressedImage>(topic+"range/compressed",rclcpp::SensorDataQoS(),
+                    [&,name](sensor_msgs::msg::CompressedImage::SharedPtr m) {from_range(name,m->header,perception::range_image(*m));}));
+        }
         geometry_msgs::msg::PoseStamped::SharedPtr ego,trailer;Clock::time_point ego_time{},trailer_time{},traffic_time{};
         ets2_msgs::msg::TrafficState::SharedPtr traffic;
         double truck_front=5.3,truck_rear=-2.5;
@@ -104,7 +141,7 @@ int main(int argc,char** argv) {
         auto marker_pub=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/perception/obstacles",rclcpp::QoS(1));
         auto blocked_pub=node->create_publisher<std_msgs::msg::Float32>("/ets2/perception/blocked_m",rclcpp::QoS(1));
         std::optional<LanePath> lane;auto next_lane=Clock::now();
-        std::cout<<"Occupancy: /ets2/lidar/*/points + GT -> /ets2/perception/{occupancy,obstacles,blocked_m}"<<std::endl;
+        std::cout<<"Occupancy: /ets2/lidar/*/"<<lidar_input<<" + GT -> /ets2/perception/{occupancy,obstacles,blocked_m}"<<std::endl;
         double last_blocked=NAN;
         auto timer=node->create_wall_timer(100ms,[&] {
             const auto now=Clock::now();

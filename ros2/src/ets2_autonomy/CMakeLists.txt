@@ -62,10 +62,12 @@ target_compile_features(planner PRIVATE cxx_std_20)
 target_include_directories(planner PRIVATE src)
 target_link_libraries(planner nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp onnxruntime::onnxruntime)
 ament_target_dependencies(planner rclcpp ets2_msgs geometry_msgs std_msgs ament_index_cpp)
-# LiDAR occupancy fused with GT traffic (perception/occupancy.hpp).
+# LiDAR occupancy fused with GT traffic (perception/occupancy.hpp). The range image codec is the
+# relay's (bridge/common/lidar_range.hpp).
+set(BRIDGE_COMMON ${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/common)
 add_executable(occupancy src/occupancy_node.cpp)
 target_compile_features(occupancy PRIVATE cxx_std_20)
-target_include_directories(occupancy PRIVATE src)
+target_include_directories(occupancy PRIVATE src ${BRIDGE_COMMON})
 target_link_libraries(occupancy nlohmann_json::nlohmann_json)
 ament_target_dependencies(occupancy rclcpp ets2_msgs geometry_msgs nav_msgs sensor_msgs std_msgs visualization_msgs tf2 tf2_ros)
 # The map provider's files whole on latched topics for recordings (record/map_files.hpp, P1-10).
@@ -114,6 +116,13 @@ if(BUILD_TESTING)
   ament_add_gtest(occupancy_test test/occupancy_test.cpp ENV ROS_DOMAIN_ID=68 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(occupancy_test PRIVATE cxx_std_20)
   target_include_directories(occupancy_test PRIVATE src)
+  # The LiDAR inputs on messages recorded from the relay (test/data/lidar-*, make_lidar_fixtures.py).
+  ament_add_gtest(lidar_input_test test/lidar_input_test.cpp ENV ROS_DOMAIN_ID=73 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
+  target_compile_features(lidar_input_test PRIVATE cxx_std_20)
+  target_include_directories(lidar_input_test PRIVATE src ${BRIDGE_COMMON})
+  target_compile_definitions(lidar_input_test PRIVATE ETS2_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
+  target_link_libraries(lidar_input_test nlohmann_json::nlohmann_json)
+  ament_target_dependencies(lidar_input_test rclcpp sensor_msgs)
   ament_add_gtest(disengage_log_test test/disengage_log_test.cpp ENV ROS_DOMAIN_ID=69 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
   target_compile_features(disengage_log_test PRIVATE cxx_std_20)
   target_include_directories(disengage_log_test PRIVATE src)
@@ -144,7 +153,7 @@ endif()
 # generated controllers' (SYSTEM above) are external, at /W0; the generated sources keep /W0.
 if(MSVC)
   foreach(target drive_speed drive_hold hud planner occupancy map_files lateral_sim_test longitudinal_test planning_test
-                 occupancy_test disengage_log_test drive_rules_test drive_logic_test policy_test)
+                 occupancy_test lidar_input_test disengage_log_test drive_rules_test drive_logic_test policy_test)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE /W4 /external:anglebrackets /external:W0)
     endif()
