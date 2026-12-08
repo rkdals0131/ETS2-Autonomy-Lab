@@ -146,6 +146,7 @@
     패키지 빌드(16 job, `cmake --build`, 부하 아래라 참고값): (b) `junction_yield.hpp`·`driving_style.hpp`·`gt_drive_node.cpp` 수정 뒤 이전 71.4 / 85.7 s, 이후 63.4 / 78.0 s(시뮬레이터 10개 실행 중), (c) `planner_node.cpp`만 이전 39.8 / 89.9 s(S86 빌드와 겹침), 이후 30.8 s, `gt_drive_node.cpp`만 이전 53.2 / 35.9 s, 이후 47.3 s. (a) 깨끗한 빌드는 단위가 91 → 101개로 늘었고 상한은 그대로 `drive_speed/ros_io.cpp`(CPU 약 105 s)입니다. 이제 (b)·(c)의 상한 두 단위가 CPU로 절반가량이므로, 조용한 기계에서는 S85의 (b) 53.8 s가 30 s 안팎으로 줄 것으로 봅니다(추정, 조용한 때 다시 재야 함).
   - **같은 동작인지**: 배선 — 이전·이후 실행 파일을 같은 인자로 띄워 그래프에서 본 발행·구독 토픽, 형식, QoS, 서비스·클라이언트가 planner 26줄(`junction_c9`·`command`·`toll_activate`·`barriers` 켬, `speed_cap` 발행 포함), drive_speed 38줄(자동조종 대기, `zone_detour` 켬) 모두 같았습니다. S84 하네스 60 s(같은 도착 간격 파일): 명령 2,941 → 2,940개, 상태 나이 평균 8.34 → 8.15 ms(p95 23.62 → 22.29), 명령 간격 평균 20.01 → 20.01 ms(p5 17.36 → 17.32, p95 25.07 → 25.11). `ets2_autonomy` gtest 446건, 실패 0, 건너뜀 9(S85와 같음). 소비자: `apps/sim` 빌드와 ctest 통과(장시간 1건 건너뜀), `tests/`의 스택 시험 4개(`junction_path`·`trajectory`·`yard_parking`·`yard_session`) 통과. `tests/`의 `ot_game_events_test`는 작업 트리에 SCS SDK 헤더(`scssdk_telemetry.h`)가 없어 컴파일되지 않습니다(이 변경과 무관).
   - **남은 것**: 조용한 기계에서 (a)–(c) 벽시계를 다시 재기. 깨끗한 빌드의 상한인 `drive_speed/ros_io.cpp`·`planner/ros_io.cpp`·`hud_node.cpp`·`occupancy_node.cpp`는 rclcpp 템플릿 자체라 남습니다(`ros_io.cpp`를 메시지 형식별로 둘로 나누면 깨끗한 빌드 상한이 줄지만 증분에는 효과 없음). `gt_drive_node.cpp`의 나머지 back end는 세션·야드 람다(S88). 본문을 뺀 헤더 7개는 주석 비율 30% 초과 경고가 납니다(오류 아님; 본문이 빠져 설명 주석의 비율이 오름).
+- 2026-12-08 설치: `3e20638`(S86·S87)로 `ets2_autonomy`를 다시 빌드해 설치했습니다(4 min 43 s, S91 시뮬레이터 묶음이 도는 중). 전체 ctest 10/10 통과. 다음 주행은 런처를 다시 켜면 적용됩니다(HUD 트레일러 위치 포함).
 
 ## 남은 일
 
@@ -185,7 +186,7 @@
 | 꾸러미 | 내용 | 상태 |
 | --- | --- | --- |
 | S86 | 차량 치수 한 곳: HUD 트럭·트레일러를 `RigModel`로(킹핀 위치 고침), `junction_path`의 `Vehicle`을 `RigModel`에서 만들기, 다른 복사본 목록. Python 상수는 근거만 조사(바꾸면 C10 격자와 캐시가 바뀜) | ✔ `1c3e298`(위 진행 기록). 교차로 운동학·트레일러 앞 1.73은 결정 남음 |
-| S87 | 빌드 2차: `planner_node.cpp`의 rclcpp 배선을 따로, 헤더에 인라인으로 남은 야드·`junction_turn`·구역 플래너 등을 `core_sources.cmake`의 `.cpp`로 | ✔ 작업 트리 브랜치 `fa7a275`·`8c10104`(아래 진행 기록). 설치 안 함 |
+| S87 | 빌드 2차: `planner_node.cpp`의 rclcpp 배선을 따로, 헤더에 인라인으로 남은 야드·`junction_turn`·구역 플래너 등을 `core_sources.cmake`의 `.cpp`로 | ✔ `fa7a275`·`8c10104`(아래 진행 기록), 설치함 |
 | S88 | `gt_drive_node` `main`의 주행 세션·야드 람다를 상태 구조체로(동작 같음, S84 하네스·배선 비교) | S87 뒤 |
 | S89 | 지도 입력을 `/ets2/map/*` 토픽으로 통일(재생이 녹화만으로 되게). 먼저 지금 파일 읽기와 토픽 경로의 지연을 잼 | 후보(S86·S87과 같은 파일을 고침) |
 | S90 | 저속 구역 점유를 고해상도(0.2 m 안팎, 좁은 범위)로, `LocalObstacleMap`이 그 칸 크기를 그대로 받기(docs/46 Stage 0) | S87 뒤(게임 확인 필요) |
