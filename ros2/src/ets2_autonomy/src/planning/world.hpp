@@ -99,6 +99,10 @@ struct Junction {
     // first conflict point (conflict_stop_s), else where the path enters the prefab.
     double stop_s() const {return std::isfinite(stop_line_s)?stop_line_s:std::isfinite(conflict_stop_s)?conflict_stop_s:s;}
 };
+// A junction whose path turns less than this either way goes straight through it. On the game's map
+// motorway merges turn less (junction_yield.hpp's merge rule), and so do the prefabs that hold
+// acceleration lanes' lane_end events on the provider's paths.
+inline constexpr double junction_straight_deg=20;
 // A flow of other traffic through a conflict point (one of the conflict event's others): its curve's
 // priority; the key of the first traffic light up that flow in the prefab (signal false: none) and,
 // when a fresh SemaphoreState entry has that key (join_conflict_signals), its state (SemaphoreState's
@@ -482,6 +486,14 @@ inline std::string lane_beside_problem(const World& w,const LanePath& target,int
     return text;
 }
 
+// Whether provider s lies inside a junction where the followed lane turns (junction_straight_deg or
+// more either way).
+inline bool inside_turning_junction(const World& w,double s) {
+    for(const auto& j:w.junctions)
+        if(j.s<s && s<j.s_end && std::abs(j.turn_deg)>=junction_straight_deg) return true;
+    return false;
+}
+
 // The followed lane's nearest end ahead of the truck (path_s) that merges into a lane beside
 // (LanePath::lane_ends with a side): that side and the distance, m; side 0 without one.
 struct LaneEndAhead {int side=0;double distance_m=INFINITY;};
@@ -502,10 +514,12 @@ inline LaneEndAhead lane_end_ahead(const World& w) {
 // side, and the gap rule decides when it starts; or, with signal_m (the signal before the lane is
 // there), the end within signal_m. holding: a change for it under way to that side, which keeps the
 // side while the end is ahead and the lane there (a lane briefly out of the start rule's band does
-// not withdraw it).
+// not withdraw it). An end inside a junction where the followed lane turns is a turning lane joining
+// the others in the junction, not an acceleration lane: 0.
 inline int lane_end_side(const World& w,double range_m,double signal_m=0,int holding=0) {
     const auto end=lane_end_ahead(w);
     if(end.side==0 || !(end.distance_m<=range_m)) return 0;
+    if(inside_turning_junction(w,w.path_s+end.distance_m)) return 0;
     const auto& target=w.side(end.side);
     const bool there=target && target->points.size()>=2;
     if(holding==end.side && there) return end.side;

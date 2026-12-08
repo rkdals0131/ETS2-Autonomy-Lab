@@ -3,6 +3,7 @@
 #include "control/turn_signal.hpp"
 #include "planning/behavior.hpp"
 #include "on_ramp_geometry.hpp"
+#include "turn_lane_end_geometry.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
@@ -936,4 +937,61 @@ TEST(BehaviorTree,AccelerationLaneSignalsBeforeTheLaneIsThere) {
     q.c.w.left=LanePath(far,on_ramp::width);
     EXPECT_EQ(planning::lane_end_side(q.c.w,400,180),0);
     EXPECT_EQ(q.tick(0),"keep lane");
+}
+
+namespace {
+// The right lane before the roundabout-like junction (turn_lane_end_geometry.hpp) as the followed lane,
+// its lane_end (merge left) inside the junction, the left lane beside; the truck at right s, 13 m/s.
+struct TurnLaneEnd {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    BT::Tree tree;
+    LanePath right{turn_lane_end::right,turn_lane_end::width};
+    TurnLaneEnd() {
+        planning::register_nodes(factory,c);
+        tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+        right.lane_ends={{turn_lane_end::lane_end_s,-1}};
+        c.commands_signal=true;
+        c.w.acc=c.w.lcc=true;c.w.speed=13;c.w.set_speed=14;c.w.gap_front_m=6;c.w.gap_rear_m=15;
+        c.w.lane=right;c.w.left=LanePath(turn_lane_end::left,turn_lane_end::width);
+    }
+    void at(double s) {
+        const auto l=right.local(s);
+        c.w.x=l.x;c.w.y=l.y;c.w.yaw=l.heading;c.w.path_s=s;
+    }
+    void junction(double turn_deg) {
+        planning::Junction j;j.s=turn_lane_end::junction_s;j.s_end=turn_lane_end::junction_s_end;j.turn_deg=turn_deg;
+        c.w.junctions={j};
+    }
+    std::string tick(double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();return c.decision;}
+};
+} // namespace
+
+// At right s 20 the left lane is one width over (4.49 m at s 0) and the lane end 81 m ahead: the
+// geometry alone asks for the change. The end lies inside the junction where the right lane turns
+// right (-90 deg): a turning lane joining the circulating one, no acceleration lane, so the truck keeps
+// its lane, from far out (early signal distance 180 m) and inside the junction before the end.
+TEST(BehaviorTree,LaneEndInsideATurningJunctionKeepsTheLane) {
+    TurnLaneEnd p;p.at(20);
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
+    p.junction(turn_lane_end::turn_deg);
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400),0);
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400,180),0);
+    EXPECT_EQ(p.tick(0),"keep lane");
+    EXPECT_EQ(planning::turn_signal_command(p.c),0);
+    p.at(90);
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400,180),0);
+}
+
+// The same end in a junction the lane goes straight through (a motorway merge's prefab: the sim's
+// drive2-exit and drive4-road1 strips have their lane_end inside a 0 deg junction) still asks for the
+// change; so does an end (s 100.9) past a turning junction ahead of the truck (s 30 to 70, -90 deg),
+// as on a slip road that turns off a street onto an acceleration lane.
+TEST(BehaviorTree,LaneEndInAStraightJunctionStillMerges) {
+    TurnLaneEnd p;p.at(20);
+    p.junction(0);
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
+    planning::Junction turn_before;turn_before.s=30;turn_before.s_end=70;turn_before.turn_deg=-90;
+    p.c.w.junctions={turn_before};
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
 }

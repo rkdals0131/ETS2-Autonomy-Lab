@@ -220,7 +220,7 @@ struct YieldSettings {
     // (it is then the ACC's lead). merge_follow false: the overlap rule alone.
     bool merge_follow=true;
     double follow_decel_mps2=1,follow_gap_m=3,follow_headway_s=1,follow_horizon_s=30;
-    double merge_straight_deg=20,merge_winding_deg=45,merge_long_m=30;
+    double merge_straight_deg=junction_straight_deg,merge_winding_deg=45,merge_long_m=30;
     double decel_mps2=2.5,stop_margin_m=2;
     double release_s=.5,stale_s=.5;
     // The traffic (World::traffic_age_s) older than this is unknown: the header's last rule.
