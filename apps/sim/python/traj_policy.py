@@ -10,7 +10,10 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
   traj_policy.py rule_stop [--ignore-lights]       the route line at the set speed, braking to stand
                                                    before the planner's stop in force (--ignore-lights:
                                                    not for traffic lights); no lead vehicles
-  traj_policy.py net --model <entries/<name>/model.pt>   apps/learn/traj's network (most likely mode)
+  traj_policy.py net --model <entries/<name>/model.pt> [--score auto|on|off]   apps/learn/traj's network:
+                                                   the most likely mode, or with the candidate scorer
+                                                   (traj/scorer.py) the cheapest candidate; auto: the
+                                                   scorer for the flow head only
   traj_policy.py dagger --seed <n> (--model <model.pt> | --shift)   on-policy data (README "DAgger 자료"):
                                                    turns of the network (or of the route line moved
                                                    sideways, --shift) and of the stack ({"stack": true}),
@@ -23,8 +26,8 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
                                                    --seed-offset k: another draw of the turns
 Every policy takes --dump <file.jsonl.gz>: each scene with its answer.
 At exit one line "policy timing: {...}" on stderr (sim_city's policy.log): seconds spent starting
-(imports, the model), waiting for a scene, parsing it, in the policy (net: tensorize, forward, rows),
-writing the answer and the dump.
+(imports, the model), waiting for a scene, parsing it, in the policy (net: tensorize, forward, score,
+rows), writing the answer and the dump; with the scorer the count of answers that are not the top mode.
 """
 from __future__ import annotations
 
@@ -169,17 +172,19 @@ class Replay:
 
 
 class Net:
-    def __init__(self, model):
+    def __init__(self, model, score="auto"):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
         from traj import scene as S
+        from traj import scorer as SC
         from traj import train as T
         torch.set_num_threads(1)
-        self.torch, self.S = torch, S
+        self.torch, self.S, self.SC = torch, S, SC
         t1 = time.perf_counter()
         self.net, data = T.load_model(model)
         self.grid = S.Grid(**data["grid"])
+        self.score = self.net.k > 1 and (score == "on" or (score == "auto" and self.net.arch["head"] == "flow"))
         TIMES["import_torch"] += t1 - t0
         TIMES["load_model"] += time.perf_counter() - t1
 
@@ -192,12 +197,19 @@ class Net:
         with torch.no_grad():
             traj, logits = self.net(*inputs)
         t2 = time.perf_counter()
+        TIMES["tensorize"] += t1 - t0
+        TIMES["forward"] += t2 - t1
         k = int(torch.argmax(logits[0]))
+        if self.score:
+            choice = self.SC.pick(traj[0].numpy(), logits[0].numpy(), self.grid.times, arrays)
+            COUNTS["scored_not_top"] += choice["index"] != k
+            k = choice["index"]
+            t_scored = time.perf_counter()
+            TIMES["score"] += t_scored - t2
+            t2 = t_scored
         out = traj[0, k].numpy()
         rows = [[round(float(t), 3), round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 4), round(max(0.0, float(p[3])), 3)]
                 for t, p in zip(self.grid.times, out)]
-        TIMES["tensorize"] += t1 - t0
-        TIMES["forward"] += t2 - t1
         TIMES["rows"] += time.perf_counter() - t2
         COUNTS["net"] += 1
         return {"traj": rows}
@@ -272,9 +284,10 @@ class Dagger:
     is drawn from drive_s or stack_s (seconds, uniform, whole scenes of STEP_S); a driver's turn ends
     early when the scene passes one of the handover limits (off_course)."""
 
-    def __init__(self, seed, model=None, shift=False, drive_s=(1.0, 6.0), stack_s=(9.0, 12.0), offset_m=(0.3, 1.5), handover=None):
+    def __init__(self, seed, model=None, shift=False, drive_s=(1.0, 6.0), stack_s=(9.0, 12.0), offset_m=(0.3, 1.5), handover=None,
+                 score="auto"):
         self.rng = np.random.default_rng(seed)
-        self.net = Net(model) if model else None
+        self.net = Net(model, score) if model else None
         self.shift, self.offset_m = shift, offset_m
         self.drive_s, self.stack_s = drive_s, stack_s
         self.stack, self.left, self.driver = True, 0, None
@@ -310,6 +323,7 @@ def main(argv=None):
     s.add_argument("--ignore-lights", action="store_true")
     n = sub.add_parser("net")
     n.add_argument("--model", required=True)
+    n.add_argument("--score", default="auto", choices=["auto", "on", "off"])
     g = sub.add_parser("dagger")
     g.add_argument("--seed", type=int, required=True)
     g.add_argument("--model", default=None)
@@ -319,6 +333,7 @@ def main(argv=None):
     g.add_argument("--offset-m", default="0.3,1.5")
     g.add_argument("--handover", default="", help="offset=<m>,heading=<rad>,decel=<m/s2>,gap_s=<s> (each optional)")
     g.add_argument("--seed-offset", type=int, default=0)
+    g.add_argument("--score", default="auto", choices=["auto", "on", "off"])
     for q in sub.choices.values():
         q.add_argument("--dump", default=None)
     args = p.parse_args(argv)
@@ -326,9 +341,10 @@ def main(argv=None):
     if args.cmd == "dagger" and not (args.model or args.shift):
         raise SystemExit("dagger: --model or --shift")
     policy = (Replay(args.teacher) if args.cmd == "replay" else RouteCV() if args.cmd == "route_cv"
-              else RuleStop(args.ignore_lights) if args.cmd == "rule_stop" else Net(args.model) if args.cmd == "net"
+              else RuleStop(args.ignore_lights) if args.cmd == "rule_stop" else Net(args.model, args.score) if args.cmd == "net"
               else Dagger(args.seed + 1000003 * args.seed_offset, args.model, args.shift, pair(args.drive_s), pair(args.stack_s),
-                          pair(args.offset_m), {k: float(v) for k, v in (kv.split("=") for kv in filter(None, args.handover.split(",")))}))
+                          pair(args.offset_m), {k: float(v) for k, v in (kv.split("=") for kv in filter(None, args.handover.split(",")))},
+                          args.score))
     dump = gzip.open(args.dump, "wt", encoding="utf-8") if args.dump else None
     out = sys.stdout
     t = time.perf_counter()

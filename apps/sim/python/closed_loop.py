@@ -1,7 +1,8 @@
 """Closed loop evaluation of trajectory policies against the rule teacher (README "닫힌 고리 평가").
 
   closed_loop.py plan    --maps <dir> --out <plan.json> --policies teacher,teacher_b,replay,route_cv,rule_stop,
-                         rule_stop_nolights,net=<model.pt>[,net2=<model.pt>] [city_batch.py plan's options]
+                         rule_stop_nolights,net=<model.pt>[,net2=<model.pt>] [--net-args "--score on"]
+                         [city_batch.py plan's options]
   closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>]
   closed_loop.py summary --out <dir> [--plan <plan.json>]
 
@@ -67,7 +68,8 @@ def plan(args):
     for b in base:
         for p in _policies(args.policies):
             runs.append({**b, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"], "model": p["model"],
-                         "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args})
+                         "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args,
+                         **({"net_args": args.net_args} if args.net_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
@@ -92,7 +94,8 @@ def policy_command(r, out, python):
     if p.startswith("dagger") and r.get("model"):
         return f'{head} dagger --seed {r["seed"]} --model "{r["model"]}"{dump}'
     if r.get("model"):
-        return f'{head} net --model "{r["model"]}"{dump}'
+        net_args = f' {r["net_args"]}' if r.get("net_args") else ""
+        return f'{head} net --model "{r["model"]}"{dump}{net_args}'
     raise SystemExit(f"unknown policy {p}")
 
 
@@ -267,6 +270,7 @@ def main(argv=None):
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
     a.add_argument("--policy-args", default="", help="more traj_policy.py arguments of the dagger and shift runs")
+    a.add_argument("--net-args", default="", help="more traj_policy.py arguments of the net runs (--score auto|on|off)")
     a.add_argument("--auto-share", type=float, default=0.0)
     a.add_argument("--lanes", default="first", choices=["all", "first"])
     a.add_argument("--turns", default="all", choices=["all", "none"])
