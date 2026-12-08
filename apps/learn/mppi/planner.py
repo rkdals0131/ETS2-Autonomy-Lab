@@ -1,0 +1,712 @@
+"""Road-general MPPI for one scene per call (README "도로 일반 MPPI").
+
+Inputs per step: front angle rate (rad/s) and acceleration request (m/s^2). The rollout holds the front
+angle for steer_delay_s, then integrates the rate within the measured applied-steering rate; the
+acceleration follows the request with the plant's first-order lag accel_lag_s; the speed stays >= 0.
+Poses: control/rig_model.hpp's midpoint rig_step (mppi.rollout's sums), the hitch stepped per step.
+
+Branches: lateral (the route line, the lane beside it on the left, on the right: road.Stations) x
+longitudinal (go; yield: stop the front YIELD_SHORT_M short of the first junction conflict point
+ahead; stop: stop at the nearest stop line). Each branch is seeded by a tracker (pure pursuit to
+its lateral target, IDM to the reference speed or to its line) and keeps its last MPPI mean; its
+samples are noise around that mean. One cost function judges all samples; the branch with the
+cheapest sample wins unless the branch kept from the last call is within the hysteresis margin; the
+answer is the softmax-weighted mean of the winner's sample trajectories. The kept branch is found
+again by its lateral target in the world (the route line moves to the target lane once the stack's
+lane change starts) and by its longitudinal kind.
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+import torch
+
+from traj import scorer as SC
+
+from . import rig as R
+from . import road as W
+
+APPLIED_RATE_MAX = 0.83        # external: the fastest measured applied-steering rate, 1/s
+WHEEL_PER_APPLIED = 0.707      # external: measured front wheel angle per applied steering (rad)
+STEER_RATE_MAX = APPLIED_RATE_MAX * WHEEL_PER_APPLIED
+LATERAL = ("lane", "left", "right")
+LATERAL_SIDE = {"left": -1, "lane": 0, "right": 1}
+LONGITUDINAL = ("go", "yield", "stop")
+YIELD_SHORT_M = 3.0
+KEEP_PROBE_M = 30.0
+
+
+@dataclass
+class Config:
+    samples: int = 2048
+    horizon: int = 80
+    dt: float = 0.1
+    steer_delay_s: float = 0.1
+    accel_lag_s: float = 0.4
+    accel_min: float = -4.0
+    accel_max: float = 1.2
+    sigma_rate: float = 0.02
+    sigma_jerk: float = 1.5
+    temperature: float = 0.1       # of the winning branch's cost spread (max - min over its best tenth)
+    hysteresis_abs: float = 30.0
+    hysteresis_rel: float = 0.1
+    lateral_hold_s: float = 2.0
+    out_step: int = 2
+    stitch_m: float = 0.0          # start from the last answer's state now when the truck is this close to it (0: never)
+    stitch_rad: float = 0.1
+    # Costs, per step unless noted.
+    w_lat: float = 2.0
+    w_lat_trailer: float = 0.3
+    w_heading: float = 4.0
+    w_edge: float = 300.0
+    w_speed: float = 0.3
+    w_over_speed: float = 3.0
+    w_lat_acc: float = 30.0
+    lat_acc_free: float = 1.8
+    w_accel: float = 0.3
+    w_jerk: float = 0.03
+    w_rate: float = 20.0
+    w_hit: float = 3000.0
+    w_margin: float = 150.0
+    w_headway: float = 20.0
+    headway_m: float = 3.0
+    headway_s: float = 1.2
+    w_rear: float = 10.0
+    rear_m: float = 2.0
+    rear_s: float = 0.6
+    w_line: float = 5000.0
+    w_line_over: float = 200.0
+    line_tolerance_m: float = 0.5
+    w_amber: float = 800.0
+    w_terminal: float = 300.0
+    terminal_decel: float = 2.0
+    w_change: float = 2.0
+    w_route_need: float = 20.0
+    w_hitch: float = 100.0
+    hitch_max: float = 0.9
+    tractor_circles: int = 6
+    trailer_circles: int = 10
+
+
+IDM_ACCEL, IDM_DECEL, IDM_GAP_M, IDM_HEADWAY_S, LINE_SHORT_M = 1.0, 1.5, 2.0, 1.0, 1.0
+PURSUIT_MIN_M, PURSUIT_S, PURSUIT_TAU_S = 10.0, 1.8, 0.3
+TRACKER_STEPS = 2           # the tracker holds each input this many steps
+
+
+def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref):
+    """Nominal inputs [B, T, 2] for B branches (numpy): pure pursuit to the lateral target (targets
+    [B, N] per station), IDM toward v_ref [N] or to a standing line in front-bumper s (lines [B], NaN
+    none). The inputs go through the rollout's delay, lag and limits."""
+    b = len(targets)
+    x, y, yaw = np.zeros(b), np.zeros(b), np.zeros(b)
+    v = np.full(b, max(v0, 0.0))
+    acc = np.full(b, a0)
+    delta = np.full(b, delta0)
+    out = np.zeros((b, cfg.horizon, 2))
+    dt = TRACKER_STEPS * cfg.dt
+    lag = dt / cfg.accel_lag_s
+    hold = int(round(cfg.steer_delay_s / cfg.dt))
+    n = len(pf.s)
+    rows = np.arange(b)
+    for t in range(0, cfg.horizon, TRACKER_STEPS):
+        d2 = (pf.xy[None, :, 0] - x[:, None]) ** 2 + (pf.xy[None, :, 1] - y[:, None]) ** 2
+        k = d2.argmin(1)
+        h = pf.heading[k]
+        s = pf.s[k] + np.cos(h) * (x - pf.xy[k, 0]) + np.sin(h) * (y - pf.xy[k, 1])
+        look = np.maximum(PURSUIT_MIN_M, PURSUIT_S * v)
+        kl = np.clip(np.round((s + look - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
+        hl = pf.heading[kl]
+        px = pf.xy[kl, 0] - targets[rows, kl] * np.sin(hl)
+        py = pf.xy[kl, 1] + targets[rows, kl] * np.cos(hl)
+        dx, dy = px - x, py - y
+        ly = -np.sin(yaw) * dx + np.cos(yaw) * dy
+        want = np.arctan2(2 * m.wheelbase_m * ly, dx * dx + dy * dy)
+        rate = np.clip((want - delta) / PURSUIT_TAU_S, -STEER_RATE_MAX, STEER_RATE_MAX) if t >= hold else np.zeros(b)
+        ks = np.clip(np.round((s - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
+        a_cmd = IDM_ACCEL * (1 - (v / np.maximum(v_ref[ks], 0.5)) ** 4)
+        gap = lines - (s + SC.EGO_FRONT_M) - LINE_SHORT_M
+        star = IDM_GAP_M + v * IDM_HEADWAY_S + v * v / (2 * math.sqrt(IDM_ACCEL * IDM_DECEL))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            a_line = np.where(gap > 0.5, a_cmd - (star / np.maximum(gap, 0.5)) ** 2, np.where(v > 0.3, -3.0, -1.0))
+        a_cmd = np.where(np.isfinite(lines), a_line, a_cmd)
+        a_cmd = np.clip(a_cmd, cfg.accel_min, cfg.accel_max)
+        out[:, t:t + TRACKER_STEPS, 0], out[:, t:t + TRACKER_STEPS, 1] = rate[:, None], a_cmd[:, None]
+        acc += (a_cmd - acc) * lag
+        v = np.maximum(0.0, v + acc * dt)
+        delta = np.clip(delta + rate * dt, -m.front_max(), m.front_max())
+        w = np.tan(delta) / (m.wheelbase_m + m.wheelbase_per_rad2 * delta ** 2)
+        ds = v * dt
+        ym = yaw + w * ds / 2
+        x += np.cos(ym) * ds
+        y += np.sin(ym) * ds
+        yaw += w * ds
+    return out
+
+
+def lag_matrix(cfg: Config, n: int, device=None) -> torch.Tensor:
+    """[n, n] with a_applied = req @ M.T + a0 * beta^(t+1): the first-order lag
+    a_t = a_(t-1) + (req_t - a_(t-1)) dt / accel_lag_s, beta = 1 - dt / accel_lag_s."""
+    lag = cfg.dt / cfg.accel_lag_s
+    t = torch.arange(n, device=device, dtype=torch.float32)
+    e = t[:, None] - t[None, :]
+    return torch.where(e >= 0, lag * (1 - lag) ** e.clamp(min=0), torch.zeros_like(e))
+
+
+def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u: torch.Tensor, trailer: bool, lag_m: torch.Tensor | None = None):
+    """States [K, T, 4] after each step, speeds [K, T], applied accelerations [K, T] and front angles
+    [K, T] for inputs u [K, T, 2] (rate, acceleration request); init = (front angle, speed,
+    acceleration) now. The speed after the lag: v_t = max(0, v_(t-1) + a_t dt), in closed form
+    v_t = S_t + max(v0, -min(0, S_1..S_t)) with S_t the summed a dt (the Lindley recursion)."""
+    k_n, t_n = u.shape[:2]
+    hold = int(round(cfg.steer_delay_s / cfg.dt))
+    rate = u[..., 0].clamp(-STEER_RATE_MAX, STEER_RATE_MAX)
+    if hold:
+        rate = torch.cat((torch.zeros_like(rate[:, :hold]), rate[:, hold:]), 1)
+    fmax = m.front_max()
+    delta = torch.clamp(init[0] + torch.cumsum(rate * cfg.dt, 1), -fmax, fmax)
+    lag = cfg.dt / cfg.accel_lag_s
+    req = u[..., 1].clamp(cfg.accel_min, cfg.accel_max)
+    lag_m = lag_matrix(cfg, t_n, u.device) if lag_m is None else lag_m
+    decay = (1 - lag) ** torch.arange(1, t_n + 1, device=u.device, dtype=u.dtype)
+    acc = req @ lag_m.T + init[2] * decay
+    big_s = torch.cumsum(acc * cfg.dt, 1)
+    low = torch.clamp(torch.cummin(big_s, 1).values, max=0.0)
+    speed = big_s + torch.maximum(init[1].clamp(min=0.0), -low)
+    w = torch.tan(delta) / (m.wheelbase_m + m.wheelbase_per_rad2 * delta * delta)
+    ds = speed * cfg.dt
+    dyaw = w * ds
+    yaw = s0[2] + torch.cumsum(dyaw, 1)
+    mid = yaw - dyaw / 2
+    x = s0[0] + torch.cumsum(torch.cos(mid) * ds, 1)
+    y = s0[1] + torch.cumsum(torch.sin(mid) * ds, 1)
+    if trailer:
+        a_, b_ = m.hitch_offset_m / m.trailer_wheelbase_m, 1.0 / m.trailer_wheelbase_m
+        h = s0[3].expand(k_n)
+        hs = []
+        for t in range(t_n):
+            wt, dst = w[:, t], ds[:, t]
+            f1 = wt * (1 + a_ * torch.cos(h)) - b_ * torch.sin(h)
+            hm = h + f1 * dst / 2
+            f2 = wt * (1 + a_ * torch.cos(hm)) - b_ * torch.sin(hm)
+            h = h + f2 * dst
+            hs.append(h)
+        hitch = torch.stack(hs, 1)
+    else:
+        hitch = torch.zeros_like(x)
+    return torch.stack((x, y, yaw, hitch), -1), speed, acc, delta
+
+
+class GraphedRollout:
+    """rollout() for a fixed sample count on CUDA, captured once per (model, trailer) as a CUDA graph:
+    the step loop of the hitch is hundreds of small kernels."""
+
+    def __init__(self, cfg: Config, device):
+        self.cfg, self.device = cfg, torch.device(device)
+        self.key = None
+        self.lag_m = lag_matrix(cfg, cfg.horizon, self.device)
+
+    def __call__(self, m: R.RigModel, s0, init, u, trailer):
+        if self.device.type != "cuda":
+            return rollout(self.cfg, m, s0, init, u, trailer, self.lag_m)
+        key = (m, trailer, tuple(u.shape))
+        if key != self.key:
+            self.s0, self.init, self.u = s0.clone(), init.clone(), u.clone()
+            side = torch.cuda.Stream()
+            side.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(side):
+                for _ in range(2):
+                    rollout(self.cfg, m, self.s0, self.init, self.u, trailer, self.lag_m)
+            torch.cuda.current_stream().wait_stream(side)
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph):
+                self.out = rollout(self.cfg, m, self.s0, self.init, self.u, trailer, self.lag_m)
+            self.key = key
+        self.s0.copy_(s0)
+        self.init.copy_(init)
+        self.u.copy_(u)
+        self.graph.replay()
+        return self.out
+
+
+# ---- Seed providers -------------------------------------------------------------------------------
+@dataclass
+class Proposal:
+    """One candidate input sequence U [T, 2] (rate, acceleration request) of a provider, in a branch
+    (index into the call's branch list; None: the engine assigns the lane branch nearest its end)."""
+    u: np.ndarray
+    branch: int | None
+
+
+class SeedProvider:
+    """A source of candidate sequences. provide() returns this call's proposals; an empty list gives the
+    provider's samples to the others. min_share: the provider's least share of the samples."""
+    label = "provider"
+    weight = 1.0
+    min_share = 0.0
+
+    def provide(self, ctx) -> list:
+        raise NotImplementedError
+
+
+class NominalProvider(SeedProvider):
+    """Every branch's last weighted mean, shifted to now (the previous solution)."""
+    label = "nominal"
+
+    def __init__(self, min_share=0.25):
+        self.min_share = min_share
+
+    def provide(self, ctx):
+        out = []
+        for i, b in enumerate(ctx["branches"]):
+            prev = ctx["previous"].get((b.lateral, b.longitudinal))
+            if prev is None or not 0 < ctx["now"] - prev[0] <= 1.0:
+                continue
+            shift = int(round((ctx["now"] - prev[0]) / ctx["cfg"].dt))
+            out.append(Proposal(np.concatenate([prev[2][shift:], np.repeat(prev[2][-1:], shift, 0)]), i))
+        return out
+
+
+class GeometricProvider(SeedProvider):
+    """The tracker seed of every branch (tracker_seed)."""
+    label = "geometric"
+
+    def __init__(self, min_share=0.25):
+        self.min_share = min_share
+
+    def provide(self, ctx):
+        return [Proposal(u, i) for i, u in enumerate(ctx["seeds"])]
+
+
+def allocate(k: int, providers, counts) -> list:
+    """Samples per provider: shares by weight, at least each provider's min_share, none for a provider
+    without proposals (counts[i] == 0); the integer split by largest remainder, the earlier provider first
+    on ties."""
+    live = [i for i, c in enumerate(counts) if c > 0]
+    share = {i: 0.0 for i in range(len(providers))}
+    fixed = {}
+    while True:
+        free = [i for i in live if i not in fixed]
+        room = 1.0 - sum(fixed.values())
+        wsum = sum(providers[i].weight for i in free)
+        for i in free:
+            share[i] = room * providers[i].weight / wsum if wsum > 0 else room / len(free)
+        low = [i for i in free if share[i] < providers[i].min_share]
+        if not low:
+            break
+        for i in low:
+            fixed[i] = providers[i].min_share
+            share[i] = providers[i].min_share
+    if sum(share[i] for i in live) > 1.0 + 1e-9:
+        total = sum(share[i] for i in live)
+        share = {i: s / total for i, s in share.items()}
+    raw = [k * share[i] for i in range(len(providers))]
+    n = [int(math.floor(r + 1e-9)) for r in raw]
+    order = sorted(live, key=lambda i: (-(raw[i] - n[i]), i))
+    for i in order[:k - sum(n)]:
+        n[i] += 1
+    return n
+
+
+def stitch(cfg: Config, plan, now, pose):
+    """The last answer's state (x, y, yaw, front angle) at now in the ego frame of pose, when the answer is
+    at most 1 s old and the truck within stitch_m and stitch_rad of it; else None. Starting there, the
+    answer's first points lead the follower back onto the previous answer instead of restarting at the
+    truck."""
+    if plan is None:
+        return None
+    t_plan, p0, rows = plan
+    f = (now - t_plan) / cfg.dt
+    if not 0 < f <= min(len(rows) - 1, 1.0 / cfg.dt):
+        return None
+    i = min(int(f), len(rows) - 2)
+    u = f - i
+    x, y, d = (1 - u) * rows[i, [0, 1, 3]] + u * rows[i + 1, [0, 1, 3]]
+    yaw = rows[i, 2] + u * math.remainder(rows[i + 1, 2] - rows[i, 2], 2 * math.pi)
+    c0, s0 = math.cos(p0[2]), math.sin(p0[2])
+    wx, wy = p0[0] + x * c0 - y * s0, p0[1] + x * s0 + y * c0
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    dx, dy = wx - pose[0], wy - pose[1]
+    lx, ly = dx * c + dy * s, -dx * s + dy * c
+    lyaw = math.remainder(p0[2] + yaw - pose[2], 2 * math.pi)
+    if math.hypot(lx, ly) > cfg.stitch_m or abs(lyaw) > cfg.stitch_rad:
+        return None
+    return lx, ly, lyaw, float(d)
+
+
+def choose(cfg: Config, best, kept, laterals, since_lateral_s) -> int:
+    """The branch to answer with: the cheapest, unless the kept branch costs less than the cheapest plus
+    max(hysteresis_abs, hysteresis_rel x its cost); a lateral switch within lateral_hold_s of the last
+    one keeps the kept branch unless that one crosses a line (costs w_line or more)."""
+    choice = int(np.argmin(best))
+    if kept is None or kept == choice:
+        return choice
+    margin = max(cfg.hysteresis_abs, cfg.hysteresis_rel * abs(float(best[kept])))
+    held = laterals[kept] != laterals[choice] and since_lateral_s < cfg.lateral_hold_s
+    if best[choice] >= best[kept] - margin or (held and best[kept] < cfg.w_line):
+        return kept
+    return choice
+
+
+@dataclass
+class Branch:
+    lateral: str
+    longitudinal: str
+    target: np.ndarray            # lateral target offset per station
+    line: float | None            # front-bumper s the branch stops at
+    side: int                     # -1 left, 0, 1 right (sim_city's lever)
+
+
+@dataclass
+class Memory:
+    branch: tuple | None = None   # (lateral, longitudinal)
+    probe_world: np.ndarray | None = None
+    since_t: float = -1e9
+    means: dict = field(default_factory=dict)   # (lateral, longitudinal) -> (time, world pose at the time, U [T, 2] cpu)
+    plan: tuple | None = None     # the last answer: (time, world pose at the time, [T + 1, 4] x, y, yaw, front angle from t = 0)
+
+
+class RoadMppi:
+    def __init__(self, cfg: Config | None = None, device="cpu", seed=0, model: R.RigModel | None = None, providers=None, graph=True):
+        self.cfg = cfg or Config()
+        self.device = torch.device(device)
+        self.gen = torch.Generator(device=self.device).manual_seed(seed)
+        self.m = model or R.RigModel(front_per_unit=WHEEL_PER_APPLIED)
+        self.mem = Memory()
+        self.last = {}
+        self.providers = [NominalProvider(), GeometricProvider()] if providers is None else list(providers)
+        self.roll = GraphedRollout(self.cfg, self.device) if graph else (lambda m, s0, init, u, tr: rollout(self.cfg, m, s0, init, u, tr))
+
+    def sample_bases(self, br, ctx, kept):
+        """The samples' mean sequences [K, T, 2], branches [K] and noise-free flags [K]: the providers'
+        proposals, each provider's samples (allocate) split evenly over its proposals, the first sample
+        of each proposal without noise. A proposal without a branch joins the kept branch (else the first)."""
+        k = self.cfg.samples
+        props = [p.provide(ctx) for p in self.providers]
+        counts = allocate(k, self.providers, [len(p) for p in props])
+        base, bo, fresh, source, rows = [], [], [], [], []
+        for prov, plist, n in zip(self.providers, props, counts):
+            if not n:
+                continue
+            split = [len(a) for a in np.array_split(np.arange(n), len(plist))]
+            for prop, c in zip(plist, split):
+                if not c:
+                    continue
+                base += [len(rows)] * c
+                rows.append(np.asarray(prop.u, dtype=np.float32))
+                b = prop.branch if prop.branch is not None else (kept if kept is not None else 0)
+                bo += [b] * c
+                fresh += [True] + [False] * (c - 1)
+                source += [prov.label] * c
+        self.last_alloc = {p.label: n for p, n in zip(self.providers, counts)}
+        self.last_source = source
+        table = torch.as_tensor(np.stack(rows), device=self.device)
+        return table[torch.as_tensor(base, device=self.device)], np.array(bo), np.array(fresh)
+
+    # ---- the world -------------------------------------------------------------------------------
+    def world(self, scene, ahead_m=None):
+        cfg = self.cfg
+        ego = scene.get("ego") or {}
+        v0 = float(ego.get("v", 0.0))
+        horizon_s = cfg.horizon * cfg.dt
+        reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
+        pf = W.PathFrame.build(scene.get("route") or [], reach, self.device)
+        st = W.Stations.build(pf, scene)
+        times = np.arange(0, cfg.horizon + 1) * cfg.dt
+        cen, yaw, half, owner, speed = W.predict_objects(scene, times)
+        tr = ego.get("trailer") or {}
+        trailer = float(tr.get("l2_m") or 0) > 0
+        dev = self.device
+        same = np.zeros(len(cen), dtype=bool)
+        s_o = d_o = None
+        if len(cen):
+            q = pf.lookup(torch.as_tensor(cen.reshape(-1, 2), dtype=torch.float32, device=dev))
+            s_o = q[0].reshape(len(cen), -1)
+            d_o = q[1].reshape(len(cen), -1)
+            ph = torch.atan2(q[3], q[2]).reshape(len(cen), -1)[:, 0].cpu().numpy()
+            same = (np.cos(yaw[:, 0] - ph) > math.cos(W.SAME_HEADING_RAD)) & (np.abs(d_o[:, 0].cpu().numpy()) < W.SAME_OFFSET_M)
+        cover = self._cover(trailer)
+        raster = W.build_raster(cen, yaw, half, ~same, cfg.dt, float(cover["radius"].max()), dev)
+        s_front0 = float(pf.lookup(torch.zeros((1, 2), device=dev))[0][0]) + SC.EGO_FRONT_M
+        lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
+        return {"pf": pf, "st": st, "raster": raster, "same": same, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
+                "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0}
+
+    def _cover(self, trailer):
+        m, cfg = self.m, self.cfg
+        def axis(ahead, behind, hw, n):
+            half_seg = (ahead + behind) / (2 * n)
+            return [-behind + (2 * i + 1) * half_seg for i in range(n)], math.hypot(half_seg, hw), hw
+        to, tr_, thw = axis(SC.EGO_FRONT_M, SC.EGO_REAR_M, SC.EGO_WIDTH_M / 2, cfg.tractor_circles)
+        offs = [("t", o) for o in to]
+        radii = [tr_] * len(to)
+        hws = [thw] * len(to)
+        if trailer:
+            lo, lr, lhw = axis(SC.TRAILER_FRONT_M, self.trailer_length - SC.TRAILER_FRONT_M, SC.TRAILER_WIDTH_M / 2, cfg.trailer_circles)
+            offs += [("k", o) for o in lo]
+            radii += [lr] * len(lo)
+            hws += [lhw] * len(lo)
+        dev = self.device
+        return {"tractor": torch.tensor([o for k, o in offs if k == "t"], device=dev),
+                "trailer": torch.tensor([o for k, o in offs if k == "k"], device=dev),
+                "radius": np.array(radii), "half_width": torch.tensor(hws, device=dev)}
+
+    # ---- branches --------------------------------------------------------------------------------
+    def branches(self, scene, w):
+        pf, st = w["pf"], w["st"]
+        ego = scene.get("ego") or {}
+        v0 = float(ego.get("v", 0.0))
+        s_lo, s_hi = 10.0, max(50.0, 3.0 * v0 + 20.0)
+        span = (pf.s >= s_lo) & (pf.s <= s_hi)
+        lat = {"lane": (np.zeros(len(pf.s)), 0)}
+        for name, arr, side in (("left", st.left, -1), ("right", st.right, 1)):
+            if span.any() and np.isfinite(arr[span]).all():
+                tgt = np.where(np.isfinite(arr), arr, 0.0)
+                lat[name] = (tgt, side)
+        lines = [ln for ln in w["lines"] if ln.windows and ln.windows[0][0] <= 0.0 and ln.windows[0][2] == "red" and ln.s > w["s_front0"] - 2.0]
+        stop_line = min((ln.s for ln in lines), default=None)
+        yield_line = None
+        for j in scene.get("junctions") or []:
+            for c in j.get("conflicts") or []:
+                d = float(c[0])
+                if d - SC.EGO_FRONT_M > 2.0:
+                    s = w["s_front0"] - SC.EGO_FRONT_M + d - YIELD_SHORT_M
+                    yield_line = s if yield_line is None else min(yield_line, s)
+        lon = {"go": None}
+        if yield_line is not None and (stop_line is None or yield_line < stop_line - 2.0):
+            lon["yield"] = yield_line
+        if stop_line is not None:
+            lon["stop"] = stop_line
+        return [Branch(a, b, lat[a][0], lon[b], lat[a][1]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
+
+    # ---- costs -----------------------------------------------------------------------------------
+    def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches):
+        """Total cost per sample [K] and per-term sums [K] (dict)."""
+        cfg, m = self.cfg, self.m
+        pf, st, dev = w["pf"], w["st"], self.device
+        x, y, yaw, hitch = states.unbind(-1)
+        k_n, t_n = x.shape
+        s_p, d_p, hc, hs = pf.lookup(states[..., :2])
+        idx = pf.station(s_p)
+        tgt = torch.stack([torch.as_tensor(b.target, dtype=torch.float32, device=dev) for b in branches])    # [B, N]
+        d_tgt = tgt[branch_of[:, None].expand(k_n, t_n), idx]
+        c_, s_ = torch.cos(yaw), torch.sin(yaw)
+        ty = yaw - hitch
+        tc, ts = torch.cos(ty), torch.sin(ty)
+        kx, ky = x - m.hitch_offset_m * c_, y - m.hitch_offset_m * s_
+        terms = {}
+        lat_err = d_p - d_tgt
+        head = s_ * hc - c_ * hs                         # sin(yaw - path heading)
+        terms["lane"] = cfg.w_lat * lat_err ** 2 + cfg.w_heading * head ** 2
+        cover = w["cover"]
+        cx = [x[..., None] + cover["tractor"] * c_[..., None]]
+        cy = [y[..., None] + cover["tractor"] * s_[..., None]]
+        if w["trailer"]:
+            ax, ay = kx - m.trailer_wheelbase_m * tc, ky - m.trailer_wheelbase_m * ts
+            s_a, d_a, _, _ = pf.lookup(torch.stack((ax, ay), -1))
+            d_ta = tgt[branch_of[:, None].expand(k_n, t_n), pf.station(s_a)]
+            terms["lane"] = terms["lane"] + cfg.w_lat_trailer * (d_a - d_ta) ** 2
+            cx.append(kx[..., None] + cover["trailer"] * tc[..., None])
+            cy.append(ky[..., None] + cover["trailer"] * ts[..., None])
+        centres = torch.stack((torch.cat(cx, -1), torch.cat(cy, -1)), -1)            # [K, T, n, 2]
+        s_c, d_c, _, _ = pf.lookup(centres)
+        ic = pf.station(s_c)
+        el = torch.as_tensor(st.edge_left, dtype=torch.float32, device=dev)[ic]
+        er = torch.as_tensor(st.edge_right, dtype=torch.float32, device=dev)[ic]
+        hw = cover["half_width"]
+        out = torch.relu(d_c + hw - el) + torch.relu(er - (d_c - hw))
+        terms["edge"] = cfg.w_edge * (out ** 2).sum(-1)
+        # Speed, comfort.
+        vref = torch.as_tensor(st.v_ref, dtype=torch.float32, device=dev)[idx]
+        terms["speed"] = cfg.w_speed * (speed - vref) ** 2 + cfg.w_over_speed * torch.relu(speed - vref) ** 2
+        curv = torch.tan(delta) / (m.wheelbase_m + m.wheelbase_per_rad2 * delta * delta)
+        a_lat = speed * speed * curv
+        terms["comfort"] = cfg.w_lat_acc * torch.relu(a_lat.abs() - cfg.lat_acc_free) ** 2 + cfg.w_accel * acc ** 2
+        req = u[..., 1]
+        jerk = torch.diff(req, dim=1, prepend=req[:, :1]) / cfg.dt
+        terms["comfort"] = terms["comfort"] + cfg.w_jerk * jerk ** 2 + cfg.w_rate * u[..., 0] ** 2
+        terms["hitch"] = cfg.w_hitch * torch.relu(hitch.abs() - cfg.hitch_max) ** 2
+        # Objects: occupancy (exact time and the C9 margin), headway and rear gap in path coordinates.
+        frame = torch.arange(1, t_n + 1, device=dev)[None, :, None]
+        occ = w["raster"].at(centres, frame)
+        terms["objects"] = cfg.w_hit * (occ & 1).amax(-1).float() + cfg.w_margin * ((occ >> 1) & 1).amax(-1).float()
+        if w["same"].any():
+            sel = torch.as_tensor(np.flatnonzero(w["same"]), device=dev)
+            so = w["s_o"][sel][:, 1:t_n + 1].T                                           # [T, H]
+            do = w["d_o"][sel][:, 1:t_n + 1].T
+            half = torch.as_tensor(w["half"][w["same"]], dtype=torch.float32, device=dev)
+            vo = torch.as_tensor(w["obj_v"][w["same"]], dtype=torch.float32, device=dev)
+            beside = (do[None] - d_p[:, :, None]).abs() < (SC.EGO_WIDTH_M / 2 + half[None, None, :, 1] + 0.4)
+            gap = so[None] - half[None, None, :, 0] - (s_p[:, :, None] + SC.EGO_FRONT_M)
+            ahead = so[None] > s_p[:, :, None]
+            need = cfg.headway_m + cfg.headway_s * speed[:, :, None]
+            short = torch.where(beside & ahead, torch.relu(need - gap), torch.zeros_like(gap))
+            terms["objects"] = terms["objects"] + cfg.w_headway * (short ** 2).amax(-1)
+            rear = s_p[:, :, None] - self.rear_reach - (so[None] + half[None, None, :, 0])
+            other_lane = ((w["d_o"][sel][:, 0] - 0.0).abs() > 0.5 * float(st.width[pf.station(torch.zeros(1, device=dev)).item()]))[None, None]
+            need_r = cfg.rear_m + cfg.rear_s * vo[None, None]
+            short_r = torch.where(beside & ~ahead & other_lane, torch.relu(need_r - rear), torch.zeros_like(rear))
+            terms["objects"] = terms["objects"] + cfg.w_rear * (short_r ** 2).amax(-1)
+        step = {k: v.sum(1) for k, v in terms.items()}
+        # Lines (stop in force, lights, route end) on the front bumper's s.
+        front = s_p + SC.EGO_FRONT_M
+        times = torch.as_tensor(w["times"][1:t_n + 1], dtype=torch.float32, device=dev)
+        line_cost = torch.zeros(k_n, device=dev)
+        for ln in w["lines"]:
+            over = front > ln.s + cfg.line_tolerance_m
+            crossed = over.any(1)
+            ti = torch.where(crossed, over.float().argmax(1), torch.full_like(crossed, t_n - 1, dtype=torch.long))
+            tc = times[ti]
+            bad = torch.zeros(k_n, dtype=torch.bool, device=dev)
+            amber = torch.zeros(k_n, dtype=torch.bool, device=dev)
+            for start, end, kind in ln.windows:
+                inside = crossed & (tc >= start) & (tc < end)
+                if kind == "red" or ln.stopped_for:
+                    bad |= inside
+                else:
+                    amber |= inside
+            excess = torch.relu(front.amax(1) - ln.s)
+            line_cost = line_cost + torch.where(bad, cfg.w_line + cfg.w_line_over * excess, torch.zeros_like(excess)) + cfg.w_amber * amber.float()
+            # Beyond the horizon: a line still ahead, red at the horizon's end, must be reachable to stop.
+            red_end = any(start <= times[-1].item() < end for start, end, kind in ln.windows if kind == "red" or ln.stopped_for)
+            if red_end:
+                room = torch.clamp(ln.s - front[:, -1], min=0.5)
+                need = speed[:, -1] ** 2 / (2 * room)
+                line_cost = line_cost + torch.where(crossed, torch.zeros_like(need), cfg.w_terminal * torch.relu(need - cfg.terminal_decel) ** 2)
+        step["lines"] = line_cost
+        # Route: lane changes cost; the planner's wanted side is the route's need.
+        want = int((scene.get("teacher") or {}).get("want_side", 0))
+        side = torch.as_tensor([b.side for b in branches], device=dev)[branch_of]
+        route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
+        if want:
+            route = route + torch.where(side == want, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_route_need * t_n, device=dev))
+        step["route"] = route
+        total = sum(step.values())
+        return total, step
+
+    # ---- one call --------------------------------------------------------------------------------
+    def solve(self, scene):
+        cfg, m, dev = self.cfg, self.m, self.device
+        t0 = time.perf_counter()
+        ego = scene.get("ego") or {}
+        v0, a0 = float(ego.get("v", 0.0)), float(ego.get("a", 0.0))
+        delta0 = float(ego.get("steer", 0.0))
+        tr = ego.get("trailer") or {}
+        if float(tr.get("l2_m") or 0) > 0:
+            self.m = m = R.RigModel(front_per_unit=WHEEL_PER_APPLIED, hitch_offset_m=float(tr.get("c_m", m.hitch_offset_m)),
+                                    trailer_wheelbase_m=float(tr["l2_m"]))
+            self.trailer_length = float(tr.get("length_m") or 13.6)
+        else:
+            self.trailer_length = 13.6
+        self.rear_reach = m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M
+        w = self.world(scene)
+        t_world = time.perf_counter()
+        br = self.branches(scene, w)
+        pf = w["pf"]
+        seeds = tracker_seed(cfg, m, pf, v0, a0, delta0, np.stack([b.target for b in br]),
+                             np.array([math.nan if b.line is None else b.line for b in br]), w["st"].v_ref)
+        t_seed = time.perf_counter()
+        n_b = len(br)
+        per = max(8, cfg.samples // n_b)
+        now = float(scene.get("t", 0.0))
+        pose = np.asarray(scene.get("pose") or [0.0, 0.0, 0.0], dtype=np.float64)
+        kept = self._kept(br, pf, pose)
+        old = self.mem.means
+        if kept is not None and br[kept].lateral != self.mem.branch[0]:
+            # The route line moved under the kept branch: its lateral names shift by the same side.
+            shift = LATERAL_SIDE[self.mem.branch[0]] - br[kept].side
+            names = {v: k for k, v in LATERAL_SIDE.items()}
+            old = {(names[LATERAL_SIDE[a] - shift], b): u for (a, b), u in old.items() if LATERAL_SIDE[a] - shift in names}
+        base, bo, fresh = self.sample_bases(br, {"cfg": cfg, "branches": br, "previous": old, "now": now, "seeds": seeds,
+                                                 "scene": scene, "world": w}, kept)
+        branch_of = torch.as_tensor(bo, device=dev)
+        k_n = len(bo)
+        noise = torch.randn((k_n, cfg.horizon, 2), device=dev, generator=self.gen)
+        eps = torch.stack((noise[..., 0] * cfg.sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
+        eps[torch.as_tensor(fresh, device=dev)] = 0
+        u = base + eps
+        u[..., 0] = u[..., 0].clamp(-STEER_RATE_MAX, STEER_RATE_MAX)
+        u[..., 1] = u[..., 1].clamp(cfg.accel_min, cfg.accel_max)
+        start = stitch(cfg, self.mem.plan, now, pose)
+        self.stitched = start is not None
+        x0, y0, yaw0, d0 = start if start is not None else (0.0, 0.0, 0.0, delta0)
+        s0 = torch.tensor([x0, y0, yaw0, float(ego.get("hitch", 0.0))], device=dev)
+        init = torch.tensor([d0, v0, a0], device=dev)
+        states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
+        total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br)
+        t_cost = time.perf_counter()
+        members = [torch.nonzero(branch_of == i).flatten() for i in range(n_b)]
+        best_b = np.array([float(total[ix].min()) if len(ix) else math.inf for ix in members])
+        # Branch choice with hysteresis.
+        choice = choose(cfg, best_b, kept, [b.lateral for b in br], now - self.mem.since_t)
+        # Every branch's weighted mean (kept for the next call); the winner's trajectory.
+        new_means = {}
+        traj = None
+        terms = {}
+        for i, b in enumerate(br):
+            sl = members[i]
+            if not len(sl):
+                continue
+            c = total[sl]
+            order = torch.sort(c).values
+            spread = float(order[min(len(order) - 1, max(1, len(order) // 10))] - order[0]) + 1e-6
+            wgt = torch.softmax(-(c - order[0]) / (cfg.temperature * spread), 0)
+            u_mean = (wgt[:, None, None] * u[sl]).sum(0)
+            new_means[(b.lateral, b.longitudinal)] = (now, pose, u_mean.cpu().numpy())
+            if i == choice:
+                xs = (wgt[:, None, None] * states[sl][..., :3]).sum(0)
+                ys = torch.atan2((wgt[:, None] * torch.sin(states[sl][..., 2])).sum(0), (wgt[:, None] * torch.cos(states[sl][..., 2])).sum(0))
+                vs = (wgt[:, None] * speed[sl]).sum(0)
+                ds = (wgt[:, None] * delta[sl]).sum(0)
+                traj = torch.cat((xs[:, :2], ys[:, None], vs[:, None]), 1).cpu().numpy()
+                plan = np.concatenate(([[x0, y0, yaw0, d0]], torch.stack((xs[:, 0], xs[:, 1], ys, ds), 1).cpu().numpy()))
+                terms = {k: float((wgt * v[sl]).sum()) for k, v in step.items()}
+        self.mem.means = new_means
+        self.mem.plan = (now, pose.copy(), plan)
+        b = br[choice]
+        key = (b.lateral, b.longitudinal)
+        if self.mem.branch is None or self.mem.branch[0] != b.lateral:
+            self.mem.since_t = now
+        self.mem.branch = key
+        s_now = float(pf.lookup(torch.zeros((1, 2), device=dev))[0][0])
+        probe = pf.point(s_now + KEEP_PROBE_M, float(b.target[int(np.clip(round((s_now + KEEP_PROBE_M - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))]))
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        self.mem.probe_world = np.array([pose[0] + probe[0] * c - probe[1] * s, pose[1] + probe[0] * s + probe[1] * c])
+        # The start and a point behind it on the start heading: the follower takes its heading reference at
+        # the drive axle from the answer's points around the axle.
+        back = max(0.5, v0 * cfg.out_step * cfg.dt)
+        rows = [[round(-cfg.out_step * cfg.dt, 3), round(x0 - back * math.cos(yaw0), 3), round(y0 - back * math.sin(yaw0), 3), round(yaw0, 4), round(v0, 3)],
+                [0.0, round(x0, 3), round(y0, 3), round(yaw0, 4), round(v0, 3)]]
+        for t in range(cfg.out_step - 1, cfg.horizon, cfg.out_step):
+            rows.append([round((t + 1) * cfg.dt, 3), round(float(traj[t, 0]), 3), round(float(traj[t, 1]), 3), round(float(traj[t, 2]), 4),
+                         round(max(0.0, float(traj[t, 3])), 3)])
+        t_end = time.perf_counter()
+        best_k = [int(ix[total[ix].argmin()]) for ix in members if len(ix)]
+        self.last_terms = {f"{x.lateral}/{x.longitudinal}": {k: round(float(v[j]), 1) for k, v in step.items()}
+                           for x, j in zip([x for x, ix in zip(br, members) if len(ix)], best_k)}
+        self.last = {"branch": f"{b.lateral}/{b.longitudinal}", "branches": {f"{x.lateral}/{x.longitudinal}": round(float(c_), 1) for x, c_ in zip(br, best_b)},
+                     "terms": {k: round(v, 1) for k, v in terms.items()}, "ms": {"world": (t_world - t0) * 1e3, "seed": (t_seed - t_world) * 1e3,
+                     "rollout_cost": (t_cost - t_seed) * 1e3, "total": (t_end - t0) * 1e3}}
+        return {"traj": rows, "lever": b.side}
+
+    def _kept(self, br, pf, pose):
+        """The index of the branch kept from the last call: same longitudinal kind, the lateral target
+        nearest the remembered world probe (within 1.5 m), or None."""
+        if self.mem.branch is None or self.mem.probe_world is None:
+            return None
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        dx, dy = self.mem.probe_world - pose[:2]
+        local = torch.tensor([[dx * c + dy * s, -dx * s + dy * c]], dtype=torch.float32, device=self.device)
+        sp, dp, _, _ = pf.lookup(local)
+        sp, dp = float(sp[0]), float(dp[0])
+        k = int(np.clip(round((sp - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
+        best, best_d = None, 1.5
+        for i, b in enumerate(br):
+            if b.longitudinal != self.mem.branch[1]:
+                continue
+            e = abs(float(b.target[k]) - dp)
+            if e < best_d:
+                best, best_d = i, e
+        return best
