@@ -6,13 +6,14 @@
 //       measured model (docs/29, 2026-12-01) and a pedal plant without creep, one run with a 1 m knock to
 //       exercise the replan signal. Checks success, the trajectories' validate() and the boundary.
 //   yard_parking_test --study research/yard_parking [--out <csv>] [--models s24,measured] [--modes park,couple]
-//                     [--yards <substring>] [--spots 1,2] [--trace-dir <dir>] [--time-scale 1] [--debug]
+//                     [--yards <substring>] [--spots 1,2] [--trace-dir <dir>] [--time-scale 1] [--first-goal] [--debug]
 //       The study's seven yards (out/scen/*.json + .grid, git-ignored; skipped with a message when absent):
 //       every Unload spot parked and every Load spot coupled, once with the S24 model and plant
 //       (research/yard_parking README: L1 3.158, c 0.478, L2 7.851, lock 0.94 x 0.70, 3 frame delay,
 //       VirtualEps plant, speed as a 0.3 s lag) and once with the measured ones (control/rig_model.hpp,
 //       steering plant of turn-20261201-182135, pedals and brake of turn-20261201-194657). Rows in the
 //       study's results.csv columns (variant header_s24 / header_measured) for its summary script.
+//       --first-goal: couple with the first closed-loop goal found and no reverse turn limit.
 #include "control/rig_model.hpp"
 #include "control/trajectory.hpp"
 #include "control/virtual_eps.hpp"
@@ -30,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -46,6 +48,7 @@ constexpr double deg=pi/180;
 
 int failures=0;
 bool g_debug=false;   // --debug: phase changes and plans of the closed loop
+bool g_first_goal=false;
 void check(bool ok,const std::string& what) {
     if(!ok) {std::cerr<<"FAIL "<<what<<"\n";++failures;}
 }
@@ -450,6 +453,7 @@ int study(const fs::path& dir,const fs::path& out_csv,const std::vector<std::str
                     const double field_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tw).count();
                     planning::YardPlannerSettings ps;   // time budgets scaled (a loaded machine searches fewer nodes per second)
                     ps.fine_time_s*=time_scale;ps.time_limit_s*=time_scale;ps.replan_time_limit_s*=time_scale;
+                    if(g_first_goal) {ps.cheapest_goal_couple=false;ps.reverse_turn_max_couple_rad=std::numeric_limits<double>::infinity();}
                     planning::YardPlanner planner(model,ps);
                     planning::YardGoal goal;goal.yaw_rad=spot.yaw;
                     if(couple) {goal.mode=planning::YardMode::Couple;goal.x_m=spot.x+model.trailer_rear_m*std::cos(spot.yaw);goal.y_m=spot.y+model.trailer_rear_m*std::sin(spot.yaw);}
@@ -504,6 +508,7 @@ int main(int argc,char** argv) {
             else if(a=="--spots") spots=split(next());
             else if(a=="--trace-dir") trace_dir=next();
             else if(a=="--debug") g_debug=true;
+            else if(a=="--first-goal") g_first_goal=true;
             else if(a=="--time-scale") time_scale=std::stod(next());
             else throw std::runtime_error("Unknown option "+a);
         }
