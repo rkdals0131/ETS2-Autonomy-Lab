@@ -45,9 +45,9 @@ std::string YardFollower::set(const Trajectory& t) {
     auto problem=validate(t);
     if(!problem.empty() || t.points.empty()) return problem;
     t_=t;
-    model_=m_;
-    if(std::isfinite(t.hitch_offset_m)) model_.hitch_offset_m=t.hitch_offset_m;
-    if(std::isfinite(t.trailer_wheelbase_m)) model_.trailer_wheelbase_m=t.trailer_wheelbase_m;
+    model_=t.model.value_or(m_);
+    if(!t.model && std::isfinite(t.hitch_offset_m)) model_.hitch_offset_m=t.hitch_offset_m;
+    if(!t.model && std::isfinite(t.trailer_wheelbase_m)) model_.trailer_wheelbase_m=t.trailer_wheelbase_m;
     gains_=rig_gains(model_,s_.gains);
     trailer_=std::isfinite(t.points.front().hitch_rad);
     std::size_t begin=0;

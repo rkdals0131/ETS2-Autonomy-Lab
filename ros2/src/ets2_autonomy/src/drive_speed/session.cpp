@@ -917,7 +917,7 @@ End DriveSession::session(double set_speed) {
                 if(!d.text.empty()) std::cout<<"Make room: "<<d.text<<std::endl;
                 if(d.call==control::MakeRoomCall::Reverse) {
                     control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
-                    room=std::make_unique<control::Maneuver>(control::RigModel{},ms);
+                    room=std::make_unique<control::Maneuver>(control::rig_model_for_tag_axle(lift_axle_down(frame.axle_wheels,frame.grounded,frame.lift)),ms);
                     if(const auto problem=room->set(d.reverse);!problem.empty()) {
                         std::cout<<"Make room: reverse refused: "<<problem<<std::endl;make_room.finished(frame.ego_x,frame.ego_y);room.reset();
                     } else {room_reverse_base=room_reverse;room_up_base=room_up;}
@@ -952,9 +952,11 @@ End DriveSession::session(double set_speed) {
             const double v=frame.vehicle->speed_mps;
             const double applied=std::isfinite(frame.drive->steering_applied)?frame.drive->steering_applied:0;
             const bool holding=stop_points.active() && stop_points.stop().reason==::stop_reason::obstacle;
+            const auto rig=control::rig_model_for_tag_axle(lift_axle_down(frame.axle_wheels,frame.grounded,frame.lift));
+            zone_runner.set_model(rig);
             planning::ZoneRunnerInput zi;
             zi.t_s=zone_clock();zi.enabled=lane!=nullptr;zi.zone=planning::low_speed_zone_from_stop(zone_everywhere,holding);
-            zi.x=frame.ego_x;zi.y=frame.ego_y;zi.yaw=frame.ego_yaw;zi.hitch=hitch;zi.front_rad=applied*control::RigModel{}.front_per_unit;zi.speed_mps=v;
+            zi.x=frame.ego_x;zi.y=frame.ego_y;zi.yaw=frame.ego_yaw;zi.hitch=hitch;zi.front_rad=applied*rig.front_per_unit;zi.speed_mps=v;
             if(lane) {
                 for(const auto& p:lane->points) if(p.s>=lane->progress-40 && p.s<=lane->progress+200) {
                     if(zi.lane.empty()) zi.lane_s0=p.s;
@@ -968,7 +970,7 @@ End DriveSession::session(double set_speed) {
             zone_hold_s=zo.hold_s;
             if(zo.drive) {
                 control::ManeuverSettings ms;ms.end_gear=1;ms.park_at_end=false;ms.park_at_stop=false;
-                zone_drive=std::make_unique<control::Maneuver>(control::RigModel{},ms);
+                zone_drive=std::make_unique<control::Maneuver>(rig,ms);
                 if(const auto problem=zone_drive->set(*zo.drive);!problem.empty()) {std::cout<<"Zone detour: trajectory refused: "<<problem<<std::endl;zone_drive.reset();}
                 else zone_up_base=zone_up;
             }

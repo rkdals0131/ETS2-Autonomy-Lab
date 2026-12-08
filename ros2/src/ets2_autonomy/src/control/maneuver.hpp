@@ -24,8 +24,11 @@
 //               state_wait_s: fail.
 //   ReplanWait  stopped for a new plan (report.replan once standing): the follower's signal (lateral
 //               0.7 m, heading 12 deg, hitch error 12 deg, or the final check failed), the hitch angle over
-//               hitch_limit_rad (60 deg), or the coupling geometry off (below). At most max_replans (3);
-//               the next fails. No new plan within replan_wait_s (30 s): fail.
+//               hitch_limit_rad (kReverseHitchLimitRad, 60 deg) while reversing or, driving forward, over
+//               the larger of that and the plan's first hitch angle plus forward_hitch_extra_rad (10 deg),
+//               or the coupling geometry off (below). At most max_replans (3); the next fails. No new plan
+//               within replan_wait_s (30 s): fail. replan(why) (the plan's rig model no longer the truck's)
+//               stops for a new plan the same way without counting toward max_replans.
 //   Coupling (goal_kind kingpin). The game's simple coupling (S41, research/job_target 9.6): the fifth
 //   wheel within 1.0 m of the kingpin horizontally, below 1 km/h at the press, articulation up to 108 deg;
 //   coupled about 3 s after the press. The stack aims closer (the settings below). The last 2 m at 0.2 m/s
@@ -58,6 +61,7 @@
 //               coupled false: Done (report uncoupled); still coupled: fail. Not coupled already: Done.
 //               coupling_read (S48): detach_disabled: no press, fail after disabled_wait_s; the end is
 //               state 0 and connected false (1 or 2 at uncouple_wait_s: wait to twice that).
+// The rig model: the trajectory's own (Trajectory::model) when it has one, else the one given at construction.
 //   Ending: Stopping (brake to a standstill: stop_brake 0.4 moving, hold_brake 0.3 standing), then
 //   Parking (autopilot.hpp's Arrival: standing 1 s, press parkingbrake, wait 3 s for it on, once more),
 //   then the final state: Done (the trajectory's end within its tolerances, or coupled), Failed, Aborted
@@ -136,7 +140,7 @@ struct ManeuverSettings {
     // Engine and parking brake before driving (as autopilot.hpp's StartSequence).
     double engine_off_rpm=100,engine_on_rpm=300,engine_wait_s=5,brake_wait_s=2;int presses=2;
     // Deviations.
-    int max_replans=3;double replan_wait_s=30;double hitch_limit_rad=60*std::numbers::pi/180;
+    int max_replans=3;double replan_wait_s=30;double hitch_limit_rad=kReverseHitchLimitRad,forward_hitch_extra_rad=10*std::numbers::pi/180;
     // Coupling (the header's rule; S41's proposal: aim within 0.3 m, align again over 0.5 m).
     double couple_slow_m=2,couple_slow_mps=.2,attach_watch_m=3;
     double attach_aim_m=0,attach_target_m=.3,attach_press_m=.5,attach_creep_max_m=1.0;
@@ -209,7 +213,7 @@ struct ManeuverOutput {
 
 class Maneuver {
 public:
-    explicit Maneuver(const RigModel& model,const ManeuverSettings& settings={}):m_(model),s_(settings),follower_(model,settings.follow),crawl_(settings.follow.crawl) {}
+    explicit Maneuver(const RigModel& model,const ManeuverSettings& settings={}):base_(model),m_(model),s_(settings),follower_(model,settings.follow),crawl_(settings.follow.crawl) {}
 
     // The header's rule. Returns validate()'s text when the trajectory is refused ("" when taken).
     std::string set(const Trajectory& t);
@@ -217,12 +221,15 @@ public:
     void cancel(const std::string& why) {if(controlling()) end_with(ManeuverState::Cancelled,why);}
     // After Done: drop the trailer (the header's Uncouple). False (nothing done) in any other state.
     bool uncouple(const std::string& why);
+    // Prepare, Follow or Shift: stop for a new plan (the header's ReplanWait, not counted). False in any other state.
+    bool replan(const std::string& why);
     // Back to Idle (after a final state; drive_speed leaving its maneuver mode).
     void reset() {state_=ManeuverState::Idle;t_=Trajectory{};follower_.clear();reason_.clear();}
 
     ManeuverState state() const {return state_;}
     const std::string& reason() const {return reason_;}
     const Trajectory& trajectory() const {return t_;}
+    const RigModel& model() const {return m_;}
     int replans() const {return replans_;}
     bool controlling() const {return state_!=ManeuverState::Idle && !maneuver_final(state_);}
 
@@ -241,7 +248,7 @@ public:
 private:
     void end_with(ManeuverState final_state,const std::string& why);
     void fail(const std::string& why) {end_with(ManeuverState::Failed,why);}
-    void to_replan(const std::string& why);
+    void to_replan(const std::string& why,bool counted=true);
 
     void prepare(const ManeuverInput& in,bool standing);
 
@@ -293,7 +300,7 @@ private:
     struct Shift {bool pressed=false;double at=0;int from=0,tries=0;double changed_at=std::numeric_limits<double>::quiet_NaN();};
     struct Prep {bool engine_done=false;int engine_tries=0,brake_tries=0;double at=0;};
 
-    RigModel m_;ManeuverSettings s_;YardFollower follower_;CrawlSpeed crawl_;
+    RigModel base_,m_;ManeuverSettings s_;YardFollower follower_;CrawlSpeed crawl_;
     Trajectory t_;bool kingpin_=false;
     ManeuverState state_=ManeuverState::Idle,end_=ManeuverState::Idle;std::string reason_;
     double since_=-1,unknown_since_=-1,last_creep_t_=-1,still_since_=-1,disabled_since_=-1;int creeps_=0;bool uncoupled_=false,started_=false;

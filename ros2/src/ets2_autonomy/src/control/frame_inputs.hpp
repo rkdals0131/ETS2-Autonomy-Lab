@@ -46,7 +46,8 @@ struct FrameInputs {
     std::vector<TrafficObject> actors;bool traffic_received=false;Clock::time_point traffic_time{};
     // The truck's geometry (/ets2/sensors/config, the relay's latched configuration: wheel
     // positions, steering axle) and the wheels' ground contact (SDK, /ets2/wheels/state), for
-    // the rear point and wheelbase (kinematic_axles.hpp: a lowered lift axle moves them).
+    // the rear point and wheelbase (kinematic_axles.hpp: a lowered lift axle moves them), and the
+    // lift axles' positions (SDK truck.wheel.lift) for the yard's rig model.
     double front_axle=0;std::map<uint32_t,AxleWheel> axle_wheels;bool liftable=false;
-    std::map<uint32_t,bool> grounded;bool wheels_received=false;
+    std::map<uint32_t,bool> grounded;std::map<uint32_t,double> lift;bool wheels_received=false;
 };

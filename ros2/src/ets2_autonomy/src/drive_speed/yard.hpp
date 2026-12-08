@@ -51,6 +51,7 @@ struct YardMode : virtual DriveNode {
     std::optional<planning::YardSession> yard_session;
     planning::YardPlanWorker yard_worker;std::map<std::uint64_t,planning::YardPlanKind> yard_plan_kinds;std::set<std::uint64_t> yard_preplans;
     bool yard_press_pending=false;   // the session's activate press (yard_press_enter_at_marker), sent in the yard mode's next command
+    // The rig model of a trajectory without its own (every yard plan carries the model it was made with).
     const control::RigModel yard_model{};
     control::Maneuver maneuver{yard_model};
     Clock::time_point yard_clock{};
@@ -69,6 +70,10 @@ struct YardMode : virtual DriveNode {
     // is in (find_lane: within half its width, over 50 m ahead) and lane_fit's settled.
     bool lane_settled(const FrameInputs& in);
     static planning::YardJobTarget yard_job(const ets2_msgs::msg::JobTarget& m);
+    // The measured rig model for the tractor's tag axle (kinematic_axles.hpp's lift_axle_down).
+    static control::RigModel yard_rig(const FrameInputs& in);
+    // The session plans with the truck's model; a plan being driven with the other stops for a new one.
+    void yard_follow_rig(const FrameInputs& in);
     // The trailers (TrailerState, 0.5 s fresh): coupled (trailer 0's connected), the hitch angle (tractor - trailer 0
     // yaw while connected) and every connected trailer's yaw.
     struct YardTrailers {std::optional<bool> coupled;double hitch=NAN;std::vector<double> yaws;};

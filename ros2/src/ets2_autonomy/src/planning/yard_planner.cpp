@@ -210,6 +210,7 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
     using Q=std::pair<double,int>;std::priority_queue<Q,std::vector<Q>,std::greater<>> open;
     const double amax=p_.front_fraction*m_.front_max();
     const double hitch_lim=std::max(p_.hitch_max_rad,std::abs(start.hitch)+5*kPi/180);
+    const double reverse_hitch_lim=std::min(hitch_lim,p_.reverse_hitch_limit_rad);
     const auto heur=[&](const control::RigState& s) {
         const auto r=lead(s);
         if(wp) {const double e=std::hypot(r.x-wp->x,r.y-wp->y);double h2=H.at(r.x,r.y);if(h2>=1e5) return e+20;return std::max(h2-wp->back,e);}
@@ -276,6 +277,7 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
         if(goal_node>=0) break;
         for(const int d:{1,-1}) {
             if(wp && d<0 && p_.two_stage_forward_only) continue;
+            if(d<0 && trailer_ && std::abs(n.s.hitch)>reverse_hitch_lim) continue;
             const bool cusp=n.dir!=d;
             const double rate=(d>0?p_.rate_forward_per_m:p_.rate_reverse_per_m)*p_.step_m;
             std::vector<double> ends;
@@ -287,7 +289,7 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
                 for(int k=1;k<=subs;++k) {
                     const double a=a0+(a1-a0)*(k-.5)/subs;
                     control::rig_step(s,d,a,p_.sub_m,m_,trailer_);
-                    if(trailer_ && std::abs(s.hitch)>hitch_lim) {ok=false;break;}
+                    if(trailer_ && std::abs(s.hitch)>(d<0?reverse_hitch_lim:hitch_lim)) {ok=false;break;}
                     hitch_cost+=std::abs(s.hitch)*p_.sub_m;
                     if((k%2==0 || k==subs) && !collision_free(s,m_,body_,trailer_,w_,margin)) {ok=false;break;}
                 }
@@ -436,7 +438,16 @@ YardPlan YardPlanner::plan(const YardStart& start,bool replan,std::uint64_t plan
         if(!r.ok) r.why+=" (two stages: "+why2+")";
     }
     out.ms=r.ms;out.expansions=r.expansions;out.cl_tries=r.cl_tries;
-    if(!r.ok) {out.why=r.why;return out;}
+    if(!r.ok) {
+        out.why=r.why;
+        if(trailer_ && std::abs(s0.hitch)>p_.reverse_hitch_limit_rad) {
+            char text[160];
+            std::snprintf(text,sizeof text," (hitch angle %.0f deg, over the %.0f deg reverse limit: forward moves only from here)",
+                          std::abs(s0.hitch)*180/std::numbers::pi,p_.reverse_hitch_limit_rad*180/std::numbers::pi);
+            out.why+=text;
+        }
+        return out;
+    }
     out.cusps=int(r.segments.size())-1;
     out.trajectory=to_trajectory(r.segments,plan_id);
     if(!out.trajectory.points.empty()) out.length_m=out.trajectory.points.back().s_m;
@@ -481,7 +492,7 @@ double YardPlanner::penetration(const control::RigState& s,const control::RigMod
 control::Trajectory YardPlanner::to_trajectory(const std::vector<yard_detail::Segment>& segs,std::uint64_t plan_id) const {
     control::Trajectory t;
     t.source=trailer_?control::TrajectorySource::YardPark:control::TrajectorySource::YardCouple;
-    t.plan_id=plan_id;t.stop_at_end=true;
+    t.plan_id=plan_id;t.stop_at_end=true;t.model=m_;
     t.goal_kind=trailer_?control::TrajectoryGoal::TrailerSpot:control::TrajectoryGoal::Kingpin;
     t.goal_x_m=goal_.x_m;t.goal_y_m=goal_.y_m;t.goal_yaw_rad=control::wrap_angle(goal_.yaw_rad);
     if(trailer_) {t.tol_long_m=p_.park_tol_long_m;t.tol_lat_m=p_.park_tol_lat_m;t.tol_yaw_rad=p_.park_tol_yaw_rad;t.hitch_offset_m=m_.hitch_offset_m;t.trailer_wheelbase_m=m_.trailer_wheelbase_m;}

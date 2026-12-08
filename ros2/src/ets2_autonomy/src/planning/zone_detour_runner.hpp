@@ -44,6 +44,8 @@ class ZoneDetourRunner {
 public:
     explicit ZoneDetourRunner(const control::RigModel& model,const ZoneDetourSettings& settings={},const perception::LocalMapSettings& map={})
         :model_(model),settings_(settings),detour_(settings),map_(map) {}
+    // The rig model of the next plans (the tractor's tag axle).
+    void set_model(const control::RigModel& model) {model_=model;}
 
     void on_grid(const perception::GridFrame& f,double t_s) {map_.integrate(f,t_s);}
     const perception::LocalObstacleMap& map() const {return map_;}

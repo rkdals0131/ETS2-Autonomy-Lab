@@ -362,6 +362,9 @@ public:
     // result is ignored when it comes); the job tracking stays. Nothing while a plan is driven (executing,
     // replanning, uncoupling): cancel that first. The next update() looks for a task again.
     void to_idle(const std::string& why);
+    // The rig model of the next plans (the tractor's tag axle); a change drops the pre-plans made with the other.
+    void set_model(const control::RigModel& m) {if(m==m_) return;m_=m;clear_preplans();}
+    const control::RigModel& model() const {return m_;}
     YardTask task() const {return task_;}
     YardSessionState state() const {return state_;}
     const std::string& reason() const {return reason_;}

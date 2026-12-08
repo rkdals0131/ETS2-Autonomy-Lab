@@ -335,6 +335,41 @@ void fixture(const fs::path& file) {
         else check(std::abs(r.err_lat)<=.3 && std::abs(r.err_lon)<=.5 && std::abs(r.err_th)<=3*deg,std::string(cs.name)+": strict parking criterion");
         if(cs.knock_at>0) check(r.replans>=1,std::string(cs.name)+": the knock made the follower ask for a new plan");
     }
+    // A start at a hitch angle beyond the maneuver's reverse limit (the 2026-12-08 13:28 park stood at 60.9 deg
+    // after a failed reverse and was planned a reverse from there four times): the plan moves forward first,
+    // or fails saying why; no reversing state beyond the limit. The start: the first free one, ahead of the
+    // spot on its axis (nose away) or in the entry corridor, where a planner without the limit reverses first.
+    {
+        const auto spot=*std::find_if(map.spots.begin(),map.spots.end(),[](const planning::YardSpot& sp) {return sp.depot==planning::YardDepot::Unload;});
+        auto world=std::make_shared<planning::YardWorld>(planning::build_yard_world(grid,map,spot,false,model.trailer_rear_m));
+        const planning::YardGoal goal{planning::YardMode::Park,spot.x,spot.y,spot.yaw};
+        planning::YardPlanner planner(model);planner.prepare(world,goal);
+        planning::YardPlannerSettings unlimited;unlimited.reverse_hitch_limit_rad=pi;
+        planning::YardPlanner before(model,unlimited);before.prepare(world,goal);
+        std::vector<planning::YardStart> starts;
+        const double back=model.fifth_wheel_behind_base_m()+model.park_ref_behind_kingpin_m;
+        for(const double ahead:{4.0,8.0,12.0,16.0,20.0}) for(const double sign:{1.0,-1.0})
+            starts.push_back({spot.x+(back+ahead)*std::cos(spot.yaw),spot.y+(back+ahead)*std::sin(spot.yaw),spot.yaw,sign*61*deg,0});
+        for(double inside=12;inside<=40;inside+=4) for(const double sign:{1.0,-1.0})
+            starts.push_back({e.x+inside*std::cos(e.yaw_in),e.y+inside*std::sin(e.yaw_in),e.yaw_in,sign*61*deg,0});
+        bool tried=false;
+        for(const auto& st:starts) {
+            if(planning::YardPlanner::penetration(control::state_from_base(st.x_m,st.y_m,st.yaw_rad,st.hitch_rad,model),model,true,*world)>0) continue;
+            const auto q=before.plan(st,true,10);
+            if(!q.ok || q.trajectory.points.front().direction>0) continue;
+            tried=true;
+            const auto p=planner.plan(st,true,9);
+            std::cout<<"  start at "<<st.hitch_rad/deg<<" deg hitch ("<<st.x_m-spot.x<<", "<<st.y_m-spot.y<<") from the spot: without the limit reverses first; with it "
+                     <<(p.ok?"planned, "+std::to_string(p.cusps)+" change(s) of direction":p.why)<<"\n";
+            if(!p.ok) {check(p.why.find("reverse limit")!=std::string::npos,"61 deg start: the failure names the reverse limit ("+p.why+")");break;}
+            check(p.trajectory.points.front().direction>0,"61 deg start: the plan moves forward first");
+            double worst=0;
+            for(const auto& x:p.trajectory.points) if(x.direction<0) worst=std::max(worst,std::abs(x.hitch_rad));
+            check(worst<=control::kReverseHitchLimitRad,"61 deg start: reversing within the maneuver's limit (worst "+std::to_string(worst/deg)+" deg)");
+            break;
+        }
+        check(tried,"a free start at 61 deg hitch from which a planner without the limit reverses first");
+    }
     // S43 (S40's mass test): a start or a goal inside a building fails at once, with the depth.
     {
         const auto& b=map.obstacles[0];double cx=0,cy=0;for(const auto& p:b) {cx+=p[0];cy+=p[1];}

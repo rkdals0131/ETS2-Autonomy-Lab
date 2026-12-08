@@ -42,6 +42,7 @@
 // left of the projection's yaw_rad: the tractor's nose direction, also on a reverse segment, so the
 // sign does not flip with the direction of travel. beyond_m says how far the query lies past the
 // segment's last point (> 0) or before its first (< 0) along the direction of travel at that end.
+#include "control/rig_model.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -94,6 +95,9 @@ struct Trajectory {
     double tol_long_m=kTrajectoryNaN,tol_lat_m=kTrajectoryNaN,tol_yaw_rad=kTrajectoryNaN;
     double hitch_offset_m=kTrajectoryNaN;     // c used by the plan; NaN without a trailer
     double trailer_wheelbase_m=kTrajectoryNaN;// L2 used by the plan; NaN without a trailer
+    // The whole rig model of the plan, for a follower in the same process (the message carries only c and
+    // L2); none: the follower's own model with the c and L2 above.
+    std::optional<RigModel> model;
 };
 
 // Segments: runs of points with one direction.

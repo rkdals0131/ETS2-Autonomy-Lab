@@ -87,6 +87,23 @@ planning::YardJobTarget YardMode::yard_job(const ets2_msgs::msg::JobTarget& m) {
     return j;
 }
 
+control::RigModel YardMode::yard_rig(const FrameInputs& in) {
+    return control::rig_model_for_tag_axle(lift_axle_down(in.axle_wheels,in.grounded,in.lift));
+}
+
+void YardMode::yard_follow_rig(const FrameInputs& in) {
+    const auto rig=yard_rig(in);
+    if(!(rig==yard_session->model())) {
+        char text[200];
+        std::snprintf(text,sizeof text,"Yard: the tag axle is %s: plans use L1 %.3f + %.3f d^2 m, P %.2f m behind base_link, c %.3f m, L2 %.3f m",
+                      control::tag_axle_text(rig),rig.wheelbase_m,rig.wheelbase_per_rad2,rig.rear_point_behind_base_m,rig.hitch_offset_m,rig.trailer_wheelbase_m);
+        std::cout<<text<<std::endl;
+        yard_session->set_model(rig);
+    }
+    if(maneuver.controlling() && !(maneuver.model()==rig) && maneuver.replan(std::string("the tag axle is ")+control::tag_axle_text(rig)+", the plan's model "+control::tag_axle_text(maneuver.model())))
+        std::cout<<"Yard: plan "<<maneuver.trajectory().plan_id<<" has the other tag axle model: stop and plan again"<<std::endl;
+}
+
 YardMode::YardTrailers YardMode::yard_trailers(const FrameInputs& in,Clock::time_point now) const {
     YardTrailers out;
     if(!trailer_states || now-trailer_states_time>500ms) {
@@ -176,6 +193,7 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
         yard_plan_kinds.erase(r->plan_id);
         yard_session->on_plan(std::move(*r));
     }
+    yard_follow_rig(in);
     planning::YardSessionInput y;
     y.t_s=yard_t(now);
     if(job_target) y.job=yard_job(*job_target);

@@ -10,7 +10,9 @@
 // rate_forward_per_m / rate_reverse_per_m (0.24 / 0.36 rad/m: 0.8 x the measured standstill-to-crawl
 // wheel rate, about 0.45 rad/s at u = 1, at 1.5 / 1.0 m/s) and may be set to any of 7 values only at a
 // change of direction (a standstill). Front angle limit front_fraction (0.8) of the model's, hitch limit
-// 50 deg (a replan from beyond it may go up to its start + 5 deg). Cost: distance (reverse 1.5x), 8 m
+// 50 deg (a replan from beyond it may go up to its start + 5 deg; reversing never beyond
+// reverse_hitch_limit_rad, 3 deg inside the maneuver's kReverseHitchLimitRad, so a start beyond it moves
+// forward first, and a failed plan from there says so). Cost: distance (reverse 1.5x), 8 m
 // per change of direction, steering size and change, hitch angle. Heuristic (weight 2): the larger of a
 // 2D shortest distance of the lead body's reference point (trailer no-slip point, or P without a trailer;
 // 0.5 m cells, clearance 0.8 m) and a shortest distance on an (x, y, yaw) grid of the lead body as a car
@@ -100,6 +102,7 @@ struct YardPlannerSettings {
     double front_fraction=.8;                       // planning front angle limit, fraction of the model's
     double rate_forward_per_m=.24,rate_reverse_per_m=.36;
     double hitch_max_rad=50*std::numbers::pi/180;
+    double reverse_hitch_limit_rad=control::kReverseHitchLimitRad-3*std::numbers::pi/180;   // every reversing state
     double w_reverse=1.5,w_switch=8,w_steer=.2,w_dsteer=.5,w_hitch=.5,h_weight=2.0;
     double margin_m=.15,replan_margin_m=.05;
     int max_expansions=600000;

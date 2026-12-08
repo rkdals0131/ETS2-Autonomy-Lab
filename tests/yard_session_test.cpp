@@ -475,19 +475,21 @@ void maneuver_tests() {
         check(r.state==ManeuverState::Failed && r.reason.find("replans")!=std::string::npos,"maneuver replans: fails after the limit ("+r.reason+")");
         check(sets==3 && r.report.replans==4,"maneuver replans: three new plans taken ("+std::to_string(sets)+", "+std::to_string(r.report.replans)+")");
     }
-    // Hitch angle over the limit stops the maneuver.
-    {
+    // Hitch angle over the limit stops the maneuver: reversing over hitch_limit_rad; forward over the larger of
+    // that and the plan's first hitch angle plus forward_hitch_extra_rad (10 deg).
+    for(const auto& [dir,bend,stops]:{std::tuple{-1,8.0,true},std::tuple{1,8.0,false},std::tuple{1,16.0,true}}) {
         Plant p;p.place_base(0,0,0,0);p.coupled=true;
         control::ManeuverSettings ms;ms.hitch_limit_rad=5*deg;ms.follow.replan_hitch_rad=pi;ms.follow.replan_lateral_m=100;ms.follow.replan_yaw_rad=pi;
         control::Maneuver m(model,ms);
-        m.set(line(0,0,0,{{1,30}},true));
+        m.set(line(0,0,0,{{dir,30}},true));
         bool bent=false;
         const auto r=run_maneuver(m,p,60,false,[&](double t,control::Maneuver& mm,Plant& pl,control::ManeuverInput&) {
-            if(t>=4 && !bent) {bent=true;pl.s.hitch=8*deg;}
-            if(mm.state()==ManeuverState::ReplanWait) mm.cancel("test over");
+            if(t>=4 && !bent) {bent=true;pl.s.hitch=bend*deg;}
+            if(t>=12 && mm.controlling()) mm.cancel("test over");
         });
         bool said=false;for(const auto& l:r.log) if(l.find("hitch angle")!=std::string::npos) said=true;
-        check(said && r.state==ManeuverState::Cancelled,"maneuver hitch limit: stopped for a new plan ("+r.reason+")");
+        check(said==stops && r.state==ManeuverState::Cancelled,std::string("maneuver hitch limit, ")+(dir<0?"reversing":"forward")+" bent to "+std::to_string(int(bend))+" deg: "+
+              (stops?"stopped for a new plan":"drives on")+" ("+r.reason+")");
     }
     // Coupling: reverse to the kingpin at (kx, ky), the trajectory's goal at (0, 0); the checks follow the settings.
     const control::ManeuverSettings ms0;

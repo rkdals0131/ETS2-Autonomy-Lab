@@ -284,6 +284,7 @@ int GtDrive::run() {
         ws=drive_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr msg) {
             if(msg->index.size()!=msg->on_ground.size()) return invalid_gt("Misaligned wheel state arrays");
             for(size_t i=0;i<msg->index.size();++i) live.grounded[msg->index[i]]=msg->on_ground[i];
+            if(msg->lift.size()==msg->index.size()) for(size_t i=0;i<msg->index.size();++i) live.lift[msg->index[i]]=msg->lift[i];
             live.wheels_received=true;
         });
         ts=drive_io::subscribe<ets2_msgs::msg::TrafficState>(*node,"/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr msg) {

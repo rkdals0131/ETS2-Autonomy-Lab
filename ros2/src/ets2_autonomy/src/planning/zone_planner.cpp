@@ -268,7 +268,7 @@ ZonePlan ZonePlanner::finish(ZonePlan out,const std::vector<std::pair<control::R
 
 control::Trajectory ZonePlanner::to_trajectory(const std::vector<std::pair<control::RigState,double>>& pts,bool trailer,std::uint64_t plan_id) const {
     control::Trajectory t;
-    t.source=control::TrajectorySource::Rule;t.plan_id=plan_id;t.stop_at_end=true;t.goal_kind=control::TrajectoryGoal::None;
+    t.source=control::TrajectorySource::Rule;t.plan_id=plan_id;t.stop_at_end=true;t.goal_kind=control::TrajectoryGoal::None;t.model=m_;
     if(trailer) {t.hitch_offset_m=m_.hitch_offset_m;t.trailer_wheelbase_m=m_.trailer_wheelbase_m;}
     double s=0,px=0,py=0;bool have=false;
     for(const auto& [st,front]:pts) {

@@ -38,3 +38,14 @@ inline KinematicAxles kinematic_axles(const std::map<uint32_t,AxleWheel>& wheels
     if(!std::isfinite(front) || weight<=0) throw std::runtime_error("Truck axle geometry is unavailable");
     return {front,sum/weight};
 }
+
+// Whether a liftable non-steering axle is down. lift: wheel index -> the SDK's truck.wheel.lift (0 lowered,
+// 1 raised); a wheel without it is judged by its ground contact.
+inline bool lift_axle_down(const std::map<uint32_t,AxleWheel>& wheels,const std::map<uint32_t,bool>& grounded,const std::map<uint32_t,double>& lift={}) {
+    for(const auto& [index,w]:wheels) {
+        if(!w.liftable || w.steerable) continue;
+        if(const auto l=lift.find(index);l!=lift.end() && std::isfinite(l->second)) {if(l->second<.5) return true;continue;}
+        if(const auto g=grounded.find(index);g!=grounded.end() && g->second) return true;
+    }
+    return false;
+}

@@ -104,6 +104,8 @@ struct RigModel {
     double fifth_wheel_behind_base_m() const {return rear_point_behind_base_m+hitch_offset_m;}
     double trailer_rear_behind_base_m() const {return fifth_wheel_behind_base_m()+trailer_rear_m;}
 
+    bool operator==(const RigModel&) const=default;
+
     // Measured variants (docs/29, 2026-12-01).
     static RigModel tag_axle_lowered() {
         RigModel m;m.wheelbase_m=3.747;m.wheelbase_per_rad2=.070;m.rear_point_behind_base_m=.592;m.hitch_offset_m=-.104;m.trailer_wheelbase_m=7.949;
@@ -120,6 +122,16 @@ struct RigModel {
         return m;
     }
 };
+
+// The measured model of the reference tractor for its tag axle's state.
+inline RigModel rig_model_for_tag_axle(bool tag_axle_down) {return tag_axle_down?RigModel::tag_axle_lowered():RigModel{};}
+inline const char* tag_axle_text(const RigModel& m) {
+    return m==RigModel::tag_axle_lowered()?"lowered":m==RigModel{}?"raised":"other";
+}
+
+// The largest hitch angle at which the yard maneuver reverses (control/maneuver.hpp); the yard planner
+// keeps every reversing state of a plan within it (planning/yard_planner.hpp).
+inline constexpr double kReverseHitchLimitRad=60*std::numbers::pi/180;
 
 // L2 from the configuration: the mean of the grounded trailer axles' distances behind the kingpin
 // (docs/29: 7.919 m with all three down, 8.575 m with the first raised; the fits 7.937 and 8.58).

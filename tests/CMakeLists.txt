@@ -59,6 +59,10 @@ add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_
 add_executable(yard_session_test yard_session_test.cpp)
 target_link_libraries(yard_session_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_session COMMAND yard_session_test --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" --work "${CMAKE_CURRENT_BINARY_DIR}")
+# The rig model chosen from the tag axle against two recorded parks (fixtures/yard_tag_lowered.json).
+add_executable(yard_rig_lift_test yard_rig_lift_test.cpp)
+target_link_libraries(yard_rig_lift_test PRIVATE portable_autonomy_core)
+add_test(NAME yard_rig_lift COMMAND yard_rig_lift_test "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 # ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned
 # executable, so they run here. Target names, definitions and libraries as there

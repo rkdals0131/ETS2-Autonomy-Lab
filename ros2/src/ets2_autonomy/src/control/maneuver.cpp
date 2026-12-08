@@ -42,6 +42,7 @@ std::string Maneuver::set(const Trajectory& t) {
     auto fs=s_.follow;
     kingpin_=t.goal_kind==TrajectoryGoal::Kingpin;
     if(kingpin_) {fs.final_slow_m=s_.couple_slow_m;fs.final_slow_mps=s_.couple_slow_mps;}
+    m_=t.model.value_or(base_);
     follower_=YardFollower(m_,fs);
     follower_.set(t);
     t_=t;
@@ -163,9 +164,16 @@ void Maneuver::end_with(ManeuverState final_state,const std::string& why) {
     log_.push_back(std::string("Maneuver ")+to_string(final_state)+": "+why);
 }
 
-void Maneuver::to_replan(const std::string& why) {
-    ++replans_;
-    if(replans_>s_.max_replans) {fail("still off after "+std::to_string(s_.max_replans)+" replans ("+why+")");return;}
+bool Maneuver::replan(const std::string& why) {
+    if(state_!=ManeuverState::Prepare && state_!=ManeuverState::Follow && state_!=ManeuverState::Shift) return false;
+    if(end_!=ManeuverState::Idle) return false;
+    to_replan(why,false);
+    return true;
+}
+
+void Maneuver::to_replan(const std::string& why,bool counted) {
+    if(counted) ++replans_;
+    if(counted && replans_>s_.max_replans) {fail("still off after "+std::to_string(s_.max_replans)+" replans ("+why+")");return;}
     state_=ManeuverState::ReplanWait;since_=-1;reason_=why;
     log_.push_back("Maneuver: stop and plan again ("+why+"), replan "+std::to_string(replans_));
 }
@@ -232,7 +240,8 @@ void Maneuver::follow(const ManeuverInput& in,bool standing,ManeuverOutput& o) {
         break;
     }
     shift_={};unknown_since_=-1;
-    if(f.phase==YardPhase::Drive && std::isfinite(in.hitch_rad) && std::isfinite(t_.points.front().hitch_rad) && std::abs(in.hitch_rad)>s_.hitch_limit_rad) {
+    const double hitch_limit=f.direction<0?s_.hitch_limit_rad:std::max(s_.hitch_limit_rad,std::abs(t_.points.front().hitch_rad)+s_.forward_hitch_extra_rad);
+    if(f.phase==YardPhase::Drive && std::isfinite(in.hitch_rad) && std::isfinite(t_.points.front().hitch_rad) && std::abs(in.hitch_rad)>hitch_limit) {
         o.throttle=0;o.brake=s_.stop_brake;
         to_replan("hitch angle "+std::to_string(int(std::lround(std::abs(in.hitch_rad)*180/std::numbers::pi)))+" deg");
         return;
