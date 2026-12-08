@@ -54,7 +54,7 @@
 | 히치 | 기준점 뒤 0.478 m(맞춤값, 구성값 0.508 m) | LCC 문서 |
 | 트레일러 유효 축 | 히치 뒤 7.851 m(맞춤값, 구성값 가운데 축 7.923 m) | LCC 문서 |
 | 트레일러 마지막 축 | 히치 뒤 9.155 m(= 7.851 + 구성의 가운데 → 마지막 축 1.304 m) | `bridge/recordings/sysid-20261020-153130/configs.json` |
-| 트레일러 차체 | 길이 13.6 m(`scs.box` 차체 `*_136`), 킹핀에서 앞 1.73 m·뒤 11.87 m △(모델 원점이 차체 가운데라고 가정), 폭 2.55 m | `research/extracted/def/.../trailer_owned/scs.box`, docs/36 |
+| 트레일러 차체 | 길이 13.6 m(`scs.box` 차체 `*_136`), 킹핀에서 앞 1.73 m·뒤 11.87 m △(모델 원점이 차체 가운데라고 가정), 폭 2.55 m. 2026-12-08 게임 모델로 잰 값은 앞 1.588 m(충돌 상자)·뒤 12.111 m(검사점)입니다(docs/45 S92) | `research/extracted/def/.../trailer_owned/scs.box`, docs/36 |
 | 견인차 차체 | 앞범퍼 = 조향축 앞 1.5 m △, 폭 2.5 m △, 뒤끝 = 기준점 뒤 2.0 m △ | `parameters.hpp` `front_overhang_m`(추정값), 나머지 추정 |
 
 운동학 bicycle(요레이트 v·tan δ / L(v), 기준점 옆속도 −slip·r)과 히치 오프셋이 있는 운동학 트레일러(히치각 변화 = r − (v·sin γ + (v_y − a·r)·cos γ)/L_t)입니다. 정상 선회 히치각은 20 km/h·반경 15.5 m에서 게임 31.3°, 이 모델 32.3°였습니다(LCC 문서 ✔). 저속·큰 조향각의 차이는 LCC 문서에도 남아 있습니다(R40 15 km/h에서 게임이 7 mm 더 안쪽).
@@ -309,6 +309,7 @@ research/junction_turn/build-p113/junction_sim.exe --manifest research/junction_
 | `run_study.py` | 전체 실행, 결과 합치기, 표와 그림 |
 | `report.py` | `out/table.md`, `out/cases.csv` |
 | `plot_turns.py` | `out/swept_paths.png` |
+| `recorded_turns.py` | 녹화의 견인차 경로로 두 운동학(LCC 맞춤값, 측정)을 몰아 게임의 꺾임각·트레일러 뒤 점과 비교(docs/36 "경로의 운동학을 측정 모델로") |
 | `out/results.csv` | 회전 × 설정마다 한 줄(속도, 오차, 조향, 포화 비율, 히치각, 트레일러·견인차 넘음) |
 | `out/turns.csv`, `out/cases.csv` | 회전마다 반경·차로 폭·이어 붙인 직선, 교차로 위치(prefab uid, node, 차로 시작점) |
 | `lanes/`, `build/`, `out/traces/` | Git 제외: 차로 파일, SD 지도 캐시(74 MB), 교차로 덤프, 빌드, 그림용 궤적 |
