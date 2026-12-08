@@ -371,6 +371,7 @@ class Branch:
     target: np.ndarray            # lateral target offset per station
     line: float | None            # front-bumper s the branch stops at
     side: int                     # -1 left, 0, 1 right (sim_city's lever)
+    leaves_route: bool = False    # a side branch from a lane on the route to lanes that are not
 
 
 @dataclass
@@ -445,14 +446,15 @@ class RoadMppi:
             ph = torch.atan2(q[3], q[2]).reshape(len(cen), -1).cpu().numpy()
             way = np.cos(yaw - ph) > math.cos(W.SAME_HEADING_RAD)
             same = way[:, 0] & (np.abs(d_o[:, 0].cpu().numpy()) < W.SAME_OFFSET_M)
-            # Same-way objects behind the truck, and those entering its lane behind it, brake for it: no
-            # occupancy and no headway (a lane change keeps the rear gap cost).
+            # Same-way objects behind the truck in its lane, and those entering its lane behind it, brake for
+            # it: no occupancy and no headway. One in the next lane behind the axle keeps its occupancy: it
+            # can be beside the tractor when a lane change moves over.
             half_lane = 0.5 * float(st.width[int(np.clip(round((s_ego - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))])
             in_lane = np.abs(d_o.cpu().numpy()) < half_lane
             first = in_lane.argmax(1)
             rows = np.arange(len(cen))
             enters_behind = in_lane.any(1) & (s_o.cpu().numpy()[rows, first] < s_ego) & way[rows, first]
-            follower = (same & (s_o[:, 0].cpu().numpy() < s_ego)) | enters_behind
+            follower = (same & in_lane[:, 0] & (s_o[:, 0].cpu().numpy() < s_ego)) | enters_behind
         cover = self._cover(trailer)
         lead = ~follower
         raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev)
@@ -487,11 +489,11 @@ class RoadMppi:
         v0 = float(ego.get("v", 0.0))
         s_lo, s_hi = 10.0, max(50.0, 3.0 * v0 + 20.0)
         span = (pf.s >= s_lo) & (pf.s <= s_hi)
-        lat = {"lane": (np.zeros(len(pf.s)), 0)}
-        for name, arr, side in (("left", st.left, -1), ("right", st.right, 1)):
+        lat = {"lane": (np.zeros(len(pf.s)), 0, False)}
+        for name, arr, on, side in (("left", st.left, st.left_on, -1), ("right", st.right, st.right_on, 1)):
             if span.any() and np.isfinite(arr[span]).all():
                 tgt = np.where(np.isfinite(arr), arr, 0.0)
-                lat[name] = (tgt, side)
+                lat[name] = (tgt, side, bool(st.own_on[span].any() and not on[span].any()))
         horizon_s = self.cfg.horizon * self.cfg.dt
         lines = [ln for ln in w["lines"] if ln.s > w["s_front0"] - 2.0
                  and (ln.stopped_for or any(start < horizon_s for start, _, _ in ln.windows))]
@@ -514,7 +516,7 @@ class RoadMppi:
             lon["yield"] = yield_line
         if stop_line is not None:
             lon["stop"] = stop_line
-        return [Branch(a, b, lat[a][0], lon[b], lat[a][1]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
+        return [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
 
     # ---- costs -----------------------------------------------------------------------------------
     def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches):
@@ -627,12 +629,16 @@ class RoadMppi:
                 need = speed[:, -1] ** 2 / (2 * room)
                 line_cost = line_cost + torch.where(crossed, torch.zeros_like(need), cfg.w_terminal * torch.relu(need - cfg.terminal_decel) ** 2)
         step["lines"] = line_cost
-        # Route: lane changes cost; a sample away from the planner's wanted side misses the route.
+        # Route: lane changes cost; a sample away from the planner's wanted side, or with no side wanted onto
+        # lanes off the route, misses the route.
         want = int((scene.get("teacher") or {}).get("want_side", 0))
         side = torch.as_tensor([b.side for b in branches], device=dev)[branch_of]
         route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
         if want:
-            route = route + torch.where(side == want, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_route_miss, device=dev))
+            miss = side != want
+        else:
+            miss = torch.as_tensor([b.leaves_route for b in branches], device=dev)[branch_of]
+        route = route + torch.where(miss, torch.full((k_n,), cfg.w_route_miss, device=dev), torch.zeros(k_n, device=dev))
         step["route"] = route
         total = sum(step.values())
         return total, step

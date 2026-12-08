@@ -310,6 +310,25 @@ class Costs(unittest.TestCase):
         got = self.terms(x, v, branch="right/go", lanes=lanes, teacher={"want_side": 1})["route"]
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
 
+    def test_leaving_the_route(self):
+        # No side wanted. The truck's lane is on the route; the left lane (y +3.5) is not: a left-branch
+        # sample leaves the route, 160 + 5000. With the left lane on the route too: 160.
+        for left_on, want in ((False, 5160.0), (True, 160.0)):
+            lanes = straight_scene()["lanes"]
+            lanes = [{**lanes[0], "on_route": True}, {**lanes[1], "on_route": left_on}, lanes[2]]
+            got = self.terms([np.zeros(80)], [np.zeros(80)], branch="left/go", lanes=lanes)["route"]
+            self.assertAlmostEqual(float(got[0]), want, places=3)
+
+    def test_next_lane_behind_is_not_a_follower(self):
+        # Two cars 10 m behind the axle at 10 m/s, one in the truck's lane (y 0), one in the next lane
+        # (y +3.5): the first brakes for the truck (a follower), the second can be beside the tractor in a
+        # lane change (not one).
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.trailer_length = 13.6
+        cars = [[-10.0, 0.0, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7], [-10.0, 3.5, 0.0, 10.0, 4.6, 1.9, 0.0, 1, 7]]
+        w = mp.world(straight_scene(objects=cars))
+        self.assertEqual(w["follower"].tolist(), [True, False])
+
     def test_red_counts_past_its_end(self):
         # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2): at 16.2 m/s the front passes it at
         # 2.47 s (first step 2.5 s), at 11.57 m/s at 3.46 s (3.5 s). 2.5 s is within 2 + 1 s: w_line 5000 +

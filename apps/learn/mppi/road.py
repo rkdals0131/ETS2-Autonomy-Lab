@@ -234,6 +234,9 @@ class Stations:
     junction: np.ndarray    # bool
     v_ref: np.ndarray
     covered: np.ndarray     # bool: lane data at the station
+    own_on: np.ndarray      # bool: the route lane at the station is on the route (scene lane on_route)
+    left_on: np.ndarray     # bool: a lane giving the left target there is on the route
+    right_on: np.ndarray
 
     @staticmethod
     def build(pf: PathFrame, scene) -> "Stations":
@@ -243,6 +246,7 @@ class Stations:
         right = np.full(n, np.nan)
         junction = np.zeros(n, dtype=bool)
         own_cov = np.zeros(n, dtype=bool)
+        on = {0: np.zeros(n, dtype=bool), 1: np.zeros(n, dtype=bool), -1: np.zeros(n, dtype=bool)}
         lanes = [lane for lane in scene.get("lanes") or [] if len(lane.get("pts") or []) >= 2]
         dense = [_densify(_polyline(lane["pts"]), STATION_M) for lane in lanes]
         if dense:
@@ -263,6 +267,8 @@ class Stations:
             own = np.abs(dd) < 0.35 * lw
             width[ks[own]] = lw
             own_cov[ks[own]] = True
+            route_lane = bool(lane.get("on_route"))
+            on[0][ks[own]] |= route_lane
             if lane.get("kind") == "junction":
                 junction[ks[own]] = True
             wl = lw
@@ -273,6 +279,7 @@ class Stations:
             for kk, v in zip(ks[r_ok], dd[r_ok]):
                 right[kk] = v if not math.isfinite(right[kk]) else max(right[kk], v)
             for side, ok in ((1, l_ok), (-1, r_ok)):
+                on[side][ks[ok]] |= route_lane
                 if ok.any():
                     band_end[side][i] = float(s[same][ok].max())
         covered = own_cov.copy()
@@ -297,6 +304,7 @@ class Stations:
                            & (s > s_from) & (s >= pf.s[0]) & (s <= pf.s[-1]))
                     for kk, v in zip(np.round((s[out] - pf.s[0]) / STATION_M).astype(int), d[out]):
                         follow[kk] = v if not math.isfinite(follow[kk]) else (min if side > 0 else max)(follow[kk], v)
+                        on[side][kk] |= bool(lanes[i].get("on_route"))
                     if depth < FOLLOW_DEPTH:
                         todo += [(j, -math.inf, depth + 1) for j in succ[i]]
                 free = ~np.isfinite(arr) & np.isfinite(follow)
@@ -322,7 +330,7 @@ class Stations:
         v = np.minimum(v_cap, v_curve)
         for k in range(n - 2, -1, -1):
             v[k] = min(v[k], math.sqrt(v[k + 1] ** 2 + 2 * PREVIEW_DECEL * STATION_M))
-        return Stations(width, left, right, edge_left, edge_right, junction, v, covered)
+        return Stations(width, left, right, edge_left, edge_right, junction, v, covered, on[0], on[1], on[-1])
 
 
 # ---- Objects ------------------------------------------------------------------------------------
