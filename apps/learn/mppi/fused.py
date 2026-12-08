@@ -1,0 +1,163 @@
+"""The road MPPI's per-step costs as one fixed-shape function for torch.compile.
+
+Every per-scene array is padded to a fixed size so that one compiled graph serves every scene of a
+session (one per trailer flag and rig model): the (s, d, cos, sin) field into FIELD_MAX cells per
+side with its true size beside it (lookup clamps to the true border, as grid_sample's border
+padding), the stations to STATIONS_MAX, the branches to BRANCHES_MAX, the same-way hypotheses to
+SAME_MAX, the occupancy raster always to its full frame count. A scene past a limit goes the eager way (planner.RoadMppi.costs).
+"""
+from __future__ import annotations
+
+import torch
+
+from traj import scorer as SC
+
+from . import road as W
+
+FIELD_MAX = 512
+STATIONS_MAX = 512
+BRANCHES_MAX = 9
+SAME_MAX = 64
+
+
+def lookup(field, meta, xy):
+    """(s, d, cos, sin) at points [..., 2] from field [4, FIELD_MAX, FIELD_MAX] whose true grid is
+    meta = (x0, y0, w, h, cell): bilinear between cell centres, clamped to the true border."""
+    x0, y0, w, h, cell = meta.unbind()
+    ix = ((xy[..., 0] - x0) / cell - 0.5).clamp(min=0.0).minimum(w - 1)
+    iy = ((xy[..., 1] - y0) / cell - 0.5).clamp(min=0.0).minimum(h - 1)
+    jx, jy = ix.floor(), iy.floor()
+    fx, fy = ix - jx, iy - jy
+    jx0, jy0 = jx.long(), jy.long()
+    jx1 = (jx0 + 1).minimum((w - 1).long())
+    jy1 = (jy0 + 1).minimum((h - 1).long())
+    flat = field.reshape(4, -1)
+    side = field.shape[-1]
+    v00 = flat[:, jy0 * side + jx0]
+    v01 = flat[:, jy0 * side + jx1]
+    v10 = flat[:, jy1 * side + jx0]
+    v11 = flat[:, jy1 * side + jx1]
+    out = (v00 * (1 - fx) + v01 * fx) * (1 - fy) + (v10 * (1 - fx) + v11 * fx) * fy
+    return out.unbind(0)
+
+
+def station(s, s_first, n):
+    return torch.round(s - s_first).clamp(min=0.0).minimum(n - 1).long()
+
+
+def raster_index(xy, raster_shape):
+    _, h, w = raster_shape
+    ix = torch.floor((xy[..., 0] - W.RASTER_X[0]) / W.RASTER_CELL_M).long()
+    iy = torch.floor((xy[..., 1] - W.RASTER_Y[0]) / W.RASTER_CELL_M).long()
+    inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+    return iy.clamp(0, h - 1) * w + ix.clamp(0, w - 1), inside
+
+
+def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, v_ref,
+               cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, leaves, want, times, v0,
+               so, do, do0, half, vo, leading, valid, width0, rear_reach):
+    """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
+    route) and the drive axle's s [K, T]: planner.RoadMppi.costs without the lines. c: the config's
+    weights (a planner.Config, constant in the compiled graph); rig: (hitch offset, trailer wheelbase,
+    wheelbase, wheelbase per rad^2)."""
+    hitch_offset, trailer_wb, wheelbase, wb_per_rad2 = rig.unbind()
+    x, y, yaw, hitch = states.unbind(-1)
+    k_n, t_n = x.shape
+    s_p, d_p, hc, hs = lookup(field, fmeta, states[..., :2])
+    idx = station(s_p, s_first, n_st)
+    bk = branch_of[:, None].expand(k_n, t_n)
+    d_tgt = tgt[bk, idx]
+    c_, s_ = torch.cos(yaw), torch.sin(yaw)
+    ty = yaw - hitch
+    tc, ts = torch.cos(ty), torch.sin(ty)
+    kx, ky = x - hitch_offset * c_, y - hitch_offset * s_
+    lat_err = d_p - d_tgt
+    head = s_ * hc - c_ * hs
+    lane = c.w_lat * lat_err ** 2 + c.w_heading * head ** 2
+    cx = [x[..., None] + cover_t * c_[..., None]]
+    cy = [y[..., None] + cover_t * s_[..., None]]
+    if trailer:
+        ax, ay = kx - trailer_wb * tc, ky - trailer_wb * ts
+        s_a, d_a, _, _ = lookup(field, fmeta, torch.stack((ax, ay), -1))
+        d_ta = tgt[bk, station(s_a, s_first, n_st)]
+        lane = lane + c.w_lat_trailer * (d_a - d_ta) ** 2
+        cx.append(kx[..., None] + cover_k * tc[..., None])
+        cy.append(ky[..., None] + cover_k * ts[..., None])
+    centres = torch.stack((torch.cat(cx, -1), torch.cat(cy, -1)), -1)
+    s_c, d_c, _, _ = lookup(field, fmeta, centres)
+    ic = station(s_c, s_first, n_st)
+    out = torch.relu(d_c + half_width - edge_left[ic]) + torch.relu(edge_right[ic] - (d_c - half_width))
+    edge = c.w_edge * (out ** 2).sum(-1)
+    vref = v_ref[idx]
+    gap = target[:, None] - (s_p + SC.EGO_FRONT_M)
+    vref = torch.minimum(vref, torch.sqrt(2 * c.stop_decel * torch.relu(gap)))
+    vref = torch.minimum(vref, v0.clamp(min=0.0) + c.ramp_accel * times[None, :])
+    stop = c.w_stop_over * torch.relu(-gap) ** 2
+    spd = c.w_speed * (speed - vref) ** 2 + c.w_over_speed * torch.relu(speed - vref) ** 2
+    curv = torch.tan(delta) / (wheelbase + wb_per_rad2 * delta * delta)
+    a_lat = speed * speed * curv
+    comfort = c.w_lat_acc * torch.relu(a_lat.abs() - c.lat_acc_free) ** 2 + c.w_accel * acc ** 2
+    req = u[..., 1]
+    jerk = torch.diff(req, dim=1, prepend=req[:, :1]) / c.dt
+    comfort = comfort + c.w_jerk * jerk ** 2 + c.w_rate * u[..., 0] ** 2
+    hitch_c = c.w_hitch * torch.relu(hitch.abs() - c.hitch_max) ** 2
+    # Objects: the occupancy raster at the exact frame, the stand rule, headway and rear gap.
+    frame = torch.arange(1, t_n + 1, device=x.device)[None, :, None]
+    cell, inside = raster_index(centres, occ.shape)
+    n_f = occ.shape[0]
+    plane = occ.shape[1] * occ.shape[2]
+    o = torch.where(inside, occ.reshape(-1)[frame.clamp(max=n_f - 1) * plane + cell], torch.zeros_like(cell, dtype=occ.dtype))
+    stands = (speed < c.stand_mps) & has_line[:, None]
+    steps = torch.arange(t_n, device=x.device)[None, :].expand(k_n, t_n)
+    began = torch.cat((stands[:, :1], stands[:, 1:] & ~stands[:, :-1]), 1)
+    f_s = torch.cummax(torch.where(began, steps, torch.full_like(steps, -1)), 1).values + 1
+    late = f_s + torch.round(W.conflict_margin(f_s * c.dt) / c.dt).long()
+    fa = torch.where(inside, first.reshape(-1)[cell], torch.full_like(cell, W.Raster.NEVER, dtype=first.dtype))
+    later = fa.long() > late[..., None]
+    o = torch.where(stands[..., None] & later, torch.zeros_like(o), o)
+    objects = c.w_hit * (o & 1).amax(-1).float() + c.w_margin * ((o >> 1) & 1).amax(-1).float()
+    so_t, do_t = so.T[None], do.T[None]
+    beside = (do_t - d_p[:, :, None]).abs() < (SC.EGO_WIDTH_M / 2 + half[None, None, :, 1] + 0.4)
+    gap_o = so_t - half[None, None, :, 0] - (s_p[:, :, None] + SC.EGO_FRONT_M)
+    ahead = so_t > s_p[:, :, None]
+    need = c.headway_m + c.headway_s * speed[:, :, None]
+    short = torch.where(beside & ahead & (leading & valid)[None, None], torch.relu(need - gap_o), torch.zeros_like(gap_o))
+    objects = objects + c.w_headway * (short ** 2).amax(-1)
+    rear = s_p[:, :, None] - rear_reach - (so_t + half[None, None, :, 0])
+    other_lane = ((do0.abs() > 0.5 * width0) & valid)[None, None]
+    need_r = c.rear_m + c.rear_s * vo[None, None]
+    short_r = torch.where(beside & ~ahead & other_lane & moving_over[:, None, None], torch.relu(need_r - rear), torch.zeros_like(rear))
+    objects = objects + c.w_rear * (short_r ** 2).amax(-1)
+    route = torch.where(side == 0, torch.zeros_like(target), torch.full_like(target, c.w_change * t_n))
+    miss = torch.where(want != 0, side != want, leaves)
+    route = route + torch.where(miss, torch.full_like(target, c.w_route_miss), torch.zeros_like(target))
+    return {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
+            "hitch": hitch_c.sum(1), "objects": objects.sum(1), "route": route}, s_p
+
+
+class Fused:
+    """The compiled step_costs with its padded buffers, one per planner."""
+
+    def __init__(self, device):
+        self.device = torch.device(device)
+        self.fn = torch.compile(step_costs, dynamic=False, fullgraph=True)
+        self.field = torch.zeros((4, FIELD_MAX, FIELD_MAX), device=self.device)
+        self.empty = {}
+
+    def fits(self, pf, n_branches, n_same):
+        _, _, h, w = pf.field.shape
+        return h <= FIELD_MAX and w <= FIELD_MAX and len(pf.s) <= STATIONS_MAX and n_branches <= BRANCHES_MAX and n_same <= SAME_MAX
+
+    def load_field(self, pf):
+        _, _, h, w = pf.field.shape
+        self.field[:, :h, :w] = pf.field[0]
+        return self.field
+
+    def raster(self, r, frames):
+        """occ and first of raster r with frames frames (an empty raster's single frame as zeros)."""
+        if r.occ.shape[0] == frames:
+            return r.occ, r.first
+        key = (frames,) + tuple(r.occ.shape[1:])
+        if key not in self.empty:
+            self.empty[key] = torch.zeros(key, dtype=r.occ.dtype, device=self.device)
+        return self.empty[key], r.first

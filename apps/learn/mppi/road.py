@@ -115,7 +115,7 @@ class PathFrame:
     cell: float
 
     @staticmethod
-    def build(route, ahead_m: float, device="cpu") -> "PathFrame":
+    def build(route, ahead_m: float, device="cpu", compiled=False) -> "PathFrame":
         line = _polyline(route)
         s_line, _, _ = project(np.zeros((1, 2)), line)
         cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
@@ -137,7 +137,7 @@ class PathFrame:
         u = (ss[mid] - cum[i]) / (cum[i + 1] - cum[i])
         xy[mid] = line[i] + u[:, None] * seg[i]
         hd[mid] = seg_h[i]
-        field, x0, y0 = _sd_field(xy, ss - s0, device)
+        field, x0, y0 = (_sd_field_compiled if compiled and len(xy) <= SD_SEGMENTS_MAX else _sd_field)(xy, ss - s0, device)
         return PathFrame(xy, hd, ss - s0, float(cum[-1] - s0), field, x0, y0, GRID_CELL_M)
 
     def lookup(self, xy: torch.Tensor):
@@ -193,6 +193,60 @@ def _sd_field(xy, s, device):
         out[c:c + 8192, 1] = (ab[i, 0] * rel[r, i, 1] - ab[i, 1] * rel[r, i, 0]) / n[i]
         out[c:c + 8192, 2] = ab[i, 0] / n[i]
         out[c:c + 8192, 3] = ab[i, 1] / n[i]
+    return out.reshape(h, w, 4).permute(2, 0, 1)[None].contiguous(), float(lo[0]), float(lo[1])
+
+
+SD_CHUNK = 16384
+SD_SEGMENTS_MAX = 512
+_SD_FAR = 1e6
+
+
+def _sd_chunk(q, a, ab, sa, l2, n, first, last):
+    """_sd_field's nearest segment and its (s, d, cos, sin) for cells q [SD_CHUNK, 2] over segments padded
+    to SD_SEGMENTS_MAX (padding far away)."""
+    rel = q[:, None] - a[None]
+    u = (rel * ab[None]).sum(-1) / l2[None]
+    u = torch.where(first[None], torch.clamp(u, max=1.0), torch.where(last[None], torch.clamp(u, min=0.0), u.clamp(0.0, 1.0)))
+    i = ((rel - u[..., None] * ab[None]) ** 2).sum(-1).argmin(1)
+    ri = q - a[i]
+    abi = ab[i]
+    ui = (ri * abi).sum(-1) / l2[i]
+    ui = torch.where(first[i], torch.clamp(ui, max=1.0), torch.where(last[i], torch.clamp(ui, min=0.0), ui.clamp(0.0, 1.0)))
+    return torch.stack((sa[i] + ui * n[i], (abi[:, 0] * ri[:, 1] - abi[:, 1] * ri[:, 0]) / n[i], abi[:, 0] / n[i], abi[:, 1] / n[i]), -1)
+
+
+_sd_chunk_compiled = None
+
+
+def _sd_field_compiled(xy, s, device):
+    """_sd_field through one compiled kernel per SD_CHUNK cells."""
+    global _sd_chunk_compiled
+    if _sd_chunk_compiled is None:
+        _sd_chunk_compiled = torch.compile(_sd_chunk, dynamic=False, fullgraph=True)
+    lo = xy.min(0) - GRID_SIDE_M
+    hi = xy.max(0) + GRID_SIDE_M
+    w = int(math.ceil((hi[0] - lo[0]) / GRID_CELL_M))
+    h = int(math.ceil((hi[1] - lo[1]) / GRID_CELL_M))
+    dev = torch.device(device)
+    m = len(xy) - 1
+    pad = SD_SEGMENTS_MAX - m
+    a_np = np.concatenate([xy[:-1], np.full((pad, 2), _SD_FAR)])
+    ab_np = np.concatenate([np.diff(xy, axis=0), np.tile([[1.0, 0.0]], (pad, 1))])
+    flags = np.zeros((2, SD_SEGMENTS_MAX))
+    flags[0, 0] = flags[1, m - 1] = 1
+    packed = torch.as_tensor(np.concatenate([a_np.ravel(), ab_np.ravel(), np.concatenate([s[:-1], np.zeros(pad)]), flags.ravel()]),
+                             dtype=torch.float32, device=dev)
+    a, ab, sa, fl = torch.split(packed, [2 * SD_SEGMENTS_MAX, 2 * SD_SEGMENTS_MAX, SD_SEGMENTS_MAX, 2 * SD_SEGMENTS_MAX])
+    a, ab, fl = a.view(-1, 2), ab.view(-1, 2), fl.view(2, -1) > 0.5
+    l2 = (ab ** 2).sum(1).clamp_min(1e-9)
+    n = torch.sqrt(l2)
+    gx = lo[0] + (torch.arange(w, device=dev, dtype=torch.float32) + 0.5) * GRID_CELL_M
+    gy = lo[1] + (torch.arange(h, device=dev, dtype=torch.float32) + 0.5) * GRID_CELL_M
+    p = torch.stack(torch.meshgrid(gx, gy, indexing="xy"), -1).reshape(-1, 2)
+    cells = p.shape[0]
+    chunks = -(-cells // SD_CHUNK)
+    p = torch.cat([p, p[:1].expand(chunks * SD_CHUNK - cells, 2)])
+    out = torch.cat([_sd_chunk_compiled(p[c * SD_CHUNK:(c + 1) * SD_CHUNK], a, ab, sa, l2, n, fl[0], fl[1]) for c in range(chunks)])[:cells]
     return out.reshape(h, w, 4).permute(2, 0, 1)[None].contiguous(), float(lo[0]), float(lo[1])
 
 

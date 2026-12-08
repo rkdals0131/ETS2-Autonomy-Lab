@@ -29,6 +29,7 @@ import torch
 
 from traj import scorer as SC
 
+from . import fused as FU
 from . import rig as R
 from . import road as W
 
@@ -99,6 +100,7 @@ class Config:
     hitch_max: float = 0.9
     tractor_circles: int = 6
     trailer_circles: int = 10
+    compiled: int = 1              # on CUDA: the step costs through torch.compile (fused.py) when the scene fits
 
 
 IDM_ACCEL = 1.0
@@ -393,6 +395,7 @@ class RoadMppi:
         self.last = {}
         self.providers = [NominalProvider(), GeometricProvider()] if providers is None else list(providers)
         self.roll = GraphedRollout(self.cfg, self.device) if graph else (lambda m, s0, init, u, tr: rollout(self.cfg, m, s0, init, u, tr))
+        self.fused = FU.Fused(self.device) if self.cfg.compiled and self.device.type == "cuda" else None
 
     def sample_bases(self, br, ctx, kept):
         """The samples' mean sequences [K, T, 2], branches [K] and noise-free flags [K]: the providers'
@@ -427,7 +430,7 @@ class RoadMppi:
         v0 = float(ego.get("v", 0.0))
         horizon_s = cfg.horizon * cfg.dt
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
-        pf = W.PathFrame.build(scene.get("route") or [], reach, self.device)
+        pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None)
         chunks = W.lane_chunks(scene)
         st = W.Stations.build(pf, scene, chunks)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
@@ -462,7 +465,7 @@ class RoadMppi:
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
-                "follower": follower, "s_ego": s_ego, "d_ego": d_ego}
+                "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -523,8 +526,15 @@ class RoadMppi:
     def cost_inputs(self, w, branches, bo):
         """The costs' per-scene arrays on the device in one upload: per branch [B, N] targets, per
         station edges and reference speed, per sample [K] branch properties, the same-way hypotheses."""
-        st = w["st"]
-        parts = {"tgt": np.stack([b.target for b in branches]), "edge_left": st.edge_left, "edge_right": st.edge_right, "v_ref": st.v_ref,
+        st, pf = w["st"], w["pf"]
+        n_same = int(w["same"].sum())
+        fused = self.fused is not None and self.fused.fits(pf, len(branches), n_same)
+        pad = (lambda a, n: np.concatenate([a, np.repeat(a[-1:], n - len(a), 0)])) if fused else (lambda a, n: a)
+        tgt = np.stack([b.target for b in branches])
+        if fused:
+            tgt = np.pad(tgt, ((0, FU.BRANCHES_MAX - len(tgt)), (0, FU.STATIONS_MAX - tgt.shape[1])))
+        parts = {"tgt": tgt, "edge_left": pad(st.edge_left, FU.STATIONS_MAX), "edge_right": pad(st.edge_right, FU.STATIONS_MAX),
+                 "v_ref": pad(st.v_ref, FU.STATIONS_MAX),
                  "times": w["times"][1:self.cfg.horizon + 1],
                  "target": np.array([math.inf if b.line is None else b.line for b in branches])[bo],
                  "has_line": np.array([b.line is not None for b in branches])[bo],
@@ -534,14 +544,27 @@ class RoadMppi:
         if w["same"].any():
             parts |= {"sel": np.flatnonzero(w["same"]), "half": w["half"][w["same"]], "obj_v": w["obj_v"][w["same"]],
                       "leading": ~w["follower"][w["same"]]}
+        if fused:
+            n_pad = FU.SAME_MAX - n_same
+            _, _, h, wd = pf.field.shape
+            k0 = int(np.clip(round((0.0 - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
+            want = int((w["scene"].get("teacher") or {}).get("want_side", 0))
+            parts |= {"fmeta": [pf.x0, pf.y0, wd, h, pf.cell], "n_st": [len(pf.s)], "s_first": [pf.s[0]], "v0": [w["v0"]], "want": [want],
+                      "width0": [st.width[k0]], "rear_reach": [self.rear_reach],
+                      "rig": [self.m.hitch_offset_m, self.m.trailer_wheelbase_m, self.m.wheelbase_m, self.m.wheelbase_per_rad2],
+                      "f_half": np.concatenate([parts.get("half", np.zeros((0, 2))), np.zeros((n_pad, 2))]),
+                      "f_obj_v": np.concatenate([parts.get("obj_v", np.zeros(0)), np.zeros(n_pad)]),
+                      "f_leading": np.concatenate([parts.get("leading", np.zeros(0, bool)), np.zeros(n_pad, bool)]),
+                      "f_valid": np.arange(FU.SAME_MAX) < n_same}
         arrays = [np.asarray(v, dtype=np.float64).astype(np.float32) for v in parts.values()]
         flat = torch.as_tensor(np.concatenate([a.reshape(-1) for a in arrays]), device=self.device)
         out = dict(zip(parts, (x.reshape(a.shape) for x, a in zip(torch.split(flat, [a.size for a in arrays]), arrays))))
-        for k in ("has_line", "moving_over", "leaves", "leading"):
+        for k in ("has_line", "moving_over", "leaves", "leading", "f_leading", "f_valid"):
             if k in out:
                 out[k] = out[k] > 0.5
         if "sel" in out:
             out["sel"] = out["sel"].long()
+        out["fused"] = fused
         return out
 
     def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches, ci=None):
@@ -550,6 +573,8 @@ class RoadMppi:
         pf, st, dev = w["pf"], w["st"], self.device
         if ci is None:
             ci = self.cost_inputs(w, branches, branch_of.cpu().numpy())
+        if ci["fused"]:
+            return self._costs_fused(w, states, speed, acc, delta, u, branch_of, ci)
         x, y, yaw, hitch = states.unbind(-1)
         k_n, t_n = x.shape
         s_p, d_p, hc, hs = pf.lookup(states[..., :2])
@@ -631,7 +656,25 @@ class RoadMppi:
             short_r = torch.where(beside & ~ahead & other_lane & moving_over, torch.relu(need_r - rear), torch.zeros_like(rear))
             terms["objects"] = terms["objects"] + cfg.w_rear * (short_r ** 2).amax(-1)
         step = {k: v.sum(1) for k, v in terms.items()}
-        # Lines (stop in force, lights, route end) on the front bumper's s.
+        step["lines"] = self._line_costs(w, s_p, speed, times, t_n)
+        # Route: lane changes cost; a sample away from the planner's wanted side, or with no side wanted onto
+        # lanes off the route, misses the route.
+        want = int((scene.get("teacher") or {}).get("want_side", 0))
+        side = ci["side"]
+        route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
+        if want:
+            miss = side != want
+        else:
+            miss = ci["leaves"]
+        route = route + torch.where(miss, torch.full((k_n,), cfg.w_route_miss, device=dev), torch.zeros(k_n, device=dev))
+        step["route"] = route
+        total = sum(step.values())
+        return total, step
+
+    def _line_costs(self, w, s_p, speed, times, t_n):
+        """Lines (stop in force, lights, route end) on the front bumper's s, per sample [K]."""
+        cfg, dev = self.cfg, self.device
+        k_n = s_p.shape[0]
         front = s_p + SC.EGO_FRONT_M
         line_cost = torch.zeros(k_n, device=dev)
         t_last = float(np.float32(w["times"][t_n]))
@@ -656,20 +699,30 @@ class RoadMppi:
                 room = torch.clamp(ln.s - front[:, -1], min=0.5)
                 need = speed[:, -1] ** 2 / (2 * room)
                 line_cost = line_cost + torch.where(crossed, torch.zeros_like(need), cfg.w_terminal * torch.relu(need - cfg.terminal_decel) ** 2)
-        step["lines"] = line_cost
-        # Route: lane changes cost; a sample away from the planner's wanted side, or with no side wanted onto
-        # lanes off the route, misses the route.
-        want = int((scene.get("teacher") or {}).get("want_side", 0))
-        side = ci["side"]
-        route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
-        if want:
-            miss = side != want
-        else:
-            miss = ci["leaves"]
-        route = route + torch.where(miss, torch.full((k_n,), cfg.w_route_miss, device=dev), torch.zeros(k_n, device=dev))
+        return line_cost
+
+    def _costs_fused(self, w, states, speed, acc, delta, u, branch_of, ci):
+        cfg, t_n, dev = self.cfg, states.shape[1], self.device
+        so = torch.zeros((FU.SAME_MAX, t_n), device=dev)
+        do = torch.zeros((FU.SAME_MAX, t_n), device=dev)
+        do0 = torch.zeros(FU.SAME_MAX, device=dev)
+        if "sel" in ci:
+            n = len(ci["sel"])
+            so[:n] = w["s_o"][ci["sel"]][:, 1:t_n + 1]
+            do[:n] = w["d_o"][ci["sel"]][:, 1:t_n + 1]
+            do0[:n] = w["d_o"][ci["sel"]][:, 0]
+        occ, first = self.fused.raster(w["raster"], cfg.horizon + 1)
+        cover = w["cover"]
+        terms, s_p = self.fused.fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
+                                   ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["v_ref"],
+                                   cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
+                                   ci["moving_over"], ci["side"], ci["leaves"], ci["want"][0], ci["times"], ci["v0"][0], so, do, do0,
+                                   ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0])
+        route = terms.pop("route")
+        step = dict(terms)
+        step["lines"] = self._line_costs(w, s_p, speed, ci["times"], t_n)
         step["route"] = route
-        total = sum(step.values())
-        return total, step
+        return sum(step.values()), step
 
     # ---- one call --------------------------------------------------------------------------------
     def solve(self, scene):

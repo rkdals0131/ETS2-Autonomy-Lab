@@ -1,5 +1,6 @@
 """Unit tests of the road MPPI (road.py, planner.py). Expected values are worked by hand in the comments."""
 import math
+import os
 import unittest
 
 import numpy as np
@@ -236,23 +237,25 @@ class Branches(unittest.TestCase):
 
 
 class Costs(unittest.TestCase):
+    device = "cpu"
+
     def terms(self, xs, speeds, v0=0.0, branch="lane/go", **extra):
         """Per-term sums for samples moving straight along the lane: axle x [K, 80] and speeds [K, 80]."""
-        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp = P.RoadMppi(P.Config(samples=64), device=self.device, graph=False)
         sc = straight_scene(**extra)
         sc["ego"]["v"] = v0
         mp.trailer_length = 13.6
         mp.rear_reach = mp.m.hitch_offset_m + 13.6 - P.SC.TRAILER_FRONT_M
         w = mp.world(sc)
         br = mp.branches(sc, w)
-        x = torch.as_tensor(np.asarray(xs, dtype=np.float32))
+        x = torch.as_tensor(np.asarray(xs, dtype=np.float32), device=self.device)
         k = x.shape[0]
         states = torch.stack((x, torch.zeros_like(x), torch.zeros_like(x), torch.zeros_like(x)), -1)
-        speed = torch.as_tensor(np.asarray(speeds, dtype=np.float32))
+        speed = torch.as_tensor(np.asarray(speeds, dtype=np.float32), device=self.device)
         zero = torch.zeros_like(x)
         names = [f"{b.lateral}/{b.longitudinal}" for b in br]
-        branch_of = torch.full((k,), names.index(branch), dtype=torch.long)
-        return mp.costs(w, sc, states, speed, zero, zero, torch.zeros((k, 80, 2)), branch_of, br)[1]
+        branch_of = torch.full((k,), names.index(branch), dtype=torch.long, device=self.device)
+        return {key: v.cpu() for key, v in mp.costs(w, sc, states, speed, zero, zero, torch.zeros((k, 80, 2), device=self.device), branch_of, br)[1].items()}
 
     def test_speed_reference_ramp(self):
         # From standstill, v_ref 15 on the straight: the reference at t = 0.1 k is min(15, 1.0 x 0.1 k), so
@@ -339,6 +342,12 @@ class Costs(unittest.TestCase):
                          lights=[[40.0, 2, 2.0]], stop={"reason": 0, "distance_m": -1.0})["lines"]
         self.assertAlmostEqual(float(got[0]), 5000 + 200 * (5.2 + v_late * 8.0 - 45.2), delta=1.0)
         self.assertAlmostEqual(float(got[1]), 0.0, delta=1e-3)
+
+
+@unittest.skipUnless(os.environ.get("ETS2_SLOW_TESTS") and torch.cuda.is_available(), "CUDA and ETS2_SLOW_TESTS (torch.compile takes a minute)")
+class CostsCompiled(Costs):
+    """The same hand-worked costs through the compiled path (fused.py)."""
+    device = "cuda"
 
 
 class Targets(unittest.TestCase):
