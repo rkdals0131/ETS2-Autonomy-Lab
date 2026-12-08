@@ -7,9 +7,11 @@ Poses: control/rig_model.hpp's midpoint rig_step (mppi.rollout's sums), the hitc
 
 Branches: lateral (the route line, the lane beside it on the left, on the right: road.Stations) x
 longitudinal (go; yield: stop the front YIELD_SHORT_M short of the first junction conflict point
-ahead; stop: stop at the nearest stop line). Each branch is seeded by a tracker (pure pursuit to
-its lateral target, IDM to the reference speed or to its line) and keeps its last MPPI mean; its
-samples are noise around that mean. One cost function judges all samples; the branch with the
+ahead; stop: stop at the nearest stop line). The samples are noise around candidates from a list of
+seed providers (a mixture of proposal distributions): NominalProvider gives every branch's last
+weighted mean shifted to now, GeometricProvider every branch's tracker seed (pure pursuit to its
+lateral target, IDM to the reference speed or to its line); each provider gets a share of the samples
+by weight with at least its min_share (allocate). One cost function judges all samples; the branch with the
 cheapest sample wins unless the branch kept from the last call is within the hysteresis margin; the
 answer is the softmax-weighted mean of the winner's sample trajectories. The kept branch is found
 again by its lateral target in the world (the route line moves to the target lane once the stack's
