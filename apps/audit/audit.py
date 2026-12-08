@@ -19,6 +19,7 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
 import audit_lib as al  # noqa: E402
@@ -101,7 +102,7 @@ def replay_signals(data, folder):
     return sig
 
 
-def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures=20):
+def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures=20, map_objects=None):
     recording = Path(recording).resolve()
     bag = find_bag(recording)
     name = recording.name if recording.is_dir() else recording.parent.parent.name
@@ -140,6 +141,11 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
     an += dt.unknown_state_stops(sig, logs)
     an = cross_check(an)
     lk.separate_collisions(an, sig, lk._episodes(sig, logs), gaps)
+    if map_objects is None:
+        map_objects = ROOT / "research" / "map_objects" / "out" / name / "map_objects.json"
+    objects = lk.load_map_objects(map_objects)
+    print(f"map objects: {len(objects)} footprints" + (f" ({map_objects})" if objects else " (none; research/map_objects/map_objects.py makes them)"))
+    lk.map_object_causes(an, sig, objects)
     an += lk.route_revisions(an, sig)
     dt.explain_stops(an, logs)
     dt.explain_emergencies(an, sig, logs)
@@ -282,8 +288,9 @@ def main():
     ap.add_argument("--replay", help="a planner replay's output folder (apps/replay/out/...) to audit its decisions too")
     ap.add_argument("--no-cache", action="store_true", help="read the bag again even when signals.npz is there")
     ap.add_argument("--figures", type=int, default=20, help="how many figures (disengagements first)")
+    ap.add_argument("--map-objects", help="map object footprints (default research/map_objects/out/<recording>/map_objects.json)")
     args = ap.parse_args()
-    run(args.recording, args.logs, args.out, args.replay, not args.no_cache, args.figures)
+    run(args.recording, args.logs, args.out, args.replay, not args.no_cache, args.figures, args.map_objects)
 
 
 if __name__ == "__main__":

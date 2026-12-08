@@ -1233,3 +1233,96 @@ def polyline_distance(line, x, y):
         return abs(lat)
     p = np.asarray(line, dtype=float)
     return float(np.min(np.hypot(p[:, 0] - x, p[:, 1] - y)))
+
+
+def _inside_ring(p, ring):
+    """Whether points p (N x 2) lie inside the ring (M x 2, even-odd)."""
+    p = np.asarray(p, dtype=float).reshape(-1, 2)
+    r = np.asarray(ring, dtype=float).reshape(-1, 2)
+    a, b = r, np.roll(r, -1, axis=0)
+    px, py = p[:, 0:1], p[:, 1:2]
+    crosses = ((a[:, 1] > py) != (b[:, 1] > py))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xs = a[:, 0] + (py - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1])
+    return (np.sum(crosses & (px < xs), axis=1) % 2) == 1
+
+
+def in_footprint(p, outer, holes=()):
+    """Whether points p (N x 2) lie inside the outer ring and in none of the holes."""
+    inside = _inside_ring(p, outer)
+    for h in holes:
+        inside &= ~_inside_ring(p, h)
+    return inside
+
+
+def _closest_on_segments(p, a, b):
+    """For each point of p (N x 2): the distance to the nearest of the segments a-b (M x 2) and that point."""
+    d = b - a
+    l2 = np.maximum((d * d).sum(-1), 1e-12)
+    u = np.clip(((p[:, None, :] - a[None]) * d[None]).sum(-1) / l2[None], 0.0, 1.0)
+    q = a[None] + u[..., None] * d[None]
+    dist = np.hypot(*(p[:, None, :] - q).transpose(2, 0, 1))
+    k = np.argmin(dist, axis=1)
+    i = np.arange(len(p))
+    return dist[i, k], q[i, k]
+
+
+def footprint_gap(box, outer, holes=()):
+    """Smallest distance (m) between a box (4 x 2 corners) and a footprint (outer ring, hole rings; ROS plane),
+    with the nearest point on the box and on the footprint. 0 when they overlap (a box corner inside the
+    footprint, a footprint vertex inside the box, or crossing edges); the points are then a shared point. Where
+    parallel edges are nearest along a stretch, the points are the middle of the tied nearest points."""
+    box = np.asarray(box, dtype=float).reshape(4, 2)
+    rings = [np.asarray(outer, dtype=float).reshape(-1, 2)] + [np.asarray(h, dtype=float).reshape(-1, 2) for h in holes]
+    corners_in = in_footprint(box, rings[0], rings[1:])
+    if corners_in.any():
+        c = box[int(np.argmax(corners_in))]
+        return 0.0, c, c
+    verts = np.concatenate(rings)
+    in_box = _inside_ring(verts, box)
+    if in_box.any():
+        v = verts[int(np.argmax(in_box))]
+        return 0.0, v, v
+    ba, bb = box, np.roll(box, -1, axis=0)
+    ra = np.concatenate(rings)
+    rb = np.concatenate([np.roll(r, -1, axis=0) for r in rings])
+    r, s = bb - ba, rb - ra
+    den = r[:, None, 0] * s[None, :, 1] - r[:, None, 1] * s[None, :, 0]
+    qp = ra[None] - ba[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (qp[..., 0] * s[None, :, 1] - qp[..., 1] * s[None, :, 0]) / den
+        u = (qp[..., 0] * r[:, None, 1] - qp[..., 1] * r[:, None, 0]) / den
+    cross = (np.abs(den) > 1e-12) & (t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)
+    if cross.any():
+        i, _ = np.argwhere(cross)[0]
+        p = ba[i] + t[tuple(np.argwhere(cross)[0])] * r[i]
+        return 0.0, p, p
+    d1, q1 = _closest_on_segments(box, ra, rb)
+    d2, q2 = _closest_on_segments(verts, ba, bb)
+    d = np.concatenate([d1, d2])
+    on_box, on_fp = np.concatenate([box, q2]), np.concatenate([q1, verts])
+    tie = d <= d.min() + 0.02
+    return float(d.min()), on_box[tie].mean(axis=0), on_fp[tie].mean(axis=0)
+
+
+def box_place(box, p, corner_m=0.75):
+    """Where on a box (4 x 2 corners as box_corners gives: front left, front right, rear right, rear left) the
+    point p lies: (place, metres behind the front). place is front_left/front_right/rear_left/rear_right (within
+    corner_m of a corner along the length and within 0.5 m of the side), front, rear, left or right."""
+    box = np.asarray(box, dtype=float).reshape(4, 2)
+    centre = box.mean(axis=0)
+    fwd = (box[0] + box[1]) / 2 - (box[2] + box[3]) / 2
+    length = float(np.hypot(*fwd))
+    fwd = fwd / max(length, 1e-9)
+    left = np.array([-fwd[1], fwd[0]])
+    width = float(np.hypot(*(box[0] - box[1])))
+    d = np.asarray(p, dtype=float) - centre
+    u, v = float(d @ fwd), float(d @ left)
+    behind = length / 2 - u
+    end = "front" if u > 0 else "rear"
+    side = "left" if v > 0 else "right"
+    if abs(u) >= length / 2 - corner_m and abs(v) >= width / 2 - 0.5:
+        return f"{end}_{side}", behind
+    if abs(u) >= length / 2 - 0.1:
+        return end, behind
+    return side, behind

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Reads prefab models, model, sign and building items and roads from the installed game archives (read only). TruckLib is referenced as the
+       DLL the provider build already made (research/sources is not in Git; a worktree passes -p:TruckLibDll=<path>).
+       The NuGet versions match TruckLib.csproj. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TruckLibDll Condition="'$(TruckLibDll)' == ''">$(MSBuildThisFileDirectory)../../sources/sk-zk_TruckLib-c42dbe4f2d6b/TruckLib/bin/Release/net10.0/TruckLib.dll</TruckLibDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="TruckLib">
+      <HintPath>$(TruckLibDll)</HintPath>
+    </Reference>
+    <PackageReference Include="RBush" Version="4.0.0" />
+    <PackageReference Include="TruckLib.HashFs" Version="0.2.6" />
+    <PackageReference Include="TruckLib.Models" Version="0.4.2" />
+    <PackageReference Include="TruckLib.Sii" Version="0.2.1" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Common" Version="5.3.0" />
+  </ItemGroup>
+</Project>

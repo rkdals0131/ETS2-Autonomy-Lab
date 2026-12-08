@@ -1092,6 +1092,84 @@ class AuditLink(unittest.TestCase):
         self.assertEqual(an[0]["kind"], "collision")
 
 
+def square(x0, x1, y0, y1):
+    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=float)
+
+
+class MapObjects(unittest.TestCase):
+    """Damage against map object footprints (research/map_objects): hand-built shapes whose nearest object and
+    gap follow from the construction."""
+    box = al.box_corners(0.0, 0.0, 0.0, 4.0, 2.0)[0]   # x -2..2, y -1..1, front +x
+
+    def test_footprint_gap(self):
+        g, pb, pf = al.footprint_gap(self.box, square(3.0, 4.0, -0.5, 0.5))
+        self.assertAlmostEqual(g, 1.0)
+        self.assertAlmostEqual(pb[0], 2.0)
+        self.assertAlmostEqual(pf[0], 3.0)
+        self.assertEqual(al.footprint_gap(self.box, square(1.5, 3.0, 0.5, 3.0))[0], 0.0)    # a box corner inside
+        self.assertEqual(al.footprint_gap(self.box, square(-0.5, 0.5, -0.5, 0.5))[0], 0.0)  # inside the box
+        self.assertEqual(al.footprint_gap(self.box, square(-0.2, 0.2, -5.0, 5.0))[0], 0.0)  # crossing edges only
+        # The box in the hole of a ring 3 m wide: the gap is to the hole's edge, 1.5 m from the box's left side.
+        g = al.footprint_gap(self.box, square(-10, 10, -10, 10), [square(-5, 5, -2.0, 2.5)])[0]
+        self.assertAlmostEqual(g, 1.0)
+
+    def test_box_place(self):
+        self.assertEqual(al.box_place(self.box, (2.0, 1.0)), ("front_left", 0.0))
+        self.assertEqual(al.box_place(self.box, (0.0, -1.0)), ("right", 2.0))
+        self.assertEqual(al.box_place(self.box, (-2.0, 0.0)), ("rear", 4.0))
+        self.assertEqual(al.box_place(self.box, (-1.6, -0.8))[0], "rear_right")
+
+    def objects(self, pole=True):
+        """A pole 0.1 m ahead of the tractor's front right corner (truck_boxes: front 4.658 m, half width 1.25 m) and
+        a wall 2.0 m to its left."""
+        objs = [{"kind": "wall", "source": "curve_item", "uid": "w", "name": "wall", "collision": True, "floor_z": 50.0,
+                 "height_m": [0.0, 3.0], "outer": square(-2.0, 4.0, 3.25, 3.5), "holes": []}]
+        if pole:
+            objs.append({"kind": "pole", "source": "sign_item", "uid": "p", "name": "lamp", "collision": True, "floor_z": 50.0,
+                         "height_m": [0.1, 3.9], "outer": square(al.RIG_FRONT_M + 0.1, al.RIG_FRONT_M + 0.3, -1.6, -1.0), "holes": []})
+        for o in objs:
+            o["lo"], o["hi"] = o["outer"].min(axis=0), o["outer"].max(axis=0)
+        return objs
+
+    def hit(self, **extra):
+        import audit_link as lk
+        t = T0 + np.arange(0, 10, 0.1)
+        sig = signals(pose={"t": t, "x": np.zeros(len(t)), "y": np.zeros(len(t)), "z": np.full(len(t), 50.3), "yaw": np.zeros(len(t))})
+        h = dt.anomaly("damage", 1, T0 + 5.0, T0 + 5.0, "d", "e", "부딪힘(벽·연석·표지 등 지도 물체로 봄)", "high")
+        h.update(extra)
+        return lk, sig, h
+
+    def test_nearest_object_named(self):
+        lk, sig, h = self.hit()
+        lk.map_object_causes([h], sig, self.objects())
+        m = h["map_object"]
+        self.assertEqual((m["kind"], m["box"], m["place"], m["confidence"]), ("pole", "tractor", "front_right", "high"))
+        self.assertAlmostEqual(m["gap_m"], 0.1, places=6)
+        self.assertAlmostEqual(m["gap_at_rise_m"], 0.1, places=6)
+
+    def test_only_a_far_wall(self):
+        lk, sig, h = self.hit()
+        lk.map_object_causes([h], sig, self.objects(pole=False))
+        m = h["map_object"]
+        self.assertEqual((m["kind"], m["place"], m["confidence"]), ("wall", "left", "low"))
+        self.assertAlmostEqual(m["gap_m"], 2.0, places=6)
+
+    def test_traffic_cause_kept(self):
+        lk, sig, h = self.hit(traffic_or_barrier=True)
+        cause = h["cause"]
+        lk.map_object_causes([h], sig, self.objects())
+        self.assertEqual(h["cause"], cause)
+        self.assertNotIn("map_object", h)
+
+    def test_other_level_left_out(self):
+        lk, sig, h = self.hit()
+        objs = self.objects()
+        for o in objs:
+            o["floor_z"] = 60.0   # a bridge deck 10 m above the truck
+        lk.map_object_causes([h], sig, objs)
+        self.assertNotIn("map_object", h)
+
+
 class Report(unittest.TestCase):
     def test_rank_and_csv(self):
         a = dt.anomaly("topic_gap", 4, T0, T0 + 1, "t", "e", score=9)

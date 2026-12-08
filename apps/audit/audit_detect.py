@@ -74,6 +74,10 @@ TH = {
     "damage_step": 5e-6,           # a rise of a hit-only wear (0..1) between two samples
     "damage_gap_s": 1.5,           # rises this close together are one hit
     "self_contact_hitch_deg": 90.0,  # a tractor and trailer hit at this hitch angle or more: the trailer's front against the tractor
+    "map_touch_m": 0.3,            # rig outline to a map object footprint: touching (footprints are 0.25 m cells)
+    "map_near_m": 1.0,             # a map object this close is a medium candidate
+    "map_far_m": 2.5,              # farther map objects are not named
+    "map_floor_m": 4.0,            # footprints whose floor is farther from the truck's height are another level
     "damage_before_s": 1.0,        # a hard stop or a box overlap this long after a hit's first rise is the same hit
     "damage_after_s": 2.0,         # ... or this long before it (the wear is published every 0.1 s, the deceleration peaks first)
     "obstacle_cell_m": 4.0,        # unexplained grid cells this close to the obstacle's lane point are the obstacle
