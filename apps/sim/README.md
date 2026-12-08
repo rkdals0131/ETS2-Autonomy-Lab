@@ -824,6 +824,71 @@ py -3 -I apps/sim/python/city_strips.py make --route research/junction_turn/lane
 - `CityAiStopsShortOfTheTruckPath`: 진입선(y −10) 4.7–7.3 m 앞 남쪽 길을 가로지르는 트럭 경로 상자(트레일러 휩쓸기처럼)가 있는 동안 서 있는 트럭에게 양보하는 AI는 그 앞에 섭니다(앞범퍼 y −21.26 m, `short_stops` 1). 상자가 없어지면 진입선 앞(−13.00)까지 옵니다. 끄면 처음부터 진입선 앞(−12.99)에 섭니다.
 - `CityAiKeepsOutOfTheEgoSweep`의 둘째 부분은 자차가 8 m/s로 움직이게 바꿨습니다(서 있는 자차의 예측 상자는 규칙 9에서 보지 않음).
 
+## 닫힌 고리 평가 (S91, 2026-12-08, docs/46 2b)
+
+학습 궤적 망(`apps/learn/traj`)이 `sim_city`에서 실제로 트럭을 몰게 하고, 규칙 교사와 같은 띠·시드에서 끝·충돌·적색 통과·교착·시간·승차감을 비교합니다. 열린 고리 ADE/FDE만으로는 플래너가 나아졌는지 알 수 없기 때문입니다.
+
+### 고른 설계와 까닭
+
+- **`sim_city --traj-policy "<명령 줄>"`**: 정책을 자식 프로세스로 띄웁니다(provider와 같은 한 줄 묻고 한 줄 답하는 방식, `LineProcess`). 표본 시각(0.5 s)마다 `samples.jsonl`에 쓰는 바로 그 장면(C7 v2, `future`만 없음)에 `pose`(구동축의 세계 x, y, yaw)를 붙여 보내고, `{"traj": [[dt, x, y, yaw, v], ...]}`(그 장면의 자차 좌표계) 또는 `{"world": [[t, x, y, yaw, v], ...]}`를 받습니다. 시뮬레이터는 답을 기다리므로 결과가 벽시계와 관계없습니다.
+  - 장면을 만드는 코드가 표본과 같으므로 망은 학습 때와 같은 입력을 봅니다. 특징 만들기(`traj/scene.py`의 `tensorize`)를 C++로 옮기지 않아도 됩니다. 합성 고속도로의 C ABI(`ets2sim.dll`)에는 도시 시뮬레이터가 없어서, C ABI를 새로 만드는 것보다 이 길이 쌉니다.
+- **궤적 따르기**(`src/city/traj_follow.*`, `TrajFollow`): 스택에는 아직 순항용 C5 궤적 추종기가 없습니다(docs/42 C5의 "다음 묶음"). 그래서 가장 작은 것을 넣었습니다.
+  - 가로: 궤적 점을 지금 쓰는 차로에 투영한 옆 위치를 그 차로의 기준(옆 위치, 방향, 곡률)으로 줍니다. 차선 변경의 `LaneMerge`가 LCC MPC에 주는 것과 같은 입력이라, 조향은 스택의 LCC MPC·`VirtualEps`·측정 플랜트가 그대로 합니다. 트럭이 차로 폭의 반보다 멀어지면 세 파일에서 트럭이 있는 차로를 다시 찾습니다.
+  - 세로: 플랜트(가속도가 요청을 0.4 s 지연으로 따름)에 `a = a_ff(t+0.4) + 1.5·(v_ref − v) + 0.5·(s_ref − s)`를 줍니다(전진 거리 s는 궤적 선 위 투영, 상한은 주행 스타일의 가속, 하한 −8.1). 궤적이 서 있으면 2 m/s²로 잡습니다. 마지막 점 뒤에는 그 점에 머뭅니다.
+  - planner는 계속 돌고(장면의 정지·신호·교차로·목적지가 거기서 나옴), ACC·LCC 사슬도 트럭 상태 위에서 돌지만, planner의 레버(차선 변경·회전 깜빡이)와 정지선, ACC의 출력은 트럭에 가지 않습니다. 운전자 누름 5번 실패의 `stuck` 끝도 쓰지 않습니다(교착은 `--max-standing-s`와 시간 끝으로 셈).
+  - 첫 답이 오기 전 0.5 s만 스택이 몹니다.
+- **정책**(`python/traj_policy.py`, numpy만; `net`은 torch): `replay --teacher <교사 실행 폴더>`(교사가 실제로 달린 길을 세계 좌표로; 하네스 점검), `route_cv`(경로 선을 지금 속도로), `rule_stop [--ignore-lights]`(경로 선을 설정 속도로, planner의 정지 2 m 앞에 1.5 m/s²로 섬; 앞차는 보지 않음), `net --model <entries/<이름>/model.pt>`(가장 그럴듯한 모드).
+- **실행기**(`python/closed_loop.py`): `city_batch.py plan`의 실행마다 정책 하나씩(`<기준>__<정책>`), 교사(`teacher`, 같은 것을 한 번 더 `teacher_b`)를 먼저, 나머지를 그다음에 돌립니다. `summary`가 정책별 표, 띠별 표, 교사와의 짝 비교를 `summary.md`·`summary.json`에 씁니다. 완주는 `arrived` 또는 목적지 없는 경로에서 띠 끝(`left_strip`, `lane_end`), 교착은 `standing`·`stuck`·`timeout`입니다. 승차감은 `episode.jsonl`(0.2 s)의 세로 저크, 가로 가속(v × 요 각속도), 가로 저크의 p95입니다.
+
+```powershell
+# 학습 자료(규칙 교사, C7 v2)와 망
+pixi run python apps/sim/python/city_batch.py plan --maps apps/sim/out/maps-s42 --seeds 1-3 --auto-share 0 --traffic-per-route --seconds 600 <띠별 --extra> --out apps/sim/out/s91-train/plan.json
+pixi run python apps/sim/python/city_batch.py run --plan apps/sim/out/s91-train/plan.json --out apps/sim/out/s91-train --jobs 10 --minutes 30 --gzip-episode --exe <빌드>/sim_city.exe --provider apps/sim/out/provider-12bd984/map_lane_provider.dll
+# apps/learn에서
+.venv-cuda/Scripts/python -m traj cache --src ../sim/out/s91-train --out runs/traj/cache-s91 --lane-chunks 64
+.venv-cuda/Scripts/python -m traj train --cache runs/traj/cache-s91 --run runs/traj/s91 --name single-100k --size 100k --head single
+# 닫힌 고리(저장소 루트에서): 계획, 실행(교사 먼저), 요약
+pixi run python apps/sim/python/closed_loop.py plan --maps apps/sim/out/maps-s42 --seeds 7-8 --turns none --traffic-per-route --seconds 600 <띠별 --extra> --policies teacher,teacher_b,replay,route_cv,rule_stop,net=apps/learn/runs/traj/s91/entries/single-100k/model.pt --out apps/sim/out/s91-eval/plan.json
+pixi run python apps/sim/python/closed_loop.py run --plan apps/sim/out/s91-eval/plan.json --out apps/sim/out/s91-eval --jobs 10 --exe <빌드>/sim_city.exe
+pixi run python apps/sim/python/closed_loop.py summary --out apps/sim/out/s91-eval
+```
+
+- 정책의 Python은 기본이 `apps/learn/.venv-cuda`이고 `-E`로 띄웁니다. pixi 환경의 `PYTHONPATH`(Python 3.14의 numpy)를 물려받으면 numpy를 읽지 못합니다.
+- 작업 트리에서 돌릴 때는 `apps/sim/out`의 지도·provider 폴더와 `research/tools/dotnet10`이 있어야 하고(본 트리의 것을 junction으로 이어 씀), `run --python`에 본 트리의 `.venv-cuda` Python을 줍니다.
+- `plan --lanes first`(기본)는 출발 차로가 여럿인 띠(dijon, koln)에서 `--start`를 주지 않아 "No lane at the start position"으로 끝납니다. 그 띠까지 넣으려면 `--lanes all`입니다.
+
+### 하네스 점검 (2026-12-08, `apps/sim/out/s91-check`, 망 없이)
+
+S42 띠 12개의 자기 경로, 시드 7(`--traffic-per-route`, 7000), 600 s, 띠별 `--extra`는 모으기 계획과 같음. dijon·koln은 `--lanes first`라 출발하지 못해 빠졌고(위), 10개 띠입니다.
+
+| 정책 | 실행 | 완주 | 충돌 | 적색 통과 | 교착 | 그 밖 | 교사와 같은 끝 | 같은 끝의 \|시간 차\| 중앙값 / 최대 | \|거리 차\| 중앙값 |
+|---|---|---|---|---|---|---|---|---|---|
+| teacher | 10 | 10 | 0 | 0 | 0 | - | - | - | - |
+| teacher_b(같은 실행 다시) | 10 | 10 | 0 | 0 | 0 | - | 10 | 0.0 / 0.0 s | 0.0 m |
+| replay(교사가 달린 길을 `--traj-policy`로) | 10 | 10 | 0 | 0 | 0 | - | 10 | 0.0 / 0.1 s | 0.1 m |
+| route_cv(점검 시점 7개) | 7 | 0 | 2 | 1 | 1(시간 끝) | 차로 이탈 3, 목적지 지남 1 | 0 | - | - |
+
+- **외부 궤적 길이 교사를 그대로 재현합니다.** replay는 열 띠 모두 교사와 끝이 같고 시간 차가 0.1 s 안, 거리 차가 0.1 m 안입니다. 위치 차는 에피소드 내내 수 cm입니다(drive4-road2: 0.00–0.04 m). 시뮬레이터는 같은 시드에서 결정적이라(teacher_b 차이 0) 이 차이가 따르기 오차의 전부입니다.
+- 처음 replay(고치기 전)는 drive4-road2에서 교사가 도착한 뒤 마지막 기록 속도 0.11 m/s로 계속 굴러 목적지를 20 m 지났습니다(`passed_destination`). 궤적 끝을 지나면 그 점에 서도록 고쳤고(`TrajFollow::accel`, 시험 `CityTrajFollow`) 그 뒤 도착 227.1 s로 교사와 같습니다.
+- route_cv(지금 속도로 경로 선)는 예상대로 앞차를 받고(2), 곡선에서 차로를 벗어나고(3), 적색을 지나고(1), 목적지에서 서지 않습니다(1). 하네스가 나쁜 정책을 나쁘게 잽니다.
+
+### 손으로 만든 사례: 적색에 서는 궤적과 지나는 궤적 (`apps/sim/out/s91-red`, 교통 없음)
+
+de-city-2500, drive2-exit, drive3-city, drive4-town의 자기 경로, 시드 7·8, `--no-traffic --max-standing-s 120`. `rule_stop`과 `rule_stop --ignore-lights`는 신호 정지 하나만 다르므로, 교사가 적색에 선 곳에서 뒤의 것은 적색을 지나야 합니다(미리 아는 결과).
+
+| 정책 | 실행 | 적색 통과(실행) | 끝 |
+|---|---|---|---|
+| teacher | 8 | 0 (0) | 도착 6, 띠 끝 2 |
+| rule_stop | 8 | 0 (0) | 도착 4, 차로 이탈 2(drive4-town), 띠 끝 너머에서 provider가 답하지 않음 2(de-city) |
+| rule_stop `--ignore-lights` | 8 | 10 (4): de-city 4·4, drive2-exit s8000 1, drive4-town s7000 1 | 같음 |
+
+- 예상대로 서는 쪽은 0, 지나는 쪽은 적색을 만난 모든 곳에서 셌습니다. drive3-city와 drive2-exit s7000은 두 정책의 시각·끝이 같습니다(적색을 만나지 않음).
+- 이 배치는 `rule_stop`에 곡선 속도를 넣기 전 판(drive4-town의 차로 이탈은 곡선을 66 km/h로 들어간 것)과 뒤 판이 섞여 있습니다. 곡선 속도를 넣은 판으로 다시 돌리는 것은 `s91-red2`(아래)입니다. de-city의 두 정책은 목적지 없는 띠 끝에서 서지 않고 지나가 provider가 띠 밖에서 멈췄습니다(`provider_error`; 교사는 그 전에 `lane_end`).
+
+### 비교 (진행 중)
+
+학습 자료(`apps/sim/out/s91-train`): 위 명령으로 시드 1–3, 30분 동안 계획 345개 가운데 258개를 캐시에 넣음(`traj inspect` 점검: 오류 0, v2, 상황 수 신호 정지 12,136·양보 1,966·따라가기 13,814·빈 길 31,416·교차로 회전 12,372·차선 변경 1,544, 56k 줄 시점). 그 뒤 `single-100k` 학습(30 epoch, 8분 상한), 교통 없는 `s91-red2`(teacher, rule_stop, rule_stop_nolights, net), 시드 8·9의 S42 띠 12개 자기 경로(`--lanes all`) `s91-eval`(teacher, route_cv, rule_stop, net)이 이어서 돕니다. 결과는 `apps/sim/out/s91-red2/summary.md`, `apps/sim/out/s91-eval/summary.md`에 쓰이고 아직 이 절에 옮기지 않았습니다.
+
 ## 파일 (실제 지도 시뮬레이터)
 
 | 파일 | 내용 |
@@ -831,13 +896,15 @@ py -3 -I apps/sim/python/city_strips.py make --route research/junction_turn/lane
 | `src/city/graph.*` | C1 읽기, 덤프의 우선권·교차 레코드, 기하 충돌 지점, 신호 키, 격자 찾기 |
 | `src/city/signals.*` | 신호 시간표, 상태, SemaphoreState 항목 |
 | `src/city/city_traffic.*` | AI 교통(S47: `no_vehicles` 길 안 씀, 자차 상자와 3 s 휩쓸 영역, 합류는 3 s 안에 올 자차 뒤로, 맞은편 자차에게 차로 안에서 비키기, 줄 뒤 차·먼저 기다린 차 규칙, 높이 차 3 m); S51: 놓는 차(`Injection`, `inject`), 자차 때문에 줄인 까닭(`for_ego`); S54: 게임식 자차 시각과 대기 풀기(`ego_game_timing`), 트럭 길 앞 정지(`stop_short`, `short_of_ego`, `ego_path_in_way`), 비키기 스위치(`ego_shift`) |
-| `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일 |
+| `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일; S91: 한 줄 묻고 답하는 자식 프로세스(`LineProcess`, provider와 궤적 정책이 같이 씀) |
+| `src/city/traj_follow.*` | S91: 외부 궤적 따르기(`TrajFollow`: 세로 요청, 쓰는 차로에 대한 옆 기준) |
 | `src/city/city_sim.*` | 자차, planner, drive_speed 횡방향·종방향 사슬, 지표, 기록, 표본(C7 v2), `samples.meta.json`; S47: AI에게 넘기는 자차 상자와 휩쓸 영역 예측(`predict_sweep`), 충돌 기록(`metrics.json`의 `collision`); S51: 놓기, 회전 기록(`watch_turns`), AI 감속과 서로 기다림(`watch_ai_for_ego`), `--turn-conflicts`(C9); S54: 자차의 앞 경로(`predict_path`), 교착의 끝, C9의 모든 구간 시간과 `inside`, `--turn-predictor` |
 | `src/city/truck_plant.hpp` | 자차 횡방향 플랜트(S36): 측정 조향 1차와 굴절차 운동학 |
 | `src/city/city_main.cpp` | `sim_city` 명령 |
-| `tests/city_test.cpp` | 합성 교차로 시험 26개(S54의 `CityAiTimesTheTruckAsTheGame`, `CityAiStopsShortOfTheTruckPath`는 위 "S54" 절; S51의 `CityInjectedVehicle`, `CityTurnWaitsForOncoming`, `CityTurnGoesPastFarStandingCar`, `CityTurnBlockedByStandingVan`은 위 "좁은 회전과 맞은편 차"): `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs`, S36의 `CityPlantTurns`(플랜트만: 조향 1차의 정상값, 효과 축거의 요 각속도, 원 위의 연결각, 정지 상태의 상한), `CityEgoTracksTheLane`(0.6 m 옆에서 LCC 합류로 중심에 돌아옴, 2.4 m 옆은 1 s 뒤 `lane_departure`, snap은 차로 위), `CityEgoTurnsAtTheJunction`(반경 15 m 좌회전: 추적 오차 0.17 m, 트레일러가 안쪽으로 0.99 m 차로 밖, 연결각 0.52 rad), `CityEgoChangesLane`(경로 출구 event로 planner가 왼쪽 깜빡이, 3 s 뒤 `drive_speed`의 깜빡이 차선 변경이 왼쪽 차로 파일로 합류), `CitySamplesV2`(C7 v2의 모든 칸, 앞 궤적 0.1 s 간격 80점, 자차 좌표계, 물체 과거, meta, SHA-256), S47의 `CityAiKeepsOutOfTheEgoSweep`(차로 밖 자차의 트레일러가 가로놓인 곡선: 다가오는 차는 진입선에서 "ego"로, 교차로 안의 차는 트레일러 앞에서 섬; 진입선 바로 너머를 덮는 예측 상자가 있는 동안 기다리다 없어지면 지나감), `CityAiQueueHeadGoes`(직진 곡선을 가로지르는 회전 곡선의 줄 맨 앞 차가 바로 뒤 직진 차에게 양보하지 않음; S47 전 규칙으로는 26.7 s에 강제 진입), `CityAiMergesBehindTheEgo`(한 prefab 안에서 자차 차로로 합쳐지는 곡선의 느린 차가 3 s 안에 합류 지점에 올 20 m/s 자차 뒤로 들어감; S47 전 규칙으로는 예측 상자를 자차 속도의 앞차로 보고 트레일러 옆으로 들어감), `CityAiKeepsOffNoVehicleRoads`(`no_vehicles`로 표시한 남북 도로에는 처음 배치·진입 생성·다음 차로 고르기 모두 없음) |
+| `tests/city_test.cpp` | S91의 `CityTrajFollow`(곧은 차로에서 손으로 푼 값: 궤적 위 같은 속도면 요청 0, 2 m 뒤·1 m/s 느리면 2.5 m/s²와 그 상한, 1 m 옆 기준과 기울기 0.1의 방향 atan 0.1, 서 있는 궤적의 잡기, 점 하나인 답은 앞 궤적 유지)와 합성 교차로 시험 26개(S54의 `CityAiTimesTheTruckAsTheGame`, `CityAiStopsShortOfTheTruckPath`는 위 "S54" 절; S51의 `CityInjectedVehicle`, `CityTurnWaitsForOncoming`, `CityTurnGoesPastFarStandingCar`, `CityTurnBlockedByStandingVan`은 위 "좁은 회전과 맞은편 차"): `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs`, S36의 `CityPlantTurns`(플랜트만: 조향 1차의 정상값, 효과 축거의 요 각속도, 원 위의 연결각, 정지 상태의 상한), `CityEgoTracksTheLane`(0.6 m 옆에서 LCC 합류로 중심에 돌아옴, 2.4 m 옆은 1 s 뒤 `lane_departure`, snap은 차로 위), `CityEgoTurnsAtTheJunction`(반경 15 m 좌회전: 추적 오차 0.17 m, 트레일러가 안쪽으로 0.99 m 차로 밖, 연결각 0.52 rad), `CityEgoChangesLane`(경로 출구 event로 planner가 왼쪽 깜빡이, 3 s 뒤 `drive_speed`의 깜빡이 차선 변경이 왼쪽 차로 파일로 합류), `CitySamplesV2`(C7 v2의 모든 칸, 앞 궤적 0.1 s 간격 80점, 자차 좌표계, 물체 과거, meta, SHA-256), S47의 `CityAiKeepsOutOfTheEgoSweep`(차로 밖 자차의 트레일러가 가로놓인 곡선: 다가오는 차는 진입선에서 "ego"로, 교차로 안의 차는 트레일러 앞에서 섬; 진입선 바로 너머를 덮는 예측 상자가 있는 동안 기다리다 없어지면 지나감), `CityAiQueueHeadGoes`(직진 곡선을 가로지르는 회전 곡선의 줄 맨 앞 차가 바로 뒤 직진 차에게 양보하지 않음; S47 전 규칙으로는 26.7 s에 강제 진입), `CityAiMergesBehindTheEgo`(한 prefab 안에서 자차 차로로 합쳐지는 곡선의 느린 차가 3 s 안에 합류 지점에 올 20 m/s 자차 뒤로 들어감; S47 전 규칙으로는 예측 상자를 자차 속도의 앞차로 보고 트레일러 옆으로 들어감), `CityAiKeepsOffNoVehicleRoads`(`no_vehicles`로 표시한 남북 도로에는 처음 배치·진입 생성·다음 차로 고르기 모두 없음) |
 | `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv`의 mcap·matplotlib) |
 | `python/city_strips.py` | S42: 경로 파일을 따라 띠 만들기(자르기, provider `--export-lane-graph --route`, 덤프, 차로별 출발 자세), 경로 없이 만든 띠의 경로 파일과 회전 이탈 경로(C1과 덤프로) |
 | `python/city_batch.py` | S42: 띠·시드·옵션 목록(plan), 병렬 실행(run: 기본 2개, 낮은 우선순위, 끝난 것 건너뜀), 요약(summary: 끝 이유, 실시간 대비, 차선 변경 줄); S54: `plan --common-args`, `run --drop-samples` |
 | `python/turn_scenes.py` | S51: 연구 사례 띠, 좁은 회전 장면 계획(맞은편 차 놓기), 전후 실행(`run`, `both`), 회전 요약과 비교; S54: `run --set line`, `--sim-args`, `identity`, `table`, 교착·AI 대기·C9 시간 요약 |
 | `python/test_city_strips.py` | S42: 위 두 도구의 시험(합성 띠, 게임·provider 없음). ctest 이름 `StripTools` |
+| `python/traj_policy.py`, `python/closed_loop.py` | S91: `--traj-policy`의 정책(replay, route_cv, rule_stop, net), 닫힌 고리 평가의 계획·실행·요약 |
