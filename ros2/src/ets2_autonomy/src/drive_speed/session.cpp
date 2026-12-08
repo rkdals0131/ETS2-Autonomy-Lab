@@ -710,10 +710,11 @@ End DriveSession::session(double set_speed) {
             // a stop cancelled, a lead pulling away) launches the truck before (the header's rule).
             start_done=start_sequence.done() && pilot_started;
             if(pilot_started && hold_release.start_pending()) pilot_wait="acc_hold";
-            // Nobody steering while driving: LCC steers, yields to the driver's stick, or the driver steers off the lane.
+            // Nobody steering while driving: LCC steers, yields to the driver's stick, the driver steers off the lane,
+            // or MPPI steered the last frame.
             if(pilot_started) {
                 std::vector<std::string> lines;
-                const bool steered=lcc && (lcc_state==Lcc::Active || lcc_state==Lcc::Yield || driver_steering);
+                const bool steered=lcc && (lcc_state==Lcc::Active || lcc_state==Lcc::Yield || driver_steering || mppi_driving);
                 steer_out=steer_watch.update(session_t,steered,frame.vehicle->speed_mps,no_lane,lines);
                 for(const auto& line:lines) std::cout<<line<<std::endl;
                 if(steer_out.resumed) hold_release.start();
