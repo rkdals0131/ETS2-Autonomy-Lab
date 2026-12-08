@@ -11,7 +11,7 @@ replay: the teacher run's own driven path through --traj-policy (the harness che
 traj_policy.py's policies. teacher runs first, the rest after. A run with metrics.json is done.
 
 summary: per policy the end reasons, collisions, red light crossings, finished runs (arrived, or the
-strip's end on a route without a destination: left_strip, lane_end), the deadlocks (standing, stuck,
+strip's end on a route without a destination: left_strip; lane_end, where the stack stops), the deadlocks (standing, stuck,
 timeout), travel time on the runs both the policy and the teacher finished, comfort from
 episode.jsonl (0.2 s: longitudinal jerk, lateral acceleration v x yaw rate, lateral jerk; p95 over
 the moving rows, the episode's largest), the per strip table and the pairs with the teacher. Writes
@@ -40,6 +40,11 @@ ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
 FINISHED = ("arrived", "left_strip", "lane_end")
+
+
+def finished(r):
+    """Arrived; the lane end (the stack stops there); off the strip's end only on a route without a destination."""
+    return r["end"] in ("arrived", "lane_end") or (r["end"] == "left_strip" and r["route_kind"] == "turn")
 DEADLOCK = ("standing", "stuck", "timeout")
 
 
@@ -171,8 +176,8 @@ def load(out, runs):
 def aggregate(rows, teacher_by_base):
     n = len(rows)
     ends = collections.Counter(r["end"].split(":")[0] for r in rows)
-    fin = [r for r in rows if r["end"] in FINISHED]
-    both = [(r, teacher_by_base[r["base"]]) for r in fin if r["base"] in teacher_by_base and teacher_by_base[r["base"]]["end"] in FINISHED]
+    fin = [r for r in rows if finished(r)]
+    both = [(r, teacher_by_base[r["base"]]) for r in fin if r["base"] in teacher_by_base and finished(teacher_by_base[r["base"]])]
     c = [r["comfort"] for r in rows if r["comfort"]]
     mean = lambda k: float(np.mean([x[k] for x in c])) if c else float("nan")  # noqa: E731
     return {"runs": n, "ends": dict(ends), "finished": len(fin), "collisions": sum(r["collisions"] for r in rows),
@@ -217,7 +222,7 @@ def summary(args):
              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for p in pols:
         a = agg[p]
-        other = {k: v for k, v in a["ends"].items() if k not in FINISHED + DEADLOCK + ("collision",)}
+        other = {k: v for k, v in a["ends"].items() if k not in ("arrived", "lane_end") + DEADLOCK + ("collision",)}
         lines.append(f"| {p} | {a['runs']} | {a['finished']} | {a['collisions']} ({a['collision_runs']}) | {a['reds']} ({a['red_runs']}) | {a['deadlocks']} | "
                      f"{', '.join(f'{k} {v}' for k, v in sorted(other.items())) or '-'} | {f(a['distance_km'], 1)} | {f(a['time_ratio'])} ({a['both_finished']}) | "
                      f"{f(a['jerk_p95'])} | {f(a['lat_acc_p95'])} / {f(a['lat_acc_max'])} | {f(a['lat_jerk_p95'])} |")
