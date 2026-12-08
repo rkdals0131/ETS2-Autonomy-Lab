@@ -5,7 +5,9 @@
 // A frame cell (i, j) is the square centred at origin + R(yaw) ((i + 0.5) cell, (j + 0.5) cell), values
 // -1 unknown, 0 observed road, 60 an obstacle a GT vehicle explains, 100 one no GT vehicle explains.
 // Each frame cell is sampled at sub-points cell_m apart, so a world cell gets the value of every frame
-// cell that covers part of it; per frame a world cell keeps its sources' largest value. 100 adds hit, 0
+// cell that covers part of it; per frame a world cell keeps its sources' largest value. A world-aligned
+// frame of the map's own cells (perception/occupancy.hpp WorldGrid, /ets2/perception/occupancy_near)
+// maps each frame cell onto exactly one world cell. 100 adds hit, 0
 // subtracts miss (clamped to [min_evidence, max_evidence]); 60 and -1 leave the evidence as it is (GT
 // vehicles come from GT, a cell out of view keeps what was seen). Between frames the evidence decays as
 // exp(-dt / decay_s). Obstacle: evidence >= obstacle_at. Seen: observed as road at least once.

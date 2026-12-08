@@ -60,6 +60,46 @@ TEST(Occupancy,TrailerBoxHangsFromTheKingpin) {
     EXPECT_FALSE(perception::rig_boxes(x,y,yaw,NAN,control::RigModel{}).trailer.has_value());
 }
 
+// The near grid, by hand. Truck at (100.3, 50.1) heading 30 deg; window 10 m behind, 60 m ahead, 12 m each
+// side. Its corners: x 100.3 + {-14.660, -2.660, 45.962, 57.962}, y 50.1 + {5.392, -15.392, 40.392, 19.608},
+// so x 85.640..158.262 and y 34.708..90.492: 0.25 m cells 342..633 and 138..361, origin (85.5, 34.5),
+// 292 x 224 cells. A post of returns at x 110.05..110.55, y 52.1..52.4, 0.6..2.0 m (u 9.7, v -3.1 from the
+// truck) marks exactly cells 440..442 x 208..209. Road returns at every cell centre of x 85..125,
+// y 34..70 (none under the post).
+TEST(Occupancy,NearGridIsWorldAlignedAndOneCellPerReturn) {
+    const double ex=100.3,ey=50.1,eyaw=std::numbers::pi/6;
+    std::vector<Point> pts;
+    const auto under_post=[](double x,double y){return x>=110.05 && x<=110.55 && y>=52.1 && y<=52.4;};
+    for(int i=340;i<500;++i) for(int j=136;j<280;++j) {
+        const double x=(i+.5)*.25,y=(j+.5)*.25;
+        if(!under_post(x,y)) pts.push_back({x,y,0});
+    }
+    for(double z=.6;z<=2.0+1e-9;z+=.35) {
+        for(double x=110.05;x<=110.55+1e-9;x+=.05) {pts.push_back({x,52.1,z});pts.push_back({x,52.4,z});}
+        for(double y=52.1;y<=52.4+1e-9;y+=.05) {pts.push_back({110.05,y,z});pts.push_back({110.55,y,z});}
+    }
+    perception::Params plain,with_near;with_near.near_cell=.25;with_near.near_behind=10;with_near.near_ahead=60;with_near.near_side=12;
+    const auto a=perception::analyze(pts,ex,ey,eyaw,{},{},{},4.658,plain);
+    const auto r=perception::analyze(pts,ex,ey,eyaw,{},{},{},4.658,with_near);
+    EXPECT_EQ(a.near_grid.nx,0);
+    EXPECT_EQ(a.cells,r.cells);   // the ego-aligned grid as without the near grid
+    const auto& g=r.near_grid;
+    EXPECT_DOUBLE_EQ(g.cell,.25);EXPECT_DOUBLE_EQ(g.origin_x,85.5);EXPECT_DOUBLE_EQ(g.origin_y,34.5);
+    ASSERT_EQ(g.nx,292);ASSERT_EQ(g.ny,224);
+    const auto at=[&](int i,int j){return g.cells[size_t(j-138)*size_t(g.nx)+size_t(i-342)];};
+    int obstacles=0;
+    for(int8_t v:g.cells) obstacles+=v==100;
+    EXPECT_EQ(obstacles,6);
+    for(int i=440;i<=442;++i) for(int j=208;j<=209;++j) EXPECT_EQ(at(i,j),100) << i << "," << j;
+    EXPECT_EQ(at(439,208),0);EXPECT_EQ(at(443,209),0);EXPECT_EQ(at(441,207),0);EXPECT_EQ(at(441,210),0);
+    // The truck's own cell (u 0.07): road. The cell at (89.875, 44.125), u -12.02: outside the window (-1),
+    // though the ego-aligned grid (20 m behind) sees it.
+    EXPECT_EQ(at(401,200),0);
+    EXPECT_EQ(at(359,176),-1);
+    // Beyond the road returns (x 125..): unknown.
+    EXPECT_EQ(at(520,220),-1);
+}
+
 TEST(Occupancy,ObstacleOnTheLaneIsBlocked) {
     auto pts=road();block(pts,40,42,-1,1,1.5);
     const auto r=analyze(pts);

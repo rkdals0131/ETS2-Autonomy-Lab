@@ -46,7 +46,6 @@
 #include "control/pad_trigger.hpp"
 #include "control/maneuver.hpp"
 #include "control/make_room.hpp"
-#include "perception/occupancy.hpp"
 #include "planning/zone_detour_runner.hpp"
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include "planning/junction_yield.hpp"
@@ -130,18 +129,6 @@ int main(int argc,char** argv) {
     const auto zone_clock=[&] {return std::chrono::duration<double>(Clock::now()-zone_clock_start).count();};
     planning::ZoneDetourRunner zone_runner{control::RigModel{}};
     drive_io::Subscription zone_grids;
-    if(zone_detour_on) zone_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy",rclcpp::QoS(1),
-        [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
-            const auto& q=m->info.origin.orientation;
-            const double yaw=2*std::atan2(q.z,q.w),c=std::cos(yaw),sn=std::sin(yaw);
-            const perception::Params grid;
-            perception::GridFrame f;
-            f.nx=int(m->info.width);f.ny=int(m->info.height);f.cell=m->info.resolution;f.yaw=yaw;
-            f.origin_x=m->info.origin.position.x;f.origin_y=m->info.origin.position.y;
-            f.ego_x=f.origin_x+grid.behind*c-grid.side*sn;f.ego_y=f.origin_y+grid.behind*sn+grid.side*c;
-            f.cells=std::span<const std::int8_t>(m->data.data(),m->data.size());
-            zone_runner.on_grid(f,zone_clock());
-        });
     // turn_predictor ("velocity", "line" or "intent"; default junction_turn's, velocity; can be set while
     // running): the turn conflicts' prediction of the traffic, straight on at each vehicle's velocity, along
     // the scene's lanes, or along the scene's lanes the game's plan for the vehicle runs on (the traffic's E4 arrays,
@@ -262,6 +249,19 @@ int main(int argc,char** argv) {
     // The latest message of every input with its arrival time (frame_inputs.hpp: which are game
     // ground truth, which the game's telemetry); each control frame works on a snapshot of it.
     FrameInputs live;
+    // The zone detour's local map from the occupancy node's near grid (world-aligned, the map's own cells);
+    // the map keeps what lies around the truck's latest GT pose.
+    if(zone_detour_on) zone_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
+        [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
+            const auto& q=m->info.origin.orientation;
+            perception::GridFrame f;
+            f.nx=int(m->info.width);f.ny=int(m->info.height);f.cell=m->info.resolution;f.yaw=2*std::atan2(q.z,q.w);
+            f.origin_x=m->info.origin.position.x;f.origin_y=m->info.origin.position.y;
+            f.ego_x=live.pose_received?live.ego_x:f.origin_x+f.nx*f.cell/2;
+            f.ego_y=live.pose_received?live.ego_y:f.origin_y+f.ny*f.cell/2;
+            f.cells=std::span<const std::int8_t>(m->data.data(),m->data.size());
+            zone_runner.on_grid(f,zone_clock());
+        });
     // The yard mode's traffic (planning/yard_session.hpp: parked vehicles and trailers, standing traffic), from
     // the same GT messages as live.actors.
     std::vector<planning::YardTrafficBox> yard_traffic;

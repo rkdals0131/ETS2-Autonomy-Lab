@@ -2,6 +2,9 @@
 // - /ets2/perception/occupancy (OccupancyGrid, world, ego-aligned 120 x 40 m, 0.5 m): -1
 //   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle
 //   explains, 100 one it does not;
+// - /ets2/perception/occupancy_near (OccupancyGrid, world-aligned, built only while it has subscribers):
+//   the same values in the near window (perception/occupancy.hpp Params::near_*), in the cells of the
+//   zone detour's local map (perception/local_map.hpp), -1 outside that window;
 // - /ets2/perception/obstacles (MarkerArray, Foxglove; built only while it has subscribers):
 //   unexplained obstacle points red, overhead
 //   orange, explained grey, the rig's swept body blue, and a bar across the lane at the first
@@ -18,6 +21,7 @@
 #include "control/node_spin.hpp"
 #include "control/path_following.hpp"
 #include "perception/lidar_input.hpp"
+#include "perception/local_map.hpp"
 #include "perception/occupancy.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
@@ -147,12 +151,13 @@ int main(int argc,char** argv) {
             if(m->truck_front_m>0) truck_front=m->truck_front_m;
         });
         auto grid_pub=node->create_publisher<nav_msgs::msg::OccupancyGrid>("/ets2/perception/occupancy",rclcpp::QoS(1));
+        auto near_pub=node->create_publisher<nav_msgs::msg::OccupancyGrid>("/ets2/perception/occupancy_near",rclcpp::QoS(1));
         auto marker_pub=node->create_publisher<visualization_msgs::msg::MarkerArray>("/ets2/perception/obstacles",rclcpp::QoS(1));
         auto blocked_pub=node->create_publisher<std_msgs::msg::Float32>("/ets2/perception/blocked_m",rclcpp::QoS(1));
         // The followed lane: path_file read again when its modification time changes (checked every second).
         std::optional<LanePath> lane;auto next_lane=Clock::now();
         std::optional<std::filesystem::file_time_type> lane_written;
-        std::cout<<"Occupancy: /ets2/lidar/*/"<<lidar_input<<" + GT -> /ets2/perception/{occupancy,obstacles,blocked_m}"<<std::endl;
+        std::cout<<"Occupancy: /ets2/lidar/*/"<<lidar_input<<" + GT -> /ets2/perception/{occupancy,occupancy_near,obstacles,blocked_m}"<<std::endl;
         double last_blocked=NAN;
         auto timer=node->create_wall_timer(100ms,[&] {
             const auto now=Clock::now();
@@ -199,7 +204,9 @@ int main(int argc,char** argv) {
                 for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=1) {const auto q=lane->at(s);path.push_back({q.x,q.y});}
             } else for(double s=0;s<=120;s+=1) path.push_back({p.x+s*std::cos(yaw),p.y+s*std::sin(yaw)});
             const auto body=perception::sweep(path,p.x,p.y,yaw,trailer_yaw,rig);
-            const auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,body,rig.front_m);
+            perception::Params params;
+            if(near_pub->get_subscription_count()>0) params.near_cell=perception::LocalMapSettings{}.cell_m;
+            auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,body,rig.front_m,params);
             nav_msgs::msg::OccupancyGrid grid;
             grid.header.stamp=rclcpp::Time(int64_t(cloud_t*1e9));grid.header.frame_id="world";
             grid.info.resolution=float(r.cell);grid.info.width=uint32_t(r.nx);grid.info.height=uint32_t(r.ny);
@@ -207,6 +214,15 @@ int main(int argc,char** argv) {
             grid.info.origin.orientation.z=std::sin(r.yaw/2);grid.info.origin.orientation.w=std::cos(r.yaw/2);
             grid.data=r.cells;
             grid_pub->publish(grid);
+            if(r.near_grid.nx>0) {
+                nav_msgs::msg::OccupancyGrid near_msg;
+                near_msg.header=grid.header;
+                near_msg.info.resolution=float(r.near_grid.cell);near_msg.info.width=uint32_t(r.near_grid.nx);near_msg.info.height=uint32_t(r.near_grid.ny);
+                near_msg.info.origin.position.x=r.near_grid.origin_x;near_msg.info.origin.position.y=r.near_grid.origin_y;near_msg.info.origin.position.z=p.z;
+                near_msg.info.origin.orientation.w=1;
+                near_msg.data=std::move(r.near_grid.cells);
+                near_pub->publish(near_msg);
+            }
             // Foxglove and the launcher's recorder while it records.
             if(marker_pub->get_subscription_count()>0) {
                 visualization_msgs::msg::MarkerArray markers;

@@ -15,6 +15,9 @@
 //   (canopies, branches, sign boards): overhead, shown, not counted.
 // - The grid (ego-aligned, x ahead) holds -1 unknown, 0 observed road, 30 overhead, 60 explained,
 //   100 counted obstacle.
+// - The near grid (Params::near_cell): the same values for the returns near the truck, binned straight
+//   into world-aligned cells, so a gap between two obstacles is seen narrower by at most one cell at
+//   each side (the ego-aligned grid's cell, re-sampled into world cells, loses up to both sizes at each).
 // - The path check: the rig's swept body (sweep below: tractor and trailer footprints along the
 //   followed lane, the trailer off-tracking by control/rig_model.hpp's kinematics) plus sweep_margin_m;
 //   a stretch is blocked when min_points counted points within cluster_m of each other along the path
@@ -154,11 +157,24 @@ struct Params {
     double ground_reach_m=1.2;
     double sweep_margin_m=.15;                     // around the swept body
     double cluster_m=2;int min_points=3;
+    // The near grid (Result::near_grid): the returns from near_behind behind to near_ahead ahead and near_side
+    // each side of the truck (within the grid's extent), with the grid's value of each return, in
+    // world-aligned cells of near_cell. near_cell 0: none.
+    double near_behind=10,near_ahead=60,near_side=20,near_cell=0;
+};
+
+// World-aligned cells: cell (i, j) is [(ix0 + i) cell, (ix0 + i + 1) cell) x [(iy0 + j) cell, ...) with
+// origin = (ix0 cell, iy0 cell), ix0 and iy0 integers, so a world-fixed map of the same cell size
+// (perception/local_map.hpp) takes each cell as one of its own. Row-major by j.
+struct WorldGrid {
+    int nx=0,ny=0;double origin_x=0,origin_y=0,cell=0;
+    std::vector<int8_t> cells;
 };
 
 struct Result {
     int nx=0,ny=0;double origin_x=0,origin_y=0,yaw=0,cell=0;   // grid: cell (i,j) at origin + R(yaw)*((i+.5)c,(j+.5)c)
     std::vector<int8_t> cells;
+    WorldGrid near_grid;                                           // Params::near_cell > 0; -1 outside the near window
     // Unexplained obstacle points: counted (on the ground) and overhead (hanging); explained.
     std::vector<Point> unexplained,overhead,explained;
     double blocked_m=std::numeric_limits<double>::infinity();      // the first blocked stretch (the header)
@@ -210,16 +226,41 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
         k.h=k.w.z-ground[size_t(k.ti)*ty+k.tj];
         if(k.h>p.ground_band) if(const auto i=index(k.u,k.v)) foot[*i]=std::min(foot[*i],k.h);
     }
-    const auto set=[&](double u,double v,int8_t value) {if(const auto i=index(u,v)) r.cells[*i]=std::max(r.cells[*i],value);};
+    // The near window in the ego frame and its world-aligned bounding cells.
+    const double near_behind=std::min(p.near_behind,p.behind),near_ahead=std::min(p.near_ahead,p.ahead),near_side=std::min(p.near_side,p.side);
+    const bool with_near=p.near_cell>0 && near_behind+near_ahead>0 && near_side>0;
+    std::int64_t near_i0=0,near_j0=0;
+    if(with_near) {
+        double lo_x=inf,hi_x=-inf,lo_y=inf,hi_y=-inf;
+        for(const double u:{-near_behind,near_ahead}) for(const double v:{-near_side,near_side}) {
+            const double x=ego_x+u*c-v*s,y=ego_y+u*s+v*c;
+            lo_x=std::min(lo_x,x);hi_x=std::max(hi_x,x);lo_y=std::min(lo_y,y);hi_y=std::max(hi_y,y);
+        }
+        auto& g=r.near_grid;
+        g.cell=p.near_cell;
+        near_i0=std::int64_t(std::floor(lo_x/g.cell));near_j0=std::int64_t(std::floor(lo_y/g.cell));
+        g.origin_x=double(near_i0)*g.cell;g.origin_y=double(near_j0)*g.cell;
+        g.nx=int(std::int64_t(std::floor(hi_x/g.cell))-near_i0+1);g.ny=int(std::int64_t(std::floor(hi_y/g.cell))-near_j0+1);
+        g.cells.assign(size_t(g.nx)*size_t(g.ny),-1);
+    }
+    const auto set=[&](const Kept& k,int8_t value) {
+        if(const auto i=index(k.u,k.v)) r.cells[*i]=std::max(r.cells[*i],value);
+        if(!with_near || k.u< -near_behind || k.u>=near_ahead || k.v< -near_side || k.v>=near_side) return;
+        auto& g=r.near_grid;
+        const std::int64_t i=std::int64_t(std::floor(k.w.x/g.cell))-near_i0,j=std::int64_t(std::floor(k.w.y/g.cell))-near_j0;
+        if(i<0 || j<0 || i>=g.nx || j>=g.ny) return;
+        auto& cell=g.cells[size_t(j)*size_t(g.nx)+size_t(i)];
+        cell=std::max(cell,value);
+    };
     for(const auto& k:kept) {
-        if(k.h<=p.ground_band) {set(k.u,k.v,0);continue;}
+        if(k.h<=p.ground_band) {set(k,0);continue;}
         if(k.h<p.min_height || k.h>p.max_height) continue;
         const bool explained=std::any_of(object_tests.begin(),object_tests.end(),[&](const BoxTest& b){return b.contains(k.w.x,k.w.y);});
-        if(explained) {r.explained.push_back(k.w);set(k.u,k.v,60);continue;}
+        if(explained) {r.explained.push_back(k.w);set(k,60);continue;}
         const auto i=index(k.u,k.v);
         const bool standing=i && foot[*i]<=p.ground_reach_m;
         (standing?r.unexplained:r.overhead).push_back(k.w);
-        set(k.u,k.v,standing?100:30);
+        set(k,standing?100:30);
     }
     // Counted points the swept body meets, by the front bumper's lane distance at the first station that does.
     if(!body.empty()) {

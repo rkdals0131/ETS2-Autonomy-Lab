@@ -1,17 +1,21 @@
 // Zone detour: the local obstacle map, the lane sweep and the zone planner on real lane geometry.
 // Obstacles reach the planner only through occupancy frames (cells a polygon overlaps are 100, as a
-// LiDAR return anywhere in a cell marks it), and every plan is checked here with separate geometry:
-// the rig's rectangles from the trajectory's base_link points, the trailer re-integrated as a tractrix
-// of the kingpin, and convex-polygon distances to the obstacle polygons the scenario placed.
+// LiDAR return anywhere in a cell marks it, or the occupancy's grids from LiDAR-like returns), and every
+// plan is checked here with separate geometry: the rig's rectangles from the trajectory's base_link
+// points, the trailer re-integrated as a tractrix of the kingpin, and convex-polygon distances to the
+// obstacle polygons the scenario placed.
 #include "control/yard_follow.hpp"
 #include "perception/local_map.hpp"
+#include "perception/occupancy.hpp"
 #include "planning/zone_detour.hpp"
 #include "planning/zone_planner.hpp"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -192,6 +196,29 @@ TEST(LocalObstacleMap,EvidenceRules) {
     EXPECT_FALSE(rot.obstacle(-.6,-.6,.1));
 }
 
+// A world-aligned frame of the map's own 0.25 m cells at the toll lane's coordinates (origin -20108.25,
+// 8976.5, both multiples of 0.25): each frame cell is one world cell, none spreads into a neighbour.
+TEST(LocalObstacleMap,WorldAlignedFrameMapsCellOntoCell) {
+    perception::LocalObstacleMap map;
+    std::vector<std::int8_t> cells(3*2,perception::kCellRoad);
+    cells[0]=perception::kCellObstacle;        // x -20108.25..-20108.0, y 8976.5..8976.75
+    cells[1*3+2]=perception::kCellObstacle;    // x -20107.75..-20107.5, y 8976.75..8977.0
+    perception::GridFrame f;f.nx=3;f.ny=2;f.cell=.25;f.origin_x=-20108.25;f.origin_y=8976.5;f.yaw=0;f.cells=cells;
+    f.ego_x=f.origin_x;f.ego_y=f.origin_y;
+    map.integrate(f,0);map.integrate(f,.1);
+    EXPECT_EQ(map.size(),6u);
+    EXPECT_TRUE(map.obstacle(-20108.24,8976.51,.1));
+    EXPECT_TRUE(map.obstacle(-20108.01,8976.74,.1));
+    EXPECT_TRUE(map.obstacle(-20107.74,8976.76,.1));
+    // Their neighbours inside the frame: road twice, -0.5 exp(-0.1 / 30) - 0.5.
+    EXPECT_NEAR(map.evidence(-20107.99,8976.51,.1),-.5*std::exp(-.1/30)-.5,1e-5);
+    EXPECT_NEAR(map.evidence(-20108.24,8976.76,.1),-.5*std::exp(-.1/30)-.5,1e-5);
+    EXPECT_TRUE(map.seen(-20107.76,8976.74));
+    // Outside the frame: nothing.
+    EXPECT_FALSE(map.seen(-20108.26,8976.6));
+    EXPECT_FALSE(map.seen(-20108.1,8977.01));
+}
+
 // A bollard on the inside of the real toll lane's right turn (s 589-618, about 14 m radius, then 29 m):
 // steady off-tracking at R 14 m puts the trailer's no-slip point on sqrt(14.01^2 - 7.94^2) = 11.5 m, its
 // inner side 10.3 m from the centre, 3.7 m inside the lane; the tractor's inner side stays 1.25 m inside.
@@ -256,19 +283,30 @@ struct Checkpoint {
     std::vector<Poly> all;
     double gap_lo=NAN,gap_hi=NAN;
 };
+struct CheckpointScene {std::vector<Poly> observed;Poly truck;};
+CheckpointScene checkpoint_scene(const planning::ZoneLane& lane) {
+    CheckpointScene out;
+    for(const double c:{-8.25,-2.75,2.75,8.25}) out.observed.push_back(lane_box(lane,560,575,c-.75,c+.75));
+    out.observed.push_back(lane_box(lane,563,567,-1.5,1.5));
+    out.truck=lane_box(lane,558,574,-5.5-1.25,-5.5+1.25);
+    return out;
+}
+Checkpoint plan_checkpoint(const perception::LocalObstacleMap& map,const CheckpointScene& scene);
 Checkpoint checkpoint(double cell) {
     const auto l=toll_lane();
     const planning::ZoneLane lane(l.pts,l.s.front());
-    const control::RigModel model;
-    std::vector<Poly> islands;
-    for(const double c:{-8.25,-2.75,2.75,8.25}) islands.push_back(lane_box(lane,560,575,c-.75,c+.75));
-    const Poly blocked=lane_box(lane,563,567,-1.5,1.5);
-    const Poly truck=lane_box(lane,558,574,-5.5-1.25,-5.5+1.25);
-    auto observed=islands;observed.push_back(blocked);
+    const auto scene=checkpoint_scene(lane);
     perception::LocalObstacleMap map;
-    observe(map,lane_frame(lane,520),observed,0,3,cell);
+    observe(map,lane_frame(lane,520),scene.observed,0,3,cell);
+    return plan_checkpoint(map,scene);
+}
+Checkpoint plan_checkpoint(const perception::LocalObstacleMap& map,const CheckpointScene& scene) {
+    const auto l=toll_lane();
+    const planning::ZoneLane lane(l.pts,l.s.front());
+    const control::RigModel model;
+    const auto& truck=scene.truck;
     Checkpoint out;
-    out.all=observed;out.all.push_back(truck);
+    out.all=scene.observed;out.all.push_back(truck);
     // The narrowest free lateral span the map leaves in the left booth.
     for(double s=560.25;s<575;s+=.5) {
         const auto free_at=[&](double v) {const auto f=lane_frame(lane,s,v);return !map.obstacle(f.x,f.y,.2);};
@@ -320,6 +358,75 @@ TEST(ZonePlanner,CheckpointWithTheLaneBoothBlocked) {
         if(cell<.5) {ASSERT_TRUE(c.res.plan.ok) << c.res.plan.why;}
         if(c.res.plan.ok) expect_through_left_booth(c,name);
     }
+}
+
+// The same checkpoint as LiDAR returns through the occupancy (perception/occupancy.hpp) from the truck at
+// lane s 520: every face of the islands and the obstacle every 0.1 m at 0.6-2.0 m (a superset of what one
+// scan sees; the map gathers the faces over the approach), the GT truck's faces (explained), and road
+// returns every 0.15 m around them.
+// - The near grid's world-aligned 0.25 m cells: a face marks only the cell it lies in, which reaches at
+//   most 0.25 (|cos h| + |sin h|) across the lane at heading h (0.34 m at 119 deg), so the left booth
+//   looks at least 4.0 - 2 x 0.34 = 3.32 m wide and the plan must pass it.
+// - The ego-aligned 0.5 m grid re-sampled into the map's 0.25 m cells widens each island by up to a frame
+//   cell plus a world cell: the booth looks narrower than that, and no plan is found (the zone detour's
+//   finding on this checkpoint).
+TEST(ZonePlanner,CheckpointFromLidarReturnsPassesOnlyThroughTheNearGrid) {
+    const auto l=toll_lane();
+    const planning::ZoneLane lane(l.pts,l.s.front());
+    const auto scene=checkpoint_scene(lane);
+    const control::RigModel model;
+    std::vector<perception::Point> pts;
+    const auto outline=[&](const Poly& q,double top) {
+        for(std::size_t a=0;a<q.size();++a) {
+            const auto& p0=q[a];const auto& p1=q[(a+1)%q.size()];
+            const int n=std::max(1,int(std::ceil(std::hypot(p1[0]-p0[0],p1[1]-p0[1])/.1)));
+            for(int k=0;k<n;++k) for(double z=.6;z<=top+1e-9;z+=.35)
+                pts.push_back({p0[0]+(p1[0]-p0[0])*k/n,p0[1]+(p1[1]-p0[1])*k/n,z});
+        }
+    };
+    for(const auto& q:scene.observed) outline(q,2.0);
+    outline(scene.truck,3.4);
+    auto solid=scene.observed;solid.push_back(scene.truck);
+    for(double s=500;s<=620;s+=.15) for(double v=-12;v<=12;v+=.15) {
+        const auto f=lane_frame(lane,s,v);
+        if(std::none_of(solid.begin(),solid.end(),[&](const Poly& q){return inside({f.x,f.y},q);})) pts.push_back({f.x,f.y,0});
+    }
+    const auto ego=lane_frame(lane,520);
+    const auto tf=lane_frame(lane,566,-5.5);
+    perception::Params params;params.near_cell=perception::LocalMapSettings{}.cell_m;
+    const auto t0=std::chrono::steady_clock::now();
+    const auto r=perception::analyze(pts,ego.x,ego.y,ego.h,{perception::Box{tf.x,tf.y,tf.h,16,2.5}},{},{},model.front_m,params);
+    std::printf("checkpoint returns: %zu points, analyze with the near grid %.1f ms, near grid %d x %d\n",pts.size(),
+                std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count(),r.near_grid.nx,r.near_grid.ny);
+    ASSERT_GT(r.near_grid.nx,0);
+    ASSERT_FALSE(r.unexplained.empty());
+    ASSERT_FALSE(r.explained.empty());
+    perception::LocalObstacleMap near_map,coarse_map;
+    for(int k=0;k<3;++k) {
+        perception::GridFrame f;
+        f.nx=r.near_grid.nx;f.ny=r.near_grid.ny;f.cell=r.near_grid.cell;f.origin_x=r.near_grid.origin_x;f.origin_y=r.near_grid.origin_y;f.yaw=0;
+        f.cells=r.near_grid.cells;f.ego_x=ego.x;f.ego_y=ego.y;
+        near_map.integrate(f,.1*k);
+        perception::GridFrame g;
+        g.nx=r.nx;g.ny=r.ny;g.cell=r.cell;g.origin_x=r.origin_x;g.origin_y=r.origin_y;g.yaw=r.yaw;
+        g.cells=r.cells;g.ego_x=ego.x;g.ego_y=ego.y;
+        coarse_map.integrate(g,.1*k);
+    }
+    const auto fine=plan_checkpoint(near_map,scene);
+    std::printf("checkpoint returns, near grid: the map's narrowest free span in the left booth %.2f..%.2f m\n",fine.gap_lo,fine.gap_hi);
+    ASSERT_TRUE(fine.look.sweep.hit);
+    print_plan("checkpoint returns, near grid",fine.res);
+    const double h=lane.at(567).heading,narrowest=4.0-2*.25*(std::abs(std::cos(h))+std::abs(std::sin(h)));
+    EXPECT_GE(fine.gap_hi-fine.gap_lo,narrowest-.05);
+    EXPECT_LE(fine.gap_hi-fine.gap_lo,4.0);
+    ASSERT_TRUE(fine.res.plan.ok) << fine.res.plan.why;
+    expect_through_left_booth(fine,"checkpoint returns, near grid");
+    const auto coarse=plan_checkpoint(coarse_map,scene);
+    std::printf("checkpoint returns, 0.5 m grid: the map's narrowest free span in the left booth %.2f..%.2f m\n",coarse.gap_lo,coarse.gap_hi);
+    ASSERT_TRUE(coarse.look.sweep.hit);
+    print_plan("checkpoint returns, 0.5 m grid",coarse.res);
+    EXPECT_LT(coarse.gap_hi-coarse.gap_lo,narrowest);
+    EXPECT_FALSE(coarse.res.plan.ok);
 }
 
 // The yard follower drives the 0.25 m checkpoint plan on the rig model (steering rate 0.58 rad/s: 0.83
