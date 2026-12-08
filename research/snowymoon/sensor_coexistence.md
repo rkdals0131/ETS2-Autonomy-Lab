@@ -1,6 +1,6 @@
 # snowymoon 프록시와 센서 카메라 렌더의 공존: 우리 쪽 코드로 피할 수 있는가
 
-2026-10-22. 정적 조사만 했습니다(게임 실행·설치·커밋·게임 폴더 수정 없음). 표시는 ✔ 코드로 확인, △ 추정입니다. 배경은 [README](README.md) §4.3·§5·§10.11, [lessons](../../docs/history/lessons.md) "렌더러를 가로채는 모드", [docs/28](../../docs/legacy/28_render_pass_parallel_prototype.md) §2.1입니다.
+2026-10-22. 정적 조사만 했습니다(게임 실행·설치·커밋·게임 폴더 수정 없음). 표시는 ✔ 코드로 확인, △ 추정입니다. 배경은 [README](README.md) §4.3·§5·§10.11, [lessons](../../docs/project/lessons.md) "렌더러를 가로채는 모드", [docs/28](../../docs/legacy/28_render_pass_parallel_prototype.md) §2.1입니다.
 
 주소 표기: `dxgi+RVA`는 프록시(`d819c168…`, 이미지 베이스 `0x180000000`), 게임 RVA는 1.61.1.9입니다. 이 저장소의 게임 디컴파일(`research/ghidra/out/decomp/`)은 1.61.1.1 기준이라 파일 이름의 RVA가 다릅니다. `research/ghidra/out/1.61.1.9/rebase.json`의 이동량(0x2A0000~0x3FFFFF 구간 +0x70)을 적용하고, 실행 파일 1.61.1.9의 이미지 바이트를 읽어 확인했습니다.
 

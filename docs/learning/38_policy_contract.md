@@ -1,6 +1,8 @@
+[문서](../README.md) › [학습과 시뮬레이터](README.md)
+
 # 38. 계약 C2: 전술 정책의 입력과 출력
 
-[35](35_remaining_work_plan.md)의 계약 C2입니다. 학습 쪽(`apps/sim`, `apps/learn/contract.py`)이 이 규격으로 모델을 내고 planner(P3-5)가 같은 규격으로 읽습니다. 바꾸려면 이 문서를 먼저 고치고 `contract_version`을 올립니다. 정책은 1초에 한 번 7개 행동 중 하나를 고르고, 실행은 차선 변경 상태기계·`drive_speed`·ACC가 합니다. 긴급, 보조 꺼짐, 운전자 깜빡이, 경로 출구, 신호·차단기·목적지 정지는 규칙으로 남고 정책보다 먼저입니다([32](32_behavior_planner.md)).
+[35](../project/35_remaining_work_plan.md)의 계약 C2입니다. 학습 쪽(`apps/sim`, `apps/learn/contract.py`)이 이 규격으로 모델을 내고 planner(P3-5)가 같은 규격으로 읽습니다. 바꾸려면 이 문서를 먼저 고치고 `contract_version`을 올립니다. 정책은 1초에 한 번 7개 행동 중 하나를 고르고, 실행은 차선 변경 상태기계·`drive_speed`·ACC가 합니다. 긴급, 보조 꺼짐, 운전자 깜빡이, 경로 출구, 신호·차단기·목적지 정지는 규칙으로 남고 정책보다 먼저입니다([32](../driving/32_behavior_planner.md)).
 
 ## 행동
 
@@ -47,4 +49,4 @@
 
 ## 정하지 않은 것
 
-- 속도·간격 행동의 게임 적용(`policy_actions` = `all`): `drive_speed`가 planner의 설정 속도·시간 간격을 받는 창구가 필요합니다. 교차로·신호 앞 정책은 지금 규칙이 맡습니다. 주변 차의 깜빡이·의도를 칸으로 더하면([34](34_game_traffic_state.md)) `contract_version`을 올립니다.
+- 속도·간격 행동의 게임 적용(`policy_actions` = `all`): `drive_speed`가 planner의 설정 속도·시간 간격을 받는 창구가 필요합니다. 교차로·신호 앞 정책은 지금 규칙이 맡습니다. 주변 차의 깜빡이·의도를 칸으로 더하면([34](../game/34_game_traffic_state.md)) `contract_version`을 올립니다.

@@ -46,7 +46,7 @@
 
 ### 3.2 명령 시계
 
-✔ pixi Python 3.12.15에서 `time.get_clock_info('monotonic')`은 `GetTickCount64()`·분해능 0.015625 s, `perf_counter`는 `QueryPerformanceCounter()`입니다. 같은 순간 `QPC×1e9/freq − perf_counter_ns` = −700 ns(호출 간격), `monotonic_ns − perf_counter_ns` = **−35.5 ms**였습니다. ✔ C++ 쪽도 같습니다: `drive_hold`(MSVC `steady_clock`)가 찍은 `sent_steady_ns`를 Python 모의 수신기가 `perf_counter_ns`로 빼면 최대 0.80 ms(50 Hz, 83개). Python 발행기는 `perf_counter_ns`만 씁니다. [16 시계](../16_ros2_bridge.md#시계복구).
+✔ pixi Python 3.12.15에서 `time.get_clock_info('monotonic')`은 `GetTickCount64()`·분해능 0.015625 s, `perf_counter`는 `QueryPerformanceCounter()`입니다. 같은 순간 `QPC×1e9/freq − perf_counter_ns` = −700 ns(호출 간격), `monotonic_ns − perf_counter_ns` = **−35.5 ms**였습니다. ✔ C++ 쪽도 같습니다: `drive_hold`(MSVC `steady_clock`)가 찍은 `sent_steady_ns`를 Python 모의 수신기가 `perf_counter_ns`로 빼면 최대 0.80 ms(50 Hz, 83개). Python 발행기는 `perf_counter_ns`만 씁니다. [16 시계](../base/16_ros2_bridge.md#시계복구).
 
 ## 4. 실행 순서(현재)
 

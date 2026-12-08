@@ -1,6 +1,8 @@
+[문서](../README.md) › [학습과 시뮬레이터](README.md)
+
 # 33. 학습형 판단 계층 조사
 
-2026-11-30 조사입니다. 판단 계층([32](32_behavior_planner.md))을 학습형으로 바꾸기로 한 결정([01](01_requirements_and_decisions.md) G4)에 맞는 구성을 문헌과 저장소 여건으로 골랐습니다. 이후 방향(궤적 출력, 교사 넘기, 세계 모델)은 [40](40_learned_planner_study.md), [46](46_learning_direction_v2.md), 작업 순서는 [35](35_remaining_work_plan.md)입니다.
+2026-11-30 조사입니다. 판단 계층([32](../driving/32_behavior_planner.md))을 학습형으로 바꾸기로 한 결정([01](../base/01_requirements_and_decisions.md) G4)에 맞는 구성을 문헌과 저장소 여건으로 골랐습니다. 이후 방향(궤적 출력, 교사 넘기, 세계 모델)은 [40](40_learned_planner_study.md), [46](46_learning_direction_v2.md), 작업 순서는 [35](../project/35_remaining_work_plan.md)입니다.
 
 ## 결론(추천)
 
@@ -25,7 +27,7 @@
 
 1. **게임 없는 시뮬레이터**: `planning::World`를 채우는 또 하나의 어댑터. 지도는 provider·SD 지도 캐시, 자차는 ACC 플랜트와 생성 MPC, 차선 변경은 `lane_gap`·`lane_change_request`를 그대로 쓰고, 교통은 IDM+MOBIL과 기록 재생으로 채웁니다. 지금 행동 트리가 같은 시뮬레이터의 기준선입니다. 학습과 게임이 같은 `World`·실행기 코드를 쓰므로 차이가 교통·플랜트 모델 오차로 좁혀집니다.
 2. **정책 학습**: 관측은 `World`에서, 주변 차량마다 같은 가중치의 인코더 + max-pool. 행동은 차로 유지·좌·우 + 설정 속도·시간 간격 조정, `lane_gap`으로 허용되지 않는 행동을 막음(action masking). 행동 트리 모방으로 초기화한 뒤 PPO. 보상은 경로 진행, 출구 성공, 충돌·근접, 차선 변경 비용.
-3. **게임 섀도 모드**: planner에서 CPU로 추론해 행동 트리와 나란히 비교한 뒤 적용으로 넘깁니다. 긴급·보조 꺼짐·운전자 깜빡이 가지는 규칙으로 남깁니다([32의 트리](32_behavior_planner.md#트리-behaviorxml)).
+3. **게임 섀도 모드**: planner에서 CPU로 추론해 행동 트리와 나란히 비교한 뒤 적용으로 넘깁니다. 긴급·보조 꺼짐·운전자 깜빡이 가지는 규칙으로 남깁니다([32의 트리](../driving/32_behavior_planner.md#트리-behaviorxml)).
 4. **궤적 플래너**(선택): PlanTF류 + AI 차량 궤적 시범 + 규칙 점수, 1번 시뮬레이터에서 강화학습으로 미세 조정.
 
 설계 규칙: 주변 차량마다 같은 가중치의 인코더(Hoel 2018). 정책 여러 개의 판단이 갈리면 규칙 행동으로 물러남(Hoel 2020 앙상블). 차량 크기·교통 행동·보상 가중치를 무작위로 바꿈(GIGAFLOW가 다른 시뮬레이터로 그대로 옮겨진 이유).

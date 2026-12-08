@@ -80,4 +80,4 @@ actor AABB의 기준점과 렌더 모델 자세를 변환해 같은 pass 카메�
 - `research/live/2026-10-08-render-probe/`: DLL 깊이·모델 정합
 - `research/live/2026-10-09-side-artifact/`: 미러 테두리 off/on/off·mesh 교차·수정 후 영상
 
-[실행 도구](../ot/README.md), [센서 전달](../16_ros2_bridge.md), [성능](18_performance.md).
+[실행 도구](../ot/README.md), [센서 전달](../base/16_ros2_bridge.md), [성능](18_performance.md).

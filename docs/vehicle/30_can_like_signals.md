@@ -1,6 +1,8 @@
+[문서](../README.md) › [차량과 제어](README.md)
+
 # 30. 실차 CAN에 해당하는 신호
 
-실제 트럭 CAN(J1939)의 엔진·변속·제동 신호를 게임에서 얻는 곳입니다. 출처는 셋입니다: ① SDK 채널(Tier 0), ② 차량 물리 메모리(Tier 1, 읽기만: SDK에 없는 실제 엔진 토크, 변속기 출력 토크·회전, 바퀴별 브레이크 토크), ③ def 파일(정적 사양, [research/truck_spec.py](../research/truck_spec.py)). ROS `/ets2/vehicle/powertrain`(`ets2_msgs/PowertrainState`)이 ①②를 함께 냅니다. ②는 릴레이가 Tier 1일 때만 채워지고(`drivetrain_available`) 없으면 NaN입니다. 끝의 `speed_limit_mps`(SDK `truck.navigation.speed.limit`, 0이면 제한 없음)는 ACC 설정 속도 상한입니다. 측정 트럭은 [29](29_reference_truck_dynamics.md)의 Scania S 6x2, 값 표는 [31](31_plant_parameters.md)입니다.
+실제 트럭 CAN(J1939)의 엔진·변속·제동 신호를 게임에서 얻는 곳입니다. 출처는 셋입니다: ① SDK 채널(Tier 0), ② 차량 물리 메모리(Tier 1, 읽기만: SDK에 없는 실제 엔진 토크, 변속기 출력 토크·회전, 바퀴별 브레이크 토크), ③ def 파일(정적 사양, [research/truck_spec.py](../../research/truck_spec.py)). ROS `/ets2/vehicle/powertrain`(`ets2_msgs/PowertrainState`)이 ①②를 함께 냅니다. ②는 릴레이가 Tier 1일 때만 채워지고(`drivetrain_available`) 없으면 NaN입니다. 끝의 `speed_limit_mps`(SDK `truck.navigation.speed.limit`, 0이면 제한 없음)는 ACC 설정 속도 상한입니다. 측정 트럭은 [29](29_reference_truck_dynamics.md)의 Scania S 6x2, 값 표는 [31](31_plant_parameters.md)입니다.
 
 ## 신호 대응
 
@@ -36,12 +38,12 @@
 
 - 근거(Ghidra): 1.62.3.3 리타더·엔진브레이크 설정 함수 `0x5E66C0`·`0x5E6880`(1.61.1.9 `0x5E7D10`·`0x5E7ED0`)이 actor에 씁니다. 1.61.1.9의 vehicle+0x1820은 플레이어 actor(`[controller+0x31B0]`)로 돌아가는 포인터였습니다. 구동계 물리 생성자 `0x8E4310`(1.61.1.9 `0x905670`)이 0x2FC에 8바이트를 끼워 클러치만 옮겼습니다(쓰는 곳 `0x8E6AB0`, 1.61.1.9 `0x907FD5`). 트레일러 포인터는 그것을 읽는 함수 4개에서 확인했습니다.
 - 1.62.3.3 게임 확인은 정차 공회전뿐입니다. 엔진 회전·엔진 토크·출력축 회전(× 2.59 = 뒤 바퀴 각속도)은 SDK와 맞고, 클러치·기어비·리타더·엔진브레이크는 0이 아닌 값으로 확인하지 못했습니다 △. 시동 끔 정차 중에는 뒤 차축 바퀴 브레이크 토크가 1.6만–2.6만 Nm로 나옵니다 △.
-- 1.61.1.9에서 처음 찾은 방법: [can_scan.py](../research/can_scan.py)가 vehicle과 포인터 대상 2단계를 5 Hz로 읽으며 SDK 채널과 상관을 누적하고, [can_probe.py](../research/can_probe.py)가 후보를 30 Hz로 대조했습니다(`PROCESS_VM_READ | PROCESS_QUERY_INFORMATION`만). 이 오프셋은 `rebase_rvas.py`가 옮기지 않으므로 업데이트 때는 필드를 쓰는 함수를 두 빌드에서 디컴파일해 비교합니다.
+- 1.61.1.9에서 처음 찾은 방법: [can_scan.py](../../research/can_scan.py)가 vehicle과 포인터 대상 2단계를 5 Hz로 읽으며 SDK 채널과 상관을 누적하고, [can_probe.py](../../research/can_probe.py)가 후보를 30 Hz로 대조했습니다(`PROCESS_VM_READ | PROCESS_QUERY_INFORMATION`만). 이 오프셋은 `rebase_rvas.py`가 옮기지 않으므로 업데이트 때는 필드를 쓰는 함수를 두 빌드에서 디컴파일해 비교합니다.
 
 ## 물리 검증
 
 - 출력 토크: `output_torque × 2.59 / 0.506 − 3.0·v² = m·a + c·m·g`로 트럭 단독 m 11,967 kg, c 0.0072가 나와 def 축 kerb·캐빈·연료와 타이어 구름 저항에 맞습니다. 다만 출력 토크 채널은 보고용 계산이라 동역학에는 엔진 토크 × 기어비를 씁니다([31 변속기](31_plant_parameters.md#변속기)).
-- 엔진 토크: 전부하가 def `2700 × torque_curve`와 1 % 안에서 같습니다. 마찰은 약 −217 − 0.05·rpm Nm, 엔진브레이크는 1,100–2,200 rpm에서 약 −3,000 Nm로 평평합니다(**기어 고정 맵**, `gear-20261020-151650`, [gear_test.py](../apps/sysid/gear_test.py)).
+- 엔진 토크: 전부하가 def `2700 × torque_curve`와 1 % 안에서 같습니다. 마찰은 약 −217 − 0.05·rpm Nm, 엔진브레이크는 1,100–2,200 rpm에서 약 −3,000 Nm로 평평합니다(**기어 고정 맵**, `gear-20261020-151650`, [gear_test.py](../../apps/sysid/gear_test.py)).
 - 리타더: def `auxiliary_brakes`가 단별 (비율, 엔진브레이크 여부, 뜻 모를 셋째 값)을 정합니다. G33CM-R은 0.2·0.4·0.6·0.8과 1.0 + 엔진브레이크입니다. 출력축 리타더 토크는 관성 항을 넣은 위 식으로 계산하면 기어와 무관하게 출력축 회전에 거의 비례합니다. 관성 항 없이 효율 0.905(타력 비율)로 계산한 옛 표는 저단에서 관성 몫이 섞입니다.
 - **브레이크와 리타더 다시 보기**: 바퀴 브레이크 토크는 명령 다음 프레임에 목표값이 되어 압력 지연이 없습니다. 바퀴 0–5 rad/s에서 같은 입력의 토크가 약 1.6배(def `braking_curve_peak_rel 1.5`)입니다. 자동 엔진브레이크(`g_motor_brake_auto 1`)는 브레이크 0.5·1.0에서 `truck.brake.motor` 플래그 없이 엔진 토크를 약 −3,000 Nm로 만듭니다. 바퀴 토크 채널로는 감속의 힘 수지가 닫히지 않습니다([31 ACC용 측정](31_plant_parameters.md#acc용-측정-2026-10-20-밤)).
 

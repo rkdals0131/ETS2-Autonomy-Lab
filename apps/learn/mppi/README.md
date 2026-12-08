@@ -1,6 +1,6 @@
 # 저속 구역 우회 MPPI 시험판 (오프라인, PyTorch)
 
-톨게이트·검문소·길 위 장애물을 피해 가는 `zone_detour`를 MPPI로 풀어 보는 오프라인 시험판입니다. GPU MPPI를 C++·런타임으로 옮길지 정하는 측정([docs/47](../../../docs/47_gpu_resident_pipeline.md) 축 3의 게이트 1–6)을 위해 만들었습니다. 야드 주차·연결은 Hybrid A*에 그대로 둡니다.
+톨게이트·검문소·길 위 장애물을 피해 가는 `zone_detour`를 MPPI로 풀어 보는 오프라인 시험판입니다. GPU MPPI를 C++·런타임으로 옮길지 정하는 측정([docs/47](../../../docs/learning/47_gpu_resident_pipeline.md) 축 3의 게이트 1–6)을 위해 만들었습니다. 야드 주차·연결은 Hybrid A*에 그대로 둡니다.
 
 표시: ✔는 이 폴더의 명령을 직접 돌려 확인한 것, △는 확인하지 않은 것입니다.
 

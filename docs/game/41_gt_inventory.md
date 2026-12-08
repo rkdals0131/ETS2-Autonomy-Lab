@@ -1,6 +1,8 @@
+[문서](../README.md) › [게임에서 읽는 것](README.md)
+
 # 41. 게임 GT 전체 목록: 트레일러 연결부터 주차까지
 
-규칙 기반이 끝났다는 기준은 "e2e로 트레일러 장착부터 주차까지"(2026-12-01 사용자)이고, 그래서 게임에서 얻을 수 있는 GT를 모두 받아옵니다. 출처는 1.62.3.3 실행 파일의 유닛 속성 표(Ghidra 읽기 전용), SDK 헤더, prefab 서술자 5,631개, 세이브, 프로필 `config.cfg`·`controls.sii`입니다. 관련: [34](34_game_traffic_state.md)(교통·신호), [04](04_sensors_and_data.md), [16](16_ros2_bridge.md), [37](37_lane_graph_file.md), [39](39_junction_conflicts.md).
+규칙 기반이 끝났다는 기준은 "e2e로 트레일러 장착부터 주차까지"(2026-12-01 사용자)이고, 그래서 게임에서 얻을 수 있는 GT를 모두 받아옵니다. 출처는 1.62.3.3 실행 파일의 유닛 속성 표(Ghidra 읽기 전용), SDK 헤더, prefab 서술자 5,631개, 세이브, 프로필 `config.cfg`·`controls.sii`입니다. 관련: [34](34_game_traffic_state.md)(교통·신호), [04](../base/04_sensors_and_data.md), [16](../base/16_ros2_bridge.md), [37](37_lane_graph_file.md), [39](../driving/39_junction_conflicts.md).
 
 **표기**
 - 상태: **T** 토픽 / **F** 파일(provider, 토픽 아님) / **R** 읽지만 안 냄 / **K** 위치는 알지만 안 읽음 / **?** 모름 / **X** 얻을 수 없음.
@@ -30,7 +32,7 @@
 |---|---|---|---|---|
 | B1, B7, B8 | 일 정보, 기한, 적재 여부 | SDK 구성 `job` | T `/ets2/game/job`(latched). 값 △ | ②③④ |
 | B2 | 일 완료·취소 | gameplay `job.delivered`(`auto.park.used`)·`job.cancelled` | T `/ets2/game/events` △ | ② |
-| B3 | **배정된 하차 자리** | economy `[exe+0x30AA900]` → +0x18 `player` → +0x28 `current_job`. `target_placement` +0x68, `_medium` +0x88, `_hard` +0xA8, `_rigid` +0xC8(각 0x20바이트 placement, 없는 자리 y = 1e20), `selected_target` +0xEC(0xFFFFFFFF 안 고름, 0–3 쉬움·보통·어려움·단차) | T `/ets2/game/job_target`(`JobTarget`, core 0.70.0). 정적✔, 가짜 메모리 대조✔, 게임 △([research/job_target](../research/job_target/README.md)) | ②③ |
+| B3 | **배정된 하차 자리** | economy `[exe+0x30AA900]` → +0x18 `player` → +0x28 `current_job`. `target_placement` +0x68, `_medium` +0x88, `_hard` +0xA8, `_rigid` +0xC8(각 0x20바이트 placement, 없는 자리 y = 1e20), `selected_target` +0xEC(0xFFFFFFFF 안 고름, 0–3 쉬움·보통·어려움·단차) | T `/ets2/game/job_target`(`JobTarget`, core 0.70.0). 정적✔, 가짜 메모리 대조✔, 게임 △([research/job_target](../../research/job_target/README.md)) | ②③ |
 | B3a | 주차·연결 판정 | 정적 분석: 주차 `0x5FE770`(마지막 트레일러 판정점 수평 1.2 m, 모든 트레일러 10°, 같은 방향만, 난이도 무관), 연결(5륜–킹핀 수평 1.0 m, 108°, 1 km/h) | 스택은 이보다 좁게 씀. 정적✔, 게임 △ | ②③ |
 | B3b | HUD 활성·연결 상태·자동 주차 여부 | 메모리 | T `JobTarget`(`hud_*`, `coupling_state`, `auto_park_used` 등, core 0.71.0), 야드 세션이 씀. 뜻은 정적, 게임 △ | ②③ |
 | B3c | 선택 화면 표시점 | 회사 prefab 자세 ∘ .pmg locator `comp_off` | F C6 `marker`(locator 없는 곳은 회사 item 위치 △) | ② |
@@ -57,7 +59,7 @@
 | D7 | 플레이어에게 막힌 길 | `Buildings` scheme `player_limiter: true`(dead end, invisible wall, direction blocker). AI는 지나가고 게임 GPS는 피함 | F provider `player_blocked`·`through_closed` ✔(셋째 주행 충돌 위치와 맞음) | ① |
 | D8 | 도로·prefab·node·곡선 플래그 | `GpsAvoid`, `FwdTruck`…, `AllowedVehicles` | K(provider는 소형차 전용 곡선·페리만 씀) | ① |
 | D9 | 고정 물체 충돌 형상(벽·기둥) | `Model`·`Buildings`, prefab .pmc | K. .pmc 파서 없음 → 라이다 점유로 메꿈 | ② |
-| D10 | 회사 부지 | `Company`, ppd `CompanyPoint`·`MapPoints`(윤곽)·`TriggerPoints` | F 야드 파일 C6·라이브러리 C8([42](42_trajectory_yard_sample_contracts.md)). 회사 807곳, 입구 755곳. 서술자의 92 %에 내비 곡선이 없어 부지 안 경로는 따로 계획 | ②③ |
+| D10 | 회사 부지 | `Company`, ppd `CompanyPoint`·`MapPoints`(윤곽)·`TriggerPoints` | F 야드 파일 C6·라이브러리 C8([42](../learning/42_trajectory_yard_sample_contracts.md)). 회사 807곳, 입구 755곳. 서술자의 92 %에 내비 곡선이 없어 부지 안 경로는 따로 계획 | ②③ |
 | D11 | 부지 출입문 | `Gate` item, 세마포어 actor(kind 2, prefab uid 0) | 상태 T `SemaphoreState`, 지도 F C6 `gates`(계획에 안 씀). 지도 Gate와 짝짓기 실패 | ② |
 | D12, D13 | 주유·정비·휴게·호텔·주차·계량소, 차고 | ppd SpawnPoints, `FuelPump`·`Service`·`Garage` | K. 지도 Trigger는 요금·계근·주차·문 용도뿐 | ④ |
 | D14 | 페리·기차 | `Ferry` item | F `end_reason: ferry`, 경로 `gap` | ④ |
@@ -94,7 +96,7 @@
 
 ## 남은 확인(게임, 읽기 전용)
 
-- `JobTarget` 값(B3, B3b): 일 받기 전 `economy.game_time`과 SDK `game.time`, 선택 뒤 `selected_spot` = route `goal`인지(C4). 순서는 [research/job_target](../research/job_target/README.md) 6절.
+- `JobTarget` 값(B3, B3b): 일 받기 전 `economy.game_time`과 SDK `game.time`, 선택 뒤 `selected_spot` = route `goal`인지(C4). 순서는 [research/job_target](../../research/job_target/README.md) 6절.
 - 일 받은 직후 미연결 일 트레일러의 SDK 위치(B5), 연결 순간 5륜–킹핀 거리, 후진 기어 진입과 `engine_gear` 음수(A6, A7).
 - E6: +0x1B8 bit가 보이는 램프와 맞는지, 비상등이 3인지. E7: 플레이어 항목(행위자 종류 2)이 등록되는지, "기다리는 상대" 연결이 프레임 끝에 남는지, 교차로 종류와 우선 등급의 뜻, 거리·시각 단위, 실제 비용.
 - E12 공사 현장의 교통 객체, 건널목 차단기 번호 규칙, direction blocker의 양방향 여부(D7, 지금 provider는 양방향 막힘으로 봄).

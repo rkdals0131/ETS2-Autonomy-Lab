@@ -1,13 +1,15 @@
+[문서](../README.md) › [게임에서 읽는 것](README.md)
+
 # 34. 게임 메모리의 교통 상태 읽기
 
-판단 계층이 쓸 바뀌는 게임 상태(신호등·차단기, AI 차량의 트레일러·차종·앞길)를 게임 메모리에서 읽어 GT 토픽으로 냅니다. 배경은 [01 G4](01_requirements_and_decisions.md)와 [33](33_learned_planner_research.md)입니다. 표시: ✔ 게임 1.62.3.3 실측, △ 미확인, "정적"은 실행 파일 디스어셈블.
+판단 계층이 쓸 바뀌는 게임 상태(신호등·차단기, AI 차량의 트레일러·차종·앞길)를 게임 메모리에서 읽어 GT 토픽으로 냅니다. 배경은 [01 G4](../base/01_requirements_and_decisions.md)와 [33](../learning/33_learned_planner_research.md)입니다. 표시: ✔ 게임 1.62.3.3 실측, △ 미확인, "정적"은 실행 파일 디스어셈블.
 
 ## 방향
 
 - 바뀌지 않는 것(위치, 걸린 차로 곡선)은 provider가 차로 파일 event로, 바뀌는 것(상태, 남은 시간)은 core가 SDK 프레임 끝에 메모리에서 읽어 토픽으로 냅니다. 둘은 (prefab uid, 세마포어 번호)로 잇습니다.
 - 버린 대안: 전부 메모리에서 읽기(교통 그래프·규칙 객체 구조가 풀려 있지 않고 업데이트마다 다시 찾아야 함. 지도 읽기는 지도 전체에서 검증되고 게임 없이 시험됨), 상태를 provider 파일로 보내기(0.5 s마다 쓰여 신호에는 늦음).
 - 현재: core 0.65.0이 교통 GT에 AI 트레일러·가속도·차종을, `/ets2/ground_truth/semaphores`에 신호·차단기를 냅니다. 0.66.0이 주차 차량, 0.69.0이 AI 앞길·깜빡이 의도를 더했습니다. 토픽을 프로브와 대조했습니다 ✔.
-- 오프셋은 `ot/schema/<버전>/fields.json`의 힌트이고 읽을 때마다 값을 검사합니다. 걸린 항목만 빼고 `error`에 이유를 남깁니다([01 S4](01_requirements_and_decisions.md)).
+- 오프셋은 `ot/schema/<버전>/fields.json`의 힌트이고 읽을 때마다 값을 검사합니다. 걸린 항목만 빼고 `error`에 이유를 남깁니다([01 S4](../base/01_requirements_and_decisions.md)).
 
 ## 게임 메모리에 있는 것
 
@@ -41,10 +43,10 @@
 
 ### 지도 쪽(바뀌지 않는 것)
 
-- 서술자의 내비 곡선마다 걸린 `SemaphoreId`가 있고 세마포어 목록에 종류가 있습니다. provider는 경로 위 (prefab, `SemaphoreId`)마다 event를 냅니다: `type`(`traffic_light`·`toll_gate`), `s`(곡선 시작, 정지선 부근), `s_locator`(기둥·차단기 위치를 경로에 내린 거리), `prefab`, `semaphore`, `semaphore_type`, `descriptor_type`, `profile`. 규칙은 [provider 문서](../bridge/map_lane_provider/README.md)의 "신호 event의 지도 키"입니다.
+- 서술자의 내비 곡선마다 걸린 `SemaphoreId`가 있고 세마포어 목록에 종류가 있습니다. provider는 경로 위 (prefab, `SemaphoreId`)마다 event를 냅니다: `type`(`traffic_light`·`toll_gate`), `s`(곡선 시작, 정지선 부근), `s_locator`(기둥·차단기 위치를 경로에 내린 거리), `prefab`, `semaphore`, `semaphore_type`, `descriptor_type`, `profile`. 규칙은 [provider 문서](../../bridge/map_lane_provider/README.md)의 "신호 event의 지도 키"입니다.
 - `UseProfile`이면 프로필 칸에서 실제 종류를 먼저 구합니다. 차단기 종류(`BarrierManualTimed`, `BarrierDistanceActivated`, `BarrierGas`, `BarrierAutomatic`)는 `toll_gate`, 모델뿐인 것과 논리 전용 신호는 뺍니다. 같은 번호를 맞은편 진입로와 나눠 쓰는 교차로가 있어 신호등 `s_locator`는 진행 방향 60° 안의 위치만 봅니다.
 - SD 지도 캐시(형식 5)는 신호등과 차단기를 구분합니다. 경로 비용: 신호등 10 s, 톨게이트·주유소 차단기 20 s, 철도 건널목 0 s.
-- 톨게이트(지도 기준): 칸 선택은 차로 추종 규칙이 정하고 `lanes_ok`는 칸 종류를 구분하지 않습니다. △ 트럭 곡선이 프로필에 칸 없는 번호에만 걸리는 톨게이트가 많고(`tollgate_small_01_fr`, 발칸·덴마크·베네룩스 대부분), 이런 곳은 `traffic_light`(`UseProfile`)로 나가 신호 정지를 켜면 "상태 모름"으로 섭니다([32](32_behavior_planner.md)).
+- 톨게이트(지도 기준): 칸 선택은 차로 추종 규칙이 정하고 `lanes_ok`는 칸 종류를 구분하지 않습니다. △ 트럭 곡선이 프로필에 칸 없는 번호에만 걸리는 톨게이트가 많고(`tollgate_small_01_fr`, 발칸·덴마크·베네룩스 대부분), 이런 곳은 `traffic_light`(`UseProfile`)로 나가 신호 정지를 켜면 "상태 모름"으로 섭니다([32](../driving/32_behavior_planner.md)).
 - 차고·회사 부지 출입문 차단기는 서술자 세마포어와 맞지 않아 키가 없습니다(추론).
 
 ### 메모리 쪽(바뀌는 것)
@@ -91,12 +93,12 @@ core 0.65.0, `ets2_msgs` 0.6.0, 읽기 코드 `ot/native/world_read.hpp`.
 
 ## 목적지 주행에 아직 없는 GT (2026-12-01)
 
-사용자가 정한 순서입니다. 꾸러미 번호는 [35](35_remaining_work_plan.md)의 것입니다.
+사용자가 정한 순서입니다. 꾸러미 번호는 [35](../project/35_remaining_work_plan.md)의 것입니다.
 
 | 순서 | 무엇 | 출처 | 상태 |
 |---|---|---|---|
 | 1 | 주차 차량·트레일러 | 메모리, 교통 관리자 `+0x1E8` | core 0.66.0(P4-1) |
-| 2a | 교차로 충돌 지점과 우선권 | 지도, 서술자 `Intersections`·`PriorityModifier`·`Blinker` | [39](39_junction_conflicts.md) |
+| 2a | 교차로 충돌 지점과 우선권 | 지도, 서술자 `Intersections`·`PriorityModifier`·`Blinker` | [39](../driving/39_junction_conflicts.md) |
 | 2b | 앞쪽 제한속도 변화 | 지도, 표지판 `traffic_rule`, `speed_limits.sii`, prefab `TrafficRule` | provider `speed_limit` event(P2-8). 플레이어의 경로 목록은 지금·다음 구간뿐이라 메모리로는 못 읽음 |
 | 2c | 앞쪽 차로 증감, 톨게이트 칸 정보 | 지도, [37](37_lane_graph_file.md)의 `next`·`prev` | P2-9 |
 | 3 | AI 의도(앞길, 회전, 깜빡이) | 메모리, `path_items`·`path_rules` | core 0.69.0(P4-2). 실제 점등 △ |
@@ -126,7 +128,7 @@ core 0.65.0, `ets2_msgs` 0.6.0, 읽기 코드 `ot/native/world_read.hpp`.
 | `0x14000 traffic_semaphore_stop_point` | `+0x38` 차단기·신호 규칙 객체 |
 | `0x13000 traffic_curvature`, `0x9000 traffic_item_property` | 모름 △ |
 
-- 아직 들어가지 않은 부분의 곡선 위 교차 레코드에는 모두 칸이 있습니다. 지난 칸이 언제 빠지는지는 △입니다. planner가 이것으로 출구 의도를 판정합니다([39](39_junction_conflicts.md)).
+- 아직 들어가지 않은 부분의 곡선 위 교차 레코드에는 모두 칸이 있습니다. 지난 칸이 언제 빠지는지는 △입니다. planner가 이것으로 출구 의도를 판정합니다([39](../driving/39_junction_conflicts.md)).
 - 남은 것: `intersection_slot`의 점유 칸(교착 풀기에 필요), 항목 0 위 진행 거리, 깜빡이·브레이크등 실제 점등.
 
 ## 벌금 이벤트

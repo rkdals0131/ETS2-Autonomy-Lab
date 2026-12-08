@@ -1,6 +1,6 @@
 # 게임에 주는 모델
 
-`policy-lane.onnx`는 런처가 `planner`에 주는 전술 정책입니다(`policy:=shadow|command`, [docs/38](../../../docs/38_policy_contract.md)). 게임의 첫 섀도 모드 실행(런처 표기 "기록만(섀도 모드)")용입니다.
+`policy-lane.onnx`는 런처가 `planner`에 주는 전술 정책입니다(`policy:=shadow|command`, [docs/38](../../../docs/learning/38_policy_contract.md)). 게임의 첫 섀도 모드 실행(런처 표기 "기록만(섀도 모드)")용입니다.
 
 ## 파일
 

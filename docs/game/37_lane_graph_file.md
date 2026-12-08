@@ -1,6 +1,8 @@
+[문서](../README.md) › [게임에서 읽는 것](README.md)
+
 # 37. 계약 C1: 차로 그래프 파일
 
-[35](35_remaining_work_plan.md)의 계약 C1입니다. provider가 실제 지도의 한 띠를 이 파일로 내보내고(`--export-lane-graph`, `LaneGraph.cs`), 시뮬레이터가 읽어 그 도로에서 돕니다. 형식을 바꾸려면 이 문서를 먼저 고치고 `version`을 올립니다. 읽는 쪽은 모르는 칸을 무시하고, 쓰는 쪽은 칸을 더할 수 있지만 적힌 칸의 뜻은 바꾸지 않습니다.
+[35](../project/35_remaining_work_plan.md)의 계약 C1입니다. provider가 실제 지도의 한 띠를 이 파일로 내보내고(`--export-lane-graph`, `LaneGraph.cs`), 시뮬레이터가 읽어 그 도로에서 돕니다. 형식을 바꾸려면 이 문서를 먼저 고치고 `version`을 올립니다. 읽는 쪽은 모르는 칸을 무시하고, 쓰는 쪽은 칸을 더할 수 있지만 적힌 칸의 뜻은 바꾸지 않습니다.
 
 범위는 경로 하나를 따라가는 띠입니다: 경로 위 도로와 prefab, 그 도로의 같은 방향 차로 전부, 경로에 드나드는 곁가지의 앞부분. 반대 방향 차로는 없고, 지도 전체가 필요하면 띠를 여러 개 만듭니다. JSON 하나, 좌표는 ROS world(`x` = SCS X, `y` = −SCS Z, `z` = SCS Y, m). 30 km 띠가 수 MB라 이진 형식은 두지 않습니다.
 
@@ -39,7 +41,7 @@
 
 - 모든 `next`·`prev`·`left`·`right`는 파일 안 id를 가리키고 대칭입니다. `left`·`right` 묶음은 길이가 5 % 안 또는 차로 간격 × 도로 방향 변화(rad) + 0.5 m 안에서 같고 개수가 `lanes_in_group`과 맞습니다(짧은 곡선 도로는 바깥 차로가 더 김).
 - 띠의 시작에서 끝까지 `route_item` 차로만 `next`와 `left`·`right`로 갈 수 있습니다. "`on_route` 차로만 `next`로"는 경로가 차로 변경을 요구하면 지도로 만들 수 없어 버렸습니다(`--strict`만 이 조건을 봄).
-- 검사: `research/lane_graph_check.py`(위 조건, 이음 거리, 점 간격, 필요한 차로 변경 수 `route_path_lane_changes`, 요약). 명령은 [provider README](../bridge/map_lane_provider/README.md)에 있습니다.
+- 검사: `research/lane_graph_check.py`(위 조건, 이음 거리, 점 간격, 필요한 차로 변경 수 `route_path_lane_changes`, 요약). 명령은 [provider README](../../bridge/map_lane_provider/README.md)에 있습니다.
 
 ## 읽는 쪽이 지킬 것
 

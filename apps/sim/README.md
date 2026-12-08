@@ -1,6 +1,6 @@
 # 게임 없는 판단 계층 시뮬레이터 (P3-1)
 
-학습형 판단 정책([docs/33](../../docs/33_learned_planner_research.md))을 게임 밖에서 학습하기 위한 시뮬레이터 뼈대입니다. `planning::World`를 채우는 또 하나의 어댑터이고, 자차는 `drive_speed`의 코드로 결정을 실행합니다. 학습할 때와 게임에서 돌릴 때 관측과 실행기가 같은 코드입니다. ROS를 쓰지 않습니다.
+학습형 판단 정책([docs/33](../../docs/learning/33_learned_planner_research.md))을 게임 밖에서 학습하기 위한 시뮬레이터 뼈대입니다. `planning::World`를 채우는 또 하나의 어댑터이고, 자차는 `drive_speed`의 코드로 결정을 실행합니다. 학습할 때와 게임에서 돌릴 때 관측과 실행기가 같은 코드입니다. ROS를 쓰지 않습니다.
 
 ## 빌드와 시험
 
@@ -65,7 +65,7 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 
 ### 행동
 
-행동과 마스크는 계약 C2([docs/38](../../docs/38_policy_contract.md))입니다.
+행동과 마스크는 계약 C2([docs/38](../../docs/learning/38_policy_contract.md))입니다.
 
 | 번호 | 행동 | 실행 | 마스크(0이면 못 함) |
 |---|---|---|---|
@@ -86,7 +86,7 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 
 ### 관측 (계약 C2)
 
-길이 118의 float32이고 [docs/38](../../docs/38_policy_contract.md)의 표 그대로입니다. 구현은 planner의 `planning/policy_io.hpp`이고 `src/observation.hpp`는 그 이름들을 `sim::`으로 가져오기만 합니다.
+길이 118의 float32이고 [docs/38](../../docs/learning/38_policy_contract.md)의 표 그대로입니다. 구현은 planner의 `planning/policy_io.hpp`이고 `src/observation.hpp`는 그 이름들을 `sim::`으로 가져오기만 합니다.
 
 | 칸 | 내용 |
 |---|---|
@@ -157,7 +157,7 @@ pixi run apps/sim/build/sim_baseline.exe --policy idm_mobil --seeds 1,2,3   # �
 
 # 실제 지도 시뮬레이터 (P3-3a, 2026-12-01, 1단계)
 
-실제 지도의 한 구역(계약 C1 차로 그래프, [docs/37](../../docs/37_lane_graph_file.md))에서 AI 교통과 자차를 닫힌 루프로 돌립니다. 시내(교차로, 신호, 양보, 정지 표지판, 목적지)의 판단을 게임 없이 시험하고, 학습 플래너의 자료(장면과 자차가 실제로 달린 앞 8초 궤적)를 만드는 것이 목적입니다. 위의 합성 고속도로 시뮬레이터와 Python 바인딩은 그대로이고, 새 기능은 새 소스(`src/city/`)와 새 대상(`ets2sim_city`, `sim_city`, `city_test`)입니다.
+실제 지도의 한 구역(계약 C1 차로 그래프, [docs/37](../../docs/game/37_lane_graph_file.md))에서 AI 교통과 자차를 닫힌 루프로 돌립니다. 시내(교차로, 신호, 양보, 정지 표지판, 목적지)의 판단을 게임 없이 시험하고, 학습 플래너의 자료(장면과 자차가 실제로 달린 앞 8초 궤적)를 만드는 것이 목적입니다. 위의 합성 고속도로 시뮬레이터와 Python 바인딩은 그대로이고, 새 기능은 새 소스(`src/city/`)와 새 대상(`ets2sim_city`, `sim_city`, `city_test`)입니다.
 
 ## 구조
 
@@ -186,7 +186,7 @@ C1 차로 그래프(provider --export-lane-graph) ─┐
 - **자차 횡방향**(S36, `--lateral drive`가 기본): 아래 "횡방향 사슬과 표본 v2"를 봅니다. `gt_drive_node.cpp`의 횡방향 사슬을 같은 순서로 돌려 측정 플랜트(조향 1차, 굴절차 운동학)를 몹니다. S36 전 모형(구동축이 따라가는 차로 위 `LanePath::local`을 정확히 따라가고 트레일러는 `sim.cpp`의 연결각 모형)은 `--lateral snap`으로 남겼습니다.
 - **AI 교통**: 차로 끝마다 다음 차로를 고르고(직진 3배 가중), IDM으로 앞차를 따릅니다. 교차로 진입선 앞에서 신호(적색·적색 뒤 황색은 섬, 황색은 3 m/s² 안에 설 수 있으면 섬)와 우선권을 봅니다. 우선권은 서술자의 `PriorityModifier`(planner의 충돌 event와 같은 값)이고, 우리 차로의 충돌 지점마다 우선권이 높은(같으면 먼저 오는) 흐름의 차(AI와 자차)를 그 구역에 들어가고 나오는 시각으로 계산해 앞뒤 1.5 s 안에 겹치면 기다립니다. 우선권이 낮은 흐름이라도 이미 교차로 안에 있거나 설 수 없을 만큼 빠른 차(2.5 m/s² 초과)에게는 양보합니다. 25 s 넘게 기다리면 갑니다. 경로 앞 30 m 안에서 방향이 45° 안인 AI 상자(다른 차로의 차)도 앞차로 봅니다. 자차는 S47부터 상자와 앞으로 3 s 동안 휩쓸 영역으로 봅니다(진입선에서 기다림, 길 위에서 섬, 맞은편이면 차로 안에서 비킴, 아래 "AI 규칙과 충돌 원인 (S47)"). 그래프의 `entries`에서 생기고(포아송, 경로 차로 시간당 420대, 곁가지 180대, 앞이 비었을 때만) 끝 차로에서 사라집니다. S47부터 게임처럼 C1 class `no_vehicles` 길에서는 생기지 않고 그 길로 가지 않습니다. 승용차(3.9–4.9 m), 승합차(15%), 버스·단차 트럭(5%, 10–12 m)이고, 희망 속도는 50 km/h × 0.9–1.1입니다(C1에 제한속도가 없음).
 - **충돌 지점**: 덤프의 교차 레코드(교차·합쳐짐·같은 흐름 교차)를 C1 차로에 투영하고, 레코드가 없는 차로 쌍은 기하(선이 교차, 끝점 공유)로 더합니다. 덤프가 없으면 기하만 쓰고 우선권은 회전으로 추정합니다(직진 12, 우회전 11, 좌회전 10; 곁가지는 6, 5, 4).
-- **신호**: 게임처럼 신호마다 녹색·황색·적색·적색 뒤 황색 길이, 주기, 시작 차이가 있고 위치는 `(공통 시각 + 시작 차이) mod 주기`입니다([docs/34](../../docs/34_game_traffic_state.md)). 기록에서 본 신호는 그 시간표(`city_signal_plans.py`), 나머지는 기록에서 가장 흔한 쌍(Minor 16/3/32/1 s, Major 24/3/24/1 s, 주기 52 s, Major 시작 차이 30 s)입니다. 교차로마다 공통 시각의 원점을 시드로 뽑습니다. planner에는 그래프의 모든 신호가 SemaphoreState 항목으로 갑니다.
+- **신호**: 게임처럼 신호마다 녹색·황색·적색·적색 뒤 황색 길이, 주기, 시작 차이가 있고 위치는 `(공통 시각 + 시작 차이) mod 주기`입니다([docs/34](../../docs/game/34_game_traffic_state.md)). 기록에서 본 신호는 그 시간표(`city_signal_plans.py`), 나머지는 기록에서 가장 흔한 쌍(Minor 16/3/32/1 s, Major 24/3/24/1 s, 주기 52 s, Major 시작 차이 30 s)입니다. 교차로마다 공통 시각의 원점을 시드로 뽑습니다. planner에는 그래프의 모든 신호가 SemaphoreState 항목으로 갑니다.
 - **player_blocked**(C1, 2026-12-01): 플레이어 트럭만 막는 건물이 가로지르는 차로입니다. AI는 지나가고, 시뮬레이터가 그래프 위에 만드는 자차의 경로(목적지 선, AI가 보는 자차 계획)는 이 차로를 피합니다. 자차 자신은 provider의 차로를 따르므로 provider가 피합니다. 칸이 없는 옛 파일은 막힘 없음으로 읽습니다.
 
 ## 돌리는 법
@@ -243,7 +243,7 @@ apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-c
 | `metrics.json` | 끝난 이유(`arrived`, `collision`, `passed_destination`, `left_strip`, `stuck`: 운전자 누름 5번에도 출발하지 못함, `lane_end`, `lane_departure`: 움직이는데 LCC가 1 s 넘게 조향하지 않음, `standing`: `--max-standing-s`보다 오래 서 있음, `timeout`), 걸린 시간, 진행 거리, 평균·최고 속도, 충돌, 적색 통과(앞범퍼가 적색 신호의 정지선을 넘음), 정지 목록(시각, 위치, 길이, 이유: 신호·교차로 양보·정지 표지판·목적지·차단기·앞차·차로 끝), ACC 비상 제동 진입, 운전자 누름(`driver_taps`), `drive_speed`가 스스로 준 재출발 입력(`stack_resumes`, `acc_leads.hpp`의 `HoldRelease`), 막혔을 출발(`launch_blocks`), AI 수·강제 진입·AI끼리 겹침, 단계별 비용(`lateral`, 그 가운데 `lcc_mpc`, `junction_turns`), 실시간 대비 속도, 횡방향 지표(`lateral`: 아래 "횡방향 사슬과 표본 v2"), 쓴 표본 수 |
 | `episode.jsonl` | 0.2 s마다 자차(위치, 방향, 속도, 가속도, 연결각), planner 정지(이유, 거리), 깜빡이 레버, `lat`(`drive`: 적용 조향, 쓰는 차로에서의 횡 위치, 그 자리의 합류 경로 횡 위치, LCC 상태 0 꺼짐·1 조향·3 찾는 중, 차로 파일 0 따르는 파일·−1/1 옆, 진행 중 차선 변경, LCC MPC 상태), ACC 앞차와 모드, AI 상자(차로, 대기 이유), 신호 상태 |
 | `decisions.jsonl` | planner 판단 문구가 바뀔 때, 정지가 끝날 때, 적색 통과, `drive_speed`의 재출발 입력(`acc resume`, 이유), 운전자 누름(`driver tap`), LCC 상태 바뀜(`lcc`), 차선 변경(`lane change waits`·`start`·`done`·`interrupted`, 요청 철회), 크게 돌기 기록(`junction turn`), 차로 이탈(`lane departure`) |
-| `samples.jsonl` | 학습 표본, 계약 C7 v2([docs/42](../../docs/42_trajectory_yard_sample_contracts.md)): 0.5 s마다 자차 좌표계(구동축 원점, x 앞, y 왼쪽)의 장면(아래 "횡방향 사슬과 표본 v2")과 자차가 실제로 달린 앞 8초 궤적(0.1 s마다 x, y, 방향, 속도, 연결각) |
+| `samples.jsonl` | 학습 표본, 계약 C7 v2([docs/42](../../docs/learning/42_trajectory_yard_sample_contracts.md)): 0.5 s마다 자차 좌표계(구동축 원점, x 앞, y 왼쪽)의 장면(아래 "횡방향 사슬과 표본 v2")과 자차가 실제로 달린 앞 8초 궤적(0.1 s마다 x, y, 방향, 속도, 연결각) |
 | `samples.meta.json` | 표본의 지도 이름, 시드, 커밋(`commit_dirty`: 추적 파일에 고친 것이 있었음, 계약에 없는 칸), 간격, 교사(행동 트리 SHA-256, planner 스위치), 횡방향 모형 설명 |
 | `overview.png`, `timeline.png`, `frames/NNNN.png` | `city_render.py`: 구역 전체의 자차 경로(속도 색)와 정지 표시, 속도와 정지 이유의 시간표, 자차 중심 140 m 그림 |
 
@@ -302,7 +302,7 @@ P1-12에서 고친 것(`control/acc_leads.hpp`의 머리말과 docs의 P1-12 기
 
 - AI: 차선 변경 없음, 트레일러 달린 트럭 없음(단차 상자), 차로별 제한속도 없음(50 km/h 기준), 반대 방향 차로와 교차로를 곧게 가로지르는 흐름은 C1 띠에 없음(띠에 드나드는 흐름만 있음). 우선권 값은 게임 서술자의 것이지만 간격 수용과 시각 계산은 이 모형의 것입니다. 주차 차량 없음. 자차 150 m 안의 진입 차로에서는 생기지 않음(`spawn_clear_m`, P1-12: 띠 가장자리의 진입 차로가 교차로 안일 수 있음). AI끼리는 경로 앞 45° 밖의 상자를 보지 못함(자차의 상자와 휩쓸 영역은 S47부터 방향과 상관없이 봄). 맞은편 자차를 피해 차로 안에서 비키기만 하고 차로를 넘지 않음.
 - 신호: 공통 시각이 게임 시계와 맞지 않음(교차로마다 무작위), 휴면 없음, 게임이 만들지 않는 신호(목록에 없는 키)도 모두 있음, 차단기는 늘 열림.
-- 자차: 횡방향 플랜트는 측정한 조향 1차와 굴절차 운동학이고 타이어 미끄러짐이 없음(조향 지연은 게임에서 0프레임으로 쟀으므로 넣지 않음, [docs/29](../../docs/29_reference_truck_dynamics.md)의 "트레일러 저속 선회·후진"; 3프레임은 그 전 `research/junction_turn`의 가정)(`--lateral snap`은 S36 전의 오차 없는 운동학), 경사 없음, 질량 사전값 없음(ACC가 20.3 t에서 학습; 플랜트가 질량을 쓰지 않으므로 `drive_speed`의 트레일러 없는 사전값 규칙은 넣지 않음).
+- 자차: 횡방향 플랜트는 측정한 조향 1차와 굴절차 운동학이고 타이어 미끄러짐이 없음(조향 지연은 게임에서 0프레임으로 쟀으므로 넣지 않음, [docs/29](../../docs/vehicle/29_reference_truck_dynamics.md)의 "트레일러 저속 선회·후진"; 3프레임은 그 전 `research/junction_turn`의 가정)(`--lateral snap`은 S36 전의 오차 없는 운동학), 경사 없음, 질량 사전값 없음(ACC가 20.3 t에서 학습; 플랜트가 질량을 쓰지 않으므로 `drive_speed`의 트레일러 없는 사전값 규칙은 넣지 않음).
 - planner 입력: 교통 GT가 늘 새것(0.5 s 오래됨 없음), 신호 목록 64개 제한 없음, 지금 제한속도는 SDK가 아니라 차로 파일의 `speed_limit` event로 정함.
 - 운전자: HOLD에 1 s 넘게 있고 기다릴 것(가까운 정지선, 서 있는 가까운 앞차)이 없는 상태가 1 s(반응 시간) 이어졌는데 `drive_speed`가 재출발 입력을 주지 않았으면 가속 페달을 누른 것으로 봄(`driver_taps`). P1-12 전에는 반응 시간이 없어 `drive_speed`의 재출발과 같은 프레임에 누름이 세어졌습니다.
 
@@ -310,7 +310,7 @@ P1-12에서 고친 것(`control/acc_leads.hpp`의 머리말과 docs의 P1-12 기
 
 자차를 차로 위에 고정하지 않고, 게임 스택의 횡방향 사슬로 측정 플랜트를 몹니다. 학습 표본의 앞 궤적이 이제 실제 조향(LCC MPC의 추적 오차, 회전에서 안쪽으로 붙기, 차선 변경)을 담습니다.
 
-- **플랜트**(`src/city/truck_plant.hpp`): 조향은 1차(`d적용/dt = a(v)·입력 − c(v)·적용`, 지연 없음, 적용 한계 1.0, 변화율 0.83 /s까지), 앞바퀴각 = 0.707 × 적용입니다. a(v)는 정지·5·10·15 km/h에서 저속 회전 측정(2026-12-01: 0.74, 0.63, 0.60, 0.61), 20–80 km/h에서 태그 액슬을 든 2026-10-20 sysid(0.569, 0.488, 0.404, 0.315), 그 위는 `VirtualEps`의 표이고, c(v)는 같은 sysid입니다(0–20 km/h는 0에서 0.933까지 직선). 트랙터는 구동축(`base_link`) 둘레의 자전거 모형이고 유효 축거 L1 = 3.126 + 0.276·δ²입니다. 트레일러는 구동축 0.513 m 뒤 오륜에서 운동학으로 끌리고, 킹핀에서 무미끄럼점까지 7.937 m입니다([docs/29](../../docs/29_reference_truck_dynamics.md)의 측정).
+- **플랜트**(`src/city/truck_plant.hpp`): 조향은 1차(`d적용/dt = a(v)·입력 − c(v)·적용`, 지연 없음, 적용 한계 1.0, 변화율 0.83 /s까지), 앞바퀴각 = 0.707 × 적용입니다. a(v)는 정지·5·10·15 km/h에서 저속 회전 측정(2026-12-01: 0.74, 0.63, 0.60, 0.61), 20–80 km/h에서 태그 액슬을 든 2026-10-20 sysid(0.569, 0.488, 0.404, 0.315), 그 위는 `VirtualEps`의 표이고, c(v)는 같은 sysid입니다(0–20 km/h는 0에서 0.933까지 직선). 트랙터는 구동축(`base_link`) 둘레의 자전거 모형이고 유효 축거 L1 = 3.126 + 0.276·δ²입니다. 트레일러는 구동축 0.513 m 뒤 오륜에서 운동학으로 끌리고, 킹핀에서 무미끄럼점까지 7.937 m입니다([docs/29](../../docs/vehicle/29_reference_truck_dynamics.md)의 측정).
 - **사슬**(`CitySim::lateral_frame`): `gt_drive_node.cpp`의 순항 모드 순서 그대로입니다. 0.25 s마다 쓰는 차로(따르는 파일의 새 판으로 늘림, 트럭이 차로를 벗어나 있으면 세 파일에서 지금 차로를 찾음, provider가 다른 차로로 넘어가면 같은 차로를 가진 파일에서 이어받고 합류는 유지) → 깜빡이 레버 관찰 → 깜빡이 차선 변경(`LaneChangeRequest`, 옆 차로 파일과 `lane_along`, `lane_gap`, 시작하면 `LaneMerge` 0.9 m/s²·4 s로 옆 파일 차로를 씀) → 교차로 회전(`junction_turn::Turns`: 속도 상한, `--junction-paths`면 크게 돌기) → 구동축에서의 차로 오차(`LateralController`, 6 m + 0.7 s) → `lane_fit`, `LccState`, 합류 시작·끝, 차선 변경 끝 → 생성된 LCC MPC(`lateral=mpc`, 입력이 나쁘면 기본 순수 추종) → `VirtualEps`(6.5 rad/s) → 상대 조향 입력입니다. 제어기 쪽 값은 `drive_speed`의 것(축거 3.158 m, 0.70 rad/단위, 트레일러 연결, 연결각)이고 플랜트의 측정값(0.707, L1(δ))과 다릅니다. 곡선 속도·교차로 상한·차로 끝은 LCC가 조향할 때만, 제한속도 예고·정지선·앞차는 트럭이 차로 위에 있을 때만 줍니다(`drive_speed`와 같음).
 - **깜빡이**: planner의 요청(`turn_signal_command`, 차선 변경 ±1, 교차로 회전 ±2)을 `TurnSignalControl`이 레버 누름으로 바꾸고, 게임처럼 누름이 그쪽 레버를 켜고 끕니다. planner에는 레버, 누가 켰는지, 운전자 취소, `drive_speed`의 차선 변경 요청·진행·중단이 `AssistState`처럼 갑니다.
 - **끝**: 움직이는데(1 m/s 넘게) LCC가 1 s 넘게 조향하지 않으면 `lane_departure`로 끝냅니다(`--lane-departure-s`).
@@ -506,7 +506,7 @@ S42 시험 배치의 충돌 17건(21실행)과 교착(`standing`) 12실행을 �
 - **(가) AI가 자차·트레일러를 보지 못함: 12건.** 자차가 C1 차로 밖(provider가 띠에 없는 출구 곡선을 고름)으로 나가 AI에게서 사라짐 1(de-city t4n0), 회전하는 자차의 트레일러가 옆 직진 차로를 덮었는데 상자 중심과 방향(45°) 검사로 걸러짐 4(de-city t7n2, drive2 t30n0 l0·l1, drive2 t27n0 l1), 교차로 안에 선 트레일러 뒤끝 1(de-start), 진입선에서 "yield 0"으로 기다리던 AI가 시각 계산이 풀리자 아직 진입로를 덮고 있는 트레일러로 출발 2(drive4-road2 t1n0, road3 t34n0), 우회전하는 트랙터가 들어오는 길로 진입 1(drive5 t24n0 s2), 회전교차로의 고리 위 AI가 들어오는 자차를 앞차로 보지 못함 1(drive4-road1 t12n2, `leader()`의 합류 검사가 다음 차로부터만), 합류 곡선 위 AI 2(drive4-road2 own, dijon의 차로 줄어듦).
 - **(나) 자차의 회전이 맞은편 차로로 들어감: 2건.** drive2 t27n0 s1 l0(우회전으로 들어간 양방향 길, 트랙터 왼쪽 앞 모서리가 가운데 선을 1.11 m 넘음), drive4-rb t8n0 s2(좌회전 뒤 오른쪽 굽은 길에서 0.30 m). L3에 재현 명령과 함께 넘겼습니다.
 - **(다) 그 밖: 3건.** 고가 아래 고속도로의 AI와 2D 상자 검사(drive2-exit t15n1, 높이 차 9 m), 차로 중심 간격 2.5 m인 좁은 길에서 승합차·버스와 스침 2(drive2 t27n0 s2, drive5 t24n0 s3).
-- **17건 가운데 11건(13실행)은 부딪힌 AI가 C1 class `no_vehicles` 길을 지나온 차였습니다.** 게임은 이 길(traffic lane 종류 `no_vehicles`)에 AI 교통을 돌리지 않습니다(provider `SdMap.LaneSpeed`의 설명, [docs/37](../../docs/37_lane_graph_file.md)의 `class`). 시뮬레이터는 class를 읽기만 하고 AI 생성과 다음 차로 고르기에 쓰지 않았습니다. (나) 2건과 (다)의 좁은 길 2건이 모두 여기에 들고(좁은 길은 차로 폭 3 m, 중심 간격 2.5 m), (가) 가운데 7건(drive2 t27n0 l1, t30n0 l0·l1, drive4-road2 t1n0·own, road3 t34n0, drive5 t24n0 s2)도 그 길에서 생겨 교차로로 나온 AI입니다. 나머지 6건(de-city t4n0·t7n2, de-start, drive2 t15n1, drive4-road1 t12n2, dijon)은 AI가 다니는 길입니다.
+- **17건 가운데 11건(13실행)은 부딪힌 AI가 C1 class `no_vehicles` 길을 지나온 차였습니다.** 게임은 이 길(traffic lane 종류 `no_vehicles`)에 AI 교통을 돌리지 않습니다(provider `SdMap.LaneSpeed`의 설명, [docs/37](../../docs/game/37_lane_graph_file.md)의 `class`). 시뮬레이터는 class를 읽기만 하고 AI 생성과 다음 차로 고르기에 쓰지 않았습니다. (나) 2건과 (다)의 좁은 길 2건이 모두 여기에 들고(좁은 길은 차로 폭 3 m, 중심 간격 2.5 m), (가) 가운데 7건(drive2 t27n0 l1, t30n0 l0·l1, drive4-road2 t1n0·own, road3 t34n0, drive5 t24n0 s2)도 그 길에서 생겨 교차로로 나온 AI입니다. 나머지 6건(de-city t4n0·t7n2, de-start, drive2 t15n1, drive4-road1 t12n2, dijon)은 AI가 다니는 길입니다.
 - 교착 12실행은 모두 같은 모양이었습니다. 줄 맨 앞 AI가 바로 뒤에 선 AI(다음 교차로에서 다른 곡선으로 갈 차)에게 우선권을 양보했습니다(drive2: AI 35가 "yield 36", drive4-road2: AI 1이 "yield 44"). drive2에서는 녹색마다 잠깐 풀려 기다린 시간이 0으로 돌아가 25 s 강제 진입에도 닿지 않았습니다.
 
 ### AI 규칙 (`city_traffic.*`)

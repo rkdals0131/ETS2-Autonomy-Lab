@@ -676,7 +676,7 @@ SD 경로는 게임 GPS 경로와 다를 수 있습니다(비용 모델을 손�
 
 ## 차로 그래프 내보내기(`--export-lane-graph`, 2026-11-30)
 
-실제 지도의 한 구간(띠)을 차로 그래프 파일로 냅니다. 시뮬레이터가 그 도로에서 돌기 위한 파일입니다. 형식은 [docs/37](../../docs/37_lane_graph_file.md)(계약 C1, `version` 1)에 있고 여기서는 되풀이하지 않습니다. 코드는 `LaneGraph.cs`입니다. `Program.cs`에는 옵션 처리, walker가 지난 item 기록(`Trace`, 이 기능에서만 켬), `--from`의 높이 찾기(`GroundHeight`)만 더했습니다. 게임이 필요 없습니다.
+실제 지도의 한 구간(띠)을 차로 그래프 파일로 냅니다. 시뮬레이터가 그 도로에서 돌기 위한 파일입니다. 형식은 [docs/37](../../docs/game/37_lane_graph_file.md)(계약 C1, `version` 1)에 있고 여기서는 되풀이하지 않습니다. 코드는 `LaneGraph.cs`입니다. `Program.cs`에는 옵션 처리, walker가 지난 item 기록(`Trace`, 이 기능에서만 켬), `--from`의 높이 찾기(`GroundHeight`)만 더했습니다. 게임이 필요 없습니다.
 
 ```powershell
 # 경로를 따라: 경로 파일(--plan-route 등)과 SD 지도 캐시
@@ -753,7 +753,7 @@ prefab 서술자(`.ppd`, TruckLib.Models 0.4.2)의 교차 레코드(`Intersectio
 
 ## 교차로·충돌 event (P2-5b, 2026-12-01)
 
-차로 파일과 옆 차로 파일(`.left`·`.right`)의 `events`에 `junction`과 `conflict`를 더합니다. 형식은 [docs/39](../../docs/39_junction_conflicts.md)의 계약 C3입니다. 칸 이름과 뜻은 거기 있고 여기서는 되풀이하지 않습니다. 코드는 `JunctionEvents.cs`입니다. `Program.cs`에는 walker가 prefab을 지날 때 부르는 호출과 `RollingLane`의 보관·정리·쓰기만 더했습니다. 다른 event와 필드는 바뀌지 않습니다.
+차로 파일과 옆 차로 파일(`.left`·`.right`)의 `events`에 `junction`과 `conflict`를 더합니다. 형식은 [docs/39](../../docs/driving/39_junction_conflicts.md)의 계약 C3입니다. 칸 이름과 뜻은 거기 있고 여기서는 되풀이하지 않습니다. 코드는 `JunctionEvents.cs`입니다. `Program.cs`에는 walker가 prefab을 지날 때 부르는 호출과 `RollingLane`의 보관·정리·쓰기만 더했습니다. 다른 event와 필드는 바뀌지 않습니다.
 
 - `junction`은 경로가 내비 곡선으로 지나는 prefab마다 하나입니다. 고속도로의 차로 분리 조각처럼 교차로가 아닌 prefab도 들어갑니다(그런 곳은 대개 `priority` 0이고 `conflict`가 없음).
 - `conflict`는 경로 곡선에 레코드가 있는 교차(종류 0 → `cross`), 합쳐짐(2 → `merge`), 종류 4(→ `cross_same_flow`) 묶음마다 하나입니다. 갈라짐(1)과 그 밖의 종류는 내지 않습니다. `others`가 비면 내지 않습니다.
@@ -818,7 +818,7 @@ planner는 SDK에서 제한속도를 표지판을 지난 뒤에야 받습니다.
 | prefab 곡선 | 서술자 내비 곡선의 `TrafficRule` | `limit_30`·`limit_80`·`limit_20`·`limit_8`·`limit_end`, `cross_end`, `lane_join` 등(아래 지도 전체 수) |
 | 교통 구역 | 지도 `TrafficArea` item의 `Rule` | `city_area`·`village_area`·`city_xl_area` → 도시(`urban_area`). `gas_area`·`truck_stop`·국경·회사 부지류는 `limit_30`과 `no_pl_limit`("No player speed limit") |
 
-- ✔ AI 차량의 `speed_limit` 경로 규칙이 지도 표지판 15 m 안에 있던 것([docs/34](../../docs/34_game_traffic_state.md))과 같은 출처입니다.
+- ✔ AI 차량의 `speed_limit` 경로 규칙이 지도 표지판 15 m 안에 있던 것([docs/34](../../docs/game/34_game_traffic_state.md))과 같은 출처입니다.
 - prefab 서술자 안 표지판(`Signs`)과 표지판 템플릿 안의 부품은 보지 않았습니다. 두 주행 경로 주변 prefab의 서술자 표지판에는 규칙 있는 모델이 없었습니다(`--speed-trace`의 `prefab_sign` 0개).
 
 ### 모델 (두 주행 기록에 맞춤)
@@ -917,7 +917,7 @@ planner는 SDK에서 제한속도를 표지판을 지난 뒤에야 받습니다.
 
 ## 회사 야드 파일(`--export-yard`, 2026-12-03, S33)
 
-회사 item 하나의 자리·윤곽·장애물·입구·문·trigger를 야드 파일 하나로 냅니다. 다음 묶음의 `yard_planner_node`가 읽습니다. 형식은 [docs/42](../../docs/42_trajectory_yard_sample_contracts.md)의 C6(`version` 1)이고 여기서는 되풀이하지 않습니다. 연구 S24([research/yard_parking](../../research/yard_parking/README.md))의 `extract/`(C#: 자리, UI 지도 점, trigger, 주변 도로·곡선)와 `make_scenarios.py`(다각형 고리, 입구 규칙, 안쪽 법선)를 옮긴 것입니다. 코드는 `YardExport.cs`이고, `Program.cs`에는 옵션 처리와 `World.Index`(셀별 도로·prefab, 입구 옆 교통 찾기)만, `LaneGraph.cs`에는 `GameVersion`을 공개로 바꾼 것만 더했습니다. 게임이 필요 없습니다. 지도 전체를 한 폴더로 내는 야드 라이브러리(C8)와 입구의 차로는 아래 "야드 라이브러리"(S39)에 있습니다.
+회사 item 하나의 자리·윤곽·장애물·입구·문·trigger를 야드 파일 하나로 냅니다. 다음 묶음의 `yard_planner_node`가 읽습니다. 형식은 [docs/42](../../docs/learning/42_trajectory_yard_sample_contracts.md)의 C6(`version` 1)이고 여기서는 되풀이하지 않습니다. 연구 S24([research/yard_parking](../../research/yard_parking/README.md))의 `extract/`(C#: 자리, UI 지도 점, trigger, 주변 도로·곡선)와 `make_scenarios.py`(다각형 고리, 입구 규칙, 안쪽 법선)를 옮긴 것입니다. 코드는 `YardExport.cs`이고, `Program.cs`에는 옵션 처리와 `World.Index`(셀별 도로·prefab, 입구 옆 교통 찾기)만, `LaneGraph.cs`에는 `GameVersion`을 공개로 바꾼 것만 더했습니다. 게임이 필요 없습니다. 지도 전체를 한 폴더로 내는 야드 라이브러리(C8)와 입구의 차로는 아래 "야드 라이브러리"(S39)에 있습니다.
 
 ```powershell
 # 연구 야드 7곳과 지도 전체 목록(지도 전체를 읽음, 약 1.5–3분)
@@ -988,7 +988,7 @@ research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --yard-
 
 ## 야드 라이브러리(`--export-yard-library`, 2026-12-04, S39)
 
-지도 전체의 회사 야드 파일(C6)을 한 폴더에 한 번에 냅니다. 형식은 [docs/42](../../docs/42_trajectory_yard_sample_contracts.md)의 C8입니다. 주행 스택(S38 `planning/yard_library.hpp`, S43 노드)이 `bridge/recordings/yards/<게임 판>/`을 읽습니다. 코드는 `YardExport.cs`(폴더 쓰기, `index.json`), `YardLanes.cs`(입구의 차로), `LaneGraph.cs`의 `BuildArea`(둘레 차로 그래프)입니다. 게임이 필요 없습니다.
+지도 전체의 회사 야드 파일(C6)을 한 폴더에 한 번에 냅니다. 형식은 [docs/42](../../docs/learning/42_trajectory_yard_sample_contracts.md)의 C8입니다. 주행 스택(S38 `planning/yard_library.hpp`, S43 노드)이 `bridge/recordings/yards/<게임 판>/`을 읽습니다. 코드는 `YardExport.cs`(폴더 쓰기, `index.json`), `YardLanes.cs`(입구의 차로), `LaneGraph.cs`의 `BuildArea`(둘레 차로 그래프)입니다. 게임이 필요 없습니다.
 
 **폴더 쓰기**
 

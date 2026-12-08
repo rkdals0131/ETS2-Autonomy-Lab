@@ -1,6 +1,6 @@
 # 판단 정책 학습 파이프라인 (P3-4)
 
-[게임 없는 시뮬레이터](../sim/README.md)에서 이산 전술 정책을 학습하고 평가하는 도구입니다. 구성은 [docs/33](../../docs/33_learned_planner_research.md#추천-구성)의 추천안입니다: 행동 트리 모방으로 초기화, 행동 마스크를 쓰는 PPO, 행동 트리와 IDM+MOBIL 기준선 대비 평가, ONNX 내보내기. RL 프레임워크는 쓰지 않습니다.
+[게임 없는 시뮬레이터](../sim/README.md)에서 이산 전술 정책을 학습하고 평가하는 도구입니다. 구성은 [docs/33](../../docs/learning/33_learned_planner_research.md#추천-구성)의 추천안입니다: 행동 트리 모방으로 초기화, 행동 마스크를 쓰는 PPO, 행동 트리와 IDM+MOBIL 기준선 대비 평가, ONNX 내보내기. RL 프레임워크는 쓰지 않습니다.
 
 표시: ✔는 이 폴더의 명령을 직접 돌려 확인한 것, △는 확인하지 않은 것입니다.
 
@@ -26,7 +26,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 
 | 파일 | 내용 |
 |---|---|
-| `contract.py` | 계약 C2([docs/38](../../docs/38_policy_contract.md))의 Python 쪽 유일한 자리: 관측 118칸과 칸 이름, 행동 번호, 행동 집합(`all`, `lane`), ONNX 이름·모양·opset·마스크 값·메타데이터 |
+| `contract.py` | 계약 C2([docs/38](../../docs/learning/38_policy_contract.md))의 Python 쪽 유일한 자리: 관측 118칸과 칸 이름, 행동 번호, 행동 집합(`all`, `lane`), ONNX 이름·모양·opset·마스크 값·메타데이터 |
 | `vecenv.py` | 작업 프로세스마다 시뮬레이터 하나. 행동 마스크, 행동 집합, 교사 행동, IDM+MOBIL 질의, 끝난 에피소드의 자동 reset |
 | `model.py` | 정책·가치 망. 구조 셋(`mlp`, `slots`, `attn`) × 크기 다섯(약 10k–1M) |
 | `devices.py` | 장치 고르기(`--device auto\|cuda\|cpu`), CUDA 오류 판별 |
@@ -35,7 +35,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 | `ppo.py` | 마스크 PPO, 기록과 체크포인트 |
 | `evaluate.py` | 기준선과 체크포인트를 같은 시드로 비교하는 표 |
 | `export_onnx.py` | ONNX 내보내기(메타데이터 포함)와 onnxruntime 대조 |
-| `sweep.py` | 신경망 비교 A단계([docs/40](../../docs/40_learned_planner_study.md)): 시범 하나, 구조·크기·데이터 양별 모방, 상황별 열린 루프·닫힌 루프·추론 시간, 표와 그림 |
+| `sweep.py` | 신경망 비교 A단계([docs/40](../../docs/learning/40_learned_planner_study.md)): 시범 하나, 구조·크기·데이터 양별 모방, 상황별 열린 루프·닫힌 루프·추론 시간, 표와 그림 |
 | `bag_traffic.py` | 주행 기록(MCAP)의 교통 통계, ROS 없이 |
 | `data/` | 기록의 교통 통계 JSON(작음, 저장소에 넣음) |
 | `models/` | 게임에 주는 모델 `policy-lane.onnx`(런처가 찾는 자리, 저장소에 넣음)와 그 설명 `models/README.md` |
@@ -160,7 +160,7 @@ cd apps/learn
 
 ## 망(`model.py`)
 
-관측 구조(계약 C2, `contract.py`)를 따릅니다. 구조는 셋이고(2026-12-01, [docs/40](../../docs/40_learned_planner_study.md) A단계), 모두 `features(obs)`, 정책 머리 `actor`, 가치 머리 `critic`을 가져 모방·PPO·평가·ONNX가 같은 코드로 다룹니다.
+관측 구조(계약 C2, `contract.py`)를 따릅니다. 구조는 셋이고(2026-12-01, [docs/40](../../docs/learning/40_learned_planner_study.md) A단계), 모두 `features(obs)`, 정책 머리 `actor`, 가치 머리 `critic`을 가져 모방·PPO·평가·ONNX가 같은 코드로 다룹니다.
 
 - **`slots`(`PolicyNet`, 지금까지의 망):** 차량 칸 18개(차로 3 × 앞 3·뒤 3, 칸마다 5값)에 같은 가중치의 인코더(5 → w → w, ReLU)를 씁니다. 차로마다(따라가는 차로, 왼쪽, 오른쪽) 차량이 있는 칸만 max-pool합니다. 빈 차로는 0입니다. 칸 순서와 빈 칸의 값은 결과에 영향이 없습니다 ✔(시험). 자차와 앞차 값 28개는 28 → w입니다. 합친 값 위에 정책 머리와 가치 머리(각 → 2w → 2w → 7 또는 1, tanh)를 따로 둡니다. 기본값(64, 64, 128)은 매개변수 106,248개(정책 경로 56,711개)로 전과 같습니다 ✔.
 - **`mlp`:** 118칸을 그대로 다층 퍼셉트론(ReLU)에 넣습니다. 가치는 같은 모양의 다른 MLP입니다.
@@ -217,7 +217,7 @@ cd apps/learn
 
 ## 신경망 비교 A단계(`sweep.py`, 2026-12-01)
 
-[docs/40](../../docs/40_learned_planner_study.md)의 A단계입니다. 구조 셋과 크기 다섯의 망이 시뮬레이터의 행동 트리를 상황별로 얼마나 따라 하는지, 데이터 양에 따라 어디까지 좋아지는지, 열린 루프의 정확도가 닫힌 루프에서 유지되는지, CPU 추론 시간이 얼마인지 봅니다. 2026-12-01에 전체를 돌렸습니다([결과](#전체-실행-결과-2026-12-01)). 학습 21개 중 20개는 CPU 빌드로, 마지막 `attn-1m-all`은 GPU로 학습했습니다.
+[docs/40](../../docs/learning/40_learned_planner_study.md)의 A단계입니다. 구조 셋과 크기 다섯의 망이 시뮬레이터의 행동 트리를 상황별로 얼마나 따라 하는지, 데이터 양에 따라 어디까지 좋아지는지, 열린 루프의 정확도가 닫힌 루프에서 유지되는지, CPU 추론 시간이 얼마인지 봅니다. 2026-12-01에 전체를 돌렸습니다([결과](#전체-실행-결과-2026-12-01)). 학습 21개 중 20개는 CPU 빌드로, 마지막 `attn-1m-all`은 GPU로 학습했습니다.
 
 **전체 실행 명령**(교사를 바꾸는 planner 변경(S1)이 커밋되고 시뮬레이터 DLL을 다시 빌드한 뒤. 시뮬레이터가 planner 헤더를 같이 컴파일하므로 빌드를 빼면 옛 교사로 시범을 모읍니다):
 
@@ -434,7 +434,7 @@ cd apps/learn
 
 ## 학습 플래너 B단계 (`traj/`, 2026-12-03)
 
-[docs/40](../../docs/40_learned_planner_study.md)의 B단계 코드입니다. 규칙 스택이 실제로 달린 앞 궤적을 장면 표본(계약 C7, [docs/42](../../docs/42_trajectory_yard_sample_contracts.md))에서 모방합니다. A단계의 코드(`model.py`, `bc.py`, `sweep.py`)와 결과 파일은 바꾸지 않았고, `model._Block`(ONNX용으로 풀어 쓴 주의 층)과 `devices.py`만 가져다 씁니다. 본 데이터 수집과 학습은 교사(규칙 스택)가 자리 잡은 뒤에 합니다. 지금은 v1 표본으로 끝까지 도는 것만 확인했습니다.
+[docs/40](../../docs/learning/40_learned_planner_study.md)의 B단계 코드입니다. 규칙 스택이 실제로 달린 앞 궤적을 장면 표본(계약 C7, [docs/42](../../docs/learning/42_trajectory_yard_sample_contracts.md))에서 모방합니다. A단계의 코드(`model.py`, `bc.py`, `sweep.py`)와 결과 파일은 바꾸지 않았고, `model._Block`(ONNX용으로 풀어 쓴 주의 층)과 `devices.py`만 가져다 씁니다. 본 데이터 수집과 학습은 교사(규칙 스택)가 자리 잡은 뒤에 합니다. 지금은 v1 표본으로 끝까지 도는 것만 확인했습니다.
 
 **읽기와 캐시**(`traj/scene.py`)
 
@@ -556,7 +556,7 @@ cd apps/learn
 
 ## 의미 BEV 격자 (`bev/`, 2026-12-07)
 
-세계 모델 1·2a단계([docs/44](../../docs/44_semantic_bev_world_model.md), 계약 C10 v1·C7 v3)입니다. 자차 기준 `[−40, 120] × [−40, 40] m`를 `0.5 m` 격자(`320 × 160`)로 래스터화해 입력 28채널(정적 지도 8 + 객체 3시점 × 6 + 자차 견인차·트레일러 2)과 미래 12장(`0.5..6.0 s`) 점유·속도 목표를 만듭니다.
+세계 모델 1·2a단계([docs/44](../../docs/learning/44_semantic_bev_world_model.md), 계약 C10 v1·C7 v3)입니다. 자차 기준 `[−40, 120] × [−40, 40] m`를 `0.5 m` 격자(`320 × 160`)로 래스터화해 입력 28채널(정적 지도 8 + 객체 3시점 × 6 + 자차 견인차·트레일러 2)과 미래 12장(`0.5..6.0 s`) 점유·속도 목표를 만듭니다.
 
 ```powershell
 cd apps/learn
@@ -593,7 +593,7 @@ cd apps/learn
 
 ## 미래 점유 학습과 평가 (`bev/train_world.py`, `bev/eval_world.py`, 2026-12-08)
 
-세계 모델 3단계([docs/44](../../docs/44_semantic_bev_world_model.md))입니다. 인코더 A(C10 GT 격자)만 쓰고 LiDAR는 쓰지 않습니다.
+세계 모델 3단계([docs/44](../../docs/learning/44_semantic_bev_world_model.md))입니다. 인코더 A(C10 GT 격자)만 쓰고 LiDAR는 쓰지 않습니다.
 
 ```powershell
 cd apps/learn
@@ -711,7 +711,7 @@ cd apps/learn
 
 ## 차량별 궤적 예측 (`bev/agents.py`, `bev/agent_net.py`, `bev/train_agents.py`, 2026-12-08)
 
-세계 모델 2a단계([docs/46](../../docs/46_learning_direction_v2.md))입니다. 접힌 픽셀 미래 점유 머리(S65, 기준선을 넘지 못함)를 대신해, 주변 차마다 K개 미래 궤적과 그 확률을 냅니다. C10 격자·`occupancy` 지표·`eval_world`의 기준선 파일을 그대로 쓰려고 `bev/`에 두었습니다.
+세계 모델 2a단계([docs/46](../../docs/learning/46_learning_direction_v2.md))입니다. 접힌 픽셀 미래 점유 머리(S65, 기준선을 넘지 못함)를 대신해, 주변 차마다 K개 미래 궤적과 그 확률을 냅니다. C10 격자·`occupancy` 지표·`eval_world`의 기준선 파일을 그대로 쓰려고 `bev/`에 두었습니다.
 
     .venv-cuda/Scripts/python -m unittest bev.test_agents -v                       # 손으로 푼 시험 12
     .venv-cuda/Scripts/python -m bev.train_agents tensorize --jobs 12              # C7 v3 -> runs/bev/agents/tensors/<기록>.npz (CPU)
@@ -758,8 +758,8 @@ cd apps/learn
 - 교통을 고속도로 기록에 맞추는 일. 첫 기록(밤 도시)으로 맞춘 것은 위 표뿐입니다.
 - 경로 출구, 제한속도 변화, 차로 끝, 합류 차로가 시뮬레이터에 없습니다. 그래서 보상에도 경로 출구 성공이 없습니다.
 - 앞지른 뒤 오른쪽으로 돌아오는 것. 4분 학습의 PPO 정책은 거의 돌아오지 않습니다(오른쪽 유지 벌점 0.15/s로는 부족하거나 학습이 짧음).
-- 정책 여러 개가 갈리면 규칙으로 물러나는 앙상블([docs/33](../../docs/33_learned_planner_research.md#추천-구성)의 설계 규칙)은 아직 없습니다.
-- B단계 단독 벡터 본 학습(`traj --plan full`)은 C단계(Hybrid BEV 세계 모델, `bev/world_model.py`)로 통합해 별도로 돌리지 않습니다(`traj/`는 벡터 기준선으로 유지, [docs/40](../../docs/40_learned_planner_study.md)·[docs/44](../../docs/44_semantic_bev_world_model.md)).
+- 정책 여러 개가 갈리면 규칙으로 물러나는 앙상블([docs/33](../../docs/learning/33_learned_planner_research.md#추천-구성)의 설계 규칙)은 아직 없습니다.
+- B단계 단독 벡터 본 학습(`traj --plan full`)은 C단계(Hybrid BEV 세계 모델, `bev/world_model.py`)로 통합해 별도로 돌리지 않습니다(`traj/`는 벡터 기준선으로 유지, [docs/40](../../docs/learning/40_learned_planner_study.md)·[docs/44](../../docs/learning/44_semantic_bev_world_model.md)).
 - BEV 세계 모델(`bev/world_model.py`) 본 학습과 LiDAR 인코더 B 증류는 센서 포함 주행 녹화 확보 뒤 진행합니다.
 - B단계 망의 출력은 점마다 x, y, yaw, v뿐입니다. C5 학습 경로 점의 나머지 칸(호 길이, 곡률, 조향 등)은 플래너에 붙이는 묶음에서 이 넷으로부터 만듭니다. ONNX 입출력 이름과 모양도 그때 계약으로 정합니다(지금은 메타데이터 `contract: ets2-traj-draft`).
 - B단계 평가는 열린 고리(기록된 장면에서 궤적 오차)뿐입니다. 망이 시뮬레이터에서 직접 모는 닫힌 고리 평가는 없습니다.

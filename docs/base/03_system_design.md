@@ -1,6 +1,8 @@
+[문서](../README.md) › [기준과 구조](README.md)
+
 # 시스템 구조
 
-2026-12-01 기준(`ot_core 0.66.0`, `ot_loader 0.48.0`, ETS2 1.62.3.3). 이전 WSL 구조는 [legacy/03](legacy/03_system_design.md)에 있습니다.
+2026-12-01 기준(`ot_core 0.66.0`, `ot_loader 0.48.0`, ETS2 1.62.3.3). 이전 WSL 구조는 [legacy/03](../legacy/03_system_design.md)에 있습니다.
 
 ## 전체 데이터 흐름
 
@@ -73,4 +75,4 @@ Windows 런처 (apps/launcher/launcher.py, pixi 환경)
 
 - `planner`는 `planning/world.hpp` 구조체만 읽고, `apps/sim`과 `planner_node.cpp`가 같은 `planning/policy_io.hpp`(관측·마스크)와 `planning/behavior.hpp`(행동 트리)를 공유합니다.
 - 추후 인지·위치 추정 노드를 붙일 때는 `planning::World`와 제어기 입력을 채우는 어댑터만 `/sensing/*`·인지 출력으로 바꾸며, 기존 `/ets2/ground_truth/*`는 평가 기준으로 남깁니다.
-- 센서 렌더(카메라 4뷰·깊이 라이다 3개)는 DX11 훅에 의존하므로, DX12 전환 시 교체 범위는 `ot/native/` 렌더 훅·GPU 자원 경로에 한정됩니다([legacy/14](legacy/14_phase1_highway_sensors.md), [legacy/25](legacy/25_sensor_stack_design.md)).
+- 센서 렌더(카메라 4뷰·깊이 라이다 3개)는 DX11 훅에 의존하므로, DX12 전환 시 교체 범위는 `ot/native/` 렌더 훅·GPU 자원 경로에 한정됩니다([legacy/14](../legacy/14_phase1_highway_sensors.md), [legacy/25](../legacy/25_sensor_stack_design.md)).

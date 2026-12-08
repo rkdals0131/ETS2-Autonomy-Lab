@@ -1,6 +1,6 @@
 # 게임 AI 교통이 플레이어 트럭에게 하는 일 (S56, 2026-12-05)
 
-[docs/43](../../docs/43_prediction_aware_planning.md)의 "게임 AI가 트럭에게 하는 일" 표, 시뮬레이터의 AI 규칙([apps/sim/README.md](../../apps/sim/README.md) "AI 규칙"), E6·E7 추출([docs/41](../../docs/41_gt_inventory.md))에 쓰려고 조사했습니다. 게임에는 붙지 않았습니다. 정적 분석과 이미 있는 기록만 썼습니다.
+[docs/43](../../docs/driving/43_prediction_aware_planning.md)의 "게임 AI가 트럭에게 하는 일" 표, 시뮬레이터의 AI 규칙([apps/sim/README.md](../../apps/sim/README.md) "AI 규칙"), E6·E7 추출([docs/41](../../docs/game/41_gt_inventory.md))에 쓰려고 조사했습니다. 게임에는 붙지 않았습니다. 정적 분석과 이미 있는 기록만 썼습니다.
 
 - **게임:** 1.62.3.3, `eurotrucks2.exe` sha256 `055ec5343d53bd427de54b06eca74937f0d348dbb0c5d71862edddcf45e2db66`, FileVersion `1.62.3.3 (7173c707daa083ad5e30a8dda5d5c1a4791a36ca)`. 주소는 모두 RVA(이미지 기준 `0x140000000`)입니다.
 - **정적 분석:** Ghidra 12.1.4 프로젝트 `research/ghidra/projects/eurotrucks2_1.62.3.3`를 `-readOnly -noanalysis`로 열어 디컴파일만 했습니다(저장·가져오기 없음). 함수 색인과 상수 검색은 capstone으로 매핑한 이미지에서 했습니다.
@@ -182,4 +182,4 @@ apps/learn/.venv/Scripts/python research/ai_reaction/ai_reaction_events.py bridg
 
 ## 고침 (2026-12-05, S57)
 
-core 0.72.0을 만들던 S57이 E6을 다시 읽었습니다. 실제 깜빡이 요청은 AI 차량 모델 객체(`veh+0x210`, vtable `0x2416BE8`)의 +0x1B8 u32 bit 20(왼쪽)·21(오른쪽)입니다. vfunc +0x80 `0x12EB310`이 켜고 +0x88 `0x12EB370`이 끄며, 매 프레임 +0x30 `0x12EC440`이 점멸 위상을 +0x1C0에 씁니다. 위 표의 `veh+0x4C0` 50·51비트(`left_blink_on`·`right_blink_on`)는 `0x1299BA0`(비상등·특수 운송 쪽)에 들어가는 입력으로 봤습니다. core는 +0x1B8을 읽고, 어느 쪽이 실제 램프와 맞는지는 게임에서 확인합니다(△). 자세한 내용은 [docs/41](../../docs/41_gt_inventory.md) E6 행.
+core 0.72.0을 만들던 S57이 E6을 다시 읽었습니다. 실제 깜빡이 요청은 AI 차량 모델 객체(`veh+0x210`, vtable `0x2416BE8`)의 +0x1B8 u32 bit 20(왼쪽)·21(오른쪽)입니다. vfunc +0x80 `0x12EB310`이 켜고 +0x88 `0x12EB370`이 끄며, 매 프레임 +0x30 `0x12EC440`이 점멸 위상을 +0x1C0에 씁니다. 위 표의 `veh+0x4C0` 50·51비트(`left_blink_on`·`right_blink_on`)는 `0x1299BA0`(비상등·특수 운송 쪽)에 들어가는 입력으로 봤습니다. core는 +0x1B8을 읽고, 어느 쪽이 실제 램프와 맞는지는 게임에서 확인합니다(△). 자세한 내용은 [docs/41](../../docs/game/41_gt_inventory.md) E6 행.

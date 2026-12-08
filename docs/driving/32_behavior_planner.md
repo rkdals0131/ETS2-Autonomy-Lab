@@ -1,6 +1,8 @@
+[문서](../README.md) › [규칙 기반 주행](README.md)
+
 # 32. 판단 계층(행동 트리 + 상태기계)
 
-제어(ACC·LCC) 위의 규칙 기반 판단 계층입니다. 학습형 전술 정책([33](33_learned_planner_research.md), [38](38_policy_contract.md))이 경로 출구·추월·차로 유지 가지를 대신할 자리이고, 긴급·보조 꺼짐·운전자 깜빡이와 정지 판단은 규칙으로 남습니다.
+제어(ACC·LCC) 위의 규칙 기반 판단 계층입니다. 학습형 전술 정책([33](../learning/33_learned_planner_research.md), [38](../learning/38_policy_contract.md))이 경로 출구·추월·차로 유지 가지를 대신할 자리이고, 긴급·보조 꺼짐·운전자 깜빡이와 정지 판단은 규칙으로 남습니다.
 
 ## 계층
 
@@ -47,12 +49,12 @@ Idle → Signal(트리가 원함) → WaitGap(깜빡이 3 s, 운전자 깜빡이
 
 ## 상황판과 라이다 점유
 
-- `/ets2/planning/behavior`(`ets2_msgs/BehaviorStatus`, 10 Hz): 트리 node 전체와 이번 tick 값(control node가 끝난 자식을 tick 안에 idle로 되돌려 `StatusChangeLogger`로 잡음), 상태기계, 이유, 판단 문장, `shadow`. 패널은 [behavior-board](../apps/foxglove/behavior-board/README.md), 로그는 `planner.log`, 보조 해제 이유는 `disengage.jsonl`입니다.
+- `/ets2/planning/behavior`(`ets2_msgs/BehaviorStatus`, 10 Hz): 트리 node 전체와 이번 tick 값(control node가 끝난 자식을 tick 안에 idle로 되돌려 `StatusChangeLogger`로 잡음), 상태기계, 이유, 판단 문장, `shadow`. 패널은 [behavior-board](../../apps/foxglove/behavior-board/README.md), 로그는 `planner.log`, 보조 해제 이유는 `disengage.jsonl`입니다.
 - `occupancy` 노드(`perception/occupancy.hpp`, 10 Hz)는 라이다 세 대의 점군을 world로 옮겨 GT 교통과 합칩니다. 2 m 칸 최저점으로 지면을 잡아 경사도 지면으로 보고, GT 차량 상자(+0.6 m)가 설명하지 못하는 지면 위 0.5–4.2 m 점이 GT가 모르는 장애물입니다. `/ets2/perception/blocked_m`(차로 중심 ±1.6 m 안 첫 막힌 곳, 없으면 inf, 라이다 없으면 NaN)을 Emergency가 봅니다. 교통 GT와 점군의 시각 차이(중앙값 약 130 ms)로 앞차 뒷면이 가짜 장애물이 되어, GT 차량은 속도로 점군 시각까지 되돌리고 트럭·트레일러 상자는 ego 자세 기록에서 보간합니다. 게임 라이다의 지면 반사, 터널·다리 아래, 실제 막힌 차로는 아직 보지 않았습니다 △.
 
 ## 신호·차단기·목적지 정지 (2026-11-30 시작, 기본값 꺼짐)
 
-게임 메모리의 신호·차단기 상태([34](34_game_traffic_state.md))로 정지선에 섭니다. 런처 **판단** 줄의 "신호·차단기·목적지에서 정지"가 planner 파라미터 `signals`, `barriers`, `destination_stop`, `yields`, `turn_blinkers`, `toll_activate`(기본 모두 꺼짐)를 켭니다. 꺼져 있으면 판단은 상황판에 `[shown only]`로만 보입니다. 입력은 차로 파일 event `traffic_light`(정지선 `s`, 키 `prefab`·`semaphore`)·`toll_gate`, 경로 파일 끝 점, `/ets2/ground_truth/semaphores`입니다.
+게임 메모리의 신호·차단기 상태([34](../game/34_game_traffic_state.md))로 정지선에 섭니다. 런처 **판단** 줄의 "신호·차단기·목적지에서 정지"가 planner 파라미터 `signals`, `barriers`, `destination_stop`, `yields`, `turn_blinkers`, `toll_activate`(기본 모두 꺼짐)를 켭니다. 꺼져 있으면 판단은 상황판에 `[shown only]`로만 보입니다. 입력은 차로 파일 event `traffic_light`(정지선 `s`, 키 `prefab`·`semaphore`)·`toll_gate`, 경로 파일 끝 점, `/ets2/ground_truth/semaphores`입니다.
 
 **신호**(`planning/signal_stop.hpp`). 앞 250 m 안의 가장 가까운 신호 하나, d = 앞범퍼 → 정지선 − 2 m, 필요한 감속 v²/(2d).
 
@@ -74,7 +76,7 @@ Idle → Signal(트리가 원함) → WaitGap(깜빡이 3 s, 운전자 깜빡이
 
 ## 앞쪽 제한속도와 정지·양보 표지판 (계약 C4, 2026-12-01)
 
-provider가 차로 파일에 내는 형식입니다([map_lane_provider](../bridge/map_lane_provider/README.md) "제한속도와 정지 표지판"). 읽는 쪽은 모르는 칸을 무시합니다.
+provider가 차로 파일에 내는 형식입니다([map_lane_provider](../../bridge/map_lane_provider/README.md) "제한속도와 정지 표지판"). 읽는 쪽은 모르는 칸을 무시합니다.
 
 ```json
 {"type": "speed_limit", "s": 114.76, "limit_mps": 16.67, "source": "sign", "truck": false, "rule": "limit_60"}
@@ -95,4 +97,4 @@ provider가 차로 파일에 내는 형식입니다([map_lane_provider](../bridg
 ## 다음
 
 - 게임에서 확인할 것: 명령 모드의 경로 출구 차선 변경·추월, 신호·차단기·요금소·목적지 정지 위치와 재출발, 정지 표지판·제한속도 예고, 옆 차로 신호 event.
-- 학습형 전술 정책이 경로 출구·추월·차로 유지 가지를 대신합니다([33](33_learned_planner_research.md), [35](35_remaining_work_plan.md)). 세계 모델을 토픽으로 내 인지 노드가 채우게 하고, AEB·최소위험 정지는 라이다 점유로 경로 위 장애물을 봅니다. 정지선은 아직 HUD·Foxglove에 그리지 않습니다.
+- 학습형 전술 정책이 경로 출구·추월·차로 유지 가지를 대신합니다([33](../learning/33_learned_planner_research.md), [35](../project/35_remaining_work_plan.md)). 세계 모델을 토픽으로 내 인지 노드가 채우게 하고, AEB·최소위험 정지는 라이다 점유로 경로 위 장애물을 봅니다. 정지선은 아직 HUD·Foxglove에 그리지 않습니다.

@@ -89,7 +89,7 @@
 pipe {"cmd":"overlay","action":"enable|disable|status"}   ← 제어만
 ```
 
-- 좌표 변환은 **릴레이**가 한다. ✔ 릴레이 표본은 `engine.vehicle.pose_physics`를 가지며(`state_messages.cpp:state_messages`가 GT TF를 이것으로 만든다) 스택은 GT를 모른다(G2). core에는 자세 이력을 두지 않는다(게임 DLL 변경 최소화, [01 P6](../01_requirements_and_decisions.md)). `frame_id=world`도 받는다(평가용 provider JSON 주입).
+- 좌표 변환은 **릴레이**가 한다. ✔ 릴레이 표본은 `engine.vehicle.pose_physics`를 가지며(`state_messages.cpp:state_messages`가 GT TF를 이것으로 만든다) 스택은 GT를 모른다(G2). core에는 자세 이력을 두지 않는다(게임 DLL 변경 최소화, [01 P6](../base/01_requirements_and_decisions.md)). `frame_id=world`도 받는다(평가용 provider JSON 주입).
 - 전달이 pipe가 아닌 이유: ✔ pipe는 단일 인스턴스(`transport.cpp:Transport::serve`의 `CreateNamedPipeW` nMaxInstances=1)이고 요청마다 새로 연결하며(`game_ipc.cpp:command`) 50 Hz 운전 명령·lease heartbeat와 같이 쓴다. 표시 데이터가 안전 명령 채널을 공유하면 안 된다.
 
 공유메모리 블록(`ot/native/ipc_layout.hpp`, ABI 1, 구현):

@@ -1,6 +1,6 @@
 # 종방향 플랜트 모델 (Simulink)
 
-레퍼런스 트럭(Scania S 6x2 태그리프트, DC16 520, G33CM-R, [docs/29](../../../../docs/29_reference_truck_dynamics.md))의 종방향 동역학을 기본 Simulink 블록(룩업 테이블, 적분기, 게인, 스위치, 포화)만으로 만든 모델입니다. Simscape·Vehicle Dynamics Blockset·Stateflow 없이 돌아갑니다. 입력은 기록에 있는 적용 페달·기어비·클러치·리타더 단·엔진브레이크 플래그·브레이크 온도이고, 출력은 차속·엔진 토크·변속기 출력 토크입니다. 수치와 출처는 [docs/30](../../../../docs/30_can_like_signals.md)의 물리 검증·기어 고정 맵과 아래 맞춤 결과입니다.
+레퍼런스 트럭(Scania S 6x2 태그리프트, DC16 520, G33CM-R, [docs/29](../../../../docs/vehicle/29_reference_truck_dynamics.md))의 종방향 동역학을 기본 Simulink 블록(룩업 테이블, 적분기, 게인, 스위치, 포화)만으로 만든 모델입니다. Simscape·Vehicle Dynamics Blockset·Stateflow 없이 돌아갑니다. 입력은 기록에 있는 적용 페달·기어비·클러치·리타더 단·엔진브레이크 플래그·브레이크 온도이고, 출력은 차속·엔진 토크·변속기 출력 토크입니다. 수치와 출처는 [docs/30](../../../../docs/vehicle/30_can_like_signals.md)의 물리 검증·기어 고정 맵과 아래 맞춤 결과입니다.
 
 ## 실행
 

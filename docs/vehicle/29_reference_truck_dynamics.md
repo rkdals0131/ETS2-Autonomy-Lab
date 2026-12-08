@@ -1,6 +1,8 @@
+[문서](../README.md) › [차량과 제어](README.md)
+
 # 29. 레퍼런스 트럭 동역학 식별
 
-프로필 ETS_SysID, [시험장 패드](../bridge/testground_map/README.md)(평지), 사용자 평소 모드 구성(Realistic Truck Physics 포함). 하네스와 분석은 [apps/sysid](../apps/sysid/README.md), 식별한 값의 표는 [31](31_plant_parameters.md)입니다. 2026-10-20 측정은 게임 1.61.1.9, 2026-12-01 저속 선회·후진은 1.62.3.3입니다.
+프로필 ETS_SysID, [시험장 패드](../../bridge/testground_map/README.md)(평지), 사용자 평소 모드 구성(Realistic Truck Physics 포함). 하네스와 분석은 [apps/sysid](../../apps/sysid/README.md), 식별한 값의 표는 [31](31_plant_parameters.md)입니다. 2026-10-20 측정은 게임 1.61.1.9, 2026-12-01 저속 선회·후진은 1.62.3.3입니다.
 
 ## 현재 레퍼런스: Scania S 6x2 태그리프트 + 리타더 (2026-10-20 오후)
 
@@ -31,7 +33,7 @@
 
 ### 게임 폐루프 차로 유지
 
-17개 시나리오([apps/sysid/lane_test.py](../apps/sysid/lane_test.py): 직선 오프셋 출발, R40–R700 곡선, S자, 차로 이동, 15–100 km/h). 제품 `LateralController`+`VirtualEps`를 C ABI DLL로 감싸 ot 파이프로 직접 몹니다.
+17개 시나리오([apps/sysid/lane_test.py](../../apps/sysid/lane_test.py): 직선 오프셋 출발, R40–R700 곡선, S자, 차로 이동, 15–100 km/h). 제품 `LateralController`+`VirtualEps`를 C ABI DLL로 감싸 ot 파이프로 직접 몹니다.
 
 - 태그 올림·내림 모두 최대 오차 3.1 cm 이하, 조향 반전 0으로 4x2와 같은 수준입니다.
 - 태그 내림을 기하 L 3.805로 돌리면 곡선 평균 오차가 ±12 mm로 커졌고, 유효 L 3.68로 바꾸자 올림 수준으로 돌아왔습니다. 3.68을 쓰는 근거입니다.
@@ -44,7 +46,7 @@
 
 - 질량 19.9–20.6 t(트럭 단독 12.0 t, 빈 트레일러 약 8 t). 조향 플랜트 a·c는 트레일러가 있어도 같습니다. 브레이크는 트레일러 바퀴에도 걸려 트럭 단독보다 세고, 1.0의 1 g 넘는 감속은 설명하지 못했습니다 △.
 - 트레일러 요레이트는 트럭 요레이트를 τ = L_t/v의 1차 지연으로 따라갑니다(L_t ≈ 8.0 m, 운동학 트레일러).
-- 트럭 유효 축간거리는 헤딩 미분 기준으로 속도에 따라 짧아집니다(3.13 → 3.02 m). 처음 SDK `v_ang`으로 구한 "늘어남·언더스티어"는 그 채널이 트레일러 실행에서 요레이트를 작게 보인 탓이었습니다([LCC 재분석](../apps/control/matlab/lcc/README.md)).
+- 트럭 유효 축간거리는 헤딩 미분 기준으로 속도에 따라 짧아집니다(3.13 → 3.02 m). 처음 SDK `v_ang`으로 구한 "늘어남·언더스티어"는 그 채널이 트레일러 실행에서 요레이트를 작게 보인 탓이었습니다([LCC 재분석](../../apps/control/matlab/lcc/README.md)).
 - 차로 유지 17개는 최대 오차 2.9 cm 이하지만 R400·R700 곡선 평균 오차가 +12–21 mm로 일관되게 **안쪽**입니다(트럭 단독 ±4 mm). 언더스티어 피드포워드는 오차를 키웁니다.
 
 ### 트레일러 저속 선회·후진 (2026-12-01, 게임 1.62.3.3)
@@ -84,7 +86,7 @@ OT Testground 패드, `vehicle.scs.box`(세 축 내림, 빈 트레일러), 태�
 
 ### 브레이크 분해 (2026-10-20, core 0.38.0 채널)
 
-[brake_test.py](../apps/sysid/brake_test.py), [analyze_brake.py](../apps/sysid/analyze_brake.py). A는 프로필 설정, B는 게임 콘솔 `g_motor_brake_auto 0`.
+[brake_test.py](../../apps/sysid/brake_test.py), [analyze_brake.py](../../apps/sysid/analyze_brake.py). A는 프로필 설정, B는 게임 콘솔 `g_motor_brake_auto 0`.
 
 - 자동 엔진브레이크는 평지 직선 제동에서 개입하지 않았습니다(A에서 `truck.brake.motor` 0). 같은 입력의 감속이 시행마다 달랐던 주원인은 브레이크 온도였습니다(100 °C당 약 2 m/s², 200 °C에서 더 오르지 않음). 공기압과는 관계가 없었습니다.
 - 엔진브레이크를 쓰면 자동 변속기가 회전수를 높이려 자주 단을 내리고 그때마다 스로틀이 열립니다. 그래서 엔진브레이크 몫은 기어·회전수의 함수이고, 서비스 브레이크와 더하면 합보다 작습니다.

@@ -1,17 +1,19 @@
+[문서](../README.md) › [규칙 기반 주행](README.md)
+
 # 39. 교차로의 충돌 지점과 양보 (계약 C3와 설계)
 
-[35](35_remaining_work_plan.md)의 P2-5입니다. 지도가 교차로에 대해 가진 것(P2-5a), provider가 차로 파일에 내는 event(계약 C3, P2-5b, `JunctionEvents.cs`), planner가 그것으로 진입을 정하는 방법(P2-5c, `planning/junction_yield.hpp`)입니다.
+[35](../project/35_remaining_work_plan.md)의 P2-5입니다. 지도가 교차로에 대해 가진 것(P2-5a), provider가 차로 파일에 내는 event(계약 C3, P2-5b, `JunctionEvents.cs`), planner가 그것으로 진입을 정하는 방법(P2-5c, `planning/junction_yield.hpp`)입니다.
 
 ## 지도에 있는 것 (P2-5a)
 
-prefab 서술자를 지도 전체에서 읽은 결과입니다. 덤프 명령은 [provider README](../bridge/map_lane_provider/README.md)의 "교차로 우선권 자료"에 있습니다.
+prefab 서술자를 지도 전체에서 읽은 결과입니다. 덤프 명령은 [provider README](../../bridge/map_lane_provider/README.md)의 "교차로 우선권 자료"에 있습니다.
 
 - **교차 레코드**(`Intersections`: 곡선 번호, 곡선 위 위치, 반경, 플래그)
   - 레코드는 묶음을 이루고, 묶음 하나는 같은 지점을 각 곡선에서 본 것입니다. 묶음 크기는 첫 레코드 플래그 비트 4–7에 있고 나머지 레코드의 플래그는 0입니다. 종류(비트 16–18): 0 교차(곡선 중간), 1 갈라짐(곡선 시작), 2 합쳐짐(곡선 끝), 4 같은 출구나 진입로를 쓰는 두 흐름의 교차(추정).
   - 위치는 곡선 시작부터의 미터, 반경은 충돌 구역의 길이로 보입니다(추정).
 - **우선권**(`PriorityModifier`): 교차로 안에서 도는 곡선에만 값이 있고 진입 곡선은 0입니다. 12 주도로 직진·회전교차로 원·고속도로 본선, 11·10 주도로 우·좌회전, 6·5·4 부도로 직진·우·좌회전(회전교차로 진입과 가속 차로 6).
   - 양보 표지판 T자와 신호 교차로(`TrafficLightMinor` 쪽)에서 양보하는 쪽이 4·5입니다. 신호 교차로의 비보호 좌회전도 이 값으로 풀립니다(마주 오는 직진 12, 우리 좌회전 10).
-  - "값이 큰 쪽이 먼저"는 추정입니다. AI의 `priority_modifier` 경로 규칙이 같은 값을 갖는 것은 확인했습니다([34](34_game_traffic_state.md#ai-차량의-앞길과-의도-ai-intent)).
+  - "값이 큰 쪽이 먼저"는 추정입니다. AI의 `priority_modifier` 경로 규칙이 같은 값을 갖는 것은 확인했습니다([34](../game/34_game_traffic_state.md#ai-차량의-앞길과-의도-ai-intent)).
 - **깜빡이**(`Blinker`): 도는 곡선에 그쪽 값이 있습니다. 회전교차로는 나가는 곡선에만 오른쪽, 직진 경로의 오른쪽은 출구 램프, 왼쪽은 가속 차로 합류입니다. **교통 규칙**(`TrafficRule`): 곡선 대부분은 비어 있습니다. `cross_line`(정지선), `cross_end`, 차로 추가·합류·분리, `limit_*`, 접근 제한이 있고, 양보·정지 규칙은 없습니다. 정지 표지판은 지도의 표지판 item에만 있습니다.
 
 ## 계약 C3: 차로 파일의 교차로 event

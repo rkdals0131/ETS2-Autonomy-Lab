@@ -82,10 +82,10 @@ Windows Foxglove에서 `ws://127.0.0.1:8765`에 연결합니다. 다른 PC(같�
 - 박스: `/ets2/ground_truth/{camera}/markers`
 - 상태: `/ets2/vehicle/state`, `/diagnostics`, `/tf`, `/clock`
 - 조작과 기어: `/ets2/vehicle/actuation`의 운전자 입력·실제 적용 입력·기어
-- 파워트레인(실차 CAN에 해당): `/ets2/vehicle/powertrain`의 온도·압력·연료·리타더·엔진브레이크와, Tier 1일 때 실제 엔진 토크·변속기 출력 토크·축 회전·바퀴별 브레이크 토크([docs/30](../docs/30_can_like_signals.md))
+- 파워트레인(실차 CAN에 해당): `/ets2/vehicle/powertrain`의 온도·압력·연료·리타더·엔진브레이크와, Tier 1일 때 실제 엔진 토크·변속기 출력 토크·축 회전·바퀴별 브레이크 토크([docs/30](../docs/vehicle/30_can_like_signals.md))
 - 추가 센서: `/ets2/imu/data_raw`, `/ets2/wheels/state`, `/ets2/wheels/odometry`, `/ets2/gnss/fix`
 
-라이다는 Color map → range → Turbo로 설정하고 가까운 장면은 0–30m 또는 0–50m 범위를 사용합니다. 원본 RGB·depth와 `/perception/image_raw`는 ROS 소비자가 직접 구독합니다. [토픽·시각 계약](../docs/16_ros2_bridge.md).
+라이다는 Color map → range → Turbo로 설정하고 가까운 장면은 0–30m 또는 0–50m 범위를 사용합니다. 원본 RGB·depth와 `/perception/image_raw`는 ROS 소비자가 직접 구독합니다. [토픽·시각 계약](../docs/base/16_ros2_bridge.md).
 
 전방 원본은 1280×720, 측면 원본은 960×544입니다. JPEG·인지용 영상은 각각 640×360·480×272입니다. HD 원본을 구독하면 readback·직렬화·발행 비용이 증가합니다. 30 Hz 설정은 수집 요청 주기이며 실제 전달률은 게임과 소비자 처리량에 따라 달라집니다.
 
@@ -288,6 +288,6 @@ pixi run relay bridge/config/bridge.local.json            # 또는 apps\launch.c
 
 런처는 단일 Windows mutex로 중복 창을 막고, Windows Job Object로 Foxglove 서버·릴레이·지도 provider·GT 주행·기록기를 소유합니다. 창이 비정상 종료돼도 Job이 닫히며 모두 종료됩니다. 중지는 기록기 CTRL_C → GT 노드 stop event(disarm) → 릴레이 stop event(lease 해제·Tier 0) → Job 종료 순서입니다. 릴레이가 7초 안에 끝나지 않으면 강제 종료하고 lease 만료(5초)를 기다립니다.
 
-[센서 프리셋](../docs/legacy/14_phase1_highway_sensors.md), [성능과 운영 구성](../docs/legacy/18_performance.md), [주요 시행착오](../docs/history/lessons.md).
+[센서 프리셋](../docs/legacy/14_phase1_highway_sensors.md), [성능과 운영 구성](../docs/legacy/18_performance.md), [주요 시행착오](../docs/project/lessons.md).
 
 현재 센서 기본은 `phase1-highway-fh4-private.json`이고 `bridge/configure.py`의 새 설정도 FH4를 선택합니다. Scania S(`vehicle.scania.s_2016`)에서는 `rig`를 `../../ot/presets/phase1-highway-scania-s-private.json`으로 바꿉니다. ACC/LCC만 쓸 때는 런처의 **주행 보조** 모드를 고릅니다. 다른 차량을 센서 모드로 요청하면 보정 불일치 이유를 표시하고 종료하며 자동으로 재시도하지 않습니다. [차량별 장착점과 확인 범위](../docs/legacy/14_phase1_highway_sensors.md).

@@ -1,6 +1,6 @@
 # 고속도로 ACC 종방향 제어기 (MPC + Stateflow + Embedded Coder)
 
-레퍼런스 트럭(Scania S 6x2, DC16 520, G33CM-R 리타더, 빈 박스 트레일러 연결 약 20.3 t, [docs/31](../../../../docs/31_plant_parameters.md))의 ACC입니다. 게임의 리얼 오토매틱이 변속하고, 제어기는 스로틀·서비스 브레이크·리타더 단만 냅니다. 상위는 선형 MPC(MPC Toolbox, 비교용 두 제어기를 Multiple MPC 블록으로 전환), 하위는 측정 맵으로 만든 액추에이터 배분기, 모드는 Stateflow이고, `ACC_Controller` 하나를 Embedded Coder로 C++ 클래스(`ets2::AccController`)로 만듭니다. 폐루프 검증용 플랜트는 [종방향 플랜트](../../../sysid/matlab/longitudinal/README.md)에 자동 변속 모델을 붙인 것입니다. 질량은 고정값이 아닙니다. `MassEstimator`가 식별된 구동력 모델로 질량을 온라인 추정하고(재귀 최소제곱, 정보 구간에서만 갱신), 배분기 맵과 MPC의 도달 가능 범위가 그 질량을 씁니다.
+레퍼런스 트럭(Scania S 6x2, DC16 520, G33CM-R 리타더, 빈 박스 트레일러 연결 약 20.3 t, [docs/31](../../../../docs/vehicle/31_plant_parameters.md))의 ACC입니다. 게임의 리얼 오토매틱이 변속하고, 제어기는 스로틀·서비스 브레이크·리타더 단만 냅니다. 상위는 선형 MPC(MPC Toolbox, 비교용 두 제어기를 Multiple MPC 블록으로 전환), 하위는 측정 맵으로 만든 액추에이터 배분기, 모드는 Stateflow이고, `ACC_Controller` 하나를 Embedded Coder로 C++ 클래스(`ets2::AccController`)로 만듭니다. 폐루프 검증용 플랜트는 [종방향 플랜트](../../../sysid/matlab/longitudinal/README.md)에 자동 변속 모델을 붙인 것입니다. 질량은 고정값이 아닙니다. `MassEstimator`가 식별된 구동력 모델로 질량을 온라인 추정하고(재귀 최소제곱, 정보 구간에서만 갱신), 배분기 맵과 MPC의 도달 가능 범위가 그 질량을 씁니다.
 
 ## MATLAB 상태 (2026-12-08)
 
