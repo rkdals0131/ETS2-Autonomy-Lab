@@ -39,6 +39,7 @@ import city_batch as CB  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
+LABELLED = ("dagger", "shift")      # on-policy data: samples where the stack drove the whole future
 FINISHED = ("arrived", "left_strip", "lane_end")
 
 
@@ -57,12 +58,12 @@ def _policies(text):
 
 
 def plan(args):
-    base = CB.plan(args)
+    base = json.loads(Path(args.from_plan).read_text(encoding="utf-8"))["runs"] if args.from_plan else CB.plan(args)
     runs = []
     for b in base:
         for p in _policies(args.policies):
             runs.append({**b, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"], "model": p["model"],
-                         "phase": 0 if p["name"] in TEACHERS else 1})
+                         "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
@@ -72,16 +73,21 @@ def policy_command(r, out, python):
     script = ROOT / "apps/sim/python/traj_policy.py"
     head = f'"{python}" -E "{script}"'
     p = r["policy"]
+    dump = f' --dump "{(out / r["name"] / "policy_scenes.jsonl.gz").resolve()}"' if r.get("dump") else ""
     if p == "replay":
-        return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"'
+        return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
     if p == "route_cv":
-        return f"{head} route_cv"
+        return f"{head} route_cv{dump}"
     if p == "rule_stop":
-        return f"{head} rule_stop"
+        return f"{head} rule_stop{dump}"
     if p == "rule_stop_nolights":
-        return f"{head} rule_stop --ignore-lights"
+        return f"{head} rule_stop --ignore-lights{dump}"
+    if p == "shift":
+        return f"{head} dagger --seed {r['seed']} --shift{dump}"
+    if p.startswith("dagger") and r.get("model"):
+        return f'{head} dagger --seed {r["seed"]} --model "{r["model"]}"{dump}'
     if r.get("model"):
-        return f'{head} net --model "{r["model"]}"'
+        return f'{head} net --model "{r["model"]}"{dump}'
     raise SystemExit(f"unknown policy {p}")
 
 
@@ -106,7 +112,7 @@ def run(args):
                     continue
                 cmd = [exe] + r["args"] + common + ["--out", str(d)]
                 if r["policy"] not in TEACHERS:
-                    cmd += ["--no-samples", "--traj-policy", policy_command(r, out, args.python)]
+                    cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", policy_command(r, out, args.python)]
                 f = open(out / f"{r['name']}.log", "w", encoding="utf-8")
                 active.append((r, subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f))
             time.sleep(0.5)
@@ -241,9 +247,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("plan")
-    for k, d in (("--maps", None), ("--out", None), ("--strips", None), ("--seeds", "1"), ("--draw-seed", 1), ("--common-args", None), ("--skip", None)):
+    for k, d in (("--maps", ""), ("--out", None), ("--strips", None), ("--seeds", "1"), ("--draw-seed", 1), ("--common-args", None), ("--skip", None)):
         a.add_argument(k, default=d, required=d is None and k in ("--maps", "--out"))
     a.add_argument("--policies", required=True)
+    a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
+    a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
     a.add_argument("--auto-share", type=float, default=0.0)
     a.add_argument("--lanes", default="first", choices=["all", "first"])
     a.add_argument("--turns", default="all", choices=["all", "none"])

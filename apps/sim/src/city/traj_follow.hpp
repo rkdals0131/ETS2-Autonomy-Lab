@@ -25,6 +25,7 @@ public:
     // previous trajectory stays. Past its last point the truck keeps to that point.
     void set(std::vector<Point> points);
     bool ready() const {return pts_.size()>=2;}
+    void clear() {pts_.clear();s_.clear();v_.clear();lane_s_.clear();lane_d_.clear();}
     // The acceleration request at time t for the drive axle at (x, y) moving at v, within [-brake_max, accel_max].
     double accel(double t,double x,double y,double v,double accel_max);
     // The trajectory's points projected on a lane (once per frame, before reference()).

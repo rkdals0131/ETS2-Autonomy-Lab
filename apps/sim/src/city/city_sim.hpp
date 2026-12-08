@@ -128,8 +128,13 @@ struct CityConfig {
     // as a child process that gets every sample scene (C7 v2 without "future", with "pose": the drive axle's
     // world x, y, yaw) as one line and answers one line, {"traj": [[dt, x, y, yaw, v], ...]} in that scene's ego
     // frame or {"world": [[t, x, y, yaw, v], ...]}. The planner still runs (the scenes' stop, lights,
-    // junctions); its lever and stops do not reach the truck. Empty: the stack drives.
+    // junctions); its lever and stops do not reach the truck. Empty: the stack drives. The answer
+    // {"stack": true} hands the truck to the stack until the next answer; then a training sample is written
+    // only when the stack drove its whole future ("stack_s": how long the stack had driven at its time).
     std::string traj_policy;
+    // With a trajectory policy the planner's lever still reaches the truck (its scenes then carry the
+    // planner's turn signal and lane change as the teacher's samples do); false: never (the scenes' lever 0).
+    bool traj_lever=true;
 };
 
 struct StopEvent {
@@ -336,7 +341,7 @@ private:
     void write_log();
     void sample_scene();
     void write_samples_meta() const;
-    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;
+    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false;
     void ask_policy(const nlohmann::json& scene);
 };
 

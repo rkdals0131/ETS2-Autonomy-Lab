@@ -530,6 +530,32 @@ def cmd_cache(args):
     S.build_cache(args.src, args.out, grid, limit_episodes=args.limit_episodes)
 
 
+def cmd_split(args):
+    """A run on a cache with the groups of another run's split: an episode whose group was in that
+    split's test or val goes there (a later cache that adds episodes of the same groups keeps the
+    held-out part held out); --test-under <folder> keeps in the test only the episodes under that folder (the
+    other run's own data, without the episodes added since)."""
+    run = pathlib.Path(args.run)
+    if (run / "split.json").exists():
+        raise SystemExit(f"{run}: has a split")
+    like = read_json(args.like)
+    arrays, info = S.load_cache(args.cache)
+    where = {g: part for part in ("test", "val") for g in like["groups"][part]}
+    split = {"train": [], "val": [], "test": [], "unit": "group", "seed": like.get("seed"), "like": str(pathlib.Path(args.like).resolve())}
+    for e in info["episode_list"]:
+        part = where.get(e["group"], "train")
+        if part == "test" and args.test_under and not pathlib.Path(e["path"]).resolve().is_relative_to(pathlib.Path(args.test_under).resolve()):
+            continue
+        split[part].append(e["index"])
+    for part in ("train", "val", "test"):
+        split[f"{part}_samples"] = int(len(S.indices(arrays, split[part])))
+    split["groups"] = {part: sorted({info["episode_list"][e]["group"] for e in split[part]}) for part in ("train", "val", "test")}
+    write_json(run / "run.json", {"cache": str(pathlib.Path(args.cache).resolve()), "split_like": split["like"]})
+    write_json(run / "split.json", split)
+    print(f"split like {args.like}: train {split['train_samples']} samples / {len(split['train'])} episodes, "
+          f"val {split['val_samples']} / {len(split['val'])}, test {split['test_samples']} / {len(split['test'])}")
+
+
 def cmd_inspect(args):
     S.inspect(args.src, S.Grid(step=args.step, horizon=args.horizon))
 
@@ -633,6 +659,11 @@ def main(argv=None):
     c.add_argument("--lane-chunks", type=int, default=48)
     c.add_argument("--objects", type=int, default=32)
     c.add_argument("--limit-episodes", type=int, default=None)
+    sp = sub.add_parser("split", help="a run whose split takes another run's held-out groups")
+    sp.add_argument("--run", required=True)
+    sp.add_argument("--cache", required=True)
+    sp.add_argument("--like", required=True, help="the other run's split.json")
+    sp.add_argument("--test-under", default=None, help="test: only the episodes under this folder")
     i = sub.add_parser("inspect", help="read only: what the reader sees (a C7 conformance check)")
     i.add_argument("--src", nargs="+", required=True)
     grid_args(i)
@@ -678,7 +709,7 @@ def main(argv=None):
     if args.priority != "normal":
         lower_priority()
     torch.set_num_threads(args.threads)
-    {"cache": cmd_cache, "inspect": cmd_inspect, "train": cmd_train, "eval": cmd_eval, "export": cmd_export,
+    {"cache": cmd_cache, "split": cmd_split, "inspect": cmd_inspect, "train": cmd_train, "eval": cmd_eval, "export": cmd_export,
      "report": cmd_report, "all": cmd_all, "bench": cmd_bench}[args.command](args)
 
 

@@ -11,6 +11,11 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
                                                    before the planner's stop in force (--ignore-lights:
                                                    not for traffic lights); no lead vehicles
   traj_policy.py net --model <entries/<name>/model.pt>   apps/learn/traj's network (most likely mode)
+  traj_policy.py dagger --seed <n> (--model <model.pt> | --shift)   on-policy data (README "DAgger 자료"):
+                                                   turns of the network (or of the route line moved
+                                                   sideways, --shift) and of the stack ({"stack": true}),
+                                                   seeded lengths --drive-s and --stack-s
+Every policy takes --dump <file.jsonl.gz>: each scene with its answer.
 """
 from __future__ import annotations
 
@@ -171,6 +176,60 @@ class Net:
         return {"traj": rows}
 
 
+def ego_offset(scene):
+    """The drive axle's signed offset from the route line (left +)."""
+    p = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
+    if len(p) < 2:
+        return 0.0
+    i = min(int(np.argmin(np.hypot(p[:, 0], p[:, 1]))), len(p) - 2)
+    a, ab = p[i], p[i + 1] - p[i]
+    n = float(np.hypot(*ab))
+    return 0.0 if n < 1e-9 else float(ab[0] * -a[1] - ab[1] * -a[0]) / n
+
+
+class Shift:
+    """The route line at the speed now, moved sideways to a seeded target offset (DART-style
+    perturbation): from the offset now to the target within RAMP_S."""
+    RAMP_S = 2.0
+
+    def __init__(self, rng, offset_m):
+        self.target = float(rng.choice([-1, 1]) * rng.uniform(*offset_m))
+
+    def __call__(self, scene):
+        pts, s = route_line(scene)
+        v = float((scene.get("ego") or {}).get("v", 0.0))
+        start = ego_offset(scene)
+        rows, d = [], 0.0
+        for k in range(1, int(round(HORIZON_S / STEP_S)) + 1):
+            d += v * STEP_S
+            x, y, h = along(pts, s, d)
+            off = start + min(1.0, k * STEP_S / self.RAMP_S) * (self.target - start)
+            rows.append([round(k * STEP_S, 3), round(x - off * math.sin(h), 3), round(y + off * math.cos(h), 3), round(h, 4), round(v, 3)])
+        return {"traj": rows}
+
+
+class Dagger:
+    """Turns of a driver (the network, or Shift) and of the stack, the driver first. Each turn's length
+    is drawn from drive_s or stack_s (seconds, uniform, whole scenes of STEP_S)."""
+
+    def __init__(self, seed, model=None, shift=False, drive_s=(1.0, 6.0), stack_s=(9.0, 12.0), offset_m=(0.3, 1.5)):
+        self.rng = np.random.default_rng(seed)
+        self.net = Net(model) if model else None
+        self.shift, self.offset_m = shift, offset_m
+        self.drive_s, self.stack_s = drive_s, stack_s
+        self.stack, self.left, self.driver = True, 0, None
+
+    def __call__(self, scene):
+        if self.left <= 0:
+            self.stack = not self.stack
+            span = self.stack_s if self.stack else self.drive_s
+            self.left = max(1, int(round(self.rng.uniform(*span) / STEP_S)))
+            if not self.stack:
+                self.driver = Shift(self.rng, self.offset_m) if self.shift else self.net
+        self.left -= 1
+        return {"stack": True} if self.stack else self.driver(scene)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -181,9 +240,23 @@ def main(argv=None):
     s.add_argument("--ignore-lights", action="store_true")
     n = sub.add_parser("net")
     n.add_argument("--model", required=True)
+    g = sub.add_parser("dagger")
+    g.add_argument("--seed", type=int, required=True)
+    g.add_argument("--model", default=None)
+    g.add_argument("--shift", action="store_true")
+    g.add_argument("--drive-s", default="1,6")
+    g.add_argument("--stack-s", default="9,12")
+    g.add_argument("--offset-m", default="0.3,1.5")
+    for q in sub.choices.values():
+        q.add_argument("--dump", default=None)
     args = p.parse_args(argv)
+    pair = lambda text: tuple(float(x) for x in text.split(","))  # noqa: E731
+    if args.cmd == "dagger" and not (args.model or args.shift):
+        raise SystemExit("dagger: --model or --shift")
     policy = (Replay(args.teacher) if args.cmd == "replay" else RouteCV() if args.cmd == "route_cv"
-              else RuleStop(args.ignore_lights) if args.cmd == "rule_stop" else Net(args.model))
+              else RuleStop(args.ignore_lights) if args.cmd == "rule_stop" else Net(args.model) if args.cmd == "net"
+              else Dagger(args.seed, args.model, args.shift, pair(args.drive_s), pair(args.stack_s), pair(args.offset_m)))
+    dump = gzip.open(args.dump, "wt", encoding="utf-8") if args.dump else None
     out = sys.stdout
     for line in sys.stdin:
         if not line.strip():
@@ -195,6 +268,10 @@ def main(argv=None):
             answer = {"traj": []}
         out.write(json.dumps(answer, separators=(",", ":")) + "\n")
         out.flush()
+        if dump:
+            dump.write(json.dumps({"scene": json.loads(line), "answer": answer}, separators=(",", ":")) + "\n")
+    if dump:
+        dump.close()
     return 0
 
 

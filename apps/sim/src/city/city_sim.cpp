@@ -191,7 +191,7 @@ struct CitySim::Planner {
 struct CitySim::Log {
     std::ofstream episode,decisions,planner_debug;
     double next=0,next_sample=0;
-    struct Trace {double t,x,y,yaw,v,hitch;};
+    struct Trace {double t,x,y,yaw,v,hitch;bool stack;};
     std::vector<Trace> trace;          // every control frame
     std::vector<std::pair<double,nlohmann::json>> scenes;
     // The AI's past for the samples' objects_past: every 0.1 s, the vehicles' boxes by id.
@@ -354,7 +354,7 @@ void CitySim::reset() {
         if(cfg_.planner_debug) log_->planner_debug.open((std::filesystem::path(cfg_.out_dir)/"planner_debug.jsonl").string(),std::ios::binary);
         log_->trace.reserve(size_t(cfg_.episode_s/control_dt)+2);
     }
-    policy_.reset();traj_=TrajFollow{};
+    policy_.reset();traj_=TrajFollow{};stack_turn_=false;
     if(!cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
         if(!log_) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
@@ -1267,7 +1267,7 @@ void CitySim::plan_tick() {
     // The lever: the planner's command (-2/2 for a junction's turn press the lever too). drive: the
     // request drive_speed's TurnSignalControl presses the lever for; snap: the lever itself.
     const int command=planning::turn_signal_command(c);
-    if(drive_) P.wanted=policy_?0:command;
+    if(drive_) P.wanted=policy_ && !stack_turn_ && !cfg_.traj_lever?0:command;
     else P.lever=(command>0)-(command<0);
     ++metrics_.planner_ticks;
     // Red lights the front bumper crossed since the last tick.
@@ -1952,7 +1952,7 @@ void CitySim::close_turn(CityMetrics::Turn& u) {
 
 void CitySim::write_log() {
     auto& L=*log_;auto& P=*planner_;
-    L.trace.push_back({t_,x_,y_,yaw_,v_,hitch_});
+    L.trace.push_back({t_,x_,y_,yaw_,v_,hitch_,!policy_ || stack_turn_});
     // The AI's boxes every 0.1 s (objects_past), as far back as the samples look.
     const bool scenes=cfg_.samples || policy_;
     if(scenes && int(std::lround(t_*100))%10==0) {
@@ -2136,7 +2136,10 @@ void CitySim::sample_scene() {
     }
     scene["decision"]=c.decision;
     scene["teacher"]={{"want_side",c.want_side},{"yield_wait",c.yield_stop.stop}};
-    if(policy_) ask_policy(scene);
+    if(policy_) {
+        ask_policy(scene);
+        if(!L.trace.empty()) L.trace.back().stack=stack_turn_;
+    }
     if(cfg_.samples) L.scenes.push_back({t_,std::move(scene)});
 }
 
@@ -2152,6 +2155,8 @@ void CitySim::ask_policy(const nlohmann::json& scene) {
     }
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.policy_calls;metrics_.policy_ms+=ms;metrics_.policy_max_ms=std::max(metrics_.policy_max_ms,ms);
+    stack_turn_=a.value("stack",false);
+    if(stack_turn_) {traj_.clear();return;}
     std::vector<TrajFollow::Point> pts;
     const double c=std::cos(yaw_),s=std::sin(yaw_);
     if(a.contains("traj")) {
@@ -2187,9 +2192,21 @@ void CitySim::finish() {
             if(it==L.trace.end()) return std::nullopt;
             return *it;
         };
+        const auto trace_index=[&](double t) {
+            return size_t(std::lower_bound(L.trace.begin(),L.trace.end(),t,[](const Log::Trace& a,double v){return a.t<v-1e-6;})-L.trace.begin());
+        };
         for(auto& [t,scene]:L.scenes) {
             const auto now=at(t);
             if(!now || !at(t+cfg_.sample_future_s)) continue;
+            if(policy_) {
+                const size_t i0=trace_index(t),i1=trace_index(t+cfg_.sample_future_s);
+                bool all_stack=true;
+                for(size_t i=i0;i<i1 && all_stack;++i) all_stack=L.trace[i].stack;
+                if(!all_stack) continue;
+                size_t i=i0;
+                while(i>0 && L.trace[i-1].stack) --i;
+                scene["stack_s"]=round_to(t-L.trace[i].t,.01);
+            }
             const double c=std::cos(now->yaw),s=std::sin(now->yaw);
             auto future=nlohmann::json::array();
             const int n=int(std::lround(cfg_.sample_future_s/cfg_.sample_step_s));

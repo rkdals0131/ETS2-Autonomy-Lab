@@ -495,6 +495,17 @@ cd apps/learn
 
 **닫힌 고리 평가**(S91, 2026-12-08): 학습한 망(`entries/<이름>/model.pt`)이 `sim_city`에서 직접 트럭을 몰고 규칙 교사와 같은 띠·시드에서 비교됩니다. 명령, 설계, 하네스 점검, 결과는 [apps/sim README "닫힌 고리 평가"](../sim/README.md#닫힌-고리-평가-s91-2026-12-08-docs46-2b)에 있습니다. 시뮬레이터가 보내는 장면을 `scene.tensorize`로 바꾸므로 학습 때와 같은 입력입니다.
 
+**DAgger 자료와 되돌아오기 점검**(S93, 2026-12-08): 망이 몬 상태에서 교사가 넘겨받아 바로잡은 표본을 모으는 법과 결과는 [apps/sim README "입력 점검과 DAgger 자료"](../sim/README.md#입력-점검과-dagger-자료-s93-2026-12-08)에 있습니다. 여기에 더한 명령은 둘입니다.
+
+```powershell
+# 다른 실행의 시험·검증 그룹을 그대로 쓰는 실행(같은 지도·시드의 새 자료가 시험 쪽으로 새지 않음).
+# --test-under <폴더>: 시험을 그 폴더 아래 에피소드로만(예전 교사 자료의 시험 그룹, 새 자료는 빼고)
+.venv-cuda/Scripts/python -m traj split --run runs/traj/s93 --cache runs/traj/cache-s93 --like runs/traj/s91/split.json
+# 되돌아오기 점검: 교사 장면에서 자차를 옆으로 옮기거나(--shifts) 돌리거나(--turns) 요 각속도를 바꿔(--rates)
+# 망의 궤적이 2·4·8 s에 경로 선에서 얼마나 떨어지는지
+.venv-cuda/Scripts/python -m traj.drift --model <model.pt> [--model <model.pt> ...] --src ../sim/out/s91-train --groups-of runs/traj/s91/split.json:test --n 1500
+```
+
 **본 학습 명령과 걸리는 시간**(교사가 자리 잡고 v2 배치가 나온 뒤)
 
 ```powershell
