@@ -271,6 +271,13 @@
   - 시험: 새 `tests/yard_couple_test.cpp`(T1–T5, 성질 시험; 수정 전 코드에서 T1·성질 시험 실패 확인), portable 18/19(`ot_game_events`는 작업 트리에 git 밖 SDK 헤더 없음), ros2 ctest 10/10.
 - 2026-12-08 16:19 설치(게임·런처 꺼짐, 사용자 확인): `colcon build --merge-install --packages-select ets2_autonomy`로 S97–S102를 `ros2/install`에 넣었습니다(behavior.xml 포함). 설치한 빌드의 ctest 10/10 통과. 다음 런처 실행부터 적용, `zone_detour`도 그때 켜집니다.
 - 2026-12-08 게임이 꺼진 동안 시작: 2a GPU 학습 40 epoch(`apps/learn/runs/bev/agents/k6`, 로그 `k6-chain.log`), S97·S100 시뮬레이터 전후 비교(`apps/sim/out/s97`, `s100`), S103(루트 끝에서 회사 야드로 자동 진입, 작업 없이 빈 칸 주차, 라이다 근거리 격자를 야드 격자에) 꾸러미. 꾸러미 A 측정은 이것들이 끝난 뒤 따로 돌립니다(경합).
+- 2026-12-08 S103(루트 끝에서 회사 야드로 넘겨받기, 작업 없는 빈 칸 주차, 라이다 근거리 격자를 야드 계획에) 병합 `53180a2`, `dc3af52`. 사용자 요청(루트가 끝나면 멈추는 것 대신 알아서 이어 가기)의 회사 야드 807곳 부분입니다. 목록에 없는 곳(주유소, 휴게소)은 의미 BEV(1a/1b) 뒤입니다.
+  - 빈 칸 주차(`YardTask::FreePark`): 작업 없이 알려진 야드 안에 서 있으면 제안합니다(트랙터만이든 트레일러를 달았든; 연결 상태로 도착 전에는 기존 나가기가 먼저). Unload 칸을 거리 + 25 m × 난이도 단계로 정렬하고, 서 있는 GT 차량 상자나 라이다 셀 2개 이상이 든 칸은 건너뜁니다. 빈 칸 앞쪽 3개를 차례로 계획해 처음 성공한 것을 씁니다. 트랙터만이면 뒤끝을 칸 점에 맞춥니다(연결 동작 없음). 방금 작업이 끝난 야드에서는 다른 곳에 다녀오기 전까지 제안하지 않습니다.
+  - 넘겨받기(`yard_handover`, 기본 켬): autopilot이 `destination_arrived`로 서면 1 km/h 미만, 알려진 야드 안, 세션에 준비된 일(연결, 칸 선택 뒤 주차, 빈 칸 주차)이 있을 때 버튼 없이 시작합니다. 아니면 5 s 안에 "Yard: no hand-over (이유)"를 남기고 버튼에 맡깁니다. 작업 없는 도착은 작업이 생기거나 야드 밖으로 나갈 때까지 유지합니다.
+  - 라이다: drive_speed가 autopilot + 야드 목록이면 `/ets2/perception/occupancy_near`를 구독(구독이 곧 근거리 격자 계산 요구; `zone_detour`가 켜져 있으면 원래 구독하던 것). 최근 1 s 안의 격자만 계획 시점에 막힌 칸으로 넣고, 목표 칸·연결할 트레일러·자기 트레일러 안의 셀은 뺍니다.
+  - 시험: yard_session_test 손 야드(0번 칸 주차된 차, 1번 칸 라이다 셀 3개, 4번 칸 셀 1개 → "spot 4 hard (35.5 m)"), 15:43:28 Erfurt 녹화 자세 → free_park, 실제 계획기로 spot 3 easy(18.2 m) 29.5 m·전환 1회·뒤끝 0.04 m, 닫힌 고리 12/12(새 트랙터만 빈 칸 주차 99 s, 0.04 m·0.2°). ros2 ctest 10/10(-j8에서 FramePacerTest 시간 초과 3개는 단독·-j4에서 통과).
+  - 추정 △: 게임 안 동작, 실제 기록으로 본 넘겨받기(15:37은 driver_brake로 끝나 destination_arrived 없음), 칸 판정 셀 2개·칸 폭 1.275 m.
+  - 게임에서 해 볼 것: 런처 "야드 자동" 켬, 센서(라이다) 켬, 작업 없이 트랙터만으로 야드 파일이 있는 회사(예: euroacres Erfurt)에 GPS 목적지 → autopilot으로 루트 끝까지 → "Yard: arrived without a job in a known yard", "Yard: hand-over at the route's end: the free_park starts", "Yard free park … chosen".
 
 ## 남은 일
 
