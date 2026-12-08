@@ -24,6 +24,7 @@
     - 기록만(섀도 모드, `policy:=shadow`): 트리가 지금처럼 판단합니다. 정책은 1초마다 고르기만 하고, 그 결정(관측, 마스크, logits, 고른 행동, 그때 트리가 원한 쪽, 일치 여부)을 `/ets2/planning/policy`(JSON 한 줄의 `std_msgs/String`)로 냅니다. 기록에 들어가고, 상황판 판단 문장 끝에 일치 수가 붙습니다.
     - 차선 변경에 적용(`policy:=command`): 정책이 원하는 쪽으로 차선을 바꿉니다(깜빡이는 명령 모드의 기존 경로). 추월·복귀 가지는 쓰지 않으므로 "추월·복귀 자동"과 상관없이 정책의 차선 변경은 자동입니다. 긴급, 보조 꺼짐, 운전자 깜빡이, 경로 출구, 정지 판단은 그대로 먼저입니다. 모델을 읽지 못하면 차로 유지만 합니다.
     - 설정 속도·시간 간격 행동은 적용하지 않습니다(planner 기본 `policy_actions:=lane`).
+  - **저속 구역 우회(시험)** `"zone_detour"`(파일에만 있고 창에는 없음, 기본 `false`)를 `true`로 두면 `drive_speed`에 `zone_detour:=true`를 줍니다. 저속 구역(톨게이트·야드 등)에서 차로를 따르면 닿을 장애물 앞에서 서고 구역 계획으로 돌아갑니다(`occupancy_node`의 `/ets2/perception/occupancy_near` 0.25 m 격자 사용). `false`면 아무 인자도 주지 않습니다(노드 기본 꺼짐). 다음 런처 시작부터 적용되며, 창이 파일을 다시 쓸 때도 값은 그대로 남습니다. 게임에서 아직 확인하지 않았습니다.
   - 마지막 선택은 `bridge/config/launcher.local.json`에 남아 다음 런처 실행에서도 그대로입니다(git에 올라가지 않음). 릴레이가 읽는 `bridge.local.json`과는 따로 둡니다. 릴레이가 모르는 키를 받지 않기 때문입니다.
   - 주행 보조가 켜져 있을 때 바꾸면 `planner` 프로세스만 새 인자로 다시 띄웁니다. `drive_speed`·provider·릴레이는 계속 돕니다. 정지를 끄고 다시 띄운 `planner`는 처음 3초 동안 정지 취소를 보내, 이전 `planner`가 남긴 정지가 `drive_speed`에 남지 않게 합니다. 교통 규칙 체크가 바뀌었으면 도는 `drive_speed`에 `ros2 param set /ets2_drive_speed limit_preview true|false`와 `junction_speed_cap true|false`를 보냅니다(`param.log`). 교차로에서 크게 돌기만 바꾸면 `planner`는 다시 띄우지 않고 `drive_speed`에 `junction_paths true|false`만 보냅니다. 이미 고른 회전(시작 3 m 전을 지난 것)은 끄더라도 끝까지 그대로 갑니다. 로그 칸에 적용한 내용이 한 줄 나오고, 설정마다 결과가 `param: 주행 노드 limit_preview=true 설정함` 또는 `설정 실패(이유)`로 나옵니다. `ros2 param set`은 노드를 10초까지 기다리고(`--timeout 10`; 기본 1초는 데몬이 없는 첫 호출에서 떠 있는 노드도 "Node not found"로 놓쳤습니다), 실패하면 2초 뒤 다시, 모두 세 번까지 보냅니다. 한 매개변수에는 한 번에 하나만 보내고, 그사이 스위치를 다시 누르면 앞의 것이 끝난 뒤 새 값을 보냅니다.
 - **센서(카메라·라이다 체크, 라이다만 기본 켬):** 비용이 드는 선택은 게임 안 렌더링과 readback뿐이라 이것만 고릅니다. 켜 둔 센서는 Foxglove 패널이나 센서 포함 기록이 구독할 때만 렌더링하고, 꺼 둔 센서는 구독이 있어도 렌더링하지 않습니다. 실행 중에 바꾸면 `ros2 param set /ets2_relay camera_enabled|lidar_enabled`로 적용하고, 릴레이 1 Hz 줄의 `sensors.enabled`가 같아질 때까지 세 번까지 다시 보냅니다. 릴레이를 띄운 뒤 첫 1 Hz 줄부터 3초 동안은 비교하지 않습니다(첫 줄은 명령줄의 선택을 읽기 전의 기본값 "켬"을 보여, 필요 없는 설정을 보냈습니다). 라이다는 미러 뷰의 depth로 만들므로 카메라를 꺼도 그 뷰는 렌더링합니다. 현재 트럭이 rig 보정과 다르면 릴레이는 센서 없이 계속 돌고(`sensors.available` false), 체크를 막고 이유를 보여 줍니다.
@@ -56,7 +57,10 @@ ACC·LCC 선택 체크는 없앴습니다. 시험용으로 LCC만 끄려면 `ros
   - `delta_zigzag_shuffle` 기본 주기 (**2.0 Hz 주행 / 0.5 Hz 정차**): **0.32 GB/h 주행 (~320 MB/h, 약 250배 절감) / 0.08 GB/h 정차**
 - 점 다시 만들기: `apps/learn/bev/lidar_range.py`의 `points(range_image(메시지), beam_table(방향))` (`Image` `16UC1`과 `CompressedImage` `delta_zigzag_shuffle` 모두 자동 디코드).
 - 디버깅으로 전체 점군도 남기려면 `bridge/config/bridge.local.json`에 `"sensor_recording_lidar_points": true`를 넣습니다(기본 꺼짐).
-- **카메라 녹화 참고**: 카메라 4대까지 함께 켜서 녹화할 때는 `bridge.local.json`의 `"preview_hz"`를 `2.0` 정도로 낮추면 JPEG 용량 폭증을 막을 수 있습니다. 향후 전주기 멀티카메라 mapless 학습 단계에서는 NVENC HEVC(`.mp4` 사이드카 + 타임스탬프 인덱스)로 분리합니다.
+- **카메라 미리보기 주기**: 라이다와 같은 방식으로 `bridge.local.json`에 키가 없으면 런처가 `relay.local.json`에 넣고, `bridge.local.json`에 적은 값이 우선합니다:
+  - `"preview_hz"` (런처 기본 `2.0` Hz, 릴레이 자체 기본 `10.0` Hz): 움직이는 동안 `/ets2/camera/<id>/preview/image/compressed`의 주기.
+  - `"preview_still_hz"` (런처 기본 `0.2` Hz, 5 s 간격): 서 있는 동안(라이다와 같은 이동 `< 0.10 m`·회전 `< 1.0°` 기준) 카메라마다의 주기. 릴레이 자체 기본은 `preview_hz`와 같아 줄이지 않습니다.
+- **카메라 녹화 참고**: 카메라 4대까지 함께 켜서 녹화해도 위 기본값(2.0 / 0.2 Hz)이면 JPEG 용량이 크게 늘지 않습니다. 향후 전주기 멀티카메라 mapless 학습 단계에서는 NVENC HEVC(`.mp4` 사이드카 + 타임스탬프 인덱스)로 분리합니다.
 
 실행 시간·카메라·라이다·미리보기 주기·CPU 배치·게임 미러 렌더는 `bridge/config/bridge.local.json`에서만 바꿉니다(**설정 파일 열기**). 창은 다음 시작에 읽을 값을 요약해 보여 주고, 파일을 저장하면 바로 갱신합니다.
 

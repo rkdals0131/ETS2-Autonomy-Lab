@@ -182,6 +182,25 @@
 - 2026-12-08 설치: `d3145de`(S88)로 `ets2_autonomy`를 다시 빌드해 설치했습니다(2 min 5 s). 전체 ctest는 낮은 우선순위로 돌린 판에서 `drive_rules_test`의 `FramePacerTest` 2건(`AnIncompleteFrameWaitsTheSettleTime` 1.79 < 2 ms, `StateAt60HzKeepsThePeriod` 평균 21.6 ms)이 실패하고 9/10이었습니다. S88은 `frame_pacer`를 고치지 않았고, S93 시뮬레이터 10개가 CPU를 쓰던 때였습니다. 보통 우선순위로 `drive_rules_test`만 두 번 다시 돌려 두 번 다 통과했습니다. 이 두 시험은 실시간 시계를 재므로 CPU가 바쁘고 우선순위가 낮으면 실패할 수 있습니다. 다음 주행은 런처를 다시 켜면 적용됩니다.
 - 2026-12-08 S93 합침(`a912e50`, 작업 트리 커밋 하나). 학습 궤적 망의 이탈은 좌표·부호 버그가 아니라 방향 오차를 이어 가는 분포 이동이었습니다(`traj.drift`: 옆으로 옮긴 교사 장면에서는 경로로 돌아오지만, 망이 몬 상태에서는 1 s 점이 벗어나는 쪽으로 0.25–1.1 m 더 나감). 하네스 버그 하나를 고쳤습니다: 정책이 몰 때 planner 레버가 막혀 망 입력 `ego.lever`가 늘 0이었습니다(회전·차선 변경 앞 장면의 22–27 %). 이제 레버는 트럭에 가고, S91 방식은 `--traj-no-lever`. 1회차 자료: 망과 교사가 번갈아 모는 실행 345개 + 경로 선을 옆으로 흔든 실행 115개, 교사가 몬 미래만 표본으로(115,450 표본). 기준선 평가(시뮬레이터 10개)와 캐시·학습이 겹쳐 메모리가 모자라 학습 4 epoch째에 멈췄습니다. 본 트리 `apps/sim/build`로 같은 사슬을 평가 → 학습 순서로 다시 돌립니다.
 - 2026-12-08 S93 1회차를 본 트리에서 마쳤습니다(평가와 학습을 순서대로 돌려 메모리 문제 없음). `r1-100k` 완주 7/36(충돌 12, 적색 통과 8, 목적지 지남 5), S91 망은 같은 하네스에서 0/36. 표는 apps/sim README "입력 점검과 DAgger 자료".
+- 2026-12-08 S95 게임 전 녹화·시험 준비(사용자 요청, 코드 `eadbf7d`).
+  - **미리보기 정차 감속**: `LidarRangeSchedule`을 `MotionSchedule`(`bridge/windows/messages.hpp`)로 바꾸고, 카메라마다 하나씩 쓰는 `PreviewSchedule`을 더했습니다. 움직이는 동안은 core가 `preview_hz`로 렌더한 미리보기를 모두 내고, 서 있을 때(이동 0.10 m·회전 1° 미만, 라이다와 같은 기준)는 `preview_still_hz`로 냅니다. 건너뛴 미리보기는 `preview/camera_info`도 같이 빠집니다. core는 서 있어도 `preview_hz`로 렌더하고, 줄어드는 것은 relay의 JPEG 인코딩과 발행입니다. `preview_still_hz`가 없으면 `preview_hz`와 같아 다른 설정은 그대로입니다. 런처는 `relay.local.json`에 `preview_hz` 2.0·`preview_still_hz` 0.2를 넣고 `bridge.local.json`이 이깁니다. `bridge/configure.py`가 만드는 설정에서 `preview_hz` 10을 뺐습니다(relay를 혼자 띄우면 예전처럼 10 Hz).
+  - **`zone_detour` 스위치**: `launcher.local.json`에 `"zone_detour": true`를 적으면 `drive_speed`에 `-p zone_detour:=true`가 넘어갑니다. 창 UI는 없고, 기본은 꺼짐입니다.
+  - **시험**: `messages_test` 22건(새 3건: 정차 감속 시각을 손으로 푼 값, 건너뛴 미리보기와 camera_info, libjpeg-turbo로 디코드하는 JPEG 왕복), 런처 시험 55건.
+  - **jpegli**: conda-forge win-64 `libjxl` 0.13.0에는 jpegli 헤더·라이브러리가 없고(`jxl.dll`에 `jpegli_` 심볼 0개), `libjxl-tools`에도 없으며, `jpegli` 패키지도 없습니다. 그래서 인코더는 바꾸지 않았습니다. JPEG는 미리보기에만 쓰고(core의 절반 해상도, C_FW 기준 644×360), 원본 해상도 영상은 `image_raw`(rgb8)라 인코딩 부하는 카메라 수 × `preview_hz`입니다.
+  - **측정**(저장소 밖에서 jpegli를 빌드해 잼; 녹화에는 카메라 토픽이 없어 원본은 옛 무손실 캡처 13장을 644×360으로 맞춘 것이라 지금 미리보기와 다를 수 있음):
+
+    | 설정 | 크기(WIC 0.8 대비) | PSNR | SSIM | 인코딩 |
+    | --- | --- | --- | --- | --- |
+    | WIC 0.8(지금) | 37.4 KB(1.00) | 35.74 dB | 0.9579 | 1.60 ms |
+    | libjpeg-turbo q80 | 37.4 KB(1.00) | 35.74 dB | 0.9579 | 1.01 ms |
+    | jpegli q85 4:2:0 baseline | 37.4 KB(1.00) | 36.75 dB | 0.9613 | 3.31 ms |
+    | jpegli q85 4:2:0 progressive | 34.4 KB(0.92) | 36.75 dB | 0.9613 | 7.26 ms |
+    | jpegli distance 1.5 4:2:0 progressive | 33.1 KB(0.89) | 36.41 dB | 0.9600 | 7.16 ms |
+
+    WIC 0.8은 libjpeg-turbo q80과 바이트까지 같아서, 환경의 libjpeg-turbo로 바꾸면 화질 이득이 없습니다. jpegli q85 progressive는 8 % 작으면서 PSNR +1.0 dB입니다. 인코딩은 카메라 4대 × 2 Hz면 초당 약 58 ms입니다. 모든 출력이 baseline/progressive 8비트 YCbCr이고 Pillow와 libjpeg-turbo의 디코드 결과가 같습니다. 측정 파일: 스크래치 `jpeg_eval/summary.txt`.
+  - **jpegli 빌드 비용**(스크래치에서 잼): google/jpegli `c7d342c`(0.12.0) 55파일 13,358줄 + `lib/base` 헤더 24파일, highway 1.3.0 약 49파일 109,866줄(6.3 MB), libjpeg-turbo 헤더 3개. 위쪽 CMake는 third_party·tools를 끌어와서 40줄짜리 CMakeLists를 따로 써야 합니다. MSVC 14.44에서 고칠 곳 없음, 빌드 61 s(-j8, 부하 중), `jpegli-static.lib` 4.1 MB + `hwy.lib` 0.6 MB. 이름이 `jpegli_*`라 libjpeg-turbo와 함께 링크할 수 있지만 두 `jpeglib.h`가 달라 번역 단위를 나눠야 합니다. jpegli는 APP 마커(JFIF·ICC)를 쓰지 않고 기본이 4:4:4라 4:2:0을 직접 정해야 합니다.
+  - **남은 것**: jpegli를 넣으려면 google/jpegli(와 highway)를 저장소에 넣거나 CMake FetchContent로 빌드해야 해서 사용자 결정이 필요합니다. 게임에서 볼 것: 서 있을 때 Foxglove 미리보기가 5 s마다 갱신되는지, 움직이는 동안 2 Hz인지, `zone_detour` 켬으로 톨게이트를 지나는지.
+- 2026-12-08 설치: S95 감속·스위치로 `ets2_relay`를 다시 빌드해 설치했습니다(4 min 26 s). `ets2_relay` ctest 4/4(`messages_test` 포함), 런처 시험 55건 통과. 런처를 다시 켜면 적용됩니다.
 
 ## 남은 일
 
@@ -228,4 +247,5 @@
 | S91 | 시뮬레이터 닫힌 고리 평가: 학습 궤적 망이 `sim_city`에서 몰고 규칙 교사와 비교(docs/46 2b) | ✔ 하네스·점검(`dfc068a`, `e28d5cc`); 첫 망 완주 0/36 대 교사 34/36(분포 이동, docs/46) |
 | S92 | S86이 남긴 결정 둘: 교차로 경로 운동학을 측정 모델(`RigModel{}`)로 바꿀지 51곳 교차로 계획을 오프라인 비교, 트레일러 앞 길이(1.73 대 1.489 m)를 게임 파일의 모델 앞 끝으로 재서 정본 고치기 | ✔ 교차로 경로를 측정 모델로(녹화 저속 회전 27/30에서 더 맞음), 트레일러 앞 1.588 m(게임 충돌 상자). 아래 진행 기록 |
 | S93 | S91에서 학습 궤적 망이 경로를 벗어난 것(완주 0/36) 고치기: 먼저 입력·좌표 버그가 아닌지 확인, 그다음 시뮬레이터에서 망이 몬 상태에 교사 라벨(DAgger)이나 흔든 교사 시연으로 자료를 더해 다시 학습, 시드 8·9 닫힌 고리 비교(docs/46 2b) | ✔ 1회차: 레버 입력 고침, 이탈은 분포 이동, DAgger 자료 115k로 `r1-100k` 완주 7/36(S91 망 0/36, 교사 34/36; docs/46) |
+| S95 | 게임 전 녹화·시험 준비(사용자 요청): 카메라 미리보기 JPEG를 jpegli로, 미리보기 정차 감속(`preview_still_hz`), 런처 `zone_detour` 스위치 | 감속·스위치 ✔ `eadbf7d`, 설치함. jpegli는 conda-forge에 없어 소스 빌드가 필요해 사용자 결정 대기 |
 | 학습 | 픽셀 미래 점유를 접고 지금 시점 정적 BEV와 벡터·토큰 동역학으로 나눔 | ✔ 사용자 결정 2026-12-08, [46](46_learning_direction_v2.md) |

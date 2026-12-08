@@ -21,7 +21,8 @@
 | rig / lidar / slots | 센서 프리셋과 슬롯. 현재 private 프리셋·[3,4,6,7]. []는 SDK 바퀴 기준의 상태·입력만 실행하며 카메라 장착 보정을 사용하지 않음 |
 | duration_s | 릴레이 한 번의 실행 시간(초, 양수만). 다 되면 릴레이가 코드 0으로 끝나 런처가 전체를 중지함. `configure.py` 기본 86400(하루, 상주 런처용) |
 | camera_hz / lidar_hz | 기본 30 / 10. 라이다는 필요한 카메라 프레임에서만 gather·readback |
-| preview_hz / lidar_preview_stride | 표시용 JPEG 기본 10 Hz. 표시용 점군은 수평 빔 4개마다 1개, 모든 수직 링 유지. 자세(`camera_info`·TF)만 구독한 카메라도 이 주기로만 렌더 |
+| preview_hz / lidar_preview_stride | 표시용 JPEG 기본 10 Hz(런처는 이 키가 없으면 2.0 Hz를 넣음). 표시용 점군은 수평 빔 4개마다 1개, 모든 수직 링 유지. 자세(`camera_info`·TF)만 구독한 카메라도 이 주기로만 렌더 |
+| preview_still_hz | 트럭이 서 있을 때(마지막으로 낸 미리보기 뒤 이동 `< 0.10 m`, 회전 `< 1.0°`) 카메라마다 `preview/image/compressed`와 그 `preview/camera_info`를 내는 주기. 없으면 `preview_hz`와 같아 줄이지 않음(런처는 이 키가 없으면 0.2 Hz를 넣음). 0이면 서 있는 동안 내지 않음. 움직이는 동안에는 core가 `preview_hz`로 렌더한 미리보기를 모두 냄. core는 서 있어도 `preview_hz`로 렌더하고 릴레이가 JPEG 인코딩·발행을 건너뜀 |
 | cpu_layout | 런처 CPU 배치, 기본 true. 다음 시작부터 적용 |
 | native_mirrors | 기본 true. false면 센서 실행 중 게임 미러(우리 슬롯이 아닌 미러) 렌더를 건너뜀. 화면 미러는 마지막 장면에서 멈춤. core 0.33.0 필요 |
 | parallel_passes | 기본 true. 런처가 릴레이의 첫 상태 보고 뒤 `parallel_passes --order concurrent`를 켬(릴레이가 lease를 놓으면 core가 끄므로 릴레이마다 다시 켬, docs/28 §11.21) |
