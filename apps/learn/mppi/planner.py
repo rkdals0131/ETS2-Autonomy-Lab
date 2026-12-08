@@ -428,16 +428,17 @@ class RoadMppi:
         horizon_s = cfg.horizon * cfg.dt
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
         pf = W.PathFrame.build(scene.get("route") or [], reach, self.device)
-        st = W.Stations.build(pf, scene)
+        chunks = W.lane_chunks(scene)
+        st = W.Stations.build(pf, scene, chunks)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
-        cen, yaw, half, owner, speed = W.predict_objects(scene, times)
+        cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks)
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
-        s_ego = float(pf.lookup(torch.zeros((1, 2), device=dev))[0][0])
+        s_ego, d_ego = (float(v) for v in torch.stack(pf.lookup(torch.zeros((1, 2), device=dev))[:2])[:, 0].cpu())
         s_front0 = s_ego + SC.EGO_FRONT_M
         if len(cen):
             q = pf.lookup(torch.as_tensor(cen.reshape(-1, 2), dtype=torch.float32, device=dev))
@@ -461,7 +462,7 @@ class RoadMppi:
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
-                "follower": follower}
+                "follower": follower, "s_ego": s_ego, "d_ego": d_ego}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -519,15 +520,41 @@ class RoadMppi:
         return [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
 
     # ---- costs -----------------------------------------------------------------------------------
-    def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches):
-        """Total cost per sample [K] and per-term sums [K] (dict)."""
+    def cost_inputs(self, w, branches, bo):
+        """The costs' per-scene arrays on the device in one upload: per branch [B, N] targets, per
+        station edges and reference speed, per sample [K] branch properties, the same-way hypotheses."""
+        st = w["st"]
+        parts = {"tgt": np.stack([b.target for b in branches]), "edge_left": st.edge_left, "edge_right": st.edge_right, "v_ref": st.v_ref,
+                 "times": w["times"][1:self.cfg.horizon + 1],
+                 "target": np.array([math.inf if b.line is None else b.line for b in branches])[bo],
+                 "has_line": np.array([b.line is not None for b in branches])[bo],
+                 "moving_over": np.array([b.side != 0 for b in branches])[bo],
+                 "side": np.array([b.side for b in branches])[bo],
+                 "leaves": np.array([b.leaves_route for b in branches])[bo]}
+        if w["same"].any():
+            parts |= {"sel": np.flatnonzero(w["same"]), "half": w["half"][w["same"]], "obj_v": w["obj_v"][w["same"]],
+                      "leading": ~w["follower"][w["same"]]}
+        arrays = [np.asarray(v, dtype=np.float64).astype(np.float32) for v in parts.values()]
+        flat = torch.as_tensor(np.concatenate([a.reshape(-1) for a in arrays]), device=self.device)
+        out = dict(zip(parts, (x.reshape(a.shape) for x, a in zip(torch.split(flat, [a.size for a in arrays]), arrays))))
+        for k in ("has_line", "moving_over", "leaves", "leading"):
+            if k in out:
+                out[k] = out[k] > 0.5
+        if "sel" in out:
+            out["sel"] = out["sel"].long()
+        return out
+
+    def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches, ci=None):
+        """Total cost per sample [K] and per-term sums [K] (dict); ci: cost_inputs(w, branches, branch_of)."""
         cfg, m = self.cfg, self.m
         pf, st, dev = w["pf"], w["st"], self.device
+        if ci is None:
+            ci = self.cost_inputs(w, branches, branch_of.cpu().numpy())
         x, y, yaw, hitch = states.unbind(-1)
         k_n, t_n = x.shape
         s_p, d_p, hc, hs = pf.lookup(states[..., :2])
         idx = pf.station(s_p)
-        tgt = torch.stack([torch.as_tensor(b.target, dtype=torch.float32, device=dev) for b in branches])    # [B, N]
+        tgt = ci["tgt"]                                  # [B, N]
         d_tgt = tgt[branch_of[:, None].expand(k_n, t_n), idx]
         c_, s_ = torch.cos(yaw), torch.sin(yaw)
         ty = yaw - hitch
@@ -550,17 +577,17 @@ class RoadMppi:
         centres = torch.stack((torch.cat(cx, -1), torch.cat(cy, -1)), -1)            # [K, T, n, 2]
         s_c, d_c, _, _ = pf.lookup(centres)
         ic = pf.station(s_c)
-        el = torch.as_tensor(st.edge_left, dtype=torch.float32, device=dev)[ic]
-        er = torch.as_tensor(st.edge_right, dtype=torch.float32, device=dev)[ic]
+        el = ci["edge_left"][ic]
+        er = ci["edge_right"][ic]
         hw = cover["half_width"]
         out = torch.relu(d_c + hw - el) + torch.relu(er - (d_c - hw))
         terms["edge"] = cfg.w_edge * (out ** 2).sum(-1)
         # Speed, comfort.
-        vref = torch.as_tensor(st.v_ref, dtype=torch.float32, device=dev)[idx]
-        target = torch.as_tensor([math.inf if b.line is None else b.line for b in branches], dtype=torch.float32, device=dev)[branch_of][:, None]
+        vref = ci["v_ref"][idx]
+        target = ci["target"][:, None]
         gap = target - (s_p + SC.EGO_FRONT_M)
         vref = torch.minimum(vref, torch.sqrt(2 * cfg.stop_decel * torch.relu(gap)))
-        times = torch.as_tensor(w["times"][1:t_n + 1], dtype=torch.float32, device=dev)
+        times = ci["times"]
         vref = torch.minimum(vref, max(w["v0"], 0.0) + cfg.ramp_accel * times[None, :])
         terms["stop"] = cfg.w_stop_over * torch.relu(-gap) ** 2
         terms["speed"] = cfg.w_speed * (speed - vref) ** 2 + cfg.w_over_speed * torch.relu(speed - vref) ** 2
@@ -576,7 +603,7 @@ class RoadMppi:
         occ = w["raster"].at(centres, frame)
         # Who stands there first: a stop or yield sample standing since frame f_s is not hit where every
         # hypothesis first arrives later than f_s plus the C9 margin (it would stop behind the truck).
-        stands = (speed < cfg.stand_mps) & torch.as_tensor([b.line is not None for b in branches], device=dev)[branch_of][:, None]
+        stands = (speed < cfg.stand_mps) & ci["has_line"][:, None]
         steps = torch.arange(t_n, device=dev)[None, :].expand(k_n, t_n)
         began = torch.cat((stands[:, :1], stands[:, 1:] & ~stands[:, :-1]), 1)
         f_s = torch.cummax(torch.where(began, steps, torch.full_like(steps, -1)), 1).values + 1
@@ -585,28 +612,29 @@ class RoadMppi:
         occ = torch.where(stands[..., None] & later, torch.zeros_like(occ), occ)
         terms["objects"] = cfg.w_hit * (occ & 1).amax(-1).float() + cfg.w_margin * ((occ >> 1) & 1).amax(-1).float()
         if w["same"].any():
-            sel = torch.as_tensor(np.flatnonzero(w["same"]), device=dev)
+            sel = ci["sel"]
             so = w["s_o"][sel][:, 1:t_n + 1].T                                           # [T, H]
             do = w["d_o"][sel][:, 1:t_n + 1].T
-            half = torch.as_tensor(w["half"][w["same"]], dtype=torch.float32, device=dev)
-            vo = torch.as_tensor(w["obj_v"][w["same"]], dtype=torch.float32, device=dev)
+            half = ci["half"]
+            vo = ci["obj_v"]
             beside = (do[None] - d_p[:, :, None]).abs() < (SC.EGO_WIDTH_M / 2 + half[None, None, :, 1] + 0.4)
             gap = so[None] - half[None, None, :, 0] - (s_p[:, :, None] + SC.EGO_FRONT_M)
             ahead = so[None] > s_p[:, :, None]
             need = cfg.headway_m + cfg.headway_s * speed[:, :, None]
-            leading = torch.as_tensor(~w["follower"][w["same"]], device=dev)[None, None]
+            leading = ci["leading"][None, None]
             short = torch.where(beside & ahead & leading, torch.relu(need - gap), torch.zeros_like(gap))
             terms["objects"] = terms["objects"] + cfg.w_headway * (short ** 2).amax(-1)
             rear = s_p[:, :, None] - self.rear_reach - (so[None] + half[None, None, :, 0])
-            other_lane = ((w["d_o"][sel][:, 0] - 0.0).abs() > 0.5 * float(st.width[pf.station(torch.zeros(1, device=dev)).item()]))[None, None]
+            other_lane = ((w["d_o"][sel][:, 0] - 0.0).abs() > 0.5 * float(st.width[pf.station(torch.zeros(1)).item()]))[None, None]
             need_r = cfg.rear_m + cfg.rear_s * vo[None, None]
-            moving_over = torch.as_tensor([b.side != 0 for b in branches], device=dev)[branch_of][:, None, None]
+            moving_over = ci["moving_over"][:, None, None]
             short_r = torch.where(beside & ~ahead & other_lane & moving_over, torch.relu(need_r - rear), torch.zeros_like(rear))
             terms["objects"] = terms["objects"] + cfg.w_rear * (short_r ** 2).amax(-1)
         step = {k: v.sum(1) for k, v in terms.items()}
         # Lines (stop in force, lights, route end) on the front bumper's s.
         front = s_p + SC.EGO_FRONT_M
         line_cost = torch.zeros(k_n, device=dev)
+        t_last = float(np.float32(w["times"][t_n]))
         for ln in w["lines"]:
             over = front > ln.s + cfg.line_tolerance_m
             crossed = over.any(1)
@@ -623,7 +651,7 @@ class RoadMppi:
             excess = torch.relu(front.amax(1) - ln.s)
             line_cost = line_cost + torch.where(bad, cfg.w_line + cfg.w_line_over * excess, torch.zeros_like(excess)) + cfg.w_amber * amber.float()
             # Beyond the horizon: a line still ahead, red at the horizon's end, must be reachable to stop.
-            red_end = any(start <= times[-1].item() < end for start, end, kind in ln.windows if kind == "red" or ln.stopped_for)
+            red_end = any(start <= t_last < end for start, end, kind in ln.windows if kind == "red" or ln.stopped_for)
             if red_end:
                 room = torch.clamp(ln.s - front[:, -1], min=0.5)
                 need = speed[:, -1] ** 2 / (2 * room)
@@ -632,12 +660,12 @@ class RoadMppi:
         # Route: lane changes cost; a sample away from the planner's wanted side, or with no side wanted onto
         # lanes off the route, misses the route.
         want = int((scene.get("teacher") or {}).get("want_side", 0))
-        side = torch.as_tensor([b.side for b in branches], device=dev)[branch_of]
+        side = ci["side"]
         route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
         if want:
             miss = side != want
         else:
-            miss = torch.as_tensor([b.leaves_route for b in branches], device=dev)[branch_of]
+            miss = ci["leaves"]
         route = route + torch.where(miss, torch.full((k_n,), cfg.w_route_miss, device=dev), torch.zeros(k_n, device=dev))
         step["route"] = route
         total = sum(step.values())
@@ -678,7 +706,11 @@ class RoadMppi:
             old = {(names[LATERAL_SIDE[a] - shift], b): u for (a, b), u in old.items() if LATERAL_SIDE[a] - shift in names}
         base, bo, fresh = self.sample_bases(br, {"cfg": cfg, "branches": br, "previous": old, "now": now, "seeds": seeds,
                                                  "scene": scene, "world": w}, kept)
-        branch_of = torch.as_tensor(bo, device=dev)
+        members_np = [np.flatnonzero(bo == i) for i in range(n_b)]
+        live = [i for i in range(n_b) if len(members_np[i])]
+        flat = torch.as_tensor(np.concatenate([bo, *(members_np[i] for i in live)]), device=dev)
+        branch_of = flat[:len(bo)]
+        members = dict(zip(live, torch.split(flat[len(bo):], [len(members_np[i]) for i in live])))
         k_n = len(bo)
         noise = torch.randn((k_n, cfg.horizon, 2), device=dev, generator=self.gen)
         eps = torch.stack((noise[..., 0] * cfg.sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
@@ -691,38 +723,48 @@ class RoadMppi:
         x0, y0, yaw0, d0 = start if start is not None else (0.0, 0.0, 0.0, delta0)
         s0 = torch.tensor([x0, y0, yaw0, float(ego.get("hitch", 0.0))], device=dev)
         init = torch.tensor([d0, v0, a0], device=dev)
+        ci = self.cost_inputs(w, br, bo)
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
-        total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br)
+        total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
         t_cost = time.perf_counter()
-        members = [torch.nonzero(branch_of == i).flatten() for i in range(n_b)]
-        best_b = np.array([float(total[ix].min()) if len(ix) else math.inf for ix in members])
+        orders = {i: torch.sort(total[members[i]]).values for i in live}
+        kth = {i: min(len(members_np[i]) - 1, max(1, len(members_np[i]) // 10)) for i in live}
+        head = torch.stack([torch.stack((total[members[i]].min(), orders[i][0], orders[i][kth[i]])) for i in live]).cpu().numpy()
+        best_b = np.full(n_b, math.inf)
+        best_b[live] = head[:, 0]
         # Branch choice with hysteresis.
         choice = choose(cfg, best_b, kept, [b.lateral for b in br], now - self.mem.since_t)
-        # Every branch's weighted mean (kept for the next call); the winner's trajectory.
-        new_means = {}
-        traj = None
-        terms = {}
-        for i, b in enumerate(br):
+        # Every branch's weighted mean (kept for the next call); the winner's trajectory: one transfer.
+        packed = []
+        for j, i in enumerate(live):
             sl = members[i]
-            if not len(sl):
-                continue
             c = total[sl]
-            order = torch.sort(c).values
-            spread = float(order[min(len(order) - 1, max(1, len(order) // 10))] - order[0]) + 1e-6
-            wgt = torch.softmax(-(c - order[0]) / (cfg.temperature * spread), 0)
+            spread = float(head[j, 2] - head[j, 1]) + 1e-6
+            wgt = torch.softmax(-(c - orders[i][0]) / (cfg.temperature * spread), 0)
             u_mean = (wgt[:, None, None] * u[sl]).sum(0)
-            new_means[(b.lateral, b.longitudinal)] = (now, pose, u_mean.cpu().numpy())
+            packed.append(u_mean.reshape(-1))
             if i == choice:
                 xs = (wgt[:, None, None] * states[sl][..., :3]).sum(0)
                 ys = torch.atan2((wgt[:, None] * torch.sin(states[sl][..., 2])).sum(0), (wgt[:, None] * torch.cos(states[sl][..., 2])).sum(0))
                 vs = (wgt[:, None] * speed[sl]).sum(0)
                 ds = (wgt[:, None] * delta[sl]).sum(0)
-                traj = torch.cat((xs[:, :2], ys[:, None], vs[:, None]), 1).cpu().numpy()
-                steer = (ds / WHEEL_PER_APPLIED).cpu().numpy()
-                controls = {"dt": cfg.dt, "steer": [round(float(x), 5) for x in np.append(steer, steer[-1])],
-                            "accel": [round(float(x), 4) for x in u_mean[:, 1].clamp(cfg.accel_min, cfg.accel_max).cpu().numpy()]}
-                plan = np.concatenate(([[x0, y0, yaw0, d0]], torch.stack((xs[:, 0], xs[:, 1], ys, ds), 1).cpu().numpy()))
-                terms = {k: float((wgt * v[sl]).sum()) for k, v in step.items()}
+                win = [torch.cat((xs[:, :2], ys[:, None], vs[:, None], ds[:, None], (ds / WHEEL_PER_APPLIED)[:, None],
+                                  u_mean[:, 1].clamp(cfg.accel_min, cfg.accel_max)[:, None]), 1).reshape(-1),
+                       torch.stack([(wgt * v[sl]).sum() for v in step.values()])]
+        best_k = torch.stack([members[i][total[members[i]].argmin()] for i in live])
+        n_t, n_s = cfg.horizon, len(step)
+        packed = torch.cat(packed + win + [torch.stack(list(step.values()))[:, best_k].reshape(-1)]).cpu().numpy()
+        means_np = packed[:len(live) * n_t * 2].reshape(len(live), n_t, 2)
+        rest = packed[len(live) * n_t * 2:]
+        cols = rest[:n_t * 7].reshape(n_t, 7)
+        terms = {k: float(v) for k, v in zip(step, rest[n_t * 7:n_t * 7 + n_s])}
+        best_terms = rest[n_t * 7 + n_s:].reshape(n_s, len(live))
+        new_means = {(br[i].lateral, br[i].longitudinal): (now, pose, means_np[j]) for j, i in enumerate(live)}
+        traj = cols[:, :4]
+        steer = cols[:, 5]
+        controls = {"dt": cfg.dt, "steer": [round(float(x), 5) for x in np.append(steer, steer[-1])],
+                    "accel": [round(float(x), 4) for x in cols[:, 6]]}
+        plan = np.concatenate(([[x0, y0, yaw0, d0]], cols[:, [0, 1, 2, 4]]))
         self.mem.means = new_means
         self.mem.plan = (now, pose.copy(), plan)
         b = br[choice]
@@ -730,7 +772,7 @@ class RoadMppi:
         if self.mem.branch is None or self.mem.branch[0] != b.lateral:
             self.mem.since_t = now
         self.mem.branch = key
-        s_now = float(pf.lookup(torch.zeros((1, 2), device=dev))[0][0])
+        s_now = w["s_ego"]
         probe = pf.point(s_now + KEEP_PROBE_M, float(b.target[int(np.clip(round((s_now + KEEP_PROBE_M - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))]))
         c, s = math.cos(pose[2]), math.sin(pose[2])
         self.mem.probe_world = np.array([pose[0] + probe[0] * c - probe[1] * s, pose[1] + probe[0] * s + probe[1] * c])
@@ -743,13 +785,12 @@ class RoadMppi:
             rows.append([round((t + 1) * cfg.dt, 3), round(float(traj[t, 0]), 3), round(float(traj[t, 1]), 3), round(float(traj[t, 2]), 4),
                          round(max(0.0, float(traj[t, 3])), 3)])
         t_end = time.perf_counter()
-        best_k = [int(ix[total[ix].argmin()]) for ix in members if len(ix)]
-        self.last_terms = {f"{x.lateral}/{x.longitudinal}": {k: round(float(v[j]), 1) for k, v in step.items()}
-                           for x, j in zip([x for x, ix in zip(br, members) if len(ix)], best_k)}
+        self.last_terms = {f"{br[i].lateral}/{br[i].longitudinal}": {k: round(float(best_terms[n, j]), 1) for n, k in enumerate(step)}
+                           for j, i in enumerate(live)}
         self.last = {"branch": f"{b.lateral}/{b.longitudinal}", "branches": {f"{x.lateral}/{x.longitudinal}": round(float(c_), 1) for x, c_ in zip(br, best_b)},
                      "terms": {k: round(v, 1) for k, v in terms.items()}, "ms": {"world": (t_world - t0) * 1e3, "seed": (t_seed - t_world) * 1e3,
                      "rollout_cost": (t_cost - t_seed) * 1e3, "total": (t_end - t0) * 1e3},
-                     "v": round(v0, 2), "off": round(float(pf.lookup(torch.zeros((1, 2), device=dev))[1][0]), 2),
+                     "v": round(v0, 2), "off": round(w["d_ego"], 2),
                      "kept": None if kept is None else f"{br[kept].lateral}/{br[kept].longitudinal}",
                      "targets": {f"{x.lateral}/{x.longitudinal}": round(x.line - w["s_front0"], 1) for x in br if x.line is not None},
                      "lines": [[ln.kind, round(ln.s - w["s_front0"], 1), ln.stopped_for, [[round(a, 1), round(e, 1) if math.isfinite(e) else None, k] for a, e, k in ln.windows[:2]]]

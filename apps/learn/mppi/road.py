@@ -122,22 +122,21 @@ class PathFrame:
         s0 = float(s_line[0])
         start, end = s0 - BEHIND_M, s0 + ahead_m
         ss = np.arange(start, end + 1e-9, STATION_M)
-        h_first = math.atan2(*(line[1] - line[0])[::-1])
-        h_last = math.atan2(*(line[-1] - line[-2])[::-1])
+        seg = np.diff(line, axis=0)
+        seg_h = np.array([math.atan2(dy, dx) for dx, dy in seg])
+        h_first, h_last = seg_h[0], seg_h[-1]
         xy = np.empty((len(ss), 2))
         hd = np.empty(len(ss))
-        for k, sv in enumerate(ss):
-            if sv <= 0:
-                xy[k] = line[0] + sv * np.array([math.cos(h_first), math.sin(h_first)])
-                hd[k] = h_first
-            elif sv >= cum[-1]:
-                xy[k] = line[-1] + (sv - cum[-1]) * np.array([math.cos(h_last), math.sin(h_last)])
-                hd[k] = h_last
-            else:
-                i = int(np.searchsorted(cum, sv, side="right")) - 1
-                u = (sv - cum[i]) / (cum[i + 1] - cum[i])
-                xy[k] = line[i] + u * (line[i + 1] - line[i])
-                hd[k] = math.atan2(*(line[i + 1] - line[i])[::-1])
+        before, past = ss <= 0, ss >= cum[-1]
+        mid = ~before & ~past
+        xy[before] = line[0] + ss[before, None] * np.array([math.cos(h_first), math.sin(h_first)])
+        hd[before] = h_first
+        xy[past] = line[-1] + (ss[past, None] - cum[-1]) * np.array([math.cos(h_last), math.sin(h_last)])
+        hd[past] = h_last
+        i = np.searchsorted(cum, ss[mid], side="right") - 1
+        u = (ss[mid] - cum[i]) / (cum[i + 1] - cum[i])
+        xy[mid] = line[i] + u[:, None] * seg[i]
+        hd[mid] = seg_h[i]
         field, x0, y0 = _sd_field(xy, ss - s0, device)
         return PathFrame(xy, hd, ss - s0, float(cum[-1] - s0), field, x0, y0, GRID_CELL_M)
 
@@ -213,14 +212,11 @@ def _fill(a):
 def _gap_fill(a, max_gap):
     """Forward fill of NaN runs no longer than max_gap stations that follow a value."""
     a = a.copy()
-    last, run = math.nan, 0
-    for k in range(len(a)):
-        if math.isfinite(a[k]):
-            last, run = a[k], 0
-        else:
-            run += 1
-            if math.isfinite(last) and run <= max_gap:
-                a[k] = last
+    k = np.arange(len(a))
+    ok = np.isfinite(a)
+    j = np.maximum.accumulate(np.where(ok, k, -1))
+    fill = ~ok & (j >= 0) & (k - j <= max_gap)
+    a[fill] = a[j[fill]]
     return a
 
 
@@ -239,7 +235,7 @@ class Stations:
     right_on: np.ndarray
 
     @staticmethod
-    def build(pf: PathFrame, scene) -> "Stations":
+    def build(pf: PathFrame, scene, chunks=None) -> "Stations":
         n = len(pf.s)
         width = np.full(n, np.nan)
         left = np.full(n, np.nan)
@@ -274,10 +270,8 @@ class Stations:
             wl = lw
             l_ok = (dd > ADJ_BAND[0] * wl) & (dd < ADJ_BAND[1] * wl)
             r_ok = (dd < -ADJ_BAND[0] * wl) & (dd > -ADJ_BAND[1] * wl)
-            for kk, v in zip(ks[l_ok], dd[l_ok]):
-                left[kk] = v if not math.isfinite(left[kk]) else min(left[kk], v)
-            for kk, v in zip(ks[r_ok], dd[r_ok]):
-                right[kk] = v if not math.isfinite(right[kk]) else max(right[kk], v)
+            np.fmin.at(left, ks[l_ok], dd[l_ok])
+            np.fmax.at(right, ks[r_ok], dd[r_ok])
             for side, ok in ((1, l_ok), (-1, r_ok)):
                 on[side][ks[ok]] |= route_lane
                 if ok.any():
@@ -288,7 +282,7 @@ class Stations:
         if dense:
             # An adjacent lane that diverges (an exit, a fork): its centre line and its successors' carry
             # the side's target on past the adjacent band, where no adjacent lane is left.
-            succ = lane_chunks(scene)[1]
+            succ = (chunks or lane_chunks(scene))[1]
             for side, arr in ((1, left), (-1, right)):
                 follow = np.full(n, np.nan)
                 todo = collections.deque((i, s_end, 0) for i, s_end in band_end[side].items())
@@ -302,9 +296,9 @@ class Stations:
                     lw = float(lanes[i].get("width_m") or LANE_WIDTH_DEFAULT_M)
                     out = ((np.cos(hdg - ph) > 0.0) & (side * d > ADJ_BAND[1] * lw) & (np.abs(d) < FOLLOW_MAX_M)
                            & (s > s_from) & (s >= pf.s[0]) & (s <= pf.s[-1]))
-                    for kk, v in zip(np.round((s[out] - pf.s[0]) / STATION_M).astype(int), d[out]):
-                        follow[kk] = v if not math.isfinite(follow[kk]) else (min if side > 0 else max)(follow[kk], v)
-                        on[side][kk] |= bool(lanes[i].get("on_route"))
+                    kk = np.round((s[out] - pf.s[0]) / STATION_M).astype(int)
+                    (np.fmin if side > 0 else np.fmax).at(follow, kk, d[out])
+                    on[side][kk] |= bool(lanes[i].get("on_route"))
                     if depth < FOLLOW_DEPTH:
                         todo += [(j, -math.inf, depth + 1) for j in succ[i]]
                 free = ~np.isfinite(arr) & np.isfinite(follow)
@@ -351,11 +345,11 @@ def lane_chunks(scene):
     return chunks, succ
 
 
-def predict_objects(scene, times):
+def predict_objects(scene, times, chunks=None):
     """Hypotheses: centres [H, T, 2], yaw [H, T], half sizes [H, 2] (along, across), owner [H], speed [H]."""
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
     times = np.asarray(times, dtype=np.float64)
-    chunks, succ = lane_chunks(scene)
+    chunks, succ = chunks or lane_chunks(scene)
     segments = SC._segments(chunks) if chunks else None
     cen, yaw, half, owner, speed = [], [], [], [], []
     for o, r in enumerate(rows):
@@ -443,23 +437,21 @@ def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X
     across = -px * sa + py * ca
     inside = (along.abs() <= hl[..., None]) & (across.abs() <= hw[..., None]) & (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
     frame = torch.arange(n_f, device=dev)[None, :, None].expand_as(ix)
-    exact = torch.zeros((n_f, h, w), dtype=torch.int16, device=dev)
     flat = (frame * h + iy.clamp(0, h - 1)) * w + ix.clamp(0, w - 1)
-    exact.reshape(-1).index_fill_(0, flat[inside], 1)
-    cross = torch.zeros((n_f, h, w), dtype=torch.int16, device=dev)
+    exact = torch.zeros((n_f, h, w), dtype=torch.uint8, device=dev)
+    exact.view(-1).index_fill_(0, flat[inside], 1)
     sel = inside & torch.as_tensor(crossing, device=dev)[:, None, None]
-    cross.reshape(-1).index_fill_(0, flat[sel], 1)
-    # Margin: occupied by a crossing hypothesis at any frame within conflict_margin(t) of t.
-    prefix = torch.cumsum(cross, 0, dtype=torch.int16)
-    prefix = torch.cat([torch.zeros_like(prefix[:1]), prefix])
+    # Margin: occupied by a crossing hypothesis at any frame within conflict_margin(t) of t; prefix[0] = 0.
+    cross = torch.zeros((n_f + 1, h, w), dtype=torch.uint8, device=dev)
+    cross[1:].view(-1).index_fill_(0, flat[sel], 1)
+    assert n_f < 256
+    prefix = torch.cumsum(cross, 0, dtype=torch.uint8)
     t = np.arange(n_f) * dt
     half_w = np.round(conflict_margin(t) / dt).astype(int)
     hi = torch.as_tensor(np.minimum(n_f, np.arange(n_f) + half_w + 1), device=dev)
     lo = torch.as_tensor(np.maximum(0, np.arange(n_f) - half_w), device=dev)
-    margin = (prefix[hi] - prefix[lo]) > 0
-    occ = exact.to(torch.uint8) | (margin.to(torch.uint8) << 1)
-    covered = exact > 0
-    first = torch.where(covered.any(0), covered.to(torch.uint8).argmax(0).to(torch.int16), torch.tensor(Raster.NEVER, dtype=torch.int16, device=dev))
+    occ = exact | ((prefix[hi] != prefix[lo]).to(torch.uint8) << 1)
+    first = torch.where(exact.amax(0) > 0, exact.argmax(0).to(torch.int16), torch.tensor(Raster.NEVER, dtype=torch.int16, device=dev))
     return Raster(occ, x_range[0], y_range[0], cell, first)
 
 
