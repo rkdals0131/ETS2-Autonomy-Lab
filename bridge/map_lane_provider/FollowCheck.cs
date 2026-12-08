@@ -27,6 +27,7 @@ static class FollowCheck
             if (!ok) ++failures;
             Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}");
         }
+        Synthetic(Check);
         using var world = new World(game);
         foreach (var fixture in fixtures)
         {
@@ -169,16 +170,96 @@ static class FollowCheck
                 string file = Path.Combine(Path.GetTempPath(), $"follow-selftest-{Environment.ProcessId}.json");
                 try
                 {
-                    RollingLane.WriteNone(file, 7, none, yard.X, yard.Y);
+                    var write = new LaneLoss().Next(false, none.Reason, none.Distance, none.Message, yard.X, yard.Y, new DateTime(2026, 12, 7, 1, 10, 29, 370, DateTimeKind.Utc))!;
+                    RollingLane.WriteNone(file, 7, write.Info);
                     using var written = JsonDocument.Parse(File.ReadAllText(file));
                     var w = written.RootElement;
-                    bool ok = w.GetProperty("frame_id").GetString() == "world" && w.GetProperty("points").GetArrayLength() == 0 && w.GetProperty("end_reason").GetString() == "no_lane"
+                    bool ok = !write.Keep && w.GetProperty("frame_id").GetString() == "world" && w.GetProperty("points").GetArrayLength() == 0 && w.GetProperty("end_reason").GetString() == "no_lane"
                         && w.GetProperty("path_id").ValueKind == JsonValueKind.Null && w.GetProperty("revision").GetInt32() == 7 && !w.TryGetProperty("lane_width_m", out _)
-                        && w.GetProperty("no_lane").GetProperty("reason").GetString() == "off_lane" && Math.Abs(w.GetProperty("no_lane").GetProperty("distance_m").GetDouble() - none.Distance!.Value) < .06;
+                        && w.GetProperty("no_lane").GetProperty("reason").GetString() == "off_lane" && Math.Abs(w.GetProperty("no_lane").GetProperty("distance_m").GetDouble() - none.Distance!.Value) < .06
+                        && w.GetProperty("no_lane").GetProperty("since").GetString() == "2026-12-07T01:10:29.370Z";
                     Check(ok, $"yard: the lane file says no lane: {w.GetRawText()}");
                 }
                 finally {File.Delete(file);}
             }
+
+            // A lane change on a straight road (recorded poses from before_lane_change to lane_change_done). A new route
+            // revision while the truck is past the published lane's half width walks the lane the truck moves onto: the
+            // truck at lane_change_done is on it. Within the half width the lane stays (the same route).
+            var done = P("lane_change_done");
+            foreach (var e in root.GetProperty("lane_change").EnumerateArray())
+            {
+                var p = Read(e);
+                var at = middle.Project(p.X, p.Y);
+                if (!middle.Holds(at)) continue;
+                var walked = RollingLane.RouteRewalk(world, middle, at, p.Position, p.Forward, 2, 300);
+                if (at.distance > middle.Width / 2)
+                {
+                    double off = walked is null ? double.NaN : walked.Project(done.X, done.Y).distance;
+                    Check(walked is not null && off <= walked.Width / 2, $"lane change: a new route revision at {p}, {at.distance:F2} m off the lane, walks the lane the truck is on at {done} ({(walked is null ? "the lane stays" : $"{off:F2} m from it")})");
+                }
+                else Check(walked is null, $"lane change: a new route revision at {p}, {at.distance:F2} m off the lane, keeps the lane ({(walked is null ? "kept" : "walked again")})");
+            }
+            // The side lanes kept beside the published lane at the recorded poses up to the change: the one the truck
+            // is on at lane_change_done goes on as the main lane there.
+            var start = P("before_lane_change");
+            string sideFile = Path.Combine(Path.GetTempPath(), $"follow-selftest-{Environment.ProcessId}.side.json");
+            try
+            {
+                int ids = 1;
+                var sides = new[] {new Neighbour(-1, sideFile), new Neighbour(1, sideFile)};
+                foreach (var n in sides) n.Update(world, middle, middle.Project(start.X, start.Y).s, start.Position.Y, start.X, start.Y, true, true, 300, 300, ref ids);
+                foreach (var e in root.GetProperty("lane_change").EnumerateArray())
+                {
+                    var p = Read(e);
+                    foreach (var n in sides) n.Update(world, middle, middle.Project(p.X, p.Y).s, p.Position.Y, p.X, p.Y, false, false, 300, 300, ref ids);
+                }
+                var on = sides.Select(n => n.Lane).FirstOrDefault(l => l is not null && l.Project(done.X, done.Y).distance <= l.Width / 2);
+                var next = Lane(done, 300);
+                var taken = RollingLane.SideTaken(sides.Select(n => n.Lane), next, done.X, done.Y);
+                Check(on is not null && taken == on, $"lane change: at {done} the side lane the truck is on (path {on?.PathId.ToString() ?? "none"}) goes on as the main lane (path {taken?.PathId.ToString() ?? "none"})");
+            }
+            finally {File.Delete(sideFile);}
         }
+    }
+
+    // Rules checked on hand-built inputs, where the answer follows from the construction.
+    static void Synthetic(Action<bool, string> Check)
+    {
+        // Curves near the truck (distance to it) and their faults: the truck is on the curve nearest to it and on a
+        // curve within half a lane; a curve one lane over (3.5 m) is the next lane.
+        StartPoint C(int curve, double distance) => new(null, null, 0, curve, true, distance, World.LaneSpacing);
+        (string, bool)? Wall = ("runs into a player wall", false), Off = ("misses the route's exit", true);
+        int Pick(StartPoint pick, (StartPoint c, (string, bool)? fault)[] curves) =>
+            World.Prefer(pick, curves.Select(c => c.c), s => curves.First(c => c.c == s).fault, out _).Lane;
+        var near = C(1, 1.0);
+        Check(Pick(near, [(near, Off), (C(2, 2.0), null), (C(3, 3.5), null)]) == 2, "prefer: off the route at 1.0 m, the route's curve at 2.0 m (the truck on both): the route's curve");
+        Check(Pick(near, [(near, Off), (C(2, 2.4), null), (C(3, 3.5), null)]) == 1, "prefer: off the route at 1.0 m, the route's curves at 2.4 and 3.5 m (beside the truck's lane): the truck's curve");
+        Check(Pick(near, [(near, Wall), (C(2, 2.0), Wall), (C(3, 3.5), null)]) == 3, "prefer: walls at 1.0 and 2.0 m, an open curve at 3.5 m: the open curve");
+        Check(Pick(near, [(near, Wall), (C(3, 3.9), null)]) == 1, "prefer: a wall at 1.0 m, an open curve at 3.9 m (past half a lane and a wide turn): the nearest curve");
+        Check(Pick(near, [(near, null), (C(2, 0.6), null)]) == 1, "prefer: the nearest curve without a fault stays");
+
+        // The main file while no lane starts at the truck, cycle by cycle.
+        var loss = new LaneLoss();
+        var t0 = new DateTime(2026, 12, 7, 14, 8, 37, 418, DateTimeKind.Utc);
+        string Text(LaneLoss.Write? w) => w is null ? "nothing" : $"{(w.Keep ? "lane_lost" : "no_lane")} {JsonSerializer.Serialize(w.Info)}";
+        JsonElement Info(LaneLoss.Write w) => JsonSerializer.SerializeToElement(w.Info);
+        var w0 = loss.Next(true, "off_lane", 4.2, "outside", 1, 2, t0);
+        Check(w0 is {Keep: true} && Info(w0).GetProperty("distance_m").GetDouble() == 4.2 && Info(w0).GetProperty("since").GetString() == "2026-12-07T14:08:37.418Z", $"loss: 4.2 m off with a lane in the file: the lane stays, marked ({Text(w0)})");
+        var w1 = loss.Next(true, "off_lane", 4.4, "outside", 1, 2, t0.AddSeconds(.5));
+        Check(w1 is null, $"loss: 4.4 m, the same whole metre: nothing new ({Text(w1)})");
+        var w2 = loss.Next(true, "off_lane", 5.6, "outside", 1, 2, t0.AddSeconds(1));
+        Check(w2 is {Keep: true} && Info(w2).GetProperty("since").GetString() == "2026-12-07T14:08:37.418Z", $"loss: 5.6 m: marked again, since the first cycle ({Text(w2)})");
+        var w3 = loss.Next(true, "off_lane", 12.0, "outside", 1, 2, t0.AddSeconds(1.5));
+        Check(w3 is {Keep: false} && loss.Keeping == false && Info(w3).GetProperty("since").GetString() == "2026-12-07T14:08:37.418Z", $"loss: 12 m, farther than a lane change takes the truck: the no-lane file ({Text(w3)})");
+        var w4 = loss.Next(false, "off_lane", 8.0, "outside", 1, 2, t0.AddSeconds(2));
+        Check(w4 is {Keep: false}, $"loss: 8 m with the no-lane file in place: the no-lane file ({Text(w4)})");
+        loss.Found();
+        Check(loss.Since is null, "loss: a lane again: no state");
+        var w5 = loss.Next(true, "no_lane_near", null, "no lane along the heading", 1, 2, t0.AddSeconds(9));
+        Check(w5 is {Keep: false} && Info(w5).GetProperty("distance_m").ValueKind == JsonValueKind.Null && Info(w5).GetProperty("since").GetString() == "2026-12-07T14:08:46.418Z", $"loss: no lane along the heading: the no-lane file, a new since ({Text(w5)})");
+        loss.Found();
+        var w6 = loss.Next(true, "error", null, "map", 1, 2, t0.AddSeconds(10));
+        Check(w6 is {Keep: true} && loss.Keeping, $"loss: a failure that says nothing of the truck's place: the lane stays, marked ({Text(w6)})");
     }
 }

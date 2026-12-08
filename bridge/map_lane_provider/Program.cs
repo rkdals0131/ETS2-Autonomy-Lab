@@ -112,10 +112,12 @@ try
             speed_history = lane.SpeedHistoryNote})));
         return 0;
     }
-    RollingLane? rolling = null;
+    // inFile: the lane the main file holds (null: none of this run, or the no-lane file).
+    RollingLane? rolling = null, inFile = null;
     int revision = 0, pathId = 0;
-    bool unwritten = false, published = false;
-    string? lastError = null, noLane = null;
+    bool unwritten = false;
+    string? lastError = null;
+    var loss = new LaneLoss();
     (int path, ulong prefab) held = default;
     // Follow mode also keeps the same-direction lane on each side (<out>.left.json,
     // <out>.right.json; no file without one) for the driver's lane change by turn signal
@@ -142,7 +144,7 @@ try
             bool routeChanged = world.Route?.Refresh() == true;
             RollingLane? rewalked = null;
             if (routeChanged && world.Route!.Count > 0 && rolling is not null && rolling.Holds(projection))
-                rewalked = RouteRewalk(world, rolling, projection.s, placement.position.Y, pathId + 1, distance);
+                rewalked = RollingLane.RouteRewalk(world, rolling, projection, placement.position, placement.forward, pathId + 1, distance);
             if (rolling is not null && projection.distance > rolling.Width * .75 && rolling.Holds(projection) && rolling.TurnAt(projection.s) is {} turn && held != (rolling.PathId, turn.Prefab))
             {
                 held = (rolling.PathId, turn.Prefab);
@@ -157,7 +159,16 @@ try
                 rolling = null;
                 var next = RollingLane.Start(world, placement.position, placement.forward, pathId + 1, seed);
                 next.Fill(distance);
-                rolling = next;++pathId;
+                if (next.Points.Count < 2) throw new NoLaneException("lane_ends_here", $"The lane at the truck ends at once ({next.EndReason})", next.Origin.Distance);
+                // The side lane the truck moved onto goes on as the main lane under its own path_id when the
+                // lane started at the truck is that lane and goes the same way.
+                if (RollingLane.SideTaken(sides.Select(s => s.Lane), next, x, y) is {} taken)
+                {
+                    Console.Error.WriteLine($"path {taken.PathId}: the side lane the truck is on ({taken.Project(x, y).distance:F2} m) goes on as the main lane");
+                    foreach (var side in sides) side.Release(taken);
+                    rolling = taken;
+                }
+                else {rolling = next;++pathId;}
                 projection = rolling.Project(x, y);
                 updated = reset = true;
             }
@@ -176,7 +187,7 @@ try
             }
             if (updated) {++revision;unwritten = true;}
             if (unwritten)
-                try {rolling.Write(output, revision);unwritten = false;published = true;}
+                try {rolling.Write(output, revision);unwritten = false;inFile = rolling;}
                 catch (InvalidOperationException) {unwritten = false;throw;}
             foreach (var side in sides) side.Update(world, rolling, projection.s, placement.position.Y, x, y, updated, reset, distance, keepBehind, ref pathId);
             // The sectors the next cycles need: around the truck, 1.2 km along its heading, and the
@@ -191,20 +202,21 @@ try
         catch (Exception ex)
         {
             error = ex.Message;
-            if (ex is NoLaneException none && rolling is null && (!published || none.Distance is not double off || off > Lane.OffRoad))
+            // No lane starts at the truck: the main file says so (LaneLoss).
+            if (rolling is null)
             {
-                string state = $"{none.Reason}:{none.Distance:F0}";
-                if (state != noLane)
+                var none = ex as NoLaneException;
+                if (loss.Next(inFile is not null, none?.Reason ?? "error", none?.Distance, ex.Message, placement.position.X, -placement.position.Z, DateTime.UtcNow) is {} write)
                     try
                     {
-                        RollingLane.WriteNone(output, ++revision, none, placement.position.X, -placement.position.Z);
-                        noLane = state;published = false;
+                        if (write.Keep) inFile!.Write(output, ++revision, write.Info);
+                        else {RollingLane.WriteNone(output, ++revision, write.Info);inFile = null;}
                     }
-                    catch (IOException io) {Console.Error.WriteLine($"no lane file: {io.Message}");}
-                foreach (var side in sides) side.Clear();
+                    catch (Exception io) when (io is IOException or UnauthorizedAccessException) {Console.Error.WriteLine($"no lane file: {io.Message}");loss.Retry();}
+                if (!loss.Keeping) foreach (var side in sides) side.Clear();
             }
         }
-        if (rolling is not null) noLane = null;
+        if (rolling is not null) loss.Found();
         // The scene apart from the lane: it is drawn also off the mapped lanes (yard, parking),
         // and a scene failure never stops the lane files.
         (bool written, double ms, int items)? sceneUpdate = null;
@@ -220,7 +232,7 @@ try
             Console.WriteLine(RouteGuide.Status(world, rolling, JsonSerializer.Serialize(new {revision, path_id = rolling?.PathId, updated, reset, start_s = rolling?.StartS, end_s = rolling?.EndS, truck_s = rolling is null ? (double?)null : projection.s,
                 ahead_m = rolling is null ? (double?)null : rolling.EndS - projection.s, offset_m = rolling is null ? (double?)null : projection.distance, point_count = rolling?.Points.Count,
                 end_reason = rolling?.EndReason, prefabs = rolling?.Walker.PrefabCount, left_path_id = sides[0].Lane?.PathId, right_path_id = sides[1].Lane?.PathId, sectors = world.Sectors, elapsed_ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                scene_written = sceneUpdate?.written, scene_ms = sceneUpdate?.ms, scene_items = sceneUpdate?.items, route_written = routeUpdate?.written, route_nodes = routeUpdate?.items, error})));
+                scene_written = sceneUpdate?.written, scene_ms = sceneUpdate?.ms, scene_items = sceneUpdate?.items, route_written = routeUpdate?.written, route_nodes = routeUpdate?.items, error, lost_since = loss.Since})));
         lastError = error;
         if (snapshotSource != "-") Thread.Sleep(TimeSpan.FromSeconds(Math.Max(0, period - Stopwatch.GetElapsedTime(started).TotalSeconds)));
         while (true)
@@ -238,48 +250,6 @@ try
 }
 catch (Exception ex) {Console.Error.WriteLine(ex.Message);return 1;}
 
-// A new route revision (follow): the lane walked again from the truck's point on the published
-// lane, along it, with the new route. Returned (as path pathId) when it leaves the published lane ahead
-// by more than 1 m or ends differently (a road end, loop or route end instead of going on, or the
-// other way round, 2 m apart); null when the way ahead stays the same, and also when the new walk
-// does not begin on the published lane (within 0.5 m for its first 20 m: another curve picked inside
-// a junction), when the published lane is kept. The reason goes to stderr.
-static RollingLane? RouteRewalk(World world, RollingLane rolling, double truckS, float height, int pathId, double distance)
-{
-    var route = world.Route!;
-    var (cx, cy) = rolling.At(truckS);var (hx, hy) = rolling.Direction(truckS);
-    RollingLane candidate;
-    try
-    {
-        candidate = RollingLane.Start(world, new Vector3((float)cx, height, -(float)cy), new Vector3((float)hx, 0, -(float)hy), pathId, rolling.SpeedStateAt(truckS));
-        candidate.Fill(distance);
-    }
-    catch (InvalidOperationException ex) {Console.Error.WriteLine($"route revision {route.Revision}: no lane from the truck ({ex.Message}); the lane stays");return null;}
-    double ahead = rolling.EndS - truckS, length = candidate.EndS - candidate.StartS;
-    (double s, double off) worst = (0, 0);
-    foreach (var p in candidate.Points)
-    {
-        double s = p.S - candidate.StartS;
-        if (s > ahead) break;
-        double off = rolling.Project(p.X, p.Y).distance;
-        if (s <= 20 && off > .5) {Console.Error.WriteLine($"route revision {route.Revision}: the lane walked again leaves the published lane {off:F2} m at {s:F1} m from the truck; the lane stays");return null;}
-        if (off > worst.off) worst = (s, off);
-    }
-    bool ends = (!rolling.Extendable || !candidate.Extendable) && (rolling.EndReason != candidate.EndReason || Math.Abs(length - ahead) > 2);
-    // The route events ahead (route_turn, route_lane_mismatch: the lane changes the planner needs) on the
-    // common part, past the prefab the truck is in (a path started inside it notes that one at its start).
-    static string Notes(IEnumerable<RouteGuide.Note> notes) => string.Join(';', notes.Select(n => $"{n.Type}:{n.Prefab:x}:{n.Exit:x}:{string.Join(',', n.LanesOk)}:{n.Lane}"));
-    double common = Math.Min(ahead, length);
-    string before = Notes(rolling.RouteEvents.Where(e => e.S - truckS > 1 && e.S - truckS <= common).Select(e => e.Note));
-    string after = Notes(candidate.RouteEvents.Where(e => e.S - candidate.StartS > 1 && e.S - candidate.StartS <= common).Select(e => e.Note));
-    if (worst.off <= 1 && !ends && before == after)
-    {
-        Console.Error.WriteLine($"route revision {route.Revision}: the lane ahead stays ({ahead:F0} m, {rolling.EndReason})");
-        return null;
-    }
-    Console.Error.WriteLine($"route revision {route.Revision}: the lane ahead changes ({(worst.off > 1 ? $"{worst.off:F1} m off at {worst.s:F0} m from the truck" : before != after ? "route events" : "same way")}; {rolling.EndReason} {ahead:F0} m -> {candidate.EndReason} {length:F0} m): path {pathId}");
-    return candidate;
-}
 
 static JsonDocument ReadSnapshot()
 {
@@ -314,6 +284,31 @@ sealed class NoLaneException(string reason, string message, double? distance) : 
 {
     public string Reason => reason;
     public double? Distance => distance;
+}
+
+// What the main lane file says while no lane starts at the truck (follow). The published lane stays, with the state
+// in its lane_lost field, while the truck is within OffRoad of the nearest lane along its heading (between two lanes
+// for a cycle or two, the edge of a wide turn) or the failure says nothing of the truck's place (reason "error");
+// otherwise, and with no lane of this run in the file, the no-lane file says it (no_lane). A file is written when the
+// choice, the reason or the distance in whole metres changes. Since: the first cycle without a lane (UTC).
+sealed class LaneLoss
+{
+    public sealed record Write(bool Keep, object Info);
+    string? state;
+    public string? Since {get; private set;}
+    public bool Keeping {get; private set;}
+    public Write? Next(bool published, string reason, double? distance, string detail, double x, double y, DateTime utc)
+    {
+        Since ??= utc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+        Keeping = published && (distance is double d ? d <= Lane.OffRoad : reason == "error");
+        string key = $"{Keeping}:{reason}:{distance:F0}";
+        if (key == state) return null;
+        state = key;
+        return new(Keeping, new {reason, distance_m = distance is double m ? Math.Round(m, 1) : (double?)null, truck = new[] {Math.Round(x, 2), Math.Round(y, 2)}, since = Since, detail});
+    }
+    // The write failed: the next cycle writes again.
+    public void Retry() => state = null;
+    public void Found() {state = null;Since = null;Keeping = false;}
 }
 
 // Installed map assets: road looks, prefab descriptors and the loaded map sectors of the
@@ -938,25 +933,35 @@ sealed class World : IDisposable
     }
     StartPoint Preferred(StartPoint pick, List<StartPoint> curves, Vector3 position, Vector3 forward)
     {
-        string? why = Fault(pick, position, forward);
-        if (why is null) return pick;
-        foreach (var c in curves.Where(c => c != pick && c.Distance <= LaneSpacing / 2 + Lane.WideTurn).OrderBy(c => c.Distance))
-        {
-            if (Fault(c, position, forward) is not null) continue;
-            Console.Error.WriteLine($"locate: prefab {pick.Prefab!.Model} {pick.Prefab.Uid:x} curve {pick.Lane} {pick.Distance:F2} m from the truck {why}; curve {c.Lane} {c.Distance:F2} m instead");
-            return c with {Allowance = Lane.WideTurn};
-        }
+        var chosen = Prefer(pick, curves, c => Fault(c, position, forward), out var why);
+        if (chosen != pick) Console.Error.WriteLine($"locate: prefab {pick.Prefab!.Model} {pick.Prefab.Uid:x} curve {pick.Lane} {pick.Distance:F2} m from the truck {why}; curve {chosen.Lane} {chosen.Distance:F2} m instead");
+        return chosen;
+    }
+    // pick unless it is at fault; then the nearest other curve without a fault, within half a lane plus WideTurn of
+    // the truck when pick runs into a player wall, fails or ends, and within half a lane (where the truck is on that
+    // curve as much as on pick: curves fanning out of one entry) when pick only misses the route's exit. A curve one
+    // lane over is the lane beside the truck's, not the one it is on.
+    public static StartPoint Prefer(StartPoint pick, IEnumerable<StartPoint> curves, Func<StartPoint, (string Why, bool Open)?> fault, out string? why)
+    {
+        var own = fault(pick);
+        why = own?.Why;
+        if (own is not {} f) return pick;
+        float reach = f.Open ? LaneSpacing / 2 : LaneSpacing / 2 + Lane.WideTurn;
+        foreach (var c in curves.Where(c => c != pick && c.Distance <= reach).OrderBy(c => c.Distance))
+            if (fault(c) is null) return c with {Allowance = Lane.WideTurn};
         return pick;
     }
-    string? Fault(StartPoint start, Vector3 position, Vector3 forward)
+    // Why a lane started there does not go on: (why, false) a player wall, a failure or an end; (why, true) open but
+    // past an exit that is not the route's.
+    (string Why, bool Open)? Fault(StartPoint start, Vector3 position, Vector3 forward)
     {
         var walker = new LaneWalker(this, start, position, forward);
         bool goes;
         try {using (Quiet.Here()) goes = walker.Step(new List<Vector3>(), new List<(int, string, SemaphoreKey?)>());}
-        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {return $"fails ({ex.Message})";}
-        if (walker.Blocked) return "runs into a player wall";
-        if (walker.Piece is {Kind: 'p', OnRoute: false}) return "misses the route's exit";
-        if (!goes && walker.EndReason is not ("route_end" or "ferry" or "site_entry")) return $"ends ({walker.EndReason})";
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {return ($"fails ({ex.Message})", false);}
+        if (walker.Blocked) return ("runs into a player wall", false);
+        if (walker.Piece is {Kind: 'p', OnRoute: false}) return ("misses the route's exit", true);
+        if (!goes && walker.EndReason is not ("route_end" or "ferry" or "site_entry")) return ($"ends ({walker.EndReason})", false);
         return null;
     }
 }
@@ -2098,6 +2103,11 @@ sealed class Neighbour(int side, string file)
         if (Lane is not null || File.Exists(file)) {Lane = null;unwritten = true;}
         Flush();
     }
+    // The lane went on as the main lane: this side has none until the next start.
+    public void Release(RollingLane lane)
+    {
+        if (ReferenceEquals(Lane, lane)) {Lane = null;unwritten = true;}
+    }
     // A replace or delete the reader's open handle refused is made again next cycle, with the same revision.
     void Flush()
     {
@@ -2543,7 +2553,80 @@ sealed class RollingLane
         }
         return best;
     }
-    public void Write(string output, int revision)
+    // How candidate, a lane started at this lane's point truckS or beside it, compares with this lane ahead. Begins:
+    // its first 20 m stay within 0.5 m of this lane (Detail: where it leaves otherwise). Change: null when it stays
+    // within 1 m of this lane, ends alike (both go on, or the same end within 2 m) and has the same route events
+    // (route_turn, route_lane_mismatch: the lane changes the planner needs) on the common part, past the prefab the
+    // truck is in (a path started inside it notes that one at its start).
+    public (bool Begins, string Detail, string? Change) Compare(double truckS, RollingLane candidate)
+    {
+        double ahead = EndS - truckS, length = candidate.EndS - candidate.StartS;
+        (double s, double off) worst = (0, 0);
+        foreach (var p in candidate.Points)
+        {
+            double s = p.S - candidate.StartS;
+            if (s > ahead) break;
+            double off = Project(p.X, p.Y).distance;
+            if (s <= 20 && off > .5) return (false, $"{off:F2} m at {s:F1} m from the truck", null);
+            if (off > worst.off) worst = (s, off);
+        }
+        bool ends = (!Extendable || !candidate.Extendable) && (EndReason != candidate.EndReason || Math.Abs(length - ahead) > 2);
+        static string Notes(IEnumerable<RouteGuide.Note> notes) => string.Join(';', notes.Select(n => $"{n.Type}:{n.Prefab:x}:{n.Exit:x}:{string.Join(',', n.LanesOk)}:{n.Lane}"));
+        double common = Math.Min(ahead, length);
+        string before = Notes(RouteEvents.Where(e => e.S - truckS > 1 && e.S - truckS <= common).Select(e => e.Note));
+        string after = Notes(candidate.RouteEvents.Where(e => e.S - candidate.StartS > 1 && e.S - candidate.StartS <= common).Select(e => e.Note));
+        if (worst.off <= 1 && !ends && before == after) return (true, "", null);
+        return (true, "", $"{(worst.off > 1 ? $"{worst.off:F1} m off at {worst.s:F0} m from the truck" : before != after ? "route events" : "same way")}; {EndReason} {ahead:F0} m -> {candidate.EndReason} {length:F0} m");
+    }
+    // A new route revision (follow): the lane walked again with the new route from the lane the truck is on. That is
+    // the published lane from the truck's point on it, except where the truck is past the lane's half width and the
+    // lane runs straight there (mid lane change, pushed onto the next lane): then the lane started at the truck, when
+    // it is another lane. Returned (as path pathId) when it is that other lane or when Compare finds a change; null
+    // when the way ahead stays the same, and also when the walk from the published lane does not begin on it
+    // (another curve picked inside a junction), when the published lane is kept. The reason goes to stderr.
+    public static RollingLane? RouteRewalk(World world, RollingLane rolling, (double s, double distance) truck, Vector3 position, Vector3 forward, int pathId, double distance)
+    {
+        int revision = world.Route!.Revision;
+        if (truck.distance > rolling.Width / 2 && rolling.TurnAt(truck.s) is null)
+        {
+            RollingLane? own = null;
+            try {own = Start(world, position, forward, pathId, rolling.SpeedStateAt(truck.s));own.Fill(distance);}
+            catch (InvalidOperationException) {own = null;}
+            if (own is {Points.Count: >= 2} && rolling.Compare(truck.s, own) is {Begins: false} other)
+            {
+                Console.Error.WriteLine($"route revision {revision}: the truck is {truck.distance:F2} m off the published lane, on another lane ({other.Detail}): path {pathId}");
+                return own;
+            }
+        }
+        var (cx, cy) = rolling.At(truck.s);var (hx, hy) = rolling.Direction(truck.s);
+        RollingLane candidate;
+        try
+        {
+            candidate = Start(world, new Vector3((float)cx, position.Y, -(float)cy), new Vector3((float)hx, 0, -(float)hy), pathId, rolling.SpeedStateAt(truck.s));
+            candidate.Fill(distance);
+        }
+        catch (InvalidOperationException ex) {Console.Error.WriteLine($"route revision {revision}: no lane from the truck ({ex.Message}); the lane stays");return null;}
+        if (candidate.Points.Count < 2) {Console.Error.WriteLine($"route revision {revision}: the lane walked again ends at once ({candidate.EndReason}); the lane stays");return null;}
+        var (begins, where, change) = rolling.Compare(truck.s, candidate);
+        if (!begins) {Console.Error.WriteLine($"route revision {revision}: the lane walked again leaves the published lane {where}; the lane stays");return null;}
+        if (change is null) {Console.Error.WriteLine($"route revision {revision}: the lane ahead stays ({rolling.EndS - truck.s:F0} m, {rolling.EndReason})");return null;}
+        Console.Error.WriteLine($"route revision {revision}: the lane ahead changes ({change}): path {pathId}");
+        return candidate;
+    }
+    // The side lane (follow) the truck is on (within its half width) that next, the lane started at the truck,
+    // begins on and goes along the same way (Compare); null when there is none.
+    public static RollingLane? SideTaken(IEnumerable<RollingLane?> sides, RollingLane next, double x, double y)
+    {
+        foreach (var side in sides)
+        {
+            if (side is not {Points.Count: >= 2}) continue;
+            var at = side.Project(x, y);
+            if (at.distance <= side.Width / 2 && side.Compare(at.s, next) is {Begins: true, Change: null}) return side;
+        }
+        return null;
+    }
+    // lost: the lane_lost field (LaneLoss), only on the published lane kept while no lane starts at the truck.
+    public void Write(string output, int revision, object? lost = null)
     {
         if (Points.Count < 2) throw new InvalidOperationException("No forward lane segment remains");
         // Events by s (a stable sort: the semaphore, route and lane events keep their order at one s).
@@ -2560,6 +2643,7 @@ sealed class RollingLane
             speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null});
         // end_site: only at an end at a ferry or site, so other files stay as they were.
         if (!Extendable && EndSite is {} site) text = text[..^1] + ",\"end_site\":" + JsonSerializer.Serialize(site.Json()) + "}";
+        if (lost is not null) text = text[..^1] + ",\"lane_lost\":" + JsonSerializer.Serialize(lost) + "}";
         Replace(output, text);
     }
     // A traffic light or toll gate event: type and s as before, then the semaphore key. The
@@ -2578,9 +2662,10 @@ sealed class RollingLane
         o["booths"] = b.List.Select(x => new {semaphore = x.Semaphore, semaphore_type = x.Type, trucks = x.Trucks, rules = x.Rules, lanes = x.Lanes, s = Math.Round(e.S + x.Along, 2), offset_m = Math.Round(x.Lateral, 2), taken = x.Taken});
         return o;
     }
-    public static void WriteNone(string output, int revision, NoLaneException why, double x, double y) =>
+    // The no-lane file (no points, no lane_width_m); why: LaneLoss's state.
+    public static void WriteNone(string output, int revision, object why) =>
         Replace(output, JsonSerializer.Serialize(new {frame_id = "world", points = Array.Empty<double[]>(), end_reason = "no_lane", revision, path_id = (int?)null, start_s = (double?)null, events = Array.Empty<object>(),
-            no_lane = new {reason = why.Reason, distance_m = why.Distance is double d ? Math.Round(d, 1) : (double?)null, truck = new[] {Math.Round(x, 2), Math.Round(y, 2)}, detail = why.Message}}));
+            no_lane = why}));
     // Atomic replace. A reader holding the file open makes the replace fail on Windows; retry briefly.
     public static void Replace(string output, string text)
     {
