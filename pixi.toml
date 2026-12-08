@@ -26,6 +26,11 @@ python = "3.14.*"
 icu = "78.*"
 mkl = ">=2026.2"
 onnxruntime-cpp = { version = "1.32.*", build = "*cpu" }
+# vcruntime140 14.52.37029: memchr(p, 0, SIZE_MAX) returns NULL for most strings longer than 32 bytes (it
+# depends on alignment). rcutils 6.7 rcutils_strdup passes SIZE_MAX, then allocates 0 bytes and copies SIZE_MAX:
+# an access violation or heap corruption in any pixi Python process that strdups such a string (an absolute bag
+# path in ros2 bag info/play and rosbag2_py, a long node name such as the ros2 daemon's).
+vc14_runtime = ">=14.51.36247,<14.52"
 sccache = ">=0.21.0,<0.22"
 
 [activation]
