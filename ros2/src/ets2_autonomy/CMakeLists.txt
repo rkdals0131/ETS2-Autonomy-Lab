@@ -44,7 +44,7 @@ endif()
 # simulator, tests/ and research/ trees build from too.
 include(${CMAKE_CURRENT_SOURCE_DIR}/core_sources.cmake)
 ets2_autonomy_add_libraries(ets2_autonomy_core BEHAVIOR ets2_behavior ACC acc_controller)
-add_executable(drive_speed src/gt_drive_node.cpp src/drive_speed/ros_io.cpp)
+add_executable(drive_speed src/gt_drive_node.cpp src/drive_speed/drive_node.cpp src/drive_speed/session.cpp src/drive_speed/yard.cpp src/drive_speed/ros_io.cpp)
 target_compile_features(drive_speed PRIVATE cxx_std_20)
 # The yard mode (S43) includes planning/ and control/ headers by their path under src.
 target_include_directories(drive_speed PRIVATE src)
