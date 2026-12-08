@@ -61,7 +61,7 @@ add_executable(hud src/hud_node.cpp)
 target_compile_features(hud PRIVATE cxx_std_20)
 ament_target_dependencies(hud rclcpp ets2_msgs geometry_msgs nav_msgs std_msgs visualization_msgs)
 # Behavior tree and lane change state machine over the world model (planning/), shadow mode.
-add_executable(planner src/planner_node.cpp)
+add_executable(planner src/planner_node.cpp src/planner/ros_io.cpp)
 target_compile_features(planner PRIVATE cxx_std_20)
 target_include_directories(planner PRIVATE src)
 target_link_libraries(planner nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp onnxruntime::onnxruntime)

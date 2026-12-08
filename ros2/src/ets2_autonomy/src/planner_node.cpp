@@ -52,6 +52,7 @@
 // flow), the toll booth and the lane change wishes. On by default (debug:=false: none).
 #include "control/node_spin.hpp"
 #include "control/stop_reason.hpp"
+#include "node_io/node_io.hpp"
 #include "planning/behavior.hpp"
 #include "planning/planner_debug.hpp"
 #include "planning/policy_model.hpp"
@@ -333,21 +334,21 @@ int main(int argc,char** argv) {
         int last_signal=0;
         // The road's speed limit (PowertrainState, 0 none, NaN unknown) for the policy's observation.
         double speed_limit=NAN;Clock::time_point speed_limit_time{};
-        auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),
+        auto as=node_io::subscribe<ets2_msgs::msg::AssistState>(*node,"/ets2/drive/assist",rclcpp::QoS(10),
             [&](ets2_msgs::msg::AssistState::SharedPtr m){assist=std::move(m);assist_time=Clock::now();});
-        auto ps=node->create_subscription<ets2_msgs::msg::PowertrainState>("/ets2/vehicle/powertrain",rclcpp::QoS(1),[&](ets2_msgs::msg::PowertrainState::SharedPtr m) {
+        auto ps=node_io::subscribe<ets2_msgs::msg::PowertrainState>(*node,"/ets2/vehicle/powertrain",rclcpp::QoS(1),[&](ets2_msgs::msg::PowertrainState::SharedPtr m) {
             const int signal=m->turn_signal_left!=m->turn_signal_right?(m->turn_signal_left?-1:1):0;
             if(signal!=last_signal) {last_signal=signal;c.signal_since=seconds(Clock::now());}
             c.w.signal=signal;
             speed_limit=m->speed_limit_mps;speed_limit_time=Clock::now();
         });
-        auto vs=node->create_subscription<ets2_msgs::msg::VehicleState>("/ets2/vehicle/state",rclcpp::QoS(1),
+        auto vs=node_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),
             [&](ets2_msgs::msg::VehicleState::SharedPtr m){c.w.speed=m->speed_mps;});
-        auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
+        auto es=node_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
             const auto& p=m->pose.position;const auto& q=m->pose.orientation;
             c.w.x=p.x;c.w.y=p.y;c.w.z=p.z;c.w.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
         });
-        auto ts=node->create_subscription<ets2_msgs::msg::TrafficState>("/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m) {
+        auto ts=node_io::subscribe<ets2_msgs::msg::TrafficState>(*node,"/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m) {
             c.w.objects.clear();c.w.parked.clear();c.w.intents.clear();c.w.intents_known=false;
             const auto n=m->id.size();
             if(!m->available || m->x.size()!=n || m->y.size()!=n || m->yaw.size()!=n || m->speed_mps.size()!=n ||
@@ -368,7 +369,7 @@ int main(int argc,char** argv) {
         });
         // The game's gameplay events (core 0.67.0 with loader 0.49.0; one JSON object per message,
         // its "id" the SDK's): a toll paid ends the manual booth's presses (toll_activate.hpp).
-        auto gs=node->create_subscription<std_msgs::msg::String>("/ets2/game/events",rclcpp::QoS(50),[&](std_msgs::msg::String::SharedPtr m) {
+        auto gs=node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/game/events",rclcpp::QoS(50),[&](std_msgs::msg::String::SharedPtr m) {
             try {
                 if(planning::json_string(nlohmann::json::parse(m->data),"id")=="player.tollgate.paid") {
                     c.toll.paid_event();
@@ -378,12 +379,12 @@ int main(int argc,char** argv) {
         });
         // A connected trailer (the relay sends its pose only then) puts the lane change gap's rear
         // 15 m behind the truck, as in drive_speed.
-        auto trs=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),
+        auto trs=node_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),
             [&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
                 const auto& q=m->pose.orientation; // drive_speed ignores an invalid one the same way
                 if(m->header.frame_id=="world" && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w)) trailer_time=Clock::now();
             });
-        auto bs=node->create_subscription<std_msgs::msg::Float32>("/ets2/perception/blocked_m",rclcpp::QoS(1),[&](std_msgs::msg::Float32::SharedPtr m){c.w.blocked_m=m->data;blocked_time=Clock::now();});
+        auto bs=node_io::subscribe<std_msgs::msg::Float32>(*node,"/ets2/perception/blocked_m",rclcpp::QoS(1),[&](std_msgs::msg::Float32::SharedPtr m){c.w.blocked_m=m->data;blocked_time=Clock::now();});
         // The game's traffic lights near the truck (core 0.65.0): the latest message's entries, joined
         // to the lane's traffic_light events by key every tick. A message with misaligned arrays or
         // not available counts as one without entries.
@@ -391,7 +392,7 @@ int main(int argc,char** argv) {
         // Such a message is no list of what the game has: it reaches nowhere (semaphores_usable false,
         // World::semaphores_reach_m 0), so no light is taken for one the game does not have.
         std::vector<planning::SemaphoreEntry> semaphores;Clock::time_point semaphores_time{};bool semaphores_received=false,semaphores_usable=false;
-        auto ss=node->create_subscription<ets2_msgs::msg::SemaphoreState>("/ets2/ground_truth/semaphores",rclcpp::QoS(1),[&](ets2_msgs::msg::SemaphoreState::SharedPtr m) {
+        auto ss=node_io::subscribe<ets2_msgs::msg::SemaphoreState>(*node,"/ets2/ground_truth/semaphores",rclcpp::QoS(1),[&](ets2_msgs::msg::SemaphoreState::SharedPtr m) {
             semaphores.clear();semaphores_time=Clock::now();semaphores_received=true;semaphores_usable=false;
             const auto n=m->prefab_uid.size();
             if(!m->available || m->number.size()!=n || m->kind.size()!=n || m->state.size()!=n || m->time_remaining_s.size()!=n || m->green_s.size()!=n ||
@@ -402,14 +403,14 @@ int main(int argc,char** argv) {
                 semaphores.push_back({m->prefab_uid[i],m->number[i],m->kind[i],m->state[i],m->time_remaining_s[i],m->green_s[i],m->amber_s[i],
                                       m->red_s[i],m->red_amber_s[i],m->cycle_s[i],m->offset_s[i],placed?m->x[i]:NAN,placed?m->y[i]:NAN,turned?m->yaw[i]:NAN});
         });
-        auto status=node->create_publisher<ets2_msgs::msg::BehaviorStatus>("/ets2/planning/behavior",rclcpp::QoS(1));
-        auto stop_point=node->create_publisher<ets2_msgs::msg::StopPoint>("/ets2/planning/stop",rclcpp::QoS(1));
-        auto turn_signal=node->create_publisher<std_msgs::msg::Int8>("/ets2/planning/turn_signal",rclcpp::QoS(1));
-        auto policy_record=node->create_publisher<std_msgs::msg::String>("/ets2/planning/policy",rclcpp::QoS(10));
-        auto activate=node->create_publisher<std_msgs::msg::UInt32>("/ets2/planning/activate",rclcpp::QoS(1));
-        auto debug_topic=node->create_publisher<std_msgs::msg::String>("/ets2/planning/debug",rclcpp::QoS(10));
+        auto status=node_io::advertise<ets2_msgs::msg::BehaviorStatus>(*node,"/ets2/planning/behavior",rclcpp::QoS(1));
+        auto stop_point=node_io::advertise<ets2_msgs::msg::StopPoint>(*node,"/ets2/planning/stop",rclcpp::QoS(1));
+        auto turn_signal=node_io::advertise<std_msgs::msg::Int8>(*node,"/ets2/planning/turn_signal",rclcpp::QoS(1));
+        auto policy_record=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/policy",rclcpp::QoS(10));
+        auto activate=node_io::advertise<std_msgs::msg::UInt32>(*node,"/ets2/planning/activate",rclcpp::QoS(1));
+        auto debug_topic=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/debug",rclcpp::QoS(10));
         // The speed cap only with junction_c9: without it nothing is published.
-        auto speed_cap=c.yield_settings.c9?node->create_publisher<std_msgs::msg::Float64>("/ets2/planning/speed_cap",rclcpp::QoS(1)):nullptr;
+        auto speed_cap=c.yield_settings.c9?node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1)):nullptr;
 
         BT::BehaviorTreeFactory factory;
         planning::register_nodes(factory,c);
@@ -438,7 +439,7 @@ int main(int argc,char** argv) {
         bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
-        auto timer=node->create_wall_timer(100ms,[&] {
+        auto timer=node_io::wall_timer(*node,100ms,[&] {
             const auto now=Clock::now();
             auto& w=c.w;
             w.t=seconds(now);
