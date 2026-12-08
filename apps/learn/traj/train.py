@@ -27,9 +27,9 @@ The flow2 head trains on nets.flow2_loss with the same anchors; its validation l
 nets.flow2_eval_loss on the sampled candidates (no noise, so no seed).
 Evaluation adds the candidate scorer (scorer.py): its pick per test sample (pred_test.npz "pick"),
 the metrics of the picks ("scored", heads with K > 1), and per trajectory kind (top mode, pick,
-target) the shares touching a constant-velocity object, short of headway and over a red line
-("scorer"). Evaluation, ONNX export (CPU) and latency (onnxruntime CPU, one thread, one scene per call, 50
-warm-up calls then `calls` timed: median and p99, as stage A's sweep.py) follow.
+target) the shares touching a predicted object, short of headway, breaking a light (red at the
+crossing time) and overshooting another stop in force ("scorer", scorer.evaluate). Evaluation,
+ONNX export (CPU) and latency (onnxruntime CPU, one thread, one scene per call, 50 warm-up calls then `calls` timed: median and p99, as stage A's sweep.py) follow.
 """
 import argparse
 import copy
@@ -488,7 +488,9 @@ def eval_entry(run, name, device="auto", log=print):
     for kind in ("top", "scored", "target"):
         log(f"{name} {kind}: collide {s[kind]['collide']['share']:.3f}, following {s[kind]['collide_following']['share']:.3f} "
             f"(n {s[kind]['collide_following']['n']}), headway short {s[kind]['headway_short']['share']:.3f}, "
-            f"light cross {s[kind]['light_cross']['share']:.3f} (n {s[kind]['light_cross']['n']})")
+            f"light cross {s[kind]['light_cross']['share']:.3f} (n {s[kind]['light_cross']['n']}), "
+            f"any light {s[kind]['light_cross_any']['share']:.3f} (n {s[kind]['light_cross_any']['n']}), "
+            f"other stops {s[kind]['stop_cross']['share']:.3f} (n {s[kind]['stop_cross']['n']})")
     if "scored" in result:
         b = result["scored"]["all"]
         log(f"{name} scored: ADE {b['ade']:.3f} m, FDE@8 {b['fde_8']:.3f} m, pick differs from the top mode in {s['changed']:.3f}; "

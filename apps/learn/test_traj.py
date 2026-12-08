@@ -10,6 +10,7 @@ stop compliance), and one training step, evaluation, report and ONNX round trip 
 import json
 import math
 import pathlib
+import re
 import shutil
 import tempfile
 import time
@@ -452,10 +453,29 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(np.all((p > 0.3) & (p < 0.7)), p)                    # 20 futures each side
 
 
-def straight_scene(objects=(), stop=None, v=10.0):
-    d = {"v": 2, "t": 0.0, "ego": {"v": v}, "route": [[float(x), 0.0] for x in range(-20, 121, 2)],
-         "objects": [list(o) for o in objects], "stop": stop or {"reason": 0, "distance_m": -1.0}}
+def straight_scene(objects=(), stop=None, v=10.0, lights=(), lanes=(), trailer=None, hitch=0.0):
+    ego = {"v": v, "hitch": hitch}
+    if trailer:
+        ego["trailer"] = dict(zip(("c_m", "l2_m", "length_m"), trailer))
+    d = {"v": 2, "t": 0.0, "ego": ego, "route": [[float(x), 0.0] for x in range(-20, 121, 2)],
+         "objects": [list(o) for o in objects], "stop": stop or {"reason": 0, "distance_m": -1.0},
+         "lights": [list(x) for x in lights], "lanes": [{"rel": None, "kind": "road", "width_m": 3.5, "pts": [list(p) for p in pts]} for pts in lanes]}
     return S.tensorize(d, S.Grid())
+
+
+def profile(x_of_t, v_of_t):
+    """[16, 4] straight-ahead candidate from position and speed functions of the time."""
+    out = np.zeros((16, 4))
+    out[:, 0] = [x_of_t(t) for t in TIMES]
+    out[:, 3] = [v_of_t(t) for t in TIMES]
+    return out
+
+
+def arc(cx, cy, r, s):
+    """Points at arc lengths s on a left-turning circle of centre (cx, cy), radius r, starting at (cx, cy - r)
+    heading +x."""
+    s = np.asarray(s, dtype=np.float64)
+    return np.stack([cx + r * np.sin(s / r), cy - r * np.cos(s / r)], -1)
 
 
 def braking(v0, stop_at):
@@ -479,12 +499,124 @@ class ScorerTest(unittest.TestCase):
         self.cands = np.stack([a, braking(10, 25), braking(10, 35)])
         self.logits = np.array([2.0, 0.0, 1.0])
 
-    def test_red_line(self):
-        # The line 30 m ahead of the front bumper: A passes it by 50 m, C by 5 m, B stays 5 m short.
+    def test_light_stop_without_its_light_token(self):
+        # A light stop 30 m ahead of the front bumper with no light token (no state, no time left):
+        # every pass counts. A passes it by 50 m, C by 5 m, B stays 5 m short.
         arrays = straight_scene(stop={"reason": 1, "distance_m": 30.0})
         r = self.SC.pick(self.cands, self.logits, TIMES, arrays)
         np.testing.assert_allclose(r["details"]["overshoot_m"], [50.0, -5.0, 5.0], atol=1e-6)
+        np.testing.assert_array_equal(r["details"]["light_cross"], [1, 0, 1])
         self.assertEqual((r["top"], r["index"]), (0, 1))
+
+    def test_red_light_timing(self):
+        # Red with 2 s left, its line 14 m ahead of the front bumper (the planner stops for it); 10 m/s.
+        # W waits: 5 m/s^2 to stand at 10 m at 2 s, stands to 5 s, then 2 m/s^2: x = 10 + (t - 5)^2,
+        # past the line by 1 m (15 m) at 5 + sqrt(5) = 7.24 s, long after the red (and the
+        # red-amber) ends; at 8 s 19 m, 5 m past the line. R keeps 10 m/s: 15 m at 1.5 s, in the red.
+        wait = profile(lambda t: 10 * t - 2.5 * t * t if t < 2 else 10.0 if t < 5 else 10 + (t - 5) ** 2,
+                       lambda t: 10 - 5 * t if t < 2 else 0.0 if t < 5 else 2 * (t - 5))
+        run = profile(lambda t: 10 * t, lambda t: 10.0)
+        stop = {"reason": 1, "distance_m": 14.0}
+        r = self.SC.pick(np.stack([wait, run]), np.array([0.0, 2.0]), TIMES, straight_scene(stop=stop, lights=[(14.0, 2, 2.0)]))
+        np.testing.assert_allclose(r["details"]["overshoot_m"], [5.0, 66.0], atol=1e-6)
+        np.testing.assert_array_equal(r["details"]["light_cross"], [0, 1])
+        self.assertEqual(r["costs"]["stop"][0], 0.0)
+        self.assertAlmostEqual(r["costs"]["stop"][1], 100 + 5 * 66.0, places=4)
+        self.assertEqual((r["top"], r["index"]), (1, 0))
+        # The time left unknown: the light stopped for is red for the whole horizon.
+        r = self.SC.pick(np.stack([wait, run]), np.array([0.0, 2.0]), TIMES, straight_scene(stop=stop, lights=[(14.0, 2, -1.0)]))
+        np.testing.assert_array_equal(r["details"]["light_cross"], [1, 1])
+
+    def test_green_turning_amber_and_red(self):
+        # A light 30 m ahead, not stopped for; 10 m/s throughout: 31 m (1 m past the line) at 3.1 s.
+        # Green with 0.5 s left: amber 0.5-3.5 s; at 0.5 s 25 m short, 23 m to the stop 2 m before the
+        # line: 100 / 46 = 2.17 m/s^2 <= 2.5 stops, so the pass in the amber breaks it.
+        # 1.0 s left: amber 1-4 s; at 1 s 18 m: 100 / 36 = 2.78 m/s^2, too close to stop: no break.
+        # 0 s left: amber 0-3 s, red from 3 s: the pass at 3.1 s is in the red.
+        # 5 s left: still green at 3.1 s.
+        run = profile(lambda t: 10 * t, lambda t: 10.0)[None]
+        for left, broken in ((0.5, 1), (1.0, 0), (0.0, 1), (5.0, 0)):
+            d = self.SC.check(run[0], TIMES, straight_scene(lights=[(30.0, 8, left)]))
+            self.assertEqual(d["light_cross"], broken, left)
+        # Red-amber (the sim counts only red) and off lights are no break.
+        for state in (4, 0):
+            self.assertEqual(self.SC.check(run[0], TIMES, straight_scene(lights=[(30.0, state, 0.5)]))["light_cross"], 0, state)
+
+    def test_objects_follow_their_lane(self):
+        # A lane 0-20 m straight along x, then two lanes from (20, 0): straight on to 80 m, and a left
+        # turn of radius 20 m (centre (20, 20)). A car at (10, 0) heading +x at 5 m/s: at 8 s 40 m on,
+        # 30 m past the fork: straight (50, 0), or 1.5 rad round the turn: (20 + 20 sin 1.5,
+        # 20 - 20 cos 1.5) = (39.950, 18.585), heading 1.5 rad. Constant velocity would put it at (50, 0)
+        # only.
+        lead = [[float(x), 0.0] for x in range(0, 21, 2)]
+        straight = [[float(x), 0.0] for x in range(20, 81, 2)]
+        turn = arc(20.0, 20.0, 20.0, np.arange(0, 41, 2.0)).tolist()
+        arrays = straight_scene(objects=[(10.0, 0.0, 0.0, 5.0, 4.6, 1.9, 0.0, 0, 7)], v=0.0, lanes=[lead, straight, turn])
+        cen, yaw, _, owner, lane = self.SC.predict_objects(arrays, TIMES)
+        self.assertEqual(len(cen), 2)
+        self.assertTrue(lane.all())
+        ends = sorted((tuple(np.round(c[-1], 3)), round(float(h[-1]), 3)) for c, h in zip(cen, yaw))
+        np.testing.assert_allclose(ends[0][0], [39.950, 18.585], atol=0.1)
+        self.assertAlmostEqual(ends[0][1], 1.5, delta=0.06)
+        np.testing.assert_allclose(ends[1][0], [50.0, 0.0], atol=0.05)
+        # Braking at 2.5 m/s^2 from 5 m/s on the turn alone (from (20, 0)): stands after 2 s and 5 m,
+        # (20 + 20 sin 0.25, 20 - 20 cos 0.25) = (24.948, 0.620), and stays there.
+        arrays = straight_scene(objects=[(20.0, 0.0, 0.0, 5.0, 4.6, 1.9, -2.5, 0, 7)], v=0.0, lanes=[turn])
+        cen, _, _, _, _ = self.SC.predict_objects(arrays, TIMES)
+        np.testing.assert_allclose(cen[0, 3], [24.948, 0.620], atol=0.05)           # 2 s
+        np.testing.assert_allclose(cen[0, -1], [24.948, 0.620], atol=0.05)          # 8 s
+
+    def test_trailer_box(self):
+        # Standing still with a 13.6 m trailer straight behind (kingpin 0.478 m behind base_link, its
+        # front 1.2 m ahead of the kingpin): the body spans x from 0.722 to -12.878 m. A car centred at
+        # -10 m (-12.3 to -7.7 m) is inside it; one at -16 m (-18.3 to -13.7 m) is not. Without the
+        # trailer the tractor ends 1.0 m behind base_link.
+        stand = np.zeros((1, 16, 4))
+        rig = (0.478, 7.851, 13.6)
+        for x, hit_with, hit_without in ((-10.0, True, False), (-16.0, False, False)):
+            car = [(x, 0.0, 0.0, 0.0, 4.6, 1.9, 0.0, 0, 7)]
+            with_trailer = self.SC.check(stand[0], TIMES, straight_scene(objects=car, v=0.0, trailer=rig))
+            without = self.SC.check(stand[0], TIMES, straight_scene(objects=car, v=0.0))
+            self.assertEqual(math.isfinite(with_trailer["collide_t"]), hit_with, x)
+            self.assertEqual(math.isfinite(without["collide_t"]), hit_without, x)
+
+    def test_trailer_settles_on_a_circle(self):
+        # base_link on a left circle of radius 30 m at 10 m/s from a straight trailer. Settled, the
+        # kingpin K (0.478 m behind base_link) runs on a circle of radius sqrt(30^2 + 0.478^2) and the
+        # trailer's axle A, 7.851 m behind K, on the circle where OA is square to AK: the hitch angle
+        # is the angle between the tractor and AK, the same at every time. 80 m (10 trailer lengths)
+        # is long enough to settle.
+        r, c, l2, v = 30.0, 0.478, 7.851, 10.0
+        p = arc(0.0, r, r, v * TIMES)
+        cand = np.zeros((1, 16, 4))
+        cand[0, :, :2], cand[0, :, 2], cand[0, :, 3] = p, v * TIMES / r, v
+        ok = math.hypot(c, r)
+        a_k = math.atan2(-r, -c)
+        a_a = a_k - math.asin(l2 / ok)
+        ax, ay = math.sqrt(ok * ok - l2 * l2) * math.cos(a_a), r + math.sqrt(ok * ok - l2 * l2) * math.sin(a_a)
+        settled = -math.atan2(0.0 - ay, -c - ax)
+        _, yaw, _ = self.SC.ego_boxes(cand, TIMES, straight_scene(trailer=(c, l2, 13.6)))
+        hitch = float(cand[0, -1, 2] - yaw[0, -1, 1])
+        print(f"\ntrailer on a 30 m circle: hitch {hitch:.4f} rad at 8 s, settled {settled:.4f} rad")
+        self.assertAlmostEqual(hitch, settled, delta=0.002)
+
+    def test_geometry_is_the_simulators_and_the_planners(self):
+        # The rig and the amber rule the scorer judges with are those of apps/sim and of the planner.
+        root = HERE.parents[1]
+        geo = dict(re.findall(r"(\w+)=([-0-9.]+)", re.search(r"struct EgoGeometry \{(.*?)\};", (root / "apps/sim/src/sim.hpp").read_text(encoding="utf-8"), re.S).group(1)))
+        self.assertEqual((float(geo["front"]), float(geo["rear_overhang"]), float(geo["width"])),
+                         (self.SC.EGO_FRONT_M, self.SC.EGO_REAR_M, self.SC.EGO_WIDTH_M))
+        self.assertEqual((float(geo["trailer_front"]), float(geo["trailer_width"])), (self.SC.TRAILER_FRONT_M, self.SC.TRAILER_WIDTH_M))
+        city = (root / "apps/sim/src/city/city_sim.cpp").read_text(encoding="utf-8")
+        consts = dict(re.findall(r"(ego_\w+)=([-0-9.]+)", city))
+        self.assertEqual((float(consts["ego_front"]), float(consts["ego_rear_overhang"]), float(consts["ego_width"])),
+                         (self.SC.EGO_FRONT_M, self.SC.EGO_REAR_M, self.SC.EGO_WIDTH_M))
+        self.assertEqual((float(consts["ego_trailer_front"]), float(consts["ego_trailer_width"])), (self.SC.TRAILER_FRONT_M, self.SC.TRAILER_WIDTH_M))
+        sig = (root / "ros2/src/ets2_autonomy/src/planning/signal_stop.hpp").read_text(encoding="utf-8")
+        settings = dict(re.findall(r"(\w+)=([-0-9.]+)", re.search(r"struct SignalStopSettings \{(.*?)\};", sig, re.S).group(1)))
+        self.assertEqual((float(settings["amber_decel_mps2"]), float(settings["stop_margin_m"])), (self.SC.AMBER_DECEL_MPS2, self.SC.STOP_MARGIN_M))
+        plans = (root / "apps/sim/src/city/signals.cpp").read_text(encoding="utf-8")
+        self.assertEqual({float(x) for x in re.findall(r"p\.amber=([0-9.]+)", plans)}, {self.SC.AMBER_S})
 
     def test_stopped_lead(self):
         # A car (4.6 x 1.9 m) standing with its centre 40 m ahead: its rear at 37.7 m; the ego's bumper
