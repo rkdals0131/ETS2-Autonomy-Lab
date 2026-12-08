@@ -1076,6 +1076,52 @@ pixi run python apps/sim/python/closed_loop.py run --plan apps/sim/out/s94-dagge
   - 앞차 거리·상대 속도를 경로 기준으로 미리 계산한 입력(망이 32개 물체 가운데 앞차를 고르지 않아도 되게)을 넣을지 봅니다.
   - 열린 고리 지표에 앞차 상황(`following`)과 적색 정지 장면만의 세로 오차를 따로 내어, 닫힌 고리 전에 이 실패를 거를 수 있는지 봅니다.
 
+## 통합 MPPI v1 닫힌 고리 (2026-12-09, `apps/sim/out/s112-mppi`)
+
+`traj_policy.py mppi`가 `apps/learn/mppi/planner.py`(README "도로 일반 MPPI")를 0.1 s마다 풉니다. 그림자 모드 없이 같은 `sim_city`로 교사와 MPPI가 각각 72 실행(시드 8–11, s94 평가와 같은 띠)을 몹니다.
+
+- **sim_city에 더한 것**: `--route-ahead 120`, `--lane-radius 80`, `--object-radius 80`(장면의 경로 선·차로·물체 범위). 답에 `"lever"`(-1, 0, 1)가 있으면 그것이 planner의 차선 변경 명령 대신 레버를 누르고, 0이면 교차로 회전 깜빡이(±2)는 그대로 갑니다. `"lever"`가 없는 답부터는 이전 규칙입니다.
+- **정책**: `traj_policy.py mppi [--device cuda] [--samples 2048] [--log <run>/mppi.jsonl.gz] [--set name=value,...]`. 끝에 `policy.log`로 `mppi: {...}`(풀이 ms 중앙·p99·최대, 첫 호출, CUDA 할당·예약 최대 MiB)를 씁니다. `mppi.jsonl.gz`는 호출마다 고른 분기, 분기별 최소 비용, 비용 항, 시간입니다.
+- **closed_loop**: `plan --policies teacher,mppi --mppi-args "<traj_policy 인자>" --policy-sim-args "--sample-every 0.1 --route-ahead 250 --lane-radius 150 --object-radius 120"`(교사 실행의 인자는 그대로).
+
+```bash
+O=apps/sim/out/s112-mppi
+py -3 apps/sim/python/closed_loop.py run --plan $O/plan-teacher.json --out $O/runs --jobs 2 --exe <build>/sim_city.exe --provider <provider>/map_lane_provider.dll --python apps/learn/.venv-cuda/Scripts/python.exe --cwd .
+py -3 apps/sim/python/closed_loop.py run --plan $O/plan-mppi.json --out $O/runs --jobs 3 ...   # 같은 인자
+py -3 apps/sim/python/closed_loop.py summary --out $O/runs --plan $O/plan.json
+py -3 apps/sim/python/closed_loop_failures.py events --out $O/runs --policy mppi --md $O/events-mppi.md
+```
+
+### 결과 ✔ (게임 꺼짐, 다른 배치가 함께 돎)
+
+| 정책 | 실행 | 끝남 | 충돌(실행) | 적색 넘음(실행) | 교착 | 그 밖의 끝 | km |
+|---|---|---|---|---|---|---|---|
+| teacher | 72 | 67 | 4 (4) | 2 (2) | 0 | 띠 벗어남 1 | 172.1 |
+| mppi | 72 | 8 | 2 (2) | 22 (12) | 7 | 띠 벗어남 50, 목적지 지남 5 | 105.6 |
+
+| 띠 | teacher 끝남 | mppi 끝남 / 충돌 / 적색 / 교착 |
+|---|---|---|
+| de-city-2500 | 7/8 | 3/8, 1, 6, 0 |
+| de-start | 4/4 | 0/4, 0, 1, 0 |
+| drive2-exit | 12/12 | 2/12, 0, 0, 0 |
+| drive3-city | 4/4 | 1/4, 0, 0, 0 |
+| drive4-rb | 4/4 | 1/4, 0, 0, 0 |
+| drive4-road1 | 4/4 | 0/4, 0, 0, 4 |
+| drive4-road2 | 4/4 | 0/4, 0, 1, 0 |
+| drive4-road3 | 4/4 | 0/4, 1, 2, 0 |
+| drive4-town | 4/4 | 0/4, 0, 1, 0 |
+| drive5-city | 4/4 | 0/4, 0, 0, 0 |
+| sd-dijon | 4/8 | 0/8, 0, 0, 0 |
+| sd-koln | 12/12 | 1/12, 0, 1, 3 |
+
+- **풀이 시간**(실행 72개의 자식마다, 2,048 표본, 3개 동시): 중앙값의 중앙 66 ms(54–96), p99의 중앙 94 ms(79–220), 최대 118 ms(83–417), 첫 호출 0.69 s. CUDA 할당 최대 281 MiB, 예약 532 MiB(CUDA 문맥은 빠짐; WDDM에서 `nvidia-smi`의 프로세스별 값은 N/A).
+- **고른 분기**: 차로·가기 64 %, 차로·서기 21 %, 차로·양보 13 %, 옆 차로 2 %.
+- **실패 원인**(`mppi.jsonl.gz`·`episode`의 끝 앞 4 s로 나눔; `closed_loop_failures.py`의 원인 분류는 망 정책용이라 MPPI에는 맞지 않음):
+  - 띠 벗어남 50: 끝 전 4 s 안에 차로에서 1.5 m 넘게 벗어나 있던 것 23(곡선·회전에서 흔들림·안쪽 자르기, drive5-city 4개는 모두 12.9 s 같은 곳), 3 m/s 아래로 차로 가까이에서 벗어남 14(sd-dijon 8개 모두 485 m, 물체 비용 큼), 차로 가까이 있다 갑자기 벗어남 8(drive2-exit의 15–21 m/s), 옆 분기를 고른 뒤 5.
+  - 적색 넘음 22: 서기 분기를 고른 채 넘음 17(대부분 1.7–2.1 m/s로 정지선을 지나침), 1 m/s 아래로 기어 넘음 3, 장면에 신호가 있는데 가기·양보 2.
+  - 교착 7: drive4-road1 4개는 출발 5 s에 양보 분기(교차로 충돌점 3 m 앞)에서 선 뒤, 물체가 없는데도 가기와 양보 비용이 거의 같아(776 대 774) 유지 문턱(30) 때문에 계속 섬. sd-koln 3개는 차로에서 3 m 옆에 선 뒤 물체 비용.
+- **추종기 관찰**(△ 원인 추정): 답이 트럭 위치에서 시작하면 추종기의 옆 오차가 늘 0에 가깝고, 구동축의 방향 기준이 답의 첫 점(0.2 s 앞)보다 뒤라 쓰는 차로의 방향이 됩니다. 시험 실행에서 계획은 1 s 뒤 요 +0.08–0.21 rad을 말하는데 트럭은 −0.05 rad으로 갔습니다. 답 앞에 트럭 뒤 점을 붙인 뒤 drive4-road2 s8000은 12 s에서 끝까지(3,022 m) 갔습니다. 지난 답에 이어 붙이기(`stitch_m` 0.5)는 같은 두 실행에서 더 나빴습니다(12.4 s, 45.5 s 대 끔 239 s, 132 s).
+
 ## 실행 시간 측정 (`profile_chain.py`, docs/47 꾸러미 A)
 
 - **기록되는 것**(결과 파일은 그대로이고, 시간만 따로 남습니다)
@@ -1109,5 +1155,5 @@ pixi run python apps/sim/python/profile_chain.py measure --exe <빌드>/sim_city
 | `python/city_batch.py` | S42: 띠·시드·옵션 목록(plan), 병렬 실행(run: 기본 2개, 낮은 우선순위, 끝난 것 건너뜀), 요약(summary: 끝 이유, 실시간 대비, 차선 변경 줄); S54: `plan --common-args`, `run --drop-samples` |
 | `python/turn_scenes.py` | S51: 연구 사례 띠, 좁은 회전 장면 계획(맞은편 차 놓기), 전후 실행(`run`, `both`), 회전 요약과 비교; S54: `run --set line`, `--sim-args`, `identity`, `table`, 교착·AI 대기·C9 시간 요약 |
 | `python/test_city_strips.py` | S42: 위 두 도구의 시험(합성 띠, 게임·provider 없음). ctest 이름 `StripTools` |
-| `python/traj_policy.py`, `python/closed_loop.py` | S91: `--traj-policy`의 정책(replay, route_cv, rule_stop, net), 닫힌 고리 평가의 계획·실행·요약; S93–S94: `dagger`(`--handover`, `--seed-offset`), `plan --policy-args`, `run --cwd`, 계획의 `dir`; 정책·실행 시간 기록 |
+| `python/traj_policy.py`, `python/closed_loop.py` | S91: `--traj-policy`의 정책(replay, route_cv, rule_stop, net), 닫힌 고리 평가의 계획·실행·요약; S93–S94: `dagger`(`--handover`, `--seed-offset`), `plan --policy-args`, `run --cwd`, 계획의 `dir`; 정책·실행 시간 기록; `mppi`(도로 일반 MPPI, `--set`), `plan --mppi-args`, `--policy-sim-args` |
 | `python/profile_chain.py`, `python/test_profile_chain.py` | 닫힌 고리·DAgger 사슬의 실행 시간 표(`runs`, `train`, `cache`, `forward`)와 고정 작업량 측정(`measure`, 게임이 꺼져 있을 때) |
