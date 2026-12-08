@@ -1154,6 +1154,22 @@ class MapObjects(unittest.TestCase):
         self.assertEqual((m["kind"], m["place"], m["confidence"]), ("wall", "left", "low"))
         self.assertAlmostEqual(m["gap_m"], 2.0, places=6)
 
+    def test_other_damaged_body(self):
+        # Tractor and trailer both damaged; a kerb 0.2 m right of the trailer (box y -1.275, x -12.624..1.075 with the
+        # trailer straight behind) besides the pole 0.1 m from the tractor.
+        lk, sig, h = self.hit(damage={"parts": {"tractor": 1e-4, "trailer": 5e-4}})
+        t = sig.t("pose")
+        sig = signals(pose={k: sig.f("pose", k) for k in ("t", "x", "y", "z", "yaw")}, trailer={"t": t, "yaw": np.zeros(len(t))})
+        objs = self.objects()
+        kerb = {"kind": "curb", "source": "prefab_model", "uid": "k", "name": "kerb", "collision": True, "floor_z": 50.0,
+                "height_m": [0.1, 0.3], "outer": square(-10.0, -8.0, -2.0, -1.475), "holes": []}
+        kerb["lo"], kerb["hi"] = kerb["outer"].min(axis=0), kerb["outer"].max(axis=0)
+        lk.map_object_causes([h], sig, objs + [kerb])
+        self.assertEqual((h["map_object"]["kind"], h["map_object"]["box"]), ("pole", "tractor"))
+        m = h["map_object_other"]
+        self.assertEqual((m["kind"], m["box"], m["place"]), ("curb", "trailer", "right"))
+        self.assertAlmostEqual(m["gap_m"], 0.2, places=6)
+
     def test_traffic_cause_kept(self):
         lk, sig, h = self.hit(traffic_or_barrier=True)
         cause = h["cause"]

@@ -230,20 +230,18 @@ def load_map_objects(path):
 
 
 def rig_map_gaps(boxes, objects, near_m):
-    """For each footprint within near_m of the rig's boxes: (index, gap, box name, point on the box, box)."""
+    """Each footprint within near_m of one of the rig's boxes: (index, gap, box name, point on the box, box), one
+    per box."""
     out = []
     lo = np.min([b.min(axis=0) for _, b in boxes], axis=0) - near_m
     hi = np.max([b.max(axis=0) for _, b in boxes], axis=0) + near_m
     for k, o in enumerate(objects):
         if np.any(o["hi"] < lo) or np.any(o["lo"] > hi):
             continue
-        best = None
         for name, b in boxes:
             g, pb, _ = al.footprint_gap(b, o["outer"], o["holes"])
-            if best is None or g < best[1]:
-                best = (k, g, name, pb, b)
-        if best[1] <= near_m:
-            out.append(best)
+            if g <= near_m:
+                out.append((k, g, name, pb, b))
     return out
 
 
@@ -251,8 +249,10 @@ def map_object_causes(anomalies, sig, objects, before_s=1.0, after_s=0.5, step_s
     """For each damage the traffic boxes and barriers do not explain: the map object footprint nearest to the
     rig's outline (truck_boxes) between before_s before and after_s after the rise, which box and where on it,
     the gap at the rise, since when the rig already touched it, and a confidence (high: touching, collidable, not
-    vegetation, and no other kind as close; medium within map_near_m; low within map_far_m). Adds the words to the
-    damage's cause and stores the candidate under "map_object". Changes the anomalies in place; returns them."""
+    vegetation, and no other kind as close; medium within map_near_m; low within map_far_m). When the game counted
+    damage on the other body too (tractor, or trailer and cargo), the nearest footprint to that body's box is
+    added. Adds the words to the damage's cause and stores the candidates under "map_object" and
+    "map_object_other". Changes the anomalies in place; returns them."""
     if not objects or not sig.has("pose"):
         return anomalies
     for h in anomalies:
@@ -267,37 +267,53 @@ def map_object_causes(anomalies, sig, objects, before_s=1.0, after_s=0.5, step_s
             if not boxes:
                 continue
             for k, g, name, pb, b in rig_map_gaps(boxes, objs, TH["map_far_m"]):
-                if k not in seen or g < seen[k]["gap"] - 1e-6 or (abs(g - seen[k]["gap"]) <= 1e-6 and abs(t - t0) < abs(seen[k]["t"] - t0)):
-                    seen[k] = {"gap": g, "t": float(t), "box": name, "place": al.box_place(b, pb)}
+                old = seen.get((k, name))
+                if old is None or g < old["gap"] - 1e-6 or (abs(g - old["gap"]) <= 1e-6 and abs(t - t0) < abs(old["t"] - t0)):
+                    seen[(k, name)] = {"index": k, "gap": g, "t": float(t), "box": name, "place": al.box_place(b, pb)}
         if not seen:
-            h["cause"] += f"; 지도 물체: {TH['map_far_m']:.0f} m 안에 없음(추출한 지도 물체 기준)"
+            h["cause"] += f"; 지도 물체: {TH['map_far_m']:.1f} m 안에 없음(추출한 지도 물체 기준)"
             continue
-        ranked = sorted(seen.items(), key=lambda kv: (round(kv[1]["gap"] / 0.05), not objs[kv[0]]["collision"],
-                                                      objs[kv[0]]["kind"] == "vegetation", abs(kv[1]["t"] - t0)))
-        k, c = ranked[0]
-        o = objs[k]
-        others = [objs[j]["kind"] for j, cc in ranked[1:] if objs[j]["kind"] != o["kind"] and cc["gap"] <= c["gap"] + 1.0]
-        at_rise = _gap_at(sig, t0, o)
-        since = _touching_since(sig, t0, o)
+        ranked = sorted(seen.values(), key=lambda c: (round(c["gap"] / 0.05), not objs[c["index"]]["collision"],
+                                                      objs[c["index"]]["kind"] == "vegetation", abs(c["t"] - t0)))
+        c = ranked[0]
+        o = objs[c["index"]]
+        others = [objs[x["index"]]["kind"] for x in ranked[1:] if objs[x["index"]]["kind"] != o["kind"] and x["gap"] <= c["gap"] + 1.0]
         if c["gap"] <= TH["map_touch_m"] and o["collision"] and o["kind"] != "vegetation" and not others:
             conf = "high"
         elif c["gap"] <= TH["map_near_m"]:
             conf = "medium"
         else:
             conf = "low"
-        place, behind = c["place"]
-        words = (f"지도 물체 후보 {KIND_WORDS.get(o['kind'], o['kind'])}({o['source']} {o['uid']}, {o['name'][:80]}, 높이 {o['height_m'][0]:.1f}–{o['height_m'][1]:.1f} m"
-                 + ("" if o["collision"] else ", 충돌 꺼짐") + (", 밀리는 물리 물체: 지도 위치는 처음 자리" if o.get("dynamic") else "")
-                 + f"), 최소 간격 {c['gap']:.2f} m({al.clock_text(c['t'])}), "
-                 + f"{'트랙터' if c['box'] == 'tractor' else '트레일러'} {PLACE_WORDS[place]}(앞에서 {behind:.1f} m), 손상 때 간격 {_f(at_rise, 2)} m"
-                 + (f", {t0 - since:.1f} s 전부터 겹쳐 있었음" if since is not None and t0 - since >= 1.0 else "")
-                 + f", 확신 {({'high': '높음', 'medium': '중간', 'low': '낮음'})[conf]}"
-                 + (f"; 같은 거리 안의 다른 종류: {', '.join(sorted(set(others)))}" if others else ""))
+        h["map_object"] = _candidate(sig, t0, o, c, conf)
+        words = "지도 물체 후보 " + _candidate_words(o, h["map_object"]) + (f"; 같은 거리 안의 다른 종류: {', '.join(sorted(set(others)))}" if others else "")
+        parts = h.get("damage", {}).get("parts", {})
+        other_box = "trailer" if c["box"] == "tractor" else "tractor"
+        hurt = parts.get("tractor") if other_box == "tractor" else (parts.get("trailer") or parts.get("cargo"))
+        alt = [x for x in ranked if x["box"] == other_box]
+        if hurt and alt and alt[0]["gap"] <= TH["map_near_m"]:
+            oo = objs[alt[0]["index"]]
+            h["map_object_other"] = _candidate(sig, t0, oo, alt[0], "medium" if alt[0]["gap"] <= TH["map_touch_m"] else "low")
+            words += f"; {'트랙터' if other_box == 'tractor' else '트레일러'}도 손상, 그 외곽에 가장 가까운 것 " + _candidate_words(oo, h["map_object_other"])
         h["cause"] = h["cause"].replace("(벽·연석·표지 등 지도 물체로 봄)", "") + "; " + words
-        h["map_object"] = {"kind": o["kind"], "source": o["source"], "uid": o["uid"], "name": o["name"], "gap_m": c["gap"], "t": c["t"],
-                           "box": c["box"], "place": place, "behind_front_m": behind, "gap_at_rise_m": at_rise, "confidence": conf,
-                           "touching_since": since}
     return anomalies
+
+
+def _candidate(sig, t0, o, c, conf):
+    place, behind = c["place"]
+    return {"index": c["index"], "kind": o["kind"], "source": o["source"], "uid": o["uid"], "name": o["name"], "gap_m": c["gap"], "t": c["t"],
+            "box": c["box"], "place": place, "behind_front_m": behind, "gap_at_rise_m": _gap_at(sig, t0, o), "confidence": conf,
+            "touching_since": _touching_since(sig, t0, o), "t0": t0, "dynamic": bool(o.get("dynamic")), "collision": o["collision"],
+            "height_m": o["height_m"]}
+
+
+def _candidate_words(o, m):
+    since = m["touching_since"]
+    return (f"{KIND_WORDS.get(o['kind'], o['kind'])}({o['source']} {o['uid']}, {o['name'][:80]}, 높이 {o['height_m'][0]:.1f}–{o['height_m'][1]:.1f} m"
+            + ("" if o["collision"] else ", 충돌 꺼짐") + (", 밀리는 물리 물체: 지도 위치는 처음 자리" if o.get("dynamic") else "")
+            + f"), 최소 간격 {m['gap_m']:.2f} m({al.clock_text(m['t'])}), "
+            + f"{'트랙터' if m['box'] == 'tractor' else '트레일러'} {PLACE_WORDS[m['place']]}(앞에서 {m['behind_front_m']:.1f} m), 손상 때 간격 {_f(m['gap_at_rise_m'], 2)} m"
+            + (f", {m['t0'] - since:.1f} s 전부터 닿아 있었음" if since is not None and m["t0"] - since >= 1.0 else "")
+            + f", 확신 {({'high': '높음', 'medium': '중간', 'low': '낮음'})[m['confidence']]}")
 
 
 def _rig_at(sig, t):
