@@ -35,43 +35,100 @@ sealed class SpeedRules
         public string Describe() => $"{Token}{(Truck is double v ? $" truck {v}{(TruckOnly ? " only" : "")}" : "")}{(Car is double c ? $" car {c}" : "")}{(Reset ? " reset" : "")}{(Lanes.Length > 0 ? " " + string.Join(' ', Lanes) : "")}{(Stop ? " stop" : "")}{(GiveWay ? " give_way" : "")}{(NoPlayerLimit ? " no_player_limit" : "")}";
     }
     public sealed record ClassLimit(double Limit, double Urban, double Max);
-    sealed record Unit(string Kind, string Name, Dictionary<string, List<string>> Values);
+    public sealed record Unit(string Kind, string Name, Dictionary<string, List<string>> Values);
 
-    readonly Dictionary<string, Unit> rules = new();                        // "limit_30" (without "traffic_rule.")
-    readonly Dictionary<string, string> signs = new();                      // sign model token -> rule token
-    readonly Dictionary<string, string> laneClasses = new();                // "traffic_lane.road.local" -> speed class
-    readonly Dictionary<int, string> countries = new();                     // country_id -> name
-    readonly Dictionary<int, Dictionary<string, ClassLimit>> truckLimits = new(), carLimits = new();
+    // The tables read from the definition files (World.SpeedTables keeps them in the definition cache).
+    public sealed class Tables
+    {
+        public readonly Dictionary<string, Unit> Rules = new();                       // "limit_30" (without "traffic_rule.")
+        public readonly Dictionary<string, string> Signs = new();                     // sign model token -> rule token
+        public readonly Dictionary<string, string> LaneClasses = new();               // "traffic_lane.road.local" -> speed class
+        public readonly Dictionary<int, string> Countries = new();                    // country_id -> name
+        public readonly Dictionary<int, Dictionary<string, ClassLimit>> TruckLimits = new(), CarLimits = new();
+        public static Tables Parse(World world)
+        {
+            var t = new Tables();
+            foreach (var file in world.DefFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("traffic_rule") && (f.EndsWith(".sii") || f.EndsWith(".sui"))).Order(StringComparer.Ordinal))
+                foreach (var u in Units(world, file).Where(u => u.Kind == "traffic_rule_data")) t.Rules[Strip(u.Name, "traffic_rule.")] = u;
+            foreach (var file in world.DefFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("traffic_lane") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
+                foreach (var u in Units(world, file).Where(u => u.Kind == "traffic_lane_data")) t.LaneClasses[u.Name] = First(u, "speed_class") ?? "local_road";
+            var signFiles = new[] {"/def/", "/def/world/", "/def/sign/"}.SelectMany(dir => world.DefFiles(dir).Where(f => dir == "/def/sign/" || Path.GetFileName(f).StartsWith("sign"))).Distinct()
+                .Where(f => f.EndsWith(".sii") || f.EndsWith(".sui")).Order(StringComparer.Ordinal).ToList();
+            foreach (var file in signFiles)
+                foreach (var u in Units(world, file).Where(u => u.Kind == "sign_model"))
+                    if (First(u, "traffic_rule") is string rule && rule.Length > 0) t.Signs[Strip(u.Name, "sign.")] = Strip(rule, "traffic_rule.");
+            foreach (var file in world.DefFiles("/def/country/").Where(f => f.EndsWith(".sui") || f.EndsWith(".sii")).Order(StringComparer.Ordinal))
+                foreach (var u in Units(world, file).Where(u => u.Kind == "country_data"))
+                    if (int.TryParse(First(u, "country_id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)) t.Countries[id] = Strip(u.Name, "country.data.");
+            foreach (var (id, name) in t.Countries)
+            {
+                var truck = new Dictionary<string, ClassLimit>();var car = new Dictionary<string, ClassLimit>();
+                foreach (var file in world.DefFiles($"/def/country/{name}/").Where(f => Path.GetFileName(f).StartsWith("speed_limit") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
+                    foreach (var u in Units(world, file).Where(u => u.Kind == "country_speed_limit"))
+                    {
+                        var table = First(u, "vehicle_speed_class") switch {"truck" => truck, "car" => car, _ => null};
+                        if (table is null) continue;
+                        var classes = u.Values.GetValueOrDefault("lane_speed_class") ?? [];
+                        double At(string key, int i) => u.Values.TryGetValue(key, out var l) && i < l.Count && double.TryParse(l[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
+                        for (int i = 0; i < classes.Count; ++i) table[classes[i]] = new(At("limit", i), At("urban_limit", i), At("max_limit", i));
+                    }
+                t.TruckLimits[id] = truck;t.CarLimits[id] = car;
+            }
+            return t;
+        }
+        public void Write(BinaryWriter w)
+        {
+            w.Write(Rules.Count);
+            foreach (var (key, u) in Rules)
+            {
+                w.Write(key);w.Write(u.Kind);w.Write(u.Name);w.Write(u.Values.Count);
+                foreach (var (name, values) in u.Values) {w.Write(name);DefCache.Strings(w, values);}
+            }
+            Pairs(w, Signs);Pairs(w, LaneClasses);
+            w.Write(Countries.Count);foreach (var (id, name) in Countries) {w.Write(id);w.Write(name);}
+            foreach (var limits in new[] {TruckLimits, CarLimits})
+            {
+                w.Write(limits.Count);
+                foreach (var (id, table) in limits)
+                {
+                    w.Write(id);w.Write(table.Count);
+                    foreach (var (cls, l) in table) {w.Write(cls);w.Write(l.Limit);w.Write(l.Urban);w.Write(l.Max);}
+                }
+            }
+        }
+        public static Tables Read(BinaryReader r)
+        {
+            var t = new Tables();
+            for (int n = r.ReadInt32(), i = 0; i < n; ++i)
+            {
+                string key = r.ReadString(), kind = r.ReadString(), name = r.ReadString();
+                var values = new Dictionary<string, List<string>>();
+                for (int m = r.ReadInt32(), j = 0; j < m; ++j) values[r.ReadString()] = DefCache.Strings(r).ToList();
+                t.Rules[key] = new(kind, name, values);
+            }
+            ReadPairs(r, t.Signs);ReadPairs(r, t.LaneClasses);
+            for (int n = r.ReadInt32(), i = 0; i < n; ++i) t.Countries[r.ReadInt32()] = r.ReadString();
+            foreach (var limits in new[] {t.TruckLimits, t.CarLimits})
+                for (int n = r.ReadInt32(), i = 0; i < n; ++i)
+                {
+                    var table = limits[r.ReadInt32()] = new();
+                    for (int m = r.ReadInt32(), j = 0; j < m; ++j) table[r.ReadString()] = new(r.ReadDouble(), r.ReadDouble(), r.ReadDouble());
+                }
+            return t;
+        }
+        static void Pairs(BinaryWriter w, Dictionary<string, string> map) {w.Write(map.Count);foreach (var (k, v) in map) {w.Write(k);w.Write(v);}}
+        static void ReadPairs(BinaryReader r, Dictionary<string, string> map) {for (int n = r.ReadInt32(), i = 0; i < n; ++i) map[r.ReadString()] = r.ReadString();}
+    }
+    readonly Dictionary<string, Unit> rules;
+    readonly Dictionary<string, string> signs, laneClasses;
+    readonly Dictionary<int, string> countries;
+    readonly Dictionary<int, Dictionary<string, ClassLimit>> truckLimits, carLimits;
     readonly Dictionary<string, Effect?> effects = new();
     public SpeedRules(World world)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        foreach (var file in world.DefFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("traffic_rule") && (f.EndsWith(".sii") || f.EndsWith(".sui"))).Order(StringComparer.Ordinal))
-            foreach (var u in Units(world, file).Where(u => u.Kind == "traffic_rule_data")) rules[Strip(u.Name, "traffic_rule.")] = u;
-        foreach (var file in world.DefFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("traffic_lane") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
-            foreach (var u in Units(world, file).Where(u => u.Kind == "traffic_lane_data")) laneClasses[u.Name] = First(u, "speed_class") ?? "local_road";
-        var signFiles = new[] {"/def/", "/def/world/", "/def/sign/"}.SelectMany(dir => world.DefFiles(dir).Where(f => dir == "/def/sign/" || Path.GetFileName(f).StartsWith("sign"))).Distinct()
-            .Where(f => f.EndsWith(".sii") || f.EndsWith(".sui")).Order(StringComparer.Ordinal).ToList();
-        foreach (var file in signFiles)
-            foreach (var u in Units(world, file).Where(u => u.Kind == "sign_model"))
-                if (First(u, "traffic_rule") is string rule && rule.Length > 0) signs[Strip(u.Name, "sign.")] = Strip(rule, "traffic_rule.");
-        foreach (var file in world.DefFiles("/def/country/").Where(f => f.EndsWith(".sui") || f.EndsWith(".sii")).Order(StringComparer.Ordinal))
-            foreach (var u in Units(world, file).Where(u => u.Kind == "country_data"))
-                if (int.TryParse(First(u, "country_id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)) countries[id] = Strip(u.Name, "country.data.");
-        foreach (var (id, name) in countries)
-        {
-            var truck = new Dictionary<string, ClassLimit>();var car = new Dictionary<string, ClassLimit>();
-            foreach (var file in world.DefFiles($"/def/country/{name}/").Where(f => Path.GetFileName(f).StartsWith("speed_limit") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
-                foreach (var u in Units(world, file).Where(u => u.Kind == "country_speed_limit"))
-                {
-                    var table = First(u, "vehicle_speed_class") switch {"truck" => truck, "car" => car, _ => null};
-                    if (table is null) continue;
-                    var classes = u.Values.GetValueOrDefault("lane_speed_class") ?? [];
-                    double At(string key, int i) => u.Values.TryGetValue(key, out var l) && i < l.Count && double.TryParse(l[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
-                    for (int i = 0; i < classes.Count; ++i) table[classes[i]] = new(At("limit", i), At("urban_limit", i), At("max_limit", i));
-                }
-            truckLimits[id] = truck;carLimits[id] = car;
-        }
+        var tables = world.SpeedTables();
+        (rules, signs, laneClasses, countries, truckLimits, carLimits) = (tables.Rules, tables.Signs, tables.LaneClasses, tables.Countries, tables.TruckLimits, tables.CarLimits);
         Console.Error.WriteLine($"speed rules: {rules.Count} traffic rules, {signs.Count} sign models with a rule, {laneClasses.Count} lane types, {countries.Count} countries ({truckLimits.Count(t => t.Value.Count > 0)} with truck limits) in {watch.ElapsedMilliseconds} ms");
     }
     static string Strip(string s, string prefix) => s.StartsWith(prefix) ? s[prefix.Length..] : s;

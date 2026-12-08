@@ -74,9 +74,10 @@ try
         double heading = placement.GetProperty("euler_rotations")[0].GetDouble() * Math.Tau;
         return (new Vector3(xyz[0].GetSingle(), xyz[1].GetSingle(), xyz[2].GetSingle()), new Vector3(-(float)Math.Sin(heading), 0, -(float)Math.Cos(heading)));
     }
-    using var world = new World(game);
+    // stdin holds the first placement already: its map sectors open together with the archives.
+    (Vector3 position, Vector3 forward)? initial = snapshotSource == "-" && (follow || !options.ContainsKey("--from")) ? Placement() ?? throw new InvalidOperationException("No snapshot on stdin") : null;
+    using var world = new World(game, initial?.position);
     if (options.TryGetValue("--route", out var routeFile)) world.Route = RouteGuide.Load(routeFile);
-    (Vector3 position, Vector3 forward)? initial = null;
     // One-shot from a map position: --from x,y,heading_deg (ROS world, heading counter-clockwise
     // from +x; the height is the nearest road's, as --export-lane-graph does).
     if (!follow && options.TryGetValue("--from", out var fromText))
@@ -99,6 +100,7 @@ try
         }
     }
     var first = initial.Value;
+    world.Preload(first.position);
     if (!follow)
     {
         var lane = RollingLane.Start(world, first.position, first.forward, 1);
@@ -276,6 +278,56 @@ record LaneGeometry(float[] Centers, bool[] Forward, float[] Widths, bool[] Driv
     public string Describe() => string.Join(' ', Enumerable.Range(0, Centers.Length).Select(i => $"{Centers[i]:+0.00;-0.00}{(Forward[i] ? "F" : "B")}{(Drivable[i] ? "" : "*")}"));
 }
 
+// The road look unit attributes the lane model reads (World.Build, LaneLess, Invisible). SII road look units give
+// lanes_left/right as lists of traffic lane pointers, road_offset as a number, lane_offsets_left/right as lists of
+// float pairs (x first) and invisible as a bool. Error: the message reading them failed with.
+sealed record LookDef(string[] Left, string[] Right, bool LeftEmpty, bool RightEmpty, float Offset, float[] OffsetsLeft, float[] OffsetsRight,
+    bool TemplateLeft, bool Invisible, string? Error, bool ErrorIsInvalidOperation)
+{
+    public static LookDef Of(Unit unit)
+    {
+        bool Empty(string name) => !unit.Attributes.TryGetValue(name, out var v) || v is System.Collections.ICollection {Count: 0};
+        string[] Types(string name) => unit.Attributes.TryGetValue(name, out var v) && v is System.Collections.IEnumerable list && v is not string
+            ? list.Cast<object>().Select(o => o is LinkPointer lp ? lp.Value.ToString() : o?.ToString() ?? "").ToArray() : [];
+        float Float(string name) => unit.Attributes.TryGetValue(name, out var v) ? Convert.ToSingle(v, CultureInfo.InvariantCulture) : 0;
+        float[] Offsets(string name) => unit.Attributes.TryGetValue(name, out var v) && v is System.Collections.IList list
+            ? list.Cast<object>().Select(o => o switch {Vector2 p => p.X, ITuple t => Convert.ToSingle(t[0], CultureInfo.InvariantCulture), _ => 0f}).ToArray() : [];
+        bool leftEmpty = Empty("lanes_left"), rightEmpty = Empty("lanes_right"), templateLeft = unit.Attributes.ContainsKey("template_left");
+        bool invisible = unit.Attributes.TryGetValue("invisible", out var shown) && shown is true;
+        try
+        {
+            var left = Types("lanes_left");var right = Types("lanes_right");
+            float offset = Float("road_offset");
+            var offsetsLeft = Offsets("lane_offsets_left");var offsetsRight = Offsets("lane_offsets_right");
+            return new(left, right, leftEmpty, rightEmpty, offset, offsetsLeft, offsetsRight, templateLeft, invisible, null, false);
+        }
+        catch (Exception ex) {return new([], [], leftEmpty, rightEmpty, 0, [], [], templateLeft, invisible, ex.Message, ex is InvalidOperationException);}
+    }
+    public static void Write(BinaryWriter w, List<(string Name, LookDef Look)> looks)
+    {
+        w.Write(looks.Count);
+        foreach (var (name, l) in looks)
+        {
+            w.Write(name);DefCache.Strings(w, l.Left);DefCache.Strings(w, l.Right);w.Write(l.LeftEmpty);w.Write(l.RightEmpty);w.Write(l.Offset);
+            DefCache.Floats(w, l.OffsetsLeft);DefCache.Floats(w, l.OffsetsRight);w.Write(l.TemplateLeft);w.Write(l.Invisible);
+            w.Write(l.Error is not null);if (l.Error is not null) w.Write(l.Error);w.Write(l.ErrorIsInvalidOperation);
+        }
+    }
+    public static List<(string Name, LookDef Look)> Read(BinaryReader r)
+    {
+        var looks = new List<(string, LookDef)>();
+        for (int n = r.ReadInt32(), i = 0; i < n; ++i)
+        {
+            string name = r.ReadString();
+            var left = DefCache.Strings(r);var right = DefCache.Strings(r);bool leftEmpty = r.ReadBoolean(), rightEmpty = r.ReadBoolean();float offset = r.ReadSingle();
+            var offsetsLeft = DefCache.Floats(r);var offsetsRight = DefCache.Floats(r);bool templateLeft = r.ReadBoolean(), invisible = r.ReadBoolean();
+            string? error = r.ReadBoolean() ? r.ReadString() : null;
+            looks.Add((name, new(left, right, leftEmpty, rightEmpty, offset, offsetsLeft, offsetsRight, templateLeft, invisible, error, r.ReadBoolean())));
+        }
+        return looks;
+    }
+}
+
 // Where a new path starts: on a road lane (Road set, Lane = lane index) or on a prefab
 // navigation curve (Prefab set, Lane = curve index).
 record StartPoint(Road? Road, Prefab? Prefab, float T, int Lane, bool Increasing, double Distance, float Width, float Allowance = 0);
@@ -316,10 +368,12 @@ sealed class LaneLoss
 sealed class World : IDisposable
 {
     public const float LaneSpacing = 4.5f;      // AI lane grid of every road look (see README)
+    const float LocateMargin = Map.SectorSize;
+    const string BaseMap = "base_map.scs";
     readonly List<IHashFsReader> archives = new();
-    readonly string defKey;
+    readonly string defKey, cacheKey;
     readonly AssetLoader fs, mapFs;
-    readonly Dictionary<string, Unit> looks = new();
+    readonly Dictionary<string, LookDef> looks = new();
     readonly Dictionary<string, string> prefabPaths = new();
     readonly Dictionary<string, LaneGeometry> geometries = new();
     readonly Dictionary<string, string> unsupported = new();
@@ -339,21 +393,33 @@ sealed class World : IDisposable
     // the start of a cycle (items are kept by UID, so a swap is like any reopen).
     readonly List<string> mapPaths = new();
     List<IHashFsReader> currentReaders = new();   // readers of a background-opened Map (none: mapFs)
-    Task<(Map Map, ItemIndex Index, PlayerLimiters Limiters, List<IHashFsReader> Readers, long Ms)>? pending;
+    Task<(Map Map, ItemIndex Index, PlayerLimiters? Limiters, List<IHashFsReader> Readers, long Ms)>? pending;
     HashSet<SectorCoordinate>? pendingSectors;
     int opens, pendingOpens;
     public int Sectors => loaded.Count;
-    public IReadOnlyDictionary<string, Unit> Looks => looks;
-    public World(string game)
+    public IReadOnlyDictionary<string, LookDef> Looks => looks;
+    // preload: the first placement when it is known before the archives open; its sectors open with them.
+    public World(string game, Vector3? preload = null)
     {
         var watch = Stopwatch.StartNew();
         // DLC archives override base ones (first match wins in AssetLoader); only archives
         // with map sectors, world definitions or their prefab/road models are kept open.
-        var maps = new List<IHashFsReader>();var assets = new List<IHashFsReader>();var keyParts = new List<string>();
-        foreach (var file in Directory.GetFiles(game, "dlc_*.scs").Order(StringComparer.Ordinal))
+        var maps = new List<IHashFsReader>();var assets = new List<IHashFsReader>();var keyParts = new List<string>();var stamps = new List<string>();
+        // Every archive is opened at once (each reads its own file table); the lists keep the file order.
+        var dlcFiles = Directory.GetFiles(game, "dlc_*.scs").Order(StringComparer.Ordinal).ToArray();
+        var dlcOpens = dlcFiles.Select(file => Task.Run(() =>
         {
-            IHashFsReader reader;
-            try {reader = HashFsReader.Open(file);} catch (Exception ex) {Console.Error.WriteLine($"{Path.GetFileName(file)}: {ex.Message}");continue;}
+            try {return (Reader: (IHashFsReader?)HashFsReader.Open(file), Error: (string?)null);}
+            catch (Exception ex) {return (null, ex.Message);}
+        })).ToArray();
+        string[] baseNames = ["def.scs", BaseMap, "base_share.scs", "base.scs"];
+        var baseOpens = baseNames.Select(name => Task.Run(() => (IHashFsReader)HashFsReader.Open(Path.Combine(game, name)))).ToArray();
+        for (int i = 0; i < dlcFiles.Length; ++i)
+        {
+            var file = dlcFiles[i];
+            stamps.Add(Stamp(file));
+            var (opened, error) = dlcOpens[i].GetAwaiter().GetResult();
+            if (opened is not {} reader) {Console.Error.WriteLine($"{Path.GetFileName(file)}: {error}");continue;}
             bool map = reader.DirectoryExists("/map/europe"), def = reader.DirectoryExists("/def/world");
             if (!map && !def && !reader.DirectoryExists("/prefab2") && !reader.DirectoryExists("/prefab") && !reader.DirectoryExists("/road_template")) {reader.Dispose();continue;}
             archives.Add(reader);assets.Add(reader);
@@ -361,20 +427,33 @@ sealed class World : IDisposable
             if (def) keyParts.Add(Stamp(file));
         }
         var dlcs = archives.Count;
-        foreach (var name in new[] {"def.scs", "base_map.scs", "base_share.scs", "base.scs"})
+        mapPaths.Add(Path.Combine(game, BaseMap));
+        if (preload is {} first) Load(Wanted([first], LocateMargin), null);
+        for (int i = 0; i < baseNames.Length; ++i)
         {
-            var reader = HashFsReader.Open(Path.Combine(game, name));
+            var name = baseNames[i];
+            var reader = baseOpens[i].GetAwaiter().GetResult();
             archives.Add(reader);assets.Add(reader);
-            if (name == "base_map.scs") {maps.Add(reader);mapPaths.Add(Path.Combine(game, name));}
+            stamps.Add(Stamp(Path.Combine(game, name)));
+            if (name == BaseMap) maps.Add(reader);
             if (name == "def.scs") keyParts.Insert(0, Stamp(Path.Combine(game, name)));
         }
         defKey = string.Join(';', keyParts);
+        cacheKey = DefCache.Key(game, stamps);
         fs = new AssetLoader(assets.ToArray());
         mapFs = new AssetLoader(maps.ToArray());
-        foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("road_look") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
-        foreach (var unit in SiiFile.Open(file, fs).Units) looks[unit.Name] = unit;
+        foreach (var (name, look) in DefCache.Load("road-look-cache.bin", cacheKey, ParseLooks, LookDef.Write, LookDef.Read)) looks[name] = look;
         Console.Error.WriteLine($"archives: {dlcs} dlc ({maps.Count - 1} with map sectors), {looks.Count} road look units in {watch.ElapsedMilliseconds} ms");
     }
+    List<(string Name, LookDef Look)> ParseLooks()
+    {
+        var parsed = new Dictionary<string, LookDef>();
+        foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith("road_look") && f.EndsWith(".sii")).Order(StringComparer.Ordinal))
+        foreach (var unit in SiiFile.Open(file, fs).Units) parsed[unit.Name] = LookDef.Of(unit);
+        return parsed.Select(kv => (kv.Key, kv.Value)).ToList();
+    }
+    // The speed rule tables of the installed definitions (SpeedLimits.cs).
+    public SpeedRules.Tables SpeedTables() => DefCache.Load("speed-rule-cache.bin", cacheKey, () => SpeedRules.Tables.Parse(this), (w, t) => t.Write(w), SpeedRules.Tables.Read);
     static string Stamp(string file) {var info = new FileInfo(file);return $"{info.Name}:{info.Length}:{info.LastWriteTimeUtc.Ticks}";}
     // Prefab unit -> .ppd path, read when the lane first reaches a prefab. Parsing the
     // prefab SII takes about 5 s, so the table is cached beside the provider build,
@@ -443,11 +522,24 @@ sealed class World : IDisposable
         if (want.IsSubsetOf(loaded)) return;
         var set = new HashSet<SectorCoordinate>(want);
         set.UnionWith(loaded.Where(s => want.Any(w => Math.Abs(w.X - s.X) <= 1 && Math.Abs(w.Z - s.Z) <= 1)));
+        // The limiter walls of the new map too: built off the follow cycle (the schemes are read once on this
+        // thread; the build only reads the map).
+        Load(set, limiterSchemes ??= PlayerLimiters.Schemes(this));
+    }
+    // The first placement: its sectors open in the background (unless the constructor started them) while this
+    // thread reads the definitions the first lane needs.
+    public void Preload(Vector3 truck)
+    {
+        if (pending is null && loaded.Count == 0) Load(Wanted([truck], LocateMargin), limiterSchemes ??= PlayerLimiters.Schemes(this));
+        PrefabPaths();
+        _ = SpeedRules;
+        TrafficLightProfile("");
+    }
+    // schemes null: no limiter walls with the map (the Limiters getter builds them).
+    void Load(HashSet<SectorCoordinate> set, Dictionary<string, string>? schemes)
+    {
         pendingSectors = set;pendingOpens = opens;
         var list = set.ToList();var paths = mapPaths.ToList();
-        // The limiter walls of the new map too: built here, off the follow cycle (the schemes are
-        // read once on this thread; the build only reads the map).
-        var schemes = limiterSchemes ??= PlayerLimiters.Schemes(this);
         pending = Task.Run(() =>
         {
             var watch = Stopwatch.StartNew();
@@ -455,7 +547,7 @@ sealed class World : IDisposable
             try
             {
                 var map = Map.Open("/map/europe.mbd", new AssetLoader(readers.ToArray()), list);
-                return (map, ItemIndex.Build(map), new PlayerLimiters(map, schemes), readers, watch.ElapsedMilliseconds);
+                return (map, ItemIndex.Build(map), schemes is null ? null : new PlayerLimiters(map, schemes), readers, watch.ElapsedMilliseconds);
             }
             catch {foreach (var r in readers) r.Dispose();throw;}
         });
@@ -472,7 +564,7 @@ sealed class World : IDisposable
         foreach (var r in currentReaders) r.Dispose();
         Map = map;index = idx;limiters = walls;currentReaders = readers;++opens;
         loaded.Clear();loaded.UnionWith(pendingSectors!);
-        Console.Error.WriteLine($"map: {loaded.Count} sectors opened in the background in {ms} ms ({walls.Count} limiter walls, {walls.Ms} ms)");
+        Console.Error.WriteLine($"map: {loaded.Count} sectors opened in the background in {ms} ms" + (walls is null ? "" : $" ({walls.Count} limiter walls, {walls.Ms} ms)"));
         return true;
     }
     // Loads the sectors within margin of the positions. Returns true when the map was
@@ -527,7 +619,7 @@ sealed class World : IDisposable
     // yards and plazas; "invis road 1" blke40 ...) and the prefabs of that network, whose descriptors lie in an /invis/
     // folder (/prefab2/fork_temp/invis, /cross_temp/invis: invisible forks and joins).
     HashSet<string>? invisibleLooks;
-    public bool Invisible(Road road) => (invisibleLooks ??= looks.Where(kv => kv.Key.StartsWith("road.") && kv.Value.Attributes.TryGetValue("invisible", out var v) && v is true)
+    public bool Invisible(Road road) => (invisibleLooks ??= looks.Where(kv => kv.Key.StartsWith("road.") && kv.Value.Invisible)
         .Select(kv => kv.Key[5..]).ToHashSet()).Contains(road.RoadType.ToString());
     // A ferry entrance is the ferry's whatever its descriptor (Priwall's is the invisible fork 14004).
     public bool Invisible(Prefab prefab) => prefab.Ferry is null && !prefab.IsFerryEntrance && DescriptorPath(prefab)?.Contains("/invis/", StringComparison.OrdinalIgnoreCase) == true;
@@ -540,9 +632,7 @@ sealed class World : IDisposable
     // tram tracks, which have lanes of their own: drivable, but not by the lane model.
     public bool LaneLess(Road road)
     {
-        if (!looks.TryGetValue("road." + road.RoadType, out var unit)) return false;
-        bool Empty(string name) => !unit.Attributes.TryGetValue(name, out var v) || v is System.Collections.ICollection {Count: 0};
-        return Empty("lanes_left") && Empty("lanes_right");
+        return looks.TryGetValue("road." + road.RoadType, out var look) && look.LeftEmpty && look.RightEmpty;
     }
     // Unsupported looks always throw InvalidOperationException (cached).
     public LaneGeometry Geometry(Road road)
@@ -575,18 +665,14 @@ sealed class World : IDisposable
     // Template width, shoulders and legacy road_size do not move the AI lanes.
     LaneGeometry Build(string key)
     {
-        if (!looks.TryGetValue(key, out var unit)) throw new InvalidOperationException($"No road look definition for {key}");
-        string[] Types(string name) => unit.Attributes.TryGetValue(name, out var v) && v is System.Collections.IEnumerable list && v is not string
-            ? list.Cast<object>().Select(o => o is LinkPointer lp ? lp.Value.ToString() : o?.ToString() ?? "").ToArray() : [];
-        float Float(string name) => unit.Attributes.TryGetValue(name, out var v) ? Convert.ToSingle(v, CultureInfo.InvariantCulture) : 0;
-        float[] Offsets(string name) => unit.Attributes.TryGetValue(name, out var v) && v is System.Collections.IList list
-            ? list.Cast<object>().Select(o => o switch {Vector2 p => p.X, ITuple t => Convert.ToSingle(t[0], CultureInfo.InvariantCulture), _ => 0f}).ToArray() : [];
-        var left = Types("lanes_left");var right = Types("lanes_right");
-        float offset = Float("road_offset");
-        var offsetsLeft = Offsets("lane_offsets_left");var offsetsRight = Offsets("lane_offsets_right");
+        if (!looks.TryGetValue(key, out var look)) throw new InvalidOperationException($"No road look definition for {key}");
+        if (look.Error is string error) throw look.ErrorIsInvalidOperation ? new InvalidOperationException(error) : new FormatException(error);
+        var left = look.Left;var right = look.Right;
+        float offset = look.Offset;
+        var offsetsLeft = look.OffsetsLeft;var offsetsRight = look.OffsetsRight;
         float At(float[] a, int i) => i < a.Length ? a[i] : 0;
         var lanes = new List<(float x, bool forward, string type)>();
-        if (left.Length > 0 && right.Length > 0 || unit.Attributes.ContainsKey("template_left"))
+        if (left.Length > 0 && right.Length > 0 || look.TemplateLeft)
         {
             for (int i = 0; i < right.Length; ++i) lanes.Add((offset + LaneSpacing * (i + .5f) + At(offsetsRight, i), true, right[i]));
             for (int i = 0; i < left.Length; ++i) lanes.Add((-(offset + LaneSpacing * (i + .5f) + At(offsetsLeft, i)), false, left[i]));
@@ -823,7 +909,7 @@ sealed class World : IDisposable
     // --from gives x, y only; Locate measures in 3D). Null when no road is indexed near.
     public float? GroundHeight(Vector3 position)
     {
-        Require([position], Map.SectorSize);
+        Require([position], LocateMargin);
         float? best = null;double bestDistance = double.PositiveInfinity;
         foreach (var road in index.Roads(position))
         {
@@ -841,7 +927,7 @@ sealed class World : IDisposable
     // curve when the truck is inside a junction, roundabout or other prefab.
     public StartPoint Locate(Vector3 position, Vector3 forward, bool preferOpen = false)
     {
-        Require([position], Map.SectorSize);
+        Require([position], LocateMargin);
         StartPoint? selected = null;
         // Roads within about a cell (64-128 m) of the truck; every road only if none is indexed there.
         var candidates = index.Roads(position).ToList();
