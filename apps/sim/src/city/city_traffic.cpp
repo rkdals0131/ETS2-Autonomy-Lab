@@ -13,8 +13,9 @@ namespace {
 // Oriented boxes overlap (separating axis test), as sim.cpp's.
 struct Box {double x,y,yaw,length,width;};
 bool overlap(const Box& a,const Box& b) {
-    const double ax[2][2]{{std::cos(a.yaw),std::sin(a.yaw)},{-std::sin(a.yaw),std::cos(a.yaw)}};
-    const double bx[2][2]{{std::cos(b.yaw),std::sin(b.yaw)},{-std::sin(b.yaw),std::cos(b.yaw)}};
+    const double ca=std::cos(a.yaw),sa=std::sin(a.yaw),cb=std::cos(b.yaw),sb=std::sin(b.yaw);
+    const double ax[2][2]{{ca,sa},{-sa,ca}};
+    const double bx[2][2]{{cb,sb},{-sb,cb}};
     const double dx=b.x-a.x,dy=b.y-a.y;
     const double* axes[4]{ax[0],ax[1],bx[0],bx[1]};
     for(const double* n:axes) {
@@ -46,7 +47,7 @@ void CityTraffic::reset(const Graph* graph,const Signals* signals,const TrafficP
     spawned=despawned=forced_goes=red_passes=ai_contacts=injected=injected_gone=0;contacts_.clear();contact_list.clear();
     ego_releases=short_stops=0;
     const auto& lanes=g_->lanes;
-    occ_.assign(lanes.size(),{});
+    occ_.assign(lanes.size(),{});occ_lanes_.clear();
     vcurve_.assign(lanes.size(),{});
     for(size_t i=0;i<lanes.size();++i) {
         const auto& lane=lanes[i];
@@ -131,21 +132,27 @@ void CityTraffic::extend_plan(Vehicle& v) {
 }
 
 void CityTraffic::build_occupancy(const std::vector<Mover>& ego) {
-    for(auto& o:occ_) o.clear();
+    for(const int lane:occ_lanes_) occ_[size_t(lane)].clear();
+    occ_lanes_.clear();
+    const auto put=[&](int lane,const Occ& o) {
+        auto& list=occ_[size_t(lane)];
+        if(list.empty()) occ_lanes_.push_back(lane);
+        list.push_back(o);
+    };
     const auto add=[&](int mover,int lane,double s,double length,double v,const std::vector<int>& back) {
         if(lane<0) return;
-        occ_[size_t(lane)].push_back({s-length,s,v,mover});
+        put(lane,{s-length,s,v,mover});
         double rear=s-length;   // the rear's s on the lane walked back to
         for(const int b:back) {
             if(rear>=0) break;
             const double L=g_->lanes[size_t(b)].length;
-            occ_[size_t(b)].push_back({L+rear,L,v,mover});
+            put(b,{L+rear,L,v,mover});
             rear+=L;
         }
     };
     for(int i=0;i<int(vehicles.size());++i) {const auto& v=vehicles[size_t(i)];add(i,v.plan[0],v.s,v.length,v.v,v.back);}
     for(int i=0;i<int(ego.size());++i) {const auto& m=ego[size_t(i)];if(!m.plan.empty()) add(-1-i,m.plan[0],m.s,m.length,m.v,m.back);}
-    for(auto& o:occ_) std::sort(o.begin(),o.end(),[](const Occ& a,const Occ& b){return a.front<b.front;});
+    for(const int lane:occ_lanes_) {auto& o=occ_[size_t(lane)];std::sort(o.begin(),o.end(),[](const Occ& a,const Occ& b){return a.front<b.front;});}
 }
 
 bool CityTraffic::free_at(int lane,double s,double length) const {
@@ -233,7 +240,8 @@ void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,i
     constexpr double corridor_m=30,step=2;
     const auto front=g_->at(v.plan[0],v.s);
     // The path ahead, sampled (the vehicle's shift in its lane included).
-    std::vector<Pose> path;
+    auto& path=corridor_path_;
+    path.clear();
     {
         double base=-v.s;size_t idx=0;
         for(double d=0;d<=corridor_m;d+=step) {
@@ -692,7 +700,8 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
     despawned+=(long long)(before-vehicles.size())-gone_injected;injected_gone+=gone_injected;
     // Entries.
     if(p_.spawn) {
-        build_occupancy(ego);
+        // The occupancy after the moves above, built before the first spawn test needs it (no spawn before then).
+        bool occupancy=false;
         for(size_t e=0;e<g_->entries.size();++e) {
             if(std::uniform_real_distribution<double>(0,1)(rng_)>=spawn_rate_[e]*dt) continue;
             const int lane=g_->entries[e];
@@ -701,6 +710,7 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
             bool near_ego=false;
             for(const auto& m:ego) for(const auto& b:m.boxes) near_ego|=std::hypot(b[0]-start.x,b[1]-start.y)<p_.spawn_clear_m;
             if(near_ego) continue;
+            if(!occupancy) {build_occupancy(ego);occupancy=true;}
             auto v=make_vehicle(lane,0);
             v.s=std::min(v.length,g_->lanes[size_t(lane)].length);
             if(!free_at(lane,v.s,v.length+8) || !admit(v)) {--next_id_;continue;}

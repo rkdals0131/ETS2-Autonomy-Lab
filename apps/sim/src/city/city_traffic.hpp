@@ -189,6 +189,8 @@ private:
     uint64_t next_id_=1;
     double t_=0;long long steps_=0;
     std::vector<std::vector<Occ>> occ_;            // per lane, sorted by front
+    std::vector<int> occ_lanes_;                   // the lanes whose occ_ is not empty
+    mutable std::vector<Pose> corridor_path_;      // corridor()'s path samples
     std::vector<std::vector<float>> vcurve_;       // per lane, every 2.5 m
     std::vector<double> spawn_rate_;               // per entry, vehicles per second
     std::vector<char> ai_lane_;                    // per lane: the AI may drive it (S47: not a no_vehicles road)
