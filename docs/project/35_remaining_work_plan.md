@@ -193,7 +193,10 @@
 ## 게임이 필요한 일
 
 **다음 게임 세션에서 볼 것**
-0. 가장 먼저: 게임 GPU 예산. 통합 MPPI를 게임과 함께 10 Hz로 돌릴 때의 VRAM, 풀이 시간, PresentMon fps를 켜고 끄며 잽니다([47](../learning/47_gpu_resident_pipeline.md) 꾸러미 0). 측정 도구는 준비해 둡니다.
+0. 가장 먼저: 통합 MPPI. 순서와 명령은 [mppi README](../../apps/learn/mppi/README.md)에 있습니다.
+   - 섀도로 GPU 예산을 잽니다. `launcher.local.json`에 `"mppi": "shadow"`를 넣고 달리며 `python -m mppi shadow-budget`을 실행합니다. OFF/ON 60 s씩 3번이고, 결과는 `budget-report`로 봅니다. 기준은 [47](../learning/47_gpu_resident_pipeline.md) 꾸러미 0에 있습니다.
+   - 예산을 넘으면 첫 주행을 하지 않고, 자식 설정(표본 수, CPU)을 바꿔 다시 잽니다.
+   - 첫 주행은 `"mppi": "drive"`로 고속도로 직선부터 합니다. drive_speed 로그의 `MPPI drives` / `MPPI does not drive: <까닭>`을 봅니다.
 1. AI 깜빡이(`TrafficState.blinker_state`)가 실제와 맞는지. 비트 자리 후보가 둘이라(모델 객체 +0x1B8 bit 20·21, 차량 +0x4C0 bit 50·51) 이것으로 정합니다.
 2. 교차 칸 목록(`slot_entry_*`)이 실제 양보 관계와 맞는지.
 3. C9 회전 충돌(`turn_conflicts`)과 교차로 진입(`junction_c9`)을 실제 교차로에서. 맞은편 AI가 트럭이 크게 도는 공간 밖에 서는지, 막히면 다시 움직이는지. `turn_predictor` 기본을 `line`으로 할지.
