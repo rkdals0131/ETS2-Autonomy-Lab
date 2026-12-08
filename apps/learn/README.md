@@ -685,6 +685,47 @@ cd apps/learn
     - bf16은 fp32 기울기와 비교해 eager 1.02e-2, compile 9.2e-3입니다. compile이 오히려 fp32에 가깝습니다.
     - 상대 차이가 커 보이는 `mixer.*.wk.bias`는 기울기가 원래 0입니다(key 편향은 softmax에서 상쇄되어 |g| ~3e-9).
 
+## 차량별 궤적 예측 (`bev/agents.py`, `bev/agent_net.py`, `bev/train_agents.py`, 2026-12-08)
+
+세계 모델 2a단계([docs/46](../../docs/46_learning_direction_v2.md))입니다. 접힌 픽셀 미래 점유 머리(S65, 기준선을 넘지 못함)를 대신해, 주변 차마다 K개 미래 궤적과 그 확률을 냅니다. C10 격자·`occupancy` 지표·`eval_world`의 기준선 파일을 그대로 쓰려고 `bev/`에 두었습니다.
+
+    .venv-cuda/Scripts/python -m unittest bev.test_agents -v                       # 손으로 푼 시험 12
+    .venv-cuda/Scripts/python -m bev.train_agents tensorize --jobs 12              # C7 v3 -> runs/bev/agents/tensors/<기록>.npz (CPU)
+    .venv-cuda/Scripts/python -m bev.train_agents train --run runs/bev/agents/<이름> [--epochs 40] [--resume] [--device cpu]
+    .venv-cuda/Scripts/python -m bev.train_agents eval --run runs/bev/agents/<이름> --baselines runs/bev/wm/a_cv/eval --jobs 8
+    .venv-cuda/Scripts/python -m bev.train_agents report --run runs/bev/agents/<이름> --baselines runs/bev/wm/a_cv/eval
+
+**입력**
+- 차량 토큰은 최대 64개입니다. 슬롯 0은 자차로, 문맥으로만 씁니다.
+  - kind 0–4 물체를 격자에 가까운 순서로 넣습니다.
+  - 각 차의 자기 좌표계로 넣는 것: 과거 2시점(t−1.0 s, t−0.5 s) 자세, 속도, 가속도, yaw rate, 크기, kind(23차원).
+- 지도 토큰은 최대 256개입니다.
+  - lanes와 scene_lines는 10점 조각, semaphores는 상태가 붙은 한 점 토큰입니다.
+  - 각 토큰은 자기 자세와 그 좌표계의 점을 갖습니다.
+- blinker와 AI intent(E4)는 C7 v3에 뽑혀 있지 않아 쓰지 않습니다(`bag_scene.py`가 아직 꺼내지 않은 것).
+- 11편 18,446표본에서 잘린 차량은 0입니다. 지도 토큰은 표본 약 5 %에서 먼 edge부터 잘립니다.
+
+**모델**(`AgentForecaster`, 1.21 M)
+- 상대 자세 주의 3층입니다. 층마다 "차량 ← 가까운 지도 토큰 32개"와 "차량 ← 모든 차량"을 한 번씩 합니다.
+- K=6 모드 쿼리가 지도 이웃에 주의하고, 모드끼리 주의합니다.
+- 출력은 자기 좌표계에서 등속 궤적에 더하는 잔차 12 step(0.5–6.0 s)과 모드 logit입니다.
+- 손실은 winner-takes-all Smooth-L1(beta 1 m)과 모드 CE입니다. AdamW 5e-4, 배치 64, 코사인 학습률, CUDA에서는 bf16 autocast와 TF32입니다. `torch.compile`은 넣지 않았습니다.
+- 게임이 켜져 있으면 GPU 학습을 시작하지 않습니다. 학습 중에 게임이 뜨면 `last.pt`를 저장하고 코드 3으로 끝나며 `--resume`으로 잇습니다.
+
+**평가**
+- 검증 기록(021022, 213520), 칸, 기준선은 S65와 같습니다(`eval_world`의 `baselines.npz`를 읽음, 검증 4,271표본).
+- 차량별: 모델(K개 중 최소, 가장 확률 높은 모드), 등속, `line`(가설 중 최소)의 minADE, minFDE 6 s, 놓침(FDE > 2 m)입니다. `line`은 확률이 없어 가설 집합의 최솟값이라 `line`에 유리합니다.
+- 격자: K개 상자를 그 모드 확률로 그립니다. 한 차 안에서는 더하고(최대 1), 차 사이에서는 큰 값을 씁니다.
+  - 문턱값은 학습 기록 600표본의 평균 IoU로 고릅니다(S65 규칙).
+  - IoU, 새 IoU, 길목 놓침, 길목 헛점유를 셉니다. report 끝의 "every threshold" 표는 검증 기록에서 본 것이라 문턱을 고르는 데 쓰지 않습니다.
+- 판정: 모든 지평에서 길목 놓침이 `line`보다 낮고 새 IoU가 `line`보다 높아야 합니다.
+
+**CPU 짧은 실행**(학습 410표본, 4 epoch, 배치 16, 4 thread, 게임이 켜진 PC)
+- 학습 손실은 6.26 → 4.51, 검증 손실은 4.69 → 3.59입니다.
+- 검증 minADE는 2.98 → 2.08 m, minFDE는 7.12 → 4.95 m입니다.
+- 학습 7–9 표본/s, 추론 35 ms/표본(CPU)이고, tensorize는 11편에 160 s(작업 프로세스 4개)입니다.
+- 이 실행은 배선을 확인한 것이고, 판정은 GPU 전체 학습 뒤에 합니다. GPU에서 epoch 30–60 s, 40 epoch 20–40분, 메모리 2–3 GB로 어림했습니다 △(첫 epoch의 `epoch_s`, `peak_mib`가 `metrics.jsonl`에 남음).
+
 ## 빠진 것
 
 - 긴 학습(결정 200만 번)은 하지 않았습니다. 게임을 끈 뒤 돌립니다(명령은 위).
