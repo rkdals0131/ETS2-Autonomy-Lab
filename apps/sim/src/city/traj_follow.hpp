@@ -5,12 +5,11 @@
 // speed lag_s ahead; when the trajectory and the truck are both slower than start_speed it is instead the constant
 // acceleration that covers the trajectory's own travel over the next preview_s (the window ends where the
 // trajectory stands: less than stand_m left to travel). A trajectory whose end is less than hold_travel_m ahead of
-// the truck stands, and holds a truck slower than hold_speed. Across it the trajectory becomes the lane in use's offset reference
-// (offset, heading, curvature against the lane at s), the same input LaneMerge gives the LCC MPC in a lane
-// change. Only the trajectory decides: no stop line, signal or destination of the planner reaches it.
+// the truck stands, and holds a truck slower than hold_speed. Across it the trajectory is the lane in use's offset
+// reference (control/traj_reference.hpp). Only the trajectory decides: no stop line, signal or destination of the
+// planner reaches it.
 #include "control/direct_control.hpp"
-#include "control/lane_merge.hpp"
-#include "control/path_following.hpp"
+#include "control/traj_reference.hpp"
 #include <optional>
 #include <vector>
 
@@ -35,25 +34,24 @@ public:
     // previous trajectory stays. Past its last point the truck keeps to that point.
     void set(std::vector<Point> points);
     bool ready() const {return pts_.size()>=2;}
-    void clear() {pts_.clear();s_.clear();v_.clear();d_.clear();lane_s_.clear();lane_d_.clear();}
+    void clear() {pts_.clear();s_.clear();v_.clear();d_.clear();lane_.clear();}
     // The acceleration request at time t for the drive axle at (x, y) moving at v, within [-brake_max, accel_max].
     double accel(double t,double x,double y,double v,double accel_max);
     // The trajectory's own travel (its speeds integrated) from its first point to time t; 0 before it, the
     // whole travel after its last point.
     double travel(double t) const;
     // The trajectory's points projected on a lane (once per frame, before reference()).
-    void project(const LanePath& lane);
+    void project(const LanePath& lane) {lane_.clear();if(!pts_.empty()) lane_.project(lane,pts_);}
     // The offset reference at the lane's s; nullopt without projected points.
-    std::optional<LaneMerge::Reference> reference(double s) const;
+    std::optional<LaneMerge::Reference> reference(double s) const {return lane_.reference(s);}
     // The last accel() call's references, for the episode log.
     struct Last {double v_ref=0,s_error=0,accel=0;} last;
     Gains gains;
 private:
     std::vector<Point> pts_;std::vector<double> s_,v_,d_;   // arc length, speed and travel at each point
-    std::vector<double> lane_s_,lane_d_;              // projected on the lane: s increasing
+    TrajReference lane_;                              // projected on the lane
     double at_time(const std::vector<double>& values,double t) const;
     double start_accel(double t,double v_ref) const;
-    double slope(double s) const;
 };
 
 } // namespace city

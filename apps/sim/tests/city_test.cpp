@@ -1305,7 +1305,7 @@ void CityTrajFollow() {
 
 // A policy's controls from t 5 every 0.1 s: steering 0, 0.1, 0.3 (linear between, the slope the rate), requests 1, -2.
 void CityDirectControl() {
-    city::DirectControl d;
+    DirectControl d;
     CHECK(!d.ready());
     d.set(5,.1,{0,.1,.3},{1,-2});
     CHECK(d.ready());

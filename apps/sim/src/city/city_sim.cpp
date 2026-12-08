@@ -599,9 +599,7 @@ void CitySim::lateral_frame() {
         const auto p=P.lane->project(x_,y_,std::max(0.0,P.lane->progress-30),P.lane->progress+100);
         if(p.d>P.lane->width/2) {
             const double offset=P.lane->offset(x_,y_,p.s);
-            const bool between=P.lane_change.changing && offset*P.change_start_offset>0
-                               && std::abs(offset)<=std::abs(P.change_start_offset)+P.lane->width/2;
-            if(between) {
+            if(keeps_change_target(offset,P.lane_change.changing,P.change_start_offset,P.lane->width)) {
                 if(!P.change_kept && log_)
                     log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane kept for the lane change"},{"side",P.lane_change.changing},
                                                      {"offset_m",round_to(offset,.01)},{"start_offset_m",round_to(P.change_start_offset,.01)}}.dump()<<"\n";
@@ -1258,6 +1256,8 @@ void CitySim::plan_tick() {
     planning::join_semaphores(w.lights,entries);
     planning::join_barriers(w.barriers,entries,w.lane,c.barrier_settings.match_m);
     planning::join_conflict_signals(w.conflicts,entries);
+    // The policy's lever in place of the tree's lane change command (planning::published_lever).
+    c.planner_lever=drive_ && policy_ && !stack_turn_?policy_lever_:std::nullopt;
     c.begin();
     P.tree.tickOnce();
     c.end();
@@ -1300,8 +1300,7 @@ void CitySim::plan_tick() {
     // The lever: the planner's command (-2/2 for a junction's turn press the lever too). drive: the
     // request drive_speed's TurnSignalControl presses the lever for; snap: the lever itself.
     const int command=planning::turn_signal_command(c);
-    if(drive_) P.wanted=policy_ && !stack_turn_ && policy_lever_?(*policy_lever_!=0?*policy_lever_:std::abs(command)==2?command:0)
-                       :policy_ && !stack_turn_ && !cfg_.traj_lever?0:command;
+    if(drive_) P.wanted=c.planner_lever?planning::published_lever(c).command:policy_ && !stack_turn_ && !cfg_.traj_lever?0:command;
     else P.lever=(command>0)-(command<0);
     ++metrics_.planner_ticks;
     // Red lights the front bumper crossed since the last tick.

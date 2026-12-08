@@ -17,7 +17,7 @@ void TrajFollow::set(std::vector<Point> points) {
         v.push_back(speed);
     }
     if(pts.size()<2) return;
-    pts_=std::move(pts);s_=std::move(s);v_=std::move(v);d_=std::move(d);lane_s_.clear();lane_d_.clear();
+    pts_=std::move(pts);s_=std::move(s);v_=std::move(v);d_=std::move(d);lane_.clear();
 }
 
 double TrajFollow::travel(double t) const {
@@ -68,39 +68,6 @@ double TrajFollow::accel(double t,double x,double y,double v,double accel_max) {
     a=std::clamp(a,-g.brake_max,accel_max);
     last={v_ref,s_ref-s_ego,a};
     return a;
-}
-
-void TrajFollow::project(const LanePath& lane) {
-    lane_s_.clear();lane_d_.clear();
-    if(pts_.empty() || lane.points.size()<2) return;
-    const double from=std::max(0.0,lane.progress-30),to=lane.progress+400;
-    for(const auto& p:pts_) {
-        const auto q=lane.project(p.x,p.y,from,to);
-        if(!std::isfinite(q.d)) continue;
-        if(!lane_s_.empty() && q.s<lane_s_.back()+.5) continue;
-        lane_s_.push_back(q.s);lane_d_.push_back(lane.offset(p.x,p.y,q.s));
-    }
-}
-
-double TrajFollow::slope(double s) const {
-    if(lane_s_.size()<2 || s<=lane_s_.front() || s>=lane_s_.back()) return 0;
-    const auto upper=std::upper_bound(lane_s_.begin(),lane_s_.end(),s);
-    const size_t i=size_t(upper-lane_s_.begin());
-    return (lane_d_[i]-lane_d_[i-1])/(lane_s_[i]-lane_s_[i-1]);
-}
-
-std::optional<LaneMerge::Reference> TrajFollow::reference(double s) const {
-    if(lane_s_.empty()) return std::nullopt;
-    double d=lane_d_.front();
-    if(s>=lane_s_.back()) d=lane_d_.back();
-    else if(s>lane_s_.front()) {
-        const auto upper=std::upper_bound(lane_s_.begin(),lane_s_.end(),s);
-        const size_t i=size_t(upper-lane_s_.begin());
-        d=lane_d_[i-1]+(s-lane_s_[i-1])/(lane_s_[i]-lane_s_[i-1])*(lane_d_[i]-lane_d_[i-1]);
-    }
-    const double k=slope(s),h=2.0;
-    const double dk=(slope(s+h)-slope(s-h))/(2*h);
-    return LaneMerge::Reference{d,std::atan(k),dk/std::pow(1+k*k,1.5)};
 }
 
 } // namespace city
