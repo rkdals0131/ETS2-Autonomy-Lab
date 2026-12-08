@@ -154,6 +154,7 @@
   - **Python C10 상수(바꾸지 않음):** `apps/learn/bev/grid.py`의 `DEFAULT_TRAILER_FRONT_M` 1.489(13.6 − 12.111)는 게임 값 1.588보다 0.10 m 짧습니다. 뒤 12.111 m(`bag_scene.py`)는 같습니다. 맞추려면 C10 격자와 캐시를 다시 만들어야 합니다.
   - **시험:** `ets2_autonomy` gtest 447건, 건너뜀 9, 실패 0(처음 전체 ctest에서 `JunctionC9.TheRealRearLeavesTheZoneSooner`가 옛 값 12.589 m를 박아 두어 실패. 기대값을 게임의 킹핀 0.50 m + 5.066 + 7.045 ± 0.03 m로 바꾸고 `planning_test` 172건 다시 통과). portable `junction_path`·`trajectory`·`yard_parking`·`yard_session` 통과, Python `test_audit_lib` 55건 통과. `junction_path_test`의 실제 회전(본 트리 lanes): 50곳 계획, clear 29, 트레일러까지 영역 안 14; 차로 그대로의 트레일러 안쪽 넘음이 P2-4a 연구(LCC 맞춤 플랜트) 값보다 중앙값 +0.10 m(검사 한도 0.25 m 안).
   - **남은 것:** 연구용 복사본 `research/yard_parking/yard_sim.cpp`(앞 1.73, 뒤 11.87), `research/junction_turn/junction_sim.cpp`, `apps/sim/src/sim.hpp`·`city_sim.cpp`(5륜 0.478, 앞 1.2, 13.6 m)는 그대로입니다. `apps/sim`은 `planning::body_rear_m`을 통해 새 뒤 끝(12.624 m)을 씁니다. 냉동기처럼 충돌 모델이 없는 높은 부속은 상자에 넣지 않았습니다. 게임 확인(G5)은 그대로입니다.
+- 2026-12-08 설치: `2329276`(S92: 교차로 경로 측정 운동학, 트레일러 앞 1.588 m)로 `ets2_autonomy`를 다시 빌드해 설치했습니다(1 min 21 s). 전체 ctest 10/10, `tests/python/test_audit_lib.py` 55건 통과. 다음 주행은 런처를 다시 켜면 적용됩니다. 바뀐 교차로 3곳(칼레 X 10R, 카셀 T 02R, 쾰른 X 12L)은 게임 확인이 남았습니다.
 
 ## 남은 일
 
