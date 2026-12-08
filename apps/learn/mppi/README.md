@@ -117,7 +117,7 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_mppi   #
 - ON 단계: planner가 장면을 보내고 자식이 풉니다.
 - OFF 단계: planner의 `mppi_pause`를 켜서 장면을 보내지 않습니다. 자식은 CUDA 맥락과 메모리를 그대로 들고 쉬므로, `budget`의 OFF와 뜻이 같습니다.
 - 풀이 시간은 `/ets2/planning/mppi` 답의 `solve_ms`(planner가 장면을 보낸 때부터 답을 받을 때까지)로 `budget.csv`의 `cycle` 행을 채웁니다. `late_ms`는 장면이 만들어진 뒤 보내기까지 기다린 시간입니다.
-- `idle` 단계는 없습니다. 자식이 이미 CUDA를 열었으므로 VRAM `process`는 n/a로 나옵니다. WDDM에서는 `nvidia-smi --query-compute-apps`도 프로세스 메모리를 `[N/A]`로 냅니다 ✔. 자식의 CUDA 메모리 최대치는 자식이 끝날 때 표준 오류 로그(`bridge/recordings/logs/mppi/mppi-<시각>.log`)의 `mppi: {...}` 줄에 남습니다.
+- `idle` 단계는 없습니다. 자식이 이미 CUDA를 열었으므로 VRAM `process`는 n/a로 나옵니다. WDDM에서는 `nvidia-smi --query-compute-apps`도 프로세스 메모리를 `[N/A]`로 냅니다 ✔. planner가 끝날 때 자식을 바로 끝내므로(TerminateProcess) 자식의 종료 요약(CUDA 메모리 최대치)도 남지 않습니다. 이 프로세스 몫은 `budget`(합성) 결과로 봅니다.
 - 결과 폴더는 `runs\mppi_budget\<날짜-시각>-shadow\`이고, `budget-report`가 그대로 읽습니다.
 
 **게임 세션 순서**
