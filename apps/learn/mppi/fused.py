@@ -4,7 +4,7 @@ Every per-scene array is padded to a fixed size so that one compiled graph serve
 session (one per trailer flag and rig model): the (s, d, cos, sin) field into FIELD_MAX cells per
 side with its true size beside it (lookup clamps to the true border, as grid_sample's border
 padding), the stations to STATIONS_MAX, the branches to BRANCHES_MAX, the same-way hypotheses to
-SAME_MAX, the occupancy raster always to its full frame count. A scene past a limit goes the eager way (planner.RoadMppi.costs).
+SAME_MAX, the lines to LINES_MAX rows of line_rows, the occupancy raster always to its full frame count. A scene past a limit goes the eager way (planner.RoadMppi.costs).
 """
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ FIELD_MAX = 512
 STATIONS_MAX = 512
 BRANCHES_MAX = 9
 SAME_MAX = 64
+LINES_MAX = 8
+WINDOWS_MAX = 4
+LINE_COLS = 4 + 3 * WINDOWS_MAX
 
 
 def lookup(field, meta, xy):
@@ -53,11 +56,47 @@ def raster_index(xy, raster_shape):
     return iy.clamp(0, h - 1) * w + ix.clamp(0, w - 1), inside
 
 
+def line_rows(lines, cfg, t_last):
+    """[LINES_MAX, LINE_COLS] per line: s, 1, red at the horizon's end (1/0), then per window start, end
+    (red: plus red_after_s) and whether it counts as red (1) or amber (0); padding rows and windows never
+    apply. None when the lines do not fit."""
+    if len(lines) > LINES_MAX or any(len(ln.windows) > WINDOWS_MAX for ln in lines):
+        return None
+    rows = [[0.0, 0.0, 0.0] + [float("inf"), float("inf"), 0.0] * WINDOWS_MAX + [0.0] for _ in range(LINES_MAX)]
+    for r, ln in zip(rows, lines):
+        r[:3] = [ln.s, 1.0, float(any(start <= t_last < end for start, end, kind in ln.windows if kind == "red" or ln.stopped_for))]
+        for q, (start, end, kind) in enumerate(ln.windows):
+            r[3 + 3 * q:6 + 3 * q] = [start, end + (cfg.red_after_s if kind == "red" else 0.0), float(kind == "red" or ln.stopped_for)]
+    return rows
+
+
+def line_costs(c, lines, s_p, speed, times):
+    """The lines' costs per sample [K] on the front bumper's s (planner.RoadMppi._line_costs)."""
+    t_n = s_p.shape[1]
+    front = (s_p + SC.EGO_FRONT_M)[:, None, :]
+    ls, live, red_end = lines[:, 0], lines[:, 1] > 0.5, lines[:, 2] > 0.5
+    over = front > (ls + c.line_tolerance_m)[None, :, None]
+    crossed = over.any(-1)
+    ti = torch.where(crossed, over.float().argmax(-1), torch.full_like(crossed, t_n - 1, dtype=torch.long))
+    tc = times[ti]
+    win = lines[:, 3:3 + 3 * WINDOWS_MAX].reshape(-1, WINDOWS_MAX, 3)
+    inside = crossed[..., None] & (tc[..., None] >= win[None, :, :, 0]) & (tc[..., None] < win[None, :, :, 1])
+    red = win[None, :, :, 2] > 0.5
+    bad = (inside & red).any(-1)
+    amber = (inside & ~red).any(-1)
+    excess = torch.relu(front.amax(-1) - ls[None])
+    cost = torch.where(bad, c.w_line + c.w_line_over * excess, torch.zeros_like(excess)) + c.w_amber * amber.float()
+    room = torch.clamp(ls[None] - front[:, :, -1], min=0.5)
+    need = speed[:, -1:] ** 2 / (2 * room)
+    cost = cost + torch.where(crossed | ~red_end[None], torch.zeros_like(need), c.w_terminal * torch.relu(need - c.terminal_decel) ** 2)
+    return torch.where(live[None], cost, torch.zeros_like(cost)).sum(-1)
+
+
 def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, v_ref,
                cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, leaves, want, times, v0,
-               so, do, do0, half, vo, leading, valid, width0, rear_reach):
+               so, do, do0, half, vo, leading, valid, width0, rear_reach, lines):
     """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
-    route) and the drive axle's s [K, T]: planner.RoadMppi.costs without the lines. c: the config's
+    lines, route): planner.RoadMppi.costs; lines: line_rows. c: the config's
     weights (a planner.Config, constant in the compiled graph); rig: (hitch offset, trailer wheelbase,
     wheelbase, wheelbase per rad^2)."""
     hitch_offset, trailer_wb, wheelbase, wb_per_rad2 = rig.unbind()
@@ -132,7 +171,7 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     miss = torch.where(want != 0, side != want, leaves)
     route = route + torch.where(miss, torch.full_like(target, c.w_route_miss), torch.zeros_like(target))
     return {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
-            "hitch": hitch_c.sum(1), "objects": objects.sum(1), "route": route}, s_p
+            "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route}
 
 
 class Fused:

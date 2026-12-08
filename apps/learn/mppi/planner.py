@@ -539,7 +539,9 @@ class RoadMppi:
         station edges and reference speed, per sample [K] branch properties, the same-way hypotheses."""
         st, pf = w["st"], w["pf"]
         n_same = int(w["same"].sum())
-        fused = self.fused is not None and self.fused.fits(pf, len(branches), n_same)
+        t_last = float(np.float32(w["times"][self.cfg.horizon]))
+        rows = FU.line_rows(w["lines"], self.cfg, t_last)
+        fused = self.fused is not None and self.fused.fits(pf, len(branches), n_same) and rows is not None
         pad = (lambda a, n: np.concatenate([a, np.repeat(a[-1:], n - len(a), 0)])) if fused else (lambda a, n: a)
         tgt = np.stack([b.target for b in branches])
         if fused:
@@ -566,7 +568,7 @@ class RoadMppi:
                       "f_half": np.concatenate([parts.get("half", np.zeros((0, 2))), np.zeros((n_pad, 2))]),
                       "f_obj_v": np.concatenate([parts.get("obj_v", np.zeros(0)), np.zeros(n_pad)]),
                       "f_leading": np.concatenate([parts.get("leading", np.zeros(0, bool)), np.zeros(n_pad, bool)]),
-                      "f_valid": np.arange(FU.SAME_MAX) < n_same}
+                      "f_valid": np.arange(FU.SAME_MAX) < n_same, "lines": rows}
         arrays = [np.asarray(v, dtype=np.float64).astype(np.float32) for v in parts.values()]
         flat = torch.as_tensor(np.concatenate([a.reshape(-1) for a in arrays]), device=self.device)
         out = dict(zip(parts, (x.reshape(a.shape) for x, a in zip(torch.split(flat, [a.size for a in arrays]), arrays))))
@@ -724,15 +726,11 @@ class RoadMppi:
             do0[:n] = w["d_o"][ci["sel"]][:, 0]
         occ, first = self.fused.raster(w["raster"], cfg.horizon + 1)
         cover = w["cover"]
-        terms, s_p = self.fused.fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
+        step = self.fused.fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
                                    ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["v_ref"],
                                    cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
                                    ci["moving_over"], ci["side"], ci["leaves"], ci["want"][0], ci["times"], ci["v0"][0], so, do, do0,
-                                   ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0])
-        route = terms.pop("route")
-        step = dict(terms)
-        step["lines"] = self._line_costs(w, s_p, speed, ci["times"], t_n)
-        step["route"] = route
+                                   ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"])
         return sum(step.values()), step
 
     # ---- one call --------------------------------------------------------------------------------
