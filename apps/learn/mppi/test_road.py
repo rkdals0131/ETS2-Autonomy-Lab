@@ -61,6 +61,23 @@ class Corridor(unittest.TestCase):
         self.assertAlmostEqual(st.edge_left[k], 5.25, places=3)
         self.assertAlmostEqual(st.edge_right[k], -1.75, places=3)
 
+    def test_diverging_neighbour_carries_the_target(self):
+        # A same-direction lane at y -3.5 to x 40, then its successor turning off at a quarter slope:
+        # y = -3.5 - 0.25 (x - 40). It leaves the adjacent band (1.5 x 3.5 = 5.25 m aside) at x 47; past
+        # that its centre is the right target: -13.5 at x 80, within 0.25 x 0.5 m (the lane's points every
+        # 1 m along it go to the nearest station). The right branch (near section 10 to 50 m at 10 m/s) exists.
+        sc = straight_scene()
+        sc["lanes"] = sc["lanes"][:2] + [
+            {"pts": [[x, -3.5] for x in range(-60, 42, 2)], "width_m": 3.5, "kind": "road", "rel": 1},
+            {"pts": [[x, -3.5 - 0.25 * (x - 40)] for x in range(40, 162, 2)], "width_m": 3.5, "kind": "road", "rel": None}]
+        pf = W.PathFrame.build(sc["route"], 200)
+        st = W.Stations.build(pf, sc)
+        k = int(round((80 - pf.s[0]) / W.STATION_M))
+        self.assertAlmostEqual(st.right[k], -13.5, delta=0.125)
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.trailer_length = 13.6
+        self.assertIn("right/go", {f"{b.lateral}/{b.longitudinal}" for b in mp.branches(sc, mp.world(sc))})
+
 
 class Rollout(unittest.TestCase):
     def test_delay_lag_and_rate_limit(self):
@@ -219,7 +236,7 @@ class Branches(unittest.TestCase):
 
 
 class Costs(unittest.TestCase):
-    def terms(self, xs, speeds, v0=0.0, **extra):
+    def terms(self, xs, speeds, v0=0.0, branch="lane/go", **extra):
         """Per-term sums for samples moving straight along the lane: axle x [K, 80] and speeds [K, 80]."""
         mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
         sc = straight_scene(**extra)
@@ -233,8 +250,8 @@ class Costs(unittest.TestCase):
         states = torch.stack((x, torch.zeros_like(x), torch.zeros_like(x), torch.zeros_like(x)), -1)
         speed = torch.as_tensor(np.asarray(speeds, dtype=np.float32))
         zero = torch.zeros_like(x)
-        branch_of = torch.zeros(k, dtype=torch.long)
-        self.assertEqual((br[0].lateral, br[0].longitudinal), ("lane", "go"))
+        names = [f"{b.lateral}/{b.longitudinal}" for b in br]
+        branch_of = torch.full((k,), names.index(branch), dtype=torch.long)
         return mp.costs(w, sc, states, speed, zero, zero, torch.zeros((k, 80, 2)), branch_of, br)[1]
 
     def test_speed_reference_ramp(self):
@@ -268,6 +285,30 @@ class Costs(unittest.TestCase):
         car = [[-50.0, -25.0, math.atan2(50, 30), 8.0, 4.6, 1.9, 0.0, 0, 7]]
         got = self.terms([np.zeros(80)], [np.zeros(80)], objects=car, lanes=lanes)["objects"]
         self.assertEqual(float(got[0]), 0.0)
+
+    def test_standing_first(self):
+        # A stop sign 30 m ahead, the truck standing (stop branch, from the first step, frame 1). A car
+        # crossing at x 0 at 5 m/s from 20 m south reaches the rig's circles (its half length 2.3 + about
+        # 1.45 m grown) at about (20 - 3.75) / 5 = 3.25 s, later than 0.1 s + C9 margin 1.02 s: the truck
+        # stood there first, no object cost; the go branch's standing sample still hits. From 8 m south it
+        # arrives at about 0.85 s, within the margin: it hits.
+        stand, still = [np.zeros(80)], [np.zeros(80)]
+        sign = {"reason": 5, "distance_m": 30.0}
+        far = [[0.0, -20.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+        near = [[0.0, -8.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+        self.assertEqual(float(self.terms(stand, still, branch="lane/stop", objects=far, stop=sign)["objects"][0]), 0.0)
+        self.assertGreaterEqual(float(self.terms(stand, still, branch="lane/go", objects=far, stop=sign)["objects"][0]), 3000.0)
+        self.assertGreaterEqual(float(self.terms(stand, still, branch="lane/stop", objects=near, stop=sign)["objects"][0]), 3000.0)
+
+    def test_route_miss(self):
+        # The planner wants the right lane (a same-direction lane at y -3.5): a lane-branch sample misses the
+        # route, 5000 once; a right-branch sample pays the lane change, 2 x 80 = 160.
+        lanes = straight_scene()["lanes"][:2] + [{"pts": [[x, -3.5] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 1}]
+        x, v = [np.zeros(80)], [np.zeros(80)]
+        got = self.terms(x, v, lanes=lanes, teacher={"want_side": 1})["route"]
+        self.assertAlmostEqual(float(got[0]), 5000.0, places=3)
+        got = self.terms(x, v, branch="right/go", lanes=lanes, teacher={"want_side": 1})["route"]
+        self.assertAlmostEqual(float(got[0]), 160.0, places=3)
 
     def test_red_counts_past_its_end(self):
         # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2): at 16.2 m/s the front passes it at

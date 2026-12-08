@@ -22,6 +22,7 @@ x forward from the drive axle, y left).
 """
 from __future__ import annotations
 
+import collections
 import math
 from dataclasses import dataclass
 
@@ -38,6 +39,8 @@ BEHIND_M = 30.0
 SAME_HEADING_RAD = math.radians(35)
 SAME_OFFSET_M = 14.0
 ADJ_BAND = (0.6, 1.5)        # an adjacent lane centre lies this many route lane widths aside
+FOLLOW_DEPTH = 3             # successor lanes followed past an adjacent lane that diverges
+FOLLOW_MAX_M = GRID_SIDE_M - 5.0
 JUNCTION_ROOM_M = 3.0
 LANE_WIDTH_DEFAULT_M = 3.5
 LAT_ACCEL_MAX = 1.5
@@ -48,9 +51,14 @@ RASTER_Y = (-100.0, 100.0)
 ROUTE_END_MARGIN_M = 4.0
 
 
+MARGIN_BASE_S, MARGIN_PER_S, MARGIN_MAX_S = 1.0, 0.2, 3.0
+
+
 def conflict_margin(t):
-    """The C9 time margin at prediction time t (s): 1 s + 0.2 s per second, at most 3 s."""
-    return np.minimum(1.0 + 0.2 * np.asarray(t, dtype=np.float64), 3.0)
+    """The C9 time margin at prediction time t (s): 1 s + 0.2 s per second, at most 3 s; a tensor stays a tensor."""
+    if isinstance(t, torch.Tensor):
+        return torch.clamp(MARGIN_BASE_S + MARGIN_PER_S * t, max=MARGIN_MAX_S)
+    return np.minimum(MARGIN_BASE_S + MARGIN_PER_S * np.asarray(t, dtype=np.float64), MARGIN_MAX_S)
 
 
 # ---- Path frame ---------------------------------------------------------------------------------
@@ -244,7 +252,8 @@ class Stations:
             sa, da, ca, sn = (x.double().cpu().numpy() for x in q)
             split = np.cumsum([len(p) for p, _ in dense])[:-1]
             parts = list(zip(np.split(sa, split), np.split(da, split), np.split(np.arctan2(sn, ca), split)))
-        for lane, (_, hdg), (s, d, ph) in zip(lanes, dense, parts if dense else []):
+        band_end = {1: {}, -1: {}}     # side (left +1) -> lane index -> the last s it is the adjacent lane at
+        for i, (lane, (_, hdg), (s, d, ph)) in enumerate(zip(lanes, dense, parts if dense else [])):
             same = (np.cos(hdg - ph) > math.cos(SAME_HEADING_RAD)) & (np.abs(d) < SAME_OFFSET_M) & (s >= pf.s[0]) & (s <= pf.s[-1])
             if not same.any():
                 continue
@@ -263,9 +272,35 @@ class Stations:
                 left[kk] = v if not math.isfinite(left[kk]) else min(left[kk], v)
             for kk, v in zip(ks[r_ok], dd[r_ok]):
                 right[kk] = v if not math.isfinite(right[kk]) else max(right[kk], v)
+            for side, ok in ((1, l_ok), (-1, r_ok)):
+                if ok.any():
+                    band_end[side][i] = float(s[same][ok].max())
         covered = own_cov.copy()
         width = _fill(width)
         width = np.where(np.isfinite(width), width, LANE_WIDTH_DEFAULT_M)
+        if dense:
+            # An adjacent lane that diverges (an exit, a fork): its centre line and its successors' carry
+            # the side's target on past the adjacent band, where no adjacent lane is left.
+            succ = lane_chunks(scene)[1]
+            for side, arr in ((1, left), (-1, right)):
+                follow = np.full(n, np.nan)
+                todo = collections.deque((i, s_end, 0) for i, s_end in band_end[side].items())
+                seen = set()
+                while todo:
+                    i, s_from, depth = todo.popleft()
+                    if i in seen:
+                        continue
+                    seen.add(i)
+                    (_, hdg), (s, d, ph) = dense[i], parts[i]
+                    lw = float(lanes[i].get("width_m") or LANE_WIDTH_DEFAULT_M)
+                    out = ((np.cos(hdg - ph) > 0.0) & (side * d > ADJ_BAND[1] * lw) & (np.abs(d) < FOLLOW_MAX_M)
+                           & (s > s_from) & (s >= pf.s[0]) & (s <= pf.s[-1]))
+                    for kk, v in zip(np.round((s[out] - pf.s[0]) / STATION_M).astype(int), d[out]):
+                        follow[kk] = v if not math.isfinite(follow[kk]) else (min if side > 0 else max)(follow[kk], v)
+                    if depth < FOLLOW_DEPTH:
+                        todo += [(j, -math.inf, depth + 1) for j in succ[i]]
+                free = ~np.isfinite(arr) & np.isfinite(follow)
+                arr[free] = follow[free]
         left, right = _gap_fill(left, 3), _gap_fill(right, 3)
         # Past the lane data the last known neighbours carry on.
         last = int(np.flatnonzero(covered).max()) if covered.any() else -1
@@ -344,20 +379,34 @@ def predict_objects(scene, times):
 @dataclass
 class Raster:
     """Occupancy frames [F, H, W] uint8 (bit 0 exact time, bit 1 within the conflict margin) about the
-    ego frame, frame f at time f * dt."""
+    ego frame, frame f at time f * dt, and per cell the first frame [H, W] any hypothesis covers it
+    (NEVER: none)."""
     occ: torch.Tensor
     x0: float
     y0: float
     cell: float
+    first: torch.Tensor
+
+    NEVER = 32767
+
+    def _index(self, xy):
+        _, h, w = self.occ.shape
+        ix = torch.floor((xy[..., 0] - self.x0) / self.cell).long()
+        iy = torch.floor((xy[..., 1] - self.y0) / self.cell).long()
+        inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+        return iy.clamp(0, h - 1) * w + ix.clamp(0, w - 1), inside
 
     def at(self, xy: torch.Tensor, frame: torch.Tensor) -> torch.Tensor:
         """Values at points [..., 2] in frames [...] (broadcast); 0 outside."""
         f, h, w = self.occ.shape
-        ix = torch.floor((xy[..., 0] - self.x0) / self.cell).long()
-        iy = torch.floor((xy[..., 1] - self.y0) / self.cell).long()
-        inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
-        flat = (frame.clamp(max=f - 1) * h + iy.clamp(0, h - 1)) * w + ix.clamp(0, w - 1)
+        cell, inside = self._index(xy)
+        flat = frame.clamp(max=f - 1) * (h * w) + cell
         return torch.where(inside, self.occ.reshape(-1)[flat], torch.zeros_like(flat, dtype=self.occ.dtype))
+
+    def first_at(self, xy: torch.Tensor) -> torch.Tensor:
+        """The first covered frame at points [..., 2]; NEVER outside."""
+        cell, inside = self._index(xy)
+        return torch.where(inside, self.first.reshape(-1)[cell], torch.full_like(cell, self.NEVER, dtype=self.first.dtype))
 
 
 def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X, y_range=RASTER_Y, cell=RASTER_CELL_M) -> Raster:
@@ -368,7 +417,8 @@ def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X
     h = int(round((y_range[1] - y_range[0]) / cell))
     n_h, n_f = cen.shape[:2] if len(cen) else (0, 0)
     if n_h == 0:
-        return Raster(torch.zeros((1, h, w), dtype=torch.uint8, device=dev), x_range[0], y_range[0], cell)
+        return Raster(torch.zeros((1, h, w), dtype=torch.uint8, device=dev), x_range[0], y_range[0], cell,
+                      torch.full((h, w), Raster.NEVER, dtype=torch.int16, device=dev))
     c = torch.as_tensor(cen, dtype=torch.float32, device=dev)
     a = torch.as_tensor(yaw, dtype=torch.float32, device=dev)
     hl = torch.as_tensor(half[:, 0] + inflate, dtype=torch.float32, device=dev)[:, None]
@@ -400,7 +450,9 @@ def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X
     lo = torch.as_tensor(np.maximum(0, np.arange(n_f) - half_w), device=dev)
     margin = (prefix[hi] - prefix[lo]) > 0
     occ = exact.to(torch.uint8) | (margin.to(torch.uint8) << 1)
-    return Raster(occ, x_range[0], y_range[0], cell)
+    covered = exact > 0
+    first = torch.where(covered.any(0), covered.to(torch.uint8).argmax(0).to(torch.int16), torch.tensor(Raster.NEVER, dtype=torch.int16, device=dev))
+    return Raster(occ, x_range[0], y_range[0], cell, first)
 
 
 # ---- Stops and lights ---------------------------------------------------------------------------

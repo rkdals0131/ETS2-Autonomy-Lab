@@ -93,7 +93,8 @@ class Config:
     w_terminal: float = 300.0
     terminal_decel: float = 2.0
     w_change: float = 2.0
-    w_route_need: float = 20.0
+    w_route_miss: float = 5000.0   # once per sample: a branch away from the planner's wanted side never makes the route
+    stand_mps: float = 0.3         # a stop or yield sample this slow stands: hypotheses arriving later do not hit it
     w_hitch: float = 100.0
     hitch_max: float = 0.9
     tractor_circles: int = 6
@@ -571,6 +572,15 @@ class RoadMppi:
         # Objects: occupancy (exact time and the C9 margin), headway and rear gap in path coordinates.
         frame = torch.arange(1, t_n + 1, device=dev)[None, :, None]
         occ = w["raster"].at(centres, frame)
+        # Who stands there first: a stop or yield sample standing since frame f_s is not hit where every
+        # hypothesis first arrives later than f_s plus the C9 margin (it would stop behind the truck).
+        stands = (speed < cfg.stand_mps) & torch.as_tensor([b.line is not None for b in branches], device=dev)[branch_of][:, None]
+        steps = torch.arange(t_n, device=dev)[None, :].expand(k_n, t_n)
+        began = torch.cat((stands[:, :1], stands[:, 1:] & ~stands[:, :-1]), 1)
+        f_s = torch.cummax(torch.where(began, steps, torch.full_like(steps, -1)), 1).values + 1
+        late = f_s + torch.round(W.conflict_margin(f_s * cfg.dt) / cfg.dt).long()
+        later = w["raster"].first_at(centres).long() > late[..., None]
+        occ = torch.where(stands[..., None] & later, torch.zeros_like(occ), occ)
         terms["objects"] = cfg.w_hit * (occ & 1).amax(-1).float() + cfg.w_margin * ((occ >> 1) & 1).amax(-1).float()
         if w["same"].any():
             sel = torch.as_tensor(np.flatnonzero(w["same"]), device=dev)
@@ -617,12 +627,12 @@ class RoadMppi:
                 need = speed[:, -1] ** 2 / (2 * room)
                 line_cost = line_cost + torch.where(crossed, torch.zeros_like(need), cfg.w_terminal * torch.relu(need - cfg.terminal_decel) ** 2)
         step["lines"] = line_cost
-        # Route: lane changes cost; the planner's wanted side is the route's need.
+        # Route: lane changes cost; a sample away from the planner's wanted side misses the route.
         want = int((scene.get("teacher") or {}).get("want_side", 0))
         side = torch.as_tensor([b.side for b in branches], device=dev)[branch_of]
         route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
         if want:
-            route = route + torch.where(side == want, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_route_need * t_n, device=dev))
+            route = route + torch.where(side == want, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_route_miss, device=dev))
         step["route"] = route
         total = sum(step.values())
         return total, step
