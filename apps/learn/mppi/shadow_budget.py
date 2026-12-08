@@ -90,8 +90,7 @@ def run(a) -> int:
     answers = Answers(log)
     pm = None if a.no_presentmon else B.PresentMon(pm_exe, a.fps_process, out / "presentmon.csv")
     try:
-        # No idle phase: the child's CUDA context exists already (VRAM "process" is n/a; nvidia-smi
-        # --query-compute-apps shows the child's own memory).
+        # No idle phase: the child's CUDA context exists already (VRAM "process" is n/a).
         for c in range(1, a.cycles + 1):
             for phase in ("off", "on"):
                 why = set_pause(phase == "off")
