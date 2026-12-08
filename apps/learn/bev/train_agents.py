@@ -504,8 +504,9 @@ def report(args):
         lines.append("| truth | corridor occupied cells | " + " | ".join(str(v) for v in r["model"]["corridor_occupied"]) + " |")
         lines.append("")
     e = np.concatenate(every, 1)
+    hz = " ".join(f"{h:g}" for h in O.HORIZONS_S) + " s"
     lines += ["### model at every threshold (all; the threshold comes from training samples)", "",
-              f"| threshold | IoU {hs} | new IoU {hs} | corridor missed {hs} | corridor false cells/sample {hs} |", "|---|---|---|---|---|"]
+              f"| threshold | IoU {hz} | new IoU {hz} | corridor missed {hz} | corridor false cells/sample {hz} |", "|---|---|---|---|---|"]
     for t, thr in enumerate(THRESHOLDS):
         r = summary(e[t])
         lines.append(f"| {thr} | " + " ".join(f"{v:.3f}" for v in r["iou"]) + " | " + " ".join(f"{v:.3f}" for v in r["new_iou"]) + " | "
