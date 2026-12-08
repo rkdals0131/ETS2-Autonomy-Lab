@@ -363,6 +363,11 @@ int main(int argc,char** argv) {
         // mppi:=drive: MPPI's lever takes the place of the tree's lane change command (planning::published_lever), so
         // the planner commands the turn signal.
         if(mppi_mode=="drive") command=true;
+        // mppi_lever_max_age_s: MPPI's lever counts while its scene is at most this old. Longer than drive_speed's
+        // mppi_max_age_s so a late answer does not hand the lane change command to the tree between two answers.
+        mppi::Settings lever_settings{1.0};
+        lever_settings.max_age_s=node->declare_parameter("mppi_lever_max_age_s",lever_settings.max_age_s);
+        if(!std::isfinite(lever_settings.max_age_s) || lever_settings.max_age_s<=0) throw std::runtime_error("mppi_lever_max_age_s must be finite and positive");
         c.commands_signal=command;
         const planning::policy::ModelFunction run_model=[&model](const float* obs,const float* mask) {return model.run(obs,mask);};
         const auto started=Clock::now();
@@ -656,10 +661,10 @@ int main(int argc,char** argv) {
             }
             // MPPI's lever while its newest answer is fresh: in drive it takes the place of the tree's lane change
             // command (planning::published_lever); in shadow it is recorded beside the tree's.
-            std::optional<int> mppi_lever;std::string mppi_branch;
+            std::optional<int> mppi_lever,newest_lever;std::string mppi_branch;
             if(mppi) {
                 std::lock_guard lock(lever_mutex);
-                mppi_lever=lever_watch.at(steady_ns(now),mppi::Settings{});mppi_branch=lever_watch.branch;
+                mppi_lever=lever_watch.at(steady_ns(now),lever_settings);newest_lever=lever_watch.lever;mppi_branch=lever_watch.branch;
             }
             c.planner_lever=mppi_mode=="drive"?mppi_lever:std::nullopt;
             c.begin();recorder.seen.clear();
@@ -695,10 +700,11 @@ int main(int argc,char** argv) {
             const int tree_command=planning::turn_signal_command(c);
             const auto lever=planning::published_lever(c);
             if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(lever.command);turn_signal->publish(wanted);}
-            // Each change of the command, its source, MPPI's lever or the tree's command in the log.
-            if(const auto said=std::make_tuple(lever.command,lever.by,mppi_lever,tree_command);said!=said_lever) {
+            // Each change of the command, its source, MPPI's newest lever or the tree's command in the log.
+            if(const auto said=std::make_tuple(lever.command,lever.by,newest_lever,tree_command);said!=said_lever) {
                 std::cout<<"Lever: "<<(command?"":"(not commanded) ")<<lever.command<<" by "<<planning::lever_by_name(lever.by)<<"; the tree's command "<<tree_command
-                         <<", MPPI's lever "<<(mppi_lever?std::to_string(*mppi_lever)+" (branch "+mppi_branch+", "+mppi_mode+")":std::string(mppi?"none fresh":"off"))<<std::endl;
+                         <<", MPPI's lever "<<(newest_lever?std::to_string(*newest_lever)+" (branch "+mppi_branch+", "+mppi_mode+(mppi_lever?")":", older than mppi_lever_max_age_s)")
+                                                       :std::string(mppi?"none":"off"))<<std::endl;
                 said_lever=said;
             }
             // The manual booth's presses asked so far (only with toll_activate; it rises only with

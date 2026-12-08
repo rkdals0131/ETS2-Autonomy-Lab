@@ -196,7 +196,7 @@ End DriveSession::session(double set_speed) {
     drive_debug::HeldChange winner_said,mpc_status_said;
     Clock::time_point next_debug=started,frame_window_end=started+1s;
     double frame_ms=NAN,frame_ms_max=NAN,frame_ms_window=0,debug_ms=NAN;
-    resume_speed=set_speed;
+    resume_speed=set_speed;mppi_driving=false;
     for(FramePacer pacer(node,frame_pacing);!stopped() && rclcpp::ok();) {
         const auto now=pacer.wait([&](Clock::time_point since) {return frame_fresh(since);},[&] {return frame_complete();});
         // This frame's inputs (frame_inputs.hpp): nothing below spins, so they are the live
