@@ -202,7 +202,9 @@ struct CitySim::Log {
 };
 
 CitySim::CitySim(CityConfig config):cfg_(std::move(config)) {
+    const auto t0=std::chrono::steady_clock::now();
     graph_=Graph::load(cfg_.graph_file,cfg_.junction_dump,cfg_.complete_prefabs);
+    graph_load_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
 
 CitySim::~CitySim()=default;
@@ -213,6 +215,7 @@ const planning::YieldDecision& CitySim::yield_other() const {return planner_->c.
 std::string CitySim::decision() const {return planner_?planner_->c.decision:"";}
 
 void CitySim::reset() {
+    const auto reset_start=std::chrono::steady_clock::now();
     signals_.reset(graph_,cfg_.seed,cfg_.signal_plans);
     planner_=std::make_unique<Planner>();
     auto& P=*planner_;
@@ -262,6 +265,13 @@ void CitySim::reset() {
     held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
+    policy_.reset();traj_=TrajFollow{};stack_turn_=false;
+    if(!cfg_.traj_policy.empty()) {
+        if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
+        if(cfg_.out_dir.empty()) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
+        std::filesystem::create_directories(cfg_.out_dir);
+        policy_=std::make_unique<LineProcess>(cfg_.traj_policy,(std::filesystem::path(cfg_.out_dir)/"policy.log").string());
+    }
     // Lane files.
     if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
     else {
@@ -355,17 +365,12 @@ void CitySim::reset() {
         if(cfg_.planner_debug) log_->planner_debug.open((std::filesystem::path(cfg_.out_dir)/"planner_debug.jsonl").string(),std::ios::binary);
         log_->trace.reserve(size_t(cfg_.episode_s/control_dt)+2);
     }
-    policy_.reset();traj_=TrajFollow{};stack_turn_=false;
-    if(!cfg_.traj_policy.empty()) {
-        if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
-        if(!log_) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
-        policy_=std::make_unique<LineProcess>(cfg_.traj_policy,(std::filesystem::path(cfg_.out_dir)/"policy.log").string());
-    }
     // The trace also for the intent's self-check (check_intents).
     c.trace=cfg_.planner_debug || c.yield_settings.intent!=planning::YieldSettings::Intent::Off;
     intent_checks_.clear();intent_keys_.clear();
     plan_tick();
     wall_start_=std::chrono::steady_clock::now();
+    metrics_.reset_ms=std::chrono::duration<double,std::milli>(wall_start_-reset_start).count();
 }
 
 // The yield's intent verdicts against what the AI then does, each planner tick: every vehicle the
@@ -1966,7 +1971,11 @@ void CitySim::write_log() {
         while(!L.past.empty() && L.past.front().first<t_-cfg_.sample_past_s-.15) L.past.pop_front();
     }
     // A scene every sample_every_s (counted in 20 ms frames: on the episode's 0.5 s marks).
-    if(scenes && frame_%std::max(1LL,(long long)std::llround(cfg_.sample_every_s/control_dt))==0) sample_scene();
+    if(scenes && frame_%std::max(1LL,(long long)std::llround(cfg_.sample_every_s/control_dt))==0) {
+        const auto s0=std::chrono::steady_clock::now();
+        sample_scene();
+        metrics_.scene_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-s0).count();
+    }
     if(t_+1e-9<L.next) return;
     L.next+=cfg_.log_dt;
     nlohmann::json r;
@@ -2155,6 +2164,7 @@ void CitySim::ask_policy(const nlohmann::json& scene) {
         return;
     }
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    if(metrics_.policy_calls==0) metrics_.policy_first_ms=ms;
     ++metrics_.policy_calls;metrics_.policy_ms+=ms;metrics_.policy_max_ms=std::max(metrics_.policy_max_ms,ms);
     stack_turn_=a.value("stack",false);
     if(stack_turn_) {traj_.clear();return;}
@@ -2185,6 +2195,7 @@ void CitySim::finish() {
     if(!log_) return;
     auto& L=*log_;auto& P=*planner_;
     // Samples with their whole future (C7 v2: every sample_step_s to sample_future_s, hitch included).
+    const auto samples_start=std::chrono::steady_clock::now();
     if(cfg_.samples && !L.scenes.empty()) {
         std::ofstream out((std::filesystem::path(cfg_.out_dir)/"samples.jsonl").string(),std::ios::binary);
         const bool standing_after_arrival=metrics_.end_reason=="arrived";
@@ -2230,6 +2241,7 @@ void CitySim::finish() {
         }
         write_samples_meta();
     }
+    metrics_.samples_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-samples_start).count();
     nlohmann::json m;
     m["end_reason"]=metrics_.end_reason;
     if(!metrics_.collision.is_null()) m["collision"]=metrics_.collision;
@@ -2260,6 +2272,8 @@ void CitySim::finish() {
     m["counts"]={{"control_steps",metrics_.control_steps},{"planner_ticks",metrics_.planner_ticks},{"provider_calls",metrics_.provider_calls},{"lane_reloads",metrics_.lane_reloads},
                  {"planner_lane_loads",metrics_.planner_lane_loads}};
     m["provider_start_ms"]=round_to(metrics_.provider_start_ms,1);
+    m["phase_ms"]={{"graph_load",round_to(graph_load_ms_,.1)},{"reset",round_to(metrics_.reset_ms,.1)},{"scene",round_to(metrics_.scene_ms,.1)},
+                   {"policy_first",round_to(metrics_.policy_first_ms,.1)},{"samples",round_to(metrics_.samples_ms,.1)}};
     m["yield_intent"]={{"mode",cfg_.yield_intent},{"match",cfg_.intent_match},{"uid",cfg_.intent_uid},{"vehicles",cfg_.intent_vehicles},
                        {"junction_ticks",metrics_.intent_junction_ticks},{"differs_ticks",metrics_.intent_differs_ticks},
                        {"leaves_checked",metrics_.intent_leaves_checked},{"leaves_passed",metrics_.intent_leaves_passed},

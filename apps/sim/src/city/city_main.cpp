@@ -155,6 +155,10 @@ int main(int argc,char** argv) {
                      <<l.changes_done<<" done, "<<l.changes_interrupted<<" interrupted; "<<m.samples_written<<" samples"<<std::endl;
         }
         for(const auto& s:m.stops) std::cout<<"  stop t "<<s.t<<" s for "<<s.duration<<" s: "<<s.cause<<(s.detail.empty()?"":" - "+s.detail)<<std::endl;
+        std::cout<<"Time: graph load "<<std::setprecision(2)<<sim.graph_load_ms()/1000<<" s, reset "<<m.reset_ms/1000<<" s (provider start "<<m.provider_start_ms/1000
+                 <<" s), loop "<<m.wall_s<<" s (control "<<m.control_ms/1000<<", traffic "<<m.traffic_ms/1000<<", planner "<<m.planner_ms/1000<<", provider "<<m.provider_ms/1000
+                 <<", logs "<<m.log_ms/1000<<" of which scenes "<<m.scene_ms/1000<<" of which policy "<<m.policy_ms/1000<<", first call "<<m.policy_first_ms/1000
+                 <<"), samples "<<m.samples_ms/1000<<" s"<<std::endl;
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<"sim_city: "<<e.what()<<std::endl;

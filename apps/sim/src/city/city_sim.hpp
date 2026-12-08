@@ -183,8 +183,11 @@ struct CityMetrics {
     } lateral;
     long long samples_written=0;
     // The trajectory policy's answers, their time (sim_city waits for each) and the slowest.
-    long long policy_calls=0;double policy_ms=0,policy_max_ms=0;
+    long long policy_calls=0;double policy_ms=0,policy_max_ms=0,policy_first_ms=0;
     double provider_ms=0,planner_ms=0,traffic_ms=0,acc_ms=0,provider_start_ms=0,control_ms=0,match_ms=0,log_ms=0;
+    // Outside the step loop: reset() (provider start included), the samples' futures written by finish().
+    // scene_ms: sample_scene (its policy call included), inside log_ms.
+    double reset_ms=0,scene_ms=0,samples_ms=0;
     std::vector<StopEvent> stops;
     std::string end_reason;
     nlohmann::json collision;                  // The collision's record (who, which part, where); null without
@@ -250,6 +253,7 @@ public:
     Signals& signals() {return signals_;}
     CityTraffic& traffic() {return traffic_;}
     const CityMetrics& metrics() const {return metrics_;}
+    double graph_load_ms() const {return graph_load_ms_;}
     double time() const {return t_;}
     struct Ego {double x,y,z,yaw,v,a,hitch;};
     Ego ego() const {return {x_,y_,z_,yaw_,v_,a_,hitch_};}
@@ -297,6 +301,7 @@ private:
     bool stopped_=false;StopEvent stop_now_;double moving_since_=0;
     double last_front_s_=NAN;long long last_front_path_=0;
     std::chrono::steady_clock::time_point wall_start_;
+    double graph_load_ms_=0;
     struct Log;std::unique_ptr<Log> log_;
     void start_pose();
     void provider_update();
