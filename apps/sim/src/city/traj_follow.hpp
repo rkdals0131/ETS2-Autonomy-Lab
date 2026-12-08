@@ -55,4 +55,20 @@ private:
     double slope(double s) const;
 };
 
+// A policy's own controls (sim_city --direct-control): the steering in applied units at t0 + i dt (linear
+// between, its slope the rate) and an acceleration request per step of dt. Past the last step the last
+// steering and request stay.
+class DirectControl {
+public:
+    struct Now {double steer=0,rate=0,accel=0;};
+    // Fewer than two steering points or no request: the previous controls stay.
+    void set(double t0,double dt,std::vector<double> steer,std::vector<double> accel);
+    bool ready() const {return steer_.size()>=2 && !accel_.empty();}
+    void clear() {steer_.clear();accel_.clear();}
+    Now at(double t) const;
+private:
+    double t0_=0,dt_=.1;
+    std::vector<double> steer_,accel_;
+};
+
 } // namespace city

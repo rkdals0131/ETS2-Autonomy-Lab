@@ -433,7 +433,7 @@ def main(argv=None):
         t = time.perf_counter()
         TIMES["write"] += t - t_answer
         if dump:
-            dump.write(json.dumps({"scene": json.loads(line), "answer": answer}, separators=(",", ":")) + "\n")
+            dump.write('{"scene":' + line.strip() + ',"answer":' + json.dumps(answer, separators=(",", ":")) + "}\n")
             t_dumped = time.perf_counter()
             TIMES["dump"] += t_dumped - t
             t = t_dumped

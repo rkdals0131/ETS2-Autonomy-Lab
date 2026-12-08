@@ -3,7 +3,7 @@
   closed_loop.py plan    --maps <dir> --out <plan.json> --policies teacher,teacher_b,replay,route_cv,rule_stop,
                          rule_stop_nolights,net=<model.pt>[,net2=<model.pt>] [--net-args "--score on"]
                          [city_batch.py plan's options]
-  closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>] [--resident-provider]
+  closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>] [--no-resident-provider]
   closed_loop.py summary --out <dir> [--plan <plan.json>]
 
 Every base run (city_batch.py plan: strip, route, start lane, seed, options) once per policy, in
@@ -352,12 +352,13 @@ def main(argv=None):
     r.add_argument("--out", required=True)
     r.add_argument("--jobs", type=int, default=10)
     r.add_argument("--exe", default="apps/sim/build/sim_city.exe")
-    r.add_argument("--provider", default="apps/sim/out/provider-12bd984/map_lane_provider.dll")
+    r.add_argument("--provider", default="bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll")
     r.add_argument("--game", default=CB.DEFAULT_GAME)
     r.add_argument("--python", default=str(PY), help="the policies' Python (numpy; torch for net)")
     r.add_argument("--cwd", default=None, help="the simulator's working folder: the plan's relative paths (maps, dotnet) resolve there")
-    r.add_argument("--resident-provider", action="store_true",
-                   help="one provider per job slot for all its runs (the --provider build must have --serve); the same lane files as a provider per run")
+    r.add_argument("--resident-provider", action=argparse.BooleanOptionalAction, default=True,
+                   help="one provider per job slot for all its runs (the --provider build must have --serve); the same lane files as a provider per run. "
+                   "--no-resident-provider: a provider per run (a build without --serve, e.g. provider-12bd984)")
     s = sub.add_parser("summary")
     s.add_argument("--out", required=True)
     s.add_argument("--plan", default=None)

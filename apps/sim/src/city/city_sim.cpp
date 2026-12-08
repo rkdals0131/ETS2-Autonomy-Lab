@@ -268,7 +268,7 @@ void CitySim::reset() {
     held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
-    policy_.reset();traj_=TrajFollow{};stack_turn_=false;policy_lever_.reset();
+    policy_.reset();traj_=TrajFollow{};direct_.clear();stack_turn_=false;policy_lever_.reset();
     if(!cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
         if(cfg_.out_dir.empty()) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
@@ -641,7 +641,8 @@ void CitySim::lateral_frame() {
                                          {"offset_m",round_to(P.goal.offset,.01)},{"heading_error",round_to(P.goal.heading_error,.001)}}.dump()<<"\n";
     P.lane_replaced=false;
     P.steering=P.lcc.state==Lcc::Active;P.lane_frame=P.lane && P.fit.on_lane;
-    if(!P.steering) P.eps.reset();
+    const bool direct=direct_now();
+    if(!P.steering && !direct) P.eps.reset();
     // The steering: the LCC MPC (the baseline pure pursuit for bad inputs), the merge's path as reference.
     P.reference={0,0,0};
     double wheel=0,rate=0;
@@ -669,6 +670,11 @@ void CitySim::lateral_frame() {
     // The relative steering input (relative_steering: VirtualEps from the applied steering); 0 when LCC
     // does not steer (the stick let go).
     P.input=P.steering?P.eps.command(P.steering_target,P.steering_rate,plant_.applied,v_,control_dt,eps_settings(drive_defaults)):0;
+    // The policy's own steering through the same steering loop, whatever LCC's state.
+    if(direct) {
+        const auto now=direct_.at(t_);
+        P.input=P.eps.command(std::clamp(now.steer,-1.0,1.0),now.rate,plant_.applied,v_,control_dt,eps_settings(drive_defaults));
+    }
     if(P.lane) lane_s_=P.lane->progress;
     // Nobody steering while moving: the episode ends (lane_departure).
     if(!P.steering && v_>1) {if(lcc_off_since_<0) lcc_off_since_=t_;} else lcc_off_since_=-1;
@@ -1523,6 +1529,7 @@ void CitySim::control() {
     }
     // An external trajectory: the chain above runs on the truck's state but the trajectory makes the request.
     if(policy_ && traj_.ready()) target=traj_.accel(t_,x_,y_,v_,P.style.accel_mps2);
+    if(direct_now()) target=std::clamp(direct_.at(t_).accel,-traj_.gains.brake_max,P.style.accel_mps2);
     a_+=(target-a_)*control_dt/.4;
     v_=std::max(0.0,v_+a_*control_dt);
     if(v_==0) a_=std::max(0.0,a_);
@@ -2168,18 +2175,18 @@ void CitySim::sample_scene() {
     scene["decision"]=c.decision;
     scene["teacher"]={{"want_side",c.want_side},{"yield_wait",c.yield_stop.stop}};
     if(policy_) {
+        scene["pose"]={x_,y_,yaw_};
         ask_policy(scene);
+        scene.erase("pose");
         if(!L.trace.empty()) L.trace.back().stack=stack_turn_;
     }
     if(cfg_.samples) L.scenes.push_back({t_,std::move(scene)});
 }
 
-void CitySim::ask_policy(const nlohmann::json& scene) {
-    nlohmann::json q=scene;
-    q["pose"]={x_,y_,yaw_};
+void CitySim::ask_policy(nlohmann::json& scene) {
     const auto t0=std::chrono::steady_clock::now();
     nlohmann::json a;
-    try {a=nlohmann::json::parse(policy_->ask(q.dump()));}
+    try {a=nlohmann::json::parse(policy_->ask(scene.dump()));}
     catch(const std::exception& e) {
         done_=true;metrics_.end_reason=std::string("policy_error: ")+e.what();
         return;
@@ -2190,7 +2197,11 @@ void CitySim::ask_policy(const nlohmann::json& scene) {
     stack_turn_=a.value("stack",false);
     policy_lever_.reset();
     if(a.contains("lever")) policy_lever_=std::clamp(a.at("lever").get<int>(),-1,1);
-    if(stack_turn_) {traj_.clear();return;}
+    if(stack_turn_) {traj_.clear();direct_.clear();return;}
+    if(cfg_.direct_control && a.contains("controls")) {
+        const auto& u=a.at("controls");
+        direct_.set(t_,u.value("dt",.1),u.value("steer",std::vector<double>{}),u.value("accel",std::vector<double>{}));
+    }
     std::vector<TrajFollow::Point> pts;
     const double c=std::cos(yaw_),s=std::sin(yaw_);
     if(a.contains("traj")) {

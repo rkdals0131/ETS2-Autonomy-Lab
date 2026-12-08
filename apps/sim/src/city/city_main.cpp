@@ -28,6 +28,7 @@
 //             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
 //            [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
 //            [--traj-policy "<command line>" (an external trajectory drives the truck, CityConfig::traj_policy)] [--traj-no-lever]
+//            [--direct-control (the answers' controls drive the truck, CityConfig::direct_control)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -58,7 +59,7 @@ int main(int argc,char** argv) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
             static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
-                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever"};
+                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--direct-control"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
             if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
@@ -128,7 +129,7 @@ int main(int argc,char** argv) {
             throw std::runtime_error("sample spacings must be positive");
         cfg.map_name=get("--map-name");cfg.commit=get("--commit");cfg.commit_dirty=get("--commit-dirty","0")=="1";
         cfg.provider_pipe=get("--provider-pipe");
-        cfg.traj_policy=get("--traj-policy");cfg.traj_lever=!opt.count("--traj-no-lever");
+        cfg.traj_policy=get("--traj-policy");cfg.traj_lever=!opt.count("--traj-no-lever");cfg.direct_control=opt.count("--direct-control")>0;
         // The provider runs as a child process: absolute paths.
         for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
             if(!path->empty()) *path=std::filesystem::absolute(*path).string();

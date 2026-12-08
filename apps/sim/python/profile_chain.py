@@ -310,7 +310,7 @@ def measure(args):
     n_e = _sub(sim_out / "s94-eval/plan-r2.json", out / "plan-r2u.json", lambda r: [x for x in r if x["policy"] == "r2u-100k"])
     print(f"plans: plan-a first {n_a} runs, r2u-100k closed loop {n_e} runs", flush=True)
     cl = [sys.executable, str(ROOT / "apps/sim/python/closed_loop.py"), "run", "--exe", args.exe, "--provider", str(Path(args.provider or sim_out / "provider-12bd984/map_lane_provider.dll")),
-          "--python", py, "--cwd", str(data)]
+          "--no-resident-provider", "--python", py, "--cwd", str(data)]
 
     def step(name, cmd, cwd=None, log=None):
         if name in steps:

@@ -140,6 +140,10 @@ struct CityConfig {
     // An answer with "lever" (-1 left, 0, 1 right) presses the lever in place of the planner's lane change
     // command until an answer without it; the planner's junction turn signal stays while that lever is 0.
     bool traj_lever=true;
+    // An answer's "controls" {"dt": s, "steer": [applied steering at 0, dt, ...], "accel": [request per step]}
+    // drive the truck through the steering loop and the plant in place of the trajectory's follower; the
+    // trajectory still sets the lane in use. Answers without them: the follower.
+    bool direct_control=false;
 };
 
 struct StopEvent {
@@ -354,8 +358,9 @@ private:
     void write_log();
     void sample_scene();
     void write_samples_meta() const;
-    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false;std::optional<int> policy_lever_;
-    void ask_policy(const nlohmann::json& scene);
+    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;DirectControl direct_;bool stack_turn_=false;std::optional<int> policy_lever_;
+    bool direct_now() const {return policy_ && !stack_turn_ && direct_.ready();}
+    void ask_policy(nlohmann::json& scene);
 };
 
 // SHA-256 of a byte string as 64 hex digits (samples.meta.json's behavior_xml_sha256).

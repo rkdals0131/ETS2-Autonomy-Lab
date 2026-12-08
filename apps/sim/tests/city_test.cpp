@@ -1303,6 +1303,30 @@ void CityTrajFollow() {
     CHECK_NEAR(f.accel(2,10.5,0,.8,1),1.5*(0-.8)+.5*(10-10.5),1e-9);
 }
 
+// A policy's controls from t 5 every 0.1 s: steering 0, 0.1, 0.3 (linear between, the slope the rate), requests 1, -2.
+void CityDirectControl() {
+    city::DirectControl d;
+    CHECK(!d.ready());
+    d.set(5,.1,{0,.1,.3},{1,-2});
+    CHECK(d.ready());
+    // 5.05: halfway to 0.1 at 0.1 / 0.1 s = 1 /s, first request.
+    auto n=d.at(5.05);
+    CHECK_NEAR(n.steer,.05,1e-9);CHECK_NEAR(n.rate,1,1e-9);CHECK_NEAR(n.accel,1,1e-12);
+    // 5.15: 0.1 + 0.5 x 0.2 = 0.2 at 2 /s, second request.
+    n=d.at(5.15);
+    CHECK_NEAR(n.steer,.2,1e-9);CHECK_NEAR(n.rate,2,1e-9);CHECK_NEAR(n.accel,-2,1e-12);
+    // Past the last point: 0.3, rate 0, the last request; before the first: the first point.
+    n=d.at(6);
+    CHECK_NEAR(n.steer,.3,1e-12);CHECK_NEAR(n.rate,0,1e-12);CHECK_NEAR(n.accel,-2,1e-12);
+    CHECK_NEAR(d.at(4).steer,0,1e-12);
+    // A non-finite value or one steering point: the previous controls stay.
+    d.set(7,.1,{0,std::nan("")},{1});
+    d.set(7,.1,{.5},{1});
+    CHECK_NEAR(d.at(5.15).steer,.2,1e-9);
+    d.clear();
+    CHECK(!d.ready());
+}
+
 // The plant of city_sim.cpp's control(): the acceleration follows the request with a 0.4 s lag, no rolling back.
 struct LagPlant {
     double x=0,v=0,a=0;
@@ -1454,7 +1478,7 @@ void CityTrajKeepsTheTargetLane() {
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
-        {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},
+        {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityDirectControl",CityDirectControl},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},

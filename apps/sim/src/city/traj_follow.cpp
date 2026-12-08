@@ -103,4 +103,26 @@ std::optional<LaneMerge::Reference> TrajFollow::reference(double s) const {
     return LaneMerge::Reference{d,std::atan(k),dk/std::pow(1+k*k,1.5)};
 }
 
+void DirectControl::set(double t0,double dt,std::vector<double> steer,std::vector<double> accel) {
+    if(steer.size()<2 || accel.empty() || !(dt>0) || !std::isfinite(t0)) return;
+    for(const double v:steer) if(!std::isfinite(v)) return;
+    for(const double v:accel) if(!std::isfinite(v)) return;
+    t0_=t0;dt_=dt;steer_=std::move(steer);accel_=std::move(accel);
+}
+
+DirectControl::Now DirectControl::at(double t) const {
+    if(!ready()) return {};
+    const double f=std::max(0.0,(t-t0_)/dt_);
+    const size_t last=steer_.size()-1;
+    Now out;
+    if(f>=double(last)) {out.steer=steer_.back();out.rate=0;}
+    else {
+        const size_t i=size_t(f);
+        out.rate=(steer_[i+1]-steer_[i])/dt_;
+        out.steer=steer_[i]+(f-double(i))*(steer_[i+1]-steer_[i]);
+    }
+    out.accel=accel_[std::min(accel_.size()-1,size_t(f))];
+    return out;
+}
+
 } // namespace city
