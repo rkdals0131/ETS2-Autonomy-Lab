@@ -186,7 +186,7 @@
   - **미리보기 정차 감속**: `LidarRangeSchedule`을 `MotionSchedule`(`bridge/windows/messages.hpp`)로 바꾸고, 카메라마다 하나씩 쓰는 `PreviewSchedule`을 더했습니다. 움직이는 동안은 core가 `preview_hz`로 렌더한 미리보기를 모두 내고, 서 있을 때(이동 0.10 m·회전 1° 미만, 라이다와 같은 기준)는 `preview_still_hz`로 냅니다. 건너뛴 미리보기는 `preview/camera_info`도 같이 빠집니다. core는 서 있어도 `preview_hz`로 렌더하고, 줄어드는 것은 relay의 JPEG 인코딩과 발행입니다. `preview_still_hz`가 없으면 `preview_hz`와 같아 다른 설정은 그대로입니다. 런처는 `relay.local.json`에 `preview_hz` 2.0·`preview_still_hz` 0.2를 넣고 `bridge.local.json`이 이깁니다. `bridge/configure.py`가 만드는 설정에서 `preview_hz` 10을 뺐습니다(relay를 혼자 띄우면 예전처럼 10 Hz).
   - **`zone_detour` 스위치**: `launcher.local.json`에 `"zone_detour": true`를 적으면 `drive_speed`에 `-p zone_detour:=true`가 넘어갑니다. 창 UI는 없고, 기본은 꺼짐입니다.
   - **시험**: `messages_test` 22건(새 3건: 정차 감속 시각을 손으로 푼 값, 건너뛴 미리보기와 camera_info, libjpeg-turbo로 디코드하는 JPEG 왕복), 런처 시험 55건.
-  - **jpegli**: conda-forge win-64 `libjxl` 0.13.0에는 jpegli 헤더·라이브러리가 없고(`jxl.dll`에 `jpegli_` 심볼 0개), `libjxl-tools`에도 없으며, `jpegli` 패키지도 없습니다. 그래서 인코더는 바꾸지 않았습니다. JPEG는 미리보기에만 쓰고(core의 절반 해상도, C_FW 기준 644×360), 원본 해상도 영상은 `image_raw`(rgb8)라 인코딩 부하는 카메라 수 × `preview_hz`입니다.
+  - **jpegli**: conda-forge win-64 `libjxl` 0.13.0에는 jpegli 헤더·라이브러리가 없고(`jxl.dll`에 `jpegli_` 심볼 0개), `libjxl-tools`에도 없으며, `jpegli` 패키지도 없습니다. 그래서 인코더는 바꾸지 않았습니다. JPEG는 미리보기에만 쓰고(녹화의 `preview/camera_info`로는 원본 해상도: C_FW·C_FN 1288×720, C_RL·C_RR 968×540; 처음에 적은 "절반 해상도 644×360"은 틀림), 원본 해상도 영상은 `image_raw`(rgb8)라 인코딩 부하는 카메라 수 × `preview_hz`입니다.
   - **측정**(저장소 밖에서 jpegli를 빌드해 잼; 녹화에는 카메라 토픽이 없어 원본은 옛 무손실 캡처 13장을 644×360으로 맞춘 것이라 지금 미리보기와 다를 수 있음):
 
     | 설정 | 크기(WIC 0.8 대비) | PSNR | SSIM | 인코딩 |
@@ -203,6 +203,10 @@
 - 2026-12-08 설치: S95 감속·스위치로 `ets2_relay`를 다시 빌드해 설치했습니다(4 min 26 s). `ets2_relay` ctest 4/4(`messages_test` 포함), 런처 시험 55건 통과. 런처를 다시 켜면 적용됩니다.
 - 2026-12-08 S94 DAgger 2회차(작업 트리, 게임 없이). 도착으로 끝나면 마지막 8 s가 표본이 되지 못해 목적지에 서는 라벨이 거의 없던 것을 고쳤고, `r2-100k` 완주 8/36(가중치 없는 판 9/36), 목적지 지남 0, 충돌 21(17)이 거의 다 앞차 추돌입니다. 표는 apps/sim README "2회차".
 - 2026-12-08 사용자 결정: jpegli는 넣지 않습니다("jpegli는 철폐"). 카메라 미리보기 JPEG는 WIC 0.8 그대로입니다. 측정과 빌드 비용은 위 S95 기록에 남깁니다. 이어서 사용자가 게임을 켭니다(S84–S95 설치본).
+- 2026-12-08 녹화 용량(사용자: "용량 왜이렇게 커??"). `20261208-130432` 센서 녹화 137 s가 717 MB(18.8 GB/h)였습니다.
+  - 토픽별(압축 전): `/ets2/perception/obstacles` 548 MiB(57 %, 9.3 Hz × 440 KiB: 점마다 `geometry_msgs/Point` double 3개, zstd로 1.1배밖에 안 줄어듦), `/ets2/ground_truth/traffic` 179 MiB(19 %, 56 Hz × 24 KiB, 메시지마다 차 약 102대인데 150 m 안은 17 %, 거리 중앙값 364 m), 라이다 거리 영상 3개 76 MiB, 카메라 미리보기 4개 60 MiB(1.1 Hz, C_FW 128 KiB), 나머지 약 95 MiB.
+  - 사용자 결정으로 obstacles를 녹화에서 뺐습니다(`1c5036e`, 런처를 다시 켜면 적용). 기록된 거리 영상·beams·GT로 다시 만들 수 있습니다.
+  - obstacles를 뺀 같은 녹화를 0.75 MiB 청크로 다시 압축해 본 추정: zstd 수준 −5에서 3.44 GB/h, 1에서 3.01, 3에서 2.83, 6에서 2.75 GB/h. 그 가운데 카메라 미리보기(JPEG라 압축 안 됨) 1.66 GB/h, 라이다 거리 영상 0.55, traffic 0.40(수준 3이면 0.28), 나머지 상태 토픽 약 0.8 GB/h. 앞서 말한 "8 GB/h"는 압축 전 크기로 잘못 셈한 것입니다.
 
 ## 남은 일
 
