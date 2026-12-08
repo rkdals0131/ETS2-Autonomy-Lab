@@ -7,7 +7,8 @@ Poses: control/rig_model.hpp's midpoint rig_step (mppi.rollout's sums), the hitc
 
 Branches: lateral (the route line, the lane beside it on the left, on the right: road.Stations) x
 longitudinal (go; yield: stop the front YIELD_SHORT_M short of the first junction conflict point
-ahead; stop: stop at the nearest stop line). The samples are noise around candidates from a list of
+ahead that a crossing hypothesis comes within YIELD_NEAR_M of; stop: stop the front stop_margin_m short of
+the nearest line the planner stops for or that turns amber or red within the horizon). The samples are noise around candidates from a list of
 seed providers (a mixture of proposal distributions): NominalProvider gives every branch's last
 weighted mean shifted to now, GeometricProvider every branch's tracker seed (pure pursuit to its
 lateral target, IDM to the reference speed or to its line); each provider gets a share of the samples
@@ -38,6 +39,7 @@ LATERAL = ("lane", "left", "right")
 LATERAL_SIDE = {"left": -1, "lane": 0, "right": 1}
 LONGITUDINAL = ("go", "yield", "stop")
 YIELD_SHORT_M = 3.0
+YIELD_NEAR_M = 6.0
 KEEP_PROBE_M = 30.0
 
 
@@ -66,6 +68,7 @@ class Config:
     w_edge: float = 300.0
     w_speed: float = 0.3
     w_over_speed: float = 3.0
+    ramp_accel: float = 1.0        # the speed reference rises from the speed now at most this fast (m/s^2)
     w_lat_acc: float = 30.0
     lat_acc_free: float = 1.8
     w_accel: float = 0.3
@@ -79,9 +82,13 @@ class Config:
     w_rear: float = 10.0
     rear_m: float = 2.0
     rear_s: float = 0.6
+    stop_margin_m: float = 2.0     # the front bumper stands this far before a stop line (as drive_speed)
+    stop_decel: float = 1.5        # the stop and yield branches' reference speed: sqrt(2 stop_decel gap)
+    w_stop_over: float = 50.0      # per step, per m^2 of the front past a stop or yield branch's target
     w_line: float = 5000.0
     w_line_over: float = 200.0
-    line_tolerance_m: float = 0.5
+    line_tolerance_m: float = 0.0
+    red_after_s: float = 1.0       # a red window counts this long past its end
     w_amber: float = 800.0
     w_terminal: float = 300.0
     terminal_decel: float = 2.0
@@ -93,15 +100,19 @@ class Config:
     trailer_circles: int = 10
 
 
-IDM_ACCEL, IDM_DECEL, IDM_GAP_M, IDM_HEADWAY_S, LINE_SHORT_M = 1.0, 1.5, 2.0, 1.0, 1.0
+IDM_ACCEL = 1.0
+STOP_GAIN = 1.5             # 1/s on the speed above the stopping profile
+STAND_M, STAND_DECEL = 0.3, 1.5
 PURSUIT_MIN_M, PURSUIT_S, PURSUIT_TAU_S = 10.0, 1.8, 0.3
 TRACKER_STEPS = 2           # the tracker holds each input this many steps
 
 
 def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref):
     """Nominal inputs [B, T, 2] for B branches (numpy): pure pursuit to the lateral target (targets
-    [B, N] per station), IDM toward v_ref [N] or to a standing line in front-bumper s (lines [B], NaN
-    none). The inputs go through the rollout's delay, lag and limits."""
+    [B, N] per station), IDM's free road term toward v_ref [N] (from standstill too), and for a branch
+    with a target in front-bumper s (lines [B], NaN none) no faster than the stopping profile
+    sqrt(2 stop_decel gap), braking STAND_DECEL within STAND_M of it. The inputs go through the rollout's
+    delay, lag and limits."""
     b = len(targets)
     x, y, yaw = np.zeros(b), np.zeros(b), np.zeros(b)
     v = np.full(b, max(v0, 0.0))
@@ -129,10 +140,10 @@ def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, ta
         rate = np.clip((want - delta) / PURSUIT_TAU_S, -STEER_RATE_MAX, STEER_RATE_MAX) if t >= hold else np.zeros(b)
         ks = np.clip(np.round((s - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
         a_cmd = IDM_ACCEL * (1 - (v / np.maximum(v_ref[ks], 0.5)) ** 4)
-        gap = lines - (s + SC.EGO_FRONT_M) - LINE_SHORT_M
-        star = IDM_GAP_M + v * IDM_HEADWAY_S + v * v / (2 * math.sqrt(IDM_ACCEL * IDM_DECEL))
-        with np.errstate(invalid="ignore", divide="ignore"):
-            a_line = np.where(gap > 0.5, a_cmd - (star / np.maximum(gap, 0.5)) ** 2, np.where(v > 0.3, -3.0, -1.0))
+        gap = lines - (s + SC.EGO_FRONT_M)
+        with np.errstate(invalid="ignore"):
+            v_stop = np.sqrt(2 * cfg.stop_decel * np.maximum(gap, 0.0))
+            a_line = np.where(gap > STAND_M, np.minimum(a_cmd, STOP_GAIN * (v_stop - v)), -STAND_DECEL)
         a_cmd = np.where(np.isfinite(lines), a_line, a_cmd)
         a_cmd = np.clip(a_cmd, cfg.accel_min, cfg.accel_max)
         out[:, t:t + TRACKER_STEPS, 0], out[:, t:t + TRACKER_STEPS, 1] = rate[:, None], a_cmd[:, None]
@@ -422,19 +433,32 @@ class RoadMppi:
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
         same = np.zeros(len(cen), dtype=bool)
+        follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
+        s_ego = float(pf.lookup(torch.zeros((1, 2), device=dev))[0][0])
+        s_front0 = s_ego + SC.EGO_FRONT_M
         if len(cen):
             q = pf.lookup(torch.as_tensor(cen.reshape(-1, 2), dtype=torch.float32, device=dev))
             s_o = q[0].reshape(len(cen), -1)
             d_o = q[1].reshape(len(cen), -1)
-            ph = torch.atan2(q[3], q[2]).reshape(len(cen), -1)[:, 0].cpu().numpy()
-            same = (np.cos(yaw[:, 0] - ph) > math.cos(W.SAME_HEADING_RAD)) & (np.abs(d_o[:, 0].cpu().numpy()) < W.SAME_OFFSET_M)
+            ph = torch.atan2(q[3], q[2]).reshape(len(cen), -1).cpu().numpy()
+            way = np.cos(yaw - ph) > math.cos(W.SAME_HEADING_RAD)
+            same = way[:, 0] & (np.abs(d_o[:, 0].cpu().numpy()) < W.SAME_OFFSET_M)
+            # Same-way objects behind the truck, and those entering its lane behind it, brake for it: no
+            # occupancy and no headway (a lane change keeps the rear gap cost).
+            half_lane = 0.5 * float(st.width[int(np.clip(round((s_ego - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))])
+            in_lane = np.abs(d_o.cpu().numpy()) < half_lane
+            first = in_lane.argmax(1)
+            rows = np.arange(len(cen))
+            enters_behind = in_lane.any(1) & (s_o.cpu().numpy()[rows, first] < s_ego) & way[rows, first]
+            follower = (same & (s_o[:, 0].cpu().numpy() < s_ego)) | enters_behind
         cover = self._cover(trailer)
-        raster = W.build_raster(cen, yaw, half, ~same, cfg.dt, float(cover["radius"].max()), dev)
-        s_front0 = float(pf.lookup(torch.zeros((1, 2), device=dev))[0][0]) + SC.EGO_FRONT_M
+        lead = ~follower
+        raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev)
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
-        return {"pf": pf, "st": st, "raster": raster, "same": same, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
-                "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0}
+        return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
+                "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
+                "follower": follower}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -467,15 +491,23 @@ class RoadMppi:
             if span.any() and np.isfinite(arr[span]).all():
                 tgt = np.where(np.isfinite(arr), arr, 0.0)
                 lat[name] = (tgt, side)
-        lines = [ln for ln in w["lines"] if ln.windows and ln.windows[0][0] <= 0.0 and ln.windows[0][2] == "red" and ln.s > w["s_front0"] - 2.0]
+        horizon_s = self.cfg.horizon * self.cfg.dt
+        lines = [ln for ln in w["lines"] if ln.s > w["s_front0"] - 2.0
+                 and (ln.stopped_for or any(start < horizon_s for start, _, _ in ln.windows))]
         stop_line = min((ln.s for ln in lines), default=None)
+        if stop_line is not None:
+            stop_line = max(stop_line - self.cfg.stop_margin_m, w["s_front0"])
         yield_line = None
+        crossing = w["cen"][~w["same"] & ~w["follower"]] if len(w["cen"]) else np.zeros((0, 1, 2))
         for j in scene.get("junctions") or []:
             for c in j.get("conflicts") or []:
                 d = float(c[0])
-                if d - SC.EGO_FRONT_M > 2.0:
-                    s = w["s_front0"] - SC.EGO_FRONT_M + d - YIELD_SHORT_M
-                    yield_line = s if yield_line is None else min(yield_line, s)
+                if d - SC.EGO_FRONT_M <= 2.0 or not len(crossing):
+                    continue
+                if np.hypot(crossing[..., 0] - float(c[1]), crossing[..., 1] - float(c[2])).min() > YIELD_NEAR_M:
+                    continue
+                s = max(w["s_front0"] - SC.EGO_FRONT_M + d - YIELD_SHORT_M, w["s_front0"])
+                yield_line = s if yield_line is None else min(yield_line, s)
         lon = {"go": None}
         if yield_line is not None and (stop_line is None or yield_line < stop_line - 2.0):
             lon["yield"] = yield_line
@@ -522,6 +554,12 @@ class RoadMppi:
         terms["edge"] = cfg.w_edge * (out ** 2).sum(-1)
         # Speed, comfort.
         vref = torch.as_tensor(st.v_ref, dtype=torch.float32, device=dev)[idx]
+        target = torch.as_tensor([math.inf if b.line is None else b.line for b in branches], dtype=torch.float32, device=dev)[branch_of][:, None]
+        gap = target - (s_p + SC.EGO_FRONT_M)
+        vref = torch.minimum(vref, torch.sqrt(2 * cfg.stop_decel * torch.relu(gap)))
+        times = torch.as_tensor(w["times"][1:t_n + 1], dtype=torch.float32, device=dev)
+        vref = torch.minimum(vref, max(w["v0"], 0.0) + cfg.ramp_accel * times[None, :])
+        terms["stop"] = cfg.w_stop_over * torch.relu(-gap) ** 2
         terms["speed"] = cfg.w_speed * (speed - vref) ** 2 + cfg.w_over_speed * torch.relu(speed - vref) ** 2
         curv = torch.tan(delta) / (m.wheelbase_m + m.wheelbase_per_rad2 * delta * delta)
         a_lat = speed * speed * curv
@@ -544,17 +582,18 @@ class RoadMppi:
             gap = so[None] - half[None, None, :, 0] - (s_p[:, :, None] + SC.EGO_FRONT_M)
             ahead = so[None] > s_p[:, :, None]
             need = cfg.headway_m + cfg.headway_s * speed[:, :, None]
-            short = torch.where(beside & ahead, torch.relu(need - gap), torch.zeros_like(gap))
+            leading = torch.as_tensor(~w["follower"][w["same"]], device=dev)[None, None]
+            short = torch.where(beside & ahead & leading, torch.relu(need - gap), torch.zeros_like(gap))
             terms["objects"] = terms["objects"] + cfg.w_headway * (short ** 2).amax(-1)
             rear = s_p[:, :, None] - self.rear_reach - (so[None] + half[None, None, :, 0])
             other_lane = ((w["d_o"][sel][:, 0] - 0.0).abs() > 0.5 * float(st.width[pf.station(torch.zeros(1, device=dev)).item()]))[None, None]
             need_r = cfg.rear_m + cfg.rear_s * vo[None, None]
-            short_r = torch.where(beside & ~ahead & other_lane, torch.relu(need_r - rear), torch.zeros_like(rear))
+            moving_over = torch.as_tensor([b.side != 0 for b in branches], device=dev)[branch_of][:, None, None]
+            short_r = torch.where(beside & ~ahead & other_lane & moving_over, torch.relu(need_r - rear), torch.zeros_like(rear))
             terms["objects"] = terms["objects"] + cfg.w_rear * (short_r ** 2).amax(-1)
         step = {k: v.sum(1) for k, v in terms.items()}
         # Lines (stop in force, lights, route end) on the front bumper's s.
         front = s_p + SC.EGO_FRONT_M
-        times = torch.as_tensor(w["times"][1:t_n + 1], dtype=torch.float32, device=dev)
         line_cost = torch.zeros(k_n, device=dev)
         for ln in w["lines"]:
             over = front > ln.s + cfg.line_tolerance_m
@@ -564,7 +603,7 @@ class RoadMppi:
             bad = torch.zeros(k_n, dtype=torch.bool, device=dev)
             amber = torch.zeros(k_n, dtype=torch.bool, device=dev)
             for start, end, kind in ln.windows:
-                inside = crossed & (tc >= start) & (tc < end)
+                inside = crossed & (tc >= start) & (tc < end + (cfg.red_after_s if kind == "red" else 0.0))
                 if kind == "red" or ln.stopped_for:
                     bad |= inside
                 else:
@@ -663,6 +702,9 @@ class RoadMppi:
                 vs = (wgt[:, None] * speed[sl]).sum(0)
                 ds = (wgt[:, None] * delta[sl]).sum(0)
                 traj = torch.cat((xs[:, :2], ys[:, None], vs[:, None]), 1).cpu().numpy()
+                steer = (ds / WHEEL_PER_APPLIED).cpu().numpy()
+                controls = {"dt": cfg.dt, "steer": [round(float(x), 5) for x in np.append(steer, steer[-1])],
+                            "accel": [round(float(x), 4) for x in u_mean[:, 1].clamp(cfg.accel_min, cfg.accel_max).cpu().numpy()]}
                 plan = np.concatenate(([[x0, y0, yaw0, d0]], torch.stack((xs[:, 0], xs[:, 1], ys, ds), 1).cpu().numpy()))
                 terms = {k: float((wgt * v[sl]).sum()) for k, v in step.items()}
         self.mem.means = new_means
@@ -690,8 +732,14 @@ class RoadMppi:
                            for x, j in zip([x for x, ix in zip(br, members) if len(ix)], best_k)}
         self.last = {"branch": f"{b.lateral}/{b.longitudinal}", "branches": {f"{x.lateral}/{x.longitudinal}": round(float(c_), 1) for x, c_ in zip(br, best_b)},
                      "terms": {k: round(v, 1) for k, v in terms.items()}, "ms": {"world": (t_world - t0) * 1e3, "seed": (t_seed - t_world) * 1e3,
-                     "rollout_cost": (t_cost - t_seed) * 1e3, "total": (t_end - t0) * 1e3}}
-        return {"traj": rows, "lever": b.side}
+                     "rollout_cost": (t_cost - t_seed) * 1e3, "total": (t_end - t0) * 1e3},
+                     "v": round(v0, 2), "off": round(float(pf.lookup(torch.zeros((1, 2), device=dev))[1][0]), 2),
+                     "kept": None if kept is None else f"{br[kept].lateral}/{br[kept].longitudinal}",
+                     "targets": {f"{x.lateral}/{x.longitudinal}": round(x.line - w["s_front0"], 1) for x in br if x.line is not None},
+                     "lines": [[ln.kind, round(ln.s - w["s_front0"], 1), ln.stopped_for, [[round(a, 1), round(e, 1) if math.isfinite(e) else None, k] for a, e, k in ln.windows[:2]]]
+                               for ln in w["lines"]],
+                     "crossing": int((~w["same"] & ~w["follower"]).sum()), "branch_terms": self.last_terms}
+        return {"traj": rows, "lever": b.side, "controls": controls}
 
     def _kept(self, br, pf, pose):
         """The index of the branch kept from the last call: same longitudinal kind, the lateral target

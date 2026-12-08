@@ -189,6 +189,141 @@ class Providers(unittest.TestCase):
         self.assertEqual(mp.last_source.count("nominal"), 50)
 
 
+class Branches(unittest.TestCase):
+    def branches(self, **extra):
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        sc = straight_scene(**extra)
+        mp.trailer_length = 13.6
+        w = mp.world(sc)
+        return {f"{b.lateral}/{b.longitudinal}": b.line for b in mp.branches(sc, w)}
+
+    def test_yield_needs_a_crossing_hypothesis(self):
+        # A conflict point 40 m ahead on the lane (x 40, y 0). Nothing crossing: no yield branch. A car at
+        # (40, -20) heading north at 5 m/s reaches it at 4 s: yield, the front 3 m short of the point:
+        # axle s 0 + 40 - 3 = 37. The same car heading south never comes near: no yield.
+        junction = [{"d_m": 35.0, "turn": "straight", "conflicts": [[40.0, 40.0, 0.0, 0, 1]]}]
+        self.assertNotIn("lane/yield", self.branches(junctions=junction))
+        north = [[40.0, -20.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+        got = self.branches(junctions=junction, objects=north)
+        self.assertAlmostEqual(got["lane/yield"], 37.0, delta=0.05)
+        south = [[40.0, -20.0, -math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+        self.assertNotIn("lane/yield", self.branches(junctions=junction, objects=south))
+
+    def test_stop_branch_for_amber_and_coming_red(self):
+        # A light 40 m ahead of the front (s_front0 = 5.2): amber now (red in 2 s) or green turning amber in
+        # 3 s gives a stop branch whose front target is 5.2 + 40 - 2 (stop margin) = 43.2; green for 20 s
+        # (amber after the 8 s horizon) gives none.
+        self.assertAlmostEqual(self.branches(lights=[[40.0, 1, 2.0]])["lane/stop"], 43.2, delta=0.05)
+        self.assertAlmostEqual(self.branches(lights=[[40.0, 8, 3.0]])["lane/stop"], 43.2, delta=0.05)
+        self.assertNotIn("lane/stop", self.branches(lights=[[40.0, 8, 20.0]]))
+
+
+class Costs(unittest.TestCase):
+    def terms(self, xs, speeds, v0=0.0, **extra):
+        """Per-term sums for samples moving straight along the lane: axle x [K, 80] and speeds [K, 80]."""
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        sc = straight_scene(**extra)
+        sc["ego"]["v"] = v0
+        mp.trailer_length = 13.6
+        mp.rear_reach = mp.m.hitch_offset_m + 13.6 - P.SC.TRAILER_FRONT_M
+        w = mp.world(sc)
+        br = mp.branches(sc, w)
+        x = torch.as_tensor(np.asarray(xs, dtype=np.float32))
+        k = x.shape[0]
+        states = torch.stack((x, torch.zeros_like(x), torch.zeros_like(x), torch.zeros_like(x)), -1)
+        speed = torch.as_tensor(np.asarray(speeds, dtype=np.float32))
+        zero = torch.zeros_like(x)
+        branch_of = torch.zeros(k, dtype=torch.long)
+        self.assertEqual((br[0].lateral, br[0].longitudinal), ("lane", "go"))
+        return mp.costs(w, sc, states, speed, zero, zero, torch.zeros((k, 80, 2)), branch_of, br)[1]
+
+    def test_speed_reference_ramp(self):
+        # From standstill, v_ref 15 on the straight: the reference at t = 0.1 k is min(15, 1.0 x 0.1 k), so
+        # standing costs 0.3 x sum_k (0.1 k)^2 = 0.3 x 0.01 x 80 x 81 x 161 / 6 = 521.64 and speeding up at
+        # 1 m/s^2 nothing.
+        t = 0.1 * np.arange(1, 81)
+        x_ramp = 0.5 * t ** 2
+        got = self.terms([np.zeros(80), x_ramp], [np.zeros(80), t])["speed"]
+        self.assertAlmostEqual(float(got[0]), 521.64, delta=0.05)
+        self.assertAlmostEqual(float(got[1]), 0.0, delta=1e-3)
+
+    def test_followers_have_no_occupancy(self):
+        # Standing truck. A car 30 m behind in its lane at 10 m/s would run into the trailer within 3 s:
+        # no object cost. A car crossing at x 0 from 20 m south at 5 m/s reaches the truck at 4 s: hits
+        # (3000 per step).
+        stand = [np.zeros(80)]
+        behind = [[-30.0, 0.0, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7]]
+        self.assertEqual(float(self.terms(stand, [np.zeros(80)], objects=behind)["objects"][0]), 0.0)
+        across = [[0.0, -20.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+        self.assertGreaterEqual(float(self.terms(stand, [np.zeros(80)], objects=across)["objects"][0]), 3000.0)
+
+    def test_joining_behind_is_a_follower(self):
+        # A side road (-50 + 30 u, -25 (1 - u)^2) joins the lane at (-20, 0) heading along it (59 deg at its
+        # start). A car on it at 8 m/s enters the lane (|y| < 1.75: u > 0.735) at about x -28, behind the standing truck's
+        # axle, heading its way, and then runs through the trailer (x -14 to 0) from 6 s on: no object cost.
+        u = np.linspace(0.0, 1.0, 16)
+        side = {"pts": [[-50 + 30 * a, -25 * (1 - a) ** 2] for a in u], "width_m": 3.5, "kind": "road", "rel": None}
+        join = {"pts": [[x, 0.0] for x in range(-20, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 0}
+        lanes = straight_scene()["lanes"] + [side, join]
+        car = [[-50.0, -25.0, math.atan2(50, 30), 8.0, 4.6, 1.9, 0.0, 0, 7]]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], objects=car, lanes=lanes)["objects"]
+        self.assertEqual(float(got[0]), 0.0)
+
+    def test_red_counts_past_its_end(self):
+        # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2): at 16.2 m/s the front passes it at
+        # 2.47 s (first step 2.5 s), at 11.57 m/s at 3.46 s (3.5 s). 2.5 s is within 2 + 1 s: w_line 5000 +
+        # 200 x (front's last s 5.2 + 129.6 - 45.2 = 89.6) = 22920; 3.5 s is not: 0.
+        t = 0.1 * np.arange(1, 81)
+        v_late, v_after = 40.5 / 2.5, 40.5 / 3.5
+        got = self.terms([v_late * t, v_after * t], [np.full(80, v_late), np.full(80, v_after)], v0=10.0,
+                         lights=[[40.0, 2, 2.0]], stop={"reason": 0, "distance_m": -1.0})["lines"]
+        self.assertAlmostEqual(float(got[0]), 5000 + 200 * (5.2 + v_late * 8.0 - 45.2), delta=1.0)
+        self.assertAlmostEqual(float(got[1]), 0.0, delta=1e-3)
+
+
+class Targets(unittest.TestCase):
+    def test_target_not_behind_the_front(self):
+        # A stop in force 1 m ahead of the front (front s 5.2, line 6.2): the margin would put the target at
+        # 4.2, behind the front; it stays at the front, 5.2.
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        sc = straight_scene(stop={"reason": 5, "distance_m": 1.0})
+        sc["ego"]["v"] = 0.0
+        mp.trailer_length = 13.6
+        got = {f"{b.lateral}/{b.longitudinal}": b.line for b in mp.branches(sc, mp.world(sc))}
+        self.assertAlmostEqual(got["lane/stop"], 5.2, delta=0.05)
+
+
+class Seeds(unittest.TestCase):
+    def test_stop_and_start(self):
+        # First request of the tracker seed, v_ref 15 m/s everywhere, front s 5.2 at the start.
+        # Free road from standstill: IDM 1 x (1 - 0) = 1. At 10 m/s, 20 m to the target: min(1 - (10/15)^4,
+        # 1.5 x (sqrt(2 x 1.5 x 20) - 10)) = 1.5 x (7.74597 - 10) = -3.38105. Within 0.3 m of it: -1.5.
+        cfg = P.Config()
+        pf = W.PathFrame.build([[x, 0.0] for x in range(-20, 252, 2)], 200)
+        tg = np.zeros((1, len(pf.s)))
+        vref = np.full(len(pf.s), 15.0)
+        m = P.R.RigModel()
+        free = P.tracker_seed(cfg, m, pf, 0.0, 0.0, 0.0, tg, np.array([math.nan]), vref)
+        self.assertAlmostEqual(free[0, 0, 1], 1.0, places=6)
+        stop = P.tracker_seed(cfg, m, pf, 10.0, 0.0, 0.0, tg, np.array([25.2]), vref)
+        self.assertAlmostEqual(stop[0, 0, 1], -3.38105, places=4)
+        stand = P.tracker_seed(cfg, m, pf, 0.0, 0.0, 0.0, tg, np.array([5.4]), vref)
+        self.assertAlmostEqual(stand[0, 0, 1], -1.5, places=6)
+
+
+class Controls(unittest.TestCase):
+    def test_answer_controls(self):
+        # Steering points at 0, 0.1, ... 8 s (81) in applied units and 80 requests; the first point is the
+        # front angle now (held one step): 0.0707 rad / 0.707 rad per unit = 0.1.
+        mp = P.RoadMppi(P.Config(samples=128), device="cpu", graph=False)
+        sc = straight_scene()
+        sc["ego"]["steer"] = 0.0707
+        u = mp.solve(sc)["controls"]
+        self.assertEqual((len(u["steer"]), len(u["accel"])), (81, 80))
+        self.assertAlmostEqual(u["dt"], 0.1)
+        self.assertAlmostEqual(u["steer"][0], 0.1, places=4)
+
+
 class Drive(unittest.TestCase):
     def test_stop_line_and_free_road(self):
         # A free straight road at 10 m/s toward 15 m/s set speed: the answer speeds up and stays within
