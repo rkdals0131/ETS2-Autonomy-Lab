@@ -50,10 +50,18 @@
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
 // traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
 // flow), the toll booth and the lane change wishes. On by default (debug:=false: none).
+// The unified MPPI (planner/mppi_child.hpp, apps/learn/mppi): mppi:=shadow builds the policy scene every tick
+// (planning/mppi_scene.hpp, the same scene sim_city gives it) and hands it to the MPPI child on its own thread;
+// every answer and its solve time goes to /ets2/planning/mppi (std_msgs/String, control/mppi_drive.hpp's
+// format). mppi:=drive also marks the answers for drive_speed's mppi_drive, which then drives with them.
 #include "control/node_spin.hpp"
+#include "control/defaults.hpp"
+#include "control/kinematic_axles.hpp"
 #include "control/stop_reason.hpp"
 #include "node_io/node_io.hpp"
 #include "planning/behavior.hpp"
+#include "planning/mppi_scene.hpp"
+#include "planner/mppi_child.hpp"
 #include "planning/planner_debug.hpp"
 #include "planning/policy_model.hpp"
 #include "planning/yard_drive.hpp"
@@ -65,7 +73,9 @@
 #include <ets2_msgs/msg/semaphore_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
+#include <ets2_msgs/msg/vehicle_configuration.hpp>
 #include <ets2_msgs/msg/vehicle_state.hpp>
+#include <ets2_msgs/msg/wheel_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/float64.hpp>
@@ -77,6 +87,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <ctime>
 #include <iostream>
 #include <unordered_map>
 
@@ -325,6 +336,24 @@ int main(int argc,char** argv) {
                          <<", given "<<(*policy_actions==planning::policy::ActionSet::Lane?"lane":"all")<<" -> /ets2/planning/policy"<<std::endl;
             else std::cout<<"Policy ("<<c.policy<<") unavailable: "<<model.error()<<" (the tree decides alone)"<<std::endl;
         }
+        // MPPI: off (default), shadow or drive; the child's command line from mppi_python (apps/learn/.venv-cuda's
+        // python.exe), mppi_script (apps/sim/python/traj_policy.py), mppi_device (cuda or cpu), mppi_samples and
+        // mppi_args (more traj_policy.py mppi options, e.g. --set name=value); its stderr and its per-call log
+        // (--log) go to mppi_log_dir (default: the working folder).
+        const auto mppi_mode=node->declare_parameter<std::string>("mppi","off");
+        if(mppi_mode!="off" && mppi_mode!="shadow" && mppi_mode!="drive") throw std::runtime_error("mppi must be off, shadow or drive");
+        const auto mppi_python=node->declare_parameter<std::string>("mppi_python","");
+        const auto mppi_script=node->declare_parameter<std::string>("mppi_script","");
+        const auto mppi_device=node->declare_parameter<std::string>("mppi_device","cuda");
+        const auto mppi_samples=node->declare_parameter<int64_t>("mppi_samples",2048);
+        const auto mppi_args=node->declare_parameter<std::string>("mppi_args","");
+        const auto mppi_log_dir=node->declare_parameter<std::string>("mppi_log_dir","");
+        // mppi_pause (settable while running, ros2 param set /ets2_planner mppi_pause true): no scenes go to the child,
+        // which keeps its GPU memory (the GPU budget's OFF phases, apps/learn/mppi/README.md).
+        node->declare_parameter("mppi_pause",false);
+        if(mppi_mode!="off" && (mppi_python.empty() || mppi_script.empty())) throw std::runtime_error("mppi needs mppi_python and mppi_script");
+        if(mppi_device!="cuda" && mppi_device!="cpu") throw std::runtime_error("mppi_device must be cuda or cpu");
+        if(mppi_samples<16) throw std::runtime_error("mppi_samples must be at least 16");
         const planning::policy::ModelFunction run_model=[&model](const float* obs,const float* mask) {return model.run(obs,mask);};
         const auto started=Clock::now();
         const auto seconds=[&](Clock::time_point t) {return std::chrono::duration<double>(t-started).count();};
@@ -342,8 +371,23 @@ int main(int argc,char** argv) {
             c.w.signal=signal;
             speed_limit=m->speed_limit_mps;speed_limit_time=Clock::now();
         });
-        auto vs=node_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),
-            [&](ets2_msgs::msg::VehicleState::SharedPtr m){c.w.speed=m->speed_mps;});
+        // MPPI's ego: the acceleration and yaw rate (base_link), the axle geometry (the relay's latched
+        // /ets2/sensors/config and the wheels on the ground, as drive_speed's), the fifth wheel and the trailer's
+        // kingpin and wheels (/ets2/vehicle/configuration) and the trailer's heading.
+        double ego_accel=0,ego_yaw_rate=0,trailer_yaw=NAN;
+        std::optional<AxleConfig> axles;std::map<uint32_t,bool> grounded;
+        ets2_msgs::msg::VehicleConfiguration::SharedPtr vehicle_config;
+        auto vs=node_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),[&](ets2_msgs::msg::VehicleState::SharedPtr m) {
+            c.w.speed=m->speed_mps;ego_accel=m->acceleration_base_mps2[0];ego_yaw_rate=m->angular_velocity_base_radps[2];
+        });
+        auto cs=mppi_mode=="off"?nullptr:node_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr m) {
+            try {axles=axle_config(nlohmann::json::parse(m->data));} catch(const std::exception&) {}   // a copy that does not parse keeps the known geometry
+        });
+        auto ws=mppi_mode=="off"?nullptr:node_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr m) {
+            if(m->index.size()==m->on_ground.size()) for(size_t i=0;i<m->index.size();++i) grounded[m->index[i]]=m->on_ground[i];
+        });
+        auto vcs=mppi_mode=="off"?nullptr:node_io::subscribe<ets2_msgs::msg::VehicleConfiguration>(*node,"/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){vehicle_config=std::move(m);});
         auto es=node_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
             const auto& p=m->pose.position;const auto& q=m->pose.orientation;
             c.w.x=p.x;c.w.y=p.y;c.w.z=p.z;c.w.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
@@ -357,7 +401,8 @@ int main(int argc,char** argv) {
                 // AI trailers are entries of their own (core 0.65.0): one more box each. The new
                 // arrays (accel, towed_by, model, kind) may be empty from an older relay.
                 c.w.objects.push_back({m->id[i],m->x[i],m->y[i],m->yaw[i],m->speed_mps[i],m->length_m[i],m->width_m[i],
-                                       i<m->z.size()?m->z[i]:NAN,i<m->height_m.size()?m->height_m[i]:NAN,i<m->towed_by.size()?m->towed_by[i]:0});
+                                       i<m->z.size()?m->z[i]:NAN,i<m->height_m.size()?m->height_m[i]:NAN,i<m->towed_by.size()?m->towed_by[i]:0,
+                                       i<m->accel_mps2.size()?m->accel_mps2[i]:NAN});
                 // Parked vehicles and trailers (core 0.66.0): no traffic for the yield.
                 if(i<m->kind.size() && (m->kind[i]=="parked_vehicle" || m->kind[i]=="parked_trailer")) c.w.parked.push_back(m->id[i]);
             }
@@ -382,7 +427,9 @@ int main(int argc,char** argv) {
         auto trs=node_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),
             [&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
                 const auto& q=m->pose.orientation; // drive_speed ignores an invalid one the same way
-                if(m->header.frame_id=="world" && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w)) trailer_time=Clock::now();
+                if(m->header.frame_id=="world" && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w)) {
+                    trailer_time=Clock::now();trailer_yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));
+                }
             });
         auto bs=node_io::subscribe<std_msgs::msg::Float32>(*node,"/ets2/perception/blocked_m",rclcpp::QoS(1),[&](std_msgs::msg::Float32::SharedPtr m){c.w.blocked_m=m->data;blocked_time=Clock::now();});
         // The game's traffic lights near the truck (core 0.65.0): the latest message's entries, joined
@@ -409,6 +456,30 @@ int main(int argc,char** argv) {
         auto policy_record=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/policy",rclcpp::QoS(10));
         auto activate=node_io::advertise<std_msgs::msg::UInt32>(*node,"/ets2/planning/activate",rclcpp::QoS(1));
         auto debug_topic=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/debug",rclcpp::QoS(10));
+        auto mppi_topic=mppi_mode=="off"?nullptr:node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10));
+        const auto steady_ns=[](Clock::time_point t) {return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());};
+        std::unique_ptr<MppiChild> mppi;
+        if(mppi_topic) {
+            const std::time_t wall=std::time(nullptr);std::tm local{};
+#ifdef _WIN32
+            localtime_s(&local,&wall);
+#else
+            localtime_r(&wall,&local);
+#endif
+            char stamp[32];std::strftime(stamp,sizeof stamp,"%Y%m%d-%H%M%S",&local);
+            const auto dir=std::filesystem::path(mppi_log_dir.empty()?".":mppi_log_dir);
+            const auto base=(dir/(std::string("mppi-")+stamp)).string();
+            // -E: the ROS environment's PYTHONPATH (the pixi Python's site-packages) breaks another Python's numpy.
+            std::string child_command=LineProcess::quote(mppi_python)+" -E "+LineProcess::quote(mppi_script)+" mppi --device "+mppi_device+" --samples "+std::to_string(mppi_samples)
+                                +" --log "+LineProcess::quote(base+".jsonl.gz");
+            if(!mppi_args.empty()) child_command+=" "+mppi_args;
+            mppi=std::make_unique<MppiChild>(MppiChild::Settings{child_command,base+".log",mppi_mode},
+                [mppi_topic](const nlohmann::json& m) {std_msgs::msg::String text;text.data=m.dump();mppi_topic->publish(text);},
+                [steady_ns] {return steady_ns(Clock::now());});
+            std::cout<<"MPPI ("<<mppi_mode<<"): scenes at 10 Hz to "<<child_command<<" -> /ets2/planning/mppi"<<(mppi_mode=="drive"?" (drive_speed's mppi_drive applies them)":"")<<std::endl;
+        }
+        // The objects' past and the scene file's junction curves for MPPI's scene.
+        planning::scene::Past mppi_past;std::vector<planning::scene::Lane> scene_lanes;bool said_mppi_wait=false;
         // The speed cap only with junction_c9: without it nothing is published.
         auto speed_cap=c.yield_settings.c9?node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1)):nullptr;
 
@@ -527,6 +598,14 @@ int main(int argc,char** argv) {
                             else if(auto conflict=planning::conflict_event(e)) conflicts.push_back(std::move(*conflict));
                         }
                         planning::junction_conflict_stops(junctions,conflicts,*lane,c.junction_stop_settings);
+                    } catch(const std::exception&) {}
+                }
+                // The provider's scene file (<name>.scene.json): its junction curves for MPPI's lanes.
+                if(mppi) {
+                    scene_lanes.clear();
+                    try {
+                        std::ifstream input(side_file(path_file,"scene"));
+                        if(input) scene_lanes=planning::scene::scene_file_lanes(nlohmann::json::parse(input),w.lane?w.lane->width:3.5);
                     } catch(const std::exception&) {}
                 }
                 // The GPS route's end (the provider's --game-route file next to the lane file,
@@ -690,6 +769,60 @@ int main(int argc,char** argv) {
                 }
             }
             if(debug_on) {std_msgs::msg::String text;text.data=planning::debug::planner_debug(c).dump();debug_topic->publish(text);}
+            // MPPI's scene (planning/mppi_scene.hpp) for the child, at the drive axle (kinematic_axles.hpp's rear point).
+            if(mppi) {
+                const bool pose_fresh=now-pose_time<=500ms;
+                if(pose_fresh) {
+                    std::vector<planning::scene::Seen> seen;
+                    for(const auto& o:w.objects) seen.push_back({o.id,o.x,o.y,o.yaw,o.speed});
+                    mppi_past.emplace_back(w.t,std::move(seen));
+                    while(!mppi_past.empty() && mppi_past.front().first<w.t-2) mppi_past.pop_front();
+                }
+                std::string wait;
+                std::optional<KinematicAxles> axle;
+                if(!w.lane || w.lane->points.size()<2) wait="no lane file";
+                else if(!pose_fresh) wait="no GT pose";
+                else if(!axles) wait="no axle geometry (/ets2/sensors/config)";
+                else try {axle=kinematic_axles(axles->wheels,grounded);} catch(const std::exception& e) {wait=e.what();}
+                if(!wait.empty()) {
+                    if(!said_mppi_wait) std::cout<<"MPPI waits: "<<wait<<std::endl;
+                    said_mppi_wait=true;
+                } else {
+                    said_mppi_wait=false;
+                    namespace S=planning::scene;
+                    S::Ego ego;
+                    ego.t=w.t;ego.yaw=w.yaw;ego.x=w.x+axle->rear_x*std::cos(w.yaw);ego.y=w.y+axle->rear_x*std::sin(w.yaw);
+                    ego.v=w.speed;ego.a=ego_accel;ego.yaw_rate=ego_yaw_rate;
+                    const bool armed=assist && now-assist_time<=500ms;
+                    ego.steer=armed && std::isfinite(assist->steering_applied)?lcc_mpc_angle_per_unit_rad*assist->steering_applied:0.0;
+                    // Without an armed session (no set speed) the game's limit, else 50 km/h, is the set speed.
+                    ego.set_speed=w.set_speed>0?w.set_speed:std::isfinite(w.speed_limit_mps) && w.speed_limit_mps>0?w.speed_limit_mps:50/3.6;
+                    ego.speed_limit=w.speed_limit_mps;ego.lever=w.signal;
+                    const bool trailer=now-trailer_time<=200ms && std::isfinite(trailer_yaw);
+                    if(trailer) {
+                        ego.hitch=std::remainder(w.yaw-trailer_yaw,2*std::numbers::pi);
+                        // Without the configuration: the simulator's rig (Scania S fifth wheel, its 13.6 m trailer).
+                        ego.trailer_c_m=.478;ego.trailer_l2_m=7.851;ego.trailer_length_m=13.6;
+                        if(vehicle_config && std::isfinite(vehicle_config->hook_base_m[0])) ego.trailer_c_m=axle->rear_x-vehicle_config->hook_base_m[0];
+                        if(vehicle_config && !vehicle_config->trailers.empty()) {
+                            const auto& k=vehicle_config->trailers.front();
+                            double sum=0;int n=0;
+                            for(size_t i=0;i<k.wheel_x_m.size();++i) if(!(i<k.wheel_steerable.size() && k.wheel_steerable[i]) && std::isfinite(k.wheel_x_m[i])) {sum+=k.wheel_x_m[i];++n;}
+                            if(n && std::isfinite(k.hook_position_m[0])) ego.trailer_l2_m=k.hook_position_m[0]-sum/n;
+                        }
+                    }
+                    const double route_s=w.lane->project(ego.x,ego.y).s;
+                    const double axle_s=w.lane->start_s+route_s;
+                    std::vector<S::Lane> lanes=S::lane_file_pieces(*w.lane,w.junctions,"f",0,true);
+                    if(w.left) for(auto& l:S::lane_file_pieces(*w.left,w.left_junctions,"l",-1,false)) lanes.push_back(std::move(l));
+                    if(w.right) for(auto& l:S::lane_file_pieces(*w.right,w.right_junctions,"r",1,false)) lanes.push_back(std::move(l));
+                    lanes.insert(lanes.end(),scene_lanes.begin(),scene_lanes.end());
+                    S::Settings settings;settings.past_match_s=.06;
+                    auto scene=S::build(c,ego,*w.lane,route_s,axle_s,axle_s+w.gap_front_m-axle->rear_x,lanes,S::traffic_objects(w.objects),mppi_past,settings);
+                    scene["pose"]={ego.x,ego.y,ego.yaw};
+                    if(!node->get_parameter("mppi_pause").as_bool()) mppi->offer(std::move(scene),steady_ns(now));
+                }
+            }
         });
         spin_until_stopped(node,stop);
     } catch(const std::exception& e) {std::cerr<<e.what()<<std::endl;result=1;}
