@@ -191,3 +191,21 @@
 
 - 2026-12-08: 사용자 요청. 이 문서를 썼습니다. S94 사슬 시간을 파일 시각으로 복원했고, 게임 중 GPU 사용량을 한 번 쟀습니다(6,214 / 8,192 MiB, 40 %).
 - 2026-12-08: S97–S100이 끝나 꾸러미 A(계측 코드와 측정 스크립트)를 띄웠습니다. 측정은 게임이 꺼진 뒤입니다.
+- 2026-12-08: 꾸러미 A 계측 코드 병합 `a5bfc2e`–`d52cd2e`.
+  - 계측: sim_city 단계 시간(`metrics.json` `phase_ms`), 정책 자식의 단계별 시간(`policy.log`의 `policy timing`), `closed_loop.py`의 `run_times.jsonl`, `traj train --profile`, `traj cache`의 `timing.json`. 짧은 DAgger 실행 하나와 CPU 학습 픽스처로 계측 전후 결과가 바이트까지 같음을 확인했습니다(시간 줄 제외).
+  - 정책 자식을 provider보다 먼저 띄워 torch import와 지도 읽기가 겹치게 했습니다(결과 바이트 동일, 그 실행 13.4 → 9.9 s, 게임 중 한 번 잼 △).
+  - **S94 기록을 다시 집계한 결과**(`profile_chain.py runs`, `s94-dagger` 453 실행, 평균 9.6개 동시, 실행당 48.9 s):
+
+    | 단계 | 실행당 | 비중 |
+    | --- | --- | --- |
+    | provider 시작(지도 읽기: archives 3.1 s, sectors 2.0 s, speed rules 2.0 s) | 9.8 s | 20 % |
+    | 측정 단계 밖(그래프·reset 나머지·표본·종료) | 10.3 s | 21 % |
+    | 정책 첫 호출(인터프리터, torch import, 모델) | 6.6 s | 14 % |
+    | 정책 나머지 호출(평균 2.28 ms) | 0.83 s | 1.7 % |
+    | LCC MPC(1.32 ms/단계) | 12.1 s | 25 % |
+    | ACC MPC | 4.2 s | 9 % |
+    | 교통 | 4.0 s | 8 % |
+
+  - 뜻: 배치 1 정책 추론은 1.7 %뿐이라 **공유 GPU 배치 추론 서버는 얻을 것이 작습니다**(축 1·2의 닫힌 고리 쪽). 큰 몫은 provider 시작(지도 캐시나 provider 재사용), LCC MPC, 정책 시작(ONNX Runtime으로 import 줄이기)입니다. 모두 CPU 쪽 일입니다.
+  - S94 학습은 분할이 GPU에 올라가지 않았습니다(`data_on_device False`: 학습 분할이 기본 `--gpu-data-mib 1536`보다 큼). 게임이 꺼져 있으면 `--gpu-data-mib 6144`만으로 축 1의 GPU 상주가 됩니다(코드 변경 없음, 분할 약 2.7 GB 추정 △).
+  - 게임 뒤 측정: `profile_chain.py measure`(약 20–25분 추정, 게임이 켜져 있으면 시작하지 않음; 명령은 `apps/sim/README.md` "실행 시간 측정"). 고정 작업량 20 실행 10잡·1잡, 닫힌 고리 36, 학습 3 epoch 두 번(기본, 6144), 정책 망 배치 1·10·32(CPU, CUDA, ORT). 선택지 표(provider 캐시, ORT 정책, C++ ORT, GPU 상주 학습, compile, LCC MPC, 동시 실행 수, 증분 캐시)와 고를 근거는 꾸러미 A 보고(scratchpad `bundleA`)에 있습니다.
