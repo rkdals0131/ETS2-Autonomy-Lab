@@ -107,7 +107,39 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--yard-selftest` | — | 값 없음. 야드 파일 규칙의 합성 입력 점검(게임 폴더 필요 없음, 실패 시 종료 코드 1) |
 | `--follow-selftest [--fixture <파일>]` | `testdata/drive-20261207.json`, `testdata/drive-20261207-0308.json`, `testdata/drive-20261207-2135.json`(현재 폴더 기준 `bridge/map_lane_provider/` 아래) | 값 없음. 기록 주행의 실제 위치와 그때 게임 GPS 경로로 follow의 차로 유지, 다시 시작할 곡선, 차로 없음 파일, `leave_s`, 차선 변경 중 경로 revision과 옆 차로 이어 받기를 검사하고, 손으로 만든 입력으로 곡선 선호와 차로 없음 상태 규칙을 검사(아래 "넓게 도는 회전과 차로 없음", "재설정 때 트럭이 있는 차로와 차로 없음 상태"). 실패 시 종료 코드 1(약 20 s) |
 
-지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). archive 확인과 road look 읽기는 시작할 때 약 2.3초입니다. prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다.
+지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다. road look과 제한속도 정의는 아래 "정의 캐시"에 저장합니다.
+
+### 시작 시간과 정의 캐시 (2026-12-08)
+
+시뮬레이터(`sim_city`)는 실행마다 provider를 새로 띄우므로 시작 시간이 실행 시간의 큰 몫이었습니다(10개 동시 실행에서 실행 38.8 s 중 10.8 s, `apps/sim/out/profile-a/report.md`). 시작은 이렇게 나뉘었습니다(측정, 다른 작업의 시뮬레이터 10–20개가 함께 도는 PC, 한 번 실행씩).
+
+| 단계 | 바꾸기 전 | 지금 |
+|---|---|---|
+| .NET 시작 | 0.5–1.4 s | 같음 |
+| archive 11개 열기(파일 표 읽기) | 1.1 s, 하나씩 | 0.5–1 s, 동시에 |
+| road look 698개 SII 읽기(TruckLib 파서) | 3.4 s | 캐시 약 10 ms |
+| 시작 위치 주변 9 sector 지도 열기 | 1.2–1.8 s, 차로 찾기 안에서 | 같은 시간, archive와 함께 뒤에서 |
+| 제한속도 정의(표지판·규칙·나라) | 2.0–2.5 s | 캐시 5–30 ms |
+| 서술자 경로표·제한 건물·신호 profile | 0.3–0.6 s | 지도를 기다리는 동안 |
+| 첫 차로 1 km(서술자 읽기 포함) | 0.5–1.5 s | 같음 |
+
+- **정의 캐시**: road look 중 차로 모델이 읽는 칸(`lanes_left/right`, `road_offset`, `lane_offsets_left/right`, `template_left` 유무, `invisible`; `LookDef`)과 제한속도 표(`SpeedRules.Tables`)를 빌드 폴더의 `road-look-cache.bin`, `speed-rule-cache.bin`에 이진으로 씁니다(`DefCache.cs`). 키는 형식 번호, 게임 실행 파일 판, 게임 폴더의 모든 `dlc_*.scs`와 `def.scs`·`base_map.scs`·`base_share.scs`·`base.scs`의 이름·크기·수정 시각, provider와 TruckLib 빌드(어셈블리 MVID: 코드가 바뀌면 바뀜)입니다. 키가 다르거나, 형식이 다르거나, 읽다 실패하면 다시 읽어 원자적으로 바꿔 씁니다(실행을 거부하지 않음). 여러 provider가 동시에 시작해도 각자 쓰고 마지막 것이 남습니다. 모드 폴더는 provider가 읽지 않으므로 키에 없습니다. 빌드 폴더는 git이 무시합니다(`bridge/build/`, `apps/sim/out/`). 다시 빌드하면 MVID가 바뀌어 첫 시작에서 다시 만듭니다(road look 약 3–5 s, 제한속도 약 2.5 s).
+- **지도 미리 열기**: 첫 위치가 stdin에 이미 있으면(`--snapshot -`: 시뮬레이터, 오프라인 재생) archive를 열면서 그 위치의 sector(차로 찾기와 같은 범위)를 따로 연 리더로 뒤에서 엽니다. 다른 경우(게임 파이프, 파일)에는 첫 위치를 읽은 뒤 바로 뒤에서 엽니다. 그동안 이 스레드는 서술자 경로표, 제한속도, 신호 profile을 읽습니다. 차로 찾기는 그 지도를 기다려 바꿔 끼웁니다(`map: 9 sectors opened in the background ...`). 열리는 sector와 지도는 예전 동기 열기와 같습니다.
+- archive는 모두 동시에 열고, 목록 순서(앞의 것이 이김)는 파일 순서 그대로입니다.
+- `TieredPGO`를 껐습니다(`map_lane_provider.csproj`). 짧게 사는 프로세스에서 PGO 계측이 CPU를 썼습니다(같은 빌드 비교: 시작 CPU 중앙값 6.0 → 4.5 s, 첫 답 8.3 → 6.5 s). 시뮬레이터 실행 안의 provider 갱신 시간(`cost_ms.provider`)은 이 PC의 부하 때문에 실행마다 2–3배씩 달라 차이를 가려내지 못했습니다.
+- 결과 파일은 바뀌지 않습니다(아래 ✔). stderr 줄 순서와 몇 줄(`... cache.bin: parsed in ...`, 지도 열기 줄)만 다릅니다.
+- ✔ 시작 시간(시뮬레이터와 같은 인자·첫 줄로 provider만 띄워 첫 답까지, 경로 띠 시작 4곳, 다른 작업의 시뮬레이터 9–16개가 도는 중이라 흩어짐이 큼):
+
+| | 수정 전(9e8ae55) | 지금, 캐시 있음 | 지금, 캐시 없음 |
+|---|---|---|---|
+| 하나씩, 첫 답 중앙값(범위) | 13.0 s (9.9–21.4) | 5.9 s (4.6–9.4) | 9.0 s (8.2–9.9) |
+| 하나씩, 프로세스 CPU 중앙값 | 10.3 s | 4.8 s | 8.7 s |
+| 10개 동시, 첫 답 중앙값(두 번) | 35.9 s, 20.5 s | 15.6 s, 10.3 s | 37.4 s(한 번) |
+| 10개 동시, CPU 중앙값 | 10.9–11.1 s | 5.4–5.9 s | 10.4 s |
+
+- ✔ 시뮬레이터 실행(`sim_city`, plan-r2u의 `drive4-road1`·`de-city-2500`·`sd-koln`, 정책 없이 600 s, 하나씩): `provider_start_ms`는 캐시 있을 때 16.2 → 8.6 s, 14.3 → 9.3 s, 캐시 없던 첫 실행은 19.5 → 20.0 s였습니다. `turn_scenes.py identity`로 세 실행 모두 같았고(`metrics.json`, `decisions.jsonl`, `episode.jsonl`; 벽시계 값 제외), 마지막 차로 파일도 바이트 단위로 같았습니다.
+- ✔ 자체 점검(`--junction-selftest --out`, `--sign-selftest --out`, `--follow-selftest`, `--route-selftest`, `--game-route-selftest`, `--yard-selftest`)을 수정 전 빌드, 캐시 없이(점검마다 캐시를 지움), 캐시 있게 돌렸습니다. 모두 종료 코드 0이고, 차로·scene 파일(junction 14개, sign 4개)과 stdout이 바이트 단위로 같았습니다. 다른 것은 `--game-route-selftest`·`--yard-selftest` stdout의 지역 시각 두 줄뿐입니다.
+- ✔ 위 시작 측정의 첫 주기 차로 파일(본·왼쪽·오른쪽)과 상태 줄(`elapsed_ms` 제외)이 수정 전 빌드와 같았습니다(66번, 10개 동시 시작 포함).
 
 ## 출력과 follow 프로토콜
 

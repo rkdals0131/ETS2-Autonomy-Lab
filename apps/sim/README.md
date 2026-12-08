@@ -1032,6 +1032,7 @@ pixi run python apps/sim/python/closed_loop.py run --plan apps/sim/out/s94-dagge
   - `closed_loop.py run`: `<out>/run_times.jsonl`(실행마다 시작·끝·시작 때 돌던 수·gzip)과 단계마다 한 줄.
   - `traj train --profile`: epoch마다 배치 만들기·forward·backward·optimizer·검증 초(단계마다 GPU 동기화, 그래서 느려짐). `traj cache`: `timing.json`(파일마다 읽기·해석·tensorize).
 - **보기**: `py -3 apps/sim/python/profile_chain.py runs apps/sim/out/s94-dagger`(옛 배치는 로그 파일 시각으로 실행 시간을 잡고, 그래프·reset·표본 시간은 "outside"에 들어감), `… train <train.json>`, `… cache <캐시 폴더>`.
+- **provider 시작**: 가장 큰 단일 비용이던 provider 시작(지도 읽기)은 provider의 정의 캐시와 지도 미리 열기로 줄었습니다(bridge/map_lane_provider/README.md "시작 시간과 정의 캐시"). 캐시는 provider DLL 옆에 생기고 빌드마다 첫 실행에서 다시 만들어지므로, 비교 배치 전에 새 provider로 한 번 띄워 두면 첫 실행들이 느려지지 않습니다. `sim_city`가 provider를 띄우는 방식은 바뀌지 않았습니다.
 - **고정 작업량**(게임이 꺼져 있을 때만, 약 20–25분): plan-a 앞 20 실행을 10개씩·1개씩, `r2u-100k` 닫힌 고리 36 실행, r2u 학습 3 epoch 두 번(분할을 GPU에 올림·안 올림), 1개씩 돌린 실행의 캐시, 정책 망 배치 1·10·32 시간. 결과는 `<out>/report.md`입니다.
 
 ```bash
