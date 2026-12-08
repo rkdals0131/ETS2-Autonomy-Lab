@@ -25,6 +25,12 @@
 //   - otherwise (nothing to do in the yard: no job, the truck not in the trailer's yard, ...): the
 //     autopilot, the session's reason said.
 //
+// yard_handover(): after the autopilot stopped destination_arrived (pending) in or at a known yard, the yard
+// mode starts the session's task without the start button: the yard mode and its hand-over on, the truck
+// standing (below standing_mps, 1 km/h), in a known yard (on a lane too: a route often ends on the road at the
+// entrance), the session ready for a task (couple, park after the choice, free park). Idle or checking the
+// choice for a skip: wait (the caller gives up after a few seconds); anything else: no hand-over, why said.
+//
 // YardPlanWorker: run_yard_plan() (up to time_limit_s per candidate) on a thread of its own per request,
 // so the 50 Hz control loop never waits; finished results are taken one at a time (YardSession::on_plan
 // keeps one). A result of an older request still arrives; the session ignores a plan id it does not wait
@@ -158,6 +164,43 @@ inline YardButtonDecision yard_button(const YardButtonInputs& in) {
         break;
     }
     return {YardButton::Autopilot,"nothing to do in the yard"+(in.reason.empty()?std::string():" ("+in.reason+")")};
+}
+
+// ---- The hand-over at the route's end.
+enum class YardHandover {None,Wait,Start};
+struct YardHandoverInputs {
+    bool pending=false;               // the autopilot ended destination_arrived and nothing started since
+    bool enabled=false,handover=false,library=false;   // the yard mode, its hand-over, a library read
+    bool in_yard=false;
+    double speed_mps=0;
+    double standing_mps=1/3.6;
+    YardTask task=YardTask::None;
+    YardSessionState state=YardSessionState::Idle;
+    std::string reason;
+};
+struct YardHandoverDecision {YardHandover action=YardHandover::None;std::string why;};
+
+inline YardHandoverDecision yard_handover(const YardHandoverInputs& in) {
+    using S=YardSessionState;
+    if(!in.pending) return {YardHandover::None,"no arrival"};
+    if(!in.enabled) return {YardHandover::None,"the yard mode is off"};
+    if(!in.handover) return {YardHandover::None,"the hand-over is off: the start button starts the yard mode"};
+    if(!in.library) return {YardHandover::None,"no yard library"};
+    if(!(std::abs(in.speed_mps)<in.standing_mps)) {
+        char text[96];std::snprintf(text,sizeof text,"the truck moves (%.1f km/h)",std::abs(in.speed_mps)*3.6);
+        return {YardHandover::None,text};
+    }
+    if(!in.in_yard) return {YardHandover::None,"the route's end is not in a known yard"};
+    const std::string what=to_string(in.task);
+    switch(in.state) {
+    case S::Ready:
+        if(in.task!=YardTask::None) return {YardHandover::Start,what+" ready"};
+        break;
+    case S::Idle:case S::SkipCheck: return {YardHandover::Wait,in.reason.empty()?std::string(to_string(in.state)):in.reason};
+    case S::WaitChoice: return {YardHandover::None,"the park waits for the player's choice"};
+    default: break;
+    }
+    return {YardHandover::None,what+" "+to_string(in.state)+(in.reason.empty()?"":": "+in.reason)};
 }
 
 // ---- The route.

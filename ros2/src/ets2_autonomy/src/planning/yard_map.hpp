@@ -40,6 +40,9 @@
 //     vehicles), and boxes to keep free: a job trailer (A5) or a blocked box overlapping one of them is
 //     left out (the trailer to couple, the rig's own trailer standing on its Load spot). clear_target
 //     false leaves the target box as the grid has it (a goal that is not a spot: a lane outside).
+//   - YardWorldExtras::cells: obstacle cells of a LiDAR grid (squares of cell_m around each centre),
+//     blocked after the boxes; a cell whose centre lies in a keep-free box or in the cleared target box
+//     is left out.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -246,12 +249,19 @@ struct YardWorldSettings {
 struct YardWorldExtras {
     std::vector<YardBox> blocked;          // filled as blocked cells (boxes already include any margin)
     std::vector<YardBox> keep_free;        // A5 job trailers and blocked boxes overlapping one of these are left out
+    std::vector<YardXy> cells;             // LiDAR obstacle cell centres (the header's rule)
+    double cell_m=.25;
 };
 
 namespace yard_detail {
 inline bool overlaps_any(const YardBox& b,const std::vector<YardBox>& others) {
     for(const auto& o:others) if(yard_box_overlap(b,o)>0) return true;
     return false;
+}
+inline bool inside_box(const YardBox& b,double x,double y) {
+    const double c=std::cos(b.yaw),s=std::sin(b.yaw),dx=x-b.x,dy=y-b.y;
+    const double a=dx*c+dy*s,l=-dx*s+dy*c;
+    return a>=-b.behind && a<=b.ahead && std::abs(l)<=b.half;
 }
 } // namespace yard_detail
 

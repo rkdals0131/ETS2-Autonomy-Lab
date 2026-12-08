@@ -1,0 +1,58 @@
+{
+ "source": "bridge/recordings/20261208-153754-6833c65e/bag/bag_0.mcap at 15:43:28.3 (the first LB+RT in the yard, drive.log 15:43:28.344)",
+ "pose_age_s": 0.004,
+ "traffic_age_s": 0.004,
+ "x_m": 1628.299,
+ "y_m": 2931.119,
+ "yaw_rad": 1.7815,
+ "speed_mps": 0.0,
+ "job": {
+  "available": true,
+  "job": false,
+  "trailer_present": false,
+  "trailer_coupled": false
+ },
+ "trailers": 1,
+ "traffic": [
+  {
+   "id": 2162010915520,
+   "x": 1664.909,
+   "y": 2890.464,
+   "yaw": -1.808,
+   "length_m": 4.304,
+   "width_m": 1.767,
+   "speed_mps": 10.717,
+   "kind": ""
+  },
+  {
+   "id": 2161667126768,
+   "x": 1659.231,
+   "y": 2866.696,
+   "yaw": -1.8055,
+   "length_m": 4.274,
+   "width_m": 1.832,
+   "speed_mps": 11.793,
+   "kind": ""
+  },
+  {
+   "id": 2161667113808,
+   "x": 1652.943,
+   "y": 2840.282,
+   "yaw": -1.805,
+   "length_m": 4.908,
+   "width_m": 1.826,
+   "speed_mps": 12.828,
+   "kind": ""
+  },
+  {
+   "id": 2144537310448,
+   "x": 1646.154,
+   "y": 2812.146,
+   "yaw": -1.8082,
+   "length_m": 12.093,
+   "width_m": 2.748,
+   "speed_mps": 14.197,
+   "kind": ""
+  }
+ ]
+}

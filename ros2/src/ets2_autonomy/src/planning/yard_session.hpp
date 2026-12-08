@@ -72,6 +72,25 @@
 // when the truck stands within preplan_reuse_* (0.3 m, 3 deg, hitch 4 deg) of where it was planned
 // from; still running from there: the park waits for it (preplan_wait_s 25 s, then plans itself); else
 // its world and guides reused within preplan_guides_m (3 m).
+//   free_park  without a job, standing (below moved_on_mps) in a known yard, or at the route's end there
+//           (input arrived) also coupled: park in a free spot of the yard file. Not in the yard where a
+//           job just ended (delivered or gone there) until the truck has been elsewhere. Coupled and off a lane
+//           without the arrival the exit comes first. Starts on the start request. The spots: the
+//           yard file's Unload spots (Load spots hold job trailers, A5), ranked by base_link's distance
+//           to the spot point plus free_park_difficulty_m per difficulty step (easy 0, medium 1, hard 2,
+//           rigid 3); a spot is taken when a traffic box (traffic_boxes, below) overlaps its box (the
+//           spot point to trailer_length_m, 13.6 m when unlimited, ahead; the world's trailer half
+//           width) or free_park_min_cells LiDAR cells lie in it. The first free_park_candidates free
+//           ones are planned in that order and the first plan found is driven (YardPlanRequest::first_ok);
+//           the log says which spot and why the ones ranked before it were not. The goal: coupled, the
+//           trailer's check point on the spot point as the park; a bare tractor, its rear end on the spot
+//           point along the spot's yaw (planned as the tractor alone: a kingpin goal rear_m -
+//           fifth_wheel_behind_base_m - couple_fifth_wheel_ahead_m ahead of the spot point), its
+//           trajectory without a goal check (the session checks it). After the maneuver: the
+//           check point (or the rear end) within park_accept_m and park_accept_rad: done; else again
+//           (park_retries), then failed. The trailer stays coupled.
+// LiDAR cells (input lidar_cells, the node's obstacle map of the near grid while it is fresh): blocked in
+// every plan's world (YardWorldExtras::cells) and counted for the free spots.
 // States (status "state"): idle, ready (waiting for the start request), wait_choice, skip_check,
 // planning, executing, replanning, uncoupling, wait_delivery, wait_lane, done, failed, aborted, cancelled,
 // at_marker.
@@ -114,16 +133,18 @@ namespace planning {
 inline constexpr std::uint32_t kYardSelectedNone=0xFFFFFFFFu;
 inline constexpr double kYardNaN=std::numeric_limits<double>::quiet_NaN();
 
-enum class YardTask : std::uint8_t {None=0,Couple=1,Exit=2,Park=3};
-enum class YardPlanKind : std::uint8_t {Couple=0,Exit=1,Park=2,Marker=3};
+enum class YardTask : std::uint8_t {None=0,Couple=1,Exit=2,Park=3,FreePark=4};
+enum class YardPlanKind : std::uint8_t {Couple=0,Exit=1,Park=2,Marker=3,FreePark=4};
 enum class YardSessionState : std::uint8_t {Idle,Ready,WaitChoice,SkipCheck,Planning,Executing,Replanning,Uncoupling,WaitDelivery,WaitLane,Done,Failed,Aborted,Cancelled,AtMarker};
 
 inline const char* to_string(YardTask t) {
-    switch(t) {case YardTask::None: return "none";case YardTask::Couple: return "couple";case YardTask::Exit: return "exit";case YardTask::Park: return "park";}
+    switch(t) {case YardTask::None: return "none";case YardTask::Couple: return "couple";case YardTask::Exit: return "exit";case YardTask::Park: return "park";
+               case YardTask::FreePark: return "free_park";}
     return "?";
 }
 inline const char* to_string(YardPlanKind k) {
-    switch(k) {case YardPlanKind::Couple: return "couple";case YardPlanKind::Exit: return "exit";case YardPlanKind::Park: return "park";case YardPlanKind::Marker: return "marker";}
+    switch(k) {case YardPlanKind::Couple: return "couple";case YardPlanKind::Exit: return "exit";case YardPlanKind::Park: return "park";case YardPlanKind::Marker: return "marker";
+               case YardPlanKind::FreePark: return "free_park";}
     return "?";
 }
 inline const char* to_string(YardSessionState s) {
@@ -211,6 +232,8 @@ struct YardSessionInput {
     std::string cancel_why;                     // the cancel's reason for the status ("" : cancelled by request)
     YardRoute route;
     std::vector<YardTrafficBox> traffic;
+    std::vector<YardXy> lidar_cells;            // LiDAR obstacle cell centres (empty: no fresh grid)
+    double lidar_cell_m=.25;
     control::ManeuverReport maneuver;           // the maneuver's last report
 };
 
@@ -242,6 +265,8 @@ struct YardSessionSettings {
     // Pre-plans (S48, the header).
     bool preplan=true;double preplan_standing_s=1.5,preplan_wait_s=25;   // wait: the chosen spot's running pre-plan at most
     double preplan_reuse_m=.3,preplan_reuse_rad=3*std::numbers::pi/180,preplan_reuse_hitch_rad=4*std::numbers::pi/180,preplan_guides_m=3;
+    // The free park (the header).
+    bool free_park=true;double free_park_difficulty_m=25;int free_park_candidates=3,free_park_min_cells=2;
     YardGridSettings grid;YardWorldSettings world;YardPlannerSettings planner;
 };
 
@@ -268,6 +293,7 @@ struct YardPlanRequest {
     control::RigModel model;
     YardGridSettings grid;YardWorldSettings world;YardPlannerSettings planner;
     bool preplan=false;                         // keep every candidate's result and planner (YardPlanResult::each)
+    bool first_ok=false;                        // the first candidate planned wins (in their order), not the shortest
 };
 // One candidate's outcome in a pre-plan.
 struct YardCandidateResult {
@@ -433,6 +459,7 @@ private:
     }
     void rig_keep_free(const YardSessionInput& in,bool trailer,YardWorldExtras& x) const;
     std::array<double,3> kingpin(const YardSessionInput& in) const;
+    std::optional<YardBox> traffic_box(const YardSessionInput& in,const YardTrafficBox& b) const;   // the header's rule; none: not an obstacle
     void traffic_boxes(const YardSessionInput& in,YardWorldExtras& x) const;
 
     void request(const YardSessionInput& in,YardSessionOutput& out,YardPlanKind kind,bool replan);
@@ -446,6 +473,11 @@ private:
     std::string park_candidate(const YardSessionInput& in,YardPlanRequest& r,std::optional<YardPlanResult>& ready,bool& wait);
 
     std::string exit_candidates(const YardSessionInput& in,YardPlanRequest& r);
+
+    // The free park (the header): the ranked free spots as candidates; the rig coupled or not.
+    std::string free_park_candidates(const YardSessionInput& in,YardPlanRequest& r);
+    // The check point (coupled) or the tractor's rear end to the free spot: distance and yaw error.
+    std::optional<std::array<double,2>> free_spot_error(const YardSessionInput& in) const;
 
     // The drive over the company's marker (S48): the rig straight, the marker on the tractor box's middle
     // (base_link (front_m - rear_m) / 2 behind it), headings: toward the marker from the truck, the truck's,
@@ -486,6 +518,8 @@ private:
     std::array<PrePlan,4> preplans_{};std::uint64_t preplan_id_=0;std::uint32_t preplan_sel_=kYardSelectedNone;std::vector<std::uint32_t> preplan_queue_;
     std::optional<YardStart> preplan_start_;YardPlanRequest preplan_req_;
     double done_since_=-1;std::uint64_t done_plan_=0;bool only_dropped_=false;double only_dropped_t_=-1e18;std::string drop_where_;
+    std::optional<YardSpot> free_spot_;std::vector<std::string> free_skipped_;
+    int job_end_yard_=-1;                       // the yard where the job ended, until the truck is elsewhere
     // Status.
     bool autopilot_ready_=false,in_spot_=false;double in_spot_since_=-1;
     nlohmann::json target_,plan_info_,exec_,judged_,at_marker_info_;

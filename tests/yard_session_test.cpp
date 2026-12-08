@@ -1153,6 +1153,203 @@ void runtime_value_tests(const fs::path& fixtures,const fs::path& work) {
     std::cout<<"runtime values: "<<(failures==before?"ok":"see failures above")<<"\n";
 }
 
+// ---------------------------------------------------------------- the free park, the LiDAR cells, the hand-over
+// A bare tractor without a job (JobTarget available, no job, no trailer).
+planning::YardSessionInput bare_input(double x,double y,double yaw) {
+    planning::YardSessionInput in;
+    in.job.available=true;in.job.job=false;in.job.trailer_present=false;in.job.trailer_coupled=false;
+    in.x_m=x;in.y_m=y;in.yaw_rad=yaw;in.coupled=false;
+    return in;
+}
+// The tractor's rear end when the planner's tractor-only goal holds: the fifth wheel on the goal point with
+// the tractor along the goal's yaw (yard_planner.hpp), base_link fifth_wheel_behind_base_m ahead of it, the rear
+// bumper rear_m behind base_link.
+std::array<double,2> rear_end_of_couple_goal(const planning::YardGoal& g,const control::RigModel& m) {
+    const double ux=std::cos(g.yaw_rad),uy=std::sin(g.yaw_rad),a=m.fifth_wheel_behind_base_m()-m.rear_m;
+    return {g.x_m+a*ux,g.y_m+a*uy};
+}
+bool any_log(const std::vector<std::string>& logs,const std::string& a,const std::string& b="") {
+    for(const auto& l:logs) if(l.find(a)!=std::string::npos && l.find(b)!=std::string::npos) return true;
+    return false;
+}
+
+void free_park_tests(const fs::path& fixtures) {
+    const int before=failures;
+    const DepotFixture d(fixtures);
+    if(!d.map) {check(false,"free park: the depot fixture");return;}
+    const planning::YardSessionSettings st;
+    const control::RigModel model;
+    // The depot's Unload spots, all along y = -23748.8 with yaw -90 deg: 0 easy x = -24378, 1 medium -24366,
+    // 4 hard -24354. From (-24378, -23775): 26.2 m, 28.8 m, 35.5 m; ranked with 25 m per difficulty step
+    // 26.2, 53.8, 85.5. A parked car in spot 0, three LiDAR cells in spot 1, one in spot 4 (below two):
+    // spot 4 is the only free one.
+    {
+        auto first=bare_input(-24378,-23775,pi/2);
+        first.traffic.push_back({77,-24378,-23755,-pi/2,4.5,1.8,0,"parked_vehicle"});
+        first.lidar_cells={{-24366,-23752},{-24366,-23752.25},{-24366.25,-23752},{-24354,-23755}};
+        SessionDriver x(d.lib,st,first);
+        x.tick();
+        check(x.out.task==YardTask::FreePark && x.out.state==YardSessionState::Ready,"free park: a bare tractor without a job standing in a yard -> ready ("+x.out.reason+")");
+        planning::YardButtonInputs b;b.enabled=true;b.library=true;b.in_yard=true;b.task=x.out.task;b.state=x.out.state;b.reason=x.out.reason;
+        check(planning::yard_button(b).action==planning::YardButton::Start,"free park: the start button starts it off a lane");
+        b.on_lane=true;
+        check(planning::yard_button(b).action==planning::YardButton::Autopilot,"free park: on a lane the button is the autopilot's");
+        x.in.start=true;x.tick();
+        check(x.out.state==YardSessionState::Planning && x.out.plan && x.out.plan->kind==planning::YardPlanKind::FreePark,"free park: planning on the start request");
+        if(x.out.plan) {
+            const auto& r=*x.out.plan;
+            check(r.first_ok && r.candidates.size()==1,"free park: one free spot, the first plan wins ("+std::to_string(r.candidates.size())+" candidates)");
+            if(!r.candidates.empty()) {
+                const auto& c=r.candidates[0];
+                check(c.label=="spot 4 hard (35.5 m)","free park: spot 4 ("+c.label+")");
+                check(c.goal.mode==planning::YardMode::Couple && c.world_target.index==4 && c.clear_target,"free park: the tractor alone, spot 4's box cleared");
+                const auto rear=rear_end_of_couple_goal(c.goal,model);
+                check(std::abs(rear[0]-(-24354))<1e-6 && std::abs(rear[1]-(-23748.8))<1e-6 && std::abs(c.goal.yaw_rad+pi/2)<1e-5,
+                      "free park: the tractor's rear end on spot 4's point along its yaw");
+            }
+            check(r.extras.cells.size()==4 && r.extras.blocked.size()==1,"free park: the LiDAR cells and the parked car in the plan's world");
+            check(any_log(x.logs,"spot 0 easy (26.2 m): a parked_vehicle (id 77)") && any_log(x.logs,"spot 1 medium (28.8 m): 3 LiDAR obstacle cells"),
+                  "free park: the log says why spots 0 and 1 were skipped");
+            x.s.on_plan(fake_result(r,true));
+        }
+        x.tick();
+        check(x.out.state==YardSessionState::Executing && any_log(x.logs,"spot 4 hard (35.5 m) chosen","parked_vehicle"),"free park: executing, the choice logged");
+        // The maneuver ends with the rear end 0.3 m from the spot point (inside 0.9 m): done.
+        x.in.x_m=-24354;x.in.y_m=-23748.8-model.rear_m-.3;x.in.yaw_rad=-pi/2;
+        x.report(ManeuverState::Done);x.tick();
+        check(x.out.state==YardSessionState::Done && x.out.reason.find("parked in spot 4")!=std::string::npos,"free park: done in the spot ("+x.out.reason+")");
+        check(x.out.status["parking"]["spot"]==4 && std::abs(x.out.status["parking"]["distance_m"].get<double>()-.3)<1e-6,"free park: the status has the spot and the distance");
+    }
+    // Ending 2 m short: parked again on the same spot (a replan), then failed.
+    {
+        SessionDriver x(d.lib,st,bare_input(-24378,-23775,pi/2));
+        x.tick();x.in.start=true;x.tick();
+        if(x.out.plan) x.s.on_plan(fake_result(*x.out.plan,true));
+        x.tick();
+        check(x.out.plan.has_value() || x.out.state==YardSessionState::Executing,"free park retry: executing");
+        x.in.x_m=-24378;x.in.y_m=-23748.8-model.rear_m-2;x.in.yaw_rad=-pi/2;
+        x.report(ManeuverState::Done);x.tick();
+        check(x.out.state==YardSessionState::Replanning && x.out.plan && x.out.plan->replan && x.out.plan->candidates.size()==1 &&
+              x.out.plan->candidates[0].world_target.index==0,"free park retry: 2 m off -> the same spot planned again");
+        if(x.out.plan) x.s.on_plan(fake_result(*x.out.plan,true));
+        x.tick();x.report(ManeuverState::Done);x.tick();
+        check(x.out.state==YardSessionState::Failed,"free park retry: still 2 m off -> failed ("+x.out.reason+")");
+    }
+    // Coupled without a job, off a lane: the exit; at the route's end (arrived): the free park with the trailer.
+    {
+        auto first=bare_input(-24378,-23775,pi/2);first.coupled=true;first.job.trailer_present=true;first.job.trailer_coupled=true;first.hitch_rad=0;
+        SessionDriver x(d.lib,st,first);x.tick();
+        check(x.out.task==YardTask::Exit,"free park: coupled off a lane without the arrival -> exit ("+std::string(planning::to_string(x.out.task))+")");
+        auto second=first;second.arrived=true;
+        SessionDriver y(d.lib,st,second);y.tick();
+        check(y.out.task==YardTask::FreePark && y.out.state==YardSessionState::Ready,"free park: coupled at the route's end -> free park");
+        y.in.start=true;y.tick();
+        check(y.out.plan && !y.out.plan->candidates.empty() && y.out.plan->candidates[0].goal.mode==planning::YardMode::Park &&
+              y.out.plan->candidates[0].label.rfind("spot 0 easy",0)==0,"free park: coupled, the trailer's check point on the nearest easy spot");
+    }
+    // Moving, or where a job just ended: no free park.
+    {
+        auto first=bare_input(-24378,-23775,pi/2);first.speed_mps=2;
+        SessionDriver x(d.lib,st,first);x.tick();
+        check(x.out.task==YardTask::None && x.out.reason=="no job, moving","free park: not while moving ("+x.out.reason+")");
+        SessionDriver y(d.lib,st,park_input(d));y.tick();
+        y.in.job.job=false;y.in.coupled=false;y.in.arrived=false;y.tick();y.tick();y.tick();
+        check(y.out.task==YardTask::None && y.out.reason.find("the job ended in this yard")!=std::string::npos,"free park: not in the yard the job just ended in ("+y.out.reason+")");
+        y.in.x_m=5000;y.tick();y.in.x_m=-24296;y.tick();
+        check(y.out.task==YardTask::FreePark,"free park: offered again after the truck was elsewhere");
+    }
+    // The LiDAR cells in the planning world: blocked, except inside the cleared target box and the keep-free boxes.
+    {
+        auto base=planning::build_yard_grid(*d.map);
+        const auto& sp=d.spot(0);
+        planning::YardWorldExtras x;
+        x.cells={{-24378,-23755},{-24340,-23785},{-24330,-23785}};   // in spot 0's box, free yard floor, inside a keep-free box
+        x.keep_free.push_back({-24330,-23785,0,2,2,2});
+        check(!base.is_blocked(-24340,-23785) && !base.is_blocked(-24330,-23785),"lidar cells: the test points are free yard floor");
+        const auto w=planning::build_yard_world(base,*d.map,sp,false,0,{},x);
+        check(!w.grid.is_blocked(-24378,-23755),"lidar cells: a cell in the target spot's box stays free");
+        check(w.grid.is_blocked(-24340,-23785) && w.grid.is_blocked(-24340+.05,-23785-.05) && !w.grid.is_blocked(-24340+.2,-23785),
+              "lidar cells: a cell elsewhere blocks its 0.25 m square");
+        check(!w.grid.is_blocked(-24330,-23785),"lidar cells: a cell in a keep-free box stays free");
+        planning::YardWorldSettings no_clear;no_clear.clear_target=false;
+        const auto w2=planning::build_yard_world(base,*d.map,sp,false,0,no_clear,x);
+        check(w2.grid.is_blocked(-24378,-23755),"lidar cells: without the target cleared the cell blocks");
+    }
+    // The hand-over at the route's end.
+    {
+        planning::YardHandoverInputs h;h.pending=true;h.enabled=true;h.handover=true;h.library=true;h.in_yard=true;
+        h.task=YardTask::FreePark;h.state=YardSessionState::Ready;
+        check(planning::yard_handover(h).action==planning::YardHandover::Start,"hand-over: standing at the route's end in a yard, free park ready -> start");
+        auto m=h;m.speed_mps=.4;   // 1.4 km/h
+        check(planning::yard_handover(m).action==planning::YardHandover::None,"hand-over: not while moving at 1.4 km/h ("+planning::yard_handover(m).why+")");
+        m=h;m.speed_mps=.2;
+        check(planning::yard_handover(m).action==planning::YardHandover::Start,"hand-over: 0.7 km/h counts as standing");
+        m=h;m.handover=false;
+        check(planning::yard_handover(m).action==planning::YardHandover::None,"hand-over: off -> none");
+        m=h;m.enabled=false;
+        check(planning::yard_handover(m).action==planning::YardHandover::None,"hand-over: yard mode off -> none");
+        m=h;m.pending=false;
+        check(planning::yard_handover(m).action==planning::YardHandover::None,"hand-over: without the arrival -> none");
+        m=h;m.in_yard=false;
+        check(planning::yard_handover(m).action==planning::YardHandover::None,"hand-over: not in a known yard -> none");
+        m=h;m.task=YardTask::Couple;
+        check(planning::yard_handover(m).action==planning::YardHandover::Start,"hand-over: couple ready -> start");
+        m=h;m.task=YardTask::Park;m.state=YardSessionState::WaitChoice;
+        check(planning::yard_handover(m).action==planning::YardHandover::None,"hand-over: the park before the choice -> none");
+        m=h;m.task=YardTask::Park;m.state=YardSessionState::SkipCheck;
+        check(planning::yard_handover(m).action==planning::YardHandover::Wait,"hand-over: the choice checked for a skip -> wait");
+        m=h;m.task=YardTask::None;m.state=YardSessionState::Idle;
+        check(planning::yard_handover(m).action==planning::YardHandover::Wait,"hand-over: idle -> wait for the session");
+    }
+    std::cout<<"free park: "<<(failures==before?"ok":"see failures above")<<"\n";
+}
+
+// The 2026-12-08 15:37 recording (bag 20261208-153754-6833c65e): a bare tractor without a job standing in
+// euroacres' Erfurt yard at 15:43:28.3, where LB+RT said "nothing to start (no job)". Its Unload spots from
+// (1628.30, 2931.12): 3 easy (1646.04, 2935.02) 18.2 m, 4 medium 32.1 m, 5 hard 47.2 m; the traffic within
+// 150 m was moving (none standing): spot 3 first. The plan is the real planner's on the real yard file.
+void recorded_bare_tractor(const fs::path& fixtures) {
+    const int before=failures;
+    const fs::path dir=fixtures/"yard_erfurt";
+    planning::YardLibrary lib;
+    if(!lib.load(dir)) {check(false,"recorded bare tractor: the Erfurt fixture");return;}
+    std::ifstream f(dir/"bare_tractor_154328.json");
+    const auto j=json::parse(f);
+    auto in=bare_input(j["x_m"].get<double>(),j["y_m"].get<double>(),j["yaw_rad"].get<double>());
+    in.speed_mps=j["speed_mps"].get<double>();
+    for(const auto& t:j["traffic"])
+        in.traffic.push_back({t["id"].get<std::uint64_t>(),t["x"].get<double>(),t["y"].get<double>(),t["yaw"].get<double>(),t["length_m"].get<double>(),
+                              t["width_m"].get<double>(),t["speed_mps"].get<double>(),t["kind"].get<std::string>()});
+    {
+        planning::YardSessionSettings off;off.free_park=false;
+        SessionDriver x(lib,off,in);x.tick();
+        check(x.out.task==YardTask::None && x.out.reason=="no job","recorded bare tractor: without the free park, as recorded: no job ("+x.out.reason+")");
+    }
+    const planning::YardSessionSettings st;
+    SessionDriver x(lib,st,in);x.tick();
+    check(x.out.task==YardTask::FreePark && x.out.state==YardSessionState::Ready,"recorded bare tractor: free park ready ("+x.out.reason+")");
+    x.in.start=true;x.tick();
+    if(!x.out.plan) {check(false,"recorded bare tractor: a plan request");return;}
+    const auto& r=*x.out.plan;
+    check(!r.candidates.empty() && r.candidates[0].label=="spot 3 easy (18.2 m)","recorded bare tractor: spot 3 first ("+(r.candidates.empty()?std::string():r.candidates[0].label)+")");
+    const auto res=planning::run_yard_plan(r);
+    std::cout<<"  recorded bare tractor: "<<(res.ok?"planned "+res.label:"no plan: "+res.why)<<", "<<std::lround(res.ms)<<" ms\n";
+    for(const auto& n:res.notes) std::cout<<"    "<<n<<"\n";
+    check(res.ok && res.chosen==0,"recorded bare tractor: spot 3 planned");
+    if(res.ok && !res.plan.trajectory.points.empty()) {
+        const auto& t=res.plan.trajectory;
+        check(t.goal_kind==control::TrajectoryGoal::None && t.source==control::TrajectorySource::YardPark && std::isnan(t.points.front().hitch_rad),
+              "recorded bare tractor: a tractor trajectory without the attach goal");
+        const auto& e=t.points.back();
+        const auto& sp=*std::find_if(lib.map(0)->spots.begin(),lib.map(0)->spots.end(),[](const planning::YardSpot& s) {return s.index==3;});
+        const double rx=e.x_m-control::RigModel{}.rear_m*std::cos(e.yaw_rad),ry=e.y_m-control::RigModel{}.rear_m*std::sin(e.yaw_rad);
+        const double dist=std::hypot(rx-sp.x,ry-sp.y),dyaw=std::abs(control::wrap_angle(e.yaw_rad-sp.yaw));
+        std::cout<<"  plan end: rear end "<<dist<<" m, "<<dyaw/deg<<" deg from spot 3, "<<res.plan.length_m<<" m, "<<res.plan.cusps<<" change(s) of direction\n";
+        check(dist<=.3 && dyaw<=3*deg,"recorded bare tractor: the plan ends with the rear end on spot 3 (0.3 m, 3 deg)");
+    }
+    std::cout<<"recorded bare tractor: "<<(failures==before?"ok":"see failures above")<<"\n";
+}
+
 void closed_loops(const fs::path& fixtures) {
     const int before=failures;
     const DepotFixture d(fixtures);
@@ -1194,6 +1391,32 @@ void closed_loops(const fs::path& fixtures) {
             const auto& tgt=r.last_status["target"];
             check(tgt.is_object() && tgt.value("lane","")==route_lane,name+": the branch on the route ("+tgt.dump()+")");
         }
+    }
+    // A bare tractor without a job at the entrance: the free park (the nearest easy spot, 0) on the plant, its
+    // rear end inside the game's 1.2 m, 10 deg of the spot point.
+    if(selected_test("free park bare tractor")) {
+        const std::string name="free park bare tractor";
+        LoopConfig c;c.name=name;
+        Loop L(d.lib,c);L.lanes=d.map.get();
+        const auto st=planning::yard_start_at_entrance(entrance,model);
+        L.P.place_base(st.x_m,st.y_m,st.yaw_rad,0);L.P.coupled=false;L.P.trailer_present=false;L.P.gear=1;L.P.parking_brake=true;
+        L.job.available=true;L.job.job=false;L.job.trailer_present=false;
+        bool started=false;
+        L.hook=[&](Loop& l,const planning::YardSessionOutput& o) {
+            if(!started && o.state==YardSessionState::Ready && o.task==YardTask::FreePark) {started=true;l.start=true;}
+            if(started && (o.state==YardSessionState::Done || o.state==YardSessionState::Failed || o.state==YardSessionState::Aborted)) l.finish();
+        };
+        const auto r=L.run();
+        print_loop(name,r);
+        ++runs;times.push_back(r.t);
+        const auto& sp=d.spot(0);
+        const auto b=L.P.base();
+        const double rx=b.x-model.rear_m*std::cos(b.yaw),ry=b.y-model.rear_m*std::sin(b.yaw);
+        const double err=std::hypot(rx-sp.x,ry-sp.y),yaw=std::abs(control::wrap_angle(b.yaw-sp.yaw));
+        std::cout<<"    rear end "<<err<<" m, "<<yaw/deg<<" deg from spot 0\n";
+        const bool ok=r.task==YardTask::FreePark && r.state==YardSessionState::Done && err<=1.2 && yaw<=10*deg && !L.P.coupled;
+        ok_count+=ok;
+        check(ok,name+": parked in spot 0 ("+r.reason+")");
     }
     // Arrival -> choice -> park (easy, medium, hard).
     const std::pair<const char*,std::uint32_t> park_cases[]={{"park easy",0},{"park medium",1},{"park hard",2}};
@@ -1420,6 +1643,8 @@ int main(int argc,char** argv) {
             if(selected_test("maneuver")) maneuver_tests();
             if(selected_test("session")) session_tests(fixtures);
             if(selected_test("runtime")) runtime_value_tests(fixtures,work);
+            if(selected_test("free")) free_park_tests(fixtures);
+            if(selected_test("recorded")) recorded_bare_tractor(fixtures);
             closed_loops(fixtures);
             std::printf("fixtures: %.1f s\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count());
         }

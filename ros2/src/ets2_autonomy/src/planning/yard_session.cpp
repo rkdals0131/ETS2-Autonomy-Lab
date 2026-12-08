@@ -26,7 +26,7 @@ YardPlanResult run_yard_plan(const YardPlanRequest& r) {
         grid=build_yard_grid(*r.map,r.grid);
         if(grid.nx<=0 || grid.ny<=0) {res.why="the yard has no outline";res.ms=elapsed();return res;}
     }
-    const bool trailer=r.kind!=YardPlanKind::Couple;
+    const bool couple=r.kind==YardPlanKind::Couple;
     for(const bool route_pass:{true,false}) {
         double best=std::numeric_limits<double>::infinity();
         for(std::size_t k=0;k<r.candidates.size();++k) {
@@ -38,7 +38,7 @@ YardPlanResult run_yard_plan(const YardPlanRequest& r) {
             double guides_ms=0;
             if(!planner) {
                 auto ws=r.world;ws.clear_target=c.clear_target;
-                auto world=std::make_shared<YardWorld>(build_yard_world(grid,*r.map,c.world_target,!trailer,r.model.trailer_rear_m,ws,r.extras));
+                auto world=std::make_shared<YardWorld>(build_yard_world(grid,*r.map,c.world_target,couple,r.model.trailer_rear_m,ws,r.extras));
                 auto fresh=std::make_shared<YardPlanner>(r.model,r.planner);
                 fresh->prepare(world,c.goal);
                 guides_ms=fresh->prepare_ms();
@@ -47,6 +47,9 @@ YardPlanResult run_yard_plan(const YardPlanRequest& r) {
             auto p=planner->plan(r.start,r.replan,r.plan_id);
             if(p.ok && r.kind==YardPlanKind::Exit) p.trajectory.source=control::TrajectorySource::YardExit;
             if(p.ok && r.kind==YardPlanKind::Marker) p.trajectory.goal_kind=control::TrajectoryGoal::None;   // the session checks the marker itself
+            if(p.ok && r.kind==YardPlanKind::FreePark && c.goal.mode==YardMode::Couple) {   // the tractor alone: no attach, the session checks the spot
+                p.trajectory.goal_kind=control::TrajectoryGoal::None;p.trajectory.source=control::TrajectorySource::YardPark;
+            }
             if(p.ok) {
                 if(std::isfinite(c.tol_long_m)) p.trajectory.tol_long_m=c.tol_long_m;
                 if(std::isfinite(c.tol_lat_m)) p.trajectory.tol_lat_m=c.tol_lat_m;
@@ -65,6 +68,7 @@ YardPlanResult run_yard_plan(const YardPlanRequest& r) {
                 best=p.length_m;
                 res.plan=std::move(p);res.chosen=int(k);res.label=c.label;res.ok=true;
             } else if(!p.ok && res.why.empty()) res.why=p.why;
+            if(res.ok && r.first_ok && !r.preplan) break;
         }
         if(res.ok && !r.preplan) break;
     }
@@ -110,6 +114,11 @@ YardSessionOutput YardSession::update(const YardSessionInput& in) {
 void YardSession::observe(const YardSessionInput& in) {
     const bool job=in.job.available && in.job.job;
     if(prev_job_ && !job) job_gone_t_=t_;
+    if(lib_ && !lib_->yards().empty()) {
+        const int here=lib_->find_by_position(in.x_m,in.y_m).yard;
+        if(prev_job_ && !job) job_end_yard_=here;
+        else if(here!=job_end_yard_) job_end_yard_=-1;
+    }
     for(const auto& e:in.events) {
         if(e.id=="job.delivered") {delivered_t_=t_;delivered_auto_=e.auto_park_used.value_or(false);log_.push_back(std::string("Yard: job.delivered (auto.park.used ")+(e.auto_park_used?(*e.auto_park_used?"true":"false"):"unknown")+")");}
         else if(e.id=="job.cancelled") {job_cancelled_t_=t_;log_.push_back("Yard: job.cancelled");}
@@ -176,8 +185,12 @@ auto YardSession::want(const YardSessionInput& in) const -> Want {
         if(src.found() && here.found() && here.yard==src.yard) {w.task=YardTask::Couple;w.yard=src;return w;}
         w.why=src.found()?"the truck is not in the trailer's yard":"the trailer's yard: "+src.why;
     }
-    if(cpl && !in.on_lane && here.found()) {w.task=YardTask::Exit;w.yard=here;return w;}
-    if(w.why.empty()) w.why=!here.found()?here.why:cpl?(in.on_lane?"on a lane":"nothing to do"):(job?"nothing to do":"no job");
+    const bool job_ended_here=here.found() && here.yard==job_end_yard_;
+    const bool free_park=s_.free_park && !job && here.found() && std::abs(in.speed_mps)<s_.moved_on_mps && !job_ended_here;
+    if(cpl && !in.on_lane && here.found() && !(free_park && in.arrived)) {w.task=YardTask::Exit;w.yard=here;return w;}
+    if(free_park) {w.task=YardTask::FreePark;w.yard=here;return w;}
+    if(w.why.empty()) w.why=!here.found()?here.why:cpl?(in.on_lane?"on a lane":"nothing to do"):job?"nothing to do":!s_.free_park?"no job":
+                            job_ended_here?"no job (the job ended in this yard)":"no job, moving";
     return w;
 }
 
@@ -192,7 +205,7 @@ void YardSession::begin_task(const Want& w,const YardSessionInput& in) {
     yard_=lib_->map(w.yard.yard,&error);
     yard_file_=lib_->yards()[std::size_t(w.yard.yard)].file;
     autopilot_ready_=false;in_spot_=false;in_spot_since_=-1;reparks_=0;target_={};plan_info_={};judged_={};only_dropped_=false;
-    clear_preplans();marker_tries_=0;at_marker_info_={};
+    clear_preplans();marker_tries_=0;at_marker_info_={};free_spot_.reset();free_skipped_.clear();
     if(!yard_) {enter(YardSessionState::Failed,"yard file: "+error);return;}
     if(task_==YardTask::Park) {
         choice_t_=-1;
@@ -327,6 +340,7 @@ void YardSession::start(const YardSessionInput& in,YardSessionOutput& out) {
     case YardTask::Couple: request(in,out,YardPlanKind::Couple,false);break;
     case YardTask::Exit: request(in,out,YardPlanKind::Exit,false);break;
     case YardTask::Park: request(in,out,YardPlanKind::Park,false);break;
+    case YardTask::FreePark: request(in,out,YardPlanKind::FreePark,false);break;
     case YardTask::None: break;
     }
 }
@@ -435,6 +449,7 @@ void YardSession::next_preplan(const YardSessionInput& in,YardSessionOutput& out
     r.grid=s_.grid;r.world=s_.world;r.world.job_trailers_on_load_spots=s_.assume_load_trailers;r.planner=s_.planner;
     r.start=from;
     traffic_boxes(in,r.extras);
+    r.extras.cells=in.lidar_cells;r.extras.cell_m=in.lidar_cell_m;
     {   // the rig at the start (rig_keep_free at that pose)
         const auto st=control::state_from_base(from.x_m,from.y_m,from.yaw_rad,from.hitch_rad,m_);
         r.extras.keep_free.push_back({from.x_m,from.y_m,from.yaw_rad,m_.front_m,m_.rear_m,m_.half_width_m});
@@ -475,14 +490,16 @@ std::array<double,3> YardSession::kingpin(const YardSessionInput& in) const {
     return {in.job.trailer_x+s_.kingpin_ahead_m*std::cos(yaw),in.job.trailer_y+s_.kingpin_ahead_m*std::sin(yaw),yaw};
 }
 
+std::optional<YardBox> YardSession::traffic_box(const YardSessionInput& in,const YardTrafficBox& b) const {
+    if(std::hypot(b.x-in.x_m,b.y-in.y_m)>s_.traffic_radius_m) return std::nullopt;
+    const bool parked=b.kind=="parked_vehicle" || b.kind=="parked_trailer";
+    if(!parked && !(std::abs(b.speed_mps)<=s_.traffic_standing_mps)) return std::nullopt;
+    if(!(b.length_m>0) || !(b.width_m>0)) return std::nullopt;
+    return YardBox{b.x,b.y,b.yaw,b.length_m/2+s_.traffic_margin_m,b.length_m/2+s_.traffic_margin_m,b.width_m/2+s_.traffic_margin_m};
+}
+
 void YardSession::traffic_boxes(const YardSessionInput& in,YardWorldExtras& x) const {
-    for(const auto& b:in.traffic) {
-        if(std::hypot(b.x-in.x_m,b.y-in.y_m)>s_.traffic_radius_m) continue;
-        const bool parked=b.kind=="parked_vehicle" || b.kind=="parked_trailer";
-        if(!parked && !(std::abs(b.speed_mps)<=s_.traffic_standing_mps)) continue;
-        if(!(b.length_m>0) || !(b.width_m>0)) continue;
-        x.blocked.push_back({b.x,b.y,b.yaw,b.length_m/2+s_.traffic_margin_m,b.length_m/2+s_.traffic_margin_m,b.width_m/2+s_.traffic_margin_m});
-    }
+    for(const auto& b:in.traffic) if(const auto box=traffic_box(in,b)) x.blocked.push_back(*box);
 }
 
 void YardSession::request(const YardSessionInput& in,YardSessionOutput& out,YardPlanKind kind,bool replan) {
@@ -496,10 +513,11 @@ void YardSession::request(const YardSessionInput& in,YardSessionOutput& out,Yard
     r.plan_id=++plan_id_;r.kind=kind;r.replan=replan;r.map=yard_;r.model=m_;
     r.grid=s_.grid;r.world=s_.world;r.world.job_trailers_on_load_spots=s_.assume_load_trailers;r.planner=s_.planner;
     if(kind==YardPlanKind::Marker) {r.planner.time_limit_s=std::min(r.planner.time_limit_s,s_.marker_time_limit_s);r.planner.fine_time_s=std::min(r.planner.fine_time_s,r.planner.time_limit_s);}
-    const bool trailer=kind!=YardPlanKind::Couple;
+    const bool trailer=kind==YardPlanKind::FreePark?coupled(in):kind!=YardPlanKind::Couple;
     r.start={in.x_m,in.y_m,in.yaw_rad,trailer?(std::isfinite(in.hitch_rad)?in.hitch_rad:0.0):0.0,in.steer_applied*m_.front_per_unit};
     if(trailer && !std::isfinite(in.hitch_rad)) log_.push_back("Yard: no hitch angle; planning from a straight rig");
     traffic_boxes(in,r.extras);
+    r.extras.cells=in.lidar_cells;r.extras.cell_m=in.lidar_cell_m;
     if(trailer) rig_keep_free(in,true,r.extras);
     else r.extras.keep_free.push_back({in.x_m,in.y_m,in.yaw_rad,m_.front_m,m_.rear_m,m_.half_width_m});
     std::optional<YardPlanResult> ready;bool wait_preplan=false;
@@ -511,6 +529,7 @@ void YardSession::request(const YardSessionInput& in,YardSessionOutput& out,Yard
         case YardPlanKind::Park: why=park_candidate(in,r,ready,wait_preplan);break;
         case YardPlanKind::Exit: why=exit_candidates(in,r);break;
         case YardPlanKind::Marker: why=marker_candidates(in,r);break;
+        case YardPlanKind::FreePark: why=free_park_candidates(in,r);break;
         }
         if(!why.empty()) {
             if(kind==YardPlanKind::Marker) {enter(YardSessionState::WaitChoice,"cannot drive to the marker: "+why);return;}
@@ -652,6 +671,82 @@ std::string YardSession::exit_candidates(const YardSessionInput& in,YardPlanRequ
     return {};
 }
 
+std::string YardSession::free_park_candidates(const YardSessionInput& in,YardPlanRequest& r) {
+    const auto rank=[](const std::string& d) {return d=="easy"?0:d=="medium"?1:d=="hard"?2:d=="rigid"?3:1;};
+    struct Ranked {const YardSpot* spot;double distance,cost;std::string taken;};
+    std::vector<Ranked> spots;
+    for(const auto& sp:yard_->spots) {
+        if(sp.depot!=YardDepot::Unload) continue;
+        const double length=std::isfinite(sp.trailer_length_m)?sp.trailer_length_m:s_.world.trailer_length_m;
+        const YardBox box{sp.x,sp.y,sp.yaw,length,0,s_.world.trailer_half_width_m};
+        Ranked q{&sp,std::hypot(sp.x-in.x_m,sp.y-in.y_m),0,{}};
+        q.cost=q.distance+s_.free_park_difficulty_m*rank(sp.difficulty);
+        for(const auto& b:in.traffic) {
+            const auto tb=traffic_box(in,b);
+            if(!tb || yard_box_overlap(box,*tb)<=0) continue;
+            q.taken=(b.kind.empty()?std::string("a standing vehicle"):"a "+b.kind)+" (id "+std::to_string(b.id)+") in it";
+            break;
+        }
+        if(q.taken.empty()) {
+            const auto cells=std::count_if(in.lidar_cells.begin(),in.lidar_cells.end(),[&](const YardXy& c) {return yard_detail::inside_box(box,c[0],c[1]);});
+            if(cells>=s_.free_park_min_cells) q.taken=std::to_string(cells)+" LiDAR obstacle cells in it";
+        }
+        spots.push_back(q);
+    }
+    if(spots.empty()) return "the yard file has no Unload spot";
+    std::stable_sort(spots.begin(),spots.end(),[](const Ranked& a,const Ranked& b) {return a.cost<b.cost;});
+    const bool trailer=coupled(in);
+    const auto name=[](const YardSpot& sp,double d) {return "spot "+std::to_string(sp.index)+" "+(sp.difficulty.empty()?std::string("unrated"):sp.difficulty)+" ("+fmt(d)+" m)";};
+    free_skipped_.clear();
+    nlohmann::json listed=nlohmann::json::array();
+    for(const auto& q:spots) {
+        if(!q.taken.empty()) {
+            if(r.candidates.empty()) free_skipped_.push_back(name(*q.spot,q.distance)+": "+q.taken);
+            continue;
+        }
+        if(int(r.candidates.size())>=s_.free_park_candidates) continue;
+        const auto& sp=*q.spot;
+        const double ux=std::cos(sp.yaw),uy=std::sin(sp.yaw);
+        YardPlanCandidate c;
+        if(trailer) {
+            c.goal={YardMode::Park,sp.x,sp.y,sp.yaw};
+            c.tol_long_m=c.tol_lat_m=s_.park_target_m;c.tol_yaw_rad=s_.park_target_rad;
+        } else {
+            const double a=m_.rear_m-m_.fifth_wheel_behind_base_m()-s_.planner.couple_fifth_wheel_ahead_m;
+            c.goal={YardMode::Couple,sp.x+a*ux,sp.y+a*uy,sp.yaw};
+        }
+        c.world_target=sp;c.label=name(sp,q.distance);
+        r.candidates.push_back(c);
+        listed.push_back(c.label);
+    }
+    if(r.candidates.empty()) {
+        std::string why="no free spot:";
+        for(const auto& q:spots) why+=" "+name(*q.spot,q.distance)+": "+q.taken+";";
+        why.pop_back();
+        return why;
+    }
+    r.first_ok=true;
+    std::string line="Yard free park ("+std::string(trailer?"the rig":"the tractor alone")+"): planning in order "+listed[0].get<std::string>();
+    for(std::size_t k=1;k<listed.size();++k) line+=", "+listed[k].get<std::string>();
+    if(!free_skipped_.empty()) {line+="; ranked before them but taken:";for(const auto& s:free_skipped_) line+=" "+s+";";line.pop_back();}
+    log_.push_back(line);
+    target_={{"kind","free_spot"},{"coupled",trailer},{"candidates",listed},{"skipped",free_skipped_}};
+    return {};
+}
+
+std::optional<std::array<double,2>> YardSession::free_spot_error(const YardSessionInput& in) const {
+    if(!free_spot_) return std::nullopt;
+    const auto& sp=*free_spot_;
+    if(coupled(in)) {
+        const auto p=control::park_point_pose(rig_state(in),m_);
+        double yaw=control::wrap_angle(p.yaw-sp.yaw);
+        for(const double y:in.trailer_yaws) if(std::isfinite(y) && std::abs(control::wrap_angle(y-sp.yaw))>std::abs(yaw)) yaw=control::wrap_angle(y-sp.yaw);
+        return std::array<double,2>{std::hypot(p.x-sp.x,p.y-sp.y),yaw};
+    }
+    const double rx=in.x_m-m_.rear_m*std::cos(in.yaw_rad),ry=in.y_m-m_.rear_m*std::sin(in.yaw_rad);
+    return std::array<double,2>{std::hypot(rx-sp.x,ry-sp.y),control::wrap_angle(in.yaw_rad-sp.yaw)};
+}
+
 std::string YardSession::marker_candidates(const YardSessionInput& in,YardPlanRequest& r) {
     if(!yard_ || !yard_->marker.valid) return "the yard file has no marker";
     const double mx=yard_->marker.x,my=yard_->marker.y;
@@ -701,10 +796,22 @@ void YardSession::take_result(const YardPlanResult& r,const YardSessionInput& in
                   "): drive over it yourself, Enter, choose a difficulty");
             return;
         }
-        enter(YardSessionState::Failed,std::string("plan ")+to_string(plan_kind_)+" failed: "+r.why);
+        std::string why=r.why;
+        if(plan_kind_==YardPlanKind::FreePark && !r.notes.empty()) {why.clear();for(const auto& n:r.notes) why+=(why.empty()?"":"; ")+n;}
+        enter(YardSessionState::Failed,std::string("plan ")+to_string(plan_kind_)+" failed: "+why);
         return;
     }
     last_chosen_=r.chosen;
+    if(plan_kind_==YardPlanKind::FreePark && r.chosen>=0 && std::size_t(r.chosen)<last_request_.candidates.size()) {
+        const auto& c=last_request_.candidates[std::size_t(r.chosen)];
+        free_spot_=c.world_target;
+        std::string line="Yard free park: "+c.label+" chosen";
+        if(!free_skipped_.empty()) {line+="; taken before it:";for(const auto& s:free_skipped_) line+=" "+s+";";line.pop_back();}
+        if(r.chosen>0) {line+="; no plan before it:";for(int k=0;k<r.chosen && std::size_t(k)<r.notes.size();++k) line+=" "+r.notes[std::size_t(k)]+";";line.pop_back();}
+        log_.push_back(line);
+        target_["label"]=c.label;target_["spot"]=c.world_target.index;target_["difficulty"]=c.world_target.difficulty;
+        target_["x"]=c.world_target.x;target_["y"]=c.world_target.y;target_["yaw"]=c.world_target.yaw;
+    }
     if(r.chosen>=0 && std::size_t(r.chosen)<last_request_.candidates.size() && (plan_kind_==YardPlanKind::Exit || plan_kind_==YardPlanKind::Marker)) {
         const auto& c=last_request_.candidates[std::size_t(r.chosen)];
         target_["label"]=c.label;target_["lane"]=c.lane;target_["on_route"]=c.on_route;
@@ -785,6 +892,16 @@ void YardSession::maneuver_done(const YardSessionInput& in,YardSessionOutput& ou
         if(marker_tries_<2) {log_.push_back("Yard park: the drive ended with the marker "+where+", not inside the tractor's box: driving to it again");request(in,out,YardPlanKind::Marker,false);return;}
         enter(YardSessionState::WaitChoice,"the drive ended with the marker "+where+", not inside the tractor's box after "+std::to_string(marker_tries_)+
               " drives: drive over it yourself, Enter, choose a difficulty");
+        return;
+    }
+    case YardPlanKind::FreePark: {
+        const auto e=free_spot_error(in);
+        const std::string what=coupled(in)?"the check point":"the rear end";
+        const std::string at=e?what+" "+fmt((*e)[0])+" m, "+fmt((*e)[1]*180/std::numbers::pi)+" deg from the spot":"no spot";
+        const std::string label=target_.is_object()?target_.value("label",std::string("the spot")):std::string("the spot");
+        if(e && (*e)[0]<=s_.park_accept_m && std::abs((*e)[1])<=s_.park_accept_rad) {enter(YardSessionState::Done,"parked in "+label+" ("+at+")");return;}
+        if(e && reparks_<s_.park_retries) {++reparks_;log_.push_back("Yard free park: "+at+": parking again");request(in,out,YardPlanKind::FreePark,true);return;}
+        enter(YardSessionState::Failed,"free park in "+label+" ended "+at+" after "+std::to_string(reparks_+1)+" tries");
         return;
     }
     case YardPlanKind::Park: {
@@ -906,6 +1023,12 @@ nlohmann::json YardSession::status(const YardSessionInput& in) const {
         }
         s["preplan"]={{"running",preplan_id_!=0?json(selected_name(preplan_sel_)):json(nullptr)},{"queued",preplan_queue_.size()},{"spots",pre}};
     } else {s["choice"]=nullptr;s["parking"]=nullptr;s["marker"]=nullptr;s["preplan"]=nullptr;}
+    if(task_==YardTask::FreePark) {
+        const auto e=free_spot_error(in);
+        s["parking"]={{"spot",free_spot_?json(free_spot_->index):json(nullptr)},{"distance_m",e?json((*e)[0]):json(nullptr)},
+                      {"yaw_deg",e?json((*e)[1]*180/std::numbers::pi):json(nullptr)},{"reparks",reparks_}};
+    }
+    s["lidar_cells"]=in.lidar_cells.size();
     return s;
 }
 

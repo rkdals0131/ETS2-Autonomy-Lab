@@ -91,8 +91,8 @@ YardGrid build_yard_grid(const YardMap& map,const YardGridSettings& s) {
 
 YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpot& target,bool couple,double couple_kingpin_ahead_m,const YardWorldSettings& s,const YardWorldExtras& extras) {
     YardWorld w;w.grid=base;
-    if(s.clear_target)
-        w.grid.fill(yard_box_polygon({target.x,target.y,target.yaw,s.trailer_length_m+s.clear_beyond_m,s.clear_behind_m,s.trailer_half_width_m+s.clear_wider_m}),0);
+    const YardBox cleared{target.x,target.y,target.yaw,s.trailer_length_m+s.clear_beyond_m,s.clear_behind_m,s.trailer_half_width_m+s.clear_wider_m};
+    if(s.clear_target) w.grid.fill(yard_box_polygon(cleared),0);
     if(s.job_trailers_on_load_spots) {
         for(const auto& o:map.spots) {
             if(o.depot!=YardDepot::Load) continue;
@@ -105,6 +105,12 @@ YardWorld build_yard_world(const YardGrid& base,const YardMap& map,const YardSpo
     for(const auto& b:extras.blocked) {
         if(yard_detail::overlaps_any(b,extras.keep_free)) continue;
         w.grid.fill(yard_box_polygon(b),1);
+    }
+    const double half=extras.cell_m/2;
+    for(const auto& c:extras.cells) {
+        if(s.clear_target && yard_detail::inside_box(cleared,c[0],c[1])) continue;
+        if(std::any_of(extras.keep_free.begin(),extras.keep_free.end(),[&](const YardBox& k) {return yard_detail::inside_box(k,c[0],c[1]);})) continue;
+        w.grid.fill({{c[0]-half,c[1]-half},{c[0]+half,c[1]-half},{c[0]+half,c[1]+half},{c[0]-half,c[1]+half}},1);
     }
     if(couple) {
         w.low=YardBox{target.x,target.y,target.yaw,couple_kingpin_ahead_m-s.landing_gear_behind_kingpin_m,0,s.trailer_half_width_m};

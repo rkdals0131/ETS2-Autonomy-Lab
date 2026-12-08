@@ -1,0 +1,78 @@
+{
+ "format": "ets2-yard-index",
+ "version": 1,
+ "game_version": "1.62.3.3",
+ "created": "2026-12-04T03:34:10.583Z",
+ "provider": "map_lane_provider 1.0.0 built 2026-12-04T03:18:06Z",
+ "yards": [
+  {
+   "file": "euroacres_erfurt_49cdb5801dcf04e7.json",
+   "company": "euroacres",
+   "city": "erfurt",
+   "company_item_uid": "66966edeef064b7e",
+   "prefab_uid": "49cdb5801dcf04e7",
+   "company_point": [
+    1640.035,
+    2907.59
+   ],
+   "bbox": [
+    1575.311,
+    2890.367,
+    1665.12,
+    2997.032
+   ],
+   "spots": [
+    {
+     "index": 0,
+     "depot": "load",
+     "difficulty": null,
+     "x": 1631.633,
+     "y": 2972.676,
+     "yaw": -1.809015
+    },
+    {
+     "index": 1,
+     "depot": "load",
+     "difficulty": null,
+     "x": 1617.91,
+     "y": 2897.707,
+     "yaw": 1.332578
+    },
+    {
+     "index": 2,
+     "depot": "load",
+     "difficulty": null,
+     "x": 1600.949,
+     "y": 2985.074,
+     "yaw": -0.238219
+    },
+    {
+     "index": 3,
+     "depot": "unload",
+     "difficulty": "easy",
+     "x": 1646.039,
+     "y": 2935.02,
+     "yaw": 1.332578
+    },
+    {
+     "index": 4,
+     "depot": "unload",
+     "difficulty": "medium",
+     "x": 1598.074,
+     "y": 2942.094,
+     "yaw": -0.238219
+    },
+    {
+     "index": 5,
+     "depot": "unload",
+     "difficulty": "hard",
+     "x": 1584.281,
+     "y": 2906.934,
+     "yaw": 1.332578
+    }
+   ],
+   "entrances": 1,
+   "outlines": 1
+  }
+ ]
+}
