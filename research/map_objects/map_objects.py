@@ -37,9 +37,9 @@ FLOOR_CELL_M = 1.0
 CURB_M, RAISED_M, TOP_M = 0.08, 0.4, 4.0
 KERB_LOW_M, KERB_HIGH_M = 0.05, 0.5
 ITEM_LOW_M = 0.1
-COLL_LOW_M = 0.1
 
 KIND_RULES = [
+    ("overhead_line", r"\b(power ?lines?|powerline|trolley|cables?|wires?|catenary)\b"),
     ("vehicle", r"\b(parked|cars?|vehicles?|forklifts?|trucks?|trailers?|bus)\b"),
     ("vegetation", r"\b(trees?|bush\w*|hedge\w*|veget\w*|flowers?|plants?|grass|ivy|palms?|shrubs?)\b"),
     ("barrier", r"\b(barrier\w*|crash|guard ?rails?|jersey|bollards?|cones?|blocks?|bumpers?|stoppers?|boulders?)\b"),
@@ -272,7 +272,7 @@ def footprints(raw, path):
                 continue
             h = pts[:, 2] - floor.at(pts[:, 0], pts[:, 1])
             if kind == "collision":
-                sel = {"curb": (h > COLL_LOW_M) & (h <= RAISED_M), "structure": (h > RAISED_M) & (h <= TOP_M)}
+                sel = {"structure": (h > RAISED_M) & (h <= TOP_M)}
             elif kind == "curb":
                 sel = {"curb": (h > KERB_LOW_M) & (h <= KERB_HIGH_M), "structure": (h > KERB_HIGH_M) & (h <= TOP_M)}
             elif kind in surface.PAVED:
@@ -329,13 +329,13 @@ def footprints(raw, path):
             continue
         lo, hi = box["min"], box["max"]
         height = hi[1] - max(lo[1], 0.0)
-        if height < ITEM_LOW_M:
+        kind = item_kind(ln["name"], ln["model"])
+        if height < ITEM_LOW_M or kind == "overhead_line":
             continue
         # Model space x is to the right of the spline (the model's front is -z).
         poly = band(ln["points"], float(np.clip(-lo[0], 0.05, 4.0)), float(np.clip(hi[0], 0.05, 4.0)))
         if poly is None:
             continue
-        kind = item_kind(ln["name"], ln["model"])
         fz = float(np.median([p[2] for p in ln["points"]]))
         out.append(entry(kind, ln["source"], ln["uid"], f"{ln['name']} {ln['model']}", (poly, []), fz, max(lo[1], 0.0), hi[1], ln["collision"],
                          note="spline widened by the repeated model's x extent"))

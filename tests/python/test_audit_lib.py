@@ -1147,6 +1147,15 @@ class MapObjects(unittest.TestCase):
         self.assertAlmostEqual(m["gap_m"], 0.1, places=6)
         self.assertAlmostEqual(m["gap_at_rise_m"], 0.1, places=6)
 
+    def test_ground_under_the_rig_left_out(self):
+        # A raised area under the whole tractor overlaps it (gap 0) but holds its centre: the pole is still named.
+        lk, sig, h = self.hit()
+        under = {"kind": "curb", "source": "prefab_model", "uid": "u", "name": "raised yard", "collision": True, "floor_z": 50.0,
+                 "height_m": [0.1, 0.2], "outer": square(-5.0, 4.0, -3.0, 3.0), "holes": []}
+        under["lo"], under["hi"] = under["outer"].min(axis=0), under["outer"].max(axis=0)
+        lk.map_object_causes([h], sig, self.objects() + [under])
+        self.assertEqual(h["map_object"]["kind"], "pole")
+
     def test_only_a_far_wall(self):
         lk, sig, h = self.hit()
         lk.map_object_causes([h], sig, self.objects(pole=False))

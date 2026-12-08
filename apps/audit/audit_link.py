@@ -231,7 +231,8 @@ def load_map_objects(path):
 
 def rig_map_gaps(boxes, objects, near_m):
     """Each footprint within near_m of one of the rig's boxes: (index, gap, box name, point on the box, box), one
-    per box."""
+    per box. A footprint holding the box's centre is ground the rig stands on (a raised yard, a misread floor),
+    not something it hits: left out for that box."""
     out = []
     lo = np.min([b.min(axis=0) for _, b in boxes], axis=0) - near_m
     hi = np.max([b.max(axis=0) for _, b in boxes], axis=0) + near_m
@@ -239,6 +240,8 @@ def rig_map_gaps(boxes, objects, near_m):
         if np.any(o["hi"] < lo) or np.any(o["lo"] > hi):
             continue
         for name, b in boxes:
+            if al.in_footprint(b.mean(axis=0)[None], o["outer"], o["holes"])[0]:
+                continue
             g, pb, _ = al.footprint_gap(b, o["outer"], o["holes"])
             if g <= near_m:
                 out.append((k, g, name, pb, b))
@@ -260,7 +263,7 @@ def map_object_causes(anomalies, sig, objects, before_s=1.0, after_s=0.5, step_s
             continue
         t0, t1 = h["t0"], h["t1"]
         z = sig.at("pose", "z", t0, 1.0)
-        objs = [o for o in objects if not math.isfinite(z) or abs(o["floor_z"] - z) <= TH["map_floor_m"]]
+        objs = [o for o in objects if o["kind"] != "overhead_line" and (not math.isfinite(z) or abs(o["floor_z"] - z) <= TH["map_floor_m"])]
         seen = {}
         for t in np.arange(t0 - before_s, t1 + after_s + 1e-9, step_s):
             boxes = _rig_at(sig, t)
