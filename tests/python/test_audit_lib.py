@@ -1004,6 +1004,68 @@ class AuditLink(unittest.TestCase):
         self.assertEqual(never[0]["verdict"], "not_joined")
         closer = lk.route_changes(self.route_signals(lambda s: 200.0 - 2 * s))
         self.assertEqual(closer[0]["verdict"], "approaching")
+        # 13:04 of 2026-12-08: revision 1 "no route" at 13:04:37.7, revision 2 with 285 points at 13:04:53.8, 67 m away.
+        sig = self.route_signals(lambda s: 67.0)
+        sig.d["route/unavailable"] = np.array(["no route", ""])
+        sig.d["route_line/off"] = np.array([0, 0, 2])
+        sig.d["route_line/x"], sig.d["route_line/y"] = np.array([0.0, 1000.0]), np.zeros(2)
+        self.assertEqual([c["verdict"] for c in lk.route_changes(sig)], ["new_route"])
+        an = [dt.anomaly("route_recalc", 3, T0 + 50.2, T0 + 50.2, "r", "prefab 0 → 104", "", "medium")]
+        an[0]["revision"] = 2
+        lk.route_revisions(an, sig)
+        self.assertEqual((an[0]["route_verdict"], an[0]["severity"]), ("new_route", 5))
+
+    def test_takeover_after_the_truck_passed_beside_the_obstacle(self):
+        import audit_link as lk
+        # The truck along +x at 10 m/s from x=0 on a lane from x=-10; the stop's line at T0 says 30 m ahead of the front
+        # bumper (4.658 m ahead of the pose): the place x=34.658 on the lane; one unexplained cell 2.0 m beside it. The
+        # tractor's half width 1.25 m and the trailer's 1.275 m leave 0.725 m: the body never covers it (beside). The
+        # pose is 2 m past the cell from x > 36.658: the sample at 3.7 s. The stop ended at 1.0 s.
+        t = T0 + np.arange(0, 20, 0.1)
+        pose = {"t": t, "x": 10 * (t - T0), "y": np.zeros(len(t)), "yaw": np.zeros(len(t))}
+        lane = {"t": np.array([T0]), "off": np.array([0, 2]), "x": np.array([-10.0, 500.0]), "y": np.zeros(2)}
+        cells = {"t": np.array([T0 + 0.1]), "off": np.array([0, 1]), "x": np.array([34.658]), "y": np.array([2.0])}
+        sig = signals(pose=pose, lane=lane, obstacle_cells=cells)
+        logs = dt.Logs(planner=al.parse_planner_log(lines(
+            "11:08:19.000 Obstacle on the lane: 30.0 m ahead of the front bumper (s=44.7), blocked for 1.0 s within 1.0 m; "
+            "stop line 27.0 m ahead at 36.0 km/h, needs 2.4 m/s^2\n11:08:20.000 Obstacle stop ended: the lane clear for 2.0 s\n")))
+        sessions = [{"start": T0 - 60, "end": T0 + 6.0, "reason": "driver_brake"}, {"start": T0 + 6.5, "end": T0 + 7.0, "reason": "driver_brake"}]
+        found, eps = lk.obstacle_stops([], sig, logs, sessions)
+        self.assertEqual(found[0]["ob"]["verdict"], "beside")
+        self.assertIsNone(eps[0]["through"])
+        self.assertAlmostEqual(eps[0]["passed"] - T0, 3.7, places=6)
+        self.assertAlmostEqual(eps[0]["link_until"] - T0, 6.7, places=6)
+        # 5 s after the stop's end but 2.3 s after the truck passed: linked; 3.3 s after: not.
+        self.assertEqual([s["end"] - T0 for s in eps[0]["takeovers"]], [6.0])
+        self.assertIs(lk.obstacle_at(found, T0 + 6.0), found[0])
+        self.assertIsNone(lk.obstacle_at(found, T0 + 7.0))
+
+    def test_hitch_angle_at_a_hit(self):
+        import audit_link as lk
+        t = T0 + np.arange(0, 4, 0.1)
+        # Tractor 0.5 rad, trailer 98 deg less from 2 s: +98 (the 14:01:23.6 yard scrape of 2026-12-08 13:28).
+        tyaw = np.where(t - T0 < 2.0, 0.5, 0.5 - math.radians(98.0))
+        sig = signals(pose={"t": t, "x": np.zeros(len(t)), "y": np.zeros(len(t)), "yaw": np.full(len(t), 0.5)}, trailer={"t": t, "yaw": tyaw})
+        self.assertAlmostEqual(lk.hitch_max(sig, T0, T0 + 3.0), 98.0, places=6)
+        self.assertAlmostEqual(lk.hitch_max(sig, T0, T0 + 1.5), 0.0, places=6)
+        # Across +-pi: 3.0 - (-2.0) = 5.0 rad wraps to 5.0 - 2 pi = -1.2832 rad = -73.52 deg.
+        sig = signals(pose={"t": t, "yaw": np.full(len(t), 3.0)}, trailer={"t": t, "yaw": np.full(len(t), -2.0)})
+        self.assertAlmostEqual(lk.hitch_max(sig, T0, T0 + 1.0), math.degrees(5.0 - 2 * math.pi), places=6)
+
+    def test_stop_line_emergency_is_no_lead_vehicle(self):
+        # 21:43:49.9 of the 21:35 drive: "Speed set by emergency (stop_line)" at 21:43:40.6 for the obstacle's stop point,
+        # lead_id 0; the driver braked 9.3 s later. No "lead" reason from it.
+        logs = dt.Logs(drive=al.parse_drive_log(lines(
+            "11:08:09.711 Stop point: s=71.36 on path 77 (obstacle on the lane)\n"
+            "11:08:09.747 Speed set by emergency (stop_line) (was set)\n")))
+        em = dt.anomaly("acc_emergency", 2, T0 - 9.3, T0 - 6.7, "ACC 비상 모드", "2.6 s, 간격 2.5 m", "", "medium")
+        gap = dt.anomaly("lead_gap", 2, T0 - 5, T0 - 4, "앞차 가까움", "TTC 1.5 s", "", "medium")
+        assist = {"t": np.array([T0 - 9.2]), "lead_id": np.array([0.0]), "lead_gap_m": np.array([15.7]), "accel_target_mps2": np.array([-6.0])}
+        dt.explain_emergencies([em], signals(assist=assist), logs)
+        lead, stop_line = dg.lead_findings([em, gap])
+        self.assertEqual((lead, stop_line), ([gap], [em]))
+        c = context(stop_line_emergency=[em])
+        self.assertEqual([r[2] for r in dg.infer(c)], ["late_stop"])
 
     def test_hard_stop_without_game_damage_is_braking(self):
         import audit_link as lk

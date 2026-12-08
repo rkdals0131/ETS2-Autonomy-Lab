@@ -73,12 +73,14 @@ TH = {
     "bag_pad_s": 1.0,              # a log event this close to the recording's ends is the recording's
     "damage_step": 5e-6,           # a rise of a hit-only wear (0..1) between two samples
     "damage_gap_s": 1.5,           # rises this close together are one hit
+    "self_contact_hitch_deg": 90.0,  # a tractor and trailer hit at this hitch angle or more: the trailer's front against the tractor
     "damage_before_s": 1.0,        # a hard stop or a box overlap this long after a hit's first rise is the same hit
     "damage_after_s": 2.0,         # ... or this long before it (the wear is published every 0.1 s, the deceleration peaks first)
     "obstacle_cell_m": 4.0,        # unexplained grid cells this close to the obstacle's lane point are the obstacle
     "obstacle_follow_s": 60.0,     # how long after an obstacle stop the truck's body is checked against its place
     "obstacle_beside_m": 2.5,      # the body passing the obstacle's cells within this: beside it
-    "obstacle_link_s": 3.0,        # a takeover this long after an obstacle stop ended is still its takeover
+    "obstacle_gt_edge_m": 1.0,     # obstacle cells this close outside a GT vehicle's box are that vehicle
+    "obstacle_link_s": 3.0,       # a takeover this long after an obstacle stop ended is still its takeover
     "route_on_m": 30.0,            # the truck this close to the game route's polyline (straight lines between its nodes) is on it
     "goal_moved_m": 50.0,          # a new revision whose goal moved more: another destination
 }
@@ -1432,6 +1434,7 @@ def explain_emergencies(anomalies, sig, logs):
                           + (f": \"{why[-1][:120]}\"" if why else "")
                           + (f"; {gone[0][0] - e['t']:.1f} s 뒤 \"{gone[0][1][:100]}\"" if gone else ""))
             a["title"] = "ACC 비상 모드(정지선)"
+            a["stop_line"] = True
         else:
             a["cause"] = f"drive_speed: 비상({e['what']})" + (f"; \"{why[-1][:120]}\"" if why else "")
         a["confidence"] = "high"

@@ -66,15 +66,30 @@ def _fines(sig, t0, t1, offence="crash"):
             if str(sig.f("game_event", "id")[k]) == "player.fined" and f'"fine.offence": "{offence}"' in str(sig.f("game_event", "attributes")[k])]
 
 
+def hitch_max(sig, t0, t1):
+    """The largest hitch angle (deg, tractor heading minus trailer heading, signed) in [t0, t1]; nan without the
+    trailer's pose."""
+    if not sig.has("trailer") or not sig.has("pose"):
+        return math.nan
+    tt = np.arange(t0, t1 + 0.25, 0.25)
+    yaw = sig.many("pose", "yaw", tt, 0.5)
+    hitch = np.degrees(al.angle_diff(yaw, sig.many("trailer", "yaw", tt, 0.5)))
+    if not np.any(np.isfinite(hitch)):
+        return math.nan
+    return float(hitch[int(np.nanargmax(np.abs(hitch)))])
+
+
 def damage(sig):
-    """A finding per hit the game counted (kind damage, severity 1) with the parts, the speed and who drove. The
-    cause is filled by separate_collisions()."""
+    """A finding per hit the game counted (kind damage, severity 1) with the parts, the speed, who drove and the hitch
+    angle. The cause is filled by separate_collisions()."""
     out = []
     for e in damage_events(sig):
         v = sig.at("vehicle", "speed", e["t0"], 0.5)
         armed = sig.armed_at(e["t0"])
         fines = _fines(sig, e["t0"] - 3.0, e["t1"] + 3.0)
+        e["hitch_deg"] = hitch_max(sig, e["t0"] - 1.0, e["t1"] + 0.5)
         ev = (f"게임 손상 {_damage_words(e)}, {_f(v)} m/s" + ("(후진)" if v < -0.3 else "") + f", {'어시스트 켜짐' if armed else '운전자 주행'}"
+              + (f", 꺾임 최대 {e['hitch_deg']:+.0f}°" if math.isfinite(e["hitch_deg"]) and abs(e["hitch_deg"]) >= 20 else "")
               + (f"; 게임 벌금 crash {al.clock_text(fines[0])}" if fines else ""))
         a = dt.anomaly("damage", 1, e["t0"], e["t1"], "게임이 손상을 셈(충돌)", ev, "부딪힘(무엇과는 아래 근거)", "high",
                        score=1000.0 * sum(e["parts"].values()))
@@ -174,7 +189,10 @@ def separate_collisions(anomalies, sig, obstacles=(), gaps=None):
         lat = [x for x in anomalies if x["kind"] == "lateral_accel" and x["t0"] - 1.0 <= h["t1"] and x["t1"] + 1.0 >= h["t0"]]
         if lat:
             words.append(f"같은 때 {lat[0]['title']} {lat[0]['evidence'].split(',')[0]}")
-        if v < -0.3:
+        hitch = h["damage"].get("hitch_deg", math.nan)
+        if abs(hitch) >= TH["self_contact_hitch_deg"] and h["damage"]["parts"].get("tractor") and h["damage"]["parts"].get("trailer"):
+            what = f"트레일러가 {abs(hitch):.0f}° 꺾여 트랙터와 서로 닿음으로 봄(트랙터·트레일러가 같이 손상)"
+        elif v < -0.3:
             what = "후진 중 부딪힘"
         elif gap <= 0.5:
             what = "교통 차량과 부딪힘(상자가 닿았지만 겹침 판정 조건에는 못 미침)"
@@ -243,26 +261,32 @@ def _obstacle_place(sig, e):
     return (ox, oy), cells
 
 
-def _nearest_traffic(sig, t, x, y):
+def _nearest_traffic(sig, t, x, y, points=()):
+    """(the nearest GT vehicle's centre distance to (x, y), the smallest distance from the points to a GT vehicle's box);
+    nan without the traffic topic then, inf without vehicles."""
     i = sig.ragged_index("traffic", t, 0.5)
     if i is None:
-        return math.nan
-    r = sig.ragged("traffic", i, ("x", "y"))
+        return math.nan, math.nan
+    r = sig.ragged("traffic", i, ("x", "y", "yaw", "length", "width"))
     if not len(r.get("x", [])):
-        return math.inf
-    return float(np.min(np.hypot(r["x"] - x, r["y"] - y)))
+        return math.inf, math.inf
+    edge = math.inf
+    if points and "length" in r:
+        boxes = [("gt", c) for c in al.box_corners(r["x"], r["y"], r["yaw"], r["length"], r["width"])]
+        edge = min(al.box_clearance(px, py, boxes)[0] for px, py in points)
+    return float(np.min(np.hypot(r["x"] - x, r["y"] - y))), edge
 
 
 def _passage(sig, e, points):
     """How the truck's body went past the obstacle's points from the stop's start to TH obstacle_follow_s after its
     end: (the first time a point was inside the tractor's or the trailer's box or None, the box, the smallest
-    clearance, whether the front got past the points)."""
+    clearance, the first time the truck's position was 2 m past the points' centre or None)."""
     if not points or not sig.has("pose"):
-        return None, None, math.inf, False
+        return None, None, math.inf, None
     a, b = sig.window("pose", e["start"], e["end"] + TH["obstacle_follow_s"])
     pt = sig.t("pose")
     step = max(1, (b - a) // 1500)
-    best, through, box, past = math.inf, None, None, False
+    best, through, box, past = math.inf, None, None, None
     cx, cy = np.mean([p[0] for p in points]), np.mean([p[1] for p in points])
     for k in range(a, b, step):
         x, y, yaw = float(sig.f("pose", "x")[k]), float(sig.f("pose", "y")[k]), float(sig.f("pose", "yaw")[k])
@@ -277,9 +301,9 @@ def _passage(sig, e, points):
                 best = d
             if d <= 0.0 and through is None:
                 through, box = float(pt[k]), name
-        if (cx - x) * math.cos(yaw) + (cy - y) * math.sin(yaw) < -2.0:
-            past = True
-        if through is not None and past:
+        if past is None and (cx - x) * math.cos(yaw) + (cy - y) * math.sin(yaw) < -2.0:
+            past = float(pt[k])
+        if through is not None and past is not None:
             break
     return through, box, best, past
 
@@ -296,11 +320,11 @@ def _verdict(sig, e, through, box, clearance, past, hits, steered):
         known = wear_known(sig, through, through)
         return "false", (f"오검출: {al.clock_text(through)}에 {label}가 그 자리(격자 칸)를 지나감"
                          + (", 게임 손상 없음" if known else ", 손상 자료 없음(부딪힘 여부 모름)"))
-    if past and clearance <= TH["obstacle_beside_m"]:
+    if past is not None and clearance <= TH["obstacle_beside_m"]:
         if steered:
             return "around", f"운전자가 조향해 {clearance:.1f} m 옆으로 비켜 지나감(실제 물체일 수 있음)"
         return "beside", f"트럭 몸체가 {clearance:.1f} m 옆으로 지나감: 정지 판정 범위 안이었지만 트럭이 실제로 지난 자리 밖"
-    if past:
+    if past is not None:
         return "not_reached", f"트럭이 그 자리에서 {clearance:.0f} m 떨어져 지나감(다른 차로·길)"
     return "not_reached", "트럭이 그 자리까지 가지 않음(실제인지 모름)"
 
@@ -320,7 +344,9 @@ def obstacle_stops(anomalies, sig, logs, sessions=()):
         place, cells = _obstacle_place(sig, e)
         points = cells or ([place] if place else [])
         through, box, clearance, past = _passage(sig, e, points)
-        t_hi = (through or e["end"]) + TH["obstacle_link_s"]
+        # The truck got to the place: its body went through it, or past it within obstacle_beside_m.
+        passed = through if through is not None else (past if clearance <= TH["obstacle_beside_m"] else None)
+        t_hi = max(e["end"], passed or e["end"]) + TH["obstacle_link_s"]
         steer = sig.many("drive", "steering_manual", np.arange(e["start"], max(e["start"] + 0.1, min(t_hi, e["end"] + 10.0)), 0.2), 0.3, 0.0)
         steered = bool(np.any(np.abs(steer) > 0.1))
         verdict, words = _verdict(sig, e, through, box, clearance, past, hits, steered)
@@ -338,21 +364,33 @@ def obstacle_stops(anomalies, sig, logs, sessions=()):
             driver.append(f"{al.clock_text(t)} 가속 페달" + ("로 풂" if e["released"] else ""))
         if steered:
             driver.append("조향")
-        e.update(place=place, cells=len(cells), through=through, verdict=verdict, takeovers=takeovers)
-        gt = _nearest_traffic(sig, e["start"], *place) if place else math.nan
+        e.update(place=place, cells=len(cells), through=through, passed=passed, link_until=t_hi, verdict=verdict, takeovers=takeovers)
+        gt, gt_edge = _nearest_traffic(sig, e["start"], *place, points) if place else (math.nan, math.nan)
+        if verdict == "not_reached" and gt_edge <= TH["obstacle_gt_edge_m"]:
+            verdict = "vehicle"
+            words = (f"격자 칸이 GT 차량 상자에서 {gt_edge:.1f} m 밖: 그 차량(GT 상자보다 크게 잡힌 부분)으로 봄"
+                     + ("(트럭은 그 자리에 가지 않음)" if passed is None else ""))
+            e["verdict"] = verdict
         linked = []
         for a in anomalies:
             if a["kind"] in ("acc_emergency", "late_stop", "stop_passed", "hard_decel", "emergency_brake", "unexplained_stop", "collision") \
                     and a["t0"] <= e["end"] + 1.0 and a["t1"] >= e["start"] - 0.5 and a.get("obstacle") is None:
                 if a["kind"] in ("late_stop", "stop_passed") and "(장애물" not in a["title"]:
                     continue
-                if a["kind"] == "acc_emergency" and "obstacle" not in a["cause"] and "정지선" not in a["title"]:
+                if a["kind"] == "acc_emergency" and "obstacle" not in a["cause"] and not a.get("stop_line"):
                     continue
                 lead = f"라이다 장애물 정지({al.clock_text(e['start'])}, 앞범퍼 {e['obstacle_m']:.1f} m 앞, 판정 {verdict})"
                 if lead not in a["cause"]:
                     a["cause"] = lead + "; " + a["cause"]
                 a["obstacle"] = e["start"]
                 linked.append(f"{a['title']} {al.clock_text(a['t0'])}")
+        if verdict == "real":
+            for h in hits:
+                if h["t0"] - 2.0 <= through <= h["t1"] + 2.0 and h.get("obstacle") is None:
+                    h["cause"] = (f"라이다 장애물 정지({al.clock_text(e['start'])}, 앞범퍼 {e['obstacle_m']:.1f} m 앞)의 자리를 "
+                                  f"{al.clock_text(through)}에 지나며 부딪힘; " + h["cause"])
+                    h["obstacle"] = e["start"]
+                    linked.append(f"{h['title']} {al.clock_text(h['t0'])}")
         how = (f"섬({e['zone']})" if e["zone"] else "섬") if e["acts_at"] is not None else f"표시만({e['shown_why'] or '이유 없음'})"
         ev = (f"앞범퍼 {e['obstacle_m']:.1f} m 앞(s={e['s']:.1f}), 정지선 {e['line_m']:.1f} m, {e['kmh']:.0f} km/h, 필요 감속 {_f(e['needs_mps2'])} m/s²; "
               f"{how}; 격자 미설명 칸 {len(cells)}개" + (f", 가장 가까운 GT 차량 {gt:.0f} m" if math.isfinite(gt) else "")
@@ -361,7 +399,7 @@ def obstacle_stops(anomalies, sig, logs, sessions=()):
         acted = e["acts_at"] is not None
         sev = (2 if verdict in ("false", "beside") else 3) if acted else (3 if verdict in ("false", "beside") else 5)
         a = dt.anomaly("obstacle_stop", sev, e["start"], e["end"], "라이다 장애물 정지" + ("" if acted else "(표시만)"), ev, words,
-                       "high" if verdict in ("false", "real") else ("medium" if verdict in ("around", "beside") else "low"),
+                       "high" if verdict in ("false", "real") else ("medium" if verdict in ("around", "beside", "vehicle") else "low"),
                        logs=[f"planner.log {al.clock_text(e['start'], 3)} {e.get('line', '')[:200]}"] if e.get("line") else [],
                        score=e["end"] - e["start"], x=place[0] if place else math.nan, y=place[1] if place else math.nan)
         a["ob"] = e
@@ -370,9 +408,10 @@ def obstacle_stops(anomalies, sig, logs, sessions=()):
 
 
 def obstacle_at(anomalies, t):
-    """The obstacle stop finding in force at t or ended at most TH obstacle_link_s before it, else None."""
+    """The obstacle stop finding in force at t, or whose end or the truck's getting to its place was at most
+    TH obstacle_link_s before t, else None."""
     for a in anomalies:
-        if a["kind"] == "obstacle_stop" and a["t0"] - 0.5 <= t <= max(a["t1"], a["ob"]["through"] or 0.0) + TH["obstacle_link_s"]:
+        if a["kind"] == "obstacle_stop" and a["t0"] - 0.5 <= t <= a["ob"]["link_until"]:
             return a
     return None
 
@@ -386,7 +425,8 @@ def route_changes(sig):
     on_route (the truck within TH route_on_m of the previous revision's polyline when it came: the game recalculated
     on the route), departure (farther, after being within it: left_t is the last time within route_on_m, lcc whether
     LCC steered then), approaching (never within it but closer than when the previous revision came: on the way to its
-    first node), not_joined (never within it and not closer), unknown (no pose)."""
+    first node), not_joined (never within it and not closer), unknown (no pose); new_route for the first revision after
+    one without a route ("no route": the player set a destination or took a job)."""
     if not sig.has("route"):
         return []
     t = sig.t("route")
@@ -396,6 +436,12 @@ def route_changes(sig):
     prev = None
     for i in range(len(t)):
         if str(unav[i]):
+            continue
+        if i > 0 and str(unav[i - 1]) and rev[i] > rev[i - 1]:
+            out.append({"t": float(t[i]), "before": int(rev[i - 1]), "after": int(rev[i]), "distance_m": math.nan, "goal_moved_m": math.nan,
+                        "left_t": None, "lcc": False, "verdict": "new_route",
+                        "words": f"경로가 없다가(\"{unav[i - 1]}\") 새 경로가 생김: 사용자가 목적지를 정하거나 일을 받음, 이탈 아님"})
+            prev = i
             continue
         if prev is not None and rev[i] > rev[prev]:
             r0 = sig.ragged("route_line", prev, ("x", "y"))
@@ -473,7 +519,7 @@ def route_revisions(anomalies, sig):
         a["confidence"] = "high" if c["verdict"] != "unknown" else "low"
         if a.get("moved"):
             continue
-        if c["verdict"] in ("destination", "on_route", "approaching"):
+        if c["verdict"] in ("destination", "on_route", "approaching", "new_route"):
             a["severity"] = 5
         elif c["verdict"] in ("departure", "not_joined"):
             a["severity"] = 2 if c["lcc"] else 3

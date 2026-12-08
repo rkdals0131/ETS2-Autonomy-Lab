@@ -265,7 +265,7 @@ def context(sig, logs, s, anomalies, all_sessions):
     c["route_off"].sort(key=lambda a: (a["kind"] != "route_flip", abs(a["t1"] - t)))
     near_recalc = _near(anomalies, ("route_recalc",), t - 40, t + 90)
     # A new revision on the route or to another destination is no departure (audit_link.route_revisions).
-    departs = [a for a in near_recalc if a.get("route_verdict") not in ("on_route", "destination", "approaching")]
+    departs = [a for a in near_recalc if a.get("route_verdict") not in ("on_route", "destination", "approaching", "new_route")]
     c["recalc"] = [a for a in departs if a["t0"] <= t + 0.5 and not a.get("moved")]
     c["recalc_after"] = [a for a in departs if a["t0"] > t + 0.5]
     c["obstacle"] = lk.obstacle_at(anomalies, t)
@@ -303,7 +303,7 @@ def context(sig, logs, s, anomalies, all_sessions):
         c["blinker"] = -1 if np.any(left & drv) else (1 if np.any(right & drv) else 0)
     c["late_stop"] = _near(anomalies, ("late_stop",), t - 12, t)
     c["stop_passed"] = _near(anomalies, ("stop_passed",), t - 10, t + 1)
-    c["lead"] = _near(anomalies, ("lead_gap", "acc_emergency"), t - 10, t)
+    c["lead"], c["stop_line_emergency"] = lead_findings(_near(anomalies, ("lead_gap", "acc_emergency"), t - 10, t))
     c["overspeed"] = _near(anomalies, ("overspeed",), t - 10, t)
     c["lcc_error"] = _near(anomalies, ("lcc_error", "offset_jump"), t - 10, t)
     c["yields"] = len(_near(anomalies, ("lcc_yield",), t - 20, t))
@@ -357,6 +357,12 @@ def context(sig, logs, s, anomalies, all_sessions):
     c["path_mismatch"] = [a for a in anomalies if a["kind"] == "lane_path_mismatch" and a["t0"] <= t and a["t1"] >= t - 2.0]
     c["yard"] = None
     return c
+
+
+def lead_findings(close):
+    """(lead vehicle findings, stop line emergencies) of the lead_gap and acc_emergency findings: an emergency that
+    drive.log puts on a stop line ("Speed set by emergency (stop_line)", explain_emergencies) had no vehicle ahead."""
+    return [a for a in close if not a.get("stop_line")], [a for a in close if a.get("stop_line")]
 
 
 def _route_evidence(c):
@@ -420,7 +426,10 @@ def infer(c):
         out.append((why, "high", "collision"))
     ob = c.get("obstacle")
     if ob is not None and reason in DRIVER_REASONS and not c.get("yard"):
-        when ="정지 중" if c["t"] <= ob["t1"] + 0.5 else f"정지가 끝나고 {c['t'] - ob['t1']:.1f} s 뒤"
+        when = "정지 중" if c["t"] <= ob["t1"] + 0.5 else f"정지가 끝나고 {c['t'] - ob['t1']:.1f} s 뒤"
+        passed = ob["ob"].get("passed")
+        if passed is not None and c["t"] > ob["t1"] + 0.5:
+            when += f"(트럭이 그 자리를 지난 지 {c['t'] - passed:.1f} s 뒤)" if c["t"] >= passed else f"(트럭이 그 자리에 닿기 {passed - c['t']:.1f} s 전)"
         out.append((f"라이다 장애물 {when} 운전자가 넘겨받음({al.clock_text(ob['t0'])}부터: {ob['evidence'].split('; 운전자')[0]}) — 판정: {ob['cause']}",
                     "high" if c["t"] <= ob["t1"] + 0.5 else "medium", "obstacle_stop"))
     held = c.get("stop_unknown")
@@ -515,8 +524,8 @@ def infer(c):
                     "medium", "lane_change"))
     if driver and c["lead"]:
         out.append((f"앞차와 가까움: {c['lead'][0]['title']} {c['lead'][0]['evidence']}", "medium", "lead"))
-    if driver and (c["late_stop"] or c["stop_passed"]):
-        a = (c["late_stop"] or c["stop_passed"])[0]
+    if driver and (c["late_stop"] or c["stop_passed"] or c.get("stop_line_emergency")):
+        a = (c["late_stop"] or c["stop_passed"] or c["stop_line_emergency"])[0]
         out.append((f"{a['title']}: {a['evidence']}", "medium", "late_stop"))
     if reason in ("cruise_button_off", "cruise_button_reengage") and c["next_start"] and c["next_start"] - c["t"] < 30:
         if math.isfinite(c["next_set_kmh"]) and math.isfinite(c["set_kmh"]) and abs(c["next_set_kmh"] - c["set_kmh"]) >= 8:
