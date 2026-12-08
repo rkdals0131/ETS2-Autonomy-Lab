@@ -43,7 +43,7 @@ class RecordedReasonsTest(unittest.TestCase):
         self.assertLessEqual(before, set(bag_recording.STATE_TOPICS))
         added = {"/ets2/drive/debug", "/ets2/planning/debug", "/ets2/map/lane_file/main", "/ets2/map/lane_file/left",
                  "/ets2/map/lane_file/right", "/ets2/map/route", "/ets2/map/scene", "/ets2/planning/yard_path", "/ets2/planning/yard_status",
-                 "/ets2/perception/occupancy", "/ets2/perception/blocked_m", "/ets2/perception/obstacles"}
+                 "/ets2/perception/occupancy", "/ets2/perception/blocked_m"}
         self.assertLessEqual(added, set(bag_recording.STATE_TOPICS))
         self.assertEqual(set(bag_recording.STATE_TOPICS), before | added | set(bag_recording.RELAY_EXTRA_TOPICS))
 

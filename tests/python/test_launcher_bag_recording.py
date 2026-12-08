@@ -88,8 +88,9 @@ class StartTest(unittest.TestCase):
         self.assertEqual(topics[:len(bag_recording.STATE_TOPICS)], bag_recording.STATE_TOPICS)
 
     def test_occupancy_outputs_are_state_topics(self):
-        for topic in ("/ets2/perception/occupancy", "/ets2/perception/blocked_m", "/ets2/perception/obstacles"):
+        for topic in ("/ets2/perception/occupancy", "/ets2/perception/blocked_m"):
             self.assertIn(topic, bag_recording.STATE_TOPICS)
+        self.assertNotIn("/ets2/perception/obstacles", bag_recording.STATE_TOPICS)
 
     def test_lidar_only_without_a_sensor_folder(self):
         # LiDAR is on by default, so the one button records it into recording_root (or the default folder).
