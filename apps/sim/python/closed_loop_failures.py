@@ -70,7 +70,11 @@ class Run:
         self.xy = xy
         self.dist = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]) if len(xy) else np.zeros(0)
         self.decisions = read_jsonl(self.dir / "decisions.jsonl")
+        self.mppi = read_jsonl(self.dir / "mppi.jsonl.gz")
         self._scenes = None
+
+    def mppi_between(self, t0, t1):
+        return [d for d in self.mppi if t0 - 1e-6 <= float(d.get("t", -1)) <= t1 + 1e-6]
 
     @property
     def scenes(self):
@@ -241,6 +245,90 @@ def classify(ev):
     return k
 
 
+MPPI_WINDOW_S = 4.0
+MPPI_END_LOOK_S = 30.0
+MPPI_OFF_M = 1.5
+MPPI_SLOW_MPS = 3.0
+MPPI_CREEP_MPS = 1.6
+MPPI_OBJECTS_HIGH = 150.0       # w_margin: one step in a crossing hypothesis' C9 margin
+
+
+def _branch_kind(name):
+    lateral, _, longitudinal = (name or "/").partition("/")
+    return lateral, longitudinal
+
+
+def mppi_cause(ev, run):
+    """A cause from the road MPPI's own decisions (mppi.jsonl.gz: chosen branch, branch costs and terms,
+    targets, lines, speed and offset from the route line) in the MPPI_WINDOW_S before the event, and the
+    evidence it read. None for a run without the log."""
+    if not run.mppi:
+        return None, None
+    k, t = ev["kind"], ev["t"]
+    rows = run.mppi_between(t - MPPI_WINDOW_S, t + 0.05)
+    if not rows:
+        return "mppi: no decision before the event", {}
+    last = rows[-1]
+    chosen = [r.get("branch") for r in rows]
+    lat_kinds = {_branch_kind(b)[0] for b in chosen}
+    lon_now = _branch_kind(last.get("branch"))[1]
+    offs = [abs(float(r.get("off", 0.0))) for r in rows]
+    vs = [float(r.get("v", 0.0)) for r in rows]
+    terms = last.get("terms") or {}
+    ev_m = {"branch": last.get("branch"), "branches": last.get("branches"), "terms": terms, "targets": last.get("targets"),
+            "lines": last.get("lines"), "crossing": last.get("crossing"), "kept": last.get("kept"),
+            "off_max": round(max(offs), 2), "v_min": round(min(vs), 2), "v_max": round(max(vs), 2),
+            "chosen": dict(collections.Counter(chosen))}
+    if k in ("left_strip", "lane_departure", "passed_destination"):
+        if k == "passed_destination":
+            known = [(min(ln[1] for ln in r.get("lines") or [] if ln[0] in ("route_end", "destination")), r)
+                     for r in run.mppi_between(t - MPPI_END_LOOK_S, t + 0.05)
+                     if any(ln[0] in ("route_end", "destination") for ln in r.get("lines") or [])]
+            if not known:
+                return "mppi: past the destination, no line for it", ev_m
+            near = min(known, key=lambda x: abs(x[0]))[1]
+            ev_m.update({"end_branch": near.get("branch"), "end_branches": near.get("branches"), "end_terms": near.get("branch_terms"),
+                         "end_v": near.get("v")})
+            return f"mppi: past the destination with its line known, {_branch_kind(near.get('branch'))[1]} chosen at the line", ev_m
+        if lat_kinds - {"lane"}:
+            return "mppi: off after a lateral branch", ev_m
+        if max(offs) > MPPI_OFF_M and max(vs) >= MPPI_SLOW_MPS:
+            return "mppi: off the route line while driving (curve, turn)", ev_m
+        if max(vs) < MPPI_SLOW_MPS:
+            high = float(terms.get("objects", 0.0)) >= MPPI_OBJECTS_HIGH
+            return ("mppi: slow off the strip, object cost high" if high else "mppi: slow off the strip"), ev_m
+        return "mppi: off suddenly near the route line", ev_m
+    if k == "red":
+        v = float((ev.get("window") or {}).get("v_at_crossing", vs[-1]))
+        lights = [ln for ln in (last.get("lines") or []) if ln[0] == "light"]
+        has_stop = any(b.endswith("/stop") for b in (last.get("branches") or {}))
+        if lon_now == "stop" or any(_branch_kind(b)[1] == "stop" for b in chosen[-5:]):
+            return ("mppi: stop branch, crossed slowly" if v < MPPI_CREEP_MPS else "mppi: stop branch, crossed at speed"), ev_m
+        if not lights and not any(_branch_kind(b)[1] == "stop" for b in (last.get("branches") or {})):
+            return "mppi: light not in its lines", ev_m
+        if not has_stop:
+            return "mppi: light in its lines, no stop branch", ev_m
+        return f"mppi: {lon_now} chosen over the stop branch", ev_m
+    if k in DEADLOCK:
+        stand = run.mppi_between(t, t + 20.0) or rows
+        b = stand[min(len(stand) - 1, 20)]
+        lat, lon = _branch_kind(b.get("branch"))
+        ev_m.update({"standing_branch": b.get("branch"), "standing_branches": b.get("branches"), "standing_terms": b.get("branch_terms"),
+                     "standing_off": b.get("off"), "standing_crossing": b.get("crossing"), "standing_targets": b.get("targets")})
+        if abs(float(b.get("off", 0.0))) > MPPI_OFF_M:
+            return "mppi: standing beside the route line", ev_m
+        if lon == "yield":
+            return ("mppi: standing in yield, nothing crossing" if not b.get("crossing") else "mppi: standing in yield"), ev_m
+        if lon == "stop":
+            return "mppi: standing at a stop target", ev_m
+        go = (b.get("branch_terms") or {}).get(f"{lat}/go") or {}
+        top = max(go, key=lambda x: go[x]) if go else "?"
+        return f"mppi: go branch standing ({top} largest)", ev_m
+    if k == "collision":
+        return f"mppi: collision in {last.get('branch')}", ev_m
+    return None, ev_m
+
+
 def analyse(policy_run, teacher_run):
     pr, tr = policy_run, teacher_run
     m = pr.metrics
@@ -341,6 +429,11 @@ def analyse(policy_run, teacher_run):
         ev["window"] = w
         ev["teacher"] = teacher_at(tr, xy)
         ev["cause"] = classify(ev)
+        cause, evidence = mppi_cause(ev, pr)
+        if evidence is not None:
+            ev["mppi"] = evidence
+        if cause:
+            ev["cause"] = cause
         out.append(ev)
     return out
 
@@ -359,6 +452,9 @@ def events_cmd(args):
         Path(args.json).write_text(json.dumps({"policy": args.policy, "runs": len(runs), "events": evs}, indent=1), encoding="utf-8", newline="\n")
     lines = [f"{args.policy}: {len(runs)} runs, {len(evs)} events", "", "| kind | cause | events |", "|---|---|---|"]
     lines += [f"| {k} | {c} | {n} |" for (k, c), n in sorted(counts.items())]
+    per_strip = collections.Counter((e["strip"], e["kind"], e["cause"]) for e in evs)
+    lines += ["", "| strip | kind | cause | events |", "|---|---|---|---|"]
+    lines += [f"| {s} | {k} | {c} | {n} |" for (s, k, c), n in sorted(per_strip.items())]
     lines += ["", "| run | kind | t | s m | cause | ego lane | route lane | teacher t / v / lane changes |", "|---|---|---|---|---|---|---|---|"]
     for e in evs:
         at, tch = e.get("at") or {}, e.get("teacher") or {}

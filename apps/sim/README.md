@@ -1122,6 +1122,32 @@ py -3 apps/sim/python/closed_loop_failures.py events --out $O/runs --policy mppi
   - 교착 7: drive4-road1 4개는 출발 5 s에 양보 분기(교차로 충돌점 3 m 앞)에서 선 뒤, 물체가 없는데도 가기와 양보 비용이 거의 같아(776 대 774) 유지 문턱(30) 때문에 계속 섬. sd-koln 3개는 차로에서 3 m 옆에 선 뒤 물체 비용.
 - **추종기 관찰**(△ 원인 추정): 답이 트럭 위치에서 시작하면 추종기의 옆 오차가 늘 0에 가깝고, 구동축의 방향 기준이 답의 첫 점(0.2 s 앞)보다 뒤라 쓰는 차로의 방향이 됩니다. 시험 실행에서 계획은 1 s 뒤 요 +0.08–0.21 rad을 말하는데 트럭은 −0.05 rad으로 갔습니다. 답 앞에 트럭 뒤 점을 붙인 뒤 drive4-road2 s8000은 12 s에서 끝까지(3,022 m) 갔습니다. 지난 답에 이어 붙이기(`stitch_m` 0.5)는 같은 두 실행에서 더 나빴습니다(12.4 s, 45.5 s 대 끔 239 s, 132 s).
 
+## 통합 MPPI 2회차: 직접 제어 (2026-12-09, `apps/sim/out/s113-mppi2`)
+
+- **`sim_city --direct-control`**: 답에 `"controls": {"dt": 0.1, "steer": [...], "accel": [...]}`가 있으면 그 제어로 트럭을 몹니다.
+  - `steer`는 0, dt, 2 dt, …의 조향(applied 단위, 앞바퀴 각 ÷ 0.707)입니다. 사이는 선형으로 잇고, 그 기울기를 조향 속도로 씁니다.
+  - `accel`은 단계마다의 가속 요청입니다.
+  - 조향은 LCC MPC 출력과 같은 `VirtualEps`·측정 플랜트로 들어갑니다(LCC 상태와 관계없이). 가속 요청은 추종기와 같은 한계(−8.1 m/s² ~ 주행 성향의 가속)로 자른 뒤, 같은 0.4 s 지연 플랜트로 들어갑니다. 플랜트 한계는 새로 만들지 않았습니다.
+  - 궤적(`traj`)은 그대로 받아 쓰는 차로·LCC 상태·차선 변경 유지에 씁니다. 그래서 `lane_departure`(LCC가 1 s 넘게 조향하지 않음), 충돌, 적색, 띠 벗어남, 끝 판정은 추종기 모드와 같습니다.
+  - `controls`가 없는 답이나 이 옵션이 없으면 전처럼 추종기(`TrajFollow`)와 LCC가 따릅니다. 시험 `CityDirectControl`.
+- **같은 결과로 줄인 것**: 정책 호출마다 장면 JSON을 통째로 복사하던 것(`pose`를 넣었다가 뺌), `traj_policy.py --dump`의 두 번째 `json.loads`(받은 줄을 그대로 씀). 시작 커밋 빌드와 교사 2개(표본), `route_cv` 2개(`--dump`)의 에피소드·결정·표본·장면·답이 같았습니다 ✔.
+- **`closed_loop.py run`의 기본값**: provider는 `bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll`, `--resident-provider`는 켬(`--no-resident-provider`로 끔; `provider-12bd984`처럼 `--serve`가 없는 빌드에 씀).
+- **MPPI 실패 원인**(`closed_loop_failures.py events`): 실행 폴더에 `mppi.jsonl.gz`가 있으면 사건 앞 4 s의 MPPI 결정(고른 갈래, 갈래별 비용과 항, 목표, 정지선, 속도, 경로 선에서의 옆 위치)으로 원인을 정합니다. `mppi: off after a lateral branch`, `off the route line while driving (curve, turn)`, `slow off the strip[, object cost high]`, `off suddenly near the route line`, `stop branch, crossed at speed|slowly`, `light not in its lines`, `light in its lines, no stop branch`, `<go|yield> chosen over the stop branch`, `standing beside the route line`, `standing in yield[, nothing crossing]`, `standing at a stop target`, `go branch standing (<가장 큰 항> largest)`, `past the destination, no line for it`, `past the destination with its line known, <go|stop|yield> chosen at the line`(앞 30 s 안에서 그 선에 가장 가까웠던 결정). 근거는 사건의 `mppi` 칸에 있고, md에는 띠별 원인 표가 붙습니다.
+
+```bash
+# 작업 트리에서: pixi 환경의 DLL이 PATH에 있어야 sim_city가 뜹니다
+export PATH="<본 트리>/.pixi/envs/default/Library/bin:$PATH"
+O=apps/sim/out/s113-mppi2
+py=apps/learn/.venv-cuda/Scripts/python.exe
+# --provider의 기본값은 이 스크립트가 있는 트리 기준이라, git worktree에서는 본 트리의 provider를 줍니다
+$py apps/sim/python/closed_loop.py run --plan $O/plan-<이름>.json --out $O/<폴더> --jobs 4 --exe <빌드>/sim_city.exe --python $py --cwd <본 트리> \
+    --provider <본 트리>/bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll
+$py apps/sim/python/closed_loop.py summary --out $O/<폴더> --plan $O/plan-<이름>.json
+$py apps/sim/python/closed_loop_failures.py events --out $O/<폴더> --policy mppi --md $O/<폴더>/events-mppi.md --json $O/<폴더>/events-mppi.json
+```
+
+- 계획: s112 계획의 MPPI 실행 인자(`--sample-every 0.1 --route-ahead 250 --lane-radius 150 --object-radius 120`)에 직접 제어는 `--direct-control`을 더합니다.
+
 ## 실행 시간 측정 (`profile_chain.py`, docs/47 꾸러미 A)
 
 - **기록되는 것**(결과 파일은 그대로이고, 시간만 따로 남습니다)
@@ -1137,7 +1163,7 @@ py -3 apps/sim/python/closed_loop_failures.py events --out $O/runs --policy mppi
 - **같은 결과로 줄인 것**(`sim_city`): AI 교통 한 단계의 할당과 삼각함수 반복(`overlap`, `corridor`, 점유표), 트레일러의 그래프 밖 측정(`Graph::nearest_edge`: `near()`의 최솟값과 비트까지 같음, 시험 `CityGraphNearestEdge`).
 - ✔ **동일성 확인**(2026-12-09): `s94f-eval/base-89.json`의 교사 12개(고속도로 출구, koln, dijon 둘, de-city, drive5·drive3 시내, 회전교차로, town, de-start, road1·road2; 시드 8·9)와 `f-100k` 정책 2개(`--dump`)를 3개씩 돌려 실행마다 비교했습니다. 같은 빌드를 두 번 돌리면 `counts.planner_lane_loads`(차로 파일을 시각으로 다시 읽은 횟수)만 2 차이가 나서 비교에서 뺐습니다. 시작 커밋 빌드와 바꾼 빌드(교통·측정·배치 변경)는 14개 모두 같았습니다.
 - **배치 시간**(측정, 같은 14개, 3개씩, 다른 작업의 시뮬레이터 3–6개가 함께 돎): 시작 커밋 빌드 + `provider-12bd984` 187–195 s(실행당 provider 시작 7.4–7.9 s) → 바꾼 빌드 + `provider-12bd984` 183 s → 바꾼 빌드 + 지금 provider를 실행마다 167 s(시작 5.1 s) → 상주 132 s(시작 1.7 s).
-- **provider 판을 바꾸면 결과가 바뀝니다.** 지금 provider(정의 캐시가 든 9c2907f 이후)는 `provider-12bd984`와 14개 중 5개가 달랐습니다(회전 기록의 `s`가 약 70 m 밀림, drive4-rb 정책 실행 도착 177.7 → 197.3 s, road1 도착 0.3 s 차이 등). 12bd984 뒤의 provider 수정(재설정 때 트럭이 있는 차로, `lane_lost`, 넓은 회전 path 유지)이 바꾼 것으로 봅니다(추정, 커밋별로 가려 보지 않음). 그래서 `run`의 기본 `--provider`는 그대로 두었습니다.
+- **provider 판을 바꾸면 결과가 바뀝니다.** 지금 provider(정의 캐시가 든 9c2907f 이후)는 `provider-12bd984`와 14개 중 5개가 달랐습니다(회전 기록의 `s`가 약 70 m 밀림, drive4-rb 정책 실행 도착 177.7 → 197.3 s, road1 도착 0.3 s 차이 등). 12bd984 뒤의 provider 수정(재설정 때 트럭이 있는 차로, `lane_lost`, 넓은 회전 path 유지)이 바꾼 것으로 봅니다(추정, 커밋별로 가려 보지 않음). 2026-12-09부터 `run`의 기본은 `bridge/build`의 provider와 상주 provider입니다(위 "통합 MPPI 2회차"). 옛 결과와 견줄 때는 `--provider apps/sim/out/provider-12bd984/map_lane_provider.dll --no-resident-provider`를 줍니다.
 - **고정 작업량**(게임이 꺼져 있을 때만, 약 20–25분): plan-a 앞 20 실행을 10개씩·1개씩, `r2u-100k` 닫힌 고리 36 실행, r2u 학습 3 epoch 두 번(분할을 GPU에 올림·안 올림), 1개씩 돌린 실행의 캐시, 정책 망 배치 1·10·32 시간. 결과는 `<out>/report.md`입니다.
 
 ```bash
