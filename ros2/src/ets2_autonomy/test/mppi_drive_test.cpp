@@ -1,10 +1,15 @@
 // MPPI in drive_speed (control/mppi_drive.hpp, control/direct_control.hpp) and the planner's MPPI child
 // (planner/mppi_child.hpp): the answer message both sides share, the fallback rules and the controls'
 // application, with values worked out by hand.
+#include "control/lane_change_log.hpp"
+#include "control/lcc_state.hpp"
 #include "control/mppi_drive.hpp"
+#include "control/traj_reference.hpp"
 #include "planner/mppi_child.hpp"
 #include <gtest/gtest.h>
+#include <array>
 #include <chrono>
+#include <numbers>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
@@ -116,6 +121,155 @@ TEST(MppiDrive,ChildAnswerMessageReachesTheGate) {
     const auto broken=MppiChild::answer_message("Traceback",0,0,0,0,"drive");
     EXPECT_TRUE(broken.contains("error"));
     st.receive(broken);EXPECT_TRUE(st.invalid);
+}
+
+TEST(MppiDrive,AnswerPathInTheWorld) {
+    // pose (100, 50) heading +y (pi/2): the row's x ahead is +y in the world, its y (left) is -x.
+    auto m=answer();
+    m["pose"]={100.0,50.0,std::numbers::pi/2};
+    m["traj"]=nlohmann::json::parse("[[-0.1,-0.5,0,0,8],[0.0,0,0,0,8],[1.0,10,2,0,8],[1.0,20,0,0,8],[2.0,null,0,0,8]]");
+    std::string why;
+    const auto a=mppi::answer_from(m,why);
+    ASSERT_TRUE(a) << why;
+    // The repeated time and the null row dropped.
+    ASSERT_EQ(a->path.size(),3u);
+    EXPECT_NEAR(a->path[0].x,100,1e-9);EXPECT_NEAR(a->path[0].y,49.5,1e-9);
+    EXPECT_NEAR(a->path[2].t,1.0,1e-12);EXPECT_NEAR(a->path[2].x,98,1e-9);EXPECT_NEAR(a->path[2].y,60,1e-9);
+    // Without a pose there is no path (the rows are in the pose's frame).
+    m.erase("pose");
+    EXPECT_TRUE(mppi::answer_from(m,why)->path.empty());
+}
+
+TEST(MppiDrive,LaneKeptOnMppisPathDuringItsLaneChange) {
+    // A straight lane along +x, 3.5 m wide; MPPI's path moves 3.5 m left from x 40 to x 60 (0.175 m per m).
+    std::vector<std::array<double,2>> xy;
+    for(double x=-50;x<=300;x+=1) xy.push_back({x,0.0});
+    LanePath lane(xy,3.5);
+    const std::vector<mppi::Answer::Point> path{{0,40,0},{1,50,1.75},{2,60,3.5},{3,80,3.5}};
+    TrajReference ref;ref.project(lane,path);
+    // At x 50: offset 1.75, heading atan(0.175); past x 60 the target lane's centre 3.5.
+    const auto at=[&](double x) {return *ref.reference(lane.project(x,0,0,400).s);};
+    EXPECT_NEAR(at(50).offset,1.75,1e-9);EXPECT_NEAR(at(50).heading,std::atan(.175),1e-9);
+    EXPECT_NEAR(at(70).offset,3.5,1e-9);
+    // The truck at x 52, 2.1 m left (MPPI's path there: 2.1), heading 0.17: on the lane against MPPI's path, off it
+    // against no merge (2.1 > 1.75).
+    EXPECT_NEAR(at(52).offset,2.1,1e-9);
+    const auto on_path=lane_fit(2.1,.17,at(52).offset,3.5,20);
+    const auto no_merge=lane_fit(2.1,.17,0,3.5,20);
+    EXPECT_TRUE(on_path.on_lane);EXPECT_FALSE(no_merge.on_lane);
+    LccState kept;kept.state=Lcc::Active;
+    LccState lost=kept;
+    kept.update(true,true,true,false,on_path,false);lost.update(true,true,true,false,no_merge,false);
+    EXPECT_EQ(kept.state,Lcc::Active);EXPECT_EQ(lost.state,Lcc::Search);
+    // LCC's own state is no gate reason: with the steering axis on, MPPI drives in both (no lcc_off).
+    EXPECT_EQ(mppi::gate(driving(),{}),mppi::Why::Drives);
+    auto off=driving();off.lcc=false;
+    EXPECT_EQ(mppi::gate(off,{}),mppi::Why::LccOff);
+}
+
+TEST(MppiDrive,LaneChangeTargetKeptBetweenTheLanes) {
+    // Started 3.5 m right of the left target lane (offset -3.5): kept while right of it by at most 3.5 + 1.75.
+    EXPECT_TRUE(keeps_change_target(-2.0,-1,-3.5,3.5));
+    EXPECT_TRUE(keeps_change_target(-5.25,-1,-3.5,3.5));
+    EXPECT_FALSE(keeps_change_target(-5.3,-1,-3.5,3.5));
+    // Past the target's centre to the far side, or no change under way: the lane the truck is in.
+    EXPECT_FALSE(keeps_change_target(2.0,-1,-3.5,3.5));
+    EXPECT_FALSE(keeps_change_target(-2.0,0,-3.5,3.5));
+}
+
+TEST(MppiDrive,ManeuversHandBack) {
+    using W=mppi::Why;
+    auto f=driving();f.make_room=true;
+    EXPECT_EQ(mppi::gate(f,{}),W::MakeRoom);EXPECT_STREQ(mppi::why_name(W::MakeRoom),"make_room");
+    f=driving();f.zone_detour=true;
+    EXPECT_EQ(mppi::gate(f,{}),W::ZoneDetour);EXPECT_STREQ(mppi::why_name(W::ZoneDetour),"zone_detour");
+    // The maneuver is named before the answer's problems: it drives whatever MPPI's state.
+    f.child_alive=false;f.answer=false;
+    EXPECT_EQ(mppi::gate(f,{}),W::ZoneDetour);
+    f.drive=false;EXPECT_EQ(mppi::gate(f,{}),W::Off);
+}
+
+TEST(MppiDrive,PlannersLeverWatch) {
+    const mppi::Settings s;   // 0.3 s
+    mppi::LeverWatch w;
+    EXPECT_FALSE(w.at(0,s));
+    auto a=answer();a["lever"]=-1;a["branch"]="left/go";
+    w.receive(a);
+    // Scene at 1.0 s: fresh up to 1.3 s.
+    EXPECT_EQ(w.at(1200000000,s),-1);EXPECT_EQ(w.at(1300000000,s),-1);EXPECT_FALSE(w.at(1310000000,s));
+    EXPECT_EQ(w.branch,"left/go");
+    // An answer without a lever is 0; one with an error, and the child's exit, leave none.
+    a.erase("lever");w.receive(a);EXPECT_EQ(w.at(1000000000,s),0);
+    a["lever"]=1;a["error"]="answer does not parse";w.receive(a);EXPECT_FALSE(w.at(1000000000,s));
+    a.erase("error");w.receive(a);EXPECT_EQ(w.at(1000000000,s),1);
+    w.receive(nlohmann::json::parse(R"({"kind":"child","state":"exited"})"));EXPECT_FALSE(w.at(1000000000,s));
+}
+
+TEST(LaneChangeLog,MppisChangeFromAskToEnd) {
+    lane_change_log::Log log;
+    lane_change_log::Frame f;
+    f.t=10;f.planner=-1;f.planner_mppi=true;
+    auto lines=log.update(f);
+    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Lane change asked: left by MPPI");
+    f.t=10.2;f.lever=-1;f.lever_by=2;
+    lines=log.update(f);
+    ASSERT_EQ(lines.size(),1u);EXPECT_EQ(lines[0],"Lane change left by MPPI: turn signal on, 0.20 s after the request");
+    EXPECT_EQ(log.json().at("by"),"mppi");EXPECT_DOUBLE_EQ(log.json().at("lever_on").get<double>(),10.2);
+    f.t=13.2;f.started=true;f.changing=-1;
+    lines=log.update(f);
+    ASSERT_EQ(lines.size(),1u);
+    EXPECT_EQ(lines[0],"Lane change left by MPPI: lane in use switched to the target lane (the change started), 3.00 s after the turn signal");
+    // MPPI's lever back to 0 and the signal off while the change is under way: not over yet.
+    f.t=13.5;f.started=false;f.planner=0;f.planner_mppi=false;f.lever=0;
+    EXPECT_TRUE(log.update(f).empty());
+    f.t=16;f.changing=0;f.ended=-1;
+    lines=log.update(f);
+    ASSERT_EQ(lines.size(),1u);
+    EXPECT_EQ(lines[0],"Lane change left by MPPI: done; asked at 10.00 s, turn signal +0.20 s, lane switched +3.20 s, ended +6.00 s");
+    EXPECT_TRUE(log.json().is_null());
+}
+
+TEST(LaneChangeLog,TreeDriverAndReFound) {
+    lane_change_log::Log log;
+    lane_change_log::Frame f;
+    // The tree asks right; the lever never comes; the request goes: not made.
+    f.t=1;f.planner=1;
+    EXPECT_EQ(log.update(f).at(0),"Lane change asked: right by the planner's tree");
+    f.t=2;f.planner=0;
+    EXPECT_EQ(log.update(f).at(0),"Lane change right by the planner's tree: not made; asked at 1.00 s, turn signal never, lane switched never, ended +1.00 s");
+    // The driver's lever left, then off while it waits: withdrawn.
+    f.t=5;f.lever=-1;f.lever_by=1;
+    EXPECT_EQ(log.update(f).at(0),"Lane change asked: left by the driver's turn signal");
+    f.t=6;f.lever=0;f.lever_by=0;f.withdrawn=true;
+    EXPECT_EQ(log.update(f).at(0),"Lane change left by the driver: withdrawn; asked at 5.00 s, turn signal +0.00 s, lane switched never, ended +1.00 s");
+    // MPPI's truck re-found in the right lane before drive_speed's change started; over when lever and request are off.
+    f.withdrawn=false;f.t=20;f.planner=1;f.planner_mppi=true;f.lever=1;f.lever_by=2;
+    const auto lines=log.update(f);
+    ASSERT_EQ(lines.size(),2u);
+    EXPECT_EQ(lines[1],"Lane change right by MPPI: turn signal on, 0.00 s after the request");
+    f.t=22.5;f.refound=1;
+    EXPECT_EQ(log.update(f).at(0),"Lane change right by MPPI: lane in use switched to the target lane (the truck re-found in it while MPPI drives), 2.50 s after the turn signal");
+    f.t=23;f.refound=0;f.planner=0;f.lever=0;
+    EXPECT_EQ(log.update(f).at(0),"Lane change right by MPPI: done; asked at 20.00 s, turn signal +0.00 s, lane switched +2.50 s, ended +3.00 s");
+    // Both went off with the end: the next request opens a new change.
+    f.t=24;f.planner=1;
+    EXPECT_EQ(log.update(f).at(0),"Lane change asked: right by MPPI");
+}
+
+TEST(LaneChangeLog,NoNewChangeWhileTheLeverStaysOn) {
+    // The driver's change done with the lever still on: nothing opens until it goes off.
+    lane_change_log::Log log;
+    lane_change_log::Frame f;
+    f.t=1;f.lever=1;f.lever_by=1;log.update(f);
+    f.t=2;f.started=true;f.changing=1;log.update(f);
+    f.t=5;f.started=false;f.changing=0;f.ended=1;
+    EXPECT_EQ(log.update(f).at(0),"Lane change right by the driver: done; asked at 1.00 s, turn signal +0.00 s, lane switched +1.00 s, ended +4.00 s");
+    f.t=6;f.ended=0;
+    EXPECT_TRUE(log.update(f).empty());
+    f.t=7;f.lever=0;f.lever_by=0;
+    EXPECT_TRUE(log.update(f).empty());
+    f.t=8;f.lever=1;f.lever_by=1;
+    EXPECT_EQ(log.update(f).at(0),"Lane change asked: right by the driver's turn signal");
 }
 
 #ifdef _WIN32

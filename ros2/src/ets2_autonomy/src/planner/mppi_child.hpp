@@ -35,8 +35,10 @@ public:
     Counts counts() const;
     // The answer message for one exchange (pure: the tests use it): the child's answer line, the scene's steady
     // time and t, the steady times it was sent and answered (solve_ms: sent to answered; latency_ms: the scene's
-    // time to answered, the wait for a busy child included).
-    static nlohmann::json answer_message(const std::string& line,int64_t stamp_ns,double t,int64_t sent_ns,int64_t answered_ns,const std::string& mode);
+    // time to answered, the wait for a busy child included); pose: the scene's "pose" (the frame of the answer's "traj"),
+    // put in the message when not null.
+    static nlohmann::json answer_message(const std::string& line,int64_t stamp_ns,double t,int64_t sent_ns,int64_t answered_ns,const std::string& mode,
+                                         const nlohmann::json& pose=nullptr);
 private:
     void run();
     bool start();

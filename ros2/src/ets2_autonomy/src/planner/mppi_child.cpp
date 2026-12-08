@@ -34,9 +34,11 @@ MppiChild::Counts MppiChild::counts() const {
     return counts_;
 }
 
-nlohmann::json MppiChild::answer_message(const std::string& line,int64_t stamp_ns,double t,int64_t sent_ns,int64_t answered_ns,const std::string& mode) {
+nlohmann::json MppiChild::answer_message(const std::string& line,int64_t stamp_ns,double t,int64_t sent_ns,int64_t answered_ns,const std::string& mode,
+                                         const nlohmann::json& pose) {
     nlohmann::json out{{"kind","answer"},{"mode",mode},{"stamp_ns",stamp_ns},{"t",t},{"answer_ns",answered_ns},
                        {"solve_ms",std::round(double(answered_ns-sent_ns)/1e5)/10},{"latency_ms",std::round(double(answered_ns-stamp_ns)/1e5)/10}};
+    if(!pose.is_null()) out["pose"]=pose;
     nlohmann::json a;
     try {a=nlohmann::json::parse(line);} catch(const std::exception& e) {out["error"]=std::string("answer does not parse: ")+e.what();return out;}
     if(!a.is_object()) {out["error"]="answer is not an object";return out;}
@@ -91,7 +93,7 @@ void MppiChild::run() {
             const auto text=scene.first.dump();
             const int64_t sent=clock_();
             const auto line=process->ask(text);
-            const auto message=answer_message(line,scene.second,t,sent,clock_(),settings_.mode);
+            const auto message=answer_message(line,scene.second,t,sent,clock_(),settings_.mode,scene.first.value("pose",nlohmann::json()));
             {
                 std::lock_guard lock(mutex_);
                 ++counts_.sent;++counts_.answered;

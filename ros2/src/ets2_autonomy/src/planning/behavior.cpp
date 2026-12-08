@@ -120,7 +120,7 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     // with the lever) on the side the planner itself commands (a lane change's or a junction's turn
     // signal) is its own press, not the driver's.
     f.registerSimpleCondition("DriverSignal",[&c,ok](BT::TreeNode& n) {
-        const int commanded=turn_signal_command(c);
+        const int commanded=published_lever(c).command;
         const bool own_pending=c.commands_signal && c.w.signal_by==0 && (commanded>0)-(commanded<0)==c.w.signal;
         const bool driver=c.w.signal!=0 && c.w.signal_by!=2 && !own_pending;
         if(driver) n.setOutput("side",c.w.signal);

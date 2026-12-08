@@ -27,7 +27,9 @@
 #include "control/lane_gap.hpp"
 #include "control/lead_selection.hpp"
 #include "control/lane_change_request.hpp"
+#include "control/lane_change_log.hpp"
 #include "control/lcc_state.hpp"
+#include "control/traj_reference.hpp"
 #include "control/cruise_button.hpp"
 #include "control/lane_source.hpp"
 #include "control/frame_inputs.hpp"
@@ -158,6 +160,10 @@ End DriveSession::session(double set_speed) {
     // it starts while LCC steers, once the gap on the side lane is clear, and keeps going
     // until merged (changing: its side) or LCC stops steering (interrupted).
     LaneChangeRequest lane_change;
+    // The truck's offset from the target lane when the change started; each change's record (lane_change_log.hpp).
+    double change_start_offset=0;lane_change_log::Log change_log;
+    // MPPI's planned path as LCC's reference while MPPI drives (traj_reference.hpp); whether it was last frame.
+    TrajReference mppi_ref;bool mppi_ref_last=false;
     // The driver's steering: yields LCC, and ends both when it goes on (lcc_state.hpp).
     DriverSteering driver_stick;
     // Cruise mode: the game's cruise control is still on at arm. A light brake cancels it
@@ -348,12 +354,38 @@ End DriveSession::session(double set_speed) {
         if(change.withdrawn) std::cout<<"Lane change request withdrawn"<<(change.withdrawn_waiting.empty()?"":" (it waited: "+change.withdrawn_waiting+")")<<std::endl;
         if(change.wait_changed) std::cout<<"Lane change to the "<<(lane_change.request<0?"left":"right")<<" waits: "<<lane_change.waiting<<std::endl;
         if(change.start) {
-            merge=planned;
+            merge=planned;change_start_offset=to.offset;
             lane=std::move(target);lane_side=lane_change.changing;
             std::cout<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"
                      <<(planned_along==LaneAlong::LeavesAfterMerge?" (into a lane that leaves this one after the change: the path stays on the lanes)":"")
                      <<(planned_short?" (shortened to stay on the lanes)":"")<<std::endl;
         }
+        // MPPI drove the last frame: its planned path projected on the lane in use is LCC's offset reference in place
+        // of the merge's, as sim_city's trajectory policy, so LCC keeps the lane (and a lane change's target) while MPPI
+        // steers. A truck off the lane in use sideways takes the lane it is in, unless a lane change is under way and the
+        // truck is between the lane it left and the target.
+        int mppi_refound=0;
+        const bool mppi_ref_on=mppi_driving && lane && mppi_state.answer && mppi_state.answer->path.size()>=2;
+        if(mppi_ref_on) {
+            const auto [x,y]=rear_point(frame);
+            const auto p=lane->project(x,y,std::max(0.0,lane->progress-30),lane->progress+100);
+            if(p.d>lane->width/2) {
+                const double offset=lane->offset(x,y,p.s);
+                if(!keeps_change_target(offset,lane_change.changing,change_start_offset,lane->width)) if(auto [fresh,side]=find_lane(frame);fresh) {
+                    mppi_refound=offset>0?-1:1;
+                    std::cout<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(mppi_refound<0?"left":"right")<<" ("<<offset<<" m): lane in use path "
+                             <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file"<<std::endl;
+                    lane=std::move(fresh);lane_side=side;lane_replaced=true;
+                }
+            }
+            mppi_ref.project(*lane,mppi_state.answer->path);
+        } else mppi_ref.clear();
+        const bool mppi_handback=mppi_ref_last && !mppi_ref_on;
+        mppi_ref_last=mppi_ref_on;
+        const auto ref_at=[&](double s) {
+            if(mppi_ref_on) if(const auto r=mppi_ref.reference(s)) return *r;
+            return merge?merge->at(s):LaneMerge::Reference{0,0,0};
+        };
         // ---- The frame's set speed (cruise speed, speed limit; the limits ahead below, with the
         // lane) and the GT's freshness.
         const auto dt=std::chrono::duration<double>(now-previous).count();
@@ -436,8 +468,14 @@ End DriveSession::session(double set_speed) {
             const auto [rear_x,rear_y]=rear_point(frame);
             goal=LateralController::update(*lane,rear_x,rear_y,frame.ego_yaw,frame.vehicle->speed_mps,axles.wheelbase(),lateral_settings(*settings));
             path_error=goal.distance;path_offset=goal.offset;remaining=goal.remaining;
-            // On the lane (the merge's path during a merge or lane change) and settled in it.
-            fit=lane_fit(goal.offset,goal.heading_error,merge?merge->at(goal.s).offset:0,lane->width,frame.vehicle->speed_mps);
+            // MPPI handed back while LCC steered on its path: LCC merges onto the lane in use from where the truck is.
+            if(mppi_handback && lcc_state==Lcc::Active) {
+                merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.vehicle->speed_mps);
+                std::cout<<"MPPI handed back: LCC merges onto path "<<lane->path_id<<" over "<<merge->length<<" m from "<<goal.offset<<" m"
+                         <<(lane_change.changing?std::string(" (the lane change to the ")+(lane_change.changing<0?"left":"right")+" goes on)":std::string())<<std::endl;
+            }
+            // On the lane (the merge's path during a merge or lane change, MPPI's while it drives) and settled in it.
+            fit=lane_fit(goal.offset,goal.heading_error,ref_at(goal.s).offset,lane->width,frame.vehicle->speed_mps);
         }
         // The autopilot drives: LCC keeps its lane while the truck still overlaps it and the lane goes on.
         const bool keep=pilot_mode && pilot_started && frame.vehicle->speed_mps>steer_watch.settings.standing_mps && (!lane || goal.remaining>0);
@@ -446,8 +484,8 @@ End DriveSession::session(double set_speed) {
         if(lcc_step.merge_reset) merge.reset();
         else if(lcc_step.merge_start) merge=LaneMerge::start(goal.s,goal.offset,goal.heading_error,frame.vehicle->speed_mps);
         if(merge && merge->done(goal.s)) merge.reset();
-        if(const auto ended=lane_change.finish(merge.has_value(),lcc_state==Lcc::Active);ended.side)
-            std::cout<<"Lane change to the "<<(ended.side<0?"left":"right")<<(ended.interrupted?" interrupted":" done")<<std::endl;
+        const auto change_ended=lane_change.finish(merge.has_value(),lcc_state==Lcc::Active);
+        if(change_ended.side) std::cout<<"Lane change to the "<<(change_ended.side<0?"left":"right")<<(change_ended.interrupted?" interrupted":" done")<<std::endl;
         was_on_lane=lane && fit.on_lane;was_kept=lane && lcc_state==Lcc::Active;
         if(was_kept && !fit.on_lane && !keep_said) {
             keep_said=true;
@@ -471,7 +509,7 @@ End DriveSession::session(double set_speed) {
         LaneMerge::Reference reference{0,0,0};
         double wheel_angle=0,wheel_rate=0;
         if(lane) {
-            if(merge) reference=merge->at(goal.s);
+            reference=ref_at(goal.s);
             if(lane_frame) front_offset-=axles.rear_x; // lane distances are from the rear point
             wheel_angle=goal.wheel_angle;wheel_rate=goal.wheel_rate;
             if(lateral_mpc) {
@@ -480,7 +518,7 @@ End DriveSession::session(double set_speed) {
                 in.lateral_error_m=goal.offset-reference.offset;in.heading_error_rad=goal.heading_error-reference.heading;
                 for(int i=0;i<LccMpc::preview_points;++i) {
                     const auto s=goal.s+i*LccMpc::preview_step_m;
-                    in.curvature_preview[i]=lane->curvature(s,settings->curvature_window_m)+(merge?merge->at(s).curvature:0);
+                    in.curvature_preview[i]=lane->curvature(s,settings->curvature_window_m)+ref_at(s).curvature;
                 }
                 in.wheel_angle_rad=settings->steering_angle_per_unit_rad*(std::isfinite(frame.drive->steering_applied)?frame.drive->steering_applied:0);
                 in.wheelbase_m=axles.wheelbase();
@@ -498,7 +536,7 @@ End DriveSession::session(double set_speed) {
                     for(int i=0;i<LccMpc::predicted_points;++i) {
                         const auto s=goal.s+std::max(0.0,frame.vehicle->speed_mps)*i*out.predicted_dt_s;
                         const auto c=lane->at(s);const auto h=lane->heading(s);
-                        const auto r=(merge?merge->at(s).offset:0)+out.predicted_offset_m[i];
+                        const auto r=ref_at(s).offset+out.predicted_offset_m[i];
                         mpc_points.push_back({c.x-std::sin(h)*r,c.y+std::cos(h)*r});
                     }
             }
@@ -784,7 +822,7 @@ End DriveSession::session(double set_speed) {
         std::optional<DirectControl::Now> mppi_now;
         if(mppi_drive) {
             mppi::Frame f;
-            f.drive=true;f.answer=mppi_state.answer.has_value();f.invalid=mppi_state.invalid;f.child_alive=mppi_state.child_alive;
+            f.drive=true;f.make_room=room && room->controlling();f.zone_detour=zone_drive && zone_drive->controlling();f.answer=mppi_state.answer.has_value();f.invalid=mppi_state.invalid;f.child_alive=mppi_state.child_alive;
             if(f.answer) {f.planner_drive=mppi_state.answer->mode=="drive";f.answer_age_s=double(steady_ns()-mppi_state.answer->stamp_ns)/1e9;}
             f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;
             f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.drive->steering_applied);
@@ -947,7 +985,8 @@ End DriveSession::session(double set_speed) {
             const double hitch=trailer?std::remainder(frame.ego_yaw-frame.trailer_yaw,2*std::numbers::pi):NAN;
             const double v=frame.vehicle->speed_mps;
             make_room.record(frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v);
-            if(!room || !room->controlling()) {
+            // Not while MPPI drives: the reverse is decided on the wide turn's plan, which MPPI does not follow.
+            if((!room || !room->controlling()) && !mppi_now) {
                 const auto d=make_room.decide(session_t,frame.ego_x,frame.ego_y,frame.ego_yaw,hitch,v,junction.plan,junction.inside,junction.deciding,junction.turn,frame.actors);
                 if(!d.text.empty()) std::cout<<"Make room: "<<d.text<<std::endl;
                 if(d.call==control::MakeRoomCall::Reverse) {
@@ -1040,6 +1079,13 @@ End DriveSession::session(double set_speed) {
             }
             command.gear_up_presses+=zone_up;
         }
+        // A detour that started this frame replaced MPPI's command: MPPI has handed back (the gate says so from the next frame).
+        if(mppi_now && ((room && room->controlling()) || (zone_drive && zone_drive->controlling()))) {
+            const auto why=room && room->controlling()?mppi::Why::MakeRoom:mppi::Why::ZoneDetour;
+            if(mppi_state.changed(why)) std::cout<<"MPPI does not drive: "<<mppi::why_name(why)<<"; the maneuver drives"<<std::endl;
+            dbg.mppi={{"why",mppi::why_name(why)},{"age_s",dbg.mppi.value("age_s",nlohmann::json())},{"branch",dbg.mppi.value("branch","")}};
+            mppi_driving=false;
+        }
         if(cruise_button.brakes(acc,cruise_speed(frame))) {command.throttle=0;command.brake=std::max(command.brake,.05f);}
         // The planner's turn signal as lever presses (the relay forwards new counts). A signal
         // the assistance turns on for a lane change (-1/1) starts the same turn signal lane change
@@ -1047,6 +1093,17 @@ End DriveSession::session(double set_speed) {
         // Without a current request the assistance's own signal goes off (the planner stopped).
         if(const auto lever=signal_lever(frame,now)) turn_signals.update(signal_t(now),wanted_signal,*lever);
         command.left_signal_presses=turn_signals.left;command.right_signal_presses=turn_signals.right;
+        // Each lane change's record: the planner's lane change request is MPPI's when the newest drive answer's lever
+        // is that side (the planner's mppi drive publishes MPPI's lever in place of the tree's).
+        {
+            lane_change_log::Frame lf;
+            lf.t=signal_t(now);lf.planner=wanted_signal && std::abs(*wanted_signal)==1?*wanted_signal:0;
+            lf.planner_mppi=lf.planner && mppi_drive && mppi_state.answer && mppi_state.answer->mode=="drive" && mppi_state.answer->lever==lf.planner;
+            lf.lever=signal;lf.lever_by=turn_signals.by;lf.started=change.start;lf.changing=lane_change.changing;lf.refound=mppi_refound;
+            lf.ended=change_ended.side;lf.interrupted=change_ended.interrupted;lf.withdrawn=change.withdrawn;
+            for(const auto& line:change_log.update(lf)) std::cout<<line<<std::endl;
+            dbg.change_log=change_log.json();
+        }
         // The planner's new activate request (a manual toll booth) as one press of the game's
         // activate input; the relay presses each count it has not seen in this epoch.
         if(activate_presses.update(frame.activate_requests,true)) std::cout<<"Activate press "<<activate_presses.presses<<" (the planner: a manual toll booth)"<<std::endl;

@@ -53,7 +53,12 @@
 // The unified MPPI (planner/mppi_child.hpp, apps/learn/mppi): mppi:=shadow builds the policy scene every tick
 // (planning/mppi_scene.hpp, the same scene sim_city gives it) and hands it to the MPPI child on its own thread;
 // every answer and its solve time goes to /ets2/planning/mppi (std_msgs/String, control/mppi_drive.hpp's
-// format). mppi:=drive also marks the answers for drive_speed's mppi_drive, which then drives with them.
+// format). mppi:=drive also marks the answers for drive_speed's mppi_drive, which then drives with them, and MPPI's
+// lever takes the place of the tree's lane change command on /ets2/planning/turn_signal (planning::published_lever, as
+// sim_city's trajectory policy): drive_speed's turn signal lane change, blinker and lane switch then follow MPPI's
+// choice, the rest of the tree and its state machine run as before; the junction turn signal (-2/2) stays while the
+// lever is 0. Each change of the lever command and its source is in the log and the debug record's "lever".
+#include "control/mppi_drive.hpp"
 #include "control/node_spin.hpp"
 #include "control/defaults.hpp"
 #include "control/kinematic_axles.hpp"
@@ -89,6 +94,8 @@
 #include <iomanip>
 #include <ctime>
 #include <iostream>
+#include <mutex>
+#include <tuple>
 #include <unordered_map>
 
 using namespace std::chrono_literals;
@@ -323,7 +330,6 @@ int main(int argc,char** argv) {
             throw std::runtime_error("policy_time_gap_s and policy_cruise_max_kmh must be finite and positive");
         // Commanding, its lane changes go out as the planner's turn signal.
         if(c.policy=="command") command=true;
-        c.commands_signal=command;
         // The debug record (planner_debug.hpp); with it the yield decision keeps what it looked at.
         const bool debug_on=node->declare_parameter("debug",true);
         c.trace=debug_on;
@@ -354,6 +360,10 @@ int main(int argc,char** argv) {
         if(mppi_mode!="off" && (mppi_python.empty() || mppi_script.empty())) throw std::runtime_error("mppi needs mppi_python and mppi_script");
         if(mppi_device!="cuda" && mppi_device!="cpu") throw std::runtime_error("mppi_device must be cuda or cpu");
         if(mppi_samples<16) throw std::runtime_error("mppi_samples must be at least 16");
+        // mppi:=drive: MPPI's lever takes the place of the tree's lane change command (planning::published_lever), so
+        // the planner commands the turn signal.
+        if(mppi_mode=="drive") command=true;
+        c.commands_signal=command;
         const planning::policy::ModelFunction run_model=[&model](const float* obs,const float* mask) {return model.run(obs,mask);};
         const auto started=Clock::now();
         const auto seconds=[&](Clock::time_point t) {return std::chrono::duration<double>(t-started).count();};
@@ -458,6 +468,8 @@ int main(int argc,char** argv) {
         auto debug_topic=node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/debug",rclcpp::QoS(10));
         auto mppi_topic=mppi_mode=="off"?nullptr:node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10));
         const auto steady_ns=[](Clock::time_point t) {return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());};
+        // MPPI's newest lever (control/mppi_drive.hpp's LeverWatch), written by the child's thread.
+        std::mutex lever_mutex;mppi::LeverWatch lever_watch;
         std::unique_ptr<MppiChild> mppi;
         if(mppi_topic) {
             const std::time_t wall=std::time(nullptr);std::tm local{};
@@ -474,7 +486,10 @@ int main(int argc,char** argv) {
                                 +" --log "+LineProcess::quote(base+".jsonl.gz");
             if(!mppi_args.empty()) child_command+=" "+mppi_args;
             mppi=std::make_unique<MppiChild>(MppiChild::Settings{child_command,base+".log",mppi_mode},
-                [mppi_topic](const nlohmann::json& m) {std_msgs::msg::String text;text.data=m.dump();mppi_topic->publish(text);},
+                [mppi_topic,&lever_mutex,&lever_watch](const nlohmann::json& m) {
+                    {std::lock_guard lock(lever_mutex);lever_watch.receive(m);}
+                    std_msgs::msg::String text;text.data=m.dump();mppi_topic->publish(text);
+                },
                 [steady_ns] {return steady_ns(Clock::now());});
             std::cout<<"MPPI ("<<mppi_mode<<"): scenes at 10 Hz to "<<child_command<<" -> /ets2/planning/mppi"<<(mppi_mode=="drive"?" (drive_speed's mppi_drive applies them)":"")<<std::endl;
         }
@@ -510,6 +525,7 @@ int main(int argc,char** argv) {
         bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
+        std::tuple<int,planning::LeverBy,std::optional<int>,int> said_lever{0,planning::LeverBy::None,std::nullopt,0};   // the lever last said in the log
         auto timer=node_io::wall_timer(*node,100ms,[&] {
             const auto now=Clock::now();
             auto& w=c.w;
@@ -638,6 +654,14 @@ int main(int argc,char** argv) {
                 extras.lane_end_m=planning::policy::lane_end_distance(lane_facts,w);
                 decisions.before_tick(c,extras,run_model);
             }
+            // MPPI's lever while its newest answer is fresh: in drive it takes the place of the tree's lane change
+            // command (planning::published_lever); in shadow it is recorded beside the tree's.
+            std::optional<int> mppi_lever;std::string mppi_branch;
+            if(mppi) {
+                std::lock_guard lock(lever_mutex);
+                mppi_lever=lever_watch.at(steady_ns(now),mppi::Settings{});mppi_branch=lever_watch.branch;
+            }
+            c.planner_lever=mppi_mode=="drive"?mppi_lever:std::nullopt;
             c.begin();recorder.seen.clear();
             tree.tickOnce();
             c.end();
@@ -666,8 +690,17 @@ int main(int argc,char** argv) {
             // The policy's running counts (or why it is unavailable) after the decision words.
             if(const auto policy=decisions.status(c.policy);!policy.empty()) message.decision+=(message.decision.empty()?"":"; ")+policy;
             status->publish(message);
-            // Its lane change's signal (-1, 1), else a junction's turn signal (-2, 2) with turn_blinkers, else 0.
-            if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(planning::turn_signal_command(c));turn_signal->publish(wanted);}
+            // Its lane change's signal (-1, 1), else a junction's turn signal (-2, 2) with turn_blinkers, else 0; in mppi
+            // drive MPPI's lever in place of the tree's lane change.
+            const int tree_command=planning::turn_signal_command(c);
+            const auto lever=planning::published_lever(c);
+            if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(lever.command);turn_signal->publish(wanted);}
+            // Each change of the command, its source, MPPI's lever or the tree's command in the log.
+            if(const auto said=std::make_tuple(lever.command,lever.by,mppi_lever,tree_command);said!=said_lever) {
+                std::cout<<"Lever: "<<(command?"":"(not commanded) ")<<lever.command<<" by "<<planning::lever_by_name(lever.by)<<"; the tree's command "<<tree_command
+                         <<", MPPI's lever "<<(mppi_lever?std::to_string(*mppi_lever)+" (branch "+mppi_branch+", "+mppi_mode+")":std::string(mppi?"none fresh":"off"))<<std::endl;
+                said_lever=said;
+            }
             // The manual booth's presses asked so far (only with toll_activate; it rises only with
             // barriers on too): drive_speed presses each new count while armed.
             if(c.toll_activate) {std_msgs::msg::UInt32 count;count.data=c.toll.presses;activate->publish(count);}
@@ -768,7 +801,14 @@ int main(int argc,char** argv) {
                     said_cap=value;
                 }
             }
-            if(debug_on) {std_msgs::msg::String text;text.data=planning::debug::planner_debug(c).dump();debug_topic->publish(text);}
+            if(debug_on) {
+                auto record=planning::debug::planner_debug(c);
+                // The lever command and where it came from (mppi: null without a fresh answer or with mppi off).
+                record["lever"]={{"command",lever.command},{"by",planning::lever_by_name(lever.by)},{"commanded",command},{"tree",tree_command},
+                                 {"mppi",mppi_lever?nlohmann::json(*mppi_lever):nlohmann::json(nullptr)},{"mppi_mode",mppi_mode}};
+                if(mppi_lever) record["lever"]["mppi_branch"]=mppi_branch;
+                std_msgs::msg::String text;text.data=record.dump();debug_topic->publish(text);
+            }
             // MPPI's scene (planning/mppi_scene.hpp) for the child, at the drive axle (kinematic_axles.hpp's rear point).
             if(mppi) {
                 const bool pose_fresh=now-pose_time<=500ms;

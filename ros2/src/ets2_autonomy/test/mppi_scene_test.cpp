@@ -118,3 +118,30 @@ TEST(MppiScene,SceneFileJunctionCurves) {
     EXPECT_EQ(lanes[0].id,"j:4ba1:3");EXPECT_TRUE(lanes[0].junction);EXPECT_FALSE(lanes[0].rel);EXPECT_EQ(lanes[0].pts.size(),3u);
     EXPECT_DOUBLE_EQ(lanes[0].width_m,3.2);
 }
+
+// The lever command (planning::lever_command, shared by the planner's mppi drive and sim_city's trajectory policy):
+// MPPI's lever in place of the tree's lane change; the tree's junction turn signal while MPPI keeps its lane.
+TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {
+    using B=planning::LeverBy;
+    const auto is=[](planning::LeverCommand c,int command,B by) {return c.command==command && c.by==by;};
+    // Shadow and off (no planner lever): the tree's command, whoever's it is.
+    EXPECT_TRUE(is(planning::lever_command(-1,std::nullopt),-1,B::Tree));
+    EXPECT_TRUE(is(planning::lever_command(2,std::nullopt),2,B::Junction));
+    EXPECT_TRUE(is(planning::lever_command(0,std::nullopt),0,B::None));
+    // Drive: MPPI's side, also over the tree's other side or a junction's turn signal.
+    EXPECT_TRUE(is(planning::lever_command(0,-1),-1,B::Mppi));
+    EXPECT_TRUE(is(planning::lever_command(1,-1),-1,B::Mppi));
+    EXPECT_TRUE(is(planning::lever_command(-2,1),1,B::Mppi));
+    // MPPI keeps its lane: the tree's lane change is dropped, its junction turn signal stays.
+    EXPECT_TRUE(is(planning::lever_command(-1,0),0,B::None));
+    EXPECT_TRUE(is(planning::lever_command(-2,0),-2,B::Junction));
+    // The Context: the tree idle with turn_blinkers off commands 0; MPPI's lever is what goes out.
+    planning::Context c;
+    EXPECT_TRUE(is(planning::published_lever(c),0,B::None));
+    c.planner_lever=1;
+    EXPECT_TRUE(is(planning::published_lever(c),1,B::Mppi));
+    c.turn_blinkers=true;c.junction_side=-1;c.planner_lever=0;
+    EXPECT_TRUE(is(planning::published_lever(c),-2,B::Junction));
+    c.planner_lever.reset();
+    EXPECT_TRUE(is(planning::published_lever(c),-2,B::Junction));
+}

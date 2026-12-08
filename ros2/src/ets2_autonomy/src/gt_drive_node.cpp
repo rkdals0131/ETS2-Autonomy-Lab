@@ -363,14 +363,17 @@ int GtDrive::run() {
     debug_on=node->declare_parameter("debug",true);
     // mppi_drive (default false; the launcher's MPPI switch on drive): the planner's MPPI answers (its mppi:=drive)
     // steer and accelerate in place of LCC and the ACC while they are fresh (mppi_max_age_s), else the ACC and LCC
-    // drive (control/mppi_drive.hpp's gate, every change of the reason in the log).
+    // drive (control/mppi_drive.hpp's gate, every change of the reason in the log). While MPPI drives its planned path is
+    // LCC's lane reference (the lane and a lane change's target stay LCC's, for the moment MPPI hands back), make_room
+    // decides no reverse, and a zone detour or make_room maneuver that drives hands MPPI back (make_room, zone_detour).
     mppi_drive=node->declare_parameter("mppi_drive",false);
     mppi_settings.max_age_s=node->declare_parameter("mppi_max_age_s",mppi_settings.max_age_s);
     if(!std::isfinite(mppi_settings.max_age_s) || mppi_settings.max_age_s<=0) throw std::runtime_error("mppi_max_age_s must be finite and positive");
     auto mppi_sub=mppi_drive?drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10),[&](std_msgs::msg::String::SharedPtr m) {
         try {mppi_state.receive(nlohmann::json::parse(m->data));} catch(const std::exception& e) {mppi_state.invalid=true;mppi_state.invalid_why=std::string("unreadable: ")+e.what();}
     }):nullptr;
-    if(mppi_drive) std::cout<<"MPPI drive: the planner's answers on /ets2/planning/mppi steer and accelerate while at most "<<mppi_settings.max_age_s<<" s old"<<std::endl;
+    if(mppi_drive) std::cout<<"MPPI drive: the planner's answers on /ets2/planning/mppi steer and accelerate while at most "<<mppi_settings.max_age_s<<" s old"
+                             <<" (LCC keeps the lane on MPPI's path; no make_room reverse while MPPI drives; a maneuver hands MPPI back)"<<std::endl;
     debug_topic=drive_io::advertise<std_msgs::msg::String>(*node,"/ets2/drive/debug",rclcpp::QoS(10));
     // The last session's end for the standby's record.
     std::string last_end_reason,last_end_detail;Clock::time_point last_end_time{};
