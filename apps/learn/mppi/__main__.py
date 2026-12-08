@@ -1,7 +1,10 @@
 """python -m mppi toll [--samples N] [--device cpu|cuda] [--threads N] [--json out.json]
+python -m mppi budget [--next-to-game] [--phase-s 60] [--cycles 3]
+python -m mppi budget-report <folder>
 
-Drives the synthetic toll checkpoint in closed loop and prints pass/fail through the left booth, the
-smallest distance of the rig's rectangles to any box and ms per MPPI iteration.
+toll drives the synthetic toll checkpoint in closed loop and prints pass/fail through the left booth,
+the smallest distance of the rig's rectangles to any box and ms per MPPI iteration. budget and
+budget-report measure a 10 Hz GPU MPPI beside the game (budget.py).
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import sys
 
 import torch
 
+from . import budget as B
 from . import gpu_guard
 from . import mppi as M
 from . import rig as R
@@ -29,7 +33,12 @@ def main(argv=None) -> int:
     t.add_argument("--model", choices=("raised", "lowered"), default="raised")
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--json")
+    B.add_parsers(sub)
     a = ap.parse_args(argv)
+    if a.cmd == "budget":
+        return B.run(a)
+    if a.cmd == "budget-report":
+        return B.report_main(a)
     if a.device.startswith("cuda"):
         gpu_guard.refuse_while_game_runs("python -m mppi toll --device cuda")
     torch.set_num_threads(a.threads)

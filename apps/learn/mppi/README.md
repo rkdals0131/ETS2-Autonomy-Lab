@@ -14,14 +14,16 @@
 | `mppi.py` | 롤아웃(조향각·요는 누적합, 히치만 단계 반복), 비용(침범, 여유, 기준선 횡·방향 오차, 조향 변화, 속도·가속, 진행, 히치 한도), MPPI 한 번, 닫힌 고리 주행 |
 | `__main__.py` | `python -m mppi toll`: 닫힌 고리로 검문소를 지나고 통과 여부·최소 여유·반복당 ms를 출력 |
 | `time_gpu.py` | 게임이 꺼진 뒤의 GPU 시간 측정(eager, CUDA Graph, `torch.compile(mode="reduce-overhead")`, 후보 2,048·4,096개)과 SDF 시간 |
-| `gpu_guard.py` | `eurotrucks2.exe`가 돌면 GPU 일을 거부 |
+| `gpu_guard.py` | `eurotrucks2.exe`가 돌면 GPU 일을 거부. 예외는 `budget --next-to-game` 하나 |
+| `budget.py` | 게임 GPU 예산 측정(`python -m mppi budget`, `budget-report`), 아래 "게임 GPU 예산 측정" |
 | `tools/rig_ref.cpp` | C++ `rig_step` 기준값을 내는 작은 프로그램, 결과는 `fixtures/rig_ref.json` |
-| `test_mppi.py` | 단위 시험 |
+| `test_mppi.py`, `test_budget.py` | 단위 시험 |
 
 ## 명령 (apps/learn에서)
 
 ```powershell
 .venv-cuda\Scripts\python -m unittest -v mppi.test_mppi                 # 약 5초
+.venv-cuda\Scripts\python -m unittest -v mppi.test_budget               # GPU 없이 1초 안
 $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_mppi   # 닫힌 고리 1회 추가(CPU, 256개, 약 10초)
 .venv-cuda\Scripts\python -m mppi toll --samples 2048 --threads 4      # CPU, 약 45초
 .venv-cuda\Scripts\python -m mppi toll --samples 256                   # CPU 기준(게이트 6)
@@ -31,6 +33,77 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_mppi   #
 - C++ 기준값 다시 만들기(저장소 루트, `pixi run --manifest-path <본 트리>/pixi.toml` 안의 MSVC):
   `cl /nologo /std:c++20 /O2 /EHsc /utf-8 apps/learn/mppi/tools/rig_ref.cpp /Fe:rig_ref.exe`, `rig_ref.exe > apps/learn/mppi/fixtures/rig_ref.json`.
 - `time_gpu.py`는 게임이 돌면 시작하지 않습니다. `--device cpu --samples 256 --iters 3 --modes eager`는 GPU를 쓰지 않으므로 게임 중에도 돕니다.
+
+## 게임 GPU 예산 측정
+
+[docs/47](../../../docs/learning/47_gpu_resident_pipeline.md)의 꾸러미 0입니다. 상시 GPU MPPI를 게임 옆에서 10 Hz로 돌릴 때의 VRAM, 풀이 시간, PresentMon fps를 MPPI를 켰을 때(ON)와 껐을 때(OFF)로 비교합니다.
+
+**도구가 돌리는 것**
+- MPPI는 표본 2,048개 × 80단계(0.1 s)입니다.
+  - 표본을 갈래 9개(현재 차로·왼쪽·오른쪽 × 진행 10 m/s·양보 4 m/s·정지)가 나눠 씁니다. 갈래마다 따로 가중 평균하고, 가장 싼 갈래는 비용 차가 10 % 넘게 날 때만 바꿉니다.
+  - 비용: 0.25 m 격자 SDF(합성 톨 검문소 340 × 509칸, 주기마다 다시 만듦), 차량 32대(앞으로 80단계 등속 예측, 차량마다 원 2개)와의 시각별 거리, 차로·방향·속도·조향 변화·히치.
+  - 차량 항은 `torch.compile`로 합치고, SDF와 풀이는 각각 CUDA Graph로 잡습니다.
+- 순서는 `idle`(20 s) → `setup` → `off-1`, `on-1`, … `off-3`, `on-3`(각 60 s)입니다.
+  - `idle`은 CUDA를 열기 전이라 이 프로세스 없는 장치 VRAM을 봅니다.
+  - OFF에도 CUDA 맥락과 메모리는 그대로 두고 풀이만 쉽니다. 그래서 ON−OFF 차이는 계산 부하만의 몫입니다.
+- PresentMon(`research/tools/PresentMon-*.exe`, `--qpc_time`)을 게임에 붙여 같이 기록합니다. 이 도구의 단계 경계도 같은 QueryPerformanceCounter 값으로 적으므로, 프레임을 단계별로 정확히 나눕니다.
+- nvidia-smi는 자기 1 s 반복(`-lms 1000`)으로 기록합니다.
+
+**게임 세션 순서** (apps/learn에서, PowerShell)
+1. 게임이 꺼져 있을 때 한 번(선택): `.venv-cuda\Scripts\python -m mppi budget --phase-s 5 --cycles 1 --idle-s 1 --no-presentmon`
+   - `torch.compile` 캐시를 만들어 게임 중 setup을 줄입니다. 첫 컴파일은 약 50 s, 캐시가 있으면 약 6–12 s입니다 ✔.
+2. 게임을 켜고 런처 스택(센서 켬)으로 평소처럼 달립니다. 고속도로나 시내 어느 쪽이든, 7–8분 동안 비슷한 곳을 달릴 수 있는 길이면 됩니다.
+3. 다른 PowerShell 창에서 `.venv-cuda\Scripts\python -m mppi budget --next-to-game`을 실행합니다.
+4. 바로 게임 창으로 돌아가 그대로 주행합니다. 게임 창이 앞에 있어야 PresentMon fps를 비교할 수 있습니다. 끝날 때까지 약 7분(20 s + setup + 60 s × 6)이 걸리고, 요약이 출력됩니다.
+5. 다시 보려면 `.venv-cuda\Scripts\python -m mppi budget-report runs\mppi_budget\<폴더>`를 실행합니다. `--settle-s`는 단계 시작 뒤 버릴 초이고, 기본값은 5입니다.
+
+- `--next-to-game` 없이 게임이 돌면 `gpu_guard`가 거부합니다. 다른 GPU 도구(`toll --device cuda`, `time_gpu`)는 그대로 거부합니다.
+- 결과 폴더 `runs\mppi_budget\<날짜-시각>\`에 생기는 파일:
+  - `budget.csv`: 행 종류 `phase`(단계 시작), `cycle`(풀이마다), `smi`(1 s마다). 시각은 `qpc`(QueryPerformanceCounter 값)와 `wall`로 적습니다.
+  - `presentmon.csv`, `run.json`(설정, QPC 주파수), `report.json`.
+- PresentMon이 없거나 따로 돌렸으면 `--no-presentmon`으로 돌립니다. 그 뒤 `budget-report <폴더> --presentmon-csv <파일>`로 나눕니다. 그 파일도 `--qpc_time`으로 기록한 것이어야 합니다.
+- 실행 중에 크기를 바꾸는 옵션: `--samples`, `--branches`, `--vehicles`, `--sdf-every N`(0이면 SDF를 다시 만들지 않음), `--no-compile`, `--mode eager`, `--phase-s`, `--cycles`.
+
+**숫자의 뜻**
+- `gpu_ms`: 풀이 한 번의 GPU 시간(CUDA event).
+- `sdf_gpu_ms`: SDF 다시 만들기의 GPU 시간.
+- `wall_ms`: 입력 올리기부터 결과를 CPU로 받을 때까지의 벽시계 시간.
+- `late_ms`: 10 Hz 예정 시각보다 늦게 시작한 시간.
+- `deadline misses`: `wall + late`가 100 ms를 넘은 주기 수.
+- VRAM `process`: ON 단계의 nvidia-smi 사용량 중앙값에서 `idle` 중앙값을 뺀 값입니다. CUDA 맥락까지 포함한 이 프로세스의 몫입니다.
+  - 같은 시간에 다른 GPU 프로세스의 메모리가 바뀌면 그만큼 틀어집니다.
+  - `torch reserved`는 PyTorch 캐시만 셉니다.
+  - `cuda_used_mib`(cudaMemGetInfo)는 WDDM에서 장치 전체 사용량이 아닙니다. 같은 순간 nvidia-smi 6,304 MiB, cudaMemGetInfo 2,359 MiB였습니다 ✔.
+- fps 표: 단계마다 PresentMon 프레임으로 계산합니다(단계 시작 뒤 5 s는 뺌).
+  - `fps` = 프레임 수 ÷ 프레임 시간 합.
+  - `1% low` = 1000 ÷ 가장 느린 1 % 프레임 시간의 평균.
+  - `p99 ms` = 프레임 시간 99번째 백분위.
+  - `GPU busy` = PresentMon `MsGPUBusy` 중앙값.
+  - `OFF all`·`ON all`은 같은 종류의 단계를 모두 합친 값입니다.
+
+**통과 기준(제안, docs/47에는 아직 없음)**: 아래를 모두 만족하면 상시 GPU MPPI가 게임 옆에서 됩니다. 도구가 `verdict`로 판정합니다.
+
+| 항목 | 기준 | 이유 |
+|---|---|---|
+| 이 프로세스 VRAM | ≤ 1,024 MiB | 게임 옆에 남는 약 1.9 GB의 절반 |
+| ON 동안 장치 VRAM 최대 | ≤ 7,782 MiB(8 GB의 95 %) | 넘으면 WDDM이 메모리를 내보내 게임이 끊김 |
+| `wall_ms` p99 | ≤ 50 ms | 0.1 s 주기의 절반. 나머지는 예측·위 층 몫 |
+| deadline misses | 0 | 주기를 놓치면 제어가 낡은 궤적을 씀 |
+| fps 손실(OFF all → ON all) | ≤ 5 % | 같은 주행 안의 장면 차이보다 작게 볼 수 있는 크기 |
+| 프레임 시간 p99 상승 | ≤ 10 % | 끊김 체감 |
+
+- 장면이 단계마다 달라 OFF 단계끼리도 fps가 흔들립니다. 그래서 OFF끼리의 차이(예: `off-1` 대 `off-3`)가 ON−OFF 차이만큼 크면 판정을 미루고 `--cycles`를 늘려 다시 잽니다.
+
+**게임 없이 돌려 본 결과(2026-12-09)** ✔
+- 이때 다른 GPU 작업이 함께 돌았습니다(nvidia-smi 6.3 GB, 사용률 약 86 %). 그래서 아래 풀이 시간은 경합이 있는 값입니다.
+- 2분 드라이런(`--phase-s 25 --cycles 2`, fps는 파이프라인 확인용으로 chrome.exe에 붙임): 480주기, 풀이 GPU 중앙값 16.1 ms·p99 84.3 ms, SDF GPU 중앙값 2.6 ms, wall 중앙값 21.1 ms·p99 108.8 ms, 주기 놓침 18.
+- VRAM: 이 프로세스 약 470–490 MiB(nvidia-smi 차이), torch reserved 314 MiB, allocated 최대 212 MiB.
+- 단계별 시간(같은 날, CUDA Graph, 경합 없는 첫 측정):
+  - SDF 약 1.0 ms(eager 14 ms).
+  - 차량 없는 풀이 6.1 ms.
+  - 차량 32대를 합치지 않은 풀이 28 ms.
+  - 갈래 1개와 9개는 차이가 없었습니다(27.7 대 28.1 ms).
+- 같은 경합 아래 차량 항을 `torch.compile`로 합치면 72 ms가 16 ms가 됐습니다. 경합 없는 합친 풀이 시간은 재지 않았습니다 △.
 
 ## 결과 (2026-12-08, 게임 켜짐, CPU 4스레드 낮은 우선순위)
 
