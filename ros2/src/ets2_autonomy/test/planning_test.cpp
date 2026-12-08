@@ -2,6 +2,7 @@
 // (config/behavior.xml) ticked over hand-made worlds.
 #include "control/turn_signal.hpp"
 #include "planning/behavior.hpp"
+#include "on_ramp_geometry.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
@@ -863,4 +864,76 @@ TEST(BehaviorTree,KeepRightNotIntoALaneThatLeaves) {
     ASSERT_EQ(planning::lane_along_problem(p.c.w,*p.c.w.right,1),"that lane leaves this one within the lane change");
     EXPECT_EQ(p.run(0,200),-1);
     EXPECT_EQ(p.c.decision,"keep lane");
+}
+
+namespace {
+// The recorded on-ramp (on_ramp_geometry.hpp) in the planner: the truck on the acceleration lane (the
+// followed lane, its lane_end s 554.96 merging left) at main s, 18 m/s, the through lane as the left file.
+struct OnRamp {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    BT::Tree tree;
+    LanePath main{on_ramp::main,on_ramp::width};
+    OnRamp() {
+        planning::register_nodes(factory,c);
+        tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+        main.start_s=on_ramp::main_start_s;main.lane_ends={{on_ramp::lane_end_s,-1}};
+        c.commands_signal=true;
+        c.w.acc=c.w.lcc=true;c.w.speed=18;c.w.set_speed=25;c.w.gap_front_m=6;c.w.gap_rear_m=15;
+        c.w.lane=main;c.w.left=LanePath(on_ramp::left,on_ramp::width);
+    }
+    void at(double s) {
+        const auto l=main.local(s-on_ramp::main_start_s);
+        c.w.x=l.x;c.w.y=l.y;c.w.yaw=l.heading;c.w.path_s=s;
+    }
+    std::string tick(double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();return c.decision;}
+};
+} // namespace
+
+// Out of the acceleration lane as soon as the through lane runs beside it: at main s 400 the left
+// lane is one width (4.5 m) away and the lane's end 155 m ahead; the gap free, the change starts after
+// the 3 s signal, not at the end.
+TEST(BehaviorTree,AccelerationLaneChangesOverWhenTheLaneIsBeside) {
+    OnRamp p;p.at(400);
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
+    EXPECT_EQ(p.tick(0),"lane change left (lane end): signalling");
+    EXPECT_EQ(planning::turn_signal_command(p.c),-1);
+    for(double t=.1;t<3.05;t+=.1) p.tick(t);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::WaitGap);
+    p.tick(3.05);
+    EXPECT_EQ(p.c.decision,"lane change left (lane end): gap free, would start");
+    // A car in the through lane beside the truck: it waits for the gap and keeps signalling.
+    p.c.w.objects={{7,p.c.w.x-4.5*std::cos(p.c.w.yaw-std::numbers::pi/2),p.c.w.y-4.5*std::sin(p.c.w.yaw-std::numbers::pi/2),p.c.w.yaw,18,4.5,1.8}};
+    EXPECT_EQ(p.tick(3.1),"lane change left (lane end): waiting: vehicle beside");
+    EXPECT_EQ(planning::turn_signal_command(p.c),-1);
+    // Blocked until past the end (main s 560): nothing more to change for; the followed lane has
+    // joined the through lane.
+    p.at(560);p.tick(3.2);
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Abort);
+    p.tick(3.3);
+    EXPECT_EQ(p.c.decision,"keep lane");EXPECT_EQ(planning::turn_signal_command(p.c),0);
+}
+
+TEST(BehaviorTree,AccelerationLaneSignalsBeforeTheLaneIsThere) {
+    OnRamp p;p.c.w.left.reset();
+    // 253 m before the end, no lane beside: beyond the early signal distance (10 s at 18 m/s, 180 m).
+    p.at(302);
+    EXPECT_EQ(p.tick(0),"keep lane");
+    EXPECT_EQ(planning::lane_end_side(p.c.w,400,180),0);
+    // 140 m before it: the signal goes on before the lane is there.
+    p.at(415);
+    EXPECT_EQ(p.tick(.1),"lane change left (lane end): no lane on that side yet: signalling");
+    EXPECT_EQ(planning::turn_signal_command(p.c),-1);
+    // The lane beside appears 3 s later: the gap decides at once.
+    p.c.w.left=LanePath(on_ramp::left,on_ramp::width);
+    for(double t=.2;t<3.25;t+=.1) p.tick(t);
+    EXPECT_EQ(p.c.decision,"lane change left (lane end): gap free, would start");
+    // A lane beside that is not one lane over the truck (another road 115 m away, as at 13:53:30 of
+    // that drive) is no reason to ask for the change 253 m out.
+    OnRamp q;q.at(302);
+    std::vector<std::array<double,2>> far;
+    for(const auto& [x,y]:on_ramp::main) far.push_back({x-115,y});
+    q.c.w.left=LanePath(far,on_ramp::width);
+    EXPECT_EQ(planning::lane_end_side(q.c.w,400,180),0);
+    EXPECT_EQ(q.tick(0),"keep lane");
 }

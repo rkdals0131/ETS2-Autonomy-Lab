@@ -39,6 +39,11 @@ struct LanePath {
     int lane_rank=-1,lane_count=-1;
     std::vector<LaneCount> lane_counts;
     std::vector<RouteNeed> route_needs;
+    // Where this lane ends ahead ("lane_end" events, provider path s as start_s: where its path has
+    // joined the lane it merges into) and the side of that lane (-1 left, 1 right, 0 none: it ends
+    // without one).
+    struct LaneEnd {double s;int merge;};
+    std::vector<LaneEnd> lane_ends;
     // Ego search span past progress. The ego moves <1 m per 20 ms cycle; a
     // nearest point at the span end or off the lane falls back to the full scan.
     static constexpr double track_window_m=100;
@@ -233,7 +238,7 @@ private:
     void lanes_of(const nlohmann::json& data) {
         const auto integer=[](const nlohmann::json& o,const char* key) {return o.contains(key) && o.at(key).is_number_integer()?o.at(key).get<int>():-1;};
         lane_rank=integer(data,"lane_rank");lane_count=integer(data,"lane_count");
-        lane_counts.clear();route_needs.clear();
+        lane_counts.clear();route_needs.clear();lane_ends.clear();
         const auto events=data.find("events");
         if(events==data.end() || !events->is_array()) return;
         for(const auto& e:*events) {
@@ -248,10 +253,14 @@ private:
                 if(e.contains("lanes_ok") && e.at("lanes_ok").is_array())
                     for(const auto& k:e.at("lanes_ok")) if(k.is_number_integer()) need.lanes_ok.push_back(k.get<int>());
                 route_needs.push_back(std::move(need));
+            } else if(type=="lane_end") {
+                const auto merge=e.contains("merge") && e.at("merge").is_string()?e.at("merge").get<std::string>():std::string();
+                lane_ends.push_back({s,merge=="left"?-1:merge=="right"?1:0});
             }
         }
         std::stable_sort(lane_counts.begin(),lane_counts.end(),[](const LaneCount& a,const LaneCount& b){return a.s<b.s;});
         std::stable_sort(route_needs.begin(),route_needs.end(),[](const RouteNeed& a,const RouteNeed& b){return a.s<b.s;});
+        std::stable_sort(lane_ends.begin(),lane_ends.end(),[](const LaneEnd& a,const LaneEnd& b){return a.s<b.s;});
     }
     static std::vector<std::array<double,2>> coordinates(const nlohmann::json& data) {
         std::vector<std::array<double,2>> out;

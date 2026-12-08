@@ -16,8 +16,9 @@ void Context::end() {
     // the planner's followed lane.
     in.lever=w.signal;in.followed=fsm.state()==LaneChangeFsm::Done && on_followed_lane(w);
     // The route's exit within route_early_s at the speed (at least route_early_m): signal before its
-    // lane is there (lane_change_fsm.hpp early).
-    in.early=want_reason=="route" && route_distance(w)<std::max(route_early_m,route_early_s*std::max(0.0,w.speed));
+    // lane is there (lane_change_fsm.hpp early). A lane end's change always (LaneEndMerge holds
+    // without the lane only that near).
+    in.early=(want_reason=="route" && route_distance(w)<std::max(route_early_m,route_early_s*std::max(0.0,w.speed))) || want_reason=="lane end";
     const auto before=fsm.state();const std::string waited=fsm.note();const int waited_side=fsm.side();
     fsm.update(in);
     // A route lane change that ends without moving over (the exit passed, or the route no longer
@@ -127,6 +128,17 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
     },{BT::OutputPort<int>("side")});
     f.registerSimpleCondition("RouteExitLane",[&c,ok](BT::TreeNode& n) {
         const int side=route_side(c.w,n.getInput<double>("range_m").value_or(1500));
+        if(side!=0) n.setOutput("side",side);
+        return ok(side!=0);
+    },{BT::InputPort<double>("range_m"),BT::OutputPort<int>("side")});
+    // The followed lane ends ahead by merging into the lane beside (lane_end_side): within range_m once
+    // that lane runs one lane over the truck, or within the route's early signal distance before it is
+    // there (Context::route_early_s, route_early_m).
+    f.registerSimpleCondition("LaneEndMerge",[&c,ok](BT::TreeNode& n) {
+        const auto state=c.fsm.state();
+        const bool ours=c.active_reason=="lane end" && (state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap || state==LaneChangeFsm::Execute);
+        const double signal_m=std::max(c.route_early_m,c.route_early_s*std::max(0.0,c.w.speed));
+        const int side=lane_end_side(c.w,n.getInput<double>("range_m").value_or(400),signal_m,ours?c.fsm.side():0);
         if(side!=0) n.setOutput("side",side);
         return ok(side!=0);
     },{BT::InputPort<double>("range_m"),BT::OutputPort<int>("side")});

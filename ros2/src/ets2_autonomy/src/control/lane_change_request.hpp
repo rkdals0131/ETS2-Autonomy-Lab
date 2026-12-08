@@ -189,6 +189,18 @@ inline std::vector<double> lane_spacing(const LanePath& followed,const LanePath&
     return out;
 }
 
+// Whether the followed lane ends by merging into the lane on that side (a lane_end event of the
+// followed lane with that merge side) at a lane distance of the followed lane from from_s to to_s.
+// Its own path then joins the target there: the target coming nearer over a change is the followed
+// lane bending into it.
+inline bool ends_into(const LanePath& followed,int side,double from_s,double to_s) {
+    for(const auto& e:followed.lane_ends) {
+        const double s=e.s-followed.start_s;
+        if(e.merge==side && side!=0 && s>=from_s && s<=to_s) return true;
+    }
+    return false;
+}
+
 // The merge a lane change's start plans (LaneMerge::change from the truck's offset and heading against
 // the target with a_max and t_min, against the followed lane's centre sampled every 2 m over twice the
 // offset's change length, never farther from the target than nearer it) and how the target runs beside the followed lane over it (lane_along with that
@@ -197,7 +209,9 @@ inline std::vector<double> lane_spacing(const LanePath& followed,const LanePath&
 // splitting off, then the change waited "leaves" until the lane was gone), the longest shorter merge
 // whose path stays on the lanes (LeavesAfterMerge) and within control::planned_lateral_limit as planned:
 // a_max raised by 1.25 a step up to fit_a_max (1.8 m/s^2), t_min at most fit_t_min (2.5 s). None fits:
-// the first merge, Leaves (the request waits).
+// the first merge, Leaves (the request waits). A target that Merges within the merge while the followed
+// lane ends into it (ends_into, its end from the merge's start to a merge length past its end: an
+// acceleration lane bending into the through lane) is Beside: the change can start.
 struct PlannedLaneChange {LaneMerge merge;LaneAlong along=LaneAlong::Beside;bool shortened=false;};
 inline PlannedLaneChange plan_lane_change(const LanePath& followed,const LanePath& target,double s,double offset,double heading_error,double speed,
                                           double a_max,double t_min,int side,double fit_a_max=1.8,double fit_t_min=2.5) {
@@ -210,6 +224,11 @@ inline PlannedLaneChange plan_lane_change(const LanePath& followed,const LanePat
     const auto beside=std::make_shared<const std::vector<double>>(std::move(spacing));
     PlannedLaneChange out{LaneMerge::change(s,offset,heading_error,speed,beside,step,a_max,t_min)};
     out.along=lane_along(followed,target,s,out.merge.length,side,&out.merge);
+    if(out.along==LaneAlong::Merges) {
+        const auto from=target.at(std::max(0.0,s)),to=target.at(std::max(0.0,s+out.merge.length));
+        const double f0=followed.project(from.x,from.y).s,f1=followed.project(to.x,to.y).s;
+        if(ends_into(followed,side,f0,f1+out.merge.length)) out.along=LaneAlong::Beside;
+    }
     if(lane_along_ok(out.along) && out.merge.outside_m()>lane_change_overshoot_m) out.along=LaneAlong::Across;
     if(out.along!=LaneAlong::Leaves || !(fit_a_max>a_max)) return out;
     const double t_fit=std::min(t_min,fit_t_min);

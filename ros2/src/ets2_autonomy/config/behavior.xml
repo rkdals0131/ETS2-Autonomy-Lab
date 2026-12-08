@@ -37,6 +37,16 @@
           <StopNotNear for="route"/>
           <ChangeLane name="Change lane (route)" side="{exit}" reason="route"/>
         </ReactiveSequence>
+        <!-- Out of a lane that ends by merging into the lane beside (an acceleration lane) as soon as
+             that lane runs beside the truck and the gap allows, not at the lane's end; the signal goes
+             on before the lane is there when the end is near. Blocked until the end, the truck merges
+             where the followed lane joins the other. -->
+        <ReactiveSequence name="Lane end">
+          <LaneEndMerge side="{merge}" range_m="400"/>
+          <RouteAllows side="{merge}" range_m="1500"/>
+          <StopNotNear for="lane end"/>
+          <ChangeLane name="Change lane (lane end)" side="{merge}" reason="lane end"/>
+        </ReactiveSequence>
         <!-- The learned tactical policy (planner parameter policy, docs/38), only while it commands
              (policy:=command): the side its last decision (once a second) wants, a lane change of its
              own, automatic whatever overtake_policy says. It fails without a valid decision or when

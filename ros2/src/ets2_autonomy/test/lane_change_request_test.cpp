@@ -5,7 +5,10 @@
 #include "control/lane_merge.hpp"
 #include "control/lcc_state.hpp"
 #include "control/turn_signal.hpp"
+#include "on_ramp_geometry.hpp"
 #include <gtest/gtest.h>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <numbers>
 #include <optional>
@@ -411,4 +414,52 @@ TEST(LaneChangeRequest,LaneRoomUntilTheTargetLeavesOrEnds) {
     EXPECT_TRUE(std::isinf(lane_room(followed,parallel,100,1,800)));
     parallel.end_reason="lane_ends";                          // its last point at x = 600
     EXPECT_NEAR(lane_room(followed,parallel,100,1,800),600,5);
+}
+
+// The recorded on-ramp (on_ramp_geometry.hpp). The truck on the acceleration lane's centre at main
+// s 480, 75 m before its end, 18 m/s: the left lane is one width away there (left file s 99.6). A
+// change at 18 m/s takes at least 4 s (drive_speed's lane_change_min_s), 72 m, so from left s 99.6 it
+// reaches left s 172 and beyond, where the lanes are less than half a width (2.25 m) apart (main s 541
+// on, the acceleration lane bending in): Merges, the request waits, and the truck merges where the
+// lane ends. With the provider's lane_end (merge left) on the followed lane it is the followed lane
+// that bends in, and the change can start.
+TEST(LaneChangeRequest,OutOfAnAccelerationLaneBeforeItBendsIn) {
+    LanePath followed(on_ramp::main,on_ramp::width),target(on_ramp::left,on_ramp::width);
+    followed.start_s=on_ramp::main_start_s;
+    const auto c=followed.local(480-on_ramp::main_start_s);
+    const auto p=target.project(c.x,c.y);
+    EXPECT_NEAR(p.s,480-380.4,1);
+    const double offset=target.offset(c.x,c.y,p.s);
+    EXPECT_NEAR(offset,-4.5,.1);
+    const double heading_error=std::remainder(c.heading-target.heading(p.s),2*std::numbers::pi);
+    const auto plan=[&] {return plan_lane_change(followed,target,p.s,offset,heading_error,18,.9,4,-1);};
+    EXPECT_GE(plan().merge.length,72);
+    EXPECT_EQ(plan().along,LaneAlong::Merges);
+    followed.lane_ends={{on_ramp::lane_end_s,-1}};
+    EXPECT_EQ(plan().along,LaneAlong::Beside);
+    // An end merging to the right says nothing about the left lane; nor does one already behind.
+    followed.lane_ends={{on_ramp::lane_end_s,1}};
+    EXPECT_EQ(plan().along,LaneAlong::Merges);
+    followed.lane_ends={{450,-1}};
+    EXPECT_EQ(plan().along,LaneAlong::Merges);
+}
+
+// The provider's lane_end events (bridge/map_lane_provider/README.md: "merge" "left", "right", or null
+// for a lane that ends without one), as LanePath reads them, sorted by s.
+TEST(LaneChangeRequest,LaneEndEventsFromTheLaneFile) {
+    const auto file=std::filesystem::temp_directory_path()/"ets2_lane_end_events.json";
+    {std::ofstream out(file,std::ios::trunc);out<<R"({"frame_id":"world","lane_width_m":4.5,"path_id":74,"revision":60,"start_s":10,
+        "points":[[0,0],[100,0],[200,0]],"events":[{"type":"lane_end","s":160.5,"merge":null},{"type":"lane_end","s":123.79,"merge":"left"},
+        {"type":"lanes","s":134.9,"rank":2,"count":3},{"type":"lane_end","s":140,"merge":"right"}]})";}
+    const LanePath lane(file.string());
+    ASSERT_EQ(lane.lane_ends.size(),3u);
+    EXPECT_DOUBLE_EQ(lane.lane_ends[0].s,123.79);EXPECT_EQ(lane.lane_ends[0].merge,-1);
+    EXPECT_DOUBLE_EQ(lane.lane_ends[1].s,140);EXPECT_EQ(lane.lane_ends[1].merge,1);
+    EXPECT_DOUBLE_EQ(lane.lane_ends[2].s,160.5);EXPECT_EQ(lane.lane_ends[2].merge,0);
+    // At this lane's own distances (provider s less start_s 10): the left end at 113.79.
+    EXPECT_TRUE(ends_into(lane,-1,100,120));
+    EXPECT_FALSE(ends_into(lane,-1,115,200));
+    EXPECT_TRUE(ends_into(lane,1,115,200));
+    EXPECT_FALSE(ends_into(lane,0,0,200));
+    std::filesystem::remove(file);
 }

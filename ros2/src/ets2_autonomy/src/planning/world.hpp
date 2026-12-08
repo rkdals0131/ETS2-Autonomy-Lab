@@ -482,6 +482,40 @@ inline std::string lane_beside_problem(const World& w,const LanePath& target,int
     return text;
 }
 
+// The followed lane's nearest end ahead of the truck (path_s) that merges into a lane beside
+// (LanePath::lane_ends with a side): that side and the distance, m; side 0 without one.
+struct LaneEndAhead {int side=0;double distance_m=INFINITY;};
+inline LaneEndAhead lane_end_ahead(const World& w) {
+    LaneEndAhead out;
+    if(!w.lane) return out;
+    for(const auto& e:w.lane->lane_ends) {
+        const double ahead=e.s-w.path_s;
+        if(e.merge!=0 && ahead>0 && ahead<out.distance_m) out={e.merge,ahead};
+    }
+    return out;
+}
+
+// Moving over early out of a lane that ends by merging into the lane beside (an acceleration lane):
+// the side to change to, else 0. The end within range_m ahead of the truck and the lane on its
+// side one lane over the truck now (the truck's offset from it 0.5 to 1.6 of its width on the far
+// side, drive_speed's start rule), so the change is asked for as soon as the lanes run side by
+// side, and the gap rule decides when it starts; or, with signal_m (the signal before the lane is
+// there), the end within signal_m. holding: a change for it under way to that side, which keeps the
+// side while the end is ahead and the lane there (a lane briefly out of the start rule's band does
+// not withdraw it).
+inline int lane_end_side(const World& w,double range_m,double signal_m=0,int holding=0) {
+    const auto end=lane_end_ahead(w);
+    if(end.side==0 || !(end.distance_m<=range_m)) return 0;
+    const auto& target=w.side(end.side);
+    const bool there=target && target->points.size()>=2;
+    if(holding==end.side && there) return end.side;
+    if(end.distance_m<=signal_m) return end.side;
+    if(!there) return 0;
+    const auto p=target->project(w.x,w.y);
+    const double off=target->offset(w.x,w.y,p.s)*end.side;
+    return off>.5*target->width && off<1.6*target->width?end.side:0;
+}
+
 // The first vehicle ahead on a lane (in it and going its way as lane_gap counts them, on the
 // truck's level) whose rear is 0 to range m ahead of the front bumper and that is slower than
 // below_mps; its id, none when there is none. AI trailers are boxes of their own (their
