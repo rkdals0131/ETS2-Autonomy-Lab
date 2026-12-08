@@ -1,155 +1,54 @@
 # 30. 실차 CAN에 해당하는 신호
 
-2026-10-20, 게임 1.61.1.9, core 0.39.0–0.41.0, Scania S 6x2 태그리프트(DC16 520, G33CM-R, [docs/29](29_reference_truck_dynamics.md)). 2026-11-23에 게임 1.62.3.3(core 0.64.0)의 메모리 위치를 더했습니다([메모리 위치](#메모리-위치와-찾은-방법)). 물리 검증·기어 고정 맵·브레이크 절의 측정값은 모두 1.61.1.9에서 잰 것입니다. 실제 트럭 CAN(J1939)이 내보내는 엔진·변속·제동 신호를 게임에서 어디서 얻는지 정리합니다. 세 출처가 있습니다.
-
-1. SDK 채널(core 0.37.0부터, Tier 0): 회전수·기어·페달·온도·압력·연료·리타더 단·엔진브레이크 플래그 등.
-2. 차량 물리 메모리(core 0.39.0, Tier 1): SDK에 없는 실제 엔진 토크, 변속기 출력 토크·회전, 바퀴별 브레이크 토크.
-3. def 파일(정적 사양, EC1에 해당): 토크 곡선, 기어비, 리타더 단별 구성, 축하중, 타이어, 전역 물리 상수. [research/truck_spec.py](../research/truck_spec.py)가 세이브의 현재 트럭 부품으로 골라 줍니다.
-
-ROS에는 `/ets2/vehicle/powertrain`(ets2_msgs/PowertrainState, 0.3.0)으로 1과 2를 함께 냅니다. 2는 릴레이가 Tier 1일 때만 채워지고(`drivetrain_available`), 없으면 NaN입니다. sysid 하네스는 실행 동안 Tier 1을 켜고 프레임마다 `dt`에 2를 기록합니다. 2026-10-23부터 메시지 끝에 계기판 제한속도 `speed_limit_mps`(SDK `truck.navigation.speed.limit`, 0이면 제한 없음)를 더했습니다. ACC가 이 값으로 설정 속도를 제한합니다([bridge/README.md](../bridge/README.md) "제한속도").
+실제 트럭 CAN(J1939)의 엔진·변속·제동 신호를 게임에서 얻는 곳입니다. 출처는 셋입니다: ① SDK 채널(Tier 0), ② 차량 물리 메모리(Tier 1, 읽기만: SDK에 없는 실제 엔진 토크, 변속기 출력 토크·회전, 바퀴별 브레이크 토크), ③ def 파일(정적 사양, [research/truck_spec.py](../research/truck_spec.py)). ROS `/ets2/vehicle/powertrain`(`ets2_msgs/PowertrainState`)이 ①②를 함께 냅니다. ②는 릴레이가 Tier 1일 때만 채워지고(`drivetrain_available`) 없으면 NaN입니다. 끝의 `speed_limit_mps`(SDK `truck.navigation.speed.limit`, 0이면 제한 없음)는 ACC 설정 속도 상한입니다. 측정 트럭은 [29](29_reference_truck_dynamics.md)의 Scania S 6x2, 값 표는 [31](31_plant_parameters.md)입니다.
 
 ## 신호 대응
 
-| J1939 | 신호 | 출처 | 단위·비고 |
+| J1939 | 신호 | 출처 | 비고 |
 |---|---|---|---|
-| EEC1 | 엔진 회전수 | SDK `truck.engine.rpm`, Tier 1 `engine_speed_radps` | 같은 값(r 1.000) |
-| EEC1 | 실제 엔진 토크 | Tier 1 `engine_torque_nm` | Nm. 음수는 마찰(약 −270 Nm)·엔진브레이크(약 −3,000 Nm) |
-| EEC1/EEC2 | 운전자 요구 토크·가속 페달 | SDK `truck.input.throttle`·`truck.effective.throttle` × def 토크 곡선 | 요구 토크는 계산값 |
-| ETC1 | 변속기 출력축 회전 | Tier 1 `output_shaft_speed_radps` | 구동 바퀴 각속도 × 종감속비 2.59와 일치(r 1.000) |
-| ETC1 | 변속기 출력 토크 | Tier 1 `output_torque_nm` | 리타더 포함. 아래 물리 검증 |
-| ETC2 | 현재·선택 기어, 기어비 | SDK `truck.engine.gear`·`truck.displayed.gear`, Tier 1 `gear_ratio` | 기어비는 def와 정확히 일치, 중립 0 |
-| ETC1 | 클러치 | SDK `truck.effective.clutch`, Tier 1 `clutch` | 같은 값 |
-| ERC1(엔진) | 엔진브레이크 작동·단 | SDK `truck.brake.motor`, Tier 1 `engine_brake` | 0/1 |
-| ERC1(드라이브라인) | 리타더 단·비율 | SDK `truck.brake.retarder`, Tier 1 `retarder_level` | 단 / 0–1(def `auxiliary_brakes`) |
-| ERC1 | 리타더 실제 토크 | `output_torque_nm − engine_torque_nm × gear_ratio × 0.905` | 계산값(아래) |
+| EEC1 | 엔진 회전수 | SDK `truck.engine.rpm`, Tier 1 `engine_speed_radps` | 같은 값 |
+| EEC1 | 실제 엔진 토크 | Tier 1 `engine_torque_nm` | Nm. 음수는 마찰(약 −270)·엔진브레이크(약 −3,000) |
+| EEC1/EEC2 | 운전자 요구 토크·가속 페달 | SDK `truck.input.throttle`·`truck.effective.throttle` × def 토크 곡선 | 계산값 |
+| ETC1 | 변속기 출력축 회전·출력 토크 | Tier 1 `output_shaft_speed_radps`·`output_torque_nm` | 회전 = 구동 바퀴 각속도 × 2.59. 토크는 리타더 포함 보고값 |
+| ETC1, ETC2 | 클러치, 현재·선택 기어, 기어비 | SDK `truck.effective.clutch`·`truck.engine.gear`·`truck.displayed.gear`, Tier 1 `clutch`·`gear_ratio` | 기어비는 def와 일치, 중립 0 |
+| ERC1 | 엔진브레이크, 리타더 단·비율 | SDK `truck.brake.motor`·`truck.brake.retarder`, Tier 1 `engine_brake`·`retarder_level` | 0/1, 단 / 0–1 |
+| ERC1 | 리타더 실제 토크 | 출력 토크 − 0.933·기어비·(엔진 토크 − 5.75·엔진 각가속도) | 계산값(아래) |
 | EBC1 | 브레이크 페달·적용 | SDK `truck.input.brake`·`truck.effective.brake` | |
-| EBC2/EBC5 | 바퀴별 브레이크 토크 | Tier 1 `wheel_brake_torque_nm[]` | Nm, SDK 바퀴 순서. 들린 태그 바퀴에도 값이 있으므로 접지 플래그와 같이 씀 |
-| EBC(트레일러) | 트레일러 바퀴별 브레이크 토크 | Tier 1 `trailer_wheel_brake_torque_nm[]` (core 0.41.0) | Nm, 첫 트레일러의 SDK 바퀴 순서. 트레일러가 없으면 빈 배열 |
-| EBC2 | 바퀴 속도 | SDK `truck.wheel.angular_velocity[i]` | rad/s |
-| CCVS | 차속·크루즈·주차 브레이크 | SDK `truck.speed`·`truck.cruise_control`·`truck.brake.parking` | |
-| AIR1 | 공기압 | SDK `truck.brake.air.pressure` | psi |
-| ET1 | 냉각수·오일 온도 | SDK `truck.water.temperature`·`truck.oil.temperature` | °C |
-| EFL/P1 | 오일 압력 | SDK `truck.oil.pressure` | psi |
-| VEP1 | 배터리 전압 | SDK `truck.battery.voltage` | V |
-| LFE | 연료량·평균 소비 | SDK `truck.fuel.amount`·`truck.fuel.consumption.average` | 순간 연료율은 메모리에 후보만 있음(미확정) |
-| CVW | 차량 중량 | def 축 kerb 하중 + 연료 + 캐빈 | 정적. 아래 물리 검증에서 약 12.0 t |
-| — | 브레이크 온도, 리프트 액슬 | SDK `truck.brake.temperature`·`truck.lift_axle`·`truck.wheel.lift[i]` | |
+| EBC2/EBC5 | 바퀴별 브레이크 토크 | Tier 1 `wheel_brake_torque_nm[]`, `trailer_wheel_brake_torque_nm[]`(core 0.41.0) | Nm, SDK 바퀴 순서. 들린 바퀴에도 값이 있어 접지 플래그와 같이 씀. 트레일러가 없으면 빈 배열 |
+| EBC2, CCVS | 바퀴 속도, 차속·크루즈·주차 브레이크 | SDK `truck.wheel.angular_velocity[i]`, `truck.speed`·`truck.cruise_control`·`truck.brake.parking` | |
+| AIR1, ET1, EFL/P1, VEP1, LFE, — | 공기압, 냉각수·오일 온도, 오일 압력, 배터리, 연료량·평균 소비, 브레이크 온도, 리프트 액슬 | SDK `truck.brake.air.pressure`, `truck.water/oil.temperature`, `truck.oil.pressure`, `truck.battery.voltage`, `truck.fuel.amount`·`truck.fuel.consumption.average`, `truck.brake.temperature`, `truck.lift_axle`·`truck.wheel.lift[i]` | psi, °C, V. 차량 중량(CVW)은 def 정적값(약 12.0 t) |
 
-ABS·ESC 작동 플래그는 찾지 못했습니다. 바퀴 각속도와 차속으로 슬립을 계산해 대신합니다.
+트레일러(core 0.40.0): SDK `trailer.0.*` 채널(연결, 자세, 속도·가속도, 바퀴별 접지·각속도·서스펜션·리프트)로 히치 각을 직접 구할 수 있습니다(실차라면 추정할 값). `ot.cmd configs`(파이프 `configs`)가 트럭 밖 SDK 구성을 id별로 돌려줍니다: `trailer.0`(바퀴·히치·차체), `job`(화물 id·질량), `controls`(`shifter.type`: 자동 `automatic`, 시퀀셜 `manual`), `hshifter`, `substances`.
 
 ## 메모리 위치와 찾은 방법
 
-플레이어 actor(스키마 controller → player actor)와 그 vehicle(actor+0x18)에서 시작합니다. 오프셋은 빌드마다 `ot/schema/<버전>/fields.json`의 `vehicle_drivetrain`이고, 읽는 코드는 `ot/native/vehicle.cpp`의 `read_vehicle_drivetrain`입니다.
+플레이어 actor(스키마 controller → player actor)와 그 vehicle(actor+0x18)에서 시작합니다. 오프셋은 빌드마다 `ot/schema/<버전>/fields.json`의 `vehicle_drivetrain`, 읽는 코드는 `ot/native/vehicle.cpp`의 `read_vehicle_drivetrain`입니다.
 
-| 값 | 1.62.3.3 (core 0.64.0부터) | 1.61.1.9 (core 0.39.0–0.62.x, 기록) |
+| 값 | 1.62.3.3 (core 0.64.0부터) | 1.61.1.9 (core 0.39.0–0.62.x) |
 |---|---|---|
-| 구동계 물리 객체 P | vehicle+0x150 → | vehicle+0x150 → |
-| 엔진 각속도, 출력축 각속도 | P+0x2e0, P+0x2ec (rad/s) | 같음 |
-| 엔진 토크, 변속기 출력 토크 | P+0x2f4, P+0x2d4 (Nm) | 같음 |
-| 기어비 | P+0x2c4 | 같음 |
+| 구동계 물리 객체 P | vehicle+0x150 → | 같음 |
+| 엔진 각속도, 출력축 각속도 (rad/s) | P+0x2e0, P+0x2ec | 같음 |
+| 엔진 토크, 출력 토크 (Nm), 기어비 | P+0x2f4, P+0x2d4, P+0x2c4 | 같음 |
 | 클러치 | **P+0x338** | P+0x330 |
 | 바퀴별 브레이크 토크 | P+0x260 → float[바퀴 수] | 같음 |
-| 리타더 비율, 엔진브레이크가 있는 객체 | **플레이어 actor를 직접**(`instruments_object: "actor"`, `instruments_offset` 없음) | vehicle+0x1820 → (아래처럼 이것도 플레이어 actor) |
-| 리타더 비율, 엔진브레이크 | **actor+0x3f0, actor+0x3f8** | +0x3e8, +0x3f0 |
-| 첫 트레일러 차량 객체 | **vehicle+0x1580** → (트럭과 같은 구조: +0x150 → +0x260 → 바퀴별 브레이크 토크) | vehicle+0x15a8 → |
+| 리타더 비율, 엔진브레이크 | **플레이어 actor+0x3f0, +0x3f8**(`instruments_object: "actor"`) | vehicle+0x1820 → +0x3e8, +0x3f0 |
+| 첫 트레일러 차량 객체 | **vehicle+0x1580** →(트럭과 같은 구조: +0x150 → +0x260) | vehicle+0x15a8 → |
 
-- 1.61.1.9에서 "계기 객체 Q"(vehicle+0x1820)라고 부른 것은 1.62.3.3 분석에서 플레이어 actor로 밝혀졌습니다. 리타더 설정 함수(1.61.1.9 `0x5E7D10`)가 `[controller+0x31B0]`, 곧 플레이어 actor로 불리고, 그 객체 +0x18이 vehicle입니다. 1.61.1.9의 vehicle+0x1820은 actor로 돌아가는 포인터였던 셈이고, 1.61 스키마는 그 길을 그대로 둡니다(`instruments_offset` 0x1820). 1.62.3.3은 actor를 직접 읽습니다.
-- 1.62.3.3의 근거(Ghidra 디컴파일, `fields.json`의 `evidence`, [research/README.md](../research/README.md) 1.62.3.3 결과): 리타더·엔진브레이크 설정 함수 `0x5E66C0`·`0x5E6880`이 actor+0x3F0·+0x3F8에 씁니다(1.61.1.9 `0x5E7D10`·`0x5E7ED0`: +0x3E8·+0x3F0). 구동계 물리 생성자 `0x8E4310`(1.61.1.9 `0x905670`)이 0x2FC에 8바이트를 끼워 넣어 0x2F4까지의 필드와 +0x260 배열은 그대로이고 클러치만 +0x330 → +0x338입니다(쓰는 곳 `0x8E6AB0`, 1.61.1.9 `0x907FD5`). 트레일러 차량 포인터 0x15A8 → 0x1580은 그것을 읽는 함수 4개에서 확인했습니다.
-- 1.62.3.3에서 게임으로 확인한 것(2026-11-23, core 0.64.0, 도심 정차, 시동 끔, 트레일러 없음): `engine.drivetrain.available` true, 리타더 0·엔진브레이크 0·엔진 회전 0·출력축 회전 약 1e-5 rad/s·기어비 0(중립)·출력 토크 0·클러치 0·엔진 토크 −215.8 Nm이고, SDK `truck.brake.retarder` 0·`truck.brake.motor` false·`truck.engine.rpm` 0·`truck.effective.clutch` 0과 맞습니다. 바퀴 브레이크 토크는 뒤 차축 4바퀴만 1.6만–2.6만 Nm입니다(정차 중 게임이 스스로 거는 값으로 봄, △). 시동 끔 상태에서는 0이 아닌 값이 엔진 토크와 브레이크 토크뿐이라, 클러치·기어비·리타더·엔진브레이크 오프셋은 아직 0이 아닌 값으로 확인되지 않았습니다.
-
-### 1.62.3.3 시동 켬 값 (2026-11-23, 정차 공회전 한 점)
-
-조건: core 0.64.0, 2026-11-23 09:37–09:40, 10 Hz 표본 1,496개, 도심 정차(주차 브레이크 없음, SDK `truck.brake.parking` false), 공회전 550 rpm, 중립, 트레일러 없음, 브레이크·스로틀 입력 0. 원자료는 `research/live/2026-11-23-core-0.64.0/live3/01_dt.jsonl`(Tier 1 `engine.drivetrain`과 SDK 채널을 같은 스냅샷에서 기록)입니다. 시동 끔 값은 위 항목의 같은 날 측정입니다. 정차 공회전만 보았으므로 부하·기어·보조 제동 입력이 바뀌는 구간은 아직 없습니다.
-
-| 확인할 것 | 1.62.3.3 오프셋 | 기대(1.61.1.9 기록) | 측정값 | SDK 대조 | 판정 |
-|---|---|---|---|---|---|
-| 엔진 회전 | P+0x2e0 | `truck.engine.rpm`과 같음(r 1.000) | 57.5959 rad/s | `truck.engine.rpm`·2π/60과 차이 8e-6 rad/s | 공회전 한 점에서 확인 |
-| 엔진 토크 | P+0x2f4 | 공회전 마찰, 스로틀에 따라 증가 | 0.0014 Nm(시동 끔 −215.8) | — | 그럴듯함, 부하는 못 봄 |
-| 출력축 회전 | P+0x2ec | 구동 바퀴 각속도 × 2.59 | 뒤 바퀴 각속도 평균(rad/s) × 2.5901 | 차동비 2.59, 상관 0.9999999 | 프로펠러축 회전으로 확인, 정차 중 미세 움직임에서만 |
-| 출력 토크 | P+0x2d4 | 기어가 들어가면 0이 아님 | −0.59…+0.61 Nm | — | 그럴듯함, 기어 물림은 못 봄 |
-| 기어비 | P+0x2c4 | def 기어비와 같음, 중립 0 | 0 | `truck.engine.gear` 0 | 중립만 봄 |
-| 클러치 | P+0x338 | `truck.effective.clutch`와 같음 | 0 | `truck.effective.clutch` 0 | 입력이 그대로라 확인 안 됨 |
-| 리타더 비율 | actor+0x3f0 | 단 × 0.2 | 0 | `truck.brake.retarder` 0 | 확인 안 됨(단 × 0.2 배율 포함) |
-| 엔진브레이크 | actor+0x3f8 | 0/1, `truck.brake.motor`와 같음 | 0 | `truck.brake.motor` false | 확인 안 됨 |
-| 바퀴 브레이크 토크(트럭) | P+0x260 → float[바퀴 수] | 브레이크 입력에 따라 증가 | 6바퀴 모두 0(시동 끔: 뒤 차축 1.6만–2.6만 Nm) | `truck.brake.parking` false, 브레이크 입력 0 | △ 시동 상태를 따르는 것으로 보임, 바뀌는 순간은 못 봄 |
-| 트레일러 바퀴 브레이크 토크 | vehicle+0x1580 → +0x150 → +0x260 | 트레일러 브레이크 키에서 바퀴마다 8–9 kNm | 빈 배열(트레일러 없음) | — | 못 봄 |
-
-같은 날 core 0.64.1을 설치한 뒤 10:10–10:23에 릴레이가 Tier를 쥔 동안 lease 없이 10 Hz로 다시 읽었습니다(구동계 값이 있는 표본 7,123개, `research/live/2026-11-23-core-0.64.1/dt_watch.jsonl`). 같은 정차 공회전이었고 값도 같습니다: 엔진 회전 57.5959 rad/s(SDK 환산과 차이 최대 8.2e-6), 엔진 토크 0.0014 Nm, 출력 토크 −0.61…+0.70 Nm, 기어비·클러치·리타더·엔진브레이크 0, 바퀴 브레이크 토크 6바퀴 0. 이 동안 시동·기어·주차 브레이크·리타더·엔진브레이크·클러치·브레이크·스로틀 입력이 한 번도 바뀌지 않아, 리타더 배율·엔진브레이크·클러치·기어비와 뒤 차축 브레이크 토크가 시동을 따르는지는 여전히 정해지지 않았습니다.
-
-[research/can_scan.py](../research/can_scan.py)가 vehicle과 그 포인터 대상 2단계(2,279개 객체, 2.3 MB)를 5 Hz로 읽으면서 SDK 채널과의 상관을 누적하고, [research/can_probe.py](../research/can_probe.py)가 후보 객체를 30 Hz로 다시 읽어 모든 SDK 채널과 대조했습니다. 둘 다 `PROCESS_VM_READ | PROCESS_QUERY_INFORMATION`만 씁니다. 원자료는 `research/live/2026-10-20-can-scan`, `-can-probe`, `-can-probe-brake`(git 제외)입니다. 이것은 1.61.1.9에서 오프셋을 처음 찾은 방법입니다. 게임이 업데이트되면 이 오프셋은 `rebase_rvas.py`가 옮기지 않습니다. 1.62.3.3은 위처럼 필드를 쓰는 함수를 두 빌드에서 디컴파일해 비교해 옮겼고, 게임 값은 두 스크립트 또는 `engine.drivetrain` 상태로 확인합니다.
+- 근거(Ghidra): 1.62.3.3 리타더·엔진브레이크 설정 함수 `0x5E66C0`·`0x5E6880`(1.61.1.9 `0x5E7D10`·`0x5E7ED0`)이 actor에 씁니다. 1.61.1.9의 vehicle+0x1820은 플레이어 actor(`[controller+0x31B0]`)로 돌아가는 포인터였습니다. 구동계 물리 생성자 `0x8E4310`(1.61.1.9 `0x905670`)이 0x2FC에 8바이트를 끼워 클러치만 옮겼습니다(쓰는 곳 `0x8E6AB0`, 1.61.1.9 `0x907FD5`). 트레일러 포인터는 그것을 읽는 함수 4개에서 확인했습니다.
+- 1.62.3.3 게임 확인은 정차 공회전뿐입니다. 엔진 회전·엔진 토크·출력축 회전(× 2.59 = 뒤 바퀴 각속도)은 SDK와 맞고, 클러치·기어비·리타더·엔진브레이크는 0이 아닌 값으로 확인하지 못했습니다 △. 시동 끔 정차 중에는 뒤 차축 바퀴 브레이크 토크가 1.6만–2.6만 Nm로 나옵니다 △.
+- 1.61.1.9에서 처음 찾은 방법: [can_scan.py](../research/can_scan.py)가 vehicle과 포인터 대상 2단계를 5 Hz로 읽으며 SDK 채널과 상관을 누적하고, [can_probe.py](../research/can_probe.py)가 후보를 30 Hz로 대조했습니다(`PROCESS_VM_READ | PROCESS_QUERY_INFORMATION`만). 이 오프셋은 `rebase_rvas.py`가 옮기지 않으므로 업데이트 때는 필드를 쓰는 함수를 두 빌드에서 디컴파일해 비교합니다.
 
 ## 물리 검증
 
-- ✔ 출력 토크: 변속·클러치 구간을 뺀 4,054개 표본에서 `output_torque × 2.59 / 0.506 − 3.0·v² = m·a + c·m·g`를 맞추면 R² 0.946, m 11,967 kg, 구름 저항 c 0.0072입니다. def 타이어 구름 저항(앞 6.5, 뒤 7.5 kg/t)과 맞고, 질량은 축 kerb 9,820 kg + 캐빈 700 kg + 연료 약 900 L(약 760 kg) + 회전 관성 등가와 맞습니다. 같은 식을 엔진 토크 × 기어비로 하면 R² 0.918입니다.
-- ✔ 엔진 토크: 전부하에서 1,600–2,000 rpm은 def `2700 × torque_curve`와 1 % 안에서 같습니다(2,129 대 2,137, 1,985 대 1,988 Nm). 1,000–1,600 rpm은 변속 직후 과도 구간이 섞여 더 낮게 나옵니다.
-- ✔ 마찰 토크: 스로틀 0, 엔진브레이크 꺼짐, 클러치 연결에서 800–1,600 rpm에 −265 ~ −287 Nm입니다(자동 변속 자료). 회전수 전 구간은 아래 [기어 고정 맵](#기어-고정-맵-2026-10-20-시퀀셜-트레일러-연결)에서 −264 ~ −330 Nm로 회전수에 비례합니다.
-- ✔ 엔진브레이크: −3,024 Nm(2,000–2,200 rpm). 자동 변속기가 엔진브레이크 동안 이 회전수를 유지해 다른 회전수 자료는 없습니다. 기어별 엔진브레이크 감속은 이 토크 × 기어비 × 2.59 / 0.506 / m로 나옵니다.
-- ✔ 리타더: def `auxiliary_brakes`가 단별 (비율, 엔진브레이크 여부, 셋째 값)을 정합니다. 셋째 값의 의미는 모릅니다(5단만 1). G33CM-R은 0.2, 0.4, 0.6, 0.8, 그리고 5단은 1.0과 엔진브레이크입니다(docs/29의 "5단 = 리타더 + 엔진브레이크" 측정과 일치). 출력축에서 본 리타더 토크(Nm)는 출력축 회전에 거의 비례합니다.
-
-| 출력축 rad/s | 40–60 | 60–80 | 80–100 | 100–120 |
-|---|---|---|---|---|
-| 1단 | −115 | −231 | −313 | −400 |
-| 2단 | −351 | −564 | −786 | −952 |
-| 3단 | −574 | −931 | −1,291 | −1,577 |
-| 4단 | −895 | −1,329 | −1,842 | — |
-
-  계산식의 0.905는 타력에서 잰 `output_torque / (engine_torque × gear_ratio)` 중앙값입니다.
-- ✔ 브레이크 토크: 브레이크 1.0에서 앞바퀴 28.3 kNm, 구동축 24.0 kNm, 태그축 9.4 kNm까지(태그 올림 상태). def 물리의 `brake_balance 1.1`(앞이 더 셈)과 방향이 같습니다.
+- 출력 토크: `output_torque × 2.59 / 0.506 − 3.0·v² = m·a + c·m·g`로 트럭 단독 m 11,967 kg, c 0.0072가 나와 def 축 kerb·캐빈·연료와 타이어 구름 저항에 맞습니다. 다만 출력 토크 채널은 보고용 계산이라 동역학에는 엔진 토크 × 기어비를 씁니다([31 변속기](31_plant_parameters.md#변속기)).
+- 엔진 토크: 전부하가 def `2700 × torque_curve`와 1 % 안에서 같습니다. 마찰은 약 −217 − 0.05·rpm Nm, 엔진브레이크는 1,100–2,200 rpm에서 약 −3,000 Nm로 평평합니다(**기어 고정 맵**, `gear-20261020-151650`, [gear_test.py](../apps/sysid/gear_test.py)).
+- 리타더: def `auxiliary_brakes`가 단별 (비율, 엔진브레이크 여부, 뜻 모를 셋째 값)을 정합니다. G33CM-R은 0.2·0.4·0.6·0.8과 1.0 + 엔진브레이크입니다. 출력축 리타더 토크는 관성 항을 넣은 위 식으로 계산하면 기어와 무관하게 출력축 회전에 거의 비례합니다. 관성 항 없이 효율 0.905(타력 비율)로 계산한 옛 표는 저단에서 관성 몫이 섞입니다.
+- **브레이크와 리타더 다시 보기**: 바퀴 브레이크 토크는 명령 다음 프레임에 목표값이 되어 압력 지연이 없습니다. 바퀴 0–5 rad/s에서 같은 입력의 토크가 약 1.6배(def `braking_curve_peak_rel 1.5`)입니다. 자동 엔진브레이크(`g_motor_brake_auto 1`)는 브레이크 0.5·1.0에서 `truck.brake.motor` 플래그 없이 엔진 토크를 약 −3,000 Nm로 만듭니다. 바퀴 토크 채널로는 감속의 힘 수지가 닫히지 않습니다([31 ACC용 측정](31_plant_parameters.md#acc용-측정-2026-10-20-밤)).
 
 ## 정적 사양(EC1에 해당)
 
-`py -3 research/truck_spec.py`는 프로필의 최신 세이브를 복호하고(research/savedec, TruckLib), SDK 트럭 구성과 맞는 소유 트럭 중 주행거리가 가장 긴 트럭을 골라 def를 모드 우선 순서로 읽습니다. 현재 레퍼런스 트럭 결과:
-
-- 엔진 DC16 520: 2,700 Nm, 곡선 (300, 0.1) (440, 0.4) (1000–1300, 1) (1600, 0.82) (1900, 0.72) (2300, 0.4) (2500, 0.1).
-- 변속기 G33CM-R: 14+8단, 종감속 2.59, 변속 시간 0.7 s, 리타더 5단.
-- 섀시 6x2 롱 태그리프트: 축 kerb 5,650 / 2,383 / 1,787 kg(합 9,820), 구동 2축, 리프트 3축. Realistic Truck Physics 9.2가 섀시 서스펜션(residual travel 0.17 / 0.088 / 0.088)을 바꿉니다.
-- 타이어: 구름 저항 앞 6.5, 뒤 7.5 kg/t, 젖은 노면 접지 0.9(비가 오면 마찰이 바뀌는 근거).
-- 전역 물리(RTP 9.2가 덮어씀): 공기 저항 3.0·v², 브레이크 최대 온도 200 °C, 브레이크 균형 1.1, 횡 bristle 강성 ×1.15. 엔진·브레이크·리타더 관련 값은 기본 게임 그대로입니다.
-
-## 기어 고정 맵 (2026-10-20, 시퀀셜, 트레일러 연결)
-
-[apps/sysid/gear_test.py](../apps/sysid/gear_test.py)로 6·8·10·12단을 고정하고 900–2,250 rpm을 쓸었습니다(`gear-20261020-151650`, [analyze_gear.py](../apps/sysid/analyze_gear.py)). 엔진 토크는 차량 메모리의 실제 값입니다.
-
-| rpm | 950 | 1,150 | 1,450 | 1,750 | 2,050 | 2,250 |
-|---|---|---|---|---|---|---|
-| 마찰(스로틀 0) Nm | −264 | −274 | −289 | −305 | −320 | −330 |
-| 엔진브레이크 Nm | −2,060 | −2,972 | −2,989 | −3,005 | −3,020 | −2,954 |
-| 전부하 Nm (사양) | 2,535 (2,555) | 2,699 (2,700) | 2,456 (2,457) | 2,078 (2,079) | 1,615 (1,620) | 1,238 (1,188) |
-| 스로틀 0.5 Nm(10단) | 1,486 | 1,531 | 1,352 | 1,114 | 838 | 621 |
-
-- ✔ 마찰은 회전수에 거의 비례합니다(약 −217 − 0.05·rpm Nm). 엔진브레이크는 1,100–2,200 rpm에서 약 −3,000 Nm로 평평하고 1,100 rpm 아래에서 줄어듭니다. 전부하는 사양 `2700 × torque_curve`와 같습니다.
-- ✔ 스로틀 0.5의 정상 토크는 전부하의 53–58 %로, 회전수가 낮을수록 큽니다. [Simulink 종방향 모델](../apps/sysid/matlab/longitudinal/README.md)의 맞춤으로 보면 `토크 = 마찰 + f(스로틀)·(전부하 − 마찰)`, `f ≈ 1 − (1 − 스로틀)^1.33`(0.5 → 0.60) 하나로 회전수와 무관하게 맞고, 회전수에 따른 비율 차이는 마찰 몫 때문입니다.
-- ✔ 토크 응답: 적용 스로틀은 0.07 s 안에 따라오지만 엔진 토크는 늦습니다. 전부하 계단은 63 % 0.5–0.73 s, 90 % 0.8–1.2 s, 스로틀 0.5는 0.35–0.38 s, 0.55–0.6 s입니다. 상승폭이 클수록 오래 걸려 1차 지연보다 상승률 제한(터보 지연에 해당)에 가깝습니다. 상승률은 일정하지 않아 Simulink 모델은 (토크, 회전수) 표로 둡니다: 800 rpm 1,400–1,900 Nm/s, 1,250 rpm 이상 3,400–3,900 Nm/s, 높은 토크 쪽에서 1,800–2,500 Nm/s.
-- ✔ 변속기 효율과 관성: 클러치가 붙은 4개 단의 16,888 표본에서 `출력 토크 = η·기어비·(엔진 토크 − J·엔진 각가속도)`를 맞추면 η 0.933, J 5.75 kg·m²(엔진 쪽으로 환산한 플라이휠과 변속기), R² 0.972입니다. 앞 절의 리타더 토크 계산(효율 0.905 고정, 관성 항 없음)은 저단에서 관성 몫이 섞이므로 이 식으로 다시 계산해야 합니다. 각가속도를 매끄럽게 미분해 다시 맞추면([Simulink 종방향 모델](../apps/sysid/matlab/longitudinal/README.md)) 출력 토크 채널은 η 0.972, J 16.0 kg·m²로 R² 0.9996(잔차 rms 33 Nm)을 따릅니다. 그런데 차속을 설명하는 실제 구동 관성은 J 4.6 kg·m²입니다(같은 실행을 출력 토크로 맞춘 질량이 저단일수록 작아짐, 6단 14.5 t). 출력 토크 채널은 게임 안의 보고용 계산이고 실제 구동력과 같지 않으니, 동역학에는 엔진 토크 × 기어비와 J 4.6을 씁니다.
-
-## 브레이크와 리타더 다시 보기 (2026-10-20 저녁)
-
-- ✔ 브레이크 지연: 바퀴 브레이크 토크는 명령 다음 프레임(1/60 s 안)에 목표값이 됩니다(`brake-20261020-152718`, `sysid-20261020-153130`·`-144933`의 모든 계단). 앞에서 잰 "첫 −0.3 m/s까지 0.15–0.35 s"는 지연이 아니라 그 속도가 줄어드는 데 걸린 시간입니다. 모델에는 압력 지연을 넣지 않습니다.
-- ✔ 저속 제동 곡선: 같은 입력에서 바퀴 각속도 0–5 rad/s(약 9 km/h 아래)의 토크가 10–30 rad/s보다 약 1.6배 큽니다(0.2: 29.8 대 18.3 kNm, 0.3: 47.9 대 29.6 kNm 합계). 사양 물리 `braking_curve_peak_rel 1.5`의 효과로 봅니다. 5–30 rad/s 사이는 거의 평평합니다(0.3: 26.6 → 25.3 kNm).
-- ✔ 입력별 트럭 바퀴 토크 합(트레일러 연결, 10–30 rad/s): 0.1 → 9.0, 0.3 → 25.6, 0.5 → 40.2 kNm. 트럭 단독 0.3은 29.6 kNm로, 같은 입력에서 트럭 쪽 몫이 트레일러 연결 때 조금 작습니다.
-- ✔ 트레일러 바퀴 브레이크: 트럭 vehicle+0x15a8(1.62.3.3은 +0x1580)이 트레일러 차량 객체이고 구조가 트럭과 같습니다. 40 km/h에서 트레일러 브레이크 키(텐키 0)만 누르면 트레일러 바퀴마다 8.1–9.5 kNm, 트럭 0입니다. 서비스 브레이크 0.2는 트레일러 바퀴마다 4.5–4.8 kNm, 트럭 앞 5.0 / 구동 4.1 / 태그 1.6 kNm입니다(`research/live/2026-10-20-trailer-brake-*`, [research/trailer_brake_drive.py](../research/trailer_brake_drive.py)).
-- ✔ 리타더 토크(관성 항 포함): `리타더 토크 = 출력 토크 − 0.933·기어비·(엔진 토크 − 5.75·엔진 각가속도)`로 다시 계산하면 트럭 단독 자동 변속 자료(`can-probe`)와 트레일러 기어 고정 자료(`gear-20261020-151650`)가 기어와 무관하게 맞습니다. 출력축에서 본 토크(Nm)입니다.
-
-| 출력축 rad/s | 40 | 60 | 80 | 100 | 120 |
-|---|---|---|---|---|---|
-| 1단 | −150 | −250 | −324 | −407 | −493 |
-| 2단 | −402 | −598 | −807 | −964 | −1,092 |
-| 3단(단독 / 트레일러) | −639 / −498 | −975 / −933 | −1,325 / −1,258 | −1,621 / −1,552 | — / −1,819 |
-| 4단 | −982 | −1,388 | −1,889 | −2,317 | — |
-
-  거의 출력축 회전에 비례하고, 100 rad/s 기울기는 1–4단에서 약 −4.1 / −9.6 / −16.2 / −23.2 Nm/(rad/s)입니다. 단 비율(0.2/0.4/0.6/0.8)보다 위 단이 조금 더 셉니다. 5단은 엔진브레이크가 같이 걸려 리타더 몫만 따로 나오는 자료가 적습니다(60 rad/s에서 −2,661 Nm). 위 [물리 검증](#물리-검증)의 리타더 표는 관성 항 없이 계산한 값이라 저단 자료가 섞여 있습니다.
-- ✔ 자동 엔진브레이크(`g_motor_brake_auto 1`)는 브레이크 0.5와 1.0에서 `truck.brake.motor` 플래그가 0인데도 엔진 토크를 약 −3,000 Nm로 만듭니다(0.1–0.3에서는 없음, [Simulink 종방향 모델](../apps/sysid/matlab/longitudinal/README.md) 맞춤에서 확인). 강한 제동에서 엔진브레이크가 끼어듭니다.
-- △ 트레일러 연결 브레이크 1.0의 1 g 넘는 감속(10.9, 구간에 따라 12.3 m/s²)은 아직 설명하지 못했습니다. 이제 트럭과 트레일러 바퀴 토크를 모두 읽을 수 있으니 같은 계단을 다시 돌려 힘 수지를 맞춰 봅니다.
-
-## 트레일러와 구성 (core 0.40.0)
-
-- SDK 채널: `trailer.0.connected`, `trailer.0.world.placement`, `trailer.0.velocity.linear`·`angular`, `trailer.0.acceleration.linear`, `trailer.0.cargo.damage`, 바퀴별 `trailer.0.wheel.on_ground`·`angular_velocity`·`suspension.deflection`·`lift`. 트럭 위치와 트레일러 위치로 히치 각을 직접 구할 수 있습니다(실차라면 추정해야 하는 값).
-- `ot.cmd configs`(파이프 명령 `configs`): 트럭 외 SDK 구성을 id별로 돌려줍니다. `trailer.0`(바퀴 위치·반경·리프트 가능 여부, 히치 위치, 차체 종류), `job`(화물 id·질량, 작업이 없으면 빈 값), `controls`(`shifter.type`: 자동은 `automatic`, 시퀀셜은 `manual`), `hshifter`, `substances`.
-- 2026-10-20 확인: 개인 트레일러 `vehicle.scs.box`(냉동 박스, 3축 6바퀴, 첫 축만 리프트 가능). 트레일러 좌표에서 히치 z −5.07 m, 축 z 1.54·2.86·4.16 m라 히치에서 가운데 축까지 약 7.9 m입니다. 작업이 없어 빈 트레일러이고 화물 질량도 없습니다.
+`py -3 research/truck_spec.py`가 최신 세이브를 복호해 SDK 트럭 구성과 맞는 소유 트럭을 고르고 def를 모드 우선 순서로 읽습니다. 레퍼런스 트럭: DC16 520(2,700 Nm), G33CM-R(14+8단, 종감속 2.59, 변속 0.7 s, 리타더 5단), 6x2 롱 태그리프트(축 kerb 합 9,820 kg), 타이어 구름 저항 앞 6.5·뒤 7.5 kg/t, 젖은 노면 접지 0.9. 전역 물리는 RTP 9.2가 덮어씁니다(공기 저항 3.0·v², 브레이크 최대 온도 200 °C, 브레이크 균형 1.1). 값 목록은 [31](31_plant_parameters.md)입니다.
 
 ## 남은 것
 
-- 순간 연료율, ABS·ESC 플래그, 엔진 부하율(EEC2)은 확정하지 못했습니다.
-- 엔진브레이크는 기어 고정으로 950–2,250 rpm을 쟀습니다(위 표). 1,100 rpm 아래는 950 rpm 한 점입니다.
-- 트레일러 질량(약 8 t, 전체 19.9–20.6 t)과 트레일러 바퀴 브레이크 토크는 찾았습니다. 화물을 실은 상태는 아직입니다.
-- 트레일러 실행 내내 `truck.wipers`가 켜져 있었습니다(레인 센서). 비가 왔다면 마찰 한계 값(브레이크 1.0, 큰 횡가속)이 달라질 수 있어, 와이퍼가 꺼진 날 같은 계단을 다시 돌려 비교합니다.
+순간 연료율, ABS·ESC 플래그(슬립은 바퀴 각속도와 차속으로 계산), 엔진 부하율(EEC2)은 찾지 못했습니다. 1.62.3.3의 클러치·기어비·리타더·엔진브레이크 오프셋은 주행 중 값으로 확인해야 합니다.

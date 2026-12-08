@@ -13,8 +13,8 @@
 | `/ets2/drive/command` | 역방향 normalized 3축 `DriveCommand`, `sent_steady_ns` 필수 (릴레이 구독) | BE depth 1 |
 | `/ets2/ground_truth/ego/pose` | SDK 시각 자차 물리 자세 `PoseStamped` | R |
 | `/ets2/ground_truth/trailer/pose` | 연결된 자차 트레일러 자세 `PoseStamped` (연결 시에만) | R |
-| `/ets2/game/job_target` | 지금 일의 하차 자리 넷(쉬움·보통·어려움·단차)과 출발 자리, 고른 자리 `selected_target`, 회사 id, 일 트레일러(연결, 자세, 판정점) `JobTarget`(ets2_msgs 0.9.0, core 0.70.0 메모리 읽기, Tier 1에서 500 ms마다, 바뀔 때만 냄. **ets2_msgs 0.10.0·core 0.71.0(S46, 커밋 전)**: HUD 활성·상태·받아들인 자리, 표시 색, 연결 상태·지지대·연결/분리 금지, 트레일러 붙음, 일의 플래그(`auto_park_used` 등)·`delivered_spot`을 더함; 100 ms마다 읽고 상태가 바뀌면 곧바로, 자세는 500 ms마다 냄, [research/job_target](../research/job_target/README.md), [42](42_trajectory_yard_sample_contracts.md) C6 짝짓기) | R + transient_local |
-| `/ets2/ground_truth/traffic` | world 교통 GT `TrafficState`: AI 차량 + AI 트레일러 + 주차 차량/트레일러(`accel_mps2`, `towed_by`, `model`, `kind`, [34](34_game_traffic_state.md)). 0.8.0(core 0.69.0): 가까운 AI 48대의 앞길 `path_*`(앞 구간 8개: 도로 차로나 prefab 부분, prefab 부분의 in/out 지도 node 번호와 곡선 번호), 깜빡이 구간 `blinker_*`, 지날 교차 칸 `slot_*` | R |
+| `/ets2/game/job_target` | 지금 일의 하차 자리 넷(쉬움·보통·어려움·단차)과 출발 자리, 고른 자리 `selected_target`, 회사 id, 일 트레일러(연결, 자세, 판정점), HUD 상태·받아들인 자리, 연결 상태·지지대·연결/분리 금지, 일의 플래그(`auto_park_used` 등)·`delivered_spot` `JobTarget`(Tier 1 메모리 읽기, 상태가 바뀌면 곧바로, 자세는 500 ms마다, [research/job_target](../research/job_target/README.md), [42](42_trajectory_yard_sample_contracts.md) C6) | R + transient_local |
+| `/ets2/ground_truth/traffic` | world 교통 GT `TrafficState`: AI 차량 + AI 트레일러 + 주차 차량/트레일러(`accel_mps2`, `towed_by`, `model`, `kind`, [34](34_game_traffic_state.md)). 가까운 AI 48대의 앞길 `path_*`(앞 구간 8개: 도로 차로나 prefab 부분, in/out 지도 node 번호와 곡선 번호), 깜빡이 구간 `blinker_*`, 지날 교차 칸 `slot_*` | R |
 | `/ets2/ground_truth/semaphores` | 주변 신호등·차단기 상태 및 신호 시간표 `SemaphoreState`(`prefab_uid`, `number`, `kind`, `state`, `time_remaining_s`, 주기·오프셋, [34](34_game_traffic_state.md)) | R |
 | `/ets2/imu/data_raw` | 섀시 고정 IMU, specific force·각속도 | R |
 | `/ets2/wheels/state` | 바퀴 index·rad/s·실제 조향 rad·반지름·접지 `WheelState` | R |
@@ -39,10 +39,11 @@
 | --- | --- | --- |
 | `/ets2/planning/behavior` | `planner` | 행동 트리 상태·차선 변경 FSM·결정 문자열·정책 상태 `BehaviorStatus` |
 | `/ets2/planning/turn_signal` | `planner` | 차선 변경 깜빡이 지시 `Int8` (−1 좌, 0 끔, +1 우) |
-| `/ets2/planning/stop` | `planner` | 정지선 위치·이유(신호/차단기/목적지)·옆 차로 대응 `StopPoint` |
+| `/ets2/planning/stop` | `planner` | 정지선 위치·이유(신호/차단기/목적지/양보/정지 표지판)·옆 차로 대응 `StopPoint` |
+| `/ets2/planning/activate` | `planner` | 수동 요금소 결제 누름 요청 수 `UInt32`(`drive_speed`가 `DriveCommand.activate_presses`로 넘김) |
 | `/ets2/drive/assist` | `drive_speed` | ACC·LCC·선행차·차선 변경·정지 지점 상태 `AssistState` |
 | `/ets2/drive/{lane,plan,mpc_plan}` | `drive_speed` | 추종 차로·계획 경로·MPC 예측 궤적 `Path` |
-| `/ets2/planning/yard_path` | `drive_speed` | 야드 모드의 연결·나가기·주차 궤적 `Trajectory`(C5, reliable + transient_local, [42](42_trajectory_yard_sample_contracts.md)). 나가기는 `SOURCE_YARD_EXIT`(S48부터) |
+| `/ets2/planning/yard_path` | `drive_speed` | 야드 모드의 연결·나가기·주차 궤적 `Trajectory`(C5, reliable + transient_local, [42](42_trajectory_yard_sample_contracts.md)). 나가기는 `SOURCE_YARD_EXIT` |
 | `/ets2/planning/yard_status` | `drive_speed` | 야드 세션 상태 JSON `String`: 상태·작업·이유, 계획 결과(`plan.why`에 "start in collision"·"goal in collision" 등), `drive`(켬, 도는 중, 라이브러리와 판, 차로 위, 야드 안, 도착) |
 | `/ets2/hud/road` | `hud` | 도로 데칼(`road/*`만) `MarkerArray`, 릴레이가 구독 |
 | `/ets2/hud/markers` | `hud` | Foxglove 표시 `MarkerArray`(`road/*`·`scene/*`·`debug/*`), 구독자가 있을 때만 만듦 |

@@ -14,7 +14,7 @@ world → base_link → cabin → camera / lidar  (world → base_link는 gt_loc
 
 카메라 장착값은 neutral chassis 기준이며, 렌더 때 head 회전 전의 cabin parent로 변환합니다. 캐빈 서스펜션과 렌더 보간이 TF에 반영됩니다. 카메라 optical 축은 +x 오른쪽·+y 아래·+z 전방이고, 라이다는 +x 전방·+y 좌측·+z 위입니다.
 
-게임 길이 단위는 SDK 미터 좌표와 일치합니다. SDK·물리 자세와 리그 위치를 같은 좌표로 대조했습니다. SDK 속도의 측정점은 질량중심이므로 회전 중 다른 장착점 속도에 `omega × r` 보정이 필요합니다.
+게임 길이 단위는 SDK 미터 좌표와 일치합니다. SDK 속도의 측정점은 질량중심이므로 회전 중 다른 장착점 속도에 `omega × r` 보정이 필요합니다.
 
 ## 시각
 
@@ -36,4 +36,4 @@ GT 차량 박스는 해당 pass 준비 시점의 렌더 모델 자세를 사용�
 
 ROS bag은 수신 시각으로 기록하고 `/clock`·TF·센서·frame_info를 함께 보존합니다. 기록에 `--use-sim-time`, 재생에 `--clock`을 넣지 않습니다. 재생 소비자는 `use_sim_time=true`로 설정하고 실시간 브리지는 중지합니다.
 
-런처의 차량 상태 기록은 기본 `bridge/recordings/<run>/bag`에 저장합니다. 영상·라이다 기록은 가용 공간을 확인한 `sensor_recording_root`에 저장합니다. 경로는 현재 PC의 저장 장치에 맞춰 지정하며 기록은 Git에서 제외합니다. `/tmp`는 일회성 staging에 사용합니다. 기존 로컬 연구 표본은 `research/live`에 남아 있습니다.
+런처의 차량 상태 기록은 기본 `bridge/recordings/<run>/bag`에 저장합니다. 영상·라이다 기록은 가용 공간을 확인한 `sensor_recording_root`에 저장합니다. 기록은 Git에서 제외합니다.
