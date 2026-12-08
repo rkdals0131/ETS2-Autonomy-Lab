@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--yard-selftest" or "--follow-selftest" or "--force") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--export-surface" or "--surface-cells" or "--yard-selftest" or "--follow-selftest" or "--force") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -31,7 +31,7 @@ try
     }
     // ParseRoute on synthetic memory images; needs neither the game nor its files.
     if (options.ContainsKey("--game-route-selftest")) return GameRoute.SelfTest();
-    if (options.ContainsKey("--yard-selftest")) return YardExport.SelfTest();
+    if (options.ContainsKey("--yard-selftest")) return YardExport.SelfTest(options.GetValueOrDefault("--game") ?? Environment.GetEnvironmentVariable("ETS2_DIR"));
     string game = options.GetValueOrDefault("--game") ?? Environment.GetEnvironmentVariable("ETS2_DIR")
         ?? throw new ArgumentException("Pass --game <ETS2 install directory> or set ETS2_DIR");
     if (options.TryGetValue("--audit-looks", out var audit))
@@ -461,6 +461,7 @@ sealed class World : IDisposable
     Dictionary<string, string> PrefabPaths() => UnitTable(prefabPaths, "prefab_desc", "prefab-desc-cache.json", "prefab definitions");
     // Prefab unit -> model .pmd path (model_desc), only for the yard files' marker (comp_off); its own cache file.
     Dictionary<string, string> ModelPaths() => UnitTable(modelPaths, "model_desc", "prefab-model-cache.json", "prefab models");
+    public string? ModelPath(Prefab prefab) => ModelPaths().GetValueOrDefault("prefab." + prefab.Model);
     Dictionary<string, string> UnitTable(Dictionary<string, string> table, string attribute, string cacheName, string what)
     {
         if (table.Count > 0) return table;

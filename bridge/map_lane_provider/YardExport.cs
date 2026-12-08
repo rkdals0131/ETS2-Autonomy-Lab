@@ -49,7 +49,9 @@ static partial class YardExport
     const float PrefabReachM = 500;
 
     public const int IndexVersion = 1;
-    public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--export-yard") || options.ContainsKey("--export-yard-catalog") || options.ContainsKey("--export-yard-library");
+    static readonly int SurfaceJobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+    public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--export-yard") || options.ContainsKey("--export-yard-catalog") || options.ContainsKey("--export-yard-library")
+        || options.ContainsKey("--export-surface");
 
     public readonly record struct XY(double X, double Y)
     {
@@ -524,18 +526,25 @@ static partial class YardExport
             y.Entrances.Count > 0 ? R(y.Entrances.Max(e => e.Gap), 1).ToString(CultureInfo.InvariantCulture) : "") + "\n";
     }
     // One yard file's text and what it holds beside Build's yard: the gates, the nearby roads and curves, the entrance
-    // lanes, the entrances with yaw_in from the lanes, the obstacles kept and dropped (by those entrances).
+    // lanes, the entrances with yaw_in from the lanes, the obstacles kept and dropped (by those entrances), and the input
+    // of its surface kinds (null: no usable prefab model). Text has no surface fields; Finish adds them.
     sealed record Exported(string Text, List<Gate> Gates, (List<XY[]> Roads, List<XY[]> Curves) Nearby, List<EntranceLanes> Lanes, List<Entrance> Entrances,
-        List<Obstacle> Kept, List<Dropped> Dropped);
-    static Exported Export(World world, Samples samples, Yard y, List<Gate> allGates, double nearbyRadius, string gameVersion)
+        List<Obstacle> Kept, List<Dropped> Dropped, YardSurface.Input? Surface = null);
+    static Exported Export(World world, Samples samples, Yard y, List<Gate> allGates, double nearbyRadius, string gameVersion, YardSurface.Source? surface)
     {
         var gates = GatesOf(y, allGates);
         var nearby = samples.Around(XY.Of(y.Company.Node.Position), y.Prefab.Uid, nearbyRadius);
         var lanes = LanesOf(world, samples, y);
         var entrances = TurnByLanes(y.Entrances, lanes);
         var (kept, dropped) = Classify(y, entrances);
-        var x = new Exported("", gates, nearby, lanes, entrances, kept, dropped);
+        var x = new Exported("", gates, nearby, lanes, entrances, kept, dropped, surface?.Gather(y.Prefab));
         return x with {Text = JsonSerializer.Serialize(Json(y, x, nearby, nearbyRadius, gameVersion))};
+    }
+    // The yard file's text with its surface fields and whether it has them.
+    static (string Text, bool HasSurfaces) Finish(Exported x)
+    {
+        var text = YardSurface.With(x.Text, x.Surface is null ? null : YardSurface.Compute(x.Surface));
+        return (text, !ReferenceEquals(text, x.Text));
     }
 
     public static int Run(Dictionary<string, string> options, string game)
@@ -565,10 +574,13 @@ static partial class YardExport
             near = (new(v[0], v[1]), radius);
         }
         if (export && uids.Count == 0 && names.Count == 0 && near is null) throw new ArgumentException("--export-yard needs --prefab-uid <hex>[,...], --company <company>.<city>[,...] or --near x,y");
+        bool surfaceOnly = options.ContainsKey("--export-surface");
+        if (surfaceOnly && (outDir is null || uids.Count == 0)) throw new ArgumentException("--export-surface needs --prefab-uid <hex>[,...] and --out <folder>");
 
         using var world = new World(game);
-        // Only --near: the sectors around it (a point every 2 km over the square, so none is skipped); else the whole map.
-        if (catalog is null && uids.Count == 0 && names.Count == 0 && near is {} area)
+        // Only --near (with --export-surface: whatever the uids): the sectors around it (a point every 2 km over the
+        // square, so none is skipped); else the whole map.
+        if (catalog is null && (export ? uids.Count == 0 && names.Count == 0 : surfaceOnly) && near is {} area)
         {
             double reach = area.Radius + 500;
             var points = new List<Vector3>();
@@ -597,18 +609,47 @@ static partial class YardExport
                 && (n.City is null || string.Equals(n.City, c.CityName.ToString(), StringComparison.OrdinalIgnoreCase)))))
                 Console.Error.WriteLine($"company {missing.Name}{(missing.City is null ? "" : "." + missing.City)}: not in the map");
             if (chosen.Count == 0) Console.Error.WriteLine("no company item chosen");
+            using var surface = new YardSurface.Source(world, game);
             foreach (var c in chosen)
             {
                 var y = Build(world, samples, c);
-                var x = Export(world, samples, y, allGates, nearbyRadius, gameVersion);
+                var x = Export(world, samples, y, allGates, nearbyRadius, gameVersion, surface);
+                var (text, hasSurfaces) = Finish(x);
                 var file = Path.Combine(outDir!, y.Name + ".json");
-                RollingLane.Replace(file, x.Text);
+                RollingLane.Replace(file, text);
                 if (y.View is null) Console.Error.WriteLine($"{y.Name}: no usable descriptor ({y.Descriptor ?? "none"}): spots only");
                 Console.WriteLine(JsonSerializer.Serialize(new {file, company = c.CompanyName.ToString(), city = c.CityName.ToString(), prefab_uid = Hex(y.Prefab.Uid), descriptor = y.Descriptor,
                     spots = y.Spots.Count, outlines = y.Outlines.Count, obstacles = x.Kept.Count, dropped_obstacles = x.Dropped.Count, entrances = y.Entrances.Count,
                     entrance_how = y.Entrances.Select(e => e.How).ToList(), yaw_in_by_lanes = x.Entrances.Count(e => e.YawInBy == "lanes"),
                     entrance_miss = y.Miss, gates = x.Gates.Count, triggers = y.View?.D.TriggerPoints.Count ?? 0, nearby_roads = x.Nearby.Roads.Count, nearby_curves = x.Nearby.Curves.Count,
-                    lanes_in = x.Lanes.Select(l => l.In.Count).ToList(), lanes_out = x.Lanes.Select(l => l.Out.Count).ToList(), marker = y.MarkerSource, bytes = x.Text.Length}));
+                    lanes_in = x.Lanes.Select(l => l.In.Count).ToList(), lanes_out = x.Lanes.Select(l => l.Out.Count).ToList(), marker = y.MarkerSource, has_surfaces = hasSurfaces,
+                    bytes = text.Length}));
+            }
+        }
+
+        // --export-surface: the surface fields of any prefab (toll plazas, ports), <out>/prefab_<uid>.surface.json.
+        if (surfaceOnly && !export)
+        {
+            Directory.CreateDirectory(outDir!);
+            using var surface = new YardSurface.Source(world, game);
+            float margin = options.TryGetValue("--margin-m", out var mt) ? float.Parse(mt, CultureInfo.InvariantCulture) : YardSurface.MarginM;
+            foreach (var uid in uids)
+            {
+                var t = Stopwatch.StartNew();
+                if (!world.Map.MapItems.TryGetValue(uid, out var item) || item is not Prefab prefab) {Console.Error.WriteLine($"prefab {uid:x16}: not in the map");continue;}
+                var input = surface.Gather(prefab, margin);
+                double gatherMs = t.Elapsed.TotalMilliseconds;
+                var result = input is null ? null : YardSurface.Compute(input);
+                var text = YardSurface.With(JsonSerializer.Serialize(new {format = "ets2-surface", prefab_uid = Hex(uid), descriptor = world.DescriptorPath(prefab)}), result);
+                var file = Path.Combine(outDir!, $"prefab_{uid:x16}.surface.json");
+                RollingLane.Replace(file, text);
+                // --surface-cells: the cell kinds before the polygons (row j from the window's lowest y; YardSurface.Kinds).
+                if (options.ContainsKey("--surface-cells") && result is not null)
+                    RollingLane.Replace(Path.Combine(outDir!, $"prefab_{uid:x16}.cells.json"), JsonSerializer.Serialize(new
+                    {
+                        x0 = result.X0, y0 = result.Y0, cell_m = YardSurface.CellM, nx = result.Nx, ny = result.Ny, kinds = YardSurface.Kinds, label = Convert.ToBase64String(result.Label),
+                    }));
+                Console.WriteLine(JsonSerializer.Serialize(new {file, prefab_uid = Hex(uid), model = input?.Model, gather_ms = Math.Round(gatherMs), ms = Math.Round(t.Elapsed.TotalMilliseconds), bytes = text.Length}));
             }
         }
 
@@ -706,7 +747,7 @@ static partial class YardExport
     }
     // An index.json entry: the yard file's fields, its spots for matching, and a world box over its outlines, spots and
     // entrances (without outlines: spots, entrances and the company point), from the rounded values the file has.
-    static object IndexEntry(Yard y, string file)
+    static object IndexEntry(Yard y, string file, bool hasSurfaces)
     {
         var c = y.Company;
         var points = new List<double[]>();
@@ -720,7 +761,7 @@ static partial class YardExport
             company_point = XY.Of(c.Node.Position).Json,
             bbox = new[] {points.Min(p => p[0]), points.Min(p => p[1]), points.Max(p => p[0]), points.Max(p => p[1])},
             spots = y.Spots.Select(s => new {index = s.Index, depot = s.S.DepotType == CompanyDepotType.Load ? "load" : "unload", difficulty = Difficulty(s.S, s.Rigid), x = R(s.At.X), y = R(s.At.Y), yaw = R(s.Yaw, 6)}).ToList(),
-            entrances = y.Entrances.Count, outlines = y.Outlines.Count,
+            entrances = y.Entrances.Count, outlines = y.Outlines.Count, has_surfaces = hasSurfaces,
         };
     }
     static int Library(string game, string root, bool force, double nearbyRadius)
@@ -737,7 +778,6 @@ static partial class YardExport
             var samples = new Samples(world);
             var companies = Companies(world);
             var allGates = Gates(world);
-            var csv = new StringBuilder(CatalogHeader);
             var index = new List<object>();
             long bytes = 0;
             int entrances = 0, withIn = 0, withOut = 0, withBoth = 0, withNeither = 0, cut = 0, yardsWithLanes = 0;
@@ -746,20 +786,55 @@ static partial class YardExport
             int kept = 0, turned = 0;
             var dropped = new SortedDictionary<string, int>(StringComparer.Ordinal);
             var markers = new SortedDictionary<string, int>(StringComparer.Ordinal);
-            foreach (var c in companies)
+            // The map and the archives are read on this thread; the surface kinds are computed and the files written by
+            // the workers (a bounded queue holds the gathered input).
+            using var surface = new YardSurface.Source(world, game);
+            var hasSurfaces = new bool[companies.Count];var fileBytes = new long[companies.Count];
+            var yards = new List<(Yard Yard, string File)>();
+            double exportMs = 0;long computeMs = 0;
+            var queue = new System.Collections.Concurrent.BlockingCollection<(int Index, string File, Exported X)>(2 * SurfaceJobs);
+            var workers = Enumerable.Range(0, SurfaceJobs).Select(_ => Task.Run(() =>
             {
-                var y = Build(world, samples, c);
-                var x = Export(world, samples, y, allGates, nearbyRadius, gameVersion);
-                var (text, lanes) = (x.Text, x.Lanes);
-                var file = y.Name + ".json";
-                File.WriteAllText(Path.Combine(tmp, file), text);
-                bytes += Encoding.UTF8.GetByteCount(text);
+                foreach (var (i, file, x) in queue.GetConsumingEnumerable())
+                {
+                    var compute = Stopwatch.StartNew();
+                    var (text, has) = Finish(x);
+                    Interlocked.Add(ref computeMs, compute.ElapsedMilliseconds);
+                    File.WriteAllText(Path.Combine(tmp, file), text);
+                    hasSurfaces[i] = has;fileBytes[i] = Encoding.UTF8.GetByteCount(text);
+                }
+            })).ToArray();
+            try
+            {
+                foreach (var c in companies)
+                {
+                    var y = Build(world, samples, c);
+                    var one = Stopwatch.StartNew();
+                    var x = Export(world, samples, y, allGates, nearbyRadius, gameVersion, surface);
+                    exportMs += one.Elapsed.TotalMilliseconds;
+                    yards.Add((y, y.Name + ".json"));
+                    // Adding blocks while the queue is full; a failed worker ends the run.
+                    while (!queue.TryAdd((yards.Count - 1, yards[^1].File, x), 1000)) if (workers.FirstOrDefault(w => w.IsFaulted) is {} failed) failed.GetAwaiter().GetResult();
+                    Tally(y, x);
+                }
+            }
+            finally {queue.CompleteAdding();}
+            Task.WaitAll(workers);
+            queue.Dispose();
+            var csv = new StringBuilder(CatalogHeader[..^1] + ",has_surfaces\n");
+            for (int i = 0; i < yards.Count; ++i)
+            {
+                csv.Append(CatalogRow(yards[i].Yard)[..^1]).Append(hasSurfaces[i] ? ",1\n" : ",0\n");
+                index.Add(IndexEntry(yards[i].Yard, yards[i].File, hasSurfaces[i]));
+            }
+            bytes = fileBytes.Sum();
+            void Tally(Yard y, Exported x)
+            {
+                var lanes = x.Lanes;
                 kept += x.Kept.Count;
                 turned += x.Entrances.Count(e => e.YawInBy == "lanes");
                 foreach (var d in x.Dropped) dropped[d.Why] = dropped.GetValueOrDefault(d.Why) + 1;
                 markers[y.MarkerSource] = markers.GetValueOrDefault(y.MarkerSource) + 1;
-                csv.Append(CatalogRow(y));
-                index.Add(IndexEntry(y, file));
                 entrances += lanes.Count;
                 bool any = false;
                 for (int i = 0; i < lanes.Count; ++i)
@@ -787,7 +862,8 @@ static partial class YardExport
             {
                 yards = index.Count, yards_with_entrance_lanes = yardsWithLanes, entrances, entrances_with_lanes_in = withIn, entrances_with_lanes_out = withOut,
                 entrances_with_both = withBoth, entrances_without_lanes = withNeither, entrances_without_lanes_by_how = neither, entrances_by_touch = byTouch, branches_cut = cut,
-                obstacles = kept, dropped_obstacles = dropped, yaw_in_by_lanes = turned, markers, bytes, map_ms = Math.Round(mapMs),
+                obstacles = kept, dropped_obstacles = dropped, yaw_in_by_lanes = turned, markers, yards_with_surfaces = hasSurfaces.Count(h => h), bytes, map_ms = Math.Round(mapMs),
+                export_ms = Math.Round(exportMs), surface_compute_ms = computeMs, surface_jobs = SurfaceJobs,
             };
             return index.Count;
         });
@@ -795,8 +871,54 @@ static partial class YardExport
         return 0;
     }
 
-    // ---- self test (synthetic input, no game files) ----
-    public static int SelfTest()
+    // Surface kinds against other game data: the trailer spots of two company yards (map company items, the box 0.5-13.5 m
+    // ahead of the spot point and 1.2 m each side) lie on paved ground, and the AI curves of a toll plaza (its descriptor)
+    // run on paved ground.
+    static void SurfaceGameChecks(string game, Action<string, bool, string> check)
+    {
+        var watch = Stopwatch.StartNew();
+        using var world = new World(game);
+        XY kaarfor = new(-24414, -23781), stokes = new(-29844, 4911), toll = new(-36924, -26337);
+        world.Require([kaarfor.Game, stokes.Game, toll.Game], 1000);
+        using var surface = new YardSurface.Source(world, game);
+        static bool Paved(string kind) => kind is "asphalt" or "concrete" or "pavers";
+        foreach (var (uid, name) in new[] {(0x40c8c804fe4f1977UL, "kaarfor lyon"), (0x002935dec6108589UL, "stokes calais")})
+        {
+            var company = world.Map.MapItems.Values.OfType<Company>().FirstOrDefault(c => c.Prefab?.Uid == uid);
+            var input = company is null ? null : surface.Gather((Prefab)company.Prefab);
+            if (company is null || input is null) {check($"surface game data: {name} yard", false, "company or its model not found");continue;}
+            var sampler = new YardSurface.Sampler(YardSurface.Compute(input).Surfaces);
+            var kinds = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var s in company.SpawnPoints)
+            {
+                var at = XY.Of(s.Node.Position);double yaw = Yaw(s.Node.Rotation), c = Math.Cos(yaw), n = Math.Sin(yaw);
+                for (int k = 1; k <= 27; ++k)
+                    foreach (var b in new[] {-1.2, 0, 1.2})
+                    {
+                        var kind = sampler.KindAt(at.X + k * .5 * c - b * n, at.Y + k * .5 * n + b * c);
+                        kinds[kind] = kinds.GetValueOrDefault(kind) + 1;
+                    }
+            }
+            check($"surface game data: every spot box sample of {name} ({company.SpawnPoints.Count} spots) on paved ground",
+                company.SpawnPoints.Count > 0 && kinds.All(kv => Paved(kv.Key)), string.Join(", ", kinds.Select(kv => $"{kv.Key} {kv.Value}")));
+        }
+        if (world.Map.MapItems.GetValueOrDefault(0x04df141890370001UL) is Prefab plaza && PrefabView.Of(world, plaza, curves: false) is {} view && surface.Gather(plaza) is {} plazaInput)
+        {
+            var sampler = new YardSurface.Sampler(YardSurface.Compute(plazaInput).Surfaces);
+            int paved = 0, total = 0;
+            for (int c = 0; c < view.D.NavCurves.Count; ++c)
+            {
+                int steps = Math.Max(2, (int)Math.Ceiling(view.D.NavCurves[c].Length / .5));
+                for (int k = 0; k <= steps; ++k) {var p = XY.Of(view.Point(c, (float)k / steps));++total;if (Paved(sampler.KindAt(p.X, p.Y))) ++paved;}
+            }
+            check("surface game data: 99 % of the toll plaza 04df141890370001 nav curve points on paved ground", total > 1000 && paved >= .99 * total, $"{paved}/{total}");
+        }
+        else check("surface game data: toll plaza 04df141890370001", false, "prefab, descriptor or model not found");
+        Console.WriteLine($"surface game data checks: {watch.ElapsedMilliseconds} ms");
+    }
+
+    // ---- self test (synthetic input; with a game folder also the surface game data checks) ----
+    public static int SelfTest(string? game = null)
     {
         int failed = 0;
         void Check(string name, bool ok, string detail = "")
@@ -988,6 +1110,10 @@ static partial class YardExport
                 && !Directory.GetDirectories(root).Any(d => d.Contains(".tmp-")));
         }
         finally {try {Directory.Delete(root, true);} catch (IOException) {}}
+
+        YardSurface.SelfTest(Check);
+        if (game is not null && Directory.Exists(game)) SurfaceGameChecks(game, Check);
+        else Console.WriteLine("skip surface game data checks: no game folder (--game or ETS2_DIR)");
 
         Console.WriteLine(failed == 0 ? "yard selftest: all passed" : $"yard selftest: {failed} failed");
         return failed == 0 ? 0 : 1;

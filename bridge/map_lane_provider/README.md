@@ -104,7 +104,8 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(`prefabs`). `descriptors`에는 그런 서술자 전부(개수 제한 없음)의 prefab 수, 예시 uid, node별 진입 곡선(소형차 전용 표시, 그 곡선에서 `NextLines`로 닿는 신호 곡선), 신호 곡선(`SemaphoreId`, 해석한 형식, 소형차 전용), 서술자 semaphore 목록이 있음(약 50 s) |
 | `--export-yard` / `--export-yard-catalog` | — | 회사 야드 파일(docs/42 C6)을 `--out <폴더>`에 회사 item마다 하나(`--prefab-uid`·`--company`·`--near`로 고름) / 지도 전체 회사 목록 CSV와 요약. 아래 "회사 야드 파일". 게임이 필요 없음 |
 | `--export-yard-library [--force]` | — | `<뿌리 폴더>`. 지도 전체 야드 파일과 입구의 차로를 `<뿌리>/<게임 판>/`에 한 번에 씀(docs/42 C8). 아래 "야드 라이브러리". 게임이 필요 없음 |
-| `--yard-selftest` | — | 값 없음. 야드 파일 규칙의 합성 입력 점검(게임 폴더 필요 없음, 실패 시 종료 코드 1) |
+| `--export-surface` | — | 값 없음. 회사가 아닌 prefab(톨게이트·항만 등)을 포함해 `--prefab-uid`의 노면 칸(아래 "야드 노면")만 `--out <폴더>/prefab_<uid>.surface.json`에 씀. `--near`를 주면 그 둘레 sector만 읽음. `--margin-m`(기본 25)은 모델 상자 둘레 여유, `--surface-cells`(값 없음)는 다각형 전의 칸 판정도 `prefab_<uid>.cells.json`에 씀(대조용) |
+| `--yard-selftest` | — | 값 없음. 야드 파일 규칙의 합성 입력 점검. `--game`이나 `ETS2_DIR`가 있으면 노면의 게임 자료 대조 3항목도 돎(약 25 s). 실패 시 종료 코드 1 |
 | `--follow-selftest [--fixture <파일>]` | `testdata/drive-20261207.json`, `testdata/drive-20261207-0308.json`, `testdata/drive-20261207-2135.json`(현재 폴더 기준 `bridge/map_lane_provider/` 아래) | 값 없음. 기록 주행의 실제 위치와 그때 게임 GPS 경로로 follow의 차로 유지, 다시 시작할 곡선, 차로 없음 파일, `leave_s`, 차선 변경 중 경로 revision과 옆 차로 이어 받기를 검사하고, 손으로 만든 입력으로 곡선 선호와 차로 없음 상태 규칙을 검사(아래 "넓게 도는 회전과 차로 없음", "재설정 때 트럭이 있는 차로와 차로 없음 상태"). 실패 시 종료 코드 1(약 20 s) |
 
 지도는 현재 위치 주변 3×3 sector(4 km)만 먼저 읽고, 기준선이 아직 읽지 않은 sector의 item에 닿으면 그 주변 sector를 더하고 멀어진 sector를 빼서 지도를 다시 엽니다(약 1–3초). prefab 서술자 경로표는 처음 prefab에 닿을 때 SII에서 읽고(약 5초) 빌드 폴더의 `prefab-desc-cache.json`에 저장합니다. `def.scs`나 정의를 가진 DLC archive의 크기·시각이 바뀌면 다시 만듭니다. road look과 제한속도 정의는 아래 "정의 캐시"에 저장합니다.
@@ -1059,7 +1060,7 @@ research/tools/dotnet10/dotnet.exe <빌드 폴더>/map_lane_provider.dll --yard-
 
 **폴더 쓰기**
 
-- 지도 전체를 한 번 읽어 회사 item마다 C6 파일(`--export-yard`와 같은 이름·내용에 입구의 차로를 더함), `companies.csv`(`--export-yard-catalog`와 바이트 단위로 같은 목록), `index.json`(마지막에 씀)을 `<뿌리>/<게임 판>.tmp-<pid>/`에 쓰고 이름을 `<게임 판>`으로 바꿉니다.
+- 지도 전체를 한 번 읽어 회사 item마다 C6 파일(`--export-yard`와 같은 이름·내용에 입구의 차로를 더함), `companies.csv`(`--export-yard-catalog`의 목록 끝에 `has_surfaces` 열 0/1을 더한 것), `index.json`(마지막에 씀, 항목마다 `has_surfaces`)을 `<뿌리>/<게임 판>.tmp-<pid>/`에 쓰고 이름을 `<게임 판>`으로 바꿉니다. 노면 칸은 일꾼 스레드(코어 수의 절반, 1–8개)가 계산하고 파일을 씁니다. 지도·archive는 주 스레드만 읽습니다.
 - `<뿌리>/<게임 판>/index.json`이 형식 `ets2-yard-index`, `version` 1, 같은 `game_version`이면 지도를 읽지 않고 `"status":"up to date"`를 찍고 0으로 끝냅니다. 그 밖의 경우(색인 없음, 읽을 수 없음, 다른 색인 판)와 `--force`는 다시 쓰고, 있던 폴더를 `<게임 판>.old-<지역 시각 yyyyMMdd-HHmmss>`(같은 이름이 있으면 `-2`, `-3` ...)로 옮깁니다. 옛 폴더는 지우지 않습니다.
 - 쓰다 실패하면 임시 폴더를 지우고 있던 라이브러리는 그대로 둡니다. 마지막 이름 바꾸기가 실패하면 옮긴 옛 폴더를 되돌립니다.
 - 게임 판은 `bin/win_x64/eurotrucks2.exe`의 파일 판입니다. 없으면 `unknown` 폴더에 쓰고 경고만 합니다(버전 게이트 없음).
@@ -1203,6 +1204,53 @@ S40 대량 시험([research/yard_parking/report/mass_test.md](../../research/yar
 - `spot_box` 40 %는 이 지도 판의 분포로 정한 값입니다.
 - `company_point` 표시점과 `marker` 규칙은 정적 분석으로 읽은 대체 동작에 기댑니다 △. 표시점이 바닥 윤곽 밖인 야드는 입구 없는 52곳 중 39곳입니다.
 - `comp_off`가 있는 모델은 `ika_01_fr` 하나였습니다. 다른 모델의 locator 이름은 세지 않았습니다.
+
+## 야드 노면(`surfaces`, 2026-12-08)
+
+C6 야드 파일과 C8 라이브러리의 야드 파일에 바닥 종류 다각형을 넣습니다. 방법은 연구 시제품 [research/yard_surface](../../research/yard_surface/README.md)와 같고, 내보낼 때 Python은 쓰지 않습니다. 코드는 `YardSurface.cs`입니다. 칸은 선택이고 C6 `version`은 1 그대로입니다.
+
+**칸**
+
+- `surfaces[]`: `{kind, outer, holes, area_m2}`. `kind`는 `asphalt`, `concrete`, `pavers`, `curb`, `grass`, `gravel`, `dirt`, `vegetation`, `other`, `structure` 중 하나입니다. `outer`는 닫는 점을 되풀이하지 않는 반시계 고리, `holes`는 시계 고리입니다. 좌표는 C6와 같은 월드 좌표(x = SCS X, y = −SCS Z, m, 소수 둘째 자리), `area_m2`는 구멍을 뺀 넓이(소수 첫째 자리)입니다. 1 m² 미만 고리는 버립니다.
+- `surface_overhead[]`: 바닥 위 3.5 m보다 높은 지붕·차양. 같은 형식에 `kind`만 없습니다.
+- `surface_source`: `{model, cell_m, rules, blend}`(야드 prefab 모델 경로, 칸 크기 0.25, 규칙 이름, 섞기 규칙 `alpha-second`).
+- 바닥 면이 하나도 없는 야드는 세 칸을 쓰지 않습니다. 라이브러리 `index.json`의 `yards[].has_surfaces`, `companies.csv`의 `has_surfaces` 열(0/1)이 이를 알립니다. `--export-yard`의 stdout 줄에도 `has_surfaces`가 있습니다.
+- 세 칸은 파일의 마지막에 붙습니다. 나머지 내용은 노면을 넣기 전과 바이트 단위로 같습니다(아래 확인).
+
+**쓰는 쪽(계획기)**
+
+- 막힌 곳은 `obstacles`로 먼저 막고, 노면은 그 밖에서만 씁니다. 바닥 면 없이 지붕만 있는 건물은 지붕 아래가 땅(지형·도로 띠)으로 칠해지므로 노면만으로는 막히지 않습니다.
+- `structure`는 바닥에서 0.4–3.5 m 높이에 면이 있는 칸(상자 윗면, 낮은 벽, 바닥 면 없는 높은 지붕)입니다. 밟을 수 있는 땅이 아닙니다.
+- `curb`는 3 m 안의 가장 낮은 곳보다 0.08–0.4 m 높은 포장 칸입니다. 연석·섬이며, 넘을 수는 있지만 피할 곳으로 봅니다.
+
+**방법**(시제품과 같음)
+
+- 모으기: 야드 prefab 모델 상자에 둘레 25 m(`--margin-m`)를 더한 창 안의 prefab 모델(`.pmd`/`.pmg`의 보이는 부분, 충돌용 `coll*` 부분 뺌) 가운데 거의 수평인 삼각형(|법선 Y| ≥ 0.6), 창에 걸친 도로의 look 차로 너비 띠와 양옆 지형 quad, 지형 item, prefab node 지형입니다.
+- 종류: 재질(`.mat`)의 텍스처 이름 규칙으로 정합니다. `effect`가 decal·투명이면 바닥으로 보지 않습니다. `weight.weight` 셰이더는 두 텍스처를 꼭짓점 알파로 섞으므로 알파 128 미만은 첫째, 그 밖은 둘째 텍스처의 종류입니다. 지형 재질은 `terrain_material*.sii`의 텍스처로 정합니다. 물은 `other`로 씁니다.
+- 높이: 칸마다 가장 낮은 바닥 면을 땅으로 보고(빈 칸은 이웃 평균으로 채움), 그 위 0.4 m 안의 가장 높은 면이 노면, 0.4–3.5 m 면은 `structure`, 3.5 m 위 면은 `surface_overhead`입니다.
+- 칠하는 순서: 모델 면, 그다음 도로 띠(uid 순, 덮어씀), 지형 quad(빈 칸만), 지형 item, prefab node 지형. 마지막에 같은 종류 이웃이 1개 이하인 외톨이 칸을 둘레 8칸 중 6칸 이상의 종류로 바꿉니다.
+- 다각형: 같은 종류 4-연결 영역의 경계를 칸 변의 가운데 점으로 따라가고, 0.6칸(0.15 m) Douglas-Peucker로 줄입니다.
+
+**옵션**
+
+- `--export-yard`, `--export-yard-library`는 노면을 늘 넣습니다. `--export-yard-catalog`의 `companies.csv`는 바뀌지 않습니다(라이브러리의 `companies.csv` = 그 목록 + `has_surfaces` 열).
+- `--export-surface --prefab-uid <hex>[,<hex>...] --out <폴더> [--near x,y] [--margin-m m] [--surface-cells]`: 회사가 아닌 prefab(톨게이트, 항만)도 노면만 `prefab_<uid>.surface.json`(`format` `ets2-surface`, `prefab_uid`, `descriptor`, 위 세 칸)에 씁니다. `--surface-cells`는 다각형 전의 칸 판정(`label`, base64 바이트, `kinds` 순서, 아래 행부터)을 `prefab_<uid>.cells.json`에 씁니다.
+- 처음 실행은 prefab·모델 정의 캐시를 빌드 폴더에 만듭니다(약 22 s). 그 뒤 prefab 하나에 모으기 0.7–4.6 s, 계산 0.2–1.9 s(측정, 아래 8곳).
+
+**확인**(2026-12-08)
+
+- ✔ 칸 판정이 시제품(`research/yard_surface/surface.py`, 같은 원자료 덤프를 다시 계산)과 같습니다: 8곳 중 7곳 100 %, kaarfor 리옹 1,437,901칸 중 4칸(`structure` → `other`)만 다름. 4칸은 창 아래 끝 줄 0–3에 대각선으로 늘어선 칸으로, 칸 가운데가 삼각형 변 위에 놓여 위쪽 면이 칸에 드는지가 갈립니다(추정: 시제품 float64, provider float32 좌표의 경계 판정). 대조 스크립트는 `research/yard_surface/compare_provider.py --rebuild --cells`입니다.
+- ✔ 다각형을 칸에 다시 칠해 시제품의 `*.surface.json`과 견준 같은 종류 비율: kaarfor 리옹 0.9953, stokes 칼레 0.9921, globeur 보르도 0.9971, 함부르크 cont_port 0.9964, eco 보르도 0.9949, ms_stein 오슬로 0.9895, agronord 에스비에르 0.9910, 톨게이트 `04df141890370001`(`--margin-m 30`) 0.9964. 다른 칸은 모두 다각형 만들기에서 나옵니다(칸 판정은 같음). 칸 판정과 견주면 provider 다각형이 0.9843–0.9964, 시제품 다각형이 0.9818–0.9925로 provider 쪽이 칸에 더 가깝습니다. 차이의 대부분은 창 가장자리(시제품 contour는 끝 칸 가운데에서 끊고 provider는 칸 끝까지 감)와 작은 고리(톨게이트 다각형 274개 대 160개)입니다. 지붕 IoU 0.9856–1.0.
+- ✔ 시제품의 게임 자료 대조를 provider 출력으로 다시 돌린 값이 시제품과 같거나 0.01 안입니다: 자리 상자 포장 비율(kaarfor·stokes·globeur·cont_port 1.0, eco 0.914, ms_stein·agronord는 자갈·흙 야드), 입구 차로 끝 8 m(1.0, agronord 0.3 포장·0.9 포장+자갈흙), 둘레 prefab 내비 곡선(0.993–1.0), 톨게이트 내비 곡선 0.9995, UI 지도 다각형 색별 비율.
+- ✔ C6 7곳(`--export-yard`)에서 세 칸을 잘라 낸 내용이 수정 전 빌드 출력과 바이트 단위로 같습니다(`created` 말고).
+- ✔ `--yard-selftest`: 합성 입력 6항목(텍스처 이름 규칙, 섞기 짝, 연석 섬·상자·잔디·섞기 반쪽·지붕 아래, 넓이, 고리 방향, 도로 띠와 지형 quad; 기대값은 손으로 푼 값)과 게임 폴더가 있으면 게임 자료 3항목(kaarfor 리옹·stokes 칼레의 모든 자리 상자 표본이 포장, 톨게이트 내비 곡선 점의 99 % 이상이 포장), 모두 53항목 통과.
+- ✔ 기존 점검: 수정 전 빌드와 새 빌드의 `--junction-selftest --out`(차로·scene 파일 14개)과 `--sign-selftest --out`(4개)이 바이트 단위로 같고 실패 0, stdout은 시간·임시 파일 경로·캐시 줄 말고 같습니다. `--follow-selftest`, `--route-selftest`, `--game-route-selftest` 통과.
+
+**한계**
+
+- 게임 안에서 본 것과 맞춰 본 것은 없습니다 △. 규칙은 텍스처 이름과 높이로만 가릅니다.
+- 섞기 짝에 투명 텍스처가 있거나 두 종류가 같으면 섞지 않습니다. 도로가 겹치면 uid 순서로 뒤의 것이 덮습니다.
+- 바닥 면 없이 지붕만 있는 건물은 지붕 아래가 땅으로 나옵니다(위 "쓰는 쪽").
 
 ## 한계·미검증
 
