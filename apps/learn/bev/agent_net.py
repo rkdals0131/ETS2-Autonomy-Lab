@@ -7,7 +7,9 @@ AgentForecaster:
 - relations are relative poses: for a target agent i and a source token j, the source's position
   in i's frame, the cos / sin of the heading difference and the distance (QCNet-style), embedded by
   an MLP and added to the source token as keys and values;
-- `layers` rounds of: agent <- its `neighbours` nearest map tokens, agent <- all agents;
+- `layers` rounds of: agent <- its `neighbours` nearest map tokens (by centroid; among tokens at the
+  same distance the lower token index, so the token order of bev/agents.tensorize decides: a lane
+  chunk and its scene lines often share a centroid), agent <- all agents;
 - decoder: K mode queries per agent (agent token + a learned mode embedding) attend to the agent's
   map neighbours, then to each other (CrossAttnLayer over the K modes), and an MLP gives the
   residual to constant velocity in the agent's frame for every step and a mode logit.
@@ -45,6 +47,16 @@ def rel_edges(tgt, src):
     dyaw = src[..., 2] - tgt[..., 2, None]
     dist = torch.sqrt(lx * lx + ly * ly + 1e-6)
     return torch.stack([lx / EDGE_SCALE_M, ly / EDGE_SCALE_M, torch.cos(dyaw), torch.sin(dyaw), dist / EDGE_SCALE_M], -1)
+
+
+def nearest(d2, k):
+    """The k smallest values of d2 [..., N] and their indices, the lower index first among equal values."""
+    # ONNX TopK keeps the lower index first among equal values (operator spec); torch.topk on the CPU does not,
+    # and the TorchScript exporter has no stable Sort.
+    if torch.onnx.is_in_onnx_export():
+        return torch.topk(d2, k, dim=-1, largest=False)
+    d2s, order = torch.sort(d2, dim=-1, stable=True)
+    return d2s[..., :k], order[..., :k]
 
 
 def _mlp(i, d):
@@ -110,8 +122,7 @@ class AgentForecaster(nn.Module):
         m_tok = m_tok + self.map_attr(m_attr)
         d2 = (a_pose[:, :, None, :2] - m_pose[:, None, :, :2]).pow(2).sum(-1)
         d2 = d2.masked_fill(~m_mask[:, None, :], float("inf"))
-        nn_ = min(self.neighbours, m_mask.shape[1])
-        dist, nbr = torch.topk(d2, nn_, dim=-1, largest=False)
+        dist, nbr = nearest(d2, min(self.neighbours, m_mask.shape[1]))
         nmask = torch.isfinite(dist) & a_mask[..., None]
         gather = lambda t: torch.gather(t[:, None].expand(-1, a, -1, -1), 2, nbr[..., None].expand(-1, -1, -1, t.shape[-1]))
         n_pose = gather(m_pose)

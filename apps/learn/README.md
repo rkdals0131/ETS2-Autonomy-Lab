@@ -713,11 +713,12 @@ cd apps/learn
 
 세계 모델 2a단계([docs/46](../../docs/learning/46_learning_direction_v2.md))입니다. 접힌 픽셀 미래 점유 머리(S65, 기준선을 넘지 못함)를 대신해, 주변 차마다 K개 미래 궤적과 그 확률을 냅니다. C10 격자·`occupancy` 지표·`eval_world`의 기준선 파일을 그대로 쓰려고 `bev/`에 두었습니다.
 
-    .venv-cuda/Scripts/python -m unittest bev.test_agents -v                       # 손으로 푼 시험 12
+    .venv-cuda/Scripts/python -m unittest bev.test_agents -v                       # 손으로 푼 시험과 ONNX 대조 시험
     .venv-cuda/Scripts/python -m bev.train_agents tensorize --jobs 12              # C7 v3 -> runs/bev/agents/tensors/<기록>.npz (CPU)
     .venv-cuda/Scripts/python -m bev.train_agents train --run runs/bev/agents/<이름> [--epochs 40] [--resume] [--device cpu]
     .venv-cuda/Scripts/python -m bev.train_agents eval --run runs/bev/agents/<이름> --baselines runs/bev/wm/a_cv/eval --jobs 8
     .venv-cuda/Scripts/python -m bev.train_agents report --run runs/bev/agents/<이름> --baselines runs/bev/wm/a_cv/eval
+    .venv-cuda/Scripts/python -m bev.train_agents export --run runs/bev/agents/<이름> [--out onnx]  # ONNX + 대조 관문 + CPU 지연
 
 **입력**
 - 차량 토큰은 최대 64개입니다. 슬롯 0은 자차로, 문맥으로만 씁니다.
@@ -749,6 +750,24 @@ cd apps/learn
 - 검증 minADE는 2.98 → 2.08 m, minFDE는 7.12 → 4.95 m입니다.
 - 학습 7–9 표본/s, 추론 35 ms/표본(CPU)이고, tensorize는 11편에 160 s(작업 프로세스 4개)입니다.
 - 이 실행은 배선을 확인한 것이고, 판정은 GPU 전체 학습 뒤에 합니다. GPU에서 epoch 30–60 s, 40 epoch 20–40분, 메모리 2–3 GB로 어림했습니다 △(첫 epoch의 `epoch_s`, `peak_mib`가 `metrics.jsonl`에 남음).
+
+**ONNX 내보내기**(`export`, `bev/agents_onnx.py`)
+- `<run>/<out>/<run 이름>.onnx`와 `parity.json`을 씁니다. opset 17, TorchScript 내보내기, 배치 축만 동적입니다.
+  - 입력은 `agent_net.INPUTS` 8개이고 칸 수는 학습과 같은 고정값입니다(차 64, 지도 256, 조각당 점 10). 실수는 float32, 마스크는 bool입니다.
+  - 출력은 `traj [N, 64, K, 12, 2]`(자차 좌표계)와 `logits [N, 64, K]`입니다. 메타데이터에 모양, 좌표계, 체크포인트를 적습니다.
+- 대조 관문: run의 검증 기록에서 `--parity-every`번째(기본 20) 표본마다 한 장면씩, 그리고 7장면 묶음 하나로 onnxruntime(CPU)과 torch(CPU, float32)를 비교합니다.
+  - 유효한 차 칸(`a_mask`)에서 궤적 최대 차 ≤ `--tol-traj`(기본 1e-3 m), 모드 확률 최대 차 ≤ `--tol-prob`(기본 1e-4), 모든 출력이 유한해야 통과입니다.
+  - 실패하면 `<run 이름>.failed.onnx`로 남기고 코드 1로 끝납니다. 통과하면 onnxruntime CPU 1·4 스레드에서 한 장면씩 300번 잰 중앙값과 p99를 적습니다.
+- 지도 이웃 고르기: 같은 거리의 지도 토큰 가운데 번호가 낮은 것을 고릅니다(`agent_net.nearest`).
+  - 차로 조각과 그 scene line이 같은 중심을 갖는 일이 흔합니다. 검증 표본 86개 중 64개, 유효한 차 행의 30 %에서 32번째 이웃 경계에 동률이 있었습니다 ✔.
+  - ONNX `TopK`와 CUDA의 `torch.topk`는 낮은 번호를 고르지만 CPU의 `torch.topk`는 그렇지 않아, 예전 ONNX가 CPU torch와 최대 2.8 m 달랐습니다. 지금은 torch가 안정 정렬로 같은 규칙을 씁니다.
+  - 학습·평가는 CUDA였으므로 k6r의 GPU 출력은 그대로입니다: 검증 4,271표본 70,918칸에서 고치기 전과 뒤의 차가 최대 8.4e-5 m입니다 ✔.
+  - 살아 있는 스택의 입력 조립도 `tensorize`와 같은 지도 토큰 순서를 지켜야 같은 이웃이 골라집니다.
+- k6r(`runs/bev/agents/k6r/onnx-parity/`, 5.0 MB): 대조 PASS(검증 215표본 3,562칸과 7장면 묶음, 궤적 7.6e-5 m, 모드 확률 9.2e-7) ✔.
+  - onnxruntime CPU 한 장면 중앙값/p99: 1 스레드 73.8/88.2 ms, 4 스레드 36.2/50.3 ms입니다. 다른 서브에이전트의 빌드·배치가 같이 돌던 때입니다.
+- 학습과 내보낸 모델의 입력 차이
+  - 학습 텐서는 `m_pts`, `m_attr`를 float16으로 저장합니다. float32로 넣어도 출력 차는 칸당 최대 4 mm입니다(검증 28표본 439칸) ✔.
+  - 평가(`eval`)는 CUDA bf16 autocast이고 ONNX는 float32입니다. 칸마다 차가 중앙값 0.09 m, 최대 3.1 m이지만 검증 minADE는 0.8815 → 0.8812 m, 놓침은 24.46 % → 24.40 %로 거의 같습니다 ✔.
 
 ## 빠진 것
 

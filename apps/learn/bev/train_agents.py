@@ -4,6 +4,7 @@
     .venv-cuda/Scripts/python -m bev.train_agents train --run runs/bev/agents/k6 [--epochs 40] [--resume]
     .venv-cuda/Scripts/python -m bev.train_agents eval --run runs/bev/agents/k6 --baselines runs/bev/wm/a_cv/eval
     .venv-cuda/Scripts/python -m bev.train_agents report --run runs/bev/agents/k6
+    .venv-cuda/Scripts/python -m bev.train_agents export --run runs/bev/agents/k6 [--out onnx]
 
 tensorize  every recording's samples.jsonl with objects_future -> <tensors>/<recording>.npz (CPU, may
            run beside the game); the `line` predictor's per-agent minimum ADE / FDE is computed here
@@ -26,6 +27,8 @@ eval       on the held-out recordings: per-agent minADE_K / minFDE_K / miss rate
 report     <run>/<eval-dir>/report.json and report.md, the model counted at each step's threshold;
            go = the model's corridor miss rate is below `line`'s and its new IoU above `line`'s at
            every report horizon.
+export     <run>/<out>/<run name>.onnx and parity.json, exit code 1 unless onnxruntime matches torch
+           on held-out samples (bev/agents_onnx.py)
 """
 import argparse
 import json
@@ -583,7 +586,7 @@ def report(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stage", choices=("tensorize", "train", "eval", "report"))
+    ap.add_argument("stage", choices=("tensorize", "train", "eval", "report", "export"))
     ap.add_argument("--run")
     ap.add_argument("--root", default=str(GAME_ROOT), help="folders with samples.jsonl and bev_cache")
     ap.add_argument("--tensors", default=str(TENSORS))
@@ -630,6 +633,11 @@ def main(argv=None):
     ap.add_argument("--eval-dir", default="eval", help="eval / report folder under --run")
     ap.add_argument("--every", type=int, default=1, help="eval: every k-th held-out sample (smoke runs)")
     ap.add_argument("--limit", type=int, default=0, help="eval: at most this many per held-out recording")
+    ap.add_argument("--out", default="onnx", help="export: folder under --run")
+    ap.add_argument("--parity-every", type=int, default=20, help="export: every k-th held-out sample for the parity check")
+    ap.add_argument("--tol-traj", type=float, default=None, help="export: m, largest trajectory difference on valid slots")
+    ap.add_argument("--tol-prob", type=float, default=None, help="export: largest mode probability difference on valid slots")
+    ap.add_argument("--latency-calls", type=int, default=300)
     args = ap.parse_args(argv)
     if args.stage == "tensorize":
         names = [n for n in args.names.split(",") if n] or sorted(p.name for p in pathlib.Path(args.root).iterdir()
@@ -640,6 +648,13 @@ def main(argv=None):
         ap.error("--run is required")
     if args.stage == "train":
         return train(args)
+    if args.stage == "export":
+        from bev import agents_onnx
+        _, code = agents_onnx.export_run(args.run, args.checkpoint, args.out, args.parity_every,
+                                         agents_onnx.TOL_TRAJ_M if args.tol_traj is None else args.tol_traj,
+                                         agents_onnx.TOL_PROB if args.tol_prob is None else args.tol_prob,
+                                         calls=args.latency_calls)
+        return code
     if args.stage == "eval":
         eval_stage(args)
     else:

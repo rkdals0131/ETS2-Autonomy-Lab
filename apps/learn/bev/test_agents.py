@@ -3,6 +3,7 @@
     .venv-cuda/Scripts/python -m unittest bev.test_agents -v
 """
 import math
+import pathlib
 import unittest
 
 import numpy as np
@@ -10,7 +11,7 @@ import torch
 
 from bev import agents as AG
 from bev import grid as G
-from bev.agent_net import AgentForecaster, INPUTS, agent_weights, loss_fn, target_mask
+from bev.agent_net import AgentForecaster, INPUTS, agent_weights, loss_fn, nearest, target_mask
 from bev.train_agents import at_thresholds, pick_thresholds, threshold_counts
 
 T = AG.TIMES
@@ -334,6 +335,50 @@ class Network(unittest.TestCase):
             opt.step()
         self.assertGreater(float(ade0), 5.0)
         self.assertLess(float(ade), 1.0)
+
+
+def tied_map_scene(seed=0, agents=8, tokens=AG.M_MAX):
+    """Agents among map tokens that come in groups of four at the same pose with different attributes
+    (a lane chunk and its scene lines share their points), so the neighbour cut falls inside a group."""
+    g = torch.Generator().manual_seed(seed)
+    b = {"a_feat": torch.randn(1, agents, AG.AGENT_F, generator=g) * 0.3,
+         "a_pose": torch.cat([torch.rand(1, agents, 2, generator=g) * 60 - 30, torch.rand(1, agents, 1, generator=g) * 6 - 3], -1),
+         "a_mask": torch.ones(1, agents, dtype=torch.bool),
+         "m_pts": torch.randn(1, tokens, AG.MAP_POINTS, AG.MAP_PT_F, generator=g) * 0.5,
+         "m_pmask": torch.ones(1, tokens, AG.MAP_POINTS, dtype=torch.bool),
+         "m_attr": torch.zeros(1, tokens, AG.MAP_ATTR_F),
+         "m_pose": (torch.rand(1, tokens // 4, 3, generator=g) * 80 - 40).repeat_interleave(4, 1),
+         "m_mask": torch.ones(1, tokens, dtype=torch.bool)}
+    b["m_attr"][0, torch.arange(tokens), torch.arange(tokens) % 4] = 1.0
+    b["a_mask"][0, -2:] = False
+    b["m_mask"][0, -16:] = False
+    return b
+
+
+class Neighbours(unittest.TestCase):
+    def test_equal_distances_take_the_lower_index(self):
+        d2 = torch.tensor([[4.0, 1.0, 9.0, 1.0, 1.0, math.inf]])
+        dist, nbr = nearest(d2, 2)
+        self.assertEqual(nbr.tolist(), [[1, 3]])
+        self.assertEqual(dist.tolist(), [[1.0, 1.0]])
+        self.assertEqual(nearest(d2, 5)[1].tolist(), [[1, 3, 4, 0, 2]])
+
+    def test_onnx_matches_torch_with_tied_map_tokens(self):
+        import tempfile
+        import onnxruntime as ort
+        from bev import agents_onnx
+        torch.manual_seed(0)
+        net = AgentForecaster(d=32, layers=1, heads=4, modes=3, neighbours=6).eval()
+        b = tied_map_scene()
+        feed = {k: b[k].numpy() for k in INPUTS}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = agents_onnx.export(net, pathlib.Path(tmp) / "t.onnx", feed, {"contract": "test"})
+            traj, logits = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(None, feed)
+        with torch.no_grad():
+            tt, tl = net(*[b[k] for k in INPUTS])
+        valid = feed["a_mask"]
+        self.assertLess(float(np.abs(traj - tt.numpy())[valid].max()), 1e-4)
+        self.assertLess(float(np.abs(logits - tl.numpy())[valid].max()), 1e-4)
 
 
 if __name__ == "__main__":
