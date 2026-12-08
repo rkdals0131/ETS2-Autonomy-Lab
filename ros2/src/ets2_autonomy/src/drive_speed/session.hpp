@@ -6,6 +6,7 @@
 #include "control/acc_mass_prior.hpp"
 #include "control/autopilot.hpp"
 #include "control/junction_turn.hpp"
+#include "control/mppi_drive.hpp"
 #include "control/planner_cap.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "control/stop_point.hpp"
@@ -61,6 +62,9 @@ struct DriveSession : virtual DriveNode {
     std::shared_ptr<const drive_io::Publisher<nav_msgs::msg::Path>> lane_path;
     static constexpr uint64_t lane_end_id=lane_end_lead_id,stop_point_id=stop_point_lead_id; // stop_point.hpp
     double resume_speed=0; // the set speed of the last session, for a resume after a pause
+    // MPPI drives (mppi_drive, control/mppi_drive.hpp): the planner's answers on /ets2/planning/mppi, for all
+    // sessions; mppi_driving: its controls drove the last frame.
+    bool mppi_drive=false,mppi_driving=false;mppi::Settings mppi_settings;mppi::State mppi_state;
     // The planner's stop point (/ets2/planning/stop, stop_point.hpp), on the same clock and for all
     // sessions: in force until a newer message cancels it. Without messages nothing changes.
     // The same stop on the lane files beside the followed one (other_path_id/other_s) is used after a

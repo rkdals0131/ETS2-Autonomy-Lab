@@ -467,7 +467,7 @@ End DriveSession::session(double set_speed) {
         // Start mode: a fixed lane that the truck left is not coming back.
         if(lcc_state==Lcc::Search && lane && !resident && !acc) throw std::runtime_error("LCC lane reference lost; releasing assistance");
         const bool steering=lcc_state==Lcc::Active,lane_frame=lane && (fit.on_lane || steering);
-        if(!steering) eps.reset();
+        if(!steering && !mppi_driving) eps.reset();
         LaneMerge::Reference reference{0,0,0};
         double wheel_angle=0,wheel_rate=0;
         if(lane) {
@@ -779,6 +779,34 @@ End DriveSession::session(double set_speed) {
         }
         const auto lead=leads.update(lead_id,lead_gap,lead_speed,std::chrono::duration<double>(now-started).count(),{},lead_combination);
         last_lead=lead;
+        // MPPI (control/mppi_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
+        std::optional<DirectControl::Now> mppi_now;
+        if(mppi_drive) {
+            mppi::Frame f;
+            f.drive=true;f.answer=mppi_state.answer.has_value();f.invalid=mppi_state.invalid;f.child_alive=mppi_state.child_alive;
+            if(f.answer) {f.planner_drive=mppi_state.answer->mode=="drive";f.answer_age_s=double(steady_ns()-mppi_state.answer->stamp_ns)/1e9;}
+            f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;
+            f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.drive->steering_applied);
+            const auto why=mppi::gate(f,mppi_settings);
+            if(why==mppi::Why::Drives) mppi_now=mppi_state.answer->controls.at(f.answer_age_s);
+            const std::string branch=f.answer?mppi_state.answer->branch:std::string();
+            if(mppi_state.changed(why)) {
+                if(mppi_now) std::cout<<"MPPI drives: branch "<<branch<<", answer "<<std::lround(f.answer_age_s*1000)<<" ms old"<<std::endl;
+                else {
+                    std::cout<<"MPPI does not drive: "<<mppi::why_name(why);
+                    if(why==mppi::Why::Stale) std::cout<<" (answer "<<std::lround(f.answer_age_s*1000)<<" ms old, at most "<<std::lround(mppi_settings.max_age_s*1000)<<")";
+                    else if(why==mppi::Why::ChildExit && !mppi_state.child_error.empty()) std::cout<<" ("<<mppi_state.child_error<<")";
+                    else if(why==mppi::Why::Invalid) std::cout<<" ("<<mppi_state.invalid_why<<")";
+                    std::cout<<"; the ACC and LCC drive"<<std::endl;
+                }
+            }
+            dbg.mppi={{"why",mppi::why_name(why)},{"age_s",f.answer?nlohmann::json(std::round(f.answer_age_s*1000)/1000):nlohmann::json()},{"branch",branch}};
+            if(mppi_now) {
+                dbg.mppi["steer"]=direct_steer(*mppi_now);dbg.mppi["accel"]=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
+                dbg.mppi["solve_ms"]=std::isfinite(mppi_state.answer->solve_ms)?nlohmann::json(mppi_state.answer->solve_ms):nlohmann::json();
+            }
+        }
+        mppi_driving=mppi_now.has_value();
         ets2_msgs::msg::DriveCommand command;
         command.owner=owner;command.epoch=epoch;command.sequence=++sequence;
         command.sent_steady_ns=steady_ns();
@@ -791,6 +819,7 @@ End DriveSession::session(double set_speed) {
             command.steering=float(eps.command(steering_target,steering_rate,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings)));
         } else if(!steering && steer_out.hold_wheel && lcc && !driver_steering)
             command.steering=float(wheel_hold_input(settings->relative_steering,frame.drive->steering_applied,frame.vehicle->speed_mps));
+        if(mppi_now) command.steering=float(eps.command(direct_steer(*mppi_now),mppi_now->rate,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings)));
         // The PID (speed_pid.hpp); the MPC below replaces its pedals.
         const auto effort=speed_pid.update(speed_target,frame.vehicle->speed_mps,dt,
             {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});
@@ -815,6 +844,11 @@ End DriveSession::session(double set_speed) {
                 dbg.resume=release.why;
             }
             in.resume=(std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2) || stop_frame.resume || release.resume;
+            // MPPI's request goes to the allocator; one to move out of HOLD also resumes the ACC.
+            if(mppi_now) {
+                in.accel_request_mps2=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
+                if(in.accel_request_mps2>0 && acc_mpc.output().mode==AccMpc::Hold) in.resume=true;
+            }
             in.engine_rpm=frame.vehicle->engine_rpm;
             in.gear=frame.actuation && now-frame.actuation_time<=200ms && frame.actuation->engine_gear_available?frame.actuation->engine_gear:0;
             // Mass estimator: grade (NaN unknown), the prior (acc_mass_prior.hpp: the truck
@@ -870,7 +904,7 @@ End DriveSession::session(double set_speed) {
         // not in the ACC's emergency, not with a vehicle lead within 5 m beyond its end: the ACC's pedals then.
         const double creep_end=lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
                                ?junction_turns.lane_s(*lane,junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
-        const bool creeping=acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
+        const bool creeping=!mppi_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
                             && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                             && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
         // The planner's creep (C9 junction entry, junction_yield.hpp): its yield line (reason 4) moved
@@ -878,7 +912,7 @@ End DriveSession::session(double set_speed) {
         // same pedals, to the line given (the same exceptions).
         const double planner_creep_end=planner_line && stop_points.active() && stop_points.stop().reason==4 && planner_cap_now<=1.05 && std::isfinite(line_ahead_m)
                                        ?line_ahead_m-front_offset-settings->stop_margin_m:NAN;
-        const bool planner_creeping=!creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
+        const bool planner_creeping=!mppi_now && !creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
                                     && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                                     && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,planner_creep_end)+5);
         if(creeping || planner_creeping) {

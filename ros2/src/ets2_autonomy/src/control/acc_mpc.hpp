@@ -36,6 +36,10 @@ public:
         bool actuation_valid=false;double throttle_applied=0,brake_applied=0;int32_t retarder_applied=-1; // NaN/-1: own command
         // The acceleration ceiling and the ramp to a lower set speed (driving_style.hpp); NaN: the controller's own.
         double accel_max_mps2=NAN,set_speed_down_mps2=NAN;
+        // An acceleration request in place of the MPC's (drive_speed's mppi_drive), NaN none: the allocator
+        // spends it as the MPC's own. At standstill a request of at most 0 gets the HOLD brake (0.2) instead:
+        // the game's automatic gearbox creeps at idle.
+        double accel_request_mps2=NAN;
     };
     struct Output {
         double throttle=0,brake=0;int32_t retarder_step=0;bool engine_brake=false;
@@ -69,6 +73,7 @@ public:
         u.pitch_rad=in.pitch_rad;u.mass_prior_kg=in.mass_prior_kg; // NaN means unknown in the contract
         u.actuation_valid=in.actuation_valid;u.throttle_applied=in.throttle_applied;u.brake_applied=in.brake_applied;u.retarder_applied=in.retarder_applied;
         u.accel_max_mps2=in.accel_max_mps2;u.set_speed_down_mps2=in.set_speed_down_mps2;
+        u.accel_request=std::isfinite(in.accel_request_mps2);u.accel_request_mps2=in.accel_request_mps2;
         controller_->setExternalInputs(&u);controller_->step();
         const auto& y=controller_->getExternalOutputs();
         output_=checked({y.throttle,y.brake,y.retarder_step,y.engine_brake,y.a_des_mps2,y.mode,y.mass_est_kg,y.mass_sigma_kg,y.mass_valid,y.brake_scale},output_);

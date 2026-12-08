@@ -1,0 +1,41 @@
+// The ACC's external acceleration request (acc_mpc.hpp accel_request_mps2, drive_speed's mppi_drive): the
+// allocator spends it in place of the MPC's own, and at standstill a request of at most 0 holds with the
+// HOLD brake 0.2.
+#include "control/acc_mpc.hpp"
+#include <gtest/gtest.h>
+#include <cmath>
+
+namespace {
+// n controller steps from step `from` on (the controller holds its output for a time it has already stepped).
+AccMpc::Output steps(AccMpc& acc,AccMpc::Input in,int n,int from=0) {
+    AccMpc::Output out;
+    for(int k=from;k<from+n;++k) out=acc.update(in,k*AccMpc::period_s);
+    return out;
+}
+AccMpc::Input cruising(double request) {
+    AccMpc::Input in;in.enable=true;in.set_speed_mps=20;in.ego_speed_mps=20;in.gear=12;in.engine_rpm=1200;in.accel_request_mps2=request;
+    return in;
+}
+} // namespace
+
+TEST(AccRequest,ReplacesTheMpcsAcceleration) {
+    AccMpc braking,pulling,own;
+    // At its set speed the MPC asks for about 0; the request -2 brakes, +0.5 pulls.
+    const auto b=steps(braking,cruising(-2),20);
+    EXPECT_DOUBLE_EQ(b.a_des_mps2,-2);EXPECT_EQ(b.throttle,0);EXPECT_GT(b.brake+b.retarder_step,0);
+    const auto p=steps(pulling,cruising(.5),20);
+    EXPECT_DOUBLE_EQ(p.a_des_mps2,.5);EXPECT_GT(p.throttle,0);EXPECT_EQ(p.brake,0);
+    const auto o=steps(own,cruising(NAN),20);
+    EXPECT_LT(std::abs(o.a_des_mps2),.3);
+}
+
+TEST(AccRequest,HoldsAtStandstill) {
+    AccMpc acc;
+    auto in=cruising(-.1);in.ego_speed_mps=0;in.set_speed_mps=0;in.gear=1;in.engine_rpm=700;
+    const auto held=steps(acc,in,20);
+    EXPECT_DOUBLE_EQ(held.brake,.2);EXPECT_EQ(held.throttle,0);EXPECT_DOUBLE_EQ(held.a_des_mps2,0);
+    // A request to move off is spent from standstill even with the set speed 0 (the MPC's HOLD).
+    in.accel_request_mps2=.5;
+    const auto moving=steps(acc,in,5,20);
+    EXPECT_DOUBLE_EQ(moving.a_des_mps2,.5);EXPECT_GT(moving.throttle,0);EXPECT_EQ(moving.brake,0);
+}

@@ -131,6 +131,8 @@ struct Frame {
     // Turn conflicts (docs/43 C9-5, junction_turn.hpp): the decision's record (null: none), and whether the
     // stop line given is a junction turn's wait line (nearer than the planner's), from the reference point.
     nlohmann::json prediction;bool turn_wait=false;double turn_line_m=NAN;
+    // MPPI (mppi_drive, control/mppi_drive.hpp): why it drives or not, the answer's age and branch, the controls applied (null: off).
+    nlohmann::json mppi;
     // The lane in use and the provider's files.
     bool lane=false;long long path_id=0,revision=0;int side=0;std::string end_reason;
     double start_s=NAN,progress_m=NAN,provider_s=NAN,distance_m=NAN,remaining_m=NAN,width_m=NAN;

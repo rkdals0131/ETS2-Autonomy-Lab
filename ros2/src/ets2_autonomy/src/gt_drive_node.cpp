@@ -261,16 +261,8 @@ int GtDrive::run() {
         // known stays, and without one the session waits for a good copy.
         config=drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/sensors/config",rclcpp::QoS(1).transient_local(),[&](std_msgs::msg::String::SharedPtr msg) {
             try {
-                const auto data=nlohmann::json::parse(msg->data);double front=0;
-                std::map<uint32_t,AxleWheel> wheels;
-                for(const auto& w:data.at("vehicle").at("wheels")) {
-                    const AxleWheel wheel{w.at("position_base_m").at(0).template get<double>(),w.value("steerable",false),w.value("liftable",false)};
-                    if(!std::isfinite(wheel.x)) throw std::runtime_error("nonfinite wheel position");
-                    wheels[w.at("index").template get<uint32_t>()]=wheel;
-                    if(wheel.steerable) front=std::max(front,wheel.x);
-                }
-                if(!std::isfinite(front) || front<=0) throw std::runtime_error("no steering axle");
-                live.front_axle=front;live.axle_wheels=std::move(wheels);
+                auto axles=axle_config(nlohmann::json::parse(msg->data));
+                live.front_axle=axles.front_axle;live.axle_wheels=std::move(axles.wheels);
                 live.liftable=std::any_of(live.axle_wheels.begin(),live.axle_wheels.end(),[](const auto& w){return w.second.liftable;});
             } catch(const std::exception& e) {
                 std::cerr<<"Ignored /ets2/sensors/config ("<<e.what()<<"; "<<msg->data.size()<<" bytes, starts '"<<msg->data.substr(0,40)<<"'); "
@@ -369,6 +361,16 @@ int GtDrive::run() {
     // files, the lane change, the stop point, the frame's time), every 0.5 s in the standby and once at
     // each session end. On by default (debug:=false: none).
     debug_on=node->declare_parameter("debug",true);
+    // mppi_drive (default false; the launcher's MPPI switch on drive): the planner's MPPI answers (its mppi:=drive)
+    // steer and accelerate in place of LCC and the ACC while they are fresh (mppi_max_age_s), else the ACC and LCC
+    // drive (control/mppi_drive.hpp's gate, every change of the reason in the log).
+    mppi_drive=node->declare_parameter("mppi_drive",false);
+    mppi_settings.max_age_s=node->declare_parameter("mppi_max_age_s",mppi_settings.max_age_s);
+    if(!std::isfinite(mppi_settings.max_age_s) || mppi_settings.max_age_s<=0) throw std::runtime_error("mppi_max_age_s must be finite and positive");
+    auto mppi_sub=mppi_drive?drive_io::subscribe<std_msgs::msg::String>(*node,"/ets2/planning/mppi",rclcpp::QoS(10),[&](std_msgs::msg::String::SharedPtr m) {
+        try {mppi_state.receive(nlohmann::json::parse(m->data));} catch(const std::exception& e) {mppi_state.invalid=true;mppi_state.invalid_why=std::string("unreadable: ")+e.what();}
+    }):nullptr;
+    if(mppi_drive) std::cout<<"MPPI drive: the planner's answers on /ets2/planning/mppi steer and accelerate while at most "<<mppi_settings.max_age_s<<" s old"<<std::endl;
     debug_topic=drive_io::advertise<std_msgs::msg::String>(*node,"/ets2/drive/debug",rclcpp::QoS(10));
     // The last session's end for the standby's record.
     std::string last_end_reason,last_end_detail;Clock::time_point last_end_time{};

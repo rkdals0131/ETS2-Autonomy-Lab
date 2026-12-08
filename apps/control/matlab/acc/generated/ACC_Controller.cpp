@@ -32190,6 +32190,7 @@ namespace ets2
     double vrel;
     double x;
     bool a_ok;
+    bool request;
     bool b;
     bool lead_ok;
     bool locked;
@@ -33026,6 +33027,13 @@ namespace ets2
       ACC_Controller_DW.gear_t = std::fmin(ACC_Controller_DW.gear_t + 0.05, 10.0);
     }
 
+    request = ACC_Controller_U.enable && ACC_Controller_U.accel_request &&
+      std::isfinite(ACC_Controller_U.accel_request_mps2);
+    if (request) {
+      a_ok = ((ACC_Controller_U.accel_request_mps2 <= 0.0) &&
+              (ACC_Controller_DW.v < 0.1));
+    }
+
     if (a_ok) {
       ACC_Controller_DW.drv = false;
       ACC_Controller_DW.ret_dir = 0.0;
@@ -33041,12 +33049,13 @@ namespace ets2
       ACC_Controller_DW.mv_last_DSTATE[0] = std::fmin(std::fmax
         (ACC_Controller_DW.af, -1.5), 1.0);
       ACC_Controller_DW.mv_last_DSTATE[1] = 0.0;
-      if (ACC_Controller_Y.mode == 4) {
+      if ((ACC_Controller_Y.mode == 4) || request) {
         ACC_Controller_Y.brake = 0.2;
       }
     } else {
-      ACC_Controller_Y.a_des_mps2 = ACC_Controller_DW.mv_last_DSTATE[0] +
-        ACC_Controller_DW.mv_last_DSTATE[1];
+      ACC_Controller_Y.a_des_mps2 = request ?
+        ACC_Controller_U.accel_request_mps2 :
+        ACC_Controller_DW.mv_last_DSTATE[0] + ACC_Controller_DW.mv_last_DSTATE[1];
       a_ok = ((ACC_Controller_Y.mode == 6) || (ACC_Controller_DW.mv_last_DSTATE
                [1] < -0.301));
       if (locked && (ACC_Controller_DW.v > 3.0)) {

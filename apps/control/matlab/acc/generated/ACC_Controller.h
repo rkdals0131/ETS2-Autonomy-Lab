@@ -185,6 +185,8 @@ namespace ets2
       int32_t retarder_applied;        // '<Root>/retarder_applied'
       double accel_max_mps2;           // not finite or <= 0: acc_accel_max_default_mps2
       double set_speed_down_mps2;      // not finite or <= 0: acc_set_speed_down_default_mps2
+      bool accel_request;              // true: accel_request_mps2 replaces the MPC's acceleration
+      double accel_request_mps2;       // the allocator's request while accel_request (not finite: the MPC's)
     };
 
     // External outputs (root outports fed by signals with default storage)

@@ -5,6 +5,8 @@
 // response matched an effective wheelbase of 3.68 m against 3.805 m to the middle of the
 // drive and tag axles, i.e. the rear point sits 40 % of the way from drive to tag axle.
 // With the tag axle raised the yaw response matched the drive axle (3.158 m).
+#include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -48,4 +50,19 @@ inline bool lift_axle_down(const std::map<uint32_t,AxleWheel>& wheels,const std:
         if(const auto g=grounded.find(index);g!=grounded.end() && g->second) return true;
     }
     return false;
+}
+
+// The relay's /ets2/sensors/config (its "vehicle" "wheels": index, position_base_m, steerable, liftable): the
+// wheels and the foremost steering wheel's x. Throws on a copy without them.
+struct AxleConfig {double front_axle=0;std::map<uint32_t,AxleWheel> wheels;};
+inline AxleConfig axle_config(const nlohmann::json& data) {
+    AxleConfig out;
+    for(const auto& w:data.at("vehicle").at("wheels")) {
+        const AxleWheel wheel{w.at("position_base_m").at(0).template get<double>(),w.value("steerable",false),w.value("liftable",false)};
+        if(!std::isfinite(wheel.x)) throw std::runtime_error("nonfinite wheel position");
+        out.wheels[w.at("index").template get<uint32_t>()]=wheel;
+        if(wheel.steerable) out.front_axle=std::max(out.front_axle,wheel.x);
+    }
+    if(!std::isfinite(out.front_axle) || out.front_axle<=0) throw std::runtime_error("no steering axle");
+    return out;
 }
