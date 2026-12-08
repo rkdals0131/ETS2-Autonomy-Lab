@@ -432,40 +432,51 @@ class RoadMppi:
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
         pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None)
         chunks = W.lane_chunks(scene)
-        st = W.Stations.build(pf, scene, chunks)
+        lanes_dense = W.lane_points(scene)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
         cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks)
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
+        # One lookup and one transfer: the drive axle, the kept branch's probe, every hypothesis point, the lane points.
+        probe = self._probe_local(scene)
+        o0, n_o = 1 + len(probe), cen.shape[0] * cen.shape[1] if len(cen) else 0
+        q = pf.lookup(torch.as_tensor(np.concatenate([np.zeros((1, 2)), probe, cen.reshape(-1, 2), *(p for p, _ in lanes_dense[1])]),
+                                      dtype=torch.float32, device=dev))
+        n_p = len(q[0])
+        host = torch.cat((torch.stack(q).reshape(-1), torch.atan2(q[3][o0:o0 + n_o], q[2][o0:o0 + n_o]))).cpu().numpy()
+        hq = host[:4 * n_p].reshape(4, n_p)
+        s_ego, d_ego = float(hq[0, 0]), float(hq[1, 0])
+        probe_sd = (float(hq[0, 1]), float(hq[1, 1])) if len(probe) else None
+        st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
-        s_ego, d_ego = (float(v) for v in torch.stack(pf.lookup(torch.zeros((1, 2), device=dev))[:2])[:, 0].cpu())
         s_front0 = s_ego + SC.EGO_FRONT_M
         if len(cen):
-            q = pf.lookup(torch.as_tensor(cen.reshape(-1, 2), dtype=torch.float32, device=dev))
-            s_o = q[0].reshape(len(cen), -1)
-            d_o = q[1].reshape(len(cen), -1)
-            ph = torch.atan2(q[3], q[2]).reshape(len(cen), -1).cpu().numpy()
+            s_o = q[0][o0:o0 + n_o].reshape(len(cen), -1)
+            d_o = q[1][o0:o0 + n_o].reshape(len(cen), -1)
+            s_oh = hq[0, o0:o0 + n_o].reshape(len(cen), -1)
+            d_oh = hq[1, o0:o0 + n_o].reshape(len(cen), -1)
+            ph = host[4 * n_p:].reshape(len(cen), -1)
             way = np.cos(yaw - ph) > math.cos(W.SAME_HEADING_RAD)
-            same = way[:, 0] & (np.abs(d_o[:, 0].cpu().numpy()) < W.SAME_OFFSET_M)
+            same = way[:, 0] & (np.abs(d_oh[:, 0]) < W.SAME_OFFSET_M)
             # Same-way objects behind the truck in its lane, and those entering its lane behind it, brake for
             # it: no occupancy and no headway. One in the next lane behind the axle keeps its occupancy: it
             # can be beside the tractor when a lane change moves over.
             half_lane = 0.5 * float(st.width[int(np.clip(round((s_ego - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))])
-            in_lane = np.abs(d_o.cpu().numpy()) < half_lane
+            in_lane = np.abs(d_oh) < half_lane
             first = in_lane.argmax(1)
             rows = np.arange(len(cen))
-            enters_behind = in_lane.any(1) & (s_o.cpu().numpy()[rows, first] < s_ego) & way[rows, first]
-            follower = (same & in_lane[:, 0] & (s_o[:, 0].cpu().numpy() < s_ego)) | enters_behind
+            enters_behind = in_lane.any(1) & (s_oh[rows, first] < s_ego) & way[rows, first]
+            follower = (same & in_lane[:, 0] & (s_oh[:, 0] < s_ego)) | enters_behind
         cover = self._cover(trailer)
         lead = ~follower
         raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev)
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
-                "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene}
+                "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -750,7 +761,7 @@ class RoadMppi:
         per = max(8, cfg.samples // n_b)
         now = float(scene.get("t", 0.0))
         pose = np.asarray(scene.get("pose") or [0.0, 0.0, 0.0], dtype=np.float64)
-        kept = self._kept(br, pf, pose)
+        kept = self._kept(br, pf, w["probe_sd"])
         old = self.mem.means
         if kept is not None and br[kept].lateral != self.mem.branch[0]:
             # The route line moved under the kept branch: its lateral names shift by the same side.
@@ -851,16 +862,21 @@ class RoadMppi:
                      "crossing": int((~w["same"] & ~w["follower"]).sum()), "branch_terms": self.last_terms}
         return {"traj": rows, "lever": b.side, "controls": controls}
 
-    def _kept(self, br, pf, pose):
-        """The index of the branch kept from the last call: same longitudinal kind, the lateral target
-        nearest the remembered world probe (within 1.5 m), or None."""
+    def _probe_local(self, scene):
+        """The remembered world probe in the ego frame of the scene's pose ([1, 2]), or none ([0, 2])."""
         if self.mem.branch is None or self.mem.probe_world is None:
-            return None
+            return np.zeros((0, 2))
+        pose = np.asarray(scene.get("pose") or [0.0, 0.0, 0.0], dtype=np.float64)
         c, s = math.cos(pose[2]), math.sin(pose[2])
         dx, dy = self.mem.probe_world - pose[:2]
-        local = torch.tensor([[dx * c + dy * s, -dx * s + dy * c]], dtype=torch.float32, device=self.device)
-        sp, dp, _, _ = pf.lookup(local)
-        sp, dp = float(sp[0]), float(dp[0])
+        return np.array([[dx * c + dy * s, -dx * s + dy * c]])
+
+    def _kept(self, br, pf, probe_sd):
+        """The index of the branch kept from the last call: same longitudinal kind, the lateral target
+        nearest the remembered world probe (within 1.5 m), or None. probe_sd: the probe's (s, d)."""
+        if probe_sd is None:
+            return None
+        sp, dp = probe_sd
         k = int(np.clip(round((sp - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
         best, best_d = None, 1.5
         for i, b in enumerate(br):

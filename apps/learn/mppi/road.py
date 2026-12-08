@@ -289,7 +289,9 @@ class Stations:
     right_on: np.ndarray
 
     @staticmethod
-    def build(pf: PathFrame, scene, chunks=None) -> "Stations":
+    def build(pf: PathFrame, scene, chunks=None, lanes_dense=None, q=None) -> "Stations":
+        """lanes_dense: lane_points(scene); q: the path frame's (s, d, cos, sin) at its points, each [P]
+        (both computed here when not given)."""
         n = len(pf.s)
         width = np.full(n, np.nan)
         left = np.full(n, np.nan)
@@ -297,13 +299,12 @@ class Stations:
         junction = np.zeros(n, dtype=bool)
         own_cov = np.zeros(n, dtype=bool)
         on = {0: np.zeros(n, dtype=bool), 1: np.zeros(n, dtype=bool), -1: np.zeros(n, dtype=bool)}
-        lanes = [lane for lane in scene.get("lanes") or [] if len(lane.get("pts") or []) >= 2]
-        dense = [_densify(_polyline(lane["pts"]), STATION_M) for lane in lanes]
+        lanes, dense = lanes_dense or lane_points(scene)
         if dense:
-            allp = np.concatenate([p for p, _ in dense])
-            dev = pf.field.device
-            q = pf.lookup(torch.as_tensor(allp, dtype=torch.float32, device=dev))
-            sa, da, ca, sn = (x.double().cpu().numpy() for x in q)
+            if q is None:
+                allp = np.concatenate([p for p, _ in dense])
+                q = [x.cpu().numpy() for x in pf.lookup(torch.as_tensor(allp, dtype=torch.float32, device=pf.field.device))]
+            sa, da, ca, sn = (np.asarray(x, dtype=np.float64) for x in q)
             split = np.cumsum([len(p) for p, _ in dense])[:-1]
             parts = list(zip(np.split(sa, split), np.split(da, split), np.split(np.arctan2(sn, ca), split)))
         band_end = {1: {}, -1: {}}     # side (left +1) -> lane index -> the last s it is the adjacent lane at
@@ -379,6 +380,12 @@ class Stations:
         for k in range(n - 2, -1, -1):
             v[k] = min(v[k], math.sqrt(v[k + 1] ** 2 + 2 * PREVIEW_DECEL * STATION_M))
         return Stations(width, left, right, edge_left, edge_right, junction, v, covered, on[0], on[1], on[-1])
+
+
+def lane_points(scene):
+    """The scene's lanes with two points or more and each one's points every STATION_M with headings."""
+    lanes = [lane for lane in scene.get("lanes") or [] if len(lane.get("pts") or []) >= 2]
+    return lanes, [_densify(_polyline(lane["pts"]), STATION_M) for lane in lanes]
 
 
 # ---- Objects ------------------------------------------------------------------------------------
@@ -475,10 +482,14 @@ def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X
     if n_h == 0:
         return Raster(torch.zeros((1, h, w), dtype=torch.uint8, device=dev), x_range[0], y_range[0], cell,
                       torch.full((h, w), Raster.NEVER, dtype=torch.int16, device=dev))
-    c = torch.as_tensor(cen, dtype=torch.float32, device=dev)
-    a = torch.as_tensor(yaw, dtype=torch.float32, device=dev)
-    hl = torch.as_tensor(half[:, 0] + inflate, dtype=torch.float32, device=dev)[:, None]
-    hw = torch.as_tensor(half[:, 1] + inflate, dtype=torch.float32, device=dev)[:, None]
+    n = n_h * n_f
+    half_w = np.round(conflict_margin(np.arange(n_f) * dt) / dt).astype(int)
+    hi_lo = np.concatenate([np.minimum(n_f, np.arange(n_f) + half_w + 1), np.maximum(0, np.arange(n_f) - half_w)])
+    packed = torch.as_tensor(np.concatenate([np.asarray(cen, dtype=np.float64).ravel(), np.asarray(yaw, dtype=np.float64).ravel(), half[:, 0] + inflate,
+                                             half[:, 1] + inflate, np.asarray(crossing, dtype=np.float64), hi_lo]), dtype=torch.float32, device=dev)
+    c, a, hl, hw, crossing_t, hi_lo_t = torch.split(packed, [2 * n, n, n_h, n_h, n_h, 2 * n_f])
+    hi, lo = hi_lo_t.long().view(2, n_f)
+    c, a, hl, hw = c.view(n_h, n_f, 2), a.view(n_h, n_f), hl[:, None], hw[:, None]
     reach = int(math.ceil(float(np.hypot(half[:, 0] + inflate, half[:, 1] + inflate).max()) / cell)) + 1
     off = torch.arange(-reach, reach + 1, device=dev)
     oy, ox = torch.meshgrid(off, off, indexing="ij")
@@ -492,20 +503,20 @@ def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X
     inside = (along.abs() <= hl[..., None]) & (across.abs() <= hw[..., None]) & (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
     frame = torch.arange(n_f, device=dev)[None, :, None].expand_as(ix)
     flat = (frame * h + iy.clamp(0, h - 1)) * w + ix.clamp(0, w - 1)
-    exact = torch.zeros((n_f, h, w), dtype=torch.uint8, device=dev)
-    exact.view(-1).index_fill_(0, flat[inside], 1)
-    sel = inside & torch.as_tensor(crossing, device=dev)[:, None, None]
+    # Points outside a box go to one spare element past the frames.
+    size = n_f * h * w
+    exact = torch.zeros(size + 1, dtype=torch.uint8, device=dev)
+    exact.index_fill_(0, torch.where(inside, flat, size).reshape(-1), 1)
+    exact = exact[:size].view(n_f, h, w)
+    sel = inside & (crossing_t > 0.5)[:, None, None]
     # Margin: occupied by a crossing hypothesis at any frame within conflict_margin(t) of t; prefix[0] = 0.
-    cross = torch.zeros((n_f + 1, h, w), dtype=torch.uint8, device=dev)
-    cross[1:].view(-1).index_fill_(0, flat[sel], 1)
+    cross = torch.zeros(size + h * w + 1, dtype=torch.uint8, device=dev)
+    cross.index_fill_(0, torch.where(sel, flat + h * w, size + h * w).reshape(-1), 1)
+    cross = cross[:size + h * w].view(n_f + 1, h, w)
     assert n_f < 256
     prefix = torch.cumsum(cross, 0, dtype=torch.uint8)
-    t = np.arange(n_f) * dt
-    half_w = np.round(conflict_margin(t) / dt).astype(int)
-    hi = torch.as_tensor(np.minimum(n_f, np.arange(n_f) + half_w + 1), device=dev)
-    lo = torch.as_tensor(np.maximum(0, np.arange(n_f) - half_w), device=dev)
     occ = exact | ((prefix[hi] != prefix[lo]).to(torch.uint8) << 1)
-    first = torch.where(exact.amax(0) > 0, exact.argmax(0).to(torch.int16), torch.tensor(Raster.NEVER, dtype=torch.int16, device=dev))
+    first = torch.where(exact.amax(0) > 0, exact.argmax(0).to(torch.int16), torch.full((h, w), Raster.NEVER, dtype=torch.int16, device=dev))
     return Raster(occ, x_range[0], y_range[0], cell, first)
 
 
