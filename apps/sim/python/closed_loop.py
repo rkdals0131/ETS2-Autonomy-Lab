@@ -3,7 +3,7 @@
   closed_loop.py plan    --maps <dir> --out <plan.json> --policies teacher,teacher_b,replay,route_cv,rule_stop,
                          rule_stop_nolights,net=<model.pt>[,net2=<model.pt>] [--net-args "--score on"]
                          [city_batch.py plan's options]
-  closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>]
+  closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>] [--resident-provider]
   closed_loop.py summary --out <dir> [--plan <plan.json>]
 
 Every base run (city_batch.py plan: strip, route, start lane, seed, options) once per policy, in
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import gzip
 import json
 import math
@@ -104,53 +105,113 @@ def policy_command(r, out, python):
     raise SystemExit(f"unknown policy {p}")
 
 
+def repo_commit(exe):
+    """The commit and tracked-file changes sim_city writes into samples.meta.json, read once for the batch: an exe at
+    <repository>/apps/sim/<build folder>/sim_city.exe reads its repository's (city_sim.cpp write_samples_meta).
+    None for an exe elsewhere: it reads them itself."""
+    exe = Path(exe)
+    git = lambda *a: subprocess.run(["git", "-C", str(exe.parent), *a], capture_output=True, text=True)  # noqa: E731
+    top = git("rev-parse", "--show-toplevel")
+    if top.returncode or len(exe.parents) < 4 or exe.parents[2] != Path(top.stdout.strip()).resolve() / "apps":
+        return None
+    sha = git("rev-parse", "HEAD")
+    if sha.returncode:
+        return None
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    return ["--commit", sha.stdout.strip(), "--commit-dirty", "1" if dirty.returncode == 0 and dirty.stdout.strip() else "0"]
+
+
+def gzip_episode(folder):
+    """episode.jsonl -> episode.jsonl.gz; the seconds it took."""
+    started = time.time()
+    src = folder / "episode.jsonl"
+    if src.exists():
+        with src.open("rb") as fi, gzip.open(str(src) + ".gz", "wb", compresslevel=6) as fo:
+            shutil.copyfileobj(fi, fo)
+        src.unlink()
+    return time.time() - started
+
+
+class Providers:
+    """One resident map_lane_provider per job slot (--follow --snapshot - --serve <pipe>): the runs of a slot use it one
+    after another (sim_city --provider-pipe) instead of starting their own. Its log: <out>/provider-slot<n>.log."""
+
+    def __init__(self, dll, game, cwd, out, flags):
+        self.command = [str(Path(cwd) / "research/tools/dotnet10/dotnet.exe"), dll, "--game", game, "--follow", "--snapshot", "-", "--serve"]
+        self.cwd, self.out, self.flags, self.procs = cwd, out, flags, {}
+        self.env = {**CB._env(), "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
+
+    def pipe(self, slot):
+        name = f"ets2-sim-{os.getpid()}-{slot}"
+        p = self.procs.get(slot)
+        if p is None or p.poll() is not None:
+            log = open(self.out / f"provider-slot{slot}.log", "a", encoding="utf-8")
+            self.procs[slot] = subprocess.Popen(self.command + [name], cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                                env=self.env, creationflags=self.flags)
+            log.close()
+        return name
+
+    def close(self):
+        for p in self.procs.values():
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+
 def run(args):
     runs = json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     exe = str((ROOT / args.exe).resolve())
-    common = ["--provider", str((ROOT / args.provider).resolve()), "--game", args.game]
+    common = ["--provider", str((ROOT / args.provider).resolve()), "--game", args.game] + (repo_commit(exe) or [])
     flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
-    for phase in (0, 1):
-        todo = [r for r in runs if r["phase"] == phase and not (out / r["name"] / "metrics.json").exists()]
-        print(f"phase {phase}: {len(todo)} to run, {args.jobs} at a time", flush=True)
-        active, times = [], []
-        while todo or active:
-            while todo and len(active) < args.jobs:
-                r = todo.pop(0)
-                d = out / r["name"]
-                if d.exists():
-                    shutil.rmtree(d)
-                if r["phase"] == 1 and r["policy"] == "replay" and not (out / (r["base"] + "__teacher") / "metrics.json").exists():
-                    continue
-                cmd = [exe] + r["args"] + common + ["--out", str(d)]
-                if r["policy"] not in TEACHERS:
-                    cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", policy_command(r, out, args.python)]
-                f = open(out / f"{r['name']}.log", "w", encoding="utf-8")
-                started = time.time()
-                active.append((r, subprocess.Popen(cmd, cwd=args.cwd or ROOT, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f,
-                               started, len(active) + 1))
-            time.sleep(0.5)
-            still = []
-            for r, p, f, started, jobs in active:
-                if p.poll() is None:
-                    still.append((r, p, f, started, jobs))
-                    continue
-                ended = time.time()
-                f.close()
-                src = out / r["name"] / "episode.jsonl"
-                if src.exists():
-                    with src.open("rb") as fi, gzip.open(str(src) + ".gz", "wb", compresslevel=6) as fo:
-                        shutil.copyfileobj(fi, fo)
-                    src.unlink()
-                times.append({"name": r["name"], "phase": phase, "start": round(started, 3), "end": round(ended, 3), "wall_s": round(ended - started, 3),
-                              "jobs_at_start": jobs, "gzip_s": round(time.time() - ended, 3), "exit": p.returncode})
-                with open(out / "run_times.jsonl", "a", encoding="utf-8") as tf:
-                    tf.write(json.dumps(times[-1]) + "\n")
-                print(f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}", flush=True)
-            active = still
-        if times:
-            print(f"phase {phase}: {PC.batch_line(times)}", flush=True)
+    cwd = args.cwd or ROOT
+    providers = Providers(str((ROOT / args.provider).resolve()), args.game, cwd, out, flags) if args.resident_provider else None
+    zipper = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    try:
+        for phase in (0, 1):
+            todo = [r for r in runs if r["phase"] == phase and not (out / r["name"] / "metrics.json").exists()]
+            print(f"phase {phase}: {len(todo)} to run, {args.jobs} at a time", flush=True)
+            active, times, zipping = [], [], []
+            while todo or active or zipping:
+                while todo and len(active) < args.jobs:
+                    r = todo.pop(0)
+                    d = out / r["name"]
+                    if d.exists():
+                        shutil.rmtree(d)
+                    if r["phase"] == 1 and r["policy"] == "replay" and not (out / (r["base"] + "__teacher") / "metrics.json").exists():
+                        continue
+                    slot = min(set(range(args.jobs)) - {a[5] for a in active})
+                    cmd = [exe] + r["args"] + common + ["--out", str(d)] + (["--provider-pipe", providers.pipe(slot)] if providers else [])
+                    if r["policy"] not in TEACHERS:
+                        cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", policy_command(r, out, args.python)]
+                    f = open(out / f"{r['name']}.log", "w", encoding="utf-8")
+                    started = time.time()
+                    active.append((r, subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f,
+                                   started, len(active) + 1, slot))
+                time.sleep(0.5)
+                still = []
+                for r, p, f, started, jobs, slot in active:
+                    if p.poll() is None:
+                        still.append((r, p, f, started, jobs, slot))
+                        continue
+                    f.close()
+                    zipping.append((zipper.submit(gzip_episode, out / r["name"]), {"name": r["name"], "phase": phase, "start": round(started, 3),
+                                    "end": round(time.time(), 3), "jobs_at_start": jobs, "exit": p.returncode}))
+                    print(f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}", flush=True)
+                active = still
+                for job, t in [z for z in zipping if z[0].done()]:
+                    zipping.remove((job, t))
+                    t = {**t, "wall_s": round(t["end"] - t["start"], 3), "gzip_s": round(job.result(), 3)}
+                    times.append({k: t[k] for k in ("name", "phase", "start", "end", "wall_s", "jobs_at_start", "gzip_s", "exit")})
+                    with open(out / "run_times.jsonl", "a", encoding="utf-8", newline="\n") as tf:
+                        tf.write(json.dumps(times[-1]) + "\n")
+            if times:
+                print(f"phase {phase}: {PC.batch_line(times)}", flush=True)
+    finally:
+        zipper.shutdown(wait=True)
+        if providers:
+            providers.close()
 
 
 def comfort(folder):
@@ -295,6 +356,8 @@ def main(argv=None):
     r.add_argument("--game", default=CB.DEFAULT_GAME)
     r.add_argument("--python", default=str(PY), help="the policies' Python (numpy; torch for net)")
     r.add_argument("--cwd", default=None, help="the simulator's working folder: the plan's relative paths (maps, dotnet) resolve there")
+    r.add_argument("--resident-provider", action="store_true",
+                   help="one provider per job slot for all its runs (the --provider build must have --serve); the same lane files as a provider per run")
     s = sub.add_parser("summary")
     s.add_argument("--out", required=True)
     s.add_argument("--plan", default=None)

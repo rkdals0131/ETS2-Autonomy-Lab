@@ -11,6 +11,8 @@
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
 //            [--route-ahead 120] [--lane-radius 80] [--object-radius 80] (the scenes' route line ahead, lanes and objects)
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
+//            [--commit-dirty 0|1 (with --commit: the tree had changes to tracked files)]
+//            [--provider-pipe <name> (a resident provider, map_lane_provider --follow --snapshot - --serve <name>, in place of a child)]
 //            [--inject "<spec>" (repeatable: an AI vehicle put on the lanes at a set time, city_traffic.hpp Injection:
 //             lane=<C1 id>;back=<m>|s=<m> or pos=<x>,<y>[,<heading_deg>]; at=<s> or near=<x>,<y>,<m>; delay=<s>; speed=<km/h>;
 //             kind=car|van|bus; length=<m>; stand=1; name=<text>; it may drive no_vehicles roads)]
@@ -124,13 +126,14 @@ int main(int argc,char** argv) {
         cfg.sample_radius_m=std::stod(get("--object-radius","80"));
         if(!(cfg.sample_every_s>0) || !(cfg.sample_step_s>0) || !(cfg.sample_future_s>0) || !(cfg.sample_past_step_s>0) || !(cfg.sample_past_s>=0))
             throw std::runtime_error("sample spacings must be positive");
-        cfg.map_name=get("--map-name");cfg.commit=get("--commit");
+        cfg.map_name=get("--map-name");cfg.commit=get("--commit");cfg.commit_dirty=get("--commit-dirty","0")=="1";
+        cfg.provider_pipe=get("--provider-pipe");
         cfg.traj_policy=get("--traj-policy");cfg.traj_lever=!opt.count("--traj-no-lever");
         // The provider runs as a child process: absolute paths.
         for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
             if(!path->empty()) *path=std::filesystem::absolute(*path).string();
-        if(cfg.static_lane_file.empty() && (cfg.provider_dll.empty() || cfg.game_dir.empty()))
-            throw std::runtime_error("--provider <map_lane_provider.dll> and --game <folder> are required (or --lane-file)");
+        if(cfg.static_lane_file.empty() && cfg.provider_pipe.empty() && (cfg.provider_dll.empty() || cfg.game_dir.empty()))
+            throw std::runtime_error("--provider <map_lane_provider.dll> and --game <folder> are required (or --lane-file, --provider-pipe)");
         city::CitySim sim(cfg);
         std::cout<<"Graph: "<<sim.graph().lanes.size()<<" lanes, "<<sim.graph().conflicts.size()<<" conflicts ("<<sim.graph().dump_prefabs<<" prefabs from the dump, "
                  <<sim.graph().geometric_conflicts<<" geometric), "<<sim.graph().signals.size()<<" signals"<<std::endl;

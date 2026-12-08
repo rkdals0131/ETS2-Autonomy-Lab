@@ -279,7 +279,7 @@ void CitySim::reset() {
     if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
     else {
         ProviderLaneSource::Options o;
-        o.dotnet=cfg_.dotnet;o.dll=cfg_.provider_dll;o.game=cfg_.game_dir;o.route_file=cfg_.route_file;
+        o.dotnet=cfg_.dotnet;o.dll=cfg_.provider_dll;o.game=cfg_.game_dir;o.route_file=cfg_.route_file;o.pipe=cfg_.provider_pipe;
         o.out_file=(std::filesystem::path(cfg_.work_dir)/"lane"/"follow-lane.json").string();
         o.log_file=(std::filesystem::path(cfg_.work_dir)/"provider.log").string();
         // The wide turns plan in the provider's scene file (the game's default radius).
@@ -2431,7 +2431,7 @@ void CitySim::write_samples_meta() const {
         while(!out.empty() && (out.back()=='\n' || out.back()=='\r')) out.pop_back();
         return out;
     };
-    std::string commit=cfg_.commit;bool dirty=false;
+    std::string commit=cfg_.commit;bool dirty=!commit.empty() && cfg_.commit_dirty;
     const std::string repo=ETS2_REPO;
     if(commit.empty() && !repo.empty()) {
         commit=run("git -C \""+repo+"\" rev-parse HEAD 2>"+std::string(

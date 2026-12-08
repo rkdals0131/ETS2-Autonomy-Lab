@@ -51,8 +51,8 @@ namespace city {
 struct CityConfig {
     std::string graph_file,junction_dump,signal_plans;
     // Lane files: the provider (dotnet, provider_dll, game_dir, its files under work_dir) or a fixed
-    // file (static_lane_file; tests).
-    std::string dotnet,provider_dll,game_dir,work_dir,route_file,static_lane_file;
+    // file (static_lane_file; tests). provider_pipe: a resident provider's pipe in place of the child (lane_source.hpp).
+    std::string dotnet,provider_dll,game_dir,work_dir,route_file,static_lane_file,provider_pipe;
     std::string behavior_tree;                 // default: the repo's config/behavior.xml
     // Start (ROS world, heading counterclockwise from +x, degrees); NaN: the strip's route start
     // placed on its first route lane.
@@ -77,6 +77,7 @@ struct CityConfig {
     double sample_every_s=.5,sample_future_s=8,sample_step_s=.1,sample_radius_m=80;
     double sample_past_step_s=.5,sample_past_s=1,sample_lane_radius_m=80,sample_junction_m=150,sample_route_ahead_m=120;
     std::string map_name,commit;
+    bool commit_dirty=false;   // samples.meta.json's commit_dirty when commit is given
     // The ego's lateral model: "drive" (drive_speed's chain on the measured plant) or "snap" (the drive axle on the lane).
     std::string lateral="drive";
     // drive_speed's junction_paths (the launcher's wide turn trial switch, off by default) and the

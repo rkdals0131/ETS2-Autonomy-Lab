@@ -19,9 +19,15 @@ public:
     LineProcess(const LineProcess&)=delete;LineProcess& operator=(const LineProcess&)=delete;
     // Writes line and a newline, returns the answer line without its line end; throws once the child stops.
     std::string ask(const std::string& line);
+    // Writes line and a newline, no answer read.
+    void send(const std::string& line);
     // A command line argument quoted for CreateProcess.
     static std::string quote(const std::string& arg);
+    // The client end of the named pipe \\.\pipe\<name> in place of a child; waits up to wait_s while the
+    // server end does not exist yet or serves another client.
+    static std::unique_ptr<LineProcess> connect(const std::string& name,double wait_s);
 private:
+    LineProcess();
     struct Process;std::unique_ptr<Process> process_;
 };
 
@@ -46,11 +52,12 @@ private:
 
 // The provider as a child process. dotnet: the .NET host; dll: map_lane_provider.dll; game: the
 // game folder (archives read only); out_file: the lane file it writes; route_file: --route (empty:
-// none); log_file: its stderr.
+// none); log_file: its stderr. pipe: a resident provider's pipe name (map_lane_provider --follow
+// --snapshot - --serve <name>) used in place of a child; dotnet, dll and game are then unused.
 class ProviderLaneSource : public LaneSource {
 public:
     struct Options {
-        std::string dotnet,dll,game,out_file,route_file,log_file;
+        std::string dotnet,dll,game,out_file,route_file,log_file,pipe;
         double distance_m=1000;
         double scene_radius_m=0;   // the provider's scene file (<out>.scene.json) radius; 0 none
     };

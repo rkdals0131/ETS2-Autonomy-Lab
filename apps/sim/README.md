@@ -1130,7 +1130,14 @@ py -3 apps/sim/python/closed_loop_failures.py events --out $O/runs --policy mppi
   - `closed_loop.py run`: `<out>/run_times.jsonl`(실행마다 시작·끝·시작 때 돌던 수·gzip)과 단계마다 한 줄.
   - `traj train --profile`: epoch마다 배치 만들기·forward·backward·optimizer·검증 초(단계마다 GPU 동기화, 그래서 느려짐). `traj cache`: `timing.json`(파일마다 읽기·해석·tensorize).
 - **보기**: `py -3 apps/sim/python/profile_chain.py runs apps/sim/out/s94-dagger`(옛 배치는 로그 파일 시각으로 실행 시간을 잡고, 그래프·reset·표본 시간은 "outside"에 들어감), `… train <train.json>`, `… cache <캐시 폴더>`.
-- **provider 시작**: 가장 큰 단일 비용이던 provider 시작(지도 읽기)은 provider의 정의 캐시와 지도 미리 열기로 줄었습니다(bridge/map_lane_provider/README.md "시작 시간과 정의 캐시"). 캐시는 provider DLL 옆에 생기고 빌드마다 첫 실행에서 다시 만들어지므로, 비교 배치 전에 새 provider로 한 번 띄워 두면 첫 실행들이 느려지지 않습니다. `sim_city`가 provider를 띄우는 방식은 바뀌지 않았습니다.
+- **provider 시작**: 가장 큰 단일 비용이던 provider 시작(지도 읽기)은 provider의 정의 캐시와 지도 미리 열기로 줄었습니다(bridge/map_lane_provider/README.md "시작 시간과 정의 캐시"). 캐시는 provider DLL 옆에 생기고 빌드마다 첫 실행에서 다시 만들어지므로, 비교 배치 전에 새 provider로 한 번 띄워 두면 첫 실행들이 느려지지 않습니다.
+- **상주 provider**(`closed_loop.py run --resident-provider`): 작업 칸마다 provider 하나(`--serve`)를 띄워 두고, 그 칸의 실행은 `sim_city --provider-pipe <이름>`으로 그 provider에 붙습니다. archive·정의는 남고 지도는 매번 새로 시작한 상태에서 엽니다. 칸마다 로그는 `<out>/provider-slot<n>.log`, 실행마다 provider 로그는 전처럼 `work/provider.log`입니다. `--serve`가 있는 provider 빌드가 필요합니다(`provider-12bd984`에는 없음).
+  - ✔ 같은 provider 빌드로 실행마다 띄운 것과 상주시킨 것: 아래 14개 실행에서 End 줄, `metrics.json`(시간 칸 빼고), `episode.jsonl`, `decisions.jsonl`, 정책 장면이 모두 같았습니다. 14개 실행에 World는 칸마다 한 번(3번)만 만들어졌습니다.
+- **배치 쪽 작은 낭비**: `run`은 실행 파일이 `<저장소>/apps/sim/<빌드 폴더>/`에 있으면 그 저장소의 커밋과 추적 파일 변경 여부를 배치에서 한 번 읽어 `--commit`, `--commit-dirty`로 넘깁니다(그 밖의 실행 파일은 전처럼 `sim_city`가 `git`을 부름). 끝난 실행의 `episode.jsonl` gzip은 스레드 둘에서 하고, `run_times.jsonl`의 줄은 gzip이 끝나면 씁니다.
+- **같은 결과로 줄인 것**(`sim_city`): AI 교통 한 단계의 할당과 삼각함수 반복(`overlap`, `corridor`, 점유표), 트레일러의 그래프 밖 측정(`Graph::nearest_edge`: `near()`의 최솟값과 비트까지 같음, 시험 `CityGraphNearestEdge`).
+- ✔ **동일성 확인**(2026-12-09): `s94f-eval/base-89.json`의 교사 12개(고속도로 출구, koln, dijon 둘, de-city, drive5·drive3 시내, 회전교차로, town, de-start, road1·road2; 시드 8·9)와 `f-100k` 정책 2개(`--dump`)를 3개씩 돌려 실행마다 비교했습니다. 같은 빌드를 두 번 돌리면 `counts.planner_lane_loads`(차로 파일을 시각으로 다시 읽은 횟수)만 2 차이가 나서 비교에서 뺐습니다. 시작 커밋 빌드와 바꾼 빌드(교통·측정·배치 변경)는 14개 모두 같았습니다.
+- **배치 시간**(측정, 같은 14개, 3개씩, 다른 작업의 시뮬레이터 3–6개가 함께 돎): 시작 커밋 빌드 + `provider-12bd984` 187–195 s(실행당 provider 시작 7.4–7.9 s) → 바꾼 빌드 + `provider-12bd984` 183 s → 바꾼 빌드 + 지금 provider를 실행마다 167 s(시작 5.1 s) → 상주 132 s(시작 1.7 s).
+- **provider 판을 바꾸면 결과가 바뀝니다.** 지금 provider(정의 캐시가 든 9c2907f 이후)는 `provider-12bd984`와 14개 중 5개가 달랐습니다(회전 기록의 `s`가 약 70 m 밀림, drive4-rb 정책 실행 도착 177.7 → 197.3 s, road1 도착 0.3 s 차이 등). 12bd984 뒤의 provider 수정(재설정 때 트럭이 있는 차로, `lane_lost`, 넓은 회전 path 유지)이 바꾼 것으로 봅니다(추정, 커밋별로 가려 보지 않음). 그래서 `run`의 기본 `--provider`는 그대로 두었습니다.
 - **고정 작업량**(게임이 꺼져 있을 때만, 약 20–25분): plan-a 앞 20 실행을 10개씩·1개씩, `r2u-100k` 닫힌 고리 36 실행, r2u 학습 3 epoch 두 번(분할을 GPU에 올림·안 올림), 1개씩 돌린 실행의 캐시, 정책 망 배치 1·10·32 시간. 결과는 `<out>/report.md`입니다.
 
 ```bash
@@ -1144,7 +1151,7 @@ pixi run python apps/sim/python/profile_chain.py measure --exe <빌드>/sim_city
 | `src/city/graph.*` | C1 읽기, 덤프의 우선권·교차 레코드, 기하 충돌 지점, 신호 키, 격자 찾기 |
 | `src/city/signals.*` | 신호 시간표, 상태, SemaphoreState 항목 |
 | `src/city/city_traffic.*` | AI 교통(S47: `no_vehicles` 길 안 씀, 자차 상자와 3 s 휩쓸 영역, 합류는 3 s 안에 올 자차 뒤로, 맞은편 자차에게 차로 안에서 비키기, 줄 뒤 차·먼저 기다린 차 규칙, 높이 차 3 m); S51: 놓는 차(`Injection`, `inject`), 자차 때문에 줄인 까닭(`for_ego`); S54: 게임식 자차 시각과 대기 풀기(`ego_game_timing`), 트럭 길 앞 정지(`stop_short`, `short_of_ego`, `ego_path_in_way`), 비키기 스위치(`ego_shift`) |
-| `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일; S91: 한 줄 묻고 답하는 자식 프로세스(`LineProcess`, provider와 궤적 정책이 같이 씀) |
+| `src/city/lane_source.*` | provider 자식 프로세스(stdin snapshot), 고정 차로 파일; S91: 한 줄 묻고 답하는 자식 프로세스(`LineProcess`, provider와 궤적 정책이 같이 씀); 상주 provider의 이름 있는 파이프(`LineProcess::connect`, `--provider-pipe`) |
 | `src/city/traj_follow.*` | S91: 외부 궤적 따르기(`TrajFollow`: 세로 요청, 쓰는 차로에 대한 옆 기준) |
 | `src/city/city_sim.*` | 자차, planner, drive_speed 횡방향·종방향 사슬, 지표, 기록, 표본(C7 v2), `samples.meta.json`; S47: AI에게 넘기는 자차 상자와 휩쓸 영역 예측(`predict_sweep`), 충돌 기록(`metrics.json`의 `collision`); S51: 놓기, 회전 기록(`watch_turns`), AI 감속과 서로 기다림(`watch_ai_for_ego`), `--turn-conflicts`(C9); S54: 자차의 앞 경로(`predict_path`), 교착의 끝, C9의 모든 구간 시간과 `inside`, `--turn-predictor` |
 | `src/city/truck_plant.hpp` | 자차 횡방향 플랜트(S36): 측정 조향 1차와 굴절차 운동학 |

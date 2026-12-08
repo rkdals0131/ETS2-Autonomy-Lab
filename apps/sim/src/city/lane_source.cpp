@@ -1,4 +1,6 @@
 #include "city/lane_source.hpp"
+#include <nlohmann/json.hpp>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -71,12 +73,38 @@ LineProcess::LineProcess(const std::string& command,const std::string& log_file)
     if(!ok) throw std::runtime_error("Cannot start "+command+" (CreateProcess error "+std::to_string(GetLastError())+")");
 }
 
+LineProcess::LineProcess():process_(std::make_unique<Process>()) {}
+
 LineProcess::~LineProcess()=default;
 
-std::string LineProcess::ask(const std::string& line) {
+std::unique_ptr<LineProcess> LineProcess::connect(const std::string& name,double wait_s) {
+    std::unique_ptr<LineProcess> line(new LineProcess());
+    const auto path=widen("\\\\.\\pipe\\"+name);
+    const auto until=std::chrono::steady_clock::now()+std::chrono::duration<double>(wait_s);
+    for(;;) {
+        const HANDLE pipe=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+        if(pipe!=INVALID_HANDLE_VALUE) {
+            line->process_->in_write=pipe;
+            if(!DuplicateHandle(GetCurrentProcess(),pipe,GetCurrentProcess(),&line->process_->out_read,0,FALSE,DUPLICATE_SAME_ACCESS))
+                throw std::runtime_error("DuplicateHandle failed");
+            return line;
+        }
+        const DWORD error=GetLastError();
+        if(error!=ERROR_PIPE_BUSY && error!=ERROR_FILE_NOT_FOUND) throw std::runtime_error("Cannot open pipe "+name+" (error "+std::to_string(error)+")");
+        if(std::chrono::steady_clock::now()>until) throw std::runtime_error("Nothing serves pipe "+name);
+        if(error==ERROR_PIPE_BUSY) WaitNamedPipeW(path.c_str(),1000);
+        else Sleep(50);
+    }
+}
+
+void LineProcess::send(const std::string& line) {
     const auto text=line+"\n";
     DWORD written=0;
     if(!WriteFile(process_->in_write,text.data(),DWORD(text.size()),&written,nullptr)) throw std::runtime_error("The child process stopped reading (see its log)");
+}
+
+std::string LineProcess::ask(const std::string& line) {
+    send(line);
     auto& buffer=process_->buffer;
     for(;;) {
         const auto newline=buffer.find('\n');
@@ -93,6 +121,13 @@ std::string LineProcess::ask(const std::string& line) {
 
 ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options) {
     std::filesystem::create_directories(std::filesystem::path(options.out_file).parent_path());
+    if(!options.pipe.empty()) {
+        process_=LineProcess::connect(options.pipe,120);
+        process_->send(nlohmann::json{{"out",options.out_file},{"route",options.route_file},
+                                      {"log",options.log_file.empty()?options.out_file+".provider.log":options.log_file},
+                                      {"distance_m",int(options.distance_m)},{"scene_radius_m",int(options.scene_radius_m)}}.dump());
+        return;
+    }
     std::string command=LineProcess::quote(options.dotnet)+" "+LineProcess::quote(options.dll)+" --game "+LineProcess::quote(options.game)+" --follow --snapshot - --out "+
                         LineProcess::quote(options.out_file)+" --distance-m "+std::to_string(int(options.distance_m))+" --scene-radius-m "+std::to_string(int(options.scene_radius_m));
     if(!options.route_file.empty()) command+=" --route "+LineProcess::quote(options.route_file);
@@ -108,7 +143,10 @@ std::string ProviderLaneSource::update(double x,double y,double z,double yaw) {
 #else
 struct LineProcess::Process {};
 LineProcess::LineProcess(const std::string&,const std::string&) {throw std::runtime_error("Child processes are implemented for Windows only");}
+LineProcess::LineProcess()=default;
 LineProcess::~LineProcess()=default;
+std::unique_ptr<LineProcess> LineProcess::connect(const std::string&,double) {throw std::runtime_error("Named pipes are implemented for Windows only");}
+void LineProcess::send(const std::string&) {}
 std::string LineProcess::ask(const std::string&) {return "";}
 ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options) {throw std::runtime_error("The provider process is implemented for Windows only");}
 ProviderLaneSource::~ProviderLaneSource()=default;
