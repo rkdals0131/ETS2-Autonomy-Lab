@@ -8,19 +8,24 @@
 tensorize  every recording's samples.jsonl with objects_future -> <tensors>/<recording>.npz (CPU, may
            run beside the game); the `line` predictor's per-agent minimum ADE / FDE is computed here
 train      whole recordings held out (--val, the occupancy runs' split); config.json, train.log,
-           metrics.jsonl, last.pt, best.pt (lowest validation loss). The game comes first: the run
-           does not start on the GPU while eurotrucks2.exe runs and saves last.pt and exits with code
-           3 when it appears (--device cpu runs beside it)
+           metrics.jsonl, last.pt, best.pt (best validation --select: loss, min_ade or min_fde). The
+           loss settings (--w-cls, --cls-temp, --label-smoothing, --moving-weight, --moving-m; see
+           bev/agent_net.py) apply to the validation loss too. The game comes first: the run does not
+           start on the GPU while eurotrucks2.exe runs and saves last.pt and exits with code 3 when it
+           appears (--device cpu runs beside it)
 eval       on the held-out recordings: per-agent minADE_K / minFDE_K / miss rate (FDE > 2 m) of the
            model, of its most probable mode, of constant velocity and of `line`; then the K
            trajectories rasterised (bev/agents.rasterize_modes) onto the C10 target grid and counted
            like bev.eval_world (IoU, new IoU, corridor occupied / missed / false) for every
-           threshold in THRESHOLDS; the threshold is the one with the best mean IoU over the report
-           horizons on --calib training samples. The baselines' counts, situation tags and corridor
+           threshold in THRESHOLDS. The raster threshold of each future step comes from --calib
+           training samples (pick_thresholds, --threshold-rule): new_iou (default) takes each step's
+           best new IoU, iou each step's best IoU, mean_iou one threshold for every step (the best
+           mean IoU over the report horizons). The baselines' counts, situation tags and corridor
            come from bev.eval_world's <baselines>/<recording>.baselines.npz, so the cells and
-           samples are the same.
-report     <run>/eval/report.json and report.md; go = the model's corridor miss rate is below `line`'s
-           and its new IoU above `line`'s at every report horizon.
+           samples are the same. --calib-only redoes only <run>/<eval-dir>/threshold.json.
+report     <run>/<eval-dir>/report.json and report.md, the model counted at each step's threshold;
+           go = the model's corridor miss rate is below `line`'s and its new IoU above `line`'s at
+           every report horizon.
 """
 import argparse
 import json
@@ -43,6 +48,8 @@ GAME_ROOT = HERE.parent / "runs" / "bev" / "game"
 TENSORS = HERE.parent / "runs" / "bev" / "agents" / "tensors"
 VAL_DEFAULT = ("20261207-021022-6a40681f", "20261207-213520-df755633")
 THRESHOLDS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
+THRESHOLD_RULES = ("new_iou", "iou", "mean_iou")
+SELECT = ("loss", "min_ade", "min_fde")
 CHUNK_LINES = 400
 YIELD_EXIT = 3
 FLOAT16 = ("m_pts", "m_attr")
@@ -153,21 +160,37 @@ def predict(net, data, device, amp_dtype, batch=64):
     return np.concatenate(trajs), np.concatenate(probs)
 
 
-def validate(net, data, device, amp_dtype, batch=64):
+def loss_settings(cfg):
+    """The loss keywords of a run's settings (argparse names with '_'; absent keys: the defaults)."""
+    return {"w_cls": cfg.get("w_cls", 1.0), "cls_temp": cfg.get("cls_temp", 0.0), "smoothing": cfg.get("label_smoothing", 0.0),
+            "moving_weight": cfg.get("moving_weight", 1.0), "moving_m": cfg.get("moving_m", AG.MISS_M)}
+
+
+def batch_loss(traj, logits, b, s):
+    """loss_fn of a batch with the settings s (loss_settings). Returns (loss, parts, target mask, weights)."""
+    from bev.agent_net import agent_weights, loss_fn, target_mask
+    tm = target_mask(b["a_box"], b["a_mask"], b["fmask"])
+    w = agent_weights(b["a_pose"], b["fut"], b["fmask"], tm, s["moving_weight"], s["moving_m"])
+    loss, parts = loss_fn(traj.float(), logits.float(), b["fut"], b["fmask"], tm, w_cls=s["w_cls"], weight=w,
+                          cls_temp=s["cls_temp"], smoothing=s["smoothing"])
+    return loss, parts, tm, w
+
+
+def validate(net, data, device, amp_dtype, settings, batch=64):
+    """(loss, {reg, cls, min_ade, min_fde, miss}) on data; loss, reg and cls weighted like training."""
     import torch
-    from bev.agent_net import INPUTS, loss_fn, target_mask
+    from bev.agent_net import INPUTS
     net.eval()
-    tot, n = 0.0, 0
+    tot, n = np.zeros(3), 0.0
     ade, fde = [], []
     with torch.no_grad():
         for b0 in range(0, len(data["index"]), batch):
             b = _batch(data, np.arange(b0, min(len(data["index"]), b0 + batch)), device)
             with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
                 traj, logits = net(*[b[k] for k in INPUTS])
-            tm = target_mask(b["a_box"], b["a_mask"], b["fmask"])
-            loss, _ = loss_fn(traj.float(), logits.float(), b["fut"], b["fmask"], tm)
-            w = int(tm.sum())
-            tot += float(loss) * w
+            loss, (reg, cls, _), tm, w = batch_loss(traj, logits, b, settings)
+            w = float(w.sum())
+            tot += np.array([float(loss), float(reg), float(cls)]) * w
             n += w
             a, f = AG.displacement(traj.float().cpu().numpy(), b["fut"].cpu().numpy(), b["fmask"].cpu().numpy())
             sel = tm.cpu().numpy()
@@ -176,13 +199,15 @@ def validate(net, data, device, amp_dtype, batch=64):
     net.train()
     ade, fde = np.concatenate(ade), np.concatenate(fde)
     full = np.isfinite(fde)
-    return tot / max(1, n), {"min_ade": float(np.nanmean(ade)), "min_fde": float(fde[full].mean()) if full.any() else None,
-                             "miss": float((fde[full] > AG.MISS_M).mean()) if full.any() else None}
+    tot /= max(n, 1e-9)
+    return float(tot[0]), {"reg": float(tot[1]), "cls": float(tot[2]), "min_ade": float(np.nanmean(ade)),
+                           "min_fde": float(fde[full].mean()) if full.any() else None,
+                           "miss": float((fde[full] > AG.MISS_M).mean()) if full.any() else None}
 
 
 def train(args):
     import torch
-    from bev.agent_net import INPUTS, AgentForecaster, loss_fn, parameter_count, target_mask
+    from bev.agent_net import INPUTS, AgentForecaster, parameter_count
     from bev.train_world import AMP_DTYPES, game_running, lr_at, set_tf32
     from devices import describe, pick
     run = pathlib.Path(args.run)
@@ -213,7 +238,8 @@ def train(args):
     va = load_tensors(args.tensors, val_names, args.val_every, args.val_limit)
     log(f"device {describe(device)}, amp {args.amp_dtype if amp_dtype else 'off'}; train {len(tr['index'])} samples from "
         f"{len(train_names)} recordings, validation {len(va['index'])} from {val_names}; loaded in {time.time() - t0:.1f} s")
-    net = AgentForecaster(d=args.d, layers=args.layers, heads=args.heads, modes=args.modes, neighbours=args.neighbours).to(device)
+    net = AgentForecaster(d=args.d, layers=args.layers, heads=args.heads, modes=args.modes, neighbours=args.neighbours,
+                          dropout=args.dropout).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.wd, fused=device.type == "cuda")
     per_epoch = len(tr["index"]) // args.batch
     total = per_epoch * args.epochs
@@ -238,11 +264,13 @@ def train(args):
                     "state": state}, tmp)
         tmp.replace(run / name)
 
+    settings = loss_settings(config)
+
     def step_loss(b):
         with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
             traj, logits = net(*[b[k] for k in INPUTS])
-        tm = target_mask(b["a_box"], b["a_mask"], b["fmask"])
-        return loss_fn(traj.float(), logits.float(), b["fut"], b["fmask"], tm, w_cls=args.w_cls)
+        loss, parts, _, _ = batch_loss(traj, logits, b, settings)
+        return loss, parts
 
     last_check = time.time()
     net.train()
@@ -279,7 +307,7 @@ def train(args):
                     log(f"eurotrucks2.exe started: saved last.pt at epoch {epoch} batch {state['batch']}")
                     return YIELD_EXIT
         state["train_s"] += time.time() - t_ep
-        val_loss, val_m = validate(net, va, device, amp_dtype)
+        val_loss, val_m = validate(net, va, device, amp_dtype, settings)
         s = (sums / max(1, n_b)).tolist()
         rec = {"epoch": epoch, "train_loss": s[0], "train_reg": s[1], "train_cls": s[2], "train_min_ade": s[3],
                "val_loss": val_loss, **{f"val_{k}": v for k, v in val_m.items()}, "train_s": round(state["train_s"], 1),
@@ -287,13 +315,15 @@ def train(args):
                "peak_mib": round(torch.cuda.max_memory_allocated(device) / 2**20, 1) if device.type == "cuda" else 0}
         with open(run / "metrics.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
-        log(f"epoch {epoch} done: train {s[0]:.4f} val {val_loss:.4f} minADE {val_m['min_ade']:.3f} minFDE {val_m['min_fde']} "
-            f"miss {val_m['miss']} ({rec['epoch_s']} s)")
+        log(f"epoch {epoch} done: train {s[0]:.4f} val {val_loss:.4f} (reg {val_m['reg']:.4f} cls {val_m['cls']:.4f}) "
+            f"minADE {val_m['min_ade']:.3f} minFDE {val_m['min_fde']} miss {val_m['miss']} ({rec['epoch_s']} s)")
         state["epoch"] += 1
         state["batch"] = 0
-        if val_loss < state["best_val"]:
-            state["best_val"] = val_loss
+        score = val_loss if args.select == "loss" else val_m[args.select]
+        if score is not None and score < state["best_val"]:
+            state["best_val"] = score
             save("best.pt")
+            log(f"best.pt: epoch {epoch}, validation {args.select} {score:.4f}")
         save("last.pt")
     log(f"done: {state['train_s'] / 60:.1f} min of training, peak GPU {state['peak_mib']:.0f} MiB")
     return 0
@@ -345,6 +375,38 @@ def agent_table(data, traj, prob):
     return out
 
 
+def threshold_counts(p, truth, known, fresh, corridor=None, thresholds=THRESHOLDS):
+    """p, truth, known [S, R, C], fresh (cells known and empty now) broadcastable to them, corridor
+    [R, C] or None -> int32 [len(thresholds), len(COUNTS), S] of the prediction p > threshold
+    (corridor counts 0 without a corridor)."""
+    out = np.zeros((len(thresholds), len(COUNTS), np.shape(p)[0]), np.int32)
+    for t, thr in enumerate(thresholds):
+        pred = np.asarray(p) > thr
+        out[t, 0], out[t, 1] = O.iou_counts(pred, truth, known)
+        if corridor is not None:
+            out[t, 2], out[t, 3], out[t, 4] = O.corridor_counts(pred, truth, known, corridor)
+        out[t, 5], out[t, 6] = O.iou_counts(pred, truth, fresh)
+    return out
+
+
+def pick_thresholds(c, rule, steps):
+    """c [thresholds, N, len(COUNTS), S] -> the threshold index of every future step: 'mean_iou' one
+    index for all steps (best mean IoU over steps), 'iou' / 'new_iou' each step's best IoU / new IoU,
+    counts summed over the N samples; ties go to the lowest threshold."""
+    n_s = c.shape[-1]
+    if rule == "mean_iou":
+        return [int(np.argmax([np.mean(_iou(c[t], steps)) for t in range(len(c))]))] * n_s
+    at = {"iou": 0, "new_iou": 5}[rule]
+    score = np.array([_iou(c[t], range(n_s), at) for t in range(len(c))])
+    return [int(i) for i in score.argmax(0)]
+
+
+def at_thresholds(every, idx):
+    """every [thresholds, N, len(COUNTS), S], idx [S] -> [N, len(COUNTS), S]: step s counted at threshold idx[s]."""
+    s = np.arange(every.shape[-1])
+    return np.moveaxis(every[np.asarray(idx), :, :, s], 0, -1)
+
+
 _readers = {}
 
 
@@ -354,19 +416,11 @@ def _count_job(args):
         _readers[folder] = cache.Reader(folder)
     inputs, target, known = _readers[folder][k]
     p = AG.rasterize_modes(traj, prob, pose, box, valid)
-    truth = target[:, 0]
     fresh = (known > 0.5) & ~O.occupied_now(inputs)
     corridor = None
     if corridor_bits is not None:
         corridor = np.unpackbits(corridor_bits, count=G.ROWS * G.COLS).reshape(G.ROWS, G.COLS).astype(bool)
-    out = np.zeros((len(THRESHOLDS), len(COUNTS), G.FUTURE_STEPS), np.int32)
-    for t, thr in enumerate(THRESHOLDS):
-        pred = p > thr
-        out[t, 0], out[t, 1] = O.iou_counts(pred, truth, known)
-        if corridor is not None:
-            out[t, 2], out[t, 3], out[t, 4] = O.corridor_counts(pred, truth, known, corridor)
-        out[t, 5], out[t, 6] = O.iou_counts(pred, truth, fresh)
-    return out
+    return threshold_counts(p, target[:, 0], known, fresh, corridor)
 
 
 def raster_counts(root, names, data, traj, prob, jobs, corridor=None):
@@ -386,7 +440,7 @@ def eval_stage(args):
     from bev.train_world import AMP_DTYPES, game_running
     from devices import describe, pick
     run = pathlib.Path(args.run)
-    out_dir = run / "eval"
+    out_dir = run / args.eval_dir
     out_dir.mkdir(exist_ok=True)
     name = args.device
     if name == "auto" and game_running():
@@ -407,12 +461,18 @@ def eval_stage(args):
     traj, prob = predict(net, calib, device, amp_dtype)
     c = raster_counts(args.root, cfg["train"], calib, traj, prob, args.jobs)
     mean_iou = [float(np.mean(_iou(c[t], steps))) for t in range(len(THRESHOLDS))]
-    threshold = THRESHOLDS[int(np.argmax(mean_iou))]
-    (out_dir / "threshold.json").write_text(json.dumps({"checkpoint": args.checkpoint, "calib_samples": int(len(pick_)),
-                                                        "thresholds": THRESHOLDS, "mean_iou": mean_iou, "threshold": threshold},
-                                                       indent=1), encoding="utf-8")
-    print(f"threshold {threshold} (mean IoU on {len(pick_)} training samples: "
-          + ", ".join(f"{t}: {v:.3f}" for t, v in zip(THRESHOLDS, mean_iou)) + f"), {time.time() - t0:.0f} s", flush=True)
+    idx = pick_thresholds(c, args.threshold_rule, steps)
+    threshold = [THRESHOLDS[i] for i in idx]
+    all_steps = range(c.shape[-1])
+    (out_dir / "threshold.json").write_text(json.dumps({
+        "checkpoint": args.checkpoint, "calib_samples": int(len(pick_)), "rule": args.threshold_rule, "thresholds": THRESHOLDS,
+        "mean_iou": mean_iou, "calib_iou": [_iou(c[t], all_steps) for t in range(len(THRESHOLDS))],
+        "calib_new_iou": [_iou(c[t], all_steps, 5) for t in range(len(THRESHOLDS))], "threshold_per_step": threshold},
+        indent=1), encoding="utf-8")
+    print(f"thresholds ({args.threshold_rule} on {len(pick_)} training samples) at "
+          + ", ".join(f"{h:g} s: {threshold[k]}" for h, k in zip(O.HORIZONS_S, steps)) + f"; {time.time() - t0:.0f} s", flush=True)
+    if args.calib_only:
+        return
     for d, vname in enumerate(cfg["val_names"]):
         base = np.load(pathlib.Path(args.baselines) / f"{vname}.baselines.npz")
         data = load_tensors(cfg["tensors"], [vname])
@@ -433,11 +493,13 @@ def eval_stage(args):
 
 def report(args):
     run = pathlib.Path(args.run)
-    out_dir = run / "eval"
+    out_dir = run / args.eval_dir
     cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
-    threshold = json.loads((out_dir / "threshold.json").read_text(encoding="utf-8"))["threshold"]
-    ti = THRESHOLDS.index(threshold)
+    thr = json.loads((out_dir / "threshold.json").read_text(encoding="utf-8"))
+    per_step = thr.get("threshold_per_step") or [thr["threshold"]] * G.FUTURE_STEPS
+    ti = [THRESHOLDS.index(t) for t in per_step]
     steps = [O.horizon_index(h) for h in O.HORIZONS_S]
+    threshold = [per_step[k] for k in steps]
     methods = {"model": []}
     for b in BASELINES:
         methods[b] = []
@@ -446,7 +508,7 @@ def report(args):
         base = np.load(pathlib.Path(args.baselines) / f"{vname}.baselines.npz")
         mod = np.load(out_dir / f"{vname}.agents.npz")
         rows = mod["base_rows"]
-        methods["model"].append(mod["every"][ti])
+        methods["model"].append(at_thresholds(mod["every"], ti))
         every.append(mod["every"])
         for b in BASELINES:
             methods[b].append(base[b][rows])
@@ -472,7 +534,8 @@ def report(args):
                 "miss_rate": [float(c[:, 3, k].sum() / c[:, 2, k].sum()) if c[:, 2, k].sum() else None for k in steps],
                 "false_per_sample": [float(c[:, 4, k].sum() / max(1, len(c))) for k in steps]}
 
-    res = {"val": cfg["val_names"], "threshold": threshold, "horizons_s": O.HORIZONS_S, "agents": agents, "groups": {}}
+    res = {"val": cfg["val_names"], "threshold_rule": thr.get("rule", "mean_iou"), "threshold": threshold,
+           "horizons_s": O.HORIZONS_S, "agents": agents, "groups": {}}
     for g, sel in groups.items():
         res["groups"][g] = {"samples": int(sel.sum()), **{m: summary(c[sel]) for m, c in methods.items()}}
     a = res["groups"]["all"]
@@ -484,7 +547,8 @@ def report(args):
     (out_dir / "report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
     hs = " | ".join(f"{h:g} s" for h in O.HORIZONS_S)
-    lines = [f"Held-out recordings: {', '.join(cfg['val_names'])}; {a['samples']} samples; raster threshold {threshold}.", "",
+    lines = [f"Held-out recordings: {', '.join(cfg['val_names'])}; {a['samples']} samples; raster threshold "
+             f"({res['threshold_rule']} on training samples) " + ", ".join(f"{h:g} s: {t}" for h, t in zip(O.HORIZONS_S, threshold)) + ".", "",
              "### per agent (minimum over the K modes / the most probable mode / one / the `line` hypotheses)", "",
              "| agents | method | minADE m | minFDE 6 s m | miss (FDE > 2 m) |", "|---|---|---:|---:|---:|"]
     fmt = lambda v, f: "-" if v is None else f.format(v)
@@ -538,6 +602,12 @@ def main(argv=None):
     ap.add_argument("--modes", type=int, default=6)
     ap.add_argument("--neighbours", type=int, default=32)
     ap.add_argument("--w-cls", type=float, default=1.0)
+    ap.add_argument("--dropout", type=float, default=0.0, help="RelAttn attention / FFN update dropout")
+    ap.add_argument("--cls-temp", type=float, default=0.0, help="m; > 0: mode target softmax(-ADE / cls-temp) instead of the winner")
+    ap.add_argument("--label-smoothing", type=float, default=0.0)
+    ap.add_argument("--moving-weight", type=float, default=1.0, help="loss weight of agents whose truth gets --moving-m from where they are")
+    ap.add_argument("--moving-m", type=float, default=AG.MISS_M)
+    ap.add_argument("--select", default="loss", choices=SELECT, help="validation measure of best.pt")
     ap.add_argument("--train-every", type=int, default=1)
     ap.add_argument("--train-limit", type=int, default=0, help="per recording, after --train-every (smoke runs)")
     ap.add_argument("--val-every", type=int, default=1)
@@ -555,6 +625,9 @@ def main(argv=None):
     ap.add_argument("--baselines", default=str(HERE.parent / "runs" / "bev" / "wm" / "a_cv" / "eval"),
                     help="folder with bev.eval_world's <recording>.baselines.npz")
     ap.add_argument("--calib", type=int, default=600)
+    ap.add_argument("--threshold-rule", default="new_iou", choices=THRESHOLD_RULES)
+    ap.add_argument("--calib-only", action="store_true", help="eval: only <eval-dir>/threshold.json")
+    ap.add_argument("--eval-dir", default="eval", help="eval / report folder under --run")
     ap.add_argument("--every", type=int, default=1, help="eval: every k-th held-out sample (smoke runs)")
     ap.add_argument("--limit", type=int, default=0, help="eval: at most this many per held-out recording")
     args = ap.parse_args(argv)

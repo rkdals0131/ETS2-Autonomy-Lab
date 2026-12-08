@@ -10,7 +10,8 @@ import torch
 
 from bev import agents as AG
 from bev import grid as G
-from bev.agent_net import AgentForecaster, INPUTS, loss_fn, target_mask
+from bev.agent_net import AgentForecaster, INPUTS, agent_weights, loss_fn, target_mask
+from bev.train_agents import at_thresholds, pick_thresholds, threshold_counts
 
 T = AG.TIMES
 
@@ -158,6 +159,109 @@ class Loss(unittest.TestCase):
         self.assertAlmostEqual(float(reg), 0.5 * 0.5 ** 2, places=6)                      # smooth L1, beta 1
         self.assertAlmostEqual(float(ade), 0.5, places=6)
 
+    def test_moving_weight(self):
+        # one mode each, so the classification term is 0:
+        #   0 standing at (0, 0), valid 0.5-3.0 s only (garbage after), off by 0.5 m in x: smooth L1 0.125
+        #   1 moving 10 m/s along x (60 m by 6 s), off by 2 m in x: 2 - 0.5 = 1.5
+        #   2 creeping 0.25 m/s (1.5 m by 6 s, under 2 m: not moving), off by 1 m in y: 0.5
+        t = torch.tensor(T, dtype=torch.float32)
+        fut = torch.zeros(1, 3, 12, 2)
+        fut[0, 0, 6:] = 500.0
+        fut[0, 1, :, 0] = 10.0 * t
+        fut[0, 2, :, 0] = 0.25 * t
+        fmask = torch.ones(1, 3, 12, dtype=torch.bool)
+        fmask[0, 0, 6:] = False
+        traj = (fut + torch.tensor([[[0.5, 0.0]], [[2.0, 0.0]], [[0.0, 1.0]]]))[:, :, None]
+        pose = torch.zeros(1, 3, 3)
+        tm = torch.ones(1, 3, dtype=torch.bool)
+        w = agent_weights(pose, fut, fmask, tm, moving_weight=3.0)
+        torch.testing.assert_close(w, torch.tensor([[1.0, 3.0, 1.0]]))
+        logits = torch.zeros(1, 3, 1)
+        loss, (reg, cls, ade) = loss_fn(traj, logits, fut, fmask, tm)
+        self.assertAlmostEqual(float(loss), (0.125 + 1.5 + 0.5) / 3, places=6)
+        loss, (reg, cls, ade) = loss_fn(traj, logits, fut, fmask, tm, weight=w)
+        self.assertAlmostEqual(float(loss), (0.125 + 3 * 1.5 + 0.5) / 5, places=6)
+        self.assertAlmostEqual(float(cls), 0.0, places=6)
+        self.assertAlmostEqual(float(ade), (0.5 + 2.0 + 1.0) / 3, places=6)      # minADE stays per agent
+        torch.testing.assert_close(agent_weights(pose, fut, fmask, tm), tm.float())
+
+    def two_modes(self):
+        """A standing agent, mode 0 on it (ADE 0) and mode 1 1 m off (ADE 1), logits (2, 0)."""
+        fut = torch.zeros(1, 1, 12, 2)
+        traj = torch.stack([fut[0, 0], fut[0, 0] + torch.tensor([1.0, 0.0])])[None, None]
+        return traj, torch.tensor([[[2.0, 0.0]]]), fut, torch.ones(1, 1, 12, dtype=torch.bool), torch.ones(1, 1, dtype=torch.bool)
+
+    def test_soft_mode_target(self):
+        traj, logits, fut, fmask, tm = self.two_modes()
+        ls0, ls1 = -math.log(1 + math.exp(-2.0)), -2.0 - math.log(1 + math.exp(-2.0))    # log-softmax of (2, 0)
+        _, (_, cls, _) = loss_fn(traj, logits, fut, fmask, tm)
+        self.assertAlmostEqual(float(cls), -ls0, places=5)
+        p0 = 1.0 / (1.0 + math.exp(-1.0))                                                # exp(-0 / 1) : exp(-1 / 1)
+        _, (_, cls, _) = loss_fn(traj, logits, fut, fmask, tm, cls_temp=1.0)
+        self.assertAlmostEqual(float(cls), -(p0 * ls0 + (1 - p0) * ls1), places=5)
+        _, (_, cls, _) = loss_fn(traj, logits, fut, fmask, tm, smoothing=0.2)            # target (0.9, 0.1)
+        self.assertAlmostEqual(float(cls), -(0.9 * ls0 + 0.1 * ls1), places=5)
+
+    def test_soft_target_leaves_tied_modes_alone(self):
+        # three modes 0.3 m off in different directions: equal ADE, so the winner is an arbitrary index
+        fut = torch.zeros(1, 1, 12, 2)
+        traj = torch.stack([fut[0, 0] + torch.tensor(o) for o in ([0.3, 0.0], [-0.3, 0.0], [0.0, 0.3])])[None, None]
+        fmask, tm = torch.ones(1, 1, 12, dtype=torch.bool), torch.ones(1, 1, dtype=torch.bool)
+        for temp, grad in ((0.0, [1 / 3 - 1, 1 / 3, 1 / 3]), (1.0, [0.0, 0.0, 0.0])):
+            logits = torch.zeros(1, 1, 3, requires_grad=True)
+            loss, (_, cls, _) = loss_fn(traj, logits, fut, fmask, tm, cls_temp=temp)
+            loss.backward()
+            torch.testing.assert_close(logits.grad[0, 0], torch.tensor(grad), atol=1e-6, rtol=0)
+            self.assertAlmostEqual(float(cls), math.log(3.0), places=5)
+
+
+class Thresholds(unittest.TestCase):
+    # thresholds 0.1, 0.25, 0.5 on two samples of 1 x 12 cells, 2 future steps, every cell known.
+    # sample a: cells 0-3 a standing car (occupied now, truth at both steps, p 0.9); cells 4-5 fresh,
+    #   truth at step 0 only, p 0.2 there; cells 6-8 occupied now, empty in truth, p 0.3 at step 1.
+    # sample b (all fresh), step 1: cells 0-1 truth with p 0.3, cell 2 empty with p 0.3, cells 3-4 empty with p 0.15.
+    # step 0, all / new (fresh) cells:  0.1: 6/6, 2/2   0.25: 4/6, 0/2   0.5: 4/6, 0/2
+    # step 1:                           0.1: 6/12, 2/5  0.25: 6/10, 2/3  0.5: 4/6, 0/2
+    THR = (0.1, 0.25, 0.5)
+
+    def counts(self):
+        out = []
+        for s in ("a", "b"):
+            p, truth = np.zeros((2, 1, 12)), np.zeros((2, 1, 12))
+            fresh = np.ones((1, 12), bool)
+            if s == "a":
+                truth[:, 0, 0:4], p[:, 0, 0:4] = 1.0, 0.9
+                truth[0, 0, 4:6], p[0, 0, 4:6] = 1.0, 0.2
+                p[1, 0, 6:9] = 0.3
+                fresh[0, 0:4] = fresh[0, 6:9] = False
+            else:
+                truth[1, 0, 0:2] = 1.0
+                p[1, 0, 0:3] = 0.3
+                p[1, 0, 3:5] = 0.15
+            out.append(threshold_counts(p, truth, np.ones_like(truth), fresh, thresholds=self.THR))
+        return np.stack(out, 1)
+
+    def test_counts(self):
+        c = self.counts().sum(1)
+        np.testing.assert_array_equal(c[:, 0], [[6, 6], [4, 6], [4, 4]])        # intersections (threshold, step)
+        np.testing.assert_array_equal(c[:, 1], [[6, 12], [6, 10], [6, 6]])      # unions
+        np.testing.assert_array_equal(c[:, 5], [[2, 2], [0, 2], [0, 0]])
+        np.testing.assert_array_equal(c[:, 6], [[2, 5], [2, 3], [2, 2]])
+
+    def test_rules(self):
+        c = self.counts()
+        # mean IoU over the steps: 0.1: (1 + 0.5) / 2 = 0.75, 0.25: (0.667 + 0.6) / 2 = 0.633, 0.5: 0.667
+        self.assertEqual(pick_thresholds(c, "mean_iou", [0, 1]), [0, 0])
+        self.assertEqual(pick_thresholds(c, "iou", [0, 1]), [0, 2])
+        self.assertEqual(pick_thresholds(c, "new_iou", [0, 1]), [0, 1])
+        picked = at_thresholds(c, [0, 2]).sum(0)
+        np.testing.assert_array_equal(picked[[0, 1, 5, 6]], [[6, 4], [6, 6], [2, 0], [2, 2]])
+
+    def test_ties_take_the_lowest_threshold(self):
+        c = np.zeros((3, 1, 7, 1), int)
+        c[:, 0, 5, 0], c[:, 0, 6, 0] = [1, 2, 2], [2, 4, 4]                          # new IoU 0.5 at every threshold
+        self.assertEqual(pick_thresholds(c, "new_iou", [0]), [0])
+
 
 def arc_batch(omegas, v=10.0):
     """Agents on circles at speed v and yaw rate omega (x = sin(w t) v / w, y = (1 - cos(w t)) v / w from
@@ -197,6 +301,20 @@ class Network(unittest.TestCase):
         expect = torch.stack([torch.full((12,), 5.0), 2.0 + 4.0 * torch.tensor(T, dtype=torch.float32)], -1)
         for k in range(3):
             torch.testing.assert_close(traj[0, 1, k], expect, atol=1e-5, rtol=0)
+
+    def test_dropout_acts_only_in_training(self):
+        torch.manual_seed(0)
+        plain = AgentForecaster(d=32, layers=1, heads=4, modes=3, neighbours=4)
+        drop = AgentForecaster(d=32, layers=1, heads=4, modes=3, neighbours=4, dropout=0.5)
+        drop.load_state_dict(plain.state_dict())                 # the same parameters: checkpoints load either way
+        b = arc_batch([0.1, -0.2])
+        x = [b[k] for k in INPUTS]
+        plain.eval()
+        drop.eval()
+        with torch.no_grad():
+            torch.testing.assert_close(drop(*x)[0], plain(*x)[0])
+            drop.train()
+            self.assertGreater(float((drop(*x)[0] - plain(*x)[0]).abs().max()), 1e-3)
 
     def test_learns_turning_vehicles(self):
         # constant velocity is off by tens of metres at 6 s on these arcs (w = 0.2: |(60, 0) - (46.6, 31.9)| = 34.6 m)

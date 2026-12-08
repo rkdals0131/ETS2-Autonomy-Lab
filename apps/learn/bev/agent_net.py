@@ -11,11 +11,17 @@ AgentForecaster:
 - decoder: K mode queries per agent (agent token + a learned mode embedding) attend to the agent's
   map neighbours, then to each other (CrossAttnLayer over the K modes), and an MLP gives the
   residual to constant velocity in the agent's frame for every step and a mode logit.
-forward returns (traj [B, A, K, T, 2] in the ego frame, logits [B, A, K]).
+forward returns (traj [B, A, K, T, 2] in the ego frame, logits [B, A, K]). dropout > 0 drops the
+attention and FFN updates of every RelAttn layer while training.
 
 loss: winner-takes-all over the modes (the mode with the smallest ADE over the valid steps takes a
-Smooth-L1 position loss, beta 1 m) + cross-entropy of the logits on the winner's index; each agent
-with a valid step and a kind other than the ego counts once.
+Smooth-L1 position loss, beta 1 m) + cross-entropy of the logits on a target distribution over the
+modes: the winner's index (cls_temp 0) or softmax(-ADE / cls_temp) (cls_temp in metres: modes about
+as close as the winner share the target, so a standing vehicle whose modes all sit on it gets a
+near-uniform target instead of an arbitrary index), then label smoothing. Each agent with a valid
+step and a kind other than the ego counts with its weight (agent_weights: 1, or moving_weight for
+an agent whose truth gets at least moving_m from where it is now); the sums are divided by the
+total weight.
 """
 import torch
 import torch.nn.functional as F
@@ -49,12 +55,13 @@ class RelAttn(nn.Module):
     """Pre-norm attention of queries [B, A, Q, D] over per-agent keys [B, A, N, D] with a mask
     [B, A, N], then an FFN; a query whose keys are all masked gets no attention update."""
 
-    def __init__(self, d, heads=4):
+    def __init__(self, d, heads=4, dropout=0.0):
         super().__init__()
         self.h, self.dh = heads, d // heads
         self.n_q, self.n_kv, self.n_ff = nn.LayerNorm(d), nn.LayerNorm(d), nn.LayerNorm(d)
         self.wq, self.wk, self.wv, self.wo = (nn.Linear(d, d) for _ in range(4))
         self.ff = nn.Sequential(nn.Linear(d, 2 * d), nn.GELU(), nn.Linear(2 * d, d))
+        self.drop = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
 
     def forward(self, q, kv, mask):
         b, a, nq, d = q.shape
@@ -67,25 +74,26 @@ class RelAttn(nn.Module):
         score = score.float().masked_fill(~mask[:, :, None, None, :], -1e9)
         attn = torch.softmax(score, -1) * mask.any(-1)[:, :, None, None, None]
         out = torch.einsum("baqhn,banhd->baqhd", attn.to(vh.dtype), vh).reshape(b, a, nq, d)
-        x = q + self.wo(out)
-        return x + self.ff(self.n_ff(x))
+        x = q + self.drop(self.wo(out))
+        return x + self.drop(self.ff(self.n_ff(x)))
 
 
 class AgentForecaster(nn.Module):
-    def __init__(self, d=128, layers=3, heads=4, modes=6, neighbours=32, steps=AG.STEPS):
+    def __init__(self, d=128, layers=3, heads=4, modes=6, neighbours=32, steps=AG.STEPS, dropout=0.0):
         super().__init__()
-        self.arch = {"d": d, "layers": layers, "heads": heads, "modes": modes, "neighbours": neighbours, "steps": steps}
+        self.arch = {"d": d, "layers": layers, "heads": heads, "modes": modes, "neighbours": neighbours, "steps": steps,
+                     "dropout": dropout}
         self.k, self.steps, self.neighbours = modes, steps, neighbours
         self.map_sub = Subgraph(AG.MAP_PT_F + AG.MAP_ATTR_F, d // 2, d)
         self.map_attr = nn.Linear(AG.MAP_ATTR_F, d)
         self.agent_in = _mlp(AG.AGENT_F, d)
         self.edge_map = _mlp(EDGE_F, d)
         self.edge_agent = _mlp(EDGE_F, d)
-        self.to_map = nn.ModuleList([RelAttn(d, heads) for _ in range(layers)])
-        self.to_agents = nn.ModuleList([RelAttn(d, heads) for _ in range(layers)])
+        self.to_map = nn.ModuleList([RelAttn(d, heads, dropout) for _ in range(layers)])
+        self.to_agents = nn.ModuleList([RelAttn(d, heads, dropout) for _ in range(layers)])
         self.mode_emb = nn.Parameter(torch.randn(modes, d) * 0.5)
         self.edge_dec = _mlp(EDGE_F, d)
-        self.dec_map = RelAttn(d, heads)
+        self.dec_map = RelAttn(d, heads, dropout)
         self.dec_modes = CrossAttnLayer(d, heads)
         self.norm = nn.LayerNorm(d)
         self.traj_out = nn.Sequential(nn.Linear(d, 2 * d), nn.GELU(), nn.Linear(2 * d, steps * 2))
@@ -139,9 +147,18 @@ def target_mask(a_box, a_mask, fmask):
     return a_mask & (a_box[..., 2] >= 0) & fmask.any(-1)
 
 
-def loss_fn(traj, logits, fut, fmask, tmask, w_cls=1.0):
+def agent_weights(a_pose, fut, fmask, tmask, moving_weight=1.0, moving_m=AG.MISS_M):
+    """[B, A] loss weights: 0 off tmask, moving_weight where the farthest valid future point is at
+    least moving_m from the position now, else 1."""
+    d = (fut - a_pose[..., None, :2]).norm(dim=-1).masked_fill(~fmask, 0.0)
+    moving = d.amax(-1) >= moving_m
+    return tmask.float() * torch.where(moving, torch.full_like(d[..., 0], moving_weight), torch.ones_like(d[..., 0]))
+
+
+def loss_fn(traj, logits, fut, fmask, tmask, w_cls=1.0, weight=None, cls_temp=0.0, smoothing=0.0):
     """See the module text. traj [B, A, K, T, 2], logits [B, A, K], fut [B, A, T, 2], fmask [B, A, T]
-    bool, tmask [B, A] bool. Returns (loss, (regression, classification, minADE) as tensors)."""
+    bool, tmask [B, A] bool, weight [B, A] (None: tmask). Returns (loss, (regression, classification,
+    minADE over tmask) as tensors)."""
     m = fmask.float()[:, :, None]
     n = m.sum(-1).clamp_min(1.0)
     diff = traj - fut[:, :, None]
@@ -149,11 +166,17 @@ def loss_fn(traj, logits, fut, fmask, tmask, w_cls=1.0):
     win = ade.detach().argmin(-1)
     reg = (F.smooth_l1_loss(diff, torch.zeros_like(diff), reduction="none", beta=1.0).sum(-1) * m).sum(-1) / n
     reg = reg.gather(-1, win[..., None]).squeeze(-1)
-    cls = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), win.reshape(-1), reduction="none").view(win.shape)
-    w = tmask.float()
-    count = w.sum().clamp_min(1.0)
-    r, c = (reg * w).sum() / count, (cls * w).sum() / count
-    min_ade = (ade.gather(-1, win[..., None]).squeeze(-1) * w).sum() / count
+    k = logits.shape[-1]
+    if cls_temp > 0:
+        target = torch.softmax(-ade.detach() / cls_temp, -1).reshape(-1, k)
+    else:
+        target = win.reshape(-1)
+    cls = F.cross_entropy(logits.reshape(-1, k), target, reduction="none", label_smoothing=smoothing).view(win.shape)
+    w = tmask.float() if weight is None else weight
+    total = w.sum().clamp_min(1e-6)
+    r, c = (reg * w).sum() / total, (cls * w).sum() / total
+    t = tmask.float()
+    min_ade = (ade.gather(-1, win[..., None]).squeeze(-1) * t).sum() / t.sum().clamp_min(1.0)
     return r + w_cls * c, (r.detach(), c.detach(), min_ade.detach())
 
 
