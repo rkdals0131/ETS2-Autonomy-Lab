@@ -54,7 +54,7 @@
 - 문제: Windows의 Fast DDS는 공유 메모리를 `C:\ProgramData\eprosima\fastrtps_interprocess`의 진짜 파일로 만듭니다. 그래서 라이다 점구름이 디스크를 거쳤고, 죽은 프로세스의 조각이 30 GB까지 쌓였습니다. 드물게 노드 시작 중 공유 메모리 경쟁으로 HUD가 죽었습니다.
 - 대안: A 공유 메모리 끄기, B 그 폴더를 RAM 디스크로, C 점유 노드가 압축 거리 영상을 받기.
 - 고른 것: A + C. 실제 차량이면 라이다가 UDP로 오기 때문입니다. B는 관리자 설치, 상시 RAM 4–8 GB(이 PC 24 GB), 찌꺼기가 쌓이면 가득 참, PC 전체 영향으로 버렸습니다.
-- 환경 변수 하나로는 꺼지지 않습니다. 런처는 모든 ROS 자식에 UDP 전용 프로필(127.0.0.1, 소켓 버퍼 8 MiB), `ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`를 함께 줍니다.
+- 환경 변수 하나로는 꺼지지 않습니다. 런처는 모든 ROS 자식에 UDP 전용 프로필(127.0.0.1, 소켓 버퍼 8 MiB), `ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`를 함께 줍니다. pixi activation(`pixi.toml`, `ros2/activate.bat`)이 같은 값을 주므로 손으로 띄운 `ros2` 명령과 daemon도 파일을 만들지 않습니다. activation 없이 띄운 프로세스만 공유 메모리를 씁니다.
 
 **센서 녹화는 거리 영상으로.** 점구름(점 36 B, 10 Hz)은 1시간에 약 79 GB였습니다. 빔 방향이 프레임마다 고정이라, 거리 영상(uint16 cm) + 녹화당 한 번의 방향표로 점을 1 cm 정밀도로 되살릴 수 있습니다. 무손실 압축과 동작 연동 주기(달릴 때 5 Hz, 정차 0.5 Hz)를 더해 녹화는 1시간 약 1 GB 아래가 됩니다. 실시간 장애물 정지는 라이다 주기 그대로 씁니다.
 
@@ -161,8 +161,6 @@
 - 교차로 안에서 서서 막지 않기(나갈 자리를 보는 규칙), 황색에서 늦게 정한 정지선을 넘는 것.
 - 릴레이 해제 "expired"(약 0.7 s 멈춤)를 누가 일으켰는지: 게임 프레임 시간이 기록되지 않습니다(추출 가능, 연결 안 됨).
 - 감사 도구: 지도 물체(벽·연석)와의 충돌을 가리려면 지도 기하를 뽑아야 합니다(뽑은 적 없음).
-- 손으로 띄운 `ros2` 명령은 아직 공유 메모리 파일을 만듭니다.
-
 **학습 트랙.** 단계와 게이트는 [46](../learning/46_learning_direction_v2.md), GPU 쪽 꾸러미와 순서는 [47](../learning/47_gpu_resident_pipeline.md)에 있습니다.
 
 ## 게임이 필요한 일

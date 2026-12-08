@@ -40,7 +40,12 @@
 - `/ets2/perception/obstacles`(점마다 double 3개, 녹화의 57 %)를 녹화에서 뺐습니다. 거리 영상·beams·GT로 다시 만들 수 있습니다.
 - 압축은 zstd 수준 `Slow`(5). rosbag2 MCAP 플러그인이 수준을 이름으로만 받아 사용자가 원한 3에 가장 가까운 것을 골랐습니다(`apps/launcher/mcap_storage.yaml`). 남은 용량의 대부분은 압축되지 않는 카메라 미리보기 JPEG입니다. jpegli는 저장소에 외부 소스를 들여야 해서 사용자가 접었습니다(WIC 0.8 그대로). 미리보기는 정차 중 `preview_still_hz`로 줄입니다.
 - 끝난 꾸러미의 빌드 폴더(`ros2/build-*`, `install-s*`, `apps/sim/build-*`), 방치된 작업 트리, Simulink 캐시, `bash.exe.stackdump`는 `Desktop\삭제후보\ETS2-Autonomy-Lab\`로 옮겼습니다(지우는 것은 사용자). `build-py314`는 옛 HEAD 사본을 소스로 configure돼 있어 옛 코드가 설치되는 함정이었습니다.
-- 남김: `bridge/recordings/turn-20261201-*`(동역학 식별 원자료), `apps/learn/.venv`(감사 도구·`mcap`이 씀), `ot/.tools`·`ot/dist/backups`(다른 세션 구역), `ros2/log`.
+- 남김: `bridge/recordings/turn-20261201-*`(동역학 식별 원자료), `ot/.tools`·`ot/dist/backups`(다른 세션 구역), `ros2/log`.
+- 학습 Python은 `apps/learn/.venv-cuda` 하나입니다(감사 도구·MCAP 읽기 포함). 옛 `apps/learn/.venv`는 삭제후보로 옮겼습니다.
+- **bag 도구 충돌의 원인**: 녹화 파일이 아니라 pixi 환경의 런타임 DLL 결함입니다.
+  - 결함: conda `vc14_runtime` 14.52의 `vcruntime140.dll`에서 `memchr(p, 0, SIZE_MAX)`가 32바이트보다 긴 문자열에서 NULL을 돌려줍니다. 그래서 `rcutils_strdup`이 33자 넘는 문자열에서 access violation을 냅니다.
+  - 증상: 절대 경로로 준 `ros2 bag info/play`와 `rosbag2_py`, 긴 노드 이름, `ros2 daemon`. 상대 경로로 주면 됐습니다.
+  - 고침: `vc14_runtime`을 14.51로 고정합니다. 환경 루트의 python만 영향을 받습니다. `ros2/install`의 C++ 실행 파일은 System32의 14.51을 읽습니다.
 
 ## 주행 개선 (2026-12-08 주행 뒤 사용자 요청, 설치됨)
 
@@ -67,5 +72,4 @@
 | 게임 확인 | 새 제어 주기의 LCC 거동, 릴레이 `encode_wait`·`send_wait`와 번들 읽기 CPU, 게임 프로세스가 타이머 해상도를 올리는지(아니면 core 2 ms 송출 루프가 15.6 ms 단위) |
 | 실행 | 지도 입력을 `/ets2/map/*` 토픽으로 통일(재생이 녹화만으로 되게, 먼저 지연을 잼), planner 옆 차로 파일의 수정 시각 확인, `drive_hold` 대기 루프 |
 | 빌드 | 시험 타깃 미리 컴파일 헤더(효과 작음). `ot/build.cmd`의 `--parallel 2`·RelWithDebInfo는 다른 세션에 제안만 |
-| 도구 | `ros2 bag play`·`rosbag2_py`가 일부 녹화에서 access violation(`bag info`는 됨), 원인 모름 |
-| 디스크 | `apps/learn/.venv`를 `.venv-cuda`로 합치기 |
+| 도구 | `vc14_runtime` 14.51 고정 설치(다른 pixi 작업이 없을 때, 그 전에는 bag 경로를 상대 경로로). 12-07에 멈춘 bag play(PID 30792)가 공유 메모리 잠금 파일 4개를 쥐고 있어 재부팅 때 풀림 |
