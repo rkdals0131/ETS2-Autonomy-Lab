@@ -1,6 +1,6 @@
 """What the game's AI vehicles did around the player's truck, from existing recordings only (no game access).
 
-  apps/learn/.venv/Scripts/python research/ai_reaction/ai_reaction_events.py <bag dir or .mcap> [...]
+  apps/learn/.venv-cuda/Scripts/python research/ai_reaction/ai_reaction_events.py <bag dir or .mcap> [...]
         [--out DIR] [--every 0.1]
   -> DIR/<recording>.events.json per recording and DIR/summary.json; a short table on stdout
      (DIR defaults to %TEMP%/s56/rec)

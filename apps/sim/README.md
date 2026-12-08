@@ -205,11 +205,11 @@ research/tools/dotnet10/dotnet.exe apps/sim/out/provider/map_lane_provider.dll -
 # 그래프의 junction 차로 item(uid)을 쉼표로 이어 줍니다
 research/tools/dotnet10/dotnet.exe apps/sim/out/provider/map_lane_provider.dll --game $G --dump-junction <uid,uid,...> > apps/sim/out/maps/de-city-2500.junctions.json
 # 기록의 신호 시간표
-apps/learn/.venv/Scripts/python apps/sim/python/city_signal_plans.py bridge/recordings/20261201-010731-6e11b4e7/bag apps/sim/out/maps/drive1.signals.json
+apps/learn/.venv-cuda/Scripts/python apps/sim/python/city_signal_plans.py bridge/recordings/20261201-010731-6e11b4e7/bag apps/sim/out/maps/drive1.signals.json
 
 # 에피소드 하나와 그림
 pixi run apps/sim/build-s36/sim_city.exe --graph apps/sim/out/maps/de-city-2500.json --junctions apps/sim/out/maps/de-city-2500.junctions.json --signals apps/sim/out/maps/drive1.signals.json --provider apps/sim/out/provider/map_lane_provider.dll --game $G --out apps/sim/out/de-city-seed1 --seed 1
-apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-city-seed1 --graph apps/sim/out/maps/de-city-2500.json
+apps/learn/.venv-cuda/Scripts/python apps/sim/python/city_render.py apps/sim/out/de-city-seed1 --graph apps/sim/out/maps/de-city-2500.json
 ```
 
 | `sim_city` 옵션 | 기본값 | 뜻 |
@@ -1052,7 +1052,7 @@ pixi run python apps/sim/python/profile_chain.py measure --exe <빌드>/sim_city
 | `src/city/truck_plant.hpp` | 자차 횡방향 플랜트(S36): 측정 조향 1차와 굴절차 운동학 |
 | `src/city/city_main.cpp` | `sim_city` 명령 |
 | `tests/city_test.cpp` | S91의 `CityTrajFollow`(곧은 차로에서 손으로 푼 값: 궤적 위 같은 속도면 요청 0, 2 m 뒤·1 m/s 느리면 2.5 m/s²와 그 상한, 1 m 옆 기준과 기울기 0.1의 방향 atan 0.1, 서 있는 궤적의 잡기, 점 하나인 답은 앞 궤적 유지)와 합성 교차로 시험 26개(S54의 `CityAiTimesTheTruckAsTheGame`, `CityAiStopsShortOfTheTruckPath`는 위 "S54" 절; S51의 `CityInjectedVehicle`, `CityTurnWaitsForOncoming`, `CityTurnGoesPastFarStandingCar`, `CityTurnBlockedByStandingVan`은 위 "좁은 회전과 맞은편 차"): `CityGraphLinks`, `CityGeometricConflicts`, `CitySignalPlan`, `CityAiStopsAtRed`, `CityAiYieldsToPriority`, `CityEgoStopsAtRedLight`, `CityEgoArrives`, `CityEgoYieldsToCrossTraffic`, P1-17의 `CityAiIntent`(AI 계획을 의도 칸으로), `CityEgoGoesWhenTheCarTurnsOff`(교차 전에 빠지는 차: off는 7.8 s 양보, on은 양보 없이 6.3 s 먼저 지남), `CityCompletePrefabs`, S36의 `CityPlantTurns`(플랜트만: 조향 1차의 정상값, 효과 축거의 요 각속도, 원 위의 연결각, 정지 상태의 상한), `CityEgoTracksTheLane`(0.6 m 옆에서 LCC 합류로 중심에 돌아옴, 2.4 m 옆은 1 s 뒤 `lane_departure`, snap은 차로 위), `CityEgoTurnsAtTheJunction`(반경 15 m 좌회전: 추적 오차 0.17 m, 트레일러가 안쪽으로 0.99 m 차로 밖, 연결각 0.52 rad), `CityEgoChangesLane`(경로 출구 event로 planner가 왼쪽 깜빡이, 3 s 뒤 `drive_speed`의 깜빡이 차선 변경이 왼쪽 차로 파일로 합류), `CitySamplesV2`(C7 v2의 모든 칸, 앞 궤적 0.1 s 간격 80점, 자차 좌표계, 물체 과거, meta, SHA-256), S47의 `CityAiKeepsOutOfTheEgoSweep`(차로 밖 자차의 트레일러가 가로놓인 곡선: 다가오는 차는 진입선에서 "ego"로, 교차로 안의 차는 트레일러 앞에서 섬; 진입선 바로 너머를 덮는 예측 상자가 있는 동안 기다리다 없어지면 지나감), `CityAiQueueHeadGoes`(직진 곡선을 가로지르는 회전 곡선의 줄 맨 앞 차가 바로 뒤 직진 차에게 양보하지 않음; S47 전 규칙으로는 26.7 s에 강제 진입), `CityAiMergesBehindTheEgo`(한 prefab 안에서 자차 차로로 합쳐지는 곡선의 느린 차가 3 s 안에 합류 지점에 올 20 m/s 자차 뒤로 들어감; S47 전 규칙으로는 예측 상자를 자차 속도의 앞차로 보고 트레일러 옆으로 들어감), `CityAiKeepsOffNoVehicleRoads`(`no_vehicles`로 표시한 남북 도로에는 처음 배치·진입 생성·다음 차로 고르기 모두 없음) |
-| `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv`의 mcap·matplotlib) |
+| `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv-cuda`의 mcap·matplotlib) |
 | `python/city_strips.py` | S42: 경로 파일을 따라 띠 만들기(자르기, provider `--export-lane-graph --route`, 덤프, 차로별 출발 자세), 경로 없이 만든 띠의 경로 파일과 회전 이탈 경로(C1과 덤프로) |
 | `python/city_batch.py` | S42: 띠·시드·옵션 목록(plan), 병렬 실행(run: 기본 2개, 낮은 우선순위, 끝난 것 건너뜀), 요약(summary: 끝 이유, 실시간 대비, 차선 변경 줄); S54: `plan --common-args`, `run --drop-samples` |
 | `python/turn_scenes.py` | S51: 연구 사례 띠, 좁은 회전 장면 계획(맞은편 차 놓기), 전후 실행(`run`, `both`), 회전 요약과 비교; S54: `run --set line`, `--sim-args`, `identity`, `table`, 교착·AI 대기·C9 시간 요약 |

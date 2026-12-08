@@ -3,8 +3,8 @@
 주행 기록(bag)과 런처 로그만으로 주행 중의 이상을 빠짐없이 찾아 목록으로 내고, 해제마다 가장 그럴듯한 이유를 근거와 함께 추정합니다. ROS도 게임도 쓰지 않습니다. 주행이 끝나면 이 도구를 먼저 돌립니다.
 
 ```
-apps/learn/.venv/Scripts/python apps/audit/audit.py bridge/recordings/20261201-110804-0631f3b5 --out apps/audit/out/drive3
-apps/learn/.venv/Scripts/python apps/audit/audit.py bridge/recordings/20261201-010731-6e11b4e7 --out apps/audit/out/drive1 --replay apps/replay/out/drive1-rules
+apps/learn/.venv-cuda/Scripts/python apps/audit/audit.py bridge/recordings/20261201-110804-0631f3b5 --out apps/audit/out/drive3
+apps/learn/.venv-cuda/Scripts/python apps/audit/audit.py bridge/recordings/20261201-010731-6e11b4e7 --out apps/audit/out/drive1 --replay apps/replay/out/drive1-rules
 ```
 
 - `<기록 폴더>`: `bag/*.mcap`가 있는 폴더(또는 `.mcap` 파일).
@@ -14,7 +14,7 @@ apps/learn/.venv/Scripts/python apps/audit/audit.py bridge/recordings/20261201-0
 - `--no-cache`: bag을 다시 읽습니다. 보통은 출력 폴더의 `signals.npz`를 다시 씁니다.
 - `--figures N`: 그림 수(기본 20, 해제 먼저).
 
-bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다. 986 s 기록이 약 80 s, 캐시가 있으면 전체가 30–40 s입니다. 시험은 `pixi run test-python`(`tests/python/test_audit_lib.py`, `mcap`·matplotlib 없이 돕니다).
+bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv-cuda`)가 필요합니다. 986 s 기록이 약 80 s, 캐시가 있으면 전체가 30–40 s입니다. 시험은 `pixi run test-python`(`tests/python/test_audit_lib.py`, `mcap`·matplotlib 없이 돕니다).
 
 ## 출력
 

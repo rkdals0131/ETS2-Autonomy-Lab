@@ -1,7 +1,7 @@
 """Drive recording audit: finds what went wrong in a drive from its recording (MCAP bag) and the
 launcher's logs, without ROS or the game, and estimates why each disengagement happened.
 
-    apps/learn/.venv/Scripts/python apps/audit/audit.py bridge/recordings/20261201-110804-0631f3b5
+    apps/learn/.venv-cuda/Scripts/python apps/audit/audit.py bridge/recordings/20261201-110804-0631f3b5
     ... --logs bridge/recordings/logs/20261201-110751 --out apps/audit/out/drive3
     ... --replay apps/replay/out/drive1-rules   (also audit a planner replay's decisions)
 

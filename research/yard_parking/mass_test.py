@@ -15,7 +15,7 @@
     py -3 research/yard_parking/mass_test.py rule          # yards_rule/, rule_cases.csv: a proposed C6 obstacle rule on copies;
                                                            # then run --cases rule_cases.csv --prefix rule
     py -3 research/yard_parking/mass_test.py report        # report/mass_test_tables.md (mass_report.py)
-    apps/learn/.venv/Scripts/python research/yard_parking/mass_test.py figs   # report/mass/failures.png, successes.png
+    apps/learn/.venv-cuda/Scripts/python research/yard_parking/mass_test.py figs   # report/mass/failures.png, successes.png
     py -3 research/yard_parking/mass_test.py all           # export, cases, run, checks, colours, report, figs
 
 Outputs under out/mass/ (git-ignored): yards/ (C6), companies.csv, cases.csv, yards.json, results/*.csv, logs/,

@@ -304,7 +304,7 @@ pixi run cmake -S tests -B tests/build-s34 -G Ninja -DCMAKE_BUILD_TYPE=Release
 pixi run cmake --build tests/build-s34 -j 2 --target trajectory_test yard_parking_test
 tests\build-s34\yard_parking_test.exe --study research/yard_parking --models s24 --out research/yard_parking/out/header/s24.csv
 tests\build-s34\yard_parking_test.exe --study research/yard_parking --models measured --out research/yard_parking/out/header/measured.csv
-apps\learn\.venv\Scripts\python research\yard_parking\compare_header.py
+apps\learn\.venv-cuda\Scripts\python research\yard_parking\compare_header.py
 ```
 
 한 자리만: `--yards trameri --modes park --spots 8 --debug`(단계 전환과 계획을 찍음), 탐색 시간 배율: `--time-scale 2`.
@@ -340,11 +340,11 @@ S34 헤더(계획기·추종기)를 연구 야드 7곳이 아니라 지도 전�
 research\tools\dotnet10\dotnet.exe build research\yard_parking\extract -c Release
 research\tools\dotnet10\dotnet.exe research\yard_parking\build\extract\Release\net10.0\yard_extract.dll --game "D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2" --catalog research\yard_parking\out\companies.csv --yards 40c8c804fe4f1977,40e3269052cf0001,40c8c804cd8f0eff,002935dec6108589,002935ded3d05db0,002935deacf0c2d2,04a675511e0b0001 --out research\yard_parking\yards
 # 2. 계획 시나리오(자유 공간 격자, 입구, 시작)
-apps\learn\.venv\Scripts\python research\yard_parking\make_scenarios.py
+apps\learn\.venv-cuda\Scripts\python research\yard_parking\make_scenarios.py
 # 3. 빌드와 전체 실행(낮은 우선순위 4개 프로세스) → report/
 pixi run cmake -S research/yard_parking -B research/yard_parking/build/sim -G Ninja -DCMAKE_BUILD_TYPE=Release
 pixi run cmake --build research/yard_parking/build/sim
-apps\learn\.venv\Scripts\python research\yard_parking\run_study.py --jobs 4
+apps\learn\.venv-cuda\Scripts\python research\yard_parking\run_study.py --jobs 4
 ```
 
 - 1은 provider 빌드가 만든 `research/sources/sk-zk_TruckLib-c42dbe4f2d6b/TruckLib/bin/Release/net10.0/TruckLib.dll`을 참조하고, .NET 10 런타임이 시스템에 없어 `research\tools\dotnet10\dotnet.exe`로 실행합니다.

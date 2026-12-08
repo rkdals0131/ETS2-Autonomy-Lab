@@ -1,7 +1,7 @@
 """Tables from the event files of curves.py, lane_changes.py and barriers.py: reference.json
 and the markdown tables printed to stdout (README.md quotes them).
 
-    apps/learn/.venv/Scripts/python research/drive_reference/report.py
+    apps/learn/.venv-cuda/Scripts/python research/drive_reference/report.py
 """
 import collections
 import json

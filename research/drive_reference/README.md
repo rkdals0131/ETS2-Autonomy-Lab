@@ -9,12 +9,12 @@
 ## 다시 돌리기
 
 ```
-apps/learn/.venv/Scripts/python research/drive_reference/extract.py --jobs 5   # bag → cache/ (기록당 약 50 s, 있으면 건너뜀)
+apps/learn/.venv-cuda/Scripts/python research/drive_reference/extract.py --jobs 5   # bag → cache/ (기록당 약 50 s, 있으면 건너뜀)
 cd research/drive_reference
-../../apps/learn/.venv/Scripts/python barriers.py      # out/barrier_events.json
-../../apps/learn/.venv/Scripts/python curves.py        # out/curve_events.json
-../../apps/learn/.venv/Scripts/python lane_changes.py  # out/lane_change_events.json
-../../apps/learn/.venv/Scripts/python report.py        # reference.json
+../../apps/learn/.venv-cuda/Scripts/python barriers.py      # out/barrier_events.json
+../../apps/learn/.venv-cuda/Scripts/python curves.py        # out/curve_events.json
+../../apps/learn/.venv-cuda/Scripts/python lane_changes.py  # out/lane_change_events.json
+../../apps/learn/.venv-cuda/Scripts/python report.py        # reference.json
 ```
 
 ## 방법

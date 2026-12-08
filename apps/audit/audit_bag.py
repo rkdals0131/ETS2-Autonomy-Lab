@@ -1,5 +1,5 @@
 """Reads a drive recording (MCAP, ROS 2 CDR) into plain numpy arrays, without ROS: the message
-definitions stored in the file decode it (mcap, mcap-ros2-support, in apps/learn/.venv). The only
+definitions stored in the file decode it (mcap, mcap-ros2-support, in apps/learn/.venv-cuda). The only
 module of apps/audit that imports mcap; audit_lib.py works on what this returns.
 
 One pass over the file: every message's log time and size per topic (rates, gaps, sizes), and the

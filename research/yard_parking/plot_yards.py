@@ -2,7 +2,7 @@
 and the road joined there, company spots (arrow = spot yaw, box = a 13.6 m trailer whose rear end is
 at the spot and whose nose points along the spot yaw, assumption A1 in README), descriptor spawn points and triggers.
 
-    apps/learn/.venv/Scripts/python research/yard_parking/plot_yards.py [--out research/yard_parking/out/yards_raw.png]
+    apps/learn/.venv-cuda/Scripts/python research/yard_parking/plot_yards.py [--out research/yard_parking/out/yards_raw.png]
 """
 import argparse
 import glob

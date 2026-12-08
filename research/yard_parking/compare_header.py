@@ -3,7 +3,7 @@ yard_sim results (report/results.csv, nominal rows).
 
     tests/build-s34/yard_parking_test.exe --study research/yard_parking --models s24 --out research/yard_parking/out/header/s24.csv
     tests/build-s34/yard_parking_test.exe --study research/yard_parking --models measured --out research/yard_parking/out/header/measured.csv
-    apps/learn/.venv/Scripts/python research/yard_parking/compare_header.py [--extra <label>=<csv> ...]
+    apps/learn/.venv-cuda/Scripts/python research/yard_parking/compare_header.py [--extra <label>=<csv> ...]
 
 Writes report/header_table.md: per source (yard_sim nominal, header with the S24 model, header with the
 measured model, and any --extra runs) the summary table of run_study.py for parking by difficulty and

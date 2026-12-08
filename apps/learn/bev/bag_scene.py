@@ -1,6 +1,6 @@
 """Game drive recording (MCAP, ROS 2 CDR) -> scene samples C7 v3, read without ROS.
 
-    .venv/Scripts/python -m bev.bag_scene ../../bridge/recordings/20261207-021022-6a40681f [...] --jobs 8
+    .venv-cuda/Scripts/python -m bev.bag_scene ../../bridge/recordings/20261207-021022-6a40681f [...] --jobs 8
 
 Writes <out>/<recording>/samples.jsonl and samples.meta.json (default out: runs/bev/game). A recording
 whose samples.meta.json exists with the same converter version is skipped (--force redoes it); the

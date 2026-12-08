@@ -1,7 +1,7 @@
 """Barrier openings and closings: who was near each barrier when it started to open (closed -> opening)
 and when it started to close (open -> closing).
 
-    apps/learn/.venv/Scripts/python research/drive_reference/barriers.py
+    apps/learn/.venv-cuda/Scripts/python research/drive_reference/barriers.py
 
 Barrier frame: `along` is the distance along the barrier's yaw (SemaphoreState.yaw), `across` to
 its left. The truck is placed by its front bumper, an AI vehicle by its box centre and its bumper

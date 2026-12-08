@@ -1,6 +1,6 @@
 """Packed C10 grids of a samples.jsonl: build once, read without rasterizing.
 
-    .venv/Scripts/python -m bev.cache runs/bev/game/20261207-021022-6a40681f [...] --jobs 8
+    .venv-cuda/Scripts/python -m bev.cache runs/bev/game/20261207-021022-6a40681f [...] --jobs 8
 
 Writes <folder>/bev_cache/grids.bin, offsets.npy and cache.json next to samples.jsonl (skipped when
 cache.json names the same samples.jsonl size and bev_version; --force redoes it).

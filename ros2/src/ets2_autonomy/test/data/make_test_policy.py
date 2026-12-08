@@ -6,7 +6,7 @@ to this script:
   linear function the test recomputes, so the expected logits and argmax are known.
 - test-policy-wrong-version.onnx: the same graph with contract_version 2 (the planner refuses it).
 
-Run with a Python that has onnx and numpy (apps/learn/.venv/Scripts/python); the files are
+Run with a Python that has onnx and numpy (apps/learn/.venv-cuda/Scripts/python); the files are
 committed, so the build does not need it.
 """
 from pathlib import Path

@@ -1,11 +1,11 @@
 """Pictures of a city simulator episode (sim_city's <out> folder): a PNG frame every --every seconds
 centred on the ego, an overview of the whole run on the map strip and a speed/stop timeline.
 
-    apps/learn/.venv/Scripts/python apps/sim/python/city_render.py apps/sim/out/<episode> --graph <C1 lane graph>
+    apps/learn/.venv-cuda/Scripts/python apps/sim/python/city_render.py apps/sim/out/<episode> --graph <C1 lane graph>
 
 Inputs: <episode>/episode.jsonl (sim_city's log: ego pose, AI boxes, lights, the planner's stop),
 decisions.jsonl, metrics.json, and the lane graph for the lanes. Writes <episode>/frames/NNNN.png,
-overview.png and timeline.png. Needs numpy and matplotlib (apps/learn/.venv has them).
+overview.png and timeline.png. Needs numpy and matplotlib (apps/learn/.venv-cuda has them).
 
 Colours: lights green, amber, red (red-amber orange); AI cars grey, held at a red light dark red,
 giving way orange; the ego tractor blue, its trailer light blue.

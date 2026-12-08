@@ -6,7 +6,7 @@
 
 ## 환경
 
-pixi 환경과 따로 둔 가상 환경을 씁니다. **기본은 `apps/learn/.venv-cuda`(CUDA용 PyTorch, 2026-12-01부터)**입니다. CUDA GPU가 없는 PC에서는 `apps/learn/.venv`(CPU용 PyTorch)를 씁니다. 두 환경의 명령, 인자, 결과 파일은 같습니다. 저장소 루트에서:
+pixi 환경과 따로 둔 가상 환경 `apps/learn/.venv-cuda`(CUDA용 PyTorch) 하나를 씁니다. 학습, 시험, 감사 도구(`apps/audit`), MCAP 읽기 스크립트(`research/`, `tools/`)가 모두 이 환경입니다. CUDA GPU가 없는 PC에서는 `requirements.txt`(CPU용 PyTorch)로 `apps/learn/.venv`를 만들고 명령의 `.venv-cuda`를 `.venv`로 바꿉니다. 명령, 인자, 결과 파일은 같습니다. 저장소 루트에서:
 
 ```powershell
 py -3 -m venv apps/learn/.venv-cuda
@@ -19,7 +19,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 - torch 2.15.0의 CUDA 빌드는 cu132 색인에만 있습니다(cu126·cu128·cu130에는 2.15.0이 없음). CUDA 라이브러리는 torch 휠 안에 들어 있어 nvidia-* 패키지를 따로 깔지 않습니다 ✔(`pip freeze`가 `requirements-cuda.txt`와 같음).
 - 시뮬레이터 DLL을 먼저 빌드합니다([apps/sim](../sim/README.md#빌드와-시험)). `vecenv.py`가 `apps/sim/python/ets2sim.py`를 가져오고, 그것이 `apps/sim/build/ets2sim.dll`과 pixi 환경의 BehaviorTree.CPP DLL을 찾습니다. pixi를 켤 필요는 없습니다 ✔.
 - Python 3.13.2, torch 2.15.0+cu132(RTX 3060 Ti 8 GB, 드라이버 610.88)와 2.15.0+cpu, onnxruntime 1.32.0, mcap 1.6.0, mcap-ros2-support 0.6.0, matplotlib 3.11.2(`sweep.py report`의 그림)에서 확인했습니다 ✔.
-- 장치는 `--device auto`(기본)가 고릅니다: CUDA가 되면 GPU, 안 되면 CPU([장치](#장치devicespy-2026-12-01)). 그래서 `.venv`에서도 같은 명령이 CPU로 돕니다.
+- 장치는 `--device auto`(기본)가 고릅니다: CUDA가 되면 GPU, 안 되면 CPU([장치](#장치devicespy-2026-12-01)). 그래서 CPU용 `.venv`에서도 같은 명령이 CPU로 돕니다.
 - 아래 명령은 모두 `apps/learn`에서 실행합니다. 결과는 `runs/`(git 제외)에 쌓입니다.
 
 ## 파일
@@ -43,7 +43,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 | `traj/` | 벡터 궤적 기준선([아래](#학습-플래너-b단계-traj-2026-12-03), 본 학습은 C단계 BEV로 통합): 장면 표본(C7 v1·v2) 읽기와 캐시(`scene.py`), 벡터 장면 인코더와 궤적 머리·기준선(`nets.py`), 지표(`metrics.py`), 학습·평가·ONNX·추론 시간(`train.py`), 보고서(`report.py`), 픽스처(`fixtures/`) |
 | `test_traj.py` | 벡터 기준선 시험 21개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
 | `bev/` | 의미 BEV 격자 및 Hybrid 세계 모델([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), LiDAR 거리 영상(`16UC1`·`delta_zigzag_shuffle`) 복원기(`lidar_range.py`), Hybrid BEV 세계 모델·쿼리 궤적 플래너 골격(`world_model.py`), 미래 점유 지표·기준선(`occupancy.py`)과 학습·평가(`train_world.py`, `eval_world.py`, [아래](#미래-점유-학습과-평가-bevtrain_worldpy-beveval_worldpy-2026-12-08), 시험 `test_occupancy.py` 8개), 앞선 시험 34개(`test_grid.py` 20 + `test_bag_facts.py` 7 + `test_lidar_range.py` 6 + `test_world_model.py` 1) |
-| `requirements-cuda.txt`, `requirements.txt` | `.venv-cuda`(기본)와 `.venv`(CPU)의 고정 버전 |
+| `requirements-cuda.txt`, `requirements.txt` | `.venv-cuda`와 GPU 없는 PC용 `.venv`(CPU)의 고정 버전 |
 
 ## 명령
 
@@ -560,10 +560,10 @@ cd apps/learn
 
 ```powershell
 cd apps/learn
-.venv/Scripts/python -m unittest discover -s bev -t . -v                              # 손으로 푼 시험 20 + 기록 사실 대조 7
-.venv/Scripts/python -m bev.bag_scene <기록 폴더> --out runs/bev/game/<이름>           # bag -> C7 v3 samples.jsonl
-.venv/Scripts/python -m bev.cache runs/bev/game/* --jobs 8                            # bitplane + sparse float16 zlib 캐시
-.venv/Scripts/python -m bev.render runs/bev/game/<이름>/samples.jsonl --out runs/bev/figures
+.venv-cuda/Scripts/python -m unittest discover -s bev -t . -v                         # 손으로 푼 시험 20 + 기록 사실 대조 7
+.venv-cuda/Scripts/python -m bev.bag_scene <기록 폴더> --out runs/bev/game/<이름>      # bag -> C7 v3 samples.jsonl
+.venv-cuda/Scripts/python -m bev.cache runs/bev/game/* --jobs 8                       # bitplane + sparse float16 zlib 캐시
+.venv-cuda/Scripts/python -m bev.render runs/bev/game/<이름>/samples.jsonl --out runs/bev/figures
 ```
 
 **게임 녹화 8편 변환·캐시 실측**(2026-12-07, `runs/bev/game/`, 총 **11,857 표본**):

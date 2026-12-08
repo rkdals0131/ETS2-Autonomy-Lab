@@ -1,7 +1,7 @@
 """Draw yard_sim runs: the yard raster (grey = blocked), trailers assumed on the load spots, the target
 spot, the first plan (tractor rear point and trailer axle) and the executed rig every few seconds.
 
-    apps/learn/.venv/Scripts/python research/yard_parking/plot_runs.py --traces out/traces --out fig.png [--match park_4__nominal,...]
+    apps/learn/.venv-cuda/Scripts/python research/yard_parking/plot_runs.py --traces out/traces --out fig.png [--match park_4__nominal,...]
 """
 import argparse
 import glob

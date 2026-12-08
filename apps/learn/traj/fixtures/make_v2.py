@@ -4,7 +4,7 @@
                     right turn waiting to yield (t 12.5, with a field C7 does not know)
     v2/straight-b/  samples.meta.json and one line: a lane change to the left behind a lead (t 30.0)
 
-Run from apps/learn: .venv/Scripts/python traj/fixtures/make_v2.py. The values are chosen by hand
+Run from apps/learn: .venv-cuda/Scripts/python traj/fixtures/make_v2.py. The values are chosen by hand
 (test_traj.py checks them); the futures are analytic (every 0.1 s for 8 s, six columns with the
 hitch). The v1 fixtures beside them are real sim_city lines (apps/sim/out/batch).
 """

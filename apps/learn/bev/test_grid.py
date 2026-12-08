@@ -1,5 +1,5 @@
 """Hand-solved scenes for the C10 v1 rasterizer (grid.py). From apps/learn:
-    .venv\\Scripts\\python -m unittest -v bev.test_grid
+    .venv-cuda\\Scripts\\python -m unittest -v bev.test_grid
 
 Every expected cell set below is worked out by hand from the C10 rules (docs/44), not by calling
 the rasterizer. Cell centres: x_c(i) = -39.75 + 0.5 i, y_c(j) = -39.75 + 0.5 j, so

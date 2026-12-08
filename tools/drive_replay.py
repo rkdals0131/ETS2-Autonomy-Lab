@@ -1,8 +1,8 @@
 """drive_speed driven open loop by a recording, to compare two builds' decisions.
 
 export: the inputs drive_speed subscribes to from a recording's window (raw CDR with the log times) and
-the GT ego path over it. Needs the mcap package (apps/learn/.venv):
-  apps/learn/.venv/Scripts/python.exe tools/drive_replay.py export <bag_0.mcap> <window.pkl> --start 300 --seconds 120
+the GT ego path over it. Needs the mcap package (apps/learn/.venv-cuda):
+  apps/learn/.venv-cuda/Scripts/python.exe tools/drive_replay.py export <bag_0.mcap> <window.pkl> --start 300 --seconds 120
 
 run: a fake relay plays the window at its own pace and answers /ets2/drive/control; drive_speed runs in
 autopilot mode on a lane file made from the GT ego path (no side lanes, scene or route files), engaged by the

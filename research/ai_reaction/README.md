@@ -177,7 +177,7 @@ core가 이미 AI 경로 규칙에서 교차 칸을 찾아 `slot_*`(곡선 번�
 ```powershell
 py -3 -I research/ai_reaction/traffic_data_table.py
 py -3 -I research/ai_reaction/ghidra_query.py decompile 12FB380 1311310
-apps/learn/.venv/Scripts/python research/ai_reaction/ai_reaction_events.py bridge/recordings/20261201-210613-c745c98a/bag bridge/recordings/20261201-234054-3723b586/bag
+apps/learn/.venv-cuda/Scripts/python research/ai_reaction/ai_reaction_events.py bridge/recordings/20261201-210613-c745c98a/bag bridge/recordings/20261201-234054-3723b586/bag
 ```
 
 ## 고침 (2026-12-05, S57)

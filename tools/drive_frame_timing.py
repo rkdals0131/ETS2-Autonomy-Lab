@@ -8,8 +8,8 @@ sent_steady_ns, and the intervals between commands. Under the pixi environment (
   pixi run python tools/drive_frame_timing.py run <drive_speed.exe> <intervals.txt> [--seconds 30]
 
 export: the timeline from a recording, the longest stretch without a 200 ms gap. Needs the mcap package
-(apps/learn/.venv):
-  apps/learn/.venv/Scripts/python.exe tools/drive_frame_timing.py export <bag_0.mcap> <intervals.txt>
+(apps/learn/.venv-cuda):
+  apps/learn/.venv-cuda/Scripts/python.exe tools/drive_frame_timing.py export <bag_0.mcap> <intervals.txt>
 """
 import argparse
 import ctypes

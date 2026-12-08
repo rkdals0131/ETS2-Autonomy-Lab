@@ -1,7 +1,7 @@
 """Pictures of C10 grids for checking by eye: one PNG per chosen sample.
 
-    .venv/Scripts/python -m bev.render runs/bev/game/20261207-021022-6a40681f --clock 02:18:25 02:18:31 --every 1
-    .venv/Scripts/python -m bev.render runs/bev/game/20261207-030828-b303b1c8 --clock 03:34:57
+    .venv-cuda/Scripts/python -m bev.render runs/bev/game/20261207-021022-6a40681f --clock 02:18:25 02:18:31 --every 1
+    .venv-cuda/Scripts/python -m bev.render runs/bev/game/20261207-030828-b303b1c8 --clock 03:34:57
 
 Picks the samples whose local clock time (the sample's "clock") is nearest to each --clock, or
 every --every seconds between two given times. Writes <out>/<recording>_<clock>.png (default out:

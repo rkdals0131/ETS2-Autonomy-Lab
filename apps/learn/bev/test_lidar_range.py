@@ -1,6 +1,6 @@
 """lidar_range against hand values and against the points of a real recording.
 From apps/learn:
-    .venv\\Scripts\\python -m unittest -v bev.test_lidar_range
+    .venv-cuda\\Scripts\\python -m unittest -v bev.test_lidar_range
 
 The recording test reads bridge/recordings/20261207-145158-d3706e69 (5.9 s, the three LiDARs' full
 points, truck standing); skipped when it is absent. Expected values there are the recorded x, y, z:

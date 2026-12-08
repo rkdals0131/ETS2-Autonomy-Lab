@@ -255,7 +255,7 @@ py -3 research/yard_parking/mass_test.py run --cases cap_cases.csv --prefix cap 
 py -3 research/yard_parking/mass_test.py run --cases cap_cases.csv --prefix margin --jobs 3 --extra "--margin 0.05"
 py -3 research/yard_parking/mass_test.py rule; py -3 research/yard_parking/mass_test.py run --cases rule_cases.csv --prefix rule --jobs 3   # 규칙 사본, checks_rule.csv
 py -3 research/yard_parking/mass_test.py report      # report/mass_test_tables.md
-apps\learn\.venv\Scripts\python research\yard_parking\mass_test.py figs   # report/mass/*.png
+apps\learn\.venv-cuda\Scripts\python research\yard_parking\mass_test.py figs   # report/mass/*.png
 ```
 
 한 실행만 자세히: `research\yard_parking\build-s40\mass_yard.exe --cases research/yard_parking/out/mass/cases.csv --out x.csv --only <case_id> --debug --trace-dir <폴더>`, 그림은 `mass_plot.py --traces <폴더> --cases <case_id> --out x.png`.

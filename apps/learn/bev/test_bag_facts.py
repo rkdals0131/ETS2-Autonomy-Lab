@@ -1,6 +1,6 @@
 """The converter's samples (bag_scene.py) against facts from the drive logs and the S61 extraction.
 From apps/learn, after converting the recordings into runs/bev/game:
-    .venv\\Scripts\\python -m unittest -v bev.test_bag_facts
+    .venv-cuda\\Scripts\\python -m unittest -v bev.test_bag_facts
 A recording that is not converted is skipped.
 
 Sources of the expected values (none of them is this converter):

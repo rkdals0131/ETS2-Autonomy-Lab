@@ -62,7 +62,7 @@ what the vehicles then did:
     any tick (the combined one, uid's, position's, and the leaves the on mode would have dropped: not
     kept), the wrong ones (said leaves, passed: the dangerous kind; said passes, left), the vehicles given
     way to that were judged to leave, and the yield the other way (yield_intent: ticks and seconds where
-    it differs). Needs the mcap readers (apps/learn/.venv, or pixi's python with mcap and mcap-ros2-support).
+    it differs). Needs the mcap readers (apps/learn/.venv-cuda, or pixi's python with mcap and mcap-ros2-support).
 """
 import argparse
 import json

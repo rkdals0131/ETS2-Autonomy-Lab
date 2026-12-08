@@ -1,6 +1,6 @@
 """Run yard_sim on every scenario (out/scen) and summarise.
 
-    apps/learn/.venv/Scripts/python research/yard_parking/run_study.py [--jobs 4]
+    apps/learn/.venv-cuda/Scripts/python research/yard_parking/run_study.py [--jobs 4]
 
 Runs (below-normal priority, one process per yard and mode):
   park   - every Unload spot, every variant (nominal, vehicle mismatch, speeds, planner limits, empty yard)

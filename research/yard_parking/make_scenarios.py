@@ -12,7 +12,7 @@ along the inward normal, the tractor's front bumper 3 m inside the outline (A3).
 
 Coordinates are local: world [SCS X, -SCS Z] minus the company point.
 
-    apps/learn/.venv/Scripts/python research/yard_parking/make_scenarios.py
+    apps/learn/.venv-cuda/Scripts/python research/yard_parking/make_scenarios.py
 """
 import argparse
 import glob

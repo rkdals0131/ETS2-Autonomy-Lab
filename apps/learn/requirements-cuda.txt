@@ -1,4 +1,4 @@
-# apps/learn/.venv-cuda (py -3, Python 3.13): the default environment since 2026-12-01. PyTorch
+# apps/learn/.venv-cuda (py -3, Python 3.13): the environment of apps/learn, apps/audit and the MCAP readers. PyTorch
 # with CUDA 13.2 from its own index (2.15.0 is only on cu132, not on cu126, cu128 or cu130); the
 # CUDA libraries come inside the torch wheel (no nvidia-* packages). Checked on an RTX 3060 Ti.
 #   .venv-cuda\Scripts\python -m pip install -r requirements-cuda.txt --extra-index-url https://download.pytorch.org/whl/cu132

@@ -36,7 +36,7 @@ ETS2(1.62.3.3, DX11 64-bit) 안에서 Windows 네이티브 ROS 2 Jazzy 스택으
 | apps/control/matlab | ACC·LCC Simulink 모델과 생성 C++([ACC](apps/control/matlab/acc/README.md), [LCC](apps/control/matlab/lcc/README.md)) |
 | [apps/launcher/](apps/launcher/README.md) | Windows UI 런처, Job Object 수명 관리, MCAP 기록, CPU 배치 |
 | [apps/sim/](apps/sim/README.md) | 게임 없는 고속도로 시뮬레이터(기존 C++ ACC·차선 변경·행동 트리 코드 재사용) |
-| [apps/learn/](apps/learn/README.md) | 이산 전술 판단 학습 파이프라인(별도 `.venv`, PyTorch CPU, BC + 마스크 PPO → ONNX) |
+| [apps/learn/](apps/learn/README.md) | 이산 전술 판단 학습 파이프라인(별도 `.venv-cuda`, PyTorch CUDA, BC + 마스크 PPO → ONNX) |
 | [research/](research/README.md) | 외부 읽기 전용 프로브(`world_probe.py`), 지도·신호 대조 도구, 주소 이식 도구, .NET/TruckLib 의존성 |
 
 ## 문서

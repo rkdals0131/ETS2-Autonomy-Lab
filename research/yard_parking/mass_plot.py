@@ -1,7 +1,7 @@
 """Figures of mass_yard runs traced with --trace-dir (S40): the planning world's grid as the planner saw it,
 the start, the goal, the plans and the closed loop.
 
-    apps/learn/.venv/Scripts/python research/yard_parking/mass_plot.py --traces <dir> --cases <id>[,<id>...] --out x.png [--cols 2]
+    apps/learn/.venv-cuda/Scripts/python research/yard_parking/mass_plot.py --traces <dir> --cases <id>[,<id>...] --out x.png [--cols 2]
 
 Grey: blocked cells (outside the outline or corridor, obstacle polygons, job trailers on Load spots).
 Purple boxes: the coupling target trailer. Black triangle and outline: the start; dashed box and circle:

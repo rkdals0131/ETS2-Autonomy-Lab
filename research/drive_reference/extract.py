@@ -1,6 +1,6 @@
 """Read each drive recording once into a compact cache (cache/<recording>.npz + .json).
 
-    apps/learn/.venv/Scripts/python research/drive_reference/extract.py [--jobs 6] [--force]
+    apps/learn/.venv-cuda/Scripts/python research/drive_reference/extract.py [--jobs 6] [--force]
 
 Per recording:
 - frames: one row per decoded traffic message, at most every --dt seconds (log time), with the

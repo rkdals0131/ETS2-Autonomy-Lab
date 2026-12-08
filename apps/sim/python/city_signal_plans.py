@@ -7,9 +7,9 @@ offset_s). This writes the last finite plan seen for every light (kind 1) of the
     {"source": <bag>, "plans": [{"prefab": hex, "semaphore": n, "green_s": ..., "amber_s": ...,
       "red_s": ..., "red_amber_s": ..., "cycle_s": ..., "offset_s": ..., "seen": samples}]}
 
-Reads the MCAP without ROS (mcap, mcap-ros2-support: apps/learn/.venv has them):
+Reads the MCAP without ROS (mcap, mcap-ros2-support: apps/learn/.venv-cuda has them):
 
-    apps/learn/.venv/Scripts/python apps/sim/python/city_signal_plans.py bridge/recordings/20261201-010731-6e11b4e7/bag apps/sim/out/maps/drive1.signals.json
+    apps/learn/.venv-cuda/Scripts/python apps/sim/python/city_signal_plans.py bridge/recordings/20261201-010731-6e11b4e7/bag apps/sim/out/maps/drive1.signals.json
 """
 import argparse
 import json

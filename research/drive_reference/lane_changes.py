@@ -1,6 +1,6 @@
 """Lane changes of AI vehicles and of the truck, and the gaps they took in the target lane.
 
-    apps/learn/.venv/Scripts/python research/drive_reference/lane_changes.py [--jobs 6]
+    apps/learn/.venv-cuda/Scripts/python research/drive_reference/lane_changes.py [--jobs 6]
 
 Two detectors:
 - crossing (recordings with the provider's scene: 20261201-2106, 20261201-2340, 20261207): a

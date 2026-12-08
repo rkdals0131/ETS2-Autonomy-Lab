@@ -1,6 +1,6 @@
 """Curve and junction turn speeds of AI vehicles, of the user's own driving and of the assisted drive.
 
-    apps/learn/.venv/Scripts/python research/drive_reference/curves.py [--jobs 6]
+    apps/learn/.venv-cuda/Scripts/python research/drive_reference/curves.py [--jobs 6]
 
 Every track (one AI vehicle, or the truck) is resampled every metre of its path. Curvature is the
 heading change over 10 m (kappa10, the window of the stack's curve speed rule) and over 4 m
