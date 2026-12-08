@@ -1,5 +1,5 @@
 #pragma once
-// Yard path planner (P2-11): reverse parking of the tractor-semitrailer at a company spot and reversing
+// Yard path planner: reverse parking of the tractor-semitrailer at a company spot and reversing
 // the bobtail tractor under a trailer's kingpin, on the yard's occupancy (planning/yard_map.hpp). The
 // method of research/yard_parking (README "모형과 방법", yard_sim.cpp), moved into the stack and fed the
 // measured model (control/rig_model.hpp). No ROS. Output: a C5 trajectory (control/trajectory.hpp).
@@ -19,10 +19,9 @@
 // of radius 16 m (8 m without a trailer), capped at 90 m. Two stages: this fine search for fine_time_s
 // (3 s; replans half), then, when it ran out of time or expansions, a coarse one (1 m, 10 deg, 10 deg,
 // weight 3) for the rest of time_limit_s (20 s; replans replan_time_limit_s, 8 s).
-// Far goals (S48, S40's proposal 5; S45's time limits were 76-163 m away): when both stages ran out
-// and the lead body's 2D distance at the start is over two_stage_from_m (70 m), two more stages get
-// two_stage_extra_s (10 s) beyond time_limit_s (the plan up to 30 s then; the one-stage plans are
-// untouched: an S48 try that cut the coarse stage at 9 s for this lost more plans than it won):
+// Far goals: when both stages ran out and the lead body's 2D distance at the start is over
+// two_stage_from_m (70 m), two more stages get two_stage_extra_s (10 s) beyond time_limit_s (the plan up
+// to 30 s then; the one-stage plans are untouched):
 // (A) to a waypoint on the lead body's 2D shortest path two_stage_back_m (35 m) before its goal,
 // heading along that path (within two_stage_radius_m 3 m, two_stage_yaw_rad 25 deg, hitch within
 // two_stage_hitch_rad 10 deg; heuristic: the 2D distance to the goal less two_stage_back_m, a lower
@@ -35,10 +34,17 @@
 // body (radii 14/18/24 m, then straight for 8/14/22 m; tractor alone 6/8/11 m, 3/6/9 m) with the steady
 // turn's hitch and front angles of the 6 m moving-average curvature as feed-forward. Accepted when
 // collision free and ending within 0.15 m, 3 deg (hitch 6 deg) of the goal axis.
+// Cheapest goal (cheapest_goal_couple, cheapest_goal_park; else the first one found ends the search):
+// closed-loop paths are costed as primitives are, and the search goes on until the least f reaches the
+// cheapest's cost or goal_extra_ratio x the expansions to the first (at least goal_extra_min) or
+// goal_extra_s more were spent. Reverse turn limit (reverse_turn_max_couple_rad, 180 deg; parking none):
+// the tractor's heading changes while reversing, summed since the last forward move of at least
+// reverse_turn_reset_m (5 m, about its least turning radius), stay within it: with changes of direction
+// any heading is reached by turning at most 180 deg one way or the other.
 // Collision: circles over the bodies against the clearance field; where a circle touches, the exact body
 // rectangles (outline points every 0.25 m and rows inside, rect_clear) decide. Margin 0.15 m (replans
 // 0.05 m). Coupling: the target trailer's boxes (yard_map.hpp) by a separating axis test.
-// Checks before the search (S43, from S40's mass test): the start's body rectangles inside blocked space
+// Checks before the search: the start's body rectangles inside blocked space
 // (penetration() > 0) fail at once "start in collision (D m deep)"; prepare() puts the rig on the goal
 // (parking: the trailer on the spot, the tractor at every hitch angle within goal_hitch_check_rad, 50 deg,
 // in 5 deg steps; coupling: the tractor on the kingpin), and blocked at all of them plan() fails at once
@@ -47,16 +53,16 @@
 // Goal points: parking puts the trailer's parking reference point (park_ref_behind_kingpin_m behind the
 // kingpin) on the spot point with the trailer along the spot's yaw: the planner aims the trailer's
 // no-slip point park_ref - L2 ahead of the spot. Coupling puts the fifth wheel on the kingpin
-// (couple_fifth_wheel_ahead_m before it; the game attached at 0.55 m ahead, docs/29, so the maneuver may
+// (couple_fifth_wheel_ahead_m before it; the game attached at 0.55 m ahead, so the maneuver may
 // stop short) with the tractor along the trailer's yaw.
 //
 // Trajectory (C5): base_link points every sub_m of travel; segments split at changes of direction (the
 // point repeated with the next direction and its first front angle); hitch_rad the plan's hitch (NaN when
 // coupling); steer_wheel_rad the plan's front angle; curvature_per_m base_link's path curvature;
 // v_mps min(cruise, sqrt(2 a_stop remaining)) with 0 at every segment end, a_mps2 -a_stop where that
-// braking part applies (else 0); t_s NaN. Goal fields: trailer_spot (spot point and yaw) with the S23
-// candidate 1.2 m, 1.2 m, 10 deg as a box, or kingpin with 0.5 m, 0.25 m, 5 deg (assumed, docs/29 has
-// only the 0.55 m attach); hitch_offset_m and trailer_wheelbase_m the model's when parking, NaN coupling.
+// braking part applies (else 0); t_s NaN. Goal fields: trailer_spot (spot point and yaw) with
+// 1.2 m, 1.2 m, 10 deg as a box, or kingpin with 0.5 m, 0.25 m, 5 deg (assumed: only the 0.55 m attach
+// was measured); hitch_offset_m and trailer_wheelbase_m the model's when parking, NaN coupling.
 #include "control/rig_model.hpp"
 #include "control/trajectory.hpp"
 #include "planning/yard_map.hpp"
@@ -115,6 +121,9 @@ struct YardPlannerSettings {
     std::array<double,3> radii_trailer{14,18,24},radii_tractor{6,8,11};
     std::array<double,3> straight_trailer{8,14,22},straight_tractor{3,6,9};
     double follow_lateral_m=1.5;                    // the simulated follower gives up beyond this
+    bool cheapest_goal_couple=true,cheapest_goal_park=false;
+    double goal_extra_ratio=3,goal_extra_s=1;int goal_extra_min=5000;
+    double reverse_turn_max_couple_rad=std::numbers::pi,reverse_turn_max_park_rad=std::numeric_limits<double>::infinity(),reverse_turn_reset_m=5;
     double pose_radius_trailer_m=16,pose_radius_tractor_m=8;
     double guide_clearance_m=.8,guide_cap_m=90;
     // Trajectory speeds and goal tolerances.
@@ -123,7 +132,7 @@ struct YardPlannerSettings {
     double couple_tol_long_m=.5,couple_tol_lat_m=.25,couple_tol_yaw_rad=5*std::numbers::pi/180;
     double couple_fifth_wheel_ahead_m=0;
     double goal_hitch_check_rad=50*std::numbers::pi/180;   // prepare()'s goal check (the header)
-    // Far goals in two stages (the header; S48).
+    // Far goals in two stages (the header).
     bool two_stage=true;
     double two_stage_from_m=70,two_stage_extra_s=10,two_stage_back_m=35,two_stage_time_s=4,two_stage_radius_m=3;bool two_stage_forward_only=false,two_stage_coarse_a=true;
     double two_stage_yaw_rad=25*std::numbers::pi/180,two_stage_hitch_rad=10*std::numbers::pi/180;

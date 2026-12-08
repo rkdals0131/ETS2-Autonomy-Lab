@@ -63,6 +63,11 @@ add_test(NAME yard_session COMMAND yard_session_test --fixtures "${CMAKE_CURRENT
 add_executable(yard_rig_lift_test yard_rig_lift_test.cpp)
 target_link_libraries(yard_rig_lift_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_rig_lift COMMAND yard_rig_lift_test "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+# Coupling plans on two synthetic yards against hand geometry and the game's coupling window, and a
+# grid of starts (72; --grid part 16).
+add_executable(yard_couple_test yard_couple_test.cpp)
+target_link_libraries(yard_couple_test PRIVATE portable_autonomy_core)
+add_test(NAME yard_couple COMMAND yard_couple_test)
 
 # ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned
 # executable, so they run here. Target names, definitions and libraries as there
