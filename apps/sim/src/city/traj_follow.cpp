@@ -37,6 +37,13 @@ double TrajFollow::at_time(const std::vector<double>& values,double t) const {
     return values[i-1]+u*(values[i]-values[i-1]);
 }
 
+double TrajFollow::start_accel(double t,double v_ref) const {
+    double T=gains.preview_s;
+    const double end=travel(t+T);
+    for(size_t i=0;i<pts_.size();++i) if(pts_[i].t>t && pts_[i].t<t+T && end-travel(pts_[i].t)<gains.stand_m) {T=pts_[i].t-t;break;}
+    return 2*(travel(t+T)-travel(t)-v_ref*T)/(T*T);
+}
+
 double TrajFollow::accel(double t,double x,double y,double v,double accel_max) {
     if(pts_.size()<2) return 0;
     double s_ego=0,best=std::numeric_limits<double>::infinity();
@@ -52,13 +59,8 @@ double TrajFollow::accel(double t,double x,double y,double v,double accel_max) {
     // Past the last point: stand at it.
     const bool past=t>pts_.back().t;
     const double v_ref=past?0:at_time(speeds,t),s_ref=at_time(s_,t);
-    // Feed-forward: the constant acceleration that covers the trajectory's own travel over the next preview_s
-    // from its speed now. The window ends at the first point from which the trajectory travels less than stand_m
-    // to the window's end: a stop inside the window is met at its time.
-    double T=g.preview_s;
-    const double end=travel(t+T);
-    for(size_t i=0;i<pts_.size();++i) if(pts_[i].t>t && pts_[i].t<t+T && end-travel(pts_[i].t)<g.stand_m) {T=pts_[i].t-t;break;}
-    const double a_ff=past?0:2*(travel(t+T)-travel(t)-v_ref*T)/(T*T);
+    const double a_ff=past?0:v_ref<g.start_speed && v<g.start_speed?start_accel(t,v_ref):
+                      (at_time(speeds,t+g.lag_s+.25)-at_time(speeds,t+g.lag_s-.25))/.5;
     double a=a_ff+g.speed*(v_ref-v)+g.position*(s_ref-s_ego);
     // The trajectory stands: its end within hold_travel_m of the truck.
     const double rest=past?0:s_.back()-s_ego;

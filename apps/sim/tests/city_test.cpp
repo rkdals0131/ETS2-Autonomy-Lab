@@ -1318,6 +1318,29 @@ void CityTrajFollowStandAndStart() {
         CHECK(p.x>1 && p.v>.1);
         std::printf("slow start answered every 0.5 s: %.2f m, %.2f m/s after 10 s\n",p.x,p.v);
     }
+    // Braking hard, then creeping: 10 m/s down to 2 m/s at 4 m/s^2 (12 m in 2 s), then 0.5 m/s^2 to a stand at 16 m
+    // at 6 s. On the trajectory the feed-forward is its slope, -4 m/s^2, not the mean over 3 s, 2 x (13.75 - 30) / 9.
+    const auto brake_v=[](double dt) {return dt<=2?10-4*dt:std::max(0.0,2-.5*(dt-2));};
+    const auto brake_s=[](double dt) {const double u=std::min(dt,2.0),w=std::clamp(dt-2,0.0,4.0);return 10*u-2*u*u+2*w-.25*w*w;};
+    f.set(answer(0,0,10,brake_v,brake_s));
+    CHECK_NEAR(f.travel(3),13.75,1e-9);
+    CHECK_NEAR(f.accel(0,0,0,10,1),-4,1e-9);
+    CHECK_NEAR(f.accel(.5,4.5,0,8,1),-4,1e-9);
+    // The plant follows it from 10 m/s: at 2 s within 1 m of its 12 m and 0.5 m/s of its 2 m/s (the 3 s mean leaves
+    // the truck 1.8 m ahead at 3.0 m/s), then stands within 0.5 m of 16 m.
+    {
+        LagPlant p;p.v=10;city::TrajFollow g;
+        g.set(answer(0,0,10,brake_v,brake_s));
+        double x2=0,v2=0;
+        for(int i=0;i<10*50;++i) {
+            const double t=i*.02;
+            if(i==100) {x2=p.x;v2=p.v;}
+            p.step(g.accel(t,p.x,0,p.v,1),.02);
+        }
+        CHECK(std::abs(x2-12)<1 && std::abs(v2-2)<.5);
+        CHECK(p.v==0 && std::abs(p.x-16)<.5);
+        std::printf("hard braking then creeping: %.2f m, %.2f m/s at 2 s; stands at %.2f m\n",x2,v2,p.x);
+    }
     // Standing: 0.1 m/s for 8 s travels 0.8 m, under hold_travel_m: the hold brake, also for a truck rolling at 0.3.
     const auto creep_v=[](double) {return .1;};
     const auto creep_s=[](double dt) {return .1*dt;};

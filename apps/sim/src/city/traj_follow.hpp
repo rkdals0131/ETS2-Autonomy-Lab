@@ -1,9 +1,11 @@
 #pragma once
 // The ego driven by an external trajectory (sim_city --traj-policy): the truck's drive axle follows
 // points (t, x, y, v) in the ROS world. Along the trajectory the plant's acceleration request tracks
-// the speed and the arc length the trajectory has at each time, with the trajectory's own mean acceleration
-// over the next preview_s as feed-forward; a trajectory whose end is less than hold_travel_m ahead of the truck
-// stands, and holds a slow truck. Across it the trajectory becomes the lane in use's offset reference
+// the speed and the arc length the trajectory has at each time. The feed-forward is the slope of the trajectory's
+// speed lag_s ahead; when the trajectory and the truck are both slower than start_speed it is instead the constant
+// acceleration that covers the trajectory's own travel over the next preview_s (the window ends where the
+// trajectory stands: less than stand_m left to travel). A trajectory whose end is less than hold_travel_m ahead of
+// the truck stands, and holds a truck slower than hold_speed. Across it the trajectory becomes the lane in use's offset reference
 // (offset, heading, curvature against the lane at s), the same input LaneMerge gives the LCC MPC in a lane
 // change. Only the trajectory decides: no stop line, signal or destination of the planner reaches it.
 #include "control/lane_merge.hpp"
@@ -17,11 +19,13 @@ class TrajFollow {
 public:
     struct Point {double t,x,y,v;};
     struct Gains {
-        double speed=1.5;      // 1/s on the speed error
+        double lag_s=.4;        // the plant's acceleration lag (city_sim.cpp's plant)
+        double speed=1.5;       // 1/s on the speed error
         double position=.5;     // 1/s^2 on the arc length error
         double brake_max=8.1;   // m/s^2, the plant's full brake
         double hold=2.0;        // m/s^2 braking while the trajectory stands
-        double preview_s=3.0;   // the feed-forward's window from now
+        double start_speed=.5;  // m/s, below this (trajectory and truck) the feed-forward covers the travel
+        double preview_s=3.0;   // the starting feed-forward's window from now
         double stand_m=.1;      // less travel than this to the window's end: the trajectory stands from there
         double hold_travel_m=1.0;   // the trajectory stands: its end closer than this ahead of the truck
         double hold_speed=.5;       // m/s, the hold brakes a truck slower than this
@@ -47,6 +51,7 @@ private:
     std::vector<Point> pts_;std::vector<double> s_,v_,d_;   // arc length, speed and travel at each point
     std::vector<double> lane_s_,lane_d_;              // projected on the lane: s increasing
     double at_time(const std::vector<double>& values,double t) const;
+    double start_accel(double t,double v_ref) const;
     double slope(double s) const;
 };
 
