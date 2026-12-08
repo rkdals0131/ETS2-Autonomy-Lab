@@ -55,18 +55,26 @@ class RelayWaitTest(unittest.TestCase):
             c.relay_stop.close()
 
 
+# The cadences the launcher adds where bridge.local.json has none (the user's choices, 2026-12-08).
+CADENCES = {"lidar_range_hz": 5.0, "lidar_range_still_hz": 0.5, "preview_hz": 2.0, "preview_still_hz": 0.2}
+
+
 class RelayConfigTest(unittest.TestCase):
-    """The LiDAR range image cadence the relay is started with: 5 Hz moving, 0.5 Hz still (the user's choice,
-    2026-12-08), unless bridge.local.json sets its own."""
+    """The cadences the relay is started with: the LiDAR range image 5 Hz moving, 0.5 Hz still, and the camera
+    previews 2 Hz moving, 0.2 Hz still, each unless bridge.local.json sets its own."""
     def test_cadence_keys_are_the_relays(self):
         source = (ROOT / "bridge" / "windows" / "main.cpp").read_text(encoding="utf-8")
-        for key in ("lidar_range_hz", "lidar_range_still_hz"):
+        for key in CADENCES:
             self.assertIn(f'config.value("{key}"', source)
 
     def test_values(self):
-        self.assertEqual(launcher.relay_settings({}), {"lidar_range_hz": 5.0, "lidar_range_still_hz": 0.5})
+        self.assertEqual(launcher.relay_settings({}), CADENCES)
         own = {"rig": "r.json", "lidar_range_hz": 2.0}
-        self.assertEqual(launcher.relay_settings(own), {**own, "lidar_range_still_hz": 0.5})
+        self.assertEqual(launcher.relay_settings(own), {**CADENCES, **own})
+        # bridge.local.json's preview_hz wins; the standing rate is still added.
+        self.assertEqual(launcher.relay_settings({"preview_hz": 10.0}), {**CADENCES, "preview_hz": 10.0})
+        both = {"preview_hz": 4.0, "preview_still_hz": 4.0}
+        self.assertEqual(launcher.relay_settings(both), {**CADENCES, **both})
 
     def test_file_beside_the_settings_and_the_relays_command_line(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -83,7 +91,7 @@ class RelayConfigTest(unittest.TestCase):
             written = Path(directory) / "relay.local.json"
             self.assertEqual(command[1], str(written))
             self.assertEqual(json.loads(written.read_text(encoding="utf-8")),
-                             {**settings, "lidar_range_hz": 5.0, "lidar_range_still_hz": 0.5})
+                             {**CADENCES, **settings})
             self.assertEqual(json.loads(config.read_text(encoding="utf-8")), settings)   # untouched
             self.assertIn("camera_enabled:=false", command)
 

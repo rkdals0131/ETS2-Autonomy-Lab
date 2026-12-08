@@ -7,6 +7,7 @@
 #include "ros_cdr.hpp"
 #include "telemetry.hpp"
 #include <gtest/gtest.h>
+#include <turbojpeg.h>
 #include <rclcpp/serialization.hpp>
 #include <rclcpp/serialized_message.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
@@ -1058,7 +1059,7 @@ TEST(Messages,LidarCompressedRangeLosslessAndScheduled) {
     EXPECT_EQ(decoded,(std::array<uint16_t,6>{1234,65535,65535,25000,65535,1}));
 
     // Schedule: 2 Hz moving (0.5 s), 0.5 Hz standstill (2.0 s), same-timestamp siblings accepted together.
-    bridge::LidarRangeSchedule sched(2.0,0.5);
+    bridge::MotionSchedule sched(2.0,0.5);
     const bridge::M eye{1,0,0,0,1,0,0,0,1};
     EXPECT_TRUE(sched.due(1000000,{0,0,0},eye));
     EXPECT_TRUE(sched.due(1000000,{0,0,0},eye));     // sibling LiDAR at same sim_us
@@ -1066,6 +1067,129 @@ TEST(Messages,LidarCompressedRangeLosslessAndScheduled) {
     EXPECT_TRUE(sched.due(1500000,{5,0,0},eye));     // 0.5 s moving
     EXPECT_FALSE(sched.due(2000000,{5.02,0,0},eye)); // 0.5 s standstill (< 2.0 s)
     EXPECT_TRUE(sched.due(3500000,{5.02,0,0},eye));  // 2.0 s standstill
+}
+
+TEST(Messages,PreviewsSlowDownWhileStanding) {
+    // preview_hz 2, preview_still_hz 0.2: standing, one preview per 5 s, accepted from 4.75 s
+    // (half a 0.5 s preview period early); moving, every preview the core renders.
+    bridge::PreviewSchedule previews(2.0,0.2);
+    ASSERT_TRUE(previews.slows());
+    const bridge::M eye{1,0,0,0,1,0,0,0,1};
+    const double turn=2*std::numbers::pi/180;
+    const bridge::M turned{std::cos(turn),-std::sin(turn),0,std::sin(turn),std::cos(turn),0,0,0,1};
+    EXPECT_TRUE(previews.due("C_FN",1000000,{0,0,0},eye));
+    EXPECT_TRUE(previews.due("C_FW",1000000,{0,0,0},eye));    // each camera has its own schedule
+    EXPECT_TRUE(previews.due("C_FN",1483000,{1,0,0},eye));    // moved 1 m: 0.483 s after the last
+    EXPECT_FALSE(previews.due("C_FN",2000000,{1.02,0,0},eye)); // 2 cm: standing, 0.517 s
+    EXPECT_FALSE(previews.due("C_FN",6200000,{1.02,0,0},eye)); // standing, 4.717 s < 4.75 s
+    EXPECT_TRUE(previews.due("C_FN",6483000,{1.02,0,0},eye));  // standing, 5.0 s
+    EXPECT_TRUE(previews.due("C_FN",6983000,{1.02,0,0},turned)); // turned 2 degrees: moving
+    EXPECT_FALSE(previews.due("C_FW",2000000,{0,0,0},eye));    // C_FW still stands since 1.0 s
+    EXPECT_TRUE(previews.due("C_FW",6000000,{0,0,0},eye));     // its own 5.0 s
+
+    // Without preview_still_hz below preview_hz nothing changes.
+    bridge::PreviewSchedule same(2.0,2.0);
+    EXPECT_FALSE(same.slows());
+    EXPECT_TRUE(same.due("C_FN",1000000,{0,0,0},eye));
+    EXPECT_TRUE(same.due("C_FN",1100000,{0,0,0},eye));
+    // preview_still_hz 0: nothing while standing.
+    bridge::PreviewSchedule none(2.0,0.0);
+    EXPECT_TRUE(none.due("C_FN",1000000,{0,0,0},eye));
+    EXPECT_FALSE(none.due("C_FN",100000000,{0,0,0},eye));
+    EXPECT_TRUE(none.due("C_FN",100500000,{0.5,0,0},eye));
+}
+
+namespace {
+// One view with only an 8x8 half-resolution preview, the ego at ego_x along the world x axis.
+bridge::SensorBundle preview_bundle(uint64_t sim_us,double ego_x) {
+    const std::array<double,16> projection{1.5,0,0,0, 0,2,0,0, 0,0,-1,-.2, 0,0,-1,0};
+    const std::array<double,12> identity{1,0,0,0, 0,1,0,0, 0,0,1,0};
+    const json sdk={{"paused",false},{"frame_id",sim_us/1000},{"render_time_us",sim_us},{"simulation_time_us",sim_us},{"paused_simulation_time_us",sim_us}};
+    const json metadata={
+        {"geometry_pass",{{"sdk_at_compile",sdk},
+            {"camera_at_compile",{{"projection_modifier_flag",0},{"camera_rotation_row_major",identity},{"camera_world_xyz",{ego_x,3.0,-20.0}},{"projection_row_major",projection}}},
+            {"ego_at_compile",{{"pose_physics",{{"position_m",{ego_x,1.0,-20.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}}}},
+        {"images",{{{"file","mirror0_preview_ldr.bin"},{"width",8},{"height",8},{"row_bytes",32}}}},
+        {"geometry_gpu",{{"viewports",{{{"x",0},{"y",0},{"width",16},{"height",16}}}}}},{"sensor_dimensions",{16,16}}};
+    bridge::Bytes blobs(8*8*4,128);
+    const json manifest={{"stream_id",9},{"render_frame_id",sim_us/1000},{"files",{{{"file","mirror0_preview_ldr.bin"},{"offset",0},{"length",blobs.size()}}}},
+        {"views",{{{"camera","mirror0"},{"metadata",metadata}}}}};
+    const auto text=manifest.dump();const uint64_t length=text.size();
+    bridge::Bytes input(8);std::memcpy(input.data(),&length,8);input.insert(input.end(),text.begin(),text.end());input.insert(input.end(),blobs.begin(),blobs.end());
+    return bridge::decode_bundle(std::move(input));
+}
+}
+
+TEST(Messages,StandingPreviewsAreLeftOutWithTheirCameraInfo) {
+    ASSERT_TRUE(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)));
+    struct ComEnd {~ComEnd(){CoUninitialize();}} com;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
+    ASSERT_TRUE(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&imaging))));
+    const json rig={{"base_origin",base},{"views",{{{"slot",0},{"basis","cabin"},{"camera_id","C_FN"},{"position",{.5,2.5,-1.0}},{"quaternion_wxyz",{1.0,0.0,0.0,0.0}}}}}};
+    const bridge::Demand demand{"/ets2/camera/C_FN/preview/image/compressed","/ets2/camera/C_FN/preview/camera_info"};
+    bridge::PreviewSchedule previews(2.0,0.2);
+    const auto published=[&](uint64_t us,double x) {
+        const auto packet=bridge::sensor_messages(preview_bundle(us,x),"session",demand,0,9,rig,imaging.Get(),1,nullptr,&previews);
+        const bool image=has_topic(packet,"/ets2/camera/C_FN/preview/image/compressed");
+        EXPECT_EQ(image,has_topic(packet,"/ets2/camera/C_FN/preview/camera_info"))<<us;
+        return image;
+    };
+    EXPECT_TRUE(published(5000000,10));
+    EXPECT_FALSE(published(5500000,10));  // standing 0.5 s
+    EXPECT_TRUE(published(6000000,11));   // moved 1 m
+    EXPECT_FALSE(published(10500000,11)); // standing 4.5 s
+    EXPECT_TRUE(published(11000000,11));  // standing 5.0 s
+}
+
+TEST(Messages,PreviewJpegDecodesWithAnIndependentDecoder) {
+    // 64x48 RGBA in 32x24 quadrants: red, green, blue, and a grey ramp 64 + 4 per column.
+    constexpr uint32_t width=64,height=48;
+    std::vector<uint8_t> rgba(size_t(width)*height*4);
+    const auto truth=[](uint32_t x,uint32_t y)->std::array<int,3> {
+        if(y<24) return x<32?std::array{220,30,30}:std::array{30,200,40};
+        if(x<32) return {40,50,210};
+        const int grey=64+4*int(x-32);return {grey,grey,grey};
+    };
+    for(uint32_t y=0;y<height;++y) for(uint32_t x=0;x<width;++x) {
+        const auto c=truth(x,y);auto* p=rgba.data()+(size_t(y)*width+x)*4;
+        p[0]=uint8_t(c[0]);p[1]=uint8_t(c[1]);p[2]=uint8_t(c[2]);p[3]=255;
+    }
+    ASSERT_TRUE(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)));
+    struct ComEnd {~ComEnd(){CoUninitialize();}} com;
+    Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
+    ASSERT_TRUE(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&imaging))));
+    const auto jpeg=bridge::encode_jpeg(imaging.Get(),rgba,width,height);
+    ASSERT_GE(jpeg.size(),4u);
+    EXPECT_LT(jpeg.size(),size_t(width)*height*3/2);
+    EXPECT_EQ(jpeg[0],0xFF);EXPECT_EQ(jpeg[1],0xD8);EXPECT_EQ(jpeg[jpeg.size()-2],0xFF);EXPECT_EQ(jpeg.back(),0xD9);
+    // Baseline DCT frame (SOF0): what every JPEG viewer decodes.
+    bool baseline=false;
+    for(size_t i=2;i+3<jpeg.size() && jpeg[i]==0xFF;) {
+        const uint8_t marker=jpeg[i+1];
+        if(marker==0xC0) {baseline=true;break;}
+        if(marker==0xDA) break;
+        i+=2+((size_t(jpeg[i+2])<<8)|jpeg[i+3]);
+    }
+    EXPECT_TRUE(baseline);
+    tjhandle decoder=tj3Init(TJINIT_DECOMPRESS);ASSERT_NE(decoder,nullptr);
+    struct DecoderEnd {tjhandle h;~DecoderEnd(){tj3Destroy(h);}} decoder_end{decoder};
+    ASSERT_EQ(tj3DecompressHeader(decoder,jpeg.data(),jpeg.size()),0)<<tj3GetErrorStr(decoder);
+    EXPECT_EQ(tj3Get(decoder,TJPARAM_JPEGWIDTH),int(width));EXPECT_EQ(tj3Get(decoder,TJPARAM_JPEGHEIGHT),int(height));
+    EXPECT_EQ(tj3Get(decoder,TJPARAM_PRECISION),8);EXPECT_EQ(tj3Get(decoder,TJPARAM_COLORSPACE),int(TJCS_YCbCr));
+    std::vector<uint8_t> rgb(size_t(width)*height*3);
+    ASSERT_EQ(tj3Decompress8(decoder,jpeg.data(),jpeg.size(),rgb.data(),int(width*3),TJPF_RGB),0)<<tj3GetErrorStr(decoder);
+    const auto pixel=[&](uint32_t x,uint32_t y){const auto* p=rgb.data()+(size_t(y)*width+x)*3;return std::array<int,3>{p[0],p[1],p[2]};};
+    // Quadrant centres, at least 8 pixels from any 4:2:0 chroma block that straddles a quadrant edge.
+    for(const auto& [x,y]:{std::pair{16u,12u},std::pair{48u,12u},std::pair{16u,36u},std::pair{48u,36u}}) {
+        const auto got=pixel(x,y),want=truth(x,y);
+        for(size_t c=0;c<3;++c) EXPECT_NEAR(got[c],want[c],10)<<x<<","<<y<<" channel "<<c;
+    }
+    double error=0;
+    for(uint32_t y=0;y<height;++y) for(uint32_t x=0;x<width;++x) {
+        const auto got=pixel(x,y),want=truth(x,y);
+        for(size_t c=0;c<3;++c) error+=std::abs(got[c]-want[c]);
+    }
+    EXPECT_LT(error/(double(width)*height*3),6.0);
 }
 
 namespace {

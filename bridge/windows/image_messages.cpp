@@ -25,7 +25,7 @@ static void pack_rgb(uint8_t* rgb,std::span<const uint8_t> rgba,bool bgr=false) 
         rgb[j]=rgba[i+(bgr?2:0)];rgb[j+1]=rgba[i+1];rgb[j+2]=rgba[i+(bgr?0:2)];
     }
 }
-static Bytes jpeg(IWICImagingFactory* factory,std::span<const uint8_t> rgba,uint32_t width,uint32_t height) {
+Bytes encode_jpeg(IWICImagingFactory* factory,std::span<const uint8_t> rgba,uint32_t width,uint32_t height) {
     using Microsoft::WRL::ComPtr;
     auto check=[](HRESULT hr){if(FAILED(hr)) throw std::runtime_error("WIC JPEG encoding failed");};
     thread_local Bytes bgr;
@@ -88,7 +88,7 @@ SensorBundle decode_bundle(Bytes input) {
     }
     return {std::move(manifest),std::move(input),static_cast<size_t>(8+length)};
 }
-Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride,LidarRangeSchedule* range_schedule) {
+Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride,MotionSchedule* range_schedule,PreviewSchedule* preview_schedule) {
     const auto& manifest=bundle.manifest;const auto blobs=std::span(bundle.data).subspan(bundle.blob_offset);
     if(manifest.at("stream_id")!=stream_id) return {}; // Ready slots can survive an earlier stream.
     std::map<std::string,std::span<const uint8_t>> files;
@@ -220,8 +220,9 @@ Packet sensor_messages(const SensorBundle& bundle,const std::string& session,con
                     } else c.serialize_array(data.data(),data.size());
                 });
             }
-            if(preview && meta.value("display_due",true) && demand.contains(base+"/preview/image/compressed")) {
-                auto bytes=jpeg(imaging,data,width,height);
+            if(preview && meta.value("display_due",true) && demand.contains(base+"/preview/image/compressed") &&
+               (!preview_schedule || preview_schedule->due(name,view_us,pass.at("ego_at_compile").at("pose_physics").at("position_m").get<V>(),rotation))) {
+                auto bytes=encode_jpeg(imaging,data,width,height);
                 append_cdr(packet,base+"/preview/image/compressed",bytes.size()+512,[&](Cdr& c){header(c,view_us,frame);c<<std::string("rgb8; jpeg compressed bgr8")<<uint32_t(bytes.size());c.serialize_array(bytes.data(),bytes.size());});
                 append_camera_info(packet,base+"/preview/camera_info",view_us,frame,width,height,camera.at("projection_row_major"),vp,.5);
             }

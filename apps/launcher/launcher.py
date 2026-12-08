@@ -68,15 +68,18 @@ DEFAULT_ENGAGE = "autopilot"
 OFFSET_UNITS = {"percent": ("%", 50.0), "kmh": ("km/h", 30.0)}
 DEFAULT_OFFSET = {"percent": 10.0, "kmh": 10.0}
 # The choices file's values without a file or a valid value. The window shows only the offset; the rest
-# are set in the file.
+# are set in the file (zone_detour: drive_speed's detour round obstacles in low-speed zones, only in the file).
 DEFAULT_CHOICES = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True,
-                   "turn_conflicts": True, "yard_auto": True, "engage": DEFAULT_ENGAGE,
+                   "turn_conflicts": True, "yard_auto": True, "zone_detour": False, "engage": DEFAULT_ENGAGE,
                    "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"]}
-CHOICE_SWITCHES = ("stops", "overtake_auto", "junction_paths", "turn_conflicts", "yard_auto")
-# The relay's LiDAR range image cadence on range/compressed (its lidar_range_hz while the truck moves,
-# lidar_range_still_hz while it stands), written into RELAY_CONFIG unless bridge.local.json sets them.
+CHOICE_SWITCHES = ("stops", "overtake_auto", "junction_paths", "turn_conflicts", "yard_auto", "zone_detour")
+# The relay's cadences, written into RELAY_CONFIG unless bridge.local.json sets them: the LiDAR range image
+# on range/compressed (lidar_range_hz while the truck moves, lidar_range_still_hz while it stands) and the
+# camera preview JPEGs (preview_hz while it moves, preview_still_hz while it stands).
 LIDAR_RANGE_HZ = 5.0
 LIDAR_RANGE_STILL_HZ = 0.5
+PREVIEW_HZ = 2.0
+PREVIEW_STILL_HZ = 0.2
 RELAY_CONFIG = "relay.local.json"
 FOXGLOVE_PORT = 8765
 sys.path.insert(0, str(PROJECT_ROOT / "ot" / "py"))
@@ -261,7 +264,8 @@ def load_assist_choices(path=None):
     yields, destination, with turn signals at junctions, the toll booth's payment, the speed limit
     preview and the junction speed cap), automatic overtaking and keep right, the learned policy (off,
     shadow, command), the wide junction turns and turn conflicts trials, the yard mode, the engage mode
-    (autopilot, cruise) and the autopilot's offset (unit and value). DEFAULT_CHOICES without a readable
+    (autopilot, cruise), the autopilot's offset (unit and value) and the zone detour (file only).
+    DEFAULT_CHOICES without a readable
     file; a value of the wrong kind is the default."""
     choices = dict(DEFAULT_CHOICES)
     try:
@@ -301,8 +305,10 @@ def save_assist_choices(choices, path=None):
 
 
 def relay_settings(settings):
-    """The relay's settings: bridge.local.json's, with the LiDAR range cadence where that file has none."""
-    return {"lidar_range_hz": LIDAR_RANGE_HZ, "lidar_range_still_hz": LIDAR_RANGE_STILL_HZ, **settings}
+    """The relay's settings: bridge.local.json's, with the LiDAR range and preview cadences where that file
+    has none."""
+    return {"lidar_range_hz": LIDAR_RANGE_HZ, "lidar_range_still_hz": LIDAR_RANGE_STILL_HZ,
+            "preview_hz": PREVIEW_HZ, "preview_still_hz": PREVIEW_STILL_HZ, **settings}
 
 
 def write_relay_config(config):
@@ -359,7 +365,8 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
     switch the speed limit preview (limit_preview: a lower limit ahead in the lane file is reached by its
     sign; drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
     slower through junction turns); with the trial switches the wide junction turns (junction_paths) and
-    the turn conflicts (turn_conflicts). The
+    the turn conflicts (turn_conflicts); with the zone_detour switch (launcher.local.json only) the detour
+    round obstacles in low-speed zones (zone_detour). The
     autopilot with a yard library root: the yard mode (yard: the yard switch, on unless chosen off;
     yard_library; yard_game_version, the game's exe version, when known: drive_speed reads that folder,
     else the newest with a warning)."""
@@ -381,6 +388,8 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
         command += ["-p", "junction_paths:=true"]
     if choices.get("turn_conflicts"):
         command += ["-p", "turn_conflicts:=true"]
+    if choices.get("zone_detour"):
+        command += ["-p", "zone_detour:=true"]
     if engage == "autopilot" and yard_library:
         command += ["-p", "yard:=" + ("true" if choices.get("yard_auto", True) else "false"), "-p", "yard_library:=" + str(yard_library)]
         if yard_game_version:
@@ -1312,7 +1321,7 @@ def settings_summary(config):
         limit = f"{duration / 3600:g}시간" if duration >= 3600 else f"{duration / 60:g}분" if duration >= 60 else f"{duration:g}초"
         return (f"센서 수집 rig {Path(str(settings.get('rig', ''))).stem or '없음'}\n"
                 f"카메라 {float(settings.get('camera_hz', 30)):g} Hz · 라이다 {float(settings.get('lidar_hz', 10)):g} Hz"
-                f" · 미리보기 {float(settings.get('preview_hz', 10)):g} Hz"
+                f" · 미리보기 {float(settings['preview_hz']):g} Hz(정지 {float(settings['preview_still_hz']):g} Hz)"
                 f" · 라이다 기록 {float(settings['lidar_range_hz']):g} Hz(정지 {float(settings['lidar_range_still_hz']):g} Hz)"
                 f" · 게임 미러 렌더 {'켬' if settings.get('native_mirrors', True) else '끔'}\n"
                 f"CPU 배치 {'켬' if settings.get('cpu_layout', True) else '끔'} · 실행 제한 {limit}")

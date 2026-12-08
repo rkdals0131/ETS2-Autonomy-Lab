@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <future>
 #include <map>
 #include <numbers>
@@ -105,11 +106,14 @@ private:
     std::vector<uint8_t> flags_; // the discrete fields last published
     uint64_t published_=0;
 };
-class LidarRangeSchedule {
+// Paces a stream by motion: moving_hz while the pose moved at least move_m or turned at least
+// turn_deg since the last accepted sample, still_hz otherwise (0: nothing while standing). A sample
+// is accepted up to slack_us before its period ends; samples with the accepted sim_us all pass.
+class MotionSchedule {
 public:
-    LidarRangeSchedule(double moving_hz=2.0,double still_hz=0.5,double move_m=0.10,double turn_deg=1.0)
+    MotionSchedule(double moving_hz=2.0,double still_hz=0.5,double move_m=0.10,double turn_deg=1.0,uint64_t slack_us=5000)
         :moving_hz_(moving_hz),still_hz_(still_hz),move_m_(move_m),
-         cos_turn_(std::cos(turn_deg*std::numbers::pi/180)) {}
+         cos_turn_(std::cos(turn_deg*std::numbers::pi/180)),slack_us_(slack_us) {}
     bool due(uint64_t sim_us,const V& pos,const M& rot) {
         if(has_last_ && sim_us==accepted_us_) return true;
         const bool reset=!has_last_ || sim_us<last_us_;
@@ -124,17 +128,41 @@ public:
         if(!(hz>0)) return false;
         if(!reset) {
             const auto period_us=static_cast<uint64_t>(std::llround(1e6/hz));
-            if(sim_us-last_us_+5000<period_us) return false;
+            if(sim_us-last_us_+slack_us_<period_us) return false;
         }
         has_last_=true;last_us_=accepted_us_=sim_us;last_pos_=pos;last_rot_=rot;
         return true;
     }
 private:
     double moving_hz_,still_hz_,move_m_,cos_turn_;
+    uint64_t slack_us_;
     bool has_last_=false;uint64_t last_us_=0,accepted_us_=0;
     V last_pos_{};M last_rot_{};
 };
-Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride,LidarRangeSchedule* range_schedule=nullptr);
+// /ets2/camera/<id>/preview/image/compressed while the truck stands: the core renders previews at
+// preview_hz (display_due), on the first frame after each period, so consecutive previews can be up
+// to a game frame closer than the period. While moving every rendered preview passes; standing, one
+// per camera at still_hz, accepted up to half a preview period early. One encode worker calls due.
+class PreviewSchedule {
+public:
+    PreviewSchedule(double preview_hz,double still_hz):preview_hz_(preview_hz),still_hz_(still_hz) {}
+    // Whether still_hz paces anything (below preview_hz); otherwise every preview passes.
+    bool slows() const {return still_hz_<preview_hz_;}
+    bool due(const std::string& camera,uint64_t sim_us,const V& pos,const M& rot) {
+        if(!slows()) return true;
+        auto found=cameras_.find(camera);
+        if(found==cameras_.end()) found=cameras_.emplace(camera,MotionSchedule(std::numeric_limits<double>::infinity(),still_hz_,.10,1.0,
+            static_cast<uint64_t>(std::llround(5e5/preview_hz_)))).first;
+        return found->second.due(sim_us,pos,rot);
+    }
+private:
+    double preview_hz_,still_hz_;
+    std::map<std::string,MotionSchedule> cameras_;
+};
+// Baseline 8-bit JPEG of tightly packed RGBA pixels (alpha dropped), the format of
+// preview/image/compressed.
+Bytes encode_jpeg(IWICImagingFactory* factory,std::span<const uint8_t> rgba,uint32_t width,uint32_t height);
+Packet sensor_messages(const SensorBundle& bundle,const std::string& session,const Demand& demand,uint64_t dropped,uint64_t stream_id,const json& rig,IWICImagingFactory* imaging,uint32_t lidar_preview_stride,MotionSchedule* range_schedule=nullptr,PreviewSchedule* preview_schedule=nullptr);
 // Unit beam directions in the sensor frame, rows of elevations_deg by columns of azimuth_deg.
 std::vector<V> lidar_beam_directions(const json& description);
 // /ets2/lidar/<name>/beams (PointCloud2 x, y, z, latched): once while demanded, again on a change.

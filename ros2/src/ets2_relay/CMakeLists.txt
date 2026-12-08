@@ -67,6 +67,8 @@ if(BUILD_TESTING)
   foreach(package sensor_msgs geometry_msgs tf2_msgs rosgraph_msgs diagnostic_msgs vision_msgs)
     find_package(${package} REQUIRED)
   endforeach()
+  # The preview JPEG is decoded with libjpeg-turbo, a decoder independent of the WIC encoder.
+  find_package(libjpeg-turbo CONFIG REQUIRED)
   ament_add_gtest(messages_test test/messages_test.cpp TIMEOUT 60 ENV ROS_DOMAIN_ID=63)
   target_compile_features(messages_test PRIVATE cxx_std_20)
   # The core's job target reader (header-only) and its fixture: the core's JSON into JobTarget.
@@ -77,6 +79,6 @@ if(BUILD_TESTING)
   target_compile_options(messages_test PRIVATE /W4 /EHsc /utf-8 /permissive- /external:anglebrackets /external:W0)
   target_link_libraries(messages_test relay_messages rclcpp::rclcpp ${ets2_msgs_TARGETS} ${std_msgs_TARGETS} ${nav_msgs_TARGETS} ${visualization_msgs_TARGETS}
     ${sensor_msgs_TARGETS} ${geometry_msgs_TARGETS} ${tf2_msgs_TARGETS} ${rosgraph_msgs_TARGETS} ${diagnostic_msgs_TARGETS} ${vision_msgs_TARGETS}
-    fastcdr nlohmann_json::nlohmann_json windowscodecs ole32)
+    fastcdr nlohmann_json::nlohmann_json windowscodecs ole32 libjpeg-turbo::turbojpeg)
 endif()
 ament_package()

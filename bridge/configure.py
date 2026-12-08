@@ -9,6 +9,10 @@ The sensor rig is a per-truck calibration: --rig picks it. The default stays fh4
 (vehicle.volvo.fh16_2012); the reference truck used for system identification and the
 assistance is the Scania S 2016 (vehicle.scania.s_2016), --rig scania-s. With another truck
 the relay runs without cameras and LiDAR and says so.
+
+The cadences preview_hz, preview_still_hz, lidar_range_hz and lidar_range_still_hz are left out: the
+launcher writes its defaults into relay.local.json (apps/launcher/launcher.py relay_settings) unless this
+file sets them. The relay alone without them: preview 10 Hz (no slowing while standing), range 2/0.5 Hz.
 """
 import argparse
 import json
@@ -35,7 +39,7 @@ path.write_text(json.dumps({
     "lidar": "../../ot/presets/phase1-lidar-private.json",
     "duration_s": args.duration_s, "color_gain": 1.0, "auto_exposure": True, "shared_gpu": True,
     "camera_hz": 30, "lidar_hz": 10,
-    "preview_hz": 10, "lidar_preview_stride": 4, "capture_warmup": True,
+    "lidar_preview_stride": 4, "capture_warmup": True,
     "imu_mount_base_m": [0, 0, 1], "gnss_mount_base_m": [0, 0, 1],
     "gnss_reference_lla": [0, 0, 0],
 }, indent=2) + "\n", encoding="utf-8")

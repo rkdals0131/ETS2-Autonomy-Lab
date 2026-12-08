@@ -27,12 +27,12 @@ DRIVE_DEFAULTS = {"engage": "autopilot", "offset_unit": "percent", "offset_value
 def full(**switches):
     """A whole choices dict: the switches given, the rest off but the yard mode."""
     return {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "turn_conflicts": False,
-            "yard_auto": True, **DRIVE_DEFAULTS, **switches}
+            "yard_auto": True, "zone_detour": False, **DRIVE_DEFAULTS, **switches}
 
 
 # The user's choices when the main screen lost the switches (2026-12-08); a missing file or value reads as these.
 USER = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "turn_conflicts": True,
-        "yard_auto": True, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0}
+        "yard_auto": True, "zone_detour": False, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0}
 
 
 class PlannerCommandTest(unittest.TestCase):
@@ -165,13 +165,14 @@ class ChoicesFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "launcher.local.json"
             self.assertEqual(launcher.load_assist_choices(path), USER)  # no file
-            # The user's file as it was: read as it is, and written back the same.
+            # The user's file as it was (before the zone detour switch): read as it is with the detour off, and
+            # written back the same with the detour off.
             mine = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "yard_auto": True,
                     "engage": "autopilot", "offset_unit": "percent", "offset_value": 9.0, "turn_conflicts": True}
             path.write_text(json.dumps(mine), encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), mine)
+            self.assertEqual(launcher.load_assist_choices(path), {**mine, "zone_detour": False})
             self.assertEqual(launcher.save_assist_choices(launcher.load_assist_choices(path), path), "")
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), mine)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**mine, "zone_detour": False})
             # A switch turned off stays off, the turn conflicts trial too.
             self.assertEqual(launcher.save_assist_choices(full(stops=True), path), "")
             self.assertEqual(launcher.load_assist_choices(path), full(stops=True))
@@ -198,6 +199,27 @@ class ChoicesFileTest(unittest.TestCase):
             self.assertEqual(launcher.load_assist_choices(path), {**USER, "offset_unit": "kmh", "offset_value": 10.0})
             path.write_text('{"offset_unit": "furlong", "offset_value": "fast"}', encoding="utf-8")
             self.assertEqual(launcher.load_assist_choices(path), USER)
+
+    def test_zone_detour_only_in_the_file(self):
+        """zone_detour has no switch in the window: read from the file, kept when the window saves, and
+        drive_speed gets zone_detour:=true only when it is on (nothing when off: the node's default is off)."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "launcher.local.json"
+            self.assertFalse(launcher.load_assist_choices(path)["zone_detour"])
+            path.write_text('{"zone_detour": true, "stops": false}', encoding="utf-8")
+            on = launcher.load_assist_choices(path)
+            self.assertEqual(on, {**USER, "stops": False, "zone_detour": True})
+            self.assertEqual(launcher.save_assist_choices({**on, "offset_value": 12.0}, path), "")
+            self.assertIs(json.loads(path.read_text(encoding="utf-8"))["zone_detour"], True)
+            path.write_text('{"zone_detour": "yes"}', encoding="utf-8")
+            self.assertFalse(launcher.load_assist_choices(path)["zone_detour"])
+        base = launcher.drive_speed_command("lane.json", full(), "D", "disengage.jsonl")
+        self.assertFalse(any("zone_detour" in a for a in base))
+        self.assertEqual(launcher.drive_speed_command("lane.json", full(zone_detour=True), "D", "disengage.jsonl"),
+                         base + ["-p", "zone_detour:=true"])
+        with_yard = launcher.drive_speed_command("lane.json", full(zone_detour=True), "D", "disengage.jsonl", Path("yards"))
+        self.assertIn("zone_detour:=true", with_yard)
+        self.assertEqual(with_yard[with_yard.index("zone_detour:=true") - 1], "-p")
 
     def test_not_in_the_relay_settings(self):
         self.assertEqual(launcher.CHOICES.name, "launcher.local.json")

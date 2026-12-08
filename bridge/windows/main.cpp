@@ -71,11 +71,14 @@ int main(int argc,char** argv) {
         const auto camera_hz=config.value("camera_hz",30.0),lidar_hz=config.value("lidar_hz",10.0);
         const auto lidar_range_hz=config.value("lidar_range_hz",2.0),lidar_range_still_hz=config.value("lidar_range_still_hz",0.5);
         const auto preview_hz=config.value("preview_hz",10.0);
+        const auto preview_still_hz=config.value("preview_still_hz",preview_hz);
         const auto preview_stride=config.value("lidar_preview_stride",4u);
         // true until a stack localization publishes odom->base_link (docs/19 D3).
         const bool gt_localization_tf=config.value("gt_localization_tf",true);
         if(!std::isfinite(preview_hz) || preview_hz<=0 || !preview_stride)
             throw std::runtime_error("Preview rate and LiDAR preview stride must be positive");
+        if(!std::isfinite(preview_still_hz) || preview_still_hz<0)
+            throw std::runtime_error("preview_still_hz must be non-negative");
         if(!std::isfinite(camera_hz) || camera_hz<=0 || !std::isfinite(lidar_hz) || lidar_hz<=0 || lidar_hz>camera_hz)
             throw std::runtime_error("Rates require 0 < lidar_hz <= camera_hz");
         if(!std::isfinite(lidar_range_hz) || lidar_range_hz<=0 || !std::isfinite(lidar_range_still_hz) || lidar_range_still_hz<0)
@@ -182,7 +185,8 @@ int main(int argc,char** argv) {
             struct ComEnd{~ComEnd(){CoUninitialize();}} com;
             Microsoft::WRL::ComPtr<IWICImagingFactory> imaging;
             if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&imaging)))) throw std::runtime_error("WIC initialization failed");
-            LidarBeamPublisher beams;LidarRangeSchedule range_schedule(lidar_range_hz,lidar_range_still_hz);
+            LidarBeamPublisher beams;MotionSchedule range_schedule(lidar_range_hz,lidar_range_still_hz);
+            PreviewSchedule preview_schedule(preview_hz,preview_still_hz);
             while(workers.alive) {SensorBundle bundle;uint64_t pushed_us{};if(read_queue.pop_wait(bundle,100ms,&pushed_us)) {
                 encode_wait.add(pushed_us);
                 const auto demand=ros.demand();
@@ -190,7 +194,7 @@ int main(int argc,char** argv) {
                     Packet latched{{{"session",session}},{}};beams.append(latched,bundle,*demand);
                     if(!latched.data.empty()) ros.publish(latched);
                 }
-                const auto begin=microseconds();auto packet=sensor_messages(bundle,session,*demand,dropped,stream_id,rig,imaging.Get(),preview_stride,&range_schedule);
+                const auto begin=microseconds();auto packet=sensor_messages(bundle,session,*demand,dropped,stream_id,rig,imaging.Get(),preview_stride,&range_schedule,&preview_schedule);
                 encode_time.add(begin);read_buffers.put(std::move(bundle.data));
                 if(const auto mixed=packet.meta.find("mixed_frame_lidars");mixed!=packet.meta.end()) mixed_frame_lidars+=mixed->size();
                 if(!packet.data.empty()) {++encoded;encoded_bytes+=packet.data.size();
@@ -239,7 +243,7 @@ int main(int argc,char** argv) {
                 {"overlay",{{"active",capture.overlay_active()},{"writer",overlay_writer.status()},
                     {"last_reason",[&]{std::lock_guard lock(overlay_mutex);return overlay_reason;}()}}},
                 {"encoded_bundles",encoded.load()},{"encoded_bytes",encoded_bytes.load()},
-                {"camera_hz",camera_hz},{"lidar_hz",lidar_hz},
+                {"camera_hz",camera_hz},{"lidar_hz",lidar_hz},{"preview_hz",preview_hz},{"preview_still_hz",preview_still_hz},
                 {"queue_dropped",dropped.load()},{"state_dropped",source.dropped()},{"mixed_frame_lidars",mixed_frame_lidars.load()},{"drive_commands",ros.diagnostics()},{"slow_publishes",ros.publish_stats()},
                 {"copy_elapsed",copy_time.snapshot()},{"encode_wait",encode_wait.snapshot()},{"encode_elapsed",encode_time.snapshot()},
                 {"send_wait",send_wait.snapshot()},{"send_elapsed",send_time.snapshot()}}.dump()<<std::endl;report=ticks();}
