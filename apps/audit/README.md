@@ -36,6 +36,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `audit_bag.py` | `mcap`을 쓰는 유일한 모듈. 한 번 훑어 토픽마다 기록 시각·크기를 모으고 필요한 토픽만 디코드(교통 GT 0.1 s, 신호 0.5 s 간격으로 솎음) |
 | `audit_lib.py` | 순수 함수: 로그 파서, provider 걸음 판정, 구간(run)·깜빡임, 물리 시간 미분, 상자 간격, 폴리라인 투영, 고리 찾기 |
 | `audit_detect.py` | 탐지기와 기준값 `TH` |
+| `audit_link.py` | 여러 신호를 잇는 판정: 게임 손상과 급정지·겹침(충돌인지 급제동인지), 라이다 장애물 정지와 운전자 개입·그 뒤 트럭이 그 자리를 지났는지, 게임 경로 revision(이탈인지 게임·사용자의 경로 변경인지) |
 | `audit_disengage.py` | 세션·해제, 해제 맥락, 원인 규칙 |
 | `audit_report.py` | 통계, 순위, `summary.md`, CSV |
 | `audit_plots.py` | 그림(matplotlib Agg, 맑은 고딕) |
@@ -45,7 +46,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 ## 기록 구간과 야드 모드
 
 - **기록 구간**: 한 런처 로그 폴더가 기록 여러 개를 덮을 수 있습니다(2026-12-07의 `20261207-025734`는 02:57 기록과 03:08 기록). 해제는 끝 시각이 이 기록의 첫·끝 메시지 사이에 있는 것만 세고, 로그에서 나온 항목은 기록 구간(±1 s, `bag_pad_s`)과 겹치는 것만 둡니다. 기록이 끝난 뒤에 해제된 세션은 "켜진 채 기록 끝"입니다. 뺀 해제·항목 수는 머리말 한 줄에 적습니다. 켜진 시간은 기록 시작 앞의 몫을 뺍니다.
-- **야드 모드**: "Yard mode armed;"로 시작했거나 해제 이유가 `yard_*`인 세션입니다. 그 안(앞뒤 2 s, `yard_pad_s`)에 들어가는 항목 중 도로 주행 검사(차로·경로·차선 유지·교차로·판단·후진 등)는 빼고, `collision`·`contact`·`near`·`hard_decel`·`hitch`·`blocked`, 타이어 한계를 넘는 `lateral_accel`, 자료 검사(`topic_gap`·`record_gap`·`pause`·`teleport`·`relay_counter`·`log_error`·`state_age`)만 둡니다. 세션마다 `summary.md`의 "야드 모드" 절에: 작업(armed 줄의 task, 계획 줄의 kind: park, couple → exit), 야드(`yard_status`의 company·city), 계획("Yard: plan N (kind) ready ...: 라벨, 길이, 방향 바꿈"), 시간, 거리(자세), 후진 시간·거리·최대 속도(VehicleState 속도 −0.3 m/s 아래), 마지막 위치(`yard_status`의 `parking.distance_m`·`yaw_deg`, 계획 끝 `exec.end_lat_m`·`end_long_m`·`end_yaw_rad`, drive.log "attach pressed ...; the check point ..."), 결과(해제 이유와 detail, 끝난 뒤 15 s 안 게임 `job.delivered` 이벤트의 화물 손상), 그 안의 안전 항목, 뺀 도로 검사의 종류별 수. 야드 세션의 해제는 도로 규칙(후진·갈라짐 등)을 쓰지 않습니다.
+- **야드 모드**: "Yard mode armed;"로 시작했거나 해제 이유가 `yard_*`인 세션입니다. 그 안(앞뒤 2 s, `yard_pad_s`)에 들어가는 항목 중 도로 주행 검사(차로·경로·차선 유지·교차로·판단·후진 등)는 빼고, `collision`·`damage`·`emergency_brake`·`contact`·`near`·`hard_decel`·`hitch`·`blocked`, 타이어 한계를 넘는 `lateral_accel`, 자료 검사(`topic_gap`·`record_gap`·`pause`·`teleport`·`relay_counter`·`log_error`·`state_age`)만 둡니다. 세션마다 `summary.md`의 "야드 모드" 절에: 작업(armed 줄의 task, 계획 줄의 kind: park, couple → exit), 야드(`yard_status`의 company·city), 계획("Yard: plan N (kind) ready ...: 라벨, 길이, 방향 바꿈"), 시간, 거리(자세), 후진 시간·거리·최대 속도(VehicleState 속도 −0.3 m/s 아래), 마지막 위치(`yard_status`의 `parking.distance_m`·`yaw_deg`, 계획 끝 `exec.end_lat_m`·`end_long_m`·`end_yaw_rad`, drive.log "attach pressed ...; the check point ..."), 결과(해제 이유와 detail, 끝난 뒤 15 s 안 게임 `job.delivered` 이벤트의 화물 손상), 그 안의 안전 항목, 뺀 도로 검사의 종류별 수. 야드 세션의 해제는 도로 규칙(후진·갈라짐 등)을 쓰지 않습니다.
 
 ## 무엇을 어떤 기준으로 찾는가
 
@@ -66,7 +67,8 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | `no_lane_fast` | `autopilot_no_lane`, 놓기 전 3 s에 트럭 속도가 ACC 목표보다 3 m/s(`acc_speed_err_mps`) 넘게 빠르고 그 속도로 차로 곡률이 요구한 횡가속이 3 m/s²(`lat_accel_mps2`) 넘음, 놓기 3 s 앞–2 s 뒤에 차로 파일 바뀜 없음: "곡선에 너무 빠르게 들어가 LCC가 차로를 놓음"(속도, ACC 목표, 감속 목표의 최소, 요구 횡가속). 그 전의 차로 파일 바뀜은 덧붙임(02:14:56 기록: 경로가 가는 고리 램프 path 24에 16.2 m/s로 들어감, 목표 7 m/s, 감속 목표 −0.55–−0.68 m/s²) | 높음 |
 | `yard` | `yard_done`·`yard_idle`·`yard_failed`·`yard_aborted`·`yard_cancelled`·`yard_waiting`: 야드 모드의 끝과 `detail` | 높음 |
 | `stop_unknown` | 운전자 해제, planner.log의 그때 걸린 정지("Stop in force: barrier … (barrier state unknown)", 신호면 "state unknown")가 상태를 모르는 대상이고 트럭이 5 s 넘게 서 있었음: "planner가 상태를 모르는 차단기 앞에 세워 둔 채 N s 섬". 충돌 규칙 다음, 정지선 넘음(`late_stop`)보다 앞 | 10 s(`unknown_stand_s`) 넘으면 높음, 아니면 중간 |
-| `collision` | 해제 −8–+1.5 s에 충돌 의심이나 움직이며 겹침. 충돌 전에 내려진 경로 판단을 "그 길로 간 까닭"으로 붙임. 자율주행이 스스로 넘긴 해제(`start_failed`, `no_lane`)에서는 그 뒤 후보 | 높음 |
+| `obstacle_stop` | (`collision` 다음에 봄) 운전자 해제가 라이다 장애물 정지 중이거나 그 끝·트럭이 그 자리를 지난 때 3 s 안. 장애물 근거와 판정(`false`·`real`·`around`·`beside`·`not_reached`)을 붙임 | 높음 / 중간 |
+| `collision` | 해제 −8–+1.5 s에 충돌 의심·게임 손상이나 움직이며 겹침. 충돌 전에 내려진 경로 판단을 "그 길로 간 까닭"으로 붙임. 자율주행이 스스로 넘긴 해제(`start_failed`, `no_lane`)에서는 그 뒤 후보 | 높음 |
 | `lane_end_stale` | 이유 lane_end이고 해제 때 `lane_path_mismatch`(아래)가 이어지던 중: "drive가 provider와 다른 차로 파일(path·revision)을 따라가다 그 파일 끝에서 섬" | 높음 |
 | `lane_end` | 이유 lane_end. provider 끝 이유, 고리, 같은 path의 끝. 끝 이유가 `route_end`·`site_entry`·`ferry`면 "목적지(경로 끝)·시설 입구·페리 입구에서 차로가 끝나 섬"이고, 자율주행 세션(drive.log의 arm 줄 "autopilot at")인데 `detail`에 주차 브레이크가 없으면 "주차 브레이크 없이 lane_end로 넘김"(경로 끝이면 "도착 처리 destination_arrived가 아님")을 붙임(P1-16) | 높음 |
 | `arrived` | 자율주행의 `destination_arrived`: `detail`을 붙임(P1-16) | 높음 |
@@ -90,10 +92,10 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 
 | 종류 | 무엇 | 심각도 |
 |---|---|---|
-| `route_mismatch` | 상태 줄 `route_events`의 route_lane_mismatch(prefab마다 한 번), 트럭이 그 prefab을 지난 시각 | 2 |
+| `route_mismatch` | 상태 줄 `route_events`의 route_lane_mismatch(prefab마다 한 번), 트럭이 그 prefab을 지난 시각. 그 판단의 경로 revision과 트럭이 지날 때의 revision이 다르면 옛 경로의 판단(3, 해제 원인으로 쓰지 않음) | 2 / 3 |
 | `route_off` | 경로가 있는데 따르는 차로의 걸음이 출구가 둘 이상인 prefab에서 경로 규칙(`route`)이 아닌 출구를 고름. 경로 규칙을 따르던 다음의 첫 곳이 "벗어나는 곳"(2), 그 뒤는 3. 트럭이 지날 때의 방향 변화가 고른 출구와 30° 넘게 다르면 확신 높음 | 2 / 3 |
-| `route_flip` | 같은 prefab·같은 진입 차로에서 앞에서는 `route N`이었는데 따르는 차로의 새 걸음이 다른 출구를 고름(교차로 안에서 다시 시작해 경로 출구에 닿지 않는 곡선에서 출발). 직전 15 s의 크게 돌기 줄을 붙임. 직전 10 s에 drive.log "Lane change to the … over"가 있으면 원인은 차선 변경이 들어간 차로(그 앞 20 s의 planner "lane change … (route)" 판단을 붙임)이고 provider의 차로 고르기가 아님 | 2 |
-| `route_recalc` | provider가 읽은 게임 경로 revision이 올라감(사이에 건너뛴 수). 사이에 일시정지·위치 이동이 있으면 3 | 2 / 3 |
+| `route_flip` | 같은 경로 revision 안에서 같은 prefab·같은 진입 차로에서 앞에서는 `route N`이었는데 따르는 차로의 새 걸음이 다른 출구를 고름(교차로 안에서 다시 시작해 경로 출구에 닿지 않는 곡선에서 출발). 직전 15 s의 크게 돌기 줄을 붙임. 직전 10 s에 drive.log "Lane change to the … over"가 있으면 원인은 차선 변경이 들어간 차로(그 앞 20 s의 planner "lane change … (route)" 판단을 붙임)이고 provider의 차로 고르기가 아님 | 2 |
+| `route_recalc` | 게임 경로 revision이 올라감(follow.log의 provider 읽기, 없으면 기록의 `/ets2/map/route`). 판정은 기록의 `/ets2/map/route`(map_files_node가 경로 파일이 바뀔 때마다 보냄: 모든 revision의 polyline과 goal)로: goal이 50 m(`goal_moved_m`) 넘게 옮겨지면 `destination`(목적지 바뀜, 5); 새 revision 때 트럭이 앞 revision polyline에서 30 m(`route_on_m`) 안이면 `on_route`(게임이 경로 위에서 다시 계산, 5); 밖이면 앞 revision 동안 30 m 안에 있던 마지막 때를 찾아 `departure`(그때 LCC가 조향 중이면 2, 운전자면 3); 한 번도 30 m 안에 들지 않았지만 앞 revision이 나올 때보다 10 m 넘게 가까워졌으면 `approaching`(경로 첫 node로 가는 중, 5), 아니면 `not_joined`(다른 길로 감, 2 / 3). polyline은 경로 node 사이 직선이고 첫 node가 트럭 앞 50–190 m일 수 있음(15:37 기록 revision 3–5). `route_on_m` 30 m: 따라가는 동안 트럭–polyline 거리 중앙 1.0–3.2 m, 90% 2.4–12.2 m(21:35 기록 revision 1, 15:37 기록 revision 6). 사이에 일시정지·위치 이동이 있으면 3. 해제 맥락의 "경로 재계산"에는 `departure`·`not_joined`·판정 없음만 씀 | 2 / 3 / 5 |
 | `lane_end`, `lane_end_side` | road_end·loop·player_blocked 등으로 끝나는 차로(node마다 한 번). 따르는 차로이고 트럭이 그 끝 30 m 안에 오면 2. 원인은 "경로가 있는 길이면 provider가 경로 대신 막다른 길을 고름" | 2 / 3 |
 | `lane_end_site`(옆 차로는 `lane_end_side`) | `route_end`·`site_entry`·`ferry`로 끝나는 차로(P1-16, `site_end_verdict`). 막다른 길이 아니라 목적지·시설·페리 입구로 보고 근거를 붙임: provider의 시설 줄(`…: company eolo_lines marseille … at node …; the lane ends at its entry`, `end_site`와 같은 내용), 경로 끝 줄의 goal까지 거리, 그 앞뒤 planner 목적지 정지(`/ets2/planning/stop` 이유 3), 트럭이 다가온 뒤 게임 경로가 사라진 시각과 그때 트럭과 끝의 거리. `route_end`는 목적지(5), `ferry`는 경로가 페리로 이어지거나 경로 없음(5), `site_entry`는 경로가 있으면 경로 끝이 아닌 시설 입구(provider는 경로가 거기서 끝나면 `route_end`를 씀: 차로가 경로를 벗어났거나 경로가 트럭 곡선 없는 시설을 지남, 따르는 차로이고 트럭이 오면 2, 아니면 3), 경로가 없으면 기본 규칙의 끝(5) | 2 / 3 / 5 |
 | `no_curves` | 내비 곡선 없이 직선으로 지난 prefab | 2(따르는 차로) / 3 |
@@ -108,10 +110,24 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 | 종류 | 기준과 근거 | 심각도 |
 |---|---|---|
 | `collision` | 브레이크로 설명되지 않는 감속(`unexplained_decel`): 움직이는 쪽 감속 4.0 m/s² 넘음이고, 그 앞 0.6 s–뒤 0.1 s의 브레이크 b(적용·차량·운전자 페달 중 최대)가 0.2 아래이거나 감속이 4.0 + b × 10 m/s²(`brake_full_decel`, 끝까지 밟아도 타이어가 내는 약 1 g) 넘음. ACC MPC의 평소 감속 한도가 3.0 m/s²(`acc_controller_params.m` `a_min_comf`)이고 브레이크 없이 트럭이 4 m/s²로 느려질 일은 없음. 2026-12-07 야드 주행에서 브레이크 0.25는 2.5–2.7 m/s²를 냈고, 같은 브레이크로 34.8 m/s²가 나온 때가 충돌. 게임의 적용 브레이크는 페달보다 몇 프레임 늦어 앞 0.6 s를 봄. 2 m/s 넘게 달리다 1 s 안에 멈추거나 6 m/s² 넘으면 "충돌 의심"(1). 그때 앞범퍼 앞 −3–8 m(`barrier_behind_m`·`barrier_ahead_m`)·옆 6 m(`barrier_side_m`) 안에 열림(3)이 아닌 차단기(SemaphoreState kind 2, prefab_uid 상관없음; 같은 차단기는 위치 1 m 안으로 찾음)가 있으면 원인 "닫힌 차단기", 근거에 그 차단기의 앞·옆 거리, 상태, 앞 30 s의 상태 변화 시각, 그때 planner 정지 지점(1) | 1 / 2 |
-| `contact`, `near` | 트럭·트레일러 외곽(HUD와 같은 추정: 트랙터 `truck_rear_m`–`truck_front_m`×2.55 m, 13.6 m 트레일러가 자세 0.5 m 앞 킹핀에서 앞 1.6 m)과 교통 GT 상자의 간격, 0.1 s마다 30 m 안. 겹침(0 m)이고 어느 쪽이든 움직이면 1, 둘 다 서 있으면 3, 0.3 m 안이면 근접(2). 상자 바닥이 트럭 높이와 4 m 넘게 다르면(입체교차) 뺌, 열차 뺌 | 1 / 2 / 3 |
+| `contact`, `near` | 트럭·트레일러 외곽(HUD와 같은 추정: 트랙터 `truck_rear_m`–`truck_front_m`×2.55 m, 13.6 m 트레일러가 자세 0.5 m 앞 킹핀에서 앞 1.6 m)과 교통 GT 상자의 간격, 0.1 s마다 30 m 안. 겹침(0 m)이고 어느 쪽이든 움직이면 1(기록에 마모가 있는데 그때 게임 손상이 없으면 2, 확신 낮음: 상자 추정 오차나 스침), 둘 다 서 있으면 3, 0.3 m 안이면 근접(2). 상자 바닥이 트럭 높이와 4 m 넘게 다르면(입체교차) 뺌, 열차 뺌 | 1 / 2 / 3 |
+| `damage` | 게임이 센 손상: VehicleStatus의 `wear_cabin`·`wear_chassis`·`wear_engine`·`wear_transmission`·`job_cargo_damage`, TrailerState의 트레일러 `wear_body`+`wear_chassis` 합(트레일러 수가 바뀐 곳은 끊음)이 두 표본 사이 5e-6(`damage_step`) 넘게 오름, 1.5 s(`damage_gap_s`) 안은 한 번. 바퀴 마모는 거리로 늘어 쓰지 않음. 나머지는 부딪힐 때만 오름(2026-12-07 기록들: 오른 때마다 겹침·후진 접촉·긁힘). 근거: 부위별 증가, 속도·후진, 누가 몰았는지, 앞뒤 3 s 게임 벌금 `crash`. 원인: 같은 때 `collision`·`contact`, 없으면 가장 가까운 교통 상자 간격(0.5 m 안이면 교통 차량), 앞 차단기, 옆 가속 | 1 |
+| `emergency_brake` | `collision`인데 그 −1–+2 s(`damage_before_s`·`damage_after_s`)에 게임 손상이 없고 기록에 마모가 있음: 충돌이 아니라 급제동. 누가 냈는지: 그때 라이다 장애물 정지, ACC 비상 모드, planner 정지 지점, drive_speed 브레이크 명령, 운전자 브레이크와 그 값. 어시스트가 켜져 있으면 2, 아니면 3. 같은 때 손상이 있으면 `collision`은 확신 높음, 마모가 기록에 없으면(코어 0.68 전) 그대로 두고 근거에 "손상 자료 없음" | 2 / 3 |
 | `blocked` | 가속 페달 0.5 넘음, 속도 0.3 m/s 아래 2 s, 기어 들어감, 주차 브레이크 아님 | 2 |
 | `reverse` | 속도 −0.5 m/s 아래 1 s. 어시스트가 켜진 채면 2 | 2 / 3 |
 | `hitch` | 트랙터·트레일러 각 60° 넘음, 전진 중 | 2 |
+
+### 3a. 라이다 장애물 정지 (`obstacle_stop`)
+
+planner의 장애물 정지(정지 이유 6)마다 하나. 구간은 planner.log "Obstacle on the lane: …"부터 "Obstacle stop ended: …"까지(없으면 `/ets2/planning/debug`의 `obstacle.stop`, 그것도 없으면 정지 지점 이유 6). 시작 줄에 "stopping (zone)"/"shown only (why)"가 없으면 그 전 planner로 보고 섰다고 봄("[obstacle_stop off]"는 표시만).
+
+- 근거: 앞범퍼에서 거리, s, 정지선 거리, 속도, 필요 감속, 섰는지(구역)나 표시만(이유), 그때 `/ets2/perception/occupancy`의 미설명 칸(값 100) 중 그 자리 4 m(`obstacle_cell_m`) 안의 수, 가장 가까운 GT 차량, 끝난 때와 이유.
+- 그 자리: 시작 때 따르던 차로(`/ets2/drive/lane`)에서 앞범퍼 s + 거리의 점과 그 근처 미설명 칸.
+- 운전자: 정지 중이나 끝(또는 트럭이 그 자리를 지난 때) 3 s(`obstacle_link_s`) 안의 운전자 해제, 가속 페달로 풂("Obstacle released by the driver's throttle", 없으면 AssistState `driver_throttle`), 운전자 조향.
+- 판정(정지 시작부터 끝 + 60 s(`obstacle_follow_s`) 동안 트럭·트레일러 외곽이 그 칸을 지났는지): 외곽 안에 들어왔고 게임 손상이 없으면 `false`(오검출), 손상이 있으면 `real`(실제 물체); 지나갔지만 2.5 m(`obstacle_beside_m`) 안으로 비켜 갔으면 조향했을 때 `around`(실제일 수 있음), 안 했으면 `beside`(정지 판정 폭이 트럭이 지난 자리보다 넓음); 더 멀리 지났거나 가지 않았으면 `not_reached`(모름).
+- 같은 때의 `acc_emergency`(장애물·정지선)·`late_stop`·`stop_passed`(장애물)·`hard_decel`·`emergency_brake`·`collision`·`unexplained_stop` 원인 앞에 "라이다 장애물 정지(시각, 거리, 판정)"를 붙임(한 항목은 먼저 걸린 정지 하나에만).
+- 해제 원인 규칙 `obstacle_stop`(충돌 다음 순서): 운전자 해제가 장애물 정지 중이면 확신 높음, 끝난 뒤 3 s 안이면 중간. 판정 문장을 붙임.
+- 심각도: 섰는데 `false`·`beside`면 2, 그 밖에 섰으면 3; 표시만이면 `false`·`beside` 3, 그 밖 5.
 
 ### 4. 횡방향 (LCC가 조향하는 동안, 차선 변경 제외)
 
@@ -177,7 +193,9 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv`)가 필요합니다
 ## 한계
 
 - 원인 추정은 기록과 로그에서 보이는 사실의 규칙입니다. 운전자가 무엇을 보고 개입했는지(화면의 벽, 다른 차의 움직임)는 기록에 없으므로 "낮음"으로 적고 사실만 붙입니다.
-- 게임 경로 파일은 매번 덮어써져 마지막 revision만 남습니다. 중간 경로의 모양은 몰라서 경로 이탈은 provider의 판단 줄과 게임의 재계산으로만 봅니다.
+- 게임 경로의 모든 revision은 기록의 `/ets2/map/route`에 있습니다(그 토픽이 없는 옛 기록은 provider 판단 줄과 재계산만으로 봄). polyline은 node 사이 직선이라 굽은 길에서 트럭과 수십 m 벌어질 수 있어 `route_on_m`을 30 m로 둡니다.
+- 게임 손상(마모)은 코어 0.68 이후 기록에만 있습니다. SDK에는 충돌 사건이 없어 무엇과 부딪혔는지는 교통 GT 상자·차단기로만 가립니다. 벽·기둥·연석 같은 지도 물체의 모양은 기록에 없습니다(지도에서 뽑을 수 있지만 뽑은 적 없음).
+- 라이다 장애물 판정은 시작 때의 격자 칸 위치로 봅니다. 장애물 마커(`/ets2/perception/obstacles`)는 기록되지 않습니다. 움직이는 물체는 판정이 맞지 않을 수 있습니다.
 - 트럭 앞범퍼와 트레일러 외곽은 추정치라 0.3 m 근접과 서 있는 겹침은 확신 낮음입니다.
 - provider 걸음 판정은 로그 순서와 거리로 가르는 추정입니다. 옆 차로 걸음을 따르는 차로로 잘못 보면 경로 판단이 하나 더 나올 수 있습니다.
 - 차단기는 SemaphoreState의 한 점(팔의 축으로 봄)과 0.5 s마다 솎은 상태로만 봅니다. 팔의 길이와 각도는 없어서, 앞범퍼 앞·옆 거리의 기준값으로 가립니다. 충돌 때의 상태는 최대 0.5 s 전의 값입니다.

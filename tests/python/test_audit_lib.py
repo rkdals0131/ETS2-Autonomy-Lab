@@ -899,6 +899,133 @@ class RouteLaneChange(unittest.TestCase):
         self.assertTrue(alone[0]["cause"].startswith("provider"))
 
 
+# planner.log lines of the 2026-12-07 21:35 and 2026-12-08 15:37 drives.
+OBSTACLE_LOG = """\
+21:35:50.577 Obstacle on the lane: 56.7 m ahead of the front bumper (s=201.2), blocked for 1.0 s within 1.4 m; stop line 53.7 m ahead at 25.2 km/h, needs 0.5 m/s^2
+21:36:10.000 Decision: keep the lane
+21:37:15.395 Obstacle stop ended: the lane clear for 2.0 s
+21:49:59.679 Obstacle on the lane: 30.2 m ahead of the front bumper (s=403.7), blocked for 1.0 s within 0.6 m; stop line 27.2 m ahead at 27.3 km/h, needs 1.1 m/s^2
+21:50:30.084 Obstacle stop ended: the front bumper is past the obstacle
+"""
+SHOWN_ONLY = ("Obstacle on the lane: 2.7 m ahead of the front bumper (s=9.6), blocked for 1.0 s within 2.0 m; stop line -0.3 m ahead "
+              "at 22.7 km/h, needs inf m/s^2; shown only (needs inf m/s^2, above 2.5)")
+
+
+class AuditLink(unittest.TestCase):
+    def test_obstacle_lines(self):
+        kind, d = al.parse_obstacle_line(SHOWN_ONLY)
+        self.assertEqual(kind, "start")
+        self.assertEqual((d["obstacle_m"], d["s"], d["line_m"], d["kmh"]), (2.7, 9.6, -0.3, 22.7))
+        self.assertEqual(d["needs_mps2"], math.inf)
+        self.assertFalse(d["acts"])
+        self.assertEqual(d["shown_why"], "needs inf m/s^2, above 2.5")
+        self.assertEqual(al.parse_obstacle_line("Obstacle stop ended: the obstacle is not on the new lane"),
+                         ("ended", {"why": "the obstacle is not on the new lane"}))
+        self.assertIsNone(al.parse_obstacle_line("Decision: keep the lane"))
+
+    def test_obstacle_episodes_from_the_log(self):
+        log = al.parse_planner_log(lines(OBSTACLE_LOG))
+        self.assertEqual(len(log["decisions"]), 1)
+        eps = al.obstacle_episodes(log["obstacles"], T0 + 10_000)
+        self.assertEqual(len(eps), 2)
+        # A start line without "stopping"/"shown only" acted (the planner before the low-speed zones).
+        self.assertTrue(eps[0]["acts"])
+        self.assertEqual(eps[0]["acts_at"], eps[0]["start"])
+        self.assertAlmostEqual(eps[0]["end"] - eps[0]["start"], 84.818, places=3)
+        self.assertEqual(eps[1]["ended"], "the front bumper is past the obstacle")
+        self.assertEqual((eps[1]["obstacle_m"], eps[1]["needs_mps2"]), (30.2, 1.1))
+
+    def test_damage_steps_skip_missing_samples(self):
+        # wear_cabin at 21:37:17.1 and 21:41:44.9 of the 21:35 drive; NaN where a status had no wear.
+        t = [0.0, 0.1, 0.2, 0.3, 0.4]
+        v = [0.03121948, 0.03124236, math.nan, 0.03124236, 0.03185679]
+        steps = al.damage_steps(t, v)
+        self.assertEqual([s[0] for s in steps], [0.1, 0.4])
+        self.assertAlmostEqual(steps[0][1], 2.288e-5, places=8)
+        self.assertAlmostEqual(steps[1][1], 6.1443e-4, places=8)
+        self.assertEqual(al.damage_steps([0, 1], [math.nan, 0.09]), [])
+
+    def test_group_times(self):
+        g = al.group_times([(3.0, "a"), (0.0, "b"), (1.4, "c"), (5.0, "d")], 1.5)
+        self.assertEqual([[x[1] for x in grp] for grp in g], [["b", "c"], ["a"], ["d"]])
+
+    def test_route_file_row(self):
+        content = {"revision": 6, "start": [10.0, 20.0], "goal": [500.0, -40.0], "polyline": [[10, 20, 0], [110, 20, 1], [110, -40, 2]]}
+        msg = {"exists": True, "version": 3, "content": json.dumps(content)}
+        row, line = al.route_file_row(msg)
+        self.assertEqual((row["revision"], row["unavailable"], row["goal_x"], row["goal_y"], row["points"]), (6.0, "", 500.0, -40.0, 3.0))
+        self.assertEqual(line[1], (110.0, 20.0))
+        row, line = al.route_file_row({"content": {"revision": 7, "unavailable": "no route"}})
+        self.assertEqual((row["unavailable"], line), ("no route", []))
+        self.assertIsNone(al.route_file_row({"exists": False, "content": ""}))
+
+    def test_grid_cells_rotated_origin(self):
+        q = math.sin(math.pi / 4)
+        info = type("I", (), {"width": 2, "resolution": 0.5, "origin": type("P", (), {
+            "position": type("V", (), {"x": 10.0, "y": 20.0})(), "orientation": type("Q", (), {"x": 0.0, "y": 0.0, "z": q, "w": q})()})()})()
+        grid = type("G", (), {"info": info, "data": [0, 100, 0, 60]})()
+        xs, ys = al.grid_cells(grid, al.GRID_UNEXPLAINED)
+        # Cell (column 1, row 0): local (0.75, 0.25), turned 90 degrees: (-0.25, 0.75).
+        self.assertAlmostEqual(xs[0], 9.75)
+        self.assertAlmostEqual(ys[0], 20.75)
+        self.assertEqual(len(xs), 1)
+
+    def test_box_clearance_and_polyline_distance(self):
+        boxes = [("tractor", al.box_corners(0.0, 0.0, 0.0, 4.0, 2.0)[0])]
+        self.assertEqual(al.box_clearance(0.0, 0.0, boxes), (0.0, "tractor"))
+        self.assertAlmostEqual(al.box_clearance(3.0, 0.0, boxes)[0], 1.0)
+        self.assertAlmostEqual(al.box_clearance(3.0, 2.0, boxes)[0], math.hypot(1.0, 1.0))
+        self.assertEqual(al.box_clearance(0.0, 0.0, []), (math.inf, None))
+        line = [(0.0, 0.0), (10.0, 0.0)]
+        self.assertAlmostEqual(al.polyline_distance(line, 5.0, 3.0), 3.0)
+        self.assertAlmostEqual(al.polyline_distance(line, 13.0, 4.0), 5.0)
+
+    def route_signals(self, truck_y, goal2=(1000.0, 0.0)):
+        """Two revisions of a straight route along x (0..1000 m); the second at t=50 s; the truck at x=10 t, y=truck_y(t)."""
+        t = T0 + np.arange(0, 60, 0.5)
+        pose = {"t": t, "x": 10 * (t - T0), "y": np.array([truck_y(s - T0) for s in t]), "yaw": np.zeros(len(t))}
+        route = {"t": np.array([T0, T0 + 50]), "revision": np.array([1.0, 2.0]), "unavailable": np.array(["", ""]),
+                 "goal_x": np.array([1000.0, goal2[0]]), "goal_y": np.array([0.0, goal2[1]])}
+        line = {"t": route["t"], "off": np.array([0, 2, 4]), "x": np.array([0.0, 1000.0, 0.0, 1000.0]), "y": np.zeros(4)}
+        return signals(pose=pose, route=route, route_line=line)
+
+    def test_route_revision_verdicts(self):
+        import audit_link as lk
+        on = lk.route_changes(self.route_signals(lambda s: 8.0))
+        self.assertEqual([c["verdict"] for c in on], ["on_route"])
+        self.assertAlmostEqual(on[0]["distance_m"], 8.0)
+        # Within 5 m until 30 s, then 100 m to the side: the last time within route_on_m (30 m) is 30 s.
+        off = lk.route_changes(self.route_signals(lambda s: 5.0 if s <= 30 else 100.0))
+        self.assertEqual(off[0]["verdict"], "departure")
+        self.assertAlmostEqual(off[0]["left_t"] - T0, 30.0)
+        moved = lk.route_changes(self.route_signals(lambda s: 100.0, goal2=(1000.0, 400.0)))
+        self.assertEqual(moved[0]["verdict"], "destination")
+        never = lk.route_changes(self.route_signals(lambda s: 100.0))
+        self.assertEqual(never[0]["verdict"], "not_joined")
+        closer = lk.route_changes(self.route_signals(lambda s: 200.0 - 2 * s))
+        self.assertEqual(closer[0]["verdict"], "approaching")
+
+    def test_hard_stop_without_game_damage_is_braking(self):
+        import audit_link as lk
+        t = T0 + np.arange(0, 20, 0.1)
+        wear = np.full(len(t), 0.0312)
+        hit = wear.copy()
+        hit[105:] += 6e-4   # a rise 0.5 s after the stop at 10 s
+        for w, kind, sev in ((wear, "emergency_brake", 3), (hit, "collision", 1)):
+            sig = signals(status={"t": t, "wear_chassis": w, "wear_cabin": np.full(len(t), 0.02)},
+                          vehicle={"t": t, "speed": np.full(len(t), 10.0)})
+            an = [dt.anomaly("collision", 1, T0 + 10, T0 + 10.2, "c", "감속 10.6 m/s², 운전자 주행")]
+            an += lk.damage(sig)
+            lk.separate_collisions(an, sig)
+            self.assertEqual((an[0]["kind"], an[0]["severity"]), (kind, sev))
+            self.assertEqual(len([a for a in an if a["kind"] == "damage"]), 0 if w is wear else 1)
+        # Without the wear in the recording a hard stop stays a suspected collision.
+        sig = signals(vehicle={"t": t, "speed": np.full(len(t), 10.0)})
+        an = [dt.anomaly("collision", 1, T0 + 10, T0 + 10.2, "c", "e")]
+        lk.separate_collisions(an, sig)
+        self.assertEqual(an[0]["kind"], "collision")
+
+
 class Report(unittest.TestCase):
     def test_rank_and_csv(self):
         a = dt.anomaly("topic_gap", 4, T0, T0 + 1, "t", "e", score=9)

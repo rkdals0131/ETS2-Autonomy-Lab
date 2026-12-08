@@ -71,10 +71,20 @@ TH = {
     "unknown_stand_s": 10.0,       # standing this long at a stop of unknown state: it held the truck
     "yard_pad_s": 2.0,             # a finding this close to a yard session's ends is the yard's
     "bag_pad_s": 1.0,              # a log event this close to the recording's ends is the recording's
+    "damage_step": 5e-6,           # a rise of a hit-only wear (0..1) between two samples
+    "damage_gap_s": 1.5,           # rises this close together are one hit
+    "damage_before_s": 1.0,        # a hard stop or a box overlap this long after a hit's first rise is the same hit
+    "damage_after_s": 2.0,         # ... or this long before it (the wear is published every 0.1 s, the deceleration peaks first)
+    "obstacle_cell_m": 4.0,        # unexplained grid cells this close to the obstacle's lane point are the obstacle
+    "obstacle_follow_s": 60.0,     # how long after an obstacle stop the truck's body is checked against its place
+    "obstacle_beside_m": 2.5,      # the body passing the obstacle's cells within this: beside it
+    "obstacle_link_s": 3.0,        # a takeover this long after an obstacle stop ended is still its takeover
+    "route_on_m": 30.0,            # the truck this close to the game route's polyline (straight lines between its nodes) is on it
+    "goal_moved_m": 50.0,          # a new revision whose goal moved more: another destination
 }
 
 ACC_MODES = {0: "off", 1: "cruise", 2: "follow", 3: "stop", 4: "hold", 5: "go", 6: "emergency"}
-STOP_REASONS = {0: "없음", 1: "신호", 2: "차단기", 3: "목적지", 4: "교차로 양보", 5: "정지 표지판"}
+STOP_REASONS = {0: "없음", 1: "신호", 2: "차단기", 3: "목적지", 4: "교차로 양보", 5: "정지 표지판", 6: "장애물"}
 # SemaphoreState: kind 2 is a barrier; its states.
 BARRIER_KIND = 2
 BARRIER_OPEN = 3
@@ -1185,17 +1195,22 @@ def provider(sig, logs):
     for t, st in f["status"]:
         for ev in st.get("route_events") or []:
             if ev.get("type") == "route_lane_mismatch":
-                mism.setdefault(ev.get("prefab"), (t, ev, st.get("path_id")))
+                mism.setdefault(ev.get("prefab"), (t, ev, st.get("path_id"), st.get("route_revision")))
     prefab_xy = {p["uid"]: (p["x"], p["y"]) for p in f["prefabs"]}
-    for uid, (t, ev, pid) in mism.items():
+    for uid, (t, ev, pid, rev) in mism.items():
         xy = prefab_xy.get(uid)
         passes = _passes(sig, *xy, t, 30.0) if xy else []
         t_at = passes[0] if passes else t
-        out.append(anomaly("route_mismatch", 2, t, t_at, f"차로가 경로 출구에 갈 수 없음(prefab {uid})",
+        # The game's route changed before the truck got there: the event was the old route's.
+        now = _route_at(logs, t_at)
+        stale = rev is not None and now is not None and not now["unavailable"] and now["revision"] != rev
+        out.append(anomaly("route_mismatch", 3 if stale else 2, t, t_at, f"차로가 경로 출구에 갈 수 없음(prefab {uid})",
                            f"route_lane_mismatch: path {pid}의 s={ev.get('s', math.nan):.0f}, 경로 출구 node {ev.get('exit_node')}, "
-                           f"갈 수 있는 차로 {ev.get('lanes_ok')} (지금 {ev.get('lane')})" + (f"; 트럭이 {al.clock_text(t_at)}에 지남" if passes else ""),
-                           "따라가는 차로가 경로의 회전 차로가 아님", "high", score=2.0, x=xy[0] if xy else math.nan,
-                           y=xy[1] if xy else math.nan))
+                           f"갈 수 있는 차로 {ev.get('lanes_ok')} (지금 {ev.get('lane')})" + (f"; 트럭이 {al.clock_text(t_at)}에 지남" if passes else "")
+                           + (f"; 경로 revision {rev}의 판단, 트럭이 지날 때는 revision {now['revision']}" if stale else ""),
+                           "옛 경로 revision의 판단(그 뒤 게임이 경로를 바꿈)" if stale else "따라가는 차로가 경로의 회전 차로가 아님",
+                           "medium" if stale else "high", score=2.0, x=xy[0] if xy else math.nan, y=xy[1] if xy else math.nan))
+        out[-1]["stale"] = stale
     # Exits chosen off the route while a route is loaded. The walk logs its prefabs in order; the first
     # multi-exit prefab not taken by the route rule after one that was is where the lane leaves the
     # route (severity 2); the next ones are on a lane already off it (3). Once per prefab and exit.
@@ -1220,10 +1235,11 @@ def provider(sig, logs):
             continue
         if p["rule"].startswith("route"):
             on_route = True
-            route_exit[(p["uid"], p["rank_in"])] = (p["exit"], p["t"], p["line"])
+            route_exit[(p["uid"], p["rank_in"])] = (p["exit"], p["t"], p["line"], route["revision"])
             continue
         before = route_exit.get((p["uid"], p["rank_in"]))
-        if before and before[0] != p["exit"]:
+        # Only within one revision: a new route may leave the prefab by another exit or not pass it at all.
+        if before and before[0] != p["exit"] and before[3] == route["revision"]:
             # The same prefab walked again (a restart inside it, a new revision) leaves by another exit than
             # the route's it took before: the lane left the route here.
             on_route = False
@@ -1300,6 +1316,7 @@ def provider(sig, logs):
                                "일시정지·위치 이동 뒤 다시 계산" if moved else "트럭이 경로를 벗어나 게임이 경로를 새로 냄(또는 목적지 변경)",
                                "medium", logs=[b["line"]], score=float(jump)))
             out[-1]["moved"] = moved
+            out[-1]["revision"] = b["revision"]
     # Provider has no lane while armed.
     errs = [(t, st) for t, st in f["status"] if st.get("error")]
     err_times = np.array([t for t, _ in errs])
@@ -1542,7 +1559,7 @@ def in_bag(anomalies, start, end, pad_s=None):
 
 # Findings that hold in a yard too: contacts and safety, the recording's health. The rest are road checks
 # (lanes, routes, lane keeping, junctions, the planner's decisions) that a yard maneuver is not.
-YARD_KINDS = ("collision", "contact", "near", "hard_decel", "hitch", "blocked", "teleport", "pause", "record_gap",
+YARD_KINDS = ("collision", "damage", "emergency_brake", "contact", "near", "hard_decel", "hitch", "blocked", "teleport", "pause", "record_gap",
               "topic_gap", "relay_counter", "log_error", "state_age", "disengage")
 
 

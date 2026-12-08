@@ -24,6 +24,7 @@ sys.path.insert(0, str(HERE))
 import audit_lib as al  # noqa: E402
 import audit_detect as dt  # noqa: E402
 import audit_disengage as dg  # noqa: E402
+import audit_link as lk  # noqa: E402
 import audit_report as rp  # noqa: E402
 
 
@@ -118,9 +119,10 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
 
     an = []
     an += dt.collisions(sig)
+    an += lk.damage(sig)
     an += dt.blocked(sig)
     an += dt.reversing(sig)
-    contacts, _ = dt.traffic_contacts(sig)
+    contacts, gaps = dt.traffic_contacts(sig)
     an += contacts
     an += dt.hitch(sig)
     an += dt.lateral(sig)
@@ -137,11 +139,15 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
     an += dt.lane_path_mismatch(sig, logs)
     an += dt.unknown_state_stops(sig, logs)
     an = cross_check(an)
+    lk.separate_collisions(an, sig, lk._episodes(sig, logs), gaps)
+    an += lk.route_revisions(an, sig)
     dt.explain_stops(an, logs)
     dt.explain_emergencies(an, sig, logs)
     dt.no_steer(an, al.no_steer_episodes(logs.drive["events"]), sig.end)
     # One log folder can cover several recordings: only this recording's window counts.
     sessions, outside_dis = dg.in_window(dg.sessions(sig, logs), sig.start, sig.end)
+    obstacles, _ = lk.obstacle_stops(an, sig, logs, sessions)
+    an += obstacles
     yards = dg.yard_windows(sessions, sig.end)
     an, outside = dt.in_bag(an, sig.start, sig.end)
     an, in_yard = dt.outside_yard(an, yards)

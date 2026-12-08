@@ -424,13 +424,81 @@ def stop_in_force_at(stops, t):
     return last
 
 
+_OBSTACLE = re.compile(r"^Obstacle on the lane: (-?[\d.]+) m ahead of the front bumper \(s=(-?[\d.]+)\), blocked for ([\d.]+) s "
+                       r"within ([\d.]+) m; stop line (-?[\d.]+) m ahead at (-?[\d.]+) km/h, needs (\S+) m/s\^2"
+                       r"(?:; (stopping|shown only) \((.*?)\))?(.*)$")
+_OBSTACLE_ACTS = re.compile(r"^Obstacle stop acts now \((.*?)\)")
+
+
+def parse_obstacle_line(body):
+    """One of the planner's obstacle stop lines as (kind, dict): "start" ("Obstacle on the lane: ..."; obstacle_m,
+    s, line_m, kmh, needs_mps2, acts, zone, shown_why), "acts" (zone), "ended" (why), "released", "release_ended"
+    (why); None for other lines. A start line without "stopping"/"shown only" is the planner's before low-speed
+    zones, which acted on every obstacle unless "[obstacle_stop off]"."""
+    m = _OBSTACLE.match(body or "")
+    if m:
+        try:
+            needs = float(m.group(7))
+        except ValueError:
+            needs = math.nan
+        how, why, rest = m.group(8), m.group(9) or "", m.group(10) or ""
+        off = "[obstacle_stop off]" in rest
+        acts = how == "stopping" or (how is None and not off)
+        return "start", {"obstacle_m": float(m.group(1)), "s": float(m.group(2)), "line_m": float(m.group(5)),
+                         "kmh": float(m.group(6)), "needs_mps2": needs, "acts": acts and not off,
+                         "zone": why if how == "stopping" else "",
+                         "shown_why": why if how == "shown only" else ("obstacle_stop off" if off else "")}
+    m = _OBSTACLE_ACTS.match(body or "")
+    if m:
+        return "acts", {"zone": m.group(1)}
+    if body.startswith("Obstacle stop ended: "):
+        return "ended", {"why": body[len("Obstacle stop ended: "):]}
+    if body.startswith("Obstacle released by the driver's throttle"):
+        return "released", {}
+    if body.startswith("Obstacle release ended: "):
+        return "release_ended", {"why": body[len("Obstacle release ended: "):]}
+    return None
+
+
+def obstacle_episodes(lines, t_end):
+    """The planner's obstacle stops from its parsed lines ([(t, kind, dict)] in time order): dicts start, end (the
+    "ended" line, or t_end), ended (why, "" when still on at t_end), the start line's numbers, acts_at (when it
+    acted: the start, a later "acts now", or None), zone, released [t] (the driver's throttle)."""
+    out = []
+    cur = None
+    for t, kind, d in lines:
+        if kind == "start":
+            if cur is not None:
+                out.append(cur)
+            cur = dict(d, start=t, end=t_end, ended="", acts_at=t if d["acts"] else None, released=[])
+        elif cur is None:
+            continue
+        elif kind == "acts":
+            if cur["acts_at"] is None:
+                cur["acts_at"], cur["zone"] = t, d["zone"]
+        elif kind == "released":
+            cur["released"].append(t)
+        elif kind == "ended":
+            cur["end"], cur["ended"] = t, d["why"]
+            out.append(cur)
+            cur = None
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
 def parse_planner_log(entries):
-    """planner.log: decisions (t, text), stops in force (t, parse_stop_in_force dict), policy failures (t,
-    text), the start line, other lines."""
-    out = {"decisions": [], "stops": [], "policy_errors": [], "start": "", "other": []}
+    """planner.log: decisions (t, text), stops in force (t, parse_stop_in_force dict), obstacle stop lines (t,
+    kind, dict: parse_obstacle_line), policy failures (t, text), the start line, other lines."""
+    out = {"decisions": [], "stops": [], "obstacles": [], "policy_errors": [], "start": "", "other": []}
     for t, body in entries:
         if "RTPS_TRANSPORT_SHM" in body:
             continue
+        if body.startswith("Obstacle "):
+            o = parse_obstacle_line(body)
+            if o:
+                out["obstacles"].append((t, o[0], dict(o[1], line=body)))
+                continue
         if body.startswith("Decision: "):
             out["decisions"].append((t, body[len("Decision: "):]))
         elif body.startswith("Stop in force: "):
@@ -1032,3 +1100,136 @@ def turn_side_ok(side, heading_change_deg, straight_deg=15.0):
     if heading_change_deg is None or not math.isfinite(heading_change_deg) or abs(heading_change_deg) < straight_deg:
         return None
     return (heading_change_deg > 0) == (side < 0)
+
+
+# ---- what the recording adds: game damage, the planner's debug, the occupancy grid, the game route ----------
+
+# perception/occupancy.hpp's cell value on /ets2/perception/occupancy for an obstacle no GT vehicle explains.
+GRID_UNEXPLAINED = 100
+
+
+def grid_cells(grid, value):
+    """World (x, y) of the centres of a nav_msgs/OccupancyGrid's cells holding value (its origin may be rotated:
+    the occupancy node's grid is ego-aligned)."""
+    info = grid.info
+    w, res = int(info.width), float(info.resolution)
+    data = np.asarray(grid.data, dtype=np.int16)
+    idx = np.where(data == value)[0]
+    if not len(idx) or w <= 0:
+        return [], []
+    q = info.origin.orientation
+    yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    lx, ly = (idx % w + 0.5) * res, (idx // w + 0.5) * res
+    c, s = math.cos(yaw), math.sin(yaw)
+    x = info.origin.position.x + c * lx - s * ly
+    y = info.origin.position.y + s * lx + c * ly
+    return x.tolist(), y.tolist()
+
+
+def _num(v, default=math.nan):
+    if isinstance(v, bool) or v is None:
+        return default
+    if isinstance(v, (int, float)):
+        return float(v)
+    if v == "clear":
+        return math.inf
+    return default
+
+
+def planner_debug_row(d):
+    """The fields the audit keeps of one /ets2/planning/debug JSON (planning/planner_debug.cpp): the LiDAR's
+    blocked distance (inf "clear", NaN without LiDAR), the obstacle stop (on, its first tick, acting, the zone or
+    why shown only, its nearest and farthest first point s, front bumper to it, the tick it ended and why,
+    released by the driver's throttle, the driver's throttle), the stop in force, the followed lane's path id
+    and revision, the reference point's s."""
+    ob = d.get("obstacle") or {}
+    st = ob.get("stop") or {}
+    lane = d.get("lane") or {}
+    s_pair = st.get("s") or [None, None]
+    return {"blocked_m": _num(d.get("blocked_m")),
+            "ob_stop": bool(st), "ob_started": bool(st) and _num(st.get("for_s"), 1.0) < 0.05,
+            "ob_acts": bool(st.get("acts", False)), "ob_zone": str(st.get("zone") or ""),
+            "ob_shown_why": str(st.get("shown_why") or ""), "ob_s0": _num(s_pair[0]), "ob_s1": _num(s_pair[1]),
+            "ob_obstacle_m": _num(st.get("obstacle_m")), "ob_ended": str(ob.get("ended") or ""),
+            "ob_released": bool(ob.get("released")), "ob_driver_throttle": bool(ob.get("driver_throttle", False)),
+            "stop_in_force": str(d.get("stop_in_force") or ""), "path_id": _num(lane.get("path_id")),
+            "lane_revision": _num(lane.get("revision")), "path_s": _num(d.get("path_s"))}
+
+
+def route_file_row(d):
+    """One /ets2/map/route message (record/map_files.hpp: {exists, file, mtime, side, size, version, content}, or a
+    bare route file in the provider's --game-route format) as (row, polyline [(x, y)]); None without a route
+    file. row: revision, unavailable ("" when the route is there), goal and start (x, y), points."""
+    if isinstance(d, dict) and "content" in d:
+        d = d["content"]
+        if isinstance(d, str):
+            try:
+                d = json.loads(d)
+            except ValueError:
+                return None
+    if not isinstance(d, dict) or "revision" not in d:
+        return None
+    line = [(float(p[0]), float(p[1])) for p in (d.get("polyline") or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
+    goal = d.get("goal") or [math.nan, math.nan]
+    start = d.get("start") or [math.nan, math.nan]
+    unavailable = str(d.get("unavailable") or "")
+    if not unavailable and len(line) < 2:
+        unavailable = "no polyline"
+    return ({"revision": float(d.get("revision", -1)), "unavailable": unavailable, "goal_x": float(goal[0]),
+             "goal_y": float(goal[1]), "start_x": float(start[0]), "start_y": float(start[1]), "points": float(len(line))},
+            line)
+
+
+def damage_steps(t, values, min_step=5e-6):
+    """Where a damage counter went up between two samples by more than min_step: [(t, increase)]. The SDK's wear
+    of the cabin, the chassis, the engine, the transmission, a trailer's body and chassis and the cargo damage
+    grow only from hits; the wheels' wear grows with distance and is not one of them."""
+    t = np.asarray(t, dtype=float)
+    v = np.asarray(values, dtype=float)
+    keep = np.isfinite(v)
+    t, v = t[keep], v[keep]
+    if len(v) < 2:
+        return []
+    d = np.diff(v)
+    return [(float(t[i + 1]), float(d[i])) for i in np.where(d > min_step)[0]]
+
+
+def group_times(items, gap_s=1.5):
+    """Items [(t, ...)] in groups whose neighbours are at most gap_s apart, in time order."""
+    out = []
+    for it in sorted(items, key=lambda x: x[0]):
+        if out and it[0] - out[-1][-1][0] <= gap_s:
+            out[-1].append(it)
+        else:
+            out.append([it])
+    return out
+
+
+def box_clearance(px, py, boxes):
+    """(distance, name) from (px, py) to the nearest of the boxes ([(name, 4 x 2 corners)] as truck_boxes gives;
+    0 inside one), (inf, None) without boxes."""
+    best = (math.inf, None)
+    for name, b in boxes:
+        b = np.asarray(b, dtype=float)
+        o = b[0]
+        u, v = b[1] - o, b[3] - o
+        lu, lv = float(np.hypot(*u)), float(np.hypot(*v))
+        if lu <= 0 or lv <= 0:
+            continue
+        a = ((px - o[0]) * u[0] + (py - o[1]) * u[1]) / lu
+        c = ((px - o[0]) * v[0] + (py - o[1]) * v[1]) / lv
+        d = math.hypot(max(-a, 0.0, a - lu), max(-c, 0.0, c - lv))
+        if d < best[0]:
+            best = (d, name)
+    return best
+
+
+def polyline_distance(line, x, y):
+    """Distance (m) from (x, y) to a polyline [(x, y)] (NaN with fewer than 2 points)."""
+    if len(line) < 2 or not math.isfinite(x):
+        return math.nan
+    _, lat, inside = Polyline(line).project(x, y)
+    if inside:
+        return abs(lat)
+    p = np.asarray(line, dtype=float)
+    return float(np.min(np.hypot(p[:, 0] - x, p[:, 1] - y)))

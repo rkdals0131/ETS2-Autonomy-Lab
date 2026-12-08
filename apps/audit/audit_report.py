@@ -26,7 +26,8 @@ KIND_KO = {
     "route_flip": "경로 출구가 바뀜", "teleport": "위치 이동", "lane_end_side": "옆 차로 파일 끝",
     "lane_change_early": "너무 이른 차선 변경", "lane_change_back": "원래 차로로 돌아옴", "lane_change_stuck": "Done에 머묾",
     "lane_search": "LCC 차로 찾기", "lane_end_site": "경로 끝·시설 입구 차로 끝",
-    "junction_wait": "교차로 양보 정지", "stop_state_unknown": "상태 모르는 정지 대상에 섬", "lane_path_mismatch": "provider와 다른 차로 파일",
+    "junction_wait": "교차로 양보 정지", "damage": "게임 손상(충돌)", "emergency_brake": "급제동(충돌 아님)",
+    "obstacle_stop": "라이다 장애물 정지", "stop_state_unknown": "상태 모르는 정지 대상에 섬", "lane_path_mismatch": "provider와 다른 차로 파일",
 }
 
 

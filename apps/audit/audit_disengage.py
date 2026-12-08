@@ -13,6 +13,7 @@ import numpy as np
 
 import audit_lib as al
 import audit_detect as dt
+import audit_link as lk
 
 # The player turning the assistance off counts as an intervention, by the game's cruise button or by
 # the autopilot's pad combination alike (decided 2026-12-02: the same act).
@@ -230,7 +231,7 @@ def context(sig, logs, s, anomalies, all_sessions):
     t = s["end"]
     c = {"t": t, "reason": s["reason"], "detail": s["detail"], "kmh": s["kmh"], "armed_s": t - s["start"], "set_kmh": s["set_kmh"]}
     c["onsets"] = _onsets(sig, t)
-    c["collision"] = _near(anomalies, ("collision",), t - 8, t + 1.5)
+    c["collision"] = _near(anomalies, ("collision", "damage"), t - 8, t + 1.5)
     c["blocked"] = _near(anomalies, ("blocked",), t - 8, t + 1)
     c["reverse_before"] = [a for a in _near(anomalies, ("reverse",), t - 10, t) if a["t0"] < t]
     c["reverse_after"] = [a for a in _near(anomalies, ("reverse",), t, t + 20) if a["t0"] >= t - 0.5]
@@ -249,7 +250,7 @@ def context(sig, logs, s, anomalies, all_sessions):
     c["route"] = dt._route_at(logs, t)
     c["mismatch"] = []
     for a in anomalies:
-        if a["kind"] == "route_mismatch" and math.isfinite(a["x"]):
+        if a["kind"] == "route_mismatch" and math.isfinite(a["x"]) and not a.get("stale"):
             ok, d = _ahead(sig, t, a["x"], a["y"], 300)
             if ok or abs(a["t1"] - t) < 20:
                 c["mismatch"].append((a, d))
@@ -263,8 +264,11 @@ def context(sig, logs, s, anomalies, all_sessions):
             c["route_off"].append(a)
     c["route_off"].sort(key=lambda a: (a["kind"] != "route_flip", abs(a["t1"] - t)))
     near_recalc = _near(anomalies, ("route_recalc",), t - 40, t + 90)
-    c["recalc"] = [a for a in near_recalc if a["t0"] <= t + 0.5 and not a.get("moved")]
-    c["recalc_after"] = [a for a in near_recalc if a["t0"] > t + 0.5]
+    # A new revision on the route or to another destination is no departure (audit_link.route_revisions).
+    departs = [a for a in near_recalc if a.get("route_verdict") not in ("on_route", "destination", "approaching")]
+    c["recalc"] = [a for a in departs if a["t0"] <= t + 0.5 and not a.get("moved")]
+    c["recalc_after"] = [a for a in departs if a["t0"] > t + 0.5]
+    c["obstacle"] = lk.obstacle_at(anomalies, t)
     c["junction_notes"] = [(tt, b) for tt, b in logs.drive["events"] if t - 15 <= tt <= t
                            and b.startswith("junction ") and ("no path keeps" in b or "wide turn" in b)]
     c["lane_ends"] = []
@@ -414,6 +418,11 @@ def infer(c):
         if c["reverse_after"] or c["reverse_before"]:
             why += "; 이어서 운전자가 후진"
         out.append((why, "high", "collision"))
+    ob = c.get("obstacle")
+    if ob is not None and reason in DRIVER_REASONS and not c.get("yard"):
+        when ="정지 중" if c["t"] <= ob["t1"] + 0.5 else f"정지가 끝나고 {c['t'] - ob['t1']:.1f} s 뒤"
+        out.append((f"라이다 장애물 {when} 운전자가 넘겨받음({al.clock_text(ob['t0'])}부터: {ob['evidence'].split('; 운전자')[0]}) — 판정: {ob['cause']}",
+                    "high" if c["t"] <= ob["t1"] + 0.5 else "medium", "obstacle_stop"))
     held = c.get("stop_unknown")
     if reason in DRIVER_REASONS and held and c.get("stand_s", 0.0) >= 5.0 and not c.get("yard"):
         th, d = held
@@ -706,7 +715,7 @@ def disengagements(sig, logs, anomalies, sessions_=None, dropped=()):
 
 # ---- yard sessions ---------------------------------------------------------------------------------
 
-YARD_SAFETY = ("collision", "contact", "near", "hard_decel", "hitch", "blocked", "lateral_accel")
+YARD_SAFETY = ("collision", "damage", "emergency_brake", "contact", "near", "hard_decel", "hitch", "blocked", "lateral_accel")
 
 
 def yard_summary(sig, logs, s, anomalies=(), dropped=()):

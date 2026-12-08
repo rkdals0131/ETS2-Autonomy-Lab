@@ -19,7 +19,7 @@ import numpy as np
 
 import audit_lib as al
 
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 
 VEHICLE = "/ets2/vehicle/state"
 POSE = "/ets2/ground_truth/ego/pose"
@@ -40,6 +40,11 @@ DIAGNOSTICS = "/diagnostics"
 IMU = "/ets2/imu/data_raw"
 YARD_STATUS = "/ets2/planning/yard_status"
 GAME_EVENTS = "/ets2/game/events"
+STATUS = "/ets2/vehicle/status"
+TRAILERS = "/ets2/vehicle/trailers"
+PLANNER_DEBUG = "/ets2/planning/debug"
+ROUTE = "/ets2/map/route"
+OCCUPANCY = "/ets2/perception/occupancy"
 
 ASSIST_FIELDS = ("lcc_state", "acc_active", "lane_path_id", "lane_s_m", "lane_remaining_m", "lateral_offset_m",
                  "heading_error_rad", "merge_offset_m", "merge_heading_rad", "lane_curvature", "lane_source",
@@ -48,6 +53,7 @@ ASSIST_FIELDS = ("lcc_state", "acc_active", "lane_path_id", "lane_s_m", "lane_re
                  "target_speed_mps", "acc_mode", "accel_target_mps2", "lead_valid", "lead_gap_m", "lead_speed_mps",
                  "mass_kg", "grade", "lane_width_m", "driver_throttle", "lead_id", "target_gap_m", "truck_front_m",
                  "truck_rear_m", "turn_signal_by", "turn_signal_cancelled")
+WEAR_FIELDS = ("wear_engine", "wear_transmission", "wear_cabin", "wear_chassis", "wear_wheels", "job_cargo_damage")
 DRIVE_REASONS = ("", "command", "manual", "paused", "released", "timeout", "disabled", "error", "other")
 
 
@@ -147,8 +153,11 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
     decoders = {}
     g = {name: _Group() for name in ("vehicle", "pose", "trailer", "actuation", "drive", "powertrain", "assist",
                                      "behavior", "stop", "turn_signal", "activate", "policy", "diag", "imu",
-                                     "yard", "game_event")}
+                                     "yard", "game_event", "status", "trailer_wear", "pdebug", "route")}
     traffic, semaphores, lane = _Ragged(), _Ragged(), _Ragged()
+    route_line, obstacle_cells = _Ragged(), _Ragged()
+    last_trailer_wear = None
+    grid = None  # the latest occupancy grid, undecoded: (decoder key, schema, raw bytes, t)
     times, sizes, types = {}, {}, {}
     last_traffic = last_sema = -1e18
     traffic_counts = []
@@ -181,8 +190,12 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
                 if t - last_sema < semaphore_dt_s:
                     continue
                 last_sema = t
+            elif topic == OCCUPANCY:
+                grid = (channel.id, channel.message_encoding, schema, message.data, t)
+                continue
             elif topic not in (VEHICLE, POSE, TRAILER, ACTUATION, DRIVE_STATE, POWERTRAIN, ASSIST, BEHAVIOR, STOP,
-                               TURN_SIGNAL, ACTIVATE, POLICY, LANE, DIAGNOSTICS, IMU, YARD_STATUS, GAME_EVENTS):
+                               TURN_SIGNAL, ACTIVATE, POLICY, LANE, DIAGNOSTICS, IMU, YARD_STATUS, GAME_EVENTS,
+                               STATUS, TRAILERS, PLANNER_DEBUG, ROUTE):
                 continue
             key = channel.id
             if key not in decoders:
@@ -275,6 +288,40 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
                 except ValueError:
                     continue
                 g["game_event"].add(t=t, id=str(d.get("id", "")), attributes=json.dumps(d.get("attributes") or {}))
+            elif topic == STATUS:
+                g["status"].add(t=t, **{k: float(getattr(m, k, math.nan)) for k in WEAR_FIELDS},
+                                navigation_distance_m=float(m.navigation_distance_m))
+            elif topic == TRAILERS:
+                # Summed over the trailers; a row only when a value changes (the topic comes at 60 Hz).
+                wear = sum(float(getattr(tr, k, 0.0)) for tr in m.trailers for k in ("wear_body", "wear_chassis"))
+                cargo = sum(float(getattr(tr, "cargo_damage", 0.0)) for tr in m.trailers)
+                if last_trailer_wear != (wear, cargo):
+                    g["trailer_wear"].add(t=t, wear=wear, cargo_damage=cargo, count=float(len(m.trailers)))
+                    last_trailer_wear = (wear, cargo)
+            elif topic == PLANNER_DEBUG:
+                try:
+                    d = json.loads(m.data)
+                except ValueError:
+                    continue
+                row = al.planner_debug_row(d)
+                g["pdebug"].add(t=t, **row)
+                if row["ob_started"] and grid is not None:
+                    key, enc, gschema, raw, tg = grid
+                    if key not in decoders:
+                        decoders[key] = factory.decoder_for(enc, gschema)
+                    xs, ys = al.grid_cells(decoders[key](raw), al.GRID_UNEXPLAINED)
+                    obstacle_cells.add(t, x=xs, y=ys, grid_t=[tg] * len(xs))
+            elif topic == ROUTE:
+                try:
+                    d = json.loads(m.data)
+                except ValueError:
+                    continue
+                r = al.route_file_row(d)
+                if r is None:
+                    continue
+                row, line = r
+                g["route"].add(t=t, **row)
+                route_line.add(t, x=[p[0] for p in line], y=[p[1] for p in line])
             elif topic == TRAFFIC:
                 if not m.available:
                     traffic.add(t, id=[], x=[], y=[], yaw=[], speed=[], length=[], width=[], z=[], height=[], towed_by=[],
@@ -302,6 +349,8 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
     traffic.arrays("traffic", out, kinds=("kind",))
     semaphores.arrays("semaphores", out)
     lane.arrays("lane", out)
+    route_line.arrays("route_line", out)
+    obstacle_cells.arrays("obstacle_cells", out)
     topics = sorted(times)
     for i, topic in enumerate(topics):
         out[f"topic_times/{i}"] = np.asarray(times[topic], dtype=float)
