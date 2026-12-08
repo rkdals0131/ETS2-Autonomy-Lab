@@ -260,6 +260,40 @@ std::vector<Graph::Hit> Graph::near(double x,double y,double radius) const {
     return out;
 }
 
+double Graph::nearest_edge(double x,double y,double radius) const {
+    double best=std::numeric_limits<double>::quiet_NaN();
+    const int64_t r=int64_t(std::ceil(radius/cell_));
+    const int64_t cx=int64_t(std::floor(x/cell_)),cy=int64_t(std::floor(y/cell_));
+    std::vector<int> seen;seen.reserve(32);
+    for(int64_t i=cx-r;i<=cx+r;++i) for(int64_t j=cy-r;j<=cy+r;++j) {
+        const auto it=grid_.find(cell_key(i,j));
+        if(it==grid_.end()) continue;
+        for(const int lane:it->second) {
+            if(std::find(seen.begin(),seen.end(),lane)!=seen.end()) continue;
+            seen.push_back(lane);
+            const double half=lanes[size_t(lane)].width/2;
+            // Segments farther than bound change nothing: past radius, or not below the best so far. The
+            // squared test keeps a relative margin far above the rounding of hypot and of the squares.
+            const double bound=std::isnan(best)?radius:std::min(radius,best+half);
+            const double bound2=bound*bound*(1+1e-9);
+            const auto& p=lanes[size_t(lane)].points;
+            double d=1e9;
+            for(size_t k=0;k+1<p.size();++k) {
+                const auto& a=p[k];const auto& b=p[k+1];
+                const double dx=b.x-a.x,dy=b.y-a.y,l2=dx*dx+dy*dy;
+                const double t=l2>0?std::clamp(((x-a.x)*dx+(y-a.y)*dy)/l2,0.0,1.0):0;
+                const double ex=x-a.x-t*dx,ey=y-a.y-t*dy;
+                if(ex*ex+ey*ey>bound2) continue;
+                d=std::min(d,std::hypot(ex,ey));
+            }
+            if(!(d<=radius)) continue;
+            const double out=d-half;
+            if(!(best<=out)) best=out;
+        }
+    }
+    return best;
+}
+
 int Graph::signal_index(uint64_t prefab,uint32_t number) const {
     for(int i=0;i<int(signals.size());++i) if(signals[size_t(i)].prefab==prefab && signals[size_t(i)].number==number) return i;
     return -1;

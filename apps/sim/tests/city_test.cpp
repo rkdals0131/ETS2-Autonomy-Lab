@@ -73,6 +73,26 @@ city::Vehicle car(uint64_t id,int lane,double s,double v) {
     return c;
 }
 
+// The crossing's lanes are 4.5 m wide. At (5, 3): the west-east curve 3 m away (3 - 2.25), the south-north
+// curve 5 m, road b's start (10, 0) hypot(5, 3) = 5.83 m; the other roads are past 8 m. At (5, 9): the
+// south-north curve 5 m (at (0, 9)), road d's start (0, 10) 5.10 m, the west-east curve 9 m.
+void CityGraphNearestEdge() {
+    const auto g=city::Graph::from_json(crossing());
+    CHECK_NEAR(g.nearest_edge(5,3,8),.75,1e-12);
+    CHECK_NEAR(g.nearest_edge(5,9,8),2.75,1e-12);
+    CHECK(std::isnan(g.nearest_edge(100,100,8)));
+    // The same value as the least d - width/2 over near()'s hits, bit for bit, on a grid around the junction.
+    int compared=0;
+    for(double x=-40;x<=40;x+=.37) for(double y=-40;y<=40;y+=.41) {
+        double best=std::numeric_limits<double>::quiet_NaN();
+        for(const auto& h:g.near(x,y,8)) {const double out=h.d-g.lanes[size_t(h.lane)].width/2;if(!(best<=out)) best=out;}
+        const double fast=g.nearest_edge(x,y,8);
+        CHECK((std::isnan(best) && std::isnan(fast)) || best==fast);
+        compared+=std::isfinite(best);
+    }
+    CHECK(compared>1000);
+}
+
 void CityGraphLinks() {
     const auto g=city::Graph::from_json(crossing(true,true));
     CHECK(g.lanes.size()==6);
@@ -1435,7 +1455,7 @@ int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},
-        {"CityGraphLinks",CityGraphLinks},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
+        {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
         {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs},

@@ -777,11 +777,7 @@ void CitySim::lateral_measures() {
     };
     // Past every lane of the graph: NaN with no lane within 8 m (outside the strip: behind its start).
     const auto graph_out=[&](double x,double y) {
-        double best=std::numeric_limits<double>::quiet_NaN();
-        for(const auto& h:graph_.near(x,y,8)) {
-            const double out=h.d-graph_.lanes[size_t(h.lane)].width/2;
-            if(!(best<=out)) best=out;
-        }
+        const double best=graph_.nearest_edge(x,y,8);
         return std::isfinite(best)?std::max(0.0,best):best;
     };
     const bool changing=drive_ && P.lane_change.changing!=0;

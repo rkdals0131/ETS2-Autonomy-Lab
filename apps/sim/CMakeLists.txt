@@ -120,7 +120,7 @@ if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
   endforeach()
 endif()
-foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityEgoStopsAtRedLight
+foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityEgoStopsAtRedLight
              CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo

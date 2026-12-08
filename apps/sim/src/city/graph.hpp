@@ -107,6 +107,8 @@ public:
     Hit project(int lane,double x,double y,double from=-1e9,double to=1e9) const;
     // Lanes with a point within radius of (x, y) (grid lookup), projected.
     std::vector<Hit> near(double x,double y,double radius) const;
+    // The least d - width/2 over near(x, y, radius); NaN without a lane. Equal to that minimum over near()'s hits.
+    double nearest_edge(double x,double y,double radius) const;
     // The signal index of a key, -1 when not in the network.
     int signal_index(uint64_t prefab,uint32_t number) const;
 private:
