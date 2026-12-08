@@ -41,7 +41,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 | `models/` | 게임에 주는 모델 `policy-lane.onnx`(런처가 찾는 자리, 저장소에 넣음)와 그 설명 `models/README.md` |
 | `test_learn.py` | 빠른 시험 25개(CPU 환경에서는 CUDA 시험 2개를 건너뜀) |
 | `traj/` | 벡터 궤적 기준선([아래](#학습-플래너-b단계-traj-2026-12-03), 본 학습은 C단계 BEV로 통합): 장면 표본(C7 v1·v2) 읽기와 캐시(`scene.py`), 벡터 장면 인코더와 궤적 머리·기준선(`nets.py`), 지표(`metrics.py`), 학습·평가·ONNX·추론 시간(`train.py`), 보고서(`report.py`), 픽스처(`fixtures/`) |
-| `test_traj.py` | 벡터 기준선 시험 13개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
+| `test_traj.py` | 벡터 기준선 시험 21개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
 | `bev/` | 의미 BEV 격자 및 Hybrid 세계 모델([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), LiDAR 거리 영상(`16UC1`·`delta_zigzag_shuffle`) 복원기(`lidar_range.py`), Hybrid BEV 세계 모델·쿼리 궤적 플래너 골격(`world_model.py`), 미래 점유 지표·기준선(`occupancy.py`)과 학습·평가(`train_world.py`, `eval_world.py`, [아래](#미래-점유-학습과-평가-bevtrain_worldpy-beveval_worldpy-2026-12-08), 시험 `test_occupancy.py` 8개), 앞선 시험 34개(`test_grid.py` 20 + `test_bag_facts.py` 7 + `test_lidar_range.py` 6 + `test_world_model.py` 1) |
 | `requirements-cuda.txt`, `requirements.txt` | `.venv-cuda`(기본)와 `.venv`(CPU)의 고정 버전 |
 
@@ -52,7 +52,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 ```powershell
 cd apps/learn
 .venv-cuda/Scripts/python -m unittest -v test_learn                        # 시험 25개
-.venv-cuda/Scripts/python -m unittest -v test_traj                         # B단계 시험 13개(아래 B단계 절)
+.venv-cuda/Scripts/python -m unittest -v test_traj                         # B단계 시험 21개(아래 B단계 절)
 .venv-cuda/Scripts/python bench.py --workers 1,2,4 --seconds 40            # 처리량
 .venv-cuda/Scripts/python bc.py collect --decisions 60000 --workers 4 --actions lane --out runs/c2/demos.npz
 .venv-cuda/Scripts/python bc.py train --data runs/c2/demos.npz --out runs/c2/bc.pt --epochs 20
@@ -449,6 +449,20 @@ cd apps/learn
 
 - 벡터 장면 인코더(VectorNet·Wayformer의 축소판): 폴리라인 토막과 물체 궤적은 소그래프(점 MLP → 유효한 점의 최대 풀링 → 풀링 값을 점마다 붙여 둘째 MLP → 최대 풀링, 2층), 신호·교차로·충돌·정지·목적지·자차는 작은 MLP입니다. 토큰 종류 임베딩을 더하고 전역 자기 주의(A단계 `attn`과 같은 `_Block`, 가산 마스크)를 지납니다. 자차 토큰은 가리지 않아 행 전체가 가려지는 일이 없습니다. 자차 토큰의 출력과 모든 유효 토큰의 최대 풀링이 머리로 갑니다. 가려진 점·토큰에 아무 값을 넣어도 출력이 같습니다 ✔(시험).
 - 머리: `single`(궤적 하나, 점마다 x, y, yaw, v)와 `multi`(K개 궤적 + 모드 로짓, 승자 독식: 평균 변위가 가장 작은 모드만 회귀하고 그 번호가 모드 분류의 정답). 둘 다 `(traj [N, K, T, 4], mode_logits [N, K])`를 냅니다. C단계의 다봉 비교가 이 머리에 붙습니다.
+- `flow` 머리(Anchored Flow Matching, `--head flow --modes K --flow-steps E`, 2026-12-08)
+  - 앵커: 학습 분할의 앞 궤적 가운데 16점이 모두 있는 것을 `OUT_SCALE` 단위로 k-means한 K개입니다(`nets.kmeans_anchors`, k-means++ 시작). 학습 첫 step 전에 한 번 계산해 가중치와 같이 `model.pt`에 버퍼로 저장하고, `train.json`의 `anchors`에도 적습니다.
+  - 학습(`nets.flow_loss`): 목표와 평균 변위가 가장 가까운 앵커 + 잡음(`--flow-noise`, 기본 0.1 `OUT_SCALE` 단위)에서 목표까지 직선 경로의 속도장 `v(x, t | 장면, 앵커)`를 제곱 오차로 맞추고, 그 앵커 번호를 모드 분류의 정답으로 씁니다. 로그의 학습 손실은 이 값이고, 검증 손실은 `multi`처럼 만든 K개 후보의 승자 독식 손실입니다.
+  - 추론: 잡음 없이 모든 앵커에서 Euler `E`단계(기본 3)로 K개를 한꺼번에 만듭니다. 단계를 펼친 고정 그래프라 ONNX에 `Loop`가 없습니다.
+  - `single`·`multi`의 모듈 생성 순서와 계산은 그대로입니다. 같은 시드의 출력이 이 머리를 더하기 전과 바이트까지 같습니다 ✔(시험, `fixtures/heads_golden.json`).
+- 후보 채점기(`traj/scorer.py`): K개 후보마다 비용을 더해 가장 싼 것을 고릅니다. 모드 확률의 `-log p`, 정지선(정지가 걸린 표본에서 경로를 따라 간 거리가 선을 1 m 넘게 지나면 큰 벌점 + 넘은 m), 물체 상자(지금 속도·방향 그대로 등속으로 옮긴 상자와 자차 트랙터 상자 −1.5 ~ +5.2 m × 2.5 m가 겹치는 첫 시각, 이를수록 비쌈), 앞 간격(자차 폭 안 앞 물체까지 2 m + 1 s × v보다 가까운 만큼의 제곱), 경로 선에서 1 m 넘게 벗어난 만큼의 제곱, 가속·저크·횡가속입니다. 안전 비용이 없으면 가장 그럴듯한 모드가 그대로 뽑힙니다 ✔(시험). 확률 1e-3 아래 후보는 고르지 않습니다.
+  - 평가(`traj eval`)는 모든 항목에 `scorer` 블록(가장 그럴듯한 모드, 채점기의 선택, 목표 궤적 각각이 등속 물체와 닿는 비율, 따라가기 표본의 간격 부족 비율, 80 m 안 적색 정지선을 넘는 비율)을, K > 1 머리에는 채점기 선택의 지표(`scored`)와 선택 번호(`pred_test.npz`의 `pick`)를 더합니다.
+  - 닫힌 고리(`apps/sim/python/traj_policy.py net --score auto|on|off`): `auto`는 `flow`에만 채점기를 씁니다. 그래서 `single`·`multi` 항목의 닫힌 고리 동작은 그대로입니다. `closed_loop.py plan --net-args "--score on"`으로 `multi`에도 켭니다. `policy timing` 줄에 `score` 시간과 `scored_not_top`(채점기가 가장 그럴듯한 모드가 아닌 것을 고른 횟수)이 붙습니다.
+  - 확인한 것(2026-12-08, CPU, 게임 꺼짐, 다른 세션의 시뮬레이터 배치가 도는 중)
+    - 두 갈래 자료(한 장면, 앞 궤적 40개, 끝 옆 위치 0.3 ± 0.7–0.9 m): k-means 앵커의 끝이 손으로 계산한 −0.5·1.1 m와 1e-5 안. 학습 뒤 `flow` 후보 끝 −0.461·1.139 m, 모드 확률 0.5·0.5. `single`은 0.301 m(모든 끝이 평균에서 1 m 안이라 smooth L1의 최소점이 평균 0.3 m) ✔(시험).
+    - 채점기: 30 m 앞 적색 정지선에서 10 m/s 유지(넘은 거리 50 m)·25 m 정지(−5 m)·35 m 정지(5 m) 가운데 25 m 정지를 고름. 40 m 앞에 선 승용차에는 유지 후보가 3.5 s, 35 m 정지 후보가 5.5 s에 닿는다고 셈. 앞차가 10 m/s로 가고 옆 차로 차만 있으면 가장 그럴듯한 모드를 그대로 둠 ✔(시험, 기대값은 손 계산).
+    - ONNX(100k, K 12, 3단계, 후보가 앵커에서 25 m까지 움직이는 가중치): PyTorch와 최대 차이 1.1e-5, `Loop` 없음. CPU 1스레드 배치 1 결정(tensorize + 망 + 채점기) 중앙값 11–12 ms(관문 50 ms) ✔(시험).
+    - `cache-s94`의 학습 320·검증 84·시험 166 표본으로 CPU 3 epoch(15 s): 앵커 12개, 평가의 채점기 블록(표본당 약 3 ms), ONNX 대조 PASS(1.5e-5), onnxruntime 1스레드 중앙값 2.4 ms. 이 모형으로 `sim_city` 한 번(`de-city-2500-own-l0-confirm-s8000`): 358번 결정, 결정당 망 5.8 ms·채점 2.7 ms. 판단에 쓰는 숫자가 아닙니다(학습이 덜 됨).
+  - 비교(게임이 꺼졌을 때, `r2u-100k`와 같은 자료·분할·설정): `python -m traj train --run runs/traj/s94 --name multi-100k --size 100k --head multi --modes 6 --plan check --minutes 12`, 같은 줄에서 `--name flow-100k --head flow --modes 12 --flow-steps 3`, 그다음 `traj eval --run runs/traj/s94`. 닫힌 고리는 `closed_loop.py plan --from-plan ../sim/out/s93-eval/base.json --policies flow-100k=<model.pt>`(채점기 켬), `--net-args "--score off"`(가장 그럴듯한 모드)로 시드 8·9를, 판정은 시드 8–11로 합니다.
 - 손실: 위치 smooth L1(β 1 m), 방향(감싼 차이, β 0.1 rad, 가중 5), 속도(β 1 m/s, 가중 1), 유효한 점의 평균. 유효한 점이 없는 표본은 세지 않습니다 ✔(시험).
 - 크기(`single`, 16점): `100k` 99,200(d 52, 2층), `300k` 296,208(d 80, 3층), `1m` 976,264(d 140, 4층). `multi`(K 6)는 머리만큼 더 큽니다(100k가 약 13만).
 - 기준선: `cv_straight`(지금 속도로 곧게), `route_cv`(경로 선을 따라 지금 속도로).
@@ -463,7 +477,7 @@ cd apps/learn
 **명령**(`apps/learn`에서)
 
 ```powershell
-.venv-cuda/Scripts/python -m unittest -v test_traj                       # 시험 13개
+.venv-cuda/Scripts/python -m unittest -v test_traj                       # 시험 21개
 .venv-cuda/Scripts/python -m traj inspect --src ../sim/out/batch-s36       # 읽기만: C7 v2 점검
 # 확인 실행의 v1 캐시(폴더 11개)
 .venv-cuda/Scripts/python -m traj cache --src ../sim/out/batch ../sim/out/p112-after2 ../sim/out/p112-before ../sim/out/p112-final ../sim/out/p113 ../sim/out/p117-dbg ../sim/out/p117 ../sim/out/p117c ../sim/out/p117f ../sim/out/p117h ../sim/out/verify-s1 --out runs/traj/cache-v1

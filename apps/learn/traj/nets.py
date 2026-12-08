@@ -12,8 +12,15 @@ TrajNet: a vector scene encoder (a small VectorNet / Wayformer):
 - the ego token's output and a max-pool over all valid tokens feed the trajectory head.
 Heads: "single" regresses one trajectory [T, 4] (x, y, yaw, v in the ego frame); "multi" gives
 K trajectories and K mode logits, trained winner-takes-all (the mode nearest the target in
-average displacement takes the regression loss, its index is the mode classification target).
-Both return (traj [n, K, T, 4], mode_logits [n, K]); K is 1 for "single" (logits 0).
+average displacement takes the regression loss, its index is the mode classification target);
+"flow" is anchored flow matching: K anchors (k-means of the training futures, kmeans_anchors, a
+buffer saved with the weights) and a velocity field v(x, t | scene, anchor) in the OUT_SCALE units.
+Training (flow_loss): the anchor nearest the target in average displacement, x0 = that anchor plus
+Gaussian noise (flow_noise), x1 = the target, x_t = (1 - t) x0 + t x1 with t ~ U(0, 1), loss
+|v - (x1 - x0)|^2 over the valid points, plus the cross-entropy of the mode logits against that
+anchor's index. Inference: flow_steps Euler steps from every anchor at once (no noise), so the K
+candidates are a fixed graph for the ONNX export. All three return (traj [n, K, T, 4],
+mode_logits [n, K]); K is 1 for "single" (logits 0).
 
 Sizes: PRESETS for about 100k, 300k and 1M parameters with the single head and 16 output points
 (the multi head adds (K - 1) * 64 * hidden parameters). Baselines (numpy): cv_straight (straight
@@ -30,7 +37,7 @@ import model as M
 
 from . import scene as S
 
-HEADS = ("single", "multi")
+HEADS = ("single", "multi", "flow")
 SIZES = ("100k", "300k", "1m")
 SIZE_TARGETS = {"100k": 100_000, "300k": 300_000, "1m": 1_000_000}
 # TrajNet arguments per size; parameter counts (single head, 16 points) in the comments (test_traj
@@ -72,8 +79,27 @@ def _embed(inputs, dim):
     return nn.Sequential(nn.Linear(inputs, dim), nn.ReLU(), nn.Linear(dim, dim))
 
 
+class FlowField(nn.Module):
+    """The flow head's velocity: (scene encoding [..., enc], x [..., F], anchor [..., F], t [..., 1])
+    -> [..., F], all trajectories flattened in OUT_SCALE units (F = steps * 4)."""
+    FREQS = 4
+
+    def __init__(self, enc, flat, hidden):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(enc + 2 * flat + 1 + 2 * self.FREQS, hidden), nn.ReLU(),
+                                 nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, flat))
+        self.register_buffer("freqs", math.pi * 2.0 ** torch.arange(self.FREQS, dtype=torch.float32), persistent=False)
+        nn.init.zeros_(self.net[-1].bias)
+        nn.init.normal_(self.net[-1].weight, std=0.01)
+
+    def forward(self, h, x, anchor, t):
+        w = t * self.freqs
+        return self.net(torch.cat([h, x, anchor, t, torch.sin(w), torch.cos(w)], dim=-1))
+
+
 class TrajNet(nn.Module):
-    def __init__(self, dim=64, layers=2, heads=4, ff=128, sub=64, hidden=128, head="single", modes=6, steps=16):
+    def __init__(self, dim=64, layers=2, heads=4, ff=128, sub=64, hidden=128, head="single", modes=6, steps=16,
+                 flow_steps=3, flow_noise=0.1):
         super().__init__()
         if head not in HEADS:
             raise ValueError(f"head must be one of {HEADS}")
@@ -81,6 +107,8 @@ class TrajNet(nn.Module):
         self.steps = int(steps)
         self.arch = {"dim": dim, "layers": layers, "heads": heads, "ff": ff, "sub": sub, "hidden": hidden,
                      "head": head, "modes": self.k, "steps": self.steps}
+        if head == "flow":
+            self.arch.update(flow_steps=int(flow_steps), flow_noise=float(flow_noise))
         self.map_sub = Subgraph(S.MAP_PT + S.MAP_ATTR, sub, dim)
         self.obj_sub = Subgraph(S.OBJ_PT + S.OBJ_ATTR, sub, dim)
         self.obj_attr = nn.Linear(S.OBJ_ATTR, dim)
@@ -93,12 +121,26 @@ class TrajNet(nn.Module):
         self.types = nn.Parameter(torch.randn(len(TOKEN_TYPES), dim) * 0.02)
         self.blocks = nn.ModuleList([M._Block(dim, heads, ff) for _ in range(layers)])
         self.norm = nn.LayerNorm(dim)
-        self.head = nn.Sequential(nn.Linear(2 * dim, hidden), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU(),
-                                  nn.Linear(hidden, self.k * self.steps * 4))
+        if head == "flow":
+            self.head = None
+            self.flow = FlowField(2 * dim, self.steps * 4, hidden)
+            self.register_buffer("anchors", torch.zeros(self.k, self.steps, 4))
+        else:
+            self.flow = None
+            self.head = nn.Sequential(nn.Linear(2 * dim, hidden), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU(),
+                                      nn.Linear(hidden, self.k * self.steps * 4))
         self.mode_head = nn.Linear(2 * dim, self.k) if self.k > 1 else None
         self.register_buffer("scale", torch.tensor(OUT_SCALE), persistent=False)
-        nn.init.zeros_(self.head[-1].bias)
-        nn.init.normal_(self.head[-1].weight, std=0.01)
+        if self.head is not None:
+            nn.init.zeros_(self.head[-1].bias)
+            nn.init.normal_(self.head[-1].weight, std=0.01)
+
+    def set_anchors(self, anchors):
+        """anchors [K, T, 4] in the ego frame (m, rad, m/s)."""
+        a = torch.as_tensor(np.asarray(anchors), dtype=torch.float32)
+        if tuple(a.shape) != tuple(self.anchors.shape):
+            raise ValueError(f"anchors {tuple(a.shape)}, the head wants {tuple(self.anchors.shape)}")
+        self.anchors.copy_(a)
 
     def encode(self, map_pts, map_attr, map_mask, obj_pts, obj_attr, obj_mask, light, light_mask, junction,
                junction_mask, conflict, conflict_mask, stop, goal, goal_mask, ego):
@@ -126,12 +168,31 @@ class TrajNet(nn.Module):
     def forward(self, *inputs):
         """inputs in scene.INPUT_NAMES order -> (traj [n, K, T, 4], mode_logits [n, K])."""
         h = self.encode(*inputs)
-        traj = self.head(h).reshape(-1, self.k, self.steps, 4) * self.scale
+        if self.flow is not None:
+            traj = self.sample(h)
+        else:
+            traj = self.head(h).reshape(-1, self.k, self.steps, 4) * self.scale
         logits = self.mode_head(h) if self.mode_head is not None else torch.zeros_like(h[:, :1])
         return traj, logits
 
+    def sample(self, h):
+        """The flow head's K candidates [n, K, T, 4]: flow_steps Euler steps from every anchor."""
+        flat = self.steps * 4
+        a = (self.anchors / self.scale).reshape(1, self.k, flat)
+        x = a + torch.zeros_like(h[:, :1]).unsqueeze(-1)
+        anchor = a.expand_as(x)
+        hk = h.unsqueeze(1).expand(-1, self.k, -1)
+        n_steps = self.arch["flow_steps"]
+        dt = 1.0 / n_steps
+        for i in range(n_steps):
+            t = torch.full_like(x[..., :1], i * dt)
+            x = x + dt * self.flow(hk, x, anchor, t)
+        return x.reshape(-1, self.k, self.steps, 4) * self.scale
+
 
 def build(size=None, head="single", modes=6, steps=16, **kwargs):
+    """A TrajNet of a PRESETS size (or none) with kwargs over it; the flow head's anchors are
+    zeros until set_anchors."""
     args = dict(PRESETS[size]) if size else {}
     args.update(kwargs)
     net = TrajNet(head=head, modes=modes, steps=steps, **args)
@@ -191,6 +252,98 @@ def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detai
     terms = {"pos": mean(pick((pos * m).sum(-1) / denom)), "yaw": mean(pick((yaw * m).sum(-1) / denom)),
              "v": mean(pick((vel * m).sum(-1) / denom)), "cls": mean(cls)}
     return loss, terms
+
+
+def nearest_anchor(anchors, target, tmask):
+    """Index [n] of the anchor [K, T, 4] nearest each target [n, T, 4] in average displacement over
+    the valid points (tmask [n, T])."""
+    denom = tmask.sum(1).clamp(min=1.0).unsqueeze(1)
+    d = (anchors[None, :, :, :2] - target[:, None, :, :2]).norm(dim=-1)
+    return ((d * tmask[:, None]).sum(-1) / denom).argmin(1)
+
+
+def flow_loss(net, inputs, target, tmask, w_cls=1.0, weight=None, detail=False):
+    """The flow head's loss (module docstring): flow matching from the nearest anchor plus noise to
+    the target, and the mode cross-entropy (weight w_cls). Target yaw is taken the short way round
+    from the anchor's. Samples without a valid point do not count; weight as loss_terms."""
+    h = net.encode(*inputs)
+    n = h.shape[0]
+    k = nearest_anchor(net.anchors, target, tmask)
+    a_phys = net.anchors[k]
+    a = a_phys / net.scale
+    x0 = a + net.arch["flow_noise"] * torch.randn_like(a)
+    goal = torch.cat([target[..., :2], (a_phys[..., 2] + wrap_t(target[..., 2] - a_phys[..., 2])).unsqueeze(-1),
+                      target[..., 3:4]], dim=-1) / net.scale
+    m = tmask.unsqueeze(-1) > 0.5
+    x1 = torch.where(m, goal, x0)
+    t = torch.rand(n, 1, 1, device=h.device, dtype=h.dtype)
+    xt = (1.0 - t) * x0 + t * x1
+    v = net.flow(h, xt.flatten(1), a.flatten(1), t.reshape(n, 1)).reshape_as(a)
+    denom = tmask.sum(1).clamp(min=1.0)
+    fm = (((v - (x1 - x0)) ** 2).sum(-1) * tmask).sum(1) / denom
+    cls = F.cross_entropy(net.mode_head(h), k, reduction="none")
+    valid = (tmask.sum(1) > 0).float()
+    if weight is not None:
+        valid = valid * weight
+    count = valid.sum().clamp(min=1e-6 if weight is not None else 1.0)
+    loss = ((fm + w_cls * cls) * valid).sum() / count
+    if not detail:
+        return loss, None
+    mean = lambda x: float((x.detach() * valid).sum() / count)
+    return loss, {"flow": mean(fm), "cls": mean(cls)}
+
+
+def training_loss(net, inputs, target, tmask, cfg, weight=None):
+    """The training objective of the net's head: flow_loss for "flow", loss_terms on the forward
+    pass for the others."""
+    if net.arch["head"] == "flow":
+        return flow_loss(net, inputs, target, tmask, cfg["w_cls"], weight=weight)
+    traj, logits = net(*inputs)
+    return loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=weight)
+
+
+def kmeans_anchors(target, tmask, k, iters=50, seed=0, max_samples=200_000):
+    """K anchors [K, T, 4] (float32, the ego frame's units): k-means (k-means++ start, Lloyd
+    iterations) of the targets whose every point is valid, on the OUT_SCALE-scaled values. An
+    empty cluster restarts at the sample farthest from its centre. At most max_samples targets
+    (a seeded draw)."""
+    tgt = np.asarray(target, dtype=np.float64)
+    full = np.asarray(tmask).min(1) > 0.5
+    x = (tgt[full] / np.asarray(OUT_SCALE)).reshape(int(full.sum()), -1)
+    if len(x) < k:
+        raise ValueError(f"{len(x)} complete targets for {k} anchors")
+    rng = np.random.default_rng(seed)
+    if len(x) > max_samples:
+        x = x[rng.choice(len(x), max_samples, replace=False)]
+    sq = (x * x).sum(1)
+
+    def dist2(c):
+        return np.maximum(sq[:, None] - 2.0 * x @ c.T + (c * c).sum(1)[None], 0.0)
+
+    centres = [x[rng.integers(len(x))]]
+    near = dist2(np.asarray(centres)).min(1)
+    for _ in range(1, k):
+        p = near / near.sum() if near.sum() > 0 else np.full(len(x), 1.0 / len(x))
+        centres.append(x[rng.choice(len(x), p=p)])
+        near = np.minimum(near, dist2(np.asarray(centres[-1:]))[:, 0])
+    c = np.asarray(centres)
+    for _ in range(iters):
+        d = dist2(c)
+        label = d.argmin(1)
+        new = np.zeros_like(c)
+        for j in range(k):
+            members = label == j
+            if members.any():
+                new[j] = x[members].mean(0)
+            else:
+                far = int(d[np.arange(len(x)), label].argmax())
+                new[j] = x[far]
+                label[far] = j
+        if np.allclose(new, c):
+            c = new
+            break
+        c = new
+    return (c.reshape(k, -1, 4) * np.asarray(OUT_SCALE)).astype(np.float32)
 
 
 # ---- Baselines --------------------------------------------------------------------------------

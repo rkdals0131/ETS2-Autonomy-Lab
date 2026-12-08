@@ -12,6 +12,7 @@ import math
 import pathlib
 import shutil
 import tempfile
+import time
 import unittest
 
 import numpy as np
@@ -349,6 +350,213 @@ class EndToEndTest(unittest.TestCase):
                 out[dev] = {k: v for k, v in net.state_dict().items()}
             for k in out["cpu"]:
                 torch.testing.assert_close(out["cpu"][k], out["cuda"][k], atol=1e-4, rtol=1e-3)
+
+
+class HeadsUnchangedTest(unittest.TestCase):
+    def test_single_and_multi_outputs_match_the_saved_ones(self):
+        # fixtures/heads_golden.json: the outputs of the single and multi heads (seed 0, 100k, K 4,
+        # one CPU thread) written before the flow head existed; same seed, same weights, same bytes.
+        raw = json.loads((FIX / "heads_golden.json").read_text(encoding="utf-8"))
+        golden = {k: np.asarray(v["values"], np.float32).reshape(v["shape"]) for k, v in raw.items()}
+        g = S.Grid()
+        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
+        v1 = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
+        inputs = batch_of([S.tensorize(x, g) for x in (a, c, v1)])
+        threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            for head in ("single", "multi"):
+                torch.manual_seed(0)
+                net = N.build("100k", head=head, modes=4, steps=g.steps).eval()
+                with torch.no_grad():
+                    traj, logits = net(*inputs)
+                self.assertTrue(np.array_equal(traj.numpy(), golden[f"{head}_traj"]), head)
+                self.assertTrue(np.array_equal(logits.numpy(), golden[f"{head}_logits"]), head)
+                self.assertFalse(any("anchors" in k or "flow" in k for k in net.state_dict()), head)
+        finally:
+            torch.set_num_threads(threads)
+
+
+TIMES = 0.5 * np.arange(1, 17)
+
+
+def two_branch_targets(offset=0.3):
+    """40 futures from one scene: x = 10 t, v = 10; the lateral position (offset + side e) (t / 8)^2
+    with side -1 or +1 and e in 0.7 ... 0.9 (4 of each), so the branches end at offset +- 0.8 m on
+    average and the mean of all ends is the offset."""
+    rows = []
+    for side in (1.0, -1.0):
+        for e in (0.7, 0.75, 0.8, 0.85, 0.9):
+            for _ in range(4):
+                c = offset + side * e
+                t = np.zeros((16, 4), np.float32)
+                t[:, 0] = 10 * TIMES
+                t[:, 1] = c * (TIMES / 8) ** 2
+                t[:, 2] = np.arctan2(2 * c * TIMES / 64, 10.0)
+                t[:, 3] = 10.0
+                rows.append(t)
+    return torch.from_numpy(np.stack(rows))
+
+
+def tiny_net(head, modes=2):
+    return N.build(None, head=head, modes=modes, steps=16, dim=16, layers=1, heads=2, ff=32, sub=16, hidden=64)
+
+
+class FlowTest(unittest.TestCase):
+    def fit(self, net, inputs, target, steps):
+        tmask = torch.ones(target.shape[:2])
+        cfg = dict(T.TRAIN_DEFAULTS)
+        opt = torch.optim.Adam(net.parameters(), lr=3e-3)
+        for _ in range(steps):
+            loss, _ = N.training_loss(net, inputs, target, tmask, cfg)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        return net.eval()
+
+    def test_two_branches_flow_keeps_both_single_takes_the_mean(self):
+        torch.manual_seed(3)
+        target = two_branch_targets()
+        small = S.Grid(route_chunks=2, lane_chunks=1, objects=2, lights=1, junctions=1, conflicts=1)
+        scene = S.tensorize(lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0], small)
+        inputs = batch_of([scene] * len(target))
+        # k-means of the two branches: the branch means, (80, 0.3 + 0.8) and (80, 0.3 - 0.8) at the end.
+        anchors = N.kmeans_anchors(target.numpy(), np.ones((len(target), 16)), 2)
+        ends = sorted(float(a[-1, 1]) for a in anchors)
+        np.testing.assert_allclose(ends, [-0.5, 1.1], atol=1e-5)
+        np.testing.assert_allclose(anchors[:, -1, 0], [80.0, 80.0], atol=1e-4)
+        flow = tiny_net("flow")
+        flow.set_anchors(anchors)
+        self.fit(flow, inputs, target, 300)
+        single = self.fit(tiny_net("single"), inputs, target, 600)
+        with torch.no_grad():
+            ft, fl = flow(*[x[:1] for x in inputs])
+            st, _ = single(*[x[:1] for x in inputs])
+        # Smooth L1 (beta 1 m) with every end within 0.9 m of 0.3: the single head's best answer is the mean.
+        self.assertAlmostEqual(float(st[0, 0, -1, 1]), 0.3, delta=0.1)
+        self.assertAlmostEqual(float(st[0, 0, -1, 0]), 80.0, delta=1.0)
+        f_ends = sorted(float(y) for y in ft[0, :, -1, 1])
+        np.testing.assert_allclose(f_ends, [-0.5, 1.1], atol=0.15)
+        np.testing.assert_allclose(ft[0, :, -1, 0].numpy(), [80.0, 80.0], atol=1.0)
+        p = torch.softmax(fl[0], 0).numpy()
+        print(f"\ntwo branches (ends at -0.5 and 1.1 m, mean 0.3 m): single {float(st[0, 0, -1, 1]):.3f} m, "
+              f"flow {f_ends[0]:.3f} / {f_ends[1]:.3f} m, mode probabilities {np.round(p, 3).tolist()}")
+        self.assertTrue(np.all((p > 0.3) & (p < 0.7)), p)                    # 20 futures each side
+
+
+def straight_scene(objects=(), stop=None, v=10.0):
+    d = {"v": 2, "t": 0.0, "ego": {"v": v}, "route": [[float(x), 0.0] for x in range(-20, 121, 2)],
+         "objects": [list(o) for o in objects], "stop": stop or {"reason": 0, "distance_m": -1.0}}
+    return S.tensorize(d, S.Grid())
+
+
+def braking(v0, stop_at):
+    """[16, 4]: constant deceleration from v0 to stand still at x = stop_at (straight ahead)."""
+    a = v0 * v0 / (2 * stop_at)
+    t = np.minimum(TIMES, v0 / a)
+    out = np.zeros((16, 4))
+    out[:, 0] = v0 * t - 0.5 * a * t * t
+    out[:, 3] = v0 - a * t
+    return out
+
+
+class ScorerTest(unittest.TestCase):
+    # Candidates from 10 m/s: A keeps 10 m/s (80 m in 8 s), B stops at 25 m (2 m/s^2), C stops at
+    # 35 m (1.43 m/s^2). The network likes A most.
+    def setUp(self):
+        from traj import scorer as SC
+        self.SC = SC
+        a = np.zeros((16, 4))
+        a[:, 0], a[:, 3] = 10 * TIMES, 10.0
+        self.cands = np.stack([a, braking(10, 25), braking(10, 35)])
+        self.logits = np.array([2.0, 0.0, 1.0])
+
+    def test_red_line(self):
+        # The line 30 m ahead of the front bumper: A passes it by 50 m, C by 5 m, B stays 5 m short.
+        arrays = straight_scene(stop={"reason": 1, "distance_m": 30.0})
+        r = self.SC.pick(self.cands, self.logits, TIMES, arrays)
+        np.testing.assert_allclose(r["details"]["overshoot_m"], [50.0, -5.0, 5.0], atol=1e-6)
+        self.assertEqual((r["top"], r["index"]), (0, 1))
+
+    def test_stopped_lead(self):
+        # A car (4.6 x 1.9 m) standing with its centre 40 m ahead: its rear at 37.7 m; the ego's bumper
+        # (5.2 m ahead of base_link) reaches it when base_link passes 32.5 m. A: 10 t > 32.5 first at
+        # 3.5 s. C: 10 t - t^2 / 1.4 > 32.5 first at 5.5 s (32.14 m at 5 s). B stands at 25 m, and
+        # 32.5 - x(t) >= 2 + v(t) at every point (27.75 >= 11 at 0.5 s, 7.5 >= 2 standing).
+        arrays = straight_scene(objects=[(40.0, 0.0, 0.0, 0.0, 4.6, 1.9, 0.0, 0, 7)])
+        r = self.SC.pick(self.cands, self.logits, TIMES, arrays)
+        np.testing.assert_allclose(r["details"]["collide_t"][[0, 2]], [3.5, 5.5])
+        self.assertTrue(math.isnan(r["details"]["collide_t"][1]))
+        self.assertEqual(r["details"]["headway_short_m"][1], 0.0)
+        self.assertEqual(r["index"], 1)
+
+    def test_nothing_to_say_keeps_the_top_mode(self):
+        # The lead drives off at 10 m/s (the gap stays 32.5 m, need 12 m); a standing car in the next
+        # lane (3.7 m left: 3.7 > 1.25 + 0.95) is not in the way: A, the top mode, is kept.
+        arrays = straight_scene(objects=[(40.0, 0.0, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7), (20.0, 3.7, 0.0, 0.0, 4.6, 1.9, 0.0, 0, 8)])
+        r = self.SC.pick(self.cands, self.logits, TIMES, arrays)
+        self.assertTrue(np.isnan(r["details"]["collide_t"]).all())
+        self.assertEqual(r["details"]["headway_short_m"][0], 0.0)
+        self.assertEqual(r["index"], 0)
+
+
+class FlowExportTest(unittest.TestCase):
+    def flow_net(self):
+        torch.manual_seed(5)
+        g = S.Grid()
+        net = N.build("100k", head="flow", modes=12, steps=g.steps, flow_steps=3)
+        net.set_anchors(np.random.default_rng(0).normal(size=(12, 16, 4)).astype(np.float32) * np.array(N.OUT_SCALE, np.float32))
+        with torch.no_grad():
+            net.flow.net[-1].weight.mul_(30.0)                 # a field that moves the candidates
+        return net.eval(), g
+
+    def test_onnx_matches_torch(self):
+        import onnx
+        import onnxruntime as ort
+        net, g = self.flow_net()
+        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
+        v1 = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
+        inputs = batch_of([S.tensorize(x, g) for x in (a, c, v1)])
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            path = T.export(net, pathlib.Path(tmp) / "flow.onnx", [x[:2] for x in inputs], g)
+            ops = {n.op_type for n in onnx.load(str(path)).graph.node}
+            self.assertNotIn("Loop", ops)
+            session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            for n in (1, 3):
+                feeds = {k: x[:n].numpy() for k, x in zip(S.INPUT_NAMES, inputs)}
+                traj, logits = session.run(list(S.OUTPUT_NAMES), feeds)
+                with torch.no_grad():
+                    tt, tl = net(*[x[:n] for x in inputs])
+                moved = float((tt - net.anchors).abs().max())
+                self.assertGreater(moved, 0.1)                 # the steps do something
+                diff = float(np.abs(traj - tt.numpy()).max())
+                self.assertLessEqual(diff, 1e-4, n)
+                self.assertLessEqual(float(np.abs(logits - tl.numpy()).max()), 1e-4, n)
+                print(f"\nflow ONNX vs torch, batch {n}: traj {diff:.2e}, candidates moved up to {moved:.1f} from the anchors")
+
+    def test_cpu_batch_one_decision_latency(self):
+        # The closed loop's decision: tensorize the scene, the network (one thread), the scorer.
+        from traj import scorer as SC
+        net, g = self.flow_net()
+        d = lines(FIX / "v2" / "junction-a" / "samples.jsonl")[0]
+        threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            times = []
+            for i in range(60):
+                t0 = time.perf_counter()
+                arrays = S.tensorize(d, g)
+                inputs = [torch.from_numpy(np.asarray(arrays[k], dtype=np.float32)[None]) for k in S.INPUT_NAMES]
+                with torch.no_grad():
+                    traj, logits = net(*inputs)
+                SC.pick(traj[0].numpy(), logits[0].numpy(), g.times, arrays)
+                if i >= 10:
+                    times.append(time.perf_counter() - t0)
+        finally:
+            torch.set_num_threads(threads)
+        ms = 1000 * np.asarray(times)
+        print(f"\nflow K 12, 3 steps, CPU 1 thread, batch 1: median {np.median(ms):.1f} ms, max {ms.max():.1f} ms")
+        self.assertLessEqual(float(np.median(ms)), 50.0)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ val and test: whole groups, scene.split_groups), entries/<name>/ (model.pt, trai
 eval.json, pred_test.npz, model.onnx, latency.json), baselines/<name>/ (eval.json,
 pred_test.npz), report/ (results.md, results.json, PNG figures). Every step skips what is done.
 
-Training (fit): the loss of nets.loss_terms, AdamW, a linear warmup then cosine decay to 5 % of
+Training (fit): the loss of nets.training_loss, AdamW, a linear warmup then cosine decay to 5 % of
 the rate, gradient norm clipped to 1, a fixed seed (the network and the batch order: randperm on
 the CPU generator, so the GPU and the CPU see the same batches), validation after every epoch, the
 epoch with the lowest validation loss kept, early stop after `patience` epochs without a better
@@ -20,7 +20,13 @@ a CUDA error part way trains again on the CPU). The split's arrays are copied to
 when they fit under --gpu-data-mib, else batches are copied each step. No data-loader workers.
 --profile adds each epoch's seconds per phase (history[].profile: batch assembly, forward and loss,
 backward, optimizer, validation; the GPU synchronized at each phase's end, so profiled epochs are slower).
-Evaluation, ONNX export (CPU) and latency (onnxruntime CPU, one thread, one scene per call, 50
+The flow head trains on nets.flow_loss (the logged training loss is that, the validation loss is
+loss_terms on its sampled candidates as for multi); its anchors are the k-means of the training
+split's futures, computed before the first step and saved with the weights (train.json "anchors").
+Evaluation adds the candidate scorer (scorer.py): its pick per test sample (pred_test.npz "pick"),
+the metrics of the picks ("scored", heads with K > 1), and per trajectory kind (top mode, pick,
+target) the shares touching a constant-velocity object, short of headway and over a red line
+("scorer"). Evaluation, ONNX export (CPU) and latency (onnxruntime CPU, one thread, one scene per call, 50
 warm-up calls then `calls` timed: median and p99, as stage A's sweep.py) follow.
 """
 import argparse
@@ -42,6 +48,7 @@ import devices as D
 from . import metrics as MX
 from . import nets as N
 from . import scene as S
+from . import scorer as SC
 
 TRAIN_DEFAULTS = {"epochs": 60, "minutes": 4.0, "batch": 256, "lr": 5e-4, "weight_decay": 1e-4, "warmup": 0.03,
                   "patience": 8, "seed": 1, "w_yaw": 5.0, "w_v": 1.0, "w_cls": 1.0, "w_handover": 1.0, "handover_s": 1.0}
@@ -54,11 +61,12 @@ PLANS = {
     # The study after the teacher settles (docs/40 B/C): three sizes x two heads, at most 30 min each
     # (fit() shortens the schedule of an entry whose 100 epochs would not fit).
     "full": {"entries": [{"name": f"{h}-{s}", "size": s, "head": h, **({"modes": 6} if h == "multi" else {})}
-                         for s in N.SIZES for h in N.HEADS],
+                         for s in N.SIZES for h in ("single", "multi")],
              "train": {"minutes": 30.0, "epochs": 100, "patience": 10}},
     # The unit test's: one step.
     "tiny": {"entries": [{"name": "single-100k", "size": "100k", "head": "single"},
-                         {"name": "multi-100k", "size": "100k", "head": "multi", "modes": 3}],
+                         {"name": "multi-100k", "size": "100k", "head": "multi", "modes": 3},
+                         {"name": "flow-100k", "size": "100k", "head": "flow", "modes": 3, "flow_steps": 2}],
              "train": {"epochs": 1, "minutes": 1.0, "max_steps": 1, "batch": 4}},
 }
 
@@ -259,8 +267,7 @@ def fit(net, train, val, cfg, log=print):
             weight = train.weight(sel)
             if clock:
                 clock.lap("batch")
-            traj, logits = net(*inputs)
-            loss, _ = N.loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=weight)
+            loss, _ = N.training_loss(net, inputs, target, tmask, cfg, weight=weight)
             if clock:
                 clock.lap("forward")
             opt.zero_grad(set_to_none=True)
@@ -354,11 +361,19 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
 
     dev = D.pick(device, tee)
     torch.manual_seed(cfg["seed"])
-    net = N.build(entry.get("size"), entry.get("head", "single"), entry.get("modes", 6), grid.steps)
-    initial = {k: v.clone() for k, v in net.state_dict().items()}
-    rng = torch.get_rng_state()
+    flow = {k: entry[k] for k in ("flow_steps", "flow_noise") if k in entry}
+    net = N.build(entry.get("size"), entry.get("head", "single"), entry.get("modes", 6), grid.steps, **flow)
     tr = S.indices(arrays, split["train"])
     va = S.indices(arrays, split["val"])
+    anchors = None
+    if net.arch["head"] == "flow":
+        t0 = time.perf_counter()
+        anchors = N.kmeans_anchors(arrays["target"][tr], arrays["target_mask"][tr], net.k, seed=cfg["seed"])
+        net.set_anchors(anchors)
+        tee(f"{net.k} anchors by k-means of the training futures in {time.perf_counter() - t0:.1f} s; at the last point "
+            f"(x m, y m, v m/s): " + ", ".join(f"({a[-1, 0]:.1f}, {a[-1, 1]:.1f}, {a[-1, 3]:.1f})" for a in anchors))
+    initial = {k: v.clone() for k, v in net.state_dict().items()}
+    rng = torch.get_rng_state()
     wtr = sample_weights(arrays, tr, cfg)
     tee(f"{N.parameter_count(net)} parameters ({entry.get('size')}, head {net.arch['head']}, K {net.k}, {grid.steps} points "
         f"every {grid.step} s), {len(tr)} train + {len(va)} val samples, device {D.describe(dev)}, cfg {cfg}"
@@ -389,6 +404,8 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
                 "entry": entry, "cfg": cfg, "format": "ets2-traj-checkpoint", "version": 1}, out / "model.pt")
     summary = {**entry, "params": N.parameter_count(net), "arch": net.arch, "cfg": cfg, "device_name": D.name(result["device"]),
                "torch": torch.__version__, "train_samples": int(len(tr)), "val_samples": int(len(va)), **result}
+    if anchors is not None:
+        summary["anchors"] = anchors.tolist()
     write_json(out / "train.json", summary)
     return summary
 
@@ -443,10 +460,28 @@ def eval_entry(run, name, device="auto", log=print):
     wall = time.perf_counter() - start
     result = MX.evaluate(traj, logits, test.aux, grid.times)
     result.update(name=name, kind="model", predict_s=wall, predict_device=dev.type, test_samples=test.n)
-    np.savez_compressed(out / "pred_test.npz", traj=traj.astype(np.float32), logits=logits.astype(np.float32))
+    t0 = time.perf_counter()
+    idx = S.indices(arrays, split["test"])
+    data = {k: np.asarray(arrays[k][idx]) for k in SC.KEYS + ("target", "target_mask", "situation")}
+    sc = SC.evaluate(traj, logits, data, grid.times)
+    result["scorer"] = {**sc["summary"], "score_s": time.perf_counter() - t0}
+    if traj.shape[1] > 1:
+        chosen = traj[np.arange(len(traj)), sc["pick"]][:, None]
+        scored = MX.evaluate(chosen, np.zeros((len(traj), 1), np.float32), test.aux, grid.times)
+        result["scored"] = {k: scored[k] for k in ("all", "situations", "stop")}
+    np.savez_compressed(out / "pred_test.npz", traj=traj.astype(np.float32), logits=logits.astype(np.float32), pick=sc["pick"])
     write_json(out / "eval.json", result)
     a = result["all"]
     log(f"{name}: ADE {a['ade']:.3f} m, FDE@8 {a['fde_8']:.3f} m, lat {a['lat']:.3f} m, lon {a['lon']:.3f} m on {a['n']} test samples")
+    s = result["scorer"]
+    for kind in ("top", "scored", "target"):
+        log(f"{name} {kind}: collide {s[kind]['collide']['share']:.3f}, following {s[kind]['collide_following']['share']:.3f} "
+            f"(n {s[kind]['collide_following']['n']}), headway short {s[kind]['headway_short']['share']:.3f}, "
+            f"light cross {s[kind]['light_cross']['share']:.3f} (n {s[kind]['light_cross']['n']})")
+    if "scored" in result:
+        b = result["scored"]["all"]
+        log(f"{name} scored: ADE {b['ade']:.3f} m, FDE@8 {b['fde_8']:.3f} m, pick differs from the top mode in {s['changed']:.3f}; "
+            f"min-of-K ADE {result['min_of_k']['min_ade']:.3f} m")
     return result
 
 
@@ -637,7 +672,8 @@ def cmd_train(args):
     plan = plan_of(args.plan)
     cfg = train_cfg(plan, _overrides(args))
     if args.name:
-        entry = {"name": args.name, "size": args.size, "head": args.head, **({"modes": args.modes} if args.head == "multi" else {})}
+        entry = {"name": args.name, "size": args.size, "head": args.head, **({"modes": args.modes} if args.head != "single" else {}),
+                 **({"flow_steps": args.flow_steps, "flow_noise": args.flow_noise} if args.head == "flow" else {})}
         entries = [entry]
     else:
         entries = plan["entries"]
@@ -687,8 +723,7 @@ def cmd_bench(args):
                     t0 = time.perf_counter()
                 sel = torch.randint(0, n, (args.batch,))
                 inputs, target, tmask = data.batch(sel)
-                traj, logits = net(*inputs)
-                loss, _ = N.loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"])
+                loss, _ = N.training_loss(net, inputs, target, tmask, cfg)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 opt.step()
@@ -743,7 +778,9 @@ def main(argv=None):
         p.add_argument("--name", default=None, help="one entry instead of the plan's")
         p.add_argument("--size", default="100k", choices=N.SIZES)
         p.add_argument("--head", default="single", choices=N.HEADS)
-        p.add_argument("--modes", type=int, default=6)
+        p.add_argument("--modes", type=int, default=6, help="K of multi and flow (flow: the k-means anchors)")
+        p.add_argument("--flow-steps", type=int, default=3, help="flow: Euler steps at inference")
+        p.add_argument("--flow-noise", type=float, default=0.1, help="flow: noise around the anchor in training (OUT_SCALE units)")
         for k in ("epochs", "batch", "patience", "seed", "max_steps"):
             p.add_argument(f"--{k.replace('_', '-')}", type=int, default=None)
         for k in ("minutes", "lr"):
