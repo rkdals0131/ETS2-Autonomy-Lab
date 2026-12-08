@@ -40,9 +40,11 @@
 ### 꾸러미 A. 닫힌 고리·DAgger 실행 시간
 
 - 계측(결과 바이트 동일 확인): `sim_city` 단계 시간(`metrics.json` `phase_ms`), 정책 자식의 단계별 시간(`policy.log`), `closed_loop.py` `run_times.jsonl`, `traj train --profile`, `traj cache` `timing.json`. 다시 집계는 `apps/sim/python/profile_chain.py`.
-- **결론**: 정책 추론은 전체 시간의 약 2 %라 **공유 GPU 배치 추론 서버는 얻을 것이 작아 하지 않습니다**. 비용은 provider 시작(지도 읽기), LCC MPC, 정책 시작(인터프리터·torch import) 같은 CPU 쪽입니다. 후보는 provider 지도 캐시나 재사용, ONNX Runtime 정책으로 import 줄이기입니다. 정책 자식을 provider보다 먼저 띄워 시작을 겹치게 했습니다.
-- 학습 분할은 기본 GPU 데이터 한도보다 커서 GPU에 올라가지 않았습니다. 게임이 꺼져 있으면 `--gpu-data-mib 6144`만으로 축 1의 GPU 상주가 됩니다.
-- 남음: 게임 꺼진 뒤 `profile_chain.py measure`(고정 작업량, 정책 망 배치 1·10·32 CPU·CUDA·ORT)로 선택지를 고릅니다(`apps/sim/README.md` "실행 시간 측정").
+- **결론**(게임 꺼진 상태의 고정 작업량 측정, `profile_chain.py measure`)
+  - 시뮬레이터 프로세스 시간의 가장 큰 몫은 provider 시작(지도 읽기)이고, 그다음이 LCC MPC입니다. 정책 망 호출은 작은 몫이라 **공유 GPU 배치 추론 서버는 하지 않습니다**.
+  - 배치 1에서는 ONNX Runtime CPU(1스레드)가 torch CPU보다 몇 배 빠르고, torch import(실행마다 수 초)도 없앨 수 있습니다. 그래서 정책 자식은 ONNX Runtime으로 바꿉니다. 정책 자식은 provider보다 먼저 떠 시작이 겹치므로, 실행 하나의 시작 시간은 provider 지도 읽기를 줄여야(지도 캐시나 provider 재사용) 짧아집니다.
+  - 학습은 GPU 순전파·역전파가 대부분입니다. 학습 분할을 GPU에 올리면(`--gpu-data-mib 6144`, 게임이 꺼졌을 때) 조금 빨라지지만 축 1 게이트(1.3배)에는 못 미칩니다. 캐시 만들기는 `tensorize`가 대부분입니다.
+- 남음: provider 시작 줄이기, ONNX Runtime 정책 자식.
 
 ### 꾸러미 B. `traj` 후보 헤드와 채점기
 
@@ -66,4 +68,4 @@
 ## 순서
 
 - 무거운 C++ 빌드나 GPU 학습을 하는 꾸러미는 동시에 2개까지(CLAUDE.md §4). 시뮬레이터 측정과 GPU 시간은 게임이 꺼져 있을 때.
-- 다음: 꾸러미 B는 `f-100k`의 경로 이탈·적색 통과 원인 분류 → 꾸러미 A 측정으로 CPU 쪽 시작 비용 줄이기 → 꾸러미 C는 녹화 격자 도구와 런타임 위치 결정 → 축 4는 위 결과를 보고.
+- 다음: 꾸러미 B는 `f-100k`의 경로 이탈·적색 통과 원인 분류 → 꾸러미 A는 provider 시작 줄이기와 ONNX Runtime 정책 자식 → 꾸러미 C는 녹화 격자 도구와 런타임 위치 결정 → 축 4는 위 결과를 보고.
