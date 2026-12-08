@@ -155,10 +155,11 @@
   - **시험:** `ets2_autonomy` gtest 447건, 건너뜀 9, 실패 0(처음 전체 ctest에서 `JunctionC9.TheRealRearLeavesTheZoneSooner`가 옛 값 12.589 m를 박아 두어 실패. 기대값을 게임의 킹핀 0.50 m + 5.066 + 7.045 ± 0.03 m로 바꾸고 `planning_test` 172건 다시 통과). portable `junction_path`·`trajectory`·`yard_parking`·`yard_session` 통과, Python `test_audit_lib` 55건 통과. `junction_path_test`의 실제 회전(본 트리 lanes): 50곳 계획, clear 29, 트레일러까지 영역 안 14; 차로 그대로의 트레일러 안쪽 넘음이 P2-4a 연구(LCC 맞춤 플랜트) 값보다 중앙값 +0.10 m(검사 한도 0.25 m 안).
   - **남은 것:** 연구용 복사본 `research/yard_parking/yard_sim.cpp`(앞 1.73, 뒤 11.87), `research/junction_turn/junction_sim.cpp`, `apps/sim/src/sim.hpp`·`city_sim.cpp`(5륜 0.478, 앞 1.2, 13.6 m)는 그대로입니다. `apps/sim`은 `planning::body_rear_m`을 통해 새 뒤 끝(12.624 m)을 씁니다. 냉동기처럼 충돌 모델이 없는 높은 부속은 상자에 넣지 않았습니다. 게임 확인(G5)은 그대로입니다.
 - 2026-12-08 설치: `2329276`(S92: 교차로 경로 측정 운동학, 트레일러 앞 1.588 m)로 `ets2_autonomy`를 다시 빌드해 설치했습니다(1 min 21 s). 전체 ctest 10/10, `tests/python/test_audit_lib.py` 55건 통과. 다음 주행은 런처를 다시 켜면 적용됩니다. 바뀐 교차로 3곳(칼레 X 10R, 카셀 T 02R, 쾰른 X 12L)은 게임 확인이 남았습니다.
-- 2026-12-08 S90 근거리 고해상도 점유(docs/46 Stage 0, 코드 `1c5f90b`, 설치 안 함).
+- 2026-12-08 S90 근거리 고해상도 점유(docs/46 Stage 0, 코드 `1c5f90b`, 설치함).
   - `occupancy_node`가 구독자가 있을 때만 `/ets2/perception/occupancy_near`(세계 축 0.25 m 칸, 트럭 뒤 10 m·앞 60 m·옆 20 m)를 내고, `zone_detour`를 켜면 `gt_drive_node`가 0.5 m 격자 대신 이것을 지도에 넣습니다. 우회를 끈 기본 상태에서는 아무것도 바뀌지 않습니다(0.5 m 결과 363틱 비트 단위로 같음).
   - 합성 검문소: 근거리 격자로는 4.0 m 부스가 3.55 m로 보여 1 ms에 계획이 나오고, 같은 점의 0.5 m 격자로는 2.90 m로 보여 실패합니다. 21:35 녹화 300 s: `analyze` 평균 3.21 → 3.24 ms, 지도 넣기 4.67 → 2.10 ms, 메시지 평균 67 KB. 자세한 것은 docs/46 진행 기록.
   - 빌드·시험: 작업 트리에서 패키지 전체 빌드 2 min 13 s(게임 꺼짐), 전체 ctest 10/10 통과(`occupancy_test` 11, `zone_planner_test` 10). 본 트리 `ros2/install`에는 넣지 않았습니다.
+- 2026-12-08 설치: `6dcaf02`(S90: `/ets2/perception/occupancy_near`, `zone_detour`가 켜지면 그 격자를 씀)로 `ets2_autonomy`를 다시 빌드해 설치했습니다(31 s). 전체 ctest 10/10 통과. `zone_detour`는 기본 꺼짐이라 켜지 않으면 주행은 그대로입니다.
 
 ## 남은 일
 
