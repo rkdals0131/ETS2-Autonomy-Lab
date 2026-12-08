@@ -50,3 +50,28 @@ TEST(DisengageLog,EventAndSummaryNameTheCause) {
     EXPECT_EQ(nlohmann::json::parse(second)["detail"],"The armed state did not arrive within 1 s");
     in.close();std::filesystem::remove(file);
 }
+
+// The yard mode keeps its whole epoch (the 2026-12-08 13:28 park failed 60 s after the reverse that went
+// wrong, beyond a 10 s ring) and each sample carries the maneuver's part.
+TEST(DisengageLog,YardKeepsTheEpochWithTheManeuversPart) {
+    DisengageLog log("");
+    log.start(NAN,DisengageLog::kYardKeepS);
+    for(int i=0;i<=1200;++i) {   // 120 s at 10 Hz
+        DisengageSample s;s.t=i*.1;s.speed=-.95;
+        DisengageYardSample y;y.hitch=.5;y.planned_hitch=.25;y.hitch_error=.25;y.want_steer=-.8;y.state="follow";y.phase="drive";y.plan_id=8;y.point=120;y.direction=-1;
+        s.yard=y;log.sample(s);
+    }
+    EXPECT_NEAR(log.history().front().t,0,1e-9);
+    const auto event=log.event("yard_failed","the maneuver failed: still off after 3 replans (hitch angle 61 deg)");
+    const auto& y=event["history"].back()["yard"];
+    EXPECT_NEAR(y["hitch_deg"].get<double>(),28.65,.01);          // 0.5 rad
+    EXPECT_NEAR(y["planned_hitch_deg"].get<double>(),14.32,.01);  // 0.25 rad
+    EXPECT_EQ(y["plan_id"],8);EXPECT_EQ(y["point"],120);EXPECT_EQ(y["direction"],-1);EXPECT_EQ(y["phase"],"drive");
+    EXPECT_DOUBLE_EQ(y["want_steer"].get<double>(),-.8);
+    EXPECT_TRUE(y["lateral_m"].is_null());
+    EXPECT_NE(log.summary("yard_failed","").find("yard plan 8 follow/drive (replans 0), hitch 28.6 deg (plan 14.3)"),std::string::npos)<<log.summary("yard_failed","");
+    log.start(25);   // the next session keeps 10 s again
+    for(int i=0;i<=300;++i) {DisengageSample s;s.t=i*.1;log.sample(s);}
+    EXPECT_NEAR(log.history().back().t-log.history().front().t,10,1e-9);
+    EXPECT_FALSE(nlohmann::json(log.event("x",""))["history"].front().contains("yard"));
+}

@@ -17,16 +17,31 @@
 // driver), yard_cancelled (the start button, the switch), yard_idle (the task's conditions are gone),
 // yard_waiting (the session waits for the player: the spot's choice, a start it did not take) or
 // yard_ready (the exit done on a lane: the autopilot starts at once); the detail is the session's reason.
+// The yard mode keeps its whole epoch (up to kYardKeepS) and adds per sample the maneuver's part ("yard":
+// the measured and the planned hitch angle, the follower's errors, where on the plan, the phase and why,
+// the plan and its replans, and the steering unit the follower wants: `steering` is VirtualEps's rate
+// command, not a position).
 #include "stop_reason.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <ctime>
 #include <deque>
+#include <optional>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <string>
+
+struct DisengageYardSample {
+    double hitch=NAN,planned_hitch=NAN;           // rad: measured (tractor - trailer yaw), the plan's at the follower's point
+    double hitch_error=NAN,yaw_error=NAN,lateral=NAN,remaining=NAN;   // the follower's (rad, rad, m, m)
+    double want_steer=NAN;                        // the follower's wanted applied steering unit
+    std::string state,phase,reason;               // the maneuver's state, the follower's phase, why it waits or ended
+    std::uint64_t plan_id=0;int replans=0;
+    std::size_t segment=0,point=0;int direction=0;
+};
 
 struct DisengageSample {
     double t=0;                                   // s since the session armed
@@ -52,12 +67,15 @@ struct DisengageSample {
     // Turn conflicts (docs/43, junction_turn.hpp; written only when turn_plan is set): the decision's plan,
     // the vehicle it decides on, how long the truck stood at the wait, and the interaction's phase.
     std::string turn_plan,turn_phase;uint64_t turn_vehicle=0;double turn_waited_s=NAN;
+    std::optional<DisengageYardSample> yard;
 };
 
 class DisengageLog {
 public:
-    explicit DisengageLog(std::string file,double keep_s=10,double period_s=.1):file_(std::move(file)),keep_s_(keep_s),period_s_(period_s) {}
-    void start(double set_speed) {history_.clear();set_speed_=set_speed;started_=std::chrono::system_clock::now();}
+    static constexpr double kKeepS=10,kYardKeepS=900;
+    explicit DisengageLog(std::string file,double keep_s=kKeepS,double period_s=.1):file_(std::move(file)),keep_s_(keep_s),period_s_(period_s) {}
+    // A session starts: the ring empties and keeps keep_s from now on.
+    void start(double set_speed,double keep_s=kKeepS) {history_.clear();set_speed_=set_speed;keep_s_=keep_s;started_=std::chrono::system_clock::now();}
     void sample(const DisengageSample& s) {
         if(!history_.empty() && s.t-history_.back().t<period_s_-1e-9) return;
         history_.push_back(s);
@@ -84,6 +102,14 @@ public:
                 auto& last=samples.back();
                 last["turn_plan"]=s.turn_plan;last["turn_phase"]=text(s.turn_phase);
                 last["turn_vehicle"]=s.turn_vehicle?nlohmann::json(s.turn_vehicle):nlohmann::json(nullptr);last["turn_waited_s"]=round(s.turn_waited_s,1);
+            }
+            if(s.yard) {
+                const auto& y=*s.yard;
+                const auto deg=[&](double rad) {return round(rad*180/3.14159265358979323846,2);};
+                samples.back()["yard"]={{"hitch_deg",deg(y.hitch)},{"planned_hitch_deg",deg(y.planned_hitch)},{"hitch_error_deg",deg(y.hitch_error)},
+                                        {"yaw_error_deg",deg(y.yaw_error)},{"lateral_m",round(y.lateral,3)},{"remaining_m",round(y.remaining,2)},
+                                        {"want_steer",round(y.want_steer,4)},{"state",text(y.state)},{"phase",text(y.phase)},{"reason",text(y.reason)},
+                                        {"plan_id",y.plan_id},{"replans",y.replans},{"segment",y.segment},{"point",y.point},{"direction",y.direction}};
             }
         }
         return {{"time",stamp(std::chrono::system_clock::now())},{"session_start",stamp(started_)},{"event","disengaged"},{"reason",reason},
@@ -124,6 +150,13 @@ public:
         for(const auto& s:history_) if(last.t-s.t<=2 && !s.file_problem.empty()) file_problem=s.file_problem;
         if(!file_problem.empty()) line<<", lane file: "<<file_problem;
         if(last.stop_reason) line<<", stop point "<<stop_name(last.stop_reason)<<(std::isfinite(last.stop_ahead)?" "+std::to_string(std::lround(last.stop_ahead))+" m ahead":std::string());
+        if(last.yard) {
+            const auto& y=*last.yard;
+            line<<", yard plan "<<y.plan_id<<" "<<y.state<<"/"<<y.phase<<" (replans "<<y.replans<<")";
+            if(std::isfinite(y.hitch)) line<<", hitch "<<y.hitch*180/3.14159265358979323846<<" deg";
+            if(std::isfinite(y.planned_hitch)) line<<" (plan "<<y.planned_hitch*180/3.14159265358979323846<<")";
+            if(!y.reason.empty()) line<<": "<<y.reason;
+        }
         line<<", state age max "<<std::setprecision(0)<<age<<" ms";
         if(!file_.empty()) line<<"; "<<history_.size()<<" samples in "<<file_;
         return line.str();

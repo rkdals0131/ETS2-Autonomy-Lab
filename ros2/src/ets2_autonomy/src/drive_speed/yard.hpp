@@ -74,6 +74,9 @@ struct YardMode : virtual DriveNode {
     static control::RigModel yard_rig(const FrameInputs& in);
     // The session plans with the truck's model; a plan being driven with the other stops for a new one.
     void yard_follow_rig(const FrameInputs& in);
+    // The disengage record's end part (disengage_log.hpp): the rig model of the plan driven last and of the
+    // next plans, the wheels' lift states, the session's state and the maneuver's report.
+    nlohmann::json yard_at_end(const FrameInputs& in) const;
     // The trailers (TrailerState, 0.5 s fresh): coupled (trailer 0's connected), the hitch angle (tractor - trailer 0
     // yaw while connected) and every connected trailer's yaw.
     struct YardTrailers {std::optional<bool> coupled;double hitch=NAN;std::vector<double> yaws;};
@@ -83,6 +86,8 @@ struct YardMode : virtual DriveNode {
     std::optional<std::array<double,3>> job_kingpin() const;
     static std::optional<bool> parking_brake_of(const FrameInputs& in,Clock::time_point now);
     control::ManeuverInput maneuver_input(const FrameInputs& in,Clock::time_point now) const;
+    // The disengage record's yard part of this frame (disengage_log.hpp).
+    DisengageYardSample yard_sample(const FrameInputs& in,Clock::time_point now,const control::ManeuverOutput& mo) const;
     void publish_yard_path(const control::Trajectory& t);
     void publish_yard_status(nlohmann::json status);
     // One session step: a finished plan handed over, the inputs, the update; then its log, a plan request to a worker

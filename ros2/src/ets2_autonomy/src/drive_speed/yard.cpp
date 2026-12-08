@@ -157,6 +157,40 @@ control::ManeuverInput YardMode::maneuver_input(const FrameInputs& in,Clock::tim
     return m;
 }
 
+DisengageYardSample YardMode::yard_sample(const FrameInputs& in,Clock::time_point now,const control::ManeuverOutput& mo) const {
+    DisengageYardSample y;
+    y.hitch=yard_trailers(in,now).hitch;
+    const auto r=maneuver.report();
+    y.state=control::to_string(r.state);y.reason=r.reason;y.plan_id=r.plan_id;y.replans=r.replans;
+    const auto& f=mo.follow;
+    y.phase=control::to_string(f.phase);y.segment=f.segment;y.point=f.point;y.direction=f.direction;
+    if(mo.active) y.want_steer=mo.steer_unit;
+    if(f.phase==control::YardPhase::Drive) {
+        y.hitch_error=f.hitch_error_rad;y.yaw_error=f.yaw_error_rad;y.lateral=f.lateral_m;y.remaining=f.remaining_m;
+        const auto& pts=maneuver.trajectory().points;
+        if(f.point<pts.size()) y.planned_hitch=pts[f.point].hitch_rad;
+    }
+    return y;
+}
+
+nlohmann::json YardMode::yard_at_end(const FrameInputs& in) const {
+    const auto rig=[](const control::RigModel& m) {
+        return nlohmann::json{{"tag_axle",control::tag_axle_text(m)},{"wheelbase_m",m.wheelbase_m},{"wheelbase_per_rad2",m.wheelbase_per_rad2},
+                              {"rear_point_behind_base_m",m.rear_point_behind_base_m},{"hitch_offset_m",m.hitch_offset_m},{"trailer_wheelbase_m",m.trailer_wheelbase_m}};
+    };
+    nlohmann::json out{{"plan_model",rig(maneuver.model())},{"truck_model",rig(yard_rig(in))},{"maneuver",control::to_json(maneuver.report())}};
+    if(yard_session) {out["session_model"]=rig(yard_session->model());out["session"]={{"task",planning::to_string(yard_session->task())},{"state",planning::to_string(yard_session->state())},{"reason",yard_session->reason()}};}
+    nlohmann::json wheels=nlohmann::json::array();
+    for(const auto& [index,w]:in.axle_wheels) {
+        const auto g=in.grounded.find(index);const auto l=in.lift.find(index);
+        wheels.push_back({{"index",index},{"x_m",w.x},{"liftable",w.liftable},{"steerable",w.steerable},
+                          {"on_ground",g!=in.grounded.end()?nlohmann::json(g->second):nlohmann::json(nullptr)},
+                          {"lift",l!=in.lift.end() && std::isfinite(l->second)?nlohmann::json(l->second):nlohmann::json(nullptr)}});
+    }
+    out["wheels"]=wheels;
+    return out;
+}
+
 void YardMode::publish_yard_path(const control::Trajectory& t) {
     ets2_msgs::msg::Trajectory m;
     m.header.frame_id="world";m.header.stamp=live.pose_stamp;
@@ -260,7 +294,7 @@ void YardMode::yard_route_read(Clock::time_point now) {
 End YardMode::yard_drive(bool start) {
     in_session=true;struct Leave {bool& flag;bool& running;~Leave() {flag=false;running=false;}} leave{in_session,yard_running};
     yard_running=true;
-    taken=0;events.start(NAN);end_reason="error";end_detail.clear();
+    taken=0;events.start(NAN,DisengageLog::kYardKeepS);end_reason="error";end_detail.clear();
     if(!axes()) throw std::runtime_error("Enable ACC or LCC explicitly before starting");
     for(const auto give_up=Clock::now()+3s;;) {
         try {control(true);break;} catch(const std::exception&) {if(Clock::now()>=give_up || stopped()) throw;}
@@ -414,6 +448,7 @@ End YardMode::yard_drive(bool start) {
             e.driver_throttle=frame.drive->throttle_manual;e.driver_brake=frame.drive->brake_manual;e.driver_steering=frame.drive->steering_manual;
             e.axes=frame.drive->axes;
             e.state_age_ms=std::max(std::chrono::duration<double,std::milli>(now-frame.drive_time).count(),std::chrono::duration<double,std::milli>(now-frame.vehicle_time).count());
+            e.yard=yard_sample(frame,now,mo);
             events.sample(e);
         }
         if(finish) return ending(std::string(finish->first)=="yard_ready"?End::YardReady:End::Released,finish->first,finish->second);

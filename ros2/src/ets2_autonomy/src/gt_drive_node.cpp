@@ -394,8 +394,9 @@ int GtDrive::run() {
         }
     });
     // A session that ended (or failed to arm): the event file and drive.log. At the end: the
-    // relay's last drive state and the ages of the game state and GT.
-    const auto log_end=[&](const char* failure) {
+    // relay's last drive state and the ages of the game state and GT; after the yard mode its rig model and
+    // the wheels' lift states.
+    const auto log_end=[&](const char* failure,bool yard=false) {
         nlohmann::json at_end;
         if(live.drive) at_end["drive"]={{"armed",live.drive->armed},{"reason",live.drive->reason},{"axes",live.drive->axes},{"throttle_manual",live.drive->throttle_manual},
                                    {"brake_manual",live.drive->brake_manual},{"steering_manual",live.drive->steering_manual},{"available",live.drive->available}};
@@ -404,6 +405,7 @@ int GtDrive::run() {
         const auto age=[&](Clock::time_point t) {return std::round(std::chrono::duration<double,std::milli>(now-t).count());};
         at_end["drive_age_ms"]=age(live.drive_time);at_end["vehicle_age_ms"]=age(live.vehicle_time);
         at_end["pose_age_ms"]=age(live.pose_time);at_end["traffic_age_ms"]=age(live.traffic_time);
+        if(yard) at_end["yard"]=yard_at_end(live);
         const auto detail=failure?std::string(failure):end_detail;
         std::cout<<events.write(end_reason,detail,at_end)<<std::endl;
         // The debug topic's record of the end (drive_debug.hpp), and the standby's after it.
@@ -502,9 +504,9 @@ int GtDrive::run() {
             const auto engage_yard=[&](bool start)->End {
                 taken=0;
                 End end=End::Released;
-                try {end=yard_drive(start);log_end(nullptr);}
+                try {end=yard_drive(start);log_end(nullptr,true);}
                 catch(const std::exception& error) {
-                    std::cerr<<error.what()<<std::endl;log_end(error.what());
+                    std::cerr<<error.what()<<std::endl;log_end(error.what(),true);
                     last_attempt.result="failed";last_attempt.why=error.what();
                 }
                 release();taken=0;
