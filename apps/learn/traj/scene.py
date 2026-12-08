@@ -37,8 +37,9 @@ ego's state now (0, 0, 0, v); yaw unwrapped first. A grid time past the last fut
 masked (never extrapolated). Auxiliary arrays (not model inputs): the ego speed, the raw route,
 the stop in force, the situations (SITUATIONS), the teacher labels, version, episode and time.
 
-The cache (build_cache, load_cache): one directory, arrays/*.npy (memory-mappable) and
-cache.json (grid, limits, the episodes). Episodes are samples.jsonl files; a file whose bytes
+The cache (build_cache, load_cache): one directory, arrays/*.npy (memory-mappable),
+cache.json (grid, limits, the episodes) and timing.json (seconds per file: read and hash, JSON
+parse, tensorize; and the arrays' stack and save). Episodes are samples.jsonl files; a file whose bytes
 equal an earlier one is the same episode (kept once), and a line equal to a line already read is
 dropped (an episode that starts like another). Episodes are grouped for the split: v2 by the meta's
 (map, seed); v1 (no meta) by the folder name's first token and seed suffix ("rb-new-s3" and
@@ -506,9 +507,13 @@ def build_cache(roots, out, grid=None, log=print, limit_episodes=None):
     episodes, columns = [], {k: [] for k in shapes(grid)}
     unknown_versions = set()
     dropped_lines = 0
+    timing = []
     for path in files:
+        t0 = time.perf_counter()
         data = path.read_bytes()
         sha = hashlib.sha256(data).hexdigest()
+        t_read = time.perf_counter()
+        timing.append({"path": str(path), "bytes": len(data), "read_s": round(t_read - t0, 4)})
         if sha in seen_files:
             episodes[seen_files[sha]]["same_as"].append(str(path))
             continue
@@ -520,6 +525,7 @@ def build_cache(roots, out, grid=None, log=print, limit_episodes=None):
         seen_files[sha] = index
         kept = dup = 0
         versions = set()
+        parse_s = tensorize_s = 0.0
         for raw in data.splitlines():
             raw = raw.strip()
             if not raw:
@@ -529,8 +535,12 @@ def build_cache(roots, out, grid=None, log=print, limit_episodes=None):
                 dup += 1
                 continue
             seen_lines.add(key)
+            t_line = time.perf_counter()
             d = json.loads(raw)
+            t_parsed = time.perf_counter()
             sample = tensorize(d, grid, meta)
+            parse_s += t_parsed - t_line
+            tensorize_s += time.perf_counter() - t_parsed
             versions.add(int(sample["version"]))
             if sample["version"] > 2:
                 unknown_versions.add(int(sample["version"]))
@@ -539,6 +549,8 @@ def build_cache(roots, out, grid=None, log=print, limit_episodes=None):
                 columns[k].append(v)
             kept += 1
         dropped_lines += dup
+        timing[-1].update(samples=kept, parse_s=round(parse_s, 4), tensorize_s=round(tensorize_s, 4),
+                          file_s=round(time.perf_counter() - t0, 4))
         episodes.append({"index": index, "path": str(path), "sha256": sha, "group": group, "group_rule": rule,
                          "versions": sorted(versions), "samples": kept, "duplicate_lines": dup,
                          "meta": {k: v for k, v in meta.items() if k != "teacher"}, "teacher": meta.get("teacher"),
@@ -546,12 +558,15 @@ def build_cache(roots, out, grid=None, log=print, limit_episodes=None):
     if unknown_versions:
         log(f"lines with v {sorted(unknown_versions)} read as v2 (unknown fields ignored)")
     n = len(columns["episode"])
+    t_save = time.perf_counter()
     (out / "arrays").mkdir(parents=True, exist_ok=True)
     for old in (out / "arrays").glob("*.npy"):        # one cache per folder: a rebuild replaces it
         old.unlink()
     for k, (shape, dtype) in shapes(grid).items():
         arr = np.stack(columns[k]).astype(dtype) if n else np.zeros((0, *shape), dtype=dtype)
         np.save(out / "arrays" / f"{k}.npy", arr)
+    with open(out / "timing.json", "w", newline="\n", encoding="utf-8") as f:
+        json.dump({"files_s": round(t_save - start, 3), "save_s": round(time.perf_counter() - t_save, 3), "files": timing}, f, indent=1)
     coarse = sorted({e["meta"].get("future_step_s") for e in episodes if (e["meta"].get("future_step_s") or 0) > grid.step + 1e-9})
     info = {"format": FORMAT, "version": CACHE_VERSION, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "roots": [str(pathlib.Path(r).resolve()) for r in roots], "grid": dataclasses.asdict(grid),

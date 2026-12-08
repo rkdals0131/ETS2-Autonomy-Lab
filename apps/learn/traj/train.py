@@ -18,6 +18,8 @@ epoch with the lowest validation loss kept, early stop after `patience` epochs w
 one, and a wall-time limit (`minutes`). Device: devices.py (--device auto: the GPU when CUDA works;
 a CUDA error part way trains again on the CPU). The split's arrays are copied to the GPU once
 when they fit under --gpu-data-mib, else batches are copied each step. No data-loader workers.
+--profile adds each epoch's seconds per phase (history[].profile: batch assembly, forward and loss,
+backward, optimizer, validation; the GPU synchronized at each phase's end, so profiled epochs are slower).
 Evaluation, ONNX export (CPU) and latency (onnxruntime CPU, one thread, one scene per call, 50
 warm-up calls then `calls` timed: median and p99, as stage A's sweep.py) follow.
 """
@@ -192,6 +194,32 @@ def evaluate_loss(net, split, cfg, batch=512):
             "fde": float(disp[last, -1].mean()) if last.any() else float("nan")}
 
 
+class PhaseClock:
+    """Seconds per named phase between laps; on CUDA each lap waits for the device first, so a phase
+    holds the GPU work it queued (the profile slows training down)."""
+
+    def __init__(self, device):
+        self.cuda = torch.device(device).type == "cuda"
+        self.device = device
+        self.sums, self.t = {}, None
+
+    def _now(self):
+        if self.cuda:
+            torch.cuda.synchronize(self.device)
+        return time.perf_counter()
+
+    def start(self):
+        self.sums, self.t = {}, self._now()
+
+    def lap(self, name):
+        now = self._now()
+        self.sums[name] = self.sums.get(name, 0.0) + now - self.t
+        self.t = now
+
+    def totals(self):
+        return {k: round(v, 4) for k, v in self.sums.items()}
+
+
 def fit(net, train, val, cfg, log=print):
     """Train net on the Split train (on train.device); returns a summary dict (module docstring)."""
     device = train.device
@@ -215,6 +243,7 @@ def fit(net, train, val, cfg, log=print):
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, factor)
     limit = cfg["minutes"] * 60.0
+    clock = PhaseClock(device) if cfg.get("profile") else None
     start = time.perf_counter()
     best, best_loss, best_epoch, history, steps, stop_reason = None, float("inf"), 0, [], 0, "epochs"
     for epoch in range(cfg["epochs"]):
@@ -222,17 +251,28 @@ def fit(net, train, val, cfg, log=print):
         perm = torch.randperm(train.n)
         total = torch.zeros((), dtype=torch.float64, device=device)
         seen = 0
+        if clock:
+            clock.start()
         for i in range(0, train.n, cfg["batch"]):
             sel = perm[i:i + cfg["batch"]]
             inputs, target, tmask = train.batch(sel)
+            weight = train.weight(sel)
+            if clock:
+                clock.lap("batch")
             traj, logits = net(*inputs)
-            loss, _ = N.loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=train.weight(sel))
+            loss, _ = N.loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=weight)
+            if clock:
+                clock.lap("forward")
             opt.zero_grad(set_to_none=True)
             loss.backward()
+            if clock:
+                clock.lap("backward")
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
             sched.step()
             total += loss.detach().double() * len(sel)
+            if clock:
+                clock.lap("optimizer")
             seen += len(sel)
             steps += 1
             if cfg.get("max_steps") and steps >= cfg["max_steps"]:
@@ -243,16 +283,22 @@ def fit(net, train, val, cfg, log=print):
                 break
         row = {"epoch": epoch + 1, "steps": steps, "loss": float(total) / max(1, seen), "lr": sched.get_last_lr()[0],
                "wall_s": time.perf_counter() - start}
+        if clock:
+            clock.lap("epoch_end")
         if val is not None and val.n:
             v = evaluate_loss(net, val, cfg)
             row.update(val_loss=v["loss"], val_ade=v["ade"], val_fde=v["fde"])
             if v["loss"] < best_loss:
                 best_loss, best_epoch = v["loss"], epoch + 1
                 best = {k: t.detach().clone() for k, t in net.state_dict().items()}
+        if clock:
+            clock.lap("validation")
+            row["profile"] = clock.totals()
         history.append(row)
         log(f"epoch {epoch + 1} loss {row['loss']:.4f} lr {row['lr']:.2e}"
             + (f" val_loss {row['val_loss']:.4f} val_ade {row['val_ade']:.3f} m val_fde {row['val_fde']:.3f} m" if "val_loss" in row else "")
-            + f" {row['wall_s']:.0f} s")
+            + f" {row['wall_s']:.0f} s"
+            + (f" profile {json.dumps(row['profile'])}" if "profile" in row else ""))
         if stop_reason != "epochs":
             break
         if epoch == 1 and not cfg.get("max_steps") and plan["epochs"] > 2:
@@ -318,7 +364,11 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
         f"every {grid.step} s), {len(tr)} train + {len(va)} val samples, device {D.describe(dev)}, cfg {cfg}"
         + (f", {int(np.sum(wtr != 1.0))} samples weighted {cfg['w_handover']:g}" if wtr is not None else ""))
     try:
+        t0 = time.perf_counter()
         train, val = make_split(arrays, tr, dev, gpu_data_mib, wtr), make_split(arrays, va, dev, gpu_data_mib)
+        if cfg.get("profile"):
+            tee(f"profile: splits ready in {time.perf_counter() - t0:.1f} s, train {train.nbytes() / 2**20:.0f} MiB "
+                f"(on the device: {train.on_device}), val {val.nbytes() / 2**20:.0f} MiB (on the device: {val.on_device})")
         result = fit(net, train, val, cfg, tee)
     except Exception as exc:
         if not (device == "auto" and dev.type == "cuda" and D.is_cuda_error(exc)):
@@ -579,7 +629,8 @@ def cmd_inspect(args):
 
 def _overrides(args):
     return {"epochs": args.epochs, "minutes": args.minutes, "batch": args.batch, "lr": args.lr, "patience": args.patience,
-            "seed": args.seed, "max_steps": args.max_steps, "w_handover": args.w_handover, "handover_s": args.handover_s}
+            "seed": args.seed, "max_steps": args.max_steps, "w_handover": args.w_handover, "handover_s": args.handover_s,
+            "profile": True if args.profile else None}
 
 
 def cmd_train(args):
@@ -700,6 +751,8 @@ def main(argv=None):
         p.add_argument("--w-handover", type=float, default=None, help="weight of the samples taken within --handover-s after a hand-over to the stack")
         p.add_argument("--handover-s", type=float, default=None)
         p.add_argument("--gpu-data-mib", type=float, default=1536, help="copy the split to the GPU once when under this")
+        p.add_argument("--profile", action="store_true",
+                       help="per epoch: batch assembly, forward, backward, optimizer, validation (seconds, the GPU synchronized at each)")
         D.add_argument(p)
         p.add_argument("--calls", type=int, default=1000, help="latency calls")
 
