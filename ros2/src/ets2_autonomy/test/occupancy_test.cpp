@@ -50,9 +50,10 @@ TEST(Occupancy,TrailerBoxHangsFromTheKingpin) {
     const double rx=t.x-t.length/2*std::cos(trailer_yaw),ry=t.y-t.length/2*std::sin(trailer_yaw);
     EXPECT_NEAR(rx,kx-rear*std::cos(trailer_yaw),.03);
     EXPECT_NEAR(ry,ky-rear*std::sin(trailer_yaw),.03);
-    // The box's front is ahead of the kingpin and its centre line runs through it.
+    // The front edge: the body's collision box (scs_box dry_van_136.pmc) ends 6.654 m ahead of the origin,
+    // 1.588 m ahead of the kingpin. Its centre line runs through the kingpin.
     const double fx=t.x+t.length/2*std::cos(trailer_yaw),fy=t.y+t.length/2*std::sin(trailer_yaw);
-    EXPECT_GT((fx-kx)*std::cos(trailer_yaw)+(fy-ky)*std::sin(trailer_yaw),0);
+    EXPECT_NEAR((fx-kx)*std::cos(trailer_yaw)+(fy-ky)*std::sin(trailer_yaw),6.654-5.066,.03);
     EXPECT_NEAR(-(t.x-kx)*std::sin(trailer_yaw)+(t.y-ky)*std::cos(trailer_yaw),0,.03);
     EXPECT_DOUBLE_EQ(t.width,2.55);   // the EU limit for a semitrailer's width
     // Without a trailer pose no trailer.

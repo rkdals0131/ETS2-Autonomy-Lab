@@ -214,7 +214,7 @@ struct Settings {
     double plan_before_m=90,plan_after_m=110; // the unspliced lane given to plan() around the span
     double near_m=60;                  // scene lines this close to the lane over the span are bands
     double commit_m=3;                 // the reference point this close to the shift start: the choice is final
-    double rear_m=.478+5.066+7.045;    // reference point to the trailer's rear end (junction_path::Vehicle hitch + trailer_rear, S48)
+    double rear_m=control::RigModel{}.trailer_rear_behind_base_m();   // reference point to the trailer's rear end
     double free_hold_s=1;              // an occupied area is taken again after this long free
     double stop_offset_m=.5;           // a stop line where the wide path is this far off the lane: lane as is while it holds
     double stop_margin_m=2;            // the front bumper stops this far before a stop line (drive_speed's stop_margin_m)
@@ -243,7 +243,7 @@ struct Settings {
 
 struct Inputs {
     double t=0;                        // s, monotonic
-    double front_m=4.66;               // reference point to the front bumper, m
+    double front_m=control::RigModel{}.front_m;   // reference point to the front bumper, m
     double speed=0;                    // m/s
     double deceleration=driving_style::relaxed.curve_deceleration_mps2;   // the curve speed rule's (drive_speed: its driving style's)
     bool cap=false,paths=false;        // junction_speed_cap, junction_paths

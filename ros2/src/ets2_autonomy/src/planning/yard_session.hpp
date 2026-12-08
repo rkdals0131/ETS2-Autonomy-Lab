@@ -218,7 +218,7 @@ struct YardSessionSettings {
     bool auto_start_parking=true,exit_after_couple=true;
     double skip_window_s=4,skip_before_s=.5,trailer_jump_m=3,trailer_jump_age_s=2;
     double standing_mps=.1,moved_on_mps=1.0;
-    double kingpin_ahead_m=5.066;               // trailer origin to kingpin (research/job_target: box trailer hook 5.066 m)
+    double kingpin_ahead_m=control::kBoxTrailerKingpinAheadOfOriginM;   // trailer origin to kingpin
     double exit_distance_m=20,exit_min_m=15,exit_max_m=30,exit_fallback_m=18;
     double exit_tol_long_m=3,exit_tol_lat_m=.6,exit_tol_yaw_rad=.08,exit_lane_wait_s=3,route_near_m=3;
     double in_spot_m=1.2,in_spot_rad=10*std::numbers::pi/180;          // the game's check (status in_spot)

@@ -65,10 +65,8 @@ namespace junction_path {
 using Xy=std::array<double,2>;
 inline constexpr double kInf=std::numeric_limits<double>::infinity();
 
-// Distances along the combination, m, from a RigModel. Tractor values from its drive axle (the path's
-// reference point: the kinematic rear point with the tag axle raised), forward +. The default is
-// RigModel::research_s24(): the LCC's fit of the hitch and the trailer axle (research/junction_turn
-// README model table) with the measured bodies.
+// Distances along the combination, m, from a RigModel (default: the measured one). Tractor values from
+// its drive axle (the path's reference point: the kinematic rear point with the tag axle raised), forward +.
 struct Vehicle {
     double wheelbase;                // steering axle ahead of the drive axle
     double front;                    // drive axle to the front bumper
@@ -82,7 +80,7 @@ struct Vehicle {
     explicit Vehicle(const control::RigModel& m)
         :wheelbase(m.wheelbase_m),front(m.front_m),cab_rear(m.rear_m),cab_half_width(m.half_width_m),hitch(m.fifth_wheel_behind_base_m()),
          trailer_axle(m.trailer_wheelbase_m),trailer_front(m.trailer_front_m),trailer_rear(m.trailer_rear_m),trailer_half_width(m.trailer_half_width_m) {}
-    Vehicle():Vehicle(control::RigModel::research_s24()) {}
+    Vehicle():Vehicle(control::RigModel{}) {}
 };
 
 // A piece of drivable region: points of a centre line and the half width around it.

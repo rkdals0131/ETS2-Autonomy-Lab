@@ -94,10 +94,12 @@ TEST(JunctionC9,WithItsPartsOffItDecidesAsTheRuleAlone) {
 
 TEST(JunctionC9,TheRealRearLeavesTheZoneSooner) {
     // Theirs in at 17.7 s (4 m/s, front 70.8 m before the zone): within ours (out 13.3 s with the 15 m rear)
-    // plus the margin (4.54 s), not with the body's real rear (12.59 m: out 13.06 s).
+    // plus the margin (4.54 s), not with the body's real rear (12.6 m: out 13.07 s).
     auto w=world();w.objects={crosser(7,115,70.8+3+2.25,4)};
     w.body_rear_m=planning::body_rear_m(true);
-    EXPECT_NEAR(w.body_rear_m,12.589,1e-3);
+    // The game's box trailer: kingpin 0.50 m behind base_link (GT trailer pose + configuration hook in the
+    // 2026-12-07 recordings), the parking check point 5.066 + 7.045 m behind the kingpin.
+    EXPECT_NEAR(w.body_rear_m,.50+5.066+7.045,.03);
     EXPECT_NEAR(planning::body_rear_m(false),2.0,1e-9);
     EXPECT_TRUE(planning::junction_yield(w,YieldSettings{},{}).stop);
     // The rear alone (the other parts off: a Slow would let it pass too).

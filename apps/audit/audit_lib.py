@@ -922,7 +922,7 @@ def box_gap(one, others):
 # control/rig_model.hpp RigModel's defaults (the bodies the HUD, the occupancy node and the planners use), m.
 RIG_FRONT_M, RIG_REAR_M, RIG_HALF_WIDTH_M = 4.658, 2.0, 1.25
 RIG_FIFTH_WHEEL_BEHIND_M = 0.513
-RIG_TRAILER_FRONT_M, RIG_TRAILER_REAR_M, RIG_TRAILER_HALF_WIDTH_M = 1.73, 5.066 + 7.045, 1.275
+RIG_TRAILER_FRONT_M, RIG_TRAILER_REAR_M, RIG_TRAILER_HALF_WIDTH_M = 6.654 - 5.066, 5.066 + 7.045, 1.275
 
 
 def truck_boxes(x, y, yaw, front_m=RIG_FRONT_M, trailer_yaw=None):

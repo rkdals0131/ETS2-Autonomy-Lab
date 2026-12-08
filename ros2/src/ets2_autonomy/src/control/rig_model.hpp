@@ -37,6 +37,19 @@
 
 namespace control {
 
+// The reference box trailer's model (game 1.62.3.3, base_vehicle.scs /vehicle/trailer_owned/scs_box), metres
+// along the trailer from its model origin (the SDK trailer placement):
+//   - kingpin: chassis ch_3.pmd locator "hook" 5.0658 m ahead (the SDK hook.position);
+//   - body front: the 13.6 m body's collision box (dry_van_136.pmc: 13.66 x 2.5 x 2.85 m, centre 0.176 m
+//     behind the origin) ends 6.654 m ahead; the visual shell's corners end 6.636 m ahead, its air and
+//     electric couplings (|y| < 0.35 m) 6.840 m; the reefer unit (f_body tk_a_360, no collision model, 1.6-4.0 m
+//     above the origin) 7.065 m;
+//   - parking check point: 7.045 m behind (a save's static analysis, research/job_target); the collision
+//     box ends 7.006 m behind, the rear doors 7.053 m.
+inline constexpr double kBoxTrailerKingpinAheadOfOriginM=5.066;
+inline constexpr double kBoxTrailerFrontAheadOfOriginM=6.654;
+inline constexpr double kBoxTrailerCheckPointBehindOriginM=7.045;
+
 struct RigModel {
     // Tractor.
     double wheelbase_m=3.126;              // L1 at delta 0
@@ -47,19 +60,19 @@ struct RigModel {
     double applied_max=1.0;                // applied steering at full lock
     // Trailer.
     double trailer_wheelbase_m=7.937;      // L2: kingpin to the trailer's no-slip point
-    // Bodies (estimates as research/yard_parking): tractor about base_link, trailer about the kingpin, m.
+    // Bodies, m: tractor about base_link (estimates as research/yard_parking), trailer about the kingpin.
     double front_m=4.658,rear_m=2.0,half_width_m=1.25;
     double cab_back_m=2.36;                // cab back ahead of base_link (coupling: only the cab meets the raised trailer nose)
     // trailer_rear_m: kingpin to the trailer's rear end = to the game's parking check point (below), one
     // value for the body, the coupling goal (a trailer on a Load spot has its check point on the spot
-    // point: research/job_target 4) and the parking goal. trailer_front_m is not measured: a 13.6 m body
-    // centred on the trailer's model origin (5.066 m behind the kingpin) would end 1.73 m ahead of the
-    // kingpin; with the measured rear the box is 13.84 m.
-    double trailer_front_m=1.73,trailer_rear_m=5.066+7.045,trailer_half_width_m=1.275;
-    // Kingpin to the game's parking reference point: hook 5.066 m ahead of the trailer's model origin plus
-    // 7.045 m behind it (a save's static analysis, 3-axle box trailer; research/job_target). The bounding
-    // box's rear end (the check point is the last trailer's local (0, 0, bbox max z)): the same as trailer_rear_m.
-    double park_ref_behind_kingpin_m=5.066+7.045;
+    // point: research/job_target 4) and the parking goal. trailer_front_m: kingpin to the body's collision
+    // box front (1.588 m; EU 96/53/EC allows 2.04 m from the kingpin to any front point, the corners here
+    // 2.04 m at the 2.55 m width). The box is 13.70 m.
+    double trailer_front_m=kBoxTrailerFrontAheadOfOriginM-kBoxTrailerKingpinAheadOfOriginM;
+    double trailer_rear_m=kBoxTrailerKingpinAheadOfOriginM+kBoxTrailerCheckPointBehindOriginM,trailer_half_width_m=1.275;
+    // Kingpin to the game's parking reference point (the check point is the last trailer's local
+    // (0, 0, bbox max z)): the same as trailer_rear_m.
+    double park_ref_behind_kingpin_m=kBoxTrailerKingpinAheadOfOriginM+kBoxTrailerCheckPointBehindOriginM;
 
     double front_max() const {return applied_max*front_per_unit;}
     double wheelbase(double delta) const {return wheelbase_m+wheelbase_per_rad2*delta*delta;}
@@ -89,6 +102,7 @@ struct RigModel {
         return o==0?kappa_base:(q>1e-9?kappa_base/std::sqrt(q):(kappa_base>0?1e3:-1e3));
     }
     double fifth_wheel_behind_base_m() const {return rear_point_behind_base_m+hitch_offset_m;}
+    double trailer_rear_behind_base_m() const {return fifth_wheel_behind_base_m()+trailer_rear_m;}
 
     // Measured variants (docs/29, 2026-12-01).
     static RigModel tag_axle_lowered() {
@@ -100,7 +114,7 @@ struct RigModel {
         return m;
     }
     // The LCC's fit (research/junction_turn model table: wheelbase from the configuration, hitch and trailer
-    // axle fitted) that research/yard_parking used before the measurement; junction_path::Vehicle's default.
+    // axle fitted at lane-keeping speeds) that research/yard_parking used before the measurement.
     static RigModel research_s24() {
         RigModel m;m.wheelbase_m=3.158;m.wheelbase_per_rad2=0;m.hitch_offset_m=.478;m.trailer_wheelbase_m=7.851;m.front_per_unit=.70;m.applied_max=.94;
         return m;

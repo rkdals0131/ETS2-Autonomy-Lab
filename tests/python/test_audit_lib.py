@@ -187,13 +187,19 @@ class Geometry(unittest.TestCase):
         self.assertEqual(g[3], 0.0)                    # inside
 
     def test_truck_boxes(self):
-        # The trailer's size is an input (the HUD's default trailer is not measured per trailer): the
-        # front trailer_front_m ahead of the kingpin, the kingpin fifth_wheel_m ahead of the pose.
-        boxes = dict(al.truck_boxes(0, 0, 0, 5.3, -2.5, trailer_yaw=0.0, trailer_front_m=1.0, trailer_length=10.0, fifth_wheel_m=0.4))
+        # Straight rig at the origin against the box trailer's game geometry: the kingpin 0.50 m behind
+        # base_link (GT trailer pose + configuration hook in the 2026-12-07 recordings), the body's collision
+        # box front 6.654 m and the parking check point 7.045 m from the trailer origin, which is 5.066 m
+        # behind the kingpin (scs_box dry_van_136.pmc, ch_3.pmd "hook", research/job_target).
+        boxes = dict(al.truck_boxes(0, 0, 0, 5.3, trailer_yaw=0.0))
         self.assertAlmostEqual(boxes["tractor"][:, 0].max(), 5.3)
-        self.assertAlmostEqual(boxes["tractor"][:, 0].min(), -2.5)
-        self.assertAlmostEqual(boxes["trailer"][:, 0].max(), 1.4)
-        self.assertAlmostEqual(boxes["trailer"][:, 0].min(), 1.4 - 10.0)
+        kingpin = -0.50
+        self.assertAlmostEqual(boxes["trailer"][:, 0].max(), kingpin - 5.066 + 6.654, delta=0.03)
+        self.assertAlmostEqual(boxes["trailer"][:, 0].min(), kingpin - 5.066 - 7.045, delta=0.03)
+        self.assertAlmostEqual(boxes["trailer"][:, 1].max(), 1.275)   # half the EU 2.55 m width
+        # Bent 90 deg left: the front edge is 1.59 m ahead of the kingpin along +y.
+        bent = dict(al.truck_boxes(0, 0, 0, 5.3, trailer_yaw=math.pi / 2))
+        self.assertAlmostEqual(bent["trailer"][:, 1].max(), 6.654 - 5.066, delta=0.03)
 
     def test_polyline(self):
         line = al.Polyline([[0, 0], [10, 0], [10, 10]])
