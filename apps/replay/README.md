@@ -70,6 +70,8 @@ pixi run python apps/replay/report.py apps/replay/out/drive2-rules --twin apps/r
 | `--priority` | `below` | 이 재생과 띄우는 프로세스의 우선순위(`below`: BELOW_NORMAL, `normal`). 아래 "시각" 참고 |
 | `--install` | `ros2/install` | 띄울 planner의 colcon install 폴더. 자기 빌드(예: `ros2/install-p18`)를 고르면 그 폴더를 `AMENT_PREFIX_PATH` 맨 앞에, 그 `bin`을 `PATH` 맨 앞에 두고 같은 `ros2 run` 명령줄로 띄움(그 빌드의 `planner.exe`와 `share/.../behavior.xml`, 메시지 DLL). 그 빌드에 `ets2_msgs`가 있으면(`--packages-select ets2_msgs ets2_autonomy`) 이 재생 프로세스 자신(bag 읽기, rclpy, 메시지 클래스)도 그 빌드를 쓰고, `AMENT_PREFIX_PATH`·`CMAKE_PREFIX_PATH`·`COLCON_PREFIX_PATH`·`PATH`·`PYTHONPATH`에서 `ros2/install` 항목을 뺍니다. 그래서 재생 중에도 런처용 빌드가 `ros2/install/bin`의 메시지 DLL을 덮어쓸 수 있습니다(P1-13 전에는 재생 프로세스가 그 DLL을 잡고 있었음). `run.json`의 `install`·`planner_exe`에 남음 |
 | `--no-report` | 끔 | 끝난 뒤 `report.py`를 부르지 않음 |
+| `--mppi` | `off` | `shadow`: 런처의 MPPI 스위치처럼 planner 옆에 MPPI 자식을 띄움. bag의 `/ets2/sensors/config`·`/ets2/vehicle/configuration`(시작 전 마지막 것을 transient local로 먼저)·`/ets2/wheels/state`도 내고, provider 장면 파일은 실게임처럼 180 m. 답은 `mppi.jsonl`(궤적 뺌, 도착 때 나이 `arrive_age_ms`), 자식 기록은 `mppi-<시각>.jsonl.gz`·`.log` |
+| `--mppi-python` | 런처의 것 | MPPI 자식을 돌릴 파이썬(기본 `apps/learn/.venv-cuda/Scripts/python.exe`) |
 
 `--seed`가 필요한 까닭: 실게임 provider는 기록이 시작되기 몇 초 전부터 돌아 그때 트럭 위치에서 차로를 시작했습니다. 차로 파일의 `s`와, 앞 거리가 600 m 아래로 줄 때 하는 연장의 시각이 이 시작점에 달려 있고, 처음 1000 m 너머의 event(예: 1500 m 안을 보는 경로 차선 변경)가 planner에 보이는 시각도 따라 바뀝니다. 둘째 주행은 시작점이 기록 첫 위치보다 114 m 뒤라, `--seed none`이면 경로 차선 변경이 약 6 s 늦게 나옵니다.
 

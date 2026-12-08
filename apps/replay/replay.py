@@ -13,7 +13,11 @@ What runs (all in ROS domain 72, discovery on localhost only, below normal prior
   line, writing <out>/lane/follow-lane.json (+ .left/.right) that the planner reads as path_file; each lane
   file revision is copied to <out>/lanes/;
 - the planner: launcher.planner_command with the chosen switches (rules = the traffic rules switch), from
-  ros2/install or the colcon install folder given with --install (an own build's).
+  ros2/install or the colcon install folder given with --install (an own build's);
+- with --mppi shadow: the planner's road MPPI child as the launcher's MPPI switch starts it (the CUDA
+  environment's python, --mppi-python), fed the axles, wheels and vehicle configuration from the bag
+  (replay_lib.MPPI_TOPICS) and the provider's scene file (180 m, as live); its answers on
+  /ets2/planning/mppi go to <out>/mppi.jsonl with their age on arrival, its own log to <out>/mppi-*.jsonl.gz.
 
 The route file next to the lane file (<out>/lane/follow-lane.route.json, read by the provider's --route
 and the planner's destination) follows --route / --route-at; without them it says "no route".
@@ -243,16 +247,16 @@ def use_install(install):
         sys.path[:] = [site] + [p for p in sys.path if not under(p, DEFAULT_INSTALL.resolve())]
 
 
-def planner_command(path_file, spec, event_name, extra):
+def planner_command(path_file, spec, event_name, extra, mppi="off", mppi_log_dir=None):
     """The launcher's planner command line (apps/launcher/launcher.py planner_command): "rules" is its
     traffic rules switch exactly; another combination is the switch-off command plus those switches."""
     sys.path.insert(0, str(ROOT / "apps" / "launcher"))
     import launcher
     names = rl.switch_names(spec)
     if names == list(rl.RULE_SWITCHES):
-        command = launcher.planner_command(path_file, {"stops": True}, event_name)
+        command = launcher.planner_command(path_file, {"stops": True, "mppi": mppi}, event_name, mppi_log_dir=mppi_log_dir)
     else:
-        command = launcher.planner_command(path_file, {"stops": False}, event_name)
+        command = launcher.planner_command(path_file, {"stops": False, "mppi": mppi}, event_name, mppi_log_dir=mppi_log_dir)
         for name in names:
             command += ["-p", f"{name}:=true"]
     for item in extra:
@@ -279,6 +283,8 @@ def main(argv=None):
     parser.add_argument("--install", default=str(DEFAULT_INSTALL),
                         help="the colcon install folder whose planner runs (default ros2/install, the launcher's; e.g. ros2/install-p18 of an own build)")
     parser.add_argument("--no-report", action="store_true", help="skip report.py at the end")
+    parser.add_argument("--mppi", choices=("off", "shadow"), default="off", help="the planner's road MPPI child beside it (shadow: answers recorded)")
+    parser.add_argument("--mppi-python", help="the python that runs traj_policy.py mppi (default the launcher's, apps/learn/.venv-cuda)")
     args = parser.parse_args(argv)
 
     recording = Path(args.recording).resolve()
@@ -294,6 +300,13 @@ def main(argv=None):
     if not planner_exe.is_file():
         sys.exit(f"no planner at {planner_exe} (--install: a colcon install folder with ets2_autonomy)")
     use_install(install)
+    if args.mppi != "off":
+        sys.path.insert(0, str(ROOT / "apps" / "launcher"))
+        import launcher
+        if args.mppi_python:
+            launcher.MPPI_PYTHON = Path(args.mppi_python).resolve()
+        if launcher.mppi_of({"mppi": args.mppi}) == "off":
+            sys.exit(f"no python for MPPI at {launcher.MPPI_PYTHON} (--mppi-python)")
     lane_dir, lanes_dir = out / "lane", out / "lanes"
     lane_dir.mkdir(parents=True)
     lanes_dir.mkdir()
@@ -327,7 +340,7 @@ def main(argv=None):
     run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
            "play_from_ns": play_from, "play_to_ns": play_to, "rate": args.rate, "switches": rl.switch_names(args.switches),
            "switches_spec": args.switches, "params": args.param, "domain_id": DOMAIN_ID, "priority": args.priority,
-           "install": str(install), "planner_exe": str(planner_exe),
+           "install": str(install), "planner_exe": str(planner_exe), "mppi": args.mppi,
            "route_schedule": [{"t_ns": t, "clock": rl.clock_text(t), "file": p} for t, p in schedule],
            "started": time.strftime("%Y-%m-%d %H:%M:%S")}
     logs_root = recording.parent / "logs"
@@ -337,7 +350,8 @@ def main(argv=None):
 
     env = dict(os.environ)
     provider_command = [str(DOTNET), str(provider_dll), "--game", args.game, "--follow", "--snapshot", "-",
-                        "--route", str(route_file), "--out", str(lane_file), "--distance-m", "1000", "--scene-radius-m", "0"]
+                        "--route", str(route_file), "--out", str(lane_file), "--distance-m", "1000",
+                        "--scene-radius-m", "180" if args.mppi != "off" else "0"]
     run["provider_command"] = provider_command
     provider_log = open(out / "provider.log", "w", encoding="utf-8", newline="\n")
     env_dotnet = dict(env, DOTNET_CLI_TELEMETRY_OPTOUT="1")
@@ -371,13 +385,16 @@ def main(argv=None):
 
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
-    from rclpy.qos import QoSProfile
+    from rclpy.qos import DurabilityPolicy, QoSProfile
     from rosidl_runtime_py.utilities import get_message
 
     rclpy.init(domain_id=DOMAIN_ID)
     node = rclpy.create_node("ets2_replay")
     qos = QoSProfile(depth=10)
-    publishers = {topic: node.create_publisher(get_message(kind), topic, qos) for topic, kind in rl.INPUT_TOPICS.items()}
+    inputs = dict(rl.INPUT_TOPICS, **(rl.MPPI_TOPICS if args.mppi != "off" else {}))
+    latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    publishers = {topic: node.create_publisher(get_message(kind), topic, latched if topic in rl.MPPI_LATCHED else qos)
+                  for topic, kind in inputs.items()}
     # A recording from before ets2_msgs 0.8.0 against an install with it: its TrafficState gets the empty
     # intent sequences (replay_lib.with_empty_intent), decided on the first traffic message.
     from rclpy.serialization import deserialize_message
@@ -387,6 +404,21 @@ def main(argv=None):
     output_lock = threading.Lock()
     tree = {}
     counts = {topic: 0 for topic in rl.OUTPUT_TOPICS}
+    outputs_wanted = list(rl.OUTPUT_TOPICS) + ([rl.MPPI_OUTPUT] if args.mppi != "off" else [])
+    mppi_log = open(out / "mppi.jsonl", "w", encoding="utf-8", newline="\n") if args.mppi != "off" else None
+
+    def on_mppi(m):
+        # Its age on arrival on the planner's steady clock (QueryPerformanceCounter, as perf_counter_ns), what
+        # drive_speed would see; the trajectory left out.
+        arrived = time.perf_counter_ns()
+        fields = {k: v for k, v in json.loads(m.data).items() if k != "traj"}
+        if "stamp_ns" in fields:
+            fields["arrive_age_ms"] = round((arrived - fields["stamp_ns"]) / 1e6, 1)
+        now = clock.now_ns()
+        fields["t_ns"] = now
+        with output_lock:
+            counts[rl.MPPI_OUTPUT] = counts.get(rl.MPPI_OUTPUT, 0) + 1
+            mppi_log.write(json.dumps(fields) + "\n")
 
     def record(topic, fields):
         now = clock.now_ns()
@@ -416,13 +448,15 @@ def main(argv=None):
         node.create_subscription(get_message(rl.OUTPUT_TOPICS["/ets2/planning/activate"]), "/ets2/planning/activate",
                                  lambda m: record("/ets2/planning/activate", {"data": int(m.data)}), qos),
     ]
+    if mppi_log:
+        subscriptions.append(node.create_subscription(get_message("std_msgs/msg/String"), rl.MPPI_OUTPUT, on_mppi, qos))
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
 
     event_name, set_event = stop_event()
-    command = planner_command(lane_file, args.switches, event_name, args.param)
+    command = planner_command(lane_file, args.switches, event_name, args.param, args.mppi, out)
     run["planner_command"] = command
     planner = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                errors="replace", env=install_environment(env, install), creationflags=priority)
@@ -440,7 +474,7 @@ def main(argv=None):
     # Discovery: the planner subscribed to every input and publishes every output.
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        if all(p.get_subscription_count() > 0 for p in publishers.values()) and all(node.count_publishers(t) > 0 for t in rl.OUTPUT_TOPICS):
+        if all(p.get_subscription_count() > 0 for p in publishers.values()) and all(node.count_publishers(t) > 0 for t in outputs_wanted):
             break
         if planner.poll() is not None:
             break
@@ -452,7 +486,18 @@ def main(argv=None):
         sys.exit("the planner ended before the replay (see planner.log)")
     time.sleep(1.0)   # its first lane read (once a second)
 
-    reader = bag_reader(bag, rl.INPUT_TOPICS)
+    if args.mppi != "off":
+        # The latched configurations as they were at the start.
+        first = {}
+        configs = bag_reader(bag, rl.MPPI_LATCHED)
+        while configs.has_next():
+            topic, data, t = configs.read_next()
+            if t <= play_from or topic not in first:
+                first[topic] = data
+        for topic, data in first.items():
+            publishers[topic].publish(data)
+        run["mppi_latched"] = sorted(first)
+    reader = bag_reader(bag, inputs)
     late = []
     late_log = open(out / "late.jsonl", "w", encoding="utf-8", newline="\n")
     published = 0
@@ -514,6 +559,8 @@ def main(argv=None):
         node.destroy_node()
         rclpy.shutdown()
         outputs.close()
+        if mppi_log:
+            mppi_log.close()
         late_log.close()
         status_log.close()
         provider_log.close()

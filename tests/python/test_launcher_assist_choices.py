@@ -27,12 +27,12 @@ DRIVE_DEFAULTS = {"engage": "autopilot", "offset_unit": "percent", "offset_value
 def full(**switches):
     """A whole choices dict: the switches given, the rest off but the yard mode."""
     return {"stops": False, "overtake_auto": False, "policy": "off", "junction_paths": False, "turn_conflicts": False,
-            "yard_auto": True, "zone_detour": False, **DRIVE_DEFAULTS, **switches}
+            "yard_auto": True, "zone_detour": False, "mppi": "off", **DRIVE_DEFAULTS, **switches}
 
 
 # The user's choices when the main screen lost the switches (2026-12-08); a missing file or value reads as these.
 USER = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "turn_conflicts": True,
-        "yard_auto": True, "zone_detour": False, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0}
+        "yard_auto": True, "zone_detour": False, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0, "mppi": "off"}
 
 
 class PlannerCommandTest(unittest.TestCase):
@@ -170,9 +170,9 @@ class ChoicesFileTest(unittest.TestCase):
             mine = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "yard_auto": True,
                     "engage": "autopilot", "offset_unit": "percent", "offset_value": 9.0, "turn_conflicts": True}
             path.write_text(json.dumps(mine), encoding="utf-8")
-            self.assertEqual(launcher.load_assist_choices(path), {**mine, "zone_detour": False})
+            self.assertEqual(launcher.load_assist_choices(path), {**mine, "zone_detour": False, "mppi": "off"})
             self.assertEqual(launcher.save_assist_choices(launcher.load_assist_choices(path), path), "")
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**mine, "zone_detour": False})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**mine, "zone_detour": False, "mppi": "off"})
             # A switch turned off stays off, the turn conflicts trial too.
             self.assertEqual(launcher.save_assist_choices(full(stops=True), path), "")
             self.assertEqual(launcher.load_assist_choices(path), full(stops=True))
@@ -220,6 +220,44 @@ class ChoicesFileTest(unittest.TestCase):
         with_yard = launcher.drive_speed_command("lane.json", full(zone_detour=True), "D", "disengage.jsonl", Path("yards"))
         self.assertIn("zone_detour:=true", with_yard)
         self.assertEqual(with_yard[with_yard.index("zone_detour:=true") - 1], "-p")
+
+    def test_mppi_only_in_the_file(self):
+        """mppi (off, shadow, drive) is read from the file and kept when the window saves; the planner gets the
+        MPPI child's parameters on shadow and drive, drive_speed mppi_drive:=true on drive only; without the
+        CUDA environment's python nothing is passed (the nodes' default is off)."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "launcher.local.json"
+            python = Path(directory) / "python.exe"
+            self.assertEqual(launcher.load_assist_choices(path)["mppi"], "off")
+            path.write_text('{"mppi": "drive"}', encoding="utf-8")
+            on = launcher.load_assist_choices(path)
+            self.assertEqual(on, {**USER, "mppi": "drive"})
+            self.assertEqual(launcher.save_assist_choices({**on, "offset_value": 12.0}, path), "")
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["mppi"], "drive")
+            path.write_text('{"mppi": "always"}', encoding="utf-8")
+            self.assertEqual(launcher.load_assist_choices(path)["mppi"], "off")
+            saved = launcher.MPPI_PYTHON
+            try:
+                launcher.MPPI_PYTHON = python
+                planner_off = launcher.planner_command("lane.json", full(), "E")
+                drive_off = launcher.drive_speed_command("lane.json", full(), "D", "disengage.jsonl")
+                # No python: off whatever the choice.
+                self.assertEqual(launcher.planner_command("lane.json", full(mppi="drive"), "E"), planner_off)
+                self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="drive"), "D", "disengage.jsonl"), drive_off)
+                python.write_bytes(b"")
+                for mode in ("shadow", "drive"):
+                    command = launcher.planner_command("lane.json", full(mppi=mode), "E", mppi_log_dir=Path(directory))
+                    self.assertEqual(command, planner_off + ["-p", "mppi:=" + mode, "-p", "mppi_python:=" + str(python),
+                                                             "-p", "mppi_script:=" + str(launcher.MPPI_SCRIPT),
+                                                             "-p", "mppi_log_dir:=" + str(Path(directory))])
+                self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="shadow"), "D", "disengage.jsonl"), drive_off)
+                self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="drive"), "D", "disengage.jsonl"),
+                                 drive_off + ["-p", "mppi_drive:=true"])
+                self.assertEqual(launcher.planner_command("lane.json", full(mppi="sometimes"), "E"), planner_off)
+            finally:
+                launcher.MPPI_PYTHON = saved
+        self.assertEqual(launcher.MPPI_SCRIPT, ROOT / "apps" / "sim" / "python" / "traj_policy.py")
+        self.assertEqual(launcher.MPPI_PYTHON, ROOT / "apps" / "learn" / ".venv-cuda" / "Scripts" / "python.exe")
 
     def test_not_in_the_relay_settings(self):
         self.assertEqual(launcher.CHOICES.name, "launcher.local.json")

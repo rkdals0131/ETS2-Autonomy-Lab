@@ -18,6 +18,7 @@
 | `time_gpu.py` | 게임이 꺼진 뒤의 GPU 시간 측정(eager, CUDA Graph, `torch.compile(mode="reduce-overhead")`, 후보 2,048·4,096개)과 SDF 시간 |
 | `gpu_guard.py` | `eurotrucks2.exe`가 돌면 GPU 일을 거부. 예외는 `budget --next-to-game` 하나 |
 | `budget.py` | 게임 GPU 예산 측정(`python -m mppi budget`, `budget-report`), 아래 "게임 GPU 예산 측정" |
+| `shadow_budget.py` | 게임 스택 planner의 MPPI 자식으로 재는 예산(`python -m mppi shadow-budget`), 아래 "실제 planner의 MPPI로 재기(섀도)" |
 | `tools/rig_ref.cpp` | C++ `rig_step` 기준값을 내는 작은 프로그램, 결과는 `fixtures/rig_ref.json` |
 | `test_mppi.py`, `test_budget.py` | 단위 시험 |
 | `road.py` | 도로 일반 MPPI의 세계: 경로 좌표계, 정거장별 차로·회랑·기준 속도, 물체 가설과 시간 격자, 정지선 |
@@ -109,6 +110,24 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_mppi   #
   - 차량 32대를 합치지 않은 풀이 28 ms.
   - 갈래 1개와 9개는 차이가 없었습니다(27.7 대 28.1 ms).
 - 같은 경합 아래 차량 항을 `torch.compile`로 합치면 72 ms가 16 ms가 됐습니다. 경합 없는 합친 풀이 시간은 재지 않았습니다 △.
+
+### 실제 planner의 MPPI로 재기(섀도)
+
+위 `budget`은 합성 장면의 MPPI입니다. `shadow-budget`(`shadow_budget.py`)은 게임 스택의 planner가 띄운 진짜 MPPI 자식(`apps/sim/python/traj_policy.py mppi`, 도로 장면 10 Hz)을 그대로 잽니다.
+- ON 단계: planner가 장면을 보내고 자식이 풉니다.
+- OFF 단계: planner의 `mppi_pause`를 켜서 장면을 보내지 않습니다. 자식은 CUDA 맥락과 메모리를 그대로 들고 쉬므로, `budget`의 OFF와 뜻이 같습니다.
+- 풀이 시간은 `/ets2/planning/mppi` 답의 `solve_ms`(planner가 장면을 보낸 때부터 답을 받을 때까지)로 `budget.csv`의 `cycle` 행을 채웁니다. `late_ms`는 장면이 만들어진 뒤 보내기까지 기다린 시간입니다.
+- `idle` 단계는 없습니다. 자식이 이미 CUDA를 열었으므로 VRAM `process`는 n/a로 나옵니다. 자식 몫은 `nvidia-smi --query-compute-apps=pid,used_memory --format=csv`로 따로 봅니다.
+- 결과 폴더는 `runs\mppi_budget\<날짜-시각>-shadow\`이고, `budget-report`가 그대로 읽습니다.
+
+**게임 세션 순서**
+1. `bridge/config/launcher.local.json`에 `"mppi": "shadow"`를 넣고 런처를 띄웁니다. 런처 로그의 스위치 줄에 "MPPI 기록만"이 보이고, planner 로그에 `MPPI child started (shadow)`가 찍힙니다.
+2. 평소처럼 달립니다. planner 로그에 `MPPI waits: ...`가 남아 있으면 장면이 아직 안 나가는 것입니다(축 설정·바퀴 상태를 기다림).
+3. 다른 PowerShell 창의 apps/learn에서 `.venv-cuda\Scripts\python -m mppi shadow-budget`을 실행하고 게임 창으로 돌아가 7–8분 달립니다(`off-1`, `on-1`, … `on-3`, 각 60 s). 끝나면 요약이 나오고, 도구가 `mppi_pause`를 다시 끕니다.
+4. 다시 보려면 `.venv-cuda\Scripts\python -m mppi budget-report runs\mppi_budget\<폴더>`.
+
+- 런처의 녹화를 켜 두면 `/ets2/planning/mppi`(답, `solve_ms`, `latency_ms`, 가지)도 bag에 남습니다.
+- 자식의 표준 오류와 풀이마다의 기록(`mppi-<시각>.jsonl.gz`)은 `bridge/recordings/logs/mppi/`에 쌓입니다.
 
 ## 결과 (2026-12-08, 게임 켜짐, CPU 4스레드 낮은 우선순위)
 

@@ -48,6 +48,8 @@ PLANNER_TOPICS = [
     # drive_speed's yard mode (S43): the plan it drives (C5 Trajectory, latched; empty when cancelled) and the
     # yard session's status (JSON, latched: 10 Hz while a task is under way, also in the standby).
     "/ets2/planning/yard_path", "/ets2/planning/yard_status",
+    # The road MPPI's answers with their solve times (JSON, 10 Hz with the launcher's MPPI switch on).
+    "/ets2/planning/mppi",
 ]
 # Why the stack did what it did (P1-10), JSON in std_msgs/String: drive_speed's every 50 ms in a session
 # (the speed caps and the one that won, the steering, the lane against the provider's files, the stop

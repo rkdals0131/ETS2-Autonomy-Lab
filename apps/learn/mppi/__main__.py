@@ -1,10 +1,12 @@
 """python -m mppi toll [--samples N] [--device cpu|cuda] [--threads N] [--json out.json]
 python -m mppi budget [--next-to-game] [--phase-s 60] [--cycles 3]
 python -m mppi budget-report <folder>
+python -m mppi shadow-budget [--phase-s 60] [--cycles 3]
 
 toll drives the synthetic toll checkpoint in closed loop and prints pass/fail through the left booth,
 the smallest distance of the rig's rectangles to any box and ms per MPPI iteration. budget and
-budget-report measure a 10 Hz GPU MPPI beside the game (budget.py).
+budget-report measure a 10 Hz GPU MPPI beside the game (budget.py); shadow-budget the planner's own MPPI
+child, paused and resumed (shadow_budget.py).
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from . import gpu_guard
 from . import mppi as M
 from . import rig as R
 from . import scene as S
+from . import shadow_budget as SB
 
 
 def main(argv=None) -> int:
@@ -34,7 +37,10 @@ def main(argv=None) -> int:
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--json")
     B.add_parsers(sub)
+    SB.add_parser(sub)
     a = ap.parse_args(argv)
+    if a.cmd == "shadow-budget":
+        return SB.run(a)
     if a.cmd == "budget":
         return B.run(a)
     if a.cmd == "budget-report":

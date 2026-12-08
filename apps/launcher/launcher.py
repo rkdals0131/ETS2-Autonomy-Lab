@@ -35,6 +35,14 @@ CHOICES = BRIDGE_ROOT / "config" / "launcher.local.json"
 # and keep right). Without the file the switch is disabled. The stored values stay off/shadow/command.
 POLICY_MODEL = PROJECT_ROOT / "apps" / "learn" / "models" / "policy-lane.onnx"
 POLICY_NAMES = {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "차선 변경에 적용"}
+# The road MPPI (apps/sim/python/traj_policy.py mppi on the GPU) beside the planner, set in the
+# choices file only ("mppi"): off; shadow (the planner sends it a scene at 10 Hz and records its answers in
+# MPPI_LOG_DIR, the stack drives); drive (drive_speed also applies its steering and acceleration while
+# its answer is fresh, else the ACC and LCC drive). Without the CUDA environment's python it stays off.
+MPPI_NAMES = {"off": "끔", "shadow": "기록만", "drive": "조향·가감속에 적용"}
+MPPI_PYTHON = PROJECT_ROOT / "apps" / "learn" / ".venv-cuda" / "Scripts" / "python.exe"
+MPPI_SCRIPT = PROJECT_ROOT / "apps" / "sim" / "python" / "traj_policy.py"
+MPPI_LOG_DIR = LOG_ROOT / "mppi"
 # The stop switch's label (the checkbox and the log): the planner's stops (traffic lights, barriers,
 # stop signs, the destination) and junction yields (give way signs too), the turn signals at
 # junctions, paying at a manual toll booth (the game's Enter, pressed only there), and drive_speed's
@@ -71,7 +79,7 @@ DEFAULT_OFFSET = {"percent": 10.0, "kmh": 10.0}
 # are set in the file (zone_detour: drive_speed's detour round obstacles in low-speed zones, only in the file).
 DEFAULT_CHOICES = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True,
                    "turn_conflicts": True, "yard_auto": True, "zone_detour": False, "engage": DEFAULT_ENGAGE,
-                   "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"]}
+                   "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"], "mppi": "off"}
 CHOICE_SWITCHES = ("stops", "overtake_auto", "junction_paths", "turn_conflicts", "yard_auto", "zone_detour")
 # The relay's cadences, written into RELAY_CONFIG unless bridge.local.json sets them: the LiDAR range image
 # on range/compressed (lidar_range_hz while the truck moves, lidar_range_still_hz while it stands) and the
@@ -278,6 +286,8 @@ def load_assist_choices(path=None):
                 choices["policy"] = data["policy"]
             if data.get("engage") in ENGAGE_NAMES:
                 choices["engage"] = data["engage"]
+            if data.get("mppi") in MPPI_NAMES:
+                choices["mppi"] = data["mppi"]
             if data.get("offset_unit") in OFFSET_UNITS:
                 choices["offset_unit"] = data["offset_unit"]
                 choices["offset_value"] = DEFAULT_OFFSET[data["offset_unit"]]
@@ -296,7 +306,9 @@ def save_assist_choices(choices, path=None):
         policy = choices.get("policy", DEFAULT_CHOICES["policy"])
         unit, value = clean_offset(choices.get("offset_unit"), choices.get("offset_value", DEFAULT_OFFSET.get(choices.get("offset_unit"), 10.0)))
         data = {name: bool(choices.get(name, DEFAULT_CHOICES[name])) for name in CHOICE_SWITCHES}
-        data.update(policy=policy if policy in POLICY_NAMES else "off", engage=engage_of(choices), offset_unit=unit, offset_value=value)
+        mppi = choices.get("mppi", "off")
+        data.update(policy=policy if policy in POLICY_NAMES else "off", engage=engage_of(choices), offset_unit=unit, offset_value=value,
+                    mppi=mppi if mppi in MPPI_NAMES else "off")
         temporary.write_text(json.dumps(data), encoding="utf-8")
         os.replace(temporary, path)
         return ""
@@ -329,7 +341,15 @@ def write_relay_config(config):
         return config
 
 
-def planner_command(path_file, choices, stop_event=None, policy_model=None):
+def mppi_of(choices, python=None):
+    """The MPPI switch in force: the choice, off without the CUDA environment's python."""
+    mode = choices.get("mppi", "off")
+    if mode not in MPPI_NAMES or not Path(python or MPPI_PYTHON).is_file():
+        return "off"
+    return mode
+
+
+def planner_command(path_file, choices, stop_event=None, policy_model=None, mppi_log_dir=None):
     """The planner's command line: the lane file, commanding the turn signal, and the switches
     (stops: signals, barriers, destination stops, junction yield stops, stop signs, the turn signals
     at junctions and the manual toll booth's payment on, and the yield timing with drive_speed's
@@ -339,7 +359,8 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
     apps/replay; the LiDAR obstacle stop on its default, acting only in low-speed zones with the yard library's
     company yards among them; overtake_auto:
     overtake_policy auto, which also changes back to the right lane by itself;
-    policy shadow or command with the model file, only when that file exists)."""
+    policy shadow or command with the model file, only when that file exists; mppi shadow or drive: the
+    road MPPI child, its answers logged in mppi_log_dir, MPPI_LOG_DIR by default)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
@@ -355,6 +376,10 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None):
     model = Path(policy_model or POLICY_MODEL)
     if choices.get("policy") in ("shadow", "command") and model.is_file():
         command += ["-p", "policy:=" + choices["policy"], "-p", "policy_model:=" + str(model)]
+    mppi = mppi_of(choices)
+    if mppi != "off":
+        command += ["-p", "mppi:=" + mppi, "-p", "mppi_python:=" + str(MPPI_PYTHON), "-p", "mppi_script:=" + str(MPPI_SCRIPT),
+                    "-p", "mppi_log_dir:=" + str(mppi_log_dir or MPPI_LOG_DIR)]
     return command
 
 
@@ -366,7 +391,8 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
     sign; drive_speed owns it, the planner only shows it) and the junction speed cap (junction_speed_cap:
     slower through junction turns); with the trial switches the wide junction turns (junction_paths) and
     the turn conflicts (turn_conflicts); with the zone_detour switch (launcher.local.json only) the detour
-    round obstacles in low-speed zones (zone_detour). The
+    round obstacles in low-speed zones (zone_detour); with the MPPI switch on drive MPPI's controls
+    (mppi_drive). The
     autopilot with a yard library root: the yard mode (yard: the yard switch, on unless chosen off;
     yard_library; yard_game_version, the game's exe version, when known: drive_speed reads that folder,
     else the newest with a warning)."""
@@ -390,6 +416,8 @@ def drive_speed_command(path_file, choices, stop_event=None, event_log=None, yar
         command += ["-p", "turn_conflicts:=true"]
     if choices.get("zone_detour"):
         command += ["-p", "zone_detour:=true"]
+    if mppi_of(choices) == "drive":
+        command += ["-p", "mppi_drive:=true"]
     if engage == "autopilot" and yard_library:
         command += ["-p", "yard:=" + ("true" if choices.get("yard_auto", True) else "false"), "-p", "yard_library:=" + str(yard_library)]
         if yard_game_version:
@@ -497,6 +525,10 @@ def describe_assist_choices(choices, policy_model=None):
         text += f", {TURN_CONFLICTS_NAME} 켬"
     if not choices.get("yard_auto", True):
         text += f", {YARD_AUTO_NAME} 끔"
+    if choices.get("mppi", "off") in ("shadow", "drive"):
+        text += f", MPPI {MPPI_NAMES[choices['mppi']]}"
+        if mppi_of(choices) == "off":
+            text += "(CUDA 환경 파이썬이 없어 끈 채로 띄움)"
     return text
 
 

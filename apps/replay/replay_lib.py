@@ -36,6 +36,17 @@ OUTPUT_TOPICS = {
     "/ets2/planning/turn_signal": "std_msgs/msg/Int8",
     "/ets2/planning/activate": "std_msgs/msg/UInt32",
 }
+# What the planner reads besides for the road MPPI (its mppi parameter, replay.py --mppi): the axles
+# (/ets2/sensors/config) and the wheels on the ground for the drive axle, the fifth wheel and the trailer's
+# axles. The two configurations are latched (one message per recording): the last one before the start is
+# sent first, on a transient local publisher.
+MPPI_TOPICS = {
+    "/ets2/sensors/config": "std_msgs/msg/String",
+    "/ets2/wheels/state": "ets2_msgs/msg/WheelState",
+    "/ets2/vehicle/configuration": "ets2_msgs/msg/VehicleConfiguration",
+}
+MPPI_LATCHED = ("/ets2/sensors/config", "/ets2/vehicle/configuration")
+MPPI_OUTPUT = "/ets2/planning/mppi"
 POSE = "/ets2/ground_truth/ego/pose"
 TRAFFIC = "/ets2/ground_truth/traffic"
 
