@@ -74,8 +74,9 @@ class RouteCV:
 
 
 class RuleStop:
-    """Speed planning by hand: up to the set speed at ACCEL, a stop DECEL short of the planner's stop line."""
-    ACCEL, DECEL, MARGIN_M = 0.8, 1.5, 2.0
+    """Speed planning by hand: up to the set speed at ACCEL, LAT_ACCEL in the route line's curves, a stop
+    DECEL short of the planner's stop line."""
+    ACCEL, DECEL, MARGIN_M, LAT_ACCEL = 0.8, 1.5, 2.0, 1.2
 
     def __init__(self, ignore_lights=False):
         self.ignore_lights = ignore_lights
@@ -89,10 +90,30 @@ class RuleStop:
         line = math.inf
         if reason and dist >= 0 and not (self.ignore_lights and reason == 1):
             line = dist - self.MARGIN_M
+        # Curves: LAT_ACCEL at each route point's curvature (heading change over 10 m), reached at DECEL.
+        pts = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
+        curves = []
+        if len(pts) >= 3:
+            s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))])
+            s -= s[int(np.argmin(np.hypot(pts[:, 0], pts[:, 1])))]
+            h = np.unwrap(np.arctan2(np.diff(pts[:, 1]), np.diff(pts[:, 0])))
+            mid = 0.5 * (s[1:] + s[:-1])
+        else:
+            h = []
+        for k in range(len(h)):
+            j = np.searchsorted(mid, [mid[k] - 5, mid[k] + 5])
+            j0, j1 = max(0, j[0]), min(len(h) - 1, j[1])
+            if mid[j1] - mid[j0] > 1:
+                kappa = abs(h[j1] - h[j0]) / (mid[j1] - mid[j0])
+                if kappa > 1e-3:
+                    curves.append((mid[k], math.sqrt(self.LAT_ACCEL / kappa)))
         speeds, travelled = [], 0.0
         for _ in range(int(round(HORIZON_S / STEP_S))):
             room = line - travelled
             cap = math.sqrt(2 * self.DECEL * max(0.0, room)) if math.isfinite(room) else math.inf
+            for d, vc in curves:
+                if d >= travelled:
+                    cap = min(cap, math.sqrt(vc * vc + 2 * self.DECEL * (d - travelled)))
             nv = min(v + self.ACCEL * STEP_S, v_set, cap)
             if room <= 0.3:
                 nv = 0.0
@@ -140,7 +161,7 @@ class Net:
     def __call__(self, scene):
         S, torch = self.S, self.torch
         arrays = S.tensorize(scene, self.grid)
-        inputs = [torch.from_numpy(np.ascontiguousarray(arrays[k]))[None] for k in S.INPUT_NAMES]
+        inputs = [torch.from_numpy(np.array(arrays[k], dtype=np.float32)[None]) for k in S.INPUT_NAMES]
         with torch.no_grad():
             traj, logits = self.net(*inputs)
         k = int(torch.argmax(logits[0]))

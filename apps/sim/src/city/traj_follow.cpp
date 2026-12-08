@@ -32,16 +32,19 @@ double TrajFollow::accel(double t,double x,double y,double v,double accel_max) {
     double s_ego=0,best=std::numeric_limits<double>::infinity();
     for(size_t i=0;i+1<pts_.size();++i) {
         const double dx=pts_[i+1].x-pts_[i].x,dy=pts_[i+1].y-pts_[i].y,l2=dx*dx+dy*dy;
-        const double u=l2>1e-12?std::clamp(((x-pts_[i].x)*dx+(y-pts_[i].y)*dy)/l2,0.0,1.0):0.0;
+        const double u_max=i+2==pts_.size()?std::numeric_limits<double>::infinity():1.0;   // past the end along the last segment
+        const double u=l2>1e-12?std::clamp(((x-pts_[i].x)*dx+(y-pts_[i].y)*dy)/l2,0.0,u_max):0.0;
         const double d=std::hypot(x-pts_[i].x-u*dx,y-pts_[i].y-u*dy);
-        if(d<best) {best=d;s_ego=s_[i]+u*(s_[i+1]-s_[i]);}
+        if(d<best) {best=d;s_ego=s_[i]+u*std::sqrt(l2);}
     }
     const auto& speeds=v_;
     const auto& g=gains;
-    const double v_ref=at_time(speeds,t),s_ref=at_time(s_,t);
-    const double a_ff=(at_time(speeds,t+g.lag_s+.25)-at_time(speeds,t+g.lag_s-.25))/.5;
+    // Past the last point: stand at it.
+    const bool past=t>pts_.back().t;
+    const double v_ref=past?0:at_time(speeds,t),s_ref=at_time(s_,t);
+    const double a_ff=past?0:(at_time(speeds,t+g.lag_s+.25)-at_time(speeds,t+g.lag_s-.25))/.5;
     double a=a_ff+g.speed*(v_ref-v)+g.position*(s_ref-s_ego);
-    if(v_ref<.05 && at_time(speeds,t+1)<.05 && v<.5) a=std::min(a,-g.hold);
+    if(v_ref<.05 && (past || at_time(speeds,t+1)<.05) && v<.5) a=std::min(a,-g.hold);
     a=std::clamp(a,-g.brake_max,accel_max);
     last={v_ref,s_ref-s_ego,a};
     return a;

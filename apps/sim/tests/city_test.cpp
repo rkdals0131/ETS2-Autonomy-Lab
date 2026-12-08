@@ -1260,6 +1260,11 @@ void CityTrajFollow() {
     // Fewer than two points: the previous trajectory stays.
     f.set({{0,0,0,0}});
     CHECK(f.ready());
+    // Past the last point (which still rolls at 0.11 m/s) the truck stands there: 0.5 m beyond it at 0.11 m/s,
+    // 1.5 x (0 - 0.11) + 0.5 x (10 - 10.5) = -0.415, then the hold brake.
+    f.set({{0,0,0,1},{1,10,0,.11}});
+    CHECK_NEAR(f.accel(2,10.5,0,.11,1),-f.gains.hold,1e-9);
+    CHECK_NEAR(f.accel(2,10.5,0,.8,1),1.5*(0-.8)+.5*(10-10.5),1e-9);
 }
 
 
