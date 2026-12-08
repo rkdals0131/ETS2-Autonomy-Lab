@@ -20,8 +20,8 @@ a CUDA error part way trains again on the CPU). The split's arrays are copied to
 when they fit under --gpu-data-mib, else batches are copied each step. No data-loader workers.
 --profile adds each epoch's seconds per phase (history[].profile: batch assembly, forward and loss,
 backward, optimizer, validation; the GPU synchronized at each phase's end, so profiled epochs are slower).
-The flow head trains on nets.flow_loss (the logged training loss is that, the validation loss is
-loss_terms on its sampled candidates as for multi); its anchors are the k-means of the training
+The flow head trains on nets.flow_loss; its validation loss is flow_loss too, with the noise and
+the times drawn from a fixed seed per batch (the training generators untouched); its anchors are the k-means of the training
 split's futures, computed before the first step and saved with the weights (train.json "anchors").
 Evaluation adds the candidate scorer (scorer.py): its pick per test sample (pred_test.npz "pick"),
 the metrics of the picks ("scored", heads with K > 1), and per trajectory kind (top mode, pick,
@@ -187,7 +187,13 @@ def evaluate_loss(net, split, cfg, batch=512):
             sel = torch.arange(i, min(split.n, i + batch))
             inputs, target, tmask = split.batch(sel)
             traj, lg = net(*inputs)
-            loss, _ = N.loss_terms(traj, lg, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"])
+            if net.arch["head"] == "flow":
+                cuda = torch.device(split.device).type == "cuda"
+                with torch.random.fork_rng(devices=[torch.device(split.device)] if cuda else []):
+                    torch.manual_seed(i)
+                    loss, _ = N.flow_loss(net, inputs, target, tmask, cfg["w_cls"])
+            else:
+                loss, _ = N.loss_terms(traj, lg, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"])
             loss_sum += loss.double() * len(sel)
             trajs.append(traj.cpu())
             logits.append(lg.cpu())
