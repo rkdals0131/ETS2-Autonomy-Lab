@@ -22,21 +22,30 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
                                                    the route is within that time gap (each optional);
                                                    --seed-offset k: another draw of the turns
 Every policy takes --dump <file.jsonl.gz>: each scene with its answer.
+At exit one line "policy timing: {...}" on stderr (sim_city's policy.log): seconds spent starting
+(imports, the model), waiting for a scene, parsing it, in the policy (net: tensorize, forward, rows),
+writing the answer and the dump.
 """
 from __future__ import annotations
 
-import argparse
-import collections
-import gzip
-import json
-import math
-import sys
-from pathlib import Path
+import time
 
-import numpy as np
+START = time.perf_counter()
+
+import argparse  # noqa: E402
+import collections  # noqa: E402
+import gzip  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 HORIZON_S, STEP_S = 8.0, 0.5
+TIMES = collections.defaultdict(float)
+COUNTS = collections.Counter()
 
 
 def route_line(scene):
@@ -161,25 +170,36 @@ class Replay:
 
 class Net:
     def __init__(self, model):
+        t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
         from traj import scene as S
         from traj import train as T
         torch.set_num_threads(1)
         self.torch, self.S = torch, S
+        t1 = time.perf_counter()
         self.net, data = T.load_model(model)
         self.grid = S.Grid(**data["grid"])
+        TIMES["import_torch"] += t1 - t0
+        TIMES["load_model"] += time.perf_counter() - t1
 
     def __call__(self, scene):
         S, torch = self.S, self.torch
+        t0 = time.perf_counter()
         arrays = S.tensorize(scene, self.grid)
         inputs = [torch.from_numpy(np.array(arrays[k], dtype=np.float32)[None]) for k in S.INPUT_NAMES]
+        t1 = time.perf_counter()
         with torch.no_grad():
             traj, logits = self.net(*inputs)
+        t2 = time.perf_counter()
         k = int(torch.argmax(logits[0]))
         out = traj[0, k].numpy()
         rows = [[round(float(t), 3), round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 4), round(max(0.0, float(p[3])), 3)]
                 for t, p in zip(self.grid.times, out)]
+        TIMES["tensorize"] += t1 - t0
+        TIMES["forward"] += t2 - t1
+        TIMES["rows"] += time.perf_counter() - t2
+        COUNTS["net"] += 1
         return {"traj": rows}
 
 
@@ -311,22 +331,41 @@ def main(argv=None):
                           pair(args.offset_m), {k: float(v) for k, v in (kv.split("=") for kv in filter(None, args.handover.split(",")))}))
     dump = gzip.open(args.dump, "wt", encoding="utf-8") if args.dump else None
     out = sys.stdout
+    t = time.perf_counter()
+    TIMES["startup"] = t - START
     for line in sys.stdin:
+        t_in = time.perf_counter()
+        TIMES["wait"] += t_in - t
+        t = t_in
         if not line.strip():
             continue
+        COUNTS["calls"] += 1
         try:
-            answer = policy(json.loads(line))
+            scene = json.loads(line)
+            t_parsed = time.perf_counter()
+            TIMES["parse"] += t_parsed - t_in
+            answer = policy(scene)
+            TIMES["policy"] += time.perf_counter() - t_parsed
         except Exception as e:  # noqa: BLE001 - the simulator keeps the previous trajectory
             print(f"policy error: {e!r}", file=sys.stderr, flush=True)
             answer = {"traj": []}
+        t_answer = time.perf_counter()
         out.write(json.dumps(answer, separators=(",", ":")) + "\n")
         out.flush()
+        t = time.perf_counter()
+        TIMES["write"] += t - t_answer
         if dump:
             dump.write(json.dumps({"scene": json.loads(line), "answer": answer}, separators=(",", ":")) + "\n")
+            t_dumped = time.perf_counter()
+            TIMES["dump"] += t_dumped - t
+            t = t_dumped
+    t_end = time.perf_counter()
     if dump:
         dump.close()
+    TIMES["dump"] += time.perf_counter() - t_end
     if isinstance(policy, Dagger) and policy.handover:
         print(f"handovers: {dict(policy.ends)}", file=sys.stderr, flush=True)
+    print("policy timing: " + json.dumps({**{k: round(v, 4) for k, v in TIMES.items()}, **COUNTS}, sort_keys=True), file=sys.stderr, flush=True)
     return 0
 
 

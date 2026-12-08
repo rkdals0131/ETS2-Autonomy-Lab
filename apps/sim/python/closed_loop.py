@@ -9,6 +9,9 @@ Every base run (city_batch.py plan: strip, route, start lane, seed, options) onc
 <out>/<base>__<policy>. teacher and teacher_b: the stack drives (twice, for the run-to-run spread);
 replay: the teacher run's own driven path through --traj-policy (the harness check); the others:
 traj_policy.py's policies. teacher runs first, the rest after. A run with metrics.json is done.
+run appends one line per finished run to <out>/run_times.jsonl (start and end in epoch seconds, seen
+every 0.5 s; the jobs running when it started; the episode's gzip) and prints each phase's wall time,
+mean run and mean concurrency (profile_chain.py).
 
 summary: per policy the end reasons, collisions, red light crossings, finished runs (arrived, or the
 strip's end on a route without a destination: left_strip; lane_end, where the stack stops), the deadlocks (standing, stuck,
@@ -35,6 +38,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import city_batch as CB  # noqa: E402
+import profile_chain as PC  # noqa: E402
 
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
@@ -102,7 +106,7 @@ def run(args):
     for phase in (0, 1):
         todo = [r for r in runs if r["phase"] == phase and not (out / r["name"] / "metrics.json").exists()]
         print(f"phase {phase}: {len(todo)} to run, {args.jobs} at a time", flush=True)
-        active = []
+        active, times = [], []
         while todo or active:
             while todo and len(active) < args.jobs:
                 r = todo.pop(0)
@@ -115,21 +119,30 @@ def run(args):
                 if r["policy"] not in TEACHERS:
                     cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", policy_command(r, out, args.python)]
                 f = open(out / f"{r['name']}.log", "w", encoding="utf-8")
-                active.append((r, subprocess.Popen(cmd, cwd=args.cwd or ROOT, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f))
+                started = time.time()
+                active.append((r, subprocess.Popen(cmd, cwd=args.cwd or ROOT, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f,
+                               started, len(active) + 1))
             time.sleep(0.5)
             still = []
-            for r, p, f in active:
+            for r, p, f, started, jobs in active:
                 if p.poll() is None:
-                    still.append((r, p, f))
+                    still.append((r, p, f, started, jobs))
                     continue
+                ended = time.time()
                 f.close()
                 src = out / r["name"] / "episode.jsonl"
                 if src.exists():
                     with src.open("rb") as fi, gzip.open(str(src) + ".gz", "wb", compresslevel=6) as fo:
                         shutil.copyfileobj(fi, fo)
                     src.unlink()
+                times.append({"name": r["name"], "phase": phase, "start": round(started, 3), "end": round(ended, 3), "wall_s": round(ended - started, 3),
+                              "jobs_at_start": jobs, "gzip_s": round(time.time() - ended, 3), "exit": p.returncode})
+                with open(out / "run_times.jsonl", "a", encoding="utf-8") as tf:
+                    tf.write(json.dumps(times[-1]) + "\n")
                 print(f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}", flush=True)
             active = still
+        if times:
+            print(f"phase {phase}: {PC.batch_line(times)}", flush=True)
 
 
 def comfort(folder):

@@ -83,6 +83,8 @@ if(Python3_FOUND)
   # S42: the strip and batch tools (city_strips.py, city_batch.py) on a synthetic strip.
   add_test(NAME StripTools COMMAND ${Python3_EXECUTABLE} -m unittest -v test_city_strips
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
+  add_test(NAME ProfileChain COMMAND ${Python3_EXECUTABLE} -m unittest -v test_profile_chain
+           WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
 endif()
 
 # The generated LCC MPC (drive_speed's lateral=mpc), compiled as ros2/src/ets2_autonomy/CMakeLists.txt
