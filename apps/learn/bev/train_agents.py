@@ -1,0 +1,577 @@
+"""Train and measure the per-vehicle trajectory forecaster (bev/agent_net.py) on the C7 v3 game scenes.
+
+    .venv-cuda/Scripts/python -m bev.train_agents tensorize [--jobs 6]
+    .venv-cuda/Scripts/python -m bev.train_agents train --run runs/bev/agents/k6 [--epochs 40] [--resume]
+    .venv-cuda/Scripts/python -m bev.train_agents eval --run runs/bev/agents/k6 --baselines runs/bev/wm/a_cv/eval
+    .venv-cuda/Scripts/python -m bev.train_agents report --run runs/bev/agents/k6
+
+tensorize  every recording's samples.jsonl with objects_future -> <tensors>/<recording>.npz (CPU, may
+           run beside the game); the `line` predictor's per-agent minimum ADE / FDE is computed here
+train      whole recordings held out (--val, the occupancy runs' split); config.json, train.log,
+           metrics.jsonl, last.pt, best.pt (lowest validation loss). The game comes first: the run
+           does not start on the GPU while eurotrucks2.exe runs and saves last.pt and exits with code
+           3 when it appears (--device cpu runs beside it)
+eval       on the held-out recordings: per-agent minADE_K / minFDE_K / miss rate (FDE > 2 m) of the
+           model, of its most probable mode, of constant velocity and of `line`; then the K
+           trajectories rasterised (bev/agents.rasterize_modes) onto the C10 target grid and counted
+           like bev.eval_world (IoU, new IoU, corridor occupied / missed / false) for every
+           threshold in THRESHOLDS; the threshold is the one with the best mean IoU over the report
+           horizons on --calib training samples. The baselines' counts, situation tags and corridor
+           come from bev.eval_world's <baselines>/<recording>.baselines.npz, so the cells and
+           samples are the same.
+report     <run>/eval/report.json and report.md; go = the model's corridor miss rate is below `line`'s
+           and its new IoU above `line`'s at every report horizon.
+"""
+import argparse
+import json
+import math
+import multiprocessing
+import pathlib
+import sys
+import time
+
+import numpy as np
+
+from bev import agents as AG
+from bev import cache
+from bev import grid as G
+from bev import occupancy as O
+from bev.eval_world import BASELINES, COUNTS, _below_normal, _iou
+
+HERE = pathlib.Path(__file__).resolve().parent
+GAME_ROOT = HERE.parent / "runs" / "bev" / "game"
+TENSORS = HERE.parent / "runs" / "bev" / "agents" / "tensors"
+VAL_DEFAULT = ("20261207-021022-6a40681f", "20261207-213520-df755633")
+THRESHOLDS = (0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
+CHUNK_LINES = 400
+YIELD_EXIT = 3
+FLOAT16 = ("m_pts", "m_attr")
+
+
+# ---- tensorize ------------------------------------------------------------------------------------
+def _tensorize_job(args):
+    path, start, stop = args
+    rows, stats = [], {"agents_dropped": 0, "map_dropped": 0, "samples": 0, "samples_map_cut": 0, "max_map": 0, "max_agents": 0}
+    with open(path, encoding="utf-8") as f:
+        for k, line in enumerate(f):
+            if k < start:
+                continue
+            if k >= stop:
+                break
+            d = json.loads(line)
+            if "objects_future" not in d:
+                continue
+            arr, s = AG.tensorize(d)
+            arr["index"] = k
+            rows.append(arr)
+            stats["samples"] += 1
+            stats["agents_dropped"] += s["agents_dropped"]
+            stats["map_dropped"] += s["map_dropped"]
+            stats["samples_map_cut"] += int(s["map_dropped"] > 0)
+            stats["max_map"] = max(stats["max_map"], s["map_tokens"])
+            stats["max_agents"] = max(stats["max_agents"], s["agents"])
+    return path, start, rows, stats
+
+
+def tensorize(root, out, names, jobs, force=False):
+    out.mkdir(parents=True, exist_ok=True)
+    work, todo = [], []
+    for name in names:
+        dst = out / f"{name}.npz"
+        if dst.exists() and not force:
+            print(f"{name}: tensors exist", flush=True)
+            continue
+        path = str(pathlib.Path(root) / name / "samples.jsonl")
+        with open(path, encoding="utf-8") as f:
+            n = sum(1 for _ in f)
+        todo.append(name)
+        work += [(path, s, min(n, s + CHUNK_LINES)) for s in range(0, n, CHUNK_LINES)]
+    if not work:
+        return
+    t0 = time.time()
+    parts = {}
+    with multiprocessing.Pool(max(1, jobs), initializer=_below_normal) as pool:
+        for path, start, rows, stats in pool.imap_unordered(_tensorize_job, work):
+            parts.setdefault(pathlib.Path(path).parent.name, []).append((start, rows, stats))
+    for name in todo:
+        chunks = sorted(parts.get(name, []), key=lambda c: c[0])
+        rows = [r for _, rs, _ in chunks for r in rs]
+        stats = {}
+        for _, _, s in chunks:
+            for k, v in s.items():
+                stats[k] = max(stats.get(k, 0), v) if k.startswith("max") else stats.get(k, 0) + v
+        arrays = {k: np.stack([r[k] for r in rows]) for k in rows[0]}
+        for k in FLOAT16:
+            arrays[k] = arrays[k].astype(np.float16)
+        np.savez_compressed(out / f"{name}.npz", **arrays)
+        (out / f"{name}.json").write_text(json.dumps(dict(stats, a_max=AG.A_MAX, m_max=AG.M_MAX), indent=1), encoding="utf-8")
+        print(f"{name}: {stats['samples']} samples; agents cut {stats['agents_dropped']} (max {stats['max_agents']}), "
+              f"samples with map tokens cut {stats['samples_map_cut']} (max {stats['max_map']} tokens)", flush=True)
+    print(f"tensorized in {time.time() - t0:.0f} s", flush=True)
+
+
+def load_tensors(out, names, every=1, limit=0):
+    """Concatenated arrays of some recordings plus 'drive' (position in names); every / limit thin
+    each recording (every k-th sample, then the first limit of those)."""
+    acc = {}
+    for d, name in enumerate(names):
+        z = np.load(pathlib.Path(out) / f"{name}.npz")
+        sel = np.arange(len(z["index"]))[::max(1, every)]
+        if limit:
+            sel = sel[:limit]
+        for k in z.files:
+            acc.setdefault(k, []).append(z[k][sel])
+        acc.setdefault("drive", []).append(np.full(len(sel), d, np.int32))
+    return {k: np.concatenate(v) for k, v in acc.items()}
+
+
+# ---- train ----------------------------------------------------------------------------------------
+def _batch(data, idx, device):
+    import torch
+    from bev.agent_net import INPUTS
+    out = {}
+    for k in INPUTS + ("a_box", "fut", "fmask"):
+        t = torch.from_numpy(np.ascontiguousarray(data[k][idx]))
+        out[k] = (t.float() if t.dtype == torch.float16 else t).to(device, non_blocking=True)
+    return out
+
+
+def predict(net, data, device, amp_dtype, batch=64):
+    """traj [N, A, K, T, 2] float32 and mode probabilities [N, A, K] of every sample."""
+    import torch
+    from bev.agent_net import INPUTS
+    net.eval()
+    trajs, probs = [], []
+    with torch.no_grad():
+        for b0 in range(0, len(data["index"]), batch):
+            b = _batch(data, np.arange(b0, min(len(data["index"]), b0 + batch)), device)
+            with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
+                traj, logits = net(*[b[k] for k in INPUTS])
+            trajs.append(traj.float().cpu().numpy())
+            probs.append(torch.softmax(logits.float(), -1).cpu().numpy())
+    net.train()
+    return np.concatenate(trajs), np.concatenate(probs)
+
+
+def validate(net, data, device, amp_dtype, batch=64):
+    import torch
+    from bev.agent_net import INPUTS, loss_fn, target_mask
+    net.eval()
+    tot, n = 0.0, 0
+    ade, fde = [], []
+    with torch.no_grad():
+        for b0 in range(0, len(data["index"]), batch):
+            b = _batch(data, np.arange(b0, min(len(data["index"]), b0 + batch)), device)
+            with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
+                traj, logits = net(*[b[k] for k in INPUTS])
+            tm = target_mask(b["a_box"], b["a_mask"], b["fmask"])
+            loss, _ = loss_fn(traj.float(), logits.float(), b["fut"], b["fmask"], tm)
+            w = int(tm.sum())
+            tot += float(loss) * w
+            n += w
+            a, f = AG.displacement(traj.float().cpu().numpy(), b["fut"].cpu().numpy(), b["fmask"].cpu().numpy())
+            sel = tm.cpu().numpy()
+            ade.append(a[sel].min(-1))
+            fde.append(f[sel].min(-1))
+    net.train()
+    ade, fde = np.concatenate(ade), np.concatenate(fde)
+    full = np.isfinite(fde)
+    return tot / max(1, n), {"min_ade": float(np.nanmean(ade)), "min_fde": float(fde[full].mean()) if full.any() else None,
+                             "miss": float((fde[full] > AG.MISS_M).mean()) if full.any() else None}
+
+
+def train(args):
+    import torch
+    from bev.agent_net import INPUTS, AgentForecaster, loss_fn, parameter_count, target_mask
+    from bev.train_world import AMP_DTYPES, game_running, lr_at, set_tf32
+    from devices import describe, pick
+    run = pathlib.Path(args.run)
+    run.mkdir(parents=True, exist_ok=True)
+    logf = open(run / "train.log", "a", encoding="utf-8")
+
+    def log(*parts):
+        line = time.strftime("%H:%M:%S ") + " ".join(str(p) for p in parts)
+        print(line, flush=True)
+        logf.write(line + "\n")
+        logf.flush()
+
+    if args.device != "cpu" and game_running():
+        log("eurotrucks2.exe is running: not starting on the GPU (--device cpu runs beside it)")
+        return YIELD_EXIT
+    device = pick(args.device, log)
+    if device.type == "cpu":
+        torch.set_num_threads(args.threads)
+    amp_dtype = AMP_DTYPES[args.amp_dtype] if device.type == "cuda" and not args.no_amp else None
+    if device.type == "cuda":
+        set_tf32(not args.no_tf32)
+    torch.manual_seed(args.seed)
+    val_names = [v for v in args.val.split(",") if v]
+    names = sorted(p.stem for p in pathlib.Path(args.tensors).glob("*.npz"))
+    train_names = [n for n in names if n not in val_names]
+    t0 = time.time()
+    tr = load_tensors(args.tensors, train_names, args.train_every, args.train_limit)
+    va = load_tensors(args.tensors, val_names, args.val_every, args.val_limit)
+    log(f"device {describe(device)}, amp {args.amp_dtype if amp_dtype else 'off'}; train {len(tr['index'])} samples from "
+        f"{len(train_names)} recordings, validation {len(va['index'])} from {val_names}; loaded in {time.time() - t0:.1f} s")
+    net = AgentForecaster(d=args.d, layers=args.layers, heads=args.heads, modes=args.modes, neighbours=args.neighbours).to(device)
+    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.wd, fused=device.type == "cuda")
+    per_epoch = len(tr["index"]) // args.batch
+    total = per_epoch * args.epochs
+    config = {k.replace("-", "_"): v for k, v in vars(args).items()}
+    config.update(train=train_names, val_names=val_names, n_train=len(tr["index"]), n_val=len(va["index"]),
+                  arch=net.arch, n_params=parameter_count(net))
+    state = {"epoch": 0, "batch": 0, "step": 0, "best_val": math.inf, "train_s": 0.0, "config": config, "peak_mib": 0.0}
+    if args.resume and (run / "last.pt").exists():
+        ck = torch.load(run / "last.pt", map_location="cpu", weights_only=False)
+        net.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        state.update({k: v for k, v in ck["state"].items() if k != "config"})
+        log(f"resumed at epoch {state['epoch']} batch {state['batch']}")
+    (run / "config.json").write_text(json.dumps(config, indent=1), encoding="utf-8")
+    log(f"AgentForecaster {net.arch}, {config['n_params'] / 1e6:.2f} M parameters; {per_epoch} batches of {args.batch} per epoch, {args.epochs} epochs")
+
+    def save(name):
+        if device.type == "cuda":
+            state["peak_mib"] = max(state["peak_mib"], torch.cuda.max_memory_allocated(device) / 2**20)
+        tmp = run / (name + ".tmp")
+        torch.save({"model": {k: v.detach().cpu() for k, v in net.state_dict().items()}, "opt": opt.state_dict(),
+                    "state": state}, tmp)
+        tmp.replace(run / name)
+
+    def step_loss(b):
+        with torch.autocast(device.type, dtype=amp_dtype or torch.float32, enabled=amp_dtype is not None):
+            traj, logits = net(*[b[k] for k in INPUTS])
+        tm = target_mask(b["a_box"], b["a_mask"], b["fmask"])
+        return loss_fn(traj.float(), logits.float(), b["fut"], b["fmask"], tm, w_cls=args.w_cls)
+
+    last_check = time.time()
+    net.train()
+    while state["epoch"] < args.epochs:
+        epoch = state["epoch"]
+        g = torch.Generator().manual_seed(args.seed * 1000003 + epoch)
+        order = torch.randperm(len(tr["index"]), generator=g).numpy()
+        t_ep = time.time()
+        sums = torch.zeros(4, dtype=torch.float64, device=device)
+        n_b = 0
+        while state["batch"] < per_epoch:
+            idx = np.sort(order[state["batch"] * args.batch:(state["batch"] + 1) * args.batch])
+            b = _batch(tr, idx, device)
+            for group in opt.param_groups:
+                group["lr"] = lr_at(state["step"], total, args.lr, args.warmup)
+            loss, (reg, cls, ade) = step_loss(b)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            sums += torch.stack([loss.detach(), reg, cls, ade]).double()
+            n_b += 1
+            state["batch"] += 1
+            state["step"] += 1
+            if state["step"] % args.log_every == 0:
+                s = (sums / n_b).tolist()
+                log(f"epoch {epoch} batch {state['batch']}/{per_epoch} loss {s[0]:.4f} (reg {s[1]:.4f} cls {s[2]:.4f}) "
+                    f"minADE {s[3]:.3f} m, {n_b * args.batch / (time.time() - t_ep):.1f} samples/s")
+            if device.type == "cuda" and time.time() - last_check >= args.game_check_s:
+                last_check = time.time()
+                if game_running():
+                    state["train_s"] += time.time() - t_ep
+                    save("last.pt")
+                    log(f"eurotrucks2.exe started: saved last.pt at epoch {epoch} batch {state['batch']}")
+                    return YIELD_EXIT
+        state["train_s"] += time.time() - t_ep
+        val_loss, val_m = validate(net, va, device, amp_dtype)
+        s = (sums / max(1, n_b)).tolist()
+        rec = {"epoch": epoch, "train_loss": s[0], "train_reg": s[1], "train_cls": s[2], "train_min_ade": s[3],
+               "val_loss": val_loss, **{f"val_{k}": v for k, v in val_m.items()}, "train_s": round(state["train_s"], 1),
+               "epoch_s": round(time.time() - t_ep, 1),
+               "peak_mib": round(torch.cuda.max_memory_allocated(device) / 2**20, 1) if device.type == "cuda" else 0}
+        with open(run / "metrics.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        log(f"epoch {epoch} done: train {s[0]:.4f} val {val_loss:.4f} minADE {val_m['min_ade']:.3f} minFDE {val_m['min_fde']} "
+            f"miss {val_m['miss']} ({rec['epoch_s']} s)")
+        state["epoch"] += 1
+        state["batch"] = 0
+        if val_loss < state["best_val"]:
+            state["best_val"] = val_loss
+            save("best.pt")
+        save("last.pt")
+    log(f"done: {state['train_s'] / 60:.1f} min of training, peak GPU {state['peak_mib']:.0f} MiB")
+    return 0
+
+
+def load_model(path, device):
+    import torch
+    from bev.agent_net import from_arch
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    net = from_arch(ck["state"]["config"]["arch"])
+    net.load_state_dict(ck["model"])
+    return net.to(device).eval(), ck["state"]
+
+
+# ---- eval -----------------------------------------------------------------------------------------
+GROUPS = ("all", "moving", "standing", "in_grid")
+
+
+def agent_groups(data, tm):
+    v = data["a_feat"][..., 12].astype(np.float32) * 10.0
+    x, y = data["a_pose"][..., 0], data["a_pose"][..., 1]
+    inside = (x >= G.X_MIN) & (x < G.X_MAX) & (y >= G.Y_MIN) & (y < G.Y_MAX)
+    return {"all": tm, "moving": tm & (v >= O.LineSettings.stopped_mps), "standing": tm & (v < O.LineSettings.stopped_mps),
+            "in_grid": tm & inside}
+
+
+def agent_table(data, traj, prob):
+    """Per-agent measures of the model (K modes and its most probable one), constant velocity and line."""
+    tm = data["a_mask"] & (data["a_box"][..., 2] >= 0) & data["fmask"].any(-1)
+    ade, fde = AG.displacement(traj, data["fut"], data["fmask"])
+    top = prob.argmax(-1)[..., None]
+    cv_ade, cv_fde = AG.displacement(AG.constant_velocity(data["a_pose"], data["a_feat"]), data["fut"], data["fmask"])
+    methods = {"model_minK": (ade.min(-1), fde.min(-1)),
+               "model_top1": (np.take_along_axis(ade, top, -1)[..., 0], np.take_along_axis(fde, top, -1)[..., 0]),
+               "constant_velocity": (cv_ade[..., 0], cv_fde[..., 0]),
+               "line_minH": (data["line_ade"].astype(np.float64), data["line_fde"].astype(np.float64))}
+    out = {}
+    for g, sel in agent_groups(data, tm).items():
+        full = sel & np.isfinite(fde[..., 0])
+        row = {"agents": int(sel.sum()), "agents_6s": int(full.sum())}
+        for m, (a, f) in methods.items():
+            ok = full & np.isfinite(f)
+            row[m] = {"min_ade": float(np.nanmean(a[sel])) if sel.any() else None,
+                      "min_fde": float(f[ok].mean()) if ok.any() else None,
+                      "miss_2m": float((f[ok] > AG.MISS_M).mean()) if ok.any() else None}
+        out[g] = row
+    line_set = tm & np.isfinite(data["line_ade"])
+    out["line_coverage"] = float(line_set.sum() / max(1, tm.sum()))
+    return out
+
+
+_readers = {}
+
+
+def _count_job(args):
+    folder, k, traj, prob, pose, box, valid, corridor_bits = args
+    if folder not in _readers:
+        _readers[folder] = cache.Reader(folder)
+    inputs, target, known = _readers[folder][k]
+    p = AG.rasterize_modes(traj, prob, pose, box, valid)
+    truth = target[:, 0]
+    fresh = (known > 0.5) & ~O.occupied_now(inputs)
+    corridor = None
+    if corridor_bits is not None:
+        corridor = np.unpackbits(corridor_bits, count=G.ROWS * G.COLS).reshape(G.ROWS, G.COLS).astype(bool)
+    out = np.zeros((len(THRESHOLDS), len(COUNTS), G.FUTURE_STEPS), np.int32)
+    for t, thr in enumerate(THRESHOLDS):
+        pred = p > thr
+        out[t, 0], out[t, 1] = O.iou_counts(pred, truth, known)
+        if corridor is not None:
+            out[t, 2], out[t, 3], out[t, 4] = O.corridor_counts(pred, truth, known, corridor)
+        out[t, 5], out[t, 6] = O.iou_counts(pred, truth, fresh)
+    return out
+
+
+def raster_counts(root, names, data, traj, prob, jobs, corridor=None):
+    """[T, N, len(COUNTS), S] for the samples of data (corridor: per sample packed bits or None)."""
+    work = []
+    for i in range(len(data["index"])):
+        folder = str(pathlib.Path(root) / names[data["drive"][i]])
+        work.append((folder, int(data["index"][i]), traj[i], prob[i], data["a_pose"][i], data["a_box"][i],
+                     data["a_mask"][i], None if corridor is None else corridor[i]))
+    with multiprocessing.Pool(max(1, jobs), initializer=_below_normal) as pool:
+        res = pool.map(_count_job, work, chunksize=4)
+    return np.stack(res, 1)
+
+
+def eval_stage(args):
+    import torch
+    from bev.train_world import AMP_DTYPES, game_running
+    from devices import describe, pick
+    run = pathlib.Path(args.run)
+    out_dir = run / "eval"
+    out_dir.mkdir(exist_ok=True)
+    name = args.device
+    if name == "auto" and game_running():
+        name = "cpu"
+        print("the game is running: the model runs on the CPU", flush=True)
+    device = pick(name)
+    if device.type == "cpu":
+        torch.set_num_threads(args.threads)
+    amp_dtype = AMP_DTYPES["bf16"] if device.type == "cuda" else None
+    net, state = load_model(run / args.checkpoint, device)
+    cfg = state["config"]
+    steps = [O.horizon_index(h) for h in O.HORIZONS_S]
+    t0 = time.time()
+    rng = np.random.default_rng(args.seed)
+    calib = load_tensors(cfg["tensors"], cfg["train"])
+    pick_ = np.sort(rng.choice(len(calib["index"]), size=min(args.calib, len(calib["index"])), replace=False))
+    calib = {k: v[pick_] for k, v in calib.items()}
+    traj, prob = predict(net, calib, device, amp_dtype)
+    c = raster_counts(args.root, cfg["train"], calib, traj, prob, args.jobs)
+    mean_iou = [float(np.mean(_iou(c[t], steps))) for t in range(len(THRESHOLDS))]
+    threshold = THRESHOLDS[int(np.argmax(mean_iou))]
+    (out_dir / "threshold.json").write_text(json.dumps({"checkpoint": args.checkpoint, "calib_samples": int(len(pick_)),
+                                                        "thresholds": THRESHOLDS, "mean_iou": mean_iou, "threshold": threshold},
+                                                       indent=1), encoding="utf-8")
+    print(f"threshold {threshold} (mean IoU on {len(pick_)} training samples: "
+          + ", ".join(f"{t}: {v:.3f}" for t, v in zip(THRESHOLDS, mean_iou)) + f"), {time.time() - t0:.0f} s", flush=True)
+    for d, vname in enumerate(cfg["val_names"]):
+        base = np.load(pathlib.Path(args.baselines) / f"{vname}.baselines.npz")
+        data = load_tensors(cfg["tensors"], [vname])
+        pos = {int(k): i for i, k in enumerate(data["index"])}
+        keep = np.array([i for i, k in enumerate(base["index"]) if int(k) in pos])[::max(1, args.every)]
+        if args.limit:
+            keep = keep[:args.limit]
+        data = {k: v[[pos[int(base["index"][i])] for i in keep]] for k, v in data.items()}
+        t1 = time.time()
+        traj, prob = predict(net, data, device, amp_dtype)
+        t_model = time.time() - t1
+        every = raster_counts(args.root, [vname], data, traj, prob, args.jobs, base["corridor"][keep])
+        np.savez_compressed(out_dir / f"{vname}.agents.npz", base_rows=keep, index=data["index"], traj=traj.astype(np.float16),
+                            prob=prob.astype(np.float16), every=every, threshold=threshold)
+        print(f"{vname}: {len(keep)} samples; model {1000 * t_model / max(1, len(keep)):.1f} ms/sample on {describe(device)}, "
+              f"raster and counts {time.time() - t1 - t_model:.0f} s", flush=True)
+
+
+def report(args):
+    run = pathlib.Path(args.run)
+    out_dir = run / "eval"
+    cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
+    threshold = json.loads((out_dir / "threshold.json").read_text(encoding="utf-8"))["threshold"]
+    ti = THRESHOLDS.index(threshold)
+    steps = [O.horizon_index(h) for h in O.HORIZONS_S]
+    methods = {"model": []}
+    for b in BASELINES:
+        methods[b] = []
+    tags, every, datas, trajs, probs = [], [], [], [], []
+    for vname in cfg["val_names"]:
+        base = np.load(pathlib.Path(args.baselines) / f"{vname}.baselines.npz")
+        mod = np.load(out_dir / f"{vname}.agents.npz")
+        rows = mod["base_rows"]
+        methods["model"].append(mod["every"][ti])
+        every.append(mod["every"])
+        for b in BASELINES:
+            methods[b].append(base[b][rows])
+        tags.append(base["tags"][rows])
+        data = load_tensors(cfg["tensors"], [vname])
+        pos = {int(k): i for i, k in enumerate(data["index"])}
+        datas.append({k: v[[pos[int(k)] for k in mod["index"]]] for k, v in data.items()})
+        trajs.append(mod["traj"].astype(np.float32))
+        probs.append(mod["prob"].astype(np.float32))
+    methods = {k: np.concatenate(v) for k, v in methods.items()}
+    tags = np.concatenate(tags)
+    data = {k: np.concatenate([d[k] for d in datas]) for k in datas[0]}
+    agents = agent_table(data, np.concatenate(trajs), np.concatenate(probs))
+
+    groups = {"all": np.ones(len(tags), bool)}
+    for i, s in enumerate(O.SITUATIONS):
+        groups[s] = tags[:, i]
+    groups["none of these"] = ~tags.any(1)
+
+    def summary(c):
+        return {"iou": _iou(c, steps), "new_iou": _iou(c, steps, 5),
+                "corridor_occupied": [int(c[:, 2, k].sum()) for k in steps],
+                "miss_rate": [float(c[:, 3, k].sum() / c[:, 2, k].sum()) if c[:, 2, k].sum() else None for k in steps],
+                "false_per_sample": [float(c[:, 4, k].sum() / max(1, len(c))) for k in steps]}
+
+    res = {"val": cfg["val_names"], "threshold": threshold, "horizons_s": O.HORIZONS_S, "agents": agents, "groups": {}}
+    for g, sel in groups.items():
+        res["groups"][g] = {"samples": int(sel.sum()), **{m: summary(c[sel]) for m, c in methods.items()}}
+    a = res["groups"]["all"]
+    beats = {"miss": all(a["model"]["miss_rate"][i] < a["line"]["miss_rate"][i] for i in range(len(steps))
+                         if a["line"]["miss_rate"][i] is not None),
+             "new_iou": all(a["model"]["new_iou"][i] > a["line"]["new_iou"][i] for i in range(len(steps)))}
+    res["model_beats_line"] = beats
+    res["go"] = beats["miss"] and beats["new_iou"]
+    (out_dir / "report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+
+    hs = " | ".join(f"{h:g} s" for h in O.HORIZONS_S)
+    lines = [f"Held-out recordings: {', '.join(cfg['val_names'])}; {a['samples']} samples; raster threshold {threshold}.", "",
+             "### per agent (minimum over the K modes / the most probable mode / one / the `line` hypotheses)", "",
+             "| agents | method | minADE m | minFDE 6 s m | miss (FDE > 2 m) |", "|---|---|---:|---:|---:|"]
+    fmt = lambda v, f: "-" if v is None else f.format(v)
+    for g in GROUPS:
+        r = agents[g]
+        for m in ("model_minK", "model_top1", "constant_velocity", "line_minH"):
+            lines.append(f"| {g} ({r['agents']}, {r['agents_6s']} to 6 s) | {m} | {fmt(r[m]['min_ade'], '{:.2f}')} | "
+                         f"{fmt(r[m]['min_fde'], '{:.2f}')} | {fmt(r[m]['miss_2m'], '{:.1%}')} |")
+    lines += ["", f"`line` has hypotheses for {agents['line_coverage']:.1%} of the agents (the rest: none, e.g. kind 9).", ""]
+    for g, r in res["groups"].items():
+        lines += [f"### {g} ({r['samples']} samples)", "", f"| method | measure | {hs} |", "|---|---|" + "---:|" * len(steps)]
+        for m in ("model",) + BASELINES:
+            lines.append(f"| {m} | IoU | " + " | ".join(f"{v:.3f}" for v in r[m]["iou"]) + " |")
+            lines.append(f"| {m} | new IoU | " + " | ".join(f"{v:.3f}" for v in r[m]["new_iou"]) + " |")
+            lines.append(f"| {m} | corridor missed | " + " | ".join("-" if v is None else f"{v:.1%}" for v in r[m]["miss_rate"]) + " |")
+            lines.append(f"| {m} | corridor false cells/sample | " + " | ".join(f"{v:.1f}" for v in r[m]["false_per_sample"]) + " |")
+        lines.append("| truth | corridor occupied cells | " + " | ".join(str(v) for v in r["model"]["corridor_occupied"]) + " |")
+        lines.append("")
+    e = np.concatenate(every, 1)
+    lines += ["### model at every threshold (all; the threshold comes from training samples)", "",
+              f"| threshold | IoU {hs} | new IoU {hs} | corridor missed {hs} | corridor false cells/sample {hs} |", "|---|---|---|---|---|"]
+    for t, thr in enumerate(THRESHOLDS):
+        r = summary(e[t])
+        lines.append(f"| {thr} | " + " ".join(f"{v:.3f}" for v in r["iou"]) + " | " + " ".join(f"{v:.3f}" for v in r["new_iou"]) + " | "
+                     + " ".join("-" if v is None else f"{v:.1%}" for v in r["miss_rate"]) + " | "
+                     + " ".join(f"{v:.1f}" for v in r["false_per_sample"]) + " |")
+    lines += ["", f"Model beats `line` (corridor misses / new IoU at every horizon): {json.dumps(beats)}; go: {res['go']}"]
+    (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("stage", choices=("tensorize", "train", "eval", "report"))
+    ap.add_argument("--run")
+    ap.add_argument("--root", default=str(GAME_ROOT), help="folders with samples.jsonl and bev_cache")
+    ap.add_argument("--tensors", default=str(TENSORS))
+    ap.add_argument("--names", default="", help="tensorize: recordings, comma separated (default: every one under --root)")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--jobs", type=int, default=6)
+    ap.add_argument("--val", default=",".join(VAL_DEFAULT))
+    ap.add_argument("--epochs", type=int, default=40)
+    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--lr", type=float, default=5e-4)
+    ap.add_argument("--wd", type=float, default=1e-4)
+    ap.add_argument("--warmup", type=int, default=300)
+    ap.add_argument("--d", type=int, default=128)
+    ap.add_argument("--layers", type=int, default=3)
+    ap.add_argument("--heads", type=int, default=4)
+    ap.add_argument("--modes", type=int, default=6)
+    ap.add_argument("--neighbours", type=int, default=32)
+    ap.add_argument("--w-cls", type=float, default=1.0)
+    ap.add_argument("--train-every", type=int, default=1)
+    ap.add_argument("--train-limit", type=int, default=0, help="per recording, after --train-every (smoke runs)")
+    ap.add_argument("--val-every", type=int, default=1)
+    ap.add_argument("--val-limit", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--no-amp", action="store_true")
+    ap.add_argument("--amp-dtype", default="bf16", choices=("bf16",), help="autocast type on CUDA (no GradScaler)")
+    ap.add_argument("--no-tf32", action="store_true")
+    ap.add_argument("--threads", type=int, default=4, help="CPU threads when the device is the CPU")
+    ap.add_argument("--log-every", type=int, default=50)
+    ap.add_argument("--game-check-s", type=float, default=20.0)
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
+    ap.add_argument("--checkpoint", default="best.pt")
+    ap.add_argument("--baselines", default=str(HERE.parent / "runs" / "bev" / "wm" / "a_cv" / "eval"),
+                    help="folder with bev.eval_world's <recording>.baselines.npz")
+    ap.add_argument("--calib", type=int, default=600)
+    ap.add_argument("--every", type=int, default=1, help="eval: every k-th held-out sample (smoke runs)")
+    ap.add_argument("--limit", type=int, default=0, help="eval: at most this many per held-out recording")
+    args = ap.parse_args(argv)
+    if args.stage == "tensorize":
+        names = [n for n in args.names.split(",") if n] or sorted(p.name for p in pathlib.Path(args.root).iterdir()
+                                                                   if (p / "samples.jsonl").exists())
+        tensorize(args.root, pathlib.Path(args.tensors), names, args.jobs, args.force)
+        return 0
+    if not args.run:
+        ap.error("--run is required")
+    if args.stage == "train":
+        return train(args)
+    if args.stage == "eval":
+        eval_stage(args)
+    else:
+        report(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
