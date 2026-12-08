@@ -212,7 +212,7 @@ try
                         if (write.Keep) inFile!.Write(output, ++revision, write.Info);
                         else {RollingLane.WriteNone(output, ++revision, write.Info);inFile = null;}
                     }
-                    catch (Exception io) when (io is IOException or UnauthorizedAccessException) {Console.Error.WriteLine($"no lane file: {io.Message}");loss.Retry();}
+                    catch (Exception io) when (io is IOException or UnauthorizedAccessException or InvalidOperationException) {Console.Error.WriteLine($"no lane file: {io.Message}");loss.Retry();}
                 if (!loss.Keeping) foreach (var side in sides) side.Clear();
             }
         }
