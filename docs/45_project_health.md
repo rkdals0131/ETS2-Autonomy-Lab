@@ -250,6 +250,13 @@
   - 바꾼 것: 확정한 폭 하나 대신 두 후보를 매 0.1 s 다시 고릅니다. wide = 바깥 차로선 초과 ≤ 1.0 m 안에서 연석을 피하는 가장 작은 넓히기, own = 바깥 초과 ≤ 0.1 m. 바깥 공간에 차가 있거나 올 예정이면(GT 등속 예측, 최대 30 s) own, 1 s 비면 wide. 바꾸기는 새 경로의 시작이 3 m 넘게 앞일 때만(조향을 시작하기 전), 쓰는 경로 시작 3 m 전에 확정. turn conflicts가 켜져 있고 own의 트레일러가 wide보다 0.3 m 넘게 더 연석 밖이면 wide를 두고 C9이 기다림("the turn waits for the space"). 설정 `max_outer_m` 1.0, `own_lane_tolerance_m` 0.1, `kerb_wait_m` 0.3.
   - 시험: 손 기하(R 10, 차로 5 m에서 바깥 앞모서리 초과 −0.09 / 0.84 / 1.07 m)와 ±0.06 m 일치, 선택·전환 시험 4개, 기존 junction 24개·drive_logic Junction/TurnConflicts 28개 통과. plan 한 번 3.9 → 6–7 ms(게임 중). 작업 트리 전체 ctest 9/10: `FramePacerTest.AnIncompleteFrameWaitsTheSettleTime`이 게임 중 -j4 부하에서 실패, 단독 3/3 통과(타이밍 시험, 바뀐 파일과 무관).
   - 게임에서 볼 것: drive.log "body X m over the outer lane edge"가 1.0 m 이하인지, 차가 있을 때 "own lane …(… occupied: vehicle …)"로 바뀌는지, "waits for the space"가 잦으면 `kerb_wait_m`을 키움. 시뮬레이터 전후 비교 명령은 S100 보고(scratchpad `s100`)에 있습니다.
+- 2026-12-08 S99(야드 모형을 태그축 상태로, 굴절각 한계 맞추기, 야드 개입 기록) 병합 `dd67c83`, `afc1058`(설치는 게임 뒤).
+  - 모형: SDK `truck.wheel.lift`(0이면 내림, 없으면 접지)로 들 수 있는 비조향 축이 내려갔는지 보고 `RigModel::tag_axle_lowered()`/`RigModel{}`을 고릅니다. 궤적이 계획기의 모형 전체를 들고 가서 follower·Maneuver가 같은 모형을 씁니다. 주행 중 태그축이 바뀌면 멈추고 다시 계획합니다(replan 3회에 세지 않음). make-room과 구역 우회도 같은 모형.
+  - 한계: 후진 60°(`kReverseHitchLimitRad`)를 계획기와 Maneuver가 같이 씁니다. 계획기는 후진 상태를 57° 안에 두므로 61°에서 시작하면 먼저 전진하고, 길이 없으면 "over the 57 deg reverse limit: forward moves only from here"로 거절합니다(같은 후진 계획을 되풀이하던 것 없어짐). 전진은 max(60°, 계획 첫 굴절각 + 10°)까지.
+  - 기록: 야드 모드는 개입 기록을 epoch 전체(최대 900 s) 남기고, 표본마다 측정·계획 굴절각, follower 오차, segment, phase, plan id, replans, 원하는 steering unit을, at_end에 모형(tag 상태, L1, P, c, L2)과 바퀴별 lift를 남깁니다.
+  - 시험(기대값은 bag): 12-08 바퀴 상태 → lowered, u=−1 곡률 0.2200(기록 0.2195); 12-07 → raised, u=0.911에서 0.2280(기록 0.2335, −2.4 %). 14:00:24.5–33.3 재생 끝 굴절각 53.0°(기록 50.1°, 기준 3° 안이지만 여유 작음; raised로는 76.7°). lowered 모형 plant에서 plan 8 후진 56 m를 굴절각 오차 최대 10.8°로 끝까지(raised + 기록 feed-forward는 9.0 m에서 replan, 게임 8.8 m와 비슷). ros2 ctest 10/10. portable 17/18의 `ot_game_events` 실패는 작업 트리에 git 밖 `research/sdk/include`가 없어서입니다.
+  - 남은 것: L2는 고정 측정값(트레일러 축 구성으로 바꾸지 않음). 게임에서 "Yard: the tag axle is lowered: plans use L1 3.747 …" 줄과 후진 추종, 태그축을 바꿨을 때 다시 계획하는지 봐야 합니다. 그때까지는 태그축을 올리고 주차하는 것이 안전합니다.
+- 2026-12-08 S102(연결 꼬리 탐색: 꼬리 비용, 가장 싼 목표, 후진 꼬리 방향 변화 상한)와 꾸러미 A([47](47_gpu_resident_pipeline.md) 계측 코드, 결과가 바뀌지 않는지 확인, 게임 뒤 측정 스크립트) 띄움(작업 트리 둘).
 
 ## 남은 일
 
