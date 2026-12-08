@@ -24,6 +24,8 @@
 | `road.py` | 도로 일반 MPPI의 세계: 경로 좌표계, 정거장별 차로·회랑·기준 속도, 물체 가설과 시간 격자, 정지선 |
 | `planner.py` | 도로 일반 MPPI: 롤아웃, 분기, 씨앗 공급자, 비용, 분기 선택, 답 |
 | `test_road.py` | 도로 일반 MPPI 단위 시험(기대값은 손으로 푼 값) |
+| `fused.py` | 도로 일반 MPPI 비용을 고정 모양으로 맞춘 `torch.compile` 함수(CUDA에서 기본) |
+| `speed.py` | 녹화 장면으로 답과 풀이 시간 재기, 두 결과 비교(`python -m mppi.speed`) |
 
 ## 명령 (apps/learn에서)
 
@@ -189,7 +191,26 @@ sim_city의 장면(C7 v2) 하나마다 8 s 궤적 하나와 레버를 답합니�
 ```powershell
 # apps/learn에서
 .venv-cuda\Scripts\python -m unittest -v mppi.test_road          # 약 2초
+$env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_road   # 같은 비용 시험을 컴파일 경로로도(CUDA, 첫 컴파일 약 40 s)
 # 닫힌 고리(저장소 루트): apps/sim/README.md "통합 MPPI v1"
+```
+
+### 풀이 속도 (`fused.py`, `speed.py`)
+
+- **컴파일 경로**(`Config.compiled=1`, CUDA일 때 기본): 선 비용까지 포함한 단계 비용 전체가 `fused.step_costs` 하나의 `torch.compile` 함수입니다. 장면마다 크기가 달라 다시 컴파일하지 않도록 모양을 고정합니다.
+  - (s, d) 격자는 512 × 512 버퍼에 넣고 실제 크기를 함께 넘깁니다. 조회는 실제 경계에서 자릅니다(`grid_sample`의 border와 같음).
+  - 정거장 512개, 분기 9개, 같은 방향 가설 64개, 정지선 8개 × 창 4개까지 채웁니다. 빈 시간 격자는 81장의 0으로 바꿉니다.
+  - 이를 넘는 장면, CPU, `--set compiled=0`은 그 전의 eager 경로로 풉니다. eager 경로의 세계와 비용은 이 작업 시작 커밋과 비트까지 같습니다 ✔(녹화 장면 480개, 후처리를 바꾸기 전 커밋 ed97329에서 답·해시 480/480). 아래 후처리는 두 경로 모두 덧셈 순서가 달라졌습니다.
+  - 경로 (s, d) 격자의 가장 가까운 선분 찾기도 16,384칸씩 컴파일한 커널 하나입니다(선분 512개까지).
+- **첫 답**: 컴파일 캐시(`%TEMP%\torchinductor_<사용자>`)가 비었으면 첫 풀이가 45–73 s, 캐시가 있으면 4–6 s입니다 ✔(다른 GPU 작업과 겹친 측정). 트레일러 있음·없음은 그래프가 따로라 각각 처음 한 번 듭니다.
+- **후처리**: 갈래마다 표본을 한 줄로 채운 표(빈칸은 색인 −1)에서 정렬, 10번째로 싼 값까지의 퍼짐, softmax, 그리고 bmm 한 번으로 모든 갈래의 평균 입력·자세·속도·앞바퀴 각·비용 항을 냅니다. GPU→CPU 전송은 풀이마다 두 번입니다(세계의 경로 조회 한 번, 후처리 한 번).
+- **확인 방법**: `speed replay`는 실행마다 새 planner로 장면을 순서대로 풉니다(자식과 같음). `compare`는 같은 답, 같은 해시(모든 갈래 평균 입력과 plan의 float32 값), 같은 갈래·레버의 수와 제어 차의 최대를 냅니다. 컴파일 경로는 덧셈 순서가 달라 비트까지 같지는 않습니다. 시작 커밋 대비 갈래·레버 480/480이 같고, 조향 차 최대 8e-5(applied), 가속 차 최대 0.0039 m/s²입니다 ✔.
+
+```powershell
+# apps/learn에서. 장면 자르기(실행의 policy_scenes.jsonl.gz:<처음>:<개수>), 풀기, 비교
+.venv-cuda\Scripts\python -m mppi.speed slice --out scenes.jsonl.gz --src <run>\policy_scenes.jsonl.gz:800:60 ...
+.venv-cuda\Scripts\python -m mppi.speed replay --scenes scenes.jsonl.gz --out a.jsonl.gz --summary a.json [--set compiled=0]
+.venv-cuda\Scripts\python -m mppi.speed compare a.jsonl.gz b.jsonl.gz
 ```
 
 시험(`test_road.py`): 여유 1/2/3/3 s, 직선·반지름 20 m 호의 (s, d), 옆 차로와 가장자리, 지연·변화율 한도·가속 지연·정지 고정, 시간 격자의 정확·여유 칸, 신호·경로 끝 정지선, 분기 유지, `allocate`(34/33/33, 25/25/50, 0/25/75), 더미 공급자의 표본 몫(200개에서 0/50/150, 다음 호출 50/50/100), 이어 붙이기, 양보 분기는 교차 가설이 있을 때만(목표 37.0), 황색·곧 황색인 신호의 서기 목표 43.2(녹색 20 s는 없음), 속도 씨앗(정지 출발 1.0, 서기 −3.38105, 목표 앞 −1.5), 답의 제어 길이(81/80)와 첫 조향 0.1, 속도 기준 경사(서 있기 521.64, 1 m/s² 가속 0), 뒤차·뒤에서 합류하는 차는 물체 비용 0·교차 차는 3000 이상, 적색 끝 뒤 1 s(22920과 0), 앞 범퍼 뒤 목표는 앞 범퍼(5.2), 직선 자유 주행·정지선 앞 서기.
