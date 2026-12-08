@@ -1024,6 +1024,20 @@ pixi run python apps/sim/python/closed_loop.py run --plan apps/sim/out/s94-dagge
   - 앞차 거리·상대 속도를 경로 기준으로 미리 계산한 입력(망이 32개 물체 가운데 앞차를 고르지 않아도 되게)을 넣을지 봅니다.
   - 열린 고리 지표에 앞차 상황(`following`)과 적색 정지 장면만의 세로 오차를 따로 내어, 닫힌 고리 전에 이 실패를 거를 수 있는지 봅니다.
 
+## 실행 시간 측정 (`profile_chain.py`, docs/47 꾸러미 A)
+
+- **기록되는 것**(결과 파일은 그대로이고, 시간만 따로 남습니다)
+  - `sim_city`: `metrics.json`의 `phase_ms`(그래프 읽기, reset과 그 안의 provider 시작, 장면 만들기와 그 안의 정책 호출, 첫 정책 호출, 끝에 쓰는 표본)와 실행 로그의 `Time:` 줄. 단계 안의 비용은 전부터 있던 `cost_ms`입니다.
+  - `traj_policy.py`: `policy.log` 끝의 `policy timing:` 줄(시작, 장면 기다림, 해석, 정책 안의 tensorize·forward·rows, 답 쓰기, dump; 초).
+  - `closed_loop.py run`: `<out>/run_times.jsonl`(실행마다 시작·끝·시작 때 돌던 수·gzip)과 단계마다 한 줄.
+  - `traj train --profile`: epoch마다 배치 만들기·forward·backward·optimizer·검증 초(단계마다 GPU 동기화, 그래서 느려짐). `traj cache`: `timing.json`(파일마다 읽기·해석·tensorize).
+- **보기**: `py -3 apps/sim/python/profile_chain.py runs apps/sim/out/s94-dagger`(옛 배치는 로그 파일 시각으로 실행 시간을 잡고, 그래프·reset·표본 시간은 "outside"에 들어감), `… train <train.json>`, `… cache <캐시 폴더>`.
+- **고정 작업량**(게임이 꺼져 있을 때만, 약 20–25분): plan-a 앞 20 실행을 10개씩·1개씩, `r2u-100k` 닫힌 고리 36 실행, r2u 학습 3 epoch 두 번(분할을 GPU에 올림·안 올림), 1개씩 돌린 실행의 캐시, 정책 망 배치 1·10·32 시간. 결과는 `<out>/report.md`입니다.
+
+```bash
+pixi run python apps/sim/python/profile_chain.py measure --exe <빌드>/sim_city.exe --out apps/sim/out/profile-a
+```
+
 ## 파일 (실제 지도 시뮬레이터)
 
 | 파일 | 내용 |
@@ -1042,4 +1056,5 @@ pixi run python apps/sim/python/closed_loop.py run --plan apps/sim/out/s94-dagge
 | `python/city_batch.py` | S42: 띠·시드·옵션 목록(plan), 병렬 실행(run: 기본 2개, 낮은 우선순위, 끝난 것 건너뜀), 요약(summary: 끝 이유, 실시간 대비, 차선 변경 줄); S54: `plan --common-args`, `run --drop-samples` |
 | `python/turn_scenes.py` | S51: 연구 사례 띠, 좁은 회전 장면 계획(맞은편 차 놓기), 전후 실행(`run`, `both`), 회전 요약과 비교; S54: `run --set line`, `--sim-args`, `identity`, `table`, 교착·AI 대기·C9 시간 요약 |
 | `python/test_city_strips.py` | S42: 위 두 도구의 시험(합성 띠, 게임·provider 없음). ctest 이름 `StripTools` |
-| `python/traj_policy.py`, `python/closed_loop.py` | S91: `--traj-policy`의 정책(replay, route_cv, rule_stop, net), 닫힌 고리 평가의 계획·실행·요약; S93–S94: `dagger`(`--handover`, `--seed-offset`), `plan --policy-args`, `run --cwd`, 계획의 `dir` |
+| `python/traj_policy.py`, `python/closed_loop.py` | S91: `--traj-policy`의 정책(replay, route_cv, rule_stop, net), 닫힌 고리 평가의 계획·실행·요약; S93–S94: `dagger`(`--handover`, `--seed-offset`), `plan --policy-args`, `run --cwd`, 계획의 `dir`; 정책·실행 시간 기록 |
+| `python/profile_chain.py`, `python/test_profile_chain.py` | 닫힌 고리·DAgger 사슬의 실행 시간 표(`runs`, `train`, `cache`, `forward`)와 고정 작업량 측정(`measure`, 게임이 꺼져 있을 때) |
