@@ -17,6 +17,7 @@
 //            [--turn-predictor velocity|line|intent (drive_speed's turn_predictor; default L3's)]
 //            [--junction-c9 (the planner's junction_c9: the junction entry on C9 and its speed cap)]
 //            [--inside-yield-decel 3 (C9's inside_yield_decel_mps2, m/s^2; 0 off; default L3's)]
+//            [--first-yield-decel 1 (C9's first_yield_decel_mps2, m/s^2; 0 off; default L3's)]
 //            [--make-room (reverse along the driven path when the AI waits in front at a turn)]
 //            [--ai-ego-timing game|s47 (the AI times the truck for right of way as game 1.62.3.3 times the player;
 //             s47: as an AI vehicle)] [--ai-ego-far-m 5] [--ai-ego-accel 0.7] [--ai-ego-margin-s 2] [--ai-move-aside 1 (0: no move
@@ -95,6 +96,7 @@ int main(int argc,char** argv) {
         cfg.lateral=get("--lateral","drive");cfg.junction_paths=opt.count("--junction-paths")>0;cfg.turn_conflicts=opt.count("--turn-conflicts")>0;cfg.overtake_policy=get("--overtake","confirm");
         cfg.lane_departure_s=std::stod(get("--lane-departure-s","1"));
         cfg.turn_predictor=get("--turn-predictor");cfg.junction_c9=opt.count("--junction-c9")>0;cfg.make_room=opt.count("--make-room")>0;if(opt.count("--inside-yield-decel")) cfg.inside_yield_decel=std::stod(opt.at("--inside-yield-decel"));
+        if(opt.count("--first-yield-decel")) cfg.first_yield_decel=std::stod(opt.at("--first-yield-decel"));
         if(!cfg.turn_predictor.empty() && cfg.turn_predictor!="velocity" && cfg.turn_predictor!="line" && cfg.turn_predictor!="intent")
             throw std::runtime_error("--turn-predictor is velocity, line or intent");
         {

@@ -101,6 +101,7 @@ junction_turn::Settings turn_settings(const CityConfig& cfg) {
     junction_turn::Settings s;
     s.cap=driving_style::junction_cap(city_style(cfg),s.cap);
     if(std::isfinite(cfg.inside_yield_decel)) s.speed.inside_yield_decel_mps2=cfg.inside_yield_decel;
+    if(std::isfinite(cfg.first_yield_decel)) s.speed.first_yield_decel_mps2=cfg.first_yield_decel;
     return s;
 }
 control::MakeRoomSettings make_room_settings() {

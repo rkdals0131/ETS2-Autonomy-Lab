@@ -77,7 +77,7 @@ struct Prediction {
     std::vector<Actor> actors;
     std::vector<Hypothesis> hypotheses;   // several per vehicle (branches, a standing one's stay and launch)
     // Beyond docs/43: the overlap test's growth and the time margin the decision keeps (PredictSettings').
-    double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2;
+    double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2,margin_max_s=3;
     const Actor* actor(std::uint64_t id) const {
         for(const auto& a:actors) if(a.id==id) return &a;
         return nullptr;
@@ -100,7 +100,7 @@ struct PredictContext {          // what is there; the rest stays empty
 struct PredictSettings {
     std::string predictor="velocity";
     double dt_s=.25,horizon_s=30,stopped_mps=.5,standing_s=2,launch_mps2=1.5,waiting_m=15;
-    double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2;
+    double grow_along_m=2,grow_side_m=.5,margin_s=1,margin_per_s=.2,margin_max_s=3;
     // Beyond docs/43:
     double launch_max_mps=13.9;
     double line_match_m=2.5,line_heading_deg=30,line_ahead_m=40;

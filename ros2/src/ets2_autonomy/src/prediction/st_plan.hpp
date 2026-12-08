@@ -6,12 +6,16 @@
 // grown by the sweep's tractor_margin_m, the trailer as it is), where the box (not grown) reaches out of
 // the own lane's band: a vehicle wholly inside it is the ACC's lead, not a cell. Consecutive boxes of a
 // hypothesis that overlap make one cell: the reference point's s range [s_lo, s_hi] over those boxes,
-// the time [t_in, t_out]; margin_s = margin_s + margin_per_s t_in. A cell still overlapping at the
-// hypothesis' last box (a standing vehicle that stays) has no end: t_out infinite. Cells of poses the
+// the time [t_in, t_out]; margin_s = margin_s + margin_per_s t_in, at most margin_max_s. A cell still
+// overlapping at the hypothesis' last box has no end (t_out infinite) only when that box stands (a standing
+// vehicle that stays, one braking to a stop there); a moving one ends at the horizon. Cells of poses the
 // truck has passed (s_hi before it: a sweep that starts behind the truck) are left out, s_lo clipped to it.
 // A profile s(t) of the reference point (0.1 s steps) conflicts with a cell when the time it is in
 // [s_lo, s_hi] meets [t_in - margin, t_out + margin] (not there within the horizon: only a cell
-// without an end). A cell whose vehicle has priority (Theirs; turns:
+// without an end), unless it is in that range by first_by: a moving vehicle (faster than
+// interaction.moving_mps, not accelerating more than interaction.moving_accel_mps2) whose cell has an end
+// and that could still stop before it at first_yield_decel_mps2 then (first_by = t_in - margin -
+// speed / (2 first_yield_decel_mps2) - launch_delay_s, the truck's lag behind its profile) lets the truck go first. A cell whose vehicle has priority (Theirs; turns:
 // always, the truck leaves its lane) may only be passed before by leaving it before t_in - margin, which
 // is the same test. A cell the truck has priority in (Ours) counts only when its vehicle could not stop
 // for it at 2.5 m/s^2 or less (speed / (2 t_in), the defence of docs/43, who goes first).
@@ -77,7 +81,8 @@ struct StConflict {
     Space space=Space::Unknown;  // where they meet
     double s_lo=0,s_hi=0;        // the truck's reference point s range overlapping the box (EgoSweep::s)
     double t_in=0,t_out=0;       // the first and last time that range is taken (s from now), without the margin
-    double margin_s=0;           // margin_s + margin_per_s t_in
+    double margin_s=0;           // margin_s + margin_per_s t_in, at most margin_max_s
+    double first_by=-INFINITY;   // a profile in [s_lo, s_hi] by this time (from now) goes first (decide fills it)
     // Beyond docs/43:
     std::uint64_t front=0;       // the vehicle's combination front (the interaction's other)
     bool yields=false;           // the hypothesis yields
@@ -170,6 +175,10 @@ struct SpeedSettings {
     // In the space, a vehicle that can stop before the cell at this deceleration or less does not stop the truck: the game's
     // AI stops for a truck in its path (external: 1.62.3.3 measured -4.2 to -4.8 m/s^2 for a turning truck). 0: off.
     double inside_yield_decel_mps2=3;
+    // Before the space, the truck goes first into a cell whose moving vehicle could still stop before it at this deceleration or
+    // less (the header's first_by): the game's AI stops for the truck in its path (external: 1.62.3.3 measured 0.8-1.2 m/s^2 at a
+    // roundabout). 0: off.
+    double first_yield_decel_mps2=1;
 };
 
 // The truck's own decelerations above (its stops, Wait's limit, Slow's, the approach cap's) times factor
@@ -282,6 +291,7 @@ namespace detail {
 inline bool meets(const Profile& pr,const StConflict& c) {
     const double in=pr.reach(c.s_lo);
     if(!std::isfinite(in)) return !std::isfinite(c.t_out);   // not there within the horizon: after a cell that ends
+    if(in<=c.first_by) return false;
     const double out=pr.reach_past(c.s_hi);
     return in<=c.t_out+c.margin_s && out>=c.t_in-c.margin_s;
 }

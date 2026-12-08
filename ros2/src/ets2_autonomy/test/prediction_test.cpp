@@ -428,3 +428,68 @@ TEST(Interaction,CreepsAreCountedPerTurn) {
     EXPECT_EQ(ia.creeps,1);
     EXPECT_EQ(ia.phase,pr::Interaction::None);
 }
+
+// Turn waits of the drive of 2026-12-08 13:28 (bag 20261208-132816-b7063dfc), each vehicle placed on the oncoming lane so that
+// its cell begins when the logged one did, at its logged speed; the expected plan is what the GT traffic showed.
+namespace {
+// A car on the oncoming lane (y 3, heading -x): in this scene its grown box first meets the truck's space with the car at
+// about x 109, so a car at arrive_x + v t has its cell begin about t on (each test checks t_in against the logged value).
+constexpr double arrive_x=109;
+TrafficObject cruising(uint64_t id,double x,double speed) {auto o=car(id,x,3,pi,speed);o.accel=0;return o;}
+const pr::StConflict* cell_of(const pr::SpeedDecision& d,uint64_t id) {
+    for(const int i:d.live) if(d.conflicts[size_t(i)].front==id) return &d.conflicts[size_t(i)];
+    return nullptr;
+}
+} // namespace
+
+// 13:29:12.5, turn 4e20e164828f2618: the truck at the wait, vehicle 2161667113808 at 13.9 m/s, its cell in 15.5-17.0 s. In
+// the GT it never came within the truck's later body in the next 30 s: the truck does not wait for it. Vehicle
+// 2162010901120 at 13.7 m/s 3.0 s away (same tick) would need 13.7 / (2 * 3.0) = 2.3 m/s^2 to stop before the truck's path:
+// a near conflict, still a wait.
+TEST(SpeedDecision,AFarMovingVehicleThatCanStopLetsTheTruckGoFirst) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=0;in.s_now=w.wait_s;in.caps={{0.f,3.f}};in.what="turn x";
+    const auto decide=[&](const TrafficObject& o) {
+        return pr::decide(w,pr::predict(pr::actors_from({o},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
+    };
+    const auto far=decide(cruising(2161667113808,arrive_x+13.9*15.5,13.9));
+    const auto* fc=cell_of(far,2161667113808);
+    ASSERT_NE(fc,nullptr)<<far.text;
+    EXPECT_NEAR(fc->t_in,15.5,1.0);
+    EXPECT_EQ(far.plan,pr::Plan::Go)<<far.text;
+    EXPECT_NE(far.text.find("first before vehicle 2161667113808"),std::string::npos)<<far.text;
+    pr::SpeedSettings off=set;off.first_yield_decel_mps2=0;
+    EXPECT_EQ(pr::decide(w,pr::predict(pr::actors_from({cruising(2161667113808,arrive_x+13.9*15.5,13.9)},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,off).plan,
+              pr::Plan::Wait);
+    const auto near=decide(cruising(2162010901120,arrive_x+13.7*3.0,13.7));
+    const auto* nc=cell_of(near,2162010901120);
+    ASSERT_NE(nc,nullptr)<<near.text;
+    EXPECT_NEAR(nc->t_in,3.0,.75);
+    EXPECT_EQ(near.plan,pr::Plan::Wait)<<near.text;
+}
+
+// 13:31:59.9-13:32:02, turn 4e20e168708f04a7: the truck standing at a traffic light's line (the planner's stop), vehicle
+// 2144537284528 at 3.3 m/s whose cell begins 24.6 s on and is still in the truck's space at the horizon's end; the log
+// said "in from 24.6 s on ... the truck there inf-inf s" and waited. In the GT it did not come within the truck's later body
+// in 30 s. A moving vehicle does not stay: its cell ends, and the turn does not wait for it behind the line. A vehicle
+// standing on the path stays (its cell has no end).
+TEST(SpeedDecision,AMovingVehicleAtTheHorizonsEndDoesNotStay) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=0;in.s_now=w.wait_s-5;in.caps={{0.f,3.f}};in.what="turn x";
+    in.stop_line_s=w.path_s_at(in.s_now+w.front_m+in.stop_margin_m);
+    const auto d=pr::decide(w,pr::predict(pr::actors_from({cruising(2144537284528,arrive_x+3.3*24.6,3.3)},nullptr,0),pr::PredictContext{},
+                                          pr::PredictSettings{}),in,set);
+    const auto* cell=cell_of(d,2144537284528);
+    ASSERT_NE(cell,nullptr)<<d.text;
+    EXPECT_NEAR(cell->t_in,24.6,1.0);
+    EXPECT_TRUE(std::isfinite(cell->t_out));
+    EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+    const auto standing=pr::predict(pr::actors_from({car(5,65,2.6,0,0)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    bool stays=false;
+    for(const auto& k:pr::st_conflicts(w,standing,pr::Right::Theirs)) stays|=k.front==5 && std::isinf(k.t_out);
+    EXPECT_TRUE(stays);
+}

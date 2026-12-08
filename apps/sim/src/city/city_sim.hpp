@@ -124,6 +124,8 @@ struct CityConfig {
     bool make_room=false;
     // st_plan.hpp SpeedSettings::inside_yield_decel_mps2 (0 off); NaN: its default.
     double inside_yield_decel=NAN;
+    // st_plan.hpp SpeedSettings::first_yield_decel_mps2 (0 off); NaN: its default.
+    double first_yield_decel=NAN;
     // An external trajectory drives the ego (lateral "drive" only; city/traj_follow.hpp): this command line runs
     // as a child process that gets every sample scene (C7 v2 without "future", with "pose": the drive axle's
     // world x, y, yaw) as one line and answers one line, {"traj": [[dt, x, y, yaw, v], ...]} in that scene's ego
