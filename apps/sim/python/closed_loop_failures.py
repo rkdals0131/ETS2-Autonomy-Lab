@@ -31,6 +31,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "apps/learn"))
 from traj import scene as S  # noqa: E402
+from traj import scorer as SC  # noqa: E402
+from mppi import planner as MP  # noqa: E402
 
 FINISHED = ("arrived", "lane_end")
 DEADLOCK = ("standing", "stuck", "timeout")
@@ -251,6 +253,51 @@ MPPI_OFF_M = 1.5
 MPPI_SLOW_MPS = 3.0
 MPPI_CREEP_MPS = 1.6
 MPPI_OBJECTS_HIGH = 150.0       # w_margin: one step in a crossing hypothesis' C9 margin
+MPPI_EXIT_LOOK_S = 40.0          # the planner's lane change requests this long before a left_strip
+MPPI_EXIT_LAST_S = 5.0           # the branches in this long before the last request
+JUNCTION_JOIN_M = 2.0
+STOP_MARGIN_M = MP.Config.stop_margin_m
+
+
+def junction_spans(scene):
+    """The stretches of the scene's route line through junction lanes, [(from, to)] in m along the route
+    from the drive axle."""
+    route = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
+    if len(route) < 2:
+        return []
+    s0 = float(S.route_project(np.zeros((1, 2)), route)[0][0])
+    spans = []
+    for ln in scene.get("lanes") or []:
+        p = np.asarray(ln.get("pts") or [], dtype=np.float64).reshape(-1, 2)
+        if ln.get("kind") != "junction" or len(p) < 2:
+            continue
+        s, lat, _ = S.route_project(p, route)
+        on = np.abs(lat) < ON_LANE_M
+        if on.sum() >= 2:
+            spans.append([float(s[on].min()) - s0, float(s[on].max()) - s0])
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a <= merged[-1][1] + JUNCTION_JOIN_M:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [tuple(m) for m in merged]
+
+
+def destination_place(scene, front_to_line_m):
+    """Where the rig would stand at a destination line front_to_line_m ahead of the front bumper:
+    "inside a junction" (the front in a junction stretch of the route), "behind a junction" (the front
+    past it, the rig's rear still in it) or None."""
+    ego = scene.get("ego") or {}
+    trailer = float((ego.get("trailer") or {}).get("length_m") or 0.0)
+    front = SC.EGO_FRONT_M + front_to_line_m - STOP_MARGIN_M
+    rear = front - SC.EGO_FRONT_M - (trailer if trailer > 0 else SC.EGO_REAR_M)
+    for a, b in junction_spans(scene):
+        if a <= front <= b:
+            return "inside a junction"
+        if a < front and b > rear:
+            return "behind a junction"
+    return None
 
 
 def _branch_kind(name):
@@ -286,10 +333,27 @@ def mppi_cause(ev, run):
                      if any(ln[0] in ("route_end", "destination") for ln in r.get("lines") or [])]
             if not known:
                 return "mppi: past the destination, no line for it", ev_m
-            near = min(known, key=lambda x: abs(x[0]))[1]
+            dist, near = min(known, key=lambda x: abs(x[0]))
+            sc = run.scene_at(float(near.get("t", t)))
+            place = destination_place(sc[1], dist) if sc else None
             ev_m.update({"end_branch": near.get("branch"), "end_branches": near.get("branches"), "end_terms": near.get("branch_terms"),
-                         "end_v": near.get("v")})
-            return f"mppi: past the destination with its line known, {_branch_kind(near.get('branch'))[1]} chosen at the line", ev_m
+                         "end_v": near.get("v"), "end_t": near.get("t"), "end_line_m": dist, "end_junctions": junction_spans(sc[1]) if sc else None})
+            where = f" {place}" if place else ""
+            return f"mppi: past the destination{where} with its line known, {_branch_kind(near.get('branch'))[1]} chosen at the line", ev_m
+        asks = [(tt, int((s.get("teacher") or {}).get("want_side", 0) or 0)) for tt, s, _ in run.scenes_between(t - MPPI_EXIT_LOOK_S, t)]
+        asks = [(tt, w) for tt, w in asks if w]
+        if k == "left_strip" and asks and asks[-1][0] - asks[0][0] >= 2.0:
+            # The planner asked for a lane change before the truck left the strip: the route turned off (an
+            # exit) from a lane the truck did not reach. Its branches at the last request say why.
+            side = "right" if sum(w for _, w in asks) > 0 else "left"
+            t_last = asks[-1][0]
+            look = run.mppi_between(t_last - MPPI_EXIT_LAST_S, t_last + 0.05)
+            there = sum(1 for r in look if any(_branch_kind(b)[0] == side for b in r.get("branches") or {}))
+            took = sum(1 for r in look if _branch_kind(r.get("branch"))[0] == side)
+            ev_m.update({"exit_side": side, "exit_last_request_t": t_last, "exit_first_request_t": asks[0][0],
+                         "exit_branch_there": there, "exit_branch_chosen": took, "exit_decisions": len(look)})
+            how = "chosen" if took else "there, not chosen" if there else "never there"
+            return f"mppi: missed the route's exit ({side} lane change), at the last request the {side} branch {how}", ev_m
         if lat_kinds - {"lane"}:
             return "mppi: off after a lateral branch", ev_m
         if max(offs) > MPPI_OFF_M and max(vs) >= MPPI_SLOW_MPS:
