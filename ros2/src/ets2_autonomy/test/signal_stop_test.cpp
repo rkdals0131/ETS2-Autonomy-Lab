@@ -75,29 +75,6 @@ TEST(TrafficLightEvent,JoinsTheGameStateByKey) {
     EXPECT_FALSE(lights[0].known);
 }
 
-TEST(SignalStop,StateOnArrivalFromThePlan) {
-    // Green with 10 s left: green until 10 s, amber to 13, red to 37, green again to 53.
-    const auto g=light(0,st::green,10);
-    EXPECT_EQ(planning::state_after(g,5),st::green);
-    EXPECT_EQ(planning::state_after(g,11),st::amber_to_red);
-    EXPECT_EQ(planning::state_after(g,14),st::red);
-    EXPECT_EQ(planning::state_after(g,36.9),st::red);
-    EXPECT_EQ(planning::state_after(g,38),st::green);
-    EXPECT_EQ(planning::state_after(g,10+43+2),st::amber_to_red);    // a cycle later
-    // Red with 4 s left and a 2 s red-amber: red-amber from 4 to 6, then green.
-    auto r=light(0,st::red,4);r.red_amber_s=2;
-    EXPECT_EQ(planning::state_after(r,3),st::red);
-    EXPECT_EQ(planning::state_after(r,5),st::amber_to_green);
-    EXPECT_EQ(planning::state_after(r,7),st::green);
-    // Without a plan or a time remaining: unknown beyond the current state.
-    auto n=g;n.amber_s=NAN;
-    EXPECT_EQ(planning::state_after(n,5),st::green);
-    EXPECT_FALSE(planning::state_after(n,11));
-    n=g;n.time_remaining_s=NAN;
-    EXPECT_FALSE(planning::state_after(n,1));
-    EXPECT_FALSE(planning::state_after(light(0,st::asleep,0),1));
-}
-
 TEST(SignalStop,RedAndRedAmberStop) {
     auto d=decide(world(st::red,10,20));
     EXPECT_TRUE(d.stop);EXPECT_TRUE(d.light);EXPECT_EQ(d.reason,"red");
@@ -145,34 +122,26 @@ TEST(SignalStop,AmberStopsWhenTheDecelerationAllows) {
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");
 }
 
-TEST(SignalStop,GreenLooksAtTheStateOnArrival) {
-    // 20 m/s, 98 m: arrival in 4.9 s.
-    auto d=decide(world(st::green,10,20));                          // still green then
+TEST(SignalStop,GreenGoesWhateverTimeIsLeft) {
+    // Green goes: no arrival estimate from the time remaining or the plan. 20 m/s, 98 m: arrival in
+    // 4.9 s, past a green with 1 or 2 s left.
+    for(const double remaining:{10.0,2.0,1.0,0.0}) {
+        const auto d=decide(world(st::green,remaining,20));
+        EXPECT_FALSE(d.stop)<<remaining;EXPECT_EQ(d.reason,"green")<<remaining;
+    }
+    // Green with 1 s left, the stop line 60 m ahead of the bumper, 15 m/s: go.
+    auto w=world(st::green,1,15);w.lights[0].s=6+60;
+    auto d=decide(w);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green");
-    d=decide(world(st::green,2,20));                                // amber then (2 to 5 s), 2.04 m/s^2: stop
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"green, amber on arrival, can stop");
-    d=decide(world(st::green,2,25));                                // 3.9 s, amber then, 3.19 m/s^2: go
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green, amber on arrival, too close to stop");
-    d=decide(world(st::green,1,20));                                // red from 4 s: stop early and gently
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"green, red on arrival");
-    d=decide(world(st::green,5,10));                                // 9.8 s at 10 m/s: red from 8 s
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"green, red on arrival");
-    // Below 1 m/s, go: d / max(v, 1) standing 98 m away would be 98 s, past any green, and a stop
-    // held to the next green would never end (the next green says the same).
-    d=decide(world(st::green,16,0));
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green");EXPECT_TRUE(d.go_in_green);
-    // That go holds through this green as the truck speeds up (at 5 m/s, 19.6 s: red then).
-    auto w=world(st::green,14,5);
-    EXPECT_TRUE(decide(w).stop);
+    // Amber at the same place and speed: 15^2 / (2 * (60 - 2)) = 1.94 m/s^2 <= 2.5, stop.
+    w.lights[0].state=st::amber_to_red;w.lights[0].time_remaining_s=3;
     d=decide(w,d);
-    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.go_in_green);
-    // Then amber decides by the amber rule (2.04 m/s^2 at 20 m/s: stop).
-    w=world(st::amber_to_red,3,20);d=decide(w,d);
-    EXPECT_TRUE(d.stop);EXPECT_FALSE(d.go_in_green);
-    // Without a plan: a green ending before arrival takes the amber rule.
-    w=world(st::green,2,25);w.lights[0].green_s=NAN;
-    d=decide(w);
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green ends before arrival, too close to stop");
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"amber, can stop");EXPECT_NEAR(d.decel_mps2,225/116.0,1e-9);
+    // Without a plan or a time remaining, and standing: go.
+    w=world(st::green,NAN,0);w.lights[0].green_s=NAN;
+    EXPECT_FALSE(decide(w).stop);
+    w=world(st::green,0.5,5);                                       // 98 m at 5 m/s: 19.6 s
+    EXPECT_FALSE(decide(w).stop);
 }
 
 TEST(SignalStop,AsleepAndOffDoNotStop) {
@@ -256,23 +225,6 @@ TEST(SignalStop,KeepsTheStopUntilTheLightIsGreen) {
     // Passing the line ends it.
     w=world(st::red,10,20);d=decide(w);
     w.path_s=103;EXPECT_FALSE(decide(w,d).light);
-}
-
-TEST(SignalStop,AStopDecidedInGreenWaitsForTheNextGreen) {
-    // Green with 1 s left, red on arrival: stop. Then the truck slows; the same green (0.5 s left)
-    // with arrival now in the next green would say go, but it is the green the stop was decided in.
-    auto w=world(st::green,1,20);
-    auto d=decide(w);
-    ASSERT_TRUE(d.stop);EXPECT_TRUE(d.held_in_green);
-    w.lights[0].time_remaining_s=.5;w.speed=2;w.path_s=60;          // 38 m at 2 m/s: 19 s, red until 27.5
-    d=decide(w,d);
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"stopping until the next green");
-    w.lights[0].state=st::amber_to_red;w.lights[0].time_remaining_s=3;d=decide(w,d);
-    EXPECT_TRUE(d.stop);EXPECT_FALSE(d.held_in_green);
-    w.lights[0].state=st::red;w.lights[0].time_remaining_s=24;w.speed=0;w.path_s=96;d=decide(w,d);
-    EXPECT_TRUE(d.stop);
-    w.lights[0].state=st::green;w.lights[0].time_remaining_s=16;d=decide(w,d);
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"green");
 }
 
 namespace {

@@ -1,18 +1,14 @@
 #pragma once
-// Whether to stop at the next traffic light on the followed lane (docs/35 P2-1): a function of the
+// Whether to stop at the next traffic light on the followed lane: a function of the
 // world model (planning/world.hpp: the lights from the provider's events joined with the game's
 // state), the settings and the previous tick's decision. No ROS here.
 //
 // For the nearest light ahead within range_m, with d the distance from the front bumper
 // (path_s + gap_front_m) to the stop line less stop_margin_m and v the truck's speed:
 //   red (2), amber to green (4): stop if v^2 / (2 d) <= red_decel_mps2, else go ("red, too close
-//     to stop", "red-amber, too close to stop"; P1-8, before 2026-12-01 always a stop).
+//     to stop", "red-amber, too close to stop").
 //   amber to red (1): stop if v^2 / (2 d) <= amber_decel_mps2, else go.
-//   green (8): go, unless it will not be green on arrival (d / v s from now, the state then from
-//     time_remaining_s and the plan: green, amber, red, red-amber): red or red-amber, stop (early
-//     and gentle); amber, the amber rule with v and d now. Without a plan, a green whose time
-//     remaining ends before arrival takes the amber rule. Below 1 m/s, go (no estimate: see
-//     below); a go decided in a green holds until the light leaves green.
+//   green (8): go.
 //   asleep (32), off (0): no stop.
 //   not in the game: a fresh topic (not older than stale_s) without an entry with the key, the stop
 //     line within absent_near_m of the front bumper and within the topic's reach (the light head,
@@ -23,20 +19,18 @@
 //     absent_near_m or beyond its reach; a light that was listed and is not any more): stop if
 //     v^2 / (2 d) <= unknown_decel_mps2, else go; but farther than unknown_wait_far_m with
 //     v^2 / (2 d) below unknown_wait_decel_mps2, no stop yet (not needed yet).
-// A stop once decided holds until that light turns green (no flip-flopping between ticks); a
-// green in which the stop was decided (the early case) does not count, the next one does. Asleep
+// A stop once decided holds until that light turns green (no flip-flopping between ticks). Asleep
 // or off also ends it. A stop line more than passed_m behind the front bumper is passed.
 //
-// When the game lists a light (P1-8, the three 1.62 drive recordings of 2026-12-01, measured from
-// /ets2/ground_truth/semaphores and the replays' lane files): every light the game has was listed
+// When the game lists a light (game 1.62, measured from /ets2/ground_truth/semaphores and the
+// lane files of three drive recordings): every light the game has was listed
 // while the truck was 402 m or more from its head (34 lights newly listed while driving, 402-1541 m
 // straight; at the topic's first message the list already reached 614-808 m), and the lights of the
 // followed lane that were listed were in the list before the planner's 250 m range reached them
 // (419.6 and 919.7 m along the lane when listed). The list held at most 40 entries (the limit is
 // 64). Lights of the followed lane that were never listed (4cd14de47826a1d4/0, 4cd14de4d9269cbf/1:
 // passed without an entry) are lights the game does not have. Hence absent_near_m 250 m, the
-// planner's whole range: the replays' stops for such lights 133 and 76 m out (1.08 and 1.49 m/s^2,
-// "state unknown") go; before, absent_near_m was 30 m.
+// planner's whole range.
 #include "planning/world.hpp"
 #include <cmath>
 #include <cstdint>
@@ -97,10 +91,6 @@ struct SignalStopDecision {
     double distance_m=NAN;          // front bumper to the stop line
     double decel_mps2=NAN;          // v^2 / (2 d), infinite when d <= 0 while moving
     std::string reason;             // why, short; "" without a light
-    // The stop was decided while the light was green (red on arrival) and that green is still on.
-    bool held_in_green=false;
-    // A go decided in the green that is still on (it holds until the light leaves green).
-    bool go_in_green=false;
     // The game listed this light (a fresh entry with its key) on this approach: its absence later is
     // an unknown state, not a light the game does not have.
     bool listed=false;
@@ -109,11 +99,6 @@ struct SignalStopDecision {
 namespace signal_state {
 inline constexpr uint32_t off=0,amber_to_red=1,red=2,amber_to_green=4,green=8,asleep=32;
 }
-
-// The light's state dt seconds from now from its state, time remaining and plan (green, amber,
-// red, red-amber); none when the plan or the time remaining is not known or the state is not one
-// of the four phases.
-std::optional<uint32_t> state_after(const TrafficLight& light,double dt);
 
 SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s,const SignalStopDecision& previous);
 
