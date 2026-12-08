@@ -19,12 +19,23 @@ Training (flow_loss): the anchor nearest the target in average displacement, x0 
 Gaussian noise (flow_noise), x1 = the target, x_t = (1 - t) x0 + t x1 with t ~ U(0, 1), loss
 |v - (x1 - x0)|^2 over the valid points, plus the cross-entropy of the mode logits against that
 anchor's index. Inference: flow_steps Euler steps from every anchor at once (no noise), so the K
-candidates are a fixed graph for the ONNX export. All three return (traj [n, K, T, 4],
+candidates are a fixed graph for the ONNX export.
+"flow2" keeps the k-means anchors and the straight path from x0 to x1 but predicts the clean
+trajectory instead of the velocity (AnchorField): per candidate a query of (pooled encoding, x_t,
+anchor, t) that attends once to the scene tokens, residual MLP blocks, out the offset x1_hat - anchor
+and a mode logit. Training (flow2_loss): x0 = the nearest anchor plus low-frequency noise
+(smooth_noise: a drift growing along the horizon and a mid-horizon bump, flow_noise in OUT_SCALE
+units at the horizon's end), x_t as "flow", the smooth L1 of loss_terms on x1_hat (m, rad, m/s), and
+the cross-entropy of the logits of every anchor at t = 0 without noise (the first inference step)
+against the nearest anchor's index. Inference: x <- x + dt (x1_hat - x) / (1 - t) from every anchor,
+so the last step returns x1_hat; the logits are the first step's. All heads return (traj [n, K, T, 4],
 mode_logits [n, K]); K is 1 for "single" (logits 0).
 
 Sizes: PRESETS for about 100k, 300k and 1M parameters with the single head and 16 output points
-(the multi head adds (K - 1) * 64 * hidden parameters). Baselines (numpy): cv_straight (straight
-ahead at the speed now) and route_cv (along the route line at the speed now).
+(the multi head adds (K - 1) * 64 * hidden parameters). A flow2 net of a preset size gets the field
+width whose total parameter count is closest to the multi head's with 6 modes (flow2_width).
+Baselines (numpy): cv_straight (straight ahead at the speed now) and route_cv (along the route line
+at the speed now).
 """
 import math
 
@@ -37,7 +48,10 @@ import model as M
 
 from . import scene as S
 
-HEADS = ("single", "multi", "flow")
+HEADS = ("single", "multi", "flow", "flow2")
+FLOW_HEADS = ("flow", "flow2")
+FLOW_NOISE = {"flow": 0.1, "flow2": 0.025}
+BUDGET_MODES = 6
 SIZES = ("100k", "300k", "1m")
 SIZE_TARGETS = {"100k": 100_000, "300k": 300_000, "1m": 1_000_000}
 # TrajNet arguments per size; parameter counts (single head, 16 points) in the comments (test_traj
@@ -97,9 +111,62 @@ class FlowField(nn.Module):
         return self.net(torch.cat([h, x, anchor, t, torch.sin(w), torch.cos(w)], dim=-1))
 
 
+class _Residual(nn.Module):
+    def __init__(self, width):
+        super().__init__()
+        self.net = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, width), nn.ReLU(), nn.Linear(width, width))
+
+    def forward(self, x):
+        return x + self.net(x)
+
+
+class AnchorField(nn.Module):
+    """The flow2 head's denoiser. keys(tokens) once per scene; then per candidate (pooled encoding
+    h [n, 2 dim], x [n, K, F], anchor [n, K, F], t [n, K, 1], all in OUT_SCALE units, F = steps * 4):
+    a query, one cross-attention over the scene tokens (keys from keys(), bias [n, 1, 1, L] as the
+    encoder's), `blocks` residual MLP blocks -> (x1_hat - anchor [n, K, F], mode logit [n, K])."""
+    FREQS = 4
+
+    def __init__(self, dim, flat, width, heads, blocks=2):
+        super().__init__()
+        if dim % heads:
+            raise ValueError("dim must be a multiple of heads")
+        self.heads, self.head_dim = heads, dim // heads
+        self.query = nn.Linear(2 * dim + 2 * flat + 1 + 2 * self.FREQS, width)
+        self.q_norm = nn.LayerNorm(width)
+        self.q = nn.Linear(width, dim)
+        self.kv = nn.Linear(dim, 2 * dim)
+        self.proj = nn.Linear(dim, width)
+        self.blocks = nn.Sequential(*[_Residual(width) for _ in range(blocks)])
+        self.out_norm = nn.LayerNorm(width)
+        self.out = nn.Linear(width, flat)
+        self.score = nn.Linear(width, 1)
+        self.register_buffer("freqs", math.pi * 2.0 ** torch.arange(self.FREQS, dtype=torch.float32), persistent=False)
+        nn.init.zeros_(self.out.bias)
+        nn.init.normal_(self.out.weight, std=0.01)
+
+    def keys(self, tokens):
+        """(keys, values) [n, heads, L, head_dim] of the scene tokens [n, L, dim]."""
+        n, length = tokens.shape[0], tokens.shape[1]
+        k, v = self.kv(tokens).reshape(n, length, 2, self.heads, self.head_dim).permute(2, 0, 3, 1, 4).unbind(0)
+        return k, v
+
+    def forward(self, h, kv, bias, x, anchor, t):
+        w = t * self.freqs
+        kq = x.shape[1]
+        hk = h.unsqueeze(1).expand(-1, kq, -1)
+        f = self.query(torch.cat([hk, x, anchor, t, torch.sin(w), torch.cos(w)], dim=-1))
+        q = self.q(self.q_norm(f)).reshape(-1, kq, self.heads, self.head_dim).transpose(1, 2)
+        att = torch.matmul(q, kv[0].transpose(-1, -2)) * (1.0 / math.sqrt(self.head_dim)) + bias
+        y = torch.matmul(att.softmax(-1), kv[1]).transpose(1, 2).reshape(-1, kq, self.heads * self.head_dim)
+        f = self.blocks(f + self.proj(y))
+        f = self.out_norm(f)
+        return self.out(f), self.score(f).squeeze(-1)
+
+
 class TrajNet(nn.Module):
     def __init__(self, dim=64, layers=2, heads=4, ff=128, sub=64, hidden=128, head="single", modes=6, steps=16,
-                 flow_steps=3, flow_noise=0.1):
+                 flow_steps=3, flow_noise=None, field=None, field_blocks=2):
         super().__init__()
         if head not in HEADS:
             raise ValueError(f"head must be one of {HEADS}")
@@ -107,8 +174,11 @@ class TrajNet(nn.Module):
         self.steps = int(steps)
         self.arch = {"dim": dim, "layers": layers, "heads": heads, "ff": ff, "sub": sub, "hidden": hidden,
                      "head": head, "modes": self.k, "steps": self.steps}
-        if head == "flow":
-            self.arch.update(flow_steps=int(flow_steps), flow_noise=float(flow_noise))
+        if head in FLOW_HEADS:
+            self.arch.update(flow_steps=int(flow_steps),
+                             flow_noise=float(FLOW_NOISE[head] if flow_noise is None else flow_noise))
+        if head == "flow2":
+            self.arch.update(field=int(field or hidden), field_blocks=int(field_blocks))
         self.map_sub = Subgraph(S.MAP_PT + S.MAP_ATTR, sub, dim)
         self.obj_sub = Subgraph(S.OBJ_PT + S.OBJ_ATTR, sub, dim)
         self.obj_attr = nn.Linear(S.OBJ_ATTR, dim)
@@ -125,11 +195,15 @@ class TrajNet(nn.Module):
             self.head = None
             self.flow = FlowField(2 * dim, self.steps * 4, hidden)
             self.register_buffer("anchors", torch.zeros(self.k, self.steps, 4))
+        elif head == "flow2":
+            self.head = None
+            self.flow = AnchorField(dim, self.steps * 4, self.arch["field"], heads, self.arch["field_blocks"])
+            self.register_buffer("anchors", torch.zeros(self.k, self.steps, 4))
         else:
             self.flow = None
             self.head = nn.Sequential(nn.Linear(2 * dim, hidden), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU(),
                                       nn.Linear(hidden, self.k * self.steps * 4))
-        self.mode_head = nn.Linear(2 * dim, self.k) if self.k > 1 else None
+        self.mode_head = nn.Linear(2 * dim, self.k) if self.k > 1 and head != "flow2" else None
         self.register_buffer("scale", torch.tensor(OUT_SCALE), persistent=False)
         if self.head is not None:
             nn.init.zeros_(self.head[-1].bias)
@@ -142,9 +216,21 @@ class TrajNet(nn.Module):
             raise ValueError(f"anchors {tuple(a.shape)}, the head wants {tuple(self.anchors.shape)}")
         self.anchors.copy_(a)
 
-    def encode(self, map_pts, map_attr, map_mask, obj_pts, obj_attr, obj_mask, light, light_mask, junction,
-               junction_mask, conflict, conflict_mask, stop, goal, goal_mask, ego):
+    def encode(self, *inputs):
         """[n, 2 * dim]: the ego token's output and the max over all valid tokens."""
+        return self.pool(*self.tokens(*inputs))
+
+    @staticmethod
+    def pool(tokens, keep):
+        return torch.cat([tokens[:, 0], masked_max(tokens, keep, 1)], dim=-1)
+
+    @staticmethod
+    def key_bias(keep):
+        return ((1.0 - keep) * -BIG)[:, None, None, :]
+
+    def tokens(self, map_pts, map_attr, map_mask, obj_pts, obj_attr, obj_mask, light, light_mask, junction,
+               junction_mask, conflict, conflict_mask, stop, goal, goal_mask, ego):
+        """(the encoder's output tokens [n, L, dim], keep [n, L]: 1 for a token that counts)."""
         t = self.types
         pts = map_pts.shape[2]
         m_in = torch.cat([map_pts, map_attr.unsqueeze(2).expand(-1, -1, pts, -1)], dim=-1)
@@ -159,14 +245,15 @@ class TrajNet(nn.Module):
         one = torch.ones_like(goal_mask).unsqueeze(1)
         keep = torch.cat([one, map_mask.amax(2), obj_mask[:, :, 0], light_mask, junction_mask, conflict_mask, one,
                           goal_mask.unsqueeze(1)], dim=1)
-        bias = ((1.0 - keep) * -BIG)[:, None, None, :]
+        bias = self.key_bias(keep)
         for block in self.blocks:
             tokens = block(tokens, bias)
-        tokens = self.norm(tokens)
-        return torch.cat([tokens[:, 0], masked_max(tokens, keep, 1)], dim=-1)
+        return self.norm(tokens), keep
 
     def forward(self, *inputs):
         """inputs in scene.INPUT_NAMES order -> (traj [n, K, T, 4], mode_logits [n, K])."""
+        if self.arch["head"] == "flow2":
+            return self.sample_clean(*self.tokens(*inputs))
         h = self.encode(*inputs)
         if self.flow is not None:
             traj = self.sample(h)
@@ -189,12 +276,34 @@ class TrajNet(nn.Module):
             x = x + dt * self.flow(hk, x, anchor, t)
         return x.reshape(-1, self.k, self.steps, 4) * self.scale
 
+    def sample_clean(self, tokens, keep):
+        """The flow2 head's K candidates [n, K, T, 4] and the first step's logits [n, K]: flow_steps
+        steps x <- x + dt (x1_hat - x) / (1 - t) from every anchor (the last one lands on x1_hat)."""
+        h = self.pool(tokens, keep)
+        kv, bias = self.flow.keys(tokens), self.key_bias(keep)
+        flat = self.steps * 4
+        anchor = (self.anchors / self.scale).reshape(1, self.k, flat) + torch.zeros_like(h[:, :1]).unsqueeze(-1)
+        x = anchor
+        n_steps = self.arch["flow_steps"]
+        dt = 1.0 / n_steps
+        logits = None
+        for i in range(n_steps):
+            t = i * dt
+            delta, score = self.flow(h, kv, bias, x, anchor, torch.full_like(x[..., :1], t))
+            if logits is None:
+                logits = score
+            x = anchor + delta if i == n_steps - 1 else x + (dt / (1.0 - t)) * (anchor + delta - x)
+        return x.reshape(-1, self.k, self.steps, 4) * self.scale, logits
+
 
 def build(size=None, head="single", modes=6, steps=16, **kwargs):
     """A TrajNet of a PRESETS size (or none) with kwargs over it; the flow head's anchors are
     zeros until set_anchors."""
     args = dict(PRESETS[size]) if size else {}
     args.update(kwargs)
+    if head == "flow2" and size and not args.get("field"):
+        with torch.random.fork_rng(devices=[]):
+            args["field"] = flow2_width(size, steps, args.get("field_blocks", 2))
     net = TrajNet(head=head, modes=modes, steps=steps, **args)
     net.arch["size"] = size
     return net
@@ -209,6 +318,21 @@ def from_arch(arch):
 
 def parameter_count(net):
     return sum(p.numel() for p in net.parameters())
+
+
+def flow2_width(size, steps=16, blocks=2):
+    """The AnchorField width that brings a flow2 net of a PRESETS size closest to the parameter
+    count of the multi head with BUDGET_MODES modes at that size (the same total budget)."""
+    p = PRESETS[size]
+    multi = TrajNet(head="multi", modes=BUDGET_MODES, steps=steps, **p)
+    target = parameter_count(multi)
+    encoder = target - parameter_count(multi.head) - parameter_count(multi.mode_head)
+    field = lambda w: parameter_count(AnchorField(p["dim"], steps * 4, w, p["heads"], blocks))
+    lo, hi = 1, 8 * p["hidden"]
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (mid, hi) if encoder + field(mid) <= target else (lo, mid)
+    return min((lo, hi), key=lambda w: abs(encoder + field(w) - target))
 
 
 def wrap_t(a):
@@ -293,11 +417,75 @@ def flow_loss(net, inputs, target, tmask, w_cls=1.0, weight=None, detail=False):
     return loss, {"flow": mean(fm), "cls": mean(cls)}
 
 
+def smooth_noise(n, steps, sigma, like):
+    """[n, steps, 4] low-frequency noise (OUT_SCALE units): per sample and column a tau + (b / 2)
+    sin(pi tau), tau = (i + 1) / steps, a and b ~ N(0, sigma^2): sigma at the horizon's end, smooth in time."""
+    tau = torch.arange(1, steps + 1, device=like.device, dtype=like.dtype) / steps
+    a = torch.randn(n, 1, 4, device=like.device, dtype=like.dtype)
+    b = torch.randn(n, 1, 4, device=like.device, dtype=like.dtype)
+    return sigma * (a * tau[None, :, None] + 0.5 * b * torch.sin(math.pi * tau)[None, :, None])
+
+
+def _short_yaw(target, anchor):
+    """target [n, T, 4] with the yaw taken the short way round from anchor [n, T, 4]'s."""
+    return torch.cat([target[..., :2], (anchor[..., 2] + wrap_t(target[..., 2] - anchor[..., 2])).unsqueeze(-1),
+                      target[..., 3:4]], dim=-1)
+
+
+def _mean_cls(logits, k, tmask, weight):
+    valid = (tmask.sum(1) > 0).float()
+    if weight is not None:
+        valid = valid * weight
+    count = valid.sum().clamp(min=1e-6 if weight is not None else 1.0)
+    return (F.cross_entropy(logits, k, reduction="none") * valid).sum() / count
+
+
+def flow2_loss(net, inputs, target, tmask, cfg, weight=None, detail=False):
+    """The flow2 head's loss (module docstring): loss_terms (w_yaw, w_v) on the clean trajectory
+    predicted from the nearest anchor plus smooth_noise at a uniform time, plus w_cls times the
+    cross-entropy of every anchor's first-step logit against the nearest anchor's index. Samples
+    without a valid point do not count; weight as loss_terms."""
+    tokens, keep = net.tokens(*inputs)
+    h = net.pool(tokens, keep)
+    kv, bias = net.flow.keys(tokens), net.key_bias(keep)
+    n, flat = h.shape[0], net.steps * 4
+    k = nearest_anchor(net.anchors, target, tmask)
+    every = (net.anchors / net.scale).reshape(1, net.k, flat).expand(n, -1, -1)
+    _, logits = net.flow(h, kv, bias, every, every, torch.zeros_like(every[..., :1]))
+    a_phys = net.anchors[k]
+    a = a_phys / net.scale
+    x0 = a + smooth_noise(n, net.steps, net.arch["flow_noise"], a)
+    x1 = torch.where(tmask.unsqueeze(-1) > 0.5, _short_yaw(target, a_phys) / net.scale, x0)
+    t = torch.rand(n, 1, 1, device=h.device, dtype=h.dtype)
+    xt = (1.0 - t) * x0 + t * x1
+    delta, _ = net.flow(h, kv, bias, xt.reshape(n, 1, flat), a.reshape(n, 1, flat), t)
+    clean = (a.reshape(n, 1, flat) + delta).reshape(n, 1, net.steps, 4) * net.scale
+    reg, terms = loss_terms(clean, logits[:, :1], target, tmask, w_yaw=cfg["w_yaw"], w_v=cfg["w_v"], w_cls=0.0,
+                            detail=detail, weight=weight)
+    cls = _mean_cls(logits, k, tmask, weight)
+    loss = reg + cfg["w_cls"] * cls
+    if not detail:
+        return loss, None
+    terms["cls"] = float(cls.detach())
+    return loss, terms
+
+
+def flow2_eval_loss(net, traj, logits, target, tmask, cfg):
+    """flow2's validation loss on the sampled candidates: loss_terms of the nearest anchor's
+    candidate plus w_cls times the cross-entropy of the logits against its index (no noise)."""
+    k = nearest_anchor(net.anchors, target, tmask)
+    picked = traj[torch.arange(len(k), device=traj.device), k].unsqueeze(1)
+    reg, _ = loss_terms(picked, logits[:, :1], target, tmask, w_yaw=cfg["w_yaw"], w_v=cfg["w_v"], w_cls=0.0)
+    return reg + cfg["w_cls"] * _mean_cls(logits, k, tmask, None)
+
+
 def training_loss(net, inputs, target, tmask, cfg, weight=None):
-    """The training objective of the net's head: flow_loss for "flow", loss_terms on the forward
-    pass for the others."""
+    """The training objective of the net's head: flow_loss for "flow", flow2_loss for "flow2",
+    loss_terms on the forward pass for the others."""
     if net.arch["head"] == "flow":
         return flow_loss(net, inputs, target, tmask, cfg["w_cls"], weight=weight)
+    if net.arch["head"] == "flow2":
+        return flow2_loss(net, inputs, target, tmask, cfg, weight=weight)
     traj, logits = net(*inputs)
     return loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=weight)
 

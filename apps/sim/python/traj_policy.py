@@ -13,7 +13,7 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
   traj_policy.py net --model <entries/<name>/model.pt> [--score auto|on|off]   apps/learn/traj's network:
                                                    the most likely mode, or with the candidate scorer
                                                    (traj/scorer.py) the cheapest candidate; auto: the
-                                                   scorer for the flow head only
+                                                   scorer for the flow heads (flow, flow2) only
   traj_policy.py dagger --seed <n> (--model <model.pt> | --shift)   on-policy data (README "DAgger 자료"):
                                                    turns of the network (or of the route line moved
                                                    sideways, --shift) and of the stack ({"stack": true}),
@@ -184,7 +184,7 @@ class Net:
         t1 = time.perf_counter()
         self.net, data = T.load_model(model)
         self.grid = S.Grid(**data["grid"])
-        self.score = self.net.k > 1 and (score == "on" or (score == "auto" and self.net.arch["head"] == "flow"))
+        self.score = self.net.k > 1 and (score == "on" or (score == "auto" and self.net.arch["head"] in T.N.FLOW_HEADS))
         TIMES["import_torch"] += t1 - t0
         TIMES["load_model"] += time.perf_counter() - t1
 

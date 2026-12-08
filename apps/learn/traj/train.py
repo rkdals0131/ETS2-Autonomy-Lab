@@ -23,6 +23,8 @@ backward, optimizer, validation; the GPU synchronized at each phase's end, so pr
 The flow head trains on nets.flow_loss; its validation loss is flow_loss too, with the noise and
 the times drawn from a fixed seed per batch (the training generators untouched); its anchors are the k-means of the training
 split's futures, computed before the first step and saved with the weights (train.json "anchors").
+The flow2 head trains on nets.flow2_loss with the same anchors; its validation loss is
+nets.flow2_eval_loss on the sampled candidates (no noise, so no seed).
 Evaluation adds the candidate scorer (scorer.py): its pick per test sample (pred_test.npz "pick"),
 the metrics of the picks ("scored", heads with K > 1), and per trajectory kind (top mode, pick,
 target) the shares touching a constant-velocity object, short of headway and over a red line
@@ -66,7 +68,8 @@ PLANS = {
     # The unit test's: one step.
     "tiny": {"entries": [{"name": "single-100k", "size": "100k", "head": "single"},
                          {"name": "multi-100k", "size": "100k", "head": "multi", "modes": 3},
-                         {"name": "flow-100k", "size": "100k", "head": "flow", "modes": 3, "flow_steps": 2}],
+                         {"name": "flow-100k", "size": "100k", "head": "flow", "modes": 3, "flow_steps": 2},
+                         {"name": "flow2-100k", "size": "100k", "head": "flow2", "modes": 3, "flow_steps": 2}],
              "train": {"epochs": 1, "minutes": 1.0, "max_steps": 1, "batch": 4}},
 }
 
@@ -187,7 +190,9 @@ def evaluate_loss(net, split, cfg, batch=512):
             sel = torch.arange(i, min(split.n, i + batch))
             inputs, target, tmask = split.batch(sel)
             traj, lg = net(*inputs)
-            if net.arch["head"] == "flow":
+            if net.arch["head"] == "flow2":
+                loss = N.flow2_eval_loss(net, traj, lg, target, tmask, cfg)
+            elif net.arch["head"] == "flow":
                 cuda = torch.device(split.device).type == "cuda"
                 with torch.random.fork_rng(devices=[torch.device(split.device)] if cuda else []):
                     torch.manual_seed(i)
@@ -367,12 +372,12 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
 
     dev = D.pick(device, tee)
     torch.manual_seed(cfg["seed"])
-    flow = {k: entry[k] for k in ("flow_steps", "flow_noise") if k in entry}
+    flow = {k: entry[k] for k in ("flow_steps", "flow_noise", "field", "field_blocks") if k in entry}
     net = N.build(entry.get("size"), entry.get("head", "single"), entry.get("modes", 6), grid.steps, **flow)
     tr = S.indices(arrays, split["train"])
     va = S.indices(arrays, split["val"])
     anchors = None
-    if net.arch["head"] == "flow":
+    if net.arch["head"] in N.FLOW_HEADS:
         t0 = time.perf_counter()
         anchors = N.kmeans_anchors(arrays["target"][tr], arrays["target_mask"][tr], net.k, seed=cfg["seed"])
         net.set_anchors(anchors)
@@ -679,7 +684,9 @@ def cmd_train(args):
     cfg = train_cfg(plan, _overrides(args))
     if args.name:
         entry = {"name": args.name, "size": args.size, "head": args.head, **({"modes": args.modes} if args.head != "single" else {}),
-                 **({"flow_steps": args.flow_steps, "flow_noise": args.flow_noise} if args.head == "flow" else {})}
+                 **({"flow_steps": args.flow_steps, "flow_noise": N.FLOW_NOISE[args.head] if args.flow_noise is None else args.flow_noise}
+                    if args.head in N.FLOW_HEADS else {}),
+                 **({"field": args.field} if args.head == "flow2" and args.field else {})}
         entries = [entry]
     else:
         entries = plan["entries"]
@@ -785,8 +792,11 @@ def main(argv=None):
         p.add_argument("--size", default="100k", choices=N.SIZES)
         p.add_argument("--head", default="single", choices=N.HEADS)
         p.add_argument("--modes", type=int, default=6, help="K of multi and flow (flow: the k-means anchors)")
-        p.add_argument("--flow-steps", type=int, default=3, help="flow: Euler steps at inference")
-        p.add_argument("--flow-noise", type=float, default=0.1, help="flow: noise around the anchor in training (OUT_SCALE units)")
+        p.add_argument("--flow-steps", type=int, default=3, help="flow, flow2: steps at inference")
+        p.add_argument("--flow-noise", type=float, default=None,
+                       help=f"flow, flow2: noise around the anchor in training (OUT_SCALE units; default {N.FLOW_NOISE})")
+        p.add_argument("--field", type=int, default=None,
+                       help="flow2: the field's width (default: the total parameters of multi with 6 modes at --size)")
         for k in ("epochs", "batch", "patience", "seed", "max_steps"):
             p.add_argument(f"--{k.replace('_', '-')}", type=int, default=None)
         for k in ("minutes", "lr"):
