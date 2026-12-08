@@ -129,6 +129,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 - archive는 모두 동시에 열고, 목록 순서(앞의 것이 이김)는 파일 순서 그대로입니다.
 - `TieredPGO`를 껐습니다(`map_lane_provider.csproj`). 짧게 사는 프로세스에서 PGO 계측이 CPU를 썼습니다(같은 빌드 비교: 시작 CPU 중앙값 6.0 → 4.5 s, 첫 답 8.3 → 6.5 s). 시뮬레이터 실행 안의 provider 갱신 시간(`cost_ms.provider`)은 이 PC의 부하 때문에 실행마다 2–3배씩 달라 차이를 가려내지 못했습니다.
 - 결과 파일은 바뀌지 않습니다(아래 ✔). stderr 줄 순서와 몇 줄(`... cache.bin: parsed in ...`, 지도 열기 줄)만 다릅니다.
+- **상주 provider**(`--follow --snapshot - --serve <이름>`): 한 프로세스가 오프라인 follow를 차례로 여러 번 합니다. 이름 있는 파이프 `\\.\pipe\<이름>`에 클라이언트(`sim_city --provider-pipe <이름>`)가 붙어 요청 한 줄(`{"out", "route", "log", "distance_m", "scene_radius_m"}`: 실행마다 주던 인자)을 보내고, 그다음은 stdin과 같은 위치 줄을 보냅니다. 클라이언트가 파이프를 닫으면 그 follow가 끝나고 다음 클라이언트를 기다립니다. archive와 정의(road look, 제한속도, 서술자 경로표)는 남기고, 지도는 매번 새로 시작한 것과 같은 상태(첫 위치 주변 9 sector만, 경로·차로 상태 없음)에서 엽니다(`World.Reset`). 그래서 실행마다 .NET 시작, archive 열기, 정의 읽기가 없어지고 첫 위치의 지도 열기만 남습니다. stderr는 요청의 `log` 파일로 갑니다. `apps/sim/python/closed_loop.py run --resident-provider`가 작업 칸마다 하나씩 띄웁니다.
 - ✔ 시작 시간(시뮬레이터와 같은 인자·첫 줄로 provider만 띄워 첫 답까지, 경로 띠 시작 4곳, 다른 작업의 시뮬레이터 9–16개가 도는 중이라 흩어짐이 큼):
 
 | | 수정 전(9e8ae55) | 지금, 캐시 있음 | 지금, 캐시 없음 |

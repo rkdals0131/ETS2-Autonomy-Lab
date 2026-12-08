@@ -74,6 +74,8 @@ try
         double heading = placement.GetProperty("euler_rotations")[0].GetDouble() * Math.Tau;
         return (new Vector3(xyz[0].GetSingle(), xyz[1].GetSingle(), xyz[2].GetSingle()), new Vector3(-(float)Math.Sin(heading), 0, -(float)Math.Cos(heading)));
     }
+    double ExtendBelow(double distance) => Number("--extend-below-m", Math.Min(600, distance));
+    if (follow && snapshotSource == "-" && options.TryGetValue("--serve", out var pipeName)) return Serve(pipeName);
     // stdin holds the first placement already: its map sectors open together with the archives.
     (Vector3 position, Vector3 forward)? initial = snapshotSource == "-" && (follow || !options.ContainsKey("--from")) ? Placement() ?? throw new InvalidOperationException("No snapshot on stdin") : null;
     using var world = new World(game, initial?.position);
@@ -114,6 +116,57 @@ try
             speed_history = lane.SpeedHistoryNote})));
         return 0;
     }
+    return Follow(world, first, output, distance, sceneRadius, extendBelow);
+
+    // --follow --snapshot - --serve <pipe name>: follows one after another on the same archives and definitions. A client
+    // of the named pipe sends a request line ({"out", "route", "log", "distance_m", "scene_radius_m"}: the arguments of a
+    // one-follow start), then the placements as on stdin, and ends its follow by closing the pipe. Each follow starts from
+    // the map state of a fresh start (World.Reset).
+    int Serve(string pipeName)
+    {
+        World? world = null;
+        var (stdin, stdout, stderr) = (Console.In, Console.Out, Console.Error);
+        var utf8 = new UTF8Encoding(false);
+        try
+        {
+            // A client that leaves breaks the pipe under the last flush: that ends its follow, not the server.
+            for (;;) try {Client();} catch (IOException ex) {stderr.WriteLine($"pipe: {ex.Message}");}
+        }
+        finally {world?.Dispose();}
+
+        void Client()
+        {
+            using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte);
+            pipe.WaitForConnection();
+            using var reader = new StreamReader(pipe, utf8, false, 4096, leaveOpen: true);
+            using var writer = new StreamWriter(pipe, utf8, 4096, leaveOpen: true) {AutoFlush = true};
+            if (reader.ReadLine() is not string line) return;
+            using var request = JsonDocument.Parse(line);
+            var r = request.RootElement;
+            string Text(string name) => r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            string runOutput = Text("out");
+            if (runOutput.Length == 0) throw new IOException("The request has no \"out\"");
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(runOutput))!);
+            using var log = new StreamWriter(Text("log") is {Length: > 0} logFile ? logFile : runOutput + ".provider.log", false, utf8) {AutoFlush = true};
+            Console.SetIn(reader);Console.SetOut(writer);Console.SetError(log);
+            try
+            {
+                double runDistance = r.GetProperty("distance_m").GetDouble(), runScene = r.GetProperty("scene_radius_m").GetDouble();
+                if (!double.IsFinite(runDistance) || runDistance <= 0 || !double.IsFinite(runScene) || runScene < 0) throw new ArgumentException("distance_m > 0 and scene_radius_m >= 0");
+                var start = Placement() ?? throw new InvalidOperationException("No snapshot on stdin");
+                if (world is null) world = new World(game, start.position);
+                else world.Reset(start.position);
+                world.Route = Text("route") is {Length: > 0} route ? RouteGuide.Load(route) : null;
+                world.Preload(start.position);
+                Follow(world, start, runOutput, runDistance, runScene, ExtendBelow(runDistance));
+            }
+            catch (Exception ex) {Console.Error.WriteLine(ex.Message);}
+            finally {Console.SetIn(stdin);Console.SetOut(stdout);Console.SetError(stderr);}
+        }
+    }
+
+    int Follow(World world, (Vector3 position, Vector3 forward) first, string output, double distance, double sceneRadius, double extendBelow)
+    {
     // inFile: the lane the main file holds (null: none of this run, or the no-lane file).
     RollingLane? rolling = null, inFile = null;
     int revision = 0, pathId = 0;
@@ -248,6 +301,7 @@ try
                 Thread.Sleep(TimeSpan.FromSeconds(period));
             }
         }
+    }
     }
 }
 catch (Exception ex) {Console.Error.WriteLine(ex.Message);return 1;}
@@ -535,6 +589,17 @@ sealed class World : IDisposable
         PrefabPaths();
         _ = SpeedRules;
         TrafficLightProfile("");
+    }
+    // The map state of a fresh World(game, truck): the archives and definitions stay.
+    public void Reset(Vector3 truck)
+    {
+        try {pending?.Wait();} catch (AggregateException) {}
+        if (pending is {IsCompletedSuccessfully: true}) foreach (var r in pending.Result.Readers) r.Dispose();
+        pending = null;pendingSectors = null;
+        foreach (var r in currentReaders) r.Dispose();
+        currentReaders = new();
+        Map = new();index = ItemIndex.Empty;limiters = null;loaded.Clear();++opens;
+        Load(Wanted([truck], LocateMargin), null);
     }
     // schemes null: no limiter walls with the map (the Limiters getter builds them).
     void Load(HashSet<SectorCoordinate> set, Dictionary<string, string>? schemes)
