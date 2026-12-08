@@ -1,0 +1,221 @@
+#pragma once
+// The scene the trajectory policies read (the samples' scene without "future", apps/sim/python/traj_policy.py,
+// apps/learn/mppi): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
+// calls and the planner's MPPI child build it here from the planner's Context and the caller's ego, lanes,
+// objects and their past.
+#include "planning/behavior.hpp"
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <numbers>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace planning::scene {
+
+inline double round_to(double v,double step) {return std::round(v/step)*step;}
+
+// The ego at the drive axle (ROS world) and its state. steer: the front wheel angle (rad); speed_limit:
+// the game's (m/s, 0 none, not finite unknown); lever: the turn signal (-1, 0, 1); trailer: the hitch
+// behind the drive axle, the trailer's wheelbase (0: no trailer) and its length.
+struct Ego {
+    double t=0,x=0,y=0,yaw=0,v=0,a=0,yaw_rate=0,hitch=0,steer=0,set_speed=0,speed_limit=NAN;
+    int lever=0;
+    double trailer_c_m=0,trailer_l2_m=0,trailer_length_m=0;
+};
+// A lane centre line (ROS world points about 2 m apart): rel 0 the followed chain, -1/1 the lanes beside it.
+struct Lane {
+    std::string id;std::optional<int> rel;bool on_route=false,junction=false;double width_m=0;
+    std::vector<std::array<double,2>> pts;
+};
+// kind: 0 car, 1 truck or bus.
+struct Object {double x=0,y=0,yaw=0,v=0,length=0,width=0,a=0;int kind=0;uint64_t id=0;};
+struct Seen {uint64_t id=0;double x=0,y=0,yaw=0,v=0;};
+using Past=std::deque<std::pair<double,std::vector<Seen>>>;
+struct Settings {
+    double route_behind_m=20,route_ahead_m=120,route_step_m=2;
+    double lane_radius_m=80,object_radius_m=80,junction_m=150;
+    double past_step_s=.5,past_s=1,past_match_s=.011;   // a past snapshot within past_match_s of each step
+};
+
+// route: the planner's followed lane and the drive axle's s on it (route_s, the lane's own s); axle_s and
+// front_s: the drive axle's and the front bumper's s on the provider's path (the events' s).
+inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& route,double route_s,double axle_s,double front_s,
+                            const std::vector<Lane>& lanes,const std::vector<Object>& objects,const Past& past,const Settings& settings) {
+    const auto& w=c.w;
+    const double cy=std::cos(ego.yaw),sy=std::sin(ego.yaw);
+    const auto local=[&](double x,double y) {return std::array<double,2>{round_to((x-ego.x)*cy+(y-ego.y)*sy,.01),round_to(-(x-ego.x)*sy+(y-ego.y)*cy,.01)};};
+    const auto heading=[&](double yaw) {return round_to(std::remainder(yaw-ego.yaw,2*std::numbers::pi),.001);};
+    nlohmann::json scene;
+    scene["v"]=2;
+    scene["t"]=round_to(ego.t,.01);
+    const auto fsm=c.fsm.state();
+    const char* state=fsm==LaneChangeFsm::Signal?"signal":fsm==LaneChangeFsm::WaitGap?"wait_gap":fsm==LaneChangeFsm::Execute?"execute":"none";
+    const int side=std::string(state)=="none"?0:c.fsm.side();
+    scene["ego"]={{"v",round_to(ego.v,.01)},{"a",round_to(ego.a,.01)},{"yaw_rate",round_to(ego.yaw_rate,.0001)},{"hitch",round_to(ego.hitch,.0001)},
+                  {"steer",round_to(ego.steer,.0001)},{"set_speed",ego.set_speed},{"speed_limit",std::isfinite(ego.speed_limit)?ego.speed_limit:-1.0},
+                  {"lever",ego.lever},{"lane_change",{{"state",state},{"side",side}}},
+                  {"trailer",{{"c_m",ego.trailer_c_m},{"l2_m",ego.trailer_l2_m},{"length_m",ego.trailer_length_m}}}};
+    auto path=nlohmann::json::array();
+    for(double d=-settings.route_behind_m;d<=settings.route_ahead_m;d+=settings.route_step_m) {
+        if(route_s+d<0 || route_s+d>route.points.back().s) continue;
+        const auto p=route.at(route_s+d);
+        path.push_back(local(p.x,p.y));
+    }
+    scene["route"]=std::move(path);
+    {
+        auto out=nlohmann::json::array();
+        for(const auto& lane:lanes) {
+            auto pts=nlohmann::json::array();
+            for(const auto& p:lane.pts) if(std::hypot(p[0]-ego.x,p[1]-ego.y)<=settings.lane_radius_m) pts.push_back(local(p[0],p[1]));
+            if(pts.empty()) continue;
+            out.push_back({{"id",lane.id},{"rel",lane.rel?nlohmann::json(*lane.rel):nlohmann::json()},{"on_route",lane.on_route},
+                           {"kind",lane.junction?"junction":"road"},{"width_m",round_to(lane.width_m,.01)},{"speed_limit",-1.0},{"pts",std::move(pts)}});
+        }
+        scene["lanes"]=std::move(out);
+    }
+    std::set<uint64_t> listed;
+    auto rows=nlohmann::json::array();
+    for(const auto& o:objects) {
+        if(std::hypot(o.x-ego.x,o.y-ego.y)>settings.object_radius_m) continue;
+        const auto p=local(o.x,o.y);
+        rows.push_back({p[0],p[1],heading(o.yaw),round_to(o.v,.01),round_to(o.length,.01),round_to(o.width,.01),round_to(o.a,.01),o.kind,o.id});
+        listed.insert(o.id);
+    }
+    scene["objects"]=std::move(rows);
+    auto before=nlohmann::json::object();
+    for(int k=1;k*settings.past_step_s<=settings.past_s+1e-9;++k) {
+        const double dt=-k*settings.past_step_s;
+        auto it=past.end();double best=settings.past_match_s;
+        for(auto i=past.begin();i!=past.end();++i) {
+            const double e=std::abs(i->first-(ego.t+dt));
+            if(e<best) {best=e;it=i;}
+        }
+        if(it==past.end()) continue;
+        for(const auto& s:it->second) {
+            if(!listed.count(s.id)) continue;
+            const auto p=local(s.x,s.y);
+            before[std::to_string(s.id)].push_back({round_to(dt,.01),p[0],p[1],heading(s.yaw),round_to(s.v,.01)});
+        }
+    }
+    scene["objects_past"]=std::move(before);
+    const auto stop=c.stop_in_force();
+    scene["stop"]={{"reason",stop.reason},{"distance_m",std::isfinite(stop.distance_m)?round_to(stop.distance_m,.1):-1.0}};
+    auto lights=nlohmann::json::array();
+    for(const auto& l:w.lights) {
+        const double d=l.s-front_s;
+        if(d<-5 || d>250) continue;
+        lights.push_back({round_to(d,.1),l.known?int(l.state):-1,std::isfinite(l.time_remaining_s)?round_to(l.time_remaining_s,.1):-1.0});
+    }
+    scene["lights"]=std::move(lights);
+    // The junctions on the followed path within junction_m (the one the truck is in too): the entry's
+    // distance from the drive axle, the turn (30 degrees either way), the signs and the conflict points
+    // (the highest priority of their other flows).
+    auto junctions=nlohmann::json::array();
+    if(w.lane) {
+        for(const auto& j:w.junctions) {
+            if(j.s_end<axle_s || j.s-axle_s>settings.junction_m) continue;
+            auto conflicts=nlohmann::json::array();
+            for(const auto& k:w.conflicts) {
+                if(k.prefab_uid!=j.prefab_uid || k.s<j.s-5 || k.s>j.s_end+5) continue;
+                const double ls=std::clamp(k.s-w.lane->start_s,0.0,w.lane->points.back().s);
+                const auto p=w.lane->at(ls);const auto q=local(p.x,p.y);
+                int theirs=0;for(const auto& o:k.others) theirs=std::max(theirs,o.priority);
+                conflicts.push_back({round_to(k.s-axle_s,.1),q[0],q[1],k.own_priority,theirs});
+            }
+            junctions.push_back({{"d_m",round_to(j.s-axle_s,.1)},{"turn",j.turn_deg>30?"left":j.turn_deg<-30?"right":"straight"},
+                                 {"stop_sign",j.stop_sign},{"give_way_sign",j.give_way_sign},{"conflicts",std::move(conflicts)}});
+        }
+    }
+    scene["junctions"]=std::move(junctions);
+    // The destination: the route's distance from the point of its polyline nearest the truck to its end.
+    scene["goal"]=nullptr;
+    if(w.route_goal && w.route_goal->polyline.size()>=2) {
+        const auto& line=w.route_goal->polyline;
+        size_t best=0;double best_d=INFINITY,along=0;
+        for(size_t i=0;i+1<line.size();++i) {
+            const double ax=line[i][0],ay=line[i][1],bx=line[i+1][0],by=line[i+1][1];
+            const double l2=(bx-ax)*(bx-ax)+(by-ay)*(by-ay);
+            const double u=l2>0?std::clamp(((ego.x-ax)*(bx-ax)+(ego.y-ay)*(by-ay))/l2,0.0,1.0):0;
+            const double d=std::hypot(ax+u*(bx-ax)-ego.x,ay+u*(by-ay)-ego.y);
+            if(d<best_d) {best_d=d;best=i;along=u*std::sqrt(l2);}
+        }
+        double d_m=-along;
+        for(size_t i=best;i+1<line.size();++i) d_m+=std::hypot(line[i+1][0]-line[i][0],line[i+1][1]-line[i][1]);
+        const auto g=local(w.route_goal->goal[0],w.route_goal->goal[1]);
+        scene["goal"]={{"d_m",round_to(d_m,.1)},{"x",g[0]},{"y",g[1]}};
+    }
+    scene["decision"]=c.decision;
+    scene["teacher"]={{"want_side",c.want_side},{"yield_wait",c.yield_stop.stop}};
+    return scene;
+}
+
+// The game's lanes from the provider's files: a lane file's centre line every step_m from its start to its
+// end, cut where it enters and leaves its junction events' spans (the cut point in both pieces, so the
+// pieces join), each piece a Lane with id "<prefix>:<path_id>:<piece>".
+inline std::vector<Lane> lane_file_pieces(const LanePath& lane,const std::vector<Junction>& junctions,const std::string& prefix,std::optional<int> rel,
+                                          bool on_route,double step_m=2) {
+    std::vector<Lane> out;
+    if(lane.points.size()<2) return out;
+    const double length=lane.points.back().s;
+    const auto inside=[&](double s) {
+        const double ps=lane.start_s+s;
+        for(const auto& j:junctions) if(ps>=j.s && ps<=j.s_end) return true;
+        return false;
+    };
+    Lane piece;bool open=false;
+    const auto start=[&](bool junction) {
+        piece=Lane{};piece.id=prefix+":"+std::to_string(lane.path_id)+":"+std::to_string(out.size());
+        piece.rel=rel;piece.on_route=on_route;piece.junction=junction;piece.width_m=lane.width;open=true;
+    };
+    for(double s=0;;s=std::min(s+step_m,length)) {
+        const auto p=lane.at(s);
+        const bool j=inside(s);
+        if(!open) start(j);
+        else if(j!=piece.junction) {
+            piece.pts.push_back({p.x,p.y});
+            if(piece.pts.size()>=2) out.push_back(std::move(piece));
+            start(j);
+        }
+        piece.pts.push_back({p.x,p.y});
+        if(s>=length) break;
+    }
+    if(open && piece.pts.size()>=2) out.push_back(std::move(piece));
+    return out;
+}
+
+// The provider's scene file (<lane file>.scene.json): its "junction" lines, the descriptor curves inside
+// prefabs, as junction lanes of width_m with id "j:<prefab>:<curve>" (no rel, not on the route).
+inline std::vector<Lane> scene_file_lanes(const nlohmann::json& scene,double width_m) {
+    std::vector<Lane> out;
+    if(!scene.is_object() || !scene.contains("lines") || !scene.at("lines").is_array()) return out;
+    for(const auto& line:scene.at("lines")) {
+        if(!line.is_object() || line.value("kind","")!="junction" || !line.contains("points")) continue;
+        Lane lane;
+        lane.id="j:"+line.value("prefab",std::string("?"))+":"+std::to_string(line.value("curve",-1));
+        lane.junction=true;lane.width_m=width_m;
+        for(const auto& p:line.at("points")) if(p.is_array() && p.size()>=2 && p[0].is_number() && p[1].is_number()) lane.pts.push_back({p[0].get<double>(),p[1].get<double>()});
+        if(lane.pts.size()>=2) out.push_back(std::move(lane));
+    }
+    return out;
+}
+
+// The game's traffic as scene objects: kind 1 for a body longer than truck_length_m (trucks, buses, the AI's
+// trailers), else 0; the acceleration 0 where the traffic message has none.
+inline constexpr double truck_length_m=7.0;
+inline std::vector<Object> traffic_objects(const std::vector<TrafficObject>& traffic) {
+    std::vector<Object> out;
+    out.reserve(traffic.size());
+    for(const auto& o:traffic)
+        out.push_back({o.x,o.y,o.yaw,o.speed,o.length,o.width,std::isfinite(o.accel)?o.accel:0.0,o.length>truck_length_m?1:0,o.id});
+    return out;
+}
+
+} // namespace planning::scene

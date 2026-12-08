@@ -5,31 +5,13 @@
 // written before the answer), as apps/replay does with recorded poses, so drive_speed's lane, the
 // planner's events (traffic lights, junctions, conflicts, speed limits, stop signs) and the lanes
 // beside come from the game's own code. StaticLaneSource serves files written once (tests).
+#include "planning/line_process.hpp"
 #include <memory>
 #include <string>
 
 namespace city {
 
-// A child process that answers one stdout line per stdin line (the provider, the trajectory policy).
-// command: the whole command line; log_file: its stderr. The child ends at the end of its input.
-class LineProcess {
-public:
-    LineProcess(const std::string& command,const std::string& log_file);
-    ~LineProcess();
-    LineProcess(const LineProcess&)=delete;LineProcess& operator=(const LineProcess&)=delete;
-    // Writes line and a newline, returns the answer line without its line end; throws once the child stops.
-    std::string ask(const std::string& line);
-    // Writes line and a newline, no answer read.
-    void send(const std::string& line);
-    // A command line argument quoted for CreateProcess.
-    static std::string quote(const std::string& arg);
-    // The client end of the named pipe \\.\pipe\<name> in place of a child; waits up to wait_s while the
-    // server end does not exist yet or serves another client.
-    static std::unique_ptr<LineProcess> connect(const std::string& name,double wait_s);
-private:
-    LineProcess();
-    struct Process;std::unique_ptr<Process> process_;
-};
+using ::LineProcess;
 
 class LaneSource {
 public:

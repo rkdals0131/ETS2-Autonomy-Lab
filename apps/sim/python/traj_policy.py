@@ -25,8 +25,9 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
                                                    the route is within that time gap (each optional);
                                                    --seed-offset k: another draw of the turns
   traj_policy.py mppi [--device cuda|cpu] [--samples n] [--log <file.jsonl.gz>] [--set name=value,...]
-                                                   apps/learn/mppi/planner.py's road MPPI: its trajectory and
-                                                   the chosen branch's lever ("lever": -1, 0, 1); --set
+                                                   apps/learn/mppi/planner.py's road MPPI: its trajectory, its
+                                                   controls, the chosen branch ("branch": "lane/go") and its
+                                                   lever ("lever": -1, 0, 1), the solve time ("solve_ms"); --set
                                                    overrides planner.Config fields; at exit one line
                                                    "mppi: {...}" with the solve times and CUDA memory peak
 Every policy takes --dump <file.jsonl.gz>: each scene with its answer.
@@ -253,6 +254,7 @@ class Mppi:
         answer = self.planner.solve(scene)
         self.ms.append((time.perf_counter() - t0) * 1000)
         last = self.planner.last
+        answer = {**answer, "branch": last["branch"], "solve_ms": round(self.ms[-1], 1)}
         COUNTS["branch " + last["branch"]] += 1
         if self.log:
             self.log.write(json.dumps({"t": scene.get("t"), **last}, separators=(",", ":")) + "\n")

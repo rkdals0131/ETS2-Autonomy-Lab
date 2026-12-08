@@ -16,7 +16,7 @@ set(ETS2_AUTONOMY_CORE_SOURCES
   ${ETS2_AUTONOMY_SRC}/control/autopilot.cpp ${ETS2_AUTONOMY_SRC}/control/yard_follow.cpp
   ${ETS2_AUTONOMY_SRC}/planning/yard_map.cpp ${ETS2_AUTONOMY_SRC}/planning/yard_library.cpp
   ${ETS2_AUTONOMY_SRC}/planning/yard_planner.cpp ${ETS2_AUTONOMY_SRC}/planning/yard_session.cpp
-  ${ETS2_AUTONOMY_SRC}/planning/zone_planner.cpp)
+  ${ETS2_AUTONOMY_SRC}/planning/zone_planner.cpp ${ETS2_AUTONOMY_SRC}/planning/line_process.cpp)
 # The behavior tree's nodes and the planner's debug record (BehaviorTree.CPP).
 set(ETS2_AUTONOMY_BEHAVIOR_SOURCES
   ${ETS2_AUTONOMY_SRC}/planning/behavior.cpp ${ETS2_AUTONOMY_SRC}/planning/planner_debug.cpp)
