@@ -42,7 +42,7 @@ from . import nets as N
 from . import scene as S
 
 TRAIN_DEFAULTS = {"epochs": 60, "minutes": 4.0, "batch": 256, "lr": 5e-4, "weight_decay": 1e-4, "warmup": 0.03,
-                  "patience": 8, "seed": 1, "w_yaw": 5.0, "w_v": 1.0, "w_cls": 1.0}
+                  "patience": 8, "seed": 1, "w_yaw": 5.0, "w_v": 1.0, "w_cls": 1.0, "w_handover": 1.0, "handover_s": 1.0}
 PLANS = {
     # The check of this bundle (S37): small networks on the v1 samples, a few minutes each (30 epochs
     # of about 5.5 s on the GPU for 21.5k samples: the whole cosine schedule fits under the limit).
@@ -123,11 +123,12 @@ class Split:
     """The arrays of some samples: model inputs and targets as torch tensors (on the device when
     on_device), the auxiliary arrays as numpy for the metrics."""
 
-    def __init__(self, arrays, idx, device, on_device=False):
+    def __init__(self, arrays, idx, device, on_device=False, weight=None):
         idx = np.asarray(idx)
         self.n, self.device, self.on_device = len(idx), torch.device(device), on_device
         self.data = {k: torch.from_numpy(np.ascontiguousarray(arrays[k][idx], dtype=np.float32))
                      for k in S.INPUT_NAMES + S.TARGET_NAMES}
+        self.data["weight"] = torch.from_numpy(np.ones(len(idx), np.float32) if weight is None else np.asarray(weight, np.float32))
         if on_device:
             self.data = {k: v.to(self.device) for k, v in self.data.items()}
         self.aux = {k: np.asarray(arrays[k][idx]) for k in S.AUX_NAMES + S.TARGET_NAMES}
@@ -141,13 +142,27 @@ class Split:
         get = lambda k: self.data[k][sel].to(self.device, non_blocking=True)
         return [get(k) for k in S.INPUT_NAMES], get("target"), get("target_mask")
 
+    def weight(self, sel):
+        if self.on_device:
+            sel = sel.to(self.device)
+        return self.data["weight"][sel].to(self.device, non_blocking=True)
 
-def make_split(arrays, idx, device, gpu_data_mib):
+
+def make_split(arrays, idx, device, gpu_data_mib, weight=None):
     """A Split on the device when the arrays fit under gpu_data_mib (GPU only)."""
     device = torch.device(device)
     per = sum(int(np.prod(arrays[k].shape[1:])) * 4 for k in S.INPUT_NAMES + S.TARGET_NAMES)
     on = device.type == "cuda" and per * len(idx) <= gpu_data_mib * 2**20
-    return Split(arrays, idx, device, on_device=on)
+    return Split(arrays, idx, device, on_device=on, weight=weight)
+
+
+def sample_weights(arrays, idx, cfg):
+    """Per-sample training weights: w_handover for the samples taken within handover_s after the
+    stack took over from a policy (stack_s), 1 for the rest; None when w_handover is 1."""
+    if cfg.get("w_handover", 1.0) == 1.0:
+        return None
+    s = np.asarray(arrays["stack_s"][np.asarray(idx)], dtype=np.float64)
+    return np.where((s >= 0) & (s <= cfg["handover_s"] + 1e-6), cfg["w_handover"], 1.0)
 
 
 # ---- Training -----------------------------------------------------------------------------------
@@ -211,7 +226,7 @@ def fit(net, train, val, cfg, log=print):
             sel = perm[i:i + cfg["batch"]]
             inputs, target, tmask = train.batch(sel)
             traj, logits = net(*inputs)
-            loss, _ = N.loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"])
+            loss, _ = N.loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=train.weight(sel))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -298,10 +313,12 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
     rng = torch.get_rng_state()
     tr = S.indices(arrays, split["train"])
     va = S.indices(arrays, split["val"])
+    wtr = sample_weights(arrays, tr, cfg)
     tee(f"{N.parameter_count(net)} parameters ({entry.get('size')}, head {net.arch['head']}, K {net.k}, {grid.steps} points "
-        f"every {grid.step} s), {len(tr)} train + {len(va)} val samples, device {D.describe(dev)}, cfg {cfg}")
+        f"every {grid.step} s), {len(tr)} train + {len(va)} val samples, device {D.describe(dev)}, cfg {cfg}"
+        + (f", {int(np.sum(wtr != 1.0))} samples weighted {cfg['w_handover']:g}" if wtr is not None else ""))
     try:
-        train, val = make_split(arrays, tr, dev, gpu_data_mib), make_split(arrays, va, dev, gpu_data_mib)
+        train, val = make_split(arrays, tr, dev, gpu_data_mib, wtr), make_split(arrays, va, dev, gpu_data_mib)
         result = fit(net, train, val, cfg, tee)
     except Exception as exc:
         if not (device == "auto" and dev.type == "cuda" and D.is_cuda_error(exc)):
@@ -312,7 +329,7 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
         D.release()
         torch.set_rng_state(rng)
         dev = torch.device("cpu")
-        result = fit(net, make_split(arrays, tr, dev, 0), make_split(arrays, va, dev, 0), cfg, tee)
+        result = fit(net, make_split(arrays, tr, dev, 0, wtr), make_split(arrays, va, dev, 0), cfg, tee)
         result["fallback"] = D.short(exc)
     tee(f"trained on {result['device']} in {result['wall_s']:.0f} s, {result['epochs_run']} epochs (best {result['best_epoch']}, "
         f"stop: {result['stop']})")
@@ -562,7 +579,7 @@ def cmd_inspect(args):
 
 def _overrides(args):
     return {"epochs": args.epochs, "minutes": args.minutes, "batch": args.batch, "lr": args.lr, "patience": args.patience,
-            "seed": args.seed, "max_steps": args.max_steps}
+            "seed": args.seed, "max_steps": args.max_steps, "w_handover": args.w_handover, "handover_s": args.handover_s}
 
 
 def cmd_train(args):
@@ -680,6 +697,8 @@ def main(argv=None):
             p.add_argument(f"--{k.replace('_', '-')}", type=int, default=None)
         for k in ("minutes", "lr"):
             p.add_argument(f"--{k}", type=float, default=None)
+        p.add_argument("--w-handover", type=float, default=None, help="weight of the samples taken within --handover-s after a hand-over to the stack")
+        p.add_argument("--handover-s", type=float, default=None)
         p.add_argument("--gpu-data-mib", type=float, default=1536, help="copy the split to the GPU once when under this")
         D.add_argument(p)
         p.add_argument("--calls", type=int, default=1000, help="latency calls")

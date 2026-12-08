@@ -69,7 +69,7 @@ INPUT_NAMES = ("map_pts", "map_attr", "map_mask", "obj_pts", "obj_attr", "obj_ma
 OUTPUT_NAMES = ("traj", "mode_logits")
 TARGET_NAMES = ("target", "target_mask")
 AUX_NAMES = ("ego_v", "route", "route_n", "stop_reason", "stop_distance", "situation", "teacher_side",
-             "teacher_yield", "version", "episode", "t")
+             "teacher_yield", "version", "episode", "t", "stack_s")
 
 SITUATIONS = ("light_stop", "yield_wait", "following", "free", "junction_turn", "lane_change")
 STOP_REASONS = ("none", "light", "barrier", "destination", "yield", "stop_sign")
@@ -139,8 +139,12 @@ def shapes(grid):
         "ego_v": ((), np.float32), "route": ((ROUTE_POINTS, 2), np.float32), "route_n": ((), np.int16),
         "stop_reason": ((), np.int8), "stop_distance": ((), np.float32), "situation": ((len(SITUATIONS),), np.bool_),
         "teacher_side": ((), np.int8), "teacher_yield": ((), np.int8), "version": ((), np.int8),
-        "episode": ((), np.int32), "t": ((), np.float32),
+        "episode": ((), np.int32), "t": ((), np.float32), "stack_s": ((), np.float32),
     }
+
+
+# Arrays newer than some caches: their value for a cache built without them.
+LATER_ARRAYS = {"stack_s": -1.0}
 
 
 # ---- Geometry -----------------------------------------------------------------------------------
@@ -452,6 +456,7 @@ def tensorize(d, grid, meta=None):
     else:
         out["teacher_side"], out["teacher_yield"] = -2, -1
     out["version"] = min(version, 127)
+    out["stack_s"] = _num(d.get("stack_s"), -1)
     return out
 
 
@@ -574,7 +579,13 @@ def load_cache(path, mmap=True):
     if info.get("format") != FORMAT:
         raise ValueError(f"{path}: not a {FORMAT}")
     grid = Grid(**info["grid"])
-    arrays = {k: np.load(path / "arrays" / f"{k}.npy", mmap_mode="r" if mmap else None) for k in shapes(grid)}
+    arrays = {}
+    for k, (shape, dtype) in shapes(grid).items():
+        f = path / "arrays" / f"{k}.npy"
+        if not f.exists() and k in LATER_ARRAYS:
+            arrays[k] = np.full((info["samples"], *shape), LATER_ARRAYS[k], dtype=dtype)
+            continue
+        arrays[k] = np.load(f, mmap_mode="r" if mmap else None)
     return arrays, info
 
 

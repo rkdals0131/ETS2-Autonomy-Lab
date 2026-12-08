@@ -63,7 +63,7 @@ def plan(args):
     for b in base:
         for p in _policies(args.policies):
             runs.append({**b, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"], "model": p["model"],
-                         "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump})
+                         "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
@@ -74,6 +74,7 @@ def policy_command(r, out, python):
     head = f'"{python}" -E "{script}"'
     p = r["policy"]
     dump = f' --dump "{(out / r["name"] / "policy_scenes.jsonl.gz").resolve()}"' if r.get("dump") else ""
+    dump += f' {r["policy_args"]}' if r.get("policy_args") and p.startswith(LABELLED) else ""
     if p == "replay":
         return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
     if p == "route_cv":
@@ -114,7 +115,7 @@ def run(args):
                 if r["policy"] not in TEACHERS:
                     cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", policy_command(r, out, args.python)]
                 f = open(out / f"{r['name']}.log", "w", encoding="utf-8")
-                active.append((r, subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f))
+                active.append((r, subprocess.Popen(cmd, cwd=args.cwd or ROOT, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f))
             time.sleep(0.5)
             still = []
             for r, p, f in active:
@@ -167,7 +168,7 @@ def comfort(folder):
 def load(out, runs):
     rows = []
     for r in runs:
-        d = out / r["name"]
+        d = Path(r["dir"]) if r.get("dir") else out / r["name"]
         if not (d / "metrics.json").exists():
             continue
         m = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
@@ -252,6 +253,7 @@ def main(argv=None):
     a.add_argument("--policies", required=True)
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
+    a.add_argument("--policy-args", default="", help="more traj_policy.py arguments of the dagger and shift runs")
     a.add_argument("--auto-share", type=float, default=0.0)
     a.add_argument("--lanes", default="first", choices=["all", "first"])
     a.add_argument("--turns", default="all", choices=["all", "none"])
@@ -267,6 +269,7 @@ def main(argv=None):
     r.add_argument("--provider", default="apps/sim/out/provider-12bd984/map_lane_provider.dll")
     r.add_argument("--game", default=CB.DEFAULT_GAME)
     r.add_argument("--python", default=str(PY), help="the policies' Python (numpy; torch for net)")
+    r.add_argument("--cwd", default=None, help="the simulator's working folder: the plan's relative paths (maps, dotnet) resolve there")
     s = sub.add_parser("summary")
     s.add_argument("--out", required=True)
     s.add_argument("--plan", default=None)

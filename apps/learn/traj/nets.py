@@ -154,13 +154,13 @@ def wrap_t(a):
     return torch.atan2(torch.sin(a), torch.cos(a))
 
 
-def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detail=False):
+def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detail=False, weight=None):
     """The imitation loss: smooth L1 on position (x, y, m, beta 1), yaw (wrapped, rad, beta 0.1,
     weight w_yaw) and speed (m/s, beta 1, weight w_v), averaged over the valid target points of a
     sample; with K > 1 modes only the winner (smallest average displacement) is regressed and its
     index is the cross-entropy target of the mode logits (weight w_cls). Samples without a valid
-    point do not count. Returns (loss, dict of the mean terms when detail, else None: reading them
-    waits for the GPU)."""
+    point do not count. weight [n]: per-sample weights of the mean (None: all 1). Returns (loss,
+    dict of the mean terms when detail, else None: reading them waits for the GPU)."""
     m = tmask.unsqueeze(1)
     denom = tmask.sum(1).clamp(min=1.0).unsqueeze(1)
     dpos = traj[..., :2] - target[:, None, :, :2]
@@ -172,7 +172,9 @@ def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detai
     vel = F.smooth_l1_loss(dv, torch.zeros_like(dv), reduction="none", beta=1.0)
     per = ((pos + w_yaw * yaw + w_v * vel) * m).sum(-1) / denom            # [n, K]
     valid = (tmask.sum(1) > 0).float()
-    count = valid.sum().clamp(min=1.0)
+    if weight is not None:
+        valid = valid * weight
+    count = valid.sum().clamp(min=1e-6 if weight is not None else 1.0)
     if traj.shape[1] == 1:
         win = torch.zeros(traj.shape[0], dtype=torch.long, device=traj.device)
         cls = torch.zeros_like(valid)

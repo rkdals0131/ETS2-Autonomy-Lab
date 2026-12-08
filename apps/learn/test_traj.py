@@ -235,6 +235,21 @@ class NetTest(unittest.TestCase):
         loss1, _ = N.loss_terms(traj.detach()[:1], logits.detach()[:1], target[:1], tmask[:1])
         self.assertAlmostEqual(float(loss2), float(loss1), places=6)
 
+    def test_sample_weights(self):
+        # One mode; sample 0 is 0.1 m off sideways (smooth L1: 0.5 * 0.1^2), sample 1 is 2 m off (2 - 0.5).
+        target = torch.zeros(2, 3, 4)
+        traj = torch.zeros(2, 1, 3, 4)
+        traj[0, 0, :, 1], traj[1, 0, :, 1] = 0.1, 2.0
+        tmask, logits = torch.ones(2, 3), torch.zeros(2, 1)
+        plain, _ = N.loss_terms(traj, logits, target, tmask)
+        self.assertAlmostEqual(float(plain), (0.005 + 1.5) / 2, places=6)
+        weighted, _ = N.loss_terms(traj, logits, target, tmask, weight=torch.tensor([3.0, 1.0]))
+        self.assertAlmostEqual(float(weighted), (3 * 0.005 + 1.5) / 4, places=6)
+        stack_s = np.array([-1.0, 0.0, 0.5, 1.0, 1.5])
+        w = T.sample_weights({"stack_s": stack_s}, np.arange(5), {"w_handover": 2.0, "handover_s": 1.0})
+        np.testing.assert_allclose(w, [1, 2, 2, 2, 1])
+        self.assertIsNone(T.sample_weights({"stack_s": stack_s}, np.arange(5), {"w_handover": 1.0, "handover_s": 1.0}))
+
 
 class BaselineMetricTest(unittest.TestCase):
     def test_baselines(self):

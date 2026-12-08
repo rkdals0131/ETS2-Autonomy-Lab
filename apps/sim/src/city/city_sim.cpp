@@ -2186,8 +2186,15 @@ void CitySim::finish() {
     // Samples with their whole future (C7 v2: every sample_step_s to sample_future_s, hitch included).
     if(cfg_.samples && !L.scenes.empty()) {
         std::ofstream out((std::filesystem::path(cfg_.out_dir)/"samples.jsonl").string(),std::ios::binary);
+        const bool standing_after_arrival=metrics_.end_reason=="arrived";
         const auto at=[&](double t)->std::optional<Log::Trace> {
-            if(L.trace.empty() || t>L.trace.back().t+1e-6) return std::nullopt;
+            if(L.trace.empty()) return std::nullopt;
+            if(t>L.trace.back().t+1e-6) {
+                if(!standing_after_arrival) return std::nullopt;
+                auto p=L.trace.back();
+                p.t=t;p.v=0;
+                return p;
+            }
             const auto it=std::lower_bound(L.trace.begin(),L.trace.end(),t,[](const Log::Trace& a,double v){return a.t<v-1e-6;});
             if(it==L.trace.end()) return std::nullopt;
             return *it;

@@ -576,15 +576,31 @@ void CityEgoStopsAtRedLight() {
 void CityEgoArrives() {
     const auto dir=folder("arrive");
     auto cfg=ego_config(dir,crossing(true,false),json::array());
-    cfg.route_goal=true;cfg.goal_x=100;cfg.goal_y=0;cfg.out_dir=(dir/"out").string();
+    cfg.route_goal=true;cfg.goal_x=100;cfg.goal_y=0;cfg.out_dir=(dir/"out").string();cfg.samples=true;
     city::CitySim sim(cfg);
     sim.reset();
     bool destination=false;
     for(int i=0;i<120*50 && sim.step();++i) destination|=sim.stop_reason()==3;
+    const double t_end=sim.time();
     sim.finish();
     CHECK(destination);
     CHECK(sim.metrics().end_reason=="arrived");
     CHECK(std::abs(sim.ego().x+5.2-100)<8);
+    // The truck stands at the destination after the episode: the samples of the last 8 s are kept,
+    // their futures end standing.
+    std::ifstream in(dir/"out"/"samples.jsonl");
+    std::string text;
+    int tail=0;
+    for(;std::getline(in,text);) {
+        const auto s=json::parse(text);
+        if(s["t"].get<double>()<=t_end-8) continue;
+        ++tail;
+        const auto& f=s["future"];
+        CHECK(f.size()==80);
+        CHECK(f.back()[4].get<double>()==0);
+        CHECK_NEAR(f.back()[1].get<double>(),f[f.size()-2][1].get<double>(),.02);
+    }
+    CHECK(tail>=15);
 }
 
 void CityEgoYieldsToCrossTraffic() {
