@@ -46,6 +46,7 @@ provider `--export-yard`가 회사 야드 하나를 JSON 하나로 냅니다(`fo
 | `gates[]`, `triggers[]` | 윤곽 30 m 안의 `Gate`(`uid`, `x`, `y`, `yaw`, `type`, `model`), TriggerPoints(`action`, `x`, `y`, `range_m`, `manual`, `id`, `sphere`, `neighbors`). 계획에 안 씀 |
 | `marker` | 선택 화면 표시점 `{x, y, z, source}`: `comp_off`(prefab 모델 locator) 또는 `company_point`(대체, △). trigger와 무관 |
 | `yard_roads`, `nearby` | UI 지도 선을 이은 선, `{radius_m: 160, roads, curves}` |
+| `surfaces`, `surface_overhead`, `surface_source` | 선택 칸(없으면 노면 모름, `version` 1 그대로). `surfaces[]` `{kind, outer, holes, area_m2}`: `kind`는 asphalt/concrete/pavers/curb/grass/gravel/dirt/vegetation/other/structure. `outer`는 닫지 않은 반시계 링, `holes`는 시계 링, world m, 1 m² 미만 링은 뺌. `surface_overhead[]`는 3.5 m 넘는 지붕·캐노피(같은 형식, kind 없음, 밑으로 지나갈 수 있음). `surface_source` `{model, cell_m, rules, blend}`. 출처는 prefab 모델 재질과 지형 quad입니다. 바닥 면이 없는 건물은 지붕이 노면으로 읽히므로, 계획은 `obstacles`를 먼저 막고 남은 곳에만 노면을 씁니다 |
 
 - **짝짓기**: 게임 목표 자리(`JobTarget.spots[i]`)와 파일 자리는 0.05 m·0.5° 안이면 같은 자리입니다.
 - **목록 CSV**(`--export-yard-catalog`, 회사마다 한 줄): `company, city, company_item_uid, prefab_uid, descriptor, x, y, load, easy, medium, hard, rigid, entrances, entrance_how, has_nav_curves, outlines, entrance_miss, entrance_gap_m`.
@@ -68,7 +69,7 @@ provider `--export-yard`가 회사 야드 하나를 JSON 하나로 냅니다(`fo
 ## C8 야드 라이브러리
 
 - `map_lane_provider --game <폴더> --export-yard-library <뿌리> [--force]`가 지도 전체의 C6 파일(`<company>_<city>_<prefab uid>.json`), `companies.csv`, `index.json`을 `<뿌리>/<game_version>/`에 냅니다(`bridge/recordings/yards/`, git 밖). 임시 폴더에 쓴 뒤 이름을 바꾸고, 같은 판이면 `up to date`, `--force`면 옛 폴더를 `.old-<시각>`으로 옮깁니다.
-- `index.json`: `format` `ets2-yard-index`, `version` 1, `game_version`, `created`, `provider`, `yards[]` `{file, company, city, company_item_uid, prefab_uid, company_point, bbox [x_min, y_min, x_max, y_max](여유 없음), spots[{index, depot, difficulty, x, y, yaw}], entrances(수), outlines(수)}`.
+- `index.json`: `format` `ets2-yard-index`, `version` 1, `game_version`, `created`, `provider`, `yards[]` `{file, company, city, company_item_uid, prefab_uid, company_point, bbox [x_min, y_min, x_max, y_max](여유 없음), spots[{index, depot, difficulty, x, y, yaw}], entrances(수), outlines(수), has_surfaces}`. `companies.csv`에도 `has_surfaces` 열을 둡니다.
 - **찾는 규칙**: (1) 일의 자리(`JobTarget.spots[i]`·`source_spot`)가 짝짓기 규칙으로 맞는 야드, 둘 이상이면 회사 id로 거르고 그래도 모호하면 못 찾음. (2) 트럭 (x, y)가 `bbox` + 20 m 안인 야드 중 `company_point`가 가장 가까운 것.
 - **입구의 차로**(C6 칸, `version` 1 그대로, 없으면 빈 배열): `entrances[].lanes_in`(들어오는 C1 차로, 바깥 40 m, 진행 순서로 마지막 점이 입구), `lanes_out`(나가는 차로, 갈래마다, 입구에서 40 m). 원소 `{lane, width_m, pts}`, provider 칸 `lane_ids`, `touch`, `gap_m`, `way_m`, `drawn`. C1 id는 같은 판의 `--export-lane-graph`([37](../game/37_lane_graph_file.md))와 같고, 차로 파일에는 id가 없어 주행 스택은 점으로 맞춥니다.
 - **판**: `game_version`이 SDK 판과 달라도 경고만 하고 씁니다([01](../base/01_requirements_and_decisions.md) S4). drive_speed는 그 판 폴더가 없으면 가장 새 폴더를 경고와 함께 씁니다.
