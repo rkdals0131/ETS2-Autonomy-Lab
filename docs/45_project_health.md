@@ -278,6 +278,7 @@
   - 시험: yard_session_test 손 야드(0번 칸 주차된 차, 1번 칸 라이다 셀 3개, 4번 칸 셀 1개 → "spot 4 hard (35.5 m)"), 15:43:28 Erfurt 녹화 자세 → free_park, 실제 계획기로 spot 3 easy(18.2 m) 29.5 m·전환 1회·뒤끝 0.04 m, 닫힌 고리 12/12(새 트랙터만 빈 칸 주차 99 s, 0.04 m·0.2°). ros2 ctest 10/10(-j8에서 FramePacerTest 시간 초과 3개는 단독·-j4에서 통과).
   - 추정 △: 게임 안 동작, 실제 기록으로 본 넘겨받기(15:37은 driver_brake로 끝나 destination_arrived 없음), 칸 판정 셀 2개·칸 폭 1.275 m.
   - 게임에서 해 볼 것: 런처 "야드 자동" 켬, 센서(라이다) 켬, 작업 없이 트랙터만으로 야드 파일이 있는 회사(예: euroacres Erfurt)에 GPS 목적지 → autopilot으로 루트 끝까지 → "Yard: arrived without a job in a known yard", "Yard: hand-over at the route's end: the free_park starts", "Yard free park … chosen".
+- 2026-12-08 S103 포함 재설치(`ros2/install`, ctest 10/10). 꾸러미 B 병합(자세한 내용 [47](47_gpu_resident_pipeline.md) 진행 기록).
 
 ## 남은 일
 

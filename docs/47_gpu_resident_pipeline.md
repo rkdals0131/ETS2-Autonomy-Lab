@@ -217,3 +217,7 @@
   - SDF(340 × 509칸)는 CPU 12–15 ms로, S90 세계 만들기 43–51 ms보다 작습니다.
   - 게이트 3(GPU ≤ 5 ms)은 아직: `python -m mppi.time_gpu --json runs/mppi_time.json`(eager, CUDA Graph, compile; 3–6분 추정, 게임이 켜져 있으면 시작하지 않음). 게이트 5(녹화 격자)는 MCAP에서 라이다를 읽어 `occupancy_node`와 같은 변환으로 격자를 쌓는 C++ 도구가 필요해 이 꾸러미 밖입니다.
   - 한계: 직선 차로, 부스 목표 횡위치를 장면이 줌, 플랜트와 MPPI가 같은 모형(모형 오차 미반영).
+- 2026-12-08: 꾸러미 B(Anchored Flow Matching 헤드와 후보 채점기) 병합 `52fd57a`, `bbcb27d`. `traj/nets.py` `--head flow`(앵커 k-means K 12, 속도장 MLP, Euler 3단계, 모드 확률), `traj/scorer.py`(−log p, 적색 정지선 초과, 등속 물체 상자와 트랙터 상자 접촉, 앞 간격 2 m + 1 s·v, 경로 이탈, 가속·저크·횡가속), `traj_policy.py net --score auto|on|off`(auto는 flow만), `closed_loop.py plan --net-args`.
+  - 시험 21개(본 세션이 main에서 다시 돌려 통과): single·multi 출력이 고치기 전 기준 파일과 바이트 동일, 두 갈래 자료(끝 −0.5 / 1.1 m)에서 flow −0.461 / 1.139 m·확률 0.5 / 0.5, single 0.29 m(평균 0.3), 채점기가 손으로 놓은 적색 정지선·서 있는 차 앞에서 서는 후보를 고름, ONNX 차 1.1e-5(관문 1e-4), CPU 1스레드 배치 1 결정 중앙값 11–12 ms(관문 50 ms).
+  - CPU 시험 학습과 sim_city 한 번으로 끝까지 도는 것만 확인. 덜 학습된 모형에서 채점기가 top 모드가 아닌 것을 고른 비율이 높았습니다(344/358): 본 학습 뒤에도 높으면 가중치(정지선 100, 충돌 200, 간격 1, 경로 2, 승차감 0.05/0.01/0.05, 최소 확률 1e-3, 손으로 정함)를 다시 봅니다.
+  - 남은 것(게임 꺼짐, GPU 비어 있을 때): `apps/sim/out/s104-flow-compare.sh` — multi-100k·flow-100k 학습(r2u와 같은 설정, 각 9–12분), 열린 고리 평가(~10분), 닫힌 고리 teacher·r2u·multi·flow(채점)·flow(top)·multi(채점) × 시드 8·9 / 10·11(각 216 실행, ~17분). 모두 약 65–75분 추정.
