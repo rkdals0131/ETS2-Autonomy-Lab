@@ -269,6 +269,8 @@
   - research/yard_parking 실제 야드 연결 28건(닫힌 고리 시뮬레이션): 성공 28/28 그대로, 평균 후진 52.7 → 17.8 m, 최대 후진 회전 349 → 180°, 평균 주행 84.5 → 66.6 s. 예전 규칙에서는 거의 모두 300° 안팎 고리였습니다(사용자 말 재현).
   - 주의: 가장 느린 첫 계획 210 → 780 ms. 옆으로 40 m 떨어져 트레일러와 평행한 시작점 3개는 3 s를 넘겨 coarse 단계로 가 3.4–4.4 s(전에는 10 ms 정도), 전환 2회 계획. Couple의 `w_reverse` 2.0이면 1.3 s 이하로 줄지만 보통 계획이 약 0.5 s로 늘어 넣지 않았습니다(선택지).
   - 시험: 새 `tests/yard_couple_test.cpp`(T1–T5, 성질 시험; 수정 전 코드에서 T1·성질 시험 실패 확인), portable 18/19(`ot_game_events`는 작업 트리에 git 밖 SDK 헤더 없음), ros2 ctest 10/10.
+- 2026-12-08 16:19 설치(게임·런처 꺼짐, 사용자 확인): `colcon build --merge-install --packages-select ets2_autonomy`로 S97–S102를 `ros2/install`에 넣었습니다(behavior.xml 포함). 설치한 빌드의 ctest 10/10 통과. 다음 런처 실행부터 적용, `zone_detour`도 그때 켜집니다.
+- 2026-12-08 게임이 꺼진 동안 시작: 2a GPU 학습 40 epoch(`apps/learn/runs/bev/agents/k6`, 로그 `k6-chain.log`), S97·S100 시뮬레이터 전후 비교(`apps/sim/out/s97`, `s100`), S103(루트 끝에서 회사 야드로 자동 진입, 작업 없이 빈 칸 주차, 라이다 근거리 격자를 야드 격자에) 꾸러미. 꾸러미 A 측정은 이것들이 끝난 뒤 따로 돌립니다(경합).
 
 ## 남은 일
 
