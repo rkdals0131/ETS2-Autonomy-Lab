@@ -581,7 +581,7 @@ def lateral(sig):
     return out
 
 
-NO_STEER_KINDS = ("collision", "contact", "lateral_accel", "hard_decel")
+NO_STEER_KINDS = ("collision", "damage", "emergency_brake", "contact", "lateral_accel", "hard_decel")
 
 
 def no_steer(anomalies, episodes, t_end):

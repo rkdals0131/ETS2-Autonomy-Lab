@@ -189,7 +189,7 @@ planner의 장애물 정지(정지 이유 6)마다 하나. 구간은 planner.log
 
 ### 조향이 없는 동안
 
-자율주행이 "Autopilot: nobody steers"를 낸 때부터 "LCC: steering"·"Disengaged:"·"Autopilot off" 줄까지는 아무도 조향하지 않습니다. 이 구간과 겹치는 `collision`·`contact`·`lateral_accel`·`hard_decel`은 원인 앞에 "차로를 잃어 조향하지 않던 중"(구간 시작, 옆·방향 오차와 잡는 범위)을 붙이고, 구간 시작 0.5 s보다 앞에서 시작한 사건은 "이 사건 중 LCC가 차로를 잃음"으로 적습니다. "braking to a stop" 뒤의 `hard_decel`은 원인을 "자율주행이 조향 없이 세움"으로 바꿉니다.
+자율주행이 "Autopilot: nobody steers"를 낸 때부터 "LCC: steering"·"Disengaged:"·"Autopilot off" 줄까지는 아무도 조향하지 않습니다. 이 구간과 겹치는 `collision`·`damage`·`emergency_brake`·`contact`·`lateral_accel`·`hard_decel`은 원인 앞에 "차로를 잃어 조향하지 않던 중"(구간 시작, 옆·방향 오차와 잡는 범위)을 붙이고, 구간 시작 0.5 s보다 앞에서 시작한 사건은 "이 사건 중 LCC가 차로를 잃음"으로 적습니다. "braking to a stop" 뒤의 `hard_decel`은 원인을 "자율주행이 조향 없이 세움"으로 바꿉니다.
 
 ## 한계
 

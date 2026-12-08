@@ -592,8 +592,12 @@ class YardDrive(unittest.TestCase):
         stop = dt.anomaly("hard_decel", 3, clock("02:15:04.6"), clock("02:15:07.0"), "d", "최대 2.8 m/s²")
         before = dt.anomaly("lcc_error", 2, clock("02:15:01.3"), clock("02:15:02.1"), "e", "최대 2.22 m")
         later = dt.anomaly("collision", 1, clock("02:18:31.3"), clock("02:18:31.5"), "b", "감속 70.5 m/s²")
-        dt.no_steer([lat, col, stop, before, later], [ep], T_YARD + 1000)
-        self.assertEqual([a.get("no_steer") for a in (lat, col, stop, before, later)], [ep["start"]] * 3 + [None, None])
+        # The game's damage of the same drive: tractor +0.961% at 02:15:03.8 (nobody steered), +1.143% at 02:15:01.8 (before).
+        hit = dt.anomaly("damage", 1, clock("02:15:03.8"), clock("02:15:03.8"), "h", "트랙터 +0.961%")
+        hit_before = dt.anomaly("damage", 1, clock("02:15:01.8"), clock("02:15:01.8"), "h", "트랙터 +1.143%")
+        dt.no_steer([lat, col, stop, before, later, hit, hit_before], [ep], T_YARD + 1000)
+        self.assertEqual([a.get("no_steer") for a in (lat, col, stop, before, later, hit, hit_before)],
+                         [ep["start"]] * 3 + [None, None, ep["start"], None])
         self.assertIn(al.clock_text(ep["start"]), col["cause"])
         self.assertIn(al.clock_text(ep["braking"]), stop["cause"])
 
