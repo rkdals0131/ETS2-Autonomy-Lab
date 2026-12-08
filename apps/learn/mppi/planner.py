@@ -772,9 +772,17 @@ class RoadMppi:
                                                  "scene": scene, "world": w}, kept)
         members_np = [np.flatnonzero(bo == i) for i in range(n_b)]
         live = [i for i in range(n_b) if len(members_np[i])]
-        flat = torch.as_tensor(np.concatenate([bo, *(members_np[i] for i in live)]), device=dev)
+        # Each live branch's samples in one row of a padded table (padding: index -1); the tenth cheapest's place.
+        sizes = np.array([len(members_np[i]) for i in live])
+        n_l, k_max = len(live), int(sizes.max())
+        table = np.full((n_l, k_max), -1)
+        for j, i in enumerate(live):
+            table[j, :sizes[j]] = members_np[i]
+        kth = np.minimum(sizes - 1, np.maximum(1, sizes // 10))
+        flat = torch.as_tensor(np.concatenate([bo, table.ravel(), kth]), device=dev)
         branch_of = flat[:len(bo)]
-        members = dict(zip(live, torch.split(flat[len(bo):], [len(members_np[i]) for i in live])))
+        rows = flat[len(bo):len(bo) + table.size].view(n_l, k_max)
+        kth_t = flat[len(bo) + table.size:]
         k_n = len(bo)
         noise = torch.randn((k_n, cfg.horizon, 2), device=dev, generator=self.gen)
         eps = torch.stack((noise[..., 0] * cfg.sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
@@ -791,44 +799,42 @@ class RoadMppi:
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
         total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
         t_cost = time.perf_counter()
-        orders = {i: torch.sort(total[members[i]]).values for i in live}
-        kth = {i: min(len(members_np[i]) - 1, max(1, len(members_np[i]) // 10)) for i in live}
-        head = torch.stack([torch.stack((total[members[i]].min(), orders[i][0], orders[i][kth[i]])) for i in live]).cpu().numpy()
+        # Per branch: softmax weights over its samples (temperature x the spread to its tenth cheapest), then
+        # every branch's weighted inputs, poses, speed, front angle and terms in one batched product and one transfer.
+        valid = rows >= 0
+        idx = rows.clamp(min=0)
+        c = torch.where(valid, total[idx], torch.full_like(total[idx], math.inf))
+        c_sorted = torch.sort(c, 1).values
+        c_min = c_sorted[:, 0]
+        spread = c_sorted.gather(1, kth_t[:, None])[:, 0] - c_min + 1e-6
+        wgt = torch.softmax(-(c - c_min[:, None]) / (cfg.temperature * spread[:, None]), 1)
+        n_t, n_s = cfg.horizon, len(step)
+        yaw = states[..., 2]
+        feat = torch.cat((torch.stack((u[..., 0], u[..., 1], states[..., 0], states[..., 1], torch.sin(yaw), torch.cos(yaw), speed, delta), -1).reshape(k_n, -1),
+                          torch.stack(list(step.values()), 1)), 1)
+        mean = torch.bmm(wgt[:, None, :], feat[idx])[:, 0]
+        best_k = idx.gather(1, c.argmin(1, keepdim=True))[:, 0]
+        per_t = mean[:, :n_t * 8].reshape(n_l, n_t, 8)
+        ds = per_t[..., 7]
+        out = torch.cat((c_min[:, None], per_t[..., :2].reshape(n_l, -1), per_t[..., 2:4].reshape(n_l, -1),
+                         torch.atan2(per_t[..., 4], per_t[..., 5]), per_t[..., 6], ds, ds / WHEEL_PER_APPLIED,
+                         per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:]), 1).cpu().numpy()
+        o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s])
+        part = [out[:, o[q]:o[q + 1]] for q in range(len(o) - 1)]
         best_b = np.full(n_b, math.inf)
-        best_b[live] = head[:, 0]
+        best_b[live] = part[0][:, 0]
         # Branch choice with hysteresis.
         choice = choose(cfg, best_b, kept, [b.lateral for b in br], now - self.mem.since_t)
-        # Every branch's weighted mean (kept for the next call); the winner's trajectory: one transfer.
-        packed = []
-        for j, i in enumerate(live):
-            sl = members[i]
-            c = total[sl]
-            spread = float(head[j, 2] - head[j, 1]) + 1e-6
-            wgt = torch.softmax(-(c - orders[i][0]) / (cfg.temperature * spread), 0)
-            u_mean = (wgt[:, None, None] * u[sl]).sum(0)
-            packed.append(u_mean.reshape(-1))
-            if i == choice:
-                xs = (wgt[:, None, None] * states[sl][..., :3]).sum(0)
-                ys = torch.atan2((wgt[:, None] * torch.sin(states[sl][..., 2])).sum(0), (wgt[:, None] * torch.cos(states[sl][..., 2])).sum(0))
-                vs = (wgt[:, None] * speed[sl]).sum(0)
-                ds = (wgt[:, None] * delta[sl]).sum(0)
-                win = [torch.cat((xs[:, :2], ys[:, None], vs[:, None], ds[:, None], (ds / WHEEL_PER_APPLIED)[:, None],
-                                  u_mean[:, 1].clamp(cfg.accel_min, cfg.accel_max)[:, None]), 1).reshape(-1),
-                       torch.stack([(wgt * v[sl]).sum() for v in step.values()])]
-        best_k = torch.stack([members[i][total[members[i]].argmin()] for i in live])
-        n_t, n_s = cfg.horizon, len(step)
-        packed = torch.cat(packed + win + [torch.stack(list(step.values()))[:, best_k].reshape(-1)]).cpu().numpy()
-        means_np = packed[:len(live) * n_t * 2].reshape(len(live), n_t, 2)
-        rest = packed[len(live) * n_t * 2:]
-        cols = rest[:n_t * 7].reshape(n_t, 7)
-        terms = {k: float(v) for k, v in zip(step, rest[n_t * 7:n_t * 7 + n_s])}
-        best_terms = rest[n_t * 7 + n_s:].reshape(n_s, len(live))
+        jc = live.index(choice)
+        means_np = part[1].reshape(n_l, n_t, 2)
+        terms = {k: float(v) for k, v in zip(step, part[8][jc])}
+        best_terms = part[9].T
         new_means = {(br[i].lateral, br[i].longitudinal): (now, pose, means_np[j]) for j, i in enumerate(live)}
-        traj = cols[:, :4]
-        steer = cols[:, 5]
+        xy, yaw_m, v_m, d_m, steer, accel = part[2][jc].reshape(n_t, 2), part[3][jc], part[4][jc], part[5][jc], part[6][jc], part[7][jc]
+        traj = np.column_stack((xy, yaw_m, v_m))
         controls = {"dt": cfg.dt, "steer": [round(float(x), 5) for x in np.append(steer, steer[-1])],
-                    "accel": [round(float(x), 4) for x in cols[:, 6]]}
-        plan = np.concatenate(([[x0, y0, yaw0, d0]], cols[:, [0, 1, 2, 4]]))
+                    "accel": [round(float(x), 4) for x in accel]}
+        plan = np.concatenate(([[x0, y0, yaw0, d0]], np.column_stack((xy, yaw_m, d_m))))
         self.mem.means = new_means
         self.mem.plan = (now, pose.copy(), plan)
         b = br[choice]
