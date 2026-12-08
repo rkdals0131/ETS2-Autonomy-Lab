@@ -18,6 +18,10 @@ epoch with the lowest validation loss kept, early stop after `patience` epochs w
 one, and a wall-time limit (`minutes`). Device: devices.py (--device auto: the GPU when CUDA works;
 a CUDA error part way trains again on the CPU). The split's arrays are copied to the GPU once
 when they fit under --gpu-data-mib, else batches are copied each step. No data-loader workers.
+--w-near and --near-s weight the loss of the output points up to near_s (point_weights; the single
+and multi heads, the validation loss too). A network reads the object columns of the grid it was
+trained on (arch "obj_pt", grid "obj_route"); evaluated on a cache with the route-relative columns,
+a network without them reads the first columns only (fit_obj_pts).
 --profile adds each epoch's seconds per phase (history[].profile: batch assembly, forward and loss,
 backward, optimizer, validation; the GPU synchronized at each phase's end, so profiled epochs are slower).
 The flow head trains on nets.flow_loss; its validation loss is flow_loss too, with the noise and
@@ -53,7 +57,8 @@ from . import scene as S
 from . import scorer as SC
 
 TRAIN_DEFAULTS = {"epochs": 60, "minutes": 4.0, "batch": 256, "lr": 5e-4, "weight_decay": 1e-4, "warmup": 0.03,
-                  "patience": 8, "seed": 1, "w_yaw": 5.0, "w_v": 1.0, "w_cls": 1.0, "w_handover": 1.0, "handover_s": 1.0}
+                  "patience": 8, "seed": 1, "w_yaw": 5.0, "w_v": 1.0, "w_cls": 1.0, "w_handover": 1.0, "handover_s": 1.0,
+                  "w_near": 1.0, "near_s": 1.0}
 PLANS = {
     # The check of this bundle (S37): small networks on the v1 samples, a few minutes each (30 epochs
     # of about 5.5 s on the GPU for 21.5k samples: the whole cosine schedule fits under the limit).
@@ -136,11 +141,12 @@ class Split:
     """The arrays of some samples: model inputs and targets as torch tensors (on the device when
     on_device), the auxiliary arrays as numpy for the metrics."""
 
-    def __init__(self, arrays, idx, device, on_device=False, weight=None):
+    def __init__(self, arrays, idx, device, on_device=False, weight=None, obj_pt=None):
         idx = np.asarray(idx)
         self.n, self.device, self.on_device = len(idx), torch.device(device), on_device
         self.data = {k: torch.from_numpy(np.ascontiguousarray(arrays[k][idx], dtype=np.float32))
                      for k in S.INPUT_NAMES + S.TARGET_NAMES}
+        self.data["obj_pts"] = fit_obj_pts(self.data["obj_pts"], obj_pt)
         self.data["weight"] = torch.from_numpy(np.ones(len(idx), np.float32) if weight is None else np.asarray(weight, np.float32))
         if on_device:
             self.data = {k: v.to(self.device) for k, v in self.data.items()}
@@ -161,12 +167,23 @@ class Split:
         return self.data["weight"][sel].to(self.device, non_blocking=True)
 
 
-def make_split(arrays, idx, device, gpu_data_mib, weight=None):
-    """A Split on the device when the arrays fit under gpu_data_mib (GPU only)."""
+def fit_obj_pts(obj_pts, obj_pt):
+    """obj_pts [..., C] for a network that reads obj_pt columns: the first obj_pt (a cache with the
+    route-relative columns read by a network without them; the columns before are the same); as is
+    when obj_pt is None or C."""
+    if obj_pt is None or obj_pts.shape[-1] == obj_pt:
+        return obj_pts
+    if obj_pts.shape[-1] < obj_pt:
+        raise ValueError(f"the network reads {obj_pt} object columns, the cache has {obj_pts.shape[-1]}")
+    return obj_pts[..., :obj_pt].contiguous()
+
+
+def make_split(arrays, idx, device, gpu_data_mib, weight=None, obj_pt=None):
+    """A Split on the device when the arrays fit under gpu_data_mib (GPU only); obj_pt as fit_obj_pts."""
     device = torch.device(device)
     per = sum(int(np.prod(arrays[k].shape[1:])) * 4 for k in S.INPUT_NAMES + S.TARGET_NAMES)
     on = device.type == "cuda" and per * len(idx) <= gpu_data_mib * 2**20
-    return Split(arrays, idx, device, on_device=on, weight=weight)
+    return Split(arrays, idx, device, on_device=on, weight=weight, obj_pt=obj_pt)
 
 
 def sample_weights(arrays, idx, cfg):
@@ -178,9 +195,19 @@ def sample_weights(arrays, idx, cfg):
     return np.where((s >= 0) & (s <= cfg["handover_s"] + 1e-6), cfg["w_handover"], 1.0)
 
 
+def point_weights(times, cfg):
+    """Per output point weights of the loss [T]: w_near for the points at or before near_s, 1 for the
+    rest; None when w_near is 1."""
+    if cfg.get("w_near", 1.0) == 1.0:
+        return None
+    t = np.asarray(times, dtype=np.float64)
+    return np.where(t <= cfg["near_s"] + 1e-6, cfg["w_near"], 1.0).astype(np.float32)
+
+
 # ---- Training -----------------------------------------------------------------------------------
-def evaluate_loss(net, split, cfg, batch=512):
-    """Mean loss, ADE and FDE at the last time over a split (the most likely mode)."""
+def evaluate_loss(net, split, cfg, batch=512, point_weight=None):
+    """Mean loss (point_weight as loss_terms'), ADE, ADE over the executed span (metrics.EXEC_S) and
+    FDE at the last time over a split (the most likely mode)."""
     net.eval()
     total, count, ade, fde, nf = 0.0, 0, 0.0, 0, 0
     loss_sum = torch.zeros((), dtype=torch.float64, device=split.device)
@@ -198,18 +225,18 @@ def evaluate_loss(net, split, cfg, batch=512):
                     torch.manual_seed(i)
                     loss, _ = N.flow_loss(net, inputs, target, tmask, cfg["w_cls"])
             else:
-                loss, _ = N.loss_terms(traj, lg, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"])
+                loss, _ = N.loss_terms(traj, lg, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], point_weight=point_weight)
             loss_sum += loss.double() * len(sel)
             trajs.append(traj.cpu())
             logits.append(lg.cpu())
     if not trajs:
-        return {"loss": float("nan"), "ade": float("nan"), "fde": float("nan")}
+        return {"loss": float("nan"), "ade": float("nan"), "ade_exec": float("nan"), "fde": float("nan")}
     pred = MX.best_mode(torch.cat(trajs).numpy(), torch.cat(logits).numpy())
     target, mask = split.aux["target"], split.aux["target_mask"]
     s = MX.summary(pred, target, mask, np.arange(1, target.shape[1] + 1, dtype=np.float64))
     last = mask[:, -1] > 0.5
     disp = np.linalg.norm(pred[..., :2] - target[..., :2], axis=-1)
-    return {"loss": float(loss_sum) / max(1, split.n), "ade": s["ade"],
+    return {"loss": float(loss_sum) / max(1, split.n), "ade": s["ade"], "ade_exec": s["ade_exec"],
             "fde": float(disp[last, -1].mean()) if last.any() else float("nan")}
 
 
@@ -239,9 +266,11 @@ class PhaseClock:
         return {k: round(v, 4) for k, v in self.sums.items()}
 
 
-def fit(net, train, val, cfg, log=print):
-    """Train net on the Split train (on train.device); returns a summary dict (module docstring)."""
+def fit(net, train, val, cfg, log=print, point_weight=None):
+    """Train net on the Split train (on train.device); returns a summary dict (module docstring).
+    point_weight [T] (numpy) or None: loss_terms'."""
     device = train.device
+    pw = None if point_weight is None else torch.as_tensor(point_weight, dtype=torch.float32, device=device)
     net.to(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -278,7 +307,7 @@ def fit(net, train, val, cfg, log=print):
             weight = train.weight(sel)
             if clock:
                 clock.lap("batch")
-            loss, _ = N.training_loss(net, inputs, target, tmask, cfg, weight=weight)
+            loss, _ = N.training_loss(net, inputs, target, tmask, cfg, weight=weight, point_weight=pw)
             if clock:
                 clock.lap("forward")
             opt.zero_grad(set_to_none=True)
@@ -304,8 +333,8 @@ def fit(net, train, val, cfg, log=print):
         if clock:
             clock.lap("epoch_end")
         if val is not None and val.n:
-            v = evaluate_loss(net, val, cfg)
-            row.update(val_loss=v["loss"], val_ade=v["ade"], val_fde=v["fde"])
+            v = evaluate_loss(net, val, cfg, point_weight=pw)
+            row.update(val_loss=v["loss"], val_ade=v["ade"], val_ade_exec=v["ade_exec"], val_fde=v["fde"])
             if v["loss"] < best_loss:
                 best_loss, best_epoch = v["loss"], epoch + 1
                 best = {k: t.detach().clone() for k, t in net.state_dict().items()}
@@ -314,7 +343,8 @@ def fit(net, train, val, cfg, log=print):
             row["profile"] = clock.totals()
         history.append(row)
         log(f"epoch {epoch + 1} loss {row['loss']:.4f} lr {row['lr']:.2e}"
-            + (f" val_loss {row['val_loss']:.4f} val_ade {row['val_ade']:.3f} m val_fde {row['val_fde']:.3f} m" if "val_loss" in row else "")
+            + (f" val_loss {row['val_loss']:.4f} val_ade {row['val_ade']:.3f} m val_ade_exec {row['val_ade_exec']:.3f} m "
+               f"val_fde {row['val_fde']:.3f} m" if "val_loss" in row else "")
             + f" {row['wall_s']:.0f} s"
             + (f" profile {json.dumps(row['profile'])}" if "profile" in row else ""))
         if stop_reason != "epochs":
@@ -373,7 +403,10 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
     dev = D.pick(device, tee)
     torch.manual_seed(cfg["seed"])
     flow = {k: entry[k] for k in ("flow_steps", "flow_noise", "field", "field_blocks") if k in entry}
-    net = N.build(entry.get("size"), entry.get("head", "single"), entry.get("modes", 6), grid.steps, **flow)
+    net = N.build(entry.get("size"), entry.get("head", "single"), entry.get("modes", 6), grid.steps, obj_pt=grid.obj_pt, **flow)
+    pw = point_weights(grid.times, cfg)
+    if pw is not None and net.arch["head"] in N.FLOW_HEADS:
+        raise SystemExit(f"{entry['name']}: w_near is for the single and multi heads")
     tr = S.indices(arrays, split["train"])
     va = S.indices(arrays, split["val"])
     anchors = None
@@ -388,14 +421,16 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
     wtr = sample_weights(arrays, tr, cfg)
     tee(f"{N.parameter_count(net)} parameters ({entry.get('size')}, head {net.arch['head']}, K {net.k}, {grid.steps} points "
         f"every {grid.step} s), {len(tr)} train + {len(va)} val samples, device {D.describe(dev)}, cfg {cfg}"
-        + (f", {int(np.sum(wtr != 1.0))} samples weighted {cfg['w_handover']:g}" if wtr is not None else ""))
+        + (f", {int(np.sum(wtr != 1.0))} samples weighted {cfg['w_handover']:g}" if wtr is not None else "")
+        + (f", point weights {pw.tolist()}" if pw is not None else "")
+        + f", object columns {grid.obj_pt}")
     try:
         t0 = time.perf_counter()
         train, val = make_split(arrays, tr, dev, gpu_data_mib, wtr), make_split(arrays, va, dev, gpu_data_mib)
         if cfg.get("profile"):
             tee(f"profile: splits ready in {time.perf_counter() - t0:.1f} s, train {train.nbytes() / 2**20:.0f} MiB "
                 f"(on the device: {train.on_device}), val {val.nbytes() / 2**20:.0f} MiB (on the device: {val.on_device})")
-        result = fit(net, train, val, cfg, tee)
+        result = fit(net, train, val, cfg, tee, point_weight=pw)
     except Exception as exc:
         if not (device == "auto" and dev.type == "cuda" and D.is_cuda_error(exc)):
             raise
@@ -405,7 +440,7 @@ def train_entry(run, entry, cfg, device="auto", gpu_data_mib=1536, cache=None, l
         D.release()
         torch.set_rng_state(rng)
         dev = torch.device("cpu")
-        result = fit(net, make_split(arrays, tr, dev, 0, wtr), make_split(arrays, va, dev, 0), cfg, tee)
+        result = fit(net, make_split(arrays, tr, dev, 0, wtr), make_split(arrays, va, dev, 0), cfg, tee, point_weight=pw)
         result["fallback"] = D.short(exc)
     tee(f"trained on {result['device']} in {result['wall_s']:.0f} s, {result['epochs_run']} epochs (best {result['best_epoch']}, "
         f"stop: {result['stop']})")
@@ -426,6 +461,9 @@ def load_model(path):
     if data.get("format") != "ets2-traj-checkpoint":
         raise ValueError(f"{path}: not a trajectory checkpoint")
     net = N.from_arch(data["arch"])
+    grid = S.Grid(**data["grid"])
+    if net.arch["obj_pt"] != grid.obj_pt:
+        raise ValueError(f"{path}: the network reads {net.arch['obj_pt']} object columns, its grid makes {grid.obj_pt}")
     net.load_state_dict(data["model"])
     net.eval()
     return net, data
@@ -456,7 +494,8 @@ def eval_entry(run, name, device="auto", log=print):
     grid = S.grid_of(info)
     net, _ = load_model(out / "model.pt")
     dev = D.pick(device, log)
-    test = make_split(arrays, S.indices(arrays, split["test"]), dev, 1536)
+    obj_pt = net.arch["obj_pt"]
+    test = make_split(arrays, S.indices(arrays, split["test"]), dev, 1536, obj_pt=obj_pt)
     start = time.perf_counter()
     try:
         traj, logits = predict(net.to(dev), test)
@@ -466,7 +505,7 @@ def eval_entry(run, name, device="auto", log=print):
         log(f"{name}: CUDA failed ({D.short(exc)}); predicting on the CPU")
         D.release()
         dev = torch.device("cpu")
-        test = make_split(arrays, S.indices(arrays, split["test"]), dev, 0)
+        test = make_split(arrays, S.indices(arrays, split["test"]), dev, 0, obj_pt=obj_pt)
         traj, logits = predict(net.to(dev), test)
     wall = time.perf_counter() - start
     result = MX.evaluate(traj, logits, test.aux, grid.times)
@@ -483,7 +522,8 @@ def eval_entry(run, name, device="auto", log=print):
     np.savez_compressed(out / "pred_test.npz", traj=traj.astype(np.float32), logits=logits.astype(np.float32), pick=sc["pick"])
     write_json(out / "eval.json", result)
     a = result["all"]
-    log(f"{name}: ADE {a['ade']:.3f} m, FDE@8 {a['fde_8']:.3f} m, lat {a['lat']:.3f} m, lon {a['lon']:.3f} m on {a['n']} test samples")
+    log(f"{name}: ADE {a['ade']:.3f} m, FDE@8 {a['fde_8']:.3f} m, lat {a['lat']:.3f} m, lon {a['lon']:.3f} m on {a['n']} test samples; "
+        f"up to {MX.EXEC_S:g} s: ADE {a['ade_exec']:.3f} m, lon {a['lon_exec']:.3f} m, lat {a['lat_exec']:.3f} m, v {a['v_mae_exec']:.3f} m/s")
     s = result["scorer"]
     for kind in ("top", "scored", "target"):
         log(f"{name} {kind}: collide {s[kind]['collide']['share']:.3f}, following {s[kind]['collide_following']['share']:.3f} "
@@ -615,7 +655,7 @@ def export_entry(run, name, calls=1000, log=print):
     arrays, info, split = open_run(run, log=log)
     grid = S.grid_of(info)
     net, _ = load_model(out / "model.pt")
-    test = Split(arrays, S.indices(arrays, split["test"]), "cpu")
+    test = Split(arrays, S.indices(arrays, split["test"]), "cpu", obj_pt=net.arch["obj_pt"])
     example = [torch.from_numpy(v) for v in feeds_of(test, [0, min(1, test.n - 1)]).values()]
     path = export(net, out / "model.onnx", example, grid)
     par = parity(net, path, test)
@@ -641,7 +681,7 @@ def entries_done(run):
 
 def cmd_cache(args):
     grid = S.Grid(step=args.step, horizon=args.horizon, past_step=args.past_step, past=args.past, lane_chunks=args.lane_chunks,
-                  objects=args.objects)
+                  objects=args.objects, obj_route=args.obj_route)
     S.build_cache(args.src, args.out, grid, limit_episodes=args.limit_episodes)
 
 
@@ -678,6 +718,7 @@ def cmd_inspect(args):
 def _overrides(args):
     return {"epochs": args.epochs, "minutes": args.minutes, "batch": args.batch, "lr": args.lr, "patience": args.patience,
             "seed": args.seed, "max_steps": args.max_steps, "w_handover": args.w_handover, "handover_s": args.handover_s,
+            "w_near": args.w_near, "near_s": args.near_s,
             "profile": True if args.profile else None}
 
 
@@ -728,7 +769,7 @@ def cmd_bench(args):
     for size in args.sizes.split(","):
         for head in args.heads.split(","):
             torch.manual_seed(0)
-            net = N.build(size, head, 6, grid.steps).to(dev)
+            net = N.build(size, head, 6, grid.steps, obj_pt=grid.obj_pt).to(dev)
             opt = torch.optim.AdamW(net.parameters(), lr=1e-4)
             done, t0 = 0, None
             for step in range(args.warmup + args.steps):
@@ -777,6 +818,8 @@ def main(argv=None):
     c.add_argument("--lane-chunks", type=int, default=48)
     c.add_argument("--objects", type=int, default=32)
     c.add_argument("--limit-episodes", type=int, default=None)
+    c.add_argument("--obj-route", action=argparse.BooleanOptionalAction, default=True,
+                   help="the route-relative object columns (scene.route_relative); --no-obj-route: the cache version 1 columns")
     sp = sub.add_parser("split", help="a run whose split takes another run's held-out groups")
     sp.add_argument("--run", required=True)
     sp.add_argument("--cache", required=True)
@@ -805,6 +848,8 @@ def main(argv=None):
             p.add_argument(f"--{k}", type=float, default=None)
         p.add_argument("--w-handover", type=float, default=None, help="weight of the samples taken within --handover-s after a hand-over to the stack")
         p.add_argument("--handover-s", type=float, default=None)
+        p.add_argument("--w-near", type=float, default=None, help="loss weight of the output points at or before --near-s (single, multi)")
+        p.add_argument("--near-s", type=float, default=None)
         p.add_argument("--gpu-data-mib", type=float, default=1536, help="copy the split to the GPU once when under this")
         p.add_argument("--profile", action="store_true",
                        help="per epoch: batch assembly, forward, backward, optimizer, validation (seconds, the GPU synchronized at each)")

@@ -166,21 +166,21 @@ class AnchorField(nn.Module):
 
 class TrajNet(nn.Module):
     def __init__(self, dim=64, layers=2, heads=4, ff=128, sub=64, hidden=128, head="single", modes=6, steps=16,
-                 flow_steps=3, flow_noise=None, field=None, field_blocks=2):
+                 flow_steps=3, flow_noise=None, field=None, field_blocks=2, obj_pt=S.OBJ_PT):
         super().__init__()
         if head not in HEADS:
             raise ValueError(f"head must be one of {HEADS}")
         self.k = 1 if head == "single" else int(modes)
         self.steps = int(steps)
         self.arch = {"dim": dim, "layers": layers, "heads": heads, "ff": ff, "sub": sub, "hidden": hidden,
-                     "head": head, "modes": self.k, "steps": self.steps}
+                     "head": head, "modes": self.k, "steps": self.steps, "obj_pt": int(obj_pt)}
         if head in FLOW_HEADS:
             self.arch.update(flow_steps=int(flow_steps),
                              flow_noise=float(FLOW_NOISE[head] if flow_noise is None else flow_noise))
         if head == "flow2":
             self.arch.update(field=int(field or hidden), field_blocks=int(field_blocks))
         self.map_sub = Subgraph(S.MAP_PT + S.MAP_ATTR, sub, dim)
-        self.obj_sub = Subgraph(S.OBJ_PT + S.OBJ_ATTR, sub, dim)
+        self.obj_sub = Subgraph(int(obj_pt) + S.OBJ_ATTR, sub, dim)
         self.obj_attr = nn.Linear(S.OBJ_ATTR, dim)
         self.light = _embed(S.LIGHT_F, dim)
         self.junction = _embed(S.JUNCTION_F, dim)
@@ -339,15 +339,20 @@ def wrap_t(a):
     return torch.atan2(torch.sin(a), torch.cos(a))
 
 
-def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detail=False, weight=None):
+def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detail=False, weight=None, point_weight=None):
     """The imitation loss: smooth L1 on position (x, y, m, beta 1), yaw (wrapped, rad, beta 0.1,
     weight w_yaw) and speed (m/s, beta 1, weight w_v), averaged over the valid target points of a
-    sample; with K > 1 modes only the winner (smallest average displacement) is regressed and its
-    index is the cross-entropy target of the mode logits (weight w_cls). Samples without a valid
-    point do not count. weight [n]: per-sample weights of the mean (None: all 1). Returns (loss,
-    dict of the mean terms when detail, else None: reading them waits for the GPU)."""
+    sample; with K > 1 modes only the winner (smallest average displacement, unweighted) is
+    regressed and its index is the cross-entropy target of the mode logits (weight w_cls). Samples
+    without a valid point do not count. weight [n]: per-sample weights of the mean (None: all 1).
+    point_weight [T]: the average over a sample's valid points weighted by these (None: all 1).
+    Returns (loss, dict of the mean terms when detail, else None: reading them waits for the GPU)."""
     m = tmask.unsqueeze(1)
     denom = tmask.sum(1).clamp(min=1.0).unsqueeze(1)
+    wm, wdenom = m, denom
+    if point_weight is not None:
+        pw = tmask * point_weight
+        wm, wdenom = pw.unsqueeze(1), pw.sum(1).clamp(min=1e-6).unsqueeze(1)
     dpos = traj[..., :2] - target[:, None, :, :2]
     zero = torch.zeros_like(dpos)
     pos = F.smooth_l1_loss(dpos, zero, reduction="none", beta=1.0).sum(-1)
@@ -355,7 +360,7 @@ def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detai
     yaw = F.smooth_l1_loss(dyaw, torch.zeros_like(dyaw), reduction="none", beta=0.1)
     dv = traj[..., 3] - target[:, None, :, 3]
     vel = F.smooth_l1_loss(dv, torch.zeros_like(dv), reduction="none", beta=1.0)
-    per = ((pos + w_yaw * yaw + w_v * vel) * m).sum(-1) / denom            # [n, K]
+    per = ((pos + w_yaw * yaw + w_v * vel) * wm).sum(-1) / wdenom          # [n, K]
     valid = (tmask.sum(1) > 0).float()
     if weight is not None:
         valid = valid * weight
@@ -373,8 +378,8 @@ def loss_terms(traj, logits, target, tmask, w_yaw=5.0, w_v=1.0, w_cls=1.0, detai
     if not detail:
         return loss, None
     mean = lambda x: float((x.detach() * valid).sum() / count)
-    terms = {"pos": mean(pick((pos * m).sum(-1) / denom)), "yaw": mean(pick((yaw * m).sum(-1) / denom)),
-             "v": mean(pick((vel * m).sum(-1) / denom)), "cls": mean(cls)}
+    terms = {"pos": mean(pick((pos * wm).sum(-1) / wdenom)), "yaw": mean(pick((yaw * wm).sum(-1) / wdenom)),
+             "v": mean(pick((vel * wm).sum(-1) / wdenom)), "cls": mean(cls)}
     return loss, terms
 
 
@@ -479,15 +484,18 @@ def flow2_eval_loss(net, traj, logits, target, tmask, cfg):
     return reg + cfg["w_cls"] * _mean_cls(logits, k, tmask, None)
 
 
-def training_loss(net, inputs, target, tmask, cfg, weight=None):
-    """The training objective of the net's head: flow_loss for "flow", flow2_loss for "flow2",
-    loss_terms on the forward pass for the others."""
+def training_loss(net, inputs, target, tmask, cfg, weight=None, point_weight=None):
+    """The training objective of the net's head: flow_loss for "flow", flow2_loss for "flow2" (no
+    point weights for either), loss_terms on the forward pass for the others."""
+    if net.arch["head"] in FLOW_HEADS and point_weight is not None:
+        raise ValueError("point weights are for the single and multi heads")
     if net.arch["head"] == "flow":
         return flow_loss(net, inputs, target, tmask, cfg["w_cls"], weight=weight)
     if net.arch["head"] == "flow2":
         return flow2_loss(net, inputs, target, tmask, cfg, weight=weight)
     traj, logits = net(*inputs)
-    return loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=weight)
+    return loss_terms(traj, logits, target, tmask, cfg["w_yaw"], cfg["w_v"], cfg["w_cls"], weight=weight,
+                      point_weight=point_weight)
 
 
 def kmeans_anchors(target, tmask, k, iters=50, seed=0, max_samples=200_000):

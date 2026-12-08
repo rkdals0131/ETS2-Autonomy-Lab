@@ -14,8 +14,13 @@ One sample (ego frame: origin base_link, x forward, y left; POS, SPEED, ACC, DIS
   map_attr  [MAP, 11]      route, lane, rel 0 / -1 / +1 / other, on_route, junction, width/4,
                            speed limit/SPEED, speed limit known
   map_mask  [MAP, PTS]     1 where the point exists
-  obj_pts   [OBJ, 1+PAST, 6]  each object's track: now, then the past grid (v2 objects_past
-                           resampled; v1 none): x/POS, y/POS, cos yaw, sin yaw, v/SPEED, dt (s)
+  obj_pts   [OBJ, 1+PAST, 6 or 12]  each object's track: now, then the past grid (v2 objects_past
+                           resampled; v1 none): x/POS, y/POS, cos yaw, sin yaw, v/SPEED, dt (s);
+                           with Grid.obj_route each point also relative to the route
+                           (route_relative): s ahead of base_link's projection /POS, lateral
+                           offset (left +) /ROUTE_LAT_M clipped to +-ROUTE_LAT_CLIP, cos and sin of
+                           its yaw against the nearest route segment, on the route (|offset| <
+                           LEAD_LATERAL_M), route known; all 0 without a route of two points
   obj_attr  [OBJ, 11]      length/10, width/3, a/ACC, a known, kind car / truck / trailer / parked
                            car / parked trailer / unknown (all 0 in v1), past known (v2)
   obj_mask  [OBJ, 1+PAST]  objects sorted by distance, the nearest OBJ kept
@@ -56,12 +61,14 @@ import time
 import numpy as np
 
 FORMAT = "ets2-traj-cache"
-CACHE_VERSION = 1
+CACHE_VERSION = 2               # 2: Grid.obj_route; a version 1 cache reads as obj_route False
 
 POS, SPEED, ACC, DIST = 50.0, 10.0, 3.0, 100.0
 
 MAP_PT, MAP_ATTR = 4, 11
 OBJ_PT, OBJ_ATTR = 6, 11
+OBJ_ROUTE_F = 6                 # route_relative's columns after OBJ_PT's
+ROUTE_LAT_M, ROUTE_LAT_CLIP = 4.0, 5.0
 LIGHT_F, JUNCTION_F, CONFLICT_F, STOP_F, GOAL_F, EGO_F = 11, 7, 7, 8, 3, 21
 
 # Model inputs in the order of TrajNet.forward and the ONNX graph.
@@ -104,6 +111,11 @@ class Grid:
     lights: int = 4
     junctions: int = 4
     conflicts: int = 12
+    obj_route: bool = False      # the route-relative object columns (module docstring)
+
+    @property
+    def obj_pt(self):
+        return OBJ_PT + (OBJ_ROUTE_F if self.obj_route else 0)
 
     @property
     def steps(self):
@@ -129,7 +141,7 @@ def shapes(grid):
     return {
         "map_pts": ((g.map_tokens, g.pts, MAP_PT), np.float32), "map_attr": ((g.map_tokens, MAP_ATTR), np.float32),
         "map_mask": ((g.map_tokens, g.pts), np.float32),
-        "obj_pts": ((g.objects, track, OBJ_PT), np.float32), "obj_attr": ((g.objects, OBJ_ATTR), np.float32),
+        "obj_pts": ((g.objects, track, g.obj_pt), np.float32), "obj_attr": ((g.objects, OBJ_ATTR), np.float32),
         "obj_mask": ((g.objects, track), np.float32),
         "light": ((g.lights, LIGHT_F), np.float32), "light_mask": ((g.lights,), np.float32),
         "junction": ((g.junctions, JUNCTION_F), np.float32), "junction_mask": ((g.junctions,), np.float32),
@@ -201,6 +213,25 @@ def lead_on_route(route, objects):
     ahead = s - s0[0]
     ok = (np.abs(lat) < LEAD_LATERAL_M) & (ahead > 0.5) & (np.abs(wrap(obj[:, 2] - head)) < LEAD_HEADING_RAD)
     return float(ahead[ok].min()) if ok.any() else math.inf
+
+
+def route_relative(route, xy, yaw):
+    """[M, OBJ_ROUTE_F] of points xy [M, 2] with headings yaw [M] (ego frame) against the route
+    polyline (module docstring: obj_pts); all 0 when the route is shorter than two distinct points."""
+    xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    out = np.zeros((len(xy), OBJ_ROUTE_F))
+    route = np.asarray(route, dtype=np.float64).reshape(-1, 2)
+    if len(route) < 2 or not len(xy) or np.linalg.norm(np.diff(route, axis=0), axis=1).max() <= 1e-9:
+        return out
+    s, lateral, heading = route_project(xy, route)
+    s0, _, _ = route_project(np.zeros((1, 2)), route)
+    rel = wrap(np.asarray(yaw, dtype=np.float64) - heading)
+    out[:, 0] = (s - s0[0]) / POS
+    out[:, 1] = np.clip(lateral / ROUTE_LAT_M, -ROUTE_LAT_CLIP, ROUTE_LAT_CLIP)
+    out[:, 2], out[:, 3] = np.cos(rel), np.sin(rel)
+    out[:, 4] = np.abs(lateral) < LEAD_LATERAL_M
+    out[:, 5] = 1
+    return out
 
 
 # ---- One sample -------------------------------------------------------------------------------
@@ -371,10 +402,12 @@ def tensorize(d, grid, meta=None):
     objects = [o for o in (d.get("objects") or []) if len(o) >= 6]
     objects.sort(key=lambda o: math.hypot(_num(o[0]), _num(o[1])))
     pasts = d.get("objects_past") or {}
+    points = []                                   # (k, track index, x, y, yaw) for route_relative
     for k, o in enumerate(objects[:g.objects]):
         x, y, yaw, v, length, width = (_num(z) for z in o[:6])
-        out["obj_pts"][k, 0] = [x / POS, y / POS, math.cos(yaw), math.sin(yaw), v / SPEED, 0.0]
+        out["obj_pts"][k, 0, :OBJ_PT] = [x / POS, y / POS, math.cos(yaw), math.sin(yaw), v / SPEED, 0.0]
         out["obj_mask"][k, 0] = 1
+        points.append((k, 0, x, y, yaw))
         attr = out["obj_attr"][k]
         attr[0], attr[1] = length / 10.0, width / 3.0
         if v2 and len(o) >= 9:
@@ -386,8 +419,13 @@ def tensorize(d, grid, meta=None):
             for j in range(len(past)):
                 if pmask[j]:
                     dt, px, py, pyaw, pv = past[j]
-                    out["obj_pts"][k, 1 + j] = [px / POS, py / POS, math.cos(pyaw), math.sin(pyaw), pv / SPEED, dt]
+                    out["obj_pts"][k, 1 + j, :OBJ_PT] = [px / POS, py / POS, math.cos(pyaw), math.sin(pyaw), pv / SPEED, dt]
                     out["obj_mask"][k, 1 + j] = 1
+                    points.append((k, 1 + j, px, py, pyaw))
+    if g.obj_route and points:
+        p = np.asarray(points, dtype=np.float64)
+        rows, cols = p[:, 0].astype(int), p[:, 1].astype(int)
+        out["obj_pts"][rows, cols, OBJ_PT:] = route_relative(route, p[:, 2:4], p[:, 4])
 
     # Lights, junctions, conflicts.
     lights = sorted([l for l in (d.get("lights") or []) if len(l) >= 3], key=lambda l: _num(l[0]))

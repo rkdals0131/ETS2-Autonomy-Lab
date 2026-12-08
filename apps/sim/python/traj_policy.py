@@ -188,10 +188,15 @@ class Net:
         TIMES["import_torch"] += t1 - t0
         TIMES["load_model"] += time.perf_counter() - t1
 
+    def arrays(self, scene):
+        """The scene's arrays (traj/scene.py tensorize) on the grid the model was trained on: the
+        same code and object columns as the training cache."""
+        return self.S.tensorize(scene, self.grid)
+
     def __call__(self, scene):
         S, torch = self.S, self.torch
         t0 = time.perf_counter()
-        arrays = S.tensorize(scene, self.grid)
+        arrays = self.arrays(scene)
         inputs = [torch.from_numpy(np.array(arrays[k], dtype=np.float32)[None]) for k in S.INPUT_NAMES]
         t1 = time.perf_counter()
         with torch.no_grad():

@@ -7,6 +7,7 @@ and lines, groups, a split by group), the network (sizes, padding that does not 
 output, the winner-takes-all loss), the baselines, the metrics (lateral and longitudinal errors,
 stop compliance), and one training step, evaluation, report and ONNX round trip on the fixtures.
 """
+import dataclasses
 import json
 import math
 import pathlib
@@ -139,6 +140,131 @@ class ReadTest(unittest.TestCase):
         np.testing.assert_allclose(head, [0.0, math.pi / 2, math.pi / 2, 0.0])
 
 
+ROUTE_G = S.Grid(obj_route=True)
+
+
+def arc_scene(objects, objects_past=None, radius=20.0, step=0.1, behind=2, ahead=40):
+    """A v2 scene whose route is a left arc of the radius about (0, radius), vertices every step rad
+    from -behind steps to +ahead steps; the ego at the vertex 0 (the origin), heading along it."""
+    phi = step * np.arange(-behind, ahead + 1)
+    route = np.stack([radius * np.sin(phi), radius * (1 - np.cos(phi))], 1)
+    return {"v": 2, "t": 0.0, "ego": {"v": 5.0}, "route": route.tolist(), "objects": [list(o) for o in objects],
+            "objects_past": objects_past or {}, "stop": {"reason": 0, "distance_m": -1.0}}
+
+
+def on_chord(k, offset, radius=20.0, step=0.1):
+    """(x, y, chord heading) of the point offset m left of the midpoint of the chord from vertex k to
+    k + 1 of arc_scene's route; and the arc length from vertex 0 to that midpoint along the chords."""
+    mid = (k + 0.5) * step
+    r = radius * math.cos(step / 2)                                     # the chord's distance from the centre
+    x, y = r * math.sin(mid), radius - r * math.cos(mid)
+    x, y = x - offset * math.sin(mid), y + offset * math.cos(mid)       # left normal of the chord
+    chord = 2 * radius * math.sin(step / 2)
+    return x, y, mid, (k + 0.5) * chord
+
+
+class RouteRelativeTest(unittest.TestCase):
+    def test_objects_on_and_beside_an_arc(self):
+        # Hand-solved on the chords of a 20 m arc (vertices 0.1 rad apart, chord 2 R sin 0.05 = 1.99917 m):
+        # A 1.2 m left of chord 5's midpoint, heading 0.3 rad off the chord; B 3 m right of chord 10's,
+        # along it; C on chord -2's midpoint, behind the ego.
+        ax, ay, ah, a_s = on_chord(5, 1.2)
+        bx, by, bh, b_s = on_chord(10, -3.0)
+        cx, cy, ch, c_s = on_chord(-2, 0.0)
+        self.assertAlmostEqual(a_s, 5.5 * 1.99917, places=4)
+        self.assertAlmostEqual(c_s, -1.5 * 1.99917, places=4)
+        objs = [(ax, ay, ah + 0.3, 4.0, 4.5, 1.9, 0.0, 0, 1), (bx, by, bh, 6.0, 4.5, 1.9, 0.0, 0, 2),
+                (cx, cy, ch, 6.0, 4.5, 1.9, 0.0, 0, 3)]
+        s = S.tensorize(arc_scene(objs), ROUTE_G)
+        f = s["obj_pts"][:, 0, S.OBJ_PT:]
+        order = [int(np.argmin(np.abs(s["obj_pts"][:, 0, 0] * S.POS - x) + np.abs(s["obj_pts"][:, 0, 1] * S.POS - y)
+                               + 100 * (s["obj_mask"][:, 0] < 0.5))) for x, y in ((ax, ay), (bx, by), (cx, cy))]
+        a, b, c = (f[i] for i in order)
+        np.testing.assert_allclose(a, [a_s / S.POS, 1.2 / 4, math.cos(0.3), math.sin(0.3), 1, 1], atol=1e-5)
+        np.testing.assert_allclose(b, [b_s / S.POS, -3.0 / 4, 1, 0, 0, 1], atol=1e-5)
+        np.testing.assert_allclose(c, [c_s / S.POS, 0, 1, 0, 1, 1], atol=1e-5)
+        # The first six columns are those of a grid without the route columns.
+        plain = S.tensorize(arc_scene(objs), S.Grid())
+        np.testing.assert_array_equal(s["obj_pts"][..., :S.OBJ_PT], plain["obj_pts"])
+        self.assertEqual(plain["obj_pts"].shape[-1], S.OBJ_PT)
+
+    def test_past_points_and_a_lateral_clip(self):
+        # Object 7 now 30 m right of chord 3's midpoint (-30 / 4 clipped to -5, off the route); its past
+        # on the past grid itself: at -0.5 s on chord 1's midpoint, at -1.0 s 0.5 m left of chord -1's.
+        nx, ny, nh, _ = on_chord(3, -30.0)
+        p1x, p1y, p1h, p1_s = on_chord(1, 0.0)
+        p2x, p2y, p2h, p2_s = on_chord(-1, 0.5)
+        past = {"7": [[-1.0, p2x, p2y, p2h, 5.0], [-0.5, p1x, p1y, p1h, 5.0]]}
+        s = S.tensorize(arc_scene([(nx, ny, nh, 5.0, 4.5, 1.9, 0.0, 0, 7)], past), ROUTE_G)
+        self.assertEqual(s["obj_mask"][0].tolist(), [1, 1, 1])
+        f = s["obj_pts"][0, :, S.OBJ_PT:]
+        self.assertAlmostEqual(float(f[0, 1]), -S.ROUTE_LAT_CLIP, places=6)
+        self.assertEqual(float(f[0, 4]), 0.0)
+        np.testing.assert_allclose(f[1], [p1_s / S.POS, 0, 1, 0, 1, 1], atol=1e-5)
+        np.testing.assert_allclose(f[2], [p2_s / S.POS, 0.5 / 4, 1, 0, 1, 1], atol=1e-5)
+
+    def test_fixture_objects_on_a_straight_route(self):
+        # junction-a: the route runs along x (y = 0) up to 30 m. Object 11 at (25, 3.4) heading 0: 25 m
+        # ahead, 3.4 m left (off the route); its past at -0.5 s at x 21.8. Object 13 at (-15, 0.1): 15 m
+        # behind, on the route.
+        a, _ = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
+        s = S.tensorize(a, ROUTE_G, S.read_meta(FIX / "v2" / "junction-a"))
+        x = s["obj_pts"][:, 0, 0] * S.POS
+        o11, o13 = int(np.argmin(np.abs(x - 25))), int(np.argmin(np.abs(x + 15)))
+        np.testing.assert_allclose(s["obj_pts"][o11, 0, S.OBJ_PT:], [0.5, 0.85, 1, 0, 0, 1], atol=1e-6)
+        np.testing.assert_allclose(s["obj_pts"][o11, 1, S.OBJ_PT:], [21.8 / S.POS, 0.85, 1, 0, 0, 1], atol=1e-6)
+        np.testing.assert_allclose(s["obj_pts"][o13, 0, S.OBJ_PT:], [-0.3, 0.025, 1, 0, 1, 1], atol=1e-6)
+
+    def test_no_route_masks_the_route_columns(self):
+        for route in ([], [[3.0, 0.0]], [[3.0, 0.0], [3.0, 0.0]]):
+            d = arc_scene([(10.0, 0.0, 0.0, 5.0, 4.5, 1.9, 0.0, 0, 1)])
+            d["route"] = route
+            s = S.tensorize(d, ROUTE_G)
+            self.assertEqual(float(s["obj_mask"][0, 0]), 1.0)
+            self.assertEqual(float(np.abs(s["obj_pts"][0, 0, S.OBJ_PT:]).sum()), 0.0, route)
+            self.assertAlmostEqual(float(s["obj_pts"][0, 0, 0]), 10.0 / S.POS, places=6)
+
+    def test_policy_makes_the_cache_arrays(self):
+        # The closed loop's scene (no future, a pose) and the samples through the cache and through
+        # traj_policy.Net, which loads the grid with the model: the same arrays.
+        import sys
+        sys.path.insert(0, str(HERE.parent / "sim" / "python"))
+        import traj_policy
+        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
+        scene = {k: v for k, v in a.items() if k != "future"}
+        scene.update(t=13.0, pose=[100.0, 200.0, 0.3])
+        scenes = [a, c, scene]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / "src").mkdir()
+            (tmp / "src" / "samples.jsonl").write_text("".join(json.dumps(x) + "\n" for x in scenes), encoding="utf-8")
+            S.build_cache([tmp / "src"], tmp / "cache", ROUTE_G, log=lambda *_: None)
+            arrays, info = S.load_cache(tmp / "cache", mmap=False)
+            self.assertTrue(info["grid"]["obj_route"])
+            self.assertEqual(info["version"], 2)
+            for grid, obj_pt in ((ROUTE_G, S.OBJ_PT + S.OBJ_ROUTE_F), (S.Grid(), S.OBJ_PT)):
+                net = N.build("100k", steps=grid.steps, obj_pt=grid.obj_pt)
+                path = tmp / f"model-{obj_pt}.pt"
+                grid_dict = dataclasses.asdict(grid)
+                arch = dict(net.arch)
+                if not grid.obj_route:                       # a checkpoint written before these columns
+                    del grid_dict["obj_route"]
+                    del arch["obj_pt"]
+                torch.save({"model": net.state_dict(), "arch": arch, "grid": grid_dict, "format": "ets2-traj-checkpoint",
+                            "version": 1}, path)
+                policy = traj_policy.Net(str(path), "off")
+                self.assertEqual(policy.net.arch["obj_pt"], obj_pt)
+                for i, x in enumerate(scenes):
+                    got = policy.arrays(x)
+                    self.assertEqual(got["obj_pts"].shape[-1], obj_pt)
+                    for k in S.INPUT_NAMES:
+                        want = np.asarray(arrays[k][i])
+                        if k == "obj_pts":
+                            want = want[..., :obj_pt]
+                        np.testing.assert_array_equal(got[k], want, f"{k} of scene {i}")
+                    self.assertEqual(len(policy(x)["traj"]), 16)
+
+
 class CacheTest(unittest.TestCase):
     def test_duplicates_groups_and_split(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -255,6 +381,20 @@ class NetTest(unittest.TestCase):
         self.assertAlmostEqual(float(plain), (0.005 + 1.5) / 2, places=6)
         weighted, _ = N.loss_terms(traj, logits, target, tmask, weight=torch.tensor([3.0, 1.0]))
         self.assertAlmostEqual(float(weighted), (3 * 0.005 + 1.5) / 4, places=6)
+        # Point weights: the 0.1 m error on the first two points weighs 3, the 2 m error on the last two 1:
+        # (3 * 0.005 * 2 + 1.5 * 2) / 8; with the last point masked, (3 * 0.005 * 2 + 1.5) / 7.
+        t4, p4 = torch.zeros(1, 4, 4), torch.zeros(1, 1, 4, 4)
+        p4[0, 0, :2, 1], p4[0, 0, 2:, 1] = 0.1, 2.0
+        pw = torch.tensor([3.0, 3.0, 1.0, 1.0])
+        loss, terms = N.loss_terms(p4, torch.zeros(1, 1), t4, torch.ones(1, 4), point_weight=pw, detail=True)
+        self.assertAlmostEqual(float(loss), (0.03 + 3.0) / 8, places=6)
+        self.assertAlmostEqual(terms["pos"], (0.03 + 3.0) / 8, places=6)
+        loss, _ = N.loss_terms(p4, torch.zeros(1, 1), t4, torch.tensor([[1.0, 1, 1, 0]]), point_weight=pw)
+        self.assertAlmostEqual(float(loss), (0.03 + 1.5) / 7, places=6)
+        loss, _ = N.loss_terms(p4, torch.zeros(1, 1), t4, torch.ones(1, 4))
+        self.assertAlmostEqual(float(loss), (0.01 + 3.0) / 4, places=6)
+        np.testing.assert_allclose(T.point_weights(TIMES, {"w_near": 4.0, "near_s": 1.0}), [4, 4] + [1] * 14)
+        self.assertIsNone(T.point_weights(TIMES, dict(T.TRAIN_DEFAULTS)))
         stack_s = np.array([-1.0, 0.0, 0.5, 1.0, 1.5])
         w = T.sample_weights({"stack_s": stack_s}, np.arange(5), {"w_handover": 2.0, "handover_s": 1.0})
         np.testing.assert_allclose(w, [1, 2, 2, 2, 1])
@@ -289,6 +429,20 @@ class BaselineMetricTest(unittest.TestCase):
         self.assertEqual((s["n_1"], s["n_3"], s["n_5"], s["n_8"]), (2, 2, 1, 1))
         self.assertAlmostEqual(s["lat"], 0.5)                   # across the first target's yaw, along the second's
         self.assertAlmostEqual(s["lon"], 0.5)
+        # The executed span (up to 1 s): 1 m off sideways and 0.5 m/s fast there, 3 m off after; a third
+        # target that ends at 0.5 s does not reach it.
+        far = target[:1].copy()
+        far[0, :2, 1], far[0, 2:, 1], far[0, :, 3] = 1.0, 3.0, far[0, :, 3] + 0.5
+        short = np.zeros((1, 16))
+        short[0, 0] = 1
+        e = MX.summary(np.concatenate([far, far]), np.concatenate([target[:1], target[:1]]), np.concatenate([np.ones((1, 16)), short]), times)
+        self.assertEqual(e["n_exec"], 1)
+        self.assertAlmostEqual(e["ade_exec"], 1.0)
+        self.assertAlmostEqual(e["fde_exec"], 1.0)
+        self.assertAlmostEqual(e["lat_exec"], 1.0)
+        self.assertAlmostEqual(e["lon_exec"], 0.0)
+        self.assertAlmostEqual(e["v_mae_exec"], 0.5)
+        self.assertAlmostEqual(e["ade_8"], (2 * 1.0 + 14 * 3.0) / 16)
         route = np.stack([np.arange(-20, 121, 2.0), np.zeros(71)], 1)[None].repeat(2, 0)
         over = target.copy()
         over[0, :, 0] = 5 * times                               # runs past the line at 20 m
@@ -330,6 +484,35 @@ class EndToEndTest(unittest.TestCase):
             self.assertIn("route_cv", path.read_text(encoding="utf-8"))
             for fig in ("displacement_vs_time.png", "situations_fde.png", "examples.png"):
                 self.assertTrue((run / "report" / fig).exists(), fig)
+
+    def test_route_columns_cache_and_an_older_model_on_it(self):
+        # A model trained on the cache without the route columns, evaluated on the run of a cache with
+        # them: it reads the first six columns, which are the same, so its predictions are the same.
+        # A model trained on the new cache with the near-point weights reads all twelve.
+        quiet = lambda *_: None
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp = pathlib.Path(tmp)
+            S.build_cache([FIX], tmp / "old", log=quiet)
+            S.build_cache([FIX], tmp / "new", ROUTE_G, log=quiet)
+            plan = T.plan_of("tiny")
+            entry = plan["entries"][0]
+            T.open_run(tmp / "run-old", tmp / "old", log=quiet)
+            T.train_entry(tmp / "run-old", entry, T.train_cfg(plan), device="cpu", log=quiet)
+            T.open_run(tmp / "run-new", tmp / "new", log=quiet)
+            shutil.copy(tmp / "run-old" / "split.json", tmp / "run-new" / "split.json")
+            (tmp / "run-new" / "entries" / entry["name"]).mkdir(parents=True)
+            shutil.copy(tmp / "run-old" / "entries" / entry["name"] / "model.pt", tmp / "run-new" / "entries" / entry["name"] / "model.pt")
+            ev = {r: T.eval_entry(tmp / r, entry["name"], device="cpu", log=quiet) for r in ("run-old", "run-new")}
+            self.assertEqual(ev["run-old"]["all"]["ade"], ev["run-new"]["all"]["ade"])
+            self.assertIn("ade_exec", ev["run-new"]["all"])
+            self.assertTrue(T.export_entry(tmp / "run-new", entry["name"], calls=5, log=quiet)["parity"]["ok"])
+            near = {**entry, "name": "near"}
+            s = T.train_entry(tmp / "run-new", near, T.train_cfg(plan, {"w_near": 4.0}), device="cpu", log=quiet)
+            self.assertEqual(s["arch"]["obj_pt"], S.OBJ_PT + S.OBJ_ROUTE_F)
+            net, data = T.load_model(tmp / "run-new" / "entries" / "near" / "model.pt")
+            self.assertTrue(data["grid"]["obj_route"])
+            self.assertEqual(net.obj_sub.l1[0].in_features, S.OBJ_PT + S.OBJ_ROUTE_F + S.OBJ_ATTR)
+            self.assertIn("point weights [4.0, 4.0, 1.0", (tmp / "run-new" / "entries" / "near" / "train.log").read_text(encoding="utf-8"))
 
     def test_point_one_second_grid(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

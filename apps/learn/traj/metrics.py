@@ -8,6 +8,11 @@ All on numpy arrays: pred and target [N, T, 4] (x, y, yaw, v in the ego frame), 
 - Lateral and longitudinal errors: the displacement in the target point's own frame (its yaw):
   along it (lon) and across it (lat), mean absolute over all valid points and at the last time.
 - Speed (m/s) and yaw (deg) mean absolute errors over all valid points.
+- The executed span (EXEC_S): the closed loop (sim_city --traj-policy) asks for a new trajectory
+  every sample_every_s (0.5 s) and its follower's speed feed-forward reads the trajectory up to
+  lag_s + 0.25 s (0.65 s) ahead, so the points up to EXEC_S are the ones the truck drives on.
+  ADE, FDE, |lat|, |lon| and |v| over those points, on the samples whose target reaches EXEC_S
+  ("*_exec").
 - A multi-mode prediction is scored by its most likely mode; min-of-K (minADE, minFDE) is extra.
 - Situations (scene.SITUATIONS): the same metrics on the samples of each situation.
 - Stop compliance: samples with a stop in force (stop reason > 0) whose line is within
@@ -25,6 +30,8 @@ import numpy as np
 from . import scene as S
 
 HORIZONS = (1.0, 3.0, 5.0, 8.0)
+EXEC_S = 1.0
+EXEC_KEYS = ("ade_exec", "fde_exec", "lat_exec", "lon_exec", "v_mae_exec")
 STOP_RANGE_M = 80.0
 STOP_TOLERANCE_M = 1.0
 
@@ -70,8 +77,9 @@ def summary(pred, target, mask, times, select=None):
         for h in HORIZONS:
             out[f"ade_{h:g}"] = out[f"fde_{h:g}"] = float("nan")
             out[f"n_{h:g}"] = 0
-        for k in ("ade", "lat", "lon", "lat_end", "lon_end", "v_mae", "yaw_mae_deg"):
+        for k in ("ade", "lat", "lon", "lat_end", "lon_end", "v_mae", "yaw_mae_deg") + EXEC_KEYS:
             out[k] = float("nan")
+        out["n_exec"] = 0
         return out
     p = pointwise(pred, target)
     for h in HORIZONS:
@@ -81,6 +89,13 @@ def summary(pred, target, mask, times, select=None):
         out[f"ade_{h:g}"] = _nanmean(_mean_over_points(p["disp"][:, :k + 1], sub)[reach])
         out[f"fde_{h:g}"] = _nanmean(p["disp"][reach, k])
         out[f"n_{h:g}"] = int(reach.sum())
+    k = horizon_index(times, EXEC_S)
+    reach = mask[:, k] > 0.5
+    sub = mask[:, :k + 1]
+    for name, key in (("ade", "disp"), ("lat", "lat"), ("lon", "lon"), ("v_mae", "v")):
+        out[f"{name}_exec"] = _nanmean(_mean_over_points(p[key][:, :k + 1], sub)[reach])
+    out["fde_exec"] = _nanmean(p["disp"][reach, k])
+    out["n_exec"] = int(reach.sum())
     out["ade"] = _nanmean(_mean_over_points(p["disp"], mask))
     out["lat"] = _nanmean(_mean_over_points(p["lat"], mask))
     out["lon"] = _nanmean(_mean_over_points(p["lon"], mask))
