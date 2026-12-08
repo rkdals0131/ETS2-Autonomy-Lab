@@ -155,6 +155,10 @@
   - **시험:** `ets2_autonomy` gtest 447건, 건너뜀 9, 실패 0(처음 전체 ctest에서 `JunctionC9.TheRealRearLeavesTheZoneSooner`가 옛 값 12.589 m를 박아 두어 실패. 기대값을 게임의 킹핀 0.50 m + 5.066 + 7.045 ± 0.03 m로 바꾸고 `planning_test` 172건 다시 통과). portable `junction_path`·`trajectory`·`yard_parking`·`yard_session` 통과, Python `test_audit_lib` 55건 통과. `junction_path_test`의 실제 회전(본 트리 lanes): 50곳 계획, clear 29, 트레일러까지 영역 안 14; 차로 그대로의 트레일러 안쪽 넘음이 P2-4a 연구(LCC 맞춤 플랜트) 값보다 중앙값 +0.10 m(검사 한도 0.25 m 안).
   - **남은 것:** 연구용 복사본 `research/yard_parking/yard_sim.cpp`(앞 1.73, 뒤 11.87), `research/junction_turn/junction_sim.cpp`, `apps/sim/src/sim.hpp`·`city_sim.cpp`(5륜 0.478, 앞 1.2, 13.6 m)는 그대로입니다. `apps/sim`은 `planning::body_rear_m`을 통해 새 뒤 끝(12.624 m)을 씁니다. 냉동기처럼 충돌 모델이 없는 높은 부속은 상자에 넣지 않았습니다. 게임 확인(G5)은 그대로입니다.
 - 2026-12-08 설치: `2329276`(S92: 교차로 경로 측정 운동학, 트레일러 앞 1.588 m)로 `ets2_autonomy`를 다시 빌드해 설치했습니다(1 min 21 s). 전체 ctest 10/10, `tests/python/test_audit_lib.py` 55건 통과. 다음 주행은 런처를 다시 켜면 적용됩니다. 바뀐 교차로 3곳(칼레 X 10R, 카셀 T 02R, 쾰른 X 12L)은 게임 확인이 남았습니다.
+- 2026-12-08 S90 근거리 고해상도 점유(docs/46 Stage 0, 코드 `1c5f90b`, 설치 안 함).
+  - `occupancy_node`가 구독자가 있을 때만 `/ets2/perception/occupancy_near`(세계 축 0.25 m 칸, 트럭 뒤 10 m·앞 60 m·옆 20 m)를 내고, `zone_detour`를 켜면 `gt_drive_node`가 0.5 m 격자 대신 이것을 지도에 넣습니다. 우회를 끈 기본 상태에서는 아무것도 바뀌지 않습니다(0.5 m 결과 363틱 비트 단위로 같음).
+  - 합성 검문소: 근거리 격자로는 4.0 m 부스가 3.55 m로 보여 1 ms에 계획이 나오고, 같은 점의 0.5 m 격자로는 2.90 m로 보여 실패합니다. 21:35 녹화 300 s: `analyze` 평균 3.21 → 3.24 ms, 지도 넣기 4.67 → 2.10 ms, 메시지 평균 67 KB. 자세한 것은 docs/46 진행 기록.
+  - 빌드·시험: 작업 트리에서 패키지 전체 빌드 2 min 13 s(게임 꺼짐), 전체 ctest 10/10 통과(`occupancy_test` 11, `zone_planner_test` 10). 본 트리 `ros2/install`에는 넣지 않았습니다.
 
 ## 남은 일
 
@@ -197,7 +201,7 @@
 | S87 | 빌드 2차: `planner_node.cpp`의 rclcpp 배선을 따로, 헤더에 인라인으로 남은 야드·`junction_turn`·구역 플래너 등을 `core_sources.cmake`의 `.cpp`로 | ✔ `fa7a275`·`8c10104`(아래 진행 기록), 설치함 |
 | S88 | `gt_drive_node` `main`의 주행 세션·야드 람다를 상태 구조체로(동작 같음, S84 하네스·배선 비교) | S87 뒤 |
 | S89 | 지도 입력을 `/ets2/map/*` 토픽으로 통일(재생이 녹화만으로 되게). 먼저 지금 파일 읽기와 토픽 경로의 지연을 잼 | 후보(S86·S87과 같은 파일을 고침) |
-| S90 | 저속 구역 점유를 고해상도(0.2 m 안팎, 좁은 범위)로, `LocalObstacleMap`이 그 칸 크기를 그대로 받기(docs/46 Stage 0) | S87 뒤(게임 확인 필요) |
+| S90 | 저속 구역 점유를 고해상도(0.2 m 안팎, 좁은 범위)로, `LocalObstacleMap`이 그 칸 크기를 그대로 받기(docs/46 Stage 0) | 코드·합성 장면 ✔ `1c5f90b`(아래 진행 기록, docs/46). 톨게이트 라이다 녹화 없음, 게임 확인 남음 |
 | S91 | 시뮬레이터 닫힌 고리 평가: 학습 궤적 망이 `sim_city`에서 몰고 규칙 교사와 비교(docs/46 2b) | ✔ 하네스·점검(`dfc068a`, `e28d5cc`); 첫 망 완주 0/36 대 교사 34/36(분포 이동, docs/46) |
 | S92 | S86이 남긴 결정 둘: 교차로 경로 운동학을 측정 모델(`RigModel{}`)로 바꿀지 51곳 교차로 계획을 오프라인 비교, 트레일러 앞 길이(1.73 대 1.489 m)를 게임 파일의 모델 앞 끝으로 재서 정본 고치기 | ✔ 교차로 경로를 측정 모델로(녹화 저속 회전 27/30에서 더 맞음), 트레일러 앞 1.588 m(게임 충돌 상자). 아래 진행 기록 |
 | 학습 | 픽셀 미래 점유를 접고 지금 시점 정적 BEV와 벡터·토큰 동역학으로 나눔 | ✔ 사용자 결정 2026-12-08, [46](46_learning_direction_v2.md) |
