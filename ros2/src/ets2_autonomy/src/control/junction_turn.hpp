@@ -26,19 +26,30 @@
 //    0.75 lane widths off the lane (README "follow"), and the truck's placement is ahead of the drive
 //    axle (0.6 m further out at R 8) with up to 0.4 m of tracking error. 4.5 m lanes: every shift
 //    (2.4 m); 3 m lanes: up to 1.25 m.
-//  - Choice: the plan's candidate when it beats the lane as is (a shift > 0). Plan::clear false (no
-//    candidate keeps the tractor in the region with its 0.35 m margin): the least-bad one only when
-//    its body without the margin stays inside (tractor_body_out_m <= 0), else the lane as is.
-//  - Free space: the plan's outside_own_lane spans that the wide turn adds: those on the outer side
-//    (opposite plan.side) and any with the tractor; a trailer-only span on the inner side is the
-//    corner cut, which the lane as is cuts deeper (P2-4a), and is not checked. Each is an area from
+//  - Choice, made again every check until the commit (widths()): the outer side is the one opposite
+//    plan.side, a candidate's outer excess its bodies' largest distance over the lane's band edge
+//    there (Candidate::excess).
+//      wide: among the stage 1 eligible candidates whose outer excess is at most max_outer_m (1 m;
+//        the lane as is always counts), the tractor inside the region if any can be (else the least
+//        tractor excursion), then the least trailer excursion outside the region (the kerb) within
+//        tie_m, then the smallest shift: the least widening that keeps the trailer off the kerb.
+//      own lane: the same order among those whose outer excess is at most own_lane_tolerance_m
+//        (0.1 m) or no more than the lane as is's.
+//    The wide one is taken while its space is free; while it is occupied (or for free_hold_s after),
+//    the own-lane one. With turn conflicts an own-lane path whose trailer leaves the region
+//    kerb_wait_m (0.3 m) farther than the wide one's is not taken: the wide one stays and the C9
+//    decision below waits or slows for the vehicle in its space. A chosen candidate with Plan::clear
+//    false among the allowed (the tractor not in the region with its 0.35 m margin) is taken only
+//    when its body without the margin stays inside (tractor_body_out_m <= 0), else the lane as is.
+//  - Free space: the wide candidate's outside_own_lane spans: those on the outer side and any with
+//    the tractor; a trailer-only span on the inner side is the corner cut, which the lane as is cuts
+//    deeper, and is not checked. Each is an area from
 //    the lane's band edge out to the excess plus lateral_m (0.5 m), along_m (2 m) longer at both
-//    ends. Every traffic GT box (parked ones too; an AI trailer moves at its tractor's speed; another
-//    level is left out, lane_gap.hpp's other_level), moved on at constant velocity along its heading
-//    every step_s (0.25 s) from now until the truck's rear end (rear_m behind the reference point)
-//    leaves the last area (passing_time: the truck's speed, slowing to the plan's cap at the curve
-//    rule's deceleration, never slower; at most 30 s), must stay out of them. An occupied area
-//    gives the lane as is; it is taken again after free_hold_s (1 s) free. Plans and the free space
+//    ends. Its space is free when no traffic GT box (parked ones too; an AI trailer moves at its
+//    tractor's speed; another level is left out, lane_gap.hpp's other_level), moved on at constant
+//    velocity along its heading every step_s (0.25 s) from now until the truck's rear end (rear_m
+//    behind the reference point) leaves the last area (passing_time: the truck's speed, slowing to the
+//    plan's cap at the curve rule's deceleration, never slower; at most 30 s), enters them. Plans and the free space
 //    are looked at every check_every_s (0.1 s); the commit below every frame.
 //  - A stop line in force (the planner's stop point on this path) where the front bumper would wait
 //    with the wide path more than stop_offset_m (0.5 m) off the lane: the lane as is while it holds
@@ -49,10 +60,13 @@
 //    lane_s() map between the two (piecewise linear over the splice from each path point's projection
 //    on the lane), and the speed cap and the stop line use them. Newer revisions of the lane file are
 //    spliced into the unspliced copy and the new points appended to the followed lane (extend()).
-//  - Commit: once the reference point is within commit_m (3 m) of a junction's shift start, its
-//    choice is final (the wide path or the lane as is), even if the area fills later (the ACC and the
-//    emergency logic then act) or a newer lane or scene arrives. A choice not yet made by then is the
-//    lane as is ("too late").
+//  - Switching: from the path in use to another candidate only while the reference point is more than
+//    commit_m (3 m) before the new path's shift start (the lane as is has none): every candidate is the
+//    lane itself up to its own start, so the switch moves only path ahead of the truck that it has not
+//    begun to steer for. A wide path whose start is that close is not taken ("too late").
+//  - Commit: once the reference point is within commit_m of the shift start of the path in use (the
+//    lane as is: of the wide candidate's), its choice is final, even if the area fills later (the ACC
+//    and the emergency logic then act) or a newer lane or scene arrives.
 //  - A lane of another path (a lane change, a provider restart) drops the splices and the choices;
 //    the same path read again from its file (find_lane) keeps them.
 // Log lines (Frame::log) when a junction's choice changes, at commit, and when a lane is replaced
@@ -205,6 +219,13 @@ inline double passing_time(double d,double v0,double v_turn,double to_turn,doubl
     return t;
 }
 
+// ---------------------------------------------------------------- the width of a junction's path
+
+// A junction's two candidates (indices into plan.candidates; the header's "Choice"): the wide one for
+// a free outer space and the one that stays in the own lane.
+struct Widths {size_t wide=0,own=0;};
+Widths widths(const junction_path::Plan& plan,double max_outer_m,double own_lane_tolerance_m,double tie_m);
+
 // ---------------------------------------------------------------- the manager drive_speed holds
 
 struct Settings {
@@ -221,6 +242,9 @@ struct Settings {
     double max_window_s=30;            // the free space is checked at most this far ahead in time
     double check_every_s=.1;           // plans and free space looked at this often (the commit: every frame)
     double reset_fraction=.75,reset_allowance_m=1; // shifts up to reset_fraction * lane width - allowance
+    double max_outer_m=1;              // wide: bodies at most this far over the lane's outer edge
+    double own_lane_tolerance_m=.1;    // own lane: bodies at most this far over the outer edge (or no farther than the lane as is)
+    double kerb_wait_m=.3;             // turn conflicts: an own-lane trailer this much farther out of the region keeps the wide path
     FreeSpaceSettings free;
     junction_path::Vehicle vehicle;
     junction_path::Settings path;
@@ -366,7 +390,9 @@ private:
     static std::string key(const Span& span) {return span.prefab+"@"+std::to_string(std::llround(span.s*10));}
     static std::string side_word(int side) {return side>0?"left":"right";}
     static std::string number(double v) {char b[32];std::snprintf(b,sizeof b,"%.2f",v);return b;}
-    static std::string shift_text(const Turn& t) {return "+"+number(t.plan.best().shift_m)+" m "+side_word(-t.plan.side);}
+    static std::string shift_text(const Turn& t,size_t i) {return "+"+number(t.plan.candidates.at(i).shift_m)+" m "+side_word(-t.plan.side);}
+    static std::string shift_text(const Turn& t) {return shift_text(t,t.plan.chosen);}
+    static std::string outer_text(const Turn& t,size_t i) {return "body "+number(std::max(0.0,t.plan.candidates.at(i).excess(-t.plan.side)))+" m over the outer lane edge";}
 
     // ---- the lane object drive_speed holds
     void remember(const LanePath& lane);
@@ -403,9 +429,10 @@ private:
         const double inner=inner_trailer(t);
         return std::isfinite(inner)?"trailer "+number(std::max(0.0,inner))+" m over the inner lane edge":"trailer inside the lane";
     }
-    // The wide turn wanted now or the lane as is; key: what was decided, without the numbers that move
-    // every frame (a new key is a new log line); text: the log line ("" for no turn).
-    struct Choice {bool wide=false;std::string key,text;};
+    // The candidate wanted now (wide: index, else the lane as is) and the wide one (the plan's chosen
+    // while the lane as is is followed); key: what was decided, without the numbers that move every
+    // frame (a new key is a new log line); text: the log line ("" for no turn).
+    struct Choice {bool wide=false;size_t index=0,nominal=0;std::string key,text;};
     Choice decide(Turn& t,const Inputs& in,double progress_base);
     void wide_turns(LanePath& lane,const std::vector<Span>& spans,const Inputs& in,double progress_base,Frame& out);
 

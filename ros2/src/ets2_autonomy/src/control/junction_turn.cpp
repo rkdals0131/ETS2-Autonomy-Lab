@@ -321,64 +321,111 @@ void Turns::plan_turn(Turn& t,const Scene& scene,const junction_path::Constraint
     t.offset=first+base.start_s;
 }
 
+Widths widths(const junction_path::Plan& p,double max_outer_m,double own_lane_tolerance_m,double tie_m) {
+    const auto& cs=p.candidates;
+    const size_t lane=p.lane_as_is(),none=cs.size();
+    if(cs.empty()) return {};
+    const int outer=-p.side;
+    const double lane_out=cs[lane].excess(outer);
+    // The tractor inside if any allowed one is (else the least tractor excursion), the least trailer
+    // excursion, the smallest shift, the least steering.
+    const auto pick=[&](auto&& allowed) {
+        bool inside=false;double t_min=INFINITY;
+        for(size_t i=0;i<cs.size();++i) if(allowed(i)) {inside=inside || cs[i].tractor_inside;t_min=std::min(t_min,cs[i].tractor_out_m);}
+        const auto in_set=[&](size_t i){return allowed(i) && (inside?cs[i].tractor_inside:cs[i].tractor_out_m<=t_min+tie_m);};
+        double best=INFINITY;
+        for(size_t i=0;i<cs.size();++i) if(in_set(i)) best=std::min(best,cs[i].trailer_out_m);
+        size_t chosen=none;
+        for(size_t i=0;i<cs.size();++i) {
+            if(!in_set(i) || cs[i].trailer_out_m>best+tie_m) continue;
+            if(chosen==none || cs[i].shift_m<cs[chosen].shift_m-1e-9 || (cs[i].shift_m<=cs[chosen].shift_m+1e-9 && cs[i].steering_rad<cs[chosen].steering_rad-1e-12)) chosen=i;
+        }
+        return chosen;
+    };
+    const auto within=[&](double limit){return [&,limit](size_t i){return cs[i].eligible && (i==lane || cs[i].excess(outer)<=std::max(limit,lane_out+tie_m));};};
+    Widths w;
+    w.wide=pick(within(max_outer_m));
+    if(w.wide==none) w.wide=p.chosen;
+    w.own=pick(within(own_lane_tolerance_m));
+    if(w.own==none) w.own=w.wide;
+    return w;
+}
+
 auto Turns::decide(Turn& t,const Inputs& in,double progress_base) -> Choice {
     const std::string head="junction "+t.span.prefab+": ";
-    if(!t.error.empty()) return {false,"error",head+"no plan ("+t.error+"); lane as is"};
     const auto& p=t.plan;
-    if(!p.turn) return {false,"",""};
-    const auto& best=p.best();
+    const size_t lane=p.turn?p.lane_as_is():0;
+    if(!t.error.empty()) return {false,lane,lane,"error",head+"no plan ("+t.error+"); lane as is"};
+    if(!p.turn) return {false,0,0,"",""};
+    const auto w=widths(p,s_.max_outer_m,s_.own_lane_tolerance_m,s_.path.tie_m);
+    const size_t n=w.wide;
+    const auto& wide=p.candidates[n];
     const std::string scene=t.scene?"":" (no scene file: the lane's own band only)";
-    const std::string radius=in.conflicts?radius_note(p,s_.min_radius_m):std::string();
+    const std::string radius=in.conflicts && !wide.radius_ok && p.turn?"; the truck cannot follow this path (radius "+number(wide.min_radius_m)+" m, under "+number(s_.min_radius_m)+" m)":std::string();
     const std::string radius_key=radius.empty()?"":" radius";
-    if(best.shift_m<=0 && best.delay_m<=0) {
-        if(!p.clear) return {false,"blocked0"+radius_key,head+"no path keeps the tractor inside the junction's lanes ("+number(best.tractor_out_m)+" m out with its margin); lane as is, "+lane_text(t)+radius+scene};
-        return {false,"zero"+radius_key,head+"lane as is (the plan's best: no wider path keeps the tractor in and the trailer further in), "+lane_text(t)+radius+scene};
+    const auto lane_as_is=[&](std::string key,std::string text){return Choice{false,lane,n,std::move(key),std::move(text)};};
+    if(wide.shift_m<=0 && wide.delay_m<=0) {
+        if(!wide.tractor_inside) return lane_as_is("blocked0"+radius_key,head+"no path keeps the tractor inside the junction's lanes ("+number(wide.tractor_out_m)+" m out with its margin); lane as is, "+lane_text(t)+radius+scene);
+        return lane_as_is("zero"+radius_key,head+"lane as is (the plan's best: no wider path keeps the tractor in and the trailer further in), "+lane_text(t)+radius+scene);
     }
-    const std::string wide_key="wide "+number(best.shift_m);
-    std::string what=head+"wide turn "+shift_text(t)+", trailer "+number(best.trailer_out_m)+" m outside the junction's lanes (lane as is: "+lane_text(t)+")";
-    if(!p.clear) {
-        if(!(best.tractor_body_out_m<=0))
-            return {false,"blocked",head+"no path keeps the tractor inside the junction's lanes (least-bad "+shift_text(t)+": body "+number(best.tractor_body_out_m)+" m out); lane as is, "+lane_text(t)+scene};
-        what=head+"no path keeps the tractor "+number(s_.path.tractor_margin_m)+" m inside the junction's lanes; least-bad wide turn "+shift_text(t)+
-             " (its body inside), trailer "+number(best.trailer_out_m)+" m outside the junction's lanes";
-    }
+    const auto clear_enough=[&](size_t i){return p.candidates[i].tractor_inside || p.candidates[i].tractor_body_out_m<=0;};
+    if(!clear_enough(n))
+        return lane_as_is("blocked",head+"no path keeps the tractor inside the junction's lanes (least-bad "+shift_text(t,n)+": body "+number(wide.tractor_body_out_m)+" m out); lane as is, "+lane_text(t)+scene);
+    const auto what=[&](size_t i) {
+        const auto& c=p.candidates[i];
+        if(!c.tractor_inside)
+            return head+"no path keeps the tractor "+number(s_.path.tractor_margin_m)+" m inside the junction's lanes; least-bad wide turn "+shift_text(t,i)+
+                   " (its body inside), "+outer_text(t,i)+", trailer "+number(c.trailer_out_m)+" m outside the junction's lanes";
+        return head+"wide turn "+shift_text(t,i)+", "+outer_text(t,i)+", trailer "+number(c.trailer_out_m)+" m outside the junction's lanes (lane as is: "+lane_text(t)+")";
+    };
     const auto& base=*base_;
-    const double from=best.s_from+t.offset-base.start_s,to=best.s_to+t.offset-base.start_s;
-    if(!t.wide && progress_base>=from-s_.commit_m) return {false,"late",head+"planned too late (the truck is at the wide turn's start); lane as is"};
+    const auto from_of=[&](size_t i){return p.candidates[i].s_from+t.offset-base.start_s;};
+    const auto to_of=[&](size_t i){return p.candidates[i].s_to+t.offset-base.start_s;};
     for(const auto& sp:splices_) {
-        if(sp.key==key(t.span) || sp.to<=best.s_from+t.offset || sp.from>=best.s_to+t.offset) continue;
-        return {false,"overlap",head+"the wide turn overlaps the one before; lane as is"};
+        if(sp.key==key(t.span) || sp.to<=wide.s_from+t.offset || sp.from>=wide.s_to+t.offset) continue;
+        return lane_as_is("overlap",head+"the wide turn overlaps the one before; lane as is");
     }
-    // Turn conflicts: the plan kept the stop line's condition; the timing is the C9 decision's.
-    if(in.conflicts) return {true,wide_key+radius_key,what+radius+scene};
-    if(std::isfinite(in.stop_s)) {
+    // Without turn conflicts a stop line where the wide path is off the lane keeps the lane (with them
+    // the plan kept the stop line's condition and the timing is the C9 decision's).
+    if(!in.conflicts && std::isfinite(in.stop_s)) {
         const double wait=in.stop_s-base.start_s-s_.stop_margin_m;   // the front bumper waits there
-        if(wait>from && wait<to) {
+        if(wait>from_of(n) && wait<to_of(n)) {
             const auto q=base.at(wait);double off=INFINITY;
-            for(const auto& r:p.path) off=std::min(off,std::hypot(r[0]-q.x,r[1]-q.y));
-            if(off>s_.stop_offset_m) return {false,"stop",head+"a stop line holds the truck where the wide turn is "+number(off)+" m off the lane; lane as is while it holds"};
+            for(const auto& r:wide.path) off=std::min(off,std::hypot(r[0]-q.x,r[1]-q.y));
+            if(off>s_.stop_offset_m) return lane_as_is("stop",head+"a stop line holds the truck where the wide turn is "+number(off)+" m off the lane; lane as is while it holds");
         }
     }
-    // The space the wide turn adds outside the lane's band.
+    // The own-lane candidate while the wide one's space is taken.
+    const size_t own=w.own;
+    const auto& narrow=p.candidates[own];
+    const auto own_choice=[&](const std::string& key,const std::string& why) {
+        if(in.conflicts && narrow.trailer_out_m>wide.trailer_out_m+s_.kerb_wait_m)
+            return Choice{true,n,n,"wide "+number(wide.shift_m)+" kerb"+radius_key,
+                          what(n)+"; its space is taken ("+why+") but the own lane leaves the trailer "+number(narrow.trailer_out_m)+" m outside the junction's lanes: the turn waits for the space"+radius+scene};
+        if(narrow.shift_m<=0 && narrow.delay_m<=0) return lane_as_is(key,head+"lane as is, "+lane_text(t)+" ("+why+")");
+        if(!clear_enough(own)) return lane_as_is(key+" blocked",head+"lane as is, "+lane_text(t)+" ("+why+"; the own lane's path "+shift_text(t,own)+" puts the tractor out)");
+        return Choice{true,own,n,key+" own "+number(narrow.shift_m),head+"own lane "+shift_text(t,own)+", "+outer_text(t,own)+", trailer "+number(narrow.trailer_out_m)+
+                      " m outside the junction's lanes ("+why+")"+scene};
+    };
     std::vector<Area> areas;
-    double last=from;
-    for(const auto& o:p.outside_own_lane) {
+    double last=from_of(n);
+    for(const auto& o:wide.outside) {
         if(o.side!=-p.side && !o.tractor) continue;
         areas.push_back({o.s+t.offset-base.start_s,o.s_end+t.offset-base.start_s,o.side,base.width/2+o.excess_m+s_.free.lateral_m});
         last=std::max(last,areas.back().s_end);
     }
-    if(!areas.empty() && in.actors) {
-        const double v_turn=junction_path::junction_speed_cap(best.min_radius_m);
+    if(own!=n && !areas.empty() && in.actors) {
+        const double v_turn=junction_path::junction_speed_cap(wide.min_radius_m);
         const double window=std::min(s_.max_window_s,passing_time(last+s_.rear_m-progress_base,in.speed,std::isfinite(v_turn)?v_turn:in.speed,
                                                                   t.span.s-base.start_s-progress_base,in.deceleration));
         if(const auto o=occupant(base,areas,*in.actors,window,progress_base,in.ego_z,in.grade,s_.free)) {
             t.occupied_t=in.t;
             char b[96];std::snprintf(b,sizeof b,"vehicle %llu in %.1f s",(unsigned long long)o->id,o->t);
-            return {false,"occupied "+std::to_string(o->id),head+"lane as is, "+lane_text(t)+" (the wide turn's space "+side_word(-p.side)+" of the lane is occupied: "+b+")"};
+            return own_choice("occupied "+std::to_string(o->id),"the wide turn's space "+side_word(-p.side)+" of the lane is occupied: "+b);
         }
     }
-    if(in.t-t.occupied_t<s_.free_hold_s) return {false,"hold",head+"lane as is, "+lane_text(t)+" (the wide turn's space was occupied; waiting for it to stay free)"};
-    return {true,wide_key,what+scene};
+    if(own!=n && in.t-t.occupied_t<s_.free_hold_s) return own_choice("hold","the wide turn's space was occupied; waiting for it to stay free");
+    return {true,n,n,"wide "+number(wide.shift_m)+radius_key,what(n)+radius+scene};
 }
 
 void Turns::wide_turns(LanePath& lane,const std::vector<Span>& spans,const Inputs& in,double progress_base,Frame& out) {
@@ -407,12 +454,33 @@ void Turns::wide_turns(LanePath& lane,const std::vector<Span>& spans,const Input
         if(in.conflicts) cons=constraints(span,in);
         if(!t.planned || t.lane_revision!=base.revision || t.scene_version!=scene->version || !same(t.constraints,cons)) {
             const auto before=t.plan.turn?t.plan.path:std::vector<Xy>{};
+            const double shift=t.plan.turn?t.plan.best().shift_m:0,delay=t.plan.turn?t.plan.best().delay_m:0;
             plan_turn(t,*scene,cons?&*cons:nullptr);t.constraints=cons;
-            // A new path for a turn already spliced: put the new one in.
-            if(t.wide && (!t.plan.turn || t.plan.path!=before)) {t.wide=false;set_splice(t,false);changed=true;}
+            // A turn already spliced keeps its candidate when the new plan's has the same path, else it is taken out.
+            if(t.wide) {
+                size_t kept=t.plan.candidates.size();
+                for(size_t i=0;i<t.plan.candidates.size();++i)
+                    if(t.plan.candidates[i].shift_m==shift && t.plan.candidates[i].delay_m==delay && t.plan.candidates[i].path==before) kept=i;
+                if(t.plan.turn && kept<t.plan.candidates.size()) junction_path::choose(t.plan,kept);
+                else {t.wide=false;set_splice(t,false);changed=true;}
+            }
         }
-        const auto choice=decide(t,in,progress_base);
-        if(choice.wide!=t.wide) {t.wide=choice.wide;set_splice(t,choice.wide);changed=true;}
+        auto choice=decide(t,in,progress_base);
+        if(t.plan.turn) {
+            const size_t lane_index=t.plan.lane_as_is();
+            const size_t now=t.wide?t.plan.chosen:lane_index,want=choice.wide?choice.index:lane_index;
+            // A switch only moves path the truck has not begun to steer for: the new path's start more than commit_m ahead.
+            if(want!=now && want!=lane_index && progress_base>=t.plan.candidates[want].s_from+t.offset-base.start_s-s_.commit_m) {
+                if(!t.wide) choice={false,lane_index,choice.nominal,"late","junction "+t.span.prefab+": planned too late (the truck is at the wide turn's start); lane as is"};
+                else choice={true,now,choice.nominal,t.said,""};
+            }
+            const size_t use=choice.wide?choice.index:lane_index;
+            if(use!=now) {
+                t.wide=choice.wide;
+                junction_path::choose(t.plan,choice.wide?use:choice.nominal);
+                set_splice(t,choice.wide);changed=true;
+            } else if(!t.wide && t.plan.chosen!=choice.nominal) junction_path::choose(t.plan,choice.nominal);
+        }
         if(choice.key!=t.said) {if(!choice.text.empty()) out.log.push_back(choice.text);t.said=choice.key;}
     }
     if(changed) rebuild(lane,progress_base,lane.tracked);

@@ -41,10 +41,11 @@
 // cells lists the segments that can be nearest in each cell, and points whose cell bound shows them
 // inside are not measured.
 //
-// For the decision layer (docs/36 step 5) the plan lists where the chosen combination leaves the
-// followed lane's band (lane arc length, side, by how much, tractor or trailer): a wide turn needs
-// that space free. junction_speed_cap gives the P2-4c speed cap v <= sqrt(a_lat R) on the chosen
-// path's unblended curvature, a_lat 1.0 m/s^2, floor 8 km/h (P2-4a).
+// For the decision layer every candidate lists where its combination leaves the followed lane's band
+// (lane arc length, side, by how much, tractor or trailer), and its path: a wide turn needs that space
+// free, and the caller may take another candidate than the plan's (choose()).
+// junction_speed_cap gives the speed cap v <= sqrt(a_lat R) on the chosen path's unblended curvature,
+// a_lat 1.0 m/s^2, floor 8 km/h.
 #include "rig_model.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -131,10 +132,17 @@ struct Constraints {
     bool empty() const {return obstacles.empty() && !std::isfinite(wait_s);}
 };
 
+// Where the combination is out of the followed lane's band: lane arc length, side (+1 left, -1 right
+// of the lane's direction), largest excess over the half width, and which body.
+struct OwnLaneSpan {double s=0,s_end=0;int side=0;double excess_m=0;bool tractor=false,trailer=false;};
+// Largest (distance from the followed lane's centre line - its half width) per body and side, m
+// (negative: inside; -inf: no point on that side).
+struct OwnLaneExcess {double tractor_left=-kInf,tractor_right=-kInf,trailer_left=-kInf,trailer_right=-kInf;};
+
 struct Candidate {
     double shift_m=0,delay_m=0;
     double tractor_out_m=0;          // (a) tractor outline grown by the margin: largest distance outside the region, m (0: in)
-    double tractor_body_out_m=NAN;   // the tractor's own outline (no margin), same; the chosen candidate only
+    double tractor_body_out_m=NAN;   // the tractor's own outline (no margin), same
     double trailer_out_m=0;          // (b) trailer outline: largest distance outside the region, m (0: in)
     double steering_rad=0;           // (c) front wheel angle travel over the checked stretch
     double min_radius_m=kInf;        // drive-axle path from s_from to s_to, unblended (fit_half_m, curvature_window_m)
@@ -144,14 +152,15 @@ struct Candidate {
     uint64_t touches=0;              // the first standing vehicle the bodies touch (0 none)
     double touch_s=NAN;              // the drive axle's lane arc length there
     double wait_out_m=-kInf;         // the bodies' largest excess over the own band at Constraints::wait_s
+    bool eligible=true;              // kept by the standing vehicles, the radius and the wait (Constraints, min_radius_m)
+    bool radius_ok=true;             // min_radius_m is at least Settings::min_radius_m
+    OwnLaneExcess own;               // its bodies against the followed lane's band
+    std::vector<OwnLaneSpan> outside;// where they leave it
+    std::vector<Xy> path;            // drive-axle path from s_from to s_to
+    double length_delta_m=0;         // path length - (s_to - s_from)
+    // Largest excess of either body over the band's edge on one side (+1 left, -1 right).
+    double excess(int side) const {return side>0?std::max(own.tractor_left,own.trailer_left):std::max(own.tractor_right,own.trailer_right);}
 };
-
-// Where the combination is out of the followed lane's band: lane arc length, side (+1 left, -1 right
-// of the lane's direction), largest excess over the half width, and which body.
-struct OwnLaneSpan {double s=0,s_end=0;int side=0;double excess_m=0;bool tractor=false,trailer=false;};
-// Largest (distance from the followed lane's centre line - its half width) per body and side, m
-// (negative: inside; -inf: no point on that side).
-struct OwnLaneExcess {double tractor_left=-kInf,tractor_right=-kInf,trailer_left=-kInf,trailer_right=-kInf;};
 
 struct Plan {
     bool turn=false;                 // the span holds a turn; nothing else is filled otherwise
@@ -175,7 +184,21 @@ struct Plan {
     double blocked_s=NAN;            // where the chosen first touches it (drive axle's lane arc length)
     bool wait_ok=true;               // a candidate keeps the body in the own band at Constraints::wait_s
     const Candidate& best() const {return candidates.at(chosen);}
+    // Index of the lane as the map draws it (shift 0, delay 0).
+    size_t lane_as_is() const {
+        for(size_t i=0;i<candidates.size();++i) if(candidates[i].shift_m==0 && candidates[i].delay_m==0) return i;
+        return 0;
+    }
 };
+
+// Candidate i as the plan's chosen: path, length_delta_m, outside_own_lane, own_lane, radius_ok and,
+// when blocked, blocked_by and blocked_s follow it.
+inline void choose(Plan& p,size_t i) {
+    if(i>=p.candidates.size()) throw std::out_of_range("junction_path::choose: no such candidate");
+    const auto& c=p.candidates[i];
+    p.chosen=i;p.path=c.path;p.length_delta_m=c.length_delta_m;p.outside_own_lane=c.outside;p.own_lane=c.own;p.radius_ok=c.radius_ok;
+    if(p.blocked) {p.blocked_by=c.touches;p.blocked_s=c.touch_s;}
+}
 
 namespace detail {
 

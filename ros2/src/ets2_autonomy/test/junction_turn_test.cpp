@@ -2,7 +2,9 @@
 // docs/36 P2-4c): the speed cap's profile before and in a junction's span, the wide turn planned once
 // per lane or scene version, the fall back to the lane as is while the space it needs is occupied,
 // the splice (continuity, the provider's arc length past it), no switching once committed, the lane
-// file's revisions extended into a spliced lane, and the file sources. With turn conflicts (docs/43 bundle
+// file's revisions extended into a spliced lane, and the file sources. The width per case: every candidate's
+// outer excess against the tractor's front corner on the arc, the own lane's path while a car is in the
+// adjacent lane, no switch once the path ahead has begun, and kerb_wait_m with turn conflicts. With turn conflicts (docs/43 bundle
 // 43-1) on a 3 m lane right turn: a wait for an oncoming car, no wait for a far standing one, blocked by
 // one standing in the space, the creep and its confirmation, and three broken creeps as a deadlock.
 #include "control/junction_turn.hpp"
@@ -58,13 +60,14 @@ struct Drive {
     std::vector<TrafficObject> actors;
     jt::Turns turns;
     double t=0,speed=3,stop_s=NAN;
+    bool conflicts=false;
     std::vector<std::string> log;
     Drive(const Points& xy,double width,double start_s,jt::Span span,nlohmann::json scene_json)
         :lane(xy,width),spans{std::move(span)},scene(std::move(scene_json)) {lane.path_id=7;lane.start_s=start_s;lane.revision=1;}
     jt::Frame at(double provider_s,bool cap,bool paths) {
         lane.progress=turns.lane_s(lane,provider_s);lane.tracked=true;
         jt::Inputs in;
-        in.t=t;in.speed=speed;in.cap=cap;in.paths=paths;in.actors=&actors;in.stop_s=stop_s;
+        in.t=t;in.speed=speed;in.cap=cap;in.paths=paths;in.actors=&actors;in.stop_s=stop_s;in.conflicts=conflicts;
         in.scene=[this] {return has_scene?jt::Scene{&scene,scene_version}:jt::Scene{};};
         auto frame=turns.update(lane,spans,in);
         t+=.02;
@@ -178,7 +181,8 @@ TEST(JunctionTurn,PlansOncePerLaneOrSceneVersion) {
     EXPECT_EQ(st.candidates,7u);                                      // shifts 0-1.5 m, no delayed turn-in
     EXPECT_TRUE(st.wide);EXPECT_GE(st.shift_m,.5);
     EXPECT_TRUE(d.said("junction "+uid+": wide turn +"));
-    EXPECT_TRUE(d.said(" m right, trailer "));
+    EXPECT_TRUE(d.said(" m right, body "));
+    EXPECT_TRUE(d.said(" m over the outer lane edge, trailer "));
     // A new scene version: planned again once.
     d.scene_version=2;
     d.drive(1150-60+.25,1150-50);
@@ -527,6 +531,143 @@ TEST(JunctionTurn,OccupantAndPassingTime) {
     EXPECT_LT(jt::passing_time(100,14,3,80,.45),100/3.0);
     EXPECT_GT(jt::passing_time(100,14,3,80,.45),20/3.0+80/14.0);
     EXPECT_EQ(jt::passing_time(-1,5,3,0,.45),0);
+}
+
+// ---------------------------------------------------------------- the width chosen per case
+
+namespace {
+// The tractor (drive axle on a circle of radius R + h about the turn centre, the reference rig's 4.658 m
+// front overhang and 1.25 m half width) puts its outer front corner at sqrt((R + h + 1.25)^2 + 4.658^2)
+// from the centre; the lane's outer edge is R + w / 2 from it.
+double hand_outer_excess(double r,double h,double w) {return std::hypot(r+h+1.25,4.658)-(r+w/2);}
+// Standing cars in the middle of a 3.5 m lane beside the outer edge of left_turn's lane, 6 m apart from
+// 30 m before the turn to 20 m after it (s on the lane's straight-arc-straight shape).
+std::vector<TrafficObject> adjacent_lane_cars(double width,double r=10) {
+    std::vector<TrafficObject> out;
+    const auto line=arc_turn(r,1,-(width/2+1.75),150,150,1);
+    uint64_t id=300;
+    for(size_t i=6;i<line.size();i+=6) {
+        const double s=double(i);
+        if(s<120 || s>150+r*pi/2+20) continue;
+        const double yaw=std::atan2(line[i][1]-line[i-1][1],line[i][0]-line[i-1][0]);
+        out.push_back({id++,line[i][0],line[i][1],yaw,0,4.5,2});
+    }
+    return out;
+}
+} // namespace
+
+TEST(JunctionWidth,OuterExcessIsTheTractorsFrontCornerOnTheArc) {
+    // Every candidate's outer excess (the side opposite the turn: right of a left turn) against the hand
+    // geometry; the polygon of 1.5 m chords sits up to 1.5^2 / (8 R) = 0.03 m inside the circle.
+    for(const double w:{4.5,5.0}) {
+        auto d=left_turn(w);
+        d.drive(1000,1150-60);
+        const auto* p=d.turns.plan_of(uid);
+        ASSERT_NE(p,nullptr);ASSERT_EQ(p->side,1);ASSERT_EQ(p->candidates.size(),7u);
+        for(const auto& c:p->candidates) EXPECT_NEAR(c.excess(-1),hand_outer_excess(10,c.shift_m,w),.06)<<"w "<<w<<" shift "<<c.shift_m;
+    }
+    // The values the next tests rely on: 5 m lane, shift 0.25: -0.09 m (inside); 1.25: 0.84; 1.5: 1.07.
+    EXPECT_NEAR(hand_outer_excess(10,.25,5),-.092,.001);
+    EXPECT_NEAR(hand_outer_excess(10,1.25,5),.840,.001);
+    EXPECT_NEAR(hand_outer_excess(10,1.5,5),1.074,.001);
+}
+
+TEST(JunctionWidth,ACarInTheAdjacentLaneKeepsTheTurnInTheOwnLane) {
+    // 5 m lane, R 10 left turn, the adjacent lane's cars 4.25 m right of the centre line (their inner side
+    // 3.25 m out, 0.75 m beyond the lane edge).
+    auto d=left_turn(5.0);
+    d.actors=adjacent_lane_cars(5.0);
+    d.drive(1000,1150-60);
+    const auto* p=d.turns.plan_of(uid);
+    ASSERT_NE(p,nullptr);
+    auto st=d.turns.state(uid);
+    // The own lane's widest path: shift 0.25 (hand: corner 0.09 m inside the edge; 0.5 m would be 0.14 m
+    // out), clear of the cars by about 0.8 m.
+    ASSERT_TRUE(st.wide);
+    EXPECT_DOUBLE_EQ(st.shift_m,.25);
+    EXPECT_LE(p->best().excess(-1),.1);
+    EXPECT_TRUE(d.said("junction "+uid+": own lane +0.25 m right, body 0.00 m over the outer lane edge"));
+    EXPECT_TRUE(d.said("the wide turn's space right of the lane is occupied: vehicle 3"));
+    // The cars gone: after free_hold_s the wide path, at most 1 m over the outer edge (hand: 1.25 m gives
+    // 0.84 m, 1.5 m would give 1.07 m).
+    d.actors.clear();
+    for(int i=0;i<60;++i) d.at(1150-59,false,true);
+    st=d.turns.state(uid);
+    ASSERT_TRUE(st.wide);
+    EXPECT_GT(st.shift_m,.25);EXPECT_LE(st.shift_m,1.25);
+    EXPECT_LE(d.turns.plan_of(uid)->best().excess(-1),1.0);
+    EXPECT_NEAR(d.turns.plan_of(uid)->best().excess(-1),hand_outer_excess(10,st.shift_m,5),.06);
+    // A car coming from behind in the adjacent lane at 15 m/s, 60 m back, is in the space while the truck
+    // passes: the own lane's path again.
+    d.actors={{400,1150-60-1000-60,-(2.5+1.75),0,15,4.5,2}};
+    for(int i=0;i<6;++i) d.at(1150-58,false,true);
+    EXPECT_DOUBLE_EQ(d.turns.state(uid).shift_m,.25);
+    EXPECT_TRUE(d.said("occupied: vehicle 400 in "));
+}
+
+TEST(JunctionWidth,NoSwitchOnceThePathAheadHasBegun) {
+    // The own lane's path while the cars stand; they leave once the truck is within 3 m of the wide path's
+    // start but still before the own path's: the truck keeps the own path (the wide one would begin
+    // behind or under it) and commits to it 3 m before its start.
+    auto d=left_turn(5.0);
+    d.actors=adjacent_lane_cars(5.0);
+    d.drive(1000,1150-60);
+    const auto* p=d.turns.plan_of(uid);
+    ASSERT_NE(p,nullptr);
+    ASSERT_DOUBLE_EQ(d.turns.state(uid).shift_m,.25);
+    // Candidates' s_from are on the stretch given to the plan; the state's is the provider's.
+    const double offset=d.turns.state(uid).s_from-p->best().s_from;
+    double wide_from=NAN,own_from=NAN;
+    for(const auto& c:p->candidates) {
+        if(c.shift_m==1.25) wide_from=c.s_from+offset;
+        if(c.shift_m==.25) own_from=c.s_from+offset;
+    }
+    ASSERT_LT(wide_from+1,own_from);                                  // the wider shift's ramp starts earlier
+    d.drive(1150-60,wide_from-2.5);
+    d.actors.clear();
+    for(int i=0;i<100;++i) d.at(wide_from-2.5,false,true);              // 2 s, past free_hold_s
+    auto st=d.turns.state(uid);
+    EXPECT_TRUE(st.wide);EXPECT_DOUBLE_EQ(st.shift_m,.25);EXPECT_FALSE(st.committed);
+    d.drive(wide_from-2.25,own_from-3.25);
+    st=d.turns.state(uid);
+    EXPECT_TRUE(st.wide);EXPECT_DOUBLE_EQ(st.shift_m,.25);EXPECT_FALSE(st.committed);
+    d.drive(own_from-3,own_from+5);
+    st=d.turns.state(uid);
+    EXPECT_TRUE(st.committed);EXPECT_DOUBLE_EQ(st.shift_m,.25);
+    EXPECT_TRUE(d.said("junction "+uid+": committed to the wide turn +0.25 m right"));
+    // The cars gone well before the wide path's start: the switch to it is taken.
+    auto e=left_turn(5.0);
+    e.actors=adjacent_lane_cars(5.0);
+    e.drive(1000,1150-60);
+    e.actors.clear();
+    e.drive(1150-60,wide_from-4);
+    EXPECT_GT(e.turns.state(uid).shift_m,.25);
+}
+
+TEST(JunctionWidth,WithTurnConflictsAnOwnLanePathOverTheKerbWaitsInstead) {
+    // The scene has nothing inside the turn, so the own lane's smaller shift leaves the trailer farther over
+    // the inner kerb than the wide one. kerb_wait_m decides between the own lane's path and the wide one
+    // timed by the C9 decision. The car in the adjacent lane moves (15 m/s from 60 m behind the truck):
+    // standing ones rule the wide candidates out in the plan already (stage 1).
+    for(const double kerb:{0.0,100.0}) {
+        auto d=left_turn(5.0);
+        jt::Settings s;s.kerb_wait_m=kerb;
+        d.turns=jt::Turns(s);d.conflicts=true;
+        d.drive(1000,1150-62);
+        d.actors={{400,1150-62-1000-60,-(2.5+1.75),0,15,4.5,2}};
+        d.drive(1150-61.75,1150-60);
+        const auto* p=d.turns.plan_of(uid);
+        ASSERT_NE(p,nullptr);
+        const auto st=d.turns.state(uid);
+        ASSERT_TRUE(st.wide);
+        if(kerb==0) {
+            EXPECT_GT(st.shift_m,.25)<<kerb;
+            EXPECT_TRUE(d.said("the turn waits for the space"));
+        } else {
+            EXPECT_DOUBLE_EQ(st.shift_m,.25);
+            EXPECT_LE(p->best().excess(-1),.1);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- turn conflicts (docs/43 bundle 43-1)

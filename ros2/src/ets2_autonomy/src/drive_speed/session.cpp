@@ -398,8 +398,8 @@ End DriveSession::session(double set_speed) {
         // is no lane to use them on.
         const auto axles=ground_truth?kinematic_axles(frame.axle_wheels,frame.grounded):KinematicAxles{0,0};
         // Junctions (junction_turn.hpp): the wide turn spliced into the lane ahead (junction_paths: planned
-        // once per lane or scene file version when a junction is within 100 m, used when the space it needs
-        // outside the lane is free, fixed 3 m before its start) and the speed cap through junctions
+        // once per lane or scene file version when a junction is within 100 m, its width chosen per case:
+        // the own lane's path while the space outside the lane is taken; fixed 3 m before its start) and the speed cap through junctions
         // (junction_speed_cap, applied with the curve speed below). The lane may be rebuilt here, ahead of
         // the truck only. The lane file's junction events are read every 0.25 s, at once on a new path.
         junction_turn::Frame junction;

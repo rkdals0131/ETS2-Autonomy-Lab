@@ -285,22 +285,22 @@ Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,double s_end
         double t_min=kInf;for(size_t i=0;i<cs.size();++i) if(ok[i]) t_min=std::min(t_min,cs[i].tractor_out_m);
         out.chosen=pick([&](const Candidate& c){return ok[size_t(&c-cs.data())] && c.tractor_out_m<=t_min+set.tie_m;},[](const Candidate& c){return c.trailer_out_m;});
     }
-    if(out.blocked) {out.blocked_by=cs[out.chosen].touches;out.blocked_s=cs[out.chosen].touch_s;}
-    out.radius_ok=out.radius_ok && (set.min_radius_m<=0 || cs[out.chosen].min_radius_m>=set.min_radius_m);
-    // The chosen path where it differs from the lane, its tractor without the margin, and where the
-    // bodies leave the own band.
-    const auto& path=paths[out.chosen];
-    {
+    for(size_t i=0;i<cs.size();++i) {
+        out.candidates[i].eligible=ok[i];
+        out.candidates[i].radius_ok=set.min_radius_m<=0 || cs[i].min_radius_m>=set.min_radius_m;
+    }
+    // Every candidate's path where it differs from the lane, its tractor without the margin, and where
+    // the bodies leave the own band (the caller may choose another candidate: choose()).
+    for(size_t c=0;c<grid.size();++c) {
+        const auto& path=paths[c];auto& cand=out.candidates[c];
         double body_max=0;
         roll(path,v,set,eval_from,eval_to,[&](size_t,double x,double y,double ca,double sa,double,double,double,double) {measure(tractor,x,y,ca,sa,body_max);});
-        out.candidates[out.chosen].tractor_body_out_m=body_max;
-    }
-    {
+        cand.tractor_body_out_m=body_max;
         size_t i0=0,i1=path.p.size();
         while(i0<path.p.size() && path.lane_s[i0]<path.s_from) ++i0;
         while(i1>i0 && path.lane_s[i1-1]>path.s_to) --i1;
-        out.path.assign(path.p.begin()+std::ptrdiff_t(i0),path.p.begin()+std::ptrdiff_t(i1));
-        if(i1>i0) out.length_delta_m=path.arc[i1-1]-path.arc[i0]-(path.lane_s[i1-1]-path.lane_s[i0]);
+        cand.path.assign(path.p.begin()+std::ptrdiff_t(i0),path.p.begin()+std::ptrdiff_t(i1));
+        if(i1>i0) cand.length_delta_m=path.arc[i1-1]-path.arc[i0]-(path.lane_s[i1-1]-path.lane_s[i0]);
     }
     const double half=lane_width/2,bin=.5,bins_from=eval_from-25;
     Settings own_set=set;own_set.body_every_m=set.own_lane_every_m;
@@ -345,12 +345,9 @@ Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,double s_end
         }
         std::sort(spans->begin(),spans->end(),[](const OwnLaneSpan& a,const OwnLaneSpan& b){return a.s<b.s;});
     };
-    own(path,out.own_lane,&out.outside_own_lane);
-    for(size_t c=0;c<grid.size();++c) if(grid[c].first==0 && grid[c].second==0) {
-        if(c==out.chosen) out.baseline_own_lane=out.own_lane;
-        else own(paths[c],out.baseline_own_lane,nullptr);
-        break;
-    }
+    for(size_t c=0;c<grid.size();++c) own(paths[c],out.candidates[c].own,&out.candidates[c].outside);
+    out.baseline_own_lane=out.candidates[out.lane_as_is()].own;
+    choose(out,out.chosen);
     return out;
 }
 
