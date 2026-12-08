@@ -119,8 +119,11 @@ int GtDrive::run() {
     // start button after the choice); yard_exit_lane_wait_s (10 s): after the exit, how long LCC's lane may take
     // to appear (the provider's follow file is written again from the new position); yard_press_enter_at_marker
     // (false): after the drive over the company's marker, press activate (Enter) once when the HUD's
-    // activation reads 14 and the truck stands (else the player presses it).
+    // activation reads 14 and the truck stands (else the player presses it); yard_handover (true): after the
+    // autopilot's destination_arrived in or at a known yard the session's ready task (couple, park after the
+    // choice, free park) starts without the start button while the truck stands (planning/yard_drive.hpp).
     yard_on=node->declare_parameter("yard",false);
+    yard_handover_on=node->declare_parameter("yard_handover",true);
     yard_root=node->declare_parameter<std::string>("yard_library","");
     yard_game=node->declare_parameter<std::string>("yard_game_version","");
     yard_auto_park=node->declare_parameter("yard_auto_start_parking",false);
@@ -183,10 +186,12 @@ int GtDrive::run() {
     pad_press=PadPress(pad_combo?*pad_combo:PadCombo{});
     route_path=autopilot::route_file(initial.path_file);
     owner=controller_owner("speed");
-    // The zone detour's local map from the occupancy node's near grid (world-aligned, the map's own cells);
-    // the map keeps what lies around the truck's latest GT pose.
-    if(zone_detour_on) zone_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
-        [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
+    // The zone detour's local map and the yard mode's obstacle cells from the occupancy node's near grid
+    // (world-aligned, the map's own cells; the node builds it only while it has a subscriber: this one, with the
+    // zone detour or the autopilot's yard library); the maps keep what lies around the truck's latest GT pose.
+    const bool yard_grid_on=pilot_mode && !yard_root.empty();
+    if(zone_detour_on || yard_grid_on) zone_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
+        [&,yard_grid_on](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
             const auto& q=m->info.origin.orientation;
             perception::GridFrame f;
             f.nx=int(m->info.width);f.ny=int(m->info.height);f.cell=m->info.resolution;f.yaw=2*std::atan2(q.z,q.w);
@@ -194,7 +199,8 @@ int GtDrive::run() {
             f.ego_x=live.pose_received?live.ego_x:f.origin_x+f.nx*f.cell/2;
             f.ego_y=live.pose_received?live.ego_y:f.origin_y+f.ny*f.cell/2;
             f.cells=std::span<const std::int8_t>(m->data.data(),m->data.size());
-            zone_runner.on_grid(f,zone_clock());
+            if(zone_detour_on) zone_runner.on_grid(f,zone_clock());
+            if(yard_grid_on) yard_grid(f,Clock::now());
         });
     auto ds=drive_io::subscribe<ets2_msgs::msg::DriveState>(*node,"/ets2/drive/state",rclcpp::QoS(1),
         [&](ets2_msgs::msg::DriveState::SharedPtr value){live.drive=std::move(value);live.drive_time=Clock::now();});
@@ -482,7 +488,7 @@ int GtDrive::run() {
             const auto engage=[&](double speed)->End {
                 taken=0;std::tie(lane,lane_side)=find_lane(live);
                 // The autopilot drives: the yard session drops what it waited for, the arrival is new.
-                if(pilot_mode) {yard_arrived=false;if(yard_session) yard_session->to_idle("the autopilot drives");}
+                if(pilot_mode) {yard_arrived=false;yard_handover_pending=false;if(yard_session) yard_session->to_idle("the autopilot drives");}
                 End end=End::Released;
                 try {end=session(pilot_mode?NAN:speed);log_end(nullptr);}
                 catch(const std::exception& error) {
@@ -491,9 +497,14 @@ int GtDrive::run() {
                 }
                 release();taken=0;
                 if(pilot_mode && end_reason=="destination_arrived") {
-                    yard_arrived=true;yard_arrived_company=job_target?job_target->target_company_id:std::string();
-                    if(yard_on.load() && yard_session) std::cout<<"Yard: arrived; the park waits for the spot's choice: the start button drives over the company's marker"
-                                                                 " (when the yard file has one), then Enter and a difficulty"<<std::endl;
+                    yard_arrived=true;yard_arrived_job=job_target && job_target->job;yard_arrived_company=job_target?job_target->target_company_id:std::string();
+                    yard_handover_pending=yard_on.load() && yard_session && yard_handover_on;yard_handover_since=Clock::now();
+                    if(yard_session) yard_place(live,Clock::now(),true);
+                    if(yard_on.load() && yard_session) {
+                        if(yard_arrived_job) std::cout<<"Yard: arrived; the park waits for the spot's choice: the start button drives over the company's marker"
+                                                        " (when the yard file has one), then Enter and a difficulty"<<std::endl;
+                        else std::cout<<"Yard: arrived without a job"<<(yard_in_yard?" in a known yard":", not in a known yard")<<std::endl;
+                    }
                 }
                 return end;
             };
@@ -558,8 +569,11 @@ int GtDrive::run() {
                 if(pilot_mode) {
                     const auto now=Clock::now();
                     if(!yard_root.empty()) load_yards();
-                    if(yard_arrived && (!job_target || !job_target->job || job_target->target_company_id!=yard_arrived_company)) {
-                        yard_arrived=false;std::cout<<"Yard: the arrival no longer holds (the job changed or ended)"<<std::endl;
+                    if(yard_arrived) {
+                        const bool job_now=job_target && job_target->job;
+                        const char* gone=yard_arrived_job?(!job_now || job_target->target_company_id!=yard_arrived_company?"the job changed or ended":nullptr):
+                                         job_now?"a job started":yard_loaded && !yard_in_yard?"the truck is out of the known yards":nullptr;
+                        if(gone) {yard_arrived=false;std::cout<<"Yard: the arrival no longer holds ("<<gone<<")"<<std::endl;}
                     }
                     if(now>=next_yard_tick) {
                         next_yard_tick=now+100ms;
@@ -580,6 +594,31 @@ int GtDrive::run() {
                     reengage=end==End::Reengage;wait_off=!reengage;
                     std::cout<<(reengage?"Re-engaging":standby_line)<<std::endl;
                     continue;
+                }
+                // The hand-over at the route's end (planning/yard_drive.hpp yard_handover).
+                if(pilot_mode && yard_handover_pending && (yard_out || Clock::now()-yard_handover_since>5s)) {
+                    planning::YardHandoverInputs hi;
+                    hi.pending=true;hi.enabled=yard_on.load() && yard_out.has_value();hi.handover=yard_handover_on;hi.library=yard_loaded;hi.in_yard=yard_in_yard;
+                    hi.speed_mps=live.vehicle && std::isfinite(live.vehicle->speed_mps)?live.vehicle->speed_mps:NAN;
+                    if(yard_out) {hi.task=yard_out->task;hi.state=yard_out->state;hi.reason=yard_out->reason;}
+                    const auto h=planning::yard_handover(hi);
+                    if(h.action==planning::YardHandover::Start) {
+                        yard_handover_pending=false;
+                        std::cout<<"Yard: hand-over at the route's end: the "<<planning::to_string(hi.task)<<" starts ("<<h.why<<", "
+                                 <<std::lround(std::abs(hi.speed_mps)*36)/10.0<<" km/h)"<<std::endl;
+                        last_attempt={"yard hand-over","yard",h.why};last_attempt_time=Clock::now();
+                        const auto end=run_yard(true);
+                        if(end==End::Stopped) break;
+                        if(end==End::Paused) {resume_until=Clock::now()+3s;continue;}
+                        reengage=end==End::Reengage;wait_off=!reengage;
+                        std::cout<<(reengage?"Re-engaging":standby_line)<<std::endl;
+                        continue;
+                    }
+                    if(h.action==planning::YardHandover::None || Clock::now()-yard_handover_since>5s) {
+                        yard_handover_pending=false;
+                        std::cout<<"Yard: no hand-over at the route's end ("<<(h.action==planning::YardHandover::Wait?"nothing ready within 5 s: ":"")<<h.why
+                                 <<"); the start button starts the yard's task"<<std::endl;
+                    }
                 }
                 // Lever changes between sessions are the driver's (nothing is pressed here).
                 if(const auto lever=signal_lever(live,Clock::now())) turn_signals.observe(signal_t(Clock::now()),*lever);

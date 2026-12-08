@@ -213,7 +213,8 @@ void YardMode::publish_yard_status(nlohmann::json status) {
     status["drive"]={{"enabled",yard_on.load()},{"running",yard_running},{"library",yard_loaded?yard_choice.dir.string():std::string()},
                      {"library_version",yard_loaded?yard_choice.version:std::string()},{"library_warning",yard_choice.warning},
                      {"game_version",yard_game},{"auto_start_parking",yard_auto_park},{"press_enter_at_marker",yard_press_enter},{"on_lane",yard_on_lane},{"in_yard",yard_in_yard},
-                     {"arrived",yard_arrived},{"plans_running",yard_worker.running()}};
+                     {"arrived",yard_arrived},{"handover",yard_handover_on},{"handover_pending",yard_handover_pending},
+                     {"lidar_fresh",yard_grid_time!=Clock::time_point{} && Clock::now()-yard_grid_time<=1s},{"plans_running",yard_worker.running()}};
     yard_last_status=status;
     if(!yard_status_pub) return;
     std_msgs::msg::String text;text.data=status.dump();yard_status_pub->publish(text);
@@ -238,6 +239,10 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
     y.steer_applied=in.drive && std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
     y.on_lane=yard_on_lane;y.arrived=yard_arrived;y.start=start;y.cancel=cancel;y.cancel_why=cancel_why;
     y.route=yard_route;y.traffic=yard_traffic;y.maneuver=maneuver.report();
+    if(yard_grid_time!=Clock::time_point{} && now-yard_grid_time<=1s) {
+        for(const auto& c:yard_obstacles.obstacles(yard_grid_t(now),in.ego_x,in.ego_y,yard_settings.traffic_radius_m)) y.lidar_cells.push_back({c[0],c[1]});
+        y.lidar_cell_m=yard_obstacles.settings().cell_m;
+    }
     if(const auto k=job_kingpin()) {y.kingpin_x_m=(*k)[0];y.kingpin_y_m=(*k)[1];}
     auto o=yard_session->update(y);
     for(const auto& l:o.log) std::cout<<l<<std::endl;

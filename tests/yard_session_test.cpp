@@ -1281,7 +1281,7 @@ void free_park_tests(const fs::path& fixtures) {
         h.task=YardTask::FreePark;h.state=YardSessionState::Ready;
         check(planning::yard_handover(h).action==planning::YardHandover::Start,"hand-over: standing at the route's end in a yard, free park ready -> start");
         auto m=h;m.speed_mps=.4;   // 1.4 km/h
-        check(planning::yard_handover(m).action==planning::YardHandover::None,"hand-over: not while moving at 1.4 km/h ("+planning::yard_handover(m).why+")");
+        check(planning::yard_handover(m).action==planning::YardHandover::Wait,"hand-over: waits while moving at 1.4 km/h ("+planning::yard_handover(m).why+")");
         m=h;m.speed_mps=.2;
         check(planning::yard_handover(m).action==planning::YardHandover::Start,"hand-over: 0.7 km/h counts as standing");
         m=h;m.handover=false;

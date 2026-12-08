@@ -8,6 +8,7 @@
 // each plan at 50 Hz in the yard mode's epoch (yard_drive). One clock for both (s since start). yard.cpp holds them.
 #include "drive_speed/drive_node.hpp"
 #include "control/maneuver.hpp"
+#include "perception/local_map.hpp"
 #include "planning/yard_drive.hpp"
 #include <ets2_msgs/msg/job_target.hpp>
 #include <ets2_msgs/msg/trailer_state.hpp>
@@ -55,9 +56,18 @@ struct YardMode : virtual DriveNode {
     const control::RigModel yard_model{};
     control::Maneuver maneuver{yard_model};
     Clock::time_point yard_clock{};
-    // The autopilot ended destination_arrived (the session's "arrived"): until the job or its company changes, or
-    // the autopilot drives again.
-    bool yard_arrived=false;std::string yard_arrived_company;
+    // The autopilot ended destination_arrived (the session's "arrived"): with a job until the job or its company
+    // changes, without one until a job starts or the truck is out of the known yards; both until the autopilot
+    // drives again.
+    bool yard_arrived=false,yard_arrived_job=false;std::string yard_arrived_company;
+    // yard_handover (gt_drive_node.cpp's parameter): after that arrival the yard's task starts without the start
+    // button (planning/yard_drive.hpp yard_handover); pending until it starts, is refused or waits over 5 s.
+    bool yard_handover_on=true,yard_handover_pending=false;Clock::time_point yard_handover_since{};
+    // The LiDAR near grid (/ets2/perception/occupancy_near) remembered for the yard plans' obstacle cells
+    // (perception/local_map.hpp), used while a grid came within 1 s.
+    perception::LocalObstacleMap yard_obstacles;Clock::time_point yard_grid_time{};const Clock::time_point yard_grid_epoch=Clock::now();
+    double yard_grid_t(Clock::time_point now) const {return std::chrono::duration<double>(now-yard_grid_epoch).count();}
+    void yard_grid(const perception::GridFrame& f,Clock::time_point now) {yard_obstacles.integrate(f,yard_grid_t(now));yard_grid_time=now;}
     planning::YardRoute yard_route;Clock::time_point next_yard_route{};
     bool yard_running=false,yard_on_lane=false,yard_in_yard=false;
     nlohmann::json yard_last_status;

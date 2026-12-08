@@ -29,7 +29,7 @@
 // mode starts the session's task without the start button: the yard mode and its hand-over on, the truck
 // standing (below standing_mps, 1 km/h), in a known yard (on a lane too: a route often ends on the road at the
 // entrance), the session ready for a task (couple, park after the choice, free park). Idle or checking the
-// choice for a skip: wait (the caller gives up after a few seconds); anything else: no hand-over, why said.
+// choice for a skip, or still rolling: wait (the caller gives up after a few seconds); anything else: no hand-over, why said.
 //
 // YardPlanWorker: run_yard_plan() (up to time_limit_s per candidate) on a thread of its own per request,
 // so the 50 Hz control loop never waits; finished results are taken one at a time (YardSession::on_plan
@@ -188,7 +188,7 @@ inline YardHandoverDecision yard_handover(const YardHandoverInputs& in) {
     if(!in.library) return {YardHandover::None,"no yard library"};
     if(!(std::abs(in.speed_mps)<in.standing_mps)) {
         char text[96];std::snprintf(text,sizeof text,"the truck moves (%.1f km/h)",std::abs(in.speed_mps)*3.6);
-        return {YardHandover::None,text};
+        return {YardHandover::Wait,text};
     }
     if(!in.in_yard) return {YardHandover::None,"the route's end is not in a known yard"};
     const std::string what=to_string(in.task);
