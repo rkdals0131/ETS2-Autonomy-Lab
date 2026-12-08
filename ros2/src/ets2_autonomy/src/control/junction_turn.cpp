@@ -342,7 +342,9 @@ Widths widths(const junction_path::Plan& p,double max_outer_m,double own_lane_to
         }
         return chosen;
     };
-    const auto within=[&](double limit){return [&,limit](size_t i){return cs[i].eligible && (i==lane || cs[i].excess(outer)<=std::max(limit,lane_out+tie_m));};};
+    // A delayed turn-in's own-lane excess is measured only when the plan chose it.
+    const auto within=[&](double limit){return [&,limit](size_t i){
+        return cs[i].eligible && (cs[i].delay_m<=0 || i==p.chosen) && (i==lane || cs[i].excess(outer)<=std::max(limit,lane_out+tie_m));};};
     Widths w;
     w.wide=pick(within(max_outer_m));
     if(w.wide==none) w.wide=p.chosen;

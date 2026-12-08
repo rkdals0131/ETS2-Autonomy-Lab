@@ -304,12 +304,13 @@ Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,double s_end
     }
     const double half=lane_width/2,bin=.5,bins_from=eval_from-25;
     Settings own_set=set;own_set.body_every_m=set.own_lane_every_m;
-    const auto own=[&](const Path& p,OwnLaneExcess& excess,std::vector<OwnLaneSpan>* spans) {
+    Settings coarse_set=set;coarse_set.body_every_m=2*set.own_lane_every_m;
+    const auto own=[&](const Path& p,OwnLaneExcess& excess,std::vector<OwnLaneSpan>* spans,const Settings& stations) {
         const size_t nb=size_t(std::ceil((eval_to+15-bins_from)/bin))+1;
         struct Bin {double excess=-kInf;bool tractor=false,trailer=false;};
         std::vector<Bin> left(nb),right(nb);
         std::vector<size_t> hint_t(tractor.size(),SIZE_MAX),hint_r(trailer.size(),SIZE_MAX);
-        roll(p,v,own_set,eval_from,eval_to,[&](size_t i,double x,double y,double ca,double sa,double hx,double hy,double cb,double sb) {
+        roll(p,v,stations,eval_from,eval_to,[&](size_t i,double x,double y,double ca,double sa,double hx,double hy,double cb,double sb) {
             // Seeds: where the point was, and the lane where the point would be on a straight lane.
             const auto add=[&](const Xy& q,double behind,size_t& hint,bool is_trailer) {
                 const auto seed=track.index(p.lane_s[i]-behind);
@@ -345,8 +346,15 @@ Plan plan(const std::vector<Xy>& lane_xy,double lane_width,double s,double s_end
         }
         std::sort(spans->begin(),spans->end(),[](const OwnLaneSpan& a,const OwnLaneSpan& b){return a.s<b.s;});
     };
-    for(size_t c=0;c<grid.size();++c) own(paths[c],out.candidates[c].own,&out.candidates[c].outside);
-    out.baseline_own_lane=out.candidates[out.lane_as_is()].own;
+    // The chosen and the lane as is at own_lane_every_m, the other candidates without a delay at twice
+    // that (their excess on an arc is the same at every station), delayed ones only when chosen.
+    const size_t lane_index=out.lane_as_is();
+    for(size_t c=0;c<grid.size();++c) {
+        const bool full=c==out.chosen || c==lane_index;
+        if(!full && grid[c].second>0) continue;
+        own(paths[c],out.candidates[c].own,&out.candidates[c].outside,full?own_set:coarse_set);
+    }
+    out.baseline_own_lane=out.candidates[lane_index].own;
     choose(out,out.chosen);
     return out;
 }
