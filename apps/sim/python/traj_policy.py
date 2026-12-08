@@ -1,0 +1,181 @@
+"""Trajectory policies for sim_city --traj-policy (README "닫힌 고리 평가").
+
+sim_city writes one scene per line (C7 v2 without "future", with "pose": the drive axle's world x, y,
+yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's ego frame or
+{"world": [[t, x, y, yaw, v], ...]}.
+
+  traj_policy.py replay --teacher <run dir>        the teacher run's own driven path in the world, from
+                                                   the scene's time on (episode.jsonl or .gz)
+  traj_policy.py route_cv                          the route line at the current speed
+  traj_policy.py rule_stop [--ignore-lights]       the route line at the set speed, braking to stand
+                                                   before the planner's stop in force (--ignore-lights:
+                                                   not for traffic lights); no lead vehicles
+  traj_policy.py net --model <entries/<name>/model.pt>   apps/learn/traj's network (most likely mode)
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[3]
+HORIZON_S, STEP_S = 8.0, 0.5
+
+
+def route_line(scene):
+    """The route polyline (ego frame) from the point nearest the drive axle on, with its arc length."""
+    pts = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
+    if len(pts) < 2:
+        return np.array([[0.0, 0.0], [1.0, 0.0]]), np.array([0.0, 1.0])
+    i = int(np.argmin(np.hypot(pts[:, 0], pts[:, 1])))
+    pts = np.vstack([[0.0, 0.0], pts[i:]]) if i < len(pts) - 1 else np.vstack([[0.0, 0.0], pts[i - 1:]])
+    seg = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
+    keep = np.concatenate([[True], seg > 1e-6])
+    pts = pts[keep]
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))])
+    return pts, s
+
+
+def along(pts, s, d):
+    """Point and heading at arc length d (straight on past the end)."""
+    d = float(d)
+    if d >= s[-1]:
+        h = math.atan2(pts[-1, 1] - pts[-2, 1], pts[-1, 0] - pts[-2, 0])
+        e = d - s[-1]
+        return pts[-1, 0] + e * math.cos(h), pts[-1, 1] + e * math.sin(h), h
+    i = max(1, int(np.searchsorted(s, d, side="right")))
+    u = (d - s[i - 1]) / max(1e-9, s[i] - s[i - 1])
+    x = pts[i - 1, 0] + u * (pts[i, 0] - pts[i - 1, 0])
+    y = pts[i - 1, 1] + u * (pts[i, 1] - pts[i - 1, 1])
+    return x, y, math.atan2(pts[i, 1] - pts[i - 1, 1], pts[i, 0] - pts[i - 1, 0])
+
+
+def on_route(scene, speeds):
+    """{"traj": rows} along the route line for the speed at each grid time (dt = STEP_S, 2 STEP_S, ...)."""
+    pts, s = route_line(scene)
+    rows, d, v_prev = [], 0.0, float((scene.get("ego") or {}).get("v", 0.0))
+    for k, v in enumerate(speeds, start=1):
+        d += 0.5 * (v_prev + v) * STEP_S
+        v_prev = v
+        x, y, h = along(pts, s, d)
+        rows.append([round(k * STEP_S, 3), round(x, 3), round(y, 3), round(h, 4), round(float(v), 3)])
+    return {"traj": rows}
+
+
+class RouteCV:
+    def __call__(self, scene):
+        v = float((scene.get("ego") or {}).get("v", 0.0))
+        return on_route(scene, [v] * int(round(HORIZON_S / STEP_S)))
+
+
+class RuleStop:
+    """Speed planning by hand: up to the set speed at ACCEL, a stop DECEL short of the planner's stop line."""
+    ACCEL, DECEL, MARGIN_M = 0.8, 1.5, 2.0
+
+    def __init__(self, ignore_lights=False):
+        self.ignore_lights = ignore_lights
+
+    def __call__(self, scene):
+        ego = scene.get("ego") or {}
+        v = float(ego.get("v", 0.0))
+        v_set = float(ego.get("set_speed", 13.9))
+        stop = scene.get("stop") or {}
+        reason, dist = int(stop.get("reason", 0)), float(stop.get("distance_m", -1.0))
+        line = math.inf
+        if reason and dist >= 0 and not (self.ignore_lights and reason == 1):
+            line = dist - self.MARGIN_M
+        speeds, travelled = [], 0.0
+        for _ in range(int(round(HORIZON_S / STEP_S))):
+            room = line - travelled
+            cap = math.sqrt(2 * self.DECEL * max(0.0, room)) if math.isfinite(room) else math.inf
+            nv = min(v + self.ACCEL * STEP_S, v_set, cap)
+            if room <= 0.3:
+                nv = 0.0
+            travelled += 0.5 * (v + nv) * STEP_S
+            v = nv
+            speeds.append(v)
+        return on_route(scene, speeds)
+
+
+class Replay:
+    """The teacher's driven path (episode.jsonl, 0.2 s) in the world from the scene's time on."""
+
+    def __init__(self, teacher):
+        d = Path(teacher)
+        path = d / "episode.jsonl"
+        opener = open
+        if not path.exists():
+            path, opener = d / "episode.jsonl.gz", gzip.open
+        self.rows = []
+        with opener(path, "rt", encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                x, y, yaw, v = r["ego"][:4]
+                self.rows.append([r["t"], x, y, yaw, v])
+        self.t = np.array([r[0] for r in self.rows])
+
+    def __call__(self, scene):
+        t = float(scene["t"])
+        i = int(np.searchsorted(self.t, t - 1e-6))
+        j = int(np.searchsorted(self.t, t + HORIZON_S + 1e-6))
+        return {"world": self.rows[i:j]}
+
+
+class Net:
+    def __init__(self, model):
+        sys.path.insert(0, str(ROOT / "apps/learn"))
+        import torch
+        from traj import scene as S
+        from traj import train as T
+        torch.set_num_threads(1)
+        self.torch, self.S = torch, S
+        self.net, data = T.load_model(model)
+        self.grid = S.Grid(**data["grid"])
+
+    def __call__(self, scene):
+        S, torch = self.S, self.torch
+        arrays = S.tensorize(scene, self.grid)
+        inputs = [torch.from_numpy(np.ascontiguousarray(arrays[k]))[None] for k in S.INPUT_NAMES]
+        with torch.no_grad():
+            traj, logits = self.net(*inputs)
+        k = int(torch.argmax(logits[0]))
+        out = traj[0, k].numpy()
+        rows = [[round(float(t), 3), round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 4), round(max(0.0, float(p[3])), 3)]
+                for t, p in zip(self.grid.times, out)]
+        return {"traj": rows}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("replay")
+    r.add_argument("--teacher", required=True)
+    sub.add_parser("route_cv")
+    s = sub.add_parser("rule_stop")
+    s.add_argument("--ignore-lights", action="store_true")
+    n = sub.add_parser("net")
+    n.add_argument("--model", required=True)
+    args = p.parse_args(argv)
+    policy = (Replay(args.teacher) if args.cmd == "replay" else RouteCV() if args.cmd == "route_cv"
+              else RuleStop(args.ignore_lights) if args.cmd == "rule_stop" else Net(args.model))
+    out = sys.stdout
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            answer = policy(json.loads(line))
+        except Exception as e:  # noqa: BLE001 - the simulator keeps the previous trajectory
+            print(f"policy error: {e!r}", file=sys.stderr, flush=True)
+            answer = {"traj": []}
+        out.write(json.dumps(answer, separators=(",", ":")) + "\n")
+        out.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

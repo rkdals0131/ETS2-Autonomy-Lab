@@ -10,6 +10,21 @@
 
 namespace city {
 
+// A child process that answers one stdout line per stdin line (the provider, the trajectory policy).
+// command: the whole command line; log_file: its stderr. The child ends at the end of its input.
+class LineProcess {
+public:
+    LineProcess(const std::string& command,const std::string& log_file);
+    ~LineProcess();
+    LineProcess(const LineProcess&)=delete;LineProcess& operator=(const LineProcess&)=delete;
+    // Writes line and a newline, returns the answer line without its line end; throws once the child stops.
+    std::string ask(const std::string& line);
+    // A command line argument quoted for CreateProcess.
+    static std::string quote(const std::string& arg);
+private:
+    struct Process;std::unique_ptr<Process> process_;
+};
+
 class LaneSource {
 public:
     virtual ~LaneSource()=default;
@@ -48,7 +63,7 @@ public:
     static std::string snapshot_line(double x,double y,double z,double yaw);
 private:
     Options options_;
-    struct Process;std::unique_ptr<Process> process_;
+    std::unique_ptr<LineProcess> process_;
 };
 
 } // namespace city

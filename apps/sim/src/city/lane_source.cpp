@@ -23,6 +23,12 @@ std::string ProviderLaneSource::snapshot_line(double x,double y,double z,double 
     return text;
 }
 
+std::string LineProcess::quote(const std::string& arg) {
+    std::string out="\"";
+    for(const char c:arg) {if(c=='"') out+='\\';out+=c;}
+    return out+"\"";
+}
+
 #ifdef _WIN32
 namespace {
 std::wstring widen(const std::string& s) {
@@ -32,55 +38,45 @@ std::wstring widen(const std::string& s) {
     MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),w.data(),n);
     return w;
 }
-std::wstring quote(const std::string& arg) {
-    std::wstring w=widen(arg),out=L"\"";
-    for(const wchar_t c:w) {if(c==L'"') out+=L'\\';out+=c;}
-    return out+L"\"";
-}
 } // namespace
 
-struct ProviderLaneSource::Process {
+struct LineProcess::Process {
     PROCESS_INFORMATION info{};
     HANDLE in_write=nullptr,out_read=nullptr,log=nullptr;
     std::string buffer;
     ~Process() {
-        if(in_write) CloseHandle(in_write);   // the provider ends at end of input
+        if(in_write) CloseHandle(in_write);
         if(info.hProcess) {
             if(WaitForSingleObject(info.hProcess,15000)!=WAIT_OBJECT_0) TerminateProcess(info.hProcess,1);
             CloseHandle(info.hProcess);CloseHandle(info.hThread);
         }
         if(out_read) CloseHandle(out_read);
-        if(log) CloseHandle(log);
+        if(log && log!=INVALID_HANDLE_VALUE) CloseHandle(log);
     }
 };
 
-ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options),process_(std::make_unique<Process>()) {
-    std::filesystem::create_directories(std::filesystem::path(options.out_file).parent_path());
+LineProcess::LineProcess(const std::string& command,const std::string& log_file):process_(std::make_unique<Process>()) {
     SECURITY_ATTRIBUTES sa{sizeof sa,nullptr,TRUE};
     HANDLE in_read=nullptr,out_write=nullptr;
     if(!CreatePipe(&in_read,&process_->in_write,&sa,0) || !CreatePipe(&process_->out_read,&out_write,&sa,0)) throw std::runtime_error("CreatePipe failed");
     SetHandleInformation(process_->in_write,HANDLE_FLAG_INHERIT,0);
     SetHandleInformation(process_->out_read,HANDLE_FLAG_INHERIT,0);
-    process_->log=CreateFileW(widen(options.log_file.empty()?options.out_file+".provider.log":options.log_file).c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-    std::wstring command=quote(options.dotnet)+L" "+quote(options.dll)+L" --game "+quote(options.game)+L" --follow --snapshot - --out "+quote(options.out_file)+
-                         L" --distance-m "+widen(std::to_string(int(options.distance_m)))+L" --scene-radius-m "+widen(std::to_string(int(options.scene_radius_m)));
-    if(!options.route_file.empty()) command+=L" --route "+quote(options.route_file);
+    process_->log=CreateFileW(widen(log_file).c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     STARTUPINFOW si{};si.cb=sizeof si;si.dwFlags=STARTF_USESTDHANDLES;
     si.hStdInput=in_read;si.hStdOutput=out_write;si.hStdError=process_->log!=INVALID_HANDLE_VALUE?process_->log:GetStdHandle(STD_ERROR_HANDLE);
-    std::wstring env_block;   // the parent's environment plus DOTNET_CLI_TELEMETRY_OPTOUT
-    SetEnvironmentVariableW(L"DOTNET_CLI_TELEMETRY_OPTOUT",L"1");
-    std::vector<wchar_t> line(command.begin(),command.end());line.push_back(0);
+    const auto wide=widen(command);
+    std::vector<wchar_t> line(wide.begin(),wide.end());line.push_back(0);
     const BOOL ok=CreateProcessW(nullptr,line.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS,nullptr,nullptr,&si,&process_->info);
     CloseHandle(in_read);CloseHandle(out_write);
-    if(!ok) throw std::runtime_error("Cannot start the provider (CreateProcess error "+std::to_string(GetLastError())+")");
+    if(!ok) throw std::runtime_error("Cannot start "+command+" (CreateProcess error "+std::to_string(GetLastError())+")");
 }
 
-ProviderLaneSource::~ProviderLaneSource()=default;
+LineProcess::~LineProcess()=default;
 
-std::string ProviderLaneSource::update(double x,double y,double z,double yaw) {
-    const auto text=snapshot_line(x,y,z,yaw)+"\n";
+std::string LineProcess::ask(const std::string& line) {
+    const auto text=line+"\n";
     DWORD written=0;
-    if(!WriteFile(process_->in_write,text.data(),DWORD(text.size()),&written,nullptr)) throw std::runtime_error("The provider stopped reading (see its log)");
+    if(!WriteFile(process_->in_write,text.data(),DWORD(text.size()),&written,nullptr)) throw std::runtime_error("The child process stopped reading (see its log)");
     auto& buffer=process_->buffer;
     for(;;) {
         const auto newline=buffer.find('\n');
@@ -90,12 +86,30 @@ std::string ProviderLaneSource::update(double x,double y,double z,double yaw) {
             return answer;
         }
         char chunk[4096];DWORD got=0;
-        if(!ReadFile(process_->out_read,chunk,sizeof chunk,&got,nullptr) || got==0) throw std::runtime_error("The provider stopped answering (see its log)");
+        if(!ReadFile(process_->out_read,chunk,sizeof chunk,&got,nullptr) || got==0) throw std::runtime_error("The child process stopped answering (see its log)");
         buffer.append(chunk,got);
     }
 }
+
+ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options) {
+    std::filesystem::create_directories(std::filesystem::path(options.out_file).parent_path());
+    std::string command=LineProcess::quote(options.dotnet)+" "+LineProcess::quote(options.dll)+" --game "+LineProcess::quote(options.game)+" --follow --snapshot - --out "+
+                        LineProcess::quote(options.out_file)+" --distance-m "+std::to_string(int(options.distance_m))+" --scene-radius-m "+std::to_string(int(options.scene_radius_m));
+    if(!options.route_file.empty()) command+=" --route "+LineProcess::quote(options.route_file);
+    SetEnvironmentVariableW(L"DOTNET_CLI_TELEMETRY_OPTOUT",L"1");
+    process_=std::make_unique<LineProcess>(command,options.log_file.empty()?options.out_file+".provider.log":options.log_file);
+}
+
+ProviderLaneSource::~ProviderLaneSource()=default;
+
+std::string ProviderLaneSource::update(double x,double y,double z,double yaw) {
+    return process_->ask(snapshot_line(x,y,z,yaw));
+}
 #else
-struct ProviderLaneSource::Process {};
+struct LineProcess::Process {};
+LineProcess::LineProcess(const std::string&,const std::string&) {throw std::runtime_error("Child processes are implemented for Windows only");}
+LineProcess::~LineProcess()=default;
+std::string LineProcess::ask(const std::string&) {return "";}
 ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options) {throw std::runtime_error("The provider process is implemented for Windows only");}
 ProviderLaneSource::~ProviderLaneSource()=default;
 std::string ProviderLaneSource::update(double,double,double,double) {return "";}

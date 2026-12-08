@@ -1227,9 +1227,45 @@ void CityStyleLaunch() {
                 relaxed.time,dv/relaxed.time,relaxed.max_accel,brisk.time,dv/brisk.time,brisk.max_accel,relaxed.time/brisk.time);
 }
 
+// The trajectory follower against hand-solved values on a straight lane along +x.
+void CityTrajFollow() {
+    std::vector<std::array<double,2>> xy;
+    for(int i=0;i<=200;++i) xy.push_back({i*1.5,0.0});
+    LanePath lane(xy,4.5);
+    city::TrajFollow f;
+    f.gains.lag_s=.4;f.gains.speed=1.5;f.gains.position=.5;
+    // 10 m/s along y = 1 from t = 0: on it at x = 5 at t = 0.5, 10 m/s -> no correction, a = 0.
+    std::vector<city::TrajFollow::Point> pts;
+    for(int k=0;k<=16;++k) pts.push_back({k*.5,k*5.0,1.0,10.0});
+    f.set(pts);
+    CHECK_NEAR(f.accel(.5,5,1,10,1),0,1e-9);
+    // 2 m behind the trajectory's point and 1 m/s slow: 1.5 x 1 + 0.5 x 2 = 2.5, clipped to the 1.0 allowed.
+    CHECK_NEAR(f.accel(.5,3,1,9,5),2.5,1e-9);
+    CHECK_NEAR(f.accel(.5,3,1,9,1),1.0,1e-9);
+    // The offset reference: 1 m left everywhere, heading 0.
+    f.project(lane);
+    auto r=f.reference(20);
+    CHECK(r.has_value());
+    if(r) {CHECK_NEAR(r->offset,1,1e-6);CHECK_NEAR(r->heading,0,1e-9);CHECK_NEAR(r->curvature,0,1e-9);}
+    // From y = 0 to y = 2 over x 0..20 then straight: slope 0.1 -> heading atan(0.1) at x = 10, offset 1.
+    pts.clear();
+    for(int k=0;k<=16;++k) {const double x=k*2.5;pts.push_back({k*.25,x,std::min(x,20.0)*.1,10.0});}
+    f.set(pts);f.project(lane);
+    r=f.reference(10);
+    if(r) {CHECK_NEAR(r->offset,1,1e-6);CHECK_NEAR(r->heading,std::atan(.1),1e-9);}
+    CHECK_NEAR(f.reference(30)->offset,2,1e-6);
+    // Standing: a trajectory that stays at x = 0 holds the truck with the hold brake.
+    f.set({{0,0,0,0},{8,0,0,0}});
+    CHECK_NEAR(f.accel(1,0,0,0,1),-f.gains.hold,1e-9);
+    // Fewer than two points: the previous trajectory stays.
+    f.set({{0,0,0,0}});
+    CHECK(f.ready());
+}
+
 
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
+        {"CityTrajFollow",CityTrajFollow},
         {"CityGraphLinks",CityGraphLinks},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},

@@ -23,6 +23,7 @@
 //             aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
 //             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
 //            [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
+//            [--traj-policy "<command line>" (an external trajectory drives the truck, CityConfig::traj_policy)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
@@ -119,6 +120,7 @@ int main(int argc,char** argv) {
         if(!(cfg.sample_every_s>0) || !(cfg.sample_step_s>0) || !(cfg.sample_future_s>0) || !(cfg.sample_past_step_s>0) || !(cfg.sample_past_s>=0))
             throw std::runtime_error("sample spacings must be positive");
         cfg.map_name=get("--map-name");cfg.commit=get("--commit");
+        cfg.traj_policy=get("--traj-policy");
         // The provider runs as a child process: absolute paths.
         for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
             if(!path->empty()) *path=std::filesystem::absolute(*path).string();

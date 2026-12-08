@@ -34,6 +34,7 @@
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
 #include "city/signals.hpp"
+#include "city/traj_follow.hpp"
 #include "city/truck_plant.hpp"
 #include "planning/junction_yield.hpp"
 #include <nlohmann/json.hpp>
@@ -123,6 +124,12 @@ struct CityConfig {
     bool make_room=false;
     // st_plan.hpp SpeedSettings::inside_yield_decel_mps2 (0 off); NaN: its default.
     double inside_yield_decel=NAN;
+    // An external trajectory drives the ego (lateral "drive" only; city/traj_follow.hpp): this command line runs
+    // as a child process that gets every sample scene (C7 v2 without "future", with "pose": the drive axle's
+    // world x, y, yaw) as one line and answers one line, {"traj": [[dt, x, y, yaw, v], ...]} in that scene's ego
+    // frame or {"world": [[t, x, y, yaw, v], ...]}. The planner still runs (the scenes' stop, lights,
+    // junctions); its lever and stops do not reach the truck. Empty: the stack drives.
+    std::string traj_policy;
 };
 
 struct StopEvent {
@@ -168,6 +175,8 @@ struct CityMetrics {
         double lateral_ms=0,mpc_ms=0,junction_ms=0;
     } lateral;
     long long samples_written=0;
+    // The trajectory policy's answers, their time (sim_city waits for each) and the slowest.
+    long long policy_calls=0;double policy_ms=0,policy_max_ms=0;
     double provider_ms=0,planner_ms=0,traffic_ms=0,acc_ms=0,provider_start_ms=0,control_ms=0,match_ms=0,log_ms=0;
     std::vector<StopEvent> stops;
     std::string end_reason;
@@ -327,6 +336,8 @@ private:
     void write_log();
     void sample_scene();
     void write_samples_meta() const;
+    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;
+    void ask_policy(const nlohmann::json& scene);
 };
 
 // SHA-256 of a byte string as 64 hex digits (samples.meta.json's behavior_xml_sha256).

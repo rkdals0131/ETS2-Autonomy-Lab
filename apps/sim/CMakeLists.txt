@@ -100,7 +100,7 @@ endif()
 # The city simulator on a real map strip (P3-3a, README section on the city simulator): its own library,
 # command and tests; the targets above are unchanged. S36: the ego steered by drive_speed's lateral chain
 # (the LCC MPC above).
-add_library(ets2sim_city STATIC src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/city_sim.cpp)
+add_library(ets2sim_city STATIC src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/traj_follow.cpp src/city/city_sim.cpp)
 target_include_directories(ets2sim_city PUBLIC src)
 target_link_libraries(ets2sim_city PUBLIC ets2sim_core sim_lcc_controller)
 target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}" ETS2_REPO="${REPO}")
@@ -118,7 +118,7 @@ foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtR
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
              CityAiKeepsOffNoVehicleRoads CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
-             CityStyleCurve CityStyleJunctionTurn CityStyleLaunch)
+             CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.
