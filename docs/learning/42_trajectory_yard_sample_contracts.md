@@ -46,7 +46,7 @@ provider `--export-yard`가 회사 야드 하나를 JSON 하나로 냅니다(`fo
 | `gates[]`, `triggers[]` | 윤곽 30 m 안의 `Gate`(`uid`, `x`, `y`, `yaw`, `type`, `model`), TriggerPoints(`action`, `x`, `y`, `range_m`, `manual`, `id`, `sphere`, `neighbors`). 계획에 안 씀 |
 | `marker` | 선택 화면 표시점 `{x, y, z, source}`: `comp_off`(prefab 모델 locator) 또는 `company_point`(대체, △). trigger와 무관 |
 | `yard_roads`, `nearby` | UI 지도 선을 이은 선, `{radius_m: 160, roads, curves}` |
-| `surfaces`, `surface_overhead`, `surface_source` | 선택 칸(없으면 노면 모름, `version` 1 그대로). `surfaces[]` `{kind, outer, holes, area_m2}`: `kind`는 asphalt/concrete/pavers/curb/grass/gravel/dirt/vegetation/other/structure. `outer`는 닫지 않은 반시계 링, `holes`는 시계 링, world m, 1 m² 미만 링은 뺌. `surface_overhead[]`는 3.5 m 넘는 지붕·캐노피(같은 형식, kind 없음, 밑으로 지나갈 수 있음). `surface_source` `{model, cell_m, rules, blend}`. 출처는 prefab 모델 재질과 지형 quad입니다. 바닥 면이 없는 건물은 지붕이 노면으로 읽히므로, 계획은 `obstacles`를 먼저 막고 남은 곳에만 노면을 씁니다 |
+| `surfaces`, `surface_overhead`, `surface_source` | 선택 칸(없으면 노면 모름, `version` 1 그대로). `surfaces[]` `{kind, outer, holes, area_m2}`: `kind`는 asphalt/concrete/pavers/curb/grass/gravel/dirt/vegetation/other/structure. `outer`는 닫지 않은 반시계 링, `holes`는 시계 링, world m, 1 m² 미만 링은 뺌. `surface_overhead[]`는 3.5 m 넘는 지붕·캐노피(같은 형식, kind 없음, 밑으로 지나갈 수 있음). `surface_source` `{model, cell_m, rules, blend}`. 세 칸은 파일 끝에 붙고, 바닥 면이 없는 야드는 쓰지 않습니다. 물은 `other`입니다. 출처는 prefab 모델 재질과 지형 quad입니다. 바닥 면이 없는 건물은 지붕이 노면으로 읽히므로, 계획은 `obstacles`를 먼저 막고 남은 곳에만 노면을 씁니다 |
 
 - **짝짓기**: 게임 목표 자리(`JobTarget.spots[i]`)와 파일 자리는 0.05 m·0.5° 안이면 같은 자리입니다.
 - **목록 CSV**(`--export-yard-catalog`, 회사마다 한 줄): `company, city, company_item_uid, prefab_uid, descriptor, x, y, load, easy, medium, hard, rigid, entrances, entrance_how, has_nav_curves, outlines, entrance_miss, entrance_gap_m`.
