@@ -9,6 +9,7 @@
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
 //             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
+//            [--route-ahead 120] [--lane-radius 80] [--object-radius 80] (the scenes' route line ahead, lanes and objects)
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
 //            [--inject "<spec>" (repeatable: an AI vehicle put on the lanes at a set time, city_traffic.hpp Injection:
 //             lane=<C1 id>;back=<m>|s=<m> or pos=<x>,<y>[,<heading_deg>]; at=<s> or near=<x>,<y>,<m>; delay=<s>; speed=<km/h>;
@@ -119,6 +120,8 @@ int main(int argc,char** argv) {
         cfg.max_standing_s=std::stod(get("--max-standing-s","0"));
         cfg.sample_every_s=std::stod(get("--sample-every","0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
         cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));cfg.sample_past_s=std::stod(get("--past-s","1"));
+        cfg.sample_route_ahead_m=std::stod(get("--route-ahead","120"));cfg.sample_lane_radius_m=std::stod(get("--lane-radius","80"));
+        cfg.sample_radius_m=std::stod(get("--object-radius","80"));
         if(!(cfg.sample_every_s>0) || !(cfg.sample_step_s>0) || !(cfg.sample_future_s>0) || !(cfg.sample_past_step_s>0) || !(cfg.sample_past_s>=0))
             throw std::runtime_error("sample spacings must be positive");
         cfg.map_name=get("--map-name");cfg.commit=get("--commit");

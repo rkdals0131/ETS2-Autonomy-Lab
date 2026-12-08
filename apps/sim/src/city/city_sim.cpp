@@ -268,7 +268,7 @@ void CitySim::reset() {
     held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
-    policy_.reset();traj_=TrajFollow{};stack_turn_=false;
+    policy_.reset();traj_=TrajFollow{};stack_turn_=false;policy_lever_.reset();
     if(!cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
         if(cfg_.out_dir.empty()) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
@@ -1297,7 +1297,8 @@ void CitySim::plan_tick() {
     // The lever: the planner's command (-2/2 for a junction's turn press the lever too). drive: the
     // request drive_speed's TurnSignalControl presses the lever for; snap: the lever itself.
     const int command=planning::turn_signal_command(c);
-    if(drive_) P.wanted=policy_ && !stack_turn_ && !cfg_.traj_lever?0:command;
+    if(drive_) P.wanted=policy_ && !stack_turn_ && policy_lever_?(*policy_lever_!=0?*policy_lever_:std::abs(command)==2?command:0)
+                       :policy_ && !stack_turn_ && !cfg_.traj_lever?0:command;
     else P.lever=(command>0)-(command<0);
     ++metrics_.planner_ticks;
     // Red lights the front bumper crossed since the last tick.
@@ -2064,7 +2065,7 @@ void CitySim::sample_scene() {
                   {"lane_change",{{"state",state},{"side",side}}},
                   {"trailer",{{"c_m",hitch_m_},{"l2_m",trailer_axle_m_},{"length_m",ego_trailer_length}}}};
     auto path=nlohmann::json::array();
-    for(double d=-20;d<=120;d+=2) {
+    for(double d=-20;d<=cfg_.sample_route_ahead_m;d+=2) {
         if(lane_s_+d<0 || lane_s_+d>P.lane->points.back().s) continue;
         const auto p=P.lane->at(lane_s_+d);
         path.push_back(local(p.x,p.y));
@@ -2191,6 +2192,8 @@ void CitySim::ask_policy(const nlohmann::json& scene) {
     if(metrics_.policy_calls==0) metrics_.policy_first_ms=ms;
     ++metrics_.policy_calls;metrics_.policy_ms+=ms;metrics_.policy_max_ms=std::max(metrics_.policy_max_ms,ms);
     stack_turn_=a.value("stack",false);
+    policy_lever_.reset();
+    if(a.contains("lever")) policy_lever_=std::clamp(a.at("lever").get<int>(),-1,1);
     if(stack_turn_) {traj_.clear();return;}
     std::vector<TrajFollow::Point> pts;
     const double c=std::cos(yaw_),s=std::sin(yaw_);

@@ -72,10 +72,10 @@ struct CityConfig {
     // Training samples (C7 v2): a scene every sample_every_s with the future every
     // sample_step_s to sample_future_s, the objects' past every sample_past_step_s to sample_past_s;
     // objects within sample_radius_m, lanes within sample_lane_radius_m, junctions within
-    // sample_junction_m along the path. map_name (default: the graph file's stem) and commit (default:
-    // git rev-parse HEAD of the repo) for samples.meta.json.
+    // sample_junction_m along the path, the route line to sample_route_ahead_m ahead. map_name (default:
+    // the graph file's stem) and commit (default: git rev-parse HEAD of the repo) for samples.meta.json.
     double sample_every_s=.5,sample_future_s=8,sample_step_s=.1,sample_radius_m=80;
-    double sample_past_step_s=.5,sample_past_s=1,sample_lane_radius_m=80,sample_junction_m=150;
+    double sample_past_step_s=.5,sample_past_s=1,sample_lane_radius_m=80,sample_junction_m=150,sample_route_ahead_m=120;
     std::string map_name,commit;
     // The ego's lateral model: "drive" (drive_speed's chain on the measured plant) or "snap" (the drive axle on the lane).
     std::string lateral="drive";
@@ -136,6 +136,8 @@ struct CityConfig {
     std::string traj_policy;
     // With a trajectory policy the planner's lever still reaches the truck (its scenes then carry the
     // planner's turn signal and lane change as the teacher's samples do); false: never (the scenes' lever 0).
+    // An answer with "lever" (-1 left, 0, 1 right) presses the lever in place of the planner's lane change
+    // command until an answer without it; the planner's junction turn signal stays while that lever is 0.
     bool traj_lever=true;
 };
 
@@ -351,7 +353,7 @@ private:
     void write_log();
     void sample_scene();
     void write_samples_meta() const;
-    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false;
+    std::unique_ptr<LineProcess> policy_;TrajFollow traj_;bool stack_turn_=false;std::optional<int> policy_lever_;
     void ask_policy(const nlohmann::json& scene);
 };
 

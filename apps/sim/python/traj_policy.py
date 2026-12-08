@@ -24,6 +24,11 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
                                                    stop in force needs that deceleration, or a lead on
                                                    the route is within that time gap (each optional);
                                                    --seed-offset k: another draw of the turns
+  traj_policy.py mppi [--device cuda|cpu] [--samples n] [--log <file.jsonl.gz>] [--set name=value,...]
+                                                   apps/learn/mppi/planner.py's road MPPI: its trajectory and
+                                                   the chosen branch's lever ("lever": -1, 0, 1); --set
+                                                   overrides planner.Config fields; at exit one line
+                                                   "mppi: {...}" with the solve times and CUDA memory peak
 Every policy takes --dump <file.jsonl.gz>: each scene with its answer.
 At exit one line "policy timing: {...}" on stderr (sim_city's policy.log): seconds spent starting
 (imports, the model), waiting for a scene, parsing it, in the policy (net: tensorize, forward, score,
@@ -220,6 +225,51 @@ class Net:
         return {"traj": rows}
 
 
+class Mppi:
+    """apps/learn/mppi/planner.py's road MPPI: its weighted mean trajectory every 0.2 s to 8 s and the
+    lever of the chosen branch. At exit the solve times (median, p99, max ms), the CUDA memory peak
+    (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
+
+    def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None):
+        t0 = time.perf_counter()
+        sys.path.insert(0, str(ROOT / "apps/learn"))
+        import torch
+        from mppi import planner as P
+        torch.set_num_threads(1)
+        self.torch = torch
+        if device == "cuda" and not torch.cuda.is_available():
+            device = "cpu"
+        cfg = P.Config(samples=samples)
+        for key, value in (overrides or {}).items():
+            setattr(cfg, key, type(getattr(cfg, key))(value))
+        self.planner = P.RoadMppi(cfg, device=device, seed=seed)
+        self.device = device
+        self.ms = []
+        self.log = gzip.open(log, "wt", encoding="utf-8") if log else None
+        TIMES["import_torch"] += time.perf_counter() - t0
+
+    def __call__(self, scene):
+        t0 = time.perf_counter()
+        answer = self.planner.solve(scene)
+        self.ms.append((time.perf_counter() - t0) * 1000)
+        last = self.planner.last
+        COUNTS["branch " + last["branch"]] += 1
+        if self.log:
+            self.log.write(json.dumps({"t": scene.get("t"), **last}, separators=(",", ":")) + "\n")
+        return answer
+
+    def summary(self):
+        if self.log:
+            self.log.close()
+        ms = np.asarray(self.ms[1:] or self.ms or [0.0])
+        out = {"solve_ms_median": round(float(np.median(ms)), 1), "solve_ms_p99": round(float(np.percentile(ms, 99)), 1),
+               "solve_ms_max": round(float(ms.max()), 1), "first_ms": round(self.ms[0], 1) if self.ms else 0.0}
+        if self.device == "cuda":
+            out["cuda_allocated_mib"] = round(self.torch.cuda.max_memory_allocated() / 2 ** 20, 1)
+            out["cuda_reserved_mib"] = round(self.torch.cuda.max_memory_reserved() / 2 ** 20, 1)
+        return out
+
+
 def ego_offset(scene):
     """The drive axle's signed offset from the route line (left +)."""
     p = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
@@ -339,13 +389,20 @@ def main(argv=None):
     g.add_argument("--handover", default="", help="offset=<m>,heading=<rad>,decel=<m/s2>,gap_s=<s> (each optional)")
     g.add_argument("--seed-offset", type=int, default=0)
     g.add_argument("--score", default="auto", choices=["auto", "on", "off"])
+    mp = sub.add_parser("mppi")
+    mp.add_argument("--device", default="cuda")
+    mp.add_argument("--samples", type=int, default=2048)
+    mp.add_argument("--seed", type=int, default=0)
+    mp.add_argument("--log", default=None, help="each call's branch, branch costs, cost terms and times (jsonl.gz)")
+    mp.add_argument("--set", default="", help="Config fields: name=value,name=value")
     for q in sub.choices.values():
         q.add_argument("--dump", default=None)
     args = p.parse_args(argv)
     pair = lambda text: tuple(float(x) for x in text.split(","))  # noqa: E731
     if args.cmd == "dagger" and not (args.model or args.shift):
         raise SystemExit("dagger: --model or --shift")
-    policy = (Replay(args.teacher) if args.cmd == "replay" else RouteCV() if args.cmd == "route_cv"
+    policy = (Mppi(args.device, args.samples, args.seed, args.log, dict(kv.split("=") for kv in filter(None, args.set.split(",")))) if args.cmd == "mppi"
+              else Replay(args.teacher) if args.cmd == "replay" else RouteCV() if args.cmd == "route_cv"
               else RuleStop(args.ignore_lights) if args.cmd == "rule_stop" else Net(args.model, args.score) if args.cmd == "net"
               else Dagger(args.seed + 1000003 * args.seed_offset, args.model, args.shift, pair(args.drive_s), pair(args.stack_s),
                           pair(args.offset_m), {k: float(v) for k, v in (kv.split("=") for kv in filter(None, args.handover.split(",")))},
@@ -386,6 +443,8 @@ def main(argv=None):
     TIMES["dump"] += time.perf_counter() - t_end
     if isinstance(policy, Dagger) and policy.handover:
         print(f"handovers: {dict(policy.ends)}", file=sys.stderr, flush=True)
+    if isinstance(policy, Mppi):
+        print("mppi: " + json.dumps(policy.summary(), sort_keys=True), file=sys.stderr, flush=True)
     print("policy timing: " + json.dumps({**{k: round(v, 4) for k, v in TIMES.items()}, **COUNTS}, sort_keys=True), file=sys.stderr, flush=True)
     return 0
 

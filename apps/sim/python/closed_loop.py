@@ -29,6 +29,7 @@ import gzip
 import json
 import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -67,9 +68,10 @@ def plan(args):
     runs = []
     for b in base:
         for p in _policies(args.policies):
-            runs.append({**b, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"], "model": p["model"],
-                         "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args,
-                         **({"net_args": args.net_args} if args.net_args else {})})
+            extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
+            runs.append({**b, "args": list(b["args"]) + extra, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
+                         "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args,
+                         **({"net_args": args.net_args} if args.net_args else {}), **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
@@ -93,6 +95,9 @@ def policy_command(r, out, python):
         return f"{head} dagger --seed {r['seed']} --shift{dump}"
     if p.startswith("dagger") and r.get("model"):
         return f'{head} dagger --seed {r["seed"]} --model "{r["model"]}"{dump}'
+    if p.startswith("mppi"):
+        log = f' --log "{(out / r["name"] / "mppi.jsonl.gz").resolve()}"'
+        return f'{head} mppi{log}{dump}{" " + r["mppi_args"] if r.get("mppi_args") else ""}'
     if r.get("model"):
         net_args = f' {r["net_args"]}' if r.get("net_args") else ""
         return f'{head} net --model "{r["model"]}"{dump}{net_args}'
@@ -271,6 +276,9 @@ def main(argv=None):
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
     a.add_argument("--policy-args", default="", help="more traj_policy.py arguments of the dagger and shift runs")
     a.add_argument("--net-args", default="", help="more traj_policy.py arguments of the net runs (--score auto|on|off)")
+    a.add_argument("--mppi-args", default="", help="more traj_policy.py arguments of the mppi runs (--samples, --device)")
+    a.add_argument("--policy-sim-args", default="", help="more sim_city arguments of the policy runs (the teacher's stay as planned), "
+                   "e.g. the decision period and the scene's reach: \"--sample-every 0.1 --route-ahead 250 --lane-radius 150 --object-radius 120\"")
     a.add_argument("--auto-share", type=float, default=0.0)
     a.add_argument("--lanes", default="first", choices=["all", "first"])
     a.add_argument("--turns", default="all", choices=["all", "none"])
