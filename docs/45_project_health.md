@@ -128,6 +128,24 @@
   - **남은 것**: 교차로 경로를 `RigModel{}`(측정 운동학)로 바꿀지 사용자 결정(경로 선택이 바뀜, 게임 확인 필요). `trailer_front_m` 1.73 → 약 1.49(바꾸면 야드·구역·교차로 차체와 점유가 바뀜). `apps/audit`의 HUD 식 고치기. AssistState `truck_rear_m`을 `RigModel`에서 낼지(바꾸면 새 녹화의 C10 자차 상자가 바뀜).
 - 2026-12-08 S86 합침(`1c3e298`·`fcaaf8c`를 main으로). 이어서 `apps/audit`의 트럭 상자(`audit_lib.truck_boxes`)를 HUD와 같은 `RigModel` 기준으로 고쳤습니다. 예전 식은 HUD를 베껴 킹핀을 기준점 0.5 m 앞에 두었습니다. 이제 0.513 m 뒤이고, 트레일러 13.84 m, 트랙터 뒤 2.0 m·폭 2.5 m입니다. 곧은 자세와 90° 꺾인 자세를 손 계산과 대조했습니다. S86이 남긴 결정 둘(교차로 경로의 운동학이 LCC 맞춤값, 트레일러 앞 1.73 대 1.489 m)은 사용자에게 올렸습니다. 설치는 S87과 함께 합니다.
 - 2026-12-08 사용자가 S92(교차로 경로 모델 비교, 트레일러 앞 길이 측정)를 승인했습니다("그래"). 순서: S87 합침·설치 → S90 → S92(무거운 빌드 2개 상한).
+- 2026-12-08 S87 빌드 2차(main `fa7a275`·`8c10104`).
+  - **먼저 잰 것**(`/Bt+ /d1reportTime /d2cgsummary`, 단독): `planner_node.cpp` 29.4 s = front end 18.8 s + back end 10.3 s(back end 스레드 합 56.6 s, 함수 26,156개). front end 함수 정의 13.2 s 가운데 `std::` 9.7 s·`rclcpp::` 3.4 s가 구독 10개·발행 7개의 rclcpp 템플릿이고, back end 상위는 타이머 람다 1.4 s·`main` 1.2 s 다음이 헤더 인라인인 `YardLibrary::load`·`yard_map_from_json`·`choose_yard_library`(합 1.0 s)입니다. `gt_drive_node.cpp`의 back end 목록에서는 `YardSession` 2.0 s, `Turns` 1.1 s, `Search` 0.6 s, `ZonePlanner` 0.5 s, `StartSequence` 0.5 s, `YardLibrary` 0.4 s, `Maneuver` 0.3 s였습니다.
+  - **바꾼 것 1**: `src/node_io/node_io.hpp`에 `subscribe<M>`·`Publisher<M>`·`advertise<M>`·`wall_timer`를 선언만 두고 정의는 `node_io_impl.hpp`에 둡니다. 실행 파일마다 단위 하나가 자기 메시지 형식만 인스턴스화합니다(`planner/ros_io.cpp`: 구독 8종·발행 6종, `drive_speed/ros_io.cpp`: S85의 목록 그대로). `drive_io`는 `node_io`의 이름을 그대로 쓰고 제어권 클라이언트만 따로 가집니다. `planner_node.cpp`는 `create_*` 17줄만 바뀌었습니다(람다·QoS·순서·스레드 그대로, 타이머 콜백은 `std::function`으로 같은 기본 콜백 그룹).
+  - **바꾼 것 2**: 헤더 인라인 본문을 `core_sources.cmake`의 `.cpp` 9개로 옮겼습니다(선언은 헤더에 남김): `planning/yard_session.cpp`(`YardSession` 38개·`run_yard_plan`·`parse_game_event`), `yard_planner.cpp`(`Search`·`YardPlanner`·guide·dubins), `yard_library.cpp`, `yard_map.cpp`(`edt`·`build_yard_grid`·`build_yard_world`), `zone_planner.cpp`(`ZonePlanner`·`build_zone_world`·`sweep_lane`), `control/junction_turn.cpp`(`Turns`·`SpanSource`·`SceneSource`·`occupant`), `maneuver.cpp`, `autopilot.cpp`(`StartSequence`·`SteerWatch`·`Arrival`), `yard_follow.cpp`(`YardFollower`·`CrawlSpeed`). 템플릿·`constexpr`·초기화 목록이 있는 생성자·짧은 접근자와 내부 루프에서 부르는 작은 함수(`rect_clear`·`collision_free`·`ZoneLane::project` 등)는 인라인으로 두었습니다. 옮긴 주석의 세션 번호 10줄은 지웠습니다.
+  - **효과**: 측정하는 동안 다른 세션의 시뮬레이터 묶음(`sim_city.exe` 10–20개)이 CPU를 100%까지 써서 벽시계 빌드 시간은 비교가 안 됩니다(같은 단위가 30–95 s로 흔들림). 그래서 같은 명령줄로 이전(시작 커밋 `bc053eb`의 소스)과 이후를 번갈아 단독 컴파일하고 `cl.exe`의 CPU 시간(모든 스레드의 user+kernel)을 쟀습니다. 두 번씩:
+
+    | 단위(단독 컴파일) | 이전 CPU / 벽시계 | 이후 CPU / 벽시계 |
+    | --- | --- | --- |
+    | `planner_node.cpp` | 93.5 / 93.6 s · 40.3 / 37.2 s | 37.2 / 43.3 s · 21.4 / 25.9 s |
+    | `gt_drive_node.cpp` | 104.2 / 97.9 s · 64.9 / 46.6 s | 56.5 / 66.8 s · 36.9 / 41.9 s |
+    | `drive_speed/ros_io.cpp` | 104.8 / 107.1 s | 105.0 / 118.8 s(같음) |
+    | `planner/ros_io.cpp`(새 단위) | – | 67.6 / 71.4 s |
+    | `test/yard_drive_test.cpp`(야드 헤더를 쓰는 시험 단위) | 32.7 / 33.3 s · 15.4 / 15.6 s | 16.3 / 19.0 s · 7.5 / 8.7 s |
+    | `yard_session.cpp`·`junction_turn.cpp`(새 core 단위) | – | 각 20–21 s · 8–9 s |
+
+    패키지 빌드(16 job, `cmake --build`, 부하 아래라 참고값): (b) `junction_yield.hpp`·`driving_style.hpp`·`gt_drive_node.cpp` 수정 뒤 이전 71.4 / 85.7 s, 이후 63.4 / 78.0 s(시뮬레이터 10개 실행 중), (c) `planner_node.cpp`만 이전 39.8 / 89.9 s(S86 빌드와 겹침), 이후 30.8 s, `gt_drive_node.cpp`만 이전 53.2 / 35.9 s, 이후 47.3 s. (a) 깨끗한 빌드는 단위가 91 → 101개로 늘었고 상한은 그대로 `drive_speed/ros_io.cpp`(CPU 약 105 s)입니다. 이제 (b)·(c)의 상한 두 단위가 CPU로 절반가량이므로, 조용한 기계에서는 S85의 (b) 53.8 s가 30 s 안팎으로 줄 것으로 봅니다(추정, 조용한 때 다시 재야 함).
+  - **같은 동작인지**: 배선 — 이전·이후 실행 파일을 같은 인자로 띄워 그래프에서 본 발행·구독 토픽, 형식, QoS, 서비스·클라이언트가 planner 26줄(`junction_c9`·`command`·`toll_activate`·`barriers` 켬, `speed_cap` 발행 포함), drive_speed 38줄(자동조종 대기, `zone_detour` 켬) 모두 같았습니다. S84 하네스 60 s(같은 도착 간격 파일): 명령 2,941 → 2,940개, 상태 나이 평균 8.34 → 8.15 ms(p95 23.62 → 22.29), 명령 간격 평균 20.01 → 20.01 ms(p5 17.36 → 17.32, p95 25.07 → 25.11). `ets2_autonomy` gtest 446건, 실패 0, 건너뜀 9(S85와 같음). 소비자: `apps/sim` 빌드와 ctest 통과(장시간 1건 건너뜀), `tests/`의 스택 시험 4개(`junction_path`·`trajectory`·`yard_parking`·`yard_session`) 통과. `tests/`의 `ot_game_events_test`는 작업 트리에 SCS SDK 헤더(`scssdk_telemetry.h`)가 없어 컴파일되지 않습니다(이 변경과 무관).
+  - **남은 것**: 조용한 기계에서 (a)–(c) 벽시계를 다시 재기. 깨끗한 빌드의 상한인 `drive_speed/ros_io.cpp`·`planner/ros_io.cpp`·`hud_node.cpp`·`occupancy_node.cpp`는 rclcpp 템플릿 자체라 남습니다(`ros_io.cpp`를 메시지 형식별로 둘로 나누면 깨끗한 빌드 상한이 줄지만 증분에는 효과 없음). `gt_drive_node.cpp`의 나머지 back end는 세션·야드 람다(S88). 본문을 뺀 헤더 7개는 주석 비율 30% 초과 경고가 납니다(오류 아님; 본문이 빠져 설명 주석의 비율이 오름).
 
 ## 남은 일
 
@@ -167,7 +185,7 @@
 | 꾸러미 | 내용 | 상태 |
 | --- | --- | --- |
 | S86 | 차량 치수 한 곳: HUD 트럭·트레일러를 `RigModel`로(킹핀 위치 고침), `junction_path`의 `Vehicle`을 `RigModel`에서 만들기, 다른 복사본 목록. Python 상수는 근거만 조사(바꾸면 C10 격자와 캐시가 바뀜) | ✔ `1c3e298`(위 진행 기록). 교차로 운동학·트레일러 앞 1.73은 결정 남음 |
-| S87 | 빌드 2차: `planner_node.cpp`의 rclcpp 배선을 따로, 헤더에 인라인으로 남은 야드·`junction_turn`·구역 플래너 등을 `core_sources.cmake`의 `.cpp`로 | 띄움 |
+| S87 | 빌드 2차: `planner_node.cpp`의 rclcpp 배선을 따로, 헤더에 인라인으로 남은 야드·`junction_turn`·구역 플래너 등을 `core_sources.cmake`의 `.cpp`로 | ✔ 작업 트리 브랜치 `fa7a275`·`8c10104`(아래 진행 기록). 설치 안 함 |
 | S88 | `gt_drive_node` `main`의 주행 세션·야드 람다를 상태 구조체로(동작 같음, S84 하네스·배선 비교) | S87 뒤 |
 | S89 | 지도 입력을 `/ets2/map/*` 토픽으로 통일(재생이 녹화만으로 되게). 먼저 지금 파일 읽기와 토픽 경로의 지연을 잼 | 후보(S86·S87과 같은 파일을 고침) |
 | S90 | 저속 구역 점유를 고해상도(0.2 m 안팎, 좁은 범위)로, `LocalObstacleMap`이 그 칸 크기를 그대로 받기(docs/46 Stage 0) | S87 뒤(게임 확인 필요) |
