@@ -1,0 +1,4 @@
+# rosbag2's MCAP storage options for the launcher's recordings (ros2 bag record --storage-config-file).
+# The plugin takes zstd levels by name only (mcap C++: Fastest -5, Fast -3, Default 1, Slow 5, Slowest 19).
+compression: "Zstd"
+compressionLevel: "Slow"

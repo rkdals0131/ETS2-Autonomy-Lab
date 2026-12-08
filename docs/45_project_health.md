@@ -207,6 +207,8 @@
   - 토픽별(압축 전): `/ets2/perception/obstacles` 548 MiB(57 %, 9.3 Hz × 440 KiB: 점마다 `geometry_msgs/Point` double 3개, zstd로 1.1배밖에 안 줄어듦), `/ets2/ground_truth/traffic` 179 MiB(19 %, 56 Hz × 24 KiB, 메시지마다 차 약 102대인데 150 m 안은 17 %, 거리 중앙값 364 m), 라이다 거리 영상 3개 76 MiB, 카메라 미리보기 4개 60 MiB(1.1 Hz, C_FW 128 KiB), 나머지 약 95 MiB.
   - 사용자 결정으로 obstacles를 녹화에서 뺐습니다(`1c5036e`, 런처를 다시 켜면 적용). 기록된 거리 영상·beams·GT로 다시 만들 수 있습니다.
   - obstacles를 뺀 같은 녹화를 0.75 MiB 청크로 다시 압축해 본 추정: zstd 수준 −5에서 3.44 GB/h, 1에서 3.01, 3에서 2.83, 6에서 2.75 GB/h. 그 가운데 카메라 미리보기(JPEG라 압축 안 됨) 1.66 GB/h, 라이다 거리 영상 0.55, traffic 0.40(수준 3이면 0.28), 나머지 상태 토픽 약 0.8 GB/h. 앞서 말한 "8 GB/h"는 압축 전 크기로 잘못 셈한 것입니다.
+- 2026-12-08 녹화 압축을 zstd_fast에서 수준 `Slow`로 바꿨습니다(사용자: "zstd3만 적용해줘"). rosbag2 MCAP 플러그인은 zstd 수준을 이름으로만 받습니다(mcap C++: Fastest −5, Fast −3, Default 1, Slow 5, Slowest 19). 그래서 3과 가장 가까운 Slow(5)를 골랐습니다. `apps/launcher/mcap_storage.yaml`을 `ros2 bag record --storage-config-file`로 넘깁니다.
+  - 확인: 같은 137 s 녹화를 obstacles를 빼고 `ros2 bag convert`로 다시 쓰면 Fastest 136.7 MB(3.58 GB/h), Default 119.5 MB(3.13), Slow 110.4 MB(2.89 GB/h)입니다. 크기 비율이 zstd −5/1/5로 다시 압축한 값과 맞습니다. 변환에는 717 MB 입력에 각 7–9 s가 걸렸습니다. Slow 파일을 mcap Python 리더로 읽어 traffic 7,703개를 그대로 디코드했습니다. 런처 시험 55건 통과. 런처를 다시 켜면 적용됩니다.
 
 ## 남은 일
 

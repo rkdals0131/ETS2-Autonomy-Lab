@@ -83,12 +83,10 @@ def lidar_topics(points=False):
 def recording_profile(sensors):
     """The profile of the one recording button: sensors while a rendered sensor is on, else state."""
     return "sensors" if sensors and (sensors.get("camera") or sensors.get("lidar")) else "state"
-# MCAP chunks compressed with zstd at its fastest level (rosbag2's MCAP storage preset; the
-# chunks were uncompressed before). Foxglove and the mcap Python reader (apps/learn/bag_traffic.py,
-# with zstandard) read such chunks as they are, unlike rosbag2's own file or message compression.
-# The first drive of 2026-12-01 rewritten so (ros2 bag convert): 115.5 MB a minute before,
-# 7.5 MB after (the remaining topics compress 5.1 to 1).
-STORAGE_PRESET = "zstd_fast"
+# MCAP chunks compressed with zstd (mcap_storage.yaml). Foxglove and the mcap Python reader
+# (apps/learn/bag_traffic.py, with zstandard) read such chunks as they are, unlike rosbag2's own file
+# or message compression.
+STORAGE_CONFIG = Path(__file__).resolve().parent / "mcap_storage.yaml"
 # rosbag2 closes its MCAP (metadata.yaml, index) only on CTRL_C; CTRL_BREAK and
 # termination leave the file unfinished (docs/22 §6). CTRL_C reaches a process
 # only through its console, so the recorder gets its own hidden console and a
@@ -107,7 +105,7 @@ def _hidden_console():
 
 def record_command(path, profile, topics):
     """The recorder's command line: MCAP with zstd chunks into path, the profile's cache."""
-    return ["ros2", "bag", "record", "-s", "mcap", "--storage-preset-profile", STORAGE_PRESET, "-o", str(path),
+    return ["ros2", "bag", "record", "-s", "mcap", "--storage-config-file", str(STORAGE_CONFIG), "-o", str(path),
             "--disable-keyboard-controls", "--node-name", "ets2_drive_recorder",
             "--max-cache-size", str(8 * 1024**2 if profile == "state" else 32 * 1024**2),
             "--topics", *topics]

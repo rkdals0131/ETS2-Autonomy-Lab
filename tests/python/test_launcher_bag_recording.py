@@ -20,15 +20,19 @@ import launcher  # noqa: E402
 class RecordCommandTest(unittest.TestCase):
     def test_mcap_with_zstd_chunks(self):
         command = bag_recording.record_command(Path("out") / "bag", "state", ["/a", "/b"])
-        self.assertEqual(command, ["ros2", "bag", "record", "-s", "mcap", "--storage-preset-profile", "zstd_fast",
+        config = ROOT / "apps" / "launcher" / "mcap_storage.yaml"
+        self.assertEqual(command, ["ros2", "bag", "record", "-s", "mcap", "--storage-config-file", str(config.resolve()),
                                    "-o", str(Path("out") / "bag"), "--disable-keyboard-controls",
                                    "--node-name", "ets2_drive_recorder", "--max-cache-size", str(8 * 1024**2),
                                    "--topics", "/a", "/b"])
         # MCAP chunk compression, not rosbag2's file or message compression (Foxglove and the
         # mcap reader read the chunks as they are).
         self.assertNotIn("--compression-mode", command)
+        options = dict(line.split(": ", 1) for line in config.read_text(encoding="utf-8").splitlines()
+                       if line and not line.startswith("#"))
+        self.assertEqual(options, {"compression": '"Zstd"', "compressionLevel": '"Slow"'})
         sensors = bag_recording.record_command("bag", "sensors", ["/a"])
-        self.assertEqual(sensors[sensors.index("--storage-preset-profile") + 1], "zstd_fast")
+        self.assertEqual(sensors[sensors.index("--storage-config-file") + 1], str(config.resolve()))
         self.assertEqual(sensors[sensors.index("--max-cache-size") + 1], str(32 * 1024**2))
 
     def test_no_display_only_topics(self):
