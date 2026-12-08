@@ -6,16 +6,26 @@
 namespace city {
 
 void TrajFollow::set(std::vector<Point> points) {
-    std::vector<Point> pts;std::vector<double> s,v;
+    std::vector<Point> pts;std::vector<double> s,v,d;
     for(const auto& p:points) {
         if(!std::isfinite(p.t) || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.v)) continue;
         if(!pts.empty() && p.t<=pts.back().t) continue;
         s.push_back(pts.empty()?0:s.back()+std::hypot(p.x-pts.back().x,p.y-pts.back().y));
-        pts.push_back({p.t,p.x,p.y,std::max(0.0,p.v)});
-        v.push_back(pts.back().v);
+        const double speed=std::max(0.0,p.v);
+        d.push_back(pts.empty()?0:d.back()+.5*(pts.back().v+speed)*(p.t-pts.back().t));
+        pts.push_back({p.t,p.x,p.y,speed});
+        v.push_back(speed);
     }
     if(pts.size()<2) return;
-    pts_=std::move(pts);s_=std::move(s);v_=std::move(v);lane_s_.clear();lane_d_.clear();
+    pts_=std::move(pts);s_=std::move(s);v_=std::move(v);d_=std::move(d);lane_s_.clear();lane_d_.clear();
+}
+
+double TrajFollow::travel(double t) const {
+    if(pts_.size()<2 || t<=pts_.front().t) return 0;
+    if(t>=pts_.back().t) return d_.back();
+    const auto upper=std::upper_bound(pts_.begin(),pts_.end(),t,[](double v,const Point& p){return v<p.t;});
+    const size_t i=size_t(upper-pts_.begin());
+    return d_[i-1]+.5*(pts_[i-1].v+at_time(v_,t))*(t-pts_[i-1].t);
 }
 
 double TrajFollow::at_time(const std::vector<double>& values,double t) const {
@@ -42,9 +52,17 @@ double TrajFollow::accel(double t,double x,double y,double v,double accel_max) {
     // Past the last point: stand at it.
     const bool past=t>pts_.back().t;
     const double v_ref=past?0:at_time(speeds,t),s_ref=at_time(s_,t);
-    const double a_ff=past?0:(at_time(speeds,t+g.lag_s+.25)-at_time(speeds,t+g.lag_s-.25))/.5;
+    // Feed-forward: the constant acceleration that covers the trajectory's own travel over the next preview_s
+    // from its speed now. The window ends at the first point from which the trajectory travels less than stand_m
+    // to the window's end: a stop inside the window is met at its time.
+    double T=g.preview_s;
+    const double end=travel(t+T);
+    for(size_t i=0;i<pts_.size();++i) if(pts_[i].t>t && pts_[i].t<t+T && end-travel(pts_[i].t)<g.stand_m) {T=pts_[i].t-t;break;}
+    const double a_ff=past?0:2*(travel(t+T)-travel(t)-v_ref*T)/(T*T);
     double a=a_ff+g.speed*(v_ref-v)+g.position*(s_ref-s_ego);
-    if(v_ref<.05 && (past || at_time(speeds,t+1)<.05) && v<.5) a=std::min(a,-g.hold);
+    // The trajectory stands: its end within hold_travel_m of the truck.
+    const double rest=past?0:s_.back()-s_ego;
+    if(rest<g.hold_travel_m && v<g.hold_speed) a=std::min(a,-g.hold);
     a=std::clamp(a,-g.brake_max,accel_max);
     last={v_ref,s_ref-s_ego,a};
     return a;

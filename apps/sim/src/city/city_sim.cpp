@@ -168,6 +168,9 @@ struct CitySim::Planner {
     double last_stop_s=NAN;                            // the stop line in force last frame (provider s, NaN none)
     LccState lcc;std::optional<LaneMerge> merge;
     LaneChangeRequest lane_change;
+    // An external trajectory drives: the truck's offset from the target lane when the change started and whether
+    // the lane in use was kept on the target although the truck was off it (one decisions line per change).
+    double change_start_offset=0;bool change_kept=false;
     TurnSignalControl turn_signals;int game_lever=0;   // the game's lever, toggled by turn_signals' presses
     uint32_t presses_left=0,presses_right=0;
     int wanted=0;                                      // the planner's turn signal request (-2..2), current
@@ -528,6 +531,7 @@ void CitySim::lateral_frame() {
     if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"},{"why",change.withdrawn_waiting}}.dump()<<"\n";
     if(change.start) {
         P.merge=planned;P.lane=std::move(*target);P.lane_side=P.lane_change.changing;
+        P.change_start_offset=to.offset;P.change_kept=false;
         ++metrics_.lateral.changes_started;
         if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change start"},{"side",P.lane_change.changing},{"length_m",round_to(P.merge->length,.1)},
                                                  {"offset_m",round_to(to.offset,.01)},{"speed_kmh",round_to(v_*3.6,.1)}}.dump()<<"\n";
@@ -586,11 +590,31 @@ void CitySim::lateral_frame() {
         P.start_limit=P.limit_source.start_limit(P.lane->path_id);
     }
     // An external trajectory: the lane the truck is in (it may have left the lane in use sideways), the
-    // trajectory as that lane's offset reference in place of the merge's.
+    // trajectory as that lane's offset reference in place of the merge's. While the planner's lane change is
+    // under way the lane in use stays its target (as for the stack) as long as the truck is between the lane
+    // it left and the target; off that band the truck's own lane is taken.
     const bool traj=policy_ && traj_.ready();
     if(traj && P.lane) {
         const auto p=P.lane->project(x_,y_,std::max(0.0,P.lane->progress-30),P.lane->progress+100);
-        if(p.d>P.lane->width/2) find_lane();
+        if(p.d>P.lane->width/2) {
+            const double offset=P.lane->offset(x_,y_,p.s);
+            const bool between=P.lane_change.changing && offset*P.change_start_offset>0
+                               && std::abs(offset)<=std::abs(P.change_start_offset)+P.lane->width/2;
+            if(between) {
+                if(!P.change_kept && log_)
+                    log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane kept for the lane change"},{"side",P.lane_change.changing},
+                                                     {"offset_m",round_to(offset,.01)},{"start_offset_m",round_to(P.change_start_offset,.01)}}.dump()<<"\n";
+                if(!P.change_kept) ++metrics_.lateral.changes_kept;
+                P.change_kept=true;
+            } else {
+                const long long from=P.lane->path_id;const int from_side=P.lane_side;
+                const bool found=find_lane();
+                if(found && log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane re-found"},{"found",found},{"offset_m",round_to(offset,.01)},
+                                                          {"changing",P.lane_change.changing},{"from_side",from_side},{"to_side",P.lane_side},
+                                                          {"same_path",found && P.lane->path_id==from}}.dump()<<"\n";
+                if(found) ++metrics_.lateral.policy_refinds;
+            }
+        }
     }
     if(traj && P.lane) traj_.project(*P.lane);
     const auto ref_at=[&](double s) {
@@ -2302,6 +2326,7 @@ void CitySim::finish() {
                       {"mpc_frames",{{"off",l.mpc_status[0]},{"mpc",l.mpc_status[1]},{"qp_fallback",l.mpc_status[2]},{"low_speed",l.mpc_status[3]},{"bad_input",l.mpc_status[4]}}},
                       {"lane_changes",{{"started",l.changes_started},{"done",l.changes_done},{"interrupted",l.changes_interrupted}}},
                       {"lane_finds",l.lane_finds},{"lane_takeovers",l.lane_takeovers},{"samples",e.size()}};
+        if(policy_) {m["lateral"]["lane_changes"]["kept_on_target"]=l.changes_kept;m["lateral"]["policy_refinds"]=l.policy_refinds;}
     }
     {
         // The turns (CityMetrics::Turn) with the truck's stops and the AI held by it in each one's time,

@@ -110,6 +110,11 @@ add_executable(sim_city src/city/city_main.cpp)
 target_link_libraries(sim_city PRIVATE ets2sim_city)
 add_executable(city_test tests/city_test.cpp)
 target_link_libraries(city_test PRIVATE ets2sim_city)
+# CityTrajKeepsTheTargetLane runs python/traj_policy.py (numpy) as the trajectory policy.
+target_compile_definitions(city_test PRIVATE ETS2_REPO="${REPO}")
+if(Python3_FOUND)
+  target_compile_definitions(city_test PRIVATE ETS2_PYTHON="${Python3_EXECUTABLE}")
+endif()
 if(MSVC)
   foreach(target ets2sim_city sim_city city_test)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
@@ -120,7 +125,8 @@ foreach(case CityGraphLinks CityGeometricConflicts CitySignalPlan CityAiStopsAtR
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
              CityAiKeepsOffNoVehicleRoads CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
-             CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow)
+             CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow CityTrajFollowStandAndStart
+             CityTrajKeepsTheTargetLane)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.

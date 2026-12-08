@@ -179,6 +179,9 @@ struct CityMetrics {
         double max_lateral_accel_mps2=0;            // the tractor's speed times yaw rate
         long long mpc_status[5]{};                  // frames per LccMpc status (Off, Mpc, QpFallback, LowSpeed, BadInput)
         int changes_started=0,changes_done=0,changes_interrupted=0,lane_takeovers=0,lane_finds=0;
+        // An external trajectory drives: lane changes whose target stayed the lane in use with the truck off it,
+        // and the lane the truck is in taken anew because it was off the lane in use.
+        int changes_kept=0,policy_refinds=0;
         double lateral_ms=0,mpc_ms=0,junction_ms=0;
     } lateral;
     long long samples_written=0;
