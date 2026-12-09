@@ -76,7 +76,7 @@ class Config:
     w_over_speed: float = 3.0
     ramp_accel: float = 1.0        # the speed reference rises from the speed now at most this fast (m/s^2)
     w_lat_acc: float = 30.0
-    lat_acc_free: float = 1.8
+    lat_acc_free: float = 3.5      # driving_style.hpp's highest curve lateral acceleration (brisk, solo): over v_ref's
     w_accel: float = 0.3
     w_jerk: float = 0.3
     w_rate: float = 20.0
@@ -625,7 +625,7 @@ class RoadMppi:
             st = self.native.stations(pf, scene, hq[:, o0 + n_o:])
         else:
             st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
-        st.v_ref = W.limit_ahead(st.v_ref, pf.s, scene)
+        st.v_ref = W.junction_ahead(W.limit_ahead(st.v_ref, pf.s, scene), pf.s, scene)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None

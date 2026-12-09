@@ -112,6 +112,7 @@ class Native:
         objs = _f64(rows or np.zeros((0, 7)), (7,))
         times = _f64(times)
         sizes = np.zeros(2, dtype=np.int64)
+        self.params[17], self.params[18] = W.curve_rule(scene.get("ego"))
         self._ok(self.lib.mppi_world_prepare(self.h, self.params.ctypes.data, flat.ctypes.data, ends.ctypes.data, len(lanes),
                                              info.ctypes.data, objs.ctypes.data, len(objs), times.ctypes.data, len(times), sizes.ctypes.data))
         n_p, n_h, n_t = int(sizes[0]), int(sizes[1]), len(times)
@@ -128,11 +129,10 @@ class Native:
         if q.dtype != np.float32 or q.strides[1] != 4:
             q = np.ascontiguousarray(q, dtype=np.float32)
         n = len(pf.s)
-        ego = scene.get("ego") or {}
         real = np.empty((6, n))
         flags = np.empty((5, n), dtype=np.uint8)
         self._ok(self.lib.mppi_world_stations(self.h, pf.s.ctypes.data, pf.heading.ctypes.data, n, q.ctypes.data, q.strides[0] // 4,
-                                              float(ego.get("set_speed", 13.9)), float(ego.get("speed_limit", -1.0)),
+                                              W.speed_cap(scene.get("ego")), -1.0,
                                               real.ctypes.data, flags.ctypes.data))
         b = flags.view(bool)
         return W.Stations(real[0], real[1], real[2], real[3], real[4], b[0], real[5], b[1], b[2], b[3], b[4])

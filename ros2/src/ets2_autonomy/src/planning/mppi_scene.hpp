@@ -3,6 +3,7 @@
 // apps/learn/mppi): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
 // calls and the planner's MPPI child build it here from the planner's Context and the caller's ego, lanes,
 // objects and their past.
+#include "control/junction_speed.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "perception/local_map.hpp"
 #include "planning/behavior.hpp"
@@ -32,13 +33,27 @@ inline double finite_or(double v,double fallback) {return std::isfinite(v)?v:fal
 // behind the drive axle, the trailer's wheelbase (0: no trailer) and its length. z: the road's height
 // there, grade: its grade (rad, uphill positive), both NaN unknown. lift_axle_down: the tractor's lift
 // axle is down (kinematic_axles.hpp's lift_axle_down), which picks the policy's rig model ("tag_axle").
+// The speed rule drive_speed drives by (the scene's ego "limit_rule" and "style"): for a speed limit l the
+// speed min(max(0, l (1 + limit_tolerance) - limit_margin_mps), limit_max_mps) (speed_limit_preview.hpp's
+// limit_target, autopilot.hpp's top speed; limit_max_mps not finite: none), reached ahead at limit_decel_mps2;
+// the curve rule's lateral acceleration and deceleration (driving_style.hpp at the rig's mass, the trailer's
+// or the solo value). NaN: unknown, the policy's own.
+struct SpeedRule {
+    double limit_tolerance=0,limit_margin_mps=0,limit_max_mps=INFINITY,limit_decel_mps2=NAN;
+    double curve_lateral_mps2=NAN,curve_decel_mps2=NAN;
+};
 struct Ego {
     double t=0,x=0,y=0,yaw=0,v=0,a=0,yaw_rate=0,hitch=0,steer=0,set_speed=0,speed_limit=NAN;
     double z=NAN,grade=NAN;
     int lever=0;
     double trailer_c_m=0,trailer_l2_m=0,trailer_length_m=0;
     bool lift_axle_down=false;
+    SpeedRule rule;
 };
+// The speed the rule keeps for limit limit_mps (> 0).
+inline double limit_speed(double limit_mps,const SpeedRule& r) {
+    return std::min(std::max(0.0,limit_mps*(1+r.limit_tolerance)-r.limit_margin_mps),r.limit_max_mps);
+}
 // A lane centre line (ROS world points about 2 m apart): rel 0 the followed chain, -1/1 the lanes beside it.
 struct Lane {
     std::string id;std::optional<int> rel;bool on_route=false,junction=false;double width_m=0;
@@ -84,6 +99,17 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
                   {"speed_limit",finite_or(ego.speed_limit,-1.0)},{"lever",ego.lever},{"lane_change",{{"state",state},{"side",side}}},
                   {"tag_axle",ego.lift_axle_down?"lowered":"raised"},
                   {"trailer",{{"c_m",finite_or(ego.trailer_c_m,0)},{"l2_m",finite_or(ego.trailer_l2_m,0)},{"length_m",finite_or(ego.trailer_length_m,0)}}}};
+    {
+        const auto& r=ego.rule;
+        nlohmann::json rule={{"tolerance",round_to(finite_or(r.limit_tolerance,0),1e-4)},{"margin_mps",round_to(finite_or(r.limit_margin_mps,0),1e-4)}};
+        if(std::isfinite(r.limit_max_mps) && r.limit_max_mps>0) rule["max_mps"]=round_to(r.limit_max_mps,1e-4);
+        if(std::isfinite(r.limit_decel_mps2) && r.limit_decel_mps2>0) rule["deceleration_mps2"]=round_to(r.limit_decel_mps2,1e-4);
+        scene["ego"]["limit_rule"]=std::move(rule);
+        auto style=nlohmann::json::object();
+        if(std::isfinite(r.curve_lateral_mps2) && r.curve_lateral_mps2>0) style["curve_lateral_mps2"]=round_to(r.curve_lateral_mps2,1e-4);
+        if(std::isfinite(r.curve_decel_mps2) && r.curve_decel_mps2>0) style["curve_deceleration_mps2"]=round_to(r.curve_decel_mps2,1e-4);
+        scene["ego"]["style"]=std::move(style);
+    }
     const auto finite_point=[](const std::array<double,2>& p) {return std::isfinite(p[0]) && std::isfinite(p[1]);};
     auto path=nlohmann::json::array();
     for(double d=-settings.route_behind_m;d<=settings.route_ahead_m;d+=settings.route_step_m) {
@@ -146,28 +172,33 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     // The low-speed zone spans (low_speed_zone.hpp, Context::zones) on the followed lane are limits too: the
     // zone speed from a span's start to its end, where the map's limit there comes back (0 without an event
     // before it), both kept until the drive axle is hold_m past the end; a map limit inside a span is at most
-    // the zone speed.
-    std::vector<std::array<double,2>> limit_rows;
+    // the zone speed. The third value: 0 a map limit (the ego's limit_rule applies), 1 the zone speed (as it is).
+    std::vector<std::array<double,3>> limit_rows;
     const double hold_m=LimitPreviewSettings{}.hold_m,zone_mps=c.zone_settings.speed_mps;
     const auto spans=w.lane && c.zones.path_id==w.lane->path_id && zone_mps>0?zone_speed_spans(c.zones):std::vector<std::array<double,2>>{};
     const auto in_span=[&spans](double s) {return std::any_of(spans.begin(),spans.end(),[s](const auto& z) {return s>=z[0] && s<z[1];});};
     for(const auto& e:w.speed_limits) {
         const double d=e.s-front_s;
         if(!(axle_s<e.s+hold_m && d<=settings.route_ahead_m)) continue;
-        limit_rows.push_back({d,in_span(e.s)?(e.limit_mps>0?std::min(e.limit_mps,zone_mps):zone_mps):e.limit_mps});
+        if(!in_span(e.s)) limit_rows.push_back({d,e.limit_mps,0});
+        else if(e.limit_mps>0 && limit_speed(e.limit_mps,ego.rule)<zone_mps) limit_rows.push_back({d,e.limit_mps,0});
+        else limit_rows.push_back({d,zone_mps,1});
     }
     for(const auto& z:spans) {
         if(!(axle_s<z[1]+hold_m) || z[0]-front_s>settings.route_ahead_m) continue;
-        limit_rows.push_back({z[0]-front_s,zone_mps});
-        if(z[1]-front_s<=settings.route_ahead_m && !in_span(z[1])) limit_rows.push_back({z[1]-front_s,finite_or(map_limit_at(w.speed_limits,NAN,z[1]),0.0)});
+        limit_rows.push_back({z[0]-front_s,zone_mps,1});
+        if(z[1]-front_s<=settings.route_ahead_m && !in_span(z[1])) limit_rows.push_back({z[1]-front_s,finite_or(map_limit_at(w.speed_limits,NAN,z[1]),0.0),0});
     }
     std::stable_sort(limit_rows.begin(),limit_rows.end(),[](const auto& a,const auto& b) {return a[0]<b[0];});
     auto limits=nlohmann::json::array();
-    for(const auto& r:limit_rows) limits.push_back({round_to(r[0],.1),round_to(r[1],.001)});
+    for(const auto& r:limit_rows) limits.push_back({round_to(r[0],.1),round_to(r[1],.001),int(r[2])});
     scene["speed_limits"]=std::move(limits);
     // The junctions on the followed path within junction_m (the one the truck is in too): the entry's
     // distance from the drive axle, the turn (30 degrees either way), the signs and the conflict points
-    // (the highest priority of their other flows).
+    // (the highest priority of their other flows). end_m: the exit's distance from the drive axle. cap_mps: with the
+    // yield's junction_speed_cap (drive_speed's junction_speed_cap) the junction cap on the followed lane's radius
+    // over the span (control/junction_speed.hpp at the style's settings, junction_yield.hpp's passing_speed), left
+    // out without a cap.
     auto junctions=nlohmann::json::array();
     if(w.lane) {
         for(const auto& j:w.junctions) {
@@ -181,8 +212,13 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
                 int theirs=0;for(const auto& o:k.others) theirs=std::max(theirs,o.priority);
                 conflicts.push_back({round_to(k.s-axle_s,.1),q[0],q[1],k.own_priority,theirs});
             }
-            junctions.push_back({{"d_m",round_to(j.s-axle_s,.1)},{"turn",j.turn_deg>30?"left":j.turn_deg<-30?"right":"straight"},
-                                 {"stop_sign",j.stop_sign},{"give_way_sign",j.give_way_sign},{"conflicts",std::move(conflicts)}});
+            nlohmann::json row={{"d_m",round_to(j.s-axle_s,.1)},{"end_m",round_to(j.s_end-axle_s,.1)},{"turn",j.turn_deg>30?"left":j.turn_deg<-30?"right":"straight"},
+                                {"stop_sign",j.stop_sign},{"give_way_sign",j.give_way_sign},{"conflicts",std::move(conflicts)}};
+            if(c.yield_settings.junction_speed_cap) {
+                const double cap=::junction_cap(::junction_radius(*w.lane,j.s-w.lane->start_s,j.s_end-w.lane->start_s),c.yield_settings.junction_cap);
+                if(std::isfinite(cap)) row["cap_mps"]=round_to(cap,.001);
+            }
+            junctions.push_back(std::move(row));
         }
     }
     scene["junctions"]=std::move(junctions);

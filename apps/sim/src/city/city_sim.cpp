@@ -2074,6 +2074,9 @@ void CitySim::sample_scene() {
     // The applied front wheel angle (snap: the one the kinematic yaw rate takes on the controller's wheelbase).
     ego.steer=drive_?plant_.wheel_angle():v_>.5?std::atan(control_wheelbase*yaw_rate_/v_):0.0;
     ego.set_speed=cfg_.set_speed_kmh/3.6;ego.speed_limit=w.speed_limit_mps;ego.lever=P.lever;
+    // The rule stack's speed rule here (speed_target and its curve speed below).
+    ego.rule.limit_tolerance=limit_tolerance;ego.rule.limit_margin_mps=limit_margin;ego.rule.limit_decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
+    ego.rule.curve_lateral_mps2=P.style.curve_lateral_mps2;ego.rule.curve_decel_mps2=P.style.curve_deceleration_mps2;
     ego.trailer_c_m=hitch_m_;ego.trailer_l2_m=trailer_axle_m_;ego.trailer_length_m=ego_trailer_length;
     // The C1 lanes within sample_lane_radius_m: the ego's chain (rel 0), the lanes left and right of it.
     std::vector<S::Lane> lanes;

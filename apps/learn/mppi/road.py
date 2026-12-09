@@ -67,6 +67,40 @@ def to_device(a, device, dtype=None) -> torch.Tensor:
     return torch.from_numpy(a).pin_memory().to(dev, non_blocking=True)
 
 
+def _number(d, key, default):
+    """d[key] as a float when it is a finite number, else default."""
+    v = (d or {}).get(key)
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
+def limit_speed(limit, rule):
+    """The speed the rule stack keeps for speed limit limit (m/s, > 0) by the scene's ego limit_rule: limit (1 +
+    tolerance) - margin_mps, at least 0, at most max_mps (none without it). Without a rule the limit itself."""
+    v = max(0.0, limit * (1 + _number(rule, "tolerance", 0.0)) - _number(rule, "margin_mps", 0.0))
+    top = _number(rule, "max_mps", math.inf)
+    return min(v, top) if top > 0 else v
+
+
+def speed_cap(ego):
+    """The reference speed's cap now: the set speed, at most the speed the rule keeps for the game's limit."""
+    v_set = _number(ego, "set_speed", 13.9)
+    lim = _number(ego, "speed_limit", -1.0)
+    return min(v_set, limit_speed(lim, (ego or {}).get("limit_rule"))) if lim > 0 else v_set
+
+
+def curve_rule(ego):
+    """(lateral acceleration, deceleration) of the curve speed: the ego's style (the rule stack's at the rig's
+    mass), else LAT_ACCEL_MAX and PREVIEW_DECEL."""
+    style = (ego or {}).get("style") or {}
+    a = _number(style, "curve_lateral_mps2", LAT_ACCEL_MAX)
+    d = _number(style, "curve_deceleration_mps2", PREVIEW_DECEL)
+    return (a if a > 0 else LAT_ACCEL_MAX), (d if d > 0 else PREVIEW_DECEL)
+
+
 def conflict_margin(t):
     """The C9 time margin at prediction time t (s): 1 s + 0.2 s per second, at most 3 s; a tensor stays a tensor."""
     if isinstance(t, torch.Tensor):
@@ -385,43 +419,67 @@ class Stations:
         edge_left = np.where(np.isfinite(left), left + width / 2, width / 2) + np.where(junction, JUNCTION_ROOM_M, 0.0)
         edge_right = np.where(np.isfinite(right), right - width / 2, -width / 2) - np.where(junction, JUNCTION_ROOM_M, 0.0)
         ego = scene.get("ego") or {}
-        v_set = float(ego.get("set_speed", 13.9))
-        lim = float(ego.get("speed_limit", -1.0))
-        v_cap = min(v_set, lim) if lim > 0 else v_set
+        v_cap = speed_cap(ego)
+        a_lat, decel = curve_rule(ego)
         h = np.unwrap(pf.heading)
         span = int(round(5.0 / STATION_M))
         kappa = np.zeros(n)
         if n > 2 * span:
             kappa[span:-span] = np.abs(h[2 * span:] - h[:-2 * span]) / (2 * span * STATION_M)
-        v_curve = np.sqrt(LAT_ACCEL_MAX / np.maximum(kappa, 1e-6))
+        v_curve = np.sqrt(a_lat / np.maximum(kappa, 1e-6))
         v = np.minimum(v_cap, v_curve)
         for k in range(n - 2, -1, -1):
-            v[k] = min(v[k], math.sqrt(v[k + 1] ** 2 + 2 * PREVIEW_DECEL * STATION_M))
+            v[k] = min(v[k], math.sqrt(v[k + 1] ** 2 + 2 * decel * STATION_M))
         return Stations(width, left, right, edge_left, edge_right, junction, v, covered, on[0], on[1], on[-1])
+
+
+def _cap_ahead(v_ref, s, cap, decel):
+    """min(v_ref, cap) with every station able to slow at decel to every later one's."""
+    v = np.minimum(np.asarray(v_ref, dtype=np.float64), cap)
+    # v_k^2 <= v_j^2 + 2 a (s_j - s_k) for every j >= k: the suffix minimum of v_j^2 + 2 a s_j.
+    reach = np.minimum.accumulate((v ** 2 + 2 * decel * s)[::-1])[::-1]
+    return np.minimum(v, np.sqrt(np.maximum(reach - 2 * decel * s, 0.0)))
 
 
 def limit_ahead(v_ref, s, scene):
     """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) with the scene's speed_limits
     ahead: from a limit's station (the front bumper LIMIT_SDK_LEAD_M before its map position) to the next one, at
-    most min(set speed, that limit) (a limit 0 lowers nothing), and before it slowing at PREVIEW_DECEL. A new
+    most min(set speed, the speed the ego's limit_rule keeps for a map limit, a zone row's speed as it is) (a limit
+    0 lowers nothing), and before it slowing at the rule's deceleration_mps2 (PREVIEW_DECEL without it). A new
     array; v_ref itself when the scene has none."""
     rows = [r for r in scene.get("speed_limits") or [] if len(r) >= 2]
     if not rows:
         return v_ref
-    v_set = float((scene.get("ego") or {}).get("set_speed", 13.9))
+    ego = scene.get("ego") or {}
+    rule = ego.get("limit_rule")
+    v_set = _number(ego, "set_speed", 13.9)
+    decel = _number(rule, "deceleration_mps2", PREVIEW_DECEL)
     s = np.asarray(s, dtype=np.float64)
     cap = np.full(len(s), np.inf)
-    rows = sorted((float(d) - LIMIT_SDK_LEAD_M, float(lim)) for d, lim, *_ in rows)
-    for k, (start, lim) in enumerate(rows):
+    rows = sorted((float(r[0]) - LIMIT_SDK_LEAD_M, float(r[1]), len(r) >= 3 and r[2] == 1) for r in rows)
+    for k, (start, lim, zone) in enumerate(rows):
         end = rows[k + 1][0] if k + 1 < len(rows) else np.inf
         if lim > 0:
-            cap[(s >= start) & (s < end)] = min(v_set, lim)
+            cap[(s >= start) & (s < end)] = min(v_set, lim if zone else limit_speed(lim, rule))
     if not np.isfinite(cap).any():
         return v_ref
-    v = np.minimum(np.asarray(v_ref, dtype=np.float64), cap)
-    # v_k^2 <= v_j^2 + 2 a (s_j - s_k) for every j >= k: the suffix minimum of v_j^2 + 2 a s_j.
-    reach = np.minimum.accumulate((v ** 2 + 2 * PREVIEW_DECEL * s)[::-1])[::-1]
-    return np.minimum(v, np.sqrt(np.maximum(reach - 2 * PREVIEW_DECEL * s, 0.0)))
+    return _cap_ahead(v_ref, s, cap, decel if decel > 0 else PREVIEW_DECEL)
+
+
+def junction_ahead(v_ref, s, scene):
+    """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) with the scene's junction caps:
+    at most cap_mps while the drive axle is between d_m and end_m, and before it slowing at the curve rule's
+    deceleration (drive_speed's junction speed cap). A new array; v_ref itself without a cap."""
+    s = np.asarray(s, dtype=np.float64)
+    cap = np.full(len(s), np.inf)
+    for j in scene.get("junctions") or []:
+        v, a, b = _number(j, "cap_mps", math.inf), _number(j, "d_m", math.nan), _number(j, "end_m", math.nan)
+        if math.isfinite(v) and v > 0 and math.isfinite(a) and math.isfinite(b):
+            inside = (s >= a) & (s <= b)
+            cap[inside] = np.minimum(cap[inside], v)
+    if not np.isfinite(cap).any():
+        return v_ref
+    return _cap_ahead(v_ref, s, cap, curve_rule(scene.get("ego"))[1])
 
 
 def lane_points(scene):
