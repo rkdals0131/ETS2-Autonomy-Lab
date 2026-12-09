@@ -54,6 +54,16 @@ ROUTE_END_MARGIN_M = 4.0
 MARGIN_BASE_S, MARGIN_PER_S, MARGIN_MAX_S = 1.0, 0.2, 3.0
 
 
+def to_device(a, device, dtype=None) -> torch.Tensor:
+    """A numpy array (or list) as a tensor on device (dtype: a numpy dtype to convert to first). On CUDA the copy
+    goes through pinned memory without blocking: the CPU does not wait for the work queued on the device."""
+    a = np.ascontiguousarray(a, dtype=dtype)
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return torch.as_tensor(a, device=dev)
+    return torch.from_numpy(a).pin_memory().to(dev, non_blocking=True)
+
+
 def conflict_margin(t):
     """The C9 time margin at prediction time t (s): 1 s + 0.2 s per second, at most 3 s; a tensor stays a tensor."""
     if isinstance(t, torch.Tensor):
@@ -234,8 +244,8 @@ def _sd_field_compiled(xy, s, device):
     ab_np = np.concatenate([np.diff(xy, axis=0), np.tile([[1.0, 0.0]], (pad, 1))])
     flags = np.zeros((2, SD_SEGMENTS_MAX))
     flags[0, 0] = flags[1, m - 1] = 1
-    packed = torch.as_tensor(np.concatenate([a_np.ravel(), ab_np.ravel(), np.concatenate([s[:-1], np.zeros(pad)]), flags.ravel()]),
-                             dtype=torch.float32, device=dev)
+    packed = to_device(np.concatenate([a_np.ravel(), ab_np.ravel(), np.concatenate([s[:-1], np.zeros(pad)]), flags.ravel()]),
+                       dev, np.float32)
     a, ab, sa, fl = torch.split(packed, [2 * SD_SEGMENTS_MAX, 2 * SD_SEGMENTS_MAX, SD_SEGMENTS_MAX, 2 * SD_SEGMENTS_MAX])
     a, ab, fl = a.view(-1, 2), ab.view(-1, 2), fl.view(2, -1) > 0.5
     l2 = (ab ** 2).sum(1).clamp_min(1e-9)
@@ -493,8 +503,8 @@ def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X
     n = n_h * n_f
     half_w = np.round(conflict_margin(np.arange(n_f) * dt) / dt).astype(int)
     hi_lo = np.concatenate([np.minimum(n_f, np.arange(n_f) + half_w + 1), np.maximum(0, np.arange(n_f) - half_w)])
-    packed = torch.as_tensor(np.concatenate([np.asarray(cen, dtype=np.float64).ravel(), np.asarray(yaw, dtype=np.float64).ravel(), half[:, 0] + inflate,
-                                             half[:, 1] + inflate, np.asarray(crossing, dtype=np.float64), hi_lo]), dtype=torch.float32, device=dev)
+    packed = to_device(np.concatenate([np.asarray(cen, dtype=np.float64).ravel(), np.asarray(yaw, dtype=np.float64).ravel(), half[:, 0] + inflate,
+                                       half[:, 1] + inflate, np.asarray(crossing, dtype=np.float64), hi_lo]), dev, np.float32)
     c, a, hl, hw, crossing_t, hi_lo_t = torch.split(packed, [2 * n, n, n_h, n_h, n_h, 2 * n_f])
     hi, lo = hi_lo_t.long().view(2, n_f)
     c, a, hl, hw = c.view(n_h, n_f, 2), a.view(n_h, n_f), hl[:, None], hw[:, None]

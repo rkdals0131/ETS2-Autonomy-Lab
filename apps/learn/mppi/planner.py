@@ -507,8 +507,8 @@ class RoadMppi:
                 source += [prov.label] * c
         self.last_alloc = {p.label: n for p, n in zip(self.providers, counts)}
         self.last_source = source
-        table = torch.as_tensor(np.stack(rows), device=self.device)
-        return table[torch.as_tensor(base, device=self.device)], np.array(bo), np.array(fresh)
+        table = W.to_device(np.stack(rows), self.device)
+        return table[W.to_device(np.array(base, dtype=np.int64), self.device)], np.array(bo), np.array(fresh)
 
     # ---- the world -------------------------------------------------------------------------------
     def world(self, scene, ahead_m=None):
@@ -533,8 +533,7 @@ class RoadMppi:
         # One lookup and one transfer: the drive axle, the kept branch's probe, every hypothesis point, the lane points.
         probe = self._probe_local(scene)
         o0, n_o = 1 + len(probe), cen.shape[0] * cen.shape[1] if len(cen) else 0
-        q = pf.lookup(torch.as_tensor(np.concatenate([np.zeros((1, 2)), probe, cen.reshape(-1, 2), *lane_pts]),
-                                      dtype=torch.float32, device=dev))
+        q = pf.lookup(W.to_device(np.concatenate([np.zeros((1, 2)), probe, cen.reshape(-1, 2), *lane_pts]), dev, np.float32))
         n_p = len(q[0])
         host = torch.cat((torch.stack(q).reshape(-1), torch.atan2(q[3][o0:o0 + n_o], q[2][o0:o0 + n_o]))).cpu().numpy()
         hq = host[:4 * n_p].reshape(4, n_p)
@@ -589,9 +588,9 @@ class RoadMppi:
             radii += [lr] * len(lo)
             hws += [lhw] * len(lo)
         dev = self.device
-        return {"tractor": torch.tensor([o for k, o in offs if k == "t"], device=dev),
-                "trailer": torch.tensor([o for k, o in offs if k == "k"], device=dev),
-                "radius": np.array(radii), "half_width": torch.tensor(hws, device=dev)}
+        return {"tractor": W.to_device([o for k, o in offs if k == "t"], dev, np.float32),
+                "trailer": W.to_device([o for k, o in offs if k == "k"], dev, np.float32),
+                "radius": np.array(radii), "half_width": W.to_device(hws, dev, np.float32)}
 
     # ---- branches --------------------------------------------------------------------------------
     def branches(self, scene, w):
@@ -715,7 +714,7 @@ class RoadMppi:
         if near:
             parts["near_radius"] = w["cover"]["radius"]
         arrays = [np.asarray(v, dtype=np.float64).astype(np.float32) for v in parts.values()]
-        flat = torch.as_tensor(np.concatenate([a.reshape(-1) for a in arrays]), device=self.device)
+        flat = W.to_device(np.concatenate([a.reshape(-1) for a in arrays]), self.device)
         out = dict(zip(parts, (x.reshape(a.shape) for x, a in zip(torch.split(flat, [a.size for a in arrays]), arrays))))
         for k in ("has_line", "moving_over", "leaves", "leading", "f_leading", "f_valid"):
             if k in out:
@@ -929,22 +928,22 @@ class RoadMppi:
         for j, i in enumerate(live):
             table[j, :sizes[j]] = members_np[i]
         kth = np.minimum(sizes - 1, np.maximum(1, sizes // 10))
-        flat = torch.as_tensor(np.concatenate([bo, table.ravel(), kth]), device=dev)
+        flat = W.to_device(np.concatenate([bo, table.ravel(), kth]), dev)
         branch_of = flat[:len(bo)]
         rows = flat[len(bo):len(bo) + table.size].view(n_l, k_max)
         kth_t = flat[len(bo) + table.size:]
         k_n = len(bo)
         noise = torch.randn((k_n, cfg.horizon, 2), device=dev, generator=self.gen)
         eps = torch.stack((noise[..., 0] * cfg.sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
-        eps[torch.as_tensor(fresh, device=dev)] = 0
+        eps[W.to_device(fresh, dev)] = 0
         u = base + eps
         u[..., 0] = u[..., 0].clamp(-STEER_RATE_MAX, STEER_RATE_MAX)
         u[..., 1] = u[..., 1].clamp(cfg.accel_min, cfg.accel_max)
         start = stitch(cfg, self.mem.plan, now, pose)
         self.stitched = start is not None
         x0, y0, yaw0, d0 = start if start is not None else (0.0, 0.0, 0.0, delta0)
-        s0 = torch.tensor([x0, y0, yaw0, float(ego.get("hitch", 0.0))], device=dev)
-        init = torch.tensor([d0, v0, a0], device=dev)
+        s0 = W.to_device([x0, y0, yaw0, float(ego.get("hitch", 0.0))], dev, np.float32)
+        init = W.to_device([d0, v0, a0], dev, np.float32)
         ci = self.cost_inputs(w, br, bo)
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
         total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
