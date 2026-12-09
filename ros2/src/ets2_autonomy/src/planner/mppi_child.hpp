@@ -3,8 +3,9 @@
 // sim_city --traj-policy) on a thread of its own: the planner's tick offers the newest scene and never
 // waits; the thread sends the newest scene it has whenever the child is free (older ones are dropped) and
 // hands every answer, with its solve time, to the publish callback as control/mppi_drive.hpp's answer
-// message. A child that exits or does not start is reported ("child" message) and started again after
-// restart_s. Scenes are offered at the planner's 10 Hz; a child slower than that answers every other one.
+// message. The child starts with the object, so its warm-up runs before the first scene. A child that exits or
+// does not start is reported ("child" message) and started again after restart_s, scenes or not. Scenes are
+// offered at the planner's 10 Hz; a child slower than that answers every other one.
 #include "planning/line_process.hpp"
 #include <nlohmann/json.hpp>
 #include <condition_variable>
