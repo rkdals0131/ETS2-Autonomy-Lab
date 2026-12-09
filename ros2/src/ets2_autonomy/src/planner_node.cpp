@@ -862,6 +862,7 @@ int main(int argc,char** argv) {
                     namespace S=planning::scene;
                     S::Ego ego;
                     ego.t=w.t;ego.yaw=w.yaw;ego.x=w.x+axle->rear_x*std::cos(w.yaw);ego.y=w.y+axle->rear_x*std::sin(w.yaw);
+                    ego.lift_axle_down=lift_axle_down(axles->wheels,grounded);
                     ego.v=w.speed;ego.a=ego_accel;ego.yaw_rate=ego_yaw_rate;ego.z=w.z;ego.grade=w.grade;
                     const bool armed=assist && now-assist_time<=500ms;
                     ego.steer=armed && std::isfinite(assist->steering_applied)?lcc_mpc_angle_per_unit_rad*assist->steering_applied:0.0;
