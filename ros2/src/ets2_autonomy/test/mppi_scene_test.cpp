@@ -273,15 +273,13 @@ TEST(MppiNear,TurnedEgoDefaultWindow) {
     EXPECT_NEAR(y0+gu*std::sin(yaw)+gv*std::cos(yaw),.005,1e-3);
 }
 
-TEST(MppiNear,OnlyInAZoneWithAFreshGrid) {
+TEST(MppiNear,OnlyWithAFreshGrid) {
     perception::LocalObstacleMap map;
     S::Ego ego;ego.x=100.1;ego.y=50.1;
     hit(map,432,224,2,ego.x,ego.y);
-    const planning::LowSpeedZone in{true,NAN},out{false,NAN};
-    EXPECT_FALSE(S::near_in_zone(map,0,.2,out,ego));
-    EXPECT_FALSE(S::near_in_zone(map,0,1.5,in,ego));
-    EXPECT_FALSE(S::near_in_zone(map,0,INFINITY,in,ego));
-    const auto grid=S::near_in_zone(map,0,.2,in,ego);
+    EXPECT_FALSE(S::near_if_fresh(map,0,1.5,ego));
+    EXPECT_FALSE(S::near_if_fresh(map,0,INFINITY,ego));
+    const auto grid=S::near_if_fresh(map,0,.2,ego);
     ASSERT_TRUE(grid);
     EXPECT_EQ(*grid,S::near_field(map,0,ego));
 }

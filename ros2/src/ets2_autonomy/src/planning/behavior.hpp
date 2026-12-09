@@ -89,7 +89,7 @@ struct Context {
     StopSignDecision stop_sign;
     bool stop_signs=false;
     // Obstacles on the lane (obstacle_stop.hpp), as the lights; obstacle_emergency: ObstacleAhead held last tick.
-    // The stop takes part only while it acts (ObstacleStopDecision::acts: in a low-speed zone, slow enough).
+    // The stop takes part only while it acts (ObstacleStopDecision::acts: its line reachable).
     ObstacleStopSettings obstacle_settings;
     ObstacleStopDecision obstacle_stop;
     bool obstacles=false,obstacle_emergency=false;
@@ -129,9 +129,14 @@ struct Context {
 
     void begin() {want_side=0;want_reason.clear();decision.clear();junction_side=junction_signal.update(w);yield_trace.clear();}
     void end();
-    // The planner's speed cap (/ets2/planning/speed_cap): the yield's (C9: Slow, the approach
-    // cap, the creep) when the planner acts on it; INFINITY none.
-    double speed_cap() const {return yields && yield_settings.c9 && yield_stop.junction?yield_stop.cap_mps:INFINITY;}
+    // The planner's speed cap (/ets2/planning/speed_cap): the lower of the yield's (C9: Slow, the approach
+    // cap, the creep) when the planner acts on it and the low-speed zone speed's (zone_cap); INFINITY none.
+    double yield_cap() const {return yields && yield_settings.c9 && yield_stop.junction?yield_stop.cap_mps:INFINITY;}
+    ZoneSpeedCap zone_cap() const {
+        if(!w.lane || zones.path_id!=w.lane->path_id) return {};
+        return zone_speed_cap(zones,w.path_s+w.gap_front_m,zone_settings);
+    }
+    double speed_cap() const {return std::min(yield_cap(),zone_cap().cap);}
     // Any stop kind on: the planner publishes the stop point.
     bool stops_on() const {return signals || barriers || destination_stops || yields || stop_signs || obstacles;}
     // The stop in force: the nearest stop line among the enabled kinds that want a stop; reason

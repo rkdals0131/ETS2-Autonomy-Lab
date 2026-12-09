@@ -634,8 +634,8 @@ End DriveSession::session(double set_speed) {
             dbg.caps.set(drive_debug::Conflict,junction.conflict_cap);
             speed_target=std::min(speed_target,junction.conflict_cap);cruise_target=std::min(cruise_target,junction.conflict_cap);
         }
-        // The planner's cap: the junction entry's Slow, approach cap or creep (junction_c9); a value
-        // older than 0.5 s is none, said once.
+        // The planner's cap: the junction entry's Slow, approach cap or creep (junction_c9) and the low-speed
+        // zone speed; a value older than 0.5 s is none, said once.
         const double planner_cap_now=planner_cap.update(clock_s());
         if(planner_cap.lapse) std::cout<<"Planner speed cap: no value for "<<planner_cap.fresh_s<<" s, not applied"<<std::endl;
         if(acc && lane_frame && std::isfinite(planner_cap_now)) {

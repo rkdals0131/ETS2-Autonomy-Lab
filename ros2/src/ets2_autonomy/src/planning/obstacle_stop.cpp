@@ -85,9 +85,7 @@ ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,
             const auto zone=zone_at(zones,zones.path_id==lane.path_id?out.obstacle_s:NAN,out.x,out.y);
             const double decel=stop_decel_mps2(v,out.distance_m,s.stop_margin_m);
             out.zone=zone?zone.what:"";
-            if(s.zones_only && !zone) out.shown_why="outside the low-speed zones";
-            else if(v>s.max_speed_mps) {std::snprintf(text,sizeof text,"%.0f km/h, above %.0f km/h",v*3.6,s.max_speed_mps*3.6);out.shown_why=text;}
-            else if(!(decel<=s.max_decel_mps2)) {std::snprintf(text,sizeof text,"needs %.1f m/s^2, above %.1f",decel,s.max_decel_mps2);out.shown_why=text;}
+            if(!(decel<=s.max_decel_mps2)) {std::snprintf(text,sizeof text,"needs %.1f m/s^2, above %.1f",decel,s.max_decel_mps2);out.shown_why=text;}
             else {out.acts=true;out.shown_why.clear();}
         }
     } else {out.acts=false;out.zone.clear();out.shown_why.clear();}

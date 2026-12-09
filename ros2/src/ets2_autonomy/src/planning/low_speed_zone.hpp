@@ -1,8 +1,8 @@
 #pragma once
 // Low-speed zones: the places where the truck goes slowly among things that no map or GT data has
 // (toll plazas, barriers and gates, security checkpoints, company yards with their entrances and exits,
-// ports, the route's end). There the LiDAR's obstacles are acted on (obstacle_stop.hpp) and a local
-// path may leave the lane; elsewhere they are shown only. No ROS here.
+// ports, the route's end). A local path may leave the lane there (drive_speed's zone detour), and on the
+// followed lane's spans the truck keeps to the zone speed (zone_speed_cap, zone_speed_spans). No ROS here.
 //
 // What the stack knows of them, as a ZoneMap (zone_map):
 //   - a stretch of the followed lane (ZoneSpan, provider s) around each barrier on it (World::barriers:
@@ -16,6 +16,12 @@
 // Use: build the map once per tick (zone_map), then ask for a place (zone_at: s on the followed lane,
 // NaN when the place is not on it, and x, y). A caller without a World fills ZoneMap's vectors itself.
 // The zone detour takes a LowSpeedZone (low_speed_zone with a map, low_speed_zone_from_stop without one).
+//
+// The zone speed (LowSpeedZoneSettings::speed_mps, 0 none) holds on the spans (barriers and gates; the yards
+// and the route's end are areas off the lane and have their own drives): the planner's speed cap for
+// drive_speed (zone_speed_cap: speed_mps from a span's start to its end, before it the speed from which
+// approach_decel_mps2 brings the truck to speed_mps at the start) and the MPPI scene's speed limits
+// (mppi_scene.hpp: the spans as limits ahead).
 #include "planning/world.hpp"
 #include "planning/yard_library.hpp"
 #include <algorithm>
@@ -38,8 +44,11 @@ struct LowSpeedZoneSettings {
     // truck and trailer length (16.5 m) plus the plaza's narrowing after it.
     double barrier_before_m=150,barrier_after_m=50;
     // A yard's bbox (its outlines, spots and entrances) grown by the entrance road: a rig length plus the
-    // distance to stop from obstacle_stop.hpp's 30 km/h at 1.5 m/s^2 (23 m).
+    // distance to stop from 30 km/h at 1.5 m/s^2 (23 m).
     double yard_margin_m=40;
+    // The zone speed on the spans and the deceleration down to it before a span (drive_speed's limit
+    // preview's, under the ACC's set-speed ramp).
+    double speed_mps=30/3.6,approach_decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
     // The route's end: the company gate or the yard it leads to.
     double route_end_m=150;
 };
@@ -106,6 +115,33 @@ inline ZoneHit zone_at(const ZoneMap& m,double s,double x,double y) {
     return {};
 }
 
+// The spans on the map's lane as [from_s, to_s] intervals, sorted and with the overlapping ones joined.
+inline std::vector<std::array<double,2>> zone_speed_spans(const ZoneMap& m) {
+    std::vector<std::array<double,2>> v;
+    for(const auto& z:m.spans) if(std::isfinite(z.from_s) && std::isfinite(z.to_s) && z.to_s>z.from_s) v.push_back({z.from_s,z.to_s});
+    std::sort(v.begin(),v.end());
+    std::vector<std::array<double,2>> out;
+    for(const auto& z:v) {
+        if(!out.empty() && z[0]<=out.back()[1]) out.back()[1]=std::max(out.back()[1],z[1]);
+        else out.push_back(z);
+    }
+    return out;
+}
+// The zone speed's cap for the front bumper at front_s (provider s on the map's lane): cap (m/s, INFINITY
+// none) and the span that gives it (what; distance_m from the front bumper to its start, negative inside).
+struct ZoneSpeedCap {double cap=INFINITY,distance_m=NAN;std::string what;};
+inline ZoneSpeedCap zone_speed_cap(const ZoneMap& m,double front_s,const LowSpeedZoneSettings& s) {
+    ZoneSpeedCap out;
+    if(!(s.speed_mps>0) || !std::isfinite(front_s)) return out;
+    for(const auto& z:m.spans) {
+        if(!(front_s<=z.to_s)) continue;
+        const double d=z.from_s-front_s;
+        const double cap=d<=0?s.speed_mps:std::sqrt(s.speed_mps*s.speed_mps+2*s.approach_decel_mps2*d);
+        if(cap<out.cap) out={cap,d,z.what};
+    }
+    return out;
+}
+
 // The zone detour's view (zone_detour.hpp): whether the truck is in a low-speed zone, and where the zone
 // ends on the followed lane (provider s; NaN unknown, an area's end is not on the lane).
 struct LowSpeedZone {
@@ -119,8 +155,8 @@ inline LowSpeedZone low_speed_zone(const ZoneMap& m,double s,double x,double y) 
     if(std::isfinite(s)) for(const auto& z:m.spans) if(s>=z.from_s && s<=z.to_s) out.end_s=std::isfinite(out.end_s)?std::max(out.end_s,z.to_s):z.to_s;
     return out;
 }
-// drive_speed's, without the map: forced (every place a zone), or the planner's obstacle stop in force, which
-// it puts in force only with its obstacle in a zone of the planner's map (obstacle_stop.hpp's acts).
+// drive_speed's, without the map: forced (every place a zone), or the planner's obstacle stop in force (which
+// the planner puts in force wherever its line is reachable, obstacle_stop.hpp).
 inline LowSpeedZone low_speed_zone_from_stop(bool forced,bool obstacle_stop_in_force) {
     return {forced || obstacle_stop_in_force,NAN};
 }

@@ -1,6 +1,6 @@
 #pragma once
 // World-frame memory of the occupancy grids (perception/occupancy.hpp, /ets2/perception/occupancy) while
-// the truck moves through a low-speed zone. No ROS.
+// the truck moves. No ROS.
 //
 // A frame cell (i, j) is the square centred at origin + R(yaw) ((i + 0.5) cell, (j + 0.5) cell), values
 // -1 unknown, 0 observed road, 60 an obstacle a GT vehicle explains, 100 one no GT vehicle explains.

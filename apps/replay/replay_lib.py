@@ -46,6 +46,17 @@ MPPI_TOPICS = {
     "/ets2/vehicle/configuration": "ets2_msgs/msg/VehicleConfiguration",
 }
 MPPI_LATCHED = ("/ets2/sensors/config", "/ets2/vehicle/configuration")
+# The recorded LiDAR occupancy (replay.py --perception): the obstacle stop's blocked distance and, with the
+# MPPI child, the occupancy grid sent as the near grid (PERCEPTION_AS). No recording has the near grid
+# itself (the occupancy node builds it only for a subscriber); the occupancy grid holds the same cell values
+# (perception/occupancy.hpp) in ego-aligned 0.5 m cells, which the planner's local map samples onto its own.
+PERCEPTION_TOPICS = {
+    "/ets2/perception/blocked_m": "std_msgs/msg/Float32",
+}
+PERCEPTION_MPPI_TOPICS = {
+    "/ets2/perception/occupancy": "nav_msgs/msg/OccupancyGrid",
+}
+PERCEPTION_AS = {"/ets2/perception/occupancy": "/ets2/perception/occupancy_near"}
 MPPI_OUTPUT = "/ets2/planning/mppi"
 POSE = "/ets2/ground_truth/ego/pose"
 TRAFFIC = "/ets2/ground_truth/traffic"

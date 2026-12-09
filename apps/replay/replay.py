@@ -284,6 +284,9 @@ def main(argv=None):
                         help="the colcon install folder whose planner runs (default ros2/install, the launcher's; e.g. ros2/install-p18 of an own build)")
     parser.add_argument("--no-report", action="store_true", help="skip report.py at the end")
     parser.add_argument("--mppi", choices=("off", "shadow"), default="off", help="the planner's road MPPI child beside it (shadow: answers recorded)")
+    parser.add_argument("--perception", action="store_true",
+                        help="also the recorded LiDAR occupancy: /ets2/perception/blocked_m (the obstacle stop) and, with --mppi, "
+                             "/ets2/perception/occupancy sent as /ets2/perception/occupancy_near (replay_lib.PERCEPTION_AS)")
     parser.add_argument("--mppi-python", help="the python that runs traj_policy.py mppi (default the launcher's, apps/learn/.venv-cuda)")
     args = parser.parse_args(argv)
 
@@ -340,7 +343,7 @@ def main(argv=None):
     run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
            "play_from_ns": play_from, "play_to_ns": play_to, "rate": args.rate, "switches": rl.switch_names(args.switches),
            "switches_spec": args.switches, "params": args.param, "domain_id": DOMAIN_ID, "priority": args.priority,
-           "install": str(install), "planner_exe": str(planner_exe), "mppi": args.mppi,
+           "install": str(install), "planner_exe": str(planner_exe), "mppi": args.mppi, "perception": args.perception,
            "route_schedule": [{"t_ns": t, "clock": rl.clock_text(t), "file": p} for t, p in schedule],
            "started": time.strftime("%Y-%m-%d %H:%M:%S")}
     logs_root = recording.parent / "logs"
@@ -392,8 +395,10 @@ def main(argv=None):
     node = rclpy.create_node("ets2_replay")
     qos = QoSProfile(depth=10)
     inputs = dict(rl.INPUT_TOPICS, **(rl.MPPI_TOPICS if args.mppi != "off" else {}))
+    if args.perception:
+        inputs.update(rl.PERCEPTION_TOPICS, **(rl.PERCEPTION_MPPI_TOPICS if args.mppi != "off" else {}))
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    publishers = {topic: node.create_publisher(get_message(kind), topic, latched if topic in rl.MPPI_LATCHED else qos)
+    publishers = {topic: node.create_publisher(get_message(kind), rl.PERCEPTION_AS.get(topic, topic), latched if topic in rl.MPPI_LATCHED else qos)
                   for topic, kind in inputs.items()}
     # A recording from before ets2_msgs 0.8.0 against an install with it: its TrafficState gets the empty
     # intent sequences (replay_lib.with_empty_intent), decided on the first traffic message.
