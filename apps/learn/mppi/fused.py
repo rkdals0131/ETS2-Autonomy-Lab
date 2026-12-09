@@ -111,9 +111,10 @@ def line_costs(c, lines, s_p, speed, times):
 
 def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, v_ref,
                cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, leaves, want, times, v0,
-               so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, near_field=None, near_meta=None, near_radius=None):
+               so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, req_now, near_field=None, near_meta=None, near_radius=None):
     """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
-    lines, route, and near with a near grid): planner.RoadMppi.costs; lines: line_rows. c: the config's
+    lines, route, and near with a near grid): planner.RoadMppi.costs; lines: line_rows; req_now [1]: the request
+    in force, the first step's jerk from it (NaN: none, that step's jerk 0). c: the config's
     weights (a planner.Config, constant in the compiled graph); rig: (hitch offset, trailer wheelbase,
     wheelbase, wheelbase per rad^2)."""
     hitch_offset, trailer_wb, wheelbase, wb_per_rad2 = rig.unbind()
@@ -154,7 +155,8 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     a_lat = speed * speed * curv
     comfort = c.w_lat_acc * torch.relu(a_lat.abs() - c.lat_acc_free) ** 2 + c.w_accel * acc ** 2
     req = u[..., 1]
-    jerk = torch.diff(req, dim=1, prepend=req[:, :1]) / c.dt
+    first = torch.where(torch.isfinite(req_now), req_now, req[:, 0])
+    jerk = torch.diff(req, dim=1, prepend=first[:, None]) / c.dt
     comfort = comfort + c.w_jerk * jerk ** 2 + c.w_rate * u[..., 0] ** 2
     hitch_c = c.w_hitch * torch.relu(hitch.abs() - c.hitch_max) ** 2
     # Objects: the occupancy raster at the exact frame, the stand rule, headway and rear gap.

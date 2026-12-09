@@ -101,6 +101,7 @@ class Config:
     w_change: float = 2.0
     w_route_miss: float = 5000.0   # once per sample: a branch away from the planner's wanted side never makes the route
     stand_mps: float = 0.3         # a stop or yield sample this slow stands: hypotheses arriving later do not hit it
+    depart_m: float = W.STATION_M  # from below stand_mps, an answer planning less travel than this asks for no positive acceleration
     w_hitch: float = 100.0
     hitch_max: float = 0.9
     tractor_circles: int = 6
@@ -500,6 +501,7 @@ class Memory:
     since_t: float = -1e9
     means: dict = field(default_factory=dict)   # (lateral, longitudinal) -> (time, world pose at the time, U [T, 2] cpu)
     plan: tuple | None = None     # the last answer: (time, world pose at the time, [T + 1, 4] x, y, yaw, front angle from t = 0)
+    request: tuple | None = None  # the last answer's acceleration requests: (time, [T])
 
 
 class RoadMppi:
@@ -744,7 +746,8 @@ class RoadMppi:
                  "has_line": np.array([b.line is not None for b in branches])[bo],
                  "moving_over": np.array([b.side != 0 for b in branches])[bo],
                  "side": np.array([b.side for b in branches])[bo],
-                 "leaves": np.array([b.leaves_route for b in branches])[bo]}
+                 "leaves": np.array([b.leaves_route for b in branches])[bo],
+                 "req_now": [w.get("req_now", math.nan)]}
         if w["same"].any():
             parts |= {"sel": np.flatnonzero(w["same"]), "half": w["half"][w["same"]], "obj_v": w["obj_v"][w["same"]],
                       "leading": ~w["follower"][w["same"]]}
@@ -826,7 +829,8 @@ class RoadMppi:
         a_lat = speed * speed * curv
         terms["comfort"] = cfg.w_lat_acc * torch.relu(a_lat.abs() - cfg.lat_acc_free) ** 2 + cfg.w_accel * acc ** 2
         req = u[..., 1]
-        jerk = torch.diff(req, dim=1, prepend=req[:, :1]) / cfg.dt
+        first = torch.where(torch.isfinite(ci["req_now"]), ci["req_now"], req[:, 0])
+        jerk = torch.diff(req, dim=1, prepend=first[:, None]) / cfg.dt
         terms["comfort"] = terms["comfort"] + cfg.w_jerk * jerk ** 2 + cfg.w_rate * u[..., 0] ** 2
         terms["hitch"] = cfg.w_hitch * torch.relu(hitch.abs() - cfg.hitch_max) ** 2
         # Objects: occupancy (exact time and the C9 margin), headway and rear gap in path coordinates.
@@ -926,7 +930,8 @@ class RoadMppi:
                                    ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["v_ref"],
                                    cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
                                    ci["moving_over"], ci["side"], ci["leaves"], ci["want"][0], ci["times"], ci["v0"][0], so, do, do0,
-                                   ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"], *near)
+                                   ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"],
+                                   ci["req_now"], *near)
         return sum(step.values()), step
 
     # ---- one call --------------------------------------------------------------------------------
@@ -994,6 +999,7 @@ class RoadMppi:
         x0, y0, yaw0, d0 = start if start is not None else (0.0, 0.0, 0.0, delta0)
         s0 = W.to_device([x0, y0, yaw0, float(ego.get("hitch", 0.0))], dev, np.float32)
         init = W.to_device([d0, v0, a0], dev, np.float32)
+        w["req_now"] = self.request_now(now)
         ci = self.cost_inputs(w, br, bo)
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
         total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
@@ -1033,6 +1039,10 @@ class RoadMppi:
         best_terms = part[9].T
         new_means = {(br[i].lateral, br[i].longitudinal): (now, pose, means_np[j]) for j, i in enumerate(live)}
         xy, yaw_m, v_m, d_m, steer, accel = part[2][jc].reshape(n_t, 2), part[3][jc], part[4][jc], part[5][jc], part[6][jc], part[7][jc]
+        held = abs(v0) < cfg.stand_mps and float(np.clip(v_m, 0.0, None).sum()) * cfg.dt < cfg.depart_m
+        if held:
+            accel = np.minimum(accel, 0.0)
+        self.mem.request = (now, accel.copy())
         traj = np.column_stack((xy, yaw_m, v_m))
         controls = {"dt": cfg.dt, "steer": [round(float(x), 5) for x in np.append(steer, steer[-1])],
                     "accel": [round(float(x), 4) for x in accel]}
@@ -1066,10 +1076,22 @@ class RoadMppi:
                      "targets": {f"{x.lateral}/{x.longitudinal}": round(x.line - w["s_front0"], 1) for x in br if x.line is not None},
                      "lines": [[ln.kind, round(ln.s - w["s_front0"], 1), ln.stopped_for, [[round(a, 1), round(e, 1) if math.isfinite(e) else None, k] for a, e, k in ln.windows[:2]]]
                                for ln in w["lines"]],
-                     "crossing": int((~w["same"] & ~w["follower"]).sum()), "branch_terms": self.last_terms}
+                     "crossing": int((~w["same"] & ~w["follower"]).sum()), "branch_terms": self.last_terms, "held": held,
+                     "req_now": None if not math.isfinite(w["req_now"]) else round(w["req_now"], 3)}
         if moved is not None:
             self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
         return {"traj": rows, "lever": b.side, "controls": controls}
+
+    def request_now(self, now):
+        """The last answer's request at now, its step floor(age / dt) as drive_speed applies it, while the answer
+        is at most 1 s old; else NaN."""
+        if self.mem.request is None:
+            return math.nan
+        t, reqs = self.mem.request
+        age = now - t
+        if not 0 < age <= 1.0:
+            return math.nan
+        return float(reqs[min(int(age / self.cfg.dt + 1e-6), len(reqs) - 1)])
 
     def _probe_local(self, scene):
         """The remembered world probe in the ego frame of the scene's pose ([1, 2]), or none ([0, 2])."""
