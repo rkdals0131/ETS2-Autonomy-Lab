@@ -2,6 +2,8 @@
 
 주행 기록(bag)과 런처 로그만으로 주행 중의 이상을 빠짐없이 찾아 목록으로 내고, 해제마다 가장 그럴듯한 이유를 근거와 함께 추정합니다. ROS도 게임도 쓰지 않습니다. 주행이 끝나면 이 도구를 먼저 돌립니다.
 
+> 쓰는 범위(2026-12-09): 신호 정렬, 그림, 해제 앞뒤 로그, GT 사실(차단기 번호·상태·거리, 교통 상자)을 모으는 데 씁니다. "추정 원인" 문장과 문턱(`audit_detect.py` `TH`)은 판정이 아니라 참고이고, 늘리거나 고치지 않습니다. 문제는 원시 신호·그림·로그를 보고 찾습니다([docs/35](../../docs/project/35_remaining_work_plan.md) "자동 판정").
+
 ```
 apps/learn/.venv-cuda/Scripts/python apps/audit/audit.py bridge/recordings/20261201-110804-0631f3b5 --out apps/audit/out/drive3
 apps/learn/.venv-cuda/Scripts/python apps/audit/audit.py bridge/recordings/20261201-010731-6e11b4e7 --out apps/audit/out/drive1 --replay apps/replay/out/drive1-rules
