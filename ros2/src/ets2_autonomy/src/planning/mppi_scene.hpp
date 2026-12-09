@@ -3,6 +3,7 @@
 // apps/learn/mppi): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
 // calls and the planner's MPPI child build it here from the planner's Context and the caller's ego, lanes,
 // objects and their past.
+#include "control/speed_limit_preview.hpp"
 #include "perception/local_map.hpp"
 #include "planning/behavior.hpp"
 #include "planning/low_speed_zone.hpp"
@@ -136,6 +137,17 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
         lights.push_back({round_to(d,.1),l.known?int(l.state):-1,std::isfinite(l.time_remaining_s)?round_to(l.time_remaining_s,.1):-1.0});
     }
     scene["lights"]=std::move(lights);
+    // The followed path's speed limit events to the reach, from the last one the drive axle passed less than
+    // LimitPreviewSettings::hold_m ago (drive_speed's preview holds a passed limit that long): the distance from
+    // the front bumper to where the map's limit starts (negative once passed) and the limit there (m/s, 0 none).
+    auto limits=nlohmann::json::array();
+    const double hold_m=LimitPreviewSettings{}.hold_m;
+    for(const auto& e:w.speed_limits) {
+        const double d=e.s-front_s;
+        if(!(axle_s<e.s+hold_m && d<=settings.route_ahead_m)) continue;
+        limits.push_back({round_to(d,.1),round_to(e.limit_mps,.001)});
+    }
+    scene["speed_limits"]=std::move(limits);
     // The junctions on the followed path within junction_m (the one the truck is in too): the entry's
     // distance from the drive axle, the turn (30 degrees either way), the signs and the conflict points
     // (the highest priority of their other flows).

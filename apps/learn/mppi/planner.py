@@ -588,6 +588,7 @@ class RoadMppi:
             st = self.native.stations(pf, scene, hq[:, o0 + n_o:])
         else:
             st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
+        st.v_ref = W.limit_ahead(st.v_ref, pf.s, scene)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
