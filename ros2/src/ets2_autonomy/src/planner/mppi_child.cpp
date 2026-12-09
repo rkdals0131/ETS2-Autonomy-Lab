@@ -1,4 +1,5 @@
 #include "planner/mppi_child.hpp"
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <filesystem>
@@ -17,6 +18,7 @@ MppiChild::~MppiChild() {
     wake_.notify_all();
     if(process) process->terminate();
     thread_.join();
+    if(process_) process_->terminate();
 }
 
 void MppiChild::offer(nlohmann::json scene,int64_t stamp_ns) {
@@ -48,11 +50,15 @@ nlohmann::json MppiChild::answer_message(const std::string& line,int64_t stamp_n
 }
 
 bool MppiChild::start() {
-    ++counts_.starts;
+    uint64_t starts=0;
+    {
+        std::lock_guard lock(mutex_);
+        starts=++counts_.starts;
+    }
     auto log=settings_.log_file;
-    if(counts_.starts>1) {
+    if(starts>1) {
         const std::filesystem::path p(log);
-        log=(p.parent_path()/(p.stem().string()+"."+std::to_string(counts_.starts)+p.extension().string())).string();
+        log=(p.parent_path()/(p.stem().string()+"."+std::to_string(starts)+p.extension().string())).string();
     }
     try {
         if(const auto dir=std::filesystem::path(log).parent_path();!dir.empty()) std::filesystem::create_directories(dir);
@@ -77,15 +83,16 @@ void MppiChild::run() {
         std::shared_ptr<LineProcess> process;
         {
             std::unique_lock lock(mutex_);
+            if(!process_) {
+                for(int64_t now=clock_();!stop_ && now<next_start_ns_;now=clock_()) wake_.wait_for(lock,std::chrono::nanoseconds(next_start_ns_-now));
+                if(stop_) return;
+                lock.unlock();
+                if(!start()) next_start_ns_=clock_()+int64_t(settings_.restart_s*1e9);
+                continue;
+            }
             wake_.wait(lock,[this] {return stop_ || pending_.has_value();});
             if(stop_) return;
             scene=std::move(*pending_);pending_.reset();
-            process=process_;
-        }
-        if(!process) {
-            if(clock_()<next_start_ns_) continue;
-            if(!start()) {next_start_ns_=clock_()+int64_t(settings_.restart_s*1e9);continue;}
-            std::lock_guard lock(mutex_);
             process=process_;
         }
         const double t=scene.first.value("t",0.0);
