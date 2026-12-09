@@ -4,7 +4,9 @@ Every per-scene array is padded to a fixed size so that one compiled graph serve
 session (one per trailer flag and rig model): the (s, d, cos, sin) field into FIELD_MAX cells per
 side with its true size beside it (lookup clamps to the true border, as grid_sample's border
 padding), the stations to STATIONS_MAX, the branches to BRANCHES_MAX, the same-way hypotheses to
-SAME_MAX, the lines to LINES_MAX rows of line_rows, the occupancy raster always to its full frame count. A scene past a limit goes the eager way (planner.RoadMppi.costs).
+SAME_MAX, the lines to LINES_MAX rows of line_rows, the occupancy raster always to its full frame count,
+the near grid's field to near.NEAR_MAX cells per side with its true size in its meta. A scene past a limit
+goes the eager way (planner.RoadMppi.costs). A scene without a near grid runs the graph without its term.
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import torch
 
 from traj import scorer as SC
 
+from . import near as NR
 from . import road as W
 
 CACHE_DIR = Path(__file__).resolve().parents[1] / "runs" / "torch_cache"
@@ -108,9 +111,9 @@ def line_costs(c, lines, s_p, speed, times):
 
 def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, v_ref,
                cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, leaves, want, times, v0,
-               so, do, do0, half, vo, leading, valid, width0, rear_reach, lines):
+               so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, near_field=None, near_meta=None, near_radius=None):
     """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
-    lines, route): planner.RoadMppi.costs; lines: line_rows. c: the config's
+    lines, route, and near with a near grid): planner.RoadMppi.costs; lines: line_rows. c: the config's
     weights (a planner.Config, constant in the compiled graph); rig: (hitch offset, trailer wheelbase,
     wheelbase, wheelbase per rad^2)."""
     hitch_offset, trailer_wb, wheelbase, wb_per_rad2 = rig.unbind()
@@ -184,8 +187,11 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     route = torch.where(side == 0, torch.zeros_like(target), torch.full_like(target, c.w_change * t_n))
     miss = torch.where(want != 0, side != want, leaves)
     route = route + torch.where(miss, torch.full_like(target, c.w_route_miss), torch.zeros_like(target))
-    return {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
-            "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route}
+    out = {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
+           "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route}
+    if near_field is not None:
+        out["near"] = NR.cost(c, near_field, near_meta, centres, near_radius).sum(1)
+    return out
 
 
 class Fused:
@@ -194,6 +200,7 @@ class Fused:
     def __init__(self, device):
         self.device = torch.device(device)
         self.fn = torch.compile(step_costs, dynamic=False, fullgraph=True)
+        self.near_fn = torch.compile(NR.field, dynamic=False, fullgraph=True)
         self.field = torch.zeros((4, FIELD_MAX, FIELD_MAX), device=self.device)
         self.empty = {}
 
@@ -205,6 +212,10 @@ class Fused:
         _, _, h, w = pf.field.shape
         self.field[:, :h, :w] = pf.field[0]
         return self.field
+
+    def near_field(self, occ, cell):
+        """near.field of a [NEAR_MAX, NEAR_MAX] occupancy buffer."""
+        return self.near_fn(occ, cell)
 
     def raster(self, r, frames):
         """occ and first of raster r with frames frames (an empty raster's single frame as zeros)."""

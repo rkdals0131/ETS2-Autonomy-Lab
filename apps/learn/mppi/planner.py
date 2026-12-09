@@ -20,6 +20,7 @@ lane change starts) and by its longitudinal kind.
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ import torch
 from traj import scorer as SC
 
 from . import fused as FU
+from . import near as NR
 from . import rig as R
 from . import road as W
 
@@ -101,6 +103,15 @@ class Config:
     tractor_circles: int = 6
     trailer_circles: int = 10
     compiled: int = 1              # on CUDA: the step costs through torch.compile (fused.py) when the scene fits
+    # The near grid (near.py): per step with a circle in an obstacle, per m of the circles' summed depth, per
+    # m^2 of each circle's clearance short of near_margin_m.
+    w_near_hit: float = 3000.0
+    w_near_depth: float = 30000.0
+    w_near_margin: float = 100.0
+    near_margin_m: float = 0.3
+    near_clear_m: float = 0.25     # a detour line keeps the widest body half width plus this from obstacles
+    near_lead_m: float = 10.0      # the detour line is reached this far before the first blocked station
+    near_ramp_m: float = 30.0
 
 
 IDM_ACCEL = 1.0
@@ -542,7 +553,8 @@ class RoadMppi:
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
-                "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd}
+                "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd,
+                "near": NR.decode(scene.get("near"))}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -599,6 +611,46 @@ class RoadMppi:
             lon["stop"] = stop_line
         return [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
 
+    def near_grid(self, w, br):
+        """The near grid's field on the device (w["near_field"], w["near_meta"]; in the compiled path's fixed
+        buffer when the grid fits it) and the detour of every lateral target the grid blocks
+        (near.detour_target): the branches' targets move onto the free line, and the corridor widens to hold
+        that line's lane, so the grid and not the lane data bounds the detour. Returns {lateral: offset}."""
+        near, cfg, dev = w["near"], self.cfg, self.device
+        pf, st = w["pf"], w["st"]
+        fixed = self.fused is not None and near.nx <= NR.NEAR_MAX and near.ny <= NR.NEAR_MAX
+        occ = NR.occupancy_tensor(near, dev, NR.NEAR_MAX if fixed else None)
+        fld = self.fused.near_field(occ, near.cell) if fixed else NR.field(occ, near.cell)
+        m = NR.meta(near, dev)
+        w["near_field"], w["near_meta"], w["near_fixed"] = fld, m, fixed
+        targets = {}
+        for b in br:
+            targets.setdefault(b.lateral, b.target)
+        names = list(targets)
+        n_off = len(NR.OFFSETS)
+        d = np.concatenate([np.broadcast_to(NR.OFFSETS, (len(pf.s), n_off)), np.stack([targets[k] for k in names], 1)], 1)
+        normal = np.stack([-np.sin(pf.heading), np.cos(pf.heading)], 1)
+        pts = pf.xy[:, None, :] + d[..., None] * normal[:, None, :]
+        vals = NR.lookup(fld, m, torch.as_tensor(pts, dtype=torch.float32, device=dev)).cpu().numpy()
+        half = max(SC.EGO_WIDTH_M, SC.TRAILER_WIDTH_M) / 2 if w["trailer"] else SC.EGO_WIDTH_M / 2
+        el, er = st.edge_left.copy(), st.edge_right.copy()
+        moved = {}
+        for q, name in enumerate(names):
+            res = NR.detour_target(pf.s, targets[name], vals[:, n_off + q], vals[:, :n_off], NR.OFFSETS, half + cfg.near_clear_m,
+                                   w["s_ego"] - self.rear_reach, float(pf.s[-1]), cfg.near_lead_m, cfg.near_ramp_m, self.rear_reach + 2.0)
+            if res is None:
+                continue
+            new, weight = res
+            for b in br:
+                if b.lateral == name:
+                    b.target = new
+            on = weight > 0
+            el[on] = np.maximum(el[on], new[on] + st.width[on] / 2)
+            er[on] = np.minimum(er[on], new[on] - st.width[on] / 2)
+            moved[name] = float(new[int(np.argmax(weight))])
+        w["st"] = dataclasses.replace(st, edge_left=el, edge_right=er)
+        return moved
+
     # ---- costs -----------------------------------------------------------------------------------
     def cost_inputs(self, w, branches, bo):
         """The costs' per-scene arrays on the device in one upload: per branch [B, N] targets, per
@@ -607,7 +659,9 @@ class RoadMppi:
         n_same = int(w["same"].sum())
         t_last = float(np.float32(w["times"][self.cfg.horizon]))
         rows = FU.line_rows(w["lines"], self.cfg, t_last)
-        fused = self.fused is not None and self.fused.fits(pf, len(branches), n_same) and rows is not None
+        near = w.get("near_field") is not None
+        fused = (self.fused is not None and self.fused.fits(pf, len(branches), n_same) and rows is not None
+                 and (not near or w["near_fixed"]))
         pad = (lambda a, n: np.concatenate([a, np.repeat(a[-1:], n - len(a), 0)])) if fused else (lambda a, n: a)
         tgt = np.stack([b.target for b in branches])
         if fused:
@@ -635,6 +689,8 @@ class RoadMppi:
                       "f_obj_v": np.concatenate([parts.get("obj_v", np.zeros(0)), np.zeros(n_pad)]),
                       "f_leading": np.concatenate([parts.get("leading", np.zeros(0, bool)), np.zeros(n_pad, bool)]),
                       "f_valid": np.arange(FU.SAME_MAX) < n_same, "lines": rows}
+        if near:
+            parts["near_radius"] = w["cover"]["radius"]
         arrays = [np.asarray(v, dtype=np.float64).astype(np.float32) for v in parts.values()]
         flat = torch.as_tensor(np.concatenate([a.reshape(-1) for a in arrays]), device=self.device)
         out = dict(zip(parts, (x.reshape(a.shape) for x, a in zip(torch.split(flat, [a.size for a in arrays]), arrays))))
@@ -747,6 +803,8 @@ class RoadMppi:
             miss = ci["leaves"]
         route = route + torch.where(miss, torch.full((k_n,), cfg.w_route_miss, device=dev), torch.zeros(k_n, device=dev))
         step["route"] = route
+        if w.get("near_field") is not None:
+            step["near"] = NR.cost(cfg, w["near_field"], w["near_meta"], centres, ci["near_radius"]).sum(1)
         total = sum(step.values())
         return total, step
 
@@ -792,11 +850,12 @@ class RoadMppi:
             do0[:n] = w["d_o"][ci["sel"]][:, 0]
         occ, first = self.fused.raster(w["raster"], cfg.horizon + 1)
         cover = w["cover"]
+        near = (w["near_field"], w["near_meta"], ci["near_radius"]) if w.get("near_field") is not None else ()
         step = self.fused.fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
                                    ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["v_ref"],
                                    cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
                                    ci["moving_over"], ci["side"], ci["leaves"], ci["want"][0], ci["times"], ci["v0"][0], so, do, do0,
-                                   ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"])
+                                   ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"], *near)
         return sum(step.values()), step
 
     # ---- one call --------------------------------------------------------------------------------
@@ -817,6 +876,10 @@ class RoadMppi:
         w = self.world(scene)
         clock.mark("world")
         br = self.branches(scene, w)
+        moved = None
+        if w["near"] is not None:
+            moved = self.near_grid(w, br)
+            clock.mark("near")
         pf = w["pf"]
         seeds = tracker_seed(cfg, m, pf, v0, a0, delta0, np.stack([b.target for b in br]),
                              np.array([math.nan if b.line is None else b.line for b in br]), w["st"].v_ref)
@@ -932,6 +995,8 @@ class RoadMppi:
                      "lines": [[ln.kind, round(ln.s - w["s_front0"], 1), ln.stopped_for, [[round(a, 1), round(e, 1) if math.isfinite(e) else None, k] for a, e, k in ln.windows[:2]]]
                                for ln in w["lines"]],
                      "crossing": int((~w["same"] & ~w["follower"]).sum()), "branch_terms": self.last_terms}
+        if moved is not None:
+            self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
         return {"traj": rows, "lever": b.side, "controls": controls}
 
     def _probe_local(self, scene):
@@ -962,17 +1027,20 @@ class RoadMppi:
 
 def warm_scenes():
     """Synthetic scenes that reach every graph a session solves with: with and without a trailer, each
-    once on an empty road and once with a car ahead in the lane, a car crossing at a junction and a
-    light turning red."""
+    once on an empty road, once with a car ahead in the lane, a car crossing at a junction and a
+    light turning red, and once with a near grid (a block across the lane 30 m ahead)."""
     route = [[float(x), 0.0] for x in range(-20, 252, 2)]
     lanes = [{"pts": [[float(x), 0.0] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 0},
              {"pts": [[float(x), 3.5] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": -1},
              {"pts": [[float(x), -3.5] for x in range(150, -62, -2)], "width_m": 3.5, "kind": "road", "rel": None}]
     busy = {"objects": [[35.0, 0.0, 0.0, 6.0, 4.6, 1.9, 0.0, 0, 7], [60.0, -25.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]],
             "lights": [[70.0, 8, 3.0]], "junctions": [{"d_m": 55.0, "turn": "straight", "conflicts": [[60.0, 60.0, 0.0, 0, 1]]}]}
+    block = np.zeros((160, 260), dtype=bool)
+    block[76:84, 180:196] = True
+    blocked = {"objects": [], "lights": [], "junctions": [], "near": NR.encode(block, -15.0, -20.0, 0.0)}
     out = []
     for trailer in ({"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}, {}):
-        for extra in ({"objects": [], "lights": [], "junctions": []}, busy):
+        for extra in ({"objects": [], "lights": [], "junctions": []}, busy, blocked):
             out.append({"t": 0.0, "pose": [0.0, 0.0, 0.0], "route": route, "lanes": lanes, "stop": {"reason": 0, "distance_m": -1.0},
                         "teacher": {"want_side": 0}, **extra,
                         "ego": {"v": 10.0, "a": 0.0, "steer": 0.0, "hitch": 0.0, "set_speed": 15.0, "speed_limit": -1.0, "trailer": trailer}})

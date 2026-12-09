@@ -1,0 +1,151 @@
+"""Unit tests of the near grid (near.py) and its use in the road MPPI. Expected values are worked by hand
+in the comments."""
+import json
+import math
+import os
+import unittest
+
+import numpy as np
+import torch
+
+from . import near as NR
+from . import planner as P
+
+
+def one_cell(i, j, nx=40, ny=40):
+    occ = np.zeros((ny, nx), dtype=bool)
+    occ[j, i] = True
+    return occ
+
+
+class Contract(unittest.TestCase):
+    def test_bit_order(self):
+        # nx 3, ny 2, the obstacle at i 2, j 1: bit 1 x 3 + 2 = 5, most significant first: 0b00000100 = 4,
+        # base64 of the one byte 0x04 is "BA==".
+        occ = np.zeros((2, 3), dtype=bool)
+        occ[1, 2] = True
+        f = NR.encode(occ, 1.0, -2.0, 0.5)
+        self.assertEqual(f["bits"], "BA==")
+        n = NR.decode(json.loads(json.dumps(f)))
+        np.testing.assert_array_equal(n.occupancy(), occ)
+        self.assertEqual((n.x0, n.y0, n.yaw, n.nx, n.ny), (1.0, -2.0, 0.5, 3, 2))
+
+    def test_short_bits_are_no_grid(self):
+        # 3 x 3 cells need 9 bits: one byte is too short.
+        self.assertIsNone(NR.decode({"cell": 0.25, "x": 0, "y": 0, "yaw": 0, "nx": 3, "ny": 3, "bits": "BA=="}))
+        self.assertIsNone(NR.decode(None))
+
+    def test_from_world_places_the_cell(self):
+        # World grid at the origin, cell 0.25, the obstacle at i 60, j 30: centre (15.125, 7.625). The drive
+        # axle at (10, 5) heading 30 degrees: offset (5.125, 2.625), in the ego frame
+        # x = 5.125 cos 30 + 2.625 sin 30 = 5.75088, y = -5.125 sin 30 + 2.625 cos 30 = -0.28917.
+        world = np.zeros((100, 100), dtype=bool)
+        world[30, 60] = True
+        n = NR.decode(NR.from_world(world, 0.0, 0.0, 0.25, (10.0, 5.0, math.radians(30))))
+        j, i = np.argwhere(n.occupancy())[0]
+        c, s = math.cos(n.yaw), math.sin(n.yaw)
+        u, v = (i + 0.5) * n.cell, (j + 0.5) * n.cell
+        self.assertEqual(n.occupancy().sum(), 1)
+        self.assertAlmostEqual(n.x0 + u * c - v * s, 5.75088, places=3)
+        self.assertAlmostEqual(n.y0 + u * s + v * c, -0.28917, places=3)
+
+
+class Field(unittest.TestCase):
+    def test_values_about_one_cell(self):
+        # One obstacle at cell (10, 10) of a grid at the origin: centre (2.625, 2.625). 1.0 m ahead of it the
+        # field is 1.0 - 0.125 = 0.875; at (+0.75, +1.0) it is 1.25 - 0.125 = 1.125; at its centre -0.125.
+        n = NR.decode(NR.encode(one_cell(10, 10), 0.0, 0.0, 0.0))
+        fld = NR.field(NR.occupancy_tensor(n, "cpu"))
+        v = NR.lookup(fld, NR.meta(n, "cpu"), torch.tensor([[3.625, 2.625], [3.375, 3.625], [2.625, 2.625], [-1.0, 2.0]]))
+        np.testing.assert_allclose(v.numpy(), [0.875, 1.125, -0.125, NR.SDF_MAX_M], atol=1e-5)
+
+    def test_rotated_grid_and_buffer(self):
+        # yaw 90 degrees, origin (5, -1): cell (i, j) is centred at (5 - (j + 0.5) 0.25, -1 + (i + 0.5) 0.25),
+        # the obstacle (10, 10) at (2.375, 1.625). The point 1.0 m from it along x, (3.375, 1.625), is the
+        # centre of cell (10, 6): 0.875. The same grid in the corner of a 64-cell buffer gives the same.
+        n = NR.decode(NR.encode(one_cell(10, 10), 5.0, -1.0, math.pi / 2))
+        q = torch.tensor([[3.375, 1.625]])
+        m = NR.meta(n, "cpu")
+        self.assertAlmostEqual(float(NR.lookup(NR.field(NR.occupancy_tensor(n, "cpu")), m, q)[0]), 0.875, places=5)
+        self.assertAlmostEqual(float(NR.lookup(NR.field(NR.occupancy_tensor(n, "cpu", 64)), m, q)[0]), 0.875, places=5)
+
+    def test_cost(self):
+        # Radius 1.0 about the obstacle at (2.625, 2.625): centre 1.0 m off, field 0.875, depth 0.125:
+        # 3000 + 30000 x 0.125 + 100 x (0.3 + 0.125)^2 = 3000 + 3750 + 18.0625 = 6768.0625; 1.25 m off, field 1.125, clearance
+        # 0.125: 100 x 0.175^2 = 3.0625; 1.5 m off, clearance 0.375 > 0.3: 0.
+        n = NR.decode(NR.encode(one_cell(10, 10), 0.0, 0.0, 0.0))
+        fld, m = NR.field(NR.occupancy_tensor(n, "cpu")), NR.meta(n, "cpu")
+        centres = torch.tensor([[[[3.625, 2.625]], [[3.875, 2.625]], [[4.125, 2.625]]]])
+        c = NR.cost(P.Config(), fld, m, centres, torch.tensor([1.0]))
+        np.testing.assert_allclose(c.numpy()[0], [6768.0625, 3.0625, 0.0], rtol=1e-5)
+
+
+def single_lane_scene(near=None):
+    route = [[float(x), 0.0] for x in range(-20, 252, 2)]
+    scene = {"t": 0.0, "pose": [0.0, 0.0, 0.0], "route": route,
+             "lanes": [{"pts": [[float(x), 0.0] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 0, "on_route": True}],
+             "objects": [], "lights": [], "junctions": [], "stop": {"reason": 0, "distance_m": -1.0}, "teacher": {"want_side": 0},
+             "ego": {"v": 5.0, "a": 0.0, "steer": 0.0, "hitch": 0.0, "set_speed": 5.0, "speed_limit": -1.0,
+                     "trailer": {"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}}}
+    if near is not None:
+        scene["near"] = near
+    return scene
+
+
+def gap_grid():
+    """x 0..50, y -10..10 (yaw 0, origin (0, -10)); blocked for x 30-32 below y 1 and above y 6."""
+    occ = np.zeros((80, 200), dtype=bool)
+    occ[0:44, 120:128] = True
+    occ[64:80, 120:128] = True
+    return NR.encode(occ, 0.0, -10.0, 0.0)
+
+
+class Detour(unittest.TestCase):
+    def test_target_moves_into_the_gap(self):
+        # The route line y 0 runs into the block at x 30-32; the gap y 1..6 has the field d - 1 and 6 - d on
+        # the line at d. With the trailer the line must keep 1.275 + 0.25 = 1.525: lines 2.75..4.25 are free,
+        # the largest smallest field 2.5 at d 3.5. At station 31 the lane target is 3.5 and the corridor's
+        # left edge 3.5 + 1.75 = 5.25 (the lane alone gave 1.75).
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        scene = single_lane_scene(gap_grid())
+        mp.solve(scene)
+        self.assertEqual(mp.last["detour"], {"lane": 3.5})
+        self.assertIn("near", mp.last["terms"])
+        mp.trailer_length, mp.rear_reach = 13.6, 0.513 + 13.6 - 1.2
+        w = mp.world(scene)
+        br = mp.branches(scene, w)
+        mp.near_grid(w, br)
+        k = int(round((31 - w["pf"].s[0])))
+        self.assertAlmostEqual(float(br[0].target[k]), 3.5, places=5)
+        self.assertAlmostEqual(float(w["st"].edge_left[k]), 5.25, places=5)
+        self.assertAlmostEqual(float(w["st"].edge_right[k]), -1.75, places=5)
+
+    def test_no_grid_no_term(self):
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.solve(single_lane_scene())
+        self.assertNotIn("near", mp.last["terms"])
+        self.assertNotIn("detour", mp.last)
+
+
+@unittest.skipUnless(os.environ.get("ETS2_SLOW_TESTS") and torch.cuda.is_available(), "CUDA and ETS2_SLOW_TESTS (torch.compile and closed loops)")
+class Slow(unittest.TestCase):
+    def test_compiled_near_term_equals_eager(self):
+        # The same samples' near term through the compiled path (field in the fixed buffer) and the eager one.
+        scene = single_lane_scene(gap_grid())
+        out = {}
+        for compiled in (0, 1):
+            mp = P.RoadMppi(P.Config(samples=256, compiled=compiled), device="cuda", seed=3)
+            mp.solve(scene)
+            out[compiled] = mp.last["branch_terms"]
+        a, b = out[0]["lane/go"], out[1]["lane/go"]
+        self.assertGreater(a["near"], 0.0)
+        self.assertAlmostEqual(a["near"], b["near"], delta=1e-3 * a["near"] + 0.2)
+
+    def test_toll_closed_loop(self):
+        # Through the open left booth (4.0 m) without contact and with the clearance of the zone MPPI's gate
+        # (0.52 m), on the route through it and on the route through the blocked middle booth.
+        from . import road_toll as RT
+        for route in ("open", "blocked"):
+            for trailer in (True, False):
+                r = RT.drive(route, trailer, "cuda")
+                self.assertTrue(r["pass"], r)

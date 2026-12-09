@@ -3,12 +3,14 @@ python -m mppi budget [--next-to-game] [--phase-s 60] [--cycles 3]
 python -m mppi budget-report <folder>
 python -m mppi shadow-budget [--phase-s 60] [--cycles 3]
 python -m mppi warm [--device cuda] [--samples 2048]
+python -m mppi road-toll [--route open blocked] [--trailer 1 0] [--device cuda] [--samples 2048] [--seeds 0]
 
 toll drives the synthetic toll checkpoint in closed loop and prints pass/fail through the left booth,
 the smallest distance of the rig's rectangles to any box and ms per MPPI iteration. budget and
 budget-report measure a 10 Hz GPU MPPI beside the game (budget.py); shadow-budget the planner's own MPPI
 child, paused and resumed (shadow_budget.py). warm solves the road MPPI's warm-up scenes once so that
-the compile cache (fused.CACHE_DIR) holds every graph before a game session.
+the compile cache (fused.CACHE_DIR) holds every graph before a game session. road-toll drives the road
+MPPI through the synthetic toll checkpoint with the near grid (road_toll.py), every route x trailer x seed.
 """
 from __future__ import annotations
 
@@ -43,11 +45,20 @@ def main(argv=None) -> int:
     w = sub.add_parser("warm", help="fill the road MPPI's compile cache")
     w.add_argument("--device", default="cuda")
     w.add_argument("--samples", type=int, default=2048)
+    r = sub.add_parser("road-toll", help="the road MPPI through the synthetic toll checkpoint with the near grid")
+    r.add_argument("--route", nargs="+", choices=("open", "blocked"), default=["open", "blocked"])
+    r.add_argument("--trailer", nargs="+", type=int, choices=(0, 1), default=[1, 0])
+    r.add_argument("--device", default="cuda")
+    r.add_argument("--samples", type=int, default=2048)
+    r.add_argument("--seeds", nargs="+", type=int, default=[0])
+    r.add_argument("--json")
     B.add_parsers(sub)
     SB.add_parser(sub)
     a = ap.parse_args(argv)
     if a.cmd == "warm":
         return warm(a)
+    if a.cmd == "road-toll":
+        return road_toll(a)
     if a.cmd == "shadow-budget":
         return SB.run(a)
     if a.cmd == "budget":
@@ -77,6 +88,24 @@ def main(argv=None) -> int:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1)
     return 0 if passed else 1
+
+
+def road_toll(a) -> int:
+    from . import road_toll as RT
+    if a.device.startswith("cuda"):
+        gpu_guard.refuse_while_game_runs("python -m mppi road-toll --device cuda")
+    torch.set_num_threads(1)
+    out = []
+    for route in a.route:
+        for trailer in a.trailer:
+            for seed in a.seeds:
+                r = RT.drive(route, bool(trailer), a.device, a.samples, seed)
+                print(json.dumps(r), flush=True)
+                out.append(r)
+    if a.json:
+        with open(a.json, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=1)
+    return 0 if all(r["pass"] for r in out) else 1
 
 
 def warm(a) -> int:
