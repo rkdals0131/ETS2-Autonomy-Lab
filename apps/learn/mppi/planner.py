@@ -444,6 +444,13 @@ def route_leaves(s: np.ndarray, own_on: np.ndarray, left_on: np.ndarray, right_o
     return out
 
 
+def wanted_side(scene) -> int:
+    """The planner's wanted side (teacher.want_side) when the planner has a lane there: a scene lane with rel
+    equal to it (its lane files beside the followed one); else 0, the route as with no side wanted."""
+    want = int((scene.get("teacher") or {}).get("want_side", 0))
+    return want if want and any(l.get("rel") == want for l in scene.get("lanes") or []) else 0
+
+
 class SectionClock:
     """Section times of one solve on the wall clock: a section ends when the CPU has issued its work and
     the device has run it. On CUDA each mark records an event; after the answer's transfer (anchor, then
@@ -752,7 +759,7 @@ class RoadMppi:
             n_pad = FU.SAME_MAX - n_same
             _, _, h, wd = pf.field.shape
             k0 = int(np.clip(round((0.0 - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
-            want = int((w["scene"].get("teacher") or {}).get("want_side", 0))
+            want = wanted_side(w["scene"])
             parts |= {"fmeta": [pf.x0, pf.y0, wd, h, pf.cell], "n_st": [len(pf.s)], "s_first": [pf.s[0]], "v0": [w["v0"]], "want": [want],
                       "width0": [st.width[k0]], "rear_reach": [self.rear_reach],
                       "rig": [self.m.hitch_offset_m, self.m.trailer_wheelbase_m, self.m.wheelbase_m, self.m.wheelbase_per_rad2],
@@ -863,9 +870,9 @@ class RoadMppi:
             terms["objects"] = terms["objects"] + cfg.w_rear * (short_r ** 2).amax(-1)
         step = {k: v.sum(1) for k, v in terms.items()}
         step["lines"] = self._line_costs(w, s_p, speed, times, t_n)
-        # Route: lane changes cost; a sample away from the planner's wanted side, or with no side wanted onto
-        # lanes off the route, misses the route.
-        want = int((scene.get("teacher") or {}).get("want_side", 0))
+        # Route: lane changes cost; a sample away from the planner's wanted side (wanted_side), or with no side
+        # wanted onto lanes off the route, misses the route.
+        want = wanted_side(scene)
         side = ci["side"]
         route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
         if want:

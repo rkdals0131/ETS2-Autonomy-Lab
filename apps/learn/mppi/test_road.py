@@ -399,6 +399,11 @@ class Costs(unittest.TestCase):
         self.assertAlmostEqual(float(got[0]), 5000.0, places=3)
         got = self.terms(x, v, branch="right/go", lanes=lanes, teacher={"want_side": 1})["route"]
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
+        # The tree signals for a lane end's merge before the lane is there (no lane file on the left, rel -1;
+        # 00:02:05-08 of drive 20261209-235433): the lane branch stays on the route, 0.
+        lanes = [{**l, "rel": None} if l.get("rel") == -1 else l for l in straight_scene()["lanes"]]
+        got = self.terms(x, v, lanes=lanes, teacher={"want_side": -1})["route"]
+        self.assertAlmostEqual(float(got[0]), 0.0, places=3)
 
     def test_leaving_the_route(self):
         # No side wanted. The truck's lane is on the route; the left lane (y +3.5) is not: a left-branch
