@@ -25,6 +25,8 @@ static_assert(rig_reference_mass_kg==ets2::acc_mass_ref_kg);
 class AccMpc {
 public:
     static constexpr double period_s=.05;
+    // The generated controller's standstill: below it a request of at most 0 gets the HOLD brake.
+    static constexpr double standstill_mps=.1;
     enum Mode : uint8_t {Off,Cruise,Follow,Stop,Hold,Go,Emergency};
     enum Status : uint8_t {Ok,NonFinite};
     struct Input {
@@ -65,7 +67,7 @@ public:
         ets2::AccController::ExtU_ACC_Controller_T u{};
         u.enable=in.enable;u.set_speed_mps=finite(in.set_speed_mps);u.time_gap_s=finite(in.time_gap_s);
         u.ego_speed_mps=finite(in.ego_speed_mps);
-        u.ego_accel_mps2=std::abs(in.ego_speed_mps)<.1?0:finite(in.ego_accel_mps2); // contract: 0 at standstill
+        u.ego_accel_mps2=std::abs(in.ego_speed_mps)<standstill_mps?0:finite(in.ego_accel_mps2); // contract: 0 at standstill
         u.lead_valid=in.lead_valid && std::isfinite(in.lead_gap_m) && std::isfinite(in.lead_speed_mps);
         u.lead_gap_m=u.lead_valid?in.lead_gap_m:0;u.lead_speed_mps=u.lead_valid?in.lead_speed_mps:0;
         u.lead_accel_mps2=u.lead_valid?finite(in.lead_accel_mps2):0;

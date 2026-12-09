@@ -164,6 +164,9 @@ End DriveSession::session(double set_speed) {
     double change_start_offset=0;lane_change_log::Log change_log;
     // MPPI's planned path as LCC's reference while MPPI drives (traj_reference.hpp); whether it was last frame.
     TrajReference mppi_ref;bool mppi_ref_last=false;
+    // MPPI's steering held at a standstill, and LCC's and MPPI's joined where they jump (direct_control.hpp); the
+    // answer and the hold MPPI steered with last frame.
+    DirectHold mppi_hold;SteerJoin steer_join;int64_t mppi_steered_stamp=0;bool mppi_held_last=false;
     // The driver's steering: yields LCC, and ends both when it goes on (lcc_state.hpp).
     DriverSteering driver_stick;
     // Cruise mode: the game's cruise control is still on at arm. A light brake cancels it
@@ -827,7 +830,7 @@ End DriveSession::session(double set_speed) {
             f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;
             f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.drive->steering_applied);
             const auto why=mppi::gate(f,mppi_settings);
-            if(why==mppi::Why::Drives) mppi_now=mppi_state.answer->controls.at(f.answer_age_s);
+            if(why==mppi::Why::Drives) mppi_now=mppi_state.answer->controls.smooth_at(f.answer_age_s);
             const std::string branch=f.answer?mppi_state.answer->branch:std::string();
             if(mppi_state.changed(why)) {
                 if(mppi_now) std::cout<<"MPPI drives: branch "<<branch<<", answer "<<std::lround(f.answer_age_s*1000)<<" ms old"<<std::endl;
@@ -860,7 +863,14 @@ End DriveSession::session(double set_speed) {
             steer_cycle.want(SteerSource::Lcc,steering_target,steering_rate);
         } else if(!steering && steer_out.hold_wheel && lcc && !driver_steering)
             command.steering=float(wheel_hold_input(settings->relative_steering,frame.drive->steering_applied,frame.vehicle->speed_mps));
-        if(mppi_now) steer_cycle.want(SteerSource::Direct,direct_steer(*mppi_now),mppi_now->rate);
+        if(mppi_now) {
+            const auto held=mppi_hold.update(frame.vehicle->speed_mps,direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2),
+                                             frame.drive->steering_applied,AccMpc::standstill_mps);
+            const bool restart=mppi_state.answer->stamp_ns!=mppi_steered_stamp || held.has_value()!=mppi_held_last;
+            mppi_steered_stamp=mppi_state.answer->stamp_ns;mppi_held_last=held.has_value();
+            steer_cycle.want(SteerSource::Direct,held?*held:direct_steer(*mppi_now),held?0:mppi_now->rate,restart);
+            if(held) dbg.mppi["held"]=*held;
+        } else {mppi_hold.reset();mppi_held_last=false;}
         // The PID (speed_pid.hpp); the MPC below replaces its pedals.
         const auto effort=speed_pid.update(speed_target,frame.vehicle->speed_mps,dt,
             {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});
@@ -1082,7 +1092,7 @@ End DriveSession::session(double set_speed) {
             }
             command.gear_up_presses+=zone_up;
         }
-        if(const auto input=steer_cycle.step(eps,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings))) command.steering=float(*input);
+        if(const auto input=steer_cycle.step(eps,steer_join,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings))) command.steering=float(*input);
         // A detour that started this frame replaced MPPI's command: MPPI has handed back (the gate says so from the next frame).
         if(mppi_now && ((room && room->controlling()) || (zone_drive && zone_drive->controlling()))) {
             const auto why=room && room->controlling()?mppi::Why::MakeRoom:mppi::Why::ZoneDetour;

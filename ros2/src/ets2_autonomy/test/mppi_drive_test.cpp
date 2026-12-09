@@ -244,6 +244,126 @@ TEST(SteerCycle,HandBackAndManeuvers) {
     EXPECT_NEAR(eps.target,one_step,1e-12);
 }
 
+TEST(DirectControl,SmoothSteeringHasAContinuousRate) {
+    // Steps 0, 0.1, 0.1, 0 every 0.1 s: slopes per step at the steps 0.1 (first to second), 0.05, -0.05, 0 (the last).
+    DirectControl c;
+    ASSERT_TRUE(c.set(0,.1,{0,.1,.1,0},{.5}));
+    // Halfway through the first: 0.125 * 0.1 + 0.5 * 0.1 - 0.125 * 0.05 = 0.05625, slope -0.25 * 0.1 + 1.5 * 0.1
+    // - 0.25 * 0.05 = 0.1125 per step, 1.125 /s (at() gives 0.05 and 1.0).
+    auto u=c.smooth_at(.05);
+    EXPECT_NEAR(u.steer,.05625,1e-12);EXPECT_NEAR(u.rate,1.125,1e-12);EXPECT_DOUBLE_EQ(u.accel,.5);
+    // At the second step from both sides: 0.1 at 0.05 per step (0.5 /s); at() jumps from 1.0 to 0 there.
+    u=c.smooth_at(.1);
+    EXPECT_NEAR(u.steer,.1,1e-12);EXPECT_NEAR(u.rate,.5,1e-12);
+    u=c.smooth_at(.1-1e-9);
+    EXPECT_NEAR(u.steer,.1,1e-9);EXPECT_NEAR(u.rate,.5,1e-6);
+    // Halfway through the last: 0.5 * 0.1 - 0.125 * 0.05 = 0.04375, slope -1.5 * 0.1 + 0.25 * 0.05 = -0.1375 per step.
+    u=c.smooth_at(.25);
+    EXPECT_NEAR(u.steer,.04375,1e-12);EXPECT_NEAR(u.rate,-1.375,1e-12);
+    // The end at slope 0, as past it.
+    u=c.smooth_at(.3);
+    EXPECT_NEAR(u.steer,0,1e-12);EXPECT_NEAR(u.rate,0,1e-9);
+    u=c.smooth_at(.5);
+    EXPECT_DOUBLE_EQ(u.steer,0);EXPECT_DOUBLE_EQ(u.rate,0);
+}
+
+// The 50 Hz chain of drive_speed's mppi_drive: an answer's smooth steering, held at a standstill (below 0.1 m/s,
+// the ACC's), joined where the command restarts, through VirtualEps (rate limit 0: its target is the command).
+namespace {
+constexpr double frame_dt=.02,standing=.1;
+struct MppiSteer {
+    DirectHold hold;SteerJoin join;VirtualEps eps;int64_t stamp=-1;bool held_last=false;
+    std::optional<double> frame(const DirectControl& c,int64_t answer,double age,double speed,double applied) {
+        const auto now=c.smooth_at(age);
+        const auto held=hold.update(speed,now.accel,applied,standing);
+        const bool restart=answer!=stamp || held.has_value()!=held_last;
+        stamp=answer;held_last=held.has_value();
+        SteerCycle cycle;
+        cycle.want(SteerSource::Lcc,-.3,0);
+        cycle.want(SteerSource::Direct,held?*held:direct_steer(now),held?0:now.rate,restart);
+        return cycle.step(eps,join,applied,speed,frame_dt,{});
+    }
+};
+DirectControl controls(std::vector<double> steer,double accel) {
+    DirectControl c;
+    c.set(0,.1,std::move(steer),{accel});
+    return c;
+}
+} // namespace
+
+TEST(DirectHold,StandingSteeringStaysWhereItIs) {
+    // Standing with the brake request -0.5, answers every 0.1 s at -0.02 and +0.02 in turn, applied 0.05: the target
+    // stays at 0.05 and the input at (0 + 0 * 0.05 + 6.5 * 0) / 0.65 = 0 (no centering at a standstill).
+    MppiSteer m;
+    for(int k=0;k<50;++k) {
+        const double w=(k/5)%2?.02:-.02;
+        const auto u=m.frame(controls({w,w},-.5),k/5,frame_dt*(k%5),0,.05);
+        ASSERT_TRUE(u);
+        EXPECT_DOUBLE_EQ(m.eps.target,.05) << k;EXPECT_DOUBLE_EQ(*u,0) << k;
+    }
+    // A request that starts the truck lets go: the target leaves 0.05 from where it was (0.05, rate 0).
+    (void)m.frame(controls({.02,.02},.5),100,0,0,.05);
+    EXPECT_DOUBLE_EQ(m.eps.target,.05);
+    (void)m.frame(controls({.02,.02},.5),100,frame_dt,0,.05);
+    EXPECT_LT(m.eps.target,.05);
+    // Rolling (0.2 m/s) with the brake request: no hold.
+    EXPECT_FALSE(m.hold.update(.2,-.5,.05,standing));
+    // Standing again with applied 0.03: held there, not at the first 0.05.
+    EXPECT_EQ(m.hold.update(0,-.5,.03,standing),.03);
+    EXPECT_EQ(m.hold.update(0,-.5,.04,standing),.03);
+}
+
+TEST(SteerJoin,NewAnswerBetweenStepsContinues) {
+    // Answer A: 0, 0.05, 0.10, 0.15 (0.5 /s, a straight line); frames at 0.02 s. Answer B, scene at 0.13 s, holds 0.2.
+    const auto a=controls({0,.05,.1,.15},0),b=controls({.2,.2,.2},0);
+    SteerJoin join;SteerJoin::Out last;
+    for(int k=0;k<=7;++k) last=join.update(SteerSource::Direct,a.smooth_at(frame_dt*k).steer,a.smooth_at(frame_dt*k).rate,k==0,frame_dt);
+    EXPECT_NEAR(last.steer,.07,1e-12);EXPECT_NEAR(last.rate,.5,1e-12);
+    // B at 0.16 s (0.03 s old): the command goes on from 0.07 + 0.5 * 0.02 = 0.08 at 0.5 /s instead of jumping to 0.2.
+    auto out=join.update(SteerSource::Direct,b.smooth_at(.03).steer,b.smooth_at(.03).rate,true,frame_dt);
+    EXPECT_NEAR(out.steer,.08,1e-12);EXPECT_NEAR(out.rate,.5,1e-12);
+    // The gap -0.12 closes over max(0.2, 1.5 * 0.12 / 0.83) = 0.217 s, each frame's move within 0.83 /s.
+    for(int n=1;n<=11;++n) {
+        const auto next=join.update(SteerSource::Direct,b.smooth_at(.03+frame_dt*n).steer,b.smooth_at(.03+frame_dt*n).rate,false,frame_dt);
+        EXPECT_LE(std::abs(next.steer-out.steer),applied_steer_rate_max*frame_dt) << n;
+        out=next;
+    }
+    // 0.22 s after B: B's own command.
+    EXPECT_DOUBLE_EQ(out.steer,.2);EXPECT_DOUBLE_EQ(out.rate,0);
+    EXPECT_FALSE(join.joining());
+}
+
+TEST(SteerJoin,HandoversBetweenMppiAndLcc) {
+    VirtualEps eps;SteerJoin join;
+    const auto cycle=[&](std::optional<double> lcc,std::optional<double> direct,double rate,std::optional<double> maneuver) {
+        SteerCycle c;
+        if(lcc) c.want(SteerSource::Lcc,*lcc,0);
+        if(direct) c.want(SteerSource::Direct,*direct,rate);
+        if(maneuver) c.want(SteerSource::Maneuver,*maneuver,0);
+        return c.step(eps,join,.3,0,frame_dt,{});
+    };
+    // MPPI at 0.3 heading up at 0.2 /s, then LCC (0.1): the first LCC frame's target 0.3 + 0.2 * 0.02 = 0.304, the input
+    // (0.2 + 6.5 * (0.304 - 0.3)) / 0.65 at the applied 0.3.
+    (void)cycle(.1,.3,.2,std::nullopt);(void)cycle(.1,.3,.2,std::nullopt);
+    auto u=cycle(.1,std::nullopt,0,std::nullopt);
+    ASSERT_TRUE(u);
+    EXPECT_NEAR(eps.target,.304,1e-12);EXPECT_NEAR(*u,(.2+6.5*.004)/.65,1e-12);
+    // The gap 0.204 closes over max(0.2, 1.5 * 0.204 / 0.83) = 0.369 s: LCC's own after 19 frames.
+    for(int n=1;n<=19;++n) (void)cycle(.1,std::nullopt,0,std::nullopt);
+    EXPECT_DOUBLE_EQ(eps.target,.1);
+    // MPPI takes over at 0.3: it starts from LCC's 0.1.
+    (void)cycle(.1,.3,0,std::nullopt);
+    EXPECT_NEAR(eps.target,.1,1e-12);
+    // A maneuver steps unchanged, and LCC after it too; a cycle without a command forgets the last.
+    (void)cycle(.1,.3,0,-.5);
+    EXPECT_DOUBLE_EQ(eps.target,-.5);
+    (void)cycle(.1,std::nullopt,0,std::nullopt);
+    EXPECT_DOUBLE_EQ(eps.target,.1);
+    EXPECT_FALSE(cycle(std::nullopt,std::nullopt,0,std::nullopt));
+    (void)cycle(std::nullopt,.3,0,std::nullopt);
+    EXPECT_DOUBLE_EQ(eps.target,.3);
+}
+
 TEST(MppiDrive,PlannersLeverWatch) {
     const mppi::Settings s;   // 0.3 s
     mppi::LeverWatch w;
