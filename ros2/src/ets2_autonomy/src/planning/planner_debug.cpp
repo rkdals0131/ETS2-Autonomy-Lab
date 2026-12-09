@@ -255,6 +255,9 @@ nlohmann::json planner_debug(const Context& c) {
         change["drive_speed"]={{"request",w.change_request},{"active",w.change_active},{"interrupted",w.change_interrupted}};
     if(std::isfinite(c.slow.since)) change["slow_lead_s"]=num(w.t-c.slow.since,1);
     if(std::isfinite(c.keep_right.since)) change["keep_right_s"]=num(w.t-c.keep_right.since,1);
+    // Why KeepRightReady did not hold this tick: its failed condition, or "not reached" (a branch above won).
+    if(c.keep_right.last!=w.t) change["keep_right_failed"]="not reached";
+    else if(!c.keep_right.failed.empty()) change["keep_right_failed"]=c.keep_right.failed;
     if(c.junction_side) change["junction_signal"]=c.junction_side;
     if(c.policy!="off") change["policy"]={{"mode",c.policy},{"side",c.policy_side},{"ready",c.policy_ready}};
     out["lane_change"]=std::move(change);

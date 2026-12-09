@@ -24,10 +24,12 @@ namespace planning {
 // Returning to the right lane after overtaking (KeepRightReady, keep_right_ready below): no vehicle
 // slower than the set speed less the overtake margin within range_m ahead in the right lane, and
 // the conditions true continuously for hold_s. since: when they began to hold; last: the last tick
-// the node was reached (a gap restarts the hold).
+// the node was reached (a gap restarts the hold); failed: the condition that failed at that tick
+// (keep_right_ready's names; "hold": all true for less than hold_s), "" when it held.
 struct KeepRight {
     double range_m=150,hold_s=6;
     double since=NAN,last=NAN;
+    std::string failed;
 };
 
 struct Context {
