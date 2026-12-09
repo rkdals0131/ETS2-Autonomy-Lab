@@ -326,11 +326,13 @@ class Branches(unittest.TestCase):
 class Costs(unittest.TestCase):
     device = "cpu"
 
-    def terms(self, xs, speeds, v0=0.0, branch="lane/go", **extra):
+    def terms(self, xs, speeds, v0=0.0, branch="lane/go", lane_change=None, **extra):
         """Per-term sums for samples moving straight along the lane: axle x [K, 80] and speeds [K, 80]."""
         mp = P.RoadMppi(P.Config(samples=64), device=self.device, graph=False)
         sc = straight_scene(**extra)
         sc["ego"]["v"] = v0
+        if lane_change:
+            sc["ego"]["lane_change"] = lane_change
         mp.trailer_length = 13.6
         mp.rear_reach = mp.m.hitch_offset_m + 13.6 - P.SC.TRAILER_FRONT_M
         w = mp.world(sc)
@@ -391,14 +393,24 @@ class Costs(unittest.TestCase):
         self.assertGreaterEqual(float(self.terms(stand, still, branch="lane/stop", objects=near, stop=sign)["objects"][0]), 3000.0)
 
     def test_route_miss(self):
-        # The planner wants the right lane (a same-direction lane at y -3.5): a lane-branch sample misses the
-        # route, 5000 once; a right-branch sample pays the lane change, 2 x 80 = 160.
+        # The planner wants the right lane (a same-direction lane at y -3.5) and its lane change has started
+        # (execute to the right): a lane-branch sample misses the route, 5000 once; a right-branch sample pays
+        # the lane change, 2 x 80 = 160.
         lanes = straight_scene()["lanes"][:2] + [{"pts": [[x, -3.5] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 1}]
         x, v = [np.zeros(80)], [np.zeros(80)]
-        got = self.terms(x, v, lanes=lanes, teacher={"want_side": 1})["route"]
+        moving = {"state": "execute", "side": 1}
+        got = self.terms(x, v, lanes=lanes, teacher={"want_side": 1}, lane_change=moving)["route"]
         self.assertAlmostEqual(float(got[0]), 5000.0, places=3)
-        got = self.terms(x, v, branch="right/go", lanes=lanes, teacher={"want_side": 1})["route"]
+        got = self.terms(x, v, branch="right/go", lanes=lanes, teacher={"want_side": 1}, lane_change=moving)["route"]
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
+        # The same want while the lane change signals or waits for its gap (00:00:23.6 of drive 20261209-235433:
+        # MPPI's left branch 0.1 s after "signalling", over the lane line 2 s after the turn signal): the lane
+        # branch is the route, 0; the right branch misses it, 160 + 5000.
+        for state in ({"state": "signal", "side": 1}, {"state": "wait_gap", "side": 1}, None):
+            got = self.terms(x, v, lanes=lanes, teacher={"want_side": 1}, lane_change=state)["route"]
+            self.assertAlmostEqual(float(got[0]), 0.0, places=3)
+            got = self.terms(x, v, branch="right/go", lanes=lanes, teacher={"want_side": 1}, lane_change=state)["route"]
+            self.assertAlmostEqual(float(got[0]), 5160.0, places=3)
         # The tree signals for a lane end's merge before the lane is there (no lane file on the left, rel -1;
         # 00:02:05-08 of drive 20261209-235433): the lane branch stays on the route, 0.
         lanes = [{**l, "rel": None} if l.get("rel") == -1 else l for l in straight_scene()["lanes"]]

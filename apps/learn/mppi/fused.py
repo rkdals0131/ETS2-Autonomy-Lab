@@ -110,7 +110,7 @@ def line_costs(c, lines, s_p, speed, times):
 
 
 def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, v_ref,
-               cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, leaves, want, times, v0,
+               cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, miss, times, v0,
                so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, req_now, near_field=None, near_meta=None, near_radius=None):
     """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
     lines, route, and near with a near grid): planner.RoadMppi.costs; lines: line_rows; req_now [1]: the request
@@ -187,7 +187,6 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     short_r = torch.where(beside & ~ahead & other_lane & moving_over[:, None, None], torch.relu(need_r - rear), torch.zeros_like(rear))
     objects = objects + c.w_rear * (short_r ** 2).amax(-1)
     route = torch.where(side == 0, torch.zeros_like(target), torch.full_like(target, c.w_change * t_n))
-    miss = torch.where(want != 0, side != want, leaves)
     route = route + torch.where(miss, torch.full_like(target, c.w_route_miss), torch.zeros_like(target))
     out = {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
            "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route}

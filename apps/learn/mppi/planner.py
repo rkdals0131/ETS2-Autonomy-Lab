@@ -452,6 +452,33 @@ def wanted_side(scene) -> int:
     return want if want and any(l.get("rel") == want for l in scene.get("lanes") or []) else 0
 
 
+def change_under_way(scene, side) -> bool:
+    """The planner's lane change to side has started (ego.lane_change: its state machine in execute, the
+    executor moving over); before, it signals and waits for its signal time and gap."""
+    lc = (scene.get("ego") or {}).get("lane_change") or {}
+    return lc.get("state") == "execute" and int(lc.get("side", 0)) == side
+
+
+def route_misses(scene, branches) -> np.ndarray:
+    """Per branch: whether it misses the route. With a wanted side (wanted_side) whose lane change is under way
+    (change_under_way), every branch but that side's; while that change has not started, every branch off the
+    lane (the lane is kept while the change signals and waits); with no side wanted, the branches onto lanes
+    off the route (Branch.leaves_route)."""
+    want = wanted_side(scene)
+    side = np.array([b.side for b in branches])
+    if want and change_under_way(scene, want):
+        return side != want
+    if want:
+        return side != 0
+    return np.array([b.leaves_route for b in branches])
+
+
+def answer_lever(scene, side) -> int:
+    """The answer's lever: the chosen branch's side, or on the lane the wanted side (wanted_side), so that the
+    lane change it waits for is asked (its signal, then the executor's start)."""
+    return side if side else wanted_side(scene)
+
+
 class SectionClock:
     """Section times of one solve on the wall clock: a section ends when the CPU has issued its work and
     the device has run it. On CUDA each mark records an event; after the answer's transfer (anchor, then
@@ -753,7 +780,7 @@ class RoadMppi:
                  "has_line": np.array([b.line is not None for b in branches])[bo],
                  "moving_over": np.array([b.side != 0 for b in branches])[bo],
                  "side": np.array([b.side for b in branches])[bo],
-                 "leaves": np.array([b.leaves_route for b in branches])[bo],
+                 "miss": route_misses(w["scene"], branches)[bo],
                  "req_now": [w.get("req_now", math.nan)]}
         if w["same"].any():
             parts |= {"sel": np.flatnonzero(w["same"]), "half": w["half"][w["same"]], "obj_v": w["obj_v"][w["same"]],
@@ -762,8 +789,7 @@ class RoadMppi:
             n_pad = FU.SAME_MAX - n_same
             _, _, h, wd = pf.field.shape
             k0 = int(np.clip(round((0.0 - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
-            want = wanted_side(w["scene"])
-            parts |= {"fmeta": [pf.x0, pf.y0, wd, h, pf.cell], "n_st": [len(pf.s)], "s_first": [pf.s[0]], "v0": [w["v0"]], "want": [want],
+            parts |= {"fmeta": [pf.x0, pf.y0, wd, h, pf.cell], "n_st": [len(pf.s)], "s_first": [pf.s[0]], "v0": [w["v0"]],
                       "width0": [st.width[k0]], "rear_reach": [self.rear_reach],
                       "rig": [self.m.hitch_offset_m, self.m.trailer_wheelbase_m, self.m.wheelbase_m, self.m.wheelbase_per_rad2],
                       "f_half": np.concatenate([parts.get("half", np.zeros((0, 2))), np.zeros((n_pad, 2))]),
@@ -775,7 +801,7 @@ class RoadMppi:
         arrays = [np.asarray(v, dtype=np.float64).astype(np.float32) for v in parts.values()]
         flat = W.to_device(np.concatenate([a.reshape(-1) for a in arrays]), self.device)
         out = dict(zip(parts, (x.reshape(a.shape) for x, a in zip(torch.split(flat, [a.size for a in arrays]), arrays))))
-        for k in ("has_line", "moving_over", "leaves", "leading", "f_leading", "f_valid"):
+        for k in ("has_line", "moving_over", "miss", "leading", "f_leading", "f_valid"):
             if k in out:
                 out[k] = out[k] > 0.5
         if "sel" in out:
@@ -874,16 +900,10 @@ class RoadMppi:
             terms["objects"] = terms["objects"] + cfg.w_rear * (short_r ** 2).amax(-1)
         step = {k: v.sum(1) for k, v in terms.items()}
         step["lines"] = self._line_costs(w, s_p, speed, times, t_n)
-        # Route: lane changes cost; a sample away from the planner's wanted side (wanted_side), or with no side
-        # wanted onto lanes off the route, misses the route.
-        want = wanted_side(scene)
+        # Route: lane changes cost; a sample on a branch that misses the route (route_misses) pays the miss.
         side = ci["side"]
         route = torch.where(side == 0, torch.zeros(k_n, device=dev), torch.full((k_n,), cfg.w_change * t_n, device=dev))
-        if want:
-            miss = side != want
-        else:
-            miss = ci["leaves"]
-        route = route + torch.where(miss, torch.full((k_n,), cfg.w_route_miss, device=dev), torch.zeros(k_n, device=dev))
+        route = route + torch.where(ci["miss"], torch.full((k_n,), cfg.w_route_miss, device=dev), torch.zeros(k_n, device=dev))
         step["route"] = route
         if w.get("near_field") is not None:
             step["near"] = NR.cost(cfg, w["near_field"], w["near_meta"], centres, ci["near_radius"]).sum(1)
@@ -936,7 +956,7 @@ class RoadMppi:
         step = self.fused.fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
                                    ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["v_ref"],
                                    cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
-                                   ci["moving_over"], ci["side"], ci["leaves"], ci["want"][0], ci["times"], ci["v0"][0], so, do, do0,
+                                   ci["moving_over"], ci["side"], ci["miss"], ci["times"], ci["v0"][0], so, do, do0,
                                    ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"],
                                    ci["req_now"], *near)
         return sum(step.values()), step
@@ -1091,7 +1111,7 @@ class RoadMppi:
                      "req_now": None if not math.isfinite(w["req_now"]) else round(w["req_now"], 3)}
         if moved is not None:
             self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
-        return {"traj": rows, "lever": b.side, "controls": controls}
+        return {"traj": rows, "lever": answer_lever(scene, b.side), "controls": controls}
 
     def request_now(self, now):
         """The last answer's request at now, its step floor(age / dt) as drive_speed applies it, while the answer
