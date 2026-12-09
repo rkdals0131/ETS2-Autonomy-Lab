@@ -45,6 +45,9 @@ JUNCTION_ROOM_M = 3.0
 LANE_WIDTH_DEFAULT_M = 3.5
 LAT_ACCEL_MAX = 1.5
 PREVIEW_DECEL = 1.0
+# The game changes its speed limit 0.8 to 1.8 m before the map's position of the sign (two drives,
+# bridge/map_lane_provider README): the drive_speed preview's sdk_lead_m.
+LIMIT_SDK_LEAD_M = 2.0
 RASTER_CELL_M = 0.5
 RASTER_X = (-40.0, 240.0)
 RASTER_Y = (-100.0, 100.0)
@@ -395,6 +398,30 @@ class Stations:
         for k in range(n - 2, -1, -1):
             v[k] = min(v[k], math.sqrt(v[k + 1] ** 2 + 2 * PREVIEW_DECEL * STATION_M))
         return Stations(width, left, right, edge_left, edge_right, junction, v, covered, on[0], on[1], on[-1])
+
+
+def limit_ahead(v_ref, s, scene):
+    """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) with the scene's speed_limits
+    ahead: from a limit's station (the front bumper LIMIT_SDK_LEAD_M before its map position) to the next one, at
+    most min(set speed, that limit) (a limit 0 lowers nothing), and before it slowing at PREVIEW_DECEL. A new
+    array; v_ref itself when the scene has none."""
+    rows = [r for r in scene.get("speed_limits") or [] if len(r) >= 2]
+    if not rows:
+        return v_ref
+    v_set = float((scene.get("ego") or {}).get("set_speed", 13.9))
+    s = np.asarray(s, dtype=np.float64)
+    cap = np.full(len(s), np.inf)
+    rows = sorted((float(d) - LIMIT_SDK_LEAD_M, float(lim)) for d, lim, *_ in rows)
+    for k, (start, lim) in enumerate(rows):
+        end = rows[k + 1][0] if k + 1 < len(rows) else np.inf
+        if lim > 0:
+            cap[(s >= start) & (s < end)] = min(v_set, lim)
+    if not np.isfinite(cap).any():
+        return v_ref
+    v = np.minimum(np.asarray(v_ref, dtype=np.float64), cap)
+    # v_k^2 <= v_j^2 + 2 a (s_j - s_k) for every j >= k: the suffix minimum of v_j^2 + 2 a s_j.
+    reach = np.minimum.accumulate((v ** 2 + 2 * PREVIEW_DECEL * s)[::-1])[::-1]
+    return np.minimum(v, np.sqrt(np.maximum(reach - 2 * PREVIEW_DECEL * s, 0.0)))
 
 
 def lane_points(scene):
