@@ -70,6 +70,33 @@ TEST(EgoSweep,WhereThePathLeavesItsLane) {
     EXPECT_NEAR(unknown.leave_s,w.leave_s,.6);
 }
 
+// A junction curve that comes in from the left and ends in the lane beside the own one, going its way (as the
+// curves from the north at prefab 55b13bd36c270000, 2026-12-10 03:09: all 70 cars on them left the junction in
+// the left lane, 3.6-4.5 m left of the truck's lane centre). The body reaching 2.75 m left into its band is
+// beside that lane's traffic; the same curve carried on across the own lane is a crossing.
+TEST(EgoSweep,ACurveIntoTheLaneBesideIsNotACrossing) {
+    Case c;
+    c.scene=pr::SceneSpace{};
+    std::vector<std::array<double,2>> beside,across;
+    for(int k=0;k<=9;++k) {
+        const double a=pi/2*k/9;
+        beside.push_back({70-10*std::cos(a),14.5-10*std::sin(a)});
+    }
+    across=beside;
+    for(double x=72;x<=82;x+=2) across.push_back({x,4.5-(x-70)*1.2});
+    const auto spaces=[&](const std::vector<std::array<double,2>>& curve) {
+        c.scene.junction={curve};
+        std::map<pr::Space,int> n;
+        for(const auto& st:c.sweep().stations) ++n[st.space];
+        return n;
+    };
+    auto n=spaces(beside);
+    EXPECT_GT(n[pr::Space::SameWay],0);
+    EXPECT_EQ(n[pr::Space::Junction],0);
+    n=spaces(across);
+    EXPECT_GT(n[pr::Space::Junction],0);
+}
+
 TEST(Predict,MovingStandingParkedYielding) {
     std::vector<pr::Actor> actors;
     auto a=[](uint64_t id,double x,double y,double yaw,double speed,uint8_t kind=pr::VehicleKind) {

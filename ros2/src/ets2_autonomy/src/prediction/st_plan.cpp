@@ -28,6 +28,7 @@ namespace prediction {
 std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right right,double contact_margin_m,
                                             const EgoNow* now,double follower_cos) {
     std::vector<StConflict> out;
+    const double alongside_cos=std::cos(SceneSpace::aligned_deg*std::numbers::pi/180);
     struct Body {std::size_t i;detail::Obb tractor,trailer;bool trailer_ok;double x0,y0,x1,y1;};
     std::vector<Body> bodies;
     double x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
@@ -62,6 +63,14 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
         bool open=false;StConflict c;double last_t=0;
         const auto close=[&] {if(open) {c.t_out=last_t;c.margin_s=std::min(p.margin_max_s,p.margin_s+p.margin_per_s*c.t_in);out.push_back(c);open=false;}};
         const bool moving=h.source!=Source::Standing && now && now->valid;
+        // Queued behind the truck in its own lane: in the own band behind the body's rear end, going the own lane's way.
+        if(moving && !h.boxes.empty()) {
+            const auto& b0=h.boxes.front();
+            const auto [off,ko]=w.own_offset(b0.x,b0.y,w.own_hint.empty()?0:w.own_hint.front());
+            const detail::Obb& rear=now->trailer_ok?now->trailer:now->tractor;
+            const double along=(b0.x-rear.cx)*rear.ux+(b0.y-rear.cy)*rear.uy;
+            if(std::isfinite(off) && std::abs(off)+a->width/2<=w.own_half_m && along<-rear.hl && std::cos(double(b0.yaw)-w.own[ko][2])>=follower_cos) continue;
+        }
         for(const auto& box:h.boxes) {
             // Behind the truck: its own box meets the truck's body now first (the header's rule).
             if(moving) {
@@ -86,12 +95,14 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
                         if(!detail::overlap(ob,b.tractor) && !(b.trailer_ok && detail::overlap(ob,b.trailer))) continue;
                         // The box (not grown) reaches out of the own band: not a lead in the own lane.
                         const auto [off,ko]=w.own_offset(box.x,box.y,w.own_hint.size()>b.i?w.own_hint[b.i]:0);
+                        const auto& st=w.stations[b.i];
                         if(std::isfinite(off)) {
                             const double phi=double(box.yaw)-w.own[ko][2];
                             const double ext=std::abs(std::sin(phi))*a->length/2+std::abs(std::cos(phi))*a->width/2;
                             if(std::abs(off)+ext<=w.own_half_m) continue;
+                            // A lane of the same direction: only a box going the own lane's way is alongside.
+                            if(st.space==Space::SameWay && !(std::cos(phi)>alongside_cos)) continue;
                         }
-                        const auto& st=w.stations[b.i];
                         if(!hit) space=st.space;
                         hit=true;lo=std::min(lo,st.s);hi_s=std::max(hi_s,st.s);
                     }
@@ -111,7 +122,12 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
             const auto n=h.boxes.size();
             return n>=2 && std::hypot(h.boxes[n-1].x-h.boxes[n-2].x,h.boxes[n-1].y-h.boxes[n-2].y)<1e-3;
         };
-        if(open && stands()) {
+        if(open && stands() && h.source!=Source::Standing && c.space==Space::SameWay) {
+            // A lane of the same direction: the cell ends where the vehicle comes to a stand in it.
+            std::size_t k=h.boxes.size()-1;
+            while(k>0 && std::hypot(h.boxes[k-1].x-h.boxes.back().x,h.boxes[k-1].y-h.boxes.back().y)<1e-3) --k;
+            last_t=std::max(c.t_in,double(h.boxes[k].t));
+        } else if(open && stands()) {
             last_t=INFINITY;
             if(!h.boxes.empty()) {
                 const auto& box=h.boxes.back();
