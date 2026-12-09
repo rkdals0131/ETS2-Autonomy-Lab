@@ -87,7 +87,8 @@ bool keep_right_ready(Context& c,double route_range) {
     if(!w.acc) return fail("acc off");
     if(!w.right) return fail("no right lane");
     if(!lane_beside_problem(w,*w.right,1,1,k.range_m).empty()) return fail("right lane not beside");   // as LaneFree: the change and its range
-    if(!gap_problem(w,*w.right).empty()) return fail("right gap");
+    // Its own change waits for the gap in WaitGap with the signal on, as a route change does.
+    if(!own && !gap_problem(w,*w.right).empty()) return fail("right gap");
     if(slower_vehicle_ahead(w,*w.right,k.range_m,w.set_speed-c.slow.margin_mps)) return fail("slower vehicle in the right lane");
     if(route_side(w,route_range)<0) return fail("route wants the left");
     // Not into a lane that misses the route's exit nearer than this one (as the overtake's RouteAllows,

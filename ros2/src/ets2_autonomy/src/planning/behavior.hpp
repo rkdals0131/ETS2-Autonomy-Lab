@@ -184,7 +184,8 @@ inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 // vehicle slower than the set speed less the overtake margin (SlowLead's) is within
 // keep_right.range_m ahead of the front bumper in the right lane, and the route does not want a
 // lane to the left within route_range. Its own lane change keeps it holding through Signal and
-// WaitGap (the conditions still checked, the hold not) and Execute; after it (Done, Abort) it
+// WaitGap (the conditions still checked but the gap, which the state machine's WaitGap waits for; the
+// hold not) and Execute; after it (Done, Abort) it
 // fails once so the state machine goes back to Idle, and the hold starts again. A tick in which the
 // node is not reached (a branch above won) restarts the hold.
 bool keep_right_ready(Context& c,double route_range);
