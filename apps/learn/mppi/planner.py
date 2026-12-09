@@ -217,34 +217,38 @@ def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u:
 
 class GraphedRollout:
     """rollout() for a fixed sample count on CUDA, captured once per (model, trailer) as a CUDA graph:
-    the step loop of the hitch is hundreds of small kernels."""
+    the step loop of the hitch is hundreds of small kernels. The last KEEP captures are kept."""
+    KEEP = 4
 
     def __init__(self, cfg: Config, device):
         self.cfg, self.device = cfg, torch.device(device)
-        self.key = None
+        self.graphs = {}
         self.lag_m = lag_matrix(cfg, cfg.horizon, self.device)
 
     def __call__(self, m: R.RigModel, s0, init, u, trailer):
         if self.device.type != "cuda":
             return rollout(self.cfg, m, s0, init, u, trailer, self.lag_m)
         key = (m, trailer, tuple(u.shape))
-        if key != self.key:
-            self.s0, self.init, self.u = s0.clone(), init.clone(), u.clone()
+        if key not in self.graphs:
+            if len(self.graphs) >= self.KEEP:
+                self.graphs.pop(next(iter(self.graphs)))
+            buf = (s0.clone(), init.clone(), u.clone())
             side = torch.cuda.Stream()
             side.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(side):
                 for _ in range(2):
-                    rollout(self.cfg, m, self.s0, self.init, self.u, trailer, self.lag_m)
+                    rollout(self.cfg, m, *buf, trailer, self.lag_m)
             torch.cuda.current_stream().wait_stream(side)
-            self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self.graph):
-                self.out = rollout(self.cfg, m, self.s0, self.init, self.u, trailer, self.lag_m)
-            self.key = key
-        self.s0.copy_(s0)
-        self.init.copy_(init)
-        self.u.copy_(u)
-        self.graph.replay()
-        return self.out
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                out = rollout(self.cfg, m, *buf, trailer, self.lag_m)
+            self.graphs[key] = (buf, graph, out)
+        (b_s0, b_init, b_u), graph, out = self.graphs[key]
+        b_s0.copy_(s0)
+        b_init.copy_(init)
+        b_u.copy_(u)
+        graph.replay()
+        return out
 
 
 # ---- Seed providers -------------------------------------------------------------------------------
@@ -376,6 +380,55 @@ class Branch:
     leaves_route: bool = False    # a side branch from a lane on the route to lanes that are not
 
 
+class SectionClock:
+    """Section times of one solve on the wall clock: a section ends when the CPU has issued its work and
+    the device has run it. On CUDA each mark records an event; after the answer's transfer (anchor, then
+    synced) every event has run, and a mark's device end is the transfer's return minus the device time
+    from the mark to the anchor. No synchronization is added. sync=True synchronizes at every mark
+    instead (the reference the event split is checked against). <name>_cpu: the CPU's time from the
+    last mark to this one (its own work, and any wait inside the section for the device)."""
+
+    def __init__(self, device, sync=False):
+        self.cuda = device.type == "cuda"
+        self.sync = sync and self.cuda
+        self.t0 = time.perf_counter()
+        self.marks = []
+        self.anchor_ev = self.t_sync = None
+
+    def _event(self):
+        if not self.cuda or self.sync:
+            return None
+        ev = torch.cuda.Event(enable_timing=True)
+        ev.record()
+        return ev
+
+    def mark(self, name):
+        if self.sync:
+            torch.cuda.synchronize()
+        self.marks.append((name, time.perf_counter(), self._event()))
+
+    def anchor(self):
+        self.anchor_ev = self._event()
+
+    def synced(self):
+        self.t_sync = time.perf_counter()
+
+    def ms(self, last="post"):
+        t_end = time.perf_counter()
+        out, prev, prev_t = {}, self.t0, self.t0
+        for name, t, ev in self.marks:
+            end = t
+            if ev is not None and self.anchor_ev is not None:
+                end = max(end, self.t_sync - ev.elapsed_time(self.anchor_ev) / 1e3)
+            end = max(end, prev)
+            out[name] = (end - prev) * 1e3
+            out[name + "_cpu"] = (t - prev_t) * 1e3
+            prev, prev_t = end, t
+        out[last] = (t_end - prev) * 1e3
+        out["total"] = (t_end - self.t0) * 1e3
+        return out
+
+
 @dataclass
 class Memory:
     branch: tuple | None = None   # (lateral, longitudinal)
@@ -396,6 +449,19 @@ class RoadMppi:
         self.providers = [NominalProvider(), GeometricProvider()] if providers is None else list(providers)
         self.roll = GraphedRollout(self.cfg, self.device) if graph else (lambda m, s0, init, u, tr: rollout(self.cfg, m, s0, init, u, tr))
         self.fused = FU.Fused(self.device) if self.cfg.compiled and self.device.type == "cuda" else None
+        self.sync_sections = False
+
+    def warm(self):
+        """Solves warm_scenes() so that the first real scene finds every compiled and captured graph ready;
+        the random state, the rig model and the memory are restored afterwards, so later answers are the
+        same as without it. Returns the seconds it took."""
+        t0 = time.perf_counter()
+        gen, model = self.gen.get_state(), self.m
+        for scene in warm_scenes():
+            self.solve(scene)
+        self.gen.set_state(gen)
+        self.m, self.mem, self.last = model, Memory(), {}
+        return time.perf_counter() - t0
 
     def sample_bases(self, br, ctx, kept):
         """The samples' mean sequences [K, T, 2], branches [K] and noise-free flags [K]: the providers'
@@ -736,7 +802,7 @@ class RoadMppi:
     # ---- one call --------------------------------------------------------------------------------
     def solve(self, scene):
         cfg, m, dev = self.cfg, self.m, self.device
-        t0 = time.perf_counter()
+        clock = SectionClock(dev, self.sync_sections)
         ego = scene.get("ego") or {}
         v0, a0 = float(ego.get("v", 0.0)), float(ego.get("a", 0.0))
         delta0 = float(ego.get("steer", 0.0))
@@ -749,12 +815,12 @@ class RoadMppi:
             self.trailer_length = 13.6
         self.rear_reach = m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M
         w = self.world(scene)
-        t_world = time.perf_counter()
+        clock.mark("world")
         br = self.branches(scene, w)
         pf = w["pf"]
         seeds = tracker_seed(cfg, m, pf, v0, a0, delta0, np.stack([b.target for b in br]),
                              np.array([math.nan if b.line is None else b.line for b in br]), w["st"].v_ref)
-        t_seed = time.perf_counter()
+        clock.mark("seed")
         n_b = len(br)
         per = max(8, cfg.samples // n_b)
         now = float(scene.get("t", 0.0))
@@ -796,7 +862,7 @@ class RoadMppi:
         ci = self.cost_inputs(w, br, bo)
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
         total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
-        t_cost = time.perf_counter()
+        clock.mark("rollout_cost")
         # Per branch: softmax weights over its samples (temperature x the spread to its tenth cheapest), then
         # every branch's weighted inputs, poses, speed, front angle and terms in one batched product and one transfer.
         valid = rows >= 0
@@ -816,7 +882,10 @@ class RoadMppi:
         ds = per_t[..., 7]
         out = torch.cat((c_min[:, None], per_t[..., :2].reshape(n_l, -1), per_t[..., 2:4].reshape(n_l, -1),
                          torch.atan2(per_t[..., 4], per_t[..., 5]), per_t[..., 6], ds, ds / WHEEL_PER_APPLIED,
-                         per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:]), 1).cpu().numpy()
+                         per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:]), 1)
+        clock.anchor()
+        out = out.cpu().numpy()
+        clock.synced()
         o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s])
         part = [out[:, o[q]:o[q + 1]] for q in range(len(o) - 1)]
         best_b = np.full(n_b, math.inf)
@@ -852,12 +921,11 @@ class RoadMppi:
         for t in range(cfg.out_step - 1, cfg.horizon, cfg.out_step):
             rows.append([round((t + 1) * cfg.dt, 3), round(float(traj[t, 0]), 3), round(float(traj[t, 1]), 3), round(float(traj[t, 2]), 4),
                          round(max(0.0, float(traj[t, 3])), 3)])
-        t_end = time.perf_counter()
+        ms = clock.ms()
         self.last_terms = {f"{br[i].lateral}/{br[i].longitudinal}": {k: round(float(best_terms[n, j]), 1) for n, k in enumerate(step)}
                            for j, i in enumerate(live)}
         self.last = {"branch": f"{b.lateral}/{b.longitudinal}", "branches": {f"{x.lateral}/{x.longitudinal}": round(float(c_), 1) for x, c_ in zip(br, best_b)},
-                     "terms": {k: round(v, 1) for k, v in terms.items()}, "ms": {"world": (t_world - t0) * 1e3, "seed": (t_seed - t_world) * 1e3,
-                     "rollout_cost": (t_cost - t_seed) * 1e3, "total": (t_end - t0) * 1e3},
+                     "terms": {k: round(v, 1) for k, v in terms.items()}, "ms": ms,
                      "v": round(v0, 2), "off": round(w["d_ego"], 2),
                      "kept": None if kept is None else f"{br[kept].lateral}/{br[kept].longitudinal}",
                      "targets": {f"{x.lateral}/{x.longitudinal}": round(x.line - w["s_front0"], 1) for x in br if x.line is not None},
@@ -890,3 +958,22 @@ class RoadMppi:
             if e < best_d:
                 best, best_d = i, e
         return best
+
+
+def warm_scenes():
+    """Synthetic scenes that reach every graph a session solves with: with and without a trailer, each
+    once on an empty road and once with a car ahead in the lane, a car crossing at a junction and a
+    light turning red."""
+    route = [[float(x), 0.0] for x in range(-20, 252, 2)]
+    lanes = [{"pts": [[float(x), 0.0] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 0},
+             {"pts": [[float(x), 3.5] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": -1},
+             {"pts": [[float(x), -3.5] for x in range(150, -62, -2)], "width_m": 3.5, "kind": "road", "rel": None}]
+    busy = {"objects": [[35.0, 0.0, 0.0, 6.0, 4.6, 1.9, 0.0, 0, 7], [60.0, -25.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]],
+            "lights": [[70.0, 8, 3.0]], "junctions": [{"d_m": 55.0, "turn": "straight", "conflicts": [[60.0, 60.0, 0.0, 0, 1]]}]}
+    out = []
+    for trailer in ({"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}, {}):
+        for extra in ({"objects": [], "lights": [], "junctions": []}, busy):
+            out.append({"t": 0.0, "pose": [0.0, 0.0, 0.0], "route": route, "lanes": lanes, "stop": {"reason": 0, "distance_m": -1.0},
+                        "teacher": {"want_side": 0}, **extra,
+                        "ego": {"v": 10.0, "a": 0.0, "steer": 0.0, "hitch": 0.0, "set_speed": 15.0, "speed_limit": -1.0, "trailer": trailer}})
+    return out

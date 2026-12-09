@@ -2,18 +2,22 @@
 python -m mppi budget [--next-to-game] [--phase-s 60] [--cycles 3]
 python -m mppi budget-report <folder>
 python -m mppi shadow-budget [--phase-s 60] [--cycles 3]
+python -m mppi warm [--device cuda] [--samples 2048]
 
 toll drives the synthetic toll checkpoint in closed loop and prints pass/fail through the left booth,
 the smallest distance of the rig's rectangles to any box and ms per MPPI iteration. budget and
 budget-report measure a 10 Hz GPU MPPI beside the game (budget.py); shadow-budget the planner's own MPPI
-child, paused and resumed (shadow_budget.py).
+child, paused and resumed (shadow_budget.py). warm solves the road MPPI's warm-up scenes once so that
+the compile cache (fused.CACHE_DIR) holds every graph before a game session.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import os
 import sys
+import time
 
 import torch
 
@@ -36,9 +40,14 @@ def main(argv=None) -> int:
     t.add_argument("--model", choices=("raised", "lowered"), default="raised")
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--json")
+    w = sub.add_parser("warm", help="fill the road MPPI's compile cache")
+    w.add_argument("--device", default="cuda")
+    w.add_argument("--samples", type=int, default=2048)
     B.add_parsers(sub)
     SB.add_parser(sub)
     a = ap.parse_args(argv)
+    if a.cmd == "warm":
+        return warm(a)
     if a.cmd == "shadow-budget":
         return SB.run(a)
     if a.cmd == "budget":
@@ -68,6 +77,19 @@ def main(argv=None) -> int:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1)
     return 0 if passed else 1
+
+
+def warm(a) -> int:
+    from . import planner as P
+    if a.device.startswith("cuda"):
+        gpu_guard.refuse_while_game_runs("python -m mppi warm")
+    t0 = time.perf_counter()
+    mp = P.RoadMppi(P.Config(samples=a.samples), device=a.device)
+    t1 = time.perf_counter()
+    warm_s = mp.warm()
+    print(json.dumps({"device": a.device, "cache_dir": os.environ.get("TORCHINDUCTOR_CACHE_DIR"), "start_s": round(t1 - t0, 2),
+                      "warm_s": round(warm_s, 2)}, indent=1))
+    return 0
 
 
 if __name__ == "__main__":

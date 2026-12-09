@@ -62,6 +62,23 @@ class Corridor(unittest.TestCase):
         self.assertAlmostEqual(st.edge_left[k], 5.25, places=3)
         self.assertAlmostEqual(st.edge_right[k], -1.75, places=3)
 
+    def test_lane_of_one_repeated_point(self):
+        # A recorded junction lane given as two equal points (-145.41, -30.4) twice: it has no extent, so
+        # it is no lane; the corridor is the one of the three lanes alone (left 3.5, edges 5.25 and -1.75).
+        sc = straight_scene()
+        sc["lanes"] = sc["lanes"] + [{"pts": [[10.0, -1.0], [10.0, -1.0]], "width_m": 4.5, "kind": "junction", "rel": None}]
+        lanes, dense = W.lane_points(sc)
+        self.assertEqual(len(lanes), 3)
+        self.assertEqual(len(dense), 3)
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.trailer_length = 13.6
+        w = mp.world(sc)
+        st = w["st"]
+        k = int(round((20 - w["pf"].s[0]) / W.STATION_M))
+        self.assertAlmostEqual(st.left[k], 3.5, places=3)
+        self.assertAlmostEqual(st.edge_left[k], 5.25, places=3)
+        self.assertAlmostEqual(st.edge_right[k], -1.75, places=3)
+
     def test_diverging_neighbour_carries_the_target(self):
         # A same-direction lane at y -3.5 to x 40, then its successor turning off at a quarter slope:
         # y = -3.5 - 0.25 (x - 40). It leaves the adjacent band (1.5 x 3.5 = 5.25 m aside) at x 47; past
@@ -391,6 +408,18 @@ class Controls(unittest.TestCase):
         self.assertEqual((len(u["steer"]), len(u["accel"])), (81, 80))
         self.assertAlmostEqual(u["dt"], 0.1)
         self.assertAlmostEqual(u["steer"][0], 0.1, places=4)
+
+    def test_warm_leaves_no_trace(self):
+        # Two scenes in a row (the second 1 s later, 10 m on) from a warmed planner and from a fresh one with
+        # the same seed: the same answers, as the warm-up restores the random state, rig model and memory.
+        sc1 = straight_scene()
+        sc2 = straight_scene(t=11.0, pose=[10.0, 0.0, 0.0])
+        sc2["ego"]["trailer"] = {}
+        warmed = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        self.assertGreater(warmed.warm(), 0.0)
+        fresh = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        for sc in (sc1, sc2):
+            self.assertEqual(warmed.solve(sc), fresh.solve(sc))
 
 
 class Drive(unittest.TestCase):

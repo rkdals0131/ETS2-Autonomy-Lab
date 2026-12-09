@@ -8,11 +8,25 @@ SAME_MAX, the lines to LINES_MAX rows of line_rows, the occupancy raster always 
 """
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import torch
 
 from traj import scorer as SC
 
 from . import road as W
+
+CACHE_DIR = Path(__file__).resolve().parents[1] / "runs" / "torch_cache"
+
+
+def use_project_cache():
+    """Inductor's compile cache, and Triton's beneath it, in apps/learn/runs/torch_cache (git-ignored)
+    unless TORCHINDUCTOR_CACHE_DIR names another folder already."""
+    os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(CACHE_DIR))
+
+
+use_project_cache()
 
 FIELD_MAX = 512
 STATIONS_MAX = 512

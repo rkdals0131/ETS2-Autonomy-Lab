@@ -383,9 +383,17 @@ class Stations:
 
 
 def lane_points(scene):
-    """The scene's lanes with two points or more and each one's points every STATION_M with headings."""
-    lanes = [lane for lane in scene.get("lanes") or [] if len(lane.get("pts") or []) >= 2]
-    return lanes, [_densify(_polyline(lane["pts"]), STATION_M) for lane in lanes]
+    """The scene's lanes with two distinct points or more and each one's points every STATION_M with headings."""
+    kept, dense = [], []
+    for lane in scene.get("lanes") or []:
+        if len(lane.get("pts") or []) < 2:
+            continue
+        line = _polyline(lane["pts"])
+        if len(line) < 2:
+            continue
+        kept.append(lane)
+        dense.append(_densify(line, STATION_M))
+    return kept, dense
 
 
 # ---- Objects ------------------------------------------------------------------------------------
