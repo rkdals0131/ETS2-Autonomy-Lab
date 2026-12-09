@@ -395,11 +395,15 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     // Wait: at the wait, or as soon as the truck can before leave_s (an ACC that brakes late near the line
     // stops a little past it).
     double wait=std::isfinite(w.wait_s)?w.wait_s:latest;
+    // A new wait (the truck was not stopping for one) only where the truck stops at approach_decel_mps2: no line
+    // put just ahead of the bumper, nor one the truck has already reached.
+    const bool new_wait_too_close=!stopping_before && !hold && v0>.3 && in.s_now+v0*v0/(2*set.approach_decel_mps2)>wait+1e-6;
     if(wait<in.s_now+stopping) wait=std::min(latest,in.s_now+stopping);
-    if(!can_stop) {
+    if(!can_stop || new_wait_too_close) {
         d.plan=Plan::Go;d.profile=sample(go);d.deciding=go_hit;d.ego_in=d.go_ego_in;d.ego_out=d.go_ego_out;d.key="late";
-        std::snprintf(text,sizeof text,"too close to stop before the space (%.1f m/s^2 needed): going on; ",
-                      v0*v0/(2*std::max(.01,latest-in.s_now)));
+        const double room=(can_stop?wait:latest)-in.s_now;
+        std::snprintf(text,sizeof text,"too close to stop before the %s (%.1f m/s^2 needed): going on; ",can_stop?"wait":"space",
+                      v0*v0/(2*std::max(.01,room)));
         d.text=head+text;d.text+=describe_cell(gc)+")";
         return d;
     }

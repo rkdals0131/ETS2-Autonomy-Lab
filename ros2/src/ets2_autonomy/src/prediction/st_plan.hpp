@@ -62,6 +62,9 @@
 //   approach_decel_mps2 (1.5 m/s^2) before it: a wait decided late (a vehicle stopping for the truck in its
 //   path) is still one the truck can make at the wait (SpeedDecision::approach; the cap given is the one
 //   approach_lookahead_s ahead).
+//   A new Wait (the last plan not Wait, Blocked or Creep) of a moving truck needs it to stop at the wait at
+//   approach_decel_mps2; one it would pass first (a line just ahead of the bumper, or one already reached
+//   before the space) is a Go, "late", as one it cannot stop for before the space.
 // A standing vehicle with no path around it (SpeedInputs::blocked_by, stage 1; or a parked one, or one
 // standing standing_s, in the space at once (43-1b), whose own box touches the path ahead, contact_s): Blocked, waiting before it
 // (blocked_back_m) or at the wait, the nearer; in the space before it; a truck already (nearly) standing short of
