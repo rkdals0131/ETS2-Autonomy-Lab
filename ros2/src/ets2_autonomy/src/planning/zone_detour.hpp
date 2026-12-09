@@ -112,12 +112,13 @@ struct ZoneDetourInput {
     double s_now=NAN;                     // P's lane s now
     bool driving=false;                   // a maneuver controls the truck
     bool plan_running=false;
+    bool barrier_stop=false;              // the planner's barrier stop is in force: hold, never plan round its arm
     const ZoneResult* sweep=nullptr;double sweep_t_s=NAN;
 };
 
 struct ZoneDecision {
     ZoneCall call=ZoneCall::None;
-    double hold_m=NAN;                    // Hold, Plan: how far P may still travel along the lane
+    double hold_m=NAN;                    // Hold, Plan: how far P may still travel along the lane, 0 or more (0: stop where it is)
     std::string text;
 };
 
@@ -135,13 +136,13 @@ public:
         if(!in.sweep || !(in.t_s-in.sweep_t_s<=s_.fresh_s) || !in.sweep->sweep.hit || !std::isfinite(in.s_now)) return d;
         const double contact=in.sweep->sweep.first_s-in.s_now;
         if(contact>s_.look_ahead_m) return d;
-        d.hold_m=contact-s_.hold_before_m;
+        d.hold_m=std::max(0.0,contact-s_.hold_before_m);
         d.call=ZoneCall::Hold;
         char text[200];
-        std::snprintf(text,sizeof text,"the rig on the lane touches an obstacle %.1f m ahead",contact);
+        std::snprintf(text,sizeof text,"the rig on the lane touches an obstacle %.1f m ahead%s",contact,in.barrier_stop?" (a barrier stop in force: no plan)":"");
         d.text=text;
         const bool standing=std::isfinite(still_since_) && in.t_s-still_since_>=s_.standing_s;
-        if(!standing || in.plan_running) return d;
+        if(!standing || in.plan_running || in.barrier_stop) return d;
         if(tries_>=s_.max_tries) {
             d.call=ZoneCall::Handover;
             d.text="no path through the zone after "+std::to_string(tries_)+" plan(s): "+last_why_;

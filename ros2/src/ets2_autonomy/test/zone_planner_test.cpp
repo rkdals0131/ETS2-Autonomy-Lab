@@ -4,6 +4,7 @@
 // plan is checked here with separate geometry: the rig's rectangles from the trajectory's base_link
 // points, the trailer re-integrated as a tractrix of the kingpin, and convex-polygon distances to the
 // obstacle polygons the scenario placed.
+#include "control/stop_point.hpp"
 #include "control/yard_follow.hpp"
 #include "perception/local_map.hpp"
 #include "perception/occupancy.hpp"
@@ -503,7 +504,7 @@ TEST(ZoneDetour,HoldThenPlan) {
     in.enabled=true;
     auto d=detour.decide(in);
     EXPECT_EQ(d.call,planning::ZoneCall::Hold);
-    EXPECT_NEAR(d.hold_m,20-detour.settings().hold_before_m,1e-9);
+    EXPECT_EQ(d.hold_m,0)<<"contact 20 m ahead, under hold_before_m: stop where it is, never behind P";
     // Standing: a plan after standing_s.
     in.speed_mps=0;in.t_s=.5;EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::Hold);
     in.t_s=1.4;EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::Hold);
@@ -517,6 +518,39 @@ TEST(ZoneDetour,HoldThenPlan) {
     sweep.sweep.hit=true;in.driving=true;EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::None);
     // A contact beyond look_ahead_m: nothing.
     in.driving=false;in.s_now=120-detour.settings().look_ahead_m-1;EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::None);
+}
+
+// The hold as drive_speed's virtual lead (session.cpp: the line hold_s - progress + front + margin ahead of P,
+// stop_line_lead): the gap is hold_m + 5 m (acc_standstill_gap_m), whatever the front and margin. The ACC
+// takes a lead with a gap of 0 or less for none and drives on (the 2026-12-09 18:04:31 contact: hold_m
+// 25 - 40 = -15, a gap of -10 m). Contact 55 m ahead: hold 15 m, gap 20 m; contact 25 m: hold 0, gap 5 m.
+TEST(ZoneDetour,TheHoldIsNeverBehindTheTruck) {
+    planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.last_s=160;
+    planning::ZoneDetour detour;
+    planning::ZoneDetourInput in;in.enabled=true;in.zone={true,NAN};in.s_now=100;in.speed_mps=3;in.sweep=&sweep;in.sweep_t_s=0;in.t_s=0;
+    const double front=7.2,margin=2;
+    for(const auto& [first,hold,gap]:std::array<std::array<double,3>,3>{{{155,15,20},{125,0,5},{100.5,0,5}}}) {
+        sweep.sweep.first_s=first;
+        const auto d=detour.decide(in);
+        ASSERT_EQ(d.call,planning::ZoneCall::Hold)<<first;
+        EXPECT_NEAR(d.hold_m,hold,1e-9)<<first;
+        EXPECT_NEAR(stop_line_lead(d.hold_m+front+margin,front,margin).gap,gap,1e-9)<<first;
+    }
+}
+
+// With the planner's barrier stop in force the detour holds and never plans round the arm, also standing.
+TEST(ZoneDetour,ABarrierStopHoldsWithoutAPlan) {
+    planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.first_s=110;sweep.sweep.last_s=112;
+    planning::ZoneDetour detour;
+    planning::ZoneDetourInput in;in.enabled=true;in.zone={true,NAN};in.s_now=100;in.speed_mps=0;in.sweep=&sweep;in.barrier_stop=true;
+    for(double t=0;t<=20;t+=.5) {
+        in.t_s=in.sweep_t_s=t;
+        const auto d=detour.decide(in);
+        EXPECT_EQ(d.call,planning::ZoneCall::Hold)<<t;EXPECT_EQ(d.hold_m,0)<<t;
+    }
+    // The barrier opens (its stop ends): the plan after standing_s as before.
+    in.barrier_stop=false;in.t_s=in.sweep_t_s=20.5;
+    EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::Plan);
 }
 
 // A GT vehicle near the remaining path within the window is reported, one beyond it or aside is not.

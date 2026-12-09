@@ -1041,6 +1041,7 @@ End DriveSession::session(double set_speed) {
             }
             zi.actors=frame.actors;
             zi.driving=(zone_drive && zone_drive->controlling()) || (room && room->controlling());
+            zi.barrier_stop=stop_points.active() && stop_points.stop().reason==::stop_reason::barrier;
             auto zo=zone_runner.step(zi);
             for(const auto& l:zo.log) std::cout<<l<<std::endl;
             zone_hold_s=zo.hold_s;
