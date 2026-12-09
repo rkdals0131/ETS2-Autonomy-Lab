@@ -3,7 +3,8 @@ the near grid as its only view of the booths.
 
 Every cycle builds a road scene in the ego frame of the truck: the route line (open: from the lane onto
 the left booth's centre over ROUTE_SHIFT_S; blocked: straight on through the blocked middle booth), one
-lane as wide as the booth along it, and the near field cut from the checkpoint's world-aligned
+lane as wide as the booth along it, a low-speed zone row over the whole drive at the set speed (the stack's
+zone spans hold its barriers, low_speed_zone.hpp), and the near field cut from the checkpoint's world-aligned
 0.25 m grid (near.from_world). The plant is the planner's rollout model: the front angle rate planned for
 the second step of the last answer (the steering delay of one step) and the acceleration request of the
 first step of this one, in substeps. The check does not use the grid: the rig's rectangles against the
@@ -60,6 +61,7 @@ def road_scene(sc: S.Scene, route: str, t, pose, v, a, front, hitch, trailer: bo
     return {"t": round(t, 2), "pose": [px, py, yaw], "route": local(np.arange(s_now - 20, s_now + 121, 2.0)),
             "lanes": [{"pts": local(np.arange(s_now - 60, s_now + 151, 2.0)), "width_m": LANE_WIDTH_M, "kind": "road", "rel": 0, "on_route": True}],
             "objects": [], "lights": [], "junctions": [], "stop": {"reason": 0, "distance_m": -1.0}, "teacher": {"want_side": 0},
+            "speed_limits": [[-1000.0, SET_SPEED, 1]],
             "ego": {"v": round(v, 2), "a": round(a, 2), "steer": round(front, 4), "hitch": round(hitch, 4), "set_speed": SET_SPEED,
                     "speed_limit": -1.0, "trailer": TRAILER if trailer else {}},
             "near": NR.from_world(sc.occupancy, sc.grid_x0, sc.grid_y0, sc.cell, pose)}

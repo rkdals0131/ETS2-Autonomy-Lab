@@ -80,13 +80,16 @@ class Field(unittest.TestCase):
         np.testing.assert_allclose(c.numpy()[0], [6768.0625, 3.0625, 0.0], rtol=1e-5)
 
 
-def single_lane_scene(near=None):
+def single_lane_scene(near=None, zone=True):
+    """One 3.5 m lane on the route line y 0; zone: a low-speed zone row (kind 1) from 50 m behind the front on."""
     route = [[float(x), 0.0] for x in range(-20, 252, 2)]
     scene = {"t": 0.0, "pose": [0.0, 0.0, 0.0], "route": route,
              "lanes": [{"pts": [[float(x), 0.0] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 0, "on_route": True}],
              "objects": [], "lights": [], "junctions": [], "stop": {"reason": 0, "distance_m": -1.0}, "teacher": {"want_side": 0},
              "ego": {"v": 5.0, "a": 0.0, "steer": 0.0, "hitch": 0.0, "set_speed": 5.0, "speed_limit": -1.0,
                      "trailer": {"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}}}
+    if zone:
+        scene["speed_limits"] = [[-50.0, 5.0, 1]]
     if near is not None:
         scene["near"] = near
     return scene
@@ -119,6 +122,35 @@ class Detour(unittest.TestCase):
         self.assertAlmostEqual(float(br[0].target[k]), 3.5, places=5)
         self.assertAlmostEqual(float(w["st"].edge_left[k]), 5.25, places=5)
         self.assertAlmostEqual(float(w["st"].edge_right[k]), -1.75, places=5)
+
+    def test_outside_a_zone_the_lane_bounds_the_detour(self):
+        # The same block outside a low-speed zone. The body (half 1.275 with the trailer) stays on the 3.5 m lane:
+        # lines within +-(1.75 - 1.275) = +-0.475, all blocked (the field on line d at x 30 is 1 - d < 1.525). No
+        # detour; the first blocked station on the route line is x 29 (field 30 - 29 = 1.0 < 1.525, at x 28 2.0):
+        # 29 - 5.2 (front bumper) = 23.8 ahead of the front. The answer keeps the body on the lane (axle |y| <= 0.475)
+        # and its front (axle + 5.2) short of the block's face at x 30 (the 2026-12-10 02:41 drive: a detour line
+        # 9 m off the lane, across a hatched island into the oncoming lanes).
+        mp = P.RoadMppi(P.Config(samples=512), device="cpu", graph=False)
+        rows = np.array(mp.solve(single_lane_scene(gap_grid(), zone=False))["traj"])
+        self.assertEqual(mp.last["detour"], {})
+        self.assertEqual(mp.last["near_blocked"], {"lane": 23.8})
+        self.assertLessEqual(np.abs(rows[:, 2]).max(), 0.475)
+        self.assertLess(rows[:, 1].max() + 5.2, 30.0)
+
+    def test_lane_change_under_way_widens_the_bound(self):
+        # A same-direction lane on the left (y 3.5). Without a lane change the lane alone bounds the line: blocked.
+        # The planner's change to the left executing: lines up to 3.5 + 1.75 - 1.275 = 3.975, the free ones
+        # 2.75..3.75, the largest smallest field min(d - 1, 6 - d) 2.5 at d 3.5.
+        scene = single_lane_scene(gap_grid(), zone=False)
+        scene["lanes"].append({"pts": [[float(x), 3.5] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": -1, "on_route": True})
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.solve(scene)
+        self.assertEqual(mp.last["detour"], {})
+        scene["teacher"] = {"want_side": -1}
+        scene["ego"]["lane_change"] = {"state": "execute", "side": -1}
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.solve(scene)
+        self.assertEqual(mp.last["detour"], {"lane": 3.5})
 
     def test_no_grid_no_term(self):
         mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)

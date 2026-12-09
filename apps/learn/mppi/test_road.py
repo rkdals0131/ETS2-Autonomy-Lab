@@ -1,6 +1,8 @@
 """Unit tests of the road MPPI (road.py, planner.py). Expected values are worked by hand in the comments."""
 import math
 import os
+import pathlib
+import re
 import unittest
 
 import numpy as np
@@ -84,7 +86,8 @@ class Corridor(unittest.TestCase):
         # A same-direction lane at y -3.5 to x 40, then its successor turning off at a quarter slope:
         # y = -3.5 - 0.25 (x - 40). It leaves the adjacent band (1.5 x 3.5 = 5.25 m aside) at x 47; past
         # that its centre is the right target: -13.5 at x 80, within 0.25 x 0.5 m (the lane's points every
-        # 1 m along it go to the nearest station). The right branch (near section 10 to 50 m at 10 m/s) exists.
+        # 1 m along it go to the nearest station). The right branch (near section 10 to 50 m at 10 m/s) exists
+        # when side branches do not wait for the planner's request.
         sc = straight_scene()
         sc["lanes"] = sc["lanes"][:2] + [
             {"pts": [[x, -3.5] for x in range(-60, 42, 2)], "width_m": 3.5, "kind": "road", "rel": 1},
@@ -93,7 +96,7 @@ class Corridor(unittest.TestCase):
         st = W.Stations.build(pf, sc)
         k = int(round((80 - pf.s[0]) / W.STATION_M))
         self.assertAlmostEqual(st.right[k], -13.5, delta=0.125)
-        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp = P.RoadMppi(P.Config(samples=64, side_on_request=0), device="cpu", graph=False)
         mp.trailer_length = 13.6
         self.assertIn("right/go", {f"{b.lateral}/{b.longitudinal}" for b in mp.branches(sc, mp.world(sc))})
 
@@ -326,9 +329,10 @@ class Branches(unittest.TestCase):
 class Costs(unittest.TestCase):
     device = "cpu"
 
-    def terms(self, xs, speeds, v0=0.0, branch="lane/go", lane_change=None, **extra):
-        """Per-term sums for samples moving straight along the lane: axle x [K, 80] and speeds [K, 80]."""
-        mp = P.RoadMppi(P.Config(samples=64), device=self.device, graph=False)
+    def terms(self, xs, speeds, v0=0.0, branch="lane/go", lane_change=None, request=True, **extra):
+        """Per-term sums for samples moving straight along the lane: axle x [K, 80] and speeds [K, 80]; request:
+        Config.side_on_request."""
+        mp = P.RoadMppi(P.Config(samples=64, side_on_request=int(request)), device=self.device, graph=False)
         sc = straight_scene(**extra)
         sc["ego"]["v"] = v0
         if lane_change:
@@ -405,17 +409,50 @@ class Costs(unittest.TestCase):
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
         # The same want while the lane change signals or waits for its gap (00:00:23.6 of drive 20261209-235433:
         # MPPI's left branch 0.1 s after "signalling", over the lane line 2 s after the turn signal): the lane
-        # branch is the route, 0; the right branch misses it, 160 + 5000.
+        # branch is the route, 0; there is no right branch (02:56:56 of drive 20261210-023651: an objects cost of
+        # 47k on the lane outweighed the miss and MPPI moved over in WaitGap). Without the request rule the right
+        # branch misses it, 160 + 5000.
         for state in ({"state": "signal", "side": 1}, {"state": "wait_gap", "side": 1}, None):
             got = self.terms(x, v, lanes=lanes, teacher={"want_side": 1}, lane_change=state)["route"]
             self.assertAlmostEqual(float(got[0]), 0.0, places=3)
-            got = self.terms(x, v, branch="right/go", lanes=lanes, teacher={"want_side": 1}, lane_change=state)["route"]
+            self.assertEqual(self.laterals(lanes=lanes, teacher={"want_side": 1}, lane_change=state), {"lane"})
+            got = self.terms(x, v, branch="right/go", request=False, lanes=lanes, teacher={"want_side": 1}, lane_change=state)["route"]
             self.assertAlmostEqual(float(got[0]), 5160.0, places=3)
+        self.assertEqual(self.laterals(lanes=lanes, teacher={"want_side": 1}, lane_change=moving), {"lane", "right"})
+        # No side wanted (40 of 62 side episodes of that drive: MPPI raised the lever by itself and withdrew it):
+        # no side branch, the left lane beside the truck included.
+        self.assertEqual(self.laterals(), {"lane"})
         # The tree signals for a lane end's merge before the lane is there (no lane file on the left, rel -1;
         # 00:02:05-08 of drive 20261209-235433): the lane branch stays on the route, 0.
         lanes = [{**l, "rel": None} if l.get("rel") == -1 else l for l in straight_scene()["lanes"]]
         got = self.terms(x, v, lanes=lanes, teacher={"want_side": -1})["route"]
         self.assertAlmostEqual(float(got[0]), 0.0, places=3)
+
+    def laterals(self, lane_change=None, **extra):
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        sc = straight_scene(**extra)
+        if lane_change:
+            sc["ego"]["lane_change"] = lane_change
+        mp.trailer_length = 13.6
+        return {b.lateral for b in mp.branches(sc, mp.world(sc))}
+
+    def test_side_lane_missing_briefly(self):
+        # The side lane file switching on and off every 0.5 s (02:43:27 of drive 20261210-023651): a lane seen for
+        # this want and missing for less than lane_change_fsm.hpp's lane_gone_hold_s (2.5 s) still counts. Seen at
+        # t 10, missing at 11 and 12.4: wanted; missing at 12.5 (2.5 s): no longer; a new want (-1 to 1) never seen: 0.
+        sc = straight_scene(teacher={"want_side": -1})
+        gone = straight_scene(teacher={"want_side": -1}, lanes=[{**l, "rel": None} if l.get("rel") == -1 else l for l in sc["lanes"]])
+        want, seen = P.wanted_side(sc)
+        self.assertEqual((want, seen), (-1, (-1, 10.0)))
+        for t, expect in ((11.0, -1), (12.4, -1), (12.5, 0)):
+            self.assertEqual(P.wanted_side({**gone, "t": t}, seen)[0], expect)
+        self.assertEqual(P.wanted_side({**gone, "t": 11.0, "teacher": {"want_side": 1}}, seen)[0], 0)
+        self.assertEqual(P.wanted_side({**gone, "t": 11.0})[0], 0)
+
+    def test_lane_gone_hold_is_the_fsm_value(self):
+        src = (pathlib.Path(__file__).resolve().parents[3] / "ros2" / "src" / "ets2_autonomy" / "src" / "planning"
+               / "lane_change_fsm.hpp").read_text(encoding="utf-8")
+        self.assertEqual(float(re.search(r"double lane_gone_hold_s=([0-9.]+);", src).group(1)), P.LANE_GONE_HOLD_S)
 
     def test_leaving_the_route(self):
         # No side wanted. The truck's lane is on the route; the left lane (y +3.5) is not: a left-branch
@@ -423,7 +460,7 @@ class Costs(unittest.TestCase):
         for left_on, want in ((False, 5160.0), (True, 160.0)):
             lanes = straight_scene()["lanes"]
             lanes = [{**lanes[0], "on_route": True}, {**lanes[1], "on_route": left_on}, lanes[2]]
-            got = self.terms([np.zeros(80)], [np.zeros(80)], branch="left/go", lanes=lanes)["route"]
+            got = self.terms([np.zeros(80)], [np.zeros(80)], branch="left/go", request=False, lanes=lanes)["route"]
             self.assertAlmostEqual(float(got[0]), want, places=3)
 
     @staticmethod
@@ -439,7 +476,7 @@ class Costs(unittest.TestCase):
         # ends up to min(100, 120 - 10) = 100 count: 41 does, the own lane is on the route there: 160 + 5000.
         own = {**straight_scene()["lanes"][0], "on_route": True}
         lanes = [own] + self.split_lane(3.5, 40, -1)
-        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="left/go", lanes=lanes)["route"]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="left/go", request=False, lanes=lanes)["route"]
         self.assertAlmostEqual(float(got[0]), 5160.0, places=3)
 
     def test_side_route_end_against_the_change_length(self):
@@ -449,7 +486,7 @@ class Costs(unittest.TestCase):
         own = {**straight_scene()["lanes"][0], "on_route": True}
         lanes = [own] + self.split_lane(3.5, 110, -1)
         for v0, want in ((10.0, 160.0), (20.0, 5160.0)):
-            got = self.terms([np.zeros(80)], [np.zeros(80)], v0=v0, branch="left/go", lanes=lanes)["route"]
+            got = self.terms([np.zeros(80)], [np.zeros(80)], v0=v0, branch="left/go", request=False, lanes=lanes)["route"]
             self.assertAlmostEqual(float(got[0]), want, places=3)
 
     def test_own_lane_leaving_the_route_ahead(self):
@@ -460,7 +497,7 @@ class Costs(unittest.TestCase):
         lanes = self.split_lane(0.0, 40, 0) + [right]
         got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, lanes=lanes)["route"]
         self.assertAlmostEqual(float(got[0]), 5000.0, places=3)
-        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="right/go", lanes=lanes)["route"]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="right/go", request=False, lanes=lanes)["route"]
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
         # The route line ending at x 30: the stations past it lie on its straight extension, and the end at 41
         # lies past 30: no miss, 0.
@@ -474,10 +511,10 @@ class Costs(unittest.TestCase):
         # its run ends at 148, past min(160, 150 - 10) = 140, at the data's edge: 160.
         own = {**straight_scene()["lanes"][0], "on_route": True}
         gap = [self.split_lane(3.5, 40, -1, then_on=True)[0], self.split_lane(3.5, 43, None, x_from=43, then_on=True)[1]]
-        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="left/go", lanes=[own] + gap)["route"]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="left/go", request=False, lanes=[own] + gap)["route"]
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
         short = self.split_lane(3.5, 147, -1)[:1]
-        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=20.0, branch="left/go", lanes=[own] + short)["route"]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=20.0, branch="left/go", request=False, lanes=[own] + short)["route"]
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
 
     def test_next_lane_behind_is_not_a_follower(self):

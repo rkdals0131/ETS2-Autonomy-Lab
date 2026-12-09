@@ -47,16 +47,26 @@ MPPI_TOPICS = {
 }
 MPPI_LATCHED = ("/ets2/sensors/config", "/ets2/vehicle/configuration")
 # The recorded LiDAR occupancy (replay.py --perception): the obstacle stop's blocked distance and, with the
-# MPPI child, the occupancy grid sent as the near grid (PERCEPTION_AS). No recording has the near grid
-# itself (the occupancy node builds it only for a subscriber); the occupancy grid holds the same cell values
-# (perception/occupancy.hpp) in ego-aligned 0.5 m cells, which the planner's local map samples onto its own.
+# MPPI child, the near grid (perception_mppi_inputs). The occupancy node builds the near grid only for a
+# subscriber, so a recording made without one has only the occupancy grid; that one is sent under the near
+# grid's name (PERCEPTION_AS): the same cell values (perception/occupancy.hpp) in ego-aligned 0.5 m cells,
+# which the planner's local map samples onto its own.
 PERCEPTION_TOPICS = {
     "/ets2/perception/blocked_m": "std_msgs/msg/Float32",
 }
+NEAR_GRID = "/ets2/perception/occupancy_near"
 PERCEPTION_MPPI_TOPICS = {
     "/ets2/perception/occupancy": "nav_msgs/msg/OccupancyGrid",
 }
-PERCEPTION_AS = {"/ets2/perception/occupancy": "/ets2/perception/occupancy_near"}
+PERCEPTION_AS = {"/ets2/perception/occupancy": NEAR_GRID}
+
+
+def perception_mppi_inputs(bag_topics):
+    """The MPPI child's near grid input from a bag with these topics: the recorded near grid as it is, else the
+    occupancy grid (sent as the near grid, PERCEPTION_AS). {bag topic: message type}."""
+    if NEAR_GRID in bag_topics:
+        return {NEAR_GRID: "nav_msgs/msg/OccupancyGrid"}
+    return dict(PERCEPTION_MPPI_TOPICS)
 MPPI_OUTPUT = "/ets2/planning/mppi"
 POSE = "/ets2/ground_truth/ego/pose"
 TRAFFIC = "/ets2/ground_truth/traffic"
