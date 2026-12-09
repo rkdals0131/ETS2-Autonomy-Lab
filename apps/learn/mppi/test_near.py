@@ -152,6 +152,24 @@ class Detour(unittest.TestCase):
         mp.solve(scene)
         self.assertEqual(mp.last["detour"], {"lane": 3.5})
 
+    def test_cells_in_the_lane_stop_the_plan_in_it(self):
+        # 15 m/s on a 3.5 m lane with a same-direction lane on the left (y 3.5), no lane change, outside a zone. Cells
+        # across the route lane (y -1.75..1.75) at x 60-62; the left lane is free. The body stays on the route lane:
+        # the tractor's circles (half width 1.25) within |y| <= 1.75 - 1.25 = 0.5, so the axle between them too; the
+        # front (axle + 5.2) stops short of the cells' face at x 60 (15 m/s needs 28 m at 4 m/s^2; 54.8 m are there).
+        # The 2026-12-10 02:47:00 drive: the plan's +4 s and +8 s points went to +4 m, the left lane, with lever 0.
+        occ = np.zeros((80, 320), dtype=bool)
+        occ[33:47, 240:248] = True
+        scene = single_lane_scene(NR.encode(occ, 0.0, -10.0, 0.0), zone=False)
+        scene["ego"].update(v=15.0, set_speed=15.0)
+        scene["lanes"].append({"pts": [[float(x), 3.5] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": -1, "on_route": True})
+        mp = P.RoadMppi(P.Config(samples=1024), device="cpu", graph=False)
+        answer = mp.solve(scene)
+        rows = np.array(answer["traj"])
+        self.assertEqual(answer["lever"], 0)
+        self.assertLessEqual(np.abs(rows[:, 2]).max(), 0.5)
+        self.assertLess(rows[:, 1].max() + 5.2, 60.0)
+
     def test_no_grid_no_term(self):
         mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
         mp.solve(single_lane_scene())
