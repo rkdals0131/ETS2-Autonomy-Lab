@@ -151,6 +151,65 @@ inline Lanes build_lanes(const std::vector<std::vector<Pt>>& lanes,const Params&
     return out;
 }
 
+// ---- Path frame stations ------------------------------------------------------------------------------
+// The route line resampled every station_m from behind_m behind the drive axle's projection to ahead_m before
+// it, straight on past the line's ends: points xy, headings h, s from the projection; length_given: the line's
+// reach past the projection.
+struct PathStations {std::vector<Pt> xy;std::vector<double> h,s;double length_given=0;};
+
+inline PathStations path_stations(const std::vector<Pt>& route,double behind_m,double ahead_m,double station_m) {
+    const auto line=polyline(route);
+    const std::size_t m=line.size()-1;
+    std::vector<Pt> seg(m);
+    std::vector<double> seg_h(m),l2(m),cum(m+1,0.0),cum_p(m+1,0.0);
+    for(std::size_t i=0;i<m;++i) {
+        seg[i]={line[i+1][0]-line[i][0],line[i+1][1]-line[i][1]};
+        seg_h[i]=std::atan2(seg[i][1],seg[i][0]);
+        l2[i]=seg[i][0]*seg[i][0]+seg[i][1]*seg[i][1];
+        cum[i+1]=cum[i]+std::hypot(seg[i][0],seg[i][1]);
+        cum_p[i+1]=cum_p[i]+std::sqrt(l2[i]);
+    }
+    // The origin's projection on the nearest segment, the end segments extended.
+    std::size_t best=0;
+    double best_d=kInf,best_u=0;
+    for(std::size_t i=0;i<m;++i) {
+        const double r0=0.0-line[i][0],r1=0.0-line[i][1];
+        double u=(r0*seg[i][0]+r1*seg[i][1])/l2[i];
+        u=std::min(std::max(u,i==0?-kInf:0.0),i==m-1?kInf:1.0);
+        const double d=std::hypot(0.0-(line[i][0]+u*seg[i][0]),0.0-(line[i][1]+u*seg[i][1]));
+        if(d<best_d) {best_d=d;best=i;best_u=u;}
+    }
+    const double s0=cum_p[best]+best_u*std::sqrt(l2[best]);
+    const double start=s0-behind_m,stop=s0+ahead_m+1e-9;
+    const long count=std::max(0L,long(std::ceil((stop-start)/station_m)));
+    PathStations out;
+    out.xy.resize(std::size_t(count));
+    out.h.resize(std::size_t(count));
+    out.s.resize(std::size_t(count));
+    const double delta=(start+station_m)-start;
+    const double total=cum[m];
+    const double cf=std::cos(seg_h[0]),sf=std::sin(seg_h[0]),cl=std::cos(seg_h[m-1]),sl=std::sin(seg_h[m-1]);
+    for(long q=0;q<count;++q) {
+        const double ss=q==0?start:q==1?start+station_m:start+double(q)*delta;
+        const std::size_t k=std::size_t(q);
+        if(ss<=0) {
+            out.xy[k]={line[0][0]+ss*cf,line[0][1]+ss*sf};
+            out.h[k]=seg_h[0];
+        } else if(ss>=total) {
+            out.xy[k]={line[m][0]+(ss-total)*cl,line[m][1]+(ss-total)*sl};
+            out.h[k]=seg_h[m-1];
+        } else {
+            const std::size_t i=std::size_t(std::upper_bound(cum.begin(),cum.end(),ss)-cum.begin())-1;
+            const double u=(ss-cum[i])/(cum[i+1]-cum[i]);
+            out.xy[k]={line[i][0]+u*seg[i][0],line[i][1]+u*seg[i][1]};
+            out.h[k]=seg_h[i];
+        }
+        out.s[k]=ss-s0;
+    }
+    out.length_given=total-s0;
+    return out;
+}
+
 // ---- Object hypotheses (apps/learn/traj/scorer.py) ------------------------------------------------------
 // Distance at the times with the speed v and acceleration a held, the speed within 0 and max(v, cap).
 inline std::vector<double> travel(double v,double a,const std::vector<double>& t,double cap_mps) {

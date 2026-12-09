@@ -125,7 +125,12 @@ class PathFrame:
     cell: float
 
     @staticmethod
-    def build(route, ahead_m: float, device="cpu", compiled=False) -> "PathFrame":
+    def build(route, ahead_m: float, device="cpu", compiled=False, native=None) -> "PathFrame":
+        """native: a native.Native computes the stations in C++."""
+        if native is not None:
+            xy, hd, s, length_given = native.path(route, ahead_m)
+            field, x0, y0 = (_sd_field_compiled if compiled and len(xy) <= SD_SEGMENTS_MAX else _sd_field)(xy, s, device)
+            return PathFrame(xy, hd, s, length_given, field, x0, y0, GRID_CELL_M)
         line = _polyline(route)
         s_line, _, _ = project(np.zeros((1, 2)), line)
         cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])

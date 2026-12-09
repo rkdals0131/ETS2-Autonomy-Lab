@@ -58,7 +58,8 @@ def load(path=None):
     lib.mppi_world_lane_points.argtypes = [ptr, ptr]
     lib.mppi_world_objects.argtypes = [ptr, ptr, ptr, ptr, ptr, ptr]
     lib.mppi_world_stations.argtypes = [ptr, ptr, ptr, c.c_int, ptr, i64, c.c_double, c.c_double, ptr, ptr]
-    lib.mppi_world_tracker_seed.argtypes = [ptr, ptr, ptr, ptr, ptr, c.c_int, ptr, ptr, c.c_int, ptr, c.c_double, c.c_double,
+    lib.mppi_world_path.argtypes = [ptr, ptr, c.c_int, c.c_double, c.c_double, c.c_double, i64, ptr, ptr, ptr, ptr, ptr]
+    lib.mppi_world_tracker_seed.argtypes =[ptr, ptr, ptr, ptr, ptr, c.c_int, ptr, ptr, c.c_int, ptr, c.c_double, c.c_double,
                                             c.c_double, ptr]
     if lib.mppi_world_param_count() != len(road_params()):
         raise RuntimeError(f"{p} does not match native.py (parameter count)")
@@ -87,6 +88,17 @@ class Native:
     def _ok(self, rc):
         if rc:
             raise RuntimeError("mppi_world: " + self.lib.mppi_world_error(self.h).decode("utf-8", "replace"))
+
+    def path(self, route, ahead_m):
+        """PathFrame.build's stations: (xy [N, 2], heading [N], s [N], length_given)."""
+        r = _f64(route if len(route) else np.zeros((0, 2)), (2,))
+        cap = int(math.ceil(ahead_m + W.BEHIND_M)) + 2
+        xy, hd, s = np.empty((cap, 2)), np.empty(cap), np.empty(cap)
+        n, length = np.zeros(1, dtype=np.int64), np.zeros(1)
+        self._ok(self.lib.mppi_world_path(self.h, r.ctypes.data, len(r), W.BEHIND_M, float(ahead_m), W.STATION_M, cap, xy.ctypes.data,
+                                          hd.ctypes.data, s.ctypes.data, n.ctypes.data, length.ctypes.data))
+        k = int(n[0])
+        return xy[:k], hd[:k], s[:k], float(length[0])
 
     def prepare(self, scene, times):
         """(the dense lane points [P, 2] in lane_points' order, predict_objects' five arrays)."""

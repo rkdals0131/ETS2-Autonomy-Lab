@@ -517,7 +517,7 @@ class RoadMppi:
         v0 = float(ego.get("v", 0.0))
         horizon_s = cfg.horizon * cfg.dt
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
-        pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None)
+        pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None, native=self.native)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
         if self.native is not None:
             lane_xy, (cen, yaw, half, owner, speed) = self.native.prepare(scene, times)

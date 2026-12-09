@@ -108,6 +108,22 @@ MPPI_API int mppi_world_stations(void* hp,const double* pf_s,const double* pf_he
     });
 }
 
+// The path frame's stations of route [R, 2]: at most max_n into xy [N, 2], heading [N], s [N]; n_out and
+// length_out: their count and the route's reach past the drive axle's projection.
+MPPI_API int mppi_world_path(void* hp,const double* route,int n_route,double behind_m,double ahead_m,double station_m,std::int64_t max_n,
+                             double* xy,double* heading,double* s,std::int64_t* n_out,double* length_out) {
+    auto* h=static_cast<Handle*>(hp);
+    return guarded(h,[&] {
+        std::vector<mw::Pt> r(static_cast<std::size_t>(n_route));
+        for(int i=0;i<n_route;++i) r[std::size_t(i)]={route[2*i],route[2*i+1]};
+        const auto ps=mw::path_stations(r,behind_m,ahead_m,station_m);
+        if(std::int64_t(ps.s.size())>max_n) throw std::length_error("path frame stations past the output size");
+        for(std::size_t k=0;k<ps.s.size();++k) {xy[2*k]=ps.xy[k][0];xy[2*k+1]=ps.xy[k][1];heading[k]=ps.h[k];s[k]=ps.s[k];}
+        *n_out=std::int64_t(ps.s.size());
+        *length_out=ps.length_given;
+    });
+}
+
 // pf_xy [N, 2], targets [B, N], lines [B] (NaN none), v_ref [N]; out [B, horizon, 2].
 MPPI_API int mppi_world_tracker_seed(void* hp,const double* params,const double* pf_xy,const double* pf_heading,const double* pf_s,int n,
                                      const double* targets,const double* lines,int b,const double* v_ref,double v0,double a0,double delta0,

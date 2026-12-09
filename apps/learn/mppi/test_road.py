@@ -411,6 +411,17 @@ class Native(unittest.TestCase):
         NV.load().mppi_world_default_params(out.ctypes.data)
         np.testing.assert_array_equal(out, NV.road_params())
 
+    def test_path_stations(self):
+        # A route along x from -20 to 120 through the drive axle: the axle projects 20 m along it. Stations
+        # from 30 m behind to 150 m ahead, every 1 m: 181, x -30 to 150 (the line extended straight on
+        # behind its start), heading 0; the route reaches 120 m past the axle.
+        xy, hd, s, length = self.nat.path([[-20.0, 0.0], [0.0, 0.0], [120.0, 0.0]], 150.0)
+        self.assertEqual(len(s), 181)
+        np.testing.assert_allclose(s, np.arange(-30.0, 151.0), atol=1e-9)
+        np.testing.assert_allclose(xy, np.stack([np.arange(-30.0, 151.0), np.zeros(181)], 1), atol=1e-9)
+        np.testing.assert_allclose(hd, 0.0)
+        self.assertAlmostEqual(length, 120.0)
+
     def test_lane_points(self):
         # A 3-4-5 lane: points every 1 m, 0.6 and 0.8 per metre, heading atan2(4, 3) = 0.927295. A lane of
         # 2.5 m along x from 10: x 10, 11, 12 and its end 12.5. A lane with its first point repeated:
