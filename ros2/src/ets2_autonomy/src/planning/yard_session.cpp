@@ -93,9 +93,20 @@ void YardSession::to_idle(const std::string& why) {
     task_=YardTask::None;pending_id_=0;autopilot_ready_=false;in_spot_=false;in_spot_since_=-1;clear_preplans();
 }
 
-YardSessionOutput YardSession::update(const YardSessionInput& in) {
+YardSessionOutput YardSession::update(const YardSessionInput& input) {
     YardSessionOutput out;
-    t_=in.t_s;
+    t_=input.t_s;
+    // The trailer seen before coupling stays in the LiDAR memory: the node drops its points once coupled.
+    YardSessionInput cleaned;
+    const YardSessionInput* frame=&input;
+    if(const auto box=just_coupled(input)) {
+        out.forget_cells.push_back(*box);
+        cleaned=input;
+        const auto n=std::erase_if(cleaned.lidar_cells,[&](const YardXy& c) {return yard_detail::inside_box(*box,c[0],c[1]);});
+        frame=&cleaned;
+        log_.push_back("Yard: coupled; "+std::to_string(n)+" LiDAR cell(s) in the trailer's box forgotten");
+    }
+    const YardSessionInput& in=*frame;
     observe(in);
     if(result_) {auto r=std::move(*result_);result_.reset();take_result(r,in,out);}
     track_maneuver(in,out);
@@ -490,6 +501,19 @@ std::array<double,3> YardSession::kingpin(const YardSessionInput& in) const {
     return {in.job.trailer_x+s_.kingpin_ahead_m*std::cos(yaw),in.job.trailer_y+s_.kingpin_ahead_m*std::sin(yaw),yaw};
 }
 
+std::optional<YardBox> YardSession::couple_box(const YardSessionInput& in) const {
+    const auto k=kingpin(in);
+    if(!std::isfinite(k[0]) || !std::isfinite(k[1]) || !std::isfinite(k[2])) return std::nullopt;
+    return YardBox{k[0],k[1],k[2],m_.trailer_front_m+s_.couple_keep_free_ahead_m,m_.trailer_rear_m,m_.trailer_half_width_m+s_.couple_keep_free_side_m};
+}
+
+std::optional<YardBox> YardSession::just_coupled(const YardSessionInput& in) {
+    const bool now=coupled(in),was=prev_coupled_.value_or(now);
+    prev_coupled_=now;
+    if(!now || was) return std::nullopt;
+    return couple_box(in);
+}
+
 std::optional<YardBox> YardSession::traffic_box(const YardSessionInput& in,const YardTrafficBox& b) const {
     if(std::hypot(b.x-in.x_m,b.y-in.y_m)>s_.traffic_radius_m) return std::nullopt;
     const bool parked=b.kind=="parked_vehicle" || b.kind=="parked_trailer";
@@ -536,8 +560,7 @@ void YardSession::request(const YardSessionInput& in,YardSessionOutput& out,Yard
             enter(YardSessionState::Failed,why);return;
         }
     } else if(kind==YardPlanKind::Couple) {
-        const auto k=kingpin(in);
-        r.extras.keep_free.push_back({k[0],k[1],k[2],m_.trailer_front_m+s_.couple_keep_free_ahead_m,m_.trailer_rear_m,m_.trailer_half_width_m+.3});
+        if(const auto box=couple_box(in)) r.extras.keep_free.push_back(*box);
     }
     if(wait_preplan) {   // the chosen spot's pre-plan runs from where the truck stands: its result is the plan
         plan_kind_=kind;pending_id_=preplan_id_;plan_t_=t_;last_request_=preplan_req_;
@@ -569,7 +592,7 @@ std::string YardSession::couple_candidate(const YardSessionInput& in,YardPlanReq
     c.label="kingpin";
     r.candidates.push_back(c);
     // The trailer to couple (and the way to its kingpin) is no obstacle of its own.
-    r.extras.keep_free.push_back({k[0],k[1],k[2],m_.trailer_front_m+s_.couple_keep_free_ahead_m,m_.trailer_rear_m,m_.trailer_half_width_m+.3});
+    r.extras.keep_free.push_back(*couple_box(in));
     target_={{"kind","kingpin"},{"x",k[0]},{"y",k[1]},{"yaw",k[2]},{"label","the job's trailer"}};
     return {};
 }

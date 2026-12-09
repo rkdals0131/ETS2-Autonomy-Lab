@@ -1,9 +1,10 @@
 // LiDAR occupancy fused with GT traffic and GT barriers (plan stage 5, perception/occupancy.hpp), 10 Hz:
 // - /ets2/perception/occupancy (OccupancyGrid, world, ego-aligned 120 x 40 m, 0.5 m): -1
 //   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle or a
-//   GT barrier arm's band explains, 100 one they do not; the band of an arm the game has raised
-//   (opening, open; /ets2/ground_truth/semaphores) 0, so the zone detour's and the planner's maps
-//   (perception/local_map.hpp) forget the arm also where the LiDAR does not see the ground;
+//   raised GT barrier arm's band explains, 100 one they do not (a closed or closing arm too); the band
+//   of an arm the game has raised (opening, open; /ets2/ground_truth/semaphores) 0, so the zone
+//   detour's and the planner's maps (perception/local_map.hpp) forget the arm also where the LiDAR
+//   does not see the ground;
 // - /ets2/perception/occupancy_near (OccupancyGrid, world-aligned, built only while it has subscribers):
 //   the same values in the near window (perception/occupancy.hpp Params::near_*), in the cells of the
 //   zone detour's local map (perception/local_map.hpp), -1 outside that window;
@@ -81,27 +82,40 @@ int main(int argc,char** argv) {
         if(lidar_input!="range" && lidar_input!="range/compressed" && lidar_input!="points")
             throw std::invalid_argument("lidar_input must be range, range/compressed or points, not "+lidar_input);
         tf2_ros::Buffer tf(node->get_clock());tf2_ros::TransformListener listener(tf);
-        // The latest cloud of each LiDAR in world coordinates, with its arrival.
-        struct Cloud {std::vector<perception::Point> points;Clock::time_point at;double stamp;};
+        // The latest cloud of each LiDAR, with its arrival: in world coordinates once placed with the
+        // transform at its stamp, until then in its sensor frame.
+        struct Cloud {
+            std::vector<perception::Point> points;Clock::time_point at;double stamp=NAN;
+            std::vector<perception::SensorPoint> sensor;std::string frame;builtin_interfaces::msg::Time header_stamp;bool placed=false;
+        };
         std::map<std::string,Cloud> clouds;
         std::map<std::string,perception::BeamTable> beams;
         std::set<std::string> reported;
         const auto report_once=[&](const std::string& key,const std::string& line) {if(reported.insert(key).second) std::cout<<line<<std::endl;};
         std::vector<perception::SensorPoint> sensor_points;
-        const auto store=[&](const std::string& name,const std_msgs::msg::Header& header) {
+        // The relay's cabin transform of a scan comes about 1 ms after the scan, and the latest transform
+        // before it is 30-120 ms older: the truck's travel meanwhile (1.8 m at 80 km/h) would put every point
+        // behind where it was seen. A cloud is placed only with the transform at its own stamp.
+        const auto place=[&](Cloud& cloud) {
             geometry_msgs::msg::TransformStamped t;
-            try {t=tf.lookupTransform("world",header.frame_id,rclcpp::Time(header.stamp));}
-            catch(const tf2::TransformException&) {
-                try {t=tf.lookupTransform("world",header.frame_id,tf2::TimePointZero);} catch(const tf2::TransformException&) {return;}
-            }
+            try {t=tf.lookupTransform("world",cloud.frame,rclcpp::Time(cloud.header_stamp));}
+            catch(const tf2::TransformException&) {return;}
             const auto& r=t.transform.rotation;const auto& o=t.transform.translation;
             const tf2::Matrix3x3 R(tf2::Quaternion(r.x,r.y,r.z,r.w));
-            auto& cloud=clouds[name];cloud.points.clear();cloud.points.reserve(sensor_points.size());
-            for(const auto& q:sensor_points) {
+            cloud.points.clear();cloud.points.reserve(cloud.sensor.size());
+            for(const auto& q:cloud.sensor) {
                 const tf2::Vector3 w=R*tf2::Vector3(q[0],q[1],q[2]);
                 cloud.points.push_back({w.x()+o.x,w.y()+o.y,w.z()+o.z});
             }
+            cloud.sensor.clear();cloud.placed=true;
+        };
+        const auto store=[&](const std::string& name,const std_msgs::msg::Header& header) {
+            auto& cloud=clouds[name];
+            if(!cloud.placed && !cloud.sensor.empty())
+                report_once(name+"/tf","LiDAR "+name+": a scan without a transform at its stamp until the next one (not used)");
+            cloud.sensor=sensor_points;cloud.frame=header.frame_id;cloud.header_stamp=header.stamp;cloud.placed=false;cloud.points.clear();
             cloud.at=Clock::now();cloud.stamp=seconds(header.stamp);
+            place(cloud);
         };
         const auto from_range=[&](const std::string& name,const std_msgs::msg::Header& header,const std::optional<perception::RangeImage>& image) {
             if(!image) {report_once(name+"/image","LiDAR "+name+": range image not readable ("+lidar_input+")");return;}
@@ -171,7 +185,10 @@ int main(int argc,char** argv) {
             std_msgs::msg::Float32 blocked;blocked.data=NAN;
             std::vector<perception::Point> points;
             double first=INFINITY,last=-INFINITY;
-            for(const auto& [name,cloud]:clouds) if(now-cloud.at<=300ms) {
+            for(auto& [name,cloud]:clouds) {
+                if(now-cloud.at>300ms) continue;
+                if(!cloud.placed) place(cloud);
+                if(!cloud.placed) continue;
                 points.insert(points.end(),cloud.points.begin(),cloud.points.end());
                 first=std::min(first,cloud.stamp);last=std::max(last,cloud.stamp);
             }
@@ -194,8 +211,7 @@ int main(int argc,char** argv) {
                     objects.push_back(perception::moved({traffic->x[i],traffic->y[i],traffic->yaw[i],traffic->length_m[i],traffic->width_m[i]},
                                                         i<traffic->speed_mps.size()?traffic->speed_mps[i]:0,dt,spread));
             }
-            // GT barrier arms: their bands explained whatever the state (the planner's barrier stop acts on a
-            // closed arm), and cleared once raised.
+            // GT barrier arms: a raised arm's band explained and cleared; a closed or closing arm stays an obstacle.
             std::vector<perception::Box> raised;
             if(semaphores && semaphores->available && now-semaphores_time<=500ms) {
                 const perception::Params grid;
@@ -203,11 +219,11 @@ int main(int argc,char** argv) {
                 const auto& m=*semaphores;
                 const size_t n=std::min({m.kind.size(),m.x.size(),m.y.size(),m.yaw.size(),m.state.size()});
                 for(size_t i=0;i<n;++i) {
-                    if(m.kind[i]!=ets2_msgs::msg::SemaphoreState::KIND_BARRIER || m.state[i]>perception::barrier_state::open) continue;
+                    if(m.kind[i]!=ets2_msgs::msg::SemaphoreState::KIND_BARRIER || !perception::arm_raised(m.state[i])) continue;
                     if(!std::isfinite(m.x[i]) || !std::isfinite(m.y[i]) || !std::isfinite(m.yaw[i]) || std::hypot(m.x[i]-p.x,m.y[i]-p.y)>grid_reach_m) continue;
                     const auto band=perception::arm_band(m.x[i],m.y[i],m.yaw[i]);
                     objects.push_back(band);
-                    if(perception::arm_raised(m.state[i])) raised.push_back(band);
+                    raised.push_back(band);
                 }
             }
             if(!path_file.empty() && now>=next_lane) {

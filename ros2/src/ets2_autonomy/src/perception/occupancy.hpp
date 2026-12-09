@@ -7,8 +7,9 @@
 //   window's far edge, 0.32 m at 8 %, 0.4 m at 10 %; two tiles would be 0.48 m at 8 %).
 // - A return min_height..max_height above that ground is an obstacle point (max_height: the rig's
 //   4.0 m plus a margin; bridges and gantries above), within ground_band of it observed road.
-// - Points on the truck and its trailer are dropped; an obstacle point inside a GT vehicle or a GT
-//   barrier arm's band (perception/barrier_arm.hpp; plus margin) is explained by it.
+// - Points on the truck and its trailer are dropped; an obstacle point inside one of the objects (a GT
+//   vehicle, or the band of a GT barrier arm the game has raised, perception/barrier_arm.hpp; plus
+//   margin) is explained by it.
 // - Columns: an unexplained point counts only when the lowest return above ground_band in its grid
 //   cell is at most ground_reach_m up (a thing standing on the ground: posts, vehicles, people, an arm
 //   across the lane). A column whose lowest return is higher hangs over clearance left free below it

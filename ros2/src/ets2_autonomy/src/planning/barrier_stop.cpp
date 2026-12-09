@@ -20,11 +20,16 @@ BarrierStopDecision barrier_stop(const World& w,const BarrierStopSettings& s,con
     out.distance_m=next_line-front;
     out.barrier_s=next_line+s.line_before_m;out.semaphore_type=barrier.semaphore_type;
     out.gate=barrier.gate;out.x=barrier.x;out.y=barrier.y;
-    if(previous.go_held && same_barrier(previous,barrier,s.match_m) && w.speed>s.passing_mps) {
-        out.go_held=true;out.reason="barrier open, passing";
-        return out;
-    }
     const bool topic=w.semaphores_age_s<=s.stale_s,fresh=barrier.known && topic;
+    if(previous.go_held && same_barrier(previous,barrier,s.match_m) && w.speed>s.passing_mps) {
+        const bool lowering=fresh && (barrier.state==closing || barrier.state==closed);
+        const double arm_m=out.barrier_s-front;
+        const bool can_stop=stop_decel_mps2(w.speed,arm_m,0)<=s.lowering_decel_mps2*rig_brake_share(w.brake_factor);
+        if(!lowering || !can_stop) {
+            out.go_held=true;out.reason="barrier open, passing";
+            return out;
+        }
+    }
     if(fresh) out.state=barrier.state;
     out.listed=fresh || (previous.barrier && same_barrier(previous,barrier,s.match_m) && previous.listed);
     if(topic && !barrier.known && !out.listed && out.distance_m<=s.absent_near_m && barrier.entry_near_m>s.absent_clear_m &&

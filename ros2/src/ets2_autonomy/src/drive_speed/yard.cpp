@@ -246,6 +246,7 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
     if(const auto k=job_kingpin()) {y.kingpin_x_m=(*k)[0];y.kingpin_y_m=(*k)[1];}
     auto o=yard_session->update(y);
     for(const auto& l:o.log) std::cout<<l<<std::endl;
+    for(const auto& box:o.forget_cells) yard_obstacles.forget_if([&](double px,double py) {return planning::yard_detail::inside_box(box,px,py);});
     if(o.plan) {
         std::cout<<"Yard: plan "<<o.plan->plan_id<<" ("<<planning::to_string(o.plan->kind)<<(o.plan->replan?", again":"")<<"): "<<o.plan->candidates.size()
                  <<" candidate(s), on a planning thread"<<std::endl;

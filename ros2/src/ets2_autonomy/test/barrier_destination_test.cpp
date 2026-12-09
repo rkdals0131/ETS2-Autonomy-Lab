@@ -5,6 +5,7 @@
 // the behavior tree with them (config/behavior.xml).
 #include "planning/behavior.hpp"
 #include <gtest/gtest.h>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -176,13 +177,69 @@ TEST(BarrierStop,AStandingTruckIsNotPassing) {
         const auto again=decide(w,d);
         EXPECT_TRUE(again.stop)<<v;EXPECT_FALSE(again.go_held)<<v;EXPECT_EQ(again.reason,"barrier closing")<<v;
     }
+    // Moving 3 m before the arm: it can stop before it, a stop.
     w.speed=.6;
+    const auto before=decide(w,d);
+    EXPECT_TRUE(before.stop);EXPECT_FALSE(before.go_held);EXPECT_EQ(before.reason,"barrier closing");
+    // Moving with the front bumper at the arm: passing.
+    w.path_s=100;
     const auto passing=decide(w,d);
     EXPECT_FALSE(passing.stop);EXPECT_TRUE(passing.go_held);EXPECT_EQ(passing.reason,"barrier open, passing");
     // Standing with the arm still open: a go again, from the state.
     w.speed=0;w.barriers[0].state=bs::open;
     d=decide(w,passing);
     EXPECT_FALSE(d.stop);EXPECT_TRUE(d.go_held);EXPECT_EQ(d.reason,"barrier open");
+}
+
+// The 2026-12-10 drive (bag 20261210-023651-7050b5aa), a border gate at 03:03: the game opened it for a
+// fire truck 4.5 m ahead, the planner went at 03:03:21.217 with the stop line 14.4 m ahead of the
+// standing truck and held the go, the gate began to close at 03:03:26.0 and was closed at 03:03:27.5, and
+// the truck hit the arm at 03:03:28.9 at 15 km/h (the next decision, 03:03:29.125: the line 1.4 m behind
+// the bumper). The truck's speeds are drive_speed's log lines; its travel is their integral.
+TEST(BarrierStop,AGateOpenedForTheVehicleAheadClosesBeforeTheTruck) {
+    const std::vector<std::array<double,2>> speed={{21.217,0},{21.791,.00064},{22.792,.525},{23.792,1.489},{24.795,1.995},
+                                                   {25.812,2.353},{26.834,3.208},{27.840,3.369},{28.845,4.154}};
+    const auto speed_at=[&](double t) {
+        for(size_t i=1;i<speed.size();++i) if(t<=speed[i][0])
+            return speed[i-1][1]+(t-speed[i-1][0])/(speed[i][0]-speed[i-1][0])*(speed[i][1]-speed[i-1][1]);
+        return speed.back()[1];
+    };
+    const double closing_at=26.0,closed_at=27.5,contact_at=28.9;
+    planning::World w;
+    w.lane=lane_at(0);w.gap_front_m=6;w.semaphores_age_s=.05;
+    Barrier gate;gate.gate=true;gate.known=true;gate.s=gate.s_locator=100;gate.x=100;gate.y=0;
+    w.barriers={gate};
+    const double line=100-planning::BarrierStopSettings{}.line_before_m;
+    double front=line-14.4;
+    const auto at=[&](double t) {
+        w.path_s=front-w.gap_front_m;w.speed=speed_at(t);
+        w.barriers[0].state=t<closing_at?bs::open:t<closed_at?bs::closing:bs::closed;
+    };
+    // The front bumper's travel over one planner tick (10 Hz) at the recorded speeds.
+    const auto travel=[&](double t) {
+        double m=0;
+        for(int k=0;k<10;++k) m+=.01*(speed_at(t+k*.01)+speed_at(t+(k+1)*.01))/2;
+        return m;
+    };
+    // Without a stop the recorded speeds bring the front bumper to the arm at the contact.
+    double reached=front;
+    for(double t=21.217;t<contact_at-1e-9;t+=.1) reached+=travel(t);
+    EXPECT_NEAR(reached,gate.s_locator,.5);
+    at(21.217);
+    auto d=decide(w);
+    ASSERT_TRUE(d.go_held);EXPECT_EQ(d.reason,"barrier open");
+    double stopped_at=NAN,stopped_line_m=NAN;
+    for(double t=21.217;t<contact_at-1e-9;t+=.1) {
+        front+=travel(t);
+        at(t+.1);
+        d=decide(w,d);
+        if(t+.1<closing_at) {EXPECT_FALSE(d.stop)<<t+.1;EXPECT_TRUE(d.go_held)<<t+.1;continue;}
+        if(d.stop) {stopped_at=t+.1;stopped_line_m=d.distance_m;EXPECT_EQ(d.reason,"barrier closing (gate)");break;}
+    }
+    // The first tick that sees the gate closing, with the front bumper 8.7 m before the line at 2.5 m/s.
+    ASSERT_TRUE(std::isfinite(stopped_at));
+    EXPECT_LT(stopped_at,closing_at+.1);
+    EXPECT_NEAR(stopped_line_m,8.7,.3);
 }
 
 TEST(BarrierStop,TheSameStopOnTheLaneFilesBeside) {

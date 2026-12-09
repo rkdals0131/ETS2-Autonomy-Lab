@@ -704,11 +704,26 @@ void session_tests(const fs::path& fixtures) {
         check(x.out.state==YardSessionState::Executing && x.out.trajectory && !x.out.trajectory->points.empty(),"session couple: executing with a trajectory");
         x.report(ManeuverState::Follow);x.tick();
         check(x.out.state==YardSessionState::Executing,"session couple: still executing while following");
+        // The LiDAR memory still holds the trailer's left side wall seen before coupling: the 2026-12-10 02:37
+        // drive's cells 1.26 to 1.39 m left of the trailer's centreline (refreshed until the coupling began; the
+        // exit plan then failed "start in collision"). And a thing 3 m beside the trailer.
+        const double tyaw=x.in.job.trailer_yaw,kx=x.in.job.trailer_x+st.kingpin_ahead_m*std::cos(tyaw),ky=x.in.job.trailer_y+st.kingpin_ahead_m*std::sin(tyaw);
+        const auto beside=[&](double back,double left) {return planning::YardXy{kx-back*std::cos(tyaw)-left*std::sin(tyaw),ky-back*std::sin(tyaw)+left*std::cos(tyaw)};};
+        std::vector<planning::YardXy> wall;
+        for(const double back:{1.0,4.0,8.0,12.0}) for(const double left:{1.26,1.39}) wall.push_back(beside(back,left));
+        const auto other=beside(6,1.275+3);
+        x.in.lidar_cells=wall;x.in.lidar_cells.push_back(other);
         x.report(ManeuverState::Done,"coupled");x.in.coupled=true;x.in.job.trailer_coupled=true;x.in.hitch_rad=0;x.tick();
         check(x.out.task==YardTask::Exit && x.out.state==YardSessionState::Planning && x.out.plan && x.out.plan->kind==planning::YardPlanKind::Exit,
               "session couple: coupled -> planning the exit");
+        check(x.out.forget_cells.size()==1,"session couple: the coupled trailer's box to forget in the LiDAR memory");
+        if(x.out.forget_cells.size()==1) {
+            bool all=true;for(const auto& c:wall) all=all && planning::yard_detail::inside_box(x.out.forget_cells[0],c[0],c[1]);
+            check(all && !planning::yard_detail::inside_box(x.out.forget_cells[0],other[0],other[1]),"session couple: the box holds the side wall's cells, not the thing beside");
+        }
         if(x.out.plan) {
             const auto& r=*x.out.plan;
+            check(r.extras.cells.size()==1 && r.extras.cells[0]==other,"session exit: the side wall's cells are no obstacle of the exit plan");
             check(r.candidates.size()==2,"session exit: a goal per lanes_out branch");
             bool tol=true;for(const auto& c:r.candidates) tol=tol && !c.clear_target && std::abs(c.tol_lat_m-.6)<1e-9 && std::abs(c.tol_yaw_rad-.08)<1e-9;
             check(tol,"session exit: lane tolerances, no spot cleared");
