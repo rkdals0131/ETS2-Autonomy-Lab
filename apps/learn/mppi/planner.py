@@ -938,11 +938,15 @@ class RoadMppi:
         v0, a0 = float(ego.get("v", 0.0)), float(ego.get("a", 0.0))
         delta0 = float(ego.get("steer", 0.0))
         tr = ego.get("trailer") or {}
+        tag = ego.get("tag_axle")
+        base = R.RigModel.named(tag) if tag in ("raised", "lowered") else None
         if float(tr.get("l2_m") or 0) > 0:
-            self.m = m = R.RigModel(front_per_unit=WHEEL_PER_APPLIED, hitch_offset_m=float(tr.get("c_m", m.hitch_offset_m)),
-                                    trailer_wheelbase_m=float(tr["l2_m"]))
+            self.m = m = dataclasses.replace(base or R.RigModel(), front_per_unit=WHEEL_PER_APPLIED,
+                                             hitch_offset_m=float(tr.get("c_m", m.hitch_offset_m)), trailer_wheelbase_m=float(tr["l2_m"]))
             self.trailer_length = float(tr.get("length_m") or 13.6)
         else:
+            if base is not None:
+                self.m = m = dataclasses.replace(base, front_per_unit=WHEEL_PER_APPLIED)
             self.trailer_length = 13.6
         self.rear_reach = m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M
         w = self.world(scene)

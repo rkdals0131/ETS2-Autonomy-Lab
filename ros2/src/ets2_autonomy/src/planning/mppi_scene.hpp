@@ -30,12 +30,14 @@ inline double finite_or(double v,double fallback) {return std::isfinite(v)?v:fal
 // The ego at the drive axle (ROS world) and its state. steer: the front wheel angle (rad); speed_limit:
 // the game's (m/s, 0 none, not finite unknown); lever: the turn signal (-1, 0, 1); trailer: the hitch
 // behind the drive axle, the trailer's wheelbase (0: no trailer) and its length. z: the road's height
-// there, grade: its grade (rad, uphill positive), both NaN unknown.
+// there, grade: its grade (rad, uphill positive), both NaN unknown. lift_axle_down: the tractor's lift
+// axle is down (kinematic_axles.hpp's lift_axle_down), which picks the policy's rig model ("tag_axle").
 struct Ego {
     double t=0,x=0,y=0,yaw=0,v=0,a=0,yaw_rate=0,hitch=0,steer=0,set_speed=0,speed_limit=NAN;
     double z=NAN,grade=NAN;
     int lever=0;
     double trailer_c_m=0,trailer_l2_m=0,trailer_length_m=0;
+    bool lift_axle_down=false;
 };
 // A lane centre line (ROS world points about 2 m apart): rel 0 the followed chain, -1/1 the lanes beside it.
 struct Lane {
@@ -80,6 +82,7 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     scene["ego"]={{"v",round_to(finite_or(ego.v,0),.01)},{"a",round_to(finite_or(ego.a,0),.01)},{"yaw_rate",round_to(finite_or(ego.yaw_rate,0),.0001)},
                   {"hitch",round_to(finite_or(ego.hitch,0),.0001)},{"steer",round_to(finite_or(ego.steer,0),.0001)},{"set_speed",finite_or(ego.set_speed,0)},
                   {"speed_limit",finite_or(ego.speed_limit,-1.0)},{"lever",ego.lever},{"lane_change",{{"state",state},{"side",side}}},
+                  {"tag_axle",ego.lift_axle_down?"lowered":"raised"},
                   {"trailer",{{"c_m",finite_or(ego.trailer_c_m,0)},{"l2_m",finite_or(ego.trailer_l2_m,0)},{"length_m",finite_or(ego.trailer_length_m,0)}}}};
     const auto finite_point=[](const std::array<double,2>& p) {return std::isfinite(p[0]) && std::isfinite(p[1]);};
     auto path=nlohmann::json::array();
