@@ -119,6 +119,93 @@ TEST(MppiScene,SceneFileJunctionCurves) {
     EXPECT_DOUBLE_EQ(lanes[0].width_m,3.2);
 }
 
+// The near grid field (apps/learn/mppi/near.py's contract): obstacle cells put into the local map through
+// 0.25 m world-aligned frames; block corners, sizes, origins, bit numbers and base64 strings worked out by hand.
+namespace {
+constexpr double kCell=.25;
+// Hits on world cell (i, j): each adds 1 to its evidence, an obstacle from 1.5.
+void hit(perception::LocalObstacleMap& map,long long i,long long j,int hits,double ego_x,double ego_y) {
+    const std::vector<std::int8_t> one{perception::kCellObstacle};
+    perception::GridFrame f;f.nx=1;f.ny=1;f.cell=kCell;f.origin_x=double(i)*kCell;f.origin_y=double(j)*kCell;f.cells=one;f.ego_x=ego_x;f.ego_y=ego_y;
+    for(int k=0;k<hits;++k) map.integrate(f,0);
+}
+std::vector<uint8_t> unbase64(const std::string& text) {
+    const std::string digits="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::vector<uint8_t> out;uint32_t acc=0;int n=0;
+    for(const char ch:text) {
+        if(ch=='=') break;
+        acc=acc<<6|uint32_t(digits.find(ch));n+=6;
+        if(n>=8) {n-=8;out.push_back(uint8_t(acc>>n&0xFF));}
+    }
+    return out;
+}
+std::vector<long long> set_bits(const std::vector<uint8_t>& bytes) {
+    std::vector<long long> out;
+    for(size_t b=0;b<bytes.size();++b) for(int k=0;k<8;++k) if(bytes[b]&(0x80>>k)) out.push_back((long long)(b*8)+k);
+    return out;
+}
+} // namespace
+
+TEST(MppiNear,SmallBlockBitsAndBase64) {
+    // Ego (1, 2) heading +x, window x -0.9..-0.1, y -1.9..-1.6: world x 0.1..0.9, y 0.1..0.4, cells i 0..3, j 0..1.
+    perception::LocalObstacleMap map;
+    S::Ego ego;ego.x=1;ego.y=2;ego.yaw=0;
+    hit(map,1,0,2,1,2);   // bit 0 * 4 + 1 = 1
+    hit(map,2,1,2,1,2);   // bit 1 * 4 + 2 = 6
+    hit(map,3,0,1,1,2);   // evidence 1: not an obstacle
+    hit(map,4,0,2,1,2);   // i 4: outside the block
+    S::NearSettings s;s.x_min=-.9;s.x_max=-.1;s.y_min=-1.9;s.y_max=-1.6;
+    const auto grid=S::near_field(map,0,ego,s);
+    EXPECT_EQ(grid.at("nx").get<int>(),4);EXPECT_EQ(grid.at("ny").get<int>(),2);
+    EXPECT_DOUBLE_EQ(grid.at("cell").get<double>(),.25);
+    // The corner (0, 0) less the ego: (-1, -2); no turn.
+    EXPECT_DOUBLE_EQ(grid.at("x").get<double>(),-1.0);EXPECT_DOUBLE_EQ(grid.at("y").get<double>(),-2.0);
+    EXPECT_DOUBLE_EQ(grid.at("yaw").get<double>(),0.0);
+    // Bits 1 and 6 of one byte: 0100 0010 = 0x42, base64 "Qg==".
+    EXPECT_EQ(grid.at("bits").get<std::string>(),"Qg==");
+}
+
+TEST(MppiNear,TurnedEgoDefaultWindow) {
+    // Ego (100.1, 50.1) with cos yaw 0.8, sin yaw 0.6. The window's corners (u, v) -> (100.1 + 0.8 u - 0.6 v,
+    // 50.1 + 0.6 u + 0.8 v): (-15, -20) (100.1, 25.1), (50, -20) (152.1, 64.1), (-15, 20) (76.1, 57.1), (50, 20)
+    // (128.1, 96.1). Cells i 304..608 (nx 305), j 100..384 (ny 285).
+    perception::LocalObstacleMap map;
+    S::Ego ego;ego.x=100.1;ego.y=50.1;ego.yaw=std::atan2(.6,.8);
+    hit(map,432,224,2,ego.x,ego.y);   // world (108.1, 56.1), ego (10, 0): block (128, 124), bit 124 * 305 + 128 = 37948
+    hit(map,240,200,2,ego.x,ego.y);   // world (60, 50): left of the block
+    const auto grid=S::near_field(map,0,ego,{});
+    const int nx=grid.at("nx").get<int>(),ny=grid.at("ny").get<int>();
+    EXPECT_EQ(nx,305);EXPECT_EQ(ny,285);
+    // The corner (76, 25) less the ego, (-24.1, -25.1), turned by -yaw: (-24.1 * 0.8 - 25.1 * 0.6, 24.1 * 0.6 - 25.1 * 0.8).
+    const double x0=grid.at("x").get<double>(),y0=grid.at("y").get<double>(),yaw=grid.at("yaw").get<double>();
+    EXPECT_NEAR(x0,-34.34,1e-9);EXPECT_NEAR(y0,-5.62,1e-9);EXPECT_NEAR(yaw,-.643501,1e-9);
+    const auto text=grid.at("bits").get<std::string>();
+    EXPECT_EQ(text.size(),14488u);   // ceil(305 * 285 / 8) = 10866 bytes, 3622 groups of 3
+    const auto bytes=unbase64(text);
+    ASSERT_EQ(bytes.size(),10866u);
+    EXPECT_EQ(bytes[4743],0x08);     // 37948 = 8 * 4743 + 4
+    ASSERT_EQ(set_bits(bytes),std::vector<long long>{37948});
+    // The contract's cell centre (x, y) + R(yaw) ((i + 0.5) cell, (j + 0.5) cell) of that bit: the cell's world
+    // centre (108.125, 56.125) in the ego frame, (10.035, 0.005).
+    const long long k=37948,i=k%nx,j=k/nx;
+    const double gu=(double(i)+.5)*kCell,gv=(double(j)+.5)*kCell;
+    EXPECT_NEAR(x0+gu*std::cos(yaw)-gv*std::sin(yaw),10.035,1e-3);
+    EXPECT_NEAR(y0+gu*std::sin(yaw)+gv*std::cos(yaw),.005,1e-3);
+}
+
+TEST(MppiNear,OnlyInAZoneWithAFreshGrid) {
+    perception::LocalObstacleMap map;
+    S::Ego ego;ego.x=100.1;ego.y=50.1;
+    hit(map,432,224,2,ego.x,ego.y);
+    const planning::LowSpeedZone in{true,NAN},out{false,NAN};
+    EXPECT_FALSE(S::near_in_zone(map,0,.2,out,ego));
+    EXPECT_FALSE(S::near_in_zone(map,0,1.5,in,ego));
+    EXPECT_FALSE(S::near_in_zone(map,0,INFINITY,in,ego));
+    const auto grid=S::near_in_zone(map,0,.2,in,ego);
+    ASSERT_TRUE(grid);
+    EXPECT_EQ(*grid,S::near_field(map,0,ego));
+}
+
 // The lever command (planning::lever_command, shared by the planner's mppi drive and sim_city's trajectory policy):
 // MPPI's lever in place of the tree's lane change; the tree's junction turn signal while MPPI keeps its lane.
 TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {

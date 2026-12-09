@@ -9,6 +9,7 @@
 #include <ets2_msgs/msg/vehicle_state.hpp>
 #include <ets2_msgs/msg/wheel_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int8.hpp>
@@ -23,6 +24,7 @@ NODE_IO_SUBSCRIBE(ets2_msgs::msg::VehicleConfiguration)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::VehicleState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::WheelState)
 NODE_IO_SUBSCRIBE(geometry_msgs::msg::PoseStamped)
+NODE_IO_SUBSCRIBE(nav_msgs::msg::OccupancyGrid)
 NODE_IO_SUBSCRIBE(std_msgs::msg::Float32)
 NODE_IO_SUBSCRIBE(std_msgs::msg::String)
 

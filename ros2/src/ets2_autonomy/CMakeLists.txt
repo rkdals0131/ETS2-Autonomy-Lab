@@ -65,7 +65,7 @@ add_executable(planner src/planner_node.cpp src/planner/ros_io.cpp src/planner/m
 target_compile_features(planner PRIVATE cxx_std_20)
 target_include_directories(planner PRIVATE src)
 target_link_libraries(planner nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp onnxruntime::onnxruntime)
-ament_target_dependencies(planner rclcpp ets2_msgs geometry_msgs std_msgs ament_index_cpp)
+ament_target_dependencies(planner rclcpp ets2_msgs geometry_msgs nav_msgs std_msgs ament_index_cpp)
 # LiDAR occupancy fused with GT traffic (perception/occupancy.hpp). The range image codec is the
 # relay's (bridge/common/lidar_range.hpp).
 set(BRIDGE_COMMON ${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/common)

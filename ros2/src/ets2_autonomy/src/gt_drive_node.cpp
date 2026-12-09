@@ -192,13 +192,8 @@ int GtDrive::run() {
     const bool yard_grid_on=pilot_mode && !yard_root.empty();
     if(zone_detour_on || yard_grid_on) zone_grids=drive_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
         [&,yard_grid_on](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
-            const auto& q=m->info.origin.orientation;
-            perception::GridFrame f;
-            f.nx=int(m->info.width);f.ny=int(m->info.height);f.cell=m->info.resolution;f.yaw=2*std::atan2(q.z,q.w);
-            f.origin_x=m->info.origin.position.x;f.origin_y=m->info.origin.position.y;
-            f.ego_x=live.pose_received?live.ego_x:f.origin_x+f.nx*f.cell/2;
-            f.ego_y=live.pose_received?live.ego_y:f.origin_y+f.ny*f.cell/2;
-            f.cells=std::span<const std::int8_t>(m->data.data(),m->data.size());
+            const auto& o=m->info.origin.position;const double half=m->info.resolution/2;
+            const auto f=perception::grid_frame(*m,live.pose_received?live.ego_x:o.x+m->info.width*half,live.pose_received?live.ego_y:o.y+m->info.height*half);
             if(zone_detour_on) zone_runner.on_grid(f,zone_clock());
             if(yard_grid_on) yard_grid(f,Clock::now());
         });

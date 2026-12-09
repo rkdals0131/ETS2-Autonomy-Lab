@@ -31,6 +31,18 @@ struct GridFrame {
     double ego_x=0,ego_y=0;
 };
 
+// A frame from a nav_msgs/OccupancyGrid (the origin's yaw from its z-axis quaternion); ego_x, ego_y: the
+// truck's place for the map's keep radius.
+template<class OccupancyGrid> GridFrame grid_frame(const OccupancyGrid& m,double ego_x,double ego_y) {
+    const auto& q=m.info.origin.orientation;
+    GridFrame f;
+    f.nx=int(m.info.width);f.ny=int(m.info.height);f.cell=m.info.resolution;f.yaw=2*std::atan2(q.z,q.w);
+    f.origin_x=m.info.origin.position.x;f.origin_y=m.info.origin.position.y;
+    f.cells=std::span<const std::int8_t>(m.data.data(),m.data.size());
+    f.ego_x=ego_x;f.ego_y=ego_y;
+    return f;
+}
+
 struct LocalMapSettings {
     double cell_m=.25;
     double hit=1.0,miss=.5,max_evidence=4,min_evidence=-2;
@@ -93,6 +105,16 @@ public:
         return out;
     }
 
+    // f(i, j) for each obstacle cell, the square [i cell_m, (i + 1) cell_m) x [j cell_m, (j + 1) cell_m).
+    template<class F> void for_each_obstacle_cell(double t_s,F&& f) const {
+        for(const auto& [k,cell]:cells_) {
+            if(s_.obstacle_at>0 && double(cell.e)<s_.obstacle_at) continue;
+            if(decayed(cell,t_s)<s_.obstacle_at) continue;
+            const auto [i,j]=index(k);
+            f(i,j);
+        }
+    }
+
     void clear() {cells_.clear();}
     std::size_t size() const {return cells_.size();}
 
@@ -102,8 +124,9 @@ private:
         const auto i=std::int64_t(std::floor(x/s_.cell_m)),j=std::int64_t(std::floor(y/s_.cell_m));
         return (i<<32)^(j&0xFFFFFFFFLL);
     }
+    static std::array<std::int64_t,2> index(std::int64_t k) {return {std::int64_t(k>>32),std::int64_t(std::int32_t(k&0xFFFFFFFFLL))};}
     std::array<double,2> centre(std::int64_t k) const {
-        const auto i=std::int64_t(k>>32),j=std::int64_t(std::int32_t(k&0xFFFFFFFFLL));
+        const auto [i,j]=index(k);
         return {(double(i)+.5)*s_.cell_m,(double(j)+.5)*s_.cell_m};
     }
     double decayed(const Cell& c,double t_s) const {

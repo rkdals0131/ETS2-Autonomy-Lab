@@ -58,6 +58,8 @@
 // sim_city's trajectory policy): drive_speed's turn signal lane change, blinker and lane switch then follow MPPI's
 // choice, the rest of the tree and its state machine run as before; the junction turn signal (-2/2) stays while the
 // lever is 0. Each change of the lever command and its source is in the log and the debug record's "lever".
+// mppi_near:=true adds the LiDAR near grid to the scene ("near", MPPI's static obstacle cost and detour) in
+// low-speed zones only.
 #include "control/mppi_drive.hpp"
 #include "control/node_spin.hpp"
 #include "control/defaults.hpp"
@@ -82,6 +84,7 @@
 #include <ets2_msgs/msg/vehicle_state.hpp>
 #include <ets2_msgs/msg/wheel_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int8.hpp>
@@ -363,6 +366,12 @@ int main(int argc,char** argv) {
         // mppi:=drive: MPPI's lever takes the place of the tree's lane change command (planning::published_lever), so
         // the planner commands the turn signal.
         if(mppi_mode=="drive") command=true;
+        // mppi_near (default false; with mppi on): the occupancy node's near grid (/ets2/perception/occupancy_near,
+        // which it builds only while it has a subscriber) kept in a local map (perception/local_map.hpp), given to
+        // MPPI as the scene's "near" field in a low-speed zone (the planner's zones at the drive axle) while a grid
+        // came within 1 s (planning/mppi_scene.hpp near_in_zone).
+        const bool mppi_near=node->declare_parameter("mppi_near",false) && mppi_mode!="off";
+        const planning::scene::NearSettings near_settings;
         // mppi_lever_max_age_s: MPPI's lever counts while its scene is at most this old. Longer than drive_speed's
         // mppi_max_age_s so a late answer does not hand the lane change command to the tree between two answers.
         mppi::Settings lever_settings{1.0};
@@ -446,6 +455,15 @@ int main(int argc,char** argv) {
                     trailer_time=Clock::now();trailer_yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));
                 }
             });
+        perception::LocalObstacleMap near_map;Clock::time_point near_time{};bool near_received=false,said_near=false;
+        auto ns=!mppi_near?nullptr:node_io::subscribe<nav_msgs::msg::OccupancyGrid>(*node,"/ets2/perception/occupancy_near",rclcpp::QoS(1),
+            [&](nav_msgs::msg::OccupancyGrid::SharedPtr m) {
+                const auto now=Clock::now();
+                const auto& o=m->info.origin.position;const double half=m->info.resolution/2;
+                const bool pose_fresh=now-pose_time<=500ms;
+                near_map.integrate(perception::grid_frame(*m,pose_fresh?c.w.x:o.x+m->info.width*half,pose_fresh?c.w.y:o.y+m->info.height*half),seconds(now));
+                near_time=now;near_received=true;
+            });
         auto bs=node_io::subscribe<std_msgs::msg::Float32>(*node,"/ets2/perception/blocked_m",rclcpp::QoS(1),[&](std_msgs::msg::Float32::SharedPtr m){c.w.blocked_m=m->data;blocked_time=Clock::now();});
         // The game's traffic lights near the truck (core 0.65.0): the latest message's entries, joined
         // to the lane's traffic_light events by key every tick. A message with misaligned arrays or
@@ -496,7 +514,8 @@ int main(int argc,char** argv) {
                     std_msgs::msg::String text;text.data=m.dump();mppi_topic->publish(text);
                 },
                 [steady_ns] {return steady_ns(Clock::now());});
-            std::cout<<"MPPI ("<<mppi_mode<<"): scenes at 10 Hz to "<<child_command<<" -> /ets2/planning/mppi"<<(mppi_mode=="drive"?" (drive_speed's mppi_drive applies them)":"")<<std::endl;
+            std::cout<<"MPPI ("<<mppi_mode<<"): scenes at 10 Hz to "<<child_command<<" -> /ets2/planning/mppi"<<(mppi_mode=="drive"?" (drive_speed's mppi_drive applies them)":"")
+                     <<(mppi_near?"; the near grid (/ets2/perception/occupancy_near) in low-speed zones":"")<<std::endl;
         }
         // The objects' past and the scene file's junction curves for MPPI's scene.
         planning::scene::Past mppi_past;std::vector<planning::scene::Lane> scene_lanes;bool said_mppi_wait=false;
@@ -866,6 +885,19 @@ int main(int argc,char** argv) {
                     S::Settings settings;settings.past_match_s=.06;
                     auto scene=S::build(c,ego,*w.lane,route_s,axle_s,axle_s+w.gap_front_m-axle->rear_x,lanes,S::traffic_objects(w.objects),mppi_past,settings);
                     scene["pose"]={ego.x,ego.y,ego.yaw};
+                    if(mppi_near) {
+                        const auto zone=planning::low_speed_zone(planning::zone_map(w,c.yards,c.zone_settings),axle_s,ego.x,ego.y);
+                        const double age=near_received?std::chrono::duration<double>(now-near_time).count():INFINITY;
+                        auto grid=S::near_in_zone(near_map,w.t,age,zone,ego,near_settings);
+                        if(grid.has_value()!=said_near) {
+                            std::cout<<"MPPI near grid: ";
+                            if(grid) std::cout<<"in the scene"<<std::endl;
+                            else if(zone.inside) std::cout<<"not in the scene (no grid within "<<near_settings.max_grid_age_s<<" s)"<<std::endl;
+                            else std::cout<<"not in the scene (not in a low-speed zone)"<<std::endl;
+                        }
+                        said_near=grid.has_value();
+                        if(grid) scene["near"]=std::move(*grid);
+                    }
                     if(!node->get_parameter("mppi_pause").as_bool()) mppi->offer(std::move(scene),steady_ns(now));
                 }
             }

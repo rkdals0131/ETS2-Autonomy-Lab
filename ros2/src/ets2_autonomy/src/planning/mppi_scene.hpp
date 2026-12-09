@@ -3,7 +3,9 @@
 // apps/learn/mppi): the ego frame, x forward from the drive axle, y left. sim_city's samples and policy
 // calls and the planner's MPPI child build it here from the planner's Context and the caller's ego, lanes,
 // objects and their past.
+#include "perception/local_map.hpp"
 #include "planning/behavior.hpp"
+#include "planning/low_speed_zone.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -155,6 +157,60 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     scene["decision"]=c.decision;
     scene["teacher"]={{"want_side",c.want_side},{"yield_wait",c.yield_stop.stop}};
     return scene;
+}
+
+// RFC 4648 base64 with padding (Python's base64.b64encode).
+inline std::string base64(const std::vector<uint8_t>& bytes) {
+    static constexpr char digits[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((bytes.size()+2)/3*4);
+    for(size_t i=0;i<bytes.size();i+=3) {
+        const size_t n=std::min<size_t>(3,bytes.size()-i);
+        const uint32_t v=uint32_t(bytes[i])<<16|(n>1?uint32_t(bytes[i+1])<<8:0u)|(n>2?uint32_t(bytes[i+2]):0u);
+        out+=digits[v>>18&63];out+=digits[v>>12&63];
+        out+=n>1?digits[v>>6&63]:'=';
+        out+=n>2?digits[v&63]:'=';
+    }
+    return out;
+}
+
+// The near occupancy grid (apps/learn/mppi/near.py, the scene field "near"): the local map's cells that
+// overlap the ego rectangle [x_min, x_max] x [y_min, y_max] (drive axle frame), as their world-aligned
+// bounding block, not resampled. Cell (i, j) of the field is map cell (i0 + i, j0 + j); bit j nx + i, most
+// significant bit of each byte first, is 1 for an obstacle. x, y: the block's corner (i0, j0) cell_m in the
+// ego frame; yaw: -(ego yaw).
+struct NearSettings {
+    double x_min=-15,x_max=50,y_min=-20,y_max=20;
+    double max_grid_age_s=1;     // a grid within this long, else no field
+};
+inline nlohmann::json near_field(const perception::LocalObstacleMap& map,double t_s,const Ego& ego,const NearSettings& s={}) {
+    const double cell=map.settings().cell_m;
+    const double c=std::cos(ego.yaw),sn=std::sin(ego.yaw);
+    double x_lo=INFINITY,x_hi=-INFINITY,y_lo=INFINITY,y_hi=-INFINITY;
+    for(const double u:{s.x_min,s.x_max}) for(const double v:{s.y_min,s.y_max}) {
+        const double wx=ego.x+u*c-v*sn,wy=ego.y+u*sn+v*c;
+        x_lo=std::min(x_lo,wx);x_hi=std::max(x_hi,wx);y_lo=std::min(y_lo,wy);y_hi=std::max(y_hi,wy);
+    }
+    const auto i0=int64_t(std::floor(x_lo/cell)),i1=int64_t(std::floor(x_hi/cell));
+    const auto j0=int64_t(std::floor(y_lo/cell)),j1=int64_t(std::floor(y_hi/cell));
+    const int64_t nx=i1-i0+1,ny=j1-j0+1;
+    std::vector<uint8_t> bits(size_t((nx*ny+7)/8),0);
+    map.for_each_obstacle_cell(t_s,[&](int64_t i,int64_t j) {
+        if(i<i0 || i>i1 || j<j0 || j>j1) return;
+        const int64_t k=(j-j0)*nx+(i-i0);
+        bits[size_t(k/8)]|=uint8_t(0x80u>>(k%8));
+    });
+    const double ox=double(i0)*cell-ego.x,oy=double(j0)*cell-ego.y;
+    const auto places=[](double v,double scale) {return std::round(v*scale)/scale;};
+    return {{"cell",cell},{"x",places(ox*c+oy*sn,1e4)},{"y",places(-ox*sn+oy*c,1e4)},{"yaw",places(std::remainder(-ego.yaw,2*std::numbers::pi),1e6)},
+            {"nx",nx},{"ny",ny},{"bits",base64(bits)}};
+}
+// The field only in a low-speed zone with a grid at most max_grid_age_s old (grid_age_s infinite: none
+// yet): elsewhere the painted lane edges, which the LiDAR does not see, bound the road.
+inline std::optional<nlohmann::json> near_in_zone(const perception::LocalObstacleMap& map,double t_s,double grid_age_s,const LowSpeedZone& zone,const Ego& ego,
+                                                  const NearSettings& s={}) {
+    if(!zone.inside || !(grid_age_s<=s.max_grid_age_s)) return std::nullopt;
+    return near_field(map,t_s,ego,s);
 }
 
 // The game's lanes from the provider's files: a lane file's centre line every step_m from its start to its
