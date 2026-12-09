@@ -376,6 +376,11 @@ class Costs(unittest.TestCase):
         self.assertAlmostEqual(float(got[0]), 5000.0, places=3)
         got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="right/go", lanes=lanes)["route"]
         self.assertAlmostEqual(float(got[0]), 160.0, places=3)
+        # The route line ending at x 30: the stations past it lie on its straight extension, and the end at 41
+        # lies past 30: no miss, 0.
+        short = [[x, 0.0] for x in range(-20, 32, 2)]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, lanes=lanes, route=short)["route"]
+        self.assertAlmostEqual(float(got[0]), 0.0, places=3)
 
     def test_route_runs_over_short_gaps_and_not_past_the_data(self):
         # The left lane on the route in two pieces, x -60..40 and 43..150: stations 41 and 42 have no left lane, a

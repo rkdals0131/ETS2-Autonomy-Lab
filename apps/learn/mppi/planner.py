@@ -409,20 +409,22 @@ def _close_gaps(on: np.ndarray, max_gap: int) -> np.ndarray:
     return on | ((prev >= 0) & (nxt < len(on)) & (nxt - prev - 1 <= max_gap))
 
 
-def route_leaves(s: np.ndarray, own_on: np.ndarray, left_on: np.ndarray, right_on: np.ndarray, v0: float) -> dict:
+def route_leaves(s: np.ndarray, own_on: np.ndarray, left_on: np.ndarray, right_on: np.ndarray, v0: float,
+                 route_end: float = math.inf) -> dict:
     """Per lateral ("lane", "left", "right"): whether keeping to it misses the route when the planner wants no
-    side. s: the stations' s; the flags: Stations.own_on, left_on, right_on. A lane change takes
+    side. s: the stations' s; the flags: Stations.own_on, left_on, right_on; route_end: the given route line's
+    s (PathFrame.length_given), past which the stations lie on its straight extension. A lane change takes
     L = max(50, 3 v0 + 20) m. A side lane misses when it is off the route over all of [10 m, L] while the own
     lane is on it somewhere there, or when its on-route run from the truck ends within 2 L (over and back) where the own lane carries the
     route on. The own lane misses when its on-route run from the truck ends within 2 L where a side lane
     carries the route on. Runs go on over gaps of up to ROUTE_GAP_STATIONS stations; an end within
-    ROUTE_DATA_MARGIN_M of the last station with lane data on the route does not count."""
+    ROUTE_DATA_MARGIN_M of the last station with lane data on the route, or past route_end, does not count."""
     change = max(50.0, 3.0 * v0 + 20.0)
     span = (s >= 10.0) & (s <= change)
     on = {"lane": _close_gaps(own_on, ROUTE_GAP_STATIONS), "left": _close_gaps(left_on, ROUTE_GAP_STATIONS),
           "right": _close_gaps(right_on, ROUTE_GAP_STATIONS)}
     seen = np.flatnonzero(on["lane"] | on["left"] | on["right"])
-    reach = min(2.0 * change, float(s[seen[-1]]) - ROUTE_DATA_MARGIN_M) if len(seen) else -math.inf
+    reach = min(2.0 * change, float(s[seen[-1]]) - ROUTE_DATA_MARGIN_M, route_end) if len(seen) else -math.inf
     k0 = int(np.argmin(np.abs(s)))
 
     def end(a):
@@ -642,7 +644,7 @@ class RoadMppi:
         v0 = float(ego.get("v", 0.0))
         s_lo, s_hi = 10.0, max(50.0, 3.0 * v0 + 20.0)
         span = (pf.s >= s_lo) & (pf.s <= s_hi)
-        leaves = route_leaves(pf.s, st.own_on, st.left_on, st.right_on, v0)
+        leaves = route_leaves(pf.s, st.own_on, st.left_on, st.right_on, v0, pf.length_given)
         lat = {"lane": (np.zeros(len(pf.s)), 0, leaves["lane"])}
         for name, arr, side in (("left", st.left, -1), ("right", st.right, 1)):
             if span.any() and np.isfinite(arr[span]).all():
