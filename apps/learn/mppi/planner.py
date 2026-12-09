@@ -515,6 +515,7 @@ class RoadMppi:
         self.fused = FU.Fused(self.device) if self.cfg.compiled and self.device.type == "cuda" else None
         lib = NV.load() if self.cfg.native else None
         self.native = NV.Native(lib) if lib is not None else None
+        self.raster_buf = W.raster_buffers(self.device, self.cfg.horizon + 1)
         self.sync_sections = False
 
     def warm(self):
@@ -611,7 +612,8 @@ class RoadMppi:
             follower = (same & in_lane[:, 0] & (s_oh[:, 0] < s_ego)) | enters_behind
         cover = self._cover(trailer)
         lead = ~follower
-        raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev)
+        raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev,
+                               buffers=self.raster_buf)
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,

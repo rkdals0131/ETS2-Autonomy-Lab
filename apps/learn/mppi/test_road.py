@@ -137,15 +137,19 @@ class Raster(unittest.TestCase):
         # 0.1), no growth. The cell centred (50.25, 0.25) is inside while |y - 0.25| <= 2: frames 19-22.
         # Margin frames round((1 + 0.02 f) / 0.1): frame 8 reaches 8 + 12 = 20 (conflict), frame 7
         # reaches 7 + 11 = 18 (none); frame 30 reaches back to 30 - 16 = 14 (conflict), frame 45 back to
-        # 45 - 19 = 26 (none).
+        # 45 - 19 = 26 (none). The first covered frame there is 19. On CUDA the Triton kernels as well.
         f = np.arange(81)
         cen = np.stack([np.full(81, 50.0), -20.0 + f], 1)[None]
         yaw = np.full((1, 81), math.pi / 2)
-        r = W.build_raster(cen, yaw, np.array([[2.0, 1.0]]), np.array([True]), 0.1, 0.0, "cpu")
-        p = torch.tensor([50.25, 0.25])
-        val = {k: int(r.at(p, torch.tensor(k))) for k in (7, 8, 18, 19, 22, 23, 30, 45)}
-        self.assertEqual([val[k] & 1 for k in (18, 19, 22, 23)], [0, 1, 1, 0])
-        self.assertEqual([(val[k] >> 1) & 1 for k in (7, 8, 30, 45)], [0, 1, 1, 0])
+        builds = [("cpu", None)] + ([("cuda", W.raster_buffers("cuda", 81))] if torch.cuda.is_available() else [])
+        for device, buffers in builds:
+            with self.subTest(device=device):
+                r = W.build_raster(cen, yaw, np.array([[2.0, 1.0]]), np.array([True]), 0.1, 0.0, device, buffers=buffers)
+                p = torch.tensor([50.25, 0.25], device=device)
+                val = {k: int(r.at(p, torch.tensor(k, device=device))) for k in (7, 8, 18, 19, 22, 23, 30, 45)}
+                self.assertEqual([val[k] & 1 for k in (18, 19, 22, 23)], [0, 1, 1, 0])
+                self.assertEqual([(val[k] >> 1) & 1 for k in (7, 8, 30, 45)], [0, 1, 1, 0])
+                self.assertEqual(int(r.first_at(p)), 19)
 
 
 class Lines(unittest.TestCase):
