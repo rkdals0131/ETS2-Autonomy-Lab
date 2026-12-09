@@ -130,16 +130,26 @@ class Detour(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("ETS2_SLOW_TESTS") and torch.cuda.is_available(), "CUDA and ETS2_SLOW_TESTS (torch.compile and closed loops)")
 class Slow(unittest.TestCase):
     def test_compiled_near_term_equals_eager(self):
-        # The same samples' near term through the compiled path (field in the fixed buffer) and the eager one.
+        # The same samples' near term through the compiled path (field built compiled in the fixed buffer)
+        # and the eager one (field built eager at the grid's size): straight runs at 5 m/s with steering
+        # rates that end beside, in and past the block.
         scene = single_lane_scene(gap_grid())
+        g = torch.Generator().manual_seed(0)
+        u = torch.stack((torch.randn((256, 80), generator=g) * 0.05, torch.zeros((256, 80))), -1).cuda()
         out = {}
         for compiled in (0, 1):
-            mp = P.RoadMppi(P.Config(samples=256, compiled=compiled), device="cuda", seed=3)
-            mp.solve(scene)
-            out[compiled] = mp.last["branch_terms"]
-        a, b = out[0]["lane/go"], out[1]["lane/go"]
-        self.assertGreater(a["near"], 0.0)
-        self.assertAlmostEqual(a["near"], b["near"], delta=1e-3 * a["near"] + 0.2)
+            mp = P.RoadMppi(P.Config(samples=256, compiled=compiled), device="cuda")
+            mp.trailer_length, mp.rear_reach = 13.6, 0.513 + 13.6 - 1.2
+            w = mp.world(scene)
+            br = mp.branches(scene, w)
+            mp.near_grid(w, br)
+            bo = np.zeros(256, dtype=int)
+            ci = mp.cost_inputs(w, br, bo)
+            self.assertEqual(ci["fused"], bool(compiled))
+            st, sp, ac, de = P.rollout(mp.cfg, mp.m, torch.zeros(4, device="cuda"), torch.tensor([0.0, 5.0, 0.0], device="cuda"), u, True)
+            out[compiled] = mp.costs(w, scene, st, sp, ac, de, u, torch.as_tensor(bo, device="cuda"), br, ci)[1]["near"].cpu().numpy()
+        self.assertGreater(float((out[0] > 3000).sum()), 10)
+        np.testing.assert_allclose(out[1], out[0], rtol=1e-3, atol=0.5)
 
     def test_toll_closed_loop(self):
         # Through the open left booth (4.0 m) without contact and with the clearance of the zone MPPI's gate

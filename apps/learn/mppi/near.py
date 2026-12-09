@@ -53,7 +53,7 @@ def decode(obj) -> Near | None:
         return None
     try:
         nx, ny, cell = int(obj["nx"]), int(obj["ny"]), float(obj["cell"])
-        bits = np.frombuffer(base64.b64decode(obj["bits"]), dtype=np.uint8)
+        bits = np.frombuffer(base64.b64decode(obj["bits"]), dtype=np.uint8).copy()
         x0, y0, yaw = float(obj["x"]), float(obj["y"]), float(obj["yaw"])
     except (KeyError, TypeError, ValueError):
         return None
