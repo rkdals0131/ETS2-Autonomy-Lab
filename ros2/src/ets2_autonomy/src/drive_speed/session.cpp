@@ -160,10 +160,11 @@ End DriveSession::session(double set_speed) {
     // it starts while LCC steers, once the gap on the side lane is clear, and keeps going
     // until merged (changing: its side) or LCC stops steering (interrupted).
     LaneChangeRequest lane_change;
-    // The truck's offset from the target lane when the change started; each change's record (lane_change_log.hpp).
-    double change_start_offset=0;lane_change_log::Log change_log;
-    // MPPI's planned path as LCC's reference while MPPI drives (traj_reference.hpp); whether it was last frame.
-    TrajReference mppi_ref;bool mppi_ref_last=false;
+    // Each change's record (lane_change_log.hpp).
+    lane_change_log::Log change_log;
+    // MPPI's planned path as LCC's reference while MPPI drives (traj_reference.hpp); whether it was last frame; the
+    // lane in use the truck is off sideways while MPPI drives, kept (its path, said once; 0 none).
+    TrajReference mppi_ref;bool mppi_ref_last=false;long long mppi_off_path=0;
     // MPPI's steering held at a standstill, and LCC's and MPPI's joined where they jump (direct_control.hpp); the
     // answer and the hold MPPI steered with last frame.
     DirectHold mppi_hold;SteerJoin steer_join;int64_t mppi_steered_stamp=0;bool mppi_held_last=false;
@@ -357,7 +358,7 @@ End DriveSession::session(double set_speed) {
         if(change.withdrawn) std::cout<<"Lane change request withdrawn"<<(change.withdrawn_waiting.empty()?"":" (it waited: "+change.withdrawn_waiting+")")<<std::endl;
         if(change.wait_changed) std::cout<<"Lane change to the "<<(lane_change.request<0?"left":"right")<<" waits: "<<lane_change.waiting<<std::endl;
         if(change.start) {
-            merge=planned;change_start_offset=to.offset;
+            merge=planned;
             lane=std::move(target);lane_side=lane_change.changing;
             std::cout<<"Lane change to the "<<(lane_change.changing<0?"left":"right")<<" over "<<merge->length<<" m"
                      <<(planned_along==LaneAlong::LeavesAfterMerge?" (into a lane that leaves this one after the change: the path stays on the lanes)":"")
@@ -365,8 +366,10 @@ End DriveSession::session(double set_speed) {
         }
         // MPPI drove the last frame: its planned path projected on the lane in use is LCC's offset reference in place
         // of the merge's, as sim_city's trajectory policy, so LCC keeps the lane (and a lane change's target) while MPPI
-        // steers. A truck off the lane in use sideways takes the lane it is in, unless a lane change is under way and the
-        // truck is between the lane it left and the target.
+        // steers. A truck off the lane in use sideways keeps that lane, so MPPI's lane branch leads back to it: a lane
+        // change under way has its target as the lane in use from its start, and a lane MPPI moved into on its own was
+        // never permitted (the request waits or was withdrawn). It takes the lane it is in only while the driver steers
+        // or where the lane in use ends under the truck (lane_ends_under).
         int mppi_refound=0;
         const bool mppi_ref_on=mppi_driving && lane && mppi_state.answer && mppi_state.answer->path.size()>=2;
         if(mppi_ref_on) {
@@ -374,15 +377,24 @@ End DriveSession::session(double set_speed) {
             const auto p=lane->project(x,y,std::max(0.0,lane->progress-30),lane->progress+100);
             if(p.d>lane->width/2) {
                 const double offset=lane->offset(x,y,p.s);
-                if(!keeps_change_target(offset,lane_change.changing,change_start_offset,lane->width)) if(auto [fresh,side]=find_lane(frame);fresh) {
-                    mppi_refound=offset>0?-1:1;
+                const int left_to=offset>0?-1:1;
+                const double front_m=frame.front_axle+settings->front_overhang_m-kinematic_axles(frame.axle_wheels,frame.grounded).rear_x;
+                const bool ends=lane_ends_under(*lane,p.s,p.s+front_m,left_to,[&](double provider) {return junction_turns.lane_s(*lane,provider);});
+                std::pair<std::unique_ptr<LanePath>,int> found{nullptr,0};
+                if(driver_steering || ends) found=find_lane(frame);
+                if(auto& [fresh,side]=found;fresh) {
+                    mppi_refound=left_to;
                     std::cout<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(mppi_refound<0?"left":"right")<<" ("<<offset<<" m): lane in use path "
-                             <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file"<<std::endl;
-                    lane=std::move(fresh);lane_side=side;lane_replaced=true;
+                             <<fresh->path_id<<" from the "<<drive_debug::side_name(side)<<" file ("<<(driver_steering?"the driver steers":"the lane ends under the truck")<<")"<<std::endl;
+                    lane=std::move(fresh);lane_side=side;lane_replaced=true;mppi_off_path=0;
+                } else if(mppi_off_path!=lane->path_id) {
+                    mppi_off_path=lane->path_id;
+                    std::cout<<"MPPI: the truck left path "<<lane->path_id<<" to the "<<(left_to<0?"left":"right")<<" ("<<offset<<" m): keeping it as the lane in use"
+                             <<(lane_change.changing?" (the lane change's target)":" (no lane change to that side under way)")<<std::endl;
                 }
-            }
+            } else mppi_off_path=0;
             mppi_ref.project(*lane,mppi_state.answer->path);
-        } else mppi_ref.clear();
+        } else {mppi_ref.clear();mppi_off_path=0;}
         const bool mppi_handback=mppi_ref_last && !mppi_ref_on;
         mppi_ref_last=mppi_ref_on;
         const auto ref_at=[&](double s) {
