@@ -215,6 +215,28 @@ int main(int argc,char** argv) {
         const auto style_name=node->declare_parameter<std::string>("driving_style","brisk");
         const auto planner_style=driving_style::named(style_name);
         if(!planner_style) throw std::runtime_error("driving_style must be brisk or relaxed");
+        // drive_speed's speed rule for MPPI's scene (planning/mppi_scene.hpp SpeedRule), its parameters of the same
+        // names and defaults (control/defaults.hpp): engage autopilot, a limit l with the player's offset,
+        // l (1 + speed_offset_percent / 100) + speed_offset_kmh / 3.6 at most max_speed_kmh (autopilot.hpp); else
+        // l (1 + speed_limit_tolerance) - speed_limit_margin_mps. The offsets are read for every scene: the launcher
+        // sets them on the running node.
+        const DrivingParameters drive_defaults;
+        const bool pilot_rule=node->declare_parameter<std::string>("engage","autopilot")=="autopilot";
+        node->declare_parameter("speed_offset_percent",drive_defaults.speed_offset_percent);
+        node->declare_parameter("speed_offset_kmh",drive_defaults.speed_offset_kmh);
+        const double max_speed_kmh=node->declare_parameter("max_speed_kmh",drive_defaults.max_speed_kmh);
+        const double limit_tolerance=node->declare_parameter("speed_limit_tolerance",drive_defaults.speed_limit_tolerance);
+        const double limit_margin_mps=node->declare_parameter("speed_limit_margin_mps",drive_defaults.speed_limit_margin_mps);
+        const auto speed_rule=[&]() {
+            planning::scene::SpeedRule r;
+            if(pilot_rule) {
+                r.limit_tolerance=node->get_parameter("speed_offset_percent").as_double()/100;
+                r.limit_margin_mps=-node->get_parameter("speed_offset_kmh").as_double()/3.6;
+                r.limit_max_mps=max_speed_kmh/3.6;
+            } else {r.limit_tolerance=limit_tolerance;r.limit_margin_mps=limit_margin_mps;}
+            r.limit_decel_mps2=LimitPreviewSettings{}.deceleration_mps2;
+            return r;
+        };
         // yield_use_intent (P1-17, junction_yield.hpp's intent rule, junction_intent.hpp): the AI's exit intent
         // from the traffic GT (ets2_msgs 0.8.0). off: not looked at; shadow (default): each timed vehicle's
         // intent and the decision with it go to the debug record and the log, the decision is as off; on: a
@@ -882,6 +904,12 @@ int main(int argc,char** argv) {
                             if(n && std::isfinite(k.hook_position_m[0])) ego.trailer_l2_m=k.hook_position_m[0]-sum/n;
                         }
                     }
+                    // The curve rule as drive_speed applies it: its published lateral acceleration (its rig mass, its
+                    // trailer), else the style at the ACC's mass estimate; the deceleration at that estimate.
+                    ego.rule=speed_rule();
+                    const auto style=driving_style::at_mass(*planner_style,armed?assist->mass_kg:NAN);
+                    ego.rule.curve_lateral_mps2=armed && assist->curve_lateral_acceleration_mps2>0?assist->curve_lateral_acceleration_mps2:driving_style::curve_lateral(style,trailer);
+                    ego.rule.curve_decel_mps2=style.curve_deceleration_mps2;
                     const double route_s=w.lane->project(ego.x,ego.y).s;
                     const double axle_s=w.lane->start_s+route_s;
                     std::vector<S::Lane> lanes=S::lane_file_pieces(*w.lane,w.junctions,"f",0,true);

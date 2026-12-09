@@ -249,7 +249,11 @@ class ChoicesFileTest(unittest.TestCase):
                     command = launcher.planner_command("lane.json", full(mppi=mode), "E", mppi_log_dir=Path(directory))
                     self.assertEqual(command, planner_off + ["-p", "mppi:=" + mode, "-p", "mppi_python:=" + str(python),
                                                              "-p", "mppi_script:=" + str(launcher.MPPI_SCRIPT),
-                                                             "-p", "mppi_log_dir:=" + str(Path(directory))])
+                                                             "-p", "mppi_log_dir:=" + str(Path(directory)), "-p", "engage:=autopilot",
+                                                             "-p", "speed_offset_percent:=10.0", "-p", "speed_offset_kmh:=0.0"])
+                # MPPI's reference speed has drive_speed's rule: the cruise rule without the autopilot's offset.
+                cruise = launcher.planner_command("lane.json", full(mppi="shadow", engage="cruise"), "E", mppi_log_dir=Path(directory))
+                self.assertEqual(cruise[-2:], ["-p", "engage:=cruise"])
                 self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="shadow"), "D", "disengage.jsonl"), drive_off)
                 self.assertEqual(launcher.drive_speed_command("lane.json", full(mppi="drive"), "D", "disengage.jsonl"),
                                  drive_off + ["-p", "mppi_drive:=true"])

@@ -360,7 +360,8 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None, mppi
     company yards among them; overtake_auto:
     overtake_policy auto, which also changes back to the right lane by itself;
     policy shadow or command with the model file, only when that file exists; mppi shadow or drive: the
-    road MPPI child, its answers logged in mppi_log_dir, MPPI_LOG_DIR by default)."""
+    road MPPI child, its answers logged in mppi_log_dir, MPPI_LOG_DIR by default, with drive_speed's speed rule for
+    its reference speed: the engage mode and, for the autopilot, the offset as drive_speed gets them)."""
     command = ["ros2", "run", "ets2_autonomy", "planner"]
     if stop_event:
         command += ["--stop-event", stop_event]
@@ -379,7 +380,10 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None, mppi
     mppi = mppi_of(choices)
     if mppi != "off":
         command += ["-p", "mppi:=" + mppi, "-p", "mppi_python:=" + str(MPPI_PYTHON), "-p", "mppi_script:=" + str(MPPI_SCRIPT),
-                    "-p", "mppi_log_dir:=" + str(mppi_log_dir or MPPI_LOG_DIR)]
+                    "-p", "mppi_log_dir:=" + str(mppi_log_dir or MPPI_LOG_DIR), "-p", "engage:=" + engage_of(choices)]
+        if engage_of(choices) == "autopilot":
+            for name, value in offset_parameters(choices):
+                command += ["-p", f"{name}:={value}"]
     return command
 
 
@@ -908,6 +912,11 @@ class Controller:
                     line += " 주행 노드에 목표 속도를 보냈습니다."
                 else:
                     line += " 주행 노드가 떠 있지 않아 다음에 띄울 때 적용합니다."
+                # MPPI's reference speed takes the same offset (planner_command).
+                if mppi_of(self.assist_choices) != "off" and self.planner and self.planner.poll() is None:
+                    for name, text in offset_parameters(self.assist_choices):
+                        self._want_parameter("/ets2_planner", name, text)
+                    line += " 판단 노드(MPPI)에도 보냈습니다."
         else:
             line += " 주행 보조가 켜질 때 적용합니다."
         self.log(line + (f" (선택을 저장하지 못했습니다: {error})" if error else ""))
@@ -1009,6 +1018,10 @@ class Controller:
                 self.log(f"param: 주행 노드가 없어 {key[1]}={entry['value']} 설정을 그만둡니다.")
                 del self.param_wanted[key]
                 continue
+            if key[0] == "/ets2_planner" and not (self.planner and self.planner.poll() is None):
+                self.log(f"param: 판단 노드가 없어 {key[1]}={entry['value']} 설정을 그만둡니다.")
+                del self.param_wanted[key]
+                continue
             process = self.spawn(param_set_command(key[0], key[1], entry["value"]), "param")
             entry.update(pid=process.pid, sent=entry["value"], lines=[], tries=entry["tries"] + 1)
             self.param_pids[process.pid] = key
@@ -1021,7 +1034,7 @@ class Controller:
         if not entry or entry["pid"] != pid:
             return
         entry["pid"] = None
-        what = f"{'주행 노드' if key[0] == '/ets2_drive_speed' else key[0]} {key[1]}={entry['sent']}"
+        what = f"{ {'/ets2_drive_speed': '주행 노드', '/ets2_planner': '판단 노드'}.get(key[0], key[0])} {key[1]}={entry['sent']}"
         result = param_set_result(entry["lines"])
         if entry["value"] != entry["sent"]:  # a newer value was asked for meanwhile
             entry.update(tries=0, due=0.0)
