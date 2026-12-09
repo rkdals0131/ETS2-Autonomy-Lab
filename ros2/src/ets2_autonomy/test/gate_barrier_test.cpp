@@ -95,11 +95,17 @@ TEST(GateBarrier,StopsWhileItOpensAndGoesOnceOpenHoldingThroughIt) {
     // 02:18:35.6: open, the truck at its line: go, held until the line is passed.
     const auto open=planning::barrier_stop(tick(3),settings,previous);
     EXPECT_FALSE(open.stop);EXPECT_TRUE(open.go_held);EXPECT_EQ(open.reason,"barrier open");
-    // It closes again (as at 02:18:42.6) with the truck driving through: the go holds for this gate.
+    // It closes again (as at 02:18:42.6) with the truck driving through, its front bumper past the arm:
+    // the go holds for this gate.
     auto w=tick(3);w.speed=2;
     for(auto& b:w.barriers) if(b.gate) b.state=bs::closing;
+    const double arm=w.barriers.at(0).s_locator;
+    w.path_s=arm-w.gap_front_m+.5;
     const auto closing=planning::barrier_stop(w,settings,open);
     EXPECT_FALSE(closing.stop);EXPECT_TRUE(closing.go_held);
+    // Moving off from where drive_speed stands it (2 m before the line, 3 m before the arm): a stop.
+    w.path_s=arm-w.gap_front_m-3;
+    EXPECT_TRUE(planning::barrier_stop(w,settings,open).stop);
     // The truck still standing at its line: not passing, a stop.
     w.speed=0;
     EXPECT_TRUE(planning::barrier_stop(w,settings,open).stop);
