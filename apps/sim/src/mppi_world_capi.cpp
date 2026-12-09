@@ -1,0 +1,119 @@
+// C ABI over planning/mppi_world.hpp for Python's ctypes (apps/learn/mppi/native.py). One handle per planner;
+// a handle keeps the last prepared scene's lanes and hypotheses for the calls that read them. Functions
+// return 0 on success and nonzero on failure (mppi_world_error() then says why).
+#include "planning/mppi_world.hpp"
+#include <cstdint>
+#include <exception>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#define MPPI_API extern "C" __declspec(dllexport)
+#else
+#define MPPI_API extern "C" __attribute__((visibility("default")))
+#endif
+
+namespace mw=planning::mppi_world;
+
+namespace {
+struct Handle {
+    mw::Params params;
+    mw::Lanes lanes;
+    std::vector<mw::LaneInfo> info;
+    mw::Hypotheses hyp;
+    std::size_t times=0;
+    std::string error;
+};
+template<class F> int guarded(Handle* h,F&& f) {
+    try {f();return 0;}
+    catch(const std::exception& e) {h->error=e.what();return 1;}
+}
+}  // namespace
+
+MPPI_API int mppi_world_param_count() {return mw::kParamCount;}
+MPPI_API int mppi_world_seed_param_count() {return mw::kSeedParamCount;}
+MPPI_API void mppi_world_default_params(double* out) {mw::params_to(mw::Params{},out);}
+
+MPPI_API void* mppi_world_create() {return new Handle;}
+MPPI_API void mppi_world_destroy(void* h) {delete static_cast<Handle*>(h);}
+MPPI_API const char* mppi_world_error(void* h) {return static_cast<Handle*>(h)->error.c_str();}
+
+// pts [P, 2] of every lane in a row, lane_end [L] the running end index; lane_info [L, 3]: width (m), on the
+// route, a junction lane; objects [O, 7]: x, y, yaw, v, length, width, a; times [T]. sizes out: the dense
+// lane points and the hypotheses.
+MPPI_API int mppi_world_prepare(void* hp,const double* params,const double* pts,const std::int64_t* lane_end,int n_lanes,
+                                const double* lane_info,const double* objects,int n_objects,const double* times,int n_times,
+                                std::int64_t* sizes) {
+    auto* h=static_cast<Handle*>(hp);
+    return guarded(h,[&] {
+        h->params=mw::params_from(params);
+        std::vector<std::vector<mw::Pt>> lanes(static_cast<std::size_t>(n_lanes));
+        h->info.assign(std::size_t(n_lanes),{});
+        std::int64_t begin=0;
+        for(int i=0;i<n_lanes;++i) {
+            auto& l=lanes[std::size_t(i)];
+            for(std::int64_t k=begin;k<lane_end[i];++k) l.push_back({pts[2*k],pts[2*k+1]});
+            begin=lane_end[i];
+            h->info[std::size_t(i)]={lane_info[3*i],lane_info[3*i+1]!=0,lane_info[3*i+2]!=0};
+        }
+        h->lanes=mw::build_lanes(lanes,h->params);
+        std::vector<mw::Object> obj(static_cast<std::size_t>(n_objects));
+        for(int o=0;o<n_objects;++o) {
+            const double* r=objects+7*o;
+            obj[std::size_t(o)]={r[0],r[1],r[2],r[3],r[4],r[5],r[6]};
+        }
+        const std::vector<double> t(times,times+n_times);
+        h->times=std::size_t(n_times);
+        h->hyp=mw::predict_objects(h->lanes,obj,t,h->params);
+        std::int64_t dense=0;
+        for(const auto& d:h->lanes.dense_xy) dense+=std::int64_t(d.size());
+        sizes[0]=dense;
+        sizes[1]=std::int64_t(h->hyp.count());
+    });
+}
+
+// The dense lane points [P, 2] in lane order.
+MPPI_API int mppi_world_lane_points(void* hp,double* xy) {
+    auto* h=static_cast<Handle*>(hp);
+    return guarded(h,[&] {
+        for(const auto& lane:h->lanes.dense_xy)
+            for(const auto& p:lane) {*xy++=p[0];*xy++=p[1];}
+    });
+}
+
+// Hypotheses: centres [H, T, 2], yaw [H, T], half sizes [H, 2], owner [H], speed [H].
+MPPI_API int mppi_world_objects(void* hp,double* cen,double* yaw,double* half,std::int64_t* owner,double* speed) {
+    auto* h=static_cast<Handle*>(hp);
+    return guarded(h,[&] {
+        const auto& y=h->hyp;
+        for(std::size_t i=0;i<y.cen.size();++i) {cen[2*i]=y.cen[i][0];cen[2*i+1]=y.cen[i][1];}
+        std::copy(y.yaw.begin(),y.yaw.end(),yaw);
+        for(std::size_t i=0;i<y.half.size();++i) {half[2*i]=y.half[i][0];half[2*i+1]=y.half[i][1];}
+        std::copy(y.owner.begin(),y.owner.end(),owner);
+        std::copy(y.speed.begin(),y.speed.end(),speed);
+    });
+}
+
+// q: rows s, d, cos, sin of q_stride floats each, the dense lane points from the row start. real_out [6, N]:
+// width, left, right, edge_left, edge_right, v_ref; flags_out [5, N]: junction, covered, own_on, left_on, right_on.
+MPPI_API int mppi_world_stations(void* hp,const double* pf_s,const double* pf_heading,int n,const float* q,std::int64_t q_stride,
+                                 double set_speed,double speed_limit,double* real_out,std::uint8_t* flags_out) {
+    auto* h=static_cast<Handle*>(hp);
+    return guarded(h,[&] {
+        const auto st=mw::build_stations(h->lanes,h->info,pf_s,pf_heading,std::size_t(n),q,std::size_t(q_stride),set_speed,speed_limit,h->params);
+        const std::vector<double>* real[6]={&st.width,&st.left,&st.right,&st.edge_left,&st.edge_right,&st.v_ref};
+        for(int r=0;r<6;++r) std::copy(real[r]->begin(),real[r]->end(),real_out+std::size_t(r)*std::size_t(n));
+        const std::vector<std::uint8_t>* flag[5]={&st.junction,&st.covered,&st.own_on,&st.left_on,&st.right_on};
+        for(int r=0;r<5;++r) std::copy(flag[r]->begin(),flag[r]->end(),flags_out+std::size_t(r)*std::size_t(n));
+    });
+}
+
+// pf_xy [N, 2], targets [B, N], lines [B] (NaN none), v_ref [N]; out [B, horizon, 2].
+MPPI_API int mppi_world_tracker_seed(void* hp,const double* params,const double* pf_xy,const double* pf_heading,const double* pf_s,int n,
+                                     const double* targets,const double* lines,int b,const double* v_ref,double v0,double a0,double delta0,
+                                     double* out) {
+    auto* h=static_cast<Handle*>(hp);
+    return guarded(h,[&] {
+        mw::tracker_seed(mw::seed_params_from(params),pf_xy,pf_heading,pf_s,std::size_t(n),targets,lines,std::size_t(b),v_ref,v0,a0,delta0,out);
+    });
+}

@@ -32,6 +32,7 @@ from traj import scorer as SC
 
 from . import fused as FU
 from . import near as NR
+from . import native as NV
 from . import rig as R
 from . import road as W
 
@@ -112,6 +113,7 @@ class Config:
     near_clear_m: float = 0.25     # a detour line keeps the widest body half width plus this from obstacles
     near_lead_m: float = 10.0      # the detour line is reached this far before the first blocked station
     near_ramp_m: float = 30.0
+    native: int = 1                # the scene preparation in C++ (native.py) when its DLL is found
 
 
 IDM_ACCEL = 1.0
@@ -121,12 +123,18 @@ PURSUIT_MIN_M, PURSUIT_S, PURSUIT_TAU_S = 10.0, 1.8, 0.3
 TRACKER_STEPS = 2           # the tracker holds each input this many steps
 
 
-def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref):
+def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref, native=None):
     """Nominal inputs [B, T, 2] for B branches (numpy): pure pursuit to the lateral target (targets
     [B, N] per station), IDM's free road term toward v_ref [N] (from standstill too), and for a branch
     with a target in front-bumper s (lines [B], NaN none) no faster than the stopping profile
     sqrt(2 stop_decel gap), braking STAND_DECEL within STAND_M of it. The inputs go through the rollout's
-    delay, lag and limits."""
+    delay, lag and limits. native: a native.Native computes the same in C++."""
+    if native is not None:
+        dt = TRACKER_STEPS * cfg.dt
+        params = [cfg.horizon, TRACKER_STEPS, int(round(cfg.steer_delay_s / cfg.dt)), dt, dt / cfg.accel_lag_s, W.STATION_M,
+                  PURSUIT_MIN_M, PURSUIT_S, PURSUIT_TAU_S, STEER_RATE_MAX, m.wheelbase_m, m.wheelbase_per_rad2, m.front_max(),
+                  IDM_ACCEL, STOP_GAIN, STAND_M, STAND_DECEL, SC.EGO_FRONT_M, cfg.stop_decel, cfg.accel_min, cfg.accel_max, 0.0]
+        return native.tracker_seed(params, pf, v0, a0, delta0, targets, lines, v_ref, cfg.horizon)
     b = len(targets)
     x, y, yaw = np.zeros(b), np.zeros(b), np.zeros(b)
     v = np.full(b, max(v0, 0.0))
@@ -460,6 +468,8 @@ class RoadMppi:
         self.providers = [NominalProvider(), GeometricProvider()] if providers is None else list(providers)
         self.roll = GraphedRollout(self.cfg, self.device) if graph else (lambda m, s0, init, u, tr: rollout(self.cfg, m, s0, init, u, tr))
         self.fused = FU.Fused(self.device) if self.cfg.compiled and self.device.type == "cuda" else None
+        lib = NV.load() if self.cfg.native else None
+        self.native = NV.Native(lib) if lib is not None else None
         self.sync_sections = False
 
     def warm(self):
@@ -508,24 +518,32 @@ class RoadMppi:
         horizon_s = cfg.horizon * cfg.dt
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
         pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None)
-        chunks = W.lane_chunks(scene)
-        lanes_dense = W.lane_points(scene)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
-        cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks)
+        if self.native is not None:
+            lane_xy, (cen, yaw, half, owner, speed) = self.native.prepare(scene, times)
+            lane_pts = [lane_xy]
+        else:
+            chunks = W.lane_chunks(scene)
+            lanes_dense = W.lane_points(scene)
+            cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks)
+            lane_pts = [p for p, _ in lanes_dense[1]]
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
         # One lookup and one transfer: the drive axle, the kept branch's probe, every hypothesis point, the lane points.
         probe = self._probe_local(scene)
         o0, n_o = 1 + len(probe), cen.shape[0] * cen.shape[1] if len(cen) else 0
-        q = pf.lookup(torch.as_tensor(np.concatenate([np.zeros((1, 2)), probe, cen.reshape(-1, 2), *(p for p, _ in lanes_dense[1])]),
+        q = pf.lookup(torch.as_tensor(np.concatenate([np.zeros((1, 2)), probe, cen.reshape(-1, 2), *lane_pts]),
                                       dtype=torch.float32, device=dev))
         n_p = len(q[0])
         host = torch.cat((torch.stack(q).reshape(-1), torch.atan2(q[3][o0:o0 + n_o], q[2][o0:o0 + n_o]))).cpu().numpy()
         hq = host[:4 * n_p].reshape(4, n_p)
         s_ego, d_ego = float(hq[0, 0]), float(hq[1, 0])
         probe_sd = (float(hq[0, 1]), float(hq[1, 1])) if len(probe) else None
-        st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
+        if self.native is not None:
+            st = self.native.stations(pf, scene, hq[:, o0 + n_o:])
+        else:
+            st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
@@ -887,7 +905,7 @@ class RoadMppi:
             clock.mark("near")
         pf = w["pf"]
         seeds = tracker_seed(cfg, m, pf, v0, a0, delta0, np.stack([b.target for b in br]),
-                             np.array([math.nan if b.line is None else b.line for b in br]), w["st"].v_ref)
+                             np.array([math.nan if b.line is None else b.line for b in br]), w["st"].v_ref, self.native)
         clock.mark("seed")
         n_b = len(br)
         per = max(8, cfg.samples // n_b)

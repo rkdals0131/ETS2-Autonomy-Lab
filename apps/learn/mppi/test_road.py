@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 import torch
 
+from . import native as NV
 from . import planner as P
 from . import road as W
 
@@ -394,6 +395,80 @@ class Seeds(unittest.TestCase):
         stop = P.tracker_seed(cfg, m, pf, 10.0, 0.0, 0.0, tg, np.array([25.2]), vref)
         self.assertAlmostEqual(stop[0, 0, 1], -3.38105, places=4)
         stand = P.tracker_seed(cfg, m, pf, 0.0, 0.0, 0.0, tg, np.array([5.4]), vref)
+        self.assertAlmostEqual(stand[0, 0, 1], -1.5, places=6)
+
+
+@unittest.skipUnless(NV.load() is not None, "no mppi_world.dll (apps/sim build target mppi_world)")
+class Native(unittest.TestCase):
+    """The C++ preparation (native.py) against values worked by hand."""
+
+    def setUp(self):
+        self.nat = NV.Native(NV.load())
+        self.times = np.arange(0, 81) * 0.1
+
+    def test_defaults_are_the_python_constants(self):
+        out = np.zeros(NV.load().mppi_world_param_count())
+        NV.load().mppi_world_default_params(out.ctypes.data)
+        np.testing.assert_array_equal(out, NV.road_params())
+
+    def test_lane_points(self):
+        # A 3-4-5 lane: points every 1 m, 0.6 and 0.8 per metre, heading atan2(4, 3) = 0.927295. A lane of
+        # 2.5 m along x from 10: x 10, 11, 12 and its end 12.5. A lane with its first point repeated:
+        # the points of the 2 m lane, 0, 1, 2. Two equal points alone: no lane, no points.
+        sc = {"lanes": [{"pts": [[0.0, 0.0], [3.0, 4.0]]}, {"pts": [[10.0, 0.0], [12.5, 0.0]]},
+                        {"pts": [[0.0, 9.0], [0.0, 9.0], [2.0, 9.0]]}, {"pts": [[-145.41, -30.4], [-145.41, -30.4]]}]}
+        xy, _ = self.nat.prepare(sc, self.times)
+        want = [[0.6 * k, 0.8 * k] for k in range(6)] + [[10, 0], [11, 0], [12, 0], [12.5, 0]] + [[0, 9], [1, 9], [2, 9]]
+        np.testing.assert_allclose(xy, want, atol=1e-12)
+
+    def test_straight_object_without_lanes(self):
+        # No lanes: the object goes straight on its heading. At (5, 2) heading 0, 10 m/s: x 10 at 0.5 s, 15 at
+        # 1 s, 85 at 8 s; size 0 is the default 4.6 m (half 2.3), width 2 (half 1).
+        sc = {"lanes": [], "objects": [[5.0, 2.0, 0.0, 10.0, 0.0, 2.0, 0.0, 0, 1]]}
+        _, (cen, yaw, half, owner, speed) = self.nat.prepare(sc, self.times)
+        self.assertEqual(cen.shape, (1, 81, 2))
+        np.testing.assert_allclose(cen[0, [5, 10, 80]], [[10, 2], [15, 2], [85, 2]], atol=1e-9)
+        np.testing.assert_allclose(yaw, 0.0)
+        np.testing.assert_allclose(half, [[2.3, 1.0]])
+        self.assertEqual((int(owner[0]), float(speed[0])), (0, 10.0))
+
+    def test_object_on_a_lane_brakes(self):
+        # On a lane along x (y 0, 0 to 100 m), 0.5 m left of it, 10 m/s braking 2 m/s^2: it stands after
+        # 5 s, 25 m on. At 2 s: 10 x 2 - 0.5 x 2 x 4 = 16 m on, x 21; at 8 s: x 30. It keeps its 0.5 m offset.
+        sc = {"lanes": [{"pts": [[float(x), 0.0] for x in range(0, 102, 2)]}],
+              "objects": [[5.0, 0.5, 0.0, 10.0, 4.0, 1.8, -2.0, 0, 1]]}
+        _, (cen, _, _, _, _) = self.nat.prepare(sc, self.times)
+        np.testing.assert_allclose(cen[0, [20, 80]], [[21, 0.5], [30, 0.5]], atol=1e-9)
+
+    def test_stations_beside_lanes(self):
+        # Corridor.test_bounds_and_neighbours on the C++ path: left neighbour 3.5, none on the right, edges
+        # 5.25 and -1.75.
+        sc = straight_scene()
+        pf = W.PathFrame.build(sc["route"], 200)
+        xy, _ = self.nat.prepare(sc, self.times)
+        q = np.stack([x.numpy() for x in pf.lookup(torch.as_tensor(xy, dtype=torch.float32))])
+        st = self.nat.stations(pf, sc, q)
+        k = int(round((20 - pf.s[0]) / W.STATION_M))
+        self.assertAlmostEqual(st.left[k], 3.5, places=3)
+        self.assertTrue(np.isnan(st.right[k]))
+        self.assertAlmostEqual(st.edge_left[k], 5.25, places=3)
+        self.assertAlmostEqual(st.edge_right[k], -1.75, places=3)
+
+    def test_tracker_seed_first_step(self):
+        # Seeds.test_stop_and_start on the C++ path: from standstill 1.0 (and no steering in the delay step),
+        # at 10 m/s 20 m before the target -3.38105, within 0.3 m of it -1.5.
+        cfg = P.Config()
+        pf = W.PathFrame.build([[x, 0.0] for x in range(-20, 252, 2)], 200)
+        tg = np.zeros((1, len(pf.s)))
+        vref = np.full(len(pf.s), 15.0)
+        m = P.R.RigModel()
+        free = P.tracker_seed(cfg, m, pf, 0.0, 0.0, 0.0, tg, np.array([math.nan]), vref, self.nat)
+        self.assertEqual(free.shape, (1, 80, 2))
+        self.assertAlmostEqual(free[0, 0, 1], 1.0, places=6)
+        self.assertEqual(free[0, 0, 0], 0.0)
+        stop = P.tracker_seed(cfg, m, pf, 10.0, 0.0, 0.0, tg, np.array([25.2]), vref, self.nat)
+        self.assertAlmostEqual(stop[0, 0, 1], -3.38105, places=4)
+        stand = P.tracker_seed(cfg, m, pf, 0.0, 0.0, 0.0, tg, np.array([5.4]), vref, self.nat)
         self.assertAlmostEqual(stand[0, 0, 1], -1.5, places=6)
 
 

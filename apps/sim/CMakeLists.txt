@@ -54,6 +54,13 @@ set_target_properties(ets2sim_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(ets2sim SHARED src/sim_capi.cpp)
 target_link_libraries(ets2sim PRIVATE ets2sim_core)
 
+# The road MPPI's scene preparation for Python (apps/learn/mppi/native.py loads build/mppi_world.dll).
+add_library(mppi_world SHARED src/mppi_world_capi.cpp)
+target_include_directories(mppi_world PRIVATE ${AUTONOMY_SRC})
+if(MSVC)
+  target_compile_options(mppi_world PRIVATE /W4 /utf-8)
+endif()
+
 add_executable(sim_baseline src/baseline_main.cpp)
 target_link_libraries(sim_baseline PRIVATE ets2sim_core)
 
