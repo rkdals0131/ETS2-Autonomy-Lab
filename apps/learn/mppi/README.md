@@ -14,7 +14,7 @@
 | `sdf.py` | 0.25 m 점유 격자 → 거리장(행 방향 누적 최소·최대 + 열 방향 이동 최소, 6 m에서 자름), `grid_sample` 조회, 차체를 덮는 원(트랙터 10개, 트레일러 20개) |
 | `scene.py` | 합성 톨 검문소(`zone_planner_test.cpp`의 섬 4개, 가운데 부스 막힘, 오른쪽 부스에 트럭, 4.0 m 왼쪽 부스, 차로 방향 119°)와 바깥 연석, 세계 축 0.25 m 격자, 격자를 쓰지 않는 사각형 거리 검사 |
 | `mppi.py` | 롤아웃(조향각·요는 누적합, 히치만 단계 반복), 비용(침범, 여유, 기준선 횡·방향 오차, 조향 변화, 속도·가속, 진행, 히치 한도), MPPI 한 번, 닫힌 고리 주행 |
-| `__main__.py` | `python -m mppi toll`: 닫힌 고리로 검문소를 지나고 통과 여부·최소 여유·반복당 ms를 출력 |
+| `__main__.py` | `python -m mppi toll`: 닫힌 고리로 검문소를 지나고 통과 여부·최소 여유·반복당 ms를 출력. `python -m mppi warm`: 도로 MPPI 컴파일 캐시 채우기 |
 | `time_gpu.py` | 게임이 꺼진 뒤의 GPU 시간 측정(eager, CUDA Graph, `torch.compile(mode="reduce-overhead")`, 후보 2,048·4,096개)과 SDF 시간 |
 | `gpu_guard.py` | `eurotrucks2.exe`가 돌면 GPU 일을 거부. 예외는 `budget --next-to-game` 하나 |
 | `budget.py` | 게임 GPU 예산 측정(`python -m mppi budget`, `budget-report`), 아래 "게임 GPU 예산 측정" |
@@ -131,6 +131,13 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_mppi   #
 - 런처의 녹화를 켜 두면 `/ets2/planning/mppi`(답, `solve_ms`, `latency_ms`, 가지)도 bag에 남습니다.
 - 자식의 표준 오류와 풀이마다의 기록(`mppi-<시각>.jsonl.gz`)은 `bridge/recordings/logs/mppi/`에 쌓입니다.
 
+**답의 나이**(✔, 2026-12-09, `apps/replay/replay.py --mppi shadow`로 12-08 13:28 녹화의 +600–900 s를 재생, 같은 GPU에서 sim_city 4개가 돌던 때):
+- 답 2,818개(약 9.4 Hz). 자식의 풀이 p50 44 / p99 64 ms.
+- 받는 쪽에서 도착 때 나이(장면 시각부터): p50 47 / p90 59 / p99 75 ms.
+- 다음 답이 오기 직전의 나이(drive_speed가 `mppi_max_age_s`와 비교하는 값의 최대): p50 147 / p90 159 / p99 175 ms.
+- 300 ms를 넘은 것은 한 번의 멈춤(6개 답, 최대 774 ms)뿐입니다. 그 답들의 풀이는 44–85 ms로 정상이었고, 재생 프로세스가 입력을 늦게 낸 때(`late.jsonl`)였습니다.
+- 첫 답은 자식 시작부터 14.5 s(가져오기, CUDA, warm-up 포함, 경합 있음)였습니다.
+
 ## 결과 (2026-12-08, 게임 켜짐, CPU 4스레드 낮은 우선순위)
 
 | 게이트 | 결과 |
@@ -202,14 +209,41 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_road   #
   - 정거장 512개, 분기 9개, 같은 방향 가설 64개, 정지선 8개 × 창 4개까지 채웁니다. 빈 시간 격자는 81장의 0으로 바꿉니다.
   - 이를 넘는 장면, CPU, `--set compiled=0`은 그 전의 eager 경로로 풉니다. eager 경로의 세계와 비용은 이 작업 시작 커밋과 비트까지 같습니다 ✔(녹화 장면 480개, 후처리를 바꾸기 전 커밋 ed97329에서 답·해시 480/480). 아래 후처리는 두 경로 모두 덧셈 순서가 달라졌습니다.
   - 경로 (s, d) 격자의 가장 가까운 선분 찾기도 16,384칸씩 컴파일한 커널 하나입니다(선분 512개까지).
-- **첫 답**: 컴파일 캐시(`%TEMP%\torchinductor_<사용자>`)가 비었으면 첫 풀이가 45–73 s, 캐시가 있으면 4–6 s입니다 ✔(다른 GPU 작업과 겹친 측정). 트레일러 있음·없음은 그래프가 따로라 각각 처음 한 번 듭니다.
+- **컴파일 캐시**: `fused.py`가 가져올 때 `TORCHINDUCTOR_CACHE_DIR`을 `apps/learn/runs/torch_cache`(Git 제외)로 둡니다. Triton 캐시는 그 아래 `triton/`에 생깁니다. 환경 변수가 이미 있으면 그 폴더를 씁니다. 게임 스택의 자식과 sim_city의 자식, `python -m mppi warm`은 같은 트리의 `apps/learn`을 가져오므로 같은 캐시를 씁니다.
+- **warm-up**: 자식(`traj_policy.py mppi`)은 첫 실제 장면 전에 `RoadMppi.warm()`으로 합성 장면 4개(트레일러 있음·없음 × 빈 길·앞차와 교차 차와 신호가 있는 길)를 풉니다. 컴파일과 CUDA Graph 캡처가 그때 끝납니다. 난수 상태, 트럭 모형, 기억은 되돌리므로 그 뒤의 답은 warm-up이 없을 때와 비트까지 같습니다 ✔(녹화 장면 480개). 롤아웃 CUDA Graph는 (모형, 트레일러, 모양)마다 따로 두어(최근 4개), 트레일러를 달거나 떼도 다시 잡지 않습니다.
+- **첫 답**(✔, 2026-12-09):
+  - 빈 캐시: `python -m mppi warm` 180 s(다른 sim 작업과 GPU를 나눔).
+  - 채운 캐시: 새 프로세스에서 시작(가져오기·CUDA) 2.9–3.0 s, warm-up 5.7–6.1 s.
+  - warm-up 뒤 첫 실제 장면: 프로세스의 첫 planner 73–126 ms, 그 뒤 planner들 26–39 ms(경합 없음).
+  - 게임 세션 전에 한 번 `.venv-cuda\Scripts\python -m mppi warm`(apps/learn에서, 게임이 꺼졌을 때)을 돌려 캐시를 채웁니다. torch나 `fused.py`가 바뀌면 다시 돌립니다.
 - **후처리**: 갈래마다 표본을 한 줄로 채운 표(빈칸은 색인 −1)에서 정렬, 10번째로 싼 값까지의 퍼짐, softmax, 그리고 bmm 한 번으로 모든 갈래의 평균 입력·자세·속도·앞바퀴 각·비용 항을 냅니다. GPU→CPU 전송은 풀이마다 두 번입니다(세계의 경로 조회 한 번, 후처리 한 번).
-- **확인 방법**: `speed replay`는 실행마다 새 planner로 장면을 순서대로 풉니다(자식과 같음). `compare`는 같은 답, 같은 해시(모든 갈래 평균 입력과 plan의 float32 값), 같은 갈래·레버의 수와 제어 차의 최대를 냅니다. 컴파일 경로는 덧셈 순서가 달라 비트까지 같지는 않습니다. 시작 커밋 대비 갈래·레버 480/480이 같고, 조향 차 최대 8e-5(applied), 가속 차 최대 0.0039 m/s²입니다 ✔.
+- **구간 시간**(`planner.SectionClock`): 구간(`world`, `seed`, `rollout_cost`, `post`)은 CPU가 일을 다 내보내고 GPU가 그 일을 마친 때 끝납니다. 구간 끝마다 CUDA event를 남기고, 답을 CPU로 옮긴 뒤(원래 있던 동기화) 읽으므로 동기화를 더하지 않습니다. `<구간>_cpu`는 CPU가 그 구간에 쓴 시간입니다. `speed replay --sync`는 구간 끝마다 동기화해 같은 값을 따로 잽니다. 두 방법의 p50 차는 구간마다 0.3–1 ms였습니다 ✔.
+- **시간과 메모리**(✔, 2026-12-09, 녹화 장면 480개 중 출처마다 첫 장면을 뺀 472개, 2,048 표본, warm-up 뒤):
+
+| 구간(ms) | 경합 없음 p50 / p95 / p99 | 그중 CPU p50 |
+|---|---|---|
+| world | 12.9 / 17.4 / 19.6 | 12.0 |
+| seed | 5.1 / 6.2 / 7.9 | 5.6 |
+| rollout_cost | 8.9 / 10.0 / 10.8 | 4.6 |
+| post | 1.1 / 1.3 / 1.4 | — |
+| total | 27.7 / 33.0 / 37.0 | — |
+
+  - 경합 없음: 다른 GPU 프로세스 없이 이 프로세스 하나. torch reserved 526 MiB, allocated 264 MiB, nvidia-smi 장치 사용량은 시작 전보다 645 MiB 늘었습니다(CUDA 맥락 포함).
+  - 실행 전체 25.4 s(warm-up 8번 포함).
+  - 경합 있음(sim_city 4개와 그 MPPI 자식 4개가 같은 GPU, 사용률 약 70 %): total p50 40.0 / p95 51.6 / p99 68.3 ms, world 18.4 / 27.5 / 34.5, seed 5.8 / 9.7 / 15.6, rollout_cost 13.2 / 19.6 / 23.5, post 2.3 / 5.0 / 6.6. CPU 쪽 몫도 함께 늘었습니다(world_cpu p50 16.3, rollout_cost_cpu 8.6).
+  - 경합 없는 total의 약 4/5가 CPU 준비입니다(world_cpu + seed_cpu + rollout_cost_cpu p50 = 22 ms / 27.7 ms). world는 경로 좌표계, 정거장, 물체 예측과 시간 격자를 numpy로 만들고, seed는 분기별 pure pursuit·IDM 씨앗입니다.
+  - 결과 파일: `apps/sim/out/s116-mppi-final/timing/`(`final-events`, `final-sync`, `contended4`).
+- **확인 방법**: `speed replay`는 실행마다 새 planner로 장면을 순서대로 풉니다(자식과 같음). `compare`는 같은 답, 같은 해시(모든 갈래 평균 입력과 plan의 float32 값), 같은 갈래·레버의 수와 제어 차의 최대를 냅니다. 컴파일 경로는 덧셈 순서가 달라 비트까지 같지는 않습니다. 2026-12-09에 main ebc42e4(compiled=0, 속도 작업 전)를 기준으로 다시 잰 값 ✔:
+  - 비트까지 같아야 하는 커밋(ed97329까지)의 compiled=0: 480/480 같음.
+  - 지금의 compiled=0과 compiled=1: 갈래·레버 466/466 같음. 조향 차 최대 1.4e-4·3.6e-4(applied), 가속 차 최대 0.0054·0.012 m/s²(가장 큰 곳은 de-start 356–359의 서기 장면).
+  - 나머지 14개는 drive3-city 446 이후입니다. 기준은 446–447에서 `road._densify` 오류로 빈 답을 냈고, 고친 뒤에는 답을 내므로 그 뒤 기억이 달라집니다.
+  - 컴파일 경로의 차는 컴파일마다 다릅니다. 캐시를 새로 채운 컴파일과 이전 컴파일(s115 `s2-g`)은 66/466만 비트가 같았습니다. 같은 캐시로 두 번 풀면 466/466 같습니다.
 
 ```powershell
 # apps/learn에서. 장면 자르기(실행의 policy_scenes.jsonl.gz:<처음>:<개수>), 풀기, 비교
 .venv-cuda\Scripts\python -m mppi.speed slice --out scenes.jsonl.gz --src <run>\policy_scenes.jsonl.gz:800:60 ...
-.venv-cuda\Scripts\python -m mppi.speed replay --scenes scenes.jsonl.gz --out a.jsonl.gz --summary a.json [--set compiled=0]
+.venv-cuda\Scripts\python -m mppi.speed replay --scenes scenes.jsonl.gz --out a.jsonl.gz --summary a.json [--set compiled=0] [--warm] [--sync]
+.venv-cuda\Scripts\python -m mppi warm                                    # 게임 세션 전 컴파일 캐시 채우기
 .venv-cuda\Scripts\python -m mppi.speed compare a.jsonl.gz b.jsonl.gz
 ```
 
