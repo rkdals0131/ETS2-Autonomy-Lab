@@ -251,11 +251,9 @@ inline nlohmann::json near_field(const perception::LocalObstacleMap& map,double 
     return {{"cell",cell},{"x",places(ox*c+oy*sn,1e4)},{"y",places(-ox*sn+oy*c,1e4)},{"yaw",places(std::remainder(-ego.yaw,2*std::numbers::pi),1e6)},
             {"nx",nx},{"ny",ny},{"bits",base64(bits)}};
 }
-// The field only in a low-speed zone with a grid at most max_grid_age_s old (grid_age_s infinite: none
-// yet): elsewhere the painted lane edges, which the LiDAR does not see, bound the road.
-inline std::optional<nlohmann::json> near_in_zone(const perception::LocalObstacleMap& map,double t_s,double grid_age_s,const LowSpeedZone& zone,const Ego& ego,
-                                                  const NearSettings& s={}) {
-    if(!zone.inside || !(grid_age_s<=s.max_grid_age_s)) return std::nullopt;
+// The field with a grid at most max_grid_age_s old (grid_age_s infinite: none yet).
+inline std::optional<nlohmann::json> near_if_fresh(const perception::LocalObstacleMap& map,double t_s,double grid_age_s,const Ego& ego,const NearSettings& s={}) {
+    if(!(grid_age_s<=s.max_grid_age_s)) return std::nullopt;
     return near_field(map,t_s,ego,s);
 }
 

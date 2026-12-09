@@ -62,8 +62,7 @@
 // sim_city's trajectory policy): drive_speed's turn signal lane change, blinker and lane switch then follow MPPI's
 // choice, the rest of the tree and its state machine run as before; the junction turn signal (-2/2) stays while the
 // lever is 0. Each change of the lever command and its source is in the log and the debug record's "lever".
-// mppi_near:=true adds the LiDAR near grid to the scene ("near", MPPI's static obstacle cost and detour) in
-// low-speed zones only.
+// mppi_near:=true (default) adds the LiDAR near grid to the scene ("near", MPPI's static obstacle cost and detour).
 #include "control/mppi_drive.hpp"
 #include "control/node_spin.hpp"
 #include "control/defaults.hpp"
@@ -368,11 +367,10 @@ int main(int argc,char** argv) {
         // mppi:=drive: MPPI's lever takes the place of the tree's lane change command (planning::published_lever), so
         // the planner commands the turn signal.
         if(mppi_mode=="drive") command=true;
-        // mppi_near (default false; with mppi on): the occupancy node's near grid (/ets2/perception/occupancy_near,
+        // mppi_near (default true; with mppi on): the occupancy node's near grid (/ets2/perception/occupancy_near,
         // which it builds only while it has a subscriber) kept in a local map (perception/local_map.hpp), given to
-        // MPPI as the scene's "near" field in a low-speed zone (the planner's zones at the drive axle) while a grid
-        // came within 1 s (planning/mppi_scene.hpp near_in_zone).
-        const bool mppi_near=node->declare_parameter("mppi_near",false) && mppi_mode!="off";
+        // MPPI as the scene's "near" field while a grid came within 1 s (planning/mppi_scene.hpp near_if_fresh).
+        const bool mppi_near=node->declare_parameter("mppi_near",true) && mppi_mode!="off";
         const planning::scene::NearSettings near_settings;
         // mppi_lever_max_age_s: MPPI's lever counts while its scene is at most this old. Longer than drive_speed's
         // mppi_max_age_s so a late answer does not hand the lane change command to the tree between two answers.
@@ -893,14 +891,12 @@ int main(int argc,char** argv) {
                     auto scene=S::build(c,ego,*w.lane,route_s,axle_s,axle_s+w.gap_front_m-axle->rear_x,lanes,S::traffic_objects(w.objects),mppi_past,settings);
                     scene["pose"]={ego.x,ego.y,ego.yaw};
                     if(mppi_near) {
-                        const auto zone=planning::low_speed_zone(planning::zone_map(w,c.yards,c.zone_settings),axle_s,ego.x,ego.y);
                         const double age=near_received?std::chrono::duration<double>(now-near_time).count():INFINITY;
-                        auto grid=S::near_in_zone(near_map,w.t,age,zone,ego,near_settings);
+                        auto grid=S::near_if_fresh(near_map,w.t,age,ego,near_settings);
                         if(grid.has_value()!=said_near) {
                             std::cout<<"MPPI near grid: ";
                             if(grid) std::cout<<"in the scene"<<std::endl;
-                            else if(zone.inside) std::cout<<"not in the scene (no grid within "<<near_settings.max_grid_age_s<<" s)"<<std::endl;
-                            else std::cout<<"not in the scene (not in a low-speed zone)"<<std::endl;
+                            else std::cout<<"not in the scene (no grid within "<<near_settings.max_grid_age_s<<" s)"<<std::endl;
                         }
                         said_near=grid.has_value();
                         if(grid) scene["near"]=std::move(*grid);
