@@ -19,7 +19,7 @@ import numpy as np
 
 import audit_lib as al
 
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 
 VEHICLE = "/ets2/vehicle/state"
 POSE = "/ets2/ground_truth/ego/pose"
@@ -45,6 +45,7 @@ TRAILERS = "/ets2/vehicle/trailers"
 PLANNER_DEBUG = "/ets2/planning/debug"
 ROUTE = "/ets2/map/route"
 OCCUPANCY = "/ets2/perception/occupancy"
+LANE_FILE = "/ets2/map/lane_file/main"
 
 ASSIST_FIELDS = ("lcc_state", "acc_active", "lane_path_id", "lane_s_m", "lane_remaining_m", "lateral_offset_m",
                  "heading_error_rad", "merge_offset_m", "merge_heading_rad", "lane_curvature", "lane_source",
@@ -153,7 +154,7 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
     decoders = {}
     g = {name: _Group() for name in ("vehicle", "pose", "trailer", "actuation", "drive", "powertrain", "assist",
                                      "behavior", "stop", "turn_signal", "activate", "policy", "diag", "imu",
-                                     "yard", "game_event", "status", "trailer_wear", "pdebug", "route")}
+                                     "yard", "game_event", "status", "trailer_wear", "pdebug", "route", "lane_file")}
     traffic, semaphores, lane = _Ragged(), _Ragged(), _Ragged()
     route_line, obstacle_cells = _Ragged(), _Ragged()
     last_trailer_wear = None
@@ -195,7 +196,7 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
                 continue
             elif topic not in (VEHICLE, POSE, TRAILER, ACTUATION, DRIVE_STATE, POWERTRAIN, ASSIST, BEHAVIOR, STOP,
                                TURN_SIGNAL, ACTIVATE, POLICY, LANE, DIAGNOSTICS, IMU, YARD_STATUS, GAME_EVENTS,
-                               STATUS, TRAILERS, PLANNER_DEBUG, ROUTE):
+                               STATUS, TRAILERS, PLANNER_DEBUG, ROUTE, LANE_FILE):
                 continue
             key = channel.id
             if key not in decoders:
@@ -322,6 +323,10 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
                 row, line = r
                 g["route"].add(t=t, **row)
                 route_line.add(t, x=[p[0] for p in line], y=[p[1] for p in line])
+            elif topic == LANE_FILE:
+                row = al.lane_file_row(m.data)
+                if row is not None:
+                    g["lane_file"].add(t=t, **row)
             elif topic == TRAFFIC:
                 if not m.available:
                     traffic.add(t, id=[], x=[], y=[], yaw=[], speed=[], length=[], width=[], z=[], height=[], towed_by=[],
@@ -368,6 +373,61 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
         "semaphore_dt_s": semaphore_dt_s,
     }
     out["meta"] = np.asarray(json.dumps(meta))
+    return out
+
+
+def read_frames(path, wanted, tol_ns=2000):
+    """Compressed images of a few messages: wanted {topic: log times (s, as in "topic_times/i")}. Only
+    the chunks that hold those messages are read (the summary's chunk index: each chunk's time span and
+    the channels in it). Returns {topic: {wanted time: (format, jpeg bytes)}}; a time not found is left
+    out."""
+    from mcap.data_stream import ReadDataStream
+    from mcap.reader import make_reader
+    from mcap.records import Chunk, Message
+    from mcap.stream_reader import breakup_chunk
+    from mcap_ros2.decoder import DecoderFactory
+
+    out = {topic: {} for topic in wanted}
+    with open(path, "rb") as f:
+        summary = make_reader(f).get_summary()
+        if summary is None or not summary.chunk_indexes:
+            return out
+        by_topic = {ch.topic: cid for cid, ch in summary.channels.items()}
+        targets = {}
+        chunks = set()
+        for topic, times in wanted.items():
+            cid = by_topic.get(topic)
+            if cid is None or not len(times):
+                continue
+            want_s = np.unique(np.asarray(times, dtype=float))
+            want_ns = np.round(want_s * 1e9).astype(np.int64)
+            targets[cid] = (topic, want_ns, want_s)
+            idx = [ci for ci in summary.chunk_indexes if cid in ci.message_index_offsets]
+            starts = np.array([ci.message_start_time for ci in idx], dtype=np.int64)
+            ends = np.array([ci.message_end_time for ci in idx], dtype=np.int64)
+            for w in want_ns:
+                k = int(np.searchsorted(starts, w + tol_ns, side="right")) - 1
+                for j in range(k, max(-1, k - 4), -1):
+                    if ends[j] >= w - tol_ns:
+                        chunks.add(idx[j].chunk_start_offset)
+        decoders = {}
+        factory = DecoderFactory()
+        for offset in sorted(chunks):
+            f.seek(offset + 1 + 8)
+            chunk = Chunk.read(ReadDataStream(f))
+            for rec in breakup_chunk(chunk, validate_crc=False):
+                if not isinstance(rec, Message) or rec.channel_id not in targets:
+                    continue
+                topic, want_ns, want_s = targets[rec.channel_id]
+                j = int(np.searchsorted(want_ns, rec.log_time))
+                hit = [i for i in (j - 1, j) if 0 <= i < len(want_ns) and abs(int(want_ns[i]) - rec.log_time) <= tol_ns]
+                if not hit:
+                    continue
+                if rec.channel_id not in decoders:
+                    ch = summary.channels[rec.channel_id]
+                    decoders[rec.channel_id] = factory.decoder_for(ch.message_encoding, summary.schemas.get(ch.schema_id))
+                m = decoders[rec.channel_id](rec.data)
+                out[topic][float(want_s[hit[0]])] = (str(m.format), bytes(m.data))
     return out
 
 

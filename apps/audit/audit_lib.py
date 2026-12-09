@@ -1180,6 +1180,75 @@ def route_file_row(d):
             line)
 
 
+def lane_file_row(text):
+    """One /ets2/map/lane_file/main message (record/map_files.hpp wrapper around the provider's follow-lane.json)
+    as a row: lost_m, the provider's distance from the nearest mapped lane while it reports the truck outside it
+    ("lane_lost" while it keeps its last lane, "no_lane" when it has none), NaN when the file has a lane and no
+    such report; no_lane. None when the message has no file."""
+    try:
+        d = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(d, dict) and "content" in d:
+        if not d.get("exists", True):
+            return None
+        d = d["content"]
+        if isinstance(d, str):
+            try:
+                d = json.loads(d)
+            except ValueError:
+                return None
+    if not isinstance(d, dict):
+        return None
+    lost = d.get("lane_lost") or d.get("no_lane") or {}
+    dist = lost.get("distance_m") if isinstance(lost, dict) else None
+    return {"lost_m": float(dist) if isinstance(dist, (int, float)) else math.nan, "no_lane": "no_lane" in d}
+
+
+_OFF_LANE = re.compile(r"outside the nearest mapped lane \(distance (-?[\d.]+) ?m\)")
+
+
+def follow_off_lane(status):
+    """The same distance from follow.log's status lines (t, JSON): (t, metres) for every line, NaN when the line
+    has no "outside the nearest mapped lane" error."""
+    out = []
+    for t, st in status:
+        m = _OFF_LANE.search(str(st.get("error") or ""))
+        out.append((t, float(m.group(1)) if m else math.nan))
+    return out
+
+
+WHO = ("off", "driver", "rules", "MPPI")
+
+
+def mppi_switches(events):
+    """drive.log's MPPI hand-overs: [(t, True)] at "MPPI drives:", [(t, False)] at "MPPI does not drive",
+    "MPPI handed back" and at every session start or end line ("... armed;", "Disengaged:")."""
+    out = []
+    for t, body in events:
+        if body.startswith("MPPI drives:"):
+            out.append((t, True))
+        elif (body.startswith("MPPI does not drive") or body.startswith("MPPI handed back") or body.startswith("Disengaged:")
+              or _ARMED.match(body)):
+            out.append((t, False))
+    return out
+
+
+def who_drove(times, armed, paused, switches):
+    """Per time, an index into WHO: off while the game is paused, driver while the assistance is not armed,
+    MPPI while armed and the last MPPI line said it drives, rules otherwise. armed and paused are sampled at
+    times (bool arrays); switches from mppi_switches."""
+    times = np.asarray(times, dtype=float)
+    code = np.where(np.asarray(armed, dtype=bool), 2, 1)
+    if switches:
+        st = np.array([t for t, _ in switches], dtype=float)
+        on = np.array([v for _, v in switches], dtype=bool)
+        k = np.searchsorted(st, times, side="right") - 1
+        mppi = (k >= 0) & on[np.clip(k, 0, None)]
+        code = np.where((code == 2) & mppi, 3, code)
+    return np.where(np.asarray(paused, dtype=bool), 0, code)
+
+
 def damage_steps(t, values, min_step=5e-6):
     """Where a damage counter went up between two samples by more than min_step: [(t, increase)]. The SDK's wear
     of the cabin, the chassis, the engine, the transmission, a trailer's body and chassis and the cargo damage

@@ -26,6 +26,8 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv-cuda`)가 필요합�
 | `summary.md` | 머리말(거리, 어시스트가 켜진 거리·시간의 비율, 해제 수, 켜진 1 km당 운전자 개입, 기록 구간 밖이라 뺀 해제·항목 수, 야드 모드 수), 야드 모드 세션마다 요약, 해제마다 추정 원인(확신, 다른 가능성, 앞뒤 맥락, 관련 로그 줄, 그림), 심각도 순 목록(종류별로 근거가 큰 것 6개, 나머지는 개수), 종류별 개수, 토픽별 기록 크기 |
 | `anomalies.csv` | 모든 항목: 순위, 심각도, 종류, 시작·끝 시각(한국 시각, 기록 시작부터 s), 위치(ROS world x, y), 무엇, 근거 숫자, 추정 원인, 확신, 그림, 관련 로그 줄. UTF-8(BOM) |
 | `figures/*.png` | 해제(일시정지 빼고) 전부와 심각도 1–2 상위 항목: 왼쪽은 지도(그때 따르던 차로, 트럭 경로 이전·이후, 그때의 교통 상자, 트럭·트레일러 외곽), 오른쪽은 시간에 따른 속도(제한, ACC 목표), 차로 옆 오프셋, 방향 오차, 운전자 입력. 회색 띠는 어시스트가 켜진 때 |
+| `where/where-NN-HHMMSS.png` | 어디를 달렸나: 기록 전체를 10분 쪽으로(아래 "어디를 달렸나와 카메라") |
+| `cameras/sNNN.jpg` | 카메라 왼쪽 \| 앞 \| 오른쪽 접촉 인화(contact sheet), 한 장에 16칸(아래) |
 | `stats.json` | 통계, 종류별 개수, 해제마다 추정 원인과 규칙 이름, 야드 세션 요약(`yard`). 확신은 코드 값(`high`·`medium`·`low`)이고 `summary.md`·CSV를 쓸 때만 높음·중간·낮음으로 바꿈 |
 | `signals.npz` | bag에서 뽑은 배열(캐시) |
 
@@ -43,13 +45,32 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv-cuda`)가 필요합�
 | `audit_disengage.py` | 세션·해제, 해제 맥락, 원인 규칙 |
 | `audit_report.py` | 통계, 순위, `summary.md`, CSV |
 | `audit_plots.py` | 그림(matplotlib Agg, 맑은 고딕) |
+| `audit_where.py` | 어디를 달렸나 그림: 옆 오프셋, provider의 차로 밖 거리, 트럭 자리의 GT 교통 방향, 반대 방향 차량이 지난 쪽 |
+| `audit_camera.py` | 카메라 접촉 인화: 프레임 고르기, 머리줄, 장 쓰기(Pillow). 고른 메시지만 `audit_bag.read_frames`로 읽음 |
 
-읽는 토픽: `/ets2/vehicle/{state,powertrain,actuation}`, `/ets2/ground_truth/{ego/pose,trailer/pose,traffic,semaphores}`, `/ets2/drive/{state,assist,lane}`, `/ets2/planning/{behavior,stop,turn_signal,activate,policy,yard_status}`, `/ets2/game/events`, `/ets2/imu/data_raw`, `/diagnostics`, 그리고 모든 토픽의 기록 시각·크기. 없는 토픽은 그 탐지기만 건너뜁니다(첫 주행에는 `stop`·`trailer/pose`·`policy`가 없음). 로그: `drive.log`, `follow.log`, `planner.log`, `disengage.jsonl`, `relay.log`, `param.log`.
+읽는 토픽: `/ets2/vehicle/{state,powertrain,actuation}`, `/ets2/ground_truth/{ego/pose,trailer/pose,traffic,semaphores}`, `/ets2/drive/{state,assist,lane}`, `/ets2/planning/{behavior,stop,turn_signal,activate,policy,yard_status}`, `/ets2/map/lane_file/main`(provider의 `lane_lost`·`no_lane` 거리), `/ets2/game/events`, `/ets2/imu/data_raw`, `/diagnostics`, 그리고 모든 토픽의 기록 시각·크기. 카메라 `/ets2/camera/{C_RL,C_FW,C_RR}/preview/image/compressed`는 캐시에 넣지 않고 접촉 인화에 고른 메시지만 매번 bag에서 읽습니다. 없는 토픽은 그 탐지기만 건너뜁니다(첫 주행에는 `stop`·`trailer/pose`·`policy`가 없음). 로그: `drive.log`, `follow.log`, `planner.log`, `disengage.jsonl`, `relay.log`, `param.log`.
 
 ## 기록 구간과 야드 모드
 
 - **기록 구간**: 한 런처 로그 폴더가 기록 여러 개를 덮을 수 있습니다(2026-12-07의 `20261207-025734`는 02:57 기록과 03:08 기록). 해제는 끝 시각이 이 기록의 첫·끝 메시지 사이에 있는 것만 세고, 로그에서 나온 항목은 기록 구간(±1 s, `bag_pad_s`)과 겹치는 것만 둡니다. 기록이 끝난 뒤에 해제된 세션은 "켜진 채 기록 끝"입니다. 뺀 해제·항목 수는 머리말 한 줄에 적습니다. 켜진 시간은 기록 시작 앞의 몫을 뺍니다.
 - **야드 모드**: "Yard mode armed;"로 시작했거나 해제 이유가 `yard_*`인 세션입니다. 그 안(앞뒤 2 s, `yard_pad_s`)에 들어가는 항목 중 도로 주행 검사(차로·경로·차선 유지·교차로·판단·후진 등)는 빼고, `collision`·`damage`·`emergency_brake`·`contact`·`near`·`hard_decel`·`hitch`·`blocked`, 타이어 한계를 넘는 `lateral_accel`, 자료 검사(`topic_gap`·`record_gap`·`pause`·`teleport`·`relay_counter`·`log_error`·`state_age`)만 둡니다. 세션마다 `summary.md`의 "야드 모드" 절에: 작업(armed 줄의 task, 계획 줄의 kind: park, couple → exit), 야드(`yard_status`의 company·city), 계획("Yard: plan N (kind) ready ...: 라벨, 길이, 방향 바꿈"), 시간, 거리(자세), 후진 시간·거리·최대 속도(VehicleState 속도 −0.3 m/s 아래), 마지막 위치(`yard_status`의 `parking.distance_m`·`yaw_deg`, 계획 끝 `exec.end_lat_m`·`end_long_m`·`end_yaw_rad`, drive.log "attach pressed ...; the check point ..."), 결과(해제 이유와 detail, 끝난 뒤 15 s 안 게임 `job.delivered` 이벤트의 화물 손상), 그 안의 안전 항목, 뺀 도로 검사의 종류별 수. 야드 세션의 해제는 도로 규칙(후진·갈라짐 등)을 쓰지 않습니다.
+
+## 어디를 달렸나와 카메라
+
+사람이 기록 전체를 훑어보는 원시 자료입니다. 판정·문턱·경고를 내지 않고 `anomalies.csv`에 종류를 더하지 않습니다. 감사를 돌릴 때마다 만들고 `summary.md`의 "어디를 달렸나와 카메라" 절이 링크합니다. 2026-12-10 02:36 주행의 반대 차로 주행(로스토크 02:41:12–02:42:16)은 목록에 없었고 이 두 자료로 찾았습니다.
+
+**누가 몰았나**(그림의 바탕색, 인화의 머리줄): 게임 일시정지(VehicleState `paused`)면 `off`, 어시스트가 armed가 아니면 `driver`, armed이고 drive.log의 마지막 MPPI 줄이 "MPPI drives:"면 `MPPI`, 아니면 `rules`(ACC·LCC). "MPPI does not drive", "MPPI handed back", 세션의 armed 줄과 "Disengaged:" 줄은 MPPI 끝으로 봅니다.
+
+**어디를 달렸나 `where/*.png`**: 기록 시작부터 10분 쪽, 쪽마다 위에서부터
+
+1. drive_speed가 따르던 차로에서 트럭의 옆 오프셋(`/ets2/drive/assist` `lateral_offset_m`, 뒷차축 기준점, 왼쪽 +). 기록된 표본 그대로(약 40 Hz), 0.5 s 넘는 공백은 잇지 않음. 차선 변경 중에는 기준 차로가 옆 차로로 바뀌어 값이 뜁니다.
+2. provider가 "outside the nearest mapped lane"이라고 할 때 가장 가까운 지도 차로까지 거리. 기록에 `/ets2/map/lane_file/main`이 있으면 그 파일의 `lane_lost`(마지막 차로를 둔 채)·`no_lane`(차로 없음)의 `distance_m`(provider가 거리가 1 m 단위로 바뀔 때 다시 씀)을 계단으로, 없으면 follow.log 상태 줄의 같은 문장(provider 주기마다). 차로 위에 있을 때는 값이 없습니다.
+3. 트럭 자리의 GT 교통 방향: 0.5 s마다 트럭 위치 1.5 m 안을 **기록 전체 동안** 지나간 GT 차량(2 m/s 넘게 움직인 표본, 끌려가는 트레일러 빼고, 교통 GT는 캐시의 0.1 s 간격)을 차량 id로 세어, 그 차의 방향과 트럭 방향의 cos이 0.7 넘으면 같은 방향, −0.7 아래면 반대 방향, 그 사이면 가로. 오른쪽 통행 지도라 트럭이 제 차로에 있으면 같은 방향 차량만 그 자리를 지납니다.
+4. 반대 방향 GT 차량이 트럭 옆을 지난 자리: 트럭 앞뒤 60 m·옆 20 m 안에서 차량의 앞뒤 좌표 부호가 1 s 안의 두 교통 표본 사이에 바뀐 때, 트럭 방향과 120° 넘게 다른 차량의 옆 거리(왼쪽 +). 오른쪽 통행에서 마주 오는 차는 보통 왼쪽으로 지납니다.
+
+**카메라 `cameras/sNNN.jpg`**: 앞 카메라(`C_FW`) 프레임을 차례로 보며, 마지막으로 고른 프레임에서 트럭이 60 m 움직였거나 20° 돌았거나 15 s 지났으면 고릅니다(서 있을 때는 카메라도 드물게 기록됩니다). 왼쪽(`C_RL`)·오른쪽(`C_RR`)은 그 시각에 가장 가까운 프레임(1.5 s 안, 없으면 검은 칸)입니다. 기록 전체(어시스트가 꺼진 때 포함)를 덮고, 한 장에 2열 × 8행. 칸마다 머리줄: 앞 프레임 시각, 속도/게임 제한 km/h, 누가 몰았나, `off` 옆 오프셋 m(위 1과 같은 값), `blink` 켜진 깜빡이, `LC req`·`act` 차선 변경 요청·진행 쪽(`/ets2/drive/assist` `lane_change_request`·`lane_change_active`). `driver`·`off`는 빨간 글씨입니다. 고른 메시지가 든 bag chunk만 읽고(요약의 chunk 색인), JPEG는 칸 크기로 줄여 디코드합니다(`draft`).
+
+시간: 02:36 주행(45분, bag 3.3 GB, 카메라마다 약 2 Hz)에서 어디를 달렸나 3.5–3.8 s(5쪽), 카메라 7.7–9.2 s(프레임 607개, 38장)로, 캐시가 있는 감사 전체 38 s 중 약 13 s입니다.
 
 ## 무엇을 어떤 기준으로 찾는가
 
