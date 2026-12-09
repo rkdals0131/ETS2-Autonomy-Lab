@@ -51,6 +51,11 @@
   - 조향 루프(VirtualEps)는 한 주기에 한 번만 갱신합니다. 그 주기의 명령 가운데 하나만 쓰고, 우선순위는 조작(make_room·zone_detour), MPPI, LCC 순입니다(`control/direct_control.hpp` `SteerCycle`, drive_speed와 sim_city 공유).
     - LCC MPC와 차로 판단은 넘김에 대비해 MPPI가 모는 동안에도 돕니다.
     - 기본 설정(`lateral=mpc`, 변화율 제한 0)에서는 두 번 갱신해도 두 번째 명령이 그대로 나가므로, 고치기 전에도 결과가 같았습니다. 결과가 달라지는 것은 변화율 제한을 켠 `lateral=pp`뿐입니다.
+  - drive_speed는 MPPI 조향을 세 가지로 다듬어 VirtualEps에 넣습니다(`control/direct_control.hpp`). sim_city `--direct-control`은 아직 다듬지 않은 `DirectControl::at`을 씁니다.
+    - 한 답 안: 0.1 s 점을 선형 대신 3차 Hermite로 이어(`smooth_at`) 구간 경계에서 변화율이 계단으로 튀지 않습니다. 계단 변화율이 VirtualEps 피드포워드(정지 때 1/0.65배)로 그대로 입력 떨림이 되었기 때문입니다.
+    - 정지 중(0.1 m/s 미만, ACC의 정지 판정)이고 가속 요청이 0 이하(ACC가 HOLD 브레이크를 거는 요청)이면 조향 목표를 그때의 적용 조향에 고정합니다(`DirectHold`). 정지 중에는 MPPI 비용이 조향에 무관해서 답마다 조향이 흔들리기 때문입니다. LCC는 따로 정지 규칙이 없고, 목표가 자세의 함수라 정지 중에 저절로 멈춥니다.
+    - 새 답, 고정의 시작과 끝, MPPI↔LCC 넘김에서 목표가 튀지 않게 이어 붙입니다(`SteerJoin`). 직전 명령의 값과 변화율에서 시작하는 차이를 3차 곡선으로 0.2 s(차이가 크면 실측 적용 한계 0.83/s를 넘지 않게 더 길게)에 걸쳐 0으로 줄입니다. make_room·zone_detour의 명령은 그대로 둡니다.
+    - 남은 떨림은 MPPI 답 자체에서 옵니다. 정지 중 가속 요청이 양수인데 트럭이 서 있는 구간은 고정하지 않으므로, 그때의 조향 흔들림은 MPPI 비용(정지 중 조향 항, 변화율의 변화 항)으로 줄여야 합니다.
   - 차선 변경: `drive`에서 planner는 MPPI의 레버(답 나이 1 s 이하, `mppi_lever_max_age_s`)를 트리의 차선 변경 명령 대신 냅니다. 깜빡이와 3 s 대기, 상태기계는 그대로 돕니다.
     - MPPI가 모는 동안 LCC의 옆 기준은 MPPI 궤적을 차로에 투영한 것입니다(`control/traj_reference.hpp`, 시뮬레이터와 공유). 그래서 차선을 바꾸는 중에도 LCC가 차로를 잃지 않습니다.
     - 넘길 때는 LCC가 트럭의 지금 위치에서 합류합니다.
