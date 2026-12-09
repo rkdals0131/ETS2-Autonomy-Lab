@@ -160,6 +160,65 @@ def shapes(grid):
 LATER_ARRAYS = {"stack_s": -1.0}
 
 
+# ---- A scene's numbers --------------------------------------------------------------------------
+EGO_NUMBERS = ("v", "a", "yaw_rate", "hitch", "steer", "set_speed", "speed_limit")
+TRAILER_NUMBERS = ("c_m", "l2_m", "length_m")
+
+
+def _finite(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def finite_scene(scene):
+    """A copy of a policy scene (planning/mppi_scene.hpp) whose numbers are all finite. JSON has no NaN:
+    a producer's NaN or infinity arrives as null. A null ego, trailer, stop or time field is left out, so
+    the reader's default for a missing field applies; a null lane width too (unknown width); an object
+    row with a null position, heading, speed or size is left out (a null acceleration reads 0), as are a
+    past point, a light without its distance, a junction without its distance, a conflict row and a
+    route or lane point with a null; a light's null state or time reads -1 (unknown); a goal with a
+    null is no goal."""
+    out = dict(scene)
+    if "t" in out and not _finite(out["t"]):
+        del out["t"]
+    if isinstance(out.get("pose"), list) and not all(_finite(v) for v in out["pose"]):
+        del out["pose"]
+    ego = {k: v for k, v in (out.get("ego") or {}).items() if k not in EGO_NUMBERS or _finite(v)}
+    if isinstance(ego.get("trailer"), dict):
+        ego["trailer"] = {k: v for k, v in ego["trailer"].items() if k not in TRAILER_NUMBERS or _finite(v)}
+    out["ego"] = ego
+    if isinstance(out.get("stop"), dict):
+        out["stop"] = {k: v for k, v in out["stop"].items() if _finite(v) or k not in ("reason", "distance_m")}
+    points = lambda pts: [p for p in pts or [] if len(p) >= 2 and _finite(p[0]) and _finite(p[1])]  # noqa: E731
+    if "route" in out:
+        out["route"] = points(out["route"])
+    lanes = []
+    for lane in out.get("lanes") or []:
+        lane = dict(lane, pts=points(lane.get("pts")))
+        if "width_m" in lane and not _finite(lane["width_m"]):
+            del lane["width_m"]
+        lanes.append(lane)
+    if "lanes" in out:
+        out["lanes"] = lanes
+    if "objects" in out:
+        out["objects"] = [list(r[:6]) + [r[6] if _finite(r[6]) else 0.0] + list(r[7:]) for r in out["objects"] or []
+                          if len(r) >= 7 and all(_finite(r[i]) for i in range(6))]
+    if isinstance(out.get("objects_past"), dict):
+        out["objects_past"] = {k: [p for p in v or [] if all(_finite(x) for x in p)] for k, v in out["objects_past"].items()}
+    if "lights" in out:
+        out["lights"] = [[r[0]] + [r[i] if i < len(r) and _finite(r[i]) else -1 for i in (1, 2)] for r in out["lights"] or [] if len(r) >= 1 and _finite(r[0])]
+    if "junctions" in out:
+        junctions = []
+        for j in out["junctions"] or []:
+            if not _finite(j.get("d_m")):
+                continue
+            junctions.append(dict(j, conflicts=[c for c in j.get("conflicts") or [] if all(_finite(x) for x in c)]))
+        out["junctions"] = junctions
+    goal = out.get("goal")
+    if isinstance(goal, dict) and not all(_finite(goal.get(k)) for k in ("d_m", "x", "y")):
+        out["goal"] = None
+    return out
+
+
 # ---- Geometry -----------------------------------------------------------------------------------
 def wrap(a):
     """Angles to (-pi, pi]."""

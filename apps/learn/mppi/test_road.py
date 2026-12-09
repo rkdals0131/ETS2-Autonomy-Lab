@@ -225,6 +225,44 @@ class Providers(unittest.TestCase):
         self.assertEqual(mp.last_source.count("nominal"), 50)
 
 
+class NullNumbers(unittest.TestCase):
+    """A producer's NaN arrives as JSON null (the game's vehicle state while paused: speed, acceleration
+    and yaw rate NaN)."""
+
+    def null_scene(self):
+        sc = straight_scene()
+        sc["ego"].update(v=None, a=None, yaw_rate=None, steer=None, set_speed=None)
+        sc["ego"]["trailer"]["c_m"] = None
+        sc["objects"] = [[30.0, 0.0, 0.0, None, 4.5, 1.8, 0.0, 0, 1], [40.0, 3.5, 0.0, 8.0, 4.5, 1.8, None, 0, 2]]
+        sc["lights"] = [[None, 2, 4.0], [60.0, 2, None]]
+        sc["junctions"] = [{"d_m": 50.0, "turn": "straight", "conflicts": [[None, 50.0, 0.0, 1, 3], [55.0, 55.0, 0.0, 1, 3]]}]
+        sc["stop"] = {"reason": 0, "distance_m": None}
+        return sc
+
+    def test_finite_scene(self):
+        S = P.SC.S
+        out = S.finite_scene(self.null_scene())
+        # The null ego fields are left out (the readers' defaults), the rest kept.
+        self.assertNotIn("v", out["ego"])
+        self.assertNotIn("set_speed", out["ego"])
+        self.assertEqual(out["ego"]["hitch"], 0.0)
+        self.assertNotIn("c_m", out["ego"]["trailer"])
+        self.assertEqual(out["ego"]["trailer"]["l2_m"], 7.937)
+        # The object without a speed is left out; the other's null acceleration reads 0.
+        self.assertEqual(out["objects"], [[40.0, 3.5, 0.0, 8.0, 4.5, 1.8, 0.0, 0, 2]])
+        # The light without its distance is left out; the other's null time reads -1.
+        self.assertEqual(out["lights"], [[60.0, 2, -1]])
+        self.assertEqual(out["junctions"][0]["conflicts"], [[55.0, 55.0, 0.0, 1, 3]])
+        self.assertEqual(out["stop"], {"reason": 0})
+
+    def test_solve_with_nulls(self):
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        ans = mp.solve(self.null_scene())
+        u = ans["controls"]
+        self.assertTrue(len(u["accel"]) > 0)
+        self.assertTrue(all(math.isfinite(x) for x in u["accel"] + u["steer"]))
+
+
 class Branches(unittest.TestCase):
     def branches(self, **extra):
         mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
