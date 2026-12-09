@@ -630,8 +630,13 @@ class RoadMppi:
         n_off = len(NR.OFFSETS)
         d = np.concatenate([np.broadcast_to(NR.OFFSETS, (len(pf.s), n_off)), np.stack([targets[k] for k in names], 1)], 1)
         normal = np.stack([-np.sin(pf.heading), np.cos(pf.heading)], 1)
-        pts = pf.xy[:, None, :] + d[..., None] * normal[:, None, :]
-        vals = NR.lookup(fld, m, torch.as_tensor(pts, dtype=torch.float32, device=dev)).cpu().numpy()
+        pts = (pf.xy[:, None, :] + d[..., None] * normal[:, None, :]).astype(np.float32)
+        if fixed and len(pf.s) <= FU.STATIONS_MAX:
+            buf = np.zeros((FU.STATIONS_MAX, n_off + len(LATERAL), 2), dtype=np.float32)
+            buf[:pts.shape[0], :pts.shape[1]] = pts
+            vals = self.fused.near_lookup(fld, m, torch.as_tensor(buf).to(dev)).cpu().numpy()[:pts.shape[0], :pts.shape[1]]
+        else:
+            vals = NR.lookup(fld, m, torch.as_tensor(pts).to(dev)).cpu().numpy()
         half = max(SC.EGO_WIDTH_M, SC.TRAILER_WIDTH_M) / 2 if w["trailer"] else SC.EGO_WIDTH_M / 2
         el, er = st.edge_left.copy(), st.edge_right.copy()
         moved = {}

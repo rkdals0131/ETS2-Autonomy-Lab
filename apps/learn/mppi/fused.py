@@ -201,6 +201,7 @@ class Fused:
         self.device = torch.device(device)
         self.fn = torch.compile(step_costs, dynamic=False, fullgraph=True)
         self.near_fn = torch.compile(NR.field, dynamic=False, fullgraph=True)
+        self.near_lookup = torch.compile(NR.lookup, dynamic=False, fullgraph=True)
         self.field = torch.zeros((4, FIELD_MAX, FIELD_MAX), device=self.device)
         self.empty = {}
 
