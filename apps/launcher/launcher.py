@@ -77,7 +77,7 @@ OFFSET_UNITS = {"percent": ("%", 50.0), "kmh": ("km/h", 30.0)}
 DEFAULT_OFFSET = {"percent": 10.0, "kmh": 10.0}
 # The choices file's values without a file or a valid value. The window shows only the offset; the rest
 # are set in the file (zone_detour: drive_speed's detour round obstacles in low-speed zones, only in the file).
-DEFAULT_CHOICES = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True,
+DEFAULT_CHOICES = {"stops": True, "overtake_auto": True, "policy": "off", "junction_paths": True,
                    "turn_conflicts": True, "yard_auto": True, "zone_detour": False, "engage": DEFAULT_ENGAGE,
                    "offset_unit": "percent", "offset_value": DEFAULT_OFFSET["percent"], "mppi": "off"}
 CHOICE_SWITCHES = ("stops", "overtake_auto", "junction_paths", "turn_conflicts", "yard_auto", "zone_detour")

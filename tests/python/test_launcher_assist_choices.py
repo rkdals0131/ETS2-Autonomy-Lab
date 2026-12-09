@@ -31,7 +31,7 @@ def full(**switches):
 
 
 # The user's choices when the main screen lost the switches (2026-12-08); a missing file or value reads as these.
-USER = {"stops": True, "overtake_auto": True, "policy": "shadow", "junction_paths": True, "turn_conflicts": True,
+USER = {"stops": True, "overtake_auto": True, "policy": "off", "junction_paths": True, "turn_conflicts": True,
         "yard_auto": True, "zone_detour": False, "engage": "autopilot", "offset_unit": "percent", "offset_value": 10.0, "mppi": "off"}
 
 
