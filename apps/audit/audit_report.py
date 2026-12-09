@@ -5,6 +5,7 @@ import collections
 import csv
 import io
 import math
+from pathlib import PurePosixPath as Path
 
 import numpy as np
 
@@ -114,10 +115,31 @@ def csv_text(anomalies, start):
     return buf.getvalue()
 
 
-def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min, per_kind=6, yards=()):
-    """summary.md: the drive, the statistics, the yard-mode sessions, every disengagement with its estimated
-    reason, the anomalies by severity (each kind's first per_kind items, the rest counted), counts per kind,
-    the recording's size per topic."""
+def raw_md(raw):
+    """summary.md lines linking the whole-drive raw material: where/*.png and cameras/*.jpg."""
+    L = ["## 어디를 달렸나와 카메라 (사람이 읽는 원시 자료)", ""]
+    L.append("판정이나 기준선 없이 신호와 화면만 둡니다(읽는 법: `apps/audit/README.md` \"어디를 달렸나와 카메라\").")
+    L.append("")
+    if raw.get("where"):
+        clocks = [Path(p).stem.split("-")[-1] for p in raw["where"]]
+        L.append("- 어디를 달렸나(쪽마다 시작 시각): " + ", ".join(f"[{c[:2]}:{c[2:4]}:{c[4:]}]({p})" for c, p in zip(clocks, raw["where"])))
+    if raw.get("cameras"):
+        L.append(f"- 카메라 왼쪽 | 앞 | 오른쪽, 프레임 {raw['frames']}개:")
+        L.append("")
+        L.append("| 장 | 처음 | 끝 | 프레임 |")
+        L.append("|---|---|---|---|")
+        for p, t0, t1, n in raw["cameras"]:
+            L.append(f"| [{Path(p).name}]({p}) | {al.clock_text(t0)} | {al.clock_text(t1)} | {n} |")
+    elif raw.get("note"):
+        L.append(f"- 카메라: {raw['note']}")
+    L.append("")
+    return L
+
+
+def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min, per_kind=6, yards=(), raw=None):
+    """summary.md: the drive, the statistics, the whole-drive raw material (raw: where pages, camera sheets),
+    the yard-mode sessions, every disengagement with its estimated reason, the anomalies by severity (each
+    kind's first per_kind items, the rest counted), counts per kind, the recording's size per topic."""
     L = [f"# 주행 기록 감사: {name}", ""]
     L.append(f"- 기록: `{info['bag']}`")
     L.append(f"- 로그: `{info['logs'] or '없음'}`" + (f", 재생 판단: `{info['replay']}`" if info.get("replay") else ""))
@@ -143,6 +165,8 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
                  f"{st.get('yard_left_out', 0)}개를 빼고 충돌·안전 검사만 둠(아래 \"야드 모드\")")
     L.append(f"- 기준값과 탐지 방법은 `apps/audit/README.md`, 전체 목록은 `anomalies.csv`입니다.")
     L.append("")
+    if raw:
+        L += raw_md(raw)
     if yards:
         L.append("## 야드 모드")
         L.append("")

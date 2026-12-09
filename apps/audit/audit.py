@@ -6,7 +6,8 @@ launcher's logs, without ROS or the game, and estimates why each disengagement h
     ... --replay apps/replay/out/drive1-rules   (also audit a planner replay's decisions)
 
 Writes to --out (default apps/audit/out/<recording>): summary.md (by severity, every disengagement
-with its estimated reason), anomalies.csv (all), figures/*.png (the top items), stats.json, and
+with its estimated reason), anomalies.csv (all), figures/*.png (the top items), where/*.png (where the
+truck drove over the whole drive), cameras/*.jpg (camera contact sheets), stats.json, and
 signals.npz (the arrays read from the bag; the next run reuses it unless --no-cache). What it looks
 for and the thresholds: README.md.
 """
@@ -193,6 +194,15 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
             print(f"figure {fname} failed: {e}")
     for c in contexts:
         c["figure"] = c["anomaly"].get("figure")
+    import audit_camera as cam
+    import audit_where as aw
+    t_raw = time.time()
+    where = aw.figures(sig, logs, out / "where")
+    t_cam = time.time()
+    print(f"where the truck drove: {len(where)} pages in {t_cam - t_raw:.1f} s")
+    cam_rows, n_frames, cam_note = cam.sheets(sig, logs, bag, out / "cameras")
+    print(f"camera sheets: {len(cam_rows)} sheets, {n_frames} frames in {time.time() - t_cam:.1f} s")
+    raw = {"where": where, "cameras": cam_rows, "frames": n_frames, "note": cam_note}
     st = rp.stats(sig, logs, sessions)
     st["outside_disengagements"], st["outside_anomalies"], st["yard_left_out"] = outside_dis, outside, len(in_yard)
     yard_rows = [dg.yard_summary(sig, logs, s, an, in_yard) for s in sessions if s.get("yard")]
@@ -200,7 +210,8 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
     info = {"bag": str(bag), "logs": str(logs_dir) if logs_dir else "", "replay": str(replay) if replay else "",
             "start": sig.start, "end": sig.end, "chunks": sig.meta.get("chunks"),
             "traffic_entries_mean": sig.meta.get("traffic_entries_mean"), "traffic_entries_max": sig.meta.get("traffic_entries_max")}
-    (out / "summary.md").write_text(rp.summary_md(name, info, st, ranked, contexts, rows, mb_min, file_mb_min, yards=yard_rows),
+    (out / "summary.md").write_text(rp.summary_md(name, info, st, ranked, contexts, rows, mb_min, file_mb_min, yards=yard_rows,
+                                                   raw=raw),
                                     encoding="utf-8", newline="\n")
     (out / "anomalies.csv").write_text(rp.csv_text(ranked, sig.start), encoding="utf-8-sig", newline="\n")
     summary = {"recording": name, "stats": st, "mb_per_min": mb_min, "file_mb_per_min": file_mb_min,
