@@ -29,6 +29,9 @@ void Context::end() {
     if(fsm.state()!=LaneChangeFsm::WaitGap) wait_gap_since=NAN;
     else if(!std::isfinite(wait_gap_since)) wait_gap_since=w.t;
     if(wanted) active_reason=want_reason;
+    // drive_speed moving over without the tree wanting it this tick: the lever's owner is the reason (the
+    // assistance's lever, MPPI's in mppi drive, keeps its signal on through Execute: turn_signal).
+    else if(before!=LaneChangeFsm::Execute && fsm.state()==LaneChangeFsm::Execute) active_reason=w.signal_by==2?"lever":"driver";
     // drive_speed moving over: its change is the decision while it lasts, whatever the tree wants
     // now (after the provider's reset the followed lane is the target and the tree keeps it).
     if(fsm.state()==LaneChangeFsm::Execute && decision=="keep lane") decision.clear();
