@@ -92,6 +92,86 @@ TEST(MppiScene,ObjectsAndTheirPast) {
     EXPECT_NEAR(seen[0][0].get<double>(),-.5,1e-9);EXPECT_NEAR(seen[0][1].get<double>(),17.5,1e-9);EXPECT_NEAR(seen[0][2].get<double>(),3,1e-9);
 }
 
+TEST(MppiScene,ObjectsOnAnotherLevelLeftOut) {
+    Fixture f;
+    f.ego.z=0;f.ego.grade=0;
+    // Boxes 20 m ahead: centre 9.0 and height 3.0 (underside 7.5, an overpass), centre 1.75 and height 1.5
+    // (underside 1.0); one without heights.
+    std::vector<TrafficObject> traffic{{21,100,70,std::numbers::pi/2,10,4.5,1.8,9.0,3.0},{22,99,70,std::numbers::pi/2,10,4.5,1.8,1.75,1.5},
+                                       {23,98,70,std::numbers::pi/2,10,4.5,1.8}};
+    const auto objects=S::traffic_objects(traffic);
+    EXPECT_DOUBLE_EQ(objects[0].z,7.5);EXPECT_DOUBLE_EQ(objects[1].z,1.0);EXPECT_TRUE(std::isnan(objects[2].z));
+    S::Past past;
+    past.push_back({11.5,{{21,100,65,std::numbers::pi/2,10},{22,99,65,std::numbers::pi/2,10}}});
+    const auto scene=f.build({},objects,past);
+    ASSERT_EQ(scene.at("objects").size(),2u);
+    EXPECT_EQ(scene.at("objects")[0][8],22);EXPECT_EQ(scene.at("objects")[1][8],23);
+    EXPECT_FALSE(scene.at("objects_past").contains("21"));
+    EXPECT_TRUE(scene.at("objects_past").contains("22"));
+}
+
+TEST(MppiScene,OtherLevelAlongTheGrade) {
+    Fixture f;
+    // A 5 % climb (tan grade 0.05) from road height 0: the road 100 m ahead is at 5.0 m.
+    f.ego.z=0;f.ego.grade=std::atan(.05);
+    S::Object on;on.x=100;on.y=150;on.yaw=std::numbers::pi/2;on.length=4.5;on.width=1.8;on.id=31;on.z=5.0;
+    S::Object below=on;below.id=32;below.z=0.0;   // 5 m under the road there
+    S::Object behind=on;behind.id=33;behind.y=10;behind.z=-1.5;   // 40 m behind: the road at -2.0
+    const auto scene=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{on,below,behind},{},S::policy_settings());
+    ASSERT_EQ(scene.at("objects").size(),2u);
+    EXPECT_EQ(scene.at("objects")[0][8],31);EXPECT_EQ(scene.at("objects")[1][8],33);
+}
+
+TEST(MppiScene,PolicyReachRouteLine) {
+    Fixture f;
+    // The policies' reach: from 20 m behind to 250 m ahead every 2 m on a 400 m lane, from s 50: 136 points.
+    f.c.w.lane=north(0,400);
+    const auto s=S::policy_settings();
+    EXPECT_DOUBLE_EQ(s.route_ahead_m,250);EXPECT_DOUBLE_EQ(s.lane_radius_m,150);EXPECT_DOUBLE_EQ(s.object_radius_m,120);
+    const auto scene=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},s);
+    ASSERT_EQ(scene.at("route").size(),136u);
+    EXPECT_NEAR(scene.at("route").front()[0].get<double>(),-20,1e-9);EXPECT_NEAR(scene.at("route").back()[0].get<double>(),250,1e-9);
+    // The lane ends 150 m ahead: the line stops there (86 points).
+    f.c.w.lane=north(0,200);
+    const auto short_lane=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},s);
+    ASSERT_EQ(short_lane.at("route").size(),86u);
+    EXPECT_NEAR(short_lane.at("route").back()[0].get<double>(),150,1e-9);
+}
+
+namespace {
+void nulls(const nlohmann::json& j,const std::string& path,std::vector<std::string>& out) {
+    if(j.is_null()) out.push_back(path);
+    else if(j.is_object()) for(const auto& [k,v]:j.items()) nulls(v,path+"."+k,out);
+    else if(j.is_array()) for(size_t i=0;i<j.size();++i) nulls(j[i],path+"["+std::to_string(i)+"]",out);
+}
+} // namespace
+
+TEST(MppiScene,NoNullFromNonFiniteInputs) {
+    Fixture f;
+    // The vehicle state as the relay sends it with the game paused: speed, acceleration and yaw rate NaN.
+    f.ego.v=NAN;f.ego.a=NAN;f.ego.yaw_rate=NAN;f.ego.hitch=NAN;f.ego.steer=INFINITY;f.ego.set_speed=NAN;
+    f.ego.trailer_c_m=NAN;f.ego.z=NAN;
+    planning::TrafficLight light;light.s=NAN;light.known=true;
+    f.c.w.lights.push_back(light);
+    planning::Conflict k;k.s=NAN;k.prefab_uid=7;f.c.w.conflicts.push_back(k);
+    S::Object a;a.x=100;a.y=60;a.yaw=std::numbers::pi/2;a.v=NAN;a.length=4.5;a.width=1.8;a.id=41;
+    S::Object b=a;b.id=42;b.v=5;b.a=NAN;
+    S::Lane lane;lane.id="l";lane.width_m=NAN;lane.pts={{100,40},{100,60}};
+    const auto scene=f.build({lane},{a,b});
+    std::vector<std::string> found;
+    nulls(scene,"",found);
+    // Only the fields whose contract allows null: a lane's rel.
+    EXPECT_EQ(found,std::vector<std::string>{".lanes[0].rel"});
+    EXPECT_DOUBLE_EQ(scene.at("ego").at("v").get<double>(),0.0);
+    EXPECT_DOUBLE_EQ(scene.at("ego").at("steer").get<double>(),0.0);
+    EXPECT_DOUBLE_EQ(scene.at("ego").at("set_speed").get<double>(),0.0);
+    // The light without an s and the object without a speed are left out; the conflict too.
+    EXPECT_EQ(scene.at("lights").size(),1u);
+    ASSERT_EQ(scene.at("objects").size(),1u);
+    EXPECT_EQ(scene.at("objects")[0][8],42);EXPECT_DOUBLE_EQ(scene.at("objects")[0][6].get<double>(),0.0);
+    EXPECT_EQ(scene.at("junctions")[0].at("conflicts").size(),1u);
+}
+
 TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
     Fixture f;
     // The lane 0-200 m with a junction span 90-110: road to 90, junction 90-112 (the first sample past it), road on.

@@ -9,7 +9,8 @@
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
 //             axle on the lane)] [--junction-paths (drive_speed's wide turns)] [--overtake confirm|auto]
 //            [--lane-departure-s 1] [--max-standing-s 0 (> 0 ends the episode standing that long)] [--sample-every 0.5] [--future-step 0.1] [--future-s 8] [--past-step 0.5] [--past-s 1]
-//            [--route-ahead 120] [--lane-radius 80] [--object-radius 80] (the scenes' route line ahead, lanes and objects)
+//            [--route-ahead 120] [--lane-radius 80] [--object-radius 80] (the scenes' route line ahead, lanes and objects;
+//             with --traj-policy 250, 150, 120: planning/mppi_scene.hpp policy_settings)
 //            [--map-name <name> (samples.meta.json; default the graph file's stem)] [--commit <sha> (default git rev-parse HEAD)]
 //            [--commit-dirty 0|1 (with --commit: the tree had changes to tracked files)]
 //            [--provider-pipe <name> (a resident provider, map_lane_provider --follow --snapshot - --serve <name>, in place of a child)]
@@ -32,6 +33,7 @@
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
 // C7 v2) with samples.meta.json and the provider's lane files under <out>/work.
 #include "city/city_sim.hpp"
+#include "planning/mppi_scene.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -123,8 +125,13 @@ int main(int argc,char** argv) {
         cfg.max_standing_s=std::stod(get("--max-standing-s","0"));
         cfg.sample_every_s=std::stod(get("--sample-every","0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
         cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));cfg.sample_past_s=std::stod(get("--past-s","1"));
-        cfg.sample_route_ahead_m=std::stod(get("--route-ahead","120"));cfg.sample_lane_radius_m=std::stod(get("--lane-radius","80"));
-        cfg.sample_radius_m=std::stod(get("--object-radius","80"));
+        {
+            // A trajectory policy drives with the planner MPPI child's reach, the samples with theirs.
+            const auto reach=opt.count("--traj-policy")?planning::scene::policy_settings():planning::scene::Settings{};
+            cfg.sample_route_ahead_m=std::stod(get("--route-ahead",std::to_string(reach.route_ahead_m)));
+            cfg.sample_lane_radius_m=std::stod(get("--lane-radius",std::to_string(reach.lane_radius_m)));
+            cfg.sample_radius_m=std::stod(get("--object-radius",std::to_string(reach.object_radius_m)));
+        }
         if(!(cfg.sample_every_s>0) || !(cfg.sample_step_s>0) || !(cfg.sample_future_s>0) || !(cfg.sample_past_step_s>0) || !(cfg.sample_past_s>=0))
             throw std::runtime_error("sample spacings must be positive");
         cfg.map_name=get("--map-name");cfg.commit=get("--commit");cfg.commit_dirty=get("--commit-dirty","0")=="1";

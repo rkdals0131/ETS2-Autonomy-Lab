@@ -847,6 +847,7 @@ int main(int argc,char** argv) {
                 std::optional<KinematicAxles> axle;
                 if(!w.lane || w.lane->points.size()<2) wait="no lane file";
                 else if(!pose_fresh) wait="no GT pose";
+                else if(!std::isfinite(w.speed)) wait="no vehicle state (speed not finite)";
                 else if(!axles) wait="no axle geometry (/ets2/sensors/config)";
                 else try {axle=kinematic_axles(axles->wheels,grounded);} catch(const std::exception& e) {wait=e.what();}
                 if(!wait.empty()) {
@@ -857,7 +858,7 @@ int main(int argc,char** argv) {
                     namespace S=planning::scene;
                     S::Ego ego;
                     ego.t=w.t;ego.yaw=w.yaw;ego.x=w.x+axle->rear_x*std::cos(w.yaw);ego.y=w.y+axle->rear_x*std::sin(w.yaw);
-                    ego.v=w.speed;ego.a=ego_accel;ego.yaw_rate=ego_yaw_rate;
+                    ego.v=w.speed;ego.a=ego_accel;ego.yaw_rate=ego_yaw_rate;ego.z=w.z;ego.grade=w.grade;
                     const bool armed=assist && now-assist_time<=500ms;
                     ego.steer=armed && std::isfinite(assist->steering_applied)?lcc_mpc_angle_per_unit_rad*assist->steering_applied:0.0;
                     // Without an armed session (no set speed) the game's limit, else 50 km/h, is the set speed.
@@ -882,7 +883,7 @@ int main(int argc,char** argv) {
                     if(w.left) for(auto& l:S::lane_file_pieces(*w.left,w.left_junctions,"l",-1,false)) lanes.push_back(std::move(l));
                     if(w.right) for(auto& l:S::lane_file_pieces(*w.right,w.right_junctions,"r",1,false)) lanes.push_back(std::move(l));
                     lanes.insert(lanes.end(),scene_lanes.begin(),scene_lanes.end());
-                    S::Settings settings;settings.past_match_s=.06;
+                    auto settings=S::policy_settings();settings.past_match_s=.06;
                     auto scene=S::build(c,ego,*w.lane,route_s,axle_s,axle_s+w.gap_front_m-axle->rear_x,lanes,S::traffic_objects(w.objects),mppi_past,settings);
                     scene["pose"]={ego.x,ego.y,ego.yaw};
                     if(mppi_near) {

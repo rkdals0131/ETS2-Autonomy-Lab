@@ -269,6 +269,7 @@ void CitySim::reset() {
     held_.clear();deadlock_open_.clear();ego_stand_since_=-1;lat_tick_={};path_cache_.clear();path_cache_t_=-1;
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
+    road_grade_.reset();
     policy_.reset();traj_=TrajFollow{};direct_.clear();stack_turn_=false;policy_lever_.reset();
     if(!cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
@@ -2103,8 +2104,9 @@ void CitySim::sample_scene() {
     std::vector<S::Object> objects;
     for(const auto& v:traffic_.vehicles) {
         const auto b=traffic_.box(v);
-        objects.push_back({b.x,b.y,b.yaw,v.v,v.length,v.width,v.a,v.kind==2?1:0,v.id});
+        objects.push_back({b.x,b.y,b.yaw,v.v,v.length,v.width,v.a,v.kind==2?1:0,v.id,b.z});
     }
+    ego.z=z_;ego.grade=road_grade_.update(x_,y_,z_);
     S::Settings settings;
     settings.route_ahead_m=cfg_.sample_route_ahead_m;settings.lane_radius_m=cfg_.sample_lane_radius_m;settings.object_radius_m=cfg_.sample_radius_m;
     settings.junction_m=cfg_.sample_junction_m;settings.past_step_s=cfg_.sample_past_step_s;settings.past_s=cfg_.sample_past_s;

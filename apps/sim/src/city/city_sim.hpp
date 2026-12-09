@@ -36,6 +36,7 @@
 #include "city/signals.hpp"
 #include "city/traj_follow.hpp"
 #include "city/truck_plant.hpp"
+#include "control/road_grade.hpp"
 #include "planning/junction_yield.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
@@ -295,7 +296,8 @@ private:
     double t_=0;long long frame_=0;bool done_=false;
     // Ego.
     double x_=0,y_=0,z_=0,yaw_=0,v_=0,a_=0,hitch_=0,lane_s_=0,travelled_=0,yaw_rate_=0;
-    bool drive_=true;                  // lateral "drive" (else "snap")
+    RoadGrade road_grade_;             // the scenes' ego grade, from the path driven as the game's
+    bool drive_=true;                 // lateral "drive" (else "snap")
     TruckPlant plant_;                 // lateral "drive": the steering and the articulated kinematics
     // The trailer: fifth wheel behind the drive axle and the trailer's no-slip point behind it
     // (drive: the measured 0.513 and 7.937 m; snap: 0.478 and 7.851 m).
