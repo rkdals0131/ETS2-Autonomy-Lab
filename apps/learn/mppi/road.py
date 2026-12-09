@@ -522,25 +522,51 @@ class Raster:
         return torch.where(inside, self.first.reshape(-1)[cell], torch.full_like(cell, self.NEVER, dtype=self.first.dtype))
 
 
-def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X, y_range=RASTER_Y, cell=RASTER_CELL_M) -> Raster:
+def raster_buffers(device, frames: int, x_range=RASTER_X, y_range=RASTER_Y, cell=RASTER_CELL_M):
+    """build_raster's device memory kept from one scene to the next (CUDA with the Triton kernels and at most
+    raster_kernel.FRAMES_MAX frames), else None."""
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return None
+    from . import raster_kernel as RK
+    if frames > RK.FRAMES_MAX:
+        return None
+    w = int(round((x_range[1] - x_range[0]) / cell))
+    h = int(round((y_range[1] - y_range[0]) / cell))
+    return RK.RasterBuffers(dev, frames, h, w, Raster.NEVER)
+
+
+def build_raster(cen, yaw, half, crossing, dt, inflate, device, x_range=RASTER_X, y_range=RASTER_Y, cell=RASTER_CELL_M,
+                 buffers=None) -> Raster:
     """cen [H, F, 2], yaw [H, F], half [H, 2], crossing [H] bool; frame f at time f * dt (f = 0 now). Boxes
-    grown by inflate (the ego circles' radius) on every side."""
+    grown by inflate (the ego circles' radius) on every side. buffers: raster_buffers(...) for F frames; the
+    raster is then built in them by raster_kernel, and the next build overwrites it."""
     dev = torch.device(device)
     w = int(round((x_range[1] - x_range[0]) / cell))
     h = int(round((y_range[1] - y_range[0]) / cell))
     n_h, n_f = cen.shape[:2] if len(cen) else (0, 0)
     if n_h == 0:
+        if buffers is not None:
+            return Raster(buffers.empty_occ, x_range[0], y_range[0], cell, buffers.empty_first)
         return Raster(torch.zeros((1, h, w), dtype=torch.uint8, device=dev), x_range[0], y_range[0], cell,
                       torch.full((h, w), Raster.NEVER, dtype=torch.int16, device=dev))
     n = n_h * n_f
     half_w = np.round(conflict_margin(np.arange(n_f) * dt) / dt).astype(int)
+    reach = int(math.ceil(float(np.hypot(half[:, 0] + inflate, half[:, 1] + inflate).max()) / cell)) + 1
+    if buffers is not None and buffers.key == (n_f, h, w):
+        from . import raster_kernel as RK
+        packed = to_device(np.concatenate([np.asarray(cen, dtype=np.float64).ravel(), np.asarray(yaw, dtype=np.float64).ravel(), half[:, 0] + inflate,
+                                           half[:, 1] + inflate, np.asarray(crossing, dtype=np.float64)]), dev, np.float32)
+        c, a, hl, hw, crossing_t = torch.split(packed, [2 * n, n, n_h, n_h, n_h])
+        cs = torch.stack((torch.cos(a), torch.sin(a)), -1)
+        occ, first = RK.build(buffers, c, cs, hl, hw, crossing_t, half_w, dt, reach, x_range[0], y_range[0], cell, Raster.NEVER)
+        return Raster(occ, x_range[0], y_range[0], cell, first)
     hi_lo = np.concatenate([np.minimum(n_f, np.arange(n_f) + half_w + 1), np.maximum(0, np.arange(n_f) - half_w)])
     packed = to_device(np.concatenate([np.asarray(cen, dtype=np.float64).ravel(), np.asarray(yaw, dtype=np.float64).ravel(), half[:, 0] + inflate,
                                        half[:, 1] + inflate, np.asarray(crossing, dtype=np.float64), hi_lo]), dev, np.float32)
     c, a, hl, hw, crossing_t, hi_lo_t = torch.split(packed, [2 * n, n, n_h, n_h, n_h, 2 * n_f])
     hi, lo = hi_lo_t.long().view(2, n_f)
     c, a, hl, hw = c.view(n_h, n_f, 2), a.view(n_h, n_f), hl[:, None], hw[:, None]
-    reach = int(math.ceil(float(np.hypot(half[:, 0] + inflate, half[:, 1] + inflate).max()) / cell)) + 1
     off = torch.arange(-reach, reach + 1, device=dev)
     oy, ox = torch.meshgrid(off, off, indexing="ij")
     ix = torch.floor((c[..., 0] - x_range[0]) / cell).long()[..., None] + ox.reshape(-1)

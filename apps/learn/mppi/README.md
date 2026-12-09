@@ -22,6 +22,7 @@
 | `tools/rig_ref.cpp` | C++ `rig_step` 기준값을 내는 작은 프로그램, 결과는 `fixtures/rig_ref.json` |
 | `test_mppi.py`, `test_budget.py` | 단위 시험 |
 | `road.py` | 도로 일반 MPPI의 세계: 경로 좌표계, 정거장별 차로·회랑·기준 속도, 물체 가설과 시간 격자, 정지선 |
+| `raster_kernel.py` | 시간 격자를 고정 버퍼에 만드는 Triton 커널 두 개(CUDA에서 기본) |
 | `planner.py` | 도로 일반 MPPI: 롤아웃, 분기, 씨앗 공급자, 비용, 분기 선택, 답 |
 | `test_road.py` | 도로 일반 MPPI 단위 시험(기대값은 손으로 푼 값) |
 | `fused.py` | 도로 일반 MPPI 비용을 고정 모양으로 맞춘 `torch.compile` 함수(CUDA에서 기본) |
@@ -314,12 +315,21 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_near   #
   - 게임 세션 전에 한 번 `.venv-cuda\Scripts\python -m mppi warm`(apps/learn에서, 게임이 꺼졌을 때)을 돌려 캐시를 채웁니다. torch나 `fused.py`가 바뀌면 다시 돌립니다.
 - **C++ 준비**(`native.py`, `Config.native=1`이 기본): 장면 준비의 numpy 계산을 C++ `mppi_world.dll`이 합니다.
   - 옮긴 것: 경로 좌표계의 정거장(경로 선 정리, 구동축 투영, 1 m마다 다시 뽑기), 차로 조각과 뒤 차로, 차로 점(1 m마다), 물체 가설(`traj/scorer.py`의 차로 맞추기·갈림·등가속 이동), 정거장별 차로·회랑·기준 속도(`Stations.build`), 분기별 추종 씨앗(`tracker_seed`).
-  - torch에 남긴 것: (s, d) 격자 만들기와 조회, 시간 격자, 비용, 후처리.
+  - torch에 남긴 것: (s, d) 격자 만들기와 조회, 비용, 후처리. 시간 격자는 Triton 커널입니다(아래).
   - 계산 코드는 ROS 없는 헤더 `ros2/src/ets2_autonomy/src/planning/mppi_world.hpp`이고, C ABI는 `apps/sim/src/mppi_world_capi.cpp`입니다. numpy와 같은 연산 순서로 계산하고, 동적 C 런타임(numpy와 같은 `pow`)을 씁니다. 그래서 녹화 장면 480개에서 조각마다 numpy와 비트까지 같고, 답·해시도 480/480 같습니다 ✔(아래).
   - 장면 JSON은 다시 파싱하지 않고 배열로 넘깁니다. `json.dumps`만 0.74 ms(19 KB)였고, 차로 점을 한 배열로 펴는 것은 0.19 ms였습니다 ✔.
   - DLL 위치: 그 트리의 `apps/sim/build/mppi_world.dll`(sim_city.exe 옆). 다른 파일은 `MPPI_WORLD_DLL`로 줍니다. 찾지 못하면 자식 표준 오류에 `mppi: no ...; the scene preparation runs in numpy` 한 줄을 남기고 numpy로 풉니다. `--set native=0`이면 numpy로 풉니다(비교 기준).
   - 빌드(저장소 루트, 처음 한 번 configure한 뒤): `pixi run cmake --build apps/sim/build --target mppi_world`. 헤더를 고치면 다시 빌드합니다.
 - **올리기**: CPU→GPU 올리기(`road.to_device`)는 고정(pinned) 메모리를 거쳐 기다리지 않고 보냅니다. 페이지 메모리에서 `torch.as_tensor(..., device=cuda)`로 올리면 CPU가 앞서 큐에 넣은 GPU 일이 끝날 때까지 기다렸습니다. 잡음에서 씨앗 표본을 지우는 것도 불 색인(`nonzero`로 동기화) 대신 `masked_fill_`입니다. 값은 같습니다.
+- **시간 격자**(`raster_kernel.py`, CUDA에서 프레임 96장까지): Triton 커널 두 개가 planner가 한 번 잡아 둔 버퍼(약 25 MB 상주)에 격자를 씁니다. 다음 장면이 같은 버퍼를 덮어씁니다.
+  - 첫 커널은 가설·프레임마다 상자 안 칸의 프레임 비트를 칸별 32비트 단어(정확 3개, 교차 3개)에 atomic OR로 켭니다. 둘째 커널은 칸마다 `occ`[81, 400, 560] uint8(정확 비트, 여유 창 안 교차 비트)과 `first`를 씁니다.
+  - 상자 판정은 torch 경로와 같은 float32 연산 순서로, FMA 묶기를 끄고 계산합니다. 그래서 칸이 같습니다 ✔(녹화 장면 416개의 격자와 무작위 50개에서 `occ`·`first` 차 0, 2026-12-09). CPU이거나 버퍼 없이 부르면 torch 경로입니다.
+  - 까닭(✔, 2026-12-09, torch 메모리 기록과 profiler, 경합 없음): torch 경로는 world 한 번에 할당 113번, 약 204 MB를 새로 잡았습니다(가설 × 프레임 × 칸 오프셋 크기의 int64·float 중간값과 [81, 400, 560] 중간값 9개). 순간 최대는 119 MB, 커널은 105개, GPU 시간은 2.1 ms였습니다. 바꾼 뒤에는 할당 41번 2.0 MB, 순간 최대 1.3 MB, 커널 33개, GPU 시간 0.7 ms입니다. torch reserved는 376–380 → 320 MiB입니다. 풀이 전체의 최대 할당은 롤아웃·비용 구간에서 나오므로 줄지 않고, 상주 버퍼만큼 218–230 → 224–235 MiB로 조금 늘었습니다.
+  - 답은 그대로입니다 ✔(녹화 장면 480개, `speed replay`·`compare`, 이 작업 전 커밋 a90d163과 비교): compiled=1과 compiled=0 모두 답·해시·갈래·레버·분기 비용 480/480 같고 조향·가속 차 0입니다.
+  - world 시간(녹화 장면 200개, 같은 조건에서 이전·이후 프로세스를 번갈아 두 번씩, p50 / p99 ms): 압박 없음 6.6–6.8 / 32–34 → 3.4–3.7 / 5.9–7.8. VRAM 압박(더미 프로세스가 장치 여유를 약 500 MB만 남김, nvidia-smi 7.5–7.7 GB)과 바쁜 프로세스 12개: 6.7–7.2 / 11.0–11.4 → 3.9–4.5 / 6.4–10.3.
+  - 여기에 GPU 부하 프로세스(행렬 곱 반복)를 더하면 이전·이후 모두 한 번씩 수 초–수 분 멈춤이 생겨 단계가 900 s에 끊겼습니다(WDDM 페이징으로 보임, 확인 안 함). 끊기지 않은 판은 이전 p50 11.0 / 최대 5,088, 이후 p50 6.3 / 최대 102 ms였습니다. 이 조건은 비교에 쓰기에 흔들림이 큽니다.
+  - 게임 옆의 world p50 22.7 ms는 이 압박들로 재현되지 않았습니다. 게임에서 다시 재야 합니다.
+  - 세계의 조회 전송에서 CPU가 기다린 시간은 p50 0.05 ms(GPU 부하 아래 1.1–1.3 ms)였고, 긴 기다림은 GPU 전체가 멈춘 때와 겹쳤습니다(그때는 롤아웃·비용 구간도 같이 늦음). 그래서 조회를 C++로 옮겨 이 동기화를 없애는 일은 하지 않았습니다.
 - **후처리**: 갈래마다 표본을 한 줄로 채운 표(빈칸은 색인 −1)에서 정렬, 10번째로 싼 값까지의 퍼짐, softmax, 그리고 bmm 한 번으로 모든 갈래의 평균 입력·자세·속도·앞바퀴 각·비용 항을 냅니다. GPU→CPU 전송은 풀이마다 두 번입니다(세계의 경로 조회 한 번, 후처리 한 번). 세계의 조회 전송이 CPU가 GPU를 기다리는 유일한 곳입니다.
 - **구간 시간**(`planner.SectionClock`): 구간(`world`, `seed`, `rollout_cost`, `post`)은 CPU가 일을 다 내보내고 GPU가 그 일을 마친 때 끝납니다. 구간 끝마다 CUDA event를 남기고, 답을 CPU로 옮긴 뒤(원래 있던 동기화) 읽으므로 동기화를 더하지 않습니다. `<구간>_cpu`는 CPU가 그 구간에 쓴 시간입니다. `speed replay --sync`는 구간 끝마다 동기화해 같은 값을 따로 잽니다. 두 방법의 p50 차는 구간마다 0.3–1 ms였습니다 ✔.
 - **시간과 메모리**(✔, 2026-12-09, 녹화 장면 480개 중 출처마다 첫 장면을 뺀 472개, 2,048 표본, warm-up 뒤):
