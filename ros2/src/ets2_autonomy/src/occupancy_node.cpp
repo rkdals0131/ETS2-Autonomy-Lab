@@ -82,27 +82,40 @@ int main(int argc,char** argv) {
         if(lidar_input!="range" && lidar_input!="range/compressed" && lidar_input!="points")
             throw std::invalid_argument("lidar_input must be range, range/compressed or points, not "+lidar_input);
         tf2_ros::Buffer tf(node->get_clock());tf2_ros::TransformListener listener(tf);
-        // The latest cloud of each LiDAR in world coordinates, with its arrival.
-        struct Cloud {std::vector<perception::Point> points;Clock::time_point at;double stamp;};
+        // The latest cloud of each LiDAR, with its arrival: in world coordinates once placed with the
+        // transform at its stamp, until then in its sensor frame.
+        struct Cloud {
+            std::vector<perception::Point> points;Clock::time_point at;double stamp=NAN;
+            std::vector<perception::SensorPoint> sensor;std::string frame;builtin_interfaces::msg::Time header_stamp;bool placed=false;
+        };
         std::map<std::string,Cloud> clouds;
         std::map<std::string,perception::BeamTable> beams;
         std::set<std::string> reported;
         const auto report_once=[&](const std::string& key,const std::string& line) {if(reported.insert(key).second) std::cout<<line<<std::endl;};
         std::vector<perception::SensorPoint> sensor_points;
-        const auto store=[&](const std::string& name,const std_msgs::msg::Header& header) {
+        // The relay's cabin transform of a scan comes about 1 ms after the scan, and the latest transform
+        // before it is 30-120 ms older: the truck's travel meanwhile (1.8 m at 80 km/h) would put every point
+        // behind where it was seen. A cloud is placed only with the transform at its own stamp.
+        const auto place=[&](Cloud& cloud) {
             geometry_msgs::msg::TransformStamped t;
-            try {t=tf.lookupTransform("world",header.frame_id,rclcpp::Time(header.stamp));}
-            catch(const tf2::TransformException&) {
-                try {t=tf.lookupTransform("world",header.frame_id,tf2::TimePointZero);} catch(const tf2::TransformException&) {return;}
-            }
+            try {t=tf.lookupTransform("world",cloud.frame,rclcpp::Time(cloud.header_stamp));}
+            catch(const tf2::TransformException&) {return;}
             const auto& r=t.transform.rotation;const auto& o=t.transform.translation;
             const tf2::Matrix3x3 R(tf2::Quaternion(r.x,r.y,r.z,r.w));
-            auto& cloud=clouds[name];cloud.points.clear();cloud.points.reserve(sensor_points.size());
-            for(const auto& q:sensor_points) {
+            cloud.points.clear();cloud.points.reserve(cloud.sensor.size());
+            for(const auto& q:cloud.sensor) {
                 const tf2::Vector3 w=R*tf2::Vector3(q[0],q[1],q[2]);
                 cloud.points.push_back({w.x()+o.x,w.y()+o.y,w.z()+o.z});
             }
+            cloud.sensor.clear();cloud.placed=true;
+        };
+        const auto store=[&](const std::string& name,const std_msgs::msg::Header& header) {
+            auto& cloud=clouds[name];
+            if(!cloud.placed && !cloud.sensor.empty())
+                report_once(name+"/tf","LiDAR "+name+": a scan without a transform at its stamp until the next one (not used)");
+            cloud.sensor=sensor_points;cloud.frame=header.frame_id;cloud.header_stamp=header.stamp;cloud.placed=false;cloud.points.clear();
             cloud.at=Clock::now();cloud.stamp=seconds(header.stamp);
+            place(cloud);
         };
         const auto from_range=[&](const std::string& name,const std_msgs::msg::Header& header,const std::optional<perception::RangeImage>& image) {
             if(!image) {report_once(name+"/image","LiDAR "+name+": range image not readable ("+lidar_input+")");return;}
@@ -172,7 +185,10 @@ int main(int argc,char** argv) {
             std_msgs::msg::Float32 blocked;blocked.data=NAN;
             std::vector<perception::Point> points;
             double first=INFINITY,last=-INFINITY;
-            for(const auto& [name,cloud]:clouds) if(now-cloud.at<=300ms) {
+            for(auto& [name,cloud]:clouds) {
+                if(now-cloud.at>300ms) continue;
+                if(!cloud.placed) place(cloud);
+                if(!cloud.placed) continue;
                 points.insert(points.end(),cloud.points.begin(),cloud.points.end());
                 first=std::min(first,cloud.stamp);last=std::max(last,cloud.stamp);
             }
