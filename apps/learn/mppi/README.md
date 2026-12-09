@@ -269,9 +269,13 @@ sim_city의 장면(C7 v2) 하나마다 8 s 궤적 하나와 레버를 답합니�
 - 컴파일 경로는 버퍼가 고정이라 격자 크기와 시간이 상관없습니다. eager 거리장(CPU·큰 격자용)은 128²–320²에서 모두 14–16 ms(커널 실행 수로 정해짐)이고, eager 비용 조회(2,048 × 80 × 16원)는 6.5–14 ms입니다.
 - torch 메모리: 풀이 중 최대 할당 증가가 격자 없을 때보다 0.4 MiB 큽니다(거리장 버퍼 320² float가 0.4 MiB).
 
-**게임 스택 C++ 연결에 남은 것**
-- drive_speed(또는 planner)가 `LocalObstacleMap`에서 위 창의 세계 축 블록을 비트맵으로 만들어 `mppi_scene.hpp`의 장면에 `near`로 넣기. `LocalObstacleMap`은 칸을 해시로만 들고 있으므로 블록의 칸마다 `obstacle(x, y, t)`를 묻거나 `obstacles()`를 블록에 찍는 함수가 필요합니다.
-- 언제 넣을지: 저속 구역(`zone_detour`의 `LowSpeedZone::inside`)이나 근거리 격자를 구독할 때만. 일반 도로에서 넣으면 칠한 차선 가장자리처럼 라이다에 안 보이는 경계 대신 격자가 우회선을 정할 수 있습니다.
+**게임 스택 C++ 연결**(planner, `mppi_near:=true`, 기본 꺼짐)
+- planner가 `/ets2/perception/occupancy_near`를 구독해 자기 `LocalObstacleMap`에 쌓고, 장면을 만들 때 `planning/mppi_scene.hpp`의 `near_field`가 위 창의 세계 축 블록을 비트맵으로 찍습니다(`LocalObstacleMap::for_each_obstacle_cell`로 장애물 칸만 블록에 찍음). 같은 세계 칸을 `from_world`에 넣은 결과와 모든 필드(base64 문자열 포함)가 같습니다 ✔(회전 0과 cos 0.8·sin 0.6 두 경우).
+- 언제 넣는지(`near_in_zone`): 구동축 점이 planner 지도의 저속 구역(`low_speed_zone`: 차단기·게이트 구간, 회사 야드, 경로 끝) 안이고 격자가 1 s 안에 왔을 때만. 그 밖에는 필드가 없어 장면이 그 전과 같습니다. 일반 도로에서 넣으면 칠한 차선 가장자리처럼 라이다에 안 보이는 경계 대신 격자가 우회선을 정할 수 있기 때문입니다.
+- 런처는 아직 `mppi_near`를 넘기지 않습니다. 게임에서 켠 확인은 하지 않았습니다 △.
+
+**남은 것**
+- 게임에서 `mppi_near:=true`로 톨·검문소를 지나 보기(격자가 오는지, 구역 안팎에서 필드가 붙고 빠지는지, 풀이 시간).
 - 녹화 근거리 격자(게이트 5)로 같은 닫힌 고리를 다시 보기: 지금 결과는 합성 상자뿐입니다.
 
 ### 명령
