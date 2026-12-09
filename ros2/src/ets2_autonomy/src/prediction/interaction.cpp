@@ -30,12 +30,18 @@ void Interaction::update(const SpeedDecision& last,const Prediction&,const Inter
         else if(!standing) other_standing_since=NAN;
     }
     switch(phase) {
-    case None:
+    case None: {
+        const bool near_released=std::isfinite(wait_s) && std::abs(in.s_now-wait_s)<=s.at_line_m;
         if(waiting && deciding) {
-            other=deciding;yielded=0;wait_s=last.wait_s;ego_waiting_since=NAN;other_standing_since=NAN;clear_since=NAN;deadlock_noted=false;
+            const bool same_wait=near_released && std::isfinite(last.wait_s) && std::abs(last.wait_s-wait_s)<=s.at_line_m;
+            other=deciding;yielded=0;wait_s=last.wait_s;other_standing_since=NAN;clear_since=NAN;deadlock_noted=false;
+            if(!same_wait) ego_waiting_since=NAN;
             enter(Waiting,"waiting for vehicle "+std::to_string(other));
+        } else if(!near_released) {
+            wait_s=NAN;ego_waiting_since=NAN;
         }
         break;
+    }
     case Waiting:
     case Deadlock: {
         if(!waiting) {
@@ -52,7 +58,7 @@ void Interaction::update(const SpeedDecision& last,const Prediction&,const Inter
             else why="waiting for vehicle "+std::to_string(other);
         }
         if(at_wait) {if(!std::isfinite(ego_waiting_since)) ego_waiting_since=in.t;}
-        else ego_waiting_since=NAN;
+        else if(!(std::isfinite(wait_s) && std::abs(in.s_now-wait_s)<=s.at_line_m)) ego_waiting_since=NAN;
         // Both standing (not a Blocked: that vehicle stands in the space, it is not waiting for the truck).
         const bool both=last.plan==Plan::Wait && waited(in.t)>=s.deadlock_s && standing && other_standing(in.t)>=s.deadlock_s
                         && in.other_space_m<=s.near_m && !in.other_held;
@@ -197,7 +203,7 @@ SpeedDecision plan_speed(const EgoSweep& w,const Prediction& p,const SpeedInputs
             } else {
                 const double waited=ia.waited(in.t);
                 if(waited>0 && !d.text.empty()) {std::snprintf(text,sizeof text,", waited %.1f s",waited);d.text+=text;}
-                ia.reset();
+                ia.release();
             }
         } else if(ia.phase==Interaction::Deadlock) {
             d.key+=" deadlock";

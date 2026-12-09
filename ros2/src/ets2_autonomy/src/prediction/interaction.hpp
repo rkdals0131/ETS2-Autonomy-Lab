@@ -3,16 +3,16 @@
 //
 // Interaction follows one wait (one conflict): the vehicle the wait is for (its combination's front:
 // "the other"), how long the truck has stood at the wait and the other has stood, and the creeps. The
-// truck's waiting time and the creeps are the turn's (43-1b): another vehicle to wait for keeps them.
+// truck's waiting time and the creeps are the turn's: another vehicle to wait for keeps them.
 //   Waiting     the decision is Wait (or Blocked). The truck stands at the wait (within at_line_m, below
 //               standing_ego_mps) from ego_waiting_since. The wait does not move on while the truck waits
-//               (43-1b; plan_speed), unless the truck went past it.
+//               (plan_speed), unless the truck went past it.
 //   Creeping    started when (all): the truck has stood at the wait creep_after_s (4 s), the other below
 //               moving_mps for standing_s (2 s) within near_m (15 m) of the space, no standing vehicle
 //               within ahead_clear_m (10 m) ahead of it, no stop the truck keeps on its side
 //               (InteractionInputs::must_stop), fewer than max_creeps creeps. The truck goes at creep_mps
 //               (1 m/s) to creep_to_s (the wait + creep_max_m 3 m, for turns at most leave_s -
-//               creep_leave_m 0.5 m; 43-1b: a truck standing with no room for that before the space, and no
+//               creep_leave_m 0.5 m; a truck standing with no room for that before the space, and no
 //               cell counting but the other's, creeps creep_max_m on from where it stands, into the space:
 //               shown there, its intent is what the other waits for). The other moving (faster than
 //               moving_mps or accelerating more than moving_accel_mps2): the truck stops where it is,
@@ -29,7 +29,10 @@
 //               vehicle stands in the space) with the other near the space and nothing ahead of it is
 //               recorded (deadlocks, one log line); the creep's own rule (4 s) has started a creep by then
 //               wherever one can start.
-// A wait released (the decision Go or Slow) holds release_s (0.5 s) more, then None.
+// A wait released (the decision Go or Slow) holds release_s (0.5 s) more, then None. The truck's waiting time
+// is the turn's wait's: a wait again within at_line_m of the released one, the truck still within at_line_m of
+// it, goes on from when the truck began standing there (the vehicle waited for changes through a Go or Slow
+// in between when one leaves and the next comes).
 #include "prediction/st_plan.hpp"
 #include <algorithm>
 #include <cmath>
@@ -56,7 +59,7 @@ struct Interaction {
     std::uint64_t other=0;       // the other (its combination's front)
     double since=NAN;            // when this phase began
     double ego_waiting_since=NAN,other_standing_since=NAN;
-    int creeps=0;                // creeps in this turn (43-1b; docs/43: in this conflict)
+    int creeps=0;                // creeps in this turn
     std::string why;
     // Beyond docs/43:
     double wait_s=NAN;           // the wait the truck holds (EgoSweep s)
@@ -77,8 +80,11 @@ struct Interaction {
     std::vector<std::uint64_t> yielding() const {return yielded?std::vector<std::uint64_t>{yielded}:std::vector<std::uint64_t>{};}
     double waited(double t) const {return std::isfinite(ego_waiting_since)?t-ego_waiting_since:0.0;}
     double other_standing(double t) const {return std::isfinite(other_standing_since)?t-other_standing_since:0.0;}
-    // A new wait starts here; the creeps are the turn's and stay (43-1b).
+    // A new wait starts here; the creeps are the turn's and stay.
     void reset() {const int c=creeps;*this=Interaction{};creeps=c;}
+    // A wait released: as reset, and the truck's standing at that wait stays, so that a wait again at the same
+    // place while it still stands there goes on counting (update, None).
+    void release() {const double w=wait_s,since_w=ego_waiting_since;reset();wait_s=w;ego_waiting_since=since_w;}
 
     void update(const SpeedDecision& last,const Prediction&,const InteractionInputs& in,const InteractionSettings& s);
 };

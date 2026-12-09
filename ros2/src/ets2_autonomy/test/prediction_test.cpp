@@ -456,6 +456,35 @@ TEST(Interaction,CreepsAreCountedPerTurn) {
     EXPECT_EQ(ia.phase,pr::Interaction::None);
 }
 
+// The truck standing at one turn's wait, the vehicle waited for changing through a short release each time (as at
+// prefab 4fc8b245338d0001, 2026-12-10 03:09:34-03:11:17: "gone, leaving in 0.5 s (waited 0.0 s)", then a wait for
+// the next car, the truck standing 103 s): its waiting time goes on, so the creep rule can act after creep_after_s.
+TEST(Interaction,TheWaitingTimeIsTheTurnsThroughReleases) {
+    pr::SpeedSettings set;
+    pr::Interaction ia;
+    const auto& s=set.interaction;
+    pr::InteractionInputs in;in.s_now=10;in.ego_speed=0;in.creep_to_s=13;in.other_speed=0;in.other_accel=0;in.other_space_m=5;
+    const auto wait_for=[](uint64_t front) {
+        pr::SpeedDecision d;d.plan=pr::Plan::Wait;d.wait_s=10;
+        pr::StConflict k;k.front=front;d.conflicts={k};d.deciding=0;
+        return d;
+    };
+    pr::SpeedDecision go;go.plan=pr::Plan::Go;
+    double t=0;
+    // Each car: waited for 1.5 s, then gone; the release holds release_s, then the next car.
+    for(uint64_t car_id=1;car_id<=4;++car_id) {
+        for(int k=0;k<15;++k,t+=.1) {in.t=t;in.other_stopped_s=t;ia.update(wait_for(car_id),pr::Prediction{},in,s);}
+        for(int k=0;k<6;++k,t+=.1) {in.t=t;ia.update(go,pr::Prediction{},in,s);}
+        ia.release();
+    }
+    in.t=t;ia.update(wait_for(5),pr::Prediction{},in,s);
+    EXPECT_GT(ia.waited(t),s.creep_after_s);
+    // The truck went on past the wait: the next wait starts over.
+    ia.release();
+    in.s_now=10+s.at_line_m+1;in.t=t+=.1;ia.update(wait_for(6),pr::Prediction{},in,s);
+    EXPECT_EQ(ia.waited(t),0);
+}
+
 // Turn waits of the drive of 2026-12-08 13:28 (bag 20261208-132816-b7063dfc), each vehicle placed on the oncoming lane so that
 // its cell begins when the logged one did, at its logged speed; the expected plan is what the GT traffic showed.
 namespace {
