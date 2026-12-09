@@ -18,7 +18,7 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 
 - torch 2.15.0의 CUDA 빌드는 cu132 색인에만 있습니다(cu126·cu128·cu130에는 2.15.0이 없음). CUDA 라이브러리는 torch 휠 안에 들어 있어 nvidia-* 패키지를 따로 깔지 않습니다 ✔(`pip freeze`가 `requirements-cuda.txt`와 같음).
 - 시뮬레이터 DLL을 먼저 빌드합니다([apps/sim](../sim/README.md#빌드와-시험)). `vecenv.py`가 `apps/sim/python/ets2sim.py`를 가져오고, 그것이 `apps/sim/build/ets2sim.dll`과 pixi 환경의 BehaviorTree.CPP DLL을 찾습니다. pixi를 켤 필요는 없습니다 ✔.
-- Python 3.13.2, torch 2.15.0+cu132(RTX 3060 Ti 8 GB, 드라이버 610.88)와 2.15.0+cpu, onnxruntime 1.32.0, mcap 1.6.0, mcap-ros2-support 0.6.0, matplotlib 3.11.2(`sweep.py report`의 그림)에서 확인했습니다 ✔.
+- Python 3.13.2, torch 2.15.0+cu132(RTX 3060 Ti 8 GB, 드라이버 610.88)와 2.15.0+cpu, onnxruntime 1.32.0, mcap 1.6.0, mcap-ros2-support 0.6.0, matplotlib 3.11.2(그림)에서 확인했습니다 ✔.
 - 장치는 `--device auto`(기본)가 고릅니다: CUDA가 되면 GPU, 안 되면 CPU([장치](#장치devicespy-2026-12-01)). 그래서 CPU용 `.venv`에서도 같은 명령이 CPU로 돕니다.
 - 아래 명령은 모두 `apps/learn`에서 실행합니다. 결과는 `runs/`(git 제외)에 쌓입니다.
 
@@ -30,19 +30,15 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 | `vecenv.py` | 작업 프로세스마다 시뮬레이터 하나. 행동 마스크, 행동 집합, 교사 행동, IDM+MOBIL 질의, 끝난 에피소드의 자동 reset |
 | `model.py` | 정책·가치 망. 구조 셋(`mlp`, `slots`, `attn`) × 크기 다섯(약 10k–1M) |
 | `devices.py` | 장치 고르기(`--device auto\|cuda\|cpu`), CUDA 오류 판별 |
-| `bench.py` | 작업 프로세스 수별 결정 처리량 |
 | `bc.py` | 행동 트리 시범 수집(`collect`)과 모방 학습(`train`) |
 | `ppo.py` | 마스크 PPO, 기록과 체크포인트 |
-| `evaluate.py` | 기준선과 체크포인트를 같은 시드로 비교하는 표 |
 | `export_onnx.py` | ONNX 내보내기(메타데이터 포함)와 onnxruntime 대조 |
-| `sweep.py` | 신경망 비교 A단계([docs/40](../../docs/learning/40_learned_planner_study.md)): 시범 하나, 구조·크기·데이터 양별 모방, 상황별 열린 루프·닫힌 루프·추론 시간, 표와 그림 |
 | `bag_traffic.py` | 주행 기록(MCAP)의 교통 통계, ROS 없이 |
 | `data/` | 기록의 교통 통계 JSON(작음, 저장소에 넣음) |
 | `models/` | 게임에 주는 모델 `policy-lane.onnx`(런처가 찾는 자리, 저장소에 넣음)와 그 설명 `models/README.md` |
-| `test_learn.py` | 빠른 시험 25개(CPU 환경에서는 CUDA 시험 2개를 건너뜀) |
 | `traj/` | 벡터 궤적 기준선([아래](#학습-플래너-b단계-traj-2026-12-03), 본 학습은 C단계 BEV로 통합): 장면 표본(C7 v1·v2) 읽기와 캐시(`scene.py`), 벡터 장면 인코더와 궤적 머리·기준선(`nets.py`), 지표(`metrics.py`), 학습·평가·ONNX·추론 시간(`train.py`), 보고서(`report.py`), 픽스처(`fixtures/`) |
 | `test_traj.py` | 벡터 기준선 시험 21개(CPU 환경에서는 CUDA 시험 1개를 건너뜀) |
-| `bev/` | 의미 BEV 격자 및 Hybrid 세계 모델([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), LiDAR 거리 영상(`16UC1`·`delta_zigzag_shuffle`) 복원기(`lidar_range.py`), Hybrid BEV 세계 모델·쿼리 궤적 플래너 골격(`world_model.py`), 미래 점유 지표·기준선(`occupancy.py`)과 학습·평가(`train_world.py`, `eval_world.py`, [아래](#미래-점유-학습과-평가-bevtrain_worldpy-beveval_worldpy-2026-12-08), 시험 `test_occupancy.py` 8개), 앞선 시험 34개(`test_grid.py` 20 + `test_bag_facts.py` 7 + `test_lidar_range.py` 6 + `test_world_model.py` 1) |
+| `bev/` | 의미 BEV 격자 및 Hybrid 세계 모델([아래](#의미-bev-격자-bev-2026-12-07)): C10 v1 래스터(`grid.py`), 게임 bag → C7 v3 변환기(`bag_scene.py`), 압축 캐시(`cache.py`), 눈 확인 그림(`render.py`), LiDAR 거리 영상(`16UC1`·`delta_zigzag_shuffle`) 복원기(`lidar_range.py`), Hybrid BEV 세계 모델·쿼리 궤적 플래너 골격(`world_model.py`), 미래 점유 지표·기준선(`occupancy.py`)과 학습·평가(`train_world.py`, `eval_world.py`, [아래](#미래-점유-학습과-평가-bevtrain_worldpy-beveval_worldpy-2026-12-08), 시험 `test_occupancy.py` 8개), 앞선 시험 33개(`test_grid.py` 20 + `test_bag_facts.py` 7 + `test_lidar_range.py` 6) |
 | `requirements-cuda.txt`, `requirements.txt` | `.venv-cuda`와 GPU 없는 PC용 `.venv`(CPU)의 고정 버전 |
 
 ## 명령
@@ -51,35 +47,31 @@ apps/learn/.venv/Scripts/python -m pip install -r apps/learn/requirements.txt --
 
 ```powershell
 cd apps/learn
-.venv-cuda/Scripts/python -m unittest -v test_learn                        # 시험 25개
 .venv-cuda/Scripts/python -m unittest -v test_traj                         # B단계 시험 21개(아래 B단계 절)
-.venv-cuda/Scripts/python bench.py --workers 1,2,4 --seconds 40            # 처리량
 .venv-cuda/Scripts/python bc.py collect --decisions 60000 --workers 4 --actions lane --out runs/c2/demos.npz
 .venv-cuda/Scripts/python bc.py train --data runs/c2/demos.npz --out runs/c2/bc.pt --epochs 20
 .venv-cuda/Scripts/python ppo.py --init runs/c2/bc.pt --actions lane --minutes 4 --episode-s 120 --runs runs/c2 --run ppo_bc
 .venv-cuda/Scripts/python ppo.py --init scratch --actions lane --minutes 4 --episode-s 120 --runs runs/c2 --run ppo_scratch
-.venv-cuda/Scripts/python evaluate.py --seeds 2 --scenarios 0,1,2,3,4 --minutes 3 --actions lane --checkpoint bc=runs/c2/bc.pt --checkpoint ppo_bc=runs/c2/ppo_bc/final.pt --checkpoint ppo_scratch=runs/c2/ppo_scratch/final.pt --out runs/c2/eval/episodes.csv
 .venv-cuda/Scripts/python export_onnx.py --checkpoint runs/c2/ppo_bc/final.pt  # → runs/c2/ppo_bc/policy.onnx, 대조
 .venv-cuda/Scripts/python bag_traffic.py ../../bridge/recordings/20261201-010731-6e11b4e7/bag --out data/traffic_20261201-010731.json
 ```
 
-긴 학습(게임을 끈 뒤, 세션이 시작합니다). 시범 30만 결정, 모방, PPO 200만 결정(작업 프로세스 8개, 우선순위 보통, 도메인 무작위화 켬), 평가, 내보내기 순서입니다:
+긴 학습(게임을 끈 뒤, 세션이 시작합니다). 시범 30만 결정, 모방, PPO 200만 결정(작업 프로세스 8개, 우선순위 보통, 도메인 무작위화 켬), 내보내기 순서입니다:
 
 ```powershell
 cd apps/learn
 .venv-cuda/Scripts/python bc.py collect --decisions 300000 --workers 8 --actions lane --priority normal --out runs/long/demos.npz
 .venv-cuda/Scripts/python bc.py train --data runs/long/demos.npz --out runs/long/bc.pt --epochs 20 --threads 4
 .venv-cuda/Scripts/python ppo.py --init runs/long/bc.pt --actions lane --workers 8 --decisions 2000000 --priority normal --randomize --save-every 50 --eval-every 50 --eval-seeds 2 --threads 4 --runs runs/long --run ppo_lane
-.venv-cuda/Scripts/python evaluate.py --seeds 4 --scenarios 0,1,2,3,4 --minutes 5 --actions lane --workers 8 --priority normal --checkpoint bc=runs/long/bc.pt --checkpoint ppo=runs/long/ppo_lane/final.pt --out runs/long/eval/episodes.csv
 .venv-cuda/Scripts/python export_onnx.py --checkpoint runs/long/ppo_lane/final.pt
 ```
 
-- 예상 시간 △: 시범 30만은 8개로 약 20분(4개에서 175/s), PPO 200만은 320–400/s로 1.4–1.8시간, 평가 약 5분.
+- 예상 시간 △: 시범 30만은 8개로 약 20분(4개에서 175/s), PPO 200만은 320–400/s로 1.4–1.8시간.
 
 - 모든 작업 프로세스는 기본으로 우선순위를 "보통 미만"으로 낮춥니다. 게임이 켜져 있을 때 게임 프레임을 덜 빼앗습니다. 게임을 끄고 돌릴 때는 `--priority normal`입니다.
 - 학습 쪽 torch 스레드는 `--threads`(기본 2)입니다. GPU에서는 CPU 쪽 연산(학습률 계산, 기록)에만 씁니다.
-- `--device`(`bc.py train`, `ppo.py`, `sweep.py train`·`eval`·`plan`, `evaluate.py`)는 [장치](#장치devicespy-2026-12-01)에 있습니다.
-- `--randomize`는 시뮬레이터의 도메인 무작위화를 켭니다(`ppo.py`, `evaluate.py`).
+- `--device`(`bc.py train`, `ppo.py`)는 [장치](#장치devicespy-2026-12-01)에 있습니다.
+- `--randomize`는 시뮬레이터의 도메인 무작위화를 켭니다(`ppo.py`).
 
 ## 장치(`devices.py`, 2026-12-01)
 
@@ -88,12 +80,11 @@ cd apps/learn
 **규칙**
 
 - `--device auto`(기본): `torch.cuda.is_available()`이고 GPU에서 작은 곱셈 하나가 되면 GPU, 아니면 CPU입니다. CPU로 갈 때는 이유(CPU 전용 빌드, 장치 없음, CUDA 오류)를 로그에 한 줄 씁니다. `cuda`는 GPU가 안 되면 오류, `cpu`는 CPU입니다.
-- 학습 중 CUDA 오류(게임 같은 다른 프로그램이 GPU 메모리를 가져가 모자란 경우 등): `auto`이면 `bc.fit`이 처음 가중치와 난수 상태로 되돌려 CPU에서 처음부터 다시 학습하고 로그와 결과에 남깁니다(`train.json`의 `device`가 `cpu`, `fallback`에 오류, `fallback_lost_s`에 버린 시간). 보고 표에는 `cpu*`로 나옵니다. GPU 메모리 한도를 몇 KiB로 줄여 실제 메모리 부족 오류로 확인했습니다 ✔(시험 `test_real_out_of_gpu_memory_trains_on_the_cpu`). Windows의 WDDM 드라이버는 VRAM이 모자라면 오류 대신 시스템 메모리를 빌려 느려질 수 있고, 그때는 오류가 없으니 CPU로 가지 않습니다 △.
+- 학습 중 CUDA 오류(게임 같은 다른 프로그램이 GPU 메모리를 가져가 모자란 경우 등): `auto`이면 `bc.fit`이 처음 가중치와 난수 상태로 되돌려 CPU에서 처음부터 다시 학습하고 로그와 결과에 남깁니다(`train.json`의 `device`가 `cpu`, `fallback`에 오류, `fallback_lost_s`에 버린 시간). 보고 표에는 `cpu*`로 나옵니다. GPU 메모리 한도를 몇 KiB로 줄여 실제 메모리 부족 오류로 확인했습니다 ✔. Windows의 WDDM 드라이버는 VRAM이 모자라면 오류 대신 시스템 메모리를 빌려 느려질 수 있고, 그때는 오류가 없으니 CPU로 가지 않습니다 △.
 - 정밀도는 fp32 그대로입니다(TF32 끔, 혼합 정밀도 없음). 망은 CPU에서 만든 뒤 옮기고 배치 순서는 CPU 난수의 `randperm`이라, 같은 시드면 GPU와 CPU의 처음 가중치와 배치가 같습니다. 남는 차이는 반올림뿐입니다(아래).
 - GPU에서는 학습 데이터를 처음에 한 번 GPU로 올립니다(48만 결정이 약 0.2 GB). DataLoader나 단계마다의 복사가 없고, 손실 합도 GPU에서 float64로 더해 단계마다 기다리지 않습니다. 배치 크기, 학습률, epoch 규칙은 그대로입니다.
 - 체크포인트는 가중치를 CPU로 옮겨 저장하고 CPU로 읽습니다(`map_location`). 어느 장치에서 학습했든 같은 형식입니다 ✔(시험).
-- CPU에 두는 것: ONNX 내보내기와 대조(`export_onnx.py`, GPU에 있는 망은 복사해서 씀), 추론 시간 측정(onnxruntime CPU 스레드 1: planner가 도는 경로), 닫힌 루프의 한 관측씩 추론(`evaluate.py --device` 기본 `cpu`, 아래 측정), 시뮬레이터(C++).
-- `sweep.py`의 하위 프로세스(spawn)는 부모와 같은 환경을 씁니다 ✔. `train`이 첫 줄에 python 경로와 `--device`를 찍고, 항목마다 `train.json`에 `device`, `device_name`, `torch`(버전), `cuda_peak_mib`를 씁니다. `device`가 없는 `train.json`은 그 필드가 생기기 전에 CPU 빌드로 학습한 항목입니다.
+- CPU에 두는 것: ONNX 내보내기와 대조(`export_onnx.py`, GPU에 있는 망은 복사해서 씀), 추론 시간 측정(onnxruntime CPU 스레드 1: planner가 도는 경로), 시뮬레이터(C++).
 - `ppo.py`는 시작할 때만 고릅니다. 중간에 CUDA 오류가 나면 멈춥니다 △.
 
 **CPU와 GPU의 결과** ✔(`runs/sweep`의 시범, 같은 시드, 항목 하나씩 혼자 실행, CPU는 스레드 2):
@@ -108,7 +99,7 @@ cd apps/learn
 - GPU와 CPU는 비트 단위로 같지 않고, 반올림 차이가 학습을 거치며 자랍니다. epoch별 학습 손실 차이는 최대 2e-7(`attn`)–1e-4(`slots`), 검증 손실은 5e-7–4e-4, 가중치는 최대 1e-3–8e-2입니다. 세 항목 모두 같은 epoch를 고르고 최종 검증 균형 정확도가 같았지만, `slots-10k`는 중간 epoch 하나에서 균형 정확도가 0.012 달랐습니다. 비교 실험에서 항목 사이의 작은 차이는 이 정도(같은 망을 장치만 바꿔 다시 학습한 차이)를 잡음으로 보고 읽어야 합니다.
 - `attn-1m-all`: CPU(4개 동시 × 스레드 2)로 4 epoch까지 간 기록(`runs/sweep/entries/attn-1m-all/train.cpu-stopped.log`)과 GPU 기록이 epoch마다 비슷합니다(검증 균형 정확도 CPU 0.949, 0.942, 0.941, 0.945 / GPU 0.945, 0.939, 0.944, 0.947). epoch당 시간은 CPU 1,220–1,560 s, GPU 17–18 s입니다.
 
-**학습 처리량**(배치 512, 정방향·역방향·Adam, samples/s) ✔. CPU는 `DEFAULT_RATES`(4개 동시 × 스레드 2에서 한 개당), GPU는 `sweep.py plan --measure --device cuda`로 닫힌 루프 평가가 CPU에서 도는 중에 쟀습니다:
+**학습 처리량**(배치 512, 정방향·역방향·Adam, samples/s) ✔. CPU는 `DEFAULT_RATES`(4개 동시 × 스레드 2에서 한 개당), GPU는 닫힌 루프 평가가 CPU에서 도는 중에 쟀습니다:
 
 | 망 | CPU(4개 동시, 한 개당) | GPU 혼자 | GPU 4개 동시(한 개당) |
 |---|---|---|---|
@@ -139,7 +130,7 @@ cd apps/learn
 | `attn-300k` | 1,932 / 2,579 | 4,260 / 7,535 |
 | `attn-1m` | 2,551 / 3,499 | 4,289 / 7,307 |
 
-- 모든 크기에서 CPU가 1.7–5배 빠릅니다(GPU는 호출마다 커널 띄우기, 복사, 동기화). 그래서 `evaluate.py`와 `sweep.py eval`의 닫힌 루프는 CPU에서 추론합니다. 시뮬레이터가 결정당 약 33 ms(작업 프로세스당 30 결정/s)라 추론은 어느 쪽이든 그보다 작습니다.
+- 모든 크기에서 CPU가 1.7–5배 빠릅니다(GPU는 호출마다 커널 띄우기, 복사, 동기화). 그래서 닫힌 루프 평가는 CPU에서 추론했습니다. 시뮬레이터가 결정당 약 33 ms(작업 프로세스당 30 결정/s)라 추론은 어느 쪽이든 그보다 작습니다.
 
 **PPO**(`ppo.py --init scratch`, 작업 프로세스 4개, 롤아웃 512 결정, 갱신 16번, 앞 2번을 뺀 중앙값) ✔:
 
@@ -188,7 +179,7 @@ cd apps/learn
 - 결정 시점의 마스크가 막은 라벨은 keep으로 바꿉니다(트리가 1초 안에서 간격이 열린 뒤에 원한 경우). 행동 트리는 속도와 시간 간격을 바꾸지 않아서 라벨은 keep, change_left, change_right뿐입니다.
 - 관측 칸마다 최소·최대·평균·표준편차를 찍고 `<out>.obs_stats.json`에 씁니다. ±3을 넘는 칸과 늘 같은 값인 칸도 찍습니다.
 - 시범 파일은 섞은 라벨(`action`)과 함께 두 출처(`tree_action`, `idm_action`)를 따로 둡니다.
-- `train`은 마스크된 로짓의 교차 엔트로피입니다. 클래스 가중치(빈도의 역수, 상한 `--max-weight` 기본 10), 코사인 학습률 감소(끝 5%, `--warmup`이면 앞에 직선 증가), 에피소드 단위 검증 분할(20%)입니다. 학습 루프는 `bc.fit` 하나이고 `sweep.py`도 그것을 씁니다(검증 손실이 가장 낮은 epoch를 남기는 조기 종료 포함).
+- `train`은 마스크된 로짓의 교차 엔트로피입니다. 클래스 가중치(빈도의 역수, 상한 `--max-weight` 기본 10), 코사인 학습률 감소(끝 5%, `--warmup`이면 앞에 직선 증가), 에피소드 단위 검증 분할(20%)입니다. 학습 루프는 `bc.fit` 하나입니다(검증 손실이 가장 낮은 epoch를 남기는 조기 종료 포함).
 - `--structure`(`mlp`, `slots`, `attn`, 기본 `slots`)와 `--size`(`10k`…`1m`, 기본은 구조의 기본값)로 망을 고릅니다. `--labels`는 `mixed`(기본: 트리, 트리가 원하지 않으면 IDM+MOBIL) 또는 `tree`(트리만, 원하지 않으면 keep)입니다. `ppo.py`도 `--init scratch`에서 `--structure`, `--size`를 받고, 체크포인트에서 시작하면 그 구조를 씁니다.
 
 ## PPO(`ppo.py`)
@@ -208,33 +199,9 @@ cd apps/learn
 - opset 17, TorchScript 내보내기(`dynamo=False`)입니다. torch 2.9부터 폐기 예정이지만 2.15에 있습니다. dynamo 내보내기는 cp949 콘솔에서 진행 출력의 이모지 때문에 멈췄고 더 보지 않았습니다.
 - 대조: 무작위 입력(배치 1·7·256, 행동 집합의 마스크 적용)과 시뮬레이터 관측 200개에서 허용된 로짓의 최대 차이, argmax 일치, 마스크 값이 정확히 −1e9인지, 입출력 모양, opset, 다시 읽은 메타데이터가 `contract.py`와 같은지 봅니다.
 
-## 평가(`evaluate.py`)
-
-- 정책: `tree`(행동 트리), `idm_mobil`, `keep`(늘 유지), 그리고 `--checkpoint 이름=경로`마다 체크포인트(마스크된 로짓의 argmax, `--sample`이면 표본). `--actions`(기본 `lane`)가 모든 정책의 행동 집합입니다.
-- 시드는 모든 정책에 `1000 + k`라 같은 도로와 같은 교통 시작에서 비교합니다.
-- 표: 정책·시나리오별 거리(따라가는 차로 중심), 평균 속도, 차선 변경 수, 맨 오른쪽 차로 밖 시간 비율, 오른쪽 유지 벌점이 붙은 시간, 깜빡이만 켜 있던 시간, 최소 TTC(시드 중 최소), 충돌·이탈한 에피소드 수, 보상 합. 에피소드별 값은 `--out`(기본 `runs/eval/episodes.csv`)입니다.
-- `--shadow`: 체크포인트마다 같은 시드로 섀도 모드를 더 돌립니다(`shadow_episode`). 트리가 운전하고 체크포인트는 결정마다 고르기만 하며, 트리의 라벨(`teacher_action`, 결정 시점의 마스크가 막으면 keep: 모방 라벨과 같은 규칙)과 비교합니다. 게임 planner의 `shadow`와 같은 비교입니다. 일치율과 트리의 차선 변경에 대한 쪽별 재현율·정밀도를 찍고 `<out 이름>_shadow.csv`에 씁니다 ✔.
-
-## 신경망 비교 A단계(`sweep.py`, 2026-12-01)
+## 신경망 비교 A단계(2026-12-01)
 
 [docs/40](../../docs/learning/40_learned_planner_study.md)의 A단계입니다. 구조 셋과 크기 다섯의 망이 시뮬레이터의 행동 트리를 상황별로 얼마나 따라 하는지, 데이터 양에 따라 어디까지 좋아지는지, 열린 루프의 정확도가 닫힌 루프에서 유지되는지, CPU 추론 시간이 얼마인지 봅니다. 2026-12-01에 전체를 돌렸습니다([결과](#전체-실행-결과-2026-12-01)). 학습 21개 중 20개는 CPU 빌드로, 마지막 `attn-1m-all`은 GPU로 학습했습니다.
-
-**전체 실행 명령**(교사를 바꾸는 planner 변경(S1)이 커밋되고 시뮬레이터 DLL을 다시 빌드한 뒤. 시뮬레이터가 planner 헤더를 같이 컴파일하므로 빌드를 빼면 옛 교사로 시범을 모읍니다):
-
-```powershell
-pixi run cmake --build apps/sim/build                                  # 저장소 루트에서
-cd apps/learn
-.venv-cuda/Scripts/python sweep.py plan --plan default                      # 항목 21개와 시간 추정(저장된 처리량)
-.venv-cuda/Scripts/python sweep.py collect --run runs/sweep --plan default  # 시범 60만 결정, 약 44분
-.venv-cuda/Scripts/python sweep.py train --run runs/sweep                   # 모방 21개, GPU에서 약 9–16분 △(CPU 빌드는 약 2.6–3시간)
-.venv-cuda/Scripts/python sweep.py eval --run runs/sweep                    # 열린 루프, 추론 시간, 닫힌 루프, 16분
-.venv-cuda/Scripts/python sweep.py report --run runs/sweep                  # runs/sweep/report/
-```
-
-- 장치: `train`과 `eval`의 열린 루프는 `--device auto`(GPU, 안 되면 CPU), 추론 시간(onnxruntime)과 닫힌 루프(한 관측씩)는 CPU입니다. 결과 표의 `trained on, s` 칸이 항목마다 학습한 장치와 학습 시간입니다.
-- 모든 프로세스가 우선순위 "보통 미만"입니다. 게임을 끄고 돌릴 때는 명령마다 `--priority normal`입니다(처리량은 그만큼 오를 수 있음 △).
-- 끊겨도 같은 명령을 다시 돌리면 됩니다. `train`은 `train.json`이 있는 항목을, `eval`은 `open_loop.json`·`latency.json`·`closed.json`이 있는 부분을 건너뜁니다. `collect`는 `split.json`이 있으면 하지 않습니다(`--force`).
-- 일부만: `--only "attn-*"`(항목 이름 패턴). `--jobs`, `--threads`(학습), `--workers`, `--seeds`, `--minutes`(닫힌 루프)로 계획 값을 바꿉니다. 계획은 `runs/sweep/plan.json`에 남고 `--plan 파일.json`으로 다른 계획을 줄 수 있습니다.
 
 **계획 `default`**
 
@@ -242,15 +209,15 @@ cd apps/learn
 - 항목: 구조 3 × 크기 5를 학습용 전체(약 48만 결정)로, 그리고 `slots`·`attn`의 100k를 3만·10만·30만 결정으로(데이터 양). 합 21개. 이름은 `구조-크기-데이터`(예: `attn-100k-30k`)입니다.
 - 데이터 양: 떼어 두지 않은 에피소드를 시드로 정한 순서로 통째로 이어 붙여 그 수에서 자릅니다. 작은 것이 큰 것의 앞부분입니다 ✔(시험). 그 안에서 에피소드의 10%가 조기 종료용 검증입니다.
 - 학습(`bc.fit`): 라벨 `tree`(트리의 바람만, 없으면 keep. 마스크가 막으면 keep), 배치 512, Adam, 학습률 `mlp`·`slots` 1e-3, `attn` 5e-4, 앞 3% 직선 증가 뒤 코사인, 클래스 가중치 상한 10. epoch = 300만 ÷ 학습 결정 수를 올림해 4–100 사이(전체 데이터에서 7, 3만에서 100). 검증 손실이 3 epoch 동안 나아지지 않으면 멈추고 가장 좋은 epoch를 남깁니다.
-- 평가: 시나리오 0–4 × 시드 4(1000–1003, `evaluate.py`와 같음) × 5분. 기준선 tree, idm_mobil, keep.
+- 평가: 시나리오 0–4 × 시드 4(1000–1003) × 5분. 기준선 tree, idm_mobil, keep.
 
 **평가 내용**
 
 - 열린 루프(떼어 둔 에피소드): 정확도, 균형 정확도(라벨에 있는 행동별 재현율의 평균), 행동별 재현율·정밀도, 그리고 상황별 결정 수·정확도·균형 정확도. 비교 행: 같은 결정에서 저장된 IDM+MOBIL의 바람, 늘 keep.
 - 추론 시간: ONNX로 내보내고(`policy.onnx`) 무작위 입력과 떼어 둔 관측 512개로 대조한 뒤, ONNX Runtime CPU 스레드 1개로 관측 하나씩 50번 데우고 1,000번 잰 중앙값과 p99(µs). 다른 일을 하지 않는 순서로 하나씩 잽니다.
-- 닫힌 루프(`evaluate.py`): 망이 운전한 에피소드의 지표(거리, km/h, 차선 변경, 오른쪽 차로 밖 %, 오른쪽 유지 벌점 s, 깜빡이만 켠 s, 최소 TTC, 충돌, 이탈, 보상)와, 같은 시드의 섀도 모드(트리가 운전하고 망은 고르기만 함)에서 트리와의 결정 일치율·균형 정확도·쪽별 재현율과 정밀도.
+- 닫힌 루프: 망이 운전한 에피소드의 지표(거리, km/h, 차선 변경, 오른쪽 차로 밖 %, 오른쪽 유지 벌점 s, 깜빡이만 켠 s, 최소 TTC, 충돌, 이탈, 보상)와, 같은 시드의 섀도 모드(트리가 운전하고 망은 고르기만 함)에서 트리와의 결정 일치율·균형 정확도·쪽별 재현율과 정밀도.
 
-**상황**(관측 칸만으로, 겹칠 수 있음. `sweep.SITUATIONS`):
+**상황**(관측 칸만으로, 겹칠 수 있음):
 
 | 상황 | 조건 | 근거 |
 |---|---|---|
@@ -262,24 +229,6 @@ cd apps/learn
 | `keep_right_possible` | 오른쪽 차로(6)가 있고, 위 기준으로 막히지 않았고, 앞 범퍼에서 0–150 m 앞에 뒤끝이 있는 차 가운데 설정 속도보다 10 km/h 넘게 느린 차가 없음 | 트리의 `KeepRight`(`range_m` 150)와 `SlowLead`의 여유 |
 
 **결과 파일**(`runs/sweep/`): `entries/<이름>/`에 `model.pt`, `train.log`, `train.json`, `open_loop.json`, `policy.onnx`, `latency.json`, `closed.json`, `closed_episodes.csv`, `shadow_episodes.csv`. `baselines/closed.json`, `open_loop_references.json`. `report/results.csv`(항목마다 한 줄, 비교 행 포함), `report/results.md`(표), 그림 `size_vs_balanced_accuracy.png`, `size_vs_situations.png`, `size_vs_closed_loop.png`, `size_vs_latency.png`, `data_vs_balanced_accuracy.png`.
-
-**시간 추정**(`sweep.py plan --plan default`, 이 PC: Ryzen 7 3700X 8코어, 게임이 멈춘 채 켜져 있음, 보통 미만) △: 처리량은 짧은 측정(`runs/sweep_rates`)에서 잰 값이고 전체를 돌려 본 것은 아닙니다.
-
-| 단계 | 추정 | 근거(잰 값 ✔) |
-|---|---|---|
-| collect | 44분 | 작업 프로세스 8개, 300 s 에피소드로 1.6만 결정: 229 결정/s |
-| train | 많아야 2.7시간 | 21개 학습 시간의 합 7.2시간을 4개씩 긴 것부터. `attn-1m` 하나가 162분(4개 동시 × 스레드 2에서 320 샘플/s: 정책 경로 100만 × 토큰 19라 `slots-1m`(2,370/s)보다 7배 느림). 조기 종료는 넣지 않은 상한 |
-| eval | 약 25분 | 닫힌 루프 27만 결정(망 21개 × 운전·섀도, 기준선 3개 × 시나리오 5 × 시드 4 × 5분)을 작업 프로세스당 30 결정/s × 8개(3분 에피소드로 잼). 열린 루프 2분, 내보내기·추론 시간 3분 |
-| 합 | 약 3.8시간 | |
-
-- `attn-1m`이 학습 시간을 정합니다. 스레드를 2개에서 4개로 늘려도 혼자 돌 때 613 → 706 샘플/s뿐이었고, `F.scaled_dot_product_attention`(융합 주의)은 오히려 느렸습니다(10k 12,074 → 10,971, 1M 593 → 554 샘플/s) ✔.
-- 위 표는 CPU 빌드의 추정입니다. GPU(`.venv-cuda`)에서는 학습이 4개씩 약 9분(긴 것부터 나눈 값), 하나씩 약 16분으로 줄어듭니다 △(항목마다 실제 epoch 수 × 잰 GPU 처리량. `attn-1m-all` 하나는 추정 127 s, 실제 125 s ✔). 시범 모으기와 닫힌 루프는 시뮬레이터(CPU)라 그대로입니다.
-
-**짧은 실행** ✔(`--plan smoke`, `runs/sweep_smoke`, 57 s): 시범 4,000 결정(작업 프로세스 8개, 60 s 에피소드, 201 결정/s), 에피소드 72개 중 14개(760 결정) 떼어 둠. 항목 6개(`slots`·`attn` × 10k·30k, `mlp-10k`, 데이터 1k의 `attn-10k`) × 2 epoch, 닫힌 루프 시나리오 0–4 × 시드 1 × 30 s. 같은 명령을 두 번 돌리면 같은 수치가 나옵니다(시드 고정). 수치는 뜻이 없고 각 단계가 끝까지 도는지만 봅니다.
-
-- 다시 돌린 `train`은 6개를 모두 건너뛰었습니다(이어 하기). ONNX 대조 6개 모두 통과, 추론 시간 중앙값/p99: `mlp-10k` 20/34 µs, `slots-10k` 47/77 µs, `attn-10k` 132/242 µs, `attn-30k` 151/270 µs.
-- 떼어 둔 결정에서 트리 라벨은 keep 720, change_left 40, change_right 0이고, 상황별 결정 수는 `no_lead` 78, `slow_lead` 411, `side_blocked` 444, `changing` 72, `lane_end` 0, `keep_right_possible` 2입니다(트럭이 거의 맨 오른쪽 차로에 있음).
-- `report`가 `results.csv`, `results.md`, 그림 5개를 냈습니다.
 
 ### 전체 실행 결과 (2026-12-01)
 
@@ -339,7 +288,7 @@ cd apps/learn
 - 모방에서 시작(3.6만 결정): 결정당 보상 0.929 → 0.946. 중간 평가 4번의 보상 82.6 → 83.7(90 s × 3 시나리오 평균), 충돌 없음.
 - 처음부터(3.5만 결정): 결정당 보상 0.921 → 0.978이지만 중간 평가는 82.8 → 81.5로 내려갔고, 평가 주행에서 깜빡이만 켠 시간이 90 s 중 35–40 s입니다.
 
-**평가** ✔(`evaluate.py --actions lane`, 시나리오 0–4 × 시드 2, 3분, 같은 시드, 60 에피소드 52 s):
+**평가** ✔(행동 집합 `lane`, 시나리오 0–4 × 시드 2, 3분, 같은 시드, 60 에피소드 52 s):
 
 | 정책 | 거리 km | km/h | 차선 변경 | 오른쪽 차로 밖 % | 오른쪽 유지 벌점 s | 깜빡이만 켠 s | 최소 TTC s | 충돌 | 이탈 | 보상 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -396,7 +345,7 @@ cd apps/learn
 
 파이프라인이 끝까지 도는지 보는 실행입니다. 학습 결과로 읽으면 안 됩니다.
 
-**처리량** ✔(`bench.py`, 무작위 마스크 행동, 시나리오 0·1·2·4, 우선순위 보통 미만):
+**처리량** ✔(무작위 마스크 행동, 시나리오 0·1·2·4, 우선순위 보통 미만):
 
 | 작업 프로세스 | 결정/s | 프로세스당 |
 |---|---|---|
@@ -418,7 +367,7 @@ cd apps/learn
 - 모방에서 시작(3만 결정): 에피소드 결정당 보상 0.876 → 0.872로 그대로입니다. 차선 변경만 에피소드당 3.2 → 5.6으로 늘었습니다.
 - 처음부터(3.4만 결정): 0.890 → 0.941로 올랐습니다. 설정 속도를 최대 90 km/h로, 시간 간격을 최대 근처(2.9 s)로 두고, 맨 오른쪽 차로 밖에 89–98% 있습니다.
 
-**평가** ✔(`evaluate.py`, 시나리오 0–4 × 시드 2, 3분, 같은 시드):
+**평가** ✔(시나리오 0–4 × 시드 2, 3분, 같은 시드):
 
 | 정책 | 거리 km | km/h | 차선 변경 | 오른쪽 차로 밖 % | 최소 TTC s | 충돌 | 이탈 | 보상 |
 |---|---|---|---|---|---|---|---|---|
@@ -434,7 +383,7 @@ cd apps/learn
 
 ## 학습 플래너 B단계 (`traj/`, 2026-12-03)
 
-[docs/40](../../docs/learning/40_learned_planner_study.md)의 B단계 코드입니다. 규칙 스택이 실제로 달린 앞 궤적을 장면 표본(계약 C7, [docs/42](../../docs/learning/42_trajectory_yard_sample_contracts.md))에서 모방합니다. A단계의 코드(`model.py`, `bc.py`, `sweep.py`)와 결과 파일은 바꾸지 않았고, `model._Block`(ONNX용으로 풀어 쓴 주의 층)과 `devices.py`만 가져다 씁니다. 본 데이터 수집과 학습은 교사(규칙 스택)가 자리 잡은 뒤에 합니다. 지금은 v1 표본으로 끝까지 도는 것만 확인했습니다.
+[docs/40](../../docs/learning/40_learned_planner_study.md)의 B단계 코드입니다. 규칙 스택이 실제로 달린 앞 궤적을 장면 표본(계약 C7, [docs/42](../../docs/learning/42_trajectory_yard_sample_contracts.md))에서 모방합니다. A단계의 코드(`model.py`, `bc.py`)와 결과 파일은 바꾸지 않았고, `model._Block`(ONNX용으로 풀어 쓴 주의 층)과 `devices.py`만 가져다 씁니다. 본 데이터 수집과 학습은 교사(규칙 스택)가 자리 잡은 뒤에 합니다. 지금은 v1 표본으로 끝까지 도는 것만 확인했습니다.
 
 **읽기와 캐시**(`traj/scene.py`)
 
@@ -481,7 +430,7 @@ cd apps/learn
 
 - 학습: AdamW(5e-4, 가중 감쇠 1e-4), 앞 3% 직선 증가 뒤 코사인(5%까지), 기울기 노름 1, 고정 시드(망과 배치 순서: CPU 난수의 `randperm`), epoch마다 검증, 검증 손실이 가장 낮은 epoch를 남김, `patience` 뒤 멈춤, 벽시계 상한(`minutes`). 학습률 일정은 epoch 수로 정해지므로, 그 epoch 수가 상한 안에 들지 않으면 두 번째 epoch 뒤에 epoch 수를 줄여 일정이 상한 안에서 끝나게 합니다(로그 `epochs 100 -> N`, `train.json`의 `epochs_planned`) ✔(픽스처로 200 → 9 확인). 장치는 `devices.py` 규칙(GPU 기본, CUDA 오류면 처음부터 CPU). 학습 데이터가 `--gpu-data-mib`(기본 1,536) 아래면 GPU로 한 번 올립니다. 데이터 읽기 작업 프로세스는 쓰지 않습니다. 같은 시드로 GPU와 CPU 세 step의 가중치가 반올림 차이 안에서 같습니다 ✔(시험). 체크포인트는 항목마다 가장 좋은 것 하나(`model.pt`)입니다.
 - 지표(시험 분할, `multi`는 가장 그럴듯한 모드): ADE·FDE(1, 3, 5, 8 s), 목표 점의 방향 기준 옆·앞뒤 오차, 속도·방향 오차, `multi`의 minADE·minFDE, 시간별 평균 변위. 상황(겹칠 수 있음): `light_stop`(정지 이유 1 신호), `yield_wait`(4 양보 또는 5 정지 표지판, v2는 교사의 `yield_wait`도), `following`(경로 선 2 m 안, 방향 45° 안의 물체가 50 m 안), `free`(100 m 안에 그런 물체도 정지도 없음), `junction_turn`(판단 문구의 "for the junction", v2는 40 m 안 좌·우회전 교차로도), `lane_change`(판단 문구가 "lane change"로 시작, v2는 `ego.lane_change.state`도). 정지 지키기: 80 m 안에 정지가 걸린 표본에서 경로를 따라 가장 멀리 간 점이 정지선을 1 m 넘게 지나면 넘은 것으로 셉니다. 목표 궤적·예측 궤적이 넘은 비율, 예측만 넘은 비율(위반)과 그때 넘은 거리, 정지 이유별.
-- ONNX: opset 17, TorchScript 내보내기(A단계와 같음), 입력 16개(`scene.INPUT_NAMES`), 출력 `traj`, `mode_logits`, 배치 축만 동적. 이름·모양은 계약이 아닙니다(C7: 플래너에 붙이는 묶음에서 정함). 메타데이터에 격자·모드·좌표계를 적습니다. 대조는 시험 분할 1·7·64개, 추론 시간은 onnxruntime CPU 스레드 1, 한 장면씩 50번 데운 뒤 1,000번의 중앙값과 p99입니다(A단계 `sweep.py`와 같은 방식).
+- ONNX: opset 17, TorchScript 내보내기(A단계와 같음), 입력 16개(`scene.INPUT_NAMES`), 출력 `traj`, `mode_logits`, 배치 축만 동적. 이름·모양은 계약이 아닙니다(C7: 플래너에 붙이는 묶음에서 정함). 메타데이터에 격자·모드·좌표계를 적습니다. 대조는 시험 분할 1·7·64개, 추론 시간은 onnxruntime CPU 스레드 1, 한 장면씩 50번 데운 뒤 1,000번의 중앙값과 p99입니다(A단계와 같은 방식).
 - 보고서: `report/results.md`(오차 표, 상황별 ADE/FDE, 정지 지키기), `results.json`, 그림 `displacement_vs_time.png`, `situations_fde.png`, `examples.png`.
 
 **명령**(`apps/learn`에서)
@@ -588,7 +537,7 @@ cd apps/learn
 - 이 3편에는 provider가 차로를 못 찾은 구간(야드, `end_reason: no_lane`, `path_id: null`)의 차로 파일이 있어 변환기가 멈췄습니다. `bag_scene.py`는 이제 그런 파일을 "따라가는 차로 없음"으로 읽습니다(앞 8편의 출력은 그대로).
 
 - **저장 방식**: 0/1 평면은 `np.packbits`, 점유 셀의 `(vx, vy)`만 `float16`으로 묶어 `zlib` 압축합니다. 전체 11,857표본이 30.9 MB(`samples.jsonl` 대비 9.4배 절감)이고, 단일 프로세스 `cache.Reader` 읽기 속도는 **8.46 ms/표본(118 표본/s)**으로 매번 래스터화(평균 ~34 ms/표본)보다 약 4배 빠릅니다.
-- **검증**: `bev.test_grid` 20개(손으로 푼 기하·정지선·목표·정적 윤곽 회귀) + `bev.test_bag_facts` 7개(02:18 차단기 충돌·열림 위치·정지선, 신호·양보 로그 대조) + `bev.test_lidar_range` 6개(손 계산·`delta_zigzag_shuffle` 무손실 왕복·14:51 실기록 3대 라이다 167프레임 복원 오차 ≤ 5.0 mm) + `bev.test_world_model` 1개(실캐시 BEV 격자에서 `HybridBevWorldPlanner` 정방향·손실·증류 검증) 총 **34개 통과** ✔.
+- **검증**: `bev.test_grid` 20개(손으로 푼 기하·정지선·목표·정적 윤곽 회귀) + `bev.test_bag_facts` 7개(02:18 차단기 충돌·열림 위치·정지선, 신호·양보 로그 대조) + `bev.test_lidar_range` 6개(손 계산·`delta_zigzag_shuffle` 무손실 왕복·14:51 실기록 3대 라이다 167프레임 복원 오차 ≤ 5.0 mm) 총 **33개 통과** ✔.
 - **Hybrid BEV 세계 모델 골격(`bev/world_model.py`)**: `BevStemA`(28채널 GT BEV)와 `PillarStemB`(12채널 LiDAR 높이 띠 증류 학생)가 `[B, D, 40, 20]` 공유 BEV 잠재 공간을 만들고, `SceneTokenEncoder`가 자차/경로·차량 토큰을 인코딩합니다. 그 위에서 `OccupancyWorldHead`(12스텝 0.5–6.0 s 점유·속도장, `known` 마스크 손실)와 `QueryTrajectoryHead`(METEOR2/VAD/UniAD 방식 K-모드 의도 쿼리, ONNX 호환 `CrossAttnLayer`, 승자독식 `minADE` + 모드 CE 손실)를 함께 학습하도록 설계했습니다.
 
 ## 미래 점유 학습과 평가 (`bev/train_world.py`, `bev/eval_world.py`, 2026-12-08)

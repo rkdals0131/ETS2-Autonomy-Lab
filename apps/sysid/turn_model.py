@@ -1,7 +1,6 @@
 """Tractor-semitrailer kinematics and the stop rules of turn_test.py (P2-11b).
 
-Shared by turn_test.py (the harness), analyze_turn.py and test_turn.py; nothing here
-touches the game.
+Shared by turn_test.py (the harness) and analyze_turn.py; nothing here touches the game.
 
 Conventions are the SDK's (SCS): heading h = euler_rotations[0] * 2*pi, counter-clockwise
 seen from above, so a left turn grows it; forward = (-sin h, -cos h) in world (x, z); a

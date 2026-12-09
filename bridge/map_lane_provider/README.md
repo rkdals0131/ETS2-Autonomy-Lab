@@ -139,7 +139,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | 10개 동시, 첫 답 중앙값(두 번) | 35.9 s, 20.5 s | 15.6 s, 10.3 s | 37.4 s(한 번) |
 | 10개 동시, CPU 중앙값 | 10.9–11.1 s | 5.4–5.9 s | 10.4 s |
 
-- ✔ 시뮬레이터 실행(`sim_city`, plan-r2u의 `drive4-road1`·`de-city-2500`·`sd-koln`, 정책 없이 600 s, 하나씩): `provider_start_ms`는 캐시 있을 때 16.2 → 8.6 s, 14.3 → 9.3 s, 캐시 없던 첫 실행은 19.5 → 20.0 s였습니다. `turn_scenes.py identity`로 세 실행 모두 같았고(`metrics.json`, `decisions.jsonl`, `episode.jsonl`; 벽시계 값 제외), 마지막 차로 파일도 바이트 단위로 같았습니다.
+- ✔ 시뮬레이터 실행(`sim_city`, plan-r2u의 `drive4-road1`·`de-city-2500`·`sd-koln`, 정책 없이 600 s, 하나씩): `provider_start_ms`는 캐시 있을 때 16.2 → 8.6 s, 14.3 → 9.3 s, 캐시 없던 첫 실행은 19.5 → 20.0 s였습니다. 세 실행 모두 출력이 같았고(`metrics.json`, `decisions.jsonl`, `episode.jsonl`; 벽시계 값 제외), 마지막 차로 파일도 바이트 단위로 같았습니다.
 - ✔ 자체 점검(`--junction-selftest --out`, `--sign-selftest --out`, `--follow-selftest`, `--route-selftest`, `--game-route-selftest`, `--yard-selftest`)을 수정 전 빌드, 캐시 없이(점검마다 캐시를 지움), 캐시 있게 돌렸습니다. 모두 종료 코드 0이고, 차로·scene 파일(junction 14개, sign 4개)과 stdout이 바이트 단위로 같았습니다. 다른 것은 `--game-route-selftest`·`--yard-selftest` stdout의 지역 시각 두 줄뿐입니다.
 - ✔ 위 시작 측정의 첫 주기 차로 파일(본·왼쪽·오른쪽)과 상태 줄(`elapsed_ms` 제외)이 수정 전 빌드와 같았습니다(66번, 10개 동시 시작 포함).
 

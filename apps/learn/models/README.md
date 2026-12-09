@@ -19,7 +19,7 @@
   1. 시범 6만 결정(`bc.py collect --decisions 60000 --workers 4 --actions lane`, 시나리오 0·1·2·4, 섞은 라벨): keep 54,875, change_left 1,684, change_right 3,441.
   2. 모방(`bc.py train --epochs 20`): 검증 정확도 0.982, change_left 재현율 0.92·정밀도 0.75, change_right 0.96·0.86.
   3. PPO 4분, 모방에서 시작(`ppo.py --init runs/c2u/bc.pt --actions lane --minutes 4 --episode-s 120`): 3.7만 결정.
-  4. 평가(`evaluate.py --seeds 2 --scenarios 0,1,2,3,4 --minutes 3 --actions lane`)에서 보상이 더 높은 PPO 정책을 골랐습니다.
+  4. 평가(시나리오 0–4 × 시드 2, 3분, 행동 집합 `lane`)에서 보상이 더 높은 PPO 정책을 골랐습니다.
 
 | 정책 | 거리 km | km/h | 차선 변경 | 오른쪽 차로 밖 % | 오른쪽 유지 벌점 s | 깜빡이만 켠 s | 최소 TTC s | 충돌 | 이탈 | 보상 |
 |---|---|---|---|---|---|---|---|---|---|---|

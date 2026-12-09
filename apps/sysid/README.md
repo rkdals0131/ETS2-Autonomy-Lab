@@ -66,10 +66,9 @@ py -3 apps/sysid/turn_test.py --list                  # 단계와 예상 시간�
 py -3 apps/sysid/turn_test.py --tag up --view         # 전체(약 21분 예상, 모형으로는 15분)
 py -3 apps/sysid/turn_test.py --blocks reverse --view # 일부 블록만(creep,turns,max,scurve,reverse)
 py -3 apps/sysid/analyze_turn.py bridge/recordings/turn-<시각>
-py -3 -m unittest discover -s apps/sysid -p "test_turn.py" -v   # 게임 없는 시험(34개, 약 20 s)
 ```
 
-굴절차(견인차 + 세미트레일러)의 기하와 기구학을 저속에서 잽니다. 단계는 `turn_test.py`, 운동학 모형과 정지 조건은 `turn_model.py`, 분석은 `analyze_turn.py`, 시험은 `test_turn.py`입니다. 기록은 `bridge/recordings/turn-<시각>/`의 `frames.jsonl`, `results.json`(측정 단계마다 끝난 이유·거리·시간·꺾임각, 시작 상태, 쓴 변속 입력, 움직일 때의 엔진 기어), `presses.json`(입력 누름마다 수락 여부)입니다.
+굴절차(견인차 + 세미트레일러)의 기하와 기구학을 저속에서 잽니다. 단계는 `turn_test.py`, 운동학 모형과 정지 조건은 `turn_model.py`, 분석은 `analyze_turn.py`입니다. 기록은 `bridge/recordings/turn-<시각>/`의 `frames.jsonl`, `results.json`(측정 단계마다 끝난 이유·거리·시간·꺾임각, 시작 상태, 쓴 변속 입력, 움직일 때의 엔진 기어), `presses.json`(입력 누름마다 수락 여부)입니다.
 
 **단계**(블록 순서). 모든 앞으로 단계는 10 km/h·헤딩 유지로 트레일러를 곧게 편 뒤(|꺾임| < 0.5°, 25 m 이상) 시작하고, 후진 단계는 그다음 정지해서 R로 바꾼 뒤 시작합니다.
 
@@ -95,22 +94,21 @@ py -3 -m unittest discover -s apps/sysid -p "test_turn.py" -v   # 게임 없는 
 - 크리프 D·R의 정착 속도, 90 % 도달 시간, 최대 꺾임각.
 - 끝에 docs/29·LCC·research/junction_turn·SDK 구성과 비교한 표와 선회별 표를 Markdown으로 출력합니다.
 
-**시험**(`test_turn.py`, 게임 없음). 게임 규약(헤딩은 회전 단위, z 뒤쪽, 5륜이 무미끄럼점 뒤 c)을 따르는 운동학 굴절차와 지연·한계가 있는 1차 조향 플랜트로 합성 기록을 만들어, 분석이 만든 값을 되찾는지 봅니다(잡음 없음·위치 2 mm·헤딩 1e-5회전 잡음 두 경우). 그리고 페달·기어 선택·주차 브레이크·입력 누름(위 automatic 규칙)에 반응하는 가짜 게임에서 `turn_test.py`의 단계 함수를 계획 순서대로 돌려 끝난 이유, 누른 입력, 분석 결과를 확인합니다. 정지 조건·단계 목록·변속 후보·시작 전 검사의 순수 함수 시험도 있습니다. 2026-10-20 트레일러 기록(`sysid-20261020-153130`)에 분석을 돌리면 20 km/h 선회 꺾임 31.7°(docs/29 31.3°), 결합점 잔차 3.5 mm, 5륜–킹핀 거리 7.088 m(구성 7.092 m), 트레일러 무미끄럼점으로 본 L2 7.84 m(LCC 7.851 m)입니다.
+2026-10-20 트레일러 기록(`sysid-20261020-153130`)에 `analyze_turn.py`를 돌리면 20 km/h 선회 꺾임 31.7°(docs/29 31.3°), 결합점 잔차 3.5 mm, 5륜–킹핀 거리 7.088 m(구성 7.092 m), 트레일러 무미끄럼점으로 본 L2 7.84 m(LCC 7.851 m)입니다.
 
 모든 sysid 프레임에는 이제 트레일러가 연결된 동안 `hitch`(ψ_트럭 − ψ_트레일러, rad, 왼쪽 +)가 있고, 진행 창에도 꺾임각이 나옵니다.
 
 ## 야드용 저속 페달과 트레일러 연결 (P2-11c)
 
 ```powershell
-py -3 apps/sysid/turn_test.py --blocks crawl,couple --list   # 단계와 예상 시간만(게임 없음): 약 21분, 가짜 게임으로는 18분
+py -3 apps/sysid/turn_test.py --blocks crawl,couple --list   # 단계와 예상 시간만(게임 없음): 약 21분
 py -3 apps/sysid/turn_test.py --blocks crawl,couple --view   # 둘 다
 py -3 apps/sysid/turn_test.py --blocks crawl --view          # 저속 페달만(약 9분)
 py -3 apps/sysid/turn_test.py --blocks couple --view         # 연결 허용 오차만(약 13분)
 py -3 apps/sysid/analyze_yard.py bridge/recordings/turn-<시각>
-py -3 -m unittest discover -s apps/sysid -p "test_*.py" -v   # 게임 없는 시험(test_turn 34개 + test_yard 30개, 약 25 s)
 ```
 
-[research/yard_parking](../../research/yard_parking/README.md)에 아직 없는 두 값을 잽니다. automatic에 크리프가 없으므로(docs/29) 1–3 km/h를 페달로 잡는 응답, 그리고 5륜이 킹핀에 얼마나 가까이 와야 `attach`로 붙는지입니다. `turn_test.py`의 블록 둘이고 기본 `--blocks`에는 들어 있지 않습니다. 단계는 `turn_test.py`, 기하·제어기·정지 조건은 `yard_model.py`, 분석은 `analyze_yard.py`, 시험은 `test_yard.py`입니다. 기록은 위와 같은 `turn-<시각>` 폴더이고 `results.json`에 `attach` 누름마다 기록이 더해집니다.
+[research/yard_parking](../../research/yard_parking/README.md)에 아직 없는 두 값을 잽니다. automatic에 크리프가 없으므로(docs/29) 1–3 km/h를 페달로 잡는 응답, 그리고 5륜이 킹핀에 얼마나 가까이 와야 `attach`로 붙는지입니다. `turn_test.py`의 블록 둘이고 기본 `--blocks`에는 들어 있지 않습니다. 단계는 `turn_test.py`, 기하·제어기·정지 조건은 `yard_model.py`, 분석은 `analyze_yard.py`입니다. 기록은 위와 같은 `turn-<시각>` 폴더이고 `results.json`에 `attach` 누름마다 기록이 더해집니다.
 
 **`crawl`**(트레일러 연결, D 다음 R). 단계마다 브레이크로 1 s 서 있다가 시작하고, 끝나면 브레이크로 섭니다.
 
@@ -144,8 +142,6 @@ py -3 -m unittest discover -s apps/sysid -p "test_*.py" -v   # 게임 없는 시
 - 속도 유지: 목표의 90 %까지 시간, 넘침, 마지막 12 s의 평균 오차·표준편차·±0.3 km/h 안 비율, 도착 뒤 멈춤 횟수, 가속 페달과 브레이크 사이 전환 수.
 - 연결: 누름마다 자세와 결과(프레임의 `connected`와 맞는지 확인), 붙은 누름들의 범위(옆 최대, 앞뒤 범위, 각도 최대, 높이 범위), 시도마다 처음 붙은 자리와 그 앞의 실패한 자리, 견인차만의 후진 속도(2·1 km/h 구간의 평균·표준편차·최대)와 출발 페달 값, 다시 붙었는지.
 - 끝에 Markdown 표를 출력합니다.
-
-**시험**(`test_yard.py`, 게임 없음). `test_turn`의 굴절차에 가짜 게임을 더했습니다. 가속 페달은 지연 0.25 s, 1차 지연 0.3 s, 문턱 0.12, 저항 0.15 m/s², 이득은 연결 2.0·견인차만 3.0 m/s²이고, 브레이크는 지연 0.15 s·이득 6 m/s², 크리프는 없습니다. `attach`는 연결 중이면 분리하고, 분리 중이면 5륜–킹핀이 옆 0.45 m, 앞뒤 −0.4…+0.8 m, 각도 8° 안일 때만 연결합니다(트레일러가 헤딩을 유지한 채 5륜 자리로 옮겨감). 이 위에서 crawl·couple 단계를 계획 순서대로 돌려 끝난 이유, 누를 때 자세(가짜 게임 값과 1 cm 안), 붙은 시도(허용 범위대로 1·2·4·6과 마지막), 속도 상한, 마지막 재연결과 꺾임 0을 확인하고, 분석이 문턱 0.195·이득 2.0·감속도를 되찾는지 봅니다. SDK가 분리된 트레일러 위치를 줄 때와 주지 않을 때를 둘 다 돌리고, 붙지 않는 트레일러·분리되지 않는 `attach`·다시 돈 준비 단계도 봅니다. 분석만의 합성 자료 시험(지연·문턱·이득·감속도를 정해 만든 기록), 직선 추종·후진 꺾임 유지·속도 제어기·정지 조건의 순수 함수 시험도 있습니다.
 
 **미리 할 일(게임).** 위 P2-11b와 같습니다(ETS_SysID, 패드 가장자리에서 120 m 안쪽, 개인 트레일러 T로 연결, 일·화물 없음, automatic, 런처 릴레이 중지). 끝나면 트레일러가 다시 연결된 채 D로 서 있습니다.
 

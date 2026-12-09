@@ -1,4 +1,4 @@
-"""Where PyTorch runs (bc.py, ppo.py, sweep.py, evaluate.py: --device auto|cuda|cpu).
+"""Where PyTorch runs (bc.py, ppo.py, traj, bev: --device auto|cuda|cpu).
 
 - auto (the default): the GPU when torch.cuda.is_available() and a small product on it works;
   otherwise the CPU, and the log says why (a CPU-only torch build, no device, or the CUDA error).
@@ -8,8 +8,7 @@
   (bc.fit), and its log and result say so.
 - Matrix products stay full fp32 (no TF32), so a GPU run differs from a CPU run by rounding only.
 - What stays on the CPU on purpose: the ONNX export and the latency measurement (onnxruntime on
-  the CPU, as the planner runs it), and the one-observation-at-a-time inference of the closed loop
-  (evaluate.py, measured faster on the CPU: README).
+  the CPU, as the planner runs it).
 """
 import torch
 

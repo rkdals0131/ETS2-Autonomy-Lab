@@ -1,6 +1,6 @@
 """Low-speed pedal response and trailer coupling (P2-11c): the geometry, controllers and stop
-rules of turn_test.py's crawl and couple blocks. Shared by turn_test.py, analyze_yard.py and
-test_yard.py; nothing here touches the game.
+rules of turn_test.py's crawl and couple blocks. Shared by turn_test.py and analyze_yard.py;
+nothing here touches the game.
 
 Conventions are turn_model's (SCS): heading h = euler_rotations[0] * 2*pi, counter-clockwise
 seen from above; forward = (-sin h, -cos h) in world (x, z); a body's local x points right and
@@ -256,8 +256,7 @@ def parse_offsets(text):
 
 
 def attempt_seconds(gaps):
-    """Detach, pull out, both gear changes and the presses (all failing) of one attempt; the fake
-    game of test_yard takes 85 s for the default gaps."""
+    """Detach, pull out, both gear changes and the presses (all failing) of one attempt."""
     approach = max(0.0, PULL_OUT_M - gaps[0] - NEAR_M) / (APPROACH_KMH / 3.6)
     near = (NEAR_M + gaps[0] - gaps[-1]) / (NEAR_KMH / 3.6)
     out = PULL_OUT_M / (OUT_KMH / 3.6) + 4
