@@ -78,7 +78,7 @@ class Config:
     w_lat_acc: float = 30.0
     lat_acc_free: float = 1.8
     w_accel: float = 0.3
-    w_jerk: float = 0.03
+    w_jerk: float = 0.3
     w_rate: float = 20.0
     w_hit: float = 3000.0
     w_margin: float = 150.0
