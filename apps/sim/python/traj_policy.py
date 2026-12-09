@@ -246,8 +246,10 @@ class Mppi:
         self.planner = P.RoadMppi(cfg, device=device, seed=seed)
         self.device = device
         self.ms = []
-        self.log = gzip.open(log, "wt", encoding="utf-8") if log else None
+        self.log = gzip.open(log, "wt", encoding="utf-8", newline="\n") if log else None
         TIMES["import_torch"] += time.perf_counter() - t0
+        self.warm_s = self.planner.warm()
+        TIMES["mppi_warm"] += self.warm_s
 
     def __call__(self, scene):
         t0 = time.perf_counter()
@@ -265,7 +267,8 @@ class Mppi:
             self.log.close()
         ms = np.asarray(self.ms[1:] or self.ms or [0.0])
         out = {"solve_ms_median": round(float(np.median(ms)), 1), "solve_ms_p99": round(float(np.percentile(ms, 99)), 1),
-               "solve_ms_max": round(float(ms.max()), 1), "first_ms": round(self.ms[0], 1) if self.ms else 0.0}
+               "solve_ms_max": round(float(ms.max()), 1), "first_ms": round(self.ms[0], 1) if self.ms else 0.0,
+               "warm_s": round(self.warm_s, 1)}
         if self.device == "cuda":
             out["cuda_allocated_mib"] = round(self.torch.cuda.max_memory_allocated() / 2 ** 20, 1)
             out["cuda_reserved_mib"] = round(self.torch.cuda.max_memory_reserved() / 2 ** 20, 1)
