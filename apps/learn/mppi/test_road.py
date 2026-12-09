@@ -152,6 +152,33 @@ class Raster(unittest.TestCase):
                 self.assertEqual(int(r.first_at(p)), 19)
 
 
+def bend_scene():
+    """A lane along x from 0 to 50 m, then 25 points 2 m apart at 45 degrees. A car 4 m beside its 45-degree
+    part, 19 m before the bend, driving the other way (heading 225 degrees) at 10 m/s: its own lane is not in
+    the scene (the game's scene holds the followed carriageway only)."""
+    c = math.cos(math.pi / 4)
+    pts = [[float(x), 0.0] for x in range(0, 52, 2)] + [[50.0 + 2 * k * c, 2 * k * c] for k in range(1, 26)]
+    q = (50.0 + 19 * c, 19 * c)
+    car = [q[0] + 4 * c, q[1] - 4 * c, -3 * math.pi / 4, 10.0, 4.6, 1.9, 0.0, 0, 7]
+    return {"lanes": [{"pts": pts, "width_m": 3.5, "kind": "road", "rel": 0}], "objects": [car]}
+
+
+class Oncoming(unittest.TestCase):
+    def test_follows_the_lane_beside_it_the_other_way(self):
+        # The lane nearest the car runs the other way: the car keeps 4 m to its left along it reversed. At 3 s
+        # it is 30 m on, 11 m past the bend along -x: (39, -4), heading pi. Straight on its heading it would be
+        # at (66.26 - 21.21, 10.61 - 21.21) = (45.05, -10.61), across the lane.
+        times = np.arange(0, 81) * 0.1
+        cen, yaw, _, _, _ = W.predict_objects(bend_scene(), times)
+        self.assertEqual(cen.shape[0], 1)
+        np.testing.assert_allclose(cen[0, 30], [39.0, -4.0], atol=1e-6)
+        self.assertAlmostEqual(abs(float(yaw[0, 30])), math.pi, places=6)
+        if NV.load() is not None:
+            _, (cen_n, yaw_n, _, _, _) = NV.Native(NV.load()).prepare(bend_scene(), times)
+            np.testing.assert_allclose(cen_n, cen, atol=1e-9)
+            np.testing.assert_allclose(np.cos(yaw_n), np.cos(yaw), atol=1e-9)
+
+
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
         # Red with 5 s left, stopped for at 30 m (light token 30.2 m, within 0.5 m): one line at
