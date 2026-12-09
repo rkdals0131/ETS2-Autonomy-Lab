@@ -175,7 +175,7 @@ struct CitySim::Planner {
     TurnSignalControl turn_signals;int game_lever=0;   // the game's lever, toggled by turn_signals' presses
     uint32_t presses_left=0,presses_right=0;
     int wanted=0;                                      // the planner's turn signal request (-2..2), current
-    VirtualEps eps;std::unique_ptr<LccMpc> lcc_mpc;
+    VirtualEps eps;SteerCycle steer;std::unique_ptr<LccMpc> lcc_mpc;
     // Making room at a turn (control/make_room.hpp): the reverse as drive_speed's maneuver, the gear the game shows.
     control::MakeRoom make_room{make_room_settings()};std::unique_ptr<control::Maneuver> room;
     int gear=1;std::vector<std::pair<double,int>> gear_due;uint32_t room_reverse=0,room_up=0;
@@ -666,13 +666,14 @@ void CitySim::lateral_frame() {
     }
     P.steering_target=P.steering?std::clamp(wheel/steering_per_unit,-1.0,1.0):0;
     P.steering_rate=P.steering?rate/steering_per_unit:0;
-    // The relative steering input (relative_steering: VirtualEps from the applied steering); 0 when LCC
-    // does not steer (the stick let go).
-    P.input=P.steering?P.eps.command(P.steering_target,P.steering_rate,plant_.applied,v_,control_dt,eps_settings(drive_defaults)):0;
-    // The policy's own steering through the same steering loop, whatever LCC's state.
+    // The relative steering's commands (relative_steering: VirtualEps from the applied steering): LCC's, the
+    // policy's own whatever LCC's state; steer_step steps the loop on the cycle's one command, 0 without one (the
+    // stick let go).
+    P.steer=SteerCycle{};
+    if(P.steering) P.steer.want(SteerSource::Lcc,P.steering_target,P.steering_rate);
     if(direct) {
         const auto now=direct_.at(t_);
-        P.input=P.eps.command(direct_steer(now),now.rate,plant_.applied,v_,control_dt,eps_settings(drive_defaults));
+        P.steer.want(SteerSource::Direct,direct_steer(now),now.rate);
     }
     if(P.lane) lane_s_=P.lane->progress;
     // Nobody steering while moving: the episode ends (lane_departure).
@@ -721,7 +722,8 @@ bool CitySim::make_room_step() {
     constexpr double gear_delay_s=.25;
     for(;P.room_reverse<o.gear_reverse_presses;++P.room_reverse) P.gear_due.push_back({t_+gear_delay_s,-1});
     for(;P.room_up<o.gear_up_presses;++P.room_up) P.gear_due.push_back({t_+gear_delay_s,1});
-    P.input=P.eps.command(o.steer_unit,0,plant_.applied,v_,control_dt,eps_settings(drive_defaults));
+    P.steer.want(SteerSource::Maneuver,o.steer_unit,0);
+    steer_step();
     // The low speed pedals of control()'s plant along the gear, without the idle creep (the automatic has none in R).
     const double drive=P.gear*o.throttle*1.2,brake=o.brake*8.1;
     double target=drive;
@@ -731,7 +733,7 @@ bool CitySim::make_room_step() {
     const double v=v_+a_*control_dt;
     if(brake>0 && v*v_<0) {v_=0;a_=0;} else v_=v;
     if(std::abs(v_)<1e-4 && brake>0) {v_=0;a_=0;}
-    plant_.step(P.input,v_,control_dt);
+    plant_step(P.input);
     x_=plant_.x;y_=plant_.y;yaw_=plant_.yaw;hitch_=plant_.hitch;yaw_rate_=plant_.yaw_rate;
     if(v_<0) metrics_.make_room_driven_m+=-v_*control_dt;
     if(P.lane) {P.lane->rewind(x_,y_,5);lane_s_=P.lane->progress;}
@@ -742,6 +744,19 @@ bool CitySim::make_room_step() {
         v_=std::abs(v_)<.05?0.0:v_;a_=0;
     }
     return true;
+}
+
+// The steering input of the cycle's steering command (lateral_frame, make_room_step), the steering loop stepped once.
+void CitySim::steer_step() {
+    auto& P=*planner_;
+    P.input=P.steer.step(P.eps,plant_.applied,v_,control_dt,eps_settings(drive_defaults)).value_or(0.0);
+}
+
+// The plant's step on the steering input, its applied steering rate measured.
+void CitySim::plant_step(double input) {
+    const double before=plant_.applied;
+    plant_.step(input,v_,control_dt);
+    metrics_.lateral.steer_rate.push_back(float(std::abs(plant_.applied-before)/control_dt));
 }
 
 // The lateral measures every 0.1 s while moving (CityMetrics::Lateral), after the plant's step.
@@ -1337,6 +1352,7 @@ void CitySim::control() {
         lateral_frame();
         if(done_) return;
         if(cfg_.make_room && make_room_step()) return;
+        steer_step();
     }
     if(!P.lane) return;
     auto& lane=*P.lane;
@@ -1538,7 +1554,7 @@ void CitySim::control() {
     travelled_+=ds;metrics_.distance_m+=ds;
     if(drive_) {
         // The measured plant: the steering input into the applied steering, the truck and trailer.
-        plant_.step(P.input,v_,control_dt);
+        plant_step(P.input);
         x_=plant_.x;y_=plant_.y;yaw_=plant_.yaw;hitch_=plant_.hitch;yaw_rate_=plant_.yaw_rate;
         // The planner's lever command as lever presses (TurnSignalControl after the frame's control, as
         // drive_speed's command); the game toggles that side's lamp (a press on the side that is on turns it off).
@@ -2245,6 +2261,8 @@ void CitySim::finish() {
         auto e=l.error_m;std::sort(e.begin(),e.end());
         double sq=0;for(const float v:e) sq+=double(v)*v;
         const auto pct=[&](double q) {return e.empty()?0.0:double(e[std::min(e.size()-1,size_t(q*double(e.size())))]);};
+        auto rates=l.steer_rate;std::sort(rates.begin(),rates.end());
+        const auto rate_pct=[&](double q) {return rates.empty()?0.0:double(rates[std::min(rates.size()-1,size_t(q*double(rates.size())))]);};
         m["lateral"]={{"model",cfg_.lateral},{"junction_paths",cfg_.junction_paths},{"overtake_policy",P.c.overtake_policy},
                       {"error_rms_m",round_to(e.empty()?0:std::sqrt(sq/double(e.size())),.001)},{"error_p95_m",round_to(pct(.95),.001)},{"error_max_m",round_to(e.empty()?0:double(e.back()),.001)},
                       {"offset_max_m",round_to(l.offset_max_m,.001)},{"tractor_out_max_m",round_to(l.tractor_out_max_m,.01)},{"tractor_out_s",round_to(l.tractor_out_s,.1)},
@@ -2252,6 +2270,7 @@ void CitySim::finish() {
                       {"trailer_lane_s",round_to(l.trailer_lane_s,.1)},{"trailer_lane_junction_max_t",round_to(l.trailer_lane_junction_max_t,.1)},{"trailer_lane_road_max_t",round_to(l.trailer_lane_road_max_t,.1)},{"trailer_graph_max_t",round_to(l.trailer_graph_max_t,.1)},{"trailer_graph_max_m",round_to(l.trailer_graph_max_m,.01)},{"trailer_graph_s",round_to(l.trailer_graph_s,.1)},
                       {"lcc_search_s",round_to(l.lcc_search_s,.01)},{"saturated_s",round_to(l.saturated_s,.1)},{"max_hitch_deg",round_to(l.max_hitch_rad*180/std::numbers::pi,.1)},
                       {"max_wheel_deg",round_to(l.max_wheel_rad*180/std::numbers::pi,.1)},
+                      {"steer_rate_p99",round_to(rate_pct(.99),.001)},{"steer_rate_max",round_to(rates.empty()?0:double(rates.back()),.001)},
                       {"mpc_frames",{{"off",l.mpc_status[0]},{"mpc",l.mpc_status[1]},{"qp_fallback",l.mpc_status[2]},{"low_speed",l.mpc_status[3]},{"bad_input",l.mpc_status[4]}}},
                       {"lane_changes",{{"started",l.changes_started},{"done",l.changes_done},{"interrupted",l.changes_interrupted}}},
                       {"lane_finds",l.lane_finds},{"lane_takeovers",l.lane_takeovers},{"samples",e.size()}};

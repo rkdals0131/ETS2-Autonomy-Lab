@@ -184,6 +184,7 @@ struct CityMetrics {
         double trailer_lane_junction_max_t=NAN,trailer_lane_road_max_t=NAN,trailer_graph_max_t=NAN;   // when each maximum was
         double lcc_search_s=0,saturated_s=0,max_hitch_rad=0,max_wheel_rad=0;
         double max_lateral_accel_mps2=0;            // the tractor's speed times yaw rate
+        std::vector<float> steer_rate;              // |applied steering change| / dt per control cycle, units/s
         long long mpc_status[5]{};                  // frames per LccMpc status (Off, Mpc, QpFallback, LowSpeed, BadInput)
         int changes_started=0,changes_done=0,changes_interrupted=0,lane_takeovers=0,lane_finds=0;
         // An external trajectory drives: lane changes whose target stayed the lane in use with the truck off it,
@@ -323,6 +324,8 @@ private:
     void read_lanes();
     void lateral_frame();
     bool make_room_step();
+    void plant_step(double input);
+    void steer_step();
     void lateral_measures();
     void control();
     void plan_tick();
