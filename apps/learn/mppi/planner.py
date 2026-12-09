@@ -47,6 +47,7 @@ YIELD_NEAR_M = 6.0
 KEEP_PROBE_M = 30.0
 ROUTE_GAP_STATIONS = 3
 ROUTE_DATA_MARGIN_M = 10.0     # the scene cuts lane points at a radius about the truck: lanes stop near its edge without ending
+LANE_GONE_HOLD_S = 2.5         # lane_change_fsm.hpp's lane_gone_hold_s: a target lane missing for less than this still counts
 
 
 @dataclass
@@ -100,6 +101,7 @@ class Config:
     terminal_decel: float = 2.0
     w_change: float = 2.0
     w_route_miss: float = 5000.0   # once per sample: a branch away from the planner's wanted side never makes the route
+    side_on_request: int = 1       # side branches only to the planner's wanted side once its lane change executes (0: every side lane)
     stand_mps: float = 0.3         # a stop or yield sample this slow stands: hypotheses arriving later do not hit it
     depart_m: float = W.STATION_M  # from below stand_mps, an answer planning less travel than this asks for no positive acceleration
     w_hitch: float = 100.0
@@ -445,11 +447,20 @@ def route_leaves(s: np.ndarray, own_on: np.ndarray, left_on: np.ndarray, right_o
     return out
 
 
-def wanted_side(scene) -> int:
+def wanted_side(scene, seen=None) -> tuple:
     """The planner's wanted side (teacher.want_side) when the planner has a lane there: a scene lane with rel
-    equal to it (its lane files beside the followed one); else 0, the route as with no side wanted."""
+    equal to it (its lane files beside the followed one), or one seen for the same want less than
+    LANE_GONE_HOLD_S of scene time ago; else 0, the route as with no side wanted. seen: the last call's
+    (side, scene time that side's lane was last there), or None. Returns (side, seen for the next call)."""
     want = int((scene.get("teacher") or {}).get("want_side", 0))
-    return want if want and any(l.get("rel") == want for l in scene.get("lanes") or []) else 0
+    if not want:
+        return 0, None
+    t = float(scene.get("t", 0.0))
+    if any(l.get("rel") == want for l in scene.get("lanes") or []):
+        return want, (want, t)
+    if seen is not None and seen[0] == want and 0.0 <= t - seen[1] < LANE_GONE_HOLD_S:
+        return want, seen
+    return 0, seen if seen is not None and seen[0] == want else None
 
 
 def change_under_way(scene, side) -> bool:
@@ -459,12 +470,12 @@ def change_under_way(scene, side) -> bool:
     return lc.get("state") == "execute" and int(lc.get("side", 0)) == side
 
 
-def route_misses(scene, branches) -> np.ndarray:
-    """Per branch: whether it misses the route. With a wanted side (wanted_side) whose lane change is under way
-    (change_under_way), every branch but that side's; while that change has not started, every branch off the
-    lane (the lane is kept while the change signals and waits); with no side wanted, the branches onto lanes
-    off the route (Branch.leaves_route)."""
-    want = wanted_side(scene)
+def route_misses(scene, branches, want=None) -> np.ndarray:
+    """Per branch: whether it misses the route. With a wanted side (want; wanted_side without it) whose lane
+    change is under way (change_under_way), every branch but that side's; while that change has not started,
+    every branch off the lane (the lane is kept while the change signals and waits); with no side wanted, the
+    branches onto lanes off the route (Branch.leaves_route)."""
+    want = wanted_side(scene)[0] if want is None else want
     side = np.array([b.side for b in branches])
     if want and change_under_way(scene, want):
         return side != want
@@ -473,10 +484,30 @@ def route_misses(scene, branches) -> np.ndarray:
     return np.array([b.leaves_route for b in branches])
 
 
-def answer_lever(scene, side) -> int:
-    """The answer's lever: the chosen branch's side, or on the lane the wanted side (wanted_side), so that the
-    lane change it waits for is asked (its signal, then the executor's start)."""
-    return side if side else wanted_side(scene)
+def answer_lever(scene, side, want=None) -> int:
+    """The answer's lever: the chosen branch's side, or on the lane the wanted side (want; wanted_side without
+    it), so that the lane change it waits for is asked (its signal, then the executor's start)."""
+    return side if side else (wanted_side(scene)[0] if want is None else want)
+
+
+def side_allowed(cfg: Config, scene, side, want) -> bool:
+    """Whether a side branch to side is considered: with side_on_request, only to the wanted side (want) once its
+    lane change executes (change_under_way); a lane change the planner has not asked for, or one still signalling
+    or waiting for its gap, has none."""
+    return not cfg.side_on_request or (side == want and change_under_way(scene, side))
+
+
+def detour_band(st, zone, want_moving, half):
+    """Per station the lateral range (lo [N], hi [N]) a detour line may take so that the body (half width
+    half) stays on the route lane (Stations.width about the route line), or on it and the lane of the lane change
+    under way (want_moving: -1 left, 1 right, 0 none; Stations.left, right); unbounded at stations in a low-speed
+    zone (zone [N])."""
+    lo, hi = -st.width / 2 + half, st.width / 2 - half
+    if want_moving == -1:
+        hi = np.where(np.isfinite(st.left), np.maximum(hi, st.left + st.width / 2 - half), hi)
+    elif want_moving == 1:
+        lo = np.where(np.isfinite(st.right), np.minimum(lo, st.right - st.width / 2 + half), lo)
+    return np.where(zone, -math.inf, lo), np.where(zone, math.inf, hi)
 
 
 class SectionClock:
@@ -533,6 +564,7 @@ class Memory:
     branch: tuple | None = None   # (lateral, longitudinal)
     probe_world: np.ndarray | None = None
     since_t: float = -1e9
+    want_seen: tuple | None = None   # wanted_side's (side, scene time its lane was last there)
     means: dict = field(default_factory=dict)   # (lateral, longitudinal) -> (time, world pose at the time, U [T, 2] cpu)
     plan: tuple | None = None     # the last answer: (time, world pose at the time, [T + 1, 4] x, y, yaw, front angle from t = 0)
     request: tuple | None = None  # the last answer's acceleration requests: (time, [T])
@@ -685,7 +717,10 @@ class RoadMppi:
         span = (pf.s >= s_lo) & (pf.s <= s_hi)
         leaves = route_leaves(pf.s, st.own_on, st.left_on, st.right_on, v0, pf.length_given)
         lat = {"lane": (np.zeros(len(pf.s)), 0, leaves["lane"])}
+        want = w["want"] if "want" in w else wanted_side(scene)[0]
         for name, arr, side in (("left", st.left, -1), ("right", st.right, 1)):
+            if not side_allowed(self.cfg, scene, side, want):
+                continue
             if span.any() and np.isfinite(arr[span]).all():
                 tgt = np.where(np.isfinite(arr), arr, 0.0)
                 lat[name] = (tgt, side, leaves[name])
@@ -717,7 +752,10 @@ class RoadMppi:
         """The near grid's field on the device (w["near_field"], w["near_meta"]; in the compiled path's fixed
         buffer when the grid fits it) and the detour of every lateral target the grid blocks
         (near.detour_target): the branches' targets move onto the free line, and the corridor widens to hold
-        that line's lane, so the grid and not the lane data bounds the detour. Returns {lateral: offset}."""
+        that line's lane. The line keeps the body on the route lane, or on it and the lane of the lane change
+        under way, outside low-speed zones (detour_band); inside them the grid alone bounds it. A target with no
+        free line stays (w["near_blocked"]: lateral -> the first blocked station from the front bumper), so the
+        near cost stops the samples in front of the block. Returns {lateral: offset}."""
         near, cfg, dev = w["near"], self.cfg, self.device
         pf, st = w["pf"], w["st"]
         fixed = self.fused is not None and near.nx <= NR.NEAR_MAX and near.ny <= NR.NEAR_MAX
@@ -740,14 +778,21 @@ class RoadMppi:
         else:
             vals = NR.lookup(fld, m, torch.as_tensor(pts).to(dev)).cpu().numpy()
         half = max(SC.EGO_WIDTH_M, SC.TRAILER_WIDTH_M) / 2 if w["trailer"] else SC.EGO_WIDTH_M / 2
+        scene = w["scene"]
+        want = w["want"] if "want" in w else wanted_side(scene)[0]
+        band = detour_band(st, W.zone_stations(pf.s, scene, w["s_front0"]), want if want and change_under_way(scene, want) else 0, half)
         el, er = st.edge_left.copy(), st.edge_right.copy()
-        moved = {}
+        moved, blocked = {}, {}
         for q, name in enumerate(names):
             res = NR.detour_target(pf.s, targets[name], vals[:, n_off + q], vals[:, :n_off], NR.OFFSETS, half + cfg.near_clear_m,
-                                   w["s_ego"] - self.rear_reach, float(pf.s[-1]), cfg.near_lead_m, cfg.near_ramp_m, self.rear_reach + 2.0)
+                                   w["s_ego"] - self.rear_reach, float(pf.s[-1]), cfg.near_lead_m, cfg.near_ramp_m, self.rear_reach + 2.0,
+                                   band)
             if res is None:
                 continue
             new, weight = res
+            if new is None:
+                blocked[name] = weight - w["s_front0"]
+                continue
             for b in br:
                 if b.lateral == name:
                     b.target = new
@@ -756,6 +801,7 @@ class RoadMppi:
             er[on] = np.minimum(er[on], new[on] - st.width[on] / 2)
             moved[name] = float(new[int(np.argmax(weight))])
         w["st"] = dataclasses.replace(st, edge_left=el, edge_right=er)
+        w["near_blocked"] = blocked
         return moved
 
     # ---- costs -----------------------------------------------------------------------------------
@@ -780,7 +826,7 @@ class RoadMppi:
                  "has_line": np.array([b.line is not None for b in branches])[bo],
                  "moving_over": np.array([b.side != 0 for b in branches])[bo],
                  "side": np.array([b.side for b in branches])[bo],
-                 "miss": route_misses(w["scene"], branches)[bo],
+                 "miss": route_misses(w["scene"], branches, w.get("want"))[bo],
                  "req_now": [w.get("req_now", math.nan)]}
         if w["same"].any():
             parts |= {"sel": np.flatnonzero(w["same"]), "half": w["half"][w["same"]], "obj_v": w["obj_v"][w["same"]],
@@ -983,6 +1029,7 @@ class RoadMppi:
         self.rear_reach = m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M
         w = self.world(scene)
         clock.mark("world")
+        w["want"], self.mem.want_seen = wanted_side(scene, self.mem.want_seen)
         br = self.branches(scene, w)
         moved = None
         if w["near"] is not None:
@@ -1111,7 +1158,10 @@ class RoadMppi:
                      "req_now": None if not math.isfinite(w["req_now"]) else round(w["req_now"], 3)}
         if moved is not None:
             self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
-        return {"traj": rows, "lever": answer_lever(scene, b.side), "controls": controls}
+            if w["near_blocked"]:
+                self.last["near_blocked"] = {k: round(v, 1) for k, v in w["near_blocked"].items()}
+        self.last["want"] = w["want"]
+        return {"traj": rows, "lever": answer_lever(scene, b.side, w["want"]), "controls": controls}
 
     def request_now(self, now):
         """The last answer's request at now, its step floor(age / dt) as drive_speed applies it, while the answer
