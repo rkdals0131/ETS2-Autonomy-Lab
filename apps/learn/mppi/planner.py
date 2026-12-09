@@ -928,6 +928,7 @@ class RoadMppi:
 
     # ---- one call --------------------------------------------------------------------------------
     def solve(self, scene):
+        scene = SC.S.finite_scene(scene)
         cfg, m, dev = self.cfg, self.m, self.device
         clock = SectionClock(dev, self.sync_sections)
         ego = scene.get("ego") or {}

@@ -42,12 +42,18 @@ inline uint64_t combination_of(const std::vector<TrafficObject>& objects,uint64_
     return id;
 }
 
-// ego_z: the truck's height; grade: rad (NaN unknown: level); ahead: lane distance from the truck
-// to the vehicle.
+inline constexpr double other_level_m=4;
+// underside_z: the vehicle's underside height (NaN unknown: the truck's level); ego_z: the truck's
+// height; grade: rad (NaN unknown: level); ahead: distance from the truck to the vehicle along the
+// truck's way.
+inline bool other_level_at(double underside_z,double ego_z,double grade,double ahead,double level_m=other_level_m) {
+    if(!std::isfinite(underside_z) || !std::isfinite(ego_z)) return false;
+    const double road=ego_z+std::tan(std::isfinite(grade)?grade:0.0)*ahead;
+    return std::abs(underside_z-road)>level_m;
+}
 inline bool other_level(const TrafficObject& a,double ego_z,double grade,double ahead) {
     if(!std::isfinite(a.z) || !std::isfinite(a.height)) return false;
-    const double road=ego_z+std::tan(std::isfinite(grade)?grade:0.0)*ahead;
-    return std::abs(a.z-a.height/2-road)>4;
+    return other_level_at(a.z-a.height/2,ego_z,grade,ahead);
 }
 
 struct LaneGap {

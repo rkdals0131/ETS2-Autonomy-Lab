@@ -52,6 +52,9 @@ from pathlib import Path  # noqa: E402
 import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "apps/learn"))
+from traj.scene import finite_scene  # noqa: E402
+
 HORIZON_S, STEP_S = 8.0, 0.5
 TIMES = collections.defaultdict(float)
 COUNTS = collections.Counter()
@@ -424,7 +427,7 @@ def main(argv=None):
             continue
         COUNTS["calls"] += 1
         try:
-            scene = json.loads(line)
+            scene = finite_scene(json.loads(line))
             t_parsed = time.perf_counter()
             TIMES["parse"] += t_parsed - t_in
             answer = policy(scene)

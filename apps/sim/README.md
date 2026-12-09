@@ -1080,7 +1080,7 @@ pixi run python apps/sim/python/closed_loop.py run --plan apps/sim/out/s94-dagge
 
 `traj_policy.py mppi`가 `apps/learn/mppi/planner.py`(README "도로 일반 MPPI")를 0.1 s마다 풉니다. 그림자 모드 없이 같은 `sim_city`로 교사와 MPPI가 각각 72 실행(시드 8–11, s94 평가와 같은 띠)을 몹니다.
 
-- **sim_city에 더한 것**: `--route-ahead 120`, `--lane-radius 80`, `--object-radius 80`(장면의 경로 선·차로·물체 범위). 답에 `"lever"`(-1, 0, 1)가 있으면 그것이 planner의 차선 변경 명령 대신 레버를 누르고, 0이면 교차로 회전 깜빡이(±2)는 그대로 갑니다. `"lever"`가 없는 답부터는 이전 규칙입니다.
+- **sim_city에 더한 것**: `--route-ahead`, `--lane-radius`, `--object-radius`(장면의 경로 선·차로·물체 범위; 기본 120/80/80, `--traj-policy`가 있으면 게임 planner의 MPPI 자식과 같은 250/150/120, `planning/mppi_scene.hpp`의 `policy_settings`). 답에 `"lever"`(-1, 0, 1)가 있으면 그것이 planner의 차선 변경 명령 대신 레버를 누르고, 0이면 교차로 회전 깜빡이(±2)는 그대로 갑니다. `"lever"`가 없는 답부터는 이전 규칙입니다.
 - **정책**: `traj_policy.py mppi [--device cuda] [--samples 2048] [--log <run>/mppi.jsonl.gz] [--set name=value,...]`. 끝에 `policy.log`로 `mppi: {...}`(풀이 ms 중앙·p99·최대, 첫 호출, CUDA 할당·예약 최대 MiB)를 씁니다. `mppi.jsonl.gz`는 호출마다 고른 분기, 분기별 최소 비용, 비용 항, 시간입니다.
 - **closed_loop**: `plan --policies teacher,mppi --mppi-args "<traj_policy 인자>" --policy-sim-args "--sample-every 0.1 --route-ahead 250 --lane-radius 150 --object-radius 120"`(교사 실행의 인자는 그대로).
 
