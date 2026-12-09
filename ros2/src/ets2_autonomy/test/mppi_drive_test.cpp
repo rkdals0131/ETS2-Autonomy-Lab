@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -187,6 +188,60 @@ TEST(MppiDrive,ManeuversHandBack) {
     f.child_alive=false;f.answer=false;
     EXPECT_EQ(mppi::gate(f,{}),W::ZoneDetour);
     f.drive=false;EXPECT_EQ(mppi::gate(f,{}),W::Off);
+}
+
+// The steering loop at standstill (plant rate 0.65 /s, no centering), applied 0, rate limit 0.5 /s, dt 0.02 s: one
+// step moves the target by 0.01. The input of a step toward -1 is (-0.5 + 6.5 * -0.01) / 0.65 = -0.565 / 0.65.
+namespace {
+constexpr double eps_rate_limit=.5,eps_dt=.02,one_step=eps_rate_limit*eps_dt,input_one_step=.565/.65;
+VirtualEps::Settings eps_limit() {VirtualEps::Settings s;s.rate_limit=eps_rate_limit;return s;}
+std::optional<double> cycle(VirtualEps& eps,std::optional<double> lcc,std::optional<double> direct,std::optional<double> maneuver) {
+    SteerCycle c;
+    if(lcc) c.want(SteerSource::Lcc,*lcc,0);
+    if(direct) c.want(SteerSource::Direct,*direct,0);
+    if(maneuver) c.want(SteerSource::Maneuver,*maneuver,0);
+    return c.step(eps,0,0,eps_dt,eps_limit());
+}
+} // namespace
+
+TEST(SteerCycle,MppiDrivingStepsOnceTowardItsCommand) {
+    VirtualEps eps;
+    // LCC wishes +1, MPPI -1: one step toward -1 (two calls would leave the target at 0).
+    const auto u=cycle(eps,1.0,-1.0,std::nullopt);
+    ASSERT_TRUE(u);
+    EXPECT_NEAR(eps.target,-one_step,1e-12);
+    EXPECT_NEAR(*u,-input_one_step,1e-12);
+    // The next cycle: -0.02, not -0.04.
+    (void)cycle(eps,1.0,-1.0,std::nullopt);
+    EXPECT_NEAR(eps.target,-2*one_step,1e-12);
+}
+
+TEST(SteerCycle,LccAloneAndNobody) {
+    VirtualEps eps;
+    const auto u=cycle(eps,1.0,std::nullopt,std::nullopt);
+    ASSERT_TRUE(u);
+    EXPECT_NEAR(eps.target,one_step,1e-12);EXPECT_NEAR(*u,input_one_step,1e-12);
+    // No steering command: no step, the target kept.
+    EXPECT_FALSE(cycle(eps,std::nullopt,std::nullopt,std::nullopt));
+    EXPECT_NEAR(eps.target,one_step,1e-12);
+}
+
+TEST(SteerCycle,HandBackAndManeuvers) {
+    VirtualEps eps;
+    // Two MPPI cycles toward -1 (-0.02), then LCC takes back toward +1 from MPPI's target: -0.01.
+    (void)cycle(eps,1.0,-1.0,std::nullopt);(void)cycle(eps,1.0,-1.0,std::nullopt);
+    (void)cycle(eps,1.0,std::nullopt,std::nullopt);
+    EXPECT_NEAR(eps.target,-one_step,1e-12);
+    // A maneuver that starts in an MPPI cycle (zone detour) steps alone: toward +1, to 0.
+    (void)cycle(eps,1.0,-1.0,1.0);
+    EXPECT_NEAR(eps.target,0,1e-12);
+    // The maneuver wins whatever order the commands come in; a second step in the cycle does nothing.
+    SteerCycle c;
+    c.want(SteerSource::Maneuver,1,0);c.want(SteerSource::Lcc,-1,0);c.want(SteerSource::Direct,-1,0);
+    EXPECT_EQ(c.source(),SteerSource::Maneuver);
+    EXPECT_TRUE(c.step(eps,0,0,eps_dt,eps_limit()));
+    EXPECT_FALSE(c.step(eps,0,0,eps_dt,eps_limit()));
+    EXPECT_NEAR(eps.target,one_step,1e-12);
 }
 
 TEST(MppiDrive,PlannersLeverWatch) {

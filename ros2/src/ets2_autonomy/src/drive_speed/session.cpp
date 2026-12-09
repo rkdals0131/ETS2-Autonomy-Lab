@@ -852,13 +852,15 @@ End DriveSession::session(double set_speed) {
         command.axes=enabled_axes;
         // The message's float32 inputs and int8 retarder step take values already clamped to
         // their range (steering [-1, 1], pedals [0, 1], step 0..5: virtual_eps, speed_pid, acc_mpc).
+        // The relative steering's commands (LCC, MPPI, a maneuver below) step VirtualEps once, after the maneuvers.
+        SteerCycle steer_cycle;
         command.steering=steering?float(steering_target):0.f;
         if(steering && settings->relative_steering) {
             if(!std::isfinite(frame.drive->steering_applied)) throw std::runtime_error("Applied steering feedback is unavailable");
-            command.steering=float(eps.command(steering_target,steering_rate,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings)));
+            steer_cycle.want(SteerSource::Lcc,steering_target,steering_rate);
         } else if(!steering && steer_out.hold_wheel && lcc && !driver_steering)
             command.steering=float(wheel_hold_input(settings->relative_steering,frame.drive->steering_applied,frame.vehicle->speed_mps));
-        if(mppi_now) command.steering=float(eps.command(direct_steer(*mppi_now),mppi_now->rate,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings)));
+        if(mppi_now) steer_cycle.want(SteerSource::Direct,direct_steer(*mppi_now),mppi_now->rate);
         // The PID (speed_pid.hpp); the MPC below replaces its pedals.
         const auto effort=speed_pid.update(speed_target,frame.vehicle->speed_mps,dt,
             {settings->throttle_gain,settings->brake_gain,settings->speed_integral_gain,settings->speed_derivative_gain});
@@ -1010,7 +1012,7 @@ End DriveSession::session(double set_speed) {
                 room_reverse=room_reverse_base+mo.gear_reverse_presses;room_up=room_up_base+mo.gear_up_presses;
                 if(settings->relative_steering) {
                     if(!std::isfinite(frame.drive->steering_applied)) throw std::runtime_error("Applied steering feedback is unavailable");
-                    command.steering=float(eps.command(mo.steer_unit,0,frame.drive->steering_applied,v,dt,eps_settings(*settings)));
+                    steer_cycle.want(SteerSource::Maneuver,mo.steer_unit,0);
                 } else command.steering=float(std::clamp(mo.steer_unit,-1.0,1.0));
                 command.throttle=float(std::clamp(mo.throttle,0.0,1.0));command.brake=float(std::clamp(mo.brake,0.0,1.0));
                 command.retarder_step=0;command.engine_brake=false;
@@ -1068,7 +1070,7 @@ End DriveSession::session(double set_speed) {
                 zone_up=zone_up_base+mo.gear_up_presses;
                 if(settings->relative_steering) {
                     if(!std::isfinite(frame.drive->steering_applied)) throw std::runtime_error("Applied steering feedback is unavailable");
-                    command.steering=float(eps.command(mo.steer_unit,0,frame.drive->steering_applied,v,dt,eps_settings(*settings)));
+                    steer_cycle.want(SteerSource::Maneuver,mo.steer_unit,0);
                 } else command.steering=float(std::clamp(mo.steer_unit,-1.0,1.0));
                 command.throttle=float(std::clamp(mo.throttle,0.0,1.0));command.brake=float(std::clamp(mo.brake,0.0,1.0));
                 command.retarder_step=0;command.engine_brake=false;
@@ -1079,6 +1081,7 @@ End DriveSession::session(double set_speed) {
             }
             command.gear_up_presses+=zone_up;
         }
+        if(const auto input=steer_cycle.step(eps,frame.drive->steering_applied,frame.vehicle->speed_mps,dt,eps_settings(*settings))) command.steering=float(*input);
         // A detour that started this frame replaced MPPI's command: MPPI has handed back (the gate says so from the next frame).
         if(mppi_now && ((room && room->controlling()) || (zone_drive && zone_drive->controlling()))) {
             const auto why=room && room->controlling()?mppi::Why::MakeRoom:mppi::Why::ZoneDetour;

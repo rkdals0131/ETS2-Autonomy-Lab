@@ -3,9 +3,11 @@
 // (linear between, its slope the rate) and an acceleration request per step of dt. Past the last step
 // the last steering and request stay. sim_city --direct-control and drive_speed's mppi_drive apply them
 // the same way: the steering through VirtualEps, the request clamped by direct_accel.
+#include "control/virtual_eps.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -51,3 +53,26 @@ inline double direct_steer(const DirectControl::Now& now) {return std::clamp(now
 inline double direct_accel(const DirectControl::Now& now,double brake_max_mps2,double accel_max_mps2) {
     return std::clamp(now.accel,-brake_max_mps2,accel_max_mps2);
 }
+
+// The steering commands of one control cycle, in rising precedence: LCC's, a policy's own controls (direct), a
+// maneuver's (make room, zone detour). Only the highest one steps VirtualEps, and only once, since every
+// VirtualEps::command call moves its rate-limited target.
+enum class SteerSource {None,Lcc,Direct,Maneuver};
+class SteerCycle {
+public:
+    void want(SteerSource source,double desired,double rate) {
+        if(source<source_) return;
+        source_=source;desired_=desired;rate_=rate;
+    }
+    SteerSource source() const {return source_;}
+    // The steering input toward the chosen command; nullopt without a command or on a second call.
+    [[nodiscard]] std::optional<double> step(VirtualEps& eps,double applied,double speed,double dt,const VirtualEps::Settings& settings) {
+        if(source_==SteerSource::None || stepped_) return std::nullopt;
+        stepped_=true;
+        return eps.command(desired_,rate_,applied,speed,dt,settings);
+    }
+private:
+    SteerSource source_=SteerSource::None;
+    double desired_=0,rate_=0;
+    bool stepped_=false;
+};
