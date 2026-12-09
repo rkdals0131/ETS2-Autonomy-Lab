@@ -23,9 +23,8 @@ BarrierStopDecision barrier_stop(const World& w,const BarrierStopSettings& s,con
     const bool topic=w.semaphores_age_s<=s.stale_s,fresh=barrier.known && topic;
     if(previous.go_held && same_barrier(previous,barrier,s.match_m) && w.speed>s.passing_mps) {
         const bool lowering=fresh && (barrier.state==closing || barrier.state==closed);
-        const double arm_m=out.barrier_s-front;
-        const bool can_stop=stop_decel_mps2(w.speed,arm_m,0)<=s.lowering_decel_mps2*rig_brake_share(w.brake_factor);
-        if(!lowering || !can_stop) {
+        const bool before_arm=front<out.barrier_s;
+        if(!lowering || !before_arm) {
             out.go_held=true;out.reason="barrier open, passing";
             return out;
         }

@@ -29,10 +29,10 @@
 // while the truck drives on (faster than passing_mps) until its line is passed: the arm starts to
 // close while the truck is under it. The game closes a barrier it opened for the vehicle ahead once
 // that vehicle is through, also with the truck following it a few metres behind; so a held go ends
-// in a stop when the arm is closing or closed (fresh) and the front bumper can still stop before the
-// arm itself braking at most lowering_decel_mps2 (stop_decel_mps2 without a margin). A truck that
-// stands is not passing and the go is decided anew, as it is every tick farther away. A stop ends
-// as soon as the barrier is open.
+// in a stop when the arm is closing or closed (fresh) while the front bumper is still before the arm
+// itself, however hard that stop is (the arm is in the way either way); only a front bumper under or
+// past the arm keeps passing. A truck that stands is not passing and the go is decided anew, as it is
+// every tick farther away. A stop ends as soon as the barrier is open.
 // Paying at a manual booth while held at its barrier: toll_activate.hpp.
 #include "planning/signal_stop.hpp"
 #include "planning/world.hpp"
@@ -48,10 +48,6 @@ struct BarrierStopSettings {
     // A go holds once decided with the stop line this close to the front bumper, m, while the truck
     // is faster than passing_mps, m/s.
     double hold_within_m=15,passing_mps=.5;
-    // A held go ends in a stop for a closing or closed arm the truck can stop before at this
-    // deceleration (times World::brake_factor's share): the red light's, as running into the arm is no
-    // better than running a red.
-    double lowering_decel_mps2=SignalStopSettings{}.red_decel_mps2;
     // barrier_side_stop_lines: a barrier on a lane file beside is the same stop within this
     // distance, m (stop line to stop line, plan view), as SignalStopSettings::side_match_m.
     double side_match_m=25;

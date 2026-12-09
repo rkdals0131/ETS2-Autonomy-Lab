@@ -342,6 +342,29 @@ TEST(BehaviorTree,KeepRightBlockedByATrailerInTheGap) {
     EXPECT_EQ(p.run(150,300),210);
 }
 
+// Its own change once signalling waits for the gap in WaitGap, as a route change does. The 2026-12-10 drive
+// withdrew it at 03:14:20.116 after 0.2 s of signal for a car coming up at 102 km/h in the right lane, and the 6 s
+// hold started over.
+TEST(BehaviorTree,KeepRightKeepsItsSignalWhileTheGapIsBlocked) {
+    KeepRightPlanner p("auto");
+    EXPECT_EQ(p.run(0,61),60);
+    ASSERT_EQ(p.c.fsm.state(),LaneChangeFsm::Signal);
+    // 102 km/h (28.3 m/s) in the right lane, its front 7.75 m behind the truck's rear end.
+    p.c.w.objects={{8,-25,-3.5,0,28.3,4.5,1.8}};
+    ASSERT_NE(planning::gap_problem(p.c.w,*p.c.w.right),"");
+    for(int k=61;k<121;++k) {
+        p.tick(k);
+        ASSERT_TRUE(p.c.fsm.state()==LaneChangeFsm::Signal || p.c.fsm.state()==LaneChangeFsm::WaitGap)<<k<<" "<<p.c.decision;
+        ASSERT_EQ(planning::turn_signal(p.c),1)<<k;
+    }
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::WaitGap);
+    EXPECT_NE(p.c.decision.find("(keep right): waiting: "),std::string::npos)<<p.c.decision;
+    // Before its own change starts the gap is still a condition: the hold does not begin.
+    KeepRightPlanner q("auto");
+    q.c.w.objects=p.c.w.objects;
+    EXPECT_EQ(q.run(0,100),-1);
+}
+
 TEST(BehaviorTree,KeepRightHeldNearAStopAndByOtherLaneChanges) {
     KeepRightPlanner p("auto");
     p.c.signals=true;

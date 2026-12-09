@@ -177,10 +177,16 @@ TEST(BarrierStop,AStandingTruckIsNotPassing) {
         const auto again=decide(w,d);
         EXPECT_TRUE(again.stop)<<v;EXPECT_FALSE(again.go_held)<<v;EXPECT_EQ(again.reason,"barrier closing")<<v;
     }
-    // Moving 3 m before the arm: it can stop before it, a stop.
+    // Moving 3 m before the arm: a stop.
     w.speed=.6;
     const auto before=decide(w,d);
     EXPECT_TRUE(before.stop);EXPECT_FALSE(before.go_held);EXPECT_EQ(before.reason,"barrier closing");
+    // Moving at 3 m/s with the front bumper 0.5 m before the arm: stopping there takes 9 m/s^2 (3^2/(2*0.5)), far
+    // beyond any service braking, and it is still a stop: the arm is in the way.
+    w.speed=3;w.path_s=99.5;
+    const auto late=decide(w,d);
+    EXPECT_TRUE(late.stop);EXPECT_FALSE(late.go_held);EXPECT_EQ(late.reason,"barrier closing");
+    w.speed=.6;w.path_s=97;
     // Moving with the front bumper at the arm: passing.
     w.path_s=100;
     const auto passing=decide(w,d);

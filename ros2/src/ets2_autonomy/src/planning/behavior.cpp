@@ -29,6 +29,9 @@ void Context::end() {
     if(fsm.state()!=LaneChangeFsm::WaitGap) wait_gap_since=NAN;
     else if(!std::isfinite(wait_gap_since)) wait_gap_since=w.t;
     if(wanted) active_reason=want_reason;
+    // drive_speed moving over without the tree wanting it this tick: the lever's owner is the reason (the
+    // assistance's lever, MPPI's in mppi drive, keeps its signal on through Execute: turn_signal).
+    else if(before!=LaneChangeFsm::Execute && fsm.state()==LaneChangeFsm::Execute) active_reason=w.signal_by==2?"lever":"driver";
     // drive_speed moving over: its change is the decision while it lasts, whatever the tree wants
     // now (after the provider's reset the followed lane is the target and the tree keeps it).
     if(fsm.state()==LaneChangeFsm::Execute && decision=="keep lane") decision.clear();
@@ -70,28 +73,32 @@ std::optional<StopOutput> stop_output(const Context& c) {
 bool keep_right_ready(Context& c,double route_range) {
     auto& k=c.keep_right;const auto& w=c.w;
     if(std::isfinite(k.last) && w.t-k.last>.5) k.since=NAN;
-    k.last=w.t;
-    const auto fail=[&k] {k.since=NAN;return false;};
+    k.last=w.t;k.failed.clear();
+    const auto fail=[&k](const char* condition) {k.since=NAN;k.failed=condition;return false;};
     const auto state=c.fsm.state();
     const bool ours=c.fsm.side()==1 && c.active_reason=="keep right";
     const bool changing=state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap || state==LaneChangeFsm::Execute;
     if(ours && state==LaneChangeFsm::Execute) {k.since=NAN;return true;}
-    if(ours && (state==LaneChangeFsm::Done || state==LaneChangeFsm::Abort)) return fail();
-    if(changing && !ours) return fail();
+    if(ours && (state==LaneChangeFsm::Done || state==LaneChangeFsm::Abort)) return fail("own change ended");
+    if(changing && !ours) return fail("another lane change");
     // drive_speed's own lane change (a request waiting for a gap, or moving over): only ours to the right.
     const bool own=changing && ours;
-    if(own?(w.change_active<0 || w.change_request<0):(w.change_active!=0 || w.change_request!=0)) return fail();
-    if(!w.acc || !w.right) return fail();
-    if(!lane_beside_problem(w,*w.right,1,1,k.range_m).empty()) return fail();   // as LaneFree: the change and its range
-    if(!gap_problem(w,*w.right).empty()) return fail();
-    if(slower_vehicle_ahead(w,*w.right,k.range_m,w.set_speed-c.slow.margin_mps)) return fail();
-    if(route_side(w,route_range)<0) return fail();
+    if(own?(w.change_active<0 || w.change_request<0):(w.change_active!=0 || w.change_request!=0)) return fail("drive_speed lane change");
+    if(!w.acc) return fail("acc off");
+    if(!w.right) return fail("no right lane");
+    if(!lane_beside_problem(w,*w.right,1,1,k.range_m).empty()) return fail("right lane not beside");   // as LaneFree: the change and its range
+    // Its own change waits for the gap in WaitGap with the signal on, as a route change does.
+    if(!own && !gap_problem(w,*w.right).empty()) return fail("right gap");
+    if(slower_vehicle_ahead(w,*w.right,k.range_m,w.set_speed-c.slow.margin_mps)) return fail("slower vehicle in the right lane");
+    if(route_side(w,route_range)<0) return fail("route wants the left");
     // Not into a lane that misses the route's exit nearer than this one (as the overtake's RouteAllows,
     // De-city's keep right moved back into the lane the route wanted to leave, and the route
     // moved left again).
-    if(!route_allows(w,1,route_range)) return fail();
+    if(!route_allows(w,1,route_range)) return fail("route misses its exit to the right");
     if(std::isnan(k.since)) k.since=w.t;
-    return own || w.t-k.since>=k.hold_s;
+    if(own || w.t-k.since>=k.hold_s) return true;
+    k.failed="hold";
+    return false;
 }
 
 void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {

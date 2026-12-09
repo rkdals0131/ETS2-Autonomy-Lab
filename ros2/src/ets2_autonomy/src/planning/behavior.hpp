@@ -24,10 +24,12 @@ namespace planning {
 // Returning to the right lane after overtaking (KeepRightReady, keep_right_ready below): no vehicle
 // slower than the set speed less the overtake margin within range_m ahead in the right lane, and
 // the conditions true continuously for hold_s. since: when they began to hold; last: the last tick
-// the node was reached (a gap restarts the hold).
+// the node was reached (a gap restarts the hold); failed: the condition that failed at that tick
+// (keep_right_ready's names; "hold": all true for less than hold_s), "" when it held.
 struct KeepRight {
     double range_m=150,hold_s=6;
     double since=NAN,last=NAN;
+    std::string failed;
 };
 
 struct Context {
@@ -182,7 +184,8 @@ inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 // vehicle slower than the set speed less the overtake margin (SlowLead's) is within
 // keep_right.range_m ahead of the front bumper in the right lane, and the route does not want a
 // lane to the left within route_range. Its own lane change keeps it holding through Signal and
-// WaitGap (the conditions still checked, the hold not) and Execute; after it (Done, Abort) it
+// WaitGap (the conditions still checked but the gap, which the state machine's WaitGap waits for; the
+// hold not) and Execute; after it (Done, Abort) it
 // fails once so the state machine goes back to Idle, and the hold starts again. A tick in which the
 // node is not reached (a branch above won) restarts the hold.
 bool keep_right_ready(Context& c,double route_range);
@@ -222,17 +225,20 @@ inline const char* lever_by_name(LeverBy b) {
 struct LeverCommand {int command=0;LeverBy by=LeverBy::None;};
 // The lever command when a trajectory planner's lane choice (-1 left, 0 keep, 1 right) takes the place of the
 // tree's lane change command: its side, else the tree's junction turn signal (-2/2), else 0. Without one
-// (nullopt), the tree's command.
-inline LeverCommand lever_command(int tree_command,std::optional<int> planner_lever) {
+// (nullopt), the tree's command. executing: drive_speed moves over (the state machine's Execute); the tree's
+// lane change command (-1/1) then stays until the change is done, whatever the trajectory planner's lever.
+inline LeverCommand lever_command(int tree_command,std::optional<int> planner_lever,bool executing) {
     const auto tree_by=[](int command) {return command==0?LeverBy::None:std::abs(command)==2?LeverBy::Junction:LeverBy::Tree;};
-    if(!planner_lever) return {tree_command,tree_by(tree_command)};
+    if(!planner_lever || (executing && std::abs(tree_command)==1)) return {tree_command,tree_by(tree_command)};
     if(*planner_lever!=0) return {*planner_lever>0?1:-1,LeverBy::Mppi};
     if(std::abs(tree_command)==2) return {tree_command,LeverBy::Junction};
     return {};
 }
 // The command the planner publishes: the tree's, or with Context::planner_lever that lever in place of the
 // tree's lane change.
-inline LeverCommand published_lever(const Context& c) {return lever_command(turn_signal_command(c),c.planner_lever);}
+inline LeverCommand published_lever(const Context& c) {
+    return lever_command(turn_signal_command(c),c.planner_lever,c.fsm.state()==LaneChangeFsm::Execute);
+}
 
 // ChangeLane(side, reason): wants a lane change this tick; running while the state machine
 // works on it, success when done, failure when aborted.

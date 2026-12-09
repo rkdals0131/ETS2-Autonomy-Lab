@@ -285,21 +285,28 @@ TEST(MppiNear,OnlyWithAFreshGrid) {
 }
 
 // The lever command (planning::lever_command, shared by the planner's mppi drive and sim_city's trajectory policy):
-// MPPI's lever in place of the tree's lane change; the tree's junction turn signal while MPPI keeps its lane.
+// MPPI's lever in place of the tree's lane change; the tree's junction turn signal while MPPI keeps its lane; the
+// tree's lane change while drive_speed moves over.
 TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {
     using B=planning::LeverBy;
     const auto is=[](planning::LeverCommand c,int command,B by) {return c.command==command && c.by==by;};
     // Shadow and off (no planner lever): the tree's command, whoever's it is.
-    EXPECT_TRUE(is(planning::lever_command(-1,std::nullopt),-1,B::Tree));
-    EXPECT_TRUE(is(planning::lever_command(2,std::nullopt),2,B::Junction));
-    EXPECT_TRUE(is(planning::lever_command(0,std::nullopt),0,B::None));
+    EXPECT_TRUE(is(planning::lever_command(-1,std::nullopt,false),-1,B::Tree));
+    EXPECT_TRUE(is(planning::lever_command(2,std::nullopt,false),2,B::Junction));
+    EXPECT_TRUE(is(planning::lever_command(0,std::nullopt,false),0,B::None));
     // Drive: MPPI's side, also over the tree's other side or a junction's turn signal.
-    EXPECT_TRUE(is(planning::lever_command(0,-1),-1,B::Mppi));
-    EXPECT_TRUE(is(planning::lever_command(1,-1),-1,B::Mppi));
-    EXPECT_TRUE(is(planning::lever_command(-2,1),1,B::Mppi));
+    EXPECT_TRUE(is(planning::lever_command(0,-1,false),-1,B::Mppi));
+    EXPECT_TRUE(is(planning::lever_command(1,-1,false),-1,B::Mppi));
+    EXPECT_TRUE(is(planning::lever_command(-2,1,false),1,B::Mppi));
     // MPPI keeps its lane: the tree's lane change is dropped, its junction turn signal stays.
-    EXPECT_TRUE(is(planning::lever_command(-1,0),0,B::None));
-    EXPECT_TRUE(is(planning::lever_command(-2,0),-2,B::Junction));
+    EXPECT_TRUE(is(planning::lever_command(-1,0,false),0,B::None));
+    EXPECT_TRUE(is(planning::lever_command(-2,0,false),-2,B::Junction));
+    // drive_speed moving over: the tree's lane change stays on until done. The 2026-12-10 02:57:07.918 planner log
+    // ("Lever: 0 by none; the tree's command 1, MPPI's lever 0 (branch lane/go, drive)") was 0.8 s into the change.
+    EXPECT_TRUE(is(planning::lever_command(1,0,true),1,B::Tree));
+    EXPECT_TRUE(is(planning::lever_command(-1,1,true),-1,B::Tree));
+    EXPECT_TRUE(is(planning::lever_command(0,1,true),1,B::Mppi));
+    EXPECT_TRUE(is(planning::lever_command(2,0,true),2,B::Junction));
     // The Context: the tree idle with turn_blinkers off commands 0; MPPI's lever is what goes out.
     planning::Context c;
     EXPECT_TRUE(is(planning::published_lever(c),0,B::None));
