@@ -340,6 +340,55 @@ class Costs(unittest.TestCase):
             got = self.terms([np.zeros(80)], [np.zeros(80)], branch="left/go", lanes=lanes)["route"]
             self.assertAlmostEqual(float(got[0]), want, places=3)
 
+    @staticmethod
+    def split_lane(y, x_end, rel, first_on=True, then_on=False, x_from=-60, x_last=150):
+        """A lane at y from x_from on the route (first_on) up to x_end, its continuation to x_last (then_on)."""
+        return [{"pts": [[x, y] for x in range(x_from, x_end + 1, 2)], "width_m": 3.5, "kind": "road", "rel": rel, "on_route": first_on},
+                {"pts": [[x, y] for x in range(x_end, x_last + 1, 2)], "width_m": 3.5, "kind": "road", "rel": None, "on_route": then_on}]
+
+    def test_side_lane_leaving_the_route_ahead(self):
+        # No side wanted; the own lane on the route throughout. The left lane (y +3.5) is on the route up to x 40
+        # and then goes on off it: its run ends at station 41. At 10 m/s a lane change takes L = max(50, 3 x 10 + 20)
+        # = 50 m, over and back 100 m; the lane data on the route reach the stations' end 120 (8 s x 10 + 40), so
+        # ends up to min(100, 120 - 10) = 100 count: 41 does, the own lane is on the route there: 160 + 5000.
+        own = {**straight_scene()["lanes"][0], "on_route": True}
+        lanes = [own] + self.split_lane(3.5, 40, -1)
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="left/go", lanes=lanes)["route"]
+        self.assertAlmostEqual(float(got[0]), 5160.0, places=3)
+
+    def test_side_route_end_against_the_change_length(self):
+        # The left lane leaves the route at x 110 (run end at station 111). At 10 m/s ends count up to 100: 160.
+        # At 20 m/s L = 80, over and back 160; the stations reach 200 but the lane data 150, so ends count up to
+        # min(160, 150 - 10) = 140: 111 does, 160 + 5000.
+        own = {**straight_scene()["lanes"][0], "on_route": True}
+        lanes = [own] + self.split_lane(3.5, 110, -1)
+        for v0, want in ((10.0, 160.0), (20.0, 5160.0)):
+            got = self.terms([np.zeros(80)], [np.zeros(80)], v0=v0, branch="left/go", lanes=lanes)["route"]
+            self.assertAlmostEqual(float(got[0]), want, places=3)
+
+    def test_own_lane_leaving_the_route_ahead(self):
+        # The own lane is on the route up to x 40 and goes on off it; the right lane (y -3.5, same way) is on the
+        # route throughout. The own run ends at station 41, within 100 (as above), where the right lane is on
+        # the route: a lane-branch sample misses, 5000 (no lane change); the right branch is the route's, 160.
+        right = {"pts": [[x, -3.5] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 1, "on_route": True}
+        lanes = self.split_lane(0.0, 40, 0) + [right]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, lanes=lanes)["route"]
+        self.assertAlmostEqual(float(got[0]), 5000.0, places=3)
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="right/go", lanes=lanes)["route"]
+        self.assertAlmostEqual(float(got[0]), 160.0, places=3)
+
+    def test_route_runs_over_short_gaps_and_not_past_the_data(self):
+        # The left lane on the route in two pieces, x -60..40 and 43..150: stations 41 and 42 have no left lane, a
+        # gap of 2 stations (at most 3 join): 160. At 20 m/s, own lane data to x 150 and the left lane's to 147:
+        # its run ends at 148, past min(160, 150 - 10) = 140, at the data's edge: 160.
+        own = {**straight_scene()["lanes"][0], "on_route": True}
+        gap = [self.split_lane(3.5, 40, -1, then_on=True)[0], self.split_lane(3.5, 43, None, x_from=43, then_on=True)[1]]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=10.0, branch="left/go", lanes=[own] + gap)["route"]
+        self.assertAlmostEqual(float(got[0]), 160.0, places=3)
+        short = self.split_lane(3.5, 147, -1)[:1]
+        got = self.terms([np.zeros(80)], [np.zeros(80)], v0=20.0, branch="left/go", lanes=[own] + short)["route"]
+        self.assertAlmostEqual(float(got[0]), 160.0, places=3)
+
     def test_next_lane_behind_is_not_a_follower(self):
         # Two cars 10 m behind the axle at 10 m/s, one in the truck's lane (y 0), one in the next lane
         # (y +3.5): the first brakes for the truck (a follower), the second can be beside the tractor in a

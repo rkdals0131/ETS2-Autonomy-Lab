@@ -45,6 +45,8 @@ LONGITUDINAL = ("go", "yield", "stop")
 YIELD_SHORT_M = 3.0
 YIELD_NEAR_M = 6.0
 KEEP_PROBE_M = 30.0
+ROUTE_GAP_STATIONS = 3
+ROUTE_DATA_MARGIN_M = 10.0     # the scene cuts lane points at a radius about the truck: lanes stop near its edge without ending
 
 
 @dataclass
@@ -396,7 +398,48 @@ class Branch:
     target: np.ndarray            # lateral target offset per station
     line: float | None            # front-bumper s the branch stops at
     side: int                     # -1 left, 0, 1 right (sim_city's lever)
-    leaves_route: bool = False    # a side branch from a lane on the route to lanes that are not
+    leaves_route: bool = False    # with no side wanted, keeping to this lateral misses the route (route_leaves)
+
+
+def _close_gaps(on: np.ndarray, max_gap: int) -> np.ndarray:
+    """on with every run of False of at most max_gap stations between two True stations set True."""
+    k = np.arange(len(on))
+    prev = np.maximum.accumulate(np.where(on, k, -1))
+    nxt = np.minimum.accumulate(np.where(on, k, len(on))[::-1])[::-1]
+    return on | ((prev >= 0) & (nxt < len(on)) & (nxt - prev - 1 <= max_gap))
+
+
+def route_leaves(s: np.ndarray, own_on: np.ndarray, left_on: np.ndarray, right_on: np.ndarray, v0: float) -> dict:
+    """Per lateral ("lane", "left", "right"): whether keeping to it misses the route when the planner wants no
+    side. s: the stations' s; the flags: Stations.own_on, left_on, right_on. A lane change takes
+    L = max(50, 3 v0 + 20) m. A side lane misses when it is off the route over all of [10 m, L] while the own
+    lane is on it somewhere there, or when its on-route run from the truck ends within 2 L (over and back) where the own lane carries the
+    route on. The own lane misses when its on-route run from the truck ends within 2 L where a side lane
+    carries the route on. Runs go on over gaps of up to ROUTE_GAP_STATIONS stations; an end within
+    ROUTE_DATA_MARGIN_M of the last station with lane data on the route does not count."""
+    change = max(50.0, 3.0 * v0 + 20.0)
+    span = (s >= 10.0) & (s <= change)
+    on = {"lane": _close_gaps(own_on, ROUTE_GAP_STATIONS), "left": _close_gaps(left_on, ROUTE_GAP_STATIONS),
+          "right": _close_gaps(right_on, ROUTE_GAP_STATIONS)}
+    seen = np.flatnonzero(on["lane"] | on["left"] | on["right"])
+    reach = min(2.0 * change, float(s[seen[-1]]) - ROUTE_DATA_MARGIN_M) if len(seen) else -math.inf
+    k0 = int(np.argmin(np.abs(s)))
+
+    def end(a):
+        """The station where a's run from the truck ends, when it ends within reach."""
+        if not a[k0]:
+            return None
+        off = np.flatnonzero(~a[k0:])
+        k = k0 + int(off[0]) if len(off) else None
+        return k if k is not None and s[k] <= reach else None
+
+    out = {}
+    k = end(on["lane"])
+    out["lane"] = k is not None and bool(on["left"][k] or on["right"][k])
+    for name, raw in (("left", left_on), ("right", right_on)):
+        k = end(on[name])
+        out[name] = bool(own_on[span].any() and not raw[span].any()) or (k is not None and bool(on["lane"][k]))
+    return out
 
 
 class SectionClock:
@@ -599,11 +642,12 @@ class RoadMppi:
         v0 = float(ego.get("v", 0.0))
         s_lo, s_hi = 10.0, max(50.0, 3.0 * v0 + 20.0)
         span = (pf.s >= s_lo) & (pf.s <= s_hi)
-        lat = {"lane": (np.zeros(len(pf.s)), 0, False)}
-        for name, arr, on, side in (("left", st.left, st.left_on, -1), ("right", st.right, st.right_on, 1)):
+        leaves = route_leaves(pf.s, st.own_on, st.left_on, st.right_on, v0)
+        lat = {"lane": (np.zeros(len(pf.s)), 0, leaves["lane"])}
+        for name, arr, side in (("left", st.left, -1), ("right", st.right, 1)):
             if span.any() and np.isfinite(arr[span]).all():
                 tgt = np.where(np.isfinite(arr), arr, 0.0)
-                lat[name] = (tgt, side, bool(st.own_on[span].any() and not on[span].any()))
+                lat[name] = (tgt, side, leaves[name])
         horizon_s = self.cfg.horizon * self.cfg.dt
         lines = [ln for ln in w["lines"] if ln.s > w["s_front0"] - 2.0
                  and (ln.stopped_for or any(start < horizon_s for start, _, _ in ln.windows))]
