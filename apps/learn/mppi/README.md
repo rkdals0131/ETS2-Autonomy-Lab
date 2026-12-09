@@ -28,6 +28,7 @@
 | `speed.py` | 녹화 장면으로 답과 풀이 시간 재기, 두 결과 비교(`python -m mppi.speed`) |
 | `near.py` | 도로 장면의 근거리 격자(`near`): 해독, GPU 거리장, 정적 장애물 비용, 막힌 횡 목표의 우회선 |
 | `road_toll.py`, `test_near.py` | 근거리 격자로 합성 톨 검문소를 지나는 도로 MPPI 닫힌 고리(`python -m mppi road-toll`), 단위 시험 |
+| `native.py` | 장면 준비(차로 점, 물체 가설, 정거장, 추종 씨앗)를 C++ `mppi_world.dll`로 부르는 ctypes 감싸개. 계산은 `ros2/src/ets2_autonomy/src/planning/mppi_world.hpp`(ROS 없음), C ABI는 `apps/sim/src/mppi_world_capi.cpp` |
 
 ## 명령 (apps/learn에서)
 
@@ -293,28 +294,38 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_near   #
   - 채운 캐시: 새 프로세스에서 시작(가져오기·CUDA) 2.9–3.0 s, warm-up 5.7–6.1 s.
   - warm-up 뒤 첫 실제 장면: 프로세스의 첫 planner 73–126 ms, 그 뒤 planner들 26–39 ms(경합 없음).
   - 게임 세션 전에 한 번 `.venv-cuda\Scripts\python -m mppi warm`(apps/learn에서, 게임이 꺼졌을 때)을 돌려 캐시를 채웁니다. torch나 `fused.py`가 바뀌면 다시 돌립니다.
-- **후처리**: 갈래마다 표본을 한 줄로 채운 표(빈칸은 색인 −1)에서 정렬, 10번째로 싼 값까지의 퍼짐, softmax, 그리고 bmm 한 번으로 모든 갈래의 평균 입력·자세·속도·앞바퀴 각·비용 항을 냅니다. GPU→CPU 전송은 풀이마다 두 번입니다(세계의 경로 조회 한 번, 후처리 한 번).
+- **C++ 준비**(`native.py`, `Config.native=1`이 기본): 장면 준비의 numpy 계산을 C++ `mppi_world.dll`이 합니다.
+  - 옮긴 것: 경로 좌표계의 정거장(경로 선 정리, 구동축 투영, 1 m마다 다시 뽑기), 차로 조각과 뒤 차로, 차로 점(1 m마다), 물체 가설(`traj/scorer.py`의 차로 맞추기·갈림·등가속 이동), 정거장별 차로·회랑·기준 속도(`Stations.build`), 분기별 추종 씨앗(`tracker_seed`).
+  - torch에 남긴 것: (s, d) 격자 만들기와 조회, 시간 격자, 비용, 후처리.
+  - 계산 코드는 ROS 없는 헤더 `ros2/src/ets2_autonomy/src/planning/mppi_world.hpp`이고, C ABI는 `apps/sim/src/mppi_world_capi.cpp`입니다. numpy와 같은 연산 순서로 계산하고, 동적 C 런타임(numpy와 같은 `pow`)을 씁니다. 그래서 녹화 장면 480개에서 조각마다 numpy와 비트까지 같고, 답·해시도 480/480 같습니다 ✔(아래).
+  - 장면 JSON은 다시 파싱하지 않고 배열로 넘깁니다. `json.dumps`만 0.74 ms(19 KB)였고, 차로 점을 한 배열로 펴는 것은 0.19 ms였습니다 ✔.
+  - DLL 위치: 그 트리의 `apps/sim/build/mppi_world.dll`(sim_city.exe 옆). 다른 파일은 `MPPI_WORLD_DLL`로 줍니다. 찾지 못하면 자식 표준 오류에 `mppi: no ...; the scene preparation runs in numpy` 한 줄을 남기고 numpy로 풉니다. `--set native=0`이면 numpy로 풉니다(비교 기준).
+  - 빌드(저장소 루트, 처음 한 번 configure한 뒤): `pixi run cmake --build apps/sim/build --target mppi_world`. 헤더를 고치면 다시 빌드합니다.
+- **올리기**: CPU→GPU 올리기(`road.to_device`)는 고정(pinned) 메모리를 거쳐 기다리지 않고 보냅니다. 페이지 메모리에서 `torch.as_tensor(..., device=cuda)`로 올리면 CPU가 앞서 큐에 넣은 GPU 일이 끝날 때까지 기다렸습니다. 잡음에서 씨앗 표본을 지우는 것도 불 색인(`nonzero`로 동기화) 대신 `masked_fill_`입니다. 값은 같습니다.
+- **후처리**: 갈래마다 표본을 한 줄로 채운 표(빈칸은 색인 −1)에서 정렬, 10번째로 싼 값까지의 퍼짐, softmax, 그리고 bmm 한 번으로 모든 갈래의 평균 입력·자세·속도·앞바퀴 각·비용 항을 냅니다. GPU→CPU 전송은 풀이마다 두 번입니다(세계의 경로 조회 한 번, 후처리 한 번). 세계의 조회 전송이 CPU가 GPU를 기다리는 유일한 곳입니다.
 - **구간 시간**(`planner.SectionClock`): 구간(`world`, `seed`, `rollout_cost`, `post`)은 CPU가 일을 다 내보내고 GPU가 그 일을 마친 때 끝납니다. 구간 끝마다 CUDA event를 남기고, 답을 CPU로 옮긴 뒤(원래 있던 동기화) 읽으므로 동기화를 더하지 않습니다. `<구간>_cpu`는 CPU가 그 구간에 쓴 시간입니다. `speed replay --sync`는 구간 끝마다 동기화해 같은 값을 따로 잽니다. 두 방법의 p50 차는 구간마다 0.3–1 ms였습니다 ✔.
 - **시간과 메모리**(✔, 2026-12-09, 녹화 장면 480개 중 출처마다 첫 장면을 뺀 472개, 2,048 표본, warm-up 뒤):
 
-| 구간(ms) | 경합 없음 p50 / p95 / p99 | 그중 CPU p50 |
-|---|---|---|
-| world | 12.9 / 17.4 / 19.6 | 12.0 |
-| seed | 5.1 / 6.2 / 7.9 | 5.6 |
-| rollout_cost | 8.9 / 10.0 / 10.8 | 4.6 |
-| post | 1.1 / 1.3 / 1.4 | — |
-| total | 27.7 / 33.0 / 37.0 | — |
+| 구간(ms), 경합 없음 | C++ 준비 p50 / p95 / p99 | 그중 CPU p50 / p95 / p99 | numpy 준비(`native=0`) p50 / p95 / p99 | 그중 CPU p50 |
+|---|---|---|---|---|
+| world | 6.0 / 9.0 / 9.9 | 5.3 / 8.4 / 9.2 | 12.5 / 19.0 / 21.1 | 11.4 |
+| seed | 0.0 / 0.2 / 0.3 | 0.2 / 0.3 / 0.4 | 5.2 / 7.7 / 8.5 | 5.5 |
+| rollout_cost | 6.5 / 8.5 / 9.0 | 5.3 / 7.5 / 8.0 | 8.6 / 10.0 / 11.2 | 4.2 |
+| post | 0.9 / 1.2 / 1.6 | — | 1.1 / 1.3 / 1.5 | — |
+| total | 13.4 / 18.4 / 20.1 | — | 27.0 / 36.3 / 38.9 | — |
 
-  - 경합 없음: 다른 GPU 프로세스 없이 이 프로세스 하나. torch reserved 526 MiB, allocated 264 MiB, nvidia-smi 장치 사용량은 시작 전보다 645 MiB 늘었습니다(CUDA 맥락 포함).
-  - 실행 전체 25.4 s(warm-up 8번 포함).
-  - 경합 있음(sim_city 4개와 그 MPPI 자식 4개가 같은 GPU, 사용률 약 70 %): total p50 40.0 / p95 51.6 / p99 68.3 ms, world 18.4 / 27.5 / 34.5, seed 5.8 / 9.7 / 15.6, rollout_cost 13.2 / 19.6 / 23.5, post 2.3 / 5.0 / 6.6. CPU 쪽 몫도 함께 늘었습니다(world_cpu p50 16.3, rollout_cost_cpu 8.6).
-  - 경합 없는 total의 약 4/5가 CPU 준비입니다(world_cpu + seed_cpu + rollout_cost_cpu p50 = 22 ms / 27.7 ms). world는 경로 좌표계, 정거장, 물체 예측과 시간 격자를 numpy로 만들고, seed는 분기별 pure pursuit·IDM 씨앗입니다.
-  - 결과 파일: `apps/sim/out/s116-mppi-final/timing/`(`final-events`, `final-sync`, `contended4`).
+  - 2026-12-09 ✔, 다른 GPU 프로세스 없이 이 프로세스 하나(시작과 끝에 sim_city 0개). 이 작업 전 커밋(09d494b)은 같은 때 total 27.5 / 34.2 / 37.6, world_cpu 11.8, seed_cpu 5.5, rollout_cost_cpu 4.5였습니다.
+  - torch reserved 526 MiB, nvidia-smi 장치 사용량은 시작 전보다 645 MiB 늘었습니다(CUDA 맥락 포함). C++ 준비로 바뀌지 않았습니다.
+  - world_cpu 5.3 ms(p50)의 나눔(경합 없음, 함수마다 잰 값): 시간 격자 만들기 2.4(torch 연산 내보내기), (s, d) 격자 1.3(컴파일 커널 부르기와 그 준비), C++ 준비 0.5, 조회 0.4, 정거장 0.07, 조회 결과를 기다리는 전송 0.05(p95 0.1), 나머지 약 0.5. numpy였을 때 같은 일(차로 조각·점, 물체 가설, 정거장, 씨앗)은 경합 아래에서 약 17 ms였습니다.
+  - 이제 CPU 몫의 대부분은 torch 연산을 GPU에 내보내는 시간입니다(시간 격자, (s, d) 격자, 롤아웃 CUDA Graph 다시 돌리기, 비용 컴파일 함수).
+  - 경합 있음(sim_city 6–8개와 그 MPPI 자식이 같은 GPU, 사용률 약 40–90 %, C++ 준비): total p50 17.6–22.8 ms, world_cpu 7.5–9.2, rollout_cost_cpu 7.2–7.5, seed_cpu 0.4. 같은 배치 중 numpy 준비는 total p50 60.2 ms였습니다(world_cpu 22.6, seed_cpu 8.1). 경합의 세기가 때마다 달라 두 값은 대략으로만 견줍니다.
+  - 이전 결과 파일: `apps/sim/out/s116-mppi-final/timing/`(`final-events`, `final-sync`, `contended4`).
 - **확인 방법**: `speed replay`는 실행마다 새 planner로 장면을 순서대로 풉니다(자식과 같음). `compare`는 같은 답, 같은 해시(모든 갈래 평균 입력과 plan의 float32 값), 같은 갈래·레버의 수와 제어 차의 최대를 냅니다. 컴파일 경로는 덧셈 순서가 달라 비트까지 같지는 않습니다. 2026-12-09에 main ebc42e4(compiled=0, 속도 작업 전)를 기준으로 다시 잰 값 ✔:
   - 비트까지 같아야 하는 커밋(ed97329까지)의 compiled=0: 480/480 같음.
   - 지금의 compiled=0과 compiled=1: 갈래·레버 466/466 같음. 조향 차 최대 1.4e-4·3.6e-4(applied), 가속 차 최대 0.0054·0.012 m/s²(가장 큰 곳은 de-start 356–359의 서기 장면).
   - 나머지 14개는 drive3-city 446 이후입니다. 기준은 446–447에서 `road._densify` 오류로 빈 답을 냈고, 고친 뒤에는 답을 내므로 그 뒤 기억이 달라집니다.
   - 컴파일 경로의 차는 컴파일마다 다릅니다. 캐시를 새로 채운 컴파일과 이전 컴파일(s115 `s2-g`)은 66/466만 비트가 같았습니다. 같은 캐시로 두 번 풀면 466/466 같습니다.
+  - C++ 준비(2026-12-09 ✔, 같은 컴파일 캐시): 녹화 장면 480개에서 `native=1`과 `native=0`은 compiled=1과 compiled=0 모두 답·해시·갈래·레버·분기 비용 480/480 같고 조향·가속 차는 0입니다. 이 작업 전 커밋(09d494b, numpy 준비)과 지금의 C++ 준비도 compiled=1에서 480/480 같습니다.
 
 ```powershell
 # apps/learn에서. 장면 자르기(실행의 policy_scenes.jsonl.gz:<처음>:<개수>), 풀기, 비교
@@ -325,3 +336,4 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_near   #
 ```
 
 시험(`test_road.py`): 여유 1/2/3/3 s, 직선·반지름 20 m 호의 (s, d), 옆 차로와 가장자리, 지연·변화율 한도·가속 지연·정지 고정, 시간 격자의 정확·여유 칸, 신호·경로 끝 정지선, 분기 유지, `allocate`(34/33/33, 25/25/50, 0/25/75), 더미 공급자의 표본 몫(200개에서 0/50/150, 다음 호출 50/50/100), 이어 붙이기, 양보 분기는 교차 가설이 있을 때만(목표 37.0), 황색·곧 황색인 신호의 서기 목표 43.2(녹색 20 s는 없음), 속도 씨앗(정지 출발 1.0, 서기 −3.38105, 목표 앞 −1.5), 답의 제어 길이(81/80)와 첫 조향 0.1, 속도 기준 경사(서 있기 521.64, 1 m/s² 가속 0), 뒤차·뒤에서 합류하는 차는 물체 비용 0·교차 차는 3000 이상, 적색 끝 뒤 1 s(22920과 0), 앞 범퍼 뒤 목표는 앞 범퍼(5.2), 직선 자유 주행·정지선 앞 서기.
+C++ 준비(`Native`, DLL이 없으면 건너뜀): DLL 기본값이 Python 상수와 같음, 경로 정거장(−20–120 m 경로에서 181개, x −30–150, 경로 끝 120 m), 차로 점(3-4-5 차로의 0.6·0.8 m 간격, 2.5 m 차로의 끝점, 첫 점이 반복된 차로, 같은 두 점뿐인 차로는 없음), 차로 없는 등속 물체(0.5 s에 x 10, 8 s에 85, 기본 길이 4.6 m), 차로 위 2 m/s² 감속 물체(2 s에 x 21, 8 s에 30, 옆 0.5 m 유지), 옆 차로와 가장자리(3.5, 5.25, −1.75), 추종 씨앗 첫 단계(1.0, −3.38105, −1.5, 지연 단계의 조향 0). 기존 시험은 DLL이 있으면 C++ 경로로, `MPPI_WORLD_DLL`을 없는 파일로 두면 numpy 경로로 돕니다.
