@@ -36,7 +36,7 @@ struct DriveSession : virtual DriveNode {
     static constexpr std::array<const char*,3> turn_predictors{"velocity","line","intent"};
     std::atomic<int> turn_predictor{0};
     // The planner's speed cap (planner_cap.hpp): /ets2/planning/speed_cap, the cap "planner" while a
-    // value is at most 0.5 s old; the planner publishes it with its junction_c9 only.
+    // value is at most 0.5 s old.
     PlannerCap planner_cap;
     // The AI's planned junction curves (the traffic's E4 arrays) for the intent predictor; null: none.
     std::shared_ptr<const prediction::PlannedCurves> ai_planned;

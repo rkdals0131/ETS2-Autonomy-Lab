@@ -1,10 +1,10 @@
 #pragma once
 // The planner's speed cap in drive_speed: /ets2/planning/speed_cap
-// (std_msgs/Float64, m/s; NaN none) from the planner's junction entry on C9 (junction_yield.hpp: Slow,
-// the approach cap, the creep). A value counts for fresh_s (0.5 s) after it arrived; an older one is no
-// cap, and the first frame without a fresh value after one counted says so once (lapse) for the log.
-// The planner publishes every tick (10 Hz) with junction_c9 and nothing without it: without messages
-// there is no cap and nothing to say. No ROS here.
+// (std_msgs/Float64, m/s; NaN none), the lower of the planner's junction entry on C9 (junction_yield.hpp:
+// Slow, the approach cap, the creep) and its low-speed zone speed (low_speed_zone.hpp). A value counts for
+// fresh_s (0.5 s) after it arrived; an older one is no cap, and the first frame without a fresh value after
+// one counted says so once (lapse) for the log. The planner publishes every tick (10 Hz): without messages
+// (no planner) there is no cap and nothing to say. No ROS here.
 #include <cmath>
 
 struct PlannerCap {

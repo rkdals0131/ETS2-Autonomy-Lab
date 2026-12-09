@@ -140,13 +140,27 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     // The followed path's speed limit events to the reach, from the last one the drive axle passed less than
     // LimitPreviewSettings::hold_m ago (drive_speed's preview holds a passed limit that long): the distance from
     // the front bumper to where the map's limit starts (negative once passed) and the limit there (m/s, 0 none).
-    auto limits=nlohmann::json::array();
-    const double hold_m=LimitPreviewSettings{}.hold_m;
+    // The low-speed zone spans (low_speed_zone.hpp, Context::zones) on the followed lane are limits too: the
+    // zone speed from a span's start to its end, where the map's limit there comes back (0 without an event
+    // before it), both kept until the drive axle is hold_m past the end; a map limit inside a span is at most
+    // the zone speed.
+    std::vector<std::array<double,2>> limit_rows;
+    const double hold_m=LimitPreviewSettings{}.hold_m,zone_mps=c.zone_settings.speed_mps;
+    const auto spans=w.lane && c.zones.path_id==w.lane->path_id && zone_mps>0?zone_speed_spans(c.zones):std::vector<std::array<double,2>>{};
+    const auto in_span=[&spans](double s) {return std::any_of(spans.begin(),spans.end(),[s](const auto& z) {return s>=z[0] && s<z[1];});};
     for(const auto& e:w.speed_limits) {
         const double d=e.s-front_s;
         if(!(axle_s<e.s+hold_m && d<=settings.route_ahead_m)) continue;
-        limits.push_back({round_to(d,.1),round_to(e.limit_mps,.001)});
+        limit_rows.push_back({d,in_span(e.s)?(e.limit_mps>0?std::min(e.limit_mps,zone_mps):zone_mps):e.limit_mps});
     }
+    for(const auto& z:spans) {
+        if(!(axle_s<z[1]+hold_m) || z[0]-front_s>settings.route_ahead_m) continue;
+        limit_rows.push_back({z[0]-front_s,zone_mps});
+        if(z[1]-front_s<=settings.route_ahead_m && !in_span(z[1])) limit_rows.push_back({z[1]-front_s,finite_or(map_limit_at(w.speed_limits,NAN,z[1]),0.0)});
+    }
+    std::stable_sort(limit_rows.begin(),limit_rows.end(),[](const auto& a,const auto& b) {return a[0]<b[0];});
+    auto limits=nlohmann::json::array();
+    for(const auto& r:limit_rows) limits.push_back({round_to(r[0],.1),round_to(r[1],.001)});
     scene["speed_limits"]=std::move(limits);
     // The junctions on the followed path within junction_m (the one the truck is in too): the entry's
     // distance from the drive axle, the turn (30 degrees either way), the signs and the conflict points

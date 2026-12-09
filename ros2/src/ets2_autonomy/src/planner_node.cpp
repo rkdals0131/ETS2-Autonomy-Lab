@@ -43,9 +43,13 @@
 // Obstacles the LiDAR sees on the lane that no GT vehicle explains (planning/obstacle_stop.hpp, the
 // occupancy node's /ets2/perception/blocked_m): a stop before one standing on the lane; with
 // obstacle_stop:=true (default) it takes part in the stop point as reason 6 (control/stop_reason.hpp)
-// while it acts: in a low-speed zone (planning/low_speed_zone.hpp: barriers and gates on the lane, the
-// yard library's company yards from yard_library, the route's end) and slow enough; elsewhere it is
-// shown and logged only. The driver's throttle (AssistState::driver_throttle) releases it.
+// while it acts: its line reachable, at any speed and anywhere; else it is shown and logged only. The
+// driver's throttle (AssistState::driver_throttle) releases it.
+// The low-speed zones (planning/low_speed_zone.hpp: barriers and gates on the lane, the yard library's
+// company yards from yard_library, the route's end): on the lane's spans (barriers and gates) the zone
+// speed zone_speed_kmh (default 30, 0 none) is the planner's speed cap on /ets2/planning/speed_cap
+// (std_msgs/Float64, m/s, NaN none; every tick, with the junction entry's cap on C9 the lower of the two)
+// and a limit in MPPI's scene.
 // Its reasons for recordings (planning/planner_debug.hpp, P1-10): one JSON object per tick on
 // /ets2/planning/debug (std_msgs/String): every stop kind's decision and which is in force and why, the
 // traffic lights on the lane with their state, what the junction yield looked at (the vehicles timed per
@@ -270,23 +274,21 @@ int main(int argc,char** argv) {
         c.obstacle_settings.line_before_m=node->declare_parameter("obstacle_line_before_m",c.obstacle_settings.line_before_m);
         c.obstacle_settings.clear_s=node->declare_parameter("obstacle_clear_s",c.obstacle_settings.clear_s);
         c.obstacle_settings.unknown_s=node->declare_parameter("obstacle_unknown_s",c.obstacle_settings.unknown_s);
-        // Where it acts (obstacle_stop.hpp): obstacle_zones_only (default true: in a low-speed zone only, else
-        // everywhere), at most obstacle_max_speed_kmh, the line reachable at obstacle_max_decel_mps2. The zones
+        // Where it acts (obstacle_stop.hpp): the line reachable at obstacle_max_decel_mps2. The zones
         // (low_speed_zone.hpp): zone_barrier_before_m, zone_barrier_after_m, zone_yard_margin_m, zone_route_end_m;
         // the company yards from yard_library (the C8 root, bridge/recordings/yards; its yard_game_version
-        // folder, else the newest), none without it.
-        c.obstacle_settings.zones_only=node->declare_parameter("obstacle_zones_only",c.obstacle_settings.zones_only);
-        c.obstacle_settings.max_speed_mps=node->declare_parameter("obstacle_max_speed_kmh",c.obstacle_settings.max_speed_mps*3.6)/3.6;
+        // folder, else the newest), none without it. zone_speed_kmh: the speed on the spans (0 none).
         c.obstacle_settings.max_decel_mps2=node->declare_parameter("obstacle_max_decel_mps2",c.obstacle_settings.max_decel_mps2);
+        c.zone_settings.speed_mps=node->declare_parameter("zone_speed_kmh",c.zone_settings.speed_mps*3.6)/3.6;
         c.zone_settings.barrier_before_m=node->declare_parameter("zone_barrier_before_m",c.zone_settings.barrier_before_m);
         c.zone_settings.barrier_after_m=node->declare_parameter("zone_barrier_after_m",c.zone_settings.barrier_after_m);
         c.zone_settings.yard_margin_m=node->declare_parameter("zone_yard_margin_m",c.zone_settings.yard_margin_m);
         c.zone_settings.route_end_m=node->declare_parameter("zone_route_end_m",c.zone_settings.route_end_m);
         for(const double v:{c.obstacle_settings.confirm_s,c.obstacle_settings.still_m,c.obstacle_settings.line_before_m,c.obstacle_settings.clear_s,c.obstacle_settings.unknown_s,
-                            c.obstacle_settings.max_speed_mps,c.obstacle_settings.max_decel_mps2,c.zone_settings.barrier_before_m,c.zone_settings.barrier_after_m,
-                            c.zone_settings.yard_margin_m,c.zone_settings.route_end_m})
-            if(!std::isfinite(v) || v<0) throw std::runtime_error("obstacle_confirm_s, obstacle_still_m, obstacle_line_before_m, obstacle_clear_s, obstacle_unknown_s, obstacle_max_speed_kmh, "
-                                                                  "obstacle_max_decel_mps2 and the zone_ distances must be finite and nonnegative");
+                            c.obstacle_settings.max_decel_mps2,c.zone_settings.barrier_before_m,c.zone_settings.barrier_after_m,
+                            c.zone_settings.yard_margin_m,c.zone_settings.route_end_m,c.zone_settings.speed_mps})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("obstacle_confirm_s, obstacle_still_m, obstacle_line_before_m, obstacle_clear_s, obstacle_unknown_s, "
+                                                                  "obstacle_max_decel_mps2, the zone_ distances and zone_speed_kmh must be finite and nonnegative");
         {
             const auto root=node->declare_parameter<std::string>("yard_library","");
             const auto choice=planning::choose_yard_library(root,node->declare_parameter<std::string>("yard_game_version",""));
@@ -515,12 +517,11 @@ int main(int argc,char** argv) {
                 },
                 [steady_ns] {return steady_ns(Clock::now());});
             std::cout<<"MPPI ("<<mppi_mode<<"): scenes at 10 Hz to "<<child_command<<" -> /ets2/planning/mppi"<<(mppi_mode=="drive"?" (drive_speed's mppi_drive applies them)":"")
-                     <<(mppi_near?"; the near grid (/ets2/perception/occupancy_near) in low-speed zones":"")<<std::endl;
+                     <<(mppi_near?"; the near grid (/ets2/perception/occupancy_near)":"")<<std::endl;
         }
         // The objects' past and the scene file's junction curves for MPPI's scene.
         planning::scene::Past mppi_past;std::vector<planning::scene::Lane> scene_lanes;bool said_mppi_wait=false;
-        // The speed cap only with junction_c9: without it nothing is published.
-        auto speed_cap=c.yield_settings.c9?node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1)):nullptr;
+        auto speed_cap=node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1));
 
         BT::BehaviorTreeFactory factory;
         planning::register_nodes(factory,c);
@@ -545,7 +546,7 @@ int main(int argc,char** argv) {
         uint64_t red_passed_uid=0;uint32_t red_passed_number=0;   // the red last said passed in the log
         planning::Context::Stop said_stop;            // the stop in force last said in the log
         uint64_t said_yield_vehicle=0,said_yield_prefab=0;   // the yield last said in the log
-        double said_cap=INFINITY;   // the speed cap last said in the log (C9)
+        double said_cap=INFINITY;bool said_zone_cap=false;   // the speed cap last said in the log, whether the zone's
         bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
@@ -816,14 +817,19 @@ int main(int argc,char** argv) {
                     said_intent_prefab=key_prefab;said_intent_vehicle=key_vehicle;
                 } else if(!differs) said_intent_prefab=said_intent_vehicle=0;
             }
-            if(speed_cap) {
-                // The yield's cap when the planner acts on it, else NaN: drive_speed takes a value for 0.5 s.
+            {
+                // The cap (NaN none): drive_speed takes a value for 0.5 s. The log: the yield's on a change over
+                // 0.25 m/s, the zone's when it starts (its approach changes every tick).
                 std_msgs::msg::Float64 cap;const double value=c.speed_cap();cap.data=std::isfinite(value)?value:NAN;speed_cap->publish(cap);
-                if(std::isfinite(value)!=std::isfinite(said_cap) || (std::isfinite(value) && std::abs(value-said_cap)>.25)) {
-                    if(std::isfinite(value)) std::cout<<std::fixed<<std::setprecision(1)<<"Speed cap: "<<value<<" m/s ("<<planning::yield_words(c.yield_stop)<<" at junction "
-                                                    <<planning::debug::hex(c.yield_stop.prefab_uid)<<": "<<c.yield_stop.reason<<")"<<std::defaultfloat<<std::endl;
+                const auto zone=c.zone_cap();
+                const bool by_zone=std::isfinite(value) && value==zone.cap && !(c.yield_cap()<zone.cap);
+                if(std::isfinite(value)!=std::isfinite(said_cap) || by_zone!=said_zone_cap || (!by_zone && std::isfinite(value) && std::abs(value-said_cap)>.25)) {
+                    if(by_zone) std::cout<<std::fixed<<std::setprecision(1)<<"Speed cap: "<<value<<" m/s, "<<c.zone_settings.speed_mps*3.6<<" km/h from the low-speed zone ("<<zone.what<<") "
+                                         <<zone.distance_m<<" m ahead"<<std::defaultfloat<<std::endl;
+                    else if(std::isfinite(value)) std::cout<<std::fixed<<std::setprecision(1)<<"Speed cap: "<<value<<" m/s ("<<planning::yield_words(c.yield_stop)<<" at junction "
+                                                         <<planning::debug::hex(c.yield_stop.prefab_uid)<<": "<<c.yield_stop.reason<<")"<<std::defaultfloat<<std::endl;
                     else std::cout<<"Speed cap: none"<<std::endl;
-                    said_cap=value;
+                    said_cap=value;said_zone_cap=by_zone;
                 }
             }
             if(debug_on) {
