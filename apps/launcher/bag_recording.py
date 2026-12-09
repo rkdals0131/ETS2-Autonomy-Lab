@@ -65,9 +65,10 @@ DEBUG_TOPICS = ["/ets2/drive/debug", "/ets2/planning/debug"]
 # minute raw, 97% of it the scene (32 versions a minute, 57 KB each), 0.17 MB in the zstd chunks.
 MAP_TOPICS = ["/ets2/map/lane_file/main", "/ets2/map/lane_file/left", "/ets2/map/lane_file/right",
               "/ets2/map/route", "/ets2/map/scene"]
-# The occupancy node's grid and the distance to the first unexplained obstacle on the path; the node
-# publishes them only while it receives LiDAR range images.
-PERCEPTION_TOPICS = ["/ets2/perception/occupancy", "/ets2/perception/blocked_m"]
+# The occupancy node's grid, its near grid (the cells the planner's MPPI near cost reads) and the distance
+# to the first unexplained obstacle on the path; the node publishes them only while it receives LiDAR
+# range images, the near grid only while it has a subscriber.
+PERCEPTION_TOPICS = ["/ets2/perception/occupancy", "/ets2/perception/occupancy_near", "/ets2/perception/blocked_m"]
 STATE_TOPICS = RELAY_TOPICS + RELAY_EXTRA_TOPICS + DRIVE_TOPICS + PLANNER_TOPICS + DEBUG_TOPICS + MAP_TOPICS + PERCEPTION_TOPICS
 LIDARS = ("L_F", "L_PL", "L_PR")
 # The sensors profile records each LiDAR as its range image and its latched beam directions
