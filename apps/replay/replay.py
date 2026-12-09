@@ -176,6 +176,12 @@ def bag_metadata(bag):
     return start_ns, duration_ns
 
 
+def bag_topics(bag):
+    import rosbag2_py
+    info = rosbag2_py.Info().read_metadata(str(bag), "mcap")
+    return {t.topic_metadata.name for t in info.topics_with_message_count}
+
+
 def first_pose(bag, from_ns):
     reader = bag_reader(bag, [rl.POSE])
     while reader.has_next():
@@ -286,7 +292,9 @@ def main(argv=None):
     parser.add_argument("--mppi", choices=("off", "shadow"), default="off", help="the planner's road MPPI child beside it (shadow: answers recorded)")
     parser.add_argument("--perception", action="store_true",
                         help="also the recorded LiDAR occupancy: /ets2/perception/blocked_m (the obstacle stop) and, with --mppi, "
-                             "/ets2/perception/occupancy sent as /ets2/perception/occupancy_near (replay_lib.PERCEPTION_AS)")
+                             "the recorded /ets2/perception/occupancy_near, or without it /ets2/perception/occupancy sent under that "
+                             "name (replay_lib.perception_mppi_inputs)")
+    parser.add_argument("--domain-id", type=int, default=DOMAIN_ID, help=f"the ROS domain of the replay and what it starts (default {DOMAIN_ID})")
     parser.add_argument("--mppi-python", help="the python that runs traj_policy.py mppi (default the launcher's, apps/learn/.venv-cuda)")
     args = parser.parse_args(argv)
 
@@ -316,8 +324,8 @@ def main(argv=None):
     lane_file = lane_dir / "follow-lane.json"
     route_file = rl_side(lane_file, "route")
 
-    # Isolation: everything this replay starts talks in domain 72 (bridge/config/fastdds.xml: this machine only).
-    os.environ["ROS_DOMAIN_ID"] = str(DOMAIN_ID)
+    # Isolation: everything this replay starts talks in its own domain (bridge/config/fastdds.xml: this machine only).
+    os.environ["ROS_DOMAIN_ID"] = str(args.domain_id)
     kernel = ctypes.WinDLL("kernel32")
     priority = PRIORITIES[args.priority]
     kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), priority)
@@ -342,7 +350,7 @@ def main(argv=None):
 
     run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
            "play_from_ns": play_from, "play_to_ns": play_to, "rate": args.rate, "switches": rl.switch_names(args.switches),
-           "switches_spec": args.switches, "params": args.param, "domain_id": DOMAIN_ID, "priority": args.priority,
+           "switches_spec": args.switches, "params": args.param, "domain_id": args.domain_id, "priority": args.priority,
            "install": str(install), "planner_exe": str(planner_exe), "mppi": args.mppi, "perception": args.perception,
            "route_schedule": [{"t_ns": t, "clock": rl.clock_text(t), "file": p} for t, p in schedule],
            "started": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -391,12 +399,13 @@ def main(argv=None):
     from rclpy.qos import DurabilityPolicy, QoSProfile
     from rosidl_runtime_py.utilities import get_message
 
-    rclpy.init(domain_id=DOMAIN_ID)
+    rclpy.init(domain_id=args.domain_id)
     node = rclpy.create_node("ets2_replay")
     qos = QoSProfile(depth=10)
     inputs = dict(rl.INPUT_TOPICS, **(rl.MPPI_TOPICS if args.mppi != "off" else {}))
     if args.perception:
-        inputs.update(rl.PERCEPTION_TOPICS, **(rl.PERCEPTION_MPPI_TOPICS if args.mppi != "off" else {}))
+        inputs.update(rl.PERCEPTION_TOPICS, **(rl.perception_mppi_inputs(bag_topics(bag)) if args.mppi != "off" else {}))
+        run["near_grid"] = next((t for t in inputs if rl.PERCEPTION_AS.get(t, t) == rl.NEAR_GRID), None)
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     publishers = {topic: node.create_publisher(get_message(kind), rl.PERCEPTION_AS.get(topic, topic), latched if topic in rl.MPPI_LATCHED else qos)
                   for topic, kind in inputs.items()}

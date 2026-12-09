@@ -160,17 +160,18 @@ def _smooth(q):
     return q * q * (3 - 2 * q)
 
 
-def detour_target(s, target, sdf_target, sdf_lines, offsets, need_m, s_from, s_to, lead_m, ramp_m, behind_m):
+def detour_target(s, target, sdf_target, sdf_lines, offsets, need_m, s_from, s_to, lead_m, ramp_m, behind_m, band=None):
     """A lateral target per station moved onto the free line nearest it where the grid blocks it.
 
     s [N] stations; target [N]; sdf_target [N] the field on the target; sdf_lines [N, L] on the lines
     at offsets [L] from the route line. The target is blocked where sdf_target < need_m between s_from
     and s_to. A candidate line is free where the field on it is at least need_m from lead_m before the
-    first blocked station to behind_m past the last; of the free runs of neighbouring candidates the one
-    nearest the target's mean there wins, and in it the candidate with the largest smallest field. The
-    new target reaches that line lead_m before the first blocked station over ramp_m and leaves it
-    behind_m past the last over ramp_m. Returns the new target and the weight [N] of the line (0: not
-    moved), or None when the target is not blocked or no line is free."""
+    first blocked station to behind_m past the last, and, with band (lo [N], hi [N]), where it lies within
+    [lo, hi] there; of the free runs of neighbouring candidates the one nearest the target's mean there
+    wins, and in it the candidate with the largest smallest field. The new target reaches that line lead_m
+    before the first blocked station over ramp_m and leaves it behind_m past the last over ramp_m. Returns
+    the new target and the weight [N] of the line (0: not moved), None when the target is not blocked, or
+    (None, first blocked station's s) when no line is free."""
     span = (s >= s_from) & (s <= s_to)
     blocked = span & (sdf_target < need_m)
     if not blocked.any():
@@ -180,8 +181,10 @@ def detour_target(s, target, sdf_target, sdf_lines, offsets, need_m, s_from, s_t
     win = (s >= w0) & (s <= w1)
     low = sdf_lines[win].min(0) if win.any() else np.full(len(offsets), SDF_MAX_M)
     free = low >= need_m
+    if band is not None and win.any():
+        free &= (offsets >= band[0][win].max()) & (offsets <= band[1][win].min())
     if not free.any():
-        return None
+        return None, b0
     mean_t = float(target[win].mean()) if win.any() else float(target[0])
     runs, start = [], None
     for k in range(len(offsets) + 1):

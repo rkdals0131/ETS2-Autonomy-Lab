@@ -466,6 +466,20 @@ def limit_ahead(v_ref, s, scene):
     return _cap_ahead(v_ref, s, cap, decel if decel > 0 else PREVIEW_DECEL)
 
 
+def zone_stations(s, scene, s_front0) -> np.ndarray:
+    """Per station s [N] (the drive axle's arc length): whether the front bumper there is in a low-speed zone, a
+    speed_limits row of kind 1 from its distance ahead of the front bumper now (front bumper s s_front0) to the
+    next row's."""
+    rows = sorted((float(r[0]), len(r) >= 3 and r[2] == 1) for r in scene.get("speed_limits") or [] if len(r) >= 2)
+    front = np.asarray(s, dtype=np.float64) + SC.EGO_FRONT_M - s_front0
+    out = np.zeros(len(front), dtype=bool)
+    for k, (start, zone) in enumerate(rows):
+        if zone:
+            end = rows[k + 1][0] if k + 1 < len(rows) else math.inf
+            out |= (front >= start) & (front < end)
+    return out
+
+
 def junction_ahead(v_ref, s, scene):
     """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) with the scene's junction caps:
     at most cap_mps while the drive axle is between d_m and end_m, and before it slowing at the curve rule's

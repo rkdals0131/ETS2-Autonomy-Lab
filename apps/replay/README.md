@@ -17,7 +17,7 @@ bag(MCAP) ──replay.py: 기록 시각대로 원래 CDR 그대로 발행──
 - `replay.py`(pixi 파이썬, rclpy): planner가 구독하는 토픽 7개(`/ets2/ground_truth/ego/pose`, `trailer/pose`, `traffic`, `semaphores`, `/ets2/vehicle/state`, `powertrain`, `/ets2/drive/assist`)를 bag의 기록 시각(log time)에 맞춰 냅니다. 메시지 정의가 1.62 기록 때와 같아서(MCAP에 저장된 정의와 비교함) 변환 없이 원래 바이트를 냅니다. 다만 `ets2_msgs` 0.8.0 이전 기록의 `TrafficState`에는 빈 의도 배열을 붙입니다(아래 "한계"). planner 출력 4개(`/ets2/planning/stop`, `behavior`, `turn_signal`, `activate`)를 받아 받은 순간의 bag 시각과 함께 적습니다.
 - provider: 이 폴더에 따로 빌드한 `map_lane_provider`를 `--follow --snapshot -`로 띄우고, bag 시각 0.5 s마다 가장 최근 ego 위치를 snapshot으로 넣습니다(실게임 follow의 `--period-s 0.5`와 같은 주기). 차로 파일(`.left`·`.right` 포함)이 바뀔 때마다 `lanes/`에 사본을 남깁니다. 게임 압축 파일은 읽기만 합니다.
 - planner: `ros2/install`(또는 `--install`로 고른 폴더)의 `planner.exe`를 런처의 `planner_command()` 명령줄 그대로 띄웁니다(`command:=true`). `--switches rules`는 런처의 "교통 규칙" 스위치와 같은 매개변수입니다.
-- 모든 ROS 프로세스는 `ROS_DOMAIN_ID=72`(127.0.0.1 UDP, `bridge/config/fastdds.xml`), 낮은 우선순위(BELOW_NORMAL)로 돕니다. 런처가 쓰는 기본 도메인(42)에는 아무것도 내지 않습니다.
+- 모든 ROS 프로세스는 `ROS_DOMAIN_ID=72`(`--domain-id`로 바꿈, 127.0.0.1 UDP, `bridge/config/fastdds.xml`), 낮은 우선순위(BELOW_NORMAL)로 돕니다. 런처가 쓰는 기본 도메인(42)에는 아무것도 내지 않습니다.
 - planner의 오래됨 판정(교통 0.5 s 등)이 벽시계를 쓰므로 1배속으로 돌립니다.
 
 ## 준비
@@ -71,7 +71,8 @@ pixi run python apps/replay/report.py apps/replay/out/drive2-rules --twin apps/r
 | `--install` | `ros2/install` | 띄울 planner의 colcon install 폴더. 자기 빌드(예: `ros2/install-p18`)를 고르면 그 폴더를 `AMENT_PREFIX_PATH` 맨 앞에, 그 `bin`을 `PATH` 맨 앞에 두고 같은 `ros2 run` 명령줄로 띄움(그 빌드의 `planner.exe`와 `share/.../behavior.xml`, 메시지 DLL). 그 빌드에 `ets2_msgs`가 있으면(`--packages-select ets2_msgs ets2_autonomy`) 이 재생 프로세스 자신(bag 읽기, rclpy, 메시지 클래스)도 그 빌드를 쓰고, `AMENT_PREFIX_PATH`·`CMAKE_PREFIX_PATH`·`COLCON_PREFIX_PATH`·`PATH`·`PYTHONPATH`에서 `ros2/install` 항목을 뺍니다. 그래서 재생 중에도 런처용 빌드가 `ros2/install/bin`의 메시지 DLL을 덮어쓸 수 있습니다(P1-13 전에는 재생 프로세스가 그 DLL을 잡고 있었음). `run.json`의 `install`·`planner_exe`에 남음 |
 | `--no-report` | 끔 | 끝난 뒤 `report.py`를 부르지 않음 |
 | `--mppi` | `off` | `shadow`: 런처의 MPPI 스위치처럼 planner 옆에 MPPI 자식을 띄움. bag의 `/ets2/sensors/config`·`/ets2/vehicle/configuration`(시작 전 마지막 것을 transient local로 먼저)·`/ets2/wheels/state`도 내고, provider 장면 파일은 실게임처럼 180 m. 답은 `mppi.jsonl`(궤적 뺌, 도착 때 나이 `arrive_age_ms`), 자식 기록은 `mppi-<시각>.jsonl.gz`·`.log` |
-| `--perception` | 끔 | 녹화된 라이다 점유도를 냄: `/ets2/perception/blocked_m`(장애물 정지), `--mppi`가 있으면 `/ets2/perception/occupancy`를 `/ets2/perception/occupancy_near` 이름으로. 녹화에는 근거리 격자가 없어 대신 씀(칸 값은 같고, 자차 축 0.5 m 칸을 planner의 지역 지도가 0.25 m 세계 칸으로 옮김) |
+| `--perception` | 끔 | 녹화된 라이다 점유도를 냄: `/ets2/perception/blocked_m`(장애물 정지), `--mppi`가 있으면 근거리 격자. bag에 `/ets2/perception/occupancy_near`가 있으면 그것을 그대로(occupancy 노드는 구독자가 있을 때만 근거리 격자를 만들어, MPPI를 켠 주행의 녹화에만 있음), 없으면 `/ets2/perception/occupancy`를 그 이름으로 대신 냄(칸 값은 같고, 자차 축 0.5 m 칸을 planner의 지역 지도가 0.25 m 세계 칸으로 옮김). `run.json`의 `near_grid`에 쓴 토픽이 남음 |
+| `--domain-id` | 72 | 이 재생과 띄우는 프로세스가 쓰는 ROS 도메인. 다른 재생과 겹치지 않게 바꿈 |
 | `--mppi-python` | 런처의 것 | MPPI 자식을 돌릴 파이썬(기본 `apps/learn/.venv-cuda/Scripts/python.exe`) |
 
 `--seed`가 필요한 까닭: 실게임 provider는 기록이 시작되기 몇 초 전부터 돌아 그때 트럭 위치에서 차로를 시작했습니다. 차로 파일의 `s`와, 앞 거리가 600 m 아래로 줄 때 하는 연장의 시각이 이 시작점에 달려 있고, 처음 1000 m 너머의 event(예: 1500 m 안을 보는 경로 차선 변경)가 planner에 보이는 시각도 따라 바뀝니다. 둘째 주행은 시작점이 기록 첫 위치보다 114 m 뒤라, `--seed none`이면 경로 차선 변경이 약 6 s 늦게 나옵니다.
