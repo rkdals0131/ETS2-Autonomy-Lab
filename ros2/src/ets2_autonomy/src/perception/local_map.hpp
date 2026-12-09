@@ -115,6 +115,10 @@ public:
         }
     }
 
+    // Removes the cells whose centre (x, y) satisfies inside(x, y); returns how many.
+    template<class F> std::size_t forget_if(F&& inside) {
+        return std::erase_if(cells_,[&](const auto& kv) {const auto p=centre(kv.first);return bool(inside(p[0],p[1]));});
+    }
     void clear() {cells_.clear();}
     std::size_t size() const {return cells_.size();}
 

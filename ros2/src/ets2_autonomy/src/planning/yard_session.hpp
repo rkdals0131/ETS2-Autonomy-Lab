@@ -90,7 +90,8 @@
 //           check point (or the rear end) within park_accept_m and park_accept_rad: done; else again
 //           (park_retries), then failed. The trailer stays coupled.
 // LiDAR cells (input lidar_cells, the node's obstacle map of the near grid while it is fresh): blocked in
-// every plan's world (YardWorldExtras::cells) and counted for the free spots.
+// every plan's world (YardWorldExtras::cells) and counted for the free spots. On the frame the trailer
+// becomes coupled the cells inside couple_box are left out and output as forget_cells for the memory to drop.
 // States (status "state"): idle, ready (waiting for the start request), wait_choice, skip_check,
 // planning, executing, replanning, uncoupling, wait_delivery, wait_lane, done, failed, aborted, cancelled,
 // at_marker.
@@ -249,7 +250,7 @@ struct YardSessionSettings {
     double park_accept_m=.9,park_accept_rad=7*std::numbers::pi/180;    // drop the trailer within these
     int park_retries=1;double deliver_wait_s=30;
     double traffic_margin_m=.3,traffic_standing_mps=.3,traffic_radius_m=150;
-    double couple_keep_free_ahead_m=1.0;
+    double couple_keep_free_ahead_m=1.0,couple_keep_free_side_m=.3;
     bool assume_load_trailers=true;
     double same_spot_m=.05,same_spot_rad=.5*std::numbers::pi/180;
     // Delivery by the runtime values (S48, the header): the marker's colour after the park settles for
@@ -372,6 +373,8 @@ struct YardSessionOutput {
     bool uncouple=false;                        // drop the trailer: call Maneuver::uncouple() this frame
     bool press_activate=false;                  // press activate (Enter) once this frame (press_enter_at_marker)
     bool marker_drive=false;                    // the start request would drive to the company's marker now
+    // The trailer just coupled (couple_box): remove the LiDAR memory's cells whose centre is inside it.
+    std::vector<YardBox> forget_cells;
     nlohmann::json status;
     std::vector<std::string> log;
 };
@@ -459,6 +462,10 @@ private:
     }
     void rig_keep_free(const YardSessionInput& in,bool trailer,YardWorldExtras& x) const;
     std::array<double,3> kingpin(const YardSessionInput& in) const;
+    // The job trailer's box at its kingpin with the couple plan's margins (none: its pose unknown).
+    std::optional<YardBox> couple_box(const YardSessionInput& in) const;
+    // The couple box on the frame the trailer becomes coupled, else none.
+    std::optional<YardBox> just_coupled(const YardSessionInput& in);
     std::optional<YardBox> traffic_box(const YardSessionInput& in,const YardTrafficBox& b) const;   // the header's rule; none: not an obstacle
     void traffic_boxes(const YardSessionInput& in,YardWorldExtras& x) const;
 
@@ -509,6 +516,7 @@ private:
     double job_gone_t_=-1e18,trailer_jump_t_=-1e18,delivered_t_=-1e18,job_cancelled_t_=-1e18;bool delivered_auto_=false;
     double auto_park_t_=-1e18,delivered_spot_t_=-1e18;bool prev_auto_park_=false;std::uint32_t prev_delivered_spot_=0;
     std::uint32_t prev_activation_=kYardUnknown,prev_coupling_=kYardUnknown;std::uint8_t prev_marker_=kMarkerUnknown;
+    std::optional<bool> prev_coupled_;
     double choice_t_=-1;int reparks_=0;
     // Plans.
     std::uint64_t plan_id_=0,pending_id_=0,active_plan_id_=0;YardPlanKind plan_kind_=YardPlanKind::Park;double plan_t_=-1e18;
