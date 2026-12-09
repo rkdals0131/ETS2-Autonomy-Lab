@@ -1,6 +1,8 @@
 // LiDAR occupancy over synthetic returns (perception/occupancy.hpp): ground from the lowest
 // returns, obstacles above it, GT vehicles explaining theirs, the columns standing on the ground, the
 // path check against the rig's swept body.
+#include "perception/barrier_arm.hpp"
+#include "perception/local_map.hpp"
 #include "perception/occupancy.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
@@ -108,6 +110,52 @@ TEST(Occupancy,ObstacleOnTheLaneIsBlocked) {
     // The grid: observed road 0, the obstacle 100 (ego-aligned, x fastest; origin 20 m behind, 20 m right).
     const auto at=[&](double u,double v){return r.cells[size_t(int((v+20)/.5))*r.nx+size_t(int((u+20)/.5))];};
     EXPECT_EQ(at(20,5),0);EXPECT_EQ(at(40.1,0),100);EXPECT_EQ(at(-10,0),-1);
+}
+
+// A barrier arm across the lane (perception/barrier_arm.hpp): the pivot 3 m left of the lane at x 30, its
+// forward axis along the lane (yaw 0), the arm 1.0-1.1 m up from y 3 to -2.5 (the side of the lane it closes).
+// Its band: x 29.5..30.5, y -3..3, explained with the GT margin (0.6 m). A pivot 3 m right of the lane reaches
+// to the right, y -3..-9 (-2.4 with the margin): it explains only the arm's last 0.1 m.
+TEST(Occupancy,ABarrierArmIsExplainedByItsBandAndForgottenOnceRaised) {
+    std::vector<Point> arm;
+    for(double y=-2.5;y<=3+1e-9;y+=.1) for(const double x:{29.95,30.05}) for(const double z:{1.0,1.1}) arm.push_back({x,y,z});
+    auto pts=road();pts.insert(pts.end(),arm.begin(),arm.end());
+    block(pts,30,30.4,-4.4,-4,1.5);   // a post beside the lane, outside the band
+    const auto band=perception::arm_band(30,3,0);
+    EXPECT_NEAR(band.x,30,1e-12);EXPECT_NEAR(band.y,0,1e-12);
+    EXPECT_NEAR(analyze(pts).blocked_m,met_at(29.95),1e-9);
+    const auto r=analyze(pts,{band});
+    EXPECT_TRUE(std::isinf(r.blocked_m));
+    for(const auto& q:r.unexplained) EXPECT_LT(q.y,-3.5)<<"only the post: "<<q.x<<","<<q.y;
+    EXPECT_FALSE(r.unexplained.empty());
+    const auto other=analyze(pts,{perception::arm_band(30,-3,0)});
+    EXPECT_NEAR(other.blocked_m,met_at(29.95),1e-9);
+    // Raised: the band's cells of the near grid become road, the post's stay. The maps that remembered the
+    // arm (evidence 4 after six frames) forget it in five frames of 0.1 s: 4 e^(-0.1/30) - 0.5, four times
+    // 1.957, five times 1.450, under 1.5.
+    perception::Params p;p.near_cell=perception::LocalMapSettings{}.cell_m;
+    const control::RigModel rig;
+    auto seen=perception::analyze(pts,0,0,0,{},{},perception::sweep(straight(),0,0,0,NAN,rig),rig.front_m,p);
+    auto raised=seen;
+    perception::clear_cells(raised,{band});
+    const auto& g=raised.near_grid;
+    const auto at=[&](const perception::WorldGrid& w,double x,double y){return w.cells[size_t(std::floor((y-w.origin_y)/w.cell))*size_t(w.nx)+size_t(std::floor((x-w.origin_x)/w.cell))];};
+    EXPECT_EQ(at(seen.near_grid,30.1,.1),100);EXPECT_EQ(at(g,30.1,.1),0);
+    EXPECT_EQ(at(g,29.6,2.9),0);                        // inside the band without a return: road too
+    EXPECT_EQ(at(seen.near_grid,30.1,-4.1),100);EXPECT_EQ(at(g,30.1,-4.1),100);
+    const auto frame=[](const perception::WorldGrid& w) {
+        perception::GridFrame f;f.nx=w.nx;f.ny=w.ny;f.origin_x=w.origin_x;f.origin_y=w.origin_y;f.cell=w.cell;f.cells=w.cells;
+        return f;
+    };
+    perception::LocalObstacleMap map;
+    double t=0;
+    for(int k=0;k<6;++k,t+=.1) map.integrate(frame(seen.near_grid),t);
+    EXPECT_NEAR(map.evidence(30.1,.1,t-.1),4,1e-9);
+    for(int k=0;k<4;++k,t+=.1) map.integrate(frame(g),t);
+    EXPECT_NEAR(map.evidence(30.1,.1,t-.1),1.957,1e-3);EXPECT_TRUE(map.obstacle(30.1,.1,t-.1));
+    map.integrate(frame(g),t);
+    EXPECT_NEAR(map.evidence(30.1,.1,t),1.450,1e-3);EXPECT_FALSE(map.obstacle(30.1,.1,t));
+    EXPECT_TRUE(map.obstacle(30.1,-4.1,t));
 }
 
 TEST(Occupancy,GtVehicleExplainsItsReturns) {

@@ -7,8 +7,8 @@
 //   window's far edge, 0.32 m at 8 %, 0.4 m at 10 %; two tiles would be 0.48 m at 8 %).
 // - A return min_height..max_height above that ground is an obstacle point (max_height: the rig's
 //   4.0 m plus a margin; bridges and gantries above), within ground_band of it observed road.
-// - Points on the truck and its trailer are dropped; an obstacle point inside a GT vehicle
-//   (plus margin) is explained by it.
+// - Points on the truck and its trailer are dropped; an obstacle point inside a GT vehicle or a GT
+//   barrier arm's band (perception/barrier_arm.hpp; plus margin) is explained by it.
 // - Columns: an unexplained point counts only when the lowest return above ground_band in its grid
 //   cell is at most ground_reach_m up (a thing standing on the ground: posts, vehicles, people, an arm
 //   across the lane). A column whose lowest return is higher hangs over clearance left free below it
@@ -288,6 +288,22 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
             if(along[i+p.min_points-1]-along[i]<=p.cluster_m) {r.blocked_m=along[i];break;}
     }
     return r;
+}
+
+// The cells of both grids whose centre lies inside one of the boxes become observed road (0), whatever
+// the returns there: ground that GT says is free (the band under a raised barrier arm), so a map that
+// remembers obstacles (local_map.hpp) lets them go also where the LiDAR does not see the ground.
+inline void clear_cells(Result& r,const std::vector<Box>& boxes) {
+    if(boxes.empty()) return;
+    const auto inside=[&](double x,double y) {return std::any_of(boxes.begin(),boxes.end(),[&](const Box& b){return b.contains(x,y);});};
+    const double c=std::cos(r.yaw),s=std::sin(r.yaw);
+    for(int j=0;j<r.ny;++j) for(int i=0;i<r.nx;++i) {
+        const double u=(i+.5)*r.cell,v=(j+.5)*r.cell;
+        if(inside(r.origin_x+u*c-v*s,r.origin_y+u*s+v*c)) r.cells[size_t(j)*r.nx+i]=0;
+    }
+    auto& g=r.near_grid;
+    for(int j=0;j<g.ny;++j) for(int i=0;i<g.nx;++i)
+        if(inside(g.origin_x+(i+.5)*g.cell,g.origin_y+(j+.5)*g.cell)) g.cells[size_t(j)*size_t(g.nx)+size_t(i)]=0;
 }
 
 } // namespace perception

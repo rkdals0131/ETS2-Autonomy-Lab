@@ -1,7 +1,9 @@
-// LiDAR occupancy fused with GT traffic (plan stage 5, perception/occupancy.hpp), 10 Hz:
+// LiDAR occupancy fused with GT traffic and GT barriers (plan stage 5, perception/occupancy.hpp), 10 Hz:
 // - /ets2/perception/occupancy (OccupancyGrid, world, ego-aligned 120 x 40 m, 0.5 m): -1
-//   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle
-//   explains, 100 one it does not;
+//   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle or a
+//   GT barrier arm's band explains, 100 one they do not; the band of an arm the game has raised
+//   (opening, open; /ets2/ground_truth/semaphores) 0, so the zone detour's and the planner's maps
+//   (perception/local_map.hpp) forget the arm also where the LiDAR does not see the ground;
 // - /ets2/perception/occupancy_near (OccupancyGrid, world-aligned, built only while it has subscribers):
 //   the same values in the near window (perception/occupancy.hpp Params::near_*), in the cells of the
 //   zone detour's local map (perception/local_map.hpp), -1 outside that window;
@@ -20,11 +22,13 @@
 // on, so without LiDAR this node publishes NaN and costs nothing in the game.
 #include "control/node_spin.hpp"
 #include "control/path_following.hpp"
+#include "perception/barrier_arm.hpp"
 #include "perception/lidar_input.hpp"
 #include "perception/local_map.hpp"
 #include "perception/occupancy.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
+#include <ets2_msgs/msg/semaphore_state.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
@@ -147,6 +151,9 @@ int main(int argc,char** argv) {
         auto trs=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/trailer/pose",rclcpp::QoS(1),
             PoseCallback([&](geometry_msgs::msg::PoseStamped::SharedPtr m){trailer=std::move(m);trailer_time=Clock::now();}));
         auto ts=node->create_subscription<ets2_msgs::msg::TrafficState>("/ets2/ground_truth/traffic",rclcpp::QoS(1),[&](ets2_msgs::msg::TrafficState::SharedPtr m){traffic=std::move(m);traffic_time=Clock::now();});
+        ets2_msgs::msg::SemaphoreState::SharedPtr semaphores;Clock::time_point semaphores_time{};
+        auto ss=node->create_subscription<ets2_msgs::msg::SemaphoreState>("/ets2/ground_truth/semaphores",rclcpp::QoS(1),
+            [&](ets2_msgs::msg::SemaphoreState::SharedPtr m){semaphores=std::move(m);semaphores_time=Clock::now();});
         auto as=node->create_subscription<ets2_msgs::msg::AssistState>("/ets2/drive/assist",rclcpp::QoS(10),[&](ets2_msgs::msg::AssistState::SharedPtr m) {
             if(m->truck_front_m>0) truck_front=m->truck_front_m;
         });
@@ -187,6 +194,22 @@ int main(int argc,char** argv) {
                     objects.push_back(perception::moved({traffic->x[i],traffic->y[i],traffic->yaw[i],traffic->length_m[i],traffic->width_m[i]},
                                                         i<traffic->speed_mps.size()?traffic->speed_mps[i]:0,dt,spread));
             }
+            // GT barrier arms: their bands explained whatever the state (the planner's barrier stop acts on a
+            // closed arm), and cleared once raised.
+            std::vector<perception::Box> raised;
+            if(semaphores && semaphores->available && now-semaphores_time<=500ms) {
+                const perception::Params grid;
+                const double grid_reach_m=std::hypot(std::max(grid.behind,grid.ahead),grid.side)+perception::BarrierArm{}.reach_m;
+                const auto& m=*semaphores;
+                const size_t n=std::min({m.kind.size(),m.x.size(),m.y.size(),m.yaw.size(),m.state.size()});
+                for(size_t i=0;i<n;++i) {
+                    if(m.kind[i]!=ets2_msgs::msg::SemaphoreState::KIND_BARRIER || m.state[i]>perception::barrier_state::open) continue;
+                    if(!std::isfinite(m.x[i]) || !std::isfinite(m.y[i]) || !std::isfinite(m.yaw[i]) || std::hypot(m.x[i]-p.x,m.y[i]-p.y)>grid_reach_m) continue;
+                    const auto band=perception::arm_band(m.x[i],m.y[i],m.yaw[i]);
+                    objects.push_back(band);
+                    if(perception::arm_raised(m.state[i])) raised.push_back(band);
+                }
+            }
             if(!path_file.empty() && now>=next_lane) {
                 next_lane=now+1s;
                 std::error_code error;
@@ -207,6 +230,7 @@ int main(int argc,char** argv) {
             perception::Params params;
             if(near_pub->get_subscription_count()>0) params.near_cell=perception::LocalMapSettings{}.cell_m;
             auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,body,rig.front_m,params);
+            perception::clear_cells(r,raised);
             nav_msgs::msg::OccupancyGrid grid;
             grid.header.stamp=rclcpp::Time(int64_t(cloud_t*1e9));grid.header.frame_id="world";
             grid.info.resolution=float(r.cell);grid.info.width=uint32_t(r.nx);grid.info.height=uint32_t(r.ny);
