@@ -1,9 +1,10 @@
 // LiDAR occupancy fused with GT traffic and GT barriers (plan stage 5, perception/occupancy.hpp), 10 Hz:
 // - /ets2/perception/occupancy (OccupancyGrid, world, ego-aligned 120 x 40 m, 0.5 m): -1
 //   unknown, 0 observed road, 30 overhead (hanging, not counted), 60 an obstacle a GT vehicle or a
-//   GT barrier arm's band explains, 100 one they do not; the band of an arm the game has raised
-//   (opening, open; /ets2/ground_truth/semaphores) 0, so the zone detour's and the planner's maps
-//   (perception/local_map.hpp) forget the arm also where the LiDAR does not see the ground;
+//   raised GT barrier arm's band explains, 100 one they do not (a closed or closing arm too); the band
+//   of an arm the game has raised (opening, open; /ets2/ground_truth/semaphores) 0, so the zone
+//   detour's and the planner's maps (perception/local_map.hpp) forget the arm also where the LiDAR
+//   does not see the ground;
 // - /ets2/perception/occupancy_near (OccupancyGrid, world-aligned, built only while it has subscribers):
 //   the same values in the near window (perception/occupancy.hpp Params::near_*), in the cells of the
 //   zone detour's local map (perception/local_map.hpp), -1 outside that window;
@@ -194,8 +195,7 @@ int main(int argc,char** argv) {
                     objects.push_back(perception::moved({traffic->x[i],traffic->y[i],traffic->yaw[i],traffic->length_m[i],traffic->width_m[i]},
                                                         i<traffic->speed_mps.size()?traffic->speed_mps[i]:0,dt,spread));
             }
-            // GT barrier arms: their bands explained whatever the state (the planner's barrier stop acts on a
-            // closed arm), and cleared once raised.
+            // GT barrier arms: a raised arm's band explained and cleared; a closed or closing arm stays an obstacle.
             std::vector<perception::Box> raised;
             if(semaphores && semaphores->available && now-semaphores_time<=500ms) {
                 const perception::Params grid;
@@ -203,11 +203,11 @@ int main(int argc,char** argv) {
                 const auto& m=*semaphores;
                 const size_t n=std::min({m.kind.size(),m.x.size(),m.y.size(),m.yaw.size(),m.state.size()});
                 for(size_t i=0;i<n;++i) {
-                    if(m.kind[i]!=ets2_msgs::msg::SemaphoreState::KIND_BARRIER || m.state[i]>perception::barrier_state::open) continue;
+                    if(m.kind[i]!=ets2_msgs::msg::SemaphoreState::KIND_BARRIER || !perception::arm_raised(m.state[i])) continue;
                     if(!std::isfinite(m.x[i]) || !std::isfinite(m.y[i]) || !std::isfinite(m.yaw[i]) || std::hypot(m.x[i]-p.x,m.y[i]-p.y)>grid_reach_m) continue;
                     const auto band=perception::arm_band(m.x[i],m.y[i],m.yaw[i]);
                     objects.push_back(band);
-                    if(perception::arm_raised(m.state[i])) raised.push_back(band);
+                    raised.push_back(band);
                 }
             }
             if(!path_file.empty() && now>=next_lane) {
