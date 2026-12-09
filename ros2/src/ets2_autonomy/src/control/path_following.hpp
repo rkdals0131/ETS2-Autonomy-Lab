@@ -33,9 +33,10 @@ struct LanePath {
     // route_side, route_misses): the lane's rank from the left and the lane count at the file's start
     // (lane_rank, lane_count; -1 without), where they change along the path ("lanes" events), and
     // where the route's exit is out of this lane's reach ("route_lane_mismatch" events: the ranks
-    // that reach it, this lane's rank there). s: the provider's path s, as start_s.
+    // that reach it, this lane's rank there, and the junction and its exit node: "" without). s: the
+    // provider's path s, as start_s.
     struct LaneCount {double s;int rank,count;};
-    struct RouteNeed {double s;std::vector<int> lanes_ok;int lane;double leave_s=NAN;};
+    struct RouteNeed {double s;std::vector<int> lanes_ok;int lane;double leave_s=NAN;std::string prefab,exit_node;};
     int lane_rank=-1,lane_count=-1;
     std::vector<LaneCount> lane_counts;
     std::vector<RouteNeed> route_needs;
@@ -249,7 +250,8 @@ private:
                 if(rank>=0 && count>0) lane_counts.push_back({s,rank,count});
             } else if(type=="route_lane_mismatch") {
                 const double leave_s=e.contains("leave_s") && e.at("leave_s").is_number()?e.at("leave_s").get<double>():s;
-                RouteNeed need{s,{},integer(e,"lane"),leave_s};
+                const auto text=[&e](const char* key) {return e.contains(key) && e.at(key).is_string()?e.at(key).get<std::string>():std::string();};
+                RouteNeed need{s,{},integer(e,"lane"),leave_s,text("prefab"),text("exit_node")};
                 if(e.contains("lanes_ok") && e.at("lanes_ok").is_array())
                     for(const auto& k:e.at("lanes_ok")) if(k.is_number_integer()) need.lanes_ok.push_back(k.get<int>());
                 route_needs.push_back(std::move(need));

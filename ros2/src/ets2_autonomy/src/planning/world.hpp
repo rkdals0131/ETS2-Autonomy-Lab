@@ -579,20 +579,24 @@ inline bool route_lanes_hold(const LanePath& lane,double from,double to) {
     return true;
 }
 
-inline double route_miss_m(const LanePath& lane,double s,double range) {
+struct RouteMiss {double ahead=INFINITY;const LanePath::RouteNeed* need=nullptr;};
+inline RouteMiss route_miss(const LanePath& lane,double s,double range) {
     for(const auto& need:lane.route_needs) {
         const double end_s=std::isfinite(need.leave_s)?need.leave_s:need.s;
         const double ahead=end_s-s;
-        if(ahead>=0 && ahead<=range && !need.lanes_ok.empty()) return ahead;
+        if(ahead>=0 && ahead<=range && !need.lanes_ok.empty()) return {ahead,&need};
     }
-    return INFINITY;
+    return {};
+}
+inline bool same_exit(const LanePath::RouteNeed* a,const LanePath::RouteNeed* b) {
+    return a && b && !a->prefab.empty() && !a->exit_node.empty() && a->prefab==b->prefab && a->exit_node==b->exit_node;
 }
 inline bool route_allows(const World& w,int side,double range=1500) {
     const auto& lane=w.side(side);
     if(!lane || lane->points.size()<2) return true;
-    const double there=route_miss_m(*lane,lane->start_s+lane->project(w.x,w.y).s,range);
-    const double here=w.lane?route_miss_m(*w.lane,w.path_s,range):INFINITY;
-    return !(there<here);
+    const auto there=route_miss(*lane,lane->start_s+lane->project(w.x,w.y).s,range);
+    const auto here=w.lane?route_miss(*w.lane,w.path_s,range):RouteMiss{};
+    return same_exit(there.need,here.need) || !(there.ahead<here.ahead);
 }
 
 inline int route_side(const World& w,double range=1500) {

@@ -719,6 +719,16 @@ TEST(BehaviorTree,RouteAllowsNoLaneThatMissesTheExitSooner) {
     EXPECT_TRUE(planning::route_allows(w,-1));
     w.left->route_needs={{2000,{1},0}};w.lane->route_needs.clear();   // beyond the range
     EXPECT_TRUE(planning::route_allows(w,-1));
+    // A game recording's provider events: the followed lane (rank 2 of 3) and the one on its left (rank 1)
+    // both miss the route's exit to rank 0 at one junction, the truck 0.00-0.01 m nearer it on either file.
+    const std::string prefab="4cd14de4bde6b34a",exit="4cd14de849a6b9e9";
+    w.lane->route_needs={{800,{0},2,800,prefab,exit}};
+    w.left->route_needs={{799.99,{0},1,799.99,prefab,exit}};
+    EXPECT_TRUE(planning::route_allows(w,-1));
+    w.route={{800,{0},2,800}};
+    EXPECT_EQ(planning::route_side(w),-1);
+    w.left->route_needs={{799.99,{0},1,799.99,"4cd14de498e6b32b",exit}};   // another junction's: nearer
+    EXPECT_FALSE(planning::route_allows(w,-1));
 }
 
 TEST(BehaviorTree,RouteSideBlocksPrematureExitLaneAndUsesLeaveS) {
