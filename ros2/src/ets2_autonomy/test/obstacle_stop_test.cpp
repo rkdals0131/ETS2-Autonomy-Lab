@@ -250,10 +250,10 @@ TEST(ObstacleStop,TheFalseStopsAgainstTheSweptBodyAndTheColumns) {
 }
 
 // The same seven through the obstacle stop: none is in a low-speed zone (the planner had no barrier, the route's
-// end was 722 m on at 21:53:50, the nearest company yard 188 m from A and more from the others), so a stop that
-// is still made is shown and logged only and takes no part in the stop point. C (45.8 km/h) and F (40.8) are
-// also above 30 km/h.
-TEST(ObstacleStop,NoFalseStopActsOutsideTheZones) {
+// end was 722 m on at 21:53:50, the nearest company yard 188 m from A and more from the others), and C (45.8
+// km/h) and F (40.8) were above 30 km/h. The stop acts at any speed and outside the zones, false stops
+// included: one still made is shown only when its line is out of reach.
+TEST(ObstacleStop,TheFalseStopsActWhereverTheLineIsReachable) {
     for(const std::string name:{"A","B","C","D","E","F","G"}) {
         const auto c=load_case(name);
         const double blocked=analyze_case(c).blocked_m;
@@ -265,11 +265,10 @@ TEST(ObstacleStop,NoFalseStopActsOutsideTheZones) {
             ctx.w.t=k*.1;ctx.w.path_s=ctx.w.lane->project(0,0).s;ctx.w.blocked_m=blocked;
             ctx.zones=planning::zone_map(ctx.w,ctx.yards,ctx.zone_settings);
             ctx.obstacle_stop=planning::obstacle_stop(ctx.w,ctx.obstacle_settings,ctx.obstacle_stop,ctx.zones);
-            EXPECT_FALSE(ctx.obstacle_acts()) << name << " " << k;
-            EXPECT_NE(ctx.stop_in_force().reason,stop_reason::obstacle) << name;
+            if(ctx.obstacle_stop.stop) EXPECT_TRUE(ctx.obstacle_acts() || ctx.obstacle_stop.shown_why.rfind("needs ",0)==0) << name << " " << ctx.obstacle_stop.shown_why;
+            EXPECT_EQ(ctx.stop_in_force().reason==stop_reason::obstacle,ctx.obstacle_acts()) << name;
         }
         EXPECT_EQ(ctx.obstacle_stop.stop,std::isfinite(blocked)) << name;
-        if(ctx.obstacle_stop.stop) EXPECT_EQ(ctx.obstacle_stop.shown_why,"outside the low-speed zones") << name;
     }
 }
 

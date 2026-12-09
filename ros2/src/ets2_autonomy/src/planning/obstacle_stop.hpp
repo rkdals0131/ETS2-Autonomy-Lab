@@ -17,9 +17,9 @@
 //   farthest first point plus still_m). It ends after clear_s of ticks with LiDAR that do not (a tick
 //   without LiDAR restarts that count), after unknown_s without LiDAR, or once the front bumper is
 //   still_m past the obstacle.
-// Acting on it (acts; else the stop is shown and logged only, shown_why says why): with zones_only, the
-// obstacle's place in a low-speed zone (low_speed_zone.hpp), the truck at most max_speed_mps and the
-// line reachable at max_decel_mps2 (signal_stop.hpp's stop_decel_mps2 with stop_margin_m). Checked every
+// Acting on it (acts; else the stop is shown and logged only, shown_why says why): the line reachable at
+// max_decel_mps2 (signal_stop.hpp's stop_decel_mps2 with stop_margin_m), at any speed and in or out of the
+// low-speed zones (zone: the zone of the obstacle's place, low_speed_zone.hpp, "" none). Checked every
 // tick until it acts; once acting it acts until the stop ends.
 // The driver's throttle (World::driver_throttle) ends a stop at once and releases its obstacle
 // (released): no stop for a candidate up to the obstacle (its farthest first point plus still_m) until
@@ -43,12 +43,7 @@ struct ObstacleStopSettings {
     double confirm_s=1,still_m=3,line_before_m=3;
     double clear_s=2,unknown_s=3;
     double bumper_m=1,rejoin_m=3;
-    // Where it acts (the header). max_speed_mps: an obstacle seen 41 m ahead of the reference point (as the
-    // port entrance's was) leaves room for confirm_s plus 0.4 s of LiDAR, occupancy and planner ticks, then
-    // drive_speed's 1.5 m/s^2 stop ramp to its stop_margin_m before a line line_before_m short of it, up to
-    // 8.5 m/s.
-    bool zones_only=true;
-    double max_speed_mps=30/3.6,max_decel_mps2=2.5,stop_margin_m=2;
+    double max_decel_mps2=2.5,stop_margin_m=2;
     double stand_mps=.1,move_mps=.5;
 };
 
@@ -60,7 +55,7 @@ struct ObstacleStopDecision {
     double obstacle_m=NAN;           // front bumper to obstacle_s
     std::string reason;              // while stopping: why; "" otherwise
     std::string ended;               // the tick a stop ended: why
-    // While stopping: whether it acts on the stop, the zone it is in (acting), why it is shown only (not acting).
+    // While stopping: whether it acts on the stop, the zone the obstacle is in ("" none), why it is shown only (not acting).
     bool acts=false;std::string zone,shown_why;
     // The candidate: blocked on every tick since `since`, its first points within [lo, hi].
     double since=NAN,lo=NAN,hi=NAN;

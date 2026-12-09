@@ -749,9 +749,9 @@ int main(int argc,char** argv) {
                 std::cout<<std::fixed<<std::setprecision(1)<<"Obstacle on the lane: "<<o.obstacle_m<<" m ahead of the front bumper (s="<<o.obstacle_s
                          <<"), blocked for "<<c.obstacle_settings.confirm_s<<" s within "<<o.far_s-o.obstacle_s<<" m; stop line "<<o.distance_m<<" m ahead at "
                          <<std::max(0.0,w.speed)*3.6<<" km/h, needs "<<planning::debug::stop_decel(o.distance_m,w.speed,c.signal_settings.stop_margin_m)<<" m/s^2"
-                         <<(o.acts?"; stopping ("+o.zone+")":"; shown only ("+o.shown_why+")")<<(c.obstacles?"":" [obstacle_stop off]")<<std::defaultfloat<<std::endl;
+                         <<(o.acts?"; stopping ("+(o.zone.empty()?std::string("outside the zones"):o.zone)+")":"; shown only ("+o.shown_why+")")<<(c.obstacles?"":" [obstacle_stop off]")<<std::defaultfloat<<std::endl;
             else if(o.stop && o.acts && !said_obstacle_acts)
-                std::cout<<std::fixed<<std::setprecision(1)<<"Obstacle stop acts now ("<<o.zone<<"): stop line "<<o.distance_m<<" m ahead at "<<std::max(0.0,w.speed)*3.6
+                std::cout<<std::fixed<<std::setprecision(1)<<"Obstacle stop acts now ("<<(o.zone.empty()?"outside the zones":o.zone)<<"): stop line "<<o.distance_m<<" m ahead at "<<std::max(0.0,w.speed)*3.6
                          <<" km/h"<<std::defaultfloat<<std::endl;
             else if(!o.ended.empty()) std::cout<<"Obstacle stop ended: "<<o.ended<<std::endl;
             said_obstacle_acts=c.obstacle_stop.stop && c.obstacle_stop.acts;

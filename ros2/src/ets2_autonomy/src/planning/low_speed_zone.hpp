@@ -155,8 +155,8 @@ inline LowSpeedZone low_speed_zone(const ZoneMap& m,double s,double x,double y) 
     if(std::isfinite(s)) for(const auto& z:m.spans) if(s>=z.from_s && s<=z.to_s) out.end_s=std::isfinite(out.end_s)?std::max(out.end_s,z.to_s):z.to_s;
     return out;
 }
-// drive_speed's, without the map: forced (every place a zone), or the planner's obstacle stop in force, which
-// it puts in force only with its obstacle in a zone of the planner's map (obstacle_stop.hpp's acts).
+// drive_speed's, without the map: forced (every place a zone), or the planner's obstacle stop in force (which
+// the planner puts in force wherever its line is reachable, obstacle_stop.hpp).
 inline LowSpeedZone low_speed_zone_from_stop(bool forced,bool obstacle_stop_in_force) {
     return {forced || obstacle_stop_in_force,NAN};
 }

@@ -89,7 +89,7 @@ struct Context {
     StopSignDecision stop_sign;
     bool stop_signs=false;
     // Obstacles on the lane (obstacle_stop.hpp), as the lights; obstacle_emergency: ObstacleAhead held last tick.
-    // The stop takes part only while it acts (ObstacleStopDecision::acts: in a low-speed zone, slow enough).
+    // The stop takes part only while it acts (ObstacleStopDecision::acts: its line reachable).
     ObstacleStopSettings obstacle_settings;
     ObstacleStopDecision obstacle_stop;
     bool obstacles=false,obstacle_emergency=false;
