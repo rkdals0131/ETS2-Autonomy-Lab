@@ -647,25 +647,11 @@ docs/43의 회전 충돌 판단(계약 C9, `drive_speed`의 `turn_conflicts`)을
   - `encroach`: `out_m`(자기 차로 띠 밖 최대, 트랙터·트레일러 따로), `others_m`(남의 차로 띠 안으로 들어간 최대; 같은 높이, 6 m 안), `oncoming_m`(그 가운데 방향이 120°보다 다른 차로), `others_s`, `t_in`·`t_out`, 따르는 차로 기준 값(`lane_tractor_out_m`, `lane_trailer_out_m`, `error_max_m`: 추적 오차), 남의 공간에 있는 동안 가장 가까운 AI 상자 거리(`min_distance_m`, `distance_ai`), 같은 자리를 자차 점과 AI 상자가 지난 시각 차의 최소(`time_gap_s`, 상자를 길이 방향 2 m·옆 0.5 m 키운 값 `time_gap_grown_s`), 키운 상자가 1 s 안에 덮은 0.1 s 표본 수(`inside_margin`), C9의 계획 값(`planned_out_m`: 그 구간 EgoSweep들의 `out_m` 최대, `planned_others_m`: 남의 공간 안 최대)과 차이(`out_over_planned_m`, `others_over_planned_m`).
   - `ai_for_ego`: 그 회전 동안(끝 뒤 8 s까지) 자차 때문에 줄이거나 선 AI 사건 수, 선 수, 최대 감속, 2 m/s² 넘은 수. `ego_waits`: 그 동안의 자차 정지(이유, 길이 `duration_s`). `wait_s`, `conflict_wait_s`("turn conflict" 정지만), `deadlocks`. `c9`: `turn_conflicts`일 때 계획이 바뀐 시각과 계획·단계·차(`plans`), 가장 긴 대기, 접근(creep) 수, 마지막 C9-5 기록.
 - **`ai_for_ego`**(실행 전체): AI 차의 `for_ego`(1 자차가 그 차로 앞에, 2 자차 상자가 길에, 3 예측 상자, 4 정지선에서 "ego", 5 정지선에서 자차에게 양보 "yield 0")가 2 이상이고 줄이거나 서 있던 구간마다 사건 하나(1 s 끊기면 새 사건): 수, 선 수, 줄인 수, 최대 감속, 2 m/s² 넘은 수, 놓은 차 수, 목록 40개.
-- **`deadlocks`**: 자차가 어떤 AI 차 때문에(ACC 앞차, planner 교차로 양보의 차, C9의 차) 10 s 넘게 서 있고 그 차도 자차 때문에 10 s 넘게 서 있는 경우(서로 기다림). 자차가 기다리는 차가 바뀌었다가 돌아오면 새 사건으로 셉니다. 그래서 `turn_scenes.py summary`는 사건 수(`deadlocks`)와 함께 교착이 있었던 실행 수(`deadlock_runs`), 실행별 차 수의 합(`deadlock_pairs`)도 냅니다. S54에서 풀린 것(끝별)과 끝까지 안 풀린 것으로 나눴습니다(아래 "S54" 절).
+- **`deadlocks`**: 자차가 어떤 AI 차 때문에(ACC 앞차, planner 교차로 양보의 차, C9의 차) 10 s 넘게 서 있고 그 차도 자차 때문에 10 s 넘게 서 있는 경우(서로 기다림). 자차가 기다리는 차가 바뀌었다가 돌아오면 새 사건으로 셉니다. S54에서 풀린 것(끝별)과 끝까지 안 풀린 것으로 나눴습니다(아래 "S54" 절).
 - **`cost_ms.prediction`**, **`prediction_cost`**(`calls`, `p99_ms`, `max_ms`): 결정을 내린 구간의 C9 기록이 새로 만들어질 때마다 그 기록의 `cost_ms`. 모든 구간의 C9 시간은 `cost_ms.junction_turns`에 들어 있습니다.
 - `episode.jsonl`의 `c9`(`turn_conflicts`일 때만): [구간, 계획, 대기선까지 provider 거리, 상한, creep, 차, 단계, ACC에 준 대기선까지 앞범퍼 거리].
 
-### 장면 (`python/turn_scenes.py`)
-
-```powershell
-# 연구 사례 띠(provider 실행만, SD 캐시는 사본)
-py -3 -I apps/sim/python/turn_scenes.py strips --sdmap-cache <sdmap-cache.bin 사본>
-# 계획 세 개(apps/sim/out/batch-s51)
-py -3 -I apps/sim/python/turn_scenes.py plan
-# C9 헤더가 든 빌드 하나로 전(--junction-paths)과 후(--junction-paths --turn-conflicts)를 한 개씩 동시에, 요약과 비교까지
-py -3 -I apps/sim/python/turn_scenes.py both --exe <sim_city.exe> --out <폴더>
-# 빌드 둘(예: C9 전 L3의 빌드와 C9 L3의 빌드)로 나눠 돌릴 때: run을 한 개씩 동시에, 그다음 summary와 compare
-py -3 -I apps/sim/python/turn_scenes.py run --set before --jobs 1 --exe <전 빌드> --out <폴더>/before
-py -3 -I apps/sim/python/turn_scenes.py run --set after --jobs 1 --exe <후 빌드> --out <폴더>/after
-py -3 -I apps/sim/python/turn_scenes.py summary --out <폴더>/after
-py -3 -I apps/sim/python/turn_scenes.py compare --before <폴더>/before --after <폴더>/after
-```
+### 장면
 
 - `plan-narrow.json`(48): S47의 좁은 회전 여섯(t27n0, t30n0, t8n0, t1n0, t34n0, t24n0: 모두 `no_vehicles` 길)에 `plan-same.json`의 인자 그대로, 출구 길의 맞은편 차로에 차 하나를 놓습니다. 그 차로가 교차로에 닿는 점에서 앞범퍼가 40 m 안에 오면 20·50·80·110 m 뒤에 30 km/h로. 시드는 그 실행의 것과 3.
 - `plan-research.json`(30): `research/junction_turn/out/cases.csv`의 3 m 길 사례 셋. 사례와 이 띠들의 3 m 차로(S42–S51 띠의 149개)는 C1에서 모두 `no_vehicles`입니다(게임 AI가 다니지 않음). 그래서 3 m 길에서 AI가 다니는 4.5 m `local` 길로 나가는 몽펠리에 `narrow_x_r1_minim_t`의 우회전 02R(반경 3.5 m, 사례 가운데 가장 좁음)과 좌회전 01L, 그리고 양쪽이 3 m인 하노버 `minim_t` 10R(놓은 차만)을 골랐습니다. C1 띠는 자기 길의 반대 방향 차로를 넣지 않으므로, 각 회전을 그 교차로를 다른 쪽으로 지나는 띠의 회전 이탈로 만듭니다(출구 길의 교차로로 오는 차로가 그 띠의 들어오는 곁가지). 02R의 출구 곁가지는 83 m 뒤 플레이어만 막는 벽("dead end")에서 끝나 `lane_end`로 끝납니다. 시드 1·2마다 놓지 않은 실행 하나와 위와 같은 네 가지.
@@ -739,19 +725,6 @@ S56이 게임 1.62.3.3의 AI 반응을 읽은 것(`research/ai_reaction/README.m
 
 ### 도구
 
-```powershell
-# 기본 provider가 f5cd50b이므로 S53 뒤에는 --provider로 12bd984를 줍니다
-py -3 -I apps/sim/python/turn_scenes.py run --set before|after|line --jobs 1 --exe <sim_city.exe> --out <폴더> --provider apps/sim/out/provider-12bd984/map_lane_provider.dll `
-  [--only narrow] [--sim-args "--ai-ego-timing s47 --ai-stop-short 0"]
-py -3 -I apps/sim/python/turn_scenes.py summary --out <폴더>
-py -3 -I apps/sim/python/turn_scenes.py identity --a <폴더 A> --b <폴더 B> [--only narrow,research]
-py -3 -I apps/sim/python/turn_scenes.py table --col 옛off=<폴더> --col 새off=<폴더> ...
-```
-
-- `run --set line`: `--junction-paths --turn-conflicts --turn-predictor line`. `--sim-args`: 모든 실행에 붙일 인자. 실행이 끝날 때마다 `samples.jsonl`을 지웁니다(`city_batch.py run --drop-samples`). 모으기 배치는 표본이 필요하므로 이 옵션을 쓰지 않습니다.
-- `summary`의 새 칸: `deadlocks_never`, `deadlock_runs_never`, `deadlock_ends`, `ai_releases`, `ai_short_stops`, `ai_forced`, `span_cost_p99_ms`·`span_cost_max_ms`(실행별 `every_span`의 중앙값/최대), `inside_s`.
-- `identity`: 이름이 같은 실행끼리 `metrics.json`, `decisions.jsonl`, `episode.jsonl(.gz)`를 비교합니다. 벽시계 값(`wall_s`, `realtime_factor`, `cost_ms`, `prediction_cost`, `provider_start_ms`, `planner_lane_loads`, `wall`, `_ms`로 끝나는 키)과 한쪽에만 있는 키(S54의 새 칸), "deadlock ended" event는 뺍니다.
-- `table`: S52의 표(`table3.py`) 모양으로 묶음마다 한 칸, 계획마다 한 표를 냅니다.
 - `city_batch.py plan --common-args "<인자>"`: 모든 실행에 붙일 인자(모으기 계획의 `--junction-paths --turn-conflicts`).
 
 ### 결과 (2026-12-05, `%TEMP%/s54/final`, 끝나지 못함)
@@ -1200,7 +1173,6 @@ pixi run python apps/sim/python/profile_chain.py measure --exe <빌드>/sim_city
 | `python/city_signal_plans.py`, `python/city_render.py` | 기록의 신호 시간표, 그림(`apps/learn/.venv-cuda`의 mcap·matplotlib) |
 | `python/city_strips.py` | S42: 경로 파일을 따라 띠 만들기(자르기, provider `--export-lane-graph --route`, 덤프, 차로별 출발 자세), 경로 없이 만든 띠의 경로 파일과 회전 이탈 경로(C1과 덤프로) |
 | `python/city_batch.py` | S42: 띠·시드·옵션 목록(plan), 병렬 실행(run: 기본 2개, 낮은 우선순위, 끝난 것 건너뜀), 요약(summary: 끝 이유, 실시간 대비, 차선 변경 줄); S54: `plan --common-args`, `run --drop-samples` |
-| `python/turn_scenes.py` | S51: 연구 사례 띠, 좁은 회전 장면 계획(맞은편 차 놓기), 전후 실행(`run`, `both`), 회전 요약과 비교; S54: `run --set line`, `--sim-args`, `identity`, `table`, 교착·AI 대기·C9 시간 요약 |
 | `python/test_city_strips.py` | S42: 위 두 도구의 시험(합성 띠, 게임·provider 없음). ctest 이름 `StripTools` |
 | `python/traj_policy.py`, `python/closed_loop.py` | S91: `--traj-policy`의 정책(replay, route_cv, rule_stop, net), 닫힌 고리 평가의 계획·실행·요약; S93–S94: `dagger`(`--handover`, `--seed-offset`), `plan --policy-args`, `run --cwd`, 계획의 `dir`; 정책·실행 시간 기록; `mppi`(도로 일반 MPPI, `--set`), `plan --mppi-args`, `--policy-sim-args` |
 | `python/profile_chain.py`, `python/test_profile_chain.py` | 닫힌 고리·DAgger 사슬의 실행 시간 표(`runs`, `train`, `cache`, `forward`)와 고정 작업량 측정(`measure`, 게임이 꺼져 있을 때) |

@@ -8,6 +8,6 @@ report. Run from apps/learn:
 
     .venv-cuda/Scripts/python -m traj --help
 
-Stage A (model.py, bc.py, sweep.py) is untouched; this package only borrows model._Block (the
+Stage A (model.py, bc.py) is untouched; this package only borrows model._Block (the
 attention layer written out for the ONNX export) and devices.py.
 """

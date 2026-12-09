@@ -35,8 +35,7 @@ SIZES = ("10k", "30k", "100k", "300k", "1m")
 SIZE_TARGETS = {"10k": 10_000, "30k": 30_000, "100k": 100_000, "300k": 300_000, "1m": 1_000_000}
 SLOT_COUNT = C.OBS_LANES * C.OBS_SLOTS_PER_LANE
 
-# Arguments per structure and size; actor-path parameter counts in the comments (test_learn checks
-# they stay within 10 % of the target).
+# Arguments per structure and size; actor-path parameter counts in the comments.
 PRESETS = {
     "mlp": {
         "10k": dict(width=55, depth=2),       # 10,017

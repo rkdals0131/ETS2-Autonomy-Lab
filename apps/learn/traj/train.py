@@ -33,7 +33,7 @@ Evaluation adds the candidate scorer (scorer.py): its pick per test sample (pred
 the metrics of the picks ("scored", heads with K > 1), and per trajectory kind (top mode, pick,
 target) the shares touching a predicted object, short of headway, breaking a light (red at the
 crossing time) and overshooting another stop in force ("scorer", scorer.evaluate). Evaluation,
-ONNX export (CPU) and latency (onnxruntime CPU, one thread, one scene per call, 50 warm-up calls then `calls` timed: median and p99, as stage A's sweep.py) follow.
+ONNX export (CPU) and latency (onnxruntime CPU, one thread, one scene per call, 50 warm-up calls then `calls` timed: median and p99) follow.
 """
 import argparse
 import copy
