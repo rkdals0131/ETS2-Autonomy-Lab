@@ -935,7 +935,7 @@ class RoadMppi:
         k_n = len(bo)
         noise = torch.randn((k_n, cfg.horizon, 2), device=dev, generator=self.gen)
         eps = torch.stack((noise[..., 0] * cfg.sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
-        eps[W.to_device(fresh, dev)] = 0
+        eps.masked_fill_(W.to_device(fresh, dev)[:, None, None], 0.0)
         u = base + eps
         u[..., 0] = u[..., 0].clamp(-STEER_RATE_MAX, STEER_RATE_MAX)
         u[..., 1] = u[..., 1].clamp(cfg.accel_min, cfg.accel_max)
