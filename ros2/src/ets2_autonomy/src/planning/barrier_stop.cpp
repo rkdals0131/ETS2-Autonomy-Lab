@@ -20,7 +20,7 @@ BarrierStopDecision barrier_stop(const World& w,const BarrierStopSettings& s,con
     out.distance_m=next_line-front;
     out.barrier_s=next_line+s.line_before_m;out.semaphore_type=barrier.semaphore_type;
     out.gate=barrier.gate;out.x=barrier.x;out.y=barrier.y;
-    if(previous.go_held && same_barrier(previous,barrier,s.match_m)) {
+    if(previous.go_held && same_barrier(previous,barrier,s.match_m) && w.speed>s.passing_mps) {
         out.go_held=true;out.reason="barrier open, passing";
         return out;
     }

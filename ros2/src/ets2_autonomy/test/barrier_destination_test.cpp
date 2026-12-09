@@ -164,6 +164,27 @@ TEST(BarrierStop,ReleasedWhenOpenAndTheGoHoldsUnderAClosingArm) {
     EXPECT_TRUE(decide(w,d).stop);
 }
 
+// A held go lasts while the truck drives through (faster than 0.5 m/s). Standing, it is decided anew
+// every tick: the arm closing in front of a truck that has not started is a stop (the 2026-12-09
+// drive held "passing" from 18:33:22.0 with the truck standing at an emergency stop).
+TEST(BarrierStop,AStandingTruckIsNotPassing) {
+    auto w=world(bs::open);w.speed=0;w.path_s=97;                         // standing 2 m before the line
+    auto d=decide(w);ASSERT_TRUE(d.go_held);
+    w.barriers[0].state=bs::closing;
+    for(const double v:{0.0,.3,.5}) {
+        w.speed=v;
+        const auto again=decide(w,d);
+        EXPECT_TRUE(again.stop)<<v;EXPECT_FALSE(again.go_held)<<v;EXPECT_EQ(again.reason,"barrier closing")<<v;
+    }
+    w.speed=.6;
+    const auto passing=decide(w,d);
+    EXPECT_FALSE(passing.stop);EXPECT_TRUE(passing.go_held);EXPECT_EQ(passing.reason,"barrier open, passing");
+    // Standing with the arm still open: a go again, from the state.
+    w.speed=0;w.barriers[0].state=bs::open;
+    d=decide(w,passing);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.go_held);EXPECT_EQ(d.reason,"barrier open");
+}
+
 TEST(BarrierStop,TheSameStopOnTheLaneFilesBeside) {
     auto w=world(bs::closed);w.lane->path_id=10;
     const auto d=decide(w);ASSERT_TRUE(d.stop);

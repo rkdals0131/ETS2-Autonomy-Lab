@@ -26,8 +26,9 @@
 //     is not any more): stop. There is no "too close to stop" exception as for a light: the arm is
 //     a physical obstacle.
 // A go decided with the stop line within hold_within_m of the front bumper holds for that barrier
-// until its line is passed, whatever the state does after: the arm starts to close while the truck
-// is under it. Farther away a go is decided anew every tick (a barrier that opened for a vehicle
+// while the truck drives on (faster than passing_mps) until its line is passed, whatever the state
+// does after: the arm starts to close while the truck is under it. A truck that stands is not passing
+// and the go is decided anew, as it is every tick farther away (a barrier that opened for a vehicle
 // ahead closes again before the truck gets there). A stop ends as soon as the barrier is open.
 // Paying at a manual booth while held at its barrier: toll_activate.hpp.
 #include "planning/signal_stop.hpp"
@@ -41,8 +42,9 @@ namespace planning {
 
 struct BarrierStopSettings {
     double range_m=150,line_before_m=1.0,passed_m=2,stale_s=.5,match_m=6;
-    // A go holds once decided with the stop line this close to the front bumper, m.
-    double hold_within_m=15;
+    // A go holds once decided with the stop line this close to the front bumper, m, while the truck
+    // is faster than passing_mps, m/s.
+    double hold_within_m=15,passing_mps=.5;
     // barrier_side_stop_lines: a barrier on a lane file beside is the same stop within this
     // distance, m (stop line to stop line, plan view), as SignalStopSettings::side_match_m.
     double side_match_m=25;
@@ -51,9 +53,7 @@ struct BarrierStopSettings {
     double absent_near_m=150,listing_margin_m=30,absent_clear_m=30;
 };
 
-namespace barrier_state {
-inline constexpr uint32_t closing=0,closed=1,opening=2,open=3,unknown=4;
-}
+namespace barrier_state=perception::barrier_state;
 
 struct BarrierStopDecision {
     bool stop=false;

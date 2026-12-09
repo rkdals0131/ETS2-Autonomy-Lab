@@ -8,6 +8,7 @@
 #include "control/path_following.hpp"
 #include "control/rig_braking.hpp"
 #include "control/speed_limit_preview.hpp"
+#include "perception/barrier_arm.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -56,11 +57,14 @@ struct SemaphoreEntry {
 // itself projects onto the path, NaN in older files; the key prefab uid and number; the resolved
 // semaphore type, BarrierManualTimed for a manual booth) and, when a fresh SemaphoreState entry
 // of kind barrier joins it (join_barriers), the game's state (0 closing, 1 closed, 2 opening,
-// 3 open, 4 unknown).
+// 3 open, 4 unknown). booths: the event's booths of that row (each number with its semaphore type), for
+// the type when the join takes another booth's arm.
+struct BarrierBooth {uint32_t number=0;std::string semaphore_type;};
 struct Barrier {
     double s=0,s_locator=NAN;
     uint64_t prefab_uid=0;uint32_t number=0;
     std::string semaphore_type;
+    std::vector<BarrierBooth> booths;
     bool known=false;                 // an entry of the last SemaphoreState joins it
     uint32_t state=4;
     // A gate: a game entry without a lane file event (add_gate_barriers), at x, y (ROS world).
@@ -232,6 +236,19 @@ struct World {
     std::vector<SpeedLimitEvent> speed_limits;
 };
 
+// A number of a JSON object's member (NaN when missing or not a number), its integer (fallback when
+// missing or not an integer), its string ("" when missing or not a string): the event parsers never
+// throw on a field of another type.
+inline double json_number(const nlohmann::json& e,const char* key) {
+    return e.is_object() && e.contains(key) && e.at(key).is_number()?e.at(key).get<double>():NAN;
+}
+inline long long json_integer(const nlohmann::json& e,const char* key,long long fallback=0) {
+    return e.is_object() && e.contains(key) && e.at(key).is_number_integer()?e.at(key).get<long long>():fallback;
+}
+inline std::string json_string(const nlohmann::json& e,const char* key) {
+    return e.is_object() && e.contains(key) && e.at(key).is_string()?e.at(key).get<std::string>():"";
+}
+
 // The provider's prefab uid ("57be2c3c76b0001": hex without leading zeros) as SemaphoreState's
 // prefab_uid; none for an empty, non-hex or longer than 64-bit string.
 inline std::optional<uint64_t> prefab_uid_from_hex(const std::string& hex) {
@@ -303,16 +320,26 @@ inline std::optional<Barrier> barrier_event(const nlohmann::json& e) {
     barrier.s=e.at("s").get<double>();barrier.prefab_uid=*uid;barrier.number=uint32_t(number.get<long long>());
     if(e.contains("s_locator") && e.at("s_locator").is_number()) barrier.s_locator=e.at("s_locator").get<double>();
     if(e.contains("semaphore_type") && e.at("semaphore_type").is_string()) barrier.semaphore_type=e.at("semaphore_type").get<std::string>();
+    if(e.contains("booths") && e.at("booths").is_array())
+        for(const auto& b:e.at("booths")) {
+            const long long n=json_integer(b,"semaphore",-1);
+            if(n>=0) barrier.booths.push_back({uint32_t(n),json_string(b,"semaphore_type")});
+        }
     return barrier;
 }
 
 // The game's state for each barrier on the followed lane. First by key (prefab uid and number)
-// among the barrier entries (kind 2). Without one: the nearest barrier entry without a prefab
-// (prefab_uid 0: the game lists some barriers that way) within match_m, in plan view, of the
-// lane's point at the barrier's s_locator (s when absent). Only uid-0 entries take part in the
-// position match, so a keyed entry of another barrier is never taken for this one. Barriers
+// among the barrier entries (kind 2), checked against the arm's place (perception/barrier_arm.hpp):
+// when the keyed entry's arm does not cross the lane's point at the barrier's s_locator (s when absent)
+// and another barrier entry of the same prefab's does, that entry is the barrier (the nearest pivot
+// among those that cross), and the barrier takes its number and its booth's semaphore type ("" when
+// the event lists no such booth). An entry without a place or yaw keeps the key's join. Without a key:
+// the nearest barrier entry without a prefab (prefab_uid 0: the game lists some barriers that way)
+// within match_m, in plan view, of the lane's point at the barrier. Only uid-0 entries take part in
+// the position match, so a keyed entry of another barrier is never taken for this one. Barriers
 // without either become unknown, with entry_near_m.
-void join_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,double match_m);
+void join_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,double match_m,
+                   const perception::BarrierArm& arm={});
 
 // Which game barriers without a lane file event are on the followed lane: the entry within the lane's
 // half width plus side_m of its centre line (the arm's pivot stands beside the lane it closes) and
@@ -324,24 +351,12 @@ struct GateMatch {double side_m=1.5,heading_rad=std::numbers::pi/4;};
 // come without a prefab), as barriers at their place on the lane, replacing those of the last call.
 // An entry is one when it is a barrier (kind 2) in a state the game opens and closes (0 to 3; the
 // game also lists an entry of kind 2 in state 4 with the key and place of each traffic light, which
-// closes nothing), it is not joined to a lane file barrier already (the same key, or for an entry
-// without a prefab within match_m of the barrier's point), it projects between the lane's ends and
-// gate matches it. s and s_locator: its projection (provider arc length).
+// closes nothing), it does not belong to a lane file barrier already (a keyed entry of the same prefab:
+// the plaza's other booths close the lanes beside, and join_barriers picks this lane's arm among them;
+// an entry without a prefab within match_m of the barrier's point), it projects between the lane's
+// ends and gate matches it. s and s_locator: its projection (provider arc length).
 void add_gate_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,
                               double match_m,const GateMatch& gate={});
-
-// A number of a JSON object's member (NaN when missing or not a number), its integer (fallback when
-// missing or not an integer), its string ("" when missing or not a string): the junction and conflict
-// parsers never throw on a field of another type.
-inline double json_number(const nlohmann::json& e,const char* key) {
-    return e.is_object() && e.contains(key) && e.at(key).is_number()?e.at(key).get<double>():NAN;
-}
-inline long long json_integer(const nlohmann::json& e,const char* key,long long fallback=0) {
-    return e.is_object() && e.contains(key) && e.at(key).is_number_integer()?e.at(key).get<long long>():fallback;
-}
-inline std::string json_string(const nlohmann::json& e,const char* key) {
-    return e.is_object() && e.contains(key) && e.at(key).is_string()?e.at(key).get<std::string>():"";
-}
 
 // A lane file event as a junction (type junction with s, s_end and a parseable prefab), else none.
 // Blinker spans without both ends or with a side other than left or right are left out; stop_line_s

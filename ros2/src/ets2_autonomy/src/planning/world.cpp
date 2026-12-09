@@ -2,12 +2,39 @@
 
 namespace planning {
 
-void join_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,double match_m) {
+namespace {
+// The barrier entry of found's prefab whose arm crosses (px, py), the nearest pivot first; found itself
+// when its arm crosses there or it has no place or yaw to tell; found when none does.
+const SemaphoreEntry* crossing_arm(const SemaphoreEntry* found,const std::vector<SemaphoreEntry>& entries,double px,double py,
+                                   const perception::BarrierArm& arm) {
+    if(!std::isfinite(found->x) || !std::isfinite(found->y) || !std::isfinite(found->yaw)) return found;
+    if(perception::arm_crosses(found->x,found->y,found->yaw,px,py,arm)) return found;
+    const SemaphoreEntry* best=found;double nearest=INFINITY;
+    for(const auto& e:entries) {
+        if(e.kind!=2 || e.prefab_uid!=found->prefab_uid || !perception::arm_crosses(e.x,e.y,e.yaw,px,py,arm)) continue;
+        const double a=perception::arm_across(e.x,e.y,e.yaw,px,py,arm.along_m);
+        if(a<nearest) {nearest=a;best=&e;}
+    }
+    return best;
+}
+}
+
+void join_barriers(std::vector<Barrier>& barriers,const std::vector<SemaphoreEntry>& entries,const std::optional<LanePath>& lane,double match_m,
+                   const perception::BarrierArm& arm) {
     for(auto& barrier:barriers) {
         barrier.known=false;barrier.state=4;barrier.entry_near_m=INFINITY;
         const SemaphoreEntry* found=nullptr;
         for(const auto& e:entries) if(e.kind==2 && e.prefab_uid==barrier.prefab_uid && e.number==barrier.number) {found=&e;break;}
-        if(!found && lane && lane->points.size()>=2) {
+        const bool on_lane=lane && lane->points.size()>=2;
+        if(found && on_lane && found->prefab_uid!=0) {
+            const auto p=lane->at((std::isfinite(barrier.s_locator)?barrier.s_locator:barrier.s)-lane->start_s);
+            const SemaphoreEntry* crossing=crossing_arm(found,entries,p.x,p.y,arm);
+            if(crossing!=found) {
+                found=crossing;barrier.number=found->number;barrier.semaphore_type.clear();
+                for(const auto& b:barrier.booths) if(b.number==found->number) {barrier.semaphore_type=b.semaphore_type;break;}
+            }
+        }
+        if(!found && on_lane) {
             const double at=std::isfinite(barrier.s_locator)?barrier.s_locator:barrier.s;
             const auto p=lane->at(at-lane->start_s);
             double nearest=INFINITY;
@@ -30,7 +57,7 @@ void add_gate_barriers(std::vector<Barrier>& barriers,const std::vector<Semaphor
     const auto joined=[&](const SemaphoreEntry& e) {
         for(size_t i=0;i<from_lane;++i) {
             const auto& b=barriers[i];
-            if(e.prefab_uid!=0) {if(e.prefab_uid==b.prefab_uid && e.number==b.number) return true;continue;}
+            if(e.prefab_uid!=0) {if(e.prefab_uid==b.prefab_uid) return true;continue;}
             const auto p=lane->at((std::isfinite(b.s_locator)?b.s_locator:b.s)-lane->start_s);
             if(std::hypot(e.x-p.x,e.y-p.y)<=match_m) return true;
         }

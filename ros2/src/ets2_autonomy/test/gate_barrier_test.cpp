@@ -95,11 +95,14 @@ TEST(GateBarrier,StopsWhileItOpensAndGoesOnceOpenHoldingThroughIt) {
     // 02:18:35.6: open, the truck at its line: go, held until the line is passed.
     const auto open=planning::barrier_stop(tick(3),settings,previous);
     EXPECT_FALSE(open.stop);EXPECT_TRUE(open.go_held);EXPECT_EQ(open.reason,"barrier open");
-    // It closes again (as at 02:18:42.6): the go holds for this gate.
-    auto w=tick(3);
+    // It closes again (as at 02:18:42.6) with the truck driving through: the go holds for this gate.
+    auto w=tick(3);w.speed=2;
     for(auto& b:w.barriers) if(b.gate) b.state=bs::closing;
     const auto closing=planning::barrier_stop(w,settings,open);
     EXPECT_FALSE(closing.stop);EXPECT_TRUE(closing.go_held);
+    // The truck still standing at its line: not passing, a stop.
+    w.speed=0;
+    EXPECT_TRUE(planning::barrier_stop(w,settings,open).stop);
     // Another gate with the same key 0:0 further on is not the one the go was held for.
     w=tick(3);
     for(auto& b:w.barriers) if(b.gate) {b.state=bs::closed;b.s=b.s_locator=b.s_locator+30;b.y-=30;}
@@ -199,4 +202,86 @@ TEST(GateBarrier,ABarrierTheGameDoesNotHaveIsNoStop) {
         planning::join_barriers(w.barriers,with_gate,w.lane,settings.match_m);
         EXPECT_TRUE(planning::barrier_stop(w,settings,{}).stop);
     }
+}
+
+// The toll plaza 4cd14de44866b317 of the 2026-12-09 drive (bag 20261209-182849-70b92e3c, lane file path 10 at
+// 18:33:07, lane width 4.5 m): the lane file's toll_gate event names booth 2 (s_locator 911.733) for the lane
+// going +x. Its barrier entries (x, y, yaw): 12 (6409.178, 19782.074), 2 (6409.476, 19776.701), 26 (6409.781,
+// 19771.199), 3 (6410.230, 19763.113), all yaw 0.0555; 0, 25, 1, 10, 11 the other way at yaw -3.0861. At
+// 18:33:21.9 booth 26 opened while booth 2 stayed closed, and the truck drove into arm 2 at 18:33:27.
+namespace {
+constexpr uint64_t plaza=0x4cd14de44866b317ULL;
+std::optional<LanePath> plaza_lane() {
+    // The lane file's points at provider s 906.337 to 916.272.
+    LanePath lane(std::vector<std::array<double,2>>{{6404.2554,19773.4453},{6405.7515,19773.5273},{6407.2471,19773.6113},{6408.6328,19773.6875},
+                                                    {6410.0181,19773.7656},{6411.4038,19773.8418},{6412.7891,19773.9180},{6414.1748,19773.9961}},4.5);
+    lane.start_s=906.3373;lane.path_id=10;
+    return lane;
+}
+std::vector<planning::SemaphoreEntry> plaza_entries(uint32_t state_2,uint32_t state_26) {
+    std::vector<planning::SemaphoreEntry> out;
+    const auto add=[&](uint32_t n,uint32_t state,double x,double y,double yaw) {
+        planning::SemaphoreEntry e;e.prefab_uid=plaza;e.number=n;e.kind=2;e.state=state;e.x=x;e.y=y;e.yaw=yaw;out.push_back(e);
+    };
+    add(12,bs::closed,6409.178,19782.074,.0555);add(2,state_2,6409.476,19776.701,.0555);add(26,state_26,6409.781,19771.199,.0555);
+    add(3,bs::closed,6410.230,19763.113,.0555);add(0,bs::closed,6398.705,19806.115,-3.0861);add(25,bs::open,6399.152,19798.074,-3.0861);
+    add(1,bs::open,6399.460,19792.527,-3.0861);add(10,bs::closed,6399.761,19787.102,-3.0861);add(11,bs::open,6400.071,19781.519,-3.0861);
+    return out;
+}
+planning::Barrier plaza_event(int number) {
+    const auto e=nlohmann::json::parse(R"({"type":"toll_gate","s":909.3336,"prefab":"4cd14de44866b317","semaphore":)"+std::to_string(number)+
+        R"(,"semaphore_type":"BarrierManualTimed","s_locator":911.7331,"booths":[{"semaphore":12,"semaphore_type":"BarrierAutomatic"},)"
+        R"({"semaphore":2,"semaphore_type":"BarrierManualTimed"},{"semaphore":26,"semaphore_type":"UseProfile"}]})");
+    return *planning::barrier_event(e);
+}
+} // namespace
+
+// By hand: the lane's point at s 911.733 is 0.729 of the way from (6408.633, 19773.688) to (6410.018,
+// 19773.766), (6409.643, 19773.744). From pivot 2 that is dx 0.167, dy -2.957: along the forward axis (cos,
+// sin 0.0555) 0.003, to its right (sin, -cos) 2.962, within the 6 m arm. Pivot 26: dx -0.138, dy 2.545, to
+// the right -2.549 (its arm reaches the other way). Pivot 12: dx 0.465, dy -8.330, 8.343: beyond the arm.
+TEST(GateBarrier,ThePlazaArmThatCrossesTheLaneByHand) {
+    const auto lane=plaza_lane();
+    const auto p=lane->at(911.7331-lane->start_s);
+    EXPECT_NEAR(p.x,6409.643,.005);EXPECT_NEAR(p.y,19773.744,.005);
+    EXPECT_NEAR(perception::arm_across(6409.476,19776.701,.0555,p.x,p.y,2),2.962,.01);
+    EXPECT_NEAR(perception::arm_across(6409.781,19771.199,.0555,p.x,p.y,2),-2.549,.01);
+    EXPECT_NEAR(perception::arm_across(6409.178,19782.074,.0555,p.x,p.y,2),8.343,.01);
+    EXPECT_TRUE(perception::arm_crosses(6409.476,19776.701,.0555,p.x,p.y));
+    EXPECT_FALSE(perception::arm_crosses(6409.781,19771.199,.0555,p.x,p.y));
+    EXPECT_FALSE(perception::arm_crosses(6409.178,19782.074,.0555,p.x,p.y));
+    // Three metres past the arm's line: no longer under it.
+    EXPECT_TRUE(std::isnan(perception::arm_across(6409.476,19776.701,.0555,p.x+3,p.y,2)));
+}
+
+// 18:33:21.9: booth 26 open, booth 2 closed. The plaza's other booths are no gates of their own, so the
+// only barrier is booth 2 and it is a stop (booth 26 used to come in as a gate whose stop line lay 6 mm
+// nearer, and its open arm was a go).
+TEST(GateBarrier,TheRecordedPlazaStopsAtTheClosedArmBeside26Open) {
+    planning::World w;
+    w.lane=plaza_lane();w.path_s=895;w.gap_front_m=6;w.speed=8;w.semaphores_age_s=0;
+    w.barriers={plaza_event(2)};
+    const auto list=plaza_entries(bs::closed,bs::open);
+    planning::join_barriers(w.barriers,list,w.lane,planning::BarrierStopSettings{}.match_m);
+    planning::add_gate_barriers(w.barriers,list,w.lane,planning::BarrierStopSettings{}.match_m);
+    ASSERT_EQ(w.barriers.size(),1u);
+    EXPECT_EQ(w.barriers[0].number,2u);EXPECT_EQ(w.barriers[0].state,bs::closed);EXPECT_FALSE(w.barriers[0].gate);
+    const auto d=planning::barrier_stop(w,planning::BarrierStopSettings{},{});
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.number,2u);EXPECT_EQ(d.reason,"barrier closed (manual booth)");
+    EXPECT_NEAR(d.s,910.7331,1e-9);
+}
+
+// An event that names the booth beside (26) joins the arm that crosses the lane: booth 2, its state and its
+// booth's type from the event.
+TEST(GateBarrier,AKeyWhoseArmMissesTheLaneTakesTheArmThatCrossesIt) {
+    std::vector<planning::Barrier> barriers={plaza_event(26)};
+    planning::join_barriers(barriers,plaza_entries(bs::closed,bs::open),plaza_lane(),6);
+    ASSERT_TRUE(barriers[0].known);
+    EXPECT_EQ(barriers[0].number,2u);EXPECT_EQ(barriers[0].state,bs::closed);EXPECT_EQ(barriers[0].semaphore_type,"BarrierManualTimed");
+    // Without yaws the key decides.
+    auto list=plaza_entries(bs::closed,bs::open);
+    for(auto& e:list) e.yaw=NAN;
+    barriers={plaza_event(26)};
+    planning::join_barriers(barriers,list,plaza_lane(),6);
+    EXPECT_EQ(barriers[0].number,26u);EXPECT_EQ(barriers[0].state,bs::open);
 }
