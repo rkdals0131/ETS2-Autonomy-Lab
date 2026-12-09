@@ -155,8 +155,8 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     a_lat = speed * speed * curv
     comfort = c.w_lat_acc * torch.relu(a_lat.abs() - c.lat_acc_free) ** 2 + c.w_accel * acc ** 2
     req = u[..., 1]
-    first = torch.where(torch.isfinite(req_now), req_now, req[:, 0])
-    jerk = torch.diff(req, dim=1, prepend=first[:, None]) / c.dt
+    req_first = torch.where(torch.isfinite(req_now), req_now, req[:, 0])
+    jerk = torch.diff(req, dim=1, prepend=req_first[:, None]) / c.dt
     comfort = comfort + c.w_jerk * jerk ** 2 + c.w_rate * u[..., 0] ** 2
     hitch_c = c.w_hitch * torch.relu(hitch.abs() - c.hitch_max) ** 2
     # Objects: the occupancy raster at the exact frame, the stand rule, headway and rear gap.
