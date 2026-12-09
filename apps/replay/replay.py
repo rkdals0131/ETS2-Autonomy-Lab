@@ -17,7 +17,10 @@ What runs (all in ROS domain 72, discovery on localhost only, below normal prior
 - with --mppi shadow: the planner's road MPPI child as the launcher's MPPI switch starts it (the CUDA
   environment's python, --mppi-python), fed the axles, wheels and vehicle configuration from the bag
   (replay_lib.MPPI_TOPICS) and the provider's scene file (180 m, as live); its answers on
-  /ets2/planning/mppi go to <out>/mppi.jsonl with their age on arrival, its own log to <out>/mppi-*.jsonl.gz.
+  /ets2/planning/mppi go to <out>/mppi.jsonl with their age on arrival, its own log to <out>/mppi-*.jsonl.gz;
+- with --occupancy: the install's occupancy node on the bag's LiDAR range images and transforms
+  (replay_lib.OCCUPANCY_TOPICS) and the lane file, its blocked_m and near grid in place of the recorded ones;
+  its output in <out>/occupancy.log.
 
 The route file next to the lane file (<out>/lane/follow-lane.route.json, read by the provider's --route
 and the planner's destination) follows --route / --route-at; without them it says "no route".
@@ -294,9 +297,14 @@ def main(argv=None):
                         help="also the recorded LiDAR occupancy: /ets2/perception/blocked_m (the obstacle stop) and, with --mppi, "
                              "the recorded /ets2/perception/occupancy_near, or without it /ets2/perception/occupancy sent under that "
                              "name (replay_lib.perception_mppi_inputs)")
+    parser.add_argument("--occupancy", action="store_true",
+                        help="instead of the recorded perception topics: the install's occupancy node on the bag's LiDAR range images and "
+                             "transforms (replay_lib.OCCUPANCY_TOPICS), its blocked_m and near grid to the planner")
     parser.add_argument("--domain-id", type=int, default=DOMAIN_ID, help=f"the ROS domain of the replay and what it starts (default {DOMAIN_ID})")
     parser.add_argument("--mppi-python", help="the python that runs traj_policy.py mppi (default the launcher's, apps/learn/.venv-cuda)")
     args = parser.parse_args(argv)
+    if args.occupancy and args.perception:
+        parser.error("--occupancy replaces --perception's recorded topics: give one of them")
 
     recording = Path(args.recording).resolve()
     bag = recording / "bag"
@@ -351,7 +359,7 @@ def main(argv=None):
     run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
            "play_from_ns": play_from, "play_to_ns": play_to, "rate": args.rate, "switches": rl.switch_names(args.switches),
            "switches_spec": args.switches, "params": args.param, "domain_id": args.domain_id, "priority": args.priority,
-           "install": str(install), "planner_exe": str(planner_exe), "mppi": args.mppi, "perception": args.perception,
+           "install": str(install), "planner_exe": str(planner_exe), "mppi": args.mppi, "perception": args.perception, "occupancy": args.occupancy,
            "route_schedule": [{"t_ns": t, "clock": rl.clock_text(t), "file": p} for t, p in schedule],
            "started": time.strftime("%Y-%m-%d %H:%M:%S")}
     logs_root = recording.parent / "logs"
@@ -406,8 +414,13 @@ def main(argv=None):
     if args.perception:
         inputs.update(rl.PERCEPTION_TOPICS, **(rl.perception_mppi_inputs(bag_topics(bag)) if args.mppi != "off" else {}))
         run["near_grid"] = next((t for t in inputs if rl.PERCEPTION_AS.get(t, t) == rl.NEAR_GRID), None)
+    latched_topics = list(rl.MPPI_LATCHED) if args.mppi != "off" else []
+    if args.occupancy:
+        inputs.update(rl.OCCUPANCY_TOPICS, **rl.OCCUPANCY_LATCHED)
+        latched_topics += list(rl.OCCUPANCY_LATCHED)
+        run["near_grid"] = "occupancy node"
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    publishers = {topic: node.create_publisher(get_message(kind), rl.PERCEPTION_AS.get(topic, topic), latched if topic in rl.MPPI_LATCHED else qos)
+    publishers = {topic: node.create_publisher(get_message(kind), rl.PERCEPTION_AS.get(topic, topic), latched if topic in latched_topics else qos)
                   for topic, kind in inputs.items()}
     # A recording from before ets2_msgs 0.8.0 against an install with it: its TrafficState gets the empty
     # intent sequences (replay_lib.with_empty_intent), decided on the first traffic message.
@@ -484,6 +497,14 @@ def main(argv=None):
             planner_log.flush()
     logger = threading.Thread(target=log_planner, daemon=True)
     logger.start()
+    occupancy = None
+    if args.occupancy:
+        occupancy_command = ["ros2", "run", "ets2_autonomy", "occupancy", "--stop-event", event_name, "--ros-args",
+                             "-p", f"path_file:={lane_file}", "-p", "lidar_input:=range/compressed"]
+        run["occupancy_command"] = occupancy_command
+        occupancy_log = open(out / "occupancy.log", "w", encoding="utf-8", newline="\n")
+        occupancy = subprocess.Popen(occupancy_command, stdout=occupancy_log, stderr=subprocess.STDOUT,
+                                     env=install_environment(env, install), creationflags=priority)
 
     # Discovery: the planner subscribed to every input and publishes every output.
     deadline = time.monotonic() + 60
@@ -498,19 +519,21 @@ def main(argv=None):
         sys.exit("the planner did not connect within 60 s (see planner.log)")
     if planner.poll() is not None:
         sys.exit("the planner ended before the replay (see planner.log)")
+    if occupancy is not None and occupancy.poll() is not None:
+        sys.exit("the occupancy node ended before the replay (see occupancy.log)")
     time.sleep(1.0)   # its first lane read (once a second)
 
-    if args.mppi != "off":
-        # The latched configurations as they were at the start.
+    if latched_topics:
+        # The latched messages as they were at the start.
         first = {}
-        configs = bag_reader(bag, rl.MPPI_LATCHED)
+        configs = bag_reader(bag, latched_topics)
         while configs.has_next():
             topic, data, t = configs.read_next()
             if t <= play_from or topic not in first:
                 first[topic] = data
         for topic, data in first.items():
             publishers[topic].publish(data)
-        run["mppi_latched"] = sorted(first)
+        run["latched"] = sorted(first)
     reader = bag_reader(bag, inputs)
     late = []
     late_log = open(out / "late.jsonl", "w", encoding="utf-8", newline="\n")
@@ -555,14 +578,21 @@ def main(argv=None):
                 raise feeder.error
             if planner.poll() is not None:
                 raise RuntimeError("the planner ended during the replay (see planner.log)")
+            if occupancy is not None and occupancy.poll() is not None:
+                raise RuntimeError("the occupancy node ended during the replay (see occupancy.log)")
         time.sleep(1.5 / args.rate)
     finally:
         feeder.stopping.set()
         set_event()
-        try:
-            planner.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            planner.kill()
+        for child in (planner, occupancy):
+            if child is None:
+                continue
+            try:
+                child.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        if occupancy is not None:
+            occupancy_log.close()
         feeder.join(timeout=10)
         provider.stdin.close()
         try:
@@ -584,6 +614,7 @@ def main(argv=None):
     late.sort()
     run.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), published=published, outputs=counts, tree=tree,
                lane_copies=feeder.copies, planner_exit=planner.returncode, provider_exit=provider.returncode,
+               occupancy_exit=None if occupancy is None else occupancy.returncode,
                publish_late_ms={"over_20ms": sum(1 for x in late if x > 0.02), "over_50ms": sum(1 for x in late if x > 0.05),
                                 "p99": round(late[int(0.99 * (len(late) - 1))] * 1000, 1) if late else 0.0,
                                 "max": round(late[-1] * 1000, 1) if late else 0.0})
