@@ -441,7 +441,12 @@ def lane_points(scene):
 # ---- Objects ------------------------------------------------------------------------------------
 def lane_chunks(scene):
     """Every scene lane's points as a chunk and each chunk's successors (traj/scorer.py lanes_of)."""
-    chunks = [np.asarray(l["pts"], dtype=np.float64).reshape(-1, 2) for l in scene.get("lanes") or [] if len(l.get("pts") or []) >= 2]
+    return chunk_successors([np.asarray(l["pts"], dtype=np.float64).reshape(-1, 2) for l in scene.get("lanes") or []
+                             if len(l.get("pts") or []) >= 2])
+
+
+def chunk_successors(chunks):
+    """(chunks, each chunk's successors): the chunks starting at its end, straightest first."""
     if not chunks:
         return [], []
     first = np.array([c[0] for c in chunks])
@@ -456,12 +461,30 @@ def lane_chunks(scene):
     return chunks, succ
 
 
+def match_reversed(segments, x, y, yaw):
+    """An object no lane takes its way (SC._match): when the lane segment nearest it runs the other way, its
+    match on that chunk reversed (chunk, segment index in the reversed chunk, projection, offset left +),
+    else None."""
+    a, ab, chunk, index = segments
+    seg = (ab ** 2).sum(1)
+    ok = seg > 1e-9
+    u = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / np.maximum(seg, 1e-9), 0.0, 1.0)
+    d = np.where(ok, np.hypot(a[:, 0] + u * ab[:, 0] - x, a[:, 1] + u * ab[:, 1] - y), np.inf)
+    i = int(np.argmin(d))
+    if not ok[i] or math.cos(math.atan2(ab[i, 1], ab[i, 0]) - yaw) > -math.cos(SC.LANE_HEADING_RAD):
+        return None
+    n = int((chunk == chunk[i]).sum())
+    lat = -(ab[i, 0] * (y - a[i, 1]) - ab[i, 1] * (x - a[i, 0])) / math.sqrt(seg[i])
+    return int(chunk[i]), n - 1 - int(index[i]), a[i] + u[i] * ab[i], lat
+
+
 def predict_objects(scene, times, chunks=None):
     """Hypotheses: centres [H, T, 2], yaw [H, T], half sizes [H, 2] (along, across), owner [H], speed [H]."""
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
     times = np.asarray(times, dtype=np.float64)
     chunks, succ = chunks or lane_chunks(scene)
     segments = SC._segments(chunks) if chunks else None
+    back = None
     cen, yaw, half, owner, speed = [], [], [], [], []
     for o, r in enumerate(rows):
         x, y, h, v, length, width, a = (float(r[i]) for i in range(7))
@@ -469,7 +492,13 @@ def predict_objects(scene, times, chunks=None):
         width = width if width > 0.1 else SC.OBJ_DEFAULT_M[1]
         s = SC.travel(v, a, times)
         start = SC._match(segments, x, y, h) if chunks else None
-        lines = SC._branches(chunks, succ, start, float(s[-1]) if len(s) else 0.0) if start else []
+        on = (chunks, succ)
+        if start is None and chunks:
+            start = match_reversed(segments, x, y, h)
+            if start is not None:
+                back = back or chunk_successors([c[::-1] for c in chunks])
+                on = back
+        lines = SC._branches(*on, start, float(s[-1]) if len(s) else 0.0) if start else []
         if not lines:
             start = None
             lines = [np.array([[x, y], [x + math.cos(h), y + math.sin(h)]])]

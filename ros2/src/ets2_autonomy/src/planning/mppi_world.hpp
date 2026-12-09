@@ -12,6 +12,7 @@
 #include <deque>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -255,6 +256,38 @@ inline Match match(const std::vector<std::vector<Pt>>& chunks,double x,double y,
     return best;
 }
 
+// An object no lane takes its way (match): when the lane segment nearest it runs the other way, a Match on
+// that chunk reversed (chunk index kept, index and offset in the reversed chunk), else none.
+inline Match match_reversed(const std::vector<std::vector<Pt>>& chunks,double x,double y,double yaw,const Params& p) {
+    Match best;
+    double best_d=kInf,best_cos=0;
+    for(std::size_t c=0;c<chunks.size();++c) {
+        const auto& k=chunks[c];
+        for(std::size_t i=0;i+1<k.size();++i) {
+            const double a0=k[i][0],a1=k[i][1],b0=k[i+1][0]-a0,b1=k[i+1][1]-a1;
+            const double seg=b0*b0+b1*b1;
+            if(!(seg>1e-9)) continue;
+            const double u=std::clamp(((x-a0)*b0+(y-a1)*b1)/seg,0.0,1.0);
+            const double d=std::hypot(a0+u*b0-x,a1+u*b1-y);
+            if(d<best_d) {
+                best_d=d;best_cos=std::cos(std::atan2(b1,b0)-yaw);
+                best.chunk=int(c);best.index=int(k.size()-2-i);
+                best.q={a0+u*b0,a1+u*b1};
+                best.lat=-(b0*(y-a1)-b1*(x-a0))/std::sqrt(seg);
+            }
+        }
+    }
+    if(best.chunk<0 || best_cos>-p.lane_heading_cos) return {};
+    return best;
+}
+
+// Every chunk run the other way, in the same order, with its successors.
+inline Lanes reversed(const Lanes& l,const Params& p) {
+    auto chunks=l.chunks;
+    for(auto& c:chunks) std::reverse(c.begin(),c.end());
+    return build_lanes(chunks,p);
+}
+
 inline double path_length(const std::vector<Pt>& pts,std::size_t from) {
     double s=0;
     for(std::size_t i=from+1;i<pts.size();++i) s+=norm2(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
@@ -337,15 +370,24 @@ inline Hypotheses predict_objects(const Lanes& l,const std::vector<Object>& obje
     Hypotheses out;
     std::vector<Pt> xy;
     std::vector<double> hh;
+    std::optional<Lanes> back;
     for(std::size_t o=0;o<objects.size();++o) {
         const auto& r=objects[o];
         const double length=r.length>0.1?r.length:p.obj_default_length_m;
         const double width=r.width>0.1?r.width:p.obj_default_width_m;
         const auto s=travel(r.v,r.a,times,p.speed_cap_mps);
         Match start;
+        const Lanes* on=&l;
         if(!l.chunks.empty()) start=match(l.chunks,r.x,r.y,r.yaw,p);
+        if(start.chunk<0 && !l.chunks.empty()) {
+            start=match_reversed(l.chunks,r.x,r.y,r.yaw,p);
+            if(start.chunk>=0) {
+                if(!back) back=reversed(l,p);
+                on=&*back;
+            }
+        }
         std::vector<std::vector<Pt>> lines;
-        if(start.chunk>=0) lines=branch_lines(l,start,s.empty()?0.0:s.back(),p);
+        if(start.chunk>=0) lines=branch_lines(*on,start,s.empty()?0.0:s.back(),p);
         const bool straight=lines.empty();
         if(straight) lines.push_back({{r.x,r.y},{r.x+std::cos(r.yaw),r.y+std::sin(r.yaw)}});
         for(const auto& line:lines) {
