@@ -123,10 +123,36 @@ class Detour(unittest.TestCase):
         self.assertAlmostEqual(float(w["st"].edge_left[k]), 5.25, places=5)
         self.assertAlmostEqual(float(w["st"].edge_right[k]), -1.75, places=5)
 
+    def test_tight_booth_lane_keeps_its_line(self):
+        # Walls along a booth lane, x 10-40, cell centres at y +-1.625 (rows j 33 and 46): the field on the route
+        # line is 1.625 - 0.125 = 1.5. The body (half 1.275 with the trailer) on it clears them, though by less than
+        # 1.275 + 0.25 = 1.525. The target stays and nothing blocks it: the 2026-12-11 01:16 toll (the route line
+        # 1.46 from a cell, the target moved 5.25 m into the next booth lane, the truck stood 25 s at an open gate).
+        occ = np.zeros((80, 200), dtype=bool)
+        occ[[33, 46], 40:160] = True
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.solve(single_lane_scene(NR.encode(occ, 0.0, -10.0, 0.0)))
+        self.assertEqual(mp.last["detour"], {})
+        self.assertNotIn("near_blocked", mp.last)
+
+    def test_no_detour_across_a_wall(self):
+        # The same walls and a block across the booth lane at x 30-32 (rows 34-45, |y| < 1.5): the route line is
+        # blocked from x 29 (field 1.0). Past the walls the lines |y| >= 1.625 + 0.125 + 1.525 = 3.275 are free over the
+        # window, but reaching one from the axle (y 0) means sliding through a wall (field -0.125 on y +-1.625 at x 10-28,
+        # between the axle at x 0 and the block, where the body moves over). No detour; the first blocked station x 29
+        # is 29 - 5.2 = 23.8 ahead of the front, as without walls.
+        occ = np.zeros((80, 200), dtype=bool)
+        occ[[33, 46], 40:160] = True
+        occ[34:46, 120:128] = True
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.solve(single_lane_scene(NR.encode(occ, 0.0, -10.0, 0.0)))
+        self.assertEqual(mp.last["detour"], {})
+        self.assertEqual(mp.last["near_blocked"], {"lane": 23.8})
+
     def test_outside_a_zone_the_lane_bounds_the_detour(self):
         # The same block outside a low-speed zone. The body (half 1.275 with the trailer) stays on the 3.5 m lane:
         # lines within +-(1.75 - 1.275) = +-0.475, all blocked (the field on line d at x 30 is 1 - d < 1.525). No
-        # detour; the first blocked station on the route line is x 29 (field 30 - 29 = 1.0 < 1.525, at x 28 2.0):
+        # detour; the first blocked station on the route line is x 29 (field 30 - 29 = 1.0 < 1.275, at x 28 2.0):
         # 29 - 5.2 (front bumper) = 23.8 ahead of the front. The answer keeps the body on the lane (axle |y| <= 0.475)
         # and its front (axle + 5.2) short of the block's face at x 30 (the 2026-12-10 02:41 drive: a detour line
         # 9 m off the lane, across a hatched island into the oncoming lanes).

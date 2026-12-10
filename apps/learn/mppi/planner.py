@@ -1070,9 +1070,10 @@ class RoadMppi:
     def near_grid(self, w, br):
         """The near grid's field on the device (w["near_field"], w["near_meta"]; in the compiled path's fixed
         buffer when the grid fits it) and the detour of every lateral target the grid blocks
-        (near.detour_target): the branches' targets move onto the free line, and the corridor widens to hold
-        that line's lane. The line keeps the body on the route lane, or on it and the lane of the lane change
-        under way, outside low-speed zones (detour_band); inside them the grid alone bounds it. A target with no
+        (near.detour_target): a target is blocked where the body on it reaches into a cell; the branches' targets
+        move onto the free line the body can slide to from the drive axle's lateral offset now, and the corridor widens to hold that line's
+        lane. The line keeps the body on the route lane, or on it and the lane of the lane change under way,
+        outside low-speed zones (detour_band); inside them the grid alone bounds it. A target with no
         free line stays (w["near_blocked"]: lateral -> the first blocked station from the front bumper), so the
         near cost stops the samples in front of the block. Returns {lateral: offset}."""
         near, cfg, dev = w["near"], self.cfg, self.device
@@ -1106,7 +1107,7 @@ class RoadMppi:
         for q, name in enumerate(names):
             res = NR.detour_target(pf.s, targets[name], vals[:, n_off + q], vals[:, :n_off], NR.OFFSETS, half + cfg.near_clear_m,
                                    w["s_ego"] - self.rear_reach, float(pf.s[-1]), cfg.near_lead_m, cfg.near_ramp_m, self.rear_reach + 2.0,
-                                   band)
+                                   band, fit_m=half, now=(w["s_ego"], w["d_ego"]))
             if res is None:
                 continue
             new, weight = res
