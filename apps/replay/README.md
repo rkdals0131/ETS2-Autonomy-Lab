@@ -24,10 +24,15 @@ bag(MCAP) ──replay.py: 기록 시각대로 원래 CDR 그대로 발행──
 
 provider를 이 폴더(`out/provider`, Git 제외)에 빌드합니다. 기본 출력 폴더(`bridge/build/map_lane_provider/Release`)의 DLL은 건드리지 않습니다. 중간 파일도 따로 둡니다. `bridge/map_lane_provider/Directory.Build.props`가 중간 폴더를 `bridge/build/map_lane_provider/obj`로 고정해 두어서, 그대로 두면 모든 빌드가 그 폴더를 같이 씁니다. 그러면 다른 소스(예: `git archive`로 푼 옛 커밋)의 컴파일 결과가 증분 빌드에 섞일 수 있습니다.
 
+지금 소스의 provider는 기본 빌드 뒤 그 출력 폴더를 통째로 복사합니다.
+
 ```powershell
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-research/tools/dotnet10/dotnet.exe build bridge/map_lane_provider/map_lane_provider.csproj -c Release --disable-build-servers --no-incremental -p:OutDir=$PWD\apps\replay\out\provider\ -p:BaseIntermediateOutputPath=$PWD\apps\replay\out\provider-obj\
+research/tools/dotnet10/dotnet.exe build bridge/map_lane_provider/map_lane_provider.csproj -c Release --disable-build-servers
+Copy-Item -Recurse -Force bridge/build/map_lane_provider/Release/net10.0/* apps/replay/out/provider/
 ```
+
+`-p:BaseIntermediateOutputPath=…`로 중간 폴더를 바꾸면 참조하는 TruckLib 프로젝트도 같은 폴더를 써서 특성 중복 오류(CS0579)로 실패합니다. 옛 커밋의 provider가 필요하면 그 커밋을 따로 풀고(`git worktree` 등) 그 안에서 기본 빌드를 합니다. 그 트리에 `research/sources`(TruckLib)가 없으면 main 트리의 TruckLib을 참조하는 임시 csproj가 필요합니다.
 
 planner는 `pixi run build`로 만든 `ros2/install`의 것을 실행만 합니다. 고친 planner를 런처용 빌드에 넣기 전에 재생해 보려면 자기 폴더에 빌드하고 `--install`로 고릅니다(`ros2/`에서 `pixi run colcon --log-base log-x build --merge-install --build-base build-x --install-base install-x --packages-select ets2_msgs ets2_autonomy --cmake-args -G Ninja -DCMAKE_BUILD_TYPE=Release`, 재생은 `--install ros2/install-x`).
 
