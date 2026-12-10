@@ -19,7 +19,7 @@ static class FollowCheck
     public static int SelfTest(Dictionary<string, string> options, string game)
     {
         string testdata = Path.Combine(Environment.CurrentDirectory, "bridge", "map_lane_provider", "testdata");
-        string[] fixtures = options.TryGetValue("--fixture", out var one) ? [one] : [Path.Combine(testdata, "drive-20261207.json"), Path.Combine(testdata, "drive-20261207-0308.json"), Path.Combine(testdata, "drive-20261207-2135.json")];
+        string[] fixtures = options.TryGetValue("--fixture", out var one) ? [one] : [Path.Combine(testdata, "drive-20261207.json"), Path.Combine(testdata, "drive-20261207-0308.json"), Path.Combine(testdata, "drive-20261207-2135.json"), Path.Combine(testdata, "drive-20261210-0236.json")];
         int failures = 0, checks = 0;
         void Check(bool ok, string what)
         {
@@ -66,7 +66,8 @@ static class FollowCheck
 
     // lanes: a lane started at from leaves prefab by exit; kept: the lane started at from holds the truck at every pose
     // (held) or at none; mismatch: the lane started at from has the route_lane_mismatch at prefab with lanes_ok and lane,
-    // and leave_s that far (leave_m, within within_m) from it, or none (leave_m null); lane_end: the lane started at from
+    // and leave_s that far (leave_m, within within_m) from it, or none (leave_m null; not looked at without leave_m), and
+    // none at the prefabs none_at; lane_end: the lane started at from
     // has a lane_end merging to the side merge within within_m of the point at.
     static void Generic(World world, JsonElement root, Action<bool, string> Check)
     {
@@ -100,13 +101,22 @@ static class FollowCheck
             ulong prefab = Hex(c.GetProperty("prefab"));
             var ok = c.GetProperty("lanes_ok").EnumerateArray().Select(x => x.GetInt32()).ToArray();
             int rank = c.GetProperty("lane").GetInt32();
-            double? leave = c.GetProperty("leave_m").ValueKind == JsonValueKind.Null ? null : c.GetProperty("leave_m").GetDouble();
+            bool checkLeave = c.TryGetProperty("leave_m", out var leaveM);
+            double? leave = !checkLeave || leaveM.ValueKind == JsonValueKind.Null ? null : leaveM.GetDouble();
             double within = c.TryGetProperty("within_m", out var w) ? w.GetDouble() : 0;
             var lane = Lane(world, from, 600);
             var found = lane.RouteEvents.Where(e => e.Note.Type == "route_lane_mismatch" && e.Note.Prefab == prefab).Select(e => e.Note).FirstOrDefault();
-            Check(found is not null && found.LanesOk.SequenceEqual(ok) && found.Lane == rank && (leave is double want ? found.Leave is double l && Math.Abs(l - want) <= within : found.Leave is null),
-                $"{c.GetProperty("name").GetString()}: the lane from {from} has route_lane_mismatch at {prefab:x}, lanes [{string.Join(',', ok)}], lane {rank}, {(leave is null ? "no parting point" : $"parting {leave:F1} m in")}"
+            Check(found is not null && found.LanesOk.SequenceEqual(ok) && found.Lane == rank && (!checkLeave || (leave is double want ? found.Leave is double l && Math.Abs(l - want) <= within : found.Leave is null)),
+                $"{c.GetProperty("name").GetString()}: the lane from {from} has route_lane_mismatch at {prefab:x}, lanes [{string.Join(',', ok)}], lane {rank}{(!checkLeave ? "" : leave is null ? ", no parting point" : $", parting {leave:F1} m in")}"
                 + (found is null ? " (none)" : $" (lanes [{string.Join(',', found.LanesOk)}], lane {found.Lane}, parting {found.Leave:F1} m in)"));
+            // Prefabs before it where the lane has no route_lane_mismatch (the route goes on along this lane there).
+            if (c.TryGetProperty("none_at", out var noneAt))
+                foreach (var e in noneAt.EnumerateArray())
+                {
+                    ulong at = Hex(e);
+                    var other = lane.RouteEvents.Where(x => x.Note.Type == "route_lane_mismatch" && x.Note.Prefab == at).Select(x => x.S).ToList();
+                    Check(other.Count == 0, $"{c.GetProperty("name").GetString()}: no route_lane_mismatch at {at:x} ({(other.Count == 0 ? "none" : $"at s {string.Join(',', other.Select(s => s.ToString("F1")))}")})");
+                }
         }
         foreach (var c in Section("lane_end"))
         {

@@ -1771,8 +1771,14 @@ sealed class LaneWalker
             ahead.Reset();
             bool exitLoaded = world.Map.Nodes.TryGetValue(prefab.Nodes[routeIndex].Uid, out var routeExitNode);
             if (!exitLoaded) ahead.Missing.Add(prefab.Nodes[routeIndex].Position);
-            int Reach(List<int> curves) => !exitLoaded ? RouteAhead.Clear
-                : ahead.Reach(routeExitNode!, prefab.Uid, Lane.Flat(view.Point(curves[^1], 1)), RouteAhead.Rank(routeOffsets[curves[^1]], routeOffsets.Values), view.Direction(curves[^1], 1));
+            // Every lane leaving the route's exit: its rank there and how far it follows the route.
+            var exitLanes = routeOffsets.ToDictionary(x => x.Key, x => (rank: RouteAhead.Rank(x.Value, routeOffsets.Values), reach: !exitLoaded ? RouteAhead.Clear
+                : ahead.Reach(routeExitNode!, prefab.Uid, Lane.Flat(view.Point(x.Key, 1)), RouteAhead.Rank(x.Value, routeOffsets.Values), view.Direction(x.Key, 1))));
+            int Reach(List<int> curves) => exitLanes[curves[^1]].reach;
+            // A lane leaving the route's exit next to the end of curves that gets as far as farthest: one lane change
+            // past this prefab still reaches it, and the later prefab where this lane parts from the route says so.
+            bool NeighbourReaches(List<int> curves, int farthest) =>
+                exitLanes.Values.Any(x => Math.Abs(x.rank - exitLanes[curves[^1]].rank) == 1 && x.reach >= farthest);
             var reach = onRoute.Select(o => Reach(o.path.curves)).ToList();
             // Per entry curve reaching the route's exit, the farthest any of its paths gets.
             var startReach = routePaths.GroupBy(p => p.start).ToDictionary(g => g.Key, g => g.Max(p => Reach(p.curves)));
@@ -1797,6 +1803,8 @@ sealed class LaneWalker
                         + (mine == RouteAhead.Clear ? "" : $" (they miss it at {Blocker(mine)})");
                     best = onRoute[i];rule = "route_ahead";
                 }
+                else if (mine < farthest && node is not null && NeighbourReaches(onRoute[0].path.curves, farthest))
+                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: lane rank {entryRank} misses the route's exit at {Blocker(mine)}, the lane beside it past the route's exit {routeExit} gets as far as lanes [{string.Join(',', lanesAhead)}]");
                 else if (mine < farthest && node is not null)
                 {
                     early = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead, entryRank);
