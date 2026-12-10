@@ -18,10 +18,11 @@ using TruckLib.ScsMap;
 //   the entry node's entry curves starting within 1 m of the path's entry curve (path starting inside
 //   the prefab: the entry curves that reach the start curve). A curve also reached from another entry
 //   curve carries other traffic and stays. Per other curve its approach: the flow's centre line from the
-//   conflict point back up to 80 m: back along the curve, then the predecessor curve that is reached
-//   from another entry (when one is) and joins it most straight, to the entry curve, then the lane of
-//   the item before whose end lies nearest the entry curve's start (within 1 m), and on through roads
-//   and prefabs (their exit curve nearest, predecessors most straight) until 80 m. Points about 3 m
+//   conflict point back as far as a vehicle at its lane's speed limit drives in PredictionHorizonS (Reach):
+//   back along the curve, then the predecessor curve that is reached from another entry (when one is) and
+//   joins it most straight, to the entry curve, then the lane of the item before whose end lies nearest
+//   the entry curve's start (within 1 m), and on through roads and prefabs (a roundabout's ring prefabs
+//   too: their exit curve nearest, predecessors most straight) until that length. Points about 3 m
 //   apart, towards the conflict point; the last is the other curve's record point.
 sealed class JunctionEvent
 {
@@ -68,12 +69,14 @@ sealed class ConflictEvent
             approach = o.Approach.Select(p => new[] {Math.Round(p.X, 2), Math.Round(p.Y, 2)}), approach_m = Math.Round(o.ApproachM, 2), in_prefab_m = Math.Round(o.InPrefabM, 2)})};
 }
 
-// Stop: why the approach ended before 80 m (self-check tally).
-sealed record OtherFlow(int Curve, int Priority, (ulong Prefab, uint Semaphore)? Signal, List<Vector2> Approach, double ApproachM, double InPrefabM, string Stop);
+// Stop: why the approach ended before ReachM, the length it was to have (self-check tally).
+sealed record OtherFlow(int Curve, int Priority, (ulong Prefab, uint Semaphore)? Signal, List<Vector2> Approach, double ApproachM, double InPrefabM, string Stop, double ReachM);
 
 static class JunctionEvents
 {
     public const double ApproachLength = 80, ApproachSpacing = 3, LaneMatch = 1;
+    public const double PredictionHorizonS = 8;   // the planner's prediction horizon (tests/python/test_provider_horizon.py)
+    const string Full = "full length";
 
     static IMapObject? Other(INode node, ulong from) =>
         node.ForwardItem?.Uid == from ? node.BackwardItem : node.BackwardItem?.Uid == from ? node.ForwardItem : null;
@@ -277,16 +280,18 @@ static class JunctionEvents
     {
         int c = chain[0];
         var d = view.D;
+        int tail = chain[^1];
+        double reachM = Reach(world, view, tail, param);
         var dense = new List<Vector2>();double length = 0;bool full = false;
         bool Add(Vector3 v)
         {
             var p = Lane.Flat(v);
             if (dense.Count == 0) {dense.Add(p);return true;}
             double step = Vector2.Distance(p, dense[^1]);
-            if (length + step >= ApproachLength)
+            if (length + step >= reachM)
             {
-                dense.Add(dense[^1] + (p - dense[^1]) * (float)((ApproachLength - length) / Math.Max(step, 1e-9)));
-                length = ApproachLength;full = true;return false;
+                dense.Add(dense[^1] + (p - dense[^1]) * (float)((reachM - length) / Math.Max(step, 1e-9)));
+                length = reachM;full = true;return false;
             }
             if (step > 1e-4) {dense.Add(p);length += step;}
             return true;
@@ -317,9 +322,8 @@ static class JunctionEvents
             }
         }
         double inPrefabM = 0;
-        int tail = chain[^1];
         int entry = Back(view, tail, param, Share(d.NavCurves[tail], param) * d.NavCurves[tail].Length, prefer, ref inPrefabM, chain);
-        string stop = full ? "80 m" : entry < 0 ? "no predecessor" : "";
+        string stop = full ? Full : entry < 0 ? "no predecessor" : "";
         // On beyond the prefab: roads (the lane ending nearest) and prefabs (exit curve ending nearest).
         if (entry >= 0 && !full)
         {
@@ -361,7 +365,7 @@ static class JunctionEvents
                 }
                 else {stop = item is null ? "road end" : item is MapItem ? "other item" : "not loaded";break;}
             }
-            if (full) stop = "80 m";
+            if (full) stop = Full;
         }
         // Every 3 m along the line from the conflict point back (interpolated), and the farthest point; towards the conflict.
         var kept = new List<Vector2> {dense[0]};double walked = 0, next = ApproachSpacing;
@@ -380,7 +384,17 @@ static class JunctionEvents
         double approachM = 0;
         for (int i = 1; i < kept.Count; ++i) approachM += Vector2.Distance(kept[i - 1], kept[i]);
         var signal = Signal(world, view, c, prefer);
-        return new OtherFlow(c, (byte)d.NavCurves[c].PriorityModifier, signal, kept, approachM, inPrefabM, stop);
+        return new OtherFlow(c, (byte)d.NavCurves[c].PriorityModifier, signal, kept, approachM, inPrefabM, stop, reachM);
+    }
+
+    // How far back the other flow's line goes: where a vehicle at the speed limit of its lane at the record point (a
+    // car's limit, else the truck's) is PredictionHorizonS from it; ApproachLength where no limit is known.
+    static double Reach(World world, PrefabView view, int curve, float param)
+    {
+        var (state, _, _, _) = SpeedHistory.Before(world, new StartPoint(null, view.Prefab, param, curve, true, 0, 0));
+        var (truck, car, _, _) = state.Value(world.SpeedRules);
+        double kmh = car is > 0 ? car.Value : truck is > 0 ? truck.Value : 0;
+        return kmh > 0 ? kmh / 3.6 * PredictionHorizonS : ApproachLength;
     }
 
     // The traffic light key of the other flow: the first curve from c back to its entry (the chain
@@ -501,7 +515,7 @@ static class JunctionEvents
                     {
                         ++others;if (o.Signal is not null) ++signals;
                         stops[o.Stop.Length == 0 ? "(none)" : o.Stop] = stops.GetValueOrDefault(o.Stop.Length == 0 ? "(none)" : o.Stop) + 1;
-                        if (o.Stop != "80 m") shortOnes.Add($"{name} {j.Prefab:x} {c.Kind} s {c.S:F1} curve {o.Curve}: {o.ApproachM:F1} m, {o.Stop} at ({o.Approach[0].X:F1}, {o.Approach[0].Y:F1})");
+                        if (o.Stop != Full) shortOnes.Add($"{name} {j.Prefab:x} {c.Kind} s {c.S:F1} curve {o.Curve}: {o.ApproachM:F1} m, {o.Stop} at ({o.Approach[0].X:F1}, {o.Approach[0].Y:F1})");
                         var a = o.Approach;
                         if (a.Count < 2) {Fail($"{at}: approach of curve {o.Curve} has {a.Count} points");continue;}
                         double end = Vector2.Distance(a[^1], path);
@@ -519,7 +533,7 @@ static class JunctionEvents
                         double jump = Enumerable.Range(1, a.Count - 1).Max(i => Vector2.Distance(a[i - 1], a[i]));
                         worstJump = Math.Max(worstJump, jump);
                         if (jump > 4) Fail($"{at}: approach of curve {o.Curve} jumps {jump:F2} m");
-                        if (o.ApproachM > ApproachLength + .01 || Math.Abs(o.ApproachM - Enumerable.Range(1, a.Count - 1).Sum(i => Vector2.Distance(a[i - 1], a[i]))) > .05) Fail($"{at}: approach_m {o.ApproachM:F2}");
+                        if (o.ApproachM > o.ReachM + .01 || Math.Abs(o.ApproachM - Enumerable.Range(1, a.Count - 1).Sum(i => Vector2.Distance(a[i - 1], a[i]))) > .05) Fail($"{at}: approach_m {o.ApproachM:F2}");
                         if (o.InPrefabM <= 0) Fail($"{at}: in_prefab_m {o.InPrefabM:F2}");
                         // Direction at the end: the other curve's own tangent at its record point.
                         int last = a.Count - 1, k = last - 1;
