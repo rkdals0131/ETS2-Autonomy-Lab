@@ -222,6 +222,12 @@ TEST(AccLeads,FollowRangeAndTheStoppedLeadRange) {
     EXPECT_FALSE(lead_given(700,0,v,AccMpc::Cruise,1.3));EXPECT_TRUE(lead_given(150,0,v,AccMpc::Cruise,1.3));
     EXPECT_TRUE(lead_given(180,0,v,AccMpc::Stop,1.3));
     EXPECT_FALSE(lead_given(INFINITY,5,v,AccMpc::Cruise,1.3));
+    // 2026-12-10 03:13:01.98: GO at 0.75 m/s, the car it followed standing 24.0 m ahead in the lane. The ACC's
+    // lead in the last frame, it stays; another stopped vehicle there does not. 03:12:51.4: in HOLD 28.2 m behind
+    // the car it had followed, the launch rule withholds it (the resume, "lead gone").
+    EXPECT_TRUE(lead_given(24.0,0,.75,AccMpc::Go,1.3,true));
+    EXPECT_FALSE(lead_given(24.0,0,.75,AccMpc::Go,1.3,false));
+    EXPECT_FALSE(lead_given(28.2,0,0,AccMpc::Hold,1.3,true));
 }
 
 TEST(AccLeads,TheLeadThatAsksForTheLowerSpeed) {
