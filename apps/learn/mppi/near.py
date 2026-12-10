@@ -160,20 +160,44 @@ def _smooth(q):
     return q * q * (3 - 2 * q)
 
 
-def detour_target(s, target, sdf_target, sdf_lines, offsets, need_m, s_from, s_to, lead_m, ramp_m, behind_m, band=None):
+def reachable(fld_rows, d_now, offsets, fit_m):
+    """[L] whether the body (half width fit_m) slides from the lateral offset d_now onto each line at every one of
+    the rows (sdf_lines at one station [L]): on each, the run of neighbouring lines holding d_now whose field is at
+    least fit_m."""
+    ok = np.ones(len(offsets), dtype=bool)
+    k = int(np.argmin(np.abs(offsets - d_now)))
+    for f in fld_rows:
+        run = np.zeros(len(offsets), dtype=bool)
+        if f[k] >= fit_m:
+            fit = f >= fit_m
+            lo = k - int(np.argmin(fit[k::-1])) + 1 if not fit[:k + 1].all() else 0
+            hi = k + int(np.argmin(fit[k:])) if not fit[k:].all() else len(offsets)
+            run[lo:hi] = True
+        ok &= run
+    return ok
+
+
+def detour_target(s, target, sdf_target, sdf_lines, offsets, need_m, s_from, s_to, lead_m, ramp_m, behind_m, band=None, fit_m=None,
+                  now=None):
     """A lateral target per station moved onto the free line nearest it where the grid blocks it.
 
     s [N] stations; target [N]; sdf_target [N] the field on the target; sdf_lines [N, L] on the lines
-    at offsets [L] from the route line. The target is blocked where sdf_target < need_m between s_from
-    and s_to. A candidate line is free where the field on it is at least need_m from lead_m before the
-    first blocked station to behind_m past the last, and, with band (lo [N], hi [N]), where it lies within
-    [lo, hi] there; of the free runs of neighbouring candidates the one nearest the target's mean there
-    wins, and in it the candidate with the largest smallest field. The new target reaches that line lead_m
-    before the first blocked station over ramp_m and leaves it behind_m past the last over ramp_m. Returns
-    the new target and the weight [N] of the line (0: not moved), None when the target is not blocked, or
-    (None, first blocked station's s) when no line is free."""
+    at offsets [L] from the route line. The target is blocked where sdf_target < fit_m (the body's half width:
+    the body on the target reaches into a cell; need_m when None) between s_from and s_to. A candidate line is
+    free where the field on it is at least need_m from lead_m before the first blocked station to behind_m past
+    the last, and, with band (lo [N], hi [N]), where it lies within [lo, hi] there; with now (s, d: the drive
+    axle's station and lateral offset), it must also be reachable: at every station from s on where the body moves
+    over (up to lead_m before the first blocked station, up to that station when s is already past that point, and
+    over ramp_m when s is past the first blocked station too), the field is at least fit_m on every line between d
+    and it.
+    Of the free runs of neighbouring candidates the one nearest the target's mean there wins, and in it the
+    candidate with the largest smallest field. The new target reaches that line lead_m before the first
+    blocked station over ramp_m and leaves it behind_m past the last over ramp_m. Returns the new target and
+    the weight [N] of the line (0: not moved), None when the target is not blocked, or (None, first blocked
+    station's s) when no line is free."""
+    fit_m = need_m if fit_m is None else fit_m
     span = (s >= s_from) & (s <= s_to)
-    blocked = span & (sdf_target < need_m)
+    blocked = span & (sdf_target < fit_m)
     if not blocked.any():
         return None
     b0, b1 = float(s[blocked].min()), float(s[blocked].max())
@@ -183,6 +207,10 @@ def detour_target(s, target, sdf_target, sdf_lines, offsets, need_m, s_from, s_t
     free = low >= need_m
     if band is not None and win.any():
         free &= (offsets >= band[0][win].max()) & (offsets <= band[1][win].min())
+    if now is not None and free.any():
+        end = w0 if w0 > now[0] else b0 if b0 > now[0] else now[0] + ramp_m
+        slide = (s >= now[0]) & (s <= end)
+        free &= reachable(sdf_lines[slide], now[1], offsets, fit_m) if slide.any() else False
     if not free.any():
         return None, b0
     mean_t = float(target[win].mean()) if win.any() else float(target[0])
