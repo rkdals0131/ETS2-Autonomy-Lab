@@ -71,7 +71,7 @@ class Config:
     accel_max: float = 1.2
     sigma_rate: float = 0.02
     sigma_jerk: float = 1.5
-    temperature: float = 0.1       # of the winning branch's cost spread (max - min over its best tenth)
+    temperature: float = 1.0       # of the branch's noise cost (solve: its noisy samples' median cost above their proposal's noise-free sample)
     hysteresis_abs: float = 30.0
     hysteresis_rel: float = 0.1
     lateral_hold_s: float = 2.0
@@ -742,6 +742,7 @@ class RoadMppi:
                 source += [prov.label] * c
         self.last_alloc = {p.label: n for p, n in zip(self.providers, counts)}
         self.last_source = source
+        self.last_proposal = np.array(base, dtype=np.int64)
         table = W.to_device(np.stack(rows), self.device)
         return table[W.to_device(np.array(base, dtype=np.int64), self.device)], np.array(bo), np.array(fresh)
 
@@ -1380,21 +1381,25 @@ class RoadMppi:
         clock.mark("rollout_cost")
         # A branch with samples whose body stays in the band (band) has only those; one with none keeps all its
         # samples and loses to every branch with some (choose below). Per branch: softmax weights over its kept
-        # samples (temperature x the spread to the tenth cheapest of them), then every branch's weighted inputs,
-        # poses, speed, front angle and terms in one batched product and one transfer.
+        # samples (temperature x the branch's noise cost: the median over its kept noisy samples of their cost above
+        # their proposal's noise-free sample), then every branch's weighted inputs, poses, speed, front angle and
+        # terms in one batched product and one transfer.
         valid = rows >= 0
         idx = rows.clamp(min=0)
         inside = valid & (band_out[idx] <= BAND_ROUNDING_M)
         n_in = inside.sum(1)
         some = n_in > 0
         keep = inside | (valid & ~some[:, None])
-        n_keep = keep.sum(1)
-        kth_t = torch.minimum(n_keep - 1, torch.clamp(n_keep // 10, min=1))
         c = torch.where(keep, total[idx], torch.full_like(total[idx], math.inf))
-        c_sorted = torch.sort(c, 1).values
-        c_min = c_sorted[:, 0]
-        spread = c_sorted.gather(1, kth_t[:, None])[:, 0] - c_min + 1e-6
-        wgt = torch.softmax(-(c - c_min[:, None]) / (cfg.temperature * spread[:, None]), 1)
+        c_min = c.min(1).values
+        prop = self.last_proposal
+        own = np.zeros(int(prop.max()) + 1, dtype=np.int64)
+        own[prop[fresh]] = np.flatnonzero(fresh)
+        excess = total - total[W.to_device(own[prop], dev)]
+        noisy = keep & ~W.to_device(fresh, dev)[idx]
+        noise_cost = torch.nanmedian(torch.where(noisy & torch.isfinite(excess[idx]), excess[idx], torch.full_like(c, math.nan)), 1).values
+        noise_cost = torch.nan_to_num(noise_cost, nan=0.0).clamp(min=1e-6)
+        wgt = torch.softmax(-(c - c_min[:, None]) / (cfg.temperature * noise_cost[:, None]), 1)
         n_t, n_s = cfg.horizon, len(step)
         yaw = states[..., 2]
         feat = torch.cat((torch.stack((u[..., 0], u[..., 1], states[..., 0], states[..., 1], torch.sin(yaw), torch.cos(yaw), speed, delta), -1).reshape(k_n, -1),
