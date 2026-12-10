@@ -61,8 +61,13 @@ struct LanePath {
     static constexpr double track_window_m=100;
     // A newer revision continues this path from the point at the same provider arc length.
     static constexpr double splice_tolerance_m=.01;
-    explicit LanePath(const std::string& file) {
-        const auto data=read(file);
+    explicit LanePath(const std::string& file):LanePath(read(file),Data{}) {}
+    // The lane of a provider file's parsed contents; throws as the file constructor does.
+    static LanePath of_data(const nlohmann::json& data) {return LanePath(data,Data{});}
+private:
+    struct Data {};
+    LanePath(const nlohmann::json& data,Data) {
+        if(data.at("frame_id")!="world") throw std::runtime_error("Lane path must use ROS world coordinates");
         check_no_lane(data);
         width=data.at("lane_width_m").get<double>();
         if(!std::isfinite(width) || width<=0) throw std::runtime_error("Invalid lane width");
@@ -70,6 +75,7 @@ struct LanePath {
         end_reason=end_reason_of(data);lanes_of(data);
         load(coordinates(data));
     }
+public:
     LanePath(const std::vector<std::array<double,2>>& xy,double lane_width):width(lane_width) {
         if(!std::isfinite(width) || width<=0) throw std::runtime_error("Invalid lane width");
         load(xy);

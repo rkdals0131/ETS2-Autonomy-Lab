@@ -67,9 +67,11 @@
 #include "control/node_spin.hpp"
 #include "control/defaults.hpp"
 #include "control/kinematic_axles.hpp"
+#include "control/lcc_state.hpp"
 #include "control/stop_reason.hpp"
 #include "node_io/node_io.hpp"
 #include "planning/behavior.hpp"
+#include "planning/lane_files.hpp"
 #include "planning/mppi_scene.hpp"
 #include "planner/mppi_child.hpp"
 #include "planning/planner_debug.hpp"
@@ -132,9 +134,6 @@ void flatten(const BT::TreeNode* node,int parent,std::vector<std::pair<const BT:
     else if(const auto* decorator=dynamic_cast<const BT::DecoratorNode*>(node)) if(decorator->child()) flatten(decorator->child(),index,out);
 }
 
-std::optional<LanePath> read_lane(const std::string& file) {
-    try {return LanePath(file);} catch(const std::exception&) {return std::nullopt;} // no lane on that side, or a file being replaced
-}
 std::string side_file(const std::string& path,const char* side) {
     const auto dot=path.rfind('.');
     return path.substr(0,dot)+"."+side+(dot==std::string::npos?"":path.substr(dot));
@@ -571,7 +570,12 @@ int main(int argc,char** argv) {
         bool said_obstacle_acts=false,said_released=false;   // the obstacle stop's acting and the driver's release, as last said
         uint64_t said_intent_vehicle=0,said_intent_prefab=0; // the yield the other way last said (P1-17)
         planning::policy::LaneFileFacts lane_facts;
-        std::tuple<int,planning::LeverBy,std::optional<int>,int> said_lever{0,planning::LeverBy::None,std::nullopt,0};   // the lever last said in the log
+        // The three lane files as last read, whether read yet, drive_speed's lane in use they were last read for, the file the
+        // world's lane comes from, and the lane followed last said in the log.
+        planning::LaneFiles lane_files;bool lanes_read=false;std::pair<long long,int> lanes_read_for{0,0};int lane_followed=0;
+        std::tuple<int,long long,long long,int> said_lane_in_use{2,0,0,0};
+        const auto file_word=[](int side) {return side<0?"left":side>0?"right":"followed";};
+        std::tuple<int,planning::LeverBy,std::optional<int>,int,bool> said_lever{0,planning::LeverBy::None,std::nullopt,0,false};   // the lever last said in the log
         auto timer=node_io::wall_timer(*node,100ms,[&] {
             const auto now=Clock::now();
             auto& w=c.w;
@@ -600,19 +604,33 @@ int main(int argc,char** argv) {
             if(now-traffic_time>500ms) {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
             w.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
             if(now-blocked_time>500ms) w.blocked_m=NAN;
+            // drive_speed's lane in use while it publishes and the GT pose is current: its path, file and the truck's
+            // offset from it. The world's lane is the file's that holds it (planning/lane_files.hpp).
+            std::optional<planning::LaneInUse> in_use;
+            if(live && assist->lane_path_id && now-pose_time<=500ms) in_use=planning::LaneInUse{assist->lane_path_id,assist->lane_source,assist->lateral_offset_m};
+            // A lane in use under a path id none of the files read has: the files again at once, once per lane named.
+            if(in_use && lanes_read && std::make_pair(in_use->path_id,in_use->side)!=lanes_read_for) {
+                bool known=false;
+                for(const auto& f:lane_files) known=known || (f.lane && f.lane->path_id==in_use->path_id);
+                if(!known) next_lanes=now;
+            }
             // The provider's lanes, once a second; the truck's place on the followed lane every tick.
-            if(!path_file.empty() && now>=next_lanes) {
+            const bool read_now=!path_file.empty() && now>=next_lanes;
+            if(read_now) {
                 next_lanes=now+1s;
-                w.lane=read_lane(path_file);w.left=read_lane(side_file(path_file,"left"));w.right=read_lane(side_file(path_file,"right"));
-                w.route.clear();w.lights.clear();w.left_lights.clear();w.right_lights.clear();
-                w.barriers.clear();w.left_barriers.clear();w.right_barriers.clear();w.lane_end_reason.clear();
-                w.junctions.clear();w.left_junctions.clear();w.right_junctions.clear();w.conflicts.clear();w.speed_limits.clear();
-                lane_facts={};
-                try {
-                    std::ifstream input(path_file);
-                    const auto data=nlohmann::json::parse(input);
+                lane_files=planning::read_lane_files(path_file);lanes_read=true;
+                if(in_use) lanes_read_for={in_use->path_id,in_use->side};
+            }
+            if(lanes_read) {
+                const int followed=planning::lane_in_use_file(lane_files,in_use,w.x,w.y);
+                if(read_now || followed!=lane_followed) {
+                    // Junctions without a stop line stop before their first conflict point (the stop sign's and the yield's
+                    // stop position, Junction::stop_s); the lanes beside with their lights, barriers and junctions for the
+                    // stop point on those lanes (StopPoint's other_path_id/other_s).
+                    planning::load_world_lanes(w,lane_files,followed,c.junction_stop_settings);
+                    lane_followed=followed;
+                    const auto& data=planning::lane_file(lane_files,followed).data;
                     lane_facts=planning::policy::lane_file_facts(data);
-                    if(data.contains("end_reason") && data.at("end_reason").is_string()) w.lane_end_reason=data.at("end_reason").get<std::string>();
                     if(w.lane_end_reason=="no_lane") {
                         std::string msg="no lane";
                         if(data.contains("no_lane") && data.at("no_lane").is_object()) {
@@ -624,44 +642,23 @@ int main(int argc,char** argv) {
                         }
                         if(msg!=said_no_lane) {std::cout<<"Lane file: "<<msg<<std::endl;said_no_lane=msg;}
                     } else if(w.lane) said_no_lane.clear();
-                    for(const auto& e:data.value("events",nlohmann::json::array())) {
-                        if(e.value("type","")=="route_lane_mismatch")
-                            w.route.push_back({e.value("s",0.0),e.value("lanes_ok",std::vector<int>{}),e.value("lane",0),e.value("leave_s",e.value("s",0.0))});
-                        else if(auto light=planning::traffic_light_event(e)) w.lights.push_back(std::move(*light));
-                        else if(auto barrier=planning::barrier_event(e)) w.barriers.push_back(std::move(*barrier));
-                        else if(auto junction=planning::junction_event(e)) w.junctions.push_back(std::move(*junction));
-                        else if(auto conflict=planning::conflict_event(e)) w.conflicts.push_back(std::move(*conflict));
-                        else if(auto limit=speed_limit_event(e)) w.speed_limits.push_back(*limit);
-                    }
-                    std::stable_sort(w.speed_limits.begin(),w.speed_limits.end(),[](const SpeedLimitEvent& a,const SpeedLimitEvent& b) {return a.s<b.s;});
-                } catch(const std::exception&) {}
-                // Junctions without a stop line stop before their first conflict point (the stop sign's
-                // and the yield's stop position, Junction::stop_s).
-                if(w.lane) planning::junction_conflict_stops(w.junctions,w.conflicts,*w.lane,c.junction_stop_settings);
-                // The side lanes' traffic lights, barriers and junctions (with their conflicts, for the
-                // junctions' stop positions), for the stop point on those lanes (StopPoint's
-                // other_path_id/other_s).
-                for(const char* side:{"left","right"}) {
-                    auto& lights=side[0]=='l'?w.left_lights:w.right_lights;
-                    auto& barriers=side[0]=='l'?w.left_barriers:w.right_barriers;
-                    auto& junctions=side[0]=='l'?w.left_junctions:w.right_junctions;
-                    const auto& lane=side[0]=='l'?w.left:w.right;
-                    if(!lane) continue;
-                    try {
-                        std::ifstream input(side_file(path_file,side));
-                        const auto data=nlohmann::json::parse(input);
-                        // Only a file of the path just loaded (the provider may have replaced it since).
-                        if(data.value("path_id",0LL)!=lane->path_id) continue;
-                        std::vector<planning::Conflict> conflicts;
-                        for(const auto& e:data.value("events",nlohmann::json::array())) {
-                            if(auto light=planning::traffic_light_event(e)) lights.push_back(std::move(*light));
-                            else if(auto barrier=planning::barrier_event(e)) barriers.push_back(std::move(*barrier));
-                            else if(auto junction=planning::junction_event(e)) junctions.push_back(std::move(*junction));
-                            else if(auto conflict=planning::conflict_event(e)) conflicts.push_back(std::move(*conflict));
-                        }
-                        planning::junction_conflict_stops(junctions,conflicts,*lane,c.junction_stop_settings);
-                    } catch(const std::exception&) {}
                 }
+                // The lane the planner follows, when it or drive_speed's lane changes: its file and path, drive_speed's.
+                const auto said=std::make_tuple(followed,w.lane?w.lane->path_id:0LL,in_use?in_use->path_id:0LL,in_use?in_use->side:0);
+                if(said!=said_lane_in_use) {
+                    std::cout<<std::fixed<<std::setprecision(2)<<"Lane followed: ";
+                    if(w.lane) std::cout<<"path "<<w.lane->path_id<<" from the "<<file_word(followed)<<" file";
+                    else std::cout<<"none";
+                    std::cout<<" (files: left "<<(lane_files[0].lane?lane_files[0].lane->path_id:0)<<", followed "<<(lane_files[1].lane?lane_files[1].lane->path_id:0)
+                             <<", right "<<(lane_files[2].lane?lane_files[2].lane->path_id:0)<<"); drive_speed's lane in use: ";
+                    if(in_use) std::cout<<"path "<<in_use->path_id<<" from the "<<file_word(in_use->side)<<" file, the truck "<<in_use->offset<<" m off it";
+                    else std::cout<<"none";
+                    if(w.lane && w.lane->points.size()>=2) {const auto p=w.lane->project(w.x,w.y);std::cout<<"; the truck "<<w.lane->offset(w.x,w.y,p.s)<<" m off the followed lane";}
+                    std::cout<<std::defaultfloat<<std::endl;
+                    said_lane_in_use=said;
+                }
+            }
+            if(read_now) {
                 // The provider's scene file (<name>.scene.json): its junction curves for MPPI's lanes.
                 if(mppi) {
                     scene_lanes.clear();
@@ -710,7 +707,11 @@ int main(int argc,char** argv) {
                 std::lock_guard lock(lever_mutex);
                 mppi_lever=lever_watch.at(steady_ns(now),lever_settings);newest_lever=lever_watch.lever;mppi_branch=lever_watch.branch;
             }
-            c.planner_lever=mppi_mode=="drive"?mppi_lever:std::nullopt;
+            // MPPI chooses no lane while it cannot drive: its lever counts only while drive_speed is armed and LCC steers
+            // or searches, not while LCC yields to the driver's steering, with LCC off or in the standby (no AssistState).
+            // The tree's command then, and after the handback MPPI's scene starts from the lane drive_speed took.
+            const char* lever_held=!live?"the standby":assist->lcc_state==uint8_t(Lcc::Yield)?"the driver steers":assist->lcc_state==uint8_t(Lcc::Off)?"LCC off":nullptr;
+            c.planner_lever=mppi_mode=="drive" && !lever_held?mppi_lever:std::nullopt;
             c.begin();recorder.seen.clear();
             tree.tickOnce();
             c.end();
@@ -745,10 +746,10 @@ int main(int argc,char** argv) {
             const auto lever=planning::published_lever(c);
             if(command) {std_msgs::msg::Int8 wanted;wanted.data=int8_t(lever.command);turn_signal->publish(wanted);}
             // Each change of the command, its source, MPPI's newest lever or the tree's command in the log.
-            if(const auto said=std::make_tuple(lever.command,lever.by,newest_lever,tree_command);said!=said_lever) {
+            if(const auto said=std::make_tuple(lever.command,lever.by,newest_lever,tree_command,lever_held!=nullptr);said!=said_lever) {
                 std::cout<<"Lever: "<<(command?"":"(not commanded) ")<<lever.command<<" by "<<planning::lever_by_name(lever.by)<<"; the tree's command "<<tree_command
                          <<", MPPI's lever "<<(newest_lever?std::to_string(*newest_lever)+" (branch "+mppi_branch+", "+mppi_mode+(mppi_lever?")":", older than mppi_lever_max_age_s)")
-                                                       :std::string(mppi?"none":"off"))<<std::endl;
+                                                       :std::string(mppi?"none":"off"))<<(lever_held && mppi?std::string("; MPPI's lever held: ")+lever_held:std::string())<<std::endl;
                 said_lever=said;
             }
             // The manual booth's presses asked so far (only with toll_activate; it rises only with
@@ -860,8 +861,11 @@ int main(int argc,char** argv) {
                 auto record=planning::debug::planner_debug(c);
                 // The lever command and where it came from (mppi: null without a fresh answer or with mppi off).
                 record["lever"]={{"command",lever.command},{"by",planning::lever_by_name(lever.by)},{"commanded",command},{"tree",tree_command},
-                                 {"mppi",mppi_lever?nlohmann::json(*mppi_lever):nlohmann::json(nullptr)},{"mppi_mode",mppi_mode}};
+                                 {"mppi",mppi_lever?nlohmann::json(*mppi_lever):nlohmann::json(nullptr)},{"mppi_mode",mppi_mode},{"mppi_held",lever_held?lever_held:""}};
                 if(mppi_lever) record["lever"]["mppi_branch"]=mppi_branch;
+                // The file the world's lane (and MPPI's scene route) comes from, and drive_speed's lane in use (null: none).
+                record["lane_file"]=lane_followed;
+                record["lane_in_use"]=in_use?nlohmann::json{{"path_id",in_use->path_id},{"file",in_use->side},{"offset_m",std::round(in_use->offset*100)/100}}:nlohmann::json(nullptr);
                 std_msgs::msg::String text;text.data=record.dump();debug_topic->publish(text);
             }
             // MPPI's scene (planning/mppi_scene.hpp) for the child, at the drive axle (kinematic_axles.hpp's rear point).

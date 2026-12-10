@@ -2,6 +2,7 @@
 // (config/behavior.xml) ticked over hand-made worlds.
 #include "control/turn_signal.hpp"
 #include "planning/behavior.hpp"
+#include "planning/lane_files.hpp"
 #include "on_ramp_geometry.hpp"
 #include "turn_lane_end_geometry.hpp"
 #include <gtest/gtest.h>
@@ -1236,4 +1237,36 @@ TEST(BehaviorTree,StandingLeadPassesThroughALaneThatLeavesTheRouteLater) {
     near.c.w.left->route_needs.push_back({320,{1},0});
     EXPECT_EQ(near.run(0,9),"keep lane");
     EXPECT_EQ(near.c.standing.failed,"left: route; right: keep right road");
+}
+
+namespace {
+// Three straight lanes along x 3.5 m apart: left (y 3.5, path 11), followed (y 0, path 10), right (y -3.5, path 12).
+planning::LaneFiles three_lanes() {
+    planning::LaneFiles files;
+    const double y[3]={3.5,0,-3.5};const long long id[3]={11,10,12};
+    for(int i=0;i<3;++i) {
+        files[size_t(i)].lane.emplace(std::vector<std::array<double,2>>{{0,y[i]},{200,y[i]}},3.5);
+        files[size_t(i)].lane->path_id=id[i];
+    }
+    return files;
+}
+}
+
+TEST(LaneFiles,TheWorldFollowsDriveSpeedsLaneInUse) {
+    const auto files=three_lanes();
+    // The truck at y 3.3: 0.2 m right of the left lane's centre, as drive_speed reports it (offset -0.2).
+    EXPECT_EQ(planning::lane_in_use_file(files,planning::LaneInUse{11,-1,-.2},50,3.3),-1);   // its path id
+    EXPECT_EQ(planning::lane_in_use_file(files,planning::LaneInUse{10,0,0},50,3.3),0);       // its path id, a spliced turn's offset
+    EXPECT_EQ(planning::lane_in_use_file(files,planning::LaneInUse{99,-1,-.2},50,3.3),-1);   // another numbering: the offset
+    EXPECT_EQ(planning::lane_in_use_file(files,planning::LaneInUse{99,0,-.2},50,3.3),-1);    // the named file 3.5 m off: the offset
+    EXPECT_EQ(planning::lane_in_use_file(files,planning::LaneInUse{99,1,8},50,1.0),1);      // no lane at the offset (8 m): the named file
+    EXPECT_EQ(planning::lane_in_use_file(files,std::nullopt,50,3.3),0);                       // no session: the followed file
+    // The left file followed: the followed file is the lane on its right, none on its left.
+    planning::World w;
+    planning::load_world_lanes(w,files,-1,planning::JunctionStopSettings{});
+    ASSERT_TRUE(w.lane && w.right);
+    EXPECT_EQ(w.lane->path_id,11);EXPECT_EQ(w.right->path_id,10);EXPECT_FALSE(w.left);
+    planning::load_world_lanes(w,files,1,planning::JunctionStopSettings{});
+    ASSERT_TRUE(w.lane && w.left);
+    EXPECT_EQ(w.lane->path_id,12);EXPECT_EQ(w.left->path_id,10);EXPECT_FALSE(w.right);
 }
