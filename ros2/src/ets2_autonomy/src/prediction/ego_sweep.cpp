@@ -47,10 +47,11 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
     // The followed path from from_s: points every 0.25 m, headings as junction_path::plan measures them.
     std::vector<Xy> xy;std::vector<double> arc;
     const double h=.25,pre=set.fit_half_m+set.curvature_window_m;
+    const double roll_s=std::isfinite(options.roll_from_s)?std::min(from_s,options.roll_from_s):from_s;
     // LanePath::at continues past the end; before the start straight back along the first segment.
     const auto& p0=path.points[0];const auto& p1=path.points[1];
     const double l01=std::max(1e-9,p1.s-p0.s),ux=(p1.x-p0.x)/l01,uy=(p1.y-p0.y)/l01;
-    for(double s=from_s-pre;s<=to_s+pre+1e-9;s+=h) {
+    for(double s=roll_s-pre;s<=to_s+pre+1e-9;s+=h) {
         if(s<0) xy.push_back({p0.x+ux*s,p0.y+uy*s});
         else {const auto p=path.at(s);xy.push_back({p.x,p.y});}
         arc.push_back(s);
@@ -59,7 +60,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
     jd::headings(xy,arc,set.fit_half_m,set.curvature_window_m,heading,curvature);
     jd::Path p;
     for(std::size_t i=0;i<xy.size();++i) {
-        if(arc[i]<from_s-1e-9 || arc[i]>to_s+1e-9) continue;
+        if(arc[i]<roll_s-1e-9 || arc[i]>to_s+1e-9) continue;
         p.p.push_back(xy[i]);p.lane_s.push_back(arc[i]);p.heading.push_back(heading[i]);p.curvature.push_back(curvature[i]);
         p.arc.push_back(p.arc.empty()?0:p.arc.back()+std::hypot(xy[i][0]-p.p[p.p.size()-2][0],xy[i][1]-p.p[p.p.size()-2][1]));
     }

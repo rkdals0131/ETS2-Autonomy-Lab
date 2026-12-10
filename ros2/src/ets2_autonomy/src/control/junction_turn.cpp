@@ -566,19 +566,23 @@ void Turns::decide_conflict(const LanePath& lane,Conflict& c,double la,double en
     const auto& base=*base_;
     const double x=lane.progress;
     const std::string what="turn "+c.span.prefab;
-    // Stage 2: the sweep of the path followed: from the truck with its hitch angle, or (a trailer whose angle
-    // is unknown) from sweep_before_m before the span, the trailer aligned there.
-    const bool from_truck=x>la-s_.sweep_before_m && (std::isfinite(in.hitch) || !in.trailer);
+    // Stage 2: the sweep of the path followed (the header's rule).
+    const bool hitch_known=std::isfinite(in.hitch) || !in.trailer;
+    const bool from_truck=x>la-s_.sweep_before_m && hitch_known;
     const double from=from_truck?x:la-s_.sweep_before_m,to=end+s_.rear_m+s_.sweep_after_m;
-    if(!c.swept || c.sweep_geometry!=geometry_ || (from_truck && !(std::abs(c.sweep_from-from)<s_.sweep_every_m)) || (!from_truck && c.sweep_from!=from)) {
+    const double roll_from=hitch_known?std::min(x,from):from;
+    const bool moved=from_truck?!(std::abs(c.sweep_from-from)<s_.sweep_every_m):c.sweep_from!=from;
+    const bool rolled=hitch_known && !(std::abs(c.sweep_roll-roll_from)<s_.sweep_every_m);
+    if(!c.swept || c.sweep_geometry!=geometry_ || moved || rolled) {
         auto o=s_.sweep;
         const bool spliced=!splices_.empty() && holds(lane);
         o.own=spliced?&base:nullptr;
         o.provider_s=[&](double s){return provider_s(lane,s);};
         if(spliced) o.own_s=[&](double s){return to_base(s);};
         o.front_m=in.front_m;o.stop_margin_m=s_.stop_margin_m;o.trailer=in.trailer;o.path=s_.path;o.tractor_margin_m=s_.path.tractor_margin_m;
-        c.sweep=prediction::ego_sweep(lane,s_.vehicle,from_truck && std::isfinite(in.hitch)?in.hitch:0.0,base.width,&scene_space_,std::max(0.0,from),to,.5,o);
-        c.swept=true;c.sweep_from=from;c.sweep_geometry=geometry_;
+        o.roll_from_s=std::max(0.0,roll_from);
+        c.sweep=prediction::ego_sweep(lane,s_.vehicle,std::isfinite(in.hitch)?in.hitch:0.0,base.width,&scene_space_,std::max(0.0,from),to,.5,o);
+        c.swept=true;c.sweep_from=from;c.sweep_roll=roll_from;c.sweep_geometry=geometry_;
         // The space the path needs (a line when it changes).
         const auto it=turns_.find(key(c.span));
         const bool wide=it!=turns_.end() && it->second.wide;

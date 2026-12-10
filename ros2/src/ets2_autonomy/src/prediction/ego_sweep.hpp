@@ -159,7 +159,8 @@ struct SweepOptions {
     std::function<double(double)> provider_s;  // path s -> provider s; empty: path.start_s + s
     std::function<double(double)> own_s;       // path s -> own lane s (projection seeds); empty: provider_s(s) - own.start_s
     double front_m=NAN;                        // reference point to the front bumper; NaN: vehicle.front
-    double tolerance_m=.1;                     // out of the band by more than this counts
+    double roll_from_s=NAN;                    // the rig rolled from here (hitch_now there) when it is before from_s; NaN: from_s
+    double tolerance_m=.1;                    // out of the band by more than this counts
     double stop_margin_m=2;                    // StopPoint meaning: the front bumper stops this far before a line
     // The wait this far before leave_s. docs/43 asks 0.5 m; 2 m leaves the creep (interaction.hpp, which
     // ends 0.5 m before leave_s) 1.5 m to show the truck's intent.
