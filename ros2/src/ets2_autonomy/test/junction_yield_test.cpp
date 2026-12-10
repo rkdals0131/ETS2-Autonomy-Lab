@@ -767,6 +767,22 @@ TEST(JunctionYield,HeldPastTheLineWhileItCanStopBeforeTheZone) {
     EXPECT_FALSE(decide(w,d).junction);
 }
 
+// The same map, seed 1 (roundabout 2f99e818e2c7253a): the truck stood with its front bumper 3.6 m past the
+// stop line, a priority 12 vehicle stood short of the merge zone waiting for it, and both waited out the
+// run (583 s). A standing vehicle short of the zone holds the truck before its line, not past it.
+TEST(JunctionYield,PastTheLineAStandingVehicleShortOfTheZoneWaits) {
+    auto w=world(60);w.conflicts={crossing(112.3,12,6)};w.conflicts[0].radius_m=11.3;
+    w.speed=0;w.objects={crosser(38,112.3,12,0)};
+    w.path_s=w.x=97-6;
+    EXPECT_TRUE(decide(w).stop);
+    w.path_s=w.x=101.6-6;
+    auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);
+    // One standing in the zone still holds it.
+    w.objects={crosser(38,112.3,3,0)};
+    EXPECT_TRUE(decide(w).stop);
+}
+
 // P1-13: the truck's launch after a yield (YieldProfile's delay). In the fourth drive (2026-12-01) the
 // truck with its trailer covered 2, 5, 10, 20, 30 and 40 m from the yield's release in about 3.0, 4.3,
 // 6.2, 9.4, 12.5 and 15.5 s (four releases at roundabouts, the junction cap 3.29-3.68 m/s; here 3.37).

@@ -439,6 +439,11 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         const double braking=v*v/(2*s.decel_mps2);
         const bool stops_before_zone=front+braking<=std::max(stop,zone_first);
         if(front>commit_at && !stops_before_zone) continue;   // committed
+        // Past its stop position a standing vehicle of the other flows short of the zone waits for the truck,
+        // whose front is in its way: not counted (waiting_m 0), or both would wait for good.
+        std::optional<YieldSettings> past;
+        if(front>stop) {past=s;past->waiting_m=0;}
+        const YieldSettings& fs=past?*past:s;
         YieldDecision d;
         d.junction=true;d.s=stop;d.junction_stop_s=stop;d.prefab_uid=j->prefab_uid;d.distance_m=stop-front;
         YieldProfile profile;
@@ -498,7 +503,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                         if(ft) ft->skip="lower priority (defence: only one that cannot stop)";
                         auto& into=defended?scratch:defence;
                         // No intent memory here (nor for the overlaps after the first): the rule's own memory stays as it was.
-                        if(yield_detail::flow_overlaps(w,s,c,f,false,traffic,ours_in,ours_out,into,ft,nullptr,nullptr,&*cells9,true) && !defended) {
+                        if(yield_detail::flow_overlaps(w,fs,c,f,false,traffic,ours_in,ours_out,into,ft,nullptr,nullptr,&*cells9,true) && !defended) {
                             char text[160];
                             std::snprintf(text,sizeof text,"a vehicle with priority %d under our %d that cannot stop before the zone",f.priority,c.own_priority);
                             defence.reason=text;defended=true;
@@ -515,7 +520,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                 // A give way sign: an equal flow has priority over the truck (the header's rule).
                 const bool equal=f.priority==c.own_priority,first_come=equal && !j->give_way_sign;
                 auto& into=wants?scratch:d;
-                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,into,ft,merge?&*merge:nullptr,wants?nullptr:memory,cells9?&*cells9:nullptr) && !wants) {
+                if(yield_detail::flow_overlaps(w,fs,c,f,first_come,traffic,ours_in,ours_out,into,ft,merge?&*merge:nullptr,wants?nullptr:memory,cells9?&*cells9:nullptr) && !wants) {
                     d.reason=first_come?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
                              equal?"a vehicle with equal priority "+std::to_string(f.priority)+" (give way sign)":
                              "a vehicle with priority "+std::to_string(f.priority)+" over our "+std::to_string(c.own_priority);

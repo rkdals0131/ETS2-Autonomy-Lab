@@ -124,7 +124,8 @@
 // lasts and release_s (0.5 s) after it went (a vehicle at the edge of the margins does not flip it every
 // tick); then it is released and the junction is decided anew every tick, until the truck is committed.
 // A held yield keeps its line; with the front bumper past its stop position (the truck rolled past) it
-// stops where the truck can at decel_mps2 when that is farther.
+// stops where the truck can at decel_mps2 when that is farther. Past the stop position a standing vehicle
+// short of the zone is waiting for the truck (waiting_m taken as 0): only one moving or in the zone holds it.
 // Traffic unknown (2026-12-01): with the traffic older than traffic_stale_s (0.5 s; World::traffic_age_s,
 // planner yield_traffic_stale_s) a flow the truck would have to check (priority not below ours, not
 // emptied by a fresh red or red-amber light) counts as one to give way to, reason "traffic unknown"
