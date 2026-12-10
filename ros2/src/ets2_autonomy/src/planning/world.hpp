@@ -572,8 +572,9 @@ inline bool keep_right_road(const World& w) {
 // queue_gap_m of the front before it, end with a front from queue_gap_m before a stop to its end: a traffic light's
 // stop line, a barrier (to its arm), a junction (from its stop position or entry to its end: a vehicle waiting to
 // turn stands in it). True too when the lead is not found in the lane: no lane change for a lead not placed.
-inline bool lead_queued(const World& w,double queue_gap_m,double moving_mps) {
-    if(!w.lane || w.lane->points.size()<2) return true;
+// lead_queue_stop: the stop the queue ends at ("light", "barrier", "junction <turn> deg", "lead not in the lane"), "" none.
+inline std::string lead_queue_stop(const World& w,double queue_gap_m,double moving_mps) {
+    if(!w.lane || w.lane->points.size()<2) return "lead not in the lane";
     const auto& lane=*w.lane;
     const double truck_s=lane.project(w.x,w.y).s;
     // The front of a vehicle in the lane and going its way (provider s), NaN otherwise.
@@ -585,9 +586,9 @@ inline bool lead_queued(const World& w,double queue_gap_m,double moving_mps) {
         return lane.start_s+p.s+a.length/2;
     };
     const auto lead=std::find_if(w.objects.begin(),w.objects.end(),[&](const Object& a) {return a.id==w.lead_id;});
-    if(lead==w.objects.end()) return true;
+    if(lead==w.objects.end()) return "lead not in the lane";
     double front=front_of(*lead);
-    if(!std::isfinite(front)) return true;
+    if(!std::isfinite(front)) return "lead not in the lane";
     for(bool grew=true;grew;) {
         grew=false;
         for(const auto& a:w.objects) {
@@ -597,11 +598,12 @@ inline bool lead_queued(const World& w,double queue_gap_m,double moving_mps) {
         }
     }
     const auto at=[&](double from,double to) {return front>=from-queue_gap_m && front<=to;};
-    for(const auto& l:w.lights) if(at(l.s,l.s)) return true;
-    for(const auto& b:w.barriers) if(at(b.s,std::isfinite(b.s_locator)?std::max(b.s,b.s_locator):b.s)) return true;
-    for(const auto& j:w.junctions) if(at(std::min(j.s,j.stop_s()),j.s_end)) return true;
-    return false;
+    for(const auto& l:w.lights) if(at(l.s,l.s)) return "light";
+    for(const auto& b:w.barriers) if(at(b.s,std::isfinite(b.s_locator)?std::max(b.s,b.s_locator):b.s)) return "barrier";
+    for(const auto& j:w.junctions) if(at(std::min(j.s,j.stop_s()),j.s_end)) return "junction "+std::to_string(int(std::lround(j.turn_deg)))+" deg";
+    return "";
 }
+inline bool lead_queued(const World& w,double queue_gap_m,double moving_mps) {return !lead_queue_stop(w,queue_gap_m,moving_mps).empty();}
 
 // The followed lane's nearest end ahead of the truck (path_s) that merges into a lane beside
 // (LanePath::lane_ends with a side): that side and the distance, m; side 0 without one.

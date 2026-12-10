@@ -124,7 +124,7 @@ int standing_lead_side(Context& c,double route_range) {
     if(not_still) {h.since=NAN;h.failed=not_still;return 0;}
     if(std::isnan(h.since)) h.since=w.t;
     if(w.t-h.since<c.slow.hold_s) {h.failed="hold";return 0;}
-    if(lead_in_queue(w)) {h.failed="queue";return 0;}
+    if(auto stop=lead_queue_stop(w,prediction::PredictSettings{}.held_gap_m,acc_leads::lead_moving_mps);!stop.empty()) {h.failed="queue: "+stop;return 0;}
     // Why a side is not taken, "" when it is.
     const auto problem=[&](int side)->std::string {
         const auto& lane=w.side(side);
