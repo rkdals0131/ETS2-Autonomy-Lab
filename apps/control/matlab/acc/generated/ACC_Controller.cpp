@@ -32661,6 +32661,8 @@ namespace ets2
 
     ACC_Controller_DW.pred_r_ax[acc_accel_report_delay_steps - 1] =
       ACC_Controller_DW.pred_r;
+    ACC_Controller_DW.auto_eb_t = brake_in >= acc_auto_engine_brake_input ?
+      0.0 : ACC_Controller_DW.auto_eb_t + 0.05;
     const double grade_decel = std::isfinite(ACC_Controller_U.pitch_rad) ? 9.81 *
       std::sin(ACC_Controller_U.pitch_rad) : 0.0;
     ACC_Controller_DW.meas_f += (((-F / ACC_Controller_DW.m_out - fric -
@@ -32678,10 +32680,14 @@ namespace ets2
         ACC_Controller_DW.pred_f, acc_brake_scale_min);
       ACC_Controller_DW.kb_tot += (std::fmin(kb_sample, ttc) -
         ACC_Controller_DW.kb_tot) * 0.1;
-      const double kb_sample_req = std::fmax(ACC_Controller_DW.meas_f /
-        ACC_Controller_DW.pred_r_f, acc_brake_scale_min);
-      ACC_Controller_DW.kb_req += (std::fmin(kb_sample_req, std::fmax(ttc,
-        acc_brake_scale_max)) - ACC_Controller_DW.kb_req) * 0.1;
+      if (ACC_Controller_DW.auto_eb_t >= acc_brake_lag_s + 0.05 *
+          acc_accel_report_delay_steps) {
+        const double kb_sample_req = std::fmax(ACC_Controller_DW.meas_f /
+          ACC_Controller_DW.pred_r_f, acc_brake_scale_min);
+        ACC_Controller_DW.kb_req += (std::fmin(kb_sample_req, std::fmax(ttc,
+          acc_brake_scale_max)) - ACC_Controller_DW.kb_req) * 0.1;
+      }
+
       ACC_Controller_DW.kb_n++;
     }
 

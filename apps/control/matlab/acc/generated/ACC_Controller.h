@@ -93,6 +93,12 @@ namespace ets2
   // two 50 ms steps.
   constexpr int acc_accel_report_delay_steps = 2;
 
+  // From this service brake input the game adds its engine brake by itself
+  // (profile g_motor_brake_auto 1, about -3,000 Nm); the service brake's
+  // deceleration follows the input with a 0.3 s lag.
+  constexpr double acc_auto_engine_brake_input = 0.5;
+  constexpr double acc_brake_lag_s = 0.3;
+
   class AccController final
   {
     // public data and function members
@@ -143,6 +149,7 @@ namespace ets2
       double pred_r;
       double pred_r_ax[acc_accel_report_delay_steps];
       double pred_r_f;
+      double auto_eb_t;
       double meas_f;                   // '<S1>/MassEstimator'
       double a2;                       // '<S1>/MPC_Prep'
       double vs_f;                     // '<S1>/MPC_Prep'
