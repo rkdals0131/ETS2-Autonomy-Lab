@@ -275,7 +275,7 @@ void CitySim::reset() {
     if(cfg_.turn_conflicts && cfg_.lateral!="drive") throw std::runtime_error("turn conflicts need lateral drive");
     start_pose();
     road_grade_.reset();
-    policy_.reset();traj_=TrajFollow{};direct_.clear();stack_turn_=false;policy_lever_.reset();
+    policy_.reset();traj_=TrajFollow{};direct_.clear();stack_turn_=false;policy_lever_.reset();acc_emergency_=false;
     if(!cfg_.traj_policy.empty()) {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
         if(cfg_.out_dir.empty()) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
@@ -1508,9 +1508,9 @@ void CitySim::control() {
     P.acc_mode=out.mode;
     P.stops.holding(out.mode==AccMpc::Hold && found.id && *found.id==stop_point_lead_id && !turn_wait);
     // The plant (longitudinal_test.cpp's): the acceleration follows the request with a 0.4 s lag;
-    // below 2 m/s and while holding, from the pedals as that test's low speed plant (the
+    // below 2 m/s, while holding and in the emergency, from the pedals as that test's low speed plant (the
     // gearbox's idle creep 14 kN on 20.3 t while rolling without throttle, 8.1 m/s^2 per unit of
-    // brake, 1.2 per unit of throttle): the controller holds the truck with the brake, not with a_des.
+    // brake, 1.2 per unit of throttle): the controller holds the truck, and brakes in the emergency, with the brake, not with a_des.
     double target=out.a_des_mps2;
     // Turn conflicts' creep (as drive_speed): CrawlSpeed's pedals hold the creep's speed to its end (the front bumper
     // stop_margin before the line) and the brake there; not past the planner's line nearer than its end, not in the
@@ -1538,13 +1538,14 @@ void CitySim::control() {
     if(creeping) {
         const double idle=v_>.05 && creep_throttle==0?14000/20300.0:0;
         target=creep_throttle*1.2-creep_brake*8.1+idle;
-    } else if(v_<2 || out.mode==AccMpc::Hold) {
+    } else if(v_<2 || out.mode==AccMpc::Hold || out.mode==AccMpc::Emergency) {
         const double creep=v_>.05 && out.throttle==0?14000/20300.0:0;
         target=out.throttle*1.2-out.brake*8.1+creep;
     }
     // An external trajectory: the chain above runs on the truck's state but the trajectory makes the request.
-    if(policy_ && traj_.ready()) target=traj_.accel(t_,x_,y_,v_,P.style.accel_mps2);
+    if(policy_ && traj_.ready() && !acc_emergency_) target=traj_.accel(t_,x_,y_,v_,P.style.accel_mps2);
     if(direct_now()) target=direct_accel(direct_.at(t_),traj_.gains.brake_max,P.style.accel_mps2);
+    acc_emergency_=out.mode==AccMpc::Emergency;
     a_+=(target-a_)*control_dt/.4;
     v_=std::max(0.0,v_+a_*control_dt);
     if(v_==0) a_=std::max(0.0,a_);
