@@ -115,7 +115,7 @@ struct SpeedDecision {
     double wait_line_s=NAN;      // provider s, StopPoint meaning (Wait, Creep: the creep's end, Blocked)
     double go_in_s=NAN;          // when the plan leaves the wait (from now); NaN unknown
     std::vector<std::array<float,2>> profile;   // the chosen profile (s, v), every 1 m
-    int deciding=-1;             // the cell in conflicts that decided
+    int deciding=-1;             // the cell in conflicts that decided (a Wait: the one that blocked the Go)
     double ego_in=NAN,ego_out=NAN;   // the chosen profile's time in and out of that cell's s range
     std::vector<StConflict> conflicts;   // every cell seen (the record)
     std::vector<int> live;               // 43-1b: the cells that counted (indices into conflicts)

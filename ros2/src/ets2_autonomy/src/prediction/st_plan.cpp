@@ -437,26 +437,26 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
         for(std::size_t k=0;k<forbidden.size();++k) if(T>forbidden[k][0] && T<forbidden[k][1]) {ok=false;break;}
         if(ok) {go_at=T;break;}
     }
-    // The cell that pushed the launch latest (the one the truck waits for).
+    // The cell that pushed the launch latest; the decision's cell is the one that blocked the Go.
     if(std::isfinite(go_at)) {
         double latest_end=-INFINITY;
         for(std::size_t k=0;k<forbidden.size();++k) if(forbidden[k][1]<=go_at+1e-9 && forbidden[k][1]>latest_end && forbidden[k][1]>arrive) {latest_end=forbidden[k][1];blocking=live[k];}
     }
-    d.go_in_s=go_at;d.deciding=blocking;
-    const auto& bc=d.conflicts[std::size_t(blocking)];
-    d.ego_in=std::isfinite(go_at)?go_at+launch.reach(bc.s_lo):INFINITY;d.ego_out=std::isfinite(go_at)?go_at+launch.reach_past(bc.s_hi):INFINITY;
-    d.go_ego_in=go.reach(bc.s_lo);d.go_ego_out=go.reach_past(bc.s_hi);
+    d.go_in_s=go_at;d.deciding=go_hit;
+    d.ego_in=std::isfinite(go_at)?go_at+launch.reach(gc.s_lo):INFINITY;d.ego_out=std::isfinite(go_at)?go_at+launch.reach_past(gc.s_hi):INFINITY;
     d.profile=sample(to_wait);
+    const auto& bc=d.conflicts[std::size_t(blocking)];
     if(!std::isfinite(go_at)) {
-        d.key="wait nogap "+std::to_string(bc.front);
+        d.key="wait nogap "+std::to_string(gc.front);
         std::snprintf(text,sizeof text,"wait at s %.0f, no gap within %.0f s: ",d.wait_line_s,horizon);
-        d.text=head+text;d.text+=describe_cell(bc)+")";
+        d.text=head+text;d.text+=describe_cell(gc)+")";
+        if(blocking!=go_hit) d.text+="; latest vehicle "+std::to_string(bc.front);
     } else {
-        d.key="wait "+std::to_string(bc.front);
+        d.key="wait "+std::to_string(gc.front);
         std::snprintf(text,sizeof text,"wait at s %.0f for ",d.wait_line_s);
-        std::string tail=describe_cell(bc);
-        char ego[96];std::snprintf(ego,sizeof ego,"; the truck there %.1f-%.1f s)",d.go_ego_in,d.go_ego_out);
-        d.text=head+text+tail+ego;
+        char ego[160];std::snprintf(ego,sizeof ego,"; the truck there %.1f-%.1f s); leaving in %.1f s",d.go_ego_in,d.go_ego_out,go_at);
+        d.text=head+text+describe_cell(gc)+ego;
+        if(blocking!=go_hit) d.text+=" after vehicle "+std::to_string(bc.front);
     }
     return d;
 }
