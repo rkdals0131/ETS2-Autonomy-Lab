@@ -317,6 +317,23 @@ class Branches(unittest.TestCase):
         south = [[40.0, -20.0, -math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
         self.assertNotIn("lane/yield", self.branches(junctions=junction, objects=south))
 
+    def test_yield_needs_the_times_to_meet(self):
+        # The truck at 10 m/s, up 1 m/s^2 toward 15: v = 10 + t, s = 10 t + t^2 / 2. Its front reaches 6 m
+        # before the point (axle 40 - 5.2 - 6 = 28.8 m) at 2.55 s; its rear (0.513 + 13.6 - 1.2 = 12.913 m behind the
+        # axle) leaves 6 m past it (58.9 m) at 4.76 s. A car heading north at 5 m/s from (40, -45) is within 6 m
+        # of the point from 7.8 s on; the C9 margin there is 1 + 0.2 x 7.8 = 2.56 s, so its window opens at 5.24 s,
+        # after the truck has left: no yield, though it comes within 6 m of the point inside the horizon.
+        junction = [{"d_m": 35.0, "turn": "straight", "conflicts": [[40.0, 40.0, 0.0, 0, 1]]}]
+        late = [[40.0, -45.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+        self.assertNotIn("lane/yield", self.branches(junctions=junction, objects=late))
+
+    def test_no_yield_to_a_lower_flow_that_can_stop(self):
+        # The truck's flow has priority 1 over the car's 0. The car (40, -20) at 5 m/s is within 6 m of the
+        # point from 2.8 s: stopping there asks 5 / (2 x 2.8) = 0.9 m/s^2, under 2.5: it yields, no yield branch.
+        junction = [{"d_m": 35.0, "turn": "straight", "conflicts": [[40.0, 40.0, 0.0, 1, 0]]}]
+        north = [[40.0, -20.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+        self.assertNotIn("lane/yield", self.branches(junctions=junction, objects=north))
+
     def test_stop_branch_for_amber_and_coming_red(self):
         # A light 40 m ahead of the front (s_front0 = 5.2): amber now (red in 2 s) or green turning amber in
         # 3 s gives a stop branch whose front target is 5.2 + 40 - 2 (stop margin) = 43.2; green for 20 s

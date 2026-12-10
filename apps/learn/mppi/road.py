@@ -640,6 +640,81 @@ def predict_objects(scene, times, chunks=None):
     return np.array(cen), np.array(yaw), np.array(half), np.array(owner), np.array(speed)
 
 
+def past_of(scene, row):
+    """The object's past positions from the scene's objects_past, oldest first: [(dt, x, y, heading)]."""
+    rows = (scene.get("objects_past") or {}).get(str(int(row[8]))) or []
+    return sorted((float(p[0]), float(p[1]), float(p[2]), float(p[3])) for p in rows if len(p) >= 4)
+
+
+def path_at(pf, s):
+    """Points [n, 2] and headings [n] of the path frame's stations at s [n], straight on past both ends."""
+    s = np.asarray(s, dtype=np.float64)
+    c = np.clip(s, pf.s[0], pf.s[-1])
+    k = np.clip(np.searchsorted(pf.s, c, side="right") - 1, 0, len(pf.s) - 2)
+    u = ((c - pf.s[k]) / np.maximum(pf.s[k + 1] - pf.s[k], 1e-9))[:, None]
+    xy = pf.xy[k] * (1 - u) + pf.xy[k + 1] * u
+    hd = np.where(s > pf.s[-1], pf.heading[-1], np.where(s < pf.s[0], pf.heading[0], pf.heading[k]))
+    over = (s - c)[:, None]
+    return xy + over * np.stack((np.cos(hd), np.sin(hd)), -1), hd
+
+
+def lateral_rate(scene, row, pf):
+    """The object's offset rate from the path (m/s, left +) over its past (0 without one)."""
+    past = past_of(scene, row)
+    if not past:
+        return 0.0
+    dt, x, y, _ = past[0]
+    s, d, _ = project(np.array([[x, y], [float(row[0]), float(row[1])]]), pf.xy)
+    return float(d[1] - d[0]) / -dt if dt < 0 else 0.0
+
+
+def lane_keeping(pf, s0, d0, rate, dist, times):
+    """A hypothesis along the path from s0 (path frame s) at offset d0 moved by rate (m/s, left +) at most
+    LANE_WIDTH_DEFAULT_M, dist [T] along: centres [T, 2], headings [T], s [T], offsets [T]."""
+    s = s0 + np.asarray(dist, dtype=np.float64)
+    d = d0 + np.clip(rate * np.asarray(times, dtype=np.float64), -LANE_WIDTH_DEFAULT_M, LANE_WIDTH_DEFAULT_M)
+    p, hd = path_at(pf, s)
+    return p + d[:, None] * np.stack((-np.sin(hd), np.cos(hd)), -1), hd, s, d
+
+
+def follow_unmatched(scene, times, cen, yaw, owner, pf):
+    """predict_objects' hypothesis for an object no lane takes (its one hypothesis, the heading held) replaced:
+    one going the path's way (heading within SAME_HEADING_RAD at its offset, nearer than SAME_OFFSET_M) along
+    the path at its offset, moved by its past offset rate (lateral_rate) at most LANE_WIDTH_DEFAULT_M; any other
+    on the circle of its past (the heading change over the distance it went since its oldest past position).
+    Returns cen, yaw (new arrays where any changed)."""
+    rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
+    if not len(cen) or not rows:
+        return cen, yaw
+    n_of = np.bincount(owner, minlength=len(rows))
+    cen, yaw = cen.copy(), yaw.copy()
+    for h in range(len(cen)):
+        o = int(owner[h])
+        r = rows[o]
+        x, y, hd, v, a = float(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[6])
+        if n_of[o] != 1 or not np.all(yaw[h] == hd):
+            continue
+        dist = SC.travel(v, a, times)
+        s0, d0, ph = project(np.array([[x, y]]), pf.xy)
+        if math.cos(hd - ph[0]) > math.cos(SAME_HEADING_RAD) and abs(d0[0]) < SAME_OFFSET_M:
+            cen[h], yaw[h], _, _ = lane_keeping(pf, pf.s[0] + s0[0], d0[0], lateral_rate(scene, r, pf), dist, times)
+            continue
+        past = past_of(scene, r)
+        if not past:
+            continue
+        pts = np.array([[p[1], p[2]] for p in past] + [[x, y]])
+        went = float(np.hypot(*np.diff(pts, axis=0).T).sum())
+        if went <= 0.0:
+            continue
+        k = math.remainder(hd - past[0][3], 2 * math.pi) / went
+        turn = hd + k * dist
+        if abs(k) * float(dist[-1]) < 1e-9:
+            continue
+        cen[h] = np.stack((x + (np.sin(turn) - math.sin(hd)) / k, y - (np.cos(turn) - math.cos(hd)) / k), -1)
+        yaw[h] = turn
+    return cen, yaw
+
+
 @dataclass
 class Raster:
     """Occupancy frames [F, H, W] uint8 (bit 0 exact time, bit 1 within the conflict margin) about the
