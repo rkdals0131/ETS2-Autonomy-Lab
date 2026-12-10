@@ -118,32 +118,38 @@ OnFlow on_flow(const FlowLine& f,double x,double y) {
     return out;
 }
 
-bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,double v,double* needed) {
+bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,double v,double* needed,double launch_mps2) {
     if(needed) *needed=NAN;
     const size_t k_in=m.reach(m.front_to_zone),k_clear=m.reach(m.rear_to_point);
-    if(k_clear+1>=m.x.size() || !(v>0)) return false;
+    v=std::max(0.0,v);launch_mps2=std::max(0.0,launch_mps2);
+    if(k_clear+1>=m.x.size() || !(v>0 || launch_mps2>0)) return false;
     const double t_in=k_in*m.dt,t_clear=k_clear*m.dt;
     // The truck's speed once its rear is past the point (over the next second, or what is left).
     const size_t k_after=std::min(m.x.size()-1,k_clear+size_t(std::lround(1/m.dt)));
     const double v_truck=(m.x[k_after]-m.x[k_clear])/((k_after-k_clear)*m.dt);
-    const double start=-(front_m-v*s.margin_s);
-    for(double a=0;a<=s.follow_decel_mps2+1e-9;a+=.05) {
+    // Until the truck's front reaches the zone: as predicted, margin_s further on (a launch margin_s earlier).
+    const double tm=t_in+s.margin_s;
+    const double x0=-front_m+v*tm+launch_mps2*tm*tm/2,v0=v+launch_mps2*tm;
+    const double decel_max=std::isfinite(m.decel_mps2)?m.decel_mps2:s.follow_decel_mps2;
+    for(double a=0;a<=decel_max+1e-9;a+=.05) {
         // At t_clear: its speed (it must not have stopped) and position.
-        const double tc=t_clear-t_in,v1=v-a*tc;
+        const double tc=t_clear-t_in,v1=v0-a*tc;
         if(!(v1>0)) continue;
-        const double x1=start+v*t_in+v*tc-a*tc*tc/2;
+        const double x1=x0+v0*tc-a*tc*tc/2;
         const double t2=v1>v_truck && a>0?(v1-v_truck)/a:0;   // braking on to the truck's speed
         bool ok=true;
         for(size_t k=k_in;k<m.x.size() && ok;++k) {
             const double t=k*m.dt;
+            if(m.crossing && t>t_clear) break;   // the truck has left the zone
             double x_o,v_o;
-            if(t<=t_clear) {const double tb=t-t_in;x_o=start+v*t_in+v*tb-a*tb*tb/2;v_o=v-a*tb;}
+            if(t<=t_clear) {const double tb=t-t_in;x_o=x0+v0*tb-a*tb*tb/2;v_o=v0-a*tb;}
             else {
                 const double tb=t-t_clear;
                 if(tb<t2) {x_o=x1+v1*tb-a*tb*tb/2;v_o=v1-a*tb;}
                 else {const double v2=v1-a*t2;x_o=x1+v1*t2-a*t2*t2/2+v2*(tb-t2);v_o=v2;}
             }
-            const double limit=m.x[k]-m.rear_to_point-s.follow_gap_m-s.follow_headway_s*v_o;
+            const double behind=m.crossing?-m.zone_m/2:m.x[k]-m.rear_to_point;
+            const double limit=behind-s.follow_gap_m-s.follow_headway_s*v_o;
             if(x_o>limit) ok=false;
         }
         if(ok) {if(needed) *needed=a;return true;}
@@ -153,7 +159,7 @@ bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,doubl
 
 bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f,bool equal,
                           const std::vector<Box>& traffic,double ours_in,double ours_out,YieldDecision& d,YieldTrace::Flow* trace,
-                          const MergeMotion* merge,IntentMemory* memory,C9Cells* cells,bool defend) {
+                          const MergeMotion* merge,IntentMemory* memory,C9Cells* cells,bool defend,StillMemory* still) {
     const double r=c.radius_m,zone_start=c.s-r/2;
     const bool light_known=f.signal && f.signal_known && w.semaphores_age_s<=s.stale_s;
     const auto line=flow_line(w,s,c,f);
@@ -178,7 +184,7 @@ bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const
     bool found=false;
     for(const auto& [id,g]:groups) {
         IntentVerdict iv;bool kept=false,judged=false;
-        const auto note=[&,id=id,speed=g.speed](double in,double out,const char* verdict) {
+        const auto note=[&,id=id,speed=g.speed](double in,double out,const std::string& verdict) {
             if(!trace) return;
             YieldTrace::Vehicle v{id,in,out,speed,verdict};
             if(judged) {
@@ -204,6 +210,13 @@ bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const
         if(g.speed<s.stopped_mps) {
             if(defend) {note(NAN,NAN,"standing");continue;}   // a flow below ours: a standing one stays for the truck
             if(equal || g.in>s.waiting_m || (f.signal && !light_known)) {note(NAN,NAN,"waiting");continue;}   // waiting
+            if(still) {
+                const double stood=w.t-still->since(id,w.t);
+                if(stood>=s.standing_timeout_s) {
+                    char text[64];std::snprintf(text,sizeof text,"standing %.1f s: parked or yields",stood);
+                    note(NAN,NAN,text);continue;
+                }
+            }
             in=g.in>0?std::sqrt(2*g.in/s.other_launch_mps2):0;out=std::sqrt(2*g.out/s.other_launch_mps2);standing=true;
         } else {in=std::max(0.0,g.in)/g.speed;out=g.out/g.speed;}
         if(equal && !(in<ours_in)) {note(in,out,"truck arrives first");continue;}   // the truck arrives first
@@ -238,15 +251,23 @@ bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const
             // A merge into a flow above ours, a vehicle that moves (the header's merge rule): ahead of
             // the truck when its rear leaves the conflict point before the truck's front reaches the zone
             // and the truck can follow it (truck_can_follow); behind it when it can follow (can_follow).
-            if(merge && !equal && g.speed>=s.stopped_mps) {
-                const double rear_past=(g.out-r/2)/g.speed;
-                if(rear_past+margin(s,rear_past)<=ours_in && truck_can_follow(s,*merge,r,g.out-r/2,g.speed)) {
-                    if(cell!=size_t(-1)) cells->cells[cell].yields=true;
-                    note(in,out,"passes first");continue;
+            // A crossing and a standing vehicle that starts: the same courtesy (cross_follow).
+            if(merge && !equal) {
+                const bool moving=g.speed>=s.stopped_mps;
+                if(moving && !merge->crossing) {
+                    const double rear_past=(g.out-r/2)/g.speed;
+                    if(rear_past+margin(s,rear_past)<=ours_in && truck_can_follow(s,*merge,r,g.out-r/2,g.speed)) {
+                        if(cell!=size_t(-1)) cells->cells[cell].yields=true;
+                        note(in,out,"passes first");continue;
+                    }
                 }
-                if(can_follow(s,*merge,g.in+r/2,g.speed)) {
+                double needed=NAN;
+                if(can_follow(s,*merge,g.in+r/2,moving?g.speed:0.0,&needed,moving?0.0:s.other_launch_mps2)) {
                     if(cell!=size_t(-1)) cells->cells[cell].yields=true;
-                    note(in,out,"follows the truck");continue;
+                    char text[96];
+                    std::snprintf(text,sizeof text,"%s (braking %.2f m/s^2, %.2f asked at most)",merge->crossing?"lets the truck through":"follows the truck",
+                                  needed,std::isfinite(merge->decel_mps2)?merge->decel_mps2:s.follow_decel_mps2);
+                    note(in,out,text);continue;
                 }
             }
             note(in,out,found?"overlaps":"overlaps, given way to");
@@ -331,8 +352,16 @@ YieldDecision junction_yield(const World& w,const YieldSettings& settings,const 
     if(interact && previous.interaction.phase==Interaction::Going && previous.interaction.yielded) {yielded=previous.interaction.yielded;yielded_prefab=previous.interaction_prefab;}
     const auto run=[&](uint64_t y,uint64_t prefab) {
         yield_detail::IntentMemory memory;memory.previous=&previous.intent_memo;
-        auto d=yield_detail::decide(w,s,previous,trace,s.intent!=YieldSettings::Intent::Off?&memory:nullptr,y,prefab);
+        yield_detail::StillMemory still;still.previous=&previous.still_since;
+        auto d=yield_detail::decide(w,s,previous,trace,s.intent!=YieldSettings::Intent::Off?&memory:nullptr,y,prefab,&still);
         d.intent_memo=std::move(memory.now);
+        // A vehicle not timed this tick (a decision ends at its first yield) keeps its time while it stands.
+        for(const auto& [id,since]:previous.still_since) {
+            if(std::any_of(still.now.begin(),still.now.end(),[id=id](const auto& e) {return e.first==id;})) continue;
+            for(const auto& o:w.objects)
+                if(o.id==id) {if(std::isfinite(o.speed) && o.speed<s.stopped_mps) still.now.emplace_back(id,since);break;}
+        }
+        d.still_since=std::move(still.now);
         return d;
     };
     auto d=run(yielded,yielded_prefab);
@@ -399,7 +428,7 @@ YieldDecision junction_yield(const World& w,const YieldSettings& settings,const 
 }
 
 YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace,IntentMemory* memory,
-                                          uint64_t yielded,uint64_t yielded_prefab) {
+                                          uint64_t yielded,uint64_t yielded_prefab,StillMemory* still) {
     YieldDecision out;
     if(!w.lane || w.lane->points.size()<2 || w.conflicts.empty()) return out;
     const auto& lane=*w.lane;
@@ -456,6 +485,11 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         // Junctions beyond range have no conflict watched: the passing speed is not needed there.
         profile.v_curve=j->s-s.match_m-front>s.range_m?INFINITY:s.passing_fraction*yield_detail::passing_speed(lane,*j,s);
         std::vector<double> positions;   // the merge rule's (MergeMotion), once per junction
+        // The truck standing at this junction's yield: since when (the impatience), kept while the yield holds.
+        const bool yielding_here=previous.stop && previous.prefab_uid==j->prefab_uid &&
+                                 std::abs((std::isfinite(previous.junction_stop_s)?previous.junction_stop_s:previous.s)-stop)<s.match_m;
+        const double waiting_since=!yielding_here?NAN:std::isfinite(previous.waiting_since)?previous.waiting_since:v<s.stopped_mps?w.t:NAN;
+        const double asked=courtesy_decel(s,std::isfinite(waiting_since)?w.t-waiting_since:NAN);
         YieldTrace::JunctionTrace* jt=nullptr;
         if(trace) {
             trace->junctions.push_back({j->prefab_uid,stop,d.distance_m,profile.cruise,profile.v_curve,"",{}});
@@ -489,7 +523,12 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
             if(s.merge_follow && c.kind=="merge") {
                 if(positions.empty()) positions=profile.positions(s.follow_horizon_s,.1);
                 merge=yield_detail::MergeMotion{positions,.1,zone_in-front,c.s-rear};
+            } else if(s.cross_follow && c.kind!="merge") {
+                if(positions.empty()) positions=profile.positions(s.follow_horizon_s,.1);
+                merge=yield_detail::MergeMotion{positions,.1,zone_in-front,zone_out-rear};
+                merge->crossing=true;merge->zone_m=c.radius_m;
             }
+            if(merge) merge->decel_mps2=asked;
             for(const auto& f:c.others) {
                 YieldTrace::Flow* ft=nullptr;
                 if(ct) {
@@ -503,7 +542,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                         if(ft) ft->skip="lower priority (defence: only one that cannot stop)";
                         auto& into=defended?scratch:defence;
                         // No intent memory here (nor for the overlaps after the first): the rule's own memory stays as it was.
-                        if(yield_detail::flow_overlaps(w,fs,c,f,false,traffic,ours_in,ours_out,into,ft,nullptr,nullptr,&*cells9,true) && !defended) {
+                        if(yield_detail::flow_overlaps(w,fs,c,f,false,traffic,ours_in,ours_out,into,ft,nullptr,nullptr,&*cells9,true,still) && !defended) {
                             char text[160];
                             std::snprintf(text,sizeof text,"a vehicle with priority %d under our %d that cannot stop before the zone",f.priority,c.own_priority);
                             defence.reason=text;defended=true;
@@ -520,7 +559,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                 // A give way sign: an equal flow has priority over the truck (the header's rule).
                 const bool equal=f.priority==c.own_priority,first_come=equal && !j->give_way_sign;
                 auto& into=wants?scratch:d;
-                if(yield_detail::flow_overlaps(w,fs,c,f,first_come,traffic,ours_in,ours_out,into,ft,merge?&*merge:nullptr,wants?nullptr:memory,cells9?&*cells9:nullptr) && !wants) {
+                if(yield_detail::flow_overlaps(w,fs,c,f,first_come,traffic,ours_in,ours_out,into,ft,merge?&*merge:nullptr,wants?nullptr:memory,cells9?&*cells9:nullptr,false,still) && !wants) {
                     d.reason=first_come?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
                              equal?"a vehicle with equal priority "+std::to_string(f.priority)+" (give way sign)":
                              "a vehicle with priority "+std::to_string(f.priority)+" over our "+std::to_string(c.own_priority);
@@ -605,7 +644,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                 if(!first) first=d;
                 continue;
             }
-            d.stop=true;d.plan=prediction::Plan::Wait;
+            d.stop=true;d.plan=prediction::Plan::Wait;d.waiting_since=waiting_since;
             if(held || slowed_here) place_line(d,true);
             // C9: the cell given way to, in the decision's words (the record explains itself).
             if(s.c9 && d.deciding>=0) {
@@ -624,7 +663,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         if(held && !previous.traffic_unknown && !(yielded && yielded_prefab==j->prefab_uid)) {
             d.clear_since=std::isfinite(previous.clear_since)?previous.clear_since:w.t;
             if(w.t-d.clear_since<s.release_s) {
-                d.stop=true;d.plan=prediction::Plan::Wait;d.reason="clearing";place_line(d,true);
+                d.stop=true;d.plan=prediction::Plan::Wait;d.reason="clearing";d.waiting_since=waiting_since;place_line(d,true);
                 if(carried_cap<d.cap_mps) {d.cap_mps=carried_cap;d.approach=carried_approach;}
                 result("yield: clearing");return d;
             }

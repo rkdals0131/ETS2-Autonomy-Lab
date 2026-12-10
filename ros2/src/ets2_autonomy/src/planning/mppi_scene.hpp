@@ -240,6 +240,15 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
         }
     }
     scene["junctions"]=std::move(junctions);
+    // The yield's courtesy (junction_yield.hpp's merge rule at crossings): the deceleration asked of a priority
+    // vehicle now (rising with the truck's wait at the yield held), the gap and time gap it keeps to the zone and
+    // how much further on it is taken to be.
+    {
+        const auto& ys=c.yield_settings;
+        const double waited=c.yield_stop.stop && std::isfinite(c.yield_stop.waiting_since)?w.t-c.yield_stop.waiting_since:NAN;
+        scene["yield_courtesy"]={{"on",ys.cross_follow},{"decel_mps2",round_to(yield_detail::courtesy_decel(ys,waited),.001)},{"gap_m",ys.follow_gap_m},
+                                 {"headway_s",ys.follow_headway_s},{"lead_s",ys.margin_s},{"margin_max_s",ys.margin_max_s}};
+    }
     // The destination: the route's distance from the point of its polyline nearest the truck to its end.
     scene["goal"]=nullptr;
     if(w.route_goal && w.route_goal->polyline.size()>=2) {

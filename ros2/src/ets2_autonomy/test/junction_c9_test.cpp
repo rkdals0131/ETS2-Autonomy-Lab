@@ -51,8 +51,13 @@ planning::World world(double path_s=0) {
     w.conflicts={crossing(115,12)};
     return w;
 }
+// The overlap rule as before the courtesy at crossings and the margin's cap (the timings these tests solve).
+YieldSettings rule_alone() {
+    YieldSettings s;s.cross_follow=false;s.margin_max_s=INFINITY;s.standing_timeout_s=INFINITY;
+    return s;
+}
 YieldSettings c9(bool parts=true) {
-    YieldSettings s;s.c9=true;
+    YieldSettings s=rule_alone();s.c9=true;
     s.c9_rear=s.c9_slow=s.c9_approach=s.c9_creep=s.c9_defend=parts;
     return s;
 }
@@ -71,7 +76,7 @@ TEST(JunctionC9,WithItsPartsOffItDecidesAsTheRuleAlone) {
                     YieldDecision plain,on;
                     for(int k=0;k<12;++k) {
                         w.t=k*.1;
-                        plain=planning::junction_yield(w,YieldSettings{},plain);
+                        plain=planning::junction_yield(w,rule_alone(),plain);
                         on=planning::junction_yield(w,parts_off,on);
                         ASSERT_EQ(plain.stop,on.stop) << path_s << " " << v << " " << left << " " << speed << " t " << w.t;
                         ASSERT_EQ(plain.junction,on.junction);
@@ -88,7 +93,7 @@ TEST(JunctionC9,WithItsPartsOffItDecidesAsTheRuleAlone) {
     EXPECT_GT(stops,50);EXPECT_GT(cases-stops,50);   // both kinds were seen
     // Off (the default): no cells, no plan, no cap.
     auto w=world();w.objects={crosser(7,115,70,7)};
-    const auto d=planning::junction_yield(w,YieldSettings{},{});
+    const auto d=planning::junction_yield(w,rule_alone(),{});
     EXPECT_TRUE(d.stop);EXPECT_TRUE(d.cells.empty());EXPECT_FALSE(std::isfinite(d.cap_mps));EXPECT_TRUE(d.change.empty());
 }
 
@@ -101,7 +106,7 @@ TEST(JunctionC9,TheRealRearLeavesTheZoneSooner) {
     // 2026-12-07 recordings), the parking check point 5.066 + 7.045 m behind the kingpin.
     EXPECT_NEAR(w.body_rear_m,.50+5.066+7.045,.03);
     EXPECT_NEAR(planning::body_rear_m(false),2.0,1e-9);
-    EXPECT_TRUE(planning::junction_yield(w,YieldSettings{},{}).stop);
+    EXPECT_TRUE(planning::junction_yield(w,rule_alone(),{}).stop);
     // The rear alone (the other parts off: a Slow would let it pass too).
     auto s=c9(false);s.c9_rear=true;
     const auto d=planning::junction_yield(w,s,{});
@@ -118,7 +123,7 @@ TEST(JunctionC9,SlowsInsteadOfWaitingWhileItCanStillStopAtTheLine) {
     // the truck at the zone after 13.6 s. 7.5 m/s would do that but passes the line (90) at 11.6 s, before
     // the crosser is through: with the truck able to stop there (20 m at 2.5 m/s^2 from 10 m/s), not taken.
     auto w=world();w.objects={crosser(7,115,70,7)};
-    EXPECT_TRUE(planning::junction_yield(w,YieldSettings{},{}).stop);
+    EXPECT_TRUE(planning::junction_yield(w,rule_alone(),{}).stop);
     const auto d=planning::junction_yield(w,c9(),{});
     EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);
     EXPECT_EQ(d.plan,prediction::Plan::Slow);EXPECT_EQ(d.change,"slow");
@@ -151,7 +156,7 @@ TEST(JunctionC9,ASlowThatNoLongerHoldsIsTheWaitNotAGo) {
     const auto slowed=planning::junction_yield(w,c9(),{});
     ASSERT_EQ(slowed.plan,prediction::Plan::Slow);EXPECT_TRUE(slowed.slow_line);
     w.t=.1;w.path_s=w.x=80;w.objects={crosser(7,115,15,7)};
-    const auto plain=planning::junction_yield(w,YieldSettings{},{});
+    const auto plain=planning::junction_yield(w,rule_alone(),{});
     EXPECT_TRUE(plain.stop);EXPECT_GT(plain.s,98);EXPECT_LT(plain.s-2,112);
     const auto d=planning::junction_yield(w,c9(),slowed);
     EXPECT_TRUE(d.stop) << d.reason;EXPECT_EQ(d.plan,prediction::Plan::Wait);
@@ -165,17 +170,17 @@ TEST(JunctionC9,PastTheLineItCouldStopAtAHeldWaitStaysAWait) {
     // the rule alone yields too, its line past the stop line.
     auto w=world(91);w.speed=2.5;w.objects={crosser(7,115,20,7)};
     YieldDecision held;held.junction=true;held.stop=true;held.plan=prediction::Plan::Wait;held.prefab_uid=junction_uid;held.s=held.junction_stop_s=98;
-    EXPECT_TRUE(planning::junction_yield(w,YieldSettings{},held).stop);
+    EXPECT_TRUE(planning::junction_yield(w,rule_alone(),held).stop);
     const auto d=planning::junction_yield(w,c9(),held);
     EXPECT_TRUE(d.stop) << d.reason;EXPECT_EQ(d.plan,prediction::Plan::Wait);
-    const auto plain=planning::junction_yield(w,YieldSettings{},{});
+    const auto plain=planning::junction_yield(w,rule_alone(),{});
     EXPECT_TRUE(plain.stop);EXPECT_GT(plain.s,98);
 }
 
 TEST(JunctionC9,TheApproachCapOnAGo) {
     // 20 m/s, a crosser through before ours with 2 s to spare: a go, at most sqrt(2^2 + 2 * 1.5 * (90 - 20)).
     auto w=world();w.speed=w.set_speed=20;w.objects={crosser(7,115,3+2.25+5.4*12,5.4)};
-    const auto plain=planning::junction_yield(w,YieldSettings{},{});
+    const auto plain=planning::junction_yield(w,rule_alone(),{});
     ASSERT_FALSE(plain.stop);
     const auto d=planning::junction_yield(w,c9(),{});
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.plan,prediction::Plan::Go);EXPECT_TRUE(d.approach);
@@ -194,7 +199,7 @@ TEST(JunctionC9,DefendsOnlyAgainstOneThatCannotStop) {
     // A flow below ours (4 under 5). At 12 m/s 24.75 m before the zone it needs 2.9 m/s^2 to stop: it may
     // not, and its time overlaps ours (the truck's front 40 m from the zone at 10 m/s): the truck gives way.
     auto w=world(66);w.conflicts={crossing(115,4)};w.objects={crosser(7,115,30,12)};
-    const auto plain=planning::junction_yield(w,YieldSettings{},{});
+    const auto plain=planning::junction_yield(w,rule_alone(),{});
     EXPECT_FALSE(plain.stop);EXPECT_EQ(plain.reason,"our priority");
     const auto d=planning::junction_yield(w,c9(),{});
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.change,"defend");EXPECT_EQ(d.vehicle,7u);
@@ -226,7 +231,7 @@ TEST(JunctionC9,CreepsThenGoesWhenTheOtherStaysStanding) {
     double creep_at=NAN,go_at=NAN;
     for(int k=0;k<120 && !std::isfinite(go_at);++k) {
         w.t=k*.1;
-        plain=planning::junction_yield(w,YieldSettings{},plain);
+        plain=planning::junction_yield(w,rule_alone(),plain);
         if(w.path_s==90) EXPECT_TRUE(plain.stop) << w.t << " " << plain.reason;   // the rule waits (moved on, it has passed its line)
         d=planning::junction_yield(w,c9(),d);
         if(d.plan==prediction::Plan::Creep) {

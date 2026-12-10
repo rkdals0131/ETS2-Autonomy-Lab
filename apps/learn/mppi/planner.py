@@ -577,6 +577,31 @@ def near_window(cen, times, point, radius):
     return t_in, t_out
 
 
+def lets_through(v, t_in, ego_in, ego_out, courtesy) -> bool:
+    """The yield's courtesy (junction_yield.hpp can_follow for a crossing): a vehicle at v that reaches the zone at
+    t_in, taken courtesy["lead_s"] further on, keeps v until the truck reaches the zone (ego_in), then brakes at most
+    courtesy["decel_mps2"] without stopping and stays gap_m + headway_s * its speed short of the zone until the
+    truck has left it (ego_out). The braking that works is constant, so the condition at ego_out decides."""
+    if not courtesy or not courtesy.get("on", True) or not (v > 0) or not (math.isfinite(ego_in) and math.isfinite(ego_out)):
+        return False
+    a_max, gap, head = (_num(courtesy, k, d) for k, d in (("decel_mps2", 1.0), ("gap_m", 3.0), ("headway_s", 1.0)))
+    left = v * t_in - v * _num(courtesy, "lead_s", 1.0) - v * ego_in          # to the zone when the truck reaches it
+    if left < gap + head * v:
+        return False
+    span = max(ego_out - ego_in, 0.0)
+    need = (v * span + gap + head * v - left) / (span * span / 2 + head * span) if span > 0 else 0.0
+    need = max(need, 0.0)
+    return need <= a_max + 1e-9 and v - need * span > 0
+
+
+def _num(d, key, default):
+    try:
+        x = float(d.get(key, default))
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
+
+
 def arrival(s, v_ref, s0, v0, accel, dist) -> np.ndarray:
     """Times (s from now) at which the drive axle, at s0 with speed v0 on stations s [N], has gone dist [n]: at the
     reference speed v_ref [N], reached from v0 at most accel up; inf where v_ref stops it first."""
@@ -1002,7 +1027,8 @@ class RoadMppi:
         with cfg.ramp_accel); they meet within the C9 margin (road.conflict_margin at t_in) unless the object's
         flow is below the truck's priority and it can stop for the truck at WAIT_MAX_DECEL or less (its speed over
         2 t_in), or it moves and could stop at FIRST_YIELD_DECEL with the truck there LAUNCH_DELAY_S before
-        (st_plan.hpp's first_by). An equal priority is theirs. The line: YIELD_SHORT_M before the nearest such point."""
+        (st_plan.hpp's first_by), or it moves and can let the truck through braking at most the scene's yield_courtesy
+        deceleration (lets_through). An equal priority is theirs. The line: YIELD_SHORT_M before the nearest such point."""
         cross = ~w["same"] & ~w["follower"]
         if not len(w["cen"]) or not cross.any():
             return None, None
@@ -1032,6 +1058,9 @@ class RoadMppi:
                     if ours and t_in > 0 and v / (2 * t_in) <= WAIT_MAX_DECEL:
                         continue
                     if v > MOVING_MPS and float(row[6]) <= MOVING_ACCEL and ego_in <= t_in - margin - v / (2 * FIRST_YIELD_DECEL) - LAUNCH_DELAY_S:
+                        continue
+                    above = len(c) > 4 and int(c[4]) > int(c[3])
+                    if above and v > MOVING_MPS and lets_through(v, t_in, ego_in, ego_out, scene.get("yield_courtesy")):
                         continue
                     s = max(w["s_front0"] - SC.EGO_FRONT_M + d - YIELD_SHORT_M, w["s_front0"])
                     if best is None or s < best[0]:

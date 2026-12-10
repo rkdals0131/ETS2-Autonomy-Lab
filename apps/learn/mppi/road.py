@@ -54,7 +54,9 @@ RASTER_Y = (-100.0, 100.0)
 ROUTE_END_MARGIN_M = 4.0
 
 
-MARGIN_BASE_S, MARGIN_PER_S, MARGIN_MAX_S = 1.0, 0.2, 3.0
+# The junction yield's margin (junction_yield.hpp YieldSettings margin_s, margin_per_s, margin_max_s: the cap is the
+# user's choice of 2026-12-11, so that vehicles 100-170 m away no longer block the truck's crossing).
+MARGIN_BASE_S, MARGIN_PER_S, MARGIN_MAX_S = 1.0, 0.2, 2.0
 
 
 def to_device(a, device, dtype=None) -> torch.Tensor:
@@ -102,7 +104,7 @@ def curve_rule(ego):
 
 
 def conflict_margin(t):
-    """The C9 time margin at prediction time t (s): 1 s + 0.2 s per second, at most 3 s; a tensor stays a tensor."""
+    """The C9 time margin at prediction time t (s): 1 s + 0.2 s per second, at most 2 s; a tensor stays a tensor."""
     if isinstance(t, torch.Tensor):
         return torch.clamp(MARGIN_BASE_S + MARGIN_PER_S * t, max=MARGIN_MAX_S)
     return np.minimum(MARGIN_BASE_S + MARGIN_PER_S * np.asarray(t, dtype=np.float64), MARGIN_MAX_S)

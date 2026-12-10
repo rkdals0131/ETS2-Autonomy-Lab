@@ -56,8 +56,13 @@ planning::World world(double path_s=0) {
     w.conflicts={crossing(115,12)};
     return w;
 }
+// The overlap rule as it was before the courtesy at crossings and the margin's cap (the tests of that rule).
+planning::YieldSettings overlap_rule() {
+    planning::YieldSettings s;s.cross_follow=false;s.margin_max_s=INFINITY;s.standing_timeout_s=INFINITY;
+    return s;
+}
 YieldDecision decide(const planning::World& w,const YieldDecision& previous={}) {
-    return planning::junction_yield(w,planning::YieldSettings{},previous);
+    return planning::junction_yield(w,overlap_rule(),previous);
 }
 } // namespace
 
@@ -581,7 +586,7 @@ TEST(JunctionYield,PassingSpeedIsDriveSpeedsJunctionCap) {
     const auto j=junction(100,100+5*pi,98);
     // The old margin (2 s flat) and the cap as drive_speed's (no passing fraction): this test is about the
     // passing speed.
-    planning::YieldSettings off,on;on.junction_speed_cap=true;
+    auto off=overlap_rule(),on=overlap_rule();on.junction_speed_cap=true;
     off.margin_s=on.margin_s=2;off.margin_per_s=on.margin_per_s=0;off.passing_fraction=on.passing_fraction=1;
     const double curve=planning::yield_detail::passing_speed(lane,j,off);
     EXPECT_DOUBLE_EQ(curve,planning::yield_detail::passing_speed(lane,j,off.lateral_accel_mps2));   // the old model
@@ -813,10 +818,117 @@ TEST(JunctionYield,LaunchFromStandstillAsMeasured) {
 TEST(JunctionYield,MarginGrowsWithTheHorizon) {
     const planning::YieldSettings s;
     EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,0),1);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,2.5),1.5);
     EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,5),2);
-    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,10),3);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,10),2);          // the user's cap
     EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,-1),1);
     EXPECT_DOUBLE_EQ(planning::yield_detail::margin(s,INFINITY),1);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::margin(overlap_rule(),10),3);
+}
+
+// The margin's cap in a decision: the truck at 10 m/s is in the zone 10.6-13.3 s. A vehicle at 5 m/s,
+// 85.25 m out on a 150 m approach, is in at (85.25 - 3 - 2.25) / 5 = 16 s: uncapped the margin is 1 + 0.2 *
+// 16 = 4.2 s and 16 < 13.3 + 4.2 overlaps; capped at 2 s, 16 > 15.3 is clear.
+TEST(JunctionYield,TheMarginsCapLetsAFarVehicleBy) {
+    auto w=world();w.conflicts[0].others[0].approach=line(115,-150,115,0);
+    w.objects={crosser(7,115,85.25,5)};
+    auto plain=overlap_rule();
+    auto d=planning::junction_yield(w,plain,{});
+    EXPECT_TRUE(d.stop);EXPECT_NEAR(d.theirs_in,16,1e-6);
+    plain.margin_max_s=2;
+    d=planning::junction_yield(w,plain,{});
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+}
+
+namespace {
+// The truck at 10 m/s from x 0 at the crossing of world(): its front at the zone (112) at 10.6 s, its rear (15
+// m behind) out of it (118) at 13.3 s.
+planning::yield_detail::MergeMotion crossing_motion(double decel) {
+    planning::yield_detail::MergeMotion m;
+    planning::YieldProfile p;p.v0=10;p.cruise=10;
+    m.x=p.positions(30,.1);m.front_to_zone=105.95;m.rear_to_point=132.95;m.crossing=true;m.zone_m=6;m.decel_mps2=decel;   // samples 106 and 133
+    return m;
+}
+}
+
+// The courtesy at a crossing (cross_follow): a vehicle at 10 m/s, its front f m before the point, taken 1 s
+// further on, brakes at a from the truck's entry (10.6 s) and must stay 3 m + 1 s * its speed before the zone
+// (3 m before the point) until the truck's rear is out (13.3 s, 2.7 s later), without stopping. At 13.3 s:
+// -f + 116 + 27 - a 2.7^2 / 2 <= -6 - (10 - 2.7 a), so a >= (159 - f) / 6.345.
+TEST(JunctionYield,CourtesyAtACrossing) {
+    planning::YieldSettings s;
+    double needed=NAN;
+    // f 153.75 (a vehicle 156 m out): a >= 0.827, the 0.05 steps give 0.85.
+    EXPECT_TRUE(planning::yield_detail::can_follow(s,crossing_motion(1),153.75,10,&needed));EXPECT_NEAR(needed,.85,1e-9);
+    // f 147.75: a >= 1.773, more than 1 m/s^2 asked; at 2 m/s^2 asked it is 1.8.
+    EXPECT_FALSE(planning::yield_detail::can_follow(s,crossing_motion(1),147.75,10));
+    EXPECT_TRUE(planning::yield_detail::can_follow(s,crossing_motion(2),147.75,10,&needed));EXPECT_NEAR(needed,1.8,1e-9);
+    // f 137.75: a >= 3.35, beyond any deceleration asked.
+    EXPECT_FALSE(planning::yield_detail::can_follow(s,crossing_motion(2),137.75,10));
+    // f 161.25 or more: no braking at all.
+    EXPECT_TRUE(planning::yield_detail::can_follow(s,crossing_motion(1),161.25,10,&needed));EXPECT_DOUBLE_EQ(needed,0);
+    // In a decision: the vehicle 156 m out on a 200 m approach overlaps (in at 15.1 s, the truck out at 13.3 s
+    // with the 2 s margin) and lets the truck through; 150 m out it is given way to.
+    auto w=world();w.conflicts[0].others[0].approach=line(115,-200,115,0);
+    w.objects={crosser(7,115,156,10)};
+    planning::YieldTrace trace;
+    auto d=planning::junction_yield(w,s,{},&trace);
+    EXPECT_FALSE(d.stop);
+    ASSERT_EQ(trace.junctions.at(0).conflicts.at(0).flows.at(0).vehicles.size(),1u);
+    EXPECT_EQ(trace.junctions[0].conflicts[0].flows[0].vehicles[0].verdict.substr(0,22),"lets the truck through");
+    EXPECT_TRUE(planning::junction_yield(w,overlap_rule(),{}).stop);
+    w.objects={crosser(7,115,150,10)};
+    EXPECT_TRUE(planning::junction_yield(w,s,{}).stop);
+}
+
+// The impatience: the deceleration asked is 1 m/s^2 up to 5 s of standing at the yield, rising linearly to 2
+// m/s^2 at 15 s and staying there.
+TEST(JunctionYield,TheDecelerationAskedRisesWithTheWait) {
+    const planning::YieldSettings s;
+    using planning::yield_detail::courtesy_decel;
+    EXPECT_DOUBLE_EQ(courtesy_decel(s,NAN),1);
+    EXPECT_DOUBLE_EQ(courtesy_decel(s,3),1);
+    EXPECT_DOUBLE_EQ(courtesy_decel(s,5),1);
+    EXPECT_DOUBLE_EQ(courtesy_decel(s,10),1.5);
+    EXPECT_DOUBLE_EQ(courtesy_decel(s,15),2);
+    EXPECT_DOUBLE_EQ(courtesy_decel(s,40),2);
+    // The wait starts when the truck stands at the yield, is kept while it holds and ends with a go.
+    // A vehicle 85 m out at 8 m/s (in at 10 s) overlaps the truck's launch and cannot let it through.
+    auto w=world(60);w.speed=0;w.conflicts[0].others[0].approach=line(115,-150,115,0);w.objects={crosser(7,115,85,8)};
+    w.t=100;
+    auto d=planning::junction_yield(w,s,{});
+    ASSERT_TRUE(d.stop);EXPECT_TRUE(std::isnan(d.waiting_since));   // not yet standing at it
+    w.t=100.1;d=planning::junction_yield(w,s,d);
+    ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.waiting_since,100.1);
+    w.t=110;d=planning::junction_yield(w,s,d);
+    ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.waiting_since,100.1);
+    w.objects.clear();w.t=111;d=planning::junction_yield(w,s,d);
+    w.t=112;d=planning::junction_yield(w,s,d);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(std::isnan(d.waiting_since));
+}
+
+// The standing timeout: the truck 60 m on at 10 m/s (in the zone 4.6-7.3 s); a vehicle standing 9.75 m from
+// the zone may start now (in at sqrt(2 9.75 / 1.5) = 3.6 s) and is given way to until it has stood 3 s, then
+// it is parked or yields. It moving again at 3 m/s (in at 3.25 s) is a vehicle again.
+TEST(JunctionYield,AVehicleStandingThreeSecondsParksOrYields) {
+    const planning::YieldSettings s;
+    auto w=world(60);w.objects={crosser(7,115,15,0)};
+    YieldDecision d;
+    const auto verdict_now=[&] {
+        planning::YieldTrace trace;d=planning::junction_yield(w,s,d,&trace);
+        return trace.junctions.at(0).conflicts.at(0).flows.at(0).vehicles.at(0).verdict;
+    };
+    w.t=10;EXPECT_EQ(verdict_now(),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    w.t=12.9;EXPECT_EQ(verdict_now(),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    w.t=13;EXPECT_EQ(verdict_now(),"standing 3.0 s: parked or yields");
+    w.t=13.6;verdict_now();EXPECT_FALSE(d.stop);                       // after release_s
+    w.objects={crosser(7,115,15,3)};
+    w.t=13.7;EXPECT_EQ(verdict_now(),"overlaps, given way to");EXPECT_TRUE(d.stop);
+    // Standing again: its time starts over.
+    w.objects={crosser(7,115,15,0)};
+    w.t=13.8;EXPECT_EQ(verdict_now(),"overlaps, given way to");
+    w.t=16.7;EXPECT_EQ(verdict_now(),"overlaps, given way to");
+    w.t=16.9;EXPECT_EQ(verdict_now(),"standing 3.1 s: parked or yields");
 }
 
 namespace {
@@ -860,7 +972,7 @@ TEST(JunctionYield,MergeComeBehindOrPassFirst) {
     EXPECT_EQ(verdict(w,off,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
     // It reaches the point 1.1 s after the truck's rear (with the 1 s margin) at the same speed: it can
     // follow without braking.
-    EXPECT_EQ(verdict(w,on,&d),"follows the truck");EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
+    EXPECT_EQ(verdict(w,on,&d),"follows the truck (braking 0.00 m/s^2, 1.00 asked at most)");EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
     planning::yield_detail::MergeMotion m;
     planning::YieldProfile p;p.v0=8;p.cruise=8;p.accel=on.launch_mps2;
     m.x=p.positions(30,.1);m.front_to_zone=25;m.rear_to_point=50;
@@ -885,13 +997,19 @@ TEST(JunctionYield,MergeComeBehindOrPassFirst) {
     // 4.3 s) but only 3.35 m past the point then: the truck would brake at 4.1 m/s^2 behind it.
     w=merging(70.6);w.objects={merger(7,3,2)};
     EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
-    // Standing near the zone (it may go now): the overlap rule alone.
+    // Standing near the zone, taken to start now at 1.5 m/s^2 (1 s earlier): 12.75 m from the point it is past
+    // it when the truck enters, so it cannot come behind the truck either.
     w.objects={merger(7,12,0)};
     EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
-    // An equal flow (first come): the merge rule does not apply; a crossing neither.
+    // An equal flow (first come): the merge rule does not apply.
     w=merging(80);w.objects={merger(7,75,8)};w.conflicts[0].others[0].priority=6;
     EXPECT_EQ(verdict(w,on,&d),"truck arrives first");
+    // The same as a crossing (cross_follow): the truck's front at the zone at 3.2 s, its rear out of it (119)
+    // at 6.8 s; the vehicle 72.75 m from the point, 1 s further on, is at -39.15 m then and must stay 4 m + 3
+    // m + 1 s * its speed short of the point: -39.15 + 8 3.6 - a 3.6^2 / 2 <= -7 - (8 - 3.6 a), a >= 0.461.
     w=merging(80);w.objects={merger(7,75,8)};w.conflicts[0].kind="cross";
+    EXPECT_EQ(verdict(w,on,&d),"lets the truck through (braking 0.50 m/s^2, 1.00 asked at most)");EXPECT_FALSE(d.stop);
+    on.cross_follow=false;
     EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
 }
 

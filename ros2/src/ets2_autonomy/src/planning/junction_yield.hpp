@@ -71,11 +71,12 @@
 //     speed), and the combination's rear end counts the trailers behind each box. Stopped (below
 //     stopped_mps 0.5 m/s): farther than waiting_m (15 m) from the zone it waits and is ignored, as is
 //     any stopped vehicle of a flow with a traffic light whose state is not known (it waits at the
-//     light); nearer, it enters as if it started now at other_launch_mps2 (1.5 m/s^2). A vehicle in
+//     light); nearer, it enters as if it started now at other_launch_mps2 (1.5 m/s^2), until it has stood
+//     standing_timeout_s (3 s): then it is parked or yields and is not counted until it moves again. A vehicle in
 //     the truck's own lane before the zone (going its way, nearer its centre than the approach line)
 //     is the truck's own flow and not counted.
 //   Overlap: [truck in - m, truck out + m] against [other in, other out], m = margin_s (1 s) +
-//     margin_per_s (0.2) * the other's in (P1-13; it was 2 s flat). The other's arrival predicted at a
+//     margin_per_s (0.2) * the other's in, at most margin_max_s (2 s). The other's arrival predicted at a
 //     constant speed against when it came (the fourth drive's give-way flows, vehicles that did not stop
 //     on the way): earlier by at most 0.17 / 0.40 / 0.67 / 1.23 / 2.15 s (5th percentile) at 2 / 3 / 5
 //     / 6 / 8 s ahead, about 0.13-0.27 s per second; later by 0.1-0.4 s typically (the AI slows into the
@@ -97,7 +98,13 @@
 //     Without the intent below a vehicle on the circle before an exit is taken to come on to the point
 //     until it leaves the flow's line (2.5 m, 30 degrees); in the fourth drive 8 of the 18 vehicles given
 //     way to at the roundabouts left by the exit before the truck's entry. A standing vehicle near the
-//     zone keeps the overlap rule (it may start now); an equal flow (first come) and crossings keep it too.
+//     zone is taken to start now at other_launch_mps2 and may come behind the truck the same way.
+//   Crossings (cross_follow): a vehicle that overlaps is no reason to give way when it can stay follow_gap_m +
+//     follow_headway_s * its speed short of the zone, braking from the truck's entry without stopping, until the
+//     truck's rear has left the zone. The deceleration asked (both rules) rises from follow_decel_mps2 to
+//     follow_decel_max_mps2 between impatience_from_s and impatience_to_s of the truck standing at the yield
+//     (YieldDecision::waiting_since; it ends with a go or another junction). An equal flow (first come) keeps the
+//     overlap rule.
 //   The AI's exit intent (P1-17, YieldSettings::intent; the planner's yield_use_intent, default shadow):
 //     for each vehicle group timed, junction_intent.hpp's verdict from the game's plan for its front
 //     vehicle (passes the conflict / leaves the prefab before it / unknown). shadow: judged and put in the
@@ -226,6 +233,19 @@ struct YieldSettings {
     // (it is then the ACC's lead). merge_follow false: the overlap rule alone.
     bool merge_follow=true;
     double follow_decel_mps2=1,follow_gap_m=3,follow_headway_s=1,follow_horizon_s=30;
+    // The user's choice (2026-12-11), so that the truck no longer stands for minutes waiting for a gap no
+    // priority vehicle has to brake for:
+    //   cross_follow: the same rule for crossings (the other keeps out of the zone, with follow_gap_m +
+    //     follow_headway_s * its speed, until the truck's rear has left it) and for a standing vehicle
+    //     about to start (it launches at other_launch_mps2).
+    //   The deceleration asked of the other rises from follow_decel_mps2 to follow_decel_max_mps2 between
+    //     impatience_from_s and impatience_to_s of the truck standing at this yield (a driver who has
+    //     waited asks more of the others); the gap and the no-stop condition stay.
+    //   standing_timeout_s: a vehicle standing near the zone this long is parked or yields, not starting now.
+    //   margin_max_s: the overlap margin's cap, so vehicles 100-170 m away no longer block a 7 s window.
+    bool cross_follow=true;
+    double follow_decel_max_mps2=2,impatience_from_s=5,impatience_to_s=15;
+    double standing_timeout_s=3,margin_max_s=2;
     double merge_straight_deg=junction_straight_deg,merge_winding_deg=45,merge_long_m=30;
     double decel_mps2=2.5,stop_margin_m=2;
     double release_s=.5,stale_s=.5;
@@ -316,6 +336,10 @@ struct YieldDecision {
     // The interaction on that junction and the vehicles of its cells standing since (World::t).
     prediction::Interaction interaction;uint64_t interaction_prefab=0;
     std::vector<std::pair<uint64_t,double>> standing;
+    // Since when the truck has stood at this yield (World::t; NaN: not standing at one), and since when each
+    // timed vehicle has stood (the header's impatience and standing timeout).
+    double waiting_since=NAN;
+    std::vector<std::pair<uint64_t,double>> still_since;
 };
 
 // The decision's word: "yield" (a stop: Wait, a creep), "slow" (C9's Slow), "go".
@@ -515,13 +539,25 @@ struct OnFlow {double left=NAN,d=INFINITY,heading=0;bool bridge=false;};
 OnFlow on_flow(const FlowLine& f,double x,double y);
 
 // The overlap rule's margin for a vehicle predicted to arrive in t s (the header's rule).
-inline double margin(const YieldSettings& s,double t) {return s.margin_s+s.margin_per_s*std::max(0.0,std::isfinite(t)?t:0.0);}
+inline double margin(const YieldSettings& s,double t) {
+    return std::min(s.margin_s+s.margin_per_s*std::max(0.0,std::isfinite(t)?t:0.0),s.margin_max_s);
+}
+// The deceleration asked of a vehicle that lets the truck through, after the truck has stood waited_s at
+// the yield (NaN: not standing there).
+inline double courtesy_decel(const YieldSettings& s,double waited_s) {
+    if(!(waited_s>s.impatience_from_s)) return s.follow_decel_mps2;
+    const double span=s.impatience_to_s-s.impatience_from_s;
+    const double f=span>0?std::clamp((waited_s-s.impatience_from_s)/span,0.0,1.0):1.0;
+    return s.follow_decel_mps2+f*std::max(0.0,s.follow_decel_max_mps2-s.follow_decel_mps2);
+}
 
-// The truck going now at a merge (the header's merge rule): its displacement every dt s (YieldProfile::
-// positions), the distance of its front to the zone's start and of its rear to the conflict point.
+// The truck going now at a merge or a crossing (the header's merge rule): its displacement every dt s
+// (YieldProfile::positions), the distance of its front to the zone's start and of its rear to the point it
+// must pass (a merge: the conflict point; a crossing: the zone's end), and the deceleration asked of the other.
 struct MergeMotion {
     std::vector<double> x;double dt=.1;
     double front_to_zone=0,rear_to_point=0;
+    bool crossing=false;double zone_m=0,decel_mps2=NAN;
     // The first sample at or past distance d (x.size() when none).
     size_t reach(double d) const {size_t k=0;while(k<x.size() && x[k]<d) ++k;return k;}
     // The speed at sample k (over the next sample).
@@ -548,8 +584,11 @@ inline bool truck_can_follow(const YieldSettings& s,const MergeMotion& m,double 
 // least that works, at most follow_decel_mps2) without stopping until the truck's rear is past the
 // conflict point, then holds its speed then (or brakes on to the truck's speed when faster). From the
 // truck's entry on, its front stays follow_gap_m + follow_headway_s * its speed behind the truck's rear.
-// *needed: the deceleration that works (NaN none).
-bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,double v,double* needed=nullptr);
+// A crossing (m.crossing): it keeps that gap to the zone's start (m.zone_m / 2 before the point) until the
+// truck's rear has left the zone, and is free after it. launch_mps2: a standing vehicle (v 0) taken to start
+// at that acceleration (and margin_s earlier than now). The deceleration at most m.decel_mps2 when given,
+// else follow_decel_mps2. *needed: the deceleration that works (NaN none).
+bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,double v,double* needed=nullptr,double launch_mps2=0);
 
 // The record curves of a conflict's other flows for the exit intent: empty when the asking flow's own
 // curve is not in the lane file (its intent is then unknown).
@@ -613,12 +652,28 @@ struct C9Cells {
     }
 };
 
+// Since when each vehicle (a group's front) has stood below stopped_mps, from the previous decision and now
+// (the header's standing timeout).
+struct StillMemory {
+    const std::vector<std::pair<uint64_t,double>>* previous=nullptr;
+    std::vector<std::pair<uint64_t,double>> now;
+    double since(uint64_t id,double t) {
+        for(const auto& [v,at]:now) if(v==id) return at;
+        double at=t;
+        if(previous) for(const auto& [v,before]:*previous) if(v==id) {at=before;break;}
+        now.emplace_back(id,at);
+        return at;
+    }
+};
+
 // The overlap rule for one flow (above). defend: a flow below ours (the header's defence rule, c9_defend):
 // only moving vehicles that cannot stop before the zone at defend_decel_mps2 count. cells: the C9 cells
-// of every group timed (and no early return: every group is timed).
+// of every group timed (and no early return: every group is timed). still: the standing times (none: the
+// standing timeout is not applied).
 bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const ConflictFlow& f,bool equal,
                           const std::vector<Box>& traffic,double ours_in,double ours_out,YieldDecision& d,YieldTrace::Flow* trace=nullptr,
-                          const MergeMotion* merge=nullptr,IntentMemory* memory=nullptr,C9Cells* cells=nullptr,bool defend=false);
+                          const MergeMotion* merge=nullptr,IntentMemory* memory=nullptr,C9Cells* cells=nullptr,bool defend=false,
+                          StillMemory* still=nullptr);
 
 // The junction's passing speed on the followed lane (the curve speed rule), infinite when straight.
 inline double passing_speed(const LanePath& lane,const Junction& j,double lateral_accel) {
@@ -672,7 +727,7 @@ void other_facts(const World& w,const YieldDecision& d,uint64_t other,const pred
 // The decision (junction_yield below) with the intents judged going to memory; yielded: a vehicle the
 // creep confirmed yielding at junction yielded_prefab (C9's interaction; its cells are left out).
 YieldDecision decide(const World& w,const YieldSettings& s,const YieldDecision& previous,YieldTrace* trace,IntentMemory* memory,
-                            uint64_t yielded=0,uint64_t yielded_prefab=0);
+                            uint64_t yielded=0,uint64_t yielded_prefab=0,StillMemory* still=nullptr);
 } // namespace yield_detail
 
 // The decision (the header's rules), with this decision's intents in intent_memo for the next one; with
