@@ -72,12 +72,15 @@ public:
     State state() const {return state_;}
     int side() const {return side_;}
     const std::string& note() const {return note_;}
+    // The last update held a new lane change until the lever is off.
+    bool waits_for_lever_off() const {return lever_off_;}
     // Abort for want of a lane on that side (it starts over once the lane is there, or early).
     bool waits_for_lane() const {return state_==Abort && no_lane_;}
-    void reset() {state_=Idle;side_=0;note_.clear();again_=false;no_lane_=false;lane_since_=NAN;lane_seen_=false;lane_gone_since_=NAN;}
+    void reset() {state_=Idle;side_=0;note_.clear();again_=false;no_lane_=false;lane_since_=NAN;lane_seen_=false;lane_gone_since_=NAN;lever_off_=false;}
 
     // Once per planner tick, after the behavior tree said what it wants.
     State update(const Input& in) {
+        lever_off_=false;
         // The executor moving over decides, whatever was planned.
         if(state_!=Execute && in.active!=0 && (state_==Idle || in.active==side_ || state_==Done || state_==Abort)) return go(Execute,in.active,"moving over");
         if(state_==Idle || state_==Done || state_==Abort) {
@@ -95,7 +98,7 @@ public:
             if(state_==Done && !in.driver && in.side==side_ && in.active==0) {
                 const std::string need=std::string("another lane to the ")+(side_<0?"left":"right")+" is needed";
                 if(!in.followed) {note_="in the new lane";return state_;}
-                if(in.lever==side_) {note_=need+": turn signal off first";return state_;}
+                if(in.lever==side_) {note_=need+": turn signal off first";lever_off_=true;return state_;}
                 again=true;
             }
             // Aborted for want of a lane, a reason other than the driver's signal still wanting that
@@ -104,7 +107,7 @@ public:
                 if(!in.target_lane && !in.early) {lane_since_=NAN;note_="no lane on that side";return state_;}
                 if(in.target_lane && !std::isfinite(lane_since_)) lane_since_=in.t;
                 if(in.target_lane && in.t-lane_since_<restart_hold_s) {note_="a lane on that side now";return state_;}
-                if(in.lever==side_) {note_="a lane on that side now: turn signal off first";return state_;}
+                if(in.lever==side_) {note_="a lane on that side now: turn signal off first";lever_off_=true;return state_;}
                 restart=true;
             }
             if(state_!=Idle && !again && !restart && !other) return state_;
@@ -151,6 +154,7 @@ private:
     int side_=0;
     double since_=0;
     std::string note_;
+    bool lever_off_=false;
     bool again_=false;   // this lane change is another one to the same side (the status says so)
     bool no_lane_=false; // Abort for want of a lane on that side
     double lane_since_=NAN;   // since when that lane is there again (Abort, no_lane_)

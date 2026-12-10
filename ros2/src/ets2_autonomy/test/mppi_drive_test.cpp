@@ -168,14 +168,22 @@ TEST(MppiDrive,LaneKeptOnMppisPathDuringItsLaneChange) {
     EXPECT_EQ(mppi::gate(off,{}),mppi::Why::LccOff);
 }
 
-TEST(MppiDrive,LaneChangeTargetKeptBetweenTheLanes) {
-    // Started 3.5 m right of the left target lane (offset -3.5): kept while right of it by at most 3.5 + 1.75.
-    EXPECT_TRUE(keeps_change_target(-2.0,-1,-3.5,3.5));
-    EXPECT_TRUE(keeps_change_target(-5.25,-1,-3.5,3.5));
-    EXPECT_FALSE(keeps_change_target(-5.3,-1,-3.5,3.5));
-    // Past the target's centre to the far side, or no change under way: the lane the truck is in.
-    EXPECT_FALSE(keeps_change_target(2.0,-1,-3.5,3.5));
-    EXPECT_FALSE(keeps_change_target(-2.0,0,-3.5,3.5));
+TEST(MppiDrive,LaneEndsUnderTheTruck) {
+    // A straight 200 m lane whose lane_end at s 100 merges into the lane on its left; the truck from s 90 to 110.
+    LanePath lane(std::vector<std::array<double,2>>{{0,0},{200,0}},3.5);
+    lane.lane_ends={{100,-1}};
+    const auto same=[](double s) {return s;};
+    EXPECT_TRUE(lane_ends_under(lane,90,110,-1,same));    // off it to the left, into the lane it merges into
+    EXPECT_FALSE(lane_ends_under(lane,90,110,1,same));    // off it to the right: the lane goes on into the left one
+    EXPECT_FALSE(lane_ends_under(lane,111,130,-1,same));  // the end behind the rear point
+    lane.lane_ends={{100,0}};                             // ends without a lane to merge into
+    EXPECT_TRUE(lane_ends_under(lane,90,110,1,same));
+    // The points' real end at or behind the front bumper; the provider's distance limit is no end.
+    lane.lane_ends.clear();lane.end_reason="road_end";
+    EXPECT_TRUE(lane_ends_under(lane,190,200,1,same));
+    EXPECT_FALSE(lane_ends_under(lane,150,170,1,same));
+    lane.end_reason="distance_limit";
+    EXPECT_FALSE(lane_ends_under(lane,190,205,1,same));
 }
 
 TEST(MppiDrive,ManeuversHandBack) {

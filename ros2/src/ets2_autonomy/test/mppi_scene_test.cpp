@@ -343,6 +343,11 @@ TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {
     // ("Lever: 0 by none; the tree's command 1, MPPI's lever 0 (branch lane/go, drive)") was 0.8 s into the change.
     EXPECT_TRUE(is(planning::lever_command(1,0,true),1,B::Tree));
     EXPECT_TRUE(is(planning::lever_command(-1,1,true),-1,B::Tree));
+    // The state machine holds a second lane change to the same side until the lever is off: the tree's 0 goes out.
+    // sim_city sd-koln l0 seed 16000 with MPPI driving held "another lane to the right is needed: turn signal off
+    // first" from 10.1 s to 96.4 s while MPPI's lever stayed 1.
+    EXPECT_TRUE(is(planning::lever_command(0,1,false,true),0,B::None));
+    EXPECT_TRUE(is(planning::lever_command(2,1,false,true),2,B::Junction));
     EXPECT_TRUE(is(planning::lever_command(0,1,true),1,B::Mppi));
     EXPECT_TRUE(is(planning::lever_command(2,0,true),2,B::Junction));
     // The Context: the tree idle with turn_blinkers off commands 0; MPPI's lever is what goes out.
