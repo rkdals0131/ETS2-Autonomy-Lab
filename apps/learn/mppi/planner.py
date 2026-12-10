@@ -8,7 +8,8 @@ Poses: control/rig_model.hpp's midpoint rig_step (mppi.rollout's sums), the hitc
 Branches: lateral (the route line, the lane beside it on the left, on the right: road.Stations) x
 longitudinal (go; yield: stop the front YIELD_SHORT_M short of the first junction conflict point ahead
 where a crossing hypothesis's time within YIELD_NEAR_M of it meets the truck's there, RoadMppi.yield_line; stop: stop the front stop_margin_m short of
-the nearest line the planner stops for or that turns amber or red within the horizon). The samples are noise around candidates from a list of
+the nearest line the planner stops for or that turns amber or red within the horizon, or lead_gap_m behind a standing
+lead on the branch's lateral target, RoadMppi.lead_stop). The samples are noise around candidates from a list of
 seed providers (a mixture of proposal distributions): NominalProvider gives every branch's last
 weighted mean shifted to now, GeometricProvider every branch's tracker seed (pure pursuit to its
 lateral target, IDM to the reference speed or to its line); each provider gets a share of the samples
@@ -100,6 +101,8 @@ class Config:
     rear_s: float = 0.6
     stop_margin_m: float = 2.0     # the front bumper stands this far before a stop line (as drive_speed)
     stop_decel: float = 1.5        # the stop and yield branches' reference speed: sqrt(2 stop_decel gap)
+    lead_gap_m: float = 5.0        # the front bumper stands this far behind a standing lead (the ACC's standstill gap, bumper to bumper)
+    lead_stopped_mps: float = 0.5  # a lead this slow stands (the ACC's stopped lead)
     w_stop_over: float = 50.0      # per step, per m^2 of the front past a stop or yield branch's target
     w_line: float = 5000.0
     w_line_over: float = 200.0
@@ -411,7 +414,7 @@ class Branch:
     line: float | None            # front-bumper s the branch stops at
     side: int                     # -1 left, 0, 1 right (sim_city's lever)
     leaves_route: bool = False    # with no side wanted, keeping to this lateral misses the route (route_leaves)
-    line_by: str = ""             # what set line: "stop:<line kind>", "yield" or "near"
+    line_by: str = ""             # what set line: "stop:<line kind>", "yield", "near" or "lead"
 
 
 def _close_gaps(on: np.ndarray, max_gap: int) -> np.ndarray:
@@ -746,7 +749,7 @@ class RoadMppi:
             st = self.native.stations(pf, scene, hq[:, o0 + n_o:])
         else:
             st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
-        v_base = st.v_ref
+        v_base = W.curves_past(st.v_ref, pf.s, scene)
         v_limited = W.limit_ahead(v_base, pf.s, scene)
         v_final = W.junction_ahead(v_limited, pf.s, scene)
         st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene, cfg.stop_decel)
@@ -906,7 +909,32 @@ class RoadMppi:
         if stop_line is not None:
             lon["stop"] = stop_line
         line_by = {"go": "", "yield": "yield", "stop": "" if first is None else "stop:" + first.kind}
-        return [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2], line_by[b]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
+        br = [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2], line_by[b]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
+        self.lead_stop(w, br)
+        return br
+
+    def lead_stop(self, w, br):
+        """Per lateral, the nearest standing lead (a same-way hypothesis ahead of the front, not a follower, slower than
+        lead_stopped_mps) whose half width and the truck's reach within 0.4 m of the lateral target at its station (as
+        the headway cost's beside): the lateral's stop branch stops its front lead_gap_m behind the lead's rear
+        (_stop_before). Without it the go branch's reference speed runs into the lead's headway cost and the samples
+        start late from standstill."""
+        if w["s_o"] is None or not w["same"].any():
+            return
+        pf, cfg = w["pf"], self.cfg
+        lead = w["same"] & ~w["follower"] & (np.asarray(w["obj_v"]) < cfg.lead_stopped_mps)
+        if not lead.any():
+            return
+        s0, d0 = (torch.as_tensor(x)[:, 0].cpu().numpy() for x in (w["s_o"], w["d_o"]))
+        lead &= s0 > w["s_front0"]
+        s0, d0, half = s0[lead], d0[lead], np.asarray(w["half"])[lead]
+        k = np.clip(np.round((s0 - pf.s[0]) / W.STATION_M).astype(int), 0, len(pf.s) - 1)
+        for name in dict.fromkeys(b.lateral for b in br):
+            tgt = next(b.target for b in br if b.lateral == name)
+            on = np.abs(d0 - tgt[k]) < SC.EGO_WIDTH_M / 2 + half[:, 1] + 0.4
+            if on.any():
+                rear = float((s0 - half[:, 0])[on].min())
+                self._stop_before(br, name, max(rear - cfg.lead_gap_m, w["s_front0"]), "lead")
 
     def yield_line(self, scene, w):
         """The yield branch's line (front-bumper s) and the id of the object it yields to, or (None, None). Per
@@ -1012,7 +1040,7 @@ class RoadMppi:
         return moved
 
     @staticmethod
-    def _stop_before(br, lateral, line):
+    def _stop_before(br, lateral, line, by="near"):
         """The stop branch of lateral stops its front at line (front-bumper s) or at its own target when that is
         nearer; one is added when there is none. A blocked target with no free line has no seed that brakes for the
         block otherwise, and the samples about the other seeds leave the band at speed."""
@@ -1020,9 +1048,9 @@ class RoadMppi:
         stop = next((b for b in mine if b.longitudinal == "stop"), None)
         if stop is not None:
             if line < stop.line:
-                stop.line, stop.line_by = line, "near"
+                stop.line, stop.line_by = line, by
         elif mine:
-            br.append(Branch(lateral, "stop", mine[0].target, line, mine[0].side, mine[0].leaves_route, "near"))
+            br.append(Branch(lateral, "stop", mine[0].target, line, mine[0].side, mine[0].leaves_route, by))
 
     # ---- costs -----------------------------------------------------------------------------------
     def cost_inputs(self, w, branches, bo):
