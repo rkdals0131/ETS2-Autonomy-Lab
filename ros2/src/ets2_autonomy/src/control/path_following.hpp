@@ -45,6 +45,17 @@ struct LanePath {
     // without one).
     struct LaneEnd {double s;int merge;};
     std::vector<LaneEnd> lane_ends;
+    // The road's lane speed class (motorway, expressway, local_road, ...; "" unknown) and whether it is in an
+    // urban area (-1 unknown, 0 no, 1 yes) at the file's start (road_class, urban) and where they change
+    // ("road" events, provider path s as start_s). road_at: the values at provider path s.
+    struct Road {double s;std::string road_class;int urban=-1;};
+    Road road_start{0,"",-1};
+    std::vector<Road> roads;
+    Road road_at(double s) const {
+        Road out=road_start;
+        for(const auto& r:roads) {if(r.s>s) break;out=r;}
+        return out;
+    }
     // Ego search span past progress. The ego moves <1 m per 20 ms cycle; a
     // nearest point at the span end or off the lane falls back to the full scan.
     static constexpr double track_window_m=100;
@@ -239,7 +250,13 @@ private:
     void lanes_of(const nlohmann::json& data) {
         const auto integer=[](const nlohmann::json& o,const char* key) {return o.contains(key) && o.at(key).is_number_integer()?o.at(key).get<int>():-1;};
         lane_rank=integer(data,"lane_rank");lane_count=integer(data,"lane_count");
-        lane_counts.clear();route_needs.clear();lane_ends.clear();
+        lane_counts.clear();route_needs.clear();lane_ends.clear();roads.clear();
+        const auto road_of=[](const nlohmann::json& o,double s) {
+            Road r{s,o.contains("road_class") && o.at("road_class").is_string()?o.at("road_class").get<std::string>():"",-1};
+            if(o.contains("urban") && o.at("urban").is_boolean()) r.urban=o.at("urban").get<bool>()?1:0;
+            return r;
+        };
+        road_start=road_of(data,data.value("start_s",0.0));
         const auto events=data.find("events");
         if(events==data.end() || !events->is_array()) return;
         for(const auto& e:*events) {
@@ -258,8 +275,9 @@ private:
             } else if(type=="lane_end") {
                 const auto merge=e.contains("merge") && e.at("merge").is_string()?e.at("merge").get<std::string>():std::string();
                 lane_ends.push_back({s,merge=="left"?-1:merge=="right"?1:0});
-            }
+            } else if(type=="road") roads.push_back(road_of(e,s));
         }
+        std::stable_sort(roads.begin(),roads.end(),[](const Road& a,const Road& b){return a.s<b.s;});
         std::stable_sort(lane_counts.begin(),lane_counts.end(),[](const LaneCount& a,const LaneCount& b){return a.s<b.s;});
         std::stable_sort(route_needs.begin(),route_needs.end(),[](const RouteNeed& a,const RouteNeed& b){return a.s<b.s;});
         std::stable_sort(lane_ends.begin(),lane_ends.end(),[](const LaneEnd& a,const LaneEnd& b){return a.s<b.s;});

@@ -58,6 +58,21 @@
           <StopNotNear for="policy"/>
           <ChangeLane name="Change lane (policy)" side="{policy_side}" reason="policy"/>
         </ReactiveSequence>
+        <!-- Past a lead that stands or crawls in the lane for 8 s (SlowLead's hold), not in a queue at a traffic light, barrier or junction: a same-direction lane
+             beside, the left one first, the right one only where keep right does not apply (towns, off
+             motorways). The same policy as overtaking (confirm: proposed only). -->
+        <ReactiveSequence name="Standing lead">
+          <Inverter name="Rules decide (standing lead)"><PolicyCommands/></Inverter>
+          <StandingLead side="{standing_side}" route_range_m="1500"/>
+          <StopNotNear for="standing lead"/>
+          <ReactiveFallback name="Standing lead policy">
+            <ReactiveSequence name="Automatic (standing lead)">
+              <OvertakePolicy is="auto"/>
+              <ChangeLane name="Change lane (standing lead)" side="{standing_side}" reason="standing lead"/>
+            </ReactiveSequence>
+            <ProposeOvertake side="{standing_side}"/>
+          </ReactiveFallback>
+        </ReactiveSequence>
         <ReactiveSequence name="Overtake">
           <Inverter name="Rules decide (overtake)"><PolicyCommands/></Inverter>
           <SlowLead/>

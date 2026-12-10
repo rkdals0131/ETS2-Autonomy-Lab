@@ -1,4 +1,7 @@
 #include "planning/behavior.hpp"
+#include "control/acc_leads.hpp"
+#include "control/defaults.hpp"
+#include "prediction/predict.hpp"
 
 namespace planning {
 
@@ -88,6 +91,7 @@ bool keep_right_ready(Context& c,double route_range) {
     const bool own=changing && ours;
     if(own?(w.change_active<0 || w.change_request<0):(w.change_active!=0 || w.change_request!=0)) return fail("drive_speed lane change");
     if(!w.acc) return fail("acc off");
+    if(!keep_right_road(w)) return fail("town road");
     if(!w.right) return fail("no right lane");
     if(!lane_beside_problem(w,*w.right,1,1,k.range_m).empty()) return fail("right lane not beside");   // as LaneFree: the change and its range
     // Its own change waits for the gap in WaitGap with the signal on, as a route change does.
@@ -102,6 +106,35 @@ bool keep_right_ready(Context& c,double route_range) {
     if(own || w.t-k.since>=k.hold_s) return true;
     k.failed="hold";
     return false;
+}
+
+namespace {
+bool lead_in_queue(const World& w) {return lead_queued(w,prediction::PredictSettings{}.held_gap_m,acc_leads::lead_moving_mps);}
+}
+
+int standing_lead_side(Context& c,double route_range) {
+    auto& h=c.standing;const auto& w=c.w;
+    if(std::isfinite(h.last) && w.t-h.last>.5) h.since=NAN;
+    h.last=w.t;
+    const auto state=c.fsm.state();
+    const bool ours=c.active_reason=="standing lead" && (state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap || state==LaneChangeFsm::Execute);
+    if(ours && state==LaneChangeFsm::Execute) return c.fsm.side();
+    const bool still=w.acc && w.lead && w.lead_gap<c.slow.range_m && w.lead_speed<acc_leads::lead_moving_mps;
+    if(!still) {h.since=NAN;return 0;}
+    if(std::isnan(h.since)) h.since=w.t;
+    if(w.t-h.since<c.slow.hold_s || lead_in_queue(w)) return 0;
+    const auto usable=[&](int side) {
+        const auto& lane=w.side(side);
+        if(!lane || lane->points.size()<2 || !w.lane || w.lane->points.size()<2) return false;
+        // Same direction as the followed lane where the truck is: never into a lane the other way.
+        const double along=std::cos(lane->heading(lane->project(w.x,w.y).s)-w.lane->heading(w.lane->project(w.x,w.y).s));
+        if(!(along>0) || !lane_beside_problem(w,*lane,side,2,w.lead_gap).empty() || !route_allows(w,side,route_range)) return false;
+        return (ours && c.fsm.side()==side) || gap_problem(w,*lane).empty();
+    };
+    if(ours && usable(c.fsm.side())) return c.fsm.side();
+    if(usable(-1)) return -1;
+    if(!keep_right_road(w) && usable(1)) return 1;
+    return 0;
 }
 
 void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
@@ -136,10 +169,25 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         if(driver) n.setOutput("side",c.w.signal);
         return ok(driver);
     },{BT::OutputPort<int>("side")});
+    // A route change that is not under way yet waits inside a turning junction when it fits after it
+    // (route_change_waits_for_junction: the state machine's minimum signal time and the change at the speed).
     f.registerSimpleCondition("RouteExitLane",[&c,ok](BT::TreeNode& n) {
-        const int side=route_side(c.w,n.getInput<double>("range_m").value_or(1500));
-        if(side!=0) n.setOutput("side",side);
-        return ok(side!=0);
+        const double range=n.getInput<double>("range_m").value_or(1500);
+        const int side=route_side(c.w,range);
+        if(side==0) return ok(false);
+        const auto state=c.fsm.state();
+        const bool ours=c.active_reason=="route" && c.fsm.side()==side && (state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap || state==LaneChangeFsm::Execute);
+        if(!ours && c.w.lane) {
+            const double v=std::max(0.0,c.w.speed);
+            const DrivingParameters d;
+            const double fit=c.fsm.min_signal_s*v+LaneMerge::start(0,c.w.lane->width,0,v,d.lane_change_lateral_acceleration_mps2,d.lane_change_min_s).length;
+            if(route_change_waits_for_junction(c.w,route_distance(c.w,range),fit)) {
+                if(c.decision.empty()) c.decision=std::string("route lane change ")+side_name(side)+" waits: inside a turning junction";
+                return ok(false);
+            }
+        }
+        n.setOutput("side",side);
+        return ok(true);
     },{BT::InputPort<double>("range_m"),BT::OutputPort<int>("side")});
     // The followed lane ends ahead by merging into the lane beside (lane_end_side): within range_m once
     // that lane runs one lane over the truck, or within the route's early signal distance before it is
@@ -152,7 +200,15 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
         if(side!=0) n.setOutput("side",side);
         return ok(side!=0);
     },{BT::InputPort<double>("range_m"),BT::OutputPort<int>("side")});
-    f.registerSimpleCondition("SlowLead",[&c,ok](BT::TreeNode&) {return ok(c.slow.update(c.w));});
+    // A lead that stands or crawls in a queue at a stop is no lead to pass (lead_queued).
+    f.registerSimpleCondition("SlowLead",[&c,ok](BT::TreeNode&) {
+        return ok(c.slow.update(c.w) && !(c.w.lead_speed<acc_leads::lead_moving_mps && lead_in_queue(c.w)));
+    });
+    f.registerSimpleCondition("StandingLead",[&c,ok](BT::TreeNode& n) {
+        const int side=standing_lead_side(c,n.getInput<double>("route_range_m").value_or(1500));
+        if(side!=0) n.setOutput("side",side);
+        return ok(side!=0);
+    },{BT::InputPort<double>("route_range_m"),BT::OutputPort<int>("side")});
     // A lane on that side, one lane over for the overtake (lane_beside_problem: the change, the lead's gap
     // and the change back; not while already moving over to it) and its gap free. Without the first,
     // the third drive's overtakes (11:12:07, 11:12:16, 11:14:22, 11:14:50) signalled for a lane that

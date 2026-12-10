@@ -1110,3 +1110,118 @@ TEST(World,LanePathSOnALoopStaysOnItsPart) {
     EXPECT_NEAR(planning::lane_path_s(loop,0,.5,3),0,1);
     EXPECT_NEAR(planning::lane_path_s(loop,0,.5,end-2),end,1);
 }
+
+namespace {
+// A truck standing 8 m behind a standing car (the ACC lead, id 7) on straight lanes 3.5 m apart, the truck at x 0
+// (provider s 300), its front bumper 6 m ahead: the car's rear at x 14, its front at x 18.5 (s 318.5).
+struct StandingLeadPlanner {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    BT::Tree tree;
+    StandingLeadPlanner(bool left,bool right,const char* road_class,int urban) {
+        planning::register_nodes(factory,c);
+        tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+        c.w.acc=c.w.lcc=true;c.w.speed=0;c.w.set_speed=14;
+        c.w.lane=straight(0);c.w.lane->road_start={0,road_class,urban};
+        if(left) c.w.left=straight(3.5);
+        if(right) c.w.right=straight(-3.5);
+        c.w.path_s=300;c.w.gap_front_m=6;
+        c.w.lead=true;c.w.lead_gap=8;c.w.lead_speed=0;c.w.lead_id=7;
+        c.w.objects.push_back({7,16.25,0,0,0,4.5,1.8});
+    }
+    std::string run(double from,double to) {
+        for(double t=from;t<to;t+=.1) {c.w.t=t;c.begin();tree.tickOnce();c.end();}
+        return c.decision;
+    }
+};
+} // namespace
+
+// The user's rule (2026-12-10): behind a car standing in the lane for more than 8 s, a lane change to the lane beside
+// is asked for (confirm: proposed), not before.
+TEST(BehaviorTree,StandingLeadProposesALaneChangeAfterEightSeconds) {
+    StandingLeadPlanner p(true,false,"local_road",1);
+    EXPECT_EQ(p.run(0,7.9),"keep lane");
+    EXPECT_EQ(p.run(7.9,8.2),"overtake possible: signal left to confirm");
+}
+
+// Not behind a queue: the car's front 2.5 m before a traffic light's stop line, or the last of three cars 7 m apart
+// whose first stands at a junction's entry; neither the standing lead's change nor the overtake.
+TEST(BehaviorTree,StandingLeadInAQueueAtAStopIsNoReasonToChange) {
+    StandingLeadPlanner light(true,false,"local_road",1);
+    planning::TrafficLight l;l.s=321;
+    light.c.w.lights.push_back(l);
+    EXPECT_EQ(light.run(0,12).rfind("keep lane;",0),0u);
+    StandingLeadPlanner junction(true,false,"local_road",1);
+    junction.c.w.objects.push_back({8,27.75,0,0,0,4.5,1.8});   // rear at 25.5: 7 m after the lead's front
+    junction.c.w.objects.push_back({9,39.25,0,0,0,4.5,1.8});   // front at 41.5 (s 341.5)
+    planning::Junction j;j.s=342;j.s_end=360;j.turn_deg=90;
+    junction.c.w.junctions.push_back(j);
+    EXPECT_EQ(junction.run(0,12),"keep lane");
+    // The same queue's first car 30 m short of the junction: no queue at it.
+    junction.c.w.junctions.front().s=372;junction.c.w.junctions.front().s_end=390;
+    EXPECT_EQ(junction.run(12,24),"overtake possible: signal left to confirm");
+}
+
+// Only a lane on the right: in a town the change past the car goes right; on a motorway or outside towns it does
+// not (no passing on the right), and the free right lane is keep right's return instead.
+TEST(BehaviorTree,StandingLeadPassesOnTheRightOnlyInTown) {
+    StandingLeadPlanner town(false,true,"local_road",1);
+    EXPECT_EQ(town.run(0,9),"overtake possible: signal right to confirm");
+    StandingLeadPlanner motorway(false,true,"motorway",1);
+    EXPECT_EQ(motorway.run(0,9),"keep right possible: signal right to confirm");
+    StandingLeadPlanner rural(false,true,"local_road",0);
+    EXPECT_EQ(rural.run(0,9),"keep right possible: signal right to confirm");
+}
+
+// Keep right applies on motorways (in towns too) and outside towns, not on town roads (user decision 2026-12-10).
+TEST(World,KeepRightRoadByClassAndUrban) {
+    planning::World w;
+    w.lane=straight(0);w.path_s=300;
+    EXPECT_TRUE(planning::keep_right_road(w));                     // unknown: as before
+    w.lane->road_start={0,"local_road",1};
+    EXPECT_FALSE(planning::keep_right_road(w));
+    w.lane->roads={{350,"local_road",0}};
+    EXPECT_FALSE(planning::keep_right_road(w));
+    w.path_s=351;
+    EXPECT_TRUE(planning::keep_right_road(w));
+    w.lane->roads={{350,"motorway",1}};
+    EXPECT_TRUE(planning::keep_right_road(w));
+}
+
+// The 02:36 drive's roundabout at 03:13:29 (lane file 0004, path 5: junction spans in s, turn 25 deg each, roads of
+// 8-25 m between them): with the truck at s 7, the turning stretch runs on over gaps shorter than the change (here
+// 30 m) to the loop's last prefab; over gaps of at most 10 m it ends at its own prefab.
+TEST(World,TurningJunctionsCloserThanAChangeAreOne) {
+    planning::World w;
+    w.lane=straight(0);w.gap_front_m=6;w.path_s=7;
+    const double spans[][2]={{0,15.09},{31.94,46.41},{62.69,77.12},{87.61,102.7},{120.88,135.97},{135.97,151.06},
+                             {160.57,175.66},{188.62,203.71},{214.43,228.86},{228.86,243.95}};
+    for(const auto& s:spans) {planning::Junction j;j.s=s[0];j.s_end=s[1];j.turn_deg=25;w.junctions.push_back(j);}
+    EXPECT_NEAR(planning::turning_junction_end(w,30),243.95,1e-9);
+    EXPECT_NEAR(planning::turning_junction_end(w,10),15.09,1e-9);
+    // The route's deadline 25 m ahead (the next prefab's event) and the roundabout's exit (55b1418e at s 160.57) lie
+    // inside the stretch: no room after it, the change goes now.
+    EXPECT_FALSE(planning::route_change_waits_for_junction(w,25,30));
+    EXPECT_FALSE(planning::route_change_waits_for_junction(w,153.57,30));
+    // An exit 300 m on: the change waits for the stretch's end.
+    EXPECT_TRUE(planning::route_change_waits_for_junction(w,300,30));
+    w.path_s=250;
+    EXPECT_TRUE(std::isnan(planning::turning_junction_end(w,30)));
+}
+
+// Sim kassel l1 seed 3 (t 164.5): drive_speed started a change into a lane the truck headed -1.433 rad against
+// (LCC's heading error right after). A change 100.5 m long at 4.5 m lanes turns the truck at most
+// atan(15/8 * 1.6 * 4.5 / 100.5) = 7.66 deg against its target.
+TEST(LaneChange,NoStartIntoALanePointingAway) {
+    EXPECT_NEAR(lane_change_max_heading(4.5,100.5)*180/std::numbers::pi,7.66,.01);
+    LaneChangeRequest r;
+    const auto now=LaneChangeRequest::Clock::now();
+    const auto gap=[] {return LaneGap{};};
+    LaneChangeRequest::Target pointing{true,4.5,4.5,LaneAlong::Beside,INFINITY,-1.433,lane_change_max_heading(4.5,100.5)};
+    auto e=r.update(1,now,true,true,false,[&](int) {return pointing;},gap);
+    EXPECT_FALSE(e.start);
+    EXPECT_EQ(r.waiting,"that lane points away from the truck's way");
+    pointing.heading_error=.02;
+    e=r.update(1,now,true,true,false,[&](int) {return pointing;},gap);
+    EXPECT_TRUE(e.start);
+}

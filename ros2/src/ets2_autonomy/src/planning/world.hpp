@@ -530,6 +530,74 @@ inline bool inside_turning_junction(const World& w,double s) {
     return false;
 }
 
+// The end of the turning junction the truck (path_s to its front bumper) is in, NaN when it is in none. Turning
+// junctions that follow it closer than join_m (a roundabout's prefabs with short roads between them) count as one
+// with it: their end is the end.
+inline double turning_junction_end(const World& w,double join_m) {
+    double end=NAN;
+    for(const auto& j:w.junctions)
+        if(std::abs(j.turn_deg)>=junction_straight_deg && j.s<w.path_s+w.gap_front_m && w.path_s<j.s_end) end=std::isfinite(end)?std::max(end,j.s_end):j.s_end;
+    for(bool grew=std::isfinite(end);grew;) {
+        grew=false;
+        for(const auto& j:w.junctions)
+            if(std::abs(j.turn_deg)>=junction_straight_deg && j.s_end>end && j.s-end<join_m) {end=j.s_end;grew=true;}
+    }
+    return end;
+}
+
+// A route lane change does not start inside a turning junction (turning_junction_end, joined over fit_m) when it fits
+// after it: fit_m (the signal's time and the change's length at the speed) between the junction's end and the
+// route's deadline (deadline_m ahead of the truck). Inside, the lane files beside are other flows through the
+// junction, and a signal there reads as the junction's exit.
+inline bool route_change_waits_for_junction(const World& w,double deadline_m,double fit_m) {
+    const double end=turning_junction_end(w,fit_m);
+    return std::isfinite(end) && std::isfinite(deadline_m) && w.path_s+deadline_m-end>=fit_m;
+}
+
+// Keep right applies on a motorway or an expressway, in towns too, and on roads outside urban areas: the followed
+// lane's road at the truck (LanePath::road_at). A lane file without them keeps it.
+inline bool keep_right_road(const World& w) {
+    if(!w.lane) return true;
+    const auto road=w.lane->road_at(w.path_s);
+    return road.road_class=="motorway" || road.road_class=="expressway" || road.urban!=1;
+}
+
+// Whether the lead (lead_id among objects) waits in a queue at a stop on the followed lane. From the lead forward,
+// the vehicles in the lane (as slower_vehicle_ahead counts them) below moving_mps, each with its rear within
+// queue_gap_m of the front before it, end with a front from queue_gap_m before a stop to its end: a traffic light's
+// stop line, a barrier (to its arm), a junction (from its stop position or entry to its end: a vehicle waiting to
+// turn stands in it). True too when the lead is not found in the lane: no lane change for a lead not placed.
+inline bool lead_queued(const World& w,double queue_gap_m,double moving_mps) {
+    if(!w.lane || w.lane->points.size()<2) return true;
+    const auto& lane=*w.lane;
+    const double truck_s=lane.project(w.x,w.y).s;
+    // The front of a vehicle in the lane and going its way (provider s), NaN otherwise.
+    const auto front_of=[&](const Object& a)->double {
+        const auto p=lane.project(a.x,a.y,std::max(0.0,truck_s-50),INFINITY);
+        if(!(p.d<=(lane.width+a.width)/2) || other_level(a,w.z,w.grade,p.s-truck_s) || p.segment+1>=lane.points.size()) return NAN;
+        const auto& A=lane.points[p.segment];const auto& B=lane.points[p.segment+1];
+        if(std::cos(a.yaw-std::atan2(B.y-A.y,B.x-A.x))<=0) return NAN;
+        return lane.start_s+p.s+a.length/2;
+    };
+    const auto lead=std::find_if(w.objects.begin(),w.objects.end(),[&](const Object& a) {return a.id==w.lead_id;});
+    if(lead==w.objects.end()) return true;
+    double front=front_of(*lead);
+    if(!std::isfinite(front)) return true;
+    for(bool grew=true;grew;) {
+        grew=false;
+        for(const auto& a:w.objects) {
+            if(!(a.speed<moving_mps)) continue;
+            const double f=front_of(a);
+            if(std::isfinite(f) && f>front && f-a.length-front<=queue_gap_m) {front=f;grew=true;}
+        }
+    }
+    const auto at=[&](double from,double to) {return front>=from-queue_gap_m && front<=to;};
+    for(const auto& l:w.lights) if(at(l.s,l.s)) return true;
+    for(const auto& b:w.barriers) if(at(b.s,std::isfinite(b.s_locator)?std::max(b.s,b.s_locator):b.s)) return true;
+    for(const auto& j:w.junctions) if(at(std::min(j.s,j.stop_s()),j.s_end)) return true;
+    return false;
+}
+
 // The followed lane's nearest end ahead of the truck (path_s) that merges into a lane beside
 // (LanePath::lane_ends with a side): that side and the distance, m; side 0 without one.
 struct LaneEndAhead {int side=0;double distance_m=INFINITY;};
