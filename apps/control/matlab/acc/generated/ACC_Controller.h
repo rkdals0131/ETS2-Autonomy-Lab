@@ -52,12 +52,18 @@ namespace ets2
   constexpr double acc_mass_min_kg = 10000.0;
   constexpr double acc_mass_max_kg = 120000.0;
   constexpr double acc_brake_scale_min = 0.09;
+  // The game's service brake on a loaded rig per unit of input grows past the
+  // reference mass ratio toward the reference table at large inputs (tyre
+  // friction, not the brake torque, limits the empty reference rig there).
+  constexpr double acc_brake_scale_max = 1.0;
   constexpr double acc_accel_max_default_mps2 = 0.8;
   constexpr double acc_set_speed_down_default_mps2 = 0.5;
   static_assert(acc_mass_min_kg < acc_mass_ref_kg && acc_mass_ref_kg <
                 acc_mass_max_kg, "the reference rig inside the range");
   static_assert(acc_brake_scale_min < acc_mass_ref_kg / acc_mass_max_kg,
                 "the floor below the brake scale at the heaviest rig");
+  static_assert(acc_brake_scale_max >= 1.0,
+                "the ceiling at least the reference rig's table");
 
   class AccController final
   {

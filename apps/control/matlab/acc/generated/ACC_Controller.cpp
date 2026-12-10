@@ -32613,8 +32613,11 @@ namespace ets2
     ACC_Controller_DW.pred_f += (ACC_Controller_interp1_oimb(row, std::fmin(std::
       fmax(ACC_Controller_Y.brake, 0.0), 1.0)) - ACC_Controller_DW.pred_f) *
       0.15351827510938598;
-    ACC_Controller_DW.meas_f += (((-F / ACC_Controller_DW.m_out - fric) - a *
-      Te_req) - ACC_Controller_DW.meas_f) * 0.3934693402873666;
+    const double grade_decel = std::isfinite(ACC_Controller_U.pitch_rad) ? 9.81 *
+      std::sin(ACC_Controller_U.pitch_rad) : 0.0;
+    ACC_Controller_DW.meas_f += (((-F / ACC_Controller_DW.m_out - fric -
+      grade_decel) - a * Te_req) - ACC_Controller_DW.meas_f) *
+      0.3934693402873666;
     if ((ACC_Controller_DW.bt >= 0.4) && (ACC_Controller_Y.brake >= 0.01) &&
         (ACC_Controller_DW.pred_f * ttc >= 0.3) && (sig0 > 3.0) &&
         (ACC_Controller_DW.ret_last_DSTATE <= 4.0) && b && a_ok) {
@@ -32623,7 +32626,8 @@ namespace ets2
       }
 
       ACC_Controller_DW.kb_tot += (std::fmin(std::fmax(ACC_Controller_DW.meas_f /
-        ACC_Controller_DW.pred_f, acc_brake_scale_min), ttc) -
+        ACC_Controller_DW.pred_f, acc_brake_scale_min), std::fmax(ttc,
+        acc_brake_scale_max)) -
         ACC_Controller_DW.kb_tot) * 0.1;
       ACC_Controller_DW.kb_n++;
     }
@@ -33056,6 +33060,9 @@ namespace ets2
       ACC_Controller_Y.a_des_mps2 = request ?
         ACC_Controller_U.accel_request_mps2 :
         ACC_Controller_DW.mv_last_DSTATE[0] + ACC_Controller_DW.mv_last_DSTATE[1];
+      const double request_grade = request ? grade_decel : 0.0;
+      const double a_cmd = ACC_Controller_Y.a_des_mps2 + request_grade;
+      const double af_cmd = ACC_Controller_DW.af + request_grade;
       a_ok = ((ACC_Controller_Y.mode == 6) || (ACC_Controller_DW.mv_last_DSTATE
                [1] < -0.301));
       if (locked && (ACC_Controller_DW.v > 3.0)) {
@@ -33066,24 +33073,23 @@ namespace ets2
 
       F = -fric / ACC_Controller_DW.m_out;
       if (ACC_Controller_DW.drv) {
-        ACC_Controller_DW.drv = ((ACC_Controller_Y.a_des_mps2 >= F) &&
-          (ACC_Controller_Y.mode != 6));
+        ACC_Controller_DW.drv = ((a_cmd >= F) && (ACC_Controller_Y.mode != 6));
       } else {
         ACC_Controller_DW.drv = ((ACC_Controller_Y.mode != 6) &&
           (((ACC_Controller_DW.s == 0.0) && !ACC_Controller_DW.r5 &&
-            (ACC_Controller_Y.a_des_mps2 > F + 0.08)) ||
-           (ACC_Controller_Y.a_des_mps2 > F + 0.25)));
+            (a_cmd > F + 0.08)) || (a_cmd > F + 0.25)));
       }
 
       if (ACC_Controller_DW.drv) {
         ACC_Controller_DW.s = 0.0;
         ACC_Controller_DW.ret_t = 1.0;
+
         ACC_Controller_DW.r5 = false;
         ACC_Controller_DW.r5_t = 0.0;
         ACC_Controller_DW.r5_on_t = 0.0;
         ACC_Controller_DW.brk_on = false;
         ACC_Controller_DW.stop_i = 0.0;
-        a = ACC_Controller_Y.a_des_mps2 - std::fmax(ACC_Controller_DW.af, F);
+        a = a_cmd - std::fmax(af_cmd, F);
         locked = false;
         if (lead_ok) {
           locked = (ACC_Controller_U.engine_rpm > ACC_Controller_DW.v * 2.59 /
@@ -33092,7 +33098,7 @@ namespace ets2
         }
 
         ACC_Controller_Y.throttle = ACC_Contro_acc_inverse_throttle((0.2 * a +
-          ACC_Controller_Y.a_des_mps2) + ACC_Controller_DW.integ,
+          a_cmd) + ACC_Controller_DW.integ,
           ACC_Controller_DW.v, static_cast<double>(ACC_Controller_U.gear),
           ACC_Controller_U.engine_rpm, ACC_Controller_DW.m_out);
         if ((ACC_Controller_U.gear >= 1) && !locked &&
@@ -33104,7 +33110,7 @@ namespace ets2
         }
       } else {
         ACC_Controller_DW.integ *= 0.95;
-        gap = F - ACC_Controller_Y.a_des_mps2;
+        gap = F - a_cmd;
         ACC_Controller_DW.ret_t += 0.05;
         for (low_ip1 = 0; low_ip1 < 5; low_ip1++) {
           x_0[low_ip1] = 0.0;
@@ -33120,7 +33126,7 @@ namespace ets2
           ACC_Controller_DW.m_out;
         locked = ((ACC_Controller_Y.mode == 1) || (ACC_Controller_Y.mode == 2));
         if ((locked || (ACC_Controller_Y.mode == 3)) && (ACC_Controller_DW.v >
-             8.3) && (cost_l <= -2.2) && (ACC_Controller_Y.a_des_mps2 <= -2.0) &&
+             8.3) && (cost_l <= -2.2) && (a_cmd <= -2.0) &&
             (vrel <= 2.5)) {
           ACC_Controller_DW.r5_on_t += 0.05;
         } else {
@@ -33230,9 +33236,9 @@ namespace ets2
         lead_ok = ((ACC_Controller_Y.mode == 3) || ((locked ||
           (ACC_Controller_Y.mode == 5)) && (x < 0.5)));
         if (lead_ok && (ACC_Controller_DW.v < 2.0) &&
-            (ACC_Controller_Y.a_des_mps2 < 0.0)) {
-          ACC_Controller_DW.stop_i = std::fmin(std::fmax((ACC_Controller_DW.af -
-            ACC_Controller_Y.a_des_mps2) * 0.15 * 0.05 +
+            (a_cmd < 0.0)) {
+          ACC_Controller_DW.stop_i = std::fmin(std::fmax((af_cmd -
+            a_cmd) * 0.15 * 0.05 +
             ACC_Controller_DW.stop_i, 0.0), 0.2);
         } else {
           ACC_Controller_DW.stop_i = std::fmax(ACC_Controller_DW.stop_i -
