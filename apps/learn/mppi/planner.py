@@ -403,6 +403,7 @@ class Branch:
     line: float | None            # front-bumper s the branch stops at
     side: int                     # -1 left, 0, 1 right (sim_city's lever)
     leaves_route: bool = False    # with no side wanted, keeping to this lateral misses the route (route_leaves)
+    line_by: str = ""             # what set line: "stop:<line kind>", "yield" or "near"
 
 
 def _close_gaps(on: np.ndarray, max_gap: int) -> np.ndarray:
@@ -686,7 +687,10 @@ class RoadMppi:
             st = self.native.stations(pf, scene, hq[:, o0 + n_o:])
         else:
             st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
-        st.v_ref = W.junction_ahead(W.limit_ahead(st.v_ref, pf.s, scene), pf.s, scene)
+        v_base = st.v_ref
+        v_limited = W.limit_ahead(v_base, pf.s, scene)
+        v_final = W.junction_ahead(v_limited, pf.s, scene)
+        st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene, cfg.stop_decel)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
@@ -715,7 +719,7 @@ class RoadMppi:
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
                 "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd,
-                "body_sd": hq[:2, b0:o0], "near": NR.decode(scene.get("near"))}
+                "body_sd": hq[:2, b0:o0], "near": NR.decode(scene.get("near")), "v_steps": (v_base, v_limited, v_final), "a_floor": a_floor}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -812,7 +816,8 @@ class RoadMppi:
         horizon_s = self.cfg.horizon * self.cfg.dt
         lines = [ln for ln in w["lines"] if ln.s > w["s_front0"] - 2.0
                  and (ln.stopped_for or any(start < horizon_s for start, _, _ in ln.windows))]
-        stop_line = min((ln.s for ln in lines), default=None)
+        first = min(lines, key=lambda ln: ln.s, default=None)
+        stop_line = None if first is None else first.s
         if stop_line is not None:
             stop_line = max(stop_line - self.cfg.stop_margin_m, w["s_front0"])
         yield_line = None
@@ -831,7 +836,8 @@ class RoadMppi:
             lon["yield"] = yield_line
         if stop_line is not None:
             lon["stop"] = stop_line
-        return [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
+        line_by = {"go": "", "yield": "yield", "stop": "" if first is None else "stop:" + first.kind}
+        return [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2], line_by[b]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
 
     def near_grid(self, w, br):
         """The near grid's field on the device (w["near_field"], w["near_meta"]; in the compiled path's fixed
@@ -900,9 +906,10 @@ class RoadMppi:
         mine = [b for b in br if b.lateral == lateral]
         stop = next((b for b in mine if b.longitudinal == "stop"), None)
         if stop is not None:
-            stop.line = min(stop.line, line)
+            if line < stop.line:
+                stop.line, stop.line_by = line, "near"
         elif mine:
-            br.append(Branch(lateral, "stop", mine[0].target, line, mine[0].side, mine[0].leaves_route))
+            br.append(Branch(lateral, "stop", mine[0].target, line, mine[0].side, mine[0].leaves_route, "near"))
 
     # ---- costs -----------------------------------------------------------------------------------
     def cost_inputs(self, w, branches, bo):
@@ -1288,10 +1295,38 @@ class RoadMppi:
             if w["near_blocked"]:
                 self.last["near_blocked"] = {k: round(v, 1) for k, v in w["near_blocked"].items()}
         self.last["want"] = w["want"]
+        self.last["vref"] = self.vref_record(w, b, xy, v0)
         if w["hard"].any():
             self.last["band"] = {"left_out": int(part[11][:, 0].sum()), "none_in": [f"{br[i].lateral}/{br[i].longitudinal}" for i in live if not in_band[i]],
                                  "widened": [round(x, 3) for x in w["band_widened"]], "sigma_rate": round(sigma_rate, 6)}
         return {"traj": rows, "lever": answer_lever(scene, b.side, w["want"]), "controls": controls}
+
+    def vref_record(self, w, b, xy, v0):
+        """The speed cost's reference along the answer's plan (xy [T, 2], steps 1..T) as the costs build it: the
+        station reference at the plan's station, the chosen branch's stopping profile, the ramp from the speed now.
+        Its lowest value over the horizon: {"min" m/s, "m" its station ahead of the drive axle now, "t" s, "by"
+        its source: road.VREF_BY, b.line_by or "ramp"}, at the drive axle now {"now" m/s, "now_by"}, and the
+        deceleration of road.decel_floor {"a" m/s^2}."""
+        cfg, pf, st = self.cfg, w["pf"], w["st"]
+        n = len(pf.s)
+        base, limited, final = w["v_steps"]
+        by = W.vref_by(base, limited, final, pf.s, w["scene"])
+        by = np.where(st.v_ref > final + 1e-3, W.VREF_BY.index("decel_floor"), by)
+        s_t = pf.s[0] + W.project(xy, pf.xy)[0]
+        k = np.clip(np.round((s_t - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
+        times = w["times"][1:cfg.horizon + 1]
+        line = (np.sqrt(2 * cfg.stop_decel * np.maximum(b.line - (s_t + SC.EGO_FRONT_M), 0.0)) if b.line is not None
+                else np.full(len(k), math.inf))
+        ramp = max(v0, 0.0) + cfg.ramp_accel * times
+        parts = np.stack((st.v_ref[k], line, ramp))
+        which = parts.argmin(0)
+        v = parts[which, np.arange(len(k))]
+        i = int(np.argmin(v))
+        name = W.VREF_BY[by[k[i]]] if which[i] == 0 else (b.line_by or "stop") if which[i] == 1 else "ramp"
+        k0 = int(np.clip(round((w["s_ego"] - pf.s[0]) / W.STATION_M), 0, n - 1))
+        return {"min": round(float(v[i]), 2), "m": round(float(s_t[i] - w["s_ego"]), 1), "t": round(float(times[i]), 1), "by": name,
+                "now": round(float(st.v_ref[k0]), 2), "now_by": W.VREF_BY[by[k0]],
+                "a": round(float(w["a_floor"]), 2)}
 
     def request_now(self, now):
         """The last answer's request at now, its step floor(age / dt) as drive_speed applies it, while the answer
