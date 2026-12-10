@@ -16,9 +16,12 @@ void Context::end() {
     // the planner's followed lane.
     in.lever=w.signal;in.followed=fsm.state()==LaneChangeFsm::Done && on_followed_lane(w);
     // The route's exit within route_early_s at the speed (at least route_early_m): signal before its
-    // lane is there (lane_change_fsm.hpp early). A lane end's change always (LaneEndMerge holds
-    // without the lane only that near).
-    in.early=(want_reason=="route" && route_distance(w)<std::max(route_early_m,route_early_s*std::max(0.0,w.speed))) || want_reason=="lane end";
+    // lane is there (lane_change_fsm.hpp early); so does one whose lane appears within the signal's time
+    // at the speed (route_lane_start_distance), so the change can start where the lane begins. A lane
+    // end's change always (LaneEndMerge holds without the lane only that near).
+    const double v=std::max(0.0,w.speed);
+    in.early=(want_reason=="route" && (route_distance(w)<std::max(route_early_m,route_early_s*v) || route_lane_start_distance(w)<=fsm.min_signal_s*v))
+             || want_reason=="lane end";
     const auto before=fsm.state();const std::string waited=fsm.note();const int waited_side=fsm.side();
     fsm.update(in);
     // A route lane change that ends without moving over (the exit passed, or the route no longer

@@ -142,6 +142,7 @@ struct CitySim::Planner {
     BT::BehaviorTreeFactory factory;BT::Tree tree;
     std::vector<std::string> stubbed;
     double next_lanes=0;
+    long long path_s_id=-1;double path_s_last=NAN;   // the followed lane's path_id and path_s of the last tick
     // drive_speed: the followed lane, its file's events, the junction cap, the stop point, the lead, the ACC.
     std::optional<LanePath> lane;
     std::vector<SpeedLimitEvent> limits;double start_limit=NAN;
@@ -535,8 +536,15 @@ void CitySim::lateral_frame() {
         P.merge=planned;P.lane=std::move(*target);P.lane_side=P.lane_change.changing;
         P.change_start_offset=to.offset;P.change_kept=false;
         ++metrics_.lateral.changes_started;
-        if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change start"},{"side",P.lane_change.changing},{"length_m",round_to(P.merge->length,.1)},
-                                                 {"offset_m",round_to(to.offset,.01)},{"speed_kmh",round_to(v_*3.6,.1)}}.dump()<<"\n";
+        if(log_) {
+            nlohmann::json e{{"t",round_to(t_,.01)},{"event","lane change start"},{"side",P.lane_change.changing},{"length_m",round_to(P.merge->length,.1)},
+                             {"offset_m",round_to(to.offset,.01)},{"speed_kmh",round_to(v_*3.6,.1)},{"junction_signal",P.c.junction_side}};
+            // The planner's junction the truck (path_s to its front bumper) is in, if any.
+            const auto& pw=P.c.w;
+            for(const auto& j:pw.junctions)
+                if(pw.lane && j.s<pw.path_s+ego_front && pw.path_s<j.s_end) {e["junction"]=uid_hex(j.prefab_uid);e["junction_turn_deg"]=round_to(j.turn_deg,1);break;}
+            log_->decisions<<e.dump()<<"\n";
+        }
     }
     // The junction events of the lane in use (every 0.25 s, at once on a new path) and the junction turns.
     P.junction={};
@@ -1258,7 +1266,10 @@ void CitySim::plan_tick() {
         }
         if(stamp!=P.lane_stamp) {P.lane_stamp=stamp;load_planner_lanes(c,path);++metrics_.planner_lane_loads;}
     }
-    if(w.lane) w.path_s=w.lane->start_s+w.lane->project(x_,y_).s;
+    if(w.lane) {
+        w.path_s=planning::lane_path_s(*w.lane,x_,y_,w.lane->path_id==P.path_s_id?P.path_s_last:NAN);
+        P.path_s_id=w.lane->path_id;P.path_s_last=w.path_s;
+    }
     // The game's limit now: the last speed_limit event the front bumper passed on drive_speed's lane,
     // else the file's limit at its first point.
     double limit=P.start_limit;

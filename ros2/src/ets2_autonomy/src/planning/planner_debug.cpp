@@ -239,7 +239,10 @@ nlohmann::json planner_debug(const Context& c) {
     nlohmann::json change={{"want_side",c.want_side},{"fsm",{{"state",LaneChangeFsm::names[size_t(c.fsm.state())]},{"side",c.fsm.side()}}}};
     if(!c.want_reason.empty()) change["want_reason"]=c.want_reason;
     if(!c.active_reason.empty() && c.fsm.state()!=LaneChangeFsm::Idle) change["active_reason"]=c.active_reason;
-    if(const int side=route_side(w)) change["route_side"]=side;
+    if(const int side=route_side(w)) {
+        change["route_side"]=side;
+        if(const double start=route_lane_start_distance(w);std::isfinite(start)) change["route_lane_start_m"]=num(start,1);
+    }
     for(const auto& e:w.route) if(e.s-w.path_s>=0) {
         change["route_event"]={{"s",num(e.s,1)},{"distance_m",num(e.s-w.path_s,1)},{"lanes_ok",e.lanes_ok},{"lane",e.lane}};
         break;

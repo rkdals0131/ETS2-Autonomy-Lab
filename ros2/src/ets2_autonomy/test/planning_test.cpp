@@ -731,6 +731,46 @@ TEST(BehaviorTree,RouteSideWaitsForTheLanesItsEventNumbers) {
     EXPECT_EQ(planning::route_side(w),0);
 }
 
+// The 2026-12-10 drive's file at the missed exit (path 86, revision 144): one lane from s 3017.25, the exit
+// lane added on its left at 3605.19 (rank 1 of 2), the route needing rank 0 at the prefab at 3741.69
+// (leave_s 3768.24). At s 3322 the recorded route_side was 0 until the truck passed 3605.19 (27 s); a lane
+// added on the left keeps the event's numbers, two lanes on the left ending at 3017.25 do not.
+TEST(BehaviorTree,RouteSideSeesAnExitLaneAddedOnTheLeft) {
+    planning::World w;
+    w.lane=rank_lane(0);w.lane->lane_rank=2;w.lane->lane_count=3;
+    w.lane->lane_counts={{3017.25,0,1},{3605.19,1,2},{3781.77,0,1}};
+    w.route={{3741.69,{0},1,3768.24}};
+    w.path_s=2900;
+    EXPECT_EQ(planning::route_side(w),0);
+    w.path_s=3322;
+    EXPECT_EQ(planning::route_side(w),-1);
+    EXPECT_NEAR(planning::route_lane_start_distance(w),283.19,1e-6);
+    w.path_s=3610;
+    EXPECT_EQ(planning::route_side(w),-1);
+    EXPECT_TRUE(std::isinf(planning::route_lane_start_distance(w)));
+}
+
+// The same file in the tree at 12 m/s, no lane on the left yet: 45.19 m before the lane's start the
+// change waits for it without a signal (the deadline 208 m on, beyond max(150 m, 10 s x 12 m/s)); 35.19 m
+// before it, within the signal's 3 s at 12 m/s (36 m), the signal goes on.
+TEST(BehaviorTree,RouteSignalsTheSignalTimeBeforeItsLaneBegins) {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    planning::register_nodes(factory,c);
+    auto tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+    c.commands_signal=true;
+    c.w.acc=c.w.lcc=true;c.w.speed=12;c.w.set_speed=14;
+    c.w.lane=rank_lane(0);c.w.lane->lane_rank=0;c.w.lane->lane_count=1;
+    c.w.lane->lane_counts={{3605.19,1,2},{3781.77,0,1}};
+    c.w.route={{3741.69,{0},1,3768.24}};
+    const auto tick=[&](double t,double s) {c.w.t=t;c.w.path_s=s;c.begin();tree.tickOnce();c.end();};
+    tick(0,3560);
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Abort);EXPECT_EQ(planning::turn_signal_command(c),0);
+    tick(.1,3570);
+    EXPECT_EQ(c.decision,"lane change left (route): no lane on that side yet: signalling");
+    EXPECT_EQ(planning::turn_signal_command(c),-1);
+}
+
 // S49: no overtake into a lane whose file misses the route's exit nearer than the followed one.
 TEST(BehaviorTree,RouteAllowsNoLaneThatMissesTheExitSooner) {
     planning::World w;
@@ -1027,4 +1067,46 @@ TEST(BehaviorTree,LaneEndInAStraightJunctionStillMerges) {
     planning::Junction turn_before;turn_before.s=30;turn_before.s_end=70;turn_before.turn_deg=-90;
     p.c.w.junctions={turn_before};
     EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
+}
+
+// The 2026-12-10 drive at 02:43:27: lane 9's end (815.35, merging right) beyond the left turn (junction
+// 531.81 to 598.46, 90 deg), the truck at s 543 inside it with a lane file one width to its right (a flow
+// going straight through the junction). The change waits until the truck is past the junction.
+TEST(BehaviorTree,LaneEndChangeWaitsUntilOutOfATurningJunction) {
+    planning::World w;
+    w.lane=rank_lane(0);w.right=rank_lane(1);w.lane->lane_ends={{815.35,1}};
+    w.x=243;w.y=0;w.path_s=543;w.gap_front_m=6;
+    EXPECT_EQ(planning::lane_end_side(w,400),1);
+    planning::Junction turn;turn.s=531.81;turn.s_end=598.46;turn.turn_deg=90;
+    w.junctions={turn};
+    EXPECT_EQ(planning::lane_end_side(w,400),0);
+    EXPECT_EQ(planning::lane_end_side(w,400,180),0);
+    w.x=302;w.path_s=602;
+    EXPECT_EQ(planning::lane_end_side(w,400),1);
+}
+
+// The same drive at 02:43:56: on lane 33 (s 80) its end at 342.13 merges left; the lane on the left (34,
+// the truck at its s 17) ends at 172.08 merging right, before lane 33's. No change into it.
+TEST(BehaviorTree,LaneEndChangeNotIntoALaneThatEndsFirst) {
+    planning::World w;
+    w.lane=rank_lane(1);w.left=rank_lane(0);
+    w.lane->lane_ends={{342.13,-1}};
+    w.left->start_s=-63;
+    w.x=-220;w.y=-4.5;w.path_s=80;
+    EXPECT_EQ(planning::lane_end_side(w,400),-1);
+    w.left->lane_ends={{172.08,1}};
+    EXPECT_EQ(planning::lane_end_side(w,400),0);
+}
+
+// A path that loops back to its start (a roundabout's lane, the provider's end_reason loop): at the start
+// point the truck is at s 0 and at the loop's end alike. Without a last s the earlier; with one, the part
+// near it.
+TEST(World,LanePathSOnALoopStaysOnItsPart) {
+    std::vector<std::array<double,2>> xy;
+    for(int k=0;k<=72;++k) {const double a=k*std::numbers::pi/36;xy.push_back({40*std::sin(a),40-40*std::cos(a)});}
+    const LanePath loop(xy,4.5);
+    const double end=loop.points.back().s;
+    EXPECT_NEAR(planning::lane_path_s(loop,0,.5),0,1);
+    EXPECT_NEAR(planning::lane_path_s(loop,0,.5,3),0,1);
+    EXPECT_NEAR(planning::lane_path_s(loop,0,.5,end-2),end,1);
 }

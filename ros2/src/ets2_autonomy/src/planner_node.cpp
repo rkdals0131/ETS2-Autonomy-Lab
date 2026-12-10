@@ -406,6 +406,7 @@ int main(int argc,char** argv) {
         // GT adapter: messages into the world model, each with its arrival time for staleness.
         ets2_msgs::msg::AssistState::SharedPtr assist;Clock::time_point assist_time{},pose_time{},traffic_time{},blocked_time{},trailer_time{};
         bool traffic_received=false;   // a usable TrafficState (World::traffic_age_s is infinite before)
+        long long path_s_id=-1;double path_s_last=NAN;   // the followed lane's path_id and path_s of the last tick
         int last_signal=0;
         // The road's speed limit (PowertrainState, 0 none, NaN unknown) for the policy's observation.
         double speed_limit=NAN;Clock::time_point speed_limit_time{};
@@ -677,7 +678,10 @@ int main(int argc,char** argv) {
                     if(input) w.route_goal=planning::route_goal_from_json(nlohmann::json::parse(input));
                 } catch(const std::exception&) {}
             }
-            if(w.lane && now-pose_time<=500ms) w.path_s=w.lane->start_s+w.lane->project(w.x,w.y).s;
+            if(w.lane && now-pose_time<=500ms) {
+                w.path_s=planning::lane_path_s(*w.lane,w.x,w.y,w.lane->path_id==path_s_id?path_s_last:NAN);
+                path_s_id=w.lane->path_id;path_s_last=w.path_s;
+            }
             // The game's speed limit now (0 none), unknown after 1 s without one.
             w.speed_limit_mps=now-speed_limit_time<=1s && std::isfinite(speed_limit)?speed_limit:NAN;
             w.semaphores_age_s=semaphores_received?std::chrono::duration<double>(now-semaphores_time).count():INFINITY;
