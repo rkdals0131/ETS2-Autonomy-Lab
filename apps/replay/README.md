@@ -72,6 +72,7 @@ pixi run python apps/replay/report.py apps/replay/out/drive2-rules --twin apps/r
 | `--no-report` | 끔 | 끝난 뒤 `report.py`를 부르지 않음 |
 | `--mppi` | `off` | `shadow`: 런처의 MPPI 스위치처럼 planner 옆에 MPPI 자식을 띄움. bag의 `/ets2/sensors/config`·`/ets2/vehicle/configuration`(시작 전 마지막 것을 transient local로 먼저)·`/ets2/wheels/state`도 내고, provider 장면 파일은 실게임처럼 180 m. 답은 `mppi.jsonl`(궤적 뺌, 도착 때 나이 `arrive_age_ms`), 자식 기록은 `mppi-<시각>.jsonl.gz`·`.log` |
 | `--perception` | 끔 | 녹화된 라이다 점유도를 냄: `/ets2/perception/blocked_m`(장애물 정지), `--mppi`가 있으면 근거리 격자. bag에 `/ets2/perception/occupancy_near`가 있으면 그것을 그대로(occupancy 노드는 구독자가 있을 때만 근거리 격자를 만들어, MPPI를 켠 주행의 녹화에만 있음), 없으면 `/ets2/perception/occupancy`를 그 이름으로 대신 냄(칸 값은 같고, 자차 축 0.5 m 칸을 planner의 지역 지도가 0.25 m 세계 칸으로 옮김). `run.json`의 `near_grid`에 쓴 토픽이 남음 |
+| `--occupancy` | 끔 | `--perception` 대신: 녹화된 점유 토픽을 내지 않고, `--install`의 occupancy 노드(`lidar_input:=range/compressed`, 재생의 차로 파일)를 띄워 bag의 라이다 거리 영상(`/ets2/lidar/*/range/compressed`)·`/tf`와 래치된 빔 표·`/tf_static`을 줌. 그 노드의 `blocked_m`과 근거리 격자가 planner로 감. 기록은 `occupancy.log`. 한계: 녹화의 라이다는 라이다마다 평균 2.4–4 Hz(간격 중앙 210 ms, 최대 2–8 s 빈틈)이고, 노드는 300 ms보다 오래된 스캔을 쓰지 않아 빈틈 동안 격자가 새로 나오지 않음(녹화된 근거리 격자는 10 Hz). 그래서 재생의 격자는 실주행보다 드물게 바뀌고, 한 칸을 본 스캔 수가 적음 |
 | `--domain-id` | 72 | 이 재생과 띄우는 프로세스가 쓰는 ROS 도메인. 다른 재생과 겹치지 않게 바꿈 |
 | `--mppi-python` | 런처의 것 | MPPI 자식을 돌릴 파이썬(기본 `apps/learn/.venv-cuda/Scripts/python.exe`) |
 

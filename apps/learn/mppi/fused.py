@@ -109,11 +109,12 @@ def line_costs(c, lines, s_p, speed, times):
     return torch.where(live[None], cost, torch.zeros_like(cost)).sum(-1)
 
 
-def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, v_ref,
-               cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, miss, times, v0,
+def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, hard,
+               v_ref, cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, miss, times, v0,
                so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, req_now, near_field=None, near_meta=None, near_radius=None):
     """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
-    lines, route, and near with a near grid): planner.RoadMppi.costs; lines: line_rows; req_now [1]: the request
+    lines, route, and near with a near grid) and band_out [K], the farthest a circle leaves the edges at a station
+    of hard (the body's band): planner.RoadMppi.costs; lines: line_rows; req_now [1]: the request
     in force, the first step's jerk from it (NaN: none, that step's jerk 0). c: the config's
     weights (a planner.Config, constant in the compiled graph); rig: (hitch offset, trailer wheelbase,
     wheelbase, wheelbase per rad^2)."""
@@ -145,6 +146,7 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     ic = station(s_c, s_first, n_st)
     out = torch.relu(d_c + half_width - edge_left[ic]) + torch.relu(edge_right[ic] - (d_c - half_width))
     edge = c.w_edge * (out ** 2).sum(-1)
+    band_out = torch.where(hard[ic], out, torch.zeros_like(out)).amax(-1).amax(-1)
     vref = v_ref[idx]
     gap = target[:, None] - (s_p + SC.EGO_FRONT_M)
     vref = torch.minimum(vref, torch.sqrt(2 * c.stop_decel * torch.relu(gap)))
@@ -189,7 +191,8 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     route = torch.where(side == 0, torch.zeros_like(target), torch.full_like(target, c.w_change * t_n))
     route = route + torch.where(miss, torch.full_like(target, c.w_route_miss), torch.zeros_like(target))
     out = {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
-           "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route}
+           "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route,
+           "band_out": band_out}
     if near_field is not None:
         out["near"] = NR.cost(c, near_field, near_meta, centres, near_radius).sum(1)
     return out

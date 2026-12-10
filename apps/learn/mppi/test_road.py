@@ -539,6 +539,61 @@ class Costs(unittest.TestCase):
         self.assertAlmostEqual(float(got[1]), 0.0, delta=1e-3)
 
 
+class Band(unittest.TestCase):
+    @staticmethod
+    def shifted(dy, **extra):
+        """straight_scene with the route and its lanes moved by dy: the truck (axle at the origin) is -dy off the route line."""
+        sc = straight_scene(**extra)
+        sc["route"] = [[x, y + dy] for x, y in sc["route"]]
+        sc["lanes"] = [{**l, "pts": [[x, y + dy] for x, y in l["pts"]]} for l in sc["lanes"]]
+        return sc
+
+    def test_start_off_centre_widens_its_side(self):
+        # The axle 0.6 m left of the route line on a 3.5 m lane: the trailer's left side (half width 1.275) lies
+        # 0.6 + 1.275 - 1.75 = 0.125 m past the lane's left edge (the tractor's, 1.25, 0.1). The band's left side
+        # widens by 0.125, the right not; the start is in it, so samples are left in the band.
+        mp = P.RoadMppi(P.Config(samples=256), device="cpu", graph=False)
+        mp.solve(self.shifted(-0.6))
+        self.assertEqual(mp.last["band"]["widened"], [0.0, 0.125])
+        self.assertEqual(mp.last["band"]["none_in"], [])
+
+    def test_route_line_moved_onto_the_target(self):
+        # The tree's change to the left executes and drive_speed has moved the route line onto the target lane: the
+        # truck is in the lane 3.5 m right of it (rel 1), and the next lane left (rel -1) is 3.5 m left of it. That
+        # lane is no target: the band is the route lane widened on the right by the body's reach past it now,
+        # 3.5 + 1.275 - 1.75 = 3.025. The left branch to rel -1 loses; the plan keeps the tractor (half width 1.25)
+        # left of the route lane's left edge, axle y <= 3.5 + 1.75 - 1.25 = 4.0 in the truck's frame.
+        sc = self.shifted(3.5, teacher={"want_side": -1})
+        sc["lanes"][2] = {"pts": [[x, 0.0] for x in range(-60, 152, 2)], "width_m": 3.5, "kind": "road", "rel": 1}
+        sc["ego"]["lane_change"] = {"state": "execute", "side": -1}
+        mp = P.RoadMppi(P.Config(samples=256), device="cpu", graph=False)
+        rows = np.array(mp.solve(sc)["traj"])
+        self.assertEqual(mp.last["band"]["widened"], [3.025, 0.0])
+        self.assertEqual(mp.last["branch"].split("/")[0], "lane")
+        self.assertLessEqual(rows[:, 2].max(), 4.0)
+
+    def test_steer_noise_spread_fits_the_band(self):
+        # 3.5 m lane, trailer half width 1.275: room 1.75 - 1.275 = 0.475 m beside the body. At 20 m/s the steering
+        # noise is lowered so that the axle's lateral offset after 8 s, rolled out with that noise alone (no
+        # acceleration, speed held), spreads by that room: its standard deviation over 4096 rollouts is 0.475 within
+        # their sampling error (1 / sqrt(2 x 4096) = 1.1 %). At 2 m/s cfg.sigma_rate is kept.
+        mp = P.RoadMppi(P.Config(samples=256), device="cpu", graph=False)
+        sc = straight_scene()
+        sc["ego"].update(v=20.0, set_speed=20.0)
+        mp.solve(sc)
+        sigma = mp.last["band"]["sigma_rate"]
+        self.assertLess(sigma, mp.cfg.sigma_rate)
+        gen = torch.Generator().manual_seed(1)
+        u = torch.zeros((4096, mp.cfg.horizon, 2))
+        u[..., 0] = torch.randn((4096, mp.cfg.horizon), generator=gen) * sigma
+        states, _, _, _ = P.rollout(mp.cfg, P.R.RigModel(), torch.zeros(4), torch.tensor([0.0, 20.0, 0.0]), u, False)
+        self.assertAlmostEqual(float(states[:, -1, 1].std()), 0.475, delta=0.475 * 0.05)
+        slow = P.RoadMppi(P.Config(samples=256), device="cpu", graph=False)
+        sc["ego"].update(v=2.0, set_speed=2.0)
+        slow.solve(sc)
+        self.assertEqual(slow.last["band"]["sigma_rate"], slow.cfg.sigma_rate)
+
+
 @unittest.skipUnless(os.environ.get("ETS2_SLOW_TESTS") and torch.cuda.is_available(), "CUDA and ETS2_SLOW_TESTS (torch.compile takes a minute)")
 class CostsCompiled(Costs):
     """The same hand-worked costs through the compiled path (fused.py)."""

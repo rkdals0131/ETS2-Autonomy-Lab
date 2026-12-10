@@ -61,6 +61,17 @@ PERCEPTION_MPPI_TOPICS = {
 PERCEPTION_AS = {"/ets2/perception/occupancy": NEAR_GRID}
 
 
+# The occupancy node run on the bag (replay.py --occupancy) in place of the recorded perception topics: what it
+# reads besides the planner's inputs (INPUT_TOPICS: the GT poses, traffic, semaphores, the assist state), the
+# recordings' range images (its lidar_input range/compressed) and transforms; the beam tables and the static
+# transforms are latched (one message per recording), sent like MPPI_LATCHED.
+LIDARS = ("L_F", "L_PL", "L_PR")
+OCCUPANCY_TOPICS = {**{f"/ets2/lidar/{n}/range/compressed": "sensor_msgs/msg/CompressedImage" for n in LIDARS},
+                    "/tf": "tf2_msgs/msg/TFMessage"}
+OCCUPANCY_LATCHED = {**{f"/ets2/lidar/{n}/beams": "sensor_msgs/msg/PointCloud2" for n in LIDARS},
+                     "/tf_static": "tf2_msgs/msg/TFMessage"}
+
+
 def perception_mppi_inputs(bag_topics):
     """The MPPI child's near grid input from a bag with these topics: the recorded near grid as it is, else the
     occupancy grid (sent as the near grid, PERCEPTION_AS). {bag topic: message type}."""

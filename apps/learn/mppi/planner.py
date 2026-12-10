@@ -48,6 +48,7 @@ KEEP_PROBE_M = 30.0
 ROUTE_GAP_STATIONS = 3
 ROUTE_DATA_MARGIN_M = 10.0     # the scene cuts lane points at a radius about the truck: lanes stop near its edge without ending
 LANE_GONE_HOLD_S = 2.5         # lane_change_fsm.hpp's lane_gone_hold_s: a target lane missing for less than this still counts
+BAND_ROUNDING_M = 0.01         # the (s, d) lookup's float32 bilinear rounding: a sample this close to the band's edge is in it
 
 
 @dataclass
@@ -497,17 +498,41 @@ def side_allowed(cfg: Config, scene, side, want) -> bool:
     return not cfg.side_on_request or (side == want and change_under_way(scene, side))
 
 
+def moving_side(scene, want, d_ego, width0) -> int:
+    """The side of the planner's lane change whose target lane joins the route lane (lane_edges): want once its
+    change executes (change_under_way), else 0. Also 0 when the truck's drive axle (offset d_ego, left +) lies past
+    the route lane (width width0) on the side away from want: drive_speed has moved the route line onto the target
+    lane, and the lane beside it on the want side is no target."""
+    if not want or not change_under_way(scene, want):
+        return 0
+    return 0 if d_ego * want > width0 / 2 else want
+
+
+def lane_edges(st, want_moving):
+    """Per station the route lane's edges (right [N], left [N], offsets left +; Stations.width about the route
+    line), the edge on the side of the lane change under way (want_moving: -1 left, 1 right, 0 none) moved out to
+    its lane's (Stations.left, right) where there is one."""
+    right, left = -st.width / 2, st.width / 2
+    if want_moving == -1:
+        left = np.where(np.isfinite(st.left), np.maximum(left, st.left + st.width / 2), left)
+    elif want_moving == 1:
+        right = np.where(np.isfinite(st.right), np.minimum(right, st.right - st.width / 2), right)
+    return right, left
+
+
 def detour_band(st, zone, want_moving, half):
     """Per station the lateral range (lo [N], hi [N]) a detour line may take so that the body (half width
-    half) stays on the route lane (Stations.width about the route line), or on it and the lane of the lane change
-    under way (want_moving: -1 left, 1 right, 0 none; Stations.left, right); unbounded at stations in a low-speed
-    zone (zone [N])."""
-    lo, hi = -st.width / 2 + half, st.width / 2 - half
-    if want_moving == -1:
-        hi = np.where(np.isfinite(st.left), np.maximum(hi, st.left + st.width / 2 - half), hi)
-    elif want_moving == 1:
-        lo = np.where(np.isfinite(st.right), np.minimum(lo, st.right - st.width / 2 + half), lo)
-    return np.where(zone, -math.inf, lo), np.where(zone, math.inf, hi)
+    half) stays within lane_edges; unbounded at stations in a low-speed zone (zone [N])."""
+    right, left = lane_edges(st, want_moving)
+    return np.where(zone, -math.inf, right + half), np.where(zone, math.inf, left - half)
+
+
+def body_band(st, zone, want_moving):
+    """Per station the lateral range (right [N], left [N]) the body keeps to: lane_edges, unbounded at stations in a
+    low-speed zone (zone [N]) or a junction (Stations.junction), where the corridor's edges alone bound it."""
+    right, left = lane_edges(st, want_moving)
+    free = zone | st.junction
+    return np.where(free, -math.inf, right), np.where(free, math.inf, left)
 
 
 class SectionClock:
@@ -644,10 +669,14 @@ class RoadMppi:
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
-        # One lookup and one transfer: the drive axle, the kept branch's probe, every hypothesis point, the lane points.
+        cover = self._cover(trailer)
+        body = self._body_now(cover, trailer, float(ego.get("hitch", 0.0)))
+        # One lookup and one transfer: the drive axle, the kept branch's probe, the body's circles now, every
+        # hypothesis point, the lane points.
         probe = self._probe_local(scene)
-        o0, n_o = 1 + len(probe), cen.shape[0] * cen.shape[1] if len(cen) else 0
-        q = pf.lookup(W.to_device(np.concatenate([np.zeros((1, 2)), probe, cen.reshape(-1, 2), *lane_pts]), dev, np.float32))
+        b0 = 1 + len(probe)
+        o0, n_o = b0 + len(body), cen.shape[0] * cen.shape[1] if len(cen) else 0
+        q = pf.lookup(W.to_device(np.concatenate([np.zeros((1, 2)), probe, body, cen.reshape(-1, 2), *lane_pts]), dev, np.float32))
         n_p = len(q[0])
         host = torch.cat((torch.stack(q).reshape(-1), torch.atan2(q[3][o0:o0 + n_o], q[2][o0:o0 + n_o]))).cpu().numpy()
         hq = host[:4 * n_p].reshape(4, n_p)
@@ -679,7 +708,6 @@ class RoadMppi:
             rows = np.arange(len(cen))
             enters_behind = in_lane.any(1) & (s_oh[rows, first] < s_ego) & way[rows, first]
             follower = (same & in_lane[:, 0] & (s_oh[:, 0] < s_ego)) | enters_behind
-        cover = self._cover(trailer)
         lead = ~follower
         raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev,
                                buffers=self.raster_buf)
@@ -687,7 +715,7 @@ class RoadMppi:
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
                 "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd,
-                "near": NR.decode(scene.get("near"))}
+                "body_sd": hq[:2, b0:o0], "near": NR.decode(scene.get("near"))}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -704,9 +732,66 @@ class RoadMppi:
             radii += [lr] * len(lo)
             hws += [lhw] * len(lo)
         dev = self.device
-        return {"tractor": W.to_device([o for k, o in offs if k == "t"], dev, np.float32),
-                "trailer": W.to_device([o for k, o in offs if k == "k"], dev, np.float32),
-                "radius": np.array(radii), "half_width": W.to_device(hws, dev, np.float32)}
+        host = {"tractor": np.array([o for k, o in offs if k == "t"]), "trailer": np.array([o for k, o in offs if k == "k"]),
+                "half_width": np.array(hws)}
+        return {"tractor": W.to_device(host["tractor"], dev, np.float32), "trailer": W.to_device(host["trailer"], dev, np.float32),
+                "radius": np.array(radii), "half_width": W.to_device(hws, dev, np.float32), "host": host}
+
+    def _body_now(self, cover, trailer, hitch):
+        """The circles' centres [n, 2] of the truck now (the drive axle at the origin heading 0, the trailer at hitch
+        angle hitch), in the order of the costs' circles."""
+        h = cover["host"]
+        pts = [np.column_stack((h["tractor"], np.zeros(len(h["tractor"]))))]
+        if trailer:
+            ty = -hitch
+            kx = -self.m.hitch_offset_m
+            pts.append(np.column_stack((kx + h["trailer"] * math.cos(ty), h["trailer"] * math.sin(ty))))
+        return np.concatenate(pts)
+
+    def band(self, w):
+        """The body's band (body_band about the route lane, and the target lane of moving_side) with side_on_request:
+        w["hard"] [N], the stations where it holds, and the corridor's edges narrowed to it there. Each side is
+        widened by as much as the body now lies past it (the truck off-centre, or in the lane drive_speed leaves once
+        it moved the route line onto the target), so that the start never leaves it. A sample whose body leaves it
+        is excluded (solve)."""
+        st, pf, scene = w["st"], w["pf"], w["scene"]
+        n = len(pf.s)
+        w["band_widened"] = (0.0, 0.0)
+        if not self.cfg.side_on_request:
+            w["hard"] = np.zeros(n, dtype=bool)
+            return
+        k0 = int(np.clip(round((0.0 - pf.s[0]) / W.STATION_M), 0, n - 1))
+        want = w["want"] if "want" in w else wanted_side(scene)[0]
+        side = moving_side(scene, want, w["d_ego"], float(st.width[k0]))
+        right, left = body_band(st, W.zone_stations(pf.s, scene, w["s_front0"]), side)
+        s_b, d_b = w["body_sd"]
+        k = np.clip(np.round((s_b - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
+        hw = w["cover"]["host"]["half_width"]
+        past_l = float(np.max(np.maximum(d_b + hw - left[k], 0.0), initial=0.0))
+        past_r = float(np.max(np.maximum(right[k] - (d_b - hw), 0.0), initial=0.0))
+        hard = np.isfinite(left)
+        left, right = left + past_l, right - past_r
+        w["st"] = dataclasses.replace(st, edge_left=np.where(hard, left, st.edge_left), edge_right=np.where(hard, right, st.edge_right))
+        w["hard"] = hard
+        w["band_widened"] = (past_r, past_l)
+
+    def steer_sigma(self, w, v0):
+        """The steering rate noise of this call: cfg.sigma_rate, lowered where the band holds so that the spread it gives
+        the axle's lateral offset at the horizon's end is no wider than the band's room beside the body. That spread is
+        linear in the noise: a rate impulse at step j (after the steering delay) moves the offset at step T by
+        v0^2 / wheelbase x dt^3 x n (n + 1) / 2 with n = T - j, so its standard deviation is
+        sigma x v0^2 / wheelbase x dt^3 x sqrt(sum over n of (n (n + 1) / 2)^2). The room is the narrowest
+        (left - right) / 2 less the body's widest half width over the band's stations within v0 x horizon."""
+        cfg = self.cfg
+        hard, st, pf = w["hard"], w["st"], w["pf"]
+        reach = hard & (pf.s >= w["s_ego"]) & (pf.s <= w["s_ego"] + max(v0, 0.0) * cfg.horizon * cfg.dt)
+        if v0 <= 0.0 or not reach.any():
+            return cfg.sigma_rate
+        half = float(np.max(w["cover"]["host"]["half_width"]))
+        room = max(float(np.min((st.edge_left[reach] - st.edge_right[reach]) / 2)) - half, 0.0)
+        n = np.arange(1, cfg.horizon - int(round(cfg.steer_delay_s / cfg.dt)) + 1, dtype=np.float64)
+        per_sigma = v0 ** 2 / self.m.wheelbase_m * cfg.dt ** 3 * math.sqrt(float(np.sum((n * (n + 1) / 2) ** 2)))
+        return min(cfg.sigma_rate, room / per_sigma)
 
     # ---- branches --------------------------------------------------------------------------------
     def branches(self, scene, w):
@@ -780,7 +865,8 @@ class RoadMppi:
         half = max(SC.EGO_WIDTH_M, SC.TRAILER_WIDTH_M) / 2 if w["trailer"] else SC.EGO_WIDTH_M / 2
         scene = w["scene"]
         want = w["want"] if "want" in w else wanted_side(scene)[0]
-        band = detour_band(st, W.zone_stations(pf.s, scene, w["s_front0"]), want if want and change_under_way(scene, want) else 0, half)
+        k0 = int(np.clip(round((0.0 - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
+        band = detour_band(st, W.zone_stations(pf.s, scene, w["s_front0"]), moving_side(scene, want, w["d_ego"], float(st.width[k0])), half)
         el, er = st.edge_left.copy(), st.edge_right.copy()
         moved, blocked = {}, {}
         for q, name in enumerate(names):
@@ -802,12 +888,29 @@ class RoadMppi:
             moved[name] = float(new[int(np.argmax(weight))])
         w["st"] = dataclasses.replace(st, edge_left=el, edge_right=er)
         w["near_blocked"] = blocked
+        for name, ahead in blocked.items():
+            self._stop_before(br, name, max(w["s_front0"] + ahead - cfg.stop_margin_m, w["s_front0"]))
         return moved
+
+    @staticmethod
+    def _stop_before(br, lateral, line):
+        """The stop branch of lateral stops its front at line (front-bumper s) or at its own target when that is
+        nearer; one is added when there is none. A blocked target with no free line has no seed that brakes for the
+        block otherwise, and the samples about the other seeds leave the band at speed."""
+        mine = [b for b in br if b.lateral == lateral]
+        stop = next((b for b in mine if b.longitudinal == "stop"), None)
+        if stop is not None:
+            stop.line = min(stop.line, line)
+        elif mine:
+            br.append(Branch(lateral, "stop", mine[0].target, line, mine[0].side, mine[0].leaves_route))
 
     # ---- costs -----------------------------------------------------------------------------------
     def cost_inputs(self, w, branches, bo):
         """The costs' per-scene arrays on the device in one upload: per branch [B, N] targets, per
-        station edges and reference speed, per sample [K] branch properties, the same-way hypotheses."""
+        station edges, the body's band (band, set up here when w has none) and reference speed, per sample [K] branch
+        properties, the same-way hypotheses."""
+        if "hard" not in w:
+            self.band(w)
         st, pf = w["st"], w["pf"]
         n_same = int(w["same"].sum())
         t_last = float(np.float32(w["times"][self.cfg.horizon]))
@@ -820,7 +923,7 @@ class RoadMppi:
         if fused:
             tgt = np.pad(tgt, ((0, FU.BRANCHES_MAX - len(tgt)), (0, FU.STATIONS_MAX - tgt.shape[1])))
         parts = {"tgt": tgt, "edge_left": pad(st.edge_left, FU.STATIONS_MAX), "edge_right": pad(st.edge_right, FU.STATIONS_MAX),
-                 "v_ref": pad(st.v_ref, FU.STATIONS_MAX),
+                 "hard": pad(w["hard"], FU.STATIONS_MAX), "v_ref": pad(st.v_ref, FU.STATIONS_MAX),
                  "times": w["times"][1:self.cfg.horizon + 1],
                  "target": np.array([math.inf if b.line is None else b.line for b in branches])[bo],
                  "has_line": np.array([b.line is not None for b in branches])[bo],
@@ -847,7 +950,7 @@ class RoadMppi:
         arrays = [np.asarray(v, dtype=np.float64).astype(np.float32) for v in parts.values()]
         flat = W.to_device(np.concatenate([a.reshape(-1) for a in arrays]), self.device)
         out = dict(zip(parts, (x.reshape(a.shape) for x, a in zip(torch.split(flat, [a.size for a in arrays]), arrays))))
-        for k in ("has_line", "moving_over", "miss", "leading", "f_leading", "f_valid"):
+        for k in ("hard", "has_line", "moving_over", "miss", "leading", "f_leading", "f_valid"):
             if k in out:
                 out[k] = out[k] > 0.5
         if "sel" in out:
@@ -856,13 +959,20 @@ class RoadMppi:
         return out
 
     def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches, ci=None):
-        """Total cost per sample [K] and per-term sums [K] (dict); ci: cost_inputs(w, branches, branch_of)."""
-        cfg, m = self.cfg, self.m
-        pf, st, dev = w["pf"], w["st"], self.device
+        """Total cost per sample [K], per-term sums [K] (dict) and how far the body leaves the band (band) at its
+        farthest [K] (0: never); ci: cost_inputs(w, branches, branch_of)."""
         if ci is None:
             ci = self.cost_inputs(w, branches, branch_of.cpu().numpy())
         if ci["fused"]:
-            return self._costs_fused(w, states, speed, acc, delta, u, branch_of, ci)
+            step = self._costs_fused(w, states, speed, acc, delta, u, branch_of, ci)
+        else:
+            step = self._costs_eager(w, states, speed, acc, delta, u, branch_of, ci)
+        band_out = step.pop("band_out")
+        return sum(step.values()), step, band_out
+
+    def _costs_eager(self, w, states, speed, acc, delta, u, branch_of, ci):
+        cfg, m = self.cfg, self.m
+        pf, st, dev = w["pf"], w["st"], self.device
         x, y, yaw, hitch = states.unbind(-1)
         k_n, t_n = x.shape
         s_p, d_p, hc, hs = pf.lookup(states[..., :2])
@@ -895,6 +1005,7 @@ class RoadMppi:
         hw = cover["half_width"]
         out = torch.relu(d_c + hw - el) + torch.relu(er - (d_c - hw))
         terms["edge"] = cfg.w_edge * (out ** 2).sum(-1)
+        band_out = torch.where(ci["hard"][ic], out, torch.zeros_like(out)).amax(-1).amax(-1)
         # Speed, comfort.
         vref = ci["v_ref"][idx]
         target = ci["target"][:, None]
@@ -953,8 +1064,8 @@ class RoadMppi:
         step["route"] = route
         if w.get("near_field") is not None:
             step["near"] = NR.cost(cfg, w["near_field"], w["near_meta"], centres, ci["near_radius"]).sum(1)
-        total = sum(step.values())
-        return total, step
+        step["band_out"] = band_out
+        return step
 
     def _line_costs(self, w, s_p, speed, times, t_n):
         """Lines (stop in force, lights, route end) on the front bumper's s, per sample [K]."""
@@ -1000,12 +1111,12 @@ class RoadMppi:
         cover = w["cover"]
         near = (w["near_field"], w["near_meta"], ci["near_radius"]) if w.get("near_field") is not None else ()
         step = self.fused.fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
-                                   ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["v_ref"],
-                                   cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
+                                   ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["hard"],
+                                   ci["v_ref"], cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
                                    ci["moving_over"], ci["side"], ci["miss"], ci["times"], ci["v0"][0], so, do, do0,
                                    ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"],
                                    ci["req_now"], *near)
-        return sum(step.values()), step
+        return dict(step)
 
     # ---- one call --------------------------------------------------------------------------------
     def solve(self, scene):
@@ -1054,20 +1165,21 @@ class RoadMppi:
                                                  "scene": scene, "world": w}, kept)
         members_np = [np.flatnonzero(bo == i) for i in range(n_b)]
         live = [i for i in range(n_b) if len(members_np[i])]
-        # Each live branch's samples in one row of a padded table (padding: index -1); the tenth cheapest's place.
+        # Each live branch's samples in one row of a padded table (padding: index -1).
         sizes = np.array([len(members_np[i]) for i in live])
         n_l, k_max = len(live), int(sizes.max())
         table = np.full((n_l, k_max), -1)
         for j, i in enumerate(live):
             table[j, :sizes[j]] = members_np[i]
-        kth = np.minimum(sizes - 1, np.maximum(1, sizes // 10))
-        flat = W.to_device(np.concatenate([bo, table.ravel(), kth]), dev)
+        flat = W.to_device(np.concatenate([bo, table.ravel()]), dev)
         branch_of = flat[:len(bo)]
-        rows = flat[len(bo):len(bo) + table.size].view(n_l, k_max)
-        kth_t = flat[len(bo) + table.size:]
+        rows = flat[len(bo):].view(n_l, k_max)
         k_n = len(bo)
+        if "hard" not in w:
+            self.band(w)
+        sigma_rate = self.steer_sigma(w, v0)
         noise = torch.randn((k_n, cfg.horizon, 2), device=dev, generator=self.gen)
-        eps = torch.stack((noise[..., 0] * cfg.sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
+        eps = torch.stack((noise[..., 0] * sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
         eps.masked_fill_(W.to_device(fresh, dev)[:, None, None], 0.0)
         u = base + eps
         u[..., 0] = u[..., 0].clamp(-STEER_RATE_MAX, STEER_RATE_MAX)
@@ -1080,13 +1192,21 @@ class RoadMppi:
         w["req_now"] = self.request_now(now)
         ci = self.cost_inputs(w, br, bo)
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
-        total, step = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
+        total, step, band_out = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
         clock.mark("rollout_cost")
-        # Per branch: softmax weights over its samples (temperature x the spread to its tenth cheapest), then
-        # every branch's weighted inputs, poses, speed, front angle and terms in one batched product and one transfer.
+        # A branch with samples whose body stays in the band (band) has only those; one with none keeps all its
+        # samples and loses to every branch with some (choose below). Per branch: softmax weights over its kept
+        # samples (temperature x the spread to the tenth cheapest of them), then every branch's weighted inputs,
+        # poses, speed, front angle and terms in one batched product and one transfer.
         valid = rows >= 0
         idx = rows.clamp(min=0)
-        c = torch.where(valid, total[idx], torch.full_like(total[idx], math.inf))
+        inside = valid & (band_out[idx] <= BAND_ROUNDING_M)
+        n_in = inside.sum(1)
+        some = n_in > 0
+        keep = inside | (valid & ~some[:, None])
+        n_keep = keep.sum(1)
+        kth_t = torch.minimum(n_keep - 1, torch.clamp(n_keep // 10, min=1))
+        c = torch.where(keep, total[idx], torch.full_like(total[idx], math.inf))
         c_sorted = torch.sort(c, 1).values
         c_min = c_sorted[:, 0]
         spread = c_sorted.gather(1, kth_t[:, None])[:, 0] - c_min + 1e-6
@@ -1101,16 +1221,23 @@ class RoadMppi:
         ds = per_t[..., 7]
         out = torch.cat((c_min[:, None], per_t[..., :2].reshape(n_l, -1), per_t[..., 2:4].reshape(n_l, -1),
                          torch.atan2(per_t[..., 4], per_t[..., 5]), per_t[..., 6], ds, ds / WHEEL_PER_APPLIED,
-                         per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:]), 1)
+                         per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:],
+                         n_in[:, None].to(mean.dtype), (valid.sum(1) - n_in)[:, None].to(mean.dtype)), 1)
         clock.anchor()
         out = out.cpu().numpy()
         clock.synced()
-        o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s])
+        o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s, 1, 1])
         part = [out[:, o[q]:o[q + 1]] for q in range(len(o) - 1)]
         best_b = np.full(n_b, math.inf)
         best_b[live] = part[0][:, 0]
-        # Branch choice with hysteresis.
-        choice = choose(cfg, best_b, kept, [b.lateral for b in br], now - self.mem.since_t)
+        in_band = np.zeros(n_b, dtype=bool)
+        in_band[live] = part[10][:, 0] > 0
+        # Branch choice with hysteresis, among the branches with samples in the band when there are any.
+        rank = best_b
+        if in_band.any():
+            rank = np.where(in_band, best_b, math.inf)
+            kept = kept if kept is not None and in_band[kept] else None
+        choice = choose(cfg, rank, kept, [b.lateral for b in br], now - self.mem.since_t)
         jc = live.index(choice)
         means_np = part[1].reshape(n_l, n_t, 2)
         terms = {k: float(v) for k, v in zip(step, part[8][jc])}
@@ -1161,6 +1288,9 @@ class RoadMppi:
             if w["near_blocked"]:
                 self.last["near_blocked"] = {k: round(v, 1) for k, v in w["near_blocked"].items()}
         self.last["want"] = w["want"]
+        if w["hard"].any():
+            self.last["band"] = {"left_out": int(part[11][:, 0].sum()), "none_in": [f"{br[i].lateral}/{br[i].longitudinal}" for i in live if not in_band[i]],
+                                 "widened": [round(x, 3) for x in w["band_widened"]], "sigma_rate": round(sigma_rate, 6)}
         return {"traj": rows, "lever": answer_lever(scene, b.side, w["want"]), "controls": controls}
 
     def request_now(self, now):
