@@ -188,7 +188,7 @@ struct CitySim::Planner {
     // (front bumper to it, m), the creep's pedals, the last C9 record counted (its cost).
     bool turn_wait=false;double turn_wait_ahead_m=NAN;
     // The planner's speed cap as drive_speed receives it, the AI's planned curves for the intent predictor.
-    PlannerCap planner_cap;std::shared_ptr<const prediction::PlannedCurves> planned;std::string last_c9_change;
+    PlannerCap planner_cap;std::shared_ptr<const prediction::PlannedPaths> planned;std::string last_c9_change;
     control::CrawlSpeed turn_crawl;bool turn_crawling=false;
     std::string prediction_seen;
 };
@@ -1299,7 +1299,7 @@ void CitySim::plan_tick() {
         std::partial_sort(order.begin(),order.begin()+ptrdiff_t(n),order.end());
         std::vector<planning::AiIntent> plans;
         for(size_t k=0;k<n;++k) plans.push_back(ai_intent(traffic_.vehicles[order[k].second]));
-        P.planned=std::make_shared<const prediction::PlannedCurves>(prediction::planned_curves(plans));
+        P.planned=std::make_shared<const prediction::PlannedPaths>(prediction::planned_paths(plans));
     }
     if(c.yield_settings.intent!=planning::YieldSettings::Intent::Off && (c.yield_stop.junction || c.yield_other.junction)) {
         ++metrics_.intent_junction_ticks;

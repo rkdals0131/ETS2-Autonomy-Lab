@@ -83,11 +83,11 @@
 //    The choice no longer looks at the stop line or the free space: the plan's best is taken.
 //  - The decision (stages 2-4 and the interaction, prediction/*.hpp) for every span not yet left within
 //    plan_ahead_m, on the path followed (wide or the lane as is, so junction_paths off too): the
-//    truck's occupancy (EgoSweep from the truck with its hitch angle, or from sweep_before_m 30 m before
-//    the span: before that point, or a trailer whose angle is unknown, aligned there; to the rear end
-//    sweep_after_m 5 m past the span or the wide path's end), the traffic's
-//    predictions (velocity or line), the s-t decision (turns: the other vehicle always has priority)
-//    and the creep. Every check_every_s (0.1 s); the sweep again after the truck moved sweep_every_m (2 m)
+//    truck's occupancy (EgoSweep from the truck, or from sweep_before_m 30 m before the span when the
+//    truck is farther; the trailer rolled from the truck with its hitch angle, or, its angle unknown,
+//    aligned at the sweep's start; to the rear end sweep_after_m 5 m past the span or the wide path's
+//    end), the traffic's predictions (velocity, line or intent), the s-t decision (turns: the other
+//    vehicle always has priority) and the creep. Every check_every_s (0.1 s); the sweep again after the truck moved sweep_every_m (2 m)
 //    or the lane changed.
 //  - Frame: the nearest wait line (Wait, Creep's end, Blocked; provider s, StopPoint meaning) and its
 //    plan, the lowest cap of Slow and Creep (cap `conflict`), creep, the C9-5 record of the span that
@@ -283,7 +283,7 @@ struct Inputs {
     bool trailer=true;                 // a trailer is coupled
     bool must_stop=false;              // the stop line in force is one the truck keeps (red, stop sign, barrier): no creep
     std::string predictor;             // "velocity" | "line" | "intent" (drive_speed's turn_predictor); empty: Settings::predict's
-    const prediction::PlannedCurves* planned=nullptr;   // intent: the AI's planned junction curves (TrafficState's E4)
+    const prediction::PlannedPaths* planned=nullptr;    // intent: the AI's plans (TrafficState's E4)
 };
 
 struct Frame {
@@ -360,7 +360,7 @@ private:
     // Turn conflicts per span (docs/43).
     struct Conflict {
         Span span;
-        prediction::EgoSweep sweep;bool swept=false;double sweep_from=NAN;uint64_t sweep_geometry=0;bool sweep_shifted=false;
+        prediction::EgoSweep sweep;bool swept=false;double sweep_from=NAN,sweep_roll=NAN;uint64_t sweep_geometry=0;bool sweep_shifted=false;
         prediction::Interaction ia;
         prediction::SpeedDecision d;bool decided=false;
         bool crawl=false;              // the last metres to its Wait's or Blocked's line go with CrawlSpeed
