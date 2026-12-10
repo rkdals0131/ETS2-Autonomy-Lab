@@ -11,14 +11,19 @@
 //             line_ahead_m (40 m) ahead of it within line_match_m of its heading line and with that
 //             heading (straight on to the start, then along it): one hypothesis each (a branch), past
 //             the line's end straight on. None found: velocity. Trailers: velocity.
-//   intent    line's branches narrowed by the game's plan for the vehicle (PredictContext::planned,
-//             planned_curves: the junction curves of its plan E4 by prefab uid and descriptor curve index, the
-//             scene's junction lines named by PredictContext::line_tags): the branches on a
-//             planned curve (Source Intent). None of them planned (no plan for the vehicle, lines without
-//             tags, the plan's curves not among the branches): line's branches (Source Line); none: velocity.
-//             A prefab part's plan names its first and last curve and the curves of its slots (every
-//             intersection record on its chain, 12-02 probe): a chain curve between without a record is not
-//             named, so a vehicle on one keeps the branch it heads into next, or all of them.
+//   intent    along the game's plan for the vehicle (PredictContext::planned, planned_paths: its plan E4
+//             in order, the scene's junction lines named by PredictContext::line_tags; Source Intent). A
+//             prefab part's plan names its first and last curve and the curves of its slots (every
+//             intersection record on its chain, 12-02 probe), not a chain curve between without a record:
+//             between two named curves of one prefab the route takes the chain of the prefab's lines that
+//             joins them (a line's end is the next one's start). Between named curves that do not join
+//             (a road lane, a part not in the scene) it goes straight from one to the next, timed by the
+//             plan's lengths of the segments between (at least the straight distance). The route starts
+//             where the vehicle is on a named or chain line (line's rule), else at the first of them whose
+//             start is ahead of it (within line_match_m of its heading line, or with the straight way to it
+//             within line_heading_deg of its heading; no distance limit: the plan says it goes there), and
+//             goes straight on past the last one. No route (no plan for the vehicle, lines without tags,
+//             none of the plan's curves in the scene or ahead): line's branches (Source Line); none: velocity.
 // Vehicles below stopped_mps (0.5 m/s): a Standing hypothesis (where it is, all the time), and unless
 // parked or farther than waiting_m (15 m) from the zone (PredictContext::zone, the space decided about),
 // a launch now at launch_mps2 (1.5 m/s^2, up to launch_max_mps) along the predictor's paths. A parked
@@ -83,13 +88,16 @@ struct Prediction {
         return nullptr;
     }
 };
-// The junction curves of each vehicle's plan (front id; planned_curves below).
-using PlannedCurves=std::map<std::uint64_t,std::vector<LineTag>>;
+// One segment of a vehicle's plan: its map prefab (0: a road lane, or a part without its map uid), the curves it
+// names in path order (its first, its slots', its last) and its length (m, NaN unknown).
+struct PlannedPart {std::uint64_t prefab=0;std::vector<int> curves;double length=NAN;};
+// Each vehicle's plan by front id (planned_paths below).
+using PlannedPaths=std::map<std::uint64_t,std::vector<PlannedPart>>;
 struct PredictContext {          // what is there; the rest stays empty
     const std::vector<std::vector<Xy>>* lines=nullptr;      // C3 flow lines, scene junction curves
     // The intent predictor: lines' prefab and curve (one each; SceneSpace::junction_tags) and the plans.
     const std::vector<LineTag>* line_tags=nullptr;
-    const PlannedCurves* planned=nullptr;
+    const PlannedPaths* planned=nullptr;
     double ego_z=NAN,grade=NAN;  // another level left out (lane_gap.hpp's other_level)
     // Beyond docs/43:
     double ego_x=NAN,ego_y=NAN,ego_yaw=NAN;   // other_level's distance along the truck's heading
@@ -109,23 +117,24 @@ struct PredictSettings {
     double held_gap_m=10;        // 43-1b: a standing vehicle this close behind another standing one gets no launch; 0 off
 };
 
-// The junction curves of each vehicle's plan (the game's E4, planning::AiIntent: segments with kind,
-// item_uid, curve_first and curve_last; slots with segment and curve): per prefab part its map prefab
-// with its first and last curve and its slots' curves. A part without its map uid (0) names nothing.
-template<class Intent> PlannedCurves planned_curves(const std::vector<Intent>& intents) {
-    PlannedCurves out;
+// Each vehicle's plan (the game's E4, planning::AiIntent: segments with kind, length, item_uid, curve_first and
+// curve_last; slots with segment and curve, in path order) as PlannedParts. A part without its map uid (0)
+// names nothing.
+template<class Intent> PlannedPaths planned_paths(const std::vector<Intent>& intents) {
+    PlannedPaths out;
     for(const auto& a:intents) {
-        auto& tags=out[a.id];
-        const auto add=[&](std::uint64_t prefab,int curve) {
-            if(!prefab || curve<0) return;
-            for(const auto& q:tags) if(q.prefab==prefab && q.curve==curve) return;
-            tags.push_back({prefab,curve});
-        };
+        auto& parts=out[a.id];
         for(std::size_t k=0;k<a.segments.size();++k) {
             const auto& g=a.segments[k];
-            if(g.kind!=Intent::prefab_part) continue;
-            add(g.item_uid,g.curve_first);add(g.item_uid,g.curve_last);
-            for(const auto& sl:a.slots) if(sl.segment==int(k)) add(g.item_uid,sl.curve);
+            PlannedPart p;p.length=g.length;
+            if(g.kind==Intent::prefab_part && g.item_uid) {
+                p.prefab=g.item_uid;
+                const auto add=[&](int curve) {if(curve>=0 && (p.curves.empty() || p.curves.back()!=curve)) p.curves.push_back(curve);};
+                add(g.curve_first);
+                for(const auto& sl:a.slots) if(sl.segment==int(k)) add(sl.curve);
+                add(g.curve_last);
+            }
+            parts.push_back(std::move(p));
         }
     }
     return out;
@@ -135,9 +144,11 @@ namespace detail {
 // A path to move a box along: points with arc length; straight on past the end.
 struct Route {
     std::vector<Xy> p;std::vector<double> s;
-    void add(const Xy& q) {
-        if(!p.empty() && std::hypot(q[0]-p.back()[0],q[1]-p.back()[1])<1e-6) return;
-        s.push_back(p.empty()?0:s.back()+std::hypot(q[0]-p.back()[0],q[1]-p.back()[1]));p.push_back(q);
+    // length: the way's length from the last point when it is longer than the straight distance.
+    void add(const Xy& q,double length=0) {
+        const double d=p.empty()?0:std::hypot(q[0]-p.back()[0],q[1]-p.back()[1]);
+        if(!p.empty() && d<1e-6) return;
+        s.push_back(p.empty()?0:s.back()+(std::isfinite(length)?std::max(d,length):d));p.push_back(q);
     }
     // Position and heading at distance d (d past the end: on along the last segment).
     std::array<double,3> at(double d) const {
@@ -152,6 +163,9 @@ struct Route {
 inline Route straight(double x,double y,double yaw) {Route r;r.add({x,y});r.add({x+std::cos(yaw)*1000,y+std::sin(yaw)*1000});return r;}
 // Branches of a line predictor: the lines the vehicle is on or heads into (the header's rule).
 std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std::vector<Xy>>& lines,const PredictSettings& s);
+// The route along a vehicle's plan (the header's intent rule) and the line it starts on or heads into; none: line -1.
+std::pair<Route,int> plan_route(const Actor& a,const std::vector<PlannedPart>& plan,const std::vector<std::vector<Xy>>& lines,
+                                const std::vector<LineTag>& tags,const PredictSettings& s);
 } // namespace detail
 
 Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,const PredictSettings& s);

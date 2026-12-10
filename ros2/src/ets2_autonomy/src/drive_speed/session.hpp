@@ -38,8 +38,8 @@ struct DriveSession : virtual DriveNode {
     // The planner's speed cap (planner_cap.hpp): /ets2/planning/speed_cap, the cap "planner" while a
     // value is at most 0.5 s old.
     PlannerCap planner_cap;
-    // The AI's planned junction curves (the traffic's E4 arrays) for the intent predictor; null: none.
-    std::shared_ptr<const prediction::PlannedCurves> ai_planned;
+    // The AI's plans (the traffic's E4 arrays) for the intent predictor; null: none.
+    std::shared_ptr<const prediction::PlannedPaths> ai_planned;
     // The SDK job's cargo (latched) for the ACC's mass prior.
     std::optional<AccCargo> acc_cargo;
     bool mpc=false,lateral_mpc=false;

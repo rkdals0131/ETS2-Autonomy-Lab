@@ -52,7 +52,7 @@ TEST(IntentPredictor,ThePlanNarrowsTheBranchesElseLineThenVelocity) {
     ASSERT_EQ(line.hypotheses.size(),2u);
     // Its plan turns (curve 11): that branch alone, from the intent.
     const std::vector<planning::AiIntent> intents{plan(5,11,11)};
-    const auto planned=pr::planned_curves(intents);
+    const auto planned=pr::planned_paths(intents);
     ctx.planned=&planned;s.predictor="intent";
     auto p=pr::predict({car},ctx,s);
     ASSERT_EQ(p.hypotheses.size(),1u);
@@ -61,18 +61,18 @@ TEST(IntentPredictor,ThePlanNarrowsTheBranchesElseLineThenVelocity) {
     EXPECT_GT(end.y,20);   // gone up the turn
     // A plan naming a curve here only in a slot: that one too.
     const std::vector<planning::AiIntent> by_slot{plan(5,3,4,{10})};
-    const auto slot_planned=pr::planned_curves(by_slot);
+    const auto slot_planned=pr::planned_paths(by_slot);
     ctx.planned=&slot_planned;
     p=pr::predict({car},ctx,s);
     ASSERT_EQ(p.hypotheses.size(),1u);EXPECT_EQ(p.hypotheses[0].source,pr::Source::Intent);
     EXPECT_NEAR(p.hypotheses[0].boxes.back().y,0,1e-3);
     // A plan without these curves, no plan for it, lines without tags: line's branches.
     const std::vector<planning::AiIntent> elsewhere{plan(5,3,4)};
-    const auto other=pr::planned_curves(elsewhere);
+    const auto other=pr::planned_paths(elsewhere);
     ctx.planned=&other;
     p=pr::predict({car},ctx,s);
     ASSERT_EQ(p.hypotheses.size(),2u);EXPECT_EQ(p.hypotheses[0].source,pr::Source::Line);
-    const pr::PlannedCurves none;ctx.planned=&none;
+    const pr::PlannedPaths none;ctx.planned=&none;
     EXPECT_EQ(pr::predict({car},ctx,s).hypotheses.size(),2u);
     ctx.planned=&planned;ctx.line_tags=nullptr;
     EXPECT_EQ(pr::predict({car},ctx,s).hypotheses.size(),2u);
@@ -84,6 +84,44 @@ TEST(IntentPredictor,ThePlanNarrowsTheBranchesElseLineThenVelocity) {
     car.yaw=0;car.id=6;car.front=5;
     p=pr::predict({car},ctx,s);
     ASSERT_EQ(p.hypotheses.size(),1u);EXPECT_EQ(p.hypotheses[0].source,pr::Source::Intent);
+}
+
+// Prefab 0xa: curve 1 (0, 0) to (10, 0); curve 2 a quarter circle about (10, 10) in 10 chords to (20, 10); curve 3
+// on to (20, 20); curve 4 from curve 1's end straight on to (30, 0). Prefab 0xb: curve 0 (20, 60) to (20, 80).
+TEST(IntentPredictor,ThePlanIsFollowedThroughUnnamedChainCurvesAndRoadsByTheirLength) {
+    nlohmann::json arc=nlohmann::json::array();
+    for(int i=0;i<10;++i) {const double a=i*std::numbers::pi/20;arc.push_back({10+10*std::sin(a),10-10*std::cos(a),0.0});}
+    arc.push_back({20.0,10.0,0.0});
+    const auto line=[](const char* prefab,int curve,nlohmann::json points) {return nlohmann::json{{"kind","junction"},{"s0",0},{"points",points},{"prefab",prefab},{"curve",curve}};};
+    const auto space=pr::scene_space({{"lines",{line("a",1,{{0,0,0},{10,0,0}}),line("a",2,arc),line("a",3,{{20,10,0},{20,20,0}}),
+                                                line("a",4,{{10,0,0},{30,0,0}}),line("b",0,{{20,60,0},{20,80,0}})}}});
+    planning::AiIntent a;a.id=5;
+    planning::AiIntent::Segment road;road.kind=planning::AiIntent::road_lane;road.length=40;
+    planning::AiIntent::Segment pa;pa.kind=planning::AiIntent::prefab_part;pa.length=35.7;pa.item_uid=0xa;pa.curve_first=1;pa.curve_last=3;
+    planning::AiIntent::Segment gap=road;gap.length=50;
+    planning::AiIntent::Segment pb=pa;pb.item_uid=0xb;pb.curve_first=0;pb.curve_last=0;pb.length=20;
+    a.segments={road,pa,gap,pb};
+    const auto planned=pr::planned_paths(std::vector<planning::AiIntent>{a});
+    pr::PredictContext ctx;ctx.lines=&space.junction;ctx.line_tags=&space.junction_tags;ctx.planned=&planned;
+    pr::PredictSettings s;s.predictor="intent";
+    const auto at=[](const pr::Hypothesis& h,double t) {for(const auto& b:h.boxes) if(std::abs(b.t-t)<1e-3) return b;return pr::BoxAt{};};
+    // On curve 1 at (5, 0), 10 m/s: curve 2 (10 chords of 2 * 10 * sin(pi / 40) = 1.5692 m) is not named, curve 3 is.
+    pr::Actor car;car.id=5;car.front=5;car.x=5;car.y=0;car.yaw=0;car.speed=10;car.length=4.5;car.width=2;
+    auto p=pr::predict({car},ctx,s);
+    ASSERT_EQ(p.hypotheses.size(),1u);EXPECT_EQ(p.hypotheses[0].source,pr::Source::Intent);
+    // 25 m: 5 + 15.692 to curve 3's start, 4.308 up it.
+    EXPECT_NEAR(at(p.hypotheses[0],2.5).x,20,.05);EXPECT_NEAR(at(p.hypotheses[0],2.5).y,14.31,.05);
+    // 55 m: curve 3 ends at 30.692; the road to prefab 0xb's curve is 50 m long, 40 m straight: 24.308 / 50 of the way.
+    EXPECT_NEAR(at(p.hypotheses[0],5.5).x,20,.05);EXPECT_NEAR(at(p.hypotheses[0],5.5).y,39.45,.05);
+    // 80 m before curve 1, beyond line_ahead_m: line has no branch, the plan does. 120 m: 115.692 to curve 3's end, 4.308 / 50 on.
+    car.x=-80;
+    s.predictor="line";
+    p=pr::predict({car},ctx,s);
+    ASSERT_EQ(p.hypotheses.size(),1u);EXPECT_EQ(p.hypotheses[0].source,pr::Source::Velocity);
+    s.predictor="intent";
+    p=pr::predict({car},ctx,s);
+    ASSERT_EQ(p.hypotheses.size(),1u);EXPECT_EQ(p.hypotheses[0].source,pr::Source::Intent);
+    EXPECT_NEAR(at(p.hypotheses[0],12).x,20,.05);EXPECT_NEAR(at(p.hypotheses[0],12).y,23.45,.05);
 }
 
 TEST(PlannerCap,AValueCountsForHalfASecondAndItsLapseIsSaidOnce) {

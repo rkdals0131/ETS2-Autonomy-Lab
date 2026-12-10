@@ -299,7 +299,7 @@ int GtDrive::run() {
             live.actors=std::move(fresh);live.traffic_received=true;live.traffic_time=Clock::now();
             // The intent predictor's plans (only with it chosen: none otherwise).
             if(turn_predictor.load()==2) {
-                if(auto intents=planning::intents_from_message(*msg)) ai_planned=std::make_shared<const prediction::PlannedCurves>(prediction::planned_curves(*intents));
+                if(auto intents=planning::intents_from_message(*msg)) ai_planned=std::make_shared<const prediction::PlannedPaths>(prediction::planned_paths(*intents));
                 else ai_planned.reset();
             } else ai_planned.reset();
             if(pilot_mode) {

@@ -283,7 +283,7 @@ struct Inputs {
     bool trailer=true;                 // a trailer is coupled
     bool must_stop=false;              // the stop line in force is one the truck keeps (red, stop sign, barrier): no creep
     std::string predictor;             // "velocity" | "line" | "intent" (drive_speed's turn_predictor); empty: Settings::predict's
-    const prediction::PlannedCurves* planned=nullptr;   // intent: the AI's planned junction curves (TrafficState's E4)
+    const prediction::PlannedPaths* planned=nullptr;    // intent: the AI's plans (TrafficState's E4)
 };
 
 struct Frame {

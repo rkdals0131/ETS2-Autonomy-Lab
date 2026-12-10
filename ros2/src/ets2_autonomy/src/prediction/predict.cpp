@@ -38,6 +38,82 @@ std::vector<std::pair<Route,int>> branches(const Actor& a,const std::vector<std:
     return out;
 }
 
+std::pair<Route,int> plan_route(const Actor& a,const std::vector<PlannedPart>& plan,const std::vector<std::vector<Xy>>& lines,
+                                const std::vector<LineTag>& tags,const PredictSettings& s) {
+    const std::size_t n=std::min(lines.size(),tags.size());
+    const auto usable=[&](std::size_t i) {return i<n && lines[i].size()>=2;};
+    const auto joined=[&](int i,int j) {return lines[std::size_t(i)].back()==lines[std::size_t(j)].front();};
+    // The named curves found in the scene, in plan order, each with the plan's length of the segments since the last found.
+    struct Step {int line=-1;double gap=0;};
+    std::vector<Step> named;double gap=0;
+    for(const auto& part:plan) {
+        bool found=false;
+        if(part.prefab) for(const int curve:part.curves) {
+            for(std::size_t i=0;i<n;++i) if(usable(i) && tags[i].prefab==part.prefab && tags[i].curve==curve) {
+                if(named.empty() || named.back().line!=int(i)) named.push_back({int(i),gap});
+                gap=0;found=true;break;
+            }
+        }
+        if(!found && std::isfinite(part.length)) gap+=part.length;
+    }
+    // The chain of a prefab's lines between two of its named curves that do not join.
+    std::vector<Step> chain;
+    for(const auto& step:named) {
+        if(!chain.empty() && !joined(chain.back().line,step.line) && tags[std::size_t(chain.back().line)].prefab==tags[std::size_t(step.line)].prefab) {
+            const int from=chain.back().line;const std::uint64_t prefab=tags[std::size_t(from)].prefab;
+            std::map<int,int> prev{{from,-1}};std::vector<int> queue{from};bool reached=false;
+            for(std::size_t h=0;h<queue.size() && !reached;++h) for(std::size_t i=0;i<n;++i) {
+                if(!usable(i) || tags[i].prefab!=prefab || prev.count(int(i)) || !joined(queue[h],int(i))) continue;
+                prev[int(i)]=queue[h];
+                if(int(i)==step.line) {reached=true;break;}
+                queue.push_back(int(i));
+            }
+            if(reached) {
+                std::vector<int> between;
+                for(int i=prev[step.line];i!=from;i=prev[i]) between.push_back(i);
+                for(auto it=between.rbegin();it!=between.rend();++it) chain.push_back({*it,0});
+                chain.push_back({step.line,0});
+                continue;
+            }
+        }
+        chain.push_back(step);
+    }
+    // Where the vehicle is on it (branches' rule), else the first line whose start is ahead of it.
+    const double cos_max=std::cos(s.line_heading_deg*std::numbers::pi/180),c=std::cos(a.yaw),sn=std::sin(a.yaw);
+    std::size_t start=chain.size(),seg=0;bool on=false;
+    for(std::size_t k=0;k<chain.size() && !on;++k) {
+        const auto& l=lines[std::size_t(chain[k].line)];
+        double best=INFINITY;std::size_t at=0;double u=0;
+        for(std::size_t i=0;i+1<l.size();++i) {
+            const double dx=l[i+1][0]-l[i][0],dy=l[i+1][1]-l[i][1],l2=dx*dx+dy*dy;
+            const double t=l2>0?std::clamp(((a.x-l[i][0])*dx+(a.y-l[i][1])*dy)/l2,0.0,1.0):0;
+            const double d=std::hypot(a.x-l[i][0]-t*dx,a.y-l[i][1]-t*dy);
+            if(d<best) {best=d;at=i;u=t;}
+        }
+        const bool at_start=at==0 && u<=0,at_end=at+2==l.size() && u>=1;
+        const double heading=std::atan2(l[at+1][1]-l[at][1],l[at+1][0]-l[at][0]);
+        if(best<=s.line_match_m && !at_start && !at_end && std::cos(heading-a.yaw)>=cos_max) {start=k;seg=at;on=true;}
+    }
+    for(std::size_t k=0;k<chain.size() && !on && start==chain.size();++k) {
+        const auto& q=lines[std::size_t(chain[k].line)].front();
+        const double ex=q[0]-a.x,ey=q[1]-a.y,ahead=ex*c+ey*sn,lateral=std::abs(-ex*sn+ey*c),d=std::hypot(ex,ey);
+        if(ahead>=0 && (lateral<=s.line_match_m || ahead>=d*cos_max)) start=k;
+    }
+    if(start==chain.size()) return {Route{},-1};
+    Route r;r.add({a.x,a.y});
+    for(std::size_t k=start;k<chain.size();++k) {
+        const auto& l=lines[std::size_t(chain[k].line)];
+        std::size_t i=0;
+        if(k==start && on) i=seg+1;
+        else if(k>start && !joined(chain[k-1].line,chain[k].line)) {r.add(l[0],chain[k].gap);i=1;}
+        for(;i<l.size();++i) r.add(l[i]);
+    }
+    const auto& last=lines[std::size_t(chain.back().line)];
+    const double h=std::atan2(last.back()[1]-last[last.size()-2][1],last.back()[0]-last[last.size()-2][0]);
+    r.add({last.back()[0]+std::cos(h)*1000,last.back()[1]+std::sin(h)*1000});
+    return {std::move(r),chain[start].line};
+}
+
 } // namespace prediction::detail
 
 namespace prediction {
@@ -116,21 +192,15 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
         const auto braking=[&](double t) {const double ts=speed/brake;return t<ts?speed*t-.5*brake*t*t:.5*speed*ts;};
         std::vector<std::pair<detail::Route,int>> paths;
         const bool intent=s.predictor=="intent";
-        if((s.predictor=="line" || intent) && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
-        // The intent predictor: the branches on the vehicle's planned curves (the header's rule).
         bool planned=false;
-        if(intent && !paths.empty() && c.line_tags && c.planned) {
+        if(intent && c.lines && c.line_tags && c.planned && a.kind!=TrailerKind) {
             const auto it=c.planned->find(a.front?a.front:a.id);
             if(it!=c.planned->end()) {
-                std::vector<std::pair<detail::Route,int>> kept;
-                for(auto& p:paths) {
-                    if(std::size_t(p.second)>=c.line_tags->size()) continue;
-                    const auto& tag=(*c.line_tags)[std::size_t(p.second)];
-                    for(const auto& q:it->second) if(q.prefab==tag.prefab && q.curve==tag.curve) {kept.push_back(p);break;}
-                }
-                if(!kept.empty()) {paths=std::move(kept);planned=true;}
+                auto route=detail::plan_route(a,it->second,*c.lines,*c.line_tags,s);
+                if(route.second>=0) {paths.push_back(std::move(route));planned=true;}
             }
         }
+        if(!planned && (s.predictor=="line" || intent) && c.lines && a.kind!=TrailerKind) paths=detail::branches(a,*c.lines,s);
         if(paths.empty()) {
             Hypothesis h{a.id,Source::Velocity,false,stopped?"launch from standing":"heading",{}};
             h.boxes=boxes(detail::straight(a.x,a.y,a.yaw),distance);
