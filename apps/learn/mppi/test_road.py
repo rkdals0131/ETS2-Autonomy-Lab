@@ -732,6 +732,24 @@ class Band(unittest.TestCase):
         slow.solve(sc)
         self.assertEqual(slow.last["band"]["sigma_rate"], slow.cfg.sigma_rate)
 
+    def test_departs_where_the_trailer_cuts_the_curve(self):
+        # A 3.5 m lane, straight to x -3, then a left arc of radius 30 m; the truck stands at the origin heading along x,
+        # 0.3 m left of the lane centre (its front is past the lane's right edge, which the band widens by). On the arc the trailer axle runs on radius
+        # sqrt(30^2 + 0.513^2 - 7.937^2) = 28.94 when the drive axle keeps to the lane centre: the trailer's inner side
+        # (half width 1.275) at 27.66 is 0.59 m past the lane's inner edge (28.25). With the drive axle as far out as
+        # the tractor (half width 1.25) fits, 0.5 m, it is at sqrt(30.5^2 + 0.263 - 63.0) - 1.275 = 28.18, still 0.07 m
+        # past: every sample that drives through the arc leaves the band. Nothing stops the truck: the plan does not
+        # stand at the horizon's end.
+        th = np.arange(0.0, math.pi / 2, 2 / 30)
+        pts = ([[float(x), -0.3] for x in range(-60, -3, 2)] + [[-3 + 30 * math.sin(a), 29.7 - 30 * math.cos(a)] for a in th]
+               + [[27.0, 29.7 + y] for y in range(0, 100, 2)])
+        sc = straight_scene(route=pts, lanes=[{"pts": pts, "width_m": 3.5, "kind": "road", "rel": 0}])
+        sc["ego"].update(v=0.0)
+        mp = P.RoadMppi(P.Config(), device="cpu", graph=False)
+        rows = np.array(mp.solve(sc)["traj"])
+        self.assertFalse(mp.last["held"])
+        self.assertGreater(rows[-1, 4], mp.cfg.stand_mps)
+
 
 @unittest.skipUnless(os.environ.get("ETS2_SLOW_TESTS") and torch.cuda.is_available(), "CUDA and ETS2_SLOW_TESTS (torch.compile takes a minute)")
 class CostsCompiled(Costs):
