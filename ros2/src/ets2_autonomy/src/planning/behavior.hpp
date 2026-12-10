@@ -198,10 +198,10 @@ bool keep_right_ready(Context& c,double route_range);
 // StandingLead: the side of a lane change past the lead, else 0. The lead (ACC on, within SlowLead's range_m) below
 // acc_leads::lead_moving_mps (standing or crawling) continuously for SlowLead's hold_s, not in a queue at a stop
 // (lead_queued, with the predictor's held_gap_m between queued vehicles), into a same-direction lane beside that
-// stays one lane over for the change, the lead's gap and the change back (lane_beside_problem, as LaneFree), whose gap
-// is free (gap_problem) and that the route allows (route_allows within route_range). The left lane first; the right
-// one only where keep right does not apply (keep_right_road: in towns, off motorways). Its own change keeps its side
-// through Signal, WaitGap (the gap not checked: the state machine waits for it) and Execute.
+// stays one lane over for the change, the lead's gap and the change back (lane_beside_problem, as LaneFree) and that
+// the route allows (route_allows within route_range). The gap is not asked for: standing, the truck signals and the
+// state machine waits for it in WaitGap. The left lane first; the right one only where keep right does not apply
+// (keep_right_road: in towns, off motorways). Its own change keeps its side through Signal, WaitGap and Execute.
 int standing_lead_side(Context& c,double route_range);
 
 // The turn signal the planner wants when it commands (-1 left, 0 off, 1 right): its own lane

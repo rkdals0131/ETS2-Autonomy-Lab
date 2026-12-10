@@ -128,8 +128,7 @@ int standing_lead_side(Context& c,double route_range) {
         if(!lane || lane->points.size()<2 || !w.lane || w.lane->points.size()<2) return false;
         // Same direction as the followed lane where the truck is: never into a lane the other way.
         const double along=std::cos(lane->heading(lane->project(w.x,w.y).s)-w.lane->heading(w.lane->project(w.x,w.y).s));
-        if(!(along>0) || !lane_beside_problem(w,*lane,side,2,w.lead_gap).empty() || !route_allows(w,side,route_range)) return false;
-        return (ours && c.fsm.side()==side) || gap_problem(w,*lane).empty();
+        return along>0 && lane_beside_problem(w,*lane,side,2,w.lead_gap).empty() && route_allows(w,side,route_range);
     };
     if(ours && usable(c.fsm.side())) return c.fsm.side();
     if(usable(-1)) return -1;
