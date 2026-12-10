@@ -175,13 +175,14 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     fa = torch.where(inside, first.reshape(-1)[cell], torch.full_like(cell, W.Raster.NEVER, dtype=first.dtype))
     later = fa.long() > late[..., None]
     o = torch.where(stands[..., None] & later, torch.zeros_like(o), o)
-    objects = c.w_hit * (o & 1).amax(-1).float() + c.w_margin * ((o >> 1) & 1).amax(-1).float()
+    hit = torch.cummax((o & 1).amax(-1).float(), 1).values
+    objects = c.w_hit * hit + c.w_margin * ((o >> 1) & 1).amax(-1).float()
     so_t, do_t = so.T[None], do.T[None]
     beside = (do_t - d_p[:, :, None]).abs() < (SC.EGO_WIDTH_M / 2 + half[None, None, :, 1] + 0.4)
     gap_o = so_t - half[None, None, :, 0] - (s_p[:, :, None] + SC.EGO_FRONT_M)
     ahead = so_t > s_p[:, :, None]
     need = c.headway_m + c.headway_s * speed[:, :, None]
-    short = torch.where(beside & ahead & (leading & valid)[None, None], torch.relu(need - gap_o), torch.zeros_like(gap_o))
+    short = torch.where(beside & ahead & (leading & valid)[None, None], torch.relu(need - gap_o.clamp(min=0.0)), torch.zeros_like(gap_o))
     objects = objects + c.w_headway * (short ** 2).amax(-1)
     rear = s_p[:, :, None] - rear_reach - (so_t + half[None, None, :, 0])
     other_lane = ((do0.abs() > 0.5 * width0) & valid)[None, None]

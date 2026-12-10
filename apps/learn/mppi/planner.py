@@ -952,18 +952,26 @@ class RoadMppi:
 
     def lead_stop(self, w, br):
         """Per lateral, the nearest standing lead (a same-way hypothesis ahead of the front, not a follower, slower than
-        lead_stopped_mps) whose half width and the truck's reach within 0.4 m of the lateral target at its station (as
+        lead_stopped_mps now, or braking with its measured deceleration to below it within the horizon, where its
+        hypothesis then stands) whose half width and the truck's reach within 0.4 m of the lateral target at its station (as
         the headway cost's beside): the lateral's stop branch stops its front lead_gap_m behind the lead's rear
         (_stop_before). Without it the go branch's reference speed runs into the lead's headway cost and the samples
         start late from standstill."""
         if w["s_o"] is None or not w["same"].any():
             return
         pf, cfg = w["pf"], self.cfg
-        lead = w["same"] & ~w["follower"] & (np.asarray(w["obj_v"]) < cfg.lead_stopped_mps)
+        objs = [o for o in w["scene"].get("objects") or [] if len(o) >= 8]
+        v = np.asarray(w["obj_v"], dtype=np.float64)
+        a = np.array([float(objs[int(i)][6]) for i in w["owner"]], dtype=np.float64)
+        now = v < cfg.lead_stopped_mps
+        braking = (a < 0) & (v + a * cfg.horizon * cfg.dt < cfg.lead_stopped_mps)
+        lead = w["same"] & ~w["follower"] & (now | braking)
         if not lead.any():
             return
-        s0, d0 = (torch.as_tensor(x)[:, 0].cpu().numpy() for x in (w["s_o"], w["d_o"]))
-        lead &= s0 > w["s_front0"]
+        s_all, d_all = (torch.as_tensor(x).cpu().numpy() for x in (w["s_o"], w["d_o"]))
+        col = np.where(now, 0, s_all.shape[1] - 1)
+        s0, d0 = s_all[np.arange(len(col)), col], d_all[np.arange(len(col)), col]
+        lead &= s_all[:, 0] > w["s_front0"]
         s0, d0, half = s0[lead], d0[lead], np.asarray(w["half"])[lead]
         k = np.clip(np.round((s0 - pf.s[0]) / W.STATION_M).astype(int), 0, len(pf.s) - 1)
         for name in dict.fromkeys(b.lateral for b in br):
@@ -1220,7 +1228,8 @@ class RoadMppi:
         late = f_s + torch.round(W.conflict_margin(f_s * cfg.dt) / cfg.dt).long()
         later = w["raster"].first_at(centres).long() > late[..., None]
         occ = torch.where(stands[..., None] & later, torch.zeros_like(occ), occ)
-        terms["objects"] = cfg.w_hit * (occ & 1).amax(-1).float() + cfg.w_margin * ((occ >> 1) & 1).amax(-1).float()
+        hit = torch.cummax((occ & 1).amax(-1).float(), 1).values
+        terms["objects"] = cfg.w_hit * hit + cfg.w_margin * ((occ >> 1) & 1).amax(-1).float()
         if w["same"].any():
             sel = ci["sel"]
             so = w["s_o"][sel][:, 1:t_n + 1].T                                           # [T, H]
@@ -1232,7 +1241,7 @@ class RoadMppi:
             ahead = so[None] > s_p[:, :, None]
             need = cfg.headway_m + cfg.headway_s * speed[:, :, None]
             leading = ci["leading"][None, None]
-            short = torch.where(beside & ahead & leading, torch.relu(need - gap), torch.zeros_like(gap))
+            short = torch.where(beside & ahead & leading, torch.relu(need - gap.clamp(min=0.0)), torch.zeros_like(gap))
             terms["objects"] = terms["objects"] + cfg.w_headway * (short ** 2).amax(-1)
             rear = s_p[:, :, None] - self.rear_reach - (so[None] + half[None, None, :, 0])
             other_lane = ((w["d_o"][sel][:, 0] - 0.0).abs() > 0.5 * float(st.width[pf.station(torch.zeros(1)).item()]))[None, None]
