@@ -738,9 +738,49 @@ TEST(JunctionYield,NotTooCloseWhenCreepingInsideTheMargin) {
     w.objects={crosser(7,115,40,7)};
     auto d=decide(w);
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,7u);
-    // At 2 m/s there (more than 1 m/s: the margin counts): too close, as before.
+    // At 2 m/s there (more than 1 m/s: the margin counts) the line is too close, but the truck still stops
+    // before the zone (112): decided on the traffic, not "too close" (TooCloseToStopGoesThrough: one that cannot).
     w.speed=2;d=decide(w);
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"too close to stop");
+    EXPECT_NE(d.reason,"too close to stop");
+}
+
+// The city simulator's drive4-road1 seed 3, roundabout 2f99e818ba0726ba: a yield for a priority 12 vehicle
+// on the ring at a merge whose zone starts 8.65 m after the stop line (14.3 m after it, radius 11.3 m). The
+// truck's front bumper rolled over the line at 0.80 m/s and was 0.13 m past it at 0.66 m/s, the vehicle
+// 28 m from the point at 7.74 m/s; the yield ended there, the truck went into the ring and the vehicle hit
+// it 5 s later. Recorded too: holding the yield the truck stood 0.5 m past the line and the vehicle went by.
+TEST(JunctionYield,HeldPastTheLineWhileItCanStopBeforeTheZone) {
+    auto w=world(60);w.conflicts={crossing(112.3,12,6)};w.conflicts[0].radius_m=11.3;
+    w.objects={crosser(56,112.3,28,7.74)};
+    const auto held=decide(w);
+    ASSERT_TRUE(held.stop);ASSERT_DOUBLE_EQ(held.s,98);
+    w.path_s=w.x=98.13-6;w.speed=.66;
+    auto d=decide(w,held);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,56u);
+    EXPECT_GT(d.s,98.13);EXPECT_LT(d.s,112.3-11.3/2);                 // ahead of the bumper, before the zone
+    // Standing 0.5 m past the line: still yielding, the line not behind the bumper.
+    w.path_s=w.x=98.5-6;w.speed=0;
+    d=decide(w,d);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,56u);EXPECT_GE(d.s,98.5);
+    // At 8 m/s there it cannot stop before the zone: committed.
+    w.speed=8;
+    EXPECT_FALSE(decide(w,d).junction);
+}
+
+// The same map, seed 1 (roundabout 2f99e818e2c7253a): the truck stood with its front bumper 3.6 m past the
+// stop line, a priority 12 vehicle stood short of the merge zone waiting for it, and both waited out the
+// run (583 s). A standing vehicle short of the zone holds the truck before its line, not past it.
+TEST(JunctionYield,PastTheLineAStandingVehicleShortOfTheZoneWaits) {
+    auto w=world(60);w.conflicts={crossing(112.3,12,6)};w.conflicts[0].radius_m=11.3;
+    w.speed=0;w.objects={crosser(38,112.3,12,0)};
+    w.path_s=w.x=97-6;
+    EXPECT_TRUE(decide(w).stop);
+    w.path_s=w.x=101.6-6;
+    auto d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(d.junction);
+    // One standing in the zone still holds it.
+    w.objects={crosser(38,112.3,3,0)};
+    EXPECT_TRUE(decide(w).stop);
 }
 
 // P1-13: the truck's launch after a yield (YieldProfile's delay). In the fourth drive (2026-12-01) the

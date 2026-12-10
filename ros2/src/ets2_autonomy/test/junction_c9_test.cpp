@@ -144,15 +144,15 @@ TEST(JunctionC9,SlowsInsteadOfWaitingWhileItCanStillStopAtTheLine) {
 
 TEST(JunctionC9,ASlowThatNoLongerHoldsIsTheWaitNotAGo) {
     // The Slow of the test above, then the truck did not slow (10 m/s, front 12 m before the line: 5 m/s^2 to
-    // stop there) and a crosser comes at once: no Slow holds. The rule alone, not held, goes for being too
-    // close to stop; after the Slow C9 waits (the rule had held its yield there).
+    // stop there) and a crosser comes at once: no Slow holds. The rule alone, not held, stops where it can
+    // (2.5 m/s^2: 20 m on, before the zone at 112) past the line; after the Slow C9 waits at the line (the rule
+    // had held its yield there).
     auto w=world();w.objects={crosser(7,115,70,7)};
     const auto slowed=planning::junction_yield(w,c9(),{});
     ASSERT_EQ(slowed.plan,prediction::Plan::Slow);EXPECT_TRUE(slowed.slow_line);
     w.t=.1;w.path_s=w.x=80;w.objects={crosser(7,115,15,7)};
     const auto plain=planning::junction_yield(w,YieldSettings{},{});
-    EXPECT_FALSE(plain.stop);EXPECT_EQ(plain.reason,"too close to stop");
-    EXPECT_EQ(planning::junction_yield(w,c9(),{}).reason,"too close to stop");   // no Slow before: as the rule
+    EXPECT_TRUE(plain.stop);EXPECT_GT(plain.s,98);EXPECT_LT(plain.s-2,112);
     const auto d=planning::junction_yield(w,c9(),slowed);
     EXPECT_TRUE(d.stop) << d.reason;EXPECT_EQ(d.plan,prediction::Plan::Wait);
     EXPECT_DOUBLE_EQ(d.s,98.0);
@@ -161,19 +161,15 @@ TEST(JunctionC9,ASlowThatNoLongerHoldsIsTheWaitNotAGo) {
 TEST(JunctionC9,PastTheLineItCouldStopAtAHeldWaitStaysAWait) {
     // The truck 1 m past the yield line's reference point (90) at 2.5 m/s, a crosser in 2.1-3.6 s: holding
     // 2.5 m/s it would reach the zone after the crosser, but it is past the line already. Held (a yield last
-    // tick): the wait, as the rule alone; not held (the rule goes, too close to stop): the Slow.
+    // tick): the wait, as the rule alone. Not held: it still stops before the zone (1.25 m at 2.5 m/s^2), so
+    // the rule alone yields too, its line past the stop line.
     auto w=world(91);w.speed=2.5;w.objects={crosser(7,115,20,7)};
     YieldDecision held;held.junction=true;held.stop=true;held.plan=prediction::Plan::Wait;held.prefab_uid=junction_uid;held.s=held.junction_stop_s=98;
     EXPECT_TRUE(planning::junction_yield(w,YieldSettings{},held).stop);
     const auto d=planning::junction_yield(w,c9(),held);
     EXPECT_TRUE(d.stop) << d.reason;EXPECT_EQ(d.plan,prediction::Plan::Wait);
-    EXPECT_EQ(planning::junction_yield(w,YieldSettings{},{}).reason,"too close to stop");
-    const auto close=planning::junction_yield(w,c9(),{});
-    EXPECT_EQ(close.plan,prediction::Plan::Slow);EXPECT_FALSE(close.slow_line);
-    // After that Slow (the rule alone went) no stop is demanded: the Slow again, or the rule's go.
-    w.t=.1;
-    const auto next=planning::junction_yield(w,c9(),close);
-    EXPECT_FALSE(next.stop) << next.reason;
+    const auto plain=planning::junction_yield(w,YieldSettings{},{});
+    EXPECT_TRUE(plain.stop);EXPECT_GT(plain.s,98);
 }
 
 TEST(JunctionC9,TheApproachCapOnAGo) {

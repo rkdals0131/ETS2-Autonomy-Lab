@@ -31,6 +31,7 @@
 // 64). Lights of the followed lane that were never listed (4cd14de47826a1d4/0, 4cd14de4d9269cbf/1:
 // passed without an entry) are lights the game does not have. Hence absent_near_m 250 m, the
 // planner's whole range.
+#include "control/stop_point.hpp"
 #include "planning/world.hpp"
 #include <cmath>
 #include <cstdint>
@@ -46,13 +47,9 @@ namespace planning {
 // STOP applies no throttle within 3 m of its gap), and with the margin a truck creeping to its stop
 // inside the margin needed an infinite deceleration: the city simulator's truck, stopped at a stop sign
 // and creeping at 0.19 m/s, read "too close to stop", went, and was hit by a vehicle with priority
-// (de-start seed 4). Past it while moving: infinite; standing (below 0.1 m/s): 0.
-inline double stop_decel_mps2(double v,double distance,double margin) {
-    v=std::isfinite(v)?std::max(0.0,v):0.0;
-    if(!std::isfinite(distance)) return NAN;
-    const double room=v<1?distance:distance-margin;
-    return room>0?v*v/(2*room):v<.1?0:INFINITY;
-}
+// (de-start seed 4). Past it while moving: infinite; standing (below 0.1 m/s): 0. drive_speed brakes
+// for the stop point by the same (control/stop_point.hpp's StopPointBrake).
+inline double stop_decel_mps2(double v,double distance,double margin) {return stop_line_decel(v,distance,margin);}
 
 // Each deceleration limit below is for a rig up to 44 t and times World::brake_factor for a heavier one.
 // unknown_decel_mps2: 2.5, below the ACC's emergency threshold (acc_controller_params.m:

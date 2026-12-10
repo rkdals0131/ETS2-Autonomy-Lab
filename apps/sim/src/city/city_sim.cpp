@@ -153,7 +153,7 @@ struct CitySim::Planner {
     LeadTracker tracker;LeadTracker::Lead lead;
     // Which lead the ACC gets and its resume out of HOLD (control/acc_leads.hpp, as drive_speed).
     acc_leads::LeadChoice choice;acc_leads::HoldRelease release;
-    AccMpc acc;uint8_t acc_mode=0;
+    AccMpc acc;uint8_t acc_mode=0;StopPointBrake stop_brake;
     driving_style::Values style{};curve_lead::Gate curve_gate;
     std::optional<uint64_t> lead_id;
     int lever=0;                       // the turn signal lever the planner commands
@@ -1498,6 +1498,9 @@ void CitySim::control() {
     if(in.resume && dropped_far && P.acc_mode==AccMpc::Hold && !found.id && t_>=launch_block_until_) {
         ++metrics_.launch_blocks;launch_block_until_=t_+1;
     }in.gear=gear;in.engine_rpm=std::clamp(700+(v_-(gear-1)*2.2)/2.2*900,700.0,1800.0);in.mass_prior_kg=0;
+    // As drive_speed: the stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake; the mass prior unknown).
+    in.accel_request_mps2=P.stop_brake.update(P.lead.valid && P.lead.id==stop_point_lead_id,P.lead.gap_m,v_,stop_margin,P.acc.output().a_des_mps2,
+                                              P.acc.output().mode==AccMpc::Emergency,AccMpc::comfort_decel_mps2);
     const auto a0=std::chrono::steady_clock::now();
     const auto& out=P.acc.update(in,t_);
     metrics_.acc_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-a0).count();

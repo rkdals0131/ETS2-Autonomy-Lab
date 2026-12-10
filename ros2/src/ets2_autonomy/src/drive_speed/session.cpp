@@ -127,7 +127,7 @@ End DriveSession::session(double set_speed) {
     LeadTracker leads;AccMpc acc_mpc;LccMpc lcc_mpc;RoadGrade grade;const auto started=Clock::now();
     // Which lead the ACC gets (the vehicle or a virtual one) and the resume out of HOLD once what the
     // truck stopped for has gone (acc_leads.hpp); the lead of the last frame (its acceleration).
-    acc_leads::LeadChoice lead_choice;acc_leads::HoldRelease hold_release;LeadTracker::Lead last_lead;
+    acc_leads::LeadChoice lead_choice;acc_leads::HoldRelease hold_release;LeadTracker::Lead last_lead;StopPointBrake stop_brake;
     curve_lead::Gate curve_lead_gate;
     if(lane) std::cout<<"Lateral: "<<(lateral_mpc?"MPC":"pure pursuit")<<std::endl;
     uint64_t pedal_sequence=0;Clock::time_point next_lane_read=started+500ms,next_hud=started,next_lane_publish=started;
@@ -913,6 +913,13 @@ End DriveSession::session(double set_speed) {
             if(mppi_now) {
                 in.accel_request_mps2=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
                 if(in.accel_request_mps2>0 && acc_mpc.output().mode==AccMpc::Hold) in.resume=true;
+            } else {
+                // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).
+                const bool was=stop_brake.on();
+                const double brake=stop_brake.update(acc_run && lead.valid && lead.id==stop_point_id,lead.gap_m,frame.vehicle->speed_mps,settings->stop_margin_m,
+                                                     acc_mpc.output().a_des_mps2,acc_mpc.output().mode==AccMpc::Emergency,AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg));
+                if(std::isfinite(brake)) in.accel_request_mps2=brake;
+                if(stop_brake.on() && !was) std::cout<<"ACC braking for the stop point at "<<-brake<<" m/s^2 (the MPC asked "<<stop_brake.own()<<", "<<lead.gap_m<<" m gap at "<<frame.vehicle->speed_mps<<" m/s)"<<std::endl;
             }
             in.engine_rpm=frame.vehicle->engine_rpm;
             in.gear=frame.actuation && now-frame.actuation_time<=200ms && frame.actuation->engine_gear_available?frame.actuation->engine_gear:0;
