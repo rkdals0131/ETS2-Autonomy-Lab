@@ -527,7 +527,7 @@ void CitySim::lateral_frame() {
             planned=plan.merge;
             // As drive_speed: how long the target lane stays beside at this speed (a short room makes a gap).
             return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_),
-                                             to.heading_error,lane_change_max_heading(target->width,plan.merge.length)};
+                                             to.heading_error,lane_change_max_heading};
         },
         [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
     if(log_ && change.wait_changed)

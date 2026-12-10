@@ -1210,14 +1210,12 @@ TEST(World,TurningJunctionsCloserThanAChangeAreOne) {
 }
 
 // Sim kassel l1 seed 3 (t 164.5): drive_speed started a change into a lane the truck headed -1.433 rad against
-// (LCC's heading error right after). A change 100.5 m long at 4.5 m lanes turns the truck at most
-// atan(15/8 * 1.6 * 4.5 / 100.5) = 7.66 deg against its target.
+// (LCC's heading error right after), more than the 1 rad a merge plans from.
 TEST(LaneChange,NoStartIntoALanePointingAway) {
-    EXPECT_NEAR(lane_change_max_heading(4.5,100.5)*180/std::numbers::pi,7.66,.01);
     LaneChangeRequest r;
     const auto now=LaneChangeRequest::Clock::now();
     const auto gap=[] {return LaneGap{};};
-    LaneChangeRequest::Target pointing{true,4.5,4.5,LaneAlong::Beside,INFINITY,-1.433,lane_change_max_heading(4.5,100.5)};
+    LaneChangeRequest::Target pointing{true,4.5,4.5,LaneAlong::Beside,INFINITY,-1.433,lane_change_max_heading};
     auto e=r.update(1,now,true,true,false,[&](int) {return pointing;},gap);
     EXPECT_FALSE(e.start);
     EXPECT_EQ(r.waiting,"that lane points away from the truck's way");

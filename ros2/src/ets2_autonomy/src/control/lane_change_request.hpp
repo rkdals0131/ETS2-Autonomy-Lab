@@ -215,12 +215,9 @@ inline bool ends_into(const LanePath& followed,int side,double from_s,double to_
 // The start rule's band (LaneChangeRequest::update): the truck's offset from the target lane between these
 // fractions of its width, on the far side.
 inline constexpr double lane_change_band_near=.5,lane_change_band_far=1.6;
-// The steepest heading against the target lane a lane change takes: the minimum-jerk quintic's peak slope (15/8 of
-// the offset over the length, LaneMerge) for a change from the start band's far edge over the planned merge's length.
-// A target lane the truck heads across more steeply is not one a change moves into.
-inline double lane_change_max_heading(double width,double length) {
-    return std::atan(15.0/8*lane_change_band_far*width/std::max(length,1e-3));
-}
+// The most the truck may head against the target lane for a lane change to start: the heading error a merge plans
+// from (LaneMerge::max_heading_error). Beyond it the merge would be planned for a smaller angle than the truck's.
+inline constexpr double lane_change_max_heading=LaneMerge::max_heading_error;
 
 struct PlannedLaneChange {LaneMerge merge;LaneAlong along=LaneAlong::Beside;bool shortened=false;};
 inline PlannedLaneChange plan_lane_change(const LanePath& followed,const LanePath& target,double s,double offset,double heading_error,double speed,
@@ -270,7 +267,7 @@ struct LaneChangeRequest {
     // Beside and LeavesAfterMerge let the change start).
     // room_s: how long the target lane stays one lane over ahead at the truck's speed (lane_room over
     // the speed), s; infinite: no limit known (no gap making).
-    // heading_error: the truck's heading against the target lane (rad); max_heading: the most a change takes
+    // heading_error: the truck's heading against the target lane (rad); max_heading: the most a change starts with
     // (lane_change_max_heading; infinite: not checked).
     struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;double heading_error=0,max_heading=INFINITY;};
     struct Events {
