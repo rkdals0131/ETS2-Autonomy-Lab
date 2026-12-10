@@ -430,7 +430,20 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                && std::isfinite(ia.creep_to_s))
                 commit_at=std::max(commit_at,ia.creep_to_s+w.gap_front_m+s.c9_speed.interaction.creep_leave_m);
         }
-        if(front>commit_at) continue;              // committed
+        // Past that point the truck is committed only once it can no longer stop at decel_mps2 before the
+        // junction's first conflict zone (not before its stop position).
+        double zone_first=INFINITY;
+        for(const auto& c:w.conflicts)
+            if(c.prefab_uid==j->prefab_uid && c.s>=j->s-s.match_m && c.s<=j->s_end+s.match_m && !yield_detail::on_ramp_merge(lane,*j,c,s))
+                zone_first=std::min(zone_first,c.s-c.radius_m/2);
+        const double braking=v*v/(2*s.decel_mps2);
+        const bool stops_before_zone=front+braking<=std::max(stop,zone_first);
+        if(front>commit_at && !stops_before_zone) continue;   // committed
+        // Past its stop position a standing vehicle of the other flows short of the zone waits for the truck,
+        // whose front is in its way: not counted (waiting_m 0), or both would wait for good.
+        std::optional<YieldSettings> past;
+        if(front>stop) {past=s;past->waiting_m=0;}
+        const YieldSettings& fs=past?*past:s;
         YieldDecision d;
         d.junction=true;d.s=stop;d.junction_stop_s=stop;d.prefab_uid=j->prefab_uid;d.distance_m=stop-front;
         YieldProfile profile;
@@ -490,7 +503,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                         if(ft) ft->skip="lower priority (defence: only one that cannot stop)";
                         auto& into=defended?scratch:defence;
                         // No intent memory here (nor for the overlaps after the first): the rule's own memory stays as it was.
-                        if(yield_detail::flow_overlaps(w,s,c,f,false,traffic,ours_in,ours_out,into,ft,nullptr,nullptr,&*cells9,true) && !defended) {
+                        if(yield_detail::flow_overlaps(w,fs,c,f,false,traffic,ours_in,ours_out,into,ft,nullptr,nullptr,&*cells9,true) && !defended) {
                             char text[160];
                             std::snprintf(text,sizeof text,"a vehicle with priority %d under our %d that cannot stop before the zone",f.priority,c.own_priority);
                             defence.reason=text;defended=true;
@@ -507,7 +520,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                 // A give way sign: an equal flow has priority over the truck (the header's rule).
                 const bool equal=f.priority==c.own_priority,first_come=equal && !j->give_way_sign;
                 auto& into=wants?scratch:d;
-                if(yield_detail::flow_overlaps(w,s,c,f,first_come,traffic,ours_in,ours_out,into,ft,merge?&*merge:nullptr,wants?nullptr:memory,cells9?&*cells9:nullptr) && !wants) {
+                if(yield_detail::flow_overlaps(w,fs,c,f,first_come,traffic,ours_in,ours_out,into,ft,merge?&*merge:nullptr,wants?nullptr:memory,cells9?&*cells9:nullptr) && !wants) {
                     d.reason=first_come?"a vehicle that arrives first, equal priority "+std::to_string(f.priority):
                              equal?"a vehicle with equal priority "+std::to_string(f.priority)+" (give way sign)":
                              "a vehicle with priority "+std::to_string(f.priority)+" over our "+std::to_string(c.own_priority);
@@ -563,10 +576,22 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         // not into a go for being too close to stop. The "too close to stop" Slow (the rule alone went) does not.
         const bool slowed_here=s.c9 && previous.plan==prediction::Plan::Slow && previous.slow_line && previous.prefab_uid==j->prefab_uid &&
                                std::isfinite(previous.junction_stop_s) && std::abs(previous.junction_stop_s-stop)<s.match_m;
+        // The line of a new yield the truck cannot make at its stop position at decel_mps2: where it can, with
+        // stop_margin_m. A held one keeps its line; past the stop position, where the truck stops now if farther.
+        const auto place_line=[&](YieldDecision& y,bool kept) {
+            if(!stops_before_zone) return;
+            double line=stop;
+            if(kept) {
+                if(std::isfinite(previous.s)) line=std::max(line,previous.s);
+                if(front>stop) line=std::max(line,front+braking);
+            } else if(stop_decel_mps2(v,stop-front,s.stop_margin_m)>s.decel_mps2) line=front+braking+s.stop_margin_m;
+            if(line>stop+1e-9) {y.s=line;y.distance_m=line-front;}
+        };
         if(wants) {
             // C9: a Slow instead of the yield (only one that reaches the line after the cells it lets pass), also
             // where the rule alone goes for being too close to stop (then without that condition).
-            const double decel=stop_decel_mps2(v,d.distance_m,s.stop_margin_m);
+            if(!held && !slowed_here) place_line(d,false);
+            const double decel=stop_decel_mps2(v,d.distance_m,s.stop_margin_m)*(1-1e-9);
             const bool too_close=!held && !slowed_here && decel>s.decel_mps2;
             if(slow(!too_close)) {
                 result("slow: "+d.reason);
@@ -581,6 +606,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                 continue;
             }
             d.stop=true;d.plan=prediction::Plan::Wait;
+            if(held || slowed_here) place_line(d,true);
             // C9: the cell given way to, in the decision's words (the record explains itself).
             if(s.c9 && d.deciding>=0) {
                 const auto& c=d.cells[size_t(d.deciding)];
@@ -598,7 +624,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         if(held && !previous.traffic_unknown && !(yielded && yielded_prefab==j->prefab_uid)) {
             d.clear_since=std::isfinite(previous.clear_since)?previous.clear_since:w.t;
             if(w.t-d.clear_since<s.release_s) {
-                d.stop=true;d.plan=prediction::Plan::Wait;d.reason="clearing";
+                d.stop=true;d.plan=prediction::Plan::Wait;d.reason="clearing";place_line(d,true);
                 if(carried_cap<d.cap_mps) {d.cap_mps=carried_cap;d.approach=carried_approach;}
                 result("yield: clearing");return d;
             }

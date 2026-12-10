@@ -9,7 +9,9 @@
 // Which conflicts: within range_m (150 m) ahead of the front bumper, of a junction whose stop position
 // (Junction::stop_s: its stop_line_s, else before its first conflict point, else its s, where the path
 // enters the prefab) the front bumper
-// has not passed. Once the bumper is past it the truck is committed to that junction: none of its
+// has not passed, or that the truck can still stop before at decel_mps2: the front bumper plus v^2 / (2
+// decel_mps2) not past the junction's first conflict zone (the zones of its conflicts, below; its stop
+// position when that is later). Past both the truck is committed to that junction: none of its
 // conflicts stops the truck again (a yield held for it ends too). A conflict belongs to the junction of
 // its prefab whose span (s to s_end, match_m either side) holds it; one without such a junction has no
 // stop position and is not watched. Skipped: a motorway merge (an acceleration lane, two motorway
@@ -115,11 +117,15 @@
 // The decision, junctions in the order of their stop positions: the first with a conflict to give way
 // at is the stop, at its stop position. A new yield that needs more than decel_mps2 (2.5 m/s^2:
 // v^2 / (2 d), d the distance from the front bumper to the stop position less stop_margin_m, as
-// SignalStop's amber and unknown rules) is not taken: the truck goes through, as SignalStop's "too
-// close to stop" (a vehicle that comes anyway is left to the emergency branch and the ACC). A yield
-// once taken holds while the overlap lasts and release_s (0.5 s) after it went (a vehicle at the edge
-// of the margins does not flip it every tick); then it is released and the junction is decided anew
-// every tick, until the bumper passes its stop position.
+// SignalStop's amber and unknown rules) at its stop position stops where it needs decel_mps2 (that
+// line, stop_margin_m past where the front bumper stops), when that is before the first conflict zone;
+// else it is not taken: the truck goes through, as SignalStop's "too close to stop" (a vehicle that
+// comes anyway is left to the emergency branch and the ACC). A yield once taken holds while the overlap
+// lasts and release_s (0.5 s) after it went (a vehicle at the edge of the margins does not flip it every
+// tick); then it is released and the junction is decided anew every tick, until the truck is committed.
+// A held yield keeps its line; with the front bumper past its stop position (the truck rolled past) it
+// stops where the truck can at decel_mps2 when that is farther. Past the stop position a standing vehicle
+// short of the zone is waiting for the truck (waiting_m taken as 0): only one moving or in the zone holds it.
 // Traffic unknown (2026-12-01): with the traffic older than traffic_stale_s (0.5 s; World::traffic_age_s,
 // planner yield_traffic_stale_s) a flow the truck would have to check (priority not below ours, not
 // emptied by a fresh red or red-amber light) counts as one to give way to, reason "traffic unknown"
