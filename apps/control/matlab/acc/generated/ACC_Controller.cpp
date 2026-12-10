@@ -33063,8 +33063,8 @@ namespace ets2
       const double request_grade = request ? grade_decel : 0.0;
       const double a_cmd = ACC_Controller_Y.a_des_mps2 + request_grade;
       const double af_cmd = ACC_Controller_DW.af + request_grade;
-      a_ok = ((ACC_Controller_Y.mode == 6) || (ACC_Controller_DW.mv_last_DSTATE
-               [1] < -0.301));
+      a_ok = ((ACC_Controller_Y.mode == 6) || (!request &&
+               (ACC_Controller_DW.mv_last_DSTATE[1] < -0.301)));
       if (locked && (ACC_Controller_DW.v > 3.0)) {
         fric += std::fmin((0.0512 * ACC_Controller_U.engine_rpm + 215.1) *
                           c[ACC_Controller_U.gear - 1] * 0.972 * 2.59 / 0.506,
@@ -33072,8 +33072,12 @@ namespace ets2
       }
 
       F = -fric / ACC_Controller_DW.m_out;
+      const double coast_decel = -F;
       if (ACC_Controller_DW.drv) {
         ACC_Controller_DW.drv = ((a_cmd >= F) && (ACC_Controller_Y.mode != 6));
+      } else if (request) {
+        ACC_Controller_DW.drv = ((ACC_Controller_Y.mode != 6) && (a_cmd > F +
+          coast_decel));
       } else {
         ACC_Controller_DW.drv = ((ACC_Controller_Y.mode != 6) &&
           (((ACC_Controller_DW.s == 0.0) && !ACC_Controller_DW.r5 &&
@@ -33083,6 +33087,9 @@ namespace ets2
       if (ACC_Controller_DW.drv) {
         ACC_Controller_DW.s = 0.0;
         ACC_Controller_DW.ret_t = 1.0;
+        if (request) {
+          ACC_Controller_DW.ret_dir = 0.0;
+        }
 
         ACC_Controller_DW.r5 = false;
         ACC_Controller_DW.r5_t = 0.0;
@@ -33212,10 +33219,12 @@ namespace ets2
           vrel = gap - x_0[static_cast<int32_t>(ACC_Controller_DW.s + 1.0) - 1] *
             vrel;
           if (ACC_Controller_DW.brk_on) {
-            ACC_Controller_DW.brk_on = (!(vrel < 0.03) || a_ok);
+            ACC_Controller_DW.brk_on = (!(vrel < (request ? 0.0 : 0.03)) || a_ok);
           } else {
             if (a_ok) {
               th = 0.02;
+            } else if (request) {
+              th = coast_decel;
             } else {
               th = 0.12;
             }
