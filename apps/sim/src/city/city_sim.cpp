@@ -446,7 +446,7 @@ void CitySim::provider_update() {
     auto& P=*planner_;
     const auto t0=std::chrono::steady_clock::now();
     try {
-        lanes_->update(x_,y_,z_,yaw_);
+        lanes_->update(x_,y_,z_,yaw_,t_);
     } catch(const std::exception& e) {P.lane_problem=e.what();throw;}
     metrics_.provider_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.provider_calls;
@@ -526,7 +526,8 @@ void CitySim::lateral_frame() {
             const auto plan=plan_lane_change(*P.lane,*target,to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s,side);
             planned=plan.merge;
             // As drive_speed: how long the target lane stays beside at this speed (a short room makes a gap).
-            return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_)};
+            return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_),
+                                             to.heading_error,lane_change_max_heading(target->width,plan.merge.length)};
         },
         [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
     if(log_ && change.wait_changed)
