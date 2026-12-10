@@ -916,6 +916,19 @@ class RoadMppi:
         per_sigma = v0 ** 2 / self.m.wheelbase_m * cfg.dt ** 3 * math.sqrt(float(np.sum((n * (n + 1) / 2) ** 2)))
         return min(cfg.sigma_rate, room / per_sigma)
 
+    def band_reach(self, br, bo, fresh, band_out):
+        """How far a sample's body may leave the band and still count in it (a 0-d tensor on the device): as far as
+        the lane go branch's tracker seed (its noise-free GeometricProvider sample) leaves it, at least
+        BAND_ROUNDING_M. Following the route lane on the rig model takes the body past the band where the lane
+        cannot hold it (a trailer cutting the inside of a curve); without this every sample that drives through
+        such a place is left out and only those standing before it remain."""
+        lane_go = next((i for i, b in enumerate(br) if b.lateral == "lane" and b.longitudinal == "go"), None)
+        src = self.last_source
+        seed = next((k for k in np.flatnonzero(fresh) if bo[k] == lane_go and src[k] == GeometricProvider.label), None)
+        if seed is None:
+            return torch.full((), BAND_ROUNDING_M, device=band_out.device, dtype=band_out.dtype)
+        return band_out[int(seed)].clamp(min=BAND_ROUNDING_M)
+
     # ---- branches --------------------------------------------------------------------------------
     def branches(self, scene, w):
         pf, st = w["pf"], w["st"]
@@ -1395,7 +1408,8 @@ class RoadMppi:
         # terms in one batched product and one transfer.
         valid = rows >= 0
         idx = rows.clamp(min=0)
-        inside = valid & (band_out[idx] <= BAND_ROUNDING_M)
+        reach = self.band_reach(br, bo, fresh, band_out)
+        inside = valid & (band_out[idx] <= reach)
         n_in = inside.sum(1)
         some = n_in > 0
         keep = inside | (valid & ~some[:, None])
@@ -1420,11 +1434,11 @@ class RoadMppi:
         out = torch.cat((c_min[:, None], per_t[..., :2].reshape(n_l, -1), per_t[..., 2:4].reshape(n_l, -1),
                          torch.atan2(per_t[..., 4], per_t[..., 5]), per_t[..., 6], ds, ds / WHEEL_PER_APPLIED,
                          per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:],
-                         n_in[:, None].to(mean.dtype), (valid.sum(1) - n_in)[:, None].to(mean.dtype)), 1)
+                         n_in[:, None].to(mean.dtype), (valid.sum(1) - n_in)[:, None].to(mean.dtype), reach.reshape(1, 1).expand(n_l, 1).to(mean.dtype)), 1)
         clock.anchor()
         out = out.cpu().numpy()
         clock.synced()
-        o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s, 1, 1])
+        o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s, 1, 1, 1])
         part = [out[:, o[q]:o[q + 1]] for q in range(len(o) - 1)]
         best_b = np.full(n_b, math.inf)
         best_b[live] = part[0][:, 0]
@@ -1489,7 +1503,8 @@ class RoadMppi:
         self.last["vref"] = self.vref_record(w, b, xy, v0)
         if w["hard"].any():
             self.last["band"] = {"left_out": int(part[11][:, 0].sum()), "none_in": [f"{br[i].lateral}/{br[i].longitudinal}" for i in live if not in_band[i]],
-                                 "widened": [round(x, 3) for x in w["band_widened"]], "sigma_rate": round(sigma_rate, 6)}
+                                 "widened": [round(x, 3) for x in w["band_widened"]], "sigma_rate": round(sigma_rate, 6),
+                                 "reach": round(float(part[12][0, 0]), 3)}
         return {"traj": rows, "lever": answer_lever(scene, b.side, w["want"]), "controls": controls}
 
     def vref_record(self, w, b, xy, v0):
