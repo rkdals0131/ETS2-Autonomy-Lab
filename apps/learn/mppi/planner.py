@@ -71,7 +71,7 @@ class Config:
     accel_max: float = 1.2
     sigma_rate: float = 0.02
     sigma_jerk: float = 1.5
-    temperature: float = 0.1       # of the winning branch's cost spread (max - min over its best tenth)
+    temperature: float = 1.0       # of the branch's noise cost (solve: its noisy samples' median cost above their proposal's noise-free sample)
     hysteresis_abs: float = 30.0
     hysteresis_rel: float = 0.1
     lateral_hold_s: float = 2.0
@@ -544,6 +544,39 @@ def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horiz
     return keep, held
 
 
+def near_window(cen, times, point, radius):
+    """Per hypothesis (centres [H, T, 2] at times [T]) the first and last time it is within radius of point
+    ([H] each, inf where it never is). Past the last time each goes on straight at its last heading and speed (as
+    traj/scorer._along goes on past a lane's end), so a hypothesis that is still near at the last time, or only
+    comes near after it, gets the times it would have there."""
+    times = np.asarray(times, dtype=np.float64)
+    h_n = len(cen)
+    t_in, t_out = np.full(h_n, math.inf), np.full(h_n, math.inf)
+    if not h_n:
+        return t_in, t_out
+    near = np.hypot(cen[..., 0] - point[0], cen[..., 1] - point[1]) <= radius
+    seen = near.any(1)
+    first = near.argmax(1)
+    last = len(times) - 1 - near[:, ::-1].argmax(1)
+    t_in[seen], t_out[seen] = times[first[seen]], times[last[seen]]
+    if len(times) < 2:
+        return t_in, t_out
+    step = cen[:, -1] - cen[:, -2]
+    speed = np.hypot(step[:, 0], step[:, 1]) / (times[-1] - times[-2])
+    moving = speed > 1e-9
+    way = np.where(moving[:, None], step / np.maximum(np.hypot(step[:, 0], step[:, 1]), 1e-12)[:, None], 0.0)
+    rel = np.asarray(point, dtype=np.float64)[None, :] - cen[:, -1]
+    along = (rel * way).sum(1)
+    across2 = (rel ** 2).sum(1) - along ** 2
+    half = np.sqrt(np.maximum(radius ** 2 - across2, 0.0))
+    ext = moving & (across2 <= radius ** 2) & (along + half > 0)
+    later = ext & ~seen
+    t_in[later] = times[-1] + np.maximum(along - half, 0.0)[later] / speed[later]
+    on = ext & (later | near[:, -1])
+    t_out[on] = times[-1] + (along + half)[on] / speed[on]
+    return t_in, t_out
+
+
 def arrival(s, v_ref, s0, v0, accel, dist) -> np.ndarray:
     """Times (s from now) at which the drive axle, at s0 with speed v0 on stations s [N], has gone dist [n]: at the
     reference speed v_ref [N], reached from v0 at most accel up; inf where v_ref stops it first."""
@@ -655,6 +688,7 @@ class Memory:
     means: dict = field(default_factory=dict)   # (lateral, longitudinal) -> (time, world pose at the time, U [T, 2] cpu)
     plan: tuple | None = None     # the last answer: (time, world pose at the time, [T + 1, 4] x, y, yaw, front angle from t = 0)
     request: tuple | None = None  # the last answer's acceleration requests: (time, [T])
+    lanes: dict = field(default_factory=dict)   # road.lane_keep's memory: object id -> its lane in the last scene
 
 
 class RoadMppi:
@@ -708,6 +742,7 @@ class RoadMppi:
                 source += [prov.label] * c
         self.last_alloc = {p.label: n for p, n in zip(self.providers, counts)}
         self.last_source = source
+        self.last_proposal = np.array(base, dtype=np.int64)
         table = W.to_device(np.stack(rows), self.device)
         return table[W.to_device(np.array(base, dtype=np.int64), self.device)], np.array(bo), np.array(fresh)
 
@@ -720,14 +755,16 @@ class RoadMppi:
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
         pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None, native=self.native)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
+        keep, matched = W.lane_keep(scene, self.mem.lanes), []
         if self.native is not None:
-            lane_xy, (cen, yaw, half, owner, speed) = self.native.prepare(scene, times)
+            lane_xy, (cen, yaw, half, owner, speed) = self.native.prepare(scene, times, keep, matched)
             lane_pts = [lane_xy]
         else:
             chunks = W.lane_chunks(scene)
             lanes_dense = W.lane_points(scene)
-            cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks)
+            cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks, keep, matched)
             lane_pts = [p for p, _ in lanes_dense[1]]
+        self.mem.lanes = W.lane_memory(scene, matched)
         cen, yaw = W.follow_unmatched(scene, times, cen, yaw, owner, pf)
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
@@ -939,7 +976,7 @@ class RoadMppi:
     def yield_line(self, scene, w):
         """The yield branch's line (front-bumper s) and the id of the object it yields to, or (None, None). Per
         junction conflict point ahead (its distance d from the drive axle, more than 2 m past the front) and crossing
-        hypothesis: their time within YIELD_NEAR_M of the point [t_in, t_out] against the truck's, from its front
+        hypothesis: their time within YIELD_NEAR_M of the point [t_in, t_out] (near_window, past the horizon too) against the truck's, from its front
         YIELD_NEAR_M before the point to its rear YIELD_NEAR_M past it at the stations' reference speed (arrival
         with cfg.ramp_accel); they meet within the C9 margin (road.conflict_margin at t_in) unless the object's
         flow is below the truck's priority and it can stop for the truck at WAIT_MAX_DECEL or less (its speed over
@@ -957,16 +994,16 @@ class RoadMppi:
                 d = float(c[0])
                 if d - SC.EGO_FRONT_M <= 2.0:
                     continue
-                near = np.hypot(cen[..., 0] - float(c[1]), cen[..., 1] - float(c[2])) <= YIELD_NEAR_M
-                if not near.any():
+                t_ins, t_outs = near_window(cen, times, (float(c[1]), float(c[2])), YIELD_NEAR_M)
+                reach = np.flatnonzero(np.isfinite(t_ins))
+                if not len(reach):
                     continue
                 rear = self.m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M if w["trailer"] else SC.EGO_REAR_M
                 ego_in, ego_out = arrival(pf.s, st.v_ref, w["s_ego"], w["v0"], self.cfg.ramp_accel,
                                           [d - SC.EGO_FRONT_M - YIELD_NEAR_M, d + YIELD_NEAR_M + rear])
                 ours = len(c) > 4 and int(c[3]) > int(c[4])
-                for h in np.flatnonzero(near.any(1)):
-                    f = np.flatnonzero(near[h])
-                    t_in, t_out = float(times[f[0]]), float(times[f[-1]])
+                for h in reach:
+                    t_in, t_out = float(t_ins[h]), float(t_outs[h])
                     margin = float(W.conflict_margin(t_in))
                     if ego_in > t_out + margin or ego_out < t_in - margin:
                         continue
@@ -1344,21 +1381,25 @@ class RoadMppi:
         clock.mark("rollout_cost")
         # A branch with samples whose body stays in the band (band) has only those; one with none keeps all its
         # samples and loses to every branch with some (choose below). Per branch: softmax weights over its kept
-        # samples (temperature x the spread to the tenth cheapest of them), then every branch's weighted inputs,
-        # poses, speed, front angle and terms in one batched product and one transfer.
+        # samples (temperature x the branch's noise cost: the median over its kept noisy samples of their cost above
+        # their proposal's noise-free sample), then every branch's weighted inputs, poses, speed, front angle and
+        # terms in one batched product and one transfer.
         valid = rows >= 0
         idx = rows.clamp(min=0)
         inside = valid & (band_out[idx] <= BAND_ROUNDING_M)
         n_in = inside.sum(1)
         some = n_in > 0
         keep = inside | (valid & ~some[:, None])
-        n_keep = keep.sum(1)
-        kth_t = torch.minimum(n_keep - 1, torch.clamp(n_keep // 10, min=1))
         c = torch.where(keep, total[idx], torch.full_like(total[idx], math.inf))
-        c_sorted = torch.sort(c, 1).values
-        c_min = c_sorted[:, 0]
-        spread = c_sorted.gather(1, kth_t[:, None])[:, 0] - c_min + 1e-6
-        wgt = torch.softmax(-(c - c_min[:, None]) / (cfg.temperature * spread[:, None]), 1)
+        c_min = c.min(1).values
+        prop = self.last_proposal
+        own = np.zeros(int(prop.max()) + 1, dtype=np.int64)
+        own[prop[fresh]] = np.flatnonzero(fresh)
+        excess = total - total[W.to_device(own[prop], dev)]
+        noisy = keep & ~W.to_device(fresh, dev)[idx]
+        noise_cost = torch.nanmedian(torch.where(noisy & torch.isfinite(excess[idx]), excess[idx], torch.full_like(c, math.nan)), 1).values
+        noise_cost = torch.nan_to_num(noise_cost, nan=0.0).clamp(min=1e-6)
+        wgt = torch.softmax(-(c - c_min[:, None]) / (cfg.temperature * noise_cost[:, None]), 1)
         n_t, n_s = cfg.horizon, len(step)
         yaw = states[..., 2]
         feat = torch.cat((torch.stack((u[..., 0], u[..., 1], states[..., 0], states[..., 1], torch.sin(yaw), torch.cos(yaw), speed, delta), -1).reshape(k_n, -1),

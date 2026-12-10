@@ -199,6 +199,71 @@ class Oncoming(unittest.TestCase):
             np.testing.assert_allclose(np.cos(yaw_n), np.cos(yaw), atol=1e-9)
 
 
+class LaneKept(unittest.TestCase):
+    def test_object_stays_on_the_lane_it_was_on(self):
+        # Two lanes from the origin: A along x, B along y = 0.1 x (to (40, 4)). A car at (20, 0.9) heading
+        # 0.05 is 0.9 m from A and |2 - 0.9| / sqrt(1.01) = 1.0945 m from B: alone it takes A. Matched to B in the
+        # last scene (its projection there and B's end, in the world of a pose turned a quarter, at (100, 50)),
+        # it stays on B while within B's half width 1.75 m: at 4 s, 20 m on, it is near B's end (40, 4) less its
+        # 1.0945 m offset, y about 2.9; on A it would keep y 0.9.
+        pose = [100.0, 50.0, math.pi / 2]
+        lanes = [{"pts": [[float(x), 0.0] for x in range(0, 42, 2)], "width_m": 3.5},
+                 {"pts": [[float(x), 0.1 * x] for x in range(0, 42, 2)], "width_m": 3.5}]
+        car = [20.0, 0.9, 0.05, 5.0, 4.6, 1.9, 0.0, 0, 7]
+        sc = {"lanes": lanes, "objects": [car], "pose": pose}
+        times = np.arange(0, 81) * 0.1
+        u = (20.0 + 0.1 * 0.9) / 1.01
+        memory = {7: W.to_world(pose, [[u, 0.1 * u], [40.0, 4.0]])}
+        keep = W.lane_keep(sc, memory)
+        self.assertEqual(keep, [(1, 1.75)])
+        free, _, _, _, _ = W.predict_objects(sc, times)
+        self.assertAlmostEqual(float(free[0, 40, 1]), 0.9, places=6)
+        matched = []
+        cen, _, _, _, _ = W.predict_objects(sc, times, keep=keep, matched=matched)
+        self.assertGreater(float(cen[0, 40, 1]), 2.5)
+        self.assertEqual(matched[0][0], 1)
+        np.testing.assert_allclose(W.lane_memory(sc, matched)[7], memory[7], atol=1e-9)
+        if NV.load() is not None:
+            got = []
+            _, (cen_n, _, _, _, _) = NV.Native(NV.load()).prepare(sc, times, keep, got)
+            np.testing.assert_allclose(cen_n, cen, atol=1e-9)
+            self.assertEqual(got[0][0], 1)
+            np.testing.assert_allclose(got[0][1], matched[0][1], atol=1e-9)
+
+
+    def test_past_a_lane_end_it_goes_on(self):
+        # A lane along x from 0 to 20 with nothing after it. A car at 10 m/s 0.3 m past its end projects onto the
+        # end (within the 0.5 m join tolerance) and one 1 m past it matches nothing; neither stands at the end:
+        # both go on along x, 10 m in 1 s.
+        lanes = [{"pts": [[float(x), 0.0] for x in range(0, 22, 2)], "width_m": 3.5}]
+        times = np.arange(0, 81) * 0.1
+        for x0 in (20.3, 21.0):
+            sc = {"lanes": lanes, "objects": [[x0, 0.0, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7]]}
+            cen, _, _, _, _ = W.predict_objects(sc, times)
+            np.testing.assert_allclose(cen[0, 10], [x0 + 10.0, 0.0], atol=1e-9)
+            if NV.load() is not None:
+                _, (cen_n, _, _, _, _) = NV.Native(NV.load()).prepare(sc, times)
+                np.testing.assert_allclose(cen_n, cen, atol=1e-9)
+
+
+class LateralRate(unittest.TestCase):
+    def test_fit_less_its_error(self):
+        # Offsets 5.0, 4.9, 4.6 m at -1, -0.5, 0 s beside a path along x. Least squares: slope -0.4 m/s,
+        # residuals -1/30, 2/30, -1/30, so a standard error sqrt((6/900) / 1 / 0.5) = 0.11547: the supported rate
+        # -(0.4 - 0.11547) = -0.28453. Offsets 5.0, 4.6, 4.9 (slope -0.1, error 0.3): 0. One past point (5.0 at
+        # -1 s, 4.6 now): the slope through both, -0.4.
+        pf = W.PathFrame.build([[float(x), 0.0] for x in range(-40, 202, 2)], 150)
+        row = [20.0, 4.6, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7]
+
+        def rate(ys, now):
+            past = [[dt, 10.0 + 10 * (1 + dt), y, 0.0, 10.0] for dt, y in ys]
+            return W.lateral_rate({"objects_past": {"7": past}}, row[:1] + [now] + row[2:], pf)
+
+        self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.9)], 4.6), -0.28453, places=4)
+        self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.6)], 4.9), 0.0, places=9)
+        self.assertAlmostEqual(rate([(-1.0, 5.0)], 4.6), -0.4, places=6)
+
+
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
         # Red with 5 s left, stopped for at 30 m (light token 30.2 m, within 0.5 m): one line at
@@ -360,6 +425,29 @@ class Branches(unittest.TestCase):
         junction = [{"d_m": 35.0, "turn": "straight", "conflicts": [[40.0, 40.0, 0.0, 0, 1]]}]
         late = [[40.0, -45.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
         self.assertNotIn("lane/yield", self.branches(junctions=junction, objects=late))
+
+    def test_near_window_past_the_horizon(self):
+        # Along x at 10 m/s for 8 s. Point (65, 0): within 6 m from x 59 to 71, 5.9 s to 7.1 s. Point (85, 3): 3 m
+        # aside, within 6 m for x within sqrt(36 - 9) = 5.196 of 85: in at the 8 s frame (x 80, 5.83 m), out at
+        # 8 + (5 + 5.196) / 10 = 9.0196 s. Point (95, 0): from x 89 to 101, 8.9 s to 10.1 s. Point (95, 7): never.
+        times = np.arange(0, 81) * 0.1
+        cen = np.stack([10.0 * times, np.zeros(81)], -1)[None]
+        got = [P.near_window(cen, times, p, 6.0) for p in ((65.0, 0.0), (85.0, 3.0), (95.0, 0.0), (95.0, 7.0))]
+        np.testing.assert_allclose([[a[0], b[0]] for a, b in got[:3]], [[5.9, 7.1], [8.0, 9.0196], [8.9, 10.1]], atol=1e-3)
+        self.assertTrue(math.isinf(got[3][0][0]))
+
+    def test_yield_to_a_car_reaching_the_point_past_the_horizon(self):
+        # The truck standing, its reference up 1 m/s^2: its front reaches 6 m before the point (axle 28.8 m) at
+        # sqrt(2 x 28.8) = 7.59 s, its rear leaves 6 m past it (58.9 m) at 10.85 s. A car north at 5 m/s from
+        # (40, -45) is within 6 m of the point from 7.8 s; from (40, -52) only from 9.2 s, past the 8 s horizon. The
+        # times meet for both (C9 margins 2.56 s and 2.84 s), the car's flow has priority: the same yield line,
+        # 40 - 3 = 37, for both.
+        junction = [{"d_m": 35.0, "turn": "straight", "conflicts": [[40.0, 40.0, 0.0, 0, 1]]}]
+        ego = {"v": 0.0, "a": 0.0, "steer": 0.0, "hitch": 0.0, "set_speed": 15.0, "speed_limit": -1.0,
+               "trailer": {"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}}
+        for y in (-45.0, -52.0):
+            car = [[40.0, y, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+            self.assertAlmostEqual(self.branches(junctions=junction, objects=car, ego=ego)["lane/yield"], 37.0, delta=0.05)
 
     def test_no_yield_to_a_lower_flow_that_can_stop(self):
         # The truck's flow has priority 1 over the car's 0. The car (40, -20) at 5 m/s is within 6 m of the
