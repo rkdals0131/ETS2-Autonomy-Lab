@@ -108,6 +108,7 @@ namespace ets2
       double zbar;                     // '<S1>/MassEstimator'
       double n_open;                   // '<S1>/MassEstimator'
       double kb_tot;                   // '<S1>/MassEstimator'
+      double kb_req;
       double kb_n;                     // '<S1>/MassEstimator'
       double bt;                       // '<S1>/MassEstimator'
       double pred_f;                   // '<S1>/MassEstimator'

@@ -32623,17 +32623,23 @@ namespace ets2
         (ACC_Controller_DW.ret_last_DSTATE <= 4.0) && b && a_ok) {
       if (ACC_Controller_DW.kb_n == 0.0) {
         ACC_Controller_DW.kb_tot = ttc;
+        ACC_Controller_DW.kb_req = ttc;
       }
 
-      ACC_Controller_DW.kb_tot += (std::fmin(std::fmax(ACC_Controller_DW.meas_f /
-        ACC_Controller_DW.pred_f, acc_brake_scale_min), std::fmax(ttc,
-        acc_brake_scale_max)) -
+      const double kb_sample = std::fmax(ACC_Controller_DW.meas_f /
+        ACC_Controller_DW.pred_f, acc_brake_scale_min);
+      ACC_Controller_DW.kb_tot += (std::fmin(kb_sample, ttc) -
         ACC_Controller_DW.kb_tot) * 0.1;
+      ACC_Controller_DW.kb_req += (std::fmin(kb_sample, std::fmax(ttc,
+        acc_brake_scale_max)) - ACC_Controller_DW.kb_req) * 0.1;
       ACC_Controller_DW.kb_n++;
     }
 
     if (ACC_Controller_DW.kb_n > 0.0) {
-      ttc = ACC_Controller_DW.kb_tot;
+      const bool request_in = ACC_Controller_U.enable &&
+        ACC_Controller_U.accel_request && std::isfinite
+        (ACC_Controller_U.accel_request_mps2);
+      ttc = request_in ? ACC_Controller_DW.kb_req : ACC_Controller_DW.kb_tot;
     }
 
     ACC_Controller_Y.brake_scale = ttc;
@@ -33321,6 +33327,7 @@ namespace ets2
     ACC_Controller_DW.w = 1.0;
     ACC_Controller_DW.m_out = 20300.0;
     ACC_Controller_DW.kb_tot = 1.0;
+    ACC_Controller_DW.kb_req = 1.0;
 
     // SystemInitialize for MATLAB Function: '<S1>/Allocator'
     ACC_Controller_DW.gear_t = 10.0;
