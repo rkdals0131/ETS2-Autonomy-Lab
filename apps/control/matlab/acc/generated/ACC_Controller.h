@@ -65,6 +65,34 @@ namespace ets2
   static_assert(acc_brake_scale_max >= 1.0,
                 "the ceiling at least the reference rig's table");
 
+  // The game's service brake deceleration per unit input on a loaded rig
+  // (34 t) against the reference table, by the brake input: the share grows
+  // with the input.
+  constexpr int acc_brake_shape_n = 7;
+  constexpr double acc_brake_shape_input[acc_brake_shape_n]{ 0.015, 0.040,
+    0.076, 0.118, 0.196, 0.327, 0.470 };
+  constexpr double acc_brake_shape_gain[acc_brake_shape_n]{ 0.485, 0.619,
+    0.639, 0.692, 0.735, 0.838, 0.925 };
+  constexpr int acc_brake_shape_ref = 1;
+  constexpr bool acc_brake_shape_rising()
+  {
+    for (int k = 1; k < acc_brake_shape_n; k++) {
+      if (!(acc_brake_shape_input[k] > acc_brake_shape_input[k - 1]) ||
+          !(acc_brake_shape_gain[k] >= acc_brake_shape_gain[k - 1])) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  static_assert(acc_brake_shape_rising(),
+                "a rising gain keeps the brake's inverse single-valued");
+
+  // The game's reported acceleration trails the speed's own derivative by
+  // two 50 ms steps.
+  constexpr int acc_accel_report_delay_steps = 2;
+
   class AccController final
   {
     // public data and function members
@@ -112,6 +140,9 @@ namespace ets2
       double kb_n;                     // '<S1>/MassEstimator'
       double bt;                       // '<S1>/MassEstimator'
       double pred_f;                   // '<S1>/MassEstimator'
+      double pred_r;
+      double pred_r_ax[acc_accel_report_delay_steps];
+      double pred_r_f;
       double meas_f;                   // '<S1>/MassEstimator'
       double a2;                       // '<S1>/MPC_Prep'
       double vs_f;                     // '<S1>/MPC_Prep'
@@ -329,6 +360,8 @@ namespace ets2
       useq[162], double *status, bool iAout[208]);
     double ACC_Controller_interp1_p(const double varargin_1[10], double
       varargin_3);
+    static double request_brake_gain(double brake, double kb);
+    double request_brake(const double row[10], double need, double kb);
     double ACC_Contro_acc_inverse_throttle(double a_req, double v, double gear,
       double rpm, double m);
 
