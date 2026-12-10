@@ -567,16 +567,36 @@ inline std::optional<uint64_t> slower_vehicle_ahead(const World& w,const LanePat
 // the lane file's lane_rank and "lanes" events (LanePath::lane_counts). Lanes added or ending on the
 // right keep them (S49: stuttgart's exit lane added on the right after a short lane there had
 // ended; a dropped count held the change and the truck missed the exit); unknown numbers (an older
-// provider) keep them too.
+// provider) keep them too. So do lanes added on the left (the rank and the count up by the same number):
+// the lanes there keep their order, and the event's lane on the left is one of the new lanes.
 inline bool route_lanes_hold(const LanePath& lane,double from,double to) {
-    int rank=lane.lane_rank;
+    int rank=lane.lane_rank,count=lane.lane_count;
     for(const auto& c:lane.lane_counts) {
-        if(c.s<=from) {rank=c.rank;continue;}
+        if(c.s<=from) {rank=c.rank;count=c.count;continue;}
         if(c.s>=to) break;
-        if(rank>=0 && c.rank!=rank) return false;
-        rank=c.rank;
+        const bool added_left=c.rank>rank && count>0 && c.count-count==c.rank-rank;
+        if(rank>=0 && c.rank!=rank && !added_left) return false;
+        rank=c.rank;count=c.count;
     }
     return true;
+}
+
+// Where the lane the route wants appears beside the followed one between path s `from` and the route
+// event at `to` (its lanes event: a lane added on the left for side -1, the count up with the rank kept
+// for side 1), NaN when it is there already or unknown. The last such place before the event: the lane
+// that reaches it.
+inline double route_lane_start(const LanePath& lane,double from,double to,int side) {
+    int rank=lane.lane_rank,count=lane.lane_count;
+    double start=NAN;
+    for(const auto& c:lane.lane_counts) {
+        if(c.s<=from) {rank=c.rank;count=c.count;continue;}
+        if(c.s>=to) break;
+        const bool added=count>0 && (side<0?c.rank>rank && c.count-count==c.rank-rank:side>0 && c.rank==rank && c.count>count);
+        if(added) start=c.s;
+        else if(c.count<count) start=NAN;
+        rank=c.rank;count=c.count;
+    }
+    return start;
 }
 
 struct RouteMiss {double ahead=INFINITY;const LanePath::RouteNeed* need=nullptr;};
@@ -619,6 +639,20 @@ inline double route_distance(const World& w,double range=1500) {
         const double ahead=e.deadline_s()-w.path_s;
         if(ahead<0 || ahead>range || e.lanes_ok.empty()) continue;
         return ahead;
+    }
+    return INFINITY;
+}
+
+// The distance from the truck to where the lane route_side() wants appears beside the followed lane
+// (route_lane_start for route_side's event), infinite when it is there already, unknown or no side is wanted.
+inline double route_lane_start_distance(const World& w,double range=1500) {
+    const int side=route_side(w,range);
+    if(side==0 || !w.lane) return INFINITY;
+    for(const auto& e:w.route) {
+        const double ahead=e.deadline_s()-w.path_s;
+        if(ahead<0 || ahead>range || e.lanes_ok.empty()) continue;
+        const double start=route_lane_start(*w.lane,w.path_s,e.s,side);
+        return std::isfinite(start)?std::max(0.0,start-w.path_s):INFINITY;
     }
     return INFINITY;
 }
