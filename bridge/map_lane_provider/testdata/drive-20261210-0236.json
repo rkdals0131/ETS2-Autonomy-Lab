@@ -1,0 +1,1622 @@
+{
+ "about": "2026-12-10 02:36 drive (bridge/recordings/20261210-023651-7050b5aa), 03:13:29: the truck on the inner ring lane of a roundabout whose route leaves by 55b1418e90a70000 node 55b1418f82270003, reached only from the outer lane; route: that drive's game route from 03:07:47",
+ "routes": {
+  "2": {
+   "frame_id": "world",
+   "source": "game",
+   "revision": 3,
+   "created": "2026-12-09T18:07:47.4929075Z",
+   "start": [
+    -1962.39,
+    27568.05
+   ],
+   "goal": [
+    -4932.09,
+    27603.58
+   ],
+   "length_m": 5119,
+   "eta_s": null,
+   "game_distance_m": 79943.56,
+   "game_time_s": 4482.43,
+   "items": [
+    {
+     "kind": "road",
+     "uid": "4f9fc197958d0001",
+     "entry_node": "4f9fc194568d0000",
+     "exit_node": "4f9fc148970d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 0,
+     "length_m": 30.22,
+     "game_distance_m": 607.26
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fbc555c8d0001",
+     "entry_node": "4f9fc148970d0000",
+     "exit_node": "4f9fbc66300d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 30.22,
+     "length_m": 53.89,
+     "game_distance_m": 1024.34
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fbc67bd0d0001",
+     "entry_node": "4f9fbc66300d0000",
+     "exit_node": "4f9fc1d4ea8d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 84.11,
+     "length_m": 31.37,
+     "game_distance_m": 618.02
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fc1d6d78d0001",
+     "entry_node": "4f9fc1d4ea8d0000",
+     "exit_node": "4f9f4bbd918d0003",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 115.48,
+     "length_m": 29.22,
+     "game_distance_m": 577.66
+    },
+    {
+     "kind": "prefab",
+     "uid": "508d14f8fe8d0001",
+     "entry_node": "4f9f4bbd918d0003",
+     "exit_node": "508d14fa040d0006",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 144.7,
+     "length_m": 40.23,
+     "game_distance_m": 761.59
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f70c3cb0d0000",
+     "entry_node": "508d14fa040d0006",
+     "exit_node": "56be239bb9a70000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 184.93,
+     "length_m": 39.12,
+     "game_distance_m": 743.8
+    },
+    {
+     "kind": "road",
+     "uid": "56be239b32270001",
+     "entry_node": "56be239bb9a70000",
+     "exit_node": "56be23aea6a70000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 224.04,
+     "length_m": 31.35,
+     "game_distance_m": 595.67
+    },
+    {
+     "kind": "road",
+     "uid": "56be23adc6270001",
+     "entry_node": "56be23aea6a70000",
+     "exit_node": "4f9f70c0308d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 255.39,
+     "length_m": 27.26,
+     "game_distance_m": 517.88
+    },
+    {
+     "kind": "prefab",
+     "uid": "508d14f9aa8d0000",
+     "entry_node": "4f9f70c0308d0002",
+     "exit_node": "508d14f8f50d0004",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 282.65,
+     "length_m": 40.22,
+     "game_distance_m": 761.35
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f72348b8d0000",
+     "entry_node": "508d14f8f50d0004",
+     "exit_node": "4f9fbafcab0d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 322.87,
+     "length_m": 57.74,
+     "game_distance_m": 1185.18
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fbafee20d0001",
+     "entry_node": "4f9fbafcab0d0000",
+     "exit_node": "4f9fbaf35e0d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 380.61,
+     "length_m": 64.83,
+     "game_distance_m": 1304.17
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fbaf1080d0001",
+     "entry_node": "4f9fbaf35e0d0000",
+     "exit_node": "4f9fbb09560d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 445.45,
+     "length_m": 62.4,
+     "game_distance_m": 1252.8
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fbb09030d0001",
+     "entry_node": "4f9fbb09560d0000",
+     "exit_node": "4f9faba9630d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 507.85,
+     "length_m": 51.97,
+     "game_distance_m": 1013.34
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f7545438d0000",
+     "entry_node": "4f9faba9630d0000",
+     "exit_node": "4fae3b70920d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 559.82,
+     "length_m": 26.06,
+     "game_distance_m": 496.04
+    },
+    {
+     "kind": "road",
+     "uid": "4fae3b6f630d0001",
+     "entry_node": "4fae3b70920d0000",
+     "exit_node": "4fae3b6adb0d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 585.88,
+     "length_m": 86.37,
+     "game_distance_m": 1641.96
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fbf8e128d0001",
+     "entry_node": "4fae3b6adb0d0000",
+     "exit_node": "57baae5edf270000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 672.25,
+     "length_m": 42.51,
+     "game_distance_m": 807.75
+    },
+    {
+     "kind": "road",
+     "uid": "57baae5c05270001",
+     "entry_node": "57baae5edf270000",
+     "exit_node": "4f9f75467c0d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 714.76,
+     "length_m": 35.64,
+     "game_distance_m": 677.21
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fa48ce10d0000",
+     "entry_node": "4f9f75467c0d0002",
+     "exit_node": "4fa485927e8d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 750.4,
+     "length_m": 16.42,
+     "game_distance_m": 312.03
+    },
+    {
+     "kind": "road",
+     "uid": "4fa48590d80d0001",
+     "entry_node": "4fa485927e8d0000",
+     "exit_node": "4f9fa48c8d8d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 766.83,
+     "length_m": 68.83,
+     "game_distance_m": 1307.97
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f8d69828d0003",
+     "entry_node": "4f9fa48c8d8d0002",
+     "exit_node": "4f9f8d69f80d000d",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 835.65,
+     "length_m": 9.73,
+     "game_distance_m": 187.67
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b13bd36c270000",
+     "entry_node": "4f9f8d69f80d000d",
+     "exit_node": "55b13bd131270003",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 845.38,
+     "length_m": 17.16,
+     "game_distance_m": 320.46
+    },
+    {
+     "kind": "road",
+     "uid": "55b13f0b13a70000",
+     "entry_node": "55b13bd131270003",
+     "exit_node": "55b13f08eda70002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 862.54,
+     "length_m": 10.98,
+     "game_distance_m": 208.75
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b13c65f2a70001",
+     "entry_node": "55b13f08eda70002",
+     "exit_node": "55b13c66ed270002",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 873.52,
+     "length_m": 15.28,
+     "game_distance_m": 274.73
+    },
+    {
+     "kind": "prefab",
+     "uid": "4fc8b245338d0001",
+     "entry_node": "55b13c66ed270002",
+     "exit_node": "4fc8b247380d0002",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 888.8,
+     "length_m": 15.9,
+     "game_distance_m": 285.19
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f89f1ac8d0000",
+     "entry_node": "4fc8b247380d0002",
+     "exit_node": "4f9f3730838d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 904.7,
+     "length_m": 17.44,
+     "game_distance_m": 332.11
+    },
+    {
+     "kind": "prefab",
+     "uid": "4fc8abdbf40d0001",
+     "entry_node": "4f9f3730838d0002",
+     "exit_node": "4fc8b9a3578d0000",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 922.13,
+     "length_m": 15.9,
+     "game_distance_m": 285.19
+    },
+    {
+     "kind": "road",
+     "uid": "4fc8b9d18e8d0000",
+     "entry_node": "4fc8b9a3578d0000",
+     "exit_node": "4fc8b9d3858d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 938.03,
+     "length_m": 17.61,
+     "game_distance_m": 336.59
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b136dcb4a70001",
+     "entry_node": "4fc8b9d3858d0002",
+     "exit_node": "55b136de0ca70002",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 955.63,
+     "length_m": 15.27,
+     "game_distance_m": 276.26
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f8bd1200d0000",
+     "entry_node": "55b136de0ca70002",
+     "exit_node": "4f9f8b9f508d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 970.91,
+     "length_m": 16.94,
+     "game_distance_m": 323.33
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b1407525a70000",
+     "entry_node": "4f9f8b9f508d0002",
+     "exit_node": "55b14272d8270000",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 987.85,
+     "length_m": 15.27,
+     "game_distance_m": 274.73
+    },
+    {
+     "kind": "road",
+     "uid": "55b142793da70000",
+     "entry_node": "55b14272d8270000",
+     "exit_node": "55b1427b4b270002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1003.13,
+     "length_m": 10.86,
+     "game_distance_m": 206.55
+    },
+    {
+     "kind": "prefab",
+     "uid": "4fc8b915020d0000",
+     "entry_node": "55b1427b4b270002",
+     "exit_node": "4fc8b9165b8d000d",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1013.98,
+     "length_m": 15.9,
+     "game_distance_m": 285.19
+    },
+    {
+     "kind": "road",
+     "uid": "4fc8b916920d0002",
+     "entry_node": "4fc8b9165b8d000d",
+     "exit_node": "4fc8b916060d0010",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1029.88,
+     "length_m": 18.72,
+     "game_distance_m": 356.82
+    },
+    {
+     "kind": "prefab",
+     "uid": "4fc8b9146f0d0003",
+     "entry_node": "4fc8b916060d0010",
+     "exit_node": "4fc8b915108d0012",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1048.61,
+     "length_m": 15.9,
+     "game_distance_m": 285.19
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b140e0c1270000",
+     "entry_node": "4fc8b915108d0012",
+     "exit_node": "55b141acfea70000",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1064.5,
+     "length_m": 15.9,
+     "game_distance_m": 285.19
+    },
+    {
+     "kind": "road",
+     "uid": "55b141b754270000",
+     "entry_node": "55b141acfea70000",
+     "exit_node": "55b141b531a70002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1080.4,
+     "length_m": 9.94,
+     "game_distance_m": 189.14
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b1418e90a70000",
+     "entry_node": "55b141b531a70002",
+     "exit_node": "55b1418f82270003",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1090.34,
+     "length_m": 17.16,
+     "game_distance_m": 322.26
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f8d690c0d0000",
+     "entry_node": "55b1418f82270003",
+     "exit_node": "4f9f8d68c38d0008",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1107.5,
+     "length_m": 24.57,
+     "game_distance_m": 473.48
+    },
+    {
+     "kind": "road",
+     "uid": "4f9fa3d65b0d0000",
+     "entry_node": "4f9f8d68c38d0008",
+     "exit_node": "4fa4858e4d8d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1132.07,
+     "length_m": 47.97,
+     "game_distance_m": 911.71
+    },
+    {
+     "kind": "road",
+     "uid": "4fa485b7b60d0001",
+     "entry_node": "4fa4858e4d8d0000",
+     "exit_node": "57bab6156e270000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1180.05,
+     "length_m": 18.92,
+     "game_distance_m": 359.44
+    },
+    {
+     "kind": "road",
+     "uid": "57bab6144e270001",
+     "entry_node": "57bab6156e270000",
+     "exit_node": "4f9fa3d66d0d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1198.97,
+     "length_m": 40.32,
+     "game_distance_m": 766.12
+    },
+    {
+     "kind": "prefab",
+     "uid": "508d0a6ecc0d0001",
+     "entry_node": "4f9fa3d66d0d0002",
+     "exit_node": "508d0a6f8f0d0006",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1239.29,
+     "length_m": 40.5,
+     "game_distance_m": 769.5
+    },
+    {
+     "kind": "road",
+     "uid": "4fae3eb0a10d0001",
+     "entry_node": "508d0a6f8f0d0006",
+     "exit_node": "4f9faf8f2c8d0000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1279.79,
+     "length_m": 84.6,
+     "game_distance_m": 1608.26
+    },
+    {
+     "kind": "road",
+     "uid": "4f9faf8c8d8d0001",
+     "entry_node": "4f9faf8f2c8d0000",
+     "exit_node": "4f9f6fab8f0d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1364.38,
+     "length_m": 52.29,
+     "game_distance_m": 993.89
+    },
+    {
+     "kind": "prefab",
+     "uid": "508d0a6d988d0000",
+     "entry_node": "4f9f6fab8f0d0002",
+     "exit_node": "508d0a6d900d0003",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1416.67,
+     "length_m": 40.48,
+     "game_distance_m": 769.5
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f869e520d0000",
+     "entry_node": "508d0a6d900d0003",
+     "exit_node": "4f9f869d388d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1457.14,
+     "length_m": 166.92,
+     "game_distance_m": 3194.38
+    },
+    {
+     "kind": "prefab",
+     "uid": "508d162ccb8d0000",
+     "entry_node": "4f9f869d388d0002",
+     "exit_node": "508d162c650d0002",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1624.06,
+     "length_m": 40.48,
+     "game_distance_m": 769.5
+    },
+    {
+     "kind": "road",
+     "uid": "4f9f8663aa0d0000",
+     "entry_node": "508d162c650d0002",
+     "exit_node": "4f9f8661e78d0002",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1664.54,
+     "length_m": 177.05,
+     "game_distance_m": 3364.75
+    },
+    {
+     "kind": "prefab",
+     "uid": "508cf93db00d0000",
+     "entry_node": "4f9f8661e78d0002",
+     "exit_node": "508cf93c790d0003",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1841.59,
+     "length_m": 16.45,
+     "game_distance_m": 285
+    },
+    {
+     "kind": "road",
+     "uid": "0128769892460072",
+     "entry_node": "508cf93c790d0003",
+     "exit_node": "011e50c209c5014e",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 1858.04,
+     "length_m": 268.45,
+     "game_distance_m": 5126.8
+    },
+    {
+     "kind": "road",
+     "uid": "011f0ce37ab502a9",
+     "entry_node": "011e50c209c5014e",
+     "exit_node": "011f0ce38a0502a8",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 2126.49,
+     "length_m": 279.63,
+     "game_distance_m": 5345.19
+    },
+    {
+     "kind": "road",
+     "uid": "011e50d91b650152",
+     "entry_node": "011f0ce38a0502a8",
+     "exit_node": "011e50d9c4850151",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 2406.11,
+     "length_m": 258.27,
+     "game_distance_m": 4925.08
+    },
+    {
+     "kind": "road",
+     "uid": "011f0c62af1502a4",
+     "entry_node": "011e50d9c4850151",
+     "exit_node": "02ad66ce4d460119",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 2664.39,
+     "length_m": 297.64,
+     "game_distance_m": 5679.73
+    },
+    {
+     "kind": "road",
+     "uid": "56dd4b4c5fa70001",
+     "entry_node": "02ad66ce4d460119",
+     "exit_node": "56dd4b4ca7270000",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 2962.03,
+     "length_m": 37.48,
+     "game_distance_m": 712.23
+    },
+    {
+     "kind": "road",
+     "uid": "55b668df2d270001",
+     "entry_node": "56dd4b4ca7270000",
+     "exit_node": "55b668de11270000",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 2999.52,
+     "length_m": 241.69,
+     "game_distance_m": 4601.6
+    },
+    {
+     "kind": "road",
+     "uid": "02ad66ce8ca6011a",
+     "entry_node": "55b668de11270000",
+     "exit_node": "55b667bd01a70003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3241.2,
+     "length_m": 53.53,
+     "game_distance_m": 1017.27
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b667bfca270001",
+     "entry_node": "55b667bd01a70003",
+     "exit_node": "02ad676f7df60237",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3294.74,
+     "length_m": 86.5,
+     "game_distance_m": 1801.97
+    },
+    {
+     "kind": "road",
+     "uid": "02ad676f01860238",
+     "entry_node": "02ad676f7df60237",
+     "exit_node": "02ad676e1d360235",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3381.23,
+     "length_m": 201.63,
+     "game_distance_m": 3831.35
+    },
+    {
+     "kind": "road",
+     "uid": "02ad9f0193f6017f",
+     "entry_node": "02ad676e1d360235",
+     "exit_node": "55b68bf7d5270002",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3582.86,
+     "length_m": 88.51,
+     "game_distance_m": 1684.35
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b68bf4cca70001",
+     "entry_node": "55b68bf7d5270002",
+     "exit_node": "02ad676a00d60233",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3671.37,
+     "length_m": 37.5,
+     "game_distance_m": 712.5
+    },
+    {
+     "kind": "road",
+     "uid": "02ad676a03060234",
+     "entry_node": "02ad676a00d60233",
+     "exit_node": "0114f9ca28550042",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3708.87,
+     "length_m": 113.29,
+     "game_distance_m": 2154.67
+    },
+    {
+     "kind": "road",
+     "uid": "02aeda9c1dd60548",
+     "entry_node": "0114f9ca28550042",
+     "exit_node": "55b6b852a3a70003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3822.16,
+     "length_m": 98.86,
+     "game_distance_m": 1881.4
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b6b852f3270001",
+     "entry_node": "55b6b852a3a70003",
+     "exit_node": "02be77862576023b",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3921.01,
+     "length_m": 72,
+     "game_distance_m": 1480.12
+    },
+    {
+     "kind": "road",
+     "uid": "0114fecd7d350096",
+     "entry_node": "02be77862576023b",
+     "exit_node": "55b6bc8ecba70003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 3993.02,
+     "length_m": 65.34,
+     "game_distance_m": 196.23
+    },
+    {
+     "kind": "prefab",
+     "uid": "55b6bc8f68a70001",
+     "entry_node": "55b6bc8ecba70003",
+     "exit_node": "01174ffee745007a",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4058.36,
+     "length_m": 72,
+     "game_distance_m": 233.32
+    },
+    {
+     "kind": "road",
+     "uid": "026272346175008a",
+     "entry_node": "01174ffee745007a",
+     "exit_node": "55bba26f73270003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4130.36,
+     "length_m": 38.72,
+     "game_distance_m": 116.34
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bba26fcaa70001",
+     "entry_node": "55bba26f73270003",
+     "exit_node": "026272341e75008b",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4169.08,
+     "length_m": 20.11,
+     "game_distance_m": 60.33
+    },
+    {
+     "kind": "road",
+     "uid": "026222e99c1500bc",
+     "entry_node": "026272341e75008b",
+     "exit_node": "55bbadb265a70003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4189.19,
+     "length_m": 18.06,
+     "game_distance_m": 54.26
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bbadb3e1270000",
+     "entry_node": "55bbadb265a70003",
+     "exit_node": "011501998ea500d4",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4207.25,
+     "length_m": 37.5,
+     "game_distance_m": 112.5
+    },
+    {
+     "kind": "road",
+     "uid": "0262244db5050140",
+     "entry_node": "011501998ea500d4",
+     "exit_node": "0262244d92f50141",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4244.75,
+     "length_m": 84.58,
+     "game_distance_m": 255.15
+    },
+    {
+     "kind": "road",
+     "uid": "0114ff4c91e500a7",
+     "entry_node": "0262244d92f50141",
+     "exit_node": "595218e345270003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4329.33,
+     "length_m": 63.59,
+     "game_distance_m": 190.78
+    },
+    {
+     "kind": "prefab",
+     "uid": "595218e1b5270001",
+     "entry_node": "595218e345270003",
+     "exit_node": "026239f6e5450895",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4392.92,
+     "length_m": 20.11,
+     "game_distance_m": 60.33
+    },
+    {
+     "kind": "road",
+     "uid": "026239f62f150893",
+     "entry_node": "026239f6e5450895",
+     "exit_node": "59521552ae270003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4413.03,
+     "length_m": 57.31,
+     "game_distance_m": 171.94
+    },
+    {
+     "kind": "prefab",
+     "uid": "59521553ce270001",
+     "entry_node": "59521552ae270003",
+     "exit_node": "0114ff4950a500a4",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4470.34,
+     "length_m": 20.11,
+     "game_distance_m": 60.33
+    },
+    {
+     "kind": "road",
+     "uid": "011501badcb500e1",
+     "entry_node": "0114ff4950a500a4",
+     "exit_node": "55bbaaf814a70008",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4490.45,
+     "length_m": 58.17,
+     "game_distance_m": 174.52
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bbaafb3aa70006",
+     "entry_node": "55bbaaf814a70008",
+     "exit_node": "01174cfa1415002a",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4548.62,
+     "length_m": 37.5,
+     "game_distance_m": 112.5
+    },
+    {
+     "kind": "road",
+     "uid": "02fdf5da96960001",
+     "entry_node": "01174cfa1415002a",
+     "exit_node": "55bba375efa70003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4586.12,
+     "length_m": 74.67,
+     "game_distance_m": 225.31
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bba37739a70000",
+     "entry_node": "55bba375efa70003",
+     "exit_node": "55bbb9a29b270002",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4660.79,
+     "length_m": 20.11,
+     "game_distance_m": 60.33
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bbb9a071a70000",
+     "entry_node": "55bbb9a29b270002",
+     "exit_node": "0115025a8f6500ea",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4680.9,
+     "length_m": 37.5,
+     "game_distance_m": 112.5
+    },
+    {
+     "kind": "road",
+     "uid": "02c1532602060184",
+     "entry_node": "0115025a8f6500ea",
+     "exit_node": "55bba55309270003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4718.4,
+     "length_m": 40.47,
+     "game_distance_m": 121.41
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bba550e9a70000",
+     "entry_node": "55bba55309270003",
+     "exit_node": "02c1532321d60181",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4758.87,
+     "length_m": 20.11,
+     "game_distance_m": 60.33
+    },
+    {
+     "kind": "road",
+     "uid": "0114fa6e25c50053",
+     "entry_node": "02c1532321d60181",
+     "exit_node": "55bbb74bd2270003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4778.98,
+     "length_m": 31.72,
+     "game_distance_m": 95.16
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bbb74b63270001",
+     "entry_node": "55bbb74bd2270003",
+     "exit_node": "011502cbcde500f2",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4810.7,
+     "length_m": 37.5,
+     "game_distance_m": 112.5
+    },
+    {
+     "kind": "road",
+     "uid": "01174f0a9b15005f",
+     "entry_node": "011502cbcde500f2",
+     "exit_node": "55bba5a22fa70003",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4848.2,
+     "length_m": 40.4,
+     "game_distance_m": 121.21
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bba5a041270000",
+     "entry_node": "55bba5a22fa70003",
+     "exit_node": "01174f0b20450060",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4888.6,
+     "length_m": 20.11,
+     "game_distance_m": 60.33
+    },
+    {
+     "kind": "road",
+     "uid": "0115576e46d50033",
+     "entry_node": "01174f0b20450060",
+     "exit_node": "55bbb26666a70002",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4908.71,
+     "length_m": 44.09,
+     "game_distance_m": 132.49
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bbb26785a70000",
+     "entry_node": "55bbb26666a70002",
+     "exit_node": "55bbb266dea70003",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4952.8,
+     "length_m": 26.52,
+     "game_distance_m": 106.48
+    },
+    {
+     "kind": "road",
+     "uid": "011904ef7cc50083",
+     "entry_node": "55bbb266dea70003",
+     "exit_node": "011904ef57a50085",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4979.32,
+     "length_m": 16.82,
+     "game_distance_m": 50.5
+    },
+    {
+     "kind": "road",
+     "uid": "02bebdb4a0860bd2",
+     "entry_node": "011904ef57a50085",
+     "exit_node": "02ff11a3e5660000",
+     "forward": true,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 4996.14,
+     "length_m": 18.58,
+     "game_distance_m": 57.62
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bbbd25cea70000",
+     "entry_node": "02ff11a3e5660000",
+     "exit_node": "55bbbd27e8a70002",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 5014.72,
+     "length_m": 26.52,
+     "game_distance_m": 106.48
+    },
+    {
+     "kind": "prefab",
+     "uid": "55bbae853e270000",
+     "entry_node": "55bbbd27e8a70002",
+     "exit_node": "55bbae877ca70002",
+     "forward": null,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 5041.24,
+     "length_m": 26.52,
+     "game_distance_m": 105.14
+    },
+    {
+     "kind": "road",
+     "uid": "035671b631c60001",
+     "entry_node": "55bbae877ca70002",
+     "exit_node": "03566b9d43f60002",
+     "forward": false,
+     "exit_curves": [],
+     "lanes_ok": [],
+     "s_start_m": 5067.75,
+     "length_m": 51.25,
+     "game_distance_m": 156.09
+    }
+   ],
+   "polyline": [
+    [
+     -1962.39,
+     27568.05,
+     17.88
+    ],
+    [
+     -1944.28,
+     27592.24,
+     16.71
+    ],
+    [
+     -1893.55,
+     27610.44,
+     15.23
+    ],
+    [
+     -1862.38,
+     27606.95,
+     13.82
+    ],
+    [
+     -1847.73,
+     27581.66,
+     13.08
+    ],
+    [
+     -1848.3,
+     27541.44,
+     13.08
+    ],
+    [
+     -1855.48,
+     27502.99,
+     13.08
+    ],
+    [
+     -1858.27,
+     27471.77,
+     13.08
+    ],
+    [
+     -1859.77,
+     27444.55,
+     13.08
+    ],
+    [
+     -1871.61,
+     27406.11,
+     13.08
+    ],
+    [
+     -1921.09,
+     27376.34,
+     15.64
+    ],
+    [
+     -1969.64,
+     27419.31,
+     18.45
+    ],
+    [
+     -1950.62,
+     27478.74,
+     20.27
+    ],
+    [
+     -1899.86,
+     27489.87,
+     21.04
+    ],
+    [
+     -1874.56,
+     27483.63,
+     21.08
+    ],
+    [
+     -1791.86,
+     27458.71,
+     21.08
+    ],
+    [
+     -1750.41,
+     27449.28,
+     21.08
+    ],
+    [
+     -1715.59,
+     27441.65,
+     21.08
+    ],
+    [
+     -1699.5,
+     27438.4,
+     21.08
+    ],
+    [
+     -1631.48,
+     27427.84,
+     21.08
+    ],
+    [
+     -1622.36,
+     27424.45,
+     21.04
+    ],
+    [
+     -1609.47,
+     27413.13,
+     21.12
+    ],
+    [
+     -1604.57,
+     27403.3,
+     21.08
+    ],
+    [
+     -1594.11,
+     27392.18,
+     21.08
+    ],
+    [
+     -1579.45,
+     27386.02,
+     21.08
+    ],
+    [
+     -1562.02,
+     27385.45,
+     21.08
+    ],
+    [
+     -1546.91,
+     27390.36,
+     21.08
+    ],
+    [
+     -1533.79,
+     27402.11,
+     21.08
+    ],
+    [
+     -1527.16,
+     27415.87,
+     21.08
+    ],
+    [
+     -1525.78,
+     27432.75,
+     21.08
+    ],
+    [
+     -1530.48,
+     27447.29,
+     21.08
+    ],
+    [
+     -1536.79,
+     27456.12,
+     21.08
+    ],
+    [
+     -1549.23,
+     27466.03,
+     21.08
+    ],
+    [
+     -1567.17,
+     27471.37,
+     21.08
+    ],
+    [
+     -1583.04,
+     27470.43,
+     21.08
+    ],
+    [
+     -1597.25,
+     27463.29,
+     21.08
+    ],
+    [
+     -1604.2,
+     27456.18,
+     21.08
+    ],
+    [
+     -1619.55,
+     27448.53,
+     21.08
+    ],
+    [
+     -1643.74,
+     27444.17,
+     21.08
+    ],
+    [
+     -1691.09,
+     27451.87,
+     21.08
+    ],
+    [
+     -1709.62,
+     27455.68,
+     21.08
+    ],
+    [
+     -1748.96,
+     27464.52,
+     21.08
+    ],
+    [
+     -1788.42,
+     27473.63,
+     21.08
+    ],
+    [
+     -1869.43,
+     27497.99,
+     21.08
+    ],
+    [
+     -1918.09,
+     27517.14,
+     20.2
+    ],
+    [
+     -1955.06,
+     27533.61,
+     18.78
+    ],
+    [
+     -2098.44,
+     27619.07,
+     13.44
+    ],
+    [
+     -2126.56,
+     27648.19,
+     12.02
+    ],
+    [
+     -2247.19,
+     27777.78,
+     9.17
+    ],
+    [
+     -2262.31,
+     27784.25,
+     9.21
+    ],
+    [
+     -2466.06,
+     27959.05,
+     10
+    ],
+    [
+     -2736.02,
+     28031.91,
+     10
+    ],
+    [
+     -2994.01,
+     28019.7,
+     10
+    ],
+    [
+     -3276.82,
+     27926.91,
+     10
+    ],
+    [
+     -3309.38,
+     27908.33,
+     10
+    ],
+    [
+     -3504.05,
+     27765.1,
+     10.04
+    ],
+    [
+     -3542,
+     27727.34,
+     10.05
+    ],
+    [
+     -3601.54,
+     27664.59,
+     10.05
+    ],
+    [
+     -3740.14,
+     27518.16,
+     10.06
+    ],
+    [
+     -3804.57,
+     27457.47,
+     7.68
+    ],
+    [
+     -3834.12,
+     27434.39,
+     7.68
+    ],
+    [
+     -3928.08,
+     27371.11,
+     6.73
+    ],
+    [
+     -4018.45,
+     27331.02,
+     5.95
+    ],
+    [
+     -4086.92,
+     27308.77,
+     5.95
+    ],
+    [
+     -4150.26,
+     27292.7,
+     4.5
+    ],
+    [
+     -4220.68,
+     27277.73,
+     4.5
+    ],
+    [
+     -4258.89,
+     27271.44,
+     4.48
+    ],
+    [
+     -4278.99,
+     27270.73,
+     4.48
+    ],
+    [
+     -4297.04,
+     27271.29,
+     4
+    ],
+    [
+     -4334.4,
+     27274.56,
+     4
+    ],
+    [
+     -4415.74,
+     27297.72,
+     4
+    ],
+    [
+     -4472.9,
+     27325.6,
+     4
+    ],
+    [
+     -4490.97,
+     27334.41,
+     4
+    ],
+    [
+     -4542.48,
+     27359.54,
+     4
+    ],
+    [
+     -4560.56,
+     27368.36,
+     4
+    ],
+    [
+     -4612.84,
+     27393.86,
+     4
+    ],
+    [
+     -4646.55,
+     27410.3,
+     4
+    ],
+    [
+     -4704.54,
+     27457.33,
+     4
+    ],
+    [
+     -4718.26,
+     27472.04,
+     4
+    ],
+    [
+     -4743.83,
+     27499.46,
+     4
+    ],
+    [
+     -4771.43,
+     27529.06,
+     4
+    ],
+    [
+     -4785.15,
+     27543.77,
+     4
+    ],
+    [
+     -4806.78,
+     27566.96,
+     4
+    ],
+    [
+     -4832.36,
+     27594.39,
+     4
+    ],
+    [
+     -4858.96,
+     27624.79,
+     4
+    ],
+    [
+     -4871.88,
+     27640.2,
+     4
+    ],
+    [
+     -4897.33,
+     27676.21,
+     4
+    ],
+    [
+     -4922.82,
+     27683.52,
+     4
+    ],
+    [
+     -4937.48,
+     27675.27,
+     3.49
+    ],
+    [
+     -4955.91,
+     27672.88,
+     2.94
+    ],
+    [
+     -4980.32,
+     27662.52,
+     2.94
+    ],
+    [
+     -4969.96,
+     27638.11,
+     2.94
+    ],
+    [
+     -4932.09,
+     27603.58,
+     2.95
+    ]
+   ]
+  }
+ },
+ "mismatch": [
+  {
+   "name": "roundabout inner lane: the route's exit only from the outer lane, the ring prefabs before it on the route",
+   "route": "2",
+   "from": [
+    -1555.47,
+    27389.41,
+    21.1,
+    0.36826,
+    "03:13:29.4"
+   ],
+   "prefab": "55b1418e90a70000",
+   "lanes_ok": [
+    1
+   ],
+   "lane": 0,
+   "none_at": [
+    "4fc8abdbf40d0001",
+    "55b136dcb4a70001",
+    "55b1407525a70000",
+    "4fc8b915020d0000",
+    "4fc8b9146f0d0003",
+    "55b140e0c1270000"
+   ]
+  }
+ ]
+}
