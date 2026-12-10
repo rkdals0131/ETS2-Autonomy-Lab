@@ -97,6 +97,33 @@ TEST(EgoSweep,ACurveIntoTheLaneBesideIsNotACrossing) {
     EXPECT_GT(n[pr::Space::Junction],0);
 }
 
+// Prefab 55b13bd36c270000 (2026-12-10 03:09) in the own lane's frame (its curve 4 from x 58, metres left of the
+// lane's line): the truck's curves 3-4-5, the north curves 6-7 into the left lane and 0 on in it, and the north
+// curves 1-2 into the truck's own lane (curve 2 ends where curve 5 starts). The left lane's curves are beside the
+// truck; the curves into its own lane are a merge into its path, a conflict.
+TEST(EgoSweep,ACurveIntoTheOwnLaneIsAConflict) {
+    Case c;
+    c.scene=pr::SceneSpace{};
+    using Line=std::vector<std::array<double,2>>;
+    const auto at=[](Line l) {for(auto& q:l) q[0]+=58;return l;};
+    const Line own3=at({{-1.44,-.42},{0,0}}),own4=at({{0,0},{1.93,.46},{3.88,.73},{5.87,.85},{7.88,.84},{9.88,.70},{11.88,.50},{13.85,.22}}),
+               own5=at({{13.85,.22},{15.33,0}});
+    const Line beside6=at({{2,9.6},{3.25,8.77}}),beside7=at({{3.25,8.77},{4.71,7.87},{6.24,7.09},{7.84,6.42},{9.48,5.84},{11.14,5.35},{12.82,4.97},{14.52,4.67}}),
+               beside0=at({{14.52,4.67},{16,4.45}});
+    const Line merge1=at({{-.49,5.85},{.76,5.02}}),merge2=at({{.76,5.02},{2.46,3.98},{4.24,3.06},{6.09,2.27},{7.99,1.59},{9.91,1.02},{11.88,.57},{13.85,.22}});
+    const auto spaces=[&](std::vector<Line> lines) {
+        c.scene.junction=std::move(lines);
+        std::map<pr::Space,int> n;
+        for(const auto& st:c.sweep().stations) ++n[st.space];
+        return n;
+    };
+    auto n=spaces({own3,own4,own5,beside6,beside7,beside0});
+    EXPECT_GT(n[pr::Space::SameWay],0);
+    EXPECT_EQ(n[pr::Space::Junction],0);
+    n=spaces({own3,own4,own5,beside6,beside7,beside0,merge1,merge2});
+    EXPECT_GT(n[pr::Space::Junction],0);
+}
+
 TEST(Predict,MovingStandingParkedYielding) {
     std::vector<pr::Actor> actors;
     auto a=[](uint64_t id,double x,double y,double yaw,double speed,uint8_t kind=pr::VehicleKind) {

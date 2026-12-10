@@ -15,14 +15,14 @@
 //             parallel to the own lane, with the own lane on its other side)
 //   SameWay   beyond a "lane" line between two lanes of one direction (as above), inside the band
 //             of a side lane given (SceneSpace::side_lanes), or inside the band of a junction curve of the
-//             same direction: outside the own lane's band on one side only (it may end in the band), its
-//             heading at its last point within aligned_deg (30 deg) of the own lane's or leading into such a
-//             curve or one of the own lane's (its traffic leaves
-//             the junction the truck's way, beside it or into its lane)
+//             same direction: its points out of the own lane's band on one side only, its last point outside
+//             the band with its heading there within aligned_deg (30 deg) of the own lane's, or leading into
+//             such a curve (its traffic leaves the junction the truck's way in the lane beside)
 //   Junction  inside the band (junction_half_m, 2.25 m) of another junction curve (one that crosses the
-//             own lane; it wins over a curve of the same direction). The curves that run with the own lane (60 % of
-//             their points within its band) and the branches of its own entry (first point within 1 m of
-//             its centre, heading within 30 deg) are its own.
+//             own lane, or one that comes into its band from outside and ends there: a merge into the own
+//             path; it wins over a curve of the same direction). The curves that run with the own lane (their
+//             first point and 60 % of their points within its band) and the branches of its own entry (first
+//             point within 1 m of its centre, heading within 30 deg) are its own.
 //   OffRoad   none of these (a trailer cutting a corner over the kerb)
 //   Unknown   no scene lines at all
 // The station's space is that of its farthest point in someone else's space (SameWay, Oncoming,
