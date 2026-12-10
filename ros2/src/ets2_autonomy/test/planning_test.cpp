@@ -1223,3 +1223,17 @@ TEST(LaneChange,NoStartIntoALanePointingAway) {
     e=r.update(1,now,true,true,false,[&](int) {return pointing;},gap);
     EXPECT_TRUE(e.start);
 }
+
+// Sim kassel l0 seed 1 with a car standing on the motorway (t 49): the left lane missed the route's exit 600 m on
+// (a route_lane_mismatch the followed lane had not), and route_allows over 1500 m kept the truck behind the car to the
+// end. Passing it takes two changes of at least 20 m each and the lead's 8 m: a miss 580 m on lies past the change back,
+// one 20 m on does not.
+TEST(BehaviorTree,StandingLeadPassesThroughALaneThatLeavesTheRouteLater) {
+    StandingLeadPlanner far(true,false,"motorway",0);
+    far.c.w.left->route_needs.push_back({880,{1},0});
+    EXPECT_EQ(far.run(0,9),"overtake possible: signal left to confirm");
+    StandingLeadPlanner near(true,false,"motorway",0);
+    near.c.w.left->route_needs.push_back({320,{1},0});
+    EXPECT_EQ(near.run(0,9),"keep lane");
+    EXPECT_EQ(near.c.standing.failed,"left: route; right: keep right road");
+}

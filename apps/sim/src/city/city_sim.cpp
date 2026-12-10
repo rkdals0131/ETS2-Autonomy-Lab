@@ -1348,8 +1348,11 @@ void CitySim::plan_tick() {
                                         {"stop_distance_m",std::isfinite(stop.distance_m)?round_to(stop.distance_m,.1):-1.0},{"speed_kmh",round_to(v_*3.6,.1)}}.dump()<<"\n";
     }
     P.last_decision=c.decision;
-    // The planner's debug record (planner_debug.hpp) on ticks with a junction watched (planner_debug option).
-    if(log_ && log_->planner_debug.is_open() && (c.yield_stop.junction || c.yield_other.junction)) {
+    // The planner's debug record (planner_debug.hpp) on ticks with a junction watched, a lead below
+    // acc_leads::lead_moving_mps or a lane change under way (planner_debug option).
+    const bool debug_tick=c.yield_stop.junction || c.yield_other.junction || (w.lead && w.lead_speed<acc_leads::lead_moving_mps)
+                          || c.fsm.state()!=planning::LaneChangeFsm::Idle;
+    if(log_ && log_->planner_debug.is_open() && debug_tick) {
         auto record=planning::debug::planner_debug(c);
         record["sim_t"]=round_to(t_,.01);
         log_->planner_debug<<record.dump()<<"\n";

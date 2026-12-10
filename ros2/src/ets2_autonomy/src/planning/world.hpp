@@ -509,12 +509,17 @@ inline std::string lane_along_problem(const World& w,const LanePath& target,int 
 // toward a lane beside the followed one for the 63 m change that merged into it at about 90 m, and
 // withdrew it 1.6 s later. "" when the lane stays one lane over, else why ("that lane merges with this
 // one within 148 m").
-inline std::string lane_beside_problem(const World& w,const LanePath& target,int side,int changes,double beyond_m,double a_max=.9,double t_min=4) {
-    if(!w.lane || w.lane->points.size()<2 || target.points.size()<2 || side==0) return "";
+// The manoeuvre's length along target: changes lane changes of the merge's length from the truck plus beyond_m.
+inline double lane_beside_length(const World& w,const LanePath& target,int changes,double beyond_m,double a_max=.9,double t_min=4) {
     const auto p=target.project(w.x,w.y);
     const double heading_error=std::remainder(w.yaw-target.heading(p.s),2*std::numbers::pi);
     const auto merge=LaneMerge::start(p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min);
-    const double length=std::max(1,changes)*merge.length+(std::isfinite(beyond_m)?std::max(0.0,beyond_m):0.0);
+    return std::max(1,changes)*merge.length+(std::isfinite(beyond_m)?std::max(0.0,beyond_m):0.0);
+}
+inline std::string lane_beside_problem(const World& w,const LanePath& target,int side,int changes,double beyond_m,double a_max=.9,double t_min=4) {
+    if(!w.lane || w.lane->points.size()<2 || target.points.size()<2 || side==0) return "";
+    const auto p=target.project(w.x,w.y);
+    const double length=lane_beside_length(w,target,changes,beyond_m,a_max,t_min);
     const auto along=lane_beside(*w.lane,target,p.s,length,side);   // never into a lane that leaves (S48: lane_along takes one)
     if(along==LaneAlong::Beside) return "";
     char text[96];

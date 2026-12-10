@@ -115,24 +115,35 @@ bool lead_in_queue(const World& w) {return lead_queued(w,prediction::PredictSett
 int standing_lead_side(Context& c,double route_range) {
     auto& h=c.standing;const auto& w=c.w;
     if(std::isfinite(h.last) && w.t-h.last>.5) h.since=NAN;
-    h.last=w.t;
+    h.last=w.t;h.failed.clear();
     const auto state=c.fsm.state();
     const bool ours=c.active_reason=="standing lead" && (state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap || state==LaneChangeFsm::Execute);
     if(ours && state==LaneChangeFsm::Execute) return c.fsm.side();
-    const bool still=w.acc && w.lead && w.lead_gap<c.slow.range_m && w.lead_speed<acc_leads::lead_moving_mps;
-    if(!still) {h.since=NAN;return 0;}
+    const char* not_still=!w.acc?"acc off":!w.lead?"no lead":!(w.lead_gap<c.slow.range_m)?"lead beyond range":
+                          !(w.lead_speed<acc_leads::lead_moving_mps)?"lead moving":nullptr;
+    if(not_still) {h.since=NAN;h.failed=not_still;return 0;}
     if(std::isnan(h.since)) h.since=w.t;
-    if(w.t-h.since<c.slow.hold_s || lead_in_queue(w)) return 0;
-    const auto usable=[&](int side) {
+    if(w.t-h.since<c.slow.hold_s) {h.failed="hold";return 0;}
+    if(lead_in_queue(w)) {h.failed="queue";return 0;}
+    // Why a side is not taken, "" when it is.
+    const auto problem=[&](int side)->std::string {
         const auto& lane=w.side(side);
-        if(!lane || lane->points.size()<2 || !w.lane || w.lane->points.size()<2) return false;
+        if(!lane || lane->points.size()<2 || !w.lane || w.lane->points.size()<2) return "no lane";
         // Same direction as the followed lane where the truck is: never into a lane the other way.
         const double along=std::cos(lane->heading(lane->project(w.x,w.y).s)-w.lane->heading(w.lane->project(w.x,w.y).s));
-        return along>0 && lane_beside_problem(w,*lane,side,2,w.lead_gap).empty() && route_allows(w,side,route_range);
+        if(!(along>0)) return "other direction";
+        if(auto beside=lane_beside_problem(w,*lane,side,2,w.lead_gap);!beside.empty()) return beside;
+        // The route only up to the change back past the lead: a lane that leaves the route farther on is passed through.
+        if(!route_allows(w,side,std::min(route_range,lane_beside_length(w,*lane,2,w.lead_gap)))) return "route";
+        return "";
     };
-    if(ours && usable(c.fsm.side())) return c.fsm.side();
-    if(usable(-1)) return -1;
-    if(!keep_right_road(w) && usable(1)) return 1;
+    if(ours && problem(c.fsm.side()).empty()) return c.fsm.side();
+    const auto left=problem(-1);
+    if(left.empty()) return -1;
+    const bool keep_right=keep_right_road(w);
+    const auto right=keep_right?std::string("keep right road"):problem(1);
+    if(right.empty()) return 1;
+    h.failed="left: "+left+"; right: "+right;
     return 0;
 }
 

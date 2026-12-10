@@ -112,6 +112,7 @@ nlohmann::json planner_debug(const Context& c) {
     const auto& w=c.w;
     nlohmann::json out={{"t",num(w.t,2)},{"speed",num(w.speed,2)},{"path_s",w.lane?num(w.path_s,2):nlohmann::json(nullptr)},
                         {"acc",w.acc},{"lcc",w.lcc},{"set_speed",num(w.set_speed,2)}};
+    if(w.lead) out["lead"]={{"id",w.lead_id},{"gap_m",num(w.lead_gap,1)},{"speed",num(w.lead_speed,2)}};
     if(w.lane) {
         nlohmann::json lane={{"path_id",w.lane->path_id},{"revision",w.lane->revision},{"start_s",num(w.lane->start_s,2)}};
         if(!w.lane_end_reason.empty()) lane["end_reason"]=w.lane_end_reason;
@@ -261,6 +262,10 @@ nlohmann::json planner_debug(const Context& c) {
     // Why KeepRightReady did not hold this tick: its failed condition, or "not reached" (a branch above won).
     if(c.keep_right.last!=w.t) change["keep_right_failed"]="not reached";
     else if(!c.keep_right.failed.empty()) change["keep_right_failed"]=c.keep_right.failed;
+    // StandingLead the same: how long the lead has stood, and why it did not hold this tick.
+    if(std::isfinite(c.standing.since)) change["standing_lead_s"]=num(w.t-c.standing.since,1);
+    if(c.standing.last!=w.t) change["standing_lead_failed"]="not reached";
+    else if(!c.standing.failed.empty()) change["standing_lead_failed"]=c.standing.failed;
     if(c.junction_side) change["junction_signal"]=c.junction_side;
     if(c.policy!="off") change["policy"]={{"mode",c.policy},{"side",c.policy_side},{"ready",c.policy_ready}};
     out["lane_change"]=std::move(change);

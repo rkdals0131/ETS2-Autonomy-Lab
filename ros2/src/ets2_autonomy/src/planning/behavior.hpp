@@ -52,9 +52,9 @@ struct Context {
     // Back to the right lane after overtaking (KeepRightReady); the policy is overtake_policy's.
     KeepRight keep_right;
     // Past a lead that stands or crawls (StandingLead, standing_lead_side): since when the lead has been below
-    // acc_leads::lead_moving_mps, the last tick the node was reached (a gap restarts it); the policy is
-    // overtake_policy's.
-    struct Standing {double since=NAN,last=NAN;} standing;
+    // acc_leads::lead_moving_mps, the last tick the node was reached (a gap restarts it), the condition that failed
+    // at that tick ("" when it held); the policy is overtake_policy's.
+    struct Standing {double since=NAN,last=NAN;std::string failed;} standing;
     // Barriers (barrier_stop.hpp) and the route's end (destination_stop.hpp), as the lights:
     // the settings, this tick's decision (the BarrierStop and DestinationStop nodes) and whether
     // the planner acts on it (barriers, destination_stop), else it only shows it.
@@ -199,7 +199,8 @@ bool keep_right_ready(Context& c,double route_range);
 // acc_leads::lead_moving_mps (standing or crawling) continuously for SlowLead's hold_s, not in a queue at a stop
 // (lead_queued, with the predictor's held_gap_m between queued vehicles), into a same-direction lane beside that
 // stays one lane over for the change, the lead's gap and the change back (lane_beside_problem, as LaneFree) and that
-// the route allows (route_allows within route_range). The gap is not asked for: standing, the truck signals and the
+// the route allows up to the change back (route_allows within that manoeuvre's length, at most route_range). The
+// gap is not asked for: standing, the truck signals and the
 // state machine waits for it in WaitGap. The left lane first; the right one only where keep right does not apply
 // (keep_right_road: in towns, off motorways). Its own change keeps its side through Signal, WaitGap and Execute.
 int standing_lead_side(Context& c,double route_range);
