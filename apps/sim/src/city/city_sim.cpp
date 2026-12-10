@@ -22,6 +22,7 @@
 #include "control/turn_signal.hpp"
 #include "control/virtual_eps.hpp"
 #include "planning/behavior.hpp"
+#include "planning/lane_files.hpp"
 #include "planning/mppi_scene.hpp"
 #include "planning/planner_debug.hpp"
 #include <nlohmann/json.hpp>
@@ -159,6 +160,9 @@ struct CitySim::Planner {
     std::string lane_problem;
     std::string last_decision;
     std::string lane_stamp;            // sizes and times of the lane files last parsed
+    // The planner's three lane files as last parsed, whether parsed yet, drive_speed's lane in use they were last
+    // read for, and the file the world's lane comes from (planning/lane_files.hpp).
+    planning::LaneFiles lane_files;bool lanes_read=false;std::pair<long long,int> lanes_read_for{0,0};int lane_followed=0;
     std::string ego_stamp;             // drive_speed's lane file, the same
     // ---- lateral "drive": drive_speed's lateral state (gt_drive_node.cpp's session variables).
     std::unique_ptr<::LaneSource> files;               // the provider's three files, parsed once per version
@@ -170,9 +174,9 @@ struct CitySim::Planner {
     double last_stop_s=NAN;                            // the stop line in force last frame (provider s, NaN none)
     LccState lcc;std::optional<LaneMerge> merge;
     LaneChangeRequest lane_change;
-    // An external trajectory drives: the truck's offset from the target lane when the change started and whether
-    // the lane in use was kept on the target although the truck was off it (one decisions line per change).
-    double change_start_offset=0;bool change_kept=false;
+    // An external trajectory drives: the lane in use kept although the truck was off it (its path, one decisions
+    // line each; 0 none).
+    long long kept_path=0;
     TurnSignalControl turn_signals;int game_lever=0;   // the game's lever, toggled by turn_signals' presses
     uint32_t presses_left=0,presses_right=0;
     int wanted=0;                                      // the planner's turn signal request (-2..2), current
@@ -535,7 +539,7 @@ void CitySim::lateral_frame() {
     if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"},{"why",change.withdrawn_waiting}}.dump()<<"\n";
     if(change.start) {
         P.merge=planned;P.lane=std::move(*target);P.lane_side=P.lane_change.changing;
-        P.change_start_offset=to.offset;P.change_kept=false;
+        P.kept_path=0;
         ++metrics_.lateral.changes_started;
         if(log_) {
             nlohmann::json e{{"t",round_to(t_,.01)},{"event","lane change start"},{"side",P.lane_change.changing},{"length_m",round_to(P.merge->length,.1)},
@@ -600,30 +604,33 @@ void CitySim::lateral_frame() {
         P.limits=P.limit_source.events(P.files->file(P.lane_side),P.lane->path_id);
         P.start_limit=P.limit_source.start_limit(P.lane->path_id);
     }
-    // An external trajectory: the lane the truck is in (it may have left the lane in use sideways), the
-    // trajectory as that lane's offset reference in place of the merge's. While the planner's lane change is
-    // under way the lane in use stays its target (as for the stack) as long as the truck is between the lane
-    // it left and the target; off that band the truck's own lane is taken.
+    // An external trajectory: its path as the lane in use's offset reference in place of the merge's, as drive_speed's
+    // mppi_drive. A truck off the lane in use sideways keeps that lane (a lane change's target from its start), so the
+    // trajectory's lane branch leads back to it; it takes the lane it is in only where the lane in use ends under the
+    // truck (lane_ends_under). No driver steers here.
     const bool traj=policy_ && traj_.ready();
     if(traj && P.lane) {
         const auto p=P.lane->project(x_,y_,std::max(0.0,P.lane->progress-30),P.lane->progress+100);
         if(p.d>P.lane->width/2) {
             const double offset=P.lane->offset(x_,y_,p.s);
-            if(keeps_change_target(offset,P.lane_change.changing,P.change_start_offset,P.lane->width)) {
-                if(!P.change_kept && log_)
-                    log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane kept for the lane change"},{"side",P.lane_change.changing},
-                                                     {"offset_m",round_to(offset,.01)},{"start_offset_m",round_to(P.change_start_offset,.01)}}.dump()<<"\n";
-                if(!P.change_kept) ++metrics_.lateral.changes_kept;
-                P.change_kept=true;
+            const int left_to=offset>0?-1:1;
+            const bool ends=lane_ends_under(*P.lane,p.s,p.s+ego_front,left_to,[&](double provider) {return P.turns?P.turns->lane_s(*P.lane,provider):provider-P.lane->start_s;});
+            if(!ends) {
+                if(P.kept_path!=P.lane->path_id) {
+                    if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event",P.lane_change.changing?"lane kept for the lane change":"lane kept without a lane change"},
+                                                             {"side",left_to},{"changing",P.lane_change.changing},{"path_id",P.lane->path_id},{"offset_m",round_to(offset,.01)}}.dump()<<"\n";
+                    ++(P.lane_change.changing?metrics_.lateral.changes_kept:metrics_.lateral.lanes_kept);
+                }
+                P.kept_path=P.lane->path_id;
             } else {
                 const long long from=P.lane->path_id;const int from_side=P.lane_side;
                 const bool found=find_lane();
-                if(found && log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane re-found"},{"found",found},{"offset_m",round_to(offset,.01)},
-                                                          {"changing",P.lane_change.changing},{"from_side",from_side},{"to_side",P.lane_side},
+                if(found && log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane re-found"},{"why","the lane ends under the truck"},{"found",found},
+                                                          {"offset_m",round_to(offset,.01)},{"changing",P.lane_change.changing},{"from_side",from_side},{"to_side",P.lane_side},
                                                           {"same_path",found && P.lane->path_id==from}}.dump()<<"\n";
-                if(found) ++metrics_.lateral.policy_refinds;
+                if(found) {++metrics_.lateral.policy_refinds;P.kept_path=0;}
             }
-        }
+        } else P.kept_path=0;
     }
     if(traj && P.lane) traj_.project(*P.lane);
     const auto ref_at=[&](double s) {
@@ -896,51 +903,6 @@ void CitySim::reload_ego_lane() {
     P.spans=junction_turn::span_events(events);
     (void)replaced;
     P.lane_problem.clear();
-}
-
-// The planner's lane files, as planner_node.cpp reads them (once a second).
-static void load_planner_lanes(planning::Context& c,const std::string& path_file) {
-    auto& w=c.w;
-    w.lane=read_lane(path_file);w.left=read_lane(side_file(path_file,"left"));w.right=read_lane(side_file(path_file,"right"));
-    w.route.clear();w.lights.clear();w.left_lights.clear();w.right_lights.clear();
-    w.barriers.clear();w.left_barriers.clear();w.right_barriers.clear();w.lane_end_reason.clear();
-    w.junctions.clear();w.left_junctions.clear();w.right_junctions.clear();w.conflicts.clear();w.speed_limits.clear();
-    try {
-        std::ifstream input(path_file);
-        const auto data=nlohmann::json::parse(input);
-        if(data.contains("end_reason") && data.at("end_reason").is_string()) w.lane_end_reason=data.at("end_reason").get<std::string>();
-        for(const auto& e:data.value("events",nlohmann::json::array())) {
-            if(e.value("type","")=="route_lane_mismatch")
-                w.route.push_back({e.value("s",0.0),e.value("lanes_ok",std::vector<int>{}),e.value("lane",0)});
-            else if(auto light=planning::traffic_light_event(e)) w.lights.push_back(std::move(*light));
-            else if(auto barrier=planning::barrier_event(e)) w.barriers.push_back(std::move(*barrier));
-            else if(auto junction=planning::junction_event(e)) w.junctions.push_back(std::move(*junction));
-            else if(auto conflict=planning::conflict_event(e)) w.conflicts.push_back(std::move(*conflict));
-            else if(auto limit=speed_limit_event(e)) w.speed_limits.push_back(*limit);
-        }
-        std::stable_sort(w.speed_limits.begin(),w.speed_limits.end(),[](const SpeedLimitEvent& a,const SpeedLimitEvent& b) {return a.s<b.s;});
-    } catch(const std::exception&) {}
-    if(w.lane) planning::junction_conflict_stops(w.junctions,w.conflicts,*w.lane,c.junction_stop_settings);
-    for(const char* side:{"left","right"}) {
-        auto& lights=side[0]=='l'?w.left_lights:w.right_lights;
-        auto& barriers=side[0]=='l'?w.left_barriers:w.right_barriers;
-        auto& junctions=side[0]=='l'?w.left_junctions:w.right_junctions;
-        const auto& lane=side[0]=='l'?w.left:w.right;
-        if(!lane) continue;
-        try {
-            std::ifstream input(side_file(path_file,side));
-            const auto data=nlohmann::json::parse(input);
-            if(data.value("path_id",0LL)!=lane->path_id) continue;
-            std::vector<planning::Conflict> conflicts;
-            for(const auto& e:data.value("events",nlohmann::json::array())) {
-                if(auto light=planning::traffic_light_event(e)) lights.push_back(std::move(*light));
-                else if(auto barrier=planning::barrier_event(e)) barriers.push_back(std::move(*barrier));
-                else if(auto junction=planning::junction_event(e)) junctions.push_back(std::move(*junction));
-                else if(auto conflict=planning::conflict_event(e)) conflicts.push_back(std::move(*conflict));
-            }
-            planning::junction_conflict_stops(junctions,conflicts,*lane,c.junction_stop_settings);
-        } catch(const std::exception&) {}
-    }
 }
 
 // The C1 lanes under the ego's front bumper and its plan ahead: the lanes whose centre lines follow
@@ -1253,8 +1215,19 @@ void CitySim::plan_tick() {
         for(size_t k=0;k<n;++k) w.intents.push_back(ai_intent(traffic_.vehicles[order[k].second]));
         w.intents_known=true;
     }
+    // drive_speed's lane in use (its path, file and the truck's offset from it); the world's lane is the file's that
+    // holds it, as planner_node (planning/lane_files.hpp).
+    std::optional<planning::LaneInUse> in_use;
+    if(P.lane) in_use=planning::LaneInUse{P.lane->path_id,P.lane_side,drive_?P.goal.offset:P.lane->offset(x_,y_,lane_s_)};
+    // A lane in use under a path id none of the files read has: the files again at once, once per lane named.
+    if(in_use && P.lanes_read && std::make_pair(in_use->path_id,in_use->side)!=P.lanes_read_for) {
+        bool known=false;
+        for(const auto& f:P.lane_files) known=known || (f.lane && f.lane->path_id==in_use->path_id);
+        if(!known) P.next_lanes=t_;
+    }
     // The lane files once a second, as planner_node; parsed again only when one of them changed (the
-    // same World as reading them anew).
+    // same files as reading them anew).
+    bool read_now=false;
     if(t_>=P.next_lanes) {
         P.next_lanes=t_+planner_lane_period;
         const auto path=lanes_->path_file();
@@ -1265,7 +1238,12 @@ void CitySim::plan_tick() {
             const auto time=std::filesystem::last_write_time(f,e);
             stamp+=std::to_string(e?0:size)+":"+std::to_string(e?0:time.time_since_epoch().count())+";";
         }
-        if(stamp!=P.lane_stamp) {P.lane_stamp=stamp;load_planner_lanes(c,path);++metrics_.planner_lane_loads;}
+        if(stamp!=P.lane_stamp) {P.lane_stamp=stamp;P.lane_files=planning::read_lane_files(path);P.lanes_read=read_now=true;++metrics_.planner_lane_loads;}
+        if(in_use) P.lanes_read_for={in_use->path_id,in_use->side};
+    }
+    if(P.lanes_read) {
+        const int followed=planning::lane_in_use_file(P.lane_files,in_use,x_,y_);
+        if(read_now || followed!=P.lane_followed) {planning::load_world_lanes(w,P.lane_files,followed,c.junction_stop_settings);P.lane_followed=followed;}
     }
     if(w.lane) {
         w.path_s=planning::lane_path_s(*w.lane,x_,y_,w.lane->path_id==P.path_s_id?P.path_s_last:NAN);
@@ -2295,7 +2273,7 @@ void CitySim::finish() {
                       {"mpc_frames",{{"off",l.mpc_status[0]},{"mpc",l.mpc_status[1]},{"qp_fallback",l.mpc_status[2]},{"low_speed",l.mpc_status[3]},{"bad_input",l.mpc_status[4]}}},
                       {"lane_changes",{{"started",l.changes_started},{"done",l.changes_done},{"interrupted",l.changes_interrupted}}},
                       {"lane_finds",l.lane_finds},{"lane_takeovers",l.lane_takeovers},{"samples",e.size()}};
-        if(policy_) {m["lateral"]["lane_changes"]["kept_on_target"]=l.changes_kept;m["lateral"]["policy_refinds"]=l.policy_refinds;}
+        if(policy_) {m["lateral"]["lane_changes"]["kept_on_target"]=l.changes_kept;m["lateral"]["lanes_kept"]=l.lanes_kept;m["lateral"]["policy_refinds"]=l.policy_refinds;}
     }
     {
         // The turns (CityMetrics::Turn) with the truck's stops and the AI held by it in each one's time,
