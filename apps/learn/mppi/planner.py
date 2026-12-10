@@ -6,8 +6,8 @@ acceleration follows the request with the plant's first-order lag accel_lag_s; t
 Poses: control/rig_model.hpp's midpoint rig_step (mppi.rollout's sums), the hitch stepped per step.
 
 Branches: lateral (the route line, the lane beside it on the left, on the right: road.Stations) x
-longitudinal (go; yield: stop the front YIELD_SHORT_M short of the first junction conflict point
-ahead that a crossing hypothesis comes within YIELD_NEAR_M of; stop: stop the front stop_margin_m short of
+longitudinal (go; yield: stop the front YIELD_SHORT_M short of the first junction conflict point ahead
+where a crossing hypothesis's time within YIELD_NEAR_M of it meets the truck's there, RoadMppi.yield_line; stop: stop the front stop_margin_m short of
 the nearest line the planner stops for or that turns amber or red within the horizon). The samples are noise around candidates from a list of
 seed providers (a mixture of proposal distributions): NominalProvider gives every branch's last
 weighted mean shifted to now, GeometricProvider every branch's tracker seed (pure pursuit to its
@@ -44,6 +44,14 @@ LATERAL_SIDE = {"left": -1, "lane": 0, "right": 1}
 LONGITUDINAL = ("go", "yield", "stop")
 YIELD_SHORT_M = 3.0
 YIELD_NEAR_M = 6.0
+# The distance-time decision's values (prediction/st_plan.hpp SpeedSettings, InteractionSettings): a vehicle below the
+# truck's priority that can stop for it at WAIT_MAX_DECEL or less does; a moving one (faster than MOVING_MPS, not
+# accelerating more than MOVING_ACCEL) that could still stop at FIRST_YIELD_DECEL lets a truck there LAUNCH_DELAY_S
+# before that go first.
+WAIT_MAX_DECEL = 2.5
+FIRST_YIELD_DECEL = 1.0
+LAUNCH_DELAY_S = 0.75
+MOVING_MPS, MOVING_ACCEL = 0.5, 0.3
 KEEP_PROBE_M = 30.0
 ROUTE_GAP_STATIONS = 3
 ROUTE_DATA_MARGIN_M = 10.0     # the scene cuts lane points at a radius about the truck: lanes stop near its edge without ending
@@ -499,6 +507,56 @@ def side_allowed(cfg: Config, scene, side, want) -> bool:
     return not cfg.side_on_request or (side == want and change_under_way(scene, side))
 
 
+def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horizon_s):
+    """A same-way object outside the truck's lane now (in_lane [H, T] at frame 0) keeps its lane: its hypotheses
+    entering the truck's lane are not where it goes unless something supports one, its past offset rate
+    (road.lateral_rate) carrying it into the lane within horizon_s, or its side's lane ending outside a junction
+    where it enters (the stations cover it, no lane centre on that side). Returns (keep [H], held): unsupported
+    entering hypotheses are left out where another of the object stays out, else the first is held in its lane
+    (held: those hypothesis indices, for road.lane_keeping) and the others left out."""
+    keep = np.ones(len(owner), dtype=bool)
+    held = []
+    rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
+    for o in np.unique(owner):
+        hs = np.flatnonzero(owner == o)
+        if not same[hs].all() or in_lane[hs, 0].any():
+            continue
+        enters = in_lane[hs].any(1)
+        if not enters.any():
+            continue
+        d0 = float(d_oh[hs[0], 0])
+        if abs(d0 + W.lateral_rate(scene, rows[int(o)], pf) * horizon_s) < half_lane:
+            continue
+        side = st.left if d0 > 0 else st.right
+        ends = False
+        for h in hs[enters]:
+            k = int(np.clip(round((float(s_oh[h, int(in_lane[h].argmax())]) - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
+            ends |= bool(st.covered[k] and not st.junction[k] and not np.isfinite(side[k]))
+        if ends:
+            continue
+        keep[hs[enters]] = False
+        if enters.all():
+            keep[hs[0]] = True
+            held.append(int(hs[0]))
+    return keep, held
+
+
+def arrival(s, v_ref, s0, v0, accel, dist) -> np.ndarray:
+    """Times (s from now) at which the drive axle, at s0 with speed v0 on stations s [N], has gone dist [n]: at the
+    reference speed v_ref [N], reached from v0 at most accel up; inf where v_ref stops it first."""
+    dist = np.asarray(dist, dtype=np.float64)
+    ahead = s >= s0
+    ss = s[ahead] - s0
+    if len(ss) < 2:
+        return np.where(dist <= 0, 0.0, dist / max(v0, 1e-9))
+    v = np.minimum(v_ref[ahead], np.sqrt(max(v0, 0.0) ** 2 + 2 * accel * ss))
+    vm = 0.5 * (v[1:] + v[:-1])
+    t = np.concatenate([[0.0], np.cumsum(np.where(vm > 0, np.diff(ss) / np.maximum(vm, 1e-9), np.inf))])
+    k = np.clip(np.searchsorted(ss, dist), 0, len(ss) - 1)
+    beyond = np.maximum(dist - ss[-1], 0.0) / max(float(v[-1]), 1e-9)
+    return np.where(dist <= 0, 0.0, t[k] + beyond)
+
+
 def moving_side(scene, want, d_ego, width0) -> int:
     """The side of the planner's lane change whose target lane joins the route lane (lane_edges): want once its
     change executes (change_under_way), else 0. Also 0 when the truck's drive axle (offset d_ego, left +) lies past
@@ -667,6 +725,7 @@ class RoadMppi:
             lanes_dense = W.lane_points(scene)
             cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks)
             lane_pts = [p for p, _ in lanes_dense[1]]
+        cen, yaw = W.follow_unmatched(scene, times, cen, yaw, owner, pf)
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
@@ -703,11 +762,31 @@ class RoadMppi:
             ph = host[4 * n_p:].reshape(len(cen), -1)
             way = np.cos(yaw - ph) > math.cos(W.SAME_HEADING_RAD)
             same = way[:, 0] & (np.abs(d_oh[:, 0]) < W.SAME_OFFSET_M)
+            half_lane = 0.5 * float(st.width[int(np.clip(round((s_ego - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))])
+            in_lane = np.abs(d_oh) < half_lane
+            keep, held = keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horizon_s)
+            if held:
+                objs = [o for o in scene.get("objects") or [] if len(o) >= 8]
+                cen, yaw, s_oh, d_oh, ph, in_lane = cen.copy(), yaw.copy(), s_oh.copy(), d_oh.copy(), ph.copy(), in_lane.copy()
+                for h in held:
+                    r = objs[int(owner[h])]
+                    cen[h], yaw[h], s_oh[h], d_oh[h] = W.lane_keeping(pf, float(s_oh[h, 0]), float(d_oh[h, 0]), W.lateral_rate(scene, r, pf),
+                                                                       SC.travel(float(r[3]), float(r[6]), times), times)
+                    ph[h] = yaw[h]
+                    in_lane[h] = np.abs(d_oh[h]) < half_lane
+                idx = torch.as_tensor(held, device=s_o.device)
+                s_o, d_o = s_o.clone(), d_o.clone()
+                s_o[idx] = torch.as_tensor(s_oh[held], dtype=s_o.dtype, device=s_o.device)
+                d_o[idx] = torch.as_tensor(d_oh[held], dtype=d_o.dtype, device=d_o.device)
+                way = np.cos(yaw - ph) > math.cos(W.SAME_HEADING_RAD)
+            if not keep.all():
+                sel = torch.as_tensor(np.flatnonzero(keep), device=s_o.device)
+                s_o, d_o = s_o[sel], d_o[sel]
+                cen, yaw, half, owner, speed = cen[keep], yaw[keep], half[keep], owner[keep], speed[keep]
+                s_oh, d_oh, ph, way, same, in_lane = s_oh[keep], d_oh[keep], ph[keep], way[keep], same[keep], in_lane[keep]
             # Same-way objects behind the truck in its lane, and those entering its lane behind it, brake for
             # it: no occupancy and no headway. One in the next lane behind the axle keeps its occupancy: it
             # can be beside the tractor when a lane change moves over.
-            half_lane = 0.5 * float(st.width[int(np.clip(round((s_ego - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))])
-            in_lane = np.abs(d_oh) < half_lane
             first = in_lane.argmax(1)
             rows = np.arange(len(cen))
             enters_behind = in_lane.any(1) & (s_oh[rows, first] < s_ego) & way[rows, first]
@@ -717,7 +796,7 @@ class RoadMppi:
                                buffers=self.raster_buf)
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
-                "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
+                "owner": owner, "yaw": yaw, "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
                 "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd,
                 "body_sd": hq[:2, b0:o0], "near": NR.decode(scene.get("near")), "v_steps": (v_base, v_limited, v_final), "a_floor": a_floor}
 
@@ -820,17 +899,7 @@ class RoadMppi:
         stop_line = None if first is None else first.s
         if stop_line is not None:
             stop_line = max(stop_line - self.cfg.stop_margin_m, w["s_front0"])
-        yield_line = None
-        crossing = w["cen"][~w["same"] & ~w["follower"]] if len(w["cen"]) else np.zeros((0, 1, 2))
-        for j in scene.get("junctions") or []:
-            for c in j.get("conflicts") or []:
-                d = float(c[0])
-                if d - SC.EGO_FRONT_M <= 2.0 or not len(crossing):
-                    continue
-                if np.hypot(crossing[..., 0] - float(c[1]), crossing[..., 1] - float(c[2])).min() > YIELD_NEAR_M:
-                    continue
-                s = max(w["s_front0"] - SC.EGO_FRONT_M + d - YIELD_SHORT_M, w["s_front0"])
-                yield_line = s if yield_line is None else min(yield_line, s)
+        yield_line, w["yield_by"] = self.yield_line(scene, w)
         lon = {"go": None}
         if yield_line is not None and (stop_line is None or yield_line < stop_line - 2.0):
             lon["yield"] = yield_line
@@ -838,6 +907,50 @@ class RoadMppi:
             lon["stop"] = stop_line
         line_by = {"go": "", "yield": "yield", "stop": "" if first is None else "stop:" + first.kind}
         return [Branch(a, b, lat[a][0], lon[b], lat[a][1], lat[a][2], line_by[b]) for a in LATERAL if a in lat for b in LONGITUDINAL if b in lon]
+
+    def yield_line(self, scene, w):
+        """The yield branch's line (front-bumper s) and the id of the object it yields to, or (None, None). Per
+        junction conflict point ahead (its distance d from the drive axle, more than 2 m past the front) and crossing
+        hypothesis: their time within YIELD_NEAR_M of the point [t_in, t_out] against the truck's, from its front
+        YIELD_NEAR_M before the point to its rear YIELD_NEAR_M past it at the stations' reference speed (arrival
+        with cfg.ramp_accel); they meet within the C9 margin (road.conflict_margin at t_in) unless the object's
+        flow is below the truck's priority and it can stop for the truck at WAIT_MAX_DECEL or less (its speed over
+        2 t_in), or it moves and could stop at FIRST_YIELD_DECEL with the truck there LAUNCH_DELAY_S before
+        (st_plan.hpp's first_by). An equal priority is theirs. The line: YIELD_SHORT_M before the nearest such point."""
+        cross = ~w["same"] & ~w["follower"]
+        if not len(w["cen"]) or not cross.any():
+            return None, None
+        rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
+        cen, owner, speed = w["cen"][cross], w["owner"][cross], w["obj_v"][cross]
+        times, st, pf = w["times"], w["st"], w["pf"]
+        best = None
+        for j in scene.get("junctions") or []:
+            for c in j.get("conflicts") or []:
+                d = float(c[0])
+                if d - SC.EGO_FRONT_M <= 2.0:
+                    continue
+                near = np.hypot(cen[..., 0] - float(c[1]), cen[..., 1] - float(c[2])) <= YIELD_NEAR_M
+                if not near.any():
+                    continue
+                rear = self.m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M if w["trailer"] else SC.EGO_REAR_M
+                ego_in, ego_out = arrival(pf.s, st.v_ref, w["s_ego"], w["v0"], self.cfg.ramp_accel,
+                                          [d - SC.EGO_FRONT_M - YIELD_NEAR_M, d + YIELD_NEAR_M + rear])
+                ours = len(c) > 4 and int(c[3]) > int(c[4])
+                for h in np.flatnonzero(near.any(1)):
+                    f = np.flatnonzero(near[h])
+                    t_in, t_out = float(times[f[0]]), float(times[f[-1]])
+                    margin = float(W.conflict_margin(t_in))
+                    if ego_in > t_out + margin or ego_out < t_in - margin:
+                        continue
+                    row, v = rows[int(owner[h])], float(speed[h])
+                    if ours and t_in > 0 and v / (2 * t_in) <= WAIT_MAX_DECEL:
+                        continue
+                    if v > MOVING_MPS and float(row[6]) <= MOVING_ACCEL and ego_in <= t_in - margin - v / (2 * FIRST_YIELD_DECEL) - LAUNCH_DELAY_S:
+                        continue
+                    s = max(w["s_front0"] - SC.EGO_FRONT_M + d - YIELD_SHORT_M, w["s_front0"])
+                    if best is None or s < best[0]:
+                        best = (s, int(row[8]))
+        return best if best is not None else (None, None)
 
     def near_grid(self, w, br):
         """The near grid's field on the device (w["near_field"], w["near_meta"]; in the compiled path's fixed
@@ -1288,7 +1401,7 @@ class RoadMppi:
                      "targets": {f"{x.lateral}/{x.longitudinal}": round(x.line - w["s_front0"], 1) for x in br if x.line is not None},
                      "lines": [[ln.kind, round(ln.s - w["s_front0"], 1), ln.stopped_for, [[round(a, 1), round(e, 1) if math.isfinite(e) else None, k] for a, e, k in ln.windows[:2]]]
                                for ln in w["lines"]],
-                     "crossing": int((~w["same"] & ~w["follower"]).sum()), "branch_terms": self.last_terms, "held": held,
+                     "crossing": int((~w["same"] & ~w["follower"]).sum()), "yield_by": w.get("yield_by"), "branch_terms": self.last_terms, "held": held,
                      "req_now": None if not math.isfinite(w["req_now"]) else round(w["req_now"], 3)}
         if moved is not None:
             self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
