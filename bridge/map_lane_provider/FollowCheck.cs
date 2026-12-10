@@ -208,11 +208,11 @@ static class FollowCheck
             {
                 int ids = 1;
                 var sides = new[] {new Neighbour(-1, sideFile), new Neighbour(1, sideFile)};
-                foreach (var n in sides) n.Update(world, middle, middle.Project(start.X, start.Y).s, start.Position.Y, start.X, start.Y, true, true, 300, 300, ref ids);
+                foreach (var n in sides) n.Update(world, middle, middle.Project(start.X, start.Y).s, start.Position.Y, start.X, start.Y, true, true, 300, 300, 0, ref ids);
                 foreach (var e in root.GetProperty("lane_change").EnumerateArray())
                 {
                     var p = Read(e);
-                    foreach (var n in sides) n.Update(world, middle, middle.Project(p.X, p.Y).s, p.Position.Y, p.X, p.Y, false, false, 300, 300, ref ids);
+                    foreach (var n in sides) n.Update(world, middle, middle.Project(p.X, p.Y).s, p.Position.Y, p.X, p.Y, false, false, 300, 300, 0, ref ids);
                 }
                 var on = sides.Select(n => n.Lane).FirstOrDefault(l => l is not null && l.Project(done.X, done.Y).distance <= l.Width / 2);
                 var next = Lane(done, 300);

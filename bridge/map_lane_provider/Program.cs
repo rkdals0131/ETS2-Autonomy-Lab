@@ -60,6 +60,8 @@ try
     string output = options.GetValueOrDefault("--out", Path.Combine(Environment.CurrentDirectory, "bridge", "recordings", "gt-path", "current-lane.json"));
     Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
     // "-" reads one snapshot JSON per stdin line (offline follow replay); a file is re-read every cycle.
+    // poseTimeS: the last snapshot's t_s (s; the simulator's or the recording's clock), null without one.
+    double? poseTimeS = null;
     (Vector3 position, Vector3 forward)? Placement()
     {
         string? text = null;
@@ -67,6 +69,7 @@ try
         else if (snapshotSource is not null) text = File.ReadAllText(snapshotSource);
         using var snapshot = text is null ? ReadSnapshot() : JsonDocument.Parse(text);
         var state = snapshot.RootElement;
+        poseTimeS = state.TryGetProperty("t_s", out var t) && t.ValueKind == JsonValueKind.Number && double.IsFinite(t.GetDouble()) ? t.GetDouble() : null;
         if (state.TryGetProperty("snapshot", out var nested)) state = nested;
         if (!state.TryGetProperty("sdk", out var sdk) || !sdk.TryGetProperty("truck.world.placement", out var entry) || !entry.TryGetProperty("value", out var placement))
             throw new InvalidOperationException("No truck placement in the snapshot (game loading, in a menu or not driving)");
@@ -244,7 +247,8 @@ try
             if (unwritten)
                 try {rolling.Write(output, revision);unwritten = false;inFile = rolling;}
                 catch (InvalidOperationException) {unwritten = false;throw;}
-            foreach (var side in sides) side.Update(world, rolling, projection.s, placement.position.Y, x, y, updated, reset, distance, keepBehind, ref pathId);
+            double clockS = poseTimeS ?? Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+            foreach (var side in sides) side.Update(world, rolling, projection.s, placement.position.Y, x, y, updated, reset, distance, keepBehind, clockS, ref pathId);
             // The sectors the next cycles need: around the truck, 1.2 km along its heading, and the
             // published lane's end and 600 m on along its last direction (an extension reaches
             // about 400 m past the end; on a curving road the heading misses it).
@@ -2236,18 +2240,19 @@ sealed class LaneWalker
 // width across from the followed lane's centre at the truck, rolled with it, and started
 // again after the followed lane resets, when it no longer runs beside the truck (a lane
 // drop or a new lane) or when it ended. With no lane on that side it looks again every 2 s
-// or every 10 m of the truck along the followed lane, whichever comes first.
+// or every 10 m of the truck along the followed lane, whichever comes first. clockS: the pose's
+// time (the snapshot's t_s: the simulator's or the recording's clock; the wall clock without one).
 sealed class Neighbour(int side, string file)
 {
     public RollingLane? Lane;
     int revision;
-    long retryAfter;
+    double retryAfterS = double.NegativeInfinity;
     double triedAtS = double.NaN;
     bool unwritten;
     string? failure;
-    public void Update(World world, RollingLane main, double truckS, float height, double x, double y, bool mainUpdated, bool reset, double distance, double keepBehind, ref int pathId)
+    public void Update(World world, RollingLane main, double truckS, float height, double x, double y, bool mainUpdated, bool reset, double distance, double keepBehind, double clockS, ref int pathId)
     {
-        Decide(world, main, truckS, height, mainUpdated, reset, distance, keepBehind, ref pathId);
+        Decide(world, main, truckS, height, mainUpdated, reset, distance, keepBehind, clockS, ref pathId);
         Flush();
     }
     public void Clear()
@@ -2276,7 +2281,7 @@ sealed class Neighbour(int side, string file)
             failure = ex.Message;
         }
     }
-    void Decide(World world, RollingLane main, double truckS, float height, bool mainUpdated, bool reset, double distance, double keepBehind, ref int pathId)
+    void Decide(World world, RollingLane main, double truckS, float height, bool mainUpdated, bool reset, double distance, double keepBehind, double clockS, ref int pathId)
     {
         var (cx, cy) = main.At(truckS);
         var (hx, hy) = main.Direction(truckS);
@@ -2290,11 +2295,9 @@ sealed class Neighbour(int side, string file)
             if (beside && mainUpdated && Lane.Extendable) {Lane.Fill(p.s + distance);Lane.Trim(p.s - keepBehind);++revision;unwritten = true;}
         }
         if (beside) return;
-        long now = Stopwatch.GetTimestamp();
-        // The distance too: wall time alone missed a short added lane (an exit lane of 80-100 m) when the
-        // simulator ran 8-10 times faster than real time, and at 25 m/s in the game 2 s is 50 m of such a lane.
-        if (Lane is null && !reset && now < retryAfter && !(Math.Abs(truckS - triedAtS) >= 10)) return;
-        retryAfter = now + 2 * Stopwatch.Frequency;triedAtS = truckS;
+        // The distance too: at 25 m/s 2 s is 50 m of a short added lane (an exit lane of 80-100 m).
+        if (Lane is null && !reset && clockS < retryAfterS && !(Math.Abs(truckS - triedAtS) >= 10)) return;
+        retryAfterS = clockS + 2;triedAtS = truckS;
         RollingLane? next = null;
         try
         {
@@ -2527,6 +2530,11 @@ sealed class RollingLane
     public string SpeedHistoryNote = "";
     SpeedState speed = new();
     double? speedKmh;
+    // The road's lane speed class and urban flag at points[0] and where they change (the file's road_class, urban
+    // and "road" events); null without speed rules.
+    public readonly List<RoadEvent> RoadEvents = new();
+    public (string Class, bool Urban)? RoadStart;
+    (string Class, bool Urban)? road;
     readonly SpeedRules? speedRules;
     // The state after each note group from s on (the first one: at the start), for a lane change in follow mode.
     readonly List<(double S, SpeedState State)> speedStates = new();
@@ -2568,6 +2576,7 @@ sealed class RollingLane
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or NullReferenceException or ArgumentException) {lane.SpeedHistoryNote = $"history failed: {ex.Message}";Console.Error.WriteLine($"speed history: {ex.Message}");}
             lane.SpeedStartKmh = lane.speedKmh = lane.speed.Value(rules).Truck;
+            lane.RoadStart = lane.road = (lane.speed.Class, lane.speed.Urban);
             lane.speedStates.Add((double.NegativeInfinity, lane.speed.Clone()));
         }
         return lane;
@@ -2590,6 +2599,12 @@ sealed class RollingLane
                 if (Points.Count == 1 && s <= 1e-6 && SpeedEvents.Count == 0) SpeedStartKmh = truck;
                 else SpeedEvents.Add(new(s, truck, source, truck is not null && truck != car, cause?.Kind == "road" ? null : cause?.Token));
                 speedKmh = truck;
+            }
+            if ((speed.Class, speed.Urban) != road)
+            {
+                if (Points.Count == 1 && s <= 1e-6 && RoadEvents.Count == 0) RoadStart = (speed.Class, speed.Urban);
+                else RoadEvents.Add(new(s, speed.Class, speed.Urban));
+                road = (speed.Class, speed.Urban);
             }
             speedStates.Add((s, speed.Clone()));
             i = j + 1;
@@ -2660,6 +2675,8 @@ sealed class RollingLane
         // The last speed limit change behind the first point becomes the top-level value.
         int passed = SpeedEvents.FindLastIndex(e => e.S < StartS);
         if (passed >= 0) {SpeedStartKmh = SpeedEvents[passed].Kmh;SpeedEvents.RemoveRange(0, passed + 1);}
+        int roadPassed = RoadEvents.FindLastIndex(e => e.S < StartS);
+        if (roadPassed >= 0) {RoadStart = (RoadEvents[roadPassed].Class, RoadEvents[roadPassed].Urban);RoadEvents.RemoveRange(0, roadPassed + 1);}
         int state = speedStates.FindLastIndex(x => x.S < StartS);
         if (state > 0) speedStates.RemoveRange(0, state);
     }
@@ -2789,10 +2806,11 @@ sealed class RollingLane
             // Conflicts past the last point (the path ends inside the prefab) come with the extension.
             .Concat(Junctions.SelectMany(j => j.Conflicts.Where(c => c.S <= EndS + .01).Select(c => (c.S, c.Json(j.Prefab))).Prepend((j.S, j.Json()))))
             // Speed limit changes up to the last point (a sign's change can lie up to one point step beyond it).
-            .Concat(SpeedEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
+            .Concat(SpeedEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json())))
+            .Concat(RoadEvents.Where(e => e.S <= EndS + .01).Select(e => (e.S, e.Json()))).OrderBy(e => e.S).Select(e => e.Item2);
         var text = JsonSerializer.Serialize(new {frame_id = "world", lane_width_m = Width, points = Points.Select(p => new[] {p.X, p.Y}),
             end_reason = EndReason, revision, path_id = PathId, start_s = StartS, events, lane_rank = lanes?.Rank, lane_count = lanes?.Count,
-            speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null});
+            speed_limit_mps = SpeedStartKmh is double k ? Math.Round(k / 3.6, 2) : (double?)null, road_class = RoadStart?.Class, urban = RoadStart?.Urban});
         // end_site: only at an end at a ferry or site, so other files stay as they were.
         if (!Extendable && EndSite is {} site) text = text[..^1] + ",\"end_site\":" + JsonSerializer.Serialize(site.Json()) + "}";
         if (lost is not null) text = text[..^1] + ",\"lane_lost\":" + JsonSerializer.Serialize(lost) + "}";
