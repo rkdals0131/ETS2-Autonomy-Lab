@@ -32104,6 +32104,40 @@ namespace ets2
     return Vq;
   }
 
+  double AccController::request_brake_gain(double brake, double kb)
+  {
+    const double* x = acc_brake_shape_input;
+    const double* g = acc_brake_shape_gain;
+    double shape = g[acc_brake_shape_n - 1];
+    if (!(brake > x[0])) {
+      shape = g[0];
+    } else {
+      for (int32_t k = 1; k < acc_brake_shape_n; k++) {
+        if (brake <= x[k]) {
+          shape = g[k - 1] + (g[k] - g[k - 1]) * (brake - x[k - 1]) / (x[k] -
+            x[k - 1]);
+          break;
+        }
+      }
+    }
+
+    return std::fmin(kb * shape / g[acc_brake_shape_ref], acc_brake_scale_max);
+  }
+
+  double AccController::request_brake(const double row[10], double need, double
+    kb)
+  {
+    static const double b[10]{ 0.0, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75,
+      1.0 };
+
+    double eff[10];
+    for (int32_t k = 0; k < 10; k++) {
+      eff[k] = row[k] * request_brake_gain(b[k], kb);
+    }
+
+    return ACC_Controller_interp1_p(eff, std::fmin(std::fmax(need, 0.0), eff[9]));
+  }
+
   // Function for MATLAB Function: '<S1>/Allocator'
   double AccController::ACC_Contro_acc_inverse_throttle(double a_req, double v,
     double gear, double rpm, double m)
@@ -32610,9 +32644,25 @@ namespace ets2
                      ACC_Controller_DW.m_out);
     }
 
-    ACC_Controller_DW.pred_f += (ACC_Controller_interp1_oimb(row, std::fmin(std::
-      fmax(ACC_Controller_Y.brake, 0.0), 1.0)) - ACC_Controller_DW.pred_f) *
+    const double brake_in = std::fmin(std::fmax(ACC_Controller_Y.brake, 0.0),
+      1.0);
+    const double table_decel = ACC_Controller_interp1_oimb(row, brake_in);
+    const double kb_now = ACC_Controller_DW.kb_n > 0.0 ?
+      ACC_Controller_DW.kb_req : ttc;
+    ACC_Controller_DW.pred_f += (table_decel - ACC_Controller_DW.pred_f) *
       0.15351827510938598;
+    ACC_Controller_DW.pred_r += (table_decel * request_brake_gain(brake_in,
+      kb_now) / kb_now - ACC_Controller_DW.pred_r) * 0.15351827510938598;
+    ACC_Controller_DW.pred_r_f += (ACC_Controller_DW.pred_r_ax[0] -
+      ACC_Controller_DW.pred_r_f) * 0.3934693402873666;
+    for (int32_t k = 0; k + 1 < acc_accel_report_delay_steps; k++) {
+      ACC_Controller_DW.pred_r_ax[k] = ACC_Controller_DW.pred_r_ax[k + 1];
+    }
+
+    ACC_Controller_DW.pred_r_ax[acc_accel_report_delay_steps - 1] =
+      ACC_Controller_DW.pred_r;
+    ACC_Controller_DW.auto_eb_t = brake_in >= acc_auto_engine_brake_input ?
+      0.0 : ACC_Controller_DW.auto_eb_t + 0.05;
     const double grade_decel = std::isfinite(ACC_Controller_U.pitch_rad) ? 9.81 *
       std::sin(ACC_Controller_U.pitch_rad) : 0.0;
     ACC_Controller_DW.meas_f += (((-F / ACC_Controller_DW.m_out - fric -
@@ -32630,8 +32680,14 @@ namespace ets2
         ACC_Controller_DW.pred_f, acc_brake_scale_min);
       ACC_Controller_DW.kb_tot += (std::fmin(kb_sample, ttc) -
         ACC_Controller_DW.kb_tot) * 0.1;
-      ACC_Controller_DW.kb_req += (std::fmin(kb_sample, std::fmax(ttc,
-        acc_brake_scale_max)) - ACC_Controller_DW.kb_req) * 0.1;
+      if (ACC_Controller_DW.auto_eb_t >= acc_brake_lag_s + 0.05 *
+          acc_accel_report_delay_steps) {
+        const double kb_sample_req = std::fmax(ACC_Controller_DW.meas_f /
+          ACC_Controller_DW.pred_r_f, acc_brake_scale_min);
+        ACC_Controller_DW.kb_req += (std::fmin(kb_sample_req, std::fmax(ttc,
+          acc_brake_scale_max)) - ACC_Controller_DW.kb_req) * 0.1;
+      }
+
       ACC_Controller_DW.kb_n++;
     }
 
@@ -33171,8 +33227,9 @@ namespace ets2
                 row[high_i] = ACC_Controller_interp1(&h[high_i << 2], sig0);
               }
 
-              ACC_Controller_Y.brake = ACC_Controller_interp1_p(row, std::fmin
-                (std::fmax(vrel / std::fmax(ttc, 0.05), 0.0), row[9]));
+              ACC_Controller_Y.brake = request ? request_brake(row, vrel, ttc) :
+                ACC_Controller_interp1_p(row, std::fmin(std::fmax(vrel / std::
+                fmax(ttc, 0.05), 0.0), row[9]));
             }
 
             ACC_Controller_DW.brk_on = (ACC_Controller_Y.brake > 0.0);
@@ -33243,8 +33300,9 @@ namespace ets2
               row[high_i] = ACC_Controller_interp1(&h[high_i << 2], sig0);
             }
 
-            ACC_Controller_Y.brake = ACC_Controller_interp1_p(row, std::fmin(std::
-              fmax(std::fmax(vrel, 0.0) / std::fmax(ttc, 0.05), 0.0), row[9]));
+            ACC_Controller_Y.brake = request ? request_brake(row, vrel, ttc) :
+              ACC_Controller_interp1_p(row, std::fmin(std::fmax(std::fmax(vrel,
+              0.0) / std::fmax(ttc, 0.05), 0.0), row[9]));
           }
         }
 
