@@ -101,6 +101,23 @@ class Corridor(unittest.TestCase):
         self.assertIn("right/go", {f"{b.lateral}/{b.longitudinal}" for b in mp.branches(sc, mp.world(sc))})
 
 
+class CurvesPast(unittest.TestCase):
+    def test_far_curve_caps_the_last_station(self):
+        # Stations 0..100 m at 20 m/s; a curve row 300 m ahead of |curvature| 0.02 with lateral 2 m/s^2 and
+        # deceleration 0.5 m/s^2: curve speed sqrt(2 / 0.02) = 10 m/s; the last station sqrt(100 + 2 0.5 200) =
+        # sqrt(300) = 17.32, station 50 sqrt(300 + 50) = 18.71, station 0 sqrt(400) = 20. A row inside the stations
+        # (60 m, its curve already in the stations' own curvature) and one of curvature 0 change nothing.
+        s = np.arange(0.0, 101.0)
+        scene = {"ego": {"style": {"curve_lateral_mps2": 2.0, "curve_deceleration_mps2": 0.5}},
+                 "curves": [[60.0, 0.05], [300.0, 0.02], [400.0, 0.0]]}
+        v = W.curves_past(np.full(len(s), 20.0), s, scene)
+        self.assertAlmostEqual(v[100], math.sqrt(300), places=6)
+        self.assertAlmostEqual(v[50], math.sqrt(350), places=6)
+        self.assertAlmostEqual(v[0], 20.0, places=6)
+        same = np.full(len(s), 20.0)
+        self.assertIs(W.curves_past(same, s, {"ego": scene["ego"], "curves": [[60.0, 0.05]]}), same)
+
+
 class Rollout(unittest.TestCase):
     def test_delay_lag_and_rate_limit(self):
         # dt 0.1, lag 0.4 s (0.25 per step), steering held one step. A rate request of 10 rad/s is cut to
@@ -304,6 +321,23 @@ class Branches(unittest.TestCase):
         mp.trailer_length = 13.6
         w = mp.world(sc)
         return {f"{b.lateral}/{b.longitudinal}": b.line for b in mp.branches(sc, w)}
+
+    def test_stop_behind_a_standing_lead(self):
+        # The truck standing; a car 4.6 m long standing at (30, 0) on the lane: the lane's stop branch stops the front
+        # 5 m (the ACC's standstill gap) behind its rear, 30 - 2.3 - 5 = 22.7 from the axle. The same car in the lane
+        # on the left (y 3.5), or driving at 8 m/s: no stop branch.
+        car = lambda y, v: [[30.0, y, 0.0, v, 4.6, 1.9, 0.0, 0, 7]]
+        ego = {"v": 0.0, "a": 0.0, "steer": 0.0, "hitch": 0.0, "set_speed": 15.0, "speed_limit": -1.0,
+               "trailer": {"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}}
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.trailer_length = 13.6
+        sc = straight_scene(objects=car(0.0, 0.0), ego=ego)
+        stop = [b for b in mp.branches(sc, mp.world(sc)) if b.lateral == "lane" and b.longitudinal == "stop"]
+        self.assertEqual(len(stop), 1)
+        self.assertAlmostEqual(stop[0].line, 22.7, delta=0.05)
+        self.assertEqual(stop[0].line_by, "lead")
+        self.assertNotIn("lane/stop", self.branches(objects=car(3.5, 0.0), ego=ego))
+        self.assertNotIn("lane/stop", self.branches(objects=car(0.0, 8.0), ego=ego))
 
     def test_yield_needs_a_crossing_hypothesis(self):
         # A conflict point 40 m ahead on the lane (x 40, y 0). Nothing crossing: no yield branch. A car at

@@ -167,6 +167,29 @@ def seed_from_follow_log(text):
     return float(match.group(1)), -float(match.group(2))
 
 
+ARMED_OFFSET = re.compile(r"^(\d\d:\d\d:\d\d(?:\.\d+)?) Driving armed;.*? autopilot at the limit( \+(\d+(?:\.\d+)?) %)?( \+(\d+(?:\.\d+)?) km/h)?", re.M)
+
+
+def offset_from_drive_log(text, clock=None):
+    """The autopilot's offset (unit "percent" or "kmh", value) from drive.log's "Driving armed; ... autopilot at the
+    limit +9 %, at most 90 km/h." lines (no "+" part: percent 0): the last line at or before clock ("HH:MM:SS[.f]"
+    local, the log's own day), else the first. None without such a line."""
+    rows = [(m.group(1), ("percent", float(m.group(3))) if m.group(3) else ("kmh", float(m.group(5))) if m.group(5) else ("percent", 0.0))
+            for m in ARMED_OFFSET.finditer(text)]
+    if not rows:
+        return None
+    before = [r for r in rows if clock is None or r[0] <= clock]
+    return (before or rows)[-1 if before else 0][1]
+
+
+def parse_offset(text):
+    """--speed-offset "9%", "9 %" or "10km/h" as (unit, value)."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(%|km/h)\s*", text)
+    if not match:
+        raise ValueError(f"--speed-offset needs a number with % or km/h: {text!r}")
+    return ("percent" if match.group(2) == "%" else "kmh"), float(match.group(1))
+
+
 def parse_seed(text):
     """--seed "x,y" (ROS world) as a pair."""
     values = [float(v) for v in text.split(",")]

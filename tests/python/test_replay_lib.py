@@ -51,6 +51,28 @@ class PoseAndSnapshotTest(unittest.TestCase):
         self.assertNotIn("\n", rl.snapshot_line(1, 2, 3, 4))
 
 
+class SpeedOffsetTest(unittest.TestCase):
+    def test_offset_from_drive_log(self):
+        # drive.log of the 2026-12-10 02:36 drive (bridge/recordings/logs/20261210-023642): armed at +9 %; a later
+        # line in km/h and one at the limit itself are made up from the same format (session's offset text).
+        log = ("02:38:25.513 Driving armed; owner=speed-34488-891551258316000, epoch=5, axes=7, autopilot at the limit +9 %, "
+               "at most 90 km/h. The pad's LB+RT or the cruise control button disengages.\n"
+               "02:40:00.000 Disengaged.\n"
+               "03:03:45.141 Driving armed; owner=speed-1, epoch=7, axes=7, autopilot at the limit +12 km/h, at most 90 km/h.\n"
+               "03:20:00.000 Driving armed; owner=speed-1, epoch=8, axes=7, autopilot at the limit, at most 90 km/h.\n")
+        self.assertEqual(rl.offset_from_drive_log(log, "03:02:20.0"), ("percent", 9.0))
+        self.assertEqual(rl.offset_from_drive_log(log, "03:10:00.0"), ("kmh", 12.0))
+        self.assertEqual(rl.offset_from_drive_log(log, "03:30:00.0"), ("percent", 0.0))
+        self.assertEqual(rl.offset_from_drive_log(log, "02:30:00.0"), ("percent", 9.0))
+        self.assertIsNone(rl.offset_from_drive_log("02:40:00.000 Disengaged.\n"))
+
+    def test_parse_offset(self):
+        self.assertEqual(rl.parse_offset("9%"), ("percent", 9.0))
+        self.assertEqual(rl.parse_offset("10 km/h"), ("kmh", 10.0))
+        with self.assertRaises(ValueError):
+            rl.parse_offset("9")
+
+
 class TimesAndSwitchesTest(unittest.TestCase):
     def test_parse_time(self):
         self.assertEqual(rl.parse_time("+12.5", START), START + 12_500_000_000)
