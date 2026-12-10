@@ -19,8 +19,9 @@ using TruckLib.ScsMap;
 //   the prefab: the entry curves that reach the start curve). A curve also reached from another entry
 //   curve carries other traffic and stays. Per other curve its approach: the flow's centre line from the
 //   conflict point back as far as a vehicle at its lane's speed limit drives in PredictionHorizonS (Reach):
-//   back along the curve, then the predecessor curve that is reached from another entry (when one is) and
-//   joins it most straight, to the entry curve, then the lane of the item before whose end lies nearest
+//   back along the curve, then the predecessor curve that is reached from another entry (when one is), of
+//   those the ones with the highest PriorityModifier (a roundabout's ring over its entries), and joins it most
+//   straight, to the entry curve, then the lane of the item before whose end lies nearest
 //   the entry curve's start (within 1 m), and on through roads and prefabs (a roundabout's ring prefabs
 //   too: their exit curve nearest, predecessors most straight) until that length. Points about 3 m
 //   apart, towards the conflict point; the last is the other curve's record point.
@@ -317,6 +318,9 @@ static class JunctionEvents
                 var preds = v.D.NavCurves[curve].PreviousLines.Where(p => p >= 0 && p < n && !chain.Contains(p)).Distinct().ToList();
                 if (preferred is not null && preds.Any(preferred)) preds = preds.Where(preferred).ToList();
                 if (preds.Count == 0) return -1;
+                // Where flows merge, the one with the right of way (a roundabout's ring over its entries).
+                int top = preds.Max(p => (int)(byte)v.D.NavCurves[p].PriorityModifier);
+                preds = preds.Where(p => (byte)v.D.NavCurves[p].PriorityModifier == top).ToList();
                 var dir = v.Direction(curve, 0);
                 curve = preds.MinBy(p => Lane.Turn(v.Direction(p, 1), dir));t = 1;
             }
