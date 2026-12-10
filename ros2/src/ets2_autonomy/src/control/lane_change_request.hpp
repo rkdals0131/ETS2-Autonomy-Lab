@@ -212,6 +212,13 @@ inline bool ends_into(const LanePath& followed,int side,double from_s,double to_
 // the first merge, Leaves (the request waits). A target that Merges within the merge while the followed
 // lane ends into it (ends_into, its end from the merge's start to a merge length past its end: an
 // acceleration lane bending into the through lane) is Beside: the change can start.
+// The start rule's band (LaneChangeRequest::update): the truck's offset from the target lane between these
+// fractions of its width, on the far side.
+inline constexpr double lane_change_band_near=.5,lane_change_band_far=1.6;
+// The most the truck may head against the target lane for a lane change to start: the heading error a merge plans
+// from (LaneMerge::max_heading_error). Beyond it the merge would be planned for a smaller angle than the truck's.
+inline constexpr double lane_change_max_heading=LaneMerge::max_heading_error;
+
 struct PlannedLaneChange {LaneMerge merge;LaneAlong along=LaneAlong::Beside;bool shortened=false;};
 inline PlannedLaneChange plan_lane_change(const LanePath& followed,const LanePath& target,double s,double offset,double heading_error,double speed,
                                           double a_max,double t_min,int side,double fit_a_max=1.8,double fit_t_min=2.5) {
@@ -260,7 +267,9 @@ struct LaneChangeRequest {
     // Beside and LeavesAfterMerge let the change start).
     // room_s: how long the target lane stays one lane over ahead at the truck's speed (lane_room over
     // the speed), s; infinite: no limit known (no gap making).
-    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;};
+    // heading_error: the truck's heading against the target lane (rad); max_heading: the most a change starts with
+    // (lane_change_max_heading; infinite: not checked).
+    struct Target {bool exists=false;double offset=0,width=0;LaneAlong along=LaneAlong::Beside;double room_s=INFINITY;double heading_error=0,max_heading=INFINITY;};
     struct Events {
         bool withdrawn=false;     // the lever went off while a request waited
         std::string withdrawn_waiting;   // withdrawn: what it waited for (empty: nothing yet)
@@ -293,7 +302,8 @@ struct LaneChangeRequest {
             // The target lane gone while the request made a gap: say so.
             const auto lane_wait=[&](const std::string& problem) {wait(made_gap_?problem+"; no gap came in time":problem);};
             if(!target.exists) lane_wait("no lane on that side");
-            else if(!(target.offset*request>.5*target.width && target.offset*request<1.6*target.width)) lane_wait("that lane is not beside the truck");
+            else if(!(target.offset*request>lane_change_band_near*target.width && target.offset*request<lane_change_band_far*target.width)) lane_wait("that lane is not beside the truck");
+            else if(std::abs(target.heading_error)>target.max_heading) lane_wait("that lane points away from the truck's way");
             else if(!lane_along_ok(target.along)) lane_wait(lane_along_text(target.along));
             else if(own_signal && now-since_<3s) wait("turn signal on for 3 s");
             else if(const auto g=gap();!g.free()) {

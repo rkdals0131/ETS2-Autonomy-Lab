@@ -18,11 +18,13 @@
 
 namespace city {
 
-std::string ProviderLaneSource::snapshot_line(double x,double y,double z,double yaw) {
+std::string ProviderLaneSource::snapshot_line(double x,double y,double z,double yaw,double t_s) {
     const double heading=(yaw*180/std::numbers::pi-90)/360;
     char text[256];
-    std::snprintf(text,sizeof text,R"({"sdk": {"truck.world.placement": {"value": {"position_m": [%.4f, %.4f, %.4f], "euler_rotations": [%.8f, 0, 0]}}}})",x,z,-y,heading);
-    return text;
+    std::snprintf(text,sizeof text,R"({"sdk": {"truck.world.placement": {"value": {"position_m": [%.4f, %.4f, %.4f], "euler_rotations": [%.8f, 0, 0]}}})",x,z,-y,heading);
+    std::string line=text;
+    if(std::isfinite(t_s)) {std::snprintf(text,sizeof text,R"(, "t_s": %.3f)",t_s);line+=text;}
+    return line+"}";
 }
 
 #ifdef _WIN32
@@ -44,13 +46,13 @@ ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options)
 
 ProviderLaneSource::~ProviderLaneSource()=default;
 
-std::string ProviderLaneSource::update(double x,double y,double z,double yaw) {
-    return process_->ask(snapshot_line(x,y,z,yaw));
+std::string ProviderLaneSource::update(double x,double y,double z,double yaw,double t_s) {
+    return process_->ask(snapshot_line(x,y,z,yaw,t_s));
 }
 #else
 ProviderLaneSource::ProviderLaneSource(const Options& options):options_(options) {throw std::runtime_error("The provider process is implemented for Windows only");}
 ProviderLaneSource::~ProviderLaneSource()=default;
-std::string ProviderLaneSource::update(double,double,double,double) {return "";}
+std::string ProviderLaneSource::update(double,double,double,double,double) {return "";}
 #endif
 
 } // namespace city

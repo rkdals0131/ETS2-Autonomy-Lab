@@ -202,6 +202,13 @@ sealed record SpeedEvent(double S, double? Kmh, string Source, bool Truck, strin
     public object Json() => new {type = "speed_limit", s = Math.Round(S, 2), limit_mps = Kmh is double k ? Math.Round(k / 3.6, 2) : (double?)null, source = Source, truck = Truck, rule = Rule};
 }
 
+// A lane file road event: where the road's lane speed class (local_road, expressway, motorway, ...; a motorway or
+// expressway start sign sets it) or its urban flag changes along the path.
+sealed record RoadEvent(double S, string Class, bool Urban)
+{
+    public object Json() => new {type = "road", s = Math.Round(S, 2), road_class = Class, urban = Urban};
+}
+
 // What the path meets: "road" (a road piece starts: its country and lane speed class), "sign" (a sign item's
 // rule on the path's lane), "curve" (a navigation curve's TrafficRule), "area_enter" / "area_leave" (a traffic area).
 sealed record SpeedNote(string Kind, string? Token, SpeedRules.Effect? Effect, int Country = 0, string? Class = null, ulong Uid = 0);

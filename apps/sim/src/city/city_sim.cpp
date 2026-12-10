@@ -446,7 +446,7 @@ void CitySim::provider_update() {
     auto& P=*planner_;
     const auto t0=std::chrono::steady_clock::now();
     try {
-        lanes_->update(x_,y_,z_,yaw_);
+        lanes_->update(x_,y_,z_,yaw_,t_);
     } catch(const std::exception& e) {P.lane_problem=e.what();throw;}
     metrics_.provider_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.provider_calls;
@@ -526,7 +526,8 @@ void CitySim::lateral_frame() {
             const auto plan=plan_lane_change(*P.lane,*target,to.s,to.offset,to.heading_error,v_,lane_change_accel,lane_change_min_s,side);
             planned=plan.merge;
             // As drive_speed: how long the target lane stays beside at this speed (a short room makes a gap).
-            return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_)};
+            return LaneChangeRequest::Target{true,to.offset,target->width,plan.along,lane_room(*P.lane,*target,to.s,side,600)/std::max(1.0,v_),
+                                             to.heading_error,lane_change_max_heading};
         },
         [&] {return lane_gap(objects_,*target,to.s,ego_front,gap_rear_trailer,std::max(0.0,v_),z_,NAN);});
     if(log_ && change.wait_changed)
@@ -1347,8 +1348,11 @@ void CitySim::plan_tick() {
                                         {"stop_distance_m",std::isfinite(stop.distance_m)?round_to(stop.distance_m,.1):-1.0},{"speed_kmh",round_to(v_*3.6,.1)}}.dump()<<"\n";
     }
     P.last_decision=c.decision;
-    // The planner's debug record (planner_debug.hpp) on ticks with a junction watched (planner_debug option).
-    if(log_ && log_->planner_debug.is_open() && (c.yield_stop.junction || c.yield_other.junction)) {
+    // The planner's debug record (planner_debug.hpp) on ticks with a junction watched, a lead below
+    // acc_leads::lead_moving_mps or a lane change under way (planner_debug option).
+    const bool debug_tick=c.yield_stop.junction || c.yield_other.junction || (w.lead && w.lead_speed<acc_leads::lead_moving_mps)
+                          || c.fsm.state()!=planning::LaneChangeFsm::Idle;
+    if(log_ && log_->planner_debug.is_open() && debug_tick) {
         auto record=planning::debug::planner_debug(c);
         record["sim_t"]=round_to(t_,.01);
         log_->planner_debug<<record.dump()<<"\n";

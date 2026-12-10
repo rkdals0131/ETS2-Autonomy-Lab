@@ -51,6 +51,10 @@ struct Context {
     double signal_no_change_m=80;
     // Back to the right lane after overtaking (KeepRightReady); the policy is overtake_policy's.
     KeepRight keep_right;
+    // Past a lead that stands or crawls (StandingLead, standing_lead_side): since when the lead has been below
+    // acc_leads::lead_moving_mps, the last tick the node was reached (a gap restarts it), the condition that failed
+    // at that tick ("" when it held); the policy is overtake_policy's.
+    struct Standing {double since=NAN,last=NAN;std::string failed;} standing;
     // Barriers (barrier_stop.hpp) and the route's end (destination_stop.hpp), as the lights:
     // the settings, this tick's decision (the BarrierStop and DestinationStop nodes) and whether
     // the planner acts on it (barriers, destination_stop), else it only shows it.
@@ -178,7 +182,8 @@ std::optional<StopOutput> stop_output(const Context& c);
 inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 
 // KeepRightReady: back to the right lane. Holds when, continuously for keep_right.hold_s: ACC is on
-// (the set speed is the yardstick), a lane exists to the right, no lane change is under way (the
+// (the set speed is the yardstick), the road is one keep right applies on (keep_right_road: a motorway or
+// expressway, or outside urban areas), a lane exists to the right, no lane change is under way (the
 // state machine's or drive_speed's), the right lane stays one lane over along the change and
 // keep_right.range_m beyond (lane_beside_problem) and its gap is free (gap_problem, both as LaneFree), no
 // vehicle slower than the set speed less the overtake margin (SlowLead's) is within
@@ -189,6 +194,16 @@ inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 // fails once so the state machine goes back to Idle, and the hold starts again. A tick in which the
 // node is not reached (a branch above won) restarts the hold.
 bool keep_right_ready(Context& c,double route_range);
+
+// StandingLead: the side of a lane change past the lead, else 0. The lead (ACC on, within SlowLead's range_m) below
+// acc_leads::lead_moving_mps (standing or crawling) continuously for SlowLead's hold_s, not in a queue at a stop
+// (lead_queued, with the predictor's held_gap_m between queued vehicles), into a same-direction lane beside that
+// stays one lane over for the change, the lead's gap and the change back (lane_beside_problem, as LaneFree) and that
+// the route allows up to the change back (route_allows within that manoeuvre's length, at most route_range). The
+// gap is not asked for: standing, the truck signals and the
+// state machine waits for it in WaitGap. The left lane first; the right one only where keep right does not apply
+// (keep_right_road: in towns, off motorways). Its own change keeps its side through Signal, WaitGap and Execute.
+int standing_lead_side(Context& c,double route_range);
 
 // The turn signal the planner wants when it commands (-1 left, 0 off, 1 right): its own lane
 // change's side from the signal until the truck is over, else off (drive_speed never touches

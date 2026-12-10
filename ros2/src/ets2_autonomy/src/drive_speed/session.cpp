@@ -348,7 +348,7 @@ End DriveSession::session(double set_speed) {
                 planned=plan.merge;planned_along=plan.along;planned_short=plan.shortened;
                 // How long the target lane stays beside at this speed: a short room makes a gap.
                 const double room_s=lane_room(*lane,*target,to.s,side,600)/std::max(1.0,frame.vehicle->speed_mps);
-                return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s};
+                return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s,to.heading_error,lane_change_max_heading};
             },
             [&] {
                 return lane_gap(frame.actors,*target,to.s,frame.front_axle+settings->front_overhang_m-target_rear_x,(now-frame.trailer_time<=200ms?lane_gap_rear_trailer_m:lane_gap_rear_cab_m),

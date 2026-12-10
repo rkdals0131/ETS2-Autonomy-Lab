@@ -27,6 +27,8 @@
 #include <vector>
 
 struct LaneMerge {
+    // The heading error a merge plans from at most (rad); a larger one is taken as this.
+    static constexpr double max_heading_error=1.0;
     double s0=0,length=0,e0=0,m0=0;
     // A lane change's followed lane centre from the target's (left +), every step_m of the target from s0.
     std::shared_ptr<const std::vector<double>> beside;
@@ -47,7 +49,7 @@ struct LaneMerge {
         LaneMerge m;m.s0=s;m.beside=std::move(beside);m.step_m=step_m;
         const auto d=m.spacing(0);
         const auto v=std::max(std::abs(speed),5.0);
-        m.e0=offset-d.d;m.m0=std::tan(std::clamp(heading_error,-1.0,1.0))-d.d1;
+        m.e0=offset-d.d;m.m0=std::tan(std::clamp(heading_error,-max_heading_error,max_heading_error))-d.d1;
         const auto b=3.94*std::abs(m.m0)*v*v/2,c=5.78*(std::abs(d.d)+std::abs(m.e0))*v*v;
         m.length=std::max({20.0,v*t_min,(b+std::sqrt(b*b+4*a_max*c))/(2*a_max)});
         if(within_limit) m.fit_limit(speed);
@@ -93,7 +95,7 @@ struct LaneMerge {
     }
 private:
     static LaneMerge planned(double s,double offset,double heading_error,double speed,double a_max,double t_min) {
-        const auto v=std::max(std::abs(speed),5.0),m=std::tan(std::clamp(heading_error,-1.0,1.0));
+        const auto v=std::max(std::abs(speed),5.0),m=std::tan(std::clamp(heading_error,-max_heading_error,max_heading_error));
         const auto b=3.94*std::abs(m)*v*v/2,c=5.78*std::abs(offset)*v*v;
         LaneMerge out;out.s0=s;out.e0=offset;out.m0=m;
         out.length=std::max({20.0,v*t_min,(b+std::sqrt(b*b+4*a_max*c))/(2*a_max)});
