@@ -490,7 +490,8 @@ void CitySim::read_lanes() {
     P.next_lane_read=t_+lane_read_period;
     bool moved=!P.lane;
     if(P.lane) try {P.turns->extend(*P.lane,P.files->file(P.lane_side));} catch(const std::exception&) {moved=true;}
-    if(!P.lane || !P.was_on_lane) {find_lane();return;}
+    const bool traj_keeps=P.lane && policy_ && traj_.ready();
+    if(!P.lane || (!P.was_on_lane && !traj_keeps)) {find_lane();return;}
     if(!moved) return;
     const double offset=P.lane->offset(x_,y_,P.lane->progress),heading=P.lane->heading(P.lane->progress);
     for(const int side:{0,-1,1}) {

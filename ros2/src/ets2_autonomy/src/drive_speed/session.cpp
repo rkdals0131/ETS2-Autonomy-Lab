@@ -290,10 +290,11 @@ End DriveSession::session(double set_speed) {
             if(lane_side!=0 && problem.starts_with("Cannot open lane file ")) problem="side lane gone with the main reset";
             const bool turn_hold_main=lane && !moved && lane_side==0 && !driver_steering && lane->remaining()>50 &&
                 lane->project(rear_point(frame)[0],rear_point(frame)[1],lane->progress,lane->progress+LanePath::track_window_m).d<=0.75*lane->width+1.5;
+            const bool mppi_keeps=lane && mppi_ref_last && !driver_steering;
             if(moved && lane_side==0 && is_no_lane_error(problem)) {
                 if(problem!=file_problem) std::cout<<"Lane file: "<<problem<<"; dropping path "<<lane->path_id<<std::endl;
                 lane.reset();merge.reset();lane_problem=problem;files_checked=false;
-            } else if((!lane || !(was_on_lane || was_kept)) && !turn_hold_main) {
+            } else if((!lane || !(was_on_lane || was_kept)) && !turn_hold_main && !mppi_keeps) {
                 if(auto [fresh,side]=find_lane(frame);fresh) {lane=std::move(fresh);lane_side=side;lane_replaced=true;}
                 problem.clear();files_checked=false;
             } else if(moved) {
