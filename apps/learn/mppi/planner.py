@@ -1410,18 +1410,25 @@ class RoadMppi:
         total, step, band_out, clear = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
         clock.mark("rollout_cost")
         # A branch with samples whose body stays in the band (band) has only those; one with none keeps all its
-        # samples and loses to every branch with some (choose below). Of those, a branch with samples clear of every
-        # object has only those: a plan into an object loses to every plan without one; without any, the branches whose
-        # samples meet an object latest are chosen from (choose below). Per branch: softmax weights over its kept
-        # samples (temperature x the branch's noise cost: the median over its kept noisy samples of their cost above
-        # their proposal's noise-free sample), then every branch's weighted inputs, poses, speed, front angle and
-        # terms in one batched product and one transfer.
+        # samples and loses to every branch with some (choose below). A contact is imminent within the time the truck
+        # needs to stop at its full brake (later ones a later answer can still brake for: their cost alone counts). The
+        # branch's full brake is kept only when every other kept sample of it meets an object imminently. Of those, a
+        # branch with samples clear of imminent contacts has only those: a plan into an object loses to every plan
+        # without one; without any, the branches whose samples meet an object latest are chosen from (choose below).
+        # Per branch: softmax weights over its kept samples (temperature x the branch's noise cost: the median over its
+        # kept noisy samples of their cost above their proposal's noise-free sample), then every branch's weighted
+        # inputs, poses, speed, front angle and terms in one batched product and one transfer.
         valid = rows >= 0
         idx = rows.clamp(min=0)
         inside = valid & (band_out[idx] <= BAND_ROUNDING_M)
         n_in = inside.sum(1)
         some = n_in > 0
         keep = inside | (valid & ~some[:, None])
+        imminent = min(cfg.horizon, math.ceil((max(v0, 0.0) / cfg.brake_max + cfg.accel_lag_s) / cfg.dt))
+        clear = torch.where(clear >= imminent, torch.full_like(clear, float(cfg.horizon)), clear)
+        brake = W.to_device(self.last_brake, dev)[idx]
+        others_clear = (keep & ~brake & (clear[idx] >= cfg.horizon)).any(1)
+        keep = keep & (~brake | ~others_clear[:, None])
         clear_k = torch.where(keep, clear[idx], torch.full_like(clear[idx], -1.0))
         free = clear_k >= cfg.horizon
         n_free = free.sum(1)
