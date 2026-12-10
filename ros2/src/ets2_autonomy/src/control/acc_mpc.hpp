@@ -27,6 +27,8 @@ public:
     static constexpr double period_s=.05;
     // The generated controller's standstill: below it a request of at most 0 gets the HOLD brake.
     static constexpr double standstill_mps=.1;
+    // The generated MPC's lowest a_des outside EMERGENCY (acc_controller_params.m C.mpc.a_min_comf), m/s^2.
+    static constexpr double comfort_decel_mps2=3.0;
     enum Mode : uint8_t {Off,Cruise,Follow,Stop,Hold,Go,Emergency};
     enum Status : uint8_t {Ok,NonFinite};
     struct Input {

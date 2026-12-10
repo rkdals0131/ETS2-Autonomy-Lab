@@ -135,6 +135,47 @@ private:
     bool held_said_=false;
 };
 
+// The deceleration a stop line asks for (planning/signal_stop.hpp's stop_decel_mps2 has why): v^2 / (2 room),
+// room the front bumper's distance to the line less margin from 1 m/s up, to the line itself below; past it
+// while moving infinite, standing (below 0.1 m/s) 0.
+inline double stop_line_decel(double v,double line_m,double margin) {
+    v=std::isfinite(v)?std::max(0.0,v):0.0;
+    if(!std::isfinite(line_m)) return NAN;
+    const double room=v<1?line_m:line_m-margin;
+    return room>0?v*v/(2*room):v<.1?0:INFINITY;
+}
+
+// The ACC's braking for the stop point (its virtual lead): the generated MPC's STOP profile brakes
+// short of what a late stop needs (its brake path costs 20 times its drive path, acc_controller_params.m
+// C.mpc.w_u). When the deceleration the line asks for (stop_line_decel, the line gap - the standstill gap
+// + margin ahead of the front bumper) is above both the MPC's own request and its comfortable approach
+// (C.fol.a_approach), drive_speed asks the ACC for it instead (AccMpc::Input::accel_request_mps2), at most
+// limit, until that need falls below the MPC's request when it started, the speed falls below the ACC's
+// stop assist (C.alc.stop_assist_v: from there its STOP brakes out the idle creep), the lead is no longer
+// the stop point or the ACC is in its emergency (its own request is harder).
+class StopPointBrake {
+public:
+    static constexpr double approach_decel_mps2=1.25,stop_assist_mps=2.0;   // C.fol.a_approach, C.alc.stop_assist_v
+    // Once per control frame before the ACC step: whether the ACC's lead is the stop point and its gap, the
+    // speed, the stop margin, the ACC's last output (its request, the generated ACC's a_des_mps2, which is
+    // this request after a step with it; whether its mode is emergency) and the limit (m/s^2). The
+    // acceleration request, NaN none.
+    double update(bool stop_lead,double gap,double v,double margin,double last_a_des,bool emergency,double limit) {
+        const bool own=!(std::isfinite(given_) && last_a_des==given_);
+        if(!stop_lead || emergency || !(std::isfinite(v) && v>=stop_assist_mps)) {on_=false;return NAN;}
+        const double need=stop_line_decel(v,gap-acc_standstill_gap_m+margin,margin);
+        if(!on_ && own && last_a_des<0 && need>-last_a_des && need>approach_decel_mps2) {on_=true;own_=last_a_des;}
+        if(on_ && !(need>-own_)) on_=false;
+        if(!on_) return NAN;
+        given_=-std::min(need,limit);
+        return given_;
+    }
+    bool on() const {return on_;}
+    double own() const {return own_;}   // the MPC's request when it started
+private:
+    bool on_=false;double own_=0,given_=NAN;
+};
+
 // The planner's line for a junction's plans (junction_turn.hpp's Inputs::stop_s; line: the stop in force's,
 // provider s): none for an obstacle stop. The turn's Go profile ends at the line it is given and its decision
 // then no longer looks at the traffic beyond it; the ACC still stops for the obstacle's line.
