@@ -220,6 +220,49 @@ TEST(SpeedDecision,GoWaitBlocked) {
     EXPECT_NEAR(still.wait_s,in.s_now,1e-9);
 }
 
+// A new wait for an oncoming car already in the space (40 m into it at 5 m/s), the truck coming at 4-6 m/s.
+// The wait is 2 m before leave_s, the last point before the space 0.05 m before it; the
+// front bumper stops 2 m before the wait line. Stopping distances: 4 m/s 5.33 m at 1.5 m/s^2 and 3.2 m at
+// 2.5 m/s^2; 6 m/s 12 m and 7.2 m.
+TEST(SpeedDecision,ANewWaitTooNearMovesWhereTheTruckStops) {
+    const Case c;
+    const auto w=c.sweep();
+    ASSERT_TRUE(std::isfinite(w.leave_s));
+    pr::SpeedSettings set;
+    ASSERT_EQ(set.approach_decel_mps2,1.5);ASSERT_EQ(set.wait_max_decel_mps2,2.5);
+    pr::SpeedInputs in;in.t=0;in.caps={{0.f,8.f}};in.what="turn x";
+    const auto p=pr::predict(pr::actors_from({car(4711,w.leave_s+40,3,pi,5)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    const auto at=[&](double ahead_of_wait,double speed,const pr::EgoSweep& sweep) {
+        in.s_now=sweep.wait_s-ahead_of_wait;in.speed=speed;
+        return pr::decide(sweep,p,in,set);
+    };
+    // 4 m/s, 4 m before the wait: it stops 1.33 m past it, still 0.62 m before the space.
+    auto d=at(4,4,w);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,w.wait_s+4./3,1e-6);
+    // 6 m/s, 8 m before: 12 m at 1.5 m/s^2 ends in the space; 7.2 m at 2.5 m/s^2 is before the wait: at the wait.
+    d=at(8,6,w);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,w.wait_s,1e-6);
+    // 4 m/s, 2.5 m before: 3.2 m at 2.5 m/s^2 ends 0.7 m past the wait, before the space.
+    d=at(2.5,4,w);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,w.wait_s+.7,1e-6);
+    // 4 m/s, 1 m before: 3.2 m ends 1.25 m into the space: it goes on.
+    d=at(1,4,w);
+    EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+    EXPECT_EQ(d.key,"late");
+    // A wait 10 m before the space whose line the front bumper has passed by 0.5 m: it goes on; 0.5 m before
+    // the line, it stops 5.33 m on, 3.17 m before the space.
+    auto early=w;early.wait_s=w.leave_s-10;
+    d=at(-2.5,4,early);
+    EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+    EXPECT_EQ(d.key,"late");
+    d=at(-1.5,4,early);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,early.wait_s+1.5+16./3,1e-6);
+}
+
 TEST(SpeedDecision,NoSlowIntoTheSpaceWhileACellInItLasts) {
     // A car crossing the path 40 m into the space (the oncoming lane): slower, the truck would meet it after
     // it has crossed, but it would be in the space long before that, where it no longer stops. Able to stop

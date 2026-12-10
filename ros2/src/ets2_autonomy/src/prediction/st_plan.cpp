@@ -395,15 +395,22 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     // Wait: at the wait, or as soon as the truck can before leave_s (an ACC that brakes late near the line
     // stops a little past it).
     double wait=std::isfinite(w.wait_s)?w.wait_s:latest;
-    // A new wait (the truck was not stopping for one) only where the truck stops at approach_decel_mps2: no line
-    // put just ahead of the bumper, nor one the truck has already reached.
-    const bool new_wait_too_close=!stopping_before && !hold && v0>.3 && in.s_now+v0*v0/(2*set.approach_decel_mps2)>wait+1e-6;
+    // A new wait (the truck was not stopping for one) of a moving truck: where it stops at approach_decel_mps2 if
+    // that is before the space; else as hard as wait_max_decel_mps2 lets it, before the space. A line the front
+    // bumper has already reached is not taken.
+    const bool new_wait=!stopping_before && !hold && v0>.3;
+    const double line_ahead=wait+in.stop_margin_m-in.s_now;
+    const bool line_passed=new_wait && line_ahead<=0;
+    if(new_wait && !line_passed) {
+        const double gentle=in.s_now+v0*v0/(2*set.approach_decel_mps2);
+        if(gentle>wait && gentle<=latest) wait=gentle;
+    }
     if(wait<in.s_now+stopping) wait=std::min(latest,in.s_now+stopping);
-    if(!can_stop || new_wait_too_close) {
+    if(!can_stop || line_passed) {
         d.plan=Plan::Go;d.profile=sample(go);d.deciding=go_hit;d.ego_in=d.go_ego_in;d.ego_out=d.go_ego_out;d.key="late";
-        const double room=(can_stop?wait:latest)-in.s_now;
-        std::snprintf(text,sizeof text,"too close to stop before the %s (%.1f m/s^2 needed): going on; ",can_stop?"wait":"space",
-                      v0*v0/(2*std::max(.01,room)));
+        if(can_stop) std::snprintf(text,sizeof text,"the wait line is %.1f m behind the front bumper: going on; ",-line_ahead);
+        else std::snprintf(text,sizeof text,"too close to stop before the space (%.1f m/s^2 needed): going on; ",
+                           v0*v0/(2*std::max(.01,latest-in.s_now)));
         d.text=head+text;d.text+=describe_cell(gc)+")";
         return d;
     }
