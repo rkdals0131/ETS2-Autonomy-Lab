@@ -530,7 +530,10 @@ inline LaneEndAhead lane_end_ahead(const World& w) {
 // there), the end within signal_m. holding: a change for it under way to that side, which keeps the
 // side while the end is ahead and the lane there (a lane briefly out of the start rule's band does
 // not withdraw it). An end inside a junction where the followed lane turns is a turning lane joining
-// the others in the junction, not an acceleration lane: 0.
+// the others in the junction, not an acceleration lane: 0. No change starts while the truck (path_s to
+// its front bumper) is inside such a junction: the lane files beside it there are other flows through
+// the junction. Nor into a lane beside that itself ends, merging back towards the followed lane, before
+// the followed lane's end: the change there would have to be undone.
 inline int lane_end_side(const World& w,double range_m,double signal_m=0,int holding=0) {
     const auto end=lane_end_ahead(w);
     if(end.side==0 || !(end.distance_m<=range_m)) return 0;
@@ -538,6 +541,12 @@ inline int lane_end_side(const World& w,double range_m,double signal_m=0,int hol
     const auto& target=w.side(end.side);
     const bool there=target && target->points.size()>=2;
     if(holding==end.side && there) return end.side;
+    if(inside_turning_junction(w,w.path_s) || inside_turning_junction(w,w.path_s+w.gap_front_m)) return 0;
+    if(there) {
+        const double on_target=target->start_s+target->project(w.x,w.y).s;
+        for(const auto& e:target->lane_ends)
+            if(e.merge==-end.side && e.s>on_target && e.s-on_target<end.distance_m) return 0;
+    }
     if(end.distance_m<=signal_m) return end.side;
     if(!there) return 0;
     const auto p=target->project(w.x,w.y);

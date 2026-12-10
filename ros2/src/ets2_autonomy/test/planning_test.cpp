@@ -1069,3 +1069,32 @@ TEST(BehaviorTree,LaneEndInAStraightJunctionStillMerges) {
     EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
 }
 
+// The 2026-12-10 drive at 02:43:27: lane 9's end (815.35, merging right) beyond the left turn (junction
+// 531.81 to 598.46, 90 deg), the truck at s 543 inside it with a lane file one width to its right (a flow
+// going straight through the junction). The change waits until the truck is past the junction.
+TEST(BehaviorTree,LaneEndChangeWaitsUntilOutOfATurningJunction) {
+    planning::World w;
+    w.lane=rank_lane(0);w.right=rank_lane(1);w.lane->lane_ends={{815.35,1}};
+    w.x=243;w.y=0;w.path_s=543;w.gap_front_m=6;
+    EXPECT_EQ(planning::lane_end_side(w,400),1);
+    planning::Junction turn;turn.s=531.81;turn.s_end=598.46;turn.turn_deg=90;
+    w.junctions={turn};
+    EXPECT_EQ(planning::lane_end_side(w,400),0);
+    EXPECT_EQ(planning::lane_end_side(w,400,180),0);
+    w.x=302;w.path_s=602;
+    EXPECT_EQ(planning::lane_end_side(w,400),1);
+}
+
+// The same drive at 02:43:56: on lane 33 (s 80) its end at 342.13 merges left; the lane on the left (34,
+// the truck at its s 17) ends at 172.08 merging right, before lane 33's. No change into it.
+TEST(BehaviorTree,LaneEndChangeNotIntoALaneThatEndsFirst) {
+    planning::World w;
+    w.lane=rank_lane(1);w.left=rank_lane(0);
+    w.lane->lane_ends={{342.13,-1}};
+    w.left->start_s=-63;
+    w.x=-220;w.y=-4.5;w.path_s=80;
+    EXPECT_EQ(planning::lane_end_side(w,400),-1);
+    w.left->lane_ends={{172.08,1}};
+    EXPECT_EQ(planning::lane_end_side(w,400),0);
+}
+
