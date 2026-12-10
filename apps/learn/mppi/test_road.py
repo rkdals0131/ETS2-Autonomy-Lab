@@ -231,6 +231,24 @@ class LaneKept(unittest.TestCase):
             np.testing.assert_allclose(got[0][1], matched[0][1], atol=1e-9)
 
 
+class LateralRate(unittest.TestCase):
+    def test_fit_less_its_error(self):
+        # Offsets 5.0, 4.9, 4.6 m at -1, -0.5, 0 s beside a path along x. Least squares: slope -0.4 m/s,
+        # residuals -1/30, 2/30, -1/30, so a standard error sqrt((6/900) / 1 / 0.5) = 0.11547: the supported rate
+        # -(0.4 - 0.11547) = -0.28453. Offsets 5.0, 4.6, 4.9 (slope -0.1, error 0.3): 0. One past point (5.0 at
+        # -1 s, 4.6 now): the slope through both, -0.4.
+        pf = W.PathFrame.build([[float(x), 0.0] for x in range(-40, 202, 2)], 150)
+        row = [20.0, 4.6, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7]
+
+        def rate(ys, now):
+            past = [[dt, 10.0 + 10 * (1 + dt), y, 0.0, 10.0] for dt, y in ys]
+            return W.lateral_rate({"objects_past": {"7": past}}, row[:1] + [now] + row[2:], pf)
+
+        self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.9)], 4.6), -0.28453, places=4)
+        self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.6)], 4.9), 0.0, places=9)
+        self.assertAlmostEqual(rate([(-1.0, 5.0)], 4.6), -0.4, places=6)
+
+
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
         # Red with 5 s left, stopped for at 30 m (light token 30.2 m, within 0.5 m): one line at

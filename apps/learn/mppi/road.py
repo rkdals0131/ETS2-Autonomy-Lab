@@ -739,13 +739,22 @@ def path_at(pf, s):
 
 
 def lateral_rate(scene, row, pf):
-    """The object's offset rate from the path (m/s, left +) over its past (0 without one)."""
-    past = past_of(scene, row)
+    """The object's offset rate from the path (m/s, left +) that its past supports: the least-squares slope of
+    its offsets over its past positions and now, less the slope's standard error toward 0 (0 when the error is
+    larger); with one past position the slope through it and now; 0 without a past."""
+    past = [p for p in past_of(scene, row) if p[0] < 0]
     if not past:
         return 0.0
-    dt, x, y, _ = past[0]
-    s, d, _ = project(np.array([[x, y], [float(row[0]), float(row[1])]]), pf.xy)
-    return float(d[1] - d[0]) / -dt if dt < 0 else 0.0
+    t = np.array([p[0] for p in past] + [0.0])
+    _, d, _ = project(np.array([[p[1], p[2]] for p in past] + [[float(row[0]), float(row[1])]]), pf.xy)
+    tc = t - t.mean()
+    sxx = float((tc ** 2).sum())
+    slope = float((tc * (d - d.mean())).sum()) / sxx
+    if len(t) < 3:
+        return slope
+    resid = d - d.mean() - slope * tc
+    se = math.sqrt(float((resid ** 2).sum()) / (len(t) - 2) / sxx)
+    return math.copysign(max(abs(slope) - se, 0.0), slope)
 
 
 def lane_keeping(pf, s0, d0, rate, dist, times):
