@@ -152,14 +152,21 @@ def _segments(chunks):
     return a, ab, chunk, index
 
 
-def _match(segments, x, y, yaw):
+def _match(segments, x, y, yaw, keep=None):
     """(chunk, segment, the point's projection [2], its signed offset left +) of the lane segment
-    nearest the point within LANE_MATCH_M and heading within LANE_HEADING_RAD, or None."""
+    nearest the point within LANE_MATCH_M and heading within LANE_HEADING_RAD, or None. keep: (chunk,
+    half width) of the lane matched before: while the point is within that half width of the chunk and
+    heads within LANE_HEADING_RAD of it, the match stays on that chunk."""
     a, ab, chunk, index = segments
     seg = (ab ** 2).sum(1)
     u = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / np.maximum(seg, 1e-9), 0.0, 1.0)
     d = np.hypot(a[:, 0] + u * ab[:, 0] - x, a[:, 1] + u * ab[:, 1] - y)
-    ok = (np.cos(np.arctan2(ab[:, 1], ab[:, 0]) - yaw) >= math.cos(LANE_HEADING_RAD)) & (seg > 1e-9) & (d <= LANE_MATCH_M)
+    heads = (np.cos(np.arctan2(ab[:, 1], ab[:, 0]) - yaw) >= math.cos(LANE_HEADING_RAD)) & (seg > 1e-9)
+    ok = heads & (d <= LANE_MATCH_M)
+    if keep is not None:
+        on = heads & (chunk == keep[0]) & (d <= keep[1])
+        if on.any():
+            ok = on
     if not ok.any():
         return None
     i = int(np.argmin(np.where(ok, d, np.inf)))

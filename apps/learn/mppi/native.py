@@ -57,6 +57,9 @@ def load(path=None):
     lib.mppi_world_prepare.argtypes = [ptr, ptr, ptr, ptr, c.c_int, ptr, ptr, c.c_int, ptr, c.c_int, ptr]
     lib.mppi_world_lane_points.argtypes = [ptr, ptr]
     lib.mppi_world_objects.argtypes = [ptr, ptr, ptr, ptr, ptr, ptr]
+    if not hasattr(lib, "mppi_world_matches"):
+        raise RuntimeError(f"{p} does not match native.py (no mppi_world_matches: rebuild the apps/sim target mppi_world)")
+    lib.mppi_world_matches.argtypes = [ptr, ptr, ptr]
     lib.mppi_world_stations.argtypes = [ptr, ptr, ptr, c.c_int, ptr, i64, c.c_double, c.c_double, ptr, ptr]
     lib.mppi_world_path.argtypes = [ptr, ptr, c.c_int, c.c_double, c.c_double, c.c_double, i64, ptr, ptr, ptr, ptr, ptr]
     lib.mppi_world_tracker_seed.argtypes =[ptr, ptr, ptr, ptr, ptr, c.c_int, ptr, ptr, c.c_int, ptr, c.c_double, c.c_double,
@@ -100,8 +103,9 @@ class Native:
         k = int(n[0])
         return xy[:k], hd[:k], s[:k], float(length[0])
 
-    def prepare(self, scene, times):
-        """(the dense lane points [P, 2] in lane_points' order, predict_objects' five arrays)."""
+    def prepare(self, scene, times, keep=None, matched=None):
+        """(the dense lane points [P, 2] in lane_points' order, predict_objects' five arrays); keep and matched as
+        road.predict_objects'."""
         lanes = scene.get("lanes") or []
         pts = [p for lane in lanes for p in (lane.get("pts") or [])]
         flat = _f64(pts if pts else np.zeros((0, 2)), (2,))
@@ -109,7 +113,9 @@ class Native:
         info = _f64([[float(lane.get("width_m") or W.LANE_WIDTH_DEFAULT_M), bool(lane.get("on_route")), lane.get("kind") == "junction"]
                      for lane in lanes] or np.zeros((0, 3)), (3,))
         rows = [[float(o[i]) for i in range(7)] for o in scene.get("objects") or [] if len(o) >= 8]
-        objs = _f64(rows or np.zeros((0, 7)), (7,))
+        for r, k in zip(rows, keep if keep is not None else [None] * len(rows)):
+            r += [-1.0, 0.0] if k is None else [float(k[0]), float(k[1])]
+        objs = _f64(rows or np.zeros((0, 9)), (9,))
         times = _f64(times)
         sizes = np.zeros(2, dtype=np.int64)
         self.params[17], self.params[18] = W.curve_rule(scene.get("ego"))
@@ -121,6 +127,10 @@ class Native:
         cen, yaw, half = np.empty((n_h, n_t, 2)), np.empty((n_h, n_t)), np.empty((n_h, 2))
         owner, speed = np.empty(n_h, dtype=np.int64), np.empty(n_h)
         self._ok(self.lib.mppi_world_objects(self.h, cen.ctypes.data, yaw.ctypes.data, half.ctypes.data, owner.ctypes.data, speed.ctypes.data))
+        if matched is not None:
+            chunk, q = np.empty(len(objs), dtype=np.int64), np.empty((len(objs), 2))
+            self._ok(self.lib.mppi_world_matches(self.h, chunk.ctypes.data, q.ctypes.data))
+            matched.extend(None if c < 0 else (int(c), q[o]) for o, c in enumerate(chunk))
         return xy, (cen, yaw, half, owner, speed)
 
     def stations(self, pf: W.PathFrame, scene, q) -> W.Stations:

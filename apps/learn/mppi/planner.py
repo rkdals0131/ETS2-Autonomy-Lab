@@ -655,6 +655,7 @@ class Memory:
     means: dict = field(default_factory=dict)   # (lateral, longitudinal) -> (time, world pose at the time, U [T, 2] cpu)
     plan: tuple | None = None     # the last answer: (time, world pose at the time, [T + 1, 4] x, y, yaw, front angle from t = 0)
     request: tuple | None = None  # the last answer's acceleration requests: (time, [T])
+    lanes: dict = field(default_factory=dict)   # road.lane_keep's memory: object id -> its lane in the last scene
 
 
 class RoadMppi:
@@ -720,14 +721,16 @@ class RoadMppi:
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
         pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None, native=self.native)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
+        keep, matched = W.lane_keep(scene, self.mem.lanes), []
         if self.native is not None:
-            lane_xy, (cen, yaw, half, owner, speed) = self.native.prepare(scene, times)
+            lane_xy, (cen, yaw, half, owner, speed) = self.native.prepare(scene, times, keep, matched)
             lane_pts = [lane_xy]
         else:
             chunks = W.lane_chunks(scene)
             lanes_dense = W.lane_points(scene)
-            cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks)
+            cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks, keep, matched)
             lane_pts = [p for p, _ in lanes_dense[1]]
+        self.mem.lanes = W.lane_memory(scene, matched)
         cen, yaw = W.follow_unmatched(scene, times, cen, yaw, owner, pf)
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0

@@ -199,6 +199,38 @@ class Oncoming(unittest.TestCase):
             np.testing.assert_allclose(np.cos(yaw_n), np.cos(yaw), atol=1e-9)
 
 
+class LaneKept(unittest.TestCase):
+    def test_object_stays_on_the_lane_it_was_on(self):
+        # Two lanes from the origin: A along x, B along y = 0.1 x (to (40, 4)). A car at (20, 0.9) heading
+        # 0.05 is 0.9 m from A and |2 - 0.9| / sqrt(1.01) = 1.0945 m from B: alone it takes A. Matched to B in the
+        # last scene (its projection there and B's end, in the world of a pose turned a quarter, at (100, 50)),
+        # it stays on B while within B's half width 1.75 m: at 4 s, 20 m on, it is near B's end (40, 4) less its
+        # 1.0945 m offset, y about 2.9; on A it would keep y 0.9.
+        pose = [100.0, 50.0, math.pi / 2]
+        lanes = [{"pts": [[float(x), 0.0] for x in range(0, 42, 2)], "width_m": 3.5},
+                 {"pts": [[float(x), 0.1 * x] for x in range(0, 42, 2)], "width_m": 3.5}]
+        car = [20.0, 0.9, 0.05, 5.0, 4.6, 1.9, 0.0, 0, 7]
+        sc = {"lanes": lanes, "objects": [car], "pose": pose}
+        times = np.arange(0, 81) * 0.1
+        u = (20.0 + 0.1 * 0.9) / 1.01
+        memory = {7: W.to_world(pose, [[u, 0.1 * u], [40.0, 4.0]])}
+        keep = W.lane_keep(sc, memory)
+        self.assertEqual(keep, [(1, 1.75)])
+        free, _, _, _, _ = W.predict_objects(sc, times)
+        self.assertAlmostEqual(float(free[0, 40, 1]), 0.9, places=6)
+        matched = []
+        cen, _, _, _, _ = W.predict_objects(sc, times, keep=keep, matched=matched)
+        self.assertGreater(float(cen[0, 40, 1]), 2.5)
+        self.assertEqual(matched[0][0], 1)
+        np.testing.assert_allclose(W.lane_memory(sc, matched)[7], memory[7], atol=1e-9)
+        if NV.load() is not None:
+            got = []
+            _, (cen_n, _, _, _, _) = NV.Native(NV.load()).prepare(sc, times, keep, got)
+            np.testing.assert_allclose(cen_n, cen, atol=1e-9)
+            self.assertEqual(got[0][0], 1)
+            np.testing.assert_allclose(got[0][1], matched[0][1], atol=1e-9)
+
+
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
         # Red with 5 s left, stopped for at 30 m (light token 30.2 m, within 0.5 m): one line at

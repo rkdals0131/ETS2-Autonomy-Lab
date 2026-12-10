@@ -39,8 +39,8 @@ MPPI_API void mppi_world_destroy(void* h) {delete static_cast<Handle*>(h);}
 MPPI_API const char* mppi_world_error(void* h) {return static_cast<Handle*>(h)->error.c_str();}
 
 // pts [P, 2] of every lane in a row, lane_end [L] the running end index; lane_info [L, 3]: width (m), on the
-// route, a junction lane; objects [O, 7]: x, y, yaw, v, length, width, a; times [T]. sizes out: the dense
-// lane points and the hypotheses.
+// route, a junction lane; objects [O, 9]: x, y, yaw, v, length, width, a, the chunk of the lane matched before
+// (-1 none) and its half width; times [T]. sizes out: the dense lane points and the hypotheses.
 MPPI_API int mppi_world_prepare(void* hp,const double* params,const double* pts,const std::int64_t* lane_end,int n_lanes,
                                 const double* lane_info,const double* objects,int n_objects,const double* times,int n_times,
                                 std::int64_t* sizes) {
@@ -59,8 +59,8 @@ MPPI_API int mppi_world_prepare(void* hp,const double* params,const double* pts,
         h->lanes=mw::build_lanes(lanes,h->params);
         std::vector<mw::Object> obj(static_cast<std::size_t>(n_objects));
         for(int o=0;o<n_objects;++o) {
-            const double* r=objects+7*o;
-            obj[std::size_t(o)]={r[0],r[1],r[2],r[3],r[4],r[5],r[6]};
+            const double* r=objects+9*o;
+            obj[std::size_t(o)]={r[0],r[1],r[2],r[3],r[4],r[5],r[6],int(r[7]),r[8]};
         }
         const std::vector<double> t(times,times+n_times);
         h->times=std::size_t(n_times);
@@ -91,6 +91,16 @@ MPPI_API int mppi_world_objects(void* hp,double* cen,double* yaw,double* half,st
         for(std::size_t i=0;i<y.half.size();++i) {half[2*i]=y.half[i][0];half[2*i+1]=y.half[i][1];}
         std::copy(y.owner.begin(),y.owner.end(),owner);
         std::copy(y.speed.begin(),y.speed.end(),speed);
+    });
+}
+
+// Per object: the chunk of its match along a lane (-1 none) [O] and the projection there [O, 2].
+MPPI_API int mppi_world_matches(void* hp,std::int64_t* chunk,double* q) {
+    auto* h=static_cast<Handle*>(hp);
+    return guarded(h,[&] {
+        const auto& y=h->hyp;
+        std::copy(y.match_chunk.begin(),y.match_chunk.end(),chunk);
+        for(std::size_t i=0;i<y.match_q.size();++i) {q[2*i]=y.match_q[i][0];q[2*i+1]=y.match_q[i][1];}
     });
 }
 

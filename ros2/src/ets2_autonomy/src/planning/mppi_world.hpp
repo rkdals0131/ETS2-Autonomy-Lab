@@ -234,9 +234,13 @@ inline std::vector<double> travel(double v,double a,const std::vector<double>& t
 
 struct Match {int chunk=-1,index=0;Pt q{};double lat=0;};
 
-inline Match match(const std::vector<std::vector<Pt>>& chunks,double x,double y,double yaw,const Params& p) {
-    Match best;
-    double best_d=kInf;
+// The lane segment nearest the point within lane_match_m and heading within the lane heading, or none. While
+// the point is within keep_half of chunk keep_chunk (the lane matched before) heading along it, the match
+// stays on that chunk.
+inline Match match(const std::vector<std::vector<Pt>>& chunks,double x,double y,double yaw,const Params& p,int keep_chunk=-1,
+                   double keep_half=0) {
+    Match best,kept;
+    double best_d=kInf,kept_d=kInf;
     for(std::size_t c=0;c<chunks.size();++c) {
         const auto& k=chunks[c];
         for(std::size_t i=0;i+1<k.size();++i) {
@@ -244,16 +248,18 @@ inline Match match(const std::vector<std::vector<Pt>>& chunks,double x,double y,
             const double seg=b0*b0+b1*b1;
             const double u=std::clamp(((x-a0)*b0+(y-a1)*b1)/std::max(seg,1e-9),0.0,1.0);
             const double d=std::hypot(a0+u*b0-x,a1+u*b1-y);
-            const bool ok=std::cos(std::atan2(b1,b0)-yaw)>=p.lane_heading_cos && seg>1e-9 && d<=p.lane_match_m;
-            if(ok && d<best_d) {
-                best_d=d;
-                best.chunk=int(c);best.index=int(i);
-                best.q={a0+u*b0,a1+u*b1};
-                best.lat=(b0*(y-a1)-b1*(x-a0))/std::sqrt(seg);
-            }
+            const bool heads=std::cos(std::atan2(b1,b0)-yaw)>=p.lane_heading_cos && seg>1e-9;
+            const auto take=[&](Match& m,double& md) {
+                md=d;
+                m.chunk=int(c);m.index=int(i);
+                m.q={a0+u*b0,a1+u*b1};
+                m.lat=(b0*(y-a1)-b1*(x-a0))/std::sqrt(seg);
+            };
+            if(heads && d<=p.lane_match_m && d<best_d) take(best,best_d);
+            if(heads && int(c)==keep_chunk && d<=keep_half && d<kept_d) take(kept,kept_d);
         }
     }
-    return best;
+    return kept.chunk>=0?kept:best;
 }
 
 // An object no lane takes its way (match): when the lane segment nearest it runs the other way, a Match on
@@ -356,13 +362,16 @@ inline void along(const std::vector<Pt>& line,const std::vector<double>& s,std::
     }
 }
 
-struct Object {double x=0,y=0,yaw=0,v=0,length=0,width=0,a=0;};
+// keep_chunk, keep_half: the lane matched before (match), keep_chunk -1 none.
+struct Object {double x=0,y=0,yaw=0,v=0,length=0,width=0,a=0;int keep_chunk=-1;double keep_half=0;};
 struct Hypotheses {
     std::vector<Pt> cen;          // [H * T]
     std::vector<double> yaw;      // [H * T]
     std::vector<Pt> half;         // [H] along, across
     std::vector<std::int64_t> owner;
     std::vector<double> speed;
+    std::vector<std::int64_t> match_chunk;   // per object: the chunk of its match along a lane, -1 none
+    std::vector<Pt> match_q;                 // and its projection there
     std::size_t count() const {return half.size();}
 };
 
@@ -378,7 +387,9 @@ inline Hypotheses predict_objects(const Lanes& l,const std::vector<Object>& obje
         const auto s=travel(r.v,r.a,times,p.speed_cap_mps);
         Match start;
         const Lanes* on=&l;
-        if(!l.chunks.empty()) start=match(l.chunks,r.x,r.y,r.yaw,p);
+        if(!l.chunks.empty()) start=match(l.chunks,r.x,r.y,r.yaw,p,r.keep_chunk,r.keep_half);
+        out.match_chunk.push_back(start.chunk);
+        out.match_q.push_back(start.q);
         if(start.chunk<0 && !l.chunks.empty()) {
             start=match_reversed(l.chunks,r.x,r.y,r.yaw,p);
             if(start.chunk>=0) {

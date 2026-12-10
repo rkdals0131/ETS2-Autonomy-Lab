@@ -617,8 +617,10 @@ def match_reversed(segments, x, y, yaw):
     return int(chunk[i]), n - 1 - int(index[i]), a[i] + u[i] * ab[i], lat
 
 
-def predict_objects(scene, times, chunks=None):
-    """Hypotheses: centres [H, T, 2], yaw [H, T], half sizes [H, 2] (along, across), owner [H], speed [H]."""
+def predict_objects(scene, times, chunks=None, keep=None, matched=None):
+    """Hypotheses: centres [H, T, 2], yaw [H, T], half sizes [H, 2] (along, across), owner [H], speed [H].
+    keep: per object row (chunk, half width) of its lane before or None (SC._match); matched: a list that
+    gets per object row its match along a lane, (chunk, projection [2]) or None."""
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
     times = np.asarray(times, dtype=np.float64)
     chunks, succ = chunks or lane_chunks(scene)
@@ -630,7 +632,9 @@ def predict_objects(scene, times, chunks=None):
         length = length if length > 0.1 else SC.OBJ_DEFAULT_M[0]
         width = width if width > 0.1 else SC.OBJ_DEFAULT_M[1]
         s = SC.travel(v, a, times)
-        start = SC._match(segments, x, y, h) if chunks else None
+        start = SC._match(segments, x, y, h, keep[o] if keep is not None else None) if chunks else None
+        if matched is not None:
+            matched.append(None if start is None else (start[0], np.asarray(start[2], dtype=np.float64)))
         on = (chunks, succ)
         if start is None and chunks:
             start = match_reversed(segments, x, y, h)
@@ -655,6 +659,65 @@ def predict_objects(scene, times, chunks=None):
     if not cen:
         return np.zeros((0, len(times), 2)), np.zeros((0, len(times))), np.zeros((0, 2)), np.zeros(0, int), np.zeros(0)
     return np.array(cen), np.array(yaw), np.array(half), np.array(owner), np.array(speed)
+
+
+def to_world(pose, xy):
+    """Ego frame points [n, 2] in the world of the scene pose (x, y, yaw)."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    return np.column_stack((pose[0] + xy[:, 0] * c - xy[:, 1] * s, pose[1] + xy[:, 0] * s + xy[:, 1] * c))
+
+
+def to_ego(pose, xy):
+    """World points [n, 2] in the ego frame of the scene pose (x, y, yaw)."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2) - np.asarray(pose[:2], dtype=np.float64)
+    return np.column_stack((xy[:, 0] * c + xy[:, 1] * s, -xy[:, 0] * s + xy[:, 1] * c))
+
+
+def lane_keep(scene, memory):
+    """Per object row of the scene, (chunk, half width) of the lane it matched in the last scene, or None. memory:
+    object id -> (its projection on that lane, the lane piece's last point), world. The lanes come anew each scene,
+    so the piece is found again as the chunk that passes within SC.LANE_JOIN_M of both points."""
+    rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
+    pose = scene.get("pose")
+    lanes = [l for l in scene.get("lanes") or [] if len(l.get("pts") or []) >= 2]
+    out = [None] * len(rows)
+    if not memory or pose is None or not lanes:
+        return out
+    a, ab, chunk, _ = SC._segments([np.asarray(l["pts"], dtype=np.float64).reshape(-1, 2) for l in lanes])
+    seg = np.maximum((ab ** 2).sum(1), 1e-9)
+
+    def gap(p):
+        u = np.clip(((p[0] - a[:, 0]) * ab[:, 0] + (p[1] - a[:, 1]) * ab[:, 1]) / seg, 0.0, 1.0)
+        per = np.full(len(lanes), np.inf)
+        np.minimum.at(per, chunk, np.hypot(a[:, 0] + u * ab[:, 0] - p[0], a[:, 1] + u * ab[:, 1] - p[1]))
+        return per
+
+    for o, r in enumerate(rows):
+        m = memory.get(int(r[8]))
+        if m is None:
+            continue
+        q, e = to_ego(pose, np.asarray(m))
+        both = np.maximum(gap(q), gap(e))
+        c = int(np.argmin(both))
+        if both[c] < SC.LANE_JOIN_M:
+            out[o] = (c, 0.5 * float(lanes[c].get("width_m") or LANE_WIDTH_DEFAULT_M))
+    return out
+
+
+def lane_memory(scene, matched):
+    """lane_keep's memory for the next scene from this scene's matches (predict_objects' matched)."""
+    rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
+    pose = scene.get("pose")
+    if pose is None:
+        return {}
+    lanes = [l for l in scene.get("lanes") or [] if len(l.get("pts") or []) >= 2]
+    out = {}
+    for r, m in zip(rows, matched):
+        if m is not None:
+            out[int(r[8])] = to_world(pose, [m[1], lanes[m[0]]["pts"][-1]])
+    return out
 
 
 def past_of(scene, row):
