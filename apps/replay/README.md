@@ -74,6 +74,7 @@ pixi run python apps/replay/report.py apps/replay/out/drive2-rules --twin apps/r
 | `--perception` | 끔 | 녹화된 라이다 점유도를 냄: `/ets2/perception/blocked_m`(장애물 정지), `--mppi`가 있으면 근거리 격자. bag에 `/ets2/perception/occupancy_near`가 있으면 그것을 그대로(occupancy 노드는 구독자가 있을 때만 근거리 격자를 만들어, MPPI를 켠 주행의 녹화에만 있음), 없으면 `/ets2/perception/occupancy`를 그 이름으로 대신 냄(칸 값은 같고, 자차 축 0.5 m 칸을 planner의 지역 지도가 0.25 m 세계 칸으로 옮김). `run.json`의 `near_grid`에 쓴 토픽이 남음 |
 | `--occupancy` | 끔 | `--perception` 대신: 녹화된 점유 토픽을 내지 않고, `--install`의 occupancy 노드(`lidar_input:=range/compressed`, 재생의 차로 파일)를 띄워 bag의 라이다 거리 영상(`/ets2/lidar/*/range/compressed`)·`/tf`와 래치된 빔 표·`/tf_static`을 줌. 그 노드의 `blocked_m`과 근거리 격자가 planner로 감. 기록은 `occupancy.log`. 한계: 녹화의 라이다는 라이다마다 평균 2.4–4 Hz(간격 중앙 210 ms, 최대 2–8 s 빈틈)이고, 노드는 300 ms보다 오래된 스캔을 쓰지 않아 빈틈 동안 격자가 새로 나오지 않음(녹화된 근거리 격자는 10 Hz). 그래서 재생의 격자는 실주행보다 드물게 바뀌고, 한 칸을 본 스캔 수가 적음 |
 | `--domain-id` | 72 | 이 재생과 띄우는 프로세스가 쓰는 ROS 도메인. 다른 재생과 겹치지 않게 바꿈 |
+| `--speed-offset` | 기록의 것 | MPPI 속도 규칙에 줄 자율주행 offset(`9%`, `10km/h`). 주지 않으면 기록의 `drive.log`에서 `--from` 시각에 걸려 있던 `Driving armed; … autopilot at the limit +9 %` 줄의 값, 그 줄이 없으면 런처 기본값(10 %). 쓴 값과 출처는 `run.json`의 `speed_offset` |
 | `--mppi-python` | 런처의 것 | MPPI 자식을 돌릴 파이썬(기본 `apps/learn/.venv-cuda/Scripts/python.exe`) |
 
 `--seed`가 필요한 까닭: 실게임 provider는 기록이 시작되기 몇 초 전부터 돌아 그때 트럭 위치에서 차로를 시작했습니다. 차로 파일의 `s`와, 앞 거리가 600 m 아래로 줄 때 하는 연장의 시각이 이 시작점에 달려 있고, 처음 1000 m 너머의 event(예: 1500 m 안을 보는 경로 차선 변경)가 planner에 보이는 시각도 따라 바뀝니다. 둘째 주행은 시작점이 기록 첫 위치보다 114 m 뒤라, `--seed none`이면 경로 차선 변경이 약 6 s 늦게 나옵니다.
