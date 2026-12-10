@@ -242,9 +242,10 @@ struct LeverCommand {int command=0;LeverBy by=LeverBy::None;};
 // tree's lane change command: its side, else the tree's junction turn signal (-2/2), else 0. Without one
 // (nullopt), the tree's command. executing: drive_speed moves over (the state machine's Execute); the tree's
 // lane change command (-1/1) then stays until the change is done, whatever the trajectory planner's lever.
-inline LeverCommand lever_command(int tree_command,std::optional<int> planner_lever,bool executing) {
+// lever_off: the state machine holds its next lane change until the lever is off; the tree's command then.
+inline LeverCommand lever_command(int tree_command,std::optional<int> planner_lever,bool executing,bool lever_off=false) {
     const auto tree_by=[](int command) {return command==0?LeverBy::None:std::abs(command)==2?LeverBy::Junction:LeverBy::Tree;};
-    if(!planner_lever || (executing && std::abs(tree_command)==1)) return {tree_command,tree_by(tree_command)};
+    if(!planner_lever || (executing && std::abs(tree_command)==1) || lever_off) return {tree_command,tree_by(tree_command)};
     if(*planner_lever!=0) return {*planner_lever>0?1:-1,LeverBy::Mppi};
     if(std::abs(tree_command)==2) return {tree_command,LeverBy::Junction};
     return {};
@@ -252,7 +253,7 @@ inline LeverCommand lever_command(int tree_command,std::optional<int> planner_le
 // The command the planner publishes: the tree's, or with Context::planner_lever that lever in place of the
 // tree's lane change.
 inline LeverCommand published_lever(const Context& c) {
-    return lever_command(turn_signal_command(c),c.planner_lever,c.fsm.state()==LaneChangeFsm::Execute);
+    return lever_command(turn_signal_command(c),c.planner_lever,c.fsm.state()==LaneChangeFsm::Execute,c.fsm.waits_for_lever_off());
 }
 
 // ChangeLane(side, reason): wants a lane change this tick; running while the state machine
