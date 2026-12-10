@@ -113,9 +113,8 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
                v_ref, cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, miss, times, v0,
                so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, req_now, near_field=None, near_meta=None, near_radius=None):
     """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
-    lines, route, and near with a near grid), band_out [K], the farthest a circle leaves the edges at a station
-    of hard (the body's band), and touch [K, T], a circle in an object's grown box at the step after the stand
-    rule: planner.RoadMppi.costs; lines: line_rows; req_now [1]: the request
+    lines, route, and near with a near grid) and band_out [K], the farthest a circle leaves the edges at a station
+    of hard (the body's band): planner.RoadMppi.costs; lines: line_rows; req_now [1]: the request
     in force, the first step's jerk from it (NaN: none, that step's jerk 0). c: the config's
     weights (a planner.Config, constant in the compiled graph); rig: (hitch offset, trailer wheelbase,
     wheelbase, wheelbase per rad^2)."""
@@ -176,8 +175,7 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     fa = torch.where(inside, first.reshape(-1)[cell], torch.full_like(cell, W.Raster.NEVER, dtype=first.dtype))
     later = fa.long() > late[..., None]
     o = torch.where(stands[..., None] & later, torch.zeros_like(o), o)
-    touch = (o & 1).amax(-1) > 0
-    hit = torch.cummax(touch.float(), 1).values
+    hit = torch.cummax((o & 1).amax(-1).float(), 1).values
     objects = c.w_hit * hit + c.w_margin * ((o >> 1) & 1).amax(-1).float()
     so_t, do_t = so.T[None], do.T[None]
     beside = (do_t - d_p[:, :, None]).abs() < (SC.EGO_WIDTH_M / 2 + half[None, None, :, 1] + 0.4)
@@ -195,7 +193,7 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     route = route + torch.where(miss, torch.full_like(target, c.w_route_miss), torch.zeros_like(target))
     out = {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
            "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route,
-           "band_out": band_out, "touch": touch}
+           "band_out": band_out}
     if near_field is not None:
         out["near"] = NR.cost(c, near_field, near_meta, centres, near_radius).sum(1)
     return out

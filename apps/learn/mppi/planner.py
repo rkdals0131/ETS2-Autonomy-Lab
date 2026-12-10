@@ -69,7 +69,6 @@ class Config:
     accel_lag_s: float = 0.4
     accel_min: float = -4.0
     accel_max: float = 1.2
-    brake_max: float = 8.1         # external: the truck's full brake (8.1 m/s^2 per unit of brake on 20.3 t), drive_speed's request floor
     sigma_rate: float = 0.02
     sigma_jerk: float = 1.5
     temperature: float = 1.0       # of the branch's noise cost (solve: its noisy samples' median cost above their proposal's noise-free sample)
@@ -221,7 +220,7 @@ def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u:
     fmax = m.front_max()
     delta = torch.clamp(init[0] + torch.cumsum(rate * cfg.dt, 1), -fmax, fmax)
     lag = cfg.dt / cfg.accel_lag_s
-    req = u[..., 1].clamp(-cfg.brake_max, cfg.accel_max)
+    req = u[..., 1].clamp(cfg.accel_min, cfg.accel_max)
     lag_m = lag_matrix(cfg, t_n, u.device) if lag_m is None else lag_m
     decay = (1 - lag) ** torch.arange(1, t_n + 1, device=u.device, dtype=u.dtype)
     acc = req @ lag_m.T + init[2] * decay
@@ -631,28 +630,6 @@ def body_band(st, zone, want_moving):
     return np.where(free, -math.inf, right), np.where(free, math.inf, left)
 
 
-def boxes_overlap(boxes, cen, yaw, half) -> torch.Tensor:
-    """[C, J] whether any of the boxes (centre [C, J, 2], heading [C, J], half length, half width) overlaps any of the
-    boxes cen [H, J, 2], yaw [H, J], half [H, 2] (half length, half width) at the same step j: no separating axis
-    among the four box sides."""
-    cb, sb = torch.cos(yaw).T[None], torch.sin(yaw).T[None]             # [1, J, H]
-    hlb, hwb = half[:, 0], half[:, 1]
-    out = None
-    for centre, heading, hla, hwa in boxes:
-        d = cen.permute(1, 0, 2)[None] - centre[:, :, None]            # [C, J, H, 2]
-        dx, dy = d[..., 0], d[..., 1]
-        ca, sa = torch.cos(heading)[..., None], torch.sin(heading)[..., None]
-        cp = (ca * cb + sa * sb).abs()                                  # |cos| and |sin| of the heading difference
-        sp = (ca * sb - sa * cb).abs()
-        apart = ((dx * ca + dy * sa).abs() > hla + hlb * cp + hwb * sp) \
-            | ((dy * ca - dx * sa).abs() > hwa + hlb * sp + hwb * cp) \
-            | ((dx * cb + dy * sb).abs() > hlb + hla * cp + hwa * sp) \
-            | ((dy * cb - dx * sb).abs() > hwb + hla * sp + hwa * cp)
-        hit = (~apart).any(-1)
-        out = hit if out is None else out | hit
-    return out
-
-
 class SectionClock:
     """Section times of one solve on the wall clock: a section ends when the CPU has issued its work and
     the device has run it. On CUDA each mark records an event; after the answer's transfer (anchor, then
@@ -745,8 +722,7 @@ class RoadMppi:
     def sample_bases(self, br, ctx, kept):
         """The samples' mean sequences [K, T, 2], branches [K] and noise-free flags [K]: the providers'
         proposals, each provider's samples (allocate) split evenly over its proposals, the first sample
-        of each proposal without noise, and per branch with ctx["seeds"] one full brake (self.last_brake [K]).
-        A proposal without a branch joins the kept branch (else the first)."""
+        of each proposal without noise. A proposal without a branch joins the kept branch (else the first)."""
         k = self.cfg.samples
         props = [p.provide(ctx) for p in self.providers]
         counts = allocate(k, self.providers, [len(p) for p in props])
@@ -764,18 +740,6 @@ class RoadMppi:
                 bo += [b] * c
                 fresh += [True] + [False] * (c - 1)
                 source += [prov.label] * c
-        # Each branch's last noisy sample about its seed (else any) becomes its full brake with the seed's steering: the
-        # plan with the most braking is always among the samples.
-        bo_np, fresh_np, geo = np.array(bo), np.array(fresh), np.array(source) == GeometricProvider.label
-        brake = np.zeros(len(bo), dtype=bool)
-        for i, seed in enumerate(ctx.get("seeds") if ctx.get("seeds") is not None else []):
-            noisy = np.flatnonzero((bo_np == i) & ~fresh_np & geo)
-            noisy = noisy if len(noisy) else np.flatnonzero((bo_np == i) & ~fresh_np)
-            if len(noisy):
-                j = int(noisy[-1])
-                rows.append(np.column_stack((seed[:, 0], np.full(len(seed), -self.cfg.brake_max))).astype(np.float32))
-                base[j], fresh[j], source[j], brake[j] = len(rows) - 1, True, "brake", True
-        self.last_brake = brake
         self.last_alloc = {p.label: n for p, n in zip(self.providers, counts)}
         self.last_source = source
         self.last_proposal = np.array(base, dtype=np.int64)
@@ -1188,9 +1152,8 @@ class RoadMppi:
         return out
 
     def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches, ci=None):
-        """Total cost per sample [K], per-term sums [K] (dict), how far the body leaves the band (band) at its
-        farthest [K] (0: never) and per step whether a circle is in an object's grown box [K, T] (after the
-        stand rule); ci: cost_inputs(w, branches, branch_of)."""
+        """Total cost per sample [K], per-term sums [K] (dict) and how far the body leaves the band (band) at its
+        farthest [K] (0: never); ci: cost_inputs(w, branches, branch_of)."""
         if ci is None:
             ci = self.cost_inputs(w, branches, branch_of.cpu().numpy())
         if ci["fused"]:
@@ -1198,41 +1161,7 @@ class RoadMppi:
         else:
             step = self._costs_eager(w, states, speed, acc, delta, u, branch_of, ci)
         band_out = step.pop("band_out")
-        touch = step.pop("touch")
-        return sum(step.values()), step, band_out, touch
-
-    def imminent_contact(self, w, states, touch, steps):
-        """Per sample [K] the step of its first contact within the first steps (the horizon: none): a step where
-        touch (the cost's grown boxes) holds and the truck's boxes (tractor, trailer) overlap a hypothesis's box of the
-        scene's length and width."""
-        cfg, m, dev = self.cfg, self.m, self.device
-        k_n = touch.shape[0]
-        clear = torch.full((k_n,), float(cfg.horizon), device=dev)
-        lead = ~np.asarray(w["follower"], dtype=bool)
-        cand = torch.nonzero(touch[:, :steps].any(1)).flatten()
-        if steps <= 0 or len(cand) == 0 or not lead.any():
-            return clear
-        cen = W.to_device(np.ascontiguousarray(np.asarray(w["cen"])[lead][:, 1:steps + 1]), dev, np.float32)
-        yaw = W.to_device(np.ascontiguousarray(np.asarray(w["yaw"])[lead][:, 1:steps + 1]), dev, np.float32)
-        half = W.to_device(np.ascontiguousarray(np.asarray(w["half"])[lead]), dev, np.float32)
-        tf, tr = SC.EGO_FRONT_M, SC.EGO_REAR_M
-        chunk = max(1, int(4_000_000 // max(1, steps * len(half))))
-        for a in range(0, len(cand), chunk):
-            ks = cand[a:a + chunk]
-            x, y, hd, hitch = states[ks, :steps].unbind(-1)
-            c_, s_ = torch.cos(hd), torch.sin(hd)
-            off = 0.5 * (tf - tr)
-            boxes = [(torch.stack((x + off * c_, y + off * s_), -1), hd, 0.5 * (tf + tr), SC.EGO_WIDTH_M / 2)]
-            if w["trailer"]:
-                ty = hd - hitch
-                kx, ky = x - m.hitch_offset_m * c_, y - m.hitch_offset_m * s_
-                off_k = SC.TRAILER_FRONT_M - 0.5 * self.trailer_length
-                boxes.append((torch.stack((kx + off_k * torch.cos(ty), ky + off_k * torch.sin(ty)), -1), ty,
-                              0.5 * self.trailer_length, SC.TRAILER_WIDTH_M / 2))
-            contact = touch[ks, :steps] & boxes_overlap(boxes, cen, yaw, half)
-            first = torch.where(contact.any(1), contact.float().argmax(1).float(), torch.full_like(clear[ks], float(cfg.horizon)))
-            clear[ks] = first
-        return clear
+        return sum(step.values()), step, band_out
 
     def _costs_eager(self, w, states, speed, acc, delta, u, branch_of, ci):
         cfg, m = self.cfg, self.m
@@ -1299,10 +1228,7 @@ class RoadMppi:
         late = f_s + torch.round(W.conflict_margin(f_s * cfg.dt) / cfg.dt).long()
         later = w["raster"].first_at(centres).long() > late[..., None]
         occ = torch.where(stands[..., None] & later, torch.zeros_like(occ), occ)
-        # A contact lasts: every step from the first one on counts, so that driving through an object costs no less
-        # than stopping in it, and an earlier contact more than a later one.
-        touch = (occ & 1).amax(-1) > 0
-        hit = torch.cummax(touch.float(), 1).values
+        hit = torch.cummax((occ & 1).amax(-1).float(), 1).values
         terms["objects"] = cfg.w_hit * hit + cfg.w_margin * ((occ >> 1) & 1).amax(-1).float()
         if w["same"].any():
             sel = ci["sel"]
@@ -1315,7 +1241,6 @@ class RoadMppi:
             ahead = so[None] > s_p[:, :, None]
             need = cfg.headway_m + cfg.headway_s * speed[:, :, None]
             leading = ci["leading"][None, None]
-            # Headway up to a contact: past it the contact's cost holds, not a deeper shortfall (that would favour driving through).
             short = torch.where(beside & ahead & leading, torch.relu(need - gap.clamp(min=0.0)), torch.zeros_like(gap))
             terms["objects"] = terms["objects"] + cfg.w_headway * (short ** 2).amax(-1)
             rear = s_p[:, :, None] - self.rear_reach - (so[None] + half[None, None, :, 0])
@@ -1334,7 +1259,6 @@ class RoadMppi:
         if w.get("near_field") is not None:
             step["near"] = NR.cost(cfg, w["near_field"], w["near_meta"], centres, ci["near_radius"]).sum(1)
         step["band_out"] = band_out
-        step["touch"] = touch
         return step
 
     def _line_costs(self, w, s_p, speed, times, t_n):
@@ -1453,8 +1377,7 @@ class RoadMppi:
         eps.masked_fill_(W.to_device(fresh, dev)[:, None, None], 0.0)
         u = base + eps
         u[..., 0] = u[..., 0].clamp(-STEER_RATE_MAX, STEER_RATE_MAX)
-        floor = torch.where(W.to_device(self.last_brake, dev), -cfg.brake_max, cfg.accel_min)
-        u[..., 1] = torch.maximum(u[..., 1], floor[:, None]).clamp(max=cfg.accel_max)
+        u[..., 1] = u[..., 1].clamp(cfg.accel_min, cfg.accel_max)
         start = stitch(cfg, self.mem.plan, now, pose)
         self.stitched = start is not None
         x0, y0, yaw0, d0 = start if start is not None else (0.0, 0.0, 0.0, delta0)
@@ -1463,36 +1386,19 @@ class RoadMppi:
         w["req_now"] = self.request_now(now)
         ci = self.cost_inputs(w, br, bo)
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
-        total, step, band_out, touch = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
+        total, step, band_out = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
         clock.mark("rollout_cost")
-        # A contact is imminent within the time the truck needs to stop at its full brake (later ones a later answer
-        # can still brake for: their cost alone counts), and only where the truck's and the object's boxes overlap (the
-        # cost's grown boxes do not decide it). Apart from its full brake, a branch with samples whose body stays in the
-        # band (band) has only those; one with none keeps all its samples and loses to every branch with some (choose
-        # below). The branch's full brake joins them only when every one of them meets an object imminently. Then a
-        # branch with samples clear of imminent contacts has only those: a plan into an object loses to every plan
-        # without one; without any, the branches whose samples meet an object latest are chosen from (choose below).
-        # Per branch: softmax weights over its kept samples (temperature x the branch's noise cost: the median over its
-        # kept noisy samples of their cost above their proposal's noise-free sample), then every branch's weighted
-        # inputs, poses, speed, front angle and terms in one batched product and one transfer.
-        imminent = min(cfg.horizon, math.ceil((max(v0, 0.0) / cfg.brake_max + cfg.accel_lag_s) / cfg.dt))
-        clear = self.imminent_contact(w, states, touch, imminent)
+        # A branch with samples whose body stays in the band (band) has only those; one with none keeps all its
+        # samples and loses to every branch with some (choose below). Per branch: softmax weights over its kept
+        # samples (temperature x the branch's noise cost: the median over its kept noisy samples of their cost above
+        # their proposal's noise-free sample), then every branch's weighted inputs, poses, speed, front angle and
+        # terms in one batched product and one transfer.
         valid = rows >= 0
         idx = rows.clamp(min=0)
-        brake = W.to_device(self.last_brake, dev)[idx] & valid
-        banded = band_out[idx] <= BAND_ROUNDING_M
-        inside = valid & ~brake & banded
-        some = inside.any(1)
-        keep = inside | (valid & ~brake & ~some[:, None])
-        others_clear = (keep & (clear[idx] >= cfg.horizon)).any(1)
-        use_brake = brake & ~others_clear[:, None]
-        keep = keep | use_brake
-        n_in = (inside | (use_brake & banded)).sum(1)
-        clear_k = torch.where(keep, clear[idx], torch.full_like(clear[idx], -1.0))
-        free = clear_k >= cfg.horizon
-        n_free = free.sum(1)
-        latest = clear_k.amax(1)
-        keep = torch.where((n_free > 0)[:, None], free, keep)
+        inside = valid & (band_out[idx] <= BAND_ROUNDING_M)
+        n_in = inside.sum(1)
+        some = n_in > 0
+        keep = inside | (valid & ~some[:, None])
         c = torch.where(keep, total[idx], torch.full_like(total[idx], math.inf))
         c_min = c.min(1).values
         prop = self.last_proposal
@@ -1513,33 +1419,22 @@ class RoadMppi:
         ds = per_t[..., 7]
         out = torch.cat((c_min[:, None], per_t[..., :2].reshape(n_l, -1), per_t[..., 2:4].reshape(n_l, -1),
                          torch.atan2(per_t[..., 4], per_t[..., 5]), per_t[..., 6], ds, ds / WHEEL_PER_APPLIED,
-                         per_t[..., 1].clamp(-cfg.brake_max, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:],
-                         n_in[:, None].to(mean.dtype), (valid.sum(1) - n_in)[:, None].to(mean.dtype),
-                         n_free[:, None].to(mean.dtype), latest[:, None].to(mean.dtype)), 1)
+                         per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:],
+                         n_in[:, None].to(mean.dtype), (valid.sum(1) - n_in)[:, None].to(mean.dtype)), 1)
         clock.anchor()
         out = out.cpu().numpy()
         clock.synced()
-        o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s, 1, 1, 1, 1])
+        o = np.cumsum([0, 1, 2 * n_t, 2 * n_t, n_t, n_t, n_t, n_t, n_t, n_s, n_s, 1, 1])
         part = [out[:, o[q]:o[q + 1]] for q in range(len(o) - 1)]
         best_b = np.full(n_b, math.inf)
         best_b[live] = part[0][:, 0]
         in_band = np.zeros(n_b, dtype=bool)
         in_band[live] = part[10][:, 0] > 0
-        free_b = np.zeros(n_b, dtype=bool)
-        free_b[live] = part[12][:, 0] > 0
-        latest_b = np.full(n_b, -1.0)
-        latest_b[live] = part[13][:, 0]
-        # Branch choice with hysteresis, among the branches with samples in the band when there are any, and of those
-        # the branches with samples clear of every object, else the branches meeting an object latest.
+        # Branch choice with hysteresis, among the branches with samples in the band when there are any.
         rank = best_b
         if in_band.any():
             rank = np.where(in_band, best_b, math.inf)
             kept = kept if kept is not None and in_band[kept] else None
-        cand = np.isfinite(rank)
-        if cand.any():
-            first = cand & free_b if (cand & free_b).any() else cand & (latest_b >= latest_b[cand].max())
-            rank = np.where(first, rank, math.inf)
-            kept = kept if kept is not None and first[kept] else None
         choice = choose(cfg, rank, kept, [b.lateral for b in br], now - self.mem.since_t)
         jc = live.index(choice)
         means_np = part[1].reshape(n_l, n_t, 2)
@@ -1585,8 +1480,7 @@ class RoadMppi:
                      "lines": [[ln.kind, round(ln.s - w["s_front0"], 1), ln.stopped_for, [[round(a, 1), round(e, 1) if math.isfinite(e) else None, k] for a, e, k in ln.windows[:2]]]
                                for ln in w["lines"]],
                      "crossing": int((~w["same"] & ~w["follower"]).sum()), "yield_by": w.get("yield_by"), "branch_terms": self.last_terms, "held": held,
-                     "req_now": None if not math.isfinite(w["req_now"]) else round(w["req_now"], 3),
-                     "clear": {f"{br[i].lateral}/{br[i].longitudinal}": int(latest_b[i]) for i in live}}
+                     "req_now": None if not math.isfinite(w["req_now"]) else round(w["req_now"], 3)}
         if moved is not None:
             self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
             if w["near_blocked"]:

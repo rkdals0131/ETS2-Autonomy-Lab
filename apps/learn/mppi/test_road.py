@@ -172,25 +172,6 @@ class Raster(unittest.TestCase):
                 self.assertEqual(int(r.first_at(p)), 19)
 
 
-class Overlap(unittest.TestCase):
-    def test_boxes(self):
-        # A: centre (0, 0), heading 0, half 3 x 1.25. B beside it, half 2 x 1: centre y 2.35 leaves 0.1 m
-        # between the sides, y 2.15 overlaps 0.1 m. B turned 45 deg, half 1 x 1 (corner 1.414 from its centre),
-        # its corner on A's front face (x 3): centre x 4.464 leaves 0.05 m, x 4.364 overlaps 0.05 m. B turned
-        # 45 deg with its face towards A's corner (3, 1.25): centre 1.05 m from it along (1, 1) / 1.414 leaves
-        # 0.05 m, 0.95 m overlaps 0.05 m.
-        a = [(torch.zeros((1, 1, 2)), torch.zeros((1, 1)), 3.0, 1.25)]
-        q = math.pi / 4
-        r = 1 / math.sqrt(2)
-        cases = [((0.0, 2.35, 0.0, 2.0, 1.0), False), ((0.0, 2.15, 0.0, 2.0, 1.0), True),
-                 ((3 + math.sqrt(2) + 0.05, 0.0, q, 1.0, 1.0), False), ((3 + math.sqrt(2) - 0.05, 0.0, q, 1.0, 1.0), True),
-                 ((3 + 1.05 * r, 1.25 + 1.05 * r, q, 1.0, 1.0), False), ((3 + 0.95 * r, 1.25 + 0.95 * r, q, 1.0, 1.0), True)]
-        for (x, y, h, hl, hw), want in cases:
-            with self.subTest(x=x, y=y, h=h):
-                got = P.boxes_overlap(a, torch.tensor([[[x, y]]]), torch.tensor([[h]]), torch.tensor([[hl, hw]]))
-                self.assertEqual(bool(got[0, 0]), want)
-
-
 def bend_scene():
     """A lane along x from 0 to 50 m, then 25 points 2 m apart at 45 degrees. A car 4 m beside its 45-degree
     part, 19 m before the bend, driving the other way (heading 225 degrees) at 10 m/s: its own lane is not in
