@@ -690,7 +690,7 @@ class RoadMppi:
         v_base = st.v_ref
         v_limited = W.limit_ahead(v_base, pf.s, scene)
         v_final = W.junction_ahead(v_limited, pf.s, scene)
-        st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene)
+        st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene, cfg.stop_decel)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None

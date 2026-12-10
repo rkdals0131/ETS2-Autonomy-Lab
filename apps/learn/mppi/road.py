@@ -480,11 +480,11 @@ def limit_ahead(v_ref, s, scene):
 VREF_BY = ("set", "limit", "curve", "limit_preview", "zone", "junction", "decel_floor")
 
 
-def decel_floor(v_ref, s, s_ego, v0, scene):
+def decel_floor(v_ref, s, s_ego, v0, scene, a_max):
     """(v_ref [N] at stations s [N] at least the speed of slowing from v0 at the drive axle's station s_ego at a
     constant deceleration, that deceleration): the higher of the limit rule's and the curve rule's, or more where
     that misses a lowest point of v_ref ahead (a station below the one before and not above the one after, the
-    last station included), the least that meets every one."""
+    last station included), the least that meets every one, at most a_max."""
     s = np.asarray(s, dtype=np.float64)
     v = np.asarray(v_ref, dtype=np.float64)
     ego = scene.get("ego") or {}
@@ -494,7 +494,7 @@ def decel_floor(v_ref, s, s_ego, v0, scene):
     if len(v) > 1:
         low = (np.r_[False, v[1:] < v[:-1] - tol] & np.r_[v[:-1] <= v[1:] + tol, True] & (s > s_ego + tol))
         if low.any():
-            a = max(a, float(((v0 ** 2 - v[low] ** 2) / (2 * (s[low] - s_ego))).max()))
+            a = max(a, min(a_max, float(((v0 ** 2 - v[low] ** 2) / (2 * (s[low] - s_ego))).max())))
     floor = np.sqrt(np.maximum(v0 ** 2 - 2 * a * np.maximum(s - s_ego, 0.0), 0.0))
     return np.maximum(v, floor), a
 
