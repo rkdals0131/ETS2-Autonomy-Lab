@@ -441,6 +441,22 @@ def _cap_ahead(v_ref, s, cap, decel):
     return np.minimum(v, np.sqrt(np.maximum(reach - 2 * decel * s, 0.0)))
 
 
+def curves_past(v_ref, s, scene):
+    """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) with the scene's curve rows past
+    the last station (planning/mppi_scene.hpp "curves": the distance from the drive axle along the followed lane, the
+    lane's |curvature|): the last station at most the speed that slows at the curve rule's deceleration to each row's
+    curve speed sqrt(lateral acceleration / |curvature|) by its distance, the stations before slowing to it. A new
+    array; v_ref itself without such a row."""
+    s = np.asarray(s, dtype=np.float64)
+    far = [(float(r[0]), float(r[1])) for r in scene.get("curves") or [] if len(r) >= 2 and len(s) and float(r[0]) > s[-1] and float(r[1]) > 0]
+    if not far:
+        return v_ref
+    a_lat, decel = curve_rule(scene.get("ego"))
+    cap = np.full(len(s), np.inf)
+    cap[-1] = min(math.sqrt(a_lat / k + 2 * decel * (d - s[-1])) for d, k in far)
+    return _cap_ahead(v_ref, s, cap, decel)
+
+
 def limit_caps(s, scene):
     """(map cap [N], zone cap [N], deceleration) of the scene's speed_limits at stations s [N] (the drive axle's arc
     length from its projection): from a limit's station (the front bumper LIMIT_SDK_LEAD_M before its map position)
@@ -501,7 +517,8 @@ def decel_floor(v_ref, s, s_ego, v0, scene, a_max):
 
 def vref_by(base, limited, final, s, scene):
     """Per station s [N], the index in VREF_BY of what sets the reference speed final [N], from the stations' own
-    reference base (Stations.v_ref: the set speed, the rule's speed for the game's limit now, the curve speed),
+    reference base (Stations.v_ref: the set speed, the rule's speed for the game's limit now, the curve speed; with
+    curves_past the curves past the stations),
     limited = limit_ahead(base) and final = junction_ahead(limited): junction where the junction caps lowered it,
     zone or limit_preview where the scene's speed_limits did (zone where the zone rows alone reach as low), else
     curve below speed_cap, else limit when the game's limit is below the set speed, else set."""

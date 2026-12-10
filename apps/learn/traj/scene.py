@@ -175,7 +175,7 @@ def finite_scene(scene):
     the reader's default for a missing field applies; a null lane width too (unknown width); an object
     row with a null position, heading, speed or size is left out (a null acceleration reads 0), as are a
     past point, a light without its distance, a junction without its distance, a conflict row, a speed
-    limit row and a route or lane point with a null; a light's null state or time reads -1 (unknown); a goal with a
+    limit row, a curve row and a route or lane point with a null; a light's null state or time reads -1 (unknown); a goal with a
     null is no goal."""
     out = dict(scene)
     if "t" in out and not _finite(out["t"]):
@@ -215,6 +215,8 @@ def finite_scene(scene):
         out["junctions"] = junctions
     if "speed_limits" in out:
         out["speed_limits"] = [r for r in out["speed_limits"] or [] if len(r) >= 2 and _finite(r[0]) and _finite(r[1])]
+    if "curves" in out:
+        out["curves"] = [r for r in out["curves"] or [] if len(r) >= 2 and _finite(r[0]) and _finite(r[1])]
     goal = out.get("goal")
     if isinstance(goal, dict) and not all(_finite(goal.get(k)) for k in ("d_m", "x", "y")):
         out["goal"] = None

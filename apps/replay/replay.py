@@ -256,16 +256,18 @@ def use_install(install):
         sys.path[:] = [site] + [p for p in sys.path if not under(p, DEFAULT_INSTALL.resolve())]
 
 
-def planner_command(path_file, spec, event_name, extra, mppi="off", mppi_log_dir=None):
+def planner_command(path_file, spec, event_name, extra, mppi="off", mppi_log_dir=None, offset=None):
     """The launcher's planner command line (apps/launcher/launcher.py planner_command): "rules" is its
-    traffic rules switch exactly; another combination is the switch-off command plus those switches."""
+    traffic rules switch exactly; another combination is the switch-off command plus those switches. offset:
+    the autopilot's (unit, value) for MPPI's speed rule (None: the launcher's default)."""
     sys.path.insert(0, str(ROOT / "apps" / "launcher"))
     import launcher
     names = rl.switch_names(spec)
+    choices = {"mppi": mppi} | ({"offset_unit": offset[0], "offset_value": offset[1]} if offset else {})
     if names == list(rl.RULE_SWITCHES):
-        command = launcher.planner_command(path_file, {"stops": True, "mppi": mppi}, event_name, mppi_log_dir=mppi_log_dir)
+        command = launcher.planner_command(path_file, choices | {"stops": True}, event_name, mppi_log_dir=mppi_log_dir)
     else:
-        command = launcher.planner_command(path_file, {"stops": False, "mppi": mppi}, event_name, mppi_log_dir=mppi_log_dir)
+        command = launcher.planner_command(path_file, choices | {"stops": False}, event_name, mppi_log_dir=mppi_log_dir)
         for name in names:
             command += ["-p", f"{name}:=true"]
     for item in extra:
@@ -301,10 +303,17 @@ def main(argv=None):
                         help="instead of the recorded perception topics: the install's occupancy node on the bag's LiDAR range images and "
                              "transforms (replay_lib.OCCUPANCY_TOPICS), its blocked_m and near grid to the planner")
     parser.add_argument("--domain-id", type=int, default=DOMAIN_ID, help=f"the ROS domain of the replay and what it starts (default {DOMAIN_ID})")
+    parser.add_argument("--speed-offset", help="the autopilot's offset for MPPI's speed rule, e.g. 9%% or 10km/h (default: the recording's "
+                        "drive.log \"Driving armed\" line in force at --from, else the launcher's default)")
     parser.add_argument("--mppi-python", help="the python that runs traj_policy.py mppi (default the launcher's, apps/learn/.venv-cuda)")
     args = parser.parse_args(argv)
     if args.occupancy and args.perception:
         parser.error("--occupancy replaces --perception's recorded topics: give one of them")
+    if args.speed_offset:
+        try:
+            rl.parse_offset(args.speed_offset)
+        except ValueError as e:
+            parser.error(str(e))
 
     recording = Path(args.recording).resolve()
     bag = recording / "bag"
@@ -366,6 +375,17 @@ def main(argv=None):
     if logs_root.is_dir():
         name = rl.find_logs_folder([p.name for p in logs_root.iterdir() if p.is_dir()], recording.name)
         run["logs"] = str(logs_root / name) if name else None
+    offset, offset_by = None, "launcher default"
+    if args.speed_offset:
+        offset, offset_by = rl.parse_offset(args.speed_offset), "--speed-offset"
+    elif run.get("logs"):
+        try:
+            offset = rl.offset_from_drive_log((Path(run["logs"]) / "drive.log").read_text(encoding="utf-8", errors="replace"),
+                                              rl.clock_text(play_from))
+        except OSError:
+            offset = None
+        offset_by = "drive.log" if offset else offset_by
+    run["speed_offset"] = {"unit": offset[0] if offset else None, "value": offset[1] if offset else None, "by": offset_by}
 
     env = dict(os.environ)
     provider_command = [str(DOTNET), str(provider_dll), "--game", args.game, "--follow", "--snapshot", "-",
@@ -483,7 +503,7 @@ def main(argv=None):
     spinner.start()
 
     event_name, set_event = stop_event()
-    command = planner_command(lane_file, args.switches, event_name, args.param, args.mppi, out)
+    command = planner_command(lane_file, args.switches, event_name, args.param, args.mppi, out, offset)
     run["planner_command"] = command
     planner = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                errors="replace", env=install_environment(env, install), creationflags=priority)
