@@ -459,6 +459,27 @@ inline std::string gap_problem(const World& w,const LanePath& target) {
     return lane_gap(w.objects,target,target.project(w.x,w.y).s,w.gap_front_m,w.gap_rear_m,w.speed,w.z,w.grade).what();
 }
 
+// The truck's provider arc length on the followed lane. A path can pass near itself in plan view (a
+// roundabout's loop back to its start, a cloverleaf ramp beside or under its earlier part), where its
+// nearest point jumps between the two parts. With the last one known (last_s, on this path; NaN none):
+// the nearest point from back_m behind it to LanePath::track_window_m ahead, while within the lane's width;
+// else the nearest of the whole lane, and of two parts within the lane's width the earlier one.
+inline double lane_path_s(const LanePath& lane,double x,double y,double last_s=NAN,double back_m=20) {
+    if(lane.points.size()<2) return lane.start_s;
+    const auto all=lane.project(x,y);
+    if(std::isfinite(last_s)) {
+        const double local=last_s-lane.start_s;
+        const auto around=lane.project(x,y,std::max(0.0,local-back_m),local+LanePath::track_window_m);
+        if(around.d<=lane.width || !(all.d<=lane.width)) return lane.start_s+around.s;
+        return lane.start_s+all.s;
+    }
+    if(all.d<=lane.width && all.s>LanePath::track_window_m) {
+        const auto before=lane.project(x,y,0,all.s-LanePath::track_window_m);
+        if(before.d<=lane.width) return lane.start_s+before.s;
+    }
+    return lane.start_s+all.s;
+}
+
 // The truck on the followed lane: (x, y) within half the lane's width of it. After a lane change
 // it holds once the provider's file (read once a second) is the new lane. False without a lane.
 inline bool on_followed_lane(const World& w) {

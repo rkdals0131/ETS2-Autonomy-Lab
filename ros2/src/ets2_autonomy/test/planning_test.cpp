@@ -1098,3 +1098,15 @@ TEST(BehaviorTree,LaneEndChangeNotIntoALaneThatEndsFirst) {
     EXPECT_EQ(planning::lane_end_side(w,400),0);
 }
 
+// A path that loops back to its start (a roundabout's lane, the provider's end_reason loop): at the start
+// point the truck is at s 0 and at the loop's end alike. Without a last s the earlier; with one, the part
+// near it.
+TEST(World,LanePathSOnALoopStaysOnItsPart) {
+    std::vector<std::array<double,2>> xy;
+    for(int k=0;k<=72;++k) {const double a=k*std::numbers::pi/36;xy.push_back({40*std::sin(a),40-40*std::cos(a)});}
+    const LanePath loop(xy,4.5);
+    const double end=loop.points.back().s;
+    EXPECT_NEAR(planning::lane_path_s(loop,0,.5),0,1);
+    EXPECT_NEAR(planning::lane_path_s(loop,0,.5,3),0,1);
+    EXPECT_NEAR(planning::lane_path_s(loop,0,.5,end-2),end,1);
+}
