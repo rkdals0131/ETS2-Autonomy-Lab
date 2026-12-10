@@ -65,8 +65,11 @@ struct Seen {uint64_t id=0;double x=0,y=0,yaw=0,v=0;};
 using Past=std::deque<std::pair<double,std::vector<Seen>>>;
 // level_dz_m: an object whose road is farther than this from the ego's road carried along its grade is
 // on another level (an overpass, or the road under a bridge) and not in the scene (lane_gap.hpp's rule).
+// curve_ahead_m, curve_step_m, curve_window_m: drive_speed's curve speed rule's reach, step and curvature window
+// (control/curve_speed.hpp as session.cpp calls it).
 struct Settings {
     double route_behind_m=20,route_ahead_m=120,route_step_m=2;
+    double curve_ahead_m=700,curve_step_m=5,curve_window_m=10;
     double lane_radius_m=80,object_radius_m=80,junction_m=150;
     double past_step_s=.5,past_s=1,past_match_s=.011;   // a past snapshot within past_match_s of each step
     double level_dz_m=other_level_m;
@@ -118,6 +121,21 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
         if(const auto q=local(p.x,p.y);finite_point(q)) path.push_back(q);
     }
     scene["route"]=std::move(path);
+    // The followed lane's curves to drive_speed's curve reach, past the route line too: every curve_step_m from the
+    // drive axle, the distance and the lane's |curvature| (1/m) over curve_window_m, where the curve rule's speed
+    // sqrt(curve_lateral_mps2 / |curvature|) is below the set speed (with no curve_lateral_mps2, every bend).
+    {
+        auto curves=nlohmann::json::array();
+        const double end=std::min(route_s+settings.curve_ahead_m,route.points.back().s);
+        const double a_lat=ego.rule.curve_lateral_mps2;
+        for(double s=route_s;s<=end && settings.curve_step_m>0;s+=settings.curve_step_m) {
+            const double k=std::abs(route.curvature(s,settings.curve_window_m));
+            if(!(k>1e-6)) continue;
+            if(std::isfinite(a_lat) && a_lat>0 && !(std::sqrt(a_lat/k)<finite_or(ego.set_speed,0))) continue;
+            curves.push_back({round_to(s-route_s,.1),round_to(k,1e-5)});
+        }
+        scene["curves"]=std::move(curves);
+    }
     {
         auto out=nlohmann::json::array();
         for(const auto& lane:lanes) {
@@ -297,36 +315,45 @@ inline std::optional<nlohmann::json> near_if_fresh(const perception::LocalObstac
 }
 
 // The game's lanes from the provider's files: a lane file's centre line every step_m from its start to its
-// end, cut where it enters and leaves its junction events' spans (the cut point in both pieces, so the
-// pieces join), each piece a Lane with id "<prefix>:<path_id>:<piece>".
+// end and at its junction events' span ends, cut where it enters and leaves those spans (the span end in both
+// pieces, so the pieces join each other and the prefab curves that end there), each piece a Lane with id
+// "<prefix>:<path_id>:<piece>".
 inline std::vector<Lane> lane_file_pieces(const LanePath& lane,const std::vector<Junction>& junctions,const std::string& prefix,std::optional<int> rel,
                                           bool on_route,double step_m=2) {
     std::vector<Lane> out;
-    if(lane.points.size()<2) return out;
+    if(lane.points.size()<2 || !(step_m>0)) return out;
     const double length=lane.points.back().s;
     const auto inside=[&](double s) {
         const double ps=lane.start_s+s;
         for(const auto& j:junctions) if(ps>=j.s && ps<=j.s_end) return true;
         return false;
     };
-    Lane piece;bool open=false;
+    std::vector<double> at;
+    for(double s=0;s<length;s+=step_m) at.push_back(s);
+    at.push_back(length);
+    for(const auto& j:junctions)
+        for(const double e:{j.s-lane.start_s,j.s_end-lane.start_s}) if(e>0 && e<length) at.push_back(e);
+    std::sort(at.begin(),at.end());
+    at.erase(std::unique(at.begin(),at.end(),[](double a,double b) {return b-a<1e-6;}),at.end());
+    Lane piece;
     const auto start=[&](bool junction) {
         piece=Lane{};piece.id=prefix+":"+std::to_string(lane.path_id)+":"+std::to_string(out.size());
-        piece.rel=rel;piece.on_route=on_route;piece.junction=junction;piece.width_m=lane.width;open=true;
+        piece.rel=rel;piece.on_route=on_route;piece.junction=junction;piece.width_m=lane.width;
     };
-    for(double s=0;;s=std::min(s+step_m,length)) {
-        const auto p=lane.at(s);
-        const bool j=inside(s);
-        if(!open) start(j);
+    for(size_t i=0;i+1<at.size();++i) {
+        const bool j=inside(.5*(at[i]+at[i+1]));
+        const auto p=lane.at(at[i]);
+        if(i==0) start(j);
         else if(j!=piece.junction) {
-            piece.pts.push_back({p.x,p.y});
-            if(piece.pts.size()>=2) out.push_back(std::move(piece));
+            out.push_back(std::move(piece));
             start(j);
+            piece.pts.push_back({p.x,p.y});
         }
-        piece.pts.push_back({p.x,p.y});
-        if(s>=length) break;
+        if(i==0) piece.pts.push_back({p.x,p.y});
+        const auto q=lane.at(at[i+1]);
+        piece.pts.push_back({q.x,q.y});
     }
-    if(open && piece.pts.size()>=2) out.push_back(std::move(piece));
+    if(piece.pts.size()>=2) out.push_back(std::move(piece));
     return out;
 }
 

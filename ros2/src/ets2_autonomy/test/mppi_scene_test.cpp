@@ -172,22 +172,60 @@ TEST(MppiScene,NoNullFromNonFiniteInputs) {
     EXPECT_EQ(scene.at("junctions")[0].at("conflicts").size(),1u);
 }
 
+TEST(MppiScene,CurvesPastTheRouteLine) {
+    Fixture f;
+    // North to y 300, a right turn of radius 50 m through 90 degrees (s 300-378.5), east on; 1 m points. From s 50
+    // the arc is 250-328.5 m ahead: rows every 5 m with |curvature| 1/50, its curve speed sqrt(2 / 0.02) = 10 m/s.
+    std::vector<std::array<double,2>> xy;
+    for(int y=0;y<=300;++y) xy.push_back({100,double(y)});
+    for(int i=1;i<=78;++i) {const double a=i/50.0;xy.push_back({150-50*std::cos(a),300+50*std::sin(a)});}
+    for(int x=150;x<=450;++x) xy.push_back({double(x),350});
+    f.c.w.lane=LanePath(xy,3.5);
+    f.ego.rule.curve_lateral_mps2=2;
+    const auto rows=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},S::policy_settings()).at("curves");
+    int inside=0;
+    for(const auto& r:rows) {
+        const double d=r[0].get<double>(),k=r[1].get<double>();
+        EXPECT_GE(d,245);EXPECT_LE(d,335);
+        EXPECT_NEAR(std::fmod(d,5),0,1e-9);
+        if(d>=260 && d<=320) {EXPECT_NEAR(k,.02,.001);++inside;}
+    }
+    EXPECT_EQ(inside,13);
+    // Set speed 9 m/s, under the curve speed: no row; no curve rule: every bend, the arc's ends' gentler rows too.
+    f.ego.set_speed=9;
+    EXPECT_TRUE(S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},S::policy_settings()).at("curves").empty());
+    f.ego.rule.curve_lateral_mps2=NAN;
+    const auto every=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},S::policy_settings()).at("curves");
+    EXPECT_GT(every.size(),rows.size());
+    for(const auto& r:every) {EXPECT_GE(r[0].get<double>(),240);EXPECT_LE(r[0].get<double>(),340);}
+}
+
 TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
     Fixture f;
-    // The lane 0-200 m with a junction span 90-110: road to 90, junction 90-112 (the first sample past it), road on.
+    // The lane 0-200 m with a junction span 90-110: road 0-90, junction 90-110, road 110-200, cut at the span's ends.
     const auto pieces=S::lane_file_pieces(*f.c.w.lane,f.c.w.junctions,"f",0,true);
     ASSERT_EQ(pieces.size(),3u);
     EXPECT_FALSE(pieces[0].junction);EXPECT_TRUE(pieces[1].junction);EXPECT_FALSE(pieces[2].junction);
     EXPECT_EQ(pieces[0].pts.size(),46u);EXPECT_NEAR(pieces[0].pts.back()[1],90,1e-9);
-    EXPECT_NEAR(pieces[1].pts.front()[1],90,1e-9);EXPECT_NEAR(pieces[1].pts.back()[1],112,1e-9);EXPECT_EQ(pieces[1].pts.size(),12u);
-    EXPECT_NEAR(pieces[2].pts.front()[1],112,1e-9);EXPECT_NEAR(pieces[2].pts.back()[1],200,1e-9);
+    EXPECT_NEAR(pieces[1].pts.front()[1],90,1e-9);EXPECT_NEAR(pieces[1].pts.back()[1],110,1e-9);EXPECT_EQ(pieces[1].pts.size(),11u);
+    EXPECT_NEAR(pieces[2].pts.front()[1],110,1e-9);EXPECT_NEAR(pieces[2].pts.back()[1],200,1e-9);EXPECT_EQ(pieces[2].pts.size(),46u);
     EXPECT_EQ(pieces[1].id,"f:0:1");EXPECT_EQ(*pieces[2].rel,0);EXPECT_TRUE(pieces[2].on_route);
     // In the scene: points within 80 m of the ego only (y -30..130), the junction piece kind "junction".
     const auto scene=f.build(pieces,{});
     ASSERT_EQ(scene.at("lanes").size(),3u);
     EXPECT_EQ(scene.at("lanes")[1].at("kind"),"junction");
-    EXPECT_EQ(scene.at("lanes")[2].at("pts").size(),10u);   // y 112..130
+    EXPECT_EQ(scene.at("lanes")[2].at("pts").size(),11u);   // y 110..130
     EXPECT_NEAR(scene.at("lanes")[0].at("width_m").get<double>(),3.5,1e-9);
+    // A span off the 2 m samples, 91-109.3: its ends are points of both pieces beside them (the prefab curves of the
+    // junction end there), the samples 92..108 inside.
+    auto junctions=f.c.w.junctions;
+    junctions[0].s=91;junctions[0].s_end=109.3;
+    const auto off=S::lane_file_pieces(*f.c.w.lane,junctions,"f",0,true);
+    ASSERT_EQ(off.size(),3u);
+    EXPECT_EQ(off[0].pts.size(),47u);EXPECT_NEAR(off[0].pts.back()[1],91,1e-9);
+    EXPECT_EQ(off[1].pts.size(),11u);EXPECT_NEAR(off[1].pts.front()[1],91,1e-9);EXPECT_NEAR(off[1].pts[1][1],92,1e-9);
+    EXPECT_NEAR(off[1].pts.back()[1],109.3,1e-9);
+    EXPECT_EQ(off[2].pts.size(),47u);EXPECT_NEAR(off[2].pts.front()[1],109.3,1e-9);EXPECT_NEAR(off[2].pts[1][1],110,1e-9);
 }
 
 TEST(MppiScene,SceneFileJunctionCurves) {
