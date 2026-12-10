@@ -572,6 +572,27 @@ class Band(unittest.TestCase):
         self.assertEqual(mp.last["branch"].split("/")[0], "lane")
         self.assertLessEqual(rows[:, 2].max(), 4.0)
 
+    def test_steer_noise_spread_fits_the_band(self):
+        # 3.5 m lane, trailer half width 1.275: room 1.75 - 1.275 = 0.475 m beside the body. At 20 m/s the steering
+        # noise is lowered so that the axle's lateral offset after 8 s, rolled out with that noise alone (no
+        # acceleration, speed held), spreads by that room: its standard deviation over 4096 rollouts is 0.475 within
+        # their sampling error (1 / sqrt(2 x 4096) = 1.1 %). At 2 m/s cfg.sigma_rate is kept.
+        mp = P.RoadMppi(P.Config(samples=256), device="cpu", graph=False)
+        sc = straight_scene()
+        sc["ego"].update(v=20.0, set_speed=20.0)
+        mp.solve(sc)
+        sigma = mp.last["band"]["sigma_rate"]
+        self.assertLess(sigma, mp.cfg.sigma_rate)
+        gen = torch.Generator().manual_seed(1)
+        u = torch.zeros((4096, mp.cfg.horizon, 2))
+        u[..., 0] = torch.randn((4096, mp.cfg.horizon), generator=gen) * sigma
+        states, _, _, _ = P.rollout(mp.cfg, P.R.RigModel(), torch.zeros(4), torch.tensor([0.0, 20.0, 0.0]), u, False)
+        self.assertAlmostEqual(float(states[:, -1, 1].std()), 0.475, delta=0.475 * 0.05)
+        slow = P.RoadMppi(P.Config(samples=256), device="cpu", graph=False)
+        sc["ego"].update(v=2.0, set_speed=2.0)
+        slow.solve(sc)
+        self.assertEqual(slow.last["band"]["sigma_rate"], slow.cfg.sigma_rate)
+
 
 @unittest.skipUnless(os.environ.get("ETS2_SLOW_TESTS") and torch.cuda.is_available(), "CUDA and ETS2_SLOW_TESTS (torch.compile takes a minute)")
 class CostsCompiled(Costs):

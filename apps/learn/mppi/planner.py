@@ -775,6 +775,24 @@ class RoadMppi:
         w["hard"] = hard
         w["band_widened"] = (past_r, past_l)
 
+    def steer_sigma(self, w, v0):
+        """The steering rate noise of this call: cfg.sigma_rate, lowered where the band holds so that the spread it gives
+        the axle's lateral offset at the horizon's end is no wider than the band's room beside the body. That spread is
+        linear in the noise: a rate impulse at step j (after the steering delay) moves the offset at step T by
+        v0^2 / wheelbase x dt^3 x n (n + 1) / 2 with n = T - j, so its standard deviation is
+        sigma x v0^2 / wheelbase x dt^3 x sqrt(sum over n of (n (n + 1) / 2)^2). The room is the narrowest
+        (left - right) / 2 less the body's widest half width over the band's stations within v0 x horizon."""
+        cfg = self.cfg
+        hard, st, pf = w["hard"], w["st"], w["pf"]
+        reach = hard & (pf.s >= w["s_ego"]) & (pf.s <= w["s_ego"] + max(v0, 0.0) * cfg.horizon * cfg.dt)
+        if v0 <= 0.0 or not reach.any():
+            return cfg.sigma_rate
+        half = float(np.max(w["cover"]["host"]["half_width"]))
+        room = max(float(np.min((st.edge_left[reach] - st.edge_right[reach]) / 2)) - half, 0.0)
+        n = np.arange(1, cfg.horizon - int(round(cfg.steer_delay_s / cfg.dt)) + 1, dtype=np.float64)
+        per_sigma = v0 ** 2 / self.m.wheelbase_m * cfg.dt ** 3 * math.sqrt(float(np.sum((n * (n + 1) / 2) ** 2)))
+        return min(cfg.sigma_rate, room / per_sigma)
+
     # ---- branches --------------------------------------------------------------------------------
     def branches(self, scene, w):
         pf, st = w["pf"], w["st"]
@@ -1157,8 +1175,11 @@ class RoadMppi:
         branch_of = flat[:len(bo)]
         rows = flat[len(bo):].view(n_l, k_max)
         k_n = len(bo)
+        if "hard" not in w:
+            self.band(w)
+        sigma_rate = self.steer_sigma(w, v0)
         noise = torch.randn((k_n, cfg.horizon, 2), device=dev, generator=self.gen)
-        eps = torch.stack((noise[..., 0] * cfg.sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
+        eps = torch.stack((noise[..., 0] * sigma_rate, torch.cumsum(noise[..., 1] * cfg.sigma_jerk * cfg.dt, 1)), -1)
         eps.masked_fill_(W.to_device(fresh, dev)[:, None, None], 0.0)
         u = base + eps
         u[..., 0] = u[..., 0].clamp(-STEER_RATE_MAX, STEER_RATE_MAX)
@@ -1269,7 +1290,7 @@ class RoadMppi:
         self.last["want"] = w["want"]
         if w["hard"].any():
             self.last["band"] = {"left_out": int(part[11][:, 0].sum()), "none_in": [f"{br[i].lateral}/{br[i].longitudinal}" for i in live if not in_band[i]],
-                                 "widened": [round(x, 3) for x in w["band_widened"]]}
+                                 "widened": [round(x, 3) for x in w["band_widened"]], "sigma_rate": round(sigma_rate, 6)}
         return {"traj": rows, "lever": answer_lever(scene, b.side, w["want"]), "controls": controls}
 
     def request_now(self, now):
