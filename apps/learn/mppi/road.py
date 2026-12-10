@@ -445,7 +445,8 @@ def limit_caps(s, scene):
     """(map cap [N], zone cap [N], deceleration) of the scene's speed_limits at stations s [N] (the drive axle's arc
     length from its projection): from a limit's station (the front bumper LIMIT_SDK_LEAD_M before its map position)
     to the next one, min(set speed, the speed the ego's limit_rule keeps for a map limit) in the map cap or a zone
-    row's speed as it is in the zone cap (a limit 0 lowers nothing; inf: no cap); the deceleration is the rule's
+    row's speed as it is in the zone cap (a limit 0 lowers nothing; inf: no cap); a row past the last station caps
+    the last station at the speed that slows to its cap by its station; the deceleration is the rule's
     deceleration_mps2 (PREVIEW_DECEL without it)."""
     s = np.asarray(s, dtype=np.float64)
     caps = {False: np.full(len(s), np.inf), True: np.full(len(s), np.inf)}
@@ -455,11 +456,15 @@ def limit_caps(s, scene):
     v_set = _number(ego, "set_speed", 13.9)
     rows = sorted((float(r[0]) - LIMIT_SDK_LEAD_M, float(r[1]), len(r) >= 3 and r[2] == 1)
                   for r in scene.get("speed_limits") or [] if len(r) >= 2)
+    decel = decel if decel > 0 else PREVIEW_DECEL
     for k, (start, lim, zone) in enumerate(rows):
         end = rows[k + 1][0] if k + 1 < len(rows) else np.inf
         if lim > 0:
-            caps[zone][(s >= start) & (s < end)] = min(v_set, lim if zone else limit_speed(lim, rule))
-    return caps[False], caps[True], decel if decel > 0 else PREVIEW_DECEL
+            cap = min(v_set, lim if zone else limit_speed(lim, rule))
+            caps[zone][(s >= start) & (s < end)] = cap
+            if len(s) and start > s[-1]:
+                caps[zone][-1] = min(caps[zone][-1], math.sqrt(cap ** 2 + 2 * decel * (start - s[-1])))
+    return caps[False], caps[True], decel
 
 
 def limit_ahead(v_ref, s, scene):
@@ -472,7 +477,26 @@ def limit_ahead(v_ref, s, scene):
     return _cap_ahead(v_ref, np.asarray(s, dtype=np.float64), cap, decel)
 
 
-VREF_BY = ("set", "limit", "curve", "limit_preview", "zone", "junction")
+VREF_BY = ("set", "limit", "curve", "limit_preview", "zone", "junction", "decel_floor")
+
+
+def decel_floor(v_ref, s, s_ego, v0, scene):
+    """(v_ref [N] at stations s [N] at least the speed of slowing from v0 at the drive axle's station s_ego at a
+    constant deceleration, that deceleration): the higher of the limit rule's and the curve rule's, or more where
+    that misses a lowest point of v_ref ahead (a station below the one before and not above the one after, the
+    last station included), the least that meets every one."""
+    s = np.asarray(s, dtype=np.float64)
+    v = np.asarray(v_ref, dtype=np.float64)
+    ego = scene.get("ego") or {}
+    rule = _number(ego.get("limit_rule"), "deceleration_mps2", PREVIEW_DECEL)
+    a = max(rule if rule > 0 else PREVIEW_DECEL, curve_rule(ego)[1])
+    tol = 1e-6
+    if len(v) > 1:
+        low = (np.r_[False, v[1:] < v[:-1] - tol] & np.r_[v[:-1] <= v[1:] + tol, True] & (s > s_ego + tol))
+        if low.any():
+            a = max(a, float(((v0 ** 2 - v[low] ** 2) / (2 * (s[low] - s_ego))).max()))
+    floor = np.sqrt(np.maximum(v0 ** 2 - 2 * a * np.maximum(s - s_ego, 0.0), 0.0))
+    return np.maximum(v, floor), a
 
 
 def vref_by(base, limited, final, s, scene):

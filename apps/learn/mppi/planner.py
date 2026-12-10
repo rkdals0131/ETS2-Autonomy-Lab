@@ -689,7 +689,8 @@ class RoadMppi:
             st = W.Stations.build(pf, scene, chunks, lanes_dense, hq[:, o0 + n_o:])
         v_base = st.v_ref
         v_limited = W.limit_ahead(v_base, pf.s, scene)
-        st.v_ref = W.junction_ahead(v_limited, pf.s, scene)
+        v_final = W.junction_ahead(v_limited, pf.s, scene)
+        st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
@@ -718,7 +719,7 @@ class RoadMppi:
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
                 "lines": lines, "trailer": trailer, "cover": cover, "times": times, "s_front0": s_front0, "v0": v0,
                 "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd,
-                "body_sd": hq[:2, b0:o0], "near": NR.decode(scene.get("near")), "v_steps": (v_base, v_limited)}
+                "body_sd": hq[:2, b0:o0], "near": NR.decode(scene.get("near")), "v_steps": (v_base, v_limited, v_final), "a_floor": a_floor}
 
     def _cover(self, trailer):
         m, cfg = self.m, self.cfg
@@ -1304,11 +1305,13 @@ class RoadMppi:
         """The speed cost's reference along the answer's plan (xy [T, 2], steps 1..T) as the costs build it: the
         station reference at the plan's station, the chosen branch's stopping profile, the ramp from the speed now.
         Its lowest value over the horizon: {"min" m/s, "m" its station ahead of the drive axle now, "t" s, "by"
-        its source: road.VREF_BY, b.line_by or "ramp"}, and at the drive axle now {"now" m/s, "now_by"}."""
+        its source: road.VREF_BY, b.line_by or "ramp"}, at the drive axle now {"now" m/s, "now_by"}, and the
+        deceleration of road.decel_floor {"a" m/s^2}."""
         cfg, pf, st = self.cfg, w["pf"], w["st"]
         n = len(pf.s)
-        base, limited = w["v_steps"]
-        by = W.vref_by(base, limited, st.v_ref, pf.s, w["scene"])
+        base, limited, final = w["v_steps"]
+        by = W.vref_by(base, limited, final, pf.s, w["scene"])
+        by = np.where(st.v_ref > final + 1e-3, W.VREF_BY.index("decel_floor"), by)
         s_t = pf.s[0] + W.project(xy, pf.xy)[0]
         k = np.clip(np.round((s_t - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
         times = w["times"][1:cfg.horizon + 1]
@@ -1322,7 +1325,8 @@ class RoadMppi:
         name = W.VREF_BY[by[k[i]]] if which[i] == 0 else (b.line_by or "stop") if which[i] == 1 else "ramp"
         k0 = int(np.clip(round((w["s_ego"] - pf.s[0]) / W.STATION_M), 0, n - 1))
         return {"min": round(float(v[i]), 2), "m": round(float(s_t[i] - w["s_ego"]), 1), "t": round(float(times[i]), 1), "by": name,
-                "now": round(float(st.v_ref[k0]), 2), "now_by": W.VREF_BY[by[k0]]}
+                "now": round(float(st.v_ref[k0]), 2), "now_by": W.VREF_BY[by[k0]],
+                "a": round(float(w["a_floor"]), 2)}
 
     def request_now(self, now):
         """The last answer's request at now, its step floor(age / dt) as drive_speed applies it, while the answer
