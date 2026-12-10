@@ -544,6 +544,39 @@ def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horiz
     return keep, held
 
 
+def near_window(cen, times, point, radius):
+    """Per hypothesis (centres [H, T, 2] at times [T]) the first and last time it is within radius of point
+    ([H] each, inf where it never is). Past the last time each goes on straight at its last heading and speed (as
+    traj/scorer._along goes on past a lane's end), so a hypothesis that is still near at the last time, or only
+    comes near after it, gets the times it would have there."""
+    times = np.asarray(times, dtype=np.float64)
+    h_n = len(cen)
+    t_in, t_out = np.full(h_n, math.inf), np.full(h_n, math.inf)
+    if not h_n:
+        return t_in, t_out
+    near = np.hypot(cen[..., 0] - point[0], cen[..., 1] - point[1]) <= radius
+    seen = near.any(1)
+    first = near.argmax(1)
+    last = len(times) - 1 - near[:, ::-1].argmax(1)
+    t_in[seen], t_out[seen] = times[first[seen]], times[last[seen]]
+    if len(times) < 2:
+        return t_in, t_out
+    step = cen[:, -1] - cen[:, -2]
+    speed = np.hypot(step[:, 0], step[:, 1]) / (times[-1] - times[-2])
+    moving = speed > 1e-9
+    way = np.where(moving[:, None], step / np.maximum(np.hypot(step[:, 0], step[:, 1]), 1e-12)[:, None], 0.0)
+    rel = np.asarray(point, dtype=np.float64)[None, :] - cen[:, -1]
+    along = (rel * way).sum(1)
+    across2 = (rel ** 2).sum(1) - along ** 2
+    half = np.sqrt(np.maximum(radius ** 2 - across2, 0.0))
+    ext = moving & (across2 <= radius ** 2) & (along + half > 0)
+    later = ext & ~seen
+    t_in[later] = times[-1] + np.maximum(along - half, 0.0)[later] / speed[later]
+    on = ext & (later | near[:, -1])
+    t_out[on] = times[-1] + (along + half)[on] / speed[on]
+    return t_in, t_out
+
+
 def arrival(s, v_ref, s0, v0, accel, dist) -> np.ndarray:
     """Times (s from now) at which the drive axle, at s0 with speed v0 on stations s [N], has gone dist [n]: at the
     reference speed v_ref [N], reached from v0 at most accel up; inf where v_ref stops it first."""
@@ -942,7 +975,7 @@ class RoadMppi:
     def yield_line(self, scene, w):
         """The yield branch's line (front-bumper s) and the id of the object it yields to, or (None, None). Per
         junction conflict point ahead (its distance d from the drive axle, more than 2 m past the front) and crossing
-        hypothesis: their time within YIELD_NEAR_M of the point [t_in, t_out] against the truck's, from its front
+        hypothesis: their time within YIELD_NEAR_M of the point [t_in, t_out] (near_window, past the horizon too) against the truck's, from its front
         YIELD_NEAR_M before the point to its rear YIELD_NEAR_M past it at the stations' reference speed (arrival
         with cfg.ramp_accel); they meet within the C9 margin (road.conflict_margin at t_in) unless the object's
         flow is below the truck's priority and it can stop for the truck at WAIT_MAX_DECEL or less (its speed over
@@ -960,16 +993,16 @@ class RoadMppi:
                 d = float(c[0])
                 if d - SC.EGO_FRONT_M <= 2.0:
                     continue
-                near = np.hypot(cen[..., 0] - float(c[1]), cen[..., 1] - float(c[2])) <= YIELD_NEAR_M
-                if not near.any():
+                t_ins, t_outs = near_window(cen, times, (float(c[1]), float(c[2])), YIELD_NEAR_M)
+                reach = np.flatnonzero(np.isfinite(t_ins))
+                if not len(reach):
                     continue
                 rear = self.m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M if w["trailer"] else SC.EGO_REAR_M
                 ego_in, ego_out = arrival(pf.s, st.v_ref, w["s_ego"], w["v0"], self.cfg.ramp_accel,
                                           [d - SC.EGO_FRONT_M - YIELD_NEAR_M, d + YIELD_NEAR_M + rear])
                 ours = len(c) > 4 and int(c[3]) > int(c[4])
-                for h in np.flatnonzero(near.any(1)):
-                    f = np.flatnonzero(near[h])
-                    t_in, t_out = float(times[f[0]]), float(times[f[-1]])
+                for h in reach:
+                    t_in, t_out = float(t_ins[h]), float(t_outs[h])
                     margin = float(W.conflict_margin(t_in))
                     if ego_in > t_out + margin or ego_out < t_in - margin:
                         continue

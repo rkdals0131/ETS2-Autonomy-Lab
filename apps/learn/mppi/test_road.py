@@ -393,6 +393,29 @@ class Branches(unittest.TestCase):
         late = [[40.0, -45.0, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
         self.assertNotIn("lane/yield", self.branches(junctions=junction, objects=late))
 
+    def test_near_window_past_the_horizon(self):
+        # Along x at 10 m/s for 8 s. Point (65, 0): within 6 m from x 59 to 71, 5.9 s to 7.1 s. Point (85, 3): 3 m
+        # aside, within 6 m for x within sqrt(36 - 9) = 5.196 of 85: in at the 8 s frame (x 80, 5.83 m), out at
+        # 8 + (5 + 5.196) / 10 = 9.0196 s. Point (95, 0): from x 89 to 101, 8.9 s to 10.1 s. Point (95, 7): never.
+        times = np.arange(0, 81) * 0.1
+        cen = np.stack([10.0 * times, np.zeros(81)], -1)[None]
+        got = [P.near_window(cen, times, p, 6.0) for p in ((65.0, 0.0), (85.0, 3.0), (95.0, 0.0), (95.0, 7.0))]
+        np.testing.assert_allclose([[a[0], b[0]] for a, b in got[:3]], [[5.9, 7.1], [8.0, 9.0196], [8.9, 10.1]], atol=1e-3)
+        self.assertTrue(math.isinf(got[3][0][0]))
+
+    def test_yield_to_a_car_reaching_the_point_past_the_horizon(self):
+        # The truck standing, its reference up 1 m/s^2: its front reaches 6 m before the point (axle 28.8 m) at
+        # sqrt(2 x 28.8) = 7.59 s, its rear leaves 6 m past it (58.9 m) at 10.85 s. A car north at 5 m/s from
+        # (40, -45) is within 6 m of the point from 7.8 s; from (40, -52) only from 9.2 s, past the 8 s horizon. The
+        # times meet for both (C9 margins 2.56 s and 2.84 s), the car's flow has priority: the same yield line,
+        # 40 - 3 = 37, for both.
+        junction = [{"d_m": 35.0, "turn": "straight", "conflicts": [[40.0, 40.0, 0.0, 0, 1]]}]
+        ego = {"v": 0.0, "a": 0.0, "steer": 0.0, "hitch": 0.0, "set_speed": 15.0, "speed_limit": -1.0,
+               "trailer": {"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}}
+        for y in (-45.0, -52.0):
+            car = [[40.0, y, math.pi / 2, 5.0, 4.6, 1.9, 0.0, 0, 7]]
+            self.assertAlmostEqual(self.branches(junctions=junction, objects=car, ego=ego)["lane/yield"], 37.0, delta=0.05)
+
     def test_no_yield_to_a_lower_flow_that_can_stop(self):
         # The truck's flow has priority 1 over the car's 0. The car (40, -20) at 5 m/s is within 6 m of the
         # point from 2.8 s: stopping there asks 5 / (2 x 2.8) = 0.9 m/s^2, under 2.5: it yields, no yield branch.
