@@ -631,6 +631,28 @@ def body_band(st, zone, want_moving):
     return np.where(free, -math.inf, right), np.where(free, math.inf, left)
 
 
+def boxes_overlap(boxes, cen, yaw, half) -> torch.Tensor:
+    """[C, J] whether any of the boxes (centre [C, J, 2], heading [C, J], half length, half width) overlaps any of the
+    boxes cen [H, J, 2], yaw [H, J], half [H, 2] (half length, half width) at the same step j: no separating axis
+    among the four box sides."""
+    cb, sb = torch.cos(yaw).T[None], torch.sin(yaw).T[None]             # [1, J, H]
+    hlb, hwb = half[:, 0], half[:, 1]
+    out = None
+    for centre, heading, hla, hwa in boxes:
+        d = cen.permute(1, 0, 2)[None] - centre[:, :, None]            # [C, J, H, 2]
+        dx, dy = d[..., 0], d[..., 1]
+        ca, sa = torch.cos(heading)[..., None], torch.sin(heading)[..., None]
+        cp = (ca * cb + sa * sb).abs()                                  # |cos| and |sin| of the heading difference
+        sp = (ca * sb - sa * cb).abs()
+        apart = ((dx * ca + dy * sa).abs() > hla + hlb * cp + hwb * sp) \
+            | ((dy * ca - dx * sa).abs() > hwa + hlb * sp + hwb * cp) \
+            | ((dx * cb + dy * sb).abs() > hlb + hla * cp + hwa * sp) \
+            | ((dy * cb - dx * sb).abs() > hwb + hla * sp + hwa * cp)
+        hit = (~apart).any(-1)
+        out = hit if out is None else out | hit
+    return out
+
+
 class SectionClock:
     """Section times of one solve on the wall clock: a section ends when the CPU has issued its work and
     the device has run it. On CUDA each mark records an event; after the answer's transfer (anchor, then
@@ -1167,8 +1189,8 @@ class RoadMppi:
 
     def costs(self, w, scene, states, speed, acc, delta, u, branch_of, branches, ci=None):
         """Total cost per sample [K], per-term sums [K] (dict), how far the body leaves the band (band) at its
-        farthest [K] (0: never) and the steps before the first contact with an object [K] (the horizon: none);
-        ci: cost_inputs(w, branches, branch_of)."""
+        farthest [K] (0: never) and per step whether a circle is in an object's grown box [K, T] (after the
+        stand rule); ci: cost_inputs(w, branches, branch_of)."""
         if ci is None:
             ci = self.cost_inputs(w, branches, branch_of.cpu().numpy())
         if ci["fused"]:
@@ -1176,8 +1198,41 @@ class RoadMppi:
         else:
             step = self._costs_eager(w, states, speed, acc, delta, u, branch_of, ci)
         band_out = step.pop("band_out")
-        clear = step.pop("clear")
-        return sum(step.values()), step, band_out, clear
+        touch = step.pop("touch")
+        return sum(step.values()), step, band_out, touch
+
+    def imminent_contact(self, w, states, touch, steps):
+        """Per sample [K] the step of its first contact within the first steps (the horizon: none): a step where
+        touch (the cost's grown boxes) holds and the truck's boxes (tractor, trailer) overlap a hypothesis's box of the
+        scene's length and width."""
+        cfg, m, dev = self.cfg, self.m, self.device
+        k_n = touch.shape[0]
+        clear = torch.full((k_n,), float(cfg.horizon), device=dev)
+        lead = ~np.asarray(w["follower"], dtype=bool)
+        cand = torch.nonzero(touch[:, :steps].any(1)).flatten()
+        if steps <= 0 or len(cand) == 0 or not lead.any():
+            return clear
+        cen = W.to_device(np.ascontiguousarray(np.asarray(w["cen"])[lead][:, 1:steps + 1]), dev, np.float32)
+        yaw = W.to_device(np.ascontiguousarray(np.asarray(w["yaw"])[lead][:, 1:steps + 1]), dev, np.float32)
+        half = W.to_device(np.ascontiguousarray(np.asarray(w["half"])[lead]), dev, np.float32)
+        tf, tr = SC.EGO_FRONT_M, SC.EGO_REAR_M
+        chunk = max(1, int(4_000_000 // max(1, steps * len(half))))
+        for a in range(0, len(cand), chunk):
+            ks = cand[a:a + chunk]
+            x, y, hd, hitch = states[ks, :steps].unbind(-1)
+            c_, s_ = torch.cos(hd), torch.sin(hd)
+            off = 0.5 * (tf - tr)
+            boxes = [(torch.stack((x + off * c_, y + off * s_), -1), hd, 0.5 * (tf + tr), SC.EGO_WIDTH_M / 2)]
+            if w["trailer"]:
+                ty = hd - hitch
+                kx, ky = x - m.hitch_offset_m * c_, y - m.hitch_offset_m * s_
+                off_k = SC.TRAILER_FRONT_M - 0.5 * self.trailer_length
+                boxes.append((torch.stack((kx + off_k * torch.cos(ty), ky + off_k * torch.sin(ty)), -1), ty,
+                              0.5 * self.trailer_length, SC.TRAILER_WIDTH_M / 2))
+            contact = touch[ks, :steps] & boxes_overlap(boxes, cen, yaw, half)
+            first = torch.where(contact.any(1), contact.float().argmax(1).float(), torch.full_like(clear[ks], float(cfg.horizon)))
+            clear[ks] = first
+        return clear
 
     def _costs_eager(self, w, states, speed, acc, delta, u, branch_of, ci):
         cfg, m = self.cfg, self.m
@@ -1246,7 +1301,8 @@ class RoadMppi:
         occ = torch.where(stands[..., None] & later, torch.zeros_like(occ), occ)
         # A contact lasts: every step from the first one on counts, so that driving through an object costs no less
         # than stopping in it, and an earlier contact more than a later one.
-        hit = torch.cummax((occ & 1).amax(-1).float(), 1).values
+        touch = (occ & 1).amax(-1) > 0
+        hit = torch.cummax(touch.float(), 1).values
         terms["objects"] = cfg.w_hit * hit + cfg.w_margin * ((occ >> 1) & 1).amax(-1).float()
         if w["same"].any():
             sel = ci["sel"]
@@ -1278,7 +1334,7 @@ class RoadMppi:
         if w.get("near_field") is not None:
             step["near"] = NR.cost(cfg, w["near_field"], w["near_meta"], centres, ci["near_radius"]).sum(1)
         step["band_out"] = band_out
-        step["clear"] = t_n - hit.sum(1)
+        step["touch"] = touch
         return step
 
     def _line_costs(self, w, s_p, speed, times, t_n):
@@ -1407,28 +1463,31 @@ class RoadMppi:
         w["req_now"] = self.request_now(now)
         ci = self.cost_inputs(w, br, bo)
         states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
-        total, step, band_out, clear = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
+        total, step, band_out, touch = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
         clock.mark("rollout_cost")
-        # A branch with samples whose body stays in the band (band) has only those; one with none keeps all its
-        # samples and loses to every branch with some (choose below). A contact is imminent within the time the truck
-        # needs to stop at its full brake (later ones a later answer can still brake for: their cost alone counts). The
-        # branch's full brake is kept only when every other kept sample of it meets an object imminently. Of those, a
+        # A contact is imminent within the time the truck needs to stop at its full brake (later ones a later answer
+        # can still brake for: their cost alone counts), and only where the truck's and the object's boxes overlap (the
+        # cost's grown boxes do not decide it). Apart from its full brake, a branch with samples whose body stays in the
+        # band (band) has only those; one with none keeps all its samples and loses to every branch with some (choose
+        # below). The branch's full brake joins them only when every one of them meets an object imminently. Then a
         # branch with samples clear of imminent contacts has only those: a plan into an object loses to every plan
         # without one; without any, the branches whose samples meet an object latest are chosen from (choose below).
         # Per branch: softmax weights over its kept samples (temperature x the branch's noise cost: the median over its
         # kept noisy samples of their cost above their proposal's noise-free sample), then every branch's weighted
         # inputs, poses, speed, front angle and terms in one batched product and one transfer.
+        imminent = min(cfg.horizon, math.ceil((max(v0, 0.0) / cfg.brake_max + cfg.accel_lag_s) / cfg.dt))
+        clear = self.imminent_contact(w, states, touch, imminent)
         valid = rows >= 0
         idx = rows.clamp(min=0)
-        inside = valid & (band_out[idx] <= BAND_ROUNDING_M)
-        n_in = inside.sum(1)
-        some = n_in > 0
-        keep = inside | (valid & ~some[:, None])
-        imminent = min(cfg.horizon, math.ceil((max(v0, 0.0) / cfg.brake_max + cfg.accel_lag_s) / cfg.dt))
-        clear = torch.where(clear >= imminent, torch.full_like(clear, float(cfg.horizon)), clear)
-        brake = W.to_device(self.last_brake, dev)[idx]
-        others_clear = (keep & ~brake & (clear[idx] >= cfg.horizon)).any(1)
-        keep = keep & (~brake | ~others_clear[:, None])
+        brake = W.to_device(self.last_brake, dev)[idx] & valid
+        banded = band_out[idx] <= BAND_ROUNDING_M
+        inside = valid & ~brake & banded
+        some = inside.any(1)
+        keep = inside | (valid & ~brake & ~some[:, None])
+        others_clear = (keep & (clear[idx] >= cfg.horizon)).any(1)
+        use_brake = brake & ~others_clear[:, None]
+        keep = keep | use_brake
+        n_in = (inside | (use_brake & banded)).sum(1)
         clear_k = torch.where(keep, clear[idx], torch.full_like(clear[idx], -1.0))
         free = clear_k >= cfg.horizon
         n_free = free.sum(1)
