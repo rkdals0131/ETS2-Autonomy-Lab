@@ -53,8 +53,9 @@ struct Context {
     KeepRight keep_right;
     // Past a lead that stands or crawls (StandingLead, standing_lead_side): since when the lead has been below
     // acc_leads::lead_moving_mps, the last tick the node was reached (a gap restarts it), the condition that failed
-    // at that tick ("" when it held); the policy is overtake_policy's.
-    struct Standing {double since=NAN,last=NAN;std::string failed;} standing;
+    // at that tick ("" when it held), and whether at that tick the lead had stood its hold_s and was in no queue at
+    // a stop (held; keep right's exception to standing); the policy is overtake_policy's.
+    struct Standing {double since=NAN,last=NAN;std::string failed;bool held=false;} standing;
     // Barriers (barrier_stop.hpp) and the route's end (destination_stop.hpp), as the lights:
     // the settings, this tick's decision (the BarrierStop and DestinationStop nodes) and whether
     // the planner acts on it (barriers, destination_stop), else it only shows it.
@@ -182,7 +183,10 @@ std::optional<StopOutput> stop_output(const Context& c);
 inline const char* side_name(int s) {return s<0?"left":s>0?"right":"none";}
 
 // KeepRightReady: back to the right lane. Holds when, continuously for keep_right.hold_s: ACC is on
-// (the set speed is the yardstick), the road is one keep right applies on (keep_right_road: a motorway or
+// (the set speed is the yardstick), the truck moves (acc_leads::lead_moving_mps or faster: standing or
+// crawling it is in a queue, at a stop or in a toll plaza, not past an overtake; standing behind a lead that StandingLead
+// has held, Context::standing.held, it may: there the free right lane is the way past the lead where StandingLead does not
+// take the right, and that lead's hold stands for keep right's own), the road is one keep right applies on (keep_right_road: a motorway or
 // expressway, or outside urban areas), a lane exists to the right, no lane change is under way (the
 // state machine's or drive_speed's), the right lane stays one lane over along the change and
 // keep_right.range_m beyond (lane_beside_problem) and its gap is free (gap_problem, both as LaneFree), no

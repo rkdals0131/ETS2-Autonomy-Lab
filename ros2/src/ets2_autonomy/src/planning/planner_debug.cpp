@@ -266,6 +266,9 @@ nlohmann::json planner_debug(const Context& c) {
     if(std::isfinite(c.standing.since)) change["standing_lead_s"]=num(w.t-c.standing.since,1);
     if(c.standing.last!=w.t) change["standing_lead_failed"]="not reached";
     else if(!c.standing.failed.empty()) change["standing_lead_failed"]=c.standing.failed;
+    // The barrier's plaza that holds the truck's body (no lane change starts): its span and barrier number.
+    if(const auto plaza=barrier_plaza(w,c.zone_settings))
+        change["barrier_plaza"]={{"from_s",num(plaza->from_s,1)},{"to_s",num(plaza->to_s,1)},{"number",plaza->number},{"prefab_span",plaza->prefab}};
     if(c.junction_side) change["junction_signal"]=c.junction_side;
     if(c.policy!="off") change["policy"]={{"mode",c.policy},{"side",c.policy_side},{"ready",c.policy_ready}};
     out["lane_change"]=std::move(change);

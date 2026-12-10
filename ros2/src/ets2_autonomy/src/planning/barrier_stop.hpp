@@ -11,8 +11,11 @@
 //
 // The stop line is line_before_m before the barrier itself (s_locator, s when the file has none);
 // drive_speed stops the front bumper its stop_margin_m (2 m) before a stop line, so the bumper ends
-// 3 m before the arm. For the nearest barrier ahead within range_m whose stop line is not more than
-// passed_m behind the front bumper:
+// 3 m before the arm. A barrier first met with the front bumper already past its arm is not one to
+// pass: the truck came beside it (a lane change into another booth's lane abreast of its arm, the lane
+// followed switched there). The barrier of the previous decision (approached from before its arm: the
+// one the truck passes under, or stands against) stays until its stop line is passed_m behind the front
+// bumper. For the nearest barrier ahead within range_m that is left:
 //   open (state 3, an entry joined, the topic fresh): go. Opening (2) is no go: a gate opens for
 //     about 5 s and the arm is in the way meanwhile.
 //   not in the game, as signal_stop.hpp's lights: a fresh topic without an entry joined, the stop

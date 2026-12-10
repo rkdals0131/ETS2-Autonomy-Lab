@@ -28,6 +28,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -140,6 +141,29 @@ inline ZoneSpeedCap zone_speed_cap(const ZoneMap& m,double front_s,const LowSpee
         if(cap<out.cap) out={cap,d,z.what};
     }
     return out;
+}
+
+// The plaza of a barrier on the followed lane that holds the truck's body (gap_rear_m behind (x, y) to the front
+// bumper): the barrier's prefab span (the junction event of its prefab whose span holds the barrier: a toll plaza
+// from where its lanes fan out to the booths to where they merge back, a level crossing; also for a game gate
+// keyed with that prefab when the file has no toll_gate event for it), else (a gate without a prefab, or no such
+// junction event in the file) the barrier's zone span above. Between toll booths, islands and railings stand
+// between the lanes and the lane beside leads to another booth's arm, so no lane change starts in a plaza
+// (behavior.hpp's NotInBarrierPlaza, the planner's hold of MPPI's lever). None when the body is in no plaza.
+struct BarrierPlaza {double from_s=NAN,to_s=NAN;uint64_t prefab_uid=0;uint32_t number=0;bool gate=false,prefab=false;};
+inline std::optional<BarrierPlaza> barrier_plaza(const World& w,const LowSpeedZoneSettings& s={}) {
+    if(!w.lane) return std::nullopt;
+    const double front=w.path_s+w.gap_front_m,rear=w.path_s-w.gap_rear_m;
+    for(const auto& b:w.barriers) {
+        const double at=std::isfinite(b.s_locator)?b.s_locator:b.s;
+        if(!std::isfinite(at)) continue;
+        BarrierPlaza p{at-s.barrier_before_m,at+s.barrier_after_m,b.prefab_uid,b.number,b.gate,false};
+        if(b.prefab_uid!=0)
+            for(const auto& j:w.junctions)
+                if(j.prefab_uid==b.prefab_uid && at>=j.s && at<=j.s_end) {p.from_s=j.s;p.to_s=j.s_end;p.prefab=true;break;}
+        if(front>=p.from_s && rear<=p.to_s) return p;
+    }
+    return std::nullopt;
 }
 
 // The zone detour's view (zone_detour.hpp): whether the truck is in a low-speed zone, and where the zone

@@ -12,6 +12,8 @@ BarrierStopDecision barrier_stop(const World& w,const BarrierStopSettings& s,con
         const double line=barrier_line(barrier,s.line_before_m);
         const double ahead=line-front;
         if(!std::isfinite(line) || ahead<-s.passed_m || ahead>s.range_m) continue;
+        const bool approached=previous.barrier && same_barrier(previous,barrier,s.match_m);
+        if(front>line+s.line_before_m && !approached) continue;
         if(line<next_line) {next=&barrier;next_line=line;}
     }
     if(!next) return out;
