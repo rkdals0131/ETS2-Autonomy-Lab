@@ -6,7 +6,8 @@
      its reason went). The stop decisions (SignalStop, BarrierStop, DestinationStop, StopSign,
      JunctionYield, ObstacleStop, always success) come first in a reactive root so they are made every tick,
      whatever the lateral branches do; StopSign before JunctionYield, which decides on going once a
-     stop sign's stop is made. Edit and restart the planner; no rebuild. -->
+     stop sign's stop is made. No lane change of the tree starts in a barrier's plaza (NotInBarrierPlaza: a toll
+     plaza's prefab, a level crossing's; the driver's own excepted). Edit and restart the planner; no rebuild. -->
 <root BTCPP_format="4" main_tree_to_execute="Drive">
   <BehaviorTree ID="Drive">
     <ReactiveSequence name="Tick">
@@ -35,6 +36,7 @@
         <ReactiveSequence name="Route exit">
           <RouteExitLane side="{exit}" range_m="1500"/>
           <StopNotNear for="route"/>
+          <NotInBarrierPlaza for="route"/>
           <ChangeLane name="Change lane (route)" side="{exit}" reason="route"/>
         </ReactiveSequence>
         <!-- Out of a lane that ends by merging into the lane beside (an acceleration lane) as soon as
@@ -45,6 +47,7 @@
           <LaneEndMerge side="{merge}" range_m="400"/>
           <RouteAllows side="{merge}" range_m="1500"/>
           <StopNotNear for="lane end"/>
+          <NotInBarrierPlaza for="lane end"/>
           <ChangeLane name="Change lane (lane end)" side="{merge}" reason="lane end"/>
         </ReactiveSequence>
         <!-- The learned tactical policy (planner parameter policy, docs/38), only while it commands
@@ -56,6 +59,7 @@
           <PolicyCommands/>
           <PolicyWants side="{policy_side}"/>
           <StopNotNear for="policy"/>
+          <NotInBarrierPlaza for="policy"/>
           <ChangeLane name="Change lane (policy)" side="{policy_side}" reason="policy"/>
         </ReactiveSequence>
         <!-- Past a lead that stands or crawls in the lane for 8 s (SlowLead's hold), not in a queue at a traffic light, barrier or junction: a same-direction lane
@@ -65,6 +69,7 @@
           <Inverter name="Rules decide (standing lead)"><PolicyCommands/></Inverter>
           <StandingLead side="{standing_side}" route_range_m="1500"/>
           <StopNotNear for="standing lead"/>
+          <NotInBarrierPlaza for="standing lead"/>
           <ReactiveFallback name="Standing lead policy">
             <ReactiveSequence name="Automatic (standing lead)">
               <OvertakePolicy is="auto"/>
@@ -80,6 +85,7 @@
           <!-- Not into a lane that misses the route's exit nearer than this one (within the route's range). -->
           <RouteAllows side="-1" range_m="1500"/>
           <StopNotNear for="overtake"/>
+          <NotInBarrierPlaza for="overtake"/>
           <ReactiveFallback name="Overtake policy">
             <ReactiveSequence name="Automatic">
               <OvertakePolicy is="auto"/>
@@ -90,11 +96,13 @@
         </ReactiveSequence>
         <!-- Back to the right lane after overtaking: a free right lane with nobody slower ahead in
              it within 150 m, for 6 s (planner parameters keep_right_range_m, keep_right_hold_s),
-             not against the route, and not into a lane that misses the route's exit nearer than this one. The same policy as overtaking (confirm: proposed only). -->
+             not against the route, and not into a lane that misses the route's exit nearer than this one; not while
+             standing, unless behind a lead StandingLead has held. The same policy as overtaking (confirm: proposed only). -->
         <ReactiveSequence name="Keep right">
           <Inverter name="Rules decide (keep right)"><PolicyCommands/></Inverter>
           <KeepRightReady route_range_m="1500"/>
           <StopNotNear for="keep right"/>
+          <NotInBarrierPlaza for="keep right"/>
           <ReactiveFallback name="Keep right policy">
             <ReactiveSequence name="Automatic (keep right)">
               <OvertakePolicy is="auto"/>

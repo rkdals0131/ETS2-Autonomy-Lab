@@ -722,7 +722,9 @@ int main(int argc,char** argv) {
             // MPPI chooses no lane while it cannot drive: its lever counts only while drive_speed is armed and LCC steers
             // or searches, not while LCC yields to the driver's steering, with LCC off or in the standby (no AssistState).
             // The tree's command then, and after the handback MPPI's scene starts from the lane drive_speed took.
-            const char* lever_held=!live?"the standby":assist->lcc_state==uint8_t(Lcc::Yield)?"the driver steers":assist->lcc_state==uint8_t(Lcc::Off)?"LCC off":nullptr;
+            // Nor in a barrier's plaza, where no lane change of the tree starts either (NotInBarrierPlaza).
+            const char* lever_held=!live?"the standby":assist->lcc_state==uint8_t(Lcc::Yield)?"the driver steers":assist->lcc_state==uint8_t(Lcc::Off)?"LCC off":
+                                   planning::barrier_plaza(c.w,c.zone_settings)?"a barrier's plaza":nullptr;
             c.planner_lever=mppi_mode=="drive" && !lever_held?mppi_lever:std::nullopt;
             c.begin();recorder.seen.clear();
             tree.tickOnce();

@@ -135,8 +135,12 @@ TEST(BarrierStop,RangePassedAndTheNearestFirst) {
     EXPECT_FALSE(decide(planning::World{}).barrier);
     w.barriers[0].s_locator=6+151+1;EXPECT_FALSE(decide(w).barrier);    // line 151 m ahead
     w.barriers[0].s_locator=6+149+1;EXPECT_TRUE(decide(w).stop);
-    w.barriers[0].s_locator=6-1.5+1;EXPECT_TRUE(decide(w).stop);         // 1.5 m behind the bumper
-    w.barriers[0].s_locator=6-2.5+1;EXPECT_FALSE(decide(w).barrier);     // passed
+    // The line 1.5 m behind the bumper, the arm 0.5 m: still a stop for the barrier approached (the previous
+    // decision's), none for one first met there (beside the truck).
+    const auto approached=decide(world(bs::closed));
+    w.barriers[0].s_locator=6-1.5+1;EXPECT_TRUE(decide(w,approached).stop);
+    EXPECT_FALSE(decide(w).barrier);
+    w.barriers[0].s_locator=6-2.5+1;EXPECT_FALSE(decide(w,approached).barrier);     // passed
     w.barriers={barrier(300,300,bs::open),barrier(150,151,bs::closed,true,1)};
     const auto d=decide(w);
     EXPECT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,150);EXPECT_EQ(d.number,1u);
@@ -163,6 +167,24 @@ TEST(BarrierStop,ReleasedWhenOpenAndTheGoHoldsUnderAClosingArm) {
     w=world(bs::open);w.path_s=90;d=decide(w);ASSERT_TRUE(d.go_held);
     w.barriers[0].number=11;w.barriers[0].state=bs::closed;
     EXPECT_TRUE(decide(w,d).stop);
+}
+
+// The 2026-12-11 drive at toll plaza 5ab6c8061e270001 (01:11:31.0): the truck stood with its front bumper 2.0 m
+// past booth 6's stop line, and drive_speed's lane in use switched to the lane of booth 7 beside it, whose closed
+// arm was abreast of the cab at the same s (its line 2.0 m behind the bumper). Booth 7 held the truck until the
+// driver braked. Its arm is beside the truck, not ahead: no stop. An arm still ahead of the bumper after such a
+// switch is one.
+TEST(BarrierStop,AnotherBoothsArmBesideTheTruckIsNoStop) {
+    auto w=world(bs::open);w.speed=0;w.path_s=101;                       // the line (105) 2.0 m behind the bumper (107)
+    w.barriers[0].number=6;
+    auto approach=world(bs::open);approach.barriers[0].number=6;
+    const auto booth6=decide(w,decide(approach));
+    ASSERT_TRUE(booth6.barrier);EXPECT_FALSE(booth6.stop);EXPECT_EQ(booth6.number,6u);
+    w.barriers[0].number=7;w.barriers[0].state=bs::closed;
+    const auto booth7=decide(w,booth6);
+    EXPECT_FALSE(booth7.barrier);EXPECT_FALSE(booth7.stop);
+    w.path_s=97.5;                                                       // the arm 2.5 m ahead of the bumper
+    EXPECT_TRUE(decide(w,booth6).stop);
 }
 
 // A held go lasts while the truck drives through (faster than 0.5 m/s). Standing, it is decided anew
@@ -568,7 +590,9 @@ TEST(DestinationStop,KeptWhenTheGamesRouteEndsNearIt) {
 
 namespace {
 // The planner's tree (config/behavior.xml) over a context: ACC and LCC on, a lane with one to the
-// right, a route event that wants the right lane, a closed barrier 99 m ahead of the bumper.
+// right, a route event that wants the right lane, a closed barrier 99 m ahead of the bumper. Its prefab spans
+// 6.9 m either side of it, as level crossing 2f99e81860c7242b's on the lane file of recording 20261201-210613; a toll
+// plaza's is far longer (TollPlazaHoldsLaneChanges).
 struct Planner {
     planning::Context c;
     BT::BehaviorTreeFactory factory;
@@ -579,6 +603,8 @@ struct Planner {
         c.w=world(bs::closed);
         c.w.acc=c.w.lcc=true;c.w.set_speed=25;c.w.right=lane_at(-3.5,2);
         c.w.route={{500,{1},0}};
+        planning::Junction prefab;prefab.s=106-6.9;prefab.s_end=106+6.9;prefab.prefab_uid=toll;
+        c.w.junctions={prefab};
     }
     std::string tick(double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();return c.decision;}
 };
@@ -608,6 +634,23 @@ TEST(BehaviorTree,BarrierStopHoldsRouteLaneChangesNearIt) {
     EXPECT_EQ(p.tick(.1),"lane change right (route): signalling; barrier: go (barrier open)");
     out=planning::stop_output(p.c);
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));EXPECT_EQ(out->reason,0);
+}
+
+// A toll plaza's prefab: 145.5 m before its booths to 144 m past them (52d104ce0210001 on the lane file of recording
+// 20261201-110804; 5ab6c8061e270001 of the 2026-12-11 drive spans 148.5 m before and 141.5 m past its gates, where the
+// truck standing just past its open booth signalled a keep right change into the lane of the closed booth beside).
+// No lane change of the tree starts while the truck's body is in it, the barrier open or not; it starts once the
+// rear is out.
+TEST(BehaviorTree,TollPlazaHoldsLaneChanges) {
+    Planner p;p.c.barriers=true;
+    p.c.w.junctions.front().s=106-145.5;p.c.w.junctions.front().s_end=106+144;
+    p.c.w.barriers[0].state=bs::open;
+    EXPECT_EQ(p.tick(0),"route lane change held: in a barrier's prefab; barrier: go (barrier open)");
+    EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
+    p.c.w.path_s=p.c.w.x=106+5;p.c.w.barriers[0].state=bs::closed;     // past the booth
+    EXPECT_EQ(p.tick(.1),"route lane change held: in a barrier's prefab");
+    p.c.w.path_s=p.c.w.x=106+144+p.c.w.gap_rear_m+.5;                    // the rear out of the prefab
+    EXPECT_EQ(p.tick(.2),"lane change right (route): signalling");
 }
 
 TEST(BehaviorTree,PaysAtAManualBoothOnlyWithTollActivate) {

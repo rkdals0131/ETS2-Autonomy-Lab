@@ -1174,6 +1174,17 @@ TEST(BehaviorTree,StandingLeadPassesOnTheRightOnlyInTown) {
     EXPECT_EQ(rural.run(0,9),"keep right possible: signal right to confirm");
 }
 
+// Standing with no lead that StandingLead holds (the 2026-12-11 drive: standing past a toll booth, the nearest vehicle
+// 119 m ahead and moving), keep right does not start; driving on, it does.
+TEST(BehaviorTree,KeepRightNotWhileStanding) {
+    StandingLeadPlanner p(false,true,"motorway",1);
+    p.c.w.lead=false;p.c.w.objects.clear();
+    EXPECT_EQ(p.run(0,9),"keep lane");
+    EXPECT_EQ(p.c.keep_right.failed,"standing");
+    p.c.w.speed=14;
+    EXPECT_EQ(p.run(9,15.5),"keep right possible: signal right to confirm");
+}
+
 // Keep right applies on motorways (in towns too) and outside towns, not on town roads (user decision 2026-12-10).
 TEST(World,KeepRightRoadByClassAndUrban) {
     planning::World w;

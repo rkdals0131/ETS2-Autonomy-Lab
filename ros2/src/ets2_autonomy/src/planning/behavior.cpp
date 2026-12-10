@@ -91,6 +91,8 @@ bool keep_right_ready(Context& c,double route_range) {
     const bool own=changing && ours;
     if(own?(w.change_active<0 || w.change_request<0):(w.change_active!=0 || w.change_request!=0)) return fail("drive_speed lane change");
     if(!w.acc) return fail("acc off");
+    const bool behind_standing_lead=c.standing.last==w.t && c.standing.held;
+    if(!(w.speed>=acc_leads::lead_moving_mps) && !behind_standing_lead) return fail("standing");
     if(!keep_right_road(w)) return fail("town road");
     if(!w.right) return fail("no right lane");
     if(!lane_beside_problem(w,*w.right,1,1,k.range_m).empty()) return fail("right lane not beside");   // as LaneFree: the change and its range
@@ -103,7 +105,7 @@ bool keep_right_ready(Context& c,double route_range) {
     // moved left again).
     if(!route_allows(w,1,route_range)) return fail("route misses its exit to the right");
     if(std::isnan(k.since)) k.since=w.t;
-    if(own || w.t-k.since>=k.hold_s) return true;
+    if(own || behind_standing_lead || w.t-k.since>=k.hold_s) return true;
     k.failed="hold";
     return false;
 }
@@ -115,7 +117,7 @@ bool lead_in_queue(const World& w) {return lead_queued(w,prediction::PredictSett
 int standing_lead_side(Context& c,double route_range) {
     auto& h=c.standing;const auto& w=c.w;
     if(std::isfinite(h.last) && w.t-h.last>.5) h.since=NAN;
-    h.last=w.t;h.failed.clear();
+    h.last=w.t;h.failed.clear();h.held=false;
     const auto state=c.fsm.state();
     const bool ours=c.active_reason=="standing lead" && (state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap || state==LaneChangeFsm::Execute);
     if(ours && state==LaneChangeFsm::Execute) return c.fsm.side();
@@ -125,6 +127,7 @@ int standing_lead_side(Context& c,double route_range) {
     if(std::isnan(h.since)) h.since=w.t;
     if(w.t-h.since<c.slow.hold_s) {h.failed="hold";return 0;}
     if(auto stop=lead_queue_stop(w,prediction::PredictSettings{}.held_gap_m,acc_leads::lead_moving_mps);!stop.empty()) {h.failed="queue: "+stop;return 0;}
+    h.held=true;
     // Why a side is not taken, "" when it is.
     const auto problem=[&](int side)->std::string {
         const auto& lane=w.side(side);
@@ -315,6 +318,16 @@ void register_nodes(BT::BehaviorTreeFactory& f,Context& c) {
                        (stop.reason==stop_reason::traffic_light?"a traffic light":stop.reason==stop_reason::barrier?"a barrier":
                         stop.reason==stop_reason::yield?"a junction to give way":stop.reason==stop_reason::stop_sign?"a stop sign":
                         stop.reason==stop_reason::obstacle?"an obstacle":"the destination");
+        return ok(!blocked);
+    },{BT::InputPort<std::string>("for")});
+    // The truck's body not in a barrier's plaza (low_speed_zone.hpp's barrier_plaza): a lane change may start. One
+    // already moving over (Execute) carries on.
+    f.registerSimpleCondition("NotInBarrierPlaza",[&c,ok](BT::TreeNode& n) {
+        const auto plaza=barrier_plaza(c.w,c.zone_settings);
+        const bool blocked=plaza && c.fsm.state()!=LaneChangeFsm::Execute;
+        if(blocked && c.decision.empty())
+            c.decision=n.getInput<std::string>("for").value_or("a")+" lane change held: "+
+                       (plaza->prefab?"in a barrier's prefab":plaza->gate?"near a gate":"near a barrier");
         return ok(!blocked);
     },{BT::InputPort<std::string>("for")});
     // The learned policy: PolicyCommands holds while it commands (the Overtake and Keep
