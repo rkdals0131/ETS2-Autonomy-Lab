@@ -4,11 +4,17 @@
 // Cells (st_conflicts): every hypothesis box (grown grow_along_m at both ends, grow_side_m at both
 // sides: Prediction's values) against every station of the sweep in someone else's space (the tractor
 // grown by the sweep's tractor_margin_m, the trailer as it is), where the box (not grown) reaches out of
-// the own lane's band: a vehicle wholly inside it is the ACC's lead, not a cell. Consecutive boxes of a
+// the own lane's band: a vehicle wholly inside it is the ACC's lead, not a cell. At a station in a lane of the
+// same direction (Space::SameWay) only a box heading within SceneSpace::aligned_deg of the own lane there counts:
+// the body only reaches over beside its lane, and a vehicle there is alongside it going its way; a hypothesis
+// that cuts across (a straight line off a curved lane) is not where that vehicle goes. Consecutive boxes of a
 // hypothesis that overlap make one cell: the reference point's s range [s_lo, s_hi] over those boxes,
 // the time [t_in, t_out]; margin_s = margin_s + margin_per_s t_in, at most margin_max_s. A cell still
 // overlapping at the hypothesis' last box has no end (t_out infinite) only when that box stands (a standing
-// vehicle that stays, one braking to a stop there); a moving one ends at the horizon. Cells of poses the
+// vehicle that stays, one braking to a stop there); a moving one ends at the horizon. In a lane of the same
+// direction (Space::SameWay) a moving hypothesis braking to a stop ends where it comes to a stand: its stop
+// is in its own lane beside the truck's path, and once it stands there its Standing box decides (the
+// contact rule below), not the prediction of the stop. Cells of poses the
 // truck has passed (s_hi before it: a sweep that starts behind the truck) are left out, s_lo clipped to it.
 // A profile s(t) of the reference point (0.1 s steps) conflicts with a cell when the time it is in
 // [s_lo, s_hi] meets [t_in - margin, t_out + margin] (not there within the horizon: only a cell
@@ -48,12 +54,18 @@
 //   of its own. Touching, it counts even when it yields (it yields, but it is in the way).
 //   A moving hypothesis whose own box meets the truck's body now (EgoNow: the sweep's station at s_now)
 //   before any cell, heading within follower_heading_deg (60 deg) of the part it meets, is a vehicle behind
-//   the truck going its way (queued behind it, following it): no cells.
+//   the truck going its way (queued behind it, following it): no cells. So is one standing out now in the own
+//   lane's band behind the body's rear end, heading within follower_heading_deg of the own lane (queued behind
+//   the truck with a gap: its straight line need not touch the body before it cuts across the truck's swept path).
 //   The approach cap: with a cell whose slack to the Go profile is under approach_window_s (10 s; a vehicle
 //   there about when the truck is), Go and Slow come to the wait at approach_floor_mps (2 m/s) at most, from
 //   approach_decel_mps2 (1.5 m/s^2) before it: a wait decided late (a vehicle stopping for the truck in its
 //   path) is still one the truck can make at the wait (SpeedDecision::approach; the cap given is the one
 //   approach_lookahead_s ahead).
+//   A new Wait (the last plan not Wait, Blocked or Creep) of a moving truck waits where the truck stops at
+//   approach_decel_mps2 when the wait is nearer and that point is before the space; else at the wait, stopping
+//   at up to wait_max_decel_mps2, or a Go, "late", when it cannot stop before the space. A wait line the front
+//   bumper has already reached is a Go, "late", too.
 // A standing vehicle with no path around it (SpeedInputs::blocked_by, stage 1; or a parked one, or one
 // standing standing_s, in the space at once (43-1b), whose own box touches the path ahead, contact_s): Blocked, waiting before it
 // (blocked_back_m) or at the wait, the nearer; in the space before it; a truck already (nearly) standing short of
@@ -103,7 +115,7 @@ struct SpeedDecision {
     double wait_line_s=NAN;      // provider s, StopPoint meaning (Wait, Creep: the creep's end, Blocked)
     double go_in_s=NAN;          // when the plan leaves the wait (from now); NaN unknown
     std::vector<std::array<float,2>> profile;   // the chosen profile (s, v), every 1 m
-    int deciding=-1;             // the cell in conflicts that decided
+    int deciding=-1;             // the cell in conflicts that decided (a Wait: the one that blocked the Go)
     double ego_in=NAN,ego_out=NAN;   // the chosen profile's time in and out of that cell's s range
     std::vector<StConflict> conflicts;   // every cell seen (the record)
     std::vector<int> live;               // 43-1b: the cells that counted (indices into conflicts)

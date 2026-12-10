@@ -78,6 +78,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
     for(const auto& q:track.p) {bx0=std::min(bx0,q[0]);by0=std::min(by0,q[1]);bx1=std::max(bx1,q[0]);by1=std::max(by1,q[1]);}
     const double pad=20;bx0-=pad;by0-=pad;bx1+=pad;by1+=pad;
     const bool known=scene && scene->known();
+    const double aligned_cos=std::cos(SceneSpace::aligned_deg*std::numbers::pi/180);
     std::vector<detail::Seg> segs;
     const auto inside=[&](const Xy& q){return q[0]>=bx0 && q[0]<=bx1 && q[1]>=by0 && q[1]<=by1;};
     const auto nearest_track=[&](const Xy& q) {
@@ -94,21 +95,43 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
         };
         for(const auto& l:scene->centre) add(l,detail::CentreLine,0);
         for(const auto& l:scene->lane) add(l,detail::LaneLine,0);
+        // The own lane's curves and the branches of its own entry are left out. A curve that comes into the own lane's
+        // band from outside it and ends there merges into the own path: a conflict, however many of its points lie in
+        // the band. A curve that stays on one side of the band and ends outside it going the own lane's way, or that
+        // leads into such a curve, is a lane of the same direction beside the own one; the others cross the own lane.
+        enum Kind : std::uint8_t {Own,Crossing,OneSide,Same};
+        std::vector<Kind> kinds;
         for(const auto& l:scene->junction) {
-            // The own lane's curves and the branches of its own entry are left out.
-            std::size_t inside_count=0,count=0;bool own_curve=false;
+            std::size_t inside_count=0,count=0;
+            bool own_curve=false,left=false,right=false,aligned_last=false,in_first=false,in_last=false;
             for(std::size_t i=0;i<l.size();++i) {
                 if(!inside(l[i])) continue;
-                ++count;
                 const auto hit=nearest_track(l[i]);
                 const double dir=i+1<l.size()?std::atan2(l[i+1][1]-l[i][1],l[i+1][0]-l[i][0]):std::atan2(l[i][1]-l[i-1][1],l[i][0]-l[i-1][0]);
-                const bool aligned=std::cos(dir-track.heading[hit.k])>std::cos(30*std::numbers::pi/180);
-                if(std::abs(hit.offset)<=own_width/2 && aligned) ++inside_count;
+                const bool aligned=std::cos(dir-track.heading[hit.k])>aligned_cos;
+                const bool in_band=std::abs(hit.offset)<=own_width/2;
+                if(in_band && aligned) ++inside_count;
                 if(i==0 && std::abs(hit.offset)<=1 && aligned) own_curve=true;
+                if(!in_band) (hit.offset>0?left:right)=true;
+                if(!count) in_first=in_band;
+                aligned_last=aligned;in_last=in_band;
+                ++count;
             }
-            if(count && double(inside_count)>=.6*double(count)) own_curve=true;
-            if(own_curve) {++id;continue;}
-            add(l,detail::JunctionCurve,scene->junction_half_m);
+            if(count && in_first && double(inside_count)>=.6*double(count)) own_curve=true;
+            kinds.push_back(own_curve?Own:left && right?Crossing:aligned_last && !in_last?Same:OneSide);
+        }
+        const auto& lines=scene->junction;
+        for(bool more=true;more;) {
+            more=false;
+            for(std::size_t a=0;a<lines.size();++a) {
+                if(kinds[a]!=OneSide) continue;
+                for(std::size_t b=0;b<lines.size();++b)
+                    if(kinds[b]==Same && std::hypot(lines[a].back()[0]-lines[b].front()[0],lines[a].back()[1]-lines[b].front()[1])<.1) {kinds[a]=Same;more=true;break;}
+            }
+        }
+        for(std::size_t a=0;a<lines.size();++a) {
+            if(kinds[a]==Own) {++id;continue;}
+            add(lines[a],kinds[a]==Same?detail::BesideCurve:detail::JunctionCurve,scene->junction_half_m);
         }
         for(const auto* side:scene->side_lanes) {
             if(!side || side->points.size()<2) continue;
@@ -121,11 +144,12 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
     const auto classify=[&](const Xy& q,std::size_t k) {
         if(!known) return Space::Unknown;
         const Xy c=track.p[k];const double hc=track.heading[k];
-        double centre=INFINITY,lane=INFINITY;bool beyond_centre=false,beyond_lane=false,same=false,junction=false;
+        double centre=INFINITY,lane=INFINITY;bool beyond_centre=false,beyond_lane=false,same=false,junction=false,same_curve=false;
         grid.around(q[0],q[1],reach,[&](const detail::Seg& g) {
             double side_q=0;const double d=detail::seg_distance(g,q[0],q[1],&side_q);
             if(g.kind==detail::SideLane) {same|=d<=g.half;return;}
             if(g.kind==detail::JunctionCurve) {junction|=d<=g.half;return;}
+            if(g.kind==detail::BesideCurve) {same_curve|=d<=g.half;return;}
             if(d>scene->reach_m) return;
             const double dir=std::atan2(g.by-g.ay,g.bx-g.ax);
             if(std::abs(std::cos(dir-hc))<.7) return;              // a line across the own lane says nothing
@@ -137,6 +161,7 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
         if(beyond_centre) return Space::Oncoming;
         if(same || beyond_lane) return Space::SameWay;
         if(junction) return Space::Junction;
+        if(same_curve) return Space::SameWay;
         return Space::OffRoad;
     };
     // Rolled.

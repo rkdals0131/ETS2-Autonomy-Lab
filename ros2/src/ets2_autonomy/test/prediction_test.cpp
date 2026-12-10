@@ -70,6 +70,60 @@ TEST(EgoSweep,WhereThePathLeavesItsLane) {
     EXPECT_NEAR(unknown.leave_s,w.leave_s,.6);
 }
 
+// A junction curve that comes in from the left and ends in the lane beside the own one, going its way (as the
+// curves from the north at prefab 55b13bd36c270000, 2026-12-10 03:09: all 70 cars on them left the junction in
+// the left lane, 3.6-4.5 m left of the truck's lane centre). The body reaching 2.75 m left into its band is
+// beside that lane's traffic; the same curve carried on across the own lane is a crossing.
+TEST(EgoSweep,ACurveIntoTheLaneBesideIsNotACrossing) {
+    Case c;
+    c.scene=pr::SceneSpace{};
+    std::vector<std::array<double,2>> beside,across;
+    for(int k=0;k<=9;++k) {
+        const double a=pi/2*k/9;
+        beside.push_back({70-10*std::cos(a),14.5-10*std::sin(a)});
+    }
+    across=beside;
+    for(double x=72;x<=82;x+=2) across.push_back({x,4.5-(x-70)*1.2});
+    const auto spaces=[&](const std::vector<std::array<double,2>>& curve) {
+        c.scene.junction={curve};
+        std::map<pr::Space,int> n;
+        for(const auto& st:c.sweep().stations) ++n[st.space];
+        return n;
+    };
+    auto n=spaces(beside);
+    EXPECT_GT(n[pr::Space::SameWay],0);
+    EXPECT_EQ(n[pr::Space::Junction],0);
+    n=spaces(across);
+    EXPECT_GT(n[pr::Space::Junction],0);
+}
+
+// Prefab 55b13bd36c270000 (2026-12-10 03:09) in the own lane's frame (its curve 4 from x 58, metres left of the
+// lane's line): the truck's curves 3-4-5, the north curves 6-7 into the left lane and 0 on in it, and the north
+// curves 1-2 into the truck's own lane (curve 2 ends where curve 5 starts). The left lane's curves are beside the
+// truck; the curves into its own lane are a merge into its path, a conflict.
+TEST(EgoSweep,ACurveIntoTheOwnLaneIsAConflict) {
+    Case c;
+    c.scene=pr::SceneSpace{};
+    using Line=std::vector<std::array<double,2>>;
+    const auto at=[](Line l) {for(auto& q:l) q[0]+=58;return l;};
+    const Line own3=at({{-1.44,-.42},{0,0}}),own4=at({{0,0},{1.93,.46},{3.88,.73},{5.87,.85},{7.88,.84},{9.88,.70},{11.88,.50},{13.85,.22}}),
+               own5=at({{13.85,.22},{15.33,0}});
+    const Line beside6=at({{2,9.6},{3.25,8.77}}),beside7=at({{3.25,8.77},{4.71,7.87},{6.24,7.09},{7.84,6.42},{9.48,5.84},{11.14,5.35},{12.82,4.97},{14.52,4.67}}),
+               beside0=at({{14.52,4.67},{16,4.45}});
+    const Line merge1=at({{-.49,5.85},{.76,5.02}}),merge2=at({{.76,5.02},{2.46,3.98},{4.24,3.06},{6.09,2.27},{7.99,1.59},{9.91,1.02},{11.88,.57},{13.85,.22}});
+    const auto spaces=[&](std::vector<Line> lines) {
+        c.scene.junction=std::move(lines);
+        std::map<pr::Space,int> n;
+        for(const auto& st:c.sweep().stations) ++n[st.space];
+        return n;
+    };
+    auto n=spaces({own3,own4,own5,beside6,beside7,beside0});
+    EXPECT_GT(n[pr::Space::SameWay],0);
+    EXPECT_EQ(n[pr::Space::Junction],0);
+    n=spaces({own3,own4,own5,beside6,beside7,beside0,merge1,merge2});
+    EXPECT_GT(n[pr::Space::Junction],0);
+}
+
 TEST(Predict,MovingStandingParkedYielding) {
     std::vector<pr::Actor> actors;
     auto a=[](uint64_t id,double x,double y,double yaw,double speed,uint8_t kind=pr::VehicleKind) {
@@ -164,6 +218,49 @@ TEST(SpeedDecision,GoWaitBlocked) {
     const auto still=decide(parked);
     EXPECT_EQ(still.plan,pr::Plan::Blocked);
     EXPECT_NEAR(still.wait_s,in.s_now,1e-9);
+}
+
+// A new wait for an oncoming car already in the space (40 m into it at 5 m/s), the truck coming at 4-6 m/s.
+// The wait is 2 m before leave_s, the last point before the space 0.05 m before it; the
+// front bumper stops 2 m before the wait line. Stopping distances: 4 m/s 5.33 m at 1.5 m/s^2 and 3.2 m at
+// 2.5 m/s^2; 6 m/s 12 m and 7.2 m.
+TEST(SpeedDecision,ANewWaitTooNearMovesWhereTheTruckStops) {
+    const Case c;
+    const auto w=c.sweep();
+    ASSERT_TRUE(std::isfinite(w.leave_s));
+    pr::SpeedSettings set;
+    ASSERT_EQ(set.approach_decel_mps2,1.5);ASSERT_EQ(set.wait_max_decel_mps2,2.5);
+    pr::SpeedInputs in;in.t=0;in.caps={{0.f,8.f}};in.what="turn x";
+    const auto p=pr::predict(pr::actors_from({car(4711,w.leave_s+40,3,pi,5)},nullptr,0),pr::PredictContext{},pr::PredictSettings{});
+    const auto at=[&](double ahead_of_wait,double speed,const pr::EgoSweep& sweep) {
+        in.s_now=sweep.wait_s-ahead_of_wait;in.speed=speed;
+        return pr::decide(sweep,p,in,set);
+    };
+    // 4 m/s, 4 m before the wait: it stops 1.33 m past it, still 0.62 m before the space.
+    auto d=at(4,4,w);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,w.wait_s+4./3,1e-6);
+    // 6 m/s, 8 m before: 12 m at 1.5 m/s^2 ends in the space; 7.2 m at 2.5 m/s^2 is before the wait: at the wait.
+    d=at(8,6,w);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,w.wait_s,1e-6);
+    // 4 m/s, 2.5 m before: 3.2 m at 2.5 m/s^2 ends 0.7 m past the wait, before the space.
+    d=at(2.5,4,w);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,w.wait_s+.7,1e-6);
+    // 4 m/s, 1 m before: 3.2 m ends 1.25 m into the space: it goes on.
+    d=at(1,4,w);
+    EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+    EXPECT_EQ(d.key,"late");
+    // A wait 10 m before the space whose line the front bumper has passed by 0.5 m: it goes on; 0.5 m before
+    // the line, it stops 5.33 m on, 3.17 m before the space.
+    auto early=w;early.wait_s=w.leave_s-10;
+    d=at(-2.5,4,early);
+    EXPECT_EQ(d.plan,pr::Plan::Go)<<d.text;
+    EXPECT_EQ(d.key,"late");
+    d=at(-1.5,4,early);
+    ASSERT_EQ(d.plan,pr::Plan::Wait)<<d.text;
+    EXPECT_NEAR(d.wait_s,early.wait_s+1.5+16./3,1e-6);
 }
 
 TEST(SpeedDecision,NoSlowIntoTheSpaceWhileACellInItLasts) {
@@ -427,6 +524,35 @@ TEST(Interaction,CreepsAreCountedPerTurn) {
     ia.reset();
     EXPECT_EQ(ia.creeps,1);
     EXPECT_EQ(ia.phase,pr::Interaction::None);
+}
+
+// The truck standing at one turn's wait, the vehicle waited for changing through a short release each time (as at
+// prefab 4fc8b245338d0001, 2026-12-10 03:09:34-03:11:17: "gone, leaving in 0.5 s (waited 0.0 s)", then a wait for
+// the next car, the truck standing 103 s): its waiting time goes on, so the creep rule can act after creep_after_s.
+TEST(Interaction,TheWaitingTimeIsTheTurnsThroughReleases) {
+    pr::SpeedSettings set;
+    pr::Interaction ia;
+    const auto& s=set.interaction;
+    pr::InteractionInputs in;in.s_now=10;in.ego_speed=0;in.creep_to_s=13;in.other_speed=0;in.other_accel=0;in.other_space_m=5;
+    const auto wait_for=[](uint64_t front) {
+        pr::SpeedDecision d;d.plan=pr::Plan::Wait;d.wait_s=10;
+        pr::StConflict k;k.front=front;d.conflicts={k};d.deciding=0;
+        return d;
+    };
+    pr::SpeedDecision go;go.plan=pr::Plan::Go;
+    double t=0;
+    // Each car: waited for 1.5 s, then gone; the release holds release_s, then the next car.
+    for(uint64_t car_id=1;car_id<=4;++car_id) {
+        for(int k=0;k<15;++k,t+=.1) {in.t=t;in.other_stopped_s=t;ia.update(wait_for(car_id),pr::Prediction{},in,s);}
+        for(int k=0;k<6;++k,t+=.1) {in.t=t;ia.update(go,pr::Prediction{},in,s);}
+        ia.release();
+    }
+    in.t=t;ia.update(wait_for(5),pr::Prediction{},in,s);
+    EXPECT_GT(ia.waited(t),s.creep_after_s);
+    // The truck went on past the wait: the next wait starts over.
+    ia.release();
+    in.s_now=10+s.at_line_m+1;in.t=t+=.1;ia.update(wait_for(6),pr::Prediction{},in,s);
+    EXPECT_EQ(ia.waited(t),0);
 }
 
 // Turn waits of the drive of 2026-12-08 13:28 (bag 20261208-132816-b7063dfc), each vehicle placed on the oncoming lane so that

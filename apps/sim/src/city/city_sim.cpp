@@ -1445,7 +1445,8 @@ void CitySim::control() {
     // asks for the lower speed.
     const LeadFollowing follow{true,front_offset,v_,3.7,drive_defaults.standstill_gap_m,time_gap,drive_defaults.following_gain};
     auto found=select_lead(objects_,{&lane,lane_frame,drive_?P.goal.offset:lane.offset(x_,y_,lane_s_),x_,y_,yaw_,0,NAN},follow,{speed_target,std::nullopt,INFINITY,INFINITY,0});
-    if(found.id && !acc_leads::lead_given(found.gap,found.speed,v_,P.acc_mode,time_gap)) {found.id.reset();found.gap=found.ahead=INFINITY;found.combination=0;}
+    const bool followed=found.id && P.lead.valid && P.lead.id==*found.id;
+    if(found.id && !acc_leads::lead_given(found.gap,found.speed,v_,P.acc_mode,time_gap,followed)) {found.id.reset();found.gap=found.ahead=INFINITY;found.combination=0;}
     const double vehicle_accel=found.id && P.lead.valid && P.lead.id==*found.id?P.lead.accel_mps2:0;
     if(P.choice.update(found.id?found.gap:INFINITY,found.speed,vehicle_accel,lead_id?lead_gap:INFINITY,time_gap)) {
         found.id=lead_id;found.gap=lead_gap;found.ahead=lead_ahead;found.speed=0;found.combination=0;

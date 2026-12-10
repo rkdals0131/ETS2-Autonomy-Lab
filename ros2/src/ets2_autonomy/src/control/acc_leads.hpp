@@ -1,6 +1,6 @@
 #pragma once
-// Which lead the generated ACC gets, and when it leaves HOLD (drive_speed and the city simulator,
-// P1-12). No ROS here.
+// Which lead the generated ACC gets, and when it leaves HOLD (drive_speed and the city simulator).
+// No ROS here.
 //
 // The generated ACC (apps/control/matlab/acc, ACC_Controller.cpp's ModeLogic, build_acc_controller.m)
 // takes a stopped lead (below 0.5 m/s) as a reason to stop wherever that lead is:
@@ -27,6 +27,10 @@
 //     launch", acc_mpc_prep.m). Farther, a resume launches the truck; from 1 m/s the range rule gives
 //     the lead again, GO approaches it on its closing-speed profile (at most 3 m/s while closing) and
 //     FOLLOW then STOP stop at it.
+//   followed: a vehicle that was the ACC's lead in the last frame keeps the follow range plus the release
+//     margin outside HOLD, also in GO below 1 m/s: a vehicle that stops while GO closes in on it stays the
+//     lead, GO turns to STOP for it and STOP brings the truck to d0 behind it. In HOLD the launch rule above
+//     holds.
 // The vehicle lead against a virtual one (LeadChoice, P1-12 C): the ACC sees one lead. The nearest one
 // hid a stop line behind a moving vehicle until that vehicle passed the line, and the stopped virtual
 // lead then appeared a few metres ahead (the city simulator, de-city seed 4: a destination line 26 m
@@ -73,16 +77,18 @@ inline double follow_range(double v,double v_lead,double th) {
 }
 
 // The bumper gap within which a stopped lead goes to the ACC this frame (the header's rules). v: the
-// truck's speed; mode: the ACC's mode in the last frame (AccMpc::Mode); th: its time gap.
-inline double stopped_lead_range(double v,uint8_t mode,double th) {
+// truck's speed; mode: the ACC's mode in the last frame (AccMpc::Mode); th: its time gap; followed: the
+// lead is the vehicle the ACC got in the last frame.
+inline double stopped_lead_range(double v,uint8_t mode,double th,bool followed=false) {
+    if(followed && mode!=AccMpc::Hold) return follow_range(v,0,th)+release_margin_m;
     if((mode==AccMpc::Hold || mode==AccMpc::Go) && v<lead_moving_mps) return acc_standstill_gap_m+creep_gap_m;
     const bool following=mode==AccMpc::Follow || mode==AccMpc::Stop || mode==AccMpc::Emergency;
     return follow_range(v,0,th)+(following?release_margin_m:0);
 }
 // A lead (gap, speed) goes to the ACC: moving, or stopped within stopped_lead_range.
-inline bool lead_given(double gap,double lead_speed,double v,uint8_t mode,double th) {
+inline bool lead_given(double gap,double lead_speed,double v,uint8_t mode,double th,bool followed=false) {
     if(!std::isfinite(gap)) return false;
-    return !(lead_speed<lead_stopped_mps) || gap<=stopped_lead_range(v,mode,th);
+    return !(lead_speed<lead_stopped_mps) || gap<=stopped_lead_range(v,mode,th,followed);
 }
 
 // The speed the MPC's closing-speed reference asks for behind a lead at this bumper gap, on the

@@ -28,6 +28,7 @@ namespace prediction {
 std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right right,double contact_margin_m,
                                             const EgoNow* now,double follower_cos) {
     std::vector<StConflict> out;
+    const double alongside_cos=std::cos(SceneSpace::aligned_deg*std::numbers::pi/180);
     struct Body {std::size_t i;detail::Obb tractor,trailer;bool trailer_ok;double x0,y0,x1,y1;};
     std::vector<Body> bodies;
     double x0=INFINITY,y0=INFINITY,x1=-INFINITY,y1=-INFINITY;
@@ -62,6 +63,14 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
         bool open=false;StConflict c;double last_t=0;
         const auto close=[&] {if(open) {c.t_out=last_t;c.margin_s=std::min(p.margin_max_s,p.margin_s+p.margin_per_s*c.t_in);out.push_back(c);open=false;}};
         const bool moving=h.source!=Source::Standing && now && now->valid;
+        // Queued behind the truck in its own lane: in the own band behind the body's rear end, going the own lane's way.
+        if(moving && !h.boxes.empty()) {
+            const auto& b0=h.boxes.front();
+            const auto [off,ko]=w.own_offset(b0.x,b0.y,w.own_hint.empty()?0:w.own_hint.front());
+            const detail::Obb& rear=now->trailer_ok?now->trailer:now->tractor;
+            const double along=(b0.x-rear.cx)*rear.ux+(b0.y-rear.cy)*rear.uy;
+            if(std::isfinite(off) && std::abs(off)+a->width/2<=w.own_half_m && along<-rear.hl && std::cos(double(b0.yaw)-w.own[ko][2])>=follower_cos) continue;
+        }
         for(const auto& box:h.boxes) {
             // Behind the truck: its own box meets the truck's body now first (the header's rule).
             if(moving) {
@@ -86,12 +95,14 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
                         if(!detail::overlap(ob,b.tractor) && !(b.trailer_ok && detail::overlap(ob,b.trailer))) continue;
                         // The box (not grown) reaches out of the own band: not a lead in the own lane.
                         const auto [off,ko]=w.own_offset(box.x,box.y,w.own_hint.size()>b.i?w.own_hint[b.i]:0);
+                        const auto& st=w.stations[b.i];
                         if(std::isfinite(off)) {
                             const double phi=double(box.yaw)-w.own[ko][2];
                             const double ext=std::abs(std::sin(phi))*a->length/2+std::abs(std::cos(phi))*a->width/2;
                             if(std::abs(off)+ext<=w.own_half_m) continue;
+                            // A lane of the same direction: only a box going the own lane's way is alongside.
+                            if(st.space==Space::SameWay && !(std::cos(phi)>alongside_cos)) continue;
                         }
-                        const auto& st=w.stations[b.i];
                         if(!hit) space=st.space;
                         hit=true;lo=std::min(lo,st.s);hi_s=std::max(hi_s,st.s);
                     }
@@ -111,7 +122,12 @@ std::vector<StConflict> st_conflicts(const EgoSweep& w,const Prediction& p,Right
             const auto n=h.boxes.size();
             return n>=2 && std::hypot(h.boxes[n-1].x-h.boxes[n-2].x,h.boxes[n-1].y-h.boxes[n-2].y)<1e-3;
         };
-        if(open && stands()) {
+        if(open && stands() && h.source!=Source::Standing && c.space==Space::SameWay) {
+            // A lane of the same direction: the cell ends where the vehicle comes to a stand in it.
+            std::size_t k=h.boxes.size()-1;
+            while(k>0 && std::hypot(h.boxes[k-1].x-h.boxes.back().x,h.boxes[k-1].y-h.boxes.back().y)<1e-3) --k;
+            last_t=std::max(c.t_in,double(h.boxes[k].t));
+        } else if(open && stands()) {
             last_t=INFINITY;
             if(!h.boxes.empty()) {
                 const auto& box=h.boxes.back();
@@ -379,11 +395,22 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     // Wait: at the wait, or as soon as the truck can before leave_s (an ACC that brakes late near the line
     // stops a little past it).
     double wait=std::isfinite(w.wait_s)?w.wait_s:latest;
+    // A new wait (the truck was not stopping for one) of a moving truck: where it stops at approach_decel_mps2 if
+    // that is before the space; else as hard as wait_max_decel_mps2 lets it, before the space. A line the front
+    // bumper has already reached is not taken.
+    const bool new_wait=!stopping_before && !hold && v0>.3;
+    const double line_ahead=wait+in.stop_margin_m-in.s_now;
+    const bool line_passed=new_wait && line_ahead<=0;
+    if(new_wait && !line_passed) {
+        const double gentle=in.s_now+v0*v0/(2*set.approach_decel_mps2);
+        if(gentle>wait && gentle<=latest) wait=gentle;
+    }
     if(wait<in.s_now+stopping) wait=std::min(latest,in.s_now+stopping);
-    if(!can_stop) {
+    if(!can_stop || line_passed) {
         d.plan=Plan::Go;d.profile=sample(go);d.deciding=go_hit;d.ego_in=d.go_ego_in;d.ego_out=d.go_ego_out;d.key="late";
-        std::snprintf(text,sizeof text,"too close to stop before the space (%.1f m/s^2 needed): going on; ",
-                      v0*v0/(2*std::max(.01,latest-in.s_now)));
+        if(can_stop) std::snprintf(text,sizeof text,"the wait line is %.1f m behind the front bumper: going on; ",-line_ahead);
+        else std::snprintf(text,sizeof text,"too close to stop before the space (%.1f m/s^2 needed): going on; ",
+                           v0*v0/(2*std::max(.01,latest-in.s_now)));
         d.text=head+text;d.text+=describe_cell(gc)+")";
         return d;
     }
@@ -410,26 +437,26 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
         for(std::size_t k=0;k<forbidden.size();++k) if(T>forbidden[k][0] && T<forbidden[k][1]) {ok=false;break;}
         if(ok) {go_at=T;break;}
     }
-    // The cell that pushed the launch latest (the one the truck waits for).
+    // The cell that pushed the launch latest; the decision's cell is the one that blocked the Go.
     if(std::isfinite(go_at)) {
         double latest_end=-INFINITY;
         for(std::size_t k=0;k<forbidden.size();++k) if(forbidden[k][1]<=go_at+1e-9 && forbidden[k][1]>latest_end && forbidden[k][1]>arrive) {latest_end=forbidden[k][1];blocking=live[k];}
     }
-    d.go_in_s=go_at;d.deciding=blocking;
-    const auto& bc=d.conflicts[std::size_t(blocking)];
-    d.ego_in=std::isfinite(go_at)?go_at+launch.reach(bc.s_lo):INFINITY;d.ego_out=std::isfinite(go_at)?go_at+launch.reach_past(bc.s_hi):INFINITY;
-    d.go_ego_in=go.reach(bc.s_lo);d.go_ego_out=go.reach_past(bc.s_hi);
+    d.go_in_s=go_at;d.deciding=go_hit;
+    d.ego_in=std::isfinite(go_at)?go_at+launch.reach(gc.s_lo):INFINITY;d.ego_out=std::isfinite(go_at)?go_at+launch.reach_past(gc.s_hi):INFINITY;
     d.profile=sample(to_wait);
+    const auto& bc=d.conflicts[std::size_t(blocking)];
     if(!std::isfinite(go_at)) {
-        d.key="wait nogap "+std::to_string(bc.front);
+        d.key="wait nogap "+std::to_string(gc.front);
         std::snprintf(text,sizeof text,"wait at s %.0f, no gap within %.0f s: ",d.wait_line_s,horizon);
-        d.text=head+text;d.text+=describe_cell(bc)+")";
+        d.text=head+text;d.text+=describe_cell(gc)+")";
+        if(blocking!=go_hit) d.text+="; latest vehicle "+std::to_string(bc.front);
     } else {
-        d.key="wait "+std::to_string(bc.front);
+        d.key="wait "+std::to_string(gc.front);
         std::snprintf(text,sizeof text,"wait at s %.0f for ",d.wait_line_s);
-        std::string tail=describe_cell(bc);
-        char ego[96];std::snprintf(ego,sizeof ego,"; the truck there %.1f-%.1f s)",d.go_ego_in,d.go_ego_out);
-        d.text=head+text+tail+ego;
+        char ego[160];std::snprintf(ego,sizeof ego,"; the truck there %.1f-%.1f s); leaving in %.1f s",d.go_ego_in,d.go_ego_out,go_at);
+        d.text=head+text+describe_cell(gc)+ego;
+        if(blocking!=go_hit) d.text+=" after vehicle "+std::to_string(bc.front);
     }
     return d;
 }

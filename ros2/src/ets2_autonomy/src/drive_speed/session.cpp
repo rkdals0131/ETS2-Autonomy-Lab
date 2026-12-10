@@ -792,7 +792,8 @@ End DriveSession::session(double set_speed) {
             if(!mpc && std::isfinite(found.speed_target)) dbg.caps.set(drive_debug::Lead,found.speed_target);
             speed_target=std::min(speed_target,found.speed_target);
             dbg.vehicle_id=found.vehicle_id;dbg.vehicle_gap=found.vehicle_gap;dbg.vehicle_speed=found.vehicle_speed;
-            if(mpc && found.id && !acc_leads::lead_given(found.gap,found.speed,frame.vehicle->speed_mps,acc_mode_last,settings->following_time_s)) {
+            const bool followed=found.id && last_lead.valid && last_lead.id==*found.id;
+            if(mpc && found.id && !acc_leads::lead_given(found.gap,found.speed,frame.vehicle->speed_mps,acc_mode_last,settings->following_time_s,followed)) {
                 dbg.vehicle_withheld=true;found.id.reset();found.gap=found.ahead=std::numeric_limits<double>::infinity();found.combination=0;
             }
             // The vehicle or the virtual car, whichever asks for the lower speed on the MPC's own
