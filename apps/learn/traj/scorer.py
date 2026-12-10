@@ -154,14 +154,18 @@ def _segments(chunks):
 
 def _match(segments, x, y, yaw, keep=None):
     """(chunk, segment, the point's projection [2], its signed offset left +) of the lane segment
-    nearest the point within LANE_MATCH_M and heading within LANE_HEADING_RAD, or None. keep: (chunk,
+    nearest the point within LANE_MATCH_M and heading within LANE_HEADING_RAD, the point not past the chunk's
+    ends by more than LANE_JOIN_M, or None. keep: (chunk,
     half width) of the lane matched before: while the point is within that half width of the chunk and
     heads within LANE_HEADING_RAD of it, the match stays on that chunk."""
     a, ab, chunk, index = segments
     seg = (ab ** 2).sum(1)
     u = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / np.maximum(seg, 1e-9), 0.0, 1.0)
     d = np.hypot(a[:, 0] + u * ab[:, 0] - x, a[:, 1] + u * ab[:, 1] - y)
-    heads = (np.cos(np.arctan2(ab[:, 1], ab[:, 0]) - yaw) >= math.cos(LANE_HEADING_RAD)) & (seg > 1e-9)
+    t =((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / np.maximum(seg, 1e-9)
+    last = np.append(index[1:] == 0, True)
+    past = ((index == 0) & (-t * np.sqrt(seg) > LANE_JOIN_M)) | (last & ((t - 1.0) * np.sqrt(seg) > LANE_JOIN_M))
+    heads = (np.cos(np.arctan2(ab[:, 1], ab[:, 0]) - yaw) >= math.cos(LANE_HEADING_RAD)) & (seg > 1e-9) & ~past
     ok = heads & (d <= LANE_MATCH_M)
     if keep is not None:
         on = heads & (chunk == keep[0]) & (d <= keep[1])
@@ -176,7 +180,7 @@ def _match(segments, x, y, yaw, keep=None):
 
 def _branches(chunks, succ, start, need):
     """Centrelines from the matched projection on, one per branch at a fork (up to BRANCHES), each
-    until it is need metres long or its chunks end."""
+    until it is need metres long or its chunks end; none of no length (the projection at a lane's end)."""
     c0, i0, q, _ = start
     head = np.vstack([q, chunks[c0][i0 + 1:]])
     out, stack = [], [(head, c0, float(np.linalg.norm(np.diff(head, axis=0), axis=1).sum()), {c0})]
@@ -184,7 +188,8 @@ def _branches(chunks, succ, start, need):
         pts, c, length, seen = stack.pop()
         nxt = [j for j in succ[c] if j not in seen] if length < need else []
         if not nxt:
-            out.append(pts)
+            if length > 1e-9:
+                out.append(pts)
             continue
         for j in reversed(nxt):
             more = chunks[j][1:]

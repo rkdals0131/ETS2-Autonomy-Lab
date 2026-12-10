@@ -234,7 +234,8 @@ inline std::vector<double> travel(double v,double a,const std::vector<double>& t
 
 struct Match {int chunk=-1,index=0;Pt q{};double lat=0;};
 
-// The lane segment nearest the point within lane_match_m and heading within the lane heading, or none. While
+// The lane segment nearest the point within lane_match_m and heading within the lane heading, the point not past
+// the chunk's ends by more than lane_join_m, or none. While
 // the point is within keep_half of chunk keep_chunk (the lane matched before) heading along it, the match
 // stays on that chunk.
 inline Match match(const std::vector<std::vector<Pt>>& chunks,double x,double y,double yaw,const Params& p,int keep_chunk=-1,
@@ -246,9 +247,11 @@ inline Match match(const std::vector<std::vector<Pt>>& chunks,double x,double y,
         for(std::size_t i=0;i+1<k.size();++i) {
             const double a0=k[i][0],a1=k[i][1],b0=k[i+1][0]-a0,b1=k[i+1][1]-a1;
             const double seg=b0*b0+b1*b1;
-            const double u=std::clamp(((x-a0)*b0+(y-a1)*b1)/std::max(seg,1e-9),0.0,1.0);
+            const double t=((x-a0)*b0+(y-a1)*b1)/std::max(seg,1e-9);
+            const double u=std::clamp(t,0.0,1.0);
             const double d=std::hypot(a0+u*b0-x,a1+u*b1-y);
-            const bool heads=std::cos(std::atan2(b1,b0)-yaw)>=p.lane_heading_cos && seg>1e-9;
+            const bool past=(i==0 && -t*std::sqrt(seg)>p.lane_join_m) || (i+2==k.size() && (t-1.0)*std::sqrt(seg)>p.lane_join_m);
+            const bool heads=std::cos(std::atan2(b1,b0)-yaw)>=p.lane_heading_cos && seg>1e-9 && !past;
             const auto take=[&](Match& m,double& md) {
                 md=d;
                 m.chunk=int(c);m.index=int(i);
@@ -301,7 +304,7 @@ inline double path_length(const std::vector<Pt>& pts,std::size_t from) {
 }
 
 // Centre lines from the matched projection on, one per branch at a fork (up to p.branches), each until it is
-// need metres long or its chunks end.
+// need metres long or its chunks end; none of no length (the projection at a lane's end).
 inline std::vector<std::vector<Pt>> branch_lines(const Lanes& l,const Match& m,double need,const Params& p) {
     struct Item {std::vector<Pt> pts;int c;double length;std::vector<int> seen;};
     std::vector<Pt> head{m.q};
@@ -318,7 +321,10 @@ inline std::vector<std::vector<Pt>> branch_lines(const Lanes& l,const Match& m,d
         if(it.length<need)
             for(int j:l.succ[std::size_t(it.c)])
                 if(std::find(it.seen.begin(),it.seen.end(),j)==it.seen.end()) nxt.push_back(j);
-        if(nxt.empty()) {out.push_back(std::move(it.pts));continue;}
+        if(nxt.empty()) {
+            if(it.length>1e-9) out.push_back(std::move(it.pts));
+            continue;
+        }
         for(auto j=nxt.rbegin();j!=nxt.rend();++j) {
             const auto& more=l.chunks[std::size_t(*j)];
             std::vector<Pt> pts=it.pts;

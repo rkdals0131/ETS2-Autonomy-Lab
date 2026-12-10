@@ -231,6 +231,21 @@ class LaneKept(unittest.TestCase):
             np.testing.assert_allclose(got[0][1], matched[0][1], atol=1e-9)
 
 
+    def test_past_a_lane_end_it_goes_on(self):
+        # A lane along x from 0 to 20 with nothing after it. A car at 10 m/s 0.3 m past its end projects onto the
+        # end (within the 0.5 m join tolerance) and one 1 m past it matches nothing; neither stands at the end:
+        # both go on along x, 10 m in 1 s.
+        lanes = [{"pts": [[float(x), 0.0] for x in range(0, 22, 2)], "width_m": 3.5}]
+        times = np.arange(0, 81) * 0.1
+        for x0 in (20.3, 21.0):
+            sc = {"lanes": lanes, "objects": [[x0, 0.0, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7]]}
+            cen, _, _, _, _ = W.predict_objects(sc, times)
+            np.testing.assert_allclose(cen[0, 10], [x0 + 10.0, 0.0], atol=1e-9)
+            if NV.load() is not None:
+                _, (cen_n, _, _, _, _) = NV.Native(NV.load()).prepare(sc, times)
+                np.testing.assert_allclose(cen_n, cen, atol=1e-9)
+
+
 class LateralRate(unittest.TestCase):
     def test_fit_less_its_error(self):
         # Offsets 5.0, 4.9, 4.6 m at -1, -0.5, 0 s beside a path along x. Least squares: slope -0.4 m/s,
