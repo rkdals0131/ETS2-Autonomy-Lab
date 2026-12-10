@@ -202,6 +202,16 @@ int main(int argc,char** argv) {
         c.yield_settings.margin_per_s=node->declare_parameter("yield_margin_per_s",c.yield_settings.margin_per_s);
         c.yield_settings.merge_follow=node->declare_parameter("yield_merge_follow",c.yield_settings.merge_follow);
         c.yield_settings.follow_decel_mps2=node->declare_parameter("yield_follow_decel_mps2",c.yield_settings.follow_decel_mps2);
+        // The user's values (2026-12-11, junction_yield.hpp's YieldSettings says why): the same courtesy at crossings and for
+        // a standing vehicle that starts, the deceleration asked rising to yield_follow_decel_max_mps2 between
+        // yield_impatience_from_s and yield_impatience_to_s of standing at the yield, a vehicle standing
+        // yield_standing_timeout_s near the zone parked or yielding, the margin at most yield_margin_max_s.
+        c.yield_settings.cross_follow=node->declare_parameter("yield_cross_follow",c.yield_settings.cross_follow);
+        c.yield_settings.follow_decel_max_mps2=node->declare_parameter("yield_follow_decel_max_mps2",c.yield_settings.follow_decel_max_mps2);
+        c.yield_settings.impatience_from_s=node->declare_parameter("yield_impatience_from_s",c.yield_settings.impatience_from_s);
+        c.yield_settings.impatience_to_s=node->declare_parameter("yield_impatience_to_s",c.yield_settings.impatience_to_s);
+        c.yield_settings.standing_timeout_s=node->declare_parameter("yield_standing_timeout_s",c.yield_settings.standing_timeout_s);
+        c.yield_settings.margin_max_s=node->declare_parameter("yield_margin_max_s",c.yield_settings.margin_max_s);
         // yield_traffic_stale_s: the traffic GT older than this is unknown, and a flow the truck would
         // have to check is a yield ("traffic unknown") until fresh traffic says go.
         c.yield_settings.traffic_stale_s=node->declare_parameter("yield_traffic_stale_s",c.yield_settings.traffic_stale_s);
@@ -276,9 +286,11 @@ int main(int argc,char** argv) {
             if(c.yield_settings.c9 && predictor=="intent") c.yield_settings.intent=planning::YieldSettings::Intent::On;
         }
         for(const double v:{c.yield_settings.range_m,c.yield_settings.margin_s,c.yield_settings.margin_per_s,c.yield_settings.traffic_stale_s,c.yield_settings.follow_decel_mps2,
-                            c.yield_settings.intent_keep_m})
-            if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s, yield_margin_per_s, yield_traffic_stale_s, yield_follow_decel_mps2 and yield_intent_keep_m "
-                                                                  "must be finite and nonnegative");
+                            c.yield_settings.intent_keep_m,c.yield_settings.follow_decel_max_mps2,c.yield_settings.impatience_from_s,c.yield_settings.impatience_to_s,
+                            c.yield_settings.standing_timeout_s,c.yield_settings.margin_max_s})
+            if(!std::isfinite(v) || v<0) throw std::runtime_error("yield_range_m, yield_margin_s, yield_margin_per_s, yield_traffic_stale_s, yield_follow_decel_mps2, yield_intent_keep_m, "
+                                                                  "yield_follow_decel_max_mps2, yield_impatience_from_s, yield_impatience_to_s, yield_standing_timeout_s and "
+                                                                  "yield_margin_max_s must be finite and nonnegative");
         // Stop signs (planning/stop_sign.hpp): off, decided and shown only; on, the full stop at the
         // junction's stop position takes part in the stop point (reason 5) and in the hold of route
         // and overtake lane changes, as the lights'. Going after it is the junction yield's decision.

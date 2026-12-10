@@ -28,8 +28,19 @@ def straight_scene(**extra):
 
 class Margin(unittest.TestCase):
     def test_c9_margin(self):
-        # 1 s + 0.2 s per second, at most 3 s: 1, 2, 3, 3.
-        np.testing.assert_allclose(W.conflict_margin([0, 5, 10, 20]), [1, 2, 3, 3])
+        # 1 s + 0.2 s per second, at most 2 s: 1, 1.5, 2, 2, 2.
+        np.testing.assert_allclose(W.conflict_margin([0, 2.5, 5, 10, 20]), [1, 1.5, 2, 2, 2])
+
+    def test_lets_through(self):
+        # The truck in the zone 10.6-13.3 s; a vehicle at 10 m/s, taken 1 s further on, 34.75 m short of the zone when
+        # the truck reaches it (zone at 15.075 s): it stays 3 m + 1 s * its speed short of it through 2.7 s braking
+        # a >= (27 + 3 + 10 - 34.75) / (2.7^2 / 2 + 2.7) = 0.827 m/s^2; 6 m nearer (14.475 s) a >= 1.773 m/s^2.
+        c = {"on": True, "decel_mps2": 1.0, "gap_m": 3.0, "headway_s": 1.0, "lead_s": 1.0}
+        self.assertTrue(P.lets_through(10.0, 15.075, 10.6, 13.3, c))
+        self.assertFalse(P.lets_through(10.0, 14.475, 10.6, 13.3, c))
+        self.assertTrue(P.lets_through(10.0, 14.475, 10.6, 13.3, dict(c, decel_mps2=2.0)))
+        self.assertFalse(P.lets_through(10.0, 15.075, 10.6, 13.3, dict(c, on=False)))
+        self.assertFalse(P.lets_through(10.0, 15.075, 10.6, 13.3, None))
 
 
 class Frame(unittest.TestCase):
