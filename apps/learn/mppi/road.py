@@ -441,29 +441,55 @@ def _cap_ahead(v_ref, s, cap, decel):
     return np.minimum(v, np.sqrt(np.maximum(reach - 2 * decel * s, 0.0)))
 
 
-def limit_ahead(v_ref, s, scene):
-    """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) with the scene's speed_limits
-    ahead: from a limit's station (the front bumper LIMIT_SDK_LEAD_M before its map position) to the next one, at
-    most min(set speed, the speed the ego's limit_rule keeps for a map limit, a zone row's speed as it is) (a limit
-    0 lowers nothing), and before it slowing at the rule's deceleration_mps2 (PREVIEW_DECEL without it). A new
-    array; v_ref itself when the scene has none."""
-    rows = [r for r in scene.get("speed_limits") or [] if len(r) >= 2]
-    if not rows:
-        return v_ref
+def limit_caps(s, scene):
+    """(map cap [N], zone cap [N], deceleration) of the scene's speed_limits at stations s [N] (the drive axle's arc
+    length from its projection): from a limit's station (the front bumper LIMIT_SDK_LEAD_M before its map position)
+    to the next one, min(set speed, the speed the ego's limit_rule keeps for a map limit) in the map cap or a zone
+    row's speed as it is in the zone cap (a limit 0 lowers nothing; inf: no cap); the deceleration is the rule's
+    deceleration_mps2 (PREVIEW_DECEL without it)."""
+    s = np.asarray(s, dtype=np.float64)
+    caps = {False: np.full(len(s), np.inf), True: np.full(len(s), np.inf)}
     ego = scene.get("ego") or {}
     rule = ego.get("limit_rule")
-    v_set = _number(ego, "set_speed", 13.9)
     decel = _number(rule, "deceleration_mps2", PREVIEW_DECEL)
-    s = np.asarray(s, dtype=np.float64)
-    cap = np.full(len(s), np.inf)
-    rows = sorted((float(r[0]) - LIMIT_SDK_LEAD_M, float(r[1]), len(r) >= 3 and r[2] == 1) for r in rows)
+    v_set = _number(ego, "set_speed", 13.9)
+    rows = sorted((float(r[0]) - LIMIT_SDK_LEAD_M, float(r[1]), len(r) >= 3 and r[2] == 1)
+                  for r in scene.get("speed_limits") or [] if len(r) >= 2)
     for k, (start, lim, zone) in enumerate(rows):
         end = rows[k + 1][0] if k + 1 < len(rows) else np.inf
         if lim > 0:
-            cap[(s >= start) & (s < end)] = min(v_set, lim if zone else limit_speed(lim, rule))
+            caps[zone][(s >= start) & (s < end)] = min(v_set, lim if zone else limit_speed(lim, rule))
+    return caps[False], caps[True], decel if decel > 0 else PREVIEW_DECEL
+
+
+def limit_ahead(v_ref, s, scene):
+    """v_ref [N] at stations s [N] (the drive axle's arc length from its projection) at most limit_caps' caps, and
+    before each slowing at its deceleration. A new array; v_ref itself when the scene has no cap."""
+    cap_map, cap_zone, decel = limit_caps(s, scene)
+    cap = np.minimum(cap_map, cap_zone)
     if not np.isfinite(cap).any():
         return v_ref
-    return _cap_ahead(v_ref, s, cap, decel if decel > 0 else PREVIEW_DECEL)
+    return _cap_ahead(v_ref, np.asarray(s, dtype=np.float64), cap, decel)
+
+
+VREF_BY = ("set", "limit", "curve", "limit_preview", "zone", "junction")
+
+
+def vref_by(base, limited, final, s, scene):
+    """Per station s [N], the index in VREF_BY of what sets the reference speed final [N], from the stations' own
+    reference base (Stations.v_ref: the set speed, the rule's speed for the game's limit now, the curve speed),
+    limited = limit_ahead(base) and final = junction_ahead(limited): junction where the junction caps lowered it,
+    zone or limit_preview where the scene's speed_limits did (zone where the zone rows alone reach as low), else
+    curve below speed_cap, else limit when the game's limit is below the set speed, else set."""
+    ego = scene.get("ego") or {}
+    cap, v_set = speed_cap(ego), _number(ego, "set_speed", 13.9)
+    tol = 1e-3
+    by = np.where(base < cap - tol, VREF_BY.index("curve"), VREF_BY.index("limit") if cap < v_set - tol else VREF_BY.index("set"))
+    if limited is not base:
+        _, cap_zone, decel = limit_caps(s, scene)
+        zone = _cap_ahead(np.full(len(base), np.inf), np.asarray(s, dtype=np.float64), cap_zone, decel)
+        by = np.where(limited < base - tol, np.where(zone <= limited + tol, VREF_BY.index("zone"), VREF_BY.index("limit_preview")), by)
+    return np.where(final < limited - tol, VREF_BY.index("junction"), by)
 
 
 def zone_stations(s, scene, s_front0) -> np.ndarray:
