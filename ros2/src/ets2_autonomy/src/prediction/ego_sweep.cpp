@@ -65,12 +65,12 @@ EgoSweep ego_sweep(const LanePath& path,const junction_path::Vehicle& vehicle,do
         p.arc.push_back(p.arc.empty()?0:p.arc.back()+std::hypot(xy[i][0]-p.p[p.p.size()-2][0],xy[i][1]-p.p[p.p.size()-2][1]));
     }
     if(p.p.size()<2) return out;
-    // The own lane's centre over the range and 30 m around it.
+    // The own lane's centre from its start (the lane behind the truck as the provider keeps it) to 30 m past the range.
     std::vector<Xy> own_xy;
     for(const auto& q:own.points) if(own_xy.empty() || own_xy.back()!=Xy{q.x,q.y}) own_xy.push_back({q.x,q.y});
     if(own_xy.size()<2) return out;
     const jd::Polyline own_line(own_xy);
-    const double own_from=std::min(own_s(from_s),own_s(to_s))-30,own_to=std::max(own_s(from_s),own_s(to_s))+30;
+    const double own_from=std::min(0.0,std::min(own_s(from_s),own_s(to_s))-30),own_to=std::max(own_s(from_s),own_s(to_s))+30;
     const auto track=jd::sample(own_line,own_from,own_to,set);
     for(std::size_t k=0;k<track.p.size();k+=2) out.own.push_back({track.p[k][0],track.p[k][1],track.heading[k]});
     out.own_step_m=2*track.h;
