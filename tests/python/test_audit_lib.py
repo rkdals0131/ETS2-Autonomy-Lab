@@ -115,6 +115,19 @@ class ProviderWalks(unittest.TestCase):
         self.assertEqual(ps[2]["walk"], ps[3]["walk"])
         self.assertNotEqual(ps[1]["walk"], ps[2]["walk"])
 
+    def test_named_paths_pick_the_followed_walk(self):
+        # 2026-12-11 01:15:55: the followed lane (path 16, rank 1) and the lane beside it (path 18, rank 0) walked
+        # prefab 52969e550e0d0000 4.5 m apart in one cycle; untagged, both counted as the followed walk and the
+        # second line read as the lane leaving the route there. The path numbers are the ones the status names.
+        f = al.parse_follow_log(lines(
+            "01:15:55.143 prefab un_14045 52969e550e0d0000 at (10510.7, 26622.0): exits [1:2:un02:0.0 2:1:un01:15.0] "
+            "route 2, lane rank 1->0, curves [6,7,1,2], join 0.000 m 0.00 deg, path 16\n"
+            "01:15:55.147 prefab un_14045 52969e550e0d0000 at (10509.1, 26626.2): exits [1:2:un02:0.0 2:1:un01:15.0] "
+            "through 1, lane rank 0->0, curves [3,4,5], join 0.000 m 0.00 deg, path 18\n"
+            '01:15:55.159 {"revision":47,"path_id":16,"updated":true,"reset":false,"left_path_id":18}\n'))
+        ps = al.assign_walks(f["prefabs"], f["status"])
+        self.assertEqual([(p["path"], p["main"]) for p in ps], [(16, True), (18, False)])
+
     def test_end_path_needs_the_same_end_reason(self):
         statuses = [(5.01, {"updated": True, "end_reason": "distance_limit", "path_id": 30}),
                     (9.01, {"updated": True, "end_reason": "loop", "path_id": 32})]
