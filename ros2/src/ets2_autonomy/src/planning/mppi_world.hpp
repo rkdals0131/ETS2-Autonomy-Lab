@@ -593,7 +593,7 @@ struct SeedParams {
     double pursuit_min_m=10.0,pursuit_s=1.8,pursuit_tau_s=0.3;
     double steer_rate_max=0.0,wheelbase_m=0.0,wheelbase_per_rad2=0.0,front_max=0.0;
     double idm_accel=1.0,stop_gain=1.5,stand_m=0.3,stand_decel=1.5,ego_front_m=5.2,stop_decel=1.5;
-    double accel_min=-4.0,accel_max=1.2;
+    double accel_min=-4.0,accel_max=1.2,preview_s=0.0;
 };
 inline constexpr int kSeedParamCount=22;
 inline SeedParams seed_params_from(const double* v) {
@@ -601,14 +601,15 @@ inline SeedParams seed_params_from(const double* v) {
     p.horizon=int(v[0]);p.steps=int(v[1]);p.hold=int(v[2]);p.dt=v[3];p.lag=v[4];p.station_m=v[5];p.pursuit_min_m=v[6];
     p.pursuit_s=v[7];p.pursuit_tau_s=v[8];p.steer_rate_max=v[9];p.wheelbase_m=v[10];p.wheelbase_per_rad2=v[11];p.front_max=v[12];
     p.idm_accel=v[13];p.stop_gain=v[14];p.stand_m=v[15];p.stand_decel=v[16];p.ego_front_m=v[17];p.stop_decel=v[18];
-    p.accel_min=v[19];p.accel_max=v[20];
+    p.accel_min=v[19];p.accel_max=v[20];p.preview_s=v[21];
     return p;
 }
 
 // Nominal inputs out [B, horizon, 2] (front angle rate, acceleration request) for B branches: pure pursuit to
-// the lateral target (targets [B, N] per station), IDM's free road term toward v_ref [N], and for a branch with
-// a target in front-bumper s (lines [B], NaN none) no faster than sqrt(2 stop_decel gap), braking stand_decel
-// within stand_m of it.
+// the lateral target (targets [B, N] per station), IDM's free road term toward v_ref [N], at most the constant
+// acceleration that reaches the speed preview_s ahead (at least pursuit_min_m) by then, the lower of v_ref there
+// and for a branch with a target in front-bumper s (lines [B], NaN none) sqrt(2 stop_decel gap) there; such a
+// branch no faster than sqrt(2 stop_decel gap), braking stand_decel within stand_m of it.
 inline void tracker_seed(const SeedParams& p,const double* xy,const double* heading,const double* pf_s,std::size_t n,
                          const double* targets,const double* lines,std::size_t b_n,const double* v_ref,
                          double v0,double a0,double delta0,double* out) {
@@ -638,6 +639,12 @@ inline void tracker_seed(const SeedParams& p,const double* xy,const double* head
             const double rate=long(t)>=p.hold?std::min(std::max((want-delta)/p.pursuit_tau_s,-p.steer_rate_max),p.steer_rate_max):0.0;
             const std::size_t ks=std::size_t(round_index((s-pf_s[0])/p.station_m,nl));
             double a_cmd=p.idm_accel*(1-std::pow(v/std::max(v_ref[ks],0.5),4.0));
+            if(p.preview_s>0) {
+                const double ahead=std::max(p.pursuit_min_m,p.preview_s*v);
+                double v_ahead=v_ref[std::size_t(round_index((s+ahead-pf_s[0])/p.station_m,nl))];
+                if(std::isfinite(lines[b])) v_ahead=std::min(v_ahead,std::sqrt(2*p.stop_decel*std::max(lines[b]-(s+p.ego_front_m)-ahead,0.0)));
+                a_cmd=std::min(a_cmd,(v_ahead*v_ahead-v*v)/(2*ahead));
+            }
             if(std::isfinite(lines[b])) {
                 const double gap=lines[b]-(s+p.ego_front_m);
                 const double v_stop=std::sqrt(2*p.stop_decel*std::max(gap,0.0));

@@ -128,7 +128,7 @@ End DriveSession::session(double set_speed) {
     // Which lead the ACC gets (the vehicle or a virtual one) and the resume out of HOLD once what the
     // truck stopped for has gone (acc_leads.hpp); the lead of the last frame (its acceleration).
     acc_leads::LeadChoice lead_choice;acc_leads::HoldRelease hold_release;LeadTracker::Lead last_lead;StopPointBrake stop_brake;
-    curve_lead::Gate curve_lead_gate;bool mppi_curve_floor=false;
+    curve_lead::Gate curve_lead_gate;bool mppi_curve_floor=false,mppi_arrival_hold=false;
     if(lane) std::cout<<"Lateral: "<<(lateral_mpc?"MPC":"pure pursuit")<<std::endl;
     uint64_t pedal_sequence=0;Clock::time_point next_lane_read=started+500ms,next_hud=started,next_lane_publish=started;
     // The speed limits ahead (limit_preview): the events of the lane in use (read every 0.25 s, and at
@@ -835,6 +835,9 @@ End DriveSession::session(double set_speed) {
         }
         const auto lead=leads.update(lead_id,lead_gap,lead_speed,std::chrono::duration<double>(now-started).count(),{},lead_combination);
         last_lead=lead;
+        const bool at_destination_stop=lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
+        const bool at_lane_end=lead_id==lane_end_id && lane;
+        const bool arrival_standing=pilot_mode && acc_run && acc_mpc.output().mode==AccMpc::Hold && std::abs(frame.vehicle->speed_mps)<.1 && (at_destination_stop || at_lane_end);
         // MPPI (control/mppi_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
         std::optional<DirectControl::Now> mppi_now;
         if(mppi_drive) {
@@ -912,6 +915,12 @@ End DriveSession::session(double set_speed) {
             // MPPI's request goes to the allocator; one to move out of HOLD also resumes the ACC.
             if(mppi_now) {
                 in.accel_request_mps2=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
+                const bool kept_standing=arrival_standing && in.accel_request_mps2>0;
+                if(kept_standing!=mppi_arrival_hold) {
+                    if(kept_standing) std::cout<<"MPPI asks "<<in.accel_request_mps2<<" m/s^2 at the arrival; the truck stands until it is done"<<std::endl;
+                    mppi_arrival_hold=kept_standing;
+                }
+                if(kept_standing) {dbg.mppi["arrival_hold"]=true;in.accel_request_mps2=0;}
                 if(in.accel_request_mps2>0 && acc_mpc.output().mode==AccMpc::Hold) in.resume=true;
                 const double curve_floor=clead_active?curve_lead::request_floor(clead,frame.vehicle->speed_mps,settings->curve_early_s,
                                                                           AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg)):NAN;
@@ -924,7 +933,7 @@ End DriveSession::session(double set_speed) {
                 }
                 if(floored) {dbg.mppi["curve_floor"]=curve_floor;in.accel_request_mps2=curve_floor;}
             } else {
-                mppi_curve_floor=false;
+                mppi_curve_floor=false;mppi_arrival_hold=false;
                 // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).
                 const bool was=stop_brake.on();
                 const double brake=stop_brake.update(acc_run && lead.valid && lead.id==stop_point_id,lead.gap_m,frame.vehicle->speed_mps,settings->stop_margin_m,
@@ -955,10 +964,8 @@ End DriveSession::session(double set_speed) {
             // drives on (destination_arrived at the destination stop and the route's end, else lane_end).
             if(pilot_mode && acc_run) {
                 const bool standing=out.mode==AccMpc::Hold && std::abs(frame.vehicle->speed_mps)<.1;
-                const bool at_stop=lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
-                const bool at_end=lead_id==lane_end_id && lane;
-                const bool holding=standing && (at_stop || at_end);
-                if(holding) arrival_at=autopilot::arrival_at(at_stop,lane?lane->end_reason:std::string());
+                const bool holding=standing && (at_destination_stop || at_lane_end);
+                if(holding) arrival_at=autopilot::arrival_at(at_destination_stop,lane?lane->end_reason:std::string());
                 for(const auto& line:arrival.update(session_t,holding,parking_brake,arrival_at.where))
                     std::cout<<line<<std::endl;
                 if(arrival.done()) {

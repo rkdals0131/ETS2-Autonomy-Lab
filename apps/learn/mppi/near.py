@@ -145,13 +145,15 @@ def lookup(fld: torch.Tensor, m: torch.Tensor, xy: torch.Tensor) -> torch.Tensor
 
 
 def cost(c, fld, m, centres, radius):
-    """Per step [K, T] for circle centres [K, T, n, 2] of radii [n]: w_near_hit when a circle reaches
-    into an obstacle, w_near_depth per metre of the circles' summed depth, w_near_margin per m^2 of
-    each circle's clearance (field - radius) short of near_margin_m."""
+    """Per step [K, T] for circle centres [K, T, n, 2] of radii [n]: from the first step a circle reaches
+    into an obstacle to the horizon's end w_near_hit, w_near_depth per metre of the deepest summed depth of
+    the circles so far, and per step w_near_margin per m^2 of each circle's clearance (field - radius)
+    short of near_margin_m."""
     gap = lookup(fld, m, centres) - radius
     depth = torch.relu(-gap)
-    return (c.w_near_hit * (depth > 0).any(-1).float() + c.w_near_depth * depth.sum(-1)
-            + c.w_near_margin * (torch.relu(c.near_margin_m - gap) ** 2).sum(-1))
+    hit = torch.cummax((depth > 0).any(-1).float(), 1).values
+    deepest = torch.cummax(depth.sum(-1), 1).values
+    return c.w_near_hit * hit + c.w_near_depth * deepest + c.w_near_margin * (torch.relu(c.near_margin_m - gap) ** 2).sum(-1)
 
 
 # ---- detour of a blocked lateral target -----------------------------------------------------------
