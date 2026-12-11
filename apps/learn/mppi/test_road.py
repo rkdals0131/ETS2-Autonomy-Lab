@@ -808,6 +808,9 @@ class Seeds(unittest.TestCase):
         vref = np.where(pf.s < 30.0, 20.0, 10.0)
         seed = P.tracker_seed(cfg, P.R.RigModel(), pf, 20.0, 0.0, 0.0, tg, np.array([math.nan]), vref, self.nat)
         self.assertAlmostEqual(seed[0, 0, 1], -3.75, places=6)
+        # Standing 3.3 m before its line: IDM 1.0 against 1.5 x sqrt(2 x 1.5 x 3.3) = 4.72; it moves up to the line.
+        creep = P.tracker_seed(cfg, P.R.RigModel(), pf, 0.0, 0.0, 0.0, tg, np.array([8.5]), np.full(len(pf.s), 15.0), self.nat)
+        self.assertAlmostEqual(creep[0, 0, 1], 1.0, places=6)
 
 
 @unittest.skipUnless(NV.load() is not None, "no mppi_world.dll (apps/sim build target mppi_world)")

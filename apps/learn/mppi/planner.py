@@ -143,11 +143,11 @@ TRACKER_STEPS = 2           # the tracker holds each input this many steps
 
 def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref, native=None):
     """Nominal inputs [B, T, 2] for B branches (numpy): pure pursuit to the lateral target (targets
-    [B, N] per station), IDM's free road term toward v_ref [N] (from standstill too), at most the constant
-    acceleration that reaches the speed PREVIEW_S ahead (at least PURSUIT_MIN_M) by then, the lower of v_ref
-    there and for a branch with a target in front-bumper s (lines [B], NaN none) the stopping profile
-    sqrt(2 stop_decel gap) there; such a branch no faster than that profile, braking STAND_DECEL within
-    STAND_M of it. The inputs go through the rollout's delay, lag and limits. native: a native.Native
+    [B, N] per station), IDM's free road term toward v_ref [N] (from standstill too), and when faster than the speed
+    PREVIEW_S ahead (at least PURSUIT_MIN_M; v_ref there, at least 0.5 m/s, and for a branch with a target in
+    front-bumper s (lines [B], NaN none) beyond that point the lower of it and the stopping profile
+    sqrt(2 stop_decel gap) there) at most the constant acceleration that reaches it by then. A branch with a
+    target is no faster than that profile, braking STAND_DECEL within STAND_M of it. The inputs go through the rollout's delay, lag and limits. native: a native.Native
     computes the same in C++."""
     if native is not None:
         dt = TRACKER_STEPS * cfg.dt
@@ -186,8 +186,9 @@ def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, ta
         ahead = np.maximum(PURSUIT_MIN_M, PREVIEW_S * v)
         kp = np.clip(np.round((s + ahead - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
         with np.errstate(invalid="ignore"):
-            v_ahead = np.where(np.isfinite(lines), np.minimum(v_ref[kp], np.sqrt(2 * cfg.stop_decel * np.maximum(gap - ahead, 0.0))), v_ref[kp])
-            a_cmd = np.minimum(a_cmd, (v_ahead ** 2 - v ** 2) / (2 * ahead))
+            v_ahead = np.maximum(v_ref[kp], 0.5)
+            v_ahead = np.where(gap > ahead, np.minimum(v_ahead, np.sqrt(2 * cfg.stop_decel * np.maximum(gap - ahead, 0.0))), v_ahead)
+            a_cmd = np.where(v > v_ahead, np.minimum(a_cmd, (v_ahead ** 2 - v ** 2) / (2 * ahead)), a_cmd)
             v_stop = np.sqrt(2 * cfg.stop_decel * np.maximum(gap, 0.0))
             a_line = np.where(gap > STAND_M, np.minimum(a_cmd, STOP_GAIN * (v_stop - v)), -STAND_DECEL)
         a_cmd = np.where(np.isfinite(lines), a_line, a_cmd)

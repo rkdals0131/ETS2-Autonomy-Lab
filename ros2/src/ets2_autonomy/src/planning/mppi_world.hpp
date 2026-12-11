@@ -606,10 +606,11 @@ inline SeedParams seed_params_from(const double* v) {
 }
 
 // Nominal inputs out [B, horizon, 2] (front angle rate, acceleration request) for B branches: pure pursuit to
-// the lateral target (targets [B, N] per station), IDM's free road term toward v_ref [N], at most the constant
-// acceleration that reaches the speed preview_s ahead (at least pursuit_min_m) by then, the lower of v_ref there
-// and for a branch with a target in front-bumper s (lines [B], NaN none) sqrt(2 stop_decel gap) there; such a
-// branch no faster than sqrt(2 stop_decel gap), braking stand_decel within stand_m of it.
+// the lateral target (targets [B, N] per station), IDM's free road term toward v_ref [N], and when faster than
+// the speed preview_s ahead (at least pursuit_min_m; v_ref there, at least 0.5, and for a branch with a target in
+// front-bumper s (lines [B], NaN none) beyond that point the lower of it and sqrt(2 stop_decel gap) there) at
+// most the constant acceleration that reaches it by then. A branch with a target is no faster than
+// sqrt(2 stop_decel gap), braking stand_decel within stand_m of it.
 inline void tracker_seed(const SeedParams& p,const double* xy,const double* heading,const double* pf_s,std::size_t n,
                          const double* targets,const double* lines,std::size_t b_n,const double* v_ref,
                          double v0,double a0,double delta0,double* out) {
@@ -641,9 +642,10 @@ inline void tracker_seed(const SeedParams& p,const double* xy,const double* head
             double a_cmd=p.idm_accel*(1-std::pow(v/std::max(v_ref[ks],0.5),4.0));
             if(p.preview_s>0) {
                 const double ahead=std::max(p.pursuit_min_m,p.preview_s*v);
-                double v_ahead=v_ref[std::size_t(round_index((s+ahead-pf_s[0])/p.station_m,nl))];
-                if(std::isfinite(lines[b])) v_ahead=std::min(v_ahead,std::sqrt(2*p.stop_decel*std::max(lines[b]-(s+p.ego_front_m)-ahead,0.0)));
-                a_cmd=std::min(a_cmd,(v_ahead*v_ahead-v*v)/(2*ahead));
+                double v_ahead=std::max(v_ref[std::size_t(round_index((s+ahead-pf_s[0])/p.station_m,nl))],0.5);
+                const double gap=lines[b]-(s+p.ego_front_m);
+                if(std::isfinite(lines[b]) && gap>ahead) v_ahead=std::min(v_ahead,std::sqrt(2*p.stop_decel*(gap-ahead)));
+                if(v>v_ahead) a_cmd=std::min(a_cmd,(v_ahead*v_ahead-v*v)/(2*ahead));
             }
             if(std::isfinite(lines[b])) {
                 const double gap=lines[b]-(s+p.ego_front_m);
