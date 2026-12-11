@@ -307,6 +307,80 @@ class LateralRate(unittest.TestCase):
         # Without the lane behind the route line, positions behind its start are not measured: no rate.
         self.assertEqual(rate([2.5, 3.0, 3.5], with_lanes=False), 0.0)
 
+        # Measured on its own lane (rel 1, 3.5 m inside, concentric: its offset there is 3.5 - o), with no lane
+        # of rel 0 in the scene: 0 keeping it; -1.0 m/s for offsets 2.5, 3.0, 3.5 (own -1.0, -0.5, 0).
+        def own(offsets):
+            past = [[dt] + at(s, o) + [0.0, 20.0] for dt, s, o in zip((-0.5, -1.0), back, offsets[1:])]
+            sc = {"route": route, "lanes": [lanes[2]], "objects_past": {"7": past}}
+            return W.lateral_rate(sc, at(now, offsets[0]) + [now / r, 20.0, 4.6, 1.9, 0.0, 0, 7], (0, None))
+
+        self.assertAlmostEqual(own([3.5, 3.5, 3.5]), 0.0, delta=0.0025)
+        self.assertAlmostEqual(own([2.5, 3.0, 3.5]), -1.0, delta=0.0025)
+
+    def test_frame_behind_on_the_lane_chain(self):
+        # The curve above: the path frame from route_line follows the lane 100 m behind the truck, so cars 60 and
+        # 90 m behind it along the arc, on the lane and 3.5 m inside, are at offsets 0 and 3.5 and arcs -60 and
+        # -90. The route line alone, led on straight behind its start at -20 at its first chord's heading (the
+        # arc's at -19.75), puts the one on the lane at -60, 40 m round the circle from there, to the left by the
+        # tangent's 60 (1 - cos(40 / 60)) and the chord 2 x 60 sin(20 / 60) turned 0.25 / 60: 12.847 + 0.164.
+        r = 60.0
+
+        def at(arc, d):
+            phi = arc / r
+            return [(r - d) * math.sin(phi), r - (r - d) * math.cos(phi)]
+
+        route = [at(s, 0.0) for s in np.arange(-20.0, 150.0, 0.5)]
+        sc = {"route": route, "lanes": [{"rel": 0, "pts": [at(s, 0.0) for s in np.arange(-120.0, 30.1, 0.5)]}]}
+        pf = W.PathFrame.build(W.route_line(sc), 100.0)
+        pts = torch.tensor([at(-60.0, 0.0), at(-60.0, 3.5), at(-90.0, 0.0), at(-90.0, 3.5)], dtype=torch.float32)
+        s, d, _, _ = pf.lookup(pts)
+        np.testing.assert_allclose(d.numpy(), [0.0, 3.5, 0.0, 3.5], atol=0.05)
+        np.testing.assert_allclose(s.numpy(), [-60.0, -60.0, -90.0, -90.0], atol=0.1)
+        _, d_route, _, _ = W.PathFrame.build(route, 100.0).lookup(pts[:1])
+        self.assertAlmostEqual(float(d_route[0]), r * (1 - math.cos(40.0 / r)) + 2 * r * math.sin(20.0 / r) * math.sin(0.25 / r), delta=0.05)
+
+    def test_merging_lane(self):
+        # The truck's lane along y = 0 (route from x = -20). A lane from another road comes in from (-100, 10) to
+        # (-50, 1.75), then a piece from there to (0, 0) where it meets the truck's lane; a second lane ends at
+        # (-50, 1.75) too, straight in line with the last piece from (-100, 3.5) (turn 0 against the first's 7.37
+        # deg). A car on the first lane at 20 m/s, now 5 m along the last piece's x (x = -45), so 0.5 s and 1 s ago
+        # 10 and 20 m back along its lane, on the first piece. On its lane its offset is 0: rate 0, whichever
+        # piece is straightest.
+        def along(p, q, back):
+            p, q = np.asarray(p, float), np.asarray(q, float)
+            return list(q + (p - q) / np.hypot(*(p - q)) * back)
+
+        def piece(p, q):
+            n = int(round(np.hypot(*np.subtract(q, p)) / 0.5))
+            return [list(np.asarray(p, float) + (np.subtract(q, p)) * i / n) for i in range(n + 1)]
+
+        join, end = (-50.0, 1.75), (0.0, 0.0)
+        last = piece(join, end)
+        came = piece((-100.0, 10.0), join)
+        straight = piece((-100.0, 3.5), join)
+        truck = [[float(x), 0.0] for x in range(-200, 201, 2)]
+        lanes = [{"rel": 0, "pts": truck}, {"rel": None, "pts": straight}, {"rel": None, "pts": came}, {"rel": None, "pts": last}]
+        now = [-45.0, 1.75 * 45.0 / 50.0]
+        in_last = float(np.hypot(*np.subtract(now, join)))
+        past = [[-0.5] + along((-100.0, 10.0), join, 10.0 - in_last) + [0.0, 20.0],
+                [-1.0] + along((-100.0, 10.0), join, 20.0 - in_last) + [0.0, 20.0]]
+        sc = {"route": [[float(x), 0.0] for x in range(-20, 201, 2)], "lanes": lanes, "objects_past": {"7": past}}
+        row = now + [math.atan2(-1.75, 50.0), 20.0, 4.6, 1.9, 0.0, 0, 7]
+        self.assertAlmostEqual(W.lateral_rate(sc, row, (3, None)), 0.0, places=9)
+        # Measured on the truck's lane (no match) it closes in faster than the last piece's 20 x 1.75 / 50.03 =
+        # 0.70 m/s.
+        self.assertLess(W.lateral_rate(sc, row), -0.70)
+
+    def test_lane_change_on_its_lane(self):
+        # Lanes along y = 0 and y = 3.5 (x from -100); a car matched on the first now at y = 1.0 that was at 3.0
+        # and 2.0 at -1 and -0.5 s (x -30, -20, -10 now): offsets 3.0, 2.0, 1.0 on its lane, slope -2.0 m/s with
+        # no residual.
+        lanes = [{"rel": 0, "pts": [[float(x), 0.0] for x in range(-100, 101, 2)]},
+                 {"rel": 1, "pts": [[float(x), 3.5] for x in range(-100, 101, 2)]}]
+        past = [[-1.0, -30.0, 3.0, 0.0, 20.0], [-0.5, -20.0, 2.0, 0.0, 20.0]]
+        sc = {"route": [[float(x), 0.0] for x in range(-20, 201, 2)], "lanes": lanes, "objects_past": {"7": past}}
+        self.assertAlmostEqual(W.lateral_rate(sc, [-10.0, 1.0, 0.0, 20.0, 4.6, 1.9, 0.0, 0, 7], (0, None)), -2.0, places=9)
+
 
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
@@ -861,12 +935,12 @@ class Native(unittest.TestCase):
 
     def test_path_stations(self):
         # A route along x from -20 to 120 through the drive axle: the axle projects 20 m along it. Stations
-        # from 30 m behind to 150 m ahead, every 1 m: 181, x -30 to 150 (the line extended straight on
+        # from 100 m behind to 150 m ahead, every 1 m: 251, x -100 to 150 (the line extended straight on
         # behind its start), heading 0; the route reaches 120 m past the axle.
         xy, hd, s, length = self.nat.path([[-20.0, 0.0], [0.0, 0.0], [120.0, 0.0]], 150.0)
-        self.assertEqual(len(s), 181)
-        np.testing.assert_allclose(s, np.arange(-30.0, 151.0), atol=1e-9)
-        np.testing.assert_allclose(xy, np.stack([np.arange(-30.0, 151.0), np.zeros(181)], 1), atol=1e-9)
+        self.assertEqual(len(s), 251)
+        np.testing.assert_allclose(s, np.arange(-100.0, 151.0), atol=1e-9)
+        np.testing.assert_allclose(xy, np.stack([np.arange(-100.0, 151.0), np.zeros(251)], 1), atol=1e-9)
         np.testing.assert_allclose(hd, 0.0)
         self.assertAlmostEqual(length, 120.0)
 
