@@ -53,8 +53,12 @@ using Clock=std::chrono::steady_clock;
 
 namespace {
 double yaw_of(const geometry_msgs::msg::Quaternion& q) {return std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));}
+std::array<double,3> up_of(const geometry_msgs::msg::Quaternion& q) {
+    return {2*(q.x*q.z+q.w*q.y),2*(q.y*q.z-q.w*q.x),1-2*(q.x*q.x+q.y*q.y)};
+}
 double seconds(const builtin_interfaces::msg::Time& t) {return t.sec+t.nanosec*1e-9;}
-struct Pose2 {double t,x,y,yaw;};
+// up: base_link's z axis in the world.
+struct Pose2 {double t,x,y,yaw,z;std::array<double,3> up;};
 // One subscription template instance per message type: without /bigobj an object file holds at most
 // 65279 COFF sections, and each callback type instantiates rclcpp's subscription templates anew.
 using CloudCallback=std::function<void(sensor_msgs::msg::PointCloud2::SharedPtr)>;
@@ -65,7 +69,9 @@ Pose2 pose_at(const std::deque<Pose2>& history,double t) {
     if(t>=history.back().t) return history.back();
     const auto b=std::upper_bound(history.begin(),history.end(),t,[](double v,const Pose2& p){return v<p.t;});
     const auto& a=*(b-1);const double u=(t-a.t)/(b->t-a.t);
-    return {t,a.x+u*(b->x-a.x),a.y+u*(b->y-a.y),a.yaw+u*std::remainder(b->yaw-a.yaw,2*std::numbers::pi)};
+    std::array<double,3> up;
+    for(size_t k=0;k<3;++k) up[k]=a.up[k]+u*(b->up[k]-a.up[k]);
+    return {t,a.x+u*(b->x-a.x),a.y+u*(b->y-a.y),a.yaw+u*std::remainder(b->yaw-a.yaw,2*std::numbers::pi),a.z+u*(b->z-a.z),up};
 }
 }
 
@@ -158,7 +164,7 @@ int main(int argc,char** argv) {
         auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),PoseCallback([&](geometry_msgs::msg::PoseStamped::SharedPtr m){
             const double t=seconds(m->header.stamp);
             if(!ego_history.empty() && t<=ego_history.back().t) ego_history.clear(); // a reload or a time jump
-            ego_history.push_back({t,m->pose.position.x,m->pose.position.y,yaw_of(m->pose.orientation)});
+            ego_history.push_back({t,m->pose.position.x,m->pose.position.y,yaw_of(m->pose.orientation),m->pose.position.z,up_of(m->pose.orientation)});
             while(ego_history.size()>2 && ego_history.back().t-ego_history.front().t>2) ego_history.pop_front();
             ego=std::move(m);ego_time=Clock::now();
         }));
@@ -245,7 +251,9 @@ int main(int argc,char** argv) {
             const auto body=perception::sweep(path,p.x,p.y,yaw,trailer_yaw,rig);
             perception::Params params;
             if(near_pub->get_subscription_count()>0) params.near_cell=perception::LocalMapSettings{}.cell_m;
-            auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,body,rig.front_m,params);
+            std::optional<perception::RoadPlane> road;
+            if(at.up[2]>.5) road=perception::RoadPlane{at.x,at.y,at.z,at.up[0],at.up[1],at.up[2]};
+            auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,body,rig.front_m,params,road);
             perception::clear_cells(r,raised);
             nav_msgs::msg::OccupancyGrid grid;
             grid.header.stamp=rclcpp::Time(int64_t(cloud_t*1e9));grid.header.frame_id="world";

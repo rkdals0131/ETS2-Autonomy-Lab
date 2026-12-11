@@ -177,6 +177,43 @@ TEST(Occupancy,SlopesStayGround) {
     EXPECT_NEAR(analyze(pts).blocked_m,met_at(60),1e-9);
 }
 
+// Recording 20261211-010236 at 517.22 s, braking 7 -> 3 m/s in a toll booth's exit lane: L_F's lowest rows
+// reached a drain channel beside the lane, returns 0.69-0.94 m below the road at 20.7-21.2 m ahead and
+// 2.6-3.2 m right, and the lane's road returns 18-24 m ahead stood 0.9 m above that ground in two frames
+// (the truck stopped in front of them; the driver later drove over the spot). The truck's up axis then
+// (0.0159 ahead, 0.0011 left, 0.99987 up): the nose down 0.9 deg.
+TEST(Occupancy,AHoleBesideTheLaneLeavesTheRoadGround) {
+    const control::RigModel rig;
+    const auto body=perception::sweep(straight(),0,0,0,NAN,rig);
+    const perception::RoadPlane plane{0,0,0,.0159,.0011,.99987};
+    auto pts=road();
+    for(const double x:{20.7,20.9,21.2}) for(const double y:{-3.2,-2.9,-2.6}) for(const double z:{-.94,-.69}) pts.push_back({x,y,z});
+    const auto lowest=perception::analyze(pts,0,0,0,{},{},body,rig.front_m);
+    EXPECT_TRUE(std::isfinite(lowest.blocked_m));
+    const auto r=perception::analyze(pts,0,0,0,{},{},body,rig.front_m,{},plane);
+    for(const auto& q:r.unexplained) EXPECT_GT(std::abs(q.y),1.6)<<q.x<<" "<<q.y;
+    EXPECT_TRUE(std::isinf(r.blocked_m));
+    // A 0.6 m box in the lane beside the hole still stands out.
+    auto box=pts;block(box,20,20.5,-.5,.5,.6);
+    EXPECT_NEAR(perception::analyze(box,0,0,0,{},{},body,rig.front_m,{},plane).blocked_m,met_at(20),1e-9);
+}
+
+// L_F (3.03 m above the road, its lowest beam 13 deg down) meets the road from 17.3 m ahead of base_link;
+// nearer, the mirror LiDARs see ground in few tiles beside the cab and the lowest beam passes 1.74 m above
+// the road 10 m ahead. A car standing 8-12.5 m ahead, seen from 1.0 m up, with the ground seen in one tile
+// beside it: that tile lies on the truck's road plane, so it stays the ground.
+TEST(Occupancy,ACarInFrontWithLittleGroundSeenStays) {
+    const control::RigModel rig;
+    const auto body=perception::sweep(straight(),0,0,0,NAN,rig);
+    std::vector<Point> pts;
+    for(double x=8;x<10;x+=.25) for(double y=2;y<3.9;y+=.25) pts.push_back({x,y,0});
+    for(double y=-.9;y<=.9;y+=.25) for(double z=1;z<=1.5;z+=.1) pts.push_back({8,y,z});
+    for(double x=8;x<=12.5;x+=.5) for(double y=-.9;y<=.9;y+=.5) pts.push_back({x,y,1.5});
+    const auto r=perception::analyze(pts,0,0,0,{},{},body,rig.front_m,{},perception::RoadPlane{0,0,0,0,0,1});
+    EXPECT_GT(r.unexplained.size(),20u);
+    EXPECT_NEAR(r.blocked_m,met_at(8),1e-9);
+}
+
 TEST(Occupancy,OwnTrailerAndRoadsideAreNotOnThePath) {
     auto pts=road();
     block(pts,-15,-2,-1.2,1.2,4);          // the trailer behind the cab
