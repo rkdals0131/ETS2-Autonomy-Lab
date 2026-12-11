@@ -325,6 +325,38 @@ TEST(JunctionYield,TooCloseToStopGoesThrough) {
     EXPECT_TRUE(decide(w,d).stop);
 }
 
+// The stopping distance of a late yield: 0.6 s at the truck's speed, then 2.5 m/s^2. The ACC goes to its
+// emergency below 2.0 s TTC to the stop point's virtual lead (closing faster than 3 m/s): a line moved to
+// 2.5 m/s^2 alone gave TTC v/5 + 5/v, 2.0 s at 5 m/s.
+TEST(JunctionYield,ALateYieldLineLeavesTheReactionDistance) {
+    // 5 m/s, the front bumper at 92, 6 m before the stop line: 3 + 5 m to stop, the line moved to 92 + 8 + 2.
+    auto w=world(86);w.speed=5;w.objects={crosser(7,115,30,7)};
+    auto d=decide(w);
+    ASSERT_TRUE(d.stop) << d.reason;
+    EXPECT_NEAR(d.s,102,1e-9);EXPECT_NEAR(d.distance_m,10,1e-9);
+    // The stop point's virtual lead: 10 - 2 + 5 = 13 m ahead of the front bumper, TTC 2.6 s.
+    const auto lead=stop_line_lead(d.s-w.path_s,w.gap_front_m,2);
+    EXPECT_NEAR(lead.gap,13,1e-9);EXPECT_NEAR(lead.gap/w.speed,2.6,1e-9);
+    // Without the reaction: the line at 92 + 5 + 2, gap 10 m, TTC 2.0 s.
+    auto no_reaction=overlap_rule();no_reaction.reaction_s=0;
+    EXPECT_NEAR(planning::junction_yield(w,no_reaction,{}).s,99,1e-9);
+    // 10 m/s with the front bumper at 90: 6 + 20 m to stop, past the zone's start (112): through. At 2.5
+    // m/s^2 alone (20 m) it would have stopped at 110.
+    w=world(84);w.objects={crosser(7,115,30,7)};
+    d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"too close to stop");
+    EXPECT_TRUE(planning::junction_yield(w,no_reaction,{}).stop);
+    // Past the stop line (front bumper at 99) at 8 m/s: 4.8 + 12.8 m, past the zone: committed. At 2.5 m/s^2
+    // alone (12.8 m: 111.8) it would still be watched.
+    w=world(93);w.speed=8;w.objects={crosser(7,115,30,7)};
+    EXPECT_FALSE(decide(w).junction);
+    EXPECT_TRUE(planning::junction_yield(w,no_reaction,{}).junction);
+    // Below 1 m/s no reaction distance (the ACC stops within centimetres there).
+    planning::YieldSettings s;
+    EXPECT_DOUBLE_EQ(planning::yield_detail::stopping_m(s,.9),.9*.9/5);
+    EXPECT_DOUBLE_EQ(planning::yield_detail::stopping_m(s,1),.6+.2);
+}
+
 TEST(JunctionYield,StaleTrafficIsNoEmptyRoad) {
     // Nobody in the list, but the traffic 0.6 s old: a yield at the stop line.
     auto w=world(60);w.traffic_age_s=.6;

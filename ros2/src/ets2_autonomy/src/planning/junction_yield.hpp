@@ -9,8 +9,8 @@
 // Which conflicts: within range_m (150 m) ahead of the front bumper, of a junction whose stop position
 // (Junction::stop_s: its stop_line_s, else before its first conflict point, else its s, where the path
 // enters the prefab) the front bumper
-// has not passed, or that the truck can still stop before at decel_mps2: the front bumper plus v^2 / (2
-// decel_mps2) not past the junction's first conflict zone (the zones of its conflicts, below; its stop
+// has not passed, or that the truck can still stop before: the front bumper plus its stopping distance
+// (stopping_m, below) not past the junction's first conflict zone (the zones of its conflicts, below; its stop
 // position when that is later). Past both the truck is committed to that junction: none of its
 // conflicts stops the truck again (a yield held for it ends too). A conflict belongs to the junction of
 // its prefab whose span (s to s_end, match_m either side) holds it; one without such a junction has no
@@ -124,10 +124,12 @@
 //     earliest moment, its span's start) a leaving vehicle's verdict turned unknown at the prefab's entry
 //     (no slot left on its part) and the truck, already going, stopped late for it (1.6 s, 2.1 m/s^2).
 // The decision, junctions in the order of their stop positions: the first with a conflict to give way
-// at is the stop, at its stop position. A new yield that needs more than decel_mps2 (2.5 m/s^2:
-// v^2 / (2 d), d the distance from the front bumper to the stop position less stop_margin_m, as
-// SignalStop's amber and unknown rules) at its stop position stops where it needs decel_mps2 (that
-// line, stop_margin_m past where the front bumper stops), when that is before the first conflict zone;
+// at is the stop, at its stop position. The truck's stopping distance (stopping_m) is reaction_s (0.6 s)
+// at its speed, then decel_mps2 (2.5 m/s^2); below 1 m/s the reaction is left out. A new yield whose
+// stop position is nearer than that plus stop_margin_m (it needs more than decel_mps2 after the
+// reaction: v^2 / (2 d), d the distance from the front bumper to the stop position less the reaction
+// distance and stop_margin_m, as SignalStop's amber and unknown rules without the reaction) stops
+// stop_margin_m past where that stopping distance ends, when that is before the first conflict zone;
 // else it is not taken: the truck goes through, as SignalStop's "too close to stop" (a vehicle that
 // comes anyway is left to the emergency branch and the ACC). A yield once taken holds while the overlap
 // lasts and release_s (0.5 s) after it went (a vehicle at the edge of the margins does not flip it every
@@ -250,6 +252,9 @@ struct YieldSettings {
     double standing_timeout_s=3,margin_max_s=2;
     double merge_straight_deg=junction_straight_deg,merge_winding_deg=45,merge_long_m=30;
     double decel_mps2=2.5,stop_margin_m=2;
+    // The truck's stopping distance for a yield is reaction_s * v + v^2 / (2 decel_mps2): MPPI answers a new
+    // stop 0.1-0.2 s late and the plant lags 0.4 s behind the request (measured).
+    double reaction_s=.6;
     double release_s=.5,stale_s=.5;
     // The traffic (World::traffic_age_s) older than this is unknown: the header's last rule.
     double traffic_stale_s=.5;
@@ -539,6 +544,21 @@ FlowLine flow_line(const World& w,const YieldSettings& s,const Conflict& c,const
 // distance from it, its heading there and whether that is on the bridge.
 struct OnFlow {double left=NAN,d=INFINITY,heading=0;bool bridge=false;};
 OnFlow on_flow(const FlowLine& f,double x,double y);
+
+// The truck's stopping distance at speed v: reaction_s at v, then decel_mps2. Below stop_line_precise_mps
+// the ACC stops at a stop point within centimetres: no reaction distance there.
+inline double reaction_m(const YieldSettings& s,double v) {
+    return std::isfinite(v) && v>=stop_line_precise_mps?v*s.reaction_s:0.0;
+}
+inline double stopping_m(const YieldSettings& s,double v) {
+    v=std::isfinite(v)?std::max(0.0,v):0.0;
+    return reaction_m(s,v)+v*v/(2*s.decel_mps2);
+}
+// The deceleration a stop position distance m ahead of the front bumper needs after the reaction distance:
+// over decel_mps2 exactly when stopping_m and stop_margin_m do not fit before it.
+inline double stop_decel_after_reaction(const YieldSettings& s,double v,double distance) {
+    return stop_decel_mps2(v,distance-reaction_m(s,v),s.stop_margin_m);
+}
 
 // The overlap rule's margin for a vehicle predicted to arrive in t s (the header's rule).
 inline double margin(const YieldSettings& s,double t) {

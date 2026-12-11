@@ -461,13 +461,13 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
                && std::isfinite(ia.creep_to_s))
                 commit_at=std::max(commit_at,ia.creep_to_s+w.gap_front_m+s.c9_speed.interaction.creep_leave_m);
         }
-        // Past that point the truck is committed only once it can no longer stop at decel_mps2 before the
-        // junction's first conflict zone (not before its stop position).
+        // Past that point the truck is committed only once it can no longer stop (stopping_m: the reaction, then
+        // decel_mps2) before the junction's first conflict zone (not before its stop position).
         double zone_first=INFINITY;
         for(const auto& c:w.conflicts)
             if(c.prefab_uid==j->prefab_uid && c.s>=j->s-s.match_m && c.s<=j->s_end+s.match_m && !yield_detail::on_ramp_merge(lane,*j,c,s))
                 zone_first=std::min(zone_first,c.s-c.radius_m/2);
-        const double braking=v*v/(2*s.decel_mps2);
+        const double braking=yield_detail::stopping_m(s,v);
         const bool stops_before_zone=front+braking<=std::max(stop,zone_first);
         if(front>commit_at && !stops_before_zone) continue;   // committed
         // Past its stop position a standing vehicle of the other flows short of the zone waits for the truck,
@@ -617,7 +617,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         // not into a go for being too close to stop. The "too close to stop" Slow (the rule alone went) does not.
         const bool slowed_here=s.c9 && previous.plan==prediction::Plan::Slow && previous.slow_line && previous.prefab_uid==j->prefab_uid &&
                                std::isfinite(previous.junction_stop_s) && std::abs(previous.junction_stop_s-stop)<s.match_m;
-        // The line of a new yield the truck cannot make at its stop position at decel_mps2: where it can, with
+        // The line of a new yield the truck cannot make at its stop position (stopping_m): where it can, with
         // stop_margin_m. A held one keeps its line; past the stop position, where the truck stops now if farther.
         const auto place_line=[&](YieldDecision& y,bool kept) {
             if(!stops_before_zone) return;
@@ -625,14 +625,14 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
             if(kept) {
                 if(std::isfinite(previous.s)) line=std::max(line,previous.s);
                 if(front>stop) line=std::max(line,front+braking);
-            } else if(stop_decel_mps2(v,stop-front,s.stop_margin_m)>s.decel_mps2) line=front+braking+s.stop_margin_m;
+            } else if(yield_detail::stop_decel_after_reaction(s,v,stop-front)>s.decel_mps2) line=front+braking+s.stop_margin_m;
             if(line>stop+1e-9) {y.s=line;y.distance_m=line-front;}
         };
         if(wants) {
             // C9: a Slow instead of the yield (only one that reaches the line after the cells it lets pass), also
             // where the rule alone goes for being too close to stop (then without that condition).
             if(!held && !slowed_here) place_line(d,false);
-            const double decel=stop_decel_mps2(v,d.distance_m,s.stop_margin_m)*(1-1e-9);
+            const double decel=yield_detail::stop_decel_after_reaction(s,v,d.distance_m)*(1-1e-9);
             const bool too_close=!held && !slowed_here && decel>s.decel_mps2;
             if(slow(!too_close)) {
                 result("slow: "+d.reason);
