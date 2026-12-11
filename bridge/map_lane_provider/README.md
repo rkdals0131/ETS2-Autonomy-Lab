@@ -102,6 +102,7 @@ provider가 실행 중이면 빌드 폴더의 DLL이 잠깁니다. 이때는 `-p
 | `--speed-trace` | — | `<궤적 JSON>`(`{"points": [[x, y, z, SDK 제한속도 m/s], ...]}`, ROS world, 약 2 m 간격). 기록 주행을 따라 규칙 있는 표지판(붙는 차로와 주행 차로), 지나간 곡선의 `TrafficRule`, 교통 구역 출입, 차로 종류·등급·나라, SDK 제한속도 변화를 s 순서의 JSON 줄로 씀 |
 | `--limiter-stats` | — | 값 없음. 지도 전체의 플레이어를 막는 건물(scheme·DLC guard·충돌별 개수, guard 있는 것이 놓인 지도 archive), 주행 차로를 가로지르는 building scheme(막는 건물과 "event wall", 충돌이 켜진 다른 scheme 전부), direction blocker를 건너는 차로 방향(일방통행·양방향 도로·prefab 곡선별), walker의 출구 검사로 닫히는 prefab 출구(직선 15 m, 차로를 따라 15·30·60 m)를 JSON으로 씀. `--out <파일>`이면 막는 건물을 건너는 차로마다 한 줄. `--limiter-stats-part exits`는 개수와 출구 검사만(약 3분, 전체 약 6분) |
 | `--dump-semaphores-find` | — | `<형식>[,<형식>...]`(TruckLib `SemaphoreType` 이름). 지도 전체에서 내비 곡선의 semaphore가 그 형식(UseProfile은 profile 칸 형식)인 prefab을 모델당 3개, 모두 40개까지 씀(`prefabs`). `descriptors`에는 그런 서술자 전부(개수 제한 없음)의 prefab 수, 예시 uid, node별 진입 곡선(소형차 전용 표시, 그 곡선에서 `NextLines`로 닿는 신호 곡선), 신호 곡선(`SemaphoreId`, 해석한 형식, 소형차 전용), 서술자 semaphore 목록이 있음(약 50 s) |
+| `--toll-stats` | — | 값 없음. 지도 전체 요금소(곡선의 차단기 semaphore profile에 `barrier_manual`·`barrier_automatic`이 있는 prefab)의 진입 node마다 한 줄 JSON을 `--out <파일>`(없으면 stdout)에 씀: 칸(번호, profile, 해석 형식, 칸 이름, profile 형식 칸 목록, `trucks`, `usable`, 규칙, 닿는 진입 차로, 칸 곡선 시작점), 차단기 없이 지나는 트럭 경로 수(`free_truck_paths`), 트럭 진입 곡선(시작점, 방향), 서술자마다 한 번 trigger point. 아래 "요금소 칸 고르기"(약 1.5분) |
 | `--export-yard` / `--export-yard-catalog` | — | 회사 야드 파일(docs/42 C6)을 `--out <폴더>`에 회사 item마다 하나(`--prefab-uid`·`--company`·`--near`로 고름) / 지도 전체 회사 목록 CSV와 요약. 아래 "회사 야드 파일". 게임이 필요 없음 |
 | `--export-yard-library [--force]` | — | `<뿌리 폴더>`. 지도 전체 야드 파일과 입구의 차로를 `<뿌리>/<게임 판>/`에 한 번에 씀(docs/42 C8). 아래 "야드 라이브러리". 게임이 필요 없음 |
 | `--export-surface` | — | 값 없음. 회사가 아닌 prefab(톨게이트·항만 등)을 포함해 `--prefab-uid`의 노면 칸(아래 "야드 노면")만 `--out <폴더>/prefab_<uid>.surface.json`에 씀. `--near`를 주면 그 둘레 sector만 읽음. `--margin-m`(기본 25)은 모델 상자 둘레 여유, `--surface-cells`(값 없음)는 다각형 전의 칸 판정도 `prefab_<uid>.cells.json`에 씀(대조용) |
@@ -175,10 +176,12 @@ JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`,
 - ✔ 신호등(저장 snapshot 경로의 `traffic_light` event 34개): 차이 −0.11–1.65 m입니다. 독일·발트·동유럽 교차로는 0–1.65 m(기둥이 정지선 부근, 옆 3.6–7.9 m), 북유럽 `un_*` 교차로는 0–1 m(옆 3.5 m)입니다. 방향을 보지 않던 첫 구현은 `un_14009`·`un_14004`에서 맞은편 진입로 기둥을 골라 35.4–36.5 m를 냈습니다.
 
 - event는 경로 위 (prefab, `SemaphoreId`)마다 하나입니다. 2026-11-30 전에는 prefab·`type`마다 하나(그 형식의 첫 곡선)였습니다. 한 교차로에서 경로 곡선에 다른 semaphore가 둘 걸리면 이제 event가 둘입니다.
-- 걸러 내기와 `toll_gate` 판정도 해석한 형식으로 합니다. 그래서 `UseProfile` 톨게이트(`ab_toll`, 칸 `barrier_automatic`)와 철도 건널목(`crossing`, 칸 `barrier_distance`)은 예전 `traffic_light`에서 `toll_gate`가 됐고, 칸이 `model_only`·`traffic_light_virtual`인 semaphore는 event를 내지 않습니다. 칸 이름은 형식 이름을 snake_case로 쓴 것이고, `barrier_distance`(→ `BarrierDistanceActivated`)와 `barrier_manual`(→ `BarrierManualTimed`)만 다릅니다. profile이나 칸을 찾지 못하면 event는 그대로 내고 `semaphore_type`은 `UseProfile`, `type`은 `traffic_light`입니다.
+- 걸러 내기와 `toll_gate` 판정도 해석한 형식으로 합니다. 그래서 `UseProfile` 톨게이트(`ab_toll`, 칸 `barrier_automatic`)와 철도 건널목(`crossing`, 칸 `barrier_distance`)은 예전 `traffic_light`에서 `toll_gate`가 됐고, 칸이 `model_only`·`traffic_light_virtual`인 semaphore는 event를 내지 않습니다. 칸 이름은 형식 이름을 snake_case로 쓴 것이고, `barrier_distance`(→ `BarrierDistanceActivated`)와 `barrier_manual`(→ `BarrierManualTimed`)만 다릅니다. profile을 찾지 못하거나 profile에 형식 칸이 없으면(`2ph` 같은 신호 단계 profile) event는 그대로 내고 `semaphore_type`은 `UseProfile`, `type`은 `traffic_light`입니다.
+- **마지막 칸 규칙(2026-12-11)**: `SemaphoreId`가 profile의 마지막 형식 칸보다 크면 마지막 칸의 형식입니다(`type[min(id, 칸 수 − 1)]`). 칸이 `type[]: barrier_automatic` 하나뿐인 profile은 모든 번호가 그 형식입니다. 근거는 기록된 게임 semaphore의 둘째 u32(`SemaphoreState.type_raw`)입니다: `ab_toll`(칸 0–10)의 번호 11·15·16·18·19가 10(`BarrierAutomatic`, 2026-12-01 11:08 기록, `52d104ce0210001`), 한 칸짜리 `br_hr1c_al`의 번호 1·3·4·5·8·12가 10, `br_hr1c_ml`의 번호 2·3·6·7·8·9가 5(2026-12-11 01:02 기록, `5ab6c8061e270001`·`5ad6cb8724360001`), `tol_g_l_sp`의 번호 25·26이 10(2026-12-09 17:59 기록, `4cd14de44866b317`). 형식 칸이 없는 `2ph`는 0xFFFFFFFF였습니다. 전에는 칸 번호를 그대로 찾아 이 번호들이 `UseProfile`이었고, 그래서 그 톨게이트(예: `5ab6c8061e270001`의 번호 5·6·7)는 `toll_gate`가 아니라 `traffic_light`로 나가 칸 목록이 없었습니다.
+- **같은 번호의 여러 semaphore**: 요금소 칸의 차단기와 그 칸의 신호등(`2ph`)이 같은 `SemaphoreId`를 나눠 쓰는 서술자가 있습니다(`tollgate_storebaeltsbroen_poc`, `tollgate_oresundsbrons_poc`). 게임은 둘을 따로(위치마다 한 항목) 둡니다. 곡선의 semaphore는 그 번호 중 차단기로 해석되는 것을 먼저, 없으면 첫 것을 씁니다(`World.CurveSemaphore`).
 - ✔ 톨게이트: `tollgate_big_01_fr` 두 곳(`4df1ca296570001`, `4df141890370001`)으로 가는 차로에서 `{"type": "toll_gate", "semaphore": 10, "semaphore_type": "BarrierAutomatic", "descriptor_type": "UseProfile", "profile": "ab_toll"}`가 나왔습니다. 수정 전 빌드는 같은 `s`에 `traffic_light`를 냈습니다. △ 톨게이트·건널목 semaphore가 게임 메모리에서 같은 번호인지는 확인하지 않았습니다(덤프에 없음). 건널목 profile에는 `id_map[]`(칸 → 번호)가 있어 다를 수 있습니다.
 - scene 파일의 `signals`와 SD 지도의 신호등·차단기 표시도 2026-11-30부터 같은 해석 형식으로 판정합니다(아래 "주변 지도(scene)", "캐시(SD 지도)").
-- △ 칸을 찾지 못한 `UseProfile` semaphore를 차로 event는 여전히 `traffic_light`로 냅니다. 그런데 톨게이트의 칸 없는 번호가 많습니다. `ab_toll` 칸은 0–10뿐인데 `tollgate_big_01_fr`의 부스 곡선은 번호 11·15·16·19도 씁니다. 그래서 트럭이 그런 곡선을 고르면 톨게이트 안에서 `semaphore_type: "UseProfile"`인 `traffic_light` event가 나옵니다. 아래 비교의 경로 31개에서는 나오지 않았습니다(walker가 칸 있는 부스를 골랐음). 지도 전체에서 칸 없는 번호가 걸린 prefab 경로 곡선은 738개입니다(SD 지도 만들 때 센 값). 게임 메모리에 이 번호의 semaphore가 있는지는 확인하지 않았습니다(신호 교차로의 칸 없는 번호는 메모리에 없었음, 위).
+- 위 마지막 칸 규칙으로 톨게이트의 "칸 없는 번호"(`ab_toll`의 11·15·16·19 등)는 모두 해석됩니다. 지도 전체 요금소 칸 1,436개 중 해석되지 않는 것은 3개(발트 국경 `border_long` profile, 형식 칸 없음)입니다(아래 "요금소 칸 고르기").
 - 이 두 event 형식을 읽는 ROS 노드는 아직 없습니다(판단 계층은 `route_lane_mismatch`만 읽음). semaphore가 없는 경로의 차로 파일은 예전과 바이트 단위로 같았습니다(2026-12-01부터는 최상위 `lane_rank`·`lane_count`와 `lanes`·`lane_end` event가 붙어 같지 않음. 비교는 그 밖의 필드로 함).
 - ✔ 2026-11-30 `s_locator` 추가 뒤 커밋 f93f557 빌드와 비교(한 번 실행 3 km, 저장 snapshot 27개와 톨게이트 앞 snapshot 4개): semaphore가 없는 14개는 바이트 단위로 같았습니다. event가 있는 17개는 `events` 밖의 모든 필드가 같고, event의 `type`·`s`·`prefab`·`semaphore`·`semaphore_type`도 같았으며 `s_locator`만 붙었습니다.
 - ✔ 수정 전 빌드와 비교(한 번 실행 3 km, 저장 snapshot 27개와 2026-11-30 트럭 위치 snapshot 2개, 그중 동쪽 방향 1개는 두 빌드 모두 차로 없음): 경로에 semaphore가 없는 14개는 바이트 단위로 같았습니다. 신호 event가 있는 14개는 점·`end_reason` 등이 같고 event의 `type`·`s`도 같았으며 키 필드만 붙었습니다. 예외는 건널목을 지나는 1개(`look6-fwd`)로, 같은 `s`의 `traffic_light`가 `toll_gate`(`BarrierDistanceActivated`)가 됐습니다. 이 31개에서는 새 규칙(번호마다 event)으로 event 수가 는 경로가 없었습니다.
@@ -213,21 +216,60 @@ JSON은 `frame_id: "world"`, `lane_width_m`, `points`, `end_reason`, `revision`,
 
 | 칸 필드 | 뜻 |
 |---|---|
-| `semaphore`, `semaphore_type` | 칸 곡선의 `SemaphoreId`와 해석 형식. profile에 칸이 없는 번호는 `UseProfile` |
+| `semaphore`, `semaphore_type` | 칸 곡선의 `SemaphoreId`와 해석 형식(profile의 마지막 칸 규칙, 위 "신호 event의 지도 키"). profile에 형식 칸이 하나도 없으면 `UseProfile` |
 | `trucks` | 소형차 전용 곡선도, 트럭을 막는 교통 규칙(`toll_small`, `no_trucks`, `escort_only`, `buses_only`, `rail_tram`; `/def/world/traffic_rules.sii`의 접근 목록)도 없는 경로로 닿음 |
 | `rules` | 그 칸으로 가는 경로 곡선의 교통 규칙 토큰 |
 | `lanes` | 그 칸에 닿는 진입 차로 순위(왼쪽부터) |
 | `s`, `offset_m` | 칸 곡선 시작점(정지선)이 경로에 투영되는 누적 거리와 경로 왼쪽 거리(+ 왼쪽) |
 | `taken` | walker가 고른 경로가 그 칸으로 감 |
+| `usable` | `trucks`이고 해석 형식이 `BarrierManualTimed`·`BarrierAutomatic`: 플레이어 트럭이 쓸 수 있다고 보는 칸(아래 "요금소 칸 고르기", 게임 확인 전 가설) |
 
 - ✔ 저장 snapshot과 커밋 b0eb42b 빌드 비교(한 번 실행 3 km): `snap-a/e/f`, `v2/cases4` 24개, 요금소 앞 3개, 모두 30개에서 `points`, `end_reason`, `frame_id`·`lane_width_m`·`revision`·`path_id`·`start_s`, 기존 형식 event(`booths`·`lane`을 뺀 나머지 칸)가 같았습니다. 요금소 snapshot 22개는 두 빌드 모두 "차로 밖"으로 실패했습니다.
 - ✔ 고속도로 차로 수 변화(`snap-a`, 독일 3차로 고속도로, 순위 1 차로): 3→4(s 952.5, 감속 차로, `ger_hw3-hw3_exit_mirrored_tmpl`), 4→3(1071.3, 출구 `ger_hw3_exit_joint_mirrored_tmpl`), 3→4(1189.5, 진입로가 차로로 붙음, `ger_hw3_exit_joint_tmpl`), 4→3(1435.0, 가속 차로 끝), 3→2(1610.5, 고속도로 분기), 2→3이면서 순위 2(2765.6, 왼쪽에서 다른 본선이 합류). 이 차로는 끝나지 않아 `lane_end`가 없습니다. 같은 경로를 follow로 25 m씩 2.5 km 재생하면 마지막 파일이 `start_s` 2099.5에서 `lane_rank` 1·`lane_count` 2였고, 왼쪽 차로 파일은 2731.7에 `lane_end`(`right`)를 냈습니다(`ger_hw2_exit_double_mirrored`, 합류 레코드 우선권이 6 대 6으로 같아 방향지시등으로 판정).
 - ✔ 가속 차로 끝(`--from -11777.6,994.1,-5.93`, 위 경로의 가속 차로): 최상위 `lane_rank` 3·`lane_count` 4, `lane_end` s 123.79 `left`, `lanes` 134.90에 2/3. prefab `4e20e1641acf1cc0`(`ger_hw3-hw3_exit_tmpl`)의 합류 레코드가 가속 차로 곡선 9(우선권 6, `LeftBlinker`)와 본선 곡선 5(우선권 12)를 묶습니다(반경 39.3 m). 프랑스 고속도로 분기점 `52775e177910014`(`fr_hw3-hw3_exit_tmpl`, `snap-fr-hw` s 2358.6)도 같은 모양입니다.
-- ✔ 요금소(`tollgate_big_01_fr`, `4df141890370001`, 동쪽 방향 2차로): 칸 5개(왼쪽부터 번호 10 `BarrierAutomatic` 트럭, 11 `UseProfile` 소형, 0 `BarrierManualTimed` 소형, 1 `BarrierManualTimed` 트럭, 19 `UseProfile` `escort_only`). 왼쪽 차로(순위 0)는 10에만, 오른쪽 차로(순위 1)는 나머지 넷에 닿습니다. walker는 왼쪽 차로에서 10, 오른쪽에서 1을 골랐습니다.
-- △ walker 자체는 `escort_only`·`toll_small` 같은 접근 규칙 곡선을 빼지 않습니다(소형차 전용 곡선만 뺌). 위 요금소에서 고른 칸은 둘 다 트럭 칸이었습니다.
+- ✔ 요금소(`tollgate_big_01_fr`, `4df141890370001`, 동쪽 방향 2차로): 칸 5개(왼쪽부터 번호 10 `BarrierAutomatic` 트럭, 11 `BarrierAutomatic` 소형, 0 `BarrierManualTimed` 소형, 1 `BarrierManualTimed` 트럭, 19 `BarrierAutomatic` `escort_only`; 11·19는 마지막 칸 규칙 전에는 `UseProfile`). 왼쪽 차로(순위 0)는 10에만, 오른쪽 차로(순위 1)는 나머지 넷에 닿습니다. walker는 왼쪽 차로에서 10, 오른쪽에서 1을 골랐습니다.
+- walker의 칸 고르기와 칸 차선 변경은 아래 "요금소 칸 고르기"에 있습니다. 칸마다 `usable`(그 칸을 트럭이 쓸 수 있다고 보는지)이 붙습니다.
 - △ 진입로가 본선에 새 차로로 붙고 그대로 이어지는 곳(`fr_hw2_exit_joint_tmpl`: 곡선 규칙 `lane_join`·`lane_add_o`, 합류 레코드 없음)은 차로 끝이 아니라 `lanes` 변화로만 나옵니다(`--from -14680,-37084,175`: 0/1 → 2/3, 그 뒤 1.4 km 3차로).
 
 follow는 따라가는 차로 양옆의 같은 방향 차로도 `<out>.left.json`·`<out>.right.json`(예: `follow-lane.left.json`)에 같은 형식으로 씁니다. 따라가는 차로 중심에서 차로 폭만큼 옆 점으로 시작하고, 따라가는 차로와 함께 연장·정리합니다. 따라가는 차로가 reset되거나 옆 차로가 트럭 옆을 벗어나면(차로 감소·추가) 다시 시작하며, 없으면 파일을 지웁니다(재시도 2 s마다). reset 때 트럭이 옆 차로 위에 있고 트럭 자리에서 새로 시작한 차로가 그 옆 차로와 같은 길이면, 옆 차로가 자기 `path_id` 그대로 본 차로가 됩니다(2026-12-08, 아래 "재설정 때 트럭이 있는 차로와 차로 없음 상태"). 읽는 쪽이 파일을 열고 있어 교체나 삭제가 실패하면 그 revision 그대로 다음 주기에 다시 하고, stderr `side lane file: ...`를 바뀔 때만 남깁니다(2026-12-07; 예전에는 삭제 실패가 그 주기 전체를 오류로 끝내고 파일이 2 s까지 남았음). 본 차로 파일도 교체가 1 s 재시도 뒤 실패하면 다음 주기에 같은 revision으로 다시 씁니다. 차로 변경이 끝나 따라가는 차로가 새로 시작될 때 그 쪽 옆 파일이 지워지는 것은 정상입니다(03:08 주행 `drive.log`의 `Cannot open lane file ...left/right.json` 9번이 모두 이것: 그때마다 drive가 본 파일의 새 path로 넘어감). `path_id`는 세 파일이 한 카운터를 나눠 씁니다. 상태 줄에 `left_path_id`·`right_path_id`가 붙습니다. 용도는 방향지시등 차로 변경과 운전자 차로 변경 뒤 바로 다시 잡기입니다. ✔ 2026-10-21 고속도로 기록(왕복 2+2차로) 재생에서 옆 차로가 트럭 기준 4.5 m에 나왔고, 운전자가 차로를 바꾸자 반대쪽 차로로 바뀌었습니다.
+
+### 요금소 칸 고르기 (2026-12-11)
+
+사용자 결정(2026-12-11): 플레이어가 손으로 요금을 내는 요금소에서 트럭은 플레이어가 쓸 수 있는 칸으로 갑니다. 지도 자료로 칸을 고르고, 요금소 prefab에 들어가기 전에 그 칸에 닿는 차로로 옮깁니다.
+
+**쓸 수 있는 칸(`usable`)**: `trucks`(소형차 전용 곡선도, 트럭을 막는 교통 규칙도 없는 경로로 닿음)이고 해석 형식이 `BarrierManualTimed`·`BarrierAutomatic`인 칸입니다. 칸 아래 차단기 없이 지나는 트럭 경로(오스트리아 `at_toll`의 GO-box 차로처럼 칸 옆으로 지나는 길)도 지날 수 있는 길로 봅니다.
+
+- 근거: 게임은 소형차 전용 칸(`toll_small`, 곡선 `AllowedVehicles` 소형)과 `escort_only`·`no_trucks`·`buses_only` 칸으로 트럭 AI를 보내지 않습니다. 01:02 주행(2026-12-11)의 두 요금소 모두 activate 누름 0번으로 `player.tollgate.paid`가 나왔습니다. `5ab6c8061e270001`에서는 트럭 자취 옆 칸이 자동(번호 6·7, 2.3·2.7 m)이었고, `5ad6cb8724360001`에서는 자동 칸 1(2.4 m)과 수동 칸 0(2.9 m) 사이로 지났으며 paid 0.7 s 뒤 칸 1이 열리기 시작했습니다. 그래서 어느 칸이 요금을 받았는지는 이 기록으로 가리지 못합니다.
+- 칸의 `rules`에 `escort_only`가 있어도 다른 경로로 막는 규칙 없이 닿으면 `trucks`입니다(`rules`는 그 칸으로 가는 모든 경로의 합).
+- △ 가설(게임 확인 전): 수동 칸이 activate 없이 늘 열리는지, 오스트리아 무차단 차로가 플레이어에게 요금을 받는지(벌금 여부), 발트 국경 칸.
+
+**walker**: 요금소 prefab(곡선 semaphore가 `BarrierManualTimed`·`BarrierAutomatic`로 해석되는 것)에서 walker가 고른 경로가 쓸 수 있는 칸을 지나지도, 차단기 없이 지나지도 않으면
+
+1. 같은 진입 곡선에서 같은 출구로 가는 다른 경로 중 그런 경로가 있으면 그것으로 바꿉니다(막는 규칙 없는 것, 차로 이동 적은 것, 짧은 것 순). stderr `toll booth: curves [...] reach no booth the truck can use, curves [...] do`.
+2. 없고 node에서 들어왔으면 `route_lane_mismatch` event를 `reason: "toll_booth"`로 냅니다. `lanes_ok`는 쓸 수 있는 칸에 닿거나 차단기 없이 지나는 진입 차로 순위, `lane`은 지금 차로, `s`는 prefab 진입점(차로 변경 기한)입니다. 경로가 이미 같은 prefab에서 `route_lane_mismatch`를 냈으면(경로 차로 변경이 먼저) 내지 않습니다. stderr `toll booth: lane rank R reaches no booth the truck can use, lanes [...] reach booths [...]`.
+3. 그런 경로도 차로도 없으면 walker 선택을 그대로 둡니다.
+
+그 밖의 walker 선택(출구, 경로, 다른 prefab)은 바뀌지 않습니다. planner는 이 event를 경로 차로 변경과 같은 형식으로 읽어 "Change lane (route)"로 prefab 앞에서 옮깁니다(planner 코드는 바꾸지 않음). 요금소 prefab 안에서는 차로 변경을 시작하지 않으므로(`NotInBarrierPlaza`) prefab 진입점이 기한입니다.
+
+**지도 전체 조사**(`--toll-stats`, 1.62.3.3): 요금소 prefab 209개(서술자 53종), 진입 node 382곳, 칸 1,436개.
+
+| | 마지막 칸 규칙 | 예전(정확한 칸만) |
+|---|---|---|
+| 쓸 수 있는 칸이 하나 이상인 진입 | 366 | 244 |
+| 트럭 칸이 모두 해석 안 됨(`UseProfile`) | 1 | 123 |
+
+- 칸 형식: 자동·소형 420, 수동·트럭 357, 수동·소형 341, 자동·트럭 315, 해석 안 됨 3(발트 국경 `border_long`).
+- 트럭이 못 쓰는 칸을 막는 규칙: `escort_only` 182, `toll_small` 68, `no_trucks` 4, `buses_only` 2(나머지는 소형차 전용 곡선).
+- 쓸 수 있는 칸이 없는 진입 16곳: 오스트리아 11곳(칸이 모두 `toll_small`, 트럭은 차단기 없는 차로), 발트 국경 5곳(`border_small_road_01_func_balt` prefab 2개의 두 방향, `256e71fc200e0001` node 0: 칸도 무차단 트럭 경로도 없음). 차단기 없는 트럭 경로가 있는 진입은 13곳(오스트리아 11, 슬로베니아 `tollgate_si_01_blkw` 2: 칸도 있음).
+- 서술자 trigger point에 요금 관련 action은 없습니다(`hud_parking`만).
+
+**검증**(cee747a 빌드와 비교, 한 번 실행): 요금소 진입 곡선마다 40 m 뒤(실패하면 15 m 뒤)에서 600 m, 저장 snapshot 27개는 3 km.
+
+- ✔ snapshot 27개: `points`, `end_reason`, event 모두 같음.
+- ✔ 요금소 151 실행(진입 87곳; 나머지는 두 빌드 모두 시작점이 "차로 밖"으로 실패): `points` 151개 모두 같음. 고른 칸 번호가 바뀐 곳 없음. 92개는 같은 `toll_gate` event에 `usable`만 더해짐, 59개는 예전에 해석 안 된 번호(`traffic_light`로 나가던 것)가 이제 `toll_gate` event와 칸 목록으로 나옴(`5ab6c8061e270001`, `ab_toll` 11–19 등 23 prefab). 칸 목록이 있는 123개 중 walker가 고른 칸이 쓸 수 있는 칸인 것이 121개입니다.
+- ✔ 나머지 2개는 `toll_booth` event: `4380fcd887e60001`(`at_0v005`, node 1, 왼쪽 차로: 칸 다섯 모두 `toll_small`, `lanes_ok` [1, 2] = 무차단 트럭 차로), `5a43832be6330001`(`lux_5q001`, node 1, 왼쪽 차로는 소형 칸 3·4에만 닿음, `lanes_ok` [1] = 칸 0–2).
+- 1번(같은 진입 곡선의 다른 경로로 바꾸기)은 이 비교에서 한 번도 일어나지 않았습니다.
+- ✔ 01:02 주행(`20261211-010236-4a1fdefe`) 01:15:20–01:17:30 재생(`apps/replay/replay.py --seed none`, 게임 경로 파일): `5ad6cb8724360001`(`poc_5q001`) 앞에서 트럭은 오른쪽 차로(순위 1)에 있었고 본 차로 파일은 자동 칸 1(`usable`)로 갑니다. 왼쪽 차로 파일(순위 0, 소형 칸 3·4에만 닿음)에는 prefab 진입점(s 881.7)에 `route_lane_mismatch` `lanes_ok` [1], `reason: toll_booth`가 붙었습니다. 트럭이 이미 쓸 수 있는 칸의 차로에 있어 planner의 차로 변경은 없었습니다(`keep lane`).
 
 ### 지도 구역 읽기와 차로 찾기 (2026-10-21 저녁)
 

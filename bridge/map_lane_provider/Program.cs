@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--export-surface" or "--surface-cells" or "--yard-selftest" or "--follow-selftest" or "--force") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--export-surface" or "--surface-cells" or "--yard-selftest" or "--follow-selftest" or "--toll-stats" or "--force") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -46,6 +46,7 @@ try
     if (LaneGraphExport.Handles(options)) return LaneGraphExport.Run(options, game);
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
+    if (TollStats.Handles(options)) return TollStats.Run(options, game);
     if (JunctionDump.Handles(options)) return JunctionDump.Run(options, game);
     if (SpeedLimits.Handles(options)) return SpeedLimits.Run(options, game);
     if (YardExport.Handles(options)) return YardExport.Run(options, game);
@@ -818,10 +819,28 @@ sealed class World : IDisposable
     };
     static SemaphoreType? SlotTypeByName(string name) =>
         !int.TryParse(name, out _) && Enum.TryParse<SemaphoreType>(string.Concat(name.Split('_').Select(w => w.Length == 0 ? w : char.ToUpperInvariant(w[0]) + w[1..])), out var type) && Enum.IsDefined(type) ? type : null;
+    // The game reads a SemaphoreId past the profile's last type slot from that last slot (a one-type
+    // profile types every id; ab_toll's ids 11-19 are barrier_automatic in the game's semaphores).
     public string? ProfileSlotName(string profile, uint id)
     {
         TrafficLightProfile(profile);
-        return profileSlots.TryGetValue(profile, out var slots) && id < slots.Length && slots[id].Length > 0 ? slots[id] : null;
+        return profileSlots.TryGetValue(profile, out var slots) && slots.Length > 0 && slots[Math.Min(id, (uint)slots.Length - 1)] is {Length: > 0} slot ? slot : null;
+    }
+    // The profile's type slots by SemaphoreId ("" where a slot is not given); empty for an unknown profile.
+    public string[] ProfileSlots(string profile) {TrafficLightProfile(profile);return profileSlots.TryGetValue(profile, out var slots) ? slots : [];}
+    // The descriptor semaphore a curve's SemaphoreId names: several locators can share an id (a toll
+    // booth's barrier and its lane light with another profile); a barrier one first, else the first.
+    public TruckLib.Models.Ppd.Semaphore? CurveSemaphore(PrefabDescriptor d, int id)
+    {
+        if (id < 0) return null;
+        TruckLib.Models.Ppd.Semaphore? first = null;
+        foreach (var s in d.Semaphores)
+        {
+            if (s.SemaphoreId != (uint)id) continue;
+            if (IsBarrier(Resolve(s))) return s;
+            first ??= s;
+        }
+        return first;
     }
     // Every slot name in the semaphore profiles (--dump-semaphores).
     public IEnumerable<string> ProfileSlotNames() {TrafficLightProfile("");return profileSlots.Values.SelectMany(s => s).Where(s => s.Length > 0).Distinct().Order();}
@@ -1894,6 +1913,37 @@ sealed class LaneWalker
             }
             return null;
         }
+        // A toll plaza: this lane takes a path to the chosen exit through a booth the player's truck can use
+        // (Usable) or past no barrier at all (a truck lane beside the booths) when it has one; otherwise,
+        // entered from a node, the entry lanes whose paths do (route_lane_mismatch, reason toll_booth)
+        // unless the route already asks this lane to move here. Without such a path the choice stays.
+        RouteGuide.Note? boothNote = null;
+        if (TollPlaza(world, d))
+        {
+            int plazaIn = kIn >= 0 ? kIn : Enumerable.Range(0, n).FirstOrDefault(k => LaneGraph.Paths(view, d.Nodes[k].InputLines.Where(view.Valid).Distinct(), k, exitOf).Any(p => p.curves.Contains(start)), -1);
+            int LaneOf(int c) => Rank(Left(Lane.Flat(view.Point(c, 0)), entryPoint, entryHeading), entryOffsets);
+            var usableBooths = plazaIn < 0 ? [] : PlazaBooths(world, view, plazaIn, best.exit.k, LaneOf).Where(b => Usable(world, b)).ToList();
+            var boothCurves = usableBooths.SelectMany(b => b.Curves).ToHashSet();
+            bool Free(List<int> curves) => !Barred(curves) && curves.All(c => world.CurveSemaphore(d, d.NavCurves[c].SemaphoreId) is not {} s || !World.IsBarrier(world.Resolve(s)));
+            bool Passable(List<int> curves) => curves.Any(boothCurves.Contains) || Free(curves);
+            var freeLanes = node is null ? [] : paths.Where(p => p.exit == best.exit.k && Free(p.curves)).Select(p => LaneOf(p.start)).ToList();
+            if ((boothCurves.Count > 0 || freeLanes.Count > 0 || options.Any(o => o.exit.k == best.exit.k && Free(o.path.curves))) && !Passable(best.path.curves))
+            {
+                var via = options.Where(o => o.exit.k == best.exit.k && Passable(o.path.curves) && Closed(o.path.curves, o.exit.k) is null)
+                    .OrderBy(o => Barred(o.path.curves)).ThenBy(o => o.shift).ThenBy(o => o.path.length).ToList();
+                var lanes = usableBooths.SelectMany(b => b.Lanes).Concat(freeLanes).Distinct().Order().ToArray();
+                if (via.Count > 0)
+                {
+                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: curves [{string.Join(',', best.path.curves)}] reach no booth the truck can use, curves [{string.Join(',', via[0].path.curves)}] do");
+                    best = via[0];
+                }
+                else if (node is not null && note?.Type != "route_lane_mismatch" && early is null)
+                {
+                    boothNote = new("route_lane_mismatch", prefab.Uid, prefab.Nodes[view.MapIndex(best.exit.k)].Uid, lanes, entryRank) {Reason = "toll_booth"};
+                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll booth: lane rank {entryRank} reaches no booth the truck can use, lanes [{string.Join(',', lanes)}] reach booths [{string.Join(',', usableBooths.Select(b => b.Semaphore.SemaphoreId))}]{(freeLanes.Count > 0 ? " or pass no barrier" : "")}");
+                }
+            }
+        }
         var (chosenExit, chosen, _) = best;
         if (options.Select(o => o.exit.k).Distinct().Count() > 1) ++Choices;
         int exitRank = Rank(chosenExit.offsets[chosen.curves[^1]], chosenExit.offsets.Values);
@@ -1901,6 +1951,7 @@ sealed class LaneWalker
         int from = sink.Count;
         if (note is not null) RouteEvents.Add((from, note));
         if (early is not null) RouteEvents.Add((from, early));
+        if (boothNote is not null) RouteEvents.Add((from, boothNote));
         if (steered is not null) Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: {steered}");
         var curveFirst = new int[chosen.curves.Count];
         for (int i = 0; i < chosen.curves.Count; ++i)
@@ -1912,7 +1963,7 @@ sealed class LaneWalker
             // the first curve with it begins (stop line). The path itself continues. The key
             // (prefab, SemaphoreId) is the one the game's semaphores in memory carry (README).
             int id = curve.SemaphoreId;
-            var semaphore = id < 0 ? null : d.Semaphores.FirstOrDefault(s => s.SemaphoreId == (uint)id);
+            var semaphore = world.CurveSemaphore(d, id);
             // A UseProfile semaphore takes its profile slot's type (what the game's semaphore
             // holds); an unresolved slot stays UseProfile and counts as a traffic light.
             var resolved = semaphore is null ? default : world.Resolve(semaphore);
@@ -1996,7 +2047,7 @@ sealed class LaneWalker
             if (index < from || key is null || key.Booths is not null || key.Type is not (nameof(SemaphoreType.BarrierAutomatic) or nameof(SemaphoreType.BarrierManualTimed))) continue;
             var booths = Booths(view, kIn, start, entryPoint, entryHeading, entryOffsets, chosenExit.k, chosen.curves, exitOf, sink, from, index);
             events[e] = (index, type, key with {Booths = (entryRank, booths)});
-            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}"))}");
+            Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}{(b.Usable ? ":usable" : "")}"))}");
         }
         Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg");
         // Every path closed (or the route's): the lane ends at the wall.
@@ -2153,44 +2204,13 @@ sealed class LaneWalker
         List<Vector3> sink, int from, int eventIndex)
     {
         var d = view.D;
-        bool Any(int c) => c >= 0 && c < d.NavCurves.Count;
         // The path started inside the prefab: the node whose curves lead to the start curve.
         if (kIn < 0) kIn = Enumerable.Range(0, view.N).FirstOrDefault(k => LaneGraph.Paths(view, d.Nodes[k].InputLines.Where(view.Valid).Distinct(), k, exitOf).Any(p => p.curves.Contains(start)), -1);
         if (kIn < 0) return [];
-        var exits = new Dictionary<int, int>();
-        for (int k = 0; k < view.N; ++k) foreach (var c in d.Nodes[k].OutputLines.Where(Any)) exits.TryAdd(c, k);
-        var found = new List<List<int>>();
-        void Walk(List<int> path)
-        {
-            if (found.Count > 4096 || path.Count > 48) return;
-            if (exits.TryGetValue(path[^1], out var k)) {if (k == exit) found.Add(path);return;}
-            foreach (var next in d.NavCurves[path[^1]].NextLines.Where(Any).Distinct()) if (!path.Contains(next)) Walk([..path, next]);
-        }
-        foreach (var c in d.Nodes[kIn].InputLines.Where(Any).Distinct()) Walk([c]);
-        static int RankAmong(double value, IEnumerable<double> all) {int count = 0;double last = double.NegativeInfinity;foreach (var v in all.Where(v => v > value + 1).Order()) {if (v > last + 1) ++count;last = v;}return count;}
-        var booths = new List<(Vector2 at, int curve, TruckLib.Models.Ppd.Semaphore semaphore, bool trucks, HashSet<int> lanes, bool taken, HashSet<string> rules)>();
-        foreach (var path in found)
-        {
-            int at = path.FindIndex(c => d.NavCurves[c].SemaphoreId >= 0 && d.Semaphores.FirstOrDefault(s => s.SemaphoreId == (uint)d.NavCurves[c].SemaphoreId) is {} s
-                && world.Resolve(s) is not (SemaphoreType.ModelOnly or SemaphoreType.TrafficLightVirtual));
-            if (at < 0) continue;
-            int curve = path[at];
-            var semaphore = d.Semaphores.First(s => s.SemaphoreId == (uint)d.NavCurves[curve].SemaphoreId);
-            var point = Lane.Flat(view.Point(curve, 0));
-            bool trucks = path.All(c => d.NavCurves[c].AllowedVehicles != AllowedVehicles.SmallVehicles && !TruckBarred(d.NavCurves[c].TrafficRule.ToString()));
-            var rules = path.Select(c => d.NavCurves[c].TrafficRule.ToString()).Where(r => r.Length > 0).ToHashSet();
-            int lane = RankAmong(Left(Lane.Flat(view.Point(path[0], 0)), entryPoint, entryHeading), entryOffsets);
-            int same = booths.FindIndex(b => Vector2.Distance(b.at, point) < 1);
-            if (same < 0) booths.Add((point, curve, semaphore, trucks, [lane], curves.Contains(curve), rules));
-            else
-            {
-                var b = booths[same];b.lanes.Add(lane);b.rules.UnionWith(rules);
-                booths[same] = b with {trucks = b.trucks || trucks, taken = b.taken || curves.Contains(curve)};
-            }
-        }
+        var booths = PlazaBooths(world, view, kIn, exit, c => RankAmong(Left(Lane.Flat(view.Point(c, 0)), entryPoint, entryHeading), entryOffsets));
         var arc = new double[sink.Count - from];
         for (int i = 1; i < arc.Length; ++i) arc[i] = arc[i - 1] + Vector2.Distance(Lane.Flat(sink[from + i - 1]), Lane.Flat(sink[from + i]));
-        return booths.Select(b =>
+        return booths.Select(x => (at: x.At, semaphore: x.Semaphore, trucks: x.Trucks, lanes: x.Lanes, taken: curves.Any(x.Curves.Contains), rules: x.Rules, usable: Usable(world, x))).Select(b =>
         {
             (double along, double lateral, double distance) near = (0, 0, double.PositiveInfinity);
             for (int i = 0; i + 1 < arc.Length; ++i)
@@ -2202,11 +2222,68 @@ sealed class LaneWalker
                 double distance = Vector2.Distance(b.at, a + t * ab);
                 if (distance < near.distance) near = (arc[i] + t * (arc[i + 1] - arc[i]), Left(b.at, a + t * ab, Vector2.Normalize(ab)), distance);
             }
-            return new BoothInfo(b.semaphore.SemaphoreId, world.Resolve(b.semaphore).ToString(), b.trucks, b.lanes.Order().ToArray(), near.along - arc[eventIndex - from], near.lateral, b.taken, b.rules.Order().ToArray());
+            return new BoothInfo(b.semaphore.SemaphoreId, world.Resolve(b.semaphore).ToString(), b.trucks, b.lanes.Order().ToArray(), near.along - arc[eventIndex - from], near.lateral, b.taken, b.rules.Order().ToArray(), b.usable);
         }).OrderByDescending(b => b.Lateral).ToArray();
     }
+    static int RankAmong(double value, IEnumerable<double> all) {int count = 0;double last = double.NegativeInfinity;foreach (var v in all.Where(v => v > value + 1).Order()) {if (v > last + 1) ++count;last = v;}return count;}
+    // A booth of a toll plaza: its semaphore (World.CurveSemaphore), the booth curves (starting within 1 m
+    // of At), whether trucks reach it (see Booths), the entry lanes reaching it and the rules on the way.
+    public sealed record PlazaBooth(TruckLib.Models.Ppd.Semaphore Semaphore, int Curve, HashSet<int> Curves, Vector2 At, bool Trucks, HashSet<int> Lanes, HashSet<string> Rules);
+    // The booths entry node kIn's curves (small-vehicle-only ones too) reach on their paths to exit
+    // (any other node for -1): on each path the first curve with a semaphore that is not model-only or
+    // virtual. laneOf ranks an entry curve from the left; null: by its start among the node's truck entry curves.
+    public static List<PlazaBooth> PlazaBooths(World world, PrefabView view, int kIn, int exit, Func<int, int>? laneOf = null)
+    {
+        var d = view.D;
+        bool Any(int c) => c >= 0 && c < d.NavCurves.Count;
+        var exits = new Dictionary<int, int>();
+        for (int k = 0; k < view.N; ++k) foreach (var c in d.Nodes[k].OutputLines.Where(Any)) exits.TryAdd(c, k);
+        var found = new List<List<int>>();
+        void Walk(List<int> path)
+        {
+            if (found.Count > 4096 || path.Count > 48) return;
+            if (exits.TryGetValue(path[^1], out var k)) {if (exit >= 0 ? k == exit : k != kIn) found.Add(path);return;}
+            foreach (var next in d.NavCurves[path[^1]].NextLines.Where(Any).Distinct()) if (!path.Contains(next)) Walk([..path, next]);
+        }
+        var entries = d.Nodes[kIn].InputLines.Where(Any).Distinct().ToArray();
+        foreach (var c in entries) Walk([c]);
+        if (laneOf is null)
+        {
+            var truck = entries.Where(view.Valid).DefaultIfEmpty(entries.FirstOrDefault(-1)).Where(c => c >= 0).ToArray();
+            if (truck.Length == 0) return [];
+            var o = Lane.Flat(view.Point(truck[0], 0));var h = view.Direction(truck[0], 0);
+            double Side(int c) => Vector2.Dot(Lane.Flat(view.Point(c, 0)) - o, new Vector2(-h.Y, h.X));
+            var offsets = truck.Select(Side).ToArray();
+            laneOf = c => RankAmong(Side(c), offsets);
+        }
+        var booths = new List<PlazaBooth>();
+        foreach (var path in found)
+        {
+            int at = path.FindIndex(c => world.CurveSemaphore(d, d.NavCurves[c].SemaphoreId) is {} s && world.Resolve(s) is not (SemaphoreType.ModelOnly or SemaphoreType.TrafficLightVirtual));
+            if (at < 0) continue;
+            int curve = path[at];
+            var semaphore = world.CurveSemaphore(d, d.NavCurves[curve].SemaphoreId)!;
+            var point = Lane.Flat(view.Point(curve, 0));
+            bool trucks = path.All(c => d.NavCurves[c].AllowedVehicles != AllowedVehicles.SmallVehicles && !TruckBarred(d.NavCurves[c].TrafficRule.ToString()));
+            var rules = path.Select(c => d.NavCurves[c].TrafficRule.ToString()).Where(r => r.Length > 0).ToHashSet();
+            int lane = laneOf(path[0]);
+            int same = booths.FindIndex(b => Vector2.Distance(b.At, point) < 1);
+            if (same < 0) booths.Add(new(semaphore, curve, [curve], point, trucks, [lane], rules));
+            else
+            {
+                var b = booths[same];b.Lanes.Add(lane);b.Rules.UnionWith(rules);b.Curves.Add(curve);
+                if (trucks && !b.Trucks) booths[same] = b with {Trucks = true};
+            }
+        }
+        return booths;
+    }
+    // A booth the player's truck can use: trucks reach it and its barrier is a manual or automatic toll barrier.
+    public static bool Usable(World world, PlazaBooth b) => b.Trucks && world.Resolve(b.Semaphore) is SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierAutomatic;
+    // Whether the prefab has a toll barrier on a curve (before listing its booths).
+    static bool TollPlaza(World world, PrefabDescriptor d) =>
+        d.NavCurves.Any(c => world.CurveSemaphore(d, c.SemaphoreId) is {} s && world.Resolve(s) is SemaphoreType.BarrierManualTimed or SemaphoreType.BarrierAutomatic);
     // Curve traffic rules that keep trucks off a curve (their /def/world/traffic_rules.sii access lists).
-    static bool TruckBarred(string rule) => rule is "toll_small" or "no_trucks" or "escort_only" or "buses_only" or "rail_tram";
+    public static bool TruckBarred(string rule) => rule is "toll_small" or "no_trucks" or "escort_only" or "buses_only" or "rail_tram";
     bool? PassThrough(Prefab prefab, INode node, List<Vector3> sink)
     {
         // Travel direction and its right side in SCS (forward -Z, right +X).
@@ -2837,7 +2914,7 @@ sealed class RollingLane
         var o = new Dictionary<string, object?> {["type"] = e.Type, ["s"] = e.S, ["prefab"] = k.Prefab.ToString("x"), ["semaphore"] = k.SemaphoreId, ["semaphore_type"] = k.Type, ["descriptor_type"] = k.DescriptorType, ["profile"] = k.Profile};
         if (k.LocatorOffset is double so) o["s_locator"] = e.S + so;
         o["lane"] = b.Lane;
-        o["booths"] = b.List.Select(x => new {semaphore = x.Semaphore, semaphore_type = x.Type, trucks = x.Trucks, rules = x.Rules, lanes = x.Lanes, s = Math.Round(e.S + x.Along, 2), offset_m = Math.Round(x.Lateral, 2), taken = x.Taken});
+        o["booths"] = b.List.Select(x => new {semaphore = x.Semaphore, semaphore_type = x.Type, trucks = x.Trucks, rules = x.Rules, lanes = x.Lanes, s = Math.Round(e.S + x.Along, 2), offset_m = Math.Round(x.Lateral, 2), taken = x.Taken, usable = x.Usable});
         return o;
     }
     // The no-lane file (no points, no lane_width_m); why: LaneLoss's state.
@@ -2953,7 +3030,7 @@ static class Audit
 // Locators: the semaphore's locators (SCS world position, -Z axis on the ROS plane); LocatorOffset/LocatorLateral:
 // where the nearest one projects onto the path, along it from the event and beside it (m).
 // A toll booth (LaneWalker.Booths): Along is the arc length from the event's point, Lateral left +.
-sealed record BoothInfo(uint Semaphore, string Type, bool Trucks, int[] Lanes, double Along, double Lateral, bool Taken, string[] Rules);
+sealed record BoothInfo(uint Semaphore, string Type, bool Trucks, int[] Lanes, double Along, double Lateral, bool Taken, string[] Rules, bool Usable);
 
 // A lane note of the walker: "lanes" (rank from the left, lane count of the direction) or
 // "lane_end" (Merge: "left", "right", or null for a lane that ends without one to merge into).

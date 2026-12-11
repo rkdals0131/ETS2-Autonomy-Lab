@@ -19,7 +19,7 @@ import numpy as np
 
 import audit_lib as al
 
-CACHE_VERSION = 7
+CACHE_VERSION = 8
 
 VEHICLE = "/ets2/vehicle/state"
 POSE = "/ets2/ground_truth/ego/pose"
@@ -46,6 +46,7 @@ PLANNER_DEBUG = "/ets2/planning/debug"
 ROUTE = "/ets2/map/route"
 OCCUPANCY = "/ets2/perception/occupancy"
 LANE_FILE = "/ets2/map/lane_file/main"
+DRIVE_COMMAND = "/ets2/drive/command"
 
 ASSIST_FIELDS = ("lcc_state", "acc_active", "lane_path_id", "lane_s_m", "lane_remaining_m", "lateral_offset_m",
                  "heading_error_rad", "merge_offset_m", "merge_heading_rad", "lane_curvature", "lane_source",
@@ -154,10 +155,12 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
     decoders = {}
     g = {name: _Group() for name in ("vehicle", "pose", "trailer", "actuation", "drive", "powertrain", "assist",
                                      "behavior", "stop", "turn_signal", "activate", "policy", "diag", "imu",
-                                     "yard", "game_event", "status", "trailer_wear", "pdebug", "route", "lane_file")}
+                                     "yard", "game_event", "status", "trailer_wear", "pdebug", "route", "lane_file",
+                                     "command")}
     traffic, semaphores, lane = _Ragged(), _Ragged(), _Ragged()
     route_line, obstacle_cells = _Ragged(), _Ragged()
     last_trailer_wear = None
+    last_presses = None
     grid = None  # the latest occupancy grid, undecoded: (decoder key, schema, raw bytes, t)
     times, sizes, types = {}, {}, {}
     last_traffic = last_sema = -1e18
@@ -196,7 +199,7 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
                 continue
             elif topic not in (VEHICLE, POSE, TRAILER, ACTUATION, DRIVE_STATE, POWERTRAIN, ASSIST, BEHAVIOR, STOP,
                                TURN_SIGNAL, ACTIVATE, POLICY, LANE, DIAGNOSTICS, IMU, YARD_STATUS, GAME_EVENTS,
-                               STATUS, TRAILERS, PLANNER_DEBUG, ROUTE, LANE_FILE):
+                               STATUS, TRAILERS, PLANNER_DEBUG, ROUTE, LANE_FILE, DRIVE_COMMAND):
                 continue
             key = channel.id
             if key not in decoders:
@@ -323,6 +326,11 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
                 row, line = r
                 g["route"].add(t=t, **row)
                 route_line.add(t, x=[p[0] for p in line], y=[p[1] for p in line])
+            elif topic == DRIVE_COMMAND:
+                # The toll payment presses the relay passes on (a row only when the count changes).
+                if last_presses != m.activate_presses:
+                    g["command"].add(t=t, activate_presses=float(m.activate_presses))
+                    last_presses = m.activate_presses
             elif topic == LANE_FILE:
                 row = al.lane_file_row(m.data)
                 if row is not None:
@@ -344,8 +352,11 @@ def read_bag(path, traffic_dt_s=0.1, semaphore_dt_s=0.5, progress=None):
             elif topic == SEMAPHORES:
                 if not m.available:
                     continue
+                n = len(m.number)
+                type_raw = list(m.type_raw)
                 semaphores.add(t, prefab_uid=list(m.prefab_uid), number=list(m.number), kind=list(m.kind),
-                               x=list(m.x), y=list(m.y), state=list(m.state), time_remaining=list(m.time_remaining_s))
+                               x=list(m.x), y=list(m.y), state=list(m.state), time_remaining=list(m.time_remaining_s),
+                               type_raw=type_raw if len(type_raw) == n else [math.nan] * n)
             elif topic == LANE:
                 lane.add(t, x=[p.pose.position.x for p in m.poses], y=[p.pose.position.y for p in m.poses])
     out = {}

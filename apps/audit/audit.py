@@ -28,6 +28,7 @@ import audit_detect as dt  # noqa: E402
 import audit_disengage as dg  # noqa: E402
 import audit_link as lk  # noqa: E402
 import audit_report as rp  # noqa: E402
+import audit_toll as at  # noqa: E402
 
 
 def find_bag(recording):
@@ -203,6 +204,8 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
     cam_rows, n_frames, cam_note = cam.sheets(sig, logs, bag, out / "cameras")
     print(f"camera sheets: {len(cam_rows)} sheets, {n_frames} frames in {time.time() - t_cam:.1f} s")
     raw = {"where": where, "cameras": cam_rows, "frames": n_frames, "note": cam_note}
+    tolls = at.plazas(sig, logs)
+    print(f"toll plazas passed: {len(tolls)}")
     st = rp.stats(sig, logs, sessions)
     st["outside_disengagements"], st["outside_anomalies"], st["yard_left_out"] = outside_dis, outside, len(in_yard)
     yard_rows = [dg.yard_summary(sig, logs, s, an, in_yard) for s in sessions if s.get("yard")]
@@ -211,7 +214,7 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
             "start": sig.start, "end": sig.end, "chunks": sig.meta.get("chunks"),
             "traffic_entries_mean": sig.meta.get("traffic_entries_mean"), "traffic_entries_max": sig.meta.get("traffic_entries_max")}
     (out / "summary.md").write_text(rp.summary_md(name, info, st, ranked, contexts, rows, mb_min, file_mb_min, yards=yard_rows,
-                                                   raw=raw),
+                                                   raw=raw, tolls=at.markdown(tolls)),
                                     encoding="utf-8", newline="\n")
     (out / "anomalies.csv").write_text(rp.csv_text(ranked, sig.start), encoding="utf-8-sig", newline="\n")
     summary = {"recording": name, "stats": st, "mb_per_min": mb_min, "file_mb_per_min": file_mb_min,
@@ -222,7 +225,8 @@ def run(recording, logs_dir=None, out=None, replay=None, use_cache=True, figures
                "yard": [{"start": al.clock_text(y["start"]), "end": al.clock_text(y["end"]), "task": y["task"], "target": y["target"],
                          "duration_s": y["duration_s"], "distance_m": y["distance_m"], "reverse_s": y["reverse_s"],
                          "park_dist_m": y["park_dist_m"], "park_yaw_deg": y["park_yaw_deg"], "outcome": y["reason"],
-                         "detail": y["detail"], "left_out": y["left_out"]} for y in yard_rows]}
+                         "detail": y["detail"], "left_out": y["left_out"]} for y in yard_rows],
+               "toll_plazas": [{**p, "t0": al.clock_text(p["t0"]), "t1": al.clock_text(p["t1"])} for p in tolls]}
     (out / "stats.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False, default=_json), encoding="utf-8", newline="\n")
     print(f"{len(ranked)} anomalies, {len(contexts)} disengagements -> {out}")
     return ranked, contexts, st
