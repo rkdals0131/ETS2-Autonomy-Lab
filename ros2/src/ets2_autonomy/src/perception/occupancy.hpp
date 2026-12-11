@@ -5,6 +5,11 @@
 // - Ground: the lowest return in 2 m tiles, taken over the tiles within ground_tiles around
 //   each (no plane assumed, so slopes and crests stay ground: a point is at most 4 m from the
 //   window's far edge, 0.32 m at 8 %, 0.4 m at 10 %; two tiles would be 0.48 m at 8 %).
+// - A hole beside the road (the gap at a toll booth island's curb: returns up to 0.94 m below the
+//   road) would lift the road around it by its depth. With the truck's road plane given
+//   (analyze's road), a window whose lowest tile lies more than ground_band below that plane takes the
+//   level ground_support_tiles of its tiles reach (their lowest within ground_band of it) instead;
+//   ground beside a vehicle or a railing lies on the plane and keeps the lowest.
 // - A return min_height..max_height above that ground is an obstacle point (max_height: the rig's
 //   4.0 m plus a margin; bridges and gantries above), within ground_band of it observed road.
 // - Points on the truck and its trailer are dropped; an obstacle point inside one of the objects (a GT
@@ -151,6 +156,7 @@ inline std::vector<Station> sweep(const std::vector<std::array<double,2>>& path,
 struct Params {
     double behind=20,ahead=100,side=20,cell=.5;   // grid extent (m) and cell size
     double tile=2;int ground_tiles=1;              // ground tiles and the window around each
+    int ground_support_tiles=3;                    // of the window's 9: a hole fills up to 2
     double min_height=.5,max_height=4.2,ground_band=.3;
     double own_margin=.4,object_margin=.6;
     // A column standing on the ground: its lowest return at most this high (posts, trunks, an arm across the
@@ -181,11 +187,20 @@ struct Result {
     double blocked_m=std::numeric_limits<double>::infinity();      // the first blocked stretch (the header)
 };
 
+// The road under the truck: the plane through base_link (on the road between the drive wheels) normal to
+// its up axis (nx, ny, nz).
+struct RoadPlane {
+    double x,y,z,nx,ny,nz;
+    double height_at(double px,double py) const {return z-(nx*(px-x)+ny*(py-y))/nz;}
+};
+
 // ego: the truck's position and heading (base_link); own: its footprints (rig_boxes); body: the swept
-// body (sweep) and front_m, the front bumper ahead of base_link.
+// body (sweep) and front_m, the front bumper ahead of base_link; road: the truck's road plane (none: the
+// ground is the window's lowest return everywhere).
 inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y,double ego_yaw,
                       const std::vector<Box>& objects,const std::vector<Box>& own,
-                      const std::vector<Station>& body,double front_m,const Params& p={}) {
+                      const std::vector<Station>& body,double front_m,const Params& p={},
+                      const std::optional<RoadPlane>& road=std::nullopt) {
     Result r;
     r.cell=p.cell;r.yaw=ego_yaw;
     r.nx=int(std::lround((p.behind+p.ahead)/p.cell));r.ny=int(std::lround(2*p.side/p.cell));
@@ -210,10 +225,22 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
         kept.push_back({q,u,v,ti,tj,0});
     }
     std::vector<double> ground(lowest.size(),inf);
+    const size_t support=size_t(std::max(1,p.ground_support_tiles));
+    std::vector<double> window;
     for(int i=0;i<tx;++i) for(int j=0;j<ty;++j) {
-        double g=inf;
+        window.clear();
         for(int a=std::max(0,i-p.ground_tiles);a<=std::min(tx-1,i+p.ground_tiles);++a)
-            for(int b=std::max(0,j-p.ground_tiles);b<=std::min(ty-1,j+p.ground_tiles);++b) g=std::min(g,lowest[size_t(a)*ty+b]);
+            for(int b=std::max(0,j-p.ground_tiles);b<=std::min(ty-1,j+p.ground_tiles);++b)
+                if(std::isfinite(lowest[size_t(a)*ty+b])) window.push_back(lowest[size_t(a)*ty+b]);
+        if(window.empty()) continue;
+        double g=*std::min_element(window.begin(),window.end());
+        if(road && window.size()>=support) {
+            const double u=(i+.5)*p.tile-p.behind,v=(j+.5)*p.tile-p.side;
+            if(g<road->height_at(ego_x+u*c-v*s,ego_y+u*s+v*c)-p.ground_band) {
+                std::nth_element(window.begin(),window.begin()+std::ptrdiff_t(support-1),window.end());
+                g=std::max(g,window[support-1]-p.ground_band);
+            }
+        }
         ground[size_t(i)*ty+j]=g;
     }
     const auto index=[&](double u,double v)->std::optional<size_t> {
