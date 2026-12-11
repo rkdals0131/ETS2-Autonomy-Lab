@@ -155,6 +155,63 @@ TEST(CurveLead,EarlyCurveOnTheSetSpeedRamp) {
     EXPECT_LE(b.peak,1.3);std::printf("brisk: peak %.2f worst %.2f, curve lead %s\n",b.peak,b.worst,b.given?"given":"not given");
 }
 
+// The 2026-12-11 drive (bag 20261211-010236-4a1fdefe, brisk, 24 t with a trailer), MPPI driving: two junction
+// approaches where the curve lead (the junction's span speed) was given while MPPI asked for about a third of
+// the braking its own speed reference needed, and the ACC went to its emergency at 01:19:07 (5.0 m/s^2) and
+// 01:20:37. From the frame the curve lead was given: the speed, the junction's distance and span speed, and
+// MPPI's request every 0.3 s from its log (the last one held). Without the curve lead's floor the ACC goes
+// to its emergency as on the drive; with it, it does not.
+namespace {
+struct Approach {double v,distance,span;std::vector<double> mppi;};
+struct ApproachRun {bool emergency=false;double peak=0,at_span=NAN;};
+ApproachRun approach(const Approach& rec,bool with_floor) {
+    DrivingParameters p;
+    const auto style=driving_style::brisk;
+    const double th=p.following_time_s,dt=.02;
+    double v=rec.v,s=0,a=0;
+    AccMpc acc;curve_lead::Gate gate;ApproachRun r;
+    const auto input=[&](double set_speed) {
+        AccMpc::Input in;
+        in.enable=true;in.set_speed_mps=set_speed;in.time_gap_s=th;in.ego_speed_mps=v;in.ego_accel_mps2=a;
+        in.engine_rpm=1200;in.gear=12;in.accel_max_mps2=style.accel_mps2;in.set_speed_down_mps2=style.set_speed_down_mps2;
+        return in;
+    };
+    int k=0;
+    for(;k<3*50;++k) acc.update(input(v),k*dt);
+    const int first=k;
+    for(;s<rec.distance && k<first+60*50;++k) {
+        const double d=rec.distance-s;
+        auto in=input(std::sqrt(rec.span*rec.span+2*style.curve_deceleration_mps2*std::max(0.0,d-p.curve_early_s*rec.span)));
+        const auto lead=curve_lead::choose({{d,rec.span}},style.curve_braking_mps2,th,p.curve_early_s);
+        if(gate.update(lead,v)) {in.lead_valid=true;in.lead_gap_m=lead.gap;in.lead_speed_mps=lead.speed;in.lead_accel_mps2=0;}
+        if(acc.output().mode!=AccMpc::Emergency) {
+            const size_t i=std::min(rec.mppi.size()-1,size_t((k-first)*dt/.3));
+            in.accel_request_mps2=rec.mppi[i];
+            const double f=gate.on?curve_lead::request_floor(lead,v,p.curve_early_s,AccMpc::comfort_decel_mps2):NAN;
+            if(with_floor && f<in.accel_request_mps2) in.accel_request_mps2=f;
+        }
+        const auto& out=acc.update(in,k*dt);
+        r.emergency|=out.mode==AccMpc::Emergency;
+        a+=(out.a_des_mps2-a)*dt/.4;v=std::max(0.0,v+a*dt);s+=v*dt;r.peak=std::max(r.peak,-a);
+    }
+    r.at_span=v;
+    return r;
+}
+} // namespace
+
+TEST(CurveLead,RecordedJunctionApproachUnderMppi) {
+    const Approach first{19.91,141.6,6.38,{-.531,-.637,-.725,-.635,-.598,-.664,-.564,-.515,-.493,-.540,-.436,-.461,-.547,-.203,-.207,-.307,-.351,-.430,-.417,-.347,-.406}};
+    const Approach second{16.35,85.8,6.32,{-.363,-.286,-.343,-.339,-.391,-.368,-.298,-.336,-.360,-.262,-.379,-.376,-.396,-.483,-.502}};
+    for(const auto& rec:{first,second}) {
+        const auto without=approach(rec,false),with=approach(rec,true);
+        EXPECT_TRUE(without.emergency);
+        EXPECT_FALSE(with.emergency);
+        std::printf("%.2f m/s, %.1f m to %.2f m/s: MPPI's request alone: emergency %d, peak %.2f m/s^2, %.2f m/s at the span; "
+                    "with the floor: emergency %d, peak %.2f m/s^2, %.2f m/s at the span\n",rec.v,rec.distance,rec.span,
+                    without.emergency,without.peak,without.at_span,with.emergency,with.peak,with.at_span);
+    }
+}
+
 // The style at the rig's mass: as named up to 30 t, halfway at 37 t, the relaxed values from 44 t with the
 // curve decelerations at 44 t / m of them (a 88 t rig: half); an unknown mass as 44 t.
 TEST(DrivingStyle,MassBlend) {

@@ -42,6 +42,17 @@ inline Lead choose(const std::vector<Point>& points,double braking_mps2,double t
     return best;
 }
 
+inline double brake_need(const Lead& lead,double v,double early_s) {
+    if(!lead.found() || !(v>lead.speed)) return 0;
+    const double room=lead.distance-early_s*lead.speed;
+    return room>0?(v*v-lead.speed*lead.speed)/(2*room):0;
+}
+
+inline double request_floor(const Lead& lead,double v,double early_s,double limit_mps2) {
+    const double need=brake_need(lead,v,early_s);
+    return need>0?-std::min(need,limit_mps2):NAN;
+}
+
 struct Gate {
     double margin_mps=.3,hysteresis_mps=.5;
     bool on=false;
