@@ -136,9 +136,9 @@ def raw_md(raw):
     return L
 
 
-def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min, per_kind=6, yards=(), raw=None):
+def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min, per_kind=6, yards=(), raw=None, tolls=()):
     """summary.md: the drive, the statistics, the whole-drive raw material (raw: where pages, camera sheets),
-    the yard-mode sessions, every disengagement with its estimated reason, the anomalies by severity (each
+    the yard-mode sessions, the toll plazas passed (tolls: audit_toll.markdown lines), every disengagement with its estimated reason, the anomalies by severity (each
     kind's first per_kind items, the rest counted), counts per kind, the recording's size per topic."""
     L = [f"# 주행 기록 감사: {name}", ""]
     L.append(f"- 기록: `{info['bag']}`")
@@ -176,6 +176,7 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
             for line in dg.yard_text(y):
                 L.append(f"- {_md(line)}")
             L.append("")
+    L += list(tolls)
     L.append("## 해제마다 추정 원인")
     L.append("")
     if not contexts:

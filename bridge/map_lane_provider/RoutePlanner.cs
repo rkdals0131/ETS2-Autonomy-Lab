@@ -404,6 +404,8 @@ sealed class RouteGuide
     {
         // route_lane_mismatch: metres from the prefab's entry along the lane to where it parts from the route's lanes.
         public double? Leave {get; init;}
+        // route_lane_mismatch for a toll plaza's booths rather than the route: "toll_booth" (LaneWalker.Usable).
+        public string? Reason {get; init;}
     }
     readonly string file;
     Dictionary<(ulong prefab, ulong entry), ulong> exits = new();
@@ -501,9 +503,13 @@ sealed class RouteGuide
     }
     // The route's last road or prefab is this item (its goal lies in it or at the node the route leaves it by).
     public bool EndsIn(ulong uid) => Last is {} l && l.Uid == uid;
-    public static object Event(Note note, double s) => note.Leave is double leave
-        ? new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane, leave_s = Math.Round(s + leave, 2)}
-        : new {type = note.Type, s, prefab = note.Prefab.ToString("x"), exit_node = note.Exit.ToString("x"), lanes_ok = note.LanesOk, lane = note.Lane};
+    public static object Event(Note note, double s)
+    {
+        var e = new Dictionary<string, object> {["type"] = note.Type, ["s"] = s, ["prefab"] = note.Prefab.ToString("x"), ["exit_node"] = note.Exit.ToString("x"), ["lanes_ok"] = note.LanesOk, ["lane"] = note.Lane};
+        if (note.Leave is double leave) e["leave_s"] = Math.Round(s + leave, 2);
+        if (note.Reason is string reason) e["reason"] = reason;
+        return e;
+    }
     // Status line with the route fields appended; unchanged without --route.
     public static string Status(World world, RollingLane? lane, string json)
     {

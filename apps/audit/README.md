@@ -23,7 +23,7 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv-cuda`)가 필요합�
 
 | 파일 | 내용 |
 |---|---|
-| `summary.md` | 머리말(거리, 어시스트가 켜진 거리·시간의 비율, 해제 수, 켜진 1 km당 운전자 개입, 기록 구간 밖이라 뺀 해제·항목 수, 야드 모드 수), 야드 모드 세션마다 요약, 해제마다 추정 원인(확신, 다른 가능성, 앞뒤 맥락, 관련 로그 줄, 그림), 심각도 순 목록(종류별로 근거가 큰 것 6개, 나머지는 개수), 종류별 개수, 토픽별 기록 크기 |
+| `summary.md` | 머리말(거리, 어시스트가 켜진 거리·시간의 비율, 해제 수, 켜진 1 km당 운전자 개입, 기록 구간 밖이라 뺀 해제·항목 수, 야드 모드 수), 야드 모드 세션마다 요약, 지난 요금소마다 원시 자료(아래 "요금소"), 해제마다 추정 원인(확신, 다른 가능성, 앞뒤 맥락, 관련 로그 줄, 그림), 심각도 순 목록(종류별로 근거가 큰 것 6개, 나머지는 개수), 종류별 개수, 토픽별 기록 크기 |
 | `anomalies.csv` | 모든 항목: 순위, 심각도, 종류, 시작·끝 시각(한국 시각, 기록 시작부터 s), 위치(ROS world x, y), 무엇, 근거 숫자, 추정 원인, 확신, 그림, 관련 로그 줄. UTF-8(BOM) |
 | `figures/*.png` | 해제(일시정지 빼고) 전부와 심각도 1–2 상위 항목: 왼쪽은 지도(그때 따르던 차로, 트럭 경로 이전·이후, 그때의 교통 상자, 트럭·트레일러 외곽), 오른쪽은 시간에 따른 속도(제한, ACC 목표), 차로 옆 오프셋, 방향 오차, 운전자 입력. 회색 띠는 어시스트가 켜진 때 |
 | `where/where-NN-HHMMSS.png` | 어디를 달렸나: 기록 전체를 10분 쪽으로(아래 "어디를 달렸나와 카메라") |
@@ -46,9 +46,10 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv-cuda`)가 필요합�
 | `audit_report.py` | 통계, 순위, `summary.md`, CSV |
 | `audit_plots.py` | 그림(matplotlib Agg, 맑은 고딕) |
 | `audit_where.py` | 어디를 달렸나 그림: 옆 오프셋, provider의 차로 밖 거리, 트럭 자리의 GT 교통 방향, 반대 방향 차량이 지난 쪽 |
+| `audit_toll.py` | 지난 요금소: provider 칸, 게임 차단기 상태, 결제 누름과 게임 event(아래 "요금소") |
 | `audit_camera.py` | 카메라 접촉 인화: 프레임 고르기, 머리줄, 장 쓰기(Pillow). 고른 메시지만 `audit_bag.read_frames`로 읽음 |
 
-읽는 토픽: `/ets2/vehicle/{state,powertrain,actuation}`, `/ets2/ground_truth/{ego/pose,trailer/pose,traffic,semaphores}`, `/ets2/drive/{state,assist,lane}`, `/ets2/planning/{behavior,stop,turn_signal,activate,policy,yard_status}`, `/ets2/map/lane_file/main`(provider의 `lane_lost`·`no_lane` 거리), `/ets2/game/events`, `/ets2/imu/data_raw`, `/diagnostics`, 그리고 모든 토픽의 기록 시각·크기. 카메라 `/ets2/camera/{C_RL,C_FW,C_RR}/preview/image/compressed`는 캐시에 넣지 않고 접촉 인화에 고른 메시지만 매번 bag에서 읽습니다. 없는 토픽은 그 탐지기만 건너뜁니다(첫 주행에는 `stop`·`trailer/pose`·`policy`가 없음). 로그: `drive.log`, `follow.log`, `planner.log`, `disengage.jsonl`, `relay.log`, `param.log`.
+읽는 토픽: `/ets2/vehicle/{state,powertrain,actuation}`, `/ets2/ground_truth/{ego/pose,trailer/pose,traffic,semaphores}`, `/ets2/drive/{state,assist,lane,command}`(command는 `activate_presses`만), `/ets2/planning/{behavior,stop,turn_signal,activate,policy,yard_status}`, `/ets2/map/lane_file/main`(provider의 `lane_lost`·`no_lane` 거리), `/ets2/game/events`, `/ets2/imu/data_raw`, `/diagnostics`, 그리고 모든 토픽의 기록 시각·크기. 카메라 `/ets2/camera/{C_RL,C_FW,C_RR}/preview/image/compressed`는 캐시에 넣지 않고 접촉 인화에 고른 메시지만 매번 bag에서 읽습니다. 없는 토픽은 그 탐지기만 건너뜁니다(첫 주행에는 `stop`·`trailer/pose`·`policy`가 없음). 로그: `drive.log`, `follow.log`, `planner.log`, `disengage.jsonl`, `relay.log`, `param.log`.
 
 ## 기록 구간과 야드 모드
 
@@ -71,6 +72,15 @@ bag 읽기는 `mcap`·`mcap-ros2-support`(`apps/learn/.venv-cuda`)가 필요합�
 **카메라 `cameras/sNNN.jpg`**: 앞 카메라(`C_FW`) 프레임을 차례로 보며, 마지막으로 고른 프레임에서 트럭이 60 m 움직였거나 20° 돌았거나 15 s 지났으면 고릅니다(서 있을 때는 카메라도 드물게 기록됩니다). 왼쪽(`C_RL`)·오른쪽(`C_RR`)은 그 시각에 가장 가까운 프레임(1.5 s 안, 없으면 검은 칸)입니다. 기록 전체(어시스트가 꺼진 때 포함)를 덮고, 한 장에 2열 × 8행. 칸마다 머리줄: 앞 프레임 시각, 속도/게임 제한 km/h, 누가 몰았나, `off` 옆 오프셋 m(위 1과 같은 값), `blink` 켜진 깜빡이, `LC req`·`act` 차선 변경 요청·진행 쪽(`/ets2/drive/assist` `lane_change_request`·`lane_change_active`). `driver`·`off`는 빨간 글씨입니다. 고른 메시지가 든 bag chunk만 읽고(요약의 chunk 색인), JPEG는 칸 크기로 줄여 디코드합니다(`draft`).
 
 시간: 02:36 주행(45분, bag 3.3 GB, 카메라마다 약 2 Hz)에서 어디를 달렸나 3.5–3.8 s(5쪽), 카메라 7.7–9.2 s(프레임 607개, 38장)로, 캐시가 있는 감사 전체 38 s 중 약 13 s입니다.
+
+## 요금소 (`audit_toll.py`)
+
+어느 칸이 플레이어 트럭에 열리는지 사람이 읽는 원시 자료입니다. 판정·문턱을 내지 않고 `anomalies.csv`에 종류를 더하지 않습니다. `summary.md`의 "요금소" 절과 `stats.json`의 `toll_plazas`에 지난 요금소마다 적습니다.
+
+- **요금소와 지난 때**: GT 신호 목록(`/ets2/ground_truth/semaphores`)의 차단기 중 게임 형식(`type_raw`)이 5(`BarrierManualTimed`)·10(`BarrierAutomatic`)인 것이 있는 prefab, 또는 follow.log가 "toll plaza"라고 적은 prefab입니다. 캐시 판 8 전의 기록에는 형식이 없어 모든 차단기를 봅니다(철도 건널목도 나옴). 트럭 GT 위치가 그 차단기 중 하나에서 40 m 안에 든 때가 한 번 지남이고, 30 s 넘게 떨어지면 따로 셉니다.
+- **칸마다**: provider 줄 그대로(그 prefab의 마지막 "toll plaza" 줄: `번호:형식:trucks|small:[진입 차로]:옆 거리[:taken][:usable]`), 칸 때문에 낸 차선 변경("toll booth:" 줄).
+- **게임 쪽**: 트럭 자취에서 8 m 안의 차단기마다 번호·형식·가장 가까운 거리와 그 시각, 지나기 20 s 전부터 10 s 뒤까지의 상태 바뀜(0.5 s 표본).
+- **결제**: `/ets2/drive/command`의 `activate_presses`(바뀔 때만), planner의 `/ets2/planning/activate`, 게임 event `player.tollgate.paid`·`player.fined`(지나기 30 s 전부터 30 s 뒤까지), 구간 최저 속도.
 
 ## 무엇을 어떤 기준으로 찾는가
 
