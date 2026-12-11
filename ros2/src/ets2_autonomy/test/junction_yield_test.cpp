@@ -677,6 +677,25 @@ TEST(JunctionYield,BridgesAnApproachThatEndsBeforeTheConflictPoint) {
     d=decide(w);EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"clear");
 }
 
+TEST(JunctionYield,ACircleFlowComingRoundAlongTheTrucksLaneIsNoLead) {
+    // A roundabout's circle flow: its approach runs along the truck's lane past the merge point (x 130 to 160),
+    // round (160, -30), (100, -30) and back to the point (115, 0): 30 + 30 + 60 + 33.54 = 153.54 m.
+    std::vector<std::array<double,2>> round=line(130,0,160,0);
+    for(const auto& piece:{line(160,0,160,-30),line(160,-30,100,-30),line(100,-30,115,0)}) round.insert(round.end(),piece.begin()+1,piece.end());
+    auto w=merge_world(40,round);
+    // At (145, 0) going +x at 15 m/s: in the truck's lane 30 m past the point, and 138.54 m before it along the flow.
+    // Its front reaches the zone in (138.54 - 5.25 - 2.25) / 15 = 8.74 s, its rear leaves it at (138.54 + 7.5) / 15 =
+    // 9.74 s; the truck is there 6.375-9.525 s (the world's), margin 2 s: they overlap.
+    w.objects={{9,145,0,0,15,4.5,2}};
+    auto s=overlap_rule();s.merge_follow=false;
+    const auto d=planning::junction_yield(w,s,{});
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.vehicle,9u);
+    EXPECT_NEAR(d.theirs_in,(153.541-15-7.5)/15,.01);EXPECT_NEAR(d.theirs_out,(153.541-15+7.5)/15,.01);
+    // 3 m past the point (on the flow line's way on along the truck's lane): the truck's lead.
+    w.objects={{9,118,0,0,15,4.5,2}};
+    EXPECT_FALSE(planning::junction_yield(w,s,{}).stop);
+}
+
 TEST(JunctionYield,ExtendsAShortApproachBack) {
     // The crossing flow's approach only 20 m (the provider stopped at a prefab without curves): the
     // vehicle 70 m out at 7 m/s (GivesWayToAHigherPriorityFlowWhenTheTimesOverlap's) is on its straight

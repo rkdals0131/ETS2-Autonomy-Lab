@@ -65,7 +65,9 @@
 //     on past the conflict point by extend_m along the truck's lane for a merge and straight for a
 //     crossing, for one that straddles it), heading within heading_deg (30 degrees) of it and on the
 //     truck's level; a vehicle in the truck's lane past the conflict point going its way is the truck's
-//     lead and not counted. Its distance left to the conflict point and its speed
+//     lead and not counted, unless the flow line puts its front before the zone and is no farther from it than
+//     the truck's lane (a roundabout whose circle flow comes round to the point again along the truck's lane; one
+//     leaving the circle by the truck's exit is nearer the exit lane). Its distance left to the conflict point and its speed
 //     (held) give when its front reaches the zone's start and its rear end leaves the zone's end. An
 //     AI trailer is no flow of its own: it moves with its tractor (combination_of; the tractor's
 //     speed), and the combination's rear end counts the trailers behind each box. Stopped (below
