@@ -12,7 +12,7 @@ the nearest line the planner stops for or that turns amber or red within the hor
 lead on the branch's lateral target, RoadMppi.lead_stop). The samples are noise around candidates from a list of
 seed providers (a mixture of proposal distributions): NominalProvider gives every branch's last
 weighted mean shifted to now, GeometricProvider every branch's tracker seed (pure pursuit to its
-lateral target, IDM to the reference speed or to its line); each provider gets a share of the samples
+lateral target, IDM to the reference speed or to its line, braking early for the reference ahead); each provider gets a share of the samples
 by weight with at least its min_share (allocate). One cost function judges all samples; the branch with the
 cheapest sample wins unless the branch kept from the last call is within the hysteresis margin; the
 answer is the softmax-weighted mean of the winner's sample trajectories. The kept branch is found
@@ -137,20 +137,23 @@ IDM_ACCEL = 1.0
 STOP_GAIN = 1.5             # 1/s on the speed above the stopping profile
 STAND_M, STAND_DECEL = 0.3, 1.5
 PURSUIT_MIN_M, PURSUIT_S, PURSUIT_TAU_S = 10.0, 1.8, 0.3
+PREVIEW_S = 2.0
 TRACKER_STEPS = 2           # the tracker holds each input this many steps
 
 
 def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref, native=None):
     """Nominal inputs [B, T, 2] for B branches (numpy): pure pursuit to the lateral target (targets
-    [B, N] per station), IDM's free road term toward v_ref [N] (from standstill too), and for a branch
-    with a target in front-bumper s (lines [B], NaN none) no faster than the stopping profile
-    sqrt(2 stop_decel gap), braking STAND_DECEL within STAND_M of it. The inputs go through the rollout's
-    delay, lag and limits. native: a native.Native computes the same in C++."""
+    [B, N] per station), IDM's free road term toward v_ref [N] (from standstill too), and when faster than the speed
+    PREVIEW_S ahead (at least PURSUIT_MIN_M; v_ref there, at least 0.5 m/s, and for a branch with a target in
+    front-bumper s (lines [B], NaN none) beyond that point the lower of it and the stopping profile
+    sqrt(2 stop_decel gap) there) at most the constant acceleration that reaches it by then. A branch with a
+    target is no faster than that profile, braking STAND_DECEL within STAND_M of it. The inputs go through the rollout's delay, lag and limits. native: a native.Native
+    computes the same in C++."""
     if native is not None:
         dt = TRACKER_STEPS * cfg.dt
         params = [cfg.horizon, TRACKER_STEPS, int(round(cfg.steer_delay_s / cfg.dt)), dt, dt / cfg.accel_lag_s, W.STATION_M,
                   PURSUIT_MIN_M, PURSUIT_S, PURSUIT_TAU_S, STEER_RATE_MAX, m.wheelbase_m, m.wheelbase_per_rad2, m.front_max(),
-                  IDM_ACCEL, STOP_GAIN, STAND_M, STAND_DECEL, SC.EGO_FRONT_M, cfg.stop_decel, cfg.accel_min, cfg.accel_max, 0.0]
+                  IDM_ACCEL, STOP_GAIN, STAND_M, STAND_DECEL, SC.EGO_FRONT_M, cfg.stop_decel, cfg.accel_min, cfg.accel_max, PREVIEW_S]
         return native.tracker_seed(params, pf, v0, a0, delta0, targets, lines, v_ref, cfg.horizon)
     b = len(targets)
     x, y, yaw = np.zeros(b), np.zeros(b), np.zeros(b)
@@ -180,7 +183,12 @@ def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, ta
         ks = np.clip(np.round((s - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
         a_cmd = IDM_ACCEL * (1 - (v / np.maximum(v_ref[ks], 0.5)) ** 4)
         gap = lines - (s + SC.EGO_FRONT_M)
+        ahead = np.maximum(PURSUIT_MIN_M, PREVIEW_S * v)
+        kp = np.clip(np.round((s + ahead - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
         with np.errstate(invalid="ignore"):
+            v_ahead = np.maximum(v_ref[kp], 0.5)
+            v_ahead = np.where(gap > ahead, np.minimum(v_ahead, np.sqrt(2 * cfg.stop_decel * np.maximum(gap - ahead, 0.0))), v_ahead)
+            a_cmd = np.where(v > v_ahead, np.minimum(a_cmd, (v_ahead ** 2 - v ** 2) / (2 * ahead)), a_cmd)
             v_stop = np.sqrt(2 * cfg.stop_decel * np.maximum(gap, 0.0))
             a_line = np.where(gap > STAND_M, np.minimum(a_cmd, STOP_GAIN * (v_stop - v)), -STAND_DECEL)
         a_cmd = np.where(np.isfinite(lines), a_line, a_cmd)
@@ -1123,8 +1131,10 @@ class RoadMppi:
             moved[name] = float(new[int(np.argmax(weight))])
         w["st"] = dataclasses.replace(st, edge_left=el, edge_right=er)
         w["near_blocked"] = blocked
+        v0 = max(w["v0"], 0.0)
+        reach = v0 * cfg.accel_lag_s + v0 ** 2 / (2 * abs(cfg.accel_min))
         for name, ahead in blocked.items():
-            self._stop_before(br, name, max(w["s_front0"] + ahead - cfg.stop_margin_m, w["s_front0"]))
+            self._stop_before(br, name, w["s_front0"] + max(ahead - cfg.stop_margin_m, reach))
         return moved
 
     @staticmethod

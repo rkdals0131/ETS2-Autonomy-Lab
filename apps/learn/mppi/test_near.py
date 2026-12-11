@@ -70,14 +70,16 @@ class Field(unittest.TestCase):
         self.assertAlmostEqual(float(NR.lookup(NR.field(NR.occupancy_tensor(n, "cpu", 64)), m, q)[0]), 0.875, places=5)
 
     def test_cost(self):
-        # Radius 1.0 about the obstacle at (2.625, 2.625): centre 1.0 m off, field 0.875, depth 0.125:
-        # 3000 + 30000 x 0.125 + 100 x (0.3 + 0.125)^2 = 3000 + 3750 + 18.0625 = 6768.0625; 1.25 m off, field 1.125, clearance
-        # 0.125: 100 x 0.175^2 = 3.0625; 1.5 m off, clearance 0.375 > 0.3: 0.
+        # Radius 1.0 about the obstacle at (2.625, 2.625), three steps moving off it. Step 1: centre 1.0 m off, field 0.875,
+        # depth 0.125: 3000 + 30000 x 0.125 + 100 x (0.3 + 0.125)^2 = 3000 + 3750 + 18.0625 = 6768.0625. Step 2: 1.25 m off,
+        # field 1.125, clearance 0.125, the contact and its depth kept: 3000 + 3750 + 100 x 0.175^2 = 6753.0625. Step 3: 1.5 m
+        # off, clearance 0.375 > 0.3: 6750. A sample that never touches pays only the clearance: 3.0625, 0.
         n = NR.decode(NR.encode(one_cell(10, 10), 0.0, 0.0, 0.0))
         fld, m = NR.field(NR.occupancy_tensor(n, "cpu")), NR.meta(n, "cpu")
-        centres = torch.tensor([[[[3.625, 2.625]], [[3.875, 2.625]], [[4.125, 2.625]]]])
+        centres = torch.tensor([[[[3.625, 2.625]], [[3.875, 2.625]], [[4.125, 2.625]]],
+                                [[[3.875, 2.625]], [[4.125, 2.625]], [[4.125, 2.625]]]])
         c = NR.cost(P.Config(), fld, m, centres, torch.tensor([1.0]))
-        np.testing.assert_allclose(c.numpy()[0], [6768.0625, 3.0625, 0.0], rtol=1e-5)
+        np.testing.assert_allclose(c.numpy(), [[6768.0625, 6753.0625, 6750.0], [3.0625, 0.0, 0.0]], rtol=1e-5)
 
 
 def single_lane_scene(near=None, zone=True):

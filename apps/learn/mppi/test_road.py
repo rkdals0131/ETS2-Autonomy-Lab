@@ -781,6 +781,8 @@ class Targets(unittest.TestCase):
 
 
 class Seeds(unittest.TestCase):
+    nat = None
+
     def test_stop_and_start(self):
         # First request of the tracker seed, v_ref 15 m/s everywhere, front s 5.2 at the start.
         # Free road from standstill: IDM 1 x (1 - 0) = 1. At 10 m/s, 20 m to the target: min(1 - (10/15)^4,
@@ -796,6 +798,19 @@ class Seeds(unittest.TestCase):
         self.assertAlmostEqual(stop[0, 0, 1], -3.38105, places=4)
         stand = P.tracker_seed(cfg, m, pf, 0.0, 0.0, 0.0, tg, np.array([5.4]), vref)
         self.assertAlmostEqual(stand[0, 0, 1], -1.5, places=6)
+
+    def test_brakes_for_the_reference_ahead(self):
+        # At 20 m/s with v_ref 20 up to 30 m ahead of the drive axle and 10 beyond: IDM alone asks 1 - (20/20)^4 = 0;
+        # the speed 2 s (40 m) ahead is 10, reached by then at (10^2 - 20^2) / (2 x 40) = -3.75.
+        cfg = P.Config()
+        pf = W.PathFrame.build([[x, 0.0] for x in range(-20, 252, 2)], 200)
+        tg = np.zeros((1, len(pf.s)))
+        vref = np.where(pf.s < 30.0, 20.0, 10.0)
+        seed = P.tracker_seed(cfg, P.R.RigModel(), pf, 20.0, 0.0, 0.0, tg, np.array([math.nan]), vref, self.nat)
+        self.assertAlmostEqual(seed[0, 0, 1], -3.75, places=6)
+        # Standing 3.3 m before its line: IDM 1.0 against 1.5 x sqrt(2 x 1.5 x 3.3) = 4.72; it moves up to the line.
+        creep = P.tracker_seed(cfg, P.R.RigModel(), pf, 0.0, 0.0, 0.0, tg, np.array([8.5]), np.full(len(pf.s), 15.0), self.nat)
+        self.assertAlmostEqual(creep[0, 0, 1], 1.0, places=6)
 
 
 @unittest.skipUnless(NV.load() is not None, "no mppi_world.dll (apps/sim build target mppi_world)")
@@ -881,6 +896,9 @@ class Native(unittest.TestCase):
         self.assertAlmostEqual(stop[0, 0, 1], -3.38105, places=4)
         stand = P.tracker_seed(cfg, m, pf, 0.0, 0.0, 0.0, tg, np.array([5.4]), vref, self.nat)
         self.assertAlmostEqual(stand[0, 0, 1], -1.5, places=6)
+
+    def test_tracker_seed_brakes_for_the_reference_ahead(self):
+        Seeds.test_brakes_for_the_reference_ahead(self)
 
 
 class Controls(unittest.TestCase):
