@@ -72,6 +72,20 @@ TEST(MppiScene,EgoRouteAndRules) {
     EXPECT_EQ(scene.at("teacher").at("want_side"),0);EXPECT_EQ(scene.at("teacher").at("yield_wait"),false);
 }
 
+TEST(MppiScene,MotorwayMergeIsNoConflictPoint) {
+    // The recorded motorway merge of prefab 55b1108c1b270001: a merge zone of radius 43.2 m on a path straight
+    // through, no turn signal span. The tree's yield passes it (JunctionYield.MotorwayMergesAreNotStops), so the
+    // scene has no conflict point there; a crossing at the same place, and a short merge, stay.
+    Fixture f;
+    auto& j=f.c.w.junctions[0];j.turn_deg=0;
+    auto& k=f.c.w.conflicts[0];k.kind="merge";k.radius_m=43.2;
+    EXPECT_TRUE(f.build({},{}).at("junctions")[0].at("conflicts").empty());
+    k.kind="cross";
+    EXPECT_EQ(f.build({},{}).at("junctions")[0].at("conflicts").size(),1u);
+    k.kind="merge";k.radius_m=6;
+    EXPECT_EQ(f.build({},{}).at("junctions")[0].at("conflicts").size(),1u);
+}
+
 TEST(MppiScene,ObjectsAndTheirPast) {
     Fixture f;
     // A car 3 m right of the route 20 m ahead (x 97 is right of a truck heading north), one 150 m away.

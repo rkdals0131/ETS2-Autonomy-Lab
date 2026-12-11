@@ -122,6 +122,7 @@ Prediction predict(const std::vector<Actor>& actors,const PredictContext& c,cons
     Prediction out;
     out.stamp_s=c.stamp_s;out.dt_s=s.dt_s>0?s.dt_s:.25;out.horizon_s=std::max(0.0,s.horizon_s);out.predictor=s.predictor;
     out.grow_along_m=s.grow_along_m;out.grow_side_m=s.grow_side_m;out.margin_s=s.margin_s;out.margin_per_s=s.margin_per_s;out.margin_max_s=s.margin_max_s;
+    out.braking_mps2=s.braking_mps2;
     out.actors=actors;
     const int steps=int(std::floor(out.horizon_s/out.dt_s+1e-9));
     // The zone's circle.

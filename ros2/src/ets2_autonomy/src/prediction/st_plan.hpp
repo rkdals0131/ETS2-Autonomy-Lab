@@ -57,6 +57,9 @@
 //   the truck going its way (queued behind it, following it): no cells. So is one standing out now in the own
 //   lane's band behind the body's rear end, heading within follower_heading_deg of the own lane (queued behind
 //   the truck with a gap: its straight line need not touch the body before it cuts across the truck's swept path).
+//   A moving vehicle braking harder than Prediction::braking_mps2 (it has its stop hypothesis) gives no cell its
+//   present braking stops it before (the cell begins with the hypothesis' centre past that stop): where it stops is
+//   its stop hypothesis' (a vehicle braking to its own line beside or behind the truck).
 //   The approach cap: with a cell whose slack to the Go profile is under approach_window_s (10 s; a vehicle
 //   there about when the truck is), Go and Slow come to the wait at approach_floor_mps (2 m/s) at most, from
 //   approach_decel_mps2 (1.5 m/s^2) before it: a wait decided late (a vehicle stopping for the truck in its
