@@ -128,7 +128,7 @@ End DriveSession::session(double set_speed) {
     // Which lead the ACC gets (the vehicle or a virtual one) and the resume out of HOLD once what the
     // truck stopped for has gone (acc_leads.hpp); the lead of the last frame (its acceleration).
     acc_leads::LeadChoice lead_choice;acc_leads::HoldRelease hold_release;LeadTracker::Lead last_lead;StopPointBrake stop_brake;
-    curve_lead::Gate curve_lead_gate;
+    curve_lead::Gate curve_lead_gate;bool mppi_curve_floor=false;
     if(lane) std::cout<<"Lateral: "<<(lateral_mpc?"MPC":"pure pursuit")<<std::endl;
     uint64_t pedal_sequence=0;Clock::time_point next_lane_read=started+500ms,next_hud=started,next_lane_publish=started;
     // The speed limits ahead (limit_preview): the events of the lane in use (read every 0.25 s, and at
@@ -913,7 +913,18 @@ End DriveSession::session(double set_speed) {
             if(mppi_now) {
                 in.accel_request_mps2=direct_accel(*mppi_now,direct_brake_max_mps2,style.accel_mps2);
                 if(in.accel_request_mps2>0 && acc_mpc.output().mode==AccMpc::Hold) in.resume=true;
+                const double curve_floor=clead_active?curve_lead::request_floor(clead,frame.vehicle->speed_mps,settings->curve_early_s,
+                                                                          AccMpc::comfort_decel_mps2*rig_brake_factor(mass_prior_kg)):NAN;
+                const bool floored=curve_floor<in.accel_request_mps2;
+                if(floored!=mppi_curve_floor) {
+                    if(floored) std::cout<<"MPPI braking raised for the curve: "<<curve_floor<<" m/s^2 (MPPI asked "<<in.accel_request_mps2<<", "<<clead.distance
+                                         <<" m to "<<clead.speed<<" m/s at "<<frame.vehicle->speed_mps<<" m/s)"<<std::endl;
+                    else std::cout<<"MPPI braking for the curve: MPPI's own again"<<std::endl;
+                    mppi_curve_floor=floored;
+                }
+                if(floored) {dbg.mppi["curve_floor"]=curve_floor;in.accel_request_mps2=curve_floor;}
             } else {
+                mppi_curve_floor=false;
                 // The stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake).
                 const bool was=stop_brake.on();
                 const double brake=stop_brake.update(acc_run && lead.valid && lead.id==stop_point_id,lead.gap_m,frame.vehicle->speed_mps,settings->stop_margin_m,
