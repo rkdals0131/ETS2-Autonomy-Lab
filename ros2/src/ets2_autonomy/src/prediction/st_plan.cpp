@@ -160,12 +160,25 @@ SpeedDecision decide(const EgoSweep& w,const Prediction& p,const SpeedInputs& in
     // (it yields, but it is in the way).
     for(auto& c:d.conflicts) if(c.s_lo<in.s_now && c.s_hi>=in.s_now) {c.s_lo=in.s_now;if(c.contact_s<in.s_now) c.contact_s=in.s_now;}
     const auto staying=[](const StConflict& c) {return c.source==Source::Standing && !std::isfinite(c.t_out);};
+    // A moving vehicle braking harder than the prediction's braking_mps2 (it has its stop hypothesis) that its present
+    // braking stops before a cell (the hypothesis' centre has gone farther than that stop when the cell begins): that cell
+    // does not count; where it stops is its stop hypothesis'.
+    const auto past_its_stop=[&](const StConflict& c) {
+        const Actor* a=p.actor(c.actor);
+        if(!a || c.source==Source::Standing || !(p.braking_mps2>0) || c.hypothesis<0 || std::size_t(c.hypothesis)>=p.hypotheses.size()) return false;
+        if(!(std::isfinite(a->accel) && a->accel<-p.braking_mps2 && a->speed>0)) return false;
+        const double stop=a->speed*a->speed/(2*-a->accel);
+        const auto& boxes=p.hypotheses[std::size_t(c.hypothesis)].boxes;
+        double along=0;
+        for(std::size_t k=1;k<boxes.size() && boxes[k].t<=c.t_in+1e-6;++k) along+=std::hypot(boxes[k].x-boxes[k-1].x,boxes[k].y-boxes[k-1].y);
+        return along>stop;
+    };
     std::vector<int> live;
     for(int i=0;i<int(d.conflicts.size());++i) {
         const auto& c=d.conflicts[std::size_t(i)];
         if(c.s_hi<in.s_now) continue;
         if(staying(c)) {if(!std::isfinite(c.contact_s)) continue;}
-        else if(c.yields) continue;
+        else if(c.yields || past_its_stop(c)) continue;
         if(c.right==Right::Ours) {
             const Actor* a=p.actor(c.actor);
             const double v=a?std::max(0.0,a->speed):0.0;

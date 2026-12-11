@@ -213,8 +213,8 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     scene["speed_limits"]=std::move(limits);
     // The junctions on the followed path within junction_m (the one the truck is in too): the entry's
     // distance from the drive axle, the turn (30 degrees either way), the signs and the conflict points
-    // (the highest priority of their other flows). end_m: the exit's distance from the drive axle. cap_mps: with the
-    // yield's junction_speed_cap (drive_speed's junction_speed_cap) the junction cap on the followed lane's radius
+    // (the highest priority of their other flows; none of a motorway merge, yield_detail::on_ramp_merge, which the yield
+    // passes too). end_m: the exit's distance from the drive axle. cap_mps: with the yield's junction_speed_cap (drive_speed's junction_speed_cap) the junction cap on the followed lane's radius
     // over the span (control/junction_speed.hpp at the style's settings, junction_yield.hpp's passing_speed), left
     // out without a cap.
     auto junctions=nlohmann::json::array();
@@ -224,6 +224,7 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
             auto conflicts=nlohmann::json::array();
             for(const auto& k:w.conflicts) {
                 if(k.prefab_uid!=j.prefab_uid || !(k.s>=j.s-5 && k.s<=j.s_end+5)) continue;
+                if(yield_detail::on_ramp_merge(*w.lane,j,k,c.yield_settings)) continue;
                 const double ls=std::clamp(k.s-w.lane->start_s,0.0,w.lane->points.back().s);
                 const auto p=w.lane->at(ls);const auto q=local(p.x,p.y);
                 if(!finite_point(q)) continue;

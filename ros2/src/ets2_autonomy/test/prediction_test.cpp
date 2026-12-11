@@ -619,3 +619,27 @@ TEST(SpeedDecision,AMovingVehicleAtTheHorizonsEndDoesNotStay) {
     for(const auto& k:pr::st_conflicts(w,standing,pr::Right::Theirs)) stays|=k.front==5 && std::isinf(k.t_out);
     EXPECT_TRUE(stays);
 }
+
+// 2026-12-11 01:19:11.2 (bag 20261211-010236-4a1fdefe), turn 5a100ce116c90001: vehicle 2463260767472 at 13.4 m/s braking at
+// 1.6 m/s^2 (GT acceleration since 4.4 s before), its heading cell in 5.5 s; the turn waited for it. Its present braking stops it
+// 13.4^2 / (2 * 1.6) = 56 m on, 13.4 * 5.5 = 74 m being where the cell begins, and in the GT it stood 18 m short of the truck's
+// path. Such a cell does not make the truck wait. The same vehicle not braking, or braking with the cell before its stop
+// (3.0 s: 40 m on), still does.
+TEST(SpeedDecision,AVehicleBrakingToAStopBeforeTheCellDoesNotMakeItWait) {
+    const Case c;
+    const auto w=c.sweep();
+    pr::SpeedSettings set;
+    pr::SpeedInputs in;in.t=0;in.speed=0;in.s_now=w.wait_s;in.caps={{0.f,3.f}};in.what="turn x";
+    const auto decide=[&](double t_in,double accel) {
+        auto o=cruising(2463260767472,arrive_x+13.4*t_in,13.4);o.accel=accel;
+        return pr::decide(w,pr::predict(pr::actors_from({o},nullptr,0),pr::PredictContext{},pr::PredictSettings{}),in,set);
+    };
+    const auto braking=decide(5.5,-1.6);
+    EXPECT_EQ(braking.plan,pr::Plan::Go)<<braking.text;
+    const auto cruise=decide(5.5,0);
+    const auto* cc=cell_of(cruise,2463260767472);
+    ASSERT_NE(cc,nullptr)<<cruise.text;
+    EXPECT_NEAR(cc->t_in,5.5,1.0);
+    EXPECT_EQ(cruise.plan,pr::Plan::Wait)<<cruise.text;
+    EXPECT_EQ(decide(3.0,-1.6).plan,pr::Plan::Wait);
+}
