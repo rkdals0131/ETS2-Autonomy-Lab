@@ -148,16 +148,16 @@ TEST(JunctionC9,SlowsInsteadOfWaitingWhileItCanStillStopAtTheLine) {
 }
 
 TEST(JunctionC9,ASlowThatNoLongerHoldsIsTheWaitNotAGo) {
-    // The Slow of the test above, then the truck did not slow (10 m/s, front 12 m before the line: 5 m/s^2 to
+    // The Slow of the test above, then the truck did not slow (10 m/s, front 13 m before the line: 4.5 m/s^2 to
     // stop there) and a crosser comes at once: no Slow holds. The rule alone, not held, stops where it can
-    // (2.5 m/s^2: 20 m on, before the zone at 112) past the line; after the Slow C9 waits at the line (the rule
-    // had held its yield there).
+    // (0.6 s at 10 m/s, then 2.5 m/s^2: 26 m on, the front at 111, before the zone at 112) past the line, at
+    // 111 + 2; after the Slow C9 waits at the line (the rule had held its yield there).
     auto w=world();w.objects={crosser(7,115,70,7)};
     const auto slowed=planning::junction_yield(w,c9(),{});
     ASSERT_EQ(slowed.plan,prediction::Plan::Slow);EXPECT_TRUE(slowed.slow_line);
-    w.t=.1;w.path_s=w.x=80;w.objects={crosser(7,115,15,7)};
+    w.t=.1;w.path_s=w.x=79;w.objects={crosser(7,115,15,7)};
     const auto plain=planning::junction_yield(w,rule_alone(),{});
-    EXPECT_TRUE(plain.stop);EXPECT_GT(plain.s,98);EXPECT_LT(plain.s-2,112);
+    EXPECT_TRUE(plain.stop);EXPECT_NEAR(plain.s,113,1e-9);
     const auto d=planning::junction_yield(w,c9(),slowed);
     EXPECT_TRUE(d.stop) << d.reason;EXPECT_EQ(d.plan,prediction::Plan::Wait);
     EXPECT_DOUBLE_EQ(d.s,98.0);

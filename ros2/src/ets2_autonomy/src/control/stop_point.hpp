@@ -135,13 +135,16 @@ private:
     bool held_said_=false;
 };
 
+// Below this speed the ACC stops within centimetres of a stop point (planning/signal_stop.hpp's stop_decel_mps2).
+inline constexpr double stop_line_precise_mps=1;
+
 // The deceleration a stop line asks for (planning/signal_stop.hpp's stop_decel_mps2 has why): v^2 / (2 room),
-// room the front bumper's distance to the line less margin from 1 m/s up, to the line itself below; past it
-// while moving infinite, standing (below 0.1 m/s) 0.
+// room the front bumper's distance to the line less margin from stop_line_precise_mps up, to the line itself
+// below; past it while moving infinite, standing (below 0.1 m/s) 0.
 inline double stop_line_decel(double v,double line_m,double margin) {
     v=std::isfinite(v)?std::max(0.0,v):0.0;
     if(!std::isfinite(line_m)) return NAN;
-    const double room=v<1?line_m:line_m-margin;
+    const double room=v<stop_line_precise_mps?line_m:line_m-margin;
     return room>0?v*v/(2*room):v<.1?0:INFINITY;
 }
 
