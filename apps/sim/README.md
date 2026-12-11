@@ -236,6 +236,38 @@ apps/learn/.venv-cuda/Scripts/python apps/sim/python/city_render.py apps/sim/out
 | `--sample-every`, `--future-step`, `--future-s`, `--past-step`, `--past-s` | 0.5, 0.1, 8, 0.5, 1 s | 표본 간격, 앞 궤적 간격과 길이, 물체 과거 간격과 길이(C7 v2) |
 | `--map-name`, `--commit` | 그래프 파일 이름, `git rev-parse HEAD` | `samples.meta.json`의 `map`, `commit` |
 
+### 입력 폴더 다시 만들기 (2026-12-12)
+
+`apps/sim/out/maps*`는 실험 출력이 아니라 sim의 입력입니다. 디스크를 정리할 때 지우지 않습니다. 지워졌다면 아래 순서로 다시 만듭니다. provider는 `apps/sim/out/provider`, 게임 폴더는 `$G`입니다.
+
+- **`maps`: C1 그래프 세 개와 그 덤프**
+  - `--export-lane-graph`의 `--from`/`--distance-m`:
+    - `de-city-2500`: `7084.25,18881.0,-156.75` / 2500
+    - `de-start`: `7306.35,18705.9,112.27` / 1200
+    - `drive4-rb`: `-8245.42,-50789.97,-94.36` / 2000
+  - 덤프에 넘기는 uid 목록은 `city_strips.graph_summary(<그래프>)["junction_items"]`를 쉼표로 이은 것입니다.
+  - 신호 시간표는 위 `city_signal_plans.py` 명령으로 만듭니다.
+- **`maps-s42`**
+  - 먼저 `apps/sim/out/provider/sdmap-cache.bin`을 `maps-s42/sdmap-cache.bin`으로 복사하고, 모든 `make`에 `--sdmap-cache`로 그 파일을 넘깁니다.
+  - `c1route`로 만드는 띠: `de-city-2500`, `de-start`(둘 다 `--signals maps/drive1.signals.json`), `drive4-rb`. 이름은 `s42-<이름>`입니다.
+  - `city_strips.py make`로 만드는 띠(띠 이름 ← 경로 파일, item 범위):
+
+    | 띠 | 경로 파일 | item 범위 |
+    |---|---|---|
+    | `s42-sd-dijon` | `research/junction_turn/lanes/tmp/city_dijon.route.json` | 270–307 |
+    | `s42-sd-koln` | `research/junction_turn/lanes/tmp/city_koln.route.json` | 380–427 |
+    | `s42-drive2-exit` | `apps/replay/out/routes/drive2-rev1-reconstructed.route.json` | 전체 |
+    | `s42-drive5-city` | `apps/replay/out/routes/drive5-rev1.route.json` | 전체 |
+    | `s42-drive4-town` | `apps/replay/out/routes/drive4-rev1.route.json` | `--from-item 1` |
+    | `s42-drive3-city` | `bridge/recordings/logs/20261201-110751/follow-lane.route.json` | `--from-item 2` |
+    | `s42-drive4-road1`·`road2`·`road3` | `apps/replay/out/routes/drive4-rev3.route.json` | 0–42, 42–102, 102–159 |
+- **`maps-s47`, `maps-s54`:** 아래 "여러 차로 도시 띠"와 "출발 도시 띠"의 명령 그대로입니다.
+- **`maps-s51`:** S51의 `turn_scenes.py strips`로 만듭니다. 이 도구는 저장소에서 빠졌으므로 `git show 2e162bb^:apps/sim/python/turn_scenes.py`로 꺼내 경로를 맞춰 씁니다.
+- **MPPI 72주행 계획(`apps/sim/out/mppi72`)**
+  1. `city_batch.py plan --maps apps/sim/out/maps-s42 --seeds 16-19 --auto-share 0 --lanes all --turns none --traffic-per-route --seconds 600 <모으기 계획의 띠별 --extra> --out base.json`
+  2. `closed_loop.py plan --from-plan base.json --policies teacher,mppi --dump --policy-sim-args="--sample-every 0.1 --route-ahead 250 --lane-radius 150 --object-radius 120 --direct-control" --out plan.json`
+- **지금 provider와의 차이:** 막힌 출구를 피하므로 `s42-de-city-2500`의 경로가 2,574 m이고 회전 이탈이 2개입니다. 다른 S42 띠의 회전 이탈 수도 아래 표와 다릅니다. 다시 만든 띠로 돌린 결과는 옛 배치 결과와 바로 비교하지 않습니다.
+
 ## 출력
 
 | 파일 | 내용 |
