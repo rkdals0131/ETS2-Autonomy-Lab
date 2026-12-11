@@ -174,8 +174,10 @@ bool flow_overlaps(const World& w,const YieldSettings& s,const Conflict& c,const
         if(!(p.d<=lateral) || std::cos(o.yaw-p.heading)<=std::cos(heading*std::numbers::pi/180)) continue;
         // The truck's own flow: in its lane before the zone, nearer the lane than the approach line.
         if(b.lane_along && w.lane && b.lane_d<=w.lane->width/2 && b.lane_d<p.d && b.lane_s<zone_start) continue;
-        // In its lane past the conflict point, going its way: ahead of the truck (its lead, the ACC's).
-        if(b.lane_along && w.lane && b.lane_d<=w.lane->width/2 && b.lane_s>=c.s) continue;
+        // In its lane past the conflict point, going its way: ahead of the truck (its lead, the ACC's), unless the flow
+        // line puts its front before the zone and is no farther than the lane: a flow that comes round to the point
+        // again along the truck's lane.
+        if(b.lane_along && w.lane && b.lane_d<=w.lane->width/2 && b.lane_s>=c.s && !(p.left-r/2-o.length/2>0 && p.d<=b.lane_d)) continue;
         auto& g=groups[b.front];
         if(const double in=p.left-r/2-o.length/2;in<g.in) {g.in=in;g.front_left=p.left;g.front_length=o.length;}
         g.out=std::max(g.out,p.left+r/2+o.length/2+b.behind);
