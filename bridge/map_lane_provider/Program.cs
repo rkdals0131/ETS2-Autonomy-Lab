@@ -1293,6 +1293,8 @@ sealed class LaneWalker
     readonly World world;
     public string? EndReason;
     public int PrefabCount, Choices, Blends, RouteTaken;
+    public int PathId;
+    string PathWords => PathId > 0 ? $", path {PathId}" : "";
     // Route events of the last Step by sink index (--route).
     public readonly List<(int index, RouteGuide.Note note)> RouteEvents = new();
     // Lane notes of the last Step by sink index: the lane's rank and count where a road piece
@@ -1823,7 +1825,7 @@ sealed class LaneWalker
                     best = onRoute[i];rule = "route_ahead";
                 }
                 else if (mine < farthest && node is not null && NeighbourReaches(onRoute[0].path.curves, farthest))
-                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: lane rank {entryRank} misses the route's exit at {Blocker(mine)}, the lane beside it past the route's exit {routeExit} gets as far as lanes [{string.Join(',', lanesAhead)}]");
+                    Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: lane rank {entryRank} misses the route's exit at {Blocker(mine)}, the lane beside it past the route's exit {routeExit} gets as far as lanes [{string.Join(',', lanesAhead)}]{PathWords}");
                 else if (mine < farthest && node is not null)
                 {
                     early = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead, entryRank);
@@ -1952,7 +1954,7 @@ sealed class LaneWalker
         if (note is not null) RouteEvents.Add((from, note));
         if (early is not null) RouteEvents.Add((from, early));
         if (boothNote is not null) RouteEvents.Add((from, boothNote));
-        if (steered is not null) Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: {steered}");
+        if (steered is not null) Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: route ahead: {steered}{PathWords}");
         var curveFirst = new int[chosen.curves.Count];
         for (int i = 0; i < chosen.curves.Count; ++i)
         {
@@ -2049,7 +2051,7 @@ sealed class LaneWalker
             events[e] = (index, type, key with {Booths = (entryRank, booths)});
             Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: toll plaza, lane {entryRank}, booths {string.Join(' ', booths.Select(b => $"{b.Semaphore}:{b.Type}:{(b.Trucks ? "trucks" : "small")}:[{string.Join(',', b.Lanes)}]:{b.Lateral:F1}{(b.Taken ? ":taken" : "")}{(b.Usable ? ":usable" : "")}"))}");
         }
-        Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg");
+        Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x} at ({entryPoint.X:F1}, {entryPoint.Y:F1}): exits [{Describe()}] {rule} {chosenExit.k}, lane rank {entryRank}->{exitRank}, curves [{string.Join(',', chosen.curves)}], join {join:F3} m {joinTurn:F2} deg{PathWords}");
         // Every path closed (or the route's): the lane ends at the wall.
         if (Closed(chosen.curves, chosenExit.k) is not null)
             StopAtWall(sink, from, PlayerLimiters.After(world, prefab, view, chosenExit.k, sink[^1], view.Direction(chosen.curves[^1], 1)), $"prefab {prefab.Model} {prefab.Uid:x} curves [{string.Join(',', chosen.curves)}]");
@@ -2635,7 +2637,7 @@ sealed class RollingLane
     public double StartS => Points[0].S;
     public double EndS => Points.Count == 0 ? 0 : Points[^1].S;
     public bool Extendable => EndReason == "distance_limit";
-    RollingLane(LaneWalker walker, StartPoint origin, int pathId, SpeedRules? rules) {Walker = walker;Origin = origin;Width = origin.Width;PathId = pathId;speedRules = rules;}
+    RollingLane(LaneWalker walker, StartPoint origin, int pathId, SpeedRules? rules) {Walker = walker;walker.PathId = pathId;Origin = origin;Width = origin.Width;PathId = pathId;speedRules = rules;}
     // seed: the speed state of the lane the truck left at a lane change (follow mode), instead of the history.
     public static RollingLane Start(World world, Vector3 position, Vector3 forward, int pathId, SpeedState? seed = null)
     {

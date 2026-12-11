@@ -222,6 +222,7 @@ def state_changes(times, states):
 
 
 _PREFAB = re.compile(r"^prefab (\S+) ([0-9a-f]+) at \((-?[\d.]+), (-?[\d.]+)\): exits \[([^\]]*)\] (\w+) (\d+), lane rank (\d+)->(\d+)")
+_PREFAB_PATH = re.compile(r", path (\d+)$")
 _END = re.compile(r"^end (\w+) at node ([0-9a-f]+) after ([0-9a-f]+), SCS \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)")
 _ROUTE = re.compile(r"^route: .*? game revision (\d+), (\d+) prefabs(?:, unavailable: (.*))?")
 _NO_CURVES = re.compile(r"^prefab (\S+) ([0-9a-f]+): crossed without curves, ([\d.]+) m at lateral (-?[\d.]+) m, turn (-?[\d.]+) deg")
@@ -266,6 +267,9 @@ def parse_follow_log(entries):
             out["prefabs"].append({"t": t, "model": m.group(1), "uid": m.group(2), "x": float(m.group(3)), "y": float(m.group(4)),
                                    "exits": exits, "rule": m.group(6), "exit": int(m.group(7)),
                                    "rank_in": int(m.group(8)), "rank_out": int(m.group(9)), "line": body})
+            path = _PREFAB_PATH.search(body)
+            if path:
+                out["prefabs"][-1]["path"] = int(path.group(1))
             continue
         m = _END.match(body)
         if m:
@@ -335,8 +339,10 @@ def assign_walks(prefabs, statuses, truck_xy=None, cycle_gap_s=0.3, back_m=50.0,
     followed lane wrote a new revision in that cycle when a status line with updated true comes within
     status_s after the cycle's last line (the provider prints its status only then): its first walk is
     the main one (main True); the other walks, and every walk of a cycle without such a status, are lanes
-    beside it or probes (main False). Sets p["walk"], p["cycle"], p["main"] in place; returns prefabs."""
+    beside it or probes (main False). A line that names its walk's path (provider ", path N") is main when N
+    is the path_id of that status line instead. Sets p["walk"], p["cycle"], p["main"] in place; returns prefabs."""
     upd = sorted(t for t, st in statuses if st.get("updated"))
+    written_paths = {t: st.get("path_id") for t, st in statuses if st.get("updated")}
     walk = cycle = -1
     prev = None
     prev_d = math.nan
@@ -363,8 +369,9 @@ def assign_walks(prefabs, statuses, truck_xy=None, cycle_gap_s=0.3, back_m=50.0,
         last = lines[-1]["t"]
         i = int(np.searchsorted(upd, last - 1e-6)) if upd else 0
         wrote = bool(upd) and i < len(upd) and upd[i] - last <= status_s
+        written = written_paths.get(upd[i]) if wrote else None
         for p in lines:
-            p["main"] = wrote and p["walk"] == p["first_walk"]
+            p["main"] = wrote and (p["path"] == written if "path" in p else p["walk"] == p["first_walk"])
     return prefabs
 
 
