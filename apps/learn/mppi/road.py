@@ -740,15 +740,55 @@ def path_at(pf, s):
     return xy + over * np.stack((np.cos(hd), np.sin(hd)), -1), hd
 
 
-def lateral_rate(scene, row, pf):
-    """The object's offset rate from the path (m/s, left +) that its past supports: the least-squares slope of
-    its offsets over its past positions and now, less the slope's standard error toward 0 (0 when the error is
-    larger); with one past position the slope through it and now; 0 without a past."""
+def rate_line(scene):
+    """The route line led back from its first point along the followed lane chain (the scene's lanes of rel 0:
+    the piece the first point lies on, within SC.LANE_JOIN_M, then each piece ending within SC.LANE_JOIN_M of the
+    line's start and turning less than SC.LANE_TURN_RAD, the straightest): points [n, 2] from the oldest; None
+    without a route line."""
+    route = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
+    if len(route) < 2:
+        return None
+    chain = [np.asarray(l["pts"], dtype=np.float64).reshape(-1, 2) for l in scene.get("lanes") or []
+             if l.get("rel") == 0 and len(l.get("pts") or []) >= 2]
+    if not chain:
+        return _polyline(route)
+    a, ab, chunk, index = SC._segments(chain)
+    u = np.clip(((route[0] - a) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-9), 0.0, 1.0)
+    gap = np.hypot(*(a + u[:, None] * ab - route[0]).T)
+    k = int(np.argmin(gap))
+    if gap[k] >= SC.LANE_JOIN_M:
+        return _polyline(route)
+    c = int(chunk[k])
+    behind = [chain[c][:int(index[k]) + 1]]
+    used = {c}
+    while True:
+        start, h_in = behind[0][0], math.atan2(*(chain[c][1] - chain[c][0])[::-1])
+        turn = {j: abs(math.remainder(h_in - math.atan2(*(p[-1] - p[-2])[::-1]), 2 * math.pi)) for j, p in enumerate(chain)
+                if j not in used and math.hypot(*(p[-1] - start)) < SC.LANE_JOIN_M}
+        turn = {j: v for j, v in turn.items() if v < SC.LANE_TURN_RAD}
+        if not turn:
+            break
+        c = min(turn, key=turn.get)
+        behind.insert(0, chain[c][:-1])
+        used.add(c)
+    return _polyline(np.concatenate(behind + [route]))
+
+
+def lateral_rate(scene, row):
+    """The object's offset rate from the path (m/s, left +) that its past supports, each position's offset
+    measured on rate_line: the least-squares slope of its offsets over its past positions and now, less the
+    slope's standard error toward 0 (0 when the error is larger); with one past position the slope through it
+    and now. Positions beyond either end of rate_line are left out; 0 when now is, or no past position is left."""
     past = [p for p in past_of(scene, row) if p[0] < 0]
-    if not past:
+    line = rate_line(scene)
+    if not past or line is None:
         return 0.0
-    t = np.array([p[0] for p in past] + [0.0])
-    _, d, _ = project(np.array([[p[1], p[2]] for p in past] + [[float(row[0]), float(row[1])]]), pf.xy)
+    s, d, _ = project(np.array([[p[1], p[2]] for p in past] + [[float(row[0]), float(row[1])]]), line)
+    inside = (s >= 0.0) & (s <= float(np.hypot(*np.diff(line, axis=0).T).sum()))
+    if not inside[-1] or inside.sum() < 2:
+        return 0.0
+    t = np.array([p[0] for p in past] + [0.0])[inside]
+    d = d[inside]
     tc = t - t.mean()
     sxx = float((tc ** 2).sum())
     slope = float((tc * (d - d.mean())).sum()) / sxx
@@ -788,7 +828,7 @@ def follow_unmatched(scene, times, cen, yaw, owner, pf):
         dist = SC.travel(v, a, times)
         s0, d0, ph = project(np.array([[x, y]]), pf.xy)
         if math.cos(hd - ph[0]) > math.cos(SAME_HEADING_RAD) and abs(d0[0]) < SAME_OFFSET_M:
-            cen[h], yaw[h], _, _ = lane_keeping(pf, pf.s[0] + s0[0], d0[0], lateral_rate(scene, r, pf), dist, times)
+            cen[h], yaw[h], _, _ = lane_keeping(pf, pf.s[0] + s0[0], d0[0], lateral_rate(scene, r), dist, times)
             continue
         past = past_of(scene, r)
         if not past:

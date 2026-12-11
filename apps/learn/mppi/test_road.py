@@ -263,16 +263,49 @@ class LateralRate(unittest.TestCase):
         # residuals -1/30, 2/30, -1/30, so a standard error sqrt((6/900) / 1 / 0.5) = 0.11547: the supported rate
         # -(0.4 - 0.11547) = -0.28453. Offsets 5.0, 4.6, 4.9 (slope -0.1, error 0.3): 0. One past point (5.0 at
         # -1 s, 4.6 now): the slope through both, -0.4.
-        pf = W.PathFrame.build([[float(x), 0.0] for x in range(-40, 202, 2)], 150)
+        route = [[float(x), 0.0] for x in range(-40, 202, 2)]
         row = [20.0, 4.6, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7]
 
         def rate(ys, now):
             past = [[dt, 10.0 + 10 * (1 + dt), y, 0.0, 10.0] for dt, y in ys]
-            return W.lateral_rate({"objects_past": {"7": past}}, row[:1] + [now] + row[2:], pf)
+            return W.lateral_rate({"route": route, "objects_past": {"7": past}}, row[:1] + [now] + row[2:])
 
         self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.9)], 4.6), -0.28453, places=4)
         self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.6)], 4.9), 0.0, places=9)
         self.assertAlmostEqual(rate([(-1.0, 5.0)], 4.6), -0.4, places=6)
+
+    def test_curve_behind_the_route(self):
+        # A left curve of radius 60 m about (0, 60) through the truck at (0, 0) heading +x; the route line starts
+        # 20 m behind the truck along the arc and the followed lane (rel 0) in two pieces from 100 m behind, points
+        # 0.5 m apart along the arc (chord sagitta 0.25 / 480 = 0.0005 m). A car on the lane 3.5 m inside (radius 56.5)
+        # at arc -15 m of the path now, 20 m/s along its lane: 0.5 s and 1 s ago at path arcs -15 - 10 x 60 / 56.5
+        # = -25.62 and -36.24, Δ = 5.62 and 16.24 m behind the route line's start. Its offset is 3.5 m all the while:
+        # rate 0. The route's first segment led on straight measures 60 - 56.5 cos(Δ / 60) + Δ / 60 there, 3.84
+        # and 5.83 m.
+        # Offsets 3.5, 3.0, 2.5 m at -1, -0.5, 0 s: slope -1.0 m/s with no residual, so rate -1.0. The chords move
+        # each offset by at most the sagitta: the slope by at most 0.001 m/s, its error by at most 0.0013.
+        r = 60.0
+
+        def at(arc, d):
+            phi = arc / r
+            return [(r - d) * math.sin(phi), r - (r - d) * math.cos(phi)]
+
+        route = [at(s, 0.0) for s in np.arange(-20.0, 150.0, 0.5)]
+        lanes = [{"rel": 0, "pts": [at(s, 0.0) for s in np.arange(-100.0, -49.9, 0.5)]},
+                 {"rel": 0, "pts": [at(s, 0.0) for s in np.arange(-50.0, 30.1, 0.5)]},
+                 {"rel": 1, "pts": [at(s, 3.5) for s in np.arange(-100.0, 30.1, 0.5)]}]
+        now = -15.0
+        back = [now - 10.0 * r / (r - 3.5), now - 20.0 * r / (r - 3.5)]
+
+        def rate(offsets, with_lanes=True):
+            past = [[dt] + at(s, o) + [0.0, 20.0] for dt, s, o in zip((-0.5, -1.0), back, offsets[1:])]
+            sc = {"route": route, "lanes": lanes if with_lanes else [], "objects_past": {"7": past}}
+            return W.lateral_rate(sc, at(now, offsets[0]) + [now / r, 20.0, 4.6, 1.9, 0.0, 0, 7])
+
+        self.assertAlmostEqual(rate([3.5, 3.5, 3.5]), 0.0, delta=0.0025)
+        self.assertAlmostEqual(rate([2.5, 3.0, 3.5]), -1.0, delta=0.0025)
+        # Without the lane behind the route line, positions behind its start are not measured: no rate.
+        self.assertEqual(rate([2.5, 3.0, 3.5], with_lanes=False), 0.0)
 
 
 class Lines(unittest.TestCase):

@@ -536,7 +536,7 @@ def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horiz
         if not enters.any():
             continue
         d0 = float(d_oh[hs[0], 0])
-        if abs(d0 + W.lateral_rate(scene, rows[int(o)], pf) * horizon_s) < half_lane:
+        if abs(d0 + W.lateral_rate(scene, rows[int(o)]) * horizon_s) < half_lane:
             continue
         side = st.left if d0 > 0 else st.right
         ends = False
@@ -843,7 +843,7 @@ class RoadMppi:
                 cen, yaw, s_oh, d_oh, ph, in_lane = cen.copy(), yaw.copy(), s_oh.copy(), d_oh.copy(), ph.copy(), in_lane.copy()
                 for h in held:
                     r = objs[int(owner[h])]
-                    cen[h], yaw[h], s_oh[h], d_oh[h] = W.lane_keeping(pf, float(s_oh[h, 0]), float(d_oh[h, 0]), W.lateral_rate(scene, r, pf),
+                    cen[h], yaw[h], s_oh[h], d_oh[h] = W.lane_keeping(pf, float(s_oh[h, 0]), float(d_oh[h, 0]), W.lateral_rate(scene, r),
                                                                        SC.travel(float(r[3]), float(r[6]), times), times)
                     ph[h] = yaw[h]
                     in_lane[h] = np.abs(d_oh[h]) < half_lane
