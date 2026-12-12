@@ -1,8 +1,7 @@
 """The road world of the road-general MPPI, built once per scene (sim_city's C7 v2 scene, ego frame:
 x forward from the drive axle, y left).
 
-  PathFrame   the route line led back along the followed lane chain (route_line) resampled every
-              STATION_M from BEHIND_M behind the drive axle, straight on past its ends, and a lookup grid
+  PathFrame   the route line resampled every STATION_M, straight on past its ends, and a lookup grid
               of (s, d, cos, sin) about it: arc length from the drive axle's projection, signed offset
               (left +), the line's heading. Every rollout point gets its path coordinates by bilinear
               lookup.
@@ -36,7 +35,7 @@ from traj import scorer as SC
 STATION_M = 1.0
 GRID_CELL_M = 1.0
 GRID_SIDE_M = 40.0           # the lookup grid reaches this far beside the path
-BEHIND_M = 100.0
+BEHIND_M = 30.0
 SAME_HEADING_RAD = math.radians(35)
 SAME_OFFSET_M = 14.0
 ADJ_BAND = (0.6, 1.5)        # an adjacent lane centre lies this many route lane widths aside

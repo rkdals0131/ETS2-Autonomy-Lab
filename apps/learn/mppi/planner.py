@@ -787,8 +787,7 @@ class RoadMppi:
         v0 = float(ego.get("v", 0.0))
         horizon_s = cfg.horizon * cfg.dt
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
-        line = W.route_line(scene)
-        pf = W.PathFrame.build(line if line is not None else [], reach, self.device, compiled=self.fused is not None, native=self.native)
+        pf = W.PathFrame.build(scene.get("route") or [], reach, self.device, compiled=self.fused is not None, native=self.native)
         times = np.arange(0, cfg.horizon + 1) * cfg.dt
         keep, matched = W.lane_keep(scene, self.mem.lanes), []
         if self.native is not None:
@@ -828,6 +827,7 @@ class RoadMppi:
         st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene, cfg.stop_decel)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
+        merging = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
         s_front0 = s_ego + SC.EGO_FRONT_M
         if len(cen):
@@ -868,8 +868,9 @@ class RoadMppi:
             rows = np.arange(len(cen))
             enters_behind = in_lane.any(1) & (s_oh[rows, first] < s_ego) & way[rows, first]
             follower = (same & in_lane[:, 0] & (s_oh[:, 0] < s_ego)) | enters_behind
+            merging = in_lane.any(1) & way[rows, first]
         lead = ~follower
-        raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev,
+        raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~(same | merging)[lead], cfg.dt, float(cover["radius"].max()), dev,
                                buffers=self.raster_buf)
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,
