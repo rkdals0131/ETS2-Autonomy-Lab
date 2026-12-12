@@ -19,6 +19,8 @@ SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s,const 
     out.distance_m=light.s-front;
     const double v=std::isfinite(w.speed)?std::max(0.0,w.speed):0.0;
     out.decel_mps2=stop_decel_mps2(v,out.distance_m,s.stop_margin_m);
+    out.reaction_decel_mps2=stop_line_decel_after_reaction(v,out.distance_m,s.stop_margin_m,s.reaction_s);
+    const double after=out.reaction_decel_mps2;
     const double factor=rig_brake_share(w.brake_factor);
     const double amber_decel=s.amber_decel_mps2*factor,red_decel=s.red_decel_mps2*factor;
     const double unknown_decel=s.unknown_decel_mps2*factor,unknown_wait_decel=s.unknown_wait_decel_mps2*factor;
@@ -41,10 +43,10 @@ SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s,const 
     }
     if(!fresh) {
         // Far and not needed yet: wait for a state.
-        if(out.distance_m>s.unknown_wait_far_m && out.decel_mps2<unknown_wait_decel) return decide(false,"state unknown, not needed yet");
-        return out.decel_mps2<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
+        if(out.distance_m>s.unknown_wait_far_m && after<unknown_wait_decel) return decide(false,"state unknown, not needed yet");
+        return after<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
     }
-    const auto amber=[&](const char* can,const char* cannot) {return out.decel_mps2<=amber_decel?decide(true,can):decide(false,cannot);};
+    const auto amber=[&](const char* can,const char* cannot) {return after<=amber_decel?decide(true,can):decide(false,cannot);};
     const auto red_rule=[&](const char* stop,const char* cannot) {return out.decel_mps2<=red_decel?decide(true,stop):decide(false,cannot);};
     switch(light.state) {
     case red: return red_rule("red","red, too close to stop");
@@ -53,7 +55,7 @@ SignalStopDecision signal_stop(const World& w,const SignalStopSettings& s,const 
     case green: return decide(false,"green");
     case asleep: return decide(false,"asleep");
     case off: return decide(false,"off");
-    default: return out.decel_mps2<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
+    default: return after<=unknown_decel?decide(true,"state unknown, can stop"):decide(false,"state unknown, too close to stop");
     }
 }
 

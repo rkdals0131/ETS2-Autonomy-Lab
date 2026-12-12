@@ -152,7 +152,11 @@ nlohmann::json planner_debug(const Context& c) {
         if(!std::isnan(k.decel_mps2)) stop["decel_mps2"]=std::isinf(k.decel_mps2)?nlohmann::json("inf"):num(k.decel_mps2,2);
         if(k.prefab_uid) stop["prefab"]=hex(k.prefab_uid);
         if(k.keyed) stop["number"]=k.number;
-        if(k.reason==1) {stop["listed"]=c.signal_stop.listed;}
+        if(k.reason==1) {
+            stop["listed"]=c.signal_stop.listed;
+            const double after=c.signal_stop.reaction_decel_mps2;
+            if(!std::isnan(after)) stop["reaction_decel_mps2"]=std::isinf(after)?nlohmann::json("inf"):num(after,2);
+        }
         if(k.reason==2) {
             stop["state"]=barrier_state_name(c.barrier_stop.state);
             if(!c.barrier_stop.semaphore_type.empty()) stop["semaphore_type"]=c.barrier_stop.semaphore_type;

@@ -115,11 +115,56 @@ TEST(SignalStop,ARedTooCloseToStopIsPassed) {
 }
 
 TEST(SignalStop,AmberStopsWhenTheDecelerationAllows) {
-    // 20 m/s: 400 / (2 * 98) = 2.04 m/s^2 <= 2.5; 25 m/s: 3.19 > 2.5.
+    // After the 0.6 s reaction: 20 m/s, 98 - 12 = 86 m: 400 / 172 = 2.33 m/s^2 <= 2.5; 25 m/s, 98 - 15 = 83 m:
+    // 625 / 166 = 3.77 > 2.5.
+    EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.reaction_s,.6);
     auto d=decide(world(st::amber_to_red,2,20));
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"amber, can stop");EXPECT_NEAR(d.decel_mps2,400/196.0,1e-9);
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"amber, can stop");
+    EXPECT_NEAR(d.decel_mps2,400/196.0,1e-9);EXPECT_NEAR(d.reaction_decel_mps2,400/172.0,1e-9);
     d=decide(world(st::amber_to_red,2,25));
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");EXPECT_NEAR(d.reaction_decel_mps2,625/166.0,1e-9);
+}
+
+// The amber rule has the reaction distance, red has none: 21 m/s, 98 m. Without the reaction 441 / 196 =
+// 2.25 m/s^2 (amber stopped before); after it 98 - 12.6 = 85.4 m, 441 / 170.8 = 2.58 > 2.5: amber goes, red
+// stops (2.25 <= 3.2). The amber stop line at exactly 2.5 m/s^2 after the reaction gives the stop point's
+// virtual lead (5 m past the front bumper's stop, control/stop_point.hpp) a TTC of
+// (0.6 v + v^2 / 5 + 5) / v: 2.6 s at 5 m/s, against v / 5 + 5 / v = 2.0 s without it.
+TEST(SignalStop,AmberHasTheReactionDistanceRedHasNot) {
+    auto d=decide(world(st::amber_to_red,2,21));
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");
+    EXPECT_NEAR(d.decel_mps2,441/196.0,1e-9);EXPECT_NEAR(d.reaction_decel_mps2,441/170.8,1e-9);
+    planning::SignalStopSettings old;old.reaction_s=0;
+    EXPECT_TRUE(planning::signal_stop(world(st::amber_to_red,2,21),old,{}).stop);
+    d=decide(world(st::red,10,21));
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red");
+    d=decide(world(st::amber_to_green,1,21));
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"red-amber");
+    // Red's own limit is unchanged: 25 m/s stops (625 / 196 = 3.19), 26 m/s goes (3.45).
+    EXPECT_TRUE(decide(world(st::red,10,25)).stop);
+    EXPECT_FALSE(decide(world(st::red,10,26)).stop);
+    // The stop line where 5 m/s needs 2.5 m/s^2 after the reaction: 3 + 5 + 2 = 10 m ahead (stops), 9.9 m (goes).
+    auto w=world(st::amber_to_red,2,5);w.lights[0].s=6+10;
+    d=decide(w);EXPECT_TRUE(d.stop);EXPECT_NEAR(d.reaction_decel_mps2,2.5,1e-9);
+    w.lights[0].s=6+9.9;EXPECT_FALSE(decide(w).stop);
+    w.lights[0].state=st::red;EXPECT_TRUE(decide(w).stop);                    // 25 / 15.8 = 1.58
+}
+
+// Below 1 m/s there is no reaction distance (the ACC stops within centimetres there), as for the yields:
+// the stop line 2.5 m ahead of the bumper. 0.99 m/s: to the line itself, 0.98 / 5 = 0.20 m/s^2, a stop;
+// 1 m/s: 2.5 - 0.6 - 2 = -0.1 m of room, too close; red at 1 m/s: 1 / (2 * 0.5) = 1, a stop.
+TEST(SignalStop,NoReactionDistanceBelowOneMetrePerSecond) {
+    auto w=world(st::amber_to_red,2,.99);w.lights[0].s=6+2.5;
+    auto d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_NEAR(d.reaction_decel_mps2,.99*.99/5,1e-12);
+    w.speed=1;d=decide(w);
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");EXPECT_EQ(d.reaction_decel_mps2,INFINITY);
+    w.lights[0].state=st::red;d=decide(w);
+    EXPECT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.decel_mps2,1);
+    // A stale topic (unknown state) the same: 0.99 m/s stops, 1 m/s goes.
+    w=world(st::green,10,.99);w.lights[0].s=6+2.5;w.semaphores_age_s=.6;
+    EXPECT_TRUE(decide(w).stop);
+    w.speed=1;EXPECT_EQ(decide(w).reason,"state unknown, too close to stop");
 }
 
 TEST(SignalStop,GreenGoesWhateverTimeIsLeft) {
@@ -154,13 +199,13 @@ TEST(SignalStop,UnknownStateStopsWhenTheDecelerationAllows) {
     // No fresh state: the topic older than 0.5 s (a known entry in it is unknown too).
     auto w=world(st::green,10,20);w.semaphores_age_s=.6;
     auto d=decide(w);
-    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");   // 2.04 <= 2.5
+    EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");   // after the reaction 2.33 <= 2.5
     w.speed=25;d=decide(w);
-    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, too close to stop");   // 3.19 > 2.5
-    // The limit is 2.5 m/s^2, below the ACC's emergency threshold (dreq_on 3.2).
+    EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, too close to stop");   // 3.77 > 2.5
+    // The limit is 2.5 m/s^2 after the 0.6 s reaction, below the ACC's emergency threshold (dreq_on 3.2).
     EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_decel_mps2,2.5);
-    w.speed=22;EXPECT_TRUE(decide(w).stop);                               // 2.47
-    w.speed=23;EXPECT_FALSE(decide(w).stop);                              // 2.70
+    w.speed=20.5;EXPECT_TRUE(decide(w).stop);                             // 420.25 / 171.4 = 2.45
+    w.speed=21;EXPECT_FALSE(decide(w).stop);                              // 441 / 170.8 = 2.58
     w=world(st::green,10,20);w.semaphores_age_s=INFINITY;                 // none received yet
     EXPECT_EQ(decide(w).reason,"state unknown, can stop");
     // A fresh topic without the light, but a full list (64 entries) that ends 80 m from the truck: the
@@ -413,11 +458,11 @@ TEST(SignalStop,ALightOnceListedIsNotTakenForAnAbsentOne) {
     auto d=decide(w);ASSERT_TRUE(d.stop);EXPECT_TRUE(d.listed);
     w.lights[0].known=false;w.path_s=20;d=decide(w,d);
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, stopping until green");EXPECT_TRUE(d.listed);
-    // Without a stop held (green when listed): the unknown rule (10 m/s, 80 m: 0.64 m/s^2, not needed yet).
+    // Without a stop held (green when listed): the unknown rule (10 m/s, 80 m: after the reaction 0.69 m/s^2, not needed yet).
     w=world(st::green,30,10);d=decide(w);ASSERT_FALSE(d.stop);EXPECT_TRUE(d.listed);
     w.lights[0].known=false;w.path_s=20;d=decide(w,d);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, not needed yet");
-    w.speed=14;d=decide(w,d);                                            // 1.26 m/s^2
+    w.speed=14;d=decide(w,d);                                            // 196 / 139.2 = 1.41 m/s^2
     EXPECT_TRUE(d.stop);EXPECT_EQ(d.reason,"state unknown, can stop");
     // Another light: no memory carried over.
     w.lights[0].number=1;d=decide(w,d);
@@ -425,15 +470,15 @@ TEST(SignalStop,ALightOnceListedIsNotTakenForAnAbsentOne) {
 }
 
 TEST(SignalStop,AFarUnknownLightWaitsUntilAStopIsNeeded) {
-    // A stale topic, 98 m: 10 m/s needs 0.51 m/s^2 (below 1.0: not yet), 20 m/s 2.04 (stop), 25 m/s
-    // 3.19 (too close).
+    // A stale topic, 98 m, after the reaction: 10 m/s needs 0.54 m/s^2 (below 1.0: not yet), 20 m/s 2.33
+    // (stop), 25 m/s 3.77 (too close).
     auto w=world(st::green,10,10);w.semaphores_age_s=.6;
     auto d=decide(w);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"state unknown, not needed yet");
-    w.speed=14.5;EXPECT_EQ(decide(w).reason,"state unknown, can stop");   // 1.07
+    w.speed=14.5;EXPECT_EQ(decide(w).reason,"state unknown, can stop");   // 210.25 / 178.6 = 1.18
     w.speed=20;EXPECT_EQ(decide(w).reason,"state unknown, can stop");
     w.speed=25;EXPECT_EQ(decide(w).reason,"state unknown, too close to stop");
-    // Within unknown_wait_far_m (30 m, the old absent_near_m), no wait: 5 m/s, 23 m, 0.54 m/s^2.
+    // Within unknown_wait_far_m (30 m, the old absent_near_m), no wait: 5 m/s, 23 m, after the reaction 0.63 m/s^2.
     EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_wait_far_m,30);
     w=world(st::green,10,5);w.semaphores_age_s=.6;w.lights[0].s=6+25;
     EXPECT_EQ(decide(w).reason,"state unknown, can stop");
@@ -451,19 +496,19 @@ TEST(SignalStop,AFarUnknownLightWaitsUntilAStopIsNeeded) {
     EXPECT_DOUBLE_EQ(planning::SignalStopSettings{}.unknown_wait_decel_mps2,1.0);
 }
 
-// Amber 98 m ahead (with the margin) at 22 m/s needs 22^2 / (2 * 98) = 2.47 m/s^2. A 20 t rig (and one
-// of 40 t) stops as before. The 80 t cargo rig of 112 t (a 12 t truck, a 20 t special transport lowbed)
+// Amber 98 m ahead (with the margin) at 20 m/s needs 400 / (2 * 86) = 2.33 m/s^2 after the reaction. A 20 t
+// rig (and one of 40 t) stops as before. The 80 t cargo rig of 112 t (a 12 t truck, a 20 t special transport lowbed)
 // reaches about 9.6 * 0.257 * 86.6 / 112 = 1.9 m/s^2 at full brake at this speed (the 86.6 t rig's
 // measured gain over the 20.3 t brake map, its brake force fixed): it goes.
 TEST(SignalStop,AmberGoesWhenTheHeavyRigCannotStop) {
     for(const double rig:{20000.0,40000.0}) {
-        auto w=world(st::amber_to_red,2,22);w.brake_factor=rig_brake_factor(rig);
+        auto w=world(st::amber_to_red,2,20);w.brake_factor=rig_brake_factor(rig);
         const auto d=decide(w);
         EXPECT_TRUE(d.stop) << rig;EXPECT_EQ(d.reason,"amber, can stop");
     }
-    auto w=world(st::amber_to_red,2,22);w.brake_factor=rig_brake_factor(11967+20000+80000);
+    auto w=world(st::amber_to_red,2,20);w.brake_factor=rig_brake_factor(11967+20000+80000);
     const auto d=decide(w);
     EXPECT_FALSE(d.stop);EXPECT_EQ(d.reason,"amber, too close to stop");
-    // At 11 m/s (0.62 m/s^2) it stops.
+    // At 11 m/s (121 / 182.8 = 0.66 m/s^2) it stops.
     w.speed=11;EXPECT_TRUE(decide(w).stop);
 }
