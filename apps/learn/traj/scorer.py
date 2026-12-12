@@ -29,8 +29,8 @@ Cost of a candidate (lower is better; Weights):
             A light: the same cost when the candidate's progress passes the line by STOP_TOLERANCE_M
             (the time linear between grid points) while the light is red, or amber turning red with
             the stop possible at the amber's start (the light stopped for; otherwise at most
-            AMBER_DECEL_MPS2 to STOP_MARGIN_M short of the line at the candidate's speed and place
-            then). The phases: red until the time left ends, then red-amber and green; amber until
+            AMBER_DECEL_MPS2 to STOP_MARGIN_M short of the line after STOP_REACTION_S at the
+            candidate's speed and place then, no reaction below 1 m/s). The phases: red until the time left ends, then red-amber and green; amber until
             it ends, then red; green until it ends, then AMBER_S of amber, then red. A time left not
             known keeps red and amber for the horizon; the light stopped for with no time left known
             (or no known state) is red for the horizon.
@@ -67,6 +67,7 @@ LIGHT_REMAINING_S = 30.0    # the light token's remaining time scale (scene.tens
 LIGHT_PAIR_M = 0.5
 AMBER_S = 3.0               # ETS2's signal plans (recorded): amber 3 s
 AMBER_DECEL_MPS2, STOP_MARGIN_M = 2.5, 2.0
+STOP_REACTION_S = 0.6
 UNKNOWN, OFF, AMBER_TO_RED, RED, RED_AMBER, GREEN, ASLEEP = S.LIGHT_STATES
 
 LANE_MATCH_M = 2.0
@@ -399,7 +400,7 @@ def light_breaks(prog, speeds, times, v0, lights):
                 ts = np.full(k_n, start)
                 room = d - _at(p, t, ts)
                 vs = np.maximum(_at(v, t, ts), 0.0)
-                room = np.where(vs < 1.0, room, room - STOP_MARGIN_M)
+                room = np.where(vs < 1.0, room, room - STOP_REACTION_S * vs - STOP_MARGIN_M)
                 inside &= ((room > 0) & (vs * vs <= 2 * AMBER_DECEL_MPS2 * np.maximum(room, 1e-9))) | (vs < 0.1)
             bad |= inside
         broke |= bad

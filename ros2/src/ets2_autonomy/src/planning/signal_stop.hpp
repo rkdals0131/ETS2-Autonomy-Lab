@@ -4,10 +4,11 @@
 // state), the settings and the previous tick's decision. No ROS here.
 //
 // For the nearest light ahead within range_m, with d the distance from the front bumper
-// (path_s + gap_front_m) to the stop line less stop_margin_m and v the truck's speed:
+// (path_s + gap_front_m) to the stop line less stop_margin_m, v the truck's speed and d' that d less
+// the reaction distance (reaction_s at v; none below stop_line_precise_mps, control/stop_point.hpp):
 //   red (2), amber to green (4): stop if v^2 / (2 d) <= red_decel_mps2, else go ("red, too close
 //     to stop", "red-amber, too close to stop").
-//   amber to red (1): stop if v^2 / (2 d) <= amber_decel_mps2, else go.
+//   amber to red (1): stop if v^2 / (2 d') <= amber_decel_mps2, else go.
 //   green (8): go.
 //   asleep (32), off (0): no stop.
 //   not in the game: a fresh topic (not older than stale_s) without an entry with the key, the stop
@@ -17,8 +18,8 @@
 //     stop, also ending a stop held for it.
 //   no fresh state otherwise (the topic older than stale_s; a light not in a fresh topic beyond
 //     absent_near_m or beyond its reach; a light that was listed and is not any more): stop if
-//     v^2 / (2 d) <= unknown_decel_mps2, else go; but farther than unknown_wait_far_m with
-//     v^2 / (2 d) below unknown_wait_decel_mps2, no stop yet (not needed yet).
+//     v^2 / (2 d') <= unknown_decel_mps2, else go; but farther than unknown_wait_far_m with
+//     v^2 / (2 d') below unknown_wait_decel_mps2, no stop yet (not needed yet).
 // A stop once decided holds until that light turns green (no flip-flopping between ticks). Asleep
 // or off also ends it. A stop line more than passed_m behind the front bumper is passed.
 //
@@ -60,9 +61,16 @@ inline double stop_decel_mps2(double v,double distance,double margin) {return st
 // A red first seen that late (the replay's 01:09:23.8: 3.8 m ahead at 32 km/h, 21.9 m/s^2, the lane
 // file had just switched to the street the driver took) is passed, as amber's "too close to stop";
 // red gets more than amber's 2.5 because running a red is worse than a hard normal stop.
+// reaction_s: the amber and unknown rules' reaction (control/stop_point.hpp's stop_reaction_s, the yield's
+// too; the planner sets both from one parameter). Without it a stop line where the truck needs exactly
+// amber_decel_mps2 gives the stop point's virtual lead a TTC of v/5 + 5/v, 2.0 s at 5 m/s: the generated
+// ACC's EMERGENCY condition (relative speed over 3 m/s and TTC under 2.0 s). Red and red-amber have no
+// reaction: a reaction distance there turns stops into red runs, and a red is stopped for even when the
+// ACC goes to EMERGENCY for it.
 struct SignalStopSettings {
     double range_m=250,stop_margin_m=2,amber_decel_mps2=2.5,unknown_decel_mps2=2.5;
     double red_decel_mps2=3.2;
+    double reaction_s=stop_reaction_s;
     double stale_s=.5,passed_m=2;
     // side_stop_lines: a light on a lane file beside is the same stop within this distance, m
     // (stop line to stop line, plan view).
@@ -87,6 +95,7 @@ struct SignalStopDecision {
     uint64_t prefab_uid=0;uint32_t number=0;
     double distance_m=NAN;          // front bumper to the stop line
     double decel_mps2=NAN;          // v^2 / (2 d), infinite when d <= 0 while moving
+    double reaction_decel_mps2=NAN; // v^2 / (2 d'), the amber and unknown rules'
     std::string reason;             // why, short; "" without a light
     // The game listed this light (a fresh entry with its key) on this approach: its absence later is
     // an unknown state, not a light the game does not have.

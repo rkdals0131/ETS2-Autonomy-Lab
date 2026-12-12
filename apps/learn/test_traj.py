@@ -712,13 +712,14 @@ class ScorerTest(unittest.TestCase):
 
     def test_green_turning_amber_and_red(self):
         # A light 30 m ahead, not stopped for; 10 m/s throughout: 31 m (1 m past the line) at 3.1 s.
-        # Green with 0.5 s left: amber 0.5-3.5 s; at 0.5 s 25 m short, 23 m to the stop 2 m before the
-        # line: 100 / 46 = 2.17 m/s^2 <= 2.5 stops, so the pass in the amber breaks it.
-        # 1.0 s left: amber 1-4 s; at 1 s 18 m: 100 / 36 = 2.78 m/s^2, too close to stop: no break.
+        # Green with 0.15 s left: amber 0.15-3.15 s; at 0.15 s 28.5 m short, less the 0.6 s reaction (6 m)
+        # and the 2 m margin 20.5 m: 100 / 41 = 2.44 m/s^2 <= 2.5 stops, so the pass in the amber breaks it.
+        # 0.5 s left: amber 0.5-3.5 s; at 0.5 s 25 - 6 - 2 = 17 m: 100 / 34 = 2.94 m/s^2, too close to
+        # stop: no break (without the reaction 100 / 46 = 2.17 broke it).
         # 0 s left: amber 0-3 s, red from 3 s: the pass at 3.1 s is in the red.
         # 5 s left: still green at 3.1 s.
         run = profile(lambda t: 10 * t, lambda t: 10.0)[None]
-        for left, broken in ((0.5, 1), (1.0, 0), (0.0, 1), (5.0, 0)):
+        for left, broken in ((0.15, 1), (0.5, 0), (0.0, 1), (5.0, 0)):
             d = self.SC.check(run[0], TIMES, straight_scene(lights=[(30.0, 8, left)]))
             self.assertEqual(d["light_cross"], broken, left)
         # Red-amber (the sim counts only red) and off lights are no break.
@@ -798,6 +799,9 @@ class ScorerTest(unittest.TestCase):
         sig = (root / "ros2/src/ets2_autonomy/src/planning/signal_stop.hpp").read_text(encoding="utf-8")
         settings = dict(re.findall(r"(\w+)=([-0-9.]+)", re.search(r"struct SignalStopSettings \{(.*?)\};", sig, re.S).group(1)))
         self.assertEqual((float(settings["amber_decel_mps2"]), float(settings["stop_margin_m"])), (self.SC.AMBER_DECEL_MPS2, self.SC.STOP_MARGIN_M))
+        reaction = re.search(r"inline constexpr double stop_reaction_s=([0-9.]+);", (root / "ros2/src/ets2_autonomy/src/control/stop_point.hpp").read_text(encoding="utf-8"))
+        self.assertEqual(float(reaction.group(1)), self.SC.STOP_REACTION_S)
+        self.assertIn("double reaction_s=stop_reaction_s;", re.search(r"struct SignalStopSettings \{(.*?)\};", sig, re.S).group(1))
         plans = (root / "apps/sim/src/city/signals.cpp").read_text(encoding="utf-8")
         self.assertEqual({float(x) for x in re.findall(r"p\.amber=([0-9.]+)", plans)}, {self.SC.AMBER_S})
 

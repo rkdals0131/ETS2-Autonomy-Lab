@@ -148,6 +148,21 @@ inline double stop_line_decel(double v,double line_m,double margin) {
     return room>0?v*v/(2*room):v<.1?0:INFINITY;
 }
 
+// The truck's reaction in the stopping distance of a stop it is told late (a junction yield, an amber or unknown
+// light; planning/junction_yield.hpp, planning/signal_stop.hpp): MPPI answers a new stop 0.1-0.2 s late and the
+// plant lags 0.4 s behind the request (measured).
+inline constexpr double stop_reaction_s=.6;
+// The distance the truck goes in reaction_s at speed v; none below stop_line_precise_mps (the ACC stops within
+// centimetres there).
+inline double stop_reaction_m(double v,double reaction_s) {
+    return std::isfinite(v) && v>=stop_line_precise_mps?v*reaction_s:0.0;
+}
+// The deceleration a stop line line_m ahead of the front bumper asks for after the reaction distance: over d
+// exactly when stop_reaction_m, v^2 / (2 d) and margin do not fit before the line.
+inline double stop_line_decel_after_reaction(double v,double line_m,double margin,double reaction_s) {
+    return stop_line_decel(v,line_m-stop_reaction_m(v,reaction_s),margin);
+}
+
 // The ACC's braking for the stop point (its virtual lead): the generated MPC's STOP profile brakes
 // short of what a late stop needs (its brake path costs 20 times its drive path, acc_controller_params.m
 // C.mpc.w_u). When the deceleration the line asks for (stop_line_decel, the line gap - the standstill gap
