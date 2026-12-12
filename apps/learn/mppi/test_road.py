@@ -390,13 +390,15 @@ class LateralRate(unittest.TestCase):
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
         # Red with 5 s left, stopped for at 30 m (light token 30.2 m, within 0.5 m): one line at
-        # s_front0 + 30.2 red until 5 s; the route line ending 100 m ahead of a 200 m reach: a stop line at
-        # 100 + 5.2 - 4 = 101.2.
+        # s_front0 + 30.2 red until 6 s (the red's 5 s and the recorded plans' 1 s of red-amber); the route
+        # line ending 100 m ahead of a 200 m reach: a stop line at 100 + 5.2 - 4 = 101.2.
         sc = {"stop": {"reason": 1, "distance_m": 30.0}, "lights": [[30.2, 2, 5.0]]}
         out = W.stop_lines(sc, 5.2, 100.0, 200.0)
         self.assertEqual(len(out), 2)
         self.assertAlmostEqual(out[0].s, 35.4)
-        self.assertEqual(out[0].windows, [(0.0, 5.0, "red")])
+        self.assertEqual(out[0].windows, [(0.0, 6.0, "red")])
+        # Red-amber with 0.4 s left, still stopped for: red until the green.
+        self.assertEqual(W.stop_lines({**sc, "lights": [[30.2, 4, 0.4]]}, 5.2, 100.0, 200.0)[0].windows, [(0.0, 0.4, "red")])
         self.assertTrue(out[0].stopped_for)
         self.assertEqual(out[1].kind, "route_end")
         self.assertAlmostEqual(out[1].s, 101.2)
@@ -806,11 +808,11 @@ class Costs(unittest.TestCase):
         self.assertEqual(w["follower"].tolist(), [True, False])
 
     def test_red_counts_past_its_end(self):
-        # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2): at 16.2 m/s the front passes it at
-        # 2.47 s (first step 2.5 s), at 11.57 m/s at 3.46 s (3.5 s). 2.5 s is within 2 + 1 s: w_line 5000 +
-        # 200 x (front's last s 5.2 + 129.6 - 45.2 = 89.6) = 22920; 3.5 s is not: 0.
+        # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2), then 1 s of red-amber: at 16.2 m/s the
+        # front passes it at 2.47 s (first step 2.5 s), at 9 m/s at 4.47 s (4.5 s). 2.5 s is within 2 + 1 + 1 s:
+        # w_line 5000 + 200 x (front's last s 5.2 + 129.6 - 45.2 = 89.6) = 22920; 4.5 s is not: 0.
         t = 0.1 * np.arange(1, 81)
-        v_late, v_after = 40.5 / 2.5, 40.5 / 3.5
+        v_late, v_after = 40.5 / 2.5, 40.5 / 4.5
         got = self.terms([v_late * t, v_after * t], [np.full(80, v_late), np.full(80, v_after)], v0=10.0,
                          lights=[[40.0, 2, 2.0]], stop={"reason": 0, "distance_m": -1.0})["lines"]
         self.assertAlmostEqual(float(got[0]), 5000 + 200 * (5.2 + v_late * 8.0 - 45.2), delta=1.0)

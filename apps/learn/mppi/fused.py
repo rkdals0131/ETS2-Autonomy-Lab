@@ -73,17 +73,24 @@ def raster_index(xy, raster_shape):
     return iy.clamp(0, h - 1) * w + ix.clamp(0, w - 1), inside
 
 
+def counted_windows(ln, cfg):
+    """[(start, end, red)] of a line as the costs count them: a red window lasts red_after_s past its end, and a
+    window counts as red when it is red or the planner stops for the line."""
+    return [(start, end + (cfg.red_after_s if kind == "red" else 0.0), kind == "red" or ln.stopped_for) for start, end, kind in ln.windows]
+
+
 def line_rows(lines, cfg, t_last):
-    """[LINES_MAX, LINE_COLS] per line: s, 1, red at the horizon's end (1/0), then per window start, end
-    (red: plus red_after_s) and whether it counts as red (1) or amber (0); padding rows and windows never
-    apply. None when the lines do not fit."""
+    """[LINES_MAX, LINE_COLS] per line: s, 1, red at the horizon's end (1/0), then per window start, end and
+    whether it counts as red (1) or amber (0) (counted_windows); padding rows and windows never apply. None when
+    the lines do not fit."""
     if len(lines) > LINES_MAX or any(len(ln.windows) > WINDOWS_MAX for ln in lines):
         return None
     rows = [[0.0, 0.0, 0.0] + [float("inf"), float("inf"), 0.0] * WINDOWS_MAX + [0.0] for _ in range(LINES_MAX)]
     for r, ln in zip(rows, lines):
-        r[:3] = [ln.s, 1.0, float(any(start <= t_last < end for start, end, kind in ln.windows if kind == "red" or ln.stopped_for))]
-        for q, (start, end, kind) in enumerate(ln.windows):
-            r[3 + 3 * q:6 + 3 * q] = [start, end + (cfg.red_after_s if kind == "red" else 0.0), float(kind == "red" or ln.stopped_for)]
+        windows = counted_windows(ln, cfg)
+        r[:3] = [ln.s, 1.0, float(any(red and start <= t_last < end for start, end, red in windows))]
+        for q, (start, end, red) in enumerate(windows):
+            r[3 + 3 * q:6 + 3 * q] = [start, end, float(red)]
     return rows
 
 
