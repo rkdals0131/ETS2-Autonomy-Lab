@@ -1333,16 +1333,17 @@ class RoadMppi:
             tc = times[ti]
             bad = torch.zeros(k_n, dtype=torch.bool, device=dev)
             amber = torch.zeros(k_n, dtype=torch.bool, device=dev)
-            for start, end, kind in ln.windows:
-                inside = crossed & (tc >= start) & (tc < end + (cfg.red_after_s if kind == "red" else 0.0))
-                if kind == "red" or ln.stopped_for:
+            windows = FU.counted_windows(ln, cfg)
+            for start, end, red in windows:
+                inside = crossed & (tc >= start) & (tc < end)
+                if red:
                     bad |= inside
                 else:
                     amber |= inside
             excess = torch.relu(front.amax(1) - ln.s)
             line_cost = line_cost + torch.where(bad, cfg.w_line + cfg.w_line_over * excess, torch.zeros_like(excess)) + cfg.w_amber * amber.float()
             # Beyond the horizon: a line still ahead, red at the horizon's end, must be reachable to stop.
-            red_end = any(start <= t_last < end for start, end, kind in ln.windows if kind == "red" or ln.stopped_for)
+            red_end = any(red and start <= t_last < end for start, end, red in windows)
             if red_end:
                 room = torch.clamp(ln.s - front[:, -1], min=0.5)
                 need = speed[:, -1] ** 2 / (2 * room)
