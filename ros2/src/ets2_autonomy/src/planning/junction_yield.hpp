@@ -43,7 +43,8 @@
 //   The truck's interval: from its front bumper reaching the zone's start to its rear end (gap_rear_m
 //     behind (x, y): 15 m with a trailer, 3 m without, the planner's lane change rear; the trailer's
 //     real length is not published) leaving the zone's end, along a speed profile (YieldProfile):
-//     standing still launch_delay_s (0.75 s) when it stands (below stopped_mps), then from the current
+//     standing still launch_delay_s (0.75 s) when it stands (below stopped_mps; after a go at this junction
+//     with the truck still standing, what is left of it since that go: YieldDecision::released_at), then from the current
 //     speed accelerating at launch_mps2 up to the cruise speed (the set speed, or the
 //     current speed when higher), and slowing on drive_speed's curve speed rule (lateral_accel_mps2,
 //     curve_decel_mps2: its driving style, apply_style) to passing_fraction (0.94) of the junction's
@@ -94,8 +95,11 @@
 //       than predicted (its comfort is at stake, not a collision: the AI stops for a vehicle in its way), it
 //       keeps its speed until the truck's front enters the zone, then brakes at most follow_decel_mps2
 //       without stopping until the truck's rear is past the point, and keeps follow_gap_m +
-//       follow_headway_s (1 s) * its speed behind the truck's rear (projected onto its line by the
-//       distance to the point, as a merging vehicle is seen by the one behind).
+//       follow_headway_s (1 s) * its speed short of the zone until then (the truck's rear is still on its
+//       own road, as at a crossing), behind the truck's rear after it (projected onto its line by the
+//       distance to the point, as a merging vehicle is seen by the one behind). The gap to the rear
+//       projected from the truck's entry on would be due before any braking (the truck with its trailer
+//       some 20 m before the point at a launch from the line) and no deceleration asked could meet it.
 //     1 m/s^2: the AI on the circle slowed at 0.8-1.2 m/s^2 when it stopped for the truck (21:22:45-53).
 //     Without the intent below a vehicle on the circle before an exit is taken to come on to the point
 //     until it leaves the flow's line (2.5 m, 30 degrees); in the fourth drive 8 of the 18 vehicles given
@@ -105,8 +109,8 @@
 //     follow_headway_s * its speed short of the zone, braking from the truck's entry without stopping, until the
 //     truck's rear has left the zone. The deceleration asked (both rules) rises from follow_decel_mps2 to
 //     follow_decel_max_mps2 between impatience_from_s and impatience_to_s of the truck standing at the yield
-//     (YieldDecision::waiting_since; it ends with a go or another junction). An equal flow (first come) keeps the
-//     overlap rule.
+//     (YieldDecision::waiting_since; a go the truck does not move off in, below stopped_mps, does not end it: a yield
+//     taken again goes on from it; moving off or another junction does). An equal flow (first come) keeps the overlap rule.
 //   The AI's exit intent (P1-17, YieldSettings::intent; the planner's yield_use_intent, default shadow):
 //     for each vehicle group timed, junction_intent.hpp's verdict from the game's plan for its front
 //     vehicle (passes the conflict / leaves the prefab before it / unknown). shadow: judged and put in the
@@ -343,10 +347,12 @@ struct YieldDecision {
     // The interaction on that junction and the vehicles of its cells standing since (World::t).
     prediction::Interaction interaction;uint64_t interaction_prefab=0;
     std::vector<std::pair<uint64_t,double>> standing;
-    // Since when the truck has stood at this yield (World::t; NaN: not standing at one), and since when each
+    // Since when the truck has stood at this yield (World::t; NaN: not standing at one; kept on a go while it stands), and since when each
     // timed vehicle has stood (the header's impatience and standing timeout).
     double waiting_since=NAN;
     std::vector<std::pair<uint64_t,double>> still_since;
+    // A go with the truck standing: since when it has been released (World::t; the launch delay counts from it).
+    double released_at=NAN;
 };
 
 // The decision's word: "yield" (a stop: Wait, a creep), "slow" (C9's Slow), "go".
@@ -575,7 +581,8 @@ inline double courtesy_decel(const YieldSettings& s,double waited_s) {
 
 // The truck going now at a merge or a crossing (the header's merge rule): its displacement every dt s
 // (YieldProfile::positions), the distance of its front to the zone's start and of its rear to the point it
-// must pass (a merge: the conflict point; a crossing: the zone's end), and the deceleration asked of the other.
+// must pass (a merge: the conflict point; a crossing: the zone's end), the zone's length, and the deceleration
+// asked of the other.
 struct MergeMotion {
     std::vector<double> x;double dt=.1;
     double front_to_zone=0,rear_to_point=0;
@@ -605,9 +612,10 @@ inline bool truck_can_follow(const YieldSettings& s,const MergeMotion& m,double 
 // predicted. It keeps v until the truck's front reaches the zone, then brakes at a constant rate (the
 // least that works, at most follow_decel_mps2) without stopping until the truck's rear is past the
 // conflict point, then holds its speed then (or brakes on to the truck's speed when faster). From the
-// truck's entry on, its front stays follow_gap_m + follow_headway_s * its speed behind the truck's rear.
-// A crossing (m.crossing): it keeps that gap to the zone's start (m.zone_m / 2 before the point) until the
-// truck's rear has left the zone, and is free after it. launch_mps2: a standing vehicle (v 0) taken to start
+// truck's entry until its rear is past the point its front stays follow_gap_m + follow_headway_s * its
+// speed short of the zone's start (m.zone_m / 2 before the point), after that as far behind the truck's rear.
+// A crossing (m.crossing): it keeps that gap to the zone's start until the truck's rear has left the zone,
+// and is free after it. launch_mps2: a standing vehicle (v 0) taken to start
 // at that acceleration (and margin_s earlier than now). The deceleration at most m.decel_mps2 when given,
 // else follow_decel_mps2. *needed: the deceleration that works (NaN none).
 bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,double v,double* needed=nullptr,double launch_mps2=0);

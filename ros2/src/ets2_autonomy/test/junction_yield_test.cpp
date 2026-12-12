@@ -932,6 +932,25 @@ TEST(JunctionYield,CourtesyAtACrossing) {
     EXPECT_TRUE(planning::junction_yield(w,s,{}).stop);
 }
 
+// The same motion at a merge (zone 6 m): until the truck's rear is past the point (13.3 s) the vehicle stays 3 m
+// + 1 s * its speed short of the zone; the last sample before, 13.2 s: -f + 116 + 26 - a 2.6^2 / 2 <= -6 - (10 -
+// 2.6 a), so a >= (158 - f) / 5.98. From 13.3 s it keeps that gap to the truck's rear (0.05 m past the point
+// then, a >= (155.95 - f) / 6.345), which pulls away at 10 m/s. Kept behind the rear projected onto its line
+// from the truck's entry on (10.6 s, the rear then 106 - 132.95 = 26.95 m before the point) it would have to be
+// 39.95 m short of the point before any braking: -f + 116 <= -39.95, f >= 155.95 whatever it brakes at.
+TEST(JunctionYield,CourtesyAtAMergeBeforeTheRearIsPast) {
+    planning::YieldSettings s;
+    auto merge=[](double decel) {auto m=crossing_motion(decel);m.crossing=false;return m;};
+    double needed=NAN;
+    // f 153.75: a >= 0.711, the 0.05 steps give 0.75.
+    EXPECT_TRUE(planning::yield_detail::can_follow(s,merge(1),153.75,10,&needed));EXPECT_NEAR(needed,.75,1e-9);
+    // f 147.75: a >= 1.714, more than 1 m/s^2 asked; at 2 m/s^2 asked it is 1.75.
+    EXPECT_FALSE(planning::yield_detail::can_follow(s,merge(1),147.75,10));
+    EXPECT_TRUE(planning::yield_detail::can_follow(s,merge(2),147.75,10,&needed));EXPECT_NEAR(needed,1.75,1e-9);
+    // f 161.25: no braking at all.
+    EXPECT_TRUE(planning::yield_detail::can_follow(s,merge(1),161.25,10,&needed));EXPECT_DOUBLE_EQ(needed,0);
+}
+
 // The impatience: the deceleration asked is 1 m/s^2 up to 5 s of standing at the yield, rising linearly to 2
 // m/s^2 at 15 s and staying there.
 TEST(JunctionYield,TheDecelerationAskedRisesWithTheWait) {
@@ -943,7 +962,8 @@ TEST(JunctionYield,TheDecelerationAskedRisesWithTheWait) {
     EXPECT_DOUBLE_EQ(courtesy_decel(s,10),1.5);
     EXPECT_DOUBLE_EQ(courtesy_decel(s,15),2);
     EXPECT_DOUBLE_EQ(courtesy_decel(s,40),2);
-    // The wait starts when the truck stands at the yield, is kept while it holds and ends with a go.
+    // The wait starts when the truck stands at the yield and is kept while it holds, and through a go the truck
+    // stays standing in (the yield taken again goes on from it); it ends when the truck moves off.
     // A vehicle 85 m out at 8 m/s (in at 10 s) overlaps the truck's launch and cannot let it through.
     auto w=world(60);w.speed=0;w.conflicts[0].others[0].approach=line(115,-150,115,0);w.objects={crosser(7,115,85,8)};
     w.t=100;
@@ -953,9 +973,24 @@ TEST(JunctionYield,TheDecelerationAskedRisesWithTheWait) {
     ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.waiting_since,100.1);
     w.t=110;d=planning::junction_yield(w,s,d);
     ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.waiting_since,100.1);
+    const auto crosser_back=w.objects;
     w.objects.clear();w.t=111;d=planning::junction_yield(w,s,d);
     w.t=112;d=planning::junction_yield(w,s,d);
-    EXPECT_FALSE(d.stop);EXPECT_TRUE(std::isnan(d.waiting_since));
+    EXPECT_FALSE(d.stop);EXPECT_DOUBLE_EQ(d.waiting_since,100.1);   // a go, the truck still standing
+    EXPECT_DOUBLE_EQ(d.released_at,112);
+    // The launch delay (0.75 s) counts from that go: 0.5 s later the truck's window starts 0.5 s sooner than
+    // from a fresh stand at the same place.
+    w.objects=crosser_back;w.t=112.5;
+    planning::YieldTrace fresh,released;
+    planning::junction_yield(w,s,{},&fresh);
+    d=planning::junction_yield(w,s,d,&released);
+    EXPECT_NEAR(released.junctions.at(0).conflicts.at(0).ours_in,fresh.junctions.at(0).conflicts.at(0).ours_in-.5,1e-9);
+    ASSERT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.waiting_since,100.1);   // taken again: 12.4 s waited, 1.74 m/s^2 asked
+    EXPECT_TRUE(std::isnan(d.released_at));
+    w.objects.clear();w.t=113.5;d=planning::junction_yield(w,s,d);
+    w.t=114;d=planning::junction_yield(w,s,d);
+    w.speed=1;w.t=115;d=planning::junction_yield(w,s,d);
+    EXPECT_FALSE(d.stop);EXPECT_TRUE(std::isnan(d.waiting_since));   // moved off
 }
 
 // The standing timeout: the truck 60 m on at 10 m/s (in the zone 4.6-7.3 s); a vehicle standing 9.75 m from
@@ -1011,8 +1046,9 @@ std::string verdict(const planning::World& w,const planning::YieldSettings& s,Yi
 
 // P1-13: the merge rule. A vehicle of the flow above ours that the overlap rule gives way to may come
 // behind the truck when it can follow it (braking at most 1 m/s^2 after the truck enters the zone,
-// keeping 3 m + 1 s behind the truck's rear projected onto its line), or pass first (its rear past the
-// merge point, with the margin, before the truck's front reaches the zone).
+// keeping 3 m + 1 s short of the zone until the truck's rear is past the point, behind that rear projected
+// onto its line after it), or pass first (its rear past the merge point, with the margin, before the truck's
+// front reaches the zone).
 TEST(JunctionYield,MergeComeBehindOrPassFirst) {
     planning::YieldSettings on,off;off.merge_follow=false;
     on.decel_mps2=off.decel_mps2=100;                                  // not "too close to stop" here
@@ -1031,9 +1067,11 @@ TEST(JunctionYield,MergeComeBehindOrPassFirst) {
     EXPECT_TRUE(planning::yield_detail::can_follow(on,m,72.75,8,&needed));EXPECT_DOUBLE_EQ(needed,0);
     // Faster (8.5 m/s) it has to brake: within 1 m/s^2.
     EXPECT_TRUE(planning::yield_detail::can_follow(on,m,72.75,8.5,&needed));EXPECT_GT(needed,0);EXPECT_LE(needed,1);
-    // At 10 m/s it is too near the truck's rear when the truck enters.
+    // At 10 m/s, taken 1 s on at the truck's entry (3.2 s: -72.75 + 10 * 4.2 = -30.75), it would have to brake at
+    // 2.17 m/s^2 to be 3 m + 1 s short of the zone (4 m before the point) at 6.2 s, the last sample before the
+    // truck's rear is past the point: -0.75 - 4.5 a <= -17 + 3 a.
     EXPECT_FALSE(planning::yield_detail::can_follow(on,m,72.75,10));
-    // 60 m out it would be 4.75 m behind the truck's rear when the truck enters: it would have to stop.
+    // 60 m out the same at 1.98 m/s^2 (-0.15 - 4.5 a <= -15 + 3 a).
     w.objects={merger(7,60,8)};
     EXPECT_EQ(verdict(w,on,&d),"overlaps, given way to");EXPECT_TRUE(d.stop);
     EXPECT_FALSE(planning::yield_detail::can_follow(on,m,57.75,8));

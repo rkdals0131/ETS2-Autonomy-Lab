@@ -148,7 +148,7 @@ bool can_follow(const YieldSettings& s,const MergeMotion& m,double front_m,doubl
                 if(tb<t2) {x_o=x1+v1*tb-a*tb*tb/2;v_o=v1-a*tb;}
                 else {const double v2=v1-a*t2;x_o=x1+v1*t2-a*t2*t2/2+v2*(tb-t2);v_o=v2;}
             }
-            const double behind=m.crossing?-m.zone_m/2:m.x[k]-m.rear_to_point;
+            const double behind=m.crossing || t<t_clear?-m.zone_m/2:m.x[k]-m.rear_to_point;
             const double limit=behind-s.follow_gap_m-s.follow_headway_s*v_o;
             if(x_o>limit) ok=false;
         }
@@ -479,7 +479,17 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         d.junction=true;d.s=stop;d.junction_stop_s=stop;d.prefab_uid=j->prefab_uid;d.distance_m=stop-front;
         YieldProfile profile;
         profile.v0=v;profile.accel=s.launch_mps2;profile.curve_decel=s.curve_decel_mps2;
-        profile.delay=v<s.stopped_mps?s.launch_delay_s:0;
+        // The truck standing at this junction's yield: since when (the impatience), kept while the yield holds and
+        // through a go the truck has not moved off in (below stopped_mps), so a yield taken again goes on from it.
+        const bool here=previous.prefab_uid==j->prefab_uid &&
+                        std::abs((std::isfinite(previous.junction_stop_s)?previous.junction_stop_s:previous.s)-stop)<s.match_m;
+        const bool yielding_here=previous.stop && here;
+        const bool still_standing=here && std::isfinite(previous.waiting_since) && (previous.stop || v<s.stopped_mps);
+        const double waiting_since=still_standing?previous.waiting_since:yielding_here && v<s.stopped_mps?w.t:NAN;
+        const double asked=courtesy_decel(s,std::isfinite(waiting_since)?w.t-waiting_since:NAN);
+        // Standing, released by a go here: the launch delay counts from that go.
+        const bool released=here && !previous.stop && std::isfinite(previous.released_at) && v<s.stopped_mps;
+        profile.delay=v<s.stopped_mps?std::max(0.0,s.launch_delay_s-(released?w.t-previous.released_at:0.0)):0;
         // The cruise speed: the set speed, or the speed when higher; none (no cap) standing without one.
         const double cruise=std::max(w.set_speed,v);
         profile.cruise=cruise>.5?cruise:INFINITY;
@@ -487,11 +497,6 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
         // Junctions beyond range have no conflict watched: the passing speed is not needed there.
         profile.v_curve=j->s-s.match_m-front>s.range_m?INFINITY:s.passing_fraction*yield_detail::passing_speed(lane,*j,s);
         std::vector<double> positions;   // the merge rule's (MergeMotion), once per junction
-        // The truck standing at this junction's yield: since when (the impatience), kept while the yield holds.
-        const bool yielding_here=previous.stop && previous.prefab_uid==j->prefab_uid &&
-                                 std::abs((std::isfinite(previous.junction_stop_s)?previous.junction_stop_s:previous.s)-stop)<s.match_m;
-        const double waiting_since=!yielding_here?NAN:std::isfinite(previous.waiting_since)?previous.waiting_since:v<s.stopped_mps?w.t:NAN;
-        const double asked=courtesy_decel(s,std::isfinite(waiting_since)?w.t-waiting_since:NAN);
         YieldTrace::JunctionTrace* jt=nullptr;
         if(trace) {
             trace->junctions.push_back({j->prefab_uid,stop,d.distance_m,profile.cruise,profile.v_curve,"",{}});
@@ -525,6 +530,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
             if(s.merge_follow && c.kind=="merge") {
                 if(positions.empty()) positions=profile.positions(s.follow_horizon_s,.1);
                 merge=yield_detail::MergeMotion{positions,.1,zone_in-front,c.s-rear};
+                merge->zone_m=c.radius_m;
             } else if(s.cross_follow && c.kind!="merge") {
                 if(positions.empty()) positions=profile.positions(s.follow_horizon_s,.1);
                 merge=yield_detail::MergeMotion{positions,.1,zone_in-front,zone_out-rear};
@@ -672,6 +678,7 @@ YieldDecision yield_detail::decide(const World& w,const YieldSettings& s,const Y
             d.clear_since=NAN;
         }
         d.reason=yielding?"clear":"our priority";
+        if(v<s.stopped_mps) {d.waiting_since=waiting_since;d.released_at=released?previous.released_at:w.t;}
         // C9: after a Slow, a go needs slow_keep_s of slack to every cell that counts (no slow-go-slow).
         if(s.c9 && previous.plan==prediction::Plan::Slow && previous.prefab_uid==j->prefab_uid) {
             int nearest=-1;
