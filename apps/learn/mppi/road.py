@@ -392,6 +392,7 @@ class Stations:
             # An adjacent lane that diverges (an exit, a fork): its centre line and its successors' carry
             # the side's target on past the adjacent band, where no adjacent lane is left.
             succ = (chunks or lane_chunks(scene))[1]
+            dense_of, chunk_of = lane_numbers(scene)
             for side, arr in ((1, left), (-1, right)):
                 follow = np.full(n, np.nan)
                 todo = collections.deque((i, s_end, 0) for i, s_end in band_end[side].items())
@@ -409,7 +410,7 @@ class Stations:
                     (np.fmin if side > 0 else np.fmax).at(follow, kk, d[out])
                     on[side][kk] |= bool(lanes[i].get("on_route"))
                     if depth < FOLLOW_DEPTH:
-                        todo += [(j, -math.inf, depth + 1) for j in succ[i]]
+                        todo += [(dense_of[j], -math.inf, depth + 1) for j in succ[chunk_of[i]] if dense_of[j] >= 0]
                 free = ~np.isfinite(arr) & np.isfinite(follow)
                 arr[free] = follow[free]
         left, right = _gap_fill(left, 3), _gap_fill(right, 3)
@@ -565,18 +566,36 @@ def junction_ahead(v_ref, s, scene):
     return _cap_ahead(v_ref, s, cap, curve_rule(scene.get("ego"))[1])
 
 
+def _chunk_lines(scene):
+    """Per lane_chunks chunk (a scene lane with two points or more): the lane and its points without repeats, or
+    None when they are fewer than two distinct points."""
+    out = []
+    for lane in scene.get("lanes") or []:
+        if len(lane.get("pts") or []) >= 2:
+            line = _polyline(lane["pts"])
+            out.append((lane, line if len(line) >= 2 else None))
+    return out
+
+
 def lane_points(scene):
     """The scene's lanes with two distinct points or more and each one's points every STATION_M with headings."""
     kept, dense = [], []
-    for lane in scene.get("lanes") or []:
-        if len(lane.get("pts") or []) < 2:
-            continue
-        line = _polyline(lane["pts"])
-        if len(line) < 2:
-            continue
-        kept.append(lane)
-        dense.append(_densify(line, STATION_M))
+    for lane, line in _chunk_lines(scene):
+        if line is not None:
+            kept.append(lane)
+            dense.append(_densify(line, STATION_M))
     return kept, dense
+
+
+def lane_numbers(scene):
+    """(per lane_chunks chunk its index in lane_points or -1 under two distinct points, per lane_points lane its
+    chunk)."""
+    dense_of, chunk_of = [], []
+    for c, (_, line) in enumerate(_chunk_lines(scene)):
+        dense_of.append(-1 if line is None else len(chunk_of))
+        if line is not None:
+            chunk_of.append(c)
+    return dense_of, chunk_of
 
 
 # ---- Objects ------------------------------------------------------------------------------------

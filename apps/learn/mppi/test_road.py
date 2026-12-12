@@ -26,6 +26,19 @@ def straight_scene(**extra):
     return scene
 
 
+def exit_after_point_scene():
+    """The own lane at y 0, then a right neighbour at y -3.5 to x 40 bending off at a quarter slope to x 50
+    (y -6), a lane of two equal points where it ends, and its successor going on at the same slope: y = -3.5 -
+    0.25 (x - 40), -13.5 at x 80. The successor lies 6 m or more aside, past the adjacent band (1.5 x 3.5 = 5.25
+    m), so only the neighbour's successor list reaches it."""
+    sc = straight_scene()
+    sc["lanes"] = sc["lanes"][:1] + [
+        {"pts": [[x, -3.5 - 0.25 * max(x - 40, 0)] for x in range(-60, 52, 2)], "width_m": 3.5, "kind": "road", "rel": 1},
+        {"pts": [[50.0, -6.0], [50.0, -6.0]], "width_m": 3.5, "kind": "junction", "rel": None},
+        {"pts": [[x, -3.5 - 0.25 * (x - 40)] for x in range(50, 162, 2)], "width_m": 3.5, "kind": "road", "rel": None}]
+    return sc
+
+
 class Margin(unittest.TestCase):
     def test_c9_margin(self):
         # 1 s + 0.2 s per second, at most 2 s: 1, 1.5, 2, 2, 2.
@@ -110,6 +123,20 @@ class Corridor(unittest.TestCase):
         mp = P.RoadMppi(P.Config(samples=64, side_on_request=0), device="cpu", graph=False)
         mp.trailer_length = 13.6
         self.assertIn("right/go", {f"{b.lateral}/{b.longitudinal}" for b in mp.branches(sc, mp.world(sc))})
+
+    def test_successor_past_a_lane_of_equal_points(self):
+        # exit_after_point_scene: chunks 0-3, lane points of chunks 0, 1 and 3 only. The neighbour's successor
+        # is chunk 3, its lane points third: the right target at x 80 is the successor's -13.5 (within 0.125, as
+        # above), and the solve answers.
+        sc = exit_after_point_scene()
+        self.assertEqual([[int(j) for j in s] for s in W.lane_chunks(sc)[1]][1], [3, 2])
+        self.assertEqual(W.lane_numbers(sc), ([0, 1, -1, 2], [0, 1, 3]))
+        pf = W.PathFrame.build(sc["route"], 200)
+        st = W.Stations.build(pf, sc)
+        k = int(round((80 - pf.s[0]) / W.STATION_M))
+        self.assertAlmostEqual(st.right[k], -13.5, delta=0.125)
+        mp = P.RoadMppi(P.Config(samples=64, native=False), device="cpu", graph=False)
+        self.assertEqual(len(mp.solve(sc)["controls"]["accel"]), 80)
 
 
 class CurvesPast(unittest.TestCase):
@@ -980,6 +1007,20 @@ class Native(unittest.TestCase):
         self.assertTrue(np.isnan(st.right[k]))
         self.assertAlmostEqual(st.edge_left[k], 5.25, places=3)
         self.assertAlmostEqual(st.edge_right[k], -1.75, places=3)
+
+    def test_successor_past_a_lane_of_equal_points(self):
+        # Corridor.test_successor_past_a_lane_of_equal_points on the C++ path: the right target at x 80 is the
+        # successor's -13.5, and the solve answers.
+        sc = exit_after_point_scene()
+        pf = W.PathFrame.build(sc["route"], 200)
+        xy, _ = self.nat.prepare(sc, self.times)
+        q = np.stack([x.numpy() for x in pf.lookup(torch.as_tensor(xy, dtype=torch.float32))])
+        st = self.nat.stations(pf, sc, q)
+        k = int(round((80 - pf.s[0]) / W.STATION_M))
+        self.assertAlmostEqual(st.right[k], -13.5, delta=0.125)
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        self.assertIsNotNone(mp.native)
+        self.assertEqual(len(mp.solve(sc)["controls"]["accel"]), 80)
 
     def test_tracker_seed_first_step(self):
         # Seeds.test_stop_and_start on the C++ path: from standstill 1.0 (and no steering in the delay step),

@@ -80,6 +80,8 @@ struct Lanes {
     std::vector<std::vector<Pt>> chunks;        // the lanes with two points or more, as given
     std::vector<std::vector<int>> succ;         // per chunk: chunks starting at its end, straightest first
     std::vector<int> dense_lane;                // the lanes with two distinct points or more
+    std::vector<int> dense_chunk;               // and each one's chunk
+    std::vector<int> chunk_dense;               // per chunk: its index in dense_lane, -1 under two distinct points
     std::vector<std::vector<Pt>> dense_xy;      // their points every station_m, the last point included
     std::vector<std::vector<double>> dense_h;   // and the heading at each
 };
@@ -120,7 +122,9 @@ inline Lanes build_lanes(const std::vector<std::vector<Pt>>& lanes,const Params&
         if(lanes[i].size()<2) continue;
         out.chunks.push_back(lanes[i]);
         const auto line=polyline(lanes[i]);
-        if(line.size()<2) continue;
+        if(line.size()<2) {out.chunk_dense.push_back(-1);continue;}
+        out.chunk_dense.push_back(int(out.dense_lane.size()));
+        out.dense_chunk.push_back(int(out.chunks.size())-1);
         out.dense_lane.push_back(int(i));
         out.dense_xy.emplace_back();
         out.dense_h.emplace_back();
@@ -546,8 +550,9 @@ inline Stations build_stations(const Lanes& l,const std::vector<LaneInfo>& info,
                     f=std::isnan(f)?d:(side>0?std::fmin(f,d):std::fmax(f,d));
                     on[kk]|=std::uint8_t(li.on_route);
                 }
-                if(depth<p.follow_depth && std::size_t(i)<l.succ.size())
-                    for(int j:l.succ[std::size_t(i)]) todo.emplace_back(j,-kInf,depth+1);
+                if(depth<p.follow_depth)
+                    for(int j:l.succ[std::size_t(l.dense_chunk[std::size_t(i)])])
+                        if(l.chunk_dense[std::size_t(j)]>=0) todo.emplace_back(l.chunk_dense[std::size_t(j)],-kInf,depth+1);
             }
             for(std::size_t k=0;k<n;++k) if(!std::isfinite(arr[k]) && std::isfinite(follow[k])) arr[k]=follow[k];
         }
