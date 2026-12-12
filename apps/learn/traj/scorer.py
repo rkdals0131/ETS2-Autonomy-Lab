@@ -30,7 +30,8 @@ Cost of a candidate (lower is better; Weights):
             (the time linear between grid points) while the light is red, or amber turning red with
             the stop possible at the amber's start (the light stopped for; otherwise at most
             AMBER_DECEL_MPS2 to STOP_MARGIN_M short of the line after STOP_REACTION_S at the
-            candidate's speed and place then, no reaction below 1 m/s). The phases: red until the time left ends, then red-amber and green; amber until
+            candidate's speed and place then, no reaction below 1 m/s). The phases: red until the time left ends, then RED_AMBER_S of red-amber,
+            both red (signal_stop.hpp stops for either), then green; red-amber until its time left ends; amber until
             it ends, then red; green until it ends, then AMBER_S of amber, then red. A time left not
             known keeps red and amber for the horizon; the light stopped for with no time left known
             (or no known state) is red for the horizon.
@@ -66,6 +67,7 @@ STOP_RANGE_M = 80.0
 LIGHT_REMAINING_S = 30.0    # the light token's remaining time scale (scene.tensorize)
 LIGHT_PAIR_M = 0.5
 AMBER_S = 3.0               # ETS2's signal plans (recorded): amber 3 s
+RED_AMBER_S = 1.0           # ETS2's signal plans (recorded): red-amber 1 s
 AMBER_DECEL_MPS2, STOP_MARGIN_M = 2.5, 2.0
 STOP_REACTION_S = 0.6
 UNKNOWN, OFF, AMBER_TO_RED, RED, RED_AMBER, GREEN, ASLEEP = S.LIGHT_STATES
@@ -354,6 +356,8 @@ def light_windows(state, rem, stopped_for):
     if state not in (RED, AMBER_TO_RED, GREEN, RED_AMBER) or (stopped_for and not known and state != GREEN):
         return [(0.0, math.inf, "red")] if stopped_for else []
     if state == RED:
+        return [(0.0, rem + RED_AMBER_S if known else math.inf, "red")]
+    if state == RED_AMBER:
         return [(0.0, rem if known else math.inf, "red")]
     if state == AMBER_TO_RED:
         return [(0.0, rem, "amber"), (rem, math.inf, "red")] if known else [(0.0, math.inf, "amber")]

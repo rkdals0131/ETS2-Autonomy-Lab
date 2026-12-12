@@ -363,13 +363,15 @@ class LateralRate(unittest.TestCase):
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
         # Red with 5 s left, stopped for at 30 m (light token 30.2 m, within 0.5 m): one line at
-        # s_front0 + 30.2 red until 5 s; the route line ending 100 m ahead of a 200 m reach: a stop line at
-        # 100 + 5.2 - 4 = 101.2.
+        # s_front0 + 30.2 red until 6 s (the red's 5 s and the recorded plans' 1 s of red-amber); the route
+        # line ending 100 m ahead of a 200 m reach: a stop line at 100 + 5.2 - 4 = 101.2.
         sc = {"stop": {"reason": 1, "distance_m": 30.0}, "lights": [[30.2, 2, 5.0]]}
         out = W.stop_lines(sc, 5.2, 100.0, 200.0)
         self.assertEqual(len(out), 2)
         self.assertAlmostEqual(out[0].s, 35.4)
-        self.assertEqual(out[0].windows, [(0.0, 5.0, "red")])
+        self.assertEqual(out[0].windows, [(0.0, 6.0, "red")])
+        # Red-amber with 0.4 s left, still stopped for: red until the green.
+        self.assertEqual(W.stop_lines({**sc, "lights": [[30.2, 4, 0.4]]}, 5.2, 100.0, 200.0)[0].windows, [(0.0, 0.4, "red")])
         self.assertTrue(out[0].stopped_for)
         self.assertEqual(out[1].kind, "route_end")
         self.assertAlmostEqual(out[1].s, 101.2)
