@@ -263,16 +263,101 @@ class LateralRate(unittest.TestCase):
         # residuals -1/30, 2/30, -1/30, so a standard error sqrt((6/900) / 1 / 0.5) = 0.11547: the supported rate
         # -(0.4 - 0.11547) = -0.28453. Offsets 5.0, 4.6, 4.9 (slope -0.1, error 0.3): 0. One past point (5.0 at
         # -1 s, 4.6 now): the slope through both, -0.4.
-        pf = W.PathFrame.build([[float(x), 0.0] for x in range(-40, 202, 2)], 150)
+        route = [[float(x), 0.0] for x in range(-40, 202, 2)]
         row = [20.0, 4.6, 0.0, 10.0, 4.6, 1.9, 0.0, 0, 7]
 
         def rate(ys, now):
             past = [[dt, 10.0 + 10 * (1 + dt), y, 0.0, 10.0] for dt, y in ys]
-            return W.lateral_rate({"objects_past": {"7": past}}, row[:1] + [now] + row[2:], pf)
+            return W.lateral_rate({"route": route, "objects_past": {"7": past}}, row[:1] + [now] + row[2:])
 
         self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.9)], 4.6), -0.28453, places=4)
         self.assertAlmostEqual(rate([(-1.0, 5.0), (-0.5, 4.6)], 4.9), 0.0, places=9)
         self.assertAlmostEqual(rate([(-1.0, 5.0)], 4.6), -0.4, places=6)
+
+    def test_curve_behind_the_route(self):
+        # A left curve of radius 60 m about (0, 60) through the truck at (0, 0) heading +x; the route line starts
+        # 20 m behind the truck along the arc and the followed lane (rel 0) in two pieces from 100 m behind, points
+        # 0.5 m apart along the arc (chord sagitta 0.25 / 480 = 0.0005 m). A car on the lane 3.5 m inside (radius 56.5)
+        # at arc -15 m of the path now, 20 m/s along its lane: 0.5 s and 1 s ago at path arcs -15 - 10 x 60 / 56.5
+        # = -25.62 and -36.24, Δ = 5.62 and 16.24 m behind the route line's start. Its offset is 3.5 m all the while:
+        # rate 0. The route's first segment led on straight measures 60 - 56.5 cos(Δ / 60) + Δ / 60 there, 3.84
+        # and 5.83 m.
+        # Offsets 3.5, 3.0, 2.5 m at -1, -0.5, 0 s: slope -1.0 m/s with no residual, so rate -1.0. The chords move
+        # each offset by at most the sagitta: the slope by at most 0.001 m/s, its error by at most 0.0013.
+        r = 60.0
+
+        def at(arc, d):
+            phi = arc / r
+            return [(r - d) * math.sin(phi), r - (r - d) * math.cos(phi)]
+
+        route = [at(s, 0.0) for s in np.arange(-20.0, 150.0, 0.5)]
+        lanes = [{"rel": 0, "pts": [at(s, 0.0) for s in np.arange(-100.0, -49.9, 0.5)]},
+                 {"rel": 0, "pts": [at(s, 0.0) for s in np.arange(-50.0, 30.1, 0.5)]},
+                 {"rel": 1, "pts": [at(s, 3.5) for s in np.arange(-100.0, 30.1, 0.5)]}]
+        now = -15.0
+        back = [now - 10.0 * r / (r - 3.5), now - 20.0 * r / (r - 3.5)]
+
+        def rate(offsets, with_lanes=True):
+            past = [[dt] + at(s, o) + [0.0, 20.0] for dt, s, o in zip((-0.5, -1.0), back, offsets[1:])]
+            sc = {"route": route, "lanes": lanes if with_lanes else [], "objects_past": {"7": past}}
+            return W.lateral_rate(sc, at(now, offsets[0]) + [now / r, 20.0, 4.6, 1.9, 0.0, 0, 7])
+
+        self.assertAlmostEqual(rate([3.5, 3.5, 3.5]), 0.0, delta=0.0025)
+        self.assertAlmostEqual(rate([2.5, 3.0, 3.5]), -1.0, delta=0.0025)
+        # Without the lane behind the route line, positions behind its start are not measured: no rate.
+        self.assertEqual(rate([2.5, 3.0, 3.5], with_lanes=False), 0.0)
+
+        # Measured on its own lane (rel 1, 3.5 m inside, concentric: its offset there is 3.5 - o), with no lane
+        # of rel 0 in the scene: 0 keeping it; -1.0 m/s for offsets 2.5, 3.0, 3.5 (own -1.0, -0.5, 0).
+        def own(offsets):
+            past = [[dt] + at(s, o) + [0.0, 20.0] for dt, s, o in zip((-0.5, -1.0), back, offsets[1:])]
+            sc = {"route": route, "lanes": [lanes[2]], "objects_past": {"7": past}}
+            return W.lateral_rate(sc, at(now, offsets[0]) + [now / r, 20.0, 4.6, 1.9, 0.0, 0, 7], (0, None))
+
+        self.assertAlmostEqual(own([3.5, 3.5, 3.5]), 0.0, delta=0.0025)
+        self.assertAlmostEqual(own([2.5, 3.0, 3.5]), -1.0, delta=0.0025)
+
+    def test_merging_lane(self):
+        # The truck's lane along y = 0 (route from x = -20). A lane from another road comes in from (-100, 10) to
+        # (-50, 1.75), then a piece from there to (0, 0) where it meets the truck's lane; a second lane ends at
+        # (-50, 1.75) too, straight in line with the last piece from (-100, 3.5) (turn 0 against the first's 7.37
+        # deg). A car on the first lane at 20 m/s, now 5 m along the last piece's x (x = -45), so 0.5 s and 1 s ago
+        # 10 and 20 m back along its lane, on the first piece. On its lane its offset is 0: rate 0, whichever
+        # piece is straightest.
+        def along(p, q, back):
+            p, q = np.asarray(p, float), np.asarray(q, float)
+            return list(q + (p - q) / np.hypot(*(p - q)) * back)
+
+        def piece(p, q):
+            n = int(round(np.hypot(*np.subtract(q, p)) / 0.5))
+            return [list(np.asarray(p, float) + (np.subtract(q, p)) * i / n) for i in range(n + 1)]
+
+        join, end = (-50.0, 1.75), (0.0, 0.0)
+        last = piece(join, end)
+        came = piece((-100.0, 10.0), join)
+        straight = piece((-100.0, 3.5), join)
+        truck = [[float(x), 0.0] for x in range(-200, 201, 2)]
+        lanes = [{"rel": 0, "pts": truck}, {"rel": None, "pts": straight}, {"rel": None, "pts": came}, {"rel": None, "pts": last}]
+        now = [-45.0, 1.75 * 45.0 / 50.0]
+        in_last = float(np.hypot(*np.subtract(now, join)))
+        past = [[-0.5] + along((-100.0, 10.0), join, 10.0 - in_last) + [0.0, 20.0],
+                [-1.0] + along((-100.0, 10.0), join, 20.0 - in_last) + [0.0, 20.0]]
+        sc = {"route": [[float(x), 0.0] for x in range(-20, 201, 2)], "lanes": lanes, "objects_past": {"7": past}}
+        row = now + [math.atan2(-1.75, 50.0), 20.0, 4.6, 1.9, 0.0, 0, 7]
+        self.assertAlmostEqual(W.lateral_rate(sc, row, (3, None)), 0.0, places=9)
+        # Measured on the truck's lane (no match) it closes in faster than the last piece's 20 x 1.75 / 50.03 =
+        # 0.70 m/s.
+        self.assertLess(W.lateral_rate(sc, row), -0.70)
+
+    def test_lane_change_on_its_lane(self):
+        # Lanes along y = 0 and y = 3.5 (x from -100); a car matched on the first now at y = 1.0 that was at 3.0
+        # and 2.0 at -1 and -0.5 s (x -30, -20, -10 now): offsets 3.0, 2.0, 1.0 on its lane, slope -2.0 m/s with
+        # no residual.
+        lanes = [{"rel": 0, "pts": [[float(x), 0.0] for x in range(-100, 101, 2)]},
+                 {"rel": 1, "pts": [[float(x), 3.5] for x in range(-100, 101, 2)]}]
+        past = [[-1.0, -30.0, 3.0, 0.0, 20.0], [-0.5, -20.0, 2.0, 0.0, 20.0]]
+        sc = {"route": [[float(x), 0.0] for x in range(-20, 201, 2)], "lanes": lanes, "objects_past": {"7": past}}
+        self.assertAlmostEqual(W.lateral_rate(sc, [-10.0, 1.0, 0.0, 20.0, 4.6, 1.9, 0.0, 0, 7], (0, None)), -2.0, places=9)
 
 
 class Lines(unittest.TestCase):
@@ -531,6 +616,22 @@ class Costs(unittest.TestCase):
         car = [[-50.0, -25.0, math.atan2(50, 30), 8.0, 4.6, 1.9, 0.0, 0, 7]]
         got = self.terms([np.zeros(80)], [np.zeros(80)], objects=car, lanes=lanes)["objects"]
         self.assertEqual(float(got[0]), 0.0)
+
+    def test_merging_from_afar_has_no_crossing_margin(self):
+        # The truck at 10 m/s. A car no lane takes, 20 m to the left at x -35, at 34 m/s heading -15 deg (no past:
+        # it goes straight): its centre crosses y 0 after 20 / sin 15 = 77.27 m, at 2.27 s and x 39.64, heading the
+        # path's way there. The truck's front (axle + 5.2 m) reaches x 39.64 at 3.44 s, when the car is at
+        # y 20 - 34 sin 15 x 3.44 = -10.3: no object cost. Counted as crossing, the cells it crossed would stay
+        # within the C9 margin 1 + 0.2 x 2.27 = 1.45 s, to 3.73 s, and the truck pays the margin cost there. The same
+        # crossing point and time from heading -60 deg (from (1.0, 66.9)) is crossing: margin cost, no exact hit.
+        t = 0.1 * np.arange(1, 81)
+        drive = [10.0 * t], [np.full(80, 10.0)]
+        merge = [[-35.0, 20.0, math.radians(-15.0), 34.0, 4.6, 1.9, 0.0, 0, 7]]
+        self.assertEqual(float(self.terms(*drive, v0=10.0, objects=merge)["objects"][0]), 0.0)
+        steep = [[39.64 - 77.27 * math.cos(math.radians(60.0)), 77.27 * math.sin(math.radians(60.0)), math.radians(-60.0), 34.0, 4.6, 1.9, 0.0, 0, 7]]
+        got = float(self.terms(*drive, v0=10.0, objects=steep)["objects"][0])
+        self.assertGreater(got, 0.0)
+        self.assertLess(got, P.Config().w_hit)
 
     def test_standing_first(self):
         # A stop sign 30 m ahead, the truck standing (stop branch, from the first step, frame 1). A car

@@ -518,13 +518,14 @@ def side_allowed(cfg: Config, scene, side, want) -> bool:
     return not cfg.side_on_request or (side == want and change_under_way(scene, side))
 
 
-def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horizon_s):
+def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horizon_s, matched=None, chunks=None):
     """A same-way object outside the truck's lane now (in_lane [H, T] at frame 0) keeps its lane: its hypotheses
     entering the truck's lane are not where it goes unless something supports one, its past offset rate
-    (road.lateral_rate) carrying it into the lane within horizon_s, or its side's lane ending outside a junction
-    where it enters (the stations cover it, no lane centre on that side). Returns (keep [H], held): unsupported
-    entering hypotheses are left out where another of the object stays out, else the first is held in its lane
-    (held: those hypothesis indices, for road.lane_keeping) and the others left out."""
+    (road.lateral_rate; matched and chunks: predict_objects' matched and the chunks it counts in) carrying it into
+    the lane within horizon_s, or its side's lane ending outside a junction where it enters (the stations cover it,
+    no lane centre on that side). Returns (keep [H], held): unsupported entering hypotheses are left out where
+    another of the object stays out, else the first is held in its lane (held: those hypothesis indices, for
+    road.lane_keeping) and the others left out."""
     keep = np.ones(len(owner), dtype=bool)
     held = []
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
@@ -536,7 +537,7 @@ def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horiz
         if not enters.any():
             continue
         d0 = float(d_oh[hs[0], 0])
-        if abs(d0 + W.lateral_rate(scene, rows[int(o)], pf) * horizon_s) < half_lane:
+        if abs(d0 + W.lateral_rate(scene, rows[int(o)], matched[int(o)] if matched else None, chunks) * horizon_s) < half_lane:
             continue
         side = st.left if d0 > 0 else st.right
         ends = False
@@ -798,7 +799,8 @@ class RoadMppi:
             cen, yaw, half, owner, speed = W.predict_objects(scene, times, chunks, keep, matched)
             lane_pts = [p for p, _ in lanes_dense[1]]
         self.mem.lanes = W.lane_memory(scene, matched)
-        cen, yaw = W.follow_unmatched(scene, times, cen, yaw, owner, pf)
+        arrays = W.lane_arrays(scene)
+        cen, yaw = W.follow_unmatched(scene, times, cen, yaw, owner, pf, matched, arrays)
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
@@ -825,6 +827,7 @@ class RoadMppi:
         st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene, cfg.stop_decel)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
+        merging = np.zeros(len(cen), dtype=bool)
         s_o = d_o = None
         s_front0 = s_ego + SC.EGO_FRONT_M
         if len(cen):
@@ -837,13 +840,14 @@ class RoadMppi:
             same = way[:, 0] & (np.abs(d_oh[:, 0]) < W.SAME_OFFSET_M)
             half_lane = 0.5 * float(st.width[int(np.clip(round((s_ego - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))])
             in_lane = np.abs(d_oh) < half_lane
-            keep, held = keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horizon_s)
+            keep, held = keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horizon_s, matched, arrays)
             if held:
                 objs = [o for o in scene.get("objects") or [] if len(o) >= 8]
                 cen, yaw, s_oh, d_oh, ph, in_lane = cen.copy(), yaw.copy(), s_oh.copy(), d_oh.copy(), ph.copy(), in_lane.copy()
                 for h in held:
                     r = objs[int(owner[h])]
-                    cen[h], yaw[h], s_oh[h], d_oh[h] = W.lane_keeping(pf, float(s_oh[h, 0]), float(d_oh[h, 0]), W.lateral_rate(scene, r, pf),
+                    rate = W.lateral_rate(scene, r, matched[int(owner[h])], arrays)
+                    cen[h], yaw[h], s_oh[h], d_oh[h] = W.lane_keeping(pf, float(s_oh[h, 0]), float(d_oh[h, 0]), rate,
                                                                        SC.travel(float(r[3]), float(r[6]), times), times)
                     ph[h] = yaw[h]
                     in_lane[h] = np.abs(d_oh[h]) < half_lane
@@ -864,8 +868,9 @@ class RoadMppi:
             rows = np.arange(len(cen))
             enters_behind = in_lane.any(1) & (s_oh[rows, first] < s_ego) & way[rows, first]
             follower = (same & in_lane[:, 0] & (s_oh[:, 0] < s_ego)) | enters_behind
+            merging = in_lane.any(1) & way[rows, first]
         lead = ~follower
-        raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~same[lead], cfg.dt, float(cover["radius"].max()), dev,
+        raster = W.build_raster(cen[lead], yaw[lead], half[lead], ~(same | merging)[lead], cfg.dt, float(cover["radius"].max()), dev,
                                buffers=self.raster_buf)
         lines = W.stop_lines(scene, s_front0, pf.length_given, reach)
         return {"pf": pf, "st": st, "raster": raster, "same": same, "cen": cen, "s_o": s_o, "d_o": d_o, "half": half, "obj_v": speed,

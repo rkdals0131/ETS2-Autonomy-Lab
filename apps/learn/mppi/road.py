@@ -580,10 +580,14 @@ def lane_points(scene):
 
 
 # ---- Objects ------------------------------------------------------------------------------------
+def lane_arrays(scene):
+    """Every scene lane of two points or more as a chunk, its points [n, 2]."""
+    return [np.asarray(l["pts"], dtype=np.float64).reshape(-1, 2) for l in scene.get("lanes") or [] if len(l.get("pts") or []) >= 2]
+
+
 def lane_chunks(scene):
     """Every scene lane's points as a chunk and each chunk's successors (traj/scorer.py lanes_of)."""
-    return chunk_successors([np.asarray(l["pts"], dtype=np.float64).reshape(-1, 2) for l in scene.get("lanes") or []
-                             if len(l.get("pts") or []) >= 2])
+    return chunk_successors(lane_arrays(scene))
 
 
 def chunk_successors(chunks):
@@ -740,15 +744,88 @@ def path_at(pf, s):
     return xy + over * np.stack((np.cos(hd), np.sin(hd)), -1), hd
 
 
-def lateral_rate(scene, row, pf):
-    """The object's offset rate from the path (m/s, left +) that its past supports: the least-squares slope of
-    its offsets over its past positions and now, less the slope's standard error toward 0 (0 when the error is
-    larger); with one past position the slope through it and now; 0 without a past."""
+def _before(chunks, c, used):
+    """The chunks not in used that end within SC.LANE_JOIN_M of chunk c's start and turn less than SC.LANE_TURN_RAD
+    into it (the chunks c is a successor of, chunk_successors): chunk -> turn."""
+    h_in = math.atan2(*(chunks[c][1] - chunks[c][0])[::-1])
+    out = {}
+    for j, p in enumerate(chunks):
+        if j in used or math.hypot(*(p[-1] - chunks[c][0])) >= SC.LANE_JOIN_M:
+            continue
+        turn = abs(math.remainder(h_in - math.atan2(*(p[-1] - p[-2])[::-1]), 2 * math.pi))
+        if turn < SC.LANE_TURN_RAD:
+            out[j] = turn
+    return out
+
+
+def _gap(xy, pts):
+    """The distance from the point xy [2] to the polyline pts [n, 2]."""
+    a, ab = pts[:-1], np.diff(pts, axis=0)
+    u = np.clip(((xy - a) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-9), 0.0, 1.0)
+    return float(np.hypot(*(a + u[:, None] * ab - xy).T).min())
+
+
+def route_line(scene):
+    """The route line led back from its first point along the followed lane chain (the scene's lanes of rel 0:
+    the piece the first point lies on, within SC.LANE_JOIN_M, then before each piece the one it follows (_before),
+    the straightest): points [n, 2] from the oldest; None without a route line."""
+    route = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
+    if len(route) < 2:
+        return None
+    chain = [np.asarray(l["pts"], dtype=np.float64).reshape(-1, 2) for l in scene.get("lanes") or []
+             if l.get("rel") == 0 and len(l.get("pts") or []) >= 2]
+    if not chain:
+        return _polyline(route)
+    a, ab, chunk, index = SC._segments(chain)
+    u = np.clip(((route[0] - a) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-9), 0.0, 1.0)
+    gap = np.hypot(*(a + u[:, None] * ab - route[0]).T)
+    k = int(np.argmin(gap))
+    if gap[k] >= SC.LANE_JOIN_M:
+        return _polyline(route)
+    c = int(chunk[k])
+    behind = [chain[c][:int(index[k]) + 1]]
+    used = {c}
+    while turn := _before(chain, c, used):
+        c = min(turn, key=turn.get)
+        behind.insert(0, chain[c][:-1])
+        used.add(c)
+    return _polyline(np.concatenate(behind + [route]))
+
+
+def lane_behind(chunks, c, xy):
+    """Chunk c led back to the point xy (an object's oldest past position): before each piece the one it follows
+    (_before) nearest xy, the straightest of equals, until the line starts no later than xy's foot on it or no piece
+    is before it: points [n, 2] from the oldest."""
+    line, used = _polyline(chunks[c]), {c}
+    while project(xy[None], line)[0][0] < 0.0 and (turn := _before(chunks, c, used)):
+        c = min(turn, key=lambda j: (_gap(xy, chunks[j]), turn[j]))
+        line = _polyline(np.concatenate([chunks[c][:-1], line]))
+        used.add(c)
+    return line
+
+
+def lateral_rate(scene, row, match=None, chunks=None):
+    """The object's offset rate from its lane (m/s, left +) that its past supports: each position's offset on the
+    lane it matched (match: its chunk and projection, as predict_objects' matched) led back by lane_behind to its
+    oldest past position, or without a match on route_line; the least-squares slope of its offsets over its past
+    positions and now, less the slope's standard error toward 0 (0 when the error is larger); with one past
+    position the slope through it and now. Positions beyond either end of the line are left out; 0 when now is,
+    or no past position is left. chunks: lane_arrays(scene), the chunks match counts in."""
     past = [p for p in past_of(scene, row) if p[0] < 0]
     if not past:
         return 0.0
-    t = np.array([p[0] for p in past] + [0.0])
-    _, d, _ = project(np.array([[p[1], p[2]] for p in past] + [[float(row[0]), float(row[1])]]), pf.xy)
+    if match is not None:
+        line = lane_behind(lane_arrays(scene) if chunks is None else chunks, int(match[0]), np.array(past[0][1:3]))
+    else:
+        line = route_line(scene)
+    if line is None:
+        return 0.0
+    s, d, _ = project(np.array([[p[1], p[2]] for p in past] + [[float(row[0]), float(row[1])]]), line)
+    inside = (s >= 0.0) & (s <= float(np.hypot(*np.diff(line, axis=0).T).sum()))
+    if not inside[-1] or inside.sum() < 2:
+        return 0.0
+    t = np.array([p[0] for p in past] + [0.0])[inside]
+    d = d[inside]
     tc = t - t.mean()
     sxx = float((tc ** 2).sum())
     slope = float((tc * (d - d.mean())).sum()) / sxx
@@ -768,12 +845,13 @@ def lane_keeping(pf, s0, d0, rate, dist, times):
     return p + d[:, None] * np.stack((-np.sin(hd), np.cos(hd)), -1), hd, s, d
 
 
-def follow_unmatched(scene, times, cen, yaw, owner, pf):
+def follow_unmatched(scene, times, cen, yaw, owner, pf, matched=None, chunks=None):
     """predict_objects' hypothesis for an object no lane takes (its one hypothesis, the heading held) replaced:
     one going the path's way (heading within SAME_HEADING_RAD at its offset, nearer than SAME_OFFSET_M) along
-    the path at its offset, moved by its past offset rate (lateral_rate) at most LANE_WIDTH_DEFAULT_M; any other
-    on the circle of its past (the heading change over the distance it went since its oldest past position).
-    Returns cen, yaw (new arrays where any changed)."""
+    the path at its offset, moved by its past offset rate (lateral_rate; matched and chunks: predict_objects'
+    matched and the chunks it counts in) at most LANE_WIDTH_DEFAULT_M; any other on the circle of its past (the
+    heading change over the distance it went since its oldest past position). Returns cen, yaw (new arrays where
+    any changed)."""
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
     if not len(cen) or not rows:
         return cen, yaw
@@ -788,7 +866,8 @@ def follow_unmatched(scene, times, cen, yaw, owner, pf):
         dist = SC.travel(v, a, times)
         s0, d0, ph = project(np.array([[x, y]]), pf.xy)
         if math.cos(hd - ph[0]) > math.cos(SAME_HEADING_RAD) and abs(d0[0]) < SAME_OFFSET_M:
-            cen[h], yaw[h], _, _ = lane_keeping(pf, pf.s[0] + s0[0], d0[0], lateral_rate(scene, r, pf), dist, times)
+            rate = lateral_rate(scene, r, matched[o] if matched else None, chunks)
+            cen[h], yaw[h], _, _ = lane_keeping(pf, pf.s[0] + s0[0], d0[0], rate, dist, times)
             continue
         past = past_of(scene, r)
         if not past:
