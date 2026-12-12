@@ -781,11 +781,11 @@ class Costs(unittest.TestCase):
         self.assertEqual(w["follower"].tolist(), [True, False])
 
     def test_red_counts_past_its_end(self):
-        # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2): at 16.2 m/s the front passes it at
-        # 2.47 s (first step 2.5 s), at 11.57 m/s at 3.46 s (3.5 s). 2.5 s is within 2 + 1 s: w_line 5000 +
-        # 200 x (front's last s 5.2 + 129.6 - 45.2 = 89.6) = 22920; 3.5 s is not: 0.
+        # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2), then 1 s of red-amber: at 16.2 m/s the
+        # front passes it at 2.47 s (first step 2.5 s), at 9 m/s at 4.47 s (4.5 s). 2.5 s is within 2 + 1 + 1 s:
+        # w_line 5000 + 200 x (front's last s 5.2 + 129.6 - 45.2 = 89.6) = 22920; 4.5 s is not: 0.
         t = 0.1 * np.arange(1, 81)
-        v_late, v_after = 40.5 / 2.5, 40.5 / 3.5
+        v_late, v_after = 40.5 / 2.5, 40.5 / 4.5
         got = self.terms([v_late * t, v_after * t], [np.full(80, v_late), np.full(80, v_after)], v0=10.0,
                          lights=[[40.0, 2, 2.0]], stop={"reason": 0, "distance_m": -1.0})["lines"]
         self.assertAlmostEqual(float(got[0]), 5000 + 200 * (5.2 + v_late * 8.0 - 45.2), delta=1.0)
