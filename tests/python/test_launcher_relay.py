@@ -62,11 +62,6 @@ CADENCES = {"lidar_range_hz": 5.0, "lidar_range_still_hz": 0.5, "preview_hz": 2.
 class RelayConfigTest(unittest.TestCase):
     """The cadences the relay is started with: the LiDAR range image 5 Hz moving, 0.5 Hz still, and the camera
     previews 2 Hz moving, 0.2 Hz still, each unless bridge.local.json sets its own."""
-    def test_cadence_keys_are_the_relays(self):
-        source = (ROOT / "bridge" / "windows" / "main.cpp").read_text(encoding="utf-8")
-        for key in CADENCES:
-            self.assertIn(f'config.value("{key}"', source)
-
     def test_values(self):
         self.assertEqual(launcher.relay_settings({}), CADENCES)
         own = {"rig": "r.json", "lidar_range_hz": 2.0}

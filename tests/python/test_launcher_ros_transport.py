@@ -109,16 +109,17 @@ class RosTransportTest(unittest.TestCase):
         """(sent, received, shared-memory port files of DOMAIN seen while they ran)."""
         directory = launcher.fastdds_shm_directory()
         seen = set()
-        sub = subprocess.Popen([sys.executable, "-c", ROS_CHILD, "sub"], stdout=subprocess.PIPE, text=True,
-                               env=dict(sub_env, ROS_DOMAIN_ID=str(DOMAIN)))
-        pub = subprocess.Popen([sys.executable, "-c", ROS_CHILD, "pub"], stdout=subprocess.PIPE, text=True,
-                               env=dict(pub_env, ROS_DOMAIN_ID=str(DOMAIN)))
-        while pub.poll() is None or sub.poll() is None:
-            seen |= shm_port_files(directory)
-            time.sleep(0.2)
-        # Fast DDS logs its errors on stdout too; the count is the last line.
-        count = lambda process: int(process.stdout.read().strip().splitlines()[-1])
-        return count(pub), count(sub), seen
+        def process(role, env):
+            return subprocess.Popen([sys.executable, "-c", ROS_CHILD, role], stdout=subprocess.PIPE, text=True,
+                                    env=dict(env, ROS_DOMAIN_ID=str(DOMAIN)))
+
+        # Fast DDS logs its errors on stdout too. The count is the last line.
+        with process("sub", sub_env) as sub, process("pub", pub_env) as pub:
+            while pub.poll() is None or sub.poll() is None:
+                seen |= shm_port_files(directory)
+                time.sleep(0.2)
+            sent, received = (int(child.stdout.read().strip().splitlines()[-1]) for child in (pub, sub))
+            return sent, received, seen
 
     def test_udp_children_use_no_shared_memory(self):
         env = ros_transport.ros_environment()
