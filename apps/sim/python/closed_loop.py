@@ -86,6 +86,8 @@ def policy_command(r, out, python):
     script = ROOT / "apps/sim/python/traj_policy.py"
     head = f'"{python}" -E "{script}"'
     p = r["policy"]
+    if p == "branch":
+        return f'"{python}" -E "{ROOT / "apps/learn/traj/branches.py"}" play "{r["prefix"]}" "{r["branch"]}"'
     dump = f' --dump "{(out / r["name"] / "policy_scenes.jsonl.gz").resolve()}"' if r.get("dump") else ""
     if p == "replay":
         return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
