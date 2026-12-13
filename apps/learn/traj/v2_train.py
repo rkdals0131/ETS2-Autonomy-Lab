@@ -70,13 +70,22 @@ def main():
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--empty-road", action="store_true")
+    ap.add_argument("--visits", type=Path, help="aggregate relabelled visits on the training drives")
     args = ap.parse_args()
+    paths = sorted(p for p in args.data.glob("*.npz") if p.stem not in args.val)
+    if args.visits:
+        originals = {p.stem.rsplit("__", 1)[0] for p in paths}
+        held_out = {name.rsplit("__", 1)[0] for name in args.val}
+        visits = sorted(args.visits.glob("*.npz"))
+        if not args.empty_road or not visits or any(
+                p.stem.rsplit("__", 1)[0] not in originals - held_out for p in visits):
+            ap.error("aggregate only visits from the original training drives")
+        paths.extend(visits)
     args.out.mkdir(parents=True)
     torch.manual_seed(args.seed)
     torch.set_num_threads(2)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     net = Policy().to(device)
-    paths = sorted(p for p in args.data.glob("*.npz") if p.stem not in args.val)
     train = prepare(net, paths, device, True, args.empty_road)
     val = prepare(net, [args.data/(n+".npz") for n in args.val], device, False, args.empty_road)
     print(device, len(train["action"]), len(val["action"]), sum(p.numel() for p in net.parameters()))

@@ -1,5 +1,7 @@
 """Build plan-conditioned training examples from the city simulator's 10 Hz scene stream."""
 import argparse
+import gzip
+import json
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -93,7 +95,20 @@ def evaluate(sample, obs, paths, follower):
     return dict(outcome=outcomes, valid=valid, shift=shift, xy=xy)
 
 
-def collect(args, directory):
+def visits(path, stride, past):
+    next_t = 0.
+    with gzip.open(path, "rt", encoding="utf8") as stream:
+        for line in stream:
+            frame = json.loads(line)["scene"]
+            if frame["objects"]:
+                raise ValueError("relabel only unoccupied drives")
+            past.append(frame)
+            if frame["t"] >= next_t - 1e-6 and len(frame["route"]) >= 2:
+                yield S.finite_scene(frame), None, []
+                next_t = frame["t"] + stride
+
+
+def collect(args, directory, expert=None, student=None):
     torch.set_num_threads(1)
     name = directory.name
     follower = counterfactual.load(args.follower) if args.follower else None
@@ -101,9 +116,19 @@ def collect(args, directory):
     rng = np.random.default_rng(args.seed)
     rows = []
     past = deque(maxlen=21)
-    for scene, answer, later in experience.windows(directory/"policy_scenes.jsonl.gz", args.stride, past):
-        obs = observations(scene, past, args.empty_road)
+    frames = visits if expert else experience.windows
+    if expert:
+        expert.reset_episode(args.seed)
+    for scene, answer, later in frames(directory/"policy_scenes.jsonl.gz", args.stride, past):
+        if expert:
+            answer = expert.solve(scene)
+            obs, state, inputs, proposals = student.propose(scene, past)
+            proposals = proposals[0].numpy()
+        else:
+            obs = observations(scene, past, args.empty_road)
         action = experience.search(scene, answer, decoder.cfg, rng, args.candidates)
+        if expert:
+            action[-len(proposals):] = proposals
         sample = experience.future(scene, later)
         if args.empty_road:
             if sample["objects"] or sample["objects_future"]:
@@ -116,6 +141,9 @@ def collect(args, directory):
         if args.empty_road:
             ok = road_teacher.eligible(checks, *targets["outcome"][:, 1:3].T)
             targets.update(checks, eligible=ok, t=scene["t"])
+            if expert:
+                student.rank(state, inputs, torch.from_numpy(proposals[None]), full[-len(proposals):])
+                targets["visited_choice"] = len(action) - len(proposals) + student.last["choice"]
         rows.append(dict(**{k: obs[k] for k in INPUTS}, action=action, paths=paths, **targets))
     np.savez_compressed(args.out/(name+".npz"),
                         **{k: np.asarray([row[k] for row in rows], np.float32) for k in rows[0]})
@@ -129,6 +157,7 @@ def main():
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--follower", type=Path, help="original traffic pilot")
     mode.add_argument("--empty-road", action="store_true", help="constrained search on empty MPPI drives")
+    ap.add_argument("--relabel", type=Path, help="checkpoint that visited these empty roads, replan with MPPI")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--stride", type=float, default=1.)
     ap.add_argument("--candidates", type=int, default=24)
@@ -137,6 +166,19 @@ def main():
     args = ap.parse_args()
     if len({p.name for p in args.runs}) != len(args.runs):
         ap.error("choose a single source for each episode")
+    if args.relabel:
+        from .v2 import Driver
+        if not args.empty_road or args.jobs != 1:
+            ap.error("relabel visits with --empty-road and one resident expert")
+        torch.set_num_threads(1)
+        student = Driver(args.relabel)
+        if not student.road_limits or args.candidates < len(student.net.anchors)+2:
+            ap.error("relabel needs a road checkpoint and space for the teacher and student proposals")
+        expert = P.RoadMppi(device="cuda" if torch.cuda.is_available() else "cpu")
+        args.out.mkdir(parents=True)
+        for run in args.runs:
+            print(*collect(args, run, expert, student), flush=True)
+        return
     args.out.mkdir(parents=True)
     with ProcessPoolExecutor(args.jobs) as pool:
         for name, count in pool.map(partial(collect, args), args.runs):
