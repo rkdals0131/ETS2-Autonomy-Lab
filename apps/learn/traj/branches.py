@@ -38,7 +38,7 @@ def emergency_starts(path, seconds):
 def plan(args):
     import numpy as np
     import torch
-    from . import road_teacher, scorer, v2, v2_data
+    from . import v2
     from .integrated import tracking_answer
 
     torch.set_num_threads(1)
@@ -76,13 +76,10 @@ def plan(args):
                 next_t = t + 1.
                 obs, state, inputs, actions = driver.propose(s, driver.past)
                 driver.past.append(s)
-                paths, checks = road_teacher.inspect_plans(driver.decoder, s, actions[0].numpy())
-                driver.rank(state, inputs, actions, paths)
-                costs, _ = scorer.costs(paths[:, 4::5], np.zeros(len(paths)), v2_data.GRID.times, obs)
-                ok = road_teacher.eligible(checks, costs["stop"], costs["collide"])
+                paths, _, ok = driver.evaluate_candidates(s, obs, state, inputs, actions)
                 if ok.sum() < 2:
                     continue
-                first = int(np.where(ok, driver.last["scores"], -np.inf).argmax())
+                first = driver.last["choice"]
                 xy = paths[:, round(horizon/driver.decoder.cfg.dt)-1, :2]
                 difference = np.linalg.norm(xy-xy[first], axis=1)
                 second = int(np.where(ok, difference, -np.inf).argmax())

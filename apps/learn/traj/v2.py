@@ -170,6 +170,23 @@ class Driver:
                          scores=scores[0].tolist(), delay_m=lost[0].tolist())
         return response
 
+    def evaluate_candidates(self, scene, obs, state, d, actions):
+        if self.empty_road_filter:
+            if scene["objects"]:
+                raise ValueError("empty road filter cannot evaluate traffic")
+            paths, checks = road_teacher.inspect_plans(self.decoder, scene, actions[0].numpy())
+        else:
+            paths = self.decoder.rollout(scene, self.decoder(scene, actions[0].numpy()))
+        response = self.rank(state, d, actions, paths)
+        ok = None
+        if self.empty_road_filter:
+            terms, _ = scorer.costs(paths[:, 4::5], np.zeros(len(paths)), GRID.times, obs)
+            ok = road_teacher.eligible(checks, terms["stop"], terms["collide"])
+            self.last.update(eligible=int(ok.sum()), learned_choice=self.last["choice"])
+            if ok.any():
+                self.last["choice"] = int(np.where(ok, self.last["scores"], -np.inf).argmax())
+        return paths, response, ok
+
     def predict(self, scene, past):
         obs, state, d, actions = self.propose(scene, past)
         fresh = actions.shape[1]
@@ -180,26 +197,14 @@ class Driver:
                 knots = np.arange(KNOTS)
                 shifted = np.column_stack([np.interp(knots + age, knots, col) for col in plan.T])
                 actions = torch.cat((actions, actions.new_tensor(shifted)[None, None]), dim=1)
-        if self.empty_road_filter:
-            if scene["objects"]:
-                raise ValueError("empty road filter cannot evaluate traffic")
-            paths, checks = road_teacher.inspect_plans(self.decoder, scene, actions[0].numpy())
-        else:
-            paths = self.decoder.rollout(scene, self.decoder(scene, actions[0].numpy()))
-        response = self.rank(state, d, actions, paths)
-        if self.empty_road_filter:
-            terms, _ = scorer.costs(paths[:, 4::5], np.zeros(len(paths)), GRID.times, obs)
-            ok = road_teacher.eligible(checks, terms["stop"], terms["collide"])
-            self.last.update(eligible=int(ok.sum()), learned_choice=self.last["choice"])
-            if ok.any():
-                self.last["choice"] = int(np.where(ok, self.last["scores"], -np.inf).argmax())
-            if self.carry_plan:
-                if not ok.any():
-                    self.last["choice"] = int(np.argmax(self.last["scores"][:fresh]))
-                    self.previous = None
-                elif self.last["choice"] < fresh:
-                    self.previous = scene["t"], actions[0, self.last["choice"]].numpy()
-                self.last["continued"] = self.last["choice"] == fresh
+        paths, response, ok = self.evaluate_candidates(scene, obs, state, d, actions)
+        if self.carry_plan:
+            if not ok.any():
+                self.last["choice"] = int(np.argmax(self.last["scores"][:fresh]))
+                self.previous = None
+            elif self.last["choice"] < fresh:
+                self.previous = scene["t"], actions[0, self.last["choice"]].numpy()
+            self.last["continued"] = self.last["choice"] == fresh
         return paths, response, obs
 
     def solve(self, scene, preview=None):
