@@ -23,6 +23,24 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_v2_preserves_tail_pose_and_future_plan_cannot_change_earlier_reaction(self):
+        from traj.v2_data import GRID, INPUTS, observations
+        from traj.v2 import Policy
+        second = dict(c_m=1., l2_m=6., front_m=1., rear_m=9., half_width_m=1.2, hitch=-math.pi/2)
+        first = dict(c_m=1., l2_m=8., front_m=1., rear_m=9., half_width_m=1.2, length_m=10., second=second)
+        scene = dict(v=2, t=1., pose=[0., 0., 0.], route=[[-10., 0.], [200., 0.]],
+                     ego=dict(v=5., trailer=first, hitch=math.pi/2),
+                     objects=[[-20., 0., 0., 6., 4., 2., 0., 0, 1]])
+        obs = observations(scene, [])
+        np.testing.assert_allclose(obs["bodies"][2, :3], [-.5, .9, 0.], atol=1e-6)
+        model = Policy().eval()
+        inputs = {k: torch.as_tensor(obs[k])[None] for k in INPUTS}
+        paths = torch.zeros(1, 2, GRID.steps, 4)
+        paths[:, 1, 4:, 0] = 12.
+        with torch.no_grad():
+            _, _, _, shift = model.traffic(model.encode(inputs), inputs, paths)
+        torch.testing.assert_close(shift[0, 0, :4], shift[0, 1, :4])
+
     def test_follower_cannot_react_to_a_later_change_of_plan(self):
         speed = np.array([12.])
         u = np.array([[[0., -3.], [0., 1.]]])
