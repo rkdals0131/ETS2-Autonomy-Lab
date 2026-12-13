@@ -59,6 +59,7 @@ class Encoder(nn.Module):
         if self.training:
             prev = prev * (torch.rand_like(prev[:, :1]) >= .25)
         plan = o["prev_plan"] * prev[..., None]
+        plan = torch.cat((plan[..., :2]/50, plan[..., 2:4], plan[..., 4:]/20), -1)
         ego = self.ego(torch.cat((o["ego_hist"].flatten(1), plan.flatten(1), prev), -1).to(dtype))
         rig = o["rig_bodies"]
         x = o["agents"]
@@ -156,14 +157,15 @@ class Forecast(nn.Module):
         return self.world(o, self.encoder(o), ids, paths, present)[:2]
 
 
-def stop_distance(o):
+def stop_lines(o):
     sig, kind = o["signals"], o["signal_type"]
     d = sig[..., 2]
     v = o["ego_hist"][:, -1:, 3]
-    amber = (d-P.SC.STOP_REACTION_S*v-P.SC.STOP_MARGIN_M)*2*P.SC.AMBER_DECEL_MPS2 >= v.square()
+    room = torch.where(v < 1., d, d-P.SC.STOP_REACTION_S*v-P.SC.STOP_MARGIN_M)
+    amber = ((room > 0) & (room*2*P.SC.AMBER_DECEL_MPS2 >= v.square())) | (v < .1)
     red = (sig[..., 6]+sig[..., 7] > 0) | ((sig[..., 5] > 0) & amber)
-    stop = ((kind == LIGHT) & red) | ((kind == SIGN) & (sig[..., 10] > 0)) | (kind == GOAL)
-    return d.masked_fill(~stop, torch.inf).amin(-1)
+    stop = ((kind == LIGHT) & red) | ((kind == SIGN) & (sig[..., 10] > 0))
+    return d.masked_fill(~stop, torch.inf).amin(-1), d.masked_fill(kind != GOAL, torch.inf).amin(-1)
 
 
 def relevant(o):
@@ -190,30 +192,49 @@ def lane_points(o, xy):
     return take(m, index.view(xy.shape[:-1]))
 
 
+CFG = P.Config()
+RIG = P.R.RigModel(front_per_unit=P.WHEEL_PER_APPLIED, second_wheelbase_m=1.)
+
+
+def rollout(o, commands, articulated=True):
+    """Both sources use [front wheel rate rad/s, requested m/s²]. Applied steer is for the tracker."""
+    b, n = commands.shape[:2]
+    r, state = o["rig_bodies"], o["ego_hist"][:, -1]
+    def spec(j, f):
+        return r[:, j, f:f+1].expand(-1, n).reshape(-1)
+    init = tuple(state[:, j:j+1].expand(-1, n).reshape(-1, 1) for j in (6, 3, 4))
+    zero = torch.zeros_like(init[0])
+    s0 = (zero, zero, zero, spec(1, 8), spec(3, 8))
+    dims = (spec(1, 6), spec(1, 7).clamp_min(.1), RIG.wheelbase_m,
+            RIG.wheelbase_per_rad2, spec(3, 6), spec(3, 7).clamp_min(.1))
+    states, v, _, angle = P.rollout(CFG, RIG, s0, init, commands.flatten(0, 1), articulated, dimensions=dims)
+    paths = torch.cat((states[..., :3], v[..., None]), -1).view(b, n, 80, 4)
+    if articulated:
+        hitch = states[..., 3:].view(b, n, 80, 2)*r[:, None, None, 1::2, 9]
+        paths = torch.cat((paths, hitch), -1)
+    return paths, angle.view(b, n, 80)
+
+
 class Proposal(nn.Module):
     """GPU coupled decoder: lateral offsets at reached stations and bounded acceleration requests."""
     def __init__(self):
         super().__init__()
-        self.cfg = P.Config()
-        # The batched rollout uses this positive default to select double_rates.
-        # Each scene supplies both actual wheelbases and masks its absent links.
-        self.rig = P.R.RigModel(front_per_unit=P.WHEEL_PER_APPLIED, second_wheelbase_m=1.)
         self.queries = nn.Parameter(torch.randn(K, D)*.1)
         self.cross, self.modes = CrossAttnLayer(D), CrossAttnLayer(D)
         self.knots = nn.Linear(D, 16)
         self.register_buffer("side", torch.tensor([0., 1., -1.]*5+[0.]))
         self.register_buffer("accel", torch.tensor([-3., -1., 0., .5, 1.2]).repeat_interleave(3))
 
-    def forward(self, o, enc):
+    def forward(self, o, enc, articulated=True):
         scene, mask = enc
         b = len(scene)
         h = self.cross(self.queries.expand(b, -1, -1), scene, mask)
         h = self.modes(h, h)
         residual = self.knots(h).float().view(b, K, 8, 2)
-        cfg = self.cfg
+        cfg = CFG
         state = o["ego_hist"][:, -1]
         v = state[:, 3:4]
-        gap = (stop_distance(o)[:, None]-cfg.accel_lag_s*v-cfg.stop_margin_m).clamp_min(.1)
+        gap = (torch.minimum(*stop_lines(o))[:, None]-cfg.accel_lag_s*v-cfg.stop_margin_m).clamp_min(.1)
         brake = torch.where(torch.isfinite(gap), -v.square()/(2*gap), -v/4)
         accel = torch.cat((self.accel.expand(b, -1), brake), 1)
         width = lane_points(o, state[:, None, :2])[:, :, 4].clamp_min(3.)
@@ -228,17 +249,9 @@ class Proposal(nn.Module):
         dense = F.interpolate(torch.cat((start[:, :, None], knots), 2).flatten(0, 1).transpose(1, 2),
                               size=81, mode="linear", align_corners=True)
         req = dense[:, 1, 1:]
-        init = tuple(state[:, j:j+1].expand(-1, K).reshape(-1, 1) for j in (6, 3, 4))
-        r = o["rig_bodies"]
-        def spec(j, f):
-            return r[:, j, f:f+1].expand(-1, K).reshape(-1)
-        zero = torch.zeros_like(req[:, 0])
-        s0 = (zero[:, None], zero[:, None], zero[:, None], spec(1, 8), spec(3, 8))
-        dims = (spec(1, 6), spec(1, 7).clamp_min(.1), self.rig.wheelbase_m,
-                self.rig.wheelbase_per_rad2, spec(3, 6), spec(3, 7).clamp_min(.1))
         # Same lag and steering law as tracker_seed, with a batched current-lane reference.
         controls = torch.stack((torch.zeros_like(req), req), -1)
-        speed = P.rollout(cfg, self.rig, s0, init, controls, False, dimensions=dims)[1]
+        speed = rollout(o, controls.view(b, K, 80, 2), False)[0][..., 3].flatten(0, 1)
         s = speed.cumsum(1)*cfg.dt
         ref = o["map"].flatten(1, 2)
         ref_xy = ref[..., :2]
@@ -250,8 +263,8 @@ class Proposal(nn.Module):
         current = take(attr, distance.argmin(-1))
         own = (attr*current[:, None]).sum(-1) > 0
         use = valid & (own | ~own.any(-1, keepdim=True))
-        x = y = yaw = zero.view(b, K)
-        delta = init[0].view(b, K)
+        x = y = yaw = torch.zeros_like(accel)
+        delta = state[:, 6:7].expand(-1, K)
         rates = []
         for j in range(0, 80, P.TRACKER_STEPS):
             look = (speed[:, j]*P.PURSUIT_S).clamp_min(P.PURSUIT_MIN_M)
@@ -266,23 +279,20 @@ class Proposal(nn.Module):
             offset = dense[:, 0].gather(1, ahead[:, None]+1).view(b, K)
             dx = point[..., 0] - x - tangent[..., 1]*offset
             dy = point[..., 1] - y + tangent[..., 0]*offset
-            goal = torch.atan2(2*dims[2]*(c*dy-sn*dx), (dx.square()+dy.square()).clamp_min(.01))
+            goal = torch.atan2(2*RIG.wheelbase_m*(c*dy-sn*dx), (dx.square()+dy.square()).clamp_min(.01))
             rate = ((goal-delta)/P.PURSUIT_TAU_S).clamp(-P.STEER_RATE_MAX, P.STEER_RATE_MAX)
             if j < round(cfg.steer_delay_s/cfg.dt):
                 rate = torch.zeros_like(rate)
             rates.append(rate)
-            delta = (delta+rate*(cfg.dt*P.TRACKER_STEPS)).clamp(-self.rig.front_max(), self.rig.front_max())
+            delta = (delta+rate*(cfg.dt*P.TRACKER_STEPS)).clamp(-RIG.front_max(), RIG.front_max())
             ds = speed[:, j:j+P.TRACKER_STEPS].sum(-1).view(b, K)*cfg.dt
-            dyaw = P.R.curvature(delta, self.rig)*ds
+            dyaw = P.R.curvature(delta, RIG)*ds
             x, y = x+ds*(yaw+dyaw/2).cos(), y+ds*(yaw+dyaw/2).sin()
             yaw = yaw+dyaw
         rate = torch.stack(rates, -1).flatten(0, 1).repeat_interleave(P.TRACKER_STEPS, -1)
-        command = torch.stack((rate, req), -1)
-        states, v, acc, angle = P.rollout(cfg, self.rig, s0, init, command, True, dimensions=dims)
-        hitch = states[..., 3:]*r[:, None, None, 1::2, 9].expand(-1, K, 1, -1).flatten(0, 1)
-        paths = torch.cat((states[..., :3], v[..., None], hitch), -1).view(b, K, 80, 6)
-        controls = torch.stack((angle/P.WHEEL_PER_APPLIED, req), -1).view(b, K, 80, 2)
-        return h, knots, paths, controls, acc.view(b, K, 80)
+        controls = torch.stack((rate, req), -1).view(b, K, 80, 2)
+        paths, angle = rollout(o, controls, articulated)
+        return knots, paths, controls, angle
 
 
 def footprints(paths, rig):
@@ -339,11 +349,27 @@ def interactions(o, ids, centers, yaw, world):
     return expected, worst, sep.amin((-1, -2, -3)), ttc, induced
 
 
-def physics(o, paths, controls, acc, ids, world):
+def signal_features(o, progress, speed):
+    line, goal = stop_lines(o)
+    crossed = ((progress > 0) & (progress >= line[:, None])) | (progress > goal[:, None]+1.)
+    gap = torch.minimum(line, goal)[:, None]-progress
+    braking = speed*CFG.accel_lag_s+speed.square()/(2*CFG.stop_decel)
+    return crossed.float(), (braking-(gap-CFG.stop_margin_m).relu()).relu()
+
+
+def physics(o, paths, controls, ids=None, world=None):
+    """Batch of arbitrary candidates. Four-channel archives lack articulation only."""
+    if paths.shape[-1] == 4:
+        replay, _ = rollout(o, controls)
+        paths = torch.cat((paths, replay[..., 4:]), -1)
     short = paths[:, :, 4::5]
     rig = o["rig_bodies"]
     centers, yaw = footprints(short, rig)
-    traffic = interactions(o, ids, centers, yaw, world)
+    if world is None:
+        zero = torch.zeros_like(paths[..., 0, 0])
+        traffic = zero, zero, zero+200., zero+8., zero
+    else:
+        traffic = interactions(o, ids, centers, yaw, world)
     c, s = yaw.cos(), yaw.sin()
     front = torch.stack((c, s), -1)*rig[:, None, None, :, 4:5]
     side = torch.stack((-s, c), -1)*rig[:, None, None, :, 5:6]
@@ -359,16 +385,22 @@ def physics(o, paths, controls, acc, ids, world):
     cap = limits.masked_fill(limits <= 0, 100.).amin(-1)
     excess = (short[..., 3]-cap).relu().amax(-1)
     progress = paths[..., 3].sum(-1)*.1
-    gap = stop_distance(o)[:, None]-progress
-    v = paths[..., -1, 3]
-    stop = (v*.4+v.square()/3+2-gap).relu()
-    lat = paths[..., 3]*torch.diff(paths[..., 2], dim=-1, prepend=torch.zeros_like(acc[..., :1]))*10
-    jerk = torch.diff(acc, dim=-1, prepend=o["ego_hist"][:, None, -1:, 4].expand(-1, K, -1))*10
-    steer = torch.diff(controls[..., 0], dim=-1)*10*P.WHEEL_PER_APPLIED
+    over, stop = signal_features(o, progress, paths[..., -1, 3])
+    state = o["ego_hist"][:, None, -1]
+    def derivative(x, start):
+        return torch.diff(x, dim=-1, prepend=start.expand_as(x[..., :1]))/CFG.dt
+    acc = derivative(paths[..., 3], state[..., 3:4])
+    d = torch.diff(paths[..., 2], dim=-1, prepend=torch.zeros_like(acc[..., :1]))
+    lat = paths[..., 3]*torch.atan2(d.sin(), d.cos())/CFG.dt
+    jerk = derivative(acc, state[..., 4:5])
+    hold = round(CFG.steer_delay_s/CFG.dt)
+    rate = F.pad(controls[..., hold:, 0].clamp(-P.STEER_RATE_MAX, P.STEER_RATE_MAX), (hold, 0))
+    wheel = (state[..., 6:7]+(rate*CFG.dt).cumsum(-1)).clamp(-RIG.front_max(), RIG.front_max())
+    steer = derivative(wheel, state[..., 6:7])
     valid = o["prev_valid"][:, None, :4]
     err = (short[:, :, :4, :2]-o["prev_plan"][:, None, :4, :2]).norm(dim=-1)
     continuity = (valid*err).sum(-1)/valid.sum(-1).clamp_min(1)
-    return torch.stack((*traffic, edge, (-gap).relu(), stop, excess, progress,
+    return torch.stack((*traffic, edge, over, stop, excess, progress,
                         acc.square().mean(-1), lat.abs().amax(-1), jerk.square().mean(-1),
                         steer.abs().amax(-1), continuity), -1)
 
@@ -376,11 +408,14 @@ def physics(o, paths, controls, acc, ids, world):
 class Scorer(nn.Module):
     def __init__(self):
         super().__init__()
+        self.query = embed(T*5)
         self.cross = CrossAttnLayer(D)
         self.head = nn.Sequential(nn.Linear(D+15, D), nn.GELU(), nn.Linear(D, 9))
 
-    def forward(self, modes, enc, features, hybrid, value_weight):
-        h = self.cross(modes, *enc)
+    def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=0.):
+        x, y, yaw, speed = paths[..., 4::5, :4].unbind(-1)
+        sample = torch.stack((x/50, y/50, yaw, speed/20, accel_req[..., 4::5]), -1)
+        h = self.cross(self.query(sample.flatten(-2).to(self.query[0].weight.dtype)), *enc)
         y = self.head(torch.cat((h, features.asinh().to(h.dtype)), -1)).float().sigmoid()
         safety = y[..., :4]
         if hybrid:
@@ -401,18 +436,23 @@ class V3(Forecast):
         self.encoder.load_state_dict({k[8:]: v for k, v in checkpoint["model"].items() if k.startswith("encoder.")})
         self.world.load_state_dict({k[6:]: v for k, v in checkpoint["model"].items() if k.startswith("world.")})
 
-    def forward(self, o, hybrid=False, value_weight=0.):
+    def forward(self, o, hybrid=False, value_weight=0., empty=False):
         enc = self.encoder(o)
-        modes, knots, paths, controls, acc = self.proposal(o, enc)
-        ids = relevant(o)
-        # Append a masked query to measure induced braking against unconditional traffic.
-        candidates = paths[:, :, 4::5, :4]
-        queries = torch.cat((candidates, candidates[:, :1]), 1)
-        present = (torch.arange(K+1, device=paths.device) < K).expand(len(paths), -1)
-        world = self.world(o, enc, ids, queries, present)
-        features = physics(o, paths, controls, acc, ids, world)
-        heads, scores = self.scorer(modes, enc, features, hybrid, value_weight)
+        knots, paths, controls, angle = self.proposal(o, enc)
+        ids = world = None
+        if not empty:
+            ids = relevant(o)
+            # Append a masked query to measure induced braking against unconditional traffic.
+            candidates = paths[:, :, 4::5, :4]
+            queries = torch.cat((candidates, candidates[:, :1]), 1)
+            present = (torch.arange(K+1, device=paths.device) < K).expand(len(paths), -1)
+            world = self.world(o, enc, ids, queries, present)
+        features = physics(o, paths, controls, ids, world)
+        heads, scores = self.scorer(paths, controls[..., 1], enc, features, hybrid, value_weight)
         choice = scores.argmax(1)
-        return dict(knots=knots, paths=paths, controls=controls, ids=ids, active=world[2],
-                    future=world[0][:, :K], logits=world[1][:, :K], features=features, heads=heads,
-                    scores=scores, choice=choice, traj=take(paths, choice), selected_controls=take(controls, choice))
+        applied = torch.stack((angle/P.WHEEL_PER_APPLIED, controls[..., 1]), -1)
+        result = dict(knots=knots, paths=paths, controls=controls, features=features, heads=heads,
+                      scores=scores, choice=choice, traj=take(paths, choice), selected_controls=take(applied, choice))
+        if world is not None:
+            result.update(ids=ids, active=world[2], future=world[0][:, :K], logits=world[1][:, :K])
+        return result

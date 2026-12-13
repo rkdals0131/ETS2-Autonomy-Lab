@@ -24,6 +24,62 @@ def crossing():
 
 class InteractionTest(unittest.TestCase):
     @torch.no_grad()
+    def test_v3_shared_lattice_and_student_scores(self):
+        from mppi.planner import warm_scenes
+        from traj.v3 import V3, physics
+        from traj.v3_obs import observe
+        obs, _ = observe(warm_scenes()[6])
+        o = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
+        net = V3().eval()
+        y = net(o, empty=True)
+        ids = [1, 5, 10]
+        paths, u = y["paths"][:, ids, :, :4], y["controls"][:, ids]
+        f = physics(o, paths, u)
+        torch.testing.assert_close(f, y["features"][:, ids])
+        heads, scores = net.scorer(paths, u[..., 1], net.encoder(o), f)
+        torch.testing.assert_close(heads, y["heads"][:, ids])
+        torch.testing.assert_close(scores, y["scores"][:, ids])
+        # Unwrapped and wrapped representations of the same physical turn.
+        paths = paths.clone()
+        paths[..., 2] = torch.arange(80)*.05
+        wrapped = paths.clone()
+        wrapped[..., 2] = torch.atan2(paths[..., 2].sin(), paths[..., 2].cos())
+        torch.testing.assert_close(physics(o, paths, u)[..., 11], physics(o, wrapped, u)[..., 11],
+                                   atol=1e-4, rtol=1e-5)
+
+    @torch.no_grad()
+    def test_v3_hybrid_line_and_destination_tolerances(self):
+        from mppi.planner import warm_scenes
+        from traj.v3 import V3, signal_features
+        from traj.v3_obs import observe
+        net = V3().eval()
+        scene = warm_scenes()[0]
+        progress = torch.tensor([[9.99, 10., 11., 11.01]])
+        for mark, legal in ((dict(lights=[[10., 2, -1.]]), [True, False, False, False]),
+                            (dict(goal={"d_m": 10.}), [True, True, True, False])):
+            obs, _ = observe(dict(scene, **mark))
+            o = {k: torch.tensor(v)[None] for k, v in obs.items()}
+            f = torch.zeros(1, 4, 15)
+            f[..., 6], f[..., 7] = signal_features(o, progress, torch.zeros_like(progress))
+            p = torch.zeros(1, 4, 80, 4)
+            _, scores = net.scorer(p, p[..., 0], net.encoder(o), f, hybrid=True)
+            self.assertEqual((scores[0] > 0).tolist(), legal)
+
+    @torch.no_grad()
+    def test_v3_previous_plan_normalisation(self):
+        from traj.v3 import Encoder
+        from traj.v3_obs import observe
+        obs, _ = observe(crossing())
+        o = {k: torch.tensor(v)[None] for k, v in obs.items()}
+        o["prev_plan"][0, 0] = torch.tensor([50., -25., 1., 0., 10.])
+        o["prev_valid"][0, 0] = 1
+        encoder = Encoder().eval()
+        seen = []
+        encoder.ego.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
+        encoder(o)
+        torch.testing.assert_close(seen[0][0, 50:55], torch.tensor([1., -.5, 1., 0., .5]))
+
+    @torch.no_grad()
     def test_v3_full_empty_road_and_transfer(self):
         from mppi.planner import warm_scenes
         from traj.v3_obs import observe
