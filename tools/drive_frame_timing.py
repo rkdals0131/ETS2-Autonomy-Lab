@@ -12,14 +12,13 @@ export: the timeline from a recording, the longest stretch without a 200 ms gap.
   apps/learn/.venv-cuda/Scripts/python.exe tools/drive_frame_timing.py export <bag_0.mcap> <intervals.txt>
 """
 import argparse
-import ctypes
 import os
-import subprocess
 import threading
 import time
-import uuid
 
 import numpy as np
+
+from drive_replay import drive_process
 
 
 def export(a):
@@ -40,7 +39,6 @@ def export(a):
 def run(a):
     os.environ["ROS_DOMAIN_ID"] = a.domain
     import rclpy
-    from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     from ets2_msgs.msg import DriveCommand, DriveState, VehicleState
     from ets2_msgs.srv import DriveControl
@@ -72,78 +70,56 @@ def run(a):
     node.create_subscription(DriveCommand, "/ets2/drive/command", command, QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
     pub_drive = node.create_publisher(DriveState, "/ets2/drive/state", 1)
     pub_vehicle = node.create_publisher(VehicleState, "/ets2/vehicle/state", 1)
-    executor = SingleThreadedExecutor()
-    executor.add_node(node)
-    spin = threading.Thread(target=executor.spin, daemon=True)
-    spin.start()
 
-    event_name = "drive_frame_timing_" + uuid.uuid4().hex
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    event = kernel32.CreateEventW(None, True, False, event_name)
-    proc = subprocess.Popen([a.drive_speed, "--stop-event", event_name, "--ros-args", "-p", "arm:=true", "-p", "target_speed_mps:=15.0",
-                             "-p", "debug:=false"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    out_lines = []
-    reader = threading.Thread(target=lambda: out_lines.extend(proc.stdout), daemon=True)
-    reader.start()
-
-    intervals = np.loadtxt(a.intervals)[a.skip:] / 1000.0
-    published = []
-    speed = 10.0
-    frame = 0
-    stamp_us = 0
-    t_next = time.perf_counter()
-    end = t_next + a.seconds
-    i = 0
-    while time.perf_counter() < end and proc.poll() is None:
-        dt_sim = 1 / 60
-        with lock:
-            accel = 2.0 * st["throttle"] - 6.0 * st["brake"] - 0.1
-            speed = max(0.0, speed + accel * dt_sim)
-            armed, owner, epoch, axes, seq = st["armed"], st["owner"], st["epoch"], st["axes"], st["sequence"]
-        frame += 1
-        stamp_us += 16_666
-        vs = VehicleState()
-        vs.header.stamp.sec, vs.header.stamp.nanosec = stamp_us // 1_000_000, (stamp_us % 1_000_000) * 1000
-        vs.sdk_frame = frame
-        vs.speed_mps = speed
-        vs.engine_rpm = 1200.0
-        ds = DriveState()
-        ds.header.stamp = vs.header.stamp
-        ds.sdk_frame = frame
-        ds.available = ds.permitted = ds.profile_supported = True
-        ds.armed, ds.active, ds.owner, ds.epoch, ds.sequence, ds.axes = armed, armed, owner, epoch, seq, axes
-        ds.reason = "" if armed else "disarmed"
-        ds.independent_axes = True
-        ds.steering_applied = 0.0
-        ds.throttle_applied = 0.0
-        ds.brake_applied = 0.0
-        pub_vehicle.publish(vs)
-        pub_drive.publish(ds)
-        published.append(time.perf_counter_ns())
-        t_next += intervals[i % len(intervals)]
-        i += 1
-        delay = t_next - time.perf_counter()
-        if delay > 0:
-            time.sleep(delay)
-    kernel32.SetEvent(ctypes.c_void_p(event))
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    executor.shutdown()
-    node.destroy_node()
-    rclpy.shutdown()
+    with drive_process(node, a.drive_speed, ["target_speed_mps:=15.0", "debug:=false"]) as (proc, out_lines):
+        intervals = np.loadtxt(a.intervals)[a.skip:] / 1000.0
+        published = []
+        speed = 10.0
+        frame = 0
+        stamp_us = 0
+        t_next = time.perf_counter()
+        end = t_next + a.seconds
+        i = 0
+        while time.perf_counter() < end and proc.poll() is None:
+            dt_sim = 1 / 60
+            with lock:
+                accel = 2.0 * st["throttle"] - 6.0 * st["brake"] - 0.1
+                speed = max(0.0, speed + accel * dt_sim)
+                armed, owner, epoch, axes, seq = st["armed"], st["owner"], st["epoch"], st["axes"], st["sequence"]
+            frame += 1
+            stamp_us += 16_666
+            vs = VehicleState()
+            vs.header.stamp.sec, vs.header.stamp.nanosec = stamp_us // 1_000_000, (stamp_us % 1_000_000) * 1000
+            vs.sdk_frame = frame
+            vs.speed_mps = speed
+            vs.engine_rpm = 1200.0
+            ds = DriveState()
+            ds.header.stamp = vs.header.stamp
+            ds.sdk_frame = frame
+            ds.available = ds.permitted = ds.profile_supported = True
+            ds.armed, ds.active, ds.owner, ds.epoch, ds.sequence, ds.axes = armed, armed, owner, epoch, seq, axes
+            ds.reason = "" if armed else "disarmed"
+            ds.independent_axes = True
+            ds.steering_applied = 0.0
+            ds.throttle_applied = 0.0
+            ds.brake_applied = 0.0
+            pub_vehicle.publish(vs)
+            pub_drive.publish(ds)
+            published.append(time.perf_counter_ns())
+            t_next += intervals[i % len(intervals)]
+            i += 1
+            delay = t_next - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
 
     pub = np.array(published, dtype=np.int64)
     cmd = np.array(commands, dtype=np.int64)
     print("drive_speed output (last lines):")
     for line in out_lines[-6:]:
         print("  ", line.rstrip())
-    if len(cmd) < 10:
-        print("too few commands:", len(cmd))
-        return
     cmd = cmd[50:]  # past the arm
+    if len(cmd) < 2:
+        raise RuntimeError("too few commands after arming to measure an interval")
     sent = cmd[:, 0]
     j = np.searchsorted(pub, sent, side="right") - 1
     ok = j >= 0
@@ -159,7 +135,6 @@ def run(a):
     print("  interval histogram (% per bin from):", " ".join(f"{b}:{100 * c / len(iv):.1f}" for b, c in zip(bins[:-1], h) if c))
     h, _ = np.histogram(age, bins=[0, 1, 2, 3, 5, 10, 15, 20, 25, 30, 1000])
     print("  age histogram (% per bin from):", " ".join(f"{b}:{100 * c / len(age):.1f}" for b, c in zip([0, 1, 2, 3, 5, 10, 15, 20, 25, 30], h) if c))
-
 
 
 def main():

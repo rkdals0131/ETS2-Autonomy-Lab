@@ -15,18 +15,19 @@ compare: two runs' AssistState field by field on the frames both ticked, and the
   pixi run python tools/drive_replay.py compare <a.json> <b.json>
 """
 import argparse
-import ctypes
+from contextlib import closing, contextmanager
 import difflib
 import json
 import math
 import os
+from pathlib import Path
 import pickle
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-import uuid
 
 TOPICS = {
     "/ets2/drive/state": ("ets2_msgs.msg", "DriveState"),
@@ -64,14 +65,16 @@ def export(a):
                     latched[channel.topic] = msg.data
                 continue
             window.append((msg.log_time - lo, channel.topic, msg.data))
-    pickle.dump({"latched": latched, "window": window}, open(a.out, "wb"))
+    with open(a.out, "wb") as f:
+        pickle.dump({"latched": latched, "window": window}, f)
     print(len(window), "messages,", sorted(latched))
 
 
 def load_window(path):
     import importlib
     from rclpy.serialization import deserialize_message
-    data = pickle.load(open(path, "rb"))
+    with open(path, "rb") as f:
+        data = pickle.load(f)
     types = {t: getattr(importlib.import_module(m), c) for t, (m, c) in TOPICS.items()}
     latched = {t: deserialize_message(b, types[t]) for t, b in data["latched"].items()}
     window = [(t, topic, deserialize_message(b, types[topic])) for t, topic, b in data["window"]]
@@ -85,21 +88,64 @@ def lane_file(window, path):
             p = (m.pose.position.x, m.pose.position.y)
             if not pts or math.dist(pts[-1], p) >= 2.0:
                 pts.append(p)
-    json.dump({"frame_id": "world", "lane_width_m": 3.6, "path_id": 1, "revision": 1, "start_s": 0.0, "points": [list(p) for p in pts]}, open(path, "w"))
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"frame_id": "world", "lane_width_m": 3.6, "path_id": 1, "revision": 1, "start_s": 0.0, "points": pts}, f)
     return len(pts)
 
 
-def run(a):
-    os.environ["ROS_DOMAIN_ID"] = a.domain
+@contextmanager
+def drive_process(node, executable, params):
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "launcher"))
+    from launcher import Job, StopEvent
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    spin = threading.Thread(target=executor.spin, daemon=True)
+    spin.start()
+    try:
+        with closing(Job()) as job, closing(StopEvent("DriveReplay")) as stop, tempfile.TemporaryFile(
+                mode="w+", encoding="utf-8", errors="replace") as log:
+            command = [executable, "--stop-event", stop.name, "--ros-args", "-p", "arm:=true"]
+            for param in params:
+                command.extend(["-p", param])
+            proc = job.popen(command, env=os.environ.copy(), stdout=log, stderr=subprocess.STDOUT)
+            lines = []
+            try:
+                yield proc, lines
+            finally:
+                stop.set()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            log.seek(0)
+            lines.extend(log)
+            if proc.returncode:
+                raise RuntimeError(f"drive_speed exited with {proc.returncode}\n" + "".join(lines[-6:]))
+    finally:
+        executor.shutdown()
+        spin.join()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def run(a):
+    with tempfile.TemporaryDirectory(prefix="drive_replay_") as folder:
+        replay(a, Path(folder) / "follow.json")
+
+
+def replay(a, lane):
+    os.environ["ROS_DOMAIN_ID"] = a.domain
+    import rclpy
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
     from ets2_msgs.msg import AssistState, DriveCommand
     from ets2_msgs.srv import DriveControl
     from std_msgs.msg import String
 
     types, latched, window = load_window(a.window)
-    lane = os.path.join(tempfile.mkdtemp(prefix="drive_replay_"), "follow.json")
     n_lane = lane_file(window, lane)
     rclpy.init()
     node = rclpy.create_node("fake_relay_replay")
@@ -138,9 +184,6 @@ def run(a):
     pubs = {t: node.create_publisher(types[t], t, latch_qos if t in LATCHED else 10) for t in TOPICS}
     for t, m in latched.items():
         pubs[t].publish(m)
-    executor = SingleThreadedExecutor()
-    executor.add_node(node)
-    threading.Thread(target=executor.spin, daemon=True).start()
 
     def publish(topic, m):
         if topic == "/ets2/drive/state":
@@ -157,51 +200,35 @@ def run(a):
                 m.cruise_control_mps = st["cruise"]
         pubs[topic].publish(m)
 
-    event_name = "drive_replay_" + uuid.uuid4().hex
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateEventW.restype = ctypes.c_void_p
-    event = kernel32.CreateEventW(None, True, False, event_name)
-    proc = subprocess.Popen([a.drive_speed, "--stop-event", event_name, "--ros-args", "-p", "arm:=true", "-p", "engage:=autopilot", "-p", f"path_file:={lane}"]
-                            + sum((["-p", p] for p in a.param), []),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    out_lines = []
-    threading.Thread(target=lambda: out_lines.extend(proc.stdout), daemon=True).start()
-
-    # The standby: the window's first frame again and again (cruise off 1 s, then on) until the arm.
-    first = {}
-    for _, topic, m in window:
-        first.setdefault(topic, m)
-    t0 = time.perf_counter()
-    while proc.poll() is None and time.perf_counter() - t0 < 30:
-        with lock:
-            if st["arm_time"] is not None:
+    params = ["engage:=autopilot", f"path_file:={lane}", *a.param]
+    with drive_process(node, a.drive_speed, params) as (proc, out_lines):
+        # The standby: the window's first frame again and again (cruise off 1 s, then on) until the arm.
+        first = {}
+        for _, topic, m in window:
+            first.setdefault(topic, m)
+        t0 = time.perf_counter()
+        while proc.poll() is None and time.perf_counter() - t0 < 30:
+            with lock:
+                if st["arm_time"] is not None:
+                    break
+                if time.perf_counter() - t0 > 3:
+                    st["cruise"] = max(1.0, first["/ets2/vehicle/state"].speed_mps)
+            for topic, m in first.items():
+                if topic not in LATCHED:
+                    publish(topic, m)
+            time.sleep(1 / 60)
+        # The window at its pace from the arm.
+        start = time.perf_counter()
+        for t, topic, m in window:
+            if proc.poll() is not None:
                 break
-            if time.perf_counter() - t0 > 3:
-                st["cruise"] = max(1.0, first["/ets2/vehicle/state"].speed_mps)
-        for topic, m in first.items():
+            delay = start + t / 1e9 - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
             if topic not in LATCHED:
                 publish(topic, m)
-        time.sleep(1 / 60)
-    # The window at its pace from the arm.
-    start = time.perf_counter()
-    for t, topic, m in window:
-        if proc.poll() is not None:
-            break
-        delay = start + t / 1e9 - time.perf_counter()
-        if delay > 0:
-            time.sleep(delay)
-        if topic not in LATCHED:
-            publish(topic, m)
-    kernel32.SetEvent(ctypes.c_void_p(event))
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    time.sleep(0.5)
-    executor.shutdown()
-    node.destroy_node()
-    rclpy.shutdown()
-    json.dump({"assist": assist, "debug": debug, "commands": len(commands), "output": out_lines, "lane_points": n_lane}, open(a.out, "w"))
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump({"assist": assist, "debug": debug, "commands": len(commands), "output": out_lines, "lane_points": n_lane}, f)
     print(a.out, "lane points", n_lane, "commands", len(commands), "assist", len(assist), "debug", len(debug))
     for line in out_lines[-4:]:
         print("  ", line.rstrip())
@@ -218,8 +245,8 @@ def events(lines):
 
 
 def compare(a):
-    A, B = json.load(open(a.a)), json.load(open(a.b))
-    da, db = dict((k, v) for k, v in A["assist"]), dict((k, v) for k, v in B["assist"])
+    A, B = (json.loads(Path(p).read_text(encoding="utf-8")) for p in (a.a, a.b))
+    da, db = dict(A["assist"]), dict(B["assist"])
     common = sorted(set(da) & set(db))
     armed = [k for k in common if da[k]["acc_active"] or db[k]["acc_active"]]
     print(f"frames: a {len(da)}, b {len(db)}, both {len(common)} (armed in either {len(armed)}); commands a {A['commands']}, b {B['commands']}")
