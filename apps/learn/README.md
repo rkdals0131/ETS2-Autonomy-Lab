@@ -143,6 +143,19 @@ foreach ($fit in "dagger1-fit","feasible-fit") {
 
 `--fixed-search`는 저장된 동일 후보 중 두 개 이상이 통과한 장면에서 교사 최고점과 선택 점수의 차이를 비교한다. `--empty-road` 재생은 각 모델이 직접 생성한 후보의 필터 전 선택을 측정한다. 실제 필터를 거친 폐루프는 `replay-dagger1-filter`와 `replay-feasible`의 계획으로 비교한다.
 
+### 신호 정지선과 직전 계획 비교
+
+신호선은 앞범퍼가 선 앞에서 선에 도달할 때 통과로 센다. 선에 서 있는 동안 새 통과를 세지 않는다. 현재 신호에 대한 정지 의무와 정지 목표 여유를 구분한다. 시뮬레이터는 통과 당시 적색이면 위반으로 집계한다. 계획기는 관측한 신호를 바탕으로 미래의 통과를 예상한다. v2에서는 잔여 시간을 가리므로 적색이 바뀌면 새 관측에서 다시 계획한다.
+
+기존 `road-data`와 `dagger1-visits`의 후보를 고정한 비교에는 `signal-road-data`, `signal-dagger1-visits`를 썼다. 원본 주행별 `policy_scenes.jsonl.gz`의 `scene.t`를 저장한 `t`와 맞추고, 같은 `paths`에 새 `scorer.costs`를 적용해 `outcome[..., 1]`과 `road_teacher.eligible`을 다시 계산했다. 이전 정답과 섞지 않는다. 새 자료를 만들 때는 현재 버전의 `traj.v2_data`를 사용한다.
+
+```powershell
+& $py -m traj.v2_train --empty-road --rank-feasible --data "$d/signal-road-data" --visits "$d/signal-dagger1-visits" --batch 106 --out "$d/signal-fit" --val s42-drive2-exit-142000__mppi
+& $py -m traj.v2_eval --fixed-search --model "$d/signal-fit/best.pt" "$d/signal-road-data/s42-drive2-exit-142000__mppi.npz"
+```
+
+무교통 폐루프에서 `signal-fit-fresh`와 `signal-fit-carry`의 계획은 같은 체크포인트를 사용한다. 후자만 `mppi_args`에 `--carry-plan`을 추가한다. 직전 선택의 횡방향 목표와 가속도 요청을 최초 선택 이후 경과 시간만큼 보간하고 끝에서는 마지막 값을 유지한다. 현재 경로·차량 상태에서 다시 전개해 새 후보와 같은 제약과 점수로 비교한다. 이전 궤적의 세계 좌표가 유지되지는 않는다. `mppi.jsonl.gz`의 `continued`가 재선택 여부다. 최초 계획의 8초가 끝나거나 전체 탈락하거나 에피소드가 바뀌면 이어가지 않는다.
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
