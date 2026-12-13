@@ -113,10 +113,13 @@ class Policy(nn.Module):
         offset = self.shift(seq).reshape(-1, k, t) * self.time
         return bi, oi, base, offset
 
-    def assess(self, scene, d, action, paths):
+    def motion_features(self, scene, action, paths):
         motion = paths/paths.new_tensor([S.DIST, S.DIST, 1., S.SPEED])
         query = self.motion_query(torch.cat(((action/self.scale).flatten(2), motion.flatten(2)), -1))
-        features = self.read(scene, query)
+        return self.read(scene, query)
+
+    def assess(self, scene, d, action, paths):
+        features = self.motion_features(scene, action, paths)
         result = self.evaluate(features)
         base = result[..., 0]
         if self.replan is not None:
