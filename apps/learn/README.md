@@ -2,7 +2,7 @@
 
 [연구 설계](../../docs/learning/README.md) · [기존 결과](../../docs/learning/56_interactive_policy.md) · [시뮬레이터](../sim/README.md) · [MPPI](mppi/README.md)
 
-여기서 직접 실행할 수 있는 것은 녹화 변환, 궤적 및 교통 반응 분석, 기존 전술·궤적 모델과 반사실 선택 학습이다. 통합 신경망은 다음 개발 대상이다. 주행과 파생 시드를 먼저 분리한다. 운전자가 개입한 미래, 당시 차가 실제로 선택한 미래 경로와 제어 입력을 추론 입력으로 사용하지 않는다.
+여기서 직접 실행할 수 있는 것은 녹화 변환, 궤적 및 교통 반응 분석, 기존 전술·궤적 모델과 반사실 선택 학습이다. 통합 모델 v1은 궤적과 행동 가치를 함께 학습하고 시뮬레이터에서 실행한다. 주행과 파생 시드를 먼저 분리한다. 운전자가 개입한 미래, 당시 차가 실제로 선택한 미래 경로와 제어 입력을 추론 입력으로 사용하지 않는다.
 
 ## 환경
 
@@ -71,6 +71,24 @@ $plans = @(Get-ChildItem ../../bridge/recordings -Directory | Where-Object Name 
 `bev.train_agents`는 과거 자차·객체와 차로 토큰에서 차량별 미래 궤적과 확률을 낸다. 평가 때만 그 결과를 격자로 옮긴다. `bev.cache <주행 폴더>`로 정답 격자를 만들고 `bev.train_agents tensorize` → `train --val <검증 주행> --run <폴더>` → `baselines` → `eval` → `report` 순서로 실행한다. 공통으로 `--root`에 주행 폴더들의 상위 경로, `--tensors`에 해당 자료의 전용 폴더를 지정한다. `train` 이후에는 같은 `--run`을 사용한다. 기준선은 등속, 차로를 따른 외삽, 현재 점유 유지다. 학습·검증 양쪽에 예측할 주변 차량의 유효 미래가 있어야 한다. 검증 주행은 모델 선택에 쓰므로 일반화 평가에서 분리한다. 모델 비교에는 거리 오차, 점유와 차량별 지표를 함께 쓴다.
 
 이 PC에서 `runs/bev/agents/k6r/best.pt`와 대응하는 동적 배치 파일은 `onnx-parity/k6r.onnx`다. 상위의 `k6r.onnx`는 배치 1 전용이다. 13일 회귀 자료 18장면(유효 객체 339개)에서 CPU로 대조한 PyTorch와 동적 배치 ONNX의 최대 궤적 좌표 차이는 0.046 mm였다. 두 실행 방식의 수치 일치만 확인한 결과다. 이 예측 모델에는 자차가 선택할 미래 행동이 들어가지 않는다. 0.5 m 점유 격자를 직접 예측하던 모델과 재현 방법은 `8c7553e`에 남겨 뒀다.
+
+## 통합 모델 v1
+
+`apps/learn`에서 실행한다. 입력은 10 Hz로 저장된 MPPI 직접 제어 주행의 `policy_scenes.jsonl.gz`와 뒤차 반응 가중치다. 아래는 이 PC의 17개 주행을 사용한 예다. 이후 추가된 폴더가 있으면 기존 `runs/integrated-v1/fit/best.pt`의 `train`과 `val` 목록으로 원본을 고른다. 다른 실험은 매번 새 폴더에 쓴다.
+
+```powershell
+$py = '.venv-cuda/Scripts/python.exe'
+$d = 'runs/integrated-example'
+$episodes = @(Get-ChildItem runs/decision/cities,runs/decision/route-reg,runs/decision/transfer,runs/decision/common-base -Directory |
+    Where-Object {($_.Name -match '__mppi$|__common-base$') -and $_.Name -notmatch 'koln|hannover|drive4-rb|510001'} |
+    Select-Object -ExpandProperty FullName)
+& $py -m traj.experience @episodes --follower runs/interaction-v1/scene-linked-0/following.pt --out "$d/search" --jobs 4
+& $py -m traj.train_integrated --data "$d/search" --val s57-munchen-own-l0-auto-s510000__mppi s56-erfurt-own-l0-auto-s470000__mppi --out "$d/fit"
+```
+
+[수집기](traj/experience.py)는 1초 간격으로 시작 장면을 뽑는다. 기존 계획을 경로 기준으로 변환한 행동, 경로 중심에서 가속 요청 0인 행동, 부드러운 무작위 변형 22개를 전개한다. 미래 관측은 0.5초마다 반응을 추정하고 결과를 채점할 때만 사용한다. [학습기](traj/train_integrated.py)는 훈련 장면의 최고점 행동을 군집화한다. 각 군집에서 얻은 최선의 해를 모방하고 24개 모두에서 가치 회귀·순위·결과 예측을 학습한다. 시드 0, 배치 64, 30 epoch 중 검증 배치별 손실 평균이 가장 낮은 가중치를 `fit/best.pt`에 저장한다.
+
+[폐루프 실행](../sim/README.md#동일-교통에서-판단-비교) · [결과와 한계](../../docs/learning/56_interactive_policy.md#통합-모델-v1)
 
 ## 같은 상태에서 행동 결과 수집과 추론
 

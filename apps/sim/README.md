@@ -33,6 +33,8 @@ pixi run python $loop run --plan "$d/plan.json" --out $d --jobs 1 --resident-mpp
 pixi run python $loop summary --plan "$d/plan.json" --out $d --baseline mppi --route-root .
 ```
 
+[통합 모델 v1](../learn/README.md#통합-모델-v1)을 비교하려면 루트에서 `$ck = 'apps/learn/runs/integrated-v1/fit/best.pt'`처럼 가중치를 지정하고 새 출력 폴더를 쓴다. 위 계획 명령의 `--policies mppi`를 `--dump --policies "mppi,tracking,learned=$ck,refined=$ck,rescored=$ck"`로 바꾼다. `mppi`와 `refined`는 직접 제어하고, 나머지는 자동으로 직접 제어 옵션을 빼고 궤적을 추종한다. 기존 세 구간을 그대로 비교할 때는 이 PC의 `apps/learn/runs/integrated-v1/complete.json`을 `run`과 `summary`의 `--plan`으로 지정한다. 해당 계획에는 로컬 가중치 경로가 들어 있다.
+
 - 같은 입력을 비교하려면 `--from-plan`에 정책을 붙이기 전의 `city_batch.py` 계획을 주고 매번 별도 출력 경로를 쓴다. `run`은 기존 완료분을 건너뛴다. 위 60초 실행은 작동 확인용이다.
 - 통신·정책 예외가 나면 실행은 실패로 종료하고 해당 회차의 `metrics.json`을 발행하지 않는다. 옛 결과에 `policy_error:`나 `provider_error:`가 있으면 기록을 보존하고 다른 출력 폴더에서 다시 실행한다. 주행 중 일어난 충돌·교착·경로 이탈은 실패 사례로 집계에 포함한다.
 - 상주 실행은 같은 설정에서 Python·CUDA·모델 예열을 재사용한다. 실행 중 같은 위치의 가중치를 교체하지 않는다. 독립 실행은 `--resident-mppi`를 뺀다. GPU worker는 1개로 시작한다. 첫 호출을 포함한 풀이 시간, 가속 요청 총변동과 재계획 거리 비교에는 `plan --dump`가 필요하다. 장면을 저장하지 않은 경우 `summary.md`의 해당 항목은 비어 있다. 각 `policy.log`는 첫 호출과 이후 지연을 구분한다.
