@@ -17,7 +17,14 @@ def total_score(safety, quality, value=0., value_weight=0.):
     return safety.prod(-1) * (.1 + .9 * q)
 
 
-def speed_profile(scene, pf, stations):
+def stop_speed(distance, cfg):
+    """Invert lag * v + v² / (2 * deceleration) <= available bumper travel."""
+    dv = cfg.stop_decel * cfg.accel_lag_s
+    room = np.maximum(distance - cfg.stop_margin_m, 0.)
+    return np.sqrt(dv**2 + 2 * cfg.stop_decel * room) - dv
+
+
+def speed_profile(scene, pf, stations, line, cfg):
     """Strict posted limits, including zone exits, and approach speeds at metre stations."""
     s = pf.s
     ego = scene["ego"]
@@ -31,7 +38,8 @@ def speed_profile(scene, pf, stations):
             i = int(round((d - s[0]) / road.STATION_M))
             cap[i] = min(cap[i], np.sqrt(road.LAT_ACCEL_MAX / k))
     cap = road._cap_ahead(cap, s, np.inf, road.curve_rule(ego)[1])
-    return road.junction_ahead(road.curves_past(cap, s, scene), s, scene)
+    cap = road.junction_ahead(road.curves_past(cap, s, scene), s, scene)
+    return np.minimum(cap, stop_speed(line - s, cfg))
 
 
 def observe(decoder, scene):
@@ -51,20 +59,21 @@ def observe(decoder, scene):
         pf = road.PathFrame.build(scene["route"], 260.)
         st = road.Stations.build(pf, geometry)
         traffic = road.predict_objects(scene, GRID.times)
-    cap = speed_profile(dict(scene, ego=dict(ego, style=geometry["ego"]["style"])), pf, st)
     end = min(pf.length_given, pf.s[st.covered].max(initial=0.))
     stop = scene.get("stop", {})
     reason, dist = stop.get("reason", 0), stop.get("distance_m", -1.)
     # The stop-sign state machine releases a served sign. Countdown values are unavailable at deployment.
     lights = [(d, state, np.nan, False) for d, state, *_ in scene.get("lights", []) if d >= 0]
-    line = min((d for d, state, *_ in lights if state in
-                (scorer.RED, scorer.RED_AMBER, scorer.AMBER_TO_RED)), default=np.inf)
-    if reason and dist >= 0:
+    line = min((d for d, state, *_ in lights if state in (scorer.RED, scorer.RED_AMBER)
+                or (state == scorer.AMBER_TO_RED and scorer.amber_stoppable(d, ego["v"]))), default=np.inf)
+    if reason in (1, 2, 3, 5, 6) and dist >= 0:
         line = min(line, dist)
     goal = (scene.get("goal") or {}).get("d_m", np.inf)
+    line = min(line, goal)
+    cap = speed_profile(dict(scene, ego=dict(ego, style=geometry["ego"]["style"])), pf, st, line, decoder.cfg)
     return SimpleNamespace(pf=pf, st=st, cap=cap, end=end, traffic=traffic, lights=lights,
                            stop_decel=decoder.cfg.stop_decel,
-                           goal=goal, line=min(line, goal, end - scorer.EGO_FRONT_M))
+                           goal=goal, line=line)
 
 
 def lattice(decoder, scene, world, mppi, rng):
@@ -82,10 +91,11 @@ def lattice(decoder, scene, world, mppi, rng):
     u = np.clip(pf.s / max(4 * v, 20.), 0., 1.)
     targets[5:] *= u**2 * (3 - 2*u)
     args = cfg, decoder.road.m, pf, v, a, ego["steer"]
-    line = world.line + scorer.EGO_FRONT_M - scorer.STOP_MARGIN_M
+    limit = min(world.line, world.end - scorer.EGO_FRONT_M)
+    line = limit + scorer.EGO_FRONT_M - cfg.stop_margin_m
     nominal = P.tracker_seed(*args, targets, np.full(len(targets), line), world.cap, decoder.road.native)
     t = decoder.t
-    brake = -v*v / (2 * max(world.line - scorer.STOP_MARGIN_M - cfg.accel_lag_s*v, .1))
+    brake = -v*v / (2 * max(limit - cfg.stop_margin_m - cfg.accel_lag_s*v, .1))
     levels = np.array([cfg.accel_min, -2., -1., -.5, 0., .4, .8, cfg.accel_max,
                        brake, a]).clip(cfg.accel_min, cfg.accel_max)
     profiles = levels[:, None] * np.ones_like(t)
@@ -147,6 +157,21 @@ def body_scores(scene, world, paths):
     return no_col, drivable, valid_obs_mask
 
 
+def route_progress(world, progress, offset):
+    """Credit distance on the followed lane, switching to a continuing branch where it leaves navigation."""
+    st, pf = world.st, world.pf
+    i = np.rint((progress - pf.s[0])/road.STATION_M).astype(int).clip(0, len(pf.s)-1)
+    # In Step 0 the simulator moves the reference line to the target as soon as a merge starts.
+    # A parallel lane can also be marked on-route, even when it undoes that merge.
+    left = st.left_on[i] & np.isfinite(st.left[i])
+    right = st.right_on[i] & np.isfinite(st.right[i])
+    branch = np.minimum(np.where(left, np.abs(offset - st.left[i]), np.inf),
+                        np.where(right, np.abs(offset - st.right[i]), np.inf))
+    error = np.where(st.own_on[i], np.abs(offset), np.where(left | right, branch, 0.))
+    ds = np.diff(progress, axis=1, prepend=0.)
+    return np.where(error <= st.width[i]/2, ds, 0.).sum(1)
+
+
 def evaluate(decoder, scene, world, controls, previous=None, induced=None, emergency=False):
     """Evaluate [candidate, 80, 2] controls. Induced braking and ACC events need execution evidence."""
     poses, speed, _, angle = decoder.states(scene, controls)
@@ -154,7 +179,7 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
     ego, dt = scene["ego"], decoder.cfg.dt
     sample = paths[:, 4::5]
     no_col, drivable, valid = body_scores(scene, world, sample)
-    progress = road_teacher.project(world.pf, paths[..., :2])[0]
+    progress, offset, *_ = road_teacher.project(world.pf, paths[..., :2])
     v = paths[..., 3]
     cap = np.interp(progress, world.pf.s, world.cap)
     allowed = cap
@@ -166,18 +191,19 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
     broke, _ = scorer.light_breaks(progress, v, times, ego["v"], world.lights)
     reach = progress.max(1)
     stop = scene.get("stop", {})
-    if stop.get("reason") in (1, 2, 4, 5, 6) and stop["distance_m"] >= 0:
+    if stop.get("reason") in (1, 2, 5, 6) and stop["distance_m"] >= 0:
         broke |= scorer.signal_reached(reach, stop["distance_m"])
     if stop.get("reason") == 3 and stop["distance_m"] >= 0:
         broke |= reach > stop["distance_m"] + 1.
     broke |= reach > world.goal + 1.
+    broke |= v[:, -1] > stop_speed(world.line - progress[:, -1], decoder.cfg)
     safety = np.stack((no_col, drivable, ~broke, np.exp(-.2 * excess)), -1)
-    prog = (progress[:, -1] / np.maximum(cap.sum(1)*dt, 10.)).clip(0, 1)
+    prog = (route_progress(world, progress, offset) / np.maximum(cap.sum(1)*dt, 10.)).clip(0, 1)
     lon = np.diff(v, axis=1, prepend=ego["v"]) / dt
-    lat = v * np.diff(paths[..., 2], axis=1, prepend=0.) / dt
+    lat = v * np.diff(np.unwrap(paths[..., 2], axis=1), axis=1, prepend=0.) / dt
     jerk = np.diff(lon, axis=1, prepend=ego["a"]) / dt
     rate = np.diff(angle.numpy(), axis=1, prepend=ego["steer"]) / dt
-    cost = (.35*lon**2 + .60*np.maximum(np.abs(lat)-1.2, 0.)**2 + .45*jerk**2 + .80*rate**2).mean(1)
+    cost = (.15*lon**2 + .60*np.maximum(np.abs(lat)-1.2, 0.)**2 + .45*jerk**2 + .80*rate**2).mean(1)
     comfort = (np.exp(-cost) - .2 * emergency).clip(0., 1.)
     courtesy = np.ones(len(paths)) if induced is None else np.clip((3.-induced)/2, 0., 1.)
     continuity = np.ones(len(paths))

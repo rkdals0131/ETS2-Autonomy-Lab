@@ -435,6 +435,11 @@ def _at(x, t, when):
     return np.array([np.interp(w, t, row) for row, w in zip(x, when)])
 
 
+def amber_stoppable(distance, speed):
+    room = np.where(speed < 1., distance, distance - STOP_REACTION_S * speed - STOP_MARGIN_M)
+    return ((room > 0) & (speed**2 <= 2 * AMBER_DECEL_MPS2 * room)) | (speed < .1)
+
+
 def light_breaks(prog, speeds, times, v0, lights):
     """[K] whether each candidate reaches a light's line in a red window, or in an
     amber window with the stop possible at its start; and [K] the largest overshoot of such a line."""
@@ -458,8 +463,7 @@ def light_breaks(prog, speeds, times, v0, lights):
                 ts = np.full(k_n, start)
                 room = d - _at(p, t, ts)
                 vs = np.maximum(_at(v, t, ts), 0.0)
-                room = np.where(vs < 1.0, room, room - STOP_REACTION_S * vs - STOP_MARGIN_M)
-                inside &= ((room > 0) & (vs * vs <= 2 * AMBER_DECEL_MPS2 * np.maximum(room, 1e-9))) | (vs < 0.1)
+                inside &= amber_stoppable(room, vs)
             bad |= inside
         broke |= bad
         over = np.where(bad, np.maximum(over, p.max(1) - d), over)

@@ -10,7 +10,7 @@
 
 ### 확정 결정 (사용자 승인 완료)
 1. **주력 배포 구조**: **B안(신경망 궤적/제어 판단 + 추종 제어기)**. 단, 시뮬레이터(`apps/sim/src/city/traj_follow.cpp`, `--traj-yaw`)와 실게임(`ros2/src/ets2_autonomy/src/control/mppi_drive.hpp`) 모두 호환되도록 물리 전개된 **`traj`와 `controls`를 동시에 출력**한다.
-2. **주행 성향 가중치 확정 절차**: 아래 3.1절 기준안(`w_prog=3.0, w_comf=2.5, w_court=1.5, w_cont=0.5`, 곡선 횡가속 `1.5 m/s²`, 상대 감속 허용 `≤ 1.0 m/s²`, 급제동 페널티 `> 3.0 m/s²`)을 **Step 0 교사 폐루프 검증**에서 먼저 확정·검증한 뒤, 학습 전 동결한다.
+2. **주행 성향 가중치 동결**: 2026-12-14 Step 0 교사 폐루프 재검증 후 3.1절의 `w_prog=3.0, w_comf=2.5, w_court=1.5, w_cont=0.5`를 확정했다. 곡선 횡가속 `1.5 m/s²`, 상대 감속 허용 `≤ 1.0 m/s²`, 급제동 페널티 `> 3.0 m/s²`를 유지한다.
 3. **실게임 GPU 예산 선검증**: 본격 학습 전 **Step 0에서 더미 v3 모델(약 2.2M, FP16 GPU)**을 실제 ETS2 도심 실행과 동시에 띄워 `추가 VRAM ≤ 1.0 GiB`, `종단 p99 ≤ 80 ms`를 먼저 확인한다.
 4. **1차 KPI**: 모든 단계의 진급 판정은 **필터 OFF(RAW 신경망 원점수 선택)** 성능을 기준으로 한다. 하드 필터는 배포 최후 안전망일 뿐, 연구 단계에서 안전 학습 실패를 가리는 용도로 쓰지 않는다.
 
@@ -136,15 +136,17 @@ $$
 \text{TotalScore}(k) = \text{Safety}(k)\cdot\big(0.1 + 0.9\cdot\text{Quality}(k)\big)
 $$
 
-- **가중치 기준안 (Step 0 교사 폐루프 검증 후 동결)**:
+- **주행 성향 가중치 (2026-12-14 동결)**:
   `w_prog = 3.0`, `w_comf = 2.5`, `w_court = 1.5`, `w_cont = 0.5`, `w_V = 2.0 (4~5단계)`.
+  [Dev-Val 5도시 교사 재검증](README.md#수정-후-재검증)에서 충돌 0건, 적색 통과 0건, ACC 비상 원집계 1건, 주행별 저크 p95 평균 0.40 m/s³(MPPI 0.55)를 기록했다. 이번 동결 판정에서만 에르푸르트 68.3초 GPS 점프 직후의 ACC 비상 1건을 제외했다. 다른 지표에는 해당 주행을 포함했다. 종단 가치는 이번에 비활성 상태였다. 교사 동결에는 Locked Test와 실게임 GPU 측정을 사용하지 않았다.
 - **항목별 교사 정답 정의 (전부 `[0, 1]` 정규화)**:
   - $P_{\text{no\_col}}$: 전차체-상대차 중첩 시 `0`, 안전간격 미달 시 `1 -> 0.2` 연속 감쇠, 무교통 시 `1.0`.
   - $P_{\text{drivable}}$: 전차체 경계 이탈 $>0.05\text{ m}$ 시 $\exp(-3\cdot\text{edge\_m})$ (이미 이탈한 상태에서는 이탈이 감소하는 회복 후보에 부분 점수 부여).
-  - $P_{\text{signal}}$: 앞범퍼 적색/정지가능 황색/정지표지판 도달 시 `0`, 목적지 정지선 $>1.0\text{ m}$ 초과 시 `0`.
-  - $P_{\text{speed\_curve}}$: 유효 상한 $v_{\text{cap}}(s)=\min\big(v_{\text{posted}}(s),\,v_{\text{set}},\,v_{\text{junction}}(s),\,\sqrt{1.5/\kappa(s)}\big)$ + 원거리 커브 사전감속(`curves_past`, $a_{\text{lat,max}}=1.5\text{ m/s}^2$). 이미 초과 시 허용 감속 곡선 대비 추가 악화만 $\exp(-0.2\cdot\text{excess\_m})$ 감점.
-  - $S_{\text{prog}}$: $\text{clip}\big(\Delta s / \max(\int_0^H v_{\text{cap}}\,dt,\,10),\,0,\,1\big)$ (시내/고속도로 스케일 정규화, 과속 이득 차단).
-  - $S_{\text{comf}}$: $\exp\!\big(-(0.35\,\bar{a}_{\text{lon}}^2 + 0.60\,\overline{[|a_{\text{lat}}|-1.2]_+^2} + 0.45\,\bar{j}^2 + 0.80\,\overline{\dot{\delta}^2})\big)$ (실행 기록상 ACC 비상 발생 시 추가 `-0.2`).
+  - $P_{\text{signal}}$은 앞범퍼가 적색·적황색·정지 가능한 황색·미이행 정지표지판의 선에 도달하거나 목적지 정지선을 1 m 넘게 지나면 0이다. 계획 안에 선을 넘지 않더라도 **8초 뒤 정지할 수 없으면 0**이다. 규칙 스택의 양보 요청(`stop.reason == 4`)은 정지선에서 제외한다. 황색은 관측 시점에 기존 신호 채점기의 정지 가능 조건을 적용한다.
+  - **정지 가능 속도**는 가장 가까운 활성 정지선까지 남은 거리 $d(s)=L-s$로 계산한다. $L$은 현재 앞범퍼 기준 거리이고 $s$는 계획의 경로 진행량이다. 제동 감속도 $a$는 `stop_decel` 1.5 m/s², 응답 지연 $\tau$는 `accel_lag_s` 0.4초, 정지 목표 여유 $m$은 `stop_margin_m` 2 m다. 지연 동안의 이동과 이후 제동거리를 합쳐 $v\tau+v^2/(2a)\le\max(d-m,0)$을 만족하는 상한 $v_{\text{stop}}(d)=\sqrt{(a\tau)^2+2a\max(d-m,0)}-a\tau$를 쓴다. 선이 없으면 상한은 무한대다. 종단에서 $v_H>v_{\text{stop}}(L-s_H)$이면 위의 정지 가능 조건을 위반한다.
+  - $P_{\text{speed\_curve}}$의 유효 상한은 $v_{\text{cap}}(s)=\min\big(v_{\text{posted}}(s),\,v_{\text{set}},\,v_{\text{junction}}(s),\,\sqrt{1.5/\kappa(s)},\,v_{\text{stop}}(L-s)\big)$이다. 원거리 커브 사전감속(`curves_past`, $a_{\text{lat,max}}=1.5\text{ m/s}^2$)도 반영한다. 이미 초과했다면 허용 감속 곡선 대비 추가 악화만 $\exp(-0.2\cdot\text{excess\_m})$로 감점한다.
+  - $S_{\text{prog}}$는 $\text{clip}\big(\Delta s_{\text{nav}} / \max(\int_0^H v_{\text{cap}}\,dt,\,10),\,0,\,1\big)$이다. Step 0 교사는 기준 차로가 목적지로 이어지면 그 차로 안에서 진행한 거리를 센다. 차로 변경 시작 시 기준선은 이미 목표 차로로 이동한다. 기준 차로의 연결이 끊기고 좌우에 연결 차로가 있으면 그 차로 안의 진행만 센다. 연결 정보가 없으면 기존 진행량을 사용한다.
+  - $S_{\text{comf}}$는 $\exp\!\big(-(0.15\,\overline{a_{\text{lon}}^2} + 0.60\,\overline{[|a_{\text{lat}}|-1.2]_+^2} + 0.45\,\overline{j^2} + 0.80\,\overline{\dot{\delta}^2})\big)$이다. 윗줄은 각 항의 시간 평균을 뜻한다. 실행 기록에서 ACC 비상이 발생하면 0.2를 빼고 하한 0을 적용한다.
   - $S_{\text{court}}$: 유발 상대 감속 $\Delta a_{\text{ind}}\le 1.0\text{ m/s}^2$이면 `1.0`, $1.0\sim 3.0\text{ m/s}^2$ 선형 감쇠, $>3.0\text{ m/s}^2$이면 `0.0`.
   - $S_{\text{cont}}$: 직전 계획과 0~2초 중첩 오차 $e_{\text{plan}}$에 대해 $\exp(-0.5\,e_{\text{plan}})$.
 - **추론 모드 구분**:

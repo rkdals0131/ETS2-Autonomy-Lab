@@ -128,6 +128,46 @@ class InteractionTest(unittest.TestCase):
         self.assertEqual(result.score[1], 0.)
         self.assertGreater(result.score[2], 0.)
 
+    def test_v3_must_be_able_to_stop_beyond_the_horizon(self):
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+
+        scene = warm_scenes()[0]
+        decoder = teacher.CoupledDecoder()
+        # At 10 m/s, coasting ends 36 m short. Braking alone needs 33.3 m, plus lag and margin.
+        controls = np.zeros((2, 80, 2))
+        controls[1, :, 1] = -.5
+        for signal in (dict(lights=[[116., 2, -1.]]), dict(lights=[[116., 1, -1.]]),
+                       dict(stop=dict(reason=5, distance_m=116.)), dict(stop=dict(reason=3, distance_m=116.))):
+            with self.subTest(signal=signal):
+                frame = dict(scene, **signal)
+                world = teacher.observe(decoder, frame)
+                result = teacher.evaluate(decoder, frame, world, controls)
+                self.assertLess(np.interp(80., world.pf.s, world.cap), 10.)
+                np.testing.assert_array_equal(result.safety[:, 2], [0., 1.])
+                self.assertGreater(result.score[1], result.score[0])
+
+        # A yield request or a yellow too close to stop for is not a mandatory line.
+        scene.update(stop=dict(reason=4, distance_m=20.), lights=[[5., 1, -1.]])
+        world = teacher.observe(decoder, scene)
+        result = teacher.evaluate(decoder, scene, world, controls)
+        self.assertEqual(result.safety[0, 2], 1.)
+        self.assertEqual(result.safety[0, 3], 1.)
+
+    def test_v3_credits_the_continuing_lane_at_a_split(self):
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+
+        scene = warm_scenes()[0]
+        scene["lanes"] = [dict(pts=[[-20., 0.], [40., 0.]], on_route=True),
+                          dict(pts=[[40., 0.], [150., 0.]], on_route=False),
+                          dict(pts=[[-20., -3.5], [150., -3.5]], on_route=True)]
+        world = teacher.observe(teacher.CoupledDecoder(), scene)
+        progress = np.array([[20., 60.], [20., 60.]])
+        offset = np.array([[0., 0.], [0., -3.5]])
+        keep, exit_right = teacher.route_progress(world, progress, offset)
+        self.assertGreater(exit_right, keep)
+
     def test_v2_preserves_tail_pose_and_future_plan_cannot_change_earlier_reaction(self):
         from traj.v2_data import GRID, INPUTS, observations
         from traj.v2 import Policy
