@@ -49,6 +49,28 @@ def compare(driver, follower, runs):
           np.divide(error, denom, out=np.full(3, np.nan), where=denom > 0))
 
 
+@torch.inference_mode()
+def fixed_search(net, path):
+    """Compare selectors without changing the actions, dynamics or eligible set."""
+    from .v2_train import load
+
+    d = load([path], "cpu", True)
+    ok = d["eligible"]
+    compare = ok.sum(1) > 1
+    print(path.name, "with a choice", int(compare.sum()), "of", len(ok))
+    if not compare.any():
+        return
+    d = {k: x[compare] for k, x in d.items()}
+    ok = d["eligible"]
+    teacher = value(d["outcome"]).masked_fill(~ok, -torch.inf)
+    base, _, _, _ = net.assess(net.encode(d), d, d["action"], d["paths"])
+    for name, scores in (("network", base), ("progress", d["outcome"][..., 0])):
+        choice = scores.masked_fill(~ok, -torch.inf).argmax(1, keepdim=True)
+        gap = teacher.amax(1) - teacher.gather(1, choice).squeeze(1)
+        print(name, "optimal", int((gap == 0).sum()), "mean / p95 teacher regret",
+              round(gap.mean().item(), 5), round(gap.quantile(.95).item(), 5))
+
+
 def empty_road(driver, folder):
     past = deque(maxlen=21)
     rows = []
@@ -67,7 +89,7 @@ def empty_road(driver, folder):
                      y[chosen, 1] > 0, checks["over_m"][chosen], y[chosen, 0]])
     if rows:
         a = np.asarray(rows)
-        print(folder.name, len(a), "none / missed / chosen, excess / edge / stop",
+        print(folder.name, len(a), "raw network: none / missed / chosen, excess / edge / stop",
               a[:, :6].sum(0).astype(int), "mean over / progress (m)", a[:, 6:].mean(0).round(2))
 
 
@@ -77,11 +99,15 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--follower", type=Path)
     mode.add_argument("--empty-road", action="store_true")
+    mode.add_argument("--fixed-search", action="store_true", help="rank saved empty-road NPZ candidates")
     parser.add_argument("runs", nargs="+", type=Path)
     args = parser.parse_args()
     torch.set_num_threads(1)
     driver = Driver(args.model)
-    if args.empty_road:
+    if args.fixed_search:
+        for path in args.runs:
+            fixed_search(driver.net, path)
+    elif args.empty_road:
         for folder in args.runs:
             empty_road(driver, folder)
     else:

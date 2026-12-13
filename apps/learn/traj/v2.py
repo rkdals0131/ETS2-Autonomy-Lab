@@ -105,8 +105,8 @@ class Policy(nn.Module):
 
 class Driver:
     def __init__(self, checkpoint, empty_road_filter=False):
-        self.empty_road_filter = empty_road_filter
         ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        self.empty_road_filter = empty_road_filter or ck.get("rank_feasible", False)
         self.road_limits = ck.get("road_limits", False)
         self.net = Policy()
         self.net.load_state_dict(ck["model"])

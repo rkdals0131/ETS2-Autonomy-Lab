@@ -32,7 +32,7 @@ def load(paths, device, empty_road):
     return batch
 
 
-def objective(net, d):
+def objective(net, d, rank_feasible=False):
     scene = net.encode(d)
     proposals = net.actions(scene)
     err = F.smooth_l1_loss(proposals/net.scale, d["target"]/net.scale, reduction="none")
@@ -49,7 +49,10 @@ def objective(net, d):
     contrast = (paired*active).sum()/active.sum().clamp_min(1)
     absolute = (error.abs().mean(1)*observed).sum()/observed.sum().clamp_min(1)
     score = d["score"]
-    rank = F.cross_entropy(base-delay.detach()/GRID.horizon, score.softmax(1))
+    logits = base-delay.detach()/GRID.horizon
+    if rank_feasible:
+        logits = logits.masked_fill(~d["eligible"], torch.finfo(logits.dtype).min)
+    rank = F.cross_entropy(logits, score.softmax(1))
     outcome = F.smooth_l1_loss(terms, d["outcome"][..., 1:-2].asinh())
     loss = imitation + rank + outcome + position + absolute + contrast
     return loss, torch.stack((imitation, rank, outcome, position, absolute, contrast))
@@ -70,8 +73,12 @@ def main():
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--empty-road", action="store_true")
+    ap.add_argument("--rank-feasible", action="store_true",
+                    help="learn preferences only among eligible motions and enable the empty-road filter at inference")
     ap.add_argument("--visits", type=Path, help="aggregate relabelled visits on the training drives")
     args = ap.parse_args()
+    if args.rank_feasible and not args.empty_road:
+        ap.error("--rank-feasible requires --empty-road")
     paths = sorted(p for p in args.data.glob("*.npz") if p.stem not in args.val)
     if args.visits:
         originals = {p.stem.rsplit("__", 1)[0] for p in paths}
@@ -95,7 +102,7 @@ def main():
     for epoch in range(1, args.epochs+1):
         net.train()
         for ix in torch.randperm(len(train["action"]), device=device).split(args.batch):
-            loss, _ = objective(net, {k: x[ix] for k, x in train.items()})
+            loss, _ = objective(net, {k: x[ix] for k, x in train.items()}, args.rank_feasible)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1., error_if_nonfinite=True)
@@ -105,14 +112,15 @@ def main():
         with torch.no_grad():
             metrics = []
             for ix in torch.arange(len(val["action"]), device=device).split(args.batch):
-                _, terms = objective(net, {k: x[ix] for k, x in val.items()})
+                _, terms = objective(net, {k: x[ix] for k, x in val.items()}, args.rank_feasible)
                 metrics.append(terms * len(ix))
             avg = torch.stack(metrics).sum(0)/len(val["action"])
         print(epoch, "proposal rank outcomes forecast response paired", avg.cpu().numpy().round(4))
         if avg.sum().item() < best:
             best = avg.sum().item()
             torch.save(dict(model=net.state_dict(), train=[p.stem for p in paths], val=args.val,
-                            road_limits=args.empty_road, seed=args.seed, epoch=epoch), args.out/"best.pt")
+                            road_limits=args.empty_road, rank_feasible=args.rank_feasible,
+                            seed=args.seed, epoch=epoch), args.out/"best.pt")
     if device == "cuda":
         print("peak allocated MiB", torch.cuda.max_memory_allocated()/2**20)
 
