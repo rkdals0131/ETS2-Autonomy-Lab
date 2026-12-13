@@ -21,6 +21,8 @@ def data(paths, device):
 def targets(net, d, initialize=False):
     action = d["action"]
     scores = value(d["outcome"])
+    if "eligible" in d:
+        scores = scores.masked_fill(~d["eligible"], -torch.inf)
     if initialize:
         best = action[torch.arange(len(scores)), scores.argmax(1)]
         net.scale.copy_(action.std((0, 1, 2)))
@@ -29,6 +31,8 @@ def targets(net, d, initialize=False):
         net.anchors.copy_(action.new_tensor(centers).view(-1, KNOTS, 2)*net.scale)
     distance = ((action[:, :, None]-net.anchors)/net.scale).square().mean((-1, -2))
     member = F.one_hot(distance.argmin(2), len(net.anchors)).bool()
+    if "eligible" in d:
+        member &= d["eligible"][..., None]
     winner = scores[:, :, None].masked_fill(~member, -torch.inf).argmax(1)
     d["target"] = action[torch.arange(len(action))[:, None], winner]
     d["valid"] = member.any(1)

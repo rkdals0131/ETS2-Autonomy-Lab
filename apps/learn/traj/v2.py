@@ -1,10 +1,11 @@
 """Independent candidate queries and causal per-vehicle response forecasts."""
 from collections import deque
 
+import numpy as np
 import torch
 from torch import nn
 
-from . import nets, scene as S
+from . import nets, road_teacher, scene as S, scorer
 from .integrated import KNOTS, COSTS, tracking_answer
 from .v2_data import GRID, INPUTS, CoupledDecoder, observations
 
@@ -103,8 +104,10 @@ class Policy(nn.Module):
 
 
 class Driver:
-    def __init__(self, checkpoint):
+    def __init__(self, checkpoint, empty_road_filter=False):
+        self.empty_road_filter = empty_road_filter
         ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        self.road_limits = ck.get("road_limits", False)
         self.net = Policy()
         self.net.load_state_dict(ck["model"])
         self.net.eval()
@@ -113,16 +116,35 @@ class Driver:
         self.last = {}
 
     @torch.inference_mode()
-    def predict(self, scene, past):
-        obs = observations(scene, past)
+    def propose(self, scene, past):
+        obs = observations(scene, past, self.road_limits)
         d = {k: torch.as_tensor(obs[k], dtype=torch.float32)[None] for k in INPUTS}
         state = self.net.encode(d)
-        actions = self.net.actions(state)
-        paths = self.decoder.rollout(scene, self.decoder(scene, actions[0].numpy()))
+        return obs, state, d, self.net.actions(state)
+
+    @torch.inference_mode()
+    def rank(self, state, d, actions, paths):
         base, _, lost, response = self.net.assess(state, d, actions, torch.from_numpy(paths[None, :, 4::5]))
         scores = base - lost / GRID.horizon
         self.last = dict(branch="v2", choice=int(scores.argmax()), without_response=int(base.argmax()),
                          scores=scores[0].tolist(), delay_m=lost[0].tolist())
+        return response
+
+    def predict(self, scene, past):
+        obs, state, d, actions = self.propose(scene, past)
+        if self.empty_road_filter:
+            if scene["objects"]:
+                raise ValueError("empty road filter cannot evaluate traffic")
+            paths, checks = road_teacher.inspect_plans(self.decoder, scene, actions[0].numpy())
+        else:
+            paths = self.decoder.rollout(scene, self.decoder(scene, actions[0].numpy()))
+        response = self.rank(state, d, actions, paths)
+        if self.empty_road_filter:
+            terms, _ = scorer.costs(paths[:, 4::5], np.zeros(len(paths)), GRID.times, obs)
+            ok = road_teacher.eligible(checks, terms["stop"], terms["collide"])
+            self.last.update(eligible=int(ok.sum()), learned_choice=self.last["choice"])
+            if ok.any():
+                self.last["choice"] = int(np.where(ok, self.last["scores"], -np.inf).argmax())
         return paths, response, obs
 
     def solve(self, scene, preview=None):

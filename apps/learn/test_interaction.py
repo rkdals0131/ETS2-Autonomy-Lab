@@ -23,6 +23,43 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_over_limit_progress_cannot_win_a_road_target(self):
+        from traj.v2_data import CoupledDecoder
+        from traj import road_teacher
+        from traj.train_integrated import targets
+        from traj.v2 import Policy
+
+        scene = dict(ego=dict(v=15., speed_limit=15., set_speed=25., a=0., steer=0.),
+                     route=[[-30., 0.], [250., 0.]])
+        scene["lanes"] = [dict(pts=scene["route"], width_m=3.6)]
+        actions = np.zeros((2, 8, 2))
+        actions[1, :, 1] = 1.
+        decoder = CoupledDecoder()
+        paths, checks = road_teacher.inspect_plans(decoder, scene, actions)
+        outcome = np.zeros((2, 8))
+        outcome[:, 0] = paths[:, -1, 0]
+        self.assertGreater(outcome[1, 0], outcome[0, 0])
+        allowed = road_teacher.eligible(checks, *outcome[:, 1:3].T)
+        self.assertEqual(allowed.tolist(), [True, False])
+        net = Policy(modes=2)
+        net.anchors.copy_(torch.tensor(actions))
+        batch = dict(action=torch.tensor(actions[None]), eligible=torch.tensor(allowed[None]),
+                     outcome=torch.tensor(outcome[None]))
+        targets(net, batch)
+        self.assertEqual(batch["valid"].tolist(), [[True, False]])
+        self.assertEqual(batch["score"].softmax(1).tolist(), [[1., 0.]])
+
+        scene["ego"]["v"] = 18.
+        actions[0, :, 1] = -1.5
+        _, checks = road_teacher.inspect_plans(decoder, scene, actions)
+        self.assertGreater(checks["over_m"][0], 0)
+        self.assertEqual(road_teacher.eligible(checks, *outcome[:, 1:3].T).tolist(), [True, False])
+
+    def test_route_limit_events_can_lower_and_raise_the_cap(self):
+        from traj.road_teacher import limits
+        scene = dict(ego=dict(set_speed=20., speed_limit=15.), speed_limits=[[80., 25.], [30., 10.]])
+        np.testing.assert_allclose(limits(scene, [0., 40., 90.]), [15., 10., 20.])
+
     def test_v2_preserves_tail_pose_and_future_plan_cannot_change_earlier_reaction(self):
         from traj.v2_data import GRID, INPUTS, observations
         from traj.v2 import Policy

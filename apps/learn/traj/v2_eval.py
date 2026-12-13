@@ -1,4 +1,4 @@
-"""Hold generated motions fixed and isolate the contribution of predicted traffic delay."""
+"""Separate proposal coverage from selection on empty roads, or isolate traffic delay."""
 import argparse
 from collections import deque
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from . import counterfactual, experience, v2_data
+from . import counterfactual, experience, road_teacher, v2_data
 from .integrated import value
 from .v2 import Driver
 
@@ -49,11 +49,40 @@ def compare(driver, follower, runs):
           np.divide(error, denom, out=np.full(3, np.nan), where=denom > 0))
 
 
+def empty_road(driver, folder):
+    past = deque(maxlen=21)
+    rows = []
+    for scene, _, later in experience.windows(folder/"policy_scenes.jsonl.gz", 1., past):
+        sample = experience.future(scene, later)
+        if sample["objects"] or sample["objects_future"]:
+            raise ValueError("expected an empty road")
+        obs, state, d, actions = driver.propose(scene, past)
+        paths, checks = road_teacher.inspect_plans(driver.decoder, scene, actions[0].numpy())
+        driver.rank(state, d, actions, paths)
+        chosen = driver.last["choice"]
+        y = v2_data.evaluate(sample, obs, paths[:, 4::5], None)["outcome"]
+        ok = road_teacher.eligible(checks, *y[:, 1:3].T)
+        rows.append([not ok.any(), ok.any() and not ok[chosen], ok[chosen],
+                     checks["excess_m"][chosen] > 0, checks["edge_m"][chosen] > 0,
+                     y[chosen, 1] > 0, checks["over_m"][chosen], y[chosen, 0]])
+    if rows:
+        a = np.asarray(rows)
+        print(folder.name, len(a), "none / missed / chosen, excess / edge / stop",
+              a[:, :6].sum(0).astype(int), "mean over / progress (m)", a[:, 6:].mean(0).round(2))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--follower", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--follower", type=Path)
+    mode.add_argument("--empty-road", action="store_true")
     parser.add_argument("runs", nargs="+", type=Path)
     args = parser.parse_args()
     torch.set_num_threads(1)
-    compare(Driver(args.model), counterfactual.load(args.follower), args.runs)
+    driver = Driver(args.model)
+    if args.empty_road:
+        for folder in args.runs:
+            empty_road(driver, folder)
+    else:
+        compare(driver, counterfactual.load(args.follower), args.runs)

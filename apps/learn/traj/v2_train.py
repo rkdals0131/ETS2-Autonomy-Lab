@@ -11,14 +11,24 @@ from .v2_data import GRID, INPUTS
 from .train_integrated import targets
 
 
-def load(paths, device):
+def load(paths, device, empty_road):
     keys = (*INPUTS, "action", "paths", "outcome", "valid", "shift", "xy")
     rows = []
     for p in paths:
         with np.load(p) as raw:
+            if ("eligible" in raw) != empty_road:
+                raise ValueError(f"{p}: use --empty-road only with constrained road targets")
             rows.append({k: raw[k] for k in keys})
-    batch = {k: torch.as_tensor(np.concatenate([r[k] for r in rows]), device=device) for k in keys}
+            if empty_road:
+                rows[-1]["eligible"] = raw["eligible"].astype(bool)
+    batch = {k: torch.as_tensor(np.concatenate([r[k] for r in rows]), device=device) for k in rows[0]}
     batch["observed"] = batch.pop("valid")
+    if empty_road:
+        keep = batch["eligible"].any(1)
+        print("search with usable targets", int(keep.sum()), "/", len(keep))
+        if not keep.any():
+            raise ValueError("search found no eligible demonstration")
+        batch = {k: v[keep] for k, v in batch.items()}
     return batch
 
 
@@ -45,8 +55,8 @@ def objective(net, d):
     return loss, torch.stack((imitation, rank, outcome, position, absolute, contrast))
 
 
-def prepare(net, paths, device, initialize):
-    d = load(paths, device)
+def prepare(net, paths, device, initialize, empty_road):
+    d = load(paths, device, empty_road)
     targets(net, d, initialize)
     return d
 
@@ -59,6 +69,7 @@ def main():
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--empty-road", action="store_true")
     args = ap.parse_args()
     args.out.mkdir(parents=True)
     torch.manual_seed(args.seed)
@@ -66,8 +77,8 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     net = Policy().to(device)
     paths = sorted(p for p in args.data.glob("*.npz") if p.stem not in args.val)
-    train = prepare(net, paths, device, True)
-    val = prepare(net, [args.data/(n+".npz") for n in args.val], device, False)
+    train = prepare(net, paths, device, True, args.empty_road)
+    val = prepare(net, [args.data/(n+".npz") for n in args.val], device, False, args.empty_road)
     print(device, len(train["action"]), len(val["action"]), sum(p.numel() for p in net.parameters()))
     opt = torch.optim.AdamW(net.parameters(), lr=3e-4)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.epochs)
@@ -92,7 +103,7 @@ def main():
         if avg.sum().item() < best:
             best = avg.sum().item()
             torch.save(dict(model=net.state_dict(), train=[p.stem for p in paths], val=args.val,
-                            seed=args.seed, epoch=epoch), args.out/"best.pt")
+                            road_limits=args.empty_road, seed=args.seed, epoch=epoch), args.out/"best.pt")
     if device == "cuda":
         print("peak allocated MiB", torch.cuda.max_memory_allocated()/2**20)
 

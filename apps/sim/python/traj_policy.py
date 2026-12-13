@@ -226,7 +226,7 @@ class Mppi:
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
     def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
-                 learned=None, refined=None, rescored=None, v2=None):
+                 learned=None, refined=None, rescored=None, v2=None, empty_road_filter=False):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
@@ -241,7 +241,7 @@ class Mppi:
         learned = learned or rescored
         if v2:
             from traj.v2 import Driver
-            driver = Driver(v2)
+            driver = Driver(v2, empty_road_filter=empty_road_filter)
             learned = v2
         elif learned or refined:
             from traj.integrated import Driver
@@ -355,6 +355,8 @@ def main(argv=None):
     policy = mp.add_mutually_exclusive_group()
     policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
     policy.add_argument("--v2", type=Path, help="candidate queries with plan-conditioned traffic response")
+    mp.add_argument("--empty-road-filter", action="store_true",
+                    help="compare v2 rankings with road constraints in simulations without traffic")
     policy.add_argument("--rescored", type=Path, help="rank learned proposals by physical costs, no sampling")
     policy.add_argument("--refined", type=Path, help="add the selected learned trajectory to MPPI seeds")
     mp.add_argument("--device", default="cuda")
@@ -369,6 +371,8 @@ def main(argv=None):
         q.add_argument("--dump", default=None)
         q.add_argument("--dump-level", type=int, choices=range(10), default=9, help="gzip level for the scene dump")
     args = p.parse_args(argv)
+    if args.cmd == "mppi" and args.empty_road_filter and not args.v2:
+        p.error("--empty-road-filter requires --v2")
     if args.cmd == "mppi" and args.serve:
         return serve_mppi(args)
     return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START)
@@ -378,7 +382,7 @@ def make_policy(args):
     if args.cmd == "mppi":
         overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
         return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
-                    args.learned, args.refined, args.rescored, args.v2)
+                    args.learned, args.refined, args.rescored, args.v2, args.empty_road_filter)
     if args.cmd == "replay":
         return Replay(args.teacher)
     if args.cmd == "route_cv":

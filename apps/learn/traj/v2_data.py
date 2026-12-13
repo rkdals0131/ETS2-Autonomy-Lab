@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from mppi import planner as P
-from . import counterfactual, experience, scene as S, scorer
+from . import counterfactual, experience, road_teacher, scene as S, scorer
 from .integrated import COSTS, Decoder
 
 GRID = S.Grid(route_chunks=16, obj_route=True, past=2.)
@@ -31,7 +31,7 @@ class CoupledDecoder(Decoder):
         return np.stack(targets)
 
 
-def observations(scene, past):
+def observations(scene, past, road_limits=False):
     """Match 0.5-second past snapshots by actor ID in today's tractor frame."""
     x, y, yaw = scene["pose"]
     c, s = np.cos(yaw), np.sin(yaw)
@@ -53,6 +53,8 @@ def observations(scene, past):
             tracks.setdefault(str(int(key)), []).append(
                 [dt, dx+ch*ox-sh*oy, dy+sh*ox+ch*oy, theta+ang, speed])
     obs = scorer.scoring_inputs(dict(scene, objects_past=tracks), GRID)
+    if road_limits:
+        road_teacher.route_limits(scene, obs, GRID)
     obs["ego"][11:16] = 0.
     obs["light"][:, 1:3] = 0.
     obs["history"] = history
@@ -94,16 +96,26 @@ def evaluate(sample, obs, paths, follower):
 def collect(args, directory):
     torch.set_num_threads(1)
     name = directory.name
-    follower = counterfactual.load(args.follower)
+    follower = counterfactual.load(args.follower) if args.follower else None
     decoder = CoupledDecoder()
     rng = np.random.default_rng(args.seed)
     rows = []
     past = deque(maxlen=21)
     for scene, answer, later in experience.windows(directory/"policy_scenes.jsonl.gz", args.stride, past):
-        obs = observations(scene, past)
+        obs = observations(scene, past, args.empty_road)
         action = experience.search(scene, answer, decoder.cfg, rng, args.candidates)
-        paths = decoder.rollout(scene, decoder(scene, action))[:, 4::5]
-        targets = evaluate(experience.future(scene, later), obs, paths, follower)
+        sample = experience.future(scene, later)
+        if args.empty_road:
+            if sample["objects"] or sample["objects_future"]:
+                raise ValueError("empty-road supervision requires --no-traffic without injected actors")
+            full, checks = road_teacher.inspect_plans(decoder, scene, action)
+        else:
+            full = decoder.rollout(scene, decoder(scene, action))
+        paths = full[:, 4::5]
+        targets = evaluate(sample, obs, paths, follower)
+        if args.empty_road:
+            ok = road_teacher.eligible(checks, *targets["outcome"][:, 1:3].T)
+            targets.update(checks, eligible=ok, t=scene["t"])
         rows.append(dict(**{k: obs[k] for k in INPUTS}, action=action, paths=paths, **targets))
     np.savez_compressed(args.out/(name+".npz"),
                         **{k: np.asarray([row[k] for row in rows], np.float32) for k in rows[0]})
@@ -114,7 +126,9 @@ def main():
     from functools import partial
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("runs", type=Path, nargs="+")
-    ap.add_argument("--follower", type=Path, required=True)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--follower", type=Path, help="original traffic pilot")
+    mode.add_argument("--empty-road", action="store_true", help="constrained search on empty MPPI drives")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--stride", type=float, default=1.)
     ap.add_argument("--candidates", type=int, default=24)

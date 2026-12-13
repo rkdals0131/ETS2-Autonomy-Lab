@@ -21,6 +21,14 @@ class Decoder:
         self.road = P.RoadMppi(self.cfg, graph=False)
         self.t = np.arange(self.cfg.horizon) * self.cfg.dt
 
+    def frame(self, scene):
+        v = float(scene["ego"].get("v", 0.))
+        reach = v * GRID.horizon + .5 * self.cfg.accel_max * GRID.horizon**2 + P.PURSUIT_MIN_M
+        if self.road.native:
+            xy, hd, s, length = self.road.native.path(scene["route"], reach)
+            return SimpleNamespace(xy=xy, heading=hd, s=s, length_given=length)
+        return P.W.PathFrame.build(scene["route"], reach)
+
     def __call__(self, scene, actions, pf=None):
         cfg = self.cfg
         ego = scene["ego"]
@@ -28,12 +36,7 @@ class Decoder:
         m = self.road.m
         v, a, angle = (float(ego.get(k, 0.)) for k in ("v", "a", "steer"))
         if pf is None:
-            reach = v * GRID.horizon + .5 * cfg.accel_max * GRID.horizon**2 + P.PURSUIT_MIN_M
-            if self.road.native:
-                xy, hd, s, _ = self.road.native.path(scene["route"], reach)
-                pf = SimpleNamespace(xy=xy, heading=hd, s=s)
-            else:
-                pf = P.W.PathFrame.build(scene["route"], reach)
+            pf = self.frame(scene)
         request = np.stack([np.interp(self.t, np.arange(KNOTS), plan[:, 1]) for plan in actions])
         targets = self.lateral(pf, actions, request, v, a)
         u = P.tracker_seed(cfg, m, pf, v, a, angle, targets, None, None, requests=request)
