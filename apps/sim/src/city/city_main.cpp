@@ -135,10 +135,12 @@ int main(int argc,char** argv) {
         }
         cfg.max_standing_s=std::stod(get("--max-standing-s","0"));
         cfg.sample_every_s=std::stod(get("--sample-every","0.5"));cfg.sample_step_s=std::stod(get("--future-step","0.1"));cfg.sample_future_s=std::stod(get("--future-s","8"));
-        cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));cfg.sample_past_s=std::stod(get("--past-s","1"));
+        cfg.sample_past_step_s=std::stod(get("--past-step","0.5"));
         {
             // A trajectory policy drives with the planner MPPI child's reach, the samples with theirs.
             const auto reach=opt.count("--traj-policy")?planning::scene::policy_settings():planning::scene::Settings{};
+            cfg.sample_past_s=std::stod(get("--past-s",std::to_string(reach.past_s)));
+            cfg.sample_junction_m=reach.junction_m;
             cfg.sample_route_ahead_m=std::stod(get("--route-ahead",std::to_string(reach.route_ahead_m)));
             cfg.sample_lane_radius_m=std::stod(get("--lane-radius",std::to_string(reach.lane_radius_m)));
             cfg.sample_radius_m=std::stod(get("--object-radius",std::to_string(reach.object_radius_m)));

@@ -472,6 +472,7 @@ int main(int argc,char** argv) {
                 c.w.objects.push_back({m->id[i],m->x[i],m->y[i],m->yaw[i],m->speed_mps[i],m->length_m[i],m->width_m[i],
                                        i<m->z.size()?m->z[i]:NAN,i<m->height_m.size()?m->height_m[i]:NAN,i<m->towed_by.size()?m->towed_by[i]:0,
                                        i<m->accel_mps2.size()?m->accel_mps2[i]:NAN});
+                if(m->blinker_state.size()==n) c.w.objects.back().blinker_state=m->blinker_state[i];
                 // Parked vehicles and trailers (core 0.66.0): no traffic for the yield.
                 if(i<m->kind.size() && (m->kind[i]=="parked_vehicle" || m->kind[i]=="parked_trailer")) c.w.parked.push_back(m->id[i]);
             }

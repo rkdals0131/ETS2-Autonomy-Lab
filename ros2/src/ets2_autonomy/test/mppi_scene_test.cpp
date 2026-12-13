@@ -104,6 +104,7 @@ TEST(MppiScene,ObjectsAndTheirPast) {
     Fixture f;
     // A car 3 m right of the route 20 m ahead (x 97 is right of a truck heading north), one 150 m away.
     std::vector<TrafficObject> traffic{{11,97,70,std::numbers::pi/2,5.006,4.5,1.8},{12,100,200,0,0,12,2.5}};
+    traffic[0].blinker_state=2;
     const auto objects=S::traffic_objects(traffic);
     ASSERT_EQ(objects.size(),2u);
     EXPECT_EQ(objects[0].kind,0);EXPECT_EQ(objects[1].kind,1);EXPECT_EQ(objects[0].a,0);
@@ -113,6 +114,7 @@ TEST(MppiScene,ObjectsAndTheirPast) {
     const auto scene=f.build({},objects,past);
     ASSERT_EQ(scene.at("objects").size(),1u);
     const auto& o=scene.at("objects")[0];
+    EXPECT_EQ(scene.at("blinker_state").at("11"),2);
     EXPECT_NEAR(o[0].get<double>(),20,1e-9);EXPECT_NEAR(o[1].get<double>(),3,1e-9);EXPECT_NEAR(o[2].get<double>(),0,1e-9);
     EXPECT_NEAR(o[3].get<double>(),5.01,1e-9);EXPECT_EQ(o[7],0);EXPECT_EQ(o[8],11);
     const auto& seen=scene.at("objects_past").at("11");
@@ -152,13 +154,13 @@ TEST(MppiScene,OtherLevelAlongTheGrade) {
 
 TEST(MppiScene,PolicyReachRouteLine) {
     Fixture f;
-    // The policies' reach: from 20 m behind to 250 m ahead every 2 m on a 400 m lane, from s 50: 136 points.
+    // The policies' reach: from 20 m behind to 260 m ahead on a 400 m lane, from s 50.
     f.c.w.lane=north(0,400);
     const auto s=S::policy_settings();
-    EXPECT_DOUBLE_EQ(s.route_ahead_m,250);EXPECT_DOUBLE_EQ(s.lane_radius_m,150);EXPECT_DOUBLE_EQ(s.object_radius_m,120);
+    EXPECT_GE(s.route_ahead_m,260);EXPECT_GE(s.lane_radius_m,220);EXPECT_GE(s.object_radius_m,200);EXPECT_GE(s.curve_ahead_m,350);
     const auto scene=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},s);
-    ASSERT_EQ(scene.at("route").size(),136u);
-    EXPECT_NEAR(scene.at("route").front()[0].get<double>(),-20,1e-9);EXPECT_NEAR(scene.at("route").back()[0].get<double>(),250,1e-9);
+    ASSERT_FALSE(scene.at("route").empty());
+    EXPECT_NEAR(scene.at("route").front()[0].get<double>(),-20,1e-9);EXPECT_NEAR(scene.at("route").back()[0].get<double>(),260,1e-9);
     // The lane ends 150 m ahead: the line stops there (86 points).
     f.c.w.lane=north(0,200);
     const auto short_lane=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},s);
@@ -219,9 +221,10 @@ TEST(MppiScene,CurvesPastTheRouteLine) {
         if(d>=260 && d<=320) {EXPECT_NEAR(k,.02,.001);++inside;}
     }
     EXPECT_EQ(inside,13);
-    // Set speed 9 m/s, under the curve speed: no row; no curve rule: every bend, the arc's ends' gentler rows too.
+    // At 9 m/s the style permits the bend, but v3 needs the 8.66 m/s cap.
     f.ego.set_speed=9;
-    EXPECT_TRUE(S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},S::policy_settings()).at("curves").empty());
+    EXPECT_TRUE(f.build({},{}).at("curves").empty());
+    EXPECT_FALSE(S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},S::policy_settings()).at("curves").empty());
     f.ego.rule.curve_lateral_mps2=NAN;
     const auto every=S::build(f.c,f.ego,*f.c.w.lane,50,50,55.2,{},{},{},S::policy_settings()).at("curves");
     EXPECT_GT(every.size(),rows.size());

@@ -1,0 +1,232 @@
+"""Step 0 offline lattice teacher. All candidates, including violations, retain their scores."""
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+from mppi import planner as P, road
+from . import road_teacher, scorer
+from .integrated import tracking_answer
+from .v2_data import CoupledDecoder, GRID
+
+
+def total_score(safety, quality, value=0., value_weight=0.):
+    """Shared by teacher and RAW heads. Last axis is in spec 3.1 order."""
+    q = (3 * quality[..., 0] + 2.5 * quality[..., 1] + 1.5 * quality[..., 2]
+         + .5 * quality[..., 3] + value_weight * value) / (7.5 + value_weight)
+    return safety.prod(-1) * (.1 + .9 * q)
+
+
+def speed_profile(scene, pf, stations):
+    """Strict posted limits, including zone exits, and approach speeds at metre stations."""
+    s = pf.s
+    ego = scene["ego"]
+    rows = sorted((d - road.LIMIT_SDK_LEAD_M, limit) for d, limit, *_ in scene.get("speed_limits", []))
+    posted = np.array([ego.get("speed_limit", -1.)] + [v for _, v in rows])
+    posted = posted[np.searchsorted([d for d, _ in rows], s, side="right")]
+    cap = np.minimum(ego["set_speed"], np.where(posted > 0, posted, np.inf))
+    cap = np.minimum(cap, stations.v_ref)
+    for d, k in scene.get("curves", []):
+        if 0 <= d <= s[-1] and k > 0:
+            i = int(round((d - s[0]) / road.STATION_M))
+            cap[i] = min(cap[i], np.sqrt(road.LAT_ACCEL_MAX / k))
+    cap = road._cap_ahead(cap, s, np.inf, road.curve_rule(ego)[1])
+    return road.junction_ahead(road.curves_past(cap, s, scene), s, scene)
+
+
+def observe(decoder, scene):
+    # Use the v3 lateral limit even on rigs whose game style permits faster curves.
+    ego = scene["ego"]
+    decoder.road._set_rig(ego)
+    geometry = dict(scene, ego=dict(ego, speed_limit=-1., style=dict(
+        ego.get("style", {}), curve_lateral_mps2=road.LAT_ACCEL_MAX)))
+    native = decoder.road.native
+    if native:
+        xy, heading, s, length = native.path(scene["route"], 260.)
+        pf = SimpleNamespace(xy=xy, heading=heading, s=s, length_given=length)
+        points, traffic = native.prepare(geometry, GRID.times)
+        q = np.asarray(road_teacher.project(pf, points), dtype=np.float32)
+        st = native.stations(pf, geometry, q)
+    else:
+        pf = road.PathFrame.build(scene["route"], 260.)
+        st = road.Stations.build(pf, geometry)
+        traffic = road.predict_objects(scene, GRID.times)
+    cap = speed_profile(dict(scene, ego=dict(ego, style=geometry["ego"]["style"])), pf, st)
+    end = min(pf.length_given, pf.s[st.covered].max(initial=0.))
+    stop = scene.get("stop", {})
+    reason, dist = stop.get("reason", 0), stop.get("distance_m", -1.)
+    # The stop-sign state machine releases a served sign. Countdown values are unavailable at deployment.
+    lights = [(d, state, np.nan, False) for d, state, *_ in scene.get("lights", []) if d >= 0]
+    line = min((d for d, state, *_ in lights if state in
+                (scorer.RED, scorer.RED_AMBER, scorer.AMBER_TO_RED)), default=np.inf)
+    if reason and dist >= 0:
+        line = min(line, dist)
+    goal = (scene.get("goal") or {}).get("d_m", np.inf)
+    return SimpleNamespace(pf=pf, st=st, cap=cap, end=end, traffic=traffic, lights=lights,
+                           stop_decel=decoder.cfg.stop_decel,
+                           goal=goal, line=min(line, goal, end - scorer.EGO_FRONT_M))
+
+
+def lattice(decoder, scene, world, mppi, rng):
+    """Cross longitudinal profiles with centre, lateral clearances and available neighbour lanes."""
+    cfg, ego = decoder.cfg, scene["ego"]
+    pf, st = world.pf, world.st
+    v, a = ego["v"], ego["a"]
+    targets = [np.full_like(pf.s, d) for d in (0., -.25, .25, -.5, .5)]
+    for lane in (st.left, st.right):
+        adjacent = np.isfinite(lane) & (pf.s >= 0) & (pf.s <= world.end)
+        if adjacent.any():
+            targets.append(np.where(adjacent, lane, 0.))
+    targets = np.stack(targets)
+    # Smoothly enter a parallel lane over about four seconds.
+    u = np.clip(pf.s / max(4 * v, 20.), 0., 1.)
+    targets[5:] *= u**2 * (3 - 2*u)
+    args = cfg, decoder.road.m, pf, v, a, ego["steer"]
+    line = world.line + scorer.EGO_FRONT_M - scorer.STOP_MARGIN_M
+    nominal = P.tracker_seed(*args, targets, np.full(len(targets), line), world.cap, decoder.road.native)
+    t = decoder.t
+    brake = -v*v / (2 * max(world.line - scorer.STOP_MARGIN_M - cfg.accel_lag_s*v, .1))
+    levels = np.array([cfg.accel_min, -2., -1., -.5, 0., .4, .8, cfg.accel_max,
+                       brake, a]).clip(cfg.accel_min, cfg.accel_max)
+    profiles = levels[:, None] * np.ones_like(t)
+    profiles = np.vstack((profiles, np.interp(t, [0, 2, 4, 6], [.8, .8, -1., 0.]),
+                          np.interp(t, [0, 2, 4, 6], [-1., -1., .8, 0.])))
+    requests = np.tile(profiles, (len(targets), 1))
+    grid = P.tracker_seed(*args, np.repeat(targets, len(profiles), axis=0), None, None, requests=requests)
+    # Perturb the full horizon of the cap-following seed, independently of the MPPI answer.
+    random = nominal[rng.integers(len(nominal), size=8)].copy()
+    for plan in random:
+        plan[:, 1] += np.interp(t, np.arange(8), rng.normal(0., .4, 8))
+    random[..., 1] = random[..., 1].clip(cfg.accel_min, cfg.accel_max)
+    ctrl = mppi["controls"]
+    delta = np.asarray(ctrl["steer"][:cfg.horizon]) * P.WHEEL_PER_APPLIED
+    expert = np.column_stack((np.diff(delta, prepend=ego["steer"]) / cfg.dt, ctrl["accel"]))
+    return np.concatenate((expert[None], nominal, grid, random))
+
+
+def body_scores(scene, world, paths):
+    """Project oriented body corners, including the initial footprint for edge recovery."""
+    pf, st = world.pf, world.st
+    arrays = scorer.scoring_inputs(scene, GRID)
+    now = np.zeros_like(paths[:, :1])
+    centers, yaw, half = scorer.ego_boxes(np.concatenate((now, paths), 1), np.r_[0., GRID.times], arrays)
+    c, s = np.cos(yaw), np.sin(yaw)
+    forward = np.stack((c, s), -1) * half[:, :1]
+    side = np.stack((-s, c), -1) * half[:, 1:]
+    corners = np.stack([centers + f*forward + l*side for f in (-1, 1) for l in (-1, 1)], -2)
+    station, offset, *_ = road_teacher.project(pf, corners)
+    i = np.rint((station - pf.s[0])/road.STATION_M).astype(int).clip(0, len(pf.s)-1)
+    outside = np.maximum(offset - st.edge_left[i], st.edge_right[i] - offset).max((2, 3)).clip(min=0.)
+    peak = outside[:, 1:].max(1)
+    recovering = (outside[:, -1] < outside[:, 0]) & (peak <= outside[:, 0])
+    edge = np.where(recovering, outside[:, -1], peak)
+    drivable = np.where(edge > .05, np.exp(-3 * edge), 1.)
+    front = station[:, 1:].max((2, 3))
+    valid_obs_mask = front <= world.end
+    room = world.end - front
+    can_stop = paths[..., 3]**2 <= 2 * world.stop_decel * room
+    drivable *= (valid_obs_mask & can_stop).all(1)
+
+    oc, oy, oh, *_ = world.traffic
+    no_col = np.ones(len(paths))
+    if len(oc):
+        # Every hypothesis is a possible occupancy, not a measured counterfactual.
+        oc, oy = oc.transpose(1, 0, 2), oy.T
+        hit = scorer._boxes_overlap(centers[:, 1:, :, None], half[:, None], yaw[:, 1:, :, None],
+                                    oc[:, None], oh, oy[:, None]).any((1, 2, 3))
+        h = paths[..., 2, None]
+        dx, dy = np.moveaxis(oc - paths[:, :, None, :2], -1, 0)
+        x = np.cos(h)*dx + np.sin(h)*dy
+        y = np.cos(h)*dy - np.sin(h)*dx
+        c, s = np.abs(np.cos(oy-h)), np.abs(np.sin(oy-h))
+        gap = x - c*oh[:, 0] - s*oh[:, 1] - scorer.EGO_FRONT_M
+        ahead = (x > 0) & (np.abs(y) < scorer.EGO_WIDTH_M/2 + s*oh[:, 0] + c*oh[:, 1])
+        need = scorer.GAP_M + scorer.GAP_S * paths[..., 3, None]
+        ratio = np.where(ahead, gap/need, 1.).min((1, 2)).clip(0, 1)
+        no_col = np.where(hit, 0., .2 + .8*ratio)
+    return no_col, drivable, valid_obs_mask
+
+
+def evaluate(decoder, scene, world, controls, previous=None, induced=None, emergency=False):
+    """Evaluate [candidate, 80, 2] controls. Induced braking and ACC events need execution evidence."""
+    poses, speed, _, angle = decoder.states(scene, controls)
+    paths = decoder.paths(poses, speed)
+    ego, dt = scene["ego"], decoder.cfg.dt
+    sample = paths[:, 4::5]
+    no_col, drivable, valid = body_scores(scene, world, sample)
+    progress = road_teacher.project(world.pf, paths[..., :2])[0]
+    v = paths[..., 3]
+    cap = np.interp(progress, world.pf.s, world.cap)
+    allowed = cap
+    if ego["v"] > np.interp(0., world.pf.s, world.cap):
+        ref, _ = road.decel_floor(world.cap, world.pf.s, 0., ego["v"], scene, decoder.cfg.stop_decel)
+        allowed = np.interp(progress, world.pf.s, ref)
+    excess = np.maximum(v - allowed, 0.).sum(1) * dt
+    times = decoder.t + dt
+    broke, _ = scorer.light_breaks(progress, v, times, ego["v"], world.lights)
+    reach = progress.max(1)
+    stop = scene.get("stop", {})
+    if stop.get("reason") in (1, 2, 4, 5, 6) and stop["distance_m"] >= 0:
+        broke |= scorer.signal_reached(reach, stop["distance_m"])
+    if stop.get("reason") == 3 and stop["distance_m"] >= 0:
+        broke |= reach > stop["distance_m"] + 1.
+    broke |= reach > world.goal + 1.
+    safety = np.stack((no_col, drivable, ~broke, np.exp(-.2 * excess)), -1)
+    prog = (progress[:, -1] / np.maximum(cap.sum(1)*dt, 10.)).clip(0, 1)
+    lon = np.diff(v, axis=1, prepend=ego["v"]) / dt
+    lat = v * np.diff(paths[..., 2], axis=1, prepend=0.) / dt
+    jerk = np.diff(lon, axis=1, prepend=ego["a"]) / dt
+    rate = np.diff(angle.numpy(), axis=1, prepend=ego["steer"]) / dt
+    cost = (.35*lon**2 + .60*np.maximum(np.abs(lat)-1.2, 0.)**2 + .45*jerk**2 + .80*rate**2).mean(1)
+    comfort = (np.exp(-cost) - .2 * emergency).clip(0., 1.)
+    courtesy = np.ones(len(paths)) if induced is None else np.clip((3.-induced)/2, 0., 1.)
+    continuity = np.ones(len(paths))
+    if previous is not None:
+        stamp, xy = previous
+        age = scene["t"] - stamp
+        overlap = (times <= 2.) & (age + times <= times[-1])
+        if 0 < age and overlap.any():
+            last = road.to_ego(scene["pose"], xy)
+            target = np.column_stack([np.interp(age + times[overlap], times, col) for col in last.T])
+            error = np.linalg.norm(paths[:, overlap, :2] - target, axis=-1).mean(1)
+            continuity = np.exp(-.5 * error)
+    quality = np.stack((prog, comfort, courtesy, continuity), -1)
+    return SimpleNamespace(paths=paths, angles=angle.numpy(), safety=safety, quality=quality,
+                           valid_obs_mask=valid, score=total_score(safety, quality))
+
+
+class Teacher:
+    def __init__(self, expert, seed):
+        self.expert = expert
+        self.decoder = CoupledDecoder()
+        self.reset_episode(seed)
+
+    def reset_episode(self, seed):
+        self.expert.reset_episode(seed)
+        self.rng = np.random.default_rng(seed)
+        self.previous = None
+        self.last = {}
+
+    def warm(self):
+        return self.expert.warm()
+
+    @torch.inference_mode()
+    def solve(self, scene, preview=None):
+        world = observe(self.decoder, scene)
+        expert = self.expert.solve(scene, preview)
+        controls = lattice(self.decoder, scene, world, expert, self.rng)
+        result = evaluate(self.decoder, scene, world, controls, self.previous)
+        k = int(result.score.argmax())
+        if result.score[k] == 0.:
+            # No positive-score path. Break the tie by the shortest stopping distance.
+            k = int(result.paths[..., 3].sum(1).argmin())
+        path = result.paths[k]
+        self.previous = scene["t"], road.to_world(scene["pose"], path[:, :2])
+        self.last = dict(branch="v3-teacher", choice=k, count=len(controls), score=float(result.score[k]),
+                         safety=result.safety[k].tolist(), quality=result.quality[k].tolist(),
+                         mppi_score=float(result.score[0]))
+        answer = tracking_answer(scene, path)
+        steer = result.angles[k] / P.WHEEL_PER_APPLIED
+        answer["controls"] = dict(dt=self.decoder.cfg.dt, steer=np.append(steer, steer[-1]).tolist(),
+                                  accel=controls[k, :, 1].tolist())
+        return answer

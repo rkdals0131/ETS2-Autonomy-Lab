@@ -67,7 +67,7 @@ struct Lane {
     std::vector<std::array<double,2>> pts;
 };
 // kind: 0 car, 1 truck or bus; z: the height of the road under it (NaN unknown: the ego's level).
-struct Object {double x=0,y=0,yaw=0,v=0,length=0,width=0,a=0;int kind=0;uint64_t id=0;double z=NAN;};
+struct Object {double x=0,y=0,yaw=0,v=0,length=0,width=0,a=0;int kind=0;uint64_t id=0;double z=NAN;uint8_t blinker_state=128;};
 struct Seen {uint64_t id=0;double x=0,y=0,yaw=0,v=0;};
 using Past=std::deque<std::pair<double,std::vector<Seen>>>;
 // level_dz_m: an object whose road is farther than this from the ego's road carried along its grade is
@@ -80,13 +80,15 @@ struct Settings {
     double lane_radius_m=80,object_radius_m=80,junction_m=150;
     double past_step_s=.5,past_s=1,past_match_s=.011;   // a past snapshot within past_match_s of each step
     double level_dz_m=other_level_m;
+    double curve_observation_mps2=INFINITY;
 };
 // The reach the trajectory policies drive with (the planner's MPPI child, sim_city with a trajectory
 // policy): the route line far enough ahead for the plan's horizon at motorway speed. The defaults above
 // are the training samples' reach.
 inline Settings policy_settings() {
     Settings s;
-    s.route_ahead_m=250;s.lane_radius_m=150;s.object_radius_m=120;
+    s.route_ahead_m=260;s.lane_radius_m=220;s.object_radius_m=200;s.junction_m=260;s.past_s=2;
+    s.curve_observation_mps2=1.5;  // Include bends relevant to v3 even with a faster game style.
     return s;
 }
 
@@ -148,7 +150,7 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     {
         auto curves=nlohmann::json::array();
         const double end=std::min(route_s+settings.curve_ahead_m,route.points.back().s);
-        const double a_lat=ego.rule.curve_lateral_mps2;
+        const double a_lat=std::min(ego.rule.curve_lateral_mps2,settings.curve_observation_mps2);
         for(double s=route_s;s<=end && settings.curve_step_m>0;s+=settings.curve_step_m) {
             const double k=std::abs(route.curvature(s,settings.curve_window_m));
             if(!(k>1e-6)) continue;
@@ -170,15 +172,19 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     }
     std::set<uint64_t> listed;
     auto rows=nlohmann::json::array();
+    // Keep the nine-column object rows readable by existing policies. TrafficState bits by ID, 128 unknown.
+    auto blinkers=nlohmann::json::object();
     for(const auto& o:objects) {
         if(!(std::hypot(o.x-ego.x,o.y-ego.y)<=settings.object_radius_m)) continue;
         if(!std::isfinite(o.yaw) || !std::isfinite(o.v) || !std::isfinite(o.length) || !std::isfinite(o.width)) continue;
         if(other_level_at(o.z,ego.z,ego.grade,(o.x-ego.x)*cy+(o.y-ego.y)*sy,settings.level_dz_m)) continue;
         const auto p=local(o.x,o.y);
         rows.push_back({p[0],p[1],heading(o.yaw),round_to(o.v,.01),round_to(o.length,.01),round_to(o.width,.01),round_to(finite_or(o.a,0),.01),o.kind,o.id});
+        blinkers[std::to_string(o.id)]=o.blinker_state;
         listed.insert(o.id);
     }
     scene["objects"]=std::move(rows);
+    scene["blinker_state"]=std::move(blinkers);
     auto before=nlohmann::json::object();
     for(int k=1;k*settings.past_step_s<=settings.past_s+1e-9;++k) {
         const double dt=-k*settings.past_step_s;
@@ -412,7 +418,7 @@ inline std::vector<Object> traffic_objects(const std::vector<TrafficObject>& tra
     std::vector<Object> out;
     out.reserve(traffic.size());
     for(const auto& o:traffic)
-        out.push_back({o.x,o.y,o.yaw,o.speed,o.length,o.width,std::isfinite(o.accel)?o.accel:0.0,o.length>truck_length_m?1:0,o.id,o.z-o.height/2});
+        out.push_back({o.x,o.y,o.yaw,o.speed,o.length,o.width,std::isfinite(o.accel)?o.accel:0.0,o.length>truck_length_m?1:0,o.id,o.z-o.height/2,o.blinker_state});
     return out;
 }
 

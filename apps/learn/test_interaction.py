@@ -78,6 +78,56 @@ class InteractionTest(unittest.TestCase):
         scene = dict(ego=dict(set_speed=20., speed_limit=15.), speed_limits=[[80., 25.], [30., 10.]])
         np.testing.assert_allclose(limits(scene, [0., 40., 90.]), [15., 10., 20.])
 
+    def test_v3_brakes_for_curves_and_junctions_before_the_cap(self):
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+
+        scene = warm_scenes()[0]
+        scene["ego"].update(set_speed=25., style=dict(curve_lateral_mps2=3.))
+        scene.update(curves=[[70., .06], [300., .06]],
+                     junctions=[dict(d_m=130., end_m=150., cap_mps=7.)])
+        world = teacher.observe(teacher.CoupledDecoder(), scene)
+        cap = np.interp([0., 70., 140., 250.], world.pf.s, world.cap)
+        self.assertLess(cap[0], 25.)
+        self.assertAlmostEqual(cap[1], 5.)
+        self.assertAlmostEqual(cap[2], 7.)
+        self.assertLess(cap[3], 25.)  # the last bend lies beyond the route samples
+
+    def test_v3_stopping_beats_progress_through_red_or_occupied_space(self):
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+
+        scene = warm_scenes()[0]
+        decoder = teacher.CoupledDecoder()
+        controls = np.zeros((2, 80, 2))
+        controls[1, :, 1] = -2.
+        for field, value, term in (("lights", [[45., 2, .1]], 2),
+                                   ("goal", {"d_m": 45., "x": 45., "y": 0.}, 2),
+                                   ("objects", [[50., 0., 0., 0., 4., 2., 0., 0, 1]], 0)):
+            with self.subTest(field=field):
+                frame = dict(scene, **{field: value})
+                result = teacher.evaluate(decoder, frame, teacher.observe(decoder, frame), controls)
+                self.assertEqual(result.safety[0, term], 0.)
+                self.assertGreater(result.score[1], result.score[0])
+
+    def test_v3_reserves_stopping_space_before_unseen_lane_tail(self):
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+
+        scene = warm_scenes()[0]
+        scene["lanes"] = [dict(pts=[[-20., 0.], [90., 0.]], width_m=3.5)]
+        decoder = teacher.CoupledDecoder()
+        controls = np.zeros((3, 80, 2))
+        controls[1, :, 1] = 1.
+        controls[2, :, 1] = -1.
+        result = teacher.evaluate(decoder, scene, teacher.observe(decoder, scene), controls)
+        # Coasting stays visible for eight seconds but cannot stop within the remaining five metres.
+        self.assertTrue(result.valid_obs_mask[0].all())
+        self.assertFalse(result.valid_obs_mask[1, -1])
+        self.assertEqual(result.score[0], 0.)
+        self.assertEqual(result.score[1], 0.)
+        self.assertGreater(result.score[2], 0.)
+
     def test_v2_preserves_tail_pose_and_future_plan_cannot_change_earlier_reaction(self):
         from traj.v2_data import GRID, INPUTS, observations
         from traj.v2 import Policy

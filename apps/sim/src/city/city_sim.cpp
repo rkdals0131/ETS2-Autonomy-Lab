@@ -2135,7 +2135,7 @@ void CitySim::sample_scene() {
         objects.push_back({b.x,b.y,b.yaw,v.v,v.length,v.width,v.a,v.kind==2?1:0,v.id,b.z});
     }
     ego.z=z_;ego.grade=road_grade_.update(x_,y_,z_);
-    S::Settings settings;
+    auto settings=policy_?S::policy_settings():S::Settings{};
     settings.route_ahead_m=cfg_.sample_route_ahead_m;settings.lane_radius_m=cfg_.sample_lane_radius_m;settings.object_radius_m=cfg_.sample_radius_m;
     settings.junction_m=cfg_.sample_junction_m;settings.past_step_s=cfg_.sample_past_step_s;settings.past_s=cfg_.sample_past_s;
     auto scene=S::build(c,ego,*P.lane,lane_s_,w.path_s,w.path_s+ego_front,lanes,objects,L.past,settings);

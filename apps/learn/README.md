@@ -4,6 +4,37 @@
 
 여기서 직접 실행할 수 있는 것은 녹화 변환, 궤적 및 교통 반응 분석, 기존 전술·궤적 모델과 반사실 선택 학습이다. 통합 모델 v1은 궤적과 행동 가치를 함께 학습하고 시뮬레이터에서 실행한다. 주행과 파생 시드를 먼저 분리한다. 운전자가 개입한 미래, 당시 차가 실제로 선택한 미래 경로와 제어 입력을 추론 입력으로 사용하지 않는다.
 
+## v3 Step 0 실행
+
+[설계 계약](../../docs/learning/58_v3_unified_spec.md) · [검증 결과](../../docs/learning/README.md)
+
+저장소 루트에서 [시뮬레이터](../sim/README.md)를 다시 빌드한 뒤 실행한다. 아래는 Dev-Val 디종 한 경로의 예다. 같은 조건으로 칼레, 에르푸르트, 뮌헨, 카셀을 실행하려면 지도 폴더와 스트립을 각각 `maps-s47/s47-sd-calais`, `maps-s56/s56-erfurt`, `maps-s57/s57-munchen`, `maps-s63/s63-kassel`에 맞추고 새 출력 폴더를 사용한다.
+
+```powershell
+$py = 'apps/learn/.venv-cuda/Scripts/python.exe'
+$loop = 'apps/sim/python/closed_loop.py'
+$out = 'apps/learn/runs/v3-step0/dijon'
+& $py $loop plan --maps apps/sim/out/maps-s42 --strips s42-sd-dijon --seeds 451000 --turns none --auto-share 1 --seconds 420 --common-args='--set-speed 90 --max-standing-s 120 --sample-every 0.1 --no-traffic --direct-control' --policies mppi,v3-teacher --mppi-args='--samples 2048' --dump --out "$out/plan.json"
+& $py $loop run --plan "$out/plan.json" --out $out --jobs 1 --resident-mppi
+& $py $loop summary --out $out --baseline mppi --route-root .
+```
+
+`mppi`는 직접 제어하고 `v3-teacher`는 `--traj-yaw`로 추종한다. 교사는 MPPI 해 1개, 차로별 속도 상한 추종과 가감속·정지 격자, 무작위 변형 8개를 같은 식으로 채점한다. 10 Hz로 전개하고 차체와 주변차의 점유는 0.5초 간격으로 비교한다. 미관측 꼬리에서 남은 거리로 정지할 수 없는 후보는 도로 점수가 0이다. 전 후보가 0점이면 총 이동거리가 가장 짧은 후보를 실행한다. 이 경우도 `mppi.jsonl.gz`에 0점으로 남긴다.
+
+활성 정지표지판과 목적지 정지선은 기존 정지 판단에서 가져온다. 신호 점수는 잔여 시간을 가린다. 직전 계획과의 오차는 현재 좌표계에서 같은 시각의 위치 간 거리로 계산하고 처음 2초의 평균을 쓴다. 교통이 있으면 기존 차로 기반 예측으로 점유를 비교한다. 반사실 분기 자료가 없을 때 양보 점수는 후보마다 동일하게 1로 두며 이를 유발 감속의 학습 정답으로 사용하지 않는다. ACC 비상은 실행 후 기록으로만 확인할 수 있다.
+
+### 더미 GPU 벤치마크
+
+다른 실험 프로세스를 종료하고 ETS2 도심 주행 중 다음 명령을 실행한다. 더미 모델은 게임에 명령을 보내지 않는다.
+
+```powershell
+Push-Location apps/learn
+try { .venv-cuda/Scripts/python.exe -m traj.v3_bench --steps 600 }
+finally { Pop-Location }
+```
+
+배치 1, FP16, CUDA Graph로 예열한 뒤 10 Hz로 호출한다. 합성 입력의 CPU→GPU 복사부터 상대좌표 어텐션, 16개 후보의 B더블 물리 전개, 차량 12대의 3개 미래 모드, 후보 선택, CPU로의 궤적·제어 복사까지 잰다. 조향·가속 노트 보간과 차체 중심 간격으로 계산량을 근사한다. 실제 장면 구성, 완전한 박스 판정, ROS 통신과 제어기 지연은 빠져 있어 배포 종단 지연을 확정할 수 없다. `device_delta_mib`는 GPU 0의 실행 전 대비 표본 최대 점유 변화로 게임 자체의 변동도 포함한다. PyTorch의 할당·예약 피크는 별도다.
+
 ## 환경
 
 루트에서 Python 3.13으로 설치한다. 기존 가상 환경과 로컬 가중치가 있다면 그대로 쓴다. CUDA 환경은 런처와 재생에도 사용한다.
