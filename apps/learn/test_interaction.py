@@ -6,9 +6,11 @@ import numpy as np
 import torch
 
 from bev.test_agents import straight_sample
+from mppi.planner import Config
 from traj import interaction_data as data
 from traj.interaction import TrafficNet
-from traj.traffic_fit import matched
+from traj.plan_response import PlanResponse, plans
+from traj.traffic_fit import follow, matched
 
 
 def crossing():
@@ -21,6 +23,18 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_follower_cannot_react_to_a_later_change_of_plan(self):
+        speed = np.array([12.])
+        u = np.array([[[0., -3.], [0., 1.]]])
+        leader = plans(speed, np.zeros_like(speed), u, Config())
+        other, _ = follow(np.array([0]), np.array([20.]), np.array([15.]), speed, leader)
+        np.testing.assert_allclose(other[0, 0, :2], other[0, 1, :2])
+        self.assertLess(other[0, 0, -1], other[0, 1, -1])
+        net = PlanResponse(9)
+        change = torch.from_numpy(leader[..., 1:]-leader[..., :1]).float()
+        forecast = net(torch.ones(1, 9), torch.tensor([12.]), change)
+        torch.testing.assert_close(forecast[0, 0, :2], forecast[0, 1, :2])
+
     def test_trailer_centers_from_kingpins_and_axles(self):
         first = dict(c_m=1., l2_m=7., length_m=12., front_m=2.)
         ego = dict(trailer=first, hitch=math.pi/2)

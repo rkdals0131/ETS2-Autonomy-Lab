@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from bev import agents, run_recordings
-from bev.bag_scene import Frame
+from bev.bag_scene import Frame, FUTURE_STEP_S
 from . import response, scene, traffic_fit
 
 ACTORS = 32
@@ -100,7 +100,10 @@ def example(raw, previous, state):
         tracked[slot] = True
     valid &= tracked[:, None]
     if valid.any():
-        return dict(**obs, truth=truth, valid=valid, follower=follower), slots
+        stride = round(agents.STEP_S / FUTURE_STEP_S)
+        driven = np.array([p[4] for p in raw["future"][stride-1::stride][:4]], np.float32)
+        return dict(**obs, truth=truth, valid=valid, follower=follower, driven=driven,
+                    arrival=raw["log_time"]), slots
 
 
 def prepare(folder, out):
