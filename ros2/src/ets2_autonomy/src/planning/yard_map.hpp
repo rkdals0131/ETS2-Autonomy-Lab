@@ -1,48 +1,10 @@
 #pragma once
-// A company yard (C6, docs/42) as a structure, and the occupancy grid the yard planner searches.
-// No ROS and no file
-// reading: the node (or a test) reads the C6 JSON and fills YardMap.
-//
-// Meaning (docs/42 C6): world coordinates (x, y), yaw counter-clockwise from +x. A spot's (x, y) is its
-// map node, the trailer's rear-end reference point the game copies into player_job.target_placement;
-// its yaw points from the trailer's rear end to its nose. Outlines are the yard floor (UI map polygons
-// coloured Light, road_over); obstacles every other UI map polygon (buildings, dock partitions, green).
-// Fences, posts and props are not in the file (no collision model parser, docs/41 D9).
-//
-// Occupancy (make_scenarios.py, assumption A2 of the study), cells of grid.res (0.1 m), a cell judged by
-// its centre: free = inside an outline, or inside the straight entry corridor outside an entrance (24 m
-// out, 4.5 m to each side, 1 m in: assumption A3, the rig starts there), minus every obstacle polygon,
-// plus the yard road lines buffered by 2.5 m (the roads are freed after the obstacles, as the study).
-// The extent is the outlines and corridors plus 5 m, on whole metres.
-//
-// Per goal: the target spot's trailer box is cleared (the UI map polygons are
-// approximate: one hard spot of kaarfor_budapest lies 0.8 m inside its building outline): the 13.6 m
-// box from 0.3 m behind the spot point to 1.0 m beyond the nose, 0.3 m wider each side. Optionally
-// (assumption A5, on by default) a 13.6 m x 2.55 m job trailer stands on every other Load spot, its rear
-// end on the spot point. Coupling: the target trailer is two exact boxes instead of grid cells: from its
-// rear end to 2 m behind the kingpin (the landing gear; blocks the whole tractor) and its whole length
-// (the raised nose; blocks only the cab, from cab_back_m ahead of base_link).
-//
-// The distance fields: clearance (cell centre to the nearest blocked cell's edge) and depth (to the
-// nearest free cell's edge), Euclidean distance transform of Felzenszwalb and Huttenlocher (2012).
-//
-// S38 (P2-11f) additions, none of which changes a yard without them:
-//   - An entrance's lanes (C8, docs/42): lanes_in end at the entrance, lanes_out start there (one per
-//     branch). build_yard_grid frees a band along each (half its width plus lane_band_extra_m, 1 m) after
-//     the obstacles, as the yard roads, and counts their points into the extent: a rig standing at a
-//     lane's end on the road outside the outline (where the autopilot stops at a company) or a goal on a
-//     lane outside (leaving the yard) is then on free cells.
-//   - Triggers (C6 "triggers"): read and kept; nothing uses them (the parking choice opens at the
-//     company's marker, not at a trigger: S41, research/job_target 9.4); not used by the grid.
-//   - The marker (C6 "marker", S45): the point the yard session drives the tractor over before the
-//     choice (S48, planning/yard_session.hpp); not used by the grid.
-//   - build_yard_world with YardWorldExtras: more blocked boxes (the traffic GT's parked and standing
-//     vehicles), and boxes to keep free: a job trailer (A5) or a blocked box overlapping one of them is
-//     left out (the trailer to couple, the rig's own trailer standing on its Load spot). clear_target
-//     false leaves the target box as the grid has it (a goal that is not a spot: a lane outside).
-//   - YardWorldExtras::cells: obstacle cells of a LiDAR grid (squares of cell_m around each centre),
-//     blocked after the boxes; a cell whose centre lies in a keep-free box or in the cleared target box
-//     is left out.
+// World x,y, yaw counter-clockwise from +x. The parking spot references the rear
+// of the trailer, facing the nose. UI polygons omit fences, posts and props.
+// Entrance lanes and yard roads reconnect the yard to the public road. They are
+// cleared after the obstacles because the UI can cover an entrance or a dock.
+// Trailer coupling allows the tractor under the nose up to the landing gear.
+// The screen for choosing a spot opens over the company marker, not a gate.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -64,11 +26,9 @@ enum class YardDepot : std::uint8_t {Load,Unload};
 
 struct YardSpot {
     int index=0;
-    std::string uid;
     YardDepot depot=YardDepot::Unload;
     std::string difficulty;            // "easy", "medium", "hard", "rigid"; empty for Load spots (null)
     double trailer_length_m=std::numeric_limits<double>::quiet_NaN(); // NaN: no limit (null)
-    std::string trailer_type;
     double x=0,y=0,z=0,yaw=0;          // spot node (trailer rear end), yaw rear -> nose
 };
 
@@ -82,29 +42,17 @@ struct YardLane {
 
 struct YardEntrance {
     double x=0,y=0,yaw_in=0;           // on the outline (within 3 m); yaw_in points into the yard
-    std::string how;                   // node_joins_road, node_joins_prefab, prefab_exit
     std::vector<YardLane> lanes_in,lanes_out;   // C8; empty when the file has none
 };
 
-// A descriptor trigger point around the yard (C6 "triggers").
-struct YardTrigger {
-    std::string action,id;
-    double x=0,y=0,range_m=0;
-    bool manual=false;
-};
-
 struct YardMap {
-    std::string company,city,company_item_uid,prefab_uid,descriptor;
+    std::string company,city,company_item_uid,prefab_uid;
     YardXy company_point{0,0};
     std::vector<YardSpot> spots;
     std::vector<YardPolygon> outlines,obstacles;
     std::vector<std::vector<YardXy>> yard_roads;
     std::vector<YardEntrance> entrances;
-    std::vector<YardTrigger> triggers;
-    // C6 "marker" (S45): where the choice screen opens (the company's marker under the tractor, S41 9.4).
-    // source "comp_off" (the company prefab's locator) or "company_point" (no locator: the company item's
-    // position, S41's reading of the fallback, unconfirmed); valid false when the file has none.
-    struct Marker {bool valid=false;double x=0,y=0,z=0;std::string source;} marker;
+    struct Marker {bool valid=false;double x=0,y=0;std::string source;} marker;
     std::string game_version,file;     // C6 game_version; the file it was read from (yard_library.hpp)
 };
 

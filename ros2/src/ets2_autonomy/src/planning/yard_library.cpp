@@ -7,15 +7,14 @@ YardMap yard_map_from_json(const nlohmann::json& j) {
     if(!j.is_object() || j.value("format","")!="ets2-yard") throw std::runtime_error("not an ets2-yard file");
     YardMap m;
     m.company=string_of(j,"company");m.city=string_of(j,"city");m.company_item_uid=string_of(j,"company_item_uid");
-    m.prefab_uid=string_of(j,"prefab_uid");m.descriptor=string_of(j,"descriptor");m.game_version=string_of(j,"game_version");
+    m.prefab_uid=string_of(j,"prefab_uid");m.game_version=string_of(j,"game_version");
     if(j.contains("company_point") && !j["company_point"].is_null()) m.company_point=xy(j["company_point"]);
     for(const auto& s:j.value("spots",json::array())) {
         YardSpot p;
-        p.index=s.value("index",0);p.uid=string_of(s,"uid");
+        p.index=s.value("index",0);
         p.depot=s.value("depot","unload")=="load"?YardDepot::Load:YardDepot::Unload;
         p.difficulty=string_of(s,"difficulty");
         p.trailer_length_m=number_or(s,"trailer_length_m",std::numeric_limits<double>::quiet_NaN());
-        p.trailer_type=string_of(s,"trailer_type");
         p.x=s.at("x").get<double>();p.y=s.at("y").get<double>();p.z=number_or(s,"z",0.0);p.yaw=s.at("yaw").get<double>();
         m.spots.push_back(std::move(p));
     }
@@ -24,20 +23,12 @@ YardMap yard_map_from_json(const nlohmann::json& j) {
     for(const auto& p:j.value("yard_roads",json::array())) m.yard_roads.push_back(line(p));
     for(const auto& e:j.value("entrances",json::array())) {
         YardEntrance en;
-        en.x=e.at("x").get<double>();en.y=e.at("y").get<double>();en.yaw_in=e.at("yaw_in").get<double>();en.how=string_of(e,"how");
+        en.x=e.at("x").get<double>();en.y=e.at("y").get<double>();en.yaw_in=e.at("yaw_in").get<double>();
         en.lanes_in=lanes(e,"lanes_in");en.lanes_out=lanes(e,"lanes_out");
         m.entrances.push_back(std::move(en));
     }
-    for(const auto& t:j.value("triggers",json::array())) {
-        if(!t.is_object() || !t.contains("x") || !t.contains("y")) continue;
-        YardTrigger tr;
-        tr.action=string_of(t,"action");tr.id=string_of(t,"id");
-        tr.x=t["x"].get<double>();tr.y=t["y"].get<double>();tr.range_m=number_or(t,"range_m",0.0);
-        tr.manual=t.value("manual",false);
-        m.triggers.push_back(std::move(tr));
-    }
     if(const auto mk=j.find("marker");mk!=j.end() && mk->is_object() && mk->contains("x") && mk->contains("y") && (*mk)["x"].is_number() && (*mk)["y"].is_number()) {
-        m.marker.valid=true;m.marker.x=(*mk)["x"].get<double>();m.marker.y=(*mk)["y"].get<double>();m.marker.z=number_or(*mk,"z",0.0);
+        m.marker.valid=true;m.marker.x=(*mk)["x"].get<double>();m.marker.y=(*mk)["y"].get<double>();
         m.marker.source=string_of(*mk,"source");
     }
     return m;

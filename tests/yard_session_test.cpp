@@ -338,7 +338,6 @@ void library_tests(const fs::path& fixtures,const fs::path& work) {
     if(m) {
         check(m->entrances[0].lanes_in.size()==1 && m->entrances[0].lanes_out.size()==2,"library: lanes_in and lanes_out read");
         check(m->entrances[0].lanes_out[1].lane=="l_out_south" && m->entrances[0].lanes_out[1].pts.size()==21,"library: lane points");
-        check(m->triggers.size()==1 && std::abs(m->triggers[0].range_m-6)<1e-9,"library: triggers read");
         check(m->spots[2].difficulty.empty() && std::isnan(m->spots[2].trailer_length_m),"library: nulls");
         check(m->file=="synthetic_depot_testville_00000000000000p1.json","library: file name kept");
         check(lib.map(a).get()==m.get(),"library: read once");

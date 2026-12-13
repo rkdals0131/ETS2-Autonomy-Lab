@@ -18,7 +18,7 @@
 #include "control/trajectory.hpp"
 #include "control/virtual_eps.hpp"
 #include "control/yard_follow.hpp"
-#include "planning/yard_map.hpp"
+#include "planning/yard_library.hpp"
 #include "planning/yard_planner.hpp"
 #include "rig_plant.hpp"
 #include <nlohmann/json.hpp>
@@ -65,34 +65,10 @@ planning::YardPolygon poly_of(const json& a) {
     return p;
 }
 
-// C6 yard file -> YardMap (what yard_planner_node will do).
-planning::YardMap read_c6(const json& j) {
-    if(j.value("format","")!="ets2-yard") throw std::runtime_error("not an ets2-yard file");
-    planning::YardMap m;
-    m.company=j.value("company","");m.city=j.value("city","");m.company_item_uid=j.value("company_item_uid","");
-    m.prefab_uid=j.value("prefab_uid","");m.descriptor=j.value("descriptor","");
-    if(j.contains("company_point")) m.company_point={j["company_point"][0].get<double>(),j["company_point"][1].get<double>()};
-    for(const auto& s:j["spots"]) {
-        planning::YardSpot p;
-        p.index=s["index"];p.uid=s.value("uid","");
-        p.depot=s["depot"]=="load"?planning::YardDepot::Load:planning::YardDepot::Unload;
-        p.difficulty=s["difficulty"].is_string()?s["difficulty"].get<std::string>():"";
-        p.trailer_length_m=s["trailer_length_m"].is_number()?s["trailer_length_m"].get<double>():std::nan("");
-        p.trailer_type=s.value("trailer_type","");
-        p.x=s["x"];p.y=s["y"];p.z=s.value("z",0.0);p.yaw=s["yaw"];
-        m.spots.push_back(p);
-    }
-    for(const auto& p:j["outlines"]) m.outlines.push_back(poly_of(p));
-    for(const auto& p:j["obstacles"]) m.obstacles.push_back(poly_of(p));
-    for(const auto& p:j["yard_roads"]) m.yard_roads.push_back(poly_of(p));
-    for(const auto& e:j["entrances"]) m.entrances.push_back({e["x"].get<double>(),e["y"].get<double>(),e["yaw_in"].get<double>(),e.value("how","")});
-    return m;
-}
-
 // Study scenario (make_scenarios.py output, local coordinates) -> YardMap with its one gate.
 planning::YardMap read_scenario(const json& j) {
     planning::YardMap m;
-    m.company=j["company"];m.city=j["city"];m.descriptor=j["descriptor"];
+    m.company=j["company"];m.city=j["city"];
     for(const auto& s:j["spots"]) {
         planning::YardSpot p;
         p.index=s["index"];p.depot=s["depot"]=="Load"?planning::YardDepot::Load:planning::YardDepot::Unload;
@@ -103,7 +79,7 @@ planning::YardMap read_scenario(const json& j) {
     for(const auto& p:j["outlines"]) m.outlines.push_back(poly_of(p));
     for(const auto& p:j["blocks"]) m.obstacles.push_back(poly_of(p));
     for(const auto& r:j["roads"]) m.yard_roads.push_back({{r[0][0].get<double>(),r[0][1].get<double>()},{r[1][0].get<double>(),r[1][1].get<double>()}});
-    m.entrances.push_back({j["gate"]["x"].get<double>(),j["gate"]["y"].get<double>(),j["gate"]["yaw_in"].get<double>(),j["gate"]["why"].get<std::string>()});
+    m.entrances.push_back({j["gate"]["x"].get<double>(),j["gate"]["y"].get<double>(),j["gate"]["yaw_in"].get<double>()});
     return m;
 }
 
@@ -276,7 +252,7 @@ done:
 
 // ---------------------------------------------------------------- (b) the synthetic C6 yard
 void fixture(const fs::path& file) {
-    const auto map=read_c6(read_json(file));
+    const auto map=planning::read_yard_file(file);
     check(map.spots.size()>=3 && map.entrances.size()==1 && !map.outlines.empty(),"fixture read");
     const auto t0=std::chrono::steady_clock::now();
     const auto grid=planning::build_yard_grid(map);

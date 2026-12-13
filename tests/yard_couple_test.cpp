@@ -52,8 +52,8 @@ planning::YardMap han_map() {
     m.obstacles.push_back(rect(0,50.4,115,55));
     m.obstacles.push_back(rect(91.3,7.9,104.6,22.0));
     m.yard_roads.push_back({{0,40},{115,40}});
-    m.entrances.push_back({0,40,0,"node_joins_prefab"});
-    m.entrances.push_back({115,40,pi,"node_joins_prefab"});
+    m.entrances.push_back({0,40,0});
+    m.entrances.push_back({115,40,pi});
     m.spots={load_spot(0,67.3,5.5,pi/2),load_spot(1,78.2,5.5,pi/2),load_spot(2,84.5,5.5,pi/2),load_spot(3,4.6,29.7,0)};
     return m;
 }
@@ -63,7 +63,7 @@ planning::YardMap rot_map() {
     m.outlines.push_back(rect(0,0,90,75));
     m.obstacles.push_back(rect(10,0,80,9.5));
     m.yard_roads.push_back({{70,75},{70,20}});
-    m.entrances.push_back({70,75,-pi/2,"node_joins_road"});
+    m.entrances.push_back({70,75,-pi/2});
     m.spots={load_spot(0,40,10,pi/2),load_spot(1,35,4.65,pi/2)};
     return m;
 }

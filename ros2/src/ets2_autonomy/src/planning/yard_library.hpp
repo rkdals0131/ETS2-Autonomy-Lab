@@ -1,28 +1,10 @@
 #pragma once
-// The yard library (C8, docs/42): every company yard of the map as C6 files in one folder
-// (bridge/recordings/yards/<game_version>/, map_lane_provider --export-yard-library) with an
-// index.json; finds the yard of the current job's spots or of the truck's position and reads its C6
-// file into a YardMap (planning/yard_map.hpp). No ROS (S38, P2-11f; the node is S43's).
-//
-// Reading (C6 -> YardMap, yard_map_from_json): format "ets2-yard" (another format is an error; another
-// version only a warning: readers ignore unknown fields, docs/42); spots, outlines, obstacles,
-// yard_roads, entrances with their lanes_in / lanes_out (C8; absent or empty: no lanes), triggers and the
-// marker (S45: {x, y, z, source}; absent: marker.valid false).
-// A spot's difficulty null is "", trailer_length_m null NaN.
-//
-// The index (index.json, format "ets2-yard-index"): one entry per yard file. A folder without a
-// readable index.json is read anyway: a warning, then every *.json of format ets2-yard in it is read
-// and its entry made by C8's rule (bbox: the outlines', spots' and entrances' points, no margin; without
-// outlines the spots, entrances and the company point). index.json's game_version that differs from the
-// game's is a warning only (no version gate, docs/01 S4): check_game_version().
-//
-// Finding (C8's rules):
-//   1. find_by_spots: the yards having a spot within 0.05 m and 0.5 deg (docs/42 pairing) of any of the
-//      given job spots (JobTarget.spots[i] or source_spot). One: found. More: those whose company (and,
-//      when given, city) match; one left: found, else not found ("ambiguous").
-//   2. find_by_position: among the yards whose bbox grown by margin_m (20 m) holds (x, y), the one with
-//      the nearest company point.
-// map(): reads the yard's C6 file once and keeps it (thread safe).
+// Company yards exported by map_lane_provider into bridge/recordings/yards/<game_version>.
+// The maneuver uses the marker and approach lanes. Gate triggers belong to the
+// exported map only. A null spot length means there is no length limit.
+// If index.json is missing, the loader reconstructs the index from the yards.
+// A version mismatch is reported to the caller. Spot matching uses 5 cm and
+// 0.5 degrees, then company and city to disambiguate overlapping yards.
 #include "planning/yard_map.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
