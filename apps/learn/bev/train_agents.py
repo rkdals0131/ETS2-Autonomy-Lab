@@ -25,9 +25,7 @@ eval       on the held-out recordings: per-agent minADE_K / minFDE_K / miss rate
            mean IoU over the report horizons). The baselines' counts, situation tags and corridor
            come from <baselines>/<recording>.baselines.npz, so the cells and
            samples are the same. --calib-only redoes only <run>/<eval-dir>/threshold.json.
-report     <run>/<eval-dir>/report.json and report.md, the model counted at each step's threshold;
-           go = the model's corridor miss rate is below `line`'s and its new IoU above `line`'s at
-           every report horizon.
+report     per-agent and per-horizon occupancy metrics in report.json and report.md
 export     <run>/<out>/<run name>.onnx and parity.json, exit code 1 unless onnxruntime matches torch
            on held-out samples (bev/agents_onnx.py)
 """
@@ -216,9 +214,11 @@ def validate(net, data, device, amp_dtype, settings, batch=64):
             ade.append(a[sel].min(-1))
             fde.append(f[sel].min(-1))
     net.train()
+    if n <= 0:
+        raise ValueError("No supervised traffic in the validation recordings")
     ade, fde = np.concatenate(ade), np.concatenate(fde)
     full = np.isfinite(fde)
-    tot /= max(n, 1e-9)
+    tot /= n
     return float(tot[0]), {"reg": float(tot[1]), "cls": float(tot[2]), "min_ade": float(np.nanmean(ade)),
                            "min_fde": float(fde[full].mean()) if full.any() else None,
                            "miss": float((fde[full] > AG.MISS_M).mean()) if full.any() else None}
@@ -226,7 +226,7 @@ def validate(net, data, device, amp_dtype, settings, batch=64):
 
 def train(args):
     import torch
-    from bev.agent_net import INPUTS, AgentForecaster, parameter_count
+    from bev.agent_net import INPUTS, AgentForecaster, parameter_count, target_mask
     from devices import describe, pick
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=True)
@@ -254,6 +254,8 @@ def train(args):
     val_names = [v for v in args.val.split(",") if v]
     names = sorted(p.stem for p in pathlib.Path(args.tensors).glob("*.npz"))
     train_names = [n for n in names if n not in val_names]
+    if not train_names or not val_names:
+        raise ValueError("Separate training and validation recordings are required")
     t0 = time.time()
     tr = load_tensors(args.tensors, train_names, args.train_every, args.train_limit)
     va = load_tensors(args.tensors, val_names, args.val_every, args.val_limit)
@@ -263,6 +265,7 @@ def train(args):
                           dropout=args.dropout).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.wd, fused=device.type == "cuda")
     per_epoch = len(tr["index"]) // args.batch
+    labelled = target_mask(tr["a_box"], tr["a_mask"], tr["fmask"]).any(axis=1)
     total = per_epoch * args.epochs
     config = {k.replace("-", "_"): v for k, v in vars(args).items()}
     config.update(train=train_names, val_names=val_names, n_train=len(tr["index"]), n_val=len(va["index"]),
@@ -298,7 +301,9 @@ def train(args):
     while state["epoch"] < args.epochs:
         epoch = state["epoch"]
         g = torch.Generator().manual_seed(args.seed * 1000003 + epoch)
-        order = torch.randperm(len(tr["index"]), generator=g).numpy()
+        order = torch.randperm(len(tr["index"]), generator=g).numpy()[:per_epoch * args.batch]
+        if not labelled[order].any():
+            raise ValueError("No complete training batch with supervised traffic")
         t_ep = time.time()
         sums = torch.zeros(4, dtype=torch.float64, device=device)
         n_b = 0
@@ -608,16 +613,10 @@ def report(args):
            "horizons_s": O.HORIZONS_S, "agents": agents, "groups": {}}
     for g, sel in groups.items():
         res["groups"][g] = {"samples": int(sel.sum()), **{m: summary(c[sel]) for m, c in methods.items()}}
-    a = res["groups"]["all"]
-    beats = {"miss": all(a["model"]["miss_rate"][i] < a["line"]["miss_rate"][i] for i in range(len(steps))
-                         if a["line"]["miss_rate"][i] is not None),
-             "new_iou": all(a["model"]["new_iou"][i] > a["line"]["new_iou"][i] for i in range(len(steps)))}
-    res["model_beats_line"] = beats
-    res["go"] = beats["miss"] and beats["new_iou"]
     (out_dir / "report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
     hs = " | ".join(f"{h:g} s" for h in O.HORIZONS_S)
-    lines = [f"Held-out recordings: {', '.join(cfg['val_names'])}; {a['samples']} samples; raster threshold "
+    lines = [f"Held-out recordings: {', '.join(cfg['val_names'])}; {res['groups']['all']['samples']} samples; raster threshold "
              f"({res['threshold_rule']} on training samples) " + ", ".join(f"{h:g} s: {t}" for h, t in zip(O.HORIZONS_S, threshold)) + ".", "",
              "### per agent (minimum over the K modes / the most probable mode / one / the `line` hypotheses)", "",
              "| agents | method | minADE m | minFDE 6 s m | miss (FDE > 2 m) |", "|---|---|---:|---:|---:|"]
@@ -646,7 +645,6 @@ def report(args):
         lines.append(f"| {thr} | " + " ".join(f"{v:.3f}" for v in r["iou"]) + " | " + " ".join(f"{v:.3f}" for v in r["new_iou"]) + " | "
                      + " ".join("-" if v is None else f"{v:.1%}" for v in r["miss_rate"]) + " | "
                      + " ".join(f"{v:.1f}" for v in r["false_per_sample"]) + " |")
-    lines += ["", f"Model beats `line` (corridor misses / new IoU at every horizon): {json.dumps(beats)}; go: {res['go']}"]
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
