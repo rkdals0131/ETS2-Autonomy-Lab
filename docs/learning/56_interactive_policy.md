@@ -180,4 +180,9 @@ RTX 3060 Ti에서 장면 모델은 파라미터 581,144개, 학습 중 PyTorch �
 | 상주 MPPI | 출구 → 보르도 → 출구, 2,048개·10 Hz | 270.95 → 196.84초 | 응답 3,122개, 상태 1,563개, 판단 109개 동일. 첫 출구 재현 |
 | 대형 지도 교통 검색 | 시작 AI 632대, 교통 계산만 | 25.63 → 16.16초 | 1,426회 응답과 상태 동일 |
 
+별도 최적화 실험에서는 `traj.options collect --visit`로 방문한 행동과 차로 및 후속 요청이 같고 추가 감속이 0인 결과만 재사용했다. 12월 13일 `input/profiles-live`의 `sim_step_with_limits` DLL과 같은 `q.pt`를 사용했다. 시드는 770000부터, 20초, 워커 2개, CPU 8·10, `--continuation policy --fit-followers --check-lane-entries` 조건이다.
+
+- `--profiles` 8개 시드에서 73.45 → 61.56초로 16.2% 줄었다. 감속 0·0.75·2 m/s²별 13행씩, 10개 배열이 일치했다.
+- 차로만 4개 시드에서는 34.98 → 41.33초로 늘었다. 7행의 9개 배열이 일치했다. 각각 한 번 측정했고 시스템 부하도 달랐다. 이 빌드에서 래퍼 시험 11개는 통과했고 선별 CTest 20개 중 `DomainRandomization`은 실패했다.
+
 예열 캐시가 다르면 1 mm 차이도 폐루프를 바꿨다. 다른 캐시의 비교와 771.84초 첫 컴파일은 위 표에서 제외했다. 현재 실행은 [시뮬레이터](../../apps/sim/README.md), [학습](../../apps/learn/README.md)을 따른다. 당시 실행 명령과 실험 모델은 `git show 8c7553e:docs/learning/56_interactive_policy.md`의 재현 절과 같은 커밋의 49~55에 있다. 원자료는 이 PC의 `apps/learn/runs/decision`, `apps/replay/out/c8320b7b`에 남겨 두었다.
