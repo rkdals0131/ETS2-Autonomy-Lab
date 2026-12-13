@@ -37,7 +37,7 @@ if (!(Test-Path bridge/config/bridge.local.json)) { pixi run python bridge/confi
 ## 게임에서 한 배송 기록
 
 1. 사용자가 게임을 실행하고 지도에서 목적지를 지정한다. [apps/launch.cmd](../apps/launch.cmd)를 열고 **시작**을 누른다. [런처](../apps/launcher/README.md)의 로그에서 지도와 주행 노드의 기동을 확인한다.
-2. **차량 상태 기록**을 켠다. 주행 보조는 게임 크루즈 버튼(LB+RT)으로 전환한다. 설정을 바꾸기 전 기록과 주행을 종료한다. 카메라·라이다 구독과 주행 보조를 별개로 확인한다.
+2. **기록 시작**을 누른다. 주행 보조는 게임 크루즈 버튼(LB+RT)으로 전환한다. 설정을 바꾸기 전 기록과 주행을 종료한다. 카메라·라이다 구독과 주행 보조를 별개로 확인한다.
 3. `bridge/recordings/<주행>/bag`의 MCAP와 `bridge/recordings/logs/<세션>`의 로그를 함께 본다. Foxglove 연결은 `ws://127.0.0.1:8765`다. [MPPI 레이아웃](../bridge/config/foxglove-mppi.json)은 후보를 수집한 기록에 쓴다.
 
 설정 없는 새 런처는 `mppi=off`, `policy=off`다. 12월 13일 이후 고정한 연구 구성은 `bridge/config/launcher.local.json`의 `engage=autopilot`, `mppi=drive`, `policy=off`, `stops=true`, `overtake_auto=true`, 속도 보정 +9%다. 분석할 때 실제 명령과 로그를 우선한다. 로컬 설정을 공유하거나 덮어쓸 필요가 없다.
