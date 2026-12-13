@@ -164,21 +164,9 @@ class AnchorField(nn.Module):
         return self.out(f), self.score(f).squeeze(-1)
 
 
-class TrajNet(nn.Module):
-    def __init__(self, dim=64, layers=2, heads=4, ff=128, sub=64, hidden=128, head="single", modes=6, steps=16,
-                 flow_steps=3, flow_noise=None, field=None, field_blocks=2, obj_pt=S.OBJ_PT):
+class SceneEncoder(nn.Module):
+    def __init__(self, dim=64, layers=2, heads=4, ff=128, sub=64, obj_pt=S.OBJ_PT):
         super().__init__()
-        if head not in HEADS:
-            raise ValueError(f"head must be one of {HEADS}")
-        self.k = 1 if head == "single" else int(modes)
-        self.steps = int(steps)
-        self.arch = {"dim": dim, "layers": layers, "heads": heads, "ff": ff, "sub": sub, "hidden": hidden,
-                     "head": head, "modes": self.k, "steps": self.steps, "obj_pt": int(obj_pt)}
-        if head in FLOW_HEADS:
-            self.arch.update(flow_steps=int(flow_steps),
-                             flow_noise=float(FLOW_NOISE[head] if flow_noise is None else flow_noise))
-        if head == "flow2":
-            self.arch.update(field=int(field or hidden), field_blocks=int(field_blocks))
         self.map_sub = Subgraph(S.MAP_PT + S.MAP_ATTR, sub, dim)
         self.obj_sub = Subgraph(int(obj_pt) + S.OBJ_ATTR, sub, dim)
         self.obj_attr = nn.Linear(S.OBJ_ATTR, dim)
@@ -191,30 +179,6 @@ class TrajNet(nn.Module):
         self.types = nn.Parameter(torch.randn(len(TOKEN_TYPES), dim) * 0.02)
         self.blocks = nn.ModuleList([M._Block(dim, heads, ff) for _ in range(layers)])
         self.norm = nn.LayerNorm(dim)
-        if head == "flow":
-            self.head = None
-            self.flow = FlowField(2 * dim, self.steps * 4, hidden)
-            self.register_buffer("anchors", torch.zeros(self.k, self.steps, 4))
-        elif head == "flow2":
-            self.head = None
-            self.flow = AnchorField(dim, self.steps * 4, self.arch["field"], heads, self.arch["field_blocks"])
-            self.register_buffer("anchors", torch.zeros(self.k, self.steps, 4))
-        else:
-            self.flow = None
-            self.head = nn.Sequential(nn.Linear(2 * dim, hidden), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU(),
-                                      nn.Linear(hidden, self.k * self.steps * 4))
-        self.mode_head = nn.Linear(2 * dim, self.k) if self.k > 1 and head != "flow2" else None
-        self.register_buffer("scale", torch.tensor(OUT_SCALE), persistent=False)
-        if self.head is not None:
-            nn.init.zeros_(self.head[-1].bias)
-            nn.init.normal_(self.head[-1].weight, std=0.01)
-
-    def set_anchors(self, anchors):
-        """anchors [K, T, 4] in the ego frame (m, rad, m/s)."""
-        a = torch.as_tensor(np.asarray(anchors), dtype=torch.float32)
-        if tuple(a.shape) != tuple(self.anchors.shape):
-            raise ValueError(f"anchors {tuple(a.shape)}, the head wants {tuple(self.anchors.shape)}")
-        self.anchors.copy_(a)
 
     def encode(self, *inputs):
         """[n, 2 * dim]: the ego token's output and the max over all valid tokens."""
@@ -249,6 +213,47 @@ class TrajNet(nn.Module):
         for block in self.blocks:
             tokens = block(tokens, bias)
         return self.norm(tokens), keep
+
+
+class TrajNet(SceneEncoder):
+    def __init__(self, dim=64, layers=2, heads=4, ff=128, sub=64, hidden=128, head="single", modes=6, steps=16,
+                 flow_steps=3, flow_noise=None, field=None, field_blocks=2, obj_pt=S.OBJ_PT):
+        super().__init__(dim, layers, heads, ff, sub, obj_pt)
+        if head not in HEADS:
+            raise ValueError(f"head must be one of {HEADS}")
+        self.k = 1 if head == "single" else int(modes)
+        self.steps = int(steps)
+        self.arch = {"dim": dim, "layers": layers, "heads": heads, "ff": ff, "sub": sub, "hidden": hidden,
+                     "head": head, "modes": self.k, "steps": self.steps, "obj_pt": int(obj_pt)}
+        if head in FLOW_HEADS:
+            self.arch.update(flow_steps=int(flow_steps),
+                             flow_noise=float(FLOW_NOISE[head] if flow_noise is None else flow_noise))
+        if head == "flow2":
+            self.arch.update(field=int(field or hidden), field_blocks=int(field_blocks))
+        if head == "flow":
+            self.head = None
+            self.flow = FlowField(2 * dim, self.steps * 4, hidden)
+            self.register_buffer("anchors", torch.zeros(self.k, self.steps, 4))
+        elif head == "flow2":
+            self.head = None
+            self.flow = AnchorField(dim, self.steps * 4, self.arch["field"], heads, self.arch["field_blocks"])
+            self.register_buffer("anchors", torch.zeros(self.k, self.steps, 4))
+        else:
+            self.flow = None
+            self.head = nn.Sequential(nn.Linear(2 * dim, hidden), nn.ReLU(), nn.Linear(hidden, hidden), nn.ReLU(),
+                                      nn.Linear(hidden, self.k * self.steps * 4))
+        self.mode_head = nn.Linear(2 * dim, self.k) if self.k > 1 and head != "flow2" else None
+        self.register_buffer("scale", torch.tensor(OUT_SCALE), persistent=False)
+        if self.head is not None:
+            nn.init.zeros_(self.head[-1].bias)
+            nn.init.normal_(self.head[-1].weight, std=0.01)
+
+    def set_anchors(self, anchors):
+        """anchors [K, T, 4] in the ego frame (m, rad, m/s)."""
+        a = torch.as_tensor(np.asarray(anchors), dtype=torch.float32)
+        if tuple(a.shape) != tuple(self.anchors.shape):
+            raise ValueError(f"anchors {tuple(a.shape)}, the head wants {tuple(self.anchors.shape)}")
+        self.anchors.copy_(a)
 
     def forward(self, *inputs):
         """inputs in scene.INPUT_NAMES order -> (traj [n, K, T, 4], mode_logits [n, K])."""
@@ -506,6 +511,11 @@ def kmeans_anchors(target, tmask, k, iters=50, seed=0, max_samples=200_000):
     tgt = np.asarray(target, dtype=np.float64)
     full = np.asarray(tmask).min(1) > 0.5
     x = (tgt[full] / np.asarray(OUT_SCALE)).reshape(int(full.sum()), -1)
+    return (centers(x, k, iters, seed, max_samples).reshape(k, -1, 4) * np.asarray(OUT_SCALE)).astype(np.float32)
+
+
+def centers(x, k, iters=50, seed=0, max_samples=200_000):
+    """K-means++ on normalized rows."""
     if len(x) < k:
         raise ValueError(f"{len(x)} complete targets for {k} anchors")
     rng = np.random.default_rng(seed)
@@ -539,7 +549,7 @@ def kmeans_anchors(target, tmask, k, iters=50, seed=0, max_samples=200_000):
             c = new
             break
         c = new
-    return (c.reshape(k, -1, 4) * np.asarray(OUT_SCALE)).astype(np.float32)
+    return c
 
 
 # ---- Baselines --------------------------------------------------------------------------------

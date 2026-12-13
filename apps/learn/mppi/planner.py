@@ -141,15 +141,15 @@ PREVIEW_S = 2.0
 TRACKER_STEPS = 2           # the tracker holds each input this many steps
 
 
-def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref, native=None):
+def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, targets, lines, v_ref, native=None, requests=None):
     """Nominal inputs [B, T, 2] for B branches (numpy): pure pursuit to the lateral target (targets
     [B, N] per station), IDM's free road term toward v_ref [N] (from standstill too), and when faster than the speed
     PREVIEW_S ahead (at least PURSUIT_MIN_M; v_ref there, at least 0.5 m/s, and for a branch with a target in
     front-bumper s (lines [B], NaN none) beyond that point the lower of it and the stopping profile
     sqrt(2 stop_decel gap) there) at most the constant acceleration that reaches it by then. A branch with a
     target is no faster than that profile, braking STAND_DECEL within STAND_M of it. The inputs go through the rollout's delay, lag and limits. native: a native.Native
-    computes the same in C++."""
-    if native is not None:
+    computes the same in C++. A supplied acceleration plan replaces the longitudinal law while tracking."""
+    if native is not None and requests is None:
         dt = TRACKER_STEPS * cfg.dt
         params = [cfg.horizon, TRACKER_STEPS, int(round(cfg.steer_delay_s / cfg.dt)), dt, dt / cfg.accel_lag_s, W.STATION_M,
                   PURSUIT_MIN_M, PURSUIT_S, PURSUIT_TAU_S, STEER_RATE_MAX, m.wheelbase_m, m.wheelbase_per_rad2, m.front_max(),
@@ -180,18 +180,21 @@ def tracker_seed(cfg: Config, m: R.RigModel, pf: W.PathFrame, v0, a0, delta0, ta
         ly = -np.sin(yaw) * dx + np.cos(yaw) * dy
         want = np.arctan2(2 * m.wheelbase_m * ly, dx * dx + dy * dy)
         rate = np.clip((want - delta) / PURSUIT_TAU_S, -STEER_RATE_MAX, STEER_RATE_MAX) if t >= hold else np.zeros(b)
-        ks = np.clip(np.round((s - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
-        a_cmd = IDM_ACCEL * (1 - (v / np.maximum(v_ref[ks], 0.5)) ** 4)
-        gap = lines - (s + SC.EGO_FRONT_M)
-        ahead = np.maximum(PURSUIT_MIN_M, PREVIEW_S * v)
-        kp = np.clip(np.round((s + ahead - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
-        with np.errstate(invalid="ignore"):
-            v_ahead = np.maximum(v_ref[kp], 0.5)
-            v_ahead = np.where(gap > ahead, np.minimum(v_ahead, np.sqrt(2 * cfg.stop_decel * np.maximum(gap - ahead, 0.0))), v_ahead)
-            a_cmd = np.where(v > v_ahead, np.minimum(a_cmd, (v_ahead ** 2 - v ** 2) / (2 * ahead)), a_cmd)
-            v_stop = np.sqrt(2 * cfg.stop_decel * np.maximum(gap, 0.0))
-            a_line = np.where(gap > STAND_M, np.minimum(a_cmd, STOP_GAIN * (v_stop - v)), -STAND_DECEL)
-        a_cmd = np.where(np.isfinite(lines), a_line, a_cmd)
+        if requests is not None:
+            a_cmd = requests[:, t]
+        else:
+            ks = np.clip(np.round((s - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
+            a_cmd = IDM_ACCEL * (1 - (v / np.maximum(v_ref[ks], 0.5)) ** 4)
+            gap = lines - (s + SC.EGO_FRONT_M)
+            ahead = np.maximum(PURSUIT_MIN_M, PREVIEW_S * v)
+            kp = np.clip(np.round((s + ahead - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
+            with np.errstate(invalid="ignore"):
+                v_ahead = np.maximum(v_ref[kp], 0.5)
+                v_ahead = np.where(gap > ahead, np.minimum(v_ahead, np.sqrt(2 * cfg.stop_decel * np.maximum(gap - ahead, 0.0))), v_ahead)
+                a_cmd = np.where(v > v_ahead, np.minimum(a_cmd, (v_ahead ** 2 - v ** 2) / (2 * ahead)), a_cmd)
+                v_stop = np.sqrt(2 * cfg.stop_decel * np.maximum(gap, 0.0))
+                a_line = np.where(gap > STAND_M, np.minimum(a_cmd, STOP_GAIN * (v_stop - v)), -STAND_DECEL)
+            a_cmd = np.where(np.isfinite(lines), a_line, a_cmd)
         a_cmd = np.clip(a_cmd, cfg.accel_min, cfg.accel_max)
         out[:, t:t + TRACKER_STEPS, 0], out[:, t:t + TRACKER_STEPS, 1] = rate[:, None], a_cmd[:, None]
         acc += (a_cmd - acc) * lag
