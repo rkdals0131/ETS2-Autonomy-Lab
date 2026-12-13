@@ -2,7 +2,7 @@
 
 [연구 목표](../README.md) · [실험 결과](learning/56_interactive_policy.md) · [학습 연구](learning/README.md)
 
-**외부 설계 검토는 [통합 주행 모델 v2 설계 검토안](learning/57_integrated_policy_v2.md)부터 읽는다.** 현재 구현과 제안, 반증 실험, 검토 질문을 한 문서에 담았다.
+**[통합 주행 모델 v2 설계 검토안](learning/57_integrated_policy_v2.md)**에서 빈 도로부터 전체 배송까지 같은 정책을 사용하는 설계와 첫 실험의 한계를 검토한다. 아래는 현재 실행되는 경로다.
 
 ## 현재 실행되는 구조
 
@@ -21,7 +21,7 @@
 - **관측** — SDK 상태와 렌더 프레임의 시각은 다르다. [좌표와 시각](base/04_sensors_and_data.md), [토픽](base/16_ros2_bridge.md), [GT의 출처와 한계](game/41_gt_inventory.md)를 참고한다. 주변 차량의 실제 미래는 학습 표적과 사후 평가에만 사용한다.
 - **경로** — [지도 제공기](../bridge/map_lane_provider/README.md)가 차로 연결·제한·[경로](game/37_lane_graph_file.md)를 만든다. 도로 주행, 회사 안의 저속 경로와 후진 주차는 제어 조건이 다르다.
 - **판단과 제어** — [규칙](driving/32_behavior_planner.md)이 경로·허가·정지 의무를 정한다. 도로 [MPPI](../apps/learn/mppi/README.md)는 조향과 가속을 함께 시간축으로 샘플링한다. 직접 제어에서는 선택한 요청이 제어기에 들어간다. 규칙 운전, 제어 대체와 비상 개입을 구별해 기록한다. [차량 형상과 실측](vehicle/31_plant_parameters.md)은 계획·제어·모의실험에서 공통으로 참고한다.
-- **학습** — 녹화, 시뮬레이터 결과와 [장면·궤적 형식](learning/42_trajectory_yard_sample_contracts.md)을 사용한다. 런처의 선택형 [전술 ONNX](learning/38_policy_contract.md)는 차로 행동을 낸다. [통합 모델 v1](../apps/learn/README.md#통합-모델-v1)은 시뮬레이터에서 동적 궤적을 낸다. 런처에 연결하지 않았다.
+- **학습** — 녹화, 시뮬레이터 결과와 [장면·궤적 형식](learning/42_trajectory_yard_sample_contracts.md)을 사용한다. 런처의 선택형 [전술 ONNX](learning/38_policy_contract.md)는 차로 행동을 낸다. [통합 모델 v1과 v2](../apps/learn/README.md#통합-모델-v2-첫-실험)는 시뮬레이터에서 동적 궤적을 낸다. 런처에 연결하지 않았다.
 
 ## 최초 준비
 
