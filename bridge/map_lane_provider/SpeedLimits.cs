@@ -598,56 +598,14 @@ static class SpeedHistory
     }
 }
 
-// --speed-trace <trajectory.json>, --sign-stats and --sign-selftest (README "제한속도와 정지 표지판").
+// --speed-trace <trajectory.json> and --sign-selftest.
 static class SpeedLimits
 {
-    public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--speed-trace") || options.ContainsKey("--sign-selftest") || options.ContainsKey("--sign-stats");
+    public static bool Handles(Dictionary<string, string> options) => options.ContainsKey("--speed-trace") || options.ContainsKey("--sign-selftest");
     public static int Run(Dictionary<string, string> options, string game)
     {
         using var world = new World(game);
-        return options.TryGetValue("--speed-trace", out var file) ? Trace(world, file) : options.ContainsKey("--sign-stats") ? Stats(world) : SelfTest(world, options);
-    }
-    // --sign-stats: the whole map (about 1-2 min): sign items, navigation curves (by prefab instance) and traffic
-    // areas by rule token; for sign items, the distance to the lane their rule applies to by kind (limit, end,
-    // reset or lane rule, stop, give way) and how many have none within SignReach. JSON on stdout.
-    static int Stats(World world)
-    {
-        world.RequireAll();
-        var rules = world.SpeedRules;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        _ = world.SpeedIndex;
-
-        var byToken = new Dictionary<string, int>();var byKind = new Dictionary<string, int[]>();
-        string[] bins = ["0-3", "3-6", "6-9", "9-12", "none"];
-        foreach (var item in world.Map.MapItems.Values.OfType<Sign>())
-        {
-            if (item.Node is not Node node || rules.Sign(item.Model.ToString()) is not {} e) continue;
-            byToken[e.Token] = byToken.GetValueOrDefault(e.Token) + 1;
-            string kind = e.Stop ? "stop" : e.GiveWay ? "give_way" : e.Truck is > 0 || e.Car is > 0 ? "limit" : e.Truck == 0 ? "end" : e.Speed ? "reset_or_lane" : "other";
-            var at = world.Attach(new SpeedIndex.SignRule(item.Uid, node.Position, Lane.Flat(Vector3.Transform(-Vector3.UnitZ, node.Rotation)), e));
-            int bin = at is {} a ? Math.Min(3, (int)(a.Distance / 3)) : 4;
-            if (!byKind.TryGetValue(kind, out var counts)) byKind[kind] = counts = new int[bins.Length];
-            ++counts[bin];
-        }
-        var curves = new Dictionary<string, int>();
-        foreach (var prefab in world.Map.MapItems.Values.OfType<Prefab>())
-        {
-            if (world.Descriptor(prefab) is not {} d) continue;
-            foreach (var c in d.NavCurves) if (rules.Of(c.TrafficRule.ToString()) is {} e && (e.Speed || e.Stop || e.GiveWay)) curves[e.Token] = curves.GetValueOrDefault(e.Token) + 1;
-        }
-        var areas = new Dictionary<string, int>();
-        foreach (var area in world.Map.MapItems.Values.OfType<TrafficArea>())
-            if (rules.Of(area.Rule.ToString()) is {} e && (e.UrbanArea || e.Truck is > 0 || e.NoPlayerLimit)) areas[e.Describe()] = areas.GetValueOrDefault(e.Describe()) + 1;
-        Console.WriteLine(JsonSerializer.Serialize(new
-        {
-            sign_items = byToken.OrderByDescending(x => x.Value).ToDictionary(x => x.Key, x => x.Value),
-            sign_lane_distance_m = byKind.ToDictionary(x => x.Key, x => bins.Zip(x.Value).ToDictionary(b => b.First, b => b.Second)),
-            curve_rules_by_prefab_instance = curves.OrderByDescending(x => x.Value).ToDictionary(x => x.Key, x => x.Value),
-            traffic_areas = areas.OrderByDescending(x => x.Value).ToDictionary(x => x.Key, x => x.Value),
-            truck_limits = rules.Countries.OrderBy(c => c.Value).ToDictionary(c => c.Value, c => new[] {"local_road", "expressway", "motorway"}.ToDictionary(k => k, k => rules.Truck(c.Key, k) is {} l ? $"{l.Limit}/{l.Urban}/{l.Max}" : null)),
-            seconds = Math.Round(watch.Elapsed.TotalSeconds, 1),
-        }, new JsonSerializerOptions {WriteIndented = true}));
-        return 0;
+        return options.TryGetValue("--speed-trace", out var file) ? Trace(world, file) : SelfTest(world, options);
     }
     static double R(double v) => Math.Round(v, 2);
     public static bool Inside(Vector2[] poly, Vector2 p)
@@ -876,7 +834,7 @@ static class SpeedLimits
         Console.WriteLine(JsonSerializer.Serialize(new {ok = failures.Count == 0, junctions, stop_signs = stops, give_way_signs = giveWays, failures, runs}, new JsonSerializerOptions {WriteIndented = true}));
         return failures.Count == 0 ? 0 : 1;
     }
-    // Junctions with a stop sign on the approach (--junction-signs, README): 30 m before the sign along its facing.
+    // Junctions with a stop sign on the approach: 30 m before the sign along its facing.
     static readonly (string Name, string From, ulong Prefab)[] StopStarts =
     [
         ("stop_de", "2505.0,-6066.3,96", 0x49ce22980a8f088a),     // stop_de 4b45278ca1ec0001 on the entry curves (mod_ger_67)

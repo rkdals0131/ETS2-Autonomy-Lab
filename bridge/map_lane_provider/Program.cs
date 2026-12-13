@@ -19,7 +19,7 @@ try
     {
         if (!args[i].StartsWith("--")) throw new ArgumentException("Options require --name value pairs");
         // Options without a value.
-        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-stats" or "--junction-selftest" or "--sign-selftest" or "--sign-stats" or "--limiter-stats" or "--export-yard" or "--export-surface" or "--surface-cells" or "--yard-selftest" or "--follow-selftest" or "--toll-stats" or "--force") {options[args[i]] = "1"; continue;}
+        if (args[i] is "--follow" or "--game-route" or "--plan-route" or "--sdmap-build" or "--route-selftest" or "--export-lane-graph" or "--game-route-selftest" or "--junction-selftest" or "--sign-selftest" or "--export-yard" or "--export-surface" or "--surface-cells" or "--yard-selftest" or "--follow-selftest" or "--force") {options[args[i]] = "1"; continue;}
         if (i + 1 == args.Length) throw new ArgumentException($"{args[i]} requires a value");
         options.Add(args[i], args[++i]);
     }
@@ -40,13 +40,11 @@ try
         Audit.Run(all, audit);
         return 0;
     }
-    if (LimiterStats.Handles(options)) return LimiterStats.Run(options, game);
     if (JunctionEvents.Handles(options)) return JunctionEvents.SelfTest(options, game);
     if (FollowCheck.Handles(options)) return FollowCheck.SelfTest(options, game);
     if (LaneGraphExport.Handles(options)) return LaneGraphExport.Run(options, game);
     if (RouteCli.Handles(options)) return RouteCli.Run(options, game);
     if (SemaphoreDump.Handles(options)) return SemaphoreDump.Run(options, game);
-    if (TollStats.Handles(options)) return TollStats.Run(options, game);
     if (JunctionDump.Handles(options)) return JunctionDump.Run(options, game);
     if (SpeedLimits.Handles(options)) return SpeedLimits.Run(options, game);
     if (YardExport.Handles(options)) return YardExport.Run(options, game);
@@ -659,17 +657,6 @@ sealed class World : IDisposable
         Open();
         return true;
     }
-    // The sectors each map archive holds, by archive file name (--limiter-stats).
-    public Dictionary<string, HashSet<(int, int)>> SectorArchives()
-    {
-        var result = new Dictionary<string, HashSet<(int, int)>>();
-        foreach (var path in mapPaths)
-        {
-            using var reader = HashFsReader.Open(path);
-            result[Path.GetFileName(path)] = new AssetLoader([reader]).GetFiles("/map/europe").Where(f => f.EndsWith(".base")).Select(Sector.SectorCoordsFromSectorFilePath).Select(c => (c.X, c.Z)).ToHashSet();
-        }
-        return result;
-    }
     // Every sector of the base map and the installed map DLCs (audit).
     public void RequireAll()
     {
@@ -853,19 +840,6 @@ sealed class World : IDisposable
             if (m.Success) return file + "\n" + m.Value;
         }
         return null;
-    }
-    // Unit name -> unit text of the SII files in /def/world/ whose name starts with prefix (--junction-stats: traffic_rule).
-    public Dictionary<string, string> DefUnits(string prefix)
-    {
-        var result = new Dictionary<string, string>();
-        foreach (var file in fs.GetFiles("/def/world/").Where(f => Path.GetFileName(f).StartsWith(prefix) && (f.EndsWith(".sii") || f.EndsWith(".sui"))).Order(StringComparer.Ordinal))
-        try
-        {
-            foreach (Match unit in Regex.Matches(fs.ReadAllText(file), @"(\w+)\s*:\s*([\w.]+)\s*\{(.*?)\n\s*\}", RegexOptions.Singleline))
-                result[unit.Groups[2].Value] = file + ": " + unit.Groups[1].Value + " " + Regex.Replace(unit.Groups[3].Value.Trim(), @"\s+", " ");
-        }
-        catch (Exception ex) {Console.Error.WriteLine($"{file}: {ex.Message}");}
-        return result;
     }
     // Definition files of a directory over every archive (empty when none has it), and a file's text (SpeedRules).
     public IList<string> DefFiles(string dir) {try {return fs.GetFiles(dir);} catch (DirectoryNotFoundException) {return [];}}

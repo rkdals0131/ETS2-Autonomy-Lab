@@ -13,7 +13,8 @@ $dotnet = 'research/tools/dotnet10/dotnet.exe'
 $map = 'bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll'
 & $dotnet build bridge/map_lane_provider/map_lane_provider.csproj -c Release --disable-build-servers
 & $dotnet $map --game-route-selftest
-& $dotnet $map --follow-selftest
+& $dotnet $map --game $env:ETS2_DIR --follow-selftest
+& $dotnet $map --game $env:ETS2_DIR --sign-selftest
 ```
 
 `Directory.Build.props`가 런처와 시뮬레이터가 찾는 빌드 위치를 정한다. [실제 첫 출구](testdata/drive-20261213-first-exit.json)는 같은 GPS 출구에 첫 통과로 도달하는 차로와 한 바퀴를 더 도는 차로를 구별하는 회귀 사례다.
