@@ -156,6 +156,17 @@ foreach ($fit in "dagger1-fit","feasible-fit") {
 
 무교통 폐루프에서 `signal-fit-fresh`와 `signal-fit-carry`의 계획은 같은 체크포인트를 사용한다. 후자만 `mppi_args`에 `--carry-plan`을 추가한다. 직전 선택의 횡방향 목표와 가속도 요청을 최초 선택 이후 경과 시간만큼 보간하고 끝에서는 마지막 값을 유지한다. 현재 경로·차량 상태에서 다시 전개해 새 후보와 같은 제약과 점수로 비교한다. 이전 궤적의 세계 좌표가 유지되지는 않는다. `mppi.jsonl.gz`의 `continued`가 재선택 여부다. 최초 계획의 8초가 끝나거나 전체 탈락하거나 에피소드가 바뀌면 이어가지 않는다.
 
+### 직전 계획을 조건으로 한 선택
+
+후보 생성과 장면 인코더는 `signal-fit`으로 고정한다. `--plan-runs`에는 NPZ의 원본 주행 폴더들을 담은 상위 경로를 준다. 각 장면에서 직전에 공개한 계획을 읽어 같은 미래 구간의 평균 가속도와 현재 속도 추종 오차를 계산한다. 1초 간격으로 저장한 학습 행의 바로 전 행을 쓰면 실행 중인 10 Hz 입력과 달라진다.
+
+```powershell
+& $py -m traj.v2_train --empty-road --rank-feasible --data "$d/signal-road-data" --visits "$d/signal-dagger1-visits" --batch 106 --out "$d/temporal-fit" --val s42-drive2-exit-142000__mppi --temporal-from "$d/signal-fit/best.pt" --plan-runs "$d/road-teachers" "$d/yaw-visited"
+& $py -m traj.v2_eval --fixed-search --plan-runs "$d/road-teachers" --model "$d/temporal-fit/best.pt" "$d/signal-road-data/s42-drive2-exit-142000__mppi.npz"
+```
+
+폐루프는 `signal-fit-fresh`와 같은 무교통 조건이다. `temporal-fresh`는 `temporal-fit/best.pt`의 학습한 보정을 쓰고, `explicit-fresh`는 기존 `signal-fit/best.pt`에 `--transition-cost`를 켜서 같은 비용을 점수에서 직접 뺀다. 세 조건 모두 매번 새 후보 6개를 평가한다. 이전 후보를 추가하는 `--carry-plan` 실험과 구분한다.
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
