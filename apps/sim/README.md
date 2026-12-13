@@ -1,5 +1,17 @@
 # 게임 없는 판단 계층 시뮬레이터 (P3-1)
 
+[56 상호작용 정책](../../docs/learning/56_interactive_policy.md)에서 합성 교통의 같은 초기 상태에 서로 다른 행동을 적용해 학습하고 지도에서 MPPI와 함께 주행하는 방법을 설명합니다. `sim_city`의 기본 차로 판단은 기존 스택입니다. `--lane-policy`와 MPPI 작업자의 `--lane-options 가중치.pt`를 함께 주면 배운 차로 요청을, `--lane-mobil`만 추가하면 같은 실행기에 합성 도로의 IDM·MOBIL 요청을 연결합니다. 두 경우 모두 궤적 작업자는 계속 필요합니다. 경로·차로 끝 변경은 행동 트리가 우선 처리합니다.
+
+`--check-lane-entries`는 위 두 실험 정책과 합성 도로의 `traj.options drive`에서 쓸 수 있습니다. 방향지시 중 두 차로 건너의 차량이 목표 차로에 들어오면서 트럭과 겹칠 것으로 보이면 차로 이동 요청을 보류합니다. 기본은 꺼짐입니다. `closed_loop.py plan`에서는 `--policy-sim-args=--check-lane-entries`로 전달합니다.
+
+경로상 필요한 이동의 속도를 따로 실험하려면 `closed_loop.py plan`에 `--mppi-args="--samples 2048 --prepare-speed apps/learn/runs/decision/prepare/motion-effort.pt --prepare-choice effort"`를 전달합니다. `--prepare-speed`를 `--prepare-shadow`로 바꾸면 제안만 남깁니다. `--policy-sim-args=--prepare-ahead`를 함께 쓰면 목표 차로가 트럭 옆에 닿기 전, 방향지시 시간 안에 도달 가능한 지점에서 준비할 수 있습니다. 지도에서 위치와 속도를 읽으며 차로 변경 실행 조건은 유지합니다.
+
+`--prepare-speed slot`은 목표 차로에서 각 감속으로 들어갈 수 있는 가장 이른 시점을 계산합니다. 이동을 시작하면 감속 제안을 해제합니다. 같은 후보로 학습한 정책은 `--prepare-speed apps/learn/runs/decision/prepare/slot-residual68.pt --prepare-choice effort`처럼 체크포인트로 지정합니다. `--prepare-shadow`는 체크포인트를 받습니다. 학습 방법과 최초 간격 계산의 효과를 [실험 56](../../docs/learning/56_interactive_policy.md#출구를-놓친-원인이-선택기였나-후보였나)에 구분했습니다.
+
+같은 실행 조건에서 학습 효과를 비교할 때는 `--policy-sim-args="--check-lane-entries --lane-mppi-lever --prepare-ahead"`로 MPPI 방향지시를 양쪽에 적용합니다. `--mppi-args`에 `--lane-objective keep`을 넣으면 필요한 경로 변경을 유지하면서 자발적인 변경만 끕니다. `traj.options collect --profiles`로 모은 자료에서 `--representation motion`으로 학습한 가중치에 한해 `--lane-profiles`와 `--prepare-speed`를 함께 쓸 수 있습니다. 이때 차로 요청과 진입 준비 감속을 함께 고릅니다. `closed_loop.py summary --out <폴더> --route-root .`는 GPS 경로를 따라간 거리와 끝점 이격을 보고합니다. `own` GPS 경로에서 도착은 시뮬레이터의 정차 판정과 경로 진행률 99% 초과, 앞 범퍼와 목적지 사이 10 m 미만을 모두 요구합니다. 기준 밖 정차는 `off_goal`, 확인할 기록이 없는 도착은 `unverified_arrival`입니다. 원래 판정은 `sim_end`에 남습니다.
+
+시뮬레이터에서 주변 교통 가정을 나눠 볼 수 있습니다. `--ai-speed map`은 도로별 희망 속도, `--traffic-window 573,646`은 트럭 주위 차량의 생성·제거 반경(m), `--ai-merge-headway-s 0`은 합류하는 차가 먼저 통과할 때 필요한 선행 시간(기본 3초)을 바꿉니다. 마지막 설정은 모델 오차에 따른 차이를 재는 실험입니다. `--inject`에서 `speed`는 희망 속도이고 `initial`로 초기 속도를 별도로 지정할 수 있습니다.
+
 학습형 판단 정책([docs/33](../../docs/learning/33_learned_planner_research.md))을 게임 밖에서 학습하기 위한 시뮬레이터 뼈대입니다. `planning::World`를 채우는 또 하나의 어댑터이고, 자차는 `drive_speed`의 코드로 결정을 실행합니다. 학습할 때와 게임에서 돌릴 때 관측과 실행기가 같은 코드입니다. ROS를 쓰지 않습니다.
 
 ## 빌드와 시험
@@ -184,7 +196,7 @@ C1 차로 그래프(provider --export-lane-graph) ─┐
 - **planner**: 저장소의 행동 트리를 그대로 돌립니다. 런처의 "교통 규칙" 스위치처럼 정지 종류 전부(신호, 차단기, 목적지, 교차로 양보, 정지 표지판), 교차로 회전 깜빡이, 양보의 교차로 속도 상한을 켭니다. 추월은 런처 기본값처럼 `confirm`(제안만)이고, `--overtake auto`이면 추월과 오른쪽 차로 복귀를 스스로 합니다(S36부터 차선 변경을 실행함).
 - **자차 종방향**: `gt_drive_node.cpp`의 순서 그대로입니다. 플랜트는 합성 시뮬레이터와 같은 0.4 s 지연 질점이고, 2 m/s 아래와 HOLD에서는 `longitudinal_test.cpp`의 저속 모형(페달 출력, 기어 크리프)을 씁니다. 기어와 엔진 회전수는 속도로 정합니다(약 2.2 m/s마다 한 단).
 - **자차 횡방향**(S36, `--lateral drive`가 기본): 아래 "횡방향 사슬과 표본 v2"를 봅니다. `gt_drive_node.cpp`의 횡방향 사슬을 같은 순서로 돌려 측정 플랜트(조향 1차, 굴절차 운동학)를 몹니다. S36 전 모형(구동축이 따라가는 차로 위 `LanePath::local`을 정확히 따라가고 트레일러는 `sim.cpp`의 연결각 모형)은 `--lateral snap`으로 남겼습니다.
-- **AI 교통**: 차로 끝마다 다음 차로를 고르고(직진 3배 가중), IDM으로 앞차를 따릅니다. 교차로 진입선 앞에서 신호(적색·적색 뒤 황색은 섬, 황색은 3 m/s² 안에 설 수 있으면 섬)와 우선권을 봅니다. 우선권은 서술자의 `PriorityModifier`(planner의 충돌 event와 같은 값)이고, 우리 차로의 충돌 지점마다 우선권이 높은(같으면 먼저 오는) 흐름의 차(AI와 자차)를 그 구역에 들어가고 나오는 시각으로 계산해 앞뒤 1.5 s 안에 겹치면 기다립니다. 우선권이 낮은 흐름이라도 이미 교차로 안에 있거나 설 수 없을 만큼 빠른 차(2.5 m/s² 초과)에게는 양보합니다. 25 s 넘게 기다리면 갑니다. 경로 앞 30 m 안에서 방향이 45° 안인 AI 상자(다른 차로의 차)도 앞차로 봅니다. 자차는 S47부터 상자와 앞으로 3 s 동안 휩쓸 영역으로 봅니다(진입선에서 기다림, 길 위에서 섬, 맞은편이면 차로 안에서 비킴, 아래 "AI 규칙과 충돌 원인 (S47)"). 그래프의 `entries`에서 생기고(포아송, 경로 차로 시간당 420대, 곁가지 180대, 앞이 비었을 때만) 끝 차로에서 사라집니다. S47부터 게임처럼 C1 class `no_vehicles` 길에서는 생기지 않고 그 길로 가지 않습니다. 승용차(3.9–4.9 m), 승합차(15%), 버스·단차 트럭(5%, 10–12 m)이고, 희망 속도는 50 km/h × 0.9–1.1입니다(C1에 제한속도가 없음).
+- **AI 교통**: 차로 끝마다 다음 차로를 고르고(직진 3배 가중), IDM으로 앞차를 따릅니다. 교차로 진입선 앞에서 신호(적색·적색 뒤 황색은 섬, 황색은 3 m/s² 안에 설 수 있으면 섬)와 우선권을 봅니다. 우선권은 서술자의 `PriorityModifier`(planner의 충돌 event와 같은 값)이고, 우리 차로의 충돌 지점마다 우선권이 높은(같으면 먼저 오는) 흐름의 차(AI와 자차)를 그 구역에 들어가고 나오는 시각으로 계산해 앞뒤 1.5 s 안에 겹치면 기다립니다. 우선권이 낮은 흐름이라도 이미 교차로 안에 있거나 설 수 없을 만큼 빠른 차(2.5 m/s² 초과)에게는 양보합니다. 25 s 넘게 기다리면 갑니다. 경로 앞 30 m 안에서 방향이 45° 안인 AI 상자(다른 차로의 차)도 앞차로 봅니다. 자차는 S47부터 상자와 앞으로 3 s 동안 휩쓸 영역으로 봅니다(진입선에서 기다림, 길 위에서 섬, 맞은편이면 차로 안에서 비킴, 아래 "AI 규칙과 충돌 원인 (S47)"). 그래프의 `entries`에서 생기고(포아송, 경로 차로 시간당 420대, 곁가지 180대, 앞이 비었을 때만) 끝 차로에서 사라집니다. S47부터 게임처럼 C1 class `no_vehicles` 길에서는 생기지 않고 그 길로 가지 않습니다. 승용차(3.9–4.9 m), 승합차(15%), 버스·단차 트럭(5%, 10–12 m)이고, 기본 희망 속도는 50 km/h × 0.9–1.1입니다. `--ai-speed map` 실험에서는 [C1](../../docs/game/37_lane_graph_file.md)의 `speed_mps`에 같은 차량별 배율을 적용하고 다음 차로가 느리면 기존 곡선 감속 범위에서 미리 줄입니다. 정보가 빠진 곳에는 50 km/h를 쓰고 직접 넣은 차량의 지정 속도는 유지합니다.
 - **충돌 지점**: 덤프의 교차 레코드(교차·합쳐짐·같은 흐름 교차)를 C1 차로에 투영하고, 레코드가 없는 차로 쌍은 기하(선이 교차, 끝점 공유)로 더합니다. 덤프가 없으면 기하만 쓰고 우선권은 회전으로 추정합니다(직진 12, 우회전 11, 좌회전 10; 곁가지는 6, 5, 4).
 - **신호**: 게임처럼 신호마다 녹색·황색·적색·적색 뒤 황색 길이, 주기, 시작 차이가 있고 위치는 `(공통 시각 + 시작 차이) mod 주기`입니다([docs/34](../../docs/game/34_game_traffic_state.md)). 기록에서 본 신호는 그 시간표(`city_signal_plans.py`), 나머지는 기록에서 가장 흔한 쌍(Minor 16/3/32/1 s, Major 24/3/24/1 s, 주기 52 s, Major 시작 차이 30 s)입니다. 교차로마다 공통 시각의 원점을 시드로 뽑습니다. planner에는 그래프의 모든 신호가 SemaphoreState 항목으로 갑니다.
 - **player_blocked**(C1, 2026-12-01): 플레이어 트럭만 막는 건물이 가로지르는 차로입니다. AI는 지나가고, 시뮬레이터가 그래프 위에 만드는 자차의 경로(목적지 선, AI가 보는 자차 계획)는 이 차로를 피합니다. 자차 자신은 provider의 차로를 따르므로 provider가 피합니다. 칸이 없는 옛 파일은 막힘 없음으로 읽습니다.
@@ -219,9 +231,9 @@ apps/learn/.venv-cuda/Scripts/python apps/sim/python/city_render.py apps/sim/out
 | `--lane-file` | — | provider 대신 고정 차로 파일(시험용) |
 | `--out` | — | 출력 폴더. provider의 차로 파일은 `<out>/work/lane` |
 | `--seconds`, `--seed` | 900, 1 | 에피소드 길이, 시드(교통, 신호 원점) |
-| `--start x,y,heading`, `--goal x,y`, `--goal-back`, `--no-goal` | 그래프의 시작, 띠 끝 60 m 전 | 출발, 목적지(planner의 경로 끝) |
+| `--start x,y,heading`, `--goal x,y`, `--goal-back`, `--no-goal` | 그래프의 시작, 경로 끝 60 m 전 | 목적지가 켜져 있으면 명시한 좌표를 우선합니다. `--route`에 경로선이 있으면 그 선을 쓰고, 없으면 그래프에서 이어진 차로를 씁니다. `metrics.json`의 `goal_xy`는 목표 좌표, `final_goal_distance_m`는 종료한 트럭 기준점과 그 좌표 사이의 평면 직선거리입니다. |
 | `--set-speed`, `--start-speed` | 60, 30 km/h | ACC 설정 속도(제한속도가 덮음), 시작 속도 |
-| `--density`, `--spawn-route`, `--spawn-branch`, `--ai-speed`, `--no-traffic` | 10/km, 420/h, 180/h, 50 km/h | AI 교통 |
+| `--density`, `--spawn-route`, `--spawn-branch`, `--ai-speed`, `--no-traffic` | 10/km, 420/h, 180/h, 50 km/h | AI 교통. `--ai-speed map`은 생성한 차량에 C1 차로 종류별 주행 속도를 사용한다. 표지판 제한속도와는 다르다. |
 | `--virtual-lead-range` | 0 | 0보다 크면 차로 끝·정지 지점 가상 앞차를 이 거리 안에서만 더 줌(P3-3a의 우회). 0이면 `drive_speed`의 규칙(`control/acc_leads.hpp`)만 씀 |
 | `--no-taps` | 켜짐 | HOLD에서 운전자의 가속 페달 누름 흉내를 끔 |
 | `--no-samples`, `--log-radius` | 켜짐, 160 m | 학습 표본, 기록에 넣는 AI 범위 |
@@ -408,7 +420,11 @@ planner의 교차로 양보가 AI의 앞길(`TrafficState` 0.8.0의 `path_*`·`s
 
 S36의 v2 시험 배치(6,285줄)는 차선 변경 중인 줄이 0.3%뿐이었습니다. 띠의 차로 파일을 `--route` 없이 만들어 경로 차선 변경 event(`route_lane_mismatch`)가 없었고, 추월은 `--overtake auto` 한 에피소드(17줄)에서만 나왔기 때문입니다. 그래서 띠마다 경로 파일을 붙이고, 띠·시드·옵션 목록을 둘씩 낮은 우선순위로 돌리는 실행기를 더했습니다.
 
+장거리 평가에서 지도 공급기는 50 Hz 제어 25프레임마다 호출합니다. 이전에 누적 시각의 나머지로 판단하던 버전은 1,418.5초 이후 공급기 갱신이 멎으므로 그 이후의 차로 끝 정지를 정책 간 차이로 해석할 수 없습니다. [녹화 경로 비교](../../docs/learning/56_interactive_policy.md)를 참고하세요.
+
 ### 띠 만들기 (`python/city_strips.py`)
+
+`city_signal_plans.py`에 `--route-out <경로.json>`을 주면 같은 녹화에서 `/ets2/map/route`의 길이가 가장 긴 GPS 경로도 꺼낸다. 재탐색으로 여러 경로가 있을 때 하나를 통째로 골라 `city_strips.py make --route`에 넘긴다. 녹화의 경로와 신호 주기를 쓰더라도 신호의 시작 시각과 주변 교통은 시드에 따라 달라진다.
 
 ```powershell
 # 경로 파일(게임 GPS 경로, SD 경로)에서 띠 하나: 자르기, C1 그래프, 덤프, 차로별 출발, 회전 이탈 경로
@@ -678,7 +694,7 @@ docs/43의 회전 충돌 판단(계약 C9, `drive_speed`의 `turn_conflicts`)을
 - **`turns`**: 따르는 차로의 교차로 구간(`junction` event)마다 하나. 앞범퍼가 구간 40 m 앞에 올 때부터 트레일러 끝이 구간을 지날 때까지 0.1 s마다 잽니다. 트랙터 6점(앞·가운데·뒤 × 양옆)과 트레일러 14점(길이 7곳 × 양옆)을 C1 차로와 비교합니다. 자기 차로는 두 가지를 합친 것입니다. 첫째, 기록이 열릴 때(구간 40 m 앞) C1 추적의 차로에서 시작해 구간 30 m 뒤까지 그래프를 따라간 차로입니다. 갈림마다 따르는 경로에서 가장 덜 벗어나는 다음 차로를 고릅니다(점들의 최대 거리, 한 차로 더 앞까지 보고, 3.5 m 안; 넓은 회전의 경로는 곡선 1.5 m 옆). 둘째, 기록이 열려 있는 동안 C1 추적이 지난·있던·앞으로 갈(6개) 차로입니다. C1 추적만으로는 여러 조각으로 갈라진 곡선에서 다른 갈래를 잡는 일이 있었습니다. 그때는 반경 10 m 회전에서 경로 곡선 밖 1.0 m인 트레일러를 5.4 m로 잰 적이 있어(2026-12-05) 첫째를 더했습니다. 쓴 차로 id는 `own_lanes`에 남습니다.
   - `encroach`: `out_m`(자기 차로 띠 밖 최대, 트랙터·트레일러 따로), `others_m`(남의 차로 띠 안으로 들어간 최대; 같은 높이, 6 m 안), `oncoming_m`(그 가운데 방향이 120°보다 다른 차로), `others_s`, `t_in`·`t_out`, 따르는 차로 기준 값(`lane_tractor_out_m`, `lane_trailer_out_m`, `error_max_m`: 추적 오차), 남의 공간에 있는 동안 가장 가까운 AI 상자 거리(`min_distance_m`, `distance_ai`), 같은 자리를 자차 점과 AI 상자가 지난 시각 차의 최소(`time_gap_s`, 상자를 길이 방향 2 m·옆 0.5 m 키운 값 `time_gap_grown_s`), 키운 상자가 1 s 안에 덮은 0.1 s 표본 수(`inside_margin`), C9의 계획 값(`planned_out_m`: 그 구간 EgoSweep들의 `out_m` 최대, `planned_others_m`: 남의 공간 안 최대)과 차이(`out_over_planned_m`, `others_over_planned_m`).
   - `ai_for_ego`: 그 회전 동안(끝 뒤 8 s까지) 자차 때문에 줄이거나 선 AI 사건 수, 선 수, 최대 감속, 2 m/s² 넘은 수. `ego_waits`: 그 동안의 자차 정지(이유, 길이 `duration_s`). `wait_s`, `conflict_wait_s`("turn conflict" 정지만), `deadlocks`. `c9`: `turn_conflicts`일 때 계획이 바뀐 시각과 계획·단계·차(`plans`), 가장 긴 대기, 접근(creep) 수, 마지막 C9-5 기록.
-- **`ai_for_ego`**(실행 전체): AI 차의 `for_ego`(1 자차가 그 차로 앞에, 2 자차 상자가 길에, 3 예측 상자, 4 정지선에서 "ego", 5 정지선에서 자차에게 양보 "yield 0")가 2 이상이고 줄이거나 서 있던 구간마다 사건 하나(1 s 끊기면 새 사건): 수, 선 수, 줄인 수, 최대 감속, 2 m/s² 넘은 수, 놓은 차 수, 목록 40개.
+- **`ai_for_ego`**(실행 전체): AI 차의 `for_ego`(1 자차가 그 차로 앞에, 2 자차 상자가 길에, 3 예측 상자, 4 정지선에서 "ego", 5 정지선에서 자차에게 양보 "yield 0")가 2 이상이고 줄이거나 서 있던 구간마다 사건 하나(1 s 끊기면 새 사건): 수, 선 수, 줄인 수, 최대 감속, 2 m/s² 넘은 수, 놓은 차 수, 전체 목록입니다. 긴 배송에서 앞의 40개까지만 남기면 후반에 접촉한 차량의 반응이 빠져 제한을 해제했습니다.
 - **`deadlocks`**: 자차가 어떤 AI 차 때문에(ACC 앞차, planner 교차로 양보의 차, C9의 차) 10 s 넘게 서 있고 그 차도 자차 때문에 10 s 넘게 서 있는 경우(서로 기다림). 자차가 기다리는 차가 바뀌었다가 돌아오면 새 사건으로 셉니다. S54에서 풀린 것(끝별)과 끝까지 안 풀린 것으로 나눴습니다(아래 "S54" 절).
 - **`cost_ms.prediction`**, **`prediction_cost`**(`calls`, `p99_ms`, `max_ms`): 결정을 내린 구간의 C9 기록이 새로 만들어질 때마다 그 기록의 `cost_ms`. 모든 구간의 C9 시간은 `cost_ms.junction_turns`에 들어 있습니다.
 - `episode.jsonl`의 `c9`(`turn_conflicts`일 때만): [구간, 계획, 대기선까지 provider 거리, 상한, creep, 차, 단계, ACC에 준 대기선까지 앞범퍼 거리].
@@ -849,10 +865,10 @@ py -3 -I apps/sim/python/city_strips.py make --route research/junction_turn/lane
       - 두 법칙 가운데 더 센 제동을 고르는 것(min)은 넣지 않았습니다. 기록된 적색 사건(`s107-eval`의 둘 다·고침 없음 빌드, 각 17·12개)에서 답의 8 s 끝은 거의 모두 정지선을 넘습니다(넘침 0.1–21 m; 선 앞에서 끝난 답이 있던 것은 기어 넘은 3개뿐, −0.5–0.1 m). 망이 이미 선을 넘는 답을 내므로, 답보다 세게 서는 규칙은 추종이 아니라 정책을 고치는 일입니다.
     - 붙잡기: 궤적의 끝이 트럭 앞 1 m 안이고 트럭이 0.5 m/s보다 느리면 2 m/s²로 잡습니다. 고치기 전에는 "지금과 1 s 뒤의 궤적 속도가 모두 0.05 m/s 아래"일 때만 잡아서, 8 s 동안 1–2 m를 기어가는 답에 트럭이 기어갔고(적색 정지선 넘기), 천천히 출발하는 답의 첫 0.5 s마다 잡혀 출발하지 못했습니다.
     - 추종기는 궤적만 봅니다. planner의 정지선·신호·목적지는 추종기에 가지 않습니다. 정지선 앞에 서는 것은 정책이 배울 일이고, 답의 끝이 정지선을 넘으면 트럭도 넘습니다.
-  - planner는 계속 돌고(장면의 정지·신호·교차로·목적지가 거기서 나옴), ACC·LCC 사슬도 트럭 상태 위에서 돌지만, planner의 레버(차선 변경·회전 깜빡이)와 정지선, ACC의 출력은 트럭에 가지 않습니다. 운전자 누름 5번 실패의 `stuck` 끝도 쓰지 않습니다(교착은 `--max-standing-s`와 시간 끝으로 셈).
+  - planner는 계속 돌고(장면의 정지·신호·교차로·목적지가 거기서 나옴), ACC·LCC 사슬도 트럭 상태 위에서 돌지만, planner의 레버(차선 변경·회전 깜빡이)와 정지선, ACC의 출력은 트럭에 가지 않습니다. 운전자 누름 5번 실패의 `stuck` 끝도 쓰지 않습니다(서 있는 시간 한도는 `--max-standing-s`, 전체 시간 한도는 `--seconds`로 정함).
   - 첫 답이 오기 전 0.5 s만 스택이 몹니다.
 - **정책**(`python/traj_policy.py`, numpy만; `net`은 torch): `replay --teacher <교사 실행 폴더>`(교사가 실제로 달린 길을 세계 좌표로; 하네스 점검), `route_cv`(경로 선을 지금 속도로), `rule_stop [--ignore-lights]`(경로 선을 설정 속도로, planner의 정지 2 m 앞에 1.5 m/s²로 섬; 앞차는 보지 않음), `net --model <entries/<이름>/model.pt>`(가장 그럴듯한 모드).
-- **실행기**(`python/closed_loop.py`): `city_batch.py plan`의 실행마다 정책 하나씩(`<기준>__<정책>`), 교사(`teacher`, 같은 것을 한 번 더 `teacher_b`)를 먼저, 나머지를 그다음에 돌립니다. `summary`가 정책별 표, 띠별 표, 교사와의 짝 비교를 `summary.md`·`summary.json`에 씁니다. 완주는 `arrived` 또는 목적지 없는 경로에서 띠 끝(`left_strip`, `lane_end`), 교착은 `standing`·`stuck`·`timeout`입니다. 승차감은 `episode.jsonl`(0.2 s)의 세로 저크, 가로 가속(v × 요 각속도), 가로 저크의 p95입니다.
+- **실행기** `python/closed_loop.py`는 `city_batch.py plan`의 실행마다 정책 하나씩(`<기준>__<정책>`), 교사(`teacher`, 같은 것을 한 번 더 `teacher_b`)를 먼저, 나머지를 그다음에 돌립니다. `summary`가 정책별 표, 띠별 표, 교사와의 짝 비교를 `summary.md`·`summary.json`에 씁니다. 목적지가 있는 경로에서는 `arrived`만 완주로 셉니다. 목적지가 없는 회전 경로에서는 `lane_end`와 `left_strip`도 완주입니다. 예전 보고서에는 목적지 전의 `lane_end`도 완주에 포함되어 있습니다. 교착 종료는 `standing`·`stuck`이고 제한시간 종료(`timeout`)와 주행 중 교착 사건은 별개입니다. `episode.jsonl`(0.2 s)에서 세로 저크, 가로 가속(v × 요 각속도), 가로 저크의 p95와 적용 조향 변화량을 잽니다. [56](../../docs/learning/56_interactive_policy.md)의 직접 제어 실험은 `policy_scenes.jsonl.gz`에서 실제 가속 요청 변화, 같은 시각의 계획 위치 차이, 풀이 지연도 함께 잽니다.
 
 ```powershell
 # 학습 자료(규칙 교사, C7 v2)와 망
@@ -869,7 +885,7 @@ pixi run python apps/sim/python/closed_loop.py summary --out apps/sim/out/s91-ev
 
 - 정책의 Python은 기본이 `apps/learn/.venv-cuda`이고 `-E`로 띄웁니다. pixi 환경의 `PYTHONPATH`(Python 3.14의 numpy)를 물려받으면 numpy를 읽지 못합니다.
 - 작업 트리에서 돌릴 때는 `apps/sim/out`의 지도·provider 폴더와 `research/tools/dotnet10`이 있어야 하고(본 트리의 것을 junction으로 이어 씀), `run --python`에 본 트리의 `.venv-cuda` Python을 줍니다.
-- `plan --lanes first`(기본)는 출발 차로가 여럿인 띠(dijon, koln)에서 `--start`를 주지 않아 "No lane at the start position"으로 끝납니다. 그 띠까지 넣으려면 `--lanes all`입니다.
+- `plan --lanes first`(기본)는 출발 차로가 여럿이면 `--lanes all`의 첫 차로와 같은 `--start`를 줍니다. 이전 계획 파일에서 이 인자가 빠져 "No lane at the start position"이 난 경우에는 계획을 다시 만듭니다.
 
 ### 하네스 점검 (2026-12-08, `apps/sim/out/s91-check`, 망 없이)
 
@@ -1177,6 +1193,11 @@ $py apps/sim/python/closed_loop_failures.py events --out $O/<폴더> --policy mp
 - **provider 시작**: 가장 큰 단일 비용이던 provider 시작(지도 읽기)은 provider의 정의 캐시와 지도 미리 열기로 줄었습니다(bridge/map_lane_provider/README.md "시작 시간과 정의 캐시"). 캐시는 provider DLL 옆에 생기고 빌드마다 첫 실행에서 다시 만들어지므로, 비교 배치 전에 새 provider로 한 번 띄워 두면 첫 실행들이 느려지지 않습니다.
 - **상주 provider**(`closed_loop.py run --resident-provider`): 작업 칸마다 provider 하나(`--serve`)를 띄워 두고, 그 칸의 실행은 `sim_city --provider-pipe <이름>`으로 그 provider에 붙습니다. archive·정의는 남고 지도는 매번 새로 시작한 상태에서 엽니다. 칸마다 로그는 `<out>/provider-slot<n>.log`, 실행마다 provider 로그는 전처럼 `work/provider.log`입니다. `--serve`가 있는 provider 빌드가 필요합니다(`provider-12bd984`에는 없음).
   - ✔ 같은 provider 빌드로 실행마다 띄운 것과 상주시킨 것: 아래 14개 실행에서 End 줄, `metrics.json`(시간 칸 빼고), `episode.jsonl`, `decisions.jsonl`, 정책 장면이 모두 같았습니다. 14개 실행에 World는 칸마다 한 번(3번)만 만들어졌습니다.
+- **상주 MPPI**는 Windows에서 `closed_loop.py run --resident-mppi --jobs 1 --exe apps/sim/build-resident/sim_city.exe`로 켭니다. 변경한 Python과 `pipe:`를 지원하는 새 실행 파일을 같이 씁니다. 이 옵션을 생략하면 주행마다 독립 프로세스를 실행합니다. 기본 상주 지도 제공자와 별개입니다.
+  - 작업 슬롯 하나가 MPPI 프로세스 하나를 유지합니다. 같은 인수와 장면 저장 조건을 우선 실행합니다. 컴파일 결과와 모델은 남기고 난수 시드, 이전 궤적, 요청, 기록과 시간 집계는 주행마다 초기화합니다. 같은 경로의 체크포인트는 배치 도중 교체하지 마세요. 결과 폴더에는 한 드라이버만 씁니다. 주행별 `policy.log`와 슬롯별 `mppi-slot0.log`에서 확인할 수 있습니다.
+  - 비교하는 두 방식에서 입력과 가중치, 컴파일 캐시를 같게 유지합니다. GPU 커널을 다시 컴파일한 경우 같은 시드에서도 나중에 궤적이 달라질 수 있습니다. `--dump`로 실제 응답과 상태를 비교합니다. 이 PC의 실험 빌드 방법과 측정 범위는 [56](../../docs/learning/56_interactive_policy.md#재현)에 있습니다.
+- **전체 지도 교통**은 별도 빌드에서 `-DETS2_SIM_TRAFFIC_INDEX=ON`으로 주변 차량 검색 범위를 줄입니다. 수백 대가 달리는 13일 지도에서 검증한 `apps/sim/build-dense`를 사용합니다. 작은 지도나 교통 범위를 좁힌 실행은 효과가 작아 기본값을 끈 `build-resident`를 씁니다. 지도 범위와 교통량 설정은 두 빌드에서 동일하게 유지할 수 있습니다.
+- **C2 수집**에서 `traj.options collect --visit`는 방문 주행과 첫 행동 및 후속 요청이 같은 경우에만 결과를 재사용합니다. 감속을 추가한 후보는 매번 따로 전개합니다. `ETS2_SIM_ACC_AVX2`는 ACC만 선택해 빌드합니다. `ETS2_SIM_ACC_LIBRARY`로 같은 생성 코드와 ABI로 만든 라이브러리를 연결할 수 있습니다.
 - **배치 쪽 작은 낭비**: `run`은 실행 파일이 `<저장소>/apps/sim/<빌드 폴더>/`에 있으면 그 저장소의 커밋과 추적 파일 변경 여부를 배치에서 한 번 읽어 `--commit`, `--commit-dirty`로 넘깁니다(그 밖의 실행 파일은 전처럼 `sim_city`가 `git`을 부름). 끝난 실행의 `episode.jsonl` gzip은 스레드 둘에서 하고, `run_times.jsonl`의 줄은 gzip이 끝나면 씁니다.
 - **같은 결과로 줄인 것**(`sim_city`): AI 교통 한 단계의 할당과 삼각함수 반복(`overlap`, `corridor`, 점유표), 트레일러의 그래프 밖 측정(`Graph::nearest_edge`: `near()`의 최솟값과 비트까지 같음, 시험 `CityGraphNearestEdge`).
 - ✔ **동일성 확인**(2026-12-09): `s94f-eval/base-89.json`의 교사 12개(고속도로 출구, koln, dijon 둘, de-city, drive5·drive3 시내, 회전교차로, town, de-start, road1·road2; 시드 8·9)와 `f-100k` 정책 2개(`--dump`)를 3개씩 돌려 실행마다 비교했습니다. 같은 빌드를 두 번 돌리면 `counts.planner_lane_loads`(차로 파일을 시각으로 다시 읽은 횟수)만 2 차이가 나서 비교에서 뺐습니다. 시작 커밋 빌드와 바꾼 빌드(교통·측정·배치 변경)는 14개 모두 같았습니다.

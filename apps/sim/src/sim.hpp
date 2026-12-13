@@ -16,6 +16,7 @@
 //             (config/behavior.xml) as the baseline, or a policy's lane change intent fed to the
 //             same lane change state machine, whose turn signal the executor follows (command mode)
 // Control runs at 50 Hz, the planner at 10 Hz, decisions every decision_dt_s (1 s).
+#include "control/acc_leads.hpp"
 #include "control/acc_mpc.hpp"
 #include "control/defaults.hpp"
 #include "control/lane_change_request.hpp"
@@ -43,6 +44,10 @@ namespace sim {
 // chooses keep once the truck moves over.
 const char* action_name(int action);
 
+// Discretionary choice on idle ticks. Both simulators supply their own
+// admissible directions and pass the choice through the lane-change FSM.
+int mobil_choice(const planning::World& w,bool left,bool right,double time_gap,double front_m,double back);
+
 // Domain randomization: when enabled, reset() draws these per episode
 // from the seed (randomized() below) over the scenario's own values. Off by default: today's
 // behaviour. Each pair is a uniform range [min, max].
@@ -64,6 +69,12 @@ struct Scenario {
     int lanes=3;bool curves=true;double road_length_m=30000;
     bool traffic=true;Traffic::Params traffic_params;
     int ego_lane=0;double ego_start_s=600,ego_speed_kmh=80;
+    // Optional observed leader at reset. Gap is bumper to bumper, irrespective of vehicle type.
+    double lead_gap_m=-1,lead_speed_mps=0,lead_length_m=0;
+    Traffic::Follower follower;
+    bool lead_trailer=false;
+    int lead_side=0;   // -1 left, 0 followed, 1 right. Measured relative to the initial lane.
+    std::vector<double> lead_trace_mps;  // Simulator only: the same lead at +0.5, +1.0, ... s.
     // The road's speed limit for the truck (0: none) and drive_speed's ceiling over it
     // (speed_limit_tolerance, speed_limit_margin_mps): the set speed stays at or
     // below min(set_speed_max_kmh, limit x (1 + tolerance) - margin). The traffic's desired speeds
@@ -74,6 +85,7 @@ struct Scenario {
     double episode_s=600,decision_dt_s=1.0;
     // Action set "lane": actions 3-6 always masked off.
     bool lane_only=false;
+    bool check_lane_entries=false;  // Optional forecast for tactical requests outside the tree.
     // The traffic the World holds (the game's GT range), along the road from the truck.
     double objects_back_m=150,objects_front_m=250;
     // Reward: progress_weight x the distance along the followed lane's centre in the decision over
@@ -113,10 +125,13 @@ struct EgoGeometry {
 struct Metrics {
     double time_s=0,distance_m=0,min_ttc_s=INFINITY,reward=0;
     int lane_changes_started=0,lane_changes_done=0,lane_changes_interrupted=0;
+    double last_start_s=-1,last_start_m=-1,last_done_s=-1,last_done_m=-1;
     int collisions=0,offroad=0;
     double out_of_right_s=0;   // time with the followed lane not the rightmost
     double keep_right_s=0;     // the part of it the keep-right term charged
     double signal_idle_s=0;    // time with the turn signal on and no lane change moving over
+    double follower_braking_mps=0,peak_follower_braking_mps2=0,accel_variation_mps2=0;
+    double traffic_delay_s=0,traffic_vehicle_s=0;
     int setting_actions=0;     // speed and time gap actions taken
     long long decisions=0,control_steps=0,planner_ticks=0;
     double mean_speed() const {return time_s>0?distance_m/time_s:0;}
@@ -141,7 +156,8 @@ public:
     void reset(uint64_t seed,const Scenario& scenario);
     // One decision: the action (External; ignored by the behavior tree), then decision_dt_s of
     // control. A masked action is still passed on: the executor refuses or waits as in the game.
-    StepResult step(int action);
+    // An optional temporary target until the merge starts. The driver's setting stays intact.
+    StepResult step(int action,double cruise_cap_mps=INFINITY,double accel_cap_mps2=INFINITY);
     const std::vector<float>& observation() const {return obs_;}
     const std::array<uint8_t,ActionCount>& mask() const {return mask_;}
     const Metrics& metrics() const {return metrics_;}
@@ -173,7 +189,7 @@ public:
 
     // Below: for tests and tools.
     void apply(int action);                    // the action alone, no stepping
-    void control_step();                       // one 50 Hz frame (the planner every 5th)
+    void control_step(double cruise_cap_mps=INFINITY,double accel_cap_mps2=INFINITY);  // one 50 Hz frame (the planner every 5th)
     double time() const {return t_;}
     Traffic& traffic() {return traffic_;}
     const Road& road() const {return *road_;}
@@ -207,6 +223,7 @@ private:
     struct Tree;std::unique_ptr<Tree> tree_;
     std::vector<std::string> stubbed_;
     std::unique_ptr<AccMpc> acc_;
+    acc_leads::HoldRelease release_;
     LeadTracker tracker_;LeadTracker::Lead lead_;
     LaneChangeRequest lane_change_;
     std::optional<LaneMerge> merge_;

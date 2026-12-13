@@ -19,6 +19,82 @@ TRACE = 30 if SLOW else 10
 
 
 class WrapperTest(unittest.TestCase):
+    def test_measured_adjacent_lead_is_not_a_current_lane_leader(self):
+        env = ets2sim.Ets2SimEnv(scenario=3, curves=0, lanes=2, ego_lane=1,
+                                 lead_side=1, lead_gap_m=25, lead_speed_mps=15, lead_length_m=5)
+        self.addCleanup(env.close)
+        obs, _ = env.reset(21)
+        self.assertFalse(obs[24])  # ACC's current lane
+        self.assertTrue(obs[88])   # Nearest car in the right lane
+        self.assertAlmostEqual(obs[0]*25. + obs[90]*10., 15., places=4)
+
+    def test_recorded_follower_starts_at_the_trailer_and_reacts_to_braking(self):
+        env = ets2sim.Ets2SimEnv(scenario=3, lanes=1, curves=0, ego_speed_kmh=72)
+        self.addCleanup(env.close)
+        rear = .478 + 13.6 - 1.2  # bumper behind the C2 pose
+        state = dict(follower_gap_m=15., follower_speed_mps=22., follower_length_m=4.6)
+        obs, _ = env.reset(10, state)
+        self.assertAlmostEqual(-obs[44]*100 - obs[46]*10 - rear, 15., places=4)
+        self.assertAlmostEqual(obs[0]*25 + obs[45]*10, 22., places=4)
+        coast, *_ = env.step(0)
+        env.reset(10, state)
+        brake, *_ = env.step(0, accel_cap_mps2=-2.)
+        self.assertLess(brake[0]*25 + brake[45]*10, coast[0]*25 + coast[45]*10)
+        empty, _ = env.reset(10, dict(follower_gap_m=-1))
+        self.assertFalse(empty[43])
+
+    def test_preparation_acceleration_distinguishes_brakes_and_releases_on_merge(self):
+        env = ets2sim.Ets2SimEnv(scenario=3, curves=0, action_set="lane")
+        self.addCleanup(env.close)
+
+        def speeds(limit):
+            env.reset(11)
+            for _ in range(3):
+                obs, *_ = env.step(1, accel_cap_mps2=limit)
+            return obs[0]
+        self.assertLess(speeds(-2.), speeds(-.75))
+
+        def while_merging(limit):
+            env.reset(11)
+            for _ in range(4):
+                _, _, _, _, info = env.step(1)
+            self.assertEqual(info["metrics"]["lane_changes_started"], 1)
+            obs, *_ = env.step(1, accel_cap_mps2=limit)
+            return obs[0]
+        self.assertEqual(while_merging(None), while_merging(-2.))
+
+    def test_measured_lead_speed_is_hidden_until_motion_and_scoped_to_one_reset(self):
+        env = ets2sim.Ets2SimEnv(scenario=3, traffic=0, lanes=1, curves=0, ego_speed_kmh=20,
+                                 lead_gap_m=50, lead_speed_mps=10, lead_length_m=4.5)
+        self.addCleanup(env.close)
+        start, initial = env.reset(7)
+        for options, expected in (({"lead_trace_mps": [9., 8.]}, 8.),
+                                  ({"lead_trace_mps": [10.5, 11.]}, 11.), ({}, 10.)):
+            obs, info = env.reset(7, options)
+            np.testing.assert_array_equal(obs, start)
+            np.testing.assert_array_equal(info["action_mask"], initial["action_mask"])
+            obs, *_ = env.step(0)
+            # C2 gives ego speed and the nearest leader's relative speed.
+            self.assertAlmostEqual(obs[0] * 25 + obs[30] * 10, expected, places=4)
+
+    def test_cruise_cap_while_signalling_expires_at_the_next_decision(self):
+        env = ets2sim.Ets2SimEnv(scenario=3, curves=0, action_set="lane")
+        self.addCleanup(env.close)
+
+        def speeds(caps):
+            start, _ = env.reset(11)
+            result = []
+            for cap in caps:
+                obs, *_ = env.step(1, cruise_cap_mps=cap)
+                self.assertTrue(obs[10])  # Still signalling for the left lane.
+                self.assertEqual(obs[1], start[1])  # No change to the driver's set speed.
+                result.append(obs[0])
+            return result
+
+        restricted = speeds((17., None))
+        self.assertLess(restricted[0], speeds((None, None))[0])
+        self.assertGreater(restricted[1], speeds((17., 17.))[1])
+
     def test_random_masked_decisions(self):
         env = ets2sim.Ets2SimEnv(scenario=0)
         rng = np.random.default_rng(5)

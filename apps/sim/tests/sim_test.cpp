@@ -71,6 +71,65 @@ void IdmFollowsAtItsTimeGap() {
     CHECK(gap/car.v>=car.idm.T);
 }
 
+// A leader measured to the back of a trailer, and the incremental speed loss
+// of a car behind the ego. A queue already forcing it to brake is not our loss.
+void FollowingEffects() {
+    sim::Sim env;
+    auto s=empty_road(1);
+    s.lead_gap_m=37;s.lead_speed_mps=15;s.lead_trailer=true;s.lead_length_m=13;
+    env.reset(2,s);
+    const auto& leader=env.traffic().agents.front();
+    CHECK_NEAR(leader.s-leader.length-env.ego().front_s,37,1e-8);
+    CHECK_NEAR(leader.v,15,1e-8);
+    // At an explicit start the lead leaves the stopped truck. HOLD must
+    // release, then the low-speed pedals must carry it into cruise.
+    s.ego_speed_kmh=.036;
+    env.reset(2,s);
+    run_seconds(env,12);
+    CHECK(env.ego().v>2.);
+    // Initial traffic behind a slow truck must be able to follow it.
+    // Conditioning the speed should not change the paired traffic draw.
+    sim::Traffic raw,fit;
+    sim::Road road({1,8000,false,0});
+    sim::Traffic::Params params;params.truck_share=0;params.density_per_km_lane=20;
+    sim::Agent slow;slow.s=1000;slow.d=slow.d_rear=sim::Road::center(0);slow.v=1;
+    raw.reset(&road,params,1);raw.fill(slow);
+    params.fit_followers=true;
+    fit.reset(&road,params,1);fit.fill(slow);
+    CHECK(raw.agents.size()==fit.agents.size());
+    bool limited=false;
+    const auto* ahead=&slow;
+    for(size_t i=0;i<fit.agents.size() && i<raw.agents.size();++i) {
+        const auto& a=fit.agents[i];
+        CHECK(a.s==raw.agents[i].s);
+        if(a.s>slow.s) continue;
+        const double gap=ahead->s-ahead->length-a.s;
+        CHECK(sim::idm_accel(a.idm,a.v,gap,ahead->v)>=-a.idm.a-1e-9);
+        limited|=a.v<raw.agents[i].v;
+        ahead=&a;
+    }
+    CHECK(limited);
+    const auto step=[](bool queue) {
+        sim::Road road({1,8000,false,0});
+        sim::Traffic traffic;sim::Traffic::Params p;p.spawn=false;
+        traffic.reset(&road,p,3);
+        traffic.add(0,800,20,25,false).at_reset=true;
+        sim::Agent ego;ego.ego=true;ego.s=820;ego.length=15;ego.v=10;
+        ego.d=ego.d_rear=sim::Road::center(0);
+        if(queue) traffic.add(0,825,0,1,false,4.5);
+        const auto cost=traffic.step(.02,&ego);
+        // Only the original car counts. The second car changes the first
+        // car's speed but its own delay does not belong to the paired group.
+        CHECK_NEAR(cost.vehicle_s,.02,1e-10);
+        CHECK_NEAR(cost.delay_s,.02*(1-traffic.agents.front().v/25.),1e-10);
+        return cost;
+    };
+    const auto free=step(false),queued=step(true);
+    CHECK(free.peak_mps2>0);
+    CHECK_NEAR(free.speed_loss_mps,free.peak_mps2*.02,1e-10);
+    CHECK(queued.speed_loss_mps==0);
+}
+
 // Two lanes: the car changes left (MOBIL), passes the truck and later keeps right again.
 void MobilPassesASlowTruck() {
     sim::Road road({2,8000,false,0});
@@ -422,16 +481,21 @@ void DomainRandomization() {
     sim::Sim env;env.reset(5,base);
     for(int k=0;k<30 && !env.done();++k) env.step(sim::Keep);
     CHECK(env.metrics().collisions==0);
-    // From 60 to 85 km/h on an empty road: 40 t is slower than no mass limit.
-    const auto accelerate=[](double mass) {
-        auto s=empty_road(3,0,60);s.set_speed_kmh=85;s.ego_mass_kg=mass;
+    // Compare the 40 t truck's kinetic energy gain to the work available
+    // from the engine. The uncapped run must demand more than this budget.
+    auto road=empty_road(3,0,60);road.set_speed_kmh=85;
+    constexpr double mass=40000,seconds=15;
+    const auto accelerate=[&](double kg) {
+        auto s=road;s.ego_mass_kg=kg;
         sim::Sim e;e.reset(1,s);
-        run_seconds(e,15);
-        return e.ego().v*3.6;
+        run_seconds(e,seconds);
+        return e.ego().v;
     };
-    const double light=accelerate(0),heavy=accelerate(40000);
-    std::printf("after 15 s from 60 km/h: no mass limit %.1f km/h, 40 t %.1f km/h\n",light,heavy);
-    CHECK(heavy<light-3);
+    const double light=accelerate(0),heavy=accelerate(mass),start=road.ego_speed_kmh/3.6;
+    const double available=seconds*road.ego_power_w;
+    std::printf("after 15 s from 60 km/h: no mass limit %.2f km/h, 40 t %.2f km/h\n",light*3.6,heavy*3.6);
+    CHECK(heavy>start && .5*mass*(heavy*heavy-start*start)<=available);
+    CHECK(.5*mass*(light*light-start*start)>available);
 }
 
 // Contract C2's observation, index by index, for a hand-built scene on a straight 3-lane road:
@@ -610,6 +674,7 @@ void MaskRule() {
 
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
+        {"FollowingEffects",FollowingEffects},
         {"Determinism",Determinism},{"IdmFollowsAtItsTimeGap",IdmFollowsAtItsTimeGap},{"MobilPassesASlowTruck",MobilPassesASlowTruck},
         {"AccFollowsAtTheTimeGap",AccFollowsAtTheTimeGap},{"AccFollowsASemiToItsTrailer",AccFollowsASemiToItsTrailer},
         {"ChangeLeftExecutes",ChangeLeftExecutes},{"ChangeLeftRefusedBesideAVehicle",ChangeLeftRefusedBesideAVehicle},

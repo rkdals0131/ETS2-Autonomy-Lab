@@ -3,7 +3,7 @@
 //            --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
 //            [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
-//            [--no-samples] [--no-goal] [--ai-speed 50] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
+//            [--no-samples] [--no-goal] [--ai-speed 50|map] [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
 //            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
@@ -27,7 +27,7 @@
 //             s47: as an AI vehicle)] [--ai-ego-far-m 5] [--ai-ego-accel 0.7] [--ai-ego-margin-s 2] [--ai-move-aside 1 (0: no move
 //             aside for an oncoming truck)] [--ai-stop-short 1 (an AI hold stops short of the truck's path ahead; 0 at
 //             its stop line)] [--ai-ego-force 1 (0: an AI waiting for the truck never gives up, as the game)]
-//            [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
+//            [--ai-merge-headway-s 3] [--ai-ego-path-m 60] [--ai-short-decel 3] [--ai-short-clear 0.5] [--ai-short-parallel-deg 25] [--ai-short-pass 0] (city_traffic.hpp TrafficParams, README "AI 규칙" 9 and 10)
 //            [--traj-policy "<command line>" (an external trajectory drives the truck, CityConfig::traj_policy)] [--traj-no-lever]
 //            [--direct-control (the answers' controls drive the truck, CityConfig::direct_control)]
 // Writes <out>/metrics.json, episode.jsonl (for python/city_render.py), decisions.jsonl, samples.jsonl (contract
@@ -61,7 +61,7 @@ int main(int argc,char** argv) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
             static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
-                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--direct-control"};
+                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--direct-control","--lane-policy","--lane-mobil","--lane-mppi-lever","--check-lane-entries","--prepare-speed","--prepare-ahead"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
             if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
@@ -94,7 +94,16 @@ int main(int argc,char** argv) {
         cfg.traffic_params.density_per_km=std::stod(get("--density","10"));
         cfg.traffic_params.spawn_per_hour_route=std::stod(get("--spawn-route","420"));
         cfg.traffic_params.spawn_per_hour_branch=std::stod(get("--spawn-branch","180"));
-        cfg.traffic_params.speed_limit_kmh=std::stod(get("--ai-speed","50"));
+        if(opt.count("--traffic-window")) {
+            const auto r=numbers(opt["--traffic-window"]);
+            if(r.size()!=2 || !(r[0]>cfg.traffic_params.spawn_clear_m && r[1]>=r[0] && std::isfinite(r[1])))
+                throw std::runtime_error("--traffic-window requires spawn_clear_m < entry_m <= exit_m");
+            cfg.traffic_params.entry_radius_m=r[0];
+            cfg.traffic_params.exit_radius_m=r[1];
+        }
+        const auto ai_speed=get("--ai-speed","50");
+        if(ai_speed=="map") cfg.traffic_params.road_speed=true;
+        else cfg.traffic_params.speed_limit_kmh=std::stod(ai_speed);
         cfg.log_radius_m=std::stod(get("--log-radius","160"));
         cfg.virtual_lead_range_m=std::stod(get("--virtual-lead-range","0"));
         cfg.yield_intent=get("--yield-intent","off");cfg.intent_match=get("--intent-match","auto");cfg.intent_uid=!opt.count("--intent-no-uid");
@@ -116,6 +125,8 @@ int main(int argc,char** argv) {
             tp.ego_shift=std::stoi(get("--ai-move-aside",tp.ego_shift?"1":"0"))!=0;
             tp.stop_short=std::stoi(get("--ai-stop-short",tp.stop_short?"1":"0"))!=0;
             tp.ego_force=std::stoi(get("--ai-ego-force",tp.ego_force?"1":"0"))!=0;
+            tp.merge_headway_s=std::stod(get("--ai-merge-headway-s",std::to_string(tp.merge_headway_s)));
+            if(!(std::isfinite(tp.merge_headway_s) && tp.merge_headway_s>=0)) throw std::runtime_error("invalid --ai-merge-headway-s");
             tp.ego_path_m=std::stod(get("--ai-ego-path-m",std::to_string(tp.ego_path_m)));
             tp.short_decel_mps2=std::stod(get("--ai-short-decel",std::to_string(tp.short_decel_mps2)));
             tp.short_clear_m=std::stod(get("--ai-short-clear",std::to_string(tp.short_clear_m)));
@@ -137,6 +148,15 @@ int main(int argc,char** argv) {
         cfg.map_name=get("--map-name");cfg.commit=get("--commit");cfg.commit_dirty=get("--commit-dirty","0")=="1";
         cfg.provider_pipe=get("--provider-pipe");
         cfg.traj_policy=get("--traj-policy");cfg.traj_lever=!opt.count("--traj-no-lever");cfg.direct_control=opt.count("--direct-control")>0;
+        if(opt.count("--lane-policy") && opt.count("--lane-mobil")) throw std::runtime_error("choose one lane policy");
+        if(opt.count("--lane-policy")) cfg.lane_policy=city::LanePolicy::External;
+        if(opt.count("--lane-mobil")) cfg.lane_policy=city::LanePolicy::Mobil;
+        cfg.lane_mppi_lever=opt.count("--lane-mppi-lever")!=0;
+        cfg.check_lane_entries=opt.count("--check-lane-entries")!=0;
+        cfg.prepare_ahead=opt.count("--prepare-ahead")!=0;
+        cfg.prepare_speed=cfg.prepare_ahead || opt.count("--prepare-speed")!=0;
+        if(cfg.lane_policy!=city::LanePolicy::Tree && (cfg.traj_policy.empty() || !cfg.traj_lever || cfg.lateral!="drive"))
+            throw std::runtime_error("a lane policy requires a trajectory worker and the drive lane-change executor");
         // The provider runs as a child process: absolute paths.
         for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
             if(!path->empty()) *path=std::filesystem::absolute(*path).string();

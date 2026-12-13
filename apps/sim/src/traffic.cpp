@@ -2,20 +2,31 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace sim {
 
-double idm_accel(const IdmParams& p,double v,double gap,double v_lead) {
-    const double free=1-std::pow(std::max(0.0,v)/p.v0,4);
+static double following_accel(const IdmParams& p,double v,double gap,double v_lead,double free) {
     if(!std::isfinite(gap)) return std::max(-9.0,p.a*free);
     const double desired=p.s0+std::max(0.0,v*p.T+v*(v-v_lead)/(2*std::sqrt(p.a*p.b)));
     const double ratio=desired/std::max(gap,.1);
     return std::max(-9.0,p.a*(free-ratio*ratio));
 }
 
+double idm_accel(const IdmParams& p,double v,double gap,double v_lead) {
+    return following_accel(p,v,gap,v_lead,1-std::pow(std::max(0.0,v)/p.v0,4));
+}
+
 void Traffic::reset(const Road* road,const Params& params,uint64_t seed) {
     road_=road;params_=params;rng_.seed(seed*0xD1B54A32D192ED03ull+3);
     agents.clear();next_id_=1;spawn_timer_=0;lane_changes=0;order_.clear();
+    replay_id_=0;replay_s_=0;speeds_.clear();
+}
+
+void Traffic::replay_lead(const Agent& lead,const std::vector<double>& future_mps) {
+    replay_id_=lead.id;replay_s_=0;
+    speeds_.assign(1,lead.v);
+    speeds_.insert(speeds_.end(),future_mps.begin(),future_mps.end());
 }
 
 uint32_t Traffic::occupied(const Agent& a) const {
@@ -57,10 +68,16 @@ void Traffic::make_vehicle(Agent& a,bool semi,double length,double trailer_lengt
     a.mobil_timer=std::uniform_real_distribution<double>(0,1)(rng_);
 }
 
+void Traffic::enter(Agent& a) {
+    // Keep fill's draws and vehicle poses paired across response models.
+    a.idm.T*=params_.headway_scale;
+    agents.push_back(a);
+}
+
 Agent& Traffic::add(int lane,double s,double v,double v0,bool semi,double length,double trailer_length) {
     Agent a;make_vehicle(a,semi,length,trailer_length);
     a.lane=lane;a.s=s;a.d=a.d_rear=Road::center(lane);a.v=v;a.idm.v0=std::max(1.0,v0);
-    agents.push_back(a);
+    enter(a);
     return agents.back();
 }
 
@@ -68,10 +85,50 @@ namespace {
 double draw_v0(std::mt19937_64& rng,const double* kmh) {return std::uniform_real_distribution<double>(kmh[0],kmh[1])(rng)/3.6;}
 }
 
+// Solve IDM's dynamic gap for the highest initial follower speed.
+static void fit_speed(Agent& car,double leader_rear,double leader_speed) {
+    const auto& p=car.idm;
+    const double kappa=2*std::sqrt(p.a*p.b);
+    const double q=kappa*p.T-leader_speed;
+    const double room=std::max(0.,leader_rear-car.s-p.s0);
+    car.v=std::min(car.v,.5*(std::sqrt(q*q+4*kappa*room)-q));
+}
+
+void Traffic::place_follower(const Agent& ego,const Follower& f) {
+    if(!(f.length_m>0 && f.speed_mps>=0 && std::isfinite(f.length_m+f.gap_m+f.speed_mps)))
+        throw std::runtime_error("invalid observed follower");
+    const double front=ego.s-ego.length-f.gap_m;
+    double rear=front-f.length_m,speed=f.speed_mps;
+    std::erase_if(agents,[&](const Agent& a) {
+        return a.lane==ego.lane && a.s<ego.s && a.s>rear-a.idm.s0;
+    });
+    if(params_.fit_followers) {
+        // fill inserted the remaining traffic from front to back. The
+        // observed speed stays measured, refit only the cars behind it.
+        for(auto& car:agents) if(car.lane==ego.lane && car.s<rear) {
+            fit_speed(car,rear,speed);
+            rear=car.s-car.length;speed=car.v;
+        }
+    }
+    const auto* range=f.heavy?params_.truck_v0_kmh:params_.car_v0_kmh;
+    const double v0=std::max(f.speed_mps,(range[0]+range[1])/(2*3.6));
+    // C7 contains the observed front box, without a tow link. Retain its
+    // length rather than inferring a second body from the heavy class.
+    auto& car=add(ego.lane,front,f.speed_mps,v0,false,f.length_m);
+    if(f.heavy) {
+        const double gap=std::uniform_real_distribution<double>(params_.truck_time_gap_s[0],params_.truck_time_gap_s[1])(rng_);
+        car.idm={v0,gap*params_.headway_scale,3,.6,1.5};
+        car.width=2.55;
+    }
+}
+
 void Traffic::fill(const Agent& ego) {
     const double from=ego.s-params_.bubble_back_m,to=ego.s+params_.bubble_front_m;
     const double mean=1000/std::max(.1,params_.density_per_km_lane);
+    const uint32_t occupied_lanes=occupied(ego);
     for(int k=0;k<road_->lanes();++k) {
+        const bool own=(occupied_lanes>>k)&1u;
+        double leader_rear=ego.s-ego.length,leader_speed=ego.v;
         double s=to;
         while(true) {
             const bool semi=std::bernoulli_distribution(params_.truck_share)(rng_) && !(road_->lanes()>=3 && k>params_.truck_max_lane);
@@ -82,10 +139,18 @@ void Traffic::fill(const Agent& ego) {
             s-=a.length+a.idm.s0+a.v*a.idm.T+std::exponential_distribution<double>(1/std::max(1.0,mean-a.length-a.v*a.idm.T))(rng_);
             if(s<from) break;
             // Clear of the ego: its lane from 25 m behind its rear to 40 m ahead, the others beside it.
-            const bool own=(occupied(ego)>>k)&1u;
             const double lo=ego.s-ego.length-(own?25:6),hi=ego.s+(own?40:6);
             if(s>lo && s-a.length<hi) {--next_id_;if(semi) --next_id_;continue;}
-            a.s=s;agents.push_back(a);
+            a.s=s;enter(a);
+            if(params_.fit_followers && own && s<=lo) {
+                // fill proceeds front to back. An observed slow truck can
+                // otherwise be struck before the first decision. Bound v
+                // by IDM's dynamic gap at the drawn position. Keep desired
+                // speeds, poses and the random stream paired with normal fill.
+                auto& car=agents.back();
+                fit_speed(car,leader_rear,leader_speed);
+                leader_rear=s-car.length;leader_speed=car.v;
+            }
         }
     }
 }
@@ -109,11 +174,12 @@ bool Traffic::spawn_one(int lane,const Agent& ego) {
             if(gap<o.idm.s0+o.v*o.idm.T+5) {next_id_-=semi?2:1;return false;}
         }
     }
-    agents.push_back(a);
+    enter(a);
     return true;
 }
 
-void Traffic::step(double dt,const Agent* ego) {
+Traffic::Effects Traffic::step(double dt,const Agent* ego) {
+    Effects effects;
     // Everyone by front s.
     order_.clear();
     for(const auto& a:agents) order_.push_back(&a);
@@ -123,9 +189,9 @@ void Traffic::step(double dt,const Agent* ego) {
     for(size_t i=0;i<order_.size();++i) occ[i]=occupied(*order_[i]);
     const auto index_of=[&](double s) {return size_t(std::lower_bound(order_.begin(),order_.end(),s,[](const Agent* a,double v){return a->s<v;})-order_.begin());};
     // The nearest vehicle with its front ahead of s (behind s) in any lane of mask, other than self.
-    const auto leader=[&](uint32_t mask,double s,const Agent* self)->const Agent* {
+    const auto leader=[&](uint32_t mask,double s,const Agent* self,const Agent* skip=nullptr)->const Agent* {
         for(size_t j=index_of(s);j<order_.size() && order_[j]->s<s+400;++j)
-            if(order_[j]!=self && order_[j]->s>s && (occ[j]&mask)) return order_[j];
+            if(order_[j]!=self && order_[j]!=skip && order_[j]->s>s && (occ[j]&mask)) return order_[j];
         return nullptr;
     };
     const auto follower=[&](uint32_t mask,double s,const Agent* self)->const Agent* {
@@ -133,11 +199,41 @@ void Traffic::step(double dt,const Agent* ego) {
             if(order_[j]!=self && (occ[j]&mask)) return order_[j];
         return nullptr;
     };
+    // The C7 lead can be just about to stop or to pull away. Interpolate
+    // its reference speed at the end of the step. After the last available
+    // sample IDM takes over with that speed as its desired speed.
+    double target=0;
+    if(replay_id_) {
+        const double end=.5*double(speeds_.size()-1);
+        if(replay_s_>=end) replay_id_=0;
+        else {
+            replay_s_=std::min(end,replay_s_+dt);
+            const double k=2*replay_s_;
+            const auto i=static_cast<size_t>(k);
+            target=i+1<speeds_.size()?speeds_[i]+(k-double(i))*(speeds_[i+1]-speeds_[i]):speeds_.back();
+        }
+    }
     const auto accel=[&](const Agent& c,const Agent* l) {
+        if(replay_id_ && c.id==replay_id_ && !c.ego) {
+            const double free=std::min(1.,(target-c.v)/(dt*c.idm.a));
+            return following_accel(c.idm,c.v,l?l->s-l->length-c.s:INFINITY,l?l->v:0,free);
+        }
         return l?idm_accel(c.idm,c.v,l->s-l->length-c.s,l->v):idm_accel(c.idm,c.v,INFINITY,0);
     };
     // IDM.
-    for(auto& c:agents) c.a=accel(c,leader(considered(c),c.s,&c));
+    for(auto& c:agents) {
+        if(replay_id_ && c.id==replay_id_) c.idm.v0=std::max(1.,target);
+        const auto mask=considered(c);
+        const auto* first=leader(mask,c.s,&c);
+        c.a=accel(c,first);
+        if(ego && first==ego && c.a<0) {
+            const double without=accel(c,leader(mask,c.s,&c,ego));
+            const auto decel=[&](double a) {return std::clamp(-a,0.,c.v/dt);};
+            const double extra=std::max(0.,decel(c.a)-decel(without));
+            effects.speed_loss_mps+=extra*dt;
+            effects.peak_mps2=std::max(effects.peak_mps2,extra);
+        }
+    }
     // MOBIL, about once a second per vehicle.
     const int lanes=road_->lanes();
     for(auto& c:agents) {
@@ -179,6 +275,10 @@ void Traffic::step(double dt,const Agent* ego) {
     // Motion.
     for(auto& c:agents) {
         c.v=std::max(0.0,c.v+c.a*dt);
+        if(c.at_reset) {
+            effects.delay_s+=dt*std::max(0.0,1-c.v/c.idm.v0);
+            effects.vehicle_s+=dt;
+        }
         if(c.target>=0) {
             c.change_t+=dt;
             const double u=std::min(1.0,c.change_t/c.change_duration),to=Road::center(c.target);
@@ -189,12 +289,12 @@ void Traffic::step(double dt,const Agent* ego) {
         c.d_rear=c.d;
         c.s+=c.v*dt/std::max(.5,1-road_->ref(c.s).curvature*c.d);
     }
-    if(!ego) return;
+    if(!ego) return effects;
     // The bubble: drop vehicles that left it, refill lanes short of the density at the edges.
     const double from=ego->s-params_.bubble_back_m-50,to=ego->s+params_.bubble_front_m+50;
     std::erase_if(agents,[&](const Agent& a){return a.s<from || a.s-a.length>to || a.s>road_->length()-50;});
     spawn_timer_-=dt;
-    if(!params_.spawn || spawn_timer_>0) return;
+    if(!params_.spawn || spawn_timer_>0) return effects;
     spawn_timer_=.5;
     const auto wanted=int(std::lround(params_.density_per_km_lane*(params_.bubble_back_m+params_.bubble_front_m)/1000));
     for(int k=0;k<lanes;++k) {
@@ -202,6 +302,7 @@ void Traffic::step(double dt,const Agent* ego) {
         for(const auto& a:agents) count+=a.lane==k;
         if(count<wanted) spawn_one(k,*ego);
     }
+    return effects;
 }
 
 void Traffic::objects(double s0,double s1,std::vector<TrafficObject>& out,std::vector<std::array<double,2>>* frenet) const {

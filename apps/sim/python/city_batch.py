@@ -70,8 +70,6 @@ def plan(args) -> list[dict]:
         if wanted and s["name"] not in wanted:
             continue
         starts = s.get("lane_starts") or [None]
-        if args.lanes == "first":
-            starts = starts[:1]
         routes = [("own", s["route"], [])]
         if args.turns == "all":
             routes += [(t["name"].split("-")[-1], t["route"], ["--no-goal"]) for t in s.get("turn_routes", [])
@@ -86,7 +84,7 @@ def plan(args) -> list[dict]:
                 # --traffic-per-route: each route its own traffic (seed 1000 x seed + route index), so a turn
                 # route does not repeat the own route's first part in the same traffic.
                 seed = base_seed * 1000 + ri if getattr(args, "traffic_per_route", False) else base_seed
-                for li, start in enumerate(starts):
+                for li, start in enumerate(starts[:1] if args.lanes == "first" else starts):
                     lane_tag = f"l{li}" if len(starts) > 1 else "l0"
                     run_args = base + ["--route", route, "--seed", str(seed), "--seconds", str(args.seconds)] + opts + extra.get(s["name"], [])
                     run_args += (getattr(args, "common_args", None) or "").split()   # every run's (e.g. --junction-paths --turn-conflicts)
@@ -181,17 +179,18 @@ REASON = re.compile(r"lane change (left|right) \(([^)]*)\)")
 
 def count_samples(path: Path) -> dict:
     c = collections.Counter()
-    for line in path.open(encoding="utf-8"):
-        c["samples"] += 1
-        m = LC_STATE.search(line)
-        state = m.group(2) if m else "none"
-        if state == "none":
-            continue
-        c["lane_change"] += 1
-        c[f"state:{state}"] += 1
-        d = DECISION.search(line)
-        r = REASON.search(d.group(1)) if d else None
-        c[f"reason:{r.group(2) if r else 'other'}"] += 1
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            c["samples"] += 1
+            m = LC_STATE.search(line)
+            state = m.group(2) if m else "none"
+            if state == "none":
+                continue
+            c["lane_change"] += 1
+            c[f"state:{state}"] += 1
+            d = DECISION.search(line)
+            r = REASON.search(d.group(1)) if d else None
+            c[f"reason:{r.group(2) if r else 'other'}"] += 1
     return dict(c)
 
 

@@ -43,7 +43,7 @@ void CityTraffic::reset(const Graph* graph,const Signals* signals,const TrafficP
      if(_dupenv_s(&value,&size,"ETS2_CITY_DEBUG")==0 && value) {sscanf_s(value,"%llu:%lf",&debug_id_,&debug_from_);free(value);}}
 #endif
     g_=graph;sig_=signals;p_=params;rng_.seed(seed*0xD1B54A32D192ED03ull+17);
-    vehicles.clear();next_id_=1;t_=0;steps_=0;
+    vehicles.clear();next_id_=1;t_=0;steps_=0;boundary_time_=-1;
     spawned=despawned=forced_goes=red_passes=ai_contacts=injected=injected_gone=0;contacts_.clear();contact_list.clear();
     ego_releases=short_stops=0;
     const auto& lanes=g_->lanes;
@@ -101,10 +101,12 @@ Vehicle CityTraffic::make_vehicle(int lane,double s) {
     if(r<p_.bus_share) {v.kind=2;v.length=between(p_.bus_length);v.width=2.5;}
     else if(r<p_.bus_share+p_.van_share) {v.kind=1;v.length=between(p_.van_length);v.width=2.1;}
     else {v.kind=0;v.length=between(p_.car_length);v.width=1.85;}
-    v.v0=p_.speed_limit_kmh/3.6*between(p_.v0_factor)*(v.kind==2?.9:1.0);
+    const double factor=between(p_.v0_factor),type=v.kind==2?.9:1.0;
+    v.v0=p_.speed_limit_kmh/3.6*factor*type;
+    if(p_.road_speed) v.road_factor=factor*type;
     v.idm={v.v0,v.kind==2?1.8:std::uniform_real_distribution<double>(1.0,1.6)(rng_),2.0,v.kind==2?1.0:1.5,2.0};
     v.plan={lane};v.s=s;
-    v.v=std::min(v.v0,double(curve_speed(lane,s)))*.8;
+    v.v=std::min(desired_speed(v,lane),curve_speed(lane,s))*.8;
     extend_plan(v);
     return v;
 }
@@ -129,6 +131,32 @@ void CityTraffic::extend_plan(Vehicle& v) {
         if(n<0) break;
         v.plan.push_back(n);ahead+=g_->lanes[size_t(n)].length;
     }
+}
+
+void CityTraffic::build_obstacles() {
+    obstacles_.clear();
+    by_x_.clear();
+    for(int i=0;i<int(vehicles.size());++i) {
+        const auto& v=vehicles[size_t(i)];const auto b=box(v);
+        obstacles_.push_back({b.x,b.y,b.z,b.yaw,v.length,v.width,v.v});
+    }
+#ifdef ETS2_SIM_TRAFFIC_INDEX
+    for(int i=0;i<int(vehicles.size());++i) by_x_.push_back(i);
+    std::sort(by_x_.begin(),by_x_.end(),[&](int a,int b){return obstacles_[size_t(a)].x<obstacles_[size_t(b)].x;});
+#endif
+}
+
+const std::vector<int>& CityTraffic::nearby(double x,double y,double radius) const {
+    nearby_.clear();
+    auto i=std::lower_bound(by_x_.begin(),by_x_.end(),-radius,[&](int k,double lo){return obstacles_[size_t(k)].x-x<lo;});
+    for(;i!=by_x_.end();++i) {
+        const auto& o=obstacles_[size_t(*i)];
+        if(o.x-x>radius) break;
+        if(std::abs(o.y-y)<=radius) nearby_.push_back(*i);
+    }
+    // Equal gaps keep the first vehicle. Contact reports also use vehicle order.
+    std::sort(nearby_.begin(),nearby_.end());
+    return nearby_;
 }
 
 void CityTraffic::build_occupancy(const std::vector<Mover>& ego) {
@@ -175,6 +203,10 @@ void CityTraffic::populate(const std::vector<Mover>& ego) {
         for(int k=0;k<n;++k) {
             const double s=std::uniform_real_distribution<double>(8,l.length)(rng_);
             const auto p=g_->at(lane,s);
+            if(p_.entry_radius_m>0 && !ego.empty() && !ego.front().boxes.empty()) {
+                const auto& b=ego.front().boxes.front();
+                if(std::hypot(p.x-b[0],p.y-b[1])>p_.entry_radius_m) continue;
+            }
             bool near_ego=false;
             for(const auto& e:ego_xy) if(std::hypot(p.x-e[0],p.y-e[1])<p_.keep_clear_m) near_ego=true;
             if(near_ego || !free_at(lane,s,6)) continue;
@@ -239,6 +271,15 @@ void CityTraffic::leader(const Vehicle& v,int self,double& gap,double& speed,int
 void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,int* source) const {
     constexpr double corridor_m=30,step=2;
     const auto front=g_->at(v.plan[0],v.s);
+    {
+        const double look=std::max(p_.ego_look_m,v.v*v.v/(2*2.0)+10);
+        double sp;bool predicted=false;const double d=ego_in_path(v,0,look,v.merge_ahead,sp,&predicted);
+        if(d<gap) {gap=std::max(.1,d);speed=sp;if(source) *source=predicted?3:2;}
+    }
+#ifdef ETS2_SIM_TRAFFIC_INDEX
+    const auto& close=nearby(front.x,front.y,corridor_m+10);
+    if(close.empty() || (close.size()==1 && close.front()==self)) return;
+#endif
     // The path ahead, sampled (the vehicle's shift in its lane included).
     auto& path=corridor_path_;
     path.clear();
@@ -252,16 +293,17 @@ void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,i
             path.push_back(p);
         }
     }
-    {
-        const double look=std::max(p_.ego_look_m,v.v*v.v/(2*2.0)+10);
-        double sp;bool predicted=false;const double d=ego_in_path(v,0,look,v.merge_ahead,sp,&predicted);
-        if(d<gap) {gap=std::max(.1,d);speed=sp;if(source) *source=predicted?3:2;}
-    }
     if(path.size()<2) return;
-    for(size_t k=0;k<obstacles_.size();++k) {
-        const auto& o=obstacles_[k];
-        if(o.mover==self) continue;
+#ifdef ETS2_SIM_TRAFFIC_INDEX
+    for(const int k:close) {
+#else
+    for(int k=0;k<int(obstacles_.size());++k) {
+#endif
+        if(k==self) continue;
+        const auto& o=obstacles_[size_t(k)];
+#ifndef ETS2_SIM_TRAFFIC_INDEX
         if(std::abs(o.x-front.x)>corridor_m+10 || std::abs(o.y-front.y)>corridor_m+10) continue;
+#endif
         if(std::isfinite(o.z) && std::abs(o.z-front.z)>p_.level_dz_m) continue;
         double best=1e9;size_t at=0;
         for(size_t i=0;i<path.size();++i) {const double d=std::hypot(o.x-path[i].x,o.y-path[i].y);if(d<best) {best=d;at=i;}}
@@ -289,7 +331,7 @@ double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swep
     for(const auto& r:ego_reach_) near|=r.r>0 && std::hypot(r.x-front.x,r.y-front.y)<r.r+to+5;
     if(!near) return INFINITY;
     // The vehicle's times at a point: front in, rear out (from a stop as a waiting vehicle starts).
-    const double launch=v.v<p_.stopped_mps?p_.launch_mps2:1.0,vmax=std::max(v.v,std::min(v.v0,8.0));
+    const double launch=v.v<p_.stopped_mps?p_.launch_mps2:1.0,vmax=std::max(v.v,std::min(desired_speed(v,v.plan.front()),8.0));
     // An ego queued behind this vehicle on its lanes follows it: its predicted boxes are its own business.
     std::vector<char> follows(ego_->size(),0);
     for(size_t k=0;k<ego_->size();++k) {
@@ -448,13 +490,23 @@ double CityTraffic::shift_for_ego(const Vehicle& v) const {
     return 0;
 }
 
+double CityTraffic::desired_speed(const Vehicle& v,int lane) const {
+    if(v.road_factor>0) {
+        const double speed=g_->lanes[size_t(lane)].speed_mps;
+        if(speed>0) return speed*v.road_factor;
+    }
+    return v.v0;
+}
+
 double CityTraffic::free_speed(const Vehicle& v) const {
-    double v0=v.v0;
+    double v0=desired_speed(v,v.plan.front());
     double base=-v.s;size_t idx=0;
     for(double d=0;d<=45;d+=5) {
         while(idx<v.plan.size() && base+g_->lanes[size_t(v.plan[idx])].length<d) {base+=g_->lanes[size_t(v.plan[idx])].length;++idx;}
         if(idx>=v.plan.size()) break;
-        const double vc=curve_speed(v.plan[idx],d-base);
+        // Reuse the curve braking preview for a slower road ahead.
+        double vc=curve_speed(v.plan[idx],d-base);
+        if(idx && v.road_factor>0) vc=std::min(vc,desired_speed(v,v.plan[idx]));
         v0=std::min(v0,std::sqrt(vc*vc+2*1.5*d));
     }
     return std::max(1.0,v0);
@@ -519,7 +571,7 @@ double CityTraffic::decide_stop(Vehicle& v,int self,const std::vector<Mover>& eg
     }
     // ---- Right of way.
     bool ego_not_coming=false;
-    const double vmax_in=std::min(v.v0,8.0);
+    const double vmax_in=std::min(desired_speed(v,v.plan.front()),8.0);
     const double t_self_launch=v.v<p_.stopped_mps?p_.launch_mps2:1.0;
     for(const int j:chain) {
         for(const int ci:g_->conflicts_of[size_t(j)]) {
@@ -607,6 +659,39 @@ yield:
     return short_of_ego(v,d_entry);
 }
 
+// Thin a spatial Poisson process to just the flow crossing a moving boundary. Back-projecting
+// a free vehicle by one decision tick includes cars overtaken by the truck, without inserting
+// another full population on every new road. The inner traffic still follows IDM and signals.
+void CityTraffic::boundary_flow(double t,const std::vector<Mover>& ego) {
+    const auto& b=ego.front().boxes.front();
+    const double dt=t-boundary_time_,x=b[0],y=b[1],r=p_.entry_radius_m;
+    if(boundary_time_>=0 && dt>0 && p_.density_per_km>0) {
+        bool occupied=false;
+        for(const auto& hit:g_->near(x,y,r)) {
+            const int lane=hit.lane;
+            const auto& l=g_->lanes[size_t(lane)];
+            if(l.junction || !ai_lane_[size_t(lane)] || l.length<=0) continue;
+            const double speed=p_.road_speed && l.speed_mps>0?l.speed_mps:p_.speed_limit_kmh/3.6;
+            const int draws=std::poisson_distribution<int>(p_.density_per_km*l.length/1000)(rng_);
+            for(int k=0;k<draws;++k) {
+                const double s=std::uniform_real_distribution<double>(0,l.length)(rng_);
+                const auto a=g_->at(lane,s);
+                const double d=std::hypot(a.x-x,a.y-y);
+                if(d>r || d<p_.spawn_clear_m) continue;
+                const double travel=dt*std::min(speed,curve_speed(lane,s));
+                if(std::hypot(a.x-travel*std::cos(a.yaw)-boundary_x_,
+                              a.y-travel*std::sin(a.yaw)-boundary_y_)<=r) continue;
+                if(!occupied) {build_occupancy(ego);occupied=true;}
+                auto v=make_vehicle(lane,s);
+                if(!free_at(lane,s,v.length+8) || !admit(v)) {--next_id_;continue;}
+                vehicles.push_back(std::move(v));++spawned;
+                occupied=false;
+            }
+        }
+    }
+    boundary_x_=x;boundary_y_=y;boundary_time_=t;
+}
+
 void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
     t_=t;++steps_;
     ego_=&ego;
@@ -634,11 +719,7 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
     }
 
     build_occupancy(ego);
-    obstacles_.clear();
-    for(int i=0;i<int(vehicles.size());++i) {
-        const auto& v=vehicles[size_t(i)];const auto b=box(v);
-        obstacles_.push_back({b.x,b.y,b.z,b.yaw,v.length,v.width,v.v,i});
-    }
+    build_obstacles();
     const bool decide=steps_%5==1;
     for(int i=0;i<int(vehicles.size());++i) {
         auto& v=vehicles[size_t(i)];
@@ -696,7 +777,13 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
     long long gone_injected=0;
     for(const auto& v:vehicles) if(v.plan.empty() && v.injected) ++gone_injected;
     const auto before=vehicles.size();
-    vehicles.erase(std::remove_if(vehicles.begin(),vehicles.end(),[](const Vehicle& v){return v.plan.empty();}),vehicles.end());
+    const auto* centre=p_.entry_radius_m>0 && !ego.empty() && !ego.front().boxes.empty()?&ego.front().boxes.front():nullptr;
+    vehicles.erase(std::remove_if(vehicles.begin(),vehicles.end(),[&](const Vehicle& v){
+        if(v.plan.empty()) return true;
+        if(!centre || !decide || v.injected) return false;
+        const auto a=g_->at(v.plan[0],v.s);
+        return std::hypot(a.x-(*centre)[0],a.y-(*centre)[1])>p_.exit_radius_m;
+    }),vehicles.end());
     despawned+=(long long)(before-vehicles.size())-gone_injected;injected_gone+=gone_injected;
     // Entries.
     if(p_.spawn) {
@@ -707,6 +794,7 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
             const int lane=g_->entries[e];
             // Not next to the ego (TrafficParams::spawn_clear_m).
             const auto& start=g_->lanes[size_t(lane)].points.front();
+            if(centre && std::hypot(start.x-(*centre)[0],start.y-(*centre)[1])>p_.entry_radius_m) continue;
             bool near_ego=false;
             for(const auto& m:ego) for(const auto& b:m.boxes) near_ego|=std::hypot(b[0]-start.x,b[1]-start.y)<p_.spawn_clear_m;
             if(near_ego) continue;
@@ -717,6 +805,7 @@ void CityTraffic::step(double dt,double t,const std::vector<Mover>& ego) {
             vehicles.push_back(std::move(v));++spawned;
         }
     }
+    if(centre && decide && p_.spawn) boundary_flow(t,ego);
     if(decide) count_contacts();
     ego_=nullptr;ego_reach_.clear();path_reach_.clear();
 }
@@ -751,6 +840,10 @@ Injection parse_injection(const std::string& text) {
             else if(k=="near") {const auto n=numbers(v);if(n.size()!=3) throw std::runtime_error("near needs x,y,m");in.near_x=n[0];in.near_y=n[1];in.near_m=n[2];}
             else if(k=="delay") in.delay_s=std::stod(v);
             else if(k=="speed") in.speed_kmh=std::stod(v);
+            else if(k=="initial") {
+                in.initial_kmh=std::stod(v);
+                if(!std::isfinite(in.initial_kmh) || in.initial_kmh<0) throw std::runtime_error("invalid initial speed");
+            }
             else if(k=="kind") {if(v=="car") in.kind=0;else if(v=="van") in.kind=1;else if(v=="bus") in.kind=2;else throw std::runtime_error("kind is car, van or bus");}
             else if(k=="length") in.length_m=std::stod(v);
             else if(k=="stand") in.standing=v=="1" || v=="true";
@@ -809,6 +902,9 @@ bool CityTraffic::inject(const Injection& spec,uint64_t id,const std::vector<Mov
         if(gap<6) return fail("no room");
         if(std::isfinite(gap) && !spec.standing) v.v=std::min(v.v,std::max(speed,(gap-6)/1.5));
     }
+    // For replay the first speed is measured. Leave curve and lead responses
+    // to the following decision, without changing the initial observation.
+    if(!spec.standing && std::isfinite(spec.initial_kmh)) v.v=spec.initial_kmh/3.6;
     const auto b=box(v);
     for(const auto& m:ego) for(const auto& e:m.boxes)
         if(overlap({b.x,b.y,b.yaw,v.length+2,v.width+1},{e[0],e[1],e[2],e[3],e[4]})) return fail("on the ego");
@@ -845,9 +941,18 @@ void CityTraffic::objects(double x,double y,double radius,std::vector<TrafficObj
 
 void CityTraffic::count_contacts() {
     std::vector<std::pair<uint64_t,uint64_t>> now;
+#ifdef ETS2_SIM_TRAFFIC_INDEX
+    // Vehicles have moved and some have entered or left since the corridor checks.
+    build_obstacles();
+    const auto& boxes=obstacles_;
+    for(size_t i=0;i<vehicles.size();++i) for(const int k:nearby(boxes[i].x,boxes[i].y,14)) {
+        const size_t j=size_t(k);
+        if(j<=i) continue;
+#else
     std::vector<Pose> boxes;boxes.reserve(vehicles.size());
     for(const auto& v:vehicles) boxes.push_back(box(v));
     for(size_t i=0;i<vehicles.size();++i) for(size_t j=i+1;j<vehicles.size();++j) {
+#endif
         if(std::hypot(boxes[i].x-boxes[j].x,boxes[i].y-boxes[j].y)>14) continue;
         if(std::abs(boxes[i].z-boxes[j].z)>p_.level_dz_m) continue;   // S47: an overpass
         const Box a{boxes[i].x,boxes[i].y,boxes[i].yaw,vehicles[i].length,vehicles[i].width};

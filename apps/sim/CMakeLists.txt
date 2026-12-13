@@ -24,13 +24,28 @@ set(BEHAVIOR_TREE ${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/config/behavior.xml)
 
 # The generated ACC MPC, compiled as ros2/src/ets2_autonomy/CMakeLists.txt does.
 set(ACC_GENERATED ${ETS2_STACK_ROOT}/apps/control/matlab/acc/generated)
-add_library(sim_acc_controller STATIC
-  ${ACC_GENERATED}/ACC_Controller.cpp ${ACC_GENERATED}/ACC_Controller_data.cpp ${ACC_GENERATED}/rtGetInf.cpp
-  ${ACC_GENERATED}/rtGetNaN.cpp ${ACC_GENERATED}/rt_nonfinite.cpp ${ACC_GENERATED}/coder_posix_time.c)
-target_include_directories(sim_acc_controller SYSTEM PUBLIC ${ACC_GENERATED})
-set_target_properties(sim_acc_controller PROPERTIES POSITION_INDEPENDENT_CODE ON)
-if(MSVC)
-  target_compile_options(sim_acc_controller PRIVATE /bigobj /W0)
+set(ETS2_SIM_ACC_LIBRARY "" CACHE FILEPATH "Optional sim_acc_controller archive built from the same ACC sources and ABI")
+if(ETS2_SIM_ACC_LIBRARY)
+  # Use clang-cl for just this generated library while the simulator stays on MSVC.
+  add_library(sim_acc_controller STATIC IMPORTED)
+  set_target_properties(sim_acc_controller PROPERTIES IMPORTED_LOCATION "${ETS2_SIM_ACC_LIBRARY}")
+  target_include_directories(sim_acc_controller SYSTEM INTERFACE ${ACC_GENERATED})
+else()
+  add_library(sim_acc_controller STATIC
+    ${ACC_GENERATED}/ACC_Controller.cpp ${ACC_GENERATED}/ACC_Controller_data.cpp ${ACC_GENERATED}/rtGetInf.cpp
+    ${ACC_GENERATED}/rtGetNaN.cpp ${ACC_GENERATED}/rt_nonfinite.cpp ${ACC_GENERATED}/coder_posix_time.c)
+  target_include_directories(sim_acc_controller SYSTEM PUBLIC ${ACC_GENERATED})
+  set_target_properties(sim_acc_controller PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  if(MSVC)
+    target_compile_options(sim_acc_controller PRIVATE /bigobj /W0)
+    option(ETS2_SIM_ACC_AVX2 "Build the simulator's ACC controller for x64 CPUs with AVX2" OFF)
+    if(ETS2_SIM_ACC_AVX2)
+      target_compile_options(sim_acc_controller PRIVATE /arch:AVX2 /fp:precise)
+      if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        target_compile_options(sim_acc_controller PRIVATE /clang:-ffp-contract=off)
+      endif()
+    endif()
+  endif()
 endif()
 
 # The stack's compiled functions (ros2/src/ets2_autonomy/core_sources.cmake of ETS2_STACK_ROOT); a stack tree
@@ -74,7 +89,7 @@ if(MSVC)
 endif()
 
 enable_testing()
-foreach(case Determinism IdmFollowsAtItsTimeGap MobilPassesASlowTruck AccFollowsAtTheTimeGap AccFollowsASemiToItsTrailer
+foreach(case Determinism IdmFollowsAtItsTimeGap FollowingEffects MobilPassesASlowTruck AccFollowsAtTheTimeGap AccFollowsASemiToItsTrailer
              ChangeLeftExecutes ChangeLeftRefusedBesideAVehicle ChangeLeftRefusedForATrailerAlone CollisionTerminates
              BaselineTenMinutes TeacherActionFromTree KeepRightReward IdmMobilKeepsRightAndPasses DomainRandomization
              ObservationLayout SustainedLaneChange MaskRule)
@@ -113,6 +128,10 @@ add_library(ets2sim_city STATIC src/city/graph.cpp src/city/signals.cpp src/city
 target_include_directories(ets2sim_city PUBLIC src)
 target_link_libraries(ets2sim_city PUBLIC ets2sim_core sim_lcc_controller)
 target_compile_definitions(ets2sim_city PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}" ETS2_REPO="${REPO}")
+option(ETS2_SIM_TRAFFIC_INDEX "Use the broad phase for high vehicle counts in city simulations" OFF)
+if(ETS2_SIM_TRAFFIC_INDEX)
+  target_compile_definitions(ets2sim_city PRIVATE ETS2_SIM_TRAFFIC_INDEX)
+endif()
 add_executable(sim_city src/city/city_main.cpp)
 target_link_libraries(sim_city PRIVATE ets2sim_city)
 add_executable(city_test tests/city_test.cpp)
@@ -128,14 +147,15 @@ if(MSVC)
   endforeach()
 endif()
 foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityEgoStopsAtRedLight
-             CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
+             CityLongDriveUpdates CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
-             CityAiKeepsOffNoVehicleRoads CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
+             CityAiKeepsOffNoVehicleRoads CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow CityTrajFollowStandAndStart
              CityTrajKeepsTheTargetLane CityDirectControl)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
+set_tests_properties(CityLongDriveUpdates PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.
 foreach(case CityTurnWaitsForOncoming CityTurnGoesPastFarStandingCar CityTurnBlockedByStandingVan)
   add_test(NAME ${case} COMMAND city_test ${case})

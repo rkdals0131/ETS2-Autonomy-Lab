@@ -1,4 +1,5 @@
 #include "sim.hpp"
+#include "longitudinal.hpp"
 #include "control/lane_gap.hpp"
 #include "control/lateral_controller.hpp"
 #include "control/lead_selection.hpp"
@@ -142,6 +143,8 @@ void Sim::reset(uint64_t seed,const Scenario& scenario) {
         for(double* range:{params.car_v0_kmh,params.truck_v0_kmh}) {range[0]*=scenario_.speed_limit_kmh/80;range[1]*=scenario_.speed_limit_kmh/80;}
     traffic_.reset(road_.get(),params,seed);
     acc_=std::make_unique<AccMpc>();
+    release_=acc_leads::HoldRelease{};
+    release_.start();
     tracker_.reset();lead_={};lane_change_=LaneChangeRequest{};merge_.reset();
     ctx_=planning::Context{};ctx_.overtake_policy=config_.overtake_policy;
     if(tree_) tree_->tree.haltTree();
@@ -155,6 +158,24 @@ void Sim::reset(uint64_t seed,const Scenario& scenario) {
     const auto q=ctx_.w.lane->track(x_,y_);lane_s_=q.s;lane_offset_=q.offset;on_lane_=true;
     update_ego_agent();
     if(scenario_.traffic) traffic_.fill(ego_agent_);
+    if(scenario_.lead_gap_m>=0) {
+        // Only replace random traffic between the measured bumpers in the
+        // indicated lane. An adjacent leader need not be the ACC target.
+        const int lead_lane=lane_-scenario_.lead_side;
+        if(lead_lane<0 || lead_lane>=scenario_.lanes) throw std::runtime_error("observed leader needs an available lane");
+        const bool semi=scenario_.lead_trailer;
+        const double v=scenario_.lead_speed_mps,len=scenario_.lead_length_m;
+        auto& lead=traffic_.add(lead_lane,0,v,v,semi,semi?0:len,semi?len:0);
+        if(!scenario_.lead_trace_mps.empty()) traffic_.replay_lead(lead,scenario_.lead_trace_mps);
+        lead.s=ego_agent_.s+scenario_.lead_gap_m+lead.length;
+        const double front=lead.s;
+        const auto id=lead.id;
+        std::erase_if(traffic_.agents,[&](const Agent& a) {
+            return a.lane==lead_lane && a.id!=id && a.s>ego_agent_.s && a.s-a.length<front;
+        });
+    }
+    if(scenario_.follower.gap_m>=0) traffic_.place_follower(ego_agent_,scenario_.follower);
+    for(auto& a:traffic_.agents) a.at_reset=true;
     refresh();
 }
 
@@ -225,7 +246,7 @@ void Sim::apply(int action) {
     }
 }
 
-void Sim::control_step() {
+void Sim::control_step(double cruise_cap_mps,double accel_cap_mps2) {
     const double dt=control_dt;
     const auto now=time_point(t_);
     // The provider's rolling lane files: a new window once well into this one (not mid-merge,
@@ -257,6 +278,7 @@ void Sim::control_step() {
         if(lane_+1<n) ctx_.w.left=road_->window(lane_+1,from,end);
         if(lane_-1>=0) ctx_.w.right=road_->window(lane_-1,from,end);
         ++metrics_.lane_changes_started;++started_;
+        metrics_.last_start_s=t_;metrics_.last_start_m=metrics_.distance_m;
     }
     // ---- LCC on the followed lane: the errors, the merge, the change's end.
     auto& lane=*ctx_.w.lane;
@@ -264,28 +286,40 @@ void Sim::control_step() {
     lane_s_=p.s;lane_offset_=p.offset;
     if(merge_ && merge_->done(p.s)) merge_.reset();
     if(const auto ended=lane_change_.finish(merge_.has_value(),true);ended.side) {
-        if(ended.interrupted) ++metrics_.lane_changes_interrupted; else ++metrics_.lane_changes_done;
+        if(ended.interrupted) ++metrics_.lane_changes_interrupted;
+        else {
+            ++metrics_.lane_changes_done;
+            metrics_.last_done_s=t_;metrics_.last_done_m=metrics_.distance_m;
+        }
     }
     on_lane_=std::abs(lane_offset_-(merge_?merge_->at(p.s).offset:0))<=lane.width/2;
     // ---- The lead (lead_selection.hpp along the lane from the reference point) and the ACC MPC.
     const LeadView view{&lane,on_lane_,lane_offset_,x_,y_,yaw_,0,NAN};
     LeadFollowing follow;follow.mpc=true;follow.front_offset=geometry_.front;follow.speed=v_;
-    LeadSelection from;from.speed_target=set_speed_;
+    // A temporary approach speed expires as soon as the gap is accepted,
+    // including when the executor starts part way through a decision.
+    LeadSelection from;from.speed_target=merge_?set_speed_:std::min(set_speed_,cruise_cap_mps);
     const auto found=select_lead(objects_,view,follow,from);
     lead_=tracker_.update(found.id,found.gap,found.speed,t_,{},found.combination);
     AccMpc::Input in;
-    in.enable=true;in.set_speed_mps=set_speed_;in.time_gap_s=time_gap_;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
+    in.enable=true;in.set_speed_mps=from.speed_target;in.time_gap_s=time_gap_;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
     in.lead_valid=lead_.valid;in.lead_gap_m=lead_.gap_m;in.lead_speed_mps=lead_.speed_mps;in.lead_accel_mps2=lead_.accel_mps2;
-    in.engine_rpm=1200;in.gear=12;
+    in.resume=release_.update({t_,acc_->output().mode,lead_.valid,lead_.gap_m,lead_.speed_mps}).resume;
+    gearbox(in);
     in.mass_prior_kg=scenario_.ego_mass_prior_kg>0?scenario_.ego_mass_prior_kg:0;
     const auto& out=acc_->update(in,t_);
     // longitudinal_test's plant: the acceleration follows the request with a 0.4 s lag; with a
     // mass, no more than the power allows.
-    double a_request=out.a_des_mps2;
+    double a_request=acc_target(v_,out);
+    // Direct profile trials use the acceleration request before the same
+    // plant lag. The lead or an emergency may require stronger braking.
+    if(!merge_) a_request=std::min(a_request,accel_cap_mps2);
     if(scenario_.ego_mass_kg>0) a_request=std::min(a_request,scenario_.ego_power_w/(scenario_.ego_mass_kg*std::max(5.0,v_)));
+    const double prev_accel=a_;
     a_+=(a_request-a_)*dt/.4;
     v_=std::max(0.0,v_+a_*dt);
     if(v_==0) a_=std::max(0.0,a_);
+    metrics_.accel_variation_mps2+=std::abs(a_-prev_accel);
     // ---- Lateral: the tractor on the merge reference of the followed lane; the trailer's hitch.
     const double ds=v_*dt;
     const auto r=merge_?merge_->at(lane_s_+ds):LaneMerge::Reference{0,0,0};
@@ -302,7 +336,10 @@ void Sim::control_step() {
     progress_+=ds;metrics_.distance_m+=ds;
     // ---- Traffic, then this frame's ground truth.
     update_ego_agent();
-    traffic_.step(dt,&ego_agent_);
+    const auto effects=traffic_.step(dt,&ego_agent_);
+    metrics_.follower_braking_mps+=effects.speed_loss_mps;
+    metrics_.peak_follower_braking_mps2=std::max(metrics_.peak_follower_braking_mps2,effects.peak_mps2);
+    metrics_.traffic_delay_s+=effects.delay_s;metrics_.traffic_vehicle_s+=effects.vehicle_s;
     objects_.clear();
     traffic_.objects(s_-scenario_.objects_back_m,s_+scenario_.objects_front_m,objects_);
     // ---- Outcome.
@@ -370,6 +407,9 @@ void Sim::compute_mask() {
     float mask[ActionCount];
     planning::policy::action_mask(ctx_,observation_extras(),scenario_.lane_only?planning::policy::ActionSet::Lane:planning::policy::ActionSet::All,mask,limits);
     for(int a=0;a<ActionCount;++a) mask_[size_t(a)]=mask[a]>.5f;
+    if(scenario_.check_lane_entries)
+        for(int a:{ChangeLeft,ChangeRight})
+            if(mask_[a] && planning::policy::predicted_entry(ctx_,planning::policy::action_side(a))) mask_[a]=false;
 }
 
 bool Sim::collides() const {
@@ -412,22 +452,26 @@ int Sim::idm_mobil_action() const {
         const auto state=ctx_.fsm.state();
         if(ctx_.active_reason=="policy" && (state==F::Signal || state==F::WaitGap)) {
             if(state==F::WaitGap && planning::policy::wait_gap_s(ctx_)>idm_mobil_wait_s) return Keep;
-            return ctx_.fsm.side()<0?ChangeLeft:ChangeRight;
+            const int request=ctx_.fsm.side()<0?ChangeLeft:ChangeRight;
+            return scenario_.check_lane_entries && !mask_[request]?Keep:request;
         }
         // A new change starts from Idle, Done or Abort.
         if(state==F::Signal || state==F::WaitGap || state==F::Execute) return Keep;
         if(merge_ || lane_change_.changing) return Keep;
     }
-    if(!mask_[ChangeLeft] && !mask_[ChangeRight]) return Keep;
-    const auto& w=ctx_.w;
-    if(!w.lane) return Keep;
+    return mobil_choice(ctx_.w,mask_[ChangeLeft],mask_[ChangeRight],time_gap_,geometry_.front,
+                        geometry_.hitch+geometry_.trailer_length-geometry_.trailer_front);
+}
+
+int mobil_choice(const planning::World& w,bool left,bool right,double time_gap,double front_m,double back) {
+    if((!left && !right) || !w.lane) return Keep;
     // Leader and follower of the truck on a lane: box ends along the lane against the truck's
     // front (reference + front) and its trailer's rear; a box between the two is beside it.
-    const double back=geometry_.hitch+geometry_.trailer_length-geometry_.trailer_front,ego_length=geometry_.front+back;
+    const double ego_length=front_m+back;
     struct Near {double lead_gap=INFINITY,lead_v=0,follow_gap=INFINITY,follow_v=0;bool beside=false;};
     const auto scan=[&](const LanePath& lane) {
         Near n;
-        const double here=lane.project(w.x,w.y).s,front=here+geometry_.front,rear=here-back;
+        const double here=lane.project(w.x,w.y).s,front=here+front_m,rear=here-back;
         for(const auto& o:w.objects) {
             const auto p=lane.project(o.x,o.y,std::max(0.0,here-200),here+300);
             if(p.d>(lane.width+o.width)/2) continue;
@@ -439,29 +483,29 @@ int Sim::idm_mobil_action() const {
         return n;
     };
     // The truck's IDM as the traffic sees it (update_ego_agent); others: a generic car.
-    const IdmParams ego{std::max(1.0,set_speed_),time_gap_,5,.5,1.5};
+    const IdmParams ego{std::max(1.0,w.set_speed),time_gap,5,.5,1.5};
     const auto other=[](double v) {return IdmParams{std::max(30.0,v),1.2,2,1.5,2};};
     constexpr double politeness=.3,threshold=.2,bias_right=.3,b_safe=2;
     const Near now=scan(*w.lane);
-    const double a_now=idm_accel(ego,v_,now.lead_gap,now.lead_v);
+    const double a_now=idm_accel(ego,w.speed,now.lead_gap,now.lead_v);
     int best=Keep;double best_margin=0;
     for(const int side:{-1,1}) {
         const int action=side<0?ChangeLeft:ChangeRight;
-        if(!mask_[size_t(action)] || !w.side(side)) continue;
+        if(!(side<0?left:right) || !w.side(side)) continue;
         const Near n=scan(*w.side(side));
         if(n.beside) continue;
-        double a_new=idm_accel(ego,v_,n.lead_gap,n.lead_v);
+        double a_new=idm_accel(ego,w.speed,n.lead_gap,n.lead_v);
         // No passing on the right: moving right, the vehicle ahead in this lane still bounds it.
         if(side>0) a_new=std::min(a_new,a_now);
         double others=0;
         if(std::isfinite(n.follow_gap)) {
-            const double af=idm_accel(other(n.follow_v),n.follow_v,n.follow_gap,v_);
+            const double af=idm_accel(other(n.follow_v),n.follow_v,n.follow_gap,w.speed);
             if(af<-b_safe) continue;
             if(side<0) others+=af-idm_accel(other(n.follow_v),n.follow_v,INFINITY,0);
         }
         if(side>0 && std::isfinite(now.follow_gap)) {
             const auto p=other(now.follow_v);
-            const double behind_now=idm_accel(p,now.follow_v,now.follow_gap,v_);
+            const double behind_now=idm_accel(p,now.follow_v,now.follow_gap,w.speed);
             const double behind_after=idm_accel(p,now.follow_v,now.follow_gap+ego_length+now.lead_gap,now.lead_v);
             others+=behind_after-behind_now;
         }
@@ -471,7 +515,7 @@ int Sim::idm_mobil_action() const {
     return best;
 }
 
-StepResult Sim::step(int action) {
+StepResult Sim::step(int action,double cruise_cap_mps,double accel_cap_mps2) {
     StepResult result;
     if(done_) {result.terminated=true;return result;}
     if(config_.policy==Policy::IdmMobil) action=idm_mobil_action();
@@ -479,7 +523,7 @@ StepResult Sim::step(int action) {
     teacher_=tree_?int(Keep):action;teacher_set_=false;
     progress_=0;ttc_cost_=0;keep_right_=0;signal_idle_=0;started_=0;collided_=offroad_=false;
     const int frames=std::max(1,int(std::lround(scenario_.decision_dt_s/control_dt)));
-    for(int i=0;i<frames && !collided_ && !offroad_;++i) control_step();
+    for(int i=0;i<frames && !collided_ && !offroad_;++i) control_step(cruise_cap_mps,accel_cap_mps2);
     const double decision=frames*control_dt;
     const double reference=speed_limit()>0?speed_limit():set_speed_ceiling();
     const bool setting=!tree_ && action>=SpeedUp && action<ActionCount;

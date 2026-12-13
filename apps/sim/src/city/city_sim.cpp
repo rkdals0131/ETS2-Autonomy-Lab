@@ -1,4 +1,6 @@
 #include "city/city_sim.hpp"
+#include "sim.hpp"
+#include "longitudinal.hpp"
 #include "control/acc_leads.hpp"
 #include "control/acc_mpc.hpp"
 #include "control/curve_lead.hpp"
@@ -24,6 +26,7 @@
 #include "planning/behavior.hpp"
 #include "planning/lane_files.hpp"
 #include "planning/mppi_scene.hpp"
+#include "planning/policy_io.hpp"
 #include "planning/planner_debug.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -62,7 +65,7 @@ namespace city {
 namespace {
 constexpr double control_dt=.02;
 constexpr int planner_every=5;              // 10 Hz
-constexpr double provider_period=.5;        // the live provider's --period-s
+constexpr int provider_every=25;            // every 0.5 s on the 50 Hz control clock
 constexpr double planner_lane_period=1.0;   // planner_node reads the lane files once a second
 // The ego (sim.hpp's EgoGeometry): drive axle reference point, front bumper 5.2 m ahead, a 13.6 m
 // semitrailer behind the hitch (the fifth wheel and the trailer's axle: CitySim::hitch_m_, trailer_axle_m_).
@@ -88,6 +91,35 @@ std::string read_file(const std::string& path) {
     std::ifstream in(path,std::ios::binary);
     if(!in) throw std::runtime_error("Cannot open "+path);
     std::stringstream s;s<<in.rdbuf();return s.str();
+}
+
+// A lane can end at the very first fork even when the supplied route continues
+// for kilometres. Use the same GPS line as planner_node, independent of the
+// chosen starting lane. A graph-only strip need not have a GPS line.
+std::optional<planning::RouteGoal> file_destination(const CityConfig& cfg) {
+    if(cfg.route_file.empty()) return std::nullopt;
+    auto route=planning::route_goal_from_json(planning::read_map_json(cfg.route_file));
+    if(!route) return std::nullopt;
+    if(std::isfinite(cfg.goal_x) && std::isfinite(cfg.goal_y)) {
+        route->goal={cfg.goal_x,cfg.goal_y};
+    } else if(cfg.goal_back_m>0) {
+        auto& line=route->polyline;
+        double back=cfg.goal_back_m;
+        for(size_t i=line.size()-1;i>0;--i) {
+            const auto& a=line[i-1];const auto& b=line[i];
+            const double length=std::hypot(b[0]-a[0],b[1]-a[1]);
+            if(length>=back) {
+                const double t=back/length;
+                route->goal={b[0]+t*(a[0]-b[0]),b[1]+t*(a[1]-b[1])};
+                line.resize(i+1);
+                line.back()=route->goal;
+                return route;
+            }
+            back-=length;
+        }
+        throw std::runtime_error("--goal-back exceeds the supplied route length");
+    }
+    return route;
 }
 std::string side_file(const std::string& path,const char* side) {
     const auto dot=path.rfind('.');
@@ -143,6 +175,8 @@ struct CitySim::Planner {
     BT::BehaviorTreeFactory factory;BT::Tree tree;
     std::vector<std::string> stubbed;
     double next_lanes=0;
+    double next_policy=0;
+    planning::policy::SpeedPreparation preparation;
     long long path_s_id=-1;double path_s_last=NAN;   // the followed lane's path_id and path_s of the last tick
     // drive_speed: the followed lane, its file's events, the junction cap, the stop point, the lead, the ACC.
     std::optional<LanePath> lane;
@@ -234,6 +268,7 @@ void CitySim::reset() {
     drive_=cfg_.lateral=="drive";
     // The snap model has no lane change executor: the planner only proposes.
     c.overtake_policy=drive_?cfg_.overtake_policy:"confirm";
+    if(cfg_.lane_policy!=LanePolicy::Tree) c.policy="command";
     hitch_m_=drive_?plant_.hitch_m:.478;trailer_axle_m_=drive_?plant_.trailer_axle_m:7.851;
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
@@ -280,7 +315,11 @@ void CitySim::reset() {
         if(!drive_) throw std::runtime_error("a trajectory policy needs lateral drive");
         if(cfg_.out_dir.empty()) throw std::runtime_error("a trajectory policy needs an output folder (its scenes)");
         std::filesystem::create_directories(cfg_.out_dir);
-        policy_=std::make_unique<LineProcess>(cfg_.traj_policy,(std::filesystem::path(cfg_.out_dir)/"policy.log").string());
+        // "pipe:<name> <command>" keeps the standalone invocation in the run metadata.
+        if(cfg_.traj_policy.starts_with("pipe:")) {
+            const auto end=cfg_.traj_policy.find(' ');
+            policy_=LineProcess::connect(cfg_.traj_policy.substr(5,end-5),120);
+        } else policy_=std::make_unique<LineProcess>(cfg_.traj_policy,(std::filesystem::path(cfg_.out_dir)/"policy.log").string());
     }
     // Lane files.
     if(!cfg_.static_lane_file.empty()) lanes_=std::make_unique<StaticLaneSource>(cfg_.static_lane_file);
@@ -309,7 +348,7 @@ void CitySim::reset() {
         if(!find_lane()) throw std::runtime_error("No lane file at the start ("+P.lane_problem+")");
         P.next_lane_read=lane_read_period;
         // The truck on its lane (LCC takes it at once: settled), the steering at the lane's curvature.
-        const auto p=P.lane->track(x_,y_);
+        const auto p=P.lane->track(x_,y_,yaw_);
         plant_.x=x_;plant_.y=y_;plant_.yaw=yaw_;plant_.hitch=0;
         plant_.applied=std::clamp(std::atan(control_wheelbase*P.lane->curvature(p.s,6))/plant_.wheel_per_unit,-1.0,1.0);
         lane_s_=P.lane->progress;
@@ -318,8 +357,8 @@ void CitySim::reset() {
         lane_s_=P.lane->project(x_,y_).s;
     }
     match_c1();
-    // Destination: the planner's route end (world.hpp RouteGoal) along the strip's route lanes.
-    if(cfg_.route_goal) {
+    if(cfg_.route_goal) c.w.route_goal=file_destination(cfg_);
+    if(cfg_.route_goal && !c.w.route_goal) {
         planning::RouteGoal goal;
         // The route polyline: the ego's C1 plan walked to the strip's end.
         std::vector<int> chain=c1_plan_;
@@ -352,7 +391,7 @@ void CitySim::reset() {
         }
         for(const int l:chain) for(const auto& p:graph_.lanes[size_t(l)].points) goal.polyline.push_back({p.x,p.y});
         if(std::isfinite(cfg_.goal_x) && std::isfinite(cfg_.goal_y)) goal.goal={cfg_.goal_x,cfg_.goal_y};
-        else {
+        else if(!goal.polyline.empty()) {
             // goal_back_m before the polyline's end.
             double left=cfg_.goal_back_m;size_t i=goal.polyline.size()-1;
             while(i>0 && left>0) {left-=std::hypot(goal.polyline[i][0]-goal.polyline[i-1][0],goal.polyline[i][1]-goal.polyline[i-1][1]);--i;}
@@ -468,7 +507,7 @@ bool CitySim::find_lane() {
         std::unique_ptr<LanePath> fresh;
         try {fresh=P.files->load(side);}
         catch(const std::exception& e) {if(!side) P.lane_problem=std::string("lane file unusable: ")+e.what();continue;}
-        const auto p=fresh->track(x_,y_);
+        const auto p=fresh->track(x_,y_,yaw_);
         if(p.d<=fresh->width/2 && fresh->remaining()>50) {if(!best || p.d<best_d) {best_d=p.d;best=std::move(fresh);best_side=side;}}
         else if(!side) P.lane_problem="lane file is "+std::to_string(p.d)+" m from the truck, "+std::to_string(fresh->remaining())+" m ahead";
     }
@@ -497,7 +536,7 @@ void CitySim::read_lanes() {
     for(const int side:{0,-1,1}) {
         std::unique_ptr<LanePath> fresh;
         try {fresh=P.files->load(side);} catch(const std::exception&) {continue;}
-        const auto p=fresh->track(x_,y_);
+        const auto p=fresh->track(x_,y_,yaw_);
         if(std::abs(fresh->offset(x_,y_,p.s)-offset)>.3 || std::abs(std::remainder(fresh->heading(p.s)-heading,2*std::numbers::pi))>.05) continue;
         if(P.merge) P.merge->s0+=p.s-P.lane->progress;
         P.lane=std::move(*fresh);P.lane_side=side;++metrics_.lateral.lane_takeovers;
@@ -1247,7 +1286,7 @@ void CitySim::plan_tick() {
         if(read_now || followed!=P.lane_followed) {planning::load_world_lanes(w,P.lane_files,followed,c.junction_stop_settings);P.lane_followed=followed;}
     }
     if(w.lane) {
-        w.path_s=planning::lane_path_s(*w.lane,x_,y_,w.lane->path_id==P.path_s_id?P.path_s_last:NAN);
+        w.path_s=planning::lane_path_s(*w.lane,x_,y_,w.lane->path_id==P.path_s_id?P.path_s_last:NAN,20,yaw_);
         P.path_s_id=w.lane->path_id;P.path_s_last=w.path_s;
     }
     // The game's limit now: the last speed_limit event the front bumper passed on drive_speed's lane,
@@ -1490,14 +1529,13 @@ void CitySim::control() {
     in.enable=true;in.set_speed_mps=cruise_target;in.time_gap_s=time_gap;in.ego_speed_mps=v_;in.ego_accel_mps2=a_;
     in.lead_valid=P.lead.valid;in.lead_gap_m=P.lead.gap_m;in.lead_speed_mps=P.lead.speed_mps;in.lead_accel_mps2=P.lead.id==curve_lead_id?0.0:P.lead.accel_mps2;
     in.accel_max_mps2=P.style.accel_mps2;in.set_speed_down_mps2=P.style.set_speed_down_mps2;
-    // A 12-speed gearbox's gear and engine speed by road speed (the allocator inverts the throttle
-    // map with them): about 2.2 m/s per gear, 700-1600 rpm.
-    const int gear=std::clamp(1+int(v_/2.2),1,12);
+    sim::gearbox(in);
     in.resume=stop_frame.resume || release.resume || tap;
     // Counted when the ACC has no lead at all now: drive_speed's far virtual lead would be its lead.
     if(in.resume && dropped_far && P.acc_mode==AccMpc::Hold && !found.id && t_>=launch_block_until_) {
         ++metrics_.launch_blocks;launch_block_until_=t_+1;
-    }in.gear=gear;in.engine_rpm=std::clamp(700+(v_-(gear-1)*2.2)/2.2*900,700.0,1800.0);in.mass_prior_kg=0;
+    }
+    in.mass_prior_kg=0;
     // As drive_speed: the stop point's line as its deceleration asks (stop_point.hpp's StopPointBrake; the mass prior unknown).
     in.accel_request_mps2=P.stop_brake.update(P.lead.valid && P.lead.id==stop_point_lead_id,P.lead.gap_m,v_,stop_margin,P.acc.output().a_des_mps2,
                                               P.acc.output().mode==AccMpc::Emergency,AccMpc::comfort_decel_mps2);
@@ -1511,7 +1549,7 @@ void CitySim::control() {
     // below 2 m/s, while holding and in the emergency, from the pedals as that test's low speed plant (the
     // gearbox's idle creep 14 kN on 20.3 t while rolling without throttle, 8.1 m/s^2 per unit of
     // brake, 1.2 per unit of throttle): the controller holds the truck, and brakes in the emergency, with the brake, not with a_des.
-    double target=out.a_des_mps2;
+    double target=sim::acc_target(v_,out);
     // Turn conflicts' creep (as drive_speed): CrawlSpeed's pedals hold the creep's speed to its end (the front bumper
     // stop_margin before the line) and the brake there; not past the planner's line nearer than its end, not in the
     // ACC's emergency, not with a vehicle lead within 5 m beyond its end.
@@ -1535,13 +1573,7 @@ void CitySim::control() {
         P.turn_crawling=creeping || planner_creeping;
         creeping=creeping || planner_creeping;
     }
-    if(creeping) {
-        const double idle=v_>.05 && creep_throttle==0?14000/20300.0:0;
-        target=creep_throttle*1.2-creep_brake*8.1+idle;
-    } else if(v_<2 || out.mode==AccMpc::Hold || out.mode==AccMpc::Emergency) {
-        const double creep=v_>.05 && out.throttle==0?14000/20300.0:0;
-        target=out.throttle*1.2-out.brake*8.1+creep;
-    }
+    if(creeping) target=sim::pedal_accel(v_,creep_throttle,creep_brake);
     // An external trajectory: the chain above runs on the truck's state but the trajectory makes the request.
     if(policy_ && traj_.ready() && !acc_emergency_) target=traj_.accel(t_,x_,y_,v_,P.style.accel_mps2);
     if(direct_now()) target=direct_accel(direct_.at(t_),traj_.gains.brake_max,P.style.accel_mps2);
@@ -1614,7 +1646,8 @@ void CitySim::measure_stops() {
 bool CitySim::step() {
     if(done_) return false;
     auto& P=*planner_;
-    if(frame_>0 && std::fmod(t_+1e-9,provider_period)<control_dt-1e-9) {
+    // The accumulated seconds drift across the modulo boundary on long drives.
+    if(frame_>0 && frame_%provider_every==0) {
         try {provider_update();} catch(const std::exception&) {done_=true;metrics_.end_reason="provider_error: "+P.lane_problem;return false;}
     }
     const auto c0=std::chrono::steady_clock::now();
@@ -2124,8 +2157,51 @@ void CitySim::sample_scene() {
 
 void CitySim::ask_policy(nlohmann::json& scene) {
     const auto t0=std::chrono::steady_clock::now();
+    namespace C2=planning::policy;
+    auto& p=*planner_;
+    auto& context=p.c;
+    const bool decide=cfg_.lane_policy!=LanePolicy::Tree && t_+1e-6>=p.next_policy;
+    if(decide) {
+        const auto facts=C2::lane_file_facts(planning::lane_file(p.lane_files,p.lane_followed).data);
+        scene["c2"]=C2::lane_option_input(context,facts,time_gap,100./3.6,cfg_.check_lane_entries);
+        scene["c2"]["bumpers"]={ego_front,hitch_m_+ego_trailer_length-ego_trailer_front};
+        p.next_policy=t_+C2::decision_period_s;
+    }
+    if(cfg_.prepare_speed) {
+        p.preparation.append(scene,context,[&] {
+            const auto facts=C2::lane_file_facts(planning::lane_file(p.lane_files,p.lane_followed).data);
+            return C2::lane_option_input(context,facts,time_gap,100./3.6).at("obs");
+        },cfg_.prepare_ahead);
+        // A discretionary speed profile may only follow its own accepted request.
+        using F=planning::LaneChangeFsm;
+        if(context.active_reason=="policy" && (context.fsm.state()==F::Signal || context.fsm.state()==F::WaitGap))
+            scene["preparation"]["policy_side"]=context.fsm.side();
+    }
     nlohmann::json a;
-    try {a=nlohmann::json::parse(policy_->ask(scene.dump()));}
+    try {
+        a=nlohmann::json::parse(policy_->ask(scene.dump()));
+        if(decide) {
+            const auto& mask=scene.at("c2").at("mask");
+            const auto allowed=[&](int action) {return mask.at(size_t(action)).get<float>()>0;};
+            int action=C2::Keep;
+            if(cfg_.lane_policy==LanePolicy::External) action=a.at("lane_action").get<int>();
+            else {
+                using F=planning::LaneChangeFsm;
+                const auto state=context.fsm.state();
+                if(state==F::Signal || state==F::WaitGap) {
+                    const int wanted=context.fsm.side()<0?C2::ChangeLeft:C2::ChangeRight;
+                    if(context.active_reason=="policy" && allowed(wanted)) action=wanted;
+                } else if(!context.w.change_active && state!=F::Execute) {
+                    action=sim::mobil_choice(context.w,allowed(C2::ChangeLeft),allowed(C2::ChangeRight),
+                                             time_gap,ego_front,hitch_m_+ego_trailer_length-ego_trailer_front);
+                }
+            }
+            if(action<0 || action>=C2::ActionCount || !allowed(action))
+                throw std::runtime_error("invalid or masked C2 lane action");
+            context.policy_side=C2::action_side(action);context.policy_ready=true;
+            scene.erase("c2");
+        }
+    }
     catch(const std::exception& e) {
         done_=true;metrics_.end_reason=std::string("policy_error: ")+e.what();
         return;
@@ -2135,7 +2211,8 @@ void CitySim::ask_policy(nlohmann::json& scene) {
     ++metrics_.policy_calls;metrics_.policy_ms+=ms;metrics_.policy_max_ms=std::max(metrics_.policy_max_ms,ms);
     stack_turn_=a.value("stack",false);
     policy_lever_.reset();
-    if(a.contains("lever")) policy_lever_=std::clamp(a.at("lever").get<int>(),-1,1);
+    if((cfg_.lane_policy==LanePolicy::Tree || cfg_.lane_mppi_lever) && a.contains("lever"))
+        policy_lever_=std::clamp(a.at("lever").get<int>(),-1,1);
     if(stack_turn_) {traj_.clear();direct_.clear();return;}
     if(cfg_.direct_control && a.contains("controls")) {
         const auto& u=a.at("controls");
@@ -2162,6 +2239,9 @@ void CitySim::run() {
 }
 
 void CitySim::finish() {
+    // The resident worker closes this episode's logs before we publish metrics.json.
+    if(policy_ && cfg_.traj_policy.starts_with("pipe:") && policy_->ask("")!="done")
+        throw std::runtime_error("The resident policy did not finish the episode");
     if(stopped_) {stop_now_.duration=t_-stop_now_.t;metrics_.stops.push_back(stop_now_);stopped_=false;}
     for(auto& u:metrics_.turns) if(u.open) close_turn(u);
     metrics_.wall_s=std::chrono::duration<double>(std::chrono::steady_clock::now()-wall_start_).count();
@@ -2317,8 +2397,8 @@ void CitySim::finish() {
         int ai_stops=0,over2=0,injected=0;double decel=0;auto list=nlohmann::json::array();
         for(const auto& e:metrics_.for_ego) {
             ai_stops+=e.stopped;over2+=e.max_decel>2;injected+=e.injected;decel=std::max(decel,e.max_decel);
-            if(list.size()<40) list.push_back({{"id",e.id},{"source",e.source==2?"box":e.source==3?"sweep":e.source==4?"stop line":"yield"},{"t",{round_to(e.t0,.1),round_to(e.t1,.1)}},
-                                               {"max_decel_mps2",round_to(e.max_decel,.01)},{"stopped",e.stopped},{"injected",e.injected}});
+            list.push_back({{"id",e.id},{"source",e.source==2?"box":e.source==3?"sweep":e.source==4?"stop line":"yield"},{"t",{round_to(e.t0,.1),round_to(e.t1,.1)}},
+                            {"max_decel_mps2",round_to(e.max_decel,.01)},{"stopped",e.stopped},{"injected",e.injected}});
         }
         m["ai_for_ego"]={{"events",metrics_.for_ego.size()},{"stops",ai_stops},{"slows",int(metrics_.for_ego.size())-ai_stops},{"max_decel_mps2",round_to(decel,.01)},{"over_2",over2},
                          {"injected",injected},{"list",list}};
@@ -2336,7 +2416,9 @@ void CitySim::finish() {
         // The AI's holds for the ego released and moved short of its path, and those rules' settings.
         m["ai"]["ego_releases"]=traffic_.ego_releases;m["ai"]["short_stops"]=traffic_.short_stops;
         const auto& tp=cfg_.traffic_params;
-        m["ai_rules"]={{"ego_game_timing",tp.ego_game_timing},{"ego_still_mps",tp.ego_still_mps},{"ego_far_m",tp.ego_far_m},{"ego_braking_mps2",tp.ego_braking_mps2},
+        m["ai_rules"]={{"road_speed",tp.road_speed},{"speed_basis_kmh",tp.speed_limit_kmh},
+                       {"entry_radius_m",tp.entry_radius_m},{"exit_radius_m",tp.exit_radius_m},{"merge_headway_s",tp.merge_headway_s},
+                       {"ego_game_timing",tp.ego_game_timing},{"ego_still_mps",tp.ego_still_mps},{"ego_far_m",tp.ego_far_m},{"ego_braking_mps2",tp.ego_braking_mps2},
                        {"ego_accel_mps2",tp.ego_accel_mps2},{"ego_vmax_mps",tp.ego_vmax_mps},{"ego_yield_margin_s",tp.ego_yield_margin_s},{"yield_margin_s",tp.yield_margin_s},
                        {"ego_shift",tp.ego_shift},{"stop_short",tp.stop_short},{"short_parallel_deg",tp.short_parallel_deg},{"short_pass_m",tp.short_pass_m},{"ego_path_m",tp.ego_path_m},{"short_decel_mps2",tp.short_decel_mps2},{"short_clear_m",tp.short_clear_m},{"wait_force_s",tp.wait_force_s},{"ego_force",tp.ego_force}};
         auto c=metrics_.prediction_call_ms;std::sort(c.begin(),c.end());
@@ -2355,8 +2437,17 @@ void CitySim::finish() {
     }
     m["stubbed_nodes"]=planner_->stubbed;
     m["seed"]=cfg_.seed;
+    if(const auto& route=planner_->c.w.route_goal) {
+        const auto& goal=route->goal;
+        m["goal_xy"]=goal;
+        m["final_goal_distance_m"]=round_to(std::hypot(goal[0]-x_,goal[1]-y_),.1);
+    }
     m["samples_written"]=metrics_.samples_written;
-    if(policy_) m["policy"]={{"command",cfg_.traj_policy},{"calls",metrics_.policy_calls},{"ms",round_to(metrics_.policy_ms,.1)},{"max_ms",round_to(metrics_.policy_max_ms,.1)}};
+    if(policy_) {
+        const auto& cmd=cfg_.traj_policy;
+        m["policy"]={{"command",cmd.starts_with("pipe:")?cmd.substr(cmd.find(' ')+1):cmd},{"calls",metrics_.policy_calls},
+                     {"ms",round_to(metrics_.policy_ms,.1)},{"max_ms",round_to(metrics_.policy_max_ms,.1)}};
+    }
     std::ofstream((std::filesystem::path(cfg_.out_dir)/"metrics.json").string(),std::ios::binary)<<m.dump(2)<<"\n";
     L.episode.close();L.decisions.close();
 }

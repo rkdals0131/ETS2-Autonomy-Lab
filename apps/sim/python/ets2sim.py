@@ -23,7 +23,8 @@ METRICS = ("time_s", "distance_m", "mean_speed_mps", "lane_changes_started", "la
            "lane_changes_interrupted", "min_ttc_s", "collisions", "offroad_frames", "reward",
            "decisions", "control_steps", "lane_index", "set_speed_mps", "time_gap_s", "speed_mps",
            "out_of_right_s", "keep_right_s", "signal_idle_s", "setting_actions", "speed_limit_mps",
-           "set_speed_ceiling_mps")
+           "set_speed_ceiling_mps", "follower_braking_mps", "peak_follower_braking_mps2", "accel_variation_mps2",
+           "traffic_delay_s", "traffic_vehicle_s", "last_start_s", "last_start_m", "last_done_s", "last_done_m")
 POLICIES = {"external": 0, "behavior_tree": 1, "idm_mobil": 2}
 
 _lib = None
@@ -53,8 +54,10 @@ def load(path=None):
     lib.sim_action_name.argtypes = [c.c_int]
     lib.sim_set.argtypes = [c.c_void_p, c.c_char_p, c.c_double]
     lib.sim_reset.argtypes = [c.c_void_p, c.c_ulonglong, c.c_int, c.POINTER(c.c_float), c.POINTER(c.c_ubyte)]
+    lib.sim_reset_with_lead.argtypes = [*lib.sim_reset.argtypes, c.POINTER(c.c_double), c.c_int]
     lib.sim_step.argtypes = [c.c_void_p, c.c_int, c.POINTER(c.c_float), c.POINTER(c.c_ubyte), c.POINTER(c.c_double),
                              c.POINTER(c.c_int), c.POINTER(c.c_int)]
+    lib.sim_step_with_limits.argtypes = [*lib.sim_step.argtypes, c.c_double, c.c_double]
     lib.sim_metrics.argtypes = [c.c_void_p, c.POINTER(c.c_double), c.c_int]
     lib.sim_teacher_action.argtypes = [c.c_void_p]
     lib.sim_idm_mobil_action.argtypes = [c.c_void_p]
@@ -109,20 +112,33 @@ class Ets2SimEnv:
     def reset(self, seed=None, options=None):
         options = dict(options or {})
         scenario = options.pop("scenario", self.scenario)
+        trace = options.pop("lead_trace_mps", None)
         for key, value in options.items():
             self.set(key, value)
         if seed is None:
             seed = self._seed + 1
         self._seed = int(seed)
-        self._check(self._lib.sim_reset(self._h, self._seed, int(scenario), self._obs, self._mask))
+        args = self._h, self._seed, int(scenario), self._obs, self._mask
+        if trace is not None and len(trace):
+            speeds = (ctypes.c_double * len(trace))(*trace)
+            self._check(self._lib.sim_reset_with_lead(*args, speeds, len(trace)))
+        else:
+            self._check(self._lib.sim_reset(*args))
         return self._observation(), self._info()
 
-    def step(self, action):
+    def step(self, action, *, cruise_cap_mps=None, accel_cap_mps2=None):
+        """Limit cruise or acceleration for this decision, releasing at the start of a merge."""
         reward = ctypes.c_double()
         terminated = ctypes.c_int()
         truncated = ctypes.c_int()
-        self._check(self._lib.sim_step(self._h, int(action), self._obs, self._mask, ctypes.byref(reward),
-                                       ctypes.byref(terminated), ctypes.byref(truncated)))
+        args = (self._h, int(action), self._obs, self._mask, ctypes.byref(reward),
+                ctypes.byref(terminated), ctypes.byref(truncated))
+        if cruise_cap_mps is None and accel_cap_mps2 is None:
+            self._check(self._lib.sim_step(*args))
+        else:
+            self._check(self._lib.sim_step_with_limits(*args,
+                        np.inf if cruise_cap_mps is None else cruise_cap_mps,
+                        np.inf if accel_cap_mps2 is None else accel_cap_mps2))
         return self._observation(), reward.value, bool(terminated.value), bool(truncated.value), self._info()
 
     def teacher_action(self):

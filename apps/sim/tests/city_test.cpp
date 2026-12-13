@@ -8,6 +8,7 @@
 #include <cmath>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -522,8 +523,35 @@ void CityAiKeepsOffNoVehicleRoads() {
     std::printf("%lld vehicles, none on the no_vehicles road\n",t.spawned);
 }
 
+// With the graph's physical entries closed a stationary driver should still
+// see approaching traffic entering the active area. Leaving the area releases
+// that traffic, but must not remove a manually staged obstacle.
+void CityTrafficWindow() {
+    const auto graph=city::Graph::from_json(crossing(true,false));
+    city::Signals lights;lights.reset(graph,1);
+    city::TrafficParams p;p.entry_radius_m=180;p.exit_radius_m=220;
+    p.spawn_per_hour_route=p.spawn_per_hour_branch=0;
+    city::CityTraffic traffic;traffic.reset(&graph,&lights,p,1);
+    city::Mover truck;truck.ego=true;truck.boxes.push_back({0,0,0,6,2.5});
+    CHECK(traffic.inject(city::parse_injection("pos=260,0,0;at=0;stand=1"),900001,{truck}));
+    std::set<uint64_t> seen;
+    for(int i=0;i<30*50;++i) {
+        traffic.step(.02,.02*i,{truck});
+        for(const auto& v:traffic.vehicles) if(!v.injected && seen.insert(v.id).second) {
+            const auto pos=graph.at(v.plan.front(),v.s);
+            CHECK(std::hypot(pos.x,pos.y)>=p.spawn_clear_m);
+            CHECK(std::hypot(pos.x,pos.y)<=p.entry_radius_m);
+        }
+    }
+    CHECK(!seen.empty());
+    truck.boxes.front()[0]=1000;
+    traffic.step(.02,30,{truck});
+    CHECK(traffic.spawned==traffic.despawned);
+    CHECK(traffic.vehicles.size()==1 && traffic.vehicles.front().id==900001);
+}
+
 // S51 (43-1s): an injected vehicle drives the no_vehicles road the traffic keeps off (the lane given, back_m
-// before its end, at its speed); a standing one stays where it is put; a bad specification is refused.
+// before its end, with an observed speed above the desired speed); a standing one stays where it is put; a bad specification is refused.
 void CityInjectedVehicle() {
     auto j=json::parse(crossing(true,false));
     for(auto& l:j["lanes"]) if(l["id"]=="r:c:f:0" || l["id"]=="r:d:f:0") l["class"]="no_vehicles";
@@ -531,7 +559,7 @@ void CityInjectedVehicle() {
     city::Signals s;s.reset(g,1);
     city::TrafficParams p;p.spawn=false;
     city::CityTraffic t;t.reset(&g,&s,p,1);
-    const auto moving=city::parse_injection("lane=r:c:f:0;back=60;at=0;speed=36;name=north");
+    const auto moving=city::parse_injection("lane=r:c:f:0;back=60;at=0;speed=36;initial=54;name=north");
     const auto standing=city::parse_injection("pos=-150,0,0;at=0;stand=1;kind=van");
     CHECK(t.inject(moving,900001,{}));
     CHECK(t.inject(standing,900002,{}));
@@ -541,6 +569,8 @@ void CityInjectedVehicle() {
     CHECK(t.injected==2 && t.vehicles.size()==2);
     const int c=g.find("r:c:f:0"),d=g.find("r:d:f:0"),a=g.find("r:a:f:0");
     CHECK(t.vehicles[0].plan[0]==c);
+    CHECK_NEAR(t.vehicles[0].v,15.,1e-6);
+    CHECK_NEAR(t.vehicles[0].v0,10.,1e-6);
     CHECK_NEAR(t.vehicles[0].s,g.lanes[size_t(c)].length-60,1e-6);
     CHECK(t.vehicles[1].plan[0]==a && t.vehicles[1].standing);
     const double parked=t.vehicles[1].s;
@@ -563,6 +593,23 @@ city::CityConfig ego_config(const std::filesystem::path& dir,const std::string& 
     cfg.start_x=-200;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=30;cfg.set_speed_kmh=50;
     cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=120;
     return cfg;
+}
+
+// A continuous run used to stop updating its road after 1,418.5 s. Hold at
+// red so this test can run the same clock without a long map or a provider.
+void CityLongDriveUpdates() {
+    const auto dir=folder("long_drive");
+    const json events=json::array({{{"type","traffic_light"},{"s",290.0},{"prefab",prefab},{"semaphore",0},{"semaphore_type","TrafficLightMajor"}}});
+    auto cfg=ego_config(dir,crossing(true,true),events);
+    cfg.episode_s=1500;
+    city::CitySim sim(cfg);
+    sim.reset();
+    sim.signals().force(sim.graph().signal_index(city::parse_uid(prefab),0),city::Signals::Red);
+    while(sim.step()) {}
+    const auto& m=sim.metrics();
+    CHECK(m.end_reason=="timeout");
+    // The update at reset is not counted. Step n samples at the beginning of that frame.
+    CHECK(m.provider_calls==(m.control_steps-1)/25);
 }
 
 void CityEgoStopsAtRedLight() {
@@ -621,6 +668,18 @@ void CityEgoArrives() {
         CHECK_NEAR(f.back()[1].get<double>(),f[f.size()-2][1].get<double>(),.02);
     }
     CHECK(tail>=15);
+
+    // The end of the starting lane chain can disagree with the supplied route.
+    // Stop 60 m before that route's endpoint even on a single long segment.
+    write(dir/"gps.json",R"({"polyline":[[-200,0],[160,0]]})");
+    cfg.route_file=(dir/"gps.json").string();
+    cfg.goal_x=cfg.goal_y=NAN;cfg.goal_back_m=60;
+    cfg.out_dir=(dir/"gps").string();cfg.samples=false;
+    city::CitySim routed(cfg);
+    routed.reset();
+    routed.run();
+    CHECK(routed.metrics().end_reason=="arrived");
+    CHECK(std::abs(routed.ego().x+5.2-100)<8);
 }
 
 void CityEgoYieldsToCrossTraffic() {
@@ -1481,21 +1540,31 @@ int main(int argc,char** argv) {
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityDirectControl",CityDirectControl},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
-        {"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
+        {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
         {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs},
         {"CityPlantTurns",CityPlantTurns},{"CityEgoTracksTheLane",CityEgoTracksTheLane},{"CityEgoTurnsAtTheJunction",CityEgoTurnsAtTheJunction},
         {"CityEgoChangesLane",CityEgoChangesLane},{"CitySamplesV2",CitySamplesV2},
         {"CityAiKeepsOutOfTheEgoSweep",CityAiKeepsOutOfTheEgoSweep},{"CityAiQueueHeadGoes",CityAiQueueHeadGoes},
         {"CityAiMergesBehindTheEgo",CityAiMergesBehindTheEgo},
+        {"CityTrafficWindow",CityTrafficWindow},
         {"CityAiKeepsOffNoVehicleRoads",CityAiKeepsOffNoVehicleRoads},{"CityInjectedVehicle",CityInjectedVehicle},
         {"CityTurnWaitsForOncoming",CityTurnWaitsForOncoming},{"CityTurnGoesPastFarStandingCar",CityTurnGoesPastFarStandingCar},
         {"CityTurnBlockedByStandingVan",CityTurnBlockedByStandingVan},
         {"CityAiTimesTheTruckAsTheGame",CityAiTimesTheTruckAsTheGame},{"CityAiStopsShortOfTheTruckPath",CityAiStopsShortOfTheTruckPath},
         {"CityStyleCurve",CityStyleCurve},{"CityStyleJunctionTurn",CityStyleJunctionTurn},{"CityStyleLaunch",CityStyleLaunch}};
-    if(argc<2) {for(const auto& [name,f]:cases) {std::printf("== %s\n",name.c_str());f();}}
+    std::string slow;
+#ifdef _WIN32
+    char* value=nullptr;size_t size=0;
+    if(_dupenv_s(&value,&size,"ETS2_SLOW_TESTS")==0 && value) {slow=value;free(value);}
+#else
+    if(const char* value=std::getenv("ETS2_SLOW_TESTS")) slow=value;
+#endif
+    const auto skip=[&](const std::string& name) {return name=="CityLongDriveUpdates" && slow!="1";};
+    if(argc<2) {for(const auto& [name,f]:cases) {if(!skip(name)) {std::printf("== %s\n",name.c_str());f();}}}
     else {
         const auto it=cases.find(argv[1]);
         if(it==cases.end()) {std::printf("unknown case %s\n",argv[1]);return 2;}
+        if(skip(it->first)) {std::printf("set ETS2_SLOW_TESTS=1 for this 25-minute drive\n");return 77;}
         it->second();
     }
     std::printf(failures?"%d check(s) failed\n":"passed\n",failures);

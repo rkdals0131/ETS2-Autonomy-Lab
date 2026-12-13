@@ -1,10 +1,11 @@
 """Closed loop evaluation of trajectory policies against the rule teacher (README "닫힌 고리 평가").
 
   closed_loop.py plan    --maps <dir> --out <plan.json> --policies teacher,teacher_b,replay,route_cv,rule_stop,
-                         rule_stop_nolights,net=<model.pt>[,net2=<model.pt>] [--net-args "--score on"]
+                         rule_stop_nolights,pdm_closed,hydra=<hydra.pt>,plant2,net=<model.pt>[,net2=<model.pt>] [--net-args "--score on"]
+                         or --policies mppi,mppi_mobil,mppi_lane=<lane.pt>
                          [city_batch.py plan's options]
   closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>] [--no-resident-provider]
-  closed_loop.py summary --out <dir> [--plan <plan.json>]
+  closed_loop.py summary --out <dir> [--plan <plan.json>] [--baseline teacher] [--route-root <dir>]
 
 Every base run (city_batch.py plan: strip, route, start lane, seed, options) once per policy, in
 <out>/<base>__<policy>. teacher and teacher_b: the stack drives (twice, for the run-to-run spread);
@@ -15,11 +16,12 @@ every 0.5 s; the jobs running when it started; the episode's gzip) and prints ea
 mean run and mean concurrency (profile_chain.py).
 
 summary: per policy the end reasons, collisions, red light crossings, finished runs (arrived, or the
-strip's end on a route without a destination: left_strip; lane_end, where the stack stops), the deadlocks (standing, stuck,
-timeout), travel time on the runs both the policy and the teacher finished, comfort from
+strip's end on a route without a destination: left_strip or lane_end), the deadlock ends (standing,
+stuck), travel time on the runs both the policy and the teacher finished, comfort from
 episode.jsonl (0.2 s: longitudinal jerk, lateral acceleration v x yaw rate, lateral jerk; p95 over
 the moving rows, the episode's largest), the per strip table and the pairs with the teacher. Writes
-summary.json and summary.md in <out>.
+summary.json and summary.md in <out>. With --route-root, a claimed arrival on a GPS route
+must also satisfy ordered progress and front bumper distance. sim_end keeps the raw stop reason.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ import gzip
 import json
 import math
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -47,19 +50,20 @@ ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
 LABELLED = ("dagger", "shift")      # on-policy data: samples where the stack drove the whole future
-FINISHED = ("arrived", "left_strip", "lane_end")
+DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
 def finished(r):
-    """Arrived; the lane end (the stack stops there); off the strip's end only on a route without a destination."""
-    return r["end"] in ("arrived", "lane_end") or (r["end"] == "left_strip" and r["route_kind"] == "turn")
-DEADLOCK = ("standing", "stuck", "timeout")
+    """A stop at a lane end can still be hundreds of metres short of a destination."""
+    return r["end"] == "arrived" or (r["route_kind"] == "turn" and r["end"] in ("left_strip", "lane_end"))
 
 
 def _policies(text):
     out = []
     for part in filter(None, text.split(",")):
         name, _, model = part.partition("=")
+        if name == "mppi_lane" and not model:
+            raise SystemExit("mppi_lane needs a traj.options checkpoint (mppi_lane=<path>)")
         out.append({"name": name, "model": str(Path(model).resolve()) if model else None})
     return out
 
@@ -70,12 +74,24 @@ def plan(args):
     for b in base:
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
+            if p["name"].startswith("mppi") and any(a.split("=")[0] in ("--prepare-speed", "--prepare-shadow")
+                                                      for a in shlex.split(args.mppi_args or "")):
+                extra.append("--prepare-speed")
+            if p["name"] == "mppi_lane":
+                extra.append("--lane-policy")
+            elif p["name"] == "mppi_mobil":
+                extra.append("--lane-mobil")
             runs.append({**b, "args": list(b["args"]) + extra, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
                          "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args,
                          **({"net_args": args.net_args} if args.net_args else {}), **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
+
+
+def mppi_options(r):
+    lane = f' --lane-options "{r["model"]}"' if r["policy"] == "mppi_lane" else ""
+    return lane + (" " + r["mppi_args"] if r.get("mppi_args") else "")
 
 
 def policy_command(r, out, python):
@@ -86,6 +102,9 @@ def policy_command(r, out, python):
     dump += f' {r["policy_args"]}' if r.get("policy_args") and p.startswith(LABELLED) else ""
     if p == "replay":
         return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
+    if p in ("plant2", "pdm_closed", "hydra"):
+        model = f' --model "{r["model"]}"' if p == "hydra" else ""
+        return f"{head} {p}{model}{dump}"
     if p == "route_cv":
         return f"{head} route_cv{dump}"
     if p == "rule_stop":
@@ -98,7 +117,7 @@ def policy_command(r, out, python):
         return f'{head} dagger --seed {r["seed"]} --model "{r["model"]}"{dump}'
     if p.startswith("mppi"):
         log = f' --log "{(out / r["name"] / "mppi.jsonl.gz").resolve()}"'
-        return f'{head} mppi{log}{dump}{" " + r["mppi_args"] if r.get("mppi_args") else ""}'
+        return f'{head} mppi{log}{dump}{mppi_options(r)}'
     if r.get("model"):
         net_args = f' {r["net_args"]}' if r.get("net_args") else ""
         return f'{head} net --model "{r["model"]}"{dump}{net_args}'
@@ -130,6 +149,80 @@ def gzip_episode(folder):
             shutil.copyfileobj(fi, fo)
         src.unlink()
     return time.time() - started
+
+
+class MppiWorkers:
+    """One warm MPPI per slot, for consecutive runs with the same policy arguments."""
+
+    def __init__(self, cwd, out, flags):
+        self.cwd, self.out, self.flags = cwd, out, flags
+        self.slots = {}
+
+    @staticmethod
+    def key(run):
+        return mppi_options(run).strip(), bool(run.get("dump"))
+
+    def take(self, slot, todo):
+        # Plans often alternate MPPI, MOBIL and lane checkpoints for each road.
+        # Prefer the loaded configuration within a block of independent MPPI runs.
+        if slot in self.slots:
+            key, _ = self.slots[slot]
+            for i, run in enumerate(todo):
+                if not run["policy"].startswith("mppi"):
+                    break
+                if self.key(run) == key:
+                    return todo.pop(i)
+        return todo.pop(0)
+
+    def command(self, slot, run, command):
+        key = self.key(run)
+        # Explicit per-process streams belong to the standalone worker.
+        if any(arg.partition("=")[0] in ("--sample-pipe", "--sample-log", "--log", "--dump") for arg in key[0].split()):
+            self.stop(slot)
+            return command
+        if slot in self.slots and (self.slots[slot][0] != key or self.slots[slot][1].poll() is not None):
+            self.stop(slot)
+        if slot not in self.slots:
+            with (self.out / f"mppi-slot{slot}.log").open("a", encoding="utf-8") as log:
+                proc = subprocess.Popen(command + " --serve", cwd=self.cwd, stdin=subprocess.PIPE,
+                                        stdout=log, stderr=subprocess.STDOUT, env=CB._env(), creationflags=self.flags)
+            self.slots[slot] = key, proc
+        _, proc = self.slots[slot]
+        folder = (self.out / run["name"]).resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+        name = "ets2-mppi-" + secrets.token_hex(16)
+        proc.stdin.write((json.dumps([name, str(folder), run.get("dump", False)]) + "\n").encode())
+        proc.stdin.flush()
+        return f"pipe:{name} {command}"
+
+    def died(self, slot, sim):
+        if slot in self.slots and self.slots[slot][1].poll() is not None:
+            # A failed import can leave sim_city waiting to connect. Other slots can finish.
+            print(f"MPPI worker exited, see {self.out / f'mppi-slot{slot}.log'}", flush=True)
+            if sim.poll() is None:
+                sim.kill()
+                sim.wait()
+            self.stop(slot)
+            return True
+        return False
+
+    def stop(self, slot):
+        if slot not in self.slots:
+            return
+        _, proc = self.slots.pop(slot)
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            # A failed sim may never have connected. Include the venv launcher's child.
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+            proc.wait(timeout=5)
+
+    def close(self):
+        for _, proc in self.slots.values():
+            proc.stdin.close()
+        for slot in list(self.slots):
+            self.stop(slot)
 
 
 class Providers:
@@ -167,7 +260,10 @@ def run(args):
     flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     cwd = args.cwd or ROOT
     providers = Providers(str((ROOT / args.provider).resolve()), args.game, cwd, out, flags) if args.resident_provider else None
+    failures = []
+    workers = MppiWorkers(cwd, out, flags) if args.resident_mppi else None
     zipper = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    active = []
     try:
         for phase in (0, 1):
             todo = [r for r in runs if r["phase"] == phase and not (out / r["name"] / "metrics.json").exists()]
@@ -175,27 +271,36 @@ def run(args):
             active, times, zipping = [], [], []
             while todo or active or zipping:
                 while todo and len(active) < args.jobs:
-                    r = todo.pop(0)
+                    slot = min(set(range(args.jobs)) - {a[-1] for a in active})
+                    r = workers.take(slot, todo) if workers else todo.pop(0)
                     d = out / r["name"]
                     if d.exists():
                         shutil.rmtree(d)
                     if r["phase"] == 1 and r["policy"] == "replay" and not (out / (r["base"] + "__teacher") / "metrics.json").exists():
                         continue
-                    slot = min(set(range(args.jobs)) - {a[5] for a in active})
                     cmd = [exe] + r["args"] + common + ["--out", str(d)] + (["--provider-pipe", providers.pipe(slot)] if providers else [])
                     if r["policy"] not in TEACHERS:
-                        cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", policy_command(r, out, args.python)]
-                    f = open(out / f"{r['name']}.log", "w", encoding="utf-8")
+                        command = policy_command(r, out, args.python)
+                        if workers and r["policy"].startswith("mppi"):
+                            command = workers.command(slot, r, command)
+                        elif workers:
+                            workers.stop(slot)
+                        cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", command]
                     started = time.time()
-                    active.append((r, subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags), f,
-                                   started, len(active) + 1, slot))
+                    with (out / f"{r['name']}.log").open("w", encoding="utf-8") as f:
+                        p = subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags)
+                    active.append((r, p, started, len(active) + 1, slot))
                 time.sleep(0.5)
                 still = []
-                for r, p, f, started, jobs, slot in active:
+                for r, p, started, jobs, slot in active:
+                    worker_failed = workers and workers.died(slot, p)
                     if p.poll() is None:
-                        still.append((r, p, f, started, jobs, slot))
+                        still.append((r, p, started, jobs, slot))
                         continue
-                    f.close()
+                    if p.returncode or worker_failed:
+                        failures.append(r["name"])
+                        if workers:
+                            workers.stop(slot)
                     zipping.append((zipper.submit(gzip_episode, out / r["name"]), {"name": r["name"], "phase": phase, "start": round(started, 3),
                                     "end": round(time.time(), 3), "jobs_at_start": jobs, "exit": p.returncode}))
                     print(f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}", flush=True)
@@ -209,13 +314,66 @@ def run(args):
             if times:
                 print(f"phase {phase}: {PC.batch_line(times)}", flush=True)
     finally:
+        for _, p, *_ in active:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
         zipper.shutdown(wait=True)
         if providers:
             providers.close()
+        if workers:
+            workers.close()
+    if failures:
+        raise SystemExit(f"sim_city command failed, see individual logs in {out}: {', '.join(failures)}")
 
 
-def comfort(folder):
-    """Longitudinal jerk, lateral acceleration and lateral jerk from episode.jsonl(.gz) rows moving over 1 m/s."""
+def route_alignment(xy, path, goal):
+    """Approximate ordered GPS progress, not distance driven or an arrival test."""
+    def grid(points):
+        s = np.r_[0., np.hypot(*np.diff(points, axis=0).T).cumsum()]
+        arc = np.arange(0., s[-1] + .5)
+        return np.array([np.interp(arc, s, p) for p in points.T]).T
+
+    ref = grid(path)
+    start = int(np.argmin(np.hypot(*(ref - xy[0]).T)))
+    dest = int(np.argmin(np.hypot(*(ref - goal).T)))
+    if dest <= start:
+        return None
+    # Open-end dynamic time warping. Match the driven path in order
+    # against a prefix of the remaining GPS route. Both use metre spacing.
+    ref = ref[start:dest+1]
+    cost = np.full(len(ref), np.inf)
+    cost[0] = 0.
+    for x,y in grid(xy):
+        d = np.hypot(ref[:, 0] - x, ref[:, 1] - y)
+        # C[i,j] = d + min(up, diagonal, left). Prefix minima implement
+        # left transitions without a Python loop over GPS samples.
+        prev = cost.copy()
+        np.minimum(cost[1:], cost[:-1], out=prev[1:])
+        row = d.cumsum()
+        prev[1:] -= row[:-1]
+        cost = row + np.minimum.accumulate(prev)
+    progress = int(cost.argmin())
+    return dict(progress_m=progress, remaining_m=dest - start - progress,
+                end_offset_m=round(float(np.linalg.norm(xy[-1] - ref[progress])), 1))
+
+
+def gps_finish(trace, goal, route):
+    """CARLA RouteCompletionTest adapted to the truck's GPS destination.
+
+    Progress uses the ordered axle track. DestinationStop measures the stop
+    line from the front bumper, 5.2 m ahead of CitySim's reference axle.
+    """
+    x, y = trace[-1, -2:]
+    heading = trace[-1, 1]
+    front = (x + 5.2 * math.cos(heading), y + 5.2 * math.sin(heading))
+    distance = math.dist(front, goal)
+    percent = 100. * route["progress_m"] / (route["progress_m"] + route["remaining_m"])
+    route.update(progress_pct=round(percent, 3), front_goal_m=round(distance, 2))
+    return percent > 99. and distance < 10.
+
+
+def episode(folder):
     path = folder / "episode.jsonl.gz"
     opener = gzip.open
     if not path.exists():
@@ -226,10 +384,14 @@ def comfort(folder):
     with opener(path, "rt", encoding="utf-8") as f:
         for line in f:
             r = json.loads(line)
-            rows.append([r["t"]] + r["ego"][2:5])
-    if len(rows) < 3:
+            rows.append([r["t"]] + r["ego"][2:5] + [(r.get("lat") or [np.nan])[0]] + r["ego"][:2])
+    return np.asarray(rows) if rows else None
+
+
+def comfort(a):
+    """Longitudinal jerk, lateral acceleration and lateral jerk on rows moving over 1 m/s."""
+    if a is None or len(a) < 3:
         return None
-    a = np.asarray(rows)
     t, yaw, v, acc = a[:, 0], np.unwrap(a[:, 1]), a[:, 2], a[:, 3]
     dt = np.maximum(np.diff(t), 1e-3)
     yaw_rate = np.diff(yaw) / dt
@@ -242,23 +404,111 @@ def comfort(folder):
         return None
     m2 = moving[1:] & moving[:-1]
     q = lambda x: float(np.percentile(np.abs(x), 95)) if len(x) else 0.0  # noqa: E731
-    return {"jerk_p95": q(jerk[moving]), "jerk_max": float(np.abs(jerk[moving]).max()),
+    steer = a[:, 4]
+    return {"steer_tv_s": float(np.abs(np.diff(steer)).sum()/dt.sum()) if np.isfinite(steer).all() else None,
+            "jerk_p95": q(jerk[moving]), "jerk_max": float(np.abs(jerk[moving]).max()),
             "lat_acc_p95": q(lat[moving]), "lat_acc_max": float(np.abs(lat[moving]).max()),
             "lat_jerk_p95": q(lat_jerk[m2]) if m2.any() else 0.0}
 
 
-def load(out, runs):
+def replanning(folder):
+    """Position change at the same world time, 1 s beyond the newer plan.
+    Compare the requested acceleration separately. MPPI in direct-control mode
+    bypasses the ACC pedals logged in episode.jsonl.
+    """
+    path = folder / "policy_scenes.jsonl.gz"
+    if not path.exists():
+        return None
+    jumps, commands, ms = [], [], []
+    previous = None
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            row = json.loads(line)
+            scene, answer = row["scene"], row["answer"]
+            t = scene["t"]
+            if "solve_ms" in answer:
+                ms.append(answer["solve_ms"])
+            accel = answer.get("controls", {}).get("accel")
+            if accel:
+                commands.append((t, accel[0]))
+            if not answer.get("traj") or not scene.get("pose"):
+                previous = None
+                continue
+            x, y, yaw = scene["pose"][:3]
+            dt, s, d = np.asarray(answer["traj"])[:, :3].T
+            xy = complex(x, y) + (s + 1j * d) * np.exp(1j * yaw)
+            if previous is not None:
+                tt, points = previous
+                at = t + 1.
+                if tt[0] <= at <= tt[-1] and dt[0] <= 1. <= dt[-1]:
+                    jumps.append(abs(np.interp(at, tt, points) - np.interp(1., dt, xy)))
+            previous = t + dt, xy
+    out = {}
+    if jumps:
+        out["replan_p95_m"] = float(np.percentile(jumps, 95))
+    if len(commands) > 1 and commands[-1][0] > commands[0][0]:
+        t, acc = np.asarray(commands).T
+        out["request_tv_s"] = float(np.abs(np.diff(acc)).sum() / (t[-1] - t[0]))
+    if ms:
+        out["solve_p99_ms"] = float(np.percentile(ms, 99))
+        out["solve_max_ms"] = max(ms)
+    return out
+
+
+def lane_end_merges(folder):
+    """Attribute actual starts to the planner's contemporaneous intent, not every signal."""
+    path = folder / "decisions.jsonl"
+    if not path.exists():
+        return None
+    requested = 0
+    started = done = active = 0
+    with path.open(encoding="utf8") as stream:
+        for line in stream:
+            r = json.loads(line)
+            if "decision" in r:
+                m = CB.REASON.search(r["decision"])
+                requested = (-1 if m[1] == "left" else 1) if m and m[2] == "lane end" else 0
+            if r.get("event") == "lane change start":
+                active = requested if requested == r["side"] else 0
+                started += bool(active)
+            elif r.get("event") in ("lane change done", "lane change interrupted"):
+                done += r["event"] == "lane change done" and active == r["side"]
+                active = 0
+    return {"started": started, "done": done}
+
+
+def load(out, runs, route_root=None):
     rows = []
     for r in runs:
         d = Path(r["dir"]) if r.get("dir") else out / r["name"]
         if not (d / "metrics.json").exists():
             continue
         m = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
+        trace = episode(d)
+        route = None
+        args = r.get("args", [])
+        end = m.get("end_reason")
+        if route_root and "--route" in args and trace is not None and m.get("goal_xy"):
+            path = Path(route_root) / args[args.index("--route") + 1]
+            line = json.loads(path.read_text(encoding="utf-8")).get("polyline")
+            if line:
+                route = route_alignment(trace[:, -2:], np.asarray(line)[:, :2], m["goal_xy"])
+        if route_root and "--route" in args and r["route_kind"] == "own" and end == "arrived":
+            if route is None:
+                end = "unverified_arrival"
+            elif not gps_finish(trace, m["goal_xy"], route):
+                end = "off_goal"
         rows.append({"name": r["name"], "base": r["base"], "strip": r["strip"], "route_kind": r["route_kind"], "seed": r["seed"],
-                     "policy": r["policy"], "end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),
+                     "policy": r["policy"], "end": end, "sim_end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),
+                     "goal_xy": m.get("goal_xy"), "final_goal_distance_m": m.get("final_goal_distance_m"),
                      "collisions": m.get("collisions", 0), "reds": m.get("red_violations", 0),
                      "policy_ms": (m.get("policy") or {}).get("ms"), "policy_calls": (m.get("policy") or {}).get("calls"),
-                     "comfort": comfort(d)})
+                     "stopped_s": m.get("stopped_s"), "deadlock_events": (m.get("deadlocks") or {}).get("count"),
+                     "emergencies": m.get("acc_emergencies"), "changes": (m.get("lateral") or {}).get("lane_changes"),
+                     "lane_end_merges": lane_end_merges(d),
+                     "ai_brakes": (m.get("ai_for_ego") or {}).get("over_2"),
+                     "ai_max_decel": (m.get("ai_for_ego") or {}).get("max_decel_mps2"),
+                     "route": route, "comfort": comfort(trace), "replanning": replanning(d)})
     return rows
 
 
@@ -268,27 +518,27 @@ def aggregate(rows, teacher_by_base):
     fin = [r for r in rows if finished(r)]
     both = [(r, teacher_by_base[r["base"]]) for r in fin if r["base"] in teacher_by_base and finished(teacher_by_base[r["base"]])]
     c = [r["comfort"] for r in rows if r["comfort"]]
-    mean = lambda k: float(np.mean([x[k] for x in c])) if c else float("nan")  # noqa: E731
+    mean = lambda k: float(np.mean([x[k] for x in c])) if c else None  # noqa: E731
     return {"runs": n, "ends": dict(ends), "finished": len(fin), "collisions": sum(r["collisions"] for r in rows),
             "collision_runs": sum(1 for r in rows if r["collisions"]), "red_runs": sum(1 for r in rows if r["reds"]),
             "reds": sum(r["reds"] for r in rows), "deadlocks": sum(ends[k] for k in DEADLOCK),
             "distance_km": sum(r["distance_m"] for r in rows) / 1000, "sim_h": sum(r["sim_s"] for r in rows) / 3600,
-            "both_finished": len(both), "time_ratio": float(np.mean([r["sim_s"] / max(1e-6, t["sim_s"]) for r, t in both])) if both else float("nan"),
+            "both_finished": len(both), "time_ratio": float(np.mean([r["sim_s"] / max(1e-6, t["sim_s"]) for r, t in both])) if both else None,
             "jerk_p95": mean("jerk_p95"), "lat_acc_p95": mean("lat_acc_p95"), "lat_acc_max": mean("lat_acc_max"), "lat_jerk_p95": mean("lat_jerk_p95")}
 
 
-def pairs(rows, teacher_by_base):
+def pairs(rows, teacher_by_base, baseline="teacher"):
     """Per policy against the teacher on the same base run: same end, |time| and |distance| differences."""
     out = {}
-    for pol in sorted({r["policy"] for r in rows} - {"teacher"}):
+    for pol in sorted({r["policy"] for r in rows} - {baseline}):
         ps = [(r, teacher_by_base[r["base"]]) for r in rows if r["policy"] == pol and r["base"] in teacher_by_base]
         if not ps:
             continue
         same = sum(1 for r, t in ps if r["end"] == t["end"])
         dt = [abs(r["sim_s"] - t["sim_s"]) for r, t in ps if r["end"] == t["end"]]
         dd = [abs(r["distance_m"] - t["distance_m"]) for r, t in ps if r["end"] == t["end"]]
-        out[pol] = {"pairs": len(ps), "same_end": same, "dt_median_s": float(np.median(dt)) if dt else float("nan"),
-                    "dt_max_s": float(max(dt)) if dt else float("nan"), "dd_median_m": float(np.median(dd)) if dd else float("nan"),
+        out[pol] = {"pairs": len(ps), "same_end": same, "dt_median_s": float(np.median(dt)) if dt else None,
+                    "dt_max_s": float(max(dt)) if dt else None, "dd_median_m": float(np.median(dd)) if dd else None,
                     "same_collisions": sum(1 for r, t in ps if bool(r["collisions"]) == bool(t["collisions"])),
                     "same_reds": sum(1 for r, t in ps if r["reds"] == t["reds"]),
                     "differ": [[r["base"], t["end"], r["end"], round(t["sim_s"], 1), round(r["sim_s"], 1)] for r, t in ps if r["end"] != t["end"]][:40]}
@@ -298,28 +548,61 @@ def pairs(rows, teacher_by_base):
 def summary(args):
     out = Path(args.out)
     runs = json.loads(Path(args.plan or out / "plan.json").read_text(encoding="utf-8"))["runs"]
-    rows = load(out, runs)
-    teacher_by_base = {r["base"]: r for r in rows if r["policy"] == "teacher"}
+    rows = load(out, runs, args.route_root)
+    reported = {r["name"] for r in rows}
+    missing = [r["name"] for r in runs if r["name"] not in reported]
+    teacher_by_base = {r["base"]: r for r in rows if r["policy"] == args.baseline}
     pols = [p for p in dict.fromkeys(r["policy"] for r in runs)]
     agg = {p: aggregate([r for r in rows if r["policy"] == p], teacher_by_base) for p in pols}
     strips = sorted({r["strip"] for r in rows})
     by_strip = {s: {p: aggregate([r for r in rows if r["policy"] == p and r["strip"] == s], teacher_by_base) for p in pols} for s in strips}
-    pr = pairs(rows, teacher_by_base)
-    (out / "summary.json").write_text(json.dumps({"policies": agg, "strips": by_strip, "pairs": pr, "rows": rows}, indent=1), encoding="utf-8")
+    pr = pairs(rows, teacher_by_base, args.baseline)
+    (out / "summary.json").write_text(json.dumps({"baseline": args.baseline, "missing": missing, "policies": agg, "strips": by_strip,
+                                                "pairs": pr, "rows": rows}, indent=1), encoding="utf-8")
     f = lambda x, n=2: "-" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{n}f}"  # noqa: E731
-    lines = ["| policy | runs | finished | collisions (runs) | red crossings (runs) | deadlock | other ends | km | time / teacher | jerk p95 | lat acc p95 / max | lat jerk p95 |",
+    lines = [f"| policy | runs | finished | collisions (runs) | red crossings (runs) | deadlock | other ends | km | time / {args.baseline} | jerk p95 | lat acc p95 / max | lat jerk p95 |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    if missing:
+        lines[:0] = [f"**Incomplete results.** Excluded runs without metrics: {len(missing)}.",
+                     *[f"- {name}" for name in missing], ""]
+    if args.route_root:
+        lines[:0] = ["On GPS routes, arrival requires the simulator stop, >99% ordered progress "
+                     "and the front bumper within 10 m of the goal. Raw stop reasons are in sim_end.", ""]
     for p in pols:
         a = agg[p]
-        other = {k: v for k, v in a["ends"].items() if k not in ("arrived", "lane_end") + DEADLOCK + ("collision",)}
+        other = {k: v for k, v in a["ends"].items() if k not in ("arrived",) + DEADLOCK + ("collision",)}
         lines.append(f"| {p} | {a['runs']} | {a['finished']} | {a['collisions']} ({a['collision_runs']}) | {a['reds']} ({a['red_runs']}) | {a['deadlocks']} | "
                      f"{', '.join(f'{k} {v}' for k, v in sorted(other.items())) or '-'} | {f(a['distance_km'], 1)} | {f(a['time_ratio'])} ({a['both_finished']}) | "
                      f"{f(a['jerk_p95'])} | {f(a['lat_acc_p95'])} / {f(a['lat_acc_max'])} | {f(a['lat_jerk_p95'])} |")
+    lines += ["", "Changes and lane-end merges count completions / starts. Control values are means of run summaries. "
+               "Latency reports the worst run and includes the first call.",
+              "", "| policy | stopped s | changes | merges | AI braking >2 count / peak m/s² | ACC emergencies | steer TV/s | accel request TV/s | replan p95 m | solve p99 / max ms |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for p in pols:
+        subset = [r for r in rows if r["policy"] == p]
+        def metric(key, sub=None, op=sum, digits=0):
+            values = [(r[key] or {}).get(sub) if sub else r[key] for r in subset]
+            return f(op(values), digits) if values and None not in values else "-"
+        def completed(key):
+            return metric(key, "done") + "/" + metric(key, "started")
+        lines.append(f"| {p} | {metric('stopped_s', digits=1)} | {completed('changes')} | {completed('lane_end_merges')} | "
+                     f"{metric('ai_brakes')} / {metric('ai_max_decel', op=max, digits=2)} | {metric('emergencies')} | "
+                     f"{metric('comfort', 'steer_tv_s', np.mean, 4)} | {metric('replanning', 'request_tv_s', np.mean, 3)} | "
+                     f"{metric('replanning', 'replan_p95_m', np.mean, 3)} | {metric('replanning', 'solve_p99_ms', max, 1)} / "
+                     f"{metric('replanning', 'solve_max_ms', max, 1)} |")
+    if args.route_root:
+        lines += ["", "| run | driven m | GPS progress m | GPS remaining m | offset at end m |",
+                  "|---|---|---|---|---|"]
+        for row in rows:
+            route = row["route"]
+            if route:
+                lines.append(f"| {row['name']} | {f(row['distance_m'], 1)} | {route['progress_m']} | "
+                             f"{route['remaining_m']} | {route['end_offset_m']} |")
     lines += ["", "| strip | " + " | ".join(pols) + " |", "|---|" + "---|" * len(pols)]
     for s in strips:
         cells = [f"{by_strip[s][p]['finished']}/{by_strip[s][p]['runs']} c{by_strip[s][p]['collision_runs']} r{by_strip[s][p]['red_runs']} d{by_strip[s][p]['deadlocks']}" for p in pols]
         lines.append(f"| {s} | " + " | ".join(cells) + " |")
-    lines += ["", "| policy vs teacher | pairs | same end | |dt| median / max s (same end) | |dd| median m | same collision | same reds |", "|---|---|---|---|---|---|---|"]
+    lines += ["", f"| policy vs {args.baseline} | pairs | same end | abs dt median / max s (same end) | abs dd median m | same collision | same reds |", "|---|---|---|---|---|---|---|"]
     for p, v in pr.items():
         lines.append(f"| {p} | {v['pairs']} | {v['same_end']} | {f(v['dt_median_s'], 1)} / {f(v['dt_max_s'], 1)} | {f(v['dd_median_m'], 1)} | {v['same_collisions']} | {v['same_reds']} |")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -351,6 +634,8 @@ def main(argv=None):
     r.add_argument("--plan", required=True)
     r.add_argument("--out", required=True)
     r.add_argument("--jobs", type=int, default=10)
+    r.add_argument("--resident-mppi", action="store_true",
+                   help="reuse a warm MPPI worker per job slot (Windows, sim_city with pipe: support)")
     r.add_argument("--exe", default="apps/sim/build/sim_city.exe")
     r.add_argument("--provider", default="bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll")
     r.add_argument("--game", default=CB.DEFAULT_GAME)
@@ -360,8 +645,10 @@ def main(argv=None):
                    help="one provider per job slot for all its runs (the --provider build must have --serve); the same lane files as a provider per run. "
                    "--no-resident-provider: a provider per run (a build without --serve, e.g. provider-12bd984)")
     s = sub.add_parser("summary")
+    s.add_argument("--baseline", default="teacher", help="policy to compare on the same base runs")
     s.add_argument("--out", required=True)
     s.add_argument("--plan", default=None)
+    s.add_argument("--route-root", help="read --route files under this directory and score arrivals against GPS progress and the goal")
     args = p.parse_args(argv)
     args.draw_seed = int(getattr(args, "draw_seed", 1) or 1)
     {"plan": plan, "run": run, "summary": summary}[args.cmd](args)

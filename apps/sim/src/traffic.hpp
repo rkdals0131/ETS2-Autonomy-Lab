@@ -28,6 +28,7 @@ struct Agent {
     double change_from=0,change_t=0,change_duration=4.5,cooldown=0,mobil_timer=0;
     IdmParams idm;
     double politeness=.3,threshold=.1,bias_right=.3;
+    bool at_reset=false;          // the same vehicles in both arms of a paired rollout
 };
 
 // IDM acceleration of a vehicle at speed v behind a leader gap m ahead at speed v_lead (no leader:
@@ -51,15 +52,29 @@ public:
         double b_safe=4,ego_b_safe=2;    // MOBIL safety: deceleration forced on the new follower
         int truck_max_lane=1;            // with 3+ lanes semis stay in the two rightmost
         double change_duration_s[2]{4,6};
+        bool fit_followers=false;        // limit initial approach speeds behind the truck using IDM
+        double headway_scale=1;          // IDM following time, after placing the initial traffic
     };
     void reset(const Road* road,const Params& params,uint64_t seed);
+    // The immediate follower in a recorded start. Only its current state
+    // is observed. IDM and MOBIL take over from the first step.
+    struct Follower {double gap_m=-1,speed_mps=0,length_m=0;bool heavy=false;};
+    void place_follower(const Agent& ego,const Follower& follower);
     // Initial traffic around the ego's place (keeps clear of its lane near it).
     void fill(const Agent& ego);
     // A vehicle at front bumper s in lane, speed v and desired speed v0 (tests and scenarios).
     Agent& add(int lane,double s,double v,double v0,bool semi,double length=0,double trailer_length=0);
+    // Replace only this vehicle's free acceleration. Traffic can still make
+    // it brake for a new leader or change lanes.
+    void replay_lead(const Agent& lead,const std::vector<double>& future_mps);
     // One step: IDM for everyone, MOBIL when due, lane change motion, spawning and removal.
     // ego: this frame's ego (it is not moved here), or nullptr.
-    void step(double dt,const Agent* ego);
+    // Additional braking this step from having the ego as the immediate
+    // leader, compared with the next vehicle in the same traffic state.
+    // Also integrate time below desired speed for the original traffic until
+    // it leaves the simulated road section. Replacement spawns are excluded.
+    struct Effects {double speed_loss_mps=0,peak_mps2=0,delay_s=0,vehicle_s=0;};
+    Effects step(double dt,const Agent* ego);
     // The boxes in the game's traffic form, for vehicles with any part within [s0, s1]; frenet
     // receives each box's centre (s, d) when given.
     void objects(double s0,double s1,std::vector<TrafficObject>& out,std::vector<std::array<double,2>>* frenet=nullptr) const;
@@ -70,6 +85,7 @@ public:
     uint32_t occupied(const Agent& a) const;
 private:
     uint32_t considered(const Agent& a) const;
+    void enter(Agent& a);
     void make_vehicle(Agent& a,bool semi,double length,double trailer_length,bool* van=nullptr);
     bool spawn_one(int lane,const Agent& ego);
     const Road* road_=nullptr;
@@ -77,6 +93,9 @@ private:
     std::mt19937_64 rng_;
     uint64_t next_id_=1;
     double spawn_timer_=0;
+    uint64_t replay_id_=0;
+    double replay_s_=0;
+    std::vector<double> speeds_;
     std::vector<const Agent*> order_;   // everyone by front s, this step
 };
 

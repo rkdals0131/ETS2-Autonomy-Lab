@@ -30,12 +30,12 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "apps/learn"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from closed_loop import finished, DEADLOCK  # noqa: E402
 from traj import scene as S  # noqa: E402
 from traj import scorer as SC  # noqa: E402
 from mppi import planner as MP  # noqa: E402
 
-FINISHED = ("arrived", "lane_end")
-DEADLOCK = ("standing", "stuck", "timeout")
 LEFT_STRIP_AFTER_S = 5.0          # sim_city ends left_strip 5 s after the truck left the strip's lanes
 ON_LANE_M = 1.75                  # within this of a lane's centreline the truck is in it
 WINDOW_S = 12.0
@@ -55,10 +55,6 @@ def read_jsonl(path):
 
 def route_kind(base):
     return "own" if "-own-" in base else "turn" if re.search(r"-t\d+n\d+-", base) else "other"
-
-
-def finished(end, kind):
-    return end in FINISHED or (end == "left_strip" and kind == "turn")
 
 
 class Run:
@@ -393,16 +389,16 @@ def mppi_cause(ev, run):
     return None, ev_m
 
 
-def analyse(policy_run, teacher_run):
+def analyse(policy_run, teacher_run, plan=None):
     pr, tr = policy_run, teacher_run
     m = pr.metrics
-    base = pr.name.split("__")[0]
-    kind = route_kind(base)
+    base = plan["base"] if plan else pr.name.split("__")[0]
+    kind = plan["route_kind"] if plan else route_kind(base)
     end = m.get("end_reason", "")
     out = []
     t_end = float(m.get("sim_s", pr.t[-1] if len(pr.t) else 0))
     todo = []
-    if not finished(end, kind):
+    if not finished({"end": end, "route_kind": kind}):
         t_ev = t_end - LEFT_STRIP_AFTER_S if end == "left_strip" else t_end
         if end in DEADLOCK and len(pr.t):
             v = np.array([r["ego"][3] for r in pr.rows])
@@ -416,7 +412,8 @@ def analyse(policy_run, teacher_run):
         i = pr.row_at(t_ev)
         xy = pr.xy[i] if len(pr.xy) else (0, 0)
         sc = pr.scene_at(t_ev)
-        ev = {"run": pr.name, "base": base, "strip": base.split("-own-")[0].split("-t")[0], "seed": int(base.rsplit("-s", 1)[-1]),
+        ev = {"run": pr.name, "base": base, "strip": plan["strip"] if plan else base.split("-own-")[0].split("-t")[0],
+              "seed": plan["seed"] if plan else int(base.rsplit("-s", 1)[-1]),
               "kind": k, "end": end, "t": round(t_ev, 2), "t_end": round(t_end, 2), "s_m": round(float(pr.dist[i]), 1) if len(pr.dist) else None,
               "xy": [round(float(xy[0]), 1), round(float(xy[1]), 1)], "at": features(sc[1], sc[2]) if sc else None}
         win = [features(s, a) for _, s, a in pr.scenes_between(t_ev - WINDOW_S, t_ev)]
@@ -504,13 +501,15 @@ def analyse(policy_run, teacher_run):
 
 def events_cmd(args):
     out = Path(args.out)
+    path = out / "plan.json"
+    runs_by_name = {r["name"]: r for r in json.loads(path.read_text(encoding="utf-8"))["runs"]} if path.exists() else {}
     evs = []
     runs = sorted(p for p in out.glob(f"*__{args.policy}") if (p / "metrics.json").exists())
     for d in runs:
         base = d.name.split("__")[0]
         tdir = out / f"{base}__{args.teacher}"
         teacher = Run(tdir) if (tdir / "metrics.json").exists() else None
-        evs += analyse(Run(d), teacher)
+        evs += analyse(Run(d), teacher, runs_by_name.get(d.name))
     counts = collections.Counter((e["kind"], e["cause"]) for e in evs)
     if args.json:
         Path(args.json).write_text(json.dumps({"policy": args.policy, "runs": len(runs), "events": evs}, indent=1), encoding="utf-8", newline="\n")

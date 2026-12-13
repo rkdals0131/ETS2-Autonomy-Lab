@@ -42,8 +42,10 @@ namespace city {
 
 struct TrafficParams {
     double density_per_km=10;                        // initial vehicles per km of lane
+    double entry_radius_m=0,exit_radius_m=0;          // optional truck-centred traffic window (0: entire map)
     double spawn_per_hour_route=420,spawn_per_hour_branch=180;
-    double speed_limit_kmh=50;                       // desired speed basis (C1 has no speed limits)
+    double speed_limit_kmh=50;                       // default when the road class has no speed
+    bool road_speed=false;                          // C1 routing speeds, not posted limits
     double v0_factor[2]{.9,1.1};
     double van_share=.15,bus_share=.05;
     double car_length[2]{3.9,4.9},van_length[2]{5.2,6.8},bus_length[2]{10,12};
@@ -111,6 +113,7 @@ struct Vehicle {
     uint64_t id=0;int kind=0;            // 0 car, 1 van, 2 bus or rigid truck
     std::vector<int> plan;double s=0,v=0,a=0;std::vector<int> back;   // back: lanes passed, latest first
     double length=4.5,width=1.9,v0=13.9;
+    double road_factor=0;               // fixed driver preference across lanes, zero for fixed-speed traffic
     sim::IdmParams idm;
     uint64_t committed_prefab=0;         // the prefab whose stop line it passed (or was forced past)
     bool forced=false;                   // gave up waiting: goes into the prefab ahead
@@ -143,9 +146,10 @@ struct Injection {
     double x=NAN,y=NAN,heading_deg=NAN;
     double at_s=NAN,near_x=NAN,near_y=NAN,near_m=NAN,delay_s=0;
     double speed_kmh=40;int kind=0;double length_m=NAN;bool standing=false;
+    double initial_kmh=NAN;  // measured initial state, independent of the desired speed
 };
 // "lane=<id>;back=<m>|s=<m>|pos=<x>,<y>,<heading_deg>;at=<s>|near=<x>,<y>,<m>;delay=<s>;speed=<km/h>;kind=car|van|bus;
-// length=<m>;stand=1;name=<text>"; throws on a bad key or value.
+// length=<m>;initial=<km/h>;stand=1;name=<text>"; throws on a bad key or value.
 Injection parse_injection(const std::string& text);
 
 class CityTraffic {
@@ -195,6 +199,8 @@ private:
     std::vector<double> spawn_rate_;               // per entry, vehicles per second
     std::vector<char> ai_lane_;                    // per lane: the AI may drive it (S47: not a no_vehicles road)
     std::vector<std::pair<uint64_t,uint64_t>> contacts_;
+    double boundary_x_=0,boundary_y_=0,boundary_time_=-1;
+    void boundary_flow(double t,const std::vector<Mover>& ego);
     void build_occupancy(const std::vector<Mover>& ego);
     void extend_plan(Vehicle& v);
     int choose_next(int lane,bool any_road=false);
@@ -207,7 +213,7 @@ private:
     // to 0 when an AI box does.
     void corridor(const Vehicle& v,int self,double& gap,double& speed,int* source=nullptr) const;
     bool admit(Vehicle& v) const;
-    struct Obstacle {double x,y,z,yaw,length,width,v;int mover;};
+    struct Obstacle {double x,y,z,yaw,length,width,v;};
     const std::vector<Mover>* ego_=nullptr;       // this step's ego movers
     struct Reach {double x,y,r;};
     std::vector<Reach> ego_reach_;                 // per ego mover: a circle around all its boxes
@@ -231,8 +237,13 @@ private:
     double shift_for_ego(const Vehicle& v) const;
     unsigned long long debug_id_=0;double debug_from_=0;   // ETS2_CITY_DEBUG=<id>:<t>: one vehicle's following, 6 s
     std::vector<Obstacle> obstacles_;
+    std::vector<int> by_x_;
+    mutable std::vector<int> nearby_;
+    void build_obstacles();
+    const std::vector<int>& nearby(double x,double y,double radius) const;
     // The stop line the vehicle holds for (signal or yield), distance from its front; infinite: none.
     double decide_stop(Vehicle& v,int self,const std::vector<Mover>& ego);
+    double desired_speed(const Vehicle& v,int lane) const;
     double free_speed(const Vehicle& v) const;
     void count_contacts();
 };

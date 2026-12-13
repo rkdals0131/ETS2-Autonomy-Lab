@@ -56,7 +56,7 @@ MPPI_API int mppi_world_prepare(void* hp,const double* params,const double* pts,
             begin=lane_end[i];
             h->info[std::size_t(i)]={lane_info[3*i],lane_info[3*i+1]!=0,lane_info[3*i+2]!=0};
         }
-        h->lanes=mw::build_lanes(lanes,h->params);
+        h->lanes=mw::build_lanes(lanes,h->params,h->info);
         std::vector<mw::Object> obj(static_cast<std::size_t>(n_objects));
         for(int o=0;o<n_objects;++o) {
             const double* r=objects+9*o;

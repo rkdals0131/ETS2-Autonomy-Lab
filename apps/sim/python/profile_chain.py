@@ -173,21 +173,27 @@ def runs_report(rows, title):
     if spans:
         wall = max(e for _, e in spans) - min(s for s, _ in spans)
         conc = [r["concurrency"] for r in rows if "concurrency" in r]
+        sim = sum(r["metrics"].get("sim_s", 0) for r in rows)
         head.append(f"{len(rows)} runs, batch wall {wall:.1f} s ({len(rows) / max(wall, 1e-9) * 3600:.0f} runs/h), "
-                    f"{sum(conc) / len(conc):.2f} running at once on average, sim {sum(r['metrics'].get('sim_s', 0) for r in rows) / 3600:.2f} h")
+                    f"{sum(conc) / len(conc):.2f} running at once on average, sim {sim / 3600:.2f} h")
+        if wall > 0 and len(spans) == len(rows):
+            calls = sum(r["metrics"].get("policy", {}).get("calls", 0) for r in rows)
+            head[-1] += f" ({sim / wall:.2f} sim s/s, {calls / wall:.2f} policy calls/s)"
     else:
         head.append(f"{len(rows)} runs (no start and end times)")
     out = head + ["", md(["phase", "runs", "total s", "per run s", "% of " + ("process" if "process" in sums else "loop")], table)]
     pols = [r["policy"] for r in rows if r["policy"]]
     if pols:
-        keys = ["startup", "import_torch", "load_model", "wait", "parse", "policy", "tensorize", "forward", "rows", "write", "dump"]
+        setup = ("startup", "import_torch", "load_model", "mppi_warm")
+        keys = [k for k in setup if any(k in p for p in pols)]
+        keys += ["wait", "parse", "policy", "tensorize", "forward", "rows", "write", "dump"]
         calls = sum(p.get("calls", 0) for p in pols)
         nets = sum(p.get("net", 0) for p in pols)
         prow = []
         for k in keys:
             tot = sum(p.get(k, 0.0) for p in pols)
             per = nets if k in ("tensorize", "forward", "rows") else calls
-            prow.append([k, f"{tot:.1f}", f"{1000 * tot / max(1, per):.2f}" if k not in ("startup", "import_torch", "load_model") else f"{tot / len(pols):.2f} s/run"])
+            prow.append([k, f"{tot:.1f}", f"{tot / len(pols):.2f} s/run" if k in setup else f"{1000 * tot / max(1, per):.2f}"])
         out += ["", f"policy child: {len(pols)} runs, {calls} calls, {nets} network calls", "",
                 md(["phase", "total s", "per call ms (net calls for tensorize/forward/rows)"], prow)]
     return "\n".join(out) + "\n"
