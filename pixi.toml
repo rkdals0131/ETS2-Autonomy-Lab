@@ -31,7 +31,6 @@ onnxruntime-cpp = { version = "1.32.*", build = "*cpu" }
 # an access violation or heap corruption in any pixi Python process that strdups such a string (an absolute bag
 # path in ros2 bag info/play and rosbag2_py, a long node name such as the ros2 daemon's).
 vc14_runtime = ">=14.51.36247,<14.52"
-sccache = ">=0.21.0,<0.22"
 
 [activation]
 # Overlay (when built) and the shared DDS profile for every process, not only launch files.
