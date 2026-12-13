@@ -159,12 +159,6 @@ struct RigModel {
         RigModel m;m.wheelbase_m=3.142;m.wheelbase_per_rad2=.323;m.hitch_offset_m=.500;m.trailer_wheelbase_m=8.58;
         return m;
     }
-    // The LCC's fit (research/junction_turn model table: wheelbase from the configuration, hitch and trailer
-    // axle fitted at lane-keeping speeds) that research/yard_parking used before the measurement.
-    static RigModel research_s24() {
-        RigModel m;m.wheelbase_m=3.158;m.wheelbase_per_rad2=0;m.hitch_offset_m=.478;m.trailer_wheelbase_m=7.851;m.front_per_unit=.70;m.applied_max=.94;
-        return m;
-    }
 };
 
 // The measured model of the reference tractor for its tag axle's state.

@@ -3,11 +3,10 @@
 // frame at a time:
 //   SteerPlant  the applied steering's rate per stick unit and its centering per signed speed
 //               (turn-20261201-182135: reverse 3 km/h, standstill, 5, 10, 15 km/h; VirtualEps's 20 km/h
-//               beyond), or VirtualEps's measured plant (the S24 variant, centering x 0.974).
+//               beyond).
 //   PedalPlant  throttle and brake of turn-20261201-194657 without creep: dead times, the throttle's lag,
 //               the automatic's engagement time from a standstill, coasting; extra resistance for what a
 //               test adds (the parking brake).
-#include "control/virtual_eps.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -26,14 +25,12 @@ inline double table_at(const std::vector<std::array<double,2>>& t,double x) {
 
 struct SteerPlant {
     std::vector<std::array<double,3>> table;   // signed speed m/s, rate a /s, centering c /s
-    bool virtual_eps=false;
     static SteerPlant measured() {
         SteerPlant p;
         p.table={{-3/3.6,.7331,.215},{0,.7367,.4853},{5/3.6,.6252,.2495},{10/3.6,.6031,.4809},{15/3.6,.6095,.7493},{20/3.6,.570,.939}};
         return p;
     }
     std::pair<double,double> at(double v) const {
-        if(virtual_eps) {const auto p=VirtualEps::plant(v);return {p.rate,p.centering};}
         if(v<=table.front()[0]) return {table.front()[1],table.front()[2]};
         for(std::size_t i=1;i<table.size();++i) if(v<=table[i][0]) {
             const double f=(v-table[i-1][0])/(table[i][0]-table[i-1][0]);
@@ -44,8 +41,7 @@ struct SteerPlant {
     // The applied value after one frame of the stick command.
     double step(double applied,double command,double v,double dt,double applied_max) const {
         const auto [a,c]=at(v);
-        const double centering=virtual_eps?.974*c:c;
-        return std::clamp(applied+dt*(a*command-centering*applied),-applied_max,applied_max);
+        return std::clamp(applied+dt*(a*command-c*applied),-applied_max,applied_max);
     }
 };
 

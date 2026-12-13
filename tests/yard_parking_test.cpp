@@ -1,19 +1,6 @@
-// S34: the yard planner and follower headers (planning/yard_map.hpp, planning/yard_planner.hpp,
-// control/yard_follow.hpp) in closed loop on a kinematic plant.
-//
-//   yard_parking_test --fixture tests/fixtures/yard_synthetic.json
-//       A synthetic C6 yard (docs/42): reverse parking at a dock and coupling to a parked trailer with the
-//       measured model (docs/29, 2026-12-01) and a pedal plant without creep, one run with a 1 m knock to
-//       exercise the replan signal. Checks success, the trajectories' validate() and the boundary.
-//   yard_parking_test --study research/yard_parking [--out <csv>] [--models s24,measured] [--modes park,couple]
-//                     [--yards <substring>] [--spots 1,2] [--trace-dir <dir>] [--time-scale 1] [--first-goal] [--debug]
-//       The study's seven yards (out/scen/*.json + .grid, git-ignored; skipped with a message when absent):
-//       every Unload spot parked and every Load spot coupled, once with the S24 model and plant
-//       (research/yard_parking README: L1 3.158, c 0.478, L2 7.851, lock 0.94 x 0.70, 3 frame delay,
-//       VirtualEps plant, speed as a 0.3 s lag) and once with the measured ones (control/rig_model.hpp,
-//       steering plant of turn-20261201-182135, pedals and brake of turn-20261201-194657). Rows in the
-//       study's results.csv columns (variant header_s24 / header_measured) for its summary script.
-//       --first-goal: couple with the first closed-loop goal found and no reverse turn limit.
+// --fixture checks planning, following, replanning after a lateral knock and coupling.
+// --study uses the seven game yards described in research/yard_parking.
+// The independent Python grid is the reference for the C++ occupancy calculation.
 #include "control/rig_model.hpp"
 #include "control/trajectory.hpp"
 #include "control/virtual_eps.hpp"
@@ -27,12 +14,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <limits>
-#include <map>
 #include <memory>
 #include <numbers>
 #include <sstream>
@@ -48,7 +32,6 @@ constexpr double deg=pi/180;
 
 int failures=0;
 bool g_debug=false;   // --debug: phase changes and plans of the closed loop
-bool g_first_goal=false;
 void check(bool ok,const std::string& what) {
     if(!ok) {std::cerr<<"FAIL "<<what<<"\n";++failures;}
 }
@@ -83,26 +66,6 @@ planning::YardMap read_scenario(const json& j) {
     return m;
 }
 
-// ---------------------------------------------------------------- plant (tests/rig_plant.hpp)
-struct PlantConfig {
-    control::RigModel rig;            // the true vehicle
-    rig_plant::SteerPlant steer;
-    int delay_frames=0;
-    bool pedals=true;                 // pedal plant (measured) or a first-order speed lag (S24)
-    double speed_tau=.3,accel_max=1.0;
-    rig_plant::PedalSettings pedal;
-    double shift_s=.6;                // the maneuver mode's gear change at a standstill (assumed)
-
-    static PlantConfig measured() {
-        PlantConfig p;p.steer=rig_plant::SteerPlant::measured();
-        return p;
-    }
-    static PlantConfig s24() {
-        PlantConfig p;p.rig=control::RigModel::research_s24();p.steer.virtual_eps=true;p.delay_frames=3;p.pedals=false;
-        return p;
-    }
-};
-
 struct Truth {
     bool trailer=true;
     double spot_x=0,spot_y=0,spot_yaw=0;  // park: the spot; couple: the target trailer's rear end (the Load spot)
@@ -123,7 +86,6 @@ struct Result {
 struct RunSetup {
     const planning::YardPlanner* planner=nullptr;
     control::YardFollowSettings follow;
-    PlantConfig plant;
     Truth truth;
     double time_limit_s=900;int max_replans=4;
     double knock_at_s=-1,knock_lateral_m=0;   // move the truck sideways once (tests the replan signal)
@@ -132,29 +94,29 @@ struct RunSetup {
 Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream* trace,std::ostream* plans) {
     Result r;
     const auto& model=R.planner->model();
-    const auto& P=R.plant;
+    const auto steering=rig_plant::SteerPlant::measured();
+    constexpr double shift_s=.6;  // Assumed time to change gear at rest.
     const bool trailer=R.truth.trailer;
     control::YardFollower follower(model,R.follow);
-    control::RigState s=control::state_from_base(start.x_m,start.y_m,start.yaw_rad,trailer?start.hitch_rad:0.0,P.rig,start.following_hitches);
+    control::RigState s=control::state_from_base(start.x_m,start.y_m,start.yaw_rad,trailer?start.hitch_rad:0.0,model,start.following_hitches);
     double applied=0,v=0,t=0,next_control=.003,command=0;
     int gear=1;double shift_timer=0;
-    std::deque<double> pipe(std::size_t(P.delay_frames),0.0);
     VirtualEps eps;
     bool need_plan=true;int plan_id=0;bool knocked=false;
     control::YardPhase last_phase=control::YardPhase::Idle;std::size_t last_segment=99;
-    double v_target=0;control::Pedals pedals{0,.3};
-    rig_plant::PedalPlant pedal_plant(P.pedal);
+    control::Pedals pedals{0,.3};
+    rig_plant::PedalPlant pedal_plant;
     constexpr double game_dt=1.0/60,control_dt=.02;
     const auto final_errors=[&] {
         const double ux=std::cos(R.truth.spot_yaw),uy=std::sin(R.truth.spot_yaw);
         if(trailer) {
-            const auto re=control::park_point_pose(s,P.rig);
+            const auto re=control::park_point_pose(s,model);
             r.err_lon=(re.x-R.truth.spot_x)*ux+(re.y-R.truth.spot_y)*uy;r.err_lat=-(re.x-R.truth.spot_x)*uy+(re.y-R.truth.spot_y)*ux;
-            r.err_th=control::trailer_yaw_error(s,P.rig,R.truth.spot_yaw);r.err_beta=s.hitch;
+            r.err_th=control::trailer_yaw_error(s,model,R.truth.spot_yaw);r.err_beta=s.hitch;
             return std::hypot(r.err_lat,r.err_lon)<=R.truth.tol_radius && std::abs(r.err_th)<=R.truth.tol_yaw;
         }
-        const double kx=R.truth.spot_x+P.rig.trailer_rear_m*ux,ky=R.truth.spot_y+P.rig.trailer_rear_m*uy;   // the trailer stands still
-        const auto f=control::kingpin_pose(s,P.rig);
+        const double kx=R.truth.spot_x+model.trailer_rear_m*ux,ky=R.truth.spot_y+model.trailer_rear_m*uy;   // the trailer stands still
+        const auto f=control::kingpin_pose(s,model);
         r.err_lon=(f.x-kx)*ux+(f.y-ky)*uy;r.err_lat=-(f.x-kx)*uy+(f.y-ky)*ux;r.err_th=control::wrap_angle(s.yaw-R.truth.spot_yaw);r.err_beta=0;
         return std::abs(r.err_lat)<=R.truth.ctol_lat && std::abs(r.err_lon)<=R.truth.ctol_lon && std::abs(r.err_th)<=R.truth.ctol_yaw;
     };
@@ -164,9 +126,9 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
             knocked=true;s.x+=-R.knock_lateral_m*std::sin(s.yaw);s.y+=R.knock_lateral_m*std::cos(s.yaw);
         }
         for(;next_control<=t;next_control+=control_dt) {
-            const auto base=control::base_pose(s,P.rig);
+            const auto base=control::base_pose(s,model);
             if(need_plan) {
-                if(std::abs(v)>.01) {v_target=0;pedals={0,.3};command=eps.command(applied,0,applied,v,control_dt,{});continue;}
+                if(std::abs(v)>.01) {pedals={0,.3};command=eps.command(applied,0,applied,v,control_dt,{});continue;}
                 need_plan=false;
                 if(r.plans>0) ++r.replans;
                 if(r.replans>R.max_replans) {r.why="too many replans";goto done;}
@@ -214,30 +176,21 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
             }
             if(o.phase==control::YardPhase::Replan && o.standing) {need_plan=true;r.why=control::to_string(o.reason);}
             command=eps.command(o.steer_unit,0,applied,v,control_dt,{});
-            v_target=o.speed_mps;pedals={o.throttle,o.brake};
+            pedals={o.throttle,o.brake};
             if(o.phase==control::YardPhase::ChangeGear && o.standing && gear!=o.direction) {
                 shift_timer+=control_dt;
-                if(shift_timer>=P.shift_s) {gear=o.direction;shift_timer=0;}
+                if(shift_timer>=shift_s) {gear=o.direction;shift_timer=0;}
             } else shift_timer=0;
-            if(!P.pedals) gear=o.direction!=0?o.direction:gear;   // the lag plant takes the signed speed
         }
-        // Steering plant.
-        const double active=pipe.empty()?command:pipe.front();
-        if(!pipe.empty()) {pipe.pop_front();pipe.push_back(command);}
-        applied=P.steer.step(applied,active,v,game_dt,P.rig.applied_max);
-        // Speed plant.
-        double v_mid;
-        if(!P.pedals) {
-            const double dv=std::clamp((v_target-v)/P.speed_tau*game_dt,-P.accel_max*game_dt,P.accel_max*game_dt);
-            v_mid=v+dv/2;v+=dv;
-        } else v_mid=pedal_plant.step(v,game_dt,pedals.throttle,pedals.brake,gear);
-        if(std::abs(v_mid)>1e-9) control::rig_step(s,v_mid>0?1:-1,P.rig.front_per_unit*applied,std::abs(v_mid)*game_dt,P.rig,trailer);
+        applied=steering.step(applied,command,v,game_dt,model.applied_max);
+        const double v_mid=pedal_plant.step(v,game_dt,pedals.throttle,pedals.brake,gear);
+        if(std::abs(v_mid)>1e-9) control::rig_step(s,v_mid>0?1:-1,model.front_per_unit*applied,std::abs(v_mid)*game_dt,model,trailer);
         r.distance+=std::abs(v_mid)*game_dt;
-        r.max_beta=std::max(r.max_beta,s.max_articulation(P.rig));
+        r.max_beta=std::max(r.max_beta,s.max_articulation(model));
         if(n%6==0) {
-            r.max_pen=std::max(r.max_pen,planning::YardPlanner::penetration(s,P.rig,trailer,*R.planner->world()));
+            r.max_pen=std::max(r.max_pen,planning::YardPlanner::penetration(s,model,trailer,*R.planner->world()));
             if(trace) {
-                const auto ax=control::trailer_axle_pose(s,P.rig);
+                const auto ax=control::trailer_axle_pose(s,model);
                 *trace<<t<<','<<s.x<<','<<s.y<<','<<s.yaw<<','<<s.hitch<<','<<v<<','<<applied<<','<<0<<','<<0<<','<<plan_id-1<<','<<ax.x<<','<<ax.y<<'\n';
             }
         }
@@ -267,7 +220,6 @@ void fixture(const fs::path& file) {
         check(grid.is_blocked(cx/double(b.size()),cy/double(b.size())),"building blocked");
     }
     const control::RigModel model;
-    const auto plant=PlantConfig::measured();
     const auto start=planning::yard_start_at_entrance(e,model);
     struct Case {const char* name;planning::YardDepot depot;double knock_at;};
     for(const auto& cs:{Case{"park",planning::YardDepot::Unload,-1},Case{"park, knocked 1 m at 12 s",planning::YardDepot::Unload,12},Case{"couple",planning::YardDepot::Load,-1}}) {
@@ -301,7 +253,7 @@ void fixture(const fs::path& file) {
             std::cout<<"  "<<cs.name<<": first plan "<<p.ms<<" ms (guides "<<planner.prepare_ms()<<" ms), stage "<<p.stage<<", "<<tr.points.size()<<" points, "
                      <<p.length_m<<" m, "<<p.cusps<<" change(s) of direction\n";
         }
-        RunSetup R;R.planner=&planner;R.plant=plant;
+        RunSetup R;R.planner=&planner;
         R.truth.trailer=!couple;R.truth.spot_x=spot.x;R.truth.spot_y=spot.y;R.truth.spot_yaw=spot.yaw;
         R.knock_at_s=cs.knock_at;R.knock_lateral_m=1.0;
         const auto r=run_case(R,start,nullptr,nullptr);
@@ -388,14 +340,16 @@ std::vector<std::string> split(const std::string& s) {
     return out;
 }
 
-int study(const fs::path& dir,const fs::path& out_csv,const std::vector<std::string>& models,const std::vector<std::string>& modes,
+void study(const fs::path& dir,const fs::path& out_csv,const std::vector<std::string>& modes,
           const std::string& yard_filter,const std::vector<std::string>& spot_filter,const fs::path& trace_dir,double time_scale) {
     const auto scen_dir=dir/"out"/"scen";
     std::vector<fs::path> files;
     if(fs::is_directory(scen_dir)) for(const auto& f:fs::directory_iterator(scen_dir)) if(f.path().extension()==".json") files.push_back(f.path());
     std::sort(files.begin(),files.end());
-    if(files.empty()) {std::cout<<"study: no scenarios in "<<scen_dir.string()<<" (git-ignored; make_scenarios.py makes them), skipped\n";return 0;}
+    if(files.empty()) throw std::runtime_error("No scenarios in "+scen_dir.string()+" (run make_scenarios.py)");
+    const control::RigModel model;
     std::ofstream out(out_csv);
+    if(!out) throw std::runtime_error("Cannot write "+out_csv.string());
     out<<"yard,mode,spot,depot,difficulty,variant,success,planned,why,first_plan_ms,plan_ms,expansions,cl_tries,plans,replans,plan_cusps,plan_length_m,cusps,distance_m,time_s,"
          "max_beta_deg,max_penetration_m,max_lat_m,err_lon_m,err_lat_m,err_th_deg,err_beta_deg,field_ms,heur_ms,first_stage,invalid_trajectories,max_point_gap_m\n";
     for(const auto& f:files) {
@@ -411,58 +365,54 @@ int study(const fs::path& dir,const fs::path& out_csv,const std::vector<std::str
         {
             std::ifstream in(f.parent_path()/g["file"].get<std::string>(),std::ios::binary);
             std::vector<std::uint8_t> theirs(grid.blocked.size());
-            in.read(reinterpret_cast<char*>(theirs.data()),std::streamsize(theirs.size()));
+            if(!in.read(reinterpret_cast<char*>(theirs.data()),std::streamsize(theirs.size())))
+                throw std::runtime_error(name+": missing or incomplete reference grid");
             std::size_t diff=0;
             for(std::size_t k=0;k<theirs.size();++k) diff+=(theirs[k]!=0)!=(grid.blocked[k]!=0);
-            std::printf("%s: grid %dx%d, %zu of %zu cells differ from make_scenarios.py (%.4f %%)%s\n",name.c_str(),grid.nx,grid.ny,diff,theirs.size(),100.0*double(diff)/double(theirs.size()),in?"":" (short .grid)");
+            std::printf("%s: grid %dx%d, %zu of %zu cells differ from make_scenarios.py (%.4f %%)\n",name.c_str(),grid.nx,grid.ny,diff,theirs.size(),100.0*double(diff)/double(theirs.size()));
         }
         const planning::YardStart start{scen["start"]["x"].get<double>(),scen["start"]["y"].get<double>(),scen["start"]["th"].get<double>(),0,0};
         for(const auto& mode:modes) {
+            if(mode!="park" && mode!="couple") throw std::runtime_error("Unknown maneuver "+mode);
             const bool couple=mode=="couple";
             for(const auto& spot:map.spots) {
                 if(couple!=(spot.depot==planning::YardDepot::Load)) continue;
                 if(!spot_filter.empty() && std::find(spot_filter.begin(),spot_filter.end(),std::to_string(spot.index))==spot_filter.end()) continue;
-                for(const auto& mname:models) {
-                    const auto plant=mname=="s24"?PlantConfig::s24():PlantConfig::measured();
-                    const auto& model=plant.rig;
-                    const auto tw=std::chrono::steady_clock::now();
-                    auto world=std::make_shared<planning::YardWorld>(planning::build_yard_world(grid,map,spot,couple,model.trailer_rear_m));
-                    const double field_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tw).count();
-                    planning::YardPlannerSettings ps;   // time budgets scaled (a loaded machine searches fewer nodes per second)
-                    ps.fine_time_s*=time_scale;ps.time_limit_s*=time_scale;ps.replan_time_limit_s*=time_scale;
-                    if(g_first_goal) {ps.cheapest_goal_couple=false;ps.reverse_turn_max_couple_rad=std::numeric_limits<double>::infinity();}
-                    planning::YardPlanner planner(model,ps);
-                    planning::YardGoal goal;goal.yaw_rad=spot.yaw;
-                    if(couple) {goal.mode=planning::YardMode::Couple;goal.x_m=spot.x+model.trailer_rear_m*std::cos(spot.yaw);goal.y_m=spot.y+model.trailer_rear_m*std::sin(spot.yaw);}
-                    else {goal.mode=planning::YardMode::Park;goal.x_m=spot.x;goal.y_m=spot.y;}
-                    planner.prepare(world,goal);
-                    RunSetup R;R.planner=&planner;R.plant=plant;
-                    R.truth.trailer=!couple;R.truth.spot_x=spot.x;R.truth.spot_y=spot.y;R.truth.spot_yaw=spot.yaw;
-                    std::unique_ptr<std::ofstream> trace,plans;
-                    const std::string variant="header_"+mname;
-                    if(!trace_dir.empty()) {
-                        fs::create_directories(trace_dir);
-                        const auto base=(trace_dir/(name+"__"+mode+"_"+std::to_string(spot.index)+"__"+variant)).string();
-                        trace=std::make_unique<std::ofstream>(base+"__run.csv");*trace<<"t,x,y,th,beta,v,applied,mode,seg,plan,ax,ay\n";
-                        plans=std::make_unique<std::ofstream>(base+"__plans.csv");*plans<<"plan,seg,dir,x,y,th,beta,alpha,ax,ay\n";
-                    }
-                    const auto r=run_case(R,start,trace.get(),plans.get());
-                    char line[1400];
-                    std::snprintf(line,sizeof line,"%s,%s,%d,%s,%s,%s,%d,%d,%s,%.1f,%.1f,%d,%d,%d,%d,%d,%.1f,%d,%.1f,%.1f,%.1f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.0f,%.0f,%d,%d,%.3f\n",
-                                  name.c_str(),mode.c_str(),spot.index,couple?"Load":"Unload",spot.difficulty.c_str(),variant.c_str(),int(r.success),int(r.planned),r.why.c_str(),
-                                  r.first_plan_ms,r.plan_ms,r.expansions,r.cl_tries,r.plans,r.replans,r.plan_cusps,r.plan_length,r.cusps,r.distance,r.time,r.max_beta/deg,r.max_pen,
-                                  r.max_lat,r.err_lon,r.err_lat,r.err_th/deg,r.err_beta/deg,field_ms,planner.prepare_ms(),r.first_stage,r.invalid_trajectories,r.max_point_gap);
-                    out<<line;out.flush();
-                    std::printf("%s %s spot %d %s %s: %s%s plan %.0f ms (stage %d), replans %d, err lon %+.2f lat %+.2f yaw %+.1f, hitch max %.0f, pen %.2f%s\n",name.c_str(),mode.c_str(),spot.index,
-                                spot.difficulty.c_str(),mname.c_str(),r.success?"ok":"FAIL ",r.why.c_str(),r.first_plan_ms,r.first_stage,r.replans,r.err_lon,r.err_lat,r.err_th/deg,r.max_beta/deg,r.max_pen,
-                                r.invalid_trajectories?(" INVALID: "+r.invalid_text).c_str():"");
-                    std::fflush(stdout);
-                    if(r.invalid_trajectories) check(false,name+" "+mode+" "+std::to_string(spot.index)+": invalid trajectory");
+                const auto tw=std::chrono::steady_clock::now();
+                auto world=std::make_shared<planning::YardWorld>(planning::build_yard_world(grid,map,spot,couple,model.trailer_rear_m));
+                const double field_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tw).count();
+                planning::YardPlannerSettings ps;   // time budgets scaled (a loaded machine searches fewer nodes per second)
+                ps.fine_time_s*=time_scale;ps.time_limit_s*=time_scale;ps.replan_time_limit_s*=time_scale;
+                planning::YardPlanner planner(model,ps);
+                planning::YardGoal goal;goal.yaw_rad=spot.yaw;
+                if(couple) {goal.mode=planning::YardMode::Couple;goal.x_m=spot.x+model.trailer_rear_m*std::cos(spot.yaw);goal.y_m=spot.y+model.trailer_rear_m*std::sin(spot.yaw);}
+                else {goal.mode=planning::YardMode::Park;goal.x_m=spot.x;goal.y_m=spot.y;}
+                planner.prepare(world,goal);
+                RunSetup R;R.planner=&planner;
+                R.truth.trailer=!couple;R.truth.spot_x=spot.x;R.truth.spot_y=spot.y;R.truth.spot_yaw=spot.yaw;
+                std::unique_ptr<std::ofstream> trace,plans;
+                const std::string variant="header_measured";
+                if(!trace_dir.empty()) {
+                    fs::create_directories(trace_dir);
+                    const auto base=(trace_dir/(name+"__"+mode+"_"+std::to_string(spot.index)+"__"+variant)).string();
+                    trace=std::make_unique<std::ofstream>(base+"__run.csv");*trace<<"t,x,y,th,beta,v,applied,mode,seg,plan,ax,ay\n";
+                    plans=std::make_unique<std::ofstream>(base+"__plans.csv");*plans<<"plan,seg,dir,x,y,th,beta,alpha,ax,ay\n";
                 }
+                const auto r=run_case(R,start,trace.get(),plans.get());
+                char line[1400];
+                std::snprintf(line,sizeof line,"%s,%s,%d,%s,%s,%s,%d,%d,%s,%.1f,%.1f,%d,%d,%d,%d,%d,%.1f,%d,%.1f,%.1f,%.1f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.0f,%.0f,%d,%d,%.3f\n",
+                              name.c_str(),mode.c_str(),spot.index,couple?"Load":"Unload",spot.difficulty.c_str(),variant.c_str(),int(r.success),int(r.planned),r.why.c_str(),
+                              r.first_plan_ms,r.plan_ms,r.expansions,r.cl_tries,r.plans,r.replans,r.plan_cusps,r.plan_length,r.cusps,r.distance,r.time,r.max_beta/deg,r.max_pen,
+                              r.max_lat,r.err_lon,r.err_lat,r.err_th/deg,r.err_beta/deg,field_ms,planner.prepare_ms(),r.first_stage,r.invalid_trajectories,r.max_point_gap);
+                out<<line;out.flush();
+                std::printf("%s %s spot %d %s %s: %s%s plan %.0f ms (stage %d), replans %d, err lon %+.2f lat %+.2f yaw %+.1f, hitch max %.0f, pen %.2f%s\n",name.c_str(),mode.c_str(),spot.index,
+                            spot.difficulty.c_str(),"measured",r.success?"ok":"FAIL ",r.why.c_str(),r.first_plan_ms,r.first_stage,r.replans,r.err_lon,r.err_lat,r.err_th/deg,r.max_beta/deg,r.max_pen,
+                            r.invalid_trajectories?(" INVALID: "+r.invalid_text).c_str():"");
+                std::fflush(stdout);
+                if(r.invalid_trajectories) check(false,name+" "+mode+" "+std::to_string(spot.index)+": invalid trajectory");
             }
         }
     }
-    return 0;
 }
 
 } // namespace
@@ -470,7 +420,7 @@ int study(const fs::path& dir,const fs::path& out_csv,const std::vector<std::str
 int main(int argc,char** argv) {
     try {
         fs::path fixture_file,study_dir,out_csv="yard_header_results.csv",trace_dir;
-        std::vector<std::string> models{"s24","measured"},modes{"park","couple"},spots;
+        std::vector<std::string> modes{"park","couple"},spots;
         std::string yards;
         double time_scale=1;
         for(int i=1;i<argc;++i) {
@@ -479,18 +429,16 @@ int main(int argc,char** argv) {
             if(a=="--fixture") fixture_file=next();
             else if(a=="--study") study_dir=next();
             else if(a=="--out") out_csv=next();
-            else if(a=="--models") models=split(next());
             else if(a=="--modes") modes=split(next());
             else if(a=="--yards") yards=next();
             else if(a=="--spots") spots=split(next());
             else if(a=="--trace-dir") trace_dir=next();
             else if(a=="--debug") g_debug=true;
-            else if(a=="--first-goal") g_first_goal=true;
             else if(a=="--time-scale") time_scale=std::stod(next());
             else throw std::runtime_error("Unknown option "+a);
         }
         if(!fixture_file.empty()) fixture(fixture_file);
-        if(!study_dir.empty()) study(study_dir,out_csv,models,modes,yards,spots,trace_dir,time_scale);
+        if(!study_dir.empty()) study(study_dir,out_csv,modes,yards,spots,trace_dir,time_scale);
         if(fixture_file.empty() && study_dir.empty()) {std::cerr<<"yard_parking_test --fixture <c6.json> | --study <research/yard_parking>\n";return 2;}
     } catch(const std::exception& e) {
         std::cerr<<"FAIL exception: "<<e.what()<<"\n";
