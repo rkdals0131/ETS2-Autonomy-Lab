@@ -270,8 +270,12 @@ def predict_objects(arrays, times):
 
 # ---- Ego ----------------------------------------------------------------------------------------
 def scoring_inputs(scene, grid):
-    """Keep both links for simulation and scoring without changing the learned feature vector."""
+    """Score the full observed route and rig independently of the fixed-size model inputs."""
     arrays = S.tensorize({**scene, "future": []}, grid)
+    route = scene.get("route") or []
+    if len(route) > arrays["route_n"]:
+        arrays["route"] = np.asarray(route, dtype=np.float32)
+        arrays["route_n"] = len(route)
     trailer = scene.get("ego", {}).get("trailer")
     if trailer and trailer.get("second"):
         arrays["rig"] = trailer

@@ -702,6 +702,18 @@ class ScorerTest(unittest.TestCase):
         self.cands = np.stack([a, braking(10, 25), braking(10, 35)])
         self.logits = np.array([2.0, 0.0, 1.0])
 
+    def test_same_bend_with_more_route_samples_keeps_progress_and_cost(self):
+        distance = 20 * TIMES
+        after = np.maximum(distance - 120, 0.)
+        path = np.column_stack((distance - .2 * after, .6 * after,
+                                np.where(after > 0, math.atan2(.6, .8), 0.), np.full_like(TIMES, 20.)))
+        for straight in ([-20, 120], range(-20, 121, 2)):
+            route = [[x, 0.] for x in straight] + [[168., 36.]]
+            arrays = self.SC.scoring_inputs({"route": route, "ego": {"v": 20.}}, S.Grid())
+            costs, facts = self.SC.costs(path[None], np.zeros(1), TIMES, arrays)
+            self.assertAlmostEqual(facts["progress_m"][0], 160.)
+            self.assertAlmostEqual(costs["route"][0], 0.)
+
     def test_light_stop_without_its_light_token(self):
         # A light stop 30 m ahead of the front bumper with no light token (no state, no time left):
         # every pass counts. A passes it by 50 m, C by 5 m, B stays 5 m short.
