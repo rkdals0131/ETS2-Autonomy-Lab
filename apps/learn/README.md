@@ -72,6 +72,25 @@ $plans = @(Get-ChildItem ../../bridge/recordings -Directory | Where-Object Name 
 
 이 PC에서 `runs/bev/agents/k6r/best.pt`와 대응하는 동적 배치 파일은 `onnx-parity/k6r.onnx`다. 상위의 `k6r.onnx`는 배치 1 전용이다. 13일 회귀 자료 18장면(유효 객체 339개)에서 CPU로 대조한 PyTorch와 동적 배치 ONNX의 최대 궤적 좌표 차이는 0.046 mm였다. 두 실행 방식의 수치 일치만 확인한 결과다. 이 예측 모델에는 자차가 선택할 미래 행동이 들어가지 않는다. 0.5 m 점유 격자를 직접 예측하던 모델과 재현 방법은 `8c7553e`에 남겨 뒀다.
 
+## 통합 모델 v2 첫 실험
+
+`apps/learn`에서 아래 v1 예시와 동일한 17개 원본 주행을 고른다. 여기서는 기존 분할의 파일명만 재사용한다. v1 가중치와 검색 정답은 가져오지 않는다. [구조와 결과](../../docs/learning/56_interactive_policy.md#v2-첫-실험)
+
+```powershell
+$py = '.venv-cuda/Scripts/python.exe'
+$d = 'runs/integrated-v2-replay'
+$f = 'runs/interaction-v1/scene-linked-0/following.pt'
+$val = @('s57-munchen-own-l0-auto-s510000__mppi','s56-erfurt-own-l0-auto-s470000__mppi')
+$names = (Get-ChildItem runs/integrated-v1/search -Filter *.npz).BaseName
+$episodes = @(Get-ChildItem runs/decision/cities,runs/decision/route-reg,runs/decision/transfer,runs/decision/common-base -Directory |
+    Where-Object { $_.Name -in $names } | Select-Object -ExpandProperty FullName)
+& $py -m traj.v2_data @episodes --follower $f --out "$d/pilot" --jobs 4
+& $py -m traj.v2_train --data "$d/pilot" --out "$d/fit" --val @val
+& $py -m traj.v2_eval --model "$d/fit/best.pt" --follower $f "runs/decision/cities/$($val[1])" "runs/decision/transfer/$($val[0])"
+```
+
+원래 결과는 `runs/integrated-v2`에 있다. 루트에서 [시뮬레이터](../sim/README.md#동일-교통에서-판단-비교)의 계획 명령에 `--policies v2=apps/learn/runs/integrated-v2/fit/best.pt`를 쓴다. 10 Hz 원본 장면과 동일한 주기를 사용한다. 기존 3개 구간은 `apps/learn/runs/integrated-v2/complete.json`을 `--plan`으로 지정하고 새 폴더에서 실행한다.
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
