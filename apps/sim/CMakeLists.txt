@@ -22,22 +22,12 @@ set(ETS2_STACK_ROOT ${REPO} CACHE PATH "the tree whose ros2/src/ets2_autonomy an
 set(AUTONOMY_SRC ${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/src)
 set(BEHAVIOR_TREE ${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/config/behavior.xml)
 
-# The generated ACC MPC, compiled as ros2/src/ets2_autonomy/CMakeLists.txt does.
-set(ACC_GENERATED ${ETS2_STACK_ROOT}/apps/control/matlab/acc/generated)
+include("${REPO}/apps/control/controllers.cmake")
 set(ETS2_SIM_ACC_LIBRARY "" CACHE FILEPATH "Optional sim_acc_controller archive built from the same ACC sources and ABI")
-if(ETS2_SIM_ACC_LIBRARY)
-  # Use clang-cl for just this generated library while the simulator stays on MSVC.
-  add_library(sim_acc_controller STATIC IMPORTED)
-  set_target_properties(sim_acc_controller PROPERTIES IMPORTED_LOCATION "${ETS2_SIM_ACC_LIBRARY}")
-  target_include_directories(sim_acc_controller SYSTEM INTERFACE ${ACC_GENERATED})
-else()
-  add_library(sim_acc_controller STATIC
-    ${ACC_GENERATED}/ACC_Controller.cpp ${ACC_GENERATED}/ACC_Controller_data.cpp ${ACC_GENERATED}/rtGetInf.cpp
-    ${ACC_GENERATED}/rtGetNaN.cpp ${ACC_GENERATED}/rt_nonfinite.cpp ${ACC_GENERATED}/coder_posix_time.c)
-  target_include_directories(sim_acc_controller SYSTEM PUBLIC ${ACC_GENERATED})
+ets2_add_controllers("${ETS2_STACK_ROOT}/apps/control" sim_acc_controller sim_lcc_controller "${ETS2_SIM_ACC_LIBRARY}")
+if(NOT ETS2_SIM_ACC_LIBRARY)
   set_target_properties(sim_acc_controller PROPERTIES POSITION_INDEPENDENT_CODE ON)
   if(MSVC)
-    target_compile_options(sim_acc_controller PRIVATE /bigobj /W0)
     option(ETS2_SIM_ACC_AVX2 "Build the simulator's ACC controller for x64 CPUs with AVX2" OFF)
     if(ETS2_SIM_ACC_AVX2)
       target_compile_options(sim_acc_controller PRIVATE /arch:AVX2 /fp:precise)
@@ -48,20 +38,14 @@ else()
   endif()
 endif()
 
-# The stack's compiled functions (ros2/src/ets2_autonomy/core_sources.cmake of ETS2_STACK_ROOT); a stack tree
-# from before them is header-only.
-set(SIM_STACK_TARGETS)
-if(EXISTS ${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/core_sources.cmake)
-  include(${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/core_sources.cmake)
-  ets2_autonomy_add_libraries(sim_autonomy_core BEHAVIOR sim_behavior ACC sim_acc_controller)
-  set_target_properties(sim_autonomy_core sim_behavior PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  set(SIM_STACK_TARGETS sim_autonomy_core sim_behavior)
-endif()
+include("${ETS2_STACK_ROOT}/ros2/src/ets2_autonomy/core_sources.cmake")
+ets2_autonomy_add_libraries(sim_autonomy_core BEHAVIOR sim_behavior ACC sim_acc_controller)
+set_target_properties(sim_autonomy_core sim_behavior PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 add_library(ets2sim_core STATIC src/road.cpp src/traffic.cpp src/sim.cpp)
 target_include_directories(ets2sim_core PUBLIC src ${AUTONOMY_SRC})
 target_link_libraries(ets2sim_core PUBLIC nlohmann_json::nlohmann_json behaviortree_cpp::behaviortree_cpp sim_acc_controller
-  ${SIM_STACK_TARGETS})
+  sim_autonomy_core sim_behavior)
 target_compile_definitions(ets2sim_core PRIVATE ETS2_BEHAVIOR_TREE="${BEHAVIOR_TREE}")
 set_target_properties(ets2sim_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -83,7 +67,7 @@ add_executable(sim_test tests/sim_test.cpp)
 target_link_libraries(sim_test PRIVATE ets2sim_core)
 
 if(MSVC)
-  foreach(target ${SIM_STACK_TARGETS} ets2sim_core ets2sim sim_baseline sim_test)
+  foreach(target sim_autonomy_core sim_behavior ets2sim_core ets2sim sim_baseline sim_test)
     target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0 /wd4702)
   endforeach()
 endif()
@@ -109,21 +93,6 @@ if(Python3_FOUND)
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/python)
 endif()
 
-# The generated LCC MPC (drive_speed's lateral=mpc), compiled as ros2/src/ets2_autonomy/CMakeLists.txt
-# does: the rt_nonfinite/rtGet*/coder_posix_time support files are the ACC library's.
-set(LCC_GENERATED ${ETS2_STACK_ROOT}/apps/control/matlab/lcc/generated)
-add_library(sim_lcc_controller STATIC ${LCC_GENERATED}/LCC_Controller.cpp ${LCC_GENERATED}/LCC_Controller_data.cpp)
-target_include_directories(sim_lcc_controller SYSTEM PUBLIC ${LCC_GENERATED})
-target_link_libraries(sim_lcc_controller PUBLIC sim_acc_controller)
-target_compile_definitions(sim_lcc_controller PRIVATE div_nde_s32_floor=lcc_div_nde_s32_floor
-  rt_hypotd_snf=lcc_rt_hypotd_snf rt_powd_snf=lcc_rt_powd_snf)
-if(MSVC)
-  target_compile_options(sim_lcc_controller PRIVATE /bigobj /W0)
-endif()
-
-# The city simulator on a real map strip (P3-3a, README section on the city simulator): its own library,
-# command and tests; the targets above are unchanged. S36: the ego steered by drive_speed's lateral chain
-# (the LCC MPC above).
 add_library(ets2sim_city STATIC src/city/graph.cpp src/city/signals.cpp src/city/city_traffic.cpp src/city/lane_source.cpp src/city/traj_follow.cpp src/city/city_sim.cpp)
 target_include_directories(ets2sim_city PUBLIC src)
 target_link_libraries(ets2sim_city PUBLIC ets2sim_core sim_lcc_controller)

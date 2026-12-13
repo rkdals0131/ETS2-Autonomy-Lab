@@ -17,26 +17,9 @@ find_package(tf2_ros REQUIRED)
 # learned policy (planning/policy_model.hpp). Its DLL is in the environment's Library/bin, on PATH
 # under pixi, so `ros2 run` finds it.
 find_package(onnxruntime CONFIG REQUIRED)
-# Model-predictive ACC, C++ from Embedded Coder (apps/control/matlab/acc), edited directly: no MATLAB here.
-set(ACC_GENERATED ${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/control/matlab/acc/generated)
-add_library(acc_controller STATIC
-  ${ACC_GENERATED}/ACC_Controller.cpp ${ACC_GENERATED}/ACC_Controller_data.cpp ${ACC_GENERATED}/rtGetInf.cpp
-  ${ACC_GENERATED}/rtGetNaN.cpp ${ACC_GENERATED}/rt_nonfinite.cpp ${ACC_GENERATED}/coder_posix_time.c)
-# SYSTEM: the headers are external for this package's targets (no warnings from them, below).
-target_include_directories(acc_controller SYSTEM PUBLIC ${ACC_GENERATED})
-if(MSVC)
-  target_compile_options(acc_controller PRIVATE /bigobj /W0)
-endif()
-set(LCC_GENERATED ${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/control/matlab/lcc/generated)
-add_library(lcc_controller STATIC ${LCC_GENERATED}/LCC_Controller.cpp ${LCC_GENERATED}/LCC_Controller_data.cpp)
-target_include_directories(lcc_controller SYSTEM PUBLIC ${LCC_GENERATED})
-target_link_libraries(lcc_controller PUBLIC acc_controller)
-# Both generated models define these Embedded Coder utilities with external linkage.
-target_compile_definitions(lcc_controller PRIVATE div_nde_s32_floor=lcc_div_nde_s32_floor
-  rt_hypotd_snf=lcc_rt_hypotd_snf rt_powd_snf=lcc_rt_powd_snf)
-if(MSVC)
-  target_compile_options(lcc_controller PRIVATE /bigobj /W0)
-endif()
+set(CONTROL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/control")
+include("${CONTROL_ROOT}/controllers.cmake")
+ets2_add_controllers("${CONTROL_ROOT}" acc_controller lcc_controller "")
 # The planning, prediction and debug functions the nodes and tests share, compiled once: an edit to
 # one of these .cpp files rebuilds that file and relinks. The list is core_sources.cmake, which the
 # simulator, tests/ and research/ trees build from too.
