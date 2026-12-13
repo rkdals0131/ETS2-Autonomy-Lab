@@ -72,8 +72,8 @@
 | E1–E3 | AI 차량, AI 트레일러, 주차 차량·트레일러 | 교통 관리자 배열 | T `TrafficState`(`kind`, `towed_by`) ✔. 주차 트레일러(종류 6) △ | ①② |
 | E4 | AI가 앞으로 지날 차로 | `path_items` +0xF0 | T `TrafficState` `path_*`·`slot_*`(core 0.69.0). prefab 부분 node·곡선 번호 ✔, 교통 item 지도 uid △ | ① |
 | E5 | AI 깜빡이 의도 구간 | `path_rules` `vehicle_lights_modifier`(+0x38: 2 왼, 3 오른) | T `blinker_*`(core 0.69.0) ✔ | ① |
-| E6 | AI 실제 깜빡이 | 모델 객체 `veh+0x210`의 +0x1B8 u32 bit 20 왼·21 오른 | T `TrafficState.blinker_state`(0 꺼짐, 1 왼, 2 오른, 3 둘 다, 128 모름; core 0.72.0). 정적✔, 게임 값 △. 브레이크등 못 찾음 | ① |
-| E7 | AI 교차로 칸 점유 | `intersection_slot` 규칙. 항목 0x58바이트: +0x08 행위자(플레이어 포함), +0x28 **기다리는 상대**, +0x3C/+0x40 도착·통과, +0x44/+0x48 우선, +0x4C 대기, +0x50 플래그 | T `junction_*`·`slot_entry_*`(core 0.72.0; 교차로 16개·줄 48개 상한). 정적✔, 게임 값 △. 종류·우선 등급의 뜻 미추출 | ① |
+| E6 | AI 실제 깜빡이 | 모델 객체 `veh+0x210`의 +0x1B8 u32 bit 20 왼·21 오른 | T `TrafficState.blinker_state`(0 꺼짐, 1 왼, 2 오른, 3 둘 다, 128 모름; core 0.72.0). 좌우 요청과 램프 비트 점멸 확인(2026-12-13). 비상등·화면 미확인. 브레이크등 못 찾음 | ① |
+| E7 | AI 교차로 칸 점유 | `intersection_slot` 규칙. 항목 0x58바이트: +0x08 행위자(플레이어 포함), +0x28 **기다리는 상대**, +0x3C/+0x40 도착·통과, +0x44/+0x48 우선, +0x4C 대기, +0x50 플래그 | T `junction_*`·`slot_entry_*`(core 0.72.0; 교차로 16개·줄 48개 상한). AI와 플레이어 양방향 대기 관계 확인(2026-12-13). 우선 등급 의미 미확인 | ① |
 | E8, E9 | 신호·차단기 상태 | `traffic_light_t`, `traffic_semaphore_actor` | T `SemaphoreState` ✔ | ①② |
 | E10, E11, E15 | 게임 목록 거리, 열차, 경찰 | 메모리 | ?·△ | ①④ |
 | E12 | 도로 차단·공사·사고 | def `journey_road_event`·`journey_detour`(런타임 생성), 교통 객체 `road_block`·`actor_block` | K(정의)/?(실시간 위치). dev 프로필에서는 끔 | ① |

@@ -161,6 +161,10 @@ LAYOUT = {
     "actor_owner": 0x60,                   # (b)
     "actor_slave": 0x68,                   # (b)
     "physics_acceleration": 0x74,          # (b)
+    "ai_current_item": 0x88,              # (s) 0x129B900, followed by f32 distance on this item
+    "ai_speed_limit": 0x438,              # (s) 0x1299E90, followed by f32 target (0x12951D0)
+    "ai_leader": 0x478,                   # (s) 0x1307CF0
+    "ai_obstacle": 0x498,                 # (s) obstacle interface, not an actor id
     "active_actor_path_items": 0xF0,       # (s)
     "active_actor_path_rules": 0x198,      # (s)
     "ai_vehicle_trailer": 0x418,           # (s)
@@ -2030,6 +2034,9 @@ class Probe:
         for v in vehicles:
             raw = self._quiet(int(v["address"], 16), LIMITS["vehicle_object_bytes"])
             v["object_hex"] = raw.hex() if raw is not None else None  # the progress offset search (ai_intent_analysis.py)
+            if raw is not None:
+                entries = (v.get("path_items") or {}).get("entries", [])
+                v["ai_candidates"] = ai_candidates(raw, (int(e["address"], 16) for e in entries), actors)
             v["intent"] = intent_summary(v, tables["traffic_items"])
         own = []
         for role, obj in players:
@@ -2126,6 +2133,21 @@ class Probe:
         return {"player": player, "nearby": stats, "semaphores": semaphores, "vehicles": vehicles,
                 "rule_types": rules, "search": self.search_report(), "layout_used": self.layout_used(),
                 "errors": self.errors, "errors_dropped": self.dropped_errors}
+
+
+def ai_candidates(raw, items, actors):
+    """Static candidates in --paths or --watch-raw. The path and vehicle can change between reads."""
+    item, distance = struct.unpack_from("<Qf", raw, LAYOUT["ai_current_item"])
+    limit, target = struct.unpack_from("<ff", raw, LAYOUT["ai_speed_limit"])
+    leader = struct.unpack_from("<Q", raw, LAYOUT["ai_leader"])[0]
+    obstacle = struct.unpack_from("<Q", raw, LAYOUT["ai_obstacle"])[0]
+    return {
+        "current_item": hx(item), "distance_on_item_m": num(distance),
+        "path_index": next((i for i, address in enumerate(items) if address == item), None),
+        "speed_limit_raw": num(limit), "target_speed_raw": num(target),
+        "leader": hx(leader), "leader_name": actors.get(leader),
+        "obstacle_interface": hx(obstacle),
+    }
 
 
 def intent_summary(vehicle, traffic_items, segments=8):

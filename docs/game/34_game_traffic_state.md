@@ -129,7 +129,8 @@ core 0.65.0, `ets2_msgs` 0.6.0, 읽기 코드 `ot/native/world_read.hpp`.
 | `0x13000 traffic_curvature`, `0x9000 traffic_item_property` | 모름 △ |
 
 - 아직 들어가지 않은 부분의 곡선 위 교차 레코드에는 모두 칸이 있습니다. 지난 칸이 언제 빠지는지는 △입니다. planner가 이것으로 출구 의도를 판정합니다([39](../driving/39_junction_conflicts.md)).
-- 남은 것: `intersection_slot`의 점유 칸(교착 풀기에 필요), 항목 0 위 진행 거리, 깜빡이·브레이크등 실제 점등.
+- core 0.72.0은 교차로 칸 점유와 대기 상대, 깜빡이 작동 요청을 읽습니다([41 E6·E7](41_gt_inventory.md)). 상대 주소가 0이면 `WAITS_NONE`, 0이 아닌데 항목을 읽지 못하면 `WAITS_UNREADABLE`입니다. 게임 메모리에서 AI 사이 대기 관계와 방향지시등 요청에 따른 램프 비트 점멸을 확인했습니다. 프레임 끝의 대기 관계와 화면 표시는 미확인입니다.
+- AI 차량의 현재 항목 포인터 `+0x88`과 그 위의 거리 `+0x90`은 [정적 분석](../../research/ai_reaction/README.md#ai-차량의-현재-구간과-감속)에서 확인했습니다. [게임 대조](../../research/ai_reaction/README.md#2026-12-13-게임-대조-16233)에서 4,550건 중 602건은 현재 항목이 첫 항목과 달랐습니다. `path_progress_m`는 첫 항목 기준이라 현재 스키마에서는 NaN으로 둡니다. 첫 항목과 현재 항목이 같은 경우에만 거리를 직접 쓸 수 있습니다.
 
 ## 벌금 이벤트
 

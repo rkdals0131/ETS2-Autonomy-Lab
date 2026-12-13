@@ -591,7 +591,7 @@ void junction_slots(const json& schema) {
         const auto good=j2w.entry({v,x0,0x7FFF0000,10,1,2,0,0,0,0});    // waits for unmapped memory
         const auto bad=j2w.entry({u,x0,0,10,1,2,0,0,0,0});w2.m.put(bad,base+0x2400010);  // not an entry
         j2w.approaching(x0,{good,bad});
-        const auto self=j2w.entry({u,x1,0,10,1,2,0,0,0,0});j2w.approaching(x1,{self});w2.m.put(self+j2w.J.entry_next,self);w2.m.put(x1+j2w.J.slot_entry_count,uint32_t(3));
+        const auto self=j2w.entry({u,x1,1,10,1,2,0,0,0,0});j2w.approaching(x1,{self});w2.m.put(self+j2w.J.entry_next,self);w2.m.put(x1+j2w.J.slot_entry_count,uint32_t(3));
         TypeCache t;TrafficCapture cc;IntentReader rr;
         capture_traffic(w2.m,w2.image,w2.tl,t,cc);cc.ego=Vec3{0,30,0};rr.capture(w2.m,w2.image,i2.L,t,cc);
         rr.capture_junctions(w2.m,w2.image,i2.L,j2w.J,t,cc);
@@ -599,6 +599,7 @@ void junction_slots(const json& schema) {
         check(cc.junctions.size()==1 && cc.junctions[0].slot_count==2,"the stray slot ends the slot list");
         check(cc.slot_entries.size()==2 && cc.slot_entries[0].actor==v && cc.slot_entries[0].waits_state==SlotEntryRow::waits_unreadable && cc.slot_entries[1].actor==u,
               "the bad entry ends its list, the self-linked one is read once");
+        check(cc.slot_entries[1].waits_state==SlotEntryRow::waits_unreadable,"invalid non-null wait target is not an empty link");
         for(const char* reason:{"slot entry is not an intersection slot entry (list cut)","junction slot belongs to another junction (slots cut)",
                                 "slot entry listed twice (list cut)","waited-for slot entry unreadable"})
             check(n.find(reason)!=std::string::npos,std::string("note: ")+reason+" in: "+n);

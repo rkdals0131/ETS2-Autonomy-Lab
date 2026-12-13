@@ -692,7 +692,7 @@ private:
         std::memcpy(&e.wait,b.data()+J.entry_wait,4);std::memcpy(&e.flags,b.data()+J.entry_flags,4);
         if(!object_pointer(e.actor)) return "slot entry actor implausible (list cut)";
         if(e.next && !object_pointer(e.next)) return "slot entry next pointer implausible (list cut)";
-        if(e.waits && !object_pointer(e.waits)) e.waits=0;  // not an entry: published as waiting for nobody
+        // Resolve non-null targets in capture_junctions, including unreadable ones.
         return nullptr;
     }
     // One junction: its row, then its entries (slot by slot, then inside). False: read budget spent.

@@ -74,7 +74,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from world_probe import LAYOUT, TRAFFIC_TYPES, read_raw_watch  # noqa: E402
+from world_probe import LAYOUT, TRAFFIC_TYPES, decode_placement, read_raw_watch  # noqa: E402
 
 YAW_TURN = 0.25        # rad within the horizon
 LATERAL_MOVE = 1.5     # m within the horizon
@@ -633,28 +633,35 @@ def check_parts(paths, junctions, margin=0.5, progress_tolerance=0.5):
     uid_check["differs"] = uid_check["differs"][:20]
     result["map_uid"] = uid_check
     result["node_uid_words"] = dict(sorted(node_offsets.items(), key=lambda kv: -kv[1]["node_of_prefab"])[:12])
-    # The progress offset: floats of the vehicle object equal to its distance along segment 0.
-    tally, used = {}, 0
+    # The list can retain past segments. Use position and cursor from the same vehicle read.
+    placement = paths.get("layout_used", {}).get("actor_placement")
+    at = int(placement, 16) if placement else None
+    tally, comparisons = {}, []
     for v in paths.get("vehicles", []):
         entries = (v.get("path_items") or {}).get("entries", [])
-        if not v.get("object_hex") or not entries or entries[0]["address"] not in matched or not v.get("placement"):
+        raw = bytes.fromhex(v.get("object_hex") or "")
+        if at is None or len(raw) < max(at + 32, LAYOUT["ai_current_item"] + 12):
             continue
-        m = matched[entries[0]["address"]]
+        item, distance = struct.unpack_from("<Qf", raw, LAYOUT["ai_current_item"])
+        index = next((i for i, e in enumerate(entries) if e["address"] == hex(item)), None)
+        if index is None or hex(item) not in matched or not math.isfinite(distance):
+            continue
+        m = matched[hex(item)]
         if len(m["uids"]) != 1:
             continue
         points, along = chain_points(prefabs[m["uids"][0]], m["chain"])
-        xyz = v["placement"]["world_xyz"]
+        xyz = decode_placement(raw, at)["world_xyz"]
         s, off = project(points, along, (xyz[0], -xyz[2]))
         if s is None or off > 3:
             continue
-        used += 1
-        raw = bytes.fromhex(v["object_hex"])
+        comparisons.append({"vehicle": v["address"], "path_index": index, "projected_m": round(s, 3),
+                            "distance_on_item_m": round(distance, 3), "error_m": round(distance - s, 3)})
         for k in range(0, len(raw) - 3, 4):
             f = struct.unpack_from("<f", raw, k)[0]
             for name, target in (("progress", s), ("remaining", along[-1] - s)):
                 if math.isfinite(f) and abs(f - target) <= progress_tolerance:
                     tally.setdefault((hex(k), name), []).append(round(f - target, 3))
-    result["progress"] = {"vehicles_on_a_matched_part": used,
+    result["progress"] = {"vehicles_on_a_matched_part": len(comparisons), "comparisons": comparisons,
                           "candidates": [{"offset": k[0], "reading": k[1], "vehicles": len(d), "errors_m": d[:12]}
                                          for k, d in sorted(tally.items(), key=lambda kv: -len(kv[1]))[:12]]}
     return result

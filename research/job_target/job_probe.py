@@ -593,22 +593,33 @@ def reading(proc, info):
         if trailer:
             T = out["trailer"]
             T["is_coupled_trailer"] = trailer == coupled
-            T["slave_trailer"] = hex(proc.ptr(trailer + HINTS["slave_trailer_offset"]))
             T["pose"] = vehicle_pose(proc, trailer, vp)
             T["parking_reference_local_z"] = struct.unpack("<f", proc.read(trailer + HINTS["trailer_ref_offset"], 4))[0]
             # 0x776D50 measures the last trailer of the chain (a double's rear trailer).
-            last, chain = trailer, 0
-            while chain < 4 and (nxt := proc.ptr(last + HINTS["slave_trailer_offset"])):
-                last, chain = nxt, chain + 1
-            pose = T["pose"] if last == trailer else vehicle_pose(proc, last, vp)
-            ref = struct.unpack("<f", proc.read(last + HINTS["trailer_ref_offset"], 4))[0]
-            if last != trailer:
-                T["last_trailer"] = {"address": hex(last), "pose": pose, "parking_reference_local_z": ref}
-            if pose.get("available"):
-                q = tuple(pose["quaternion_wxyz"])
-                point = [a + b for a, b in zip(pose["world_xyz"], rotate(q, (0.0, 0.0, ref)))]
-                T["parking_reference_xyz"] = [round(v, 4) for v in point]
-                T["to_spots"] = {k: spot_check(point, q, s) for k, s in spots.items() if s["valid"]}
+            chain = [trailer]
+            try:
+                while True:
+                    last = chain[-1]
+                    nxt = proc.ptr(last + HINTS["slave_trailer_offset"])
+                    if last == trailer:
+                        T["slave_trailer"] = hex(nxt)
+                    if not nxt:
+                        break
+                    if nxt in chain or len(chain) >= 4:
+                        raise ValueError("trailer chain loops or exceeds the four-trailer limit")
+                    chain.append(nxt)
+                pose, ref = T["pose"], T["parking_reference_local_z"]
+                if last != trailer:
+                    pose = vehicle_pose(proc, last, vp)
+                    ref = struct.unpack("<f", proc.read(last + HINTS["trailer_ref_offset"], 4))[0]
+                    T["last_trailer"] = {"address": hex(last), "pose": pose, "parking_reference_local_z": ref}
+                if pose.get("available"):
+                    q = tuple(pose["quaternion_wxyz"])
+                    point = [a + b for a, b in zip(pose["world_xyz"], rotate(q, (0.0, 0.0, ref)))]
+                    T["parking_reference_xyz"] = [round(v, 4) for v in point]
+                    T["to_spots"] = {k: spot_check(point, q, s) for k, s in spots.items() if s["valid"]}
+            except (OSError, ValueError) as exc:
+                T["parking_reference_error"] = str(exc)
         out["delivery_state"] = delivery_state(proc, ctrl, actor, truck, trailer, player, job)
         if out["truck"]["pose"] and out["truck"]["pose"].get("available") and out.get("job") and spots:
             sel = out["job"].get("selected_spot")

@@ -308,7 +308,7 @@ void dropped_values(const json& schema,const json& fixture) {
         m.put<uintptr_t>(rear+layout.trailer_slave,front);
         job::ClassNames classes;
         const auto r=job::read(m,image,layout,&scanned,classes);
-        check(r.trailer && r.chain==2 && r.reference && r.notes.text().find("trailer chain loops")!=std::string::npos,"looping chain cut: "+r.notes.text());
+        check(r.trailer && r.chain==2 && !r.reference && std::isnan(r.reference_z),"no parking point for a looping chain");
     }
     {   // An implausible check point offset is dropped, the pose kept.
         auto m=FakeMemory::from(find("easy_selected").at("regions"));

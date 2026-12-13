@@ -605,10 +605,11 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
     if(!r.trailer_pose.available) r.notes.add("trailer pose: "+r.trailer_pose.reason);
     // The last trailer of the chain (a double's rear one) is the one the parking check measures.
     uintptr_t last=trailer,next{};r.chain=1;
-    while(r.chain<=L.chain_limit) {
-        if(!get(m,last+L.trailer_slave,next)) {r.notes.add("trailer chain unreadable (cut)");break;}
+    for(;;) {
+        if(!get(m,last+L.trailer_slave,next)) {r.notes.add("trailer chain unreadable (cut)");return r;}
         if(!next) break;
-        if(next==trailer || next==last) {r.notes.add("trailer chain loops (cut)");break;}
+        if(next==trailer || next==last) {r.notes.add("trailer chain loops (cut)");return r;}
+        if(r.chain>=L.chain_limit) {r.notes.add("trailer chain longer than its limit (cut)");return r;}
         last=next;++r.chain;
     }
     r.last_pose=last==trailer?r.trailer_pose:vehicle_pose(m,image.begin,last,L.vehicle);
