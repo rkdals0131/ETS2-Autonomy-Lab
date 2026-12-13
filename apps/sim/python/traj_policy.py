@@ -226,7 +226,7 @@ class Mppi:
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
     def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
-                 learned=None, refined=None):
+                 learned=None, refined=None, rescored=None):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
@@ -238,11 +238,12 @@ class Mppi:
         cfg = P.Config(samples=samples)
         for key, value in (overrides or {}).items():
             setattr(cfg, key, type(getattr(cfg, key))(value))
+        learned = learned or rescored
         if learned or refined:
             from traj.integrated import Driver
-            driver = Driver(learned or refined)
+            driver = Driver(learned or refined, rescore=bool(rescored), device=device)
         self.planner = driver if learned else P.RoadMppi(cfg, device=device, seed=seed)
-        if learned:
+        if learned and not rescored:
             device = "cpu"
         self.device = device
         self.ms = []
@@ -349,6 +350,7 @@ def main(argv=None):
     mp = sub.add_parser("mppi")
     policy = mp.add_mutually_exclusive_group()
     policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
+    policy.add_argument("--rescored", type=Path, help="rank learned proposals by physical costs, no sampling")
     policy.add_argument("--refined", type=Path, help="add the selected learned trajectory to MPPI seeds")
     mp.add_argument("--device", default="cuda")
     mp.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
@@ -371,7 +373,7 @@ def make_policy(args):
     if args.cmd == "mppi":
         overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
         return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
-                    args.learned, args.refined)
+                    args.learned, args.refined, args.rescored)
     if args.cmd == "replay":
         return Replay(args.teacher)
     if args.cmd == "route_cv":

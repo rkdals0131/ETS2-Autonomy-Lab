@@ -40,16 +40,22 @@ class Decoder:
         u = P.tracker_seed(cfg, m, pf, v, a, angle, targets, None, None, requests=request)
         return u
 
-    def rollout(self, scene, u):
+    def states(self, scene, u):
         ego = scene["ego"]
         trailer = ego.get("trailer") or {}
         start = [0., 0., 0., float(ego.get("hitch", 0.))]
         if trailer.get("second"):
             start.append(float(trailer["second"]["hitch"]))
         init = [float(ego.get(k, 0.)) for k in ("steer", "v", "a")]
-        poses, speeds, _, _ = P.rollout(self.cfg, self.road.m, torch.tensor(start), torch.tensor(init),
-                                        torch.as_tensor(u, dtype=torch.float32), bool(trailer))
+        return P.rollout(self.cfg, self.road.m, torch.tensor(start), torch.tensor(init),
+                         torch.as_tensor(u, dtype=torch.float32), bool(trailer))
+
+    @staticmethod
+    def paths(poses, speeds):
         return torch.cat((poses[..., :3], speeds[..., None]), -1).numpy()
+
+    def rollout(self, scene, u):
+        return self.paths(*self.states(scene, u)[:2])
 
 
 def value(outcome):
@@ -80,7 +86,8 @@ class Policy(nets.SceneEncoder):
 class Driver(P.SeedProvider):
     label = "learned"
 
-    def __init__(self, checkpoint):
+    def __init__(self, checkpoint, rescore=False, device="cpu"):
+        self.scorer = P.RoadMppi(P.Config(compiled=0), device=device, graph=False) if rescore else None
         ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
         self.model = Policy(ck["modes"])
         self.model.load_state_dict(ck["model"])
@@ -94,10 +101,25 @@ class Driver(P.SeedProvider):
         state = self.model.encode(*(torch.as_tensor(obs[k], dtype=torch.float32)[None] for k in S.INPUT_NAMES))
         actions = self.model.actions(state)
         controls = self.decoder(scene, actions[0].numpy(), pf)
-        paths = self.decoder.rollout(scene, controls)
+        states = self.decoder.states(scene, controls)
+        paths = self.decoder.paths(*states[:2])
         scores, predictions = self.model.critic(state, actions, torch.from_numpy(paths[None, :, 4::5]))
         choice = int(scores.argmax())
         self.last = dict(choice=choice, scores=scores[0].tolist(), outcomes=predictions[0, choice].sinh().tolist())
+        if self.scorer is not None:
+            road = self.scorer
+            world = road.world(scene)
+            branch = P.Branch("lane", "go", np.zeros_like(world["pf"].s), None, 0)
+            branch_of = torch.zeros(len(controls), dtype=torch.long, device=road.device)
+            rollout = [v.to(road.device) for v in states]
+            u = torch.as_tensor(controls, dtype=torch.float32, device=road.device)
+            cost, _, outside = road.costs(world, scene, *rollout, u, branch_of, [branch])
+            allowed = outside <= P.BAND_ROUNDING_M
+            if allowed.any():
+                cost = cost.masked_fill(~allowed, torch.inf)
+            choice = int(cost.argmin())
+            self.last.update(learned_choice=self.last["choice"], choice=choice,
+                             outcomes=predictions[0, choice].sinh().tolist())
         return controls[choice], paths[choice]
 
     def provide(self, ctx):
@@ -112,6 +134,8 @@ class Driver(P.SeedProvider):
         return {"traj": traj}
 
     def reset_episode(self, seed):
+        if self.scorer is not None:
+            self.scorer.reset_episode(seed)
         self.last = {}
 
     def warm(self):

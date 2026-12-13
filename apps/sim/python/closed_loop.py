@@ -48,7 +48,7 @@ import profile_chain as PC  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
-WORKERS = ("mppi", "tracking", "learned", "refined")
+WORKERS = ("mppi", "tracking", "learned", "refined", "rescored")
 DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
@@ -72,7 +72,7 @@ def plan(args):
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
             sim_args = list(b["args"]) + extra
-            if p["name"] in ("tracking", "learned"):
+            if p["name"] in ("tracking", "learned", "rescored"):
                 sim_args = [a for a in sim_args if a != "--direct-control"]
             runs.append({**b, "args": sim_args, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
                          "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump,
@@ -97,7 +97,7 @@ def policy_command(r, out, python):
         return f"{head} rule_stop --ignore-lights{dump}"
     if p in WORKERS:
         option = ""
-        if p in ("learned", "refined"):
+        if p in ("learned", "refined", "rescored"):
             if not r.get("model"):
                 raise ValueError(f"{p} requires a checkpoint")
             option = f' --{p} "{r["model"]}"'
