@@ -332,7 +332,7 @@ void uniform_slice() {
     auto c=u::carve(real,0x10000);
     check(c.gpu+u::offset_of(c)==0x10011300,"the next slice starts where the previous one ended");
 }
-// research/snowymoon/multicore.md §5.2.3: per-pass logs replayed in queue
+// Per-pass logs replayed in queue
 // order hand the proxy the same frame record and the same ring pushes in the
 // same order as the composer leaf handler 0x1A4B0 run serially, and leave the
 // same state. Records and pushes are kept apart: they write different proxy

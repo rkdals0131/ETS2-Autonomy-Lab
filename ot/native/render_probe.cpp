@@ -97,7 +97,6 @@ void RenderProbe::enable_locked(bool vehicle_metadata,const std::string& mode,bo
             disable_locked(true);
             throw std::runtime_error("Previous observation callbacks did not drain");
         }
-        gate_.restore(); // the OM hook is off now: close an open sensor interval
     } else if(!disable_locked(false)) {
         rig_.clear();
         throw std::runtime_error("Previous render mode did not drain: "+last_error_);
@@ -235,7 +234,7 @@ bool RenderProbe::disable_locked(bool clear_rig) {
     if(!callbacks.load() && !rig_.in_flight()) {
         for(auto* hook:hookset()) if(draining(hook) && hook->enabled() && !hook->disable()) last_error_="Camera graph drain hook disable failed";
         if(clear_rig) rig_.clear();
-        gate_.disarm(); // no render callback is inside the gate now
+        gate_.stop();
         // No render callback can be inside the decal now: release its GPU objects.
         decal_.release_gpu();
         for(auto& view:composition_) view.Reset();
@@ -300,7 +299,7 @@ void RenderProbe::compile_begin_callback(safetyhook::Context& context) noexcept 
         const bool main=self->overlay_.load(std::memory_order_relaxed) || self->rig_.wants_head();
         auto mask=self->overlay_only_.load(std::memory_order_relaxed)?0:
             stream && stream->running()?stream->compiling_mask():UINT32_MAX;
-        // Proxy interval setting: name every pass of the private sensor slots.
+        // proxy trace: name every pass of the private sensor slots.
         const uint32_t gate_slots=self->gate_.armed()?self->rig_.sensor_mask():0;
         mask|=gate_slots;
         if(!mask && !main) {callbacks.fetch_sub(1);return;}
@@ -500,24 +499,22 @@ void RenderProbe::gate_observe(const safetyhook::Context& context) noexcept {
         pass=pass_commands_.peek(id,data+(index-1)*4);
     const auto sensors=rig_.sensor_mask();
     const bool sensor=pass && pass->sensor_slot<9 && (sensors>>pass->sensor_slot&1);
-    gate_.bind(sensor?proxy::Owner::sensor:proxy::Owner::main,sensor?pass->pass:0,!pass);
+    gate_.bind(sensor?proxy::Owner::sensor:proxy::Owner::main,!pass);
 }
 json RenderProbe::proxy_coexistence(const json& request,bool allowed) {
     std::lock_guard lock(control_);
     if(request.contains("enabled")) {
         if(request.at("enabled").get<bool>()) {
-            if(!allowed) throw std::runtime_error("The proxy interval setting needs allow_proxy_sensor_coexistence in ot_config.json, Tier 1, matching EXE and allow_render_probe");
+            if(!allowed) throw std::runtime_error("The proxy trace needs allow_proxy_sensor_coexistence in ot_config.json, Tier 1, matching EXE and allow_render_probe");
             if(!accepting_.load() || !hook_.enabled() || (mode_!="observe" && mode_!="overlay"))
-                throw std::runtime_error("The proxy interval setting needs render_probe in observe or overlay mode");
-            const bool trace=request.value("trace",false);
-            if(gate_.arm(proxy::current_environment(),proxy::accessible,trace))
-                log(trace?"Proxy trace armed (read-only)":"Proxy sensor interval setting armed (static-analysis hypothesis)");
-            else log("Proxy sensor interval setting refused: "+gate_.reason());
+                throw std::runtime_error("The proxy trace needs render_probe in observe or overlay mode");
+            if(!request.value("trace",false)) throw std::runtime_error("Only read-only proxy tracing is supported");
+            if(gate_.arm(proxy::current_environment(),proxy::accessible)) log("Proxy trace armed (read-only)");
+            else log("Proxy trace refused: "+gate_.reason());
         } else {
             gate_.stop();
             const auto deadline=GetTickCount64()+2000;
             while(callbacks.load() && GetTickCount64()<deadline) Sleep(1);
-            gate_.restore();
         }
     }
     if(request.contains("rows")) {
@@ -539,14 +536,11 @@ json RenderProbe::proxy_coexistence(const json& request,bool allowed) {
 json RenderProbe::proxy_json() {
     const auto& c=gate_.counters();
     const auto reason=gate_.armed()?json(nullptr):json(gate_.reason().empty()?std::string("disabled"):gate_.reason());
-    return {{"enabled",gate_.armed()},{"trace",gate_.tracing()},{"reason",reason},{"in_sensor_interval",gate_.in_sensor()},
+    return {{"enabled",gate_.armed()},{"trace",gate_.armed()},{"reason",reason},
         {"sensor_mask",rig_.sensor_mask()},
-        {"basis","static analysis only; not verified in a game session (research/snowymoon/sensor_coexistence.md)"},
+        {"basis","read-only camera history (research/snowymoon/sensor_coexistence.md)"},
         {"expected_sha256",proxy::Layout::sha256},
-        {"counters",{{"interval_entries",c.enters.load()},{"interval_exits",c.exits.load()},
-            {"sensor_binds",c.binds_sensor.load()},{"main_binds",c.binds_main.load()},{"lookup_miss",c.lookup_miss.load()},
-            {"ring_flagged",c.ring_flagged.load()},{"ring_invalid",c.ring_invalid.load()},{"ring_count_max",c.ring_max.load()},
-            {"entries_with_nonidle_draw_state",c.nonidle_entries.load()},{"recopies",c.recopies.load()}}}};
+        {"counters",{{"sensor_binds",c.binds_sensor.load()},{"main_binds",c.binds_main.load()},{"lookup_miss",c.lookup_miss.load()}}}};
 }
 json RenderProbe::stream(const json& request,Transport& publisher,const CaptureOptions& options) {
     std::lock_guard lock(control_);

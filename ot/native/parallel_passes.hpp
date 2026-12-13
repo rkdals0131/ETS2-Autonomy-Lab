@@ -26,7 +26,7 @@ public:
         unsigned executors=0;      // 0: worker count + 1, as the engine's own loops
         bool accept_foreign=false; // ticket only: run beside foreign code patches
         bool report_only=false;    // alternate: report a suspect verdict instead of turning off
-        bool proxy_check=false;    // serial: hook the snowymoon proxy and compare its hand-over (multicore.md §8 S2)
+        bool proxy_check=false;    // serial: hook the snowymoon proxy and compare its hand-over
         bool split=true;           // concurrent: cut large draw batches into parts for idle executors (§11.18)
     };
     // docs/28 §5 environment gate inputs: hooks of this DLL (absolute ranges),

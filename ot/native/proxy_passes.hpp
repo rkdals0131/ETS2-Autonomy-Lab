@@ -14,7 +14,7 @@ Environment current_environment();
 // Committed and readable (writable when write) for the whole range.
 bool accessible(const void* address,size_t size,bool write);
 }
-// research/snowymoon/multicore.md (plan B): the snowymoon proxy (the pinned
+// The snowymoon proxy (the pinned
 // build of proxy_gate.hpp) beside concurrent pass recording.
 // - The scene key handler dxgi+0x1A900 and the composer leaf handler
 //   dxgi+0x1A4B0 keep their state per thread on executors and log per pass
@@ -26,7 +26,7 @@ bool accessible(const void* address,size_t size,bool write);
 //   slots 3, 5, 12 and 15 are counted only.
 // - In serial frames the main thread logs too while the proxy runs as usual,
 //   and the join compares the logged hand-over with the proxy's own calls of
-//   0x84760/0x84530 (the S2 check of multicore.md §8).
+//   0x84760/0x84530.
 // Every hook calls straight through on other threads and outside logged passes.
 class ProxyPasses {
 public:
@@ -34,7 +34,7 @@ public:
     ProxyPasses(const ProxyPasses&)=delete;
     ProxyPasses& operator=(const ProxyPasses&)=delete;
     ~ProxyPasses();
-    // Control thread. Empty when every pre-check of multicore.md §7 holds and
+    // Control thread. Empty when every pre-check holds and
     // the hooks exist (disabled); otherwise why, and nothing is installed.
     std::string install(uintptr_t game_base,uintptr_t engine_device);
     bool installed() const noexcept {return installed_;}

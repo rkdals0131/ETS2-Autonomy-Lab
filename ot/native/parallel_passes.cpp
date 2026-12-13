@@ -172,7 +172,7 @@ void ParallelPasses::enable(Mode mode,const GateInputs& gate,const Options& opti
     auto scanned=scan_text(inputs);
     bool allowed=scanned.value("workers_allowed",false);
     const bool concurrent=workers && options.order==loop::Order::concurrent;
-    // research/snowymoon/multicore.md §7: concurrent order runs beside the pinned
+    // Concurrent order runs beside the pinned
     // snowymoon proxy when its game patches are exactly the known ones and its
     // state hooks (plan B) are in place.
     if(concurrent && !allowed && game_folder_dxgi() && !scanned.contains("error")) {
@@ -215,7 +215,7 @@ void ParallelPasses::enable(Mode mode,const GateInputs& gate,const Options& opti
     // Otherwise the guard stays as it is: its hooks only act on executor threads
     // of concurrent frames, and patching code while a frame may be recording
     // hung the game once (§11.12). disable() and close() remove it at a frame boundary.
-    // multicore.md §8 S2: serial frames with the proxy hooks only (no workers).
+    // Serial frames with the proxy hooks only (no workers).
     if(options.proxy_check && !workers) {
         if(!game_folder_dxgi()) throw std::runtime_error("proxy_check needs the game-folder dxgi.dll (snowymoon)");
         if(auto why=proxy_.install(base_,device);!why.empty()) throw std::runtime_error("proxy_check: "+why);
@@ -583,13 +583,13 @@ void ParallelPasses::join() noexcept {
         if(bounded && join_watch_.disarm())
             log("parallel_passes: the stalled join of frame "+std::to_string(frame_index_)+" ended after "+
                 std::to_string((qpc_now()-start)*1000/qpc_frequency())+" ms");
-        // multicore.md §5.2.3: the proxy gets the passes' cameras in queue order.
+        // The proxy gets the passes' cameras in queue order.
         if(proxy_frame) proxy_.frame_end();
         frame_dwords=frame.dwords.load();largest=frame.largest.load();
         std::lock_guard stats(stats_mutex_);
         counters_.wait_ticks+=frame.loop.wait_ticks.load();counters_.hold_ticks+=frame.loop.hold_ticks.load();
     } else {
-        // With the proxy hooks in place, serial frames check the logged hand-over against the proxy (multicore.md §8 S2).
+        // With the proxy hooks in place, serial frames check the logged hand-over against the proxy.
         const bool proxy_frame=proxy_.enabled();
         if(proxy_frame) proxy_.frame_begin(queued_,false);
         for(size_t i=0;i<queued_;++i) {

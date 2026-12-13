@@ -202,9 +202,9 @@ def main():
     probe.add_argument("--mode", dest="hook_mode", choices=("observe", "rig"), default="observe",
                        help="observe: capture hooks; rig: only the four camera placement hooks")
     probe.add_argument("--frames", action="store_true", help="With rig mode: also observe Present intervals")
-    proxy = sub.add_parser("proxy_coexistence", help="snowymoon proxy and sensor cameras (research/snowymoon/sensor_coexistence.md): "
-                           "off by default, needs allow_proxy_sensor_coexistence and render_probe observe; static-analysis hypothesis")
-    proxy.add_argument("mode", choices=("on", "off", "status", "trace", "dump"), default="status", nargs="?",
+    proxy = sub.add_parser("proxy_coexistence", help="read-only camera history (research/snowymoon/sensor_coexistence.md), "
+                           "needs allow_proxy_sensor_coexistence and render_probe")
+    proxy.add_argument("mode", choices=("off", "status", "trace", "dump"), default="status", nargs="?",
                        help="trace: read-only recording of the proxy ring cursor and history record at each owner change; "
                        "dump: save the rows (--out)")
     proxy.add_argument("--out", help="With dump: JSON file for the trace rows")
@@ -221,7 +221,7 @@ def main():
     passes.add_argument("--report-only", action="store_true",
                         help="alternate: keep running when cross differs from baseline; status lists the differing keys")
     passes.add_argument("--proxy-check", action="store_true",
-                        help="serial: hook the snowymoon proxy (plan B, research/snowymoon/multicore.md) and compare its "
+                        help="serial: hook the snowymoon proxy (research/snowymoon/README.md) and compare its "
                              "camera hand-over with the logged one in every frame; status parallel.proxy.shadow")
     rig = sub.add_parser("camera_rig", help="Place cameras in slots 0-8; +X right, +Y up, -Z forward")
     rig.add_argument("mode", choices=("status", "apply", "off"), default="status", nargs="?")

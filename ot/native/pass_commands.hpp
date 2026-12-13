@@ -13,7 +13,7 @@ public:
     // main: also name the main0 scene/composition passes and blit_to_target
     // (camera only; docs/24 §3). camera_mask 0 skips every mirror.
     // all_sensor: name every pass that writes a mirrorN image of camera_mask (lighting and
-    // blur included) and record its slot in sensor_slot (proxy interval setting).
+    // blur included) and record its slot in sensor_slot (proxy trace).
     // slots: the rig view each engine slot (the N of mirrorN) shows in this
     // frame, 9 for none (CameraRig::slot_map); the masks and the recorded slots
     // are rig views. Null keeps engine slots.

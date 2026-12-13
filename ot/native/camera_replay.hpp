@@ -1,5 +1,5 @@
 #pragma once
-// research/snowymoon/multicore.md §5.2.3: what the snowymoon composer leaf
+// What the snowymoon composer leaf
 // handler (dxgi+0x1A4B0) hands the proxy per call, kept per pass so passes
 // recorded at the same time can hand it over afterwards in the original
 // order. Pure logic; parallel_passes_test.cpp checks it against a serial

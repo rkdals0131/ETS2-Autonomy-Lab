@@ -39,9 +39,8 @@ Environment current_environment() {
 namespace {
 namespace rr=proxy::replay;
 using L=proxy::Layout;
-// dxgi RVAs of the pinned build, snowymoon v2.5.15 (research/snowymoon/v2.5.15.md
-// §3.1, §3.3, §6, with the 2026-10-22 build's values of multicore.md §3, §6).
-// Only the ring push changed in meaning (v2.5.15.md §4.1): the replay calls that
+// dxgi RVAs of the pinned build, snowymoon v2.5.15 (research/snowymoon/README.md).
+// Only the ring push changed in meaning: the replay calls that
 // function itself in queue order, so the result stays the serial one.
 constexpr uint32_t scene_handler=0x1A900,leaf_handler=0x1A4B0,ring_push=0x84530,record_write=0x84760,upload_handler=0x1A930;
 constexpr uint32_t scene_key=0xC7BD08,last_object=0xC78E78,last_m11=0xC78E80,record_frame=0xCD08F0;
@@ -66,7 +65,7 @@ constexpr std::array<Slot,7> slots={{
     {12,0x16B40,false,"CreateVertexShader"},{15,0x16F80,false,"CreatePixelShader"}}};
 // Game functions the proxy patches that the install checks follow (1.62.3.3).
 constexpr uintptr_t game_leaf=0x3F51B0,game_upload=0x2BE0D0,game_scene=0x14A9340;
-constexpr uintptr_t d3d_device_offset=0x363F9D8; // dx11_device_t -> ID3D11Device (d3d_sites.py)
+constexpr uintptr_t d3d_device_offset=0x363F9D8; // dx11_device_t -> ID3D11Device
 // The proxy's game .text patches (2026-10-22 gate.foreign, docs/28 §11).
 constexpr std::array<std::pair<uintptr_t,size_t>,11> game_patches={{{0x2B8B00,5},{0x2BE0D0,5},{0x2C8030,5},{0x33C150,5},
     {0x341950,5},{0x3F51B0,5},{0x40F4D4,4},{0x40F517,4},{0x40F645,4},{0x42A6F0,5},{0x14A9340,14}}};
@@ -136,7 +135,7 @@ void fill(rr::Camera& camera,uintptr_t key,uintptr_t object,const float* matrix)
     rr::relative_view(camera.view.data(),camera.position.data(),camera.relative.data());
     std::memcpy(camera.projection.data(),matrix,sizeof camera.projection);
 }
-// What 0x1A4B0 does before its tail jump (multicore.md §5.2.1), into the pass
+// What 0x1A4B0 does before its tail jump, into the pass
 // log instead of the proxy: block 1 notes the camera, block 2 a ring push.
 void observe(rr::PassLog& log,uintptr_t argument,uintptr_t key) noexcept {
     if(!argument) {if(key) counters.key_without_argument.fetch_add(1,std::memory_order_relaxed);return;}
@@ -247,7 +246,7 @@ std::string ProxyPasses::install(uintptr_t game_base,uintptr_t engine_device) {
     if(auto why=proxy::precheck(environment,proxy::accessible);!why.empty()) return why;
     uint8_t* const dxgi=environment.base;
     json report=json::object();
-    // multicore.md §7 item 2: the functions we hook or call.
+    // The functions we hook or call.
     const auto same=[&](uint32_t rva,const auto& bytes) {
         return proxy::accessible(dxgi+rva,bytes.size(),false) && !std::memcmp(dxgi+rva,bytes.data(),bytes.size());
     };
@@ -323,7 +322,7 @@ std::string ProxyPasses::install(uintptr_t game_base,uintptr_t engine_device) {
     actual.reserve(64);planned.reserve(64);
     install_report_=std::move(report);
     installed_=true;
-    log("parallel_passes: snowymoon proxy hooks installed (multicore.md plan B), transform_p "+install_report_.value("transform_p",std::string{}));
+    log("parallel_passes: snowymoon proxy hooks installed, transform_p "+install_report_.value("transform_p",std::string{}));
     return {};
 }
 bool ProxyPasses::enable() noexcept {

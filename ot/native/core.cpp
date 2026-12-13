@@ -997,8 +997,6 @@ json Runtime::command(const json& request) {
         return render_probe_->gpu_profile(request);
     }
     if(cmd=="proxy_sensor_coexistence") {
-        // Hypothesis from static analysis, off by default (research/snowymoon/sensor_coexistence.md).
-        // Needs render_probe observe or overlay mode; the pre-checks refuse and say why in the status.
         // Like parallel_passes, independent of the bridge lease: the launcher's relay holds the
         // lease while the sensors run. Tier 1 is still required; lease end and F11 turn it off.
         std::lock_guard lock(control_);

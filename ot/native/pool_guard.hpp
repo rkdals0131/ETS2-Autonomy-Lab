@@ -53,7 +53,7 @@ public:
     static BatchTally tally_end() noexcept;
     static bool holds_pool_lock() noexcept;
     // Executors: the pool lock for the scope's lifetime unless this thread
-    // holds it already (the proxy's device slots, multicore.md §5.3.1).
+    // holds it already (the proxy's device slots).
     class Scope {
     public:
         Scope() noexcept;

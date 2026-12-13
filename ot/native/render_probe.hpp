@@ -46,9 +46,7 @@ public:
     }
     json frames(uint64_t after_id=0);
     json camera_rig(const json& request);
-    // snowymoon proxy interval setting (research/snowymoon/sensor_coexistence.md); off by
-    // default, static-analysis hypothesis. request.enabled turns it on or off (on only
-    // when allowed and every pre-check passes); no request.enabled returns the status.
+    // Read-only trace of camera history. An idle request returns the status.
     json proxy_coexistence(const json& request,bool allowed);
     json stream(const json& request,Transport& publisher,const CaptureOptions& options={});
     ~RenderProbe();
