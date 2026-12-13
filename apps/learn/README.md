@@ -27,6 +27,34 @@ $py = '.venv-cuda/Scripts/python.exe'
 
 `bev.bag_scene`은 `bag/*.mcap`에서 [장면](../../docs/learning/42_trajectory_yard_sample_contracts.md)을 추출한다. 위 두 기록은 `runs/regression`에서 회귀 전용으로 관리한다. 게임 기록을 다시 변환할 때 기존 데이터셋을 보존하려면 새 `--out`을 지정한다. `converter_version` 7부터는 관측 시각과 일시정지 처리가 달라졌으므로 이전 텐서·격자 캐시를 섞지 않는다. `traj.vehicle_response`는 실제 명령과 자차 응답을, `traj.response`는 선행차 관측이 뒤차 예측에 미치는 영향을 본다. `traj.scene`과 `traj.scorer`에서 현재 관측과 사후 채점용 미래를 구분한다.
 
+### 장면 Transformer와 교통 반응 비교
+
+[장면 예측기](traj/interaction.py)는 현재와 과거 1초에서 차량별 0.5~4초 뒤 위치·속도를 예측한다. 학습에 사용할 입력 목록은 [OBS](traj/interaction_data.py)다. 현재 조향각과 방향지시등은 관측에 포함한다. 연결 차체마다 중심 위치·방향·관절각·치수를 별도 입력(`bodies`)으로 만들고 같은 가중치로 인코딩한다. 이 배열이 없는 이전 캐시는 C7 녹화에서 다시 만든다. 미래의 운전자 조작, 정답, 뒤차 선별 정보와 재생용 트럭 속도는 신경망에 전달하지 않는다. 자차 외 31개 객체, 차로·신호 48개를 담는다. 예측 대상 차량을 기준으로 가까운 도로와 차량을 각각 최대 12개씩 번갈아 참조한다. `--independent`는 각 차량의 이력과 현재 상태만 참조하는 대조군이다.
+
+`apps/learn`에서 실행한다. `$d`에는 새 출력 폴더를 쓴다. 아래는 이 PC의 녹화 목록이다. 같은 배송에 속하는 파일을 한 그룹에 둔다. 10일 밤과 11일은 같은 배송이고 13일은 회귀 전용이다.
+
+```powershell
+$py = '.venv-cuda/Scripts/python.exe'
+$d = 'runs/interaction-example'
+$bags = Get-ChildItem ../../bridge/recordings -Directory | Where-Object Name -Match '^202612(07-(145353|161436|213520)|08-|09-|10-|11-)'
+& $py -m bev.bag_scene @($bags.FullName) --jobs 3 --out "$d/game"
+$drives = @(Get-ChildItem "$d/game" -Directory | Select-Object -ExpandProperty FullName)
+& $py -m traj.interaction_data @drives runs/regression/20261213-014145-c8320b7b --out "$d/linked" --jobs 3
+$sets = Get-ChildItem "$d/linked" -Filter '*.npz'
+$train = @($sets | Where-Object Name -Match '^2026120[89]-' | Sort-Object Name | Select-Object -ExpandProperty FullName)
+$val = ($sets | Where-Object Name -Like '20261210-023651-*').FullName
+$test = @($sets | Where-Object Name -Match '^202612(07-|10-235039|11-|13-)' | Sort-Object Name | Select-Object -ExpandProperty FullName)
+foreach ($seed in 0,1,2) {
+    $scene = "$d/scene-linked-$seed"
+    $own = "$d/own-linked-$seed"
+    & $py -m traj.train_interaction fit --train @train --val $val --seed $seed --run $scene
+    & $py -m traj.train_interaction fit --train @train --val $val --seed $seed --run $own --independent
+    & $py -m traj.train_interaction eval @test --run $scene --independent $own --out "$d/eval-linked-$seed"
+}
+```
+
+각 주행 JSON의 `all`은 해당 시각까지 추적한 차량, `truck_leads`는 관측 시점에 트럭이 앞차인 경우다. `continuous`는 2초 동안 같은 뒤차가 유지되고 제한속도를 아는 경우다. 이 집단의 `idm_recorded_leader`에만 관측 이후의 트럭 속도를 준다. [실험 결과](../../docs/learning/56_interactive_policy.md)에는 해당 조건의 한계도 기록했다.
+
 ### 차량별 예측과 점유 평가
 
 `bev.train_agents`는 과거 자차·객체와 차로 토큰에서 차량별 미래 궤적과 확률을 낸다. 평가 때만 그 결과를 격자로 옮긴다. `bev.cache <주행 폴더>`로 정답 격자를 만들고 `bev.train_agents tensorize` → `train --val <검증 주행> --run <폴더>` → `baselines` → `eval` → `report` 순서로 실행한다. 공통으로 `--root`에 주행 폴더들의 상위 경로, `--tensors`에 해당 자료의 전용 폴더를 지정한다. `train` 이후에는 같은 `--run`을 사용한다. 기준선은 등속, 차로를 따른 외삽, 현재 점유 유지다. 학습·검증 양쪽에 예측할 주변 차량의 유효 미래가 있어야 한다. 검증 주행은 모델 선택에 쓰므로 일반화 평가에서 분리한다. 모델 비교에는 거리 오차, 점유와 차량별 지표를 함께 쓴다.
