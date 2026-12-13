@@ -59,6 +59,7 @@ struct CityConfig {
     // placed on its first route lane.
     double start_x=NAN,start_y=NAN,start_heading_deg=NAN;
     double start_speed_kmh=30;
+    double start_offset_m=0;  // positive left of the snapped lane centre
     // Destination: NaN: goal_back_m before the end of the route file's polyline,
     // or the strip's route lanes when no polyline is supplied. route_goal off:
     // no destination (the planner has no route end).

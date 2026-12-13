@@ -30,6 +30,33 @@ $sample = (Get-ChildItem 'runs/v3-p0/val/*.npz').FullName
 
 `traj.v3.V3().load_p0(checkpoint)`는 A와 C의 모든 가중치를 동일한 이름과 형태로 읽는다. B와 D는 초기값 상태다. P0에서 관측한 자차 미래는 C 단독 예측의 조건으로만 사용한다. 전체 모델은 B가 생성한 후보를 C에 넣는다. 배포 경로는 관련 차량 12대를 고르고 P0는 평가 표본을 빠뜨리지 않도록 같은 장면 인코딩에서 TrafficNet의 주변차 31개 슬롯을 한꺼번에 질의한다.
 
+## v3 무교통 교사 데이터 수집
+
+저장소 루트에서 `sim_city`를 다시 빌드하고 실행한다. 계획 생성기는 허용된 스트립의 파일만 직접 연다. 24개 Train 스트립과 5개 Dev-Val 스트립은 서로 다른 폴더에 저장한다. 이 명령은 학습을 실행하지 않는다.
+
+```powershell
+pixi run cmake --build apps/sim/build --target sim_city
+$py = 'apps/learn/.venv-cuda/Scripts/python.exe'
+$env:PYTHONPATH = (Resolve-Path apps/learn).Path
+$env:OMP_NUM_THREADS = '1'
+$out = 'apps/learn/runs/v3-collection'
+foreach ($role in 'train','dev') {
+    & $py -m traj.v3_collect $role --output $out
+    if ($LASTEXITCODE) { break }
+    & $py apps/sim/python/closed_loop.py run --resident-mppi --jobs 5 --plan "$out/$role.json" --out "$out/$role"
+    if ($LASTEXITCODE) { break }
+    & $py -m traj.v3_collect $role --output $out --report
+    if ($LASTEXITCODE) { break }
+}
+```
+
+각 주행의 `grid-*.npz`에는 최대 64장면을 담는다. 장면 `i`의 입력은 `v3_obs.SHAPES`의 키로 읽고, 가변 길이 후보는 `offsets[i]:offsets[i+1]` 범위에서 읽는다. `winner`, `anchor_best[16]`, `diverse[3,8]`는 그 범위 안에서의 상대 인덱스다. 값이 −1인 칸은 결측이므로 인덱싱 전에 제외한다.
+
+- `paths[80,4]`는 전개된 x, y, yaw, 속도이고 `controls[80,2]`는 전륜 각속도와 종가속 요청이다. 모든 후보에 `safety[4]`, `quality[4]`, `total_score`를 저장한다.
+- `mode`는 최초 4초 평균 가속 요청의 다섯 구간과 4초 시점에 가장 가까운 현재·좌·우 차로를 조합한다. 종단 속도가 0.1 m/s 미만이면 정지 모드를 쓴다. `anchor_best`는 해당 모드에서 양의 점수가 가장 높은 후보이고 `winner`는 동결 교사가 실제 선택한 후보다. 전부 0점인 경우에도 점수와 선택 결과를 보존한다.
+- `group`은 안전 네 항목의 최솟값으로 구분한다. 1이면 안전, 0.2 초과 1 미만이면 경계, 0.2 이하면 명백한 위반으로 분류한다. `diverse`는 각 집단에서 총점 순으로 최대 8개를 균등한 순위 간격으로 뽑는다. 이는 저장·표본 추출 기준이며 교사 점수에는 영향이 없다.
+- `flags` 순서는 신호, 곡률, 교차로, 목적지, B더블, 목적지 200 m 이내다. `--report`가 해당 분할의 파일을 읽고 교사 호출과의 대응, NaN·Inf, 교통 유무, 분포와 용량을 `<role>-stats.json`에 집계한다.
+
 ## v3 Step 0 실행
 
 [설계 계약](../../docs/learning/58_v3_unified_spec.md) · [검증 결과](../../docs/learning/README.md)

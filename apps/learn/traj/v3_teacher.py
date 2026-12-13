@@ -224,6 +224,7 @@ def evaluate(decoder, scene, world, controls, previous=None, induced=None, emerg
 class Teacher:
     def __init__(self, expert, seed):
         self.expert = expert
+        self.record = None
         self.decoder = CoupledDecoder()
         self.reset_episode(seed)
 
@@ -255,4 +256,6 @@ class Teacher:
         steer = result.angles[k] / P.WHEEL_PER_APPLIED
         answer["controls"] = dict(dt=self.decoder.cfg.dt, steer=np.append(steer, steer[-1]).tolist(),
                                   accel=controls[k, :, 1].tolist())
+        if self.record is not None:
+            self.record(scene, world, controls, result, k, answer)
         return answer

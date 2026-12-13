@@ -2,7 +2,7 @@
 //   sim_city --graph <C1 lane graph> [--junctions <provider --dump-junction JSON>] [--signals <plans>]
 //            --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
-//            [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
+//            [--start-speed 30] [--start-offset-m 0] [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
 //            [--no-samples] [--no-goal] [--ai-speed 50|map] [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
 //            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
@@ -87,6 +87,7 @@ int main(int argc,char** argv) {
         cfg.seed=std::stoull(get("--seed","1"));
         cfg.set_speed_kmh=std::stod(get("--set-speed","60"));
         cfg.start_speed_kmh=std::stod(get("--start-speed","30"));
+        cfg.start_offset_m=std::stod(get("--start-offset-m","0"));
         if(opt.count("--start")) {const auto v=numbers(opt["--start"]);cfg.start_x=v.at(0);cfg.start_y=v.at(1);if(v.size()>2) cfg.start_heading_deg=v[2];}
         if(opt.count("--goal")) {const auto v=numbers(opt["--goal"]);cfg.goal_x=v.at(0);cfg.goal_y=v.at(1);}
         cfg.goal_back_m=std::stod(get("--goal-back","60"));

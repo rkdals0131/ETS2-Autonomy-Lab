@@ -477,6 +477,8 @@ void CitySim::start_pose() {
     if(best.lane<0) throw std::runtime_error("No lane at the start position");
     const auto p=graph_.at(best.lane,best.s);
     x_=p.x;y_=p.y;z_=p.z;yaw_=graph_.heading(best.lane,best.s);
+    x_-=cfg_.start_offset_m*std::sin(yaw_);
+    y_+=cfg_.start_offset_m*std::cos(yaw_);
     v_=cfg_.start_speed_kmh/3.6;a_=0;hitch_=0;
 }
 

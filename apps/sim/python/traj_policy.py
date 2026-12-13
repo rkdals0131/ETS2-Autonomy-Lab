@@ -227,7 +227,7 @@ class Mppi:
 
     def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
                  learned=None, refined=None, rescored=None, v2=None, empty_road_filter=False, carry_plan=False,
-                 transition_cost=False, v3_teacher=False):
+                 transition_cost=False, v3_teacher=False, collect_rig=None):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
@@ -248,9 +248,12 @@ class Mppi:
             from traj.integrated import Driver
             driver = Driver(learned or refined, rescore=bool(rescored), device=device)
         self.planner = driver if learned else P.RoadMppi(cfg, device=device, seed=seed)
+        self.collect_rig = collect_rig
         if v3_teacher:
             from traj.v3_teacher import Teacher
             self.planner = Teacher(self.planner, seed)
+            if collect_rig:
+                self.start_writer(log)
         if learned and not rescored:
             device = "cpu"
         self.device = device
@@ -281,8 +284,15 @@ class Mppi:
             finally:
                 _winapi.CloseHandle(handle)
 
+    def start_writer(self, log):
+        from traj.v3_collect import Writer
+        self.writer = Writer(Path(log).parent, self.collect_rig)
+        self.planner.record = self.writer.record
+
     def __call__(self, scene):
         t0 = time.perf_counter()
+        if self.collect_rig:
+            scene = self.writer.articulate(scene)
         answer = self.planner.solve(scene, self.preview)
         self.ms.append((time.perf_counter() - t0) * 1000)
         last = self.planner.last
@@ -293,6 +303,8 @@ class Mppi:
         return answer
 
     def summary(self):
+        if self.collect_rig:
+            self.writer.flush()
         if self.log:
             self.log.close()
         ms = np.asarray(self.ms[1:] or self.ms or [0.0])
@@ -310,6 +322,8 @@ class Mppi:
 
     def reset_episode(self, args):
         self.planner.reset_episode(args.seed)
+        if self.collect_rig:
+            self.start_writer(args.log)
         if self.device == "cuda":
             self.torch.cuda.reset_peak_memory_stats()
         self.ms.clear()
@@ -358,6 +372,7 @@ def main(argv=None):
     mp = sub.add_parser("mppi")
     policy = mp.add_mutually_exclusive_group()
     policy.add_argument("--v3-teacher", action="store_true", help="offline v3 multi-lane lattice with an MPPI candidate")
+    mp.add_argument("--collect-rig", choices=("solo", "single", "double"), help="write offline v3 supervision next to --log")
     policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
     policy.add_argument("--v2", type=Path, help="candidate queries with plan-conditioned traffic response")
     mp.add_argument("--empty-road-filter", action="store_true",
@@ -380,6 +395,8 @@ def main(argv=None):
         q.add_argument("--dump", default=None)
         q.add_argument("--dump-level", type=int, choices=range(10), default=9, help="gzip level for the scene dump")
     args = p.parse_args(argv)
+    if args.cmd == "mppi" and args.collect_rig and (not args.v3_teacher or not (args.log or args.serve)):
+        p.error("--collect-rig requires --v3-teacher and --log or --serve")
     if args.cmd == "mppi" and (args.empty_road_filter or args.carry_plan or args.transition_cost) and not args.v2:
         p.error("--empty-road-filter, --carry-plan and --transition-cost require --v2")
     if args.cmd == "mppi" and args.serve:
@@ -392,7 +409,7 @@ def make_policy(args):
         overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
         return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
                     args.learned, args.refined, args.rescored, args.v2, args.empty_road_filter, args.carry_plan,
-                    args.transition_cost, args.v3_teacher)
+                    args.transition_cost, args.v3_teacher, args.collect_rig)
     if args.cmd == "replay":
         return Replay(args.teacher)
     if args.cmd == "route_cv":
