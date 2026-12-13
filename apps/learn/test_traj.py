@@ -32,51 +32,6 @@ FIX = HERE / "traj" / "fixtures"
 def lines(path):
     return [json.loads(x) for x in pathlib.Path(path).read_text(encoding="utf-8").splitlines() if x.strip()]
 
-
-class StudentTest(unittest.TestCase):
-    def test_recover_turn_and_speed_peak(self):
-        from mppi import planner as P
-        from mppi.inverse import recover
-        from mppi.rig import RigModel
-        cfg, rig = P.Config(), RigModel()
-        times = np.arange(.5, 6.1, .5)
-        v = 8 + np.minimum(times, 6 - times)
-        arc = np.cumsum((np.r_[8, v[:-1]] + v) * .25)
-        yaw = arc / 80
-        path = np.stack([80*np.sin(yaw), 80*(1-np.cos(yaw)), yaw, v], -1)
-        u = recover(path[None], times, {"v": 8}, rig, cfg, np.zeros((1, cfg.horizon, 2)))
-        states, speed, _, _ = P.rollout(cfg, rig, torch.zeros(4), torch.tensor([0., 8., 0.]),
-                                        torch.tensor(u, dtype=torch.float32), False)
-        self.assertGreater(speed[0, 29], speed[0, 59] + 2)
-        self.assertLess(np.linalg.norm(states[0, 59, :2].numpy() - path[-1, :2]), 1.)
-
-    def test_route_crop_keeps_cruise_and_acceleration(self):
-        from traj.interactive import candidates
-        grid = S.Grid(horizon=6.)
-        scene = {"route": [[0, 0], [120, 0]], "ego": {"v": 24}}
-        paths = candidates(scene, grid.times, -4, 1.2)
-        self.assertTrue((paths[:, -1, 3] > 24).any())
-        cruise = paths[paths[:, -1, 3] == 24]
-        self.assertTrue(len(cruise))
-        np.testing.assert_allclose(cruise[0, :, 0], 24*grid.times[:paths.shape[1]])
-        self.assertLessEqual(paths[..., 0].max(), 120)
-
-    def test_same_observation_under_different_plans(self):
-        from traj.student import observation
-        grid = S.Grid()
-        lane = {"pts": [[0, 0], [10, 0]], "width_m": 4}
-        base = {"ego": {"v": 8}, "lanes": [lane]}
-        alternate = {**base, "ego": {"v": 8, "lane_change": {"state": "execute", "side": -1}},
-                     "lanes": [{**lane, "rel": -1, "on_route": True}],
-                     "route": [[0, 0], [10, 2]], "stop": {"reason": 4, "distance_m": 6},
-                     "junctions": [{"d_m": 12, "conflicts": [[12, 12, 0, 1, 2]]}],
-                     "future": [[.5, 4, 0, 0, 8]], "lights": [[15, 1, 4]]}
-        for left, right in zip(observation(base, grid), observation(alternate, grid)):
-            np.testing.assert_array_equal(left, right)
-        moved = observation({**base, "ego": {"v": 9}}, grid)
-        self.assertTrue(any(not np.array_equal(x, y) for x, y in zip(observation(base, grid), moved)))
-
-
 class DecisionTest(unittest.TestCase):
     def test_spo_compares_the_entire_choice_with_keep(self):
         from traj.options import spo_loss
@@ -84,135 +39,6 @@ class DecisionTest(unittest.TestCase):
         gains = torch.tensor([[[3., -1.], [1., -4.]]])
         self.assertEqual(spo_loss(gains, gains).item(), 0.)
         self.assertEqual(spo_loss(torch.zeros_like(gains), gains).item(), (3. + 4.)/2)
-
-    def test_prepare_uses_available_time_and_an_opening_before_the_exit(self):
-        from traj.prepare import inputs, moving_profiles
-        # At 20 m/s a car 32 m ahead at 15 m/s blocks immediate entry.
-        # During firm braking it clears before 45 m. If still waiting for
-        # the signal, the truck has passed that opening at 3 s.
-        obs = np.zeros((1, 118), dtype=np.float32)
-        obs[0, :2] = .8
-        obs[0, 88:93] = [1., .32, -.5, .2, 0.]
-        def choose(remaining):
-            return inputs(obs, np.array([2]), np.array([[45.]]), "reachable",
-                          remaining=remaining, deadline="start")[1].item()
-        self.assertEqual(choose(0.), 2)
-        self.assertEqual(choose(3.), 0)
-        # A profile that would request HOLD cannot be used, even while boxed in.
-        np.testing.assert_array_equal(moving_profiles([0., 6., 6.5]),
-                                      [[True, False, False], [True, True, False], [True, True, True]])
-
-    def test_gap_after_the_turn_signal_needs_time_and_merge_distance(self):
-        from traj.prepare import inputs, openings, slot_durations
-        # At 20 m/s the truck catches a car doing 9 m/s, initially 50.5 m
-        # ahead. Braking at 2 m/s² for 5 s puts us at 75 m doing 10 m/s.
-        # The first safe gap needs another 38 m for even the shorter merge.
-        obs = np.zeros((1, 118), np.float32)
-        obs[0, :2] = .8
-        obs[0, 88:93] = [1., .505, -1.1, .2, 0.]
-        side = np.array([2])
-        fixed = openings(obs, side, (5.2, 15.), 4.5, 3.)
-        variable = openings(obs, side, (5.2, 15.), 4.5, 3., variable=True)
-        self.assertGreater(fixed[0, 2, 1], 120.)
-        self.assertEqual(slot_durations(variable)[0, 2], 5)
-        self.assertAlmostEqual(variable[0, 2, 1], 75.)
-        _, actions, _ = inputs(obs, side, np.array([[100., 120.]]), "slot")
-        np.testing.assert_array_equal(actions, [[0, 2]])
-
-    def test_preparation_cannot_open_a_gap_by_reversing(self):
-        from traj.prepare import openings
-        # At 4 m/s, braking at 2 m/s² would reach zero before the
-        # three-second preparation ends. This cannot be a usable opening.
-        obs = np.zeros((1, 118), np.float32)
-        obs[0, 0] = 4 / 25
-        *_, feasible = openings(obs, np.array([2]), (5.2, 15.), 4., 3.)[0].T
-        np.testing.assert_array_equal(feasible, [True, True, False])
-
-    def test_minimum_intervention_teacher_prefers_safety_then_smallest_change(self):
-        from traj.prepare import action_order, minimal_action
-        # Unsafe, clean miss and success rank -1, 0 and 1. Only the
-        # alternatives that the executor can actually try compete.
-        arms = action_order(np.array([0, 0, 0, 2]), "projection")
-        ranks = np.array([[-1, 0, -1], [0, 1, 1], [0, 0, 1], [0, 1, 1]])
-        legal = np.ones_like(ranks, dtype=bool)
-        legal[2, 2] = False
-        pick = minimal_action(ranks, legal, arms)
-        np.testing.assert_array_equal(arms[np.arange(len(arms)), pick], [1, 1, 0, 1])
-
-    def test_upcoming_lane_counts_its_feeder_but_not_crossing_traffic(self):
-        from traj.prepare import approaching_traffic, openings
-        obs = np.zeros(118, dtype=np.float32)
-        obs[0:2] = .8
-        scene = dict(lanes=[dict(id="in", rel=None, pts=[[0., -4.], [40., -4.]]),
-                            dict(id="target", rel=1, on_route=True, pts=[[40., -4.], [90., -4.]]),
-                            dict(id="other", rel=None, pts=[[20., -20.], [20., 20.]])],
-                     objects=[[20., -4., 0., 15., 4.], [20., -6., np.pi/2, 10., 4.]])
-        req = dict(entry_lane="target", side=1, entry_m=40.)
-        ahead, count = approaching_traffic(scene, req, obs, 2)
-        self.assertEqual(count, 1)
-        np.testing.assert_allclose(ahead[88:92], [1., .2, -.5, .2])
-        # The original observation still has no right lane. Even on an
-        # empty road, no profile can use it before driving 40 metres.
-        self.assertFalse(obs[88:].any())
-        t, s, _, found = openings(obs[None], np.array([2]), (5.2, 15.), 4., 0., 40.)[0].T
-        self.assertTrue(found.all())
-        self.assertTrue((s >= 40.).all())
-        self.assertGreater(t[2], t[0])
-
-    def test_improvement_can_override_a_braking_reference_in_either_direction(self):
-        from traj.prepare import Policy
-        model = Policy.__new__(Policy)
-        model.reference = "projection"
-        model.price = .1
-        legal = np.ones((4, 3), dtype=bool)
-        legal[2, 2] = False
-        # Mild is the reference, so the two alternatives are cruise and firm.
-        prob = np.array([[[0., 0., 1.], [0., 1., 0.]],
-                         [[0., 1., 0.], [0., 0., 1.]],
-                         [[0., 1., 0.], [0., 0., 1.]],
-                         [[0., 1., 0.], [0., 1., 0.]]])
-        arm = model.choose(prob, legal, "effort", np.ones((2, 2), dtype=int))
-        np.testing.assert_array_equal(arm, [0, 2, 1, 1])
-
-    def test_flow_limit_tracks_the_gap_for_each_deadline(self):
-        from traj.prepare import Policy
-        model = Policy.__new__(Policy)
-        model.reference = "cruise"
-        model.price = .1
-        # Identical traffic. Firm has the highest predicted success, mild
-        # is the only profile that reduces the predicted traffic delay.
-        prob = np.tile([[[0., 1., 0.], [0., 0., 1.]]], (3, 1, 1))
-        legal = np.ones((3, 3), bool)
-        gaps = np.array([[0, 1, 2]])
-        delay = np.array([[0., -2., 1.]])
-        arms = model.choose(prob, legal, "effort", gaps, delay=delay)
-        np.testing.assert_array_equal(arms, [0, 1, 2])
-
-    def test_prepare_start_must_finish_safely_even_when_the_deadline_is_met(self):
-        from traj.prepare import query
-        obs = np.zeros((1, 118), dtype=np.float32)
-        obs[0, :2] = .8
-        data = dict(obs=obs, side=np.array([1]), start_m=np.array([[5., 8., 4.]]),
-                    done_m=np.array([[80., np.inf, 60.]]), collisions=np.array([[0, 0, 1]]),
-                    offroad_frames=np.zeros((1, 3)))
-        _, _, ok, rank, _ = query(data, "phase", "start")
-        np.testing.assert_array_equal(ok[0, 0], [True, False, False])
-        self.assertLess(rank[0, 0, 2], rank[0, 0, 1])
-        self.assertFalse(query(data, "phase", "finish")[2][0, 0].any())
-
-    def test_stop_line_only_changes_legal_choices_for_relative_traffic(self):
-        from traj import actions, decision
-        raw = {"route": [[-20., 0.], [300., 0.]], "ego": {"v": 10.}, "lanes": [],
-               "objects": [[60., 0., 0., 10., 4., 2., 0., 0, 1]],
-               "objects_past": {}, "lights": [], "junctions": []}
-        def observe(distance):
-            stop = {"reason": S.STOP_REASONS.index("stop_sign"), "distance_m": distance}
-            return actions.observe(dict(raw, stop=stop), relative=True)
-        far, near = observe(246.6), observe(25.)
-        np.testing.assert_array_equal(far.obs, near.obs)
-        self.assertFalse(far.live[:, decision.RULE].any())
-        self.assertTrue(near.live[:, decision.RULE].any())
-        self.assertTrue((near.live[:, decision.RULE] == 0).any())
 
     def test_recorded_following_state_uses_bumpers_of_aligned_vehicles(self):
         from traj.options import observed_lead
@@ -235,28 +61,18 @@ class DecisionTest(unittest.TestCase):
         torch.testing.assert_close(distribution.sum(-1), torch.ones_like(impacts))
         torch.testing.assert_close((distribution * support).sum(-1), impacts)
 
-    def test_contact_priority_keeps_legal_choices_when_all_forecast_contact(self):
-        from traj.decision import admissible
-        # Clear option, then a group boxed in by the follower. The only
-        # contact-free proposal in the latter would cross a stop line.
-        outcomes = np.array([[0, 0], [1, 0], [1, 0], [1, 0], [0, 1]])
-        np.testing.assert_array_equal(admissible(outcomes, np.array([0, 2])),
-                                      [True, False, True, True, False])
-
     def test_same_ego_path_preserves_factual_traffic(self):
-        from traj import actions, counterfactual, response
-        grid = actions.GRID
+        from traj import counterfactual, response, scorer
+        grid = S.Grid(step=.5, horizon=4.)
         future = [[t, t*10, 0., 0., 10.] for t in grid.times]
         raw = {"route": [[-20., 0.], [150., 0.]], "lanes": [], "ego": {"v": 10.},
                "objects": [[-16., 0., 0., 12., 4., 2., 0., 0, 1]],
                "objects_past": {}, "lights": [], "junctions": []}
-        choices = actions.observe(raw)
+        arrays = scorer.scoring_inputs(dict(raw, v=3), grid)
         logged = dict(raw, future=future, objects_future_info={"1": [4., 2., 0]},
                       objects_future={"1": [[t, -16.+t*12, 0., 0., 12.] for t in grid.times]})
-        # Current observations cannot see the alternatives' outcomes.
-        np.testing.assert_array_equal(actions.observe(logged).obs, choices.obs)
         paths = np.asarray(future)[None, :, 1:]
-        world, alt, lost, braking = counterfactual.traffic(logged, paths, grid, choices.arrays,
+        world, alt, lost, braking = counterfactual.traffic(logged, paths, grid, arrays,
                                                            response.Following().eval())
         np.testing.assert_allclose(alt["obj_c"][0], world["obj_c"])
         np.testing.assert_allclose(lost, 0., atol=1e-6)

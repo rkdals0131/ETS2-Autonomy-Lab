@@ -397,8 +397,6 @@ int main(int argc,char** argv) {
         const auto mppi_device=node->declare_parameter<std::string>("mppi_device","cuda");
         const auto mppi_samples=node->declare_parameter<int64_t>("mppi_samples",2048);
         const auto mppi_args=node->declare_parameter<std::string>("mppi_args","");
-        const auto lane_shadow=node->declare_parameter<std::string>("mppi_lane_shadow","");
-        const auto prepare_shadow=node->declare_parameter<std::string>("mppi_prepare_shadow","");
         const auto mppi_log_dir=node->declare_parameter<std::string>("mppi_log_dir","");
         // mppi_pause (settable while running, ros2 param set /ets2_planner mppi_pause true): no scenes go to the child,
         // which keeps its GPU memory (the GPU budget's OFF phases, apps/learn/mppi/README.md).
@@ -559,8 +557,6 @@ int main(int argc,char** argv) {
             sample_pipe=std::make_unique<SamplePipe>();
             if(!sample_pipe->name().empty()) child_command+=" --sample-pipe "+LineProcess::quote(sample_pipe->name());
             if(!mppi_args.empty()) child_command+=" "+mppi_args;
-            if(!lane_shadow.empty()) child_command+=" --lane-shadow "+LineProcess::quote(lane_shadow);
-            if(!prepare_shadow.empty()) child_command+=" --prepare-shadow "+LineProcess::quote(prepare_shadow);
             mppi=std::make_unique<MppiChild>(MppiChild::Settings{child_command,base+".log",mppi_mode},
                 [mppi_topic,&lever_mutex,&lever_watch](const nlohmann::json& m) {
                     {std::lock_guard lock(lever_mutex);lever_watch.receive(m);}
@@ -572,8 +568,6 @@ int main(int argc,char** argv) {
         }
         // The objects' past and the scene file's junction curves for MPPI's scene.
         planning::scene::Past mppi_past;std::vector<planning::scene::Lane> scene_lanes;bool said_mppi_wait=false;
-        double next_lane_shadow=0;
-        planning::policy::SpeedPreparation preparation;
         auto speed_cap=node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1));
 
         BT::BehaviorTreeFactory factory;
@@ -973,18 +967,7 @@ int main(int argc,char** argv) {
                     auto settings=S::policy_settings();settings.past_match_s=.06;
                     auto scene=S::build(c,ego,*w.lane,route_s,axle_s,axle_s+w.gap_front_m-axle->rear_x,lanes,S::traffic_objects(w.objects),mppi_past,settings);
                     scene["pose"]={ego.x,ego.y,ego.yaw};
-                    if(!lane_shadow.empty() && w.t>=next_lane_shadow) {
-                        scene["c2"]=planning::policy::lane_option_input(c,lane_facts,policy_time_gap_s,policy_cruise_max_mps);
-                        // C2 measures vehicle centres from the base, not the rear axle used in C7.
-                        scene["c2"]["bumpers"]={w.gap_front_m,coupled?rear:w.body_rear_m};
-                        next_lane_shadow=w.t+planning::policy::decision_period_s;
-                    }
                     const bool paused=node->get_parameter("mppi_pause").as_bool();
-                    if(!prepare_shadow.empty() && !paused) {
-                        preparation.append(scene,c,[&] {
-                            return planning::policy::lane_option_input(c,lane_facts,policy_time_gap_s,policy_cruise_max_mps).at("obs");
-                        });
-                    }
                     if(samples) scene["show_samples"]=true;
                     if(mppi_near) {
                         const double age=near_received?std::chrono::duration<double>(now-near_time).count():INFINITY;

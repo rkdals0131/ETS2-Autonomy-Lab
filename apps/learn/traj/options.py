@@ -27,8 +27,6 @@ OUTCOMES = ("distance_m", "follower_braking_mps", "accel_variation_mps2", "keep_
             "traffic_delay_s", "traffic_vehicle_s")
 
 
-# LaneChangeRequest::update waits for a three-second signal. Use the two
-# non-emergency braking actions in traj.carl as cruise-reference slopes.
 SIGNAL_S = 3
 BRAKES = (0., .75, 2.)
 
@@ -172,7 +170,7 @@ def free_choice(obs):
 
 def follow(env, obs, mask, continuation, policy):
     if continuation == "policy":
-        return policy.choose(obs, mask)[0]
+        return policy.propose(obs, mask, speed=False)[0]
     if continuation == "mobil":
         return env.idm_mobil_action()
     return pending(obs, mask)
@@ -193,7 +191,7 @@ def visited(env, seed, state, policy, seconds, continuation):
     metrics, matches = [info["metrics"]], []
     for _ in range(DRIVE_S):
         mask = info["action_mask"]
-        action = policy.choose(obs, mask)[0]
+        action = policy.propose(obs, mask, speed=False)[0]
         if free_choice(obs) and mask[1:3].any():
             (changes if action else stays).append(len(history))
         matches.append(continuation == "policy" or action == follow(env, obs, mask, continuation, policy))
@@ -313,7 +311,7 @@ def collect(args):
           "changes", alt[:, OUTCOMES.index("lane_changes_done")].sum(), flush=True)
 
 
-def motion(obs, side, cars, horizon, bumpers=None, brake=0.):
+def motion(obs, side, cars, horizon, brake=0.):
     """What does staying behind this leader cost? What will catch the rear?
 
     Integrate free travel at the synthetic truck's nominal IDM acceleration.
@@ -323,8 +321,7 @@ def motion(obs, side, cars, horizon, bumpers=None, brake=0.):
     """
     v, desired, headway = obs[:, 0:1]*25., obs[:, 1:2]*25., obs[:, 2:3]*3.
     lead, rear = cars[:, :, 0], cars[:, :, contract.OBS_SLOTS_PER_LANE // 2]
-    # Synthetic EgoGeometry or the live rig, measured from the C2 origin.
-    front_m, back_m = (5.2, .478 + 13.6 - 1.2) if bumpers is None else bumpers
+    front_m, back_m = 5.2, .478 + 13.6 - 1.2
     ahead = lead[..., 1]*100. - lead[..., 3]*10. - front_m
     behind = -rear[..., 1]*100. - rear[..., 3]*10. - back_m
     lead_v = v + lead[..., 2]*10.
@@ -349,7 +346,7 @@ def motion(obs, side, cars, horizon, bumpers=None, brake=0.):
                             (end[:, 0]-end[:, 1])/100., (brake[:, 1]-brake[:, 0])/9.)).astype(np.float32)
 
 
-def features(obs, side, horizon, representation="slots", bumpers=None, profile=None):
+def features(obs, side, horizon, representation="slots", profile=None):
     """Compare current and target lane slots, sharing the model across sides.
 
     The truck may catch a lead before the end of the option. The follower may
@@ -363,10 +360,10 @@ def features(obs, side, horizon, representation="slots", bumpers=None, profile=N
     if profile is not None:
         brake = np.asarray(BRAKES, dtype=np.float32)[profile, None]
         # Observed state, plus the rear reaction projected for this option.
-        x = motion(obs, side, cars, horizon, bumpers, brake)
+        x = motion(obs, side, cars, horizon, brake)
         return np.column_stack((x, brake))
     if representation == "motion":
-        return motion(obs, side, cars, horizon, bumpers)
+        return motion(obs, side, cars, horizon)
     relative = cars[..., 2] * 10.
     gap = cars[..., 1] * 100.
     # Following the current lead, and reaching cruise speed on a free lane.
@@ -478,9 +475,15 @@ def spo_loss(predicted, realized):
     return (adjusted.max(dim=1, keepdim=True).values - adjusted.gather(1, teacher)).mean()
 
 
+def network(inputs, outputs=1):
+    from torch import nn
+    model = nn.Sequential(nn.Linear(inputs, 64), nn.SiLU(), nn.Linear(64, 64), nn.SiLU(), nn.Linear(64, outputs))
+    nn.init.zeros_(model[-1].weight)
+    nn.init.zeros_(model[-1].bias)
+    return model
+
 def fit(args):
     import torch
-    from .decision import network
     torch.set_num_threads(1)
     parts = [np.load(path) for path in [args.data, *args.augment]]
     horizon, = {int(p["horizon"]) for p in parts}
@@ -614,11 +617,10 @@ def fit(args):
 
 
 class Policy:
-    """One policy for the synthetic highway and the map-based city simulator."""
-    def __init__(self, path, objective="shared"):
+    """Choose a C2 request from paired rollouts."""
+    def __init__(self, path):
         import torch
-        from .decision import network
-        self.objective = objective
+        self.objective = "shared"
         data = torch.load(path, weights_only=True, map_location="cpu")
         self.horizon = data["horizon"]
         self.representation = data.get("representation", "slots")
@@ -635,41 +637,29 @@ class Policy:
             self.models.append(model.eval())
         self.center, self.scale = data["center"], data["scale"]
 
-    def warm(self):
-        """Prepare both CPU batch sizes before the live planner starts ticking."""
-        obs = np.zeros(contract.OBS_SIZE, dtype=np.float32)
-        self.choose(obs, np.array([True, True, False]))
-        self.choose(obs, np.array([True, True, True]))
-
-    def predict(self, obs, actions, bumpers=None, profile=None):
+    def predict(self, obs, actions, profile=None):
         import torch
         if self.profiles and profile is None:
             profile = np.zeros(len(actions), int)
         with torch.inference_mode():
-            x = torch.from_numpy(features(obs, actions, self.horizon, self.representation, bumpers, profile))
+            x = torch.from_numpy(features(obs, actions, self.horizon, self.representation, profile))
             return aggregate([m(x) for m in self.models], self.center, self.scale, self.support).numpy()
 
-    def choose(self, obs, mask, own=True, keep_right=True, bumpers=None):
-        # A lane-only executor can only ask for actions without speed preparation.
-        return self.propose(obs, mask, own, keep_right, bumpers, speed=False)[:2]
-
-    def propose(self, obs, mask, own=True, keep_right=True, bumpers=None, speed=True):
+    def propose(self, obs, mask, *, keep_right=True, speed=True):
         """Compare KEEP with each executable (direction, speed profile)."""
-        if self.objective == "keep":
-            return contract.KEEP, {}, 0
         if obs[10] or obs[11]:
-            return (pending(obs, mask) if own else contract.KEEP), {}, 0
+            return pending(obs, mask), None
         if not free_choice(obs):
-            return contract.KEEP, {}, 0
+            return contract.KEEP, None
         candidates = np.flatnonzero(mask[1:3]) + 1
         if not len(candidates):
-            return contract.KEEP, {}, 0
+            return contract.KEEP, None
         profile = None
         if self.profiles:
             choices = np.flatnonzero(moving_profiles(obs[0]*25.)) if speed else [0]
             profile = np.tile(choices, len(candidates))
             candidates = np.repeat(candidates, len(choices))
-        pred = self.predict(np.repeat(obs[None], len(candidates), axis=0), candidates, bumpers, profile)
+        pred = self.predict(np.repeat(obs[None], len(candidates), axis=0), candidates, profile)
         if self.classifier:
             advantage = pred[:, (0 if keep_right else 2) + int(self.objective == "shared")]
         else:
@@ -679,15 +669,8 @@ class Policy:
                 advantage -= self.variation_price * pred[:, 3]
         best = int(advantage.argmax())
         action = int(candidates[best]) if advantage[best] > 0 else contract.KEEP
-        # Preserve one set of effects per side for the existing log consumer.
-        effects = {}
-        by_side = {}
-        for i, k in enumerate(candidates):
-            if int(k) not in by_side or advantage[i] > by_side[int(k)]:
-                by_side[int(k)] = advantage[i]
-                effects[int(k)] = pred[i].tolist()
         arm = int(profile[best]) if action and profile is not None else 0
-        return action, effects, arm
+        return action, arm if action else None
 
 
 # Keep the learned choice of when to pass separate from the choice of when
@@ -726,10 +709,10 @@ def drive_block(task):
                 while True:
                     action = contract.KEEP
                     if learned:
-                        action, effects, arm = policy.propose(
+                        action, arm = policy.propose(
                             obs, info["action_mask"], keep_right=name in ("native", "shared", "joint"),
                             speed=name == "joint")
-                        if effects and action:
+                        if arm is not None:
                             requests[arm] += 1
                             held_side, remaining, brake = action, SIGNAL_S, BRAKES[arm]
                         if (name == "mobil_return" and action == contract.KEEP and free_choice(obs)

@@ -10,7 +10,28 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from . import interactive, response, scorer, waymax
+from . import response, scorer
+
+
+def recorded_traffic(scene, grid, t):
+    """From the present through t steps, including late arrivals and track ends."""
+    tracks = scene["objects_future"]
+    now = {str(int(o[8])): o[:4] for o in scene["objects"]}
+    ids = list(tracks)
+    n = len(ids)
+    rows = np.zeros((n, t+1, 4))
+    present = np.zeros((n, t+1), dtype=bool)
+    sizes = np.array([scene["objects_future_info"][key][:2] for key in ids]).reshape(n, 2) / 2
+    for i, key in enumerate(ids):
+        if key in now:
+            rows[i, 0] = now[key]
+            present[i, 0] = True
+        for dt, x, y, yaw, speed in tracks[key]:
+            j = round(dt / grid.step)
+            if 0 < j <= t:
+                rows[i, j] = x, y, yaw, speed
+                present[i, j] = True
+    return rows, present, sizes
 
 
 def load(path):
@@ -24,7 +45,7 @@ def leader_changes(centers, angles, half, speed, rows, sizes, valid):
     """Closest same-way leader of each recorded car with the truck at each proposal.
     Other car-to-car relations are shared across proposals (one-hop response)."""
     idx = np.flatnonzero(valid)
-    gap, lead, _ = waymax.leader_match(rows[idx], sizes[idx], np.arange(len(idx)))
+    gap, lead, _ = response.leader_match(rows[idx], sizes[idx], np.arange(len(idx)))
     p = rows[idx]
     c, s = np.cos(p[:, 2]), np.sin(p[:, 2])
     dx = centers[:, :, None, 0] - p[None, None, :, 0]
@@ -43,7 +64,7 @@ def leader_changes(centers, angles, half, speed, rows, sizes, valid):
 @torch.inference_mode()
 def traffic(sample, paths, grid, arrays, model):
     n, steps = paths.shape[:2]
-    rows, present, sizes = interactive.recorded_traffic(sample, grid, steps)
+    rows, present, sizes = recorded_traffic(sample, grid, steps)
     centers = rows[:, 1:, :2]
     replay = dict(obj_c=centers, obj_yaw=rows[:, 1:, 2], obj_half=sizes,
                   lights=scorer.lights_of(arrays), present=present[:, 1:])

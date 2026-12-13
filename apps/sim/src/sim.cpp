@@ -459,11 +459,9 @@ int Sim::idm_mobil_action() const {
         if(state==F::Signal || state==F::WaitGap || state==F::Execute) return Keep;
         if(merge_ || lane_change_.changing) return Keep;
     }
-    return mobil_choice(ctx_.w,mask_[ChangeLeft],mask_[ChangeRight],time_gap_,geometry_.front,
-                        geometry_.hitch+geometry_.trailer_length-geometry_.trailer_front);
-}
-
-int mobil_choice(const planning::World& w,bool left,bool right,double time_gap,double front_m,double back) {
+    const auto& w=ctx_.w;
+    const bool left=mask_[ChangeLeft],right=mask_[ChangeRight];
+    const double front_m=geometry_.front,back=geometry_.hitch+geometry_.trailer_length-geometry_.trailer_front;
     if((!left && !right) || !w.lane) return Keep;
     // Leader and follower of the truck on a lane: box ends along the lane against the truck's
     // front (reference + front) and its trailer's rear; a box between the two is beside it.
@@ -483,7 +481,7 @@ int mobil_choice(const planning::World& w,bool left,bool right,double time_gap,d
         return n;
     };
     // The truck's IDM as the traffic sees it (update_ego_agent); others: a generic car.
-    const IdmParams ego{std::max(1.0,w.set_speed),time_gap,5,.5,1.5};
+    const IdmParams ego{std::max(1.0,w.set_speed),time_gap_,5,.5,1.5};
     const auto other=[](double v) {return IdmParams{std::max(30.0,v),1.2,2,1.5,2};};
     constexpr double politeness=.3,threshold=.2,bias_right=.3,b_safe=2;
     const Near now=scan(*w.lane);

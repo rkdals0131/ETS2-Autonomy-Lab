@@ -49,8 +49,6 @@
 
 namespace city {
 
-enum class LanePolicy { Tree, External, Mobil };
-
 struct CityConfig {
     std::string graph_file,junction_dump,signal_plans;
     // Lane files: the provider (dotnet, provider_dll, game_dir, its files under work_dir) or a fixed
@@ -144,14 +142,6 @@ struct CityConfig {
     // An answer with "lever" (-1 left, 0, 1 right) presses the lever in place of the planner's lane change
     // command until an answer without it; the planner's junction turn signal stays while that lever is 0.
     bool traj_lever=true;
-    // At 1 Hz a worker or MOBIL may propose a C2 lane action. Both defer to
-    // the behavior tree's route and lane-end changes.
-    LanePolicy lane_policy=LanePolicy::Tree;
-    // Compare C2 and the tree through the same signal path as mppi:=drive.
-    bool lane_mppi_lever=false;
-    bool check_lane_entries=false;
-    bool prepare_speed=false;  // Send the required lane and available room to the trajectory policy.
-    bool prepare_ahead=false;  // Use the approaching route lane while it is still ahead.
     // An answer's "controls" {"dt": s, "steer": [applied steering at 0, dt, ...], "accel": [request per step]}
     // drive the truck through the steering loop and the plant in place of the trajectory's follower; the
     // trajectory still sets the lane in use. Answers without them: the follower.

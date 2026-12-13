@@ -61,7 +61,7 @@ int main(int argc,char** argv) {
             std::string a=argv[i];
             if(a.rfind("--",0)!=0) throw std::runtime_error("Unexpected argument "+a);
             static const std::vector<std::string> flags{"--no-traffic","--no-samples","--no-goal","--no-taps","--intent-no-uid","--planner-debug","--complete-prefabs","--junction-paths",
-                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--direct-control","--lane-policy","--lane-mobil","--lane-mppi-lever","--check-lane-entries","--prepare-speed","--prepare-ahead"};
+                                                        "--turn-conflicts","--junction-c9","--make-room","--traj-no-lever","--direct-control"};
             if(std::find(flags.begin(),flags.end(),a)!=flags.end()) {opt[a]="1";continue;}
             if(i+1>=argc) throw std::runtime_error("Missing value for "+a);
             if(a=="--inject") {cfg.injections.push_back(city::parse_injection(argv[++i]));continue;}
@@ -148,15 +148,6 @@ int main(int argc,char** argv) {
         cfg.map_name=get("--map-name");cfg.commit=get("--commit");cfg.commit_dirty=get("--commit-dirty","0")=="1";
         cfg.provider_pipe=get("--provider-pipe");
         cfg.traj_policy=get("--traj-policy");cfg.traj_lever=!opt.count("--traj-no-lever");cfg.direct_control=opt.count("--direct-control")>0;
-        if(opt.count("--lane-policy") && opt.count("--lane-mobil")) throw std::runtime_error("choose one lane policy");
-        if(opt.count("--lane-policy")) cfg.lane_policy=city::LanePolicy::External;
-        if(opt.count("--lane-mobil")) cfg.lane_policy=city::LanePolicy::Mobil;
-        cfg.lane_mppi_lever=opt.count("--lane-mppi-lever")!=0;
-        cfg.check_lane_entries=opt.count("--check-lane-entries")!=0;
-        cfg.prepare_ahead=opt.count("--prepare-ahead")!=0;
-        cfg.prepare_speed=cfg.prepare_ahead || opt.count("--prepare-speed")!=0;
-        if(cfg.lane_policy!=city::LanePolicy::Tree && (cfg.traj_policy.empty() || !cfg.traj_lever || cfg.lateral!="drive"))
-            throw std::runtime_error("a lane policy requires a trajectory worker and the drive lane-change executor");
         // The provider runs as a child process: absolute paths.
         for(auto* path:{&cfg.dotnet,&cfg.provider_dll,&cfg.route_file,&cfg.work_dir})
             if(!path->empty()) *path=std::filesystem::absolute(*path).string();

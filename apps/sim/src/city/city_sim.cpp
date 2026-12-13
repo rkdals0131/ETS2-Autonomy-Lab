@@ -1,5 +1,4 @@
 #include "city/city_sim.hpp"
-#include "sim.hpp"
 #include "longitudinal.hpp"
 #include "control/acc_leads.hpp"
 #include "control/acc_mpc.hpp"
@@ -26,7 +25,6 @@
 #include "planning/behavior.hpp"
 #include "planning/lane_files.hpp"
 #include "planning/mppi_scene.hpp"
-#include "planning/policy_io.hpp"
 #include "planning/planner_debug.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -175,8 +173,6 @@ struct CitySim::Planner {
     BT::BehaviorTreeFactory factory;BT::Tree tree;
     std::vector<std::string> stubbed;
     double next_lanes=0;
-    double next_policy=0;
-    planning::policy::SpeedPreparation preparation;
     long long path_s_id=-1;double path_s_last=NAN;   // the followed lane's path_id and path_s of the last tick
     // drive_speed: the followed lane, its file's events, the junction cap, the stop point, the lead, the ACC.
     std::optional<LanePath> lane;
@@ -268,7 +264,6 @@ void CitySim::reset() {
     drive_=cfg_.lateral=="drive";
     // The snap model has no lane change executor: the planner only proposes.
     c.overtake_policy=drive_?cfg_.overtake_policy:"confirm";
-    if(cfg_.lane_policy!=LanePolicy::Tree) c.policy="command";
     hitch_m_=drive_?plant_.hitch_m:.478;trailer_axle_m_=drive_?plant_.trailer_axle_m:7.851;
     c.signals=cfg_.signals;c.barriers=cfg_.barriers;c.destination_stops=cfg_.destination;c.yields=cfg_.yields;c.stop_signs=cfg_.stop_signs;
     c.turn_blinkers=cfg_.turn_blinkers;c.commands_signal=true;
@@ -2157,50 +2152,9 @@ void CitySim::sample_scene() {
 
 void CitySim::ask_policy(nlohmann::json& scene) {
     const auto t0=std::chrono::steady_clock::now();
-    namespace C2=planning::policy;
-    auto& p=*planner_;
-    auto& context=p.c;
-    const bool decide=cfg_.lane_policy!=LanePolicy::Tree && t_+1e-6>=p.next_policy;
-    if(decide) {
-        const auto facts=C2::lane_file_facts(planning::lane_file(p.lane_files,p.lane_followed).data);
-        scene["c2"]=C2::lane_option_input(context,facts,time_gap,100./3.6,cfg_.check_lane_entries);
-        scene["c2"]["bumpers"]={ego_front,hitch_m_+ego_trailer_length-ego_trailer_front};
-        p.next_policy=t_+C2::decision_period_s;
-    }
-    if(cfg_.prepare_speed) {
-        p.preparation.append(scene,context,[&] {
-            const auto facts=C2::lane_file_facts(planning::lane_file(p.lane_files,p.lane_followed).data);
-            return C2::lane_option_input(context,facts,time_gap,100./3.6).at("obs");
-        },cfg_.prepare_ahead);
-        // A discretionary speed profile may only follow its own accepted request.
-        using F=planning::LaneChangeFsm;
-        if(context.active_reason=="policy" && (context.fsm.state()==F::Signal || context.fsm.state()==F::WaitGap))
-            scene["preparation"]["policy_side"]=context.fsm.side();
-    }
     nlohmann::json a;
     try {
         a=nlohmann::json::parse(policy_->ask(scene.dump()));
-        if(decide) {
-            const auto& mask=scene.at("c2").at("mask");
-            const auto allowed=[&](int action) {return mask.at(size_t(action)).get<float>()>0;};
-            int action=C2::Keep;
-            if(cfg_.lane_policy==LanePolicy::External) action=a.at("lane_action").get<int>();
-            else {
-                using F=planning::LaneChangeFsm;
-                const auto state=context.fsm.state();
-                if(state==F::Signal || state==F::WaitGap) {
-                    const int wanted=context.fsm.side()<0?C2::ChangeLeft:C2::ChangeRight;
-                    if(context.active_reason=="policy" && allowed(wanted)) action=wanted;
-                } else if(!context.w.change_active && state!=F::Execute) {
-                    action=sim::mobil_choice(context.w,allowed(C2::ChangeLeft),allowed(C2::ChangeRight),
-                                             time_gap,ego_front,hitch_m_+ego_trailer_length-ego_trailer_front);
-                }
-            }
-            if(action<0 || action>=C2::ActionCount || !allowed(action))
-                throw std::runtime_error("invalid or masked C2 lane action");
-            context.policy_side=C2::action_side(action);context.policy_ready=true;
-            scene.erase("c2");
-        }
     }
     catch(const std::exception& e) {
         done_=true;metrics_.end_reason=std::string("policy_error: ")+e.what();
@@ -2211,7 +2165,7 @@ void CitySim::ask_policy(nlohmann::json& scene) {
     ++metrics_.policy_calls;metrics_.policy_ms+=ms;metrics_.policy_max_ms=std::max(metrics_.policy_max_ms,ms);
     stack_turn_=a.value("stack",false);
     policy_lever_.reset();
-    if((cfg_.lane_policy==LanePolicy::Tree || cfg_.lane_mppi_lever) && a.contains("lever"))
+    if(a.contains("lever"))
         policy_lever_=std::clamp(a.at("lever").get<int>(),-1,1);
     if(stack_turn_) {traj_.clear();direct_.clear();return;}
     if(cfg_.direct_control && a.contains("controls")) {

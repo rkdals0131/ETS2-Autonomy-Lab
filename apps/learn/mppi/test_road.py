@@ -510,22 +510,6 @@ class Lines(unittest.TestCase):
 
 
 class Choice(unittest.TestCase):
-    def test_policy_prefers_left_but_route_stays_on_current_lane(self):
-        from .guided import Guided
-        scene = straight_scene()
-        scene["lanes"][0]["on_route"] = True
-        scene["lanes"][1]["on_route"] = False
-        mp = Guided(["current"], cfg=P.Config(samples=64), device="cpu", graph=False)
-        mp.active = True
-        mp.next_at = scene["t"] + .5
-        # Hold the decision constant so only the route determines whether a
-        # higher-scoring lane may ask the executor to signal.
-        profile = np.full(9, scene["ego"]["v"])
-        mp.options = {0: ((True, 0.), profile), -1: ((True, 1.), profile)}
-        self.assertEqual(mp.solve(scene)["lever"], 0)
-        scene["lanes"][1]["on_route"] = True
-        self.assertEqual(mp.solve(scene)["lever"], -1)
-
     def test_hysteresis(self):
         # Kept branch 0 at 100: margin max(30, 0.1 x 100) = 30. 95 does not beat it, 60 does (< 70).
         cfg = P.Config()

@@ -946,16 +946,10 @@ TEST(BehaviorTree,NoOvertakeIntoALaneThatMerges) {
     c.w.left=LanePath(later,3.5);c.slow=planning::SlowLead{};
     ASSERT_EQ(planning::lane_along_problem(c.w,*c.w.left,-1),"");
     EXPECT_EQ(planning::lane_beside_problem(c.w,*c.w.left,-1,2,60).rfind("that lane merges with this one within",0),0u);
-    const auto may_pass=[&] {
-        const auto in=planning::policy::lane_option_input(c,{},1.5,25);
-        return in.at("mask").at(planning::policy::ChangeLeft).get<float>()>0;
-    };
-    EXPECT_FALSE(may_pass());
     for(double t=12;t<24;t+=.1) tick(t);
     EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Idle);EXPECT_EQ(c.decision,"keep lane");
     // A left lane that stays beside: the overtake as before.
     c.w.left=straight(3.5);
-    EXPECT_TRUE(may_pass());
     for(double t=24;t<25;t+=.1) tick(t);
     EXPECT_EQ(c.fsm.side(),-1);EXPECT_EQ(c.decision,"lane change left (overtake): signalling");
 }
@@ -964,15 +958,9 @@ TEST(LaneOptions,TwoVehiclesReachTheSameGapFromOppositeSides) {
     planning::Context c;
     c.w.acc=c.w.lcc=true;c.w.speed=c.w.set_speed=15;
     c.w.lane=straight(0);c.w.left=straight(3.5);
-    const auto without=planning::policy::lane_option_input(c,{},1.5,25);
-    // The faster car one more lane over is outside the observation slots.
     // It will reach the trailer about four seconds from now.
     c.w.objects={{1,-70,7,-.03,30,4.5,1.9}};
-    const auto current=planning::policy::lane_option_input(c,{},1.5,25);
-    EXPECT_EQ(current.at("obs"),without.at("obs"));
-    EXPECT_TRUE(current.at("mask").at(planning::policy::ChangeLeft).get<float>()>0);
-    const auto checked=planning::policy::lane_option_input(c,{},1.5,25,true);
-    EXPECT_EQ(checked.at("mask").at(planning::policy::ChangeLeft).get<float>(),0);
+    EXPECT_TRUE(planning::policy::predicted_entry(c,-1));
     c.w.objects.front().yaw=.03;  // moving away
     EXPECT_FALSE(planning::policy::predicted_entry(c,-1));
     c.w.objects.front().yaw=-.03;c.w.objects.front().speed=15;  // stays behind

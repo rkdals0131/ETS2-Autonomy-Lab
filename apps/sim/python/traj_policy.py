@@ -1,4 +1,4 @@
-"""Trajectory policies for sim_city --traj-policy (README "닫힌 고리 평가").
+"""Trajectory policies for sim_city --traj-policy and the ROS planner MPPI worker.
 
 sim_city writes one scene per line (C7 v2 without "future", with "pose": the drive axle's world x, y,
 yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's ego frame or
@@ -6,9 +6,6 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
 
   traj_policy.py replay --teacher <run dir>        the teacher run's own driven path in the world, from
                                                    the scene's time on (episode.jsonl or .gz)
-  traj_policy.py pdm_closed                         ETS2 15-proposal truck planner
-  traj_policy.py hydra --model <hydra.pt>          learned candidate scores
-  traj_policy.py plant2                             public PlanT 2.0 (runs/plant/env Python)
   traj_policy.py route_cv                          the route line at the current speed
   traj_policy.py rule_stop [--ignore-lights]       the route line at the set speed, braking to stand
                                                    before the planner's stop in force (--ignore-lights:
@@ -102,25 +99,6 @@ def on_route(scene, speeds):
         x, y, h = along(pts, s, d)
         rows.append([round(k * STEP_S, 3), round(x, 3), round(y, 3), round(h, 4), round(float(v), 3)])
     return {"traj": rows}
-
-
-def research_policy(name, model):
-    if name == "plant2":
-        from traj.plant2 import PlanT
-        return PlanT()
-    if name == "pdm_closed":
-        from traj.pdm_closed import plan
-    else:
-        from traj.hydra import load
-        plan = load(model)
-
-    def follow(scene):
-        path = plan(scene)
-        if not len(path):
-            COUNTS["empty"] += 1
-        return {"traj": [[(i+1)*STEP_S, *map(float, row)] for i, row in enumerate(path)]}
-
-    return follow
 
 
 class RouteCV:
@@ -257,10 +235,7 @@ class Mppi:
     lever of the chosen branch. At exit the solve times (median, p95, p99, max ms), the CUDA memory peak
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
-    def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, prior=None, explore=None,
-                 sample_pipe=None, sample_log=None, prior_fit="profile", decision=None, decision_reference="accel",
-                 decision_mode="direct", lane_options=None, lane_objective="shared", lane_shadow=None,
-                 prepare_speed=None, prepare_choice="budget", prepare_shadow=None, lane_profiles=False):
+    def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
@@ -272,33 +247,7 @@ class Mppi:
         cfg = P.Config(samples=samples)
         for key, value in (overrides or {}).items():
             setattr(cfg, key, type(getattr(cfg, key))(value))
-        if prepare_speed:
-            from mppi.guided import PrepareSpeed
-            self.planner = PrepareSpeed(prepare_speed, prepare_choice, cfg=cfg, device=device, seed=seed)
-        elif decision:
-            from mppi.guided import Guided
-            self.planner = Guided(decision, reference=decision_reference, mode=decision_mode,
-                                  lateral=not lane_options, cfg=cfg, device=device, seed=seed)
-        else:
-            self.planner = P.RoadMppi(cfg, device=device, seed=seed)
-        self.prepare_shadow = None
-        if prepare_shadow:
-            from traj.prepare import Policy
-            self.prepare_shadow = Policy(prepare_shadow)
-            self.prepare_choice = prepare_choice
-        self.lane_policy = None
-        self.lane_shadow = bool(lane_shadow)
-        if lane_options or lane_shadow:
-            from traj.options import Policy
-            self.lane_policy = Policy(lane_options or lane_shadow, lane_objective)
-        self.lane_profiles = lane_profiles
-        if lane_profiles and not (self.lane_policy and self.lane_policy.profiles and (lane_shadow or prepare_speed)):
-            raise ValueError("--lane-profiles needs a profile checkpoint and either --prepare-speed or --lane-shadow")
-        self.student = None
-        if prior:
-            from mppi.student import StudentProvider
-            self.student = StudentProvider(prior, prior_fit)
-            self.planner.providers.append(self.student)
+        self.planner = P.RoadMppi(cfg, device=device, seed=seed)
         self.device = device
         self.ms = []
         self.log = gzip.open(log, "wt", encoding="utf-8", newline="\n") if log else None
@@ -308,10 +257,6 @@ class Mppi:
             from mppi.preview import Preview
             self.preview = Preview(sample_pipe, sample_log)
         self.warm_s = self.planner.warm()
-        if self.lane_policy:
-            start = time.perf_counter()
-            self.lane_policy.warm()
-            self.warm_s += time.perf_counter() - start
         TIMES["mppi_warm"] += self.warm_s
         if __name__ == "__main__" and device == "cuda":
             # Only in this dedicated worker. Scanning the long-lived Torch/compiler
@@ -328,52 +273,13 @@ class Mppi:
                 _winapi.SetEvent(handle)
             finally:
                 _winapi.CloseHandle(handle)
-        if explore is not None:
-            self.student.exploration = torch.Generator().manual_seed(explore)
 
     def __call__(self, scene):
         t0 = time.perf_counter()
-        if self.lane_policy and not self.lane_shadow and not self.ms and "c2" not in scene:
-            raise ValueError("--lane-options requires sim_city --lane-policy")
         answer = self.planner.solve(scene, self.preview)
-        # Shadow decisions run after the ordinary solve. They only reach
-        # the log, never the answer or the optimizer's next initial guess.
-        if self.prepare_shadow and "obs" in scene.get("preparation", {}):
-            from traj.prepare import advise
-            start = time.perf_counter()
-            request = scene["preparation"]
-            advice = advise(request, self.prepare_shadow, self.prepare_choice, scene=scene)
-            self.planner.last["preparation_shadow"] = dict(advice, choice=self.prepare_choice,
-                                                            ms=round(1000*(time.perf_counter()-start), 3),
-                                                            request=request)
-        if self.lane_policy and "c2" in scene:
-            start = time.perf_counter()
-            c2 = scene["c2"]
-            action, predictions, arm = self.lane_policy.propose(
-                np.asarray(c2["obs"], np.float32), np.asarray(c2["mask"], bool), c2["own"], c2["keep_right"],
-                c2.get("bumpers"), speed=self.lane_profiles)
-            if not self.lane_shadow:
-                answer["lane_action"] = action
-                if arm:
-                    self.planner.voluntary = (-1 if action == 1 else 1, scene["t"], scene["ego"]["v"], arm)
-            output = "preferences" if self.lane_policy.classifier else "effects"
-            self.planner.last["lane_option"] = {"action": action, "keep_right": c2["keep_right"],
-                                                "traffic_cost": self.lane_policy.traffic_cost,
-                                                output: predictions, "mask": c2["mask"][:3], "bumpers": c2.get("bumpers"),
-                                                "entries": c2.get("entries"),
-                                                "tree_side": scene.get("teacher", {}).get("want_side"),
-                                                "ms": round((time.perf_counter() - start)*1000, 3)}
-            if self.lane_profiles:
-                self.planner.last["lane_option"]["arm"] = arm
-            if self.lane_shadow and self.log:
-                # Replay another policy at exactly these decisions without
-                # running the ROS clock again. No recorded future is needed.
-                self.planner.last["lane_option"].update(obs=c2["obs"], own=c2["own"])
         self.ms.append((time.perf_counter() - t0) * 1000)
         last = self.planner.last
         answer = {**answer, "branch": last["branch"], "solve_ms": round(self.ms[-1], 1)}
-        if self.student and self.student.action is not None:
-            answer["student_action"] = self.student.action
         COUNTS["branch " + last["branch"]] += 1
         if self.log:
             self.log.write(json.dumps({"t": scene.get("t"), **last}, separators=(",", ":")) + "\n")
@@ -397,10 +303,6 @@ class Mppi:
 
     def reset_episode(self, args):
         self.planner.reset_episode(args.seed)
-        if self.student:
-            self.student.action, self.student.modes = None, ()
-            if args.explore is not None:
-                self.student.exploration.manual_seed(args.explore)
         if self.device == "cuda":
             self.torch.cuda.reset_peak_memory_stats()
         self.ms.clear()
@@ -539,9 +441,6 @@ def main(argv=None):
     r = sub.add_parser("replay")
     r.add_argument("--teacher", required=True)
     sub.add_parser("route_cv")
-    sub.add_parser("plant2")
-    sub.add_parser("pdm_closed")
-    sub.add_parser("hydra").add_argument("--model", required=True)
     s = sub.add_parser("rule_stop")
     s.add_argument("--ignore-lights", action="store_true")
     n = sub.add_parser("net")
@@ -562,25 +461,6 @@ def main(argv=None):
     mp.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     mp.add_argument("--sample-pipe", help=argparse.SUPPRESS)
     mp.add_argument("--sample-log", help="record sampled paths to jsonl.gz at 5 Hz")
-    mp.add_argument("--explore", type=int, help="sample a prior mode each cycle with this seed")
-    mp.add_argument("--prior-fit", choices=("profile", "constant"), default="profile", help="student projection (constant reproduces the first experiment)")
-    mp.add_argument("--prior", help="student checkpoint")
-    tactical = mp.add_mutually_exclusive_group()
-    tactical.add_argument("--decision", nargs="+", help="tactical policy checkpoints to average, or current for the untrained ranker")
-    tactical.add_argument("--prepare-speed", help="sim_city --prepare-speed: traj.prepare checkpoint, projected, reachable, slot, mild or firm")
-    tactical.add_argument("--prepare-shadow", help="log speed advice at required lane changes without changing the plan")
-    mp.add_argument("--prepare-choice", choices=("net", "selective", "budget", "effort"), default="budget")
-    mp.add_argument("--decision-reference", choices=("accel", "speed"), default="accel",
-                    help="track preferred acceleration or cap the speed reference over the policy horizon")
-    mp.add_argument("--decision-mode", choices=("direct", "restricted", "traffic"), default="direct",
-                    help="raw ranker, common admissibility with full ranker, or only learned traffic delay")
-    lane = mp.add_mutually_exclusive_group()
-    lane.add_argument("--lane-options", help="C2 rollout checkpoint for sim_city --lane-policy")
-    lane.add_argument("--lane-shadow", help="record C2 choices only in the MPPI log, without issuing lane actions")
-    mp.add_argument("--lane-profiles", action="store_true",
-                    help="allow the lane model to propose speed preparation during a discretionary request")
-    mp.add_argument("--lane-objective", choices=("native", "shared", "keep"), default="shared",
-                    help="keep disables discretionary requests under the same lane-command interface")
     mp.add_argument("--samples", type=int, default=2048)
     mp.add_argument("--seed", type=int, default=0)
     mp.add_argument("--log", default=None, help="each call's branch, branch costs, cost terms and times (jsonl.gz)")
@@ -591,26 +471,28 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.cmd == "dagger" and not (args.model or args.shift):
         raise SystemExit("dagger: --model or --shift")
-    if args.cmd == "mppi" and args.explore is not None and not (args.prior and args.dump):
-        p.error("--explore needs --prior and --dump")
     if args.cmd == "mppi" and args.serve:
         return serve_mppi(args)
     return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START)
 
 
 def make_policy(args):
-    pair = lambda text: tuple(float(x) for x in text.split(","))  # noqa: E731
-    policy = (research_policy(args.cmd, getattr(args, "model", None)) if args.cmd in ("plant2", "pdm_closed", "hydra")
-              else Mppi(args.device, args.samples, args.seed, args.log,
-                   dict(kv.split("=") for kv in filter(None, args.set.split(","))), args.prior, args.explore, args.sample_pipe, args.sample_log, args.prior_fit,
-                   args.decision, args.decision_reference, args.decision_mode, args.lane_options,
-                   args.lane_objective, args.lane_shadow, args.prepare_speed, args.prepare_choice, args.prepare_shadow, args.lane_profiles) if args.cmd == "mppi"
-              else Replay(args.teacher) if args.cmd == "replay" else RouteCV() if args.cmd == "route_cv"
-              else RuleStop(args.ignore_lights) if args.cmd == "rule_stop" else Net(args.model, args.score) if args.cmd == "net"
-              else Dagger(args.seed + 1000003 * args.seed_offset, args.model, args.shift, pair(args.drive_s), pair(args.stack_s),
-                          pair(args.offset_m), {k: float(v) for k, v in (kv.split("=") for kv in filter(None, args.handover.split(",")))},
-                          args.score))
-    return policy
+    if args.cmd == "mppi":
+        overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
+        return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log)
+    if args.cmd == "replay":
+        return Replay(args.teacher)
+    if args.cmd == "route_cv":
+        return RouteCV()
+    if args.cmd == "rule_stop":
+        return RuleStop(args.ignore_lights)
+    if args.cmd == "net":
+        return Net(args.model, args.score)
+    drive_s, stack_s, offset = (tuple(map(float, text.split(","))) for text in
+                                (args.drive_s, args.stack_s, args.offset_m))
+    handover = {k: float(v) for k, v in (kv.split("=") for kv in filter(None, args.handover.split(",")))}
+    return Dagger(args.seed + 1000003 * args.seed_offset, args.model, args.shift,
+                  drive_s, stack_s, offset, handover, args.score)
 
 
 def run_policy(policy, args, scenes, send, start):

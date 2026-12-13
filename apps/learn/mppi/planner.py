@@ -1577,11 +1577,6 @@ class RoadMppi:
                          torch.atan2(per_t[..., 4], per_t[..., 5]), per_t[..., 6], ds, ds / WHEEL_PER_APPLIED,
                          per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:],
                          n_in[:, None].to(mean.dtype), (valid.sum(1) - n_in)[:, None].to(mean.dtype), reach.reshape(1, 1).expand(n_l, 1).to(mean.dtype)), 1)
-        student_n = self.last_alloc.get("student", 0)
-        if student_n:
-            student = W.to_device(np.array(self.last_source) == "student", dev)
-            share = (wgt * student[idx]).sum(1)
-            out = torch.cat((out, share[:, None], student[best_k, None]), 1)
         clock.anchor()
         out = out.cpu().numpy()
         clock.synced()
@@ -1646,8 +1641,6 @@ class RoadMppi:
             self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
             if w["near_blocked"]:
                 self.last["near_blocked"] = {k: round(v, 1) for k, v in w["near_blocked"].items()}
-        if student_n:
-            self.last["student"] = dict(samples=student_n, mass=float(out[jc, -2]), best=bool(out[jc, -1]))
         self.last["want"] = w["want"]
         self.last["vref"] = self.vref_record(w, b, xy, v0)
         if w["hard"].any():

@@ -1,8 +1,7 @@
-"""Closed loop evaluation of trajectory policies against the rule teacher (README "닫힌 고리 평가").
+"""Closed loop evaluation of trajectory policies against the rule teacher.
 
   closed_loop.py plan    --maps <dir> --out <plan.json> --policies teacher,teacher_b,replay,route_cv,rule_stop,
-                         rule_stop_nolights,pdm_closed,hydra=<hydra.pt>,plant2,net=<model.pt>[,net2=<model.pt>] [--net-args "--score on"]
-                         or --policies mppi,mppi_mobil,mppi_lane=<lane.pt>
+                         rule_stop_nolights,net=<model.pt>[,net2=<model.pt>],mppi [--net-args "--score on"]
                          [city_batch.py plan's options]
   closed_loop.py run     --plan <plan.json> --out <dir> [--jobs 10] [--exe <sim_city.exe>] [--provider <dll>] [--no-resident-provider]
   closed_loop.py summary --out <dir> [--plan <plan.json>] [--baseline teacher] [--route-root <dir>]
@@ -62,8 +61,6 @@ def _policies(text):
     out = []
     for part in filter(None, text.split(",")):
         name, _, model = part.partition("=")
-        if name == "mppi_lane" and not model:
-            raise SystemExit("mppi_lane needs a traj.options checkpoint (mppi_lane=<path>)")
         out.append({"name": name, "model": str(Path(model).resolve()) if model else None})
     return out
 
@@ -74,24 +71,12 @@ def plan(args):
     for b in base:
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
-            if p["name"].startswith("mppi") and any(a.split("=")[0] in ("--prepare-speed", "--prepare-shadow")
-                                                      for a in shlex.split(args.mppi_args or "")):
-                extra.append("--prepare-speed")
-            if p["name"] == "mppi_lane":
-                extra.append("--lane-policy")
-            elif p["name"] == "mppi_mobil":
-                extra.append("--lane-mobil")
             runs.append({**b, "args": list(b["args"]) + extra, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
                          "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args,
                          **({"net_args": args.net_args} if args.net_args else {}), **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
     print(f"{len(base)} base runs x {len(_policies(args.policies))} policies = {len(runs)} runs")
-
-
-def mppi_options(r):
-    lane = f' --lane-options "{r["model"]}"' if r["policy"] == "mppi_lane" else ""
-    return lane + (" " + r["mppi_args"] if r.get("mppi_args") else "")
 
 
 def policy_command(r, out, python):
@@ -102,9 +87,6 @@ def policy_command(r, out, python):
     dump += f' {r["policy_args"]}' if r.get("policy_args") and p.startswith(LABELLED) else ""
     if p == "replay":
         return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
-    if p in ("plant2", "pdm_closed", "hydra"):
-        model = f' --model "{r["model"]}"' if p == "hydra" else ""
-        return f"{head} {p}{model}{dump}"
     if p == "route_cv":
         return f"{head} route_cv{dump}"
     if p == "rule_stop":
@@ -115,10 +97,10 @@ def policy_command(r, out, python):
         return f"{head} dagger --seed {r['seed']} --shift{dump}"
     if p.startswith("dagger") and r.get("model"):
         return f'{head} dagger --seed {r["seed"]} --model "{r["model"]}"{dump}'
-    if p.startswith("mppi"):
+    if p == "mppi":
         log = f' --log "{(out / r["name"] / "mppi.jsonl.gz").resolve()}"'
-        return f'{head} mppi{log}{dump}{mppi_options(r)}'
-    if r.get("model"):
+        return f'{head} mppi{log}{dump} {r.get("mppi_args", "")}'
+    if p.startswith("net") and r.get("model"):
         net_args = f' {r["net_args"]}' if r.get("net_args") else ""
         return f'{head} net --model "{r["model"]}"{dump}{net_args}'
     raise SystemExit(f"unknown policy {p}")
@@ -160,15 +142,14 @@ class MppiWorkers:
 
     @staticmethod
     def key(run):
-        return mppi_options(run).strip(), bool(run.get("dump"))
+        return run.get("mppi_args", "").strip(), bool(run.get("dump"))
 
     def take(self, slot, todo):
-        # Plans often alternate MPPI, MOBIL and lane checkpoints for each road.
         # Prefer the loaded configuration within a block of independent MPPI runs.
         if slot in self.slots:
             key, _ = self.slots[slot]
             for i, run in enumerate(todo):
-                if not run["policy"].startswith("mppi"):
+                if run["policy"] != "mppi":
                     break
                 if self.key(run) == key:
                     return todo.pop(i)
@@ -281,7 +262,7 @@ def run(args):
                     cmd = [exe] + r["args"] + common + ["--out", str(d)] + (["--provider-pipe", providers.pipe(slot)] if providers else [])
                     if r["policy"] not in TEACHERS:
                         command = policy_command(r, out, args.python)
-                        if workers and r["policy"].startswith("mppi"):
+                        if workers and r["policy"] == "mppi":
                             command = workers.command(slot, r, command)
                         elif workers:
                             workers.stop(slot)

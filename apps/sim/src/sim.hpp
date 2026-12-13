@@ -44,10 +44,6 @@ namespace sim {
 // chooses keep once the truck moves over.
 const char* action_name(int action);
 
-// Discretionary choice on idle ticks. Both simulators supply their own
-// admissible directions and pass the choice through the lane-change FSM.
-int mobil_choice(const planning::World& w,bool left,bool right,double time_gap,double front_m,double back);
-
 // Domain randomization: when enabled, reset() draws these per episode
 // from the seed (randomized() below) over the scenario's own values. Off by default: today's
 // behaviour. Each pair is a uniform range [min, max].

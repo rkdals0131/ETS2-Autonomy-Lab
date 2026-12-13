@@ -7,13 +7,38 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch import nn
 
-from . import scene, scorer, waymax
+from . import scene, scorer
+
+
+def idm(speed, gap, leader, target=30.0):
+    desired = 2.0 + np.maximum(0.0, 2.0 * speed + speed * (speed - leader) / (2.0 * math.sqrt(8.0)))
+    return np.clip(2.0 * (1.0 - (speed / target) ** 4 - (desired / np.maximum(gap, 0.1)) ** 2), -9.0, 2.0)
+
+
+def leader_match(rows, half, followers):
+    """Closest aligned forward vehicle, its projected speed and its row index."""
+    yaw = rows[followers, 2, None]
+    dx = rows[None, :, 0] - rows[followers, 0, None]
+    dy = rows[None, :, 1] - rows[followers, 1, None]
+    c, s = np.cos(yaw), np.sin(yaw)
+    forward = dx * c + dy * s
+    lateral = dy * c - dx * s
+    angle = rows[None, :, 2] - yaw
+    aligned, across = np.cos(angle), np.abs(np.sin(angle))
+    reach = half[:, 0] * np.abs(aligned) + half[:, 1] * across
+    width = half[:, 0] * across + half[:, 1] * np.abs(aligned)
+    matches = (aligned > math.sqrt(0.5)) & (forward > 0) & (np.abs(lateral) < half[followers, 1, None] + width)
+    gaps = np.where(matches, forward - half[followers, 0, None] - reach, np.inf)
+    lead = gaps.argmin(axis=1)
+    gap = gaps[np.arange(len(followers)), lead]
+    return gap, np.where(np.isfinite(gap), aligned[np.arange(len(followers)), lead] * rows[lead, 3], 0.0), np.where(np.isfinite(gap), lead, -1)
 
 
 def sample_tick(raw):
@@ -50,7 +75,7 @@ def observations(raw):
     centers, yaw, half = scorer.ego_boxes(np.zeros((1, 1, 4)), np.zeros(1), arrays)
     truck = np.column_stack([centers[0, 0], yaw[0, 0], np.full(len(half), v)])
     sizes = np.where(objects[:, 4:6] > 0, objects[:, 4:6], scorer.OBJ_DEFAULT_M)
-    gap, lead, index = waymax.leader_match(np.vstack([objects[:, :4], truck]),
+    gap, lead, index = leader_match(np.vstack([objects[:, :4], truck]),
                                           np.vstack([sizes / 2, half]), f)
     return objects[f], sizes[f, 0], gap, lead, index >= len(objects)
 
@@ -135,7 +160,7 @@ def tensors(table):
 def measure(table, own, following):
     v, a, _, _, gap, speed, ego = table[:, :7].T
     x, _ = tensors(table)
-    predictions = dict(coast=np.zeros_like(v[:, None]), last=a[:, None], idm=waymax.idm(v, gap, speed)[:, None],
+    predictions = dict(coast=np.zeros_like(v[:, None]), last=a[:, None], idm=idm(v, gap, speed)[:, None],
                        own=own(x[:, :4]).numpy(), interaction=following(x).numpy())
     masks = dict(moving=v > 1., truck_leads=ego > 0, approaching=(ego > 0) & (v > speed),
                  decelerating=(ego > 0) & (table[:, -1] < v))
