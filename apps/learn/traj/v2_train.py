@@ -69,6 +69,20 @@ def prepare(net, paths, device, initialize, empty_road, plan_runs=None):
     return d
 
 
+def exposure_order(train, epochs, seed, order):
+    """Shuffle the same multiset for both arms, optionally moving one pass of road scenes to the front."""
+    n = len(train["action"])
+    indices = torch.randperm(n * epochs, generator=torch.Generator().manual_seed(seed)) % n
+    if order == "road-first":
+        simple = ~torch.stack([train[k].bool().flatten(1).any(1)
+                               for k in ("light_mask", "junction_mask", "conflict_mask")]).any(0).cpu()
+        first = simple[indices]
+        first &= first.cumsum(0) <= n
+        print("road scenes / initial exposures", int(simple.sum()), int(first.sum()))
+        indices = torch.cat((indices[first], indices[~first]))
+    return indices.view(epochs, n).to(train["action"].device)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data", type=Path, required=True)
@@ -77,6 +91,8 @@ def main():
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--order", choices=("mixed", "road-first"),
+                    help="compare matched empty-road exposure schedules using last.pt")
     ap.add_argument("--empty-road", action="store_true")
     ap.add_argument("--rank-feasible", action="store_true",
                     help="learn preferences only among eligible motions and enable the empty-road filter at inference")
@@ -84,6 +100,8 @@ def main():
     ap.add_argument("--temporal-from", type=Path, help="freeze a feasible ranker and train its temporal correction")
     ap.add_argument("--plan-runs", type=Path, nargs="+", help="original 10 Hz episode roots for the training and validation NPZs")
     args = ap.parse_args()
+    if args.order and (not args.rank_feasible or args.temporal_from):
+        ap.error("--order compares empty-road feasible rankers trained from scratch")
     if args.rank_feasible and not args.empty_road:
         ap.error("--rank-feasible requires --empty-road")
     if bool(args.temporal_from) != bool(args.plan_runs) or (args.temporal_from and not args.rank_feasible):
@@ -116,9 +134,11 @@ def main():
     opt = torch.optim.AdamW(net.parameters(), lr=3e-4)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.epochs)
     best = float("inf")
+    order = exposure_order(train, args.epochs, args.seed, args.order) if args.order else None
     for epoch in range(1, args.epochs+1):
         net.train()
-        for ix in torch.randperm(len(train["action"]), device=device).split(args.batch):
+        indices = order[epoch-1] if order is not None else torch.randperm(len(train["action"]), device=device)
+        for ix in indices.split(args.batch):
             loss, _ = objective(net, {k: x[ix] for k, x in train.items()}, args.rank_feasible)
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -133,11 +153,16 @@ def main():
                 metrics.append(terms * len(ix))
             avg = torch.stack(metrics).sum(0)/len(val["action"])
         print(epoch, "proposal rank outcomes forecast response paired", avg.cpu().numpy().round(4))
+        checkpoint = dict(model=net.state_dict(), train=[p.stem for p in paths], val=args.val,
+                          road_limits=args.empty_road, rank_feasible=args.rank_feasible,
+                          temporal_rank=bool(args.temporal_from), seed=args.seed, epoch=epoch)
+        if args.order:
+            checkpoint["order"] = args.order
+            if epoch == args.epochs:
+                torch.save(checkpoint, args.out/"last.pt")
         if avg.sum().item() < best:
             best = avg.sum().item()
-            torch.save(dict(model=net.state_dict(), train=[p.stem for p in paths], val=args.val,
-                            road_limits=args.empty_road, rank_feasible=args.rank_feasible,
-                            temporal_rank=bool(args.temporal_from), seed=args.seed, epoch=epoch), args.out/"best.pt")
+            torch.save(checkpoint, args.out/"best.pt")
     if device == "cuda":
         print("peak allocated MiB", torch.cuda.max_memory_allocated()/2**20)
 
