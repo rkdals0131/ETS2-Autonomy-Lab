@@ -4,6 +4,8 @@
 
 상주 `ot_loader.dll`이 SDK와 입력 장치의 수명을 관리한다. `ot_core.dll`이 상태·GT와 렌더 데이터를 생산하고 `ot_ipc.dll`은 호스트에서 쓴다. 이 구성은 싱글플레이 연구용이다. 멀티플레이에서는 제거한다.
 
+core 0.73.0에서는 카메라 이력을 바꾸던 `proxy_coexistence on`을 제거했다. [진단](../research/snowymoon/sensor_coexistence.md)에는 읽기 전용 `trace`·`dump`와 `status`·`off`를 쓴다. 기존 GT 메시지 형식은 유지한다.
+
 ## 빌드와 설치
 
 1. MSVC x64 Build Tools, SCS SDK(`research/sdk/include`), CMake와 Ninja가 필요하다. [빌드 스크립트](build.cmd)는 `ot/.tools`를 사용한다. 게임은 `ETS2_DIR` 또는 Steam 라이브러리에서 찾는다. 새 게임 버전에서는 [스키마](schema/)와 실제 실행 파일의 대응을 확인한다.
