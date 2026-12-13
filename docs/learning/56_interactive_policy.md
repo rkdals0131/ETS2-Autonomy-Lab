@@ -8,6 +8,8 @@
 
 모두 게임 밖 폐루프다. 목적지 주행은 [경로 완주 판정](https://github.com/carla-simulator/scenario_runner/blob/master/srunner/scenariomanager/scenarioatomics/atomic_criteria.py)을 참고해 `closed_loop.py summary --route-root .`로 재평가했다. 자체 GPS 경로에서 목적지 정지, 순서대로 맞춘 경로 진행률 99% 초과, 앞 범퍼와 목표 거리 10 m 미만을 모두 요구한다. 가까운 다른 도로에 놓인 정지선도 완료로 셌던 초기 집계는 폐기했다. `off_goal`, `unverified_arrival`과 시간 만료는 성공에 넣지 않는다.
 
+과거 `exit-motion-effort` 7건 중 6건은 정책 프로세스가 0.1초에 끊겼지만 종료 코드 0과 지표 파일을 남겼다. 이 묶음은 비교에서 제외했다. 아래 새 교통 도시 39건과 출구 24건의 원본 종료 사유에 이 오류는 없었다.
+
 ### 차로 선택과 실행기
 
 - 13개 도시의 개발 조건 20개에서 기존과 학습 모두 7회 도착했다. 공통 성공 시간은 1,585.2 → 1,513.0초, 주변 제동은 27 → 31건이었다. 초기 연결에서 사라진 방향지시 출력을 복구하니 학습을 켜거나 꺼도 접촉 한 건이 사라졌다. 실행 효과와 판단 효과를 분리한 이유다.

@@ -114,6 +114,17 @@ def _env() -> dict:
     return env
 
 
+def episode_metrics(folder):
+    path = folder / "metrics.json"
+    if not path.is_file():
+        return None
+    metrics = json.loads(path.read_text(encoding="utf-8"))
+    reason = metrics["end_reason"]
+    if reason.startswith(("policy_error:", "provider_error:")):
+        raise RuntimeError(f"{path}: {reason}. Keep this failed run separate and rerun in a new output folder.")
+    return metrics
+
+
 def run(args) -> int:
     runs = json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]
     out = Path(args.out)
@@ -121,7 +132,8 @@ def run(args) -> int:
     exe = str((ROOT / args.exe).resolve())
     common = ["--provider", str((ROOT / args.provider).resolve()), "--game", args.game]
     flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if args.priority == "below_normal" and os.name == "nt" else 0
-    todo = [r for r in runs if not (out / r["name"] / "metrics.json").exists()]
+    todo = [r for r in runs if episode_metrics(out / r["name"]) is None]
+    failed = False
     print(f"{len(runs)} runs, {len(runs) - len(todo)} done, {len(todo)} to run, {args.jobs} at a time", flush=True)
     started = time.monotonic()
     active: list[tuple[dict, subprocess.Popen, float, object]] = []
@@ -160,6 +172,7 @@ def run(args) -> int:
             if args.drop_samples:
                 # The learning samples are not wanted (a batch for the run's measures).
                 (out / r["name"] / "samples.jsonl").unlink(missing_ok=True)
+            failed |= p.returncode != 0
             msg = f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}, {time.monotonic() - t0:.0f} s; {line}"
             print(msg, flush=True)
             log.write(msg + "\n")
@@ -169,7 +182,7 @@ def run(args) -> int:
     log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} stop: {left} not started, {time.monotonic() - started:.0f} s\n")
     log.close()
     print(f"stopped after {(time.monotonic() - started) / 60:.1f} min, {left} runs not started", flush=True)
-    return 0
+    return int(failed)
 
 
 LC_STATE = re.compile(r'"lane_change":\{"side":(-?\d+),"state":"(\w+)"\}')
@@ -202,7 +215,7 @@ def summary(args) -> int:
     rows = []
     for m in sorted(out.glob("*/metrics.json")):
         d = m.parent
-        metrics = json.loads(m.read_text(encoding="utf-8"))
+        metrics = episode_metrics(d)
         r = plan_runs.get(d.name, {"name": d.name})
         c = count_samples(d / "samples.jsonl") if (d / "samples.jsonl").exists() else {}
         lc = metrics.get("lateral", {}).get("lane_changes", {})

@@ -386,9 +386,9 @@ def run_policy(policy, args, scenes, send, start):
             TIMES["parse"] += t_parsed - t_in
             answer = policy(scene)
             TIMES["policy"] += time.perf_counter() - t_parsed
-        except Exception as e:  # noqa: BLE001 - the simulator keeps the previous trajectory
+        except Exception as e:
             print(f"policy error: {e!r}", file=sys.stderr, flush=True)
-            answer = {"traj": []}
+            answer = {"traj": [], "policy_error": repr(e)}
         t_answer = time.perf_counter()
         encoded = json.dumps(answer, separators=(",", ":"))
         send(encoded)

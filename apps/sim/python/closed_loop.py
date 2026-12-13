@@ -9,7 +9,7 @@
 Every base run (city_batch.py plan: strip, route, start lane, seed, options) once per policy, in
 <out>/<base>__<policy>. teacher and teacher_b: the stack drives (twice, for the run-to-run spread);
 replay: the teacher run's own driven path through --traj-policy (the harness check); the others:
-traj_policy.py's policies. teacher runs first, the rest after. A run with metrics.json is done.
+traj_policy.py's policies. teacher runs first, the rest after. Resume only completed simulation runs.
 run appends one line per finished run to <out>/run_times.jsonl (start and end in epoch seconds, seen
 every 0.5 s; the jobs running when it started; the episode's gzip) and prints each phase's wall time,
 mean run and mean concurrency (profile_chain.py).
@@ -241,7 +241,7 @@ def run(args):
     active = []
     try:
         for phase in (0, 1):
-            todo = [r for r in runs if r["phase"] == phase and not (out / r["name"] / "metrics.json").exists()]
+            todo = [r for r in runs if r["phase"] == phase and CB.episode_metrics(out / r["name"]) is None]
             print(f"phase {phase}: {len(todo)} to run, {args.jobs} at a time", flush=True)
             active, times, zipping = [], [], []
             while todo or active or zipping:
@@ -251,7 +251,7 @@ def run(args):
                     d = out / r["name"]
                     if d.exists():
                         shutil.rmtree(d)
-                    if r["phase"] == 1 and r["policy"] == "replay" and not (out / (r["base"] + "__teacher") / "metrics.json").exists():
+                    if r["phase"] == 1 and r["policy"] == "replay" and CB.episode_metrics(out / (r["base"] + "__teacher")) is None:
                         continue
                     cmd = [exe] + r["args"] + common + ["--out", str(d)] + (["--provider-pipe", providers.pipe(slot)] if providers else [])
                     if r["policy"] not in TEACHERS:
@@ -456,9 +456,9 @@ def load(out, runs, route_root=None):
     rows = []
     for r in runs:
         d = Path(r["dir"]) if r.get("dir") else out / r["name"]
-        if not (d / "metrics.json").exists():
+        m = CB.episode_metrics(d)
+        if m is None:
             continue
-        m = json.loads((d / "metrics.json").read_text(encoding="utf-8"))
         trace = episode(d)
         route = None
         args = r.get("args", [])

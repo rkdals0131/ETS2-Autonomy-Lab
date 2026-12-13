@@ -481,11 +481,8 @@ void CitySim::start_pose() {
 }
 
 void CitySim::provider_update() {
-    auto& P=*planner_;
     const auto t0=std::chrono::steady_clock::now();
-    try {
-        lanes_->update(x_,y_,z_,yaw_,t_);
-    } catch(const std::exception& e) {P.lane_problem=e.what();throw;}
+    lanes_->update(x_,y_,z_,yaw_,t_);
     metrics_.provider_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     ++metrics_.provider_calls;
     // lateral "drive": drive_speed reads the files on its own clock (read_lanes, every 0.25 s).
@@ -1642,9 +1639,7 @@ bool CitySim::step() {
     if(done_) return false;
     auto& P=*planner_;
     // The accumulated seconds drift across the modulo boundary on long drives.
-    if(frame_>0 && frame_%provider_every==0) {
-        try {provider_update();} catch(const std::exception&) {done_=true;metrics_.end_reason="provider_error: "+P.lane_problem;return false;}
-    }
+    if(frame_>0 && frame_%provider_every==0) provider_update();
     const auto c0=std::chrono::steady_clock::now();
     control();
     const auto c1=std::chrono::steady_clock::now();
@@ -2152,14 +2147,8 @@ void CitySim::sample_scene() {
 
 void CitySim::ask_policy(nlohmann::json& scene) {
     const auto t0=std::chrono::steady_clock::now();
-    nlohmann::json a;
-    try {
-        a=nlohmann::json::parse(policy_->ask(scene.dump()));
-    }
-    catch(const std::exception& e) {
-        done_=true;metrics_.end_reason=std::string("policy_error: ")+e.what();
-        return;
-    }
+    const auto a=nlohmann::json::parse(policy_->ask(scene.dump()));
+    if(a.contains("policy_error")) throw std::runtime_error(a.at("policy_error").get<std::string>());
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     if(metrics_.policy_calls==0) metrics_.policy_first_ms=ms;
     ++metrics_.policy_calls;metrics_.policy_ms+=ms;metrics_.policy_max_ms=std::max(metrics_.policy_max_ms,ms);
