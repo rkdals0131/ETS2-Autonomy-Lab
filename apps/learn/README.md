@@ -4,6 +4,32 @@
 
 여기서 직접 실행할 수 있는 것은 녹화 변환, 궤적 및 교통 반응 분석, 기존 전술·궤적 모델과 반사실 선택 학습이다. 통합 모델 v1은 궤적과 행동 가치를 함께 학습하고 시뮬레이터에서 실행한다. 주행과 파생 시드를 먼저 분리한다. 운전자가 개입한 미래, 당시 차가 실제로 선택한 미래 경로와 제어 입력을 추론 입력으로 사용하지 않는다.
 
+## v3 Step P0 실행
+
+`apps/learn`에서 실행한다. 기존 `runs/interaction-v1/game`의 C7 녹화와 `paired-input`의 TrafficNet 표본을 수신 시각과 차량 슬롯으로 결합한다. 이 캐시에는 `arrival`이 필요하다. 캐시를 새로 만들 때는 아래 장면 Transformer 절의 `traj.interaction_data` 출력을 `paired-input`에 둔다. 대조 모델은 `scene-linked-0`부터 `scene-linked-2`까지다.
+
+```powershell
+$py = '.venv-cuda/Scripts/python.exe'
+$env:OMP_NUM_THREADS = '1'
+& $py -m traj.v3_recordings --jobs 3
+& $py -m traj.v3_train --epochs 16
+& $py -m traj.v3_eval val
+& $py -m traj.v3_eval dev
+$sample = (Get-ChildItem 'runs/v3-p0/val/*.npz').FullName
+& $py -m traj.v3_bench --steps 600 --checkpoint runs/v3-p0/fit/best.pt --sample $sample
+```
+
+기존 학습 결과를 보존하려면 `v3_train`과 `v3_eval`에 같은 새 `--run` 경로를 지정하고 벤치마크의 체크포인트 경로도 맞춘다. 검증 손실로 체크포인트를 확정한 뒤에만 평가 전용 녹화를 변환하고 아래 두 명령을 실행한다.
+
+```powershell
+& $py -m traj.v3_recordings --regression
+& $py -m traj.v3_eval regression
+```
+
+`traj.v3_obs.observe(raw, previous, plan)`은 관측 사전과 차량 ID 목록을 반환한다. `previous`는 과거 장면, `plan`은 직전 장면과 그때 선택한 궤적의 쌍이다. 없는 채널은 유효 마스크로 구분한다. `poses` 순서는 자차, 차체 4개, 주변차 32대, 차로 96개, 신호 24개다. `signal_type`으로 신호·표지·충돌점·목적지를 구분한다. 차로 연결은 원자료의 `on_route`를 사용한다. C7에서는 추종 중인 차로만 표시하므로 전체 네비게이션 경로의 연결 정보를 복원할 수 없다.
+
+`traj.v3.V3().load_p0(checkpoint)`는 A와 C의 모든 가중치를 동일한 이름과 형태로 읽는다. B와 D는 초기값 상태다. P0에서 관측한 자차 미래는 C 단독 예측의 조건으로만 사용한다. 전체 모델은 B가 생성한 후보를 C에 넣는다. 배포 경로는 관련 차량 12대를 고르고 P0는 평가 표본을 빠뜨리지 않도록 같은 장면 인코딩에서 TrafficNet의 주변차 31개 슬롯을 한꺼번에 질의한다.
+
 ## v3 Step 0 실행
 
 [설계 계약](../../docs/learning/58_v3_unified_spec.md) · [검증 결과](../../docs/learning/README.md)

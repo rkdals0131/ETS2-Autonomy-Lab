@@ -1,6 +1,7 @@
-"""Step 0 synthetic load only. No game inputs, control connection, training or checkpoint."""
+"""Step 0 synthetic probe, or the full v3 policy on a packed C7 validation scene."""
 import argparse
 import json
+from pathlib import Path
 import subprocess
 import time
 
@@ -97,15 +98,41 @@ def used_mib():
                                         "--format=csv,noheader,nounits"], text=True).strip())
 
 
+class PolicyProbe(nn.Module):
+    def __init__(self, checkpoint):
+        super().__init__()
+        from .v3 import V3
+        self.policy = V3()
+        self.policy.load_p0(torch.load(checkpoint, weights_only=True, map_location="cpu"))
+
+    def forward(self, *inputs):
+        from .v3_obs import SHAPES
+        result = self.policy(dict(zip(SHAPES, inputs)))
+        return torch.cat((result["traj"], result["selected_controls"]), -1)
+
+
 @torch.inference_mode()
-def benchmark(steps):
+def benchmark(steps, checkpoint=None, sample=None):
     torch.manual_seed(0)
+    if checkpoint:
+        from .v3_obs import SHAPES
+        from .v3_recordings import split
+        if sample is None or split(sample.stem) != "val":
+            raise ValueError("Use a packed validation recording with --sample")
+        with np.load(sample) as data:
+            index = data["agents"][:, :, -1, 6].sum(1).argmax()
+            host = [torch.from_numpy(data[k][index:index+1].copy()) for k in SHAPES]
+        model = PolicyProbe(checkpoint)
+        scope = f"v3 A-D, {sample.stem} row {index}, packed CPU to selected CPU trajectory and controls"
+    else:
+        model = Dummy()
+        host = [torch.randn(1, count, dim, dtype=torch.float16) for count, dim in
+                ((1, 130), (4, 10), (32, 67), (96, 120), (24, 12))]
+        host += [torch.randn(157, 3), torch.tensor([0., 0., 0., 0., 0., 0., 12., 0.])]
+        host[-2][:, :2] *= 50
+        scope = "synthetic packed CPU inputs to selected CPU trajectory and controls"
     before = used_mib()
-    net = Dummy().half().cuda().eval()
-    host = [torch.randn(1, count, dim, dtype=torch.float16) for count, dim in
-            ((1, 130), (4, 10), (32, 67), (96, 120), (24, 12))]
-    host += [torch.randn(157, 3), torch.tensor([0., 0., 0., 0., 0., 0., 12., 0.])]
-    host[-2][:, :2] *= 50
+    net = model.half().cuda().eval()
     inputs = [x.cuda() for x in host]
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -118,7 +145,7 @@ def benchmark(steps):
         output = net(*inputs)
     graph.replay()
     if not output.isfinite().all().item():
-        raise ArithmeticError("nonfinite dummy trajectory")
+        raise ArithmeticError("nonfinite trajectory")
     usage = [used_mib()]
     ms = []
     for i in range(steps):
@@ -131,7 +158,7 @@ def benchmark(steps):
         if (i+1) % 10 == 0:
             usage.append(used_mib())
         time.sleep(max(0., .1 - (time.perf_counter() - start)))
-    return dict(scope="synthetic packed CPU inputs to selected CPU trajectory and controls",
+    return dict(scope=scope,
                 gpu=torch.cuda.get_device_name(), params=sum(p.numel() for p in net.parameters()),
                 steps=steps, device_before_mib=before, device_peak_sample_mib=max(usage),
                 device_delta_mib=max(usage)-before, allocated_mib=torch.cuda.max_memory_allocated()/2**20,
@@ -142,4 +169,7 @@ def benchmark(steps):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=600, help="10 Hz calls after graph capture and warmup")
-    print(json.dumps(benchmark(parser.parse_args().steps), indent=2))
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--sample", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(benchmark(args.steps, args.checkpoint, args.sample), indent=2))

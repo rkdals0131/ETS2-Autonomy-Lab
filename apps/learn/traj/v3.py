@@ -1,0 +1,418 @@
+"""v3 shared scene encoder, proposal generator, conditional traffic and action scorer."""
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+from bev.agent_net import RelAttn, CrossAttnLayer, rel_edges, nearest
+from .v3_obs import CONFLICT, GOAL, LIGHT, SIGN
+from .v3_teacher import total_score
+from mppi import planner as P
+
+D, K, N, M, T = 128, 16, 12, 3, 16
+
+
+def embed(size):
+    return nn.Sequential(nn.Linear(size, D), nn.LayerNorm(D), nn.GELU(), nn.Linear(D, D))
+
+
+def take(data, index):
+    b = torch.arange(len(data), device=data.device)
+    return data[b.view(-1, *([1]*(index.ndim-1))), index]
+
+
+def local(vec, angle):
+    c, s = angle.cos(), angle.sin()
+    x, y = vec.unbind(-1)
+    return torch.stack((c*x+s*y, c*y-s*x), -1)
+
+
+def graph(dst, src, mask, k, edge):
+    d2 = (dst[:, :, None, :2]-src[:, None, :, :2]).square().sum(-1)
+    dist, ids = nearest(d2.masked_fill(~mask[:, None], torch.inf), k)
+    rel = rel_edges(dst, take(src, ids))
+    return ids, edge(rel.to(edge.weight.dtype)), dist.isfinite()
+
+
+def attend(layer, q, kv, edges):
+    ids, bias, mask = edges
+    h = layer(q[:, :, None], take(kv, ids)+bias, mask).squeeze(2)
+    return torch.where(mask.any(-1, keepdim=True), h, q)
+
+
+class Encoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.ego = embed(50+80+16)
+        self.body = embed(10)
+        self.agent = embed(55+12)
+        self.lane = embed(110+10)
+        self.signal = embed(12+5)
+        self.edge = nn.Linear(5, D)
+        self.layers = nn.ModuleList(nn.ModuleList(RelAttn(D) for _ in range(3)) for _ in range(4))
+        self.norm = nn.LayerNorm(D)
+
+    def forward(self, o):
+        dtype = self.edge.weight.dtype
+        poses = o["poses"].float()
+        a, b = poses[:, :37], poses[:, 37:]
+        prev = o["prev_valid"]
+        if self.training:
+            prev = prev * (torch.rand_like(prev[:, :1]) >= .25)
+        plan = o["prev_plan"] * prev[..., None]
+        ego = self.ego(torch.cat((o["ego_hist"].flatten(1), plan.flatten(1), prev), -1).to(dtype))
+        rig = o["rig_bodies"]
+        x = o["agents"]
+        # History is local to the current actor. No absolute orientation in the token.
+        angle = a[:, 5:, 2:3]
+        hist = torch.cat((local(x[..., :2]-x[:, :, -1:, :2], angle)/10,
+                          local(x[..., 2:4], angle), x[..., 4:5]/10, x[..., 5:7],
+                          local(x[..., 7:9], angle)/10, local(x[..., 9:], angle)), -1)
+        agents = self.agent(torch.cat(((hist*x[..., 6:7]).flatten(2), o["agent_attr"]), -1).to(dtype))
+        actors = torch.cat((ego[:, None], self.body(rig.to(dtype)), agents), 1)
+        amask = torch.cat((o["ego_hist"][:, -1:, 9], rig[..., 9], x[:, :, -1, 6]), 1).bool()
+        lane = o["map"]
+        yaw = b[:, :96, 2:3]
+        points = torch.cat((local(lane[..., :2]-b[:, :96, None, :2], yaw)/10,
+                            local(lane[..., 2:4], yaw), lane[..., 4:5]/4,
+                            lane[..., 5:9]/30, lane[..., 9:]), -1)
+        roads = self.lane(torch.cat((points.flatten(2), o["map_attr"]), -1).to(dtype))
+        kind = o["signal_type"]
+        types = kind[..., None] == torch.arange(1, 6, device=x.device)
+        signals = self.signal(torch.cat((o["signals"].clamp(-300, 300), types), -1).to(dtype))
+        roads = torch.cat((roads, signals), 1)
+        bmask = torch.cat((lane[:, :, 0, 4] > 0, kind > 0), 1)
+        ab = graph(a, b, bmask, 16, self.edge)
+        bb = graph(b, b, bmask, 8, self.edge)
+        aa = graph(a, a, amask, 12, self.edge)
+        for to_map, map_self, interact in self.layers:
+            actors = attend(to_map, actors, roads, ab)
+            roads = attend(map_self, roads, roads, bb)
+            actors = attend(interact, actors, actors, aa)
+        return self.norm(torch.cat((actors, roads), 1)), torch.cat((amask, bmask), 1)
+
+
+class World(nn.Module):
+    """Shared across K. A candidate is a query, never a key of other candidates."""
+    def __init__(self):
+        super().__init__()
+        self.plan = embed(5*T)
+        self.absent = nn.Parameter(torch.zeros(D))
+        self.edge = nn.Linear(5, D)
+        self.decode = nn.ModuleList(RelAttn(D) for _ in range(2))
+        self.head = nn.Sequential(nn.LayerNorm(D), nn.Linear(D, D*2), nn.GELU(),
+                                  nn.Linear(D*2, M*(T*4+1)))
+        nn.init.normal_(self.head[-1].weight, std=.005)
+        nn.init.zeros_(self.head[-1].bias)
+        self.register_buffer("times", torch.arange(1, T+1)*.5)
+        self.register_buffer("accel", torch.tensor([-1., 0., 1.])[:, None])
+
+    def forward(self, o, enc, ids, paths, present):
+        scene, mask = enc
+        pose = o["poses"].float()
+        p = take(pose, ids+5)
+        angle = p[..., 2]
+        v = take(o["agents"][:, :, -1, 4], ids)
+        active = take(mask, ids+5)
+        t = self.times.float()
+        # [batch, actor, K, time, 5] in the other vehicle's local frame.
+        xy = local(paths[:, None, :, :, :2]-p[:, :, None, None, :2], angle[..., None, None])
+        h = paths[:, None, :, :, 2]-angle[..., None, None]
+        speed = paths[:, None, :, :, 3].expand_as(h)
+        f = torch.cat((xy/50, h.cos()[..., None], h.sin()[..., None], speed[..., None]/20), -1)
+        cond = self.plan(f.flatten(-2).to(self.edge.weight.dtype))
+        cond = torch.where(present[:, None, :, None], cond, self.absent.to(cond.dtype))
+        q = take(scene, ids+5)[:, :, None] + cond
+        kv, valid = [], []
+        for start, end, k in ((0, 37, 12), (37, 157, 16)):
+            idx, bias, keep = graph(p, pose[:, start:end], mask[:, start:end], k, self.edge)
+            kv.append(take(scene[:, start:end], idx)+bias)
+            valid.append(keep)
+        keys, use = torch.cat(kv, 2), torch.cat(valid, 2)
+        for layer in self.decode:
+            q = layer(q, keys, use)
+        out = self.head(q).float().transpose(1, 2).unflatten(-1, (M, 1+4*T))
+        logits, params = out[..., 0], out[..., 1:].unflatten(-1, (T, 4))
+        # Integrate local velocity residuals around braking, coasting and acceleration.
+        forward = (v[:, None, :, None, None]+self.accel.float()*t).clamp_min(0)
+        vel = params[..., :2]*3 + torch.stack((forward, torch.zeros_like(forward)), -1)
+        vel = local(vel, -angle[:, None, :, None, None])
+        pred = p[:, None, :, None, None, :2] + vel.cumsum(-2)*.5
+        log_std = (params[..., 2:]+t.log()[:, None]).clamp(-4, 5)
+        future = torch.cat((pred, vel, log_std), -1)
+        return future*active[:, None, :, None, None, None], logits, active
+
+
+class Forecast(nn.Module):
+    """Stage A+C checkpoint namespace, shared without remapping by the full policy."""
+    def __init__(self):
+        super().__init__()
+        self.encoder = Encoder()
+        self.world = World()
+
+    def forward(self, o, paths, present):
+        # K=1 pretraining and open-loop metrics cover every TrafficNet target.
+        # Actor queries are independent, so evaluate all slots in parallel.
+        ids = torch.arange(31, device=paths.device).expand(len(paths), -1)
+        return self.world(o, self.encoder(o), ids, paths, present)[:2]
+
+
+def stop_distance(o):
+    sig, kind = o["signals"], o["signal_type"]
+    d = sig[..., 2]
+    v = o["ego_hist"][:, -1:, 3]
+    amber = (d-P.SC.STOP_REACTION_S*v-P.SC.STOP_MARGIN_M)*2*P.SC.AMBER_DECEL_MPS2 >= v.square()
+    red = (sig[..., 6]+sig[..., 7] > 0) | ((sig[..., 5] > 0) & amber)
+    stop = ((kind == LIGHT) & red) | ((kind == SIGN) & (sig[..., 10] > 0)) | (kind == GOAL)
+    return d.masked_fill(~stop, torch.inf).amin(-1)
+
+
+def relevant(o):
+    x = o["agents"][:, :, -1]
+    pos = x[..., :2]
+    vel = x[..., 7:9]
+    relative = vel - F.pad(o["ego_hist"][:, -1:, 3:4], (0, 1))
+    t = (-(pos*relative).sum(-1)/relative.square().sum(-1).clamp_min(.01)).clamp(0, 8)
+    closest = (pos+t[..., None]*relative).norm(dim=-1)
+    # Rank by current range, time to close, and predicted conflict-zone entry.
+    diff = o["signals"][:, None, :, :2]-pos[:, :, None]
+    entry = ((diff*vel[:, :, None]).sum(-1)/vel.square().sum(-1, keepdim=True).clamp_min(.01)).clamp(0, 8)
+    miss = (diff-entry[..., None]*vel[:, :, None]).norm(dim=-1)
+    crossing = (miss+entry*3).masked_fill(o["signal_type"][:, None] != CONFLICT, torch.inf).amin(-1)
+    priority = torch.minimum(pos.norm(dim=-1), torch.minimum(closest+3*t, crossing))
+    return nearest(priority.masked_fill(~x[..., 6].bool(), torch.inf), N)[1]
+
+
+def lane_points(o, xy):
+    """Nearest local road samples, retaining the endpoint distance at the observation boundary."""
+    m = o["map"].flatten(1, 2)
+    valid = (m[..., 4] > 0) & (o["map_attr"][:, :, 7] == 0).repeat_interleave(10, 1)
+    index = torch.cdist(xy.flatten(1, -2), m[..., :2]).masked_fill(~valid[:, None], torch.inf).argmin(-1)
+    return take(m, index.view(xy.shape[:-1]))
+
+
+class Proposal(nn.Module):
+    """GPU coupled decoder: lateral offsets at reached stations and bounded acceleration requests."""
+    def __init__(self):
+        super().__init__()
+        self.cfg = P.Config()
+        # The batched rollout uses this positive default to select double_rates.
+        # Each scene supplies both actual wheelbases and masks its absent links.
+        self.rig = P.R.RigModel(front_per_unit=P.WHEEL_PER_APPLIED, second_wheelbase_m=1.)
+        self.queries = nn.Parameter(torch.randn(K, D)*.1)
+        self.cross, self.modes = CrossAttnLayer(D), CrossAttnLayer(D)
+        self.knots = nn.Linear(D, 16)
+        self.register_buffer("side", torch.tensor([0., 1., -1.]*5+[0.]))
+        self.register_buffer("accel", torch.tensor([-3., -1., 0., .5, 1.2]).repeat_interleave(3))
+
+    def forward(self, o, enc):
+        scene, mask = enc
+        b = len(scene)
+        h = self.cross(self.queries.expand(b, -1, -1), scene, mask)
+        h = self.modes(h, h)
+        residual = self.knots(h).float().view(b, K, 8, 2)
+        cfg = self.cfg
+        state = o["ego_hist"][:, -1]
+        v = state[:, 3:4]
+        gap = (stop_distance(o)[:, None]-cfg.accel_lag_s*v-cfg.stop_margin_m).clamp_min(.1)
+        brake = torch.where(torch.isfinite(gap), -v.square()/(2*gap), -v/4)
+        accel = torch.cat((self.accel.expand(b, -1), brake), 1)
+        width = lane_points(o, state[:, None, :2])[:, :, 4].clamp_min(3.)
+        u = (torch.arange(1, 9, device=v.device)/4).clamp_max(1.)
+        anchor = self.side[None, :, None]*width[..., None]*u.square()*(3-2*u)
+        lateral = anchor + residual[..., 0]
+        request = (accel[..., None]+residual[..., 1]).clamp(cfg.accel_min, cfg.accel_max)
+        # The hold anchor may brake or stand still, never request positive acceleration.
+        request = torch.cat((request[:, :-1], request[:, -1:].clamp_max(0)), 1)
+        knots = torch.stack((lateral, request), -1)
+        start = torch.stack((torch.zeros_like(accel), request[..., 0]), -1)
+        dense = F.interpolate(torch.cat((start[:, :, None], knots), 2).flatten(0, 1).transpose(1, 2),
+                              size=81, mode="linear", align_corners=True)
+        req = dense[:, 1, 1:]
+        init = tuple(state[:, j:j+1].expand(-1, K).reshape(-1, 1) for j in (6, 3, 4))
+        r = o["rig_bodies"]
+        def spec(j, f):
+            return r[:, j, f:f+1].expand(-1, K).reshape(-1)
+        zero = torch.zeros_like(req[:, 0])
+        s0 = (zero[:, None], zero[:, None], zero[:, None], spec(1, 8), spec(3, 8))
+        dims = (spec(1, 6), spec(1, 7).clamp_min(.1), self.rig.wheelbase_m,
+                self.rig.wheelbase_per_rad2, spec(3, 6), spec(3, 7).clamp_min(.1))
+        # Same lag and steering law as tracker_seed, with a batched current-lane reference.
+        controls = torch.stack((torch.zeros_like(req), req), -1)
+        speed = P.rollout(cfg, self.rig, s0, init, controls, False, dimensions=dims)[1]
+        s = speed.cumsum(1)*cfg.dt
+        ref = o["map"].flatten(1, 2)
+        ref_xy = ref[..., :2]
+        # At the start of a merge the stack can already point at another lane.
+        # Identify the tractor's chain geometrically, then follow that chain's tag.
+        attr = o["map_attr"][..., :5].repeat_interleave(10, 1)
+        valid = (ref[..., 4] > 0) & (o["map_attr"][..., 7] == 0).repeat_interleave(10, 1)
+        distance = ref_xy.square().sum(-1).masked_fill(~valid | (ref[..., 2] <= 0), torch.inf)
+        current = take(attr, distance.argmin(-1))
+        own = (attr*current[:, None]).sum(-1) > 0
+        use = valid & (own | ~own.any(-1, keepdim=True))
+        x = y = yaw = zero.view(b, K)
+        delta = init[0].view(b, K)
+        rates = []
+        for j in range(0, 80, P.TRACKER_STEPS):
+            look = (speed[:, j]*P.PURSUIT_S).clamp_min(P.PURSUIT_MIN_M)
+            c, sn = yaw.cos(), yaw.sin()
+            aim = torch.stack((x, y), -1)+look.view(b, K, 1)*torch.stack((c, sn), -1)
+            d2 = (aim[:, :, None]-ref_xy[:, None]).square().sum(-1)
+            at = take(ref, d2.masked_fill(~use[:, None], torch.inf).argmin(-1))
+            tangent = at[..., 2:4]
+            point = at[..., :2] + ((aim-at[..., :2])*tangent).sum(-1, keepdim=True)*tangent
+            point = torch.where(use.any(1)[:, None, None], point, aim)
+            ahead = (s < (s[:, j]+look)[:, None]).sum(1).clamp_max(79)
+            offset = dense[:, 0].gather(1, ahead[:, None]+1).view(b, K)
+            dx = point[..., 0] - x - tangent[..., 1]*offset
+            dy = point[..., 1] - y + tangent[..., 0]*offset
+            goal = torch.atan2(2*dims[2]*(c*dy-sn*dx), (dx.square()+dy.square()).clamp_min(.01))
+            rate = ((goal-delta)/P.PURSUIT_TAU_S).clamp(-P.STEER_RATE_MAX, P.STEER_RATE_MAX)
+            if j < round(cfg.steer_delay_s/cfg.dt):
+                rate = torch.zeros_like(rate)
+            rates.append(rate)
+            delta = (delta+rate*(cfg.dt*P.TRACKER_STEPS)).clamp(-self.rig.front_max(), self.rig.front_max())
+            ds = speed[:, j:j+P.TRACKER_STEPS].sum(-1).view(b, K)*cfg.dt
+            dyaw = P.R.curvature(delta, self.rig)*ds
+            x, y = x+ds*(yaw+dyaw/2).cos(), y+ds*(yaw+dyaw/2).sin()
+            yaw = yaw+dyaw
+        rate = torch.stack(rates, -1).flatten(0, 1).repeat_interleave(P.TRACKER_STEPS, -1)
+        command = torch.stack((rate, req), -1)
+        states, v, acc, angle = P.rollout(cfg, self.rig, s0, init, command, True, dimensions=dims)
+        hitch = states[..., 3:]*r[:, None, None, 1::2, 9].expand(-1, K, 1, -1).flatten(0, 1)
+        paths = torch.cat((states[..., :3], v[..., None], hitch), -1).view(b, K, 80, 6)
+        controls = torch.stack((angle/P.WHEEL_PER_APPLIED, req), -1).view(b, K, 80, 2)
+        return h, knots, paths, controls, acc.view(b, K, 80)
+
+
+def footprints(paths, rig):
+    """Four oriented boxes, including the chassis on the lead trailer's pin."""
+    def axis(a):
+        return torch.stack((a.cos(), a.sin()), -1)
+    def pins(origin, heading):
+        lead = origin - rig[:, None, None, 1, 6:7]*heading[..., 0, :]
+        tail = lead - (rig[:, None, None, 1, 7:8]+rig[:, None, None, 3, 6:7])*heading[..., 1, :]
+        return torch.stack((origin, lead, lead, tail), -2)
+    base = paths[..., 2]
+    first = base-paths[..., 4]
+    yaw = torch.stack((base, first, first, first-paths[..., 5]), -1)
+    current = rig[:, None, None]
+    offset = current[..., :2] - pins(torch.zeros_like(current[..., 0, :2]), current[..., 2:4])
+    length = (offset*current[..., 2:4]).sum(-1, keepdim=True)
+    heading = axis(yaw)
+    centers = pins(paths[..., :2], heading)+length*heading
+    return centers, yaw
+
+
+def interactions(o, ids, centers, yaw, world):
+    """Separating axes of both boxes. Reduce only after testing every body at every time."""
+    future, logits, active = world
+    other = future[:, :-1]
+    prob = logits.softmax(-1)
+    rig = o["rig_bodies"]
+    half = take(o["agent_attr"][..., :2], ids)[:, None, :, None, None, None]/2
+    delta = other[..., None, :2] - centers[:, :, None, None]
+    v = other[..., 2:4]
+    initial = take(o["poses"][:, 5:37, 2], ids)
+    heading = torch.where(v.square().sum(-1) > .01, torch.atan2(v[..., 1], v[..., 0]+1e-7),
+                          initial[:, None, :, None, None])
+    a = yaw[:, :, None, None]
+    b = heading[..., None]
+    c, s = (a-b).cos().abs(), (a-b).sin().abs()
+    length, width = rig[:, None, None, None, None, :, 4:6].unbind(-1)
+    l, w = half.unbind(-1)
+    ax, ay = local(delta, a).abs().unbind(-1)
+    bx, by = local(delta, b).abs().unbind(-1)
+    sep = torch.maximum(torch.maximum(ax-length-c*l-s*w, ay-width-s*l-c*w),
+                        torch.maximum(bx-l-c*length-s*width, by-w-s*length-c*width))
+    sep = sep.masked_fill(~rig[:, None, None, None, None, :, 9].bool(), 200.).amin(-1)
+    sep = sep.masked_fill(~active[:, None, :, None, None], 200.)
+    sigma = other[..., 4:6].exp().mean(-1).clamp_min(.05)
+    risk = (-sep/sigma).sigmoid().amax(-1).masked_fill(~active[:, None, :, None], 0.)
+    expected = (risk*prob[:, :-1]).sum(-1).amax(-1)
+    worst = risk.amax((-1, -2))
+    times = torch.arange(1, T+1, device=sep.device)*.5
+    ttc = torch.where(sep <= 0, times, 8.).amin((-1, -2, -3))
+    speeds = (future[..., 2:4].norm(dim=-1)*prob[..., None]).sum(-2)
+    lost = speeds[:, -1:]-speeds[:, :-1]
+    induced = torch.diff(lost, dim=-1, prepend=torch.zeros_like(lost[..., :1])).amax((-1, -2)).relu()*2
+    return expected, worst, sep.amin((-1, -2, -3)), ttc, induced
+
+
+def physics(o, paths, controls, acc, ids, world):
+    short = paths[:, :, 4::5]
+    rig = o["rig_bodies"]
+    centers, yaw = footprints(short, rig)
+    traffic = interactions(o, ids, centers, yaw, world)
+    c, s = yaw.cos(), yaw.sin()
+    front = torch.stack((c, s), -1)*rig[:, None, None, :, 4:5]
+    side = torch.stack((-s, c), -1)*rig[:, None, None, :, 5:6]
+    corners = torch.stack([centers+i*front+j*side for i in (-1, 1) for j in (-1, 1)], -2)
+    lane = lane_points(o, corners)
+    diff = corners-lane[..., :2]
+    # Project onto the local tangent and retain excess beyond the sampled road.
+    along = ((diff*lane[..., 2:4]).sum(-1).abs()-1.).relu()
+    cross = (diff[..., 0]*lane[..., 3]-diff[..., 1]*lane[..., 2]).abs()
+    edge = torch.maximum(cross, along)-lane[..., 4]/2
+    edge = edge.masked_fill(~rig[:, None, None, :, None, 9].bool(), 0.).amax((-3, -2, -1)).relu()
+    limits = lane_points(o, short[..., :2])[..., 5:9]
+    cap = limits.masked_fill(limits <= 0, 100.).amin(-1)
+    excess = (short[..., 3]-cap).relu().amax(-1)
+    progress = paths[..., 3].sum(-1)*.1
+    gap = stop_distance(o)[:, None]-progress
+    v = paths[..., -1, 3]
+    stop = (v*.4+v.square()/3+2-gap).relu()
+    lat = paths[..., 3]*torch.diff(paths[..., 2], dim=-1, prepend=torch.zeros_like(acc[..., :1]))*10
+    jerk = torch.diff(acc, dim=-1, prepend=o["ego_hist"][:, None, -1:, 4].expand(-1, K, -1))*10
+    steer = torch.diff(controls[..., 0], dim=-1)*10*P.WHEEL_PER_APPLIED
+    valid = o["prev_valid"][:, None, :4]
+    err = (short[:, :, :4, :2]-o["prev_plan"][:, None, :4, :2]).norm(dim=-1)
+    continuity = (valid*err).sum(-1)/valid.sum(-1).clamp_min(1)
+    return torch.stack((*traffic, edge, (-gap).relu(), stop, excess, progress,
+                        acc.square().mean(-1), lat.abs().amax(-1), jerk.square().mean(-1),
+                        steer.abs().amax(-1), continuity), -1)
+
+
+class Scorer(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.cross = CrossAttnLayer(D)
+        self.head = nn.Sequential(nn.Linear(D+15, D), nn.GELU(), nn.Linear(D, 9))
+
+    def forward(self, modes, enc, features, hybrid, value_weight):
+        h = self.cross(modes, *enc)
+        y = self.head(torch.cat((h, features.asinh().to(h.dtype)), -1)).float().sigmoid()
+        safety = y[..., :4]
+        if hybrid:
+            edge, over, stop, excess = features[..., 5:9].unbind(-1)
+            bound = torch.stack((torch.ones_like(edge), torch.where(edge > .05, (-3*edge).exp(), 1.),
+                                 ((over == 0) & (stop == 0)).float(), (-.2*excess).exp()), -1)
+            safety = torch.minimum(safety, bound)
+        return y, total_score(safety, y[..., 4:8], y[..., 8], value_weight)
+
+
+class V3(Forecast):
+    def __init__(self):
+        super().__init__()
+        self.proposal = Proposal()
+        self.scorer = Scorer()
+
+    def load_p0(self, checkpoint):
+        self.encoder.load_state_dict({k[8:]: v for k, v in checkpoint["model"].items() if k.startswith("encoder.")})
+        self.world.load_state_dict({k[6:]: v for k, v in checkpoint["model"].items() if k.startswith("world.")})
+
+    def forward(self, o, hybrid=False, value_weight=0.):
+        enc = self.encoder(o)
+        modes, knots, paths, controls, acc = self.proposal(o, enc)
+        ids = relevant(o)
+        # Append a masked query to measure induced braking against unconditional traffic.
+        candidates = paths[:, :, 4::5, :4]
+        queries = torch.cat((candidates, candidates[:, :1]), 1)
+        present = (torch.arange(K+1, device=paths.device) < K).expand(len(paths), -1)
+        world = self.world(o, enc, ids, queries, present)
+        features = physics(o, paths, controls, acc, ids, world)
+        heads, scores = self.scorer(modes, enc, features, hybrid, value_weight)
+        choice = scores.argmax(1)
+        return dict(knots=knots, paths=paths, controls=controls, ids=ids, active=world[2],
+                    future=world[0][:, :K], logits=world[1][:, :K], features=features, heads=heads,
+                    scores=scores, choice=choice, traj=take(paths, choice), selected_controls=take(controls, choice))

@@ -23,6 +23,70 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    @torch.no_grad()
+    def test_v3_full_empty_road_and_transfer(self):
+        from mppi.planner import warm_scenes
+        from traj.v3_obs import observe
+        from traj.v3 import Forecast, V3
+
+        raw = warm_scenes()
+        for i in (0, 3, 6):
+            obs, ids = observe(raw[i])
+            self.assertFalse(ids)
+            self.assertFalse(obs["agents"][..., 6].any())
+        model = V3().eval()
+        model.load_p0({"model": Forecast().state_dict()})
+        frames = [observe(raw[i])[0] for i in (0, 3, 6)]
+        x = {k: torch.tensor(np.stack([f[k] for f in frames])) for k in obs}
+        y = model(x)
+        self.assertFalse(y["active"].any())
+        self.assertTrue(all(a.isfinite().all() for a in y.values()))
+        self.assertEqual(y["paths"].shape, (3, 16, 80, 6))
+        self.assertEqual(y["selected_controls"].shape, (3, 80, 2))
+        self.assertFalse(y["features"][..., :2].any())
+
+    def test_v3_blind_to_labels_and_stack_decisions(self):
+        from traj.v3_obs import observe
+        sample = crossing()
+        first, _ = observe(sample)
+        sample.update(future=[[.5, 999, 0, 0, 1]], objects_future={}, teacher={"want_side": 1},
+                      stop={"reason": 4, "distance_m": 0})
+        sample["ego"]["lane_change"] = {"state": "execute", "side": 1}
+        second, _ = observe(sample)
+        for k in first:
+            np.testing.assert_array_equal(first[k], second[k])
+
+    @torch.no_grad()
+    def test_v3_same_world_for_one_or_many_candidates(self):
+        from traj.v3 import Forecast, relevant
+        from traj.v3_obs import observe
+        obs, _ = observe(crossing())
+        x = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
+        model = Forecast().eval()
+        present = torch.ones(1, 2, dtype=torch.bool)
+        plan = torch.zeros(1, 2, 16, 4)
+        plan[:, 1, :, 0] = torch.arange(16)*5
+        full, logits = model(x, plan[:, :1], present[:, :1])
+        ids = relevant(x)
+        selected, score, mask = model.world(x, model.encoder(x), ids, plan, present)
+        indices = ids[0, mask[0]]
+        torch.testing.assert_close(selected[0, 0, mask[0]], full[0, 0, indices])
+        torch.testing.assert_close(score[0, 0, mask[0]], logits[0, 0, indices])
+
+    def test_v3_wta_ignores_unobserved_tail(self):
+        from traj.v3_train import loss_terms
+        p = torch.zeros(1, 1, 3, 16, 6, requires_grad=True)
+        target = torch.ones(1, 1, 16, 3)
+        valid = torch.arange(16)[None, None] < 8
+        logits = torch.zeros(1, 1, 3)
+        loss, count = loss_terms(p, logits, target, valid)
+        self.assertEqual(count.item(), 1)
+        loss.backward()
+        self.assertTrue(p.grad[..., :8, :].any())
+        self.assertFalse(p.grad[..., 8:, :].any())
+        empty, count = loss_terms(p, logits, target, valid & False)
+        self.assertEqual((empty.item(), count.item()), (0, 0))
+
     def test_same_physical_interval_for_previous_and_new_plan(self):
         from traj.v2_data import plan_history
         from traj.v2 import transition_cost
