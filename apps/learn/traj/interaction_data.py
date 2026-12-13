@@ -11,7 +11,7 @@ import numpy as np
 
 from bev import agents, run_recordings
 from bev.bag_scene import Frame
-from . import response, scene
+from . import response, scene, traffic_fit
 
 ACTORS = 32
 MAP = 48
@@ -64,14 +64,9 @@ def labels(raw, ids):
     return truth, valid
 
 
-def example(raw, previous):
-    if not any(o[7] in (0, 1) for o in raw["objects"]):
-        return
+def example(raw, previous, state):
     obs, ids = history(raw, previous)
     truth, valid = labels(raw, ids)
-    state = response.observations(raw)
-    if state is None:
-        return
     followers, length, gap, lead, behind = state
     slots = {key: i for i, key in enumerate(ids, 1)}
     # Keep the matching geometry and the small follower baseline outside the encoder.
@@ -87,7 +82,7 @@ def example(raw, previous):
         tracked[slot] = True
     valid &= tracked[:, None]
     if valid.any():
-        return dict(**obs, truth=truth, valid=valid, follower=follower)
+        return dict(**obs, truth=truth, valid=valid, follower=follower), slots
 
 
 def prepare(folder, out):
@@ -95,17 +90,29 @@ def prepare(folder, out):
     if meta.get("converter_version", 0) < 7:
         raise ValueError(f"{folder}: reconvert with the traffic-frame observation cutoff")
     previous = deque(maxlen=len(agents.PAST_DT))
-    rows = []
+    rows, by_time, index = [], {}, {}
     with (folder / "samples.jsonl").open(encoding="utf8") as stream:
         for line in stream:
             raw = json.loads(line)
-            row = example(raw, previous)
+            state = response.observations(raw)
+            if state is not None:
+                tick = response.sample_tick(raw)
+                by_time[tick] = traffic_fit.following(raw, state)
+                item = example(raw, previous, state)
+                if item is not None:
+                    row, slots = item
+                    for track in by_time[tick]:
+                        slot = slots.get(str(track))
+                        if slot and row["valid"][slot, 3]:
+                            index[tick, track] = (len(rows), slot)
+                    rows.append(row)
             previous.append(raw)
-            if row is not None:
-                rows.append(row)
     if not rows:
         return f"{folder.name}: no tracked traffic"
     arrays = {k: np.stack([r[k] for r in rows]) for k in rows[0]}
+    windows = [[*index[t, track], *window] for t, track, window, _ in traffic_fit.matched(by_time)
+               if (t, track) in index]
+    arrays["replay"] = np.asarray(windows, float).reshape(-1, 15)
     path = out / (meta["recording"] + ".npz")
     np.savez_compressed(path, **arrays, recording=meta["recording"])
     return f"{path.stem}: {len(rows)} scenes, {arrays['valid'][:, :, 3].sum()} tracks at 2 s"

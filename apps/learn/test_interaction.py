@@ -1,0 +1,57 @@
+"""Recording-time separation and coordinate invariants of traffic forecasting."""
+import math
+import unittest
+
+import numpy as np
+import torch
+
+from bev.test_agents import straight_sample
+from traj import interaction_data as data
+from traj.interaction import TrafficNet
+from traj.traffic_fit import matched
+
+
+def crossing():
+    scene = straight_sample()
+    scene["ego"].update(speed_limit=15., lever=0, steer=0., hitch=0.)
+    scene["ego"]["size"]["rear_m"] = 2.3
+    scene.update(pose=[0., 0., 0.], stamp_s=3., semaphores=[],
+                 lanes=[{"pts": [[0., 0.], [10., 0.], [20., 0.]]}])
+    return scene
+
+
+class InteractionTest(unittest.TestCase):
+    def test_labels_follow_ids_after_sorting_without_exposing_the_future(self):
+        scene = crossing()
+        observed, ids = data.history(scene, [])
+        xyv, valid = data.labels(scene, ids)
+        near = 1 + ids.index("8")
+        np.testing.assert_allclose(xyv[near, 3], [5., 10., 4.])
+        self.assertFalse(valid[near, -1])
+        scene["objects_future"] = {"17": [[.5, 3., 4., 0., 5.]]}
+        scene["future"] = [[.5, 1., 2., 0., 10., 0.]]
+        scene["objects_future_info"] = {"17": [5., 2., 0]}
+        changed, _ = data.history(scene, [])
+        for key in data.OBS:
+            np.testing.assert_array_equal(observed[key], changed[key])
+
+    def test_rigid_transform_of_the_scene_rotates_the_forecast(self):
+        obs, _ = data.history(crossing(), [])
+        batch = {k: torch.from_numpy(a).unsqueeze(0) for k, a in obs.items()}
+        net = TrafficNet(width=32).eval()
+        with torch.inference_mode():
+            before = net(**batch)[:, 1:3]
+            for name in ("a_pose", "m_pose"):
+                p = batch[name]
+                x, y, yaw = p.unbind(-1)
+                batch[name] = torch.stack((3-y, x+7, yaw+math.pi/2), -1)
+            after = net(**batch)[:, 1:3]
+        x, y, v = before.unbind(-1)
+        torch.testing.assert_close(after, torch.stack((3-y, x+7, v), -1), atol=2e-5, rtol=1e-5)
+
+    def test_continuous_following_excludes_a_leader_switch(self):
+        row = (5., 10., 9., 0, 20., 0., 0., 4.)
+        track = {i: {7: row} for i in range(5)}
+        self.assertEqual(len(list(matched(track))), 1)
+        track[2] = {8: row}
+        self.assertFalse(list(matched(track)))

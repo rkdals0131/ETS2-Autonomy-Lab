@@ -15,29 +15,38 @@ import torch
 from . import counterfactual, response
 
 
-def windows(path):
-    by_time = {}
-    with path.open(encoding="utf8") as stream:
-        for line in stream:
-            scene = json.loads(line)
-            state = response.observations(scene)
-            if state is None:
-                continue
-            followers, length, gap, lead, behind = state
-            limit = scene["ego"]["speed_limit"] or 0.
-            by_time[response.sample_tick(scene)] = {
-                int(followers[i, 8]): (gap[i], lead[i], followers[i, 3], followers[i, 7], limit,
-                                       followers[i, 6], response.past_acceleration(scene, followers[i]), length[i])
-                for i in np.flatnonzero(behind & (gap >= 0))}
-    samples, current_inputs = [], []
+def following(scene, state):
+    followers, length, gap, lead, behind = state
+    limit = scene["ego"]["speed_limit"] or 0.
+    return {int(followers[i, 8]): (gap[i], lead[i], followers[i, 3], followers[i, 7], limit,
+                                  followers[i, 6], response.past_acceleration(scene, followers[i]), length[i])
+            for i in np.flatnonzero(behind & (gap >= 0))}
+
+
+def matched(by_time):
     for t, current in by_time.items():
         for key, (gap, speed, v, kind, limit, accel, past, length) in current.items():
             if limit <= 0:
                 continue
             later = [by_time.get(t + step, {}).get(key) for step in range(1, 5)]
             if all(later):
-                samples.append([kind, limit, gap, v, speed, *(r[1] for r in later), *(r[2] for r in later)])
-                current_inputs.append([v, accel if np.isfinite(accel) else past, past, length, gap, speed])
+                replay_row = [kind, limit, gap, v, speed, *(r[1] for r in later), *(r[2] for r in later)]
+                features = [v, accel if np.isfinite(accel) else past, past, length, gap, speed]
+                yield t, key, replay_row, features
+
+
+def windows(path):
+    by_time = {}
+    with path.open(encoding="utf8") as stream:
+        for line in stream:
+            scene = json.loads(line)
+            state = response.observations(scene)
+            if state is not None:
+                by_time[response.sample_tick(scene)] = following(scene, state)
+    samples, current_inputs = [], []
+    for _, _, row, features in matched(by_time):
+        samples.append(row)
+        current_inputs.append(features)
     return np.asarray(samples).reshape(-1, 13), np.asarray(current_inputs).reshape(-1, 6)
 
 

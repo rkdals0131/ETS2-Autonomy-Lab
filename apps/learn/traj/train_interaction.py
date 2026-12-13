@@ -8,7 +8,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import response
+from . import response, traffic_fit
 from .interaction import TrafficNet
 from .interaction_data import OBS
 
@@ -100,7 +100,7 @@ def load(run, device):
 
 
 @torch.inference_mode()
-def compare(data, nets, baseline, batch):
+def compare(data, nets, baseline, batch, path):
     valid = data["valid"]
     ids = torch.arange(len(valid), device=valid.device)
     preds = {name: torch.cat([predict(net, data, x) for x in ids.split(batch)]) for name, net in nets.items()}
@@ -119,11 +119,26 @@ def compare(data, nets, baseline, batch):
     features = response.features(*(x.cpu().numpy() for x in (v, acc, prev, length, gap, lead)))
     learned = baseline(torch.as_tensor(features, device=valid.device)).float()
     truth = data["truth"]
+    # Select the continuing followers only after the forecasts. IDM receives the actual
+    # leader speeds over the two seconds, so its error measures conditional simulation.
+    with np.load(path) as source:
+        replay = source["replay"]
+    continuous = torch.zeros_like(behind, dtype=torch.bool)
+    idm = torch.zeros_like(truth[..., :4, 2])
+    if len(replay):
+        idx = torch.as_tensor(replay[:, :2], device=valid.device, dtype=torch.long)
+        rows = idx[:, 0], idx[:, 1]
+        continuous[rows] = True
+        sim = traffic_fit.replay(replay[:, 2:], [1.])[:, 0]
+        idm[rows] = torch.as_tensor(sim, dtype=idm.dtype, device=valid.device)
     result = {}
     for label, subset in {"all": torch.ones_like(v, dtype=torch.bool), "moving": v > 1.,
-                          "truck_leads": behind.bool(), "closing": behind.bool() & (v > lead)}.items():
+                          "truck_leads": behind.bool(), "closing": behind.bool() & (v > lead),
+                          "continuous": continuous}.items():
         group = {}
         for j in (0, 3, 7):
+            if label == "continuous" and j >= 4:
+                continue
             use = subset & valid[..., j]
             if not use.any():
                 continue
@@ -136,6 +151,9 @@ def compare(data, nets, baseline, batch):
             if j in (0, 3):
                 est = (v + learned[..., int(j == 3)]*t[j]).clamp_min(0)
                 row["following"] = dict(speed_mae=(est-truth[..., j, 2])[use].abs().mean().item())
+            if label == "continuous":
+                diff = (idm[..., j] - truth[..., j, 2])[use]
+                row["idm_recorded_leader"] = dict(speed_mae=diff.abs().mean().item(), speed_bias=diff.mean().item())
             group[str(t[j].item())] = row
         result[label] = group
     return result
@@ -154,7 +172,7 @@ def evaluate(args):
     args.out.mkdir(parents=True, exist_ok=True)
     for path in args.recordings:
         data, (drive,) = read_drives([path], args.device, excluded)
-        results = compare(data, nets, baseline.eval(), args.batch)
+        results = compare(data, nets, baseline.eval(), args.batch, path)
         (args.out / f"{drive}.json").write_text(json.dumps(results, indent=2, allow_nan=False), encoding="utf8")
         for group, measures in results.items():
             if "2.0" in measures:
