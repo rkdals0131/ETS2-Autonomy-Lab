@@ -4,7 +4,7 @@ The ECU-configuration half of a CAN picture (J1939 EC1-like): engine torque and 
 curve, gear and final drive ratios, retarder steps and what each step engages, axle
 kerb weights, powered and lift axles, tyre rolling resistance and wet grip, and the
 global physics constants (brake, viscosities, air resistance). Live values come from
-the SDK channels and research/can_scan.py.
+the SDK channels and the recorded powertrain topic.
 
 The truck is taken from the newest save of the profile (decrypted with
 research/savedec, TruckLib), choosing the owned truck that matches the SDK truck

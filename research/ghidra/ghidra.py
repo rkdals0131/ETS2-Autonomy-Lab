@@ -23,7 +23,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / "research" / "ghidra"
-# The game directory comes from ETS2_DIR, as in research/inspect_binary.py.
 GAME = Path(os.environ.get("ETS2_DIR", r"D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2")) / "bin" / "win_x64" / "eurotrucks2.exe"
 LEGACY_VERSION = "1.61.1.1"
 VERSION = os.environ.get("OT_GAME_VERSION", LEGACY_VERSION)  # replaced by --version in main()

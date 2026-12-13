@@ -17,4 +17,4 @@
 - 브리지를 먼저 중지한다. 기능 DLL만 교체해야 하면 `.\ot\ot.cmd loader unload`로 `module_state=unloaded`를 확인하고 파일 교체 후 `.\ot\ot.cmd loader load`를 쓴다. `reload`는 파일 교체 없이 다시 초기화한다.
 - 기본 미러와 센서 뷰는 슬롯을 공유한다. 게임 미러가 쓰지 않는 슬롯에만 센서를 배치하고, 부족할 때 묶음 단위로 교대한다. 구독 여부와 실제 발행률을 함께 확인한다. 스캔과 녹화 자료는 [시각과 좌표계](../docs/base/04_sensors_and_data.md)를 따른다.
 
-게임 업데이트 후에는 [조사 절차](../research/README.md)와 [실제 GT의 범위](../docs/game/41_gt_inventory.md)를 확인한다. 이전 버전별 렌더·프로파일링 기록은 `git show 8c7553e:ot/README.md`에 있다.
+게임 업데이트 후에는 [버전별 자료](../research/README.md)와 [카메라 호환성](../research/snowymoon/README.md)와 [실제 GT의 범위](../docs/game/41_gt_inventory.md)를 확인한다. 이전 버전별 렌더·프로파일링 기록은 `git show 8c7553e:ot/README.md`에 있다.
