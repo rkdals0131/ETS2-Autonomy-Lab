@@ -3,47 +3,50 @@ import torch
 from torch import nn
 
 from bev import agents
-from bev.agent_net import rel_edges
-from model import _Block
+from bev.agent_net import EDGE_SCALE_M, RelAttn, nearest, rel_edges
 from .interaction_data import STEPS
 
 
-def pose_features(pose):
-    yaw = pose[..., 2:]
-    return torch.cat((pose[..., :2] / 50., yaw.cos(), yaw.sin()), -1)
-
-
 class SceneEncoder(nn.Module):
+    """Query each vehicle in its current frame. Alternate road and traffic messages."""
+
     def __init__(self, width, layers, heads, independent):
         super().__init__()
         self.independent = independent
-        self.actor = nn.Linear(agents.AGENT_F + 4, width)
+        self.actor = nn.Linear(agents.AGENT_F, width)
         self.rig = nn.Linear(16, width)
         points = agents.MAP_POINTS * (agents.MAP_PT_F + 1)
-        self.road = nn.Linear(points + agents.MAP_ATTR_F + 4, width)
-        self.geometry = nn.Sequential(nn.Linear(5, 16), nn.SiLU(), nn.Linear(16, heads))
-        self.blocks = nn.ModuleList(_Block(width, heads, 2*width) for _ in range(layers))
+        self.road = nn.Linear(points + agents.MAP_ATTR_F, width)
+        self.spatial = nn.Sequential(nn.Linear(7, width), nn.SiLU(), nn.Linear(width, width))
+        self.blocks = nn.ModuleList(RelAttn(width, heads) for _ in range(layers))
         self.norm = nn.LayerNorm(width)
 
+    def neighbours(self, target, source, mask):
+        d2 = (target[:, :, None, :2] - source[:, None, :, :2]).square().sum(-1)
+        dist, indices = nearest(d2.masked_fill(~mask[:, None], torch.inf), 12)
+        batch = torch.arange(source.shape[0], device=source.device)[:, None, None]
+        edges = rel_edges(target, source[batch, indices])
+        offset_m = edges[..., :2] * EDGE_SCALE_M
+        embedding = self.spatial(torch.cat((edges, torch.asinh(offset_m)), -1))
+        return (batch, indices), embedding, dist.isfinite()
+
     def forward(self, a_feat, a_pose, a_mask, rig, m_pose, m_feat, m_mask):
-        actors = self.actor(torch.cat((a_feat, pose_features(a_pose)), -1))
-        if self.independent:
-            # A length-one sequence keeps each target's pose and history, without its neighbours.
-            tokens = actors.flatten(0, 1).unsqueeze(1)
-            bias = 0.
-        else:
-            ego = actors[:, :1] + self.rig(rig)[:, None]
-            road = self.road(torch.cat((m_feat, pose_features(m_pose)), -1))
-            tokens = torch.cat((ego, actors[:, 1:], road), 1)
-            poses = torch.cat((a_pose, m_pose), 1)
-            edges = rel_edges(poses, poses[:, None])
-            valid = torch.cat((a_mask, m_mask), 1)
-            bias = self.geometry(edges).permute(0, 3, 1, 2).masked_fill(~valid[:, None, None], -torch.inf)
-        for block in self.blocks:
-            tokens = block(tokens, bias)
-        if self.independent:
-            tokens = tokens.reshape_as(actors)
-        return self.norm(tokens)
+        actors = self.actor(a_feat)
+        if not self.independent:
+            actors = torch.cat((actors[:, :1] + self.rig(rig)[:, None], actors[:, 1:]), 1)
+            road = self.road(m_feat)
+            lane_index, lane_edges, lane_mask = self.neighbours(a_pose, m_pose, m_mask)
+            traffic_index, traffic_edges, traffic_mask = self.neighbours(a_pose, a_pose, a_mask)
+            lanes = road[lane_index] + lane_edges
+        for i, block in enumerate(self.blocks):
+            if self.independent:
+                context, mask = actors[:, :, None], a_mask[..., None]
+            elif i % 2 == 0:
+                context, mask = lanes, lane_mask
+            else:
+                context, mask = actors[traffic_index] + traffic_edges, traffic_mask
+            actors = block(actors[:, :, None], context, mask).squeeze(2)
+        return self.norm(actors)
 
 
 class TrafficNet(nn.Module):
@@ -55,8 +58,7 @@ class TrafficNet(nn.Module):
 
     def forward(self, a_feat, a_pose, a_mask, rig, m_pose, m_feat, m_mask):
         scene = self.encoder(a_feat, a_pose, a_mask, rig, m_pose, m_feat, m_mask)
-        states = scene[:, :a_feat.shape[1]]
-        delta = self.motion(states).float().unflatten(-1, (STEPS, 3)) * self.time[:, None]
+        delta = self.motion(scene).float().unflatten(-1, (STEPS, 3)) * self.time[:, None]
         dx, dy, dv = delta.unbind(-1)
         v = a_feat[..., 12:13] * 10.
         direction = a_pose[..., 2:]
