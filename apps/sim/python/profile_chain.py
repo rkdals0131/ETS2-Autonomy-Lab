@@ -1,4 +1,4 @@
-"""Where the time of the closed loop and DAgger chain goes (README "실행 시간 측정").
+"""Time spent in the city simulator, policy and training.
 
   profile_chain.py runs <batch dir> [...] [--plan <plan.json>]
       per run sim_city's phases (metrics.json: phase_ms, cost_ms, policy), the policy child's
@@ -9,10 +9,6 @@
   profile_chain.py forward --model <model.pt> --scenes <policy_scenes.jsonl.gz> [--devices cpu,cuda]
       the policy network per call at batch 1, 10, 32 (CPU one thread as traj_policy.py; CUDA; ONNX
       Runtime CPU); the game closed for cuda
-  profile_chain.py measure --exe <sim_city.exe> --out <dir> [--data-root <main tree>]
-      the fixed workloads, the game closed: plan-a's first 20 runs at 10 jobs and at 1 job, the
-      r2u-100k closed loop (36 runs, 10 jobs), 3 epochs of r2u training with --profile (the split
-      copied to the GPU and not), a cache of the 1-job runs, the forward timing; then report.md
 
 Old runs (before phase_ms) have no graph load, reset and samples times: those fall in "outside".
 """
@@ -21,9 +17,6 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
-import os
-import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -296,85 +289,6 @@ def forward(model, scenes, devices=("cpu", "cuda"), batches=(1, 10, 32), calls=2
 
 
 # ---- The fixed workloads ------------------------------------------------------------------------
-def _sub(plan_in, out, pick):
-    runs = json.loads(Path(plan_in).read_text(encoding="utf-8"))["runs"]
-    sel = pick(runs)
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    Path(out).write_text(json.dumps({"runs": sel}, indent=1), encoding="utf-8")
-    return len(sel)
-
-
-def measure(args):
-    data, out = Path(args.data_root), Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    py = str(Path(args.python or data / "apps/learn/.venv-cuda/Scripts/python.exe"))
-    steps_file = out / "steps.json"
-    steps = json.loads(steps_file.read_text(encoding="utf-8")) if steps_file.exists() else {}
-    sim_out = data / "apps/sim/out"
-    traj_runs = data / "apps/learn/runs/traj"
-    n_a = _sub(sim_out / "s94-dagger/plan-a.json", out / "plan-a20.json", lambda r: r[:20])
-    n_e = _sub(sim_out / "s94-eval/plan-r2.json", out / "plan-r2u.json", lambda r: [x for x in r if x["policy"] == "r2u-100k"])
-    print(f"plans: plan-a first {n_a} runs, r2u-100k closed loop {n_e} runs", flush=True)
-    cl = [sys.executable, str(ROOT / "apps/sim/python/closed_loop.py"), "run", "--exe", args.exe, "--provider", str(Path(args.provider or sim_out / "provider-12bd984/map_lane_provider.dll")),
-          "--no-resident-provider", "--python", py, "--cwd", str(data)]
-
-    def step(name, cmd, cwd=None, log=None):
-        if name in steps:
-            print(f"{name}: done ({steps[name]['wall_s']:.0f} s)", flush=True)
-            return
-        print(f"{time.strftime('%H:%M:%S')} {name}: {' '.join(cmd)}", flush=True)
-        t = time.time()
-        with open(log or out / f"{name}.log", "w", encoding="utf-8") as f:
-            code = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT).returncode
-        steps[name] = {"wall_s": time.time() - t, "exit": code}
-        steps_file.write_text(json.dumps(steps, indent=1), encoding="utf-8")
-        print(f"{name}: exit {code}, {steps[name]['wall_s']:.0f} s", flush=True)
-
-    step("a20-j10", cl + ["--plan", str(out / "plan-a20.json"), "--out", str(out / "a20-j10"), "--jobs", "10"])
-    step("a20-j1", cl + ["--plan", str(out / "plan-a20.json"), "--out", str(out / "a20-j1"), "--jobs", "1"])
-    step("r2u-j10", cl + ["--plan", str(out / "plan-r2u.json"), "--out", str(out / "r2u-j10"), "--jobs", "10"])
-    learn = ROOT / "apps/learn"
-    for name, extra in (("train-host", []), ("train-device", ["--gpu-data-mib", "6144"])):
-        run = out / name
-        run.mkdir(parents=True, exist_ok=True)
-        for f in ("run.json", "split.json"):
-            if not (run / f).exists():
-                shutil.copy(traj_runs / "s94" / f, run / f)
-        dmon = None
-        if name not in steps and shutil.which("nvidia-smi"):
-            dmon = subprocess.Popen(["nvidia-smi", "dmon", "-s", "um", "-o", "T"], stdout=open(out / f"{name}-dmon.log", "w"), stderr=subprocess.STDOUT)
-        try:
-            step(name, [py, "-m", "traj", "train", "--run", str(run), "--name", "prof-r2u", "--size", "100k", "--head", "single", "--plan", "check",
-                        "--epochs", "3", "--minutes", "12", "--profile"] + extra, cwd=learn)
-        finally:
-            if dmon:
-                dmon.terminate()
-    step("cache", [py, "-m", "traj", "cache", "--src", str(out / "a20-j1"), "--out", str(out / "cache-a20"), "--lane-chunks", "64"], cwd=learn)
-    scenes = next(iter(sorted((out / "r2u-j10").glob("*/policy_scenes.jsonl.gz"))), None)
-    if scenes:
-        step("forward", [py, str(Path(__file__).resolve()), "forward", "--model", str(traj_runs / "s94/entries/r2u-100k/model.pt"), "--scenes", str(scenes),
-                         "--onnx-dir", str(out / "onnx"), "--md", str(out / "forward.md")])
-    report(out, steps)
-
-
-def report(out, steps):
-    out = Path(out)
-    parts = ["# Where the time goes (profile_chain.py measure)", "", md(["stage", "wall s", "exit"], [[k, f"{v['wall_s']:.0f}", v["exit"]] for k, v in steps.items()]), ""]
-    for name in ("a20-j10", "a20-j1", "r2u-j10"):
-        if (out / name).exists():
-            parts.append(runs_report(load_runs(out / name), name))
-    for name in ("train-host", "train-device"):
-        p = out / name / "entries/prof-r2u/train.json"
-        if p.exists():
-            parts.append(train_report(p).replace("## training", f"## {name}:", 1))
-    if (out / "cache-a20/timing.json").exists():
-        parts.append(cache_report(out / "cache-a20"))
-    if (out / "forward.md").exists():
-        parts.append((out / "forward.md").read_text(encoding="utf-8"))
-    (out / "report.md").write_text("\n".join(parts), encoding="utf-8")
-    print("\n".join(parts))
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -393,12 +307,6 @@ def main(argv=None):
     f.add_argument("--calls", type=int, default=200)
     f.add_argument("--onnx-dir", default=None)
     f.add_argument("--md", default=None)
-    m = sub.add_parser("measure")
-    m.add_argument("--exe", required=True)
-    m.add_argument("--out", required=True)
-    m.add_argument("--data-root", default=str(ROOT), help="the tree with apps/sim/out and apps/learn/runs (plans, maps, models, s94 split)")
-    m.add_argument("--provider", default=None)
-    m.add_argument("--python", default=None, help="the policies' and traj's Python (default <data root>/apps/learn/.venv-cuda)")
     args = p.parse_args(argv)
     if args.cmd == "runs":
         names = {x["name"] for x in json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]} if args.plan else None
@@ -413,10 +321,6 @@ def main(argv=None):
         print(text)
         if args.md:
             Path(args.md).write_text(text, encoding="utf-8")
-    else:
-        if os.name == "nt" and subprocess.run(["tasklist", "/FI", "IMAGENAME eq eurotrucks2.exe"], capture_output=True, text=True).stdout.count("eurotrucks2.exe"):
-            raise SystemExit("measure: eurotrucks2.exe is running; the fixed workloads are for a closed game")
-        measure(args)
     return 0
 
 

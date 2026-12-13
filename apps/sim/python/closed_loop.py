@@ -48,7 +48,6 @@ import profile_chain as PC  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
-LABELLED = ("dagger", "shift")      # on-policy data: samples where the stack drove the whole future
 DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
@@ -72,7 +71,7 @@ def plan(args):
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
             runs.append({**b, "args": list(b["args"]) + extra, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
-                         "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump, "policy_args": args.policy_args,
+                         "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump,
                          **({"net_args": args.net_args} if args.net_args else {}), **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"runs": runs}, indent=1), encoding="utf-8")
@@ -84,7 +83,6 @@ def policy_command(r, out, python):
     head = f'"{python}" -E "{script}"'
     p = r["policy"]
     dump = f' --dump "{(out / r["name"] / "policy_scenes.jsonl.gz").resolve()}"' if r.get("dump") else ""
-    dump += f' {r["policy_args"]}' if r.get("policy_args") and p.startswith(LABELLED) else ""
     if p == "replay":
         return f'{head} replay --teacher "{(out / (r["base"] + "__teacher")).resolve()}"{dump}'
     if p == "route_cv":
@@ -93,10 +91,6 @@ def policy_command(r, out, python):
         return f"{head} rule_stop{dump}"
     if p == "rule_stop_nolights":
         return f"{head} rule_stop --ignore-lights{dump}"
-    if p == "shift":
-        return f"{head} dagger --seed {r['seed']} --shift{dump}"
-    if p.startswith("dagger") and r.get("model"):
-        return f'{head} dagger --seed {r["seed"]} --model "{r["model"]}"{dump}'
     if p == "mppi":
         log = f' --log "{(out / r["name"] / "mppi.jsonl.gz").resolve()}"'
         return f'{head} mppi{log}{dump} {r.get("mppi_args", "")}'
@@ -266,7 +260,7 @@ def run(args):
                             command = workers.command(slot, r, command)
                         elif workers:
                             workers.stop(slot)
-                        cmd += ([] if r["policy"].startswith(LABELLED) else ["--no-samples"]) + ["--traj-policy", command]
+                        cmd += ["--no-samples", "--traj-policy", command]
                     started = time.time()
                     with (out / f"{r['name']}.log").open("w", encoding="utf-8") as f:
                         p = subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, env=CB._env(), creationflags=flags)
@@ -599,7 +593,6 @@ def main(argv=None):
     a.add_argument("--policies", required=True)
     a.add_argument("--from-plan", default=None, help="the base runs of this city_batch.py plan (its options then unused)")
     a.add_argument("--dump", action="store_true", help="the policies write their scenes and answers (policy_scenes.jsonl.gz)")
-    a.add_argument("--policy-args", default="", help="more traj_policy.py arguments of the dagger and shift runs")
     a.add_argument("--net-args", default="", help="more traj_policy.py arguments of the net runs (--score auto|on|off)")
     a.add_argument("--mppi-args", default="", help="more traj_policy.py arguments of the mppi runs (--samples, --device)")
     a.add_argument("--policy-sim-args", default="", help="more sim_city arguments of the policy runs (the teacher's stay as planned), "

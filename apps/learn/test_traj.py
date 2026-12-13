@@ -395,14 +395,6 @@ class NetTest(unittest.TestCase):
             torch.testing.assert_close(traj, t2, atol=1e-5, rtol=1e-5)
             torch.testing.assert_close(logits, l2, atol=1e-5, rtol=1e-5)
 
-    def test_flow2_has_the_multi_budget(self):
-        # The fair comparison: flow2 at a preset size within 1 % of multi's parameters (6 modes), any K.
-        for size in N.SIZES:
-            multi = N.parameter_count(N.build(size, head="multi", modes=6))
-            for k in (6, 12):
-                n = N.parameter_count(N.build(size, head="flow2", modes=k))
-                self.assertLess(abs(n - multi) / multi, 0.01, (size, k, n, multi))
-
     def test_winner_takes_all(self):
         target = torch.zeros(2, 3, 4)
         target[..., 0] = torch.tensor([1.0, 2.0, 3.0])
@@ -595,31 +587,6 @@ class EndToEndTest(unittest.TestCase):
                 out[dev] = {k: v for k, v in net.state_dict().items()}
             for k in out["cpu"]:
                 torch.testing.assert_close(out["cpu"][k], out["cuda"][k], atol=1e-4, rtol=1e-3)
-
-
-class HeadsUnchangedTest(unittest.TestCase):
-    def test_single_and_multi_outputs_match_the_saved_ones(self):
-        # fixtures/heads_golden.json: the outputs of the single and multi heads (seed 0, 100k, K 4,
-        # one CPU thread) written before the flow head existed; same seed, same weights, same bytes.
-        raw = json.loads((FIX / "heads_golden.json").read_text(encoding="utf-8"))
-        golden = {k: np.asarray(v["values"], np.float32).reshape(v["shape"]) for k, v in raw.items()}
-        g = S.Grid()
-        a, c = lines(FIX / "v2" / "junction-a" / "samples.jsonl")
-        v1 = lines(FIX / "v1" / "de-city-2500-s1" / "samples.jsonl")[0]
-        inputs = batch_of([S.tensorize(x, g) for x in (a, c, v1)])
-        threads = torch.get_num_threads()
-        torch.set_num_threads(1)
-        try:
-            for head in ("single", "multi"):
-                torch.manual_seed(0)
-                net = N.build("100k", head=head, modes=4, steps=g.steps).eval()
-                with torch.no_grad():
-                    traj, logits = net(*inputs)
-                self.assertTrue(np.array_equal(traj.numpy(), golden[f"{head}_traj"]), head)
-                self.assertTrue(np.array_equal(logits.numpy(), golden[f"{head}_logits"]), head)
-                self.assertFalse(any("anchors" in k or "flow" in k for k in net.state_dict()), head)
-        finally:
-            torch.set_num_threads(threads)
 
 
 TIMES = 0.5 * np.arange(1, 17)

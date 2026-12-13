@@ -14,16 +14,6 @@ yaw) and reads one line back: {"traj": [[dt, x, y, yaw, v], ...]} in the scene's
                                                    the most likely mode, or with the candidate scorer
                                                    (traj/scorer.py) the cheapest candidate; auto: the
                                                    scorer for the flow heads (flow, flow2) only
-  traj_policy.py dagger --seed <n> (--model <model.pt> | --shift)   on-policy data (README "DAgger 자료"):
-                                                   turns of the network (or of the route line moved
-                                                   sideways, --shift) and of the stack ({"stack": true}),
-                                                   seeded lengths --drive-s and --stack-s; --handover
-                                                   offset=<m>,heading=<rad>,decel=<m/s2>,gap_s=<s>: the
-                                                   stack takes over as soon as the truck is that far off
-                                                   the route line, its heading that far off the line's, a
-                                                   stop in force needs that deceleration, or a lead on
-                                                   the route is within that time gap (each optional);
-                                                   --seed-offset k: another draw of the turns
   traj_policy.py mppi [--device cuda|cpu] [--samples n] [--log <file.jsonl.gz>] [--set name=value,...]
                                                    apps/learn/mppi/planner.py's road MPPI: its trajectory, its
                                                    controls, the chosen branch ("branch": "lane/go") and its
@@ -310,104 +300,6 @@ class Mppi:
         self.log = gzip.open(args.log, "wt", encoding="utf-8", newline="\n")
 
 
-def ego_offset(scene):
-    """The drive axle's signed offset from the route line (left +)."""
-    p = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
-    if len(p) < 2:
-        return 0.0
-    i = min(int(np.argmin(np.hypot(p[:, 0], p[:, 1]))), len(p) - 2)
-    a, ab = p[i], p[i + 1] - p[i]
-    n = float(np.hypot(*ab))
-    return 0.0 if n < 1e-9 else float(ab[0] * -a[1] - ab[1] * -a[0]) / n
-
-
-class Shift:
-    """The route line at the speed now, moved sideways to a seeded target offset (DART-style
-    perturbation): from the offset now to the target within RAMP_S."""
-    RAMP_S = 2.0
-
-    def __init__(self, rng, offset_m):
-        self.target = float(rng.choice([-1, 1]) * rng.uniform(*offset_m))
-
-    def __call__(self, scene):
-        pts, s = route_line(scene)
-        v = float((scene.get("ego") or {}).get("v", 0.0))
-        start = ego_offset(scene)
-        rows, d = [], 0.0
-        for k in range(1, int(round(HORIZON_S / STEP_S)) + 1):
-            d += v * STEP_S
-            x, y, h = along(pts, s, d)
-            off = start + min(1.0, k * STEP_S / self.RAMP_S) * (self.target - start)
-            rows.append([round(k * STEP_S, 3), round(x - off * math.sin(h), 3), round(y + off * math.cos(h), 3), round(h, 4), round(v, 3)])
-        return {"traj": rows}
-
-
-def route_heading(scene):
-    """The route line's heading at the point nearest the drive axle (ego frame: 0 along the truck)."""
-    p = np.asarray(scene.get("route") or [], dtype=np.float64).reshape(-1, 2)
-    if len(p) < 2:
-        return 0.0
-    i = min(int(np.argmin(np.hypot(p[:, 0], p[:, 1]))), len(p) - 2)
-    return math.atan2(p[i + 1, 1] - p[i, 1], p[i + 1, 0] - p[i, 0])
-
-
-STOP_MARGIN_M = RuleStop.MARGIN_M
-LEAD_BODY_M = 7.5          # base_link to the truck's front (5.2) plus half a car (2.3)
-
-
-def off_course(scene, limits, lead_on_route=None):
-    """The first of the --handover limits the scene passes (offset, heading, decel, gap_s), or None."""
-    ego = scene.get("ego") or {}
-    v = float(ego.get("v", 0.0))
-    if "offset" in limits and abs(ego_offset(scene)) > limits["offset"]:
-        return "offset"
-    if "heading" in limits and abs(route_heading(scene)) > limits["heading"]:
-        return "heading"
-    stop = scene.get("stop") or {}
-    reason, dist = int(stop.get("reason", 0)), float(stop.get("distance_m", -1.0))
-    if "decel" in limits and reason and dist >= 0 and v * v / (2 * max(0.5, dist - STOP_MARGIN_M)) > limits["decel"]:
-        return "decel"
-    if "gap_s" in limits and lead_on_route is not None and v > 0.5:
-        gap = lead_on_route(scene.get("route") or [], scene.get("objects") or [])
-        if gap - LEAD_BODY_M < 2.0 + limits["gap_s"] * v:
-            return "gap"
-    return None
-
-
-class Dagger:
-    """Turns of a driver (the network, or Shift) and of the stack, the driver first. Each turn's length
-    is drawn from drive_s or stack_s (seconds, uniform, whole scenes of STEP_S); a driver's turn ends
-    early when the scene passes one of the handover limits (off_course)."""
-
-    def __init__(self, seed, model=None, shift=False, drive_s=(1.0, 6.0), stack_s=(9.0, 12.0), offset_m=(0.3, 1.5), handover=None,
-                 score="auto"):
-        self.rng = np.random.default_rng(seed)
-        self.net = Net(model, score) if model else None
-        self.shift, self.offset_m = shift, offset_m
-        self.drive_s, self.stack_s = drive_s, stack_s
-        self.stack, self.left, self.driver = True, 0, None
-        self.handover = handover or {}
-        self.lead = self.net.S.lead_on_route if self.net else None
-        self.ends = collections.Counter()
-
-    def __call__(self, scene):
-        if not self.stack and self.left > 0 and self.handover:
-            why = off_course(scene, self.handover, self.lead)
-            if why:
-                self.ends[why] += 1
-                self.left = 0
-            elif self.left == 1:
-                self.ends["time"] += 1
-        if self.left <= 0:
-            self.stack = not self.stack
-            span = self.stack_s if self.stack else self.drive_s
-            self.left = max(1, int(round(self.rng.uniform(*span) / STEP_S)))
-            if not self.stack:
-                self.driver = Shift(self.rng, self.offset_m) if self.shift else self.net
-        self.left -= 1
-        return {"stack": True} if self.stack else self.driver(scene)
-
-
 def serve_mppi(args):
     """One Windows pipe per episode. Only the owning batch supplies paths, via stdin."""
     from contextlib import redirect_stderr
@@ -446,16 +338,6 @@ def main(argv=None):
     n = sub.add_parser("net")
     n.add_argument("--model", required=True)
     n.add_argument("--score", default="auto", choices=["auto", "on", "off"])
-    g = sub.add_parser("dagger")
-    g.add_argument("--seed", type=int, required=True)
-    g.add_argument("--model", default=None)
-    g.add_argument("--shift", action="store_true")
-    g.add_argument("--drive-s", default="1,6")
-    g.add_argument("--stack-s", default="9,12")
-    g.add_argument("--offset-m", default="0.3,1.5")
-    g.add_argument("--handover", default="", help="offset=<m>,heading=<rad>,decel=<m/s2>,gap_s=<s> (each optional)")
-    g.add_argument("--seed-offset", type=int, default=0)
-    g.add_argument("--score", default="auto", choices=["auto", "on", "off"])
     mp = sub.add_parser("mppi")
     mp.add_argument("--device", default="cuda")
     mp.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
@@ -469,8 +351,6 @@ def main(argv=None):
         q.add_argument("--dump", default=None)
         q.add_argument("--dump-level", type=int, choices=range(10), default=9, help="gzip level for the scene dump")
     args = p.parse_args(argv)
-    if args.cmd == "dagger" and not (args.model or args.shift):
-        raise SystemExit("dagger: --model or --shift")
     if args.cmd == "mppi" and args.serve:
         return serve_mppi(args)
     return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START)
@@ -486,13 +366,7 @@ def make_policy(args):
         return RouteCV()
     if args.cmd == "rule_stop":
         return RuleStop(args.ignore_lights)
-    if args.cmd == "net":
-        return Net(args.model, args.score)
-    drive_s, stack_s, offset = (tuple(map(float, text.split(","))) for text in
-                                (args.drive_s, args.stack_s, args.offset_m))
-    handover = {k: float(v) for k, v in (kv.split("=") for kv in filter(None, args.handover.split(",")))}
-    return Dagger(args.seed + 1000003 * args.seed_offset, args.model, args.shift,
-                  drive_s, stack_s, offset, handover, args.score)
+    return Net(args.model, args.score)
 
 
 def run_policy(policy, args, scenes, send, start):
@@ -529,8 +403,6 @@ def run_policy(policy, args, scenes, send, start):
     if dump:
         dump.close()
     TIMES["dump"] += time.perf_counter() - t_end
-    if isinstance(policy, Dagger) and policy.handover:
-        print(f"handovers: {dict(policy.ends)}", file=sys.stderr, flush=True)
     if isinstance(policy, Mppi):
         print("mppi: " + json.dumps(policy.summary(), sort_keys=True), file=sys.stderr, flush=True)
     print("policy timing: " + json.dumps({**{k: round(v, 4) for k, v in TIMES.items()}, **COUNTS}, sort_keys=True), file=sys.stderr, flush=True)
