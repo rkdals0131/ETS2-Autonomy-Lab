@@ -52,9 +52,9 @@ float64 trailer_y_m
 float64 trailer_z_m
 float64 trailer_yaw_rad
 # The parking check point: the chain's last trailer at its local (0, 0, parking_reference_local_z_m)
-# (SCS local +z points backwards). The game accepts the trailer when this point is within 1.2 m of
-# the selected spot horizontally and the last trailer's nose within 10 degrees of the spot's yaw
-# (research/job_target/README.md 3, inferred). NaN unknown.
+# (SCS local +z points backwards). The selected spot must be less than 1.2 m away horizontally.
+# All trailers must point within 10 degrees of its yaw (research/job_target/README.md).
+# This message gives the last trailer's heading only. NaN unknown.
 float64 parking_reference_local_z_m
 float64 parking_reference_x_m
 float64 parking_reference_y_m
