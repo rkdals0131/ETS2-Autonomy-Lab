@@ -30,12 +30,47 @@ import torch.nn.functional as F
 from torch import nn
 
 from bev import agents as AG
-from bev.world_model import CrossAttnLayer
 from traj.nets import Subgraph
 
 EDGE_F = 5
 EDGE_SCALE_M = 50.0
 OUT_SCALE = (10.0, 5.0)
+
+
+class CrossAttnLayer(nn.Module):
+    """Cross-attention + FFN; the ONNX export gets explicit MatMul/Softmax (deterministic, any opset)."""
+
+    def __init__(self, d_model, heads=4):
+        super().__init__()
+        assert d_model % heads == 0
+        self.heads = heads
+        self.d_head = d_model // heads
+        self.n_q = nn.LayerNorm(d_model)
+        self.n_kv = nn.LayerNorm(d_model)
+        self.wq = nn.Linear(d_model, d_model)
+        self.wk = nn.Linear(d_model, d_model)
+        self.wv = nn.Linear(d_model, d_model)
+        self.wo = nn.Linear(d_model, d_model)
+        self.n_ff = nn.LayerNorm(d_model)
+        self.ff = nn.Sequential(nn.Linear(d_model, d_model * 2), nn.GELU(), nn.Linear(d_model * 2, d_model))
+
+    def forward(self, q, kv, kv_mask=None):
+        b, nq, d = q.shape
+        nk = kv.shape[1]
+        qh = self.wq(self.n_q(q)).view(b, nq, self.heads, self.d_head).transpose(1, 2)
+        kvn = self.n_kv(kv)
+        kh = self.wk(kvn).view(b, nk, self.heads, self.d_head).transpose(1, 2)
+        vh = self.wv(kvn).view(b, nk, self.heads, self.d_head).transpose(1, 2)
+        bias = None if kv_mask is None else (~kv_mask[:, None, None, :]).to(qh.dtype) * (-1e9)
+        if torch.onnx.is_in_onnx_export():
+            scores = torch.matmul(qh, kh.transpose(-2, -1)) * (self.d_head ** -0.5)
+            attn = torch.softmax(scores if bias is None else scores + bias, dim=-1)
+            out = torch.matmul(attn, vh)
+        else:
+            out = F.scaled_dot_product_attention(qh, kh, vh, attn_mask=bias)
+        out = out.transpose(1, 2).contiguous().view(b, nq, d)
+        x = q + self.wo(out)
+        return x + self.ff(self.n_ff(x))
 
 
 def rel_edges(tgt, src):
@@ -200,4 +235,3 @@ def parameter_count(net):
 
 def from_arch(arch):
     return AgentForecaster(**arch)
-

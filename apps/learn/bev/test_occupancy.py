@@ -1,5 +1,4 @@
-"""Hand-computed checks of the future occupancy measures and the two reference predictors; the
-forecaster's shapes and its weights' names.
+"""Hand-computed checks of future occupancy and reference predictors.
 
 Cell (i, j) has its centre at (-40 + 0.5 (i + 0.5), -40 + 0.5 (j + 0.5)); a box edge at x = a
 covers the rows whose centre is >= a, so x in [a, b] is i from ceil(2 a + 79.5) to floor(2 b + 79.5)
@@ -9,38 +8,14 @@ import math
 import unittest
 
 import numpy as np
-import torch
 
-from bev import cache
 from bev import grid as G
 from bev import occupancy as O
-from bev.train_world import collate, mirror, sparse_record, to_device
-from bev.world_model import HybridBevWorldPlanner, OccupancyForecaster, cv_prior
 
 
 def cells(rows, cols):
     out = np.zeros((G.ROWS, G.COLS), bool)
     out[rows[0]:rows[1] + 1, cols[0]:cols[1] + 1] = True
-    return out
-
-
-def cv_prior_cell_by_cell(grid, steps=G.FUTURE_STEPS, step_s=G.FUTURE_STEP_S):
-    """The first cv_prior: the occupied cells listed, then each one moved (the reference)."""
-    b_, _, rows, cols = grid.shape
-    out = torch.zeros(b_, steps, 2, rows, cols, dtype=grid.dtype)
-    b, i, j = (grid[:, 8:12].amax(1) > 0.5).nonzero(as_tuple=True)
-    heavy = grid[:, 9:11].amax(1)[b, i, j] > 0.5
-    vx = grid[b, 12, i, j].float() * G.SPEED_SCALE
-    vy = grid[b, 13, i, j].float() * G.SPEED_SCALE
-    t = step_s * torch.arange(1, steps + 1, dtype=torch.float32)[:, None]
-    ni = torch.floor((G.X_MIN + G.CELL * (i.float() + 0.5) + vx * t - G.X_MIN) / G.CELL).long()
-    nj = torch.floor((G.Y_MIN + G.CELL * (j.float() + 0.5) + vy * t - G.Y_MIN) / G.CELL).long()
-    k = torch.arange(steps)[:, None].expand_as(ni)
-    bb = b[None].expand_as(ni)
-    ok = (ni >= 0) & (ni < rows) & (nj >= 0) & (nj < cols)
-    out[bb[ok], k[ok], 0, ni[ok], nj[ok]] = 1.0
-    ok &= heavy[None]
-    out[bb[ok], k[ok], 1, ni[ok], nj[ok]] = 1.0
     return out
 
 
@@ -129,85 +104,3 @@ class PredictorTest(unittest.TestCase):
         # Braking at 2 m/s^2 from 10 m/s: stops after 25 m at 5 s. 2 s: 16 m; 6 s: 25 m.
         hyps = O.line_hypotheses(O._rows({"objects": [car(0, 0, 0, 10.0, a=-2.0)]}), [], times)
         self.assertEqual([[round(p[0], 6) for p in h[1]] for h in hyps], [[20.0, 60.0], [16.0, 25.0]])
-
-
-class ForecasterTest(unittest.TestCase):
-    def test_cv_prior_moves_each_box_by_its_velocity_channel(self):
-        grid = torch.zeros(1, len(G.CHANNELS), G.ROWS, G.COLS)
-        grid[0, 8, 96:104, 78:82] = 1.0     # a car at (10, 0), 4 x 2 m, 10 m/s along x
-        grid[0, 12, 96:104, 78:82] = 10.0 / G.SPEED_SCALE
-        grid[0, 10, 40:44, 120:136] = 1.0   # a trailer at x -19..-18, y 20..28, 2 m/s along -y
-        grid[0, 13, 40:44, 120:136] = -2.0 / G.SPEED_SCALE
-        p = cv_prior(grid)
-        self.assertEqual(tuple(p.shape), (1, G.FUTURE_STEPS, 2, G.ROWS, G.COLS))
-        # 1 s: the car 10 m on (rows 116..123), the trailer 2 m to the right (cols 116..131).
-        want = cells((116, 123), (78, 81)) | cells((40, 43), (116, 131))
-        self.assertTrue(np.array_equal(p[0, O.horizon_index(1.0), 0].numpy() > 0.5, want))
-        self.assertTrue(np.array_equal(p[0, O.horizon_index(1.0), 1].numpy() > 0.5, cells((40, 43), (116, 131))))
-        # 0.5 s: the trailer 1 m (2 columns); 6 s: the car 60 m on, rows 216..223.
-        self.assertTrue(np.array_equal(p[0, 0, 1].numpy() > 0.5, cells((40, 43), (118, 133))))
-        self.assertTrue(np.array_equal(p[0, O.horizon_index(6.0), 0, :, 78:82].numpy().nonzero()[0][[0, -1]], [216, 223]))
-
-    def test_cv_prior_equals_moving_the_occupied_cells_one_by_one(self):
-        g = torch.Generator().manual_seed(3)
-        grid = torch.zeros(3, len(G.CHANNELS), G.ROWS, G.COLS)
-        grid[:, 8:12] = (torch.rand(3, 4, G.ROWS, G.COLS, generator=g) < 0.01).float()
-        grid[:, 12:14] = (torch.rand(3, 2, G.ROWS, G.COLS, generator=g) - 0.5) * 6     # up to 60 m/s: many leave the grid
-        grid[2] = 0.0
-        want = cv_prior_cell_by_cell(grid)
-        self.assertGreater(int(want[:, :, 1].sum()), 1000)
-        self.assertTrue(torch.equal(cv_prior(grid), want))
-
-    def test_the_training_batch_decodes_to_the_cache_reader_arrays(self):
-        rng = np.random.default_rng(4)
-        recs = []
-        for _ in range(2):
-            inputs = (rng.random((len(G.CHANNELS), G.ROWS, G.COLS)) < 0.02).astype(np.float32)
-            for occ, vx in cache.OBJECT_FRAMES:
-                inputs[vx:vx + 2] = rng.normal(0, 1, (2, G.ROWS, G.COLS)).astype(np.float16) * inputs[occ:occ + 4].any(0)
-            target = np.zeros((G.FUTURE_STEPS, 4, G.ROWS, G.COLS), np.float32)
-            target[:, :2] = rng.random((G.FUTURE_STEPS, 2, G.ROWS, G.COLS)) < 0.01
-            target[:, 2:] = rng.normal(0, 1, (G.FUTURE_STEPS, 2, G.ROWS, G.COLS)).astype(np.float16) * target[:, :1]
-            known = (rng.random((G.FUTURE_STEPS, G.ROWS, G.COLS)) < 0.9).astype(np.float32)
-            recs.append(cache.pack(inputs, target, known))
-        x, target, known, _ = to_device(collate([(*sparse_record(b), (0, k)) for k, b in enumerate(recs)]), torch.device("cpu"))
-        for r, blob in enumerate(recs):
-            want = cache.unpack(blob)
-            self.assertTrue(np.array_equal(x[r].numpy(), want[0]))
-            self.assertTrue(np.array_equal(target[r].numpy(), want[1]))
-            self.assertTrue(np.array_equal(known[r].numpy(), want[2]))
-
-    def test_mirror_puts_a_left_box_moving_left_on_the_right_moving_right(self):
-        x = torch.zeros(2, len(G.CHANNELS), G.ROWS, G.COLS)
-        target = torch.zeros(2, G.FUTURE_STEPS, 4, G.ROWS, G.COLS)
-        known = torch.ones(2, G.FUTURE_STEPS, G.ROWS, G.COLS)
-        # y 4..6 m is columns 88..91; mirrored, y -6..-4 is columns 68..71.
-        x[:, 8, 100:108, 88:92] = 1.0
-        x[:, 13, 100:108, 88:92] = 0.1
-        target[:, 0, 0, 100:108, 88:92] = 1.0
-        target[:, 0, 3, 100:108, 88:92] = 0.1
-        known[:, 0, 0, 0] = 0.0
-        mx, mt, mk = mirror(x, target, known, torch.tensor([True, False]))
-        self.assertTrue(torch.equal(mx[1], x[1]) and torch.equal(mt[1], target[1]))
-        self.assertEqual(mx[0, 8].nonzero()[:, 1].unique().tolist(), [68, 69, 70, 71])
-        self.assertTrue(torch.all(mx[0, 13, 100:108, 68:72] == -0.1))
-        self.assertTrue(torch.all(mt[0, 0, 3, 100:108, 68:72] == -0.1))
-        self.assertEqual(float(mk[0, 0, 0, G.COLS - 1]), 0.0)
-
-    def test_shapes_and_the_encoder_loads_into_the_planner(self):
-        torch.manual_seed(0)
-        model = OccupancyForecaster(d_model=32, mixer_layers=2, heads=4, c_full=8).eval()
-        with torch.no_grad():
-            occ, vel = model(torch.zeros(2, len(G.CHANNELS), G.ROWS, G.COLS))
-        self.assertEqual(tuple(occ.shape), (2, G.FUTURE_STEPS, 2, G.ROWS, G.COLS))
-        self.assertEqual(tuple(vel.shape), (2, G.FUTURE_STEPS, 2, G.ROWS, G.COLS))
-        planner = HybridBevWorldPlanner(d_model=32)
-        shared = {k: v for k, v in model.state_dict().items() if k.startswith("encoder_a.")}
-        missing, unexpected = planner.load_state_dict(shared, strict=False)
-        self.assertEqual(unexpected, [])
-        self.assertFalse(any(k.startswith("encoder_a.") for k in missing))
-        self.assertTrue(torch.equal(planner.encoder_a.s2[0].conv.weight, model.encoder_a.s2[0].conv.weight))
-
-
-if __name__ == "__main__":
-    unittest.main()

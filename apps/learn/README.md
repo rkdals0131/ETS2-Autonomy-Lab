@@ -26,6 +26,12 @@ $py = '.venv-cuda/Scripts/python.exe'
 
 `bev.bag_scene`은 `bag/*.mcap`에서 [장면](../../docs/learning/42_trajectory_yard_sample_contracts.md)을 추출한다. 위 13일 자료는 회귀 전용이다. `traj.vehicle_response`는 실제 명령과 자차 응답을, `traj.response`는 선행차 관측이 뒤차 예측에 미치는 영향을 본다. `traj.scene`과 `traj.scorer`에서 현재 관측과 사후 채점용 미래를 구분한다.
 
+### 차량별 예측과 점유 평가
+
+`bev.train_agents`는 과거 자차·객체와 차로 토큰에서 차량별 미래 궤적과 확률을 낸다. 평가 때만 그 결과를 격자로 옮긴다. `bev.cache <주행 폴더>`로 정답 격자를 만들고 `bev.train_agents tensorize` → `train --val <검증 주행> --run <폴더>` → `baselines` → `eval` → `report` 순서로 실행한다. 공통으로 `--root`에 주행 폴더들의 상위 경로, `--tensors`에 해당 자료의 전용 폴더를 지정한다. `train` 이후에는 같은 `--run`을 사용한다. 기준선은 등속, 차로를 따른 외삽, 현재 점유 유지다. 검증 주행은 모델 선택에 쓰므로 일반화 평가에서 분리한다.
+
+이 PC에서 `runs/bev/agents/k6r/best.pt`와 대응하는 동적 배치 파일은 `onnx-parity/k6r.onnx`다. 상위의 `k6r.onnx`는 배치 1 전용이다. 이 예측 모델에는 자차가 선택할 미래 행동이 들어가지 않는다. 0.5 m 점유 격자를 직접 예측하던 모델과 재현 방법은 `8c7553e`에 남겨 뒀다.
+
 ## 같은 상태에서 행동 결과 수집과 추론
 
 [시뮬레이터 DLL](../sim/README.md)을 빌드한 뒤 게임을 끄고 실행한다. 아래는 새 폴더에서 짧게 동작을 확인하는 예다. 성능을 주장하기 위한 표본 크기가 아니다.

@@ -2,13 +2,14 @@
 
     .venv-cuda/Scripts/python -m bev.train_agents tensorize [--jobs 6]
     .venv-cuda/Scripts/python -m bev.train_agents train --run runs/bev/agents/k6 [--epochs 40] [--resume]
-    .venv-cuda/Scripts/python -m bev.train_agents eval --run runs/bev/agents/k6 --baselines runs/bev/wm/a_cv/eval
+    .venv-cuda/Scripts/python -m bev.train_agents baselines --run runs/bev/agents/k6
+    .venv-cuda/Scripts/python -m bev.train_agents eval --run runs/bev/agents/k6
     .venv-cuda/Scripts/python -m bev.train_agents report --run runs/bev/agents/k6
     .venv-cuda/Scripts/python -m bev.train_agents export --run runs/bev/agents/k6 [--out onnx]
 
 tensorize  every recording's samples.jsonl with objects_future -> <tensors>/<recording>.npz (CPU, may
            run beside the game); the `line` predictor's per-agent minimum ADE / FDE is computed here
-train      whole recordings held out (--val, the occupancy runs' split); config.json, train.log,
+train      whole recordings held out (--val); config.json, train.log,
            metrics.jsonl, last.pt, best.pt (best validation --select: loss, min_ade or min_fde). The
            loss settings (--w-cls, --cls-temp, --label-smoothing, --moving-weight, --moving-m; see
            bev/agent_net.py) apply to the validation loss too. The game comes first: the run does not
@@ -17,12 +18,12 @@ train      whole recordings held out (--val, the occupancy runs' split); config.
 eval       on the held-out recordings: per-agent minADE_K / minFDE_K / miss rate (FDE > 2 m) of the
            model, of its most probable mode, of constant velocity and of `line`; then the K
            trajectories rasterised (bev/agents.rasterize_modes) onto the C10 target grid and counted
-           like bev.eval_world (IoU, new IoU, corridor occupied / missed / false) for every
+           on the same cells as the baselines (IoU, new IoU, corridor occupied / missed / false) for every
            threshold in THRESHOLDS. The raster threshold of each future step comes from --calib
            training samples (pick_thresholds, --threshold-rule): new_iou (default) takes each step's
            best new IoU, iou each step's best IoU, mean_iou one threshold for every step (the best
            mean IoU over the report horizons). The baselines' counts, situation tags and corridor
-           come from bev.eval_world's <baselines>/<recording>.baselines.npz, so the cells and
+           come from <baselines>/<recording>.baselines.npz, so the cells and
            samples are the same. --calib-only redoes only <run>/<eval-dir>/threshold.json.
 report     <run>/<eval-dir>/report.json and report.md, the model counted at each step's threshold;
            go = the model's corridor miss rate is below `line`'s and its new IoU above `line`'s at
@@ -34,6 +35,7 @@ import argparse
 import json
 import math
 import multiprocessing
+import os
 import pathlib
 import sys
 import time
@@ -44,7 +46,10 @@ from bev import agents as AG
 from bev import cache
 from bev import grid as G
 from bev import occupancy as O
-from bev.eval_world import BASELINES, COUNTS, _below_normal, _iou
+from mppi.gpu_guard import game_running
+
+BASELINES = ("constant_velocity", "line", "current")
+COUNTS = ("inter", "union", "corr_occ", "corr_miss", "corr_false", "new_inter", "new_union")
 
 HERE = pathlib.Path(__file__).resolve().parent
 GAME_ROOT = HERE.parent / "runs" / "bev" / "game"
@@ -57,6 +62,17 @@ CHUNK_LINES = 400
 YIELD_EXIT = 3
 FLOAT16 = ("m_pts", "m_attr")
 
+
+def _below_normal():
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+
+
+def lr_at(step, total, base, warmup):
+    if step < warmup:
+        return base * (step + 1) / warmup
+    return base * 0.5 * (1 + math.cos(math.pi * min(1.0, (step - warmup) / max(1, total - warmup))))
 
 # ---- tensorize ------------------------------------------------------------------------------------
 def _tensorize_job(args):
@@ -211,7 +227,6 @@ def validate(net, data, device, amp_dtype, settings, batch=64):
 def train(args):
     import torch
     from bev.agent_net import INPUTS, AgentForecaster, parameter_count
-    from bev.train_world import AMP_DTYPES, game_running, lr_at, set_tf32
     from devices import describe, pick
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=True)
@@ -229,9 +244,12 @@ def train(args):
     device = pick(args.device, log)
     if device.type == "cpu":
         torch.set_num_threads(args.threads)
-    amp_dtype = AMP_DTYPES[args.amp_dtype] if device.type == "cuda" and not args.no_amp else None
+    amp_dtype = None
     if device.type == "cuda":
-        set_tf32(not args.no_tf32)
+        torch.backends.cuda.matmul.allow_tf32 = not args.no_tf32
+        torch.backends.cudnn.allow_tf32 = not args.no_tf32
+        if not args.no_amp:
+            amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}[args.amp_dtype]
     torch.manual_seed(args.seed)
     val_names = [v for v in args.val.split(",") if v]
     names = sorted(p.stem for p in pathlib.Path(args.tensors).glob("*.npz"))
@@ -410,14 +428,64 @@ def at_thresholds(every, idx):
     return np.moveaxis(every[np.asarray(idx), :, :, s], 0, -1)
 
 
+def _iou(c, steps, at=0):
+    return [float(c[..., at, k].sum() / max(1, c[..., at + 1, k].sum())) for k in steps]
+
+
 _readers = {}
+
+
+def _scene(folder, k):
+    if folder not in _readers:
+        _readers[folder] = cache.Reader(folder)
+    return _readers[folder][k]
+
+
+def _baseline_job(args):
+    folder, k, line = args
+    inputs, target, known = _scene(folder, k)
+    if target is None:
+        return k, None
+    sample = json.loads(line)
+    corridor = O.corridor_mask(sample)
+    fresh = (known > 0.5) & ~O.occupied_now(inputs)
+    tags = O.situations(sample, inputs)
+    out = {"tags": np.array([s in tags for s in O.SITUATIONS]), "corridor": np.packbits(corridor)}
+    for name in BASELINES:
+        pred = O.PREDICTORS[name](sample)[:, 0]
+        out[name] = threshold_counts(pred, target[:, 0], known, fresh, corridor, (0.5,))[0]
+    return k, out
+
+
+def baselines(run, root, out_dir, jobs):
+    cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in cfg["val_names"]:
+        dst = out_dir / f"{name}.baselines.npz"
+        if dst.exists():
+            print(f"{name}: baselines exist", flush=True)
+            continue
+        folder = str(pathlib.Path(root) / name)
+        t0 = time.time()
+        with open(pathlib.Path(folder) / "samples.jsonl", encoding="utf-8") as f:
+            lines = f.readlines()
+        res = {}
+        with multiprocessing.Pool(max(1, jobs), initializer=_below_normal) as pool:
+            for k, r in pool.imap_unordered(_baseline_job, [(folder, k, line) for k, line in enumerate(lines)], chunksize=8):
+                if r is not None:
+                    res[k] = r
+        ks = np.array(sorted(res))
+        arrays = {"index": ks, "tags": np.stack([res[k]["tags"] for k in ks]),
+                  "corridor": np.stack([res[k]["corridor"] for k in ks])}
+        for b in BASELINES:
+            arrays[b] = np.stack([res[k][b] for k in ks])
+        np.savez_compressed(dst, **arrays)
+        print(f"{name}: {len(ks)} samples, baselines in {time.time() - t0:.0f} s", flush=True)
 
 
 def _count_job(args):
     folder, k, traj, prob, pose, box, valid, corridor_bits = args
-    if folder not in _readers:
-        _readers[folder] = cache.Reader(folder)
-    inputs, target, known = _readers[folder][k]
+    inputs, target, known = _scene(folder, k)
     p = AG.rasterize_modes(traj, prob, pose, box, valid)
     fresh = (known > 0.5) & ~O.occupied_now(inputs)
     corridor = None
@@ -440,7 +508,6 @@ def raster_counts(root, names, data, traj, prob, jobs, corridor=None):
 
 def eval_stage(args):
     import torch
-    from bev.train_world import AMP_DTYPES, game_running
     from devices import describe, pick
     run = pathlib.Path(args.run)
     out_dir = run / args.eval_dir
@@ -452,7 +519,7 @@ def eval_stage(args):
     device = pick(name)
     if device.type == "cpu":
         torch.set_num_threads(args.threads)
-    amp_dtype = AMP_DTYPES["bf16"] if device.type == "cuda" else None
+    amp_dtype = torch.bfloat16 if device.type == "cuda" else None
     net, state = load_model(run / args.checkpoint, device)
     cfg = state["config"]
     steps = [O.horizon_index(h) for h in O.HORIZONS_S]
@@ -477,7 +544,7 @@ def eval_stage(args):
     if args.calib_only:
         return
     for d, vname in enumerate(cfg["val_names"]):
-        base = np.load(pathlib.Path(args.baselines) / f"{vname}.baselines.npz")
+        base = np.load(args.baselines / f"{vname}.baselines.npz")
         data = load_tensors(cfg["tensors"], [vname])
         pos = {int(k): i for i, k in enumerate(data["index"])}
         keep = np.array([i for i, k in enumerate(base["index"]) if int(k) in pos])[::max(1, args.every)]
@@ -508,7 +575,7 @@ def report(args):
         methods[b] = []
     tags, every, datas, trajs, probs = [], [], [], [], []
     for vname in cfg["val_names"]:
-        base = np.load(pathlib.Path(args.baselines) / f"{vname}.baselines.npz")
+        base = np.load(args.baselines / f"{vname}.baselines.npz")
         mod = np.load(out_dir / f"{vname}.agents.npz")
         rows = mod["base_rows"]
         methods["model"].append(at_thresholds(mod["every"], ti))
@@ -586,7 +653,7 @@ def report(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stage", choices=("tensorize", "train", "eval", "report", "export"))
+    ap.add_argument("stage", choices=("tensorize", "train", "baselines", "eval", "report", "export"))
     ap.add_argument("--run")
     ap.add_argument("--root", default=str(GAME_ROOT), help="folders with samples.jsonl and bev_cache")
     ap.add_argument("--tensors", default=str(TENSORS))
@@ -625,8 +692,7 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
     ap.add_argument("--checkpoint", default="best.pt")
-    ap.add_argument("--baselines", default=str(HERE.parent / "runs" / "bev" / "wm" / "a_cv" / "eval"),
-                    help="folder with bev.eval_world's <recording>.baselines.npz")
+    ap.add_argument("--baselines", type=pathlib.Path, help="recording baselines, defaults to <run>/<eval-dir>")
     ap.add_argument("--calib", type=int, default=600)
     ap.add_argument("--threshold-rule", default="new_iou", choices=THRESHOLD_RULES)
     ap.add_argument("--calib-only", action="store_true", help="eval: only <eval-dir>/threshold.json")
@@ -655,7 +721,11 @@ def main(argv=None):
                                          agents_onnx.TOL_PROB if args.tol_prob is None else args.tol_prob,
                                          calls=args.latency_calls)
         return code
-    if args.stage == "eval":
+    if args.baselines is None:
+        args.baselines = pathlib.Path(args.run) / args.eval_dir
+    if args.stage == "baselines":
+        baselines(pathlib.Path(args.run), args.root, args.baselines, args.jobs)
+    elif args.stage == "eval":
         eval_stage(args)
     else:
         report(args)
