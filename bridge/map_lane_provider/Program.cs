@@ -1787,7 +1787,15 @@ sealed class LaneWalker
             var routePaths = paths.Where(p => p.exit == routeExit).Concat(fallback).ToList();
             foreach (int c in inputs)
                 if (c != start && !routePaths.Any(p => p.start == c)) routePaths.AddRange(LaneGraph.RouteFallback(view, c, kIn, routeExit));
-            var lanesOk = routePaths.Select(p => node is null ? 0 : Rank(Left(Lane.Flat(view.Point(p.start, 0)), entryPoint, heading), entryOffsets)).Distinct().Order().ToArray();
+            var directPaths = node is null ? routePaths : LaneGraph.DirectRoutePaths(world, view, kIn, routeExit, routePaths);
+            bool needsCircuit = false;
+            if (directPaths.Count != routePaths.Count && onRoute.Count > 0)
+            {
+                var directOptions = onRoute.Where(o => directPaths.Any(p => p.curves.SequenceEqual(o.path.curves))).ToList();
+                needsCircuit = directOptions.Count == 0;
+                if (!needsCircuit) onRoute = directOptions;
+            }
+            var lanesOk = directPaths.Select(p => node is null ? 0 : Rank(Left(Lane.Flat(view.Point(p.start, 0)), entryPoint, heading), entryOffsets)).Distinct().Order().ToArray();
             var routeOffsets = RouteAhead.ExitOffsets(view, routePaths, routeExit);
             ahead.Reset();
             bool exitLoaded = world.Map.Nodes.TryGetValue(prefab.Nodes[routeIndex].Uid, out var routeExitNode);
@@ -1802,7 +1810,7 @@ sealed class LaneWalker
                 exitLanes.Values.Any(x => Math.Abs(x.rank - exitLanes[curves[^1]].rank) == 1 && x.reach >= farthest);
             var reach = onRoute.Select(o => Reach(o.path.curves)).ToList();
             // Per entry curve reaching the route's exit, the farthest any of its paths gets.
-            var startReach = routePaths.GroupBy(p => p.start).ToDictionary(g => g.Key, g => g.Max(p => Reach(p.curves)));
+            var startReach = directPaths.GroupBy(p => p.start).ToDictionary(g => g.Key, g => g.Max(p => Reach(p.curves)));
             // Items ahead in sectors not loaded yet: load them once for this prefab and do it again.
             if (ahead.Missing.Count > 0 && aheadLoaded != prefab.Uid)
             {
@@ -1812,7 +1820,16 @@ sealed class LaneWalker
             int farthest = startReach.Values.DefaultIfEmpty(RouteAhead.Clear).Max();
             var lanesAhead = node is null ? [] : startReach.Where(x => x.Value == farthest).Select(x => Rank(Left(Lane.Flat(view.Point(x.Key, 0)), entryPoint, heading), entryOffsets)).Distinct().Order().ToArray();
             string Blocker(int r) => ahead.Blockers.TryGetValue(r, out var b) ? $"prefab {b.Prefab:x} {b.Along:F0} m on" : "a later prefab";
-            if (onRoute.Count > 0)
+            if (needsCircuit)
+            {
+                // Keep a connected path if the truck enters on this lane, and tell the planner
+                // where it could still move over to take the first connection to the GPS exit.
+                best = onRoute[0];rule = "route";++RouteTaken;
+                note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead, entryRank)
+                    {Leave = Parting(best.path.curves, directPaths.Select(p => p.curves).ToList()), Reason = "route_circuit"};
+                steered = $"lane rank {entryRank} has to circle the prefab to take exit {routeExit}, lanes [{string.Join(',', lanesAhead)}] do not";
+            }
+            else if (onRoute.Count > 0)
             {
                 if (best.exit.k != routeExit) note = new("route_turn", prefab.Uid, routeNode, lanesOk, entryRank);
                 best = onRoute[0];rule = "route";++RouteTaken;
@@ -1841,7 +1858,7 @@ sealed class LaneWalker
                 Console.Error.WriteLine($"prefab {prefab.Model} {prefab.Uid:x}: path inside the prefab misses the route's exit {routeExit}: entry lanes [{string.Join(',', inside.ok)}] reach it, lane {inside.lane}");
             }
             else note = new("route_lane_mismatch", prefab.Uid, routeNode, lanesAhead.Length > 0 ? lanesAhead : lanesOk, entryRank)
-                {Leave = node is null ? null : Parting(best.path.curves, routePaths.Select(p => p.curves).ToList())};
+                {Leave = node is null ? null : Parting(best.path.curves, directPaths.Select(p => p.curves).ToList())};
             // Every path of this lane closed to the player while an open path of another entry lane, one lane away, takes the
             // route on: this lane ends at the entry and merges into that one, instead of running to the wall.
             if (onRoute.Count == 0 && node is not null && open.Count == 0)

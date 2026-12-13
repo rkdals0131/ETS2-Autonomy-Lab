@@ -27,9 +27,8 @@ sealed class RouteAhead(World world)
     Map? map;
     readonly Dictionary<(ulong prefab, ulong entry, ulong exit), Crossing?> crossings = new();
     readonly Dictionary<(ulong node, ulong from, int rank, long x, long y), int> memo = new();
-    // A route prefab entered at a node: its entry curves, the paths from them to every other node
-    // (the walker's), those reaching any exit, the route's exit (descriptor index and map node) and
-    // the left offsets of the curves leaving there (the walker's exit rank).
+    // A route prefab entered at a node: its entry curves, their paths to the route's exit, entry curves
+    // reaching any exit, the route's exit (descriptor index and map node) and the offsets of the curves leaving there.
     sealed record Crossing(PrefabView View, int[] Inputs, List<(int start, List<int> curves, int exit, float length)> Paths, HashSet<int> Reachable,
         int RouteExit, ulong ExitNode, Dictionary<int, double> Offsets);
 
@@ -99,7 +98,7 @@ sealed class RouteAhead(World world)
         var ranked = c.Inputs.OrderBy(x => Vector2.Distance(Lane.Flat(view.Point(x, 0)), p)).ToList();
         int start = ranked.Where(c.Reachable.Contains).DefaultIfEmpty(ranked[0]).First();
         if (Vector2.Distance(Lane.Flat(view.Point(start, 0)), p) > Lane.MergeLimit || Lane.Turn(heading, view.Direction(start, 0)) > Lane.JoinTurnLimit) return Clear;
-        var onRoute = c.Paths.Where(x => x.start == start && x.exit == c.RouteExit).ToList();
+        var onRoute = c.Paths.Where(x => x.start == start).ToList();
         if (onRoute.Count == 0)
         {
             Blockers.TryAdd(prefabs, (prefab.Uid, travelled));
@@ -130,7 +129,13 @@ sealed class RouteAhead(World world)
             // goes back to the entry node, or along small-vehicle-only curves.
             foreach (int start in inputs)
                 if (!paths.Any(x => x.start == start && x.exit == routeExit)) paths.AddRange(LaneGraph.RouteFallback(view, start, kIn, routeExit));
-            if (paths.Count > 0) c = new(view, inputs, paths, paths.Select(x => x.start).ToHashSet(), routeExit, routeNode, ExitOffsets(view, paths, routeExit));
+            if (paths.Count > 0)
+            {
+                var reachable = paths.Select(x => x.start).ToHashSet();
+                var routePaths = paths.Where(x => x.exit == routeExit).ToList();
+                routePaths = LaneGraph.DirectRoutePaths(world, view, kIn, routeExit, routePaths);
+                c = new(view, inputs, routePaths, reachable, routeExit, routeNode, ExitOffsets(view, routePaths, routeExit));
+            }
         }
         return crossings[key] = c;
     }

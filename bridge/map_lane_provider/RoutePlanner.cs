@@ -404,7 +404,7 @@ sealed class RouteGuide
     {
         // route_lane_mismatch: metres from the prefab's entry along the lane to where it parts from the route's lanes.
         public double? Leave {get; init;}
-        // route_lane_mismatch for a toll plaza's booths rather than the route: "toll_booth" (LaneWalker.Usable).
+        // Optional route_lane_mismatch detail: "toll_booth" for usable booths, "route_circuit" for an extra lap to the exit.
         public string? Reason {get; init;}
     }
     readonly string file;

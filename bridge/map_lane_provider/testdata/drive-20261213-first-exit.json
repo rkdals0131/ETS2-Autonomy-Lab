@@ -1,0 +1,42 @@
+{
+  "about": "2026-12-13 01:41 drive (bridge/recordings/20261213-014145-c8320b7b). The GPS selects the first exit. The right entry lane reaches it on the first pass (53.46 m), the left entry lane after another circuit (170.89 m).",
+  "routes": {
+    "first_exit": {
+      "source": "game",
+      "revision": 1,
+      "items": [
+        {"kind": "prefab", "uid": "54ce1589d88f00a5", "entry_node": "54ce158bde8f43e5", "exit_node": "54ce158a3a8f43e3"},
+        {"kind": "prefab", "uid": "54ce15854b0f0d8b", "entry_node": "54ce1588840f3f60", "exit_node": "54ce158bd28f3f5f"},
+        {"kind": "prefab", "uid": "54ce1584ca8f0d9f", "entry_node": "54ce1588020f3f78", "exit_node": "54ce158b1a8f3f7a"}
+      ]
+    }
+  },
+  "lanes": [
+    {
+      "name": "The original right lane takes the first exit",
+      "route": "first_exit",
+      "from": [-4433.024507, 13838.115185, 8.7740053, -2.3682334, "02:09:46"],
+      "prefab": "54ce15854b0f0d8b",
+      "exit": "54ce158bd28f3f5f"
+    },
+    {
+      "name": "The left lane still has a connected path if the truck has entered it",
+      "route": "first_exit",
+      "from": [-4541.1872454, 13727.036809, 8.4582014, -2.375373, "02:10:10"],
+      "prefab": "54ce15854b0f0d8b",
+      "exit": "54ce158bd28f3f5f"
+    }
+  ],
+  "mismatch": [
+    {
+      "name": "Taking the exit before an extra circuit requires the right entry lane",
+      "route": "first_exit",
+      "from": [-4474.1211053, 13791.9419487, 8.3987715, -2.3762374, "02:10:01"],
+      "prefab": "54ce15854b0f0d8b",
+      "lane": 0,
+      "lanes_ok": [1],
+      "leave_m": 32.7,
+      "within_m": 1.0
+    }
+  ]
+}

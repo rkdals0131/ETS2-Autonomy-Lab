@@ -243,6 +243,50 @@ sealed class LaneGraph(World world, bool routed)
         if (paths.Count == 0) paths = Paths(view, [start], kIn, ExitOf(view, small: true), uturn: routeExit == kIn, small: true).Where(p => p.exit == routeExit).ToList();
         return paths.OrderBy(p => p.curves.Count(c => !view.Valid(c))).ToList();
     }
+    // Some spiral roundabouts connect two entry lanes to the same exit, but one reaches it only
+    // after another circuit. Unwrap the direction along each path between the common node headings
+    // to distinguish the circuits from ordinary differences in length between parallel lanes.
+    public static List<(int start, List<int> curves, int exit, float length)> DirectRoutePaths(World world, PrefabView view, int entry, int exit,
+        List<(int start, List<int> curves, int exit, float length)> paths)
+    {
+        if (paths.Count < 2 || entry == exit) return paths;
+        var incoming = -Lane.Flat(view.Rotate(view.D.Nodes[entry].Direction));
+        var outgoing = Lane.Flat(view.Rotate(view.D.Nodes[exit].Direction));
+        static double Angle(Vector2 a, Vector2 b) => Math.Atan2(a.X * b.Y - a.Y * b.X, Vector2.Dot(a, b));
+        double net = Angle(incoming, outgoing);
+        int Circuit(List<int> curves)
+        {
+            var heading = incoming;
+            double rotation = 0;
+            foreach (int c in curves)
+            {
+                var a = view.Direction(c, 0);
+                var middle = view.Direction(c, .5f);
+                var b = view.Direction(c, 1);
+                rotation += Angle(heading, a) + Angle(a, middle) + Angle(middle, b);
+                heading = b;
+            }
+            return (int)Math.Round((rotation + Angle(heading, outgoing) - net) / Math.Tau);
+        }
+        double Turning(int circuit) => Math.Abs(net + circuit * Math.Tau);
+        var candidates = paths.Select(p => (Path: p, Circuit: Circuit(p.curves))).ToList();
+        if (candidates.All(p => p.Circuit == candidates[0].Circuit)) return paths;
+        bool TruckPath(List<int> curves)
+        {
+            if (curves.Any(c => LaneWalker.TruckBarred(view.D.NavCurves[c].TrafficRule.ToString()))) return false;
+            var line = PlayerLimiters.PathLine(view, curves);
+            line.AddRange(PlayerLimiters.After(world, view.Prefab, view, exit, line[^1], view.Direction(curves[^1], 1)));
+            return world.Limiters.FirstCrossing(line) is null;
+        }
+        foreach (var shortest in candidates.OrderBy(p => p.Path.length))
+        {
+            if (!TruckPath(shortest.Path.curves)) continue;
+            bool AddsCircuit(int circuit, float length) => length > shortest.Path.length && Turning(circuit) > Turning(shortest.Circuit);
+            if (!candidates.Any(p => AddsCircuit(p.Circuit, p.Path.length))) return paths;
+            return candidates.Where(p => !AddsCircuit(p.Circuit, p.Path.length) && TruckPath(p.Path.curves)).Select(p => p.Path).ToList();
+        }
+        return paths;
+    }
     int[] Inputs(PrefabView view, int k) => view.D.Nodes[k].InputLines.Where(view.Valid).Distinct().ToArray();
 
     public void Build(List<Spine> spine)

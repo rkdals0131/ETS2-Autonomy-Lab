@@ -19,7 +19,10 @@ static class FollowCheck
     public static int SelfTest(Dictionary<string, string> options, string game)
     {
         string testdata = Path.Combine(Environment.CurrentDirectory, "bridge", "map_lane_provider", "testdata");
-        string[] fixtures = options.TryGetValue("--fixture", out var one) ? [one] : [Path.Combine(testdata, "drive-20261207.json"), Path.Combine(testdata, "drive-20261207-0308.json"), Path.Combine(testdata, "drive-20261207-2135.json"), Path.Combine(testdata, "drive-20261210-0236.json")];
+        string[] fixtures = options.TryGetValue("--fixture", out var one) ? [one] : [
+            Path.Combine(testdata, "drive-20261207.json"), Path.Combine(testdata, "drive-20261207-0308.json"),
+            Path.Combine(testdata, "drive-20261207-2135.json"), Path.Combine(testdata, "drive-20261210-0236.json"),
+            Path.Combine(testdata, "drive-20261213-first-exit.json")];
         int failures = 0, checks = 0;
         void Check(bool ok, string what)
         {
