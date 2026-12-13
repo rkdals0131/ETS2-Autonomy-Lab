@@ -74,6 +74,8 @@ $plans = @(Get-ChildItem ../../bridge/recordings -Directory | Where-Object Name 
 
 ## 통합 모델 v1
 
+기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
+
 `apps/learn`에서 실행한다. 입력은 10 Hz로 저장된 MPPI 직접 제어 주행의 `policy_scenes.jsonl.gz`와 뒤차 반응 가중치다. 아래는 이 PC의 17개 주행을 사용한 예다. 이후 추가된 폴더가 있으면 기존 `runs/integrated-v1/fit/best.pt`의 `train`과 `val` 목록으로 원본을 고른다. 다른 실험은 매번 새 폴더에 쓴다.
 
 ```powershell
