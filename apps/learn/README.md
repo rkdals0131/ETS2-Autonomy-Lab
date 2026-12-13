@@ -193,6 +193,27 @@ foreach ($set in 'branch-fit-data','branch-emergency-fit') {
 & $py -m traj.branch_value --data "$d/branch-replan-reg"
 ```
 
+### 학습 순서 비교
+
+같은 무교통 데이터와 초기값에서 학습 순서만 바꾼다. 위의 `signal-road-data`와 `signal-dagger1-visits`가 필요하다. 결과는 새 경로에 저장한다. `--order`를 생략하면 기존의 매 epoch 독립 셔플을 유지한다.
+
+```powershell
+$d = 'runs/integrated-v2'
+$held = 's42-drive2-exit-142000__mppi'
+foreach ($seed in 0,1,2) {
+  foreach ($order in 'mixed','road-first') {
+    $out = "$d/order-$order-$seed"
+    & $py -m traj.v2_train --empty-road --rank-feasible --data "$d/signal-road-data" --visits "$d/signal-dagger1-visits" --batch 106 --epochs 15 --val $held --seed $seed --order $order --out $out
+    & $py -m traj.v2_eval --fixed-search --model "$out/last.pt" "$d/signal-road-data/$held.npz"
+    & $py -m traj.v2_eval --empty-road --model "$out/last.pt" "$d/road-teachers/$held"
+  }
+}
+```
+
+두 조건 모두 훈련 행을 15번씩 복제한 인덱스 전체를 섞는다. `road-first`는 신호·교차로·충돌 구역 토큰이 없는 행을 훈련 집합 크기만큼 앞당긴다. 해당 행이 부족하면 있는 만큼만 옮긴다. 앵커와 정규화는 처음부터 훈련 집합 전체에서 구한다. 매 epoch의 학습 횟수와 학습률은 두 조건이 같다. 검증 손실 최저점 `best.pt`와 별도로 동일한 횟수 학습한 `last.pt`를 비교한다.
+
+폐루프는 `order-{mixed,road-first}-closed/plan.json`에 `signal-fit-fresh`의 모델 경로만 시드 0의 `last.pt`로 바꿔 각각 `closed_loop.py run --resident-mppi --jobs 2`로 실행했다. 여기서 상주 프로세스는 v2 추론을 담당한다. [측정 결과](../../docs/learning/56_interactive_policy.md#무교통-학습-순서-비교).
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
