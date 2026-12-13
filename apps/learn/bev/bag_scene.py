@@ -43,16 +43,16 @@ import bisect
 import datetime
 import json
 import math
-import multiprocessing
 import os
 import pathlib
 import subprocess
-import sys
 import time
 
 import numpy as np
 from mcap.reader import make_reader
 from mcap_ros2.decoder import DecoderFactory
+
+from bev import run_recordings
 
 CONVERTER_VERSION = 5
 HERE = pathlib.Path(__file__).resolve().parent
@@ -303,7 +303,10 @@ class Bag:
 
     def __init__(self, path):
         self.path = pathlib.Path(path)
-        self.file = sorted((self.path / "bag").glob("*.mcap"))[0]
+        files = list((self.path / "bag").glob("*.mcap"))
+        if len(files) != 1:
+            raise ValueError(f"expected one MCAP in {self.path / 'bag'}, found {len(files)}")
+        self.file = files[0]
         self.counts = {}
         self.factory = DecoderFactory()
         self.decoders = {}
@@ -1157,7 +1160,7 @@ def convert(recording, out_root, force=False):
     recording = pathlib.Path(recording)
     out = pathlib.Path(out_root) / recording.name
     meta_path = out / "samples.meta.json"
-    if meta_path.exists() and not force:
+    if not force and meta_path.is_file() and (out / "samples.jsonl").is_file():
         try:
             if json.loads(meta_path.read_text(encoding="utf-8")).get("converter_version") == CONVERTER_VERSION:
                 return f"{recording.name}: up to date"
@@ -1199,30 +1202,16 @@ def convert(recording, out_root, force=False):
     return f"{recording.name}: {n} samples, {size / 1e6:.1f} MB, {time.time() - t_wall:.0f} s"
 
 
-def _job(args):
-    try:
-        return convert(*args)
-    except Exception as error:  # noqa: BLE001
-        import traceback
-        return f"{pathlib.Path(args[0]).name}: FAILED {error!r}\n{traceback.format_exc()}"
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("recordings", nargs="+", help="recording folders (each with bag/*.mcap)")
+    ap.add_argument("recordings", nargs="+", help="recording folders (each with one bag/*.mcap)")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
     jobs = [(r, args.out, args.force) for r in args.recordings]
-    if args.jobs <= 1 or len(jobs) == 1:
-        for j in jobs:
-            print(_job(j), flush=True)
-        return
-    with multiprocessing.Pool(min(args.jobs, len(jobs))) as pool:
-        for line in pool.imap_unordered(_job, jobs):
-            print(line, flush=True)
+    return run_recordings(convert, jobs, args.jobs)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

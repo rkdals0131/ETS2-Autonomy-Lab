@@ -16,7 +16,6 @@ read(folder, k) returns (inputs [28, 320, 160], target [12, 4, 320, 160] or None
 """
 import argparse
 import json
-import multiprocessing
 import os
 import pathlib
 import struct as binary
@@ -25,7 +24,7 @@ import zlib
 
 import numpy as np
 
-from bev import grid as G
+from bev import grid as G, run_recordings
 
 VELOCITY = (12, 13, 18, 19, 24, 25)
 BINARY = tuple(c for c in range(len(G.CHANNELS)) if c not in VELOCITY)
@@ -88,7 +87,7 @@ def build(folder, force=False):
     out = folder / "bev_cache"
     stamp = {"samples_bytes": src.stat().st_size, "bev_version": G.BEV_VERSION}
     info = out / "cache.json"
-    if info.exists() and not force:
+    if not force and info.is_file() and (out / "grids.bin").is_file() and (out / "offsets.npy").is_file():
         old = json.loads(info.read_text(encoding="utf-8"))
         if all(old.get(k) == v for k, v in stamp.items()):
             return f"{folder.name}: up to date"
@@ -132,13 +131,6 @@ class Reader:
         return unpack(self.file.read(int(self.offsets[k + 1] - self.offsets[k])))
 
 
-def _job(args):
-    try:
-        return build(*args)
-    except Exception as error:  # noqa: BLE001
-        return f"{pathlib.Path(args[0]).name}: FAILED {error!r}"
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+", help="folders with samples.jsonl")
@@ -146,10 +138,8 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
     jobs = [(f, args.force) for f in args.folders]
-    with multiprocessing.Pool(max(1, min(args.jobs, len(jobs)))) as pool:
-        for line in pool.imap_unordered(_job, jobs):
-            print(line, flush=True)
+    return run_recordings(build, jobs, args.jobs)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
