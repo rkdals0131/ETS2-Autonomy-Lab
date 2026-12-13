@@ -10,6 +10,8 @@ Time base: the relay's header stamps (paused simulation time). Topics stamped ot
 files, the planner's) get the simulation time of the latest /clock received before them. A sample
 is taken at every 0.5 s of simulation time where a traffic message lies within 0.05 s, the ego pose
 covers [t - 1, t + 8] s without a jump, and the sample's own time is the stamp of that traffic message.
+SDK states share the traffic frame's stamp regardless of ROS publish order. Asynchronous inputs
+also have to arrive by the traffic message. Only targets interpolate across future frames.
 
 Sources, per field (the share of samples that have each one is the meta's "coverage"):
   ego              pose (base_link), vehicle state, wheels (steerable wheels' mean angle), assist
@@ -36,7 +38,7 @@ Sources, per field (the share of samples that have each one is the meta's "cover
   semaphores       ground truth semaphores within 150 m
   scene_lines      /ets2/map/scene lines inside the widened grid
   static           the yard library (C8 rule by position) when the truck is within a yard's bbox + 20 m
-Extra per sample: stamp_s (simulation time), pose (world x, y, yaw of base_link), log_time / clock (local wall-clock time through /clock).
+Extra per sample: stamp_s (simulation time), pose (world x, y, yaw of base_link), log_time / clock (traffic receipt time in the bag).
 """
 import argparse
 import bisect
@@ -54,7 +56,7 @@ from mcap_ros2.decoder import DecoderFactory
 
 from bev import run_recordings
 
-CONVERTER_VERSION = 5
+CONVERTER_VERSION = 7
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 DEFAULT_OUT = HERE.parent / "runs" / "bev" / "game"
@@ -96,20 +98,18 @@ T_SENSORS = "/ets2/sensors/config"
 T_WHEELS = "/ets2/wheels/state"
 T_ASSIST = "/ets2/drive/assist"
 T_POWERTRAIN = "/ets2/vehicle/powertrain"
-T_JOB = "/ets2/game/job"
 T_JOB_TARGET = "/ets2/game/job_target"
 T_STOP = "/ets2/planning/stop"
 T_BEHAVIOR = "/ets2/planning/behavior"
 T_PDEBUG = "/ets2/planning/debug"
-T_TURN = "/ets2/planning/turn_signal"
 T_MAIN, T_LEFT, T_RIGHT = "/ets2/map/lane_file/main", "/ets2/map/lane_file/left", "/ets2/map/lane_file/right"
 T_ROUTE, T_SCENE = "/ets2/map/route", "/ets2/map/scene"
 LANE_TOPICS = {T_MAIN: 0, T_LEFT: -1, T_RIGHT: 1}
-GRID_TOPICS = (T_TRAFFIC, T_SEMAPHORES, T_WHEELS, T_ASSIST, T_POWERTRAIN)
-LATEST_TOPICS = (T_STOP, T_BEHAVIOR, T_PDEBUG, T_JOB_TARGET, T_CONFIG, T_JOB, T_SENSORS)
+FRAME_TOPICS = (T_SEMAPHORES, T_WHEELS, T_POWERTRAIN)
+LATEST_TOPICS = (T_STOP, T_BEHAVIOR, T_PDEBUG, T_JOB_TARGET, T_CONFIG, T_SENSORS, T_ASSIST, *FRAME_TOPICS)
 JSON_TOPICS = (T_MAIN, T_LEFT, T_RIGHT, T_ROUTE, T_SCENE)
 
-STOP_KINDS = {"traffic_light": 1, "barrier": 2, "destination": 3, "yield": 4, "stop_sign": 5}
+STOP_KINDS = {"traffic_light": 1, "barrier": 2, "destination": 3, "yield": 4, "stop_sign": 5, "obstacle": 6}
 FSM_NAMES = {"Signal": "signal", "WaitGap": "wait_gap", "Execute": "execute"}
 
 
@@ -319,12 +319,11 @@ class Bag:
         return self.decoders[topic](data)
 
     def read(self):
-        pose, vehicle, trailers, clock = [], [], [], []
-        grid = {t: {} for t in GRID_TOPICS}
+        pose, vehicle, trailers = [], [], []
+        grid = {}
         latest = {t: [] for t in LATEST_TOPICS}
         json_msgs = {t: [] for t in JSON_TOPICS}
         clock_sim = None
-        self.first_log = None
         with open(self.file, "rb") as fh:
             reader = make_reader(fh)
             summary = reader.get_summary()
@@ -337,14 +336,13 @@ class Bag:
                 log = msg.log_time / 1e9
                 if topic == T_CLOCK:
                     clock_sim = int.from_bytes(data[4:8], "little", signed=True) + int.from_bytes(data[8:12], "little") * 1e-9
-                    clock.append((log, clock_sim))
                 elif topic == T_POSE:
                     m = self.decode(schema, channel, data)
                     p = m.pose
-                    pose.append((header_stamp(data), p.position.x, p.position.y, yaw_of(p.orientation), log))
+                    pose.append((header_stamp(data), p.position.x, p.position.y, yaw_of(p.orientation)))
                 elif topic == T_VEHICLE:
                     m = self.decode(schema, channel, data)
-                    vehicle.append((header_stamp(data), m.speed_mps, m.acceleration_base_mps2[0], m.angular_velocity_base_radps[2], float(m.paused)))
+                    vehicle.append((header_stamp(data), m.speed_mps, m.acceleration_base_mps2[0], m.angular_velocity_base_radps[2]))
                 elif topic == T_TRAILERS:
                     m = self.decode(schema, channel, data)
                     row = [header_stamp(data), 0.0, math.nan, math.nan, math.nan, math.nan]
@@ -355,57 +353,57 @@ class Bag:
                             elif tr.index == 1:
                                 row[5] = tr.yaw_rad
                     trailers.append(row)
-                elif topic in grid:
+                elif topic == T_TRAFFIC:
                     stamp = header_stamp(data)
                     g = round(stamp / GRID_S)
                     err = abs(stamp - g * GRID_S)
-                    best = grid[topic].get(g)
-                    if best is None or err < best[0]:
-                        grid[topic][g] = (err, stamp, schema, channel, data)
+                    if err <= SNAP_TOL_S and (g not in grid or err < grid[g][0]):
+                        grid[g] = (err, stamp, log, schema, channel, data)
                 elif topic in latest or topic in json_msgs:
                     sim = clock_sim
+                    if topic in FRAME_TOPICS:
+                        sim = header_stamp(data)
+                        # Frames can only be used within one tolerance before a traffic stamp,
+                        # itself at most one tolerance either side of the regular grid.
+                        offset = sim - round(sim / GRID_S) * GRID_S
+                        if not -2 * SNAP_TOL_S <= offset <= SNAP_TOL_S or (latest[topic] and latest[topic][-1][0] == sim):
+                            continue
+                    elif topic == T_ASSIST:
+                        sim = header_stamp(data)
                     if topic in latest:
                         latest[topic].append((sim, log, schema, channel, data))
                     else:
                         json_msgs[topic].append((sim, log, data))
-        self.pose = np.asarray(pose, float).reshape(-1, 5)
-        order = np.argsort(self.pose[:, 0], kind="stable")
-        # np.interp reads entire columns. Store them contiguously once, instead of making a
-        # recording-sized copy for each pose and speed along each future trajectory.
-        self.pose = np.asfortranarray(self.pose[order])
+        self.pose = frame_series(pose, 4)
         self.pose[:, 3] = np.unwrap(self.pose[:, 3])
-        self.vehicle = np.asarray(vehicle, float).reshape(-1, 5)
-        self.vehicle = np.asfortranarray(self.vehicle[np.argsort(self.vehicle[:, 0], kind="stable")])
-        self.trailers = np.asarray(trailers, float).reshape(-1, 6)
-        self.trailers = np.asfortranarray(self.trailers[np.argsort(self.trailers[:, 0], kind="stable")])
-        self.clock = np.asfortranarray(np.asarray(clock, float).reshape(-1, 2))
+        self.vehicle = frame_series(vehicle, 4)
+        self.trailers = frame_series(trailers, 6)
         self.grid = grid
+        self.received = {stamp: log for _, stamp, log, *_ in grid.values()}
         fill = self.pose[0, 0] if len(self.pose) else 0.0
         for topic, rows in latest.items():
             latest[topic] = [((s if s is not None else fill),) + tuple(r) for s, *r in rows]
+            if topic in FRAME_TOPICS or topic == T_ASSIST:
+                latest[topic].sort(key=lambda r: r[0])
         for topic, rows in json_msgs.items():
             json_msgs[topic] = [((s if s is not None else fill),) + tuple(r) for s, *r in rows]
         self.latest = latest
         self.json = json_msgs
 
-    def snapshot(self, topic, t, tol=SNAP_TOL_S):
-        """The decoded message of a grid topic nearest to grid time t (within tol), and its stamp."""
-        hit = self.grid[topic].get(round(t / GRID_S))
-        if hit is None or abs(hit[1] - t) > tol:
+    def traffic_frame(self, g):
+        hit = self.grid.get(g)
+        if hit is None:
             return None, None
-        err, stamp, schema, channel, data = hit
-        if not isinstance(data, (bytes, bytearray, memoryview)):
-            return data, stamp
-        m = self.decode(schema, channel, data)
-        self.grid[topic][round(t / GRID_S)] = (err, stamp, schema, channel, m)
-        return m, stamp
+        _, stamp, _, schema, channel, data = hit
+        return self.decode(schema, channel, data), stamp
 
-    def local_clock(self, sim):
-        """Local wall-clock time of a simulation time (through /clock)."""
-        if len(self.clock) == 0:
-            return None
-        log = float(np.interp(sim, self.clock[:, 1], self.clock[:, 0]))
-        return log
+
+def frame_series(rows, width):
+    # During a pause the relay repeats the last game stamp with unavailable trailer
+    # poses. The first sample at each stamp belongs to the moving game clock.
+    values = np.asarray(rows, float).reshape(-1, width)
+    _, first = np.unique(values[:, 0], return_index=True)
+    return np.asfortranarray(values[first])
 
 
 class Latest:
@@ -413,11 +411,16 @@ class Latest:
 
     def __init__(self, bag, topic, decode=True):
         self.bag, self.rows, self.decode = bag, bag.latest.get(topic, []), decode
+        self.same_frame = topic in FRAME_TOPICS
         self.times = [r[0] for r in self.rows]
         self.cache = {}
 
     def at(self, t, stale=None):
-        k = bisect.bisect_right(self.times, t + 1e-6) - 1
+        k = bisect.bisect_right(self.times, t) - 1
+        if not self.same_frame:
+            cutoff = self.bag.received.get(t, math.inf)
+            while k >= 0 and self.rows[k][1] > cutoff:
+                k -= 1
         if k < 0 or (stale is not None and t - self.times[k] > stale):
             return None
         if k not in self.cache:
@@ -434,8 +437,8 @@ class JsonStream:
         self.k = 0
         self.current = None
 
-    def advance(self, t, on_version=None):
-        while self.k < len(self.rows) and self.rows[self.k][0] <= t + 1e-6:
+    def advance(self, t, received, on_version=None):
+        while self.k < len(self.rows) and self.rows[self.k][0] <= t and self.rows[self.k][1] <= received:
             d = json.loads(cdr_string(self.rows[self.k][2]))
             self.current = d.get("content") if d.get("exists") else None
             if on_version is not None:
@@ -566,6 +569,11 @@ def double_trailer(trailers, c, hitch):
                             rear_m=7.00615+q, half_width_m=1.25))
 
 
+def observed(rows, t):
+    k = np.searchsorted(rows[:, 0], t, side="right") - 1
+    return rows[k] if k >= 0 else None
+
+
 class Converter:
     def __init__(self, bag, yards):
         self.bag, self.yards = bag, yards
@@ -580,24 +588,32 @@ class Converter:
         self.pdebug = Latest(b, T_PDEBUG, decode=False)
         self.job_target = Latest(b, T_JOB_TARGET)
         self.config = Latest(b, T_CONFIG)
-        sensors = Latest(b, T_SENSORS, decode=False).at(math.inf)
+        self.sensors = Latest(b, T_SENSORS, decode=False)
+        self.assist = Latest(b, T_ASSIST)
+        self.power = Latest(b, T_POWERTRAIN)
+        self.wheels = Latest(b, T_WHEELS)
+        self.semaphores = Latest(b, T_SEMAPHORES)
+        self.sensor_config = None
         self.steerable = [0, 1]
-        if sensors:
-            try:
-                wheels = json.loads(sensors)["vehicle"]["wheels"]
-                self.steerable = [w["index"] for w in wheels if w.get("steerable")]
-            except (ValueError, KeyError, TypeError):
-                pass
         self.tracks = Tracks()
         self.front, self.rear = TRUCK_FRONT_M, TRUCK_REAR_M
         self.snaps = {}
         self.stats = {"skipped_no_traffic": 0, "skipped_pose": 0, "missing_future_snapshots": 0, "objects": 0,
                       "objects_by_kind": {}}
         self.coverage = {}
-        self.has = {k: b.counts.get(k, 0) > 0 for k in (T_STOP, T_PDEBUG, T_BEHAVIOR, T_MAIN, T_SCENE, T_ROUTE, T_ASSIST,
-                                                        T_TRAILERS, T_CONFIG, T_JOB_TARGET, T_WHEELS, T_POWERTRAIN, T_SEMAPHORES)}
 
-    # Interpolated ego state.
+    def steerable_wheels(self, t):
+        config = self.sensors.at(t)
+        if config != self.sensor_config:
+            self.sensor_config = config
+            try:
+                wheels = json.loads(config)["vehicle"]["wheels"]
+                self.steerable = [w["index"] for w in wheels if w.get("steerable")]
+            except (ValueError, KeyError, TypeError):
+                self.steerable = [0, 1]
+        return self.steerable
+
+    # Interpolation is for future labels, including trailer articulation between recorded frames.
     def ego_at(self, t):
         p = self.bag.pose
         x = float(np.interp(t, p[:, 0], p[:, 1]))
@@ -611,14 +627,19 @@ class Converter:
             return math.nan, math.nan, math.nan
         return tuple(float(np.interp(t, v[:, 0], v[:, k])) for k in (1, 2, 3))
 
-    def trailer_at(self, t, second=False):
+    def trailer_at(self, t, second=False, *, future=False):
+        col = 5 if second else 2
+        if not future:
+            row = observed(self.bag.trailers, t)
+            if row is None or t - row[0] > 0.2 or row[1] < 0.5 or not math.isfinite(row[col]):
+                return None
+            return float(row[col])
         tr = self.bag.trailers
         if not len(tr):
             return None
         k = int(np.clip(np.searchsorted(tr[:, 0], t), 0, len(tr) - 1))
         if k > 0 and abs(tr[k - 1, 0] - t) < abs(tr[k, 0] - t):
             k -= 1
-        col = 5 if second else 2
         if abs(tr[k, 0] - t) > 0.2 or tr[k, 1] < 0.5 or not math.isfinite(tr[k, col]):
             return None
         lo = max(0, k - 1)
@@ -645,7 +666,7 @@ class Converter:
     def traffic(self, g):
         if g in self.snaps:
             return self.snaps[g]
-        m, stamp = self.bag.snapshot(T_TRAFFIC, g * GRID_S)
+        m, stamp = self.bag.traffic_frame(g)
         snap = None
         if m is not None and m.available:
             a = traffic_arrays(m)
@@ -686,17 +707,17 @@ class Converter:
         self.t0 = t_first
         n = 0
         for g in range(g0, g1 + 1):
-            t_grid = g * GRID_S
             self.prefetch(g + int(round(OBJ_FUTURE_S / GRID_S)))
-            for topic, stream in self.lane_streams.items():
-                stream.advance(t_grid, self.on_lane_version(LANE_TOPICS[topic]))
-            route_file = self.route_stream.advance(t_grid)
-            scene = self.scene_stream.advance(t_grid)
             snap = self.traffic(g)
             if snap is None:
                 self.stats["skipped_no_traffic"] += 1
                 continue
             t = snap["stamp"]
+            received = b.received[t]
+            for topic, stream in self.lane_streams.items():
+                stream.advance(t, received, self.on_lane_version(LANE_TOPICS[topic]))
+            route_file = self.route_stream.advance(t, received)
+            scene = self.scene_stream.advance(t, received)
             if not self.pose_ok(t - PAST_S - 0.1, t + FUTURE_S + 0.05):
                 self.stats["skipped_pose"] += 1
                 continue
@@ -709,16 +730,17 @@ class Converter:
 
     def sample(self, g, t, snap, route_file, scene):
         b = self.bag
-        ex, ey, eyaw = self.ego_at(t)
+        ex, ey, eyaw = observed(b.pose, t)[1:4]
         F = Frame(ex, ey, eyaw)
-        v, a, yaw_rate = self.vehicle_at(t)
-        assist, _ = b.snapshot(T_ASSIST, g * GRID_S, tol=STATE_STALE_S / 2) if self.has[T_ASSIST] else (None, None)
-        power, _ = b.snapshot(T_POWERTRAIN, g * GRID_S) if self.has[T_POWERTRAIN] else (None, None)
-        wheels, _ = b.snapshot(T_WHEELS, g * GRID_S) if self.has[T_WHEELS] else (None, None)
+        vehicle = observed(b.vehicle, t)
+        v, a, yaw_rate = vehicle[1:4] if vehicle is not None else (math.nan,) * 3
+        assist = self.assist.at(t, stale=STATE_STALE_S / 2)
+        power = self.power.at(t, stale=SNAP_TOL_S)
+        wheels = self.wheels.at(t, stale=SNAP_TOL_S)
         if fnum(getattr(assist, "truck_front_m", math.nan), 0.0) > 0 and fnum(getattr(assist, "truck_rear_m", math.nan), 0.0) < 0:
             self.front, self.rear = float(assist.truck_front_m), -float(assist.truck_rear_m)
         front, rear = self.front, self.rear
-        log = b.local_clock(t)
+        log = b.received[t]
         d = {"v": 3, "t": r2(t - self.t0), "stamp_s": r2(t, 0.001), "pose": [r2(ex), r2(ey), r2(wrap(eyaw), 0.0001)],
              "log_time": r2(log, 0.001),
              "clock": datetime.datetime.fromtimestamp(log).strftime("%H:%M:%S.%f")[:-4] if log else None}
@@ -729,7 +751,7 @@ class Converter:
         steer = math.nan
         if wheels is not None:
             idx = list(wheels.index)
-            angles = [wheels.steering_angle_rad[idx.index(k)] for k in self.steerable if k in idx]
+            angles = [wheels.steering_angle_rad[idx.index(k)] for k in self.steerable_wheels(t) if k in idx]
             if angles:
                 steer = float(np.mean(angles))
         lever = 0
@@ -737,7 +759,7 @@ class Converter:
             lever = -1 if power.turn_signal_left and not power.turn_signal_right else 1 if power.turn_signal_right and not power.turn_signal_left else 0
         limit = fnum(getattr(power, "speed_limit_mps", math.nan), -1.0)
         debug = None
-        raw = self.pdebug.at(t, stale=STATE_STALE_S) if self.has[T_PDEBUG] else None
+        raw = self.pdebug.at(t, stale=STATE_STALE_S)
         if raw:
             try:
                 debug = json.loads(raw)
@@ -816,7 +838,7 @@ class Converter:
             rows = []
             for j in range(1, int(round(OBJ_FUTURE_S / OBJ_FUTURE_STEP_S)) + 1):
                 tj = t + j * OBJ_FUTURE_STEP_S
-                at = self.player_trailer(F, tj, self.trailer_at(tj))
+                at = self.player_trailer(F, tj, self.trailer_at(tj, future=True))
                 if not at:
                     break
                 rows.append([j * OBJ_FUTURE_STEP_S] + at[0][:4])
@@ -825,7 +847,7 @@ class Converter:
 
         # Stops, lights, junctions, goal.
         d["stop"] = self.stop_field(t, F, debug, front)
-        lights, light_ids, sem_rows, sem_ids = self.lights_and_semaphores(g, F, followed, ego_s, front, ex, ey)
+        lights, light_ids, sem_rows, sem_ids = self.lights_and_semaphores(t, F, followed, ego_s, front, ex, ey)
         d["lights"], d["light_ids"] = lights, light_ids
         d["junctions"] = self.junction_field(F, followed, ego_s)
         d["goal"] = self.goal_field(route_file, F, ex, ey)
@@ -982,7 +1004,7 @@ class Converter:
         return {str(k): v for k, v in rows.items()}, {str(k): v for k, v in info.items()}
 
     def stop_field(self, t, F, debug, front):
-        if self.has[T_STOP]:
+        if self.stop.rows:
             m = self.stop.at(t, stale=STATE_STALE_S)
             if m is None or not math.isfinite(m.s) or m.reason == 0:
                 return {"reason": 0, "distance_m": -1.0}
@@ -1005,12 +1027,12 @@ class Converter:
             return {"reason": 0, "distance_m": -1.0}
         return None
 
-    def lights_and_semaphores(self, g, F, followed, ego_s, front, ex, ey):
-        sem, _ = self.bag.snapshot(T_SEMAPHORES, g * GRID_S) if self.has[T_SEMAPHORES] else (None, None)
+    def lights_and_semaphores(self, t, F, followed, ego_s, front, ex, ey):
+        sem = self.semaphores.at(t, stale=SNAP_TOL_S)
         states = {}
         rows, ids = [], []
         if sem is not None and sem.available:
-            kinds = list(sem.kind) if not isinstance(sem.kind, (bytes, bytearray)) else list(sem.kind)
+            kinds = list(sem.kind)
             for k in range(len(sem.x)):
                 key = (hexid(sem.prefab_uid[k]), int(sem.number[k]))
                 remaining = sem.time_remaining_s[k] if k < len(sem.time_remaining_s) else math.nan
@@ -1114,7 +1136,7 @@ class Converter:
             tk = t + k * FUTURE_STEP_S
             x, y, yaw = self.ego_at(tk)
             v, _, _ = self.vehicle_at(tk)
-            tyaw = self.trailer_at(tk)
+            tyaw = self.trailer_at(tk, future=True)
             hitch = wrap(yaw - tyaw) if tyaw is not None else 0.0
             lx, ly = F.pt(x, y)
             rows.append([r2(k * FUTURE_STEP_S), r2(lx), r2(ly), r2(wrap(yaw - F.yaw), 0.0001), r2(v), r2(hitch, 0.0001)])
@@ -1190,7 +1212,7 @@ def convert(recording, out_root, force=False):
             "object_radius_m": OBJECT_RADIUS_M, "semaphore_radius_m": SEMAPHORE_RADIUS_M,
             "map_box_m": {"x": [BOX[0] - BOX_MARGIN_M, BOX[1] + BOX_MARGIN_M], "y": [BOX[2] - BOX_MARGIN_M, BOX[3] + BOX_MARGIN_M]},
             "coverage": {k: round(v / max(1, n), 4) for k, v in sorted(conv.coverage.items())},
-            "time_base": "relay header stamps (paused simulation time); t is seconds since the first ego pose; clock is local time",
+            "time_base": "relay header stamps (paused simulation time); t is seconds since the first ego pose; clock is the local receipt time of the traffic message",
             "yard_library": str(conv.yards.folder.relative_to(ROOT)) if conv.yards.folder else None,
             "topics": {k: bag.counts.get(k, 0) for k in sorted(bag.counts)},
             "samples": n, "stats": stats, "read_s": round(t_read, 1), "convert_s": round(time.time() - t_wall, 1),

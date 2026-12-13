@@ -1,5 +1,5 @@
 """The converter's samples (bag_scene.py) against facts from the drive logs and the S61 extraction.
-From apps/learn, after converting the recordings into runs/bev/game:
+From apps/learn, after converting the recordings into runs/regression:
     .venv-cuda\\Scripts\\python -m unittest -v bev.test_bag_facts
 A recording that is not converted is skipped.
 
@@ -15,13 +15,14 @@ Sources of the expected values (none of them is this converter):
     02:11:02.827 Stop in force: traffic_light 456b66b0d36c382b:1 at s=47.4, 29.2 m ahead at 22.3 km/h (red)
     02:13:10.114 Stop in force: yield 456b66b063ec11f8 at s=230.6, 6.9 m ahead at 0.0 km/h
 """
+import contextlib
 import json
 import math
 import pathlib
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-GAME = HERE.parent / "runs" / "bev" / "game"
+GAME = HERE.parent / "runs" / "regression"
 BAG = "20261207-021022-6a40681f"
 BARRIER = (-1962.5, 8319.1)
 FRONT_M = 4.66
@@ -32,11 +33,14 @@ def seconds(clock):
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def load(name):
+def samples(name):
     path = GAME / name / "samples.jsonl"
     if not path.exists():
         raise unittest.SkipTest(f"{name} is not converted")
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
 
 
 def ego_frame(pose, x, y):
@@ -58,10 +62,22 @@ def barrier_row(sample):
     return rows[0] if rows else None
 
 
+class DoubleTrailerTest(unittest.TestCase):
+    def test_last_frame_before_pause(self):
+        """The two connected bodies and the traffic message preceded the first paused state.
+        The paused frames repeated this simulation stamp with unavailable trailer poses for six seconds.
+        """
+        rows = samples("20261213-014145-c8320b7b")
+        with contextlib.closing(rows):
+            frame = next(s for s in rows if s["stamp_s"] == 4041.505)
+        self.assertLess(frame["log_time"], 1797095719.271362)
+        self.assertIsNotNone((frame["ego"]["trailer"] or {}).get("second"))
+
+
 class BarrierTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.samples = load(BAG)
+        cls.samples = list(samples(BAG))
 
     def test_states_through_the_opening(self):
         """Every sample from 02:17:41 to 02:18:50 with the barrier within 150 m (C7 v3 semaphores; 145 m
@@ -134,7 +150,7 @@ class BarrierTest(unittest.TestCase):
 class PlannerLogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.samples = load(BAG)
+        cls.samples = list(samples(BAG))
 
     def test_red_light_stop(self):
         """02:11:02.827: traffic light 456b66b0d36c382b:1 red, 29.2 m ahead at 22.3 km/h (6.2 m/s).
