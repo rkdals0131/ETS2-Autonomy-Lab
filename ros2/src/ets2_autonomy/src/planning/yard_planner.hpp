@@ -1,9 +1,4 @@
 #pragma once
-// Yard path planner: reverse parking of the tractor-semitrailer at a company spot and reversing
-// the bobtail tractor under a trailer's kingpin, on the yard's occupancy (planning/yard_map.hpp). The
-// method of research/yard_parking (README "모형과 방법", yard_sim.cpp), moved into the stack and fed the
-// measured model (control/rig_model.hpp). No ROS. Output: a C5 trajectory (control/trajectory.hpp).
-//
 // Search: Hybrid A* (Dolgov et al. 2010) over (x, y, tractor yaw, hitch angle, direction) of the
 // tractor's rear no-slip point P. Cells cell_m (0.5 m), yaw and hitch bins 7.5 deg. Each motion
 // primitive is step_m (1 m) of travel integrated every sub_m (0.1 m); the front angle ramps at most
@@ -177,13 +172,7 @@ struct Bodies {
     }
 };
 
-// Exact test of a body rectangle: points every `spacing` m on its outline, and rows `spacing` apart inside
-// it (each walked forward by the clearance found there less the margin, at least `spacing`), are outside
-// blocked cells (and the grid) and keep `margin` from them. Before S43 only the outline's clearance was
-// compared with the margin: clearance() is 0 inside blocked cells, so a margin of 0 never failed on the
-// grid (S40, research/yard_parking/report/mass_test.md) and a blocked patch inside the body was not seen.
-// A margin below 0 (guide_pose's "0.25 m overlap allowed") keeps that old outline test, which passes
-// everywhere: the guide stays as the S34 and S40 timings measured it.
+// A blocked cell may lie entirely inside the body, even at zero margin.
 inline bool rect_clear(const YardGrid& g,double x,double y,double th,double ahead,double behind,double half,double margin,double spacing) {
     const double c=std::cos(th),s=std::sin(th);
     const bool strict=margin>=0;

@@ -1,14 +1,14 @@
-"""Yard JSON (extract/, yards/*.json) -> planning scenarios for yard_sim (out/scen/<yard>.json + .grid).
+"""Yard JSON (extract/, yards/*.json) -> planning scenarios for yard_parking_test --study (out/scen/<yard>.json + .grid).
 
-Free space (assumption A2 in README): inside the yard outline (the UI map polygons coloured Light, which
+Free space (UI map approximation): inside the yard outline (the UI map polygons coloured Light, which
 the descriptor draws over roads), plus the UI map road lines of the yard buffered by 2.5 m, plus a
 straight entry corridor outside the gate; minus every other UI map polygon (buildings, docks, green
 areas). Fixed objects without a UI map shape (fences, posts, props) are not known: there is no parser
-for the collision models (docs/41 D9).
+for the collision models.
 
 Gate: a control node joined to a road or prefab, or a UI map exit point (prefab_exit), on the outline
 and with a road or prefab nav curve of the neighbourhood within 15 m. The start is the rig straight
-along the inward normal, the tractor's front bumper 3 m inside the outline (A3).
+along the inward normal, the tractor's front bumper 3 m inside the outline.
 
 Coordinates are local: world [SCS X, -SCS Z] minus the company point.
 

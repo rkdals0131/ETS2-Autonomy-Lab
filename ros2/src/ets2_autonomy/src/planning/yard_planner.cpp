@@ -422,7 +422,7 @@ void YardPlanner::prepare(std::shared_ptr<const YardWorld> world,const YardGoal&
     }
     goal_depth_=0;goal_hitch_=0;
     if(!world_) {prepare_ms_=0;return;}
-    // The rig standing at the goal (research/yard_parking/report/mass_test.md): park and exit,
+    // The rig standing at the goal: park and exit,
     // the trailer on the goal (its parking reference point on the goal point) with the tractor turned
     // about the kingpin by a hitch angle of 0, +-5, ... +-goal_hitch_check_rad; couple, the tractor with the
     // fifth wheel on the kingpin. Blocked at every angle (penetration() > 0): plan() fails at once.

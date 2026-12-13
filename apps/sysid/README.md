@@ -108,7 +108,7 @@ py -3 apps/sysid/turn_test.py --blocks couple --view         # 연결 허용 오
 py -3 apps/sysid/analyze_yard.py bridge/recordings/turn-<시각>
 ```
 
-[research/yard_parking](../../research/yard_parking/README.md)에 아직 없는 두 값을 잽니다. automatic에 크리프가 없으므로(docs/29) 1–3 km/h를 페달로 잡는 응답, 그리고 5륜이 킹핀에 얼마나 가까이 와야 `attach`로 붙는지입니다. `turn_test.py`의 블록 둘이고 기본 `--blocks`에는 들어 있지 않습니다. 단계는 `turn_test.py`, 기하·제어기·정지 조건은 `yard_model.py`, 분석은 `analyze_yard.py`입니다. 기록은 위와 같은 `turn-<시각>` 폴더이고 `results.json`에 `attach` 누름마다 기록이 더해집니다.
+[research/yard_parking](../../research/yard_parking/README.md)의 저속 접근과 결합을 검증할 두 값을 잽니다. automatic에 크리프가 없으므로(docs/29) 1–3 km/h를 페달로 잡는 응답, 그리고 5륜이 킹핀에 얼마나 가까이 와야 `attach`로 붙는지입니다. `turn_test.py`의 블록 둘이고 기본 `--blocks`에는 들어 있지 않습니다. 단계는 `turn_test.py`, 기하·제어기·정지 조건은 `yard_model.py`, 분석은 `analyze_yard.py`입니다. 기록은 위와 같은 `turn-<시각>` 폴더이고 `results.json`에 `attach` 누름마다 기록이 더해집니다.
 
 **`crawl`**(트레일러 연결, D 다음 R). 단계마다 브레이크로 1 s 서 있다가 시작하고, 끝나면 브레이크로 섭니다.
 

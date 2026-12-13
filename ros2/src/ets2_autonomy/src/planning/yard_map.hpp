@@ -1,6 +1,6 @@
 #pragma once
-// A company yard (C6, docs/42) as a structure, and the occupancy grid the yard planner searches
-// (P2-11; the rules of research/yard_parking make_scenarios.py and yard_sim.cpp). No ROS and no file
+// A company yard (C6, docs/42) as a structure, and the occupancy grid the yard planner searches.
+// No ROS and no file
 // reading: the node (or a test) reads the C6 JSON and fills YardMap.
 //
 // Meaning (docs/42 C6): world coordinates (x, y), yaw counter-clockwise from +x. A spot's (x, y) is its
@@ -15,7 +15,7 @@
 // plus the yard road lines buffered by 2.5 m (the roads are freed after the obstacles, as the study).
 // The extent is the outlines and corridors plus 5 m, on whole metres.
 //
-// Per goal (yard_sim.cpp): the target spot's trailer box is cleared (the UI map polygons are
+// Per goal: the target spot's trailer box is cleared (the UI map polygons are
 // approximate: one hard spot of kaarfor_budapest lies 0.8 m inside its building outline): the 13.6 m
 // box from 0.3 m behind the spot point to 1.0 m beyond the nose, 0.3 m wider each side. Optionally
 // (assumption A5, on by default) a 13.6 m x 2.55 m job trailer stands on every other Load spot, its rear

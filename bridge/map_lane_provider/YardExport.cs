@@ -216,11 +216,7 @@ static partial class YardExport
         return (found, miss);
     }
 
-    // Why an obstacle polygon is floor after all (null: it stays an obstacle). Spots: (point, yaw) of the non-custom
-    // spots; entrances: (x, y, yaw_in); customSpots: the spots of ppd_type custom. "spot" first, then "entrance" (the S40
-    // rule of research/yard_parking mass_test.py), then "custom_spot" (the spot rule on the custom spots, S45), then
-    // "spot_box" (covers 40 % of the rig box of any spot, S45), then "marker" (holds the marker: the game opens the
-    // select screen only with the tractor over it, S45).
+    // The in-game selector opens only when the tractor is over the marker.
     public static string? DropWhy(IReadOnlyList<XY> poly, IEnumerable<(XY At, double Yaw)> spots, IEnumerable<(XY At, double Yaw)> entrances,
         IEnumerable<(XY At, double Yaw)>? customSpots = null, XY? marker = null)
     {

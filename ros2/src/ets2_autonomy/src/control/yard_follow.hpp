@@ -1,7 +1,7 @@
 #pragma once
 // Follows a yard trajectory (C5, control/trajectory.hpp; planning/yard_planner.hpp makes it): path
 // tracking, stops at the ends of direction segments, steering set at a standstill, and the signal to
-// stop and plan again (P2-11; the follower of research/yard_parking yard_sim.cpp). No ROS: drive_speed's
+// stop and plan again. No ROS: drive_speed's
 // maneuver mode calls update() at its control rate (50 Hz) and turns the output into its command.
 //
 // Tracking (Ljungqvist et al. 2019): one discrete LQR per direction (control/rig_model.hpp rig_gains).
