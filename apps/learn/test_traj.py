@@ -491,11 +491,13 @@ class BaselineMetricTest(unittest.TestCase):
         route = np.stack([np.arange(-20, 121, 2.0), np.zeros(71)], 1)[None].repeat(2, 0)
         over = target.copy()
         over[0, :, 0] = 5 * times                               # runs past the line at 20 m
-        st = MX.stop_compliance(over, target, mask, route, np.array([71, 71]), np.array([1, 0]), np.array([19.5, -1.0]))
+        st = MX.stop_compliance(over, target, mask, route, np.array([71, 71]), np.array([1, 0]), np.array([20.5, -1.0]))
         self.assertEqual(st["n"], 1)
         self.assertEqual((st["target_cross"], st["pred_cross"], st["violation"]), (0.0, 1.0, 1.0))
-        self.assertAlmostEqual(st["overshoot_m"], 40 - 19.5)
+        self.assertAlmostEqual(st["overshoot_m"], 40 - 20.5)
         self.assertEqual(st["by_reason"]["light"]["n"], 1)
+        crossed = MX.stop_compliance(over, target, mask, route, np.array([71, 71]), np.array([1, 0]), np.array([19.5, -1.0]))
+        self.assertEqual((crossed["target_cross"], crossed["violation"]), (1., 0.))
         self.assertEqual(st["by_reason"]["yield"]["n"], 0)
 
 
@@ -733,6 +735,15 @@ class ScorerTest(unittest.TestCase):
         np.testing.assert_array_equal(r["details"]["stop_cross"], [1, 0, 1])
         self.assertEqual(r["index"], 1)
 
+    def test_bumper_reaches_signal_without_a_metre_of_overshoot(self):
+        stop = {"reason": 1, "distance_m": 30.0}
+        paths = np.stack([profile(lambda t: min(10*t, end), lambda t: 0.) for end in (29.99, 30., 30.5)])
+        for lights in ([], [(30., 2, -1.)]):
+            arrays = straight_scene(stop=stop, lights=lights)
+            _, facts = self.SC.costs(paths, np.zeros(3), TIMES, arrays)
+            np.testing.assert_array_equal(facts["light_cross"], [0, 1, 1])
+        self.assertFalse(self.SC.signal_reached(0., 0.))
+
     def test_red_light_timing(self):
         # Red with 2 s left, its line 14 m ahead of the front bumper (the planner stops for it); 10 m/s.
         # W waits: 5 m/s^2 to stand at 10 m at 2 s, stands to 5 s, then 2 m/s^2: x = 10 + (t - 5)^2,
@@ -753,13 +764,10 @@ class ScorerTest(unittest.TestCase):
         np.testing.assert_array_equal(r["details"]["light_cross"], [1, 1])
 
     def test_green_turning_amber_and_red(self):
-        # A light 30 m ahead, not stopped for; 10 m/s throughout: 31 m (1 m past the line) at 3.1 s.
         # Green with 0.15 s left: amber 0.15-3.15 s; at 0.15 s 28.5 m short, less the 0.6 s reaction (6 m)
         # and the 2 m margin 20.5 m: 100 / 41 = 2.44 m/s^2 <= 2.5 stops, so the pass in the amber breaks it.
         # 0.5 s left: amber 0.5-3.5 s; at 0.5 s 25 - 6 - 2 = 17 m: 100 / 34 = 2.94 m/s^2, too close to
         # stop: no break (without the reaction 100 / 46 = 2.17 broke it).
-        # 0 s left: amber 0-3 s, red from 3 s: the pass at 3.1 s is in the red.
-        # 5 s left: still green at 3.1 s.
         run = profile(lambda t: 10 * t, lambda t: 10.0)[None]
         for left, broken in ((0.15, 1), (0.5, 0), (0.0, 1), (5.0, 0)):
             d = self.SC.check(run[0], TIMES, straight_scene(lights=[(30.0, 8, left)]))

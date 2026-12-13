@@ -81,16 +81,17 @@ def counted_windows(ln, cfg):
     return [(start, end + (cfg.red_after_s if kind == "red" else 0.0), kind == "red" or ln.stopped_for) for start, end, kind in ln.windows]
 
 
-def line_rows(lines, cfg, t_last):
+def line_rows(lines, cfg, t_last, front0):
     """[LINES_MAX, LINE_COLS] per line: s, 1, red at the horizon's end (1/0), then per window start, end and
     whether it counts as red (1) or amber (0) (counted_windows); padding rows and windows never apply. None when
-    the lines do not fit."""
+    the lines do not fit. The last column includes arrival at a signal ahead."""
     if len(lines) > LINES_MAX or any(len(ln.windows) > WINDOWS_MAX for ln in lines):
         return None
     rows = [[0.0, 0.0, 0.0] + [float("inf"), float("inf"), 0.0] * WINDOWS_MAX + [0.0] for _ in range(LINES_MAX)]
     for r, ln in zip(rows, lines):
         windows = counted_windows(ln, cfg)
         r[:3] = [ln.s, 1.0, float(any(red and start <= t_last < end for start, end, red in windows))]
+        r[-1] = float(ln.kind == "light" and ln.s > front0)
         for q, (start, end, red) in enumerate(windows):
             r[3 + 3 * q:6 + 3 * q] = [start, end, float(red)]
     return rows
@@ -101,7 +102,8 @@ def line_costs(c, lines, s_p, speed, times):
     t_n = s_p.shape[1]
     front = (s_p + SC.EGO_FRONT_M)[:, None, :]
     ls, live, red_end = lines[:, 0], lines[:, 1] > 0.5, lines[:, 2] > 0.5
-    over = front > (ls + c.line_tolerance_m)[None, :, None]
+    threshold = (ls + c.line_tolerance_m)[None, :, None]
+    over = (front > threshold) | ((lines[None, :, -1:] > 0) & (front == threshold))
     crossed = over.any(-1)
     ti = torch.where(crossed, over.float().argmax(-1), torch.full_like(crossed, t_n - 1, dtype=torch.long))
     tc = times[ti]

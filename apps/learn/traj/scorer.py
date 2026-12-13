@@ -26,7 +26,7 @@ Cost of a candidate (lower is better; Weights):
             candidate's progress along the route (the largest arc length past base_link's
             projection, as metrics.progress; the bumper moves as far as base_link) passing it by
             more than STOP_TOLERANCE_M costs `stop_hit`, plus `stop_over` per metre past the line.
-            A light: the same cost when the candidate's progress passes the line by STOP_TOLERANCE_M
+            A light: the same cost when the candidate's front bumper reaches the line
             (the time linear between grid points) while the light is red, or amber turning red with
             the stop possible at the amber's start (the light stopped for; otherwise at most
             AMBER_DECEL_MPS2 to STOP_MARGIN_M short of the line after STOP_REACTION_S at the
@@ -412,10 +412,15 @@ def light_windows(state, rem, stopped_for):
     return []
 
 
+def signal_reached(progress, distance):
+    """A bumper approaching the line reaches it at equality. Standing on it is not a new crossing."""
+    return (progress > 0) & (progress >= distance)
+
+
 def _first_pass(p, t, line):
-    """[K] first time the progress p [K, T+1] (at the times t [T+1], linear between) exceeds line;
+    """[K] first time the progress p [K, T+1] (at the times t [T+1], linear between) reaches the signal line;
     nan when it never does."""
-    over = p > line
+    over = signal_reached(p, line)
     hit = over.any(1)
     i = np.where(hit, over.argmax(1), 0)
     out = np.where(hit, 0.0, np.nan)
@@ -431,7 +436,7 @@ def _at(x, t, when):
 
 
 def light_breaks(prog, speeds, times, v0, lights):
-    """[K] whether each candidate passes a light's line (by STOP_TOLERANCE_M) in a red window, or in an
+    """[K] whether each candidate reaches a light's line in a red window, or in an
     amber window with the stop possible at its start; and [K] the largest overshoot of such a line."""
     k_n = prog.shape[0]
     p = np.concatenate([np.zeros((k_n, 1)), prog], 1)
@@ -439,8 +444,11 @@ def light_breaks(prog, speeds, times, v0, lights):
     t = np.concatenate([[0.0], times])
     broke = np.zeros(k_n, dtype=bool)
     over = np.zeros(k_n)
+    if not lights:
+        return broke, over
+    token_progress = (p / S.DIST).astype(np.float32)
     for d, state, rem, stopped_for in lights:
-        tc = _first_pass(p, t, d + STOP_TOLERANCE_M)
+        tc = _first_pass(token_progress, t, np.float32(d / S.DIST))
         if np.isnan(tc).all():
             continue
         bad = np.zeros(k_n, dtype=bool)
@@ -485,7 +493,7 @@ def _boxes_overlap(c1, h1, a1, c2, h2, a2):
 def costs(cands, logits, times, arrays, w=None, world=None):
     """Per-candidate costs: dict of TERMS -> [K] and the details (collide_t: first contact time or
     nan, overshoot_m: progress past the stop in force's line or nan, light_cross: 1 where a light
-    is broken (light_breaks; a light stop without its token: overshoot past STOP_TOLERANCE_M),
+    is broken (light_breaks; a light stop without its token: reaching the line),
     stop_cross: 1 where another stop in force is overshot past STOP_TOLERANCE_M, headway_short_m:
     the largest shortfall, progress_m). world: prepare(arrays, times) (made here when None; it may
     hold more times than the candidates)."""
@@ -516,7 +524,7 @@ def costs(cands, logits, times, arrays, w=None, world=None):
     if reason > 0 and 0 <= dist <= STOP_RANGE_M:
         over = reach - dist
         if not (reason == 1 and paired):
-            crossed = over > STOP_TOLERANCE_M
+            crossed = signal_reached(reach, dist) if reason == 1 else over > STOP_TOLERANCE_M
             stop = np.where(crossed, w.stop_hit, 0.0) + w.stop_over * np.maximum(over, 0.0)
             if reason == 1:
                 light_cross = light_cross | crossed

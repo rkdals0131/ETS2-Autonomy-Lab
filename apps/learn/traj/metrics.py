@@ -18,7 +18,7 @@ All on numpy arrays: pred and target [N, T, 4] (x, y, yaw, v in the ego frame), 
 - Stop compliance: samples with a stop in force (stop reason > 0) whose line is within
   STOP_RANGE_M of the front bumper. Progress = the largest arc length along the route of any
   trajectory point beyond base_link's projection (the front bumper moves as far as base_link);
-  a trajectory crosses the line when its progress exceeds the stop distance by more than
+  reaching the signal line counts, while other stops allow
   STOP_TOLERANCE_M. Reported: the crossing rate of the target and of the prediction, the
   violation rate (the prediction crosses where the target does not: the stack held the line),
   and the mean overshoot past the line of those violations; per stop reason too.
@@ -27,13 +27,13 @@ import math
 
 import numpy as np
 
-from . import scene as S
+from . import scene as S, scorer
 
 HORIZONS = (1.0, 3.0, 5.0, 8.0)
 EXEC_S = 1.0
 EXEC_KEYS = ("ade_exec", "fde_exec", "lat_exec", "lon_exec", "v_mae_exec")
 STOP_RANGE_M = 80.0
-STOP_TOLERANCE_M = 1.0
+STOP_TOLERANCE_M = scorer.STOP_TOLERANCE_M
 
 
 def horizon_index(times, h):
@@ -167,8 +167,9 @@ def stop_compliance(pred, target, mask, route, route_n, stop_reason, stop_distan
         pt = progress(np.asarray(target)[ids], np.asarray(mask)[ids], np.asarray(route)[ids], np.asarray(route_n)[ids])
         d = dist[ids]
         ok = np.isfinite(pp) & np.isfinite(pt)
-        cross_p = ok & (pp > d + tolerance)
-        cross_t = ok & (pt > d + tolerance)
+        light = reason[ids] == 1
+        cross_p = ok & np.where(light, scorer.signal_reached(pp, d), pp > d + tolerance)
+        cross_t = ok & np.where(light, scorer.signal_reached(pt, d), pt > d + tolerance)
         viol = cross_p & ~cross_t
         n = int(ok.sum())
         return {"n": n, "target_cross": float(cross_t.sum() / max(n, 1)), "pred_cross": float(cross_p.sum() / max(n, 1)),

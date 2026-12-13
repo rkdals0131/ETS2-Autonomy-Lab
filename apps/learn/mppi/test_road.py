@@ -912,6 +912,12 @@ class Costs(unittest.TestCase):
         w = mp.world(straight_scene(objects=cars))
         self.assertEqual(w["follower"].tolist(), [True, False])
 
+    def test_red_at_exact_bumper_contact(self):
+        x = np.minimum(.5 * np.arange(1, 81), np.array([29.99, 30.0])[:, None])
+        got = self.terms(x, np.zeros_like(x), lights=[[30., 2, 10.]])["lines"]
+        self.assertEqual(float(got[0]), 0.)
+        self.assertGreater(float(got[1]), 0.)
+
     def test_red_counts_past_its_end(self):
         # Red for 2 s at 40 m from the front (front s 5.2 + 40 = 45.2), then 1 s of red-amber: at 16.2 m/s the
         # front passes it at 2.47 s (first step 2.5 s), at 9 m/s at 4.47 s (4.5 s). 2.5 s is within 2 + 1 + 1 s:

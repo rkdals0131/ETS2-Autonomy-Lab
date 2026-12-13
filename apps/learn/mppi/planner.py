@@ -1263,7 +1263,7 @@ class RoadMppi:
         st, pf = w["st"], w["pf"]
         n_same = int(w["same"].sum())
         t_last = float(np.float32(w["times"][self.cfg.horizon]))
-        rows = FU.line_rows(w["lines"], self.cfg, t_last)
+        rows = FU.line_rows(w["lines"], self.cfg, t_last, w["s_front0"])
         near = w.get("near_field") is not None
         fused = (self.fused is not None and self.fused.fits(pf, len(branches), n_same) and rows is not None
                  and (not near or w["near_fixed"]))
@@ -1426,7 +1426,8 @@ class RoadMppi:
         line_cost = torch.zeros(k_n, device=dev)
         t_last = float(np.float32(w["times"][t_n]))
         for ln in w["lines"]:
-            over = front > ln.s + cfg.line_tolerance_m
+            line = ln.s + cfg.line_tolerance_m
+            over = front >= line if ln.kind == "light" and ln.s > w["s_front0"] else front > line
             crossed = over.any(1)
             ti = torch.where(crossed, over.float().argmax(1), torch.full_like(crossed, t_n - 1, dtype=torch.long))
             tc = times[ti]

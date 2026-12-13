@@ -76,7 +76,7 @@ def tables(rows, info, split, grid):
             x = ev["situations"][s]
             cells.append(f"{fmt(x['ade'])} / {fmt(x[f'fde_{MX.HORIZONS[-1]:g}'])} ({x['n']})" if x["n"] else "- (0)")
         lines.append(f"| {r['name']} | " + " | ".join(cells) + " |")
-    lines += ["", f"## Stop compliance (a stop in force within {MX.STOP_RANGE_M:g} m; crossing = progress past the line by more than "
+    lines += ["", f"## Stop compliance (within {MX.STOP_RANGE_M:g} m, reaching a signal line or exceeding another stop by more than "
               f"{MX.STOP_TOLERANCE_M:g} m)", "",
               "| row | n | target crosses | prediction crosses | violations (prediction crosses, target holds) | overshoot m | "
               + " | ".join(f"{k}: n, violations" for k in S.STOP_REASONS[1:]) + " |", "|" + "---|" * (6 + len(S.STOP_REASONS) - 1)]
