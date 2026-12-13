@@ -55,6 +55,17 @@ foreach ($seed in 0,1,2) {
 
 각 주행 JSON의 `all`은 해당 시각까지 추적한 차량, `truck_leads`는 관측 시점에 트럭이 앞차인 경우다. `continuous`는 2초 동안 같은 뒤차가 유지되고 제한속도를 아는 경우다. 이 집단의 `idm_recorded_leader`에만 관측 이후의 트럭 속도를 준다. [실험 결과](../../docs/learning/56_interactive_policy.md)에는 해당 조건의 한계도 기록했다.
 
+### 트럭 속도 계획에 따른 뒤차 반응
+
+위 명령으로 만든 캐시와 시드 0의 장면 모델을 쓴다. `driven`과 `arrival`이 없는 캐시는 `traj.interaction_data`부터 새 폴더에 다시 만든다. 과거 모델을 재사용해도 학습·검증 녹화 이름은 체크포인트에서 읽는다. 데이터 폴더에는 위 14개 녹화만 둔다. 나머지 녹화를 모두 평가에 쓰기 때문이다.
+
+```powershell
+$plans = @(Get-ChildItem ../../bridge/recordings -Directory | Where-Object Name -Match '^202612(10-235039|11-|13-)' | Select-Object -ExpandProperty FullName)
+& $py -m traj.plan_response --data "$d/linked" --encoder "$d/scene-linked-0" --out "$d/issued" --plans @plans
+```
+
+[학습 코드](traj/plan_response.py)는 녹화에서 뽑은 관측을 같은 초기 상태로 두고 두 가지 연속값 가속 명령열을 전개한다. 결과 폴더에 녹화별 장면·차량 인덱스, 명령열과 실제 전개 속도, 뒤차 속도와 최소 간격(`.npz`), 조건·초기값별 모델(`.pt`), 녹화별 `metrics.json`을 쓴다. `--plans`를 생략하면 주행 당시 계획과의 비교만 빠진다. `game_mae`는 실제로 실현된 자차 속도를 제공하는 사후 진단이고 `issued_mae`는 당시 도착한 MPPI 계획이 있는 구간에서 측정한다. 같은 구간의 사후 진단은 `realized_mae`다. `effect_mae`는 모의 행동 쌍의 뒤차 속도 차이에 대한 오차다. [결과 해석](../../docs/learning/56_interactive_policy.md#자차-계획에-따른-뒤차-반응)을 참고한다.
+
 ### 차량별 예측과 점유 평가
 
 `bev.train_agents`는 과거 자차·객체와 차로 토큰에서 차량별 미래 궤적과 확률을 낸다. 평가 때만 그 결과를 격자로 옮긴다. `bev.cache <주행 폴더>`로 정답 격자를 만들고 `bev.train_agents tensorize` → `train --val <검증 주행> --run <폴더>` → `baselines` → `eval` → `report` 순서로 실행한다. 공통으로 `--root`에 주행 폴더들의 상위 경로, `--tensors`에 해당 자료의 전용 폴더를 지정한다. `train` 이후에는 같은 `--run`을 사용한다. 기준선은 등속, 차로를 따른 외삽, 현재 점유 유지다. 학습·검증 양쪽에 예측할 주변 차량의 유효 미래가 있어야 한다. 검증 주행은 모델 선택에 쓰므로 일반화 평가에서 분리한다. 모델 비교에는 거리 오차, 점유와 차량별 지표를 함께 쓴다.
