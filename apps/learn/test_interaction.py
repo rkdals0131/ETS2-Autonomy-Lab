@@ -21,6 +21,17 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_trailer_centers_from_kingpins_and_axles(self):
+        first = dict(c_m=1., l2_m=7., length_m=12., front_m=2.)
+        ego = dict(trailer=first, hitch=math.pi/2)
+        bodies = data.trailer_bodies(ego)
+        np.testing.assert_allclose(bodies[0, :2], [-1., 4.])
+        self.assertAlmostEqual(bodies[0, 7], 1.)
+        self.assertEqual(bodies[1, 5], 0.)
+        first["second"] = dict(c_m=1., l2_m=6., front_m=1., rear_m=9., hitch=-math.pi/2)
+        # The second pin is (-1, 8), the rear box faces forward again.
+        np.testing.assert_allclose(data.trailer_bodies(ego)[1, :3], [-5., 8., 0.], atol=1e-6)
+
     def test_labels_follow_ids_after_sorting_without_exposing_the_future(self):
         scene = crossing()
         observed, ids = data.history(scene, [])

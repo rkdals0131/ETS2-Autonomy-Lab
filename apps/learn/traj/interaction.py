@@ -14,7 +14,8 @@ class SceneEncoder(nn.Module):
         super().__init__()
         self.independent = independent
         self.actor = nn.Linear(agents.AGENT_F, width)
-        self.rig = nn.Linear(16, width)
+        self.rig = nn.Linear(4, width)
+        self.link = nn.Linear(5, width)
         points = agents.MAP_POINTS * (agents.MAP_PT_F + 1)
         self.road = nn.Linear(points + agents.MAP_ATTR_F, width)
         self.spatial = nn.Sequential(nn.Linear(7, width), nn.SiLU(), nn.Linear(width, width))
@@ -30,10 +31,14 @@ class SceneEncoder(nn.Module):
         embedding = self.spatial(torch.cat((edges, torch.asinh(offset_m)), -1))
         return (batch, indices), embedding, dist.isfinite()
 
-    def forward(self, a_feat, a_pose, a_mask, rig, m_pose, m_feat, m_mask):
+    def forward(self, a_feat, a_pose, a_mask, rig, bodies, m_pose, m_feat, m_mask):
         actors = self.actor(a_feat)
         if not self.independent:
-            actors = torch.cat((actors[:, :1] + self.rig(rig)[:, None], actors[:, 1:]), 1)
+            ego = actors[:, :1] + self.rig(rig)[:, None]
+            links = ego + self.link(bodies[..., 3:])
+            actors = torch.cat((ego, actors[:, 1:], links), 1)
+            a_pose = torch.cat((a_pose, bodies[..., :3]), 1)
+            a_mask = torch.cat((a_mask, bodies[..., 5] > 0), 1)
             road = self.road(m_feat)
             lane_index, lane_edges, lane_mask = self.neighbours(a_pose, m_pose, m_mask)
             traffic_index, traffic_edges, traffic_mask = self.neighbours(a_pose, a_pose, a_mask)
@@ -56,9 +61,9 @@ class TrafficNet(nn.Module):
         self.motion = nn.Sequential(nn.Linear(width, width), nn.GELU(), nn.Linear(width, STEPS*3))
         self.register_buffer("time", agents.STEP_S * torch.arange(1, STEPS+1))
 
-    def forward(self, a_feat, a_pose, a_mask, rig, m_pose, m_feat, m_mask):
-        scene = self.encoder(a_feat, a_pose, a_mask, rig, m_pose, m_feat, m_mask)
-        delta = self.motion(scene).float().unflatten(-1, (STEPS, 3)) * self.time[:, None]
+    def forward(self, a_feat, a_pose, a_mask, rig, bodies, m_pose, m_feat, m_mask):
+        scene = self.encoder(a_feat, a_pose, a_mask, rig, bodies, m_pose, m_feat, m_mask)
+        delta = self.motion(scene[:, :a_feat.shape[1]]).float().unflatten(-1, (STEPS, 3)) * self.time[:, None]
         dx, dy, dv = delta.unbind(-1)
         v = a_feat[..., 12:13] * 10.
         direction = a_pose[..., 2:]

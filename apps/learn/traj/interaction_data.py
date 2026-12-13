@@ -16,7 +16,29 @@ from . import response, scene, traffic_fit
 ACTORS = 32
 MAP = 48
 STEPS = 8
-OBS = ("a_feat", "a_pose", "a_mask", "rig", "m_pose", "m_feat", "m_mask")
+OBS = ("a_feat", "a_pose", "a_mask", "rig", "bodies", "m_pose", "m_feat", "m_mask")
+
+
+def trailer_bodies(ego):
+    """C7 poses are relative to the tractor drive axle, lengths relative to the kingpin."""
+    result = np.zeros((2, 8), np.float32)
+    link = ego.get("trailer")
+    axle = np.zeros(2)
+    yaw = 0.
+    for row in result:
+        if not link:
+            break
+        hitch = link.get("hitch", ego["hitch"])
+        pin = axle - link["c_m"] * np.array([math.cos(yaw), math.sin(yaw)])
+        yaw -= hitch
+        direction = np.array([math.cos(yaw), math.sin(yaw)])
+        front = link["front_m"]
+        rear = link["rear_m"] if "rear_m" in link else link["length_m"] - front
+        center = pin + (front - rear) / 2 * direction
+        row[:] = (*center, yaw, hitch, link["c_m"]/10, link["l2_m"]/10, front/10, rear/10)
+        axle = pin - link["l2_m"] * direction
+        link = link.get("second")
+    return result
 
 
 def history(raw, previous):
@@ -35,14 +57,10 @@ def history(raw, previous):
             yaw = frame.heading(heading)
             data["a_feat"][0, 6*j:6*j+6] = (x/10, y/10, math.cos(yaw), math.sin(yaw), p["ego"]["v"]/10, 1)
 
-    first = ego.get("trailer") or {}
-    second = first.get("second") or {}
     rig = [ego["speed_limit"]/30, ego["lever"], ego["steer"] or 0., ego["size"]["rear_m"]/10]
-    for body, angle in ((first, ego["hitch"]), (second, second.get("hitch"))):
-        rig.extend([bool(body), angle or 0., body.get("c_m", 0.)/10, body.get("l2_m", 0.)/10,
-                    body.get("front_m", 0.)/10, body.get("rear_m", 0.)/10])
     obs = {k: data[k][:ACTORS].copy() for k in ("a_feat", "a_pose", "a_mask")}
     obs["rig"] = np.asarray(rig, np.float32)
+    obs["bodies"] = trailer_bodies(ego)
     dist = np.linalg.norm(data["m_pose"][:, :2], axis=1)
     order = np.argsort(np.where(data["m_mask"], dist, np.inf), kind="stable")[:MAP]
     obs["m_pose"] = data["m_pose"][order]
