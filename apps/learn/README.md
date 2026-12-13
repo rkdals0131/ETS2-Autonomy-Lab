@@ -91,6 +91,28 @@ $episodes = @(Get-ChildItem runs/decision/cities,runs/decision/route-reg,runs/de
 
 원래 결과는 `runs/integrated-v2`에 있다. 루트에서 [시뮬레이터](../sim/README.md#동일-교통에서-판단-비교)의 계획 명령에 `--policies v2=apps/learn/runs/integrated-v2/fit/best.pt`를 쓴다. 10 Hz 원본 장면과 동일한 주기를 사용한다. 기존 3개 구간은 `apps/learn/runs/integrated-v2/complete.json`을 `--plan`으로 지정하고 새 폴더에서 실행한다.
 
+## 빈 도로 교사와 v2 학습
+
+교통을 제거한 MPPI 직접 제어 기록에서 1초마다 24개 연속 계획을 전개한다. 전방 제한을 경로 토큰에 넣고, [도로 제약](traj/road_teacher.py)을 통과한 후보만 모방과 순위의 정답으로 쓴다. 기존 교통 실험의 데이터와 분리한다. [결과와 한계](../../docs/learning/56_interactive_policy.md#빈-도로-교사와-선택-실험)
+
+실험 원본은 이 PC의 `apps/learn/runs/integrated-v2/road-teachers`다. 네 경로와 시드는 기존 `empty/plan.json`을 사용했다. 각 경로에 `mppi`와 `tracking`을 각각 배정하고 전자에만 `--direct-control`을 붙였다. 두 정책 모두 `--no-traffic`, 주입 없음, 10 Hz, MPPI 2,048개 표본, `dump=true`다. 루트에서 `apps/sim/python/closed_loop.py run`에 `--plan apps/learn/runs/integrated-v2/road-teachers/plan.json --resident-mppi --jobs 1`과 새 `--out`을 지정하면 다시 수집할 수 있다.
+
+아래는 `apps/learn`에서 기존 원본을 사용한다. 최초 실행은 MPPI의 GPU 사용과 겹쳐 CPU로 학습했다. 기본 학습 장치는 CUDA를 우선한다.
+
+```powershell
+$py = '.venv-cuda/Scripts/python.exe'
+$d = 'runs/integrated-v2'
+$source = "$d/road-teachers"
+$out = "$d/road-replay"
+$val = 's42-drive2-exit-142000__mppi'
+$episodes = @(Get-ChildItem $source -Directory -Filter '*__mppi' | Select-Object -ExpandProperty FullName)
+& $py -m traj.v2_data --empty-road --jobs 2 --out "$out/data" @episodes
+& $py -m traj.v2_train --empty-road --data "$out/data" --val $val --out "$out/fit"
+& $py -m traj.v2_eval --empty-road --model "$out/fit/best.pt" "$source/s42-sd-koln-141000__mppi" "$source/$val"
+```
+
+최초 실행은 `road-data`, `road-fit1/best.pt`를 사용했다. 폐루프는 `road-closed/plan.json`과 `road-filtered/plan.json`에서 같은 v2 체크포인트를 가리킨다. 후자는 `mppi_args`에 `--empty-road-filter`만 더했다. 두 계획을 각각 별도 출력 폴더에 `--resident-mppi --jobs 2`로 실행한다. 이 옵션은 무교통 선택 실험 전용이다. 통과 후보가 없을 때 원래 선택을 실행하며 `mppi.jsonl.gz`의 `eligible`에 0을 기록한다. 게임용 대체 제어는 제공하지 않는다.
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
