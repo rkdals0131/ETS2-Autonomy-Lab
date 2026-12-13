@@ -36,6 +36,25 @@ def profile_input(profile: str, k: int):
     return (1 if (k // 50) % 2 == 0 else -1), 0.698 * math.sin(2 * math.pi * k / 100.0)
 
 
+class Double(unittest.TestCase):
+    def test_off_axis_second_hitch(self):
+        # Straight tractor, first trailer at 30 degrees. At its axle the
+        # longitudinal velocity is cos(30) and yaw rate is sin(30)/7.
+        # An aligned second trailer initially rotates the other way because
+        # its pin is 1.5 m behind that axle.
+        from mppi import planner as P
+        model = R.RigModel(trailer_wheelbase_m=7., second_offset_m=1.5, second_wheelbase_m=8.)
+        start = torch.tensor([0., 0., 0., math.pi / 6, 0.])
+        derivative = R.rig_derivative(start, 1, torch.tensor(0.), model, True)
+        self.assertAlmostEqual(derivative[4].item(), .5 / 7 * (1 + 1.5 / 8))
+        u = torch.zeros((1, 80, 2))
+        states, *_ = P.rollout(P.Config(), model, start, torch.tensor([0., 2., 0.]), u, True)
+        self.assertGreater(states[0, 0, 4], 0.)
+        # First trailer follows a straight tractrix over 16 metres.
+        self.assertAlmostEqual(states[0, -1, 3].item(), 2 * math.atan(math.tan(math.pi / 12) * math.exp(-16 / 7)), delta=.0001)
+        self.assertGreater(states[0, -1, 4], states[0, -1, 3])
+
+
 class AgainstCpp(unittest.TestCase):
     """rig_step against control::rig_step over 30 m: both models, trailer on and off, four profiles."""
 

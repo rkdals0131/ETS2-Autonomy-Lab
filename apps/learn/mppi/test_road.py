@@ -1,4 +1,5 @@
 """Unit tests of the road MPPI (road.py, planner.py). Expected values are worked by hand in the comments."""
+import dataclasses
 import math
 import os
 import pathlib
@@ -57,6 +58,16 @@ class Margin(unittest.TestCase):
 
 
 class Frame(unittest.TestCase):
+    def test_terminal_tangent_does_not_take_over_the_origin(self):
+        # The return ramp ends 32 m before its tangent crosses the truck. The first leg is 4 m away.
+        route = [[-20, 4], [25, 4], [25, 50], [0, 50], [0, 32]]
+        for native in ([None, NV.Native(NV.load())] if NV.load() else [None]):
+            pf = W.PathFrame.build(route, 50, native=native)
+            self.assertAlmostEqual(pf.length_given, 25 + 46 + 25 + 18)
+            np.testing.assert_allclose(pf.xy[np.argmin(np.abs(pf.s))], [0, 4])
+            # Still extrapolate at a real end for a truck already beyond it.
+            self.assertAlmostEqual(W.PathFrame.build([[-15, 0], [-3, 0]], 10, native=native).length_given, -3)
+
     def test_straight(self):
         pf = W.PathFrame.build([[-20, 0], [0, 0], [120, 0]], 150)
         s, d, c, sn = pf.lookup(torch.tensor([[10.0, 2.0], [50.0, -3.0]]))
@@ -77,6 +88,23 @@ class Frame(unittest.TestCase):
 
 
 class Corridor(unittest.TestCase):
+    def test_double_left_turn_balances_axle_radii(self):
+        # R = 15 m. Squared radius lost = (7^2 - .5^2) + (8^2 - 1.5^2) = 110.5.
+        # Shifting the tractor to the right by 110.5/(4*15) puts the last axle as far left.
+        sc = straight_scene()
+        pf = W.PathFrame.build(sc["route"], 60)
+        st = W.Stations.build(pf, sc)
+        pf.heading[:] = pf.s / 15
+        st.junction[:] = (pf.s >= 0) & (pf.s <= 20)
+        near = P.NR.decode(P.NR.encode(np.zeros((80, 240), bool), -10, -10, 0))
+        m = P.R.RigModel(trailer_wheelbase_m=7, hitch_offset_m=.5, second_wheelbase_m=8, second_offset_m=1.5)
+        shift, spread = P.articulated_turn(m, pf, st, near, 1.25)
+        self.assertAlmostEqual(shift[pf.s == 10].item(), -110.5 / 60, places=5)
+        self.assertGreater(spread[pf.s == 30].item(), 0)   # last axle in the turn
+        self.assertEqual(spread[pf.s == 40].item(), 0)    # both axles clear
+        self.assertIsNone(P.articulated_turn(m, pf, st, None, 1.25))
+        self.assertIsNone(P.articulated_turn(P.R.RigModel(), pf, st, near, 1.25))
+
     def test_bounds_and_neighbours(self):
         # Own lane 3.5 m at y 0, a same-direction lane at +3.5, an opposite one at -3.5: left neighbour
         # 3.5, none on the right, edges 3.5 + 1.75 = 5.25 and -1.75.
@@ -140,6 +168,13 @@ class Corridor(unittest.TestCase):
 
 
 class CurvesPast(unittest.TestCase):
+    def test_acceleration_after_leaving_a_low_speed_turn(self):
+        # Leave the turn at 2 m/s. Four metres later at 1 m/s², 12 m²/s² is reachable.
+        # A lower limit behind the axle must not hold the truck back.
+        s = np.array([-1., 0., 5., 9., 15.])
+        v = W.accel_limit(np.array([0., 4., 2., 15., 3.]), s, 0., 1.)
+        np.testing.assert_allclose(v, [0., 4., 2., math.sqrt(12), 3.])
+
     def test_far_curve_caps_the_last_station(self):
         # Stations 0..100 m at 20 m/s; a curve row 300 m ahead of |curvature| 0.02 with lateral 2 m/s^2 and
         # deceleration 0.5 m/s^2: curve speed sqrt(2 / 0.02) = 10 m/s; the last station sqrt(100 + 2 0.5 200) =
@@ -157,6 +192,24 @@ class CurvesPast(unittest.TestCase):
 
 
 class Rollout(unittest.TestCase):
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA graphs")
+    def test_attachment_and_tag_axle_change_the_replayed_motion(self):
+        # Two attachments of the same topology. Replaying the first geometry for the
+        # second would give a different path for the tractor and both hitch angles.
+        cfg = P.Config(horizon=12)
+        run = P.GraphedRollout(cfg, "cuda")
+        u = torch.full((8, cfg.horizon, 2), .15, device="cuda")
+        init = torch.tensor([.12, 6., 0.], device="cuda")
+        for second in (False, True):
+            s0 = torch.tensor([0., 0., 0., .35] + ([-.23] if second else []), device="cuda")
+            for model, tail in [(P.R.RigModel.raised(), 6.), (P.R.RigModel.tag_axle_lowered(), 8.)]:
+                if second:
+                    model = dataclasses.replace(model, second_offset_m=1., second_wheelbase_m=tail)
+                dims = torch.tensor(model.dimensions(), device="cuda")
+                actual = run(model, s0, init, u, True, dims)[0]
+                expected = P.rollout(cfg, model, s0, init, u, True)[0]
+                torch.testing.assert_close(actual, expected)
+
     def test_delay_lag_and_rate_limit(self):
         # dt 0.1, lag 0.4 s (0.25 per step), steering held one step. A rate request of 10 rad/s is cut to
         # 0.83 x 0.707 = 0.58681 rad/s: front angle 0 after step 1, 0.058681 after step 2. Acceleration
@@ -236,8 +289,58 @@ class Oncoming(unittest.TestCase):
             np.testing.assert_allclose(cen_n, cen, atol=1e-9)
             np.testing.assert_allclose(np.cos(yaw_n), np.cos(yaw), atol=1e-9)
 
+    def test_directional_junction_requires_a_forward_match(self):
+        times = np.arange(31) * 0.1
+        sc = bend_scene()
+        sc["lanes"][0]["kind"] = "junction"
+        row = sc["objects"][0]
+        straight = np.array(row[:2]) + 30 * np.array([math.cos(row[2]), math.sin(row[2])])
+        cen, _, _, _, _ = W.predict_objects(sc, times)
+        np.testing.assert_allclose(cen[0, -1], straight, atol=1e-9)
+        if NV.load() is not None:
+            _, (cen_n, _, _, _, _) = NV.Native(NV.load()).prepare(sc, times)
+            np.testing.assert_allclose(cen_n, cen, atol=1e-9)
+
+        # The published road now runs in this vehicle's direction into the legal junction curve.
+        # Start on that road before the junction and keep the directed successor.
+        points = sc["lanes"][0]["pts"][::-1]
+        sc["lanes"] = [{"pts": points[:26], "kind": "road"}, {"pts": points[25:], "kind": "junction"}]
+        row[0] -= 4 * math.cos(math.pi / 4)
+        row[1] += 4 * math.cos(math.pi / 4)
+        cen, _, _, _, _ = W.predict_objects(sc, times)
+        np.testing.assert_allclose(cen[0, -1], [39.0, 0.0], atol=1e-9)
+        if NV.load() is not None:
+            _, (cen_n, _, _, _, _) = NV.Native(NV.load()).prepare(sc, times)
+            np.testing.assert_allclose(cen_n, cen, atol=1e-9)
+
 
 class LaneKept(unittest.TestCase):
+    def test_match_keeps_its_offset_when_the_unmapped_tangent_crosses(self):
+        # The faster vehicle moved onto the lane beside us. Its projected straight extension only
+        # crosses the route after that lane's coverage ends and the route bends left.
+        sc = straight_scene(objects=[[-20., 3.6, 0., 40., 4., 2., 0., 0, 7]],
+                            objects_past={"7": [[-1., -60., 5.5, 0.], [-.5, -40., 4.2, 0.]]})
+        sc["route"] = [[x, max(0.0, x - 150) * 0.15] for x in range(-20, 252, 2)]
+        sc["ego"].update(v=23., trailer={})
+        mp = P.RoadMppi(P.Config(samples=32, native=0), device="cpu", graph=False)
+        world = mp.world(sc)
+        np.testing.assert_allclose(world["d_o"].cpu().numpy(), 3.6, atol=0.05)
+
+    def test_fast_cut_in_keeps_lateral_motion(self):
+        # A vehicle between the lane centres has moved 2 m toward our lane in the last second.
+        # The lateral extrapolation reaches it before the horizon even though an unconstrained
+        # endpoint at 8 s would already be outside the opposite boundary.
+        sc = straight_scene(objects=[[20., 2.3, -0.2, 10., 4., 2., 0., 0, 7]],
+                            objects_past={"7": [[-1., 10., 4.3, -0.2], [-.5, 15., 3.3, -0.2]]})
+        sc["lanes"] = sc["lanes"][:2]
+        for i, lane in enumerate(sc["lanes"]):
+            lane["width_m"] = 4.5
+            lane["pts"] = [[x, 4.5 * i] for x, _ in lane["pts"]]
+        sc["ego"]["trailer"] = {}
+        mp = P.RoadMppi(P.Config(samples=32, native=0), device="cpu", graph=False)
+        world = mp.world(sc)
+        np.testing.assert_allclose(world["d_o"][0, :11].cpu().numpy(), np.linspace(2.3, 0.3, 11), atol=0.05)
+
     def test_object_stays_on_the_lane_it_was_on(self):
         # Two lanes from the origin: A along x, B along y = 0.1 x (to (40, 4)). A car at (20, 0.9) heading
         # 0.05 is 0.9 m from A and |2 - 0.9| / sqrt(1.01) = 1.0945 m from B: alone it takes A. Matched to B in the
@@ -389,22 +492,40 @@ class LateralRate(unittest.TestCase):
 
 class Lines(unittest.TestCase):
     def test_light_and_route_end(self):
-        # Red with 5 s left, stopped for at 30 m (light token 30.2 m, within 0.5 m): one line at
-        # s_front0 + 30.2 red until 6 s (the red's 5 s and the recorded plans' 1 s of red-amber); the route
+        # An active stop at 30 m (light token 30.2 m, within 0.5 m): one line at
+        # s_front0 + 30.2 until SignalStop releases it, independent of the countdown. The route
         # line ending 100 m ahead of a 200 m reach: a stop line at 100 + 5.2 - 4 = 101.2.
         sc = {"stop": {"reason": 1, "distance_m": 30.0}, "lights": [[30.2, 2, 5.0]]}
         out = W.stop_lines(sc, 5.2, 100.0, 200.0)
         self.assertEqual(len(out), 2)
         self.assertAlmostEqual(out[0].s, 35.4)
-        self.assertEqual(out[0].windows, [(0.0, 6.0, "red")])
-        # Red-amber with 0.4 s left, still stopped for: red until the green.
-        self.assertEqual(W.stop_lines({**sc, "lights": [[30.2, 4, 0.4]]}, 5.2, 100.0, 200.0)[0].windows, [(0.0, 0.4, "red")])
+        self.assertEqual(out[0].windows, [(0.0, math.inf, "red")])
+        self.assertEqual(W.stop_lines({**sc, "lights": [[30.2, 4, 0.4]]}, 5.2, 100.0, 200.0)[0].windows, out[0].windows)
+        # Without a stop command the forecast still applies. A green without a countdown is open.
+        self.assertEqual(W.stop_lines({"lights": sc["lights"]}, 5.2, 200., 200.)[0].windows, [(0.0, 6.0, "red")])
+        self.assertEqual(W.stop_lines({"lights": [[30.2, 8, -1.]]}, 5.2, 200., 200.), [])
         self.assertTrue(out[0].stopped_for)
         self.assertEqual(out[1].kind, "route_end")
         self.assertAlmostEqual(out[1].s, 101.2)
 
 
 class Choice(unittest.TestCase):
+    def test_policy_prefers_left_but_route_stays_on_current_lane(self):
+        from .guided import Guided
+        scene = straight_scene()
+        scene["lanes"][0]["on_route"] = True
+        scene["lanes"][1]["on_route"] = False
+        mp = Guided(["current"], cfg=P.Config(samples=64), device="cpu", graph=False)
+        mp.active = True
+        mp.next_at = scene["t"] + .5
+        # Hold the decision constant so only the route determines whether a
+        # higher-scoring lane may ask the executor to signal.
+        profile = np.full(9, scene["ego"]["v"])
+        mp.options = {0: ((True, 0.), profile), -1: ((True, 1.), profile)}
+        self.assertEqual(mp.solve(scene)["lever"], 0)
+        scene["lanes"][1]["on_route"] = True
+        self.assertEqual(mp.solve(scene)["lever"], -1)
+
     def test_hysteresis(self):
         # Kept branch 0 at 100: margin max(30, 0.1 x 100) = 30. 95 does not beat it, 60 does (< 70).
         cfg = P.Config()

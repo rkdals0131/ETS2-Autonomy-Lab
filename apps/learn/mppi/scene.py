@@ -141,13 +141,25 @@ def rect(x, y, yaw, ahead, behind, half) -> np.ndarray:
     return np.stack((x[:, None] + u * c - v * s, y[:, None] + u * s + v * c), axis=-1)
 
 
-def rig_rectangles(states: np.ndarray, m: R.RigModel, trailer: bool = True) -> list:
+def rig_rectangles(states: np.ndarray, m: R.RigModel, trailer: bool = True, geometry=None) -> list:
     st = torch.as_tensor(states, dtype=torch.float64)
     b = R.base_pose(st, m).numpy()
     out = [rect(b[:, 0], b[:, 1], b[:, 2], m.front_m, m.rear_m, m.half_width_m)]
     if trailer:
         k = R.kingpin_pose(st, m).numpy()
-        out.append(rect(k[:, 0], k[:, 1], k[:, 2], m.trailer_front_m, m.trailer_rear_m, m.trailer_half_width_m))
+        if geometry and geometry.get("second"):
+            def add(pin, box):
+                out.append(rect(*pin.T, box["front_m"], box["rear_m"], box["half_width_m"]))
+            add(k, geometry)
+            if geometry.get("chassis"):
+                add(k, geometry["chassis"])
+            axle = R.trailer_axle_pose(st, m).numpy()
+            h = axle[:, 2]
+            pin = np.stack((axle[:, 0] - m.second_offset_m * np.cos(h), axle[:, 1] - m.second_offset_m * np.sin(h),
+                            h - states[:, 4]), axis=1)
+            add(pin, geometry["second"])
+        else:
+            out.append(rect(k[:, 0], k[:, 1], k[:, 2], m.trailer_front_m, m.trailer_rear_m, m.trailer_half_width_m))
     return out
 
 

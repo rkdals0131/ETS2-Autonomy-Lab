@@ -25,7 +25,7 @@ import torch
 from . import sdf as D
 
 CELL_M = 0.25
-NEAR_MAX = 320                 # cells per side of the compiled path's fixed buffer
+NEAR_MAX = 336                 # up to 73 x 40 m at any yaw (B-double), 0.25 m cells
 SDF_MAX_M = 6.0
 WINDOW_X = (-15.0, 50.0)
 WINDOW_Y = (-20.0, 20.0)
@@ -41,6 +41,13 @@ class Near:
     y0: float
     yaw: float
     cell: float
+
+    def contains(self, xy: np.ndarray) -> np.ndarray:
+        """Stations within this grid in the ego frame."""
+        dx, dy = xy[:, 0] - self.x0, xy[:, 1] - self.y0
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        u, v = c * dx + s * dy, c * dy - s * dx
+        return (u >= 0) & (u < self.nx * self.cell) & (v >= 0) & (v < self.ny * self.cell)
 
     def occupancy(self) -> np.ndarray:
         """[ny, nx] bool."""

@@ -4,6 +4,7 @@ python -m mppi budget-report <folder>
 python -m mppi shadow-budget [--phase-s 60] [--cycles 3]
 python -m mppi warm [--device cuda] [--samples 2048]
 python -m mppi road-toll [--route open blocked] [--trailer 1 0] [--device cuda] [--samples 2048] [--seeds 0]
+python -m mppi road-static REPLAY --at HH:MM:SS [--stationary] [--distance 60] [--seconds 25]
 
 toll drives the synthetic toll checkpoint in closed loop and prints pass/fail through the left booth,
 the smallest distance of the rig's rectangles to any box and ms per MPPI iteration. budget and
@@ -52,6 +53,15 @@ def main(argv=None) -> int:
     r.add_argument("--samples", type=int, default=2048)
     r.add_argument("--seeds", nargs="+", type=int, default=[0])
     r.add_argument("--json")
+    g = sub.add_parser("road-static", help="drive from a replay pose with its fixed near grid and no live traffic rules")
+    g.add_argument("replay")
+    g.add_argument("--at", required=True, help="Korean recording time, HH:MM:SS[.sss]")
+    g.add_argument("--stationary", action="store_true", help="also retain stopped vehicles at their recorded positions")
+    g.add_argument("--distance", type=float, default=60)
+    g.add_argument("--seconds", type=float, default=25)
+    g.add_argument("--device", default="cuda")
+    g.add_argument("--samples", type=int, default=2048)
+    g.add_argument("--seeds", nargs="+", type=int, default=[0])
     B.add_parsers(sub)
     SB.add_parser(sub)
     a = ap.parse_args(argv)
@@ -59,6 +69,17 @@ def main(argv=None) -> int:
         return warm(a)
     if a.cmd == "road-toll":
         return road_toll(a)
+    if a.cmd == "road-static":
+        from . import road_static
+        if a.device.startswith("cuda"):
+            gpu_guard.refuse_while_game_runs("python -m mppi road-static --device cuda")
+        torch.set_num_threads(2)
+        scene, poses = road_static.load(a.replay, a.at, a.seconds)
+        reference = road_static.recorded(scene, poses, a.distance)
+        for seed in a.seeds:
+            row = road_static.drive(scene, a.device, a.samples, seed, a.distance, a.seconds, a.stationary)
+            print(json.dumps({"at": a.at, "recorded": reference, **row}, allow_nan=False), flush=True)
+        return 0
     if a.cmd == "shadow-budget":
         return SB.run(a)
     if a.cmd == "budget":

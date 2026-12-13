@@ -132,7 +132,7 @@ def _densify(line, step):
 
 def project(points, line):
     """(s from the line's first point, signed offset left +, heading) of points [M, 2] on the nearest
-    segment of a polyline [N, 2]; the end segments extend without clamping."""
+    finite segment of a polyline [N, 2]. Extrapolate only if the selected segment is terminal."""
     p = np.asarray(points, dtype=np.float64).reshape(-1, 2)
     a, ab = line[:-1], np.diff(line, axis=0)
     l2 = (ab ** 2).sum(1)
@@ -142,7 +142,7 @@ def project(points, line):
     lo = np.where(np.arange(len(a)) == 0, -np.inf, 0.0)
     hi = np.where(np.arange(len(a)) == len(a) - 1, np.inf, 1.0)
     u = np.clip(u, lo[None], hi[None])
-    q = a[None] + u[..., None] * ab[None]
+    q = a[None] + u.clip(0., 1.)[..., None] * ab[None]
     dist = np.hypot(*(p[:, None] - q).transpose(2, 0, 1))
     i = dist.argmin(1)
     r = np.arange(len(p))
@@ -496,7 +496,17 @@ def limit_ahead(v_ref, s, scene):
     return _cap_ahead(v_ref, np.asarray(s, dtype=np.float64), cap, decel)
 
 
-VREF_BY = ("set", "limit", "curve", "limit_preview", "zone", "junction", "decel_floor")
+VREF_BY = ("set", "limit", "curve", "limit_preview", "zone", "junction", "decel_floor", "accel_limit")
+
+
+def accel_limit(v_ref, s, s_ego, accel):
+    """Forward pass from the axle: after a bottleneck the reference can rise by at most
+    2 a ds in squared speed. The time ramp from the actual speed is applied in the rollout."""
+    start = int(np.searchsorted(s, s_ego))
+    v = v_ref.copy()
+    rise = 2 * accel * (s[start:] - s_ego)
+    v[start:] = np.sqrt(np.maximum(0, np.minimum.accumulate(v[start:] ** 2 - rise) + rise))
+    return v
 
 
 def decel_floor(v_ref, s, s_ego, v0, scene, a_max):
@@ -625,21 +635,26 @@ def chunk_successors(chunks):
     return chunks, succ
 
 
-def match_reversed(segments, x, y, yaw):
-    """An object no lane takes its way (SC._match): when the lane segment nearest it runs the other way, its
-    match on that chunk reversed (chunk, segment index in the reversed chunk, projection, offset left +),
-    else None."""
+def match_reversed(segments, lanes, x, y, yaw):
+    """Use a nearby road's curvature for an unmapped opposing lane. Junction curves have a direction
+    and offer no evidence about the opposite lane. Return the match in the road chunk reversed."""
     a, ab, chunk, index = segments
     seg = (ab ** 2).sum(1)
     ok = seg > 1e-9
-    u = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / np.maximum(seg, 1e-9), 0.0, 1.0)
+    t = ((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / np.maximum(seg, 1e-9)
+    u = np.clip(t, 0.0, 1.0)
     d = np.where(ok, np.hypot(a[:, 0] + u * ab[:, 0] - x, a[:, 1] + u * ab[:, 1] - y), np.inf)
     i = int(np.argmin(d))
-    if not ok[i] or math.cos(math.atan2(ab[i, 1], ab[i, 0]) - yaw) > -math.cos(SC.LANE_HEADING_RAD):
+    c = int(chunk[i])
+    n = int((chunk == c).sum())
+    past = (index[i] == 0 and -t[i] * math.sqrt(seg[i]) > SC.LANE_JOIN_M
+            or index[i] == n - 1 and (t[i] - 1) * math.sqrt(seg[i]) > SC.LANE_JOIN_M)
+    width = float(lanes[c].get("width_m") or LANE_WIDTH_DEFAULT_M)
+    if (not ok[i] or past or lanes[c].get("kind") == "junction" or d[i] > 1.5 * width
+            or math.cos(math.atan2(ab[i, 1], ab[i, 0]) - yaw) > -math.cos(SC.LANE_HEADING_RAD)):
         return None
-    n = int((chunk == chunk[i]).sum())
     lat = -(ab[i, 0] * (y - a[i, 1]) - ab[i, 1] * (x - a[i, 0])) / math.sqrt(seg[i])
-    return int(chunk[i]), n - 1 - int(index[i]), a[i] + u[i] * ab[i], lat
+    return c, n - 1 - int(index[i]), a[i] + u[i] * ab[i], lat
 
 
 def predict_objects(scene, times, chunks=None, keep=None, matched=None):
@@ -648,6 +663,7 @@ def predict_objects(scene, times, chunks=None, keep=None, matched=None):
     gets per object row its match along a lane, (chunk, projection [2]) or None."""
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
     times = np.asarray(times, dtype=np.float64)
+    lanes = [l for l in scene.get("lanes") or [] if len(l.get("pts") or []) >= 2]
     chunks, succ = chunks or lane_chunks(scene)
     segments = SC._segments(chunks) if chunks else None
     back = None
@@ -662,9 +678,11 @@ def predict_objects(scene, times, chunks=None, keep=None, matched=None):
             matched.append(None if start is None else (start[0], np.asarray(start[2], dtype=np.float64)))
         on = (chunks, succ)
         if start is None and chunks:
-            start = match_reversed(segments, x, y, h)
+            start = match_reversed(segments, lanes, x, y, h)
             if start is not None:
-                back = back or chunk_successors([c[::-1] for c in chunks])
+                if back is None:
+                    reverse_chunks, reverse_succ = chunk_successors([c[::-1] for c in chunks])
+                    back = (reverse_chunks, [[j for j in nxt if lanes[j].get("kind") != "junction"] for nxt in reverse_succ])
                 on = back
         lines = SC._branches(*on, start, float(s[-1]) if len(s) else 0.0) if start else []
         if not lines:
@@ -864,13 +882,11 @@ def lane_keeping(pf, s0, d0, rate, dist, times):
     return p + d[:, None] * np.stack((-np.sin(hd), np.cos(hd)), -1), hd, s, d
 
 
-def follow_unmatched(scene, times, cen, yaw, owner, pf, matched=None, chunks=None):
+def follow_unmatched(scene, times, cen, yaw, owner, pf, matched=None):
     """predict_objects' hypothesis for an object no lane takes (its one hypothesis, the heading held) replaced:
     one going the path's way (heading within SAME_HEADING_RAD at its offset, nearer than SAME_OFFSET_M) along
-    the path at its offset, moved by its past offset rate (lateral_rate; matched and chunks: predict_objects'
-    matched and the chunks it counts in) at most LANE_WIDTH_DEFAULT_M; any other on the circle of its past (the
-    heading change over the distance it went since its oldest past position). Returns cen, yaw (new arrays where
-    any changed)."""
+    the path at its offset, moved by its past offset rate by at most LANE_WIDTH_DEFAULT_M; any other on the circle
+    of its past. Matched forward lanes, including straight ones, already provide their own hypothesis."""
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
     if not len(cen) or not rows:
         return cen, yaw
@@ -880,12 +896,12 @@ def follow_unmatched(scene, times, cen, yaw, owner, pf, matched=None, chunks=Non
         o = int(owner[h])
         r = rows[o]
         x, y, hd, v, a = float(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[6])
-        if n_of[o] != 1 or not np.all(yaw[h] == hd):
+        if (matched is not None and matched[o] is not None) or n_of[o] != 1 or not np.all(yaw[h] == hd):
             continue
         dist = SC.travel(v, a, times)
         s0, d0, ph = project(np.array([[x, y]]), pf.xy)
         if math.cos(hd - ph[0]) > math.cos(SAME_HEADING_RAD) and abs(d0[0]) < SAME_OFFSET_M:
-            rate = lateral_rate(scene, r, matched[o] if matched else None, chunks)
+            rate = lateral_rate(scene, r)
             cen[h], yaw[h], _, _ = lane_keeping(pf, pf.s[0] + s0[0], d0[0], rate, dist, times)
             continue
         past = past_of(scene, r)
@@ -1032,7 +1048,10 @@ def stop_lines(scene, s_front0: float, route_reach: float, scene_reach: float):
             continue
         stopped_for = reason == 1 and dist >= 0 and abs(d - dist) <= SC.LIGHT_PAIR_M
         paired |= stopped_for
-        windows = SC.light_windows(state, rem if rem >= 0 else math.nan, stopped_for)
+        # SignalStop owns an active stop, which the longitudinal controller also sees.
+        # Re-evaluate on the next observation. A countdown cannot release it early in MPPI alone.
+        windows = [(0.0, math.inf, "red")] if stopped_for else SC.light_windows(
+            state, rem if rem >= 0 else math.nan, False)
         if windows:
             out.append(Line(s_front0 + d, windows, stopped_for, "light"))
     if reason > 0 and dist >= 0 and not (reason == 1 and paired):

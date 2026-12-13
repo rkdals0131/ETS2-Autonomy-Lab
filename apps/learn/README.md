@@ -1,5 +1,11 @@
 # 판단 정책 학습 파이프라인 (P3-4)
 
+현재 실험은 [상호작용 정책과 실행 방법](../../docs/learning/56_interactive_policy.md)에 정리했습니다. `traj.decision`은 배송 기록에서 여러 주행 후보를 비교하고, `traj.options`는 같은 교통 상황에서 차로를 유지하거나 바꾼 결과를 학습합니다. `traj.prepare`는 같은 차로 변경을 유지·완만한 감속·강한 감속으로 시도해 어느 때 속도를 조절할지 학습합니다. 녹화는 배송 전체를 기준으로 분리하고 개인 조작은 정답으로 쓰지 않습니다. 게임의 기본 운전은 GT·규칙·MPPI로 유지합니다.
+
+`traj.prepare collect`에 `--slot-out`을 추가하면 같은 교통에서 준비 시간을 가변으로 둔 결과를 별도 파일에 저장합니다. 고정 3초 파일은 `fit --representation reachable`, 가변 시간 파일은 `fit --representation slot`으로 학습합니다. `--reference projection`은 빈틈을 계산해 고른 행동과 각 대안의 차이를 학습합니다. `fit-flow`는 같은 훈련 자료에서 주변 차량 지연 변화를 추가로 예측합니다. 지도에서 쓸 때에는 [시뮬레이터 실행 옵션](../sim/README.md)을 참고하세요.
+
+이 PC에서는 `runs/decision/comparison.html`에서 교통을 바꾸며 지도 주행과 감속 제안의 득실을 볼 수 있습니다. 녹화와 학습 산출물은 Git 밖에 보관합니다. `mppi_lane_shadow`와 `mppi_prepare_shadow`는 각각 차로와 감속 제안을 로그로만 남기는 ROS 매개변수입니다. [13일 녹화 회귀](../../docs/learning/55_recorded_regression.md)와 [재현 명령](../../docs/learning/56_interactive_policy.md#재현)에서 적용 범위를 확인할 수 있습니다.
+
 [게임 없는 시뮬레이터](../sim/README.md)에서 이산 전술 정책을 학습하고 평가하는 도구입니다. 구성은 [docs/33](../../docs/learning/33_learned_planner_research.md#추천-구성)의 추천안입니다: 행동 트리 모방으로 초기화, 행동 마스크를 쓰는 PPO, 행동 트리와 IDM+MOBIL 기준선 대비 평가, ONNX 내보내기. RL 프레임워크는 쓰지 않습니다.
 
 표시: ✔는 이 폴더의 명령을 직접 돌려 확인한 것, △는 확인하지 않은 것입니다.

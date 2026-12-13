@@ -19,6 +19,19 @@ def one_cell(i, j, nx=40, ny=40):
 
 
 class Contract(unittest.TestCase):
+    def test_swept_box_against_whole_rotated_cell(self):
+        from . import road_static, scene
+
+        # Rotate the unit cell [1,2] x [1,2] by 90 degrees about (3,0).
+        # In world coordinates it still spans [1,2] x [1,2]. A half-metre
+        # box extends to 0.9 or 1.1. Neither position contains the cell centre.
+        grid = NR.Near(np.packbits(one_cell(1, 1, 3, 3)), 3, 3, 3., 0., math.pi / 2, 1.)
+        for x, expected in [(.65, .1), (.85, -.1)]:
+            b = scene.rect(np.array([x]), np.array([1.5]), np.zeros(1), .25, .25, .25)
+            gaps, covered = road_static.cell_gap([b], grid)
+            self.assertTrue(covered[0])
+            self.assertAlmostEqual(gaps[0], expected)
+
     def test_bit_order(self):
         # nx 3, ny 2, the obstacle at i 2, j 1: bit 1 x 3 + 2 = 5, most significant first: 0b00000100 = 4,
         # base64 of the one byte 0x04 is "BA==".
@@ -106,6 +119,37 @@ def gap_grid():
 
 
 class Detour(unittest.TestCase):
+    def test_observed_plaza_uses_obstacles_instead_of_lane_width(self):
+        # A nominal 3.5 m lane runs across a 20 m wide plaza, up to station 15.
+        # The grid covers x 0..50. The trailer may cut across the plaza but the
+        # centre line and its ordinary edges beyond the plaza are unchanged.
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        scene = single_lane_scene(gap_grid())
+        scene["speed_limits"].append([15., 5., 0])
+        w = mp.world(scene)
+        mp.near_grid(w, mp.branches(scene, w))
+        mp.band(w)
+        for x, bound in ((-5, 1.75), (5, math.inf), (20, 1.75)):
+            k = np.argmin(abs(w["pf"].s - x))
+            self.assertEqual(w["st"].edge_left[k], bound)
+            self.assertEqual(w["st"].edge_right[k], -bound)
+
+    def test_tail_only_obstacle_and_detach(self):
+        # At rest, the second kingpin is at -9 m. A post at -19 m hits only
+        # the last box. The planner must drop the second joint when detached.
+        grid = NR.encode(one_cell(24, 40, 300, 80), -25., -10., 0.)
+        scene = single_lane_scene(grid)
+        scene["ego"]["v"] = 0.
+        scene["ego"]["trailer"] = dict(c_m=.5, l2_m=7., length_m=8., front_m=-1., rear_m=9., half_width_m=1.25,
+                                      second=dict(c_m=1.5, l2_m=8., hitch=0., front_m=1.5, rear_m=12., half_width_m=1.25))
+        mp = P.RoadMppi(P.Config(samples=64), device="cpu", graph=False)
+        mp.solve(scene)
+        self.assertEqual(mp.rear_reach, 21.)
+        self.assertGreater(mp.last["terms"]["near"], 0.)
+        scene["ego"]["trailer"] = {}
+        mp.solve(scene)
+        self.assertEqual(mp.last["terms"]["near"], 0.)
+
     def test_target_moves_into_the_gap(self):
         # The route line y 0 runs into the block at x 30-32; the gap y 1..6 has the field d - 1 and 6 - d on
         # the line at d. With the trailer the line must keep 1.275 + 0.25 = 1.525: lines 2.75..4.25 are free,

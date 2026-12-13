@@ -11,6 +11,7 @@ goes the eager way (planner.RoadMppi.costs). A scene without a near grid runs th
 from __future__ import annotations
 
 import os
+from functools import cached_property
 from pathlib import Path
 
 import torch
@@ -18,6 +19,7 @@ import torch
 from traj import scorer as SC
 
 from . import near as NR
+from . import rig as R
 from . import road as W
 
 CACHE_DIR = Path(__file__).resolve().parents[1] / "runs" / "torch_cache"
@@ -118,37 +120,33 @@ def line_costs(c, lines, s_p, speed, times):
 
 def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, fmeta, n_st, s_first, tgt, edge_left, edge_right, hard,
                v_ref, cover_t, cover_k, half_width, occ, first, target, has_line, moving_over, side, miss, times, v0,
-               so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, req_now, near_field=None, near_meta=None, near_radius=None):
+               so, do, do0, half, vo, leading, valid, width0, rear_reach, lines, req_now, near_field=None, near_meta=None, near_radius=None, cover_second=None,
+               policy_speed=None):
     """Per-term costs summed over the horizon [K] (lane, edge, stop, speed, comfort, hitch, objects,
     lines, route, and near with a near grid) and band_out [K], the farthest a circle leaves the edges at a station
     of hard (the body's band): planner.RoadMppi.costs; lines: line_rows; req_now [1]: the request
     in force, the first step's jerk from it (NaN: none, that step's jerk 0). c: the config's
     weights (a planner.Config, constant in the compiled graph); rig: (hitch offset, trailer wheelbase,
-    wheelbase, wheelbase per rad^2)."""
-    hitch_offset, trailer_wb, wheelbase, wb_per_rad2 = rig.unbind()
-    x, y, yaw, hitch = states.unbind(-1)
+    wheelbase, wheelbase per rad^2, offset to second kingpin, second wheelbase)."""
+    hitch_offset, trailer_wb, wheelbase, wb_per_rad2 = rig[:4].unbind()
+    x, y, yaw = states[..., :3].unbind(-1)
     k_n, t_n = x.shape
     s_p, d_p, hc, hs = lookup(field, fmeta, states[..., :2])
     idx = station(s_p, s_first, n_st)
     bk = branch_of[:, None].expand(k_n, t_n)
     d_tgt = tgt[bk, idx]
     c_, s_ = torch.cos(yaw), torch.sin(yaw)
-    ty = yaw - hitch
-    tc, ts = torch.cos(ty), torch.sin(ty)
-    kx, ky = x - hitch_offset * c_, y - hitch_offset * s_
     lat_err = d_p - d_tgt
     head = s_ * hc - c_ * hs
     lane = c.w_lat * lat_err ** 2 + c.w_heading * head ** 2
-    cx = [x[..., None] + cover_t * c_[..., None]]
-    cy = [y[..., None] + cover_t * s_[..., None]]
+    centres, axle, bend = R.body_centres(states, cover_t, cover_k, cover_second, hitch_offset, trailer_wb, *rig[4:].unbind())
     if trailer:
-        ax, ay = kx - trailer_wb * tc, ky - trailer_wb * ts
-        s_a, d_a, _, _ = lookup(field, fmeta, torch.stack((ax, ay), -1))
-        d_ta = tgt[bk, station(s_a, s_first, n_st)]
-        lane = lane + c.w_lat_trailer * (d_a - d_ta) ** 2
-        cx.append(kx[..., None] + cover_k * tc[..., None])
-        cy.append(ky[..., None] + cover_k * ts[..., None])
-    centres = torch.stack((torch.cat(cx, -1), torch.cat(cy, -1)), -1)
+        s_a, d_a, _, _ = lookup(field, fmeta, axle)
+        ia = station(s_a, s_first, n_st)
+        tail_error = d_a - tgt[bk, ia]
+        if states.shape[-1] == 5 and c.side_on_request and near_field is not None:
+            tail_error = torch.where(hard[ia], tail_error, 0.0)
+        lane = lane + c.w_lat_trailer * tail_error ** 2
     s_c, d_c, _, _ = lookup(field, fmeta, centres)
     ic = station(s_c, s_first, n_st)
     out = torch.relu(d_c + half_width - edge_left[ic]) + torch.relu(edge_right[ic] - (d_c - half_width))
@@ -158,6 +156,8 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     gap = target[:, None] - (s_p + SC.EGO_FRONT_M)
     vref = torch.minimum(vref, torch.sqrt(2 * c.stop_decel * torch.relu(gap)))
     vref = torch.minimum(vref, v0.clamp(min=0.0) + c.ramp_accel * times[None, :])
+    if policy_speed is not None:
+        vref = torch.minimum(vref, policy_speed[None, :])
     stop = c.w_stop_over * torch.relu(-gap) ** 2
     spd = c.w_speed * (speed - vref) ** 2 + c.w_over_speed * torch.relu(speed - vref) ** 2
     curv = torch.tan(delta) / (wheelbase + wb_per_rad2 * delta * delta)
@@ -167,7 +167,7 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     req_first = torch.where(torch.isfinite(req_now), req_now, req[:, 0])
     jerk = torch.diff(req, dim=1, prepend=req_first[:, None]) / c.dt
     comfort = comfort + c.w_jerk * jerk ** 2 + c.w_rate * u[..., 0] ** 2
-    hitch_c = c.w_hitch * torch.relu(hitch.abs() - c.hitch_max) ** 2
+    hitch_c = c.w_hitch * torch.relu(bend - c.hitch_max) ** 2
     # Objects: the occupancy raster at the exact frame, the stand rule, headway and rear gap.
     frame = torch.arange(1, t_n + 1, device=x.device)[None, :, None]
     cell, inside = raster_index(centres, occ.shape)
@@ -200,10 +200,16 @@ def step_costs(c, trailer, rig, states, speed, acc, delta, u, branch_of, field, 
     route = route + torch.where(miss, torch.full_like(target, c.w_route_miss), torch.zeros_like(target))
     out = {"lane": lane.sum(1), "edge": edge.sum(1), "stop": stop.sum(1), "speed": spd.sum(1), "comfort": comfort.sum(1),
            "hitch": hitch_c.sum(1), "objects": objects.sum(1), "lines": line_costs(c, lines, s_p, speed, times), "route": route,
-           "band_out": band_out}
+           "band_out": band_out, "hit": hit[:, -1]}
     if near_field is not None:
         out["near"] = NR.cost(c, near_field, near_meta, centres, near_radius).sum(1)
     return out
+
+
+def _speed_costs(*args, **kwargs):
+    # A separate compile entry keeps the six rig/near variants for a
+    # temporary speed proposal out of the nominal graph's Dynamo cache.
+    return step_costs(*args, **kwargs)
 
 
 class Fused:
@@ -216,6 +222,10 @@ class Fused:
         self.near_lookup = torch.compile(NR.lookup, dynamic=False, fullgraph=True)
         self.field = torch.zeros((4, FIELD_MAX, FIELD_MAX), device=self.device)
         self.empty = {}
+
+    @cached_property
+    def speed_fn(self):
+        return torch.compile(_speed_costs, dynamic=False, fullgraph=True)
 
     def fits(self, pf, n_branches, n_same):
         _, _, h, w = pf.field.shape

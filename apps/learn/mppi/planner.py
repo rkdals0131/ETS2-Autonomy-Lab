@@ -215,8 +215,9 @@ def lag_matrix(cfg: Config, n: int, device=None) -> torch.Tensor:
     return torch.where(e >= 0, lag * (1 - lag) ** e.clamp(min=0), torch.zeros_like(e))
 
 
-def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u: torch.Tensor, trailer: bool, lag_m: torch.Tensor | None = None):
-    """States [K, T, 4] after each step, speeds [K, T], applied accelerations [K, T] and front angles
+def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u: torch.Tensor, trailer: bool,
+            lag_m: torch.Tensor | None = None, dimensions=None):
+    """States [K, T, 4 or 5] after each step, speeds [K, T], applied accelerations [K, T] and front angles
     [K, T] for inputs u [K, T, 2] (rate, acceleration request); init = (front angle, speed,
     acceleration) now. The speed after the lag: v_t = max(0, v_(t-1) + a_t dt), in closed form
     v_t = S_t + max(v0, -min(0, S_1..S_t)) with S_t the summed a dt (the Lindley recursion)."""
@@ -235,15 +236,26 @@ def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u:
     big_s = torch.cumsum(acc * cfg.dt, 1)
     low = torch.clamp(torch.cummin(big_s, 1).values, max=0.0)
     speed = big_s + torch.maximum(init[1].clamp(min=0.0), -low)
-    w = torch.tan(delta) / (m.wheelbase_m + m.wheelbase_per_rad2 * delta * delta)
+    c1, l1, wb, correction, c2, l2 = m.dimensions() if dimensions is None else dimensions
+    w = torch.tan(delta) / (wb + correction * delta * delta)
     ds = speed * cfg.dt
     dyaw = w * ds
     yaw = s0[2] + torch.cumsum(dyaw, 1)
     mid = yaw - dyaw / 2
     x = s0[0] + torch.cumsum(torch.cos(mid) * ds, 1)
     y = s0[1] + torch.cumsum(torch.sin(mid) * ds, 1)
+    if trailer and m.second_wheelbase_m:
+        h, h2 = s0[3].expand(k_n), s0[4].expand(k_n)
+        angles = []
+        for t in range(t_n):
+            wt, dst = w[:, t], ds[:, t]
+            dh, dh2 = R.double_rates(wt, h, h2, c1, l1, c2, l2)
+            dh, dh2 = R.double_rates(wt, h + dh * dst / 2, h2 + dh2 * dst / 2, c1, l1, c2, l2)
+            h, h2 = h + dh * dst, h2 + dh2 * dst
+            angles.append(torch.stack((h, h2), -1))
+        return torch.cat((torch.stack((x, y, yaw), -1), torch.stack(angles, 1)), -1), speed, acc, delta
     if trailer:
-        a_, b_ = m.hitch_offset_m / m.trailer_wheelbase_m, 1.0 / m.trailer_wheelbase_m
+        a_, b_ = c1 / l1, 1.0 / l1
         h = s0[3].expand(k_n)
         hs = []
         for t in range(t_n):
@@ -260,8 +272,8 @@ def rollout(cfg: Config, m: R.RigModel, s0: torch.Tensor, init: torch.Tensor, u:
 
 
 class GraphedRollout:
-    """rollout() for a fixed sample count on CUDA, captured once per (model, trailer) as a CUDA graph:
-    the step loop of the hitch is hundreds of small kernels. The last KEEP captures are kept."""
+    """Capture the hitch step loop once per topology. The lengths measured at attachment
+    time are graph inputs, so a different wheelbase still uses the pre-warmed graph."""
     KEEP = 4
 
     def __init__(self, cfg: Config, device):
@@ -269,28 +281,30 @@ class GraphedRollout:
         self.graphs = {}
         self.lag_m = lag_matrix(cfg, cfg.horizon, self.device)
 
-    def __call__(self, m: R.RigModel, s0, init, u, trailer):
+    def __call__(self, m: R.RigModel, s0, init, u, trailer, rig):
         if self.device.type != "cuda":
             return rollout(self.cfg, m, s0, init, u, trailer, self.lag_m)
-        key = (m, trailer, tuple(u.shape))
+        key = (trailer, bool(m.second_wheelbase_m), m.front_max(), tuple(u.shape), u.dtype)
         if key not in self.graphs:
             if len(self.graphs) >= self.KEEP:
                 self.graphs.pop(next(iter(self.graphs)))
-            buf = (s0.clone(), init.clone(), u.clone())
+            buf = (s0.clone(), init.clone(), u.clone(), rig.clone())
+            dims = buf[3].unbind()
             side = torch.cuda.Stream()
             side.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(side):
                 for _ in range(2):
-                    rollout(self.cfg, m, *buf, trailer, self.lag_m)
+                    rollout(self.cfg, m, *buf[:3], trailer, self.lag_m, dims)
             torch.cuda.current_stream().wait_stream(side)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
-                out = rollout(self.cfg, m, *buf, trailer, self.lag_m)
+                out = rollout(self.cfg, m, *buf[:3], trailer, self.lag_m, dims)
             self.graphs[key] = (buf, graph, out)
-        (b_s0, b_init, b_u), graph, out = self.graphs[key]
+        (b_s0, b_init, b_u, b_rig), graph, out = self.graphs[key]
         b_s0.copy_(s0)
         b_init.copy_(init)
         b_u.copy_(u)
+        b_rig.copy_(rig)
         graph.replay()
         return out
 
@@ -299,9 +313,10 @@ class GraphedRollout:
 @dataclass
 class Proposal:
     """One candidate input sequence U [T, 2] (rate, acceleration request) of a provider, in a branch
-    (index into the call's branch list; None: the engine assigns the lane branch nearest its end)."""
+    (index into the call's branch list; None: use the kept branch or the first)."""
     u: np.ndarray
     branch: int | None
+    probability: float | None = None
 
 
 class SeedProvider:
@@ -341,7 +356,9 @@ class GeometricProvider(SeedProvider):
         self.min_share = min_share
 
     def provide(self, ctx):
-        return [Proposal(u, i) for i, u in enumerate(ctx["seeds"])]
+        out = [Proposal(u, i) for i, u in enumerate(ctx["seeds"])]
+        out.extend(Proposal(u, i) for i, u in ctx.get("turn_seeds", ()))
+        return out
 
 
 def allocate(k: int, providers, counts) -> list:
@@ -519,16 +536,14 @@ def side_allowed(cfg: Config, scene, side, want) -> bool:
 
 
 def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horizon_s, matched=None, chunks=None):
-    """A same-way object outside the truck's lane now (in_lane [H, T] at frame 0) keeps its lane: its hypotheses
-    entering the truck's lane are not where it goes unless something supports one, its past offset rate
-    (road.lateral_rate; matched and chunks: predict_objects' matched and the chunks it counts in) carrying it into
-    the lane within horizon_s, or its side's lane ending outside a junction where it enters (the stations cover it,
-    no lane centre on that side). Returns (keep [H], held): unsupported entering hypotheses are left out where
-    another of the object stays out, else the first is held in its lane (held: those hypothesis indices, for
-    road.lane_keeping) and the others left out."""
+    """For an object beside the truck's lane, retain entrances supported by measured lateral motion in the
+    mapped span or a mapped lane end. A tangent past the map's edge can cross the route as it curves away.
+    If all hypotheses for the object are dropped, hold one at its present lane offset."""
     keep = np.ones(len(owner), dtype=bool)
     held = []
     rows = [o for o in scene.get("objects") or [] if len(o) >= 8]
+    mapped = np.flatnonzero(st.covered)
+    last_mapped = mapped[-1] if len(mapped) else len(pf.s) - 1
     for o in np.unique(owner):
         hs = np.flatnonzero(owner == o)
         if not same[hs].all() or in_lane[hs, 0].any():
@@ -537,17 +552,14 @@ def keeps_lane(scene, pf, st, owner, same, in_lane, s_oh, d_oh, half_lane, horiz
         if not enters.any():
             continue
         d0 = float(d_oh[hs[0], 0])
-        if abs(d0 + W.lateral_rate(scene, rows[int(o)], matched[int(o)] if matched else None, chunks) * horizon_s) < half_lane:
-            continue
+        rate = W.lateral_rate(scene, rows[int(o)], matched[int(o)] if matched else None, chunks)
+        reaches_boundary = abs(d0) + math.copysign(1.0, d0) * rate * horizon_s < half_lane
         side = st.left if d0 > 0 else st.right
-        ends = False
         for h in hs[enters]:
             k = int(np.clip(round((float(s_oh[h, int(in_lane[h].argmax())]) - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
-            ends |= bool(st.covered[k] and not st.junction[k] and not np.isfinite(side[k]))
-        if ends:
-            continue
-        keep[hs[enters]] = False
-        if enters.all():
+            lane_ends = st.covered[k] and not st.junction[k] and not np.isfinite(side[k])
+            keep[h] = lane_ends or (k <= last_mapped and reaches_boundary)
+        if not keep[hs].any():
             keep[hs[0]] = True
             held.append(int(hs[0]))
     return keep, held
@@ -664,6 +676,30 @@ def body_band(st, zone, want_moving):
     return np.where(free, -math.inf, right), np.where(free, math.inf, left)
 
 
+def articulated_turn(m, pf, st, near, half_width):
+    """A balanced turn proposal and the space needed while the last axle is still in the turn.
+    For a circular path, R_tractor^2 - R_tail^2 = sum(L_i^2 - c_i^2). Centre the two
+    radii about the route radius R: each shifts by sum(L_i^2 - c_i^2)/(4 R).
+    Average curvature over the two wheelbases. This is a steering proposal, not a
+    substitute for checking the actual swept bodies against the near field and traffic."""
+    if not m.second_wheelbase_m or near is None or not st.junction.any():
+        return None
+    wheelbases = m.trailer_wheelbase_m + m.second_wheelbase_m
+    heading = np.unwrap(pf.heading)
+    turn = np.interp(pf.s + wheelbases / 2, pf.s, heading) - np.interp(pf.s - wheelbases / 2, pf.s, heading)
+    diff = m.trailer_wheelbase_m ** 2 + m.second_wheelbase_m ** 2 - m.hitch_offset_m ** 2 - m.second_offset_m ** 2
+    shift = -diff * turn / (4 * wheelbases)
+    covered = near.contains(pf.xy)
+    # The tractor can already be on the outbound lane while the second trailer cuts the inside.
+    n = math.ceil((wheelbases + m.hitch_offset_m + m.second_offset_m) / W.STATION_M)
+    spread = np.where(covered & st.junction, 2 * np.abs(shift), 0.0)
+    spread = np.lib.stride_tricks.sliding_window_view(np.pad(spread, (n, 0)), n + 1).max(1)
+    affected = covered & (spread > st.width / 2 - half_width)
+    if not affected.any():
+        return None
+    return shift, np.where(affected, spread, 0.0)
+
+
 class SectionClock:
     """Section times of one solve on the wall clock: a section ends when the CPU has issued its work and
     the device has run it. On CUDA each mark records an event; after the answer's transfer (anchor, then
@@ -730,16 +766,21 @@ class RoadMppi:
         self.cfg = cfg or Config()
         self.device = torch.device(device)
         self.gen = torch.Generator(device=self.device).manual_seed(seed)
-        self.m = model or R.RigModel(front_per_unit=WHEEL_PER_APPLIED)
+        self.m = self.base_model = model or R.RigModel(front_per_unit=WHEEL_PER_APPLIED)
         self.mem = Memory()
         self.last = {}
         self.providers = [NominalProvider(), GeometricProvider()] if providers is None else list(providers)
-        self.roll = GraphedRollout(self.cfg, self.device) if graph else (lambda m, s0, init, u, tr: rollout(self.cfg, m, s0, init, u, tr))
+        self.roll = GraphedRollout(self.cfg, self.device) if graph else (lambda m, s0, init, u, tr, rig: rollout(self.cfg, m, s0, init, u, tr))
         self.fused = FU.Fused(self.device) if self.cfg.compiled and self.device.type == "cuda" else None
         lib = NV.load() if self.cfg.native else None
         self.native = NV.Native(lib) if lib is not None else None
         self.raster_buf = W.raster_buffers(self.device, self.cfg.horizon + 1)
         self.sync_sections = False
+
+    def reset_episode(self, seed):
+        """Keep the compiled functions and rollout buffers, forget the previous drive."""
+        self.gen.manual_seed(seed)
+        self.m, self.mem, self.last = self.base_model, Memory(), {}
 
     def warm(self):
         """Solves warm_scenes() so that the first real scene finds every compiled and captured graph ready;
@@ -755,7 +796,7 @@ class RoadMppi:
 
     def sample_bases(self, br, ctx, kept):
         """The samples' mean sequences [K, T, 2], branches [K] and noise-free flags [K]: the providers'
-        proposals, each provider's samples (allocate) split evenly over its proposals, the first sample
+        proposals, each provider's samples (allocate) split by proposal probability (uniform by default), the first sample
         of each proposal without noise. A proposal without a branch joins the kept branch (else the first)."""
         k = self.cfg.samples
         props = [p.provide(ctx) for p in self.providers]
@@ -764,7 +805,11 @@ class RoadMppi:
         for prov, plist, n in zip(self.providers, props, counts):
             if not n:
                 continue
-            split = [len(a) for a in np.array_split(np.arange(n), len(plist))]
+            if plist[0].probability is None:
+                split = [len(a) for a in np.array_split(np.arange(n), len(plist))]
+            else:
+                cumulative = np.cumsum([p.probability for p in plist])
+                split = np.diff(np.rint(n * cumulative / cumulative[-1]).astype(int), prepend=0)
             for prop, c in zip(plist, split):
                 if not c:
                     continue
@@ -781,9 +826,27 @@ class RoadMppi:
         return table[W.to_device(np.array(base, dtype=np.int64), self.device)], np.array(bo), np.array(fresh)
 
     # ---- the world -------------------------------------------------------------------------------
+    def _set_rig(self, ego):
+        tr = ego.get("trailer") or {}
+        second = tr.get("second") or {}
+        tag = ego.get("tag_axle")
+        base = R.RigModel.named(tag) if tag in ("raised", "lowered") else None
+        if float(tr.get("l2_m") or 0) > 0:
+            self.m = m = dataclasses.replace(base or self.base_model, front_per_unit=WHEEL_PER_APPLIED,
+                                             hitch_offset_m=float(tr.get("c_m", (base or self.base_model).hitch_offset_m)), trailer_wheelbase_m=float(tr["l2_m"]),
+                                             second_offset_m=float(second.get("c_m", 0.0)), second_wheelbase_m=float(second.get("l2_m", 0.0)))
+            self.trailer_length = float(tr.get("length_m") or 13.6)
+        else:
+            self.m = m = self.base_model if base is None else dataclasses.replace(base, front_per_unit=WHEEL_PER_APPLIED)
+            self.trailer_length = 13.6
+        self.rear_reach = m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M
+        if second:
+            self.rear_reach = m.hitch_offset_m + m.trailer_wheelbase_m + m.second_offset_m + second["rear_m"]
+
     def world(self, scene, ahead_m=None):
         cfg = self.cfg
         ego = scene.get("ego") or {}
+        self._set_rig(ego)
         v0 = float(ego.get("v", 0.0))
         horizon_s = cfg.horizon * cfg.dt
         reach = max(60.0, v0 * horizon_s + 40.0) if ahead_m is None else ahead_m
@@ -800,12 +863,12 @@ class RoadMppi:
             lane_pts = [p for p, _ in lanes_dense[1]]
         self.mem.lanes = W.lane_memory(scene, matched)
         arrays = W.lane_arrays(scene)
-        cen, yaw = W.follow_unmatched(scene, times, cen, yaw, owner, pf, matched, arrays)
+        cen, yaw = W.follow_unmatched(scene, times, cen, yaw, owner, pf, matched)
         tr = ego.get("trailer") or {}
         trailer = float(tr.get("l2_m") or 0) > 0
         dev = self.device
-        cover = self._cover(trailer)
-        body = self._body_now(cover, trailer, float(ego.get("hitch", 0.0)))
+        cover = self._cover(trailer, tr)
+        body = self._body_now(cover, trailer, float(ego.get("hitch", 0.0)), float((tr.get("second") or {}).get("hitch", 0.0)))
         # One lookup and one transfer: the drive axle, the kept branch's probe, the body's circles now, every
         # hypothesis point, the lane points.
         probe = self._probe_local(scene)
@@ -825,6 +888,7 @@ class RoadMppi:
         v_limited = W.limit_ahead(v_base, pf.s, scene)
         v_final = W.junction_ahead(v_limited, pf.s, scene)
         st.v_ref, a_floor = W.decel_floor(v_final, pf.s, s_ego, v0, scene, cfg.stop_decel)
+        st.v_ref = W.accel_limit(st.v_ref, pf.s, s_ego, cfg.ramp_accel)
         same = np.zeros(len(cen), dtype=bool)
         follower = np.zeros(len(cen), dtype=bool)
         merging = np.zeros(len(cen), dtype=bool)
@@ -846,8 +910,7 @@ class RoadMppi:
                 cen, yaw, s_oh, d_oh, ph, in_lane = cen.copy(), yaw.copy(), s_oh.copy(), d_oh.copy(), ph.copy(), in_lane.copy()
                 for h in held:
                     r = objs[int(owner[h])]
-                    rate = W.lateral_rate(scene, r, matched[int(owner[h])], arrays)
-                    cen[h], yaw[h], s_oh[h], d_oh[h] = W.lane_keeping(pf, float(s_oh[h, 0]), float(d_oh[h, 0]), rate,
+                    cen[h], yaw[h], s_oh[h], d_oh[h] = W.lane_keeping(pf, float(s_oh[h, 0]), float(d_oh[h, 0]), 0.0,
                                                                        SC.travel(float(r[3]), float(r[6]), times), times)
                     ph[h] = yaw[h]
                     in_lane[h] = np.abs(d_oh[h]) < half_lane
@@ -878,35 +941,49 @@ class RoadMppi:
                 "follower": follower, "s_ego": s_ego, "d_ego": d_ego, "scene": scene, "probe_sd": probe_sd,
                 "body_sd": hq[:2, b0:o0], "near": NR.decode(scene.get("near")), "v_steps": (v_base, v_limited, v_final), "a_floor": a_floor}
 
-    def _cover(self, trailer):
-        m, cfg = self.m, self.cfg
-        def axis(ahead, behind, hw, n):
-            half_seg = (ahead + behind) / (2 * n)
-            return [-behind + (2 * i + 1) * half_seg for i in range(n)], math.hypot(half_seg, hw), hw
-        to, tr_, thw = axis(SC.EGO_FRONT_M, SC.EGO_REAR_M, SC.EGO_WIDTH_M / 2, cfg.tractor_circles)
-        offs = [("t", o) for o in to]
-        radii = [tr_] * len(to)
-        hws = [thw] * len(to)
-        if trailer:
-            lo, lr, lhw = axis(SC.TRAILER_FRONT_M, self.trailer_length - SC.TRAILER_FRONT_M, SC.TRAILER_WIDTH_M / 2, cfg.trailer_circles)
-            offs += [("k", o) for o in lo]
-            radii += [lr] * len(lo)
-            hws += [lhw] * len(lo)
-        dev = self.device
-        host = {"tractor": np.array([o for k, o in offs if k == "t"]), "trailer": np.array([o for k, o in offs if k == "k"]),
-                "half_width": np.array(hws)}
-        return {"tractor": W.to_device(host["tractor"], dev, np.float32), "trailer": W.to_device(host["trailer"], dev, np.float32),
-                "radius": np.array(radii), "half_width": W.to_device(hws, dev, np.float32), "host": host}
+    def _cover(self, trailer, tr=None):
+        """From kingpin-relative boxes to circles at the existing resolution. Only the exposed chassis needs extra circles."""
+        cfg = self.cfg
+        offsets = {"tractor": [], "trailer": [], "second": []}
+        radii, hws = [], []
 
-    def _body_now(self, cover, trailer, hitch):
-        """The circles' centres [n, 2] of the truck now (the drive axle at the origin heading 0, the trailer at hitch
-        angle hitch), in the order of the costs' circles."""
+        def axis(body, ahead, behind, hw, n=None):
+            if n is None:
+                n = max(1, round(cfg.trailer_circles * (ahead + behind) / 13.6))
+            half_seg = (ahead + behind) / (2 * n)
+            offsets[body].extend(-behind + (2 * i + 1) * half_seg for i in range(n))
+            radii.extend([math.hypot(half_seg, hw)] * n)
+            hws.extend([hw] * n)
+
+        axis("tractor", SC.EGO_FRONT_M, SC.EGO_REAR_M, SC.EGO_WIDTH_M / 2, cfg.tractor_circles)
+        if trailer and tr and tr.get("second"):
+            tail = tr["second"]
+            axis("trailer", tr["front_m"], tr["rear_m"], tr["half_width_m"])
+            chassis = tr.get("chassis")
+            if chassis and chassis["front_m"] > tr["front_m"]:
+                axis("trailer", chassis["front_m"], -tr["front_m"], chassis["half_width_m"])
+            if chassis and chassis["rear_m"] > tr["rear_m"]:
+                axis("trailer", -tr["rear_m"], chassis["rear_m"], chassis["half_width_m"])
+            axis("second", tail["front_m"], tail["rear_m"], tail["half_width_m"])
+        elif trailer:
+            axis("trailer", SC.TRAILER_FRONT_M, self.trailer_length - SC.TRAILER_FRONT_M, SC.TRAILER_WIDTH_M / 2, cfg.trailer_circles)
+        host = {k: np.asarray(v) for k, v in offsets.items()}
+        host["half_width"] = np.asarray(hws)
+        device = {k: W.to_device(v, self.device, np.float32) for k, v in host.items() if k != "second" or len(v)}
+        return {**device, "radius": np.array(radii), "host": host}
+
+    def _body_now(self, cover, trailer, hitch, second_hitch=0.0):
+        """The circles in the drive axle frame at the measured articulations, in cost order."""
         h = cover["host"]
         pts = [np.column_stack((h["tractor"], np.zeros(len(h["tractor"]))))]
         if trailer:
             ty = -hitch
             kx = -self.m.hitch_offset_m
             pts.append(np.column_stack((kx + h["trailer"] * math.cos(ty), h["trailer"] * math.sin(ty))))
+            if len(h["second"]):
+                back = self.m.trailer_wheelbase_m + self.m.second_offset_m
+                px, py = kx - back * math.cos(ty), -back * math.sin(ty)
+                pts.append(np.column_stack((px + h["second"] * math.cos(ty - second_hitch), py + h["second"] * math.sin(ty - second_hitch))))
         return np.concatenate(pts)
 
     def band(self, w):
@@ -924,7 +1001,8 @@ class RoadMppi:
         k0 = int(np.clip(round((0.0 - pf.s[0]) / W.STATION_M), 0, n - 1))
         want = w["want"] if "want" in w else wanted_side(scene)[0]
         side = moving_side(scene, want, w["d_ego"], float(st.width[k0]))
-        right, left = body_band(st, W.zone_stations(pf.s, scene, w["s_front0"]), side)
+        zone = W.zone_stations(pf.s, scene, w["s_front0"])
+        right, left = body_band(st, zone, side)
         s_b, d_b = w["body_sd"]
         k = np.clip(np.round((s_b - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
         hw = w["cover"]["host"]["half_width"]
@@ -932,7 +1010,24 @@ class RoadMppi:
         past_r = float(np.max(np.maximum(right[k] - (d_b - hw), 0.0), initial=0.0))
         hard = np.isfinite(left)
         left, right = left + past_l, right - past_r
-        w["st"] = dataclasses.replace(st, edge_left=np.where(hard, left, st.edge_left), edge_right=np.where(hard, right, st.edge_right))
+        # In the LiDAR-covered part of a plaza the reference line guides the axle, but
+        # its nominal lane width is not a physical edge. Keep the lane tracking cost
+        # and the collision field on every body, as for the detour targets above.
+        grid = w.get("near")
+        if grid is not None and zone.any():
+            zone &= grid.contains(pf.xy)
+        else:
+            zone[:] = False
+        limits = hard | zone
+        left, right = np.where(limits, left, st.edge_left), np.where(limits, right, st.edge_right)
+        if w.get("turn") is not None:
+            _, spread = w["turn"]
+            wide = spread > 0
+            reach = st.width / 2 + spread
+            left = np.where(wide, np.maximum(left, reach), left)
+            right = np.where(wide, np.minimum(right, -reach), right)
+            hard &= ~wide
+        w["st"] = dataclasses.replace(st, edge_left=left, edge_right=right)
         w["hard"] = hard
         w["band_widened"] = (past_r, past_l)
 
@@ -1058,7 +1153,7 @@ class RoadMppi:
                 reach = np.flatnonzero(np.isfinite(t_ins))
                 if not len(reach):
                     continue
-                rear = self.m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M if w["trailer"] else SC.EGO_REAR_M
+                rear = self.rear_reach if w["trailer"] else SC.EGO_REAR_M
                 ego_in, ego_out = arrival(pf.s, st.v_ref, w["s_ego"], w["v0"], self.cfg.ramp_accel,
                                           [d - SC.EGO_FRONT_M - YIELD_NEAR_M, d + YIELD_NEAR_M + rear])
                 ours = len(c) > 4 and int(c[3]) > int(c[4])
@@ -1181,7 +1276,7 @@ class RoadMppi:
                  "moving_over": np.array([b.side != 0 for b in branches])[bo],
                  "side": np.array([b.side for b in branches])[bo],
                  "miss": route_misses(w["scene"], branches, w.get("want"))[bo],
-                 "req_now": [w.get("req_now", math.nan)]}
+                 "req_now": [w.get("req_now", math.nan)], "rig": self.m.dimensions()}
         if w["same"].any():
             parts |= {"sel": np.flatnonzero(w["same"]), "half": w["half"][w["same"]], "obj_v": w["obj_v"][w["same"]],
                       "leading": ~w["follower"][w["same"]]}
@@ -1191,7 +1286,6 @@ class RoadMppi:
             k0 = int(np.clip(round((0.0 - pf.s[0]) / W.STATION_M), 0, len(pf.s) - 1))
             parts |= {"fmeta": [pf.x0, pf.y0, wd, h, pf.cell], "n_st": [len(pf.s)], "s_first": [pf.s[0]], "v0": [w["v0"]],
                       "width0": [st.width[k0]], "rear_reach": [self.rear_reach],
-                      "rig": [self.m.hitch_offset_m, self.m.trailer_wheelbase_m, self.m.wheelbase_m, self.m.wheelbase_per_rad2],
                       "f_half": np.concatenate([parts.get("half", np.zeros((0, 2))), np.zeros((n_pad, 2))]),
                       "f_obj_v": np.concatenate([parts.get("obj_v", np.zeros(0)), np.zeros(n_pad)]),
                       "f_leading": np.concatenate([parts.get("leading", np.zeros(0, bool)), np.zeros(n_pad, bool)]),
@@ -1218,37 +1312,36 @@ class RoadMppi:
             step = self._costs_fused(w, states, speed, acc, delta, u, branch_of, ci)
         else:
             step = self._costs_eager(w, states, speed, acc, delta, u, branch_of, ci)
+        w["hit"] = step.pop("hit")
         band_out = step.pop("band_out")
         return sum(step.values()), step, band_out
 
     def _costs_eager(self, w, states, speed, acc, delta, u, branch_of, ci):
         cfg, m = self.cfg, self.m
         pf, st, dev = w["pf"], w["st"], self.device
-        x, y, yaw, hitch = states.unbind(-1)
+        x, y, yaw = states[..., :3].unbind(-1)
         k_n, t_n = x.shape
         s_p, d_p, hc, hs = pf.lookup(states[..., :2])
         idx = pf.station(s_p)
         tgt = ci["tgt"]                                  # [B, N]
         d_tgt = tgt[branch_of[:, None].expand(k_n, t_n), idx]
         c_, s_ = torch.cos(yaw), torch.sin(yaw)
-        ty = yaw - hitch
-        tc, ts = torch.cos(ty), torch.sin(ty)
-        kx, ky = x - m.hitch_offset_m * c_, y - m.hitch_offset_m * s_
         terms = {}
         lat_err = d_p - d_tgt
         head = s_ * hc - c_ * hs                         # sin(yaw - path heading)
         terms["lane"] = cfg.w_lat * lat_err ** 2 + cfg.w_heading * head ** 2
         cover = w["cover"]
-        cx = [x[..., None] + cover["tractor"] * c_[..., None]]
-        cy = [y[..., None] + cover["tractor"] * s_[..., None]]
+        centres, axle, bend = R.body_centres(states, cover["tractor"], cover["trailer"], cover.get("second"),
+                                              m.hitch_offset_m, m.trailer_wheelbase_m, m.second_offset_m, m.second_wheelbase_m)
         if w["trailer"]:
-            ax, ay = kx - m.trailer_wheelbase_m * tc, ky - m.trailer_wheelbase_m * ts
-            s_a, d_a, _, _ = pf.lookup(torch.stack((ax, ay), -1))
-            d_ta = tgt[branch_of[:, None].expand(k_n, t_n), pf.station(s_a)]
-            terms["lane"] = terms["lane"] + cfg.w_lat_trailer * (d_a - d_ta) ** 2
-            cx.append(kx[..., None] + cover["trailer"] * tc[..., None])
-            cy.append(ky[..., None] + cover["trailer"] * ts[..., None])
-        centres = torch.stack((torch.cat(cx, -1), torch.cat(cy, -1)), -1)            # [K, T, n, 2]
+            s_a, d_a, _, _ = pf.lookup(axle)
+            ia = pf.station(s_a)
+            tail_error = d_a - tgt[branch_of[:, None].expand(k_n, t_n), ia]
+            # In an open intersection the last axle cannot track the tractor's line.
+            # All body edges and collisions are still evaluated below.
+            if m.second_wheelbase_m and cfg.side_on_request and w["near"] is not None:
+                tail_error = torch.where(ci["hard"][ia], tail_error, 0.0)
+            terms["lane"] = terms["lane"] + cfg.w_lat_trailer * tail_error ** 2
         s_c, d_c, _, _ = pf.lookup(centres)
         ic = pf.station(s_c)
         el = ci["edge_left"][ic]
@@ -1264,6 +1357,8 @@ class RoadMppi:
         vref = torch.minimum(vref, torch.sqrt(2 * cfg.stop_decel * torch.relu(gap)))
         times = ci["times"]
         vref = torch.minimum(vref, max(w["v0"], 0.0) + cfg.ramp_accel * times[None, :])
+        if "policy_speed" in ci:
+            vref = torch.minimum(vref, ci["policy_speed"][None, :])
         terms["stop"] = cfg.w_stop_over * torch.relu(-gap) ** 2
         terms["speed"] = cfg.w_speed * (speed - vref) ** 2 + cfg.w_over_speed * torch.relu(speed - vref) ** 2
         curv = torch.tan(delta) / (m.wheelbase_m + m.wheelbase_per_rad2 * delta * delta)
@@ -1273,7 +1368,7 @@ class RoadMppi:
         first = torch.where(torch.isfinite(ci["req_now"]), ci["req_now"], req[:, 0])
         jerk = torch.diff(req, dim=1, prepend=first[:, None]) / cfg.dt
         terms["comfort"] = terms["comfort"] + cfg.w_jerk * jerk ** 2 + cfg.w_rate * u[..., 0] ** 2
-        terms["hitch"] = cfg.w_hitch * torch.relu(hitch.abs() - cfg.hitch_max) ** 2
+        terms["hitch"] = cfg.w_hitch * torch.relu(bend - cfg.hitch_max) ** 2
         # Objects: occupancy (exact time and the C9 margin), headway and rear gap in path coordinates.
         frame = torch.arange(1, t_n + 1, device=dev)[None, :, None]
         occ = w["raster"].at(centres, frame)
@@ -1316,6 +1411,7 @@ class RoadMppi:
         step["route"] = route
         if w.get("near_field") is not None:
             step["near"] = NR.cost(cfg, w["near_field"], w["near_meta"], centres, ci["near_radius"]).sum(1)
+        step["hit"] = hit[:, -1]
         step["band_out"] = band_out
         return step
 
@@ -1363,16 +1459,17 @@ class RoadMppi:
         occ, first = self.fused.raster(w["raster"], cfg.horizon + 1)
         cover = w["cover"]
         near = (w["near_field"], w["near_meta"], ci["near_radius"]) if w.get("near_field") is not None else ()
-        step = self.fused.fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
+        cost_fn = self.fused.speed_fn if "policy_speed" in ci else self.fused.fn
+        step = cost_fn(cfg, w["trailer"], ci["rig"], states, speed, acc, delta, u, branch_of, self.fused.load_field(w["pf"]),
                                    ci["fmeta"], ci["n_st"][0], ci["s_first"][0], ci["tgt"], ci["edge_left"], ci["edge_right"], ci["hard"],
                                    ci["v_ref"], cover["tractor"], cover["trailer"], cover["half_width"], occ, first, ci["target"], ci["has_line"],
                                    ci["moving_over"], ci["side"], ci["miss"], ci["times"], ci["v0"][0], so, do, do0,
                                    ci["f_half"], ci["f_obj_v"], ci["f_leading"], ci["f_valid"], ci["width0"][0], ci["rear_reach"][0], ci["lines"],
-                                   ci["req_now"], *near)
+                                   ci["req_now"], *near, cover_second=cover.get("second"), policy_speed=ci.get("policy_speed"))
         return dict(step)
 
     # ---- one call --------------------------------------------------------------------------------
-    def solve(self, scene):
+    def solve(self, scene, preview=None):
         scene = SC.S.finite_scene(scene)
         cfg, m, dev = self.cfg, self.m, self.device
         clock = SectionClock(dev, self.sync_sections)
@@ -1380,18 +1477,9 @@ class RoadMppi:
         v0, a0 = float(ego.get("v", 0.0)), float(ego.get("a", 0.0))
         delta0 = float(ego.get("steer", 0.0))
         tr = ego.get("trailer") or {}
-        tag = ego.get("tag_axle")
-        base = R.RigModel.named(tag) if tag in ("raised", "lowered") else None
-        if float(tr.get("l2_m") or 0) > 0:
-            self.m = m = dataclasses.replace(base or R.RigModel(), front_per_unit=WHEEL_PER_APPLIED,
-                                             hitch_offset_m=float(tr.get("c_m", m.hitch_offset_m)), trailer_wheelbase_m=float(tr["l2_m"]))
-            self.trailer_length = float(tr.get("length_m") or 13.6)
-        else:
-            if base is not None:
-                self.m = m = dataclasses.replace(base, front_per_unit=WHEEL_PER_APPLIED)
-            self.trailer_length = 13.6
-        self.rear_reach = m.hitch_offset_m + self.trailer_length - SC.TRAILER_FRONT_M
+        second = tr.get("second") or {}
         w = self.world(scene)
+        m = self.m
         clock.mark("world")
         w["want"], self.mem.want_seen = wanted_side(scene, self.mem.want_seen)
         br = self.branches(scene, w)
@@ -1400,8 +1488,12 @@ class RoadMppi:
             moved = self.near_grid(w, br)
             clock.mark("near")
         pf = w["pf"]
-        seeds = tracker_seed(cfg, m, pf, v0, a0, delta0, np.stack([b.target for b in br]),
-                             np.array([math.nan if b.line is None else b.line for b in br]), w["st"].v_ref, self.native)
+        w["turn"] = articulated_turn(m, pf, w["st"], w["near"], max(w["cover"]["host"]["half_width"]))
+        extra = [i for i, b in enumerate(br) if b.lateral == "lane"] if w["turn"] is not None else []
+        targets = [b.target for b in br] + [br[i].target + w["turn"][0] for i in extra]
+        lines = [math.nan if b.line is None else b.line for b in br]
+        seeds = tracker_seed(cfg, m, pf, v0, a0, delta0, np.stack(targets),
+                             np.array(lines + [lines[i] for i in extra]), w["st"].v_ref, self.native)
         clock.mark("seed")
         n_b = len(br)
         per = max(8, cfg.samples // n_b)
@@ -1414,8 +1506,9 @@ class RoadMppi:
             shift = LATERAL_SIDE[self.mem.branch[0]] - br[kept].side
             names = {v: k for k, v in LATERAL_SIDE.items()}
             old = {(names[LATERAL_SIDE[a] - shift], b): u for (a, b), u in old.items() if LATERAL_SIDE[a] - shift in names}
-        base, bo, fresh = self.sample_bases(br, {"cfg": cfg, "branches": br, "previous": old, "now": now, "seeds": seeds,
-                                                 "scene": scene, "world": w}, kept)
+        base, bo, fresh = self.sample_bases(br, {"cfg": cfg, "branches": br, "previous": old, "now": now, "seeds": seeds[:n_b],
+                                                 "turn_seeds": list(zip(extra, seeds[n_b:])),
+                                                 "scene": scene, "world": w, "rig": m}, kept)
         members_np = [np.flatnonzero(bo == i) for i in range(n_b)]
         live = [i for i in range(n_b) if len(members_np[i])]
         # Each live branch's samples in one row of a padded table (padding: index -1).
@@ -1440,11 +1533,14 @@ class RoadMppi:
         start = stitch(cfg, self.mem.plan, now, pose)
         self.stitched = start is not None
         x0, y0, yaw0, d0 = start if start is not None else (0.0, 0.0, 0.0, delta0)
-        s0 = W.to_device([x0, y0, yaw0, float(ego.get("hitch", 0.0))], dev, np.float32)
+        state = [x0, y0, yaw0, float(ego.get("hitch", 0.0))]
+        if second:
+            state.append(float(second["hitch"]))
+        s0 = W.to_device(state, dev, np.float32)
         init = W.to_device([d0, v0, a0], dev, np.float32)
         w["req_now"] = self.request_now(now)
         ci = self.cost_inputs(w, br, bo)
-        states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"])
+        states, speed, acc, delta = self.roll(m, s0, init, u, w["trailer"], ci["rig"])
         total, step, band_out = self.costs(w, scene, states, speed, acc, delta, u, branch_of, br, ci)
         clock.mark("rollout_cost")
         # A branch with samples whose body stays in the band (band) has only those; one with none keeps all its
@@ -1481,6 +1577,11 @@ class RoadMppi:
                          torch.atan2(per_t[..., 4], per_t[..., 5]), per_t[..., 6], ds, ds / WHEEL_PER_APPLIED,
                          per_t[..., 1].clamp(cfg.accel_min, cfg.accel_max), mean[:, n_t * 8:], feat[best_k, n_t * 8:],
                          n_in[:, None].to(mean.dtype), (valid.sum(1) - n_in)[:, None].to(mean.dtype), reach.reshape(1, 1).expand(n_l, 1).to(mean.dtype)), 1)
+        student_n = self.last_alloc.get("student", 0)
+        if student_n:
+            student = W.to_device(np.array(self.last_source) == "student", dev)
+            share = (wgt * student[idx]).sum(1)
+            out = torch.cat((out, share[:, None], student[best_k, None]), 1)
         clock.anchor()
         out = out.cpu().numpy()
         clock.synced()
@@ -1545,12 +1646,16 @@ class RoadMppi:
             self.last["detour"] = {k: round(v, 2) for k, v in moved.items()}
             if w["near_blocked"]:
                 self.last["near_blocked"] = {k: round(v, 1) for k, v in w["near_blocked"].items()}
+        if student_n:
+            self.last["student"] = dict(samples=student_n, mass=float(out[jc, -2]), best=bool(out[jc, -1]))
         self.last["want"] = w["want"]
         self.last["vref"] = self.vref_record(w, b, xy, v0)
         if w["hard"].any():
             self.last["band"] = {"left_out": int(part[11][:, 0].sum()), "none_in": [f"{br[i].lateral}/{br[i].longitudinal}" for i in live if not in_band[i]],
                                  "widened": [round(x, 3) for x in w["band_widened"]], "sigma_rate": round(sigma_rate, 6),
                                  "reach": round(float(part[12][0, 0]), 3)}
+        if preview is not None and preview.due(scene):
+            preview.offer(scene, self, states, total, w["hit"], best_k[jc], w["trailer"])
         return {"traj": rows, "lever": answer_lever(scene, b.side, w["want"]), "controls": controls}
 
     def vref_record(self, w, b, xy, v0):
@@ -1564,6 +1669,7 @@ class RoadMppi:
         base, limited, final = w["v_steps"]
         by = W.vref_by(base, limited, final, pf.s, w["scene"])
         by = np.where(st.v_ref > final + 1e-3, W.VREF_BY.index("decel_floor"), by)
+        by = np.where(st.v_ref < final - 1e-3, W.VREF_BY.index("accel_limit"), by)
         s_t = pf.s[0] + W.project(xy, pf.xy)[0]
         k = np.clip(np.round((s_t - pf.s[0]) / W.STATION_M).astype(int), 0, n - 1)
         times = w["times"][1:cfg.horizon + 1]
@@ -1631,7 +1737,11 @@ def warm_scenes():
     block[76:84, 180:196] = True
     blocked = {"objects": [], "lights": [], "junctions": [], "near": NR.encode(block, -15.0, -20.0, 0.0)}
     out = []
-    for trailer in ({"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}, {}):
+    # A staggered box and its chassis exercise the distinct B-double cost graph with and without LiDAR.
+    double = {"c_m": .508, "l2_m": 7.19, "length_m": 7.82, "front_m": -1.15, "rear_m": 8.97, "half_width_m": 1.25,
+              "chassis": {"front_m": 1.55, "rear_m": 9.28, "half_width_m": .70},
+              "second": {"c_m": 1.33, "l2_m": 7.92, "hitch": 0., "front_m": 1.59, "rear_m": 12.07, "half_width_m": 1.25}}
+    for trailer in ({"c_m": 0.513, "l2_m": 7.937, "length_m": 13.6}, {}, double):
         for extra in ({"objects": [], "lights": [], "junctions": []}, busy, blocked):
             out.append({"t": 0.0, "pose": [0.0, 0.0, 0.0], "route": route, "lanes": lanes, "stop": {"reason": 0, "distance_m": -1.0},
                         "teacher": {"want_side": 0}, **extra,

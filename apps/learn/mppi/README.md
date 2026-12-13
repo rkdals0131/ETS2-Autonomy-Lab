@@ -1,5 +1,7 @@
 # MPPI (PyTorch): 저속 구역 우회 시험판과 도로 일반 MPPI
 
+비교 실험에서만 [Guided](guided.py)가 학습한 가속 또는 속도 기준을 사용합니다. `--lane-options`를 함께 쓰면 차로 요청은 1초마다 긴 시간 범위를 보는 정책이 담당합니다. 기본 실행과 [실험 결과](../../../docs/learning/56_interactive_policy.md)를 구분해 기록합니다.
+
 이 폴더에는 두 가지가 있습니다. 앞부분은 저속 구역 우회 시험판, 뒷부분 "도로 일반 MPPI"는 sim_city 닫힌 고리에서 도는 통합 MPPI v1입니다.
 
 톨게이트·검문소·길 위 장애물을 피해 가는 `zone_detour`를 MPPI로 풀어 보는 오프라인 시험판입니다. GPU MPPI를 C++·런타임으로 옮길지 정하는 측정([docs/47](../../../docs/learning/47_gpu_resident_pipeline.md) 축 3의 게이트 1–6)을 위해 만들었습니다. 야드 주차·연결은 Hybrid A*에 그대로 둡니다.
@@ -28,6 +30,7 @@
 | `fused.py` | 도로 일반 MPPI 비용을 고정 모양으로 맞춘 `torch.compile` 함수(CUDA에서 기본) |
 | `speed.py` | 녹화 장면으로 답과 풀이 시간 재기, 두 결과 비교(`python -m mppi.speed`) |
 | `near.py` | 도로 장면의 근거리 격자(`near`): 해독, GPU 거리장, 정적 장애물 비용, 막힌 횡 목표의 우회선 |
+| `road_static.py` | 재생으로 얻은 고정 격자에서 트럭과 각 트레일러의 통과 여부를 직사각형으로 계산 |
 | `road_toll.py`, `test_near.py` | 근거리 격자로 합성 톨 검문소를 지나는 도로 MPPI 닫힌 고리(`python -m mppi road-toll`), 단위 시험 |
 | `native.py` | 장면 준비(차로 점, 물체 가설, 정거장, 추종 씨앗)를 C++ `mppi_world.dll`로 부르는 ctypes 감싸개. 계산은 `ros2/src/ets2_autonomy/src/planning/mppi_world.hpp`(ROS 없음), C ABI는 `apps/sim/src/mppi_world_capi.cpp` |
 
@@ -157,14 +160,18 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_mppi   #
 - SDF(340 × 509 칸, 6 m에서 자름)는 CPU에서 약 12–15 ms입니다(같은 장면의 C++ 세계 만들기 43–51 ms) ✔.
 - 시간은 게임이 켜진 상태의 CPU 4스레드, 낮은 우선순위에서 잰 값입니다. 제어 주기 0.1 s 안에 드는 것은 256개뿐입니다.
 
-## 녹화 격자(게이트 5)는 아직 없음
+## 녹화한 교차로에서 전진과 회전 확인
 
-- 13:28 녹화는 톨게이트를 지나지 않고, 근거리 격자도 녹화되지 않았습니다(`zone_detour` 꺼짐). 그래서 이 시험판에는 녹화 장면이 없습니다.
-- 만들려면 C++ 쪽 일이 듭니다.
-  - MCAP에서 라이다 거리 영상, 자차 자세, GT 차량을 읽는 프로그램(ROS 없이 `occupancy_node`의 거리 영상 → 점 변환을 그대로 써야 함).
-  - 프레임마다 `perception::analyze`(`near_cell` 0.25)로 근거리 격자를 만들고 `LocalObstacleMap`에 쌓아 0.25 m 격자를 파일(예: npz)로 내기.
-  - 그 격자를 `scene.Scene`의 `occupancy`로 읽고, 기준선(차로 중심 또는 부스 중심)과 시작 자세를 녹화에서 가져오기.
-- 장면은 야드(14:00)와 도로 몇 곳입니다. 접촉 판정에는 장애물 다각형이 없으므로 격자 칸 자체(0.25 m 정사각형)와의 거리로 바꿔야 합니다.
+[재생 명령](../../replay/README.md)으로 만든 폴더를 지정합니다. `apps/learn`에서 다음 명령을 실행하면 한 장면으로 돌아가 매 0.1 s마다 MPPI 명령을 계산하고, 0.02 s씩 전진하면서 다음 판단으로 되먹입니다.
+
+```powershell
+.venv-cuda/Scripts/python.exe -m mppi road-static ../replay/out/turn-recheck --at 01:43:30 --stationary --seeds 0 1 2
+```
+
+- `--at`은 녹화의 한국 시각입니다. 응답 도착 시각에서 배속을 반영한 응답 나이를 빼고 가장 가까운 장면을 고릅니다. `recorded`에는 같은 격자에 녹화 차량의 위치·연결각을 넣어 계산한 진행 거리와 간격이 나옵니다. 수동 개입도 포함하며, 거리 또는 시간 한계나 재생 구간 끝에서 비교를 마칩니다.
+- 시작할 때의 도로, 속도 제약, 차량 치수와 격자를 고정합니다. `--stationary`는 속도가 0인 다른 차량도 고정합니다. 움직이는 교통, 신호, 양보, ACC, 이후의 라이다 관측은 빠집니다.
+- `progress_m`는 경로를 따라 진행한 거리입니다. 기본 목표는 25 s 안에 60 m입니다. `cell_gap_m`는 트럭부터 순서대로 각 차체와 **점유 칸 전체** 사이의 분리축 간격 최솟값(m)입니다. 양수는 거리 하한, 0 이하는 접촉 또는 겹침입니다. 격자 밖은 판정할 수 없어 전체 차체가 범위 안에 있었던 시간도 기록합니다. `vehicle_overlap`은 고정 차량과의 겹침 여부입니다.
+- 적용 범위와 결과는 [이중 트레일러 회귀평가](../../../docs/learning/55_recorded_regression.md)에 있습니다.
 
 ## 모형과 비용의 정의
 
@@ -374,7 +381,7 @@ $env:ETS2_SLOW_TESTS=1; .venv-cuda\Scripts\python -m unittest mppi.test_near   #
   - 이를 넘는 장면, CPU, `--set compiled=0`은 그 전의 eager 경로로 풉니다. eager 경로의 세계와 비용은 이 작업 시작 커밋과 비트까지 같습니다 ✔(녹화 장면 480개, 후처리를 바꾸기 전 커밋 ed97329에서 답·해시 480/480). 아래 후처리는 두 경로 모두 덧셈 순서가 달라졌습니다.
   - 경로 (s, d) 격자의 가장 가까운 선분 찾기도 16,384칸씩 컴파일한 커널 하나입니다(선분 512개까지).
 - **컴파일 캐시**: `fused.py`가 가져올 때 `TORCHINDUCTOR_CACHE_DIR`을 `apps/learn/runs/torch_cache`(Git 제외)로 둡니다. Triton 캐시는 그 아래 `triton/`에 생깁니다. 환경 변수가 이미 있으면 그 폴더를 씁니다. 게임 스택의 자식과 sim_city의 자식, `python -m mppi warm`은 같은 트리의 `apps/learn`을 가져오므로 같은 캐시를 씁니다.
-- **warm-up**: 자식(`traj_policy.py mppi`)은 첫 실제 장면 전에 `RoadMppi.warm()`으로 합성 장면 6개(트레일러 있음·없음 × 빈 길·앞차와 교차 차와 신호가 있는 길·근거리 격자에 막힌 길)를 풉니다. 컴파일과 CUDA Graph 캡처가 그때 끝납니다. 난수 상태, 트럭 모형, 기억은 되돌리므로 그 뒤의 답은 warm-up이 없을 때와 비트까지 같습니다 ✔(녹화 장면 480개). 롤아웃 CUDA Graph는 (모형, 트레일러, 모양)마다 따로 두어(최근 4개), 트레일러를 달거나 떼도 다시 잡지 않습니다.
+- **예열**. `traj_policy.py mppi`는 첫 실제 장면 전에 `RoadMppi.warm()`으로 단독·단일·이중 조합 각각에 대해 빈 길, 교통과 신호가 있는 길, 격자가 막힌 길을 풉니다. 난수 상태와 트럭 모형을 복원하고 이전 해를 초기화합니다. CUDA Graph는 연결 수와 입력 모양별로 준비합니다. 측정한 축간거리와 연결 위치는 비용 계산과 같은 버퍼에서 읽으므로 다른 치수의 트레일러가 연결돼도 다시 캡처하지 않습니다.
 - **첫 답**(✔, 2026-12-09):
   - 빈 캐시: `python -m mppi warm` 180 s(다른 sim 작업과 GPU를 나눔).
   - 채운 캐시: 새 프로세스에서 시작(가져오기·CUDA) 2.9–3.0 s, warm-up 5.7–6.1 s.

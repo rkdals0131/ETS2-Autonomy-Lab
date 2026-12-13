@@ -132,8 +132,13 @@ def lanes_of(arrays):
     mask = np.asarray(arrays["map_mask"]) > 0.5
     pts = np.asarray(arrays["map_pts"], dtype=np.float64)
     chunks = [pts[i, mask[i], :2] * S.POS for i in range(len(attr)) if attr[i, 1] > 0.5 and mask[i].sum() >= 2]
+    return chunks, lane_successors(chunks)
+
+
+def lane_successors(chunks):
+    """Branch order shared by motion prediction and recorded traffic analysis."""
     if not chunks:
-        return [], []
+        return []
     first = np.array([c[0] for c in chunks])
     last = np.array([c[-1] for c in chunks])
     h_in = np.array([math.atan2(*(c[1] - c[0])[::-1]) for c in chunks])
@@ -143,7 +148,7 @@ def lanes_of(arrays):
     np.fill_diagonal(gap, np.inf)
     succ = [sorted(np.flatnonzero((gap[i] < LANE_JOIN_M) & (turn[i] < LANE_TURN_RAD)), key=lambda j, i=i: turn[i, j])
             for i in range(len(chunks))]
-    return chunks, succ
+    return succ
 
 
 def _segments(chunks):
@@ -264,6 +269,15 @@ def predict_objects(arrays, times):
 
 
 # ---- Ego ----------------------------------------------------------------------------------------
+def scoring_inputs(scene, grid):
+    """Keep both links for simulation and scoring without changing the learned feature vector."""
+    arrays = S.tensorize({**scene, "future": []}, grid)
+    trailer = scene.get("ego", {}).get("trailer")
+    if trailer and trailer.get("second"):
+        arrays["rig"] = trailer
+    return arrays
+
+
 def trailer_of(arrays):
     """(hitch angle now, c, l2, length) of the ego's trailer, or None."""
     e = np.asarray(arrays["ego"], dtype=np.float64)
@@ -278,8 +292,12 @@ def trailer_yaw(cands, times, hitch, c, l2):
     TRAILER_SUBSTEPS chords per grid step; along a chord of length s the angle b between the chord and
     the trailer (axle l2 behind the kingpin, without slip) follows the tractrix,
     tan(b / 2) -> tan(b / 2) exp(-s / l2)."""
+    return _trailer_headings(cands, hitch, c, l2)[0]
+
+
+def _trailer_headings(cands, hitch, c, l2, second=None):
     cands = np.asarray(cands, dtype=np.float64)
-    k_n, t_n = cands.shape[:2]
+    k_n = len(cands)
     x = np.concatenate([np.zeros((k_n, 1)), cands[..., 0]], 1)
     y = np.concatenate([np.zeros((k_n, 1)), cands[..., 1]], 1)
     h = np.unwrap(np.concatenate([np.zeros((k_n, 1)), cands[..., 2]], 1), axis=1)
@@ -294,23 +312,32 @@ def trailer_yaw(cands, times, hitch, c, l2):
         return np.concatenate([p[:, :1], fine.reshape(k_n, -1)], 1)
 
     kx, ky = curve(x, np.cos) - c * np.cos(hf), curve(y, np.sin) - c * np.sin(hf)
-    psi = np.full(k_n, -float(hitch))
-    out = np.zeros((k_n, t_n))
-    for j in range(1, kx.shape[1]):
-        dx, dy = kx[:, j] - kx[:, j - 1], ky[:, j] - ky[:, j - 1]
-        s = np.hypot(dx, dy)
-        chord = np.arctan2(dy, dx)
-        b = S.wrap(chord - psi)
-        moved = s > 1e-9
-        psi = np.where(moved, chord - 2 * np.arctan(np.tan(0.5 * b) * np.exp(-s / l2)), psi)
-        if j % TRAILER_SUBSTEPS == 0:
-            out[:, j // TRAILER_SUBSTEPS - 1] = psi
-    return out
+
+    def follow(px, py, initial, wheelbase):
+        dx, dy = np.diff(px, axis=1), np.diff(py, axis=1)
+        length = np.hypot(dx, dy)
+        angle, decay = np.arctan2(dy, dx), np.exp(-length / wheelbase)
+        yaw = np.empty_like(px)
+        yaw[:, 0] = initial
+        for j in range(length.shape[1]):
+            b = S.wrap(angle[:, j] - yaw[:, j])
+            next_yaw = angle[:, j] - 2 * np.arctan(np.tan(0.5 * b) * decay[:, j])
+            yaw[:, j + 1] = np.where(length[:, j] > 1e-9, next_yaw, yaw[:, j])
+        return yaw
+
+    lead = follow(kx, ky, -hitch, l2)
+    headings = [lead[:, TRAILER_SUBSTEPS::TRAILER_SUBSTEPS]]
+    if second is not None:
+        offset = l2 + second["c_m"]
+        tail = follow(kx - offset * np.cos(lead), ky - offset * np.sin(lead),
+                      -hitch - second["hitch"], second["l2_m"])
+        headings.append(tail[:, TRAILER_SUBSTEPS::TRAILER_SUBSTEPS])
+    return headings
 
 
 def ego_boxes(cands, times, arrays):
     """The ego's boxes along candidates [K, T, 4]: centres [K, T, B, 2], yaw [K, T, B], half sizes
-    [B, 2]; B = 1 (tractor) or 2 (and trailer)."""
+    [B, 2]; each body has a separate box, including the B-double's exposed chassis."""
     c = np.asarray(cands, dtype=np.float64)
     yaw = c[..., 2]
     off = 0.5 * (EGO_FRONT_M - EGO_REAR_M)
@@ -320,12 +347,27 @@ def ego_boxes(cands, times, arrays):
     tr = trailer_of(arrays)
     if tr is not None:
         hitch, hc, l2, length = tr
-        ty = trailer_yaw(c, times, hitch, hc, l2)
-        back = 0.5 * length - TRAILER_FRONT_M
+        rig = arrays.get("rig")
+        second = rig.get("second") if rig else None
+        headings = _trailer_headings(c, hitch, hc, l2, second)
+        ty = headings[0]
         kx, ky = c[..., 0] - hc * np.cos(yaw), c[..., 1] - hc * np.sin(yaw)
-        cen.append(np.stack([kx - back * np.cos(ty), ky - back * np.sin(ty)], -1))
-        yaws.append(ty)
-        half.append((0.5 * length, 0.5 * TRAILER_WIDTH_M))
+
+        def add(px, py, psi, box):
+            back = 0.5 * (box["rear_m"] - box["front_m"])
+            cen.append(np.stack([px - back * np.cos(psi), py - back * np.sin(psi)], -1))
+            yaws.append(psi)
+            half.append((0.5 * (box["rear_m"] + box["front_m"]), box["half_width_m"]))
+
+        if second is None:
+            add(kx, ky, ty, dict(front_m=TRAILER_FRONT_M, rear_m=length - TRAILER_FRONT_M,
+                                 half_width_m=0.5 * TRAILER_WIDTH_M))
+        else:
+            add(kx, ky, ty, rig)
+            if rig.get("chassis"):
+                add(kx, ky, ty, rig["chassis"])
+            offset = l2 + second["c_m"]
+            add(kx - offset * np.cos(ty), ky - offset * np.sin(ty), headings[1], second)
     return np.stack(cen, 2), np.stack(yaws, 2), np.array(half)
 
 
@@ -483,14 +525,21 @@ def costs(cands, logits, times, arrays, w=None, world=None):
     short = np.zeros(k_n)
     head = np.zeros(k_n)
     collide = np.zeros(k_n)
-    if len(world["obj_c"]):
+    if np.size(world["obj_c"]):
         ec, eyaw, eh = ego_boxes(c, times, arrays)                                              # [K, T, B, ...]
-        oc = np.moveaxis(world["obj_c"][:, :t_n], 0, 1)[None]                                   # [1, T, H, 2]
+        centers = world["obj_c"]
+        oc = np.swapaxes(centers[..., :t_n, :], -3, -2)
+        if oc.ndim == 3:
+            oc = oc[None]
         oyaw = world["obj_yaw"][:, :t_n].T[None]                                                # [1, T, H]
         oh = world["obj_half"][None, None]                                                      # [1, 1, H, 2]
+        present = world.get("present")
         hit = np.zeros((k_n, t_n), dtype=bool)
         for b in range(ec.shape[2]):
-            hit |= _boxes_overlap(ec[:, :, b, None], eh[b], eyaw[:, :, b, None], oc, oh, oyaw).any(-1)
+            overlap = _boxes_overlap(ec[:, :, b, None], eh[b], eyaw[:, :, b, None], oc, oh, oyaw)
+            if present is not None:
+                overlap &= present[:, :t_n].T
+            hit |= overlap.any(-1)
         first = np.where(hit.any(1), hit.argmax(1), -1)
         horizon = times[-1]
         step = times[0]
@@ -508,6 +557,8 @@ def costs(cands, logits, times, arrays, w=None, world=None):
         half_len = np.abs(np.cos(rel)) * oh[..., 0] + np.abs(np.sin(rel)) * oh[..., 1]
         half_wid = np.abs(np.sin(rel)) * oh[..., 0] + np.abs(np.cos(rel)) * oh[..., 1]
         ahead = (np.abs(fy) < 0.5 * EGO_WIDTH_M + half_wid) & (fx > 0)
+        if present is not None:
+            ahead &= present[:, :t_n].T
         gap = fx - half_len - EGO_FRONT_M
         need = GAP_M + GAP_S * np.maximum(c[..., 3], 0.0)[:, :, None]
         shortfall = np.where(ahead, np.maximum(need - gap, 0.0), 0.0).max(-1)                  # [K, T]

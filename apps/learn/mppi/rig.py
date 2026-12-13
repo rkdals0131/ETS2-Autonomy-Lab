@@ -1,7 +1,7 @@
 """Tractor-semitrailer kinematics of control/rig_model.hpp as batched PyTorch tensors.
 
-State tensors have a last dimension of 4: x, y of the tractor's rear no-slip point P, tractor yaw,
-hitch angle (tractor yaw - trailer yaw). Every function broadcasts over the leading dimensions, so
+States contain x, y of the tractor's rear no-slip point P, tractor yaw, the hitch angle (tractor yaw -
+trailer yaw) and, on a B-double, the angle of the first trailer to the second. Functions broadcast, so
 one call steps a whole batch of MPPI samples.
 """
 from __future__ import annotations
@@ -32,6 +32,8 @@ class RigModel:
     trailer_front_m: float = BOX_TRAILER_FRONT_AHEAD_OF_ORIGIN_M - BOX_TRAILER_KINGPIN_AHEAD_OF_ORIGIN_M
     trailer_rear_m: float = BOX_TRAILER_KINGPIN_AHEAD_OF_ORIGIN_M + BOX_TRAILER_CHECK_POINT_BEHIND_ORIGIN_M
     trailer_half_width_m: float = 1.275
+    second_offset_m: float = 0.0  # first trailer's axle to its fifth wheel, positive behind
+    second_wheelbase_m: float = 0.0
 
     @staticmethod
     def raised() -> "RigModel":
@@ -49,6 +51,11 @@ class RigModel:
     def front_max(self) -> float:
         return self.applied_max * self.front_per_unit
 
+    def dimensions(self):
+        """The same six lengths feed the rollout and the fused cost, in the same order."""
+        return (self.hitch_offset_m, self.trailer_wheelbase_m, self.wheelbase_m,
+                self.wheelbase_per_rad2, self.second_offset_m, self.second_wheelbase_m)
+
 
 def wrap(a: torch.Tensor) -> torch.Tensor:
     """std::remainder(a, 2 pi): the quotient rounds half to even, as torch.round does."""
@@ -59,9 +66,22 @@ def curvature(delta: torch.Tensor, m: RigModel) -> torch.Tensor:
     return torch.tan(delta) / (m.wheelbase_m + m.wheelbase_per_rad2 * delta * delta)
 
 
+def double_rates(w, h, h2, c1, l1, c2, l2, direction=1.0):
+    """Articulation rates per metre. Propagate the first axle's velocity and yaw rate to the next hitch."""
+    c, s = torch.cos(h), torch.sin(h)
+    w1 = (direction * s - c1 * w * c) / l1
+    v1 = direction * c + c1 * w * s
+    w2 = (v1 * torch.sin(h2) - c2 * w1 * torch.cos(h2)) / l2
+    return w - w1, w1 - w2
+
+
 def rig_derivative(s: torch.Tensor, d, delta, m: RigModel, trailer: bool) -> torch.Tensor:
     w = d * curvature(delta, m)
     yaw, hitch = s[..., 2], s[..., 3]
+    if trailer and m.second_wheelbase_m:
+        h1, h2 = double_rates(w, hitch, s[..., 4], m.hitch_offset_m, m.trailer_wheelbase_m,
+                              m.second_offset_m, m.second_wheelbase_m, d)
+        return torch.stack((d * torch.cos(yaw), d * torch.sin(yaw), w.expand_as(yaw), h1, h2), dim=-1)
     if trailer:
         h = w * (1 + m.hitch_offset_m * torch.cos(hitch) / m.trailer_wheelbase_m) - d * torch.sin(hitch) / m.trailer_wheelbase_m
     else:
@@ -102,3 +122,35 @@ def trailer_axle_pose(s: torch.Tensor, m: RigModel) -> torch.Tensor:
     k = kingpin_pose(s, m)
     L2 = m.trailer_wheelbase_m
     return torch.stack((k[..., 0] - L2 * torch.cos(k[..., 2]), k[..., 1] - L2 * torch.sin(k[..., 2]), k[..., 2]), dim=-1)
+
+
+def second_axle_pose(s: torch.Tensor, m: RigModel) -> torch.Tensor:
+    first = trailer_axle_pose(s, m)
+    angle = first[..., 2] - s[..., 4]
+    return torch.stack((first[..., 0] - m.second_offset_m * torch.cos(first[..., 2]) - m.second_wheelbase_m * torch.cos(angle),
+                        first[..., 1] - m.second_offset_m * torch.sin(first[..., 2]) - m.second_wheelbase_m * torch.sin(angle), angle), dim=-1)
+
+def body_centres(states, tractor, lead, second, hitch_offset, trailer_wb, second_offset=0., second_wb=0.):
+    """Circle centres for every body, the rearmost axle, and the largest articulation along each sample."""
+    x, y, yaw, hitch = states[..., :4].unbind(-1)
+    c, sn = torch.cos(yaw), torch.sin(yaw)
+    xs, ys = [x[..., None] + tractor * c[..., None]], [y[..., None] + tractor * sn[..., None]]
+    axle = None
+    bend = hitch.abs()
+    if lead.numel():
+        angle = yaw - hitch
+        tc, ts = torch.cos(angle), torch.sin(angle)
+        px, py = x - hitch_offset * c, y - hitch_offset * sn
+        xs.append(px[..., None] + lead * tc[..., None])
+        ys.append(py[..., None] + lead * ts[..., None])
+        ax, ay = px - trailer_wb * tc, py - trailer_wb * ts
+        if second is not None:
+            h2 = states[..., 4]
+            bend = torch.maximum(bend, h2.abs())
+            px, py = ax - second_offset * tc, ay - second_offset * ts
+            tc, ts = torch.cos(angle - h2), torch.sin(angle - h2)
+            xs.append(px[..., None] + second * tc[..., None])
+            ys.append(py[..., None] + second * ts[..., None])
+            ax, ay = px - second_wb * tc, py - second_wb * ts
+        axle = torch.stack((ax, ay), -1)
+    return torch.stack((torch.cat(xs, -1), torch.cat(ys, -1)), -1), axle, bend

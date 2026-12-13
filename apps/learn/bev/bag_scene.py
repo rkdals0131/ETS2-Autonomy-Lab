@@ -54,7 +54,7 @@ import numpy as np
 from mcap.reader import make_reader
 from mcap_ros2.decoder import DecoderFactory
 
-CONVERTER_VERSION = 4
+CONVERTER_VERSION = 5
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 DEFAULT_OUT = HERE.parent / "runs" / "bev" / "game"
@@ -175,7 +175,7 @@ def cumlen(p):
     return np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))]) if len(p) else np.zeros(0)
 
 
-def project(p, xy):
+def project(p, xy, heading=None, reach=0.):
     """Arc length (along p from its first point) of the point of polyline p nearest to xy, and the distance."""
     if len(p) < 2:
         return math.nan, math.inf
@@ -186,6 +186,12 @@ def project(p, xy):
     foot = a + u[:, None] * d
     dist = np.hypot(*(foot - xy).T)
     k = int(np.argmin(dist))
+    if heading is not None:
+        c, s = math.cos(heading), math.sin(heading)
+        dx, dy = d.T
+        aligned = (dx*c + dy*s > np.abs(dx*s - dy*c)) & (dist <= reach)
+        if aligned.any():
+            k = int(np.argmin(np.where(aligned, dist, np.inf)))
     return float(cumlen(p)[k] + u[k] * math.sqrt(l2[k])), float(dist[k])
 
 
@@ -244,6 +250,7 @@ class LanePath:
         self.width = 4.5
         self.limit = -1.0
         self.revision = -1
+        self.ego_s = None
 
     def add(self, content):
         pts = np.asarray([q[:2] for q in content.get("points") or []], float).reshape(-1, 2)
@@ -253,6 +260,7 @@ class LanePath:
         revision = int(fnum(content.get("revision"), 0))
         if revision <= self.revision:
             self.s, self.p, self.events = np.zeros(0), np.zeros((0, 2)), []
+            self.ego_s = None
         self.revision = revision
         s = start + cumlen(pts)
         keep = self.s < start - 0.01
@@ -262,12 +270,21 @@ class LanePath:
         self.width = fnum(content.get("lane_width_m"), 4.5)
         self.limit = fnum(content.get("speed_limit_mps"), -1.0)
 
-    def locate(self, xy):
-        """(s of the point nearest to xy, distance)."""
+    def locate(self, frame):
+        """Follow the same stretch of road through a crossing, as in LanePath::ego_projection."""
         if len(self.p) < 2:
             return math.nan, math.inf
-        local, dist = project(self.p, xy)
-        return float(np.interp(local, cumlen(self.p), self.s)), dist
+        xy = np.array([frame.x, frame.y])
+        pts, stations, heading = self.p, self.s, frame.yaw
+        s = self.ego_s
+        if s is not None and self.s[0] <= s <= self.s[-1] and np.linalg.norm(xy - self.at(s)) < 100:
+            lo = max(0, self.s.searchsorted(s - 20) - 1)
+            hi = self.s.searchsorted(s + 100, side="right") + 1
+            pts, stations, heading = self.p[lo:hi], self.s[lo:hi], None
+        local, dist = project(pts, xy, heading, 1.6 * self.width)
+        station = float(np.interp(local, cumlen(pts), stations))
+        self.ego_s = station if dist <= FOLLOWED_MAX_M else None
+        return station, dist
 
     def at(self, s):
         return float(np.interp(s, self.s, self.p[:, 0])), float(np.interp(s, self.s, self.p[:, 1]))
@@ -327,10 +344,13 @@ class Bag:
                     vehicle.append((header_stamp(data), m.speed_mps, m.acceleration_base_mps2[0], m.angular_velocity_base_radps[2], float(m.paused)))
                 elif topic == T_TRAILERS:
                     m = self.decode(schema, channel, data)
-                    row = (header_stamp(data), 0.0, math.nan, math.nan, math.nan)
+                    row = [header_stamp(data), 0.0, math.nan, math.nan, math.nan, math.nan]
                     for tr in m.trailers:
-                        if tr.index == 0 and tr.connected_available and tr.connected and tr.pose_available:
-                            row = (header_stamp(data), 1.0, tr.yaw_rad, tr.position_m[0], tr.position_m[1])
+                        if tr.connected_available and tr.connected and tr.pose_available:
+                            if tr.index == 0:
+                                row[1:5] = 1.0, tr.yaw_rad, tr.position_m[0], tr.position_m[1]
+                            elif tr.index == 1:
+                                row[5] = tr.yaw_rad
                     trailers.append(row)
                 elif topic in grid:
                     stamp = header_stamp(data)
@@ -347,13 +367,15 @@ class Bag:
                         json_msgs[topic].append((sim, log, data))
         self.pose = np.asarray(pose, float).reshape(-1, 5)
         order = np.argsort(self.pose[:, 0], kind="stable")
-        self.pose = self.pose[order]
+        # np.interp reads entire columns. Store them contiguously once, instead of making a
+        # recording-sized copy for each pose and speed along each future trajectory.
+        self.pose = np.asfortranarray(self.pose[order])
         self.pose[:, 3] = np.unwrap(self.pose[:, 3])
         self.vehicle = np.asarray(vehicle, float).reshape(-1, 5)
-        self.vehicle = self.vehicle[np.argsort(self.vehicle[:, 0], kind="stable")]
-        self.trailers = np.asarray(trailers, float).reshape(-1, 5)
-        self.trailers = self.trailers[np.argsort(self.trailers[:, 0], kind="stable")]
-        self.clock = np.asarray(clock, float).reshape(-1, 2)
+        self.vehicle = np.asfortranarray(self.vehicle[np.argsort(self.vehicle[:, 0], kind="stable")])
+        self.trailers = np.asarray(trailers, float).reshape(-1, 6)
+        self.trailers = np.asfortranarray(self.trailers[np.argsort(self.trailers[:, 0], kind="stable")])
+        self.clock = np.asfortranarray(np.asarray(clock, float).reshape(-1, 2))
         self.grid = grid
         fill = self.pose[0, 0] if len(self.pose) else 0.0
         for topic, rows in latest.items():
@@ -519,6 +541,28 @@ class Yards:
 
 
 # ---- Converter -----------------------------------------------------------------------------------
+def double_trailer(trailers, c, hitch):
+    """SDK axle centres and the scs_box asset shapes used by control::configured_rig."""
+    first, last = sorted(trailers, key=lambda tr: tr.index)
+    if not (first.index == 0 and last.index == 1 and first.id.startswith("scs_box.")
+            and first.chain_type == "b_double" and last.id == "scs_box.insulated"):
+        return None
+    links = []
+    for tr in (first, last):
+        pin = float(tr.hook_position_m[0])
+        wheels = [x for x, sim, steer in zip(tr.wheel_x_m, tr.wheel_simulated, tr.wheel_steerable)
+                  if sim and not steer and math.isfinite(x)]
+        if not tr.hook_available or not math.isfinite(pin) or not wheels or pin <= np.mean(wheels):
+            return None
+        links.append((pin, pin - float(np.mean(wheels))))
+    (p, l2), (q, l3) = links
+    return dict(c_m=c, l2_m=l2, length_m=7.82, width_m=2.5, half_width_m=1.25,
+                front_m=3.91585-p, rear_m=3.90415+p,
+                chassis=dict(front_m=6.61279-p, rear_m=4.21338+p, half_width_m=.70),
+                second=dict(c_m=p-l2+3.447366, l2_m=l3, hitch=hitch, front_m=6.65385-q,
+                            rear_m=7.00615+q, half_width_m=1.25))
+
+
 class Converter:
     def __init__(self, bag, yards):
         self.bag, self.yards = bag, yards
@@ -564,21 +608,22 @@ class Converter:
             return math.nan, math.nan, math.nan
         return tuple(float(np.interp(t, v[:, 0], v[:, k])) for k in (1, 2, 3))
 
-    def trailer_at(self, t):
+    def trailer_at(self, t, second=False):
         tr = self.bag.trailers
         if not len(tr):
             return None
         k = int(np.clip(np.searchsorted(tr[:, 0], t), 0, len(tr) - 1))
         if k > 0 and abs(tr[k - 1, 0] - t) < abs(tr[k, 0] - t):
             k -= 1
-        if abs(tr[k, 0] - t) > 0.2 or tr[k, 1] < 0.5:
+        col = 5 if second else 2
+        if abs(tr[k, 0] - t) > 0.2 or tr[k, 1] < 0.5 or not math.isfinite(tr[k, col]):
             return None
         lo = max(0, k - 1)
         hi = min(len(tr) - 1, k + 1)
-        if tr[lo, 1] > 0.5 and tr[hi, 1] > 0.5 and tr[hi, 0] > tr[lo, 0]:
-            yaw = tr[lo, 2] + wrap(tr[hi, 2] - tr[lo, 2]) * (t - tr[lo, 0]) / (tr[hi, 0] - tr[lo, 0])
+        if math.isfinite(tr[lo, col]) and math.isfinite(tr[hi, col]) and tr[hi, 0] > tr[lo, 0]:
+            yaw = tr[lo, col] + wrap(tr[hi, col] - tr[lo, col]) * (t - tr[lo, 0]) / (tr[hi, 0] - tr[lo, 0])
         else:
-            yaw = tr[k, 2]
+            yaw = tr[k, col]
         return float(yaw)
 
     def pose_ok(self, t0, t1):
@@ -711,7 +756,7 @@ class Converter:
         ego = {"v": r2(v), "a": r2(a), "yaw_rate": r2(yaw_rate, 0.0001), "hitch": r2(hitch, 0.0001), "steer": r2(steer, 0.0001),
                "set_speed": r2(assist.set_speed_mps) if assist is not None and math.isfinite(assist.set_speed_mps) else -1.0,
                "speed_limit": r2(limit) if limit > 0 else -1.0, "lever": lever, "lane_change": lane_change,
-               "trailer": self.trailer_fields(t) if trailer_yaw is not None else None,
+               "trailer": self.trailer_fields(t, trailer_yaw) if trailer_yaw is not None else None,
                "size": {"length_m": r2(front + rear), "width_m": TRACTOR_WIDTH_M, "front_m": r2(front), "rear_m": r2(rear)}}
         d["ego"] = ego
 
@@ -721,7 +766,7 @@ class Converter:
         followed = self.paths.get(self.side_path[followed_side]) if followed_side is not None else None
         ego_s = math.nan
         if followed is not None and len(followed.p) >= 2:
-            ego_s, dist = followed.locate(np.array([ex, ey]))
+            ego_s, dist = followed.locate(F)
             if dist > FOLLOWED_MAX_M:
                 followed, followed_side, ego_s = None, None, math.nan
         else:
@@ -793,12 +838,18 @@ class Converter:
         d["future"] = self.ego_future(t, F)
         return d
 
-    def trailer_fields(self, t):
+    def trailer_fields(self, t, trailer_yaw):
         cfg = self.config.at(t)
         c, l2, kp = 0.508, 7.92, 5.066
         if cfg is not None:
             if cfg.hook_available and math.isfinite(cfg.hook_base_m[0]):
                 c = -float(cfg.hook_base_m[0])
+            if len(cfg.trailers) == 2:
+                tail_yaw = self.trailer_at(t, second=True)
+                if tail_yaw is not None:
+                    pair = double_trailer(cfg.trailers, c, wrap(trailer_yaw - tail_yaw))
+                    if pair is not None:
+                        return pair
             for tr in cfg.trailers:
                 if tr.index == 0 and tr.hook_available and len(tr.wheel_x_m):
                     kp = float(tr.hook_position_m[0])
@@ -936,7 +987,7 @@ class Converter:
                 path = self.paths.get(pid)
                 if path is None or len(path.p) < 2:
                     continue
-                ego_s, dist = path.locate(np.array([F.x, F.y]))
+                ego_s, dist = path.locate(F)
                 if dist <= 6.0:
                     return {"reason": int(m.reason), "distance_m": r2(s - ego_s - front, 0.1)}
             if debug:

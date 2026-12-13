@@ -67,6 +67,19 @@ def road_scene(sc: S.Scene, route: str, t, pose, v, a, front, hitch, trailer: bo
             "near": NR.from_world(sc.occupancy, sc.grid_x0, sc.grid_y0, sc.cell, pose)}
 
 
+def advance(mp, plant_cfg, lag, state, v, a, front, pending, trailer, states):
+    """Apply one answer, keeping the one-period steering delay and recording every physical substep."""
+    commands = mp.mem.means[mp.mem.branch][2]
+    # The warm-start mean can still ask for throttle when a short plan is held at rest.
+    u = torch.tensor([[[pending, float(mp.mem.request[1][0])]]], dtype=torch.float64)
+    for _ in range(round(mp.cfg.dt / plant_cfg.dt)):
+        init = torch.tensor([front, v, a], dtype=torch.float64)
+        st, sp, ac, de = P.rollout(plant_cfg, mp.m, state, init, u, trailer, lag)
+        state, v, a, front = st[0, 0], float(sp[0, 0]), float(ac[0, 0]), float(de[0, 0])
+        states.append(state.numpy().copy())
+    return state, v, a, front, float(commands[1, 0])
+
+
 def drive(route="open", trailer=True, device="cuda", samples=2048, seed=0, max_time_s=40.0, substeps=5):
     """Pass (done, no contact, clearance >= 0.52 m, inside the booth's tolerance), the smallest clearance
     and its box, the worst lateral error of the drive axle in the booth, the detour offsets seen, ms."""
@@ -88,15 +101,7 @@ def drive(route="open", trailer=True, device="cuda", samples=2048, seed=0, max_t
         branches.add(mp.last["branch"])
         if not ans["traj"]:
             break
-        u_now = mp.mem.means[mp.mem.branch][2]
-        req = float(u_now[0, 1])
-        for _ in range(substeps):
-            init = torch.tensor([front, v, a], dtype=torch.float64)
-            u = torch.tensor([[[pending, req]]], dtype=torch.float64)
-            st, sp, ac, de = P.rollout(plant_cfg, mp.m, state, init, u, trailer, lag_m)
-            state, v, a, front = st[0, 0], float(sp[0, 0]), float(ac[0, 0]), float(de[0, 0])
-            states.append(state.numpy().copy())
-        pending = float(u_now[1, 0])
+        state, v, a, front, pending = advance(mp, plant_cfg, lag_m, state, v, a, front, pending, trailer, states)
         kp = R.kingpin_pose(state, mp.m).numpy()
         rear = kp[:2] - (TRAILER["length_m"] - SC.TRAILER_FRONT_M) * np.array([math.cos(kp[2]), math.sin(kp[2])]) if trailer else \
             state.numpy()[:2] - SC.EGO_REAR_M * np.array([math.cos(float(state[2])), math.sin(float(state[2]))])

@@ -30,7 +30,8 @@ One sample (ego frame: origin base_link, x forward, y left; POS, SPEED, ACC, DIS
   conflict  [CONFLICTS, 7] d/DIST, x/POS, y/POS, our priority/16, theirs/16, theirs > ours,
                            theirs == ours (v2; every junction's conflicts, nearest first)
   stop      [8]            reason one-hot 0-5 (none, light, barrier, destination, yield, stop
-                           sign; planning/behavior.hpp), distance/DIST, distance known
+                           sign), distance/DIST, distance known. For a LiDAR obstacle the six
+                           legacy flags are zero. stop_reason carries 6 for scoring.
   goal      [3]            d/DIST, x/DIST, y/DIST (clipped to +-10; v2, masked when null or v1)
   ego       [21]           v/SPEED, a/ACC, yaw rate, hitch, steer, set speed/SPEED, speed
                            limit/SPEED, speed limit known, lever -1/0/+1, lane change none /
@@ -80,7 +81,8 @@ AUX_NAMES = ("ego_v", "route", "route_n", "stop_reason", "stop_distance", "situa
              "teacher_yield", "version", "episode", "t", "stack_s")
 
 SITUATIONS = ("light_stop", "yield_wait", "following", "free", "junction_turn", "lane_change")
-STOP_REASONS = ("none", "light", "barrier", "destination", "yield", "stop_sign")
+STOP_FEATURE_REASONS = ("none", "light", "barrier", "destination", "yield", "stop_sign")
+STOP_REASONS = STOP_FEATURE_REASONS + ("obstacle",)  # control/stop_reason.hpp
 LIGHT_STATES = (-1, 0, 1, 2, 4, 8, 32)          # signal_stop.hpp; anything else is "other"
 OBJECT_KINDS = (0, 1, 2, 3, 4, 9)               # C7: car, truck, trailer, parked car, parked trailer, unknown
 LANE_CHANGE_STATES = ("none", "signal", "wait_gap", "execute")
@@ -519,7 +521,8 @@ def tensorize(d, grid, meta=None):
     reason = int(_num(stop.get("reason"), 0))
     reason = reason if 0 <= reason < len(STOP_REASONS) else 0
     distance = _num(stop.get("distance_m"), -1)
-    out["stop"][reason] = 1
+    if reason < len(STOP_FEATURE_REASONS):
+        out["stop"][reason] = 1
     out["stop"][6], out["stop"][7] = (distance / DIST, 1) if distance >= 0 else (0, 0)
     out["stop_reason"], out["stop_distance"] = reason, distance
     goal = d.get("goal") if v2 else None
