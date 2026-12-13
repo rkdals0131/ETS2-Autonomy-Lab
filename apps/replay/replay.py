@@ -28,6 +28,7 @@ and the planner's destination) follows --route / --route-at; without them it say
 Then report.py writes the timeline, the summary and the fidelity numbers (unless --no-report).
 """
 import argparse
+from contextlib import closing
 import ctypes
 import json
 import math
@@ -42,12 +43,13 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "apps" / "launcher"))
 sys.path.insert(0, str(HERE))
 import replay_lib as rl  # noqa: E402
 
 DOMAIN_ID = 72
 DOTNET = ROOT / "research" / "tools" / "dotnet10" / "dotnet.exe"
-DEFAULT_PROVIDER = HERE / "out" / "provider" / "map_lane_provider.dll"
+DEFAULT_PROVIDER = ROOT / "bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll"
 DEFAULT_INSTALL = ROOT / "ros2" / "install"
 DEFAULT_GAME = r"D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2"
 PRIORITIES = {"below": 0x00004000, "normal": 0x00000020}  # BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS
@@ -229,18 +231,6 @@ def first_pose(bag, from_ns):
     raise RuntimeError("no ego pose in the bag")
 
 
-def stop_event():
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateEventW.restype = ctypes.c_void_p
-    kernel.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
-    kernel.SetEvent.argtypes = [ctypes.c_void_p]
-    name = "Local\\ETS2AutonomyLab.Replay." + uuid.uuid4().hex
-    handle = kernel.CreateEventW(None, True, False, name)
-    if not handle:
-        raise OSError(ctypes.get_last_error(), "CreateEventW")
-    return name, lambda: kernel.SetEvent(handle)
-
-
 # The variables the pixi activation (ros2/activate.bat) points at ros2/install, and the folder of the
 # install each entry names.
 INSTALL_VARIABLES = {"AMENT_PREFIX_PATH": "", "CMAKE_PREFIX_PATH": "", "COLCON_PREFIX_PATH": "", "PATH": "bin",
@@ -295,7 +285,6 @@ def planner_command(path_file, spec, event_name, extra, mppi="off", mppi_log_dir
     """The launcher's planner command line (apps/launcher/launcher.py planner_command): "rules" is its
     traffic rules switch exactly; another combination is the switch-off command plus those switches. offset:
     the autopilot's (unit, value) for MPPI's speed rule (None: the launcher's default)."""
-    sys.path.insert(0, str(ROOT / "apps" / "launcher"))
     import launcher
     names = rl.switch_names(spec)
     choices = {"mppi": mppi} | ({"offset_unit": offset[0], "offset_value": offset[1]} if offset else {})
@@ -324,7 +313,7 @@ def main(argv=None):
     parser.add_argument("--seed", default="auto", help="where the provider's first lane starts: x,y (ROS world; the heading the bag's first pose's), "
                         "auto (the live provider's first placement from the launcher log's follow.log, when within 500 m), or none (the bag's first pose)")
     parser.add_argument("--rate", type=float, default=1.0, help="playback speed (1: real time; the planner's staleness rules use the wall clock)")
-    parser.add_argument("--provider", default=str(DEFAULT_PROVIDER), help="map_lane_provider.dll (build it to apps/replay/out/provider, README)")
+    parser.add_argument("--provider", default=str(DEFAULT_PROVIDER), help="map_lane_provider.dll (default: the launcher build, see bridge/map_lane_provider)")
     parser.add_argument("--game", default=os.environ.get("ETS2_DIR", DEFAULT_GAME), help="the game folder (archives read only)")
     parser.add_argument("--priority", choices=sorted(PRIORITIES), default="below", help="process priority of this replay and what it starts")
     parser.add_argument("--install", default=str(DEFAULT_INSTALL),
@@ -355,15 +344,22 @@ def main(argv=None):
             parser.error(str(e))
 
     recording = Path(args.recording).resolve()
+    if args.recorded_map and (args.route or args.route_at or args.seed != "auto"):
+        parser.error("--recorded-map supplies the route and lane history, incompatible with --route, --route-at or --seed")
+    if args.recorded_map and "/ets2/map/lane_file/main" not in bag_topics(recording / "bag"):
+        parser.error("the bag has no recorded lane files")
+
+    import launcher
+    with closing(launcher.Job()) as job, closing(launcher.StopEvent("Replay")) as stop:
+        replay(args, recording, job, stop)
+
+
+def replay(args, recording, job, stop):
     bag = recording / "bag"
     out = Path(args.out).resolve()
     if out.exists() and any(out.iterdir()):
         sys.exit(f"{out} is not empty")
     provider_dll = Path(args.provider).resolve()
-    if args.recorded_map and (args.route or args.route_at or args.seed != "auto"):
-        parser.error("--recorded-map supplies the route and lane history, incompatible with --route, --route-at or --seed")
-    if args.recorded_map and "/ets2/map/lane_file/main" not in bag_topics(bag):
-        parser.error("the bag has no recorded lane files")
     if not args.recorded_map and not provider_dll.is_file():
         sys.exit(f"no provider at {provider_dll} (build it: see apps/replay/README.md)")
     install = Path(args.install).resolve()
@@ -372,7 +368,6 @@ def main(argv=None):
         sys.exit(f"no planner at {planner_exe} (--install: a colcon install folder with ets2_autonomy)")
     use_install(install)
     if args.mppi != "off":
-        sys.path.insert(0, str(ROOT / "apps" / "launcher"))
         import launcher
         if args.mppi_python:
             launcher.MPPI_PYTHON = Path(args.mppi_python).resolve()
@@ -439,7 +434,7 @@ def main(argv=None):
     run["provider_command"] = None if args.recorded_map else provider_command
     provider_log = open(out / "provider.log", "w", encoding="utf-8", newline="\n")
     env_dotnet = dict(env, DOTNET_CLI_TELEMETRY_OPTOUT="1")
-    provider = None if args.recorded_map else subprocess.Popen(provider_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=provider_log,
+    provider = None if args.recorded_map else job.popen(provider_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=provider_log,
                                 text=True, encoding="utf-8", bufsize=1, env=env_dotnet, creationflags=priority)
     status_log = open(out / "provider_status.jsonl", "w", encoding="utf-8", newline="\n")
     clock = BagClock(play_from, args.rate)
@@ -588,8 +583,7 @@ def main(argv=None):
     spinner = threading.Thread(target=executor.spin, daemon=True)
     spinner.start()
 
-    event_name, set_event = stop_event()
-    command = planner_command(lane_file, args.switches, event_name, args.param, args.mppi, out, offset)
+    command = planner_command(lane_file, args.switches, stop.name, args.param, args.mppi, out, offset)
     run["planner_command"] = command
     planner_env = install_environment(env, install)
     if mppi_log:
@@ -599,7 +593,7 @@ def main(argv=None):
         warm_name = "Local\\ETS2AutonomyLab.Warm." + uuid.uuid4().hex
         warm_event = _winapi.CreateEventW(0, True, False, warm_name)
         planner_env["ETS2_REPLAY_WARM_EVENT"] = warm_name
-    planner = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+    planner = job.popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                errors="replace", env=planner_env, creationflags=priority)
     planner_log = open(out / "planner.log", "w", encoding="utf-8", newline="\n")
 
@@ -613,13 +607,13 @@ def main(argv=None):
     logger.start()
     occupancy = None
     if args.occupancy:
-        occupancy_command = ["ros2", "run", "ets2_autonomy", "occupancy", "--stop-event", event_name, "--ros-args",
+        occupancy_command = ["ros2", "run", "ets2_autonomy", "occupancy", "--stop-event", stop.name, "--ros-args",
                              "-p", f"path_file:={lane_file}", "-p", "lidar_input:=range/compressed"]
         if args.mppi == "shadow":
             occupancy_command += ["-p", "use_shadow_trajectory:=true"]
         run["occupancy_command"] = occupancy_command
         occupancy_log = open(out / "occupancy.log", "w", encoding="utf-8", newline="\n")
-        occupancy = subprocess.Popen(occupancy_command, stdout=occupancy_log, stderr=subprocess.STDOUT,
+        occupancy = job.popen(occupancy_command, stdout=occupancy_log, stderr=subprocess.STDOUT,
                                      env=install_environment(env, install), creationflags=priority)
 
     # Discovery: the planner subscribed to every input and publishes every output.
@@ -631,7 +625,7 @@ def main(argv=None):
             break
         time.sleep(0.1)
     else:
-        set_event()
+        stop.set()
         sys.exit("the planner did not connect within 60 s (see planner.log)")
     if planner.poll() is not None:
         sys.exit("the planner ended before the replay (see planner.log)")
@@ -717,7 +711,7 @@ def main(argv=None):
         time.sleep(1.5 / args.rate)
     finally:
         feeder.stopping.set()
-        set_event()
+        stop.set()
         for child in (planner, occupancy):
             if child is None:
                 continue
@@ -725,6 +719,7 @@ def main(argv=None):
                 child.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 child.kill()
+                child.wait()
         if occupancy is not None:
             occupancy_log.close()
         if provider:
@@ -735,6 +730,8 @@ def main(argv=None):
                 provider.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 provider.kill()
+                provider.wait()
+            provider.stdout.close()
         else:
             feeder.index.close()
         executor.shutdown()
@@ -750,6 +747,7 @@ def main(argv=None):
         status_log.close()
         provider_log.close()
         logger.join(timeout=5)
+        planner.stdout.close()
         planner_log.close()
 
     late.sort()
@@ -760,9 +758,12 @@ def main(argv=None):
                                 "p99": round(late[int(0.99 * (len(late) - 1))] * 1000, 1) if late else 0.0,
                                 "max": round(late[-1] * 1000, 1) if late else 0.0})
     (out / "run.json").write_text(json.dumps(run, indent=1), encoding="utf-8", newline="\n")
-    print(f"done: {published} messages, outputs {counts}, lane copies {feeder.copies}, late p99 {run['publish_late_ms']['p99']} ms", flush=True)
     if feeder.error:
-        print(f"feeder error: {feeder.error}", flush=True)
+        raise feeder.error
+    for child, name in ((planner, "planner"), (occupancy, "occupancy"), (provider, "provider")):
+        if child and child.returncode:
+            sys.exit(f"{name} exited with {child.returncode} (see {name}.log)")
+    print(f"done: {published} messages, outputs {counts}, lane copies {feeder.copies}, late p99 {run['publish_late_ms']['p99']} ms", flush=True)
     if not args.no_report:
         import report
         report.main([str(out)])

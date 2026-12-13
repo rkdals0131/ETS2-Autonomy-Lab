@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_GAME = os.environ.get("ETS2_DIR", r"D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2")
-DEFAULT_PROVIDER = ROOT / "apps/sim/out/provider/map_lane_provider.dll"
+DEFAULT_PROVIDER = ROOT / "bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll"
 DEFAULT_DOTNET = ROOT / "research/tools/dotnet10/dotnet.exe"
 
 

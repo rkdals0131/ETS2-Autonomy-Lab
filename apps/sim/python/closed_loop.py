@@ -611,7 +611,7 @@ def main(argv=None):
     r.add_argument("--resident-mppi", action="store_true",
                    help="reuse a warm MPPI worker per job slot (Windows, sim_city with pipe: support)")
     r.add_argument("--exe", default="apps/sim/build/sim_city.exe")
-    r.add_argument("--provider", default="bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll")
+    r.add_argument("--provider", default=str(CB.DEFAULT_PROVIDER))
     r.add_argument("--game", default=CB.DEFAULT_GAME)
     r.add_argument("--python", default=str(PY), help="the policies' Python (numpy; torch for net)")
     r.add_argument("--cwd", default=None, help="the simulator's working folder: the plan's relative paths (maps, dotnet) resolve there")

@@ -16,6 +16,7 @@ pixi run --frozen python apps/replay/report.py $dest
 | 선택 | 바뀌는 것 |
 |---|---|
 | `--recorded-map` | 시작 직전의 차로·경로 파일을 복원하고 녹화된 순서로 갱신한다. 제공기 자체를 검증할 때는 빼고 `--route` 또는 `--route-at`으로 같은 GPS를 지정한다. |
+| `--provider` | 차로를 다시 만드는 경우 [런처용 Release 빌드](../../bridge/map_lane_provider/README.md)를 쓴다. 이전 제공기와 비교할 때는 그 DLL을 직접 지정한다. `--recorded-map`은 제공기를 실행하지 않는다. |
 | `--occupancy` / `--perception` | 거리 영상으로 인식을 다시 계산하거나, 당시 인식 출력을 사용한다. |
 | `--mppi shadow` | MPPI 응답을 기록한다. `--mppi-samples`를 함께 쓰면 후보와 TF를 `foxglove/foxglove_0.mcap`에 모은다. [레이아웃](../../bridge/config/foxglove-mppi.json)을 사용한다. |
 | `--install` / `--speed-offset` | ROS 설치본과 속도 보정을 명시한다. 현재 설정으로 덮어쓰기 전에 당시 `drive.log`의 보정값을 확인한다. |

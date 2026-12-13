@@ -17,6 +17,8 @@ pixi run ctest --test-dir apps/sim/build --output-on-failure
 pixi run apps/sim/build/sim_baseline.exe --seeds 1,2
 ```
 
+경로 생성과 배치 주행에는 런처와 같은 `bridge/build/map_lane_provider/Release/net10.0/map_lane_provider.dll`을 쓴다. 이전 지도의 결과를 재현할 때는 같은 게임 자료와 당시의 `--provider`를 지정한다.
+
 별도 빌드 폴더에 `-DETS2_SIM_ACC_AVX2=ON`을 주면 지원 CPU에서 ACC만 최적화한다. `-DETS2_SIM_TRAFFIC_INDEX=ON`은 수백 대가 있는 대형 지도에서만 효과를 확인했다. 두 설정의 기본값은 꺼짐이다.
 
 ## 동일 교통에서 판단 비교
