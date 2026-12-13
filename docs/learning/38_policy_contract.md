@@ -2,7 +2,7 @@
 
 # 38. 계약 C2: 전술 정책의 입력과 출력
 
-[35](../project/35_remaining_work_plan.md)의 계약 C2입니다. 학습 쪽(`apps/sim`, `apps/learn/contract.py`)이 이 규격으로 모델을 내고 planner(P3-5)가 같은 규격으로 읽습니다. 바꾸려면 이 문서를 먼저 고치고 `contract_version`을 올립니다. 정책은 1초에 한 번 7개 행동 중 하나를 고르고, 실행은 차선 변경 상태기계·`drive_speed`·ACC가 합니다. 긴급, 보조 꺼짐, 운전자 깜빡이, 경로 출구, 신호·차단기·목적지 정지는 규칙으로 남고 정책보다 먼저입니다([32](../driving/32_behavior_planner.md)).
+기존 차로 정책은 [Python 계약](../../apps/learn/contract.py)과 ROS의 `planning/policy_io.hpp`가 같은 순서와 마스크를 사용한다. 통합 주행 모델의 출력 규격으로 쓰지 않는다.
 
 ## 행동
 
@@ -46,7 +46,3 @@
 
 - 파라미터 `policy`(`off` 기본, `shadow`, `command`), `policy_model`, `policy_actions`(`lane` 기본, `all`). `action_set`과 달라도 거절하지 않고 알립니다. 구현은 `policy_io.hpp`, `policy_decision.hpp`, `policy_model.hpp`(ONNX Runtime, CPU)입니다.
 - `shadow`(런처 "기록만"): 트리가 결정하고, 정책의 선택을 `/ets2/planning/policy`(JSON 한 줄: 관측, 마스크, logits, 행동, 트리가 원한 쪽, 일치 수)로 기록합니다. `command`(런처 "차선 변경에 적용"): 트리의 Overtake·Keep right 자리에 정책 가지가 들어가 이유 `policy`로 `ChangeLane`을 냅니다. 1초마다 결정하고 그 사이에는 유지합니다. 모델을 못 읽거나 추론이 실패하면 트리의 다음 가지(Keep lane)가 받습니다.
-
-## 정하지 않은 것
-
-- 속도·간격 행동의 게임 적용(`policy_actions` = `all`): `drive_speed`가 planner의 설정 속도·시간 간격을 받는 창구가 필요합니다. 교차로·신호 앞 정책은 지금 규칙이 맡습니다. 주변 차의 깜빡이·의도를 칸으로 더하면([34](../game/34_game_traffic_state.md)) `contract_version`을 올립니다.

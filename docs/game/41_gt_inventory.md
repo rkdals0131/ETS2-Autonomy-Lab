@@ -1,8 +1,8 @@
-[문서](../README.md) › [게임에서 읽는 것](README.md)
+[실행과 데이터 흐름](../README.md)
 
 # 41. 게임 GT 전체 목록: 트레일러 연결부터 주차까지
 
-규칙 기반이 끝났다는 기준은 "e2e로 트레일러 장착부터 주차까지"(2026-12-01 사용자)이고, 그래서 게임에서 얻을 수 있는 GT를 모두 받아옵니다. 출처는 1.62.3.3 실행 파일의 유닛 속성 표(Ghidra 읽기 전용), SDK 헤더, prefab 서술자 5,631개, 세이브, 프로필 `config.cfg`·`controls.sii`입니다. 관련: [34](34_game_traffic_state.md)(교통·신호), [04](../base/04_sensors_and_data.md), [16](../base/16_ros2_bridge.md), [37](37_lane_graph_file.md), [39](../driving/39_junction_conflicts.md).
+출처는 게임 1.62.3.3 실행 파일의 유닛 속성 표(Ghidra 읽기 전용), SDK 헤더, prefab 서술자 5,631개, 세이브, 프로필 `config.cfg`·`controls.sii`입니다. 관련: [34](34_game_traffic_state.md)(교통·신호), [04](../base/04_sensors_and_data.md), [16](../base/16_ros2_bridge.md), [37](37_lane_graph_file.md), [39](../driving/39_junction_conflicts.md).
 
 **표기**
 - 상태: **T** 토픽 / **F** 파일(provider, 토픽 아님) / **R** 읽지만 안 냄 / **K** 위치는 알지만 안 읽음 / **?** 모름 / **X** 얻을 수 없음.
@@ -87,19 +87,6 @@
 - G5 `attach`, G6 `parkingbrake`, G7 변속(`gearup`, `geardown`, `gear0`, `geardrive`, `gearreverse`, `drive`, `reverse`), G8 `light`·`hblight`·`flasher4way`, G9 `horn`, G10 `liftaxle`·`liftaxlet`, G12 `engine`, G13 크루즈: loader 0.50.0에 등록. G11 서스펜션은 안 넣음.
 - G14 주유·수면·페리 대화, G15 일 선택: 입력 경로는 있으나 지금 열린 화면을 알 GT가 없음(?). G16 `quickpark`·`assistact1–6`: 뜻 모름. G17 메모리 쓰기: 쓰지 않음(core `field_writes: false`).
 
-## 외부 검토 주장 확인 (2026-12-01) 결론
+## 확인 범위
 
-- 회사 서술자 210개 중 194개는 내비 곡선이 없음(16개는 PlayerOnly 곡선). 그래서 차로 파일은 부지 입구에서 끝납니다.
-- 자리는 SDK에 없고 메모리 `player_job.target_placement*`·`selected_target`에만 있습니다. `parking_point_node_uid`는 주차된 교통 트럭 정의(`portal_def_override`)의 칸이라 일의 자리가 아닙니다.
-- 지도 Trigger action에 주유·수면·페리·국경은 없습니다(요금·계근·주차·문). 주유·정비는 prefab 자리, 페리는 `Ferry` item.
-- 입력 mix 이름: 상향등 `hblight`, 비상등 `flasher4way`(`hlight`·`hblinker`는 없음).
-
-## 남은 확인(게임, 읽기 전용)
-
-- `JobTarget` 값(B3, B3b): 일 받기 전 `economy.game_time`과 SDK `game.time`, 선택 뒤 `selected_spot` = route `goal`인지(C4). 순서는 [research/job_target](../../research/job_target/README.md) 6절.
-- 일 받은 직후 미연결 일 트레일러의 SDK 위치(B5), 연결 순간 5륜–킹핀 거리, 후진 기어 진입과 `engine_gear` 음수(A6, A7).
-- E6: +0x1B8 bit가 보이는 램프와 맞는지, 비상등이 3인지. E7: 플레이어 항목(행위자 종류 2)이 등록되는지, "기다리는 상대" 연결이 프레임 끝에 남는지, 교차로 종류와 우선 등급의 뜻, 거리·시각 단위, 실제 비용.
-- E12 공사 현장의 교통 객체, 건널목 차단기 번호 규칙, direction blocker의 양방향 여부(D7, 지금 provider는 양방향 막힘으로 봄).
-- 주차 완료 조건(사람 주차 기록), 수동·자동 요금소 `activate`, 주유·수면·페리 절차(④).
-
-**근거가 약한 칸**: 속성 표 종류 번호의 뜻, `job_offer_data.trailer_place`(placement 배열; 앞뒤 차이는 트레일러 기준점 거리로 추정), quickpark·assistact의 뜻, E12 객체가 무작위 사건에 쓰이는지, D11 문이 prefab 모델의 문이라는 것, F6 crash 벌금이 경찰 있을 때만인지는 추정입니다. 근거 파일: SDK `research/sdk/include/common/*.h`, `ot/schema/1.62.3.3/fields.json`, TruckLib `ScsMap/`·`trucklib.models` 0.4.2, `research/job_target/`, `research/ai_reaction/`.
+차량의 방향지시 요청과 램프 비트, AI와 플레이어 사이 대기는 12월 13일 기록에서 관측했다. 램프 화면과의 대응, 비상등, 교차로 우선 등급의 의미, 공사·페리의 일반 동작은 확인하지 않았다. 게임 업데이트 후에는 SDK·실행 파일·지도 버전을 구분한다.

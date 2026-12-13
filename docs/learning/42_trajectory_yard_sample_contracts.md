@@ -2,7 +2,7 @@
 
 # 42. 계약 C5–C7: 궤적, 야드 파일, 장면 표본 (+ C8 야드 라이브러리)
 
-2026-12-03–04 고정. 야드 계획(주차·연결)과 학습 플래너([40](40_learned_planner_study.md))가 같은 궤적 형식으로 drive_speed 한 곳에 명령을 내게 하고(운전자 개입·stale hold 같은 안전 장치를 그대로 쓰려고), 학습 표본과 야드 지도의 형식을 고정합니다. C7 v3은 [44](44_semantic_bev_world_model.md), C9은 [43](../driving/43_prediction_aware_planning.md)입니다.
+[차량 제어](../../ros2/src/ets2_autonomy/src/control)와 [시뮬레이터](../../apps/sim/README.md)가 사용하는 궤적, 야드 지도, 학습용 장면 형식이다. 장면에 추가되는 미래 정보는 채점과 학습 표적으로만 사용한다.
 
 **공통 규칙**: 형식을 바꾸면 이 문서를 먼저 고치고 `version`을 올립니다. 읽는 쪽은 모르는 칸을 무시하고, 쓰는 쪽은 칸을 더할 수 있지만 적힌 칸의 뜻은 바꾸지 않습니다. 좌표는 ROS world(`x` = SCS X, `y` = −SCS Z, 미터, [04](../base/04_sensors_and_data.md)), yaw는 +x에서 반시계, (−π, π]. 자차 기준점은 `gt/base_link`(구동 후축 아래 지면점). 꺾임각 β = 견인차 방향 − 트레일러 방향(왼쪽으로 돌 때 +).
 
@@ -64,12 +64,12 @@ provider `--export-yard`가 회사 야드 하나를 JSON 하나로 냅니다(`fo
 | `objects` | `[[x, y, yaw, v, length, width, a, kind, id]]`, 앞 6칸은 v1. `kind` 0 차, 1 트럭, 2 트레일러, 3 주차 차, 4 주차 트레일러, 9 모름(sim은 0·1만) |
 | `objects_past` | `{id: [[dt, x, y, yaw, v]]}`, 지금 자차 좌표계 |
 | `junctions` | 150 m 안 `{d_m, turn straight/left/right(±30°), stop_sign, give_way_sign, conflicts: [[d_m, x, y, 우리 우선권, 상대 최고 우선권]]}` |
-| `teacher` | 선택: 교사 라벨(`want_side`, `yield_wait`). C9 라벨 `plan`·`deciding`·`wait_line_m`과 `objects_intent`(AI 계획, 앞 60 m)는 정했으나 아직 쓰지 않음([43](../driving/43_prediction_aware_planning.md)) |
+| `teacher` | 선택 항목. 교사 결정과 양보 정보는 평가·학습에 사용한다. |
 | `future` | `[[dt, x, y, yaw, v, hitch]]` 자차가 실제로 달린 기준점 궤적(v1은 hitch 없이 0.5 s) |
 ## C8 야드 라이브러리
 
 - `map_lane_provider --game <폴더> --export-yard-library <뿌리> [--force]`가 지도 전체의 C6 파일(`<company>_<city>_<prefab uid>.json`), `companies.csv`, `index.json`을 `<뿌리>/<game_version>/`에 냅니다(`bridge/recordings/yards/`, git 밖). 임시 폴더에 쓴 뒤 이름을 바꾸고, 같은 판이면 `up to date`, `--force`면 옛 폴더를 `.old-<시각>`으로 옮깁니다.
-- `index.json`: `format` `ets2-yard-index`, `version` 1, `game_version`, `created`, `provider`, `yards[]` `{file, company, city, company_item_uid, prefab_uid, company_point, bbox [x_min, y_min, x_max, y_max](여유 없음), spots[{index, depot, difficulty, x, y, yaw}], entrances(수), outlines(수), has_surfaces}`. `companies.csv`에도 `has_surfaces` 열을 둡니다.
+- `index.json`: `format` `ets2-yard-index`, `version` 1, `game_version`, `created`, `provider`, `yards[]` `{file, company, city, company_item_uid, prefab_uid, company_point, bbox [x_min, y_min, x_max, y_max] (여유 없음), spots[{index, depot, difficulty, x, y, yaw}], entrances(수), outlines(수), has_surfaces}`. `companies.csv`에도 `has_surfaces` 열을 둡니다.
 - **찾는 규칙**: (1) 일의 자리(`JobTarget.spots[i]`·`source_spot`)가 짝짓기 규칙으로 맞는 야드, 둘 이상이면 회사 id로 거르고 그래도 모호하면 못 찾음. (2) 트럭 (x, y)가 `bbox` + 20 m 안인 야드 중 `company_point`가 가장 가까운 것.
 - **입구의 차로**(C6 칸, `version` 1 그대로, 없으면 빈 배열): `entrances[].lanes_in`(들어오는 C1 차로, 바깥 40 m, 진행 순서로 마지막 점이 입구), `lanes_out`(나가는 차로, 갈래마다, 입구에서 40 m). 원소 `{lane, width_m, pts}`, provider 칸 `lane_ids`, `touch`, `gap_m`, `way_m`, `drawn`. C1 id는 같은 판의 `--export-lane-graph`([37](../game/37_lane_graph_file.md))와 같고, 차로 파일에는 id가 없어 주행 스택은 점으로 맞춥니다.
-- **판**: `game_version`이 SDK 판과 달라도 경고만 하고 씁니다([01](../base/01_requirements_and_decisions.md) S4). drive_speed는 그 판 폴더가 없으면 가장 새 폴더를 경고와 함께 씁니다.
+- **판**: `game_version`이 SDK 판과 달라도 경고만 하고 씁니다. drive_speed는 그 판 폴더가 없으면 가장 새 폴더를 경고와 함께 씁니다.

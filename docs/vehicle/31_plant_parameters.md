@@ -1,8 +1,12 @@
-[문서](../README.md) › [차량과 제어](README.md)
+[실행과 데이터 흐름](../README.md)
 
 # 31. 레퍼런스 트럭 플랜트 파라미터
 
 레퍼런스 트럭의 플랜트 파라미터 표입니다. 제어기·플랜트 모델(`apps/control/matlab/{acc,lcc}`, `apps/sysid/matlab/longitudinal`)이 여기서 값을 가져갑니다. 측정 과정과 판단은 [29](29_reference_truck_dynamics.md), 신호 출처와 메모리 위치는 [30](30_can_like_signals.md)에 있습니다. 대상은 Scania S 6x2 롱 태그리프트(`vehicle.scania.s_2016`), DC16 520, G33CM-R(리타더 5단)이고, 트레일러 없음과 빈 개인 트레일러 `vehicle.scs.box` 연결 두 상태입니다. 프로필 ETS_SysID(상대 조향 `c_relatsteer=1`, `g_motor_brake_auto 1`, `g_retarder_auto 1`), Realistic Truck Physics 9.2, 게임 1.61.1.9, 평지 패드에서 쟀습니다. "4x2" 값은 지금 트럭과 같다고 확인된 것이거나 6x2로 다시 재지 않은 것입니다. 원자료는 `bridge/recordings/<실행>/`, def 원본은 `research/extracted/`(Git 제외)입니다.
+
+## 연결 차량의 기준점
+
+트럭의 [기하와 운동학](../../ros2/src/ets2_autonomy/src/control/rig_model.hpp)과 [SDK 연결 설정](../../ros2/src/ets2_autonomy/src/control/rig_configuration.hpp)을 함께 본다. 단일 `scs_box`의 킹핀은 원점 앞 5.066 m, 충돌 상자 앞 끝은 킹핀 앞 1.588 m, 주차 판정점은 원점 뒤 약 7.045 m다. 13일 B더블은 앞 트레일러의 7.82 m 상자, 원점 뒤 3.447 m의 연결점과 뒤 13.66 m 상자를 쓴다. 주차 목표와 길 위의 충돌 상자 끝을 구분한다. [해당 주행 회귀](../learning/55_recorded_regression.md)를 참고한다.
 
 ## 기하
 

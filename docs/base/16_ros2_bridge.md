@@ -1,8 +1,8 @@
-[문서](../README.md) › [기준과 구조](README.md)
+[실행과 데이터 흐름](../README.md)
 
 # ROS 2 토픽 계약
 
-2026-12-01 기준. Windows 릴레이 노드(`ros2/src/ets2_relay`, 소스 `bridge/windows`)가 XCDRv1 메시지를 직접 만들어 ROS 2 Jazzy에 발행합니다. 이전 TCP 전송 기록은 [legacy/16](../legacy/16_ros2_bridge.md#전송)에 있습니다.
+Windows 릴레이(`bridge/windows`)가 XCDRv1 메시지를 직접 발행한다. 상세 필드의 기준은 [ets2_msgs](../../ros2/src/ets2_msgs/msg)다.
 
 ## 릴레이 발행 토픽
 
@@ -40,8 +40,12 @@
 | 토픽 | 발행 노드 | 타입·의미 |
 | --- | --- | --- |
 | `/ets2/planning/behavior` | `planner` | 행동 트리 상태·차선 변경 FSM·결정 문자열·정책 상태 `BehaviorStatus` |
-| `/ets2/planning/turn_signal` | `planner` | 차선 변경 깜빡이 지시 `Int8` (−1 좌, 0 끔, +1 우) |
-| `/ets2/planning/stop` | `planner` | 정지선 위치·이유(신호/차단기/목적지/양보/정지 표지판)·옆 차로 대응 `StopPoint` |
+| `/ets2/planning/turn_signal` | `planner` | 차선 변경 깜빡이 지시 `Int8` (−1 좌, 0 끔, +1 우, 교차로는 ±2) |
+| `/ets2/planning/stop` | `planner` | 정지선 위치·이유(신호/차단기/목적지/양보/정지 표지판/장애물)·옆 차로 대응 `StopPoint` |
+| `/ets2/planning/mppi` | `planner` | 계획 시각, 조향·가속과 궤적 응답(JSON String) |
+| `/ets2/planning/mppi_samples` | `planner` | 구독 시 발행하는 후보(JSON String, best effort) |
+| `/ets2/planning/policy` | `planner` | 전술 모델 선택 로그(JSON String) |
+| `/ets2/drive/debug` | `drive_speed` | 실제 제어 경로와 요청(JSON String) |
 | `/ets2/planning/activate` | `planner` | 수동 요금소 결제 누름 요청 수 `UInt32`(`drive_speed`가 `DriveCommand.activate_presses`로 넘김) |
 | `/ets2/drive/assist` | `drive_speed` | ACC·LCC·선행차·차선 변경·정지 지점 상태 `AssistState` |
 | `/ets2/drive/{lane,plan,mpc_plan}` | `drive_speed` | 추종 차로·계획 경로·MPC 예측 궤적 `Path` |
@@ -58,6 +62,6 @@
 
 - **TF**: `base_link → cabin → sensors`, `base_link → imu_link / gnss_link`, `world → gt/base_link`(항상), `world → base_link`(`gt_localization_tf`일 때). 동적 TF는 SDK 프레임마다 상태 경로에서 reliable로 발행합니다.
 - **시계**: `/clock`과 센서·상태 stamp는 `paused_simulation_time_us`입니다. pause 동안 `/clock`은 정지하고 상태 전송은 유지됩니다.
-- **운전 명령 시계**: `DriveCommand.sent_steady_ns`는 Windows QPC 기반 steady 시각이어야 합니다(C++ `std::chrono::steady_clock`, Python `time.perf_counter_ns()`; `time.monotonic` 금지, [legacy/22 §8](../legacy/22_p0_spike_runbook.md#32-명령-시계)). 릴레이는 50 ms보다 오래된 명령을 버립니다.
+- **운전 명령 시계**: `DriveCommand.sent_steady_ns`는 Windows QPC 기반 steady 시각이어야 합니다(C++ `std::chrono::steady_clock`, Python `time.perf_counter_ns()`; `time.monotonic` 금지). 릴레이는 50 ms보다 오래된 명령을 버립니다.
 - **수집과 복구**: 카메라·라이다 출력은 실제 구독자가 있을 때만 렌더 훅·GPU 스트림을 켭니다. lease 만료(5초)나 F11은 Tier 0으로 복귀하며, 게임 세션 변경(세이브 로드 등) 시 릴레이가 코드 3으로 종료하고 런처가 자동 재연결합니다.
 - **기록**: 런처의 **차량 상태 기록**은 카메라·라이다를 제외한 위 상태·GT·신호·판단·제어 토픽 전체(`apps/launcher/bag_recording.py`의 `STATE_TOPICS`)를 MCAP으로 저장합니다.
