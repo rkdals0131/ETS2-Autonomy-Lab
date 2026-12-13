@@ -79,8 +79,9 @@ def main():
     torch.set_num_threads(1)
     plans = [json.loads((root/"plan.json").read_text()) for root in args.data]
     plan = plans[0]
-    if any(p["model"] != plan["model"] or p["seconds"] != plan["seconds"] for p in plans):
-        parser.error("pair collections need a common checkpoint and horizon")
+    if any(p["model"] != plan["model"] or p["seconds"] != plan["seconds"]
+           or p.get("replan", False) != plan.get("replan", False) for p in plans):
+        parser.error("pair collections need a common checkpoint, horizon and continuation policy")
     drives = [drive for root, p in zip(args.data, plans) for drive in outcomes(root, p)]
     x, y, drive = [], [], []
     ck = torch.load(plan["model"], weights_only=True, map_location="cpu")
