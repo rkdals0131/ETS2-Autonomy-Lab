@@ -130,6 +130,19 @@ $runs = @(Get-ChildItem "$d/yaw-visited" -Directory -Filter '*__v2' | Select-Obj
 
 이 PC의 교정 데이터와 모델은 `dagger1-visits`, `dagger1-fit`에 있다. `yaw-tracking`, `yaw-visited`와 `holdout-{mppi,original,dagger1}`의 각 `plan.json`으로 재현한다. 사후 비교 `replay-dagger1-filter`는 교정 모델의 `mppi_args`에 `--empty-road-filter`를 추가했다. `closed_loop.py run`에서 학습 모델은 두 슬롯, MPPI는 한 슬롯, 모두 `--resident-mppi`를 사용했다. 다른 PC에서는 계획의 모델 경로를 바꾼다.
 
+### 무교통 후보 선택 분리
+
+앞 교정 학습 명령에 `--rank-feasible`을 더하고 새 출력 폴더를 지정한다. 이 실험은 `dagger1-visits`를 그대로 썼다. 기존 학습은 통과 후보에만 정답 확률을 주면서 **모든 후보**와 점수를 비교한다. 이 옵션은 순위 손실에서 탈락 후보와의 비교도 제외한다. 제안 모방과 결과 예측은 유지한다. 새 체크포인트는 추론에서 무교통 필터를 자동으로 켠다. 전부 탈락하면 실험용 원점수 선택이 남으며 이 경우 순위에 학습 근거가 없다.
+
+```powershell
+& $py -m traj.v2_train --empty-road --rank-feasible --data "$d/road-data" --visits "$d/dagger1-visits" --batch 106 --out "$d/feasible-fit" --val s42-drive2-exit-142000__mppi
+foreach ($fit in "dagger1-fit","feasible-fit") {
+  & $py -m traj.v2_eval --fixed-search --model "$d/$fit/best.pt" "$d/road-data/s42-drive2-exit-142000__mppi.npz"
+}
+```
+
+`--fixed-search`는 저장된 동일 후보 중 두 개 이상이 통과한 장면에서 교사 최고점과 선택 점수의 차이를 비교한다. `--empty-road` 재생은 각 모델이 직접 생성한 후보의 필터 전 선택을 측정한다. 실제 필터를 거친 폐루프는 `replay-dagger1-filter`와 `replay-feasible`의 계획으로 비교한다.
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
