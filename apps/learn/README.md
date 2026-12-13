@@ -113,6 +113,23 @@ $episodes = @(Get-ChildItem $source -Directory -Filter '*__mppi' | Select-Object
 
 최초 실행은 `road-data`, `road-fit1/best.pt`를 사용했다. 폐루프는 `road-closed/plan.json`과 `road-filtered/plan.json`에서 같은 v2 체크포인트를 가리킨다. 후자는 `mppi_args`에 `--empty-road-filter`만 더했다. 두 계획을 각각 별도 출력 폴더에 `--resident-mppi --jobs 2`로 실행한다. 이 옵션은 무교통 선택 실험 전용이다. 통과 후보가 없을 때 원래 선택을 실행하며 `mppi.jsonl.gz`의 `eligible`에 0을 기록한다. 게임용 대체 제어는 제공하지 않는다.
 
+### 방문 상태 교정 학습
+
+`sim_city`를 다시 빌드하고 시뮬레이터 인자에 [`--traj-yaw`](../sim/README.md#동일-교통에서-판단-비교)를 넣는다. `road-fit1/best.pt`로 학습에 썼던 쾰른·시내·회전교차로만 무교통, 10 Hz, `dump=true`로 주행했다. 선택 필터는 끈다. 아래 명령은 `apps/learn`에서 그 기록에 교사를 다시 적용한다. 원본과 다른 폴더를 출력으로 쓴다.
+
+```powershell
+$py = '.venv-cuda/Scripts/python.exe'
+$d = 'runs/integrated-v2'
+$runs = @(Get-ChildItem "$d/yaw-visited" -Directory -Filter '*__v2' | Select-Object -ExpandProperty FullName)
+& $py -m traj.v2_data --empty-road --relabel "$d/road-fit1/best.pt" --out "$d/replay-visits" @runs
+& $py -m traj.v2_train --empty-road --data "$d/road-data" --visits "$d/replay-visits" --batch 106 --out "$d/replay-fit" --val s42-drive2-exit-142000__mppi
+& $py -m traj.v2_eval --empty-road --model "$d/replay-fit/best.pt" "$d/road-teachers/s42-drive2-exit-142000__mppi"
+```
+
+`--relabel`에는 해당 주행을 생성한 가중치를 지정한다. 1초마다 현재 관측에서 MPPI를 다시 풀고 그 주위의 연속 탐색 18개와 학생 후보 6개를 같은 조건으로 전개한다. 미래 관측 없이 점수를 매길 수 있어 주행 마지막 8초도 포함한다. 이 경로는 교통이 있을 때 사용할 수 없다. `--visits`는 학습 주행과 같은 원본 이름(`__` 앞부분)만 받는다.
+
+이 PC의 교정 데이터와 모델은 `dagger1-visits`, `dagger1-fit`에 있다. `yaw-tracking`, `yaw-visited`와 `holdout-{mppi,original,dagger1}`의 각 `plan.json`으로 재현한다. 사후 비교 `replay-dagger1-filter`는 교정 모델의 `mppi_args`에 `--empty-road-filter`를 추가했다. `closed_loop.py run`에서 학습 모델은 두 슬롯, MPPI는 한 슬롯, 모두 `--resident-mppi`를 사용했다. 다른 PC에서는 계획의 모델 경로를 바꾼다.
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
