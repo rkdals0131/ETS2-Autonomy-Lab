@@ -177,7 +177,7 @@ def _map_tokens(sample):
 
 
 def tensorize(sample, line=True):
-    """The arrays of one sample (see the module text) and counts of what did not fit."""
+    """Arrays, truncation counts and track IDs in slot order starting at slot 1."""
     out = {"a_feat": np.zeros((A_MAX, AGENT_F), np.float32), "a_pose": np.zeros((A_MAX, 3), np.float32),
            "a_box": np.zeros((A_MAX, 3), np.float32), "a_mask": np.zeros(A_MAX, bool),
            "fut": np.zeros((A_MAX, STEPS, 2), np.float32), "fmask": np.zeros((A_MAX, STEPS), bool),
@@ -250,7 +250,7 @@ def tensorize(sample, line=True):
         out["m_pose"][m] = pose
         out["m_mask"][m] = True
     return out, {"agents_dropped": dropped, "map_dropped": max(0, len(tokens) - M_MAX), "map_tokens": len(tokens),
-                 "agents": len(cand)}
+                 "agents": len(cand), "slot_ids": [ids[i] for i in cand]}
 
 
 # ---- Reference predictors on the tensors ----------------------------------------------------------
