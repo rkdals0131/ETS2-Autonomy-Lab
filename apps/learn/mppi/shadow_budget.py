@@ -1,10 +1,5 @@
-"""GPU budget of the real road MPPI beside the game: the planner's MPPI child (launcher switch "mppi":
-"shadow") answers at 10 Hz in ON phases and gets no scenes in OFF phases (the planner's mppi_pause,
-ros2 param set), keeping its CUDA context and memory as budget.py's OFF phases do. PresentMon on the game
-and nvidia-smi at 1 Hz as budget.py; the child's solve times from /ets2/planning/mppi (its answers, the
-planner's sent-to-answered time) become budget.csv's cycle rows, so budget-report reads the folder as it
-reads budget.py's.
-
+"""Measure the real planner beside the game. Pause and resume its shadow policy at
+phase boundaries, keeping the CUDA context alive. Use budget-report on the output.
 python -m mppi shadow-budget [--phase-s 60] [--cycles 3]    (apps/learn, with the launcher running)
 """
 from __future__ import annotations

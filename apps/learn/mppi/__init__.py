@@ -1,1 +1,1 @@
-"""Offline MPPI prototype for the low-speed zone detour (README.md)."""
+"""Road MPPI, articulated dynamics and offline replay."""

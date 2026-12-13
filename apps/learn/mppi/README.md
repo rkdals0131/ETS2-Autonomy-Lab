@@ -20,4 +20,6 @@ $py = '.venv-cuda/Scripts/python.exe'
 & $py -m unittest mppi.test_mppi mppi.test_road mppi.test_near
 ```
 
+`road-toll`은 실제 도로 계획기를 합성 요금소에서 실행한다. 게임을 사용자가 켠 뒤 런처가 `shadow` 모드이면 `python -m mppi shadow-budget`으로 계획을 켠 구간과 끈 구간의 응답 지연·GPU 메모리·게임 프레임 시간을 수집한다. `python -m mppi budget-report <폴더>`로 읽는다. 과거 별도 저속 최적화기와 합성 GPU 부하 비교는 `8c7553e`에서 재현한다.
+
 고정 장면은 시간이 지나도 움직이는 교통과 신호를 재현하지 않는다. [지도 폐루프](../../sim/README.md)와 게임 주행을 구분한다. 컴파일 캐시가 다르면 작은 수치 차이도 이후 선택에 영향을 줄 수 있다.

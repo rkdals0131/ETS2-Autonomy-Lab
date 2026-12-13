@@ -1,33 +1,9 @@
-"""Hand-worked checks of the budget tool's branch update and PresentMon phase split (no GPU)."""
-import math
+"""PresentMon phase split and frame statistics."""
 import tempfile
 import unittest
 from pathlib import Path
 
-import torch
-
 from . import budget as B
-
-
-class BranchUpdateTest(unittest.TestCase):
-    def test_weights_within_each_branch(self):
-        # branch 0: costs 0 and ln 2 -> weights 2/3, 1/3 -> 2/3 * 1 + 1/3 * 4 = 2; branch 1: one sample -> 7
-        U = torch.zeros(2, 1, 1, dtype=torch.float64)
-        idx = torch.tensor([0, 0, 1])
-        u = torch.tensor([1.0, 4.0, 7.0], dtype=torch.float64).reshape(3, 1, 1)
-        cost = torch.tensor([0.0, math.log(2.0), 5.0], dtype=torch.float64)
-        new, bmin = B.branch_update(U, idx, u, U[idx], cost, 1.0)
-        self.assertAlmostEqual(float(new[0, 0, 0]), 2.0, places=12)
-        self.assertAlmostEqual(float(new[1, 0, 0]), 7.0, places=12)
-        self.assertEqual(bmin.tolist(), [0.0, 5.0])
-
-    def test_branch_index_blocks(self):
-        # 2048 samples over 9 branches: 227 or 228 each, contiguous
-        idx = B.branch_index(2048, 9)
-        sizes = torch.bincount(idx).tolist()
-        self.assertEqual(sum(sizes), 2048)
-        self.assertEqual(set(sizes), {227, 228})
-        self.assertTrue(bool((idx[1:] >= idx[:-1]).all()))
 
 
 class PhaseSplitTest(unittest.TestCase):

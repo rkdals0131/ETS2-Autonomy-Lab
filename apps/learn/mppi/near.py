@@ -22,8 +22,6 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from . import sdf as D
-
 CELL_M = 0.25
 NEAR_MAX = 336                 # up to 73 x 40 m at any yaw (B-double), 0.25 m cells
 SDF_MAX_M = 6.0
@@ -116,13 +114,42 @@ def occupancy_tensor(near: Near, device, side: int | None = None) -> torch.Tenso
     return buf
 
 
+def _row_nearest_sq(mask: torch.Tensor) -> torch.Tensor:
+    """Squared distance in cells from each cell to the nearest True cell of the same row."""
+    h, w = mask.shape
+    idx = torch.arange(w, device=mask.device, dtype=torch.float32).expand(h, w)
+    big = float(4 * (w + mask.shape[0]) ** 2)
+    left = torch.where(mask, idx, torch.full_like(idx, -1e9)).cummax(dim=1).values
+    right = torch.where(mask, idx, torch.full_like(idx, 1e9)).flip(1).cummin(dim=1).values.flip(1)
+    g = torch.minimum((idx - left) ** 2, (right - idx) ** 2)
+    return torch.clamp(g, max=big)
+
+
+def edt_sq(mask: torch.Tensor, max_cells: int | None = None) -> torch.Tensor:
+    """Squared Euclidean distance (in cells, between cell centres) to the nearest True cell.
+
+    Separable: the row pass by running min/max of indices, the column pass as a minimum over row
+    shifts of up to max_cells. Exact where the distance is at most max_cells (the nearest cell is at
+    most that many rows away); elsewhere at least max_cells^2. None: every shift, exact everywhere.
+    """
+    g = _row_nearest_sq(mask)
+    h = mask.shape[0]
+    r = h - 1 if max_cells is None else min(int(max_cells), h - 1)
+    out = g.clone()
+    for k in range(1, r + 1):
+        k2 = float(k * k)
+        out[k:] = torch.minimum(out[k:], g[:-k] + k2)
+        out[:-k] = torch.minimum(out[:-k], g[k:] + k2)
+    return out
+
+
 def field(occ: torch.Tensor, cell: float = CELL_M, max_m: float = SDF_MAX_M) -> torch.Tensor:
-    """sdf.Sdf.from_occupancy's field without host synchronization: from a cell centre to the nearest
+    """Signed distance from a cell centre to the nearest
     blocked cell's centre less half a cell, negative inside, clamped to +-max_m."""
     cells = int(math.ceil(max_m / cell)) + 1
     half = cell / 2
-    out = torch.sqrt(D.edt_sq(occ, cells)) * cell - half
-    ins = torch.sqrt(D.edt_sq(~occ, cells)) * cell - half
+    out = torch.sqrt(edt_sq(occ, cells)) * cell - half
+    ins = torch.sqrt(edt_sq(~occ, cells)) * cell - half
     return torch.where(occ, -ins, out).clamp(-max_m, max_m)
 
 

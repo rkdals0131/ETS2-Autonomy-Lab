@@ -1,25 +1,17 @@
-"""Checks of the zone MPPI prototype. From apps/learn:
-    .venv-cuda\\Scripts\\python -m unittest -v mppi.test_mppi
-Expected values come from the C++ rig_step (fixtures/rig_ref.json, tools/rig_ref.cpp), the game
-record (tests/fixtures/yard_tag_lowered.json), and closed forms worked out by hand: a straight
-tractrix, a constant-steer circle, the steady hitch, distances on hand-made grids, the cover of a box.
-ETS2_SLOW_TESTS=1 adds the closed loop through the toll checkpoint (CPU, 256 samples).
-"""
+"""Road rig kinematics against C++, recorded motion and closed forms, and near-grid geometry."""
 from __future__ import annotations
 
 import json
 import math
-import os
 import pathlib
 import unittest
 
 import numpy as np
 import torch
 
-from mppi import mppi as M
 from mppi import rig as R
 from mppi import scene as S
-from mppi import sdf as D
+from mppi.near import edt_sq
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -139,66 +131,20 @@ class ClosedForms(unittest.TestCase):
             s = R.rig_step(s, 1, 0.2, 0.1, m, True)
         self.assertAlmostEqual(s[3].item(), (lo + hi) / 2, delta=1e-4)
 
-    def test_batched_rollout_equals_rig_step(self):
-        m = R.RigModel.tag_axle_lowered()
-        g = torch.Generator().manual_seed(3)
-        rate = torch.randn(5, 40, generator=g, dtype=torch.float64) * 0.3
-        speed = torch.rand(5, 40, generator=g, dtype=torch.float64) * 3
-        s0 = torch.tensor([3.0, -1.0, 0.4, 0.2], dtype=torch.float64)
-        states, delta = M.rollout(s0, torch.tensor(0.1, dtype=torch.float64), rate, speed, 0.1, m, True)
-        for k in range(5):
-            s = s0.clone()
-            for t in range(40):
-                s = R.rig_step(s, 1, delta[k, t], speed[k, t] * 0.1, m, True)
-                self.assertLess((s[:2] - states[k, t, :2]).abs().max().item(), 1e-9)
-                self.assertLess(R.wrap(s[2:] - states[k, t, 2:]).abs().max().item(), 1e-9)
-
 
 class SignedDistance(unittest.TestCase):
-    def test_distances_on_a_hand_made_grid(self):
-        c = 0.25
-        occ = torch.zeros(7, 9, dtype=torch.bool)
-        occ[3, 6] = True
-        occ[2:5, 0:3] = True                       # a 3 x 3 block
-        sdf = D.Sdf.from_occupancy(occ, 10.0, 20.0, c, max_m=None)
-        f = sdf.field
-        self.assertAlmostEqual(f[0, 6].item(), 3 * c - c / 2, places=6)              # 3 rows below the single cell
-        self.assertAlmostEqual(f[3, 8].item(), 2 * c - c / 2, places=6)              # 2 columns right of it
-        self.assertAlmostEqual(f[5, 8].item(), math.sqrt(8) * c - c / 2, places=6)   # diagonal (2, 2)
-        self.assertAlmostEqual(f[3, 6].item(), -(c - c / 2), places=6)               # inside, a free neighbour
-        self.assertAlmostEqual(f[3, 1].item(), -(2 * c - c / 2), places=6)           # the block's middle
-        self.assertAlmostEqual(f[3, 4].item(), 2 * c - c / 2, places=6)              # 2 cells from both
-        self.assertAlmostEqual(f[3, 5].item(), c - c / 2, places=6)
-        # Lookup at a cell centre returns the cell's value, halfway between two centres their mean.
-        x, y = 10.0 + 4.5 * c, 20.0 + 3.5 * c
-        self.assertAlmostEqual(sdf.lookup(torch.tensor([x, y])).item(), f[3, 4].item(), places=5)
-        self.assertAlmostEqual(sdf.lookup(torch.tensor([x + c / 2, y])).item(), (f[3, 4] + f[3, 5]).item() / 2, places=5)
-
     def test_truncated_transform_is_exact_within_its_reach(self):
         occ = torch.zeros(40, 30, dtype=torch.bool)
         occ[5, 7] = True
         occ[30, 20] = True
-        full = D.edt_sq(occ)
-        part = D.edt_sq(occ, 6)
+        full = edt_sq(occ)
+        part = edt_sq(occ, 6)
         near = full <= 36
         self.assertTrue(torch.equal(full[near], part[near]))
         self.assertTrue(bool((part[~near] > 36).all()))
         iy, ix = torch.meshgrid(torch.arange(40.0), torch.arange(30.0), indexing="ij")
         brute = torch.minimum((iy - 5) ** 2 + (ix - 7) ** 2, (iy - 30) ** 2 + (ix - 20) ** 2)
         self.assertTrue(torch.equal(full, brute))
-
-    def test_circle_cover_of_a_box(self):
-        # The tractor box 4.658 ahead, 2.0 behind, 1.25 each side with 4 circles: segments of 1.6645 m,
-        # centres -1.16775, 0.49675, 2.16125, 3.82575, radius hypot(0.83225, 1.25) = 1.50171.
-        cv = D.cover_box(4.658, 2.0, 1.25, 4)
-        for got, want in zip(cv.offsets, (-1.16775, 0.49675, 2.16125, 3.82575)):
-            self.assertAlmostEqual(got, want, places=5)
-        self.assertAlmostEqual(cv.radius, 1.50171, places=5)
-        u, v = np.meshgrid(np.linspace(-2.0, 4.658, 200), np.linspace(-1.25, 1.25, 50))
-        d = np.min([np.hypot(u - o, v) for o in cv.offsets], axis=0)
-        self.assertLessEqual(d.max(), cv.radius + 1e-9)
-        self.assertGreater(d.max(), cv.radius - 0.01)     # the corners and the seams reach the radius
-
 
 class Geometry(unittest.TestCase):
     def test_polygon_distance(self):
@@ -219,17 +165,6 @@ class Geometry(unittest.TestCase):
         self.assertLessEqual(hi - lo, 4.0)
         self.assertGreaterEqual(lo, 3.5 - 0.05)
         self.assertLessEqual(hi, 7.5 + 0.05)
-
-
-@unittest.skipUnless(os.environ.get("ETS2_SLOW_TESTS"), "closed loop: set ETS2_SLOW_TESTS=1")
-class TollCheckpoint(unittest.TestCase):
-    def test_through_the_left_booth_on_cpu(self):
-        torch.set_num_threads(4)
-        sc = S.toll_checkpoint()
-        r = M.drive(sc, R.RigModel(), M.Config(samples=256))
-        self.assertTrue(r.done)
-        self.assertTrue(r.booth_ok, r.booth_worst_lateral_m)
-        self.assertGreater(r.min_clearance_m, 0.0)
 
 
 if __name__ == "__main__":
