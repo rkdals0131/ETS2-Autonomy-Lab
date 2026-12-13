@@ -2,7 +2,7 @@
 // Which lead the generated ACC gets, and when it leaves HOLD (drive_speed and the city simulator).
 // No ROS here.
 //
-// The generated ACC (apps/control/matlab/acc, ACC_Controller.cpp's ModeLogic, build_acc_controller.m)
+// The generated ACC (apps/control/matlab/acc, ACC_Controller.cpp's ModeLogic)
 // takes a stopped lead (below 0.5 m/s) as a reason to stop wherever that lead is:
 //   GO goes back to STOP while the truck is below 1 m/s, at any gap: a launch out of HOLD stops again
 //     at once.
@@ -24,7 +24,7 @@
 //   launch: in HOLD or GO below 1 m/s (where GO goes back to STOP for any stopped lead) it goes to the
 //     ACC only within the creep limit, d0 + 3 m (an 8 m bumper gap): the STOP mode itself applies no
 //     throttle below 1 m/s within 3 m of its target gap ("creeping the last metres is not worth a
-//     launch", acc_mpc_prep.m). Farther, a resume launches the truck; from 1 m/s the range rule gives
+//     launch"). Farther, a resume launches the truck; from 1 m/s the range rule gives
 //     the lead again, GO approaches it on its closing-speed profile (at most 3 m/s while closing) and
 //     FOLLOW then STOP stop at it.
 //   followed: a vehicle that was the ACC's lead in the last frame keeps the follow range plus the release
@@ -59,7 +59,7 @@
 #include <limits>
 
 namespace acc_leads {
-// The generated ACC's values (acc_controller_params.m: C.fol, C.mode; acc_mpc_prep.m).
+// The generated ACC's values.
 inline constexpr double approach_mps2=1.25,gap_slope_per_s=.8;           // a_approach, k_gap (and k_stop)
 inline constexpr double preview_s=4,range_extra_m=20,release_margin_m=30;  // follow_preview_s, follow_range_extra, follow_hyst
 inline constexpr double lead_stopped_mps=.5,lead_moving_mps=1,go_gap_m=2;  // v_lead_stopped, v_lead_moving (also GO -> STOP), go_gap
@@ -92,9 +92,9 @@ inline bool lead_given(double gap,double lead_speed,double v,uint8_t mode,double
 }
 
 // The speed the MPC's closing-speed reference asks for behind a lead at this bumper gap, on the
-// comfortable profile (acc_mpc_prep.m): v_lead + sqrt(2 A e + c^2) - c, e = gap - (d0 + th v_lead) (a
+// comfortable profile: v_lead + sqrt(2 A e + c^2) - c, e = gap - (d0 + th v_lead) (a
 // stopped lead: d0), A = a_approach, c = A / k; closer than the target, v_lead less the opening speed.
-// A braking lead (lead_accel below -0.1) counts where it stops as well (acc_condition.m's dreq).
+// A braking lead (lead_accel below -0.1) counts where it stops as well.
 inline double profile_speed(double gap,double lead_speed,double lead_accel,double th) {
     const double c=approach_mps2/gap_slope_per_s;
     const auto at=[&](double g,double vl) {

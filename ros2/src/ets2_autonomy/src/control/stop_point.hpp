@@ -163,14 +163,6 @@ inline double stop_line_decel_after_reaction(double v,double line_m,double margi
     return stop_line_decel(v,line_m-stop_reaction_m(v,reaction_s),margin);
 }
 
-// The ACC's braking for the stop point (its virtual lead): the generated MPC's STOP profile brakes
-// short of what a late stop needs (its brake path costs 20 times its drive path, acc_controller_params.m
-// C.mpc.w_u). When the deceleration the line asks for (stop_line_decel, the line gap - the standstill gap
-// + margin ahead of the front bumper) is above both the MPC's own request and its comfortable approach
-// (C.fol.a_approach), drive_speed asks the ACC for it instead (AccMpc::Input::accel_request_mps2), at most
-// limit, until that need falls below the MPC's request when it started, the speed falls below the ACC's
-// stop assist (C.alc.stop_assist_v: from there its STOP brakes out the idle creep), the lead is no longer
-// the stop point or the ACC is in its emergency (its own request is harder).
 class StopPointBrake {
 public:
     static constexpr double approach_decel_mps2=1.25,stop_assist_mps=2.0;   // C.fol.a_approach, C.alc.stop_assist_v

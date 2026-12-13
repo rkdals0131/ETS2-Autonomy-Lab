@@ -27,8 +27,6 @@ target_include_directories(acc_controller SYSTEM PUBLIC ${ACC_GENERATED})
 if(MSVC)
   target_compile_options(acc_controller PRIVATE /bigobj /W0)
 endif()
-# Model-predictive lane centering, apps/control/matlab/lcc/generate_lcc_code.m. The
-# rt_nonfinite/rtGet*/coder_posix_time support files are the ACC library's.
 set(LCC_GENERATED ${CMAKE_CURRENT_SOURCE_DIR}/../../../apps/control/matlab/lcc/generated)
 add_library(lcc_controller STATIC ${LCC_GENERATED}/LCC_Controller.cpp ${LCC_GENERATED}/LCC_Controller_data.cpp)
 target_include_directories(lcc_controller SYSTEM PUBLIC ${LCC_GENERATED})

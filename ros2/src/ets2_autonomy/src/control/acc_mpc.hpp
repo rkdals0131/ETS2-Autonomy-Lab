@@ -1,6 +1,5 @@
 #pragma once
-// Model-predictive ACC generated from apps/control/matlab/acc (ACC_Controller.slx, Embedded
-// Coder). Upper MPC asks for an acceleration; the allocator spends it on coasting, retarder
+// The upper MPC asks for acceleration. The allocator uses coasting, retarder
 // steps 1-4, the service brake and, for sustained deceleration, retarder 5. The generated
 // step is fixed at 50 ms, so the 50 Hz node calls update() every frame and the controller
 // steps on its own 50 ms schedule, holding its outputs in between.
@@ -27,7 +26,7 @@ public:
     static constexpr double period_s=.05;
     // The generated controller's standstill: below it a request of at most 0 gets the HOLD brake.
     static constexpr double standstill_mps=.1;
-    // The generated MPC's lowest a_des outside EMERGENCY (acc_controller_params.m C.mpc.a_min_comf), m/s^2.
+    // The generated MPC's lowest a_des outside EMERGENCY, m/s^2.
     static constexpr double comfort_decel_mps2=3.0;
     enum Mode : uint8_t {Off,Cruise,Follow,Stop,Hold,Go,Emergency};
     enum Status : uint8_t {Ok,NonFinite};

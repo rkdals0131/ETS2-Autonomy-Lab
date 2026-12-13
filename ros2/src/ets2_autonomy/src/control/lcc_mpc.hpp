@@ -1,6 +1,5 @@
 #pragma once
-// Model-predictive lane centering generated from apps/control/matlab/lcc (LCC_Controller.slx,
-// Adaptive MPC, Embedded Coder). States lateral and heading error, wheel angle, hitch angle and
+// Lateral and heading errors, wheel angle, hitch angle and
 // the inputs still on their way to the game (measured 3-frame delay); the move is the game's
 // relative steering input itself, the lane curvature ahead is a measured disturbance (61
 // points, 1 m apart), with curvature-bias and rack input-bias observers and a lateral jerk
@@ -11,7 +10,7 @@
 // The plan (status 1 only): predicted lateral and heading error against the reference the
 // inputs are taken from (the lane, or the node's merge reference) every predicted_dt_s (0.1 s)
 // from the state's time (sample 0 = the inputs) to the end of the 1.5 s horizon: rows of the
-// MPC's optimal state sequence (lcc_mpc_pred.m). Zero in every other status.
+// MPC's optimal state sequence. Zero in every other status.
 #include "LCC_Controller.h"
 #include <algorithm>
 #include <array>
@@ -22,7 +21,7 @@
 
 class LccMpc {
 public:
-    static constexpr std::chrono::milliseconds step{20}; // the generated model's fixed step (lcc_codegen_config.m)
+    static constexpr std::chrono::milliseconds step{20};
     static constexpr int preview_points=61;
     static constexpr double preview_step_m=1;
     static constexpr int predicted_points=16; // t = 0, 0.1, ... 1.5 s (predicted_dt_s)

@@ -53,8 +53,7 @@ namespace planning {
 inline double stop_decel_mps2(double v,double distance,double margin) {return stop_line_decel(v,distance,margin);}
 
 // Each deceleration limit below is for a rig up to 44 t and times World::brake_factor for a heavier one.
-// unknown_decel_mps2: 2.5, below the ACC's emergency threshold (acc_controller_params.m:
-// C.mode.dreq_on 3.2 m/s^2); a stop for a light whose state is unknown is no emergency stop.
+// Unknown lights use 2.5 m/s^2 below the ACC emergency threshold of 3.2 m/s^2.
 // red_decel_mps2: 3.2, that emergency threshold itself. Below it the ACC brakes for the stop point in
 // its normal modes (C.mpc.a_min_comf 3.0 m/s^2); a stop needing more is one the ACC makes only in
 // EMERGENCY (up to C.mpc.a_min_emerg 6 m/s^2), and the truck stands in or past the junction's mouth.

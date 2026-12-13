@@ -61,8 +61,7 @@ inline DrivingParameters declare_driving_parameters(rclcpp::Node& node) {
     for(const auto& p:driving_double_parameters) result.*p.value=node.declare_parameter(p.name,result.*p.value);
     return result;
 }
-// The generated lateral MPC (lateral=mpc) has its steering constants inlined
-// (apps/control/matlab/lcc/lcc_controller_params.m, lcc_mpc_post.m): it plans the relative
+// The lateral MPC plans the relative
 // steering input itself and turns it into the angle and rate VirtualEps then sends unchanged,
 // with C.angle_per_unit = 0.70 rad per unit and VirtualEps' rate limit off. Another wheel angle
 // per unit scales its input by 0.70/k, a rate limit bends it, and absolute steering commands

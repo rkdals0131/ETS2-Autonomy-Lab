@@ -31,7 +31,7 @@ py -3 apps/sysid/analyze_brake.py bridge/recordings/brake-<시각>
 
 ## Simulink 종방향 모델
 
-엔진·변속기·클러치·리타더·서비스 브레이크·차체로 나눈 종방향 플랜트 모델은 [matlab/longitudinal](matlab/longitudinal/README.md)에 있습니다. 위 기록(`dt` 포함)을 그대로 재생해 속도·엔진 토크·출력 토크를 비교하고, 파라미터와 출처는 [docs/31](../../docs/vehicle/31_plant_parameters.md)에 모았습니다.
+[종방향 실측 맵과 재생 오차](matlab/longitudinal/README.md)에 엔진·변속기·클러치·리타더·서비스 브레이크와 차체의 식별 결과가 있다. 차량 파라미터와 출처는 [차량 표](../../docs/vehicle/31_plant_parameters.md)를 참고한다.
 
 ## 시퀀셜 변속과 기어 고정
 

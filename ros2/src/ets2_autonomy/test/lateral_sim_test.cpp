@@ -549,7 +549,7 @@ TEST(KinematicAxles,TagAxleMovesTheRearPoint) {
 // the applied steering read is from that frame (age 0; an older bag suggested 1). Plant: the
 // reference truck of apps/control/matlab/lcc (6x2 tag raised, wheelbase 3.158 m to the MPC),
 // yaw from the measured effective wheelbase L(v) and the drive axle sideslip, kinematic trailer
-// with hitch offset (lcc_plant_params.m), steering from the measured table above.
+// with hitch offset, steering from the measured table above.
 namespace {
 constexpr std::array<double,7> yaw_kmh{0,25,50,60,80,90,100};
 struct YawTable {std::array<double,7> dL,slip;}; // effective wheelbase shift, reference-point sideslip (m)
