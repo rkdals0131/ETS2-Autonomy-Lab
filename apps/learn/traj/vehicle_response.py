@@ -56,6 +56,12 @@ def windows(rows, steering):
     return np.stack([v, wheel, inputs[usable, :, 2], states[..., 1]], 2)
 
 
+def longitudinal_step(vel, acc, request, tau=.4, gain=1.0):
+    acc = acc + .02 / tau * (np.where(request > 0, gain * request, request) - acc)
+    vel = np.maximum(0., vel + .02 * acc)
+    return vel, np.where(vel == 0., np.maximum(acc, 0.), acc)
+
+
 def prediction(data, tau=.4, gain=1.0):
     # The initial acceleration is estimated from the previous 0.2 s only.
     v, applied, request, relative = data.transpose(2, 0, 1)
@@ -66,10 +72,7 @@ def prediction(data, tau=.4, gain=1.0):
         a = np.interp(vel * 3.6, speeds, [.74, .63, .60, .61, .569, .488, .404, .315, .284, .261])
         c = np.interp(vel * 3.6, speeds, [0, .233, .467, .700, .933, 1.622, 2.009, 2.095, 2.084, 2.093])
         ang = np.clip(ang + .02 * np.clip(a * relative[:, i] - c * ang, -.83, .83), -1, 1)
-        u = request[:, i]
-        acc = acc + .02 / tau * (np.where(u > 0, gain * u, u) - acc)
-        vel = np.maximum(0., vel + .02 * acc)
-        acc = np.where(vel == 0., np.maximum(acc, 0.), acc)
+        vel, acc = longitudinal_step(vel, acc, request[:, i], tau, gain)
     return vel, ang
 
 

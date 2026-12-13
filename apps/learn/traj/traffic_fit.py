@@ -56,25 +56,32 @@ def replay(data, factor, desired=(115., 75.)):
     The two speeds are the population means of the randomized car and truck
     desired speeds at an 80 km/h truck limit. Individual intentions are unknown.
     """
-    truck = data[:, 0:1] == 1
-    v0 = data[:, 1:2] * np.where(truck, desired[1], desired[0]) / 80.
+    return follow(data[:, 0:1], data[:, 1:2], data[:, 2:3], data[:, 3:4],
+                  data[:, None, 4:9], factor, desired)[0]
+
+
+def follow(kind, limit, gap, v, leader_speed, factor=1., desired=(115., 75.)):
+    """Broadcast the same initial conditions over leader plans or headway factors."""
+    truck = kind == 1
+    v0 = limit * np.where(truck, desired[1], desired[0]) / 80.
     headway = np.where(truck, 2.1, 1.3) * np.atleast_1d(factor)
     s0 = np.where(truck, 3., 2.)
     a, b = np.where(truck, .6, 1.5), np.where(truck, 1.5, 2.)
     closing = 2 * np.sqrt(a * b)
-    gap, v = data[:, 2:3], data[:, 3:4]
+    minimum = gap
     speeds = []
     for i in range(4):
-        start = data[:, 4+i:5+i]
-        dv = (data[:, 5+i:6+i] - start) / 25
+        start = leader_speed[..., i]
+        dv = (leader_speed[..., i+1] - start) / 25
         for j in range(25):
             leader = start + j * dv
             target = s0 + np.maximum(0., v * headway + v * (v - leader) / closing)
             accel = a * (1. - (v / v0)**4 - (target / np.maximum(.1, gap))**2)
             v = np.maximum(0., v + .02 * np.maximum(-9., accel))
             gap = gap + .02 * (leader + dv - v)
+            minimum = np.minimum(minimum, gap)
         speeds.append(v)
-    return np.stack(speeds, axis=-1)
+    return np.stack(speeds, axis=-1), minimum
 
 
 def merge_approaches(scene):
