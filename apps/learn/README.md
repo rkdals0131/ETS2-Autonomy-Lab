@@ -167,6 +167,32 @@ foreach ($fit in "dagger1-fit","feasible-fit") {
 
 폐루프는 `signal-fit-fresh`와 같은 무교통 조건이다. `temporal-fresh`는 `temporal-fit/best.pt`의 학습한 보정을 쓰고, `explicit-fresh`는 기존 `signal-fit/best.pt`에 `--transition-cost`를 켜서 같은 비용을 점수에서 직접 뺀다. 세 조건 모두 매번 새 후보 6개를 평가한다. 이전 후보를 추가하는 `--carry-plan` 실험과 구분한다.
 
+### 동일 상태에서 두 후보 실행
+
+`yaw-visited`의 무교통 주행 기록을 사용한다. 시작부터 기록된 10 Hz 응답을 재생하고 분기 시점의 장면이 일치하면 새 계획을 한 번 전달한다. 같은 추종기와 ACC로 2초 동안 유지한다. `signal-fit` 필터를 통과한 최고점 후보와 2초 뒤 예상 위치가 이 후보에서 가장 먼 후보를 비교한다. 시점은 0.2초부터 8초 간격으로 찾고 비교할 후보가 없으면 1초 뒤 다시 찾는다.
+
+```powershell
+foreach ($set in 'branch-fit-data','branch-emergency-fit') {
+  $extra = @()
+  if ($set -eq 'branch-emergency-fit') { $extra += '--before-emergency' }
+  & $py -m traj.branches --source "$d/yaw-visited" --model "$d/signal-fit/best.pt" --out "$d/$set" @extra
+  & $py ../sim/python/closed_loop.py run --plan "$d/$set/plan.json" --out "$d/$set" --jobs 3
+}
+& $py -m traj.branch_value --data "$d/branch-fit-data" "$d/branch-emergency-fit" --out "$d/branch-joint/best.pt"
+```
+
+출력 폴더와 체크포인트는 새 경로를 지정한다. 계획에는 이 PC의 절대 경로가 들어간다. 수집부터 학습까지 원본 체크포인트를 유지한다. `--before-emergency`는 기록된 비상 시작 2초 전만 분기한다. 미래 정보는 시점 선정에만 쓴다. 조기 도착으로 길이가 짧은 쌍은 양쪽 모두 제외한다. `--out`을 생략하면 실행 결과만 집계한다.
+
+회귀용 `branch-emergency-reg`는 원본 주행을 `signal-fit-fresh`로 바꿔 비상 직전만 수집했다. 학습에 넣지 않는다. 전체 폐루프 `branch-fresh`는 `signal-fit-fresh` 계획에서 모델만 `branch-joint/best.pt`로 바꾸고 `--resident-mppi --jobs 2`로 주행한다. [결과와 한계](../../docs/learning/56_interactive_policy.md#두-후보의-실행-결과로-선택-학습)를 참고한다.
+
+같은 네 시점에서 첫 선택만 바꾸는 대조군은 다음과 같다. `--seconds`의 기본 2초는 비상 시점에서 얼마나 거슬러 올라가는지와 후보 위치를 비교하는 시점을 정한다. `--replan-for 4`는 분기부터 4초를 기록하며 두 번째 호출부터 원래 정책을 복원한다. 두 분기는 서로 달라진 관측을 각자 받는다.
+
+```powershell
+& $py -m traj.branches --source "$d/signal-fit-fresh" --model "$d/signal-fit/best.pt" --out "$d/branch-replan-reg" --before-emergency --replan-for 4
+& $py ../sim/python/closed_loop.py run --plan "$d/branch-replan-reg/plan.json" --out "$d/branch-replan-reg" --jobs 4
+& $py -m traj.branch_value --data "$d/branch-replan-reg"
+```
+
 ## 통합 모델 v1
 
 기존 v1 결과는 `9b8f9c2`에서 재현한다. 이후 `traj.experience`는 원본 장면의 전체 경로로 채점한다. 기존 검색 파일과 신규 파일은 별도 폴더에 둔다. [동일 후보 재채점 결과](../../docs/learning/56_interactive_policy.md#원본-경로-재채점)를 참고한다.
