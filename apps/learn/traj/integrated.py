@@ -35,10 +35,13 @@ class Decoder:
             else:
                 pf = P.W.PathFrame.build(scene["route"], reach)
         request = np.stack([np.interp(self.t, np.arange(KNOTS), plan[:, 1]) for plan in actions])
-        distances = np.arange(1, KNOTS+1) * max(v, P.PURSUIT_MIN_M / P.PURSUIT_S)
-        targets = np.stack([np.interp(pf.s, distances, plan[:, 0]) for plan in actions])
+        targets = self.lateral(pf, actions, request, v, a)
         u = P.tracker_seed(cfg, m, pf, v, a, angle, targets, None, None, requests=request)
         return u
+
+    def lateral(self, pf, actions, request, v, a):
+        distances = np.arange(1, KNOTS+1) * max(v, P.PURSUIT_MIN_M / P.PURSUIT_S)
+        return np.stack([np.interp(pf.s, distances, plan[:, 0]) for plan in actions])
 
     def states(self, scene, u):
         ego = scene["ego"]
@@ -127,11 +130,8 @@ class Driver(P.SeedProvider):
 
     def solve(self, scene, preview=None):
         _, path = self.select(scene)
-        v = float(scene["ego"]["v"])
-        traj = [[-.2, -max(.5, .2*v), 0., 0., v], [0., 0., 0., 0., v]]
-        traj.extend([[(j+1)*.1, *path[j].tolist()] for j in range(1, len(path), 2)])
         self.last["branch"] = "learned"
-        return {"traj": traj}
+        return tracking_answer(scene, path)
 
     def reset_episode(self, seed):
         if self.scorer is not None:
@@ -140,3 +140,10 @@ class Driver(P.SeedProvider):
 
     def warm(self):
         return 0.
+
+
+def tracking_answer(scene, path):
+    v = float(scene["ego"]["v"])
+    traj = [[-.2, -max(.5, .2*v), 0., 0., v], [0., 0., 0., 0., v]]
+    traj.extend([[(j+1)*.1, *path[j].tolist()] for j in range(1, len(path), 2)])
+    return {"traj": traj}

@@ -12,7 +12,7 @@ from . import counterfactual, scene as S, scorer
 from .integrated import COSTS, Decoder, GRID, KNOTS
 
 
-def windows(path, stride):
+def windows(path, stride, past=None):
     history = deque()
     next_time = 0.
     with gzip.open(path, "rt", encoding="utf8") as stream:
@@ -23,6 +23,8 @@ def windows(path, stride):
             while history and scene["t"]-history[0]["scene"]["t"] >= GRID.horizon-1e-6:
                 start = history.popleft()
                 t = start["scene"]["t"]
+                if past is not None:
+                    past.append(start["scene"])
                 if t < next_time-1e-6 or len(start["scene"]["route"]) < 2:
                     continue
                 samples = {round((x["scene"]["t"]-t), 4): x["scene"] for x in history}
