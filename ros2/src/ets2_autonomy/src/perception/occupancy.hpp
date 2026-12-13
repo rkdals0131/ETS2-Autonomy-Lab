@@ -3,13 +3,14 @@
 // that ground truth does not explain (accidents, random encounters, anything on the road
 // without an AI vehicle) and where along the lane the rig would first meet it. No ROS here.
 // - Ground: the lowest return in 2 m tiles, taken over the tiles within ground_tiles around
-//   each (no plane assumed, so slopes and crests stay ground: a point is at most 4 m from the
-//   window's far edge, 0.32 m at 8 %, 0.4 m at 10 %; two tiles would be 0.48 m at 8 %).
+//   each. With the truck's road tangent, compare elevations relative to that tangent so a
+//   lower downhill tile cannot make the adjacent pavement stand above ground. The tile
+//   minima still follow the terrain as it departs from the tangent. A hanging
+//   structure alone cannot establish ground outside the global slope cone.
 // - A hole beside the road (the gap at a toll booth island's curb: returns up to 0.94 m below the
-//   road) would lift the road around it by its depth. With the truck's road plane given
-//   (analyze's road), a window whose lowest tile lies more than ground_band below that plane takes the
-//   level ground_support_tiles of its tiles reach (their lowest within ground_band of it) instead;
-//   ground beside a vehicle or a railing lies on the plane and keeps the lowest.
+//   road) would lift the road around it by its depth. With the truck's road tangent given,
+//   a window whose lowest residual lies more than ground_band below the plane uses the residual
+//   supported by ground_support_tiles of its tiles instead.
 // - A return min_height..max_height above that ground is an obstacle point (max_height: the rig's
 //   4.0 m plus a margin; bridges and gantries above), within ground_band of it observed road.
 // - Points on the truck and its trailer are dropped; an obstacle point inside one of the objects (a GT
@@ -83,15 +84,34 @@ inline Box moved(Box b,double speed,double dt,double spread=0) {
 
 // The rig's footprints with base_link at x, y, yaw: the tractor, and the trailer about the kingpin
 // (rig_model.hpp: hitch_offset_m behind the rear point) at trailer_yaw (NaN: no trailer).
-struct RigBoxes {Box tractor;std::optional<Box> trailer;};
-inline RigBoxes rig_boxes(double x,double y,double yaw,double trailer_yaw,const control::RigModel& m) {
-    const double c=std::cos(yaw),s=std::sin(yaw),mid=(m.front_m-m.rear_m)/2;
-    RigBoxes out{{x+mid*c,y+mid*s,yaw,m.front_m+m.rear_m,2*m.half_width_m},std::nullopt};
-    if(std::isfinite(trailer_yaw)) {
-        const double back=m.fifth_wheel_behind_base_m(),kx=x-back*c,ky=y-back*s,tc=std::cos(trailer_yaw),ts=std::sin(trailer_yaw);
-        const double tmid=(m.trailer_front_m-m.trailer_rear_m)/2;
-        out.trailer=Box{kx+tmid*tc,ky+tmid*ts,trailer_yaw,m.trailer_front_m+m.trailer_rear_m,2*m.trailer_half_width_m};
+struct RigBoxes {
+    Box tractor;
+    std::optional<Box> trailer;
+    std::vector<Box> additional;  // narrow lead chassis, following trailers
+    template<class F> void each(F visit) const {
+        visit(tractor);
+        if(trailer) visit(*trailer);
+        for(const auto& box:additional) visit(box);
     }
+};
+inline RigBoxes rig_boxes(double x,double y,double yaw,double trailer_yaw,const control::RigModel& m,double second_hitch=NAN) {
+    const double c=std::cos(yaw),s=std::sin(yaw),mid=(m.front_m-m.rear_m)/2;
+    RigBoxes out{{x+mid*c,y+mid*s,yaw,m.front_m+m.rear_m,2*m.half_width_m},std::nullopt,{}};
+    if(!std::isfinite(trailer_yaw)) return out;
+    const auto state=control::state_from_base(x,y,yaw,yaw-trailer_yaw,m,{second_hitch});
+    control::visit_trailers(state,m,[&](std::size_t i,const control::RigPose& pin,const control::TrailerLink& link) {
+        if(!std::isfinite(pin.yaw)) return false;
+        const auto box=[&](double front,double rear,double half) {
+            const auto centre=control::behind(pin,(rear-front)/2);
+            return Box{centre.x,centre.y,pin.yaw,front+rear,2*half};
+        };
+        const auto body=box(link.front_m,link.rear_m,link.half_width_m);
+        if(i==0) out.trailer=body;
+        else out.additional.push_back(body);
+        const auto& ch=link.chassis;
+        if(ch.half_width_m>0) out.additional.push_back(box(ch.front_m,ch.rear_m,ch.half_width_m));
+        return true;
+    });
     return out;
 }
 
@@ -104,13 +124,20 @@ struct SweepParams {
     // falls off linearly): LCC's merge onto the lane after an engagement or a driver's correction.
     double converge_m=20;
 };
+// Advance a no-slip axle from the motion of its kingpin. Its displacement, pin displacement
+// minus L times the change of heading vector, has zero component normal to the midpoint
+// heading. Solving for the half-angle avoids differentiating a polyline into steering angles.
+inline double axle_heading(double yaw,const control::RigPose& from,const control::RigPose& to,double length) {
+    const double x=to.x-from.x,y=to.y-from.y,c=std::cos(yaw),s=std::sin(yaw);
+    return yaw+2*std::atan2(y*c-x*s,2*length+x*c+y*s);
+}
+
 // The rig's swept body: base_link along path (world xy, the followed lane ahead, its first point near
-// the truck) from the truck at x, y, yaw with its trailer at trailer_yaw (NaN: none), the trailer's yaw
-// following by the kinematics (rig_model.hpp: beta' = yaw' (1 + c cos beta / L2) - sin beta / L2).
+// the truck) from the truck at x, y, yaw with its trailer at trailer_yaw (NaN: none).
 inline std::vector<Station> sweep(const std::vector<std::array<double,2>>& path,double x,double y,double yaw,double trailer_yaw,
-                                  const control::RigModel& m,const SweepParams& p={}) {
+                                  const control::RigModel& m,const SweepParams& p={},double second_hitch=NAN) {
     std::vector<Station> out;
-    if(path.size()<2) {out.push_back({0,rig_boxes(x,y,yaw,trailer_yaw,m)});return out;}
+    if(path.size()<2) {out.push_back({0,rig_boxes(x,y,yaw,trailer_yaw,m,second_hitch)});return out;}
     std::vector<double> at(path.size(),0);
     for(size_t i=1;i<path.size();++i) at[i]=at[i-1]+std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
     // The truck's place on the path and its signed offset (left +).
@@ -134,21 +161,43 @@ inline std::vector<Station> sweep(const std::vector<std::array<double,2>>& path,
         const auto q=on_path(s);const double w=offset*std::max(0.0,1-(s-s0)/std::max(p.converge_m,1e-9));
         base.push_back({q[0]+w*q[2],q[1]+w*q[3]});
     }
-    if(base.size()<2) {out.push_back({0,rig_boxes(x,y,yaw,trailer_yaw,m)});return out;}
-    const bool coupled=std::isfinite(trailer_yaw);
-    double heading=std::atan2(base[1][1]-base[0][1],base[1][0]-base[0][0]);
-    double hitch=coupled?std::remainder(heading-trailer_yaw,2*std::numbers::pi):0;
-    const double c=m.hitch_offset_m,L2=m.trailer_wheelbase_m;
+    if(base.size()<2) {out.push_back({0,rig_boxes(x,y,yaw,trailer_yaw,m,second_hitch)});return out;}
+    if(m.following_trailers.empty() || !std::isfinite(second_hitch) || !std::isfinite(trailer_yaw)) {
+        // The single-link reference measured on the roadside-obstacle drives uses the
+        // heading of the incoming segment and the first-order hitch equation.
+        const bool coupled=std::isfinite(trailer_yaw);
+        double heading=std::atan2(base[1][1]-base[0][1],base[1][0]-base[0][0]);
+        double hitch=coupled?std::remainder(heading-trailer_yaw,2*std::numbers::pi):0;
+        const double c=m.hitch_offset_m,L2=m.trailer_wheelbase_m;
+        for(size_t k=0;k<base.size();++k) {
+            if(k>0) {
+                const double dx=base[k][0]-base[k-1][0],dy=base[k][1]-base[k-1][1];
+                const double next=std::atan2(dy,dx);
+                const double turn=std::remainder(next-heading,2*std::numbers::pi);
+                if(coupled) hitch+=turn*(1+c*std::cos(hitch)/L2)-std::hypot(dx,dy)*std::sin(hitch)/L2;
+                heading=next;
+            }
+            out.push_back({double(k)*p.step,rig_boxes(base[k][0],base[k][1],heading,coupled?heading-hitch:NAN,m)});
+        }
+        return out;
+    }
+    const auto& link=m.following_trailers.front();
+    const double rear=m.trailer_wheelbase_m+link.hitch_offset_m;
+    base[0]={x,y};
+    double heading=yaw;
+    auto pin=control::kingpin_pose(control::state_from_base(x,y,yaw,yaw-trailer_yaw,m),m);
     for(size_t k=0;k<base.size();++k) {
         if(k>0) {
-            const size_t a=k-1,b=k;
-            const double next=std::atan2(base[b][1]-base[a][1],base[b][0]-base[a][0]);
-            const double ds=std::max(1e-9,std::hypot(base[b][0]-base[a][0],base[b][1]-base[a][1]));
-            const double turn=std::remainder(next-heading,2*std::numbers::pi);
-            if(coupled) hitch+=turn*(1+c*std::cos(hitch)/L2)-ds*std::sin(hitch)/L2;
-            heading=next;
+            // A backward difference places the heading half a step behind the body.
+            const size_t a=k-1,b=std::min(k+1,base.size()-1);
+            heading=std::atan2(base[b][1]-base[a][1],base[b][0]-base[a][0]);
+            auto next=control::behind({base[k][0],base[k][1],heading},m.rear_point_behind_base_m+m.hitch_offset_m);
+            next.yaw=axle_heading(trailer_yaw,pin,next,m.trailer_wheelbase_m);
+            const double tail=axle_heading(trailer_yaw-second_hitch,control::behind(pin,rear),control::behind(next,rear),link.wheelbase_m);
+            second_hitch=next.yaw-tail;
+            pin=next;trailer_yaw=next.yaw;
         }
-        out.push_back({double(k)*p.step,rig_boxes(base[k][0],base[k][1],heading,coupled?heading-hitch:NAN,m)});
+        out.push_back({double(k)*p.step,rig_boxes(base[k][0],base[k][1],heading,trailer_yaw,m,second_hitch)});
     }
     return out;
 }
@@ -168,6 +217,7 @@ struct Params {
     // each side of the truck (within the grid's extent), with the grid's value of each return, in
     // world-aligned cells of near_cell. near_cell 0: none.
     double near_behind=10,near_ahead=60,near_side=20,near_cell=0;
+    double ground_max_angle_deg=10;                // Autoware scan_ground_filter global_slope_max_angle_deg
 };
 
 // World-aligned cells: cell (i, j) is [(ix0 + i) cell, (ix0 + i + 1) cell) x [(iy0 + j) cell, ...) with
@@ -196,7 +246,7 @@ struct RoadPlane {
 
 // ego: the truck's position and heading (base_link); own: its footprints (rig_boxes); body: the swept
 // body (sweep) and front_m, the front bumper ahead of base_link; road: the truck's road plane (none: the
-// ground is the window's lowest return everywhere).
+// ground is the window's lowest absolute elevation).
 inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y,double ego_yaw,
                       const std::vector<Box>& objects,const std::vector<Box>& own,
                       const std::vector<Station>& body,double front_m,const Params& p={},
@@ -212,6 +262,7 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
     const int tx=int(std::ceil((p.behind+p.ahead)/p.tile)),ty=int(std::ceil(2*p.side/p.tile));
     const double inf=std::numeric_limits<double>::infinity();
     std::vector<double> lowest(size_t(tx)*ty,inf);
+    const double max_slope=std::tan(p.ground_max_angle_deg*std::numbers::pi/180);
     struct Kept {Point w;double u,v;int ti,tj;double h;};
     std::vector<Kept> kept;kept.reserve(points.size());
     const auto own_tests=box_tests(own,p.own_margin),object_tests=box_tests(objects,p.object_margin);
@@ -221,10 +272,15 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
         if(u< -p.behind || u>=p.ahead || v< -p.side || v>=p.side) continue;
         if(std::any_of(own_tests.begin(),own_tests.end(),[&](const BoxTest& b){return b.contains(q.x,q.y);})) continue;
         const int ti=int((u+p.behind)/p.tile),tj=int((v+p.side)/p.tile);
-        auto& low=lowest[size_t(ti)*ty+tj];low=std::min(low,q.z);
-        kept.push_back({q,u,v,ti,tj,0});
+        const double z=road?q.z-road->height_at(q.x,q.y):q.z;
+        // The truck is on the road plane. If a window contains only elevated
+        // returns, retain the plane as the reference and still test every return.
+        if(!road || z<=p.ground_band || z*z<=max_slope*max_slope*(u*u+v*v)) {
+            auto& low=lowest[size_t(ti)*ty+tj];low=std::min(low,z);
+        }
+        kept.push_back({q,u,v,ti,tj,z});
     }
-    std::vector<double> ground(lowest.size(),inf);
+    std::vector<double> ground(lowest.size(),road?0.:inf);
     const size_t support=size_t(std::max(1,p.ground_support_tiles));
     std::vector<double> window;
     for(int i=0;i<tx;++i) for(int j=0;j<ty;++j) {
@@ -234,12 +290,9 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
                 if(std::isfinite(lowest[size_t(a)*ty+b])) window.push_back(lowest[size_t(a)*ty+b]);
         if(window.empty()) continue;
         double g=*std::min_element(window.begin(),window.end());
-        if(road && window.size()>=support) {
-            const double u=(i+.5)*p.tile-p.behind,v=(j+.5)*p.tile-p.side;
-            if(g<road->height_at(ego_x+u*c-v*s,ego_y+u*s+v*c)-p.ground_band) {
-                std::nth_element(window.begin(),window.begin()+std::ptrdiff_t(support-1),window.end());
-                g=std::max(g,window[support-1]-p.ground_band);
-            }
+        if(road && g< -p.ground_band && window.size()>=support) {
+            std::nth_element(window.begin(),window.begin()+std::ptrdiff_t(support-1),window.end());
+            g=std::max(g,window[support-1]-p.ground_band);
         }
         ground[size_t(i)*ty+j]=g;
     }
@@ -251,7 +304,7 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
     // Each cell's lowest return above ground_band (the column's foot).
     std::vector<double> foot(r.cells.size(),inf);
     for(auto& k:kept) {
-        k.h=k.w.z-ground[size_t(k.ti)*ty+k.tj];
+        k.h-=ground[size_t(k.ti)*ty+k.tj];
         if(k.h>p.ground_band) if(const auto i=index(k.u,k.v)) foot[*i]=std::min(foot[*i],k.h);
     }
     // The near window in the ego frame and its world-aligned bounding cells.
@@ -292,24 +345,23 @@ inline Result analyze(const std::vector<Point>& points,double ego_x,double ego_y
     }
     // Counted points the swept body meets, by the front bumper's lane distance at the first station that does.
     if(!body.empty()) {
-        // A circle about the tractor's centre that holds both footprints at any hitch angle: the tractor's
-        // half diagonal plus the trailer's length and width (the kingpin lies inside the tractor's footprint).
-        const auto& b0=body.front().body;
-        const double reach=std::hypot(b0.tractor.length,b0.tractor.width)/2+(b0.trailer?b0.trailer->length+b0.trailer->width:0)+p.sweep_margin_m;
-        // Squared distances decide away from reach; within 1e-9 of it hypot does, as the plain test.
-        const double far2=reach*reach*(1+1e-9),near2=reach*reach*(1-1e-9);
-        struct StationTest {double s;BoxTest tractor;std::optional<BoxTest> trailer;double x,y;};
+        // Bound each station by its actual outermost corner, including a folded second trailer.
+        struct StationTest {double s,x,y,reach2;std::vector<BoxTest> boxes;};
         std::vector<StationTest> stations;stations.reserve(body.size());
         for(const auto& st:body) {
-            std::optional<BoxTest> trailer;
-            if(st.body.trailer) trailer.emplace(*st.body.trailer,p.sweep_margin_m);
-            stations.push_back({st.s,BoxTest(st.body.tractor,p.sweep_margin_m),trailer,st.body.tractor.x,st.body.tractor.y});
+            auto& t=stations.emplace_back(StationTest{st.s,st.body.tractor.x,st.body.tractor.y,0,{}});
+            t.boxes.reserve(1+st.body.trailer.has_value()+st.body.additional.size());
+            st.body.each([&](const Box& box) {
+                const double reach=std::hypot(box.x-t.x,box.y-t.y)+std::hypot(box.length/2+p.sweep_margin_m,box.width/2+p.sweep_margin_m);
+                t.reach2=std::max(t.reach2,reach*reach*(1+1e-9));
+                t.boxes.emplace_back(box,p.sweep_margin_m);
+            });
         }
         std::vector<double> along;
         for(const auto& q:r.unexplained) for(const auto& st:stations) {
             const double dx=q.x-st.x,dy=q.y-st.y,d2=dx*dx+dy*dy;
-            if(d2>far2 || (d2>=near2 && std::hypot(dx,dy)>reach)) continue;
-            if(st.tractor.contains(q.x,q.y) || (st.trailer && st.trailer->contains(q.x,q.y))) {along.push_back(st.s+front_m);break;}
+            if(d2>st.reach2) continue;
+            if(std::any_of(st.boxes.begin(),st.boxes.end(),[&](const auto& box){return box.contains(q.x,q.y);})) {along.push_back(st.s+front_m);break;}
         }
         std::sort(along.begin(),along.end());
         for(size_t i=0;i+p.min_points<=along.size();++i)

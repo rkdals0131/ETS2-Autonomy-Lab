@@ -3,6 +3,7 @@
 // path check against the rig's swept body.
 #include "perception/barrier_arm.hpp"
 #include "perception/local_map.hpp"
+#include "perception/near_visibility.hpp"
 #include "perception/occupancy.hpp"
 #include <gtest/gtest.h>
 #include <cmath>
@@ -60,6 +61,47 @@ TEST(Occupancy,TrailerBoxHangsFromTheKingpin) {
     EXPECT_DOUBLE_EQ(t.width,2.55);   // the EU limit for a semitrailer's width
     // Without a trailer pose no trailer.
     EXPECT_FALSE(perception::rig_boxes(x,y,yaw,NAN,control::RigModel{}).trailer.has_value());
+}
+
+TEST(Occupancy,SecondKingpinFollowsTheLeadAxleAndTheTailStraightens) {
+    control::RigModel m;
+    m.hitch_offset_m=.5;m.trailer_wheelbase_m=7;m.trailer_front_m=-1;m.trailer_rear_m=9;
+    m.trailer_chassis={1.5,9.3,.7};
+    m.following_trailers={{1.5,8,1.5,12,1.25}};
+    // The first pin is at -0.5, the next at -9. The last body starts turned right by 30 degrees.
+    const double h=std::numbers::pi/6;
+    const auto sweep=perception::sweep(straight(),0,0,0,0,m,{},h);
+    const auto& at=sweep.front().body;
+    ASSERT_TRUE(at.trailer);ASSERT_EQ(at.additional.size(),2u);
+    EXPECT_DOUBLE_EQ(at.additional.front().width,1.4);
+    const auto& tail=at.additional.back();
+    EXPECT_NEAR(tail.x-tail.length/2*std::cos(tail.yaw),-9-12*std::cos(h),1e-9);
+    EXPECT_NEAR(tail.y-tail.length/2*std::sin(tail.yaw),6.,1e-9);
+    // On a straight path tan(beta/2) decays exponentially with axle travel.
+    EXPECT_NEAR(sweep.at(16).body.additional.back().yaw,-2*std::atan(std::tan(h/2)*std::exp(-16./8)),.001);
+}
+
+TEST(Occupancy,DoubleSweepKeepsTheLastAxleOnItsSteadyCircle) {
+    control::RigModel m;
+    m.hitch_offset_m=.5;m.trailer_wheelbase_m=7;
+    m.following_trailers={{1.5,8,1.5,12,1.25}};
+    // Each kingpin adds the squared offset to the preceding squared radius.
+    // Each axle subtracts its own squared wheelbase.
+    const double radius=14,tail_radius=std::sqrt(radius*radius+.5*.5-7*7+1.5*1.5-8*8);
+    const auto state=control::steady_chain(1/tail_radius,m).first;
+    std::vector<std::array<double,2>> lane;
+    for(int i=0;i<=300;++i) {
+        const double a=.1*i/radius;
+        lane.push_back({radius*std::sin(a),radius*(1-std::cos(a))});
+    }
+    const auto path=perception::sweep(lane,0,0,0,-state.hitch,m,{},state.following_hitches[0]);
+    for(const auto& station:path) {
+        if(station.s>27) break;
+        const auto& box=station.body.additional.back();
+        const double axle=(12-1.5)/2-8;
+        const double x=box.x+axle*std::cos(box.yaw),y=box.y+axle*std::sin(box.yaw);
+        EXPECT_NEAR(std::hypot(x,y-radius),tail_radius,.01);
+    }
 }
 
 // The near grid, by hand. Truck at (100.3, 50.1) heading 30 deg; window 10 m behind, 60 m ahead, 12 m each
@@ -177,6 +219,56 @@ TEST(Occupancy,SlopesStayGround) {
     EXPECT_NEAR(analyze(pts).blocked_m,met_at(60),1e-9);
 }
 
+TEST(Occupancy,DownhillCrossfallDoesNotBecomeAnObstacle) {
+    auto pts=road(-.1);
+    for(auto& p:pts) p.z+=.06*p.y;
+    const auto body=perception::sweep(straight(),0,0,0,NAN,control::RigModel{});
+    const perception::RoadPlane tangent{0,0,0,.1,-.06,1};
+    EXPECT_TRUE(std::isfinite(perception::analyze(pts,0,0,0,{},{},body,4.658).blocked_m));
+    const auto pavement=perception::analyze(pts,0,0,0,{},{},body,4.658,{},tangent);
+    EXPECT_TRUE(pavement.unexplained.empty());
+    EXPECT_TRUE(std::isinf(pavement.blocked_m));
+    // A low box on the same slope remains a hit, and the rig stops before its face.
+    for(double y=-.75;y<=.75;y+=.25) pts.push_back({30,y,-3+.06*y+.6});
+    const auto with_box=perception::analyze(pts,0,0,0,{},{},body,4.658,{},tangent);
+    EXPECT_NEAR(with_box.blocked_m,met_at(30),1e-9);
+}
+
+TEST(Occupancy,NearClearanceRequiresPassingThroughAllPreviouslyHitHeights) {
+    perception::WorldGrid grid{5,1,0,0,.25,std::vector<std::int8_t>(5,perception::kCellUnknown)};
+    const auto frame=[&] {return perception::GridFrame{5,1,0,0,0,.25,grid.cells,0,0};};
+    const std::array<Point,2> hits={Point{.625,.125,.625},Point{.625,.125,.875}};
+    const std::array<Point,1> high_end={Point{1.125,.125,.875}};
+    const std::array<Point,1> hit_end={hits[0]};
+    const std::array<Point,1> low_end={Point{1.125,.125,.625}};
+    perception::NearVisibility visibility;
+    perception::LocalObstacleMap map;
+    grid.cells[2]=perception::kCellObstacle;
+    visibility.update(grid,hits,{},0,0,0,0);
+    map.integrate(frame(),0);
+    visibility.update(grid,hits,{},.1,.1,0,0);
+    map.integrate(frame(),.1);
+    ASSERT_TRUE(map.obstacle(.625,.125,.1));
+
+    grid.cells[2]=perception::kCellUnknown;
+    const std::array high_and_hit={
+        perception::ScanRays{{.125,.125,.875},high_end,.2},
+        perception::ScanRays{{.125,.125,.625},hit_end,.2},
+        perception::ScanRays{{.125,.125,.625},low_end,.1},
+    };
+    visibility.update(grid,{},high_and_hit,.2,.2,0,0);
+    EXPECT_EQ(grid.cells[2],perception::kCellUnknown);
+    map.integrate(frame(),.2);
+    EXPECT_TRUE(map.obstacle(.625,.125,.2));
+
+    const std::array clear={perception::ScanRays{{.125,.125,.625},low_end,.3}};
+    visibility.update(grid,{},clear,.3,.3,0,0);
+    EXPECT_EQ(grid.cells[2],perception::kCellCleared);
+    map.integrate(frame(),.3);
+    EXPECT_FALSE(map.obstacle(.625,.125,.3));
+    EXPECT_FALSE(map.seen(.625,.125));
+}
+
 // Recording 20261211-010236 at 517.22 s, braking 7 -> 3 m/s in a toll booth's exit lane: L_F's lowest rows
 // reached a drain channel beside the lane, returns 0.69-0.94 m below the road at 20.7-21.2 m ahead and
 // 2.6-3.2 m right, and the lane's road returns 18-24 m ahead stood 0.9 m above that ground in two frames
@@ -202,6 +294,22 @@ TEST(Occupancy,AHoleBesideTheLaneLeavesTheRoadGround) {
 // nearer, the mirror LiDARs see ground in few tiles beside the cab and the lowest beam passes 1.74 m above
 // the road 10 m ahead. A car standing 8-12.5 m ahead, seen from 1.0 m up, with the ground seen in one tile
 // beside it: that tile lies on the truck's road plane, so it stays the ground.
+TEST(Occupancy,AnOverheadStructureAloneDoesNotEstablishGround) {
+    // 01:44:58: the road under the structure was hidden. Its lowest returns
+    // at 6.1 m made the rest of the structure look like a low obstacle.
+    const control::RigModel rig;
+    const auto body=perception::sweep(straight(),0,0,0,NAN,rig);
+    const perception::RoadPlane plane{0,0,0,0,0,1};
+    std::vector<Point> pts;
+    for(double x:{14.,14.1,14.2,14.3}) for(double z:{6.1,6.8}) pts.push_back({x,0,z});
+    const auto clear=perception::analyze(pts,0,0,0,{},{},body,rig.front_m,{},plane);
+    EXPECT_TRUE(clear.unexplained.empty());
+    EXPECT_TRUE(std::isinf(clear.blocked_m));
+    // Seeing the support from pavement to bumper height must still block this path.
+    for(double x:{14.,14.1,14.2,14.3}) for(double z:{0.,.8}) pts.push_back({x,0,z});
+    EXPECT_TRUE(std::isfinite(perception::analyze(pts,0,0,0,{},{},body,rig.front_m,{},plane).blocked_m));
+}
+
 TEST(Occupancy,ACarInFrontWithLittleGroundSeenStays) {
     const control::RigModel rig;
     const auto body=perception::sweep(straight(),0,0,0,NAN,rig);

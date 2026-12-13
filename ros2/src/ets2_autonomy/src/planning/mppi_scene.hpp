@@ -4,6 +4,7 @@
 // calls and the planner's MPPI child build it here from the planner's Context and the caller's ego, lanes,
 // objects and their past.
 #include "control/junction_speed.hpp"
+#include "control/rig_model.hpp"
 #include "control/speed_limit_preview.hpp"
 #include "perception/local_map.hpp"
 #include "planning/behavior.hpp"
@@ -49,6 +50,12 @@ struct Ego {
     double trailer_c_m=0,trailer_l2_m=0,trailer_length_m=0;
     bool lift_axle_down=false;
     SpeedRule rule;
+    control::TrailerLink lead,tail;
+    double second_hitch=NAN;
+    // Keep the rear corner and clearance beside it inside both the route and the obstacle field.
+    double tail_extent_m() const {
+        return tail.wheelbase_m>0?trailer_c_m+trailer_l2_m+tail.hitch_offset_m+tail.rear_m+tail.half_width_m:0;
+    }
 };
 // The speed the rule keeps for limit limit_mps (> 0).
 inline double limit_speed(double limit_mps,const SpeedRule& r) {
@@ -102,6 +109,19 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
                   {"speed_limit",finite_or(ego.speed_limit,-1.0)},{"lever",ego.lever},{"lane_change",{{"state",state},{"side",side}}},
                   {"tag_axle",ego.lift_axle_down?"lowered":"raised"},
                   {"trailer",{{"c_m",finite_or(ego.trailer_c_m,0)},{"l2_m",finite_or(ego.trailer_l2_m,0)},{"length_m",finite_or(ego.trailer_length_m,0)}}}};
+    if(ego.tail.wheelbase_m>0 && std::isfinite(ego.second_hitch)) {
+        // Body limits are signed distances from each kingpin. The B-double's first box
+        // starts behind its kingpin, above a longer, narrower chassis.
+        const auto bounds=[](const auto& link) {
+            return nlohmann::json{{"front_m",link.front_m},{"rear_m",link.rear_m},{"half_width_m",link.half_width_m}};
+        };
+        auto& t=scene["ego"]["trailer"];
+        t.update(bounds(ego.lead));
+        if(ego.lead.chassis.half_width_m>0) t["chassis"]=bounds(ego.lead.chassis);
+        auto& tail=t["second"]=bounds(ego.tail);
+        tail["c_m"]=ego.tail.hitch_offset_m;tail["l2_m"]=ego.tail.wheelbase_m;
+        tail["hitch"]=round_to(ego.second_hitch,.0001);
+    }
     {
         const auto& r=ego.rule;
         nlohmann::json rule={{"tolerance",round_to(finite_or(r.limit_tolerance,0),1e-4)},{"margin_mps",round_to(finite_or(r.limit_margin_mps,0),1e-4)}};
@@ -115,7 +135,8 @@ inline nlohmann::json build(const Context& c,const Ego& ego,const LanePath& rout
     }
     const auto finite_point=[](const std::array<double,2>& p) {return std::isfinite(p[0]) && std::isfinite(p[1]);};
     auto path=nlohmann::json::array();
-    for(double d=-settings.route_behind_m;d<=settings.route_ahead_m;d+=settings.route_step_m) {
+    const double behind=std::max(settings.route_behind_m,std::ceil(ego.tail_extent_m()/settings.route_step_m)*settings.route_step_m);
+    for(double d=-behind;d<=settings.route_ahead_m;d+=settings.route_step_m) {
         if(!(route_s+d>=0 && route_s+d<=route.points.back().s)) continue;
         const auto p=route.at(route_s+d);
         if(const auto q=local(p.x,p.y);finite_point(q)) path.push_back(q);
@@ -300,7 +321,7 @@ inline nlohmann::json near_field(const perception::LocalObstacleMap& map,double 
     const double cell=map.settings().cell_m;
     const double c=std::cos(ego.yaw),sn=std::sin(ego.yaw);
     double x_lo=INFINITY,x_hi=-INFINITY,y_lo=INFINITY,y_hi=-INFINITY;
-    for(const double u:{s.x_min,s.x_max}) for(const double v:{s.y_min,s.y_max}) {
+    for(const double u:{std::min(s.x_min,-ego.tail_extent_m()),s.x_max}) for(const double v:{s.y_min,s.y_max}) {
         const double wx=ego.x+u*c-v*sn,wy=ego.y+u*sn+v*c;
         x_lo=std::min(x_lo,wx);x_hi=std::max(x_hi,wx);y_lo=std::min(y_lo,wy);y_hi=std::max(y_hi,wy);
     }

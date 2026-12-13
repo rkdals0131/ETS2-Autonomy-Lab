@@ -1,0 +1,238 @@
+{
+  "configById": {
+    "3D!mppi": {
+      "foxglovePanelTitle": "MPPI 최종 경로 · 0.5초 간격",
+      "cameraState": {
+        "perspective": false,
+        "distance": 95,
+        "phi": 0,
+        "thetaOffset": 0,
+        "targetOffset": [
+          18,
+          0,
+          0
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.1,
+        "far": 5000
+      },
+      "fixedFrame": "world",
+      "followMode": "follow-heading",
+      "followTf": "base_link",
+      "scene": {
+        "transforms": {
+          "showLabel": false,
+          "visible": false
+        },
+        "meshUpAxis": "z_up"
+      },
+      "layers": {
+        "grid": {
+          "layerId": "foxglove.Grid",
+          "visible": true,
+          "frameLocked": true,
+          "frameId": "base_link",
+          "size": 160,
+          "divisions": 16,
+          "lineWidth": 1,
+          "color": "#ffffff22",
+          "drawBehind": true,
+          "position": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "topics": {
+        "/foxglove_script/mppi_path": {
+          "visible": true
+        },
+        "/foxglove_script/mppi_samples": {
+          "visible": true
+        },
+        "/ets2/hud/markers": {
+          "visible": true,
+          "namespaces": {
+            "road/lcc_path": {
+              "visible": false
+            },
+            "road/acc": {
+              "visible": false
+            },
+            "road/lane_change": {
+              "visible": false
+            },
+            "scene/truck": {
+              "visible": true
+            },
+            "scene/lane": {
+              "visible": false
+            },
+            "scene/lanes": {
+              "visible": true
+            },
+            "scene/traffic": {
+              "visible": true
+            },
+            "scene/acc": {
+              "visible": false
+            },
+            "scene/curve": {
+              "visible": false
+            },
+            "scene/markings": {
+              "visible": true
+            },
+            "scene/junctions": {
+              "visible": true
+            },
+            "scene/signals": {
+              "visible": true
+            },
+            "debug/mpc": {
+              "visible": false
+            },
+            "scene/status": {
+              "visible": false
+            }
+          }
+        }
+      }
+    },
+    "RawMessages!mppiStatus": {
+      "foxglovePanelTitle": "최근 MPPI 응답",
+      "topicPath": "/foxglove_script/mppi_diagnostics.status",
+      "expansion": "all"
+    },
+    "Plot!mppiSpeed": {
+      "foxglovePanelTitle": "계획 속도",
+      "paths": [
+        {
+          "value": "/foxglove_script/mppi_diagnostics.speed[:].value",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "계획 속도",
+          "color": "#26e8e8"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": false,
+      "xAxisVal": "currentCustom",
+      "timeRange": "latest",
+      "xAxisPath": {
+        "value": "/foxglove_script/mppi_diagnostics.speed[:].t_s",
+        "enabled": true
+      },
+      "xAxisLabel": "계획 시간 (s)",
+      "yAxisLabel": "m/s"
+    },
+    "Plot!mppiAccel": {
+      "foxglovePanelTitle": "계획 가감속 명령",
+      "paths": [
+        {
+          "value": "/foxglove_script/mppi_diagnostics.acceleration[:].value",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "계획 가감속 명령",
+          "color": "#ffbb55"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": false,
+      "xAxisVal": "currentCustom",
+      "timeRange": "latest",
+      "xAxisPath": {
+        "value": "/foxglove_script/mppi_diagnostics.acceleration[:].t_s",
+        "enabled": true
+      },
+      "xAxisLabel": "계획 시간 (s)",
+      "yAxisLabel": "m/s²"
+    },
+    "Plot!mppiTiming": {
+      "foxglovePanelTitle": "응답 시간",
+      "paths": [
+        {
+          "value": "/foxglove_script/mppi_diagnostics.status.solve_ms",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "브리지 요청 → 응답",
+          "color": "#26e8e8"
+        },
+        {
+          "value": "/foxglove_script/mppi_diagnostics.status.child_ms",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "플래너 내부",
+          "color": "#ffbb55"
+        },
+        {
+          "value": "/foxglove_script/mppi_diagnostics.status.latency_ms",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "장면 생성 → 응답",
+          "color": "#c39cff"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "showPlotValuesInLegend": true,
+      "xAxisVal": "timestamp",
+      "yAxisLabel": "ms"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {
+    "b7b769d1-3b20-4f23-bd04-d77850f2794c": {
+      "name": "MPPI final path",
+      "sourceCode": "import type { Message } from \"./types.ts\";\n\ntype Scene = Message<\"foxglove.SceneUpdate\">;\ntype Entity = Scene[\"entities\"][number];\ntype StringEvent = { message: { data: string }; receiveTime: Entity[\"timestamp\"] };\n\nconst orientation = { x: 0, y: 0, z: 0, w: 1 };\nconst identity = { position: { x: 0, y: 0, z: 0 }, orientation };\n\nexport const inputs = [\"/ets2/planning/mppi\"];\nexport const output = \"/foxglove_script/mppi_path\";\n\nconst pathColor = { r: 0.0, g: 0.9, b: 0.9, a: 1 };\nconst tickColor = { r: 0.96, g: 1, b: 1, a: 1 };\nconst tickSize = { x: 0.55, y: 0.55, z: 0.12 };\n\nfunction decode(data: string) {\n  try {\n    return JSON.parse(data);\n  } catch {\n    return undefined;\n  }\n}\n\nexport default function script(event: StringEvent): Scene | undefined {\n  const answer = decode(event.message.data);\n  if (answer?.kind !== \"answer\") return;\n  const pose = answer.pose;\n  const rows = answer.traj;\n  if (!Array.isArray(pose) || pose.length < 3 || !pose.slice(0, 3).every(Number.isFinite)) return;\n  if (!Array.isArray(rows)) return;\n\n  const [x, y, yaw] = pose;\n  const c = Math.cos(yaw);\n  const s = Math.sin(yaw);\n  const trajectory: { t: number; x: number; y: number; z: number }[] = [];\n  for (const row of rows) {\n    if (!Array.isArray(row) || row.length < 5 || !row.slice(0, 5).every(Number.isFinite)) continue;\n    const [t, px, py] = row;\n    if (t < 0 || (trajectory.length > 0 && t <= trajectory[trajectory.length - 1]!.t)) continue;\n    trajectory.push({ t, x: x + c * px - s * py, y: y + s * px + c * py, z: 0.25 });\n  }\n  if (trajectory.length === 0) return;\n\n  const spheres: Entity[\"spheres\"] = [];\n  let tick = Math.ceil(trajectory[0]!.t * 2) / 2;\n  for (let i = 0; i < trajectory.length; i++) {\n    const next = trajectory[i]!;\n    const prev = trajectory[Math.max(0, i - 1)]!;\n    while (tick <= next.t) {\n      const u = next.t === prev.t ? 0 : (tick - prev.t) / (next.t - prev.t);\n      const position = { x: prev.x + u * (next.x - prev.x), y: prev.y + u * (next.y - prev.y), z: 0.32 };\n      spheres.push({ pose: { position, orientation }, size: tickSize, color: tickColor });\n      tick += 0.5;\n    }\n  }\n\n  return {\n    deletions: [],\n    entities: [{\n      timestamp: event.receiveTime, frame_id: \"world\", id: \"MPPI final\",\n      lifetime: { sec: 0, nsec: 0 }, frame_locked: false,\n      metadata: [{ key: \"branch\", value: typeof answer.branch === \"string\" ? answer.branch : \"\" }],\n      arrows: [], cubes: [], cylinders: [], models: [], texts: [], triangles: [], spheres,\n      lines: [{\n        type: 0, pose: identity, thickness: 3, scale_invariant: true, color: pathColor,\n        points: trajectory.map(({ x, y, z }) => ({ x, y, z })), colors: [], indices: [],\n      }],\n    }],\n  };\n}\n"
+    },
+    "8a8a8973-a1ac-4ac3-a9e8-ac5387b9e94a": {
+      "name": "MPPI optional sample paths",
+      "sourceCode": "import type { Message } from \"./types.ts\";\n\ntype Scene = Message<\"foxglove.SceneUpdate\">;\ntype Entity = Scene[\"entities\"][number];\ntype StringEvent = { message: { data: string }; receiveTime: Entity[\"timestamp\"] };\n\nconst orientation = { x: 0, y: 0, z: 0, w: 1 };\nconst identity = { position: { x: 0, y: 0, z: 0 }, orientation };\n\nexport const inputs = [\"/ets2/planning/mppi_samples\"];\nexport const output = \"/foxglove_script/mppi_samples\";\n\nconst styles: Record<string, { z: number; thickness: number; color: { r: number; g: number; b: number; a: number } }> = {\n  sample: { z: 0.01, thickness: 1, color: { r: 0.56, g: 0.62, b: 0.74, a: 0.16 } },\n  best: { z: 0.16, thickness: 2, color: { r: 0.37, g: 1.0, b: 0.36, a: 0.85 } },\n  collision: { z: 0.12, thickness: 1.5, color: { r: 1, g: 0.26, b: 0.29, a: 0.66 } },\n  student: { z: 0.17, thickness: 2, color: { r: 0.73, g: 0.48, b: 1, a: 0.85 } },\n  trailer: { z: 0.14, thickness: 1.5, color: { r: 0.35, g: 0.65, b: 1, a: 0.75 } },\n  costly: { z: 0.06, thickness: 1, color: { r: 1, g: 0.69, b: 0.24, a: 0.56 } },\n};\n\nfunction decode(data: string) {\n  try {\n    return JSON.parse(data);\n  } catch {\n    return undefined;\n  }\n}\n\nexport default function script(event: StringEvent): Scene | undefined {\n  const sample = decode(event.message.data);\n  const pose = sample?.pose;\n  if (!Array.isArray(pose) || pose.length < 3 || !pose.slice(0, 3).every(Number.isFinite)) return;\n  if (!Array.isArray(sample.paths)) return;\n\n  const [x, y, yaw] = pose;\n  const c = Math.cos(yaw);\n  const s = Math.sin(yaw);\n  const sections = new Map<string, Entity[\"lines\"]>();\n  for (const path of sample.paths) {\n    if (!path || !Object.prototype.hasOwnProperty.call(styles, path.kind) || !Array.isArray(path.xy)) continue;\n    const style = styles[path.kind]!;\n    const points: { x: number; y: number; z: number }[] = [];\n    for (const xy of path.xy) {\n      if (!Array.isArray(xy) || xy.length < 2 || !xy.slice(0, 2).every(Number.isFinite)) continue;\n      const [px, py] = xy;\n      points.push({ x: x + c * px - s * py, y: y + s * px + c * py, z: style.z });\n    }\n    if (points.length < 2) continue;\n    const lines = sections.get(path.kind) ?? [];\n    lines.push({\n      type: 0, pose: identity, scale_invariant: true, thickness: style.thickness, color: style.color,\n      points, colors: [], indices: [],\n    });\n    sections.set(path.kind, lines);\n  }\n\n  // An entity with empty lines replaces the previous category when it vanishes.\n  return {\n    deletions: [],\n    entities: Object.keys(styles).map((kind) => ({\n      timestamp: event.receiveTime, frame_id: \"world\", id: kind,\n      lifetime: { sec: 1, nsec: 0 }, frame_locked: false,\n      metadata: [], arrows: [], cubes: [], cylinders: [], models: [], texts: [], triangles: [], spheres: [],\n      lines: sections.get(kind) ?? [],\n    })),\n  };\n}\n"
+    },
+    "56a88592-9a6e-4920-a788-d6f04e85c7e8": {
+      "name": "MPPI diagnostics",
+      "sourceCode": "export const inputs = [\"/ets2/planning/mppi\"];\nexport const output = \"/foxglove_script/mppi_diagnostics\";\n\ntype Profile = { t_s: number; value: number }[];\ntype Output = {\n  status: { branch: string; mode: string; state: string; solve_ms: number; child_ms: number; latency_ms: number };\n  speed: Profile;\n  acceleration: Profile;\n};\n\nfunction decode(data: string) {\n  try {\n    return JSON.parse(data);\n  } catch {\n    return undefined;\n  }\n}\n\nexport default function script(event: { message: { data: string } }): Output | undefined {\n  const answer = decode(event.message.data);\n  if (answer?.kind !== \"answer\" && answer?.kind !== \"child\") return;\n\n  const speed: Profile = [];\n  if (Array.isArray(answer.traj)) {\n    for (const row of answer.traj) {\n      if (!Array.isArray(row) || row.length < 5 || !Number.isFinite(row[0]) || row[0] < 0 || !Number.isFinite(row[4])) continue;\n      speed.push({ t_s: row[0], value: row[4] });\n    }\n  }\n\n  const acceleration: Profile = [];\n  const controls = answer.controls;\n  if (Number.isFinite(controls?.dt) && controls.dt > 0 && Array.isArray(controls.accel)) {\n    controls.accel.forEach((value: number, index: number) => {\n      if (Number.isFinite(value)) acceleration.push({ t_s: index * controls.dt, value });\n    });\n  }\n\n  return {\n    status: {\n      branch: typeof answer.branch === \"string\" ? answer.branch : \"\",\n      mode: typeof answer.mode === \"string\" ? answer.mode : \"\",\n      state: answer.error ?? answer.state ?? answer.kind,\n      solve_ms: answer.solve_ms ?? NaN,\n      child_ms: answer.child_ms ?? NaN,\n      latency_ms: answer.latency_ms ?? NaN,\n    },\n    speed, acceleration,\n  };\n}\n"
+    }
+  },
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "first": {
+      "first": "3D!mppi",
+      "second": "RawMessages!mppiStatus",
+      "direction": "column",
+      "splitPercentage": 79
+    },
+    "second": {
+      "first": "Plot!mppiSpeed",
+      "second": {
+        "first": "Plot!mppiAccel",
+        "second": "Plot!mppiTiming",
+        "direction": "column",
+        "splitPercentage": 50
+      },
+      "direction": "column",
+      "splitPercentage": 33.333333333333336
+    },
+    "direction": "row",
+    "splitPercentage": 62
+  }
+}

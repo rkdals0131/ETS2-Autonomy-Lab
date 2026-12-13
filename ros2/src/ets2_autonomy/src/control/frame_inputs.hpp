@@ -43,6 +43,7 @@ struct FrameInputs {
     // Game ground truth: the connected trailer's yaw (only while connected: the MPC's hitch angle,
     // the lane change gap's rear) and the traffic (a dropped message keeps the last actors).
     double trailer_yaw=0;Clock::time_point trailer_time{};
+    double trailer_extension_m=0;  // straight rear reach beyond the standard semitrailer, from the latched configuration
     std::vector<TrafficObject> actors;bool traffic_received=false;Clock::time_point traffic_time{};
     // The truck's geometry (/ets2/sensors/config, the relay's latched configuration: wheel
     // positions, steering axle) and the wheels' ground contact (SDK, /ets2/wheels/state), for

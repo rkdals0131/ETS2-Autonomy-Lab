@@ -121,55 +121,64 @@ bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double 
     return false;
 }
 
-std::pair<double,double> Search::steady(double k) const {
+std::pair<control::RigState,double> Search::steady(double k) const {
     const double f=std::clamp(k/.001+200,0.0,399.999);const auto i=std::size_t(f);const double t=f-double(i);
-    return {steady_[i].first*(1-t)+steady_[i+1].first*t,steady_[i].second*(1-t)+steady_[i+1].second*t};
+    const auto& [a,delta_a]=steady_[i];
+    const auto& [b,delta_b]=steady_[i+1];
+    control::RigState state;
+    state.hitch=std::lerp(a.hitch,b.hitch,t);
+    for(std::size_t j=0;j<m_.following_trailers.size();++j)
+        state.following_hitches[j]=std::lerp(a.following_hitches[j],b.following_hitches[j],t);
+    return {state,std::lerp(delta_a,delta_b,t)};
 }
 
-bool Search::reverse_ref(const control::RigPose& from,const LeadGoal& goal,double R,double pre,std::vector<RefPoint>& ref,double max_len) const {
-    std::vector<std::array<double,4>> d;
+bool Search::entry_ref(const control::RigPose& from,const LeadGoal& goal,double R,double pre,std::vector<RefPoint>& ref,double max_len,int d,bool tail_reference) const {
+    std::vector<std::array<double,4>> path;
     const double ux=std::cos(goal.th),uy=std::sin(goal.th);
-    if(std::hypot(from.x-goal.x-pre*ux,from.y-goal.y-pre*uy)>max_len) return false;
-    if(!dubins({from.x,from.y,from.yaw+kPi},{goal.x+pre*ux,goal.y+pre*uy,goal.th+kPi},R,p_.sub_m,d)) return false;
-    if(double(d.size())*p_.sub_m+pre>max_len) return false;
-    for(double s=p_.sub_m;s<=pre+1e-9;s+=p_.sub_m) d.push_back({goal.x+(pre-s)*ux,goal.y+(pre-s)*uy,goal.th+kPi,0.0});
+    const double heading_shift=d<0?kPi:0;
+    if(std::hypot(from.x-goal.x+d*pre*ux,from.y-goal.y+d*pre*uy)>max_len) return false;
+    if(!dubins({from.x,from.y,from.yaw+heading_shift},{goal.x-d*pre*ux,goal.y-d*pre*uy,goal.th+heading_shift},R,p_.sub_m,path)) return false;
+    if(double(path.size())*p_.sub_m+pre>max_len) return false;
+    for(double s=p_.sub_m;s<=pre+1e-9;s+=p_.sub_m) path.push_back({goal.x-d*(pre-s)*ux,goal.y-d*(pre-s)*uy,goal.th+heading_shift,0.0});
     const long half=std::lround(p_.smooth_m/2/p_.sub_m);
-    const long n=long(d.size());
+    const long n=long(path.size());
     ref.clear();
     for(long i=0;i<n;++i) {
         double sum=0;long cnt=0;
-        for(long j=i-half;j<=i+half;++j) {sum+=d[std::size_t(std::clamp(j,0L,n-1))][3];++cnt;}
-        const double k=-sum/double(cnt);   // curvature in the sense of the body's own yaw
-        const auto& q=d[std::size_t(i)];
-        if(trailer_) {const auto [b,a]=steady(k);ref.push_back({q[0],q[1],wrap(q[2]-kPi),b,a});}
-        else ref.push_back({q[0],q[1],wrap(q[2]-kPi),0,m_.front_for_curvature(k)});
+        for(long j=i-half;j<=i+half;++j) {sum+=path[std::size_t(std::clamp(j,0L,n-1))][3];++cnt;}
+        const double k=d*sum/double(cnt);
+        const auto& q=path[std::size_t(i)];
+        const auto [hitches,front]=tail_reference?steady(k):std::pair{control::RigState{},m_.front_for_curvature(k)};
+        ref.push_back({q[0],q[1],wrap(q[2]-heading_shift),front,hitches});
     }
     return true;
 }
 
-bool Search::follow(control::RigState s,double front,const std::vector<RefPoint>& ref,const LeadGoal& goal,Segment& out,bool cusp) const {
-    const int d=-1;
-    const double amax=p_.front_fraction*m_.front_max(),rate=p_.rate_reverse_per_m*p_.sub_m;
-    const auto& K=trailer_?g_.trailer_reverse:g_.tractor_reverse;
+bool Search::follow(control::RigState s,double front,const std::vector<RefPoint>& ref,const LeadGoal& goal,Segment& out,bool cusp,int d) const {
+    const double amax=p_.front_fraction*m_.front_max(),rate=(d>0?p_.rate_forward_per_m:p_.rate_reverse_per_m)*p_.sub_m;
+    const auto& K=d>0?g_.tractor_forward:trailer_?g_.trailer_reverse:g_.tractor_reverse;
     const double ux=std::cos(goal.th),uy=std::sin(goal.th);
     std::size_t j=0;
     for(int n=0;n<1500;++n) {
-        const auto p=lead(s);
+        const auto end=lead(s);
+        const auto p=d>0?control::RigPose{s.x,s.y,s.yaw}:end;
         double bd=1e18;std::size_t bj=j;
         for(std::size_t k=j;k<ref.size() && k<j+40;++k) {const double dd=std::hypot(p.x-ref[k].x,p.y-ref[k].y);if(dd<bd) {bd=dd;bj=k;}}
         j=bj;
-        const double along=(p.x-goal.x)*ux+(p.y-goal.y)*uy;
-        if(j+3>=ref.size() && along<=0) {
-            const double lat=-(p.x-goal.x)*uy+(p.y-goal.y)*ux,eth=wrap(p.yaw-goal.th);
-            return std::abs(lat)<=p_.cl_lateral_m && std::abs(eth)<=p_.cl_yaw_rad && (!trailer_ || std::abs(s.hitch)<=p_.cl_hitch_rad);
+        const double along=(end.x-goal.x)*ux+(end.y-goal.y)*uy;
+        if(j+3>=ref.size() && d*along>=0) {
+            const double lat=-(end.x-goal.x)*uy+(end.y-goal.y)*ux;
+            const double eth=trailer_?control::trailer_yaw_error(s,m_,goal.th):wrap(end.yaw-goal.th);
+            return std::abs(lat)<=p_.cl_lateral_m && std::abs(eth)<=p_.cl_yaw_rad &&
+                   (!trailer_ || s.max_articulation(m_)<=p_.cl_hitch_rad) && collision_free(s,m_,body_,trailer_,w_,margin);
         }
         const auto& r=ref[j];
-        const double lat=-(p.x-r.x)*std::sin(r.th)+(p.y-r.y)*std::cos(r.th),eth=wrap(p.yaw-r.th),eb=trailer_?s.hitch-r.hitch:0.0;
+        const double lat=-(p.x-r.x)*std::sin(r.th)+(p.y-r.y)*std::cos(r.th),eth=wrap(p.yaw-r.th);
         if(std::abs(lat)>p_.follow_lateral_m) return false;
-        const double cmd=std::clamp(r.front-(K.k[0]*lat+K.k[1]*eth+K.k[2]*eb),-amax,amax);
+        const double cmd=std::clamp(r.front-K.feedback(lat,eth,s,r.articulation),-amax,amax);
         front=(n==0 && cusp)?cmd:front+std::clamp(cmd-front,-rate,rate);
         control::rig_step(s,d,front,p_.sub_m,m_,trailer_);
-        if(trailer_ && std::abs(s.hitch)>p_.hitch_max_rad) return false;
+        if(trailer_ && s.max_articulation(m_)>(d<0?std::min(p_.hitch_max_rad,p_.reverse_hitch_limit_rad):p_.hitch_max_rad)) return false;
         if(n%2==1 && !collision_free(s,m_,body_,trailer_,w_,margin)) return false;
         out.push_back({s,front,d});
     }
@@ -185,13 +194,15 @@ bool Search::line(control::RigState s,double front,int d,const LeadGoal& goal,Se
     for(int n=0;n<1200;++n) {
         const auto p=lead(s);
         const double along=(p.x-goal.x)*ux+(p.y-goal.y)*uy,lat=-(p.x-goal.x)*uy+(p.y-goal.y)*ux,eth=wrap(p.yaw-goal.th);
-        if((d<0 && along<=0) || (d>0 && along>=0))
-            return !(std::abs(lat)>p_.cl_lateral_m || std::abs(eth)>p_.cl_yaw_rad || (trailer_ && std::abs(s.hitch)>p_.cl_hitch_rad));
-        const double z2=trailer_?s.hitch:0.0;
-        const double cmd=std::clamp(-(K.k[0]*lat+K.k[1]*eth+K.k[2]*z2),-amax,amax);
+        if((d<0 && along<=0) || (d>0 && along>=0)) {
+            const double yaw_error=trailer_?control::trailer_yaw_error(s,m_,goal.th):eth;
+            return std::abs(lat)<=p_.cl_lateral_m && std::abs(yaw_error)<=p_.cl_yaw_rad &&
+                   (!trailer_ || s.max_articulation(m_)<=p_.cl_hitch_rad) && collision_free(s,m_,body_,trailer_,w_,margin);
+        }
+        const double cmd=std::clamp(-K.feedback(lat,eth,s),-amax,amax);
         front=(n==0 && cusp)?cmd:front+std::clamp(cmd-front,-rate,rate);
         control::rig_step(s,d,front,p_.sub_m,m_,trailer_);travelled+=p_.sub_m;
-        if(trailer_ && std::abs(s.hitch)>p_.hitch_max_rad) return false;
+        if(trailer_ && s.max_articulation(m_)>(d<0?std::min(p_.hitch_max_rad,p_.reverse_hitch_limit_rad):p_.hitch_max_rad)) return false;
         if(n%2==1 && !collision_free(s,m_,body_,trailer_,w_,margin)) return false;
         out.push_back({s,front,d});
         if(travelled>90) return false;
@@ -207,11 +218,21 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
     // least reverse_turn_reset_m; fwd: the forward distance since the last reverse.
     struct Node {control::RigState s;double front,front0;int dir;double g,f;int parent;double rev_turn,fwd;};
     std::vector<Node> nodes;nodes.reserve(1<<16);
-    std::unordered_map<std::uint64_t,int> best;best.reserve(1<<17);
-    std::unordered_set<std::uint64_t> tried,tried_dubins;
+    struct Key {
+        std::uint64_t tractor_and_first;
+        std::array<std::uint8_t,control::kMaxRigTrailers-1> following{};
+        bool operator==(const Key&) const=default;
+    };
+    const auto hash=[count=trailer_?m_.following_trailers.size():0](const Key& k) {
+        auto value=k.tractor_and_first;
+        for(std::size_t j=0;j<count;++j) value=value*257+k.following[j];
+        return std::hash<std::uint64_t>{}(value);
+    };
+    std::unordered_map<Key,int,decltype(hash)> best(0,hash);best.reserve(1<<17);
+    std::unordered_set<Key,decltype(hash)> tried(0,hash),tried_dubins(0,hash);
     using Q=std::pair<double,int>;std::priority_queue<Q,std::vector<Q>,std::greater<>> open;
     const double amax=p_.front_fraction*m_.front_max();
-    const double hitch_lim=std::max(p_.hitch_max_rad,std::abs(start.hitch)+5*kPi/180);
+    const double hitch_lim=std::max(p_.hitch_max_rad,start.max_articulation(m_)+5*kPi/180);
     const double reverse_hitch_lim=std::min(hitch_lim,p_.reverse_hitch_limit_rad);
     const auto heur=[&](const control::RigState& s) {
         const auto r=lead(s);
@@ -224,11 +245,19 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
     const auto key=[&](const control::RigState& s,int dir) {
         const auto ix=std::uint64_t(std::int64_t(std::floor((s.x-gx0)/p_.cell_m))+32768)&0xFFFF,iy=std::uint64_t(std::int64_t(std::floor((s.y-gy0)/p_.cell_m))+32768)&0xFFFF;
         const auto it=std::uint64_t(std::int64_t(std::floor((wrap(s.yaw)+kPi)/p_.yaw_bin_rad)))&0xFF,ib=std::uint64_t(std::int64_t(std::floor((s.hitch+kPi)/p_.hitch_bin_rad)))&0xFF;
-        return (((ix<<16|iy)<<8|it)<<8|ib)<<1|std::uint64_t(dir>0?1:0);
+        Key key{(((ix<<16|iy)<<8|it)<<8|ib)<<1|std::uint64_t(dir>0?1:0)};
+        if(trailer_) for(std::size_t j=0;j<m_.following_trailers.size();++j)
+            key.following[j]=std::uint8_t(int(std::floor((s.following_hitches[j]+kPi)/p_.hitch_bin_rad))&0xFF);
+        return key;
     };
     // Bins of the closed-loop tries (each tried once per bin), on absolute coordinates as the study.
     const auto coarse_key=[&](const control::RigState& s,double cell,double bin,int dir) {
-        return key(control::RigState{std::floor(s.x/cell)*cell,std::floor(s.y/cell)*cell,std::floor(s.yaw/bin)*bin,std::floor(s.hitch/bin)*bin},dir);
+        auto coarse=s;
+        coarse.x=std::floor(s.x/cell)*cell;coarse.y=std::floor(s.y/cell)*cell;
+        coarse.yaw=std::floor(s.yaw/bin)*bin;coarse.hitch=std::floor(s.hitch/bin)*bin;
+        if(trailer_) for(std::size_t j=0;j<m_.following_trailers.size();++j)
+            coarse.following_hitches[j]=std::floor(s.following_hitches[j]/bin)*bin;
+        return key(coarse,dir);
     };
     if(!collision_free(start,m_,body_,trailer_,w_,0)) {out.why="start in collision";return out;}
     nodes.push_back({start,start_front,start_front,start_dir,0,p_.h_weight*heur(start),-1,0,0});
@@ -247,7 +276,7 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
         const int d=seg.front().dir;
         double c=(n.dir!=d && n.dir!=0)?p_.w_switch:0,front=n.front,yaw=n.s.yaw,turn=n.rev_turn;
         for(const auto& q:seg) {
-            c+=p_.sub_m*(d<0?p_.w_reverse:1)+p_.w_steer*std::abs(q.front)/amax*p_.sub_m+p_.w_dsteer*std::abs(q.front-front)/amax+p_.w_hitch*std::abs(q.s.hitch)*p_.sub_m;
+            c+=p_.sub_m*(d<0?p_.w_reverse:1)+p_.w_steer*std::abs(q.front)/amax*p_.sub_m+p_.w_dsteer*std::abs(q.front-front)/amax+p_.w_hitch*q.s.max_articulation(m_)*p_.sub_m;
             if(d<0) turn+=std::abs(wrap(q.s.yaw-yaw));
             front=q.front;yaw=q.s.yaw;
         }
@@ -268,9 +297,10 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
         if(++out.expansions>p_.max_expansions) {out.why="expansion limit";break;}
         if((out.expansions&255)==0 && elapsed()>p_.time_limit_s) {out.why="time limit";break;}
         const Node n=nodes[std::size_t(i)];
+        const double articulation=n.s.max_articulation(m_);
         if(wp) {   // stage A: at the waypoint
             const auto q=lead(n.s);
-            if(i>0 && std::hypot(q.x-wp->x,q.y-wp->y)<=wp->radius && std::abs(wrap(q.yaw-wp->th))<=wp->yaw_tol && (!trailer_ || std::abs(n.s.hitch)<=wp->hitch_tol)) {goal_node=i;break;}
+            if(i>0 && std::hypot(q.x-wp->x,q.y-wp->y)<=wp->radius && std::abs(wrap(q.yaw-wp->th))<=wp->yaw_tol && (!trailer_ || articulation<=wp->hitch_tol)) {goal_node=i;break;}
         }
         // Closed-loop expansion to the goal.
         const auto r=lead(n.s);
@@ -283,23 +313,29 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
             if(wp) break;
             if(d>0 && (!trailer_ || !p_.forward_entry)) continue;
             const bool cone=d<0?(along>.5 && along<60 && std::abs(lat)<15 && std::abs(eth)<80*kPi/180):(along<-1 && along>-60 && std::abs(lat)<10 && std::abs(eth)<60*kPi/180);
-            if(!cone || (trailer_ && std::abs(n.s.hitch)>40*kPi/180) || beaten(std::abs(along),d)) continue;
+            if(!cone || (trailer_ && articulation>40*kPi/180) || beaten(std::abs(along),d)) continue;
             if(!tried.insert(coarse_key(n.s,2.0,15*kPi/180,d)).second) continue;
             ++out.cl_tries;
             Segment seg;
             if(line(n.s,n.front,d,goal,seg,n.dir!=d) && offer(i,seg)) {here=true;if(!cheapest) break;}
         }
-        // Curved reverse into the spot.
-        if(!wp && (cheapest || !here) && p_.curved_entry && std::hypot(r.x-goal.x,r.y-goal.y)<45 && (!trailer_ || std::abs(n.s.hitch)<25*kPi/180)
-           && !beaten(std::hypot(r.x-goal.x,r.y-goal.y),-1)) {
-            if(tried_dubins.insert(coarse_key(n.s,1.5,10*kPi/180,0)).second) {
-                for(const double R:trailer_?p_.radii_trailer:p_.radii_tractor) {
+        for(const int d:{1,-1}) {
+            if(wp || (here && !cheapest) || !p_.curved_entry || (trailer_ && articulation>=25*kPi/180)) break;
+            if(d>0 && (!trailer_ || m_.following_trailers.empty() || !p_.forward_entry || along>=0 || std::abs(eth)>=kPi/2)) continue;
+            const double distance=std::hypot(r.x-goal.x,r.y-goal.y);
+            if(distance>=(d>0?p_.guide_cap_m:45) || beaten(distance,d)) continue;
+            const bool tail_reference=trailer_ && d<0;
+            const double tractor_ahead=d>0?m_.last_kingpin_behind_base_m()-m_.rear_point_behind_base_m+m_.trailer_link(m_.trailer_count()-1).wheelbase_m:0;
+            const auto from=d>0?control::RigPose{n.s.x,n.s.y,n.s.yaw}:r;
+            const LeadGoal ref_goal{tail_reference,goal.x+tractor_ahead*ux,goal.y+tractor_ahead*uy,goal.th};
+            if(tried_dubins.insert(coarse_key(n.s,1.5,10*kPi/180,d)).second) {
+                for(const double R:tail_reference?p_.radii_trailer:p_.radii_tractor) {
                     for(const double pre:trailer_?p_.straight_trailer:p_.straight_tractor) {
                         std::vector<RefPoint> refpath;
-                        if(!reverse_ref(r,goal,R,pre,refpath,60) || beaten(.9*p_.sub_m*double(refpath.size()),-1)) continue;
+                        if(!entry_ref(from,ref_goal,R,pre+tractor_ahead,refpath,d>0?p_.guide_cap_m:60,d,tail_reference) || beaten(.9*p_.sub_m*double(refpath.size()),d)) continue;
                         ++out.cl_tries;
                         Segment seg;
-                        if(follow(n.s,n.front,refpath,goal,seg,n.dir!=-1) && offer(i,seg)) {here=true;if(!cheapest) break;}
+                        if(follow(n.s,n.front,refpath,goal,seg,n.dir!=d,d) && offer(i,seg)) {here=true;if(!cheapest) break;}
                     }
                     if(here && !cheapest) break;
                 }
@@ -308,7 +344,7 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
         if(goal_node>=0 && !cheapest) break;
         for(const int d:{1,-1}) {
             if(wp && d<0 && p_.two_stage_forward_only) continue;
-            if(d<0 && trailer_ && std::abs(n.s.hitch)>reverse_hitch_lim) continue;
+            if(d<0 && trailer_ && articulation>reverse_hitch_lim) continue;
             const bool cusp=n.dir!=d;
             const double rate=(d>0?p_.rate_forward_per_m:p_.rate_reverse_per_m)*p_.step_m;
             std::vector<double> ends;
@@ -320,9 +356,10 @@ StageResult Search::run(const control::RigState& start,double start_front,const 
                 for(int k=1;k<=subs;++k) {
                     const double a=a0+(a1-a0)*(k-.5)/subs,yaw=s.yaw;
                     control::rig_step(s,d,a,p_.sub_m,m_,trailer_);
-                    if(trailer_ && std::abs(s.hitch)>(d<0?reverse_hitch_lim:hitch_lim)) {ok=false;break;}
+                    const double angle=s.max_articulation(m_);
+                    if(trailer_ && angle>(d<0?reverse_hitch_lim:hitch_lim)) {ok=false;break;}
                     if(d<0 && (turn+=std::abs(wrap(s.yaw-yaw)))>turn_max) {ok=false;break;}
-                    hitch_cost+=std::abs(s.hitch)*p_.sub_m;
+                    hitch_cost+=angle*p_.sub_m;
                     if((k%2==0 || k==subs) && !collision_free(s,m_,body_,trailer_,w_,margin)) {ok=false;break;}
                 }
                 if(!ok) continue;
@@ -375,8 +412,9 @@ void YardPlanner::prepare(std::shared_ptr<const YardWorld> world,const YardGoal&
     world_=std::move(world);goal_=goal;
     trailer_=goal.mode==YardMode::Park;
     const double ux=std::cos(goal.yaw_rad),uy=std::sin(goal.yaw_rad);
+    const auto last=m_.trailer_link(m_.trailer_count()-1);
     if(trailer_) {
-        const double a=m_.park_ref_behind_kingpin_m-m_.trailer_wheelbase_m;
+        const double a=m_.park_ref_behind_kingpin_m-last.wheelbase_m;
         lead_={true,goal.x_m+a*ux,goal.y_m+a*uy,goal.yaw_rad};
     } else {
         const double a=m_.hitch_offset_m+p_.couple_fifth_wheel_ahead_m;
@@ -389,7 +427,8 @@ void YardPlanner::prepare(std::shared_ptr<const YardWorld> world,const YardGoal&
     // about the kingpin by a hitch angle of 0, +-5, ... +-goal_hitch_check_rad; couple, the tractor with the
     // fifth wheel on the kingpin. Blocked at every angle (penetration() > 0): plan() fails at once.
     if(trailer_) {
-        const double kx=goal.x_m+m_.park_ref_behind_kingpin_m*ux,ky=goal.y_m+m_.park_ref_behind_kingpin_m*uy;
+        const double ahead=m_.park_ref_behind_base_m()-m_.fifth_wheel_behind_base_m();
+        const double kx=goal.x_m+ahead*ux,ky=goal.y_m+ahead*uy;
         const int steps=int(std::floor(p_.goal_hitch_check_rad/(5*std::numbers::pi/180)+1e-9));
         goal_depth_=std::numeric_limits<double>::infinity();
         for(int k=0;k<=2*steps;++k) {
@@ -406,8 +445,8 @@ void YardPlanner::prepare(std::shared_ptr<const YardWorld> world,const YardGoal&
     }
     guide2d_=yard_detail::guide_2d(world_->grid,lead_.x,lead_.y,p_.guide_clearance_m);
     const double o=m_.rear_point_behind_base_m;
-    if(trailer_) guide_pose_=yard_detail::guide_pose(world_->grid,lead_.x,lead_.y,lead_.th,p_.pose_radius_trailer_m,m_.trailer_wheelbase_m+m_.trailer_front_m,
-                                                     m_.trailer_rear_m-m_.trailer_wheelbase_m,m_.trailer_half_width_m,p_.guide_cap_m);
+    if(trailer_) guide_pose_=yard_detail::guide_pose(world_->grid,lead_.x,lead_.y,lead_.th,p_.pose_radius_trailer_m,last.wheelbase_m+last.front_m,
+                                                     last.rear_m-last.wheelbase_m,last.half_width_m,p_.guide_cap_m);
     else guide_pose_=yard_detail::guide_pose(world_->grid,lead_.x,lead_.y,lead_.th,p_.pose_radius_tractor_m,m_.front_m+o,m_.rear_m-o,m_.half_width_m,p_.guide_cap_m);
     prepare_ms_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
@@ -415,7 +454,8 @@ void YardPlanner::prepare(std::shared_ptr<const YardWorld> world,const YardGoal&
 YardPlan YardPlanner::plan(const YardStart& start,bool replan,std::uint64_t plan_id) const {
     YardPlan out;
     if(!world_) {out.why="not prepared";return out;}
-    const auto s0=control::state_from_base(start.x_m,start.y_m,start.yaw_rad,trailer_?start.hitch_rad:0.0,m_);
+    const auto s0=control::state_from_base(start.x_m,start.y_m,start.yaw_rad,trailer_?start.hitch_rad:0.0,m_,
+                                          trailer_?start.following_hitches:control::FollowingHitches{});
     if(goal_depth_>0) {
         char text[160];
         if(trailer_) std::snprintf(text,sizeof text,"goal in collision (%.2f m deep at the least, hitch %.0f deg; every hitch within %.0f deg blocked)",
@@ -474,10 +514,10 @@ YardPlan YardPlanner::plan(const YardStart& start,bool replan,std::uint64_t plan
     out.ms=r.ms;out.expansions=r.expansions;out.cl_tries=r.cl_tries;
     if(!r.ok) {
         out.why=r.why;
-        if(trailer_ && std::abs(s0.hitch)>p_.reverse_hitch_limit_rad) {
+        if(trailer_ && s0.max_articulation(m_)>p_.reverse_hitch_limit_rad) {
             char text[160];
             std::snprintf(text,sizeof text," (hitch angle %.0f deg, over the %.0f deg reverse limit: forward moves only from here)",
-                          std::abs(s0.hitch)*180/std::numbers::pi,p_.reverse_hitch_limit_rad*180/std::numbers::pi);
+                          s0.max_articulation(m_)*180/std::numbers::pi,p_.reverse_hitch_limit_rad*180/std::numbers::pi);
             out.why+=text;
         }
         return out;
@@ -519,7 +559,12 @@ double YardPlanner::penetration(const control::RigState& s,const control::RigMod
     scan(base.x,base.y,base.yaw,m.front_m,m.rear_m,m.half_width_m);
     if(w.low) worst=std::max(worst,yard_box_overlap({base.x,base.y,base.yaw,m.front_m,m.rear_m,m.half_width_m},*w.low));
     if(w.nose) worst=std::max(worst,yard_box_overlap({base.x,base.y,base.yaw,m.front_m,-m.cab_back_m,m.half_width_m},*w.nose));
-    if(trailer) {const auto k=control::kingpin_pose(s,m);scan(k.x,k.y,k.yaw,m.trailer_front_m,m.trailer_rear_m,m.trailer_half_width_m);}
+    if(trailer) control::visit_trailers(s,m,[&](std::size_t,const control::RigPose& k,const control::TrailerLink& link) {
+        scan(k.x,k.y,k.yaw,link.front_m,link.rear_m,link.half_width_m);
+        const auto& box=link.chassis;
+        if(box.half_width_m>0) scan(k.x,k.y,k.yaw,box.front_m,box.rear_m,box.half_width_m);
+        return true;
+    });
     return worst;
 }
 
@@ -541,6 +586,7 @@ control::Trajectory YardPlanner::to_trajectory(const std::vector<yard_detail::Se
             control::TrajectoryPoint p;
             p.s_m=s;p.x_m=b.x;p.y_m=b.y;p.yaw_rad=control::wrap_angle(b.yaw);
             p.hitch_rad=trailer_?control::wrap_angle(q.s.hitch):control::kTrajectoryNaN;
+            if(trailer_) p.following_hitches=q.s.following_hitches;
             p.steer_wheel_rad=q.front;p.curvature_per_m=m_.base_curvature(m_.curvature(q.front));
             p.direction=q.dir>0?1:-1;
             t.points.push_back(p);

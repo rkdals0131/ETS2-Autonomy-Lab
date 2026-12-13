@@ -177,6 +177,8 @@ struct ManeuverInput {
     double driver_stick=0,driver_throttle=0,driver_brake=0;
     // The game's coupling values (JobTarget, core 0.71.0; S48, the header); coupling_read false: unread.
     bool coupling_read=false;std::uint32_t coupling_state=0xFFFFFFFFu;bool attach_disabled=false,detach_disabled=false;
+    FollowingHitches following_hitches{};
+    std::optional<RigPose> park_point;
 };
 
 // What the session (or another node) needs to know; to_json / from_json carry it over a string topic.

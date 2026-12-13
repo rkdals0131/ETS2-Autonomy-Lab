@@ -25,6 +25,7 @@
 #include <ets2_msgs/msg/trailer_state.hpp>
 #include <ets2_msgs/msg/trajectory.hpp>
 #include <ets2_msgs/msg/vehicle_configuration.hpp>
+#include "control/rig_configuration.hpp"
 #include <ets2_msgs/msg/assist_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/actuation_state.hpp>
@@ -337,6 +338,8 @@ int GtDrive::run() {
                     else std::cout<<"Yard: trailer 0's kingpin not given; a box trailer's is assumed"<<std::endl;
                 }
                 trailer_hook=hook;
+                live.trailer_extension_m=control::configured_rig({},*m).trailer_rear_behind_base_m()-control::RigModel{}.trailer_rear_behind_base_m();
+                yard_vehicle_config=std::move(m);
             });
         yard_path_pub=drive_io::advertise<ets2_msgs::msg::Trajectory>(*node,"/ets2/planning/yard_path",rclcpp::QoS(1).reliable().transient_local());
         yard_status_pub=drive_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/yard_status",rclcpp::QoS(1).reliable().transient_local());

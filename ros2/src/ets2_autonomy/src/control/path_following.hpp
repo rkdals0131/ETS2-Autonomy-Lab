@@ -56,9 +56,9 @@ struct LanePath {
         for(const auto& r:roads) {if(r.s>s) break;out=r;}
         return out;
     }
-    // Ego search span past progress. The ego moves <1 m per 20 ms cycle; a
-    // nearest point at the span end or off the lane falls back to the full scan.
+    // Ego search span past progress. A lateral lane change does not invalidate longitudinal progress.
     static constexpr double track_window_m=100;
+    static constexpr double adjacent_reach=1.6; // lane widths, as in LaneChangeRequest
     // A newer revision continues this path from the point at the same provider arc length.
     static constexpr double splice_tolerance_m=.01;
     explicit LanePath(const std::string& file):LanePath(read(file),Data{}) {}
@@ -80,8 +80,11 @@ public:
         if(!std::isfinite(width) || width<=0) throw std::runtime_error("Invalid lane width");
         load(xy);
     }
-    Projection project(double x,double y,double from=0,double to=std::numeric_limits<double>::infinity()) const {
+    Projection project(double x,double y,double from=0,double to=std::numeric_limits<double>::infinity(),double yaw=NAN) const {
         Projection best{0,std::numeric_limits<double>::infinity(),0,0};
+        Projection aligned=best;
+        const bool directed=std::isfinite(yaw);
+        const double c=directed?std::cos(yaw):0,s=directed?std::sin(yaw):0;
         // First segment whose end is at or past from, as the full scan's b.s<from skip.
         const auto first=std::lower_bound(points.begin(),points.end(),from,[](const Point& p,double s){return p.s<s;});
         for(size_t i=first==points.begin()?0:size_t(first-points.begin())-1;i+1<points.size() && points[i].s<=to;++i) {
@@ -94,13 +97,26 @@ public:
                 // so points beyond either end are not reported as on-lane.
                 best={a.s+t*length,distance,i,std::copysign(distance,dx*(y-a.y)-dy*(x-a.x))};
             }
+            // On acquisition a crossing segment can be closer in XY than even the lane we are entering.
+            // Prefer a nearby segment running along the truck over one running across or against it.
+            if(directed && distance<aligned.d && dx*c+dy*s>std::abs(dx*s-dy*c))
+                aligned={a.s+t*length,distance,i,std::copysign(distance,dx*(y-a.y)-dy*(x-a.x))};
         }
-        return best;
+        return aligned.d<=adjacent_reach*width?aligned:best;
+    }
+    // The previous station is local to this file. Stay on that stretch even when the target lane is
+    // over a lane width away. Reacquire on a file trim or a displacement beyond the search window.
+    Projection ego_projection(double x,double y,double last_s,double back_m,double yaw=NAN) const {
+        if(last_s>=0 && last_s<=points.back().s) {
+            const auto last=at(last_s);
+            if(std::hypot(x-last.x,y-last.y)<track_window_m)
+                return project(x,y,std::max(0.0,last_s-back_m),last_s+track_window_m);
+        }
+        return project(x,y,0,INFINITY,yaw);
     }
     // Ego projection: monotonic progress, searched in a window ahead of it.
-    Projection track(double x,double y) {
-        auto p=project(x,y,progress,tracked?progress+track_window_m:std::numeric_limits<double>::infinity());
-        if(tracked && (p.d>width || p.s>=progress+track_window_m)) p=project(x,y,progress);
+    Projection track(double x,double y,double yaw=NAN) {
+        const auto p=ego_projection(x,y,tracked?progress:NAN,0,yaw);
         tracked=true;progress=std::max(progress,p.s);
         return p;
     }
@@ -187,7 +203,7 @@ public:
     }
     struct Target {double curvature,remaining,error;};
     Target follow(double x,double y,double yaw,double lookahead) {
-        const auto p=track(x,y);
+        const auto p=track(x,y,yaw);
         return {pursuit(x,y,yaw,lookahead),remaining(),p.d};
     }
     // Appends points after the end. Existing points, their s and headings, progress and

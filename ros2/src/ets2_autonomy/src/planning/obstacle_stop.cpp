@@ -60,7 +60,13 @@ ObstacleStopDecision obstacle_stop(const World& w,const ObstacleStopSettings& s,
         const bool there=ahead && at<=out.far_s+s.still_m;
         if(there) {
             out.seen=t;out.clear_since=NAN;
-            if(at<out.obstacle_s) {out.obstacle_s=at;place(at);}
+            if(at<out.obstacle_s) {
+                // A nearer return takes effect immediately. Beyond the same spatial
+                // span used to associate candidate returns, it is a different stop.
+                // Don't let the old, distant return hold or release the closer one.
+                if(out.far_s-at>s.still_m) out.far_s=at;
+                out.obstacle_s=at;place(at);
+            }
         } else if(!lidar) out.clear_since=NAN;
         else if(std::isnan(out.clear_since)) out.clear_since=t;
         if(w.driver_throttle) {const double farthest=out.far_s;end("the driver's throttle");release(farthest);}

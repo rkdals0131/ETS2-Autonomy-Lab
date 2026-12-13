@@ -39,6 +39,12 @@ YardPlanResult run_yard_plan(const YardPlanRequest& r) {
             if(!planner) {
                 auto ws=r.world;ws.clear_target=c.clear_target;
                 auto world=std::make_shared<YardWorld>(build_yard_world(grid,*r.map,c.world_target,couple,r.model.trailer_rear_m,ws,r.extras));
+                const auto& chassis=r.model.trailer_chassis;
+                if(couple && chassis.half_width_m>0) {
+                    world->nose=YardBox{c.goal.x_m,c.goal.y_m,c.goal.yaw_rad,
+                                        std::max(r.model.trailer_front_m,chassis.front_m),std::max(r.model.trailer_rear_m,chassis.rear_m),
+                                        std::max(r.model.trailer_half_width_m,chassis.half_width_m)};
+                }
                 auto fresh=std::make_shared<YardPlanner>(r.model,r.planner);
                 fresh->prepare(world,c.goal);
                 guides_ms=fresh->prepare_ms();
@@ -427,12 +433,13 @@ void YardSession::at_marker(const YardSessionInput& in,YardSessionOutput& out) {
 }
 
 bool YardSession::near_start(const YardStart& a,const YardStart& b) const {
+    const control::RigState first{0,0,0,a.hitch_rad,a.following_hitches},second{0,0,0,b.hitch_rad,b.following_hitches};
     return std::hypot(a.x_m-b.x_m,a.y_m-b.y_m)<=s_.preplan_reuse_m && angle_diff(a.yaw_rad,b.yaw_rad)<=s_.preplan_reuse_rad &&
-           angle_diff(a.hitch_rad,b.hitch_rad)<=s_.preplan_reuse_hitch_rad;
+           std::abs(control::max_articulation_error(first,second,m_))<=s_.preplan_reuse_hitch_rad;
 }
 
 void YardSession::maybe_preplan(const YardSessionInput& in,YardSessionOutput& out) {
-    if(!s_.preplan || task_!=YardTask::Park || !yard_ || preplan_id_!=0 || !coupled(in)) return;
+    if(!s_.preplan || task_!=YardTask::Park || !yard_ || preplan_id_!=0 || !coupled(in) || !in.chain_ready) return;
     const bool before_choice=state_==YardSessionState::WaitChoice || state_==YardSessionState::AtMarker ||
                              (state_==YardSessionState::Executing && plan_kind_==YardPlanKind::Marker);
     if(!before_choice || in.job.selected!=kYardSelectedNone) {preplan_queue_.clear();return;}
@@ -461,12 +468,8 @@ void YardSession::next_preplan(const YardSessionInput& in,YardSessionOutput& out
     r.start=from;
     traffic_boxes(in,r.extras);
     r.extras.cells=in.lidar_cells;r.extras.cell_m=in.lidar_cell_m;
-    {   // the rig at the start (rig_keep_free at that pose)
-        const auto st=control::state_from_base(from.x_m,from.y_m,from.yaw_rad,from.hitch_rad,m_);
-        r.extras.keep_free.push_back({from.x_m,from.y_m,from.yaw_rad,m_.front_m,m_.rear_m,m_.half_width_m});
-        const auto k=control::kingpin_pose(st,m_);
-        r.extras.keep_free.push_back({k.x,k.y,k.yaw,m_.trailer_front_m,m_.trailer_rear_m,m_.trailer_half_width_m});
-    }
+    const auto st=control::state_from_base(from.x_m,from.y_m,from.yaw_rad,from.hitch_rad,m_,from.following_hitches);
+    rig_keep_free(st,true,r.extras);
     YardPlanCandidate c;
     if(!spot_candidate(in,sel,c,false)) return;
     r.candidates.push_back(c);
@@ -487,12 +490,15 @@ void YardSession::store_preplan(YardPlanResult r) {
     preplan_sel_=kYardSelectedNone;
 }
 
-void YardSession::rig_keep_free(const YardSessionInput& in,bool trailer,YardWorldExtras& x) const {
-    x.keep_free.push_back({in.x_m,in.y_m,in.yaw_rad,m_.front_m,m_.rear_m,m_.half_width_m});
-    if(trailer) {
-        const auto k=control::kingpin_pose(rig_state(in),m_);
-        x.keep_free.push_back({k.x,k.y,k.yaw,m_.trailer_front_m,m_.trailer_rear_m,m_.trailer_half_width_m});
-    }
+void YardSession::rig_keep_free(const control::RigState& st,bool trailer,YardWorldExtras& x) const {
+    const auto base=control::base_pose(st,m_);
+    x.keep_free.push_back({base.x,base.y,base.yaw,m_.front_m,m_.rear_m,m_.half_width_m});
+    if(trailer) control::visit_trailers(st,m_,[&](std::size_t,const control::RigPose& k,const control::TrailerLink& link) {
+        x.keep_free.push_back({k.x,k.y,k.yaw,link.front_m,link.rear_m,link.half_width_m});
+        const auto& box=link.chassis;
+        if(box.half_width_m>0) x.keep_free.push_back({k.x,k.y,k.yaw,box.front_m,box.rear_m,box.half_width_m});
+        return true;
+    });
 }
 
 std::array<double,3> YardSession::kingpin(const YardSessionInput& in) const {
@@ -504,7 +510,9 @@ std::array<double,3> YardSession::kingpin(const YardSessionInput& in) const {
 std::optional<YardBox> YardSession::couple_box(const YardSessionInput& in) const {
     const auto k=kingpin(in);
     if(!std::isfinite(k[0]) || !std::isfinite(k[1]) || !std::isfinite(k[2])) return std::nullopt;
-    return YardBox{k[0],k[1],k[2],m_.trailer_front_m+s_.couple_keep_free_ahead_m,m_.trailer_rear_m,m_.trailer_half_width_m+s_.couple_keep_free_side_m};
+    const auto& chassis=m_.trailer_chassis;
+    return YardBox{k[0],k[1],k[2],std::max(m_.trailer_front_m,chassis.front_m)+s_.couple_keep_free_ahead_m,
+                   std::max(m_.trailer_rear_m,chassis.rear_m),std::max(m_.trailer_half_width_m,chassis.half_width_m)+s_.couple_keep_free_side_m};
 }
 
 std::optional<YardBox> YardSession::just_coupled(const YardSessionInput& in) {
@@ -538,12 +546,17 @@ void YardSession::request(const YardSessionInput& in,YardSessionOutput& out,Yard
     r.grid=s_.grid;r.world=s_.world;r.world.job_trailers_on_load_spots=s_.assume_load_trailers;r.planner=s_.planner;
     if(kind==YardPlanKind::Marker) {r.planner.time_limit_s=std::min(r.planner.time_limit_s,s_.marker_time_limit_s);r.planner.fine_time_s=std::min(r.planner.fine_time_s,r.planner.time_limit_s);}
     const bool trailer=kind==YardPlanKind::FreePark?coupled(in):kind!=YardPlanKind::Couple;
-    r.start={in.x_m,in.y_m,in.yaw_rad,trailer?(std::isfinite(in.hitch_rad)?in.hitch_rad:0.0):0.0,in.steer_applied*m_.front_per_unit};
+    if(trailer && !in.chain_ready) {
+        if(replan) out.trajectory=control::Trajectory{};
+        enter(kind==YardPlanKind::Marker?YardSessionState::WaitChoice:YardSessionState::Failed,"waiting for the connected trailers' geometry and poses");
+        return;
+    }
+    r.start=start_of(in);
+    if(!trailer) {r.start.hitch_rad=0;r.start.following_hitches={};}
     if(trailer && !std::isfinite(in.hitch_rad)) log_.push_back("Yard: no hitch angle; planning from a straight rig");
     traffic_boxes(in,r.extras);
     r.extras.cells=in.lidar_cells;r.extras.cell_m=in.lidar_cell_m;
-    if(trailer) rig_keep_free(in,true,r.extras);
-    else r.extras.keep_free.push_back({in.x_m,in.y_m,in.yaw_rad,m_.front_m,m_.rear_m,m_.half_width_m});
+    rig_keep_free(rig_state(in),trailer,r.extras);
     std::optional<YardPlanResult> ready;bool wait_preplan=false;
     if(!replan) {
         r.candidates.clear();
@@ -657,7 +670,7 @@ std::string YardSession::park_candidate(const YardSessionInput& in,YardPlanReque
 
 std::string YardSession::exit_candidates(const YardSessionInput& in,YardPlanRequest& r) {
     using namespace yard_session_detail;
-    const double back=m_.fifth_wheel_behind_base_m()+m_.park_ref_behind_kingpin_m;
+    const double back=m_.park_ref_behind_base_m();
     const auto add=[&](double bx,double by,double yaw,const std::string& label,const std::string& lane,bool on_route,double width) {
         YardPlanCandidate c;
         const double ux=std::cos(yaw),uy=std::sin(yaw);
@@ -761,7 +774,8 @@ std::optional<std::array<double,2>> YardSession::free_spot_error(const YardSessi
     if(!free_spot_) return std::nullopt;
     const auto& sp=*free_spot_;
     if(coupled(in)) {
-        const auto p=control::park_point_pose(rig_state(in),m_);
+        if(!in.chain_ready) return std::nullopt;
+        const auto p=in.park_point?*in.park_point:control::park_point_pose(rig_state(in),m_);
         double yaw=control::wrap_angle(p.yaw-sp.yaw);
         for(const double y:in.trailer_yaws) if(std::isfinite(y) && std::abs(control::wrap_angle(y-sp.yaw))>std::abs(yaw)) yaw=control::wrap_angle(y-sp.yaw);
         return std::array<double,2>{std::hypot(p.x-sp.x,p.y-sp.y),yaw};
@@ -787,7 +801,7 @@ std::string YardSession::marker_candidates(const YardSessionInput& in,YardPlanRe
         if(angle_diff(road,toward)>std::numbers::pi/2) road+=std::numbers::pi;
         yaws.push_back({road,"along the yard road"});
     }
-    const double mid=(m_.front_m-m_.rear_m)/2,back=m_.fifth_wheel_behind_base_m()+m_.park_ref_behind_kingpin_m;
+    const double mid=(m_.front_m-m_.rear_m)/2,back=m_.park_ref_behind_base_m();
     for(std::size_t k=0;k<yaws.size();++k) {
         const double yaw=control::wrap_angle(yaws[k].first);
         bool same=false;
@@ -810,6 +824,10 @@ void YardSession::take_result(const YardPlanResult& r,const YardSessionInput& in
     if(r.plan_id!=pending_id_ || pending_id_==0) {log_.push_back("Yard: plan "+std::to_string(r.plan_id)+" ignored (not the pending one)");return;}
     pending_id_=0;
     const bool replan=state_==YardSessionState::Replanning;
+    if(m_!=last_request_.model || (plan_kind_!=YardPlanKind::Couple && coupled(in) && !in.chain_ready)) {
+        request(in,out,plan_kind_,replan);
+        return;
+    }
     plan_info_["ok"]=r.ok;plan_info_["ms"]=r.ms;plan_info_["why"]=r.why;plan_info_["label"]=r.label;plan_info_["notes"]=r.notes;
     plan_info_["stage"]=r.plan.stage;plan_info_["cusps"]=r.plan.cusps;plan_info_["length_m"]=r.plan.length_m;plan_info_["search_ms"]=r.plan.ms;
     if(!r.ok) {
@@ -846,7 +864,7 @@ void YardSession::take_result(const YardPlanResult& r,const YardSessionInput& in
     // The marker drive: pre-plan the spots from where it ends (its last point) while it drives.
     if(plan_kind_==YardPlanKind::Marker && s_.preplan && !traj.points.empty()) {
         const auto& e=traj.points.back();
-        queue_preplans(in,{e.x_m,e.y_m,e.yaw_rad,std::isfinite(e.hitch_rad)?e.hitch_rad:0.0,std::isfinite(e.steer_wheel_rad)?e.steer_wheel_rad:0.0},"from the marker drive's end, while it drives");
+        queue_preplans(in,{e.x_m,e.y_m,e.yaw_rad,std::isfinite(e.hitch_rad)?e.hitch_rad:0.0,std::isfinite(e.steer_wheel_rad)?e.steer_wheel_rad:0.0,e.following_hitches},"from the marker drive's end, while it drives");
     }
     out.trajectory=std::move(traj);
     enter(YardSessionState::Executing,std::string("driving the ")+to_string(plan_kind_)+" plan "+std::to_string(r.plan_id)+" ("+r.label+")");
@@ -987,8 +1005,8 @@ std::optional<std::array<double,2>> YardSession::spot_error(const YardSessionInp
     const auto& sp=in.job.spots[sel];
     double px=in.job.park_ref_x,py=in.job.park_ref_y,pyaw=in.job.park_ref_yaw;
     if(!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pyaw)) {
-        if(!coupled(in)) return std::nullopt;
-        const auto p=control::park_point_pose(rig_state(in),m_);
+        if(!coupled(in) || !in.chain_ready) return std::nullopt;
+        const auto p=in.park_point?*in.park_point:control::park_point_pose(rig_state(in),m_);
         px=p.x;py=p.y;pyaw=p.yaw;
     }
     double yaw=control::wrap_angle(pyaw-sp.yaw);

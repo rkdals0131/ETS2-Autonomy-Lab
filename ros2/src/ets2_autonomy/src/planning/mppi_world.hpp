@@ -78,6 +78,7 @@ struct LaneInfo {double width_m=3.5;bool on_route=false,junction=false;};
 
 struct Lanes {
     std::vector<std::vector<Pt>> chunks;        // the lanes with two points or more, as given
+    std::vector<LaneInfo> chunk_info;
     std::vector<std::vector<int>> succ;         // per chunk: chunks starting at its end, straightest first
     std::vector<int> dense_lane;                // the lanes with two distinct points or more
     std::vector<int> dense_chunk;               // and each one's chunk
@@ -116,11 +117,12 @@ inline void densify(const std::vector<Pt>& line,double step,std::vector<Pt>& xy,
     }
 }
 
-inline Lanes build_lanes(const std::vector<std::vector<Pt>>& lanes,const Params& p) {
+inline Lanes build_lanes(const std::vector<std::vector<Pt>>& lanes,const Params& p,const std::vector<LaneInfo>& info={}) {
     Lanes out;
     for(std::size_t i=0;i<lanes.size();++i) {
         if(lanes[i].size()<2) continue;
         out.chunks.push_back(lanes[i]);
+        out.chunk_info.push_back(info.empty()?LaneInfo{p.lane_width_default_m}:info[i]);
         const auto line=polyline(lanes[i]);
         if(line.size()<2) {out.chunk_dense.push_back(-1);continue;}
         out.chunk_dense.push_back(int(out.dense_lane.size()));
@@ -174,14 +176,15 @@ inline PathStations path_stations(const std::vector<Pt>& route,double behind_m,d
         cum[i+1]=cum[i]+std::hypot(seg[i][0],seg[i][1]);
         cum_p[i+1]=cum_p[i]+std::sqrt(l2[i]);
     }
-    // The origin's projection on the nearest segment, the end segments extended.
+    // Choose the nearest finite segment. Extend a terminal tangent only after selecting it.
     std::size_t best=0;
     double best_d=kInf,best_u=0;
     for(std::size_t i=0;i<m;++i) {
         const double r0=0.0-line[i][0],r1=0.0-line[i][1];
         double u=(r0*seg[i][0]+r1*seg[i][1])/l2[i];
+        const double v=std::clamp(u,0.0,1.0);
+        const double d=std::hypot(0.0-(line[i][0]+v*seg[i][0]),0.0-(line[i][1]+v*seg[i][1]));
         u=std::min(std::max(u,i==0?-kInf:0.0),i==m-1?kInf:1.0);
-        const double d=std::hypot(0.0-(line[i][0]+u*seg[i][0]),0.0-(line[i][1]+u*seg[i][1]));
         if(d<best_d) {best_d=d;best=i;best_u=u;}
     }
     const double s0=cum_p[best]+best_u*std::sqrt(l2[best]);
@@ -269,36 +272,42 @@ inline Match match(const std::vector<std::vector<Pt>>& chunks,double x,double y,
     return kept.chunk>=0?kept:best;
 }
 
-// An object no lane takes its way (match): when the lane segment nearest it runs the other way, a Match on
-// that chunk reversed (chunk index kept, index and offset in the reversed chunk), else none.
-inline Match match_reversed(const std::vector<std::vector<Pt>>& chunks,double x,double y,double yaw,const Params& p) {
+// Use a nearby road's curvature as a proxy for an unmapped opposing lane. Junction curves are directional.
+inline Match match_reversed(const Lanes& lanes,double x,double y,double yaw,const Params& p) {
     Match best;
     double best_d=kInf,best_cos=0;
-    for(std::size_t c=0;c<chunks.size();++c) {
-        const auto& k=chunks[c];
+    bool past=false;
+    for(std::size_t c=0;c<lanes.chunks.size();++c) {
+        const auto& k=lanes.chunks[c];
         for(std::size_t i=0;i+1<k.size();++i) {
             const double a0=k[i][0],a1=k[i][1],b0=k[i+1][0]-a0,b1=k[i+1][1]-a1;
             const double seg=b0*b0+b1*b1;
             if(!(seg>1e-9)) continue;
-            const double u=std::clamp(((x-a0)*b0+(y-a1)*b1)/seg,0.0,1.0);
+            const double t=((x-a0)*b0+(y-a1)*b1)/seg;
+            const double u=std::clamp(t,0.0,1.0);
             const double d=std::hypot(a0+u*b0-x,a1+u*b1-y);
             if(d<best_d) {
                 best_d=d;best_cos=std::cos(std::atan2(b1,b0)-yaw);
+                past=(i==0 && -t*std::sqrt(seg)>p.lane_join_m) || (i+2==k.size() && (t-1)*std::sqrt(seg)>p.lane_join_m);
                 best.chunk=int(c);best.index=int(k.size()-2-i);
                 best.q={a0+u*b0,a1+u*b1};
                 best.lat=-(b0*(y-a1)-b1*(x-a0))/std::sqrt(seg);
             }
         }
     }
-    if(best.chunk<0 || best_cos>-p.lane_heading_cos) return {};
+    if(best.chunk<0 || past || best_cos>-p.lane_heading_cos) return {};
+    const auto& info=lanes.chunk_info[std::size_t(best.chunk)];
+    if(info.junction || best_d>1.5*info.width_m) return {};
     return best;
 }
 
-// Every chunk run the other way, in the same order, with its successors.
+// The road chunks run the other way in the same order. The reversed graph has no junction successors.
 inline Lanes reversed(const Lanes& l,const Params& p) {
     auto chunks=l.chunks;
     for(auto& c:chunks) std::reverse(c.begin(),c.end());
-    return build_lanes(chunks,p);
+    auto out=build_lanes(chunks,p,l.chunk_info);
+    for(auto& next:out.succ) std::erase_if(next,[&](int j) {return l.chunk_info[std::size_t(j)].junction;});
+    return out;
 }
 
 inline double path_length(const std::vector<Pt>& pts,std::size_t from) {
@@ -401,7 +410,7 @@ inline Hypotheses predict_objects(const Lanes& l,const std::vector<Object>& obje
         out.match_chunk.push_back(start.chunk);
         out.match_q.push_back(start.q);
         if(start.chunk<0 && !l.chunks.empty()) {
-            start=match_reversed(l.chunks,r.x,r.y,r.yaw,p);
+            start=match_reversed(l,r.x,r.y,r.yaw,p);
             if(start.chunk>=0) {
                 if(!back) back=reversed(l,p);
                 on=&*back;

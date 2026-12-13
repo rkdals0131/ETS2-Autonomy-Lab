@@ -94,7 +94,10 @@ struct YardGoal {
 };
 
 // base_link pose, measured hitch angle (ignored when coupling) and the applied front angle.
-struct YardStart {double x_m=0,y_m=0,yaw_rad=0,hitch_rad=0,front_rad=0;};
+struct YardStart {
+    double x_m=0,y_m=0,yaw_rad=0,hitch_rad=0,front_rad=0;
+    control::FollowingHitches following_hitches{};
+};
 
 // The rig straight along the entrance's inward direction, the front bumper front_inside_m inside the
 // outline (assumption A3 of the study).
@@ -162,9 +165,16 @@ inline Circles cover(double from,double to,double half,int n) {
     return c;
 }
 struct Bodies {
-    Circles tractor,trailer;
-    explicit Bodies(const control::RigModel& m)
-        :tractor(cover(-m.rear_m,m.front_m,m.half_width_m,6)),trailer(cover(-m.trailer_rear_m,m.trailer_front_m,m.trailer_half_width_m,12)) {}
+    Circles tractor;
+    std::vector<std::pair<Circles,Circles>> trailers;
+    explicit Bodies(const control::RigModel& m):tractor(cover(-m.rear_m,m.front_m,m.half_width_m,6)) {
+        for(std::size_t i=0;i<m.trailer_count();++i) {
+            const auto link=m.trailer_link(i);
+            const auto& chassis=link.chassis;
+            trailers.emplace_back(cover(-link.rear_m,link.front_m,link.half_width_m,12),
+                                  chassis.half_width_m>0?cover(-chassis.rear_m,chassis.front_m,chassis.half_width_m,12):Circles{});
+        }
+    }
 };
 
 // Exact test of a body rectangle: points every `spacing` m on its outline, and rows `spacing` apart inside
@@ -207,13 +217,22 @@ inline bool collision_free(const control::RigState& s,const control::RigModel& m
     if(!ok && !rect_clear(w.grid,base.x,base.y,base.yaw,m.front_m,m.rear_m,m.half_width_m,margin,.25)) return false;
     if(w.low && yard_box_overlap({base.x,base.y,base.yaw,m.front_m,m.rear_m,m.half_width_m},*w.low)>-margin) return false;
     if(w.nose && yard_box_overlap({base.x,base.y,base.yaw,m.front_m,-m.cab_back_m,m.half_width_m},*w.nose)>-margin) return false;
+    ok=true;
     if(trailer) {
-        const auto k=control::kingpin_pose(s,m);const double c2=std::cos(k.yaw),s2=std::sin(k.yaw);
-        ok=true;
-        for(const double o:b.trailer.off) if(w.grid.clearance(k.x+o*c2,k.y+o*s2)<b.trailer.r+margin) {ok=false;break;}
-        if(!ok && !rect_clear(w.grid,k.x,k.y,k.yaw,m.trailer_front_m,m.trailer_rear_m,m.trailer_half_width_m,margin,.25)) return false;
+        control::visit_trailers(s,m,[&](std::size_t i,const control::RigPose& k,const control::TrailerLink& link) {
+            const double c2=std::cos(k.yaw),s2=std::sin(k.yaw);
+            const auto clear=[&](const Circles& circles,double front,double rear,double half) {
+                return std::all_of(circles.off.begin(),circles.off.end(),[&](double o) {
+                    return w.grid.clearance(k.x+o*c2,k.y+o*s2)>=circles.r+margin;
+                }) || rect_clear(w.grid,k.x,k.y,k.yaw,front,rear,half,margin,.25);
+            };
+            const auto& [body,chassis]=b.trailers[i];
+            ok=clear(body,link.front_m,link.rear_m,link.half_width_m) &&
+               clear(chassis,link.chassis.front_m,link.chassis.rear_m,link.chassis.half_width_m);
+            return ok;
+        });
     }
-    return true;
+    return ok;
 }
 
 // 2D shortest distance from the goal reference point over cells with clearance >= min_clear.
@@ -254,7 +273,7 @@ bool dubins(const control::RigPose& a,const control::RigPose& b,double R,double 
 
 struct PathPoint {control::RigState s;double front=0;int dir=0;};
 using Segment=std::vector<PathPoint>;
-struct RefPoint {double x,y,th,hitch,front;};
+struct RefPoint {double x,y,th,front;control::RigState articulation;};
 // The goal of the lead body: the trailer's no-slip point (parking) or P (coupling), and its yaw.
 struct LeadGoal {bool trailer=true;double x=0,y=0,th=0;};
 
@@ -267,20 +286,16 @@ struct Waypoint {double x=0,y=0,th=0,radius=3,yaw_tol=.44,hitch_tol=.17,back=35;
 class Search {
 public:
     Search(const control::RigModel& m,const YardPlannerSettings& p,const YardWorld& w,bool trailer,const control::RigGains& g,
-           const std::vector<std::pair<double,double>>& steady,const Bodies& bodies)
+           const std::vector<std::pair<control::RigState,double>>& steady,const Bodies& bodies)
         :m_(m),p_(p),w_(w),trailer_(trailer),g_(g),steady_(steady),body_(bodies) {}
 
     control::RigPose lead(const control::RigState& s) const {return trailer_?control::trailer_axle_pose(s,m_):control::RigPose{s.x,s.y,s.yaw};}
 
-    std::pair<double,double> steady(double k) const;
+    std::pair<control::RigState,double> steady(double k) const;
 
-    // Reverse path of the lead body to the goal: a Dubins path of radius R for the body turned around,
-    // ending `pre` m before the goal on its axis, then straight; feed-forward from the steady turn of the
-    // smoothed curvature.
-    bool reverse_ref(const control::RigPose& from,const LeadGoal& goal,double R,double pre,std::vector<RefPoint>& ref,double max_len) const;
+    bool entry_ref(const control::RigPose& from,const LeadGoal& goal,double R,double pre,std::vector<RefPoint>& ref,double max_len,int d,bool tail_reference) const;
 
-    // The path follower on the planning model, reversing along a lead-body reference until the body passes the goal.
-    bool follow(control::RigState s,double front,const std::vector<RefPoint>& ref,const LeadGoal& goal,Segment& out,bool cusp) const;
+    bool follow(control::RigState s,double front,const std::vector<RefPoint>& ref,const LeadGoal& goal,Segment& out,bool cusp,int d) const;
 
     // The path follower on the planning model along the straight line through the goal.
     bool line(control::RigState s,double front,int d,const LeadGoal& goal,Segment& out,bool cusp) const;
@@ -294,7 +309,7 @@ public:
     double margin=.15;
 private:
     const control::RigModel& m_;const YardPlannerSettings& p_;const YardWorld& w_;bool trailer_;const control::RigGains& g_;
-    const std::vector<std::pair<double,double>>& steady_;const Bodies& body_;
+    const std::vector<std::pair<control::RigState,double>>& steady_;const Bodies& body_;
 };
 
 } // namespace yard_detail
@@ -303,7 +318,7 @@ class YardPlanner {
 public:
     explicit YardPlanner(const control::RigModel& model,const YardPlannerSettings& settings={})
         :m_(model),p_(settings),gains_(control::rig_gains(model,settings.gains)),body_(model) {
-        for(int i=0;i<=400;++i) steady_.push_back(control::steady_turn((i-200)*.001,m_));
+        for(int i=0;i<=400;++i) steady_.push_back(control::steady_chain((i-200)*.001,m_));
     }
 
     // Once per world and goal: the guides (the study's yards: 0.3-2.5 s).
@@ -331,7 +346,7 @@ private:
     control::Trajectory to_trajectory(const std::vector<yard_detail::Segment>& segs,std::uint64_t plan_id) const;
 
     control::RigModel m_;YardPlannerSettings p_;control::RigGains gains_;yard_detail::Bodies body_;
-    std::vector<std::pair<double,double>> steady_;
+    std::vector<std::pair<control::RigState,double>> steady_;
     std::shared_ptr<const YardWorld> world_;YardGoal goal_;bool trailer_=true;yard_detail::LeadGoal lead_;
     yard_detail::Guide2d guide2d_;yard_detail::GuidePose guide_pose_;double prepare_ms_=0,goal_depth_=0,goal_hitch_=0;
 };

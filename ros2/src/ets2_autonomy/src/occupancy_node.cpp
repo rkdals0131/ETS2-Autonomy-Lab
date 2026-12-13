@@ -7,7 +7,8 @@
 //   does not see the ground;
 // - /ets2/perception/occupancy_near (OccupancyGrid, world-aligned, built only while it has subscribers):
 //   the same values in the near window (perception/occupancy.hpp Params::near_*), in the cells of the
-//   zone detour's local map (perception/local_map.hpp), -1 outside that window;
+//   zone detour's local map (perception/local_map.hpp), -1 outside that window. Value 1 reports
+//   that later LiDAR rays cleared the previous obstacle voxels in that cell;
 // - /ets2/perception/obstacles (MarkerArray, Foxglove; built only while it has subscribers):
 //   unexplained obstacle points red, overhead
 //   orange, explained grey, the rig's swept body blue, and a bar across the lane at the first
@@ -22,10 +23,14 @@
 // The LiDAR renders only while its topics have subscribers and the relay's lidar_enabled is
 // on, so without LiDAR this node publishes NaN and costs nothing in the game.
 #include "control/node_spin.hpp"
+#include "control/mppi_drive.hpp"
 #include "control/path_following.hpp"
+#include "control/rig_configuration.hpp"
+#include "control/traj_reference.hpp"
 #include "perception/barrier_arm.hpp"
 #include "perception/lidar_input.hpp"
 #include "perception/local_map.hpp"
+#include "perception/near_visibility.hpp"
 #include "perception/occupancy.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ets2_msgs/msg/assist_state.hpp>
@@ -35,6 +40,7 @@
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/float32.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <tf2/LinearMath/Matrix3x3.h>
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2_ros/buffer.h>
@@ -82,6 +88,7 @@ int main(int argc,char** argv) {
         StopSignal stop(argc,argv);
         auto node=std::make_shared<rclcpp::Node>("ets2_occupancy");
         const auto path_file=node->declare_parameter<std::string>("path_file","");
+        const bool replay_shadow=node->declare_parameter("use_shadow_trajectory",false);
         // /ets2/lidar/<name>/<lidar_input>: "range" (16UC1 at the LiDAR's rate), "range/compressed"
         // (the recordings' range images) or "points" (the full clouds).
         const auto lidar_input=node->declare_parameter<std::string>("lidar_input","range");
@@ -93,6 +100,8 @@ int main(int argc,char** argv) {
         struct Cloud {
             std::vector<perception::Point> points;Clock::time_point at;double stamp=NAN;
             std::vector<perception::SensorPoint> sensor;std::string frame;builtin_interfaces::msg::Time header_stamp;bool placed=false;
+            perception::Point origin{};
+            double traced_stamp=NAN;
         };
         std::map<std::string,Cloud> clouds;
         std::map<std::string,perception::BeamTable> beams;
@@ -108,8 +117,10 @@ int main(int argc,char** argv) {
             catch(const tf2::TransformException&) {return;}
             const auto& r=t.transform.rotation;const auto& o=t.transform.translation;
             const tf2::Matrix3x3 R(tf2::Quaternion(r.x,r.y,r.z,r.w));
+            cloud.origin={o.x,o.y,o.z};
             cloud.points.clear();cloud.points.reserve(cloud.sensor.size());
             for(const auto& q:cloud.sensor) {
+                if(!std::isfinite(q[0]) || !std::isfinite(q[1]) || !std::isfinite(q[2])) continue;
                 const tf2::Vector3 w=R*tf2::Vector3(q[0],q[1],q[2]);
                 cloud.points.push_back({w.x()+o.x,w.y()+o.y,w.z()+o.z});
             }
@@ -158,12 +169,28 @@ int main(int argc,char** argv) {
                     [&,name](sensor_msgs::msg::CompressedImage::SharedPtr m) {from_range(name,m->header,perception::range_image(*m));}));
         }
         geometry_msgs::msg::PoseStamped::SharedPtr ego,trailer;Clock::time_point ego_time{},trailer_time{},traffic_time{};
+        control::RigModel configured;
+        mppi::State forecast;
+        auto forecast_sub=node->create_subscription<std_msgs::msg::String>("/ets2/planning/mppi",rclcpp::QoS(1),
+            [&](std_msgs::msg::String::SharedPtr m) {
+                if(configured.following_trailers.empty()) return;
+                forecast.receive(nlohmann::json::parse(m->data,nullptr,false));
+            });
+        ets2_msgs::msg::TrailerState::SharedPtr trailers;Clock::time_point trailers_time{};
+        auto config_sub=node->create_subscription<ets2_msgs::msg::VehicleConfiguration>("/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){configured=control::configured_rig({},*m);});
+        auto trailers_sub=node->create_subscription<ets2_msgs::msg::TrailerState>("/ets2/vehicle/trailers",rclcpp::QoS(1),
+            [&](ets2_msgs::msg::TrailerState::SharedPtr m){trailers=std::move(m);trailers_time=Clock::now();});
         ets2_msgs::msg::TrafficState::SharedPtr traffic;
         double truck_front=control::RigModel{}.front_m;
+        perception::NearVisibility near_visibility;
         std::deque<Pose2> ego_history; // the last 2 s of ego poses, by stamp
         auto es=node->create_subscription<geometry_msgs::msg::PoseStamped>("/ets2/ground_truth/ego/pose",rclcpp::QoS(1),PoseCallback([&](geometry_msgs::msg::PoseStamped::SharedPtr m){
             const double t=seconds(m->header.stamp);
-            if(!ego_history.empty() && t<=ego_history.back().t) ego_history.clear(); // a reload or a time jump
+            if(!ego_history.empty() && t<=ego_history.back().t) {
+                if(t<ego_history.back().t) near_visibility.clear();
+                ego_history.clear();
+            }
             ego_history.push_back({t,m->pose.position.x,m->pose.position.y,yaw_of(m->pose.orientation),m->pose.position.z,up_of(m->pose.orientation)});
             while(ego_history.size()>2 && ego_history.back().t-ego_history.front().t>2) ego_history.pop_front();
             ego=std::move(m);ego_time=Clock::now();
@@ -186,16 +213,20 @@ int main(int argc,char** argv) {
         std::optional<std::filesystem::file_time_type> lane_written;
         std::cout<<"Occupancy: /ets2/lidar/*/"<<lidar_input<<" + GT -> /ets2/perception/{occupancy,occupancy_near,obstacles,blocked_m}"<<std::endl;
         double last_blocked=NAN;
+        const auto started=Clock::now();
         auto timer=node->create_wall_timer(100ms,[&] {
             const auto now=Clock::now();
             std_msgs::msg::Float32 blocked;blocked.data=NAN;
             std::vector<perception::Point> points;
+            std::vector<Cloud*> untraced;
+            const bool publish_near=near_pub->get_subscription_count()>0;
             double first=INFINITY,last=-INFINITY;
             for(auto& [name,cloud]:clouds) {
                 if(now-cloud.at>300ms) continue;
                 if(!cloud.placed) place(cloud);
                 if(!cloud.placed) continue;
                 points.insert(points.end(),cloud.points.begin(),cloud.points.end());
+                if(publish_near && cloud.stamp!=cloud.traced_stamp) untraced.push_back(&cloud);
                 first=std::min(first,cloud.stamp);last=std::max(last,cloud.stamp);
             }
             if(points.empty() || !ego || now-ego_time>300ms || ego_history.empty()) {blocked_pub->publish(blocked);return;}
@@ -205,11 +236,14 @@ int main(int argc,char** argv) {
             const struct {double x,y,z;} p{at.x,at.y,ego->pose.position.z};const double yaw=at.yaw;
             // The truck and its trailer (control/rig_model.hpp's bodies and kingpin; the front bumper from
             // drive_speed's AssistState). The trailer's yaw changes slowly; its latest is close enough.
-            control::RigModel rig;rig.front_m=truck_front;
-            const double trailer_yaw=trailer && now-trailer_time<=500ms?yaw_of(trailer->pose.orientation):NAN;
-            const auto body_now=perception::rig_boxes(p.x,p.y,yaw,trailer_yaw,rig);
-            std::vector<perception::Box> own{body_now.tractor};
-            if(body_now.trailer) own.push_back(*body_now.trailer);
+            const auto chain=trailers && now-trailers_time<=500ms?control::connected_trailers(*trailers,yaw):control::ConnectedTrailers{};
+            const bool two=chain.pose_count==2 && configured.trailer_count()==2;
+            control::RigModel rig=two?configured:control::RigModel{};rig.front_m=truck_front;
+            const double trailer_yaw=two?yaw-chain.hitch_rad:trailer && now-trailer_time<=500ms?yaw_of(trailer->pose.orientation):NAN;
+            const double second_hitch=two?chain.following_hitches[0]:NAN;
+            const auto body_now=perception::rig_boxes(p.x,p.y,yaw,trailer_yaw,rig,second_hitch);
+            std::vector<perception::Box> own;
+            body_now.each([&](const auto& box){own.push_back(box);});
             std::vector<perception::Box> objects;
             if(traffic && now-traffic_time<=500ms) {
                 const double dt=cloud_t-seconds(traffic->header.stamp);
@@ -239,22 +273,61 @@ int main(int argc,char** argv) {
                 if(error) {lane.reset();lane_written.reset();}
                 else if(written!=lane_written) {
                     // A file being replaced: no lane until it reads whole.
-                    try {lane=LanePath(path_file);lane_written=written;} catch(const std::exception&) {lane.reset();lane_written.reset();}
+                    try {
+                        LanePath next(path_file);
+                        if(lane && lane->tracked && lane->path_id==next.path_id) {
+                            next.progress=lane->start_s+lane->progress-next.start_s;
+                            next.tracked=next.progress>=0 && next.progress<=next.points.back().s;
+                            if(!next.tracked) next.progress=0;
+                        }
+                        lane=std::move(next);lane_written=written;
+                    } catch(const std::exception&) {lane.reset();lane_written.reset();}
                 }
             }
             std::vector<std::array<double,2>> path;
             double s0=NAN;
             if(lane) {
-                s0=lane->project(p.x,p.y).s;
-                for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=1) {const auto q=lane->at(s);path.push_back({q.x,q.y});}
+                s0=lane->ego_projection(p.x,p.y,lane->tracked?lane->progress:NAN,20,yaw).s;
+                lane->tracked=true;lane->progress=s0;
+                // The centreline alone can put the second trailer through a corner the
+                // selected trajectory clears. Sweep the actual plan, returning to the
+                // followed lane beyond it over the usual engagement distance. A stale
+                // or missing plan always leaves the original lane sweep in force.
+                TrajReference ref;
+                if(two && forecast.answer && !forecast.invalid) {
+                    const auto& a=*forecast.answer;
+                    const auto stamp=std::chrono::nanoseconds(a.stamp_ns);
+                    const double age=std::chrono::duration<double>(now.time_since_epoch()-stamp).count();
+                    if((a.mode=="drive" || (replay_shadow && a.mode=="shadow")) && std::abs(age)<=mppi::Settings{}.max_age_s)
+                        ref.project(*lane,a.path);
+                }
+                for(double s=s0;s<=std::min(s0+120,lane->points.back().s);s+=1) {
+                    const auto q=lane->at(s);
+                    if(ref.end_s()>s0 && s<ref.end_s()+perception::SweepParams{}.converge_m) {
+                        const double d=ref.reference(s)->offset*(1-std::max(0.,s-ref.end_s())/perception::SweepParams{}.converge_m);
+                        const auto h=lane->heading(s);
+                        path.push_back({q.x-d*std::sin(h),q.y+d*std::cos(h)});
+                    } else path.push_back({q.x,q.y});
+                }
             } else for(double s=0;s<=120;s+=1) path.push_back({p.x+s*std::cos(yaw),p.y+s*std::sin(yaw)});
-            const auto body=perception::sweep(path,p.x,p.y,yaw,trailer_yaw,rig);
+            const auto body=perception::sweep(path,p.x,p.y,yaw,trailer_yaw,rig,{},second_hitch);
             perception::Params params;
-            if(near_pub->get_subscription_count()>0) params.near_cell=perception::LocalMapSettings{}.cell_m;
+            if(two) {
+                const double rear=rig.trailer_rear_behind_base_m()+rig.following_trailers.back().half_width_m;
+                params.near_behind=rear;
+                params.behind=std::ceil(rear/params.tile)*params.tile;
+            }
+            if(publish_near) params.near_cell=perception::LocalMapSettings{}.cell_m;
             std::optional<perception::RoadPlane> road;
             if(at.up[2]>.5) road=perception::RoadPlane{at.x,at.y,at.z,at.up[0],at.up[1],at.up[2]};
             auto r=perception::analyze(points,p.x,p.y,yaw,objects,own,body,rig.front_m,params,road);
             perception::clear_cells(r,raised);
+            std::vector<perception::ScanRays> rays;
+            for(Cloud* cloud:untraced) {
+                rays.push_back({cloud->origin,cloud->points,cloud->stamp});
+                cloud->traced_stamp=cloud->stamp;
+            }
+            near_visibility.update(r.near_grid,r.unexplained,rays,last,std::chrono::duration<double>(now-started).count(),p.x,p.y);
             nav_msgs::msg::OccupancyGrid grid;
             grid.header.stamp=rclcpp::Time(int64_t(cloud_t*1e9));grid.header.frame_id="world";
             grid.info.resolution=float(r.cell);grid.info.width=uint32_t(r.nx);grid.info.height=uint32_t(r.ny);
@@ -299,7 +372,7 @@ int main(int argc,char** argv) {
                         }
                         for(int i=0;i<4;++i) {m.points.push_back(k[i]);m.points.push_back(k[(i+1)%4]);}
                     };
-                    for(size_t i=0;i<body.size();i+=5) {outline(body[i].body.tractor);if(body[i].body.trailer) outline(*body[i].body.trailer);}
+                    for(size_t i=0;i<body.size();i+=5) body[i].body.each(outline);
                     if(!m.points.empty()) markers.markers.push_back(std::move(m));
                 }
                 if(std::isfinite(r.blocked_m) && path.size()>=2) {
@@ -320,7 +393,7 @@ int main(int argc,char** argv) {
             double ahead=r.blocked_m;
             if(std::isfinite(ahead)) {
                 const auto& latest=ego_history.back();
-                ahead-=lane?lane->project(latest.x,latest.y).s-s0:(latest.x-p.x)*std::cos(yaw)+(latest.y-p.y)*std::sin(yaw);
+                ahead-=lane?lane->ego_projection(latest.x,latest.y,s0,20,latest.yaw).s-s0:(latest.x-p.x)*std::cos(yaw)+(latest.y-p.y)*std::sin(yaw);
             }
             blocked.data=float(ahead);blocked_pub->publish(blocked);
             if(std::isfinite(ahead)!=std::isfinite(last_blocked)) std::cout<<(std::isfinite(ahead)?"Path blocked at "+std::to_string(int(ahead))+" m":"Path clear")<<std::endl;

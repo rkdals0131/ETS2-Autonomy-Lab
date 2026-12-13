@@ -37,6 +37,7 @@
 //     every tick (S49 stuttgart); an abort holds while a reason stays, as before.
 // In shadow mode the executor is drive_speed and only the driver's signal moves it; a route
 // or overtake lane change waits in WaitGap with "would start" once the gap is free.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <string>
@@ -71,6 +72,11 @@ public:
 
     State state() const {return state_;}
     int side() const {return side_;}
+    double signal_remaining_s(double t,int side) const {
+        if(side!=side_) return min_signal_s;
+        if(state_==Signal) return std::max(0.,min_signal_s-(t-since_));
+        return state_==WaitGap?0.:min_signal_s;
+    }
     const std::string& note() const {return note_;}
     // The last update held a new lane change until the lever is off.
     bool waits_for_lever_off() const {return lever_off_;}

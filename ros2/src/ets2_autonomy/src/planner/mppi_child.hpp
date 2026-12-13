@@ -46,7 +46,7 @@ private:
     Settings settings_;Publish publish_;Clock clock_;
     mutable std::mutex mutex_;std::condition_variable wake_;
     std::optional<std::pair<nlohmann::json,int64_t>> pending_;
-    bool stop_=false;
+    bool stop_=false,finished_=false;
     std::shared_ptr<LineProcess> process_;
     int64_t next_start_ns_=0;
     Counts counts_;

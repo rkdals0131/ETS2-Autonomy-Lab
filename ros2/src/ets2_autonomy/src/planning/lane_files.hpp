@@ -28,13 +28,24 @@ inline std::string lane_file_name(const std::string& path_file,int side) {
     const auto dot=path_file.rfind('.');
     return path_file.substr(0,dot)+(side<0?".left":".right")+(dot==std::string::npos?"":path_file.substr(dot));
 }
+// The planner polls the provider's files together. On Windows parsing the
+// stream a character at a time can consume a large part of one 10 Hz tick.
+// Read each file through a single handle, including when a provider replaces
+// it during the read. Missing or partial input still clears the old data.
+inline nlohmann::json read_map_json(const std::string& file) {
+    try {
+        std::ifstream input(file,std::ios::binary|std::ios::ate);
+        const std::streamoff length=input.tellg();
+        if(length<=0) return nullptr;
+        std::string text(static_cast<size_t>(length),'\0');
+        if(!input.seekg(0).read(text.data(),length)) return nullptr;
+        return nlohmann::json::parse(text);
+    } catch(const std::exception&) {return nullptr;}
+}
 inline LaneFile read_lane_file(const std::string& file) {
     LaneFile out;
-    try {
-        std::ifstream input(file);
-        if(!input) return out;
-        out.data=nlohmann::json::parse(input);
-    } catch(const std::exception&) {out.data=nullptr;return out;}
+    out.data=read_map_json(file);
+    if(out.data.is_null()) return out;
     try {out.lane=LanePath::of_data(out.data);} catch(const std::exception&) {}
     return out;
 }

@@ -23,6 +23,8 @@ KST = timezone(timedelta(hours=9))
 INPUT_TOPICS = {
     "/ets2/ground_truth/ego/pose": "geometry_msgs/msg/PoseStamped",
     "/ets2/ground_truth/trailer/pose": "geometry_msgs/msg/PoseStamped",
+    "/ets2/vehicle/trailers": "ets2_msgs/msg/TrailerState",
+    "/ets2/vehicle/configuration": "ets2_msgs/msg/VehicleConfiguration",
     "/ets2/ground_truth/traffic": "ets2_msgs/msg/TrafficState",
     "/ets2/ground_truth/semaphores": "ets2_msgs/msg/SemaphoreState",
     "/ets2/vehicle/state": "ets2_msgs/msg/VehicleState",
@@ -43,9 +45,8 @@ OUTPUT_TOPICS = {
 MPPI_TOPICS = {
     "/ets2/sensors/config": "std_msgs/msg/String",
     "/ets2/wheels/state": "ets2_msgs/msg/WheelState",
-    "/ets2/vehicle/configuration": "ets2_msgs/msg/VehicleConfiguration",
 }
-MPPI_LATCHED = ("/ets2/sensors/config", "/ets2/vehicle/configuration")
+MPPI_LATCHED = ("/ets2/sensors/config",)
 # The recorded LiDAR occupancy (replay.py --perception): the obstacle stop's blocked distance and, with the
 # MPPI child, the near grid (perception_mppi_inputs). The occupancy node builds the near grid only for a
 # subscriber, so a recording made without one has only the occupancy grid; that one is sent under the near
@@ -114,8 +115,9 @@ def traffic_needs_intent(data, deserialize):
 # choices["stops"]), in its order.
 RULE_SWITCHES = ("signals", "barriers", "destination_stop", "yields", "turn_blinkers", "toll_activate",
                  "stop_signs", "yield_junction_speed_cap")
-STOP_REASONS = {0: "none", 1: "traffic light", 2: "barrier", 3: "destination", 4: "yield", 5: "stop sign"}
-STOP_REASONS_KO = {0: "없음", 1: "신호", 2: "차단기", 3: "목적지", 4: "교차로 양보", 5: "정지 표지판"}
+# control/stop_reason.hpp includes the LiDAR obstacle even in recordings whose StopPoint lacks that constant.
+STOP_REASONS = {0: "none", 1: "traffic light", 2: "barrier", 3: "destination", 4: "yield", 5: "stop sign", 6: "obstacle"}
+STOP_REASONS_KO = {0: "없음", 1: "신호", 2: "차단기", 3: "목적지", 4: "교차로 양보", 5: "정지 표지판", 6: "장애물"}
 
 
 # ---- time -------------------------------------------------------------------------------------

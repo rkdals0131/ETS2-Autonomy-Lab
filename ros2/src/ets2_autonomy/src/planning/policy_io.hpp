@@ -37,6 +37,7 @@
 // Actions: 0 keep, 1 change_left, 2 change_right ("the side wanted now", held until the next
 // decision), 3 speed_up, 4 speed_down, 5 gap_shorter, 6 gap_longer (no lane change wanted).
 #include "planning/behavior.hpp"
+#include "control/lane_change_request.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -301,6 +302,126 @@ inline void action_mask(const Context& c,const ObservationExtras& e,ActionSet se
     out[GapLonger]=e.time_gap_s<limits.time_gap_max_s-eps?1.f:0.f;
     if(set==ActionSet::Lane) for(int a=SpeedUp;a<ActionCount;++a) out[a]=0.f;
 }
+
+// Two vehicles can approach the same lane from opposite sides. The other
+// vehicle can still be outside every C2 slot when the signal ends. Project
+// current GT motion along and across the target centreline. The two box
+// intervals must overlap at the same time during the truck's manoeuvre.
+// Occupants already in the lane are handled by the existing gap check.
+inline bool predicted_entry(const Context& c,int side) {
+    const auto& w=c.w;
+    const auto& lane=w.side(side);
+    if(!lane || lane->points.size()<2 || !(w.speed>0) || c.fsm.state()==LaneChangeFsm::Execute) return false;
+    const double s=lane->ego_projection(w.x,w.y,NAN,0,w.yaw).s;
+    const double begin=c.fsm.signal_remaining_s(w.t,side);
+    const double end=begin+lane_beside_length(w,*lane,1,0)/w.speed;
+    for(const auto& o:w.objects) {
+        if(!(o.speed>0)) continue;
+        const auto p=lane->project(o.x,o.y,std::max(0.,s-lane_window_m),s+lane_window_m);
+        const double ahead=p.s-s,half=(lane->width+o.width)/2;
+        if(p.d<=half || other_level(o,w.z,w.grade,ahead)) continue;
+        const auto ref=lane->local(p.s);
+        const double offset=-(o.x-ref.x)*std::sin(ref.heading)+(o.y-ref.y)*std::cos(ref.heading);
+        const double along=o.speed*std::cos(o.yaw-ref.heading);
+        const double lateral=o.speed*std::sin(o.yaw-ref.heading);
+        if(!(along>0 && offset*lateral<0)) continue;
+        const double from=std::max(begin,(std::abs(offset)-half)/std::abs(lateral));
+        const double to=std::min(end,(std::abs(offset)+half)/std::abs(lateral));
+        if(from>to) continue;
+        const double a=ahead+(along-w.speed)*from,b=ahead+(along-w.speed)*to;
+        if(std::min(a,b)<=w.gap_front_m+o.length/2 && std::max(a,b)>=-w.gap_rear_m-o.length/2) return true;
+    }
+    return false;
+}
+
+// Discretionary lane options for map simulation and shadow replay. C2 checks
+// the gap at the truck. The road must also carry the route and the adjacent
+// lane must stay beside us for the manoeuvre. The tree owns route and
+// lane-end manoeuvres. The original C2 ONNX interface is unchanged.
+inline nlohmann::json lane_option_input(const Context& c,const LaneFileFacts& facts,double time_gap,double cruise_max,
+                                      bool check_entries=false) {
+    const auto& w=c.w;
+    const auto lanes=lane_numbers(facts,w);
+    ObservationExtras extras;
+    extras.lane_index=lanes.index;extras.lane_count=lanes.count;
+    extras.lane_end_m=lane_end_distance(facts,w);extras.time_gap_s=time_gap;
+    extras.speed_limit_mps=std::isfinite(w.speed_limit_mps)?w.speed_limit_mps:0;
+    extras.set_speed_ceiling_mps=set_speed_ceiling(extras.speed_limit_mps,cruise_max);
+    std::array<float,obs_size> obs{};
+    std::array<float,ActionCount> mask{};
+    observe(w,c,extras,obs.data());
+    action_mask(c,extras,ActionSet::Lane,mask.data());
+    const bool keep_right=keep_right_road(w);
+    std::array<bool,3> entries{};
+    for(const int action:{ChangeLeft,ChangeRight}) {
+        const int side=action_side(action);
+        if(!mask[action] || c.fsm.state()==LaneChangeFsm::Execute) continue;
+        const auto& lane=w.side(side);
+        // Use the same road extent as LaneFree / KeepRightReady. An overtake
+        // needs room to come back. A lane that can fit just the first move
+        // can terminate before the truck passes its lead.
+        const bool returning=keep_right && side>0;
+        const double beyond=returning?c.keep_right.range_m:(w.lead?w.lead_gap:0.);
+        if(!lane || !route_allows(w,side,extras.route_range_m) ||
+           !lane_beside_problem(w,*lane,side,returning?1:2,beyond).empty()) {mask[action]=0;continue;}
+        entries[action]=predicted_entry(c,side);
+        if(check_entries && entries[action]) mask[action]=0;
+    }
+    return {{"obs",obs},{"mask",mask},{"entries",entries},{"own",c.active_reason=="policy"},{"keep_right",keep_right}};
+}
+
+// One speed proposal per mandatory move. A route can request a side
+// before its lane is visible. Wait for an actual observation on that side.
+// The same scene fields feed the simulator and the optional ROS shadow.
+struct SpeedPreparation {
+    int observed_side=0;
+
+    template<class ReadObservation>
+    void append(nlohmann::json& scene,const Context& c,ReadObservation read,bool ahead=false) {
+        const auto& w=c.w;
+        const auto state=c.fsm.state();
+        const bool required=c.active_reason=="route" || c.active_reason=="lane end";
+        const bool pending=state==LaneChangeFsm::Signal || state==LaneChangeFsm::WaitGap;
+        const int side=required && pending?c.fsm.side():0;
+        auto& request=scene["preparation"];
+        request["side"]=side;
+        if(observed_side!=side) observed_side=0;
+        if(!side || observed_side || !w.lane) return;
+        if(w.side(side)) {
+            const auto& target=*w.side(side);
+            const double s=target.ego_projection(w.x,w.y,NAN,0,w.yaw).s;
+            const double room=lane_room(*w.lane,target,s,side,600);
+            if(std::isfinite(room)) request["room_m"]=room;
+            request["width"]=target.width;
+        } else {
+            // A required lane can already be in the local graph while the
+            // executor has no adjacent lane. Only prepare within one signal
+            // period of its start. The executor still owns the lateral move.
+            if(!ahead || !(w.speed>0) || c.active_reason!="route") return;
+            const double cs=std::cos(w.yaw),sn=std::sin(w.yaw);
+            const double here=w.lane->ego_projection(w.x,w.y,NAN,0,w.yaw).s;
+            const nlohmann::json* target=nullptr;
+            double nearest=c.fsm.min_signal_s*w.speed;
+            for(const auto& lane:scene.at("lanes")) {
+                if(lane.at("rel")!=side || !lane.at("on_route").get<bool>() || lane.at("pts").size()<2) continue;
+                const auto& p=lane.at("pts").front();
+                const double x=p[0],y=p[1];
+                const auto at=w.lane->project(w.x+x*cs-y*sn,w.y+x*sn+y*cs);
+                const double start=at.s-here;
+                if(start>0 && start<=nearest && side*at.offset<0) {nearest=start;target=&lane;}
+            }
+            if(!target) return;
+            request["entry_m"]=nearest;
+            request["entry_lane"]=target->at("id");
+            request["width"]=target->at("width_m");
+        }
+        request["obs"]=scene.contains("c2")?scene.at("c2").at("obs"):read();
+        request["reason"]=c.active_reason;
+        request["signal_remaining_s"]=c.fsm.signal_remaining_s(w.t,side);
+        request["bumpers"]={w.gap_front_m,w.gap_rear_m};
+        observed_side=side;
+    }
+};
 
 // The action: argmax of the logits over the allowed actions (mask > 0.5; ties to the lower
 // index), keep when none is allowed.

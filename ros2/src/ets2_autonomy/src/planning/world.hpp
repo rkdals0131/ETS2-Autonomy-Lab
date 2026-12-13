@@ -456,28 +456,20 @@ inline double lead_ttc(const World& w) {
 // measures from the rear point, the planner from (x, y) (base_link: the drive axle), so the rear
 // limit is the rear point's offset (0 to 0.5 m) further back in drive_speed.
 inline std::string gap_problem(const World& w,const LanePath& target) {
-    return lane_gap(w.objects,target,target.project(w.x,w.y).s,w.gap_front_m,w.gap_rear_m,w.speed,w.z,w.grade).what();
+    return lane_gap(w.objects,target,target.ego_projection(w.x,w.y,NAN,0,w.yaw).s,w.gap_front_m,w.gap_rear_m,w.speed,w.z,w.grade).what();
 }
 
-// The truck's provider arc length on the followed lane. A path can pass near itself in plan view (a
-// roundabout's loop back to its start, a cloverleaf ramp beside or under its earlier part), where its
-// nearest point jumps between the two parts. With the last one known (last_s, on this path; NaN none):
-// the nearest point from back_m behind it to LanePath::track_window_m ahead, while within the lane's width;
-// else the nearest of the whole lane, and of two parts within the lane's width the earlier one.
-inline double lane_path_s(const LanePath& lane,double x,double y,double last_s=NAN,double back_m=20) {
+// Provider arc length on the same stretch as the last tick, also during a lane change.
+// With no history and two nearby stretches (a loop), take the earlier compatible one.
+inline double lane_path_s(const LanePath& lane,double x,double y,double last_s=NAN,double back_m=20,double yaw=NAN) {
     if(lane.points.size()<2) return lane.start_s;
-    const auto all=lane.project(x,y);
-    if(std::isfinite(last_s)) {
-        const double local=last_s-lane.start_s;
-        const auto around=lane.project(x,y,std::max(0.0,local-back_m),local+LanePath::track_window_m);
-        if(around.d<=lane.width || !(all.d<=lane.width)) return lane.start_s+around.s;
-        return lane.start_s+all.s;
+    const auto p=lane.ego_projection(x,y,last_s-lane.start_s,back_m,yaw);
+    if(!std::isfinite(last_s) && p.d<=lane.width && p.s>LanePath::track_window_m) {
+        const auto before=lane.project(x,y,0,p.s-LanePath::track_window_m,yaw);
+        if(before.d<=lane.width && (!std::isfinite(yaw) || std::cos(lane.heading(before.s)-yaw)>std::abs(std::sin(lane.heading(before.s)-yaw))))
+            return lane.start_s+before.s;
     }
-    if(all.d<=lane.width && all.s>LanePath::track_window_m) {
-        const auto before=lane.project(x,y,0,all.s-LanePath::track_window_m);
-        if(before.d<=lane.width) return lane.start_s+before.s;
-    }
-    return lane.start_s+all.s;
+    return lane.start_s+p.s;
 }
 
 // The truck on the followed lane: (x, y) within half the lane's width of it. After a lane change
@@ -497,7 +489,7 @@ inline bool on_followed_lane(const World& w) {
 // (lane_beside_problem below).
 inline std::string lane_along_problem(const World& w,const LanePath& target,int side,double a_max=.9,double t_min=4) {
     if(!w.lane || w.lane->points.size()<2 || target.points.size()<2 || side==0) return "";
-    const auto p=target.project(w.x,w.y);
+    const auto p=target.ego_projection(w.x,w.y,NAN,0,w.yaw);
     const double heading_error=std::remainder(w.yaw-target.heading(p.s),2*std::numbers::pi);
     return lane_along_text(plan_lane_change(*w.lane,target,p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min,side).along);
 }
@@ -511,14 +503,14 @@ inline std::string lane_along_problem(const World& w,const LanePath& target,int 
 // one within 148 m").
 // The manoeuvre's length along target: changes lane changes of the merge's length from the truck plus beyond_m.
 inline double lane_beside_length(const World& w,const LanePath& target,int changes,double beyond_m,double a_max=.9,double t_min=4) {
-    const auto p=target.project(w.x,w.y);
+    const auto p=target.ego_projection(w.x,w.y,NAN,0,w.yaw);
     const double heading_error=std::remainder(w.yaw-target.heading(p.s),2*std::numbers::pi);
     const auto merge=LaneMerge::start(p.s,target.offset(w.x,w.y,p.s),heading_error,w.speed,a_max,t_min);
     return std::max(1,changes)*merge.length+(std::isfinite(beyond_m)?std::max(0.0,beyond_m):0.0);
 }
 inline std::string lane_beside_problem(const World& w,const LanePath& target,int side,int changes,double beyond_m,double a_max=.9,double t_min=4) {
     if(!w.lane || w.lane->points.size()<2 || target.points.size()<2 || side==0) return "";
-    const auto p=target.project(w.x,w.y);
+    const auto p=target.ego_projection(w.x,w.y,NAN,0,w.yaw);
     const double length=lane_beside_length(w,target,changes,beyond_m,a_max,t_min);
     const auto along=lane_beside(*w.lane,target,p.s,length,side);   // never into a lane that leaves (S48: lane_along takes one)
     if(along==LaneAlong::Beside) return "";
@@ -639,13 +631,13 @@ inline int lane_end_side(const World& w,double range_m,double signal_m=0,int hol
     if(holding==end.side && there) return end.side;
     if(inside_turning_junction(w,w.path_s) || inside_turning_junction(w,w.path_s+w.gap_front_m)) return 0;
     if(there) {
-        const double on_target=target->start_s+target->project(w.x,w.y).s;
+        const double on_target=target->start_s+target->ego_projection(w.x,w.y,NAN,0,w.yaw).s;
         for(const auto& e:target->lane_ends)
             if(e.merge==-end.side && e.s>on_target && e.s-on_target<end.distance_m) return 0;
     }
     if(end.distance_m<=signal_m) return end.side;
     if(!there) return 0;
-    const auto p=target->project(w.x,w.y);
+    const auto p=target->ego_projection(w.x,w.y,NAN,0,w.yaw);
     const double off=target->offset(w.x,w.y,p.s)*end.side;
     return off>.5*target->width && off<1.6*target->width?end.side:0;
 }

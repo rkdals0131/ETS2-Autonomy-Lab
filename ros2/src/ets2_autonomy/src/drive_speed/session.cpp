@@ -184,7 +184,7 @@ End DriveSession::session(double set_speed) {
     // that does not move.
     autopilot::StartSequence start_sequence;autopilot::Arrival arrival,park;autopilot::SteerWatch steer_watch;autopilot::Target pilot{};
     autopilot::ArrivalAt arrival_at;
-    control::MakeRoomSettings room_settings;room_settings.rear_m=planning::body_rear_m(true);
+    control::MakeRoomSettings room_settings;room_settings.rear_m=planning::body_rear_m(true)+live.trailer_extension_m;
     control::MakeRoom make_room(room_settings);std::unique_ptr<control::Maneuver> room;
     std::unique_ptr<control::Maneuver> zone_drive;double zone_hold_s=NAN;
     std::uint32_t zone_up=0,zone_up_base=0;
@@ -353,7 +353,7 @@ End DriveSession::session(double set_speed) {
                 return LaneChangeRequest::Target{true,to.offset,target->width,planned_along,room_s,to.heading_error,lane_change_max_heading};
             },
             [&] {
-                return lane_gap(frame.actors,*target,to.s,frame.front_axle+settings->front_overhang_m-target_rear_x,(now-frame.trailer_time<=200ms?lane_gap_rear_trailer_m:lane_gap_rear_cab_m),
+                return lane_gap(frame.actors,*target,to.s,frame.front_axle+settings->front_overhang_m-target_rear_x,(now-frame.trailer_time<=200ms?lane_gap_rear_trailer_m+frame.trailer_extension_m:lane_gap_rear_cab_m),
                                 std::max(0.0,frame.vehicle->speed_mps),frame.ego_z,grade.grade);
             });
         if(change.withdrawn) std::cout<<"Lane change request withdrawn"<<(change.withdrawn_waiting.empty()?"":" (it waited: "+change.withdrawn_waiting+")")<<std::endl;

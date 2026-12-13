@@ -7,18 +7,22 @@
 #include <utility>
 
 MppiChild::MppiChild(Settings settings,Publish publish,Clock clock)
-    :settings_(std::move(settings)),publish_(std::move(publish)),clock_(std::move(clock)),thread_([this] {run();}) {}
+    :settings_(std::move(settings)),publish_(std::move(publish)),clock_(std::move(clock)),thread_([this] {
+        run();
+        std::lock_guard lock(mutex_);
+        finished_=true;wake_.notify_all();
+    }) {}
 
 MppiChild::~MppiChild() {
-    std::shared_ptr<LineProcess> process;
+    // Finish an in-flight answer before LineProcess closes stdin. EOF lets the policy
+    // finalize its gzip streams. A stuck ask must still unblock within launcher shutdown.
     {
-        std::lock_guard lock(mutex_);
-        stop_=true;process=process_;
+        std::unique_lock lock(mutex_);
+        stop_=true;wake_.notify_all();
+        if(!wake_.wait_for(lock,std::chrono::seconds(1),[this]{return finished_;}) && process_)
+            process_->terminate();
     }
-    wake_.notify_all();
-    if(process) process->terminate();
     thread_.join();
-    if(process_) process_->terminate();
 }
 
 void MppiChild::offer(nlohmann::json scene,int64_t stamp_ns) {

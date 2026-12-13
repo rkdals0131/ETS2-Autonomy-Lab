@@ -57,7 +57,7 @@ std::string YardFollower::set(const Trajectory& t) {
         for(std::size_t k=g.begin;k<g.end;++k) {
             const auto& p=t_.points[k];
             vmax=std::max(vmax,p.v_mps);
-            const auto st=state_from_base(p.x_m,p.y_m,p.yaw_rad,trailer_?p.hitch_rad:0.0,model_);
+            const auto st=state_from_base(p.x_m,p.y_m,p.yaw_rad,trailer_?p.hitch_rad:0.0,model_,p.following_hitches);
             const auto r=trailer_?trailer_axle_pose(st,model_):RigPose{st.x,st.y,st.yaw};
             if(!g.ref.empty()) g.cum.push_back(g.cum.back()+std::hypot(r.x-g.ref.back().x,r.y-g.ref.back().y));
             else g.cum.push_back(0);
@@ -89,8 +89,11 @@ YardFollowOutput YardFollower::update(const YardFollowInput& in) {
     o.direction=g.dir;
     if(replan_!=YardReplanReason::None) {o.phase=YardPhase::Replan;o.reason=replan_;return finish(o);}
     if(mode_==Mode::Done) {o.phase=YardPhase::Done;o.end_long_m=end_[0];o.end_lat_m=end_[1];o.end_yaw_rad=end_[2];return finish(o);}
-    if(trailer_ && !std::isfinite(in.hitch_rad)) {replan_=YardReplanReason::NoHitch;o.phase=YardPhase::Replan;o.reason=replan_;return finish(o);}
-    const auto st=state_from_base(in.x_m,in.y_m,in.yaw_rad,trailer_?in.hitch_rad:0.0,model_);
+    if(trailer_ && (!std::isfinite(in.hitch_rad) ||
+        !std::all_of(in.following_hitches.begin(),in.following_hitches.begin()+model_.following_trailers.size(),[](double b) {return std::isfinite(b);}))) {
+        replan_=YardReplanReason::NoHitch;o.phase=YardPhase::Replan;o.reason=replan_;return finish(o);
+    }
+    const auto st=state_from_base(in.x_m,in.y_m,in.yaw_rad,trailer_?in.hitch_rad:0.0,model_,in.following_hitches);
     if(mode_==Mode::Align) {
         const auto& first=t_.points[g.begin];
         const double want=std::isfinite(first.steer_wheel_rad)?first.steer_wheel_rad:model_.front_for_curvature(model_.p_curvature(first.curvature_per_m));
@@ -106,7 +109,9 @@ YardFollowOutput YardFollower::update(const YardFollowInput& in) {
         crawl_.reset();
     }
     if(mode_==Mode::Drive) {
-        const auto p=trailer_?trailer_axle_pose(st,model_):RigPose{st.x,st.y,st.yaw};
+        auto p=trailer_?trailer_axle_pose(st,model_):RigPose{st.x,st.y,st.yaw};
+        if(trailer_ && in.park_point)
+            p=behind(*in.park_point,model_.trailer_link(model_.trailer_count()-1).wheelbase_m-model_.park_ref_behind_kingpin_m);
         std::size_t bi=idx_;double bd=1e300,bt=0;
         for(std::size_t k=idx_>s_.search_back?idx_-s_.search_back:0;k+1<g.ref.size() && k<idx_+s_.search_ahead;++k) {
             const double ax=g.ref[k].x,ay=g.ref[k].y,dx=g.ref[k+1].x-ax,dy=g.ref[k+1].y-ay,l2=dx*dx+dy*dy;
@@ -121,10 +126,11 @@ YardFollowOutput YardFollower::update(const YardFollowInput& in) {
         o.point=g.begin+at;
         o.lateral_m=-(p.x-rp.x)*std::sin(rp.yaw)+(p.y-rp.y)*std::cos(rp.yaw);
         o.yaw_error_rad=wrap_angle(p.yaw-rp.yaw);
-        o.hitch_error_rad=trailer_?wrap_angle(st.hitch-q.hitch_rad):0.0;
+        const RigState reference{0,0,0,trailer_?q.hitch_rad:0.0,q.following_hitches};
+        o.hitch_error_rad=trailer_?max_articulation_error(st,reference,model_):0.0;
         const auto& K=trailer_?(g.dir>0?gains_.trailer_forward:gains_.trailer_reverse):(g.dir>0?gains_.tractor_forward:gains_.tractor_reverse);
         const double ff=std::isfinite(q.steer_wheel_rad)?q.steer_wheel_rad:model_.front_for_curvature(model_.p_curvature(q.curvature_per_m));
-        o.front_rad=std::clamp(ff-(K.k[0]*o.lateral_m+K.k[1]*o.yaw_error_rad+K.k[2]*o.hitch_error_rad),-model_.front_max(),model_.front_max());
+        o.front_rad=std::clamp(ff-K.feedback(o.lateral_m,o.yaw_error_rad,st,reference),-model_.front_max(),model_.front_max());
         const double s_now=g.cum[idx_]+bt*(idx_+1<g.cum.size()?g.cum[idx_+1]-g.cum[idx_]:0.0);
         o.remaining_m=g.cum.back()-s_now;
         const double v=std::abs(in.speed_mps);
@@ -155,23 +161,23 @@ YardFollowOutput YardFollower::update(const YardFollowInput& in) {
     o.phase=YardPhase::SegmentStop;o.point=g.end-1;
     if(!o.standing) return finish(o);
     if(seg_+1<segs_.size()) {++seg_;mode_=Mode::Align;idx_=0;return finish(o);}
-    end_check(st);
+    end_ok_=goal_errors(st,in.park_point,end_);
     o.end_long_m=end_[0];o.end_lat_m=end_[1];o.end_yaw_rad=end_[2];
     if(end_ok_) {mode_=Mode::Done;o.phase=YardPhase::Done;}
     else {replan_=YardReplanReason::FinalError;o.phase=YardPhase::Replan;o.reason=replan_;}
     return finish(o);
 }
 
-bool YardFollower::goal_errors(double x,double y,double yaw,double hitch,std::array<double,3>& e) const {
-    const auto st=state_from_base(x,y,yaw,std::isfinite(hitch)?hitch:0.0,model_);
+bool YardFollower::goal_errors(const RigState& st,std::optional<RigPose> park_point,std::array<double,3>& e) const {
     const double ux=std::cos(t_.goal_yaw_rad),uy=std::sin(t_.goal_yaw_rad);
     RigPose p;
     switch(t_.goal_kind) {
-    case TrajectoryGoal::TrailerSpot: p=park_point_pose(st,model_);break;
+    case TrajectoryGoal::TrailerSpot: p=park_point?*park_point:park_point_pose(st,model_);break;
     case TrajectoryGoal::Kingpin: {const auto f=kingpin_pose(st,model_);p={f.x,f.y,st.yaw};break;}
     case TrajectoryGoal::None: e={0,0,0};return true;
     }
     e={(p.x-t_.goal_x_m)*ux+(p.y-t_.goal_y_m)*uy,-(p.x-t_.goal_x_m)*uy+(p.y-t_.goal_y_m)*ux,wrap_angle(p.yaw-t_.goal_yaw_rad)};
+    if(t_.goal_kind==TrajectoryGoal::TrailerSpot) e[2]=trailer_yaw_error(st,model_,t_.goal_yaw_rad);
     return std::abs(e[0])<=t_.tol_long_m && std::abs(e[1])<=t_.tol_lat_m && std::abs(e[2])<=t_.tol_yaw_rad;
 }
 

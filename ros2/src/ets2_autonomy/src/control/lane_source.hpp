@@ -82,7 +82,7 @@ inline TakenLane take_over_lane(LaneSource& source,const LanePath& lane,double x
         auto fresh=source.read(side);
         if(!fresh) continue;
         out.seen[size_t(side+1)]=fresh->path_id;
-        const auto p=fresh->track(x,y);
+        const auto p=fresh->track(x,y,heading);
         if(std::abs(fresh->offset(x,y,p.s)-offset)>.3 || std::abs(std::remainder(fresh->heading(p.s)-heading,2*std::numbers::pi))>.05) continue;
         const auto first=fresh->local(0);
         const double along=p.s>0?p.s:std::min(0.0,(x-first.x)*std::cos(first.heading)+(y-first.y)*std::sin(first.heading));

@@ -25,15 +25,14 @@ bool lane_ends_under(const LanePath& lane,double rear_s,double front_s,int side,
 
 class TrajReference {
 public:
-    // The points (anything with x and y, in increasing time) projected on the lane from 30 m behind its progress
-    // to 400 m ahead; a point less than 0.5 m along the lane past the last one kept is dropped.
+    // Each trajectory point continues from the previous one. Projecting the whole horizon against
+    // the same long window can put the first point on the return leg of a looping ramp.
     template<class Points>
     void project(const LanePath& lane,const Points& points) {
         clear();
         if(lane.points.size()<2) return;
-        const double from=std::max(0.0,lane.progress-30),to=lane.progress+400;
         for(const auto& p:points) {
-            const auto q=lane.project(p.x,p.y,from,to);
+            const auto q=lane.ego_projection(p.x,p.y,lane_s_.empty()?lane.progress:lane_s_.back(),30);
             if(!std::isfinite(q.d)) continue;
             if(!lane_s_.empty() && q.s<lane_s_.back()+.5) continue;
             lane_s_.push_back(q.s);lane_d_.push_back(lane.offset(p.x,p.y,q.s));
@@ -41,6 +40,7 @@ public:
     }
     void clear() {lane_s_.clear();lane_d_.clear();}
     bool empty() const {return lane_s_.empty();}
+    double end_s() const {return empty()?-INFINITY:lane_s_.back();}
     // The offset reference at the lane's s (the first and last offsets beyond the ends); nullopt without points.
     std::optional<LaneMerge::Reference> reference(double s) const {
         if(lane_s_.empty()) return std::nullopt;

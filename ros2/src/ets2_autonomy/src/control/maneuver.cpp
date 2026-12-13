@@ -216,6 +216,7 @@ void Maneuver::prepare(const ManeuverInput& in,bool standing) {
 void Maneuver::follow(const ManeuverInput& in,bool standing,ManeuverOutput& o) {
     YardFollowInput fi;
     fi.t_s=in.t_s;fi.x_m=in.x_m;fi.y_m=in.y_m;fi.yaw_rad=in.yaw_rad;fi.hitch_rad=in.hitch_rad;fi.speed_mps=in.speed_mps;fi.steer_applied=in.steer_applied;
+    fi.following_hitches=in.following_hitches;fi.park_point=in.park_point;
     fi.gear=in.gear_known?(in.gear_displayed>0?1:in.gear_displayed<0?-1:0):0;
     const auto f=follower_.update(fi);
     o.follow=f;o.front_rad=f.front_rad;o.throttle=f.throttle;o.brake=f.brake;
@@ -240,10 +241,13 @@ void Maneuver::follow(const ManeuverInput& in,bool standing,ManeuverOutput& o) {
         break;
     }
     shift_={};unknown_since_=-1;
-    const double hitch_limit=f.direction<0?s_.hitch_limit_rad:std::max(s_.hitch_limit_rad,std::abs(t_.points.front().hitch_rad)+s_.forward_hitch_extra_rad);
-    if(f.phase==YardPhase::Drive && std::isfinite(in.hitch_rad) && std::isfinite(t_.points.front().hitch_rad) && std::abs(in.hitch_rad)>hitch_limit) {
+    const auto& first=t_.points.front();
+    const RigState start{0,0,0,first.hitch_rad,first.following_hitches},actual{0,0,0,in.hitch_rad,in.following_hitches};
+    const double angle=actual.max_articulation(follower_.model());
+    const double hitch_limit=f.direction<0?s_.hitch_limit_rad:std::max(s_.hitch_limit_rad,start.max_articulation(follower_.model())+s_.forward_hitch_extra_rad);
+    if(f.phase==YardPhase::Drive && std::isfinite(first.hitch_rad) && angle>hitch_limit) {
         o.throttle=0;o.brake=s_.stop_brake;
-        to_replan("hitch angle "+std::to_string(int(std::lround(std::abs(in.hitch_rad)*180/std::numbers::pi)))+" deg");
+        to_replan("hitch angle "+std::to_string(int(std::lround(angle*180/std::numbers::pi)))+" deg");
         return;
     }
     // Coupling: the fifth wheel near the kingpin at the end of the last reversing segment.

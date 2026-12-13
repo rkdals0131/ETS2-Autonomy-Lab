@@ -6,6 +6,7 @@ drive_speed used, the planner's outputs at the time).
 
 Writes into the run folder:
 - timeline.csv: one row per planner tick (10 Hz), the columns in README.md;
+- mppi.csv: one row per returned plan in the replay interval, if MPPI was running;
 - summary.md: each stop, yield, turn signal, lane change wish and toll press (when, where, why, what the
   truck did), the fidelity numbers, the suspicious decisions, and with --twin the repeat comparison;
 - report.json: the same numbers for scripts.
@@ -13,6 +14,7 @@ Writes into the run folder:
 import argparse
 import bisect
 import csv
+import gzip
 import json
 import math
 from pathlib import Path
@@ -291,6 +293,72 @@ def write_csv(path, rows):
         w.writeheader()
         for row in rows:
             w.writerow(row)
+
+
+def mppi_timeline(run_dir, run):
+    """Associate MPPI decisions by their solver time, independently of the ROS timer.
+    Use the scene's age at receipt to exclude plans made while the nodes drain at EOF."""
+    log = run_dir / "mppi.jsonl"
+    if not log.is_file():
+        return None
+    plans = {}
+    with log.open(encoding="utf-8") as f:
+        for a in map(json.loads, f):
+            if a.get("kind") != "answer" or not a.get("controls") or a.get("t_ns") is None:
+                continue
+            t = a["t_ns"] - round(a.get("arrive_age_ms", a["latency_ms"]) * 1e6 * run["rate"])
+            if run["play_from_ns"] <= t < run["play_to_ns"]:
+                plans[a["t"]] = dict(t_ns=t, clock=clock(t, 3), branch=a["branch"], latency_ms=a["latency_ms"],
+                                     accel_mps2=a["controls"]["accel"][0], held=None, near_blocked=None,
+                                     stop_reason=None, stop_m=None, y2_m=None, x8_m=None)
+    if not plans:
+        return {"answers": 0}
+
+    def compressed(path):
+        if path.exists():
+            try:
+                with gzip.open(path, "rt", encoding="utf-8") as f:
+                    yield from map(json.loads, f)
+            except EOFError:
+                print(f"report: {path.name} ended early, using complete records only", file=sys.stderr)
+
+    for path in run_dir.glob("mppi-*.jsonl.gz"):
+        for d in compressed(path):
+            if d["t"] in plans:
+                row = plans[d["t"]]
+                row.update(held=int(d["held"]), near_blocked=int(bool(d.get("near_blocked"))))
+                if option := d.get("lane_option"):
+                    # A masked decision or an ongoing signal is not a fresh
+                    # preference for KEEP. Report only evaluated alternatives.
+                    choices = option.get("effects") or option.get("preferences")
+                    names = ("keep", "left", "right")
+                    row.update(tree_side=option["tree_side"], lane_option_ms=option["ms"],
+                               lane_candidates=" ".join(names[int(i)] for i in choices or ()),
+                               lane_suggestion=names[option["action"]] if choices else None)
+    for d in compressed(run_dir / "scenes.jsonl.gz"):
+        scene = d["scene"]
+        if scene["t"] in plans:
+            t, x, y, *_ = np.asarray(d["answer"]["traj"]).T
+            stop = scene["stop"]
+            plans[scene["t"]].update(stop_reason=stop["reason"], stop_m=stop["distance_m"],
+                                     y2_m=float(np.interp(2, t, y)) if t[-1] >= 2 else None,
+                                     x8_m=float(np.interp(8, t, x)) if t[-1] >= 8 else None)
+    rows = list(plans.values())
+    with (run_dir / "mppi.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for row in rows for k in row)), lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    diagnostics = [r for r in rows if r["held"] is not None]
+    latency = [r["latency_ms"] for r in rows]
+    result = dict(answers=len(rows), diagnostics=len(diagnostics), held=sum(r["held"] for r in diagnostics),
+                  near_blocked=sum(r["near_blocked"] for r in diagnostics), first_ms=latency[0],
+                  p99_ms=round(float(np.percentile(latency, 99)), 1), min_accel_mps2=min(r["accel_mps2"] for r in rows))
+    options = [r for r in rows if "lane_option_ms" in r]
+    if options:
+        evaluated = [r["lane_suggestion"] for r in options if r["lane_suggestion"]]
+        result["lane_options"] = dict(ticks=len(options), evaluated=len(evaluated),
+                                      left=evaluated.count("left"), right=evaluated.count("right"))
+    return result
 
 
 # ---- what the truck did ----------------------------------------------------------------------------
@@ -745,7 +813,7 @@ def fmt_xy(xy):
     return f"({xy[0]:.1f}, {xy[1]:.1f})" if xy and all(isinstance(v, (int, float)) and math.isfinite(v) for v in xy) else "-"
 
 
-def write_summary(path, run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat=None, then_switches=None):
+def write_summary(path, run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat=None, then_switches=None, mppi=None):
     L = []
     rec = Path(run["recording"]).name
     L.append(f"# 판단 재생 요약: {rec}\n")
@@ -753,13 +821,15 @@ def write_summary(path, run, rows, stops, yields, blinkers, lane_changes, tolls,
              f"배속 {run['rate']}, 스위치 `{run['switches_spec']}` ({', '.join(run['switches']) or '없음'}), command:=true")
     if run.get("params"):
         L.append(f"- 추가 매개변수: {', '.join(run['params'])}")
-    if run.get("route_schedule"):
+    if run.get("recorded_map"):
+        L.append("- 녹화에 저장된 차로, 경로와 장면을 원래 시각에 복원했습니다.")
+    elif run.get("route_schedule"):
         L.append("- 경로 파일: " + "; ".join(f"{r['clock']}부터 {Path(r['file']).name if r['file'] else '경로 없음'}" for r in run["route_schedule"]))
     else:
         L.append("- 경로 파일: 없음(provider는 기본 규칙, planner는 목적지 없음)")
     if run.get("seed"):
         L.append(f"- provider 첫 차로의 시작: 당시 provider의 첫 위치 ({run['seed']['x']:.0f}, {run['seed']['y']:.0f}), 기록 첫 위치에서 {run['seed']['back_m']} m")
-    if Path(run["provider_command"][1]).parent.name != "provider":
+    if run.get("provider_command") and Path(run["provider_command"][1]).parent.name != "provider":
         L.append(f"- provider 빌드: `{Path(run['provider_command'][1]).parent.name}`")
     if then_switches is not None:
         L.append(f"- 당시 planner의 스위치(기록 로그): {', '.join(then_switches) or '없음'}")
@@ -767,6 +837,16 @@ def write_summary(path, run, rows, stops, yields, blinkers, lane_changes, tolls,
     L.append(f"- 재생 시간 정확도: 늦게 낸 메시지 p99 {late.get('p99')} ms, 최대 {late.get('max')} ms, 50 ms 넘게 늦음 {late.get('over_50ms')}개 / {run.get('published')}개"
              f", 우선순위 {run.get('priority', 'below')}")
     L.append(f"- planner 틱 {len(rows)}개, 차로 파일 사본 {run.get('lane_copies')}개\n")
+    if mppi and mppi["answers"]:
+        L.append(f"MPPI 응답 {mppi['answers']}개 중 첫 응답은 {mppi['first_ms']} ms, 전체 지연 99백분위는 {mppi['p99_ms']} ms입니다. "
+                 f"가장 강한 감속 요청은 {mppi['min_accel_mps2']} m/s²입니다. [시간별 계획](mppi.csv)에서 첫 가속 요청과 분기를 확인할 수 있습니다.\n")
+        if mppi["diagnostics"]:
+            L.append(f"진단과 연결된 {mppi['diagnostics']}개 중 출발 보류 {mppi['held']}개, 근거리 경로 막힘 {mppi['near_blocked']}개입니다. "
+                     "한 사건에 여러 판단이 포함될 수 있습니다.\n")
+        if opts := mppi.get("lane_options"):
+            L.append(f"기록 전용 차로 정책을 {opts['ticks']}번 호출해 {opts['evaluated']}번 새로 비교했습니다. "
+                     f"왼쪽 제안은 {opts['left']}번, 오른쪽 제안은 {opts['right']}번입니다. "
+                     "반복해서 제안할 수 있고, 녹화 속 트럭에는 적용되지 않습니다.\n")
 
     L.append("## 정지 판단\n")
     if not stops:
@@ -968,9 +1048,11 @@ def main(argv=None):
         repeat = {"other": str(twin_dir), "tol_s": args.tol,
                   "kinds": repeat_comparison(run, outputs, twin_run, load_outputs(twin_dir), args.tol)}
     then = then_switches_of(run)
-    write_summary(run_dir / "summary.md", run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat, then)
+    mppi = mppi_timeline(run_dir, run)
+    write_summary(run_dir / "summary.md", run, rows, stops, yields, blinkers, lane_changes, tolls, lane_fid, recorded, flags, repeat, then, mppi)
     report = {"stops": stops, "yields": yields, "blinkers": blinkers, "lane_changes": lane_changes, "tolls": tolls, "stalls": stalls,
-              "lane_fidelity": lane_fid, "recorded_comparison": recorded, "suspicious": flags, "repeat": repeat, "then_switches": then}
+              "lane_fidelity": lane_fid, "recorded_comparison": recorded, "suspicious": flags, "repeat": repeat, "then_switches": then,
+              "mppi": mppi}
     (run_dir / "report.json").write_text(json.dumps(jsonable(report), indent=1), encoding="utf-8", newline="\n")
     print(f"report: {len(rows)} ticks, {len(stops)} stops, {len(yields)} junction decisions, {len(blinkers)} turn signals, "
           f"{len(lane_changes)} lane change wishes, {len(flags)} suspicious -> {run_dir / 'summary.md'}", flush=True)

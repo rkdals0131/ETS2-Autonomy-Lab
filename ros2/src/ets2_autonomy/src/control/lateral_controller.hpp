@@ -40,7 +40,7 @@ struct LateralController {
         double s;                             // lane distance of the reference point
     };
     static Output update(LanePath& lane,double x,double y,double yaw,double speed,double wheelbase,const Settings& settings) {
-        const auto p=lane.track(x,y);
+        const auto p=lane.track(x,y,yaw);
         const auto v=std::max(0.0,speed),d=settings.lookahead_m+v*settings.lookahead_time_s;
         const auto w=settings.curvature_window_m,s=p.s+v*settings.curvature_preview_s;
         // Errors against the smoothed lane (LanePath::local), not the raw polyline.

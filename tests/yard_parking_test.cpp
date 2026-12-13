@@ -159,7 +159,7 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
     const auto& P=R.plant;
     const bool trailer=R.truth.trailer;
     control::YardFollower follower(model,R.follow);
-    control::RigState s=control::state_from_base(start.x_m,start.y_m,start.yaw_rad,trailer?start.hitch_rad:0.0,P.rig);
+    control::RigState s=control::state_from_base(start.x_m,start.y_m,start.yaw_rad,trailer?start.hitch_rad:0.0,P.rig,start.following_hitches);
     double applied=0,v=0,t=0,next_control=.003,command=0;
     int gear=1;double shift_timer=0;
     std::deque<double> pipe(std::size_t(P.delay_frames),0.0);
@@ -174,7 +174,7 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
         if(trailer) {
             const auto re=control::park_point_pose(s,P.rig);
             r.err_lon=(re.x-R.truth.spot_x)*ux+(re.y-R.truth.spot_y)*uy;r.err_lat=-(re.x-R.truth.spot_x)*uy+(re.y-R.truth.spot_y)*ux;
-            r.err_th=control::wrap_angle(re.yaw-R.truth.spot_yaw);r.err_beta=s.hitch;
+            r.err_th=control::trailer_yaw_error(s,P.rig,R.truth.spot_yaw);r.err_beta=s.hitch;
             return std::hypot(r.err_lat,r.err_lon)<=R.truth.tol_radius && std::abs(r.err_th)<=R.truth.tol_yaw;
         }
         const double kx=R.truth.spot_x+P.rig.trailer_rear_m*ux,ky=R.truth.spot_y+P.rig.trailer_rear_m*uy;   // the trailer stands still
@@ -194,7 +194,7 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
                 need_plan=false;
                 if(r.plans>0) ++r.replans;
                 if(r.replans>R.max_replans) {r.why="too many replans";goto done;}
-                const planning::YardStart st{base.x,base.y,base.yaw,trailer?s.hitch:0.0,applied*model.front_per_unit};
+                const planning::YardStart st{base.x,base.y,base.yaw,trailer?s.hitch:0.0,applied*model.front_per_unit,s.following_hitches};
                 const auto p=R.planner->plan(st,r.plans>0,std::uint64_t(++plan_id));
                 ++r.plans;r.plan_ms+=p.ms;r.expansions+=p.expansions;r.cl_tries+=p.cl_tries;
                 if(r.plans==1) {r.first_plan_ms=p.ms;r.planned=p.ok;r.first_stage=p.stage;}
@@ -212,7 +212,7 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
                     for(std::size_t k=0;k<p.trajectory.points.size();++k) {
                         const auto& q=p.trajectory.points[k];
                         if(k && q.direction!=p.trajectory.points[k-1].direction) ++seg;
-                        const auto st2=control::state_from_base(q.x_m,q.y_m,q.yaw_rad,trailer?q.hitch_rad:0.0,model);
+                        const auto st2=control::state_from_base(q.x_m,q.y_m,q.yaw_rad,trailer?q.hitch_rad:0.0,model,q.following_hitches);
                         const auto ax=control::trailer_axle_pose(st2,model);
                         *plans<<plan_id-1<<','<<seg<<','<<q.direction<<','<<st2.x<<','<<st2.y<<','<<st2.yaw<<','<<(trailer?q.hitch_rad:0.0)<<','<<q.steer_wheel_rad<<','<<ax.x<<','<<ax.y<<'\n';
                     }
@@ -223,6 +223,7 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
             control::YardFollowInput in;
             in.t_s=next_control;in.x_m=base.x;in.y_m=base.y;in.yaw_rad=base.yaw;
             in.hitch_rad=trailer?s.hitch:std::nan("");in.speed_mps=v;in.steer_applied=applied;in.gear=gear;
+            in.following_hitches=s.following_hitches;
             const auto o=follower.update(in);
             if(g_debug && (o.phase!=last_phase || o.segment!=last_segment)) {
                 std::printf("    t %.2f %s seg %zu dir %+d gear %+d v %+.2f cusps %d remaining %.2f %s\n",next_control,control::to_string(o.phase),o.segment,o.direction,gear,v,o.cusps,
@@ -256,7 +257,7 @@ Result run_case(const RunSetup& R,const planning::YardStart& start,std::ostream*
         } else v_mid=pedal_plant.step(v,game_dt,pedals.throttle,pedals.brake,gear);
         if(std::abs(v_mid)>1e-9) control::rig_step(s,v_mid>0?1:-1,P.rig.front_per_unit*applied,std::abs(v_mid)*game_dt,P.rig,trailer);
         r.distance+=std::abs(v_mid)*game_dt;
-        r.max_beta=std::max(r.max_beta,std::abs(s.hitch));
+        r.max_beta=std::max(r.max_beta,s.max_articulation(P.rig));
         if(n%6==0) {
             r.max_pen=std::max(r.max_pen,planning::YardPlanner::penetration(s,P.rig,trailer,*R.planner->world()));
             if(trace) {

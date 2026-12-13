@@ -12,7 +12,8 @@
 //     its first points within still_m of each other; any other tick ends it;
 //   a stop: a candidate that lasts confirm_s. The stop line is line_before_m before the nearest first
 //     point seen since (drive_speed stops the front bumper its stop_margin_m before the line); a
-//     nearer first point moves the line nearer at once.
+//     nearer first point moves the line nearer at once. If it exceeds the candidate's
+//     still_m span, the nearer point also replaces the hold and release location.
 //   The stop holds while a tick with LiDAR sees the lane blocked at or before the obstacle (its
 //   farthest first point plus still_m). It ends after clear_s of ticks with LiDAR that do not (a tick
 //   without LiDAR restarts that count), after unknown_s without LiDAR, or once the front bumper is

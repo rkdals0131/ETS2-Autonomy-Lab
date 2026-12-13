@@ -236,6 +236,9 @@ struct YardSessionInput {
     std::vector<YardXy> lidar_cells;            // LiDAR obstacle cell centres (empty: no fresh grid)
     double lidar_cell_m=.25;
     control::ManeuverReport maneuver;           // the maneuver's last report
+    control::FollowingHitches following_hitches{};
+    std::optional<control::RigPose> park_point;
+    bool chain_ready=true;
 };
 
 struct YardSessionSettings {
@@ -448,7 +451,7 @@ private:
     void clear_preplans() {preplans_={};preplan_id_=0;preplan_sel_=kYardSelectedNone;preplan_queue_.clear();preplan_start_.reset();}
     static double angle_diff(double a,double b) {return std::abs(std::remainder(a-b,2*std::numbers::pi));}
     YardStart start_of(const YardSessionInput& in) const {
-        return {in.x_m,in.y_m,in.yaw_rad,std::isfinite(in.hitch_rad)?in.hitch_rad:0.0,in.steer_applied*m_.front_per_unit};
+        return {in.x_m,in.y_m,in.yaw_rad,std::isfinite(in.hitch_rad)?in.hitch_rad:0.0,in.steer_applied*m_.front_per_unit,in.following_hitches};
     }
     bool near_start(const YardStart& a,const YardStart& b) const;
     void maybe_preplan(const YardSessionInput& in,YardSessionOutput& out);
@@ -458,9 +461,9 @@ private:
 
     // ---- Plans.
     control::RigState rig_state(const YardSessionInput& in) const {
-        return control::state_from_base(in.x_m,in.y_m,in.yaw_rad,std::isfinite(in.hitch_rad)?in.hitch_rad:0.0,m_);
+        return control::state_from_base(in.x_m,in.y_m,in.yaw_rad,std::isfinite(in.hitch_rad)?in.hitch_rad:0.0,m_,in.following_hitches);
     }
-    void rig_keep_free(const YardSessionInput& in,bool trailer,YardWorldExtras& x) const;
+    void rig_keep_free(const control::RigState& st,bool trailer,YardWorldExtras& x) const;
     std::array<double,3> kingpin(const YardSessionInput& in) const;
     // The job trailer's box at its kingpin with the couple plan's margins (none: its pose unknown).
     std::optional<YardBox> couple_box(const YardSessionInput& in) const;

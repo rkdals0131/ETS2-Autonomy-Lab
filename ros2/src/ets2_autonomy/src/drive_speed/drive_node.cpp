@@ -33,7 +33,7 @@ std::pair<std::unique_ptr<LanePath>,int> DriveNode::find_lane(const FrameInputs&
         std::unique_ptr<LanePath> fresh;
         try {fresh=lane_source.load(side);}
         catch(const std::exception& e) {if(!side) lane_problem=is_no_lane_error(e.what())?std::string(e.what()):std::string("lane file unusable: ")+e.what();continue;}
-        const auto p=fresh->track(x,y);
+        const auto p=fresh->track(x,y,in.ego_yaw);
         if(p.d<=fresh->width/2 && fresh->remaining()>50) {if(!best.first || p.d<best_d) {best_d=p.d;best={std::move(fresh),side};}}
         else if(!side) lane_problem="lane file is "+std::to_string(p.d)+" m from the truck, "+std::to_string(fresh->remaining())+" m ahead";
     }

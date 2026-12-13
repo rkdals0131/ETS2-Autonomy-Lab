@@ -151,6 +151,23 @@ TEST(ObstacleStop,BlockedBehindTheFrontBumperIsNoObstacleAhead) {
     for(int k=0;k<=30;++k) EXPECT_FALSE(r.tick(k*.1,500+.44*k,0,4.4).stop) << k;
 }
 
+// 12-13 01:43:32. A confirmed point at s=72.9 and a nearer one at 56.4
+// used to keep the nearer line in force even after driving well beyond it.
+TEST(ObstacleStop,SeparateObstaclesCannotKeepEachOthersLineInForce) {
+    Tracker r;
+    for(int k=0;k<=10;++k) r.tick(k*.1,44,72.9-44);
+    ASSERT_TRUE(r.d.acts);
+    EXPECT_NEAR(r.tick(1.1,44,56.4-44).s,53.4,1e-6);
+    // One clear scan still holds a stop. While it holds the nearer line,
+    // the original, farther obstacle is independently reconfirmed.
+    ASSERT_TRUE(r.tick(1.2,44,clear).stop);
+    for(int k=13;k<=32;++k) r.tick(k*.1,44,72.9-44);
+    ASSERT_TRUE(r.d.acts);
+    EXPECT_NEAR(r.d.s,69.9,1e-6);
+    r.tick(3.3,44,56.4-44);
+    EXPECT_FALSE(r.tick(3.4,56,clear).stop);
+}
+
 TEST(ObstacleStop,ALaneFileChangeKeepsItsPlaceOrDropsIt) {
     Tracker r;
     for(int k=0;k<=10;++k) r.tick(k*.1,500,40);

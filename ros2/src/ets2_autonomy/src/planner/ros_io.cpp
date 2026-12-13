@@ -5,6 +5,7 @@
 #include <ets2_msgs/msg/semaphore_state.hpp>
 #include <ets2_msgs/msg/stop_point.hpp>
 #include <ets2_msgs/msg/traffic_state.hpp>
+#include <ets2_msgs/msg/trailer_state.hpp>
 #include <ets2_msgs/msg/vehicle_configuration.hpp>
 #include <ets2_msgs/msg/vehicle_state.hpp>
 #include <ets2_msgs/msg/wheel_state.hpp>
@@ -20,6 +21,7 @@ NODE_IO_SUBSCRIBE(ets2_msgs::msg::AssistState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::PowertrainState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::SemaphoreState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::TrafficState)
+NODE_IO_SUBSCRIBE(ets2_msgs::msg::TrailerState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::VehicleConfiguration)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::VehicleState)
 NODE_IO_SUBSCRIBE(ets2_msgs::msg::WheelState)

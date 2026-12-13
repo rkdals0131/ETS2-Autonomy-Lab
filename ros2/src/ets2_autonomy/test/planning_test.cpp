@@ -3,6 +3,7 @@
 #include "control/turn_signal.hpp"
 #include "planning/behavior.hpp"
 #include "planning/lane_files.hpp"
+#include "planning/policy_io.hpp"
 #include "on_ramp_geometry.hpp"
 #include "turn_lane_end_geometry.hpp"
 #include <gtest/gtest.h>
@@ -795,6 +796,29 @@ TEST(BehaviorTree,RouteAllowsNoLaneThatMissesTheExitSooner) {
     EXPECT_FALSE(planning::route_allows(w,-1));
 }
 
+TEST(BehaviorTree,OvertakeKeepsFirstRoundaboutExit) {
+    planning::Context c;
+    BT::BehaviorTreeFactory factory;
+    planning::register_nodes(factory,c);
+    auto tree=factory.createTreeFromFile(ETS2_BEHAVIOR_TREE);
+    c.overtake_policy="auto";
+    c.w.acc=c.w.lcc=true;
+    c.w.y=-4.5;c.w.path_s=300;c.w.speed=10;c.w.set_speed=15;
+    c.w.lead=true;c.w.lead_gap=40;c.w.lead_speed=8;
+    c.w.lane=rank_lane(1);c.w.left=rank_lane(0);
+    // At 02:09:47 the first exit can be taken from the right lane. The provider reports
+    // that the adjacent lane needs another circuit and names the right lane as the direct connection.
+    c.w.left->route_needs={{518.1,{1},0,550.8,"54ce15854b0f0d8b","54ce158bd28f3f5f"}};
+    const auto tick=[&](double t) {c.w.t=t;c.begin();tree.tickOnce();c.end();};
+    for(int k=0;k<=80;++k) tick(k/10.0);
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Idle);
+    EXPECT_EQ(planning::turn_signal(c),0);
+    c.w.left->route_needs.clear();
+    tick(8.1);
+    EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Signal);
+    EXPECT_EQ(planning::turn_signal(c),-1);
+}
+
 TEST(BehaviorTree,RouteSideBlocksPrematureExitLaneAndUsesLeaveS) {
     planning::World w;
     w.lane=rank_lane(0);w.right=rank_lane(1);w.x=0;w.y=0;w.path_s=300;
@@ -922,12 +946,37 @@ TEST(BehaviorTree,NoOvertakeIntoALaneThatMerges) {
     c.w.left=LanePath(later,3.5);c.slow=planning::SlowLead{};
     ASSERT_EQ(planning::lane_along_problem(c.w,*c.w.left,-1),"");
     EXPECT_EQ(planning::lane_beside_problem(c.w,*c.w.left,-1,2,60).rfind("that lane merges with this one within",0),0u);
+    const auto may_pass=[&] {
+        const auto in=planning::policy::lane_option_input(c,{},1.5,25);
+        return in.at("mask").at(planning::policy::ChangeLeft).get<float>()>0;
+    };
+    EXPECT_FALSE(may_pass());
     for(double t=12;t<24;t+=.1) tick(t);
     EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Idle);EXPECT_EQ(c.decision,"keep lane");
     // A left lane that stays beside: the overtake as before.
     c.w.left=straight(3.5);
+    EXPECT_TRUE(may_pass());
     for(double t=24;t<25;t+=.1) tick(t);
     EXPECT_EQ(c.fsm.side(),-1);EXPECT_EQ(c.decision,"lane change left (overtake): signalling");
+}
+
+TEST(LaneOptions,TwoVehiclesReachTheSameGapFromOppositeSides) {
+    planning::Context c;
+    c.w.acc=c.w.lcc=true;c.w.speed=c.w.set_speed=15;
+    c.w.lane=straight(0);c.w.left=straight(3.5);
+    const auto without=planning::policy::lane_option_input(c,{},1.5,25);
+    // The faster car one more lane over is outside the observation slots.
+    // It will reach the trailer about four seconds from now.
+    c.w.objects={{1,-70,7,-.03,30,4.5,1.9}};
+    const auto current=planning::policy::lane_option_input(c,{},1.5,25);
+    EXPECT_EQ(current.at("obs"),without.at("obs"));
+    EXPECT_TRUE(current.at("mask").at(planning::policy::ChangeLeft).get<float>()>0);
+    const auto checked=planning::policy::lane_option_input(c,{},1.5,25,true);
+    EXPECT_EQ(checked.at("mask").at(planning::policy::ChangeLeft).get<float>(),0);
+    c.w.objects.front().yaw=.03;  // moving away
+    EXPECT_FALSE(planning::policy::predicted_entry(c,-1));
+    c.w.objects.front().yaw=-.03;c.w.objects.front().speed=15;  // stays behind
+    EXPECT_FALSE(planning::policy::predicted_entry(c,-1));
 }
 
 TEST(BehaviorTree,KeepRightNotIntoALaneThatLeaves) {
@@ -1110,6 +1159,17 @@ TEST(World,LanePathSOnALoopStaysOnItsPart) {
     EXPECT_NEAR(planning::lane_path_s(loop,0,.5),0,1);
     EXPECT_NEAR(planning::lane_path_s(loop,0,.5,3),0,1);
     EXPECT_NEAR(planning::lane_path_s(loop,0,.5,end-2),end,1);
+}
+
+TEST(World,ChangingLanesUnderTheReturnLegKeepsProgress) {
+    // 12-13: the right target is still one lane away as we pass under the same path's return leg.
+    LanePath ramp({{0,0},{160,0},{160,90},{80,90},{80,-30}},4.5);
+    ramp.start_s=600;
+    EXPECT_DOUBLE_EQ(ramp.track(78,4.5,0).s,78);
+    EXPECT_DOUBLE_EQ(ramp.track(80,4.58,0).s,80);
+    EXPECT_DOUBLE_EQ(planning::lane_path_s(ramp,80,4.58,678,20,0),680);
+    // Later we really are on the overpass, at the same XY. A fresh acquisition uses direction.
+    EXPECT_DOUBLE_EQ(planning::lane_path_s(ramp,80,4.58,NAN,20,-std::numbers::pi/2),600+330+90-4.58);
 }
 
 namespace {

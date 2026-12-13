@@ -11,13 +11,14 @@ What runs (all in ROS domain 72, discovery on localhost only, below normal prior
   times, and records the planner's outputs (OUTPUT_TOPICS) with the bag time they arrived at;
 - the provider (--follow --snapshot -): every 0.5 s of bag time the latest recorded ego pose as a snapshot
   line, writing <out>/lane/follow-lane.json (+ .left/.right) that the planner reads as path_file; each lane
-  file revision is copied to <out>/lanes/;
+  file revision is copied to <out>/lanes/. With --recorded-map the recording itself supplies these files;
 - the planner: launcher.planner_command with the chosen switches (rules = the traffic rules switch), from
   ros2/install or the colcon install folder given with --install (an own build's);
 - with --mppi shadow: the planner's road MPPI child as the launcher's MPPI switch starts it (the CUDA
   environment's python, --mppi-python), fed the axles, wheels and vehicle configuration from the bag
   (replay_lib.MPPI_TOPICS) and the provider's scene file (180 m, as live); its answers on
   /ets2/planning/mppi go to <out>/mppi.jsonl with their age on arrival, its own log to <out>/mppi-*.jsonl.gz;
+- with --mppi-samples: save answers, candidate paths and recorded /tf to <out>/foxglove (MCAP).
 - with --occupancy: the install's occupancy node on the bag's LiDAR range images and transforms
   (replay_lib.OCCUPANCY_TOPICS) and the lane file, its blocked_m and near grid in place of the recorded ones;
   its output in <out>/occupancy.log.
@@ -50,12 +51,30 @@ DEFAULT_PROVIDER = HERE / "out" / "provider" / "map_lane_provider.dll"
 DEFAULT_INSTALL = ROOT / "ros2" / "install"
 DEFAULT_GAME = r"D:\SteamLibrary\steamapps\common\Euro Truck Simulator 2"
 PRIORITIES = {"below": 0x00004000, "normal": 0x00000020}  # BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS
+MAP_FILES = {"/ets2/map/lane_file/" + side: side for side in ("main", "left", "right")}
+MAP_FILES.update({"/ets2/map/route": "route", "/ets2/map/scene": "scene"})
 
 
 def write_json_replacing(path, data):
+    # Match the provider's replace retry while a Windows planner reader holds the previous file.
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(data), encoding="utf-8", newline="\n")
-    os.replace(temporary, path)
+    if data is not None:
+        temporary.write_text(json.dumps(data), encoding="utf-8", newline="\n")
+    try:
+        for attempt in range(41):
+            try:
+                if data is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt == 40:
+                    raise
+                time.sleep(.025)
+    finally:
+        if data is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class BagClock:
@@ -89,6 +108,7 @@ class Feeder(threading.Thread):
         self.stopping = threading.Event()
         self.copies = 0
         self.sides = (None, None)
+        self.recorded = {}
         self.index = open(lanes_dir / "index.jsonl", "w", encoding="utf-8", newline="\n")
         self.error = None
 
@@ -129,6 +149,21 @@ class Feeder(threading.Thread):
                 entry[side] = None
         self.index.write(json.dumps(entry) + "\n")
         self.index.flush()
+
+    def restore(self, topic, data, t_ns):
+        """The provider document in record/map_files.hpp, including explicit side-lane removal."""
+        from rclpy.serialization import deserialize_message
+        from std_msgs.msg import String
+        side = MAP_FILES[topic]
+        content = json.loads(deserialize_message(data, String).data)["content"]
+        path = self.lane_file if side == "main" else rl_side(self.lane_file, side)
+        write_json_replacing(path, content)
+        if side in ("main", "left", "right"):
+            self.recorded[side] = content or {}
+            main = self.recorded.get("main", {})
+            self.copy(dict(t_ns=t_ns, revision=main.get("revision"), path_id=main.get("path_id"),
+                           left_path_id=self.recorded.get("left", {}).get("path_id"),
+                           right_path_id=self.recorded.get("right", {}).get("path_id")))
 
     def run(self):
         try:
@@ -282,6 +317,7 @@ def main(argv=None):
     parser.add_argument("--switches", default="rules", help="rules (the launcher's traffic rules switch), off, or a comma list of " + ", ".join(rl.RULE_SWITCHES))
     parser.add_argument("--param", action="append", default=[], help="another planner parameter, name:=value (repeatable)")
     parser.add_argument("--route", help="route file for the whole replay (copied next to the lane file)")
+    parser.add_argument("--recorded-map", action="store_true", help="restore lane files, route and scene from the bag instead of running the provider")
     parser.add_argument("--route-at", action="append", default=[], help="TIME=FILE or TIME=none: the route from then on (TIME +seconds from the bag's start or HH:MM:SS[.f] local)")
     parser.add_argument("--from", dest="start", help="start time (as --route-at's TIME); default the bag's start")
     parser.add_argument("--to", dest="end", help="end time; default the bag's end")
@@ -295,6 +331,7 @@ def main(argv=None):
                         help="the colcon install folder whose planner runs (default ros2/install, the launcher's; e.g. ros2/install-p18 of an own build)")
     parser.add_argument("--no-report", action="store_true", help="skip report.py at the end")
     parser.add_argument("--mppi", choices=("off", "shadow"), default="off", help="the planner's road MPPI child beside it (shadow: answers recorded)")
+    parser.add_argument("--mppi-samples", action="store_true", help="save the MPPI Foxglove topics alongside recorded /tf in an MCAP bag")
     parser.add_argument("--perception", action="store_true",
                         help="also the recorded LiDAR occupancy: /ets2/perception/blocked_m (the obstacle stop) and, with --mppi, "
                              "the recorded /ets2/perception/occupancy_near, or without it /ets2/perception/occupancy sent under that "
@@ -307,6 +344,8 @@ def main(argv=None):
                         "drive.log \"Driving armed\" line in force at --from, else the launcher's default)")
     parser.add_argument("--mppi-python", help="the python that runs traj_policy.py mppi (default the launcher's, apps/learn/.venv-cuda)")
     args = parser.parse_args(argv)
+    if args.mppi_samples and args.mppi == "off":
+        parser.error("--mppi-samples requires --mppi shadow")
     if args.occupancy and args.perception:
         parser.error("--occupancy replaces --perception's recorded topics: give one of them")
     if args.speed_offset:
@@ -321,7 +360,11 @@ def main(argv=None):
     if out.exists() and any(out.iterdir()):
         sys.exit(f"{out} is not empty")
     provider_dll = Path(args.provider).resolve()
-    if not provider_dll.is_file():
+    if args.recorded_map and (args.route or args.route_at or args.seed != "auto"):
+        parser.error("--recorded-map supplies the route and lane history, incompatible with --route, --route-at or --seed")
+    if args.recorded_map and "/ets2/map/lane_file/main" not in bag_topics(bag):
+        parser.error("the bag has no recorded lane files")
+    if not args.recorded_map and not provider_dll.is_file():
         sys.exit(f"no provider at {provider_dll} (build it: see apps/replay/README.md)")
     install = Path(args.install).resolve()
     planner_exe = install / "lib" / "ets2_autonomy" / "planner.exe"
@@ -362,7 +405,8 @@ def main(argv=None):
         else:
             write_json_replacing(route_file, json.loads(Path(path).read_text(encoding="utf-8")))
     initial = [p for t, p in schedule if t <= play_from]
-    set_route(initial[-1] if initial else None)
+    if not args.recorded_map:
+        set_route(initial[-1] if initial else None)
     pending_routes = [(t, p) for t, p in schedule if t > play_from]
 
     run = {"recording": str(recording), "bag": str(bag), "bag_start_ns": bag_start_ns, "bag_duration_ns": duration_ns,
@@ -391,36 +435,49 @@ def main(argv=None):
     provider_command = [str(DOTNET), str(provider_dll), "--game", args.game, "--follow", "--snapshot", "-",
                         "--route", str(route_file), "--out", str(lane_file), "--distance-m", "1000",
                         "--scene-radius-m", "180" if args.mppi != "off" else "0"]
-    run["provider_command"] = provider_command
+    run["recorded_map"] = args.recorded_map
+    run["provider_command"] = None if args.recorded_map else provider_command
     provider_log = open(out / "provider.log", "w", encoding="utf-8", newline="\n")
     env_dotnet = dict(env, DOTNET_CLI_TELEMETRY_OPTOUT="1")
-    provider = subprocess.Popen(provider_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=provider_log,
+    provider = None if args.recorded_map else subprocess.Popen(provider_command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=provider_log,
                                 text=True, encoding="utf-8", bufsize=1, env=env_dotnet, creationflags=priority)
     status_log = open(out / "provider_status.jsonl", "w", encoding="utf-8", newline="\n")
     clock = BagClock(play_from, args.rate)
     feeder = Feeder(provider, clock, lane_file, lanes_dir, status_log)
-    # The first lane before the planner starts. The live provider ran seconds before the recording and
-    # started its path where the truck was then: the lane file's arc lengths, and so when the path is
-    # extended (ahead under 600 m) and what lies beyond its first 1000 m, depend on that place.
-    t0_pose, pose0 = first_pose(bag, play_from)
-    seed = None
-    if args.seed == "auto" and run.get("logs"):
-        try:
-            seed = rl.seed_from_follow_log((Path(run["logs"]) / "follow.log").read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            seed = None
-        if seed and (math.hypot(seed[0] - pose0[0], seed[1] - pose0[1]) > 500 or play_from != bag_start_ns):
-            seed = None
-    elif args.seed not in ("auto", "none"):
-        seed = rl.parse_seed(args.seed)
-    if seed:
-        run["seed"] = {"x": seed[0], "y": seed[1], "back_m": round(math.hypot(seed[0] - pose0[0], seed[1] - pose0[1]), 1)}
-        status = feeder.send(t0_pose, (seed[0], seed[1], pose0[2], pose0[3]), play_from)
-        print(f"provider: seed lane at ({seed[0]:.0f}, {seed[1]:.0f}), {run['seed']['back_m']} m from the first pose: "
-              f"revision {status.get('revision')} error {status.get('error')} in {status['answer_ms']} ms", flush=True)
-    print(f"provider: first pose at {rl.clock_text(t0_pose)} ...", flush=True)
-    first = feeder.send(t0_pose, pose0, play_from)
-    print(f"provider: revision {first.get('revision')} path {first.get('path_id')} error {first.get('error')} in {first['answer_ms']} ms", flush=True)
+    if args.recorded_map:
+        previous = {}
+        history = bag_reader(bag, MAP_FILES)
+        while history.has_next():
+            topic, data, t = history.read_next()
+            if t >= play_from:
+                break
+            previous[topic] = data
+        for topic, data in previous.items():
+            feeder.restore(topic, data, play_from)
+        del history
+    else:
+        # The first lane before the planner starts. The live provider ran seconds before the recording and
+        # started its path where the truck was then: the lane file's arc lengths, and so when the path is
+        # extended (ahead under 600 m) and what lies beyond its first 1000 m, depend on that place.
+        t0_pose, pose0 = first_pose(bag, play_from)
+        seed = None
+        if args.seed == "auto" and run.get("logs"):
+            try:
+                seed = rl.seed_from_follow_log((Path(run["logs"]) / "follow.log").read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                seed = None
+            if seed and (math.hypot(seed[0] - pose0[0], seed[1] - pose0[1]) > 500 or play_from != bag_start_ns):
+                seed = None
+        elif args.seed not in ("auto", "none"):
+            seed = rl.parse_seed(args.seed)
+        if seed:
+            run["seed"] = {"x": seed[0], "y": seed[1], "back_m": round(math.hypot(seed[0] - pose0[0], seed[1] - pose0[1]), 1)}
+            status = feeder.send(t0_pose, (seed[0], seed[1], pose0[2], pose0[3]), play_from)
+            print(f"provider: seed lane at ({seed[0]:.0f}, {seed[1]:.0f}), {run['seed']['back_m']} m from the first pose: "
+                  f"revision {status.get('revision')} error {status.get('error')} in {status['answer_ms']} ms", flush=True)
+        print(f"provider: first pose at {rl.clock_text(t0_pose)} ...", flush=True)
+        first = feeder.send(t0_pose, pose0, play_from)
+        print(f"provider: revision {first.get('revision')} path {first.get('path_id')} error {first.get('error')} in {first['answer_ms']} ms", flush=True)
 
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
@@ -434,7 +491,9 @@ def main(argv=None):
     if args.perception:
         inputs.update(rl.PERCEPTION_TOPICS, **(rl.perception_mppi_inputs(bag_topics(bag)) if args.mppi != "off" else {}))
         run["near_grid"] = next((t for t in inputs if rl.PERCEPTION_AS.get(t, t) == rl.NEAR_GRID), None)
-    latched_topics = list(rl.MPPI_LATCHED) if args.mppi != "off" else []
+    latched_topics = ["/ets2/vehicle/configuration"]
+    if args.mppi != "off":
+        latched_topics += list(rl.MPPI_LATCHED)
     if args.occupancy:
         inputs.update(rl.OCCUPANCY_TOPICS, **rl.OCCUPANCY_LATCHED)
         latched_topics += list(rl.OCCUPANCY_LATCHED)
@@ -454,6 +513,28 @@ def main(argv=None):
     outputs_wanted = list(rl.OUTPUT_TOPICS) + ([rl.MPPI_OUTPUT] if args.mppi != "off" else [])
     mppi_log = open(out / "mppi.jsonl", "w", encoding="utf-8", newline="\n") if args.mppi != "off" else None
 
+    preview = None
+    if args.mppi_samples:
+        import rosbag2_py as bag2
+        from rclpy.serialization import serialize_message
+        from rclpy.qos import ReliabilityPolicy
+
+        samples_topic = "/ets2/planning/mppi_samples"
+        preview = bag2.SequentialWriter()
+        preview.open(bag2.StorageOptions(uri=str(out / "foxglove"), storage_id="mcap"), bag2.ConverterOptions("cdr", "cdr"))
+        for i, topic in enumerate((rl.MPPI_OUTPUT, samples_topic, "/tf"), 1):
+            kind = rl.OCCUPANCY_TOPICS["/tf"] if topic == "/tf" else "std_msgs/msg/String"
+            preview.create_topic(bag2.TopicMetadata(id=i, name=topic, type=kind, serialization_format="cdr"))
+        counts[samples_topic] = 0
+        outputs_wanted.append(samples_topic)
+
+        def on_samples(m):
+            now = clock.now_ns()
+            if now is not None:
+                with output_lock:
+                    preview.write(samples_topic, serialize_message(m), now)
+                    counts[samples_topic] += 1
+
     def on_mppi(m):
         # Its age on arrival on the planner's steady clock (QueryPerformanceCounter, as perf_counter_ns), what
         # drive_speed would see; the trajectory left out.
@@ -465,6 +546,8 @@ def main(argv=None):
         fields["t_ns"] = now
         with output_lock:
             counts[rl.MPPI_OUTPUT] = counts.get(rl.MPPI_OUTPUT, 0) + 1
+            if preview is not None and now is not None:
+                preview.write(rl.MPPI_OUTPUT, serialize_message(m), now)
             mppi_log.write(json.dumps(fields) + "\n")
 
     def record(topic, fields):
@@ -497,6 +580,9 @@ def main(argv=None):
     ]
     if mppi_log:
         subscriptions.append(node.create_subscription(get_message("std_msgs/msg/String"), rl.MPPI_OUTPUT, on_mppi, qos))
+    if preview is not None:
+        sample_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        subscriptions.append(node.create_subscription(get_message("std_msgs/msg/String"), samples_topic, on_samples, sample_qos))
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     spinner = threading.Thread(target=executor.spin, daemon=True)
@@ -505,8 +591,16 @@ def main(argv=None):
     event_name, set_event = stop_event()
     command = planner_command(lane_file, args.switches, event_name, args.param, args.mppi, out, offset)
     run["planner_command"] = command
+    planner_env = install_environment(env, install)
+    if mppi_log:
+        # Only this replay's MPPI process signals the end of CUDA warm-up. A short
+        # replay can otherwise end before the first request gets through.
+        import _winapi
+        warm_name = "Local\\ETS2AutonomyLab.Warm." + uuid.uuid4().hex
+        warm_event = _winapi.CreateEventW(0, True, False, warm_name)
+        planner_env["ETS2_REPLAY_WARM_EVENT"] = warm_name
     planner = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                               errors="replace", env=install_environment(env, install), creationflags=priority)
+                               errors="replace", env=planner_env, creationflags=priority)
     planner_log = open(out / "planner.log", "w", encoding="utf-8", newline="\n")
 
     def log_planner():
@@ -521,6 +615,8 @@ def main(argv=None):
     if args.occupancy:
         occupancy_command = ["ros2", "run", "ets2_autonomy", "occupancy", "--stop-event", event_name, "--ros-args",
                              "-p", f"path_file:={lane_file}", "-p", "lidar_input:=range/compressed"]
+        if args.mppi == "shadow":
+            occupancy_command += ["-p", "use_shadow_trajectory:=true"]
         run["occupancy_command"] = occupancy_command
         occupancy_log = open(out / "occupancy.log", "w", encoding="utf-8", newline="\n")
         occupancy = subprocess.Popen(occupancy_command, stdout=occupancy_log, stderr=subprocess.STDOUT,
@@ -554,15 +650,25 @@ def main(argv=None):
         for topic, data in first.items():
             publishers[topic].publish(data)
         run["latched"] = sorted(first)
-    reader = bag_reader(bag, inputs)
+    reader = bag_reader(bag, set(inputs) | ({"/tf"} if args.mppi_samples else set()) | (set(MAP_FILES) if args.recorded_map else set()))
+    reader.seek(play_from)
     late = []
     late_log = open(out / "late.jsonl", "w", encoding="utf-8", newline="\n")
     published = 0
     print(f"replay {rl.clock_text(play_from)} - {rl.clock_text(play_to)} ({(play_to - play_from) / 1e9:.0f} s) at x{args.rate}, "
           f"switches {args.switches}", flush=True)
-    clock.start()
-    feeder.start()
     try:
+        if mppi_log:
+            start = time.monotonic()
+            while _winapi.WaitForSingleObject(warm_event, 250) == _winapi.WAIT_TIMEOUT:
+                if planner.poll() is not None or (occupancy and occupancy.poll() is not None):
+                    raise RuntimeError("a replay node exited during MPPI warm-up (see planner.log and occupancy.log)")
+                if time.monotonic() - start > 600:
+                    raise RuntimeError("MPPI warm-up did not finish within 600 s (see mppi-*.log)")
+            run["warm_wait_s"] = round(time.monotonic() - start, 3)
+        clock.start()
+        if provider:
+            feeder.start()
         while reader.has_next():
             topic, data, t = reader.read_next()
             if t < play_from:
@@ -576,6 +682,14 @@ def main(argv=None):
                 time.sleep(wait)
             else:
                 late.append(-wait)
+            if topic in MAP_FILES:
+                feeder.restore(topic, data, t)
+                continue
+            if topic == "/tf" and preview is not None:
+                with output_lock:
+                    preview.write(topic, data, t)
+                if topic not in publishers:
+                    continue
             if topic == rl.TRAFFIC:
                 if traffic_upgrade is None:
                     traffic_upgrade = rl.traffic_needs_intent(data, lambda d: deserialize_message(d, traffic_type))
@@ -592,7 +706,7 @@ def main(argv=None):
             if wait < -0.02 or took > 0.02:
                 late_log.write(json.dumps({"t_ns": t, "topic": topic, "late_ms": round(max(0.0, -wait) * 1000, 1),
                                            "publish_ms": round(took * 1000, 1)}) + "\n")
-            if topic == rl.POSE:
+            if provider and topic == rl.POSE:
                 feeder.set_pose(t, rl.pose_from_cdr(data))
             if feeder.error:
                 raise feeder.error
@@ -613,18 +727,25 @@ def main(argv=None):
                 child.kill()
         if occupancy is not None:
             occupancy_log.close()
-        feeder.join(timeout=10)
-        provider.stdin.close()
-        try:
-            provider.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            provider.kill()
+        if provider:
+            if feeder.ident is not None:
+                feeder.join(timeout=10)
+            provider.stdin.close()
+            try:
+                provider.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                provider.kill()
+        else:
+            feeder.index.close()
         executor.shutdown()
         node.destroy_node()
         rclpy.shutdown()
+        if preview is not None:
+            preview.close()
         outputs.close()
         if mppi_log:
             mppi_log.close()
+            _winapi.CloseHandle(warm_event)
         late_log.close()
         status_log.close()
         provider_log.close()
@@ -633,7 +754,7 @@ def main(argv=None):
 
     late.sort()
     run.update(finished=time.strftime("%Y-%m-%d %H:%M:%S"), published=published, outputs=counts, tree=tree,
-               lane_copies=feeder.copies, planner_exit=planner.returncode, provider_exit=provider.returncode,
+               lane_copies=feeder.copies, planner_exit=planner.returncode, provider_exit=provider.returncode if provider else None,
                occupancy_exit=None if occupancy is None else occupancy.returncode,
                publish_late_ms={"over_20ms": sum(1 for x in late if x > 0.02), "over_50ms": sum(1 for x in late if x > 0.05),
                                 "p99": round(late[int(0.99 * (len(late) - 1))] * 1000, 1) if late else 0.0,

@@ -13,6 +13,7 @@
 #include <ets2_msgs/msg/job_target.hpp>
 #include <ets2_msgs/msg/trailer_state.hpp>
 #include <ets2_msgs/msg/trajectory.hpp>
+#include <ets2_msgs/msg/vehicle_configuration.hpp>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -38,6 +39,7 @@ struct YardMode : virtual DriveNode {
     ets2_msgs::msg::JobTarget::SharedPtr job_target;
     std::vector<planning::YardGameEvent> yard_events;
     ets2_msgs::msg::TrailerState::SharedPtr trailer_states;Clock::time_point trailer_states_time{};
+    ets2_msgs::msg::VehicleConfiguration::SharedPtr yard_vehicle_config;
     std::optional<std::array<double,2>> fifth_wheel_base,trailer_hook;
     // The yard mode's traffic (planning/yard_session.hpp: parked vehicles and trailers, standing traffic), from
     // the same GT messages as live.actors.
@@ -81,7 +83,7 @@ struct YardMode : virtual DriveNode {
     bool lane_settled(const FrameInputs& in);
     static planning::YardJobTarget yard_job(const ets2_msgs::msg::JobTarget& m);
     // The measured rig model for the tractor's tag axle (kinematic_axles.hpp's lift_axle_down).
-    static control::RigModel yard_rig(const FrameInputs& in);
+    control::RigModel yard_rig(const FrameInputs& in) const;
     // The session plans with the truck's model; a plan being driven with the other stops for a new one.
     void yard_follow_rig(const FrameInputs& in);
     // The disengage record's end part (disengage_log.hpp): the rig model of the plan driven last and of the
@@ -89,8 +91,15 @@ struct YardMode : virtual DriveNode {
     nlohmann::json yard_at_end(const FrameInputs& in) const;
     // The trailers (TrailerState, 0.5 s fresh): coupled (trailer 0's connected), the hitch angle (tractor - trailer 0
     // yaw while connected) and every connected trailer's yaw.
-    struct YardTrailers {std::optional<bool> coupled;double hitch=NAN;std::vector<double> yaws;};
-    YardTrailers yard_trailers(const FrameInputs& in,Clock::time_point now) const;
+    struct YardTrailers {
+        std::optional<bool> coupled;
+        double hitch=NAN;
+        std::vector<double> yaws;
+        control::FollowingHitches following_hitches{};
+        std::optional<control::RigPose> park_point;
+        bool chain_ready=true;
+    };
+    YardTrailers yard_trailers(const FrameInputs& in,Clock::time_point now,const control::RigModel& model) const;
     // The job trailer's kingpin (world x, y and the trailer's yaw) from its pose in JobTarget and trailer 0's hook;
     // none without either.
     std::optional<std::array<double,3>> job_kingpin() const;

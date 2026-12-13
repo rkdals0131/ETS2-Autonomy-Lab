@@ -3,13 +3,15 @@
 // the truck moves. No ROS.
 //
 // A frame cell (i, j) is the square centred at origin + R(yaw) ((i + 0.5) cell, (j + 0.5) cell), values
-// -1 unknown, 0 observed road, 60 an obstacle a GT vehicle explains, 100 one no GT vehicle explains.
+// -1 unknown, 0 observed road, 1 clear of the previous hits, 60 an obstacle a GT vehicle explains,
+// 100 one no GT vehicle explains.
 // Each frame cell is sampled at sub-points cell_m apart, so a world cell gets the value of every frame
 // cell that covers part of it; per frame a world cell keeps its sources' largest value. A world-aligned
 // frame of the map's own cells (perception/occupancy.hpp WorldGrid, /ets2/perception/occupancy_near)
 // maps each frame cell onto exactly one world cell. 100 adds hit, 0
-// subtracts miss (clamped to [min_evidence, max_evidence]); 60 and -1 leave the evidence as it is (GT
-// vehicles come from GT, a cell out of view keeps what was seen). Between frames the evidence decays as
+// subtracts miss (clamped to [min_evidence, max_evidence]); 1 removes positive evidence without
+// marking the ground seen. 60 and -1 leave the evidence as it is (GT vehicles come from GT, a cell out
+// of view keeps what was seen). Between frames the evidence decays as
 // exp(-dt / decay_s). Obstacle: evidence >= obstacle_at. Seen: observed as road at least once.
 #include <algorithm>
 #include <array>
@@ -22,7 +24,7 @@
 
 namespace perception {
 
-inline constexpr std::int8_t kCellUnknown=-1,kCellRoad=0,kCellExplained=60,kCellObstacle=100;
+inline constexpr std::int8_t kCellUnknown=-1,kCellRoad=0,kCellCleared=1,kCellExplained=60,kCellObstacle=100;
 
 struct GridFrame {
     int nx=0,ny=0;
@@ -63,7 +65,7 @@ public:
         frame_.clear();
         for(int j=0;j<f.ny;++j) for(int i=0;i<f.nx;++i) {
             const std::int8_t v=f.cells[std::size_t(j)*std::size_t(f.nx)+std::size_t(i)];
-            if(v!=kCellRoad && v!=kCellObstacle) continue;
+            if(v!=kCellRoad && v!=kCellCleared && v!=kCellObstacle) continue;
             for(int b=0;b<n;++b) for(int a=0;a<n;++a) {
                 const double u=(i+(a+.5)/n)*f.cell,w=(j+(b+.5)/n)*f.cell;
                 const auto k=key(f.origin_x+u*c-w*s,f.origin_y+u*s+w*c);
@@ -72,6 +74,14 @@ public:
             }
         }
         for(const auto& [k,v]:frame_) {
+            if(v==kCellCleared) {
+                const auto it=cells_.find(k);
+                if(it!=cells_.end() && it->second.e>0) {
+                    it->second.e=0;
+                    it->second.t=t_s;
+                }
+                continue;
+            }
             Cell& cell=cells_[k];
             const double e=decayed(cell,t_s)+(v==kCellObstacle?s_.hit:-s_.miss);
             cell.e=float(std::clamp(e,s_.min_evidence,s_.max_evidence));cell.t=t_s;

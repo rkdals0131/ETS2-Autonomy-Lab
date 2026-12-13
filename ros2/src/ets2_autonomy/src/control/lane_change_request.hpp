@@ -214,7 +214,7 @@ inline bool ends_into(const LanePath& followed,int side,double from_s,double to_
 // acceleration lane bending into the through lane) is Beside: the change can start.
 // The start rule's band (LaneChangeRequest::update): the truck's offset from the target lane between these
 // fractions of its width, on the far side.
-inline constexpr double lane_change_band_near=.5,lane_change_band_far=1.6;
+inline constexpr double lane_change_band_near=.5,lane_change_band_far=LanePath::adjacent_reach;
 // The most the truck may head against the target lane for a lane change to start: the heading error a merge plans
 // from (LaneMerge::max_heading_error). Beyond it the merge would be planned for a smaller angle than the truck's.
 inline constexpr double lane_change_max_heading=LaneMerge::max_heading_error;

@@ -130,6 +130,8 @@ struct YardFollowInput {
     double speed_mps=0;                     // signed along the tractor's nose (reversing < 0)
     double steer_applied=0;                 // applied steering unit, left +
     int gear=0;                             // shown gear's sign: +1 forward, -1 reverse, 0 neutral or unknown
+    FollowingHitches following_hitches{};
+    std::optional<RigPose> park_point;
 };
 
 struct YardFollowOutput {
@@ -166,16 +168,14 @@ public:
 
     // The goal errors of a state (base_link pose, hitch): along the goal yaw, left of it, yaw; and whether
     // they are within the trajectory's tolerances.
-    bool goal_errors(double x,double y,double yaw,double hitch,std::array<double,3>& e) const;
+    bool goal_errors(double x,double y,double yaw,double hitch,std::array<double,3>& e) const {
+        return goal_errors(state_from_base(x,y,yaw,std::isfinite(hitch)?hitch:0.0,model_),std::nullopt,e);
+    }
+    bool goal_errors(const RigState& st,std::optional<RigPose> park_point,std::array<double,3>& e) const;
 
 private:
     enum class Mode {Idle,Align,Drive,Stop,Done};
     struct Seg {std::size_t begin=0,end=0;int dir=1;std::vector<RigPose> ref;std::vector<double> cum;double cruise=1;};
-
-    void end_check(const RigState& st) {
-        const auto b=base_pose(st,model_);
-        end_ok_=goal_errors(b.x,b.y,b.yaw,trailer_?st.hitch:std::numeric_limits<double>::quiet_NaN(),end_);
-    }
 
     RigModel m_,model_;YardFollowSettings s_;CrawlSpeed crawl_;RigGains gains_;
     Trajectory t_;std::vector<Seg> segs_;bool trailer_=false;

@@ -30,6 +30,7 @@ KIND_KO = {
     "junction_wait": "교차로 양보 정지", "damage": "게임 손상(충돌)", "emergency_brake": "급제동(충돌 아님)",
     "obstacle_stop": "라이다 장애물 정지", "stop_state_unknown": "상태 모르는 정지 대상에 섬", "lane_path_mismatch": "provider와 다른 차로 파일",
 }
+MANUAL_INPUT_KO = {"throttle": "가속", "steering": "조향", "brake": "제동"}
 
 
 def locate(anomalies, sig):
@@ -47,8 +48,55 @@ def rank(anomalies):
     return sorted(anomalies, key=lambda a: (a["severity"], -a["score"], a["t0"]))
 
 
+def _road_controls(sig, sessions):
+    """Manual inputs and total variation in the automatic portions of each axis."""
+    t = sig.t("drive")
+    # DriveState alone cannot tell the road and yard modes apart. Use AssistState when there
+    # are no session logs, since yard mode publishes both road assists as off.
+    road = dt._assist_on(sig, t) if any(s.get("source") == "DriveState" for s in sessions) else np.zeros(len(t), bool)
+    for s in sessions:
+        if not s.get("yard") and s.get("source") != "DriveState":
+            road |= (t >= s["start"]) & (t < (s["end"] if s["end"] is not None else math.inf))
+    for start, end in dg.yard_windows(sessions, sig.end):
+        road &= ~((t >= start) & (t < end))
+    road &= sig.f("drive", "armed", False) > 0.5
+    axes = np.nan_to_num(sig.f("drive", "axes", 0)).astype(np.uint8)
+    out = {}
+    variation = {}
+    applied_t = sig.t("actuation")
+    # DriveState.axes bit 1 owns steering and bit 2 owns both pedals.
+    for name, bit in (("throttle", 2), ("steering", 1), ("brake", 2)):
+        values = sig.f("drive", f"{name}_manual", math.nan)
+        measured = road & ((axes & bit) != 0) & np.isfinite(values)
+        if not measured.any():
+            out[name] = None
+            continue
+        # Measure commands and applied values on their native clocks. Never
+        # charge a step across a handover, a pause or missing telemetry.
+        automatic = measured & (values == 0) & (sig.f("drive", "active", False) > .5)
+        automatic &= sig.many("vehicle", "paused", t, default=0) == 0
+        for group, field, times in (("drive", "command", t), ("actuation", "applied", applied_t)):
+            signal = sig.f(group, f"{name}_{field}", math.nan)
+            active = automatic if group == "drive" else al.last_at_many(t, automatic, times, .5, False)
+            active = (active > 0) & np.isfinite(signal)
+            step = np.diff(times)
+            same = active[1:] & active[:-1] & (step > 0) & (step <= .5)
+            seconds = step[same].sum()
+            if seconds > 0:
+                variation[f"{name}_{field}"] = dict(seconds=float(seconds),
+                    tv_per_s=float(np.abs(np.diff(signal)[same]).sum() / seconds))
+        out[name] = []
+        for span in al.value_runs(measured & (values != 0), t):
+            end = span["end"]
+            next_sample = span["last"] + 1
+            if next_sample < len(t) and measured[next_sample] and t[next_sample] - end <= 0.5:
+                end = t[next_sample]
+            out[name].append({"start_s": float(span["start"]), "end_s": float(end)})
+    return out, variation
+
+
 def stats(sig, logs, sessions):
-    """Distance, time, assisted share, disengagements and driver interventions per km."""
+    """Distance, time, assisted share, disengagements and manual inputs."""
     out = {"duration_s": sig.end - sig.start}
     if sig.has("pose"):
         pt = sig.t("pose")
@@ -85,6 +133,7 @@ def stats(sig, logs, sessions):
     out["interventions"] = sum(1 for s in ended if s["reason"] in dg.DRIVER_REASONS)
     out["interventions_per_km"] = out["interventions"] / out["assisted_km"] if out["assisted_km"] else math.nan
     out["disengagements_per_km"] = out["disengagements"] / out["assisted_km"] if out["assisted_km"] else math.nan
+    out["manual_overrides"], out["control_variation"] = _road_controls(sig, sessions)
     out["sessions"] = len(sessions)
     out["yard_sessions"] = sum(1 for s in sessions if s.get("yard"))
     return out
@@ -148,8 +197,19 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
     L.append(f"- 거리 {_f(st['distance_km'], 2)} km, 어시스트가 켜진 거리 {_f(st['assisted_km'], 2)} km "
              f"({_f(100 * st['assisted_share_distance'], 0)}%), 켜진 시간 {st['armed_s']:.0f} s (일시정지 뺀 시간의 {_f(100 * st['armed_share'], 0)}%)")
     reasons = ", ".join(f"{dg.REASON_KO.get(k, k)} {v}" for k, v in sorted(st["by_reason"].items(), key=lambda kv: -kv[1]))
-    L.append(f"- 해제 {st['disengagements']}번({reasons}), 운전자 개입 {st['interventions']}번 → 켜진 1 km당 개입 "
+    L.append(f"- 해제 {st['disengagements']}번({reasons}), 그중 운전자 입력·조작으로 해제 {st['interventions']}번. 켜진 1 km당 운전자 해제 "
              f"{_f(st['interventions_per_km'], 2)}, 해제 {_f(st['disengagements_per_km'], 2)}")
+    overrides = st.get("manual_overrides", {})
+    if overrides:
+        counts_text = ", ".join(f"{MANUAL_INPUT_KO[k]} {'자료 없음' if spans is None else str(len(spans)) + '구간'}"
+                                for k, spans in overrides.items())
+        L.append(f"- 도로 보조 중 운전자 입력 {counts_text}. 한 상황에서 여러 입력 구간이 생길 수 있습니다.")
+    variation = st.get("control_variation", {})
+    for field, what in (("command", "제어기 명령"), ("applied", "게임 적용값")):
+        values = [f"{name_ko} {variation[key]['tv_per_s']:.3f}" for name, name_ko in MANUAL_INPUT_KO.items()
+                  if (key := f"{name}_{field}") in variation]
+        if values:
+            L.append(f"- 수동 입력이 없는 도로 보조 중 {what}의 초당 총변동은 " + ", ".join(values) + "입니다.")
     rules = collections.Counter(c["candidates"][0][2] for c in contexts)
     if rules:
         L.append("- 해제의 추정 원인 규칙: " + ", ".join(f"`{k}` {v}" for k, v in sorted(rules.items(), key=lambda kv: (-kv[1], kv[0]))))
@@ -165,6 +225,13 @@ def summary_md(name, info, st, ranked, contexts, size_rows, mb_min, file_mb_min,
                  f"{st.get('yard_left_out', 0)}개를 빼고 충돌·안전 검사만 둠(아래 \"야드 모드\")")
     L.append(f"- 기준값과 탐지 방법은 `apps/audit/README.md`, 전체 목록은 `anomalies.csv`입니다.")
     L.append("")
+    spans = sorted((span["start_s"], span["end_s"], MANUAL_INPUT_KO[k])
+                   for k, items in overrides.items() for span in items or [])
+    if spans:
+        L += ["## 도로 보조 중 운전자 입력", "", "| 입력 | 시작 | 종료 | 지속 시간 |", "|---|---|---|---|"]
+        for start, end, name in spans:
+            L.append(f"| {name} | {al.clock_text(start, 3)} | {al.clock_text(end, 3)} | {end - start:.2f} s |")
+        L.append("")
     if raw:
         L += raw_md(raw)
     if yards:

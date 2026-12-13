@@ -77,6 +77,7 @@ struct TrajectoryPoint {
     double v_mps=0;                       // target speed magnitude (>= 0)
     double a_mps2=kTrajectoryNaN;         // target acceleration along the direction of travel; NaN when not given
     int direction=1;                      // +1 forward, -1 reverse
+    FollowingHitches following_hitches{};
 };
 
 // YardExit (5, ets2_msgs 0.10.0 SOURCE_YARD_EXIT, S48): the yard session's plan out of the yard onto a lane

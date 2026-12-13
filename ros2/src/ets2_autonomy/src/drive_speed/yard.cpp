@@ -8,6 +8,7 @@
 #include <std_msgs/msg/string.hpp>
 #include "control/parameters.hpp"
 #include "control/kinematic_axles.hpp"
+#include "control/rig_configuration.hpp"
 #include "control/lcc_state.hpp"
 #include "control/stale_hold.hpp"
 #include "control/autopilot.hpp"
@@ -87,36 +88,57 @@ planning::YardJobTarget YardMode::yard_job(const ets2_msgs::msg::JobTarget& m) {
     return j;
 }
 
-control::RigModel YardMode::yard_rig(const FrameInputs& in) {
-    return control::rig_model_for_tag_axle(lift_axle_down(in.axle_wheels,in.grounded,in.lift));
+control::RigModel YardMode::yard_rig(const FrameInputs& in) const {
+    auto model=control::rig_model_for_tag_axle(lift_axle_down(in.axle_wheels,in.grounded,in.lift));
+    const auto ref=job_target && job_target->available && job_target->trailer_present?job_target->parking_reference_local_z_m:NAN;
+    return yard_vehicle_config?control::configured_rig(model,*yard_vehicle_config,ref):model;
 }
 
 void YardMode::yard_follow_rig(const FrameInputs& in) {
     const auto rig=yard_rig(in);
     if(!(rig==yard_session->model())) {
         char text[200];
-        std::snprintf(text,sizeof text,"Yard: the tag axle is %s: plans use L1 %.3f + %.3f d^2 m, P %.2f m behind base_link, c %.3f m, L2 %.3f m",
-                      control::tag_axle_text(rig),rig.wheelbase_m,rig.wheelbase_per_rad2,rig.rear_point_behind_base_m,rig.hitch_offset_m,rig.trailer_wheelbase_m);
+        std::snprintf(text,sizeof text,"Yard: tag axle %s, %zu trailer geometry entries, L1 %.3f + %.3f d^2 m, P %.2f m behind base_link, c %.3f m, L2 %.3f m",
+                      control::tag_axle_text(rig),rig.trailer_count(),rig.wheelbase_m,rig.wheelbase_per_rad2,rig.rear_point_behind_base_m,rig.hitch_offset_m,rig.trailer_wheelbase_m);
         std::cout<<text<<std::endl;
         yard_session->set_model(rig);
     }
-    if(maneuver.controlling() && !(maneuver.model()==rig) && maneuver.replan(std::string("the tag axle is ")+control::tag_axle_text(rig)+", the plan's model "+control::tag_axle_text(maneuver.model())))
-        std::cout<<"Yard: plan "<<maneuver.trajectory().plan_id<<" has the other tag axle model: stop and plan again"<<std::endl;
+    if(maneuver.controlling() && !(maneuver.model()==rig) && maneuver.replan("the rig geometry changed"))
+        std::cout<<"Yard: plan "<<maneuver.trajectory().plan_id<<" uses different rig geometry: stop and plan again"<<std::endl;
 }
 
-YardMode::YardTrailers YardMode::yard_trailers(const FrameInputs& in,Clock::time_point now) const {
+YardMode::YardTrailers YardMode::yard_trailers(const FrameInputs& in,Clock::time_point now,const control::RigModel& model) const {
     YardTrailers out;
-    if(!trailer_states || now-trailer_states_time>500ms) {
-        if(job_target && job_target->available) out.coupled=bool(job_target->trailer_coupled);
-        return out;
+    std::size_t expected=model.trailer_count();
+    if(job_target && job_target->available) {
+        out.coupled=bool(job_target->trailer_coupled);
+        if(*out.coupled) expected=std::max(expected,std::size_t(job_target->trailer_chain));
     }
-    for(const auto& t:trailer_states->trailers)
-        if(t.connected_available && t.connected && t.pose_available && std::isfinite(t.yaw_rad)) out.yaws.push_back(t.yaw_rad);
-    if(!trailer_states->trailers.empty()) {
-        const auto& t0=trailer_states->trailers.front();
-        if(t0.connected_available) out.coupled=bool(t0.connected);
-        if(t0.connected_available && t0.connected && t0.pose_available && std::isfinite(t0.yaw_rad)) out.hitch=control::wrap_angle(in.ego_yaw-t0.yaw_rad);
-    } else if(job_target && job_target->available) out.coupled=bool(job_target->trailer_coupled);
+    if(yard_vehicle_config) for(const auto& t:yard_vehicle_config->trailers) {
+        expected=std::max(expected,std::size_t(t.index)+1);
+        if(t.index==0 && !t.chain_type.empty() && t.chain_type!="single") expected=std::max(expected,std::size_t(2));
+    }
+    const auto trailers=trailer_states && now-trailer_states_time<=500ms?
+        control::connected_trailers(*trailer_states,in.ego_yaw):control::ConnectedTrailers{};
+    if(trailers.coupled) out.coupled=trailers.coupled;
+    expected=std::max(expected,trailers.count);
+    out.yaws.reserve(trailers.pose_count);
+    for(std::size_t i=0;i<trailers.pose_count;++i) out.yaws.push_back(trailers.poses[i]->yaw_rad);
+    out.chain_ready=expected==1 || (expected==model.trailer_count() && trailers.pose_count==expected);
+    out.hitch=out.chain_ready?trailers.hitch_rad:NAN;
+    out.following_hitches=trailers.following_hitches;
+    if(expected>1 && out.chain_ready && yard_vehicle_config) {
+        const auto& t=*trailers.poses[expected-1];
+        const auto& config=yard_vehicle_config->trailers;
+        const auto c=std::find_if(config.begin(),config.end(),[&](const auto& q) {return std::size_t(q.index)+1==expected;});
+        if(c!=config.end() && c->hook_available && std::isfinite(t.position_m[0]) && std::isfinite(t.position_m[1])) {
+            const auto& q=t.orientation_xyzw;
+            const double rear=model.park_ref_behind_kingpin_m-c->hook_position_m[0];
+            const double x=t.position_m[0]-rear*(1-2*(q[1]*q[1]+q[2]*q[2]));
+            const double y=t.position_m[1]-rear*2*(q[0]*q[1]+q[2]*q[3]);
+            if(std::isfinite(x) && std::isfinite(y)) out.park_point=control::RigPose{x,y,t.yaw_rad};
+        }
+    }
     return out;
 }
 
@@ -138,8 +160,8 @@ control::ManeuverInput YardMode::maneuver_input(const FrameInputs& in,Clock::tim
     m.steer_applied=std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
     const bool actuation=in.actuation && now-in.actuation_time<=200ms;
     m.gear_known=actuation && in.actuation->displayed_gear_available;m.gear_displayed=m.gear_known?in.actuation->displayed_gear:0;
-    const auto tr=yard_trailers(in,now);
-    m.hitch_rad=tr.hitch;m.coupled=tr.coupled;
+    const auto tr=yard_trailers(in,now,maneuver.model());
+    m.hitch_rad=tr.hitch;m.coupled=tr.coupled;m.following_hitches=tr.following_hitches;m.park_point=tr.park_point;
     m.parking_brake=parking_brake_of(in,now);
     m.engine_rpm=in.vehicle->engine_rpm;
     if(fifth_wheel_base) {
@@ -159,7 +181,7 @@ control::ManeuverInput YardMode::maneuver_input(const FrameInputs& in,Clock::tim
 
 DisengageYardSample YardMode::yard_sample(const FrameInputs& in,Clock::time_point now,const control::ManeuverOutput& mo) const {
     DisengageYardSample y;
-    y.hitch=yard_trailers(in,now).hitch;
+    y.hitch=yard_trailers(in,now,maneuver.model()).hitch;
     const auto r=maneuver.report();
     y.state=control::to_string(r.state);y.reason=r.reason;y.plan_id=r.plan_id;y.replans=r.replans;
     const auto& f=mo.follow;
@@ -234,8 +256,9 @@ planning::YardSessionOutput YardMode::yard_step(const FrameInputs& in,Clock::tim
     if(job_target) y.job=yard_job(*job_target);
     y.events.swap(yard_events);
     y.x_m=in.ego_x;y.y_m=in.ego_y;y.yaw_rad=in.ego_yaw;y.speed_mps=in.vehicle && std::isfinite(in.vehicle->speed_mps)?in.vehicle->speed_mps:0;
-    const auto tr=yard_trailers(in,now);
+    const auto tr=yard_trailers(in,now,yard_session->model());
     y.hitch_rad=tr.hitch;y.trailer_yaws=tr.yaws;y.coupled=tr.coupled;
+    y.following_hitches=tr.following_hitches;y.park_point=tr.park_point;y.chain_ready=tr.chain_ready;
     y.steer_applied=in.drive && std::isfinite(in.drive->steering_applied)?in.drive->steering_applied:0;
     y.on_lane=yard_on_lane;y.arrived=yard_arrived;y.start=start;y.cancel=cancel;y.cancel_why=cancel_why;
     y.route=yard_route;y.traffic=yard_traffic;y.maneuver=maneuver.report();

@@ -1209,6 +1209,32 @@ class MapObjects(unittest.TestCase):
 
 
 class Report(unittest.TestCase):
+    def test_manual_inputs_are_timed_separately_from_disengagements(self):
+        t = T0 + np.array([0, .1, .2, .3, .4, 1.2, 1.3, 1.4, 1.5])
+        sig = dt.Signals({"drive/t": t, "drive/armed": np.ones(len(t), bool), "drive/axes": np.array([7, 7, 7, 7, 7, 7, 7, 2, 7]),
+                          "drive/throttle_manual": np.array([0, 1, .5, 0, .8, .7, 0, 0, 1]),
+                          "drive/steering_manual": np.array([0, -.5, 0, 0, 0, 0, 0, 1, 1])})
+        sessions = [{"start": T0, "end": T0 + 1.5, "reason": "driver_brake"},
+                    {"start": T0 + 1.5, "end": T0 + 2, "reason": "yard_done", "yard": True}]
+        st = rp.stats(sig, dt.Logs(), sessions)
+        self.assertEqual(st["interventions"], 1)
+        inputs = st["manual_overrides"]
+        self.assertEqual(inputs["throttle"], [{"start_s": t[1], "end_s": t[3]}, {"start_s": t[4], "end_s": t[4]},
+                                             {"start_s": t[5], "end_s": t[6]}])
+        self.assertEqual(inputs["steering"], [{"start_s": t[1], "end_s": t[2]}])
+        self.assertIsNone(inputs["brake"])
+        sig.d["drive/brake_manual"] = np.zeros(len(t))
+        self.assertEqual(rp.stats(sig, dt.Logs(), sessions)["manual_overrides"]["brake"], [])
+
+    def test_without_logs_road_assist_excludes_yard(self):
+        t = T0 + np.array([0, .1, .2, .3])
+        sig = dt.Signals({"drive/t": t, "drive/armed": np.ones(len(t), bool), "drive/axes": np.full(len(t), 7),
+                          "drive/throttle_manual": np.array([1, 1, 0, 1]),
+                          "assist/t": t, "assist/acc_active": np.array([0, 1, 1, 0])})
+        sessions = [{"start": T0, "end": None, "source": "DriveState"}]
+        inputs = rp.stats(sig, dt.Logs(), sessions)["manual_overrides"]
+        self.assertEqual(inputs["throttle"], [{"start_s": t[1], "end_s": t[2]}])
+
     def test_rank_and_csv(self):
         a = dt.anomaly("topic_gap", 4, T0, T0 + 1, "t", "e", score=9)
         b = dt.anomaly("collision", 1, T0 + 5, T0 + 6, "c", "e", score=1)

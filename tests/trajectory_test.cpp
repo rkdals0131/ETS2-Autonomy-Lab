@@ -182,6 +182,40 @@ void rig_tests() {
     }
 }
 
+void b_double_park_tests() {
+    // SDK and JobTarget at Bremen, 2026-12-13 02:16:35.110, 02:16:49.751 and 02:16:59.788 KST.
+    control::RigModel model;
+    model.hitch_offset_m=.508343;
+    model.trailer_wheelbase_m=5.066028+(0.809825+2.125570+3.429585)/3;
+    model.following_trailers.push_back({3.447366-(0.809825+2.125570+3.429585)/3,
+                                       5.065781+(1.541647+2.857392+4.161407)/3,1.588,12.111,1.25});
+    model.park_ref_behind_kingpin_m=5.065781+7.0439;
+    control::Trajectory t;
+    t.model=model;
+    t.goal_kind=control::TrajectoryGoal::TrailerSpot;
+    t.goal_x_m=-5664.6406;t.goal_y_m=14428.3359;t.goal_yaw_rad=-2.665551;
+    t.tol_long_m=t.tol_lat_m=1.2;t.tol_yaw_rad=10*deg;
+    t.points.emplace_back();
+    t.points.back().hitch_rad=0;
+    control::YardFollower follower(model);
+    check(follower.set(t).empty(),"B-double parking trajectory");
+    const auto& reverse=follower.gains().trailer_reverse;
+    check(std::all_of(reverse.k.begin(),reverse.k.begin()+reverse.n,[](double k) {return std::isfinite(k);}),
+          "B-double reverse steering has finite feedback gains");
+    struct Frame {double x,y,yaw,first,second,rear_x,rear_y;bool parked;};
+    for(const auto& f:{
+        Frame{-5675.974306,14422.468524,-2.668961,-.007596,.069570,-5656.8676,14431.4669,false},
+        Frame{-5675.876892,14422.517523,-2.668494,-.007452,.070941,-5656.7664,14431.5069,false},
+        Frame{-5682.675927,14419.062546,-2.673466,-.005648,.022331,-5663.7503,14428.4600,true}
+    }) {
+        const auto s=control::state_from_base(f.x,f.y,f.yaw,f.first,model,{f.second});
+        const auto p=control::park_point_pose(s,model);
+        check(std::hypot(p.x-f.rear_x,p.y-f.rear_y)<.03,"B-double model locates the recorded last trailer check point");
+        std::array<double,3> error;
+        check(follower.goal_errors(s,std::nullopt,error)==f.parked,"B-double completion at the last trailer check point");
+    }
+}
+
 // Pedal plant: no creep, 3.4 m/s^2 per unit above 0.02 after 0.5 s from standstill, brake table, coast 0.02.
 void crawl_tests() {
     control::CrawlSpeed crawl;
@@ -220,6 +254,7 @@ void crawl_tests() {
 int main() {
     trajectory_tests();
     rig_tests();
+    b_double_park_tests();
     crawl_tests();
     if(failures) {std::cerr<<failures<<" check(s) failed\n";return 1;}
     std::cout<<"trajectory: all checks passed\n";

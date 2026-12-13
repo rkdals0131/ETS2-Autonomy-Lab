@@ -67,6 +67,7 @@
 #include "control/node_spin.hpp"
 #include "control/defaults.hpp"
 #include "control/kinematic_axles.hpp"
+#include "control/rig_configuration.hpp"
 #include "control/lcc_state.hpp"
 #include "control/stop_reason.hpp"
 #include "node_io/node_io.hpp"
@@ -74,6 +75,7 @@
 #include "planning/lane_files.hpp"
 #include "planning/mppi_scene.hpp"
 #include "planner/mppi_child.hpp"
+#include "planner/sample_pipe.hpp"
 #include "planning/planner_debug.hpp"
 #include "planning/policy_model.hpp"
 #include "planning/yard_drive.hpp"
@@ -395,6 +397,8 @@ int main(int argc,char** argv) {
         const auto mppi_device=node->declare_parameter<std::string>("mppi_device","cuda");
         const auto mppi_samples=node->declare_parameter<int64_t>("mppi_samples",2048);
         const auto mppi_args=node->declare_parameter<std::string>("mppi_args","");
+        const auto lane_shadow=node->declare_parameter<std::string>("mppi_lane_shadow","");
+        const auto prepare_shadow=node->declare_parameter<std::string>("mppi_prepare_shadow","");
         const auto mppi_log_dir=node->declare_parameter<std::string>("mppi_log_dir","");
         // mppi_pause (settable while running, ros2 param set /ets2_planner mppi_pause true): no scenes go to the child,
         // which keeps its GPU memory (the GPU budget's OFF phases, apps/learn/mppi/README.md).
@@ -440,6 +444,8 @@ int main(int argc,char** argv) {
         double ego_accel=0,ego_yaw_rate=0,trailer_yaw=NAN;
         std::optional<AxleConfig> axles;std::map<uint32_t,bool> grounded;
         ets2_msgs::msg::VehicleConfiguration::SharedPtr vehicle_config;
+        ets2_msgs::msg::TrailerState::SharedPtr trailers;Clock::time_point trailers_time{};
+        control::RigModel trailer_geometry;
         auto vs=node_io::subscribe<ets2_msgs::msg::VehicleState>(*node,"/ets2/vehicle/state",rclcpp::QoS(1),[&](ets2_msgs::msg::VehicleState::SharedPtr m) {
             c.w.speed=m->speed_mps;ego_accel=m->acceleration_base_mps2[0];ego_yaw_rate=m->angular_velocity_base_radps[2];
         });
@@ -449,8 +455,10 @@ int main(int argc,char** argv) {
         auto ws=mppi_mode=="off"?nullptr:node_io::subscribe<ets2_msgs::msg::WheelState>(*node,"/ets2/wheels/state",rclcpp::QoS(1),[&](ets2_msgs::msg::WheelState::SharedPtr m) {
             if(m->index.size()==m->on_ground.size()) for(size_t i=0;i<m->index.size();++i) grounded[m->index[i]]=m->on_ground[i];
         });
-        auto vcs=mppi_mode=="off"?nullptr:node_io::subscribe<ets2_msgs::msg::VehicleConfiguration>(*node,"/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
-            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){vehicle_config=std::move(m);});
+        auto vcs=node_io::subscribe<ets2_msgs::msg::VehicleConfiguration>(*node,"/ets2/vehicle/configuration",rclcpp::QoS(1).transient_local(),
+            [&](ets2_msgs::msg::VehicleConfiguration::SharedPtr m){trailer_geometry=control::configured_rig({},*m);vehicle_config=std::move(m);});
+        auto tss=node_io::subscribe<ets2_msgs::msg::TrailerState>(*node,"/ets2/vehicle/trailers",rclcpp::QoS(1),
+            [&](ets2_msgs::msg::TrailerState::SharedPtr m){trailers=std::move(m);trailers_time=Clock::now();});
         auto es=node_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr m) {
             const auto& p=m->pose.position;const auto& q=m->pose.orientation;
             c.w.x=p.x;c.w.y=p.y;c.w.z=p.z;c.w.yaw=std::atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z));pose_time=Clock::now();
@@ -532,6 +540,8 @@ int main(int argc,char** argv) {
         const auto steady_ns=[](Clock::time_point t) {return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());};
         // MPPI's newest lever (control/mppi_drive.hpp's LeverWatch), written by the child's thread.
         std::mutex lever_mutex;mppi::LeverWatch lever_watch;
+        auto sample_topic=mppi_topic?node_io::advertise<std_msgs::msg::String>(*node,"/ets2/planning/mppi_samples",rclcpp::QoS(1).best_effort()):nullptr;
+        std::unique_ptr<SamplePipe> sample_pipe;
         std::unique_ptr<MppiChild> mppi;
         if(mppi_topic) {
             const std::time_t wall=std::time(nullptr);std::tm local{};
@@ -546,7 +556,11 @@ int main(int argc,char** argv) {
             // -E: the ROS environment's PYTHONPATH (the pixi Python's site-packages) breaks another Python's numpy.
             std::string child_command=LineProcess::quote(mppi_python)+" -E "+LineProcess::quote(mppi_script)+" mppi --device "+mppi_device+" --samples "+std::to_string(mppi_samples)
                                 +" --log "+LineProcess::quote(base+".jsonl.gz");
+            sample_pipe=std::make_unique<SamplePipe>();
+            if(!sample_pipe->name().empty()) child_command+=" --sample-pipe "+LineProcess::quote(sample_pipe->name());
             if(!mppi_args.empty()) child_command+=" "+mppi_args;
+            if(!lane_shadow.empty()) child_command+=" --lane-shadow "+LineProcess::quote(lane_shadow);
+            if(!prepare_shadow.empty()) child_command+=" --prepare-shadow "+LineProcess::quote(prepare_shadow);
             mppi=std::make_unique<MppiChild>(MppiChild::Settings{child_command,base+".log",mppi_mode},
                 [mppi_topic,&lever_mutex,&lever_watch](const nlohmann::json& m) {
                     {std::lock_guard lock(lever_mutex);lever_watch.receive(m);}
@@ -558,6 +572,8 @@ int main(int argc,char** argv) {
         }
         // The objects' past and the scene file's junction curves for MPPI's scene.
         planning::scene::Past mppi_past;std::vector<planning::scene::Lane> scene_lanes;bool said_mppi_wait=false;
+        double next_lane_shadow=0;
+        planning::policy::SpeedPreparation preparation;
         auto speed_cap=node_io::advertise<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1));
 
         BT::BehaviorTreeFactory factory;
@@ -613,11 +629,14 @@ int main(int argc,char** argv) {
             w.change_interrupted=live?assist->lane_change_interrupted:w.change_active;
             w.change_request=live?assist->lane_change_request:0;w.change_active=live?assist->lane_change_active:0;
             w.signal_by=live?assist->turn_signal_by:(w.signal!=0?1:0);w.signal_cancelled=live && assist->turn_signal_cancelled;
-            // drive_speed's gap numbers (lane_gap.hpp): its front bumper (0 in the standby's
-            // AssistState: the old 6 m), 15 m behind with a trailer (pose within 200 ms), else 3 m.
-            w.gap_front_m=live && assist->truck_front_m>0?assist->truck_front_m:6;w.gap_rear_m=now-trailer_time<=200ms?15:3;
-            // The body's real rear (C9, junction_yield.hpp): the hitch and trailer with a trailer, the cab without.
-            w.body_rear_m=planning::body_rear_m(now-trailer_time<=200ms);
+            // Keep drive_speed's clearance beyond the rear bumper when the articulated rig is longer.
+            const auto chain=trailers && now-trailers_time<=200ms?control::connected_trailers(*trailers,w.yaw):control::ConnectedTrailers{};
+            const bool two=chain.pose_count==2 && trailer_geometry.trailer_count()==2;
+            const bool coupled=two || (now-trailer_time<=200ms && std::isfinite(trailer_yaw));
+            const double rear=trailer_geometry.trailer_rear_behind_base_m();
+            w.gap_front_m=live && assist->truck_front_m>0?assist->truck_front_m:6;
+            w.gap_rear_m=coupled?lane_gap_rear_trailer_m+(rear-control::RigModel{}.trailer_rear_behind_base_m()):lane_gap_rear_cab_m;
+            w.body_rear_m=coupled && trailer_geometry.trailer_count()>1?rear:planning::body_rear_m(coupled);
             if(now-traffic_time>500ms) {w.objects.clear();w.parked.clear();w.intents.clear();w.intents_known=false;}
             w.traffic_age_s=traffic_received?std::chrono::duration<double>(now-traffic_time).count():INFINITY;
             if(now-blocked_time>500ms) w.blocked_m=NAN;
@@ -670,7 +689,7 @@ int main(int argc,char** argv) {
                              <<", right "<<(lane_files[2].lane?lane_files[2].lane->path_id:0)<<"); drive_speed's lane in use: ";
                     if(in_use) std::cout<<"path "<<in_use->path_id<<" from the "<<file_word(in_use->side)<<" file, the truck "<<in_use->offset<<" m off it";
                     else std::cout<<"none";
-                    if(w.lane && w.lane->points.size()>=2) {const auto p=w.lane->project(w.x,w.y);std::cout<<"; the truck "<<w.lane->offset(w.x,w.y,p.s)<<" m off the followed lane";}
+                    if(w.lane && w.lane->points.size()>=2) {const auto p=w.lane->ego_projection(w.x,w.y,NAN,0,w.yaw);std::cout<<"; the truck "<<w.lane->offset(w.x,w.y,p.s)<<" m off the followed lane";}
                     std::cout<<std::defaultfloat<<std::endl;
                     said_lane_in_use=said;
                 }
@@ -680,20 +699,18 @@ int main(int argc,char** argv) {
                 if(mppi) {
                     scene_lanes.clear();
                     try {
-                        std::ifstream input(side_file(path_file,"scene"));
-                        if(input) scene_lanes=planning::scene::scene_file_lanes(nlohmann::json::parse(input),w.lane?w.lane->width:3.5);
+                        scene_lanes=planning::scene::scene_file_lanes(planning::read_map_json(side_file(path_file,"scene")),w.lane?w.lane->width:3.5);
                     } catch(const std::exception&) {}
                 }
                 // The GPS route's end (the provider's --game-route file next to the lane file,
                 // <name>.route.json). A missing, unavailable or half-written file gives none.
                 w.route_goal.reset();
                 try {
-                    std::ifstream input(side_file(path_file,"route"));
-                    if(input) w.route_goal=planning::route_goal_from_json(nlohmann::json::parse(input));
+                    w.route_goal=planning::route_goal_from_json(planning::read_map_json(side_file(path_file,"route")));
                 } catch(const std::exception&) {}
             }
             if(w.lane && now-pose_time<=500ms) {
-                w.path_s=planning::lane_path_s(*w.lane,w.x,w.y,w.lane->path_id==path_s_id?path_s_last:NAN);
+                w.path_s=planning::lane_path_s(*w.lane,w.x,w.y,w.lane->path_id==path_s_id?path_s_last:NAN,20,w.yaw);
                 path_s_id=w.lane->path_id;path_s_last=w.path_s;
             }
             // The game's speed limit now (0 none), unknown after 1 s without one.
@@ -889,6 +906,12 @@ int main(int argc,char** argv) {
             }
             // MPPI's scene (planning/mppi_scene.hpp) for the child, at the drive axle (kinematic_axles.hpp's rear point).
             if(mppi) {
+                const bool samples=!sample_pipe->name().empty() && sample_topic->get_subscription_count()>0;
+                if(samples) {
+                    std_msgs::msg::String frame;
+                    frame.data=sample_pipe->take();
+                    if(!frame.data.empty()) sample_topic->publish(frame);
+                }
                 const bool pose_fresh=now-pose_time<=500ms;
                 if(pose_fresh) {
                     std::vector<planning::scene::Seen> seen;
@@ -918,13 +941,17 @@ int main(int argc,char** argv) {
                     // Without an armed session (no set speed) the game's limit, else 50 km/h, is the set speed.
                     ego.set_speed=w.set_speed>0?w.set_speed:std::isfinite(w.speed_limit_mps) && w.speed_limit_mps>0?w.speed_limit_mps:50/3.6;
                     ego.speed_limit=w.speed_limit_mps;ego.lever=w.signal;
-                    const bool trailer=now-trailer_time<=200ms && std::isfinite(trailer_yaw);
+                    const bool trailer=coupled;
                     if(trailer) {
                         ego.hitch=std::remainder(w.yaw-trailer_yaw,2*std::numbers::pi);
                         // Without the configuration: the simulator's rig (Scania S fifth wheel, its 13.6 m trailer).
                         ego.trailer_c_m=.478;ego.trailer_l2_m=7.851;ego.trailer_length_m=13.6;
                         if(vehicle_config && std::isfinite(vehicle_config->hook_base_m[0])) ego.trailer_c_m=axle->rear_x-vehicle_config->hook_base_m[0];
-                        if(vehicle_config && !vehicle_config->trailers.empty()) {
+                        if(two) {
+                            ego.hitch=chain.hitch_rad;ego.second_hitch=chain.following_hitches[0];
+                            ego.lead=trailer_geometry.trailer_link(0);ego.tail=trailer_geometry.trailer_link(1);
+                            ego.trailer_l2_m=ego.lead.wheelbase_m;ego.trailer_length_m=ego.lead.front_m+ego.lead.rear_m;
+                        } else if(vehicle_config && !vehicle_config->trailers.empty()) {
                             const auto& k=vehicle_config->trailers.front();
                             double sum=0;int n=0;
                             for(size_t i=0;i<k.wheel_x_m.size();++i) if(!(i<k.wheel_steerable.size() && k.wheel_steerable[i]) && std::isfinite(k.wheel_x_m[i])) {sum+=k.wheel_x_m[i];++n;}
@@ -937,7 +964,7 @@ int main(int argc,char** argv) {
                     const auto style=driving_style::at_mass(*planner_style,armed?assist->mass_kg:NAN);
                     ego.rule.curve_lateral_mps2=armed && assist->curve_lateral_acceleration_mps2>0?assist->curve_lateral_acceleration_mps2:driving_style::curve_lateral(style,trailer);
                     ego.rule.curve_decel_mps2=style.curve_deceleration_mps2;
-                    const double route_s=w.lane->project(ego.x,ego.y).s;
+                    const double route_s=w.lane->ego_projection(ego.x,ego.y,w.path_s-w.lane->start_s,std::abs(axle->rear_x),w.yaw).s;
                     const double axle_s=w.lane->start_s+route_s;
                     std::vector<S::Lane> lanes=S::lane_file_pieces(*w.lane,w.junctions,"f",0,true);
                     if(w.left) for(auto& l:S::lane_file_pieces(*w.left,w.left_junctions,"l",-1,false)) lanes.push_back(std::move(l));
@@ -946,6 +973,19 @@ int main(int argc,char** argv) {
                     auto settings=S::policy_settings();settings.past_match_s=.06;
                     auto scene=S::build(c,ego,*w.lane,route_s,axle_s,axle_s+w.gap_front_m-axle->rear_x,lanes,S::traffic_objects(w.objects),mppi_past,settings);
                     scene["pose"]={ego.x,ego.y,ego.yaw};
+                    if(!lane_shadow.empty() && w.t>=next_lane_shadow) {
+                        scene["c2"]=planning::policy::lane_option_input(c,lane_facts,policy_time_gap_s,policy_cruise_max_mps);
+                        // C2 measures vehicle centres from the base, not the rear axle used in C7.
+                        scene["c2"]["bumpers"]={w.gap_front_m,coupled?rear:w.body_rear_m};
+                        next_lane_shadow=w.t+planning::policy::decision_period_s;
+                    }
+                    const bool paused=node->get_parameter("mppi_pause").as_bool();
+                    if(!prepare_shadow.empty() && !paused) {
+                        preparation.append(scene,c,[&] {
+                            return planning::policy::lane_option_input(c,lane_facts,policy_time_gap_s,policy_cruise_max_mps).at("obs");
+                        });
+                    }
+                    if(samples) scene["show_samples"]=true;
                     if(mppi_near) {
                         const double age=near_received?std::chrono::duration<double>(now-near_time).count():INFINITY;
                         auto grid=S::near_if_fresh(near_map,w.t,age,ego,near_settings);
@@ -957,7 +997,7 @@ int main(int argc,char** argv) {
                         said_near=grid.has_value();
                         if(grid) scene["near"]=std::move(*grid);
                     }
-                    if(!node->get_parameter("mppi_pause").as_bool()) mppi->offer(std::move(scene),steady_ns(now));
+                    if(!paused) mppi->offer(std::move(scene),steady_ns(now));
                 }
             }
         });

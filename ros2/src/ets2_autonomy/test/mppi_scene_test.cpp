@@ -37,6 +37,20 @@ struct Fixture {
 };
 } // namespace
 
+TEST(MppiScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
+    Fixture f;
+    f.ego.trailer_l2_m=7;f.ego.trailer_length_m=8;f.ego.second_hitch=-.25;
+    f.ego.lead={.5,7,-1,9,1.25,{1.5,9.3,.7}};
+    f.ego.tail={1.5,8,1.5,12,1.25};
+    const auto scene=f.build({},{});
+    const auto& t=scene["ego"]["trailer"];
+    EXPECT_DOUBLE_EQ(t["front_m"].get<double>(),-1.);
+    EXPECT_DOUBLE_EQ(t["chassis"]["half_width_m"].get<double>(),.7);
+    EXPECT_DOUBLE_EQ(t["second"]["hitch"].get<double>(),-.25);
+    // Rear bumper at 0.5 + 7 + 1.5 + 12 metres behind the drive axle.
+    EXPECT_LE(scene["route"][0][0].get<double>(),-21.);
+}
+
 TEST(MppiScene,EgoRouteAndRules) {
     Fixture f;
     const auto scene=f.build({},{});
