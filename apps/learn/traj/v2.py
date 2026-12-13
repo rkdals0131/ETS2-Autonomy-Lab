@@ -104,9 +104,11 @@ class Policy(nn.Module):
 
 
 class Driver:
-    def __init__(self, checkpoint, empty_road_filter=False):
+    def __init__(self, checkpoint, empty_road_filter=False, carry_plan=False):
         ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        self.empty_road_filter = empty_road_filter or ck.get("rank_feasible", False)
+        self.empty_road_filter = empty_road_filter or carry_plan or ck.get("rank_feasible", False)
+        self.carry_plan = carry_plan
+        self.previous = None
         self.road_limits = ck.get("road_limits", False)
         self.net = Policy()
         self.net.load_state_dict(ck["model"])
@@ -132,6 +134,14 @@ class Driver:
 
     def predict(self, scene, past):
         obs, state, d, actions = self.propose(scene, past)
+        fresh = actions.shape[1]
+        if self.previous is not None:
+            start, plan = self.previous
+            age = scene["t"] - start
+            if 0 < age < GRID.horizon:
+                knots = np.arange(KNOTS)
+                shifted = np.column_stack([np.interp(knots + age, knots, col) for col in plan.T])
+                actions = torch.cat((actions, actions.new_tensor(shifted)[None, None]), dim=1)
         if self.empty_road_filter:
             if scene["objects"]:
                 raise ValueError("empty road filter cannot evaluate traffic")
@@ -145,6 +155,13 @@ class Driver:
             self.last.update(eligible=int(ok.sum()), learned_choice=self.last["choice"])
             if ok.any():
                 self.last["choice"] = int(np.where(ok, self.last["scores"], -np.inf).argmax())
+            if self.carry_plan:
+                if not ok.any():
+                    self.last["choice"] = int(np.argmax(self.last["scores"][:fresh]))
+                    self.previous = None
+                elif self.last["choice"] < fresh:
+                    self.previous = scene["t"], actions[0, self.last["choice"]].numpy()
+                self.last["continued"] = self.last["choice"] == fresh
         return paths, response, obs
 
     def solve(self, scene, preview=None):
@@ -154,6 +171,7 @@ class Driver:
 
     def reset_episode(self, seed):
         self.past.clear()
+        self.previous = None
         self.last = {}
 
     def warm(self):
