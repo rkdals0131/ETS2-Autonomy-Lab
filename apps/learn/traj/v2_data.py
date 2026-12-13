@@ -17,6 +17,35 @@ GRID = S.Grid(route_chunks=16, obj_route=True, past=2.)
 INPUTS = tuple(k for k in S.INPUT_NAMES if k != "stop") + ("history", "bodies")
 
 
+def plan_history(previous, scene):
+    """Speed tracking error and previous acceleration over the same upcoming half second."""
+    if previous is None:
+        return np.zeros(3, np.float32)
+    stamp, traj = previous
+    age = scene["t"] - stamp
+    dt = GRID.times[0]
+    if not 0 < age < dt or stamp + traj[-1][0] < scene["t"] + dt:
+        return np.zeros(3, np.float32)
+    points = np.asarray(traj)
+    now, ahead = np.interp([age, age + dt], points[:, 0], points[:, 4])
+    return np.array([scene["ego"]["v"] - now, (ahead-now)/dt, age], np.float32)
+
+
+def recorded_plans(folder, times=None):
+    requested = None if times is None else set(times)
+    plans = {}
+    previous = None
+    with gzip.open(folder/"policy_scenes.jsonl.gz") as stream:
+        for line in stream:
+            row = json.loads(line)
+            scene = row["scene"]
+            t = np.float32(scene["t"])
+            if requested is None or t in requested:
+                plans[t] = plan_history(previous, scene)
+            previous = (scene["t"], row["answer"]["traj"])
+    return plans if times is None else np.stack([plans[t] for t in times])
+
+
 class CoupledDecoder(Decoder):
     def lateral(self, pf, actions, request, v, a):
         """Place lateral knots at the distances reached under each held acceleration profile."""
@@ -97,15 +126,18 @@ def evaluate(sample, obs, paths, follower):
 
 def visits(path, stride, past):
     next_t = 0.
+    previous = None
     with gzip.open(path, "rt", encoding="utf8") as stream:
         for line in stream:
-            frame = json.loads(line)["scene"]
+            row = json.loads(line)
+            frame = row["scene"]
             if frame["objects"]:
                 raise ValueError("relabel only unoccupied drives")
             past.append(frame)
             if frame["t"] >= next_t - 1e-6 and len(frame["route"]) >= 2:
-                yield S.finite_scene(frame), None, []
+                yield S.finite_scene(frame), previous, []
                 next_t = frame["t"] + stride
+            previous = frame["t"], row["answer"]["traj"]
 
 
 def collect(args, directory, expert=None, student=None):
@@ -121,6 +153,7 @@ def collect(args, directory, expert=None, student=None):
         expert.reset_episode(args.seed)
     for scene, answer, later in frames(directory/"policy_scenes.jsonl.gz", args.stride, past):
         if expert:
+            student.last_plan = answer
             answer = expert.solve(scene)
             obs, state, inputs, proposals = student.propose(scene, past)
             proposals = proposals[0].numpy()

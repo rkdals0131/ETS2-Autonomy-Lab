@@ -6,12 +6,12 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .v2 import Policy
-from .v2_data import GRID, INPUTS
+from .v2 import Policy, transition_cost
+from .v2_data import GRID, INPUTS, recorded_plans
 from .train_integrated import targets
 
 
-def load(paths, device, empty_road):
+def load(paths, device, empty_road, plan_runs=None):
     keys = (*INPUTS, "action", "paths", "outcome", "valid", "shift", "xy")
     rows = []
     for p in paths:
@@ -21,6 +21,9 @@ def load(paths, device, empty_road):
             rows.append({k: raw[k] for k in keys})
             if empty_road:
                 rows[-1]["eligible"] = raw["eligible"].astype(bool)
+            if plan_runs:
+                folder, = [root/p.stem for root in plan_runs if (root/p.stem).is_dir()]
+                rows[-1]["previous_plan"] = recorded_plans(folder, raw["t"])
     batch = {k: torch.as_tensor(np.concatenate([r[k] for r in rows]), device=device) for k in rows[0]}
     batch["observed"] = batch.pop("valid")
     if empty_road:
@@ -58,9 +61,11 @@ def objective(net, d, rank_feasible=False):
     return loss, torch.stack((imitation, rank, outcome, position, absolute, contrast))
 
 
-def prepare(net, paths, device, initialize, empty_road):
-    d = load(paths, device, empty_road)
+def prepare(net, paths, device, initialize, empty_road, plan_runs=None):
+    d = load(paths, device, empty_road, plan_runs)
     targets(net, d, initialize)
+    if plan_runs:
+        d["score"] -= transition_cost(d, d["paths"])
     return d
 
 
@@ -76,9 +81,13 @@ def main():
     ap.add_argument("--rank-feasible", action="store_true",
                     help="learn preferences only among eligible motions and enable the empty-road filter at inference")
     ap.add_argument("--visits", type=Path, help="aggregate relabelled visits on the training drives")
+    ap.add_argument("--temporal-from", type=Path, help="freeze a feasible ranker and train its temporal correction")
+    ap.add_argument("--plan-runs", type=Path, nargs="+", help="original 10 Hz episode roots for the training and validation NPZs")
     args = ap.parse_args()
     if args.rank_feasible and not args.empty_road:
         ap.error("--rank-feasible requires --empty-road")
+    if bool(args.temporal_from) != bool(args.plan_runs) or (args.temporal_from and not args.rank_feasible):
+        ap.error("use --temporal-from with --plan-runs and --rank-feasible")
     paths = sorted(p for p in args.data.glob("*.npz") if p.stem not in args.val)
     if args.visits:
         originals = {p.stem.rsplit("__", 1)[0] for p in paths}
@@ -92,9 +101,17 @@ def main():
     torch.manual_seed(args.seed)
     torch.set_num_threads(2)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    net = Policy().to(device)
-    train = prepare(net, paths, device, True, args.empty_road)
-    val = prepare(net, [args.data/(n+".npz") for n in args.val], device, False, args.empty_road)
+    net = Policy(temporal_rank=bool(args.temporal_from)).to(device)
+    if args.temporal_from:
+        ck = torch.load(args.temporal_from, map_location=device, weights_only=True)
+        if not ck.get("rank_feasible") or set(ck["train"]) != {p.stem for p in paths} or set(ck["val"]) != set(args.val):
+            ap.error("the frozen ranker must use the same training and validation drives")
+        init = {"replan."+k: v for k, v in net.replan.state_dict().items()}
+        net.load_state_dict({**init, **ck["model"]})
+        net.requires_grad_(False)
+        net.replan.requires_grad_(True)
+    train = prepare(net, paths, device, not args.temporal_from, args.empty_road, args.plan_runs)
+    val = prepare(net, [args.data/(n+".npz") for n in args.val], device, False, args.empty_road, args.plan_runs)
     print(device, len(train["action"]), len(val["action"]), sum(p.numel() for p in net.parameters()))
     opt = torch.optim.AdamW(net.parameters(), lr=3e-4)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.epochs)
@@ -120,7 +137,7 @@ def main():
             best = avg.sum().item()
             torch.save(dict(model=net.state_dict(), train=[p.stem for p in paths], val=args.val,
                             road_limits=args.empty_road, rank_feasible=args.rank_feasible,
-                            seed=args.seed, epoch=epoch), args.out/"best.pt")
+                            temporal_rank=bool(args.temporal_from), seed=args.seed, epoch=epoch), args.out/"best.pt")
     if device == "cuda":
         print("peak allocated MiB", torch.cuda.max_memory_allocated()/2**20)
 

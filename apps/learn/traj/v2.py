@@ -7,11 +7,30 @@ from torch import nn
 
 from . import nets, road_teacher, scene as S, scorer
 from .integrated import KNOTS, COSTS, tracking_answer
-from .v2_data import GRID, INPUTS, CoupledDecoder, observations
+from .v2_data import GRID, INPUTS, CoupledDecoder, observations, plan_history
+
+
+def transition(d, paths):
+    error, prior, age = d["previous_plan"].unbind(-1)
+    current = d["ego"][:, 1:2] * S.ACC
+    first = (paths[:, :, 0, 3] - d["ego"][:, :1]*S.SPEED) / GRID.times[0]
+    change = first - prior[:, None]
+    response = first - current
+    valid = age[:, None] > 0
+    features = torch.stack((first, change, response, error[:, None].expand_as(first)), -1)
+    return features, valid
+
+
+def transition_cost(d, paths):
+    changes, valid = transition(d, paths)
+    age = d["previous_plan"][:, 2:3]
+    delta = changes[..., 1] / torch.where(valid, age, 1.)
+    response = changes[..., 2] / GRID.times[0]
+    return valid * scorer.Weights().jerk * (delta.square() + response.square())
 
 
 class Policy(nn.Module):
-    def __init__(self, modes=6, dim=64):
+    def __init__(self, modes=6, dim=64, temporal_rank=False):
         super().__init__()
         self.register_buffer("anchors", torch.zeros(modes, KNOTS, 2))
         self.register_buffer("scale", torch.ones(2))
@@ -35,6 +54,7 @@ class Policy(nn.Module):
         self.condition = nn.Linear(dim, 24)
         self.reaction = nn.GRU(6, 24, batch_first=True)
         self.shift = nn.Linear(24, 1)
+        self.replan = nn.Sequential(nn.Linear(dim+4, dim), nn.SiLU(), nn.Linear(dim, 1)) if temporal_rank else None
 
     def encode(self, d):
         def temporal(seq):
@@ -96,37 +116,52 @@ class Policy(nn.Module):
     def assess(self, scene, d, action, paths):
         motion = paths/paths.new_tensor([S.DIST, S.DIST, 1., S.SPEED])
         query = self.motion_query(torch.cat(((action/self.scale).flatten(2), motion.flatten(2)), -1))
-        result = self.evaluate(self.read(scene, query))
+        features = self.read(scene, query)
+        result = self.evaluate(features)
+        base = result[..., 0]
+        if self.replan is not None:
+            changes, valid = transition(d, paths)
+            base = base + valid*self.replan(torch.cat((features, changes), -1)).squeeze(-1)
         traffic = self.traffic(scene, d, paths)
         bi, _, _, offset = traffic
         lost = result.new_zeros(result.shape[:2]).index_add(0, bi, (-offset[..., -1]).relu())
-        return result[..., 0], result[..., 1:], lost, traffic
+        return base, result[..., 1:], lost, traffic
 
 
 class Driver:
-    def __init__(self, checkpoint, empty_road_filter=False, carry_plan=False):
+    def __init__(self, checkpoint, empty_road_filter=False, carry_plan=False, explicit_cost=False):
         ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        self.empty_road_filter = empty_road_filter or carry_plan or ck.get("rank_feasible", False)
+        self.empty_road_filter = empty_road_filter or carry_plan or explicit_cost or ck.get("rank_feasible", False)
+        self.explicit_cost = explicit_cost
         self.carry_plan = carry_plan
         self.previous = None
         self.road_limits = ck.get("road_limits", False)
-        self.net = Policy()
+        self.net = Policy(temporal_rank=ck.get("temporal_rank", False))
+        if explicit_cost and self.net.replan is not None:
+            raise ValueError("use the frozen base checkpoint for explicit transition costs")
+        self.uses_plan = explicit_cost or self.net.replan is not None
         self.net.load_state_dict(ck["model"])
         self.net.eval()
         self.decoder = CoupledDecoder()
         self.past = deque(maxlen=21)
+        self.last_plan = None
         self.last = {}
 
     @torch.inference_mode()
     def propose(self, scene, past):
         obs = observations(scene, past, self.road_limits)
         d = {k: torch.as_tensor(obs[k], dtype=torch.float32)[None] for k in INPUTS}
+        if self.uses_plan:
+            d["previous_plan"] = torch.from_numpy(plan_history(self.last_plan, scene))[None]
         state = self.net.encode(d)
         return obs, state, d, self.net.actions(state)
 
     @torch.inference_mode()
     def rank(self, state, d, actions, paths):
-        base, _, lost, response = self.net.assess(state, d, actions, torch.from_numpy(paths[None, :, 4::5]))
+        motions = torch.from_numpy(paths[None, :, 4::5])
+        base, _, lost, response = self.net.assess(state, d, actions, motions)
+        if self.explicit_cost:
+            base = base - transition_cost(d, motions)
         scores = base - lost / GRID.horizon
         self.last = dict(branch="v2", choice=int(scores.argmax()), without_response=int(base.argmax()),
                          scores=scores[0].tolist(), delay_m=lost[0].tolist())
@@ -167,10 +202,14 @@ class Driver:
     def solve(self, scene, preview=None):
         paths, _, _ = self.predict(scene, self.past)
         self.past.append(scene)
-        return tracking_answer(scene, paths[self.last["choice"]])
+        answer = tracking_answer(scene, paths[self.last["choice"]])
+        if self.uses_plan:
+            self.last_plan = scene["t"], answer["traj"]
+        return answer
 
     def reset_episode(self, seed):
         self.past.clear()
+        self.last_plan = None
         self.previous = None
         self.last = {}
 

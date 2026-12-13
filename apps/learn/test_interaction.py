@@ -23,6 +23,24 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_same_physical_interval_for_previous_and_new_plan(self):
+        from traj.v2_data import plan_history
+        from traj.v2 import transition_cost
+        from traj import scene as S
+
+        old = (2., [[0., 0., 0., 0., 8.], [.1, 0., 0., 0., 9.], [.6, 0., 0., 0., 10.]])
+        scene = dict(t=2.1, ego=dict(v=8.5))
+        prior = plan_history(old, scene)
+        np.testing.assert_allclose(prior, [-.5, 2., .1])
+        d = dict(ego=torch.tensor([[8.5/S.SPEED, 2./S.ACC]]), previous_plan=torch.tensor(prior)[None])
+        paths = torch.zeros(1, 2, 1, 4)
+        paths[0, :, 0, 3] = torch.tensor([9.5, 8.5])
+        cost = transition_cost(d, paths)
+        self.assertAlmostEqual(float(cost[0, 0]), 0.)
+        self.assertGreater(float(cost[0, 1]), 0.)
+        d["previous_plan"] = torch.tensor(plan_history(None, scene))[None]
+        self.assertTrue((transition_cost(d, paths) == 0).all())
+
     def test_over_limit_progress_cannot_win_a_road_target(self):
         from traj.v2_data import CoupledDecoder
         from traj import road_teacher
