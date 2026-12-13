@@ -1,6 +1,8 @@
 # 실행과 데이터 흐름
 
-[연구 목표](../README.md) · [실험 결과](learning/56_interactive_policy.md) · [다음 개발](learning/README.md)
+[연구 목표](../README.md) · [실험 결과](learning/56_interactive_policy.md) · [학습 연구](learning/README.md)
+
+**외부 설계 검토는 [통합 주행 모델 v2 설계 검토안](learning/57_integrated_policy_v2.md)부터 읽는다.** 현재 구현과 제안, 반증 실험, 검토 질문을 한 문서에 담았다.
 
 ## 현재 실행되는 구조
 
