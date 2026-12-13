@@ -48,6 +48,7 @@ import profile_chain as PC  # noqa: E402
 ROOT = CB.ROOT
 PY = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe"
 TEACHERS = ("teacher", "teacher_b")
+WORKERS = ("mppi", "tracking", "learned", "refined")
 DEADLOCK = ("standing", "stuck")  # timeout also ends a moving truck at the experiment horizon
 
 
@@ -70,7 +71,10 @@ def plan(args):
     for b in base:
         for p in _policies(args.policies):
             extra = shlex.split(args.policy_sim_args) if args.policy_sim_args and p["name"] not in TEACHERS else []
-            runs.append({**b, "args": list(b["args"]) + extra, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
+            sim_args = list(b["args"]) + extra
+            if p["name"] in ("tracking", "learned"):
+                sim_args = [a for a in sim_args if a != "--direct-control"]
+            runs.append({**b, "args": sim_args, "base": b["name"], "name": f"{b['name']}__{p['name']}", "policy": p["name"],
                          "model": p["model"], "phase": 0 if p["name"] in TEACHERS else 1, "dump": args.dump,
                          **({"net_args": args.net_args} if args.net_args else {}), **({"mppi_args": args.mppi_args} if args.mppi_args else {})})
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -91,9 +95,14 @@ def policy_command(r, out, python):
         return f"{head} rule_stop{dump}"
     if p == "rule_stop_nolights":
         return f"{head} rule_stop --ignore-lights{dump}"
-    if p == "mppi":
+    if p in WORKERS:
+        option = ""
+        if p in ("learned", "refined"):
+            if not r.get("model"):
+                raise ValueError(f"{p} requires a checkpoint")
+            option = f' --{p} "{r["model"]}"'
         log = f' --log "{(out / r["name"] / "mppi.jsonl.gz").resolve()}"'
-        return f'{head} mppi{log}{dump} {r.get("mppi_args", "")}'
+        return f'{head} mppi{option}{log}{dump} {r.get("mppi_args", "")}'
     if p.startswith("net") and r.get("model"):
         net_args = f' {r["net_args"]}' if r.get("net_args") else ""
         return f'{head} net --model "{r["model"]}"{dump}{net_args}'
@@ -136,14 +145,14 @@ class MppiWorkers:
 
     @staticmethod
     def key(run):
-        return run.get("mppi_args", "").strip(), bool(run.get("dump"))
+        return run.get("mppi_args", "").strip(), bool(run.get("dump")), run["policy"], run.get("model")
 
     def take(self, slot, todo):
         # Prefer the loaded configuration within a block of independent MPPI runs.
         if slot in self.slots:
             key, _ = self.slots[slot]
             for i, run in enumerate(todo):
-                if run["policy"] != "mppi":
+                if run["policy"] not in WORKERS:
                     break
                 if self.key(run) == key:
                     return todo.pop(i)
@@ -256,7 +265,7 @@ def run(args):
                     cmd = [exe] + r["args"] + common + ["--out", str(d)] + (["--provider-pipe", providers.pipe(slot)] if providers else [])
                     if r["policy"] not in TEACHERS:
                         command = policy_command(r, out, args.python)
-                        if workers and r["policy"] == "mppi":
+                        if workers and r["policy"] in WORKERS:
                             command = workers.command(slot, r, command)
                         elif workers:
                             workers.stop(slot)

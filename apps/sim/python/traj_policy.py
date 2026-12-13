@@ -225,7 +225,8 @@ class Mppi:
     lever of the chosen branch. At exit the solve times (median, p95, p99, max ms), the CUDA memory peak
     (allocated and reserved MiB) and the chosen branch counts go to the timing line."""
 
-    def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None):
+    def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
+                 learned=None, refined=None):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
@@ -237,7 +238,12 @@ class Mppi:
         cfg = P.Config(samples=samples)
         for key, value in (overrides or {}).items():
             setattr(cfg, key, type(getattr(cfg, key))(value))
-        self.planner = P.RoadMppi(cfg, device=device, seed=seed)
+        if learned or refined:
+            from traj.integrated import Driver
+            driver = Driver(learned or refined)
+        self.planner = driver if learned else P.RoadMppi(cfg, device=device, seed=seed)
+        if learned:
+            device = "cpu"
         self.device = device
         self.ms = []
         self.log = gzip.open(log, "wt", encoding="utf-8", newline="\n") if log else None
@@ -247,6 +253,8 @@ class Mppi:
             from mppi.preview import Preview
             self.preview = Preview(sample_pipe, sample_log)
         self.warm_s = self.planner.warm()
+        if refined:
+            self.planner.providers.append(driver)
         TIMES["mppi_warm"] += self.warm_s
         if __name__ == "__main__" and device == "cuda":
             # Only in this dedicated worker. Scanning the long-lived Torch/compiler
@@ -339,6 +347,9 @@ def main(argv=None):
     n.add_argument("--model", required=True)
     n.add_argument("--score", default="auto", choices=["auto", "on", "off"])
     mp = sub.add_parser("mppi")
+    policy = mp.add_mutually_exclusive_group()
+    policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
+    policy.add_argument("--refined", type=Path, help="add the selected learned trajectory to MPPI seeds")
     mp.add_argument("--device", default="cuda")
     mp.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     mp.add_argument("--sample-pipe", help=argparse.SUPPRESS)
@@ -359,7 +370,8 @@ def main(argv=None):
 def make_policy(args):
     if args.cmd == "mppi":
         overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
-        return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log)
+        return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
+                    args.learned, args.refined)
     if args.cmd == "replay":
         return Replay(args.teacher)
     if args.cmd == "route_cv":
