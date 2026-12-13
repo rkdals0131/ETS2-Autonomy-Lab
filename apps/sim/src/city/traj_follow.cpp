@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace city {
 
@@ -13,11 +14,29 @@ void TrajFollow::set(std::vector<Point> points) {
         s.push_back(pts.empty()?0:s.back()+std::hypot(p.x-pts.back().x,p.y-pts.back().y));
         const double speed=std::max(0.0,p.v);
         d.push_back(pts.empty()?0:d.back()+.5*(pts.back().v+speed)*(p.t-pts.back().t));
-        pts.push_back({p.t,p.x,p.y,speed});
+        pts.push_back({p.t,p.x,p.y,speed,p.yaw});
         v.push_back(speed);
     }
     if(pts.size()<2) return;
     pts_=std::move(pts);s_=std::move(s);v_=std::move(v);d_=std::move(d);lane_.clear();
+}
+
+void TrajFollow::lateral(double t,double x,double y,double yaw,LccMpc::Input& in) const {
+    const auto upper=std::upper_bound(pts_.begin(),pts_.end(),t,[](double v,const Point& p){return v<p.t;});
+    size_t j=std::clamp(size_t(upper-pts_.begin()),size_t(1),pts_.size()-1);
+    const auto& a=pts_[j-1];
+    const auto& b=pts_[j];
+    const double u=std::clamp((t-a.t)/(b.t-a.t),0.,1.);
+    const auto wrap=[](double h){return std::remainder(h,2*std::numbers::pi);};
+    const double h=a.yaw+u*wrap(b.yaw-a.yaw);
+    in.heading_error_rad=wrap(yaw-h);
+    in.lateral_error_m=(y-std::lerp(a.y,b.y,u))*std::cos(h)-(x-std::lerp(a.x,b.x,u))*std::sin(h);
+    double s=std::lerp(s_[j-1],s_[j],u);
+    for(auto& k:in.curvature_preview) {
+        while(j<s_.size() && (s_[j]<=s || s_[j]<=s_[j-1])) ++j;
+        k=j<s_.size()?wrap(pts_[j].yaw-pts_[j-1].yaw)/(s_[j]-s_[j-1]):0.;
+        s+=LccMpc::preview_step_m;
+    }
 }
 
 double TrajFollow::travel(double t) const {

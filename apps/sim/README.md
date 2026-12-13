@@ -23,6 +23,8 @@ pixi run apps/sim/build/sim_baseline.exe --seeds 1,2
 
 ## 동일 교통에서 판단 비교
 
+궤적 추종 실험에서는 `--policy-sim-args`에 `--traj-yaw`를 추가할 수 있다. 시뮬레이터의 LCC가 계획 시각에 해당하는 위치와 방향각을 참조하고 전방 곡률을 궤적의 방향 변화와 이동 거리에서 구한다. 점마다 실제 방향각이 있어야 한다. 로컬 경로는 현재 자차 기준, 월드 경로는 지도 기준 라디안이다. 기존 차로 투영은 차로 유지·변경 상태에 계속 쓰인다. 옵션을 생략하면 이전 추종을 재현한다. 직접 제어와 게임 동작은 유지한다.
+
 이 PC의 `out/maps-s42` 예시다. 새 지도가 필요하면 `pixi run python apps/sim/python/city_strips.py make --route <경로.json> --name <이름> --maps <폴더>`로 `*.strip.json`과 관련 파일을 만든다. 게임 설치 경로가 다르면 `--game`을 지정한다. GPU 계획에는 [CUDA 환경](../learn/README.md)을 준비한다.
 
 ```powershell

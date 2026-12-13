@@ -699,10 +699,13 @@ void CitySim::lateral_frame() {
         wheel=P.goal.wheel_angle;rate=P.goal.wheel_rate;
         LccMpc::Input in;
         in.enable=P.steering;in.speed_mps=v_;
-        in.lateral_error_m=P.goal.offset-P.reference.offset;in.heading_error_rad=P.goal.heading_error-P.reference.heading;
-        for(int i=0;i<LccMpc::preview_points;++i) {
-            const double s=P.goal.s+i*LccMpc::preview_step_m;
-            in.curvature_preview[size_t(i)]=P.lane->curvature(s,settings.curvature_window_m)+ref_at(s).curvature;
+        if(cfg_.traj_yaw && traj && !direct) traj_.lateral(t_,x_,y_,yaw_,in);
+        else {
+            in.lateral_error_m=P.goal.offset-P.reference.offset;in.heading_error_rad=P.goal.heading_error-P.reference.heading;
+            for(int i=0;i<LccMpc::preview_points;++i) {
+                const double s=P.goal.s+i*LccMpc::preview_step_m;
+                in.curvature_preview[size_t(i)]=P.lane->curvature(s,settings.curvature_window_m)+ref_at(s).curvature;
+            }
         }
         in.wheel_angle_rad=steering_per_unit*plant_.applied;in.wheelbase_m=control_wheelbase;
         in.trailer_connected=true;in.hitch_angle_rad=std::remainder(hitch_,2*std::numbers::pi);
@@ -2165,13 +2168,13 @@ void CitySim::ask_policy(nlohmann::json& scene) {
     const double c=std::cos(yaw_),s=std::sin(yaw_);
     if(a.contains("traj")) {
         const auto& rows=a.at("traj");
-        if(!rows.empty() && rows.front().at(0).get<double>()>1e-6) pts.push_back({t_,x_,y_,v_});
+        if(!rows.empty() && rows.front().at(0).get<double>()>1e-6) pts.push_back({t_,x_,y_,v_,yaw_});
         for(const auto& r:rows) {
             const double dt=r.at(0).get<double>(),px=r.at(1).get<double>(),py=r.at(2).get<double>();
-            pts.push_back({t_+dt,x_+px*c-py*s,y_+px*s+py*c,r.at(4).get<double>()});
+            pts.push_back({t_+dt,x_+px*c-py*s,y_+px*s+py*c,r.at(4).get<double>(),yaw_+r.at(3).get<double>()});
         }
     } else if(a.contains("world")) {
-        for(const auto& r:a.at("world")) pts.push_back({r.at(0).get<double>(),r.at(1).get<double>(),r.at(2).get<double>(),r.at(4).get<double>()});
+        for(const auto& r:a.at("world")) pts.push_back({r.at(0).get<double>(),r.at(1).get<double>(),r.at(2).get<double>(),r.at(4).get<double>(),r.at(3).get<double>()});
     }
     traj_.set(std::move(pts));
 }

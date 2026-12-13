@@ -146,6 +146,7 @@ struct CityConfig {
     // drive the truck through the steering loop and the plant in place of the trajectory's follower; the
     // trajectory still sets the lane in use. Answers without them: the follower.
     bool direct_control=false;
+    bool traj_yaw=false;
 };
 
 struct StopEvent {

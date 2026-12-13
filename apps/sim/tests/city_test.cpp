@@ -1324,6 +1324,17 @@ void CityStyleLaunch() {
 
 // The trajectory follower against hand-solved values on a straight lane along +x.
 void CityTrajFollow() {
+    {
+        city::TrajFollow path;
+        const double pi=std::acos(-1.);
+        path.set({{0,0,0,10,pi-.1},{1,-10,0,10,-pi+.1},{2,-10,0,0,-pi+.1}});
+        LccMpc::Input in;
+        path.lateral(.5,-5,1,pi,in);
+        CHECK_NEAR(in.heading_error_rad,0,1e-9);
+        CHECK_NEAR(in.lateral_error_m,-1,1e-9);
+        CHECK_NEAR(in.curvature_preview[0],.02,1e-9);
+        CHECK_NEAR(in.curvature_preview[5],0,1e-9);
+    }
     std::vector<std::array<double,2>> xy;
     for(int i=0;i<=200;++i) xy.push_back({i*1.5,0.0});
     LanePath lane(xy,4.5);

@@ -9,6 +9,7 @@
 // reference (control/traj_reference.hpp). Only the trajectory decides: no stop line, signal or destination of the
 // planner reaches it.
 #include "control/direct_control.hpp"
+#include "control/lcc_mpc.hpp"
 #include "control/traj_reference.hpp"
 #include <optional>
 #include <vector>
@@ -17,7 +18,7 @@ namespace city {
 
 class TrajFollow {
 public:
-    struct Point {double t,x,y,v;};
+    struct Point {double t,x,y,v,yaw=0;};
     struct Gains {
         double lag_s=.4;        // the plant's acceleration lag (city_sim.cpp's plant)
         double speed=1.5;       // 1/s on the speed error
@@ -40,6 +41,7 @@ public:
     // The trajectory's own travel (its speeds integrated) from its first point to time t; 0 before it, the
     // whole travel after its last point.
     double travel(double t) const;
+    void lateral(double t,double x,double y,double yaw,LccMpc::Input& in) const;
     // The trajectory's points projected on a lane (once per frame, before reference()).
     void project(const LanePath& lane) {lane_.clear();if(!pts_.empty()) lane_.project(lane,pts_);}
     // The offset reference at the lane's s; nullopt without projected points.
