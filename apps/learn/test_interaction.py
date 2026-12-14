@@ -48,6 +48,41 @@ class InteractionTest(unittest.TestCase):
                                    atol=1e-4, rtol=1e-5)
 
     @torch.no_grad()
+    def test_v3_cached_road_candidates_and_p0(self):
+        from pathlib import Path
+        from traj.v3 import V3
+        from traj.v3_recordings import OUT
+        from traj.v3_road_data import CACHE
+        root = Path(__file__).parent
+        shard = next((root/CACHE/"dev").glob("*.npz"), None)
+        checkpoint = root/OUT/"fit/best.pt"
+        if not shard or not checkpoint.exists():
+            self.skipTest("requires local road cache and P0")
+        net = V3().eval()
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        net.load_p0(state)
+        loaded = net.state_dict()
+        for name, value in state["model"].items():
+            torch.testing.assert_close(loaded[name], value, atol=0, rtol=0)
+        with np.load(shard) as data:
+            x = {k: torch.from_numpy(data[k][:2]) for k in data.files}
+        heads, scores = net.scorer(x["paths"], x["request"], net.encoder(x), x["features"])
+        self.assertEqual(heads.shape, x["labels"].shape)
+        self.assertTrue(heads.isfinite().all() and scores.isfinite().all())
+
+    def test_v3_margin_respects_speed_tolerance_and_teacher_order(self):
+        from traj.v3_road_train import rank_margin
+        y = torch.ones(1, 2, 9)
+        use = torch.ones(1, 2, dtype=torch.bool)
+        scores = torch.tensor([[.6, .7]])
+        y[0, :, 8] = torch.tensor([.64, .85])
+        for speed, expected in ((.998, 0.), (.90, 0.), (.89, 0.), (.49, .5)):
+            y[0, 1, 3] = speed
+            self.assertAlmostEqual(rank_margin(scores, y, use).item(), expected, places=6)
+        y[0, 1, 3], y[0, 1, 8] = .89, .54
+        self.assertAlmostEqual(rank_margin(scores, y, use).item(), .5, places=6)
+
+    @torch.no_grad()
     def test_v3_hybrid_line_and_destination_tolerances(self):
         from mppi.planner import warm_scenes
         from traj.v3 import V3, signal_features
@@ -138,6 +173,9 @@ class InteractionTest(unittest.TestCase):
         with torch.cuda.graph(graph, stream=stream):
             result = net(o, empty=True, hybrid=True)
         graph.replay()
+        eager = net(o, empty=True, hybrid=True)
+        for k in ("heads", "scores"):
+            torch.testing.assert_close(result[k], eager[k])
         self.assertFalse(result["features"][..., 6].any())
         sample["stop"] = {"reason": 1, "distance_m": 1.}
         for k, v in observe(sample)[0].items():

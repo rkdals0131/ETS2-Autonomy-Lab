@@ -13,7 +13,8 @@ import torch.nn.functional as F
 from .v3 import V3, take
 from .v3_obs import SHAPES, observe
 from .v3_teacher import CoupledDecoder, evaluate, observe as teacher_observe
-from .v3_road_data import ROOT
+from .v3_road_data import CACHE, ROOT, decision_metrics, safety_legal, summarize_decisions
+from mppi import road
 from .v3_recordings import OUT
 from .v3_train import batch_loss, load_data
 
@@ -51,6 +52,16 @@ def encode_target(path, request):
                       path[..., 3:4], request[..., None]), -1)
 
 
+def rank_margin(scores, y, use):
+    safe = safety_legal(y)
+    pairs = (use & safe)[:, :, None] & (use & ~safe)[:, None, :]
+    preferred = y[:, :, None, 8] > y[:, None, :, 8]
+    critical = y[..., :4].amin(-1) < .5
+    pairs = pairs & (preferred | critical[:, None, :])
+    margin = (.15+scores[:, None, :]-scores[:, :, None]).relu()
+    return 2.*(pairs*margin).sum()/pairs.sum().clamp_min(1)
+
+
 def objectives(model, x):
     o = {k: x[k] for k in SHAPES}
     with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -68,17 +79,13 @@ def objectives(model, x):
     # Every recorded candidate participates, including zero-score paths. Only -1 slots are missing.
     use, y = x["present"], x["labels"]
     safety = F.binary_cross_entropy(heads[..., :4], y[..., :4], reduction="none")
-    quality = F.smooth_l1_loss(heads[..., 4:8], y[..., 4:8], reduction="none").mean(-1)
+    quality = F.smooth_l1_loss(heads[..., 4:8], y[..., 4:8], beta=.1, reduction="none").sum(-1)
     bce = (safety*use[..., None]).sum((0, 1))/use.sum().clamp_min(1)
-    hydra = bce.mean()+(quality*use).sum()/use.sum().clamp_min(1)
+    hydra = bce.sum()+2.*(quality*use).sum()/use.sum().clamp_min(1)
     p = (y[..., 8]/.05).masked_fill(~use, -1e9).softmax(1)
     logp = (scores/.05).masked_fill(~use, -1e9).log_softmax(1)
     rank = -(p*logp).sum(1).mean()
-    legal = (y[..., :4] >= 1.).all(-1)
-    pairs = (use & legal)[:, :, None] & (use & ~legal)[:, None, :]
-    severe = y[..., :4].amin(-1) < .9
-    margin = (.05+.15*severe[:, None, :]+scores[:, None, :]-scores[:, :, None]).relu()
-    penalty = 5.*(pairs*margin).sum()/pairs.sum().clamp_min(1)
+    penalty = rank_margin(scores, y, use)
     return torch.cat((torch.stack((anchor+winner, hydra, rank+penalty)), bce, penalty[None]))
 
 
@@ -128,10 +135,10 @@ def probe(net, opt, x):
     return result
 
 
-def init(round_id):
+def init(round_id, parent=None):
     net = V3()
     if round_id:
-        state = torch.load(ROOT/f"r{round_id-1}"/"best.pt", map_location="cpu", weights_only=True)
+        state = torch.load(ROOT/f"r{round_id-1 if parent is None else parent}"/"best.pt", map_location="cpu", weights_only=True)
         net.load_state_dict(state["model"])
     else:
         net.load_p0(torch.load(OUT/"fit/best.pt", map_location="cpu", weights_only=True))
@@ -140,22 +147,22 @@ def init(round_id):
 
 def train(args):
     torch.manual_seed(0)
-    net = init(args.round)
+    net = init(args.round, args.parent)
     if args.probe:
-        with np.load(sorted((ROOT/"train").glob("*.npz"))[0]) as src:
+        with np.load(sorted((CACHE/"train").glob("*.npz"))[0]) as src:
             sample = {k: torch.from_numpy(src[k]) for k in src.files}
         opt, _ = optimizer(net, 1, 1, args.round)
         probe(net, opt, load_batch(sample, torch.arange(64)%len(sample["labels"])))
         return
     run = ROOT/f"r{args.round}"
-    train = dataset([ROOT/"train"]+[ROOT/f"dagger{i+1}" for i in range(args.round)])
-    dev = dataset([ROOT/"dev"])
+    train = dataset([CACHE/"train"]+[ROOT/f"dagger{i+1}" for i in range(args.round)])
+    dev = dataset([CACHE/"dev"])
     recordings = load_data(sorted((OUT/"train").glob("*.npz")), "train", "cuda")
     count = len(train["labels"])
     steps = count//64
     opt, schedule = optimizer(net, args.epochs, steps, args.round)
     print("train", count, "dev", len(dev["labels"]), "steps/epoch", steps)
-    run.mkdir(exist_ok=False)
+    run.mkdir(parents=True, exist_ok=False)
     x = load_batch(train, torch.randperm(count)[:64])
     info = probe(net, opt, x)
     (run/"probe.json").write_text(json.dumps(info, indent=2))
@@ -206,7 +213,7 @@ def train(args):
                      reserved_mib=torch.cuda.max_memory_reserved()/2**20)
         print(stats, flush=True)
         history.append(stats)
-        key = (result["legal"], -sum(val[:3]))
+        key = (result["safety_legal"], -result["mean_regret"], -sum(val[:3]))
         if best is None or key > best:
             best = key
             torch.save(dict(model=net.state_dict(), stats=stats), run/"best.pt")
@@ -234,7 +241,15 @@ def replay_frames(stride):
                 scene = row["scene"]
                 if j % stride == 0:
                     o, _ = observe(scene, history, previous)
-                    yield scene, o
+                    # Match the 10 Hz teacher continuity term using only the preceding logged plan.
+                    prior = None
+                    if previous:
+                        old, traj = previous
+                        path = np.asarray(traj)
+                        xy = np.column_stack([np.interp(np.arange(1, 81)*.1, path[:, 0], col)
+                                              for col in path[:, 1:3].T])
+                        prior = old["t"], road.to_world(old["pose"], xy)
+                    yield scene, o, prior
                 previous = (scene, row["answer"]["traj"])
                 history.append(scene)
 
@@ -243,23 +258,22 @@ def replay_frames(stride):
 def selection(net, frames):
     net.eval()
     decoder = CoupledDecoder()
-    hits = oracle = 0
+    decisions = []
     for i in range(0, len(frames), 32):
         batch = frames[i:i+32]
-        x = {k: torch.from_numpy(np.stack([o[k] for _, o in batch])).cuda() for k in SHAPES}
+        x = {k: torch.from_numpy(np.stack([o[k] for _, o, _ in batch])).cuda() for k in SHAPES}
         out = net(x, empty=True)
-        for (scene, _), commands, choice in zip(batch, out["controls"].cpu().numpy(), out["choice"].tolist()):
+        for (scene, _, prior), commands, choice in zip(batch, out["controls"].cpu().numpy(), out["choice"].tolist()):
             w = teacher_observe(decoder, scene)
-            score = evaluate(decoder, scene, w, commands)
-            safe = (score.safety >= 1.).all(-1)
-            hits += int(safe[choice])
-            oracle += int(safe.any())
-    return dict(legal=hits, available=oracle, n=len(frames), rate=hits/len(frames))
+            score = evaluate(decoder, scene, w, commands, prior)
+            decisions.append(decision_metrics(score.safety, score.score, choice))
+    return summarize_decisions(decisions)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--round", type=int, choices=(0, 1, 2), default=0)
     parser.add_argument("--epochs", type=int, default=12)
+    parser.add_argument("--parent", type=int, choices=(0, 1), help="last promoted round before fine-tuning")
     parser.add_argument("--probe", action="store_true")
     train(parser.parse_args())

@@ -9,7 +9,30 @@ import torch
 from .v3 import physics
 from .v3_obs import SHAPES
 
-ROOT = Path("runs/v3-road-v2")
+CACHE = Path("runs/v3-road-v2")
+ROOT = Path("runs/v3-road-v3")
+
+
+def safety_legal(y):
+    """Allow only the small continuous speed penalty. Works on tensors and NumPy labels."""
+    return ~((y[..., :3] < 1.).any(-1) | (y[..., 3] < .90))
+
+
+def decision_metrics(safety, scores, choice):
+    strict = (safety >= 1.).all(-1)
+    safe = safety_legal(safety)
+    best = scores.argmax()
+    return dict(strict_legal=bool(strict[choice]), teacher_strict_legal=bool(strict[best]),
+                safety_legal=bool(safe[choice]), teacher_safety_legal=bool(safe[best]),
+                strict_available=bool(strict.any()), safety_available=bool(safe.any()),
+                teacher_regret=float(scores[best]-scores[choice]))
+
+
+def summarize_decisions(rows):
+    regrets = [row["teacher_regret"] for row in rows]
+    counts = {k: sum(row[k] for row in rows) for k in rows[0] if k != "teacher_regret"}
+    return dict(n=len(rows), **counts, mean_regret=float(np.mean(regrets)),
+                p95_regret=float(np.percentile(regrets, 95)))
 
 
 def pack(src):

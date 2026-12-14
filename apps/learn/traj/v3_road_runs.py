@@ -14,7 +14,7 @@ def write_plan(name, runs, model):
     print(name, len(runs), model)
 
 
-def visits(round_id):
+def visits(round_id, parent):
     train = json.loads(Path("runs/v3-collection-v2/train.json").read_text())["runs"]
     rows = {r["name"]: r for r in train}
     runs = []
@@ -25,7 +25,7 @@ def visits(round_id):
         args = r["args"]
         args[args.index("--seconds")+1] = "30"
         runs.append(r)
-    write_plan(f"visited{round_id}", runs, ROOT/f"r{round_id-1}/best.pt")
+    write_plan(f"visited{round_id}", runs, ROOT/f"r{parent}/best.pt")
 
 
 def evaluate(round_id):
@@ -46,7 +46,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", choices=("visits", "eval"))
     parser.add_argument("round", type=int, choices=(0, 1, 2))
+    parser.add_argument("--parent", type=int, choices=(0, 1), help="last promoted round for visits")
     args = parser.parse_args()
     if args.task == "visits" and not args.round:
         parser.error("visits start with round 1")
-    (visits if args.task == "visits" else evaluate)(args.round)
+    if args.task == "visits":
+        visits(args.round, args.round-1 if args.parent is None else args.parent)
+    else:
+        evaluate(args.round)

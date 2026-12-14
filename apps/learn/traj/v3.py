@@ -433,19 +433,27 @@ class Scorer(nn.Module):
         super().__init__()
         self.query = embed(T*5)
         self.cross = CrossAttnLayer(D)
-        self.head = nn.Sequential(nn.Linear(D+16, D), nn.GELU(), nn.Linear(D, 9))
+        self.phys_head = nn.Sequential(nn.Linear(23, D), nn.GELU(), nn.Linear(D, 9))
+        self.scene_head = nn.Sequential(nn.Linear(D+23, D), nn.GELU(), nn.Linear(D, 9))
 
     def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=0.):
         x, y, yaw, speed = paths[..., 4::5, :4].unbind(-1)
         sample = torch.stack((x/50, y/50, yaw, speed/20, accel_req[..., 4::5]), -1)
         h = self.cross(self.query(sample.flatten(-2).to(self.query[0].weight.dtype)), *enc)
-        y = self.head(torch.cat((h, features.asinh().to(h.dtype)), -1)).float().sigmoid()
+        edge, over, stop, excess = features[..., 5:9].unbind(-1)
+        tail = features[..., 15] > 0
+        outside = edge > .05
+        drivable = torch.where(outside, (-3*edge).exp(), 1.)*(~tail)
+        signal = ((over == 0) & (stop == 0)).float()
+        speed_cap = (-.2*excess).exp()
+        basis = torch.stack((drivable, tail.float(), outside.float(), signal, speed_cap,
+                             features[..., 9], (-.5*features[..., 14]).exp()), -1)
+        phys_in = torch.cat((features.asinh(), basis), -1).to(h.dtype)
+        logits = self.phys_head(phys_in) + self.scene_head(torch.cat((h, phys_in), -1))
+        y = logits.float().sigmoid()
         safety = y[..., :4]
         if hybrid:
-            edge, over, stop, excess = features[..., 5:9].unbind(-1)
-            drivable = torch.where(edge > .05, (-3*edge).exp(), 1.)*(features[..., 15] == 0)
-            bound = torch.stack((torch.ones_like(edge), drivable,
-                                 ((over == 0) & (stop == 0)).float(), (-.2*excess).exp()), -1)
+            bound = torch.stack((torch.ones_like(edge), drivable, signal, speed_cap), -1)
             safety = torch.minimum(safety, bound)
         # torch.prod's backward synchronizes with the host. Keep the teacher's
         # quality term and multiply the four factors explicitly for CUDA graphs.

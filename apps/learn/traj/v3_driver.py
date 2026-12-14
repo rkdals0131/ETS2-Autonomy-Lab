@@ -9,6 +9,7 @@ from mppi import planner as P, road
 from . import road_teacher, scorer, v3_teacher as teacher
 from .integrated import tracking_answer
 from .v3 import K, V3
+from .v3_road_data import decision_metrics
 from .v3_obs import SHAPES, observe
 
 
@@ -120,9 +121,9 @@ class V3Driver:
                     best = int(labels.paths[..., 3].sum(1).argmin())
                 self.record(scene, w, commands, labels, best, answer, student_count=K)
             safe = labels.safety[-K:]
-            legal = (safe >= 1.).all(-1)
+            metrics = decision_metrics(safe, labels.score[-K:], choice)
             _, offset, *_ = road_teacher.project(w.pf, traj[:, :2])
-            self.last.update(legal=bool(legal[choice]), available=int(legal.sum()), safety=safe[choice].tolist(),
+            self.last.update(**metrics, legal=metrics["strict_legal"], available=int((safe >= 1.).all(-1).sum()), safety=safe[choice].tolist(),
                              teacher_scores=labels.score[-K:].tolist(), lateral_8s=float(offset[-1]),
                              observed_m=float(w.end), goal_m=None if not np.isfinite(w.goal) else float(w.goal))
             self.previous = scene["t"], road.to_world(scene["pose"], traj[:, :2])

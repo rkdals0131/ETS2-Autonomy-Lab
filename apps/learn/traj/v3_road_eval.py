@@ -14,7 +14,8 @@ from .v3_bench import used_mib
 from .v3 import V3
 from .v3_driver import V3Driver
 from .v3_obs import SHAPES, bodies, observe
-from .v3_road_train import OUT, ROOT, replay_frames
+from .v3_road_train import OUT, replay_frames
+from .v3_road_data import CACHE, decision_metrics, safety_legal, summarize_decisions
 
 
 @torch.inference_mode()
@@ -111,18 +112,37 @@ def regression(run, preflight=False):
 
 def replay(driver):
     decoder = teacher.CoupledDecoder()
-    n = available = legal = 0
+    decisions = []
     failures = np.zeros(4, int)
-    for scene, obs in replay_frames(1):
+    for scene, obs, prior in replay_frames(1):
         action, _, _, _, controls = driver.infer(obs)
         w = teacher.observe(decoder, scene)
-        safety = teacher.evaluate(decoder, scene, w, controls).safety
-        valid = (safety >= 1.).all(1)
-        n += 1
-        legal += int(valid[action])
-        available += int(valid.any())
-        failures += safety[action] < 1.
-    return dict(n=n, legal=legal, available=available, violations=failures.tolist())
+        labels = teacher.evaluate(decoder, scene, w, controls, prior)
+        decisions.append(decision_metrics(labels.safety, labels.score, action))
+        failures += labels.safety[action] < 1.
+    return dict(**summarize_decisions(decisions), strict_violations=failures.tolist())
+
+
+@torch.inference_mode()
+def dev_heads(model):
+    """Score the original diverse candidates. Padded slots have no labels or rank."""
+    actual, predicted, decisions = [], [], []
+    for file in sorted((CACHE/"dev").glob("*.npz")):
+        with np.load(file) as data:
+            x = {key: torch.from_numpy(data[key]).cuda() for key in (*SHAPES, "paths", "request", "features")}
+            use, y = data["present"], data["labels"]
+        heads, scores = model.scorer(x["paths"], x["request"], model.encoder(x), x["features"])
+        actual.append(y[use][:, :8])
+        predicted.append(heads.cpu().numpy()[use, :8])
+        for valid, labels, values in zip(use, y, scores.cpu().numpy()):
+            chosen = values[valid].argmax()
+            decisions.append(decision_metrics(labels[valid, :4], labels[valid, 8], chosen))
+    a, b = np.concatenate(actual).astype(float), np.concatenate(predicted).astype(float)
+    report = dict(candidates=len(a), **summarize_decisions(decisions))
+    for name, truth, output in zip(("col", "driv", "sig", "spd", "prog", "comf", "court", "cont"), a.T, b.T):
+        corr = np.corrcoef(truth, output)[0, 1] if truth.std() and output.std() else None
+        report[name] = dict(mae=np.abs(truth-output).mean(), corr=corr)
+    return report
 
 
 def radius(path, distance=25.):
@@ -213,7 +233,7 @@ def munich(driver):
     decoder = teacher.CoupledDecoder()
     file = next(Path("runs/v3-step0/teacher").glob("*munchen*/policy_scenes.jsonl.gz"))
     history = deque(maxlen=21)
-    rows = []
+    rows, decisions = [], []
     with gzip.open(file) as stream:
         for line in stream:
             s = json.loads(line)["scene"]
@@ -232,9 +252,16 @@ def munich(driver):
                 offset = y-np.interp(x, right[:, 0], right[:, 1])
                 hit = (abs(offset) < lanes[1]["width_m"]/2) & (x <= right[-1, 0]) & (x > 0)
                 legal = (labels.safety >= 1).all(1)
-                rows.append([hit.any(), (hit & legal).any(), hit[k], hit[k] and legal[k]])
+                safe = safety_legal(labels.safety)
+                best = labels.score.argmax()
+                decisions.append(decision_metrics(labels.safety, labels.score, k))
+                rows.append([hit.any(), (hit & legal).any(), hit[k], hit[k] and legal[k],
+                             (hit & safe).any(), hit[k] and safe[k], hit[best] and safe[best]])
             history.append(s)
-    return dict(n=len(rows), available_selected=np.sum(rows, axis=0).tolist())
+    names = ("right_available", "strict_right_available", "right", "strict_right",
+             "safe_right_available", "safe_right", "teacher_safe_right")
+    return dict(**summarize_decisions(decisions), **dict(zip(names, np.sum(rows, axis=0).tolist())))
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -255,9 +282,10 @@ if __name__ == "__main__":
         before = used_mib()
         model = V3Driver(args.run/"best.pt")
         model.warm()
-        samples = json.loads((ROOT/"turns.json").read_text())
+        samples = json.loads((CACHE/"turns.json").read_text())
         (args.run/"turns.json").write_text(json.dumps(turn(model, samples), indent=2))
         report = dict(munich=munich(model), device_delta_mib=used_mib()-before)
+        report["dev"] = dev_heads(model.net)
         print(report, flush=True)
         report["replay"] = replay(model)
         print(report, flush=True)

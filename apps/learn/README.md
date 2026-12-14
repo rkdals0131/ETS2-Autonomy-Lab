@@ -6,24 +6,20 @@
 
 ## v3 Stage 1~2 실행
 
-[결과와 판정](../../docs/learning/README.md) · 아래 명령은 `apps/learn`에서 새 실험을 시작할 때 사용한다. 기존 P0와 Step 0의 `teacher.json`, `teacher-r3`, `mppi` 및 뮌헨 1차 `teacher`의 장면 기록이 필요하다. 이전 계약의 데이터와 모델은 커밋 `1795072`에서 사용한다. 출력 경로는 `runs/v3-road-v2`다. 기존 학습 폴더를 덮어쓰지 않는다. 캐시와 주행은 기존 파일을 재사용하므로 입력이나 모델이 바뀌면 별도 실험 폴더에서 실행한다.
+[결과와 판정](../../docs/learning/README.md) · 아래 명령은 `apps/learn`에서 새 실험을 시작할 때 사용한다. 기존 P0와 Step 0의 `teacher.json`, `teacher-r3`, `mppi` 및 뮌헨 1차 `teacher`의 장면 기록이 필요하다. 커밋 `f2a056e`의 `runs/v3-road-v2/{train,dev,turns.json}`과 `runs/v3-collection-v2/train.json`을 그대로 읽는다. 기존 채점기 체크포인트는 해당 커밋에서 사용한다. 출력 경로는 `runs/v3-road-v3`다. 기존 학습 폴더를 덮어쓰지 않는다. 캐시와 주행은 기존 파일을 재사용하므로 입력이나 모델이 바뀌면 별도 실험 폴더에서 실행한다.
 
 ```powershell
 $py = '.venv-cuda/Scripts/python.exe'
 $env:OMP_NUM_THREADS = '1'
 $env:OPENBLAS_NUM_THREADS = '1'
-& $py -m traj.v3_road_eval runs/v3-road-v2 alignment
 & $py -m unittest test_interaction test_traj.ScorerTest
-& $py -m traj.v3_road_eval runs/v3-road-v2 p0
-& $py -m traj.v3_road_eval runs/v3-road-v2/preflight/untrained.pt standalone
+& $py -m traj.v3_road_eval runs/v3-road-v3 p0
+& $py -m traj.v3_road_eval runs/v3-road-v3/preflight/untrained.pt standalone
 ```
 
-정합성, 누출·물리·CUDA Graph 테스트, P0 회귀와 단독 지연을 확인한 뒤 [교사 데이터 수집](#v3-무교통-교사-데이터-수집)을 실행한다. `corridor`는 후방 30 m부터 전방 260 m까지 1 m 간격이다. 열은 x, y, cos, sin, s, 폭, 좌우 경계, 좌우 차로 오프셋(없으면 0), 현재·좌·우 내비게이션 연결, 감속 여유 적용 상한, 관측 여부, 진행률 정규화용 원래 상한이다. `corridor_meta`는 관측 끝, 활성 정지선, 목적지, 자차 속도, 목적지 외 정지선 순이다. 선이 없는 경우 10,000 m로 표시한다. C7 리플레이와 Forecast는 기존 `P0_SHAPES`만 사용한다.
+기존 캐시 호환성, 누출·물리·CUDA Graph 테스트, P0 회귀와 단독 지연을 확인한 뒤 재수집 없이 학습한다. `corridor`는 후방 30 m부터 전방 260 m까지 1 m 간격이다. 열은 x, y, cos, sin, s, 폭, 좌우 경계, 좌우 차로 오프셋(없으면 0), 현재·좌·우 내비게이션 연결, 감속 여유 적용 상한, 관측 여부, 진행률 정규화용 원래 상한이다. `corridor_meta`는 관측 끝, 활성 정지선, 목적지, 자차 속도, 목적지 외 정지선 순이다. 선이 없는 경우 10,000 m로 표시한다. C7 리플레이와 Forecast는 기존 `P0_SHAPES`만 사용한다.
 
 ```powershell
-& $py -m traj.v3_road_eval runs/v3-road-v2 corners
-& $py -m traj.v3_road_data runs/v3-collection-v2/train runs/v3-road-v2/train
-& $py -m traj.v3_road_data runs/v3-collection-v2/dev runs/v3-road-v2/dev
 & $py -m traj.v3_road_train --round 0 --epochs 12
 ```
 
@@ -35,7 +31,7 @@ function Invoke-RoadDrive([string]$Name, [int]$Jobs, [switch]$Report) {
     try {
         $loop = 'apps/sim/python/closed_loop.py'
         $python = 'apps/learn/.venv-cuda/Scripts/python.exe'
-        $out = 'apps/learn/runs/v3-road-v2'
+        $out = 'apps/learn/runs/v3-road-v3'
         & $python $loop run --resident-mppi --jobs $Jobs --plan "$out/$Name.json" --out "$out/$Name"
         if ($LASTEXITCODE) { throw "Drive failed $Name" }
         if ($Report) {
@@ -50,22 +46,23 @@ function Invoke-RoadDrive([string]$Name, [int]$Jobs, [switch]$Report) {
 ```powershell
 $selected = 0
 & $py -m traj.v3_road_runs eval $selected
-& $py -m traj.v3_road_eval "runs/v3-road-v2/r$selected" diagnose
-& $py -m traj.v3_road_eval "runs/v3-road-v2/r$selected" regression
-& $py -m traj.v3_road_eval "runs/v3-road-v2/r$selected/best.pt" standalone
+& $py -m traj.v3_road_eval "runs/v3-road-v3/r$selected" diagnose
+& $py -m traj.v3_road_eval "runs/v3-road-v3/r$selected" regression
+& $py -m traj.v3_road_eval "runs/v3-road-v3/r$selected/best.pt" standalone
 Invoke-RoadDrive "r$selected/raw" 5 -Report
 Invoke-RoadDrive "r$selected/hybrid" 5 -Report
 Invoke-RoadDrive "r$selected/munich-fixed" 1 -Report
 ```
 
-DAgger는 R0의 전체 RAW 재생 합법률 90% 이상, 구간 이탈 해소, 4초 minADE 1.72 m 이하를 확인한 다음에만 직전 모델의 RAW 주행으로 시작한다. 매 라운드 평가 후 Dev-Val이 악화되면 승격하지 않는다.
+DAgger는 R0의 전체 RAW 재생 safety_legal 95% 이상, 구간 이탈 0건, 디종·칼레·뮌헨 RAW 완주, 4초 minADE 1.72 m 이하를 확인한 다음에만 직전 모델의 RAW 주행으로 시작한다. 매 라운드 평가 후 Dev-Val이 악화되면 승격하지 않는다.
 
 ```powershell
 $n = 1
-& $py -m traj.v3_road_runs visits $n
+$parent = 0  # R2에서도 R1을 승격하지 않았다면 0을 사용한다.
+& $py -m traj.v3_road_runs visits $n --parent $parent
 Invoke-RoadDrive "visited$n" 4
-& $py -m traj.v3_road_data "runs/v3-road-v2/visited$n" "runs/v3-road-v2/dagger$n"
-& $py -m traj.v3_road_train --round $n --epochs 4
+& $py -m traj.v3_road_data "runs/v3-road-v3/visited$n" "runs/v3-road-v3/dagger$n"
+& $py -m traj.v3_road_train --round $n --epochs 4 --parent $parent
 ```
 
 ## v3 Step P0 실행
