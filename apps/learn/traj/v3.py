@@ -196,6 +196,7 @@ CFG = P.Config()
 RIG = P.R.RigModel(front_per_unit=P.WHEEL_PER_APPLIED, second_wheelbase_m=1.)
 
 
+@torch.autocast("cuda", enabled=False)
 def rollout(o, commands, articulated=True):
     """Both sources use [front wheel rate rad/s, requested m/s²]. Applied steer is for the tracker."""
     b, n = commands.shape[:2]
@@ -423,7 +424,11 @@ class Scorer(nn.Module):
             bound = torch.stack((torch.ones_like(edge), torch.where(edge > .05, (-3*edge).exp(), 1.),
                                  ((over == 0) & (stop == 0)).float(), (-.2*excess).exp()), -1)
             safety = torch.minimum(safety, bound)
-        return y, total_score(safety, y[..., 4:8], y[..., 8], value_weight)
+        # torch.prod's backward synchronizes with the host. Keep the teacher's
+        # quality term and multiply the four factors explicitly for CUDA graphs.
+        a, b, c, d = safety.unbind(-1)
+        quality = total_score(torch.ones_like(safety), y[..., 4:8], y[..., 8], value_weight)
+        return y, (a*b*c*d)*quality
 
 
 class V3(Forecast):

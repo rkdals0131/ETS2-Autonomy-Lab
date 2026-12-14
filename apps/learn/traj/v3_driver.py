@@ -1,0 +1,133 @@
+"""CUDA-only empty-road driver. Teacher labels are computed after the student commits to a plan."""
+from collections import deque
+import time
+
+import numpy as np
+import torch
+
+from mppi import planner as P, road
+from . import road_teacher, scorer, v3_teacher as teacher
+from .integrated import tracking_answer
+from .v3 import K, V3
+from .v3_obs import SHAPES, observe
+
+
+def measured_edge(scene, w):
+    """Current measured footprint against Step 0 road edges, independent of predicted paths."""
+    arrays = scorer.scoring_inputs(scene, teacher.GRID)
+    center, yaw, half = scorer.ego_boxes(np.zeros((1, 1, 4)), [0.], arrays)
+    c, s = np.cos(yaw), np.sin(yaw)
+    front = np.stack((c, s), -1)*half[:, :1]
+    side = np.stack((-s, c), -1)*half[:, 1:]
+    corners = np.stack([center+i*front+j*side for i in (-1, 1) for j in (-1, 1)], -2)
+    station, offset, *_ = road_teacher.project(w.pf, corners)
+    idx = np.rint((station-w.pf.s[0])/road.STATION_M).astype(int).clip(0, len(w.pf.s)-1)
+    return float(np.maximum(offset-w.st.edge_left[idx], w.st.edge_right[idx]-offset).max(initial=0.))
+
+
+class V3Driver:
+    def __init__(self, checkpoint, hybrid=False, audit=False, expert=None):
+        self.net = V3()
+        self.net.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
+        self.net.half().cuda().eval()
+        self.hybrid = hybrid
+        self.audit = audit
+        self.expert = expert
+        self.decoder = teacher.CoupledDecoder() if audit or expert else None
+        self.record = None
+        self.reset_episode(0)
+
+    def reset_episode(self, seed):
+        self.history = deque(maxlen=21)
+        self.plan = self.previous = None
+        self.last = {}
+        self.rng = np.random.default_rng(seed)
+        if self.expert:
+            self.expert.reset_episode(seed)
+
+    def warm(self):
+        start = time.perf_counter()
+        if self.expert:
+            self.expert.warm()
+        self.capture()
+        return time.perf_counter()-start
+
+    @torch.inference_mode()
+    def capture(self):
+        example, _ = observe(P.warm_scenes()[0])
+        self.host = torch.empty(sum(v.size for v in example.values()), pin_memory=True)
+        self.inputs = torch.empty_like(self.host, device="cuda")
+        self.views, tensors = {}, {}
+        i = 0
+        for key, shape in SHAPES.items():
+            j = i+example[key].size
+            self.views[key] = self.host[i:j].view(*shape).numpy()
+            tensors[key] = self.inputs[i:j].view(1, *shape)
+            i = j
+        self.copy(example)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                self.net(tensors, hybrid=self.hybrid, empty=True)
+        stream.synchronize()
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph, stream=stream):
+            result = self.net(tensors, hybrid=self.hybrid, empty=True)
+            self.out = torch.cat((result["choice"].float(), result["scores"].flatten(),
+                                  result["traj"][..., :4].flatten(), result["selected_controls"].flatten(),
+                                  result["controls"].flatten()))
+        self.graph.replay()
+        torch.cuda.synchronize()
+
+    def copy(self, obs):
+        for k, view in self.views.items():
+            np.copyto(view, obs[k])
+        self.inputs.copy_(self.host, non_blocking=True)
+
+    @torch.inference_mode()
+    def infer(self, obs):
+        self.copy(obs)
+        self.graph.replay()
+        values = self.out.cpu().numpy()
+        if not np.isfinite(values).all():
+            raise ArithmeticError("Nonfinite GPU prediction")
+        choice, scores, traj, applied, controls = np.split(values, [1, K+1, K+321, K+481])
+        return int(choice[0]), scores, traj.reshape(80, 4), applied.reshape(80, 2), controls.reshape(K, 80, 2)
+
+    @torch.inference_mode()
+    def solve(self, scene, preview=None):
+        if scene.get("objects"):
+            raise ValueError("Stage 1-2 driver requires an empty road")
+        start = time.perf_counter()
+        obs, _ = observe(scene, self.history, self.plan)
+        choice, scores, traj, applied, commands = self.infer(obs)
+        answer = tracking_answer(scene, traj)
+        steer = applied[:, 0]
+        answer["controls"] = dict(dt=.1, steer=np.append(steer, steer[-1]).tolist(), accel=applied[:, 1].tolist())
+        self.last = dict(branch="v3-hybrid" if self.hybrid else "v3-raw", choice=choice, scores=scores.tolist(),
+                         inference_ms=(time.perf_counter()-start)*1000)
+        if self.decoder:
+            w = teacher.observe(self.decoder, scene)
+            if self.expert:
+                expert = self.expert.solve(scene)
+                pool = teacher.lattice(self.decoder, scene, w, expert, self.rng)
+                commands = np.concatenate((pool, commands))
+            labels = teacher.evaluate(self.decoder, scene, w, commands, self.previous)
+            if self.expert:
+                best = int(labels.score.argmax())
+                if labels.score[best] == 0.:
+                    best = int(labels.paths[..., 3].sum(1).argmin())
+                self.record(scene, w, commands, labels, best, answer, student_count=K)
+            safe = labels.safety[-K:]
+            legal = (safe >= 1.).all(-1)
+            _, offset, *_ = road_teacher.project(w.pf, traj[:, :2])
+            self.last.update(legal=bool(legal[choice]), available=int(legal.sum()), safety=safe[choice].tolist(),
+                             teacher_scores=labels.score[-K:].tolist(), lateral_8s=float(offset[-1]),
+                             observed_m=float(w.end), goal_m=None if not np.isfinite(w.goal) else float(w.goal))
+            self.previous = scene["t"], road.to_world(scene["pose"], traj[:, :2])
+            if self.audit:
+                self.last["measured_edge_m"] = measured_edge(scene, w)
+        self.history.append(scene)
+        self.plan = scene, answer["traj"]
+        return answer

@@ -4,6 +4,54 @@
 
 여기서 직접 실행할 수 있는 것은 녹화 변환, 궤적 및 교통 반응 분석, 기존 전술·궤적 모델과 반사실 선택 학습이다. 통합 모델 v1은 궤적과 행동 가치를 함께 학습하고 시뮬레이터에서 실행한다. 주행과 파생 시드를 먼저 분리한다. 운전자가 개입한 미래, 당시 차가 실제로 선택한 미래 경로와 제어 입력을 추론 입력으로 사용하지 않는다.
 
+## v3 Stage 1~2 실행
+
+[결과와 판정](../../docs/learning/README.md) · 아래 명령은 `apps/learn`에서 새 실험을 시작할 때 사용한다. 기존 P0, 무교통 수집 데이터와 Step 0의 `teacher.json`, `teacher-r3/*/policy_scenes.jsonl.gz`가 필요하다. 출력 경로는 `runs/v3-road`다. 기존 학습 폴더를 덮어쓰지 않는다. 캐시와 주행은 기존 파일을 재사용하므로 입력이나 모델이 바뀌면 별도 실험 폴더에서 실행한다.
+
+```powershell
+$py = '.venv-cuda/Scripts/python.exe'
+$env:OMP_NUM_THREADS = '1'
+$env:OPENBLAS_NUM_THREADS = '1'
+& $py -m traj.v3_road_data runs/v3-collection/train runs/v3-road/train
+& $py -m traj.v3_road_data runs/v3-collection/dev runs/v3-road/dev
+& $py -m traj.v3_road_train --round 0 --epochs 12
+```
+
+DAgger는 매 라운드 직전 모델의 RAW 결정으로 주행한다. `$n = 1`로 시작한다. Round 1의 Dev-Val 선택 실패가 남아 이번에는 `$n = 2`로 한 번 더 실행했다. 시뮬레이터 명령은 저장소 루트 기준이다. 각 명령이 정상 종료된 후 다음 명령을 실행한다.
+
+```powershell
+function Invoke-RoadDrive([string]$Name, [int]$Jobs, [switch]$Report) {
+    Push-Location ../..
+    try {
+        $loop = 'apps/sim/python/closed_loop.py'
+        $python = 'apps/learn/.venv-cuda/Scripts/python.exe'
+        $out = 'apps/learn/runs/v3-road'
+        & $python $loop run --resident-mppi --jobs $Jobs --plan "$out/$Name.json" --out "$out/$Name"
+        if ($LASTEXITCODE) { throw "Drive failed $Name" }
+        if ($Report) {
+            & $python $loop summary --plan "$out/$Name.json" --out "$out/$Name" --baseline v3 --route-root .
+        }
+    } finally { Pop-Location }
+}
+$n = 1
+& $py -m traj.v3_road_runs visits $n
+Invoke-RoadDrive "visited$n" 4
+& $py -m traj.v3_road_data "runs/v3-road/visited$n" "runs/v3-road/dagger$n"
+& $py -m traj.v3_road_train --round $n --epochs 4
+```
+
+`--v3`는 CUDA가 필요하다. `--v3-hybrid`를 지정하면 물리 제약을 사용하고, `--v3-audit`는 결정 후 교사 점수와 실측 차체 이탈을 기록한다. `mppi.jsonl.gz`의 `inference_ms`는 입력 변환부터 선택 궤적과 제어열 반환 준비까지다. `solve_ms`에는 사후 채점도 들어간다. 아래 `$selected`는 Dev-Val로 선택한 라운드다. 12/13 회귀는 선택 이후 한 번만 실행한다.
+
+```powershell
+$selected = 1
+& $py -m traj.v3_road_runs eval $selected
+& $py -m traj.v3_road_eval "runs/v3-road/r$selected" diagnose
+& $py -m traj.v3_road_eval "runs/v3-road/r$selected" regression
+Invoke-RoadDrive raw 5 -Report
+Invoke-RoadDrive hybrid 5 -Report
+Invoke-RoadDrive munich-fixed 1 -Report
+```
+
 ## v3 Step P0 실행
 
 `apps/learn`에서 실행한다. 기존 `runs/interaction-v1/game`의 C7 녹화와 `paired-input`의 TrafficNet 표본을 수신 시각과 차량 슬롯으로 결합한다. 이 캐시에는 `arrival`이 필요하다. 캐시를 새로 만들 때는 아래 장면 Transformer 절의 `traj.interaction_data` 출력을 `paired-input`에 둔다. 대조 모델은 `scene-linked-0`부터 `scene-linked-2`까지다.

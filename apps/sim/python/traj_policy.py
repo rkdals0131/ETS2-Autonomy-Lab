@@ -227,7 +227,7 @@ class Mppi:
 
     def __init__(self, device="cuda", samples=2048, seed=0, log=None, overrides=None, sample_pipe=None, sample_log=None,
                  learned=None, refined=None, rescored=None, v2=None, empty_road_filter=False, carry_plan=False,
-                 transition_cost=False, v3_teacher=False, collect_rig=None):
+                 transition_cost=False, v3_teacher=False, collect_rig=None, v3=None, v3_hybrid=False, v3_audit=False):
         t0 = time.perf_counter()
         sys.path.insert(0, str(ROOT / "apps/learn"))
         import torch
@@ -240,7 +240,15 @@ class Mppi:
         for key, value in (overrides or {}).items():
             setattr(cfg, key, type(getattr(cfg, key))(value))
         learned = learned or rescored
-        if v2:
+        if v3:
+            if device != "cuda":
+                raise RuntimeError("V3Driver requires CUDA")
+            from traj.v3_driver import V3Driver
+            expert = P.RoadMppi(cfg, device=device, seed=seed) if collect_rig else None
+            driver = V3Driver(v3, v3_hybrid, v3_audit, expert)
+            driver.reset_episode(seed)
+            learned = v3
+        elif v2:
             from traj.v2 import Driver
             driver = Driver(v2, empty_road_filter=empty_road_filter, carry_plan=carry_plan, explicit_cost=transition_cost)
             learned = v2
@@ -252,9 +260,9 @@ class Mppi:
         if v3_teacher:
             from traj.v3_teacher import Teacher
             self.planner = Teacher(self.planner, seed)
-            if collect_rig:
-                self.start_writer(log)
-        if learned and not rescored:
+        if collect_rig:
+            self.start_writer(log)
+        if learned and not rescored and not v3:
             device = "cpu"
         self.device = device
         self.ms = []
@@ -372,6 +380,9 @@ def main(argv=None):
     mp = sub.add_parser("mppi")
     policy = mp.add_mutually_exclusive_group()
     policy.add_argument("--v3-teacher", action="store_true", help="offline v3 multi-lane lattice with an MPPI candidate")
+    policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
+    mp.add_argument("--v3-hybrid", action="store_true")
+    mp.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
     mp.add_argument("--collect-rig", choices=("solo", "single", "double"), help="write offline v3 supervision next to --log")
     policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
     policy.add_argument("--v2", type=Path, help="candidate queries with plan-conditioned traffic response")
@@ -395,8 +406,11 @@ def main(argv=None):
         q.add_argument("--dump", default=None)
         q.add_argument("--dump-level", type=int, choices=range(10), default=9, help="gzip level for the scene dump")
     args = p.parse_args(argv)
-    if args.cmd == "mppi" and args.collect_rig and (not args.v3_teacher or not (args.log or args.serve)):
-        p.error("--collect-rig requires --v3-teacher and --log or --serve")
+    if args.cmd == "mppi" and (args.v3_hybrid or args.v3_audit) and not args.v3:
+        p.error("--v3-hybrid and --v3-audit require --v3")
+    if args.cmd == "mppi" and args.collect_rig and (not (args.v3_teacher or args.v3) or args.v3_hybrid
+                                                  or not (args.log or args.serve)):
+        p.error("--collect-rig requires --v3-teacher or RAW --v3 and --log or --serve")
     if args.cmd == "mppi" and (args.empty_road_filter or args.carry_plan or args.transition_cost) and not args.v2:
         p.error("--empty-road-filter, --carry-plan and --transition-cost require --v2")
     if args.cmd == "mppi" and args.serve:
@@ -409,7 +423,7 @@ def make_policy(args):
         overrides = dict(kv.split("=", 1) for kv in filter(None, args.set.split(",")))
         return Mppi(args.device, args.samples, args.seed, args.log, overrides, args.sample_pipe, args.sample_log,
                     args.learned, args.refined, args.rescored, args.v2, args.empty_road_filter, args.carry_plan,
-                    args.transition_cost, args.v3_teacher, args.collect_rig)
+                    args.transition_cost, args.v3_teacher, args.collect_rig, args.v3, args.v3_hybrid, args.v3_audit)
     if args.cmd == "replay":
         return Replay(args.teacher)
     if args.cmd == "route_cv":

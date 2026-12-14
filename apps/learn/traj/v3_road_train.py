@@ -1,0 +1,244 @@
+"""Train the empty-road proposal and scorer, retaining the P0 world decoder."""
+import argparse
+import gzip
+import json
+from collections import deque
+from pathlib import Path
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from .v3 import V3, take
+from .v3_obs import SHAPES, observe
+from .v3_teacher import CoupledDecoder, evaluate, observe as teacher_observe
+from .v3_road_data import ROOT
+from .v3_recordings import OUT
+
+
+def dataset(folders):
+    paths = [p for folder in folders for p in sorted(folder.glob("*.npz"))]
+    # Preallocate contiguous host arrays, keeping the full dataset out of VRAM.
+    n = 0
+    for p in paths:
+        with np.load(p) as f:
+            n += len(f["winner_mode"])
+    extra = len(folders) > 1
+    tensors = {}
+    start = 0
+    for p in paths:
+        with np.load(p) as f:
+            size = len(f["winner_mode"])
+            for key in f.files:
+                a = torch.from_numpy(f[key])
+                if key not in tensors:
+                    shape = list(a.shape[1:])
+                    if extra and key in ("labels", "paths", "request", "present", "features"):
+                        shape[0] = 40
+                    tensors[key] = torch.zeros(n, *shape, dtype=a.dtype)
+                dest = tensors[key][start:start+size]
+                if dest.shape != a.shape:
+                    dest = dest[:, :a.shape[1]]
+                dest.copy_(a)
+            start += size
+    return tensors
+
+
+def encode_target(path, request):
+    return torch.cat((path[..., :2], path[..., 2:3].cos(), path[..., 2:3].sin(),
+                      path[..., 3:4], request[..., None]), -1)
+
+
+def objectives(model, x):
+    o = {k: x[k] for k in SHAPES}
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        enc = model.encoder(o)
+        # Articulation does not influence the drive axle. L_prop only supervises the latter.
+        _, paths, controls, _ = model.proposal(o, enc, articulated=False)
+        heads, scores = model.scorer(x["paths"], x["request"], enc, x["features"])
+    pred = encode_target(paths[..., 4::5, :], controls[..., 4::5, 1])
+    pred = torch.cat((pred, take(pred, x["winner_mode"])[:, None]), 1)
+    target = encode_target(x["target"], x["target"][..., 4])
+    err = F.smooth_l1_loss(pred, target, reduction="none").mean((-1, -2))
+    valid = x["target_mask"]
+    anchor = (err[:, :-1]*valid[:, :-1]).sum()/valid[:, :-1].sum().clamp_min(1)
+    winner = (err[:, -1]*valid[:, -1]).sum()/valid[:, -1].sum().clamp_min(1)
+    # Every recorded candidate participates, including zero-score paths. Only -1 slots are missing.
+    use, y = x["present"], x["labels"]
+    safety = F.binary_cross_entropy(heads[..., :4], y[..., :4], reduction="none").mean(-1)
+    quality = F.smooth_l1_loss(heads[..., 4:8], y[..., 4:8], reduction="none").mean(-1)
+    hydra = ((safety+quality)*use).sum()/use.sum().clamp_min(1)
+    p = (y[..., 8]/.05).masked_fill(~use, -1e9).softmax(1)
+    logp = (scores/.05).masked_fill(~use, -1e9).log_softmax(1)
+    rank = -(p*logp).sum(1).mean()
+    legal = (y[..., :4] >= 1.).all(-1)
+    pairs = (use & legal)[:, :, None] & (use & ~legal)[:, None, :]
+    margin = (.05+scores[:, None, :]-scores[:, :, None]).relu()
+    rank = rank+(pairs*margin).sum()/pairs.sum().clamp_min(1)
+    return torch.stack((anchor+winner, hydra, rank))
+
+
+def load_batch(source, ids, dest=None):
+    if dest is None:
+        dest = {k: torch.empty((len(ids), *v.shape[1:]), dtype=v.dtype, device="cuda") for k, v in source.items()}
+    for k, dst in dest.items():
+        dst.copy_(source[k].index_select(0, ids), non_blocking=True)
+    return dest
+
+
+def optimizer(net, epochs, steps):
+    net.world.requires_grad_(False)
+    groups = [dict(params=net.encoder.parameters(), lr=1e-4),
+              dict(params=[*net.proposal.parameters(), *net.scorer.parameters()], lr=3e-4)]
+    opt = torch.optim.AdamW(groups, fused=True)
+    return opt, torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs*steps)
+
+
+def backward(net, x):
+    net.zero_grad(set_to_none=True)
+    losses = objectives(net, x)
+    losses.sum().backward()
+    norm = torch.nn.utils.clip_grad_norm_([p for p in net.parameters() if p.requires_grad], 1.)
+    return losses.detach(), norm
+
+
+def probe(net, opt, x):
+    # Measure one actual minibatch before the first update, with no optimizer side effects.
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    losses, norm = backward(net, x)
+    torch.cuda.synchronize()
+    ms = (time.perf_counter()-start)*1000
+    g = torch.cat([p.grad.flatten() for p in net.proposal.parameters()])
+    result = dict(losses=losses.tolist(), norm=norm.item(), proposal_norm=g.norm().item(),
+                  nonfinite=int((~g.isfinite()).sum()), forward_backward_ms=ms,
+                  reserved_mib=torch.cuda.max_memory_reserved()/2**20)
+    print("first batch", result)
+    if result["nonfinite"] or not result["proposal_norm"] or not norm.isfinite():
+        raise ArithmeticError("invalid proposal gradient")
+    opt.zero_grad(set_to_none=True)
+    return result
+
+
+def init(round_id):
+    net = V3()
+    if round_id:
+        state = torch.load(ROOT/f"r{round_id-1}"/"best.pt", map_location="cpu", weights_only=True)
+        net.load_state_dict(state["model"])
+    else:
+        net.load_p0(torch.load(OUT/"fit/best.pt", map_location="cpu", weights_only=True))
+    return net.cuda()
+
+
+def train(args):
+    torch.manual_seed(0)
+    net = init(args.round)
+    if args.probe:
+        with np.load(sorted((ROOT/"train").glob("*.npz"))[0]) as src:
+            sample = {k: torch.from_numpy(src[k]) for k in src.files}
+        opt, _ = optimizer(net, 1, 1)
+        probe(net, opt, load_batch(sample, torch.arange(64)%len(sample["labels"])))
+        return
+    run = ROOT/f"r{args.round}"
+    train = dataset([ROOT/"train"]+[ROOT/f"dagger{i+1}" for i in range(args.round)])
+    dev = dataset([ROOT/"dev"])
+    count = len(train["labels"])
+    steps = count//64
+    opt, schedule = optimizer(net, args.epochs, steps)
+    print("train", count, "dev", len(dev["labels"]), "steps/epoch", steps)
+    run.mkdir(exist_ok=False)
+    x = load_batch(train, torch.randperm(count)[:64])
+    info = probe(net, opt, x)
+    (run/"probe.json").write_text(json.dumps(info, indent=2))
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            backward(net, x)
+    stream.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        losses, norm = backward(net, x)
+    # Graph owns the fixed .grad storage. Every replay overwrites it.
+    replay = list(replay_frames(20))
+    best, history = None, []
+    for epoch in range(1, args.epochs+1):
+        net.train()
+        start = time.perf_counter()
+        running = torch.zeros_like(losses)
+        for ids in torch.randperm(count)[:steps*64].split(64):
+            load_batch(train, ids, x)
+            graph.replay()
+            opt.step()
+            schedule.step()
+            running += losses
+        train_loss = (running/steps).tolist()
+        seconds = time.perf_counter()-start
+        if not np.isfinite(train_loss).all():
+            raise ArithmeticError("nonfinite training objective")
+        val = validation(net, dev)
+        result = selection(net, replay)
+        stats = dict(epoch=epoch, step=epoch*steps, train=train_loss, dev=val, **result,
+                     train_s=round(seconds, 2), step_ms=round(1000*seconds/steps, 2),
+                     allocated_mib=torch.cuda.max_memory_allocated()/2**20,
+                     reserved_mib=torch.cuda.max_memory_reserved()/2**20)
+        print(stats, flush=True)
+        history.append(stats)
+        key = (result["legal"], -sum(val))
+        if best is None or key > best:
+            best = key
+            torch.save(dict(model=net.state_dict(), stats=stats), run/"best.pt")
+        (run/"history.json").write_text(json.dumps(history, indent=2))
+
+
+@torch.inference_mode()
+def validation(net, dev):
+    net.eval()
+    n = len(dev["labels"])
+    losses = []
+    for ids in torch.arange(n).split(64):
+        losses.append(objectives(net, load_batch(dev, ids))*len(ids))
+    return (torch.stack(losses).sum(0)/n).tolist()
+
+
+def replay_frames(stride):
+    """Independent Dev-Val teacher drives with original scene geometry, seed 451000."""
+    for file in sorted(Path("runs/v3-step0/teacher-r3").glob("*/policy_scenes.jsonl.gz")):
+        history = deque(maxlen=21)
+        previous = None
+        with gzip.open(file) as stream:
+            for j, line in enumerate(stream):
+                row = json.loads(line)
+                scene = row["scene"]
+                if j % stride == 0:
+                    o, _ = observe(scene, history, previous)
+                    yield scene, o
+                previous = (scene, row["answer"]["traj"])
+                history.append(scene)
+
+
+@torch.inference_mode()
+def selection(net, frames):
+    net.eval()
+    decoder = CoupledDecoder()
+    hits = oracle = 0
+    for i in range(0, len(frames), 32):
+        batch = frames[i:i+32]
+        x = {k: torch.from_numpy(np.stack([o[k] for _, o in batch])).cuda() for k in SHAPES}
+        out = net(x, empty=True)
+        for (scene, _), commands, choice in zip(batch, out["controls"].cpu().numpy(), out["choice"].tolist()):
+            w = teacher_observe(decoder, scene)
+            score = evaluate(decoder, scene, w, commands)
+            safe = (score.safety >= 1.).all(-1)
+            hits += int(safe[choice])
+            oracle += int(safe.any())
+    return dict(legal=hits, available=oracle, n=len(frames), rate=hits/len(frames))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--round", type=int, choices=(0, 1, 2), default=0)
+    parser.add_argument("--epochs", type=int, default=12)
+    parser.add_argument("--probe", action="store_true")
+    train(parser.parse_args())

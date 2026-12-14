@@ -86,12 +86,17 @@ class Writer:
             ego["trailer"] = link
         return dict(raw, ego=ego)
 
-    def record(self, scene, world, controls, result, choice, answer):
+    def record(self, scene, world, controls, result, choice, answer, student_count=0):
         obs, _ = v3_obs.observe(scene, self.history, self.plan)
         self.history.append(scene)
         self.plan = scene, answer["traj"]
         best, mode = assignments(world, result, controls)
         group, sample = diversity(result.safety, result.score)
+        if student_count:
+            # The new candidates are included in full, not subsampled with the teacher pool.
+            first = len(controls)-student_count
+            obs["student"] = np.arange(first, len(controls), dtype=np.int16)
+            _, sample = diversity(result.safety[:first], result.score[:first])
         flags = [bool(scene.get(k)) for k in ("lights", "curves", "junctions", "goal")]
         flags += [self.rig == "double", world.goal <= 200.]
         obs.update(t=scene["t"], pose=scene["pose"], flags=flags, winner=choice, anchor_best=best,
