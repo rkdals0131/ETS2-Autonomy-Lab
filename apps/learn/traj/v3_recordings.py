@@ -42,7 +42,7 @@ def convert(folder, linked, out):
         follower = source["follower"][:, 1:, 6]
     lookup = {t:i for i, t in enumerate(arrival)}
     n = len(arrival)
-    shapes = dict(v3_obs.SHAPES, condition=(16, 4), truth=(31, 16, 3), valid=(31, 16), behind=(31,))
+    shapes = dict(v3_obs.P0_SHAPES, condition=(16, 4), truth=(31, 16, 3), valid=(31, 16), behind=(31,))
     arrays = {k: np.zeros((n, *shape), np.float32) for k, shape in shapes.items()}
     arrays["behind"][:] = follower
     arrays["valid"][:, :, :8] = valid
@@ -53,7 +53,7 @@ def convert(folder, linked, out):
             s = json.loads(line)
             idx = lookup.pop(s["log_time"], None)
             if idx is not None:
-                obs, ids = v3_obs.observe(s, previous)
+                obs, ids = v3_obs.observe(s, previous, road_input=False)
                 for key, value in obs.items():
                     arrays[key][idx] = value
                 # Only the decoder sees the observed future of the tractor.

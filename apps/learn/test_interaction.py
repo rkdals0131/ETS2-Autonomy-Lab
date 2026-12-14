@@ -59,7 +59,7 @@ class InteractionTest(unittest.TestCase):
                             (dict(goal={"d_m": 10.}), [True, True, True, False])):
             obs, _ = observe(dict(scene, **mark))
             o = {k: torch.tensor(v)[None] for k, v in obs.items()}
-            f = torch.zeros(1, 4, 15)
+            f = torch.zeros(1, 4, 16)
             f[..., 6], f[..., 7] = signal_features(o, progress, torch.zeros_like(progress))
             p = torch.zeros(1, 4, 80, 4)
             _, scores = net.scorer(p, p[..., 0], net.encoder(o), f, hybrid=True)
@@ -104,13 +104,48 @@ class InteractionTest(unittest.TestCase):
     def test_v3_blind_to_labels_and_stack_decisions(self):
         from traj.v3_obs import observe
         sample = crossing()
+        sample.update(route=[[0., 0.], [100., 0.]], lights=[[12., 2, 10.]])
         first, _ = observe(sample)
+        sample["lights"][0][2] = .1
+        sample["want_side"] = -1
+        sample["lane_change"] = {"state": "requested"}
         sample.update(future=[[.5, 999, 0, 0, 1]], objects_future={}, teacher={"want_side": 1},
                       stop={"reason": 4, "distance_m": 0})
         sample["ego"]["lane_change"] = {"state": "execute", "side": 1}
         second, _ = observe(sample)
         for k in first:
             np.testing.assert_array_equal(first[k], second[k])
+        sample["route"] = [[0., -4.5], [100., -4.5]]
+        changed, _ = observe(sample)
+        self.assertAlmostEqual(changed["corridor"][30, 1], -4.5)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    @torch.inference_mode()
+    def test_v3_cuda_graph_observes_a_changed_stop(self):
+        from mppi.planner import warm_scenes
+        from traj.v3 import V3
+        from traj.v3_obs import observe
+        sample = warm_scenes()[0]
+        o = {k: torch.tensor(v[None], device="cuda") for k, v in observe(sample)[0].items()}
+        net = V3().cuda().half().eval()
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                net(o, empty=True, hybrid=True)
+        stream.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            result = net(o, empty=True, hybrid=True)
+        graph.replay()
+        self.assertFalse(result["features"][..., 6].any())
+        sample["stop"] = {"reason": 1, "distance_m": 1.}
+        for k, v in observe(sample)[0].items():
+            o[k].copy_(torch.from_numpy(v[None]))
+        graph.replay()
+        self.assertTrue(result["features"][..., 6].all())
+        self.assertTrue(torch.isfinite(result["traj"]).all())
+        self.assertFalse(result["scores"].any())
 
     @torch.no_grad()
     def test_v3_same_world_for_one_or_many_candidates(self):

@@ -9,7 +9,7 @@ import torch
 from .v3 import physics
 from .v3_obs import SHAPES
 
-ROOT = Path("runs/v3-road")
+ROOT = Path("runs/v3-road-v2")
 
 
 def pack(src):
@@ -38,8 +38,8 @@ def pack(src):
 
 class FeatureCache:
     """Static offline physics only. Reuse the same function as the live scorer."""
-    def __init__(self, count):
-        self.batch = 8
+    def __init__(self, count, batch=8):
+        self.batch = batch
         self.o = {k: torch.zeros(self.batch, *shape, device="cuda") for k, shape in SHAPES.items()}
         self.p = torch.zeros(self.batch, count, 80, 4, device="cuda")
         self.u = torch.zeros(self.batch, count, 80, 2, device="cuda")

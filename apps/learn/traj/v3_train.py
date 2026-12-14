@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as F
 
 from .v3 import Forecast
-from .v3_obs import SHAPES
+from .v3_obs import P0_SHAPES
 from .v3_recordings import OUT, split
 
 
@@ -19,7 +19,7 @@ def load_data(paths, role, device):
         if split(path.stem) != role:
             raise ValueError(f"{path} outside {role}")
         with np.load(path) as f:
-            data.append({k: torch.from_numpy(f[k]) for k in (*SHAPES, "truth", "valid", "condition", "behind")})
+            data.append({k: torch.from_numpy(f[k]) for k in (*P0_SHAPES, "truth", "valid", "condition", "behind")})
     return {k: torch.cat([row[k] for row in data]).to(device) for k in data[0]}
 
 
@@ -42,7 +42,7 @@ def batch_loss(net, data, ids):
     if net.training:
         present = torch.rand(present.shape, device=ids.device) >= .30
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        pred, logits = net({k: x[k] for k in SHAPES}, x["condition"][:, None], present)
+        pred, logits = net.forecast({k: x[k] for k in P0_SHAPES}, x["condition"][:, None], present)
     return loss_terms(pred[:, 0], logits[:, 0], x["truth"], x["valid"])
 
 

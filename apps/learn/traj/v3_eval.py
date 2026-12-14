@@ -8,7 +8,7 @@ import torch
 
 from . import train_interaction as old
 from .v3 import Forecast, local
-from .v3_obs import SHAPES
+from .v3_obs import P0_SHAPES
 from .v3_recordings import ROOT, OUT
 from .v3_train import load_data
 
@@ -92,7 +92,7 @@ def evaluate(args):
         legacy, _ = old.read_drives([args.baseline/"paired-input"/path.name], "cuda")
         counts[path.stem] = len(x["truth"])
         for ids in torch.arange(len(x["truth"]), device="cuda").split(32):
-            obs = {k: x[k][ids] for k in SHAPES}
+            obs = {k: x[k][ids] for k in P0_SHAPES}
             paths = alternatives(x["condition"][ids])
             present = (torch.arange(4, device="cuda") != 1).expand(len(ids), -1)
             with torch.autocast("cuda", dtype=torch.bfloat16):

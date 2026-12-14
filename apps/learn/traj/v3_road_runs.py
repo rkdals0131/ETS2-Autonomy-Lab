@@ -15,7 +15,7 @@ def write_plan(name, runs, model):
 
 
 def visits(round_id):
-    train = json.loads(Path("runs/v3-collection/train.json").read_text())["runs"]
+    train = json.loads(Path("runs/v3-collection-v2/train.json").read_text())["runs"]
     rows = {r["name"]: r for r in train}
     runs = []
     for i, strip in enumerate(TRAIN):
@@ -39,12 +39,14 @@ def evaluate(round_id):
             args = row["args"]+(["--traj-no-lever"] if name == "munich-fixed" else [])
             opts = "--v3-audit --dump-level 1"+(" --v3-hybrid" if name == "hybrid" else "")
             runs.append(dict(row, name=row["base"]+"__v3", args=args, mppi_args=opts))
-        write_plan(name, runs, model)
+        write_plan(f"r{round_id}/{name}", runs, model)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", choices=("visits", "eval"))
-    parser.add_argument("round", type=int, choices=(1, 2))
+    parser.add_argument("round", type=int, choices=(0, 1, 2))
     args = parser.parse_args()
+    if args.task == "visits" and not args.round:
+        parser.error("visits start with round 1")
     (visits if args.task == "visits" else evaluate)(args.round)

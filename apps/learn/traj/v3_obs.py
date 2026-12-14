@@ -1,5 +1,6 @@
 """One causal observation contract for C7 and mppi_scene. SI units in current base_link."""
 import math
+from threading import local
 
 import numpy as np
 
@@ -8,9 +9,12 @@ from bev.bag_scene import Frame
 from . import scene, scorer
 
 TIMES = np.arange(1, 17) * .5
-SHAPES = dict(ego_hist=(5, 10), prev_plan=(16, 5), prev_valid=(16,), rig_bodies=(4, 10),
+P0_SHAPES = dict(ego_hist=(5, 10), prev_plan=(16, 5), prev_valid=(16,), rig_bodies=(4, 10),
               map=(96, 10, 11), map_attr=(96, 10), signals=(24, 12), signal_type=(24,),
               agents=(32, 5, 11), agent_attr=(32, 12), poses=(157, 3))
+# Preserve the metre grid, including the rear overhang and the entire 260 m horizon.
+SHAPES = dict(P0_SHAPES, corridor=(291, 16), corridor_meta=(5,))
+_local = local()
 # Signal types: padding, controlled line, road sign, conflict, destination, ambient semaphore.
 LIGHT, SIGN, CONFLICT, GOAL, AMBIENT = range(1, 6)
 
@@ -171,9 +175,48 @@ def roads(raw, obs):
         obs["poses"][133+i, :2] = data[:2]
 
 
-def observe(raw, previous=(), plan=None):
+def corridor(raw):
+    """Reuse the frozen road rules on a current-frame allowlist, without traffic labels."""
+    from mppi import road
+    from . import v3_teacher as teacher
+    if not hasattr(_local, "decoder"):
+        _local.decoder = teacher.CoupledDecoder()
+    decoder = _local.decoder
+    ego = raw["ego"]
+    speed = ego.get("v") or 0.
+    e = dict(v=speed, set_speed=ego.get("set_speed") or 0., speed_limit=ego.get("speed_limit") or -1.,
+             style=ego.get("style") or {}, limit_rule=ego.get("limit_rule") or {})
+    frame = {k: raw[k] for k in ("lanes", "curves", "speed_limits", "junctions", "goal") if raw.get(k)}
+    route = raw.get("route") or []
+    frame.update(ego=e, route=route if len(route) >= 2 else [[0., 0.], [1., 0.]], objects=[],
+                 lights=[[d, state] for d, state, *_ in raw.get("lights", ())])
+    stop = raw.get("stop") or {}
+    reason, d = stop.get("reason"), stop.get("distance_m", -1.)
+    if reason in (1, 2, 3, 5, 6) and d >= 0:
+        frame["stop"] = dict(reason=reason, distance_m=d)
+    w = teacher.observe(decoder, frame)
+    pf, st = w.pf, w.st
+    allowed = w.cap
+    if speed > np.interp(0., pf.s, allowed):
+        allowed, _ = road.decel_floor(w.cap, pf.s, 0., speed, frame, w.stop_decel)
+    left, right = [np.where(np.isfinite(x), x, 0.) for x in (st.left, st.right)]
+    # Keep the unrelaxed cap too. It normalises progress even when recovering from overspeed.
+    data = np.column_stack((pf.xy, np.cos(pf.heading), np.sin(pf.heading), pf.s, st.width,
+                            st.edge_left, st.edge_right, left, right, st.own_on, st.left_on,
+                            st.right_on, allowed, st.covered, w.cap)).astype(np.float32)
+    # A goal allows one metre overshoot. A simultaneous red line has no such allowance.
+    line = min((dist for dist, state, *_ in w.lights if state in (scorer.RED, scorer.RED_AMBER)
+                or (state == scorer.AMBER_TO_RED and scorer.amber_stoppable(dist, speed))), default=np.inf)
+    if reason in (1, 2, 5, 6) and d >= 0:
+        line = min(line, d)
+    goal = min(w.goal, d) if reason == 3 and d >= 0 else w.goal
+    meta = [w.end if len(route) >= 2 else 0., w.line, goal, speed, line]
+    return data, np.minimum(meta, 1e4).astype(np.float32)
+
+
+def observe(raw, previous=(), plan=None, *, road_input=True):
     """Previous scenes oldest first. plan=(old scene, selected [t,x,y,yaw,v] rows). No future labels."""
-    obs = {k: np.zeros(shape, np.float32) for k, shape in SHAPES.items()}
+    obs = {k: np.zeros(shape, np.float32) for k, shape in P0_SHAPES.items()}
     frame = Frame(*raw.get("pose", (0., 0., 0.)))
     history = {}
     for old in previous:
@@ -204,4 +247,6 @@ def observe(raw, previous=(), plan=None):
     obs["poses"][1:5, 2] = np.arctan2(rig[:, 3], rig[:, 2])
     ids = neighbours(raw, history, frame, obs)
     roads(raw, obs)
+    if road_input:
+        obs["corridor"], obs["corridor_meta"] = corridor(raw)
     return obs, ids

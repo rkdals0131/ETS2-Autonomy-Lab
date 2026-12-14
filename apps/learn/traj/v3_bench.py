@@ -116,12 +116,18 @@ def benchmark(steps, checkpoint=None, sample=None):
     torch.manual_seed(0)
     if checkpoint:
         from .v3_obs import SHAPES
-        from .v3_recordings import split
+        from .v3_recordings import split, ROOT
+        from .v3_obs import P0_SHAPES, observe
         if sample is None or split(sample.stem) != "val":
             raise ValueError("Use a packed validation recording with --sample")
         with np.load(sample) as data:
             index = data["agents"][:, :, -1, 6].sum(1).argmax()
-            host = [torch.from_numpy(data[k][index:index+1].copy()) for k in SHAPES]
+            stamp = data["arrival"][index]
+            host = [torch.from_numpy(data[k][index:index+1].copy()) for k in P0_SHAPES]
+        with (ROOT/"game"/sample.stem/"samples.jsonl").open(encoding="utf8") as source:
+            raw = next(row for row in map(json.loads, source) if row["log_time"] == stamp)
+        obs, _ = observe(raw)
+        host.extend(torch.from_numpy(obs[k][None]) for k in SHAPES if k not in P0_SHAPES)
         model = PolicyProbe(checkpoint)
         scope = f"v3 A-D, {sample.stem} row {index}, packed CPU to selected CPU trajectory and controls"
     else:

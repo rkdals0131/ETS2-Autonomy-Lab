@@ -15,6 +15,7 @@ from .v3_obs import SHAPES, observe
 from .v3_teacher import CoupledDecoder, evaluate, observe as teacher_observe
 from .v3_road_data import ROOT
 from .v3_recordings import OUT
+from .v3_train import batch_loss, load_data
 
 
 def dataset(folders):
@@ -66,17 +67,19 @@ def objectives(model, x):
     winner = (err[:, -1]*valid[:, -1]).sum()/valid[:, -1].sum().clamp_min(1)
     # Every recorded candidate participates, including zero-score paths. Only -1 slots are missing.
     use, y = x["present"], x["labels"]
-    safety = F.binary_cross_entropy(heads[..., :4], y[..., :4], reduction="none").mean(-1)
+    safety = F.binary_cross_entropy(heads[..., :4], y[..., :4], reduction="none")
     quality = F.smooth_l1_loss(heads[..., 4:8], y[..., 4:8], reduction="none").mean(-1)
-    hydra = ((safety+quality)*use).sum()/use.sum().clamp_min(1)
+    bce = (safety*use[..., None]).sum((0, 1))/use.sum().clamp_min(1)
+    hydra = bce.mean()+(quality*use).sum()/use.sum().clamp_min(1)
     p = (y[..., 8]/.05).masked_fill(~use, -1e9).softmax(1)
     logp = (scores/.05).masked_fill(~use, -1e9).log_softmax(1)
     rank = -(p*logp).sum(1).mean()
     legal = (y[..., :4] >= 1.).all(-1)
     pairs = (use & legal)[:, :, None] & (use & ~legal)[:, None, :]
-    margin = (.05+scores[:, None, :]-scores[:, :, None]).relu()
-    rank = rank+(pairs*margin).sum()/pairs.sum().clamp_min(1)
-    return torch.stack((anchor+winner, hydra, rank))
+    severe = y[..., :4].amin(-1) < .9
+    margin = (.05+.15*severe[:, None, :]+scores[:, None, :]-scores[:, :, None]).relu()
+    penalty = 5.*(pairs*margin).sum()/pairs.sum().clamp_min(1)
+    return torch.cat((torch.stack((anchor+winner, hydra, rank+penalty)), bce, penalty[None]))
 
 
 def load_batch(source, ids, dest=None):
@@ -87,27 +90,31 @@ def load_batch(source, ids, dest=None):
     return dest
 
 
-def optimizer(net, epochs, steps):
+def optimizer(net, epochs, steps, round_id):
     net.world.requires_grad_(False)
-    groups = [dict(params=net.encoder.parameters(), lr=1e-4),
-              dict(params=[*net.proposal.parameters(), *net.scorer.parameters()], lr=3e-4)]
-    opt = torch.optim.AdamW(groups, fused=True)
+    groups = [dict(params=net.encoder.parameters(), lr=1e-5 if round_id else 3e-5),
+              dict(params=[*net.proposal.parameters(), *net.scorer.parameters()], lr=(3e-4, 1e-4, 5e-5)[round_id])]
+    opt = torch.optim.AdamW(groups, weight_decay=.01, fused=True)
     return opt, torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs*steps)
 
 
 def backward(net, x):
     net.zero_grad(set_to_none=True)
     losses = objectives(net, x)
-    losses.sum().backward()
-    norm = torch.nn.utils.clip_grad_norm_([p for p in net.parameters() if p.requires_grad], 1.)
-    return losses.detach(), norm
+    losses[:3].sum().backward()
+    return losses.detach()
+
+
+def clip(net):
+    return torch.nn.utils.clip_grad_norm_([p for p in net.parameters() if p.requires_grad], 1.)
 
 
 def probe(net, opt, x):
     # Measure one actual minibatch before the first update, with no optimizer side effects.
     torch.cuda.synchronize()
     start = time.perf_counter()
-    losses, norm = backward(net, x)
+    losses = backward(net, x)
+    norm = clip(net)
     torch.cuda.synchronize()
     ms = (time.perf_counter()-start)*1000
     g = torch.cat([p.grad.flatten() for p in net.proposal.parameters()])
@@ -137,15 +144,16 @@ def train(args):
     if args.probe:
         with np.load(sorted((ROOT/"train").glob("*.npz"))[0]) as src:
             sample = {k: torch.from_numpy(src[k]) for k in src.files}
-        opt, _ = optimizer(net, 1, 1)
+        opt, _ = optimizer(net, 1, 1, args.round)
         probe(net, opt, load_batch(sample, torch.arange(64)%len(sample["labels"])))
         return
     run = ROOT/f"r{args.round}"
     train = dataset([ROOT/"train"]+[ROOT/f"dagger{i+1}" for i in range(args.round)])
     dev = dataset([ROOT/"dev"])
+    recordings = load_data(sorted((OUT/"train").glob("*.npz")), "train", "cuda")
     count = len(train["labels"])
     steps = count//64
-    opt, schedule = optimizer(net, args.epochs, steps)
+    opt, schedule = optimizer(net, args.epochs, steps, args.round)
     print("train", count, "dev", len(dev["labels"]), "steps/epoch", steps)
     run.mkdir(exist_ok=False)
     x = load_batch(train, torch.randperm(count)[:64])
@@ -159,7 +167,7 @@ def train(args):
     stream.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        losses, norm = backward(net, x)
+        losses = backward(net, x)
     # Graph owns the fixed .grad storage. Every replay overwrites it.
     replay = list(replay_frames(20))
     best, history = None, []
@@ -167,25 +175,38 @@ def train(args):
         net.train()
         start = time.perf_counter()
         running = torch.zeros_like(losses)
+        wm = torch.zeros((), device="cuda")
+        replays = 0
         for ids in torch.randperm(count)[:steps*64].split(64):
             load_batch(train, ids, x)
             graph.replay()
+            # The graph overwrites .grad. Accumulate the shared encoder replay before clipping.
+            if (schedule.last_epoch+1) % 4 == 0:
+                slots = torch.randint(len(recordings["truth"]), (32,), device="cuda")
+                loss, weight = batch_loss(net, recordings, slots)
+                replay_loss = loss/weight.clamp_min(1)
+                (.5*replay_loss).backward()
+                wm += replay_loss.detach()
+                replays += 1
+            clip(net)
             opt.step()
             schedule.step()
             running += losses
         train_loss = (running/steps).tolist()
         seconds = time.perf_counter()-start
-        if not np.isfinite(train_loss).all():
+        if not np.isfinite(train_loss+[wm.item()]).all():
             raise ArithmeticError("nonfinite training objective")
         val = validation(net, dev)
         result = selection(net, replay)
-        stats = dict(epoch=epoch, step=epoch*steps, train=train_loss, dev=val, **result,
+        stats = dict(epoch=epoch, step=epoch*steps, train=train_loss[:3], dev=val[:3], **result,
+                     train_bce=train_loss[3:7], dev_bce=val[3:7], train_margin=train_loss[7], dev_margin=val[7],
+                     replay_count=replays, wm=wm.item()/replays,
                      train_s=round(seconds, 2), step_ms=round(1000*seconds/steps, 2),
                      allocated_mib=torch.cuda.max_memory_allocated()/2**20,
                      reserved_mib=torch.cuda.max_memory_reserved()/2**20)
         print(stats, flush=True)
         history.append(stats)
-        key = (result["legal"], -sum(val))
+        key = (result["legal"], -sum(val[:3]))
         if best is None or key > best:
             best = key
             torch.save(dict(model=net.state_dict(), stats=stats), run/"best.pt")

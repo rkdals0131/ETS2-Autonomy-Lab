@@ -16,7 +16,7 @@ s51-han-10R s51-han-12S s51-mon-01L s51-mon-02R s56-berlin s56-bordeaux
 s56-bremen s56-lille s57-hannover s57-montpellier s68-dresden s68-frankfurt""".split()
 DEV = "s42-sd-dijon s47-sd-calais s56-erfurt s57-munchen s63-kassel".split()
 RIGS = ("solo", "single", "double")
-OUT = Path("apps/learn/runs/v3-collection")
+OUT = Path("apps/learn/runs/v3-collection-v2")
 
 
 def assignments(world, result, controls):

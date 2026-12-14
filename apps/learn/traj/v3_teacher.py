@@ -81,7 +81,8 @@ def lattice(decoder, scene, world, mppi, rng):
     cfg, ego = decoder.cfg, scene["ego"]
     pf, st = world.pf, world.st
     v, a = ego["v"], ego["a"]
-    targets = [np.full_like(pf.s, d) for d in (0., -.25, .25, -.5, .5)]
+    targets = [np.full_like(pf.s, d) for d in (0., -.25, .25, -.5, .5, -.85, .85)]
+    within_lane = len(targets)
     for lane in (st.left, st.right):
         adjacent = np.isfinite(lane) & (pf.s >= 0) & (pf.s <= world.end)
         if adjacent.any():
@@ -89,7 +90,7 @@ def lattice(decoder, scene, world, mppi, rng):
     targets = np.stack(targets)
     # Smoothly enter a parallel lane over about four seconds.
     u = np.clip(pf.s / max(4 * v, 20.), 0., 1.)
-    targets[5:] *= u**2 * (3 - 2*u)
+    targets[within_lane:] *= u**2 * (3 - 2*u)
     args = cfg, decoder.road.m, pf, v, a, ego["steer"]
     limit = min(world.line, world.end - scorer.EGO_FRONT_M)
     line = limit + scorer.EGO_FRONT_M - cfg.stop_margin_m
