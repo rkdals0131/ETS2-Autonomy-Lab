@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (QEvent, QFileSystemWatcher, QSettings, QSignalBlocker,
                             QSortFilterProxyModel, QThread, QTimer, Qt, QUrl, Signal)
-from PySide6.QtGui import (QDesktopServices, QKeySequence, QPainter,
+from PySide6.QtGui import (QColor, QDesktopServices, QKeySequence, QPainter,
                            QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QSizePolicy, QSplitter,
@@ -53,6 +53,26 @@ class Reader(QThread):
             self.ready.emit(index, paths)
         except Exception as exc:
             self.failed.emit(f'{type(exc).__name__} / {exc}')
+
+
+class RequirementTable(Table):
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.ToolTipRole and orientation == Qt.Horizontal and 0 < section < self.columnCount()-1:
+            return self.parent().check_columns[section-1]
+        return super().headerData(section, orientation, role)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid() and index.column():
+            count = self.values[index.row()][index.column()]
+            if role == Qt.UserRole:
+                return count
+            if role == Qt.TextAlignmentRole:
+                return Qt.AlignCenter
+            if role in (Qt.DisplayRole, Qt.ToolTipRole) and not count:
+                return ''
+            if role == Qt.ForegroundRole and index.column() == self.columnCount()-1:
+                return QColor('#ac2918')
+        return super().data(index, role)
 
 
 class RunList(QTableView):
@@ -174,7 +194,7 @@ class Workbench(QMainWindow):
         self.resize(min(area.width()-24, 1440), min(area.height()-48, 880))
         self.settings = QSettings('AutonomyLab', PROJECT+'Verification')
         self.index = self.row = self.pin = None
-        self.view = self.settings.value('view', '기능')
+        self.view = self.settings.value('view', '요구사항')
         self.selected = self.settings.value('key', '')
         self.back_stack = []
         self.widths = {}
@@ -223,7 +243,7 @@ class Workbench(QMainWindow):
         nav.addWidget(self.search)
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(13)
+        self.tree.setIndentation(18)
         self.tree.setUniformRowHeights(True)
         self.tree.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.tree.currentItemChanged.connect(self.select_view)
@@ -270,6 +290,7 @@ class Workbench(QMainWindow):
         self.proxy = QSortFilterProxyModel(self)
         self.proxy.setSortRole(Qt.UserRole)
         self.table.setModel(self.proxy)
+        self.table.activated.connect(self.open_checks)
         self.table.selectionModel().currentRowChanged.connect(self.select_row)
         listing.addWidget(self.table)
         top.setMinimumHeight(130)
@@ -451,6 +472,7 @@ class Workbench(QMainWindow):
                 font = root.font(0)
                 font.setBold(True)
                 root.setFont(0, font)
+                root.setBackground(0, QColor("#e9edef"))
                 return root
 
             requirements = index.groups['요구사항']
@@ -465,31 +487,35 @@ class Workbench(QMainWindow):
                 it.setToolTip(0, f'{title}  ({len(reqs)}개 요구사항)')
                 return it
 
-            node(self.tree, '이력', '실행 이력', list(index.timeline.values()))
-            root = scope(self.tree, '기능', '기능별 검증', requirements)
-            root.setExpanded(True)
+            root = branch('요구사항', '요구사항별 검증', requirements)
+            scope(root, '기능', '연결된 시험과 실험 전체', requirements)
+            self.req_views = {}
+            self.direct_checks = {req.key: {t.key: role for role, t, related in index.links(req) if not related}
+                                  for req in requirements}
+            roles = {role for checks in self.direct_checks.values() for role in checks.values()}
+            self.check_columns = [*catalog.LEVELS, *sorted(roles.difference(catalog.LEVELS))]
             for path, matched in index.branches.items():
                 parent = root if len(path) == 1 else self.nodes['기능/'+'/'.join(path[:-1])]
                 key = '기능/'+'/'.join(path)
                 it = scope(parent, key, path[-1], list(matched.values()))
-                it.setExpanded(len(path) == 1)
                 for req in matched.values():
                     if path in req.item['paths']:
+                        self.req_views.setdefault(req.key, key+'/'+req.key)
                         scope(it, key+'/'+req.key, req.name, [req])
 
-            node(self.tree, '요구사항', '요구사항 목록', requirements)
+            branch('이력', '실행 이력', list(index.timeline.values()))
+            library = branch('전체', '전체 자료', list(index.rows.values()), False)
             code = {'검사 구현': '개별 시험', 'CTest 등록': '빌드에 등록된 시험',
                     '테스트 소스 후보': '시험 소스 파일', '구현 파일': '구현 파일 변경 여부'}
-            def groups(key, title, names, expanded=True):
-                root = branch(key, title, [r for g in names for r in index.groups[g]], expanded)
+            def groups(key, title, names):
+                root = node(library, key, title, [r for g in names for r in index.groups[g]])
                 for g in names:
                     if index.groups[g]:
                         node(root, '분류/'+g, code.get(g,g), index.groups[g])
-            groups('실험', '전체 실험', [g for g in index.groups if g not in TRACE_GROUPS and g not in code], False)
-            node(self.tree, '추적표', '시험 목적과 기준',
+            groups('실험', '전체 실험', [g for g in index.groups if g not in TRACE_GROUPS and g not in code])
+            node(library, '추적표', '시험 목적과 기준',
                  [r for r in index.rows.values() if r.group in TRACE_GROUPS and r.group != '요구사항'])
-            groups('코드', '시험과 구현 코드', code, False)
-            node(self.tree, '전체', '전체 목록', list(index.rows.values()))
+            groups('코드', '시험과 구현 코드', code)
             linked = self.roles['기능']
             node(self.nodes['코드'], '미연결', '요구사항과 연결되지 않은 시험',
                  [r for g in ('검사 구현','CTest 등록') for r in index.groups[g] if r.key not in linked])
@@ -497,9 +523,31 @@ class Workbench(QMainWindow):
                 if key in self.nodes:
                     self.nodes[key].setExpanded(state)
             if self.view not in self.nodes:
-                self.view, self.selected = '기능', ''
-            self.tree.setCurrentItem(self.nodes[self.view])
-            self.tree.verticalScrollBar().setValue(y)
+                self.view, self.selected = '요구사항', ''
+            if expanded:
+                self.tree.setCurrentItem(self.nodes[self.view])
+                self.tree.verticalScrollBar().setValue(y)
+            else:
+                self.select_node(self.view)
+
+    def select_node(self, key):
+        item = self.nodes[key]
+        parent = item.parent()
+        while parent:
+            parent.setExpanded(True)
+            parent = parent.parent()
+        self.tree.setCurrentItem(item)
+        self.tree.scrollToItem(item)
+
+    def open_checks(self, cell):
+        if self.view != '요구사항' or not self.row:
+            return
+        key = self.req_views.get(self.row.key)
+        if key:
+            self.back_stack.append((self.view, self.selected, self.search.text(), self.filter.currentData()))
+            self.back.setEnabled(True)
+            level = self.check_columns[cell.column()-1] if 1 <= cell.column() <= len(self.check_columns) else ''
+            self.navigate(key, result=level if level in self.roles[key].values() else '')
 
     def match_series(self, checked):
         self.series = self.row.series if checked and self.row else ()
@@ -519,7 +567,7 @@ class Workbench(QMainWindow):
     def navigate(self, key, target='', query='', result=''):
         self.view, self.selected = key, target
         with QSignalBlocker(self.tree), QSignalBlocker(self.search):
-            self.tree.setCurrentItem(self.nodes[key])
+            self.select_node(key)
             self.search.setText(query)
         self.show_view(result=result)
 
@@ -565,13 +613,15 @@ class Workbench(QMainWindow):
             self.filter.setCurrentIndex(max(self.filter.findData(result), 0))
             return
         categorized = self.view in ('추적표', '분류/테스트 소스 후보')
-        self.filter.addItem('모든 구분' if categorized else '모든 상태', '')
         if self.view == '요구사항':
+            self.filter.addItem('모든 요구사항', '')
+            self.filter.addItem('실패한 시험 있음', '실패')
             self.filter.addItem('연결된 시험 없음', '연결된 시험 없음')
             self.filter.addItem('시험 연결됨', '시험 연결됨')
             self.filter.setCurrentIndex(max(self.filter.findData(result),0))
             self.filter.show()
             return
+        self.filter.addItem('모든 구분' if categorized else '모든 상태', '')
         choices = {self.filter_value(r) for r in entries} - {''}
         self.filter.setVisible(len(choices) > 1 or bool(result))
         for value in sorted(choices | ({result} if result else set())):
@@ -582,7 +632,7 @@ class Workbench(QMainWindow):
         if self.view in self.scopes:
             return self.roles[self.view][row.key]
         if self.view == '요구사항':
-            return '시험 연결됨' if self.index.direct[row.key] else '연결된 시험 없음'
+            return '시험 연결됨' if self.direct_checks[row.key] else '연결된 시험 없음'
         if self.view == '추적표':
             return row.group
         if self.view == '분류/테스트 소스 후보':
@@ -599,7 +649,10 @@ class Workbench(QMainWindow):
         for r in entries:
             if self.view == '이력' and self.series and r.series != self.series:
                 continue
-            if status and (status not in r.item['features'] if self.view == '전체' else self.filter_value(r) != status):
+            if self.view == '요구사항' and status == '실패':
+                if not any(self.index.rows[k].status == '실패' for k in self.direct_checks[r.key]):
+                    continue
+            elif status and (status not in r.item['features'] if self.view == '전체' else self.filter_value(r) != status):
                 continue
             if query:
                 words = ' '.join([r.name, r.key, r.status, r.item['name'], r.item.get('parent',''), r.question, r.item['kind'], r.item['text'],
@@ -613,7 +666,11 @@ class Workbench(QMainWindow):
                     continue
             rows.append(r)
         label = self.nodes[self.view].text(0)
-        self.path.setText(f'  {label}    /    {len(rows)}')
+        if self.view == '요구사항':
+            label = f'요구사항 {len(rows)}건'
+        else:
+            label += f'    /    {len(rows)}'
+        self.path.setText('  '+label)
         self.path.setToolTip(label)
         cols = list(dict.fromkeys(k for r in entries for k in r.columns))
         if self.view == '이력':
@@ -635,8 +692,14 @@ class Workbench(QMainWindow):
             headers = ['구현 파일', '변경 여부', '관련 시험']
             values = [[r.name, r.status, len({t.key for _,t,related in self.index.links(r) if not related})] for r in rows]
         elif self.view == '요구사항':
-            headers = ['요구사항', '연결된 시험 수', 'ID']
-            values = [[r.name, sum(not related for _, _, related in self.index.links(r)), r.key] for r in rows]
+            headers = ['요구사항', *(level.removesuffix(' 시험').removesuffix(' 시뮬레이션').removesuffix(' 평가')
+                                   for level in self.check_columns), '실패']
+            values = []
+            for req in rows:
+                checks = self.direct_checks[req.key]
+                counts = [sum(role == level for role in checks.values()) for level in self.check_columns]
+                failed = sum(self.index.rows[k].status == '실패' for k in checks)
+                values.append([req.name, *counts, failed])
         elif self.view == '추적표':
             headers = ['시험 목적', '구분', '연결된 시험 수']
             values = [[r.name, r.group, sum(not related for _, _, related in self.index.links(r))] for r in rows]
@@ -660,7 +723,8 @@ class Workbench(QMainWindow):
         if previous:
             self.widths[tuple(previous.headers)] = header.saveState()
         x, y = self.table.horizontalScrollBar().value(), self.table.verticalScrollBar().value()
-        model = Table(rows, headers, values, self)
+        model_type = RequirementTable if self.view == '요구사항' else Table
+        model = model_type(rows, headers, values, self)
         with QSignalBlocker(self.table.selectionModel()):
             self.proxy.setSourceModel(model)
             if previous:
@@ -670,9 +734,13 @@ class Workbench(QMainWindow):
             else:
                 header.setSortIndicator(-1, Qt.AscendingOrder)
                 header.setSectionResizeMode(QHeaderView.Interactive)
+                header.setMinimumSectionSize(40 if self.view == '요구사항' else -1)
                 self.table.resizeColumnsToContents()
                 for c in range(1, len(headers)):
-                    self.table.setColumnWidth(c, min(224, self.table.columnWidth(c)+4))
+                    width = min(224, self.table.columnWidth(c)+4)
+                    if self.view == '요구사항':
+                        width = header.fontMetrics().horizontalAdvance(headers[c]) + 30
+                    self.table.setColumnWidth(c, width)
             self.table.fit_title()
             self.proxy.sort(header.sortIndicatorSection(), header.sortIndicatorOrder())
             idx = next((i for i, r in enumerate(rows) if r.key == self.selected), None)
@@ -730,6 +798,7 @@ class Workbench(QMainWindow):
         if not props and row.item['features'] and row.group != '요구사항':
             props['기능'] = ', '.join(row.item['features'])
         if row.group == '요구사항':
+            props['ID'] = row.key
             props['분류'] = '\n'.join(' → '.join(path) for path in row.item['paths'])
             props['기준'] = row.item['text']
             if not any(not related for _, _, related in links):
