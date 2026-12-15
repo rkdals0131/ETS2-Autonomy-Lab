@@ -20,6 +20,8 @@
 
 기존 `docs` 문서의 해당 절에 `### REQ-...`로 고유 ID를 붙입니다. 첫 줄에 제목을 쓰고 본문에 적용 조건과 판정 기준을 둡니다. 구현은 상대 링크로 연결합니다. 외부 규정을 적용할 때는 원문 판본과 조항, 적용 범위를 함께 적습니다. 시험 연결이 없는 요구사항도 추적표에 표시됩니다.
 
+CTest에서는 시험을 등록한 CMake 파일의 `LABELS`에 요구사항 ID를 붙입니다. CMake 구성 후 `pixi run ctest --test-dir apps/sim/build -L "^REQ-ETS-STOP$" --output-junit <새 XML 절대경로>`로 해당 요구사항의 시험을 실행합니다. XML은 `apps/sim/out/verification`에 저장합니다.
+
 [Stage 1~2 진급 기준](../../docs/learning/58_v3_unified_spec.md#req-ets-edge)에서 RAW 주행을 선택하면 `apps/learn/runs/v3-stage12-locked`의 결과와 차체 경계 초과 구간을 확인할 수 있습니다. 비교 정책은 별도로 표시합니다. 진급 결정은 [학습 기록](../../docs/learning/README.md)에 남깁니다.
 
 ## 읽는 자료

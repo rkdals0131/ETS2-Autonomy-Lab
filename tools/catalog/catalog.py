@@ -161,6 +161,11 @@ def discover():
             entry = add('CTest 등록', folder+' / '+t['name'], 'CTest', cmd,
                         files={'빌드 설정': build.parent/'CMakeLists.txt'})
             entry['_history'] = results.get((t['name'], t['name']), [])
+            for prop in t.get('properties', []):
+                if prop['name'] == 'LABELS':
+                    for label in prop['value']:
+                        if label.startswith('REQ-'):
+                            connect(find(label), entry, '직접 검사')
             registered_sources(build,t,entry)
 
 
@@ -279,11 +284,15 @@ def scope_notes(path, doc, fallback):
     title = lines[0] if lines else fallback
     modules, features, files = [], [], {}
     for label, href in re.findall(r'\[([^\]]+)\]\(([^)]+)\)', doc):
+        if href.startswith('https://'):
+            continue
         target = (ROOT/path.parent/href).resolve()
         if not target.is_relative_to(ROOT) or not target.is_file():
             continue
         relative = target.relative_to(ROOT).as_posix()
-        if target.suffix in ('.py','.hpp','.cpp','.h'):
+        if 'tests' in target.relative_to(ROOT).parts:
+            files[label] = target
+        elif target.suffix in ('.py','.hpp','.cpp','.h'):
             modules.append(relative)
             features.append(label)
         else:

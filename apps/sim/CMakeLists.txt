@@ -124,6 +124,7 @@ foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySign
              CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
+set_property(TEST CityEgoStopsAtRedLight APPEND PROPERTY LABELS REQ-ETS-STOP)
 set_tests_properties(CityLongDriveUpdates PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.
 foreach(case CityTurnWaitsForOncoming CityTurnGoesPastFarStandingCar CityTurnBlockedByStandingVan)
