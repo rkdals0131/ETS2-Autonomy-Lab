@@ -26,7 +26,8 @@ def controller(policy):
 
 
 def outcome(code):
-    return {'arrived':'목적지 도착', 'lane_end':'차로 끝에서 정지', 'timeout':'제한 시간 초과',
+    return {'off_goal':'목적지 도달 조건 미충족', 'unverified_arrival':'도착 위치 확인 불가',
+            'collision':'충돌', 'arrived':'목적지 도착', 'lane_end':'차로 끝에서 정지', 'timeout':'제한 시간 초과',
             'standing':'장시간 정지', 'left_strip':'차로 위치 추적 실패'}.get(code, code)
 
 
@@ -67,7 +68,7 @@ def parking(item):
 
 
 def traffic(item):
-    study, runs, plan = item['_traffic']
+    study, runs, plan, summaries = item['_traffic']
     for recipe, metric, samples, directory in runs:
         args = recipe['args']
         conditions = {'경로 ID': recipe['strip'], '계획 시드': recipe.get('seed', '미기록')}
@@ -134,15 +135,32 @@ def traffic(item):
             ('최저 종가속도', f"{m['min_accel_mps2']:.2f}", 'm/s²'),
             ('이동 거리', f"{m['distance_m']:.1f}", 'm'),
             ('주행 시간', round(m['sim_s'], 2), 's')])
+        record = summaries.get(directory.parent, {}).get(recipe['name'])
+        if record:
+            row.files['결과 집계'] = directory.parent/'summary.json'
+            show_finish(row, record)
         if 'seed' in recipe and m['seed'] != recipe['seed']:
             row.note = f"계획 시드 {recipe['seed']} 실행 시드 {m['seed']}"
         yield row
 
 
+def show_finish(row, record):
+    row.status = outcome(record['end'])
+    row.properties['시뮬레이터 종료 사유'] = outcome(record['sim_end'])
+    row.conditions['시뮬레이터 종료 코드'] = record['sim_end']
+    row.conditions['평가 결과 코드'] = record['end']
+    route = record.get('route')
+    if record['sim_end'] == 'arrived' and route and 'progress_pct' in route:
+        row.properties['GPS 판정'] = row.status
+        row.measurements += [('GPS 경로 진행률',route['progress_pct'],'%'),
+                             ('앞범퍼에서 목적지까지 거리',route['front_goal_m'],'m')]
+
+
 def experiments(item):
     if '_locked' in item:
-        r, edge, policy, args = item['_locked']
-        setup = {}
+        r, edge, policy, run = item['_locked']
+        args = run['args']
+        setup = {'주변 차량':'있음'}
         if '--no-traffic' in args:
             setup['주변 차량'] = '없음'
         for flag, label, unit in [('--set-speed','설정 속도','km/h'), ('--seconds','제한 시간','초')]:
@@ -157,11 +175,17 @@ def experiments(item):
                                  (f'구간 {i} 최대 이탈 거리',f"{segment['peak_m']:.3f}",'m')])
         measurements.extend([('충돌',r['collisions'],'건'),('신호 위반',r['reds'],'건'),
                              ('ACC 비상 모드 진입',r['emergencies'],'회'),('주행 시간',round(r['sim_s'], 2),'s')])
-        yield Row(r['name'], item, route_name(r['strip']), outcome(r['end']),
+        row = Row(item['name'], item, route_name(r['strip']), outcome(r['end']),
                   {'제어 방식':controller(policy), '시드':r['seed'], '도로 이탈':count, '충돌':r['collisions'], '신호 위반':r['reds']},
                   properties=setup,
                   conditions={'제어 방식':controller(policy), '경로 ID':r['strip'], '실행 ID':r['name'], '제어 방식 ID':policy, '시드':r['seed']},
                   measurements=measurements, files=item['files'])
+        if run.get('model'):
+            row.columns['모델'] = catalog.model_name(run['model'])
+            row.conditions['모델 파일'] = run['model']
+        row.conditions['제어 설정'] = run.get('mppi_args','')
+        show_finish(row, r)
+        yield row
     if '_parking' in item:
         yield parking(item)
     if '_traffic' in item:

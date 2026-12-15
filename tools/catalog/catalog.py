@@ -79,6 +79,12 @@ def roads(plan, *, campaign=False):
     else:
         interactive = watch(SIM_OUT/'interactive')
         folders = [p for p in sorted(interactive.glob('*')) if p.is_dir()]
+    summaries = {}
+    for folder in folders:
+        summary = watch(folder/'summary.json')
+        if summary.is_file():
+            data = json.loads(summary.read_text(encoding='utf8'))
+            summaries[folder] = {r['name']:r for r in data['rows']}
     for (strip, study_id), cases in groups.items():
         study = recipe.get('studies', {}).get(study_id, {})
         runs = []
@@ -107,7 +113,7 @@ def roads(plan, *, campaign=False):
                    files={'실행 계획':plan, '실행기':'apps/sim/python/closed_loop.py',
                           '정책':'apps/sim/python/traj_policy.py', '차량 제어':'apps/sim/src/city/city_sim.cpp',
                           '연구 문서':'docs/learning/56_interactive_policy.md'})
-        item['_traffic'] = study, runs, ROOT/plan
+        item['_traffic'] = study, runs, ROOT/plan, summaries
         if study.get('question'):
             claim = find(study['question']) or add('연구 질문',study['question'],'연구 질문',
                         study.get('purpose',''),'학습 정책',files={'실행 계획':plan})
@@ -236,31 +242,62 @@ def find(name):
     return next((r for r in items if r['name']==name), None)
 
 
-def locked_evaluation():
-    root = watch('apps/learn/runs/v3-stage12-locked')
-    criterion = find('REQ-ETS-EDGE')
+def model_name(path):
+    checkpoint = Path(path).parent
+    return {('v3-road-v3', 'r0'): '빈 도로 학습 모델',
+            ('v3-stage3-v3', 'r1_s3'): '교통 상황 학습 모델'}.get(
+                (checkpoint.parent.name, checkpoint.name), checkpoint.name)
+
+
+def locked_evaluation(root):
     for summary in sorted(root.glob('*/summary.json')):
         folder = summary.parent
-        footprint = watch(folder/'footprint.json')
-        if not footprint.is_file():
+        plan = watch(folder.with_suffix('.json'))
+        combined = watch(root/'teacher-combined.json')
+        if folder.name == 'v3-teacher' and combined.is_file():
+            plan = combined
+        if not plan.is_file():
             continue
+        runs = {r['name']:r for r in json.loads(plan.read_text(encoding='utf8'))['runs']}
         records = json.loads(watch(summary).read_text(encoding='utf8'))['rows']
-        edges = json.loads(footprint.read_text(encoding='utf8'))['runs']
-        plan = watch(root/('teacher-combined.json' if folder.name == 'v3-teacher' else folder.name+'.json'))
-        runs = {r['name']: r for r in json.loads(plan.read_text(encoding='utf8'))['runs']} if plan.is_file() else {}
-        raw = folder.name == 'v3-raw'
-        if raw and criterion and records and all(r['base'] in edges for r in records):
-            counts = [len(edges[r['base']]['segments']) for r in records]
-            criterion['_note'] = f'총 {len(counts)}회 주행 중 {sum(n > 0 for n in counts)}회에서 도로를 벗어났습니다. 이탈 횟수는 총 {sum(counts)}회입니다.'
+        footprint = watch(folder/'footprint.json')
+        edges = json.loads(footprint.read_text(encoding='utf8'))['runs'] if footprint.is_file() else {}
+        batches = {}
         for record in records:
             name = record['name']
-            run = runs.get(name, {})
+            run = runs[name]
+            empty = '--no-traffic' in run['args']
+            criterion = find('REQ-ETS-EDGE' if empty else 'REQ-ETS-TRAFFIC')
+            policy = run['policy']
+            if policy == 'v3':
+                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('mppi_args','').split() else 'v3-raw'
+            raw = policy == 'v3-raw'
             directory = ROOT/run['dir'] if run.get('dir') else folder/name
-            item = add('빈 도로 주행 비교', name, '학습에서 제외한 경로', '', '학습 정책',
-                       files={'평가 기록':'docs/learning/README.md', '평가 계획':plan,
-                              '결과 집계':summary, '차체 경계':footprint, '주행 결과':directory/'metrics.json'})
-            item['_locked'] = record, edges.get(record['base']), folder.name, run.get('args', [])
-            connect(criterion, item, '도로 이탈 검사' if raw else '비교 실험', related=not raw)
+            files = {'평가 기록':'docs/learning/README.md', '실행 계획':plan,
+                     '결과 집계':summary, '주행 결과':directory/'metrics.json'}
+            if footprint.is_file():
+                files['차체 경계'] = footprint
+            item = add('빈 도로 주행 비교' if empty else '교통 주행 평가',
+                       root.name+'/'+name, '학습에서 제외한 경로', '', '학습 정책', files=files)
+            item['_locked'] = record, edges.get(record['base']), policy, run
+            connect(criterion, item, '주행 평가' if raw else '비교 실험', related=not raw)
+            if raw and criterion:
+                batches.setdefault((criterion['name'],run['model']), []).append(record)
+        for (key, model), rows_in_batch in batches.items():
+            req = find(key)
+            count = len(rows_in_batch)
+            if key == 'REQ-ETS-EDGE':
+                if not all(r['base'] in edges for r in rows_in_batch):
+                    continue
+                counts = [len(edges[r['base']]['segments']) for r in rows_in_batch]
+                description = f'{count}회 중 {sum(n > 0 for n in counts)}회 이탈, 총 {sum(counts)}건'
+            else:
+                finished = sum(r['end']=='arrived' for r in rows_in_batch)
+                description = (f'{count}회 중 {finished}회 완주 ({finished/count:.1%}), '
+                               f"충돌 {sum(r['collisions'] for r in rows_in_batch)}건, "
+                               f"신호 위반 {sum(r['reds'] for r in rows_in_batch)}건")
+            note = f'{model_name(model)}  {description}'
+            req['_note'] = '\n'.join(filter(None,[req.get('_note'),note]))
 
 
 def traceability():
@@ -431,13 +468,15 @@ def collect():
     results = read_results()
     requirements()
     parking()
-    locked_evaluation()
     plan = Path('apps/sim/viewer/traffic.json')
     if watch(plan).is_file():
         roads(plan)
     runs = watch('apps/learn/runs')
+    for folder in sorted(runs.glob('*-locked')):
+        locked_evaluation(watch(folder))
     for recipe in sorted(runs.glob('*/traffic-*.json')):
-        roads(recipe.relative_to(ROOT), campaign=True)
+        if not recipe.parent.name.endswith('-locked'):
+            roads(recipe.relative_to(ROOT), campaign=True)
     discover()
     engineering()
     traceability()
