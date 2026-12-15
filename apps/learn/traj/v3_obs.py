@@ -50,6 +50,16 @@ def neighbours(raw, history, frame, obs):
     order = [i for i, r in enumerate(rows) if r["kind"] in tracks.AGENT_KINDS and ids[i] is not None]
     order.sort(key=lambda i: (tracks._box_distance(rows[i]["x"], rows[i]["y"]),
                               math.hypot(rows[i]["x"], rows[i]["y"])))
+    # Preserve C7 slot order. Only break the box cutoff for a crowded driving corridor.
+    if len(order) > 32 and "corridor" in obs:
+        ref = obs["corridor"]
+        xy = np.array([(rows[i]["x"], rows[i]["y"]) for i in order])
+        at = ref[np.square(xy[:, None]-ref[None, :, :2]).sum(-1).argmin(1)]
+        dx, dy = (xy-at[:, :2]).T
+        c, s = at[:, 2:4].T
+        station = at[:, 4]+dx*c+dy*s
+        near = (station >= -15) & (station <= 200) & (abs(dy*c-dx*s) <= 6)
+        order = [order[i] for i in np.argsort(~near, kind="stable")]
     keys = [ids[i] for i in order[:32]]
     hist = obs["agents"]
     for j, old in history.items():
@@ -245,8 +255,8 @@ def observe(raw, previous=(), plan=None, *, road_input=True):
     bodies(raw["ego"], rig)
     obs["poses"][1:5, :2] = rig[:, :2]
     obs["poses"][1:5, 2] = np.arctan2(rig[:, 3], rig[:, 2])
-    ids = neighbours(raw, history, frame, obs)
-    roads(raw, obs)
     if road_input:
         obs["corridor"], obs["corridor_meta"] = corridor(raw)
+    ids = neighbours(raw, history, frame, obs)
+    roads(raw, obs)
     return obs, ids

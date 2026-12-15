@@ -23,6 +23,110 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_v3_proposal_current_offset(self):
+        from traj.v3 import K, Proposal
+        net = Proposal()
+        ref = torch.zeros(2, 10, 16)
+        ref[:, :, 0] = ref[:, :, 4] = torch.arange(10)
+        ref[:, :, 2] = 1.
+        ref[1, :, 1] = -2.2
+        at = torch.zeros(2, K, 8, 16)
+        at[..., 8], at[..., 9] = 4.5, -4.5
+        residual = torch.zeros(2, K, 8)
+        residual[0] = torch.linspace(-.3, .3, 8)
+        lateral, dense = net.lateral_profile(ref, at, residual)
+        u = (torch.arange(1, 9)/4).clamp_max(1.)
+        old = net.side[:, None]*4.5*u.square()*(3-2*u)+residual[0]
+        old_dense = torch.nn.functional.interpolate(torch.nn.functional.pad(old[None], (1, 0)),
+                                                    size=81, mode="linear", align_corners=True)
+        self.assertTrue(torch.equal(lateral[0], old))
+        self.assertTrue(torch.equal(dense[:1], old_dense))
+        self.assertAlmostEqual(float(dense[1, 1, 0]), 2.2, places=5)
+        self.assertTrue((dense[1, 1].diff() >= -1e-6).all())
+        self.assertAlmostEqual(float(dense[1, 1, -1]), 4.5)
+
+    def test_v3_sim_outlier_gradient(self):
+        from traj.v3_stage3_train import sim_wm_loss
+        target = torch.zeros(1, 1, 16, 2)
+        target[..., 0] = torch.arange(1, 17)
+        future = torch.zeros(1, 1, 3, 16, 6)
+        future[..., :2] = target[:, :, None]
+        future[:, :, 1, 8:, 1] = 9.
+        future[:, :, 2, :, 0] += 2.5
+        future.requires_grad_()
+        loss = sim_wm_loss(future, torch.zeros(1, 1, 3), target, torch.ones(1, 1, 16, dtype=torch.bool))
+        loss.backward()
+        self.assertTrue(future.grad.isfinite().all())
+        self.assertTrue((future.grad[:, :, 1, 8:, 1] > 0).all())
+        self.assertFalse(future.grad[:, :, 2].any())
+        self.assertFalse(future.grad[..., 4:].any())
+
+    def test_v3_dense_rear_approach(self):
+        from mppi.planner import warm_scenes
+        from traj.v3 import relevant
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["objects"] = [[80+i*4, 4, 0, 10, 4, 2, 0, 0, i] for i in range(29)]
+        scene["objects"] += [[-56, 0, 0, 17, 4, 2, 0, 0, 29],
+                             [20, 0, math.pi/2, 0, 4, 2, 0, 0, 30],
+                             [65, 0, 0, 2, 4, 2, 0, 0, 31]]
+        obs, keys = observe(scene)
+        o = {k: torch.from_numpy(v)[None].half() for k, v in obs.items()}
+        paths = torch.zeros(1, 2, 80, 6, dtype=torch.float16)
+        paths[0, 0, :, 0] = torch.arange(1, 81)
+        for p in (paths, paths[:, :, 4::5], None):
+            selected = {keys[i] for i in relevant(o, p)[0]}
+            self.assertTrue({"29", "30", "31"} <= selected)
+
+    def test_v3_parallel_lane_progress(self):
+        from mppi.planner import warm_scenes
+        from traj import v3_teacher as teacher
+        from traj.v3 import physics
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        world = teacher.observe(teacher.CoupledDecoder(), scene)
+        obs, _ = observe(scene)
+        ref = obs["corridor"]
+        world.st.left[:] = ref[:, 8] = 3.5
+        world.st.left_on[:] = ref[:, 11] = True
+        world.st.width[:] = ref[:, 5] = 3.5
+        ref[:, 15] = 10.
+        paths = torch.zeros(1, 3, 80, 6)
+        paths[..., 0] = torch.arange(1, 81)
+        paths[0, :, :, 1] = torch.tensor([[0.], [3.5], [8.]])
+        o = {k: torch.from_numpy(v)[None] for k, v in obs.items()}
+        for own, expected in ((True, [1., .60, 0.]), (False, [0., 1., 0.])):
+            world.st.own_on[:] = ref[:, 10] = own
+            progress = teacher.route_progress(world, paths[0, ..., 0].numpy(), paths[0, ..., 1].numpy())
+            np.testing.assert_allclose(progress/80, expected)
+            f = physics(o, paths, torch.zeros_like(paths[..., :2]))
+            torch.testing.assert_close(f[0, :, 9], torch.tensor(expected))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    @torch.inference_mode()
+    def test_v3_driver_dense_graph(self):
+        from pathlib import Path
+        from mppi.planner import warm_scenes
+        from traj.v3_driver import V3Driver
+        from traj.v3_obs import observe
+        checkpoint = Path(__file__).parent/"runs/v3-road-v3/r0/best.pt"
+        if not checkpoint.exists():
+            self.skipTest("requires local r0")
+        driver = V3Driver(checkpoint)
+        driver.capture()
+        scene = warm_scenes()[0]
+        empty, _ = observe(scene)
+        scene["objects"] = [[i*6-40, (i%3-1)*3.5, 0, 8, 4, 2, 0, 0, i] for i in range(32)]
+        obs, _ = observe(scene)
+        obs["corridor"][:, 1] -= 2.2
+        replay = driver.diagnostics(obs)
+        eager = driver.net({k: torch.from_numpy(v)[None].cuda() for k, v in obs.items()})
+        self.assertTrue(replay["active"].all())
+        for k in ("knots", "paths", "scores", "heads", "features", "traj", "future", "logits"):
+            self.assertTrue(replay[k].isfinite().all())
+            torch.testing.assert_close(replay[k], eager[k], atol=1e-4, rtol=0)
+        self.assertFalse(driver.diagnostics(empty)["active"].any())
+
     @torch.no_grad()
     def test_v3_shared_lattice_and_student_scores(self):
         from mppi.planner import warm_scenes

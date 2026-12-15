@@ -383,7 +383,7 @@ def main(argv=None):
     policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
     mp.add_argument("--v3-hybrid", action="store_true")
     mp.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
-    mp.add_argument("--collect-rig", choices=("solo", "single", "double"), help="write offline v3 supervision next to --log")
+    mp.add_argument("--collect-rig", choices=("solo", "single", "double", "traffic", "traffic-solo", "traffic-single", "traffic-double"), help="write offline v3 supervision next to --log")
     policy.add_argument("--learned", type=Path, help="integrated model with trajectory tracking")
     policy.add_argument("--v2", type=Path, help="candidate queries with plan-conditioned traffic response")
     mp.add_argument("--empty-road-filter", action="store_true",

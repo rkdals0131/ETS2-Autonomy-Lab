@@ -1,4 +1,4 @@
-"""CUDA-only empty-road driver. Teacher labels are computed after the student commits to a plan."""
+"""CUDA-only traffic driver. Teacher labels are computed after the student commits to a plan."""
 from collections import deque
 import time
 
@@ -8,7 +8,7 @@ import torch
 from mppi import planner as P, road
 from . import road_teacher, scorer, v3_teacher as teacher
 from .integrated import tracking_answer
-from .v3 import K, V3
+from .v3 import K, V3, load_stage12_r0
 from .v3_road_data import decision_metrics
 from .v3_obs import SHAPES, observe
 
@@ -29,7 +29,7 @@ def measured_edge(scene, w):
 class V3Driver:
     def __init__(self, checkpoint, hybrid=False, audit=False, expert=None):
         self.net = V3()
-        self.net.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
+        load_stage12_r0(self.net, torch.load(checkpoint, map_location="cpu", weights_only=True))
         self.net.half().cuda().eval()
         self.hybrid = hybrid
         self.audit = audit
@@ -70,11 +70,12 @@ class V3Driver:
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for _ in range(3):
-                self.net(tensors, hybrid=self.hybrid, empty=True)
+                self.net(tensors, hybrid=self.hybrid, empty=False)
         stream.synchronize()
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph, stream=stream):
-            result = self.net(tensors, hybrid=self.hybrid, empty=True)
+            result = self.net(tensors, hybrid=self.hybrid, empty=False)
+            self.result = result
             self.out = torch.cat((result["choice"].float(), result["scores"].flatten(),
                                   result["traj"][..., :4].flatten(), result["selected_controls"].flatten(),
                                   result["controls"].flatten()))
@@ -97,9 +98,13 @@ class V3Driver:
         return int(choice[0]), scores, traj.reshape(80, 4), applied.reshape(80, 2), controls.reshape(K, 80, 2)
 
     @torch.inference_mode()
+    def diagnostics(self, obs):
+        self.copy(obs)
+        self.graph.replay()
+        return {k: v.clone() for k, v in self.result.items()}
+
+    @torch.inference_mode()
     def solve(self, scene, preview=None):
-        if scene.get("objects"):
-            raise ValueError("Stage 1-2 driver requires an empty road")
         start = time.perf_counter()
         obs, _ = observe(scene, self.history, self.plan)
         choice, scores, traj, applied, commands = self.infer(obs)

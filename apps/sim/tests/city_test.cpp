@@ -1487,14 +1487,7 @@ void CityTrajFollowStandAndStart() {
     }
 }
 
-// The planner's lane change while a trajectory drives (CityEgoChangesLane's road): the teacher's own run replayed
-// as the trajectory. The lane in use is the target lane from the change's start to its end, as for the teacher,
-// although the truck starts 3.75 m off it; it is never taken back.
-void CityTrajKeepsTheTargetLane() {
-#ifndef ETS2_PYTHON
-    std::printf("no Python: skipped\n");
-#else
-    const auto dir=folder("traj_change");
+city::CityConfig trajectory_road(const std::filesystem::path& dir,const json& events) {
     auto doc=json::parse(crossing(true,false));
     auto& lanes=doc["lanes"];
     auto left=lane("r:a:f:1","road","a1",0,true,line(-300,3.75,-10,3.75),{},{});
@@ -1502,24 +1495,31 @@ void CityTrajKeepsTheTargetLane() {
     left["right"]="r:a:f:0";
     lanes.push_back(left);
     write(dir/"graph.json",doc.dump());
-    const json events=json::array({{{"type","route_lane_mismatch"},{"s",250.0},{"lanes_ok",{0}},{"lane",1}}});
     write(dir/"lane.json",lane_file({{-300,0},{300,0}},3.75,events));
     write(dir/"lane.left.json",lane_file({{-300,3.75},{300,3.75}},3.75,json::array(),2));
-    const auto config=[&](const std::string& out) {
-        city::CityConfig cfg;
-        cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
-        cfg.start_x=-250;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=40;cfg.set_speed_kmh=50;
-        cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=25;cfg.out_dir=(dir/out).string();
-        return cfg;
-    };
+    city::CityConfig cfg;
+    cfg.graph_file=(dir/"graph.json").string();cfg.static_lane_file=(dir/"lane.json").string();
+    cfg.start_x=-250;cfg.start_y=0;cfg.start_heading_deg=0;cfg.start_speed_kmh=40;cfg.set_speed_kmh=50;
+    cfg.traffic=false;cfg.route_goal=false;cfg.samples=false;cfg.episode_s=25;cfg.out_dir=(dir/"teacher").string();
+    return cfg;
+}
+
+// A planner-initiated change keeps its target even while the truck is on the starting side.
+void CityTrajKeepsTheTargetLane() {
+#ifndef ETS2_PYTHON
+    std::printf("no Python: skipped\n");
+#else
+    const auto dir=folder("traj_change");
+    const json events=json::array({{{"type","route_lane_mismatch"},{"s",250.0},{"lanes_ok",{0}},{"lane",1}}});
+    auto cfg=trajectory_road(dir,events);
     {
-        city::CitySim teacher(config("teacher"));
+        city::CitySim teacher(cfg);
         teacher.reset();
         while(teacher.step()) {}
         teacher.finish();
         CHECK(teacher.metrics().lateral.changes_done==1);
     }
-    auto cfg=config("replay");
+    cfg.out_dir=(dir/"replay").string();
     cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote(ETS2_REPO "/apps/sim/python/traj_policy.py")
                     +" replay --teacher "+city::LineProcess::quote((dir/"teacher").string());
     city::CitySim sim(cfg);
@@ -1545,10 +1545,77 @@ void CityTrajKeepsTheTargetLane() {
 }
 
 
+void CityTrajDeclinesRuleLaneChange() {
+#ifndef ETS2_PYTHON
+    std::printf("no Python: skipped\n");
+#else
+    const auto dir=folder("traj_decline");
+    const json events=json::array({{{"type","route_lane_mismatch"},{"s",250.0},{"lanes_ok",{0}},{"lane",1}}});
+    auto cfg=trajectory_road(dir,events);
+    {
+        std::ofstream tape(dir/"episode.jsonl");
+        const double v=cfg.start_speed_kmh/3.6;
+        for(int i=0;i<=165;++i) {
+            const double t=.2*i;
+            tape<<json{{"t",t},{"ego",{cfg.start_x+v*t,0.,0.,v}}}.dump()<<"\n";
+        }
+    }
+    cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote(ETS2_REPO "/apps/sim/python/traj_policy.py")
+                    +" replay --teacher "+city::LineProcess::quote(dir.string());
+    city::CitySim sim(cfg);
+    sim.reset();
+    while(sim.step()) {}
+    sim.finish();
+    const auto& m=sim.metrics();
+    const auto& l=m.lateral;
+    CHECK(m.end_reason=="timeout" && m.collisions==0);
+    CHECK(l.changes_started>=1 && l.changes_started<=5);
+    CHECK(l.policy_refinds>=1 && l.policy_refinds<=5);
+    CHECK(l.changes_started==l.changes_done+l.changes_interrupted);
+    CHECK(!sim.lateral_now().changing && sim.lateral_now().lane_side==0 && std::abs(sim.ego().y)<.3);
+    std::printf("declined change: %d starts, %d refinds, %d done, %d interrupted\n",
+                int(l.changes_started),int(l.policy_refinds),int(l.changes_done),int(l.changes_interrupted));
+#endif
+}
+
+void CityTrajAdoptsParallelLane() {
+#ifndef ETS2_PYTHON
+    std::printf("no Python: skipped\n");
+#else
+    const auto dir=folder("traj_pass");
+    auto cfg=trajectory_road(dir,json::array());
+    cfg.traj_lever=false;cfg.traj_yaw=true;cfg.episode_s=14;
+    cfg.injections.push_back(city::parse_injection("lane=r:a:f:0;s=105;at=0;speed=18;initial=18"));
+    // Replay a five-second lane change and stay left until well past the slower car.
+    {
+        std::ofstream tape(dir/"episode.jsonl");
+        const double v=cfg.start_speed_kmh/3.6;
+        for(int i=0;i<=110;++i) {
+            const double t=.2*i,u=std::min(1.,t/5),y=3.75*u*u*(3-2*u);
+            const double h=std::atan2(3.75*6*u*(1-u)/5,v);
+            tape<<json{{"t",t},{"ego",{-250+v*t,y,h,v}}}.dump()<<"\n";
+        }
+    }
+    cfg.traj_policy=city::LineProcess::quote(ETS2_PYTHON)+" -E "+city::LineProcess::quote(ETS2_REPO "/apps/sim/python/traj_policy.py")
+                    +" replay --teacher "+city::LineProcess::quote(dir.string());
+    city::CitySim sim(cfg);
+    sim.reset();
+    while(sim.step()) CHECK(sim.lateral_now().lever==0);
+    sim.finish();
+    const auto& m=sim.metrics();
+    CHECK(m.lateral.changes_started==0 && m.lateral.policy_refinds>=1);
+    CHECK(sim.lateral_now().lane_side==-1 && std::abs(sim.ego().y-3.75)<.3);
+    CHECK(m.end_reason=="timeout" && sim.ego().x>-125);
+    CHECK(m.acc_emergencies==0 && m.collisions==0);
+#endif
+}
+
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
-        {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityDirectControl",CityDirectControl},
+        {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
+        {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
+        {"CityDirectControl",CityDirectControl},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},

@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .v3 import V3, take
+from .v3 import V3, take, load_stage12_r0
 from .v3_obs import SHAPES, observe
 from .v3_teacher import CoupledDecoder, evaluate, observe as teacher_observe
 from .v3_road_data import CACHE, ROOT, decision_metrics, safety_legal, summarize_decisions
@@ -36,7 +36,7 @@ def dataset(folders):
                 a = torch.from_numpy(f[key])
                 if key not in tensors:
                     shape = list(a.shape[1:])
-                    if extra and key in ("labels", "paths", "request", "present", "features"):
+                    if extra and key in ("labels", "paths", "request", "present", "features", "short"):
                         shape[0] = 40
                     tensors[key] = torch.zeros(n, *shape, dtype=a.dtype)
                 dest = tensors[key][start:start+size]
@@ -52,12 +52,17 @@ def encode_target(path, request):
                       path[..., 3:4], request[..., None]), -1)
 
 
-def rank_margin(scores, y, use):
+def ranking_pairs(y, use):
     safe = safety_legal(y)
     pairs = (use & safe)[:, :, None] & (use & ~safe)[:, None, :]
     preferred = y[:, :, None, 8] > y[:, None, :, 8]
     critical = y[..., :4].amin(-1) < .5
     pairs = pairs & (preferred | critical[:, None, :])
+    return pairs
+
+
+def rank_margin(scores, y, use):
+    pairs = ranking_pairs(y, use)
     margin = (.15+scores[:, None, :]-scores[:, :, None]).relu()
     return 2.*(pairs*margin).sum()/pairs.sum().clamp_min(1)
 
@@ -69,6 +74,11 @@ def objectives(model, x):
         # Articulation does not influence the drive axle. L_prop only supervises the latter.
         _, paths, controls, _ = model.proposal(o, enc, articulated=False)
         heads, scores = model.scorer(x["paths"], x["request"], enc, x["features"])
+    anchor, winner = proposal_loss(x, paths, controls)
+    return road_losses(x, heads, scores, anchor, winner)
+
+
+def proposal_loss(x, paths, controls):
     pred = encode_target(paths[..., 4::5, :], controls[..., 4::5, 1])
     pred = torch.cat((pred, take(pred, x["winner_mode"])[:, None]), 1)
     target = encode_target(x["target"], x["target"][..., 4])
@@ -76,6 +86,10 @@ def objectives(model, x):
     valid = x["target_mask"]
     anchor = (err[:, :-1]*valid[:, :-1]).sum()/valid[:, :-1].sum().clamp_min(1)
     winner = (err[:, -1]*valid[:, -1]).sum()/valid[:, -1].sum().clamp_min(1)
+    return anchor, winner
+
+
+def road_losses(x, heads, scores, anchor, winner):
     # Every recorded candidate participates, including zero-score paths. Only -1 slots are missing.
     use, y = x["present"], x["labels"]
     safety = F.binary_cross_entropy(heads[..., :4], y[..., :4], reduction="none")
@@ -139,7 +153,7 @@ def init(round_id, parent=None):
     net = V3()
     if round_id:
         state = torch.load(ROOT/f"r{round_id-1 if parent is None else parent}"/"best.pt", map_location="cpu", weights_only=True)
-        net.load_state_dict(state["model"])
+        load_stage12_r0(net, state)
     else:
         net.load_p0(torch.load(OUT/"fit/best.pt", map_location="cpu", weights_only=True))
     return net.cuda()

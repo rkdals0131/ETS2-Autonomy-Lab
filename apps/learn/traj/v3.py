@@ -4,8 +4,8 @@ from torch import nn
 import torch.nn.functional as F
 
 from bev.agent_net import RelAttn, CrossAttnLayer, rel_edges, nearest
-from .v3_obs import CONFLICT
 from .v3_teacher import total_score
+from . import scorer
 from mppi import planner as P
 
 D, K, N, M, T = 128, 16, 12, 3, 16
@@ -160,20 +160,62 @@ class Forecast(nn.Module):
         return self.world(o, self.encoder(o), ids, paths, present)[:2]
 
 
-def relevant(o):
-    x = o["agents"][:, :, -1]
-    pos = x[..., :2]
-    vel = x[..., 7:9]
-    relative = vel - F.pad(o["ego_hist"][:, -1:, 3:4], (0, 1))
-    t = (-(pos*relative).sum(-1)/relative.square().sum(-1).clamp_min(.01)).clamp(0, 8)
-    closest = (pos+t[..., None]*relative).norm(dim=-1)
-    # Rank by current range, time to close, and predicted conflict-zone entry.
-    diff = o["signals"][:, None, :, :2]-pos[:, :, None]
-    entry = ((diff*vel[:, :, None]).sum(-1)/vel.square().sum(-1, keepdim=True).clamp_min(.01)).clamp(0, 8)
-    miss = (diff-entry[..., None]*vel[:, :, None]).norm(dim=-1)
-    crossing = (miss+entry*3).masked_fill(o["signal_type"][:, None] != CONFLICT, torch.inf).amin(-1)
-    priority = torch.minimum(pos.norm(dim=-1), torch.minimum(closest+3*t, crossing))
-    return nearest(priority.masked_fill(~x[..., 6].bool(), torch.inf), N)[1]
+@torch.no_grad()
+@torch.autocast("cuda", enabled=False)
+def relevant(o, paths=None):
+    """Rank actors by simultaneous proximity to any candidate, including lead clearance."""
+    x = o["agents"][:, :, -1].float()
+    pos, direction = x[..., :2], x[..., 2:4]
+    v0 = x[..., 4:5].clamp_min(0)
+    a0 = x[..., 5:6].clamp(-4, 3)
+    active = x[..., 6].bool()
+    v_e = o["ego_hist"][:, -1, 3].float().clamp_min(0)
+    t = torch.arange(1, 9, device=pos.device, dtype=torch.float32)
+    cap = v0.clamp_min(14.)
+    ts = (v0 / (-a0).clamp_min(1e-3)).clamp(0, 8)
+    tc = ((cap-v0) / a0.clamp_min(1e-3)).clamp(0, 8)
+    travel = v0*t + .5*a0*t*t
+    brake = torch.where(t < ts, travel, .5*v0*ts)
+    accel = torch.where(t < tc, travel, v0*tc + .5*a0*tc*tc + cap*(t-tc))
+    dist = torch.where(a0 < -1e-4, brake, torch.where((a0 > 1e-4) & (v0 < cap), accel, v0*t))
+    straight = pos[:, :, None] + direction[:, :, None]*dist[..., None]
+
+    ref = o["corridor"].float() if "corridor" in o else None
+    if paths is not None:
+        step = 10 if paths.size(2) == 80 else 2
+        ego_xy = paths[:, :, step-1::step, :2].float()
+    else:
+        cruise = v_e[:, None]*t
+        s = torch.stack((torch.zeros_like(cruise), (cruise-t*t).clamp_min(0),
+                         cruise, cruise+.6*t*t), 1)
+        ego_xy = (take(ref[..., :2], station(ref, s).round().long()) if ref is not None
+                  else torch.stack((s, torch.zeros_like(s)), -1))
+
+    def closest(xy):
+        return (xy[:, :, None]-ego_xy[:, None]).norm(dim=-1).amin((-1, -2))
+
+    distance = closest(straight)
+    if ref is not None:
+        s_ag, d_ag = project(ref, pos)
+        tangent = take(ref[..., 2:4], station(ref, s_ag).round().long())
+        dot = (tangent*direction).sum(-1)
+        sign = torch.where(dot >= 0, 1., -1.)
+        on_corr = (d_ag.abs() <= 14.) & (dot.abs() > .5)
+        s_fut = s_ag[..., None] + sign[..., None]*dist
+        at = take(ref[..., :4], station(ref, s_fut).round().long())
+        normal = torch.stack((-at[..., 3], at[..., 2]), -1)
+        curved = at[..., :2] + d_ag[..., None, None]*normal
+        distance = torch.where(on_corr, torch.minimum(distance, closest(curved)), distance)
+    else:
+        s_ag, d_ag = pos.unbind(-1)
+
+    margin = o["agent_attr"][..., 0].float()*.5 + 3.
+    score = torch.minimum(pos.norm(dim=-1)-margin, distance-margin)
+    need = scorer.GAP_M + scorer.GAP_S*v_e[:, None] + margin + 5.
+    width = scorer.EGO_WIDTH_M/2 + o["agent_attr"][..., 1].float()/2 + 1.
+    lead = (s_ag > 0) & (s_ag < need) & (d_ag.abs() < width)
+    score = torch.where(lead, torch.minimum(score, s_ag-need), score)
+    return nearest(score.masked_fill(~active, torch.inf), N)[1]
 
 
 def project(corridor, xy):
@@ -229,6 +271,21 @@ class Proposal(nn.Module):
         self.register_buffer("side", torch.tensor([0., 1., -1.]*5+[0.]))
         self.register_buffer("accel", torch.tensor([-3., -1., 0., .5, 1.2]).repeat_interleave(3))
 
+    def lateral_profile(self, ref, at, residual):
+        b = len(ref)
+        u = (torch.arange(1, 9, device=ref.device)/4).clamp_max(1.)
+        left, right = at[..., 8], at[..., 9]
+        side = self.side[None, :, None]
+        lane = torch.where(side > 0, left, right)
+        _, d0 = project(ref, ref.new_zeros(b, 1, 2))
+        d0 = d0[:, :, None]
+        target = torch.where(side == 0, 0., torch.where(lane != 0, lane, side*.6))
+        # Keep the original operation order at zero offset, including FP32 rounding.
+        lateral = d0 + (target-d0)*u.square()*(3-2*u) + residual
+        dense = F.interpolate(torch.cat((d0.expand(-1, K, -1), lateral), -1),
+                              size=81, mode="linear", align_corners=True)
+        return lateral, dense
+
     def forward(self, o, enc, articulated=True):
         scene, mask = enc
         b = len(scene)
@@ -245,7 +302,6 @@ class Proposal(nn.Module):
         gap = (o["corridor_meta"][:, 1:2]-cfg.accel_lag_s*v-cfg.stop_margin_m).clamp_min(.1)
         brake = torch.where(o["corridor_meta"][:, 1:2] < 1e4, -v.square()/(2*gap), -v/4)
         accel = torch.cat((self.accel.expand(b, -1), brake), 1)
-        u = (torch.arange(1, 9, device=v.device)/4).clamp_max(1.)
         request = (accel[..., None]+residual[..., 1]).clamp(cfg.accel_min, cfg.accel_max)
         # The hold anchor may brake or stand still, never request positive acceleration.
         request = torch.cat((request[:, :-1], request[:, -1:].clamp_max(0)), 1)
@@ -256,13 +312,8 @@ class Proposal(nn.Module):
         speed = rollout(o, controls.view(b, K, 80, 2), False)[0][..., 3].flatten(0, 1)
         s = speed.cumsum(1)*cfg.dt
         at = take(ref, station(ref, s.view(b, K, 80)[..., 9::10]).round().long())
-        left, right = at[..., 8], at[..., 9]
-        side = self.side[None, :, None]
-        lane = torch.where(side > 0, left, right)
-        lateral = torch.where(side == 0, 0., torch.where(lane != 0, lane, side*.6))
-        lateral = lateral*u.square()*(3-2*u) + residual[..., 0]
+        lateral, dense = self.lateral_profile(ref, at, residual[..., 0])
         knots = torch.stack((lateral, request), -1)
-        dense = F.interpolate(F.pad(lateral, (1, 0)), size=81, mode="linear", align_corners=True)
         ref_xy = ref[..., :2]
         x = y = yaw = torch.zeros_like(accel)
         delta = state[:, 6:7].expand(-1, K)
@@ -314,11 +365,12 @@ def footprints(paths, rig):
     return centers, yaw
 
 
-def interactions(o, ids, centers, yaw, world):
+@torch.no_grad()
+def interactions(o, ids, centers, yaw, world, paths):
     """Separating axes of both boxes. Reduce only after testing every body at every time."""
     future, logits, active = world
     other = future[:, :-1]
-    prob = logits.softmax(-1)
+    prob = logits[:, :-1].softmax(-1)
     rig = o["rig_bodies"]
     half = take(o["agent_attr"][..., :2], ids)[:, None, :, None, None, None]/2
     delta = other[..., None, :2] - centers[:, :, None, None]
@@ -337,16 +389,26 @@ def interactions(o, ids, centers, yaw, world):
                         torch.maximum(bx-l-c*length-s*width, by-w-s*length-c*width))
     sep = sep.masked_fill(~rig[:, None, None, None, None, :, 9].bool(), 200.).amin(-1)
     sep = sep.masked_fill(~active[:, None, :, None, None], 200.)
-    sigma = other[..., 4:6].exp().mean(-1).clamp_min(.05)
-    risk = (-sep/sigma).sigmoid().amax(-1).masked_fill(~active[:, None, :, None], 0.)
-    expected = (risk*prob[:, :-1]).sum(-1).amax(-1)
-    worst = risk.amax((-1, -2))
+    # Evaluate whole trajectories per mode. A broad positional sigma alone is not contact.
+    keep = (prob >= .05) | (prob == prob.amax(-1, keepdim=True))
+    hit = sep.amin(-1) <= 0
+    h = paths[:, :, None, None, :, 2]
+    x, y = local(other[..., :2]-paths[:, :, None, None, :, :2], h).unbind(-1)
+    c, s = (heading-h).cos().abs(), (heading-h).sin().abs()
+    l, w = l.squeeze(-1), w.squeeze(-1)
+    gap = x-c*l-s*w-scorer.EGO_FRONT_M
+    ahead = (x > 0) & (y.abs() < scorer.EGO_WIDTH_M/2+s*l+c*w) & active[:, None, :, None, None]
+    need = scorer.GAP_M + scorer.GAP_S*paths[:, :, None, None, :, 3]
+    ratio = torch.where(ahead, gap/need, 1.).amin(-1).clamp(0, 1)
+    penalty = torch.where(hit, 1., .8*(1-ratio))
+    no_col = 1-(penalty*prob).sum(-1).amax(-1)
+    expected = (hit*prob).sum(-1).amax(-1)
+    worst = (hit & keep).any((-1, -2)).float()
+    sep = sep.masked_fill(~keep[..., None], 200.)
     times = torch.arange(1, T+1, device=sep.device)*.5
     ttc = torch.where(sep <= 0, times, 8.).amin((-1, -2, -3))
-    speeds = (future[..., 2:4].norm(dim=-1)*prob[..., None]).sum(-2)
-    lost = speeds[:, -1:]-speeds[:, :-1]
-    induced = torch.diff(lost, dim=-1, prepend=torch.zeros_like(lost[..., :1])).amax((-1, -2)).relu()*2
-    return expected, worst, sep.amin((-1, -2, -3)), ttc, induced
+    headway = ratio.masked_fill(~keep, 1.).amin((-1, -2))
+    return expected, worst, sep.amin((-1, -2, -3)), ttc, torch.zeros_like(ttc), headway, no_col
 
 
 def signal_features(o, progress, speed, end=None):
@@ -380,9 +442,16 @@ def road_features(o, paths, corners):
     at = take(ref, idx.round().long())
     branch = ((at[..., 8:10]-d[..., None]).abs()
               .masked_fill((at[..., 8:10] == 0) | (at[..., 11:13] == 0), torch.inf).amin(-1))
-    error = torch.where(at[..., 10].bool(), d.abs(), torch.where(branch.isfinite(), branch, 0.))
+    own_on = at[..., 10].bool()
+    has_branch = ((at[..., 8:10] != 0) & (at[..., 11:13] != 0)).any(-1)
+    half = at[..., 5]*.5
+    in_own = own_on & (d.abs() <= half)
+    in_branch = branch <= half
+    no_route = ~own_on & ~has_branch
+    credit = torch.where(in_own | no_route, 1.,
+                         torch.where(in_branch, torch.where(own_on, .60, 1.), 0.))
     ds = torch.diff(progress, dim=-1, prepend=torch.zeros_like(progress[..., :1]))
-    earned = ds.masked_fill(error > at[..., 5]*.5, 0.).sum(-1)
+    earned = (credit * ds).sum(-1)
     target = interpolate(ref[..., 15], idx).sum(-1)*CFG.dt
     route = (earned/target.clamp_min(10.)).clamp(0., 1.)
     return edge, over, stop, excess, route, tail
@@ -398,9 +467,9 @@ def physics(o, paths, controls, ids=None, world=None):
     centers, yaw = footprints(short, rig)
     if world is None:
         zero = torch.zeros_like(paths[..., 0, 0])
-        traffic = zero, zero, zero+200., zero+8., zero
+        traffic = zero, zero, zero+200., zero+8., zero, zero+1., zero+1.
     else:
-        traffic = interactions(o, ids, centers, yaw, world)
+        traffic = interactions(o, ids, centers, yaw, world, short)
     initial = rig[:, None, None].expand(-1, paths.size(1), -1, -1, -1)
     centers = torch.cat((initial[..., :2], centers), 2)
     c = torch.cat((initial[..., 2], yaw.cos()), 2)
@@ -423,9 +492,9 @@ def physics(o, paths, controls, ids=None, world=None):
     valid = o["prev_valid"][:, None, :4]
     err = (short[:, :, :4, :2]-o["prev_plan"][:, None, :4, :2]).norm(dim=-1)
     continuity = (valid*err).sum(-1)/valid.sum(-1).clamp_min(1)
-    return torch.stack((*traffic, edge, over, stop, excess, progress,
+    return torch.stack((*traffic[:5], edge, over, stop, excess, progress,
                         acc.square().mean(-1), lat.abs().amax(-1), jerk.square().mean(-1),
-                        steer.abs().amax(-1), continuity, tail), -1)
+                        steer.abs().amax(-1), continuity, tail, *traffic[5:]), -1)
 
 
 class Scorer(nn.Module):
@@ -433,8 +502,8 @@ class Scorer(nn.Module):
         super().__init__()
         self.query = embed(T*5)
         self.cross = CrossAttnLayer(D)
-        self.phys_head = nn.Sequential(nn.Linear(23, D), nn.GELU(), nn.Linear(D, 9))
-        self.scene_head = nn.Sequential(nn.Linear(D+23, D), nn.GELU(), nn.Linear(D, 9))
+        self.phys_head = nn.Sequential(nn.Linear(25, D), nn.GELU(), nn.Linear(D, 9))
+        self.scene_head = nn.Sequential(nn.Linear(D+25, D), nn.GELU(), nn.Linear(D, 9))
 
     def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=0.):
         x, y, yaw, speed = paths[..., 4::5, :4].unbind(-1)
@@ -448,9 +517,16 @@ class Scorer(nn.Module):
         speed_cap = (-.2*excess).exp()
         basis = torch.stack((drivable, tail.float(), outside.float(), signal, speed_cap,
                              features[..., 9], (-.5*features[..., 14]).exp()), -1)
-        phys_in = torch.cat((features.asinh(), basis), -1).to(h.dtype)
+        # Keep the original 23 columns in order. Legacy road caches contain no actors.
+        extra = features[..., 16:] if features.size(-1) > 16 else torch.ones_like(features[..., :2])
+        base = torch.cat((features[..., :4], torch.zeros_like(features[..., 4:5]), features[..., 5:16]), -1)
+        phys_in = torch.cat((base.asinh(), basis, extra), -1).to(h.dtype)
         logits = self.phys_head(phys_in) + self.scene_head(torch.cat((h, phys_in), -1))
         y = logits.float().sigmoid()
+        # No counterfactual labels in Stage 3. Preserve the empty-road reference.
+        traffic = enc[1][:, 5:37].any(-1, keepdim=True)
+        court = torch.where(traffic, 1., y[..., 6])
+        y = torch.cat((y[..., :6], court[..., None], y[..., 7:]), -1)
         safety = y[..., :4]
         if hybrid:
             bound = torch.stack((torch.ones_like(edge), drivable, signal, speed_cap), -1)
@@ -460,6 +536,15 @@ class Scorer(nn.Module):
         a, b, c, d = safety.unbind(-1)
         quality = total_score(torch.ones_like(safety), y[..., 4:8], y[..., 8], value_weight)
         return y, (a*b*c*d)*quality
+
+
+def load_stage12_r0(net, checkpoint):
+    state = checkpoint["model"].copy()
+    for head in ("phys_head", "scene_head"):
+        key = f"scorer.{head}.0.weight"
+        if state[key].size(1) == getattr(net.scorer, head)[0].in_features-2:
+            state[key] = F.pad(state[key], (0, 2))
+    net.load_state_dict(state)
 
 
 class V3(Forecast):
@@ -477,7 +562,7 @@ class V3(Forecast):
         knots, paths, controls, angle = self.proposal(o, enc)
         ids = world = None
         if not empty:
-            ids = relevant(o)
+            ids = relevant(o, paths)
             # Append a masked query to measure induced braking against unconditional traffic.
             candidates = paths[:, :, 4::5, :4]
             queries = torch.cat((candidates, candidates[:, :1]), 1)

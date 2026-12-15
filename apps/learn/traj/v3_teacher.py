@@ -88,9 +88,16 @@ def lattice(decoder, scene, world, mppi, rng):
         if adjacent.any():
             targets.append(np.where(adjacent, lane, 0.))
     targets = np.stack(targets)
-    # Smoothly enter a parallel lane over about four seconds.
-    u = np.clip(pf.s / max(4 * v, 20.), 0., 1.)
-    targets[within_lane:] *= u**2 * (3 - 2*u)
+    # Replanning partway through a lane change must preserve its lateral progress.
+    if len(targets) > within_lane:
+        _, off0, *_ = road_teacher.project(pf, np.zeros((1, 2)))
+        d0 = float(off0[0])
+        origin = np.searchsorted(pf.s, 0.)
+        for target in targets[within_lane:]:
+            rem = max(abs(float(target[origin])-d0), 1.)
+            ramp = max(3.5*v*min(rem/4.5, 1.), 15.)
+            u = np.clip(pf.s/ramp, 0., 1.)
+            target[:] = d0 + (target-d0)*(u**2 * (3-2*u))
     args = cfg, decoder.road.m, pf, v, a, ego["steer"]
     limit = min(world.line, world.end - scorer.EGO_FRONT_M)
     line = limit + scorer.EGO_FRONT_M - cfg.stop_margin_m
@@ -112,7 +119,35 @@ def lattice(decoder, scene, world, mppi, rng):
     ctrl = mppi["controls"]
     delta = np.asarray(ctrl["steer"][:cfg.horizon]) * P.WHEEL_PER_APPLIED
     expert = np.column_stack((np.diff(delta, prepend=ego["steer"]) / cfg.dt, ctrl["accel"]))
-    return np.concatenate((expert[None], nominal, grid, random))
+    pool = [expert[None], nominal, grid, random]
+    centers, heading, half, _, speed = world.traffic
+    if len(centers):
+        station, d, c, s = road_teacher.project(pf, centers[:, 0])
+        along = c*np.cos(heading[:, 0]) + s*np.sin(heading[:, 0])
+        rear = station - half[:, 0] - speed*along*GRID.times[0]
+        lead = ((along > 0) & (rear > scorer.EGO_FRONT_M)
+                & (abs(d) < scorer.EGO_WIDTH_M/2 + half[:, 1]))
+        if lead.any():
+            j = np.where(lead, rear, np.inf).argmin()
+            # IDM with the same acceleration lag and standstill clearance as the plant.
+            gap, u, acc, distance = rear[j]-scorer.EGO_FRONT_M, v, a, 0.
+            req = np.empty_like(t)
+            for k in range(len(t)):
+                closing = u-speed[j]
+                desired = cfg.lead_gap_m + max(0., u*(scorer.GAP_S + closing /
+                    (2*np.sqrt(P.IDM_ACCEL*cfg.stop_decel))))
+                cap = max(.5, np.interp(distance, pf.s, world.cap))
+                follow = P.IDM_ACCEL*(1-(u/cap)**4-(desired/max(gap, .1))**2)
+                req[k] = max(cfg.accel_min, min(nominal[0, k, 1], follow))
+                acc += (req[k]-acc)*cfg.dt/cfg.accel_lag_s
+                u = max(0., u + acc*cfg.dt)
+                distance += u*cfg.dt
+                gap += (speed[j]-u)*cfg.dt
+            pool.append(P.tracker_seed(*args, targets[:1], None, None, requests=req[None]))
+            if speed[j] < cfg.lead_stopped_mps:
+                stop = min(line, rear[j]-cfg.lead_gap_m)
+                pool.append(P.tracker_seed(*args, targets[:1], np.array([stop]), world.cap, decoder.road.native))
+    return np.concatenate(pool)
 
 
 def body_scores(scene, world, paths):
@@ -159,18 +194,20 @@ def body_scores(scene, world, paths):
 
 
 def route_progress(world, progress, offset):
-    """Credit distance on the followed lane, switching to a continuing branch where it leaves navigation."""
+    """Discount parallel lanes only while the current lane remains on route."""
     st, pf = world.st, world.pf
     i = np.rint((progress - pf.s[0])/road.STATION_M).astype(int).clip(0, len(pf.s)-1)
-    # In Step 0 the simulator moves the reference line to the target as soon as a merge starts.
-    # A parallel lane can also be marked on-route, even when it undoes that merge.
     left = st.left_on[i] & np.isfinite(st.left[i])
     right = st.right_on[i] & np.isfinite(st.right[i])
     branch = np.minimum(np.where(left, np.abs(offset - st.left[i]), np.inf),
                         np.where(right, np.abs(offset - st.right[i]), np.inf))
-    error = np.where(st.own_on[i], np.abs(offset), np.where(left | right, branch, 0.))
+    half = st.width[i]/2
+    in_own = st.own_on[i] & (np.abs(offset) <= half)
+    in_branch = branch <= half
+    no_route = ~st.own_on[i] & ~(left | right)
+    credit = np.where(in_own | no_route, 1., np.where(in_branch, np.where(st.own_on[i], .60, 1.), 0.))
     ds = np.diff(progress, axis=1, prepend=0.)
-    return np.where(error <= st.width[i]/2, ds, 0.).sum(1)
+    return (credit * ds).sum(1)
 
 
 def evaluate(decoder, scene, world, controls, previous=None, induced=None, emergency=False):

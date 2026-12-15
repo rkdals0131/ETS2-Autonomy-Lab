@@ -6,7 +6,7 @@ import time
 import numpy as np
 import torch
 
-from .v3 import physics
+from .v3 import physics, rollout
 from .v3_obs import SHAPES
 
 CACHE = Path("runs/v3-road-v2")
@@ -38,6 +38,10 @@ def summarize_decisions(rows):
 def pack(src):
     with np.load(src) as f:
         data = dict(f)
+    return pack_arrays(data)
+
+
+def pack_arrays(data):
     obs = {k: data[k] for k in SHAPES}
     start = data["offsets"][:-1, None]
     targets = np.column_stack((data["anchor_best"], data["winner"]))
@@ -61,7 +65,7 @@ def pack(src):
 
 class FeatureCache:
     """Static offline physics only. Reuse the same function as the live scorer."""
-    def __init__(self, count, batch=8):
+    def __init__(self, count, batch=8, traffic=False):
         self.batch = batch
         self.o = {k: torch.zeros(self.batch, *shape, device="cuda") for k, shape in SHAPES.items()}
         self.p = torch.zeros(self.batch, count, 80, 4, device="cuda")
@@ -74,10 +78,15 @@ class FeatureCache:
         stream.synchronize()
         self.graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self.graph, stream=stream):
-            self.features = physics(self.o, self.p, self.u)
+            if traffic:
+                full = torch.cat((self.p, rollout(self.o, self.u)[0][..., 4:]), -1)
+                self.short = full[:, :, 4::5].contiguous()
+                self.features = physics(self.o, full, self.u)
+            else:
+                self.features = physics(self.o, self.p, self.u)
 
     def __call__(self, data, paths, controls):
-        out = []
+        out, short = [], []
         for i in range(0, len(paths), self.batch):
             rows = slice(i, i+self.batch)
             n = len(paths[rows])
@@ -87,6 +96,10 @@ class FeatureCache:
             self.u[:n].copy_(torch.from_numpy(controls[rows]), non_blocking=True)
             self.graph.replay()
             out.append(self.features[:n].clone())
+            if hasattr(self, "short"):
+                short.append(self.short[:n].clone())
+        if short:
+            data["short"] = torch.cat(short).cpu().numpy()
         return torch.cat(out).cpu().numpy()
 
 

@@ -52,10 +52,33 @@ def diversity(safety, score):
     return group, ids
 
 
+def measured_future(scene, ids, future):
+    """Join by object ID in the observation frame, leaving unobserved tail slots invalid."""
+    frame = v3_obs.Frame(*scene["pose"])
+    slots = {key: i for i, key in enumerate(ids[:31])}
+    truth = np.zeros((31, 16, 2), np.float32)
+    valid = np.zeros((31, 16), np.float32)
+    condition = np.zeros((16, 4), np.float32)
+    for later in future:
+        step = (later["t"]-scene["t"])*2
+        j = round(step)-1
+        if not 0 <= j < 16 or abs(step-j-1) > .01:
+            continue
+        x, y, h = later["pose"]
+        condition[j] = *frame.pt(x, y), frame.heading(h), later["ego"]["v"]
+        for row in later["objects"]:
+            if len(row) >= 9 and (i := slots.get(str(int(row[8])))) is not None:
+                truth[i, j] = v3_obs.transform(later["pose"], frame, row[:2])
+                valid[i, j] = 1
+    return dict(wm_truth=truth, wm_valid=valid, wm_condition=condition)
+
+
 class Writer:
     def __init__(self, folder, rig):
         self.folder = folder
-        self.rig = rig
+        self.traffic = rig == "traffic" or rig.startswith("traffic-")
+        self.rig = "single" if rig == "traffic" else rig.removeprefix("traffic-")
+        self.measured = []
         self.history = deque(maxlen=21)
         self.plan = None
         self.rows = []
@@ -63,7 +86,7 @@ class Writer:
 
     def articulate(self, raw):
         """Keep the city tractor plant and propagate passive hitches from measured motion."""
-        if raw.get("objects"):
+        if raw.get("objects") and not self.traffic:
             raise ValueError("v3 collection is restricted to empty roads")
         if self.rig == "single":
             return raw
@@ -87,7 +110,9 @@ class Writer:
         return dict(raw, ego=ego)
 
     def record(self, scene, world, controls, result, choice, answer, student_count=0):
-        obs, _ = v3_obs.observe(scene, self.history, self.plan)
+        obs, ids = v3_obs.observe(scene, self.history, self.plan)
+        if self.traffic:
+            self.measured.append((scene, ids))
         self.history.append(scene)
         self.plan = scene, answer["traj"]
         best, mode = assignments(world, result, controls)
@@ -105,21 +130,36 @@ class Writer:
         candidates = dict(controls=controls, paths=result.paths, safety=result.safety, quality=result.quality,
                           total_score=result.score, mode=mode, group=group)
         self.rows.append((obs, candidates))
-        if len(self.rows) >= 64:
-            self.flush()
+        if len(self.rows) >= 64 and (not self.traffic or scene["t"]-self.rows[63][0]["t"] >= 7.999):
+            self._save(64)
 
     def flush(self):
-        if not self.rows:
-            return
-        frames, candidates = zip(*self.rows)
+        while self.rows:
+            self._save(min(len(self.rows), 64))
+
+    def _save(self, n):
+        frames, candidates = zip(*self.rows[:n])
+        if self.traffic:
+            for i, obs in enumerate(frames):
+                scene, ids = self.measured[i]
+                obs.update(measured_future(scene, ids, (s for s, _ in self.measured[i+1:])))
+            del self.measured[:n]
         data = {k: np.stack([x[k] for x in frames]) for k in frames[0]}
         for key in candidates[0]:
             value = np.concatenate([x[key] for x in candidates])
             data[key] = value.astype(np.float32, copy=False) if value.dtype.kind == "f" else value
         data["offsets"] = np.r_[0, data.pop("count").cumsum()]
-        np.savez(self.folder/f"grid-{self.chunk:04d}.npz", **data)
+        if self.traffic:
+            from .v3_road_data import pack_arrays
+            packed, paths, commands = pack_arrays(data)
+            packed.update(paths=paths, controls=commands, candidates=len(data["safety"]),
+                          risky=(data["safety"][:, 0] < 1).sum())
+            packed.update({k: data[k] for k in ("wm_truth", "wm_valid", "wm_condition")})
+            data = packed
+        save = np.savez_compressed if self.traffic else np.savez
+        save(self.folder/f"grid-{self.chunk:04d}.npz", **data)
         self.chunk += 1
-        self.rows.clear()
+        del self.rows[:n]
 
 
 def start_point(strip, part):

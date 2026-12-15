@@ -207,6 +207,7 @@ struct CitySim::Planner {
     // An external trajectory drives: the lane in use kept although the truck was off it (its path, one decisions
     // line each; 0 none).
     long long kept_path=0;
+    double change_start_t=-INFINITY;
     TurnSignalControl turn_signals;int game_lever=0;   // the game's lever, toggled by turn_signals' presses
     uint32_t presses_left=0,presses_right=0;
     int wanted=0;                                      // the planner's turn signal request (-2..2), current
@@ -572,6 +573,7 @@ void CitySim::lateral_frame() {
         log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change waits"},{"side",P.lane_change.request},{"why",P.lane_change.waiting}}.dump()<<"\n";
     if(log_ && change.withdrawn) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane change request withdrawn"},{"why",change.withdrawn_waiting}}.dump()<<"\n";
     if(change.start) {
+        P.change_start_t=t_;
         P.merge=planned;P.lane=std::move(*target);P.lane_side=P.lane_change.changing;
         P.kept_path=0;
         ++metrics_.lateral.changes_started;
@@ -639,9 +641,8 @@ void CitySim::lateral_frame() {
         P.start_limit=P.limit_source.start_limit(P.lane->path_id);
     }
     // An external trajectory: its path as the lane in use's offset reference in place of the merge's, as drive_speed's
-    // mppi_drive. A truck off the lane in use sideways keeps that lane (a lane change's target from its start), so the
-    // trajectory's lane branch leads back to it; it takes the lane it is in only where the lane in use ends under the
-    // truck (lane_ends_under). No driver steers here.
+    // mppi_drive. Look farther ahead on the starting side of an active change to distinguish
+    // a trajectory still merging from one that stays in the original lane.
     const bool traj=policy_ && traj_.ready();
     if(traj && P.lane) {
         const auto p=P.lane->project(x_,y_,std::max(0.0,P.lane->progress-30),P.lane->progress+100);
@@ -649,7 +650,18 @@ void CitySim::lateral_frame() {
             const double offset=P.lane->offset(x_,y_,p.s);
             const int left_to=offset>0?-1:1;
             const bool ends=lane_ends_under(*P.lane,p.s,p.s+ego_front,left_to,[&](double provider) {return P.turns?P.turns->lane_s(*P.lane,provider):provider-P.lane->start_s;});
-            if(!ends) {
+            const bool on_start_side=P.lane_change.changing!=0 && offset*P.lane_change.changing>0;
+            const bool grace=on_start_side && (t_-P.change_start_t<2.0);
+            const double threshold=P.lane->width/2+.5;
+            bool moved_lane=false;
+            if(!ends && !grace && p.d>threshold) {
+                traj_.project(*P.lane);
+                const double ahead=on_start_side?std::max(50.,5.0*v_):std::max(25.,2.5*v_);
+                const double look=std::min(P.lane->points.back().s,p.s+ahead);
+                if(const auto r=traj_.reference(look))
+                    moved_lane=r->offset*offset>0 && std::abs(r->offset)>threshold;
+            }
+            if(!ends && !moved_lane) {
                 if(P.kept_path!=P.lane->path_id) {
                     if(log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event",P.lane_change.changing?"lane kept for the lane change":"lane kept without a lane change"},
                                                              {"side",left_to},{"changing",P.lane_change.changing},{"path_id",P.lane->path_id},{"offset_m",round_to(offset,.01)}}.dump()<<"\n";
@@ -659,7 +671,8 @@ void CitySim::lateral_frame() {
             } else {
                 const long long from=P.lane->path_id;const int from_side=P.lane_side;
                 const bool found=find_lane();
-                if(found && log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane re-found"},{"why","the lane ends under the truck"},{"found",found},
+                if(found && log_) log_->decisions<<nlohmann::json{{"t",round_to(t_,.01)},{"event","lane re-found"},
+                                                          {"why",ends?"the lane ends under the truck":"trajectory moved to adjacent lane"},{"found",found},
                                                           {"offset_m",round_to(offset,.01)},{"changing",P.lane_change.changing},{"from_side",from_side},{"to_side",P.lane_side},
                                                           {"same_path",found && P.lane->path_id==from}}.dump()<<"\n";
                 if(found) {++metrics_.lateral.policy_refinds;P.kept_path=0;}
