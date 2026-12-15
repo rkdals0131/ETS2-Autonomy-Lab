@@ -22,6 +22,9 @@ class Row:
     note: str = ''
     files: dict = field(default_factory=dict)
     plot: object = None
+    started: str = ''
+    duration: str | float | None = None
+    series: tuple = ()
     observation: dict | None = None
 
     @property

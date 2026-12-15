@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBox
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import catalog
+import timeline
 from experiments import PROJECT, experiments
 from models import Index, Table, TRACE_GROUPS
 
@@ -28,6 +29,7 @@ class Reader(QThread):
         try:
             items, inputs = catalog.collect()
             index = Index(items, experiments)
+            index.timeline = timeline.load(index)
             paths = set()
             for path in inputs:
                 if path.exists():
@@ -229,6 +231,12 @@ class Workbench(QMainWindow):
         self.filter.setMinimumWidth(133)
         self.filter.currentIndexChanged.connect(self.filter_rows)
         line.addWidget(self.filter)
+        self.same = QPushButton('같은 시험만')
+        self.same.setCheckable(True)
+        self.same.clicked.connect(self.match_series)
+        self.same.hide()
+        self.series = ()
+        line.addWidget(self.same)
         self.spec_button = button('요구사항 보기', self.open_spec)
         line.addWidget(self.spec_button)
         listing.addWidget(heading)
@@ -383,7 +391,7 @@ class Workbench(QMainWindow):
         first = self.index is None
         self.index = index
         if self.pin:
-            self.pin = index.rows.get(self.pin.key)
+            self.pin = index.rows.get(self.pin.key) or index.timeline.get(self.pin.key)
         self.populate_tree()
         self.show_view(keep=True)
         if first and not self.search.hasFocus():
@@ -456,6 +464,7 @@ class Workbench(QMainWindow):
                         scope(it, key+'/'+req.key, req.name, [req])
 
             node(self.tree, '요구사항', '요구사항 목록', requirements)
+            node(self.tree, '이력', '실행 이력', list(index.timeline.values()))
             code = {'검사 구현': '개별 시험', 'CTest 등록': '빌드에 등록된 시험',
                     '테스트 소스 후보': '시험 소스 파일', '구현 파일': '구현 파일 변경 여부'}
             def groups(key, title, names, expanded=True):
@@ -479,6 +488,10 @@ class Workbench(QMainWindow):
             self.tree.setCurrentItem(self.nodes[self.view])
             self.tree.verticalScrollBar().setValue(y)
 
+    def match_series(self, checked):
+        self.series = self.row.series if checked and self.row else ()
+        self.filter_rows()
+
     def open_spec(self):
         reqs = self.scopes.get(self.view, [])
         if reqs:
@@ -499,6 +512,10 @@ class Workbench(QMainWindow):
 
     def show_view(self, keep=False, result=''):
         entries = self.lists[self.view]
+        self.same.setVisible(self.view == '이력')
+        if not keep:
+            self.same.setChecked(False)
+            self.series = ()
         reqs = self.scopes.get(self.view, [])
         single = len(reqs) == 1
         self.spec_button.setVisible(single)
@@ -562,6 +579,8 @@ class Workbench(QMainWindow):
         entries = self.lists[self.view]
         rows = []
         for r in entries:
+            if self.view == '이력' and self.series and r.series != self.series:
+                continue
             if status and (status not in r.item['features'] if self.view == '전체' else self.filter_value(r) != status):
                 continue
             if query:
@@ -577,7 +596,10 @@ class Workbench(QMainWindow):
         self.path.setText(f'  {label}    /    {len(rows)}')
         self.path.setToolTip(label)
         cols = list(dict.fromkeys(k for r in entries for k in r.columns))
-        if self.view in self.scopes:
+        if self.view == '이력':
+            headers = ['시험 또는 주행', '실행 시각', '결과', '시간 (초)']
+            values = [[r.name, r.started, r.status, r.duration] for r in rows]
+        elif self.view in self.scopes:
             headers = ['시험 또는 실험', '구분', '결과']
             roles = self.roles[self.view]
             values = [[r.caption, roles[r.key], r.status] for r in rows]
@@ -656,11 +678,14 @@ class Workbench(QMainWindow):
 
     def display(self, row, keep=False):
         self.row = row
+        self.same.setEnabled(bool(row or self.series))
         self.observe.setVisible(bool(row and row.observation))
         self.copy_button.setEnabled(bool(row and row.measurements))
         self.pin_button.setEnabled(bool(self.pin or (row and row.measurements)))
         self.pin_button.setText('기준 해제' if self.pin else '비교 기준 고정')
         self.pin_text.setText('기준   '+self.pin.caption if self.pin else '')
+        if self.pin and self.pin.started:
+            self.pin_text.setText('기준   '+self.pin.started)
         self.pin_text.setToolTip(self.pin_text.text())
         if not row:
             self.visual.hide()
@@ -689,7 +714,7 @@ class Workbench(QMainWindow):
             props['기준'] = row.item['text']
             if not any(not related for _, _, related in links):
                 props['연결된 시험'] = '없음'
-        elif not links:
+        elif not links and not row.series:
             props['관련 항목'] = '없음'
         self.inspector.setVisible(bool(props))
         scroll = self.inspector.verticalScrollBar()
@@ -720,7 +745,7 @@ class Workbench(QMainWindow):
         self.display(self.row)
 
     def reference(self):
-        if self.row and self.pin and self.pin.group == self.row.group and self.pin.key != self.row.key:
+        if self.row and self.pin and self.pin.group == self.row.group and self.pin.key != self.row.key and self.row.series == self.pin.series:
             return self.pin
 
     def observe_run(self):
@@ -803,7 +828,7 @@ class Workbench(QMainWindow):
             return
         files = dict(r.files)
         if tab == 4:
-            for _, path, _, _ in self.index.history[r.key]:
+            for _, path, *_ in self.index.history[r.key]:
                 files[path.name] = path
         for title, path in files.items():
             if path.is_file():
@@ -843,7 +868,7 @@ class Workbench(QMainWindow):
             table(['관계','항목','상태'], [(role,t.caption,t.status) for role,t,_ in edges], (), 1)
         elif tab == 4:
             plain('\n\n'.join(f"{stamp[:19]}   {self.index.outcome(r.item, status)}   {path.name}\n{log or ''}".strip()
-                               for stamp,path,status,log in self.index.history[r.key]))
+                               for stamp,path,status,log,*_ in self.index.history[r.key]))
         elif r.group == '테스트 소스 후보':
             try:
                 plain(r.files['시험 소스'].read_text(encoding='utf-8-sig', errors='replace'))

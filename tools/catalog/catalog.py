@@ -205,7 +205,7 @@ def discover():
         if not classname:
             continue
         if ('', module.rpartition('.')[0]) in results or ('', module) in results:
-            for stamp, path, _, _ in history:
+            for stamp, path, *_ in history:
                 collections.setdefault(source['name'], {})[path] = (stamp, path, '수집 완료', '')
         name = f'{classname}.{test}'
         if find(name):
@@ -276,7 +276,7 @@ def read_results():
                 else:
                     status = '통과'
                 log = (issue.text or issue.get('message')) if issue is not None else test.findtext('system-out')
-                results[key].append((stamp, path, status, log))
+                results[key].append((stamp, path, status, log, test.get('time'), key))
     return results
 
 
