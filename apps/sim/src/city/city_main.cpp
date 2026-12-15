@@ -3,7 +3,8 @@
 //            --provider <map_lane_provider.dll> --game <game folder> [--dotnet <dotnet.exe>]
 //            --out <folder> [--seconds 900] [--seed 1] [--start x,y,heading_deg] [--goal x,y]
 //            [--start-speed 30] [--start-offset-m 0] [--set-speed 60] [--density 10] [--spawn-route 420] [--spawn-branch 180] [--no-traffic]
-//            [--no-samples] [--no-goal] [--ai-speed 50|map] [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
+//            [--no-samples] [--no-goal] [--ai-speed 50|map] [--ai-style normal|yielding|assertive|mixed]
+//            [--traffic-window entry_m,exit_m] [--virtual-lead-range 0 (> 0: also drop the virtual leads beyond it)]
 //            [--yield-intent off|shadow|on (the AI's exit intent in the junction yield)] [--intent-match auto|uid|position] [--intent-no-uid]
 //            [--planner-debug] [--complete-prefabs (the dump's curves the strip left out, e.g. a roundabout's exits)]
 //            [--lateral drive|snap (drive_speed's lateral chain on the measured plant, the default; snap: the drive
@@ -102,6 +103,10 @@ int main(int argc,char** argv) {
             cfg.traffic_params.entry_radius_m=r[0];
             cfg.traffic_params.exit_radius_m=r[1];
         }
+        const auto style=get("--ai-style","normal");
+        if(style!="normal" && style!="yielding" && style!="assertive" && style!="mixed")
+            throw std::runtime_error("--ai-style requires normal, yielding, assertive or mixed");
+        cfg.traffic_params.ai_style=style;
         const auto ai_speed=get("--ai-speed","50");
         if(ai_speed=="map") cfg.traffic_params.road_speed=true;
         else cfg.traffic_params.speed_limit_kmh=std::stod(ai_speed);

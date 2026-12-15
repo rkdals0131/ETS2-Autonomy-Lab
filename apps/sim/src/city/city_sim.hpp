@@ -264,6 +264,8 @@ public:
     bool step();                               // one 50 Hz frame; false once the episode is over
     void run();                                // to the end, then write metrics (and samples)
     void finish();                             // metrics.json, samples.jsonl, close logs
+    // Each path is [seconds from now, local x, local y, relative yaw, speed, optional hitch].
+    nlohmann::json run_branches(const nlohmann::json& branches,double duration_s=8.) const;
 
     const Graph& graph() const {return graph_;}
     Signals& signals() {return signals_;}

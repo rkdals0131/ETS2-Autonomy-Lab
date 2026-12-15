@@ -1610,8 +1610,130 @@ void CityTrajAdoptsParallelLane() {
 #endif
 }
 
+void CityAiStyleAssertiveIgnoresSweep() {
+    const auto g=city::Graph::from_json(crossing());
+    city::Signals signals;signals.reset(g,1);
+    const auto approach=[&](const std::string& style,bool sweep) {
+        city::TrafficParams p;p.spawn=false;
+        if(!style.empty()) p.ai_style=style;
+        city::CityTraffic t;t.reset(&g,&signals,p,1);
+        CHECK(t.inject(city::parse_injection("lane=r:c:f:0;s=284;at=0;initial=0"),1,{}));
+        city::Mover ego;ego.ego=true;ego.v=8;ego.boxes={{-60,0,0,6.2,2.5}};
+        if(sweep) {
+            for(int i=1;i<=6;++i) ego.swept.push_back({0,-7.5,0,13.6,2.55,.5*i});
+            ego.path={{0,-13,0,13.6,2.55}};
+        }
+        std::vector<double> trace;
+        for(int i=0;i<250;++i) {
+            t.step(.02,i*.02,{ego});
+            const auto& v=t.vehicles.at(0);
+            trace.insert(trace.end(),{v.v,v.a,t.box(v).y});
+            if(style=="assertive") CHECK(!v.short_of_ego && v.why!="ego");
+        }
+        return trace;
+    };
+    const auto normal=approach("normal",true),fast=approach("assertive",true);
+    CHECK(normal==approach("",true));
+    CHECK(fast==approach("assertive",false) && fast.back()>-10 && normal.back()<-10);
+    const auto follow=[&](const std::string& style) {
+        city::TrafficParams p;p.spawn=false;p.ai_style=style;
+        city::CityTraffic t;t.reset(&g,&signals,p,1);
+        CHECK(t.inject(city::parse_injection("lane=r:a:f:0;s=100;at=0;initial=36"),1,{}));
+        t.vehicles.push_back(car(2,g.find("r:a:f:0"),125,8));
+        t.step(.02,0,{});
+        return t.vehicles[0].a;
+    };
+    CHECK(follow("yielding")<follow("normal"));
+}
+
+void CityAiStyleMixedDistribution() {
+    const auto dir=folder("mixed_styles");
+    auto cfg=ego_config(dir,crossing(),json::array());
+    cfg.traffic_params.ai_style="mixed";cfg.samples=true;cfg.episode_s=10;cfg.out_dir=(dir/"out").string();
+    city::CitySim sim(cfg);sim.reset();
+    auto& t=sim.traffic();
+    const auto spec=city::parse_injection("lane=r:a:f:0;s=160;at=0;initial=30");
+    int counts[3]{};
+    for(int i=0;i<1000;++i) {
+        t.vehicles.clear();
+        CHECK(t.inject(spec,7,{}));
+        ++counts[int(t.vehicles.at(0).style)];
+    }
+    for(int i=0;i<3;++i) CHECK(std::abs(counts[i]-(i==1?400:300))<65);
+    sim.run();
+    std::ifstream in(dir/"out"/"samples.jsonl");
+    std::string line;bool seen=false;
+    while(std::getline(in,line)) {
+        const auto scene=json::parse(line);
+        for(const auto& o:scene.at("objects")) {
+            CHECK(o.is_array() && o.size()==9 && o.at(8)==7);
+            seen=true;
+        }
+    }
+    CHECK(seen);
+}
+
+void CitySnapshotBitExact() {
+    auto cfg=ego_config(folder("snapshot"),crossing(),json::array());
+    city::CitySim sim(cfg),control(cfg);
+    for(auto* p:{&sim,&control}) {
+        p->reset();
+        const int l=p->graph().find("r:a:f:0");
+        auto block=car(1,l,135,0);block.length=4.6;block.standing=true;
+        p->traffic().vehicles={block};
+    }
+    // At 4 s both edges round to x=-169.6, while the centre separation still exceeds
+    // the sum of the half lengths. Penetration starts on the next control tick.
+    const json path={{4.,25.2,0.,0.,6.3},{8.,50.4,0.,0.,6.3}};
+    const auto fork=sim.run_branches(json::array({path}));
+    const auto& hit=fork.at("candidates").at(0);
+    CHECK(hit.at("collision")==true);
+    CHECK_NEAR(hit.at("first_col_s").get<double>(),4.02,1e-8);
+    CHECK(hit.at("induced_decel")>=0 && hit.at("courtesy")>=0 && hit.at("courtesy")<=1);
+    for(const auto* branch:{&hit,&fork.at("null")}) {
+        CHECK(branch->at("frames").size()==16);
+        for(const auto& frame:branch->at("frames")) {
+            CHECK(frame.size()==1);
+            for(const auto& value:frame.at(0)) CHECK(value.is_number() && std::isfinite(value.get<double>()));
+        }
+    }
+    for(auto* p:{&sim,&control}) p->traffic().vehicles.push_back(car(2,p->graph().find("r:a:f:0"),130,0));
+    const auto queued=sim.run_branches(json::array({json::array({{8.,0.,0.,0.,0.,0.}})}));
+    CHECK(queued["candidates"][0]["courtesy"]==1.);
+    for(const auto& frame:queued["candidates"][0]["frames"])
+        for(const auto& v:frame) if(v[0]==2) CHECK(v[4]==0 && v[5]==0);
+    for(int i=0;i<=250;++i) {
+        const auto a=sim.ego(),b=control.ego();
+        CHECK(sim.time()==control.time() && sim.decision()==control.decision() && sim.ego_plan()==control.ego_plan());
+        CHECK(a.x==b.x && a.y==b.y && a.z==b.z && a.yaw==b.yaw && a.v==b.v && a.a==b.a && a.hitch==b.hitch);
+        CHECK(sim.metrics().collisions==control.metrics().collisions);
+        CHECK(sim.traffic().vehicles.size()==control.traffic().vehicles.size());
+        for(size_t j=0;j<sim.traffic().vehicles.size();++j) {
+            const auto& v=sim.traffic().vehicles[j];const auto& w=control.traffic().vehicles.at(j);
+            CHECK(v.id==w.id && v.plan==w.plan && v.s==w.s && v.v==w.v && v.a==w.a);
+            if(i==1 && v.id==2) CHECK(v.a<0 && v.v==0);
+        }
+        if(i<250) CHECK(sim.step()==control.step());
+    }
+}
+
+void CityBranchesDivergeOnAction() {
+    auto cfg=ego_config(folder("branch_merge"),crossing(),json::array());
+    city::CitySim sim(cfg);sim.reset();sim.place(-200,4.5,0);
+    sim.traffic().vehicles.push_back(car(1,sim.graph().find("r:a:f:0"),78,13));
+    const json hold={{8.,0.,0.,0.,0.}};
+    const json merge={{1.,2.,-4.5,0.,4.},{8.,30.,-4.5,0.,4.}};
+    const auto fork=sim.run_branches(json::array({hold,merge}));
+    const auto& a=fork["candidates"][0];const auto& b=fork["candidates"][1];
+    CHECK(a["collision"]==false && b["collision"]==true);
+    CHECK(a["courtesy"].get<double>()>b["courtesy"].get<double>());
+    CHECK(b["induced_decel"].get<double>()-a["induced_decel"].get<double>()>=.8);
+}
+
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> cases{
+        {"CityAiStyleAssertiveIgnoresSweep",CityAiStyleAssertiveIgnoresSweep},{"CityAiStyleMixedDistribution",CityAiStyleMixedDistribution},
+        {"CitySnapshotBitExact",CitySnapshotBitExact},{"CityBranchesDivergeOnAction",CityBranchesDivergeOnAction},
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},

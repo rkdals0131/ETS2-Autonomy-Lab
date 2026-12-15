@@ -116,6 +116,7 @@ if(MSVC)
   endforeach()
 endif()
 foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySignalPlan CityAiStopsAtRed CityAiYieldsToPriority CityEgoStopsAtRedLight
+             CityAiStyleAssertiveIgnoresSweep CityAiStyleMixedDistribution CitySnapshotBitExact CityBranchesDivergeOnAction
              CityLongDriveUpdates CityEgoArrives CityEgoYieldsToCrossTraffic CityAiIntent CityEgoGoesWhenTheCarTurnsOff CityCompletePrefabs
              CityPlantTurns CityEgoTracksTheLane CityEgoTurnsAtTheJunction CityEgoChangesLane CitySamplesV2
              CityAiKeepsOutOfTheEgoSweep CityAiQueueHeadGoes CityAiMergesBehindTheEgo
@@ -124,6 +125,10 @@ foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySign
              CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
+set_property(TEST CityAiStyleAssertiveIgnoresSweep APPEND PROPERTY LABELS "운전 성향별 예측 경로 양보와 감속" "단위 시험" REQ-ETS-TRAFFIC)
+set_property(TEST CityAiStyleMixedDistribution APPEND PROPERTY LABELS "혼합 교통 성향 분포와 관측 비노출" "통합 시험" REQ-ETS-TRAFFIC)
+set_property(TEST CitySnapshotBitExact APPEND PROPERTY LABELS "분기 후 본 주행 보존과 정차 감속 및 접촉 판정" "통합 시험" REQ-ETS-TRAFFIC)
+set_property(TEST CityBranchesDivergeOnAction APPEND PROPERTY LABELS "합류와 양보에 따른 후속 차량 반응" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityTrajKeepsTheTargetLane APPEND PROPERTY LABELS "차로 변경 중 목표 차로 유지" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityTrajAdoptsParallelLane APPEND PROPERTY LABELS "방향지시등 없이 옆 차로로 이동하는 궤적 추종" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityTrajDeclinesRuleLaneChange APPEND PROPERTY LABELS "차로 변경 요청과 직진 궤적이 겹칠 때 직진 유지" "통합 시험" REQ-ETS-TRAJECTORY)

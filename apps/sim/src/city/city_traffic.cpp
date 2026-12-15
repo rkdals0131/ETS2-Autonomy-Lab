@@ -43,6 +43,12 @@ void CityTraffic::reset(const Graph* graph,const Signals* signals,const TrafficP
      if(_dupenv_s(&value,&size,"ETS2_CITY_DEBUG")==0 && value) {sscanf_s(value,"%llu:%lf",&debug_id_,&debug_from_);free(value);}}
 #endif
     g_=graph;sig_=signals;p_=params;rng_.seed(seed*0xD1B54A32D192ED03ull+17);
+    yielding_=assertive_=p_;
+    yielding_.ego_yield_margin_s=3.;yielding_.merge_headway_s=4.;yielding_.sweep_margin_s=1.5;
+    yielding_.stop_short=yielding_.ego_shift=yielding_.yield_to_swept=true;
+    assertive_.ego_yield_margin_s=.4;assertive_.merge_headway_s=.3;assertive_.sweep_margin_s=0.;
+    assertive_.stop_short=assertive_.ego_shift=assertive_.yield_to_swept=false;
+    assertive_.wait_force_s=3.;
     vehicles.clear();next_id_=1;t_=0;steps_=0;boundary_time_=-1;
     spawned=despawned=forced_goes=red_passes=ai_contacts=injected=injected_gone=0;contacts_.clear();contact_list.clear();
     ego_releases=short_stops=0;
@@ -93,6 +99,16 @@ double CityTraffic::along(const std::vector<int>& plan,double s,int lane,double 
     return NAN;
 }
 
+void CityTraffic::assign_style(Vehicle& v) {
+    if(p_.ai_style=="mixed") {
+        const double u=std::uniform_real_distribution<double>(0,1)(rng_);
+        v.style=u<.3?AiStyle::Yielding:u<.7?AiStyle::Normal:AiStyle::Assertive;
+    } else if(p_.ai_style=="yielding") v.style=AiStyle::Yielding;
+    else if(p_.ai_style=="assertive") v.style=AiStyle::Assertive;
+    if(v.style==AiStyle::Yielding) v.idm.T*=1.25;
+    if(v.style==AiStyle::Assertive) {v.idm.T=.8;v.idm.a=2.2;}
+}
+
 Vehicle CityTraffic::make_vehicle(int lane,double s) {
     Vehicle v;
     v.id=next_id_++;
@@ -105,6 +121,7 @@ Vehicle CityTraffic::make_vehicle(int lane,double s) {
     v.v0=p_.speed_limit_kmh/3.6*factor*type;
     if(p_.road_speed) v.road_factor=factor*type;
     v.idm={v.v0,v.kind==2?1.8:std::uniform_real_distribution<double>(1.0,1.6)(rng_),2.0,v.kind==2?1.0:1.5,2.0};
+    assign_style(v);
     v.plan={lane};v.s=s;
     v.v=std::min(desired_speed(v,lane),curve_speed(lane,s))*.8;
     extend_plan(v);
@@ -273,7 +290,8 @@ void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,i
     const auto front=g_->at(v.plan[0],v.s);
     {
         const double look=std::max(p_.ego_look_m,v.v*v.v/(2*2.0)+10);
-        double sp;bool predicted=false;const double d=ego_in_path(v,0,look,v.merge_ahead,sp,&predicted);
+        double sp;bool predicted=false;
+        const double d=ego_in_path(v,0,look,v.merge_ahead && effective(v).yield_to_swept,sp,&predicted);
         if(d<gap) {gap=std::max(.1,d);speed=sp;if(source) *source=predicted?3:2;}
     }
 #ifdef ETS2_SIM_TRAFFIC_INDEX
@@ -322,6 +340,7 @@ void CityTraffic::corridor(const Vehicle& v,int self,double& gap,double& speed,i
 }
 
 double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swept,double& speed,bool* predicted,double pad) const {
+    const auto& params=effective(v);
     speed=0;
     if(predicted) *predicted=false;
     if(!ego_ || ego_reach_.empty() || v.plan.empty()) return INFINITY;
@@ -360,8 +379,8 @@ double CityTraffic::ego_in_path(const Vehicle& v,double from,double to,bool swep
                 // degrees: a merge, a turn into the ego's road): the vehicle must be there merge_headway_s
                 // before the ego or sweep_margin_s after it. A place to stop short of (speed 0).
                 const bool along_path=std::cos(b[2]-p.yaw)>std::cos(std::numbers::pi/6);
-                const bool meets=along_path?(t_in>b[5]-p_.merge_headway_s && t_in<b[5]+p_.sweep_margin_s)
-                                           :(t_in<b[5]+p_.sweep_margin_s && t_out>b[5]-p_.sweep_margin_s);
+                const bool meets=along_path?(t_in>b[5]-params.merge_headway_s && t_in<b[5]+params.sweep_margin_s)
+                                           :(t_in<b[5]+params.sweep_margin_s && t_out>b[5]-params.sweep_margin_s);
                 if(meets && overlap(P,{b[0],b[1],b[2],b[3],b[4]})) {speed=0;if(predicted) *predicted=true;return a;}
             }
         }
@@ -409,7 +428,7 @@ double CityTraffic::ego_path_in_way(const Vehicle& v,double to) const {
 // the space the turn takes.
 double CityTraffic::short_of_ego(Vehicle& v,double d_entry) {
     v.short_of_ego=false;
-    if(!p_.stop_short || !(p_.ego_path_m>0) || !(d_entry>0)) return d_entry;
+    if(!effective(v).stop_short || !(p_.ego_path_m>0) || !(d_entry>0)) return d_entry;
     const double a=ego_path_in_way(v,d_entry);
     if(!(a<d_entry)) return d_entry;
     const double need=v.v*v.v/(2*std::max(.1,a-p_.stop_margin_m));
@@ -437,7 +456,7 @@ bool CityTraffic::merging(const Vehicle& v) const {
 }
 
 double CityTraffic::shift_for_ego(const Vehicle& v) const {
-    if(!p_.ego_shift || !ego_ || ego_reach_.empty() || v.plan.empty()) return 0;
+    if(!effective(v).ego_shift || !ego_ || ego_reach_.empty() || v.plan.empty()) return 0;
     const auto& L=g_->lanes[size_t(v.plan[0])];
     const double room=std::min(1.0,(L.width-v.width)/2-.05);
     if(room<.05) return 0;
@@ -550,7 +569,7 @@ double CityTraffic::decide_stop(Vehicle& v,int self,const std::vector<Mover>& eg
     // standing ego's predicted boxes are not looked at (ego_in_path, TrafficParams::ego_game_timing).
     const double end=along(v.plan,v.s,chain.back(),lanes[size_t(chain.back())].length)+4;
     {
-        bool swept=true;
+        bool swept=effective(v).yield_to_swept;
         for(const auto& e:ego) {
             if(e.plan.empty() || (lanes[size_t(e.plan[0])].junction && lanes[size_t(e.plan[0])].item==item)) continue;
             for(const int o:e.plan) {
@@ -607,7 +626,7 @@ double CityTraffic::decide_stop(Vehicle& v,int self,const std::vector<Mover>& eg
                         const double vmax=std::max(speed,p_.ego_vmax_mps);
                         o_in=travel_time(d_in,speed,p_.ego_accel_mps2,vmax);o_out=travel_time(d_out,speed,p_.ego_accel_mps2,vmax);
                     }
-                    margin=p_.ego_yield_margin_s;
+                    margin=effective(v).ego_yield_margin_s;
                 } else {
                     double launch=1.0;
                     if(speed<p_.stopped_mps) {
@@ -655,7 +674,7 @@ double CityTraffic::decide_stop(Vehicle& v,int self,const std::vector<Mover>& eg
 yield:
     // Too close to stop: it goes (and the conflict is the other's to solve).
     if(!v.waiting && brake_need>4.5) {v.why.clear();return INFINITY;}
-    if(v.waiting && v.wait_since>=0 && t_-v.wait_since>p_.wait_force_s && (p_.ego_force || v.why!="yield 0")) {++forced_goes;v.why="forced";v.forced=true;v.committed_prefab=item;return INFINITY;}
+    if(v.waiting && v.wait_since>=0 && t_-v.wait_since>effective(v).wait_force_s && (p_.ego_force || v.why!="yield 0")) {++forced_goes;v.why="forced";v.forced=true;v.committed_prefab=item;return INFINITY;}
     return short_of_ego(v,d_entry);
 }
 
@@ -908,6 +927,7 @@ bool CityTraffic::inject(const Injection& spec,uint64_t id,const std::vector<Mov
     const auto b=box(v);
     for(const auto& m:ego) for(const auto& e:m.boxes)
         if(overlap({b.x,b.y,b.yaw,v.length+2,v.width+1},{e[0],e[1],e[2],e[3],e[4]})) return fail("on the ego");
+    assign_style(v);
     vehicles.push_back(std::move(v));
     ++injected;
     return true;

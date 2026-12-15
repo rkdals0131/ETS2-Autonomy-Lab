@@ -408,7 +408,14 @@ def interactions(o, ids, centers, yaw, world, paths):
     times = torch.arange(1, T+1, device=sep.device)*.5
     ttc = torch.where(sep <= 0, times, 8.).amin((-1, -2, -3))
     headway = ratio.masked_fill(~keep, 1.).amin((-1, -2))
-    return expected, worst, sep.amin((-1, -2, -3)), ttc, torch.zeros_like(ttc), headway, no_col
+    v_cond = (prob[..., None] * other[..., 2:4].norm(dim=-1)).sum(-2)
+    u_prob = logits[:, -1:].softmax(-1)
+    v_uncond = (u_prob[..., None] * future[:, -1:, ..., 2:4].norm(dim=-1)).sum(-2)
+    v0 = take(o["agents"][:, :, -1, 4], ids)[:, None, :, None].float()
+    a_cond = torch.diff(v_cond, dim=-1, prepend=v0.expand_as(v_cond[..., :1])) / .5
+    a_uncond = torch.diff(v_uncond, dim=-1, prepend=v0.expand_as(v_uncond[..., :1])) / .5
+    induced = (a_uncond-a_cond).relu().masked_fill(~active[:, None, :, None], 0.).amax((-1, -2))
+    return expected, worst, sep.amin((-1, -2, -3)), ttc, induced, headway, no_col
 
 
 def signal_features(o, progress, speed, end=None):
@@ -504,6 +511,7 @@ class Scorer(nn.Module):
         self.cross = CrossAttnLayer(D)
         self.phys_head = nn.Sequential(nn.Linear(25, D), nn.GELU(), nn.Linear(D, 9))
         self.scene_head = nn.Sequential(nn.Linear(D+25, D), nn.GELU(), nn.Linear(D, 9))
+        self.register_buffer("courtesy_active", torch.tensor(False))
 
     def forward(self, paths, accel_req, enc, features, hybrid=False, value_weight=0.):
         x, y, yaw, speed = paths[..., 4::5, :4].unbind(-1)
@@ -519,13 +527,14 @@ class Scorer(nn.Module):
                              features[..., 9], (-.5*features[..., 14]).exp()), -1)
         # Keep the original 23 columns in order. Legacy road caches contain no actors.
         extra = features[..., 16:] if features.size(-1) > 16 else torch.ones_like(features[..., :2])
-        base = torch.cat((features[..., :4], torch.zeros_like(features[..., 4:5]), features[..., 5:16]), -1)
+        induced = torch.where(self.courtesy_active, features[..., 4:5], 0.)
+        base = torch.cat((features[..., :4], induced, features[..., 5:16]), -1)
         phys_in = torch.cat((base.asinh(), basis, extra), -1).to(h.dtype)
         logits = self.phys_head(phys_in) + self.scene_head(torch.cat((h, phys_in), -1))
         y = logits.float().sigmoid()
         # No counterfactual labels in Stage 3. Preserve the empty-road reference.
         traffic = enc[1][:, 5:37].any(-1, keepdim=True)
-        court = torch.where(traffic, 1., y[..., 6])
+        court = torch.where(traffic & ~self.courtesy_active, 1., y[..., 6])
         y = torch.cat((y[..., :6], court[..., None], y[..., 7:]), -1)
         safety = y[..., :4]
         if hybrid:
@@ -540,6 +549,7 @@ class Scorer(nn.Module):
 
 def load_stage12_r0(net, checkpoint):
     state = checkpoint["model"].copy()
+    state.setdefault("scorer.courtesy_active", torch.tensor(False))
     for head in ("phys_head", "scene_head"):
         key = f"scorer.{head}.0.weight"
         if state[key].size(1) == getattr(net.scorer, head)[0].in_features-2:

@@ -23,6 +23,89 @@ def crossing():
 
 
 class InteractionTest(unittest.TestCase):
+    def test_v3_courtesy_active_backward_compat(self):
+        """교통 양보 점수의 호환성과 공동 역전파 [통합 시험](../../docs/requirements.md#req-ets-traffic)"""
+        from pathlib import Path
+        from mppi.planner import warm_scenes
+        from traj.v3 import V3, load_stage12_r0
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["objects"] = [[25, 0, 0, 0, 4, 2, 0, 0, 7], [0, 4, 0, 9, 4, 2, 0, 0, 8]]
+        o = {k: torch.from_numpy(v)[None] for k, v in observe(scene)[0].items()}
+        net = V3().eval()
+        path = Path(__file__).parent/"runs/v3-stage3-v3/r1_s3/best.pt"
+        if path.exists():
+            legacy = torch.load(path, map_location="cpu", weights_only=True)["model"]
+        else:
+            legacy = net.state_dict()
+            del legacy["scorer.courtesy_active"]
+        net.scorer.courtesy_active.fill_(True)
+        load_stage12_r0(net, {"model": legacy})
+        self.assertFalse(net.scorer.courtesy_active)
+        with torch.no_grad():
+            result = net(o)
+            self.assertEqual(result["active"].sum().item(), 2)
+            enc = net.encoder(o)
+            features = result["features"].clone()
+            def rescore(decel):
+                features[..., 4] = decel
+                return net.scorer(result["paths"], result["controls"][..., 1], enc, features)
+            for decel in (0., 3.):
+                heads, scores = rescore(decel)
+                self.assertTrue(torch.equal(heads, result["heads"]) and torch.equal(scores, result["scores"]))
+                self.assertTrue((heads[..., 6] == 1.).all())
+            net.scorer.courtesy_active.fill_(True)
+            self.assertFalse(torch.equal(rescore(0.)[0][..., 6], rescore(3.)[0][..., 6]))
+        # World receives forecast supervision separately from the detached interaction features.
+        out = net(o)
+        loss = out["heads"][..., 6].mean() + out["future"].square().mean() + out["logits"].square().mean()
+        loss.backward()
+        for name, p in net.named_parameters():
+            if p.requires_grad:
+                self.assertIsNotNone(p.grad, name)
+                self.assertTrue(p.grad.isfinite().all(), name)
+        for module in (net.encoder, net.world, net.proposal, net.scorer):
+            self.assertTrue(any(p.grad.abs().sum() > 0 for p in module.parameters() if p.requires_grad))
+
+    def test_v3_stage4_collect_guards_and_pack(self):
+        """반사실 자료 분리와 차량 추적 및 감사 하한 [단위 시험](../../docs/requirements.md#req-ets-traffic)"""
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from traj import v3_stage4_collect as cf
+        for strip in ("s56-lyon", "s57-reims", "s63-stuttgart", "s68-hamburg", "s68-leipzig", "game-13"):
+            with self.assertRaises(ValueError):
+                cf.reject_locked(strip)
+            with self.assertRaises(ValueError):
+                cf.check_split("train", strip)
+        frames = [[[i, t+i, 0, 0, 0, 0, 0] for i in ids]
+                  for t, ids in enumerate([[1, 2], [2, 1], [2]]+[[]]*13)]
+        states, valid = cf.tracks({"frames": frames}, {"1": 0, "2": 1})
+        np.testing.assert_array_equal(states[:2, :3, 0], [[1, 2, 0], [2, 3, 4]])
+        np.testing.assert_array_equal(valid[:2, :3], [[True, True, False], [True]*3])
+        with TemporaryDirectory() as tmp, patch.object(cf, "ROOT", Path(tmp)):
+            for role, strip, pairs, collisions in (("dev", cf.v3_collect.DEV[0], 800, 80),
+                                                   ("train", cf.v3_collect.TRAIN[0], 5000, 500)):
+                row = dict(name="example", strip=strip, args=["--map-name", strip], policy="v3",
+                           model="student.pt", style="normal", rig="double", seed=1)
+                plan = cf.ROOT/f"{role}.json"
+                plan.write_text(json.dumps(dict(runs=[row])))
+                with self.assertRaises(ValueError):
+                    cf.read_plan(role)
+                row["rig"] = "single"
+                plan.write_text(json.dumps(dict(runs=[row])))
+                folder = cf.ROOT/"cache"/f"{role}_cf"
+                folder.mkdir(parents=True)
+                for n, hits in ((pairs-1, collisions), (pairs, collisions-1), (pairs, collisions)):
+                    hit = np.zeros((n, 2), bool)
+                    hit[:hits, 1] = True
+                    np.savez(folder/"pairs.npz", strip=strip, ai_style="normal", seed=1, rig="single", policy="v3",
+                             present=np.ones_like(hit), collision=hit, courtesy=np.tile([0., 1.], (n, 1)),
+                             induced_decel=np.tile([3., 0.], (n, 1)), wm_valid=np.ones((n, 2, 1, 1), bool),
+                             wm_truth=np.zeros((n, 2, 1, 1, 2)))
+                    self.assertEqual(cf.audit(role), n == pairs and hits == collisions)
+
     def test_v3_proposal_current_offset(self):
         from traj.v3 import K, Proposal
         net = Proposal()

@@ -230,7 +230,7 @@ struct CitySim::Planner {
 };
 
 struct CitySim::Log {
-    std::ofstream episode,decisions,planner_debug;
+    std::ofstream episode,decisions,planner_debug,branches;
     double next=0,next_sample=0;
     struct Trace {double t,x,y,yaw,v,hitch;bool stack;};
     std::vector<Trace> trace;          // every control frame
@@ -1089,7 +1089,7 @@ void CitySim::predict_sweep(Mover& m) const {
 // decides at 10 Hz); none with TrafficParams::stop_short off.
 void CitySim::predict_path(Mover& m) const {
     const auto& tp=cfg_.traffic_params;
-    if(!tp.stop_short || !(tp.ego_path_m>0)) return;
+    if((!tp.stop_short && tp.ai_style!="yielding" && tp.ai_style!="mixed") || !(tp.ego_path_m>0)) return;
     if(path_cache_t_>=0 && t_>=path_cache_t_ && t_-path_cache_t_<.1-1e-9) {m.path=path_cache_;return;}
     path_cache_t_=t_;path_cache_.clear();
     for(const auto& b:ego_boxes_at(x_,y_,yaw_,hitch_)) path_cache_.push_back(b);
@@ -2163,6 +2163,212 @@ void CitySim::sample_scene() {
     if(cfg_.samples) L.scenes.push_back({t_,std::move(scene)});
 }
 
+namespace {
+using BodyBoxes=std::array<std::array<double,5>,2>;
+struct BranchFrame {
+    double x,y,yaw,v,a,hitch,z;
+    BodyBoxes boxes{};
+    int lane=-1;
+    double s=0;
+};
+
+// Match the front bumper without advancing the provider, LCC or the rule stack.
+void match_branch(const Graph& graph,const BranchFrame& prev,BranchFrame& f) {
+    const double x=f.x+ego_front*std::cos(f.yaw),y=f.y+ego_front*std::sin(f.yaw);
+    const auto accept=[&](const Graph::Hit& h) {
+        return std::abs(std::remainder(h.heading-f.yaw,2*std::numbers::pi))<=.6 &&
+               std::abs(graph.at(h.lane,h.s).z-prev.z)<=3.;
+    };
+    Graph::Hit best;
+    if(prev.lane>=0) {
+        const auto h=graph.project(prev.lane,x,y,prev.s-5,prev.s+40);
+        if(h.d<2.5 && h.s<graph.lanes[size_t(prev.lane)].length-.05 && accept(h)) best=h;
+    }
+    if(best.lane<0) {
+        double score=3.;
+        for(const auto& h:graph.near(x,y,4.)) {
+            if(!accept(h)) continue;
+            const auto& before=graph.lanes[size_t(h.lane)].prev;
+            const bool next=std::find(before.begin(),before.end(),prev.lane)!=before.end();
+            const double cost=h.d+.5*std::abs(std::remainder(h.heading-f.yaw,2*std::numbers::pi))-(next?.25:0.);
+            if(cost<score) {score=cost;best=h;}
+        }
+    }
+    f.lane=best.lane;f.s=best.s;
+    f.z=f.lane<0?prev.z:graph.at(f.lane,f.s).z;
+}
+
+void branch_mover(Mover& m,const std::vector<BranchFrame>& path,size_t i,const Graph& graph,
+                  const std::vector<int>& initial_plan,double path_m) {
+    const auto& f=path[i];
+    const int prev=path[i-1].lane;
+    if(f.lane!=prev) {
+        if(f.lane<0) m.back.clear();
+        else {
+            const auto& before=graph.lanes[size_t(f.lane)].prev;
+            if(std::find(before.begin(),before.end(),prev)!=before.end()) {
+                m.back.insert(m.back.begin(),prev);
+                if(m.back.size()>8) m.back.pop_back();
+            } else {
+                m.back.clear();
+                if(!before.empty()) m.back.push_back(before.front());
+            }
+        }
+    }
+    m.s=f.s;m.v=f.v;m.a=f.a;m.z=f.z;m.waiting=f.v<.5;
+    m.boxes.assign(f.boxes.begin(),f.boxes.end());
+    m.plan.clear();m.swept.clear();m.path.clear();
+    if(f.lane>=0) m.plan.push_back(f.lane);
+    // Follow connected successors actually traversed by this candidate, never a lateral jump.
+    double distance=0,next_box=0;
+    bool connected=f.lane>=0;
+    for(size_t j=i;j<path.size();++j) {
+        const auto& q=path[j];
+        if(j>i) distance+=std::hypot(q.x-path[j-1].x,q.y-path[j-1].y);
+        if(connected && q.lane!=m.plan.back()) {
+            const auto& next=graph.lanes[size_t(m.plan.back())].next;
+            connected=std::find(next.begin(),next.end(),q.lane)!=next.end();
+            if(connected) m.plan.push_back(q.lane);
+        }
+        if(distance>=next_box && distance<=path_m) {
+            m.path.insert(m.path.end(),q.boxes.begin(),q.boxes.end());
+            next_box+=2.;
+        }
+        if(j>i && j-i<=150 && (j-i)%25==0)
+            for(const auto& b:q.boxes) m.swept.push_back({b[0],b[1],b[2],b[3],b[4],double(j-i)*control_dt});
+    }
+    if(connected) {
+        const auto last=std::find(initial_plan.begin(),initial_plan.end(),m.plan.back());
+        if(last!=initial_plan.end()) m.plan.insert(m.plan.end(),last+1,initial_plan.end());
+    }
+}
+} // namespace
+
+nlohmann::json CitySim::run_branches(const nlohmann::json& branches,double duration_s) const {
+    using Json=nlohmann::json;
+    if(!branches.is_array() || !std::isfinite(duration_s) || duration_s<=0 || duration_s>8.)
+        throw std::invalid_argument("Expected branch paths and a duration in (0, 8]");
+    const int steps=int(std::lround(duration_s/control_dt));
+    if(std::abs(steps*control_dt-duration_s)>1e-6)
+        throw std::invalid_argument("Branch duration must align with the 50 Hz control clock");
+    const CityTraffic snap=traffic_;
+    const auto origin=ego();
+    const auto plan=c1_plan_,back=c1_back_;
+    const int lane=c1_lane_;
+    const double station=c1_s_,stamp=t_,c=std::cos(origin.yaw),s=std::sin(origin.yaw);
+    const auto wrap=[](double angle) {return std::remainder(angle,2*std::numbers::pi);};
+    const auto interpolate=[&](const Json& rows) {
+        if(!rows.is_array() || rows.empty()) throw std::invalid_argument("Empty branch path");
+        const size_t cols=rows.front().size();
+        if(cols!=5 && cols!=6) throw std::invalid_argument("Expected five or six branch columns");
+        std::vector<BranchFrame> path;
+        path.reserve(size_t(steps)+1);
+        path.push_back({origin.x,origin.y,origin.yaw,origin.v,origin.a,origin.hitch,origin.z,
+                        ego_boxes_at(origin.x,origin.y,origin.yaw,origin.hitch),lane,station});
+        double prev_t=0;
+        BranchFrame start=path.front();
+        for(const auto& row:rows) {
+            if(!row.is_array() || row.size()!=cols) throw std::invalid_argument("Inconsistent branch points");
+            for(const auto& v:row) if(!v.is_number() || !std::isfinite(v.get<double>()))
+                throw std::invalid_argument("Nonfinite branch point");
+            const double t=row[0].get<double>(),x=row[1].get<double>(),y=row[2].get<double>();
+            if(t==0 && &row==&rows.front()) continue; // The snapshot owns the initial state.
+            if(t<=prev_t) throw std::invalid_argument("Branch times must increase");
+            const BranchFrame end{origin.x+c*x-s*y,origin.y+s*x+c*y,origin.yaw+row[3].get<double>(),
+                                  row[4].get<double>(),0,cols==6?row[5].get<double>():0,origin.z};
+            while(path.size()<=size_t(steps) && double(path.size())*control_dt<=t+1e-7) {
+                const auto& prev=path.back();
+                const double u=std::min(1.,(double(path.size())*control_dt-prev_t)/(t-prev_t));
+                BranchFrame f{std::lerp(start.x,end.x,u),std::lerp(start.y,end.y,u),
+                              start.yaw+u*wrap(end.yaw-start.yaw),std::lerp(start.v,end.v,u),0,0,prev.z};
+                f.a=(f.v-prev.v)/control_dt;
+                const double dyaw=wrap(f.yaw-prev.yaw);
+                f.hitch=cols==6?start.hitch+u*wrap(end.hitch-start.hitch):
+                    prev.hitch+dyaw-(f.v*control_dt*std::sin(prev.hitch)-hitch_m_*dyaw*std::cos(prev.hitch))/trailer_axle_m_;
+                f.boxes=ego_boxes_at(f.x,f.y,f.yaw,f.hitch);
+                match_branch(graph_,prev,f);
+                path.push_back(f);
+            }
+            start=end;prev_t=t;
+        }
+        if(path.size()!=size_t(steps)+1) throw std::invalid_argument("Branch does not cover duration");
+        return path;
+    };
+
+    // Missing IDs after a despawn are not a zero-acceleration observation.
+    std::map<uint64_t,std::vector<double>> baseline;
+    std::map<uint64_t,double> initial_v;
+    for(const auto& v:snap.vehicles) {
+        const auto b=snap.box(v);
+        const double d=std::hypot(b.x-origin.x,b.y-origin.y);
+        if(d<=200.) {
+            initial_v[v.id]=v.v;
+            baseline[v.id].assign(d<=120.?size_t(steps/25):0,NAN);
+        }
+    }
+    const auto simulate=[&](const std::vector<BranchFrame>& path) {
+        CityTraffic branch=snap;
+        auto prev_v=initial_v;
+        const bool present=!path.empty();
+        std::vector<Mover> movers;
+        if(present) {
+            auto& m=movers.emplace_back();
+            m.ego=true;m.length=ego_length;m.width=ego_trailer_width;m.back=back;
+        }
+        Json frames=Json::array();
+        double induced=0,min_sep=INFINITY,first_col=-1;
+        for(int step=1;step<=steps;++step) {
+            const size_t i=size_t(step);
+            if(present) branch_mover(movers.front(),path,i,graph_,plan,cfg_.traffic_params.ego_path_m);
+            branch.step(control_dt,stamp+(step-1)*control_dt,movers);
+            const bool sample=step%25==0;
+            if(!sample && (!present || first_col>=0)) continue;
+            std::map<uint64_t,double> sampled_v;
+            if(sample) frames.push_back(Json::array());
+            for(const auto& v:branch.vehicles) {
+                const auto b=branch.box(v);
+                if(sample && initial_v.contains(v.id)) {
+                    // Use realised motion over the same half-second interval as the World model.
+                    sampled_v[v.id]=v.v;
+                    const auto prev=prev_v.find(v.id);
+                    const double a_real=prev==prev_v.end()?NAN:(v.v-prev->second)/.5;
+                    auto& reference=baseline.at(v.id);
+                    if(!reference.empty()) {
+                        double& a_null=reference[i/25-1];
+                        if(!present) a_null=a_real;
+                        else if(std::isfinite(a_null) && std::isfinite(a_real))
+                            induced=std::max(induced,a_null-a_real);
+                    }
+                    const double dx=b.x-origin.x,dy=b.y-origin.y;
+                    frames.back().push_back(Json::array({v.id,c*dx+s*dy,c*dy-s*dx,wrap(b.yaw-origin.yaw),v.v,a_real,v.for_ego}));
+                }
+                if(!present || first_col>=0 || std::abs(b.z-path[i].z)>cfg_.traffic_params.level_dz_m) continue;
+                const Box other{b.x,b.y,b.yaw,v.length,v.width};
+                for(const auto& q:path[i].boxes) {
+                    if(std::hypot(b.x-q[0],b.y-q[1])>min_sep+.5*(std::hypot(q[3],q[4])+std::hypot(v.length,v.width))) continue;
+                    const Box body{q[0],q[1],q[2],q[3],q[4]};
+                    min_sep=std::min(min_sep,box_distance(body,other));
+                    if(first_col<0 && overlap(body,other)) first_col=step*control_dt;
+                }
+            }
+            if(sample) prev_v.swap(sampled_v);
+        }
+        Json out={{"frames",std::move(frames)}};
+        if(present) {
+            out["collision"]=first_col>=0;
+            out["first_col_s"]=first_col;
+            out["min_sep_m"]=std::isfinite(min_sep)?min_sep:-1.;
+            out["induced_decel"]=induced;
+            out["courtesy"]=std::clamp((3.-induced)/2.,0.,1.);
+        }
+        return out;
+    };
+    Json result={{"t",round_to(stamp,.01)},{"pose",{origin.x,origin.y,origin.yaw}},
+                 {"duration_s",duration_s},{"null",simulate({})},{"candidates",Json::array()}};
+    for(const auto& rows:branches) result["candidates"].push_back(simulate(interpolate(rows)));
+    return result;
+}
+
 void CitySim::ask_policy(nlohmann::json& scene) {
     const auto t0=std::chrono::steady_clock::now();
     const auto a=nlohmann::json::parse(policy_->ask(scene.dump()));
@@ -2170,6 +2376,18 @@ void CitySim::ask_policy(nlohmann::json& scene) {
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
     if(metrics_.policy_calls==0) metrics_.policy_first_ms=ms;
     ++metrics_.policy_calls;metrics_.policy_ms+=ms;metrics_.policy_max_ms=std::max(metrics_.policy_max_ms,ms);
+    if(a.contains("branches")) {
+        if(!log_) throw std::runtime_error("Policy returned branches without --out");
+        auto& stream=log_->branches;
+        if(!stream.is_open()) {
+            stream.exceptions(std::ios::failbit|std::ios::badbit);
+            stream.open(std::filesystem::path(cfg_.out_dir)/"branches.jsonl",std::ios::binary);
+        }
+        const auto start=std::chrono::steady_clock::now();
+        auto snapshot=run_branches(a.at("branches"),a.value("duration_s",8.));
+        snapshot["branch_ms"]=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        stream<<snapshot.dump()<<'\n';
+    }
     stack_turn_=a.value("stack",false);
     policy_lever_.reset();
     if(a.contains("lever"))
@@ -2410,6 +2628,7 @@ void CitySim::finish() {
                      {"ms",round_to(metrics_.policy_ms,.1)},{"max_ms",round_to(metrics_.policy_max_ms,.1)}};
     }
     std::ofstream((std::filesystem::path(cfg_.out_dir)/"metrics.json").string(),std::ios::binary)<<m.dump(2)<<"\n";
+    if(L.branches.is_open()) L.branches.close();
     L.episode.close();L.decisions.close();
 }
 

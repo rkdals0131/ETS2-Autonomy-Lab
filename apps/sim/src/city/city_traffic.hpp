@@ -40,6 +40,8 @@
 
 namespace city {
 
+enum class AiStyle : uint8_t { Yielding = 0, Normal = 1, Assertive = 2 };
+
 struct TrafficParams {
     double density_per_km=10;                        // initial vehicles per km of lane
     double entry_radius_m=0,exit_radius_m=0;          // optional truck-centred traffic window (0: entire map)
@@ -91,6 +93,8 @@ struct TrafficParams {
     // direction: the truck passing in the next lane, or ahead in this one) count within short_pass_m only (0: only
     // where the two cannot pass at all). false: at the stop line.
     bool stop_short=true;double ego_path_m=60,short_decel_mps2=3.0,short_clear_m=.5,short_parallel_deg=25,short_pass_m=0;
+    bool yield_to_swept=true;
+    std::string ai_style="normal";
 };
 
 // Something on the lanes: an AI vehicle or the ego. s: its front on plan[0]; back: the lanes before
@@ -133,6 +137,7 @@ struct Vehicle {
     int for_ego=0;
     // Its stop line held short of the ego's path (TrafficParams::stop_short) at the last decision.
     bool short_of_ego=false;
+    AiStyle style=AiStyle::Normal;
 };
 
 // S51 (43-1s): an AI vehicle put on the lanes at a set time for a scene (sim_city --inject). Where: on lane
@@ -189,6 +194,11 @@ private:
     struct Occ {double rear,front,v;int mover;};   // mover: >= 0 AI index, < 0 ego entry -1-i
     const Graph* g_=nullptr;const Signals* sig_=nullptr;
     TrafficParams p_;
+    TrafficParams yielding_,assertive_;
+    const TrafficParams& effective(const Vehicle& v) const {
+        return v.style==AiStyle::Normal?p_:v.style==AiStyle::Yielding?yielding_:assertive_;
+    }
+    void assign_style(Vehicle& v);
     std::mt19937_64 rng_;
     uint64_t next_id_=1;
     double t_=0;long long steps_=0;
