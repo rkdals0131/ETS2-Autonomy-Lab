@@ -78,6 +78,12 @@ if(BUILD_TESTING)
   target_link_libraries(lateral_sim_test nlohmann_json::nlohmann_json lcc_controller)
   # Real map lane from map_lane_provider; the test skips that scenario when absent.
   target_compile_definitions(lateral_sim_test PRIVATE ETS2_LANE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../../bridge/recordings/gt-path/current-lane.json")
+  ament_add_gtest(control_latency_test test/control_latency_test.cpp)
+  target_compile_features(control_latency_test PRIVATE cxx_std_20)
+  target_compile_options(control_latency_test PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+  target_include_directories(control_latency_test PRIVATE src)
+  target_link_libraries(control_latency_test acc_controller lcc_controller)
+  target_compile_definitions(control_latency_test PRIVATE $<$<CONFIG:Release>:LATENCY_RELEASE>)
   ament_add_gtest(longitudinal_test test/longitudinal_test.cpp test/stop_point_test.cpp test/acc_request_test.cpp ENV ROS_DOMAIN_ID=66)
   target_compile_features(longitudinal_test PRIVATE cxx_std_20)
   target_include_directories(longitudinal_test PRIVATE src)
@@ -154,7 +160,7 @@ endforeach()
 # generated controllers' (SYSTEM above) are external, at /W0; the generated sources keep /W0.
 if(MSVC)
   foreach(target ets2_autonomy_core ets2_behavior drive_speed drive_hold hud planner occupancy map_files lateral_sim_test
-                 longitudinal_test planning_test occupancy_test lidar_input_test disengage_log_test drive_rules_test drive_logic_test
+                 control_latency_test longitudinal_test planning_test occupancy_test lidar_input_test disengage_log_test drive_rules_test drive_logic_test
                  policy_test zone_planner_test)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE /W4 /external:anglebrackets /external:W0)

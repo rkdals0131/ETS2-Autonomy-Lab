@@ -205,3 +205,17 @@
 [차량 형상](../ros2/src/ets2_autonomy/src/control/rig_model.hpp)
 
 차축을 올린 기록과 내린 기록에서 각각 맞는 모델을 선택한다. 두 기록에서 계산한 곡률의 크기는 측정값과 3% 이내로 일치해야 한다.
+
+## 실시간 성능
+
+### 차량 제어 주기
+
+#### REQ-ETS-CTRL-LATENCY
+
+50 Hz 주기 안에 가속과 조향 명령 계산
+
+[차간 거리 제어](../ros2/src/ets2_autonomy/src/control/acc_mpc.hpp) [차로 유지 제어](../ros2/src/ets2_autonomy/src/control/lcc_mpc.hpp)
+
+Release 빌드에서 ACC MPC와 LCC MPC 각각 한 번의 연산에 걸리는 시간은 99백분위수 5.0 ms 이하, 평균 2.0 ms 이하여야 한다. 유한하지 않은 출력은 0건이어야 한다. 50 Hz 제어 노드의 한 주기는 20 ms다.
+
+각 제어기를 20회 예열한 뒤 200회 측정한다. ACC는 내부 연산 주기 50 ms마다 새 출력을 계산하므로 이전 값을 유지하는 호출은 제외한다. LCC는 20 ms마다 연산한다. 입력 준비와 출력 검사는 측정 구간에서 제외한다. 99백분위수는 오름차순으로 정렬한 200개 값 중 198번째 값이다.
