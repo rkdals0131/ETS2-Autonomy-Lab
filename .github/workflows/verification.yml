@@ -22,6 +22,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install SCS SDK headers for the gameplay event test
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP scs_sdk_1_15.zip
+          Invoke-WebRequest https://download.eurotrucksimulator2.com/scs_sdk_1_15.zip -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '77504f14d2ac1405ba70ee3a97351662adbb39c0cf9d3a085423f01d37bc28ec') {
+            throw 'SCS SDK 1.15 checksum mismatch'
+          }
+          Expand-Archive $archive -DestinationPath research/sdk
       - uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c
       - uses: prefix-dev/setup-pixi@82d477f15f3a381dbcc8adc1206ce643fe110fb7
         with:
