@@ -9,6 +9,7 @@ using namespace std::chrono_literals;
 // A Win32 timed wait without a raised timer resolution ends on the 15.6 ms system tick, so a
 // consumer that sleeps between empty pops sees a hand-off of up to one tick. A waiting pop must
 // wake on the push itself.
+/// @brief 대기 중인 소비자가 새 메시지를 받기까지 지연의 중앙값 검사
 TEST(LatestQueue,WaitingPopWakesOnPushWithinAFewMilliseconds) {
     bridge::LatestQueue<int> queue;
     std::vector<double> latency_ms;
@@ -23,6 +24,7 @@ TEST(LatestQueue,WaitingPopWakesOnPushWithinAFewMilliseconds) {
     EXPECT_LT(latency_ms[latency_ms.size()/2],2.0);
 }
 
+/// @brief 큐가 닫히면 대기 시간이 끝나기 전에 소비자가 깨어나는지 검사
 TEST(LatestQueue,CloseWakesAWaitingPopBeforeItsTimeout) {
     bridge::LatestQueue<int> queue;
     std::atomic<uint64_t> returned_us{0};bool got=true;
@@ -34,6 +36,7 @@ TEST(LatestQueue,CloseWakesAWaitingPopBeforeItsTimeout) {
     EXPECT_LT((returned_us-closed_us)/1000.0,1000.0);
 }
 
+/// @brief 세 번째 메시지 도착 시 가장 오래된 메시지를 반환하고 최근 두 건 유지
 TEST(LatestQueue,KeepsTheNewestTwoAndHandsBackTheDropped) {
     bridge::LatestQueue<int> queue;int retired=0;
     EXPECT_FALSE(queue.push(1,&retired));EXPECT_FALSE(queue.push(2,&retired));

@@ -42,6 +42,7 @@ struct Case {
 TrafficObject car(uint64_t id,double x,double y,double yaw,double speed) {return {id,x,y,yaw,speed,4.5,1.9};}
 } // namespace
 
+/// @brief 계획 궤적이 원래 차로를 벗어나는 위치 계산
 TEST(EgoSweep,WhereThePathLeavesItsLane) {
     const Case c;
     // The lane as it is: the body stays in its band (a straight path; the trailer follows it).
@@ -74,6 +75,7 @@ TEST(EgoSweep,WhereThePathLeavesItsLane) {
 // curves from the north at prefab 55b13bd36c270000, 2026-12-10 03:09: all 70 cars on them left the junction in
 // the left lane, 3.6-4.5 m left of the truck's lane centre). The body reaching 2.75 m left into its band is
 // beside that lane's traffic; the same curve carried on across the own lane is a crossing.
+/// @brief 옆 차로로 이어지는 곡선을 교차 충돌과 구분
 TEST(EgoSweep,ACurveIntoTheLaneBesideIsNotACrossing) {
     Case c;
     c.scene=pr::SceneSpace{};
@@ -101,6 +103,7 @@ TEST(EgoSweep,ACurveIntoTheLaneBesideIsNotACrossing) {
 // lane's line): the truck's curves 3-4-5, the north curves 6-7 into the left lane and 0 on in it, and the north
 // curves 1-2 into the truck's own lane (curve 2 ends where curve 5 starts). The left lane's curves are beside the
 // truck; the curves into its own lane are a merge into its path, a conflict.
+/// @brief 자차 차로에 진입하는 곡선을 충돌 대상으로 인식
 TEST(EgoSweep,ACurveIntoTheOwnLaneIsAConflict) {
     Case c;
     c.scene=pr::SceneSpace{};
@@ -124,6 +127,7 @@ TEST(EgoSweep,ACurveIntoTheOwnLaneIsAConflict) {
     EXPECT_GT(n[pr::Space::Junction],0);
 }
 
+/// @brief 주행과 일시정지 및 주차와 양보 상태별 예측 후보 구성
 TEST(Predict,MovingStandingParkedYielding) {
     std::vector<pr::Actor> actors;
     auto a=[](uint64_t id,double x,double y,double yaw,double speed,uint8_t kind=pr::VehicleKind) {
@@ -166,6 +170,7 @@ TEST(Predict,MovingStandingParkedYielding) {
     EXPECT_DOUBLE_EQ(standing.stopped_s(1,2.5),2.5);EXPECT_DOUBLE_EQ(standing.stopped_s(2,2.5),0);
 }
 
+/// @brief 진행 가능과 일시 대기 및 통행 차단 구별
 TEST(SpeedDecision,GoWaitBlocked) {
     const Case c;
     const auto w=c.sweep();
@@ -224,6 +229,7 @@ TEST(SpeedDecision,GoWaitBlocked) {
 // The wait is 2 m before leave_s, the last point before the space 0.05 m before it; the
 // front bumper stops 2 m before the wait line. Stopping distances: 4 m/s 5.33 m at 1.5 m/s^2 and 3.2 m at
 // 2.5 m/s^2; 6 m/s 12 m and 7.2 m.
+/// @brief 새 대기 위치가 너무 가까울 때 실제 정지 목표 조정
 TEST(SpeedDecision,ANewWaitTooNearMovesWhereTheTruckStops) {
     const Case c;
     const auto w=c.sweep();
@@ -263,6 +269,7 @@ TEST(SpeedDecision,ANewWaitTooNearMovesWhereTheTruckStops) {
     EXPECT_NEAR(d.wait_s,early.wait_s+1.5+16./3,1e-6);
 }
 
+/// @brief 차량 점유가 남은 충돌 구역에 감속만으로 진입하지 않음
 TEST(SpeedDecision,NoSlowIntoTheSpaceWhileACellInItLasts) {
     // A car crossing the path 40 m into the space (the oncoming lane): slower, the truck would meet it after
     // it has crossed, but it would be in the space long before that, where it no longer stops. Able to stop
@@ -287,6 +294,7 @@ TEST(SpeedDecision,NoSlowIntoTheSpaceWhileACellInItLasts) {
 }
 
 // 43-1b: a vehicle braking hard also gets the same path braking to a stop, standing where it stops.
+/// @brief 제동 차량이 정차 위치에 계속 머무르는 후보 포함
 TEST(Predict,ABrakingVehicleMayStandWhereItStops) {
     pr::Actor a;a.id=1;a.front=1;a.x=100;a.y=3;a.yaw=pi;a.speed=8;a.accel=-2;a.length=4.5;a.width=1.9;
     const auto p=pr::predict({a},pr::PredictContext{},pr::PredictSettings{});
@@ -302,6 +310,7 @@ TEST(Predict,ABrakingVehicleMayStandWhereItStops) {
 
 // 43-1b: a standing car queued behind another standing one cannot start first: no launch (the head's is the
 // queue's).
+/// @brief 대기 행렬 안의 차량이 독립적으로 출발할 가능성 제외
 TEST(Predict,AQueuedCarDoesNotLaunch) {
     const auto launches=[](const std::vector<TrafficObject>& cars) {
         std::map<uint64_t,int> n;
@@ -319,6 +328,7 @@ TEST(Predict,AQueuedCarDoesNotLaunch) {
 
 // 43-1b: a vehicle behind the truck going its way (its own box meets the truck's body now before any cell)
 // gives no cells; the same vehicle without the truck's body there would.
+/// @brief 자차 뒤를 따르는 차량을 양보 대상으로 오인하지 않음
 TEST(SpeedDecision,AFollowerBehindTheTruckDoesNotMakeItWait) {
     const Case c;
     const auto w=c.sweep();
@@ -342,6 +352,7 @@ TEST(SpeedDecision,AFollowerBehindTheTruckDoesNotMakeItWait) {
 // 43-1b: a standing vehicle counts only where its own box touches the path: touching, the truck is blocked
 // (before the space, or inside it before the vehicle); near the path but clear of it, its launch is what counts,
 // a Wait the interaction may creep out of (not a Blocked without a way out).
+/// @brief 정차 차량은 실제로 경로와 겹칠 때만 진입 차단
 TEST(SpeedDecision,AStandingVehicleBlocksOnlyWhereItTouchesThePath) {
     const Case c;
     const auto w=c.sweep();
@@ -377,6 +388,7 @@ TEST(SpeedDecision,AStandingVehicleBlocksOnlyWhereItTouchesThePath) {
 
 // 43-1b: the wait does not slide away with the truck: one that was stopping and slid into the space still
 // stops (as soon as it can); one that was going on goes on.
+/// @brief 정지 중 구역 안으로 밀려도 제동 유지
 TEST(SpeedDecision,AStopThatSlidIntoTheSpaceStillStops) {
     const Case c;
     const auto w=c.sweep();
@@ -399,6 +411,7 @@ TEST(SpeedDecision,AStopThatSlidIntoTheSpaceStillStops) {
 
 // 43-1b: inside the space, a vehicle crossing the path ahead that the truck would meet with no margin at all,
 // far enough to stop before: the truck stops before it.
+/// @brief 구역 안에서 교차 차량을 만나기 전 정지
 TEST(SpeedDecision,InsideTheSpaceItStopsBeforeACrossingVehicle) {
     const Case c;
     const auto w=c.sweep();
@@ -433,6 +446,7 @@ TEST(SpeedDecision,InsideTheSpaceItStopsBeforeACrossingVehicle) {
 
 // Inside the space, a vehicle that can stop before the path at inside_yield_decel_mps2 (3) or less does not stop the
 // truck: the crossing car 40 m away at 4 m/s needs 4^2 / (2 * ~38) = 0.2 m/s^2. Off (0), the same car stops it.
+/// @brief 구역 안에서는 스스로 정지 가능한 상대에 불필요하게 양보하지 않음
 TEST(SpeedDecision,InsideTheSpaceAVehicleThatCanStopDoesNotStopIt) {
     const Case c;
     const auto w=c.sweep();
@@ -449,6 +463,7 @@ TEST(SpeedDecision,InsideTheSpaceAVehicleThatCanStopDoesNotStopIt) {
 
 // 43-1b: with a vehicle there about when the truck would be, it comes to the wait at no more than the approach
 // cap (2 m/s there, rising at 0.7 m/s^2 before it); with none near in time, no cap.
+/// @brief 대기 위치에서 정지할 수 있도록 접근 속도 제한
 TEST(SpeedDecision,ApproachesTheWaitSoItCanStillStopThere) {
     const Case c;
     const auto w=c.sweep();
@@ -474,6 +489,7 @@ TEST(SpeedDecision,ApproachesTheWaitSoItCanStillStopThere) {
 
 // 43-1b: while the truck waits, a sweep again from the truck that puts the wait a metre and a half further does
 // not move the wait on (the truck crawled after it, drive4-rb); a truck that went past it waits where it stops.
+/// @brief 대기 중 목표 정지선이 앞으로 이동하지 않음
 TEST(SpeedDecision,TheWaitDoesNotMoveOnWhileTheTruckWaits) {
     const Case c;
     const auto w=c.sweep();
@@ -499,6 +515,7 @@ TEST(SpeedDecision,TheWaitDoesNotMoveOnWhileTheTruckWaits) {
 }
 
 // 43-1b: the creeps and the truck's waiting time are the turn's: another vehicle to wait for keeps them.
+/// @brief 회전마다 서행 진입 횟수를 별도로 관리
 TEST(Interaction,CreepsAreCountedPerTurn) {
     pr::InteractionSettings s;
     pr::Interaction ia;
@@ -529,6 +546,7 @@ TEST(Interaction,CreepsAreCountedPerTurn) {
 // The truck standing at one turn's wait, the vehicle waited for changing through a short release each time (as at
 // prefab 4fc8b245338d0001, 2026-12-10 03:09:34-03:11:17: "gone, leaving in 0.5 s (waited 0.0 s)", then a wait for
 // the next car, the truck standing 103 s): its waiting time goes on, so the creep rule can act after creep_after_s.
+/// @brief 잠깐의 해제에도 같은 회전의 누적 대기 시간 유지
 TEST(Interaction,TheWaitingTimeIsTheTurnsThroughReleases) {
     pr::SpeedSettings set;
     pr::Interaction ia;
@@ -572,6 +590,7 @@ const pr::StConflict* cell_of(const pr::SpeedDecision& d,uint64_t id) {
 // the GT it never came within the truck's later body in the next 30 s: the truck does not wait for it. Vehicle
 // 2162010901120 at 13.7 m/s 3.0 s away (same tick) would need 13.7 / (2 * 3.0) = 2.3 m/s^2 to stop before the truck's path:
 // a near conflict, still a wait.
+/// @brief 멀리서 접근하며 멈출 수 있는 차량보다 먼저 통과
 TEST(SpeedDecision,AFarMovingVehicleThatCanStopLetsTheTruckGoFirst) {
     const Case c;
     const auto w=c.sweep();
@@ -601,6 +620,7 @@ TEST(SpeedDecision,AFarMovingVehicleThatCanStopLetsTheTruckGoFirst) {
 // said "in from 24.6 s on ... the truck there inf-inf s" and waited. In the GT it did not come within the truck's later body
 // in 30 s. A moving vehicle does not stay: its cell ends, and the turn does not wait for it behind the line. A vehicle
 // standing on the path stays (its cell has no end).
+/// @brief 예측 종료 시점에 움직이던 차량을 정지 장애물로 고정하지 않음
 TEST(SpeedDecision,AMovingVehicleAtTheHorizonsEndDoesNotStay) {
     const Case c;
     const auto w=c.sweep();
@@ -625,6 +645,7 @@ TEST(SpeedDecision,AMovingVehicleAtTheHorizonsEndDoesNotStay) {
 // 13.4^2 / (2 * 1.6) = 56 m on, 13.4 * 5.5 = 74 m being where the cell begins, and in the GT it stood 18 m short of the truck's
 // path. Such a cell does not make the truck wait. The same vehicle not braking, or braking with the cell before its stop
 // (3.0 s: 40 m on), still does.
+/// @brief 충돌 구역 전에 멈출 차량에 불필요하게 양보하지 않음
 TEST(SpeedDecision,AVehicleBrakingToAStopBeforeTheCellDoesNotMakeItWait) {
     const Case c;
     const auto w=c.sweep();

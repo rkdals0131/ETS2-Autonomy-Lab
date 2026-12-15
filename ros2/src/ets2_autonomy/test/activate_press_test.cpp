@@ -3,6 +3,7 @@
 #include "control/activate_press.hpp"
 #include <gtest/gtest.h>
 
+/// @brief 첫 요청 횟수를 기준값으로 삼아 중복 입력 방지
 TEST(ActivatePresses,TheFirstCountIsABaseline) {
     ActivatePresses a;
     EXPECT_FALSE(a.update(std::nullopt,true));                         // no message yet
@@ -12,6 +13,7 @@ TEST(ActivatePresses,TheFirstCountIsABaseline) {
     EXPECT_EQ(a.presses,0u);
 }
 
+/// @brief 활성 상태에서 증가한 횟수만큼 버튼 동작 전달
 TEST(ActivatePresses,EachRiseWhileArmedIsOnePress) {
     ActivatePresses a;
     a.update(0u,true);
@@ -25,6 +27,7 @@ TEST(ActivatePresses,EachRiseWhileArmedIsOnePress) {
     EXPECT_TRUE(a.update(9u,true));EXPECT_EQ(a.presses,4u);
 }
 
+/// @brief 비활성 기간의 요청은 다음 세션에 전달하지 않음
 TEST(ActivatePresses,RisesOutsideASessionAreNeverPressed) {
     ActivatePresses a;
     a.update(0u,false);
@@ -35,6 +38,7 @@ TEST(ActivatePresses,RisesOutsideASessionAreNeverPressed) {
     EXPECT_TRUE(a.update(3u,true));EXPECT_EQ(a.presses,1u);
 }
 
+/// @brief 계획기 재시작 시 새 요청 횟수를 기준으로 재설정
 TEST(ActivatePresses,ARestartedPlannerIsANewBaseline) {
     ActivatePresses a;
     a.update(0u,true);a.update(1u,true);a.update(2u,true);

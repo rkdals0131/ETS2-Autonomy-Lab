@@ -20,9 +20,11 @@ METRICS = {"wall_s": 10.0, "provider_start_ms": 3500.0,
 class Concurrency(unittest.TestCase):
     def test_overlaps(self):
         # (0,10) shares 5..10 with (5,15): 5 s alone + 5 s with two = 15 run-seconds over 10 s.
+        """실행 구간이 겹치는 시간에 비례해 평균 동시 실행 수 계산"""
         self.assertEqual(PC.mean_concurrency([(0, 10), (5, 15), (20, 30)]), [1.5, 1.5, 1.0])
 
     def test_batch_line(self):
+        """배치 로그에서 실행 시간과 조건 추출"""
         times = [{"start": 0, "end": 10, "wall_s": 10, "gzip_s": 0.2}, {"start": 5, "end": 15, "wall_s": 10, "gzip_s": 0.2},
                  {"start": 20, "end": 30, "wall_s": 10, "gzip_s": 0.2}]
         self.assertEqual(PC.batch_line(times), "3 runs in 30.0 s wall, run 10.0 s mean (10.0 max), 1.33 running at once on average, gzip 0.6 s")
@@ -30,6 +32,7 @@ class Concurrency(unittest.TestCase):
 
 class Phases(unittest.TestCase):
     def test_new_metrics(self):
+        """초기화와 정책 및 제어 시간을 각각 집계"""
         p = {k: v for k, _, _, v in PC.run_phases(METRICS, process_s=15.0)}
         self.assertAlmostEqual(p["lateral_rest"], 0.5)      # 3.0 - 2.0 - 0.5
         self.assertAlmostEqual(p["control_rest"], 1.0)      # 5.0 - 3.0 - 1.0
@@ -41,6 +44,7 @@ class Phases(unittest.TestCase):
         self.assertAlmostEqual(p["policy"], 1.2)
 
     def test_old_metrics(self):
+        """세부 시간이 없는 이전 형식의 소요 시간 계산"""
         old = {k: v for k, v in METRICS.items() if k != "phase_ms"}
         p = {k: v for k, _, _, v in PC.run_phases(old, process_s=15.0)}
         self.assertIsNone(p["reset"])
@@ -51,11 +55,13 @@ class Phases(unittest.TestCase):
 
 class Records(unittest.TestCase):
     def test_policy_timing_last_line(self):
+        """정책이 마지막으로 출력한 시간을 사용"""
         text = 'handovers: {"time": 2}\npolicy timing: {"calls": 3}\npolicy timing: {"calls": 5, "forward": 0.5}\n'
         self.assertEqual(PC.policy_timing(text), {"calls": 5, "forward": 0.5})
         self.assertIsNone(PC.policy_timing("handovers: {}\n"))
 
     def test_load_runs_and_report(self):
+        """주행 기록을 모아 조건별 실행 병목 비교"""
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             for name, (s, e) in {"a": (0.0, 15.0), "b": (5.0, 20.0)}.items():

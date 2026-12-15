@@ -37,6 +37,7 @@ void expect_slot(const std::array<float,P::obs_size>& o,int lane,int k,std::arra
 void expect_empty(const std::array<float,P::obs_size>& o,int lane,int k) {expect_slot(o,lane,k,{0,0,0,0,0});}
 } // namespace
 
+/// @brief 자차와 앞차 및 주변 차량 관측값을 모델 입력 순서와 대조
 TEST(PolicyObservation,EgoLeadAndVehiclesIndexByIndex) {
     planning::Context c;
     auto& w=c.w;
@@ -97,6 +98,7 @@ TEST(PolicyObservation,EgoLeadAndVehiclesIndexByIndex) {
     for(int i=24;i<28;++i) EXPECT_EQ(o2[size_t(i)],0.f);
 }
 
+/// @brief 존재하지 않는 차로 입력을 0으로 채움
 TEST(PolicyObservation,MissingLanesAreZeros) {
     planning::Context c;
     c.w.speed=20;c.w.lane=straight(0);
@@ -115,6 +117,7 @@ TEST(PolicyObservation,MissingLanesAreZeros) {
 // The paused game (2026-12-01 11:08:27, 11:15:42, 11:21:02): VehicleState's speed is NaN. A value
 // that is not finite is missing (0, distances 1): the observation is finite, and the model's logits
 // are numbers again (before: "logits not a number" for every decision of the pause).
+/// @brief 비유한 관측값을 제외하고 잘못된 모델 출력 거부
 TEST(PolicyObservation,ANonFiniteValueIsMissing) {
     planning::Context c;
     auto& w=c.w;
@@ -142,6 +145,7 @@ TEST(PolicyObservation,ANonFiniteValueIsMissing) {
     EXPECT_FALSE(bad.ok);EXPECT_EQ(bad.error,"logits not a number");
 }
 
+/// @brief 차로 파일 정보를 정책 입력과 속도 제한에 반영
 TEST(PolicyObservation,LaneFileValues) {
     planning::World w;
     w.lane=straight(0);w.left=straight(3.5);w.path_s=1000;w.lane->start_s=900;     // file from s 900, ends at 1800
@@ -180,6 +184,7 @@ TEST(PolicyObservation,LaneFileValues) {
     EXPECT_NEAR(P::set_speed_ceiling(130/3.6,100/3.6),100/3.6,1e-9);
 }
 
+/// @brief 설정 속도가 허용 상한을 초과하지 않도록 제한
 TEST(PolicyObservation,SetSpeedClippedToTheCeiling) {
     // Index 1: the driver's set speed, at most the ceiling of index 18 (docs/38).
     planning::Context c;
@@ -196,6 +201,7 @@ TEST(PolicyObservation,SetSpeedClippedToTheCeiling) {
     EXPECT_NEAR(o[1],30/25.f,1e-6);                                   // no ceiling given: as set
 }
 
+/// @brief 차로 변경 간격 대기 시간 상한 적용
 TEST(PolicyMask,WaitLimit) {
     // docs/38, the limit of waiting: more than wait_max_s (10 s) in WaitGap masks that side.
     planning::Context c;
@@ -237,6 +243,7 @@ TEST(PolicyMask,WaitLimit) {
     EXPECT_NEAR(c.wait_gap_since,17.0,1e-9);                          // the new wait counts from its own start
 }
 
+/// @brief 차로 상태와 설정에 따라 가능한 행동만 허용
 TEST(PolicyMask,LaneChangesAndSettings) {
     planning::Context c;
     auto& w=c.w;
@@ -304,6 +311,7 @@ std::array<float,7> test_logits(const std::array<float,P::obs_size>& obs,const s
 }
 } // namespace
 
+/// @brief 모델의 입력과 출력 계약에 맞는 추론 확인
 TEST(PolicyModel,RunsAContractModel) {
     P::Model model;
     ASSERT_TRUE(model.load(ETS2_TEST_DATA "/test-policy.onnx")) << model.error();
@@ -330,6 +338,7 @@ TEST(PolicyModel,RunsAContractModel) {
     EXPECT_FLOAT_EQ(out.logits[3],-1e9f);
 }
 
+/// @brief 호환되지 않는 모델 파일을 원인과 함께 거부
 TEST(PolicyModel,RefusesOtherFilesWithAReason) {
     P::Model model;
     EXPECT_FALSE(model.load(ETS2_TEST_DATA "/test-policy-wrong-version.onnx"));
@@ -348,6 +357,7 @@ TEST(PolicyModel,RefusesOtherFilesWithAReason) {
     EXPECT_TRUE(model.load(ETS2_TEST_DATA "/test-policy.onnx"));
 }
 
+/// @brief 실사용 정책을 불러와 행동 점수 확인
 TEST(PolicyModel,TheGameModelLoads) {
     // The model the launcher gives the planner (apps/learn/models/policy-lane.onnx, trained in the
     // simulator): its metadata accepted and a decision for an observation of the planner's own,
@@ -409,6 +419,7 @@ struct PolicyPlanner {
 };
 } // namespace
 
+/// @brief 정책의 차로 변경 요청을 상태 전이와 연결
 TEST(PolicyTree,CommandTakesALaneChangeThroughTheStateMachine) {
     PolicyPlanner p("command");
     p.wanted=P::ChangeLeft;
@@ -436,6 +447,7 @@ TEST(PolicyTree,CommandTakesALaneChangeThroughTheStateMachine) {
     EXPECT_EQ(p.decisions.status("command"),"policy command: keep, agree 5/5, tree wanted a side 4/4, policy wanted a side 4");
 }
 
+/// @brief 실행 전 차로 유지 명령이 들어오면 변경 취소
 TEST(PolicyTree,CommandKeepBeforeExecuteCancels) {
     PolicyPlanner p("command");
     p.wanted=P::ChangeRight;
@@ -455,6 +467,7 @@ TEST(PolicyTree,CommandKeepBeforeExecuteCancels) {
     EXPECT_EQ(p.c.fsm.state(),LaneChangeFsm::Idle);
 }
 
+/// @brief 정책 제어 시 자동 추월과 우측 복귀를 억제하고 오류 시 차로 유지
 TEST(PolicyTree,CommandSkipsOvertakeAndKeepRightAndFallsBackToKeepLane) {
     // A slow lead with the left lane free and the auto policy: the rule tree would overtake.
     PolicyPlanner p("command");
@@ -491,6 +504,7 @@ TEST(PolicyTree,CommandSkipsOvertakeAndKeepRightAndFallsBackToKeepLane) {
     EXPECT_EQ(s.last->mask[1],0.f);EXPECT_EQ(s.last->action,P::Keep);
 }
 
+/// @brief 관찰 모드에서 행동 트리 출력을 유지하며 정책 일치율 집계
 TEST(PolicyTree,ShadowLeavesTheTreeAloneAndCountsAgreement) {
     // The same drive with the policy off and in shadow (a policy that always wants left): the
     // same decisions and states every tick.

@@ -37,6 +37,7 @@ USER = {"stops": True, "overtake_auto": True, "policy": "off", "junction_paths":
 
 class PlannerCommandTest(unittest.TestCase):
     def test_switches(self):
+        """운전 보조 선택에 따라 계획기 실행 옵션 구성"""
         base = ["ros2", "run", "ets2_autonomy", "planner", "--stop-event", "E", "--ros-args",
                 "-p", "path_file:=lane.json", "-p", "command:=true", "-p", "yard_library:=" + str(launcher.YARD_LIBRARY)]
         off = {"stops": False, "overtake_auto": False, "engage": "cruise"}
@@ -71,6 +72,7 @@ class PlannerCommandTest(unittest.TestCase):
         self.assertFalse(any(a.startswith(("limit_preview:=", "junction_speed_cap:=", "junction_paths:=")) for a in both))
 
     def test_drive_speed_takes_the_speed_limit_preview(self):
+        """전방 제한속도 적용 설정을 속도 제어기에 전달"""
         base = ["ros2", "run", "ets2_autonomy", "drive_speed", "--stop-event", "D", "--ros-args",
                 "-p", "arm:=true", "-p", "engage:=cruise", "-p", "path_file:=lane.json",
                 "-p", "acc_enabled:=true", "-p", "lcc_enabled:=true", "-p", "event_log:=disengage.jsonl"]
@@ -112,6 +114,7 @@ class PlannerCommandTest(unittest.TestCase):
         self.assertIn("engage:=autopilot", launcher.drive_speed_command("lane.json", {"engage": "fly"}))
 
     def test_offset_values(self):
+        """속도 보정값의 범위와 표현 변환"""
         self.assertEqual(launcher.clean_offset("percent", 10), ("percent", 10.0))
         self.assertEqual(launcher.clean_offset("percent", "12.34"), ("percent", 12.3))
         self.assertEqual(launcher.clean_offset("percent", 70), ("percent", 50.0))     # drive_speed's range
@@ -125,6 +128,7 @@ class PlannerCommandTest(unittest.TestCase):
                          [("speed_offset_percent", "0.0"), ("speed_offset_kmh", "8.0")])
 
     def test_route_destination_and_status(self):
+        """목적지 입력에 따른 경로와 주행 상태 표시"""
         with tempfile.TemporaryDirectory() as directory:
             route = Path(directory) / "follow-lane.route.json"
             self.assertIsNone(launcher.route_destination(route))
@@ -139,6 +143,7 @@ class PlannerCommandTest(unittest.TestCase):
         self.assertNotIn("manual", launcher.assist_status("autopilot", 3, "manual", None))
 
     def test_policy_only_with_the_model_file(self):
+        """모델 파일이 있을 때만 학습 정책 선택 허용"""
         base = launcher.planner_command("lane.json", {"stops": False, "overtake_auto": False}, "E")
         with tempfile.TemporaryDirectory() as directory:
             model = Path(directory) / "policy-lane.onnx"
@@ -162,6 +167,7 @@ class PlannerCommandTest(unittest.TestCase):
 
 class ChoicesFileTest(unittest.TestCase):
     def test_round_trip_and_bad_files(self):
+        """보조 설정을 저장하고 손상된 파일을 읽을 때 기본값 복구"""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "launcher.local.json"
             self.assertEqual(launcher.load_assist_choices(path), USER)  # no file
@@ -264,8 +270,8 @@ class ChoicesFileTest(unittest.TestCase):
         self.assertEqual(launcher.MPPI_PYTHON, ROOT / "apps" / "learn" / ".venv-cuda" / "Scripts" / "python.exe")
 
     def test_not_in_the_relay_settings(self):
+        """운전 보조 설정을 런처 전용 파일에 저장한다."""
         self.assertEqual(launcher.CHOICES.name, "launcher.local.json")
-        self.assertNotEqual(launcher.CHOICES.name, "bridge.local.json")
 
 
 class FakeProcess:
@@ -312,6 +318,7 @@ def finish_parameter_sets(c, lines, now=0.0):
 
 class ApplyChoicesTest(unittest.TestCase):
     def test_without_the_assistance_only_remembered(self):
+        """보조 기능이 꺼진 상태에서는 계획기 설정만 저장"""
         c = launcher.Controller.__new__(launcher.Controller)
         c.lock, c.logs, c.session_log = threading.Lock(), deque(maxlen=80), None
         c.planner = c.job = c.planner_path = c.planner_stop_event = c.drive = None
@@ -334,6 +341,7 @@ class ApplyChoicesTest(unittest.TestCase):
         self.assertEqual(spawned, [])
 
     def test_while_running_only_the_planner_restarts_with_the_policy(self):
+        """정책 변경 시 실행 중인 계획기만 재시작"""
         c = launcher.Controller.__new__(launcher.Controller)
         c.lock, c.logs, c.session_log = threading.Lock(), deque(maxlen=80), None
         c.planner = c.planner_stop_event = None
@@ -361,6 +369,7 @@ class ApplyChoicesTest(unittest.TestCase):
             self.assertIn("policy_model:=" + str(Path(directory) / "policy-lane.onnx"), command)
 
     def test_the_stop_switch_while_running_sets_drive_speeds_preview(self):
+        """정지 규칙 변경을 속도 제어기의 전방 판단에 반영"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c.assist_choices = {"stops": False, "overtake_auto": False, "policy": "off"}
@@ -392,6 +401,7 @@ class ApplyChoicesTest(unittest.TestCase):
         self.assertEqual(c.param_wanted, {})   # every set ended as done
 
     def test_the_wide_turns_switch_while_running_sets_drive_speed_only(self):
+        """큰 회전 반경 설정을 속도 제어기에만 전달"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c.assist_choices = {"stops": True, "overtake_auto": False, "policy": "off", "junction_paths": False}
@@ -441,6 +451,7 @@ class DriveChoicesTest(unittest.TestCase):
         c.last_relay = time.monotonic()
 
     def test_without_the_assistance_only_remembered(self):
+        """보조 기능이 꺼진 상태에서는 속도 제어 설정만 저장"""
         spawned = []
         c = controller(spawned, running=False)
         c.assist_choices = full()
@@ -451,6 +462,7 @@ class DriveChoicesTest(unittest.TestCase):
         self.assertEqual(spawned, [])
 
     def test_a_new_offset_is_set_on_drive_speed(self):
+        """속도 보정값을 재시작 없이 갱신"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c.assist_choices = full()
@@ -470,6 +482,7 @@ class DriveChoicesTest(unittest.TestCase):
         self.assertEqual(spawned, [])
 
     def test_a_new_mode_restarts_drive_speed_once_released(self):
+        """제어 모드 변경은 운전 보조 해제 후 재시작"""
         spawned = []
         old = FakeProcess()
         c = controller(spawned, drive=old)
@@ -503,6 +516,7 @@ class DriveChoicesTest(unittest.TestCase):
 # is sent again, and the log says each outcome.
 class ParameterSetTest(unittest.TestCase):
     def test_outcome_of_the_command_output(self):
+        """매개변수 명령 응답에서 적용 성공과 실패 구분"""
         self.assertEqual(launcher.param_set_result(["x [RTPS_TRANSPORT_SHM Error] Failed init_port", "Set parameter successful"]), "ok")
         self.assertEqual(launcher.param_set_result(["Set parameter successful: because"]), "ok")
         self.assertEqual(launcher.param_set_result(["x [RTPS_TRANSPORT_SHM Error] Failed init_port", "Node not found"]), "Node not found")
@@ -515,6 +529,7 @@ class ParameterSetTest(unittest.TestCase):
         self.assertEqual(launcher.param_set_result(["2026 [RTPS_TRANSPORT_SHM Error] Failed init_port"]), silent)
 
     def test_a_failed_set_is_sent_again_until_it_takes(self):
+        """매개변수 설정 실패 시 재시도"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c._want_parameter("/ets2_drive_speed", "junction_speed_cap", True)
@@ -531,6 +546,7 @@ class ParameterSetTest(unittest.TestCase):
         self.assertEqual(len(spawned), 2)
 
     def test_three_tries_then_it_gives_up(self):
+        """세 번 실패하면 매개변수 적용 중단"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c._want_parameter("/ets2_drive_speed", "limit_preview", False)
@@ -541,6 +557,7 @@ class ParameterSetTest(unittest.TestCase):
         self.assertEqual(c.param_wanted, {})
 
     def test_a_newer_value_waits_for_the_set_in_flight(self):
+        """실행 중인 설정 요청이 끝난 뒤 최신 값 적용"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c._want_parameter("/ets2_drive_speed", "junction_paths", True)
@@ -553,6 +570,7 @@ class ParameterSetTest(unittest.TestCase):
         self.assertEqual(c.param_wanted, {})
 
     def test_dropped_when_drive_speed_is_gone(self):
+        """제어기 종료 시 대기 중인 설정 요청 취소"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c._want_parameter("/ets2_drive_speed", "limit_preview", True)
@@ -563,6 +581,7 @@ class ParameterSetTest(unittest.TestCase):
         self.assertEqual(c.param_wanted, {})
 
     def test_the_output_lines_reach_the_set_through_observe(self):
+        """관측된 명령 응답에 따라 요청 상태 정리"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c.lines = launcher.queue.Queue()
@@ -593,6 +612,7 @@ class SensorSetTest(unittest.TestCase):
         return c
 
     def test_not_on_the_relays_first_lines(self):
+        """릴레이 초기화 도중 센서 설정 명령 보류"""
         spawned = []
         c = self.sensor_controller(spawned)
         c.last_relay = c.relay_reported_at = 1000.0
@@ -614,6 +634,7 @@ class SensorSetTest(unittest.TestCase):
 # in autopilot mode, the game's exe version, the library export, the switch set on the running node.
 class YardModeTest(unittest.TestCase):
     def test_command_line_and_library(self):
+        """야드 모드에 맞는 명령과 라이브러리 선택"""
         base = launcher.drive_speed_command("lane.json", {}, "D", "disengage.jsonl")
         with_yard = launcher.drive_speed_command("lane.json", {}, "D", "disengage.jsonl", Path("yards"), "1.62.3.3")
         self.assertEqual(with_yard, base + ["-p", "yard:=true", "-p", "yard_library:=yards", "-p", "yard_game_version:=1.62.3.3"])
@@ -637,6 +658,7 @@ class YardModeTest(unittest.TestCase):
         self.assertIn(launcher.YARD_AUTO_NAME, launcher.describe_assist_choices({"yard_auto": False}))
 
     def test_remembered(self):
+        """다시 시작할 때 야드 설정 복원"""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "launcher.local.json"
             self.assertTrue(launcher.load_assist_choices(path)["yard_auto"])
@@ -646,6 +668,7 @@ class YardModeTest(unittest.TestCase):
             self.assertTrue(launcher.load_assist_choices(path)["yard_auto"])
 
     def test_the_switch_while_running_sets_drive_speed_only(self):
+        """야드 모드 전환 시 속도 제어기에만 설정 전달"""
         spawned = []
         c = controller(spawned, drive=FakeProcess())
         c.assist_choices = full()

@@ -25,6 +25,7 @@ bridge::OverlayMarks path(std::string frame,uint64_t stamp,std::vector<V> points
 }
 }
 
+/// @brief 표시 시각을 넘지 않는 가장 최근 차량 자세 선택
 TEST(OverlayWriter,PoseHistoryPicksNewestAtOrBeforeStamp) {
     const auto h=history({{1000000,state({0,0,0},0)},{1100000,state({0,0,-1},0)},{1200000,state({0,0,-2},0)}});
     EXPECT_EQ(h->at(1150000)->stamp_us,1100000u);
@@ -40,6 +41,7 @@ TEST(OverlayWriter,PoseHistoryPicksNewestAtOrBeforeStamp) {
     EXPECT_FALSE(bridge::engine_base_pose(json{{"engine",{{"vehicle",{{"available",false}}}}}},base).has_value());
 }
 
+/// @brief 차량 기준 경로를 게임 세계 좌표로 변환
 TEST(OverlayWriter,BaseLinkPathBecomesScsWorld) {
     // Facing SCS north (-Z): base_link x ahead is -Z, y left is -X; the base
     // origin offset and the road height (ground_y) come from the same pose.
@@ -61,6 +63,7 @@ TEST(OverlayWriter,BaseLinkPathBecomesScsWorld) {
     EXPECT_NEAR(turned.points[1][1]-turned.points[0][1],0,1e-9);
 }
 
+/// @brief 경로 생성 시점의 자세를 적용하고 오래된 경로 제외
 TEST(OverlayWriter,StampSelectsThePoseAndOldPathsAreInvalid) {
     const auto h=history({{1000000,state({0,0,0},0)},{1100000,state({5,0,0},0)},{1700000,state({9,0,0},0)}});
     // Sensor stamp between samples: the pose at or before it (x = 0), not the newest.
@@ -75,6 +78,7 @@ TEST(OverlayWriter,StampSelectsThePoseAndOldPathsAreInvalid) {
     EXPECT_FALSE(bridge::overlay_content(path("base_link",0,{{0,0,0},{1,0,0}}),bridge::PoseHistory{}).valid);
 }
 
+/// @brief 시각이 0인 경로에는 현재 차량 자세 적용
 TEST(OverlayWriter,ZeroStampMeansNow) {
     // 2026-11-22: a manual `ros2 topic pub` path (stamp 0) was written with stamp 0 and
     // the core hid it every frame (sdk time - 0 > TTL). It now takes the stamp of the pose
@@ -95,6 +99,7 @@ TEST(OverlayWriter,ZeroStampMeansNow) {
     EXPECT_EQ(bridge::overlay_content(path("world",0,{{0,0,0},{1,0,0}}),bridge::PoseHistory{}).stamp_us,0u);
 }
 
+/// @brief 세계 좌표 경로의 길이와 점 개수 한계 적용
 TEST(OverlayWriter,WorldPathsAndLimits) {
     const auto h=history({{1000000,state({100,7,-200},0)}});
     // ROS world (x, y) is SCS (X, -Z).
@@ -115,6 +120,7 @@ TEST(OverlayWriter,WorldPathsAndLimits) {
     EXPECT_EQ(cut.point_count,201u);
 }
 
+/// @brief 여러 선이 하나의 점 저장 공간을 나눠 사용
 TEST(OverlayWriter,StrokesShareThePointPool) {
     const auto h=history({{1000000,state({0,0,0},0)}});
     // A long lane ribbon and a two-point bar: both kept, the bar whole, together 256 points.
@@ -138,6 +144,7 @@ TEST(OverlayWriter,StrokesShareThePointPool) {
     EXPECT_EQ(bridge::overlay_content(many,*h).stroke_count,ot::overlay_max_strokes);
 }
 
+/// @brief 공유 메모리에 경로와 표시 상태 기록
 TEST(OverlayWriter,WritesTheSharedBlock) {
     const std::wstring name=L"Local\\OT_Overlay_test_"+std::to_wstring(GetCurrentProcessId());
     bridge::OverlayWriter writer(name);

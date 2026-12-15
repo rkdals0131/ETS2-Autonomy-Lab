@@ -37,6 +37,7 @@ struct Fixture {
 };
 } // namespace
 
+/// @brief 마지막 트레일러까지 장면과 경로에 포함
 TEST(MppiScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
     Fixture f;
     f.ego.trailer_l2_m=7;f.ego.trailer_length_m=8;f.ego.second_hitch=-.25;
@@ -51,6 +52,7 @@ TEST(MppiScene,RearmostTrailerIsInTheSceneAndOnTheRoute) {
     EXPECT_LE(scene["route"][0][0].get<double>(),-21.);
 }
 
+/// @brief 자차 속도와 도로 및 규칙 입력의 장면 변환
 TEST(MppiScene,EgoRouteAndRules) {
     Fixture f;
     const auto scene=f.build({},{});
@@ -86,6 +88,7 @@ TEST(MppiScene,EgoRouteAndRules) {
     EXPECT_EQ(scene.at("teacher").at("want_side"),0);EXPECT_EQ(scene.at("teacher").at("yield_wait"),false);
 }
 
+/// @brief 고속도로 합류를 교차 충돌 지점에서 제외
 TEST(MppiScene,MotorwayMergeIsNoConflictPoint) {
     // The recorded motorway merge of prefab 55b1108c1b270001: a merge zone of radius 43.2 m on a path straight
     // through, no turn signal span. The tree's yield passes it (JunctionYield.MotorwayMergesAreNotStops), so the
@@ -100,6 +103,7 @@ TEST(MppiScene,MotorwayMergeIsNoConflictPoint) {
     EXPECT_EQ(f.build({},{}).at("junctions")[0].at("conflicts").size(),1u);
 }
 
+/// @brief 차량별 현재 위치와 과거 관측 정렬
 TEST(MppiScene,ObjectsAndTheirPast) {
     Fixture f;
     // A car 3 m right of the route 20 m ahead (x 97 is right of a truck heading north), one 150 m away.
@@ -122,6 +126,7 @@ TEST(MppiScene,ObjectsAndTheirPast) {
     EXPECT_NEAR(seen[0][0].get<double>(),-.5,1e-9);EXPECT_NEAR(seen[0][1].get<double>(),17.5,1e-9);EXPECT_NEAR(seen[0][2].get<double>(),3,1e-9);
 }
 
+/// @brief 다른 높이의 도로 위 차량 제외
 TEST(MppiScene,ObjectsOnAnotherLevelLeftOut) {
     Fixture f;
     f.ego.z=0;f.ego.grade=0;
@@ -140,6 +145,7 @@ TEST(MppiScene,ObjectsOnAnotherLevelLeftOut) {
     EXPECT_TRUE(scene.at("objects_past").contains("22"));
 }
 
+/// @brief 도로 경사를 반영해 다른 층의 차량 구별
 TEST(MppiScene,OtherLevelAlongTheGrade) {
     Fixture f;
     // A 5 % climb (tan grade 0.05) from road height 0: the road 100 m ahead is at 5.0 m.
@@ -152,6 +158,7 @@ TEST(MppiScene,OtherLevelAlongTheGrade) {
     EXPECT_EQ(scene.at("objects")[0][8],31);EXPECT_EQ(scene.at("objects")[1][8],33);
 }
 
+/// @brief 경로 길이가 짧을 때 정책이 참조할 수 있는 범위 계산
 TEST(MppiScene,PolicyReachRouteLine) {
     Fixture f;
     // The policies' reach: from 20 m behind to 260 m ahead on a 400 m lane, from s 50.
@@ -176,6 +183,7 @@ void nulls(const nlohmann::json& j,const std::string& path,std::vector<std::stri
 }
 } // namespace
 
+/// @brief 비유한 센서값이 장면 직렬화에 미치는 영향 확인
 TEST(MppiScene,NoNullFromNonFiniteInputs) {
     Fixture f;
     // The vehicle state as the relay sends it with the game paused: speed, acceleration and yaw rate NaN.
@@ -202,6 +210,7 @@ TEST(MppiScene,NoNullFromNonFiniteInputs) {
     EXPECT_EQ(scene.at("junctions")[0].at("conflicts").size(),1u);
 }
 
+/// @brief 경로 끝 너머의 곡선 정보 전달
 TEST(MppiScene,CurvesPastTheRouteLine) {
     Fixture f;
     // North to y 300, a right turn of radius 50 m through 90 degrees (s 300-378.5), east on; 1 m points. From s 50
@@ -231,6 +240,7 @@ TEST(MppiScene,CurvesPastTheRouteLine) {
     for(const auto& r:every) {EXPECT_GE(r[0].get<double>(),240);EXPECT_LE(r[0].get<double>(),340);}
 }
 
+/// @brief 교차로 경계에서 차로 선분 분할
 TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
     Fixture f;
     // The lane 0-200 m with a junction span 90-110: road 0-90, junction 90-110, road 110-200, cut at the span's ends.
@@ -259,6 +269,7 @@ TEST(MppiScene,LaneFilePiecesSplitAtJunctions) {
     EXPECT_EQ(off[2].pts.size(),47u);EXPECT_NEAR(off[2].pts.front()[1],109.3,1e-9);EXPECT_NEAR(off[2].pts[1][1],110,1e-9);
 }
 
+/// @brief 지도 파일의 교차로 곡선과 폭 복원
 TEST(MppiScene,SceneFileJunctionCurves) {
     const auto scene=nlohmann::json::parse(R"({"lines":[{"kind":"edge","points":[[0,0,0],[1,0,0]]},
         {"kind":"junction","s0":0,"points":[[0,0,0],[2,0,0],[4,1,0]],"prefab":"4ba1","curve":3},{"kind":"junction","points":[[0,0,0]]}]})");
@@ -295,6 +306,7 @@ std::vector<long long> set_bits(const std::vector<uint8_t>& bytes) {
 }
 } // namespace
 
+/// @brief 작은 점유 격자 비트와 Base64 표현 대조
 TEST(MppiNear,SmallBlockBitsAndBase64) {
     // Ego (1, 2) heading +x, window x -0.9..-0.1, y -1.9..-1.6: world x 0.1..0.9, y 0.1..0.4, cells i 0..3, j 0..1.
     perception::LocalObstacleMap map;
@@ -314,6 +326,7 @@ TEST(MppiNear,SmallBlockBitsAndBase64) {
     EXPECT_EQ(grid.at("bits").get<std::string>(),"Qg==");
 }
 
+/// @brief 회전한 자차 기준으로 근접 격자 영역 배치
 TEST(MppiNear,TurnedEgoDefaultWindow) {
     // Ego (100.1, 50.1) with cos yaw 0.8, sin yaw 0.6. The window's corners (u, v) -> (100.1 + 0.8 u - 0.6 v,
     // 50.1 + 0.6 u + 0.8 v): (-15, -20) (100.1, 25.1), (50, -20) (152.1, 64.1), (-15, 20) (76.1, 57.1), (50, 20)
@@ -342,6 +355,7 @@ TEST(MppiNear,TurnedEgoDefaultWindow) {
     EXPECT_NEAR(y0+gu*std::sin(yaw)+gv*std::cos(yaw),.005,1e-3);
 }
 
+/// @brief 유효 시간 안의 근접 격자만 사용
 TEST(MppiNear,OnlyWithAFreshGrid) {
     perception::LocalObstacleMap map;
     S::Ego ego;ego.x=100.1;ego.y=50.1;
@@ -356,6 +370,7 @@ TEST(MppiNear,OnlyWithAFreshGrid) {
 // The lever command (planning::lever_command, shared by the planner's mppi drive and sim_city's trajectory policy):
 // MPPI's lever in place of the tree's lane change; the tree's junction turn signal while MPPI keeps its lane; the
 // tree's lane change while drive_speed moves over.
+/// @brief 실제 제어와 관찰 전용 및 비활성 상태에서 제어 주체 구분
 TEST(MppiLever,SourceInDriveAgainstShadowAndOff) {
     using B=planning::LeverBy;
     const auto is=[](planning::LeverCommand c,int command,B by) {return c.command==command && c.by==by;};

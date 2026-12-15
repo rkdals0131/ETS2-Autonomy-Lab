@@ -50,13 +50,17 @@ launcher = { cmd = "cmd /c start \"\" pythonw apps/launcher/launcher.py" }
 # ot/ tests). test-python: the unittest cases in tests/python (tools, no game). test: build,
 # test-portable, test-python, then the gtests of ets2_relay, ets2_sensor_degradation and
 # ets2_autonomy (colcon).
+workbench = { cmd = "python tools/catalog/cli.py" }
 verify = { cmd = "python tools/verify.py" }
 test-city = { cmd = "cmake -S apps/sim -B apps/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build apps/sim/build && python tools/verify.py city" }
 test-learn = { cmd = "python tools/verify.py learn" }
-ci = { depends-on = ["test", "test-city"] }
+verify-links = { cmd = "python tools/verify.py links" }
+verify-changed = { cmd = "python tools/verify.py changed" }
+verify-inventory = { cmd = "python tools/verify.py inventory" }
+ci = { depends-on = ["test", "test-city"], cmd = "python tools/verify.py inventory" }
 test-portable = { cmd = "cmake -S tests -B tests/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build tests/build && python tools/verify.py portable" }
 test-python = { cmd = "python tools/verify.py python" }
-test = { cmd = "colcon test --merge-install --packages-select ets2_relay ets2_sensor_degradation ets2_autonomy && colcon test-result --verbose", cwd = "ros2", depends-on = ["build", "test-portable", "test-python"] }
+test = { cmd = "python ../tools/verify.py ros", cwd = "ros2", depends-on = ["build", "test-portable", "test-python"] }
 # Comment lint (tools/lint_comments.py): lint-comments checks only the comment lines changed against HEAD
 # (exit 1 on any finding); lint-comments-all checks every hand-written production file.
 lint-comments = { cmd = "python tools/lint_comments.py --diff HEAD" }

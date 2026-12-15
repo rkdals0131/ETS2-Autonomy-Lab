@@ -21,7 +21,7 @@ def route_name(strip):
 
 
 def scenario_name(case):
-    return {'open':'옆 차로가 비어 있음', 'blocked':'옆 차로에 차량이 있음',
+    return {'stopped':'정지 차량 접근', 'open':'옆 차로가 비어 있음', 'blocked':'옆 차로에 차량이 있음',
                     'follow':'앞차 추종', 'stop':'정지한 앞차에 접근', 'natural0':'기본 교통 상황'}.get(case, case)
 
 
@@ -86,9 +86,11 @@ def traffic(item):
         case = recipe.get('case', '')
         scenario = scenario_name(case)
         name = route_name(recipe['strip']) + ('  '+scenario if scenario else '')
-        policy = recipe.get('policy', '')
+        policy = recipe.get('policy', '규칙 기반 제어')
         if policy == 'v3':
             policy = 'v3-hybrid' if '--v3-hybrid' in recipe.get('mppi_args','').split() else 'v3-raw'
+        if recipe.get('rig'):
+            conditions['차량 편성'] = recipe['rig']
         if case:
             conditions['시나리오 ID'] = case
         conditions['제어 방식'] = controller(policy)

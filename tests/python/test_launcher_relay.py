@@ -35,12 +35,14 @@ def bare_controller():
 
 class RelayWaitTest(unittest.TestCase):
     def test_decision(self):
+        """릴레이 상태에 따른 실행 여부 판단"""
         self.assertEqual(launcher.relay_wait(10.0, 9.0, {"sent_bundles": 0}, 0.0), "running")
         self.assertEqual(launcher.relay_wait(10.0, 9.0, {}, 0.0), "connecting")  # no report yet
         self.assertEqual(launcher.relay_wait(40.0, 30.0, {"sent_bundles": 0}, 0.0), "timeout")
         self.assertEqual(launcher.relay_wait(40.0, 30.0, {"sent_bundles": 0}, 10.0), "connecting")
 
     def test_restart_gets_a_fresh_timeout(self):
+        """재시작 시 새 대기 시간 부여"""
         c = bare_controller()
         c.started, c.last_relay = 0.0, 100.0  # the first relay started long ago and reported
         c.state["relay"] = {"sent_bundles": 5, "paused": False}
@@ -63,6 +65,7 @@ class RelayConfigTest(unittest.TestCase):
     """The cadences the relay is started with: the LiDAR range image 5 Hz moving, 0.5 Hz still, and the camera
     previews 2 Hz moving, 0.2 Hz still, each unless bridge.local.json sets its own."""
     def test_values(self):
+        """센서 활성화 조합을 릴레이 설정에 반영"""
         self.assertEqual(launcher.relay_settings({}), CADENCES)
         own = {"rig": "r.json", "lidar_range_hz": 2.0}
         self.assertEqual(launcher.relay_settings(own), {**CADENCES, **own})
@@ -72,6 +75,7 @@ class RelayConfigTest(unittest.TestCase):
         self.assertEqual(launcher.relay_settings(both), {**CADENCES, **both})
 
     def test_file_beside_the_settings_and_the_relays_command_line(self):
+        """설정 파일 옆에 생성한 릴레이 구성의 경로 전달"""
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "bridge.local.json"
             settings = {"rig": "../../ot/presets/rig.json", "lidar": "../../ot/presets/lidar.json", "camera_hz": 30.0}
@@ -91,6 +95,7 @@ class RelayConfigTest(unittest.TestCase):
             self.assertIn("camera_enabled:=false", command)
 
     def test_unreadable_settings_go_to_the_relay_as_they_are(self):
+        """설정을 읽을 수 없을 때 원본 경로 유지"""
         with tempfile.TemporaryDirectory() as directory:
             missing = Path(directory) / "bridge.local.json"
             self.assertEqual(launcher.write_relay_config(missing), missing)
@@ -101,6 +106,7 @@ class RelayConfigTest(unittest.TestCase):
 
 class MissingProviderTest(unittest.TestCase):
     def test_assistance_off_relay_untouched(self):
+        """운전 보조를 꺼도 릴레이 유지"""
         c = bare_controller()
         saved = launcher.PROJECT_ROOT, launcher.BRIDGE_ROOT
         with tempfile.TemporaryDirectory() as empty:
@@ -133,6 +139,7 @@ def job_pids(job):
 
 class JobTest(unittest.TestCase):
     def test_child_runs_in_the_job_with_its_child(self):
+        """런처가 시작한 자식과 손자 프로세스의 종료 범위 확인"""
         job = launcher.Job()
         try:
             child = job.popen([sys.executable, "-c", STARTS_A_CHILD], stdin=subprocess.DEVNULL,

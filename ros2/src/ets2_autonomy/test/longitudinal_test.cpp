@@ -112,6 +112,7 @@ TEST(AccMpc,StopsAndHoldsWithoutLead) {
 
 #include "control/road_grade.hpp"
 
+/// @brief 경사 추정값이 정지 중 위치 잡음에 따라 변하지 않는지 확인
 TEST(RoadGrade,RiseOverTheLast20m) {
     RoadGrade grade;
     EXPECT_TRUE(std::isnan(grade.update(0,0,0)));

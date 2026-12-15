@@ -67,6 +67,7 @@ class LayoutStateTest(unittest.TestCase):
         return layout
 
     def test_state_written_before_the_first_change(self):
+        """CPU 배치 변경 전 원래 설정 기록"""
         self.apply()
         changes = [c for c in self.fake.calls if c[0] == "process"]
         self.assertTrue(all(c[4] for c in changes), changes)  # the file existed at every change
@@ -75,6 +76,7 @@ class LayoutStateTest(unittest.TestCase):
         self.assertEqual(self.fake.processes[VIEWER][1:], [0xFF00, cpu_layout.BELOW_NORMAL])
 
     def test_stop_restores_and_clears(self):
+        """종료 시 원래 프로세서 배치 복원"""
         self.apply().restore()
         self.assertFalse(self.state.exists())
         self.assertEqual(self.fake.processes[GAME], [111, 0xFFFF, 0x20])
@@ -82,6 +84,7 @@ class LayoutStateTest(unittest.TestCase):
         self.assertEqual(self.fake.threads, {MAIN_TID: 0xFFFF, OTHER_TID: 0xFFFF})
 
     def test_killed_launcher_is_undone_on_the_next_start(self):
+        """런처 강제 종료 후 다음 시작에서 이전 배치 복구"""
         self.apply()  # ... and the launcher dies here: nothing restored, the file stays
         self.assertTrue(self.state.exists())
         self.fake.calls.clear()
@@ -97,6 +100,7 @@ class LayoutStateTest(unittest.TestCase):
         self.assertLess(order.index("process"), order.index("thread"))
 
     def test_restarted_game_is_not_touched(self):
+        """재시작한 게임에 이전 프로세스 설정을 적용하지 않음"""
         self.apply()
         self.fake.processes[GAME][0] = 999  # the same pid now names another process
         del self.fake.processes[VIEWER]  # and the viewer is gone
@@ -106,6 +110,7 @@ class LayoutStateTest(unittest.TestCase):
         self.assertFalse(self.state.exists())
 
     def test_no_file_nothing_to_do(self):
+        """복원 기록이 없으면 CPU 설정 유지"""
         self.assertIsNone(cpu_layout.restore_leftover(self.state))
 
 

@@ -148,6 +148,7 @@ json telemetry() {
 }
 }
 
+/// @brief 차량 상태 메시지를 ROS 생성 타입으로 역직렬화해 필드 대조
 TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
     const auto state=telemetry();
     const auto packet=bridge::state_messages(state,"session",base,true);
@@ -311,6 +312,7 @@ TEST(Messages,StateMessagesMatchTheGeneratedTypes) {
 
 // The core's caps (256 entries, 48 of them with the widest path: 8 segments with node uids, 4
 // spans, 8 slots) fit the relay's buffer estimate and deserialize field for field.
+/// @brief 교통 의도와 연결 구간 개수의 최대 범위 확인
 TEST(Messages,TrafficIntentAtTheCaps) {
     auto state=telemetry();
     json vehicles=json::array();
@@ -346,6 +348,7 @@ TEST(Messages,TrafficIntentAtTheCaps) {
 
 // The core's own JSON (world_read.hpp traffic_json, core 0.72.0) for turn signals and junction
 // slots, through the relay, field for field.
+/// @brief 게임의 교차로 진입 정보가 ROS 메시지에 도달하는지 확인
 TEST(Messages,CoreJunctionSlotsReachTheMessage) {
     using namespace ot::world;
     using TS=ets2_msgs::msg::TrafficState;
@@ -387,6 +390,7 @@ TEST(Messages,CoreJunctionSlotsReachTheMessage) {
     EXPECT_EQ(traffic.slot_entry_priority_base,(std::vector<uint32_t>{0x50002,0x80030000}));EXPECT_EQ(traffic.slot_entry_flags,(std::vector<uint32_t>{1,2}));
 }
 
+/// @brief 운동 상태와 고정 좌표 및 진단 메시지 형식 일치
 TEST(Messages,MotionStaticAndDiagnosticMessagesMatchTheGeneratedTypes) {
     bridge::MotionSample sample;sample.stamp_us=us;
     sample.wheels={{0,3},{3.5,3.6},{.05,0},{.5,.52},{true,false},{.012,-.004},{0,1},{7,0xFFFFFFFF}};
@@ -476,6 +480,7 @@ json with_events(json events,uint64_t received,uint64_t dropped=0) {
 }
 }
 
+/// @brief 게임 이벤트를 순번 순서대로 한 번씩만 발행
 TEST(Messages,GameEventsArePublishedOnceInSeqOrder) {
     // Reliable, not latched, a history of 50.
     const auto topics=bridge::topics();
@@ -545,6 +550,7 @@ json configuration(std::vector<json> attributes,uint64_t revision) {
 }
 }
 
+/// @brief 보고된 트레일러별 상태와 연결 정보 전달
 TEST(Messages,TrailerStateCarriesEachReportedTrailer) {
     auto state=telemetry();auto& sdk=state["sdk"];
     sdk["trailer.0.velocity.linear"]=channel({1.0,2.0,3.0});sdk["trailer.0.velocity.angular"]=channel({.01,.02,.03});
@@ -589,6 +595,7 @@ TEST(Messages,TrailerStateCarriesEachReportedTrailer) {
     EXPECT_EQ(count_messages(packet,"/ets2/ground_truth/trailer/pose"),1u);
 }
 
+/// @brief 100 ms 주기와 스위치 변경 시점의 차량 상태 발행
 TEST(Messages,VehicleStatusEvery100MsAndOnEachSwitch) {
     // A core before 0.68.0: the new channels are unknown.
     {
@@ -639,6 +646,7 @@ TEST(Messages,VehicleStatusEvery100MsAndOnEachSwitch) {
     EXPECT_EQ(publisher.published(),3u);
 }
 
+/// @brief 차량 구성 변경 시 새 설정 발행
 TEST(Messages,ConfigurationsArePublishedWhenTheyChange) {
     json configs={
         {"job",configuration({},3)},
@@ -722,6 +730,7 @@ TEST(Messages,ConfigurationsArePublishedWhenTheyChange) {
     EXPECT_TRUE(detached.trailers.empty());EXPECT_EQ(detached.configs_revision,0u);
 }
 
+/// @brief 센서 메시지를 ROS 생성 타입으로 읽어 값 대조
 TEST(Messages,SensorMessagesMatchTheGeneratedTypes) {
     // One 2x2 view with colour, depth, a preview, one GT vehicle and a two-beam LiDAR.
     const std::array<double,16> projection{1.5,0,0,0, 0,2,0,0, 0,0,-1,-.2, 0,0,-1,0};
@@ -868,6 +877,7 @@ bool has_topic(const bridge::Packet& packet,const std::string& topic) {
 }
 }
 
+/// @brief 같은 프레임의 라이다 자료를 하나로 병합
 TEST(Messages,LidarSourcesFromOneFrameMerge) {
     const V at{10,3,-20};
     const auto packet=two_source_lidar({500,1300,at},{500,1300,at});
@@ -879,6 +889,7 @@ TEST(Messages,LidarSourcesFromOneFrameMerge) {
     EXPECT_EQ(cloud.data[21],0);EXPECT_EQ(cloud.data[36+21],1); // source_camera
 }
 
+/// @brief 서로 다른 프레임의 라이다 자료를 제외하고 누락 집계
 TEST(Messages,LidarSourcesFromDifferentFramesAreDroppedAndCounted) {
     // 2026-11-23 (docs/28 §11.25): a truck without the parking brake settles between
     // frames, so the two sources of one bundle were tens of µm or more apart.
@@ -893,6 +904,7 @@ TEST(Messages,LidarSourcesFromDifferentFramesAreDroppedAndCounted) {
     }
 }
 
+/// @brief 라이다 입력의 프레임 불일치에 따른 세션 종료 확인
 TEST(Messages,LidarSourcesOfOneFrameApartEndTheSession) {
     // Same render and SDK frame but different origins: the core rendered the co-mounted
     // views from different places, which no frame skew explains.
@@ -901,6 +913,7 @@ TEST(Messages,LidarSourcesOfOneFrameApartEndTheSession) {
     catch(const std::runtime_error& e) {EXPECT_NE(std::string(e.what()).find("not co-located"),std::string::npos)<<e.what();}
 }
 
+/// @brief 라이다 거리를 센티미터 정수로 변환
 TEST(Messages,LidarRangeInWholeCentimetres) {
     EXPECT_EQ(bridge::lidar_range_cm(10.f),1000);
     EXPECT_EQ(bridge::lidar_range_cm(12.344f),1234);
@@ -955,6 +968,7 @@ V direction_deg(double elevation,double azimuth) {
 }
 }
 
+/// @brief 거리 영상의 행과 열을 점군 배치와 일치시킴
 TEST(Messages,LidarRangeImageInTheLayoutOfThePoints) {
     const float nan=std::numeric_limits<float>::quiet_NaN();
     // A return at 12.344 m, invalid depth (2), beyond the maximum range (3), a return at 250 m,
@@ -972,6 +986,7 @@ TEST(Messages,LidarRangeImageInTheLayoutOfThePoints) {
     EXPECT_EQ(cloud.height,image.height);EXPECT_EQ(cloud.width,image.width);
 }
 
+/// @brief 라이다 광선 정보를 요청마다 한 번만 발행
 TEST(Messages,LidarBeamsArePublishedOncePerDemand) {
     // Two source views of L_F in one bundle: one beam table.
     const std::vector<Return> returns(6,Return{10,0,0,10});
@@ -1001,6 +1016,7 @@ TEST(Messages,LidarBeamsArePublishedOncePerDemand) {
     EXPECT_FALSE(back.data.empty()); // demanded again after a gap
 }
 
+/// @brief 격자 변경 시 새 광선 정보 발행
 TEST(Messages,LidarBeamsFollowAChangedGrid) {
     const std::vector<Return> returns(6,Return{10,0,0,10});
     const bridge::Demand wanted{"/ets2/lidar/L_F/beams"};
@@ -1019,6 +1035,7 @@ TEST(Messages,LidarBeamsFollowAChangedGrid) {
     EXPECT_TRUE(same.data.empty());
 }
 
+/// @brief 광선 방향과 거리로 원래 점 좌표 복원
 TEST(Messages,LidarRangeAndBeamsRebuildThePoints) {
     const float nan=std::numeric_limits<float>::quiet_NaN();
     const auto bundle=grid_lidar({{{12.344f,0,0,12},{nan,2,1,nan},{nan,3,2,300},{250.f,0,3,240},{nan,1,UINT32_MAX,nan},{.006f,0,0,.006f}}});
@@ -1037,6 +1054,7 @@ TEST(Messages,LidarRangeAndBeamsRebuildThePoints) {
     for(size_t k=0;k<3;++k) EXPECT_NEAR(xyz[k]*cm[0]/100.0,first[k]*12.344,.005);
 }
 
+/// @brief 압축된 라이다 거리의 무손실 복원과 발행 주기 확인
 TEST(Messages,LidarCompressedRangeLosslessAndScheduled) {
     const float nan=std::numeric_limits<float>::quiet_NaN();
     const auto bundle=grid_lidar({{{12.344f,0,0,12},{nan,2,1,nan},{nan,3,2,300},{250.f,0,3,240},{nan,1,UINT32_MAX,nan},{.006f,0,0,.006f}}});
@@ -1069,6 +1087,7 @@ TEST(Messages,LidarCompressedRangeLosslessAndScheduled) {
     EXPECT_TRUE(sched.due(3500000,{5.02,0,0},eye));  // 2.0 s standstill
 }
 
+/// @brief 정차 시 미리보기 발행 빈도 축소
 TEST(Messages,PreviewsSlowDownWhileStanding) {
     // preview_hz 2, preview_still_hz 0.2: standing, one preview per 5 s, accepted from 4.75 s
     // (half a 0.5 s preview period early); moving, every preview the core renders.
@@ -1120,6 +1139,7 @@ bridge::SensorBundle preview_bundle(uint64_t sim_us,double ego_x) {
 }
 }
 
+/// @brief 정차 중 생략한 영상의 카메라 정보도 함께 제외
 TEST(Messages,StandingPreviewsAreLeftOutWithTheirCameraInfo) {
     ASSERT_TRUE(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)));
     struct ComEnd {~ComEnd(){CoUninitialize();}} com;
@@ -1141,6 +1161,7 @@ TEST(Messages,StandingPreviewsAreLeftOutWithTheirCameraInfo) {
     EXPECT_TRUE(published(11000000,11));  // standing 5.0 s
 }
 
+/// @brief 독립 JPEG 디코더로 미리보기 영상 복원 오차 확인
 TEST(Messages,PreviewJpegDecodesWithAnIndependentDecoder) {
     // 64x48 RGBA in 32x24 quadrants: red, green, blue, and a grey ramp 64 + 4 per column.
     constexpr uint32_t width=64,height=48;
@@ -1229,6 +1250,7 @@ json core_job_target(const char* scenario,uint64_t frame,uint64_t stamp_us) {
 }
 }
 
+/// @brief 화물 작업 목표 변경을 감지해 선택한 주차면 정보 전달
 TEST(Messages,JobTargetFromTheCoreReadingOnChange) {
     using ets2_msgs::msg::JobTarget;
     const auto expect_spot=[](const ets2_msgs::msg::JobSpot& spot,const json& core,const std::string& what) {

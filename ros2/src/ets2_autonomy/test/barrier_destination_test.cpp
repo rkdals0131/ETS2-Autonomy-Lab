@@ -45,6 +45,7 @@ planning::SemaphoreEntry entry(uint64_t uid,uint32_t number,uint8_t kind,uint32_
 }
 } // namespace
 
+/// @brief 요금소 차단기 이벤트의 위치와 식별 정보 해석
 TEST(BarrierEvent,ParsesTheTollGateEvent) {
     const auto events=nlohmann::json::parse(R"([
         {"type":"toll_gate","s":149.11,"prefab":"4df141890370001","semaphore":10,"semaphore_type":"BarrierAutomatic","descriptor_type":"UseProfile","profile":"ab_toll","s_locator":151.84},
@@ -62,6 +63,7 @@ TEST(BarrierEvent,ParsesTheTollGateEvent) {
     EXPECT_FALSE(planning::traffic_light_event(events[0]));
 }
 
+/// @brief 시설 ID가 없는 차단기는 위치로 상태 연결
 TEST(BarrierEvent,JoinsByKeyThenByPositionForEntriesWithoutAPrefab) {
     const std::optional<LanePath> lane=lane_at(0);
     std::vector<Barrier> barriers={barrier(103,106,0,false),barrier(300,NAN,0,false,4)};
@@ -86,6 +88,7 @@ TEST(BarrierEvent,JoinsByKeyThenByPositionForEntriesWithoutAPrefab) {
     EXPECT_TRUE(barriers[0].known);EXPECT_EQ(barriers[0].state,bs::closing);
 }
 
+/// @brief 열림이 확인된 경우에만 차단기 통과
 TEST(BarrierStop,StopsUnlessOpen) {
     auto d=decide(world(bs::closed));
     EXPECT_TRUE(d.stop);EXPECT_TRUE(d.barrier);EXPECT_EQ(d.reason,"barrier closed");
@@ -130,6 +133,7 @@ TEST(BarrierStop,StopsUnlessOpen) {
     EXPECT_EQ(decide(world(bs::closed,false)).state,bs::unknown);
 }
 
+/// @brief 통과한 차단기를 제외하고 전방에서 가장 가까운 차단기 선택
 TEST(BarrierStop,RangePassedAndTheNearestFirst) {
     auto w=world(bs::closed);
     EXPECT_FALSE(decide(planning::World{}).barrier);
@@ -146,6 +150,7 @@ TEST(BarrierStop,RangePassedAndTheNearestFirst) {
     EXPECT_TRUE(d.stop);EXPECT_DOUBLE_EQ(d.s,150);EXPECT_EQ(d.number,1u);
 }
 
+/// @brief 열린 차단기 아래로 진입한 뒤 닫히더라도 통과 유지
 TEST(BarrierStop,ReleasedWhenOpenAndTheGoHoldsUnderAClosingArm) {
     auto w=world(bs::closed);w.speed=0;w.path_s=97;                       // standing 2 m before the line
     auto d=decide(w);ASSERT_TRUE(d.stop);
@@ -174,6 +179,7 @@ TEST(BarrierStop,ReleasedWhenOpenAndTheGoHoldsUnderAClosingArm) {
 // arm was abreast of the cab at the same s (its line 2.0 m behind the bumper). Booth 7 held the truck until the
 // driver braked. Its arm is beside the truck, not ahead: no stop. An arm still ahead of the bumper after such a
 // switch is one.
+/// @brief 옆 부스의 차단기를 정지 대상으로 선택하지 않음
 TEST(BarrierStop,AnotherBoothsArmBesideTheTruckIsNoStop) {
     auto w=world(bs::open);w.speed=0;w.path_s=101;                       // the line (105) 2.0 m behind the bumper (107)
     w.barriers[0].number=6;
@@ -190,6 +196,7 @@ TEST(BarrierStop,AnotherBoothsArmBesideTheTruckIsNoStop) {
 // A held go lasts while the truck drives through (faster than 0.5 m/s). Standing, it is decided anew
 // every tick: the arm closing in front of a truck that has not started is a stop (the 2026-12-09
 // drive held "passing" from 18:33:22.0 with the truck standing at an emergency stop).
+/// @brief 정지한 차량을 차단기 통과 중으로 판단하지 않음
 TEST(BarrierStop,AStandingTruckIsNotPassing) {
     auto w=world(bs::open);w.speed=0;w.path_s=97;                         // standing 2 m before the line
     auto d=decide(w);ASSERT_TRUE(d.go_held);
@@ -224,6 +231,7 @@ TEST(BarrierStop,AStandingTruckIsNotPassing) {
 // standing truck and held the go, the gate began to close at 03:03:26.0 and was closed at 03:03:27.5, and
 // the truck hit the arm at 03:03:28.9 at 15 km/h (the next decision, 03:03:29.125: the line 1.4 m behind
 // the bumper). The truck's speeds are drive_speed's log lines; its travel is their integral.
+/// @brief 앞차 통과 후 다시 닫히는 차단기에 정지
 TEST(BarrierStop,AGateOpenedForTheVehicleAheadClosesBeforeTheTruck) {
     const std::vector<std::array<double,2>> speed={{21.217,0},{21.791,.00064},{22.792,.525},{23.792,1.489},{24.795,1.995},
                                                    {25.812,2.353},{26.834,3.208},{27.840,3.369},{28.845,4.154}};
@@ -270,6 +278,7 @@ TEST(BarrierStop,AGateOpenedForTheVehicleAheadClosesBeforeTheTruck) {
     EXPECT_NEAR(stopped_line_m,8.7,.3);
 }
 
+/// @brief 차로 파일이 바뀌어도 같은 차단기에 정지
 TEST(BarrierStop,TheSameStopOnTheLaneFilesBeside) {
     auto w=world(bs::closed);w.lane->path_id=10;
     const auto d=decide(w);ASSERT_TRUE(d.stop);
@@ -305,6 +314,7 @@ struct Booth {
 };
 } // namespace
 
+/// @brief 정차 1초 후 결제 요청을 시작해 5초 간격으로 세 번까지 시도
 TEST(TollActivate,PressesAfterOneSecondStoppedThenEveryFiveSecondsThreeTimes) {
     auto w=booth_world();Booth b;
     EXPECT_EQ(b.run(w,0,160),(std::vector<int>{10,60,110}));           // 1 s, 6 s, 11 s
@@ -319,6 +329,7 @@ TEST(TollActivate,PressesAfterOneSecondStoppedThenEveryFiveSecondsThreeTimes) {
     b.run(w,11,40);EXPECT_EQ(b.toll.status,"paying (press 1/3)");
 }
 
+/// @brief ACC 활성 상태로 정지선 가까이 멈춘 경우에만 결제
 TEST(TollActivate,OnlyStoppedNearTheLineWithAccOn) {
     // Rolling at 0.3 m/s: not stopped.
     auto w=booth_world();w.speed=.3;Booth b;
@@ -337,6 +348,7 @@ TEST(TollActivate,OnlyStoppedNearTheLineWithAccOn) {
     EXPECT_TRUE(b.run(w,0,30).empty());EXPECT_TRUE(b.toll.status.empty());
 }
 
+/// @brief 닫힌 수동 요금소에서만 결제 요청
 TEST(TollActivate,OnlyAtAClosedManualBooth) {
     Booth b;
     // An automatic booth, or the same barrier closing, opening, without an entry or with a stale topic.
@@ -357,6 +369,7 @@ TEST(TollActivate,OnlyAtAClosedManualBooth) {
     EXPECT_EQ(b.run(w,0,30),(std::vector<int>{10}));
 }
 
+/// @brief 결제 요청 후 차단기가 열리면 재시도 중지
 TEST(TollActivate,StopsOnceTheBarrierOpensAfterAPress) {
     auto w=booth_world();Booth b;
     ASSERT_EQ(b.run(w,0,11),(std::vector<int>{10}));
@@ -375,6 +388,7 @@ TEST(TollActivate,StopsOnceTheBarrierOpensAfterAPress) {
     EXPECT_EQ(b.run(w,20,40),(std::vector<int>{30}));
 }
 
+/// @brief 결제 완료 이벤트 수신 시 재시도 중지
 TEST(TollActivate,StopsOnThePaidEvent) {
     auto w=booth_world();Booth b;
     ASSERT_EQ(b.run(w,0,11),(std::vector<int>{10}));
@@ -392,6 +406,7 @@ TEST(TollActivate,StopsOnThePaidEvent) {
     EXPECT_TRUE(b.run(w,5,100).empty());
 }
 
+/// @brief 부스 앞에 다른 차량이 있으면 결제하지 않음
 TEST(TollActivate,NotFromBehindAVehicleAtTheBooth) {
     // Queued 9 m before the line behind a car at the booth (its box 99.75 to 104.25 m).
     auto w=booth_world();w.path_s=w.x=90;w.objects={{5,102,0,0,0,4.5,1.9}};Booth b;
@@ -414,6 +429,7 @@ TEST(TollActivate,NotFromBehindAVehicleAtTheBooth) {
     EXPECT_EQ(b.run(w,30,40),(std::vector<int>{30}));
 }
 
+/// @brief 차단기별 결제 횟수 관리와 기능 해제 시 출력 억제
 TEST(TollActivate,CountsPerBarrierAndOnlyPublishesWhenOn) {
     auto w=booth_world();Booth b;
     ASSERT_EQ(b.run(w,0,170).size(),3u);
@@ -447,6 +463,7 @@ DestinationStopDecision arrive(const planning::World& w,const DestinationStopDec
 }
 } // namespace
 
+/// @brief 목적지 좌표가 없을 때 마지막 경로점 선택
 TEST(RouteFile,TheGoalOrTheLastPoint) {
     auto r=planning::route_goal_from_json(nlohmann::json::parse(R"({"source":"game","goal":[10,20],"polyline":[[0,0,1],[5,5,1],[9,19,1]]})"));
     ASSERT_TRUE(r);EXPECT_DOUBLE_EQ(r->goal[0],10);EXPECT_DOUBLE_EQ(r->goal[1],20);EXPECT_EQ(r->polyline.size(),3u);
@@ -458,6 +475,7 @@ TEST(RouteFile,TheGoalOrTheLastPoint) {
     EXPECT_FALSE(planning::route_goal_from_json(nlohmann::json::parse(R"([1,2])")));
 }
 
+/// @brief 목적지와 가장 가까운 차로 지점에 정지
 TEST(DestinationStop,TheLanePointNearestToTheGoal) {
     auto w=destination_world();
     auto d=arrive(w);
@@ -471,6 +489,7 @@ TEST(DestinationStop,TheLanePointNearestToTheGoal) {
     w=destination_world();w.lane.reset();EXPECT_FALSE(arrive(w).stop);
 }
 
+/// @brief 이어지는 경로의 관측 끝점을 목적지로 오인하지 않음
 TEST(DestinationStop,AMinimumAtTheFarEndOfAContinuingPathDoesNotCount) {
     // The goal 50 m past the lane's end (1200): the nearest point is the end itself.
     auto w=destination_world();w.route_goal=route(1250,0);
@@ -486,6 +505,7 @@ TEST(DestinationStop,AMinimumAtTheFarEndOfAContinuingPathDoesNotCount) {
     w.route_goal=route(1191,5);EXPECT_FALSE(arrive(w).stop);
 }
 
+/// @brief 경로 종점 근처에서만 도착 판단
 TEST(DestinationStop,OnlyNearTheRoutesEnd) {
     // A route that passes its own end point early: (500, 3) first, then a 3 km loop back to it.
     auto w=destination_world();
@@ -497,6 +517,7 @@ TEST(DestinationStop,OnlyNearTheRoutesEnd) {
     EXPECT_TRUE(arrive(w).stop);
 }
 
+/// @brief 경로 위에 정지 목표를 유지하다가 도착 처리
 TEST(DestinationStop,KeptOnThePathThenArrived) {
     auto w=destination_world();
     auto d=arrive(w);ASSERT_TRUE(d.stop);
@@ -523,6 +544,7 @@ TEST(DestinationStop,KeptOnThePathThenArrived) {
 // decided within 100 m stays (on the same path, and placed anew on another), until the front bumper is
 // 10 m past it, the truck 300 m from the goal, or a route comes again; a route cancelled farther away
 // cancels the stop as before.
+/// @brief 게임 경로가 목적지 근처에서 끝나도 정지 목표 유지
 TEST(DestinationStop,KeptWhenTheGamesRouteEndsNearIt) {
     auto w=destination_world();
     w.x=w.path_s=480;                                                   // front bumper at 486, the line at 500
@@ -615,6 +637,7 @@ planning::TrafficLight red_light(double s) {
 }
 } // namespace
 
+/// @brief 차단기 제어 해제 시 판단만 표시
 TEST(BehaviorTree,BarrierShownOnlyWhenOff) {
     Planner p;
     EXPECT_EQ(p.tick(0),"lane change right (route): signalling; barrier: stop (barrier closed) [shown only]");
@@ -622,6 +645,7 @@ TEST(BehaviorTree,BarrierShownOnlyWhenOff) {
     EXPECT_FALSE(planning::stop_output(p.c));
 }
 
+/// @brief 차단기 정지 위치 근처에서 차로 변경 보류
 TEST(BehaviorTree,BarrierStopHoldsRouteLaneChangesNearIt) {
     Planner p;p.c.barriers=true;
     p.c.w.path_s=40;                                                     // the line 59 m ahead
@@ -641,6 +665,7 @@ TEST(BehaviorTree,BarrierStopHoldsRouteLaneChangesNearIt) {
 // truck standing just past its open booth signalled a keep right change into the lane of the closed booth beside).
 // No lane change of the tree starts while the truck's body is in it, the barrier open or not; it starts once the
 // rear is out.
+/// @brief 요금소 안에서 차로 변경 억제
 TEST(BehaviorTree,TollPlazaHoldsLaneChanges) {
     Planner p;p.c.barriers=true;
     p.c.w.junctions.front().s=106-145.5;p.c.w.junctions.front().s_end=106+144;
@@ -653,6 +678,7 @@ TEST(BehaviorTree,TollPlazaHoldsLaneChanges) {
     EXPECT_EQ(p.tick(.2),"lane change right (route): signalling");
 }
 
+/// @brief 수동 요금소 결제 기능이 켜진 경우에만 실행
 TEST(BehaviorTree,PaysAtAManualBoothOnlyWithTollActivate) {
     const auto standing=[](Planner& p) {
         p.c.w.route.clear();p.c.w.right.reset();
@@ -676,6 +702,7 @@ TEST(BehaviorTree,PaysAtAManualBoothOnlyWithTollActivate) {
     EXPECT_NE(r.c.decision.find("barrier: paying (press 1/3) [shown only]"),std::string::npos);
 }
 
+/// @brief 동시에 발생한 세 정지 조건 중 가까운 지점 선택
 TEST(BehaviorTree,TheNearestOfTheThreeStops) {
     Planner p;p.c.w.route.clear();
     p.c.signals=p.c.barriers=p.c.destination_stops=true;
@@ -703,6 +730,7 @@ TEST(BehaviorTree,TheNearestOfTheThreeStops) {
     EXPECT_FALSE(planning::stop_output(p.c));
 }
 
+/// @brief 목적지에 도착하면 주행 상태와 정지 출력 갱신
 TEST(BehaviorTree,ArrivedAtTheDestination) {
     Planner p;p.c.w.route.clear();p.c.w.barriers.clear();p.c.destination_stops=true;
     p.c.w.route_goal=route(300,2);p.c.w.lane_end_reason="road_end";

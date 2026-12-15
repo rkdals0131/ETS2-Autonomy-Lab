@@ -55,6 +55,7 @@ StopSignDecision decide(const planning::World& w,const StopSignDecision& previou
 void at_the_line(planning::World& w,double t,double speed=0) {w.path_s=w.x=90;w.speed=speed;w.t=t;}
 } // namespace
 
+/// @brief 교차로의 일시정지와 양보 표지 속성 해석
 TEST(StopSign,ParseTheJunctionFlags) {
     const auto events=nlohmann::json::parse(R"([
         {"type":"junction","s":25.04,"s_end":51.58,"prefab":"49ce22980a8f088a","turn_deg":-90,"priority":5,
@@ -71,6 +72,7 @@ TEST(StopSign,ParseTheJunctionFlags) {
     EXPECT_FALSE(j[3].stop_sign);
 }
 
+/// @brief 일시정지를 마친 다음 교차로 진입 가능 여부 판단
 TEST(StopSign,FullStopThenTheJunctionIsChecked) {
     // Beyond 250 m of the front bumper: not yet (the lights' range).
     auto w=world(-160);
@@ -103,6 +105,7 @@ TEST(StopSign,FullStopThenTheJunctionIsChecked) {
     EXPECT_FALSE(d.made(junction_uid));
 }
 
+/// @brief 정지선에서 완전히 멈춘 경우에만 일시정지 인정
 TEST(StopSign,OnlyAFullStopAtTheLineCounts) {
     auto w=world();
     auto d=decide(w);
@@ -134,6 +137,7 @@ TEST(StopSign,OnlyAFullStopAtTheLineCounts) {
     EXPECT_FALSE(d.stop);EXPECT_FALSE(d.junction);
 }
 
+/// @brief 표지를 늦게 인식해 정지할 수 없는 경우 통과 처리
 TEST(StopSign,SeenTooLateGoesThrough) {
     // 20 m/s with the stop line 30 m ahead of the front bumper: 7.1 m/s^2 to stop 2 m before it.
     auto w=world(62);w.speed=20;
@@ -154,6 +158,7 @@ TEST(StopSign,SeenTooLateGoesThrough) {
     EXPECT_TRUE(decide(w).stop);
 }
 
+/// @brief 가까운 표지를 먼저 처리하고 다른 교차로의 상태와 분리
 TEST(StopSign,TheNearestSignAndOtherJunctions) {
     constexpr uint64_t second=0x4cd14de4dfa67fb6ULL;
     auto w=world();
@@ -183,6 +188,7 @@ TEST(StopSign,TheNearestSignAndOtherJunctions) {
 // m either side) is within the other lane's half width (the followed lane's: 1.75 m here) + 1 m of
 // another flow's centre line; never before the entry. The stop sign and the yield use it
 // (Junction::stop_s).
+/// @brief 정지선이 없으면 첫 충돌 지점 앞에 정지 위치 설정
 TEST(StopSign,WithoutAStopLineBeforeTheFirstConflict) {
     const auto lane=straight(0);
     const auto cross=[](double s,double radius,uint64_t uid=junction_uid) {auto c=crossing(s,12,5,uid);c.radius_m=radius;return c;};
@@ -244,6 +250,7 @@ TEST(StopSign,WithoutAStopLineBeforeTheFirstConflict) {
 // runs beside the truck than across its way: 3.5 m off, a flow across the path (90 degrees) is 3.5 m from
 // both corners, clear of 2.25 + 1 m (a 4.5 m lane); one parallel to it is 3.5 - 1.275 = 2.225 m from
 // the right corner, too near.
+/// @brief 진입 각도에 따라 정지 위치 보정
 TEST(StopSign,TheApproachsAngleCounts) {
     std::vector<std::array<double,2>> xy;
     for(double x=0;x<=300;x+=1) xy.push_back({x,0});
@@ -265,6 +272,7 @@ TEST(StopSign,TheApproachsAngleCounts) {
 }
 
 // The stop sign and the yield at such a junction both stop there.
+/// @brief 일시정지와 양보 모두 첫 충돌 지점 전에 수행
 TEST(StopSign,TheStopSignAndTheYieldStopBeforeTheFirstConflict) {
     auto w=world();
     w.junctions[0].stop_line_s=NAN;w.junctions[0].s_end=170;
@@ -281,6 +289,7 @@ TEST(StopSign,TheStopSignAndTheYieldStopBeforeTheFirstConflict) {
     EXPECT_FALSE(d.stop);EXPECT_TRUE(d.made(junction_uid));
 }
 
+/// @brief 양보 표지에서 동순위 교통에도 우선권 부여
 TEST(GiveWaySign,AnEqualFlowHasPriority) {
     // The truck 60 m on (its zone interval 4.6 to 7.3 s), an equal-priority flow (5) whose vehicle
     // arrives after the truck (in at 11.8 s): first come, the truck goes.
@@ -329,6 +338,7 @@ struct Planner {
 };
 } // namespace
 
+/// @brief 표지 제어가 꺼져 있으면 정보만 표시
 TEST(BehaviorTree,StopSignShownOnlyWhenOff) {
     Planner p;
     EXPECT_EQ(p.tick(0),"keep lane; stop sign: stopping [shown only]; junction: go (clear) [shown only]");
@@ -338,6 +348,7 @@ TEST(BehaviorTree,StopSignShownOnlyWhenOff) {
     EXPECT_EQ(q.tick(0),"keep lane; stop sign: too close to stop [shown only]; junction: go (clear) [shown only]");
 }
 
+/// @brief 일시정지 완료 후 양보 판단으로 제어 전환
 TEST(BehaviorTree,StopSignStopsThenTheYieldDecides) {
     Planner p;p.c.stop_signs=p.c.yields=true;
     EXPECT_EQ(p.tick(0),"keep lane; stop sign: stopping; junction: go (clear)");
@@ -369,6 +380,7 @@ TEST(BehaviorTree,StopSignStopsThenTheYieldDecides) {
     ASSERT_TRUE(out);EXPECT_TRUE(std::isnan(out->s));
 }
 
+/// @brief 접근 차량이 없으면 완전히 멈춘 직후 진행
 TEST(BehaviorTree,StopSignWithNothingComingGoesAtOnce) {
     Planner p;p.c.stop_signs=p.c.yields=true;
     at_the_line(p.c.w,0);p.tick(0);
@@ -386,6 +398,7 @@ TEST(BehaviorTree,StopSignWithNothingComingGoesAtOnce) {
     EXPECT_TRUE(std::isnan(planning::stop_output(q.c)->s));
 }
 
+/// @brief 여러 정지 사유 중 가장 가까운 목표 선택
 TEST(BehaviorTree,TheNearestStopWinsWithTheStopSign) {
     Planner p;p.c.stop_signs=p.c.signals=true;
     // A red light 10 m before the stop sign's line (2.5 m/s^2 at 10 m/s, a red the truck stops for): the light.
@@ -414,6 +427,7 @@ TEST(BehaviorTree,TheNearestStopWinsWithTheStopSign) {
     ASSERT_TRUE(out);EXPECT_EQ(out->reason,4);EXPECT_DOUBLE_EQ(out->s,60);EXPECT_EQ(out->prefab_uid,0x77u);
 }
 
+/// @brief 전방의 더 낮은 제한속도를 상태에 표시
 TEST(LimitAhead,TheLowerLimitTheStatusShows) {
     planning::World w;
     w.lane=straight(0);w.path_s=0;w.gap_front_m=6;w.speed_limit_mps=80*kmh;

@@ -28,6 +28,8 @@ control::MakeRoomDecision wait(MakeRoom& r,double t0,double t1,double x,const st
     return d;
 }
 
+/// 두 차량이 정지한 지 5초가 되면 후진 경로 생성
+/// [단위 시험](../../../../docs/requirements.md#req-ets-make-room)
 TEST(MakeRoom,ReversesAfterBothStoodFiveSeconds) {
     auto r=driven();
     EXPECT_EQ(wait(r,0,4.9,40).call,MakeRoomCall::None);
@@ -41,12 +43,16 @@ TEST(MakeRoom,ReversesAfterBothStoodFiveSeconds) {
     for(const auto& p:d.reverse.points) EXPECT_EQ(p.direction,-1);
 }
 
+/// 통과 중이거나 회전 구역 밖에서 기다리면 후진하지 않음
+/// [단위 시험](../../../../docs/requirements.md#req-ets-make-room)
 TEST(MakeRoom,NotForAGoOrAWaitOutsideTheSpace) {
     auto r=driven();
     EXPECT_EQ(wait(r,0,20,40,{},"go").call,MakeRoomCall::None);
     EXPECT_EQ(wait(r,20,40,40,{},"wait").call,MakeRoomCall::None);
 }
 
+/// 뒤차가 있을 때 후진 거리 단축
+/// [단위 시험](../../../../docs/requirements.md#req-ets-make-room)
 TEST(MakeRoom,ShorterForAVehicleBehind) {
     // A car centred at x 12 reaches back to x 14.25; the body (12.6 m behind base_link) must stay 4 m clear of
     // the trail point within 1.9 m of it (x 16.0): the reverse may end at 16.0 + 4 + 12.6 = 32.6, on the trail
@@ -58,6 +64,8 @@ TEST(MakeRoom,ShorterForAVehicleBehind) {
     EXPECT_NEAR(d.reverse.points.back().x_m,33.0,1e-9);
 }
 
+/// 바로 뒤에 차량이 있으면 후진 중단
+/// [단위 시험](../../../../docs/requirements.md#req-ets-make-room)
 TEST(MakeRoom,StuckWithAVehicleRightBehind) {
     auto r=driven();
     const auto d=wait(r,0,6,40,{car(9,20,0)});
@@ -66,6 +74,8 @@ TEST(MakeRoom,StuckWithAVehicleRightBehind) {
     EXPECT_EQ(wait(r,6.1,12,40,{car(9,20,0)}).call,MakeRoomCall::None);   // said once
 }
 
+/// 한 회전에서 누적 후진 거리 16 m 제한
+/// [단위 시험](../../../../docs/requirements.md#req-ets-make-room)
 TEST(MakeRoom,AtMostSixteenMetresAtOneTurn) {
     auto r=driven();
     ASSERT_EQ(wait(r,0,6,40).call,MakeRoomCall::Reverse);
@@ -77,6 +87,8 @@ TEST(MakeRoom,AtMostSixteenMetresAtOneTurn) {
     EXPECT_NE(d.text.find("16.0"),std::string::npos);
 }
 
+/// 후진 중 뒤에서 접근하는 차량 식별
+/// [단위 시험](../../../../docs/requirements.md#req-ets-make-room)
 TEST(MakeRoom,AVehicleComingUpBehindWhileReversing) {
     auto r=driven();
     ASSERT_EQ(wait(r,0,6,40).call,MakeRoomCall::Reverse);
@@ -85,6 +97,8 @@ TEST(MakeRoom,AVehicleComingUpBehindWhileReversing) {
     EXPECT_EQ(r.behind_now(38,0,{car(9,14,0)}),9u);
 }
 
+/// 지나온 경로가 짧으면 후진 금지
+/// [단위 시험](../../../../docs/requirements.md#req-ets-make-room)
 TEST(MakeRoom,NoDrivenPathNoReverse) {
     auto r=driven(10);
     const auto d=wait(r,0,6,10);

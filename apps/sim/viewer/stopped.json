@@ -1,0 +1,51 @@
+{
+  "runs": [
+    {
+      "name": "dijon-stopped-lead",
+      "strip": "s42-sd-dijon",
+      "case": "stopped",
+      "seed": 760000,
+      "args": [
+        "--graph",
+        "apps/sim/out/maps-s42/s42-sd-dijon.json",
+        "--map-name",
+        "s42-sd-dijon",
+        "--route",
+        "apps/sim/out/maps-s42/s42-sd-dijon.route.json",
+        "--seed",
+        "760000",
+        "--seconds",
+        "15",
+        "--traj-yaw",
+        "--traj-no-lever",
+        "--start",
+        "-22419.700333859142,-17682.37914002988,47.51381023618269",
+        "--start-speed",
+        "50",
+        "--sample-every",
+        "0.1",
+        "--set-speed",
+        "90",
+        "--max-standing-s",
+        "120",
+        "--overtake",
+        "auto",
+        "--no-traffic",
+        "--inject",
+        "lane=r:2935de95805e8d:b:1;s=70;at=0;stand=1",
+        "--junctions",
+        "apps/sim/out/maps-s42/s42-sd-dijon.junctions.json"
+      ],
+      "study": "stop"
+    }
+  ],
+  "studies": {
+    "stop": {
+      "question": "정지한 앞차에 접근할 때 충돌하는가?",
+      "purpose": "50 km/h로 출발해 정지 차량에 접근하는 15초 동안 충돌 건수와 ACC 비상 제동 횟수를 관찰한다.",
+      "related": [
+        "REQ-ETS-FOLLOW"
+      ]
+    }
+  }
+}

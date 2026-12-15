@@ -31,6 +31,7 @@ void folder(const fs::path& root,const std::string& name,bool index) {
 // 3.4447 m ahead of its origin (VehicleConfiguration), the truck's fifth wheel 0.5083 m behind base_link.
 // Both attach presses stood 0.04-0.13 m from a box trailer's kingpin (5.066 m) and the game did not couple;
 // it began to couple (coupling state 4 at 14:55:18.75) after the driver reversed further.
+/// @brief 트레일러 연결점에서 킹핀 좌표 산출
 TEST(YardDrive,KingpinFromTheTrailersHook) {
     const double tx=-18509.1161,ty=9738.0726,tyaw=0.337278,hook=3.444671630859375,fifth=0.508342981338501;
     const auto ahead=[&](double x,double y,double yaw,std::array<double,2> k) {
@@ -51,6 +52,7 @@ TEST(YardDrive,KingpinFromTheTrailersHook) {
     EXPECT_NEAR(side[0],-1,1e-12);EXPECT_NEAR(side[1],2,1e-12);
 }
 
+/// @brief 야드 자료 버전을 숫자 구간별로 비교
 TEST(YardDrive,ComparesVersionsPartByPart) {
     EXPECT_LT(planning::compare_versions("1.62.3.3","1.62.3.10"),0);
     EXPECT_LT(planning::compare_versions("1.62.3.10","1.63.0.1"),0);
@@ -60,6 +62,7 @@ TEST(YardDrive,ComparesVersionsPartByPart) {
     EXPECT_LT(planning::compare_versions("1.62","1.62.0"),0);
 }
 
+/// @brief 게임 버전과 맞는 자료를 우선하고 대체 버전 사용 시 경고
 TEST(YardDrive,ChoosesTheGamesFolderElseTheNewestWithAWarning) {
     const auto root=temp_root("choose");
     folder(root,"1.62.3.3",true);
@@ -82,6 +85,7 @@ TEST(YardDrive,ChoosesTheGamesFolderElseTheNewestWithAWarning) {
     std::error_code e;fs::remove_all(root,e);
 }
 
+/// @brief 시작 버튼 입력과 야드 작업 상태에 따라 행동 결정
 TEST(YardDrive,StartButtonDecision) {
     const auto press=[](planning::YardButtonInputs in) {return planning::yard_button(in).action;};
     planning::YardButtonInputs base;base.enabled=true;base.library=true;base.in_yard=true;
@@ -112,6 +116,7 @@ TEST(YardDrive,StartButtonDecision) {
     EXPECT_FALSE(planning::yard_button(park).why.empty());
 }
 
+/// @brief 야드 경로 파일의 좌표와 경로 정보 해석
 TEST(YardDrive,RouteFile) {
     const auto r=planning::yard_route_from_json(nlohmann::json::parse(R"({"frame_id":"world","revision":3,"polyline":[[1,2,0],[3,4,0.5],["x",1],[5]]})"));
     ASSERT_EQ(r.polyline.size(),2u);EXPECT_EQ(r.polyline[1][0],3);EXPECT_EQ(r.polyline[1][1],4);EXPECT_TRUE(r.lane_ids.empty());
@@ -121,6 +126,7 @@ TEST(YardDrive,RouteFile) {
     EXPECT_TRUE(planning::read_yard_route((fs::temp_directory_path()/"ets2_yard_drive_test_no_such.route.json").string()).polyline.empty());
 }
 
+/// @brief 비동기 주차 계획 요청마다 결과 반환
 TEST(YardDrive,PlanWorkerReturnsEveryRequest) {
     planning::YardPlanWorker worker;
     planning::YardPlanRequest r;r.plan_id=7;r.kind=planning::YardPlanKind::Exit;   // no map, no candidates: a quick failure
@@ -133,6 +139,7 @@ TEST(YardDrive,PlanWorkerReturnsEveryRequest) {
     EXPECT_NE(planning::yard_plan_line(*res,planning::YardPlanKind::Exit).find("plan 7 (exit) failed"),std::string::npos);
 }
 
+/// @brief 야드 주행 경로를 화면 표시 좌표로 변환
 TEST(YardDrive,HudYardPath) {
     // Reverse 0..10 m along -x, then forward 10 m along +y from there (C5: the cusp point repeated).
     std::vector<hud::YardPathPoint> path;
@@ -164,6 +171,7 @@ TEST(YardDrive,HudYardPath) {
 #ifdef ETS2_YARD_LIBRARY
 // The real library (C8, map_lane_provider --export-yard-library): the folder of game 1.62.3.3 read, every
 // yard found at its company point and every spot's yard by its spot; a few yard files read.
+/// @brief 실제 야드 자료에서 주차면과 지도 형상 읽기
 TEST(YardDrive,RealLibrary) {
     const fs::path root=ETS2_YARD_LIBRARY;
     const auto choice=planning::choose_yard_library(root,"1.62.3.3");

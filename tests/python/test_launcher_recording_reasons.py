@@ -16,20 +16,15 @@ import launcher  # noqa: E402
 
 class MapFilesCommandTest(unittest.TestCase):
     def test_command_line(self):
+        """지도 파일 노드에 추종 차로 파일 경로 전달"""
         lane = Path("bridge") / "recordings" / "gt-path" / "follow-lane.json"
         self.assertEqual(launcher.map_files_command(lane),
                          ["ros2", "run", "ets2_autonomy", "map_files", "--ros-args", "-p", "path_file:=" + str(lane)])
 
 
 class RecordedReasonsTest(unittest.TestCase):
-    def test_reasons_and_map_files_are_recorded(self):
-        topics = bag_recording.STATE_TOPICS
-        for topic in ("/ets2/drive/debug", "/ets2/planning/debug", "/ets2/map/lane_file/main", "/ets2/map/lane_file/left",
-                      "/ets2/map/lane_file/right", "/ets2/map/route", "/ets2/map/scene"):
-            self.assertIn(topic, topics)
-        self.assertEqual(len(topics), len(set(topics)))
-
     def test_state_profile_is_its_groups(self):
+        """차량 상태 기록에 판단 근거와 지도 자료를 포함하고 토픽을 중복 기록하지 않는다."""
         groups = (bag_recording.RELAY_TOPICS, bag_recording.RELAY_EXTRA_TOPICS, bag_recording.DRIVE_TOPICS,
                   bag_recording.PLANNER_TOPICS, bag_recording.DEBUG_TOPICS, bag_recording.MAP_TOPICS, bag_recording.PERCEPTION_TOPICS)
         self.assertEqual(bag_recording.STATE_TOPICS, [t for group in groups for t in group])
@@ -40,12 +35,11 @@ class RecordedReasonsTest(unittest.TestCase):
                   "/ets2/drive/lane", "/ets2/drive/plan", "/ets2/drive/mpc_plan", "/ets2/ground_truth/traffic",
                   "/ets2/ground_truth/semaphores", "/ets2/planning/behavior", "/ets2/planning/turn_signal", "/ets2/planning/stop",
                   "/ets2/planning/policy", "/ets2/planning/activate", "/ets2/ground_truth/trailer/pose", "/ets2/game/events"}
-        self.assertLessEqual(before, set(bag_recording.STATE_TOPICS))
         added = {"/ets2/drive/debug", "/ets2/planning/debug", "/ets2/map/lane_file/main", "/ets2/map/lane_file/left",
                  "/ets2/map/lane_file/right", "/ets2/map/route", "/ets2/map/scene", "/ets2/planning/yard_path", "/ets2/planning/yard_status",
                  "/ets2/perception/occupancy", "/ets2/perception/occupancy_near", "/ets2/perception/blocked_m",
                  "/ets2/planning/mppi"}
-        self.assertLessEqual(added, set(bag_recording.STATE_TOPICS))
+        self.assertEqual(len(bag_recording.STATE_TOPICS), len(set(bag_recording.STATE_TOPICS)))
         self.assertEqual(set(bag_recording.STATE_TOPICS), before | added | set(bag_recording.RELAY_EXTRA_TOPICS))
 
 

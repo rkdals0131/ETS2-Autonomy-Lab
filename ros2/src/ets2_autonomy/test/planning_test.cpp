@@ -27,6 +27,7 @@ LanePath straight(double y) {
 }
 } // namespace
 
+/// @brief 운전자 방향지시를 차로 변경 실행까지 유지
 TEST(LaneChangeFsm,DriverSignalThroughExecution) {
     LaneChangeFsm fsm;
     EXPECT_EQ(fsm.update(in(0,true,-1)),LaneChangeFsm::Signal);
@@ -40,6 +41,7 @@ TEST(LaneChangeFsm,DriverSignalThroughExecution) {
     EXPECT_EQ(fsm.update(in(10,false,0,0)),LaneChangeFsm::Idle);
 }
 
+/// @brief 변경 사유가 사라지거나 목표 차로가 없으면 취소
 TEST(LaneChangeFsm,AbortsWhenTheReasonGoesOrTheLaneIsMissing) {
     LaneChangeFsm fsm;
     fsm.update(in(0,true,1));
@@ -54,6 +56,7 @@ TEST(LaneChangeFsm,AbortsWhenTheReasonGoesOrTheLaneIsMissing) {
     EXPECT_EQ(fsm.update(in(11,true,1)),LaneChangeFsm::Abort);
 }
 
+/// @brief 실행 중단 후 변경 상태 해제
 TEST(LaneChangeFsm,InterruptedExecutionAborts) {
     LaneChangeFsm fsm;
     EXPECT_EQ(fsm.update(in(0,true,-1,-1)),LaneChangeFsm::Execute);
@@ -66,6 +69,7 @@ TEST(LaneChangeFsm,InterruptedExecutionAborts) {
     EXPECT_EQ(fsm.update(in(3,false,0,0)),LaneChangeFsm::Idle);
 }
 
+/// @brief 계획과 다른 실행 방향도 실제 진행 상태에 반영
 TEST(LaneChangeFsm,FollowsTheExecutorWhateverWasPlanned) {
     LaneChangeFsm fsm;
     EXPECT_EQ(fsm.update(in(0,false,0,1)),LaneChangeFsm::Execute);
@@ -74,6 +78,7 @@ TEST(LaneChangeFsm,FollowsTheExecutorWhateverWasPlanned) {
     EXPECT_EQ(fsm.update(in(2,false,0,0)),LaneChangeFsm::Idle);
 }
 
+/// @brief 진입 간격과 경로 방향 및 충돌 예상 시간 판정
 TEST(World,GapRouteSideAndTtc) {
     planning::World w;
     w.x=0;w.y=0;w.speed=25;
@@ -92,6 +97,7 @@ TEST(World,GapRouteSideAndTtc) {
     EXPECT_NEAR(planning::lead_ttc(w),1.5,1e-9);
 }
 
+/// @brief 주행 보조 대기 상태의 계획 판단과 제어 출력 분리
 TEST(BehaviorTree,ShadowDecisions) {
     planning::Context c;
     BT::BehaviorTreeFactory factory;
@@ -140,6 +146,7 @@ TEST(BehaviorTree,ShadowDecisions) {
     EXPECT_EQ(planning::turn_signal(c),0);
 }
 
+/// @brief 필요한 방향지시만 작동하고 운전자 조작 보존
 TEST(TurnSignal,PressesTowardTheWantedStateAndLeavesTheDriversAlone) {
     TurnSignalControl ts;
     ts.update(0,-1,0);EXPECT_EQ(ts.left,1u);                       // on: one press of the left lever
@@ -168,6 +175,7 @@ TEST(TurnSignal,PressesTowardTheWantedStateAndLeavesTheDriversAlone) {
 
 // Dead-man: without a current request (the planner stopped) the assistance's own signal goes
 // off, with the same retry and press limit; the driver's signal and hazards are left alone.
+/// @brief 계획기 종료 시 직접 켠 지시등만 해제
 TEST(TurnSignal,OwnSignalGoesOffWhenThePlannerStops) {
     TurnSignalControl ts;
     ts.update(0,-1,0);ts.update(.3,-1,-1);ASSERT_EQ(ts.by,2);ASSERT_EQ(ts.left,1u);
@@ -195,6 +203,7 @@ TEST(TurnSignal,OwnSignalGoesOffWhenThePlannerStops) {
 // One object across sessions: a signal the assistance left on at a session end is still its
 // own at the next engagement (and goes off without a planner); a lever change between sessions
 // (observe, nothing pressed) is the driver's.
+/// @brief 재활성화 후에도 지시등을 켠 주체 구분
 TEST(TurnSignal,AttributionSurvivesAReengagement) {
     TurnSignalControl ts;
     ts.update(0,1,0);ts.update(.3,1,1);ASSERT_EQ(ts.by,2);
@@ -251,6 +260,7 @@ struct KeepRightPlanner {
 };
 } // namespace
 
+/// @brief 유지 시간이 지나고 우측이 비면 복귀
 TEST(BehaviorTree,KeepRightReturnsAfterTheHoldWhenTheRightLaneIsFree) {
     KeepRightPlanner p("auto");
     EXPECT_EQ(p.run(0,59),-1);                                          // 5.8 s: not yet
@@ -277,6 +287,7 @@ TEST(BehaviorTree,KeepRightReturnsAfterTheHoldWhenTheRightLaneIsFree) {
     EXPECT_EQ(p.c.decision,"keep lane");
 }
 
+/// @brief 오른쪽 느린 차량을 지나칠 때까지 복귀 보류
 TEST(BehaviorTree,KeepRightWaitsForTheRightLaneToBeClearOfSlowerVehicles) {
     KeepRightPlanner p("auto");
     // A truck at 15 m/s (slower than 25 less the 2.8 margin) 98 m ahead of the front bumper in the
@@ -297,6 +308,7 @@ TEST(BehaviorTree,KeepRightWaitsForTheRightLaneToBeClearOfSlowerVehicles) {
     EXPECT_EQ(r.run(0,100),60);
 }
 
+/// @brief 경로를 벗어나는 우측 복귀 방지
 TEST(BehaviorTree,KeepRightNotAgainstTheRoute) {
     KeepRightPlanner p("auto");
     // The route wants the left lane 800 m ahead (the truck in lane 1 of 2, lane 0 reaches the exit):
@@ -322,6 +334,7 @@ TEST(BehaviorTree,KeepRightNotAgainstTheRoute) {
     EXPECT_EQ(r.run(0,100),-1);
 }
 
+/// @brief 확인이 필요한 상황에서는 우측 복귀를 제안만 함
 TEST(BehaviorTree,KeepRightOnlyProposedWhenConfirming) {
     KeepRightPlanner p("confirm");
     EXPECT_EQ(p.c.overtake_policy,planning::Context{}.overtake_policy);   // the default
@@ -336,6 +349,7 @@ TEST(BehaviorTree,KeepRightOnlyProposedWhenConfirming) {
     EXPECT_EQ(p.tick(200),"lane change right (driver): signalling");
 }
 
+/// @brief 옆 트레일러가 차지하는 공간으로 복귀 금지
 TEST(BehaviorTree,KeepRightBlockedByATrailerInTheGap) {
     KeepRightPlanner p("auto");
     // An AI trailer alone (its tractor not in the list) beside the truck in the right lane.
@@ -350,6 +364,7 @@ TEST(BehaviorTree,KeepRightBlockedByATrailerInTheGap) {
 // Its own change once signalling waits for the gap in WaitGap, as a route change does. The 2026-12-10 drive
 // withdrew it at 03:14:20.116 after 0.2 s of signal for a car coming up at 102 km/h in the right lane, and the 6 s
 // hold started over.
+/// @brief 우측 간격이 좁아도 변경 대기 중 방향지시 유지
 TEST(BehaviorTree,KeepRightKeepsItsSignalWhileTheGapIsBlocked) {
     KeepRightPlanner p("auto");
     EXPECT_EQ(p.run(0,61),60);
@@ -370,6 +385,7 @@ TEST(BehaviorTree,KeepRightKeepsItsSignalWhileTheGapIsBlocked) {
     EXPECT_EQ(q.run(0,100),-1);
 }
 
+/// @brief 정지선과 다른 차로 변경 직후에는 우측 복귀 보류
 TEST(BehaviorTree,KeepRightHeldNearAStopAndByOtherLaneChanges) {
     KeepRightPlanner p("auto");
     p.c.signals=true;
@@ -389,6 +405,7 @@ TEST(BehaviorTree,KeepRightHeldNearAStopAndByOtherLaneChanges) {
 // Bug B (2026-12-01 02:30:49-02:31:21): a reason other than the driver's signal that still wants
 // the same side after a change (the route two lanes over) starts over once the truck follows the
 // new lane and the lever is off; the driver's signal holds Done while it stays on.
+/// @brief 운전자 요청 외의 사유로 같은 방향에 한 차로 더 이동
 TEST(LaneChangeFsm,AnotherLaneToTheSameSideForANonDriverReason) {
     LaneChangeFsm fsm;
     const auto route=[](double t,int active=0) {auto i=in(t,true,1,active);i.driver=false;return i;};
@@ -500,6 +517,7 @@ struct CommandedPlanner {
 
 // Bug A, the planner's side (2026-12-01 02:30:43.680): its own signal on the lever before
 // drive_speed's attribution arrived read as the driver's for one tick (its wish went to 0).
+/// @brief 제어기 지시등을 운전자 요청으로 오인하지 않음
 TEST(BehaviorTree,OwnSignalNotTheDriversBeforeItsAttribution) {
     CommandedPlanner p(0,1);
     p.tick(0);
@@ -553,6 +571,7 @@ TEST(BehaviorTree,RouteTwoLanesOverChangesTwice) {
 // 2026-12-07 15:43:21.726: the provider reset its files mid-change, the followed file now the target
 // lane (the route's), and the tree's decision read "keep lane" (15:43:22.538) while drive_speed was
 // still moving over. While the executor's change lasts the decision is that change.
+/// @brief 차로 파일이 목표 차로로 바뀌어도 실행 중인 변경 유지
 TEST(BehaviorTree,ChangeUnderWayStaysTheDecisionWhenTheFilesResetToTheTarget) {
     CommandedPlanner p(0,1);
     int k=0;
@@ -571,6 +590,7 @@ TEST(BehaviorTree,ChangeUnderWayStaysTheDecisionWhenTheFilesResetToTheTarget) {
 }
 
 // The driver's signal is unchanged: one change, Done while it stays on, however long.
+/// @brief 한 번 켠 운전자 지시등으로 연속 변경 방지
 TEST(BehaviorTree,DriverSignalChangesOnceWhileItStaysOn) {
     CommandedPlanner p(0,-1);
     p.lever=1;p.c.signal_since=0;
@@ -587,6 +607,7 @@ TEST(BehaviorTree,DriverSignalChangesOnceWhileItStaysOn) {
 // A junction's turn signal (docs/39, turn_blinkers): the planner wants it on as 2, drive_speed presses
 // the lever, and however long it stays on beside a free lane no lane change starts (before, any
 // signal of the assistance started one after 3 s). The driver's own lever still does at once.
+/// @brief 교차로 회전 신호가 차로 변경을 유발하지 않음
 TEST(BehaviorTree,JunctionTurnSignalStartsNoLaneChange) {
     const auto setup=[](CommandedPlanner& p,int side) {
         p.c.turn_blinkers=true;
@@ -622,6 +643,7 @@ TEST(BehaviorTree,JunctionTurnSignalStartsNoLaneChange) {
 // span (30 m alone: 1.3 s, the 2026-12-01 drive's replay), and on that long, beside a free lane to
 // that side, it still starts no lane change (drive_speed's lane_change_signal takes the assistance's
 // turn signal for none).
+/// @brief 주행 속도를 고려해 회전 약 3초 전 방향지시
 TEST(BehaviorTree,JunctionTurnSignalThreeSecondsAheadAtSpeed) {
     bool turn_while_on=true;                                              // drive_speed took it for a turn signal throughout
     const auto run=[&turn_while_on](double before_s) {
@@ -655,6 +677,7 @@ TEST(BehaviorTree,JunctionTurnSignalThreeSecondsAheadAtSpeed) {
 // The state machine's Abort for want of a lane (P1-1's report): a route lane change toward a lane
 // that is not there yet waits in Abort; once the lane has been there 0.5 s it starts over with the
 // signal's full 3 s, and the change follows.
+/// @brief 경로상 필요한 차로가 생기는 시점에 변경 시작
 TEST(BehaviorTree,RouteLaneChangeStartsOnceTheLaneIsThere) {
     CommandedPlanner p(0,1);
     p.c.w.right.reset();
@@ -673,6 +696,7 @@ TEST(BehaviorTree,RouteLaneChangeStartsOnceTheLaneIsThere) {
     EXPECT_EQ(p.lever,0);
 }
 
+/// @brief 차로 소실로 취소한 자동 변경은 차로 복구 후 다시 시도
 TEST(LaneChangeFsm,ANonDriverAbortForWantOfALaneStartsOverOnceItIsThere) {
     const auto route=[](double t,bool lane,int lever=0) {auto i=in(t,true,1);i.driver=false;i.target_lane=lane;i.lever=lever;return i;};
     LaneChangeFsm fsm;
@@ -723,6 +747,7 @@ TEST(LaneChangeFsm,ANonDriverAbortForWantOfALaneStartsOverOnceItIsThere) {
 // S49 (the sim's koln route): a route event's lane numbers are its prefab's; they hold here only
 // while the followed lane keeps its rank from the left on the way. Before a junction that changes
 // it the route wants no change; past it, the change. Lanes on the right coming and going keep it.
+/// @brief 경로 이벤트에 필요한 차로 수가 확보되기 전까지 변경 보류
 TEST(BehaviorTree,RouteSideWaitsForTheLanesItsEventNumbers) {
     planning::World w;
     w.lane=rank_lane(2);w.path_s=0;
@@ -743,6 +768,7 @@ TEST(BehaviorTree,RouteSideWaitsForTheLanesItsEventNumbers) {
 // lane added on its left at 3605.19 (rank 1 of 2), the route needing rank 0 at the prefab at 3741.69
 // (leave_s 3768.24). At s 3322 the recorded route_side was 0 until the truck passed 3605.19 (27 s); a lane
 // added on the left keeps the event's numbers, two lanes on the left ending at 3017.25 do not.
+/// @brief 왼쪽에 추가된 출구 차로 인식
 TEST(BehaviorTree,RouteSideSeesAnExitLaneAddedOnTheLeft) {
     planning::World w;
     w.lane=rank_lane(0);w.lane->lane_rank=2;w.lane->lane_count=3;
@@ -761,6 +787,7 @@ TEST(BehaviorTree,RouteSideSeesAnExitLaneAddedOnTheLeft) {
 // The same file in the tree at 12 m/s, no lane on the left yet: 45.19 m before the lane's start the
 // change waits for it without a signal (the deadline 208 m on, beyond max(150 m, 10 s x 12 m/s)); 35.19 m
 // before it, within the signal's 3 s at 12 m/s (36 m), the signal goes on.
+/// @brief 진입 차로가 생기기 전에 신호 유지 시간을 확보
 TEST(BehaviorTree,RouteSignalsTheSignalTimeBeforeItsLaneBegins) {
     planning::Context c;
     BT::BehaviorTreeFactory factory;
@@ -780,6 +807,7 @@ TEST(BehaviorTree,RouteSignalsTheSignalTimeBeforeItsLaneBegins) {
 }
 
 // S49: no overtake into a lane whose file misses the route's exit nearer than the followed one.
+/// @brief 출구를 더 일찍 놓치는 차로로 진입하지 않음
 TEST(BehaviorTree,RouteAllowsNoLaneThatMissesTheExitSooner) {
     planning::World w;
     w.lane=rank_lane(1);w.left=rank_lane(0);w.x=0;w.y=-4.5;w.path_s=300;   // x = 0 is s 300 on both
@@ -802,6 +830,7 @@ TEST(BehaviorTree,RouteAllowsNoLaneThatMissesTheExitSooner) {
     EXPECT_FALSE(planning::route_allows(w,-1));
 }
 
+/// @brief 추월 중에도 회전교차로 첫 출구 접근 가능성 유지
 TEST(BehaviorTree,OvertakeKeepsFirstRoundaboutExit) {
     planning::Context c;
     BT::BehaviorTreeFactory factory;
@@ -825,6 +854,7 @@ TEST(BehaviorTree,OvertakeKeepsFirstRoundaboutExit) {
     EXPECT_EQ(planning::turn_signal(c),-1);
 }
 
+/// @brief 출구 차로의 이탈 위치를 고려해 조기 진입 방지
 TEST(BehaviorTree,RouteSideBlocksPrematureExitLaneAndUsesLeaveS) {
     planning::World w;
     w.lane=rank_lane(0);w.right=rank_lane(1);w.x=0;w.y=0;w.path_s=300;
@@ -846,6 +876,7 @@ TEST(BehaviorTree,RouteSideBlocksPrematureExitLaneAndUsesLeaveS) {
 
 // S49: a target lane seen in the change and then missing for a moment (a side lane file that
 // failed to read, the provider looking for its side lane again) keeps Signal with the signal on.
+/// @brief 목표 차로가 잠시 누락되어도 변경 의도 유지
 TEST(LaneChangeFsm,ShortlyMissingTargetLaneKeepsTheChange) {
     const auto route=[](double t,bool lane) {auto i=in(t,true,1);i.driver=false;i.target_lane=lane;return i;};
     LaneChangeFsm fsm;
@@ -861,6 +892,7 @@ TEST(LaneChangeFsm,ShortlyMissingTargetLaneKeepsTheChange) {
 
 // S49: the route's exit near (early): the signal goes on before the lane is there, and the change
 // waits for the gap as soon as it is; not near, the change aborts for want of a lane as before.
+/// @brief 가까운 출구에서는 진입 차로 생성 전부터 방향지시
 TEST(LaneChangeFsm,NearRouteExitSignalsBeforeItsLaneIsThere) {
     const auto route=[](double t,bool lane,bool early) {auto i=in(t,true,1);i.driver=false;i.target_lane=lane;i.early=early;return i;};
     LaneChangeFsm fsm;
@@ -872,6 +904,7 @@ TEST(LaneChangeFsm,NearRouteExitSignalsBeforeItsLaneIsThere) {
 
 // Problem C in the planner: a route lane change toward a lane that splits off waits with the
 // executor's reason; a parallel one is free.
+/// @brief 분기하는 차로가 나타날 때까지 경로 변경 대기
 TEST(BehaviorTree,RouteLaneChangeWaitsForALaneThatLeaves) {
     CommandedPlanner p(0,1);
     std::vector<std::array<double,2>> xy;
@@ -887,6 +920,7 @@ TEST(BehaviorTree,RouteLaneChangeWaitsForALaneThatLeaves) {
 
 // S48: the route's change into an exit lane that splits off once the merge's path is on it starts (the sim's
 // koln exits waited "leaves" until the exit was passed); the overtake's check (lane_beside_problem) refuses it.
+/// @brief 늦게 갈라지는 차로도 필요한 출구로 선택
 TEST(BehaviorTree,RouteLaneChangeIntoAnExitLaneThatSplitsOffLate) {
     CommandedPlanner p(0,1);p.c.w.x=5;
     const double L=LaneMerge::start(0,4.5,0,p.c.w.speed,.9,4).length,x0=5+.8*L,split=15*std::numbers::pi/180;
@@ -914,6 +948,7 @@ LanePath merging_left() {
 
 // S49 (the sim's stuttgart run): a route change to the right aborted for want of a lane holds; the
 // overtake to the left below it in the tree does not start (they took turns every tick).
+/// @brief 경로상 변경을 기다리는 동안 추월 금지
 TEST(BehaviorTree,NoOvertakeWhileARouteChangeWaitsForItsLane) {
     planning::Context c;c.overtake_policy="auto";
     BT::BehaviorTreeFactory factory;
@@ -932,6 +967,7 @@ TEST(BehaviorTree,NoOvertakeWhileARouteChangeWaitsForItsLane) {
     EXPECT_EQ(c.fsm.state(),LaneChangeFsm::Signal);EXPECT_EQ(c.fsm.side(),1);EXPECT_EQ(c.want_reason,"route");
 }
 
+/// @brief 곧 합류해 사라질 차로로 추월하지 않음
 TEST(BehaviorTree,NoOvertakeIntoALaneThatMerges) {
     planning::Context c;c.overtake_policy="auto";
     BT::BehaviorTreeFactory factory;
@@ -960,6 +996,8 @@ TEST(BehaviorTree,NoOvertakeIntoALaneThatMerges) {
     EXPECT_EQ(c.fsm.side(),-1);EXPECT_EQ(c.decision,"lane change left (overtake): signalling");
 }
 
+/// 양쪽 차로에서 같은 공간으로 진입할 때 충돌 가능성 판단
+/// [단위 시험](../../../../docs/safety_basis.md#req-ets-merge-conflict)
 TEST(LaneOptions,TwoVehiclesReachTheSameGapFromOppositeSides) {
     planning::Context c;
     c.w.acc=c.w.lcc=true;c.w.speed=c.w.set_speed=15;
@@ -973,6 +1011,7 @@ TEST(LaneOptions,TwoVehiclesReachTheSameGapFromOppositeSides) {
     EXPECT_FALSE(planning::policy::predicted_entry(c,-1));
 }
 
+/// @brief 본선에서 이탈하는 차로를 우측 복귀 대상으로 선택하지 않음
 TEST(BehaviorTree,KeepRightNotIntoALaneThatLeaves) {
     KeepRightPlanner p("auto");
     // The right lane splits off at 7.2 degrees (RouteLaneChangeWaitsForALaneThatLeaves's exit lane).
@@ -1011,6 +1050,7 @@ struct OnRamp {
 // Out of the acceleration lane as soon as the through lane runs beside it: at main s 400 the left
 // lane is one width (4.5 m) away and the lane's end 155 m ahead; the gap free, the change starts after
 // the 3 s signal, not at the end.
+/// @brief 가속 차로에서 본선이 나란해지면 합류
 TEST(BehaviorTree,AccelerationLaneChangesOverWhenTheLaneIsBeside) {
     OnRamp p;p.at(400);
     EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
@@ -1032,6 +1072,7 @@ TEST(BehaviorTree,AccelerationLaneChangesOverWhenTheLaneIsBeside) {
     EXPECT_EQ(p.c.decision,"keep lane");EXPECT_EQ(planning::turn_signal_command(p.c),0);
 }
 
+/// @brief 가속 차로 끝에 도달하기 전에 합류 신호 시작
 TEST(BehaviorTree,AccelerationLaneSignalsBeforeTheLaneIsThere) {
     OnRamp p;p.c.w.left.reset();
     // 253 m before the end, no lane beside: beyond the early signal distance (10 s at 18 m/s, 180 m).
@@ -1088,6 +1129,7 @@ struct TurnLaneEnd {
 // geometry alone asks for the change. The end lies inside the junction where the right lane turns
 // right (-90 deg): a turning lane joining the circulating one, no acceleration lane, so the truck keeps
 // its lane, from far out (early signal distance 180 m) and inside the junction before the end.
+/// @brief 회전 중 차로 종점이 보여도 현재 차로 유지
 TEST(BehaviorTree,LaneEndInsideATurningJunctionKeepsTheLane) {
     TurnLaneEnd p;p.at(20);
     EXPECT_EQ(planning::lane_end_side(p.c.w,400),-1);
@@ -1104,6 +1146,7 @@ TEST(BehaviorTree,LaneEndInsideATurningJunctionKeepsTheLane) {
 // drive2-exit and drive4-road1 strips have their lane_end inside a 0 deg junction) still asks for the
 // change; so does an end (s 100.9) past a turning junction ahead of the truck (s 30 to 70, -90 deg),
 // as on a slip road that turns off a street onto an acceleration lane.
+/// @brief 직진 교차로에서는 차로 끝에 맞춰 합류
 TEST(BehaviorTree,LaneEndInAStraightJunctionStillMerges) {
     TurnLaneEnd p;p.at(20);
     p.junction(0);
@@ -1116,6 +1159,7 @@ TEST(BehaviorTree,LaneEndInAStraightJunctionStillMerges) {
 // The 2026-12-10 drive at 02:43:27: lane 9's end (815.35, merging right) beyond the left turn (junction
 // 531.81 to 598.46, 90 deg), the truck at s 543 inside it with a lane file one width to its right (a flow
 // going straight through the junction). The change waits until the truck is past the junction.
+/// @brief 회전을 마친 후에 차로 종료에 따른 변경 시작
 TEST(BehaviorTree,LaneEndChangeWaitsUntilOutOfATurningJunction) {
     planning::World w;
     w.lane=rank_lane(0);w.right=rank_lane(1);w.lane->lane_ends={{815.35,1}};
@@ -1131,6 +1175,7 @@ TEST(BehaviorTree,LaneEndChangeWaitsUntilOutOfATurningJunction) {
 
 // The same drive at 02:43:56: on lane 33 (s 80) its end at 342.13 merges left; the lane on the left (34,
 // the truck at its s 17) ends at 172.08 merging right, before lane 33's. No change into it.
+/// @brief 현재 차로보다 먼저 끝나는 차로로 이동하지 않음
 TEST(BehaviorTree,LaneEndChangeNotIntoALaneThatEndsFirst) {
     planning::World w;
     w.lane=rank_lane(1);w.left=rank_lane(0);
@@ -1145,6 +1190,7 @@ TEST(BehaviorTree,LaneEndChangeNotIntoALaneThatEndsFirst) {
 // A path that loops back to its start (a roundabout's lane, the provider's end_reason loop): at the start
 // point the truck is at s 0 and at the loop's end alike. Without a last s the earlier; with one, the part
 // near it.
+/// @brief 루프 구간이 겹쳐도 현재 진행 위치 보존
 TEST(World,LanePathSOnALoopStaysOnItsPart) {
     std::vector<std::array<double,2>> xy;
     for(int k=0;k<=72;++k) {const double a=k*std::numbers::pi/36;xy.push_back({40*std::sin(a),40-40*std::cos(a)});}
@@ -1155,6 +1201,7 @@ TEST(World,LanePathSOnALoopStaysOnItsPart) {
     EXPECT_NEAR(planning::lane_path_s(loop,0,.5,end-2),end,1);
 }
 
+/// @brief 교차하는 복귀 경로 아래에서 차로 변경 시 진행거리 유지
 TEST(World,ChangingLanesUnderTheReturnLegKeepsProgress) {
     // 12-13: the right target is still one lane away as we pass under the same path's return leg.
     LanePath ramp({{0,0},{160,0},{160,90},{80,90},{80,-30}},4.5);
@@ -1193,6 +1240,7 @@ struct StandingLeadPlanner {
 
 // The user's rule (2026-12-10): behind a car standing in the lane for more than 8 s, a lane change to the lane beside
 // is asked for (confirm: proposed), not before.
+/// @brief 앞차가 8초간 정지하면 우회 차로 제안
 TEST(BehaviorTree,StandingLeadProposesALaneChangeAfterEightSeconds) {
     StandingLeadPlanner p(true,false,"local_road",1);
     EXPECT_EQ(p.run(0,7.9),"keep lane");
@@ -1201,6 +1249,7 @@ TEST(BehaviorTree,StandingLeadProposesALaneChangeAfterEightSeconds) {
 
 // Not behind a queue: the car's front 2.5 m before a traffic light's stop line, or the last of three cars 7 m apart
 // whose first stands at a junction's entry; neither the standing lead's change nor the overtake.
+/// @brief 정지선 대기 행렬의 앞차를 추월하지 않음
 TEST(BehaviorTree,StandingLeadInAQueueAtAStopIsNoReasonToChange) {
     StandingLeadPlanner light(true,false,"local_road",1);
     planning::TrafficLight l;l.s=321;
@@ -1219,6 +1268,7 @@ TEST(BehaviorTree,StandingLeadInAQueueAtAStopIsNoReasonToChange) {
 
 // Only a lane on the right: in a town the change past the car goes right; on a motorway or outside towns it does
 // not (no passing on the right), and the free right lane is keep right's return instead.
+/// @brief 정차 차량의 우측 통과는 시내 조건에서만 허용
 TEST(BehaviorTree,StandingLeadPassesOnTheRightOnlyInTown) {
     StandingLeadPlanner town(false,true,"local_road",1);
     EXPECT_EQ(town.run(0,9),"overtake possible: signal right to confirm");
@@ -1230,6 +1280,7 @@ TEST(BehaviorTree,StandingLeadPassesOnTheRightOnlyInTown) {
 
 // Standing with no lead that StandingLead holds (the 2026-12-11 drive: standing past a toll booth, the nearest vehicle
 // 119 m ahead and moving), keep right does not start; driving on, it does.
+/// @brief 정차 중 우측 복귀 보류
 TEST(BehaviorTree,KeepRightNotWhileStanding) {
     StandingLeadPlanner p(false,true,"motorway",1);
     p.c.w.lead=false;p.c.w.objects.clear();
@@ -1240,6 +1291,7 @@ TEST(BehaviorTree,KeepRightNotWhileStanding) {
 }
 
 // Keep right applies on motorways (in towns too) and outside towns, not on town roads (user decision 2026-12-10).
+/// @brief 도로 등급과 시가지 여부에 따른 우측 복귀 규칙 적용
 TEST(World,KeepRightRoadByClassAndUrban) {
     planning::World w;
     w.lane=straight(0);w.path_s=300;
@@ -1257,6 +1309,7 @@ TEST(World,KeepRightRoadByClassAndUrban) {
 // The 02:36 drive's roundabout at 03:13:29 (lane file 0004, path 5: junction spans in s, turn 25 deg each, roads of
 // 8-25 m between them): with the truck at s 7, the turning stretch runs on over gaps shorter than the change (here
 // 30 m) to the loop's last prefab; over gaps of at most 10 m it ends at its own prefab.
+/// @brief 차로 변경 거리가 부족한 연속 회전을 하나로 취급
 TEST(World,TurningJunctionsCloserThanAChangeAreOne) {
     planning::World w;
     w.lane=straight(0);w.gap_front_m=6;w.path_s=7;
@@ -1277,6 +1330,7 @@ TEST(World,TurningJunctionsCloserThanAChangeAreOne) {
 
 // Sim kassel l1 seed 3 (t 164.5): drive_speed started a change into a lane the truck headed -1.433 rad against
 // (LCC's heading error right after), more than the 1 rad a merge plans from.
+/// @brief 진행 방향이 다른 차로로 변경 시작 금지
 TEST(LaneChange,NoStartIntoALanePointingAway) {
     LaneChangeRequest r;
     const auto now=LaneChangeRequest::Clock::now();
@@ -1294,6 +1348,7 @@ TEST(LaneChange,NoStartIntoALanePointingAway) {
 // (a route_lane_mismatch the followed lane had not), and route_allows over 1500 m kept the truck behind the car to the
 // end. Passing it takes two changes of at least 20 m each and the lead's 8 m: a miss 580 m on lies past the change back,
 // one 20 m on does not.
+/// @brief 나중에 분기하는 차로로 정차 차량을 우회할 수 있는 거리 판정
 TEST(BehaviorTree,StandingLeadPassesThroughALaneThatLeavesTheRouteLater) {
     StandingLeadPlanner far(true,false,"motorway",0);
     far.c.w.left->route_needs.push_back({880,{1},0});
@@ -1317,6 +1372,7 @@ planning::LaneFiles three_lanes() {
 }
 }
 
+/// @brief 계획기가 실제 제어 중인 차로를 기준으로 주변 차로 갱신
 TEST(LaneFiles,TheWorldFollowsDriveSpeedsLaneInUse) {
     const auto files=three_lanes();
     // The truck at y 3.3: 0.2 m right of the left lane's centre, as drive_speed reports it (offset -0.2).

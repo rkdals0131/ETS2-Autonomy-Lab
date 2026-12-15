@@ -30,6 +30,7 @@ struct Folder {
 };
 } // namespace
 
+/// @brief 지도 제공기에서 생성한 관련 차로 파일 경로 식별
 TEST(MapFiles,SiblingsAreTheProvidersNames) {
     const auto all=map_files::sources("C:/x/gt-path/follow-lane.json");
     ASSERT_EQ(all.size(),5u);
@@ -41,6 +42,7 @@ TEST(MapFiles,SiblingsAreTheProvidersNames) {
     EXPECT_EQ(map_files::sibling("a.b/lane","left"),"a.b/lane.left.json");
 }
 
+/// @brief 저장된 바이트를 그대로 전송하고 같은 버전의 중복 발행 방지
 TEST(MapFiles,SendsEachVersionOnceWithTheBytesAsWritten) {
     Folder folder;
     const auto file=folder.path/"follow-lane.json";
@@ -83,6 +85,7 @@ TEST(MapFiles,SendsEachVersionOnceWithTheBytesAsWritten) {
     EXPECT_EQ(watch.versions(),5u);
 }
 
+/// @brief 불완전한 파일은 건너뛰고 다음 정상 버전 전송
 TEST(MapFiles,ABrokenFileIsNotSentAndItsNextVersionIs) {
     Folder folder;
     const auto file=folder.path/"follow-lane.scene.json";
@@ -98,6 +101,7 @@ TEST(MapFiles,ABrokenFileIsNotSentAndItsNextVersionIs) {
     EXPECT_EQ(j["side"],"scene");EXPECT_EQ(j["version"],1);EXPECT_EQ(j["content"]["items"].size(),3u);
 }
 
+/// @brief 다른 프로세스가 쓰기 위해 연 파일을 공유 모드로 읽기
 TEST(MapFiles,ReadSharedReadsAFileHeldOpenByAWriter) {
     Folder folder;
     const auto file=folder.path/"follow-lane.route.json";

@@ -20,6 +20,7 @@ TRACE = 30 if SLOW else 10
 
 class WrapperTest(unittest.TestCase):
     def test_measured_adjacent_lead_is_not_a_current_lane_leader(self):
+        """옆 차로 앞차를 현재 차로의 ACC 대상으로 선택하지 않음"""
         env = ets2sim.Ets2SimEnv(scenario=3, curves=0, lanes=2, ego_lane=1,
                                  lead_side=1, lead_gap_m=25, lead_speed_mps=15, lead_length_m=5)
         self.addCleanup(env.close)
@@ -29,6 +30,7 @@ class WrapperTest(unittest.TestCase):
         self.assertAlmostEqual(obs[0]*25. + obs[90]*10., 15., places=4)
 
     def test_recorded_follower_starts_at_the_trailer_and_reacts_to_braking(self):
+        """후속 차량의 초기 거리를 트레일러 기준으로 설정하고 제동 반응 확인"""
         env = ets2sim.Ets2SimEnv(scenario=3, lanes=1, curves=0, ego_speed_kmh=72)
         self.addCleanup(env.close)
         rear = .478 + 13.6 - 1.2  # bumper behind the C2 pose
@@ -44,6 +46,7 @@ class WrapperTest(unittest.TestCase):
         self.assertFalse(empty[43])
 
     def test_preparation_acceleration_distinguishes_brakes_and_releases_on_merge(self):
+        """합류 전 감속과 가속에 따라 뒤차 반응 구분"""
         env = ets2sim.Ets2SimEnv(scenario=3, curves=0, action_set="lane")
         self.addCleanup(env.close)
 
@@ -64,6 +67,7 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(while_merging(None), while_merging(-2.))
 
     def test_measured_lead_speed_is_hidden_until_motion_and_scoped_to_one_reset(self):
+        """정지 상태의 앞차 속도를 숨기고 재설정 후 이전 속도를 사용하지 않음"""
         env = ets2sim.Ets2SimEnv(scenario=3, traffic=0, lanes=1, curves=0, ego_speed_kmh=20,
                                  lead_gap_m=50, lead_speed_mps=10, lead_length_m=4.5)
         self.addCleanup(env.close)
@@ -78,6 +82,7 @@ class WrapperTest(unittest.TestCase):
             self.assertAlmostEqual(obs[0] * 25 + obs[30] * 10, expected, places=4)
 
     def test_cruise_cap_while_signalling_expires_at_the_next_decision(self):
+        """방향지시 중 속도 상한은 다음 판단 시점에 해제"""
         env = ets2sim.Ets2SimEnv(scenario=3, curves=0, action_set="lane")
         self.addCleanup(env.close)
 
@@ -96,6 +101,7 @@ class WrapperTest(unittest.TestCase):
         self.assertGreater(restricted[1], speeds((17., 17.))[1])
 
     def test_random_masked_decisions(self):
+        """허용 행동을 무작위로 선택해 관측과 보상의 유한성 확인"""
         env = ets2sim.Ets2SimEnv(scenario=0)
         rng = np.random.default_rng(5)
         obs, info = env.reset(seed=11)
@@ -121,6 +127,7 @@ class WrapperTest(unittest.TestCase):
         env.close()
 
     def test_same_seed_same_observations(self):
+        """같은 시드에서 관측 순서 재현"""
         runs = []
         for _ in range(2):
             env = ets2sim.Ets2SimEnv(scenario=4)
@@ -134,6 +141,7 @@ class WrapperTest(unittest.TestCase):
         np.testing.assert_array_equal(runs[0], runs[1])
 
     def test_overrides_and_errors(self):
+        """설정 덮어쓰기와 잘못된 입력의 오류 전달"""
         env = ets2sim.Ets2SimEnv(scenario=3, lanes=2, episode_s=5)
         obs, info = env.reset(seed=1)
         self.assertAlmostEqual(float(obs[4]), 2 / 4)  # lane count / 4
@@ -147,6 +155,7 @@ class WrapperTest(unittest.TestCase):
         env.close()
 
     def test_contract_c2_sizes_and_lane_action_set(self):
+        """관측 벡터 차원과 차로 행동 집합의 경계 검사"""
         self.assertEqual(ets2sim.OBS_SIZE, 118)
         env = ets2sim.Ets2SimEnv(scenario=0, action_set="lane")
         obs, info = env.reset(seed=4)
@@ -164,6 +173,7 @@ class WrapperTest(unittest.TestCase):
             ets2sim.Ets2SimEnv(action_set="speed")
 
     def test_behavior_tree_policy(self):
+        """행동 트리 제어의 종료 조건과 주행 지표 확인"""
         env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=EPISODE_S)
         env.reset(seed=2)
         truncated = False
@@ -174,6 +184,7 @@ class WrapperTest(unittest.TestCase):
         env.close()
 
     def test_teacher_action_and_idm_mobil(self):
+        """교사 행동과 교통 모델의 행동 선택 구분"""
         env = ets2sim.Ets2SimEnv(policy="behavior_tree", scenario=0, episode_s=EPISODE_S)
         _, info = env.reset(seed=2)
         self.assertEqual(info["teacher_action"], 0)

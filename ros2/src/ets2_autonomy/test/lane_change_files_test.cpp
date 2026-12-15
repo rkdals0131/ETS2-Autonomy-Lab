@@ -93,6 +93,7 @@ Fit fit_on(LanePath& lane,double x,double y,double yaw) {
 }
 } // namespace
 
+/// @brief 차량 모델과 조향 응답에 따른 가속도 및 저크 한계 계산
 TEST(LateralLimit,FromTheRigModelAndTheSteeringPlant) {
     // 85 km/h: rate 0.320 - (0.320 - 0.284) * (23.6 - 22.22) / (24.50 - 22.22) = 0.2982 /s at full stick;
     // 23.6^2 * 0.2982 * 0.698 / 3.126 = 37.1 m/s^3, half of it planned. The lateral response was
@@ -102,6 +103,7 @@ TEST(LateralLimit,FromTheRigModelAndTheSteeringPlant) {
     EXPECT_DOUBLE_EQ(limit.acceleration_mps2,2.0);
 }
 
+/// @brief 목표 차로 접속 방향을 역조향 오차로 해석하지 않음
 TEST(LaneChangeFiles,JoiningTargetLaneIsNoHeadingErrorToTurnBack) {
     const LanePath followed(Joining::line(0),4.5);
     LanePath target(Joining::target_points(),4.5);
@@ -142,6 +144,7 @@ TEST(LaneChangeFiles,JoiningTargetLaneIsNoHeadingErrorToTurnBack) {
     std::printf("[ case A   ] change %.1f m, world peak %.2f m/s^2, jerk %.2f m/s^3; old %.1f m reaching %.2f m\n",m.length,peak,jerk,old.length,old_lowest);
 }
 
+/// @brief 주 차로 갱신과 목표 파일 소실이 겹쳐도 기준 경로 유지
 TEST(LaneChangeFiles,TargetFileGoneWithTheMainResetKeepsTheReference) {
     Dir dir("case_a");
     LaneSource source((dir.path/"follow.json").string());
@@ -201,6 +204,7 @@ Points points_of(const nlohmann::json& lane) {
 }
 } // namespace
 
+/// @brief 주행 중 차로를 확보한 뒤 파일 교체를 거쳐 제어 유지
 TEST(LaneChangeFiles,EngagedWhileDrivingTakesTheLaneAndKeepsItThroughTheSwap) {
     const auto& data=swap_fixture();
     const auto& lanes=data.at("lanes");
@@ -265,6 +269,7 @@ TEST(LaneChangeFiles,EngagedWhileDrivingTakesTheLaneAndKeepsItThroughTheSwap) {
 // 0.205 / 2 = 29 m of lateral travel at the merge's 1 m/s^2 (15 m at 2 m/s^2): no path from there stays
 // in a 4.5 m lane. That merge carried the reference tens of metres left; the truck crossed the lanes
 // to 9.97 m off the next lane taken (15:43:28.886).
+/// @brief 고속에서 여러 차로를 가로지르는 복귀 거부
 TEST(LaneChangeFiles,RetakeAcrossTheLaneAtSpeedIsRefused) {
     const double v=61/3.6,width=4.5;
     const auto merge=LaneMerge::start(0,-1.71534,.4526,v);
@@ -297,6 +302,7 @@ LanePath lane_of(const nlohmann::json& lane) {
 // target's centre to +2.50 m (21:54:59.62) and came back by 21:55:03.9; at 21:54:57.067 the provider
 // reset its files (main: path 126 revision 48, the same lane from its first point on; left gone)
 // and the drive took path 126 from the main file.
+/// @brief 교차로에서 차로 간 방향 차이가 크면 변경 보류
 TEST(LaneChangeFiles,JunctionChangeHeadingAcrossTheLanesWaits) {
     const auto& data=junction_fixture();
     const auto& lanes=data.at("lanes");
@@ -342,6 +348,7 @@ TEST(LaneChangeFiles,JunctionChangeHeadingAcrossTheLanesWaits) {
 // The same drive at 21:54:57.067: the left file (path 125) gone, the main file path 126 (the same lane
 // from its first point on, the truck short of that point): the drive takes path 126 and the merge's
 // reference ahead stays where it was in the world.
+/// @brief 교차로 차로 변경 도중 파일 초기화에도 기준 유지
 TEST(LaneChangeFiles,JunctionChangeKeepsItsReferenceThroughTheReset) {
     const auto& data=junction_fixture();
     const auto& lanes=data.at("lanes");

@@ -3,3 +3,4 @@
 # With CUDA the environment is .venv-cuda (requirements-cuda.txt).
 torch==2.15.0+cpu
 -r requirements-common.txt
+pytest==9.2.0

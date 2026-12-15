@@ -21,6 +21,7 @@ LeadView on_lane(LanePath& lane,double x,double y,double yaw=0) {
 }
 } // namespace
 
+/// @brief 같은 차로에서 가장 가까운 앞차의 후미를 기준으로 거리 계산
 TEST(LeadSelection,LeadInTheLaneAndTheNearestWins) {
     auto lane=straight(0);
     const auto view=on_lane(lane,0,0);
@@ -39,6 +40,8 @@ TEST(LeadSelection,LeadInTheLaneAndTheNearestWins) {
     EXPECT_EQ(*select_lead(actors,view,mpc(20,5.7),{25,std::numeric_limits<uint64_t>::max(),60,56,0}).id,2u);
 }
 
+/// 차로 경계에 걸친 차량과 반대 방향 차량 구분
+/// [단위 시험](../../../../docs/requirements.md#req-ets-cut-in)
 TEST(LeadSelection,CutInCountsOnceItsSideReachesTheLane) {
     auto lane=straight(0);
     const auto view=on_lane(lane,0,0);
@@ -46,6 +49,8 @@ TEST(LeadSelection,CutInCountsOnceItsSideReachesTheLane) {
     // (3.5 + 2) / 2 = 2.75 m of the lane centre.
     std::vector<TrafficObject> cut{{7,30,2.8,-.1,15,4.5,2}};
     EXPECT_FALSE(select_lead(cut,view,mpc(20,5.7),{25}).id);
+    cut[0].y=2.75;
+    EXPECT_EQ(select_lead(cut,view,mpc(20,5.7),{25}).id,7u);
     cut[0].y=2.7;
     EXPECT_EQ(*select_lead(cut,view,mpc(20,5.7),{25}).id,7u);
     // Merging 1.5 m left of the centre: within 2.75 m of the truck counts too (4.2 m left of the centre).
@@ -58,6 +63,7 @@ TEST(LeadSelection,CutInCountsOnceItsSideReachesTheLane) {
     EXPECT_FALSE(select_lead(oncoming,view,mpc(20,5.7),{25}).id);
 }
 
+/// @brief 높이가 다른 도로의 차량을 추종 대상에서 제외
 TEST(LeadSelection,VehicleOnAnotherLevelIsNoLead) {
     auto lane=straight(0);
     auto view=on_lane(lane,0,0);
@@ -71,6 +77,7 @@ TEST(LeadSelection,VehicleOnAnotherLevelIsNoLead) {
     EXPECT_EQ(*select_lead(bridge,view,mpc(20,5.7),{25}).id,9u);
 }
 
+/// @brief 차로 정보가 없을 때 자차 진행 방향으로 앞차 탐색
 TEST(LeadSelection,WithoutTheLaneAlongTheHeading) {
     // No lane (cruise mode before a lane is found): along the heading from base_link, 3.5 m wide.
     const LeadView view{nullptr,false,0,10,5,std::numbers::pi/2,0,NAN};
@@ -84,6 +91,7 @@ TEST(LeadSelection,WithoutTheLaneAlongTheHeading) {
     EXPECT_EQ(*select_lead({actors[1]},off,mpc(15,5.2),{25}).id,2u);
 }
 
+/// @brief 트레일러 진입에 따라 추종 기준을 트랙터에서 후미로 전환
 TEST(LeadSelection,LeadMovesFromTractorToItsTrailerAsTheTrailerEntersTheLane) {
     // A semi merging into the truck's lane from the left (core 0.65.0: the trailer is an entry of
     // its own, towed_by its tractor). Tractor 6 m long centred 60 m ahead, already in the lane;
@@ -111,6 +119,7 @@ TEST(LeadSelection,LeadMovesFromTractorToItsTrailerAsTheTrailerEntersTheLane) {
     EXPECT_EQ(lead.accel_mps2,0);
 }
 
+/// @brief 세미트레일러를 따라갈 때 뒤쪽 차체를 추종 대상으로 지정
 TEST(LeadSelection,FollowingASemiTheLeadIsItsTrailer) {
     auto lane=straight(0);
     auto view=on_lane(lane,0,0);

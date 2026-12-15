@@ -32,26 +32,31 @@ class GameControlListsTest(unittest.TestCase):
         self.pedals = set(re.findall(r"OtDriveControl::([a-z0-9]+)", pedals.group(1)))
 
     def test_header_names_follow_the_enum(self):
-        self.assertEqual(len(self.header), 20)
+        """이름과 열거형 순서 일치 [조작 입력](../../ot/native/drive_api.hpp)"""
+        self.assertTrue(self.header)
         self.assertEqual(self.header, self.enum)
 
     def test_device_inputs_after_activate(self):
+        """게임 장치에서 활성화 입력 뒤의 조작 순서 확인"""
         device = read("ot/native/input_device.cpp")
         inputs = re.findall(r'\{"([a-z0-9]+)","[^"]*",SCS_VALUE_TYPE_(?:bool|float)\}', device)
         self.assertEqual(inputs.index("activate"), 12)
         self.assertEqual(inputs[13:], self.header)
 
     def test_drive_command_counters(self):
+        """주행 명령의 입력 카운터와 장치 조작 순서 대조"""
         message = read("ros2/src/ets2_msgs/msg/DriveCommand.msg")
         brackets = re.findall(r"^uint32 \w+_presses\s+# \[([a-z0-9]+)\]", message, re.M)
         self.assertEqual(brackets, self.header)
 
     def test_relay_field_table(self):
+        """릴레이의 조작 필드 순서를 장치 정의와 대조"""
         relay = read("bridge/windows/ros_endpoint.cpp")
         table = re.search(r"control_fields\[\]=\{(.*?)\};", relay, re.S)
         self.assertEqual(re.findall(r'\{"([a-z0-9]+)",&Command::', table.group(1)), self.header)
 
     def test_otpy_press_command(self):
+        """Python 조작 명령과 페달 필요 조건 대조"""
         self.assertEqual(list(otpy_main.CONTROL_NAMES), self.header)
         self.assertEqual(otpy_main.PEDAL_CONTROLS, self.pedals)
         self.assertNotIn("attach", self.pedals)

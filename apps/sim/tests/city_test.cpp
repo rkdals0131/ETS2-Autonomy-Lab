@@ -612,6 +612,30 @@ void CityLongDriveUpdates() {
     CHECK(m.provider_calls==(m.control_steps-1)/25);
 }
 
+// Keep the bumper at the same station across multiple planner updates.
+void CityRedLineCountsOnce() {
+    const auto dir=folder("red_contact");
+    const json events=json::array({{{"type","traffic_light"},{"s",290.0},{"prefab",prefab},{"semaphore",0},{"semaphore_type","TrafficLightMajor"}}});
+    auto cfg=ego_config(dir,crossing(true,true),events);
+    cfg.start_x=-15.21;
+    cfg.start_speed_kmh=0;
+    city::CitySim sim(cfg);
+    sim.reset();
+    sim.signals().force(sim.graph().signal_index(city::parse_uid(prefab),0),city::Signals::Red);
+    // The lane starts at x=-300 m. Its stop line is at x=-10 m and the bumper is 5.2 m forward.
+    auto hold=[&](double x) {
+        for(int frame=0;frame<25;++frame) {
+            sim.place(x,0,0);
+            CHECK(sim.step());
+        }
+        return sim.metrics().red_violations;
+    };
+    CHECK(hold(-15.21)==0);
+    CHECK(hold(-15.20)==1);
+    CHECK(hold(-15.20)==1);
+    CHECK(hold(-15.19)==1);
+}
+
 void CityEgoStopsAtRedLight() {
     const auto dir=folder("red");
     const json events=json::array({{{"type","traffic_light"},{"s",290.0},{"prefab",prefab},{"semaphore",0},{"semaphore_type","TrafficLightMajor"}}});
@@ -1739,7 +1763,7 @@ int main(int argc,char** argv) {
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
         {"CityDirectControl",CityDirectControl},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
-        {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
+        {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},
         {"CityLongDriveUpdates",CityLongDriveUpdates},{"CityEgoArrives",CityEgoArrives},{"CityEgoYieldsToCrossTraffic",CityEgoYieldsToCrossTraffic},
         {"CityAiIntent",CityAiIntent},{"CityEgoGoesWhenTheCarTurnsOff",CityEgoGoesWhenTheCarTurnsOff},{"CityCompletePrefabs",CityCompletePrefabs},
         {"CityPlantTurns",CityPlantTurns},{"CityEgoTracksTheLane",CityEgoTracksTheLane},{"CityEgoTurnsAtTheJunction",CityEgoTurnsAtTheJunction},

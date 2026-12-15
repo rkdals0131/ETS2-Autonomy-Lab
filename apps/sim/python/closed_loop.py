@@ -241,7 +241,7 @@ class Providers:
 
 @CB.batch_output
 def run(args):
-    runs = json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]
+    runs = CB.development_runs(args)
     if args.case:
         runs = [r for r in runs if r.get("case") in args.case]
         if not runs:

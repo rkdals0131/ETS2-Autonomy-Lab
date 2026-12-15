@@ -63,6 +63,7 @@ struct NodeQuery {double s,front,rear;};
 NodeQuery node_query(double x,bool trailer) {return {x+rear_x+300,truck_front-rear_x,trailer?15.0:3.0};}
 } // namespace
 
+/// @brief 기존 실행기와 차로 변경 여유 공간 및 방해 차량 판정 대조
 TEST(LaneGap,SameAnswersAsDriveSpeedsGapCheck) {
     // Random traffic around a truck on a curved two-lane road (target lane left of a gentle arc),
     // some vehicles oncoming, some on another level, some without heights.
@@ -93,6 +94,7 @@ TEST(LaneGap,SameAnswersAsDriveSpeedsGapCheck) {
     for(const int count:answers) EXPECT_GT(count,100);
 }
 
+/// @brief 방해 차량의 위치와 다른 층의 차량 구별
 TEST(LaneGap,TextsBlockerAndOtherLevel) {
     const auto left=straight(3.5);
     const auto [s,front,rear]=node_query(0,true);
@@ -112,6 +114,7 @@ TEST(LaneGap,TextsBlockerAndOtherLevel) {
 
 // What changed for the planner: drive_speed's reference point and rear instead of base_link with
 // front 6 m and rear 15 m. Each case is one where the two rules gave different answers.
+/// @brief 계획기와 제어기가 같은 간격 기준으로 변경 가능 여부 판단
 TEST(LaneGap,PlannerNowUsesTheExecutorsNumbers) {
     const auto left=straight(3.5);
     planning::World w;w.x=0;w.y=0;w.speed=20;

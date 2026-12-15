@@ -162,6 +162,7 @@ void print_plan(const char* name,const planning::ZoneResult& r) {
 }  // namespace
 
 // Evidence rules, values by hand: hit 1, miss 0.5, decay exp(-dt / 30 s), obstacle at 1.5.
+/// @brief 장애물 관측과 통과 증거에 따른 점유 상태 갱신
 TEST(LocalObstacleMap,EvidenceRules) {
     perception::LocalObstacleMap map;
     std::vector<std::int8_t> cells(4*4,perception::kCellUnknown);
@@ -199,6 +200,7 @@ TEST(LocalObstacleMap,EvidenceRules) {
 
 // A world-aligned frame of the map's own 0.25 m cells at the toll lane's coordinates (origin -20108.25,
 // 8976.5, both multiples of 0.25): each frame cell is one world cell, none spreads into a neighbour.
+/// @brief 세계 좌표 기준의 격자 이동 시 같은 위치의 셀 유지
 TEST(LocalObstacleMap,WorldAlignedFrameMapsCellOntoCell) {
     perception::LocalObstacleMap map;
     std::vector<std::int8_t> cells(3*2,perception::kCellRoad);
@@ -225,6 +227,7 @@ TEST(LocalObstacleMap,WorldAlignedFrameMapsCellOntoCell) {
 // inner side 10.3 m from the centre, 3.7 m inside the lane; the tractor's inner side stays 1.25 m inside.
 // A 0.4 m bollard 2.5 m right of the lane is clear of the tractor alone by about 1 m and inside the
 // trailer's sweep.
+/// @brief 요금소 회전 중 트레일러만 닿는 말뚝을 피해 경로 생성
 TEST(ZonePlanner,BollardTheTrailerClipsInTheTollTurn) {
     const auto l=toll_lane();
     const planning::ZoneLane lane(l.pts,l.s.front());
@@ -343,6 +346,7 @@ void expect_through_left_booth(const Checkpoint& c,const char* name) {
 }
 }  // namespace
 
+/// @brief 검문소의 원래 통로가 막힌 경우 대체 경로 생성
 TEST(ZonePlanner,CheckpointWithTheLaneBoothBlocked) {
     const control::RigModel model;
     for(const double cell:{.5,.25}) {
@@ -371,6 +375,7 @@ TEST(ZonePlanner,CheckpointWithTheLaneBoothBlocked) {
 // - The ego-aligned 0.5 m grid re-sampled into the map's 0.25 m cells widens each island by up to a frame
 //   cell plus a world cell: the booth looks narrower than that, and no plan is found (the zone detour's
 //   finding on this checkpoint).
+/// @brief 근접 라이다 격자에서만 식별 가능한 검문소 통로로 우회
 TEST(ZonePlanner,CheckpointFromLidarReturnsPassesOnlyThroughTheNearGrid) {
     const auto l=toll_lane();
     const planning::ZoneLane lane(l.pts,l.s.front());
@@ -432,6 +437,7 @@ TEST(ZonePlanner,CheckpointFromLidarReturnsPassesOnlyThroughTheNearGrid) {
 
 // The yard follower drives the 0.25 m checkpoint plan on the rig model (steering rate 0.58 rad/s: 0.83
 // unit/s measured) without touching anything.
+/// @brief 야드 추종기로 검문소 우회 경로를 실제 주행
 TEST(ZonePlanner,CheckpointPlanDrivenByTheYardFollower) {
     const control::RigModel model;
     const auto c=checkpoint(.25);
@@ -462,6 +468,7 @@ TEST(ZonePlanner,CheckpointPlanDrivenByTheYardFollower) {
 }
 
 // Every lane of the checkpoint blocked: no path, and the detour hands over with the reason after its tries.
+/// @brief 통과 경로가 없을 때 제어권 반환
 TEST(ZonePlanner,NoPathHandsOver) {
     const auto l=toll_lane();
     const planning::ZoneLane lane(l.pts,l.s.front());
@@ -494,6 +501,7 @@ TEST(ZonePlanner,NoPathHandsOver) {
 }
 
 // The trigger rule on a sweep result: contact 20 m ahead of P.
+/// @brief 정차를 유지한 뒤 우회 계획 시작
 TEST(ZoneDetour,HoldThenPlan) {
     planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.first_s=120;sweep.sweep.last_s=126;
     planning::ZoneDetour detour;
@@ -524,6 +532,7 @@ TEST(ZoneDetour,HoldThenPlan) {
 // stop_line_lead): the gap is hold_m + 5 m (acc_standstill_gap_m), whatever the front and margin. The ACC
 // takes a lead with a gap of 0 or less for none and drives on (the 2026-12-09 18:04:31 contact: hold_m
 // 25 - 40 = -15, a gap of -10 m). Contact 55 m ahead: hold 15 m, gap 20 m; contact 25 m: hold 0, gap 5 m.
+/// @brief 대기 정지선을 현재 트럭 뒤쪽에 두지 않음
 TEST(ZoneDetour,TheHoldIsNeverBehindTheTruck) {
     planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.last_s=160;
     planning::ZoneDetour detour;
@@ -539,6 +548,7 @@ TEST(ZoneDetour,TheHoldIsNeverBehindTheTruck) {
 }
 
 // With the planner's barrier stop in force the detour holds and never plans round the arm, also standing.
+/// @brief 차단기 때문에 정지할 때 별도 우회를 계획하지 않음
 TEST(ZoneDetour,ABarrierStopHoldsWithoutAPlan) {
     planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.first_s=110;sweep.sweep.last_s=112;
     planning::ZoneDetour detour;
@@ -554,6 +564,7 @@ TEST(ZoneDetour,ABarrierStopHoldsWithoutAPlan) {
 }
 
 // A GT vehicle near the remaining path within the window is reported, one beyond it or aside is not.
+/// @brief 계획 경로 위의 다른 차량 식별
 TEST(ZoneDetour,VehicleOnPath) {
     control::Trajectory t;
     for(int k=0;k<=40;++k) {control::TrajectoryPoint p;p.s_m=k;p.x_m=k;p.y_m=0;t.points.push_back(p);}

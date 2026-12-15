@@ -37,6 +37,7 @@ class UndoTest(unittest.TestCase):
         return json.loads(self.path.read_text(encoding="utf-8"))
 
     def test_key_is_recorded_before_down_and_cleared_after_up(self):
+        """키 누름 전 복구 상태 기록과 키 해제 후 정리"""
         seen_at_down = []
         game_keys._send = lambda scan, down: (seen_at_down.append(self.path.exists()) if down else None,
                                               self.sent.append((scan, down)))
@@ -49,6 +50,7 @@ class UndoTest(unittest.TestCase):
         self.assertEqual(self.sent, [(game_keys.ENGINE_BRAKE, True), (game_keys.ENGINE_BRAKE, False)])
 
     def test_tapper_and_typing_leave_nothing(self):
+        """일회성 키 입력 후 눌린 키가 남지 않음"""
         tapper = game_keys.Tapper(hold=0.0, gap=0.0)
         tapper.press(game_keys.GEAR_UP)
         self.assertEqual(self.state()["keys"], [game_keys.GEAR_UP])
@@ -57,6 +59,7 @@ class UndoTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_setting_recorded_until_restored(self):
+        """게임 설정 복원 전까지 원래 값 보존"""
         game_keys.UNDO.changing("g_retarder_auto", 1)
         game_keys.UNDO.changing("g_retarder_auto", 0)  # the first original wins
         self.assertEqual(self.state()["settings"], {"g_retarder_auto": "1"})
@@ -70,6 +73,7 @@ class UndoTest(unittest.TestCase):
 
     def test_killed_run_is_undone_by_the_next(self):
         # A run killed with B and numpad 0 down and the automatic engine brake off.
+        """이전 실행 강제 종료 후 입력 상태 복구"""
         self.write_left_over(999999, 1, settings={"g_motor_brake_auto": "1"})
         left = game_keys.UNDO.adopt()
         self.assertEqual(left["script"], "brake_test.py")
@@ -85,6 +89,7 @@ class UndoTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_live_owner_is_not_touched(self):
+        """활성 프로세스의 입력 상태 복원을 거부"""
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         try:
             self.write_left_over(child.pid, game_keys.started(child.pid))
@@ -96,6 +101,7 @@ class UndoTest(unittest.TestCase):
             child.wait()
 
     def test_second_ctrl_c_during_cleanup_only_ends_waits(self):
+        """정리 도중 두 번째 중단 요청이 대기만 끝내는지 확인"""
         game_keys.key(game_keys.ENGINE_BRAKE, True)
         game_keys.UNDO.changing("g_retarder_auto", 1)
         with game_keys.cleanup():
@@ -113,12 +119,14 @@ class UndoTest(unittest.TestCase):
             time.sleep(0.05)
 
     def test_recover_keys_only_needs_no_game(self):
+        """게임 없이 남은 키 해제"""
         self.write_left_over(999999, 1, keys=(game_keys.LIFT_AXLE,))
         self.assertTrue(sysid_drive.recover(say=lambda *a: None))
         self.assertEqual(self.sent, [(game_keys.LIFT_AXLE, False)])
         self.assertFalse(self.path.exists())
 
     def test_recover_without_game_keeps_settings(self):
+        """게임이 꺼져 있으면 설정 복원 정보를 보존"""
         self.write_left_over(999999, 1, keys=(), settings={"g_retarder_auto": "1"})
         saved = sysid_drive._game_pid
         sysid_drive._game_pid = lambda: (_ for _ in ()).throw(FileNotFoundError("pipe absent"))
@@ -131,6 +139,7 @@ class UndoTest(unittest.TestCase):
 
 class PedalIntegralTest(unittest.TestCase):
     def test_integral_uses_frame_time(self):
+        """프레임 시간에 따라 속도 오차 적분"""
         s = sysid_drive.Session.__new__(sysid_drive.Session)
         s.vi, s.vi_us = 0.0, None
         for i in range(60):  # 1 s at 60 fps, error 1 m/s: the old e/60 per frame

@@ -90,7 +90,7 @@ class Index:
             entries = list(experiments(item))
             if not entries:
                 history = sorted(item.get('_history', []), key=lambda rec: rec[0], reverse=True)
-                status = ''
+                status = item.get('status','')
                 if '_history' in item:
                     status = '기록 없음'
                     if history:
@@ -118,8 +118,12 @@ class Index:
                 for depth in range(1, len(path)+1):
                     self.branches[path[:depth]][req.key] = req
             for role, target, related in self.links(req):
-                if not related or role == '비교 실험':
-                    self.checks[req.key][target.key] = role
+                if not related or role == '비교 실험' or (req.item.get('official') and '_run' in target.item):
+                    self.checks[req.key][target.key] = '관련 시험' if related and role != '비교 실험' else role
+            req.status = ('공식 평가 전용' if req.item.get('official') else
+                          '검증 방법 없음' if not self.direct[req.key] else '')
+            if any(t.item.get('changed') for _, t, _ in self.links(req)):
+                req.status = '재검증 필요'
 
     def evidence(self, requirements):
         roles = {}
@@ -140,7 +144,7 @@ class Index:
             for target in self.names[name]:
                 yield role, target, related
                 if row.group == '구현 파일':
-                    for check in self.direct[name]:
+                    for check in self.direct[name] if target.group == '요구사항' else ():
                         for test in self.names[check]:
                             yield '시험 ('+target.name+')', test, False
 

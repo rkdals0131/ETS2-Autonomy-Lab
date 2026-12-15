@@ -42,6 +42,7 @@ double met_at(double x) {return std::ceil(x-4.658-.15)+4.658;}
 // pose's origin plus its configuration hook, median -0.499 and -0.502 m along the tractor, 0.000 across),
 // the trailer's origin 5.066 m behind the kingpin (configuration hook), the parking check point, the body's
 // rear end, 7.045 m behind the origin (job target). A turned rig, so the yaws cannot stand in for each other.
+/// @brief 킹핀 위치에서 트레일러 차체 외곽 복원
 TEST(Occupancy,TrailerBoxHangsFromTheKingpin) {
     const double x=10,y=-4,yaw=.3,trailer_yaw=-.2,kingpin=.50,rear=5.066+7.045;
     const auto body=perception::rig_boxes(x,y,yaw,trailer_yaw,control::RigModel{});
@@ -63,6 +64,7 @@ TEST(Occupancy,TrailerBoxHangsFromTheKingpin) {
     EXPECT_FALSE(perception::rig_boxes(x,y,yaw,NAN,control::RigModel{}).trailer.has_value());
 }
 
+/// @brief 두 번째 연결점이 앞 트레일러 축을 따라가며 후미가 정렬되는 과정
 TEST(Occupancy,SecondKingpinFollowsTheLeadAxleAndTheTailStraightens) {
     control::RigModel m;
     m.hitch_offset_m=.5;m.trailer_wheelbase_m=7;m.trailer_front_m=-1;m.trailer_rear_m=9;
@@ -81,6 +83,7 @@ TEST(Occupancy,SecondKingpinFollowsTheLeadAxleAndTheTailStraightens) {
     EXPECT_NEAR(sweep.at(16).body.additional.back().yaw,-2*std::atan(std::tan(h/2)*std::exp(-16./8)),.001);
 }
 
+/// @brief 정상 선회하는 이중 트레일러 마지막 축의 반경 유지
 TEST(Occupancy,DoubleSweepKeepsTheLastAxleOnItsSteadyCircle) {
     control::RigModel m;
     m.hitch_offset_m=.5;m.trailer_wheelbase_m=7;
@@ -110,6 +113,7 @@ TEST(Occupancy,DoubleSweepKeepsTheLastAxleOnItsSteadyCircle) {
 // 292 x 224 cells. A post of returns at x 110.05..110.55, y 52.1..52.4, 0.6..2.0 m (u 9.7, v -3.1 from the
 // truck) marks exactly cells 440..442 x 208..209. Road returns at every cell centre of x 85..125,
 // y 34..70 (none under the post).
+/// @brief 세계 좌표 기준의 근접 격자에서 반사점마다 셀 하나 갱신
 TEST(Occupancy,NearGridIsWorldAlignedAndOneCellPerReturn) {
     const double ex=100.3,ey=50.1,eyaw=std::numbers::pi/6;
     std::vector<Point> pts;
@@ -144,6 +148,7 @@ TEST(Occupancy,NearGridIsWorldAlignedAndOneCellPerReturn) {
     EXPECT_EQ(at(520,220),-1);
 }
 
+/// @brief 차로 안 장애물까지 통과 가능한 거리 계산
 TEST(Occupancy,ObstacleOnTheLaneIsBlocked) {
     auto pts=road();block(pts,40,42,-1,1,1.5);
     const auto r=analyze(pts);
@@ -158,6 +163,7 @@ TEST(Occupancy,ObstacleOnTheLaneIsBlocked) {
 // forward axis along the lane (yaw 0), the arm 1.0-1.1 m up from y 3 to -2.5 (the side of the lane it closes).
 // Its band: x 29.5..30.5, y -3..3, explained with the GT margin (0.6 m). A pivot 3 m right of the lane reaches
 // to the right, y -3..-9 (-2.4 with the margin): it explains only the arm's last 0.1 m.
+/// @brief 차단봉의 점유 영역을 구별하고 상승 후 이전 흔적 제거
 TEST(Occupancy,ABarrierArmIsExplainedByItsBandAndForgottenOnceRaised) {
     std::vector<Point> arm;
     for(double y=-2.5;y<=3+1e-9;y+=.1) for(const double x:{29.95,30.05}) for(const double z:{1.0,1.1}) arm.push_back({x,y,z});
@@ -200,6 +206,7 @@ TEST(Occupancy,ABarrierArmIsExplainedByItsBandAndForgottenOnceRaised) {
     EXPECT_TRUE(map.obstacle(30.1,-4.1,t));
 }
 
+/// @brief 관측된 차량의 반사점을 미확인 장애물에서 제외
 TEST(Occupancy,GtVehicleExplainsItsReturns) {
     auto pts=road();block(pts,40,44.5,-.9,.9,1.5);
     const auto r=analyze(pts,{Box{42.25,0,0,4.5,1.8}});
@@ -208,6 +215,7 @@ TEST(Occupancy,GtVehicleExplainsItsReturns) {
     EXPECT_TRUE(std::isinf(r.blocked_m));
 }
 
+/// @brief 경사면을 지면으로 분류
 TEST(Occupancy,SlopesStayGround) {
     for(double grade:{.08,-.08,.1}) {
         const auto r=analyze(road(grade));
@@ -219,6 +227,7 @@ TEST(Occupancy,SlopesStayGround) {
     EXPECT_NEAR(analyze(pts).blocked_m,met_at(60),1e-9);
 }
 
+/// @brief 내리막의 횡경사와 지상 장애물 구별
 TEST(Occupancy,DownhillCrossfallDoesNotBecomeAnObstacle) {
     auto pts=road(-.1);
     for(auto& p:pts) p.z+=.06*p.y;
@@ -234,6 +243,7 @@ TEST(Occupancy,DownhillCrossfallDoesNotBecomeAnObstacle) {
     EXPECT_NEAR(with_box.blocked_m,met_at(30),1e-9);
 }
 
+/// @brief 과거에 반사된 모든 높이를 확인한 뒤 근접 장애물 해제
 TEST(Occupancy,NearClearanceRequiresPassingThroughAllPreviouslyHitHeights) {
     perception::WorldGrid grid{5,1,0,0,.25,std::vector<std::int8_t>(5,perception::kCellUnknown)};
     const auto frame=[&] {return perception::GridFrame{5,1,0,0,0,.25,grid.cells,0,0};};
@@ -274,6 +284,7 @@ TEST(Occupancy,NearClearanceRequiresPassingThroughAllPreviouslyHitHeights) {
 // 2.6-3.2 m right, and the lane's road returns 18-24 m ahead stood 0.9 m above that ground in two frames
 // (the truck stopped in front of them; the driver later drove over the spot). The truck's up axis then
 // (0.0159 ahead, 0.0011 left, 0.99987 up): the nose down 0.9 deg.
+/// @brief 차로 옆 움푹 팬 지형이 도로 지면 추정에 미치는 영향 확인
 TEST(Occupancy,AHoleBesideTheLaneLeavesTheRoadGround) {
     const control::RigModel rig;
     const auto body=perception::sweep(straight(),0,0,0,NAN,rig);
@@ -294,6 +305,7 @@ TEST(Occupancy,AHoleBesideTheLaneLeavesTheRoadGround) {
 // nearer, the mirror LiDARs see ground in few tiles beside the cab and the lowest beam passes 1.74 m above
 // the road 10 m ahead. A car standing 8-12.5 m ahead, seen from 1.0 m up, with the ground seen in one tile
 // beside it: that tile lies on the truck's road plane, so it stays the ground.
+/// @brief 상부 구조물만으로 지면을 추정하지 않음
 TEST(Occupancy,AnOverheadStructureAloneDoesNotEstablishGround) {
     // 01:44:58: the road under the structure was hidden. Its lowest returns
     // at 6.1 m made the rest of the structure look like a low obstacle.
@@ -310,6 +322,7 @@ TEST(Occupancy,AnOverheadStructureAloneDoesNotEstablishGround) {
     EXPECT_TRUE(std::isfinite(perception::analyze(pts,0,0,0,{},{},body,rig.front_m,{},plane).blocked_m));
 }
 
+/// @brief 지면 관측이 적더라도 앞차를 장애물로 유지
 TEST(Occupancy,ACarInFrontWithLittleGroundSeenStays) {
     const control::RigModel rig;
     const auto body=perception::sweep(straight(),0,0,0,NAN,rig);
@@ -322,6 +335,7 @@ TEST(Occupancy,ACarInFrontWithLittleGroundSeenStays) {
     EXPECT_NEAR(r.blocked_m,met_at(8),1e-9);
 }
 
+/// @brief 자차 트레일러와 노변 물체를 전방 장애물에서 제외
 TEST(Occupancy,OwnTrailerAndRoadsideAreNotOnThePath) {
     auto pts=road();
     block(pts,-15,-2,-1.2,1.2,4);          // the trailer behind the cab
@@ -334,6 +348,7 @@ TEST(Occupancy,OwnTrailerAndRoadsideAreNotOnThePath) {
     EXPECT_TRUE(std::isinf(analyze(stray).blocked_m));
 }
 
+/// @brief 라이다 측정 시각에 맞춰 차량 위치 보정
 TEST(Occupancy,GtBoxGoesBackToTheCloudTime) {
     // 80 km/h lead: the cloud shows it where it was 0.13 s before the GT box (2.9 m back).
     const double v=80/3.6,dt=-.13;
@@ -349,6 +364,7 @@ TEST(Occupancy,GtBoxGoesBackToTheCloudTime) {
     EXPECT_TRUE(both.contains(42.25-2.9-2.25-1,0) && both.contains(42.25-2.9+2.25+1,0));
 }
 
+/// @brief 다른 트레일러의 반사점을 차체 상자와 대조
 TEST(Occupancy,PointsOnAnAiTrailerAreExplainedByItsBox) {
     // A semi ahead in the lane: tractor x 54..60, trailer x 40..53.6 (core 0.65.0 publishes the
     // trailer's own box). With the tractor's box alone the trailer's returns were obstacles.
@@ -367,6 +383,7 @@ TEST(Occupancy,PointsOnAnAiTrailerAreExplainedByItsBox) {
 // Hanging over the lane with the clearance below it free (the 21:35 drive's branches and canopies: lowest
 // returns 1.86-4.2 m): overhead, shown, not counted. A post from the ground, and an arm across the lane at
 // 0.9-1.1 m, count.
+/// @brief 지면에서 이어지는 기둥과 떠 있는 반사점 구분
 TEST(Occupancy,OnlyColumnsStandingOnTheGroundCount) {
     auto canopy=road();
     for(double x=30;x<=36;x+=.25) for(double y=-2;y<=2;y+=.25) for(double z=1.9;z<=4.2;z+=.3) canopy.push_back({x,y,z});
@@ -385,6 +402,7 @@ TEST(Occupancy,OnlyColumnsStandingOnTheGroundCount) {
 // out is met, 1.5 m out is not; in a 90 deg left turn of radius 15 m, a post 2.5 m inside the lane centre
 // (outside the old +-1.6 m band) is met by the trailer only: its no-slip point runs on sqrt(15^2 + 0.513^2 -
 // 7.937^2) = 12.74 m, its inner edge at 11.46 m, while the tractor's inner edge stays at 13.75 m.
+/// @brief 회전 시 안쪽으로 파고드는 트레일러 궤적까지 장애물 검사
 TEST(Occupancy,TheSweptBodyHasTheTrailerOffTrackingInTurns) {
     auto edge=road();block(edge,30,30.3,1.38,1.6,1.5);
     EXPECT_TRUE(std::isfinite(analyze(edge).blocked_m));
@@ -407,6 +425,7 @@ TEST(Occupancy,TheSweptBodyHasTheTrailerOffTrackingInTurns) {
     EXPECT_GT(with.blocked_m,41.8);
 }
 
+/// @brief 회전된 차체 내부 판정 두 구현의 일치 여부 확인
 TEST(Occupancy,BoxTestAgreesWithBoxContains) {
     // Hand-worked: a 4 x 2 m box turned 90 degrees with a 0.5 m margin spans x -1.5..1.5, y -2.5..2.5.
     const perception::BoxTest turned({0,0,std::numbers::pi/2,4,2},.5);

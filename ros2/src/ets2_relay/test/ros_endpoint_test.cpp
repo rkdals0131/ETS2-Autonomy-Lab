@@ -33,6 +33,7 @@ uint64_t steady_ns(std::chrono::nanoseconds offset=0ns) {
 }
 }
 
+/// @brief 릴레이의 센서 요청과 주행 명령을 양방향 전달
 TEST(RosEndpoint,PublishesDemandsAndForwardsDrive) {
     FakeCore core;
     std::mutex paths_mutex;std::vector<bridge::OverlayMarks> paths;
@@ -211,6 +212,7 @@ struct HeldCore {
 };
 }
 
+/// @brief 전송 대기 시간이 지난 명령의 남은 유효 시간 계산
 TEST(RosEndpoint,CommandsThatWaitedForThePipeAgeAndKeepTheirWindow) {
     HeldCore core;
     // A longer age limit than the default 50 ms, so a command can wait 100 ms and still go.
@@ -295,6 +297,7 @@ struct ControlCore {
     void reset(bool make_old,std::string turn_down="") {std::lock_guard lock(mutex);old=make_old;refuse=std::move(turn_down);calls.clear();}
 };
 
+/// @brief 게임 조작 버튼 입력을 필드 순서에 맞게 전달
 TEST(RosEndpoint,ForwardsGameControlPressesInFieldOrder) {
     ControlCore core;
     bridge::RosEndpoint endpoint(0,nullptr,[&](json request){return core(std::move(request));});

@@ -16,6 +16,7 @@ ets2_msgs::msg::DriveCommand last_command() {
 }
 }
 
+/// @brief 조향 입력 갱신이 끊긴 동안 상대 제어로 바퀴 각도 유지
 TEST(StaleHold,RelativeSteeringHoldsTheWheelAngle) {
     // The relative plant d(applied)/dt = rate*u - centering*applied stands still at the hold input.
     for(const double speed:{5.0,15.0,22.0,30.0}) {
@@ -33,6 +34,7 @@ TEST(StaleHold,RelativeSteeringHoldsTheWheelAngle) {
     EXPECT_FLOAT_EQ(stale_hold(last_command(),.05,true,true,NAN,20).steering,0);
 }
 
+/// @brief 절대 제어에서 이전 조향각 보존과 비활성 출력 구분
 TEST(StaleHold,AbsoluteSteeringKeepsTheLastAngleAndNotSteeringStaysZero) {
     EXPECT_FLOAT_EQ(stale_hold(last_command(),.05,true,false,.2,20).steering,.8f); // a position command: the last one
     auto released=last_command();released.steering=0;
@@ -40,6 +42,7 @@ TEST(StaleHold,AbsoluteSteeringKeepsTheLastAngleAndNotSteeringStaysZero) {
     EXPECT_FLOAT_EQ(stale_hold(released,.05,false,false,.2,20).steering,0);
 }
 
+/// @brief 입력 누락 후 최초 200 ms까지만 가속 유지
 TEST(StaleHold,ThrottleOnlyForTheFirst200ms) {
     const auto early=stale_hold(last_command(),.1,true,true,.2,20),edge=stale_hold(last_command(),.2,true,true,.2,20);
     const auto late=stale_hold(last_command(),.25,true,true,.2,20),end=stale_hold(last_command(),.98,true,true,.2,20);
@@ -54,6 +57,7 @@ TEST(StaleHold,ThrottleOnlyForTheFirst200ms) {
     }
 }
 
+/// @brief 생성된 횡제어기의 내장 조향 설정과 충돌하는 옵션 거부
 TEST(DrivingParameters,GeneratedLateralMpcNeedsItsBuiltInSteering) {
     DrivingParameters p;
     EXPECT_TRUE(valid_driving_parameters(p)); // defaults: lateral mpc, relative, 0.70, no rate limit
@@ -68,6 +72,7 @@ TEST(DrivingParameters,GeneratedLateralMpcNeedsItsBuiltInSteering) {
     EXPECT_FALSE(generated_lateral_conflict(DrivingParameters{.relative_steering=false}).empty());
 }
 
+/// @brief 실행 중 매개변수 변경으로 생성 제어기 상수 변경 방지
 TEST(DrivingParameters,RuntimeChangesKeepTheGeneratedControllersConstants) {
     const DrivingParameters mpc;
     DrivingParameters pp;pp.lateral="pp";
@@ -90,6 +95,7 @@ TEST(DrivingParameters,RuntimeChangesKeepTheGeneratedControllersConstants) {
 
 // Autopilot mode (P1-15): engage:=autopilot is valid; the player's offset (+10 % by default) and the top
 // speed are run-time doubles within their ranges; engage_buttons is a startup option.
+/// @brief 자동 운전 모드별 제한속도 보정 설정 적용
 TEST(DrivingParameters,AutopilotModeAndItsSpeedOffset) {
     DrivingParameters p;
     EXPECT_DOUBLE_EQ(p.speed_offset_percent,10);EXPECT_DOUBLE_EQ(p.speed_offset_kmh,0);EXPECT_DOUBLE_EQ(p.max_speed_kmh,90);

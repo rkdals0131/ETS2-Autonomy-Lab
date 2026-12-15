@@ -1,4 +1,9 @@
 """Build the local catalogue from study outputs and the implementation in this checkout."""
+if __package__:
+    from .development import read_plan, development
+else:
+    from development import read_plan, development
+
 import csv
 import json
 import subprocess
@@ -11,6 +16,7 @@ PROCESS = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0), 'timeout
 items = []
 results = {}
 inputs = set()
+issues = []
 
 
 def watch(path):
@@ -71,14 +77,14 @@ def yard_results(result, study, test):
 def roads(plan, *, campaign=False):
     import gzip
     groups = {}
-    recipe = json.loads(watch(plan).read_text(encoding='utf8'))
+    recipe = read_plan(watch(plan))
     for case in recipe['runs']:
         groups.setdefault((case['strip'],case.get('study')), []).append(case)
     if campaign:
         folders = [ROOT/plan.with_suffix('')]
     else:
         interactive = watch(SIM_OUT/'interactive')
-        folders = [p for p in sorted(interactive.glob('*')) if p.is_dir()]
+        folders = [p for p in sorted(interactive.glob('*')) if p.is_dir() and development(p)]
     summaries = {}
     for folder in folders:
         summary = watch(folder/'summary.json')
@@ -113,6 +119,9 @@ def roads(plan, *, campaign=False):
                    files={'실행 계획':plan, '실행기':'apps/sim/python/closed_loop.py',
                           '정책':'apps/sim/python/traj_policy.py', '차량 제어':'apps/sim/src/city/city_sim.cpp',
                           '연구 문서':'docs/learning/56_interactive_policy.md'})
+        if not any('policy' in r for r in cases):
+            item['files']['실행기'] = watch('apps/sim/python/city_batch.py')
+            item['files'].pop('정책')
         item['_traffic'] = study, runs, ROOT/plan, summaries
         if study.get('question'):
             claim = find(study['question']) or add('연구 질문',study['question'],'연구 질문',
@@ -129,8 +138,20 @@ def registered_sources(build, test, entry):
     if not cmake.exists() or not test.get('command'):
         return
     text = cmake.read_text(encoding='utf8')
-    target = Path(test['command'][0]).stem
-    if not re.search(r'(?im)^\s*add_test\(NAME\s+'+re.escape(test['name'])+r'\s+COMMAND\s+'+re.escape(target)+r'(?=\s|\))',text):
+    command = test['command']
+    if command[1:3] == ['-m','unittest']:
+        cwd = next((Path(p['value']) for p in test['properties'] if p['name']=='WORKING_DIRECTORY'), build)
+        for module in command[3:]:
+            src = (cwd/(module+'.py')).resolve()
+            if src.is_relative_to(ROOT) and (source := find(src.relative_to(ROOT).as_posix())):
+                connect(entry,source,'실행하는 시험 파일',related=True)
+                entry['scope'] = source.get('text','').split('\n\n')[0]
+        return
+    target = Path(command[0]).stem
+    if not Path(command[0]).resolve().is_relative_to(build):
+        return
+    if not any(part == test['name'] for part in command[1:]) and not re.search(
+            r'(?im)^\s*add_test\(NAME\s+'+re.escape(test['name'])+r'\s+COMMAND\s+'+re.escape(target)+r'(?=\s|\))',text):
         return
     decl = re.search(r'(?im)^\s*add_executable\('+re.escape(target)+r'\s+([^)]+)\)',text)
     if not decl:
@@ -139,7 +160,10 @@ def registered_sources(build, test, entry):
         part = part.strip('"').replace('${ROOT}',ROOT.as_posix())
         src = (build.parent/part).resolve()
         if src.is_relative_to(ROOT):
-            connect(entry,find(src.relative_to(ROOT).as_posix()),'빌드에 포함된 시험 소스',related=True)
+            source = find(src.relative_to(ROOT).as_posix())
+            if source:
+                connect(entry,source,'빌드에 포함된 시험 소스',related=True)
+                entry['scope'] = source.get('text','')
 
 
 def linked_requirements(path, note):
@@ -148,6 +172,8 @@ def linked_requirements(path, note):
         req = find(anchor.upper())
         if req and req['group'] == '요구사항' and req['files']['요구사항 원문'] == (ROOT/path.parent/href).resolve():
             yield req, level
+        else:
+            issues.append(f'{path}: {href}#{anchor} 연결 오류')
 
 
 def python_cases(sources):
@@ -155,29 +181,55 @@ def python_cases(sources):
     for module, source in sources.items():
         path = source['files']['시험 소스']
         code = watch(path).read_text(encoding='utf-8-sig')
-        if '#req-' not in code:
-            continue
-        for node in ast.parse(code).body:
-            methods = node.body if isinstance(node, ast.ClassDef) else [node]
+        lines = code.splitlines()
+        tree = ast.parse(code)
+        source['text'] = ast.get_docstring(tree) or ''
+        classes = {}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                inherited = {k:v for base in node.bases if isinstance(base, ast.Name)
+                             for k,v in classes.get(base.id, {}).items()}
+                inherited.update({m.name:m for m in node.body if isinstance(m,(ast.FunctionDef,ast.AsyncFunctionDef))})
+                classes[node.name] = inherited
+                if node.name.startswith('_'):
+                    continue
+                methods = inherited.values()
+            else:
+                methods = [node]
             classname = module+'.'+node.name if isinstance(node, ast.ClassDef) else module
             for method in methods:
                 if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) or not method.name.startswith('test_'):
                     continue
                 note = ast.get_docstring(method) or ''
                 links = list(linked_requirements(path, note))
-                if not links:
-                    continue
                 target = source['name']+'::'+(node.name+'::' if method != node else '')+method.name
                 tool = 'learn' if target.startswith('apps/learn/') else 'python'
                 name = classname+'.'+method.name
-                check = add('검사 구현',name,'pytest',f'pixi run verify {tool} {target}\n\n{ast.get_source_segment(code,method)}',
+                body = '\n'.join(lines[method.lineno-1:method.end_lineno])
+                check = add('검사 구현',name,'pytest',f'pixi run verify {tool} {target}\n\n{body}',
                             files=source['files'])
-                check['title'] = note.splitlines()[0]
+                if note:
+                    check['title'] = note.splitlines()[0].split('[')[0].strip() or name
                 check['_history'] = results.get((classname, method.name), [])
                 check['_run'] = (tool, target)
+                check['_lines'] = (method.lineno, method.end_lineno)
+                if method != node and method.lineno < node.lineno:
+                    check['title'] = f'{node.name} / {check.get("title", method.name)}'
+                check['scope'] = source['text'].split('\n\n',1)[0]
+                check['purpose'] = note.splitlines()[0] if note else ''
+                if links:
+                    check['purpose'] = links[0][1]
+                if note:
+                    check['modules'] = scope_notes(path, note, name)[2]
                 connect(check, source, '시험 파일')
                 for req, level in links:
                     connect(req, check, level)
+
+
+def file_comment(code):
+    from itertools import takewhile
+    return ' '.join(line[2:].strip() for line in
+                    takewhile(lambda line: line.startswith('//'), code.splitlines()))
 
 
 def discover():
@@ -190,8 +242,10 @@ def discover():
         if not (path.stem.startswith('test_') or path.stem.endswith('_test') or
                 any(x in ('test','tests') for x in path.parts[:-1])):
             continue
-        kind = 'ROS 2' if name.startswith('ros2/') else 'Python' if path.suffix=='.py' else 'C++'
-        add('테스트 소스 후보', name, kind, files={'시험 소스': path})
+        kind = 'ROS 2' if name.startswith('ros2/') and path.suffix!='.py' else 'Python' if path.suffix=='.py' else 'C++'
+        source = add('테스트 소스 후보', name, kind, files={'시험 소스': path})
+        if kind == 'C++':
+            source['text'] = file_comment(watch(path).read_text(encoding='utf-8-sig'))
     # Pytest's rootdir is the checkout, so the class name includes the source module.
     sources = {Path(i['name']).with_suffix('').as_posix().replace('/', '.'): i
                for i in items if i['group'] == '테스트 소스 후보' and i['kind'] == 'Python'}
@@ -200,9 +254,7 @@ def discover():
     for (classname, test), history in results.items():
         module = classname or test
         source = sources.get(module) or sources.get(module.rpartition('.')[0])
-        if not source:
-            continue
-        if not classname:
+        if not source or not classname:
             continue
         if ('', module.rpartition('.')[0]) in results or ('', module) in results:
             for stamp, path, *_ in history:
@@ -210,7 +262,7 @@ def discover():
         name = f'{classname}.{test}'
         if find(name):
             continue
-        entry = add('검사 구현',name,'pytest',files=source['files'])
+        entry = add('과거 시험',name,'pytest',files=source['files'])
         entry['_history'] = history
         connect(entry,source,'시험 파일')
     for module, source in sources.items():
@@ -234,13 +286,16 @@ def discover():
             for prop in t.get('properties', []):
                 if prop['name'] == 'LABELS':
                     level = next((v for v in prop['value'] if v in LEVELS), '직접 검사')
-                    if any(v.startswith('REQ-') for v in prop['value']):
-                        titles = [v for v in prop['value'] if v not in LEVELS and not v.startswith('REQ-')]
-                        if titles:
-                            entry['title'] = ', '.join(titles)
+                    titles = [v for v in prop['value'] if v not in LEVELS and not v.startswith('REQ-')]
+                    if titles:
+                        entry['title'] = entry['purpose'] = ', '.join(titles)
                     for label in prop['value']:
                         if label.startswith('REQ-'):
+                            if not find(label):
+                                issues.append(f"{t['name']}: 알 수 없는 요구사항 {label}")
                             connect(find(label), entry, level)
+                    if level in LEVELS:
+                        entry['purpose'] = level
             registered_sources(build,t,entry)
 
 
@@ -251,7 +306,7 @@ def connect(left, right, role, *, related=False):
 
 
 LEVELS = ('단위 시험', '구성요소 시험', '통합 시험', '시스템 시험')
-UNITS = {'ms':'ms', 'mib':'MiB', 'm':'m', 'pct':'%', 'hz':'Hz', 's':'s', 'count':'건'}
+UNITS = {'kmh':'km/h','ms':'ms', 'mib':'MiB', 'm':'m', 'pct':'%', 'hz':'Hz', 's':'s', 'count':'건'}
 CASE_ATTRIBUTES = {'name','classname','time','timestamp','file','line','status','result',
                    'type_param','value_param','assertions','class','id','duration'}
 
@@ -281,24 +336,34 @@ def read_results():
     from xml.etree import ElementTree
     from collections import defaultdict
     results = defaultdict(list)
-    ros = watch('ros2/build/ets2_autonomy/test_results/ets2_autonomy')
-    for path in sorted([*OUT.glob('*.xml'), *ros.glob('*.gtest.xml')]):
+    ros = [watch(f'ros2/build/{p.name}/test_results/{p.name}') for p in (ROOT/'ros2/src').iterdir() if p.is_dir()]
+    archived = watch(OUT/'ros')
+    for path in sorted([*OUT.glob('*.xml'), *archived.glob('*/*/*.gtest.xml'),
+                        *(p for d in ros for p in d.glob('*.gtest.xml'))]):
         try:
             root = ElementTree.parse(watch(path)).getroot()
         except ElementTree.ParseError as error:
             raise ValueError(f'{path.name} / {error}') from error
+        if path.parent in ros and root.get('timestamp'):
+            copy = archived/path.parent.name/root.get('timestamp').replace(':','-')/path.name
+            if copy.is_file():
+                continue
         for suite in root.iter('testsuite'):
             for test in suite.findall('testcase'):
-                classname = test.get('classname','').removeprefix('ets2_autonomy.')
+                classname = test.get('classname','')
+                if path.parent != OUT:
+                    package = path.parent.parent if path.is_relative_to(archived) else path.parent
+                    classname = classname.removeprefix(package.name+'.')
                 key = (classname, test.get('name'))
                 stamp = test.get('timestamp') or suite.get('timestamp') or root.get('timestamp', '')
                 issue = test.find('failure')
                 if issue is None:
                     issue = test.find('error')
                 if issue is not None:
-                    status = '실패'
+                    status = '실행 오류' if issue.tag == 'error' else '실패'
                 elif test.find('skipped') is not None or test.get('status') in ('notrun','disabled'):
                     status = '건너뜀'
+                    issue = test.find('skipped')
                 else:
                     status = '통과'
                 log = (issue.text or issue.get('message')) if issue is not None else test.findtext('system-out')
@@ -376,6 +441,8 @@ def traceability():
             connect(find('REQ-ETS-PARK'), item, '주차 시뮬레이션')
         related = item.get('related', [])
         for name in ([related] if isinstance(related, str) else related):
+            if name.startswith('REQ-') and not find(name):
+                issues.append(f'{item["name"]}: 없는 요구사항 {name}')
             connect(find(name), item, '비교 실험', related=True)
 
 
@@ -391,6 +458,8 @@ def scope_notes(path, doc, fallback):
         href, _, anchor = href.partition('#')
         target = (ROOT/path.parent/href).resolve()
         if not target.is_relative_to(ROOT) or not target.is_file():
+            if target.suffix in ('.py','.hpp','.cpp','.h','.cc','.cxx'):
+                issues.append(f'{path}: 구현 파일 없음 {href}')
             continue
         relative = target.relative_to(ROOT).as_posix()
         if target.parent.name in ('test', 'tests'):
@@ -443,16 +512,24 @@ def requirements():
             parent = headings[max(headings)] if headings else path.stem
             item['parent'] = re.sub(r'^\d+(?:\.\d+)*\.? +', '', parent)
             item['modules'] = modules
+            item['official'] = '공식 평가 전용' in refs
+            item['basis'] = [label for label,url in re.findall(r'\[([^]]+)\]\((https://[^)]+)\)',body)]
     for req in items:
         if req['group'] == '요구사항':
             key = req['name'], req['files']['요구사항 원문']
-            req['paths'] = paths.get(key, [(req['parent'],)])
+            req['paths'] = paths.pop(key, [(req['parent'],)])
+    for key,path in paths:
+        issues.append(f'기능 분류에서 요구사항을 찾을 수 없음: {path.name}#{key}')
 
 
 def engineering():
     """Discover GoogleTest targets from the package, with optional Doxygen group notes."""
+    for cmake in sorted((ROOT/'ros2/src').glob('*/CMakeLists.txt')):
+        google_tests(cmake.parent.relative_to(ROOT))
+
+
+def google_tests(package):
     import re
-    package = Path('ros2/src/ets2_autonomy')
     cmake = package/'CMakeLists.txt'
     declarations = watch(cmake).read_text(encoding='utf8')
     for block in re.findall(r'ament_add_gtest\(([^)]+)\)',declarations):
@@ -462,6 +539,7 @@ def engineering():
             if not arg.endswith('.cpp') or not (ROOT/path).is_file():
                 continue
             code = watch(path).read_text(encoding='utf8')
+            scope_text = file_comment(code)
             notes = {}
             for section in code.split('/// @defgroup ')[1:]:
                 heading, _, rest = section.partition('\n')
@@ -473,7 +551,7 @@ def engineering():
                     documentation.append(line[3:].strip())
                 notes[group] = scope_notes(path,'\n'.join(documentation),group)
             groups = {}
-            for match in re.finditer(r'^TEST(?:_F)?\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\{.*?^\}',code,re.M|re.S):
+            for match in re.finditer(r'^TEST(?:_F)?\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\{(?:[^\n]*\}[ \t]*$|.*?^\})',code,re.M|re.S):
                 suite, case = match.groups()
                 name = suite+'.'+case
                 if find(name):
@@ -489,8 +567,6 @@ def engineering():
                         break
                     comments.append(line[4:])
                 comments.reverse()
-                if not modules and (suite,case) not in results and not comments:
-                    continue
                 command = 'pixi run verify gtest '+exe+' --gtest_filter='+name
                 if 'ETS2_REPLAY_LANE' in match[0]:
                     command = "$env:ETS2_REPLAY_LANE=(Resolve-Path bridge/recordings/gt-path/current-lane.json).Path\n"+command
@@ -500,15 +576,24 @@ def engineering():
                 check = add('검사 구현',name,'GoogleTest',command+'\n\n'+match[0],*features,
                             files={'시험 소스':path})
                 check['_history'] = results.get((suite, case), [])
-                check['_note'] = note
+                if note and not note.startswith('관찰 실행'):
+                    check['title'] = note
+                else:
+                    check['_note'] = note
+                check['scope'] = scope_text
                 connect(check,find(path.as_posix()),'시험 파일')
                 note_text = '\n'.join(comments)
                 title, description, impl, labels, docs = scope_notes(path, note_text, name)
                 check['_run'] = ('gtest', exe, name)
-                for req, level in linked_requirements(path, note_text):
+                check['purpose'] = note or description or (text if modules else '')
+                check['modules'] = impl or modules
+                check['_lines'] = (code.count('\n',0,match.start())+1-len(comments), code.count('\n',0,match.end())+1)
+                req_links = list(linked_requirements(path, note_text))
+                for req, level in req_links:
                     check['title'] = title
+                    check['purpose'] = level
                     connect(req, check, level)
-                if not modules and impl and 'title' not in check:
+                if not modules and impl and not req_links:
                     requirement = add('내부 판정',title,'통합 시험',description,*labels,files={'시험 원본':path, **docs})
                     requirement['modules'] = impl
                     connect(requirement,check,'직접 검사')
@@ -525,6 +610,7 @@ def impact():
     changed = {row[3:] for row in changes if row}
     for path in files:
         module = add('구현 파일', path, '변경 영향', files={'구현 열기': path})
+        watch(path)
         module['changed'] = path in changed
         for entry in items:
             if path in entry.get('modules',[]):
@@ -554,23 +640,70 @@ def test_commands(key):
             yield (*prefix, *cases)
 
 
+def scenario_gaps():
+    path = watch('docs/scenarios.md')
+    if not path.exists():
+        return
+    for line in path.read_text(encoding='utf8').splitlines():
+        if not line.startswith('| ') or line.startswith('| 영역'):
+            continue
+        area, case, key, state, reason = (s.strip() for s in line.strip('|').split('|'))
+        gap = add('주행 시나리오', case, area, reason, area, files={'검토 근거':path})
+        gap['status'] = state
+        if key.startswith('REQ-'):
+            if not find(key):
+                issues.append(f'{case}: 없는 요구사항 {key}')
+            connect(find(key), gap, '검토할 조건', related=True)
+
+
+def classifications():
+    import re
+    # A component check linked to an official driving target gives context only.
+    for req in items:
+        if req.get('official'):
+            for link in req.get('links', []):
+                if link[0] in LEVELS:
+                    link[2] = True
+    linked = {name for i in items if i["group"] == "요구사항"
+              for _, name, related in i.get("links", []) if not related}
+    for i in items:
+        if i['group'] not in ('검사 구현','CTest 등록'):
+            continue
+        tool, *args = i['_run']
+        if tool == 'gtest':
+            args = [args[0], '--gtest_filter='+args[1]]
+        elif tool in ('portable','city'):
+            args = ['-R','^'+re.escape(args[0])+'$']
+        i['command'] = subprocess.list2cmdline(['pixi','run','verify',tool,*args])
+        if i['name'] in linked:
+            i['classification'] = '요구사항 연결'
+        elif i.get('purpose'):
+            i['classification'] = '개별 목적 명시'
+        elif i.get('scope'):
+            i['classification'] = '파일 단위 설명'
+        else:
+            i['classification'] = '미분류'
+
+
 def collect():
     global items, results, inputs
     items, inputs = [], {OUT, ROOT/'tests', ROOT/'ros2/src', ROOT/'.git/HEAD'}
+    issues.clear()
     results = read_results()
     requirements()
     parking()
-    plan = Path('apps/sim/viewer/traffic.json')
-    if watch(plan).is_file():
-        roads(plan)
-    runs = watch('apps/learn/runs')
-    for folder in sorted(runs.glob('*-locked')):
-        locked_evaluation(watch(folder))
-    for recipe in sorted(runs.glob('*/traffic-*.json')):
-        if not recipe.parent.name.endswith('-locked'):
-            roads(recipe.relative_to(ROOT), campaign=True)
+    for plan in sorted(watch('apps/sim/viewer').glob('*.json')):
+        if not development(plan):
+            issues.append(f'{plan.name}: 공식 평가 계획은 개발용 폴더에 둘 수 없음')
+            continue
+        roads(plan.relative_to(ROOT))
+    for plan in sorted(watch(SIM_OUT/'development').glob('*/traffic-*.json')):
+        if development(plan.resolve()):
+            roads(plan.relative_to(ROOT), campaign=True)
     discover()
     engineering()
     traceability()
+    scenario_gaps()
+    classifications()
     impact()
     return items, inputs

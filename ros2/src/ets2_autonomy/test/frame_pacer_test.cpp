@@ -55,6 +55,7 @@ protected:
     Clock::time_point arrived{};
 };
 
+/// @brief 허용된 시간 안에 상태가 도착하면 즉시 제어 시작
 TEST_F(FramePacerTest,AStateInTheWindowStartsAFrameAtOnce) {
     FramePacer pacer(node,pacing);
     auto last=wait(pacer);
@@ -68,6 +69,7 @@ TEST_F(FramePacerTest,AStateInTheWindowStartsAFrameAtOnce) {
     EXPECT_LE(median(delay),tolerance);
 }
 
+/// @brief 상태가 너무 일찍 도착해도 최소 제어 간격 확보
 TEST_F(FramePacerTest,AnEarlyStateWaitsForTheMinimumSpacing) {
     FramePacer pacer(node,pacing);
     auto last=wait(pacer);
@@ -80,6 +82,7 @@ TEST_F(FramePacerTest,AnEarlyStateWaitsForTheMinimumSpacing) {
     EXPECT_LE(median(spacing),pacing.period+tolerance);
 }
 
+/// @brief 상태 입력이 없을 때 대기 시간 상한에서 제어 시작
 TEST_F(FramePacerTest,WithoutStateTheFrameStartsAtTheWindowsEnd) {
     FramePacer pacer(node,pacing);
     auto last=wait(pacer);
@@ -92,6 +95,7 @@ TEST_F(FramePacerTest,WithoutStateTheFrameStartsAtTheWindowsEnd) {
     EXPECT_LE(median(late),tolerance);
 }
 
+/// @brief 불완전한 프레임은 추가 입력 대기 후 처리
 TEST_F(FramePacerTest,AnIncompleteFrameWaitsTheSettleTime) {
     FramePacer pacer(node,pacing);
     auto last=wait(pacer);
@@ -105,6 +109,7 @@ TEST_F(FramePacerTest,AnIncompleteFrameWaitsTheSettleTime) {
 }
 
 // The game's 60 Hz state: frames at the 20 ms period on average, none closer than the minimum spacing.
+/// @brief 60 Hz 상태 입력에서 평균 제어 주기 20 ms 유지
 TEST_F(FramePacerTest,StateAt60HzKeepsThePeriod) {
     FramePacer pacer(node,pacing);
     std::atomic<bool> done{false};

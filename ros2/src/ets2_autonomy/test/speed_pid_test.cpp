@@ -2,6 +2,7 @@
 #include "control/speed_pid.hpp"
 #include <gtest/gtest.h>
 
+/// @brief PID 출력 포화 중 적분 누적 방지와 목표 속도 0 처리
 TEST(SpeedPid,AntiWindupAndZeroTarget) {
     SpeedPid pid;pid.previous_speed=10;
     const SpeedPid::Gains gains{.2,.1,.1,0};

@@ -43,6 +43,7 @@ double curve_at(const LanePath& lane,double s,double a) {
 
 // Hand values of the gap: e = ((12 - 8 + 1.5625)^2 - 1.5625^2) / 2.5 = 11.400 m, gap = 5 + 1.3 * 8 + e;
 // the ACC's closing-speed reference there (acc_leads::profile_speed) is the 12 m/s asked for.
+/// @brief 목표 속도에 따른 곡선 전방 감속 여유 거리 계산
 TEST(CurveLead,GapOfTheAskedSpeed) {
     EXPECT_NEAR(curve_lead::gap_for(8,12,1.3),5+10.4+11.400,.001);
     EXPECT_NEAR(acc_leads::profile_speed(curve_lead::gap_for(8,12,1.3),8,0,1.3),12,1e-9);
@@ -69,6 +70,7 @@ TEST(CurveLead,GapOfTheAskedSpeed) {
 
 // The recorded drive: from the lane change the truck kept far above the ramp's curve speed (no
 // trailer, 3 m/s^2) on the ramp's first 200 m, and left the lane there.
+/// @brief 기록된 진입로 과속 상황 검출
 TEST(CurveLead,RecordedDriveEnteredTheRampTooFast) {
     const auto lane=ramp_lane();
     double over=0,s=0;
@@ -124,6 +126,7 @@ CurveRun drive_ramp(bool curve_lead,const driving_style::Values& style) {
 
 // With the curve lead the truck is at or below the ramp's curve speed all through it (0.3 m/s for
 // the plant's lag), without an emergency stop; the set speed alone on the ACC's ramp is not. Both styles.
+/// @brief 루프 진입 전 감속 기능 유무에 따른 곡선 진입 속도 비교
 TEST(CurveLead,LoopRampReachedAtItsCurveSpeed) {
     for(const auto& style:{driving_style::relaxed,driving_style::brisk}) {
         const auto with=drive_ramp(true,style),without=drive_ramp(false,style);
@@ -139,6 +142,7 @@ TEST(CurveLead,LoopRampReachedAtItsCurveSpeed) {
 // relaxed set speed's ramp alone brings the truck to sqrt(2.5 * 60) = 12.2 m/s (0.3 m/s for the plant's
 // lag): the curve lead is not given and the ACC brakes no harder than its ramp (0.5 m/s^2 and the lag).
 // Brisk: sqrt(3.0 * 60) = 13.4 m/s, no harder than its curve lead's braking (1.2 m/s^2 and the lag).
+/// @brief 가속 도중 가까운 곡선을 감지하면 목표 속도 조정
 TEST(CurveLead,EarlyCurveOnTheSetSpeedRamp) {
     std::vector<std::array<double,2>> xy;
     for(int i=0;i<=160;++i) xy.push_back({5.0*i,0});
@@ -199,6 +203,7 @@ ApproachRun approach(const Approach& rec,bool with_floor) {
 }
 } // namespace
 
+/// @brief 기록된 교차로에 MPPI로 접근할 때 긴급 감속 발생 여부 비교
 TEST(CurveLead,RecordedJunctionApproachUnderMppi) {
     const Approach first{19.91,141.6,6.38,{-.531,-.637,-.725,-.635,-.598,-.664,-.564,-.515,-.493,-.540,-.436,-.461,-.547,-.203,-.207,-.307,-.351,-.430,-.417,-.347,-.406}};
     const Approach second{16.35,85.8,6.32,{-.363,-.286,-.343,-.339,-.391,-.368,-.298,-.336,-.360,-.262,-.379,-.376,-.396,-.483,-.502}};
@@ -214,6 +219,7 @@ TEST(CurveLead,RecordedJunctionApproachUnderMppi) {
 
 // The style at the rig's mass: as named up to 30 t, halfway at 37 t, the relaxed values from 44 t with the
 // curve decelerations at 44 t / m of them (a 88 t rig: half); an unknown mass as 44 t.
+/// @brief 차량 질량에 따라 곡선 진입 속도와 가속 기준 보간
 TEST(DrivingStyle,MassBlend) {
     const auto light=driving_style::at_mass(driving_style::brisk,20300);
     EXPECT_DOUBLE_EQ(light.curve_lateral_mps2,3.0);EXPECT_DOUBLE_EQ(light.accel_mps2,1.2);EXPECT_DOUBLE_EQ(light.curve_deceleration_mps2,driving_style::brisk.curve_deceleration_mps2);
