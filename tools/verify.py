@@ -1,13 +1,11 @@
 """Run an existing test tool and publish its native JUnit report for the workbench."""
-from datetime import datetime
+from run_history import filename
 from pathlib import Path
 import os
 import subprocess
 import sys
-from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "apps/sim/out/verification"
 
 
 def main(tool, *args):
@@ -18,9 +16,7 @@ def main(tool, *args):
             raise SystemExit(f'Expected one requirement ID with registered tests: {tool}')
         codes = [main(*cmd) for cmd in commands]
         return next((c for c in codes if c), 0)
-    OUT.mkdir(parents=True, exist_ok=True)
-    tag = datetime.now().strftime("%Y%m%d_%H%M%S")
-    report = OUT / f"{tool}_{tag}_{uuid4().hex[:8]}.xml"
+    report = filename(tool, '.xml')
     pending = report.with_suffix(".pending")
     if tool in ("city", "portable"):
         build = "apps/sim/build" if tool == "city" else "tests/build"
