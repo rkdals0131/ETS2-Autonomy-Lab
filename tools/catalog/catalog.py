@@ -287,6 +287,8 @@ def find(name):
 def model_name(path):
     checkpoint = Path(path).parent
     return {('v3-road-v3', 'r0'): '빈 도로 학습 모델',
+            ('v3-stage3', 'r0_s3'): '초기 교통 모델',
+            ('v3-stage3-v2', 'r1_s3'): '두 번째 교통 모델',
             ('v3-stage3-v3', 'r1_s3'): '교통 상황 학습 모델'}.get(
                 (checkpoint.parent.name, checkpoint.name), checkpoint.name)
 

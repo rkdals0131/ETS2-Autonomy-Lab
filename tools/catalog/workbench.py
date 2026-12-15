@@ -452,6 +452,7 @@ class Workbench(QMainWindow):
                 it.setToolTip(0, f'{title}  ({len(reqs)}개 요구사항)')
                 return it
 
+            node(self.tree, '이력', '실행 이력', list(index.timeline.values()))
             root = scope(self.tree, '기능', '기능별 검증', requirements)
             root.setExpanded(True)
             for path, matched in index.branches.items():
@@ -464,7 +465,6 @@ class Workbench(QMainWindow):
                         scope(it, key+'/'+req.key, req.name, [req])
 
             node(self.tree, '요구사항', '요구사항 목록', requirements)
-            node(self.tree, '이력', '실행 이력', list(index.timeline.values()))
             code = {'검사 구현': '개별 시험', 'CTest 등록': '빌드에 등록된 시험',
                     '테스트 소스 후보': '시험 소스 파일', '구현 파일': '구현 파일 변경 여부'}
             def groups(key, title, names, expanded=True):
@@ -597,7 +597,7 @@ class Workbench(QMainWindow):
         self.path.setToolTip(label)
         cols = list(dict.fromkeys(k for r in entries for k in r.columns))
         if self.view == '이력':
-            headers = ['시험 또는 주행', '실행 시각', '결과', '시간 (초)']
+            headers = ['시험 또는 주행', '기록 시각', '결과', '소요 시간 (초)']
             values = [[r.name, r.started, r.status, r.duration] for r in rows]
         elif self.view in self.scopes:
             headers = ['시험 또는 실험', '구분', '결과']
@@ -794,6 +794,10 @@ class Workbench(QMainWindow):
                 if value not in ('', None):
                     lines.append(f'- {label}  {value} {unit}'.rstrip())
             lines.append('')
+            if record.started:
+                lines.append(f'- 기록 시각  {record.started}')
+                if version := record.conditions.get('소스 버전'):
+                    lines.append(f'- 소스 버전  {version}')
             for label, path in record.files.items():
                 if path.is_file():
                     lines.append(f'- {label}  `{path.relative_to(catalog.ROOT).as_posix()}`')

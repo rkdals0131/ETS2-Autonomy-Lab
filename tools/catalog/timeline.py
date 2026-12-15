@@ -18,7 +18,7 @@ def local_time(stamp):
 
 
 def run_row(path, key, stamp, name, kind, status, duration, series, log='', source=None):
-    revision = path.stem.partition('_git-')[2]
+    revision = path.stem.partition('_git-')[2].replace('-dirty',' (수정 있음)')
     conditions = {'소스 버전':revision} if revision else {}
     item = dict(group='실행 이력', name=source or key, kind=kind, text=log or '', features=[])
     row = Row(key, item, name, status, conditions=conditions, files={'실행 기록':path})
@@ -112,7 +112,10 @@ def archived(exclude):
             status = '실행 오류' if t and t['exit'] else outcome(r.get('end',r.get('end_reason','기록 없음')))
             start = t['start'] if t else metric.stat().st_mtime
             route = run.get('strip',name)
-            label = route_name(route)+'  '+controller(run.get('policy',''))
+            policy = run.get('policy','')
+            if policy == 'v3':
+                policy = 'v3-hybrid' if '--v3-hybrid' in run.get('mppi_args','').split() else 'v3-raw'
+            label = route_name(route)+'  '+controller(policy)
             key = str(folder.relative_to(catalog.ROOT))+'/'+name
             row = run_row(times if t else metric, key, timestamp(start), label, '시뮬레이션' if t else '결과 파일',
                           status,t.get('wall_s') if t else r.get('wall_s'),('city',route,run.get('case')))
@@ -121,6 +124,8 @@ def archived(exclude):
             row.files['실행 계획'] = plan
             row.conditions.update({'실행 ID':name, '경로 ID':route, '시드':run.get('seed'),
                                    '모델 파일':run.get('model'), '제어 설정':run.get('mppi_args','')})
+            if run.get('model'):
+                row.properties['모델'] = catalog.model_name(run['model'])
             if run.get('policy')=='v3' and run.get('model'):
                 row.observation = run
             if metric.is_file():
@@ -154,7 +159,9 @@ def simulations(index):
                           case['seconds'],('city',route,run.get('case')),case['error'])
             row.conditions.update({'실행 ID':run['name'],'시드':run.get('seed'),'제어 방식':controller(policy),
                                    '실행 인자':' '.join(run['args']),'제어 설정':run.get('mppi_args','')})
-            row.properties.update({'시드':run.get('seed'),'종료 코드':case['exit']})
+            row.properties['시드'] = run.get('seed')
+            if case['exit']:
+                row.properties['종료 코드'] = case['exit']
             if run.get('model'):
                 row.conditions['모델 파일'] = run['model']
                 row.properties['모델'] = catalog.model_name(run['model'])
