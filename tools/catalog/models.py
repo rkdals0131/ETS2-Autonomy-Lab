@@ -99,6 +99,8 @@ class Index:
                     status = '변경 있음' if item['changed'] else '변경 없음'
                 entry = Row(item.get('_id', name), item, name, status, note=item.get('_note', ''), files=item['files'])
                 entry.name = item.get('title', name)
+                if history and len(history[0]) > 6:
+                    entry.measurements = history[0][6]
                 self.history[entry.key] = history
                 entries.append(entry)
             for row in entries:

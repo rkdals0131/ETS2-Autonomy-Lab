@@ -541,9 +541,14 @@ class Workbench(QMainWindow):
         if self.view in self.scopes:
             roles = self.roles[self.view]
             self.filter.addItem('모든 구분', '')
-            for role in sorted(set(roles.values())):
+            present = set(roles.values())
+            for role in catalog.LEVELS:
+                if self.view == '기능' or role in present:
+                    count = sum(v == role for v in roles.values())
+                    self.filter.addItem(f'{role} ({count})', role)
+            for role in sorted(present.difference(catalog.LEVELS)):
                 self.filter.addItem(role, role)
-            self.filter.setVisible(len(set(roles.values())) > 1)
+            self.filter.setVisible(self.filter.count() > 2)
             self.filter.setCurrentIndex(max(self.filter.findData(result), 0))
             return
         categorized = self.view in ('추적표', '분류/테스트 소스 후보')
@@ -853,10 +858,7 @@ class Workbench(QMainWindow):
                 for label, unit in current | baseline:
                     old = baseline.get((label, unit), '')
                     value = current.get((label, unit), '')
-                    try:
-                        delta = f"{float(str(value).strip('≈ '))-float(str(old).strip('≈ ')):+.6g}"
-                    except (ValueError, TypeError):
-                        delta = ''
+                    delta = catalog.measurement_delta(old, value)
                     rows.append([label,old,value,delta,unit])
                 table(['항목','기준','선택','차이','단위'], rows, (1,2,3), -1)
             else:

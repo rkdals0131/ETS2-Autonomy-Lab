@@ -33,13 +33,13 @@ def reports(index):
     definitions = {}
     for entry in index.rows.values():
         for record in entry.item.get('_history', []):
-            if len(record) == 6:
+            if len(record) >= 6:
                 definitions[record[5]] = entry
                 break
     for case, history in catalog.results.items():
         entry = definitions.get(case)
         test = '.'.join(filter(None,case)) if case[0] != case[1] else case[1]
-        for stamp, path, status, log, duration, _ in history:
+        for stamp, path, status, log, duration, _, metrics in history:
             kind = entry.item['kind'] if entry else 'JUnit'
             name = entry.name if entry else test
             token = f'{path.relative_to(catalog.ROOT)}#{test}'
@@ -47,7 +47,7 @@ def reports(index):
                           (kind,case), log, entry.item['name'] if entry else None)
             row.properties['시험 ID'] = test
             row.conditions['시험 ID'] = test
-            row.measurements.insert(0, ('시험 결과',status,''))
+            row.measurements[:0] = [('시험 결과',status,''), *metrics]
             if entry:
                 row.files.update(entry.files)
             yield row

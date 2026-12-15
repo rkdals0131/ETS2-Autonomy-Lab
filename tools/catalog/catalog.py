@@ -233,10 +233,9 @@ def discover():
             entry['_run'] = ('city' if folder == 'apps/sim/build' else 'portable', t['name'])
             for prop in t.get('properties', []):
                 if prop['name'] == 'LABELS':
-                    levels = {'단위 시험','구성요소 시험','통합 시험','시스템 시험'}
-                    level = next((v for v in prop['value'] if v in levels), '직접 검사')
+                    level = next((v for v in prop['value'] if v in LEVELS), '직접 검사')
                     if any(v.startswith('REQ-') for v in prop['value']):
-                        titles = [v for v in prop['value'] if v not in levels and not v.startswith('REQ-')]
+                        titles = [v for v in prop['value'] if v not in LEVELS and not v.startswith('REQ-')]
                         if titles:
                             entry['title'] = ', '.join(titles)
                     for label in prop['value']:
@@ -249,6 +248,33 @@ def connect(left, right, role, *, related=False):
     """Store each link once at the point where its scope is known."""
     if left and right:
         left.setdefault('links', []).append([role, right['name'], related])
+
+
+LEVELS = ('단위 시험', '구성요소 시험', '통합 시험', '시스템 시험')
+UNITS = {'ms':'ms', 'mib':'MiB', 'm':'m', 'pct':'%', 'hz':'Hz', 's':'s', 'count':'건'}
+CASE_ATTRIBUTES = {'name','classname','time','timestamp','file','line','status','result',
+                   'type_param','value_param','assertions','class','id','duration'}
+
+
+def measurements(test):
+    # GoogleTest can put RecordProperty on the testcase itself.
+    values = {k:v for k,v in test.attrib.items() if k not in CASE_ATTRIBUTES}
+    for prop in test.findall('properties/property'):
+        if name := prop.get('name'):
+            values[name] = prop.get('value', prop.text)
+    for name, raw in values.items():
+        try:
+            value = float(raw)
+        except (ValueError, TypeError):
+            continue
+        yield name, value, UNITS.get(name.rpartition('_')[2].lower(), '')
+
+
+def measurement_delta(old, value):
+    try:
+        return f"{float(str(value).strip('≈ '))-float(str(old).strip('≈ ')):+.6g}"
+    except (ValueError, TypeError):
+        return ''
 
 
 def read_results():
@@ -276,7 +302,7 @@ def read_results():
                 else:
                     status = '통과'
                 log = (issue.text or issue.get('message')) if issue is not None else test.findtext('system-out')
-                results[key].append((stamp, path, status, log, test.get('time'), key))
+                results[key].append((stamp, path, status, log, test.get('time'), key, list(measurements(test))))
     return results
 
 
