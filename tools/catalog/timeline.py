@@ -53,6 +53,86 @@ def reports(index):
             yield row
 
 
+def archived(exclude):
+    from experiments import controller, outcome, route_name, show_finish
+    root = catalog.ROOT/'apps/learn/runs'
+    candidates = [(p, p.with_suffix('')) for p in root.glob('*/*.json') if p.with_suffix('').is_dir()]
+    base = catalog.watch(catalog.SIM_OUT)
+    for d in base.iterdir() if base.is_dir() else ():
+        if not d.is_dir() or d.name.casefold() in ('portfolio','포트폴리오','verification','interactive','observations'):
+            continue
+        if d.name.startswith('batch-') or d in exclude:
+            continue
+        metric = catalog.watch(d/'metrics.json')
+        if metric.is_file():
+            try:
+                m = json.loads(metric.read_text(encoding='utf8'))
+            except json.JSONDecodeError:
+                continue
+            if 'end_reason' not in m:
+                continue
+            row = run_row(metric, str(metric), timestamp(metric.stat().st_mtime), d.name, '결과 파일',
+                          outcome(m['end_reason']), m.get('wall_s'), ('metrics',d.name))
+            row.properties['파일 저장 시각'] = row.properties.pop('실행 시각')
+            row.conditions['시드'] = m.get('seed')
+            row.measurements += [('주행 시간',m.get('sim_s'),'s'),('충돌',m.get('collisions'),'건'),
+                                 ('신호 위반',m.get('red_violations'),'건')]
+            yield row
+        if (d/'plan.json').exists() or (d/'run_times.jsonl').exists():
+            candidates.append((d/'plan.json',d))
+    for plan, folder in candidates:
+        if folder in exclude or 'portfolio' in folder.parts or '포트폴리오' in folder.parts:
+            continue
+        data = json.loads(catalog.watch(plan).read_text(encoding='utf8')) if plan.is_file() else {}
+        if not isinstance(data,dict) or not isinstance(data.get('runs'),list):
+            continue
+        times = catalog.watch(folder/'run_times.jsonl')
+        timing = {t['name']:t for _,t in records(times)} if times.exists() else {}
+        summary = catalog.watch(folder/'summary.json')
+        results = {}
+        if summary.exists():
+            results = {r['name']:r for r in json.loads(summary.read_text(encoding='utf8')).get('rows',[])}
+        for run in data['runs']:
+            name = run['name']
+            metric = folder/name/'metrics.json'
+            if not metric.is_relative_to(catalog.ROOT) or '..' in metric.parts:
+                continue
+            t = timing.get(name)
+            r = results.get(name)
+            if not t and not metric.is_file():
+                catalog.watch(metric)
+                continue
+            if r is None and metric.is_file():
+                try:
+                    r = json.loads(metric.read_text(encoding='utf8'))
+                except json.JSONDecodeError:
+                    catalog.watch(metric)
+                    continue
+            r = r or {}
+            status = '실행 오류' if t and t['exit'] else outcome(r.get('end',r.get('end_reason','기록 없음')))
+            start = t['start'] if t else metric.stat().st_mtime
+            route = run.get('strip',name)
+            label = route_name(route)+'  '+controller(run.get('policy',''))
+            key = str(folder.relative_to(catalog.ROOT))+'/'+name
+            row = run_row(times if t else metric, key, timestamp(start), label, '시뮬레이션' if t else '결과 파일',
+                          status,t.get('wall_s') if t else r.get('wall_s'),('city',route,run.get('case')))
+            if not t:
+                row.properties['파일 저장 시각'] = row.properties.pop('실행 시각')
+            row.files['실행 계획'] = plan
+            row.conditions.update({'실행 ID':name, '경로 ID':route, '시드':run.get('seed'),
+                                   '모델 파일':run.get('model'), '제어 설정':run.get('mppi_args','')})
+            if run.get('policy')=='v3' and run.get('model'):
+                row.observation = run
+            if metric.is_file():
+                row.files['주행 결과'] = metric
+            if name in results and 'sim_end' in r and not (t and t['exit']):
+                show_finish(row,r)
+                row.files['결과 집계'] = summary
+            row.measurements.extend([('주행 시간',r.get('sim_s'),'s'),('충돌',r.get('collisions'),'건'),
+                                     ('신호 위반',r.get('reds',r.get('red_violations')),'건')])
+            yield row
+
+
 def simulations(index):
     from experiments import controller, outcome, route_name, scenario_name
     from dataclasses import replace
@@ -99,6 +179,7 @@ def simulations(index):
             metric = entry.files.get('주행 결과') or entry.files.get('결과')
             if metric:
                 by_folder.setdefault(metric.parent.parent,{})[metric.parent.name] = entry
+    yield from archived(set(by_folder) | {d.parent for d,_ in completed})
     for directory, entries in by_folder.items():
         times = catalog.watch(directory/'run_times.jsonl')
         if not times.is_file():
