@@ -34,6 +34,7 @@ jobs:
         run: python -m pip install -r apps/learn/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
       - run: pixi run --locked ci
         env:
+          PYTHONUTF8: '1'
           ETS2_LEARN_PYTHON: ${{ steps.learn.outputs.python-path }}
           VERIFY_BASE: ${{ github.ref == 'refs/heads/ci/verify-workbench' && 'origin/main' || github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
