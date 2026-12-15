@@ -23,7 +23,7 @@ def rows(path):
         reader = csv.DictReader(f)
         records = list(reader)
         if not reader.fieldnames or (records and None in records[-1].values()):
-            raise ValueError(f'{path.name} · CSV 기록 중 또는 불완전한 행')
+            raise ValueError(f'{path.name} / CSV 기록 중 또는 불완전한 행')
         return records
 
 
@@ -57,9 +57,9 @@ def yard_results(result, study, test):
         trace = folder/(prefix+'run.csv')
         plan = folder/(prefix+'plans.csv')
         sc = json.loads(watch(scenario).read_text(encoding='utf8')) if (ROOT/scenario).is_file() else None
-        name = sc['city'].title()+' · '+sc['company'].title() if sc else yard
+        name = sc['city'].title()+' / '+sc['company'].title() if sc else yard
         b = next((x for x in sc['spots'] if x['index']==spot), None) if sc else None
-        label = f"{name} · {spot}번 ({r['difficulty']})"
+        label = f"{name} / {spot}번 ({r['difficulty']})"
         if result.parent != SIM_OUT/'yard-study':
             label += ' / '+result.relative_to(ROOT).as_posix()+' / '+r['variant']
         entry = add('후진 주차', label, '폐루프 시험', '', '자동주차','트레일러 굴절기하','경로 추종',
@@ -102,7 +102,7 @@ def roads(plan, *, campaign=False):
             label = f'{plan.parent.name} / {plan.stem} / {strip}'
         if find(label):
             label += ' / '+str(study_id)
-        group = '정책 평가' if campaign else '교통 상호작용'
+        group = '교통 상황별 주행 비교' if campaign else '주변 차량에 따른 반응'
         item = add(group, label, '주행 기록' if any(m for _,m,_,_ in runs) else '실행 계획', '', '교통 실험',
                    files={'실행 계획':plan, '실행기':'apps/sim/python/closed_loop.py',
                           '정책':'apps/sim/python/traj_policy.py', '차량 제어':'apps/sim/src/city/city_sim.cpp',
@@ -113,7 +113,7 @@ def roads(plan, *, campaign=False):
                         study.get('purpose',''),'학습 정책',files={'실행 계획':plan})
             connect(claim,item,'조건별 실행과 관찰')
         if study.get('related'):
-            item['related_test'] = study['related']
+            item['related'] = study['related']
 
 
 def registered_sources(build, test, entry):
@@ -163,9 +163,15 @@ def discover():
             entry['_history'] = results.get((t['name'], t['name']), [])
             for prop in t.get('properties', []):
                 if prop['name'] == 'LABELS':
+                    levels = {'단위 시험','구성요소 시험','통합 시험','시스템 시험'}
+                    level = next((v for v in prop['value'] if v in levels), '직접 검사')
+                    if any(v.startswith('REQ-') for v in prop['value']):
+                        titles = [v for v in prop['value'] if v not in levels and not v.startswith('REQ-')]
+                        if titles:
+                            entry['title'] = ', '.join(titles)
                     for label in prop['value']:
                         if label.startswith('REQ-'):
-                            connect(find(label), entry, '직접 검사')
+                            connect(find(label), entry, level)
             registered_sources(build,t,entry)
 
 
@@ -183,7 +189,7 @@ def read_results():
         try:
             root = ElementTree.parse(watch(path)).getroot()
         except ElementTree.ParseError as error:
-            raise ValueError(f'{path.name} · {error}') from error
+            raise ValueError(f'{path.name} / {error}') from error
         for suite in root.iter('testsuite'):
             for test in suite.findall('testcase'):
                 key = (test.get('classname'), test.get('name'))
@@ -217,64 +223,29 @@ def locked_evaluation():
         records = json.loads(watch(summary).read_text(encoding='utf8'))['rows']
         edges = json.loads(footprint.read_text(encoding='utf8'))['runs']
         plan = watch(root/('teacher-combined.json' if folder.name == 'v3-teacher' else folder.name+'.json'))
-        paths = {r['name']: ROOT/r['dir'] for r in json.loads(plan.read_text(encoding='utf8'))['runs']
-                 if r.get('dir')} if plan.is_file() else {}
+        runs = {r['name']: r for r in json.loads(plan.read_text(encoding='utf8'))['runs']} if plan.is_file() else {}
         raw = folder.name == 'v3-raw'
         if raw and criterion and records and all(r['base'] in edges for r in records):
             counts = [len(edges[r['base']]['segments']) for r in records]
-            criterion['_note'] = f'RAW {len(counts)}주행 중 {sum(n > 0 for n in counts)}주행 이탈 · {sum(counts)}개 구간'
+            criterion['_note'] = f'총 {len(counts)}회 주행 중 {sum(n > 0 for n in counts)}회에서 도로를 벗어났습니다. 이탈 횟수는 총 {sum(counts)}회입니다.'
         for record in records:
             name = record['name']
-            directory = paths.get(name, folder/name)
-            item = add('Stage 1~2 공식 평가', name, 'Locked Held-Out Test', '', '학습 정책',
+            run = runs.get(name, {})
+            directory = ROOT/run['dir'] if run.get('dir') else folder/name
+            item = add('빈 도로 주행 비교', name, '학습에서 제외한 경로', '', '학습 정책',
                        files={'평가 기록':'docs/learning/README.md', '평가 계획':plan,
                               '결과 집계':summary, '차체 경계':footprint, '주행 결과':directory/'metrics.json'})
-            item['_locked'] = record, edges.get(record['base']), folder.name
-            connect(criterion, item, '진급 평가' if raw else '비교 정책', related=not raw)
+            item['_locked'] = record, edges.get(record['base']), folder.name, run.get('args', [])
+            connect(criterion, item, '도로 이탈 검사' if raw else '비교 실험', related=not raw)
 
 
 def traceability():
-    yard = 'tests/yard_parking_test.cpp'
-    fixture = find('tests/build / yard_parking')
-    control = 'ros2/src/ets2_autonomy/src/control/'
-    planner = 'ros2/src/ets2_autonomy/src/planning/yard_planner.cpp'
-    study = 'research/yard_parking/README.md'
-
-    shared = add('내부 판정', '트레일러 후단을 목표 자세에 정렬', '판정 기준', '', '자동주차',
-                 files={'판정 코드':yard, '굴절기하':control+'rig_model.hpp', '연구 문서':study})
-    shared['modules'] = [control+'rig_model.hpp',control+'yard_follow.hpp']
     for item in items:
-        if item['group'] == '후진 주차':
-            connect(shared, item, '연구 야드 · --study')
-        if item.get('related_test'):
-            connect(find(item['related_test']), item, '관련 관찰', related=True)
-
-    strict = add('내부 판정', '합성 야드의 엄격한 정렬 오차 검사', '추가 검사', '', '자동주차',
-                 files={'검사 구현':yard, '빌드 설정':'tests/CMakeLists.txt'})
-    limit = add('회귀 조건', '과도한 굴절 상태에서 후진 진입 방지', '회귀 시험', '', '트레일러 굴절기하',
-                files={'시험 원본':yard, '계획기':planner, '차량 모델':control+'rig_model.hpp'})
-    collision = add('회귀 조건', '건물 내부의 출발점과 목표점 거부', '경계 조건', '', '자동주차',
-                    files={'시험 원본':yard, '계획기':planner})
-    limit['modules'] = collision['modules'] = [planner]
-    for claim in (shared, strict, limit, collision):
-        connect(claim, fixture, '합성 야드 · --fixture')
-        connect(claim, find(yard), '시험 원본', related=True)
-
-    rig = add('회귀 조건', '태그 액슬 위치에 맞는 트레일러 모델 선택', '기록 재현', '',
-              '트레일러 굴절기하', '경로 추종',
-              files={'시험 원본':'tests/yard_rig_lift_test.cpp', '입력':'tests/fixtures/yard_tag_lowered.json',
-                     '입력 추출':'tests/fixtures/make_yard_tag_lowered.py'})
-    session = add('회귀 조건', '진행 방향에 따른 굴절각 제한 전환', '상태 전이', '',
-                  '트레일러 굴절기하', '자동주차', files={'시험 원본':'tests/yard_session_test.cpp'})
-    couple = add('내부 판정', '연결 계획 끝점의 킹핀 정렬', '합성 야드', '', '트레일러 연결',
-                 files={'시험 원본':'tests/yard_couple_test.cpp', '관측 근거':'research/job_target/README.md'})
-    for claim, name, module in [(rig,'yard_rig_lift',control+'rig_model.hpp'),
-                                (session,'yard_session',control+'maneuver.hpp'),
-                                (couple,'yard_couple',planner)]:
-        claim['modules'] = [module]
-        connect(claim, find('tests/build / '+name), '직접 검사')
-    connect(rig, limit, '관련 회귀', related=True)
-    connect(limit, session, '계획과 추종', related=True)
+        if '_parking' in item:
+            connect(find('REQ-ETS-PARK'), item, '주차 시뮬레이션')
+        related = item.get('related', [])
+        for name in ([related] if isinstance(related, str) else related):
+            connect(find(name), item, '비교 실험', related=True)
 
 
 def scope_notes(path, doc, fallback):
@@ -286,17 +257,18 @@ def scope_notes(path, doc, fallback):
     for label, href in re.findall(r'\[([^\]]+)\]\(([^)]+)\)', doc):
         if href.startswith('https://'):
             continue
+        href, _, anchor = href.partition('#')
         target = (ROOT/path.parent/href).resolve()
         if not target.is_relative_to(ROOT) or not target.is_file():
             continue
         relative = target.relative_to(ROOT).as_posix()
-        if 'tests' in target.relative_to(ROOT).parts:
+        if target.parent.name in ('test', 'tests'):
             files[label] = target
         elif target.suffix in ('.py','.hpp','.cpp','.h'):
             modules.append(relative)
             features.append(label)
         else:
-            files[label] = target
+            files[anchor.upper() if anchor.startswith('req-') else label] = target
     text = ' '.join(line for line in lines[1:] if not line.startswith('['))
     return title, text, modules, list(dict.fromkeys(features)), files
 
@@ -305,15 +277,31 @@ def requirements():
     """Read REQ sections independently of test discovery."""
     import re
     docs = watch('docs')
+    paths = {}
     for path in sorted(docs.rglob('*.md')):
         text = watch(path).read_text(encoding='utf-8-sig')
-        for section in re.split(r'^#{1,6} +', text, flags=re.M)[1:]:
+        headings = {}
+        parts = re.split(r'^(#{1,6}) +', text, flags=re.M)
+        for marks, section in zip(parts[1::2], parts[2::2]):
             key, _, body = section.partition('\n')
-            if not key.startswith('REQ-'):
+            level = len(marks)
+            headings = {n: title for n, title in headings.items() if n < level}
+            is_requirement = key.startswith('REQ-')
+            if not is_requirement:
+                headings[level] = key.strip()
+            if path == docs/'requirements.md':
+                branch = tuple(title for n, title in headings.items() if n > 1)
+                if branch:
+                    if is_requirement:
+                        paths.setdefault((key.strip(), path), []).append(branch)
+                    for href, anchor in re.findall(r'\]\(([^()#]*)#(req-[\w-]+)\)', body):
+                        target = (path.parent/href).resolve() if href else path
+                        paths.setdefault((anchor.upper(), target), []).append(branch)
+            if not is_requirement:
                 continue
             key = key.strip()
             if find(key):
-                raise ValueError(f'{key} · 요구사항 ID 중복 · {path.name}')
+                raise ValueError(f'{key} / 요구사항 ID 중복 / {path.name}')
             title, _, modules, features, refs = scope_notes(path, body, key)
             paragraphs = body.strip().split('\n\n')[1:]
             description = next((p for p in paragraphs if not p.startswith('[')), '')
@@ -321,7 +309,13 @@ def requirements():
             item = add('요구사항', key, '프로젝트 요구사항', description, *features,
                        files={'요구사항 원문':path, **refs})
             item['title'] = title
+            parent = headings[max(headings)] if headings else path.stem
+            item['parent'] = re.sub(r'^\d+(?:\.\d+)*\.? +', '', parent)
             item['modules'] = modules
+    for req in items:
+        if req['group'] == '요구사항':
+            key = req['name'], req['files']['요구사항 원문']
+            req['paths'] = paths.get(key, [(req['parent'],)])
 
 
 def engineering():
@@ -336,7 +330,7 @@ def engineering():
             path = package/arg
             if not arg.endswith('.cpp') or not (ROOT/path).is_file():
                 continue
-            code = (ROOT/path).read_text(encoding='utf8')
+            code = watch(path).read_text(encoding='utf8')
             notes = {}
             for section in code.split('/// @defgroup ')[1:]:
                 heading, _, rest = section.partition('\n')
@@ -377,12 +371,17 @@ def engineering():
                 check['_history'] = results.get((suite, case), [])
                 check['_note'] = note
                 connect(check,find(path.as_posix()),'시험 파일')
-                if not modules:
-                    title, description, impl, labels, docs = scope_notes(path, '\n'.join(comments), name)
-                    if impl:
-                        requirement = add('내부 판정',title,'통합 시험',description,*labels,files={'시험 원본':path, **docs})
-                        requirement['modules'] = impl
-                        connect(requirement,check,'직접 검사')
+                note_text = '\n'.join(comments)
+                title, description, impl, labels, docs = scope_notes(path, note_text, name)
+                for level, anchor in re.findall(r'\[([^]]+)\]\([^()]*#(req-[\w-]+)\)', note_text):
+                    req = find(anchor.upper())
+                    if req and req['group'] == '요구사항' and docs.get(anchor.upper()) == req['files']['요구사항 원문']:
+                        check['title'] = title
+                        connect(req, check, level)
+                if not modules and impl and 'title' not in check:
+                    requirement = add('내부 판정',title,'통합 시험',description,*labels,files={'시험 원본':path, **docs})
+                    requirement['modules'] = impl
+                    connect(requirement,check,'직접 검사')
                 connect(groups.get(suite),check,'시험 스위트')
 
 

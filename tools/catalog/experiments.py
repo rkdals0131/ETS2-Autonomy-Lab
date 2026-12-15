@@ -1,4 +1,5 @@
 """Views of the yard and traffic records collected by catalog.py."""
+from pathlib import Path
 from math import cos, degrees, hypot, sin
 
 from PySide6.QtCore import QPointF, Qt
@@ -8,30 +9,47 @@ import catalog
 from models import Row
 
 PROJECT = 'ETS2'
-DEFAULT_GROUP = '후진 주차'
+
 GREEN, ORANGE = '#116956', '#bb501a'
+
+
+def route_name(strip):
+    city = strip.rsplit('-', 1)[-1]
+    return {'hamburg':'함부르크', 'leipzig':'라이프치히', 'stuttgart':'슈투트가르트',
+            'lyon':'리옹', 'reims':'랭스', 'dijon':'디종', 'calais':'칼레', 'munchen':'뮌헨',
+            'kassel':'카셀', 'erfurt':'에르푸르트'}.get(city, '게임 경로 13' if strip == 'game-13' else strip)
+
+
+def controller(policy):
+    return {'mppi':'MPPI 제어기', 'v3-teacher':'학습 데이터 생성용 제어기',
+            'v3-raw':'신경망 단독', 'v3-hybrid':'신경망과 물리 규칙 병용'}.get(policy, policy)
+
+
+def outcome(code):
+    return {'arrived':'목적지 도착', 'lane_end':'차로 끝에서 정지', 'timeout':'제한 시간 초과',
+            'standing':'장시간 정지', 'left_strip':'차로 위치 추적 실패'}.get(code, code)
 
 
 def parking(item):
     r, scene, goal, result, trace, plan = item['_parking']
     spot = r['spot']
-    label = scene['city'].title() if scene else r['yard']
+    label = ('부다페스트' if scene['city'].lower() == 'budapest' else scene['city'].title()) if scene else r['yard']
     error = hypot(float(r['err_lon_m']), float(r['err_lat_m']))
     status = {'1': '성공', '0': '실패'}.get(r['success'], '미확인')
-    conditions = {'실행 경로': '--study · park', '야드': r['yard'], '주차 위치': spot,
+    conditions = {'실행 경로': '--study park', '야드': r['yard'], '주차 위치': spot,
                   '난이도': r['difficulty'], '차량 설정': r['variant']}
     if scene:
         start = scene['start']
-        conditions['출발 · 트랙터'] = f"{start['x']:.3f}, {start['y']:.3f} m   /   {degrees(start['th']):.2f}°"
+        conditions['트랙터 출발 위치'] = f"{start['x']:.3f}, {start['y']:.3f} m   /   {degrees(start['th']):.2f}°"
     if goal:
-        conditions['목표 · 트레일러 후단'] = f"{goal['x']:.3f}, {goal['y']:.3f} m   /   {degrees(goal['yaw']):.2f}°"
-    name = f'{label} · Bay {spot}'
+        conditions['트레일러 후단 목표 위치'] = f"{goal['x']:.3f}, {goal['y']:.3f} m   /   {degrees(goal['yaw']):.2f}°"
+    name = f'{label} {spot}번 주차면'
     if result.parent != catalog.SIM_OUT/'yard-study':
         name += ' / '+result.parent.name+' / '+r['variant']
     run = Row(
         result.relative_to(catalog.ROOT).as_posix()+'/'+trace.stem, item, name, status,
-        {'난이도': r['difficulty'], '위치 ≈ m': f'{error:.3f}', '방향 °': r['err_th_deg'],
-         '최대 굴절 °': r['max_beta_deg'], '시간 s': r['time_s']},
+        {'난이도': r['difficulty'], '위치 오차 (m)': f'{error:.3f}', '방향 오차 (°)': r['err_th_deg'],
+         '최대 굴절각 (°)': r['max_beta_deg'], '시간 (s)': r['time_s']},
         properties={'야드': scene['company'].title() if scene else r['yard'],
          '추종기': 'Yard Follow', '차량 모델': 'RigModel'},
         conditions=conditions,
@@ -52,19 +70,35 @@ def traffic(item):
     study, runs, plan = item['_traffic']
     for recipe, metric, samples, directory in runs:
         args = recipe['args']
-        conditions = {'계획 · 구간': recipe['strip'], '계획 · 조건': recipe.get('case', recipe['name']),
-                      '계획 · 시드': recipe.get('seed', '미기록')}
-        for flag, label in [('--start-speed', '초기 속도 km/h'), ('--set-speed', '설정 속도 km/h'),
-                            ('--seconds', '제한 시간 s'), ('--start', '시작 자세')]:
+        conditions = {'경로 ID': recipe['strip'], '계획 시드': recipe.get('seed', '미기록')}
+        for flag, label in [('--start-speed', '초기 속도 (km/h)'), ('--set-speed', '설정 속도 (km/h)'),
+                            ('--seconds', '제한 시간 (s)'), ('--start', '시작 자세')]:
             if flag in args:
-                conditions['계획 · '+label] = args[args.index(flag)+1]
+                conditions[label] = args[args.index(flag)+1]
         for i, inject in enumerate(a for j, a in enumerate(args) if j and args[j-1] == '--inject'):
-            conditions[f'계획 · 차량 {i+1}'] = inject
-        name = recipe['strip']+' / '+recipe['case'] if 'case' in recipe else recipe['base']
+            conditions[f'추가 차량 {i+1}'] = inject
+        case = recipe.get('case', '')
+        scenario = {'open':'옆 차로가 비어 있음', 'blocked':'옆 차로에 차량이 있음',
+                    'follow':'앞차 추종', 'stop':'정지한 앞차에 접근', 'natural0':'기본 교통 상황'}.get(case, case)
+        name = route_name(recipe['strip']) + ('  '+scenario if scenario else '')
+        policy = recipe.get('policy', '')
+        if policy == 'v3':
+            policy = 'v3-hybrid' if '--v3-hybrid' in recipe.get('mppi_args','').split() else 'v3-raw'
+        if case:
+            conditions['시나리오 ID'] = case
+        conditions['제어 방식'] = controller(policy)
+        conditions['실행 ID'] = recipe['name']
+        conditions['실행 계획 파일'] = plan.parent.name+'/'+plan.name
         key = directory if directory else plan/recipe['name']
         row = Row(key.relative_to(catalog.ROOT).as_posix(), item, name, '계획만 있음',
                   question=study.get('purpose', ''), conditions=conditions,
                   files=item['files'].copy())
+        row.columns = {'제어 방식':controller(policy), '시드':recipe.get('seed')}
+        if recipe.get('model'):
+            conditions['모델 파일'] = recipe['model']
+            folder = Path(recipe['model']).parent.parent.name
+            row.columns['모델'] = {'v3-stage3':'초기 버전', 'v3-stage3-v2':'두 번째 버전',
+                                 'v3-stage3-v3':'세 번째 버전'}.get(folder, folder)
         if not metric:
             yield row
             continue
@@ -73,55 +107,60 @@ def traffic(item):
         m = metric
         changes = m['lateral']['lane_changes']
         stops = m['stop_list']
-        row.status = '시간 종료' if m['end_reason'] == 'timeout' else m['end_reason']
-        campaign = item['group'] == '정책 평가'
-        batch = plan.parent.name+'/'+plan.stem if campaign else directory.parent.name
-        row.columns = {'실행 폴더': batch, 'ACC 비상': m['acc_emergencies'], '정차': len(stops),
-                       '충돌': m['collisions'], '차선 변경': changes['done']}
-        row.properties = {'실행 시드': m['seed'], '종료 사유': m['end_reason'],
-                          '차량 모델': m['lateral']['model']}
-        conditions['계획 · 모델'] = recipe.get('model', '미기록')
-        conditions['계획 · 정책 옵션'] = recipe.get('mppi_args', '')
-        conditions['기록 · 시드'] = m['seed']
+        row.status = outcome(m['end_reason'])
+        if study and m['end_reason'] == 'timeout':
+            row.status = f"{m['sim_s']:g}초 관찰"
+        row.columns.update({'ACC 비상 모드 진입': m['acc_emergencies'], '정차': len(stops),
+                            '충돌': m['collisions'], '차로 변경': changes['done']})
+        conditions['결과 폴더'] = directory.relative_to(catalog.ROOT).as_posix()
+        row.properties = {'차량 모델': m['lateral']['model']}
+        conditions['제어 설정'] = recipe.get('mppi_args', '')
+        conditions['실제 시드'] = m['seed']
         if samples:
-            conditions['기록 · 첫 속도'] = f"{samples[0][1]:.1f} km/h   ({samples[0][0]} s)"
+            conditions['처음 기록된 속도'] = f"{samples[0][1]:.1f} km/h   ({samples[0][0]} s)"
             row.plot = Speed(samples, stops)
         for i, car in enumerate(m['injections']):
-            conditions[f'기록 · 차량 {i+1}'] = car['name']
-        conditions['기록 · 정책 호출'] = m['policy']['command']
-        row.measurements = [('ACC 비상 개입', m['acc_emergencies'], '회'), ('정차', len(stops), '회')]
+            conditions[f'실제 차량 {i+1}'] = car['name']
+        conditions['실행 명령'] = m['policy']['command']
+        row.measurements = [('ACC 비상 모드 진입', m['acc_emergencies'], '회'), ('정차', len(stops), '회')]
         for i, stop in enumerate(stops, 1):
             row.measurements.extend([
-                (f"정차 {i} · 원인", stop['cause'], ''),
-                (f"정차 {i} · 시점", stop['t'], 's'),
-                (f"정차 {i} · 간격", stop['distance_m'], 'm'),
-                (f"정차 {i} · 지속 시간", stop['duration_s'], 's')])
+                (f"정차 {i} 원인", stop['cause'], ''),
+                (f"정차 {i} 시점", stop['t'], 's'),
+                (f"정차 {i} 간격", stop['distance_m'], 'm'),
+                (f"정차 {i} 지속 시간", stop['duration_s'], 's')])
         row.measurements.extend([
-            ('충돌', m['collisions'], '건'), ('적색 위반', m.get('red_violations'), '건'), ('차선 변경 완료', changes['done'], '회'),
+            ('충돌', m['collisions'], '건'), ('신호 위반', m.get('red_violations'), '건'), ('차로 변경 완료', changes['done'], '회'),
             ('최저 종가속도', f"{m['min_accel_mps2']:.2f}", 'm/s²'),
             ('이동 거리', f"{m['distance_m']:.1f}", 'm'),
-            ('주행 시간', m['sim_s'], 's')])
+            ('주행 시간', round(m['sim_s'], 2), 's')])
         if 'seed' in recipe and m['seed'] != recipe['seed']:
-            row.note = f"계획 시드 {recipe['seed']} · 실행 시드 {m['seed']}"
+            row.note = f"계획 시드 {recipe['seed']} 실행 시드 {m['seed']}"
         yield row
 
 
 def experiments(item):
     if '_locked' in item:
-        r, edge, policy = item['_locked']
+        r, edge, policy, args = item['_locked']
+        setup = {}
+        if '--no-traffic' in args:
+            setup['주변 차량'] = '없음'
+        for flag, label, unit in [('--set-speed','설정 속도','km/h'), ('--seconds','제한 시간','초')]:
+            if flag in args:
+                setup[label] = f'{args[args.index(flag)+1]} {unit}'
         segments = edge['segments'] if edge is not None else []
         count = len(segments) if edge is not None else None
-        measurements = [('경계 초과 구간', count, '건')]
+        measurements = [('도로 이탈', count, '건')]
         for i, segment in enumerate(segments,1):
-            measurements.extend([(f'구간 {i} · 시작',segment['first'],'s'),
-                                 (f'구간 {i} · 끝',segment['last'],'s'),
-                                 (f'구간 {i} · 최대 초과',f"{segment['peak_m']:.3f}",'m')])
-        measurements.extend([('충돌',r['collisions'],'건'),('적색 위반',r['reds'],'건'),
-                             ('ACC 비상',r['emergencies'],'회'),('주행 시간',r['sim_s'],'s')])
-        yield Row(r['name'], item, r['base'], r['end'],
-                  {'실행 폴더':policy, '이탈 구간':count, '충돌':r['collisions'], '적색':r['reds']},
-                  properties={'정책':policy,'종료 사유':r['sim_end']},
-                  conditions={'구간':r['strip'],'시드':r['seed'],'정책':policy},
+            measurements.extend([(f'구간 {i} 시작',segment['first'],'s'),
+                                 (f'구간 {i} 끝',segment['last'],'s'),
+                                 (f'구간 {i} 최대 이탈 거리',f"{segment['peak_m']:.3f}",'m')])
+        measurements.extend([('충돌',r['collisions'],'건'),('신호 위반',r['reds'],'건'),
+                             ('ACC 비상 모드 진입',r['emergencies'],'회'),('주행 시간',round(r['sim_s'], 2),'s')])
+        yield Row(r['name'], item, route_name(r['strip']), outcome(r['end']),
+                  {'제어 방식':controller(policy), '시드':r['seed'], '도로 이탈':count, '충돌':r['collisions'], '신호 위반':r['reds']},
+                  properties=setup,
+                  conditions={'제어 방식':controller(policy), '경로 ID':r['strip'], '실행 ID':r['name'], '제어 방식 ID':policy, '시드':r['seed']},
                   measurements=measurements, files=item['files'])
     if '_parking' in item:
         yield parking(item)
@@ -130,7 +169,7 @@ def experiments(item):
 
 
 class Yard:
-    title = '주차 궤적  ·  야드 좌표'
+    title = '주차 궤적  야드 좌표'
     legend = '<span style="color:#116956">━ 구동축</span>　<span style="color:#bb501a">━ 트레일러 축</span>　┄ 계획'
 
     def __init__(self, scene, goal, trace, plan):
@@ -144,7 +183,7 @@ class Yard:
             self.paths.setdefault(s['plan'], []).append((float(s['ax']), float(s['ay'])))
         peak = max(range(len(trace)), key=lambda i: abs(float(trace[i]['beta'])))
         self.peak = self.drive[peak]
-        self.caption = f"○ 표본 최대 굴절   {trace[peak]['t']} s   ·   {abs(degrees(float(trace[peak]['beta']))):.1f}°"
+        self.caption = f"○ 표본 최대 굴절   {trace[peak]['t']} s    {abs(degrees(float(trace[peak]['beta']))):.1f}°"
         self.bounds = self.drive + self.axle + [(p['x'], p['y']) for p in (scene or {}).get('spots', [])]
 
     def paint(self, p, area):
@@ -189,7 +228,7 @@ class Yard:
 
 
 class Speed:
-    title = '속도 응답  ·  km/h'
+    title = '속도 응답  km/h'
     legend = '가로축은 시뮬레이션 시간 (s)'
 
     def __init__(self, samples, stops):

@@ -1,0 +1,181 @@
+# 차량 기능과 검증 기준
+
+## 자동주차
+
+### 주차 위치 식별
+
+#### REQ-ETS-BAY
+
+선택한 주차면 찾기
+
+[주차장 검색](../ros2/src/ets2_autonomy/src/planning/yard_library.hpp)
+
+주차장 목록에서 목표 위치와 방향에 맞는 주차면을 찾는다. 기준 데이터에서 5 cm와 0.5° 차이는 같은 주차면으로 찾고 10 cm 벗어난 위치는 거부한다.
+
+### 주차 경로 생성
+
+#### REQ-ETS-OBSTACLE
+
+건물과 겹치는 출발점이나 목표점 거부
+
+[경로 계획](../ros2/src/ets2_autonomy/src/planning/yard_planner.cpp)
+
+출발 자세나 목표 자세에서 차량이 건물과 겹치면 계획을 중단한다. 충돌 위치가 출발점인지 목표점인지 구분해 반환한다.
+
+### 전진과 후진 제어
+
+#### REQ-ETS-REPLAN
+
+주차 경로를 벗어나면 다시 계획
+
+[경로 추종](../ros2/src/ets2_autonomy/src/control/yard_follow.hpp)
+
+합성 주차장에서 추종 중 차량을 옆으로 1 m 이동시키면 새 경로를 한 번 이상 요청하고 주차를 마쳐야 한다.
+
+### 트레일러 굴절각 제어
+
+#### REQ-ETS-HITCH
+
+굴절각이 허용 범위를 벗어나면 후진 제한
+
+[경로 계획](../ros2/src/ets2_autonomy/src/planning/yard_planner.cpp) [방향 전환](../ros2/src/ets2_autonomy/src/control/maneuver.hpp)
+
+굴절각 61°에서 출발하는 시험에서는 후진 허용 각도를 넘는 후진 구간을 만들지 않는다. 전진으로 자세를 바로잡거나 후진 제한 때문에 경로를 만들 수 없다고 알려야 한다.
+
+#### REQ-ETS-DIRECTION
+
+전진과 후진에 서로 다른 굴절각 한계 적용
+
+[방향 전환](../ros2/src/ets2_autonomy/src/control/maneuver.hpp)
+
+후진 제한을 5°로 설정한 시험에서 굴절각이 8°가 되면 후진은 중단하고 전진은 유지한다. 16°가 되면 전진도 중단한다.
+
+### 주차 완료 판정
+
+#### REQ-ETS-PARK
+
+트레일러 후단을 목표 위치와 방향에 맞춰 정차
+
+[경로 추종](../ros2/src/ets2_autonomy/src/control/yard_follow.hpp) [차량 형상](../ros2/src/ets2_autonomy/src/control/rig_model.hpp) [주차 연구](../research/yard_parking/README.md)
+
+추종기가 주차를 마치고 트레일러 후단의 위치 오차와 방향 오차가 모두 해당 주차면의 허용값 이내일 때 성공으로 판정한다. 위치 오차는 종방향과 횡방향 오차를 합성한 거리다.
+
+#### REQ-ETS-PRECISION
+
+합성 주차장에서 정렬 오차 제한
+
+[경로 추종](../ros2/src/ets2_autonomy/src/control/yard_follow.hpp)
+
+합성 주차 시험에서는 완료 판정에 더해 횡방향 오차 0.30 m 이하, 종방향 오차 0.50 m 이하, 방향 오차 3° 이하를 확인한다. 부다페스트 주행에는 주차면별 기준을 적용한다.
+
+## 자율주행
+
+### 경로에 맞는 차로 선택
+
+#### REQ-ETS-ROUTE
+
+목표 차로까지 한 차로씩 이동
+
+[주행 판단](../ros2/src/ets2_autonomy/src/planning/behavior.hpp)
+
+경로가 두 차로 오른쪽으로 이어지면 차로 변경을 두 번 수행한다. 각 이동 전에 방향지시등을 켜고 두 이동 사이에 신호를 해제한다.
+
+### 차로 유지
+
+#### REQ-ETS-CENTER
+
+직선 주행 중 차로 중앙으로 복귀
+
+[횡방향 제어](../ros2/src/ets2_autonomy/src/control/lateral_controller.hpp)
+
+차로 중심에서 1 m 벗어난 상태로 초속 15 m와 25 m에서 각각 주행한다. 중앙을 지나 반대편으로 벗어난 거리는 8 cm 미만, 안정된 후 중심에서 벗어난 거리는 5 mm 미만이어야 한다.
+
+### 속도 제어
+
+#### REQ-ETS-CURVE
+
+전방 곡선에 맞춰 감속 계획
+
+[곡선 속도 계산](../ros2/src/ets2_autonomy/src/control/curve_speed.hpp)
+
+300 m 앞에서 반경 130 m의 곡선이 시작되는 시험에서 진입 전 감속 거리를 반영하고 곡선 안에서는 허용 횡가속도로 속도를 제한한다. 직선에만 있는 차량에는 곡률에 따른 속도 제한을 적용하지 않는다.
+
+### 비상 상황 대응
+
+#### REQ-ETS-BLOCK
+
+한 번의 장애물 관측만으로 비상 동작을 시작하지 않기
+
+[주행 판단](../ros2/src/ets2_autonomy/src/planning/behavior.hpp)
+
+초속 25 m로 직진하는 모의 주행에서 60 m 앞 장애물이 한 번 감지되고 다음 0.1초 주기에 사라지면 차로 유지 상태를 계속한다.
+
+### 선행차 추종
+
+#### REQ-ETS-FOLLOW
+
+앞차가 감속하면 간격을 유지하며 감속
+
+[차간 거리 제어](../ros2/src/ets2_autonomy/src/control/acc_mpc.hpp)
+
+앞차가 시속 80 km에서 40 km로 감속하는 시험에서 최소 간격은 20 m를 넘어야 한다. 최종 속도는 앞차 속도와 0.5 m/s 이내, 최종 간격은 목표 간격과 6 m 이내로 맞춘다.
+
+#### REQ-ETS-RESUME
+
+앞차가 출발할 때까지 정차한 뒤 다시 추종
+
+[차간 거리 제어](../ros2/src/ets2_autonomy/src/control/acc_mpc.hpp)
+
+정지한 앞차 뒤에서 기능을 켜면 앞차가 출발할 때까지 기다린다. 앞차가 20초에 출발하는 시험에서 26초 전에 움직이고 최소 간격은 3.5 m를 넘어야 한다. 비상 제동은 작동하지 않아야 한다.
+
+### 차로 변경과 추월
+
+#### REQ-ETS-GAP
+
+옆 차로의 트레일러까지 고려해 진입 공간 판단
+
+[차로 변경](../ros2/src/ets2_autonomy/src/control/lane_gap.hpp) [주변 차량 판단](../ros2/src/ets2_autonomy/src/planning/world.hpp)
+
+옆 차로 트랙터가 충분히 앞서 있어도 트레일러가 내 차와 나란히 있으면 차로 변경 공간이 부족하다고 판단한다. 경로 계획과 주행 제어가 같은 결론을 내려야 한다.
+
+### 교차로 통과
+
+[신호에 따른 정지와 재출발](learning/56_interactive_policy.md#req-ets-stop)과 [신호 위반 집계](learning/56_interactive_policy.md#req-ets-red)를 따로 확인한다.
+
+### 경로 추종
+
+학습한 모델은 주변 차량이 없는 경로에서 [차체가 도로를 벗어나지 않는 조건](learning/58_v3_unified_spec.md#req-ets-edge)을 만족해야 한다.
+
+## 트레일러 연결
+
+### 연결 위치로 접근
+
+#### REQ-ETS-COUPLE
+
+연결 가능한 위치와 각도로 접근 경로 생성
+
+[경로 계획](../ros2/src/ets2_autonomy/src/planning/yard_planner.cpp) [연결 위치 측정](../research/job_target/README.md)
+
+연결 경로의 끝에서 트랙터 연결판과 트레일러 킹핀 사이 거리는 1 m 이하, 두 차량의 굴절각은 108° 이하여야 한다. 실제 체결 여부는 이 경로 계산 시험의 측정 대상에 포함되지 않는다.
+
+### 체결 동작
+
+#### REQ-ETS-ATTACH
+
+연결판이 킹핀에 맞을 때 체결 시도
+
+[연결 동작](../ros2/src/ets2_autonomy/src/control/maneuver.hpp)
+
+정렬된 상태에서는 체결을 요청한다. 킹핀이 옆으로 0.8 m 벗어난 시험에서는 체결을 요청하지 않고 다음 경로를 기다린다.
+
+## 차량 모델
+
+### 트레일러 운동학
+
+#### REQ-ETS-AXLE
+
+보조 차축의 접지 상태에 맞는 회전 모델 선택
+
+[차량 형상](../ros2/src/ets2_autonomy/src/control/rig_model.hpp)
+
+차축을 올린 기록과 내린 기록에서 각각 맞는 모델을 선택한다. 두 기록에서 계산한 곡률의 크기는 측정값과 3% 이내로 일치해야 한다.

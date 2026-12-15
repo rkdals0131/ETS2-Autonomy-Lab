@@ -25,8 +25,12 @@ class Row:
 
     @property
     def caption(self):
-        folder = self.columns.get('실행 폴더')
-        return f'{self.name} · {folder}' if folder else self.name
+        if '제어 방식' in self.columns:
+            method = self.columns['제어 방식']
+            if self.columns.get('모델'):
+                method += ' ' + self.columns['모델']
+            return f"{self.name}  {method}  (시드 {self.columns['시드']})"
+        return self.name
 
     @property
     def group(self):
@@ -90,8 +94,7 @@ class Index:
                 if 'changed' in item:
                     status = '변경 있음' if item['changed'] else '변경 없음'
                 entry = Row(item.get('_id', name), item, name, status, note=item.get('_note', ''), files=item['files'])
-                if group == '요구사항':
-                    entry.name = name+' · '+item['title']
+                entry.name = item.get('title', name)
                 self.history[entry.key] = history
                 entries.append(entry)
             for row in entries:
@@ -101,9 +104,28 @@ class Index:
                 for tag in item['features']:
                     self.features[tag].append(row)
 
+        # A single run may verify several requirements or appear under several functions.
+        self.branches = defaultdict(dict)
+        self.checks = defaultdict(dict)
+        for req in self.groups['요구사항']:
+            for path in req.item['paths']:
+                for depth in range(1, len(path)+1):
+                    self.branches[path[:depth]][req.key] = req
+            for role, target, related in self.links(req):
+                if not related or role == '비교 실험':
+                    self.checks[req.key][target.key] = role
+
+    def evidence(self, requirements):
+        roles = {}
+        for req in requirements:
+            for key, role in self.checks[req.key].items():
+                if key not in roles or roles[key] == '비교 실험':
+                    roles[key] = role
+        return dict(sorted(roles.items(), key=lambda pair: (pair[1] == '비교 실험', bool(self.rows[pair[0]].measurements))))
+
     @staticmethod
     def outcome(item, status):
-        if status == '통과' and item['kind'] == 'GoogleTest':
+        if status == '통과' and item.get('_note', '').startswith('관찰 실행'):
             return '실행 성공'
         return status
 
@@ -114,5 +136,5 @@ class Index:
                 if row.group == '구현 파일':
                     for check in self.direct[name]:
                         for test in self.names[check]:
-                            yield '시험 · '+target.name, test, False
+                            yield '시험 ('+target.name+')', test, False
 

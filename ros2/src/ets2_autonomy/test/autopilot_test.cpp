@@ -582,6 +582,7 @@ TEST(AutopilotClosedLoop,FromAStandstillToTheLimitWithTheOffset) {
 /// 정지 선행차 대기와 출발 후 추종
 /// 정지 상태로 기능을 켠 뒤 선행차가 움직이면 추종을 시작합니다.
 /// [ACC](../src/control/acc_mpc.hpp)
+/// [통합 시험](../../../../docs/requirements.md#req-ets-resume)
 TEST(AutopilotClosedLoop,StandsBehindAStoppedVehicleUntilItGoes) {
     const auto vehicle=[](double t) {
         const double go=t-20;
@@ -597,6 +598,8 @@ TEST(AutopilotClosedLoop,StandsBehindAStoppedVehicleUntilItGoes) {
 // A red light's stop line 3 m ahead of the front bumper when engaged (1 m past where the truck stops for
 // it, within the ACC's creep limit): it stands; the light turns green at 15 s (the stop cancelled) and the
 // truck drives off. A red light 30 m ahead instead: the truck drives up to its line and stops there.
+/// 신호 대기 후 재출발과 정지선 앞 제동
+/// [통합 시험](../../../../docs/learning/56_interactive_policy.md#req-ets-stop)
 TEST(AutopilotClosedLoop,StandsAtARedLightUntilGreen) {
     const auto light=[](double t) {return t<15?std::pair<double,uint8_t>{7.5+3,1}:std::pair<double,uint8_t>{NAN,0};};
     const auto r=run_pilot(40,50,light,no_car,parked_in_reverse());

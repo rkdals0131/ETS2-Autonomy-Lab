@@ -192,12 +192,13 @@
   "studies": {
     "adjacent-traffic": {
       "question": "옆 차로 차량이 속도 응답에 미치는 영향",
-      "purpose": "옆 차로에 두 대를 추가했을 때 속도 응답과 차선 변경이 달라지는가?"
+      "purpose": "옆 차로에 두 대를 추가했을 때 속도 응답과 차선 변경이 달라지는가?",
+      "related": ["REQ-ETS-GAP"]
     },
     "lead-response": {
       "question": "정지 차량 접근 시 ACC 개입과 정차 간격",
       "purpose": "선행차에 접근할 때 ACC 비상 모드가 개입했는가? 정차가 기록된 시점과 간격은 얼마인가?",
-      "related": "AutopilotClosedLoop.StandsBehindAStoppedVehicleUntilItGoes"
+      "related": ["AutopilotClosedLoop.StandsBehindAStoppedVehicleUntilItGoes", "REQ-ETS-RESUME", "REQ-ETS-FOLLOW"]
     }
   }
 }

@@ -293,6 +293,9 @@ TEST(VirtualEps,BandwidthIndependentOfSpeed) {
 /// @defgroup LateralSim 차로 복귀·곡선 추종과 조향 모델 오차
 /// 트레일러 없는 Scania S의 측정 모델로 직선 오프셋, 일정 곡률, S자, 조향 특성 변화를 비교합니다. 일부 곡선 시험에는 트레일러도 포함합니다.
 /// [횡방향 제어](../src/control/lateral_controller.hpp) [횡방향 제어](../src/control/virtual_eps.hpp) [횡방향 제어](../src/control/lcc_mpc.hpp)
+
+/// 직선에서 1 m 벗어난 차량의 복귀
+/// [통합 시험](../../../../docs/requirements.md#req-ets-center)
 TEST(LateralSim,StraightWithOffset) {
     for(const double speed:{15.0,25.0}) {
         const Scenario s{"straight 1 m offset "+speed_name(speed),PathBuilder{}.add(speed*40+200,0).points,speed,1,40,20};
@@ -425,6 +428,9 @@ TEST(LaneMerge,ReferenceShape) {
     EXPECT_NEAR(change.length/25,5.4,.1);EXPECT_NEAR(peak(change,25),.9,.02);
 }
 
+
+/// 직선과 반경 130 m 곡선의 목표 속도 계산
+/// [단위 시험](../../../../docs/requirements.md#req-ets-curve)
 TEST(CurveSpeed,PlansTheDecelerationAhead) {
     // R130 from 300 m ahead: sqrt(a*R + 2*d*distance) = sqrt(2*130 + 2*0.45*300) = 23.0 m/s.
     LanePath lane(PathBuilder{}.add(300,0).add(300,1/130.0).points,3.5);

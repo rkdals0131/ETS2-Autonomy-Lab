@@ -52,6 +52,7 @@ add_test(NAME trajectory COMMAND trajectory_test)
 add_executable(yard_parking_test yard_parking_test.cpp)
 target_link_libraries(yard_parking_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/yard_synthetic.json")
+set_property(TEST yard_parking APPEND PROPERTY LABELS "합성 주차장에서 경로 생성과 후진 주차" "통합 시험" REQ-ETS-PARK REQ-ETS-PRECISION REQ-ETS-HITCH REQ-ETS-OBSTACLE REQ-ETS-REPLAN)
 # Yard library, maneuver executor and yard session (S38, docs/42 C8): unit tests and closed loops on
 # fixtures/yard_library (couple -> exit, park easy/medium/hard -> drop -> delivered, skips, the driver, a
 # failing plan, not delivered) over the shared plant tests/rig_plant.hpp. A folder of real C6 files runs
@@ -59,15 +60,18 @@ add_test(NAME yard_parking COMMAND yard_parking_test --fixture "${CMAKE_CURRENT_
 add_executable(yard_session_test yard_session_test.cpp)
 target_link_libraries(yard_session_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_session COMMAND yard_session_test --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" --work "${CMAKE_CURRENT_BINARY_DIR}")
+set_property(TEST yard_session APPEND PROPERTY LABELS "주차면 탐색과 주차 및 체결 동작" "통합 시험" REQ-ETS-BAY REQ-ETS-DIRECTION REQ-ETS-ATTACH)
 # The rig model chosen from the tag axle against two recorded parks (fixtures/yard_tag_lowered.json).
 add_executable(yard_rig_lift_test yard_rig_lift_test.cpp)
 target_link_libraries(yard_rig_lift_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_rig_lift COMMAND yard_rig_lift_test "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+set_property(TEST yard_rig_lift APPEND PROPERTY LABELS "보조 차축 위치에 따른 모델 선택" "구성요소 시험" REQ-ETS-AXLE)
 # Coupling plans on two synthetic yards against hand geometry and the game's coupling window, and a
 # grid of starts (72; --grid part 16).
 add_executable(yard_couple_test yard_couple_test.cpp)
 target_link_libraries(yard_couple_test PRIVATE portable_autonomy_core)
 add_test(NAME yard_couple COMMAND yard_couple_test)
+set_property(TEST yard_couple APPEND PROPERTY LABELS "트레일러 연결 경로 생성" "구성요소 시험" REQ-ETS-COUPLE)
 
 # ot/ tests that need no game: ot/CMakeLists.txt only configures against the pinned
 # executable, so they run here. Target names, definitions and libraries as there

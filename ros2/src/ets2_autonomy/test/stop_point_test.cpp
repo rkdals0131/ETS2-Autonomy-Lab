@@ -81,6 +81,8 @@ TEST(StopPoint,CancelledWhileHoldingGivesTheAccItsResume) {
 // 50 km/h, a red light's stop line 250 m ahead of the front bumper. The planner sends the stop
 // at 10 Hz until 70 s, then cancels it. The truck stops with the front bumper 2 m before the line,
 // holds, and drives off again without driver input.
+/// 정지점 제어와 해제 후 속도 회복
+/// [통합 시험](../../../../docs/learning/56_interactive_policy.md#req-ets-stop)
 TEST(StopPoint,ClosedLoopStopsBeforeTheLineAndDrivesOff) {
     AccMpc acc;StopPointState stops;
     const double dt=.02,front_offset=7.5,margin=2,line=250+front_offset,cancel_t=70,set=50/3.6;

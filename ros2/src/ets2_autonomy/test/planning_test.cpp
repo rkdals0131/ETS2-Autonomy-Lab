@@ -212,6 +212,9 @@ TEST(TurnSignal,AttributionSurvivesAReengagement) {
 
 // The emergency words come from the obstacle stop (obstacle_stop_test.cpp), not from one tick's
 // blocked distance.
+
+/// 장애물 신호가 한 주기만 들어오는 경우
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-block)
 TEST(BehaviorTree,OneBlockedTickIsNoEmergency) {
     planning::Context c;
     BT::BehaviorTreeFactory factory;
@@ -522,6 +525,9 @@ TEST(BehaviorTree,OwnSignalNotTheDriversBeforeItsAttribution) {
 
 // Bug B through the real tree and drive_speed's signal handling: the route's exit two lanes to
 // the right. First change, the signal off, the second signal for its own 3 s, the second change.
+
+/// 두 차로 오른쪽으로 이동할 때의 방향지시등과 차로 변경 순서
+/// [통합 시험](../../../../docs/requirements.md#req-ets-route)
 TEST(BehaviorTree,RouteTwoLanesOverChangesTwice) {
     CommandedPlanner p(0,2);
     for(int k=0;k<400;++k) p.step(k);

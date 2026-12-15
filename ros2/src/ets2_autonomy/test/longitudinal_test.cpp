@@ -36,6 +36,9 @@ TEST(LeadTracker,NoLeadClears) {
 /// @defgroup AccMpc 감속 차량 추종과 정차 유지
 /// 선행차가 80에서 40 km/h로 감속하는 점질량 시험에서 간격과 최종 속도를 확인합니다.
 /// [종방향 제어](../src/control/acc_mpc.hpp)
+
+/// 앞차가 시속 80 km에서 40 km로 감속
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-follow)
 TEST(AccMpc,FollowsABrakingLeadAtTheNodeRate) {
     AccMpc acc;
     double v=80/3.6,a=0,xe=0,vl=v,xl=5+2*v,min_gap=1e9;uint8_t last_mode=0;bool followed=false;

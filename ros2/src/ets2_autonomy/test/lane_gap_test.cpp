@@ -145,6 +145,8 @@ TEST(LaneGap,PlannerNowUsesTheExecutorsNumbers) {
     EXPECT_EQ(planning::gap_problem(w,left),"vehicle behind");
 }
 
+/// 옆 차로 트레일러 감지와 진입 차단
+/// [구성요소 시험](../../../../docs/requirements.md#req-ets-gap)
 TEST(LaneGap,TrailerBesideTheTruckBlocksAlone) {
     // A semi on the target lane (core 0.65.0: its trailer is an entry of its own). The tractor is
     // 30 m ahead of the truck's front bumper, far enough at equal speed (5 + 0.5 * 20 = 15 m);
