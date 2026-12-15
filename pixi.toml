@@ -32,6 +32,7 @@ onnxruntime-cpp = { version = "1.32.*", build = "*cpu" }
 # path in ros2 bag info/play and rosbag2_py, a long node name such as the ros2 daemon's).
 vc14_runtime = ">=14.51.36247,<14.52"
 pyside6 = ">=6.11.0,<7"
+pytest = ">=9,<10"
 
 [activation]
 # Overlay (when built) and the shared DDS profile for every process, not only launch files.
@@ -49,8 +50,11 @@ launcher = { cmd = "cmd /c start \"\" pythonw apps/launcher/launcher.py" }
 # ot/ tests). test-python: the unittest cases in tests/python (tools, no game). test: build,
 # test-portable, test-python, then the gtests of ets2_relay, ets2_sensor_degradation and
 # ets2_autonomy (colcon).
-test-portable = { cmd = "cmake -S tests -B tests/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build tests/build && ctest --test-dir tests/build --output-on-failure" }
-test-python = { cmd = "python -m unittest discover -s tests/python -v" }
+verify = { cmd = "python tools/verify.py" }
+test-city = { cmd = "cmake -S apps/sim -B apps/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build apps/sim/build --target city_test && python tools/verify.py city" }
+test-learn = { cmd = "python tools/verify.py learn" }
+test-portable = { cmd = "cmake -S tests -B tests/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build tests/build && python tools/verify.py portable" }
+test-python = { cmd = "python tools/verify.py python" }
 test = { cmd = "colcon test --merge-install --packages-select ets2_relay ets2_sensor_degradation ets2_autonomy && colcon test-result --verbose", cwd = "ros2", depends-on = ["build", "test-portable", "test-python"] }
 # Comment lint (tools/lint_comments.py): lint-comments checks only the comment lines changed against HEAD
 # (exit 1 on any finding); lint-comments-all checks every hand-written production file.

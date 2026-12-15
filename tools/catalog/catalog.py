@@ -148,6 +148,28 @@ def discover():
             continue
         kind = 'ROS 2' if name.startswith('ros2/') else 'Python' if path.suffix=='.py' else 'C++'
         add('테스트 소스 후보', name, kind, files={'시험 소스': path})
+    # Pytest's rootdir is the checkout, so the class name includes the source module.
+    sources = {Path(i['name']).with_suffix('').as_posix().replace('/', '.'): i
+               for i in items if i['group'] == '테스트 소스 후보' and i['kind'] == 'Python'}
+    collections = {}
+    for (classname, test), history in results.items():
+        module = classname or test
+        source = sources.get(module) or sources.get(module.rpartition('.')[0])
+        if not source:
+            continue
+        if not classname:
+            continue
+        if ('', module.rpartition('.')[0]) in results or ('', module) in results:
+            for stamp, path, _, _ in history:
+                collections.setdefault(source['name'], {})[path] = (stamp, path, '수집 완료', '')
+        name = f'{classname}.{test}'
+        entry = add('검사 구현',name,'pytest',files=source['files'])
+        entry['_history'] = history
+        connect(entry,source,'시험 파일')
+    for module, source in sources.items():
+        if errors := results.get(('', module)):
+            source['_history'] = errors + list(collections.get(source['name'], {}).values())
+            source['_note'] = 'Python 시험 수집 이력'
     exe = ROOT/'.pixi/envs/default/Library/bin/ctest.exe'
     tool = str(exe) if exe.exists() else shutil.which('ctest')
     for folder in ('tests/build','apps/sim/build'):
@@ -185,14 +207,16 @@ def read_results():
     from xml.etree import ElementTree
     from collections import defaultdict
     results = defaultdict(list)
-    for path in sorted(OUT.glob('*.xml')):
+    ros = watch('ros2/build/ets2_autonomy/test_results/ets2_autonomy')
+    for path in sorted([*OUT.glob('*.xml'), *ros.glob('*.gtest.xml')]):
         try:
             root = ElementTree.parse(watch(path)).getroot()
         except ElementTree.ParseError as error:
             raise ValueError(f'{path.name} / {error}') from error
         for suite in root.iter('testsuite'):
             for test in suite.findall('testcase'):
-                key = (test.get('classname'), test.get('name'))
+                classname = test.get('classname','').removeprefix('ets2_autonomy.')
+                key = (classname, test.get('name'))
                 stamp = test.get('timestamp') or suite.get('timestamp') or root.get('timestamp', '')
                 issue = test.find('failure')
                 if issue is None:
@@ -203,7 +227,7 @@ def read_results():
                     status = '건너뜀'
                 else:
                     status = '통과'
-                log = issue.get('message') if issue is not None else test.findtext('system-out')
+                log = (issue.text or issue.get('message')) if issue is not None else test.findtext('system-out')
                 results[key].append((stamp, path, status, log))
     return results
 
@@ -360,7 +384,7 @@ def engineering():
                 comments.reverse()
                 if not modules and (suite,case) not in results and not comments:
                     continue
-                command = 'ros2/build/ets2_autonomy/'+exe+'.exe --gtest_filter='+name
+                command = 'pixi run verify gtest '+exe+' --gtest_filter='+name
                 if 'ETS2_REPLAY_LANE' in match[0]:
                     command = "$env:ETS2_REPLAY_LANE=(Resolve-Path bridge/recordings/gt-path/current-lane.json).Path\n"+command
                 if 'SLOW_TEST_OR_SKIP()' in match[0]:
