@@ -20,6 +20,11 @@ def route_name(strip):
             'kassel':'카셀', 'erfurt':'에르푸르트'}.get(city, '게임 경로 13' if strip == 'game-13' else strip)
 
 
+def scenario_name(case):
+    return {'open':'옆 차로가 비어 있음', 'blocked':'옆 차로에 차량이 있음',
+                    'follow':'앞차 추종', 'stop':'정지한 앞차에 접근', 'natural0':'기본 교통 상황'}.get(case, case)
+
+
 def controller(policy):
     return {'mppi':'MPPI 제어기', 'v3-teacher':'학습 데이터 생성용 제어기',
             'v3-raw':'신경망 단독', 'v3-hybrid':'신경망과 물리 규칙 병용'}.get(policy, policy)
@@ -79,8 +84,7 @@ def traffic(item):
         for i, inject in enumerate(a for j, a in enumerate(args) if j and args[j-1] == '--inject'):
             conditions[f'추가 차량 {i+1}'] = inject
         case = recipe.get('case', '')
-        scenario = {'open':'옆 차로가 비어 있음', 'blocked':'옆 차로에 차량이 있음',
-                    'follow':'앞차 추종', 'stop':'정지한 앞차에 접근', 'natural0':'기본 교통 상황'}.get(case, case)
+        scenario = scenario_name(case)
         name = route_name(recipe['strip']) + ('  '+scenario if scenario else '')
         policy = recipe.get('policy', '')
         if policy == 'v3':

@@ -745,7 +745,11 @@ class Workbench(QMainWindow):
         self.display(self.row)
 
     def reference(self):
-        if self.row and self.pin and self.pin.group == self.row.group and self.pin.key != self.row.key and self.row.series == self.pin.series:
+        if not self.row or not self.pin or self.row.key == self.pin.key:
+            return None
+        if self.row.series or self.pin.series:
+            return self.pin if self.row.series == self.pin.series else None
+        if self.pin.group == self.row.group:
             return self.pin
 
     def observe_run(self):

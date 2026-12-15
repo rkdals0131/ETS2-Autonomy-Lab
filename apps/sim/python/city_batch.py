@@ -30,6 +30,8 @@ from __future__ import annotations
 import argparse
 import collections
 import gzip
+import tempfile
+from functools import wraps
 import json
 import os
 import random
@@ -41,6 +43,7 @@ import time
 from pathlib import Path
 
 from city_strips import DEFAULT_GAME, DEFAULT_PROVIDER, ROOT
+sys.path.insert(0, str(ROOT / "tools"))
 
 
 def _seeds(text: str) -> list[int]:
@@ -124,6 +127,64 @@ def episode_metrics(folder):
     return metrics
 
 
+def batch_output(run):
+    @wraps(run)
+    def execute(args):
+        if not getattr(args, 'summary_only', False):
+            return run(args)
+        # Only disposable data created by this invocation is removed.
+        from copy import copy
+        args = copy(args)
+        root = Path(args.out).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root, prefix='batch-') as scratch:
+            args.out = scratch
+            args.summary_root = Path(scratch).resolve()
+            return run(args)
+    return execute
+
+
+def start_history(runs):
+    from run_history import Batch
+    for run in runs:
+        name = run['name']
+        if Path(name).name != name or name in ('', '.', '..'):
+            raise ValueError('Expected a run directory name')
+    return Batch('city')
+
+
+def release_details(root, name):
+    # The caller supplies only the private TemporaryDirectory of a summary-only run.
+    folder = root/name
+    if folder.is_dir() and folder.resolve().parent == root:
+        shutil.rmtree(folder)
+    (root/(name+'.log')).unlink(missing_ok=True)
+
+
+def record_run(history, args, run, started, code, failed=False):
+    folder = Path(args.out).resolve()/run['name']
+    try:
+        m = json.loads((folder/'metrics.json').read_text(encoding='utf8'))
+    except (OSError, ValueError):
+        m = {}
+    metrics = {k:m[k] for k in ('end_reason','sim_s','distance_m','collisions','red_violations',
+                                  'acc_emergencies','seed') if k in m}
+    error = ''
+    if code or failed or not metrics.get('end_reason') or m.get('end_reason','').startswith(('policy_error:', 'provider_error:')):
+        error = m.get('end_reason') or f'exit {code}'
+        try:
+            with (folder.parent/(run['name']+'.log')).open('rb') as log:
+                log.seek(max(0,log.seek(0,2)-2048))
+                error += '\n'+log.read().decode('utf8','replace')
+        except OSError:
+            pass
+    history.record(start=round(started,3), seconds=round(time.time()-started,3),
+                   run=run, metrics=metrics, error=error, exit=code,
+                   mode=getattr(args,'view',None) or 'headless',
+                   folder=None if getattr(args,'summary_only',False) else str(folder))
+
+
+@batch_output
 def run(args) -> int:
     runs = json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]
     out = Path(args.out)
@@ -132,6 +193,7 @@ def run(args) -> int:
     common = ["--provider", str((ROOT / args.provider).resolve()), "--game", args.game]
     flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if args.priority == "below_normal" and os.name == "nt" else 0
     todo = [r for r in runs if episode_metrics(out / r["name"]) is None]
+    history = start_history(runs)
     failed = False
     print(f"{len(runs)} runs, {len(runs) - len(todo)} done, {len(todo)} to run, {args.jobs} at a time", flush=True)
     started = time.monotonic()
@@ -147,7 +209,7 @@ def run(args) -> int:
             f = open(out / f"{r['name']}.log", "w", encoding="utf-8")
             cmd = [exe] + r["args"] + common + ["--out", str(d)]
             p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env=_env(), creationflags=flags)
-            active.append((r, p, time.monotonic(), f))
+            active.append((r, p, time.time(), f))
         if args.minutes is not None and time.monotonic() - started >= args.minutes * 60 and todo and not active:
             break
         time.sleep(1.0)
@@ -157,22 +219,27 @@ def run(args) -> int:
                 still.append((r, p, t0, f))
                 continue
             f.close()
+            # This runner forwards only the city simulator arguments, not a trajectory policy.
+            case = {k: r[k] for k in ('name','args','strip','route_kind','case','seed','study') if k in r}
+            record_run(history, args, case, t0, p.returncode)
             line = ""
             try:
                 line = next((l for l in (out / f"{r['name']}.log").read_text(encoding="utf-8", errors="replace").splitlines() if l.startswith("End:")), "")
             except OSError:
                 pass
-            if args.gzip_episode and (out / r["name"] / "episode.jsonl").exists():
+            if getattr(args, 'summary_only', False):
+                release_details(args.summary_root, r['name'])
+            elif args.gzip_episode and (out / r["name"] / "episode.jsonl").exists():
                 # episode.jsonl is for city_render.py only: gzip it (about a third of a run's bytes).
                 src = out / r["name"] / "episode.jsonl"
                 with src.open("rb") as fi, gzip.open(str(src) + ".gz", "wb", compresslevel=6) as fo:
                     shutil.copyfileobj(fi, fo)
                 src.unlink()
-            if args.drop_samples:
+            if args.drop_samples and not getattr(args,'summary_only',False):
                 # The learning samples are not wanted (a batch for the run's measures).
                 (out / r["name"] / "samples.jsonl").unlink(missing_ok=True)
             failed |= p.returncode != 0
-            msg = f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}, {time.monotonic() - t0:.0f} s; {line}"
+            msg = f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}, {time.time() - t0:.0f} s; {line}"
             print(msg, flush=True)
             log.write(msg + "\n")
             log.flush()
@@ -282,6 +349,7 @@ def main() -> int:
     p.add_argument("--common-args", default=None, help="sim_city options for every run, one string (S54)")
     r = sub.add_parser("run")
     r.add_argument("--plan", required=True)
+    r.add_argument("--summary-only", action="store_true", help="save compact development results only")
     r.add_argument("--out", required=True)
     r.add_argument("--jobs", type=int, default=2)
     r.add_argument("--minutes", type=float, default=None)

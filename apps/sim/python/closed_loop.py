@@ -239,18 +239,21 @@ class Providers:
                 p.wait()
 
 
+@CB.batch_output
 def run(args):
     runs = json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]
     if args.case:
         runs = [r for r in runs if r.get("case") in args.case]
         if not runs:
             raise ValueError("No matching case in plan")
+    if getattr(args, 'summary_only', False) and args.view:
+        raise ValueError('--summary-only is for headless runs')
+    history = CB.start_history(runs)
+    keep_teachers = any(r['policy'] == 'replay' for r in runs)
     if args.view and (args.resident_mppi or any(r["policy"] != "v3" for r in runs)):
         raise ValueError("The viewer uses non-resident V3 policies")
     out = Path(args.out)
     if args.view:
-        if any(Path(r['name']).name != r['name'] or r['name'] in ('', '..', '.') for r in runs):
-            raise ValueError('Expected one directory name per run')
         if args.view_model:
             for run in runs:
                 run['model'] = args.view_model
@@ -303,10 +306,13 @@ def run(args):
                     if p.poll() is None:
                         still.append((r, p, started, jobs, slot))
                         continue
+                    CB.record_run(history, args, r, started, p.returncode, worker_failed)
                     if p.returncode or worker_failed:
                         failures.append(r["name"])
                         if workers:
                             workers.stop(slot)
+                    if getattr(args,'summary_only',False) and not (keep_teachers and r['policy'] in TEACHERS):
+                        CB.release_details(args.summary_root, r['name'])
                     zipping.append((zipper.submit(gzip_episode, out / r["name"]), {"name": r["name"], "phase": phase, "start": round(started, 3),
                                     "end": round(time.time(), 3), "jobs_at_start": jobs, "exit": p.returncode}))
                     print(f"{time.strftime('%H:%M:%S')} {r['name']}: exit {p.returncode}", flush=True)
@@ -637,6 +643,7 @@ def main(argv=None):
     a.add_argument("--paired", action="store_true")
     r = sub.add_parser("run")
     r.add_argument("--plan", required=True)
+    r.add_argument("--summary-only", action="store_true", help="save compact development results only")
     r.add_argument("--out", required=True)
     r.add_argument("--jobs", type=int, default=10)
     r.add_argument("--case", action="append", help="select a named case from the plan")
