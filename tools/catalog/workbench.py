@@ -21,6 +21,17 @@ from experiments import PROJECT, experiments
 from models import Index, Table, TRACE_GROUPS
 
 
+# Raw JUnit keys remain the join keys for comparison and are available on hover.
+METRIC_LABELS = {
+    'p50_ms': '연산 시간 중앙값', 'p99_ms': '연산 시간 p99',
+    'max_ms': '최대 연산 시간', 'mean_ms': '평균 연산 시간',
+    'continuous_p50_ms': '연속 추론 중앙값', 'continuous_p99_ms': '연속 추론 p99',
+    'continuous_max_ms': '최대 연속 추론 시간', 'paced_10hz_p99_ms': '10 Hz 추론 p99',
+    'vram_delta_mib': 'GPU 메모리 증가량', 'nonfinite_count': '비유한 출력',
+    'random_weights': '무작위 가중치 사용 (1이면 사용)',
+}
+
+
 class Reader(QThread):
     ready = Signal(object, object)
     failed = Signal(str)
@@ -596,7 +607,9 @@ class Workbench(QMainWindow):
                 if self.view in self.scopes:
                     words += ' ' + ' '.join(req.name + ' ' + req.key for req in self.scopes[self.view]
                                               if r.key in self.index.checks[req.key]).casefold()
-                if query not in words:
+                if query not in words and not any(
+                        query in (name+' '+METRIC_LABELS.get(name,'')).casefold()
+                        for name, _, _ in r.measurements):
                     continue
             rows.append(r)
         label = self.nodes[self.view].text(0)
@@ -828,7 +841,13 @@ class Workbench(QMainWindow):
         y = scroll.value()
         def table(headers, rows, numeric=(), stretch=0):
             self.deck.setCurrentWidget(self.detail)
-            populate(self.detail, headers, rows, numeric, stretch)
+            if tab == 0:
+                shown = [[METRIC_LABELS.get(name, name), *values] for name, *values in rows]
+                populate(self.detail, headers, shown, numeric, stretch)
+                for i, (name, *_) in enumerate(rows):
+                    self.detail.item(i, 0).setToolTip(name)
+            else:
+                populate(self.detail, headers, rows, numeric, stretch)
 
         def plain(body):
             self.deck.setCurrentWidget(self.text)
