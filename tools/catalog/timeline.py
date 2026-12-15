@@ -25,7 +25,7 @@ def run_row(path, key, stamp, name, kind, status, duration, series, log='', sour
     row.started, row.series, row.duration = stamp, series, float(duration) if duration is not None else None
     row.properties = {'실행 시각':stamp, '실행 방식':kind, **conditions}
     if duration is not None:
-        row.measurements.append(('실행 시간',duration,'s'))
+        row.measurements.append(('전체 소요 시간',duration,'s'))
     return row
 
 

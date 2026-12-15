@@ -34,6 +34,7 @@ def main(tool, *args):
         targets = args or (["tests/python"] if tool == "python" else ["apps/learn/test_interaction.py", "apps/learn/test_traj.py"])
         env_args = ["-E"] if tool == "learn" else []
         cmd = [str(python), *env_args, "-m", "pytest", "-p", "no:cacheprovider", "-q",
+               "-o", "junit_family=xunit1",  # pytest record_property
                f"--rootdir={ROOT}", *targets, f"--junitxml={pending}"]
     else:
         raise SystemExit("verify {city|portable|gtest|python|learn} [arguments]")

@@ -57,6 +57,22 @@ GoogleTest는 시험 바로 위의 문서 주석에, Python은 시험 함수의 
 
 요구사항 ID로 실행하면 직접 연결한 시험만 선택합니다. 저장된 공식 평가와 비교 실험은 실행 대상에서 제외합니다. 시험 도구가 쓴 JUnit XML을 실행마다 새 이름으로 `apps/sim/out/verification`에 보관합니다. 빌드 경로의 ROS 2 GoogleTest XML도 읽습니다. 실행 파일을 직접 호출해 콘솔에만 출력한 결과는 남지 않습니다.
 
+## 실시간 성능
+
+**기능별 검증 → 실시간 성능**에서 제어 주기와 신경망 추론을 선택합니다. 오른쪽 위 구분 필터는 단위 시험, 구성요소 시험, 통합 시험, 시스템 시험 순서로 각 수준에 연결된 시험 수를 표시합니다.
+
+```powershell
+pixi run cmake --build ros2/build/ets2_autonomy --target control_latency_test
+pixi run verify REQ-ETS-CTRL-LATENCY
+pixi run verify REQ-ETS-INFER-LATENCY
+```
+
+제어기는 Release 빌드에서만 시간을 판정합니다. ROS 2를 처음 빌드할 때는 먼저 `pixi run build`를 실행합니다. GPU 시험은 별도 프로세스에서 단독 실행합니다. CUDA 또는 `apps/learn/runs/v3-stage3-v3/r1_s3/best.pt`가 없으면 건너뜁니다. 가중치가 없을 때 `ETS2_LATENCY_RANDOM=1`을 지정하면 무작위 초기값으로 실행하고 `random_weights=1`을 기록합니다. 이 결과는 기준 모델과 구분합니다. GPU 0의 메모리 사용량은 기존 벤치마크와 같이 nvidia-smi로 측정하므로 다른 GPU 작업이 없는 상태에서 비교합니다.
+
+워크벤치는 JUnit의 `testcase` 아래 `properties/property`와 GoogleTest의 사용자 정의 속성에서 숫자를 읽습니다. 이름 끝의 `_ms`, `_mib`, `_m`, `_pct`, `_hz`는 각각 ms, MiB, m, %, Hz로 표시합니다. `p99_ms`는 제어기 한 번의 연산 시간 분포에서 구한 값입니다. XML의 `time`은 시험 전체 소요 시간으로 분리합니다.
+
+**실행 이력**에서 시험을 선택하고 **같은 시험만 → 비교 기준 고정**을 누른 뒤 다른 커밋의 행을 선택합니다. **측정 결과**의 차이는 선택값에서 기준값을 뺀 값입니다.
+
 ## 회귀 검증과 CI
 
 `pixi run ci`는 ROS 2 빌드와 시험, 일반 Python 시험, 독립 C++ 시험, 도로 시뮬레이터 빌드와 시험을 실행합니다. `pixi run test-city`로 시뮬레이터만 빌드하고 시험할 수 있습니다.

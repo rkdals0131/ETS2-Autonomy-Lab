@@ -124,6 +124,8 @@ def populate(view, headers, rows, numeric=(), stretch=0):
             text = str(val) if val not in ('', None) else '—'
             cell = QTableWidgetItem(text)
             cell.setToolTip(text)
+            if j in numeric and isinstance(val, float):
+                cell.setText(f'{val:.6g}')
             if j in numeric:
                 cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             view.setItem(i, j, cell)
