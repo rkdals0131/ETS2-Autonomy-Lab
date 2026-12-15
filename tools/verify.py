@@ -32,8 +32,10 @@ def main(tool, *args):
         exe = ROOT / "ros2/build/ets2_autonomy" / (args[0] + ".exe")
         cmd = [str(exe), "--gtest_fail_if_no_test_selected", *args[1:], f"--gtest_output=xml:{pending}"]
     elif tool in ("python", "learn"):
-        python = ROOT / "apps/learn/.venv-cuda/Scripts/python.exe" if tool == "learn" else sys.executable
-        targets = args or (["tests/python"] if tool == "python" else ["apps/learn/test_interaction.py"])
+        python = sys.executable
+        if tool == "learn":
+            python = os.environ.get("ETS2_LEARN_PYTHON", ROOT / "apps/learn/.venv-cuda/Scripts/python.exe")
+        targets = args or (["tests/python"] if tool == "python" else ["apps/learn/test_interaction.py", "apps/learn/test_traj.py"])
         env_args = ["-E"] if tool == "learn" else []
         cmd = [str(python), *env_args, "-m", "pytest", "-p", "no:cacheprovider", "-q",
                f"--rootdir={ROOT}", *targets, f"--junitxml={pending}"]

@@ -52,6 +52,6 @@ if (!(Test-Path bridge/config/bridge.local.json)) { pixi run python bridge/confi
 | 동일 관측에서 판단 변화 | [재생](../apps/replay/README.md) · [13일 회귀](learning/55_recorded_regression.md) | 실제 planner 응답과 지연. 트럭과 상대의 위치는 녹화에 고정 |
 | 다른 선택이 다음 상태에 미치는 영향 | [시뮬레이터](../apps/sim/README.md) | 제어기와 교통이 반응하는 폐루프. 목적지·교통·시드·예산을 맞춘 비교 |
 | 반사실 데이터와 학습 | [학습](../apps/learn/README.md) | 동일 초기 상태의 두 결과, 학습과 검증의 분리, 추론 |
-| 빌드·설치와 기본 회귀 | [ROS](../ros2/README.md) · `pixi run test` | ROS 설치본, 게임 없는 C++ 및 Python 시험. GPU와 도로 시뮬레이터는 별도 |
+| 빌드·설치와 기본 회귀 | [ROS](../ros2/README.md) · `pixi run test` | ROS 설치본, 게임 없는 C++ 및 Python 시험. [시뮬레이터를 포함한 회귀 검증](../tools/catalog/README.md)은 `pixi run ci`, GPU 시험은 `pixi run test-learn` |
 
 기존 실험의 상세 명령과 폐기한 구현은 정리 전 커밋 `8c7553e`에 있다. 예를 들어 `git show 8c7553e:docs/learning/56_interactive_policy.md`로 당시 조건을 확인한다. 재현할 때에는 별도 작업 트리에서 같은 시점의 소스와 바이너리를 함께 사용한다. 녹화·캐시·가중치는 로컬 자료가 필요하다.

@@ -22,9 +22,38 @@
 
 [기능별 요구사항](../../docs/requirements.md)의 장과 절이 탐색 트리의 상위 기능과 하위 기능입니다. 세부 요구사항은 REQ로 시작하는 고유 ID를 제목으로 쓰고 그 아래에 이름, 구현 링크, 판정 기준을 적습니다. 다른 문서에 원문이 있다면 해당 절을 링크합니다. 같은 절을 여러 기능에서 참조할 수 있습니다. 외부 규정을 적용할 때는 원문 판본과 조항, 적용 범위도 적습니다.
 
-GoogleTest는 시험 바로 위의 문서 주석에서 요구사항 절로 링크합니다. 링크 이름으로 단위 시험, 구성요소 시험, 통합 시험, 시스템 시험을 구분합니다. CTest에서는 시험을 등록한 CMake 파일의 `LABELS`에 시험 이름, 검증 수준, 해당 요구사항 ID를 붙입니다. CMake 구성 후 `pixi run ctest --test-dir apps/sim/build -L "^REQ-ETS-STOP$" --output-junit <새 XML 절대경로>`로 해당 요구사항의 시험을 실행합니다. XML은 `apps/sim/out/verification`에 저장합니다.
+GoogleTest는 시험 바로 위의 문서 주석에, Python은 시험 함수의 docstring에 요구사항 절로 가는 상대 링크를 적습니다. 링크 이름은 실제 시험 수준에 따라 단위 시험, 구성요소 시험, 통합 시험, 시스템 시험으로 구분합니다. CTest는 등록한 CMake 파일의 `LABELS`에 시험 이름, 검증 수준, 해당 요구사항 ID를 붙입니다. CMake 구성을 갱신하면 워크벤치와 실행기가 같은 등록 정보를 읽습니다.
 
-[도로 이탈 기준](../../docs/learning/58_v3_unified_spec.md#req-ets-edge)에서 신경망 단독 주행을 선택하면 `apps/learn/runs/v3-stage12-locked`의 결과와 차체 경계 초과 구간을 확인할 수 있습니다. 다른 제어 방식은 비교 대상으로 표시합니다. 다음 실험 진행 여부는 [학습 기록](../../docs/learning/README.md)에 남깁니다.
+## 시험 실행
+
+저장소 루트에서 실행합니다. `verify`는 기존 빌드를 사용합니다. C++를 수정했다면 해당 대상을 먼저 빌드합니다.
+
+| 확인할 내용 | 명령 |
+|---|---|
+| 목표 차로 추종 시험 3개 | `pixi run verify REQ-ETS-TRAJECTORY` |
+| 옆 차로 트레일러 감지 | `pixi run verify REQ-ETS-GAP` |
+| 학습 모델의 경로 진행률 계산 | `pixi run verify REQ-ETS-PROGRESS` |
+| 시뮬레이터 개별 시험 | `pixi run verify city -R "^CityTrajKeepsTheTargetLane$"` |
+| 주차 시험 | `pixi run verify portable -R "^yard_parking$"` |
+| GoogleTest 개별 시험 | `pixi run verify gtest drive_logic_test --gtest_filter=LaneGap.TrailerBesideTheTruckBlocksAlone` |
+| 일반 Python 시험 | `pixi run test-python` |
+| 학습용 Python 시험 | `pixi run verify learn apps/learn/test_interaction.py` |
+
+요구사항 ID로 실행하면 직접 연결한 시험만 선택합니다. 저장된 공식 평가와 비교 실험은 실행 대상에서 제외합니다. 시험 도구가 쓴 JUnit XML을 실행마다 새 이름으로 `apps/sim/out/verification`에 보관합니다. 빌드 경로의 ROS 2 GoogleTest XML도 읽습니다. 실행 파일을 직접 호출해 콘솔에만 출력한 결과는 남지 않습니다.
+
+## 회귀 검증과 CI
+
+`pixi run ci`는 ROS 2 빌드와 시험, 일반 Python 시험, 독립 C++ 시험, 도로 시뮬레이터 빌드와 시험을 실행합니다. `pixi run test-city`로 시뮬레이터만 빌드하고 시험할 수 있습니다.
+
+`pixi run test-learn`은 별도로 학습 모델 시험을 실행합니다. [CUDA 환경](../../apps/learn/requirements-cuda.txt)에 pytest를 설치합니다. 기본 인터프리터는 `apps/learn/.venv-cuda/Scripts/python.exe`입니다. 다른 환경을 사용하면 `ETS2_LEARN_PYTHON`에 인터프리터의 절대 경로를 지정합니다. 시험에 필요한 로컬 가중치나 데이터가 없으면 해당 시험이 건너뛰기로 남습니다.
+
+[GitHub Actions](../../.github/workflows/verification.yml)는 main 브랜치에 변경을 올리거나 풀 리퀘스트를 열 때 Windows 회귀 시험을 실행하고 XML을 보관합니다. GPU 시험은 main에서 수동 실행할 때 gpu 옵션으로 선택합니다. 별도 Windows x64 실행기에 `ets2-gpu` 레이블을 지정하고 Pixi, CUDA와 작업 디렉터리 밖의 학습 환경을 준비합니다. 이 실행기에는 `ETS2_LEARN_PYTHON`이 필요합니다.
+
+## 주행 판정과 관찰
+
+[도로 이탈](../../docs/learning/58_v3_unified_spec.md#req-ets-edge)은 빈 도로에서 학습 모델별로 비교합니다. [주변 차량이 있는 도로](../../docs/requirements.md#req-ets-traffic)는 완주율, 충돌, 신호 위반을 확인합니다. `apps/learn/runs/*-locked`의 실행 계획과 `summary.json`은 주행 이름으로, `footprint.json`은 주행의 base 값으로 연결합니다. 결과 표에는 평가 결과를 표시하고 우측에는 시뮬레이터 종료 사유를 따로 표시합니다.
+
+V3 주행을 선택하면 **시뮬레이터 열기**로 같은 모델과 시드, 주행 조건을 사용해 관찰할 수 있습니다. [실행 준비](../../apps/sim/viewer/README.md)를 마친 뒤 사용합니다. 관찰은 현재 빌드로 새로 실행하고 별도 폴더에 저장합니다. 공식 평가 재실행이나 모델 선정에 사용하지 않습니다.
 
 ## 읽는 자료
 

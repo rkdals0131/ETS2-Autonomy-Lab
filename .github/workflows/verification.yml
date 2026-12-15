@@ -1,0 +1,54 @@
+name: ETS2 regression
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      gpu:
+        description: Run the learning tests on the dedicated Windows GPU runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c
+      - uses: prefix-dev/setup-pixi@82d477f15f3a381dbcc8adc1206ce643fe110fb7
+        with:
+          locked: true
+      - run: pixi run --locked ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-results
+          path: |
+            apps/sim/out/verification/*.xml
+            ros2/build/*/test_results/**/*.xml
+
+  learning:
+    if: github.event_name == 'workflow_dispatch' && inputs.gpu && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, ets2-gpu]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check the provisioned Python environment
+        shell: pwsh
+        run: |
+          & $env:ETS2_LEARN_PYTHON -E -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 'CUDA unavailable')"
+      - run: pixi run --locked test-learn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: learning-results
+          path: apps/sim/out/verification/*.xml

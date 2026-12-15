@@ -51,8 +51,9 @@ launcher = { cmd = "cmd /c start \"\" pythonw apps/launcher/launcher.py" }
 # test-portable, test-python, then the gtests of ets2_relay, ets2_sensor_degradation and
 # ets2_autonomy (colcon).
 verify = { cmd = "python tools/verify.py" }
-test-city = { cmd = "cmake -S apps/sim -B apps/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build apps/sim/build --target city_test && python tools/verify.py city" }
+test-city = { cmd = "cmake -S apps/sim -B apps/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build apps/sim/build && python tools/verify.py city" }
 test-learn = { cmd = "python tools/verify.py learn" }
+ci = { depends-on = ["test", "test-city"] }
 test-portable = { cmd = "cmake -S tests -B tests/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build tests/build && python tools/verify.py portable" }
 test-python = { cmd = "python tools/verify.py python" }
 test = { cmd = "colcon test --merge-install --packages-select ets2_relay ets2_sensor_degradation ets2_autonomy && colcon test-result --verbose", cwd = "ros2", depends-on = ["build", "test-portable", "test-python"] }
