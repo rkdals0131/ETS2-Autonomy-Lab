@@ -261,6 +261,9 @@ TEST(LanePath,ExtendFromProviderRevision) {
     std::filesystem::remove_all(dir);
 }
 
+/// @defgroup VirtualEps 조향 응답과 속도별 보상
+/// 측정값의 독립 사본과 조향 플랜트 표를 대조하고, 지연이 없는 조건에서 속도별 오차 감소를 확인합니다.
+/// [횡방향 제어](../src/control/virtual_eps.hpp)
 TEST(VirtualEps,TracksRampWithoutLagAndHolds) {
     VirtualEps eps;double applied=0;
     for(int k=0;k<100;++k) {const auto target=.2*k*control_dt;applied+=.65*control_dt*eps.command(target,.2,applied,0,control_dt,{});}
@@ -287,6 +290,9 @@ TEST(VirtualEps,BandwidthIndependentOfSpeed) {
     }
 }
 
+/// @defgroup LateralSim 차로 복귀·곡선 추종과 조향 모델 오차
+/// 트레일러 없는 Scania S의 측정 모델로 직선 오프셋, 일정 곡률, S자, 조향 특성 변화를 비교합니다. 일부 곡선 시험에는 트레일러도 포함합니다.
+/// [횡방향 제어](../src/control/lateral_controller.hpp) [횡방향 제어](../src/control/virtual_eps.hpp) [횡방향 제어](../src/control/lcc_mpc.hpp)
 TEST(LateralSim,StraightWithOffset) {
     for(const double speed:{15.0,25.0}) {
         const Scenario s{"straight 1 m offset "+speed_name(speed),PathBuilder{}.add(speed*40+200,0).points,speed,1,40,20};
@@ -430,6 +436,7 @@ TEST(CurveSpeed,PlansTheDecelerationAhead) {
 
 // Exploration on a lane rebuilt from a game drive (map_lane_provider over the recorded poses):
 // ETS2_REPLAY_LANE=<lane json> [ETS2_LANE_FIT=<fit half width m>]. Skipped otherwise.
+/// @brief 관찰 실행 · 기록 차선의 주행 지표
 TEST(LateralSim,GameReplayExploration) {
     const auto* file=std::getenv("ETS2_REPLAY_LANE");
     if(!file) GTEST_SKIP()<<"ETS2_REPLAY_LANE not set";
@@ -705,6 +712,7 @@ TEST(LateralSim,CorneringWithGameDelay) {
 }
 
 // The replay lane of a game drive (ETS2_REPLAY_LANE, e.g. the mod_ger_35 wiggle), truck and trailer.
+/// @brief 관찰 실행 · 기록 차선의 주행 지표
 TEST(LateralSim,CorneringReplayLane) {
     const auto* file=std::getenv("ETS2_REPLAY_LANE");
     if(!file) GTEST_SKIP()<<"ETS2_REPLAY_LANE not set";

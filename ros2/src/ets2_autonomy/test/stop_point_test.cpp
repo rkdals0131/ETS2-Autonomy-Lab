@@ -7,6 +7,9 @@
 #include <gtest/gtest.h>
 #include <cmath>
 
+/// @defgroup StopPoint 정지선의 유지와 해제
+/// 경로 상의 정지선을 가상 선행차로 표현하고 해제 후 출발까지 확인합니다.
+/// [종방향 제어](../src/control/stop_point.hpp) [종방향 제어](../src/control/acc_mpc.hpp)
 TEST(StopPoint,VirtualLeadPlacement) {
     // The lane end as before: the 5 m standstill gap leaves the rear point 1 m short.
     for(const double remaining:{0.0,1.0,37.5,300.0}) {
@@ -199,6 +202,9 @@ TEST(StopPoint,TheKeptDistanceBelongsToItsLight) {
 #include <utility>
 #include <vector>
 
+/// @defgroup AccLeads 선행차와 정지점 사이의 추종 대상 선택
+/// 움직이는 차량과 정지 조건이 겹칠 때 속도 제한과 재출발 조건을 확인합니다.
+/// [종방향 제어](../src/control/acc_leads.hpp) [종방향 제어](../src/control/acc_mpc.hpp)
 TEST(AccLeads,FollowRangeAndTheStoppedLeadRange) {
     using namespace acc_leads;
     // The ModeLogic's follow range for a stopped lead: 25 m at standstill, 5 + 1.3 v + v (v + 3.125) / 2.5

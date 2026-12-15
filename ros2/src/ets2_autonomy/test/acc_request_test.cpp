@@ -18,6 +18,9 @@ AccMpc::Input cruising(double request) {
 }
 } // namespace
 
+/// @defgroup AccRequest 외부 가속도 요청과 정차 유지
+/// 외부 요청을 제어기에 전달한 뒤 가감속 출력과 정지 상태에서의 제동 유지를 검사합니다.
+/// [종방향 제어](../src/control/acc_mpc.hpp)
 TEST(AccRequest,ReplacesTheMpcsAcceleration) {
     AccMpc braking,pulling,own;
     // At its set speed the MPC asks for about 0; the request -2 brakes, +0.5 pulls.

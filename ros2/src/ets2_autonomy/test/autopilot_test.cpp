@@ -579,6 +579,9 @@ TEST(AutopilotClosedLoop,FromAStandstillToTheLimitWithTheOffset) {
 
 // A stopped vehicle 6 m ahead when engaged: the truck starts (the sequence) but stands; the vehicle drives
 // off at 20 s and the truck follows it.
+/// 정지 선행차 대기와 출발 후 추종
+/// 정지 상태로 기능을 켠 뒤 선행차가 움직이면 추종을 시작합니다.
+/// [ACC](../src/control/acc_mpc.hpp)
 TEST(AutopilotClosedLoop,StandsBehindAStoppedVehicleUntilItGoes) {
     const auto vehicle=[](double t) {
         const double go=t-20;

@@ -1,6 +1,9 @@
 #include "control/lead_tracker.hpp"
 #include <gtest/gtest.h>
 
+/// @defgroup LeadTracker 선행차 교체 시 가속도 추정 초기화
+/// 차량 ID가 바뀐 순간의 속도 차이를 한 차량의 급감속으로 해석하지 않는지 확인합니다. 선행차가 사라지는 경우도 포함합니다.
+/// [종방향 제어](../src/control/lead_tracker.hpp)
 TEST(LeadTracker,EstimatesAccelerationOfOneLead) {
     LeadTracker tracker;const LeadTracker::Settings s;
     LeadTracker::Lead lead;
@@ -30,6 +33,9 @@ TEST(LeadTracker,NoLeadClears) {
 // The generated MPC behind a lead braking from 80 to 40 km/h at -2 m/s^2, on a point mass
 // whose acceleration follows a_des with a 0.4 s lag (the acc_smoke_main plant), called
 // at the node's 50 Hz: it never closes inside 20 m and settles near the 2 s time gap.
+/// @defgroup AccMpc 감속 차량 추종과 정차 유지
+/// 선행차가 80에서 40 km/h로 감속하는 점질량 시험에서 간격과 최종 속도를 확인합니다.
+/// [종방향 제어](../src/control/acc_mpc.hpp)
 TEST(AccMpc,FollowsABrakingLeadAtTheNodeRate) {
     AccMpc acc;
     double v=80/3.6,a=0,xe=0,vl=v,xl=5+2*v,min_gap=1e9;uint8_t last_mode=0;bool followed=false;
