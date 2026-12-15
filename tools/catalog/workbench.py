@@ -214,7 +214,7 @@ class Workbench(QMainWindow):
         self.setCentralWidget(body)
         bar, tools = panel(True, 7, 7)
         bar.setObjectName('bar')
-        logo = QLabel(f'  {PROJECT}    /    검증 워크벤치   ')
+        logo = QLabel(f'  {PROJECT}  ')
         logo.setObjectName('brand')
         self.back = button('이전', self.go_back, 'Alt + ←')
         self.back.setEnabled(False)
