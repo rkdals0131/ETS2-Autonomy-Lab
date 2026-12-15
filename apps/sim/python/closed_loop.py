@@ -241,6 +241,12 @@ class Providers:
 
 def run(args):
     runs = json.loads(Path(args.plan).read_text(encoding="utf-8"))["runs"]
+    if args.case:
+        runs = [r for r in runs if r.get("case") in args.case]
+        if not runs:
+            raise ValueError("No matching case in plan")
+    if args.view and (args.resident_mppi or any(r["policy"] != "v3" for r in runs)):
+        raise ValueError("The viewer uses non-resident V3 policies")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     exe = str((ROOT / args.exe).resolve())
@@ -269,6 +275,8 @@ def run(args):
                     cmd = [exe] + r["args"] + common + ["--out", str(d)] + (["--provider-pipe", providers.pipe(slot)] if providers else [])
                     if r["policy"] not in TEACHERS:
                         command = policy_command(r, out, args.python)
+                        if args.view:
+                            command += f" --view {args.view} --view-speed {args.view_speed}"
                         if workers and r["policy"] in WORKERS:
                             command = workers.command(slot, r, command)
                         elif workers:
@@ -621,6 +629,9 @@ def main(argv=None):
     r.add_argument("--plan", required=True)
     r.add_argument("--out", required=True)
     r.add_argument("--jobs", type=int, default=10)
+    r.add_argument("--case", action="append", help="select a named case from the plan")
+    r.add_argument("--view", choices=("gui", "capture"), help="observe V3 plans as they are computed")
+    r.add_argument("--view-speed", type=float, default=1., help="GUI rate, 0 for unlimited")
     r.add_argument("--resident-mppi", action="store_true",
                    help="reuse a warm MPPI worker per job slot (Windows, sim_city with pipe: support)")
     r.add_argument("--exe", default="apps/sim/build/sim_city.exe")

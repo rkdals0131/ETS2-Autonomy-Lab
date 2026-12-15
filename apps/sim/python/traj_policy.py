@@ -381,6 +381,8 @@ def main(argv=None):
     policy = mp.add_mutually_exclusive_group()
     policy.add_argument("--v3-teacher", action="store_true", help="offline v3 multi-lane lattice with an MPPI candidate")
     policy.add_argument("--v3", type=Path, help="CUDA v3 road model, RAW by default")
+    mp.add_argument("--view", choices=("gui", "capture"))
+    mp.add_argument("--view-speed", type=float, default=1.)
     mp.add_argument("--v3-hybrid", action="store_true")
     mp.add_argument("--v3-audit", action="store_true", help="log teacher labels after the policy decision")
     mp.add_argument("--collect-rig", choices=("solo", "single", "double", "traffic", "traffic-solo", "traffic-single", "traffic-double"), help="write offline v3 supervision next to --log")
@@ -415,6 +417,15 @@ def main(argv=None):
         p.error("--empty-road-filter, --carry-plan and --transition-cost require --v2")
     if args.cmd == "mppi" and args.serve:
         return serve_mppi(args)
+    if getattr(args, "view", None):
+        if not args.v3 or not args.log:
+            p.error("--view requires --v3 and --log")
+        from contextlib import ExitStack
+        sys.path.insert(0, str(ROOT / "apps/sim"))
+        from viewer.city import City
+        with ExitStack() as stack:
+            view = City(stack, args)
+            return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START, view)
     return run_policy(make_policy(args), args, sys.stdin, lambda line: print(line, flush=True), START)
 
 
@@ -433,7 +444,7 @@ def make_policy(args):
     return Net(args.model, args.score)
 
 
-def run_policy(policy, args, scenes, send, start):
+def run_policy(policy, args, scenes, send, start, view=None):
     dump = gzip.open(args.dump, "wt", encoding="utf-8", compresslevel=args.dump_level) if args.dump else None
     t = time.perf_counter()
     TIMES["startup"] = t - start
@@ -456,6 +467,8 @@ def run_policy(policy, args, scenes, send, start):
         t_answer = time.perf_counter()
         encoded = json.dumps(answer, separators=(",", ":"))
         send(encoded)
+        if view and "policy_error" not in answer:
+            view.show(scene, answer)
         t = time.perf_counter()
         TIMES["write"] += t - t_answer
         if dump:
