@@ -248,6 +248,16 @@ def run(args):
     if args.view and (args.resident_mppi or any(r["policy"] != "v3" for r in runs)):
         raise ValueError("The viewer uses non-resident V3 policies")
     out = Path(args.out)
+    if args.view:
+        if any(Path(r['name']).name != r['name'] or r['name'] in ('', '..', '.') for r in runs):
+            raise ValueError('Expected one directory name per run')
+        if args.view_model:
+            for run in runs:
+                run['model'] = args.view_model
+            out.mkdir(parents=True, exist_ok=False)
+            (out/'plan.json').write_text(json.dumps({'runs':runs}, ensure_ascii=False, indent=2), encoding='utf8')
+    elif args.view_model:
+        raise ValueError('--view-model requires --view')
     out.mkdir(parents=True, exist_ok=True)
     exe = str((ROOT / args.exe).resolve())
     common = ["--provider", str((ROOT / args.provider).resolve()), "--game", args.game] + (repo_commit(exe) or [])
@@ -631,6 +641,7 @@ def main(argv=None):
     r.add_argument("--jobs", type=int, default=10)
     r.add_argument("--case", action="append", help="select a named case from the plan")
     r.add_argument("--view", choices=("gui", "capture"), help="observe V3 plans as they are computed")
+    r.add_argument("--view-model", help="override the model only for a new viewer session")
     r.add_argument("--view-speed", type=float, default=1., help="GUI rate, 0 for unlimited")
     r.add_argument("--resident-mppi", action="store_true",
                    help="reuse a warm MPPI worker per job slot (Windows, sim_city with pipe: support)")

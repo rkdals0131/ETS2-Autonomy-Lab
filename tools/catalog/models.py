@@ -22,6 +22,7 @@ class Row:
     note: str = ''
     files: dict = field(default_factory=dict)
     plot: object = None
+    observation: dict | None = None
 
     @property
     def caption(self):

@@ -94,6 +94,8 @@ def traffic(item):
         row = Row(key.relative_to(catalog.ROOT).as_posix(), item, name, '계획만 있음',
                   question=study.get('purpose', ''), conditions=conditions,
                   files=item['files'].copy())
+        if recipe.get('policy') == 'v3':
+            row.observation = recipe
         row.columns = {'제어 방식':controller(policy), '시드':recipe.get('seed')}
         if recipe.get('model'):
             conditions['모델 파일'] = recipe['model']
@@ -180,6 +182,8 @@ def experiments(item):
                   properties=setup,
                   conditions={'제어 방식':controller(policy), '경로 ID':r['strip'], '실행 ID':r['name'], '제어 방식 ID':policy, '시드':r['seed']},
                   measurements=measurements, files=item['files'])
+        if run['policy'] == 'v3':
+            row.observation = run
         if run.get('model'):
             row.columns['모델'] = catalog.model_name(run['model'])
             row.conditions['모델 파일'] = run['model']

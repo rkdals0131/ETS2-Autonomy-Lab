@@ -1,5 +1,7 @@
 """Interactive verification explorer. Opening a view never executes a test."""
 import os
+import json
+from uuid import uuid4
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +12,7 @@ from PySide6.QtGui import (QDesktopServices, QKeySequence, QPainter,
                            QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QPushButton, QSizePolicy, QSplitter,
-    QStackedWidget, QTabBar, QTableView, QTableWidget, QTableWidgetItem, QPlainTextEdit, QToolBar,
+    QMessageBox, QStackedWidget, QTabBar, QTableView, QTableWidget, QTableWidgetItem, QPlainTextEdit, QToolBar,
     QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import catalog
@@ -185,11 +187,13 @@ class Workbench(QMainWindow):
         self.pin_button.setEnabled(False)
         self.copy_button = button('관측값 복사', self.copy_observation, '기록과 출처를 Markdown으로 복사합니다')
         self.copy_button.setEnabled(False)
+        self.observe = button('시뮬레이터 열기', self.observe_run, '선택한 주행 조건으로 새 시뮬레이션을 시작합니다')
+        self.observe.hide()
         self.pin_text = QLabel()
         self.pin_text.setTextFormat(Qt.PlainText)
         self.pin_text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.state = QLabel('원본 조회 중')
-        for w in [logo, self.back, self.pin_button, self.copy_button, self.pin_text, self.state, button('새로고침  F5', self.refresh)]:
+        for w in [logo, self.back, self.pin_button, self.copy_button, self.observe, self.pin_text, self.state, button('새로고침  F5', self.refresh)]:
             tools.addWidget(w, 1 if w is self.pin_text else 0)
         layout.addWidget(bar)
         self.split = QSplitter(Qt.Horizontal)
@@ -652,6 +656,7 @@ class Workbench(QMainWindow):
 
     def display(self, row, keep=False):
         self.row = row
+        self.observe.setVisible(bool(row and row.observation))
         self.copy_button.setEnabled(bool(row and row.measurements))
         self.pin_button.setEnabled(bool(self.pin or (row and row.measurements)))
         self.pin_button.setText('기준 해제' if self.pin else '비교 기준 고정')
@@ -717,6 +722,35 @@ class Workbench(QMainWindow):
     def reference(self):
         if self.row and self.pin and self.pin.group == self.row.group and self.pin.key != self.row.key:
             return self.pin
+
+    def observe_run(self):
+        from PySide6.QtCore import QProcess
+        run = self.row.observation
+        root = catalog.ROOT
+        python = root/'apps/learn/.venv-cuda/Scripts/python.exe'
+        for path in (python, root/'apps/sim/build/sim_city.exe', root/'apps/sim/viewer/figure.exe', root/run['model']):
+            if not path.is_file():
+                QMessageBox.warning(self, '실행 파일 확인', str(path))
+                return
+        folder = catalog.SIM_OUT/'observations'/uuid4().hex
+        try:
+            folder.mkdir(parents=True)
+            plan = folder/'plan.json'
+            plan.write_text(json.dumps({'runs':[run]}, ensure_ascii=False, indent=2), encoding='utf8')
+            viewer = QProcess()
+            viewer.setWorkingDirectory(str(root))
+            viewer.setProgram(str(python))
+            viewer.setArguments(['-E','apps/sim/python/closed_loop.py','run','--plan',str(plan),
+                                 '--jobs','1','--view','gui','--out',str(folder)])
+            viewer.setStandardOutputFile(str(folder/'launch.log'))
+            viewer.setProcessChannelMode(QProcess.MergedChannels)
+            ok, _ = viewer.startDetached()
+            if not ok:
+                raise OSError(viewer.errorString())
+            self.state.setText('시뮬레이션 시작')
+            self.state.setToolTip(str(folder))
+        except OSError as error:
+            QMessageBox.warning(self, '시뮬레이션 실행 오류', str(error))
 
     def copy_observation(self):
         row = self.row
