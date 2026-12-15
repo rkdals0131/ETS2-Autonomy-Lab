@@ -11,6 +11,13 @@ OUT = ROOT / "apps/sim/out/verification"
 
 
 def main(tool, *args):
+    if tool.startswith('REQ-'):
+        from catalog.catalog import test_commands
+        commands = list(test_commands(tool))
+        if not commands or args:
+            raise SystemExit(f'Expected one requirement ID with registered tests: {tool}')
+        codes = [main(*cmd) for cmd in commands]
+        return next((c for c in codes if c), 0)
     OUT.mkdir(parents=True, exist_ok=True)
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     report = OUT / f"{tool}_{tag}_{uuid4().hex[:8]}.xml"

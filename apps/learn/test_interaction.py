@@ -79,6 +79,8 @@ class InteractionTest(unittest.TestCase):
             self.assertTrue({"29", "30", "31"} <= selected)
 
     def test_v3_parallel_lane_progress(self):
+        """현재 차로와 옆 차로의 진행률 비교
+        [단위 시험](../../docs/requirements.md#req-ets-progress)"""
         from mppi.planner import warm_scenes
         from traj import v3_teacher as teacher
         from traj.v3 import physics

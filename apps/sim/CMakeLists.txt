@@ -124,6 +124,9 @@ foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySign
              CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
+set_property(TEST CityTrajKeepsTheTargetLane APPEND PROPERTY LABELS "차로 변경 중 목표 차로 유지" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityTrajAdoptsParallelLane APPEND PROPERTY LABELS "방향지시등 없이 옆 차로로 이동하는 궤적 추종" "통합 시험" REQ-ETS-TRAJECTORY)
+set_property(TEST CityTrajDeclinesRuleLaneChange APPEND PROPERTY LABELS "차로 변경 요청과 직진 궤적이 겹칠 때 직진 유지" "통합 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityEgoStopsAtRedLight APPEND PROPERTY LABELS "교차로에서 신호에 따라 정차하고 재출발" "통합 시험" REQ-ETS-STOP)
 set_tests_properties(CityLongDriveUpdates PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
 # S51 (43-1s): drive_speed's turn conflicts (C9, docs/43); disabled while the L3 tree has no prediction headers.

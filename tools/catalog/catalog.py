@@ -142,6 +142,44 @@ def registered_sources(build, test, entry):
             connect(entry,find(src.relative_to(ROOT).as_posix()),'빌드에 포함된 시험 소스',related=True)
 
 
+def linked_requirements(path, note):
+    import re
+    for level, href, anchor in re.findall(r'\[([^]]+)\]\(([^()#]+)#(req-[\w-]+)\)', note):
+        req = find(anchor.upper())
+        if req and req['group'] == '요구사항' and req['files']['요구사항 원문'] == (ROOT/path.parent/href).resolve():
+            yield req, level
+
+
+def python_cases(sources):
+    import ast
+    for module, source in sources.items():
+        path = source['files']['시험 소스']
+        code = watch(path).read_text(encoding='utf-8-sig')
+        if '#req-' not in code:
+            continue
+        for node in ast.parse(code).body:
+            methods = node.body if isinstance(node, ast.ClassDef) else [node]
+            classname = module+'.'+node.name if isinstance(node, ast.ClassDef) else module
+            for method in methods:
+                if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) or not method.name.startswith('test_'):
+                    continue
+                note = ast.get_docstring(method) or ''
+                links = list(linked_requirements(path, note))
+                if not links:
+                    continue
+                target = source['name']+'::'+(node.name+'::' if method != node else '')+method.name
+                tool = 'learn' if target.startswith('apps/learn/') else 'python'
+                name = classname+'.'+method.name
+                check = add('검사 구현',name,'pytest',f'pixi run verify {tool} {target}\n\n{ast.get_source_segment(code,method)}',
+                            files=source['files'])
+                check['title'] = note.splitlines()[0]
+                check['_history'] = results.get((classname, method.name), [])
+                check['_run'] = (tool, target)
+                connect(check, source, '시험 파일')
+                for req, level in links:
+                    connect(req, check, level)
+
+
 def discover():
     import shutil
     names = subprocess.check_output(['git','ls-files','-co','--exclude-standard','-z'],cwd=ROOT, **PROCESS).decode().split('\0')
@@ -157,6 +195,7 @@ def discover():
     # Pytest's rootdir is the checkout, so the class name includes the source module.
     sources = {Path(i['name']).with_suffix('').as_posix().replace('/', '.'): i
                for i in items if i['group'] == '테스트 소스 후보' and i['kind'] == 'Python'}
+    python_cases(sources)
     collections = {}
     for (classname, test), history in results.items():
         module = classname or test
@@ -169,6 +208,8 @@ def discover():
             for stamp, path, _, _ in history:
                 collections.setdefault(source['name'], {})[path] = (stamp, path, '수집 완료', '')
         name = f'{classname}.{test}'
+        if find(name):
+            continue
         entry = add('검사 구현',name,'pytest',files=source['files'])
         entry['_history'] = history
         connect(entry,source,'시험 파일')
@@ -189,6 +230,7 @@ def discover():
             entry = add('CTest 등록', folder+' / '+t['name'], 'CTest', cmd,
                         files={'빌드 설정': build.parent/'CMakeLists.txt'})
             entry['_history'] = results.get((t['name'], t['name']), [])
+            entry['_run'] = ('city' if folder == 'apps/sim/build' else 'portable', t['name'])
             for prop in t.get('properties', []):
                 if prop['name'] == 'LABELS':
                     levels = {'단위 시험','구성요소 시험','통합 시험','시스템 시험'}
@@ -434,11 +476,10 @@ def engineering():
                 connect(check,find(path.as_posix()),'시험 파일')
                 note_text = '\n'.join(comments)
                 title, description, impl, labels, docs = scope_notes(path, note_text, name)
-                for level, anchor in re.findall(r'\[([^]]+)\]\([^()]*#(req-[\w-]+)\)', note_text):
-                    req = find(anchor.upper())
-                    if req and req['group'] == '요구사항' and docs.get(anchor.upper()) == req['files']['요구사항 원문']:
-                        check['title'] = title
-                        connect(req, check, level)
+                check['_run'] = ('gtest', exe, name)
+                for req, level in linked_requirements(path, note_text):
+                    check['title'] = title
+                    connect(req, check, level)
                 if not modules and impl and 'title' not in check:
                     requirement = add('내부 판정',title,'통합 시험',description,*labels,files={'시험 원본':path, **docs})
                     requirement['modules'] = impl
@@ -460,6 +501,29 @@ def impact():
         for entry in items:
             if path in entry.get('modules',[]):
                 connect(entry,module,'관련 구현',related=True)
+
+
+def test_commands(key):
+    import re
+    global items, results, inputs
+    items, results, inputs = [], {}, set()
+    requirements()
+    req = find(key)
+    if not req:
+        raise ValueError(f'Unknown requirement: {key}')
+    discover()
+    engineering()
+    groups = {}
+    for _, name, related in req.get('links', []):
+        if not related and (cmd := find(name).get('_run')):
+            groups.setdefault(cmd[:-1], []).append(cmd[-1])
+    for prefix, cases in groups.items():
+        if prefix[0] in ('city','portable'):
+            yield (*prefix, '-R', '^('+'|'.join(map(re.escape,cases))+')$')
+        elif prefix[0] == 'gtest':
+            yield (*prefix, '--gtest_filter='+':'.join(cases))
+        else:
+            yield (*prefix, *cases)
 
 
 def collect():
