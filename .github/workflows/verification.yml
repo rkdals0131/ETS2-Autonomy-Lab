@@ -32,6 +32,12 @@ jobs:
           }
           Expand-Archive $archive -DestinationPath research/sdk
       - uses: ilammy/msvc-dev-cmd@a102174a2b586eec2ea151a69e6fd14404a8ce7c
+      - name: Build the shared memory reader without the game plugin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ot/dist | Out-Null
+          Set-Location ot/dist
+          cl /nologo /LD /MT /std:c++latest /EHsc /utf-8 /guard:cf /DWIN32_LEAN_AND_MEAN /DNOMINMAX ../native/ipc_reader.cpp /link /OUT:ot_ipc.dll /guard:cf /DYNAMICBASE /NXCOMPAT
       - uses: prefix-dev/setup-pixi@82d477f15f3a381dbcc8adc1206ce643fe110fb7
         with:
           locked: true
