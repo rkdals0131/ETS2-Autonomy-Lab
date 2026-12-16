@@ -1,0 +1,1773 @@
+{
+ "from": "1.62.3.3",
+ "to": "1.62.4.2",
+ "tool": "research/rebase_rvas.py",
+ "note": "Addresses in docs/ refer to the build they were found in; this table carries them.",
+ "results": [
+  {
+   "old": "0x148d70",
+   "new": "0x148d70",
+   "kind": "code",
+   "status": "ok",
+   "votes": "8/8",
+   "function": "148D70",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:52",
+    "pool_guard.cpp:54"
+   ]
+  },
+  {
+   "old": "0x16a3a0",
+   "new": "0x16a3a0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "10/35",
+   "function": "16A3A0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[25]",
+    "frame_arena.hpp:5",
+    "frame_arena.hpp:13",
+    "pool_guard.cpp:15"
+   ]
+  },
+  {
+   "old": "0x16a4c0",
+   "new": "0x16a4c0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "7/25",
+   "function": "16A4C0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[26]",
+    "frame_arena.hpp:7"
+   ]
+  },
+  {
+   "old": "0x16b5c0",
+   "new": "0x16b5c0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "neighbour/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "render_parallel.task_submit_stub_rva",
+    "parallel_passes.cpp:23"
+   ]
+  },
+  {
+   "old": "0x16b5f0",
+   "new": "0x16b5f0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "13/13",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "render_parallel.task_wait_stub_rva",
+    "parallel_passes.cpp:23"
+   ]
+  },
+  {
+   "old": "0x16b640",
+   "new": "0x16b640",
+   "kind": "code",
+   "status": "ok",
+   "votes": "11/22",
+   "function": "16B640",
+   "body": "same",
+   "used_by": [
+    "parallel_loop.hpp:81",
+    "parallel_passes_test.cpp:166"
+   ]
+  },
+  {
+   "old": "0x16b700",
+   "new": "0x16b700",
+   "kind": "code",
+   "status": "ok",
+   "votes": "6/19",
+   "function": "16B700",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:166"
+   ]
+  },
+  {
+   "old": "0x198020",
+   "new": "0x198020",
+   "kind": "code",
+   "status": "ok",
+   "votes": "19/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "parallel_loop.hpp:20"
+   ]
+  },
+  {
+   "old": "0x1e7950",
+   "new": "0x1e7b60",
+   "kind": "code",
+   "status": "ok",
+   "votes": "13/21",
+   "function": "1E7950",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[23]",
+    "frame_arena.hpp:3",
+    "pool_guard.cpp:20"
+   ]
+  },
+  {
+   "old": "0x1e7ab0",
+   "new": "0x1e7cc0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "19/26",
+   "function": "1E7AB0",
+   "body": "same",
+   "used_by": [
+    "frame_arena.hpp:7"
+   ]
+  },
+  {
+   "old": "0x22dfd0",
+   "new": "0x22e1e0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "69/90",
+   "function": "22DFD0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.pass_execute_rva",
+    "render_parallel.closure_rvas[0]",
+    "parallel_passes.cpp:18",
+    "parallel_passes.cpp:24",
+    "parallel_passes.cpp:415",
+    "parallel_passes.hpp:14",
+    "parallel_passes_test.cpp:66"
+   ]
+  },
+  {
+   "old": "0x22e7b0",
+   "new": "0x22e9c0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "375/510",
+   "function": "22E7B0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[1]",
+    "parallel_passes.hpp:15",
+    "parallel_passes_test.cpp:69",
+    "pass_stream.hpp:128",
+    "pass_stream.hpp:134"
+   ]
+  },
+  {
+   "old": "0x22eb4b",
+   "new": "0x22ed5b",
+   "kind": "code",
+   "status": "ok",
+   "votes": "375/510",
+   "function": "22E7B0",
+   "body": "same",
+   "used_by": [
+    "parallel_passes.cpp:28"
+   ]
+  },
+  {
+   "old": "0x22f23f",
+   "new": "0x22f44f",
+   "kind": "code",
+   "status": "ok",
+   "votes": "375/510",
+   "function": "22E7B0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.execute_join_rva",
+    "parallel_passes.cpp:18",
+    "parallel_passes.cpp:27",
+    "parallel_passes.cpp:431",
+    "parallel_passes.hpp:15"
+   ]
+  },
+  {
+   "old": "0x23d4d0",
+   "new": "0x23d6e0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "202/229",
+   "function": "23D4D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:353"
+   ]
+  },
+  {
+   "old": "0x243730",
+   "new": "0x243940",
+   "kind": "code",
+   "status": "ok",
+   "votes": "21/35",
+   "function": "243730",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:40",
+    "pool_guard.cpp:352"
+   ]
+  },
+  {
+   "old": "0x294e40",
+   "new": "0x295050",
+   "kind": "code",
+   "status": "ok",
+   "votes": "32/38",
+   "function": "294E40",
+   "body": "same",
+   "used_by": [
+    "render_parallel.storage_allocate_rva",
+    "render_parallel.closure_rvas[24]",
+    "parallel_passes.cpp:18",
+    "parallel_passes.cpp:31",
+    "parallel_passes.cpp:119",
+    "parallel_passes_test.cpp:32",
+    "pass_stream.hpp:14",
+    "pass_stream.hpp:147",
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:50",
+    "pool_guard.cpp:200",
+    "pool_guard.hpp:73"
+   ]
+  },
+  {
+   "old": "0x2b67c0",
+   "new": "0x2b69d0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "19/19",
+   "function": "2B67C0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[16]",
+    "pool_guard.cpp:28",
+    "pool_guard.cpp:378"
+   ]
+  },
+  {
+   "old": "0x2b8b00",
+   "new": "0x2b8d10",
+   "kind": "code",
+   "status": "ok",
+   "votes": "45/79",
+   "function": "2B8B00",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:70"
+   ]
+  },
+  {
+   "old": "0x2b9b70",
+   "new": "0x2b9d80",
+   "kind": "code",
+   "status": "ok",
+   "votes": "372/410",
+   "function": "2B9B70",
+   "body": "same",
+   "used_by": [
+    "render_parallel.device_slots_checked.0x108",
+    "render_parallel.closure_rvas[27]",
+    "parallel_passes.cpp:36"
+   ]
+  },
+  {
+   "old": "0x2b9c80",
+   "new": "0x2b9e90",
+   "kind": "code",
+   "status": "ok",
+   "votes": "372/410",
+   "function": "2B9B70",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:17"
+   ]
+  },
+  {
+   "old": "0x2ba7aa",
+   "new": "0x2ba9ba",
+   "kind": "code",
+   "status": "ok",
+   "votes": "372/410",
+   "function": "2B9B70",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:17"
+   ]
+  },
+  {
+   "old": "0x2bb2d3",
+   "new": "0x2bb4e3",
+   "kind": "code",
+   "status": "ok",
+   "votes": "428/507",
+   "function": "2BAA00",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:15"
+   ]
+  },
+  {
+   "old": "0x2be0d0",
+   "new": "0x2be2e0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "60/94",
+   "function": "2BE0D0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[20]",
+    "proxy_passes.cpp:67",
+    "proxy_passes.cpp:70"
+   ]
+  },
+  {
+   "old": "0x2be410",
+   "new": "0x2be620",
+   "kind": "code",
+   "status": "ok",
+   "votes": "35/53",
+   "function": "2BE410",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[28]"
+   ]
+  },
+  {
+   "old": "0x2bec80",
+   "new": "0x2bee90",
+   "kind": "code",
+   "status": "ok",
+   "votes": "333/362",
+   "function": "2BEC80",
+   "body": "same",
+   "used_by": [
+    "render_parallel.device_slots_checked.0x278",
+    "render_parallel.closure_rvas[13]",
+    "parallel_passes.cpp:36"
+   ]
+  },
+  {
+   "old": "0x2c0bc0",
+   "new": "0x2c0dd0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "74/96",
+   "function": "2C0BC0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:377"
+   ]
+  },
+  {
+   "old": "0x2c1620",
+   "new": "0x2c1830",
+   "kind": "code",
+   "status": "ok",
+   "votes": "19/28",
+   "function": "2C1620",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[14]",
+    "pool_guard.cpp:26",
+    "pool_guard.cpp:376"
+   ]
+  },
+  {
+   "old": "0x2c6c00",
+   "new": "0x2c6e10",
+   "kind": "code",
+   "status": "ok",
+   "votes": "40/75",
+   "function": "2C6C00",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[15]",
+    "pool_guard.cpp:27",
+    "pool_guard.cpp:385"
+   ]
+  },
+  {
+   "old": "0x2c8030",
+   "new": "0x2c8240",
+   "kind": "code",
+   "status": "ok",
+   "votes": "10/14",
+   "function": "2C8030",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:70"
+   ]
+  },
+  {
+   "old": "0x2c808a",
+   "new": "0x2c829a",
+   "kind": "code",
+   "status": "ok",
+   "votes": "10/14",
+   "function": "2C8030",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:16"
+   ]
+  },
+  {
+   "old": "0x2e4410",
+   "new": "0x2e4620",
+   "kind": "code",
+   "status": "ok",
+   "votes": "9/17",
+   "function": "2E4410",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:353"
+   ]
+  },
+  {
+   "old": "0x2e6940",
+   "new": "0x2e6b50",
+   "kind": "code",
+   "status": "ok",
+   "votes": "176/285",
+   "function": "2E6940",
+   "body": "same",
+   "used_by": [
+    "frame_arena.hpp:24"
+   ]
+  },
+  {
+   "old": "0x2e7380",
+   "new": "0x2e7590",
+   "kind": "code",
+   "status": "ok",
+   "votes": "192/239",
+   "function": "2E7380",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:38",
+    "pool_guard.cpp:327",
+    "pool_guard.cpp:350"
+   ]
+  },
+  {
+   "old": "0x2ed6d0",
+   "new": "0x2ed8e0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[8]",
+    "pool_guard.cpp:21",
+    "pool_guard.cpp:46",
+    "pool_guard.cpp:56",
+    "pool_guard.cpp:62",
+    "pool_guard.cpp:136",
+    "pool_guard.cpp:560",
+    "pool_guard.hpp:11",
+    "pool_guard.hpp:15",
+    "pool_guard.hpp:22",
+    "uniform_slice.hpp:2",
+    "uniform_slice.hpp:6",
+    "uniform_slice.hpp:12"
+   ]
+  },
+  {
+   "old": "0x2ed8fa",
+   "new": "0x2edb0a",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:57",
+    "pool_guard.cpp:403"
+   ]
+  },
+  {
+   "old": "0x2ed907",
+   "new": "0x2edb17",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:58",
+    "pool_guard.cpp:568",
+    "slice_hook_test.cpp:22"
+   ]
+  },
+  {
+   "old": "0x2ed90e",
+   "new": "0x2edb1e",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:63",
+    "slice_hook_test.cpp:4",
+    "uniform_slice.hpp:36"
+   ]
+  },
+  {
+   "old": "0x2ed913",
+   "new": "0x2edb23",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:320"
+   ]
+  },
+  {
+   "old": "0x2ed92c",
+   "new": "0x2edb3c",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:320"
+   ]
+  },
+  {
+   "old": "0x2ed933",
+   "new": "0x2edb43",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:321"
+   ]
+  },
+  {
+   "old": "0x2ed93b",
+   "new": "0x2edb4b",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:59",
+    "pool_guard.cpp:462"
+   ]
+  },
+  {
+   "old": "0x2ed946",
+   "new": "0x2edb56",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:60"
+   ]
+  },
+  {
+   "old": "0x2ed94d",
+   "new": "0x2edb5d",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:63"
+   ]
+  },
+  {
+   "old": "0x2ed951",
+   "new": "0x2edb61",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "parallel_passes.cpp:258",
+    "parallel_passes_test.cpp:322"
+   ]
+  },
+  {
+   "old": "0x2ed955",
+   "new": "0x2edb65",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:60"
+   ]
+  },
+  {
+   "old": "0x2ed95c",
+   "new": "0x2edb6c",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:63"
+   ]
+  },
+  {
+   "old": "0x2ed95e",
+   "new": "0x2edb6e",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:323"
+   ]
+  },
+  {
+   "old": "0x2ed96c",
+   "new": "0x2edb7c",
+   "kind": "code",
+   "status": "ok",
+   "votes": "331/393",
+   "function": "2ED6D0",
+   "body": "same",
+   "used_by": [
+    "parallel_passes_test.cpp:323"
+   ]
+  },
+  {
+   "old": "0x2ee6b0",
+   "new": "0x2ee8c0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "102/151",
+   "function": "2EE6B0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[7]",
+    "pool_guard.cpp:47",
+    "pool_guard.cpp:52",
+    "pool_guard.cpp:162",
+    "pool_guard.cpp:234",
+    "pool_guard.hpp:22",
+    "pool_guard.hpp:49"
+   ]
+  },
+  {
+   "old": "0x2ee739",
+   "new": "0x2ee949",
+   "kind": "code",
+   "status": "ok",
+   "votes": "102/151",
+   "function": "2EE6B0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:52",
+    "pool_guard.cpp:54"
+   ]
+  },
+  {
+   "old": "0x2ee74e",
+   "new": "0x2ee95e",
+   "kind": "code",
+   "status": "ok",
+   "votes": "102/151",
+   "function": "2EE6B0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:53",
+    "pool_guard.cpp:54"
+   ]
+  },
+  {
+   "old": "0x2ee903",
+   "new": "0x2eeb13",
+   "kind": "code",
+   "status": "ok",
+   "votes": "102/151",
+   "function": "2EE6B0",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:18"
+   ]
+  },
+  {
+   "old": "0x2eec50",
+   "new": "0x2eee60",
+   "kind": "code",
+   "status": "ok",
+   "votes": "137/142",
+   "function": "2EEC50",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:44",
+    "pool_guard.cpp:53",
+    "pool_guard.cpp:54",
+    "pool_guard.cpp:164"
+   ]
+  },
+  {
+   "old": "0x2ef1d0",
+   "new": "0x2ef3e0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "35/36",
+   "function": "2EF1D0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[9]",
+    "parallel_passes_test.cpp:321",
+    "pool_guard.cpp:22",
+    "pool_guard.cpp:410",
+    "pool_guard.hpp:11",
+    "uniform_slice.hpp:4"
+   ]
+  },
+  {
+   "old": "0x2f05a0",
+   "new": "0x2f07b0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "63/105",
+   "function": "2F05A0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[21]",
+    "pool_guard.cpp:24"
+   ]
+  },
+  {
+   "old": "0x2f0950",
+   "new": "0x2f0b60",
+   "kind": "code",
+   "status": "ok",
+   "votes": "17/19",
+   "function": "2F0950",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[22]",
+    "pool_guard.cpp:25"
+   ]
+  },
+  {
+   "old": "0x2f14f0",
+   "new": "0x2f1700",
+   "kind": "code",
+   "status": "ok",
+   "votes": "18/18",
+   "function": "2F14F0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.device_slots_checked.0x120",
+    "render_parallel.closure_rvas[17]",
+    "parallel_passes.cpp:36",
+    "pool_guard.cpp:23"
+   ]
+  },
+  {
+   "old": "0x2f1870",
+   "new": "0x2f1a80",
+   "kind": "code",
+   "status": "ok",
+   "votes": "53/62",
+   "function": "2F1870",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[18]"
+   ]
+  },
+  {
+   "old": "0x2fc680",
+   "new": "0x2fc890",
+   "kind": "code",
+   "status": "ok",
+   "votes": "20/23",
+   "function": "2FC680",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[19]"
+   ]
+  },
+  {
+   "old": "0x32a630",
+   "new": "0x32a840",
+   "kind": "code",
+   "status": "ok",
+   "votes": "5/8",
+   "function": "32A630",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.model_component_set_placement_rva"
+   ]
+  },
+  {
+   "old": "0x337740",
+   "new": "0x337950",
+   "kind": "code",
+   "status": "ok",
+   "votes": "24/33",
+   "function": "337740",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:42",
+    "pool_guard.cpp:350"
+   ]
+  },
+  {
+   "old": "0x33c150",
+   "new": "0x33c360",
+   "kind": "code",
+   "status": "ok",
+   "votes": "51/116",
+   "function": "33C150",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:70"
+   ]
+  },
+  {
+   "old": "0x341950",
+   "new": "0x341b60",
+   "kind": "code",
+   "status": "ok",
+   "votes": "25/48",
+   "function": "341950",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:71"
+   ]
+  },
+  {
+   "old": "0x3f51b0",
+   "new": "0x3f53c0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "224/234",
+   "function": "3F51B0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[12]",
+    "proxy_passes.cpp:67",
+    "proxy_passes.cpp:71",
+    "proxy_passes.cpp:156"
+   ]
+  },
+  {
+   "old": "0x3f5910",
+   "new": "0x3f5b20",
+   "kind": "code",
+   "status": "ok",
+   "votes": "21/21",
+   "function": "3F5910",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[11]"
+   ]
+  },
+  {
+   "old": "0x3fde45",
+   "new": "0x3fe055",
+   "kind": "code",
+   "status": "ok",
+   "votes": "28/86",
+   "function": "3FDCC0",
+   "body": "same",
+   "used_by": [
+    "job_target.hpp:233"
+   ]
+  },
+  {
+   "old": "0x40f4d4",
+   "new": "0x40f6e4",
+   "kind": "code",
+   "status": "ok",
+   "votes": "202/399",
+   "function": "40EEF0",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:71"
+   ]
+  },
+  {
+   "old": "0x40f517",
+   "new": "0x40f727",
+   "kind": "code",
+   "status": "ok",
+   "votes": "202/399",
+   "function": "40EEF0",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:71"
+   ]
+  },
+  {
+   "old": "0x40f645",
+   "new": "0x40f855",
+   "kind": "code",
+   "status": "ok",
+   "votes": "202/399",
+   "function": "40EEF0",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:71"
+   ]
+  },
+  {
+   "old": "0x42a6f0",
+   "new": "0x42a900",
+   "kind": "code",
+   "status": "ok",
+   "votes": "2/34",
+   "function": "42A6F0",
+   "body": "same",
+   "used_by": [
+    "proxy_passes.cpp:71"
+   ]
+  },
+  {
+   "old": "0x4a2e2c",
+   "new": "0x4a303c",
+   "kind": "code",
+   "status": "weak",
+   "votes": "42/90",
+   "function": "4A2E10",
+   "body": "3 differing instruction lines",
+   "accepted": "game.time string cross-check agrees, instruction unchanged",
+   "used_by": [
+    "job_target.hpp:234"
+   ]
+  },
+  {
+   "old": "0x4dfd3b",
+   "new": "0x4dff4b",
+   "kind": "code",
+   "status": "ok",
+   "votes": "195/290",
+   "function": "4DFC00",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x4dfe5f",
+   "new": "0x4e006f",
+   "kind": "code",
+   "status": "ok",
+   "votes": "195/290",
+   "function": "4DFC00",
+   "body": "same",
+   "used_by": [
+    "camera_rig.cpp:360"
+   ]
+  },
+  {
+   "old": "0x4dfe8a",
+   "new": "0x4e009a",
+   "kind": "code",
+   "status": "ok",
+   "votes": "195/290",
+   "function": "4DFC00",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x4e0459",
+   "new": "0x4e0669",
+   "kind": "code",
+   "status": "ok",
+   "votes": "195/290",
+   "function": "4DFC00",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x54477e",
+   "new": "0x54498e",
+   "kind": "code",
+   "status": "ok",
+   "votes": "95/161",
+   "function": "544590",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:19"
+   ]
+  },
+  {
+   "old": "0x544804",
+   "new": "0x544a14",
+   "kind": "code",
+   "status": "ok",
+   "votes": "95/161",
+   "function": "544590",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:20"
+   ]
+  },
+  {
+   "old": "0x544841",
+   "new": "0x544a51",
+   "kind": "code",
+   "status": "ok",
+   "votes": "95/161",
+   "function": "544590",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:19"
+   ]
+  },
+  {
+   "old": "0x544a13",
+   "new": "0x544c23",
+   "kind": "code",
+   "status": "ok",
+   "votes": "95/161",
+   "function": "544590",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:19"
+   ]
+  },
+  {
+   "old": "0x5a7340",
+   "new": "0x5a7550",
+   "kind": "code",
+   "status": "ok",
+   "votes": "5/12",
+   "function": "5A7340",
+   "body": "same",
+   "used_by": [
+    "job_target.hpp:370"
+   ]
+  },
+  {
+   "old": "0x5f7850",
+   "new": "0x5f7b90",
+   "kind": "code",
+   "status": "ok",
+   "votes": "40/70",
+   "function": "5F7850",
+   "body": "same",
+   "used_by": [
+    "job_target.hpp:565"
+   ]
+  },
+  {
+   "old": "0x63bc69",
+   "new": "0x63bfa9",
+   "kind": "code",
+   "status": "ok",
+   "votes": "158/287",
+   "function": "63BAA0",
+   "body": "same",
+   "used_by": [
+    "camera_rig.cpp:374"
+   ]
+  },
+  {
+   "old": "0x63bcf7",
+   "new": "0x63c037",
+   "kind": "code",
+   "status": "ok",
+   "votes": "158/287",
+   "function": "63BAA0",
+   "body": "same",
+   "used_by": [
+    "camera_rig.cpp:374"
+   ]
+  },
+  {
+   "old": "0x787130",
+   "new": "0x787470",
+   "kind": "code",
+   "status": "ok",
+   "votes": "75/122",
+   "function": "787130",
+   "body": "same",
+   "used_by": [
+    "job_target.hpp:54"
+   ]
+  },
+  {
+   "old": "0x86fb70",
+   "new": "0x870320",
+   "kind": "code",
+   "status": "ok",
+   "votes": "28/42",
+   "function": "86FB70",
+   "body": "same",
+   "used_by": [
+    "camera_rig.cpp:331",
+    "camera_rig.cpp:335"
+   ]
+  },
+  {
+   "old": "0x967a90",
+   "new": "0x968230",
+   "kind": "code",
+   "status": "ok",
+   "votes": "596/1272",
+   "function": "967A90",
+   "body": "same",
+   "used_by": [
+    "job_target.hpp:587"
+   ]
+  },
+  {
+   "old": "0x9af0de",
+   "new": "0x9af87e",
+   "kind": "code",
+   "status": "ok",
+   "votes": "17/36",
+   "function": "9AF0D0",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:26"
+   ]
+  },
+  {
+   "old": "0xbc36c0",
+   "new": "0xbc3e70",
+   "kind": "code",
+   "status": "ok",
+   "votes": "18/27",
+   "function": "BC36C0",
+   "body": "same",
+   "used_by": [
+    "parallel_loop.hpp:17",
+    "parallel_passes.cpp:20",
+    "parallel_passes_test.cpp:217"
+   ]
+  },
+  {
+   "old": "0x12875e0",
+   "new": "0x1288e20",
+   "kind": "code",
+   "status": "ok",
+   "votes": "19/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.actor_set_bounds_rva"
+   ]
+  },
+  {
+   "old": "0x12922e0",
+   "new": "0x1293b20",
+   "kind": "code",
+   "status": "ok",
+   "votes": "8/14",
+   "function": "12922E0",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.ai_publish_bounds_rva"
+   ]
+  },
+  {
+   "old": "0x12bfbd0",
+   "new": "0x12c1410",
+   "kind": "code",
+   "status": "ok",
+   "votes": "15/26",
+   "function": "12BFBD0",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.model_set_placement_rva"
+   ]
+  },
+  {
+   "old": "0x12bfcb0",
+   "new": "0x12c14f0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "17/28",
+   "function": "12BFCB0",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.model_get_placement_rva"
+   ]
+  },
+  {
+   "old": "0x12c5970",
+   "new": "0x12c71b0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "11/16",
+   "function": "12C5970",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.parked_publish_bounds_rva"
+   ]
+  },
+  {
+   "old": "0x12ed230",
+   "new": "0x12eea70",
+   "kind": "code",
+   "status": "ok",
+   "votes": "48/104",
+   "function": "12ED230",
+   "body": "same",
+   "used_by": [
+    "render_vehicle.model_bounds_in_actor_basis_rva"
+   ]
+  },
+  {
+   "old": "0x12fc960",
+   "new": "0x12fe1a0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "8/12",
+   "function": "12FC960",
+   "body": "same",
+   "used_by": [
+    "world_read.hpp:753"
+   ]
+  },
+  {
+   "old": "0x1498990",
+   "new": "0x149a1d0",
+   "kind": "code",
+   "status": "weak",
+   "votes": "6/84",
+   "function": "1498920",
+   "body": "1 differing instruction lines",
+   "accepted": "def.apply.light. cross-check agrees, only table address changed",
+   "used_by": [
+    "pool_guard.cpp:35"
+   ]
+  },
+  {
+   "old": "0x14a7550",
+   "new": "0x14a8d90",
+   "kind": "code",
+   "status": "ok",
+   "votes": "198/483",
+   "function": "14A6F70",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:31"
+   ]
+  },
+  {
+   "old": "0x14a9340",
+   "new": "0x14aab80",
+   "kind": "code",
+   "status": "ok",
+   "votes": "81/106",
+   "function": "14A9340",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[2]",
+    "pass_commands.cpp:178",
+    "proxy_passes.cpp:67",
+    "proxy_passes.cpp:71"
+   ]
+  },
+  {
+   "old": "0x14ab5e0",
+   "new": "0x14ace20",
+   "kind": "code",
+   "status": "ok",
+   "votes": "6/18",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "pass_commands.cpp:177"
+   ]
+  },
+  {
+   "old": "0x14ae100",
+   "new": "0x14af940",
+   "kind": "code",
+   "status": "ok",
+   "votes": "44/178",
+   "function": "14ADFE0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:41"
+   ]
+  },
+  {
+   "old": "0x153e870",
+   "new": "0x15400b0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "39/52",
+   "function": "153E870",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[10]",
+    "pool_guard.hpp:17"
+   ]
+  },
+  {
+   "old": "0x154f4e0",
+   "new": "0x1550d20",
+   "kind": "code",
+   "status": "ok",
+   "votes": "19/19",
+   "function": "none (48 bytes from the RVA)",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:31"
+   ]
+  },
+  {
+   "old": "0x1551700",
+   "new": "0x1552f40",
+   "kind": "code",
+   "status": "ok",
+   "votes": "5/17",
+   "function": "1551700",
+   "body": "same",
+   "used_by": [
+    "core.cpp:1032",
+    "parallel_passes.hpp:19"
+   ]
+  },
+  {
+   "old": "0x163cbb0",
+   "new": "0x163e3f0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "5/5",
+   "function": "163CB00",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:41"
+   ]
+  },
+  {
+   "old": "0x163f9e0",
+   "new": "0x1641220",
+   "kind": "code",
+   "status": "ok",
+   "votes": "132/167",
+   "function": "163F9E0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[3]",
+    "pool_guard.cpp:34",
+    "pool_guard.cpp:324",
+    "pool_guard.hpp:22"
+   ]
+  },
+  {
+   "old": "0x163fdb0",
+   "new": "0x16415f0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "132/167",
+   "function": "163F9E0",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:31"
+   ]
+  },
+  {
+   "old": "0x163ff70",
+   "new": "0x16417b0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "29/32",
+   "function": "163FF70",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[4]"
+   ]
+  },
+  {
+   "old": "0x1640080",
+   "new": "0x16418c0",
+   "kind": "code",
+   "status": "ok",
+   "votes": "131/150",
+   "function": "1640080",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[5]"
+   ]
+  },
+  {
+   "old": "0x16405f0",
+   "new": "0x1641e30",
+   "kind": "code",
+   "status": "ok",
+   "votes": "24/37",
+   "function": "16405F0",
+   "body": "same",
+   "used_by": [
+    "render_parallel.closure_rvas[6]"
+   ]
+  },
+  {
+   "old": "0x16432e0",
+   "new": "0x1644b20",
+   "kind": "code",
+   "status": "ok",
+   "votes": "7/14",
+   "function": "16432E0",
+   "body": "same",
+   "used_by": [
+    "render_probe.cpp:25"
+   ]
+  },
+  {
+   "old": "0x16a0800",
+   "new": "0x16a2040",
+   "kind": "code",
+   "status": "ok",
+   "votes": "16/50",
+   "function": "16A0800",
+   "body": "same",
+   "used_by": [
+    "pool_guard.cpp:35"
+   ]
+  },
+  {
+   "old": "0x1d4c4fd",
+   "new": "0x1d4dd8d",
+   "kind": "code",
+   "status": "ok",
+   "votes": "120/196",
+   "function": "1D4C4F0",
+   "body": "same",
+   "used_by": [
+    "core.cpp:530"
+   ]
+  },
+  {
+   "old": "0x223c888",
+   "new": "0x223e998",
+   "kind": "data",
+   "status": "ok",
+   "votes": "8/8",
+   "vtable": "2/2 slots correspond, first 2 in a row",
+   "used_by": [
+    "render_parallel.parallel_loop_vtable_rva",
+    "parallel_passes.cpp:22"
+   ]
+  },
+  {
+   "old": "0x224d6f0",
+   "new": "0x224f880",
+   "kind": "data",
+   "status": "ok",
+   "votes": "6/6",
+   "vtable": "128/128 slots correspond, first 128 in a row",
+   "used_by": [
+    "render_pass_camera.wrapper_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x224dbc8",
+   "new": "0x224fd58",
+   "kind": "data",
+   "status": "ok",
+   "votes": "12/12",
+   "vtable": "53/53 slots correspond, first 53 in a row",
+   "used_by": [
+    "render_parallel.storage_vtable_rva",
+    "parallel_passes.cpp:19"
+   ]
+  },
+  {
+   "old": "0x2262bf8",
+   "new": "0x2264d78",
+   "kind": "data",
+   "status": "ok",
+   "votes": "2/2",
+   "vtable": "103/103 slots correspond, first 103 in a row",
+   "used_by": [
+    "render_parallel.device_vtable_rva",
+    "parallel_passes.cpp:19"
+   ]
+  },
+  {
+   "old": "0x22736c8",
+   "new": "0x2275740",
+   "kind": "data",
+   "status": "ok",
+   "votes": "2/2",
+   "vtable": "26/54 slots correspond, first 14 in a row",
+   "used_by": [
+    "render_vehicle.model_component_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x2273810",
+   "new": "0x2275960",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "vtable": "13/13 slots correspond, first 13 in a row",
+   "used_by": [
+    "render_pass_camera.camera_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x2317be0",
+   "new": "0x2319f80",
+   "kind": "data",
+   "status": "ok",
+   "votes": "2/2",
+   "vtable": "88/88 slots correspond, first 88 in a row",
+   "used_by": [
+    "job_target.runtime.game_mode_vtable_rva",
+    "job_target.hpp:568",
+    "job_target_test.cpp:156",
+    "job_target_test.cpp:362"
+   ]
+  },
+  {
+   "old": "0x2416be8",
+   "new": "0x2419158",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "vtable": "37/37 slots correspond, first 37 in a row",
+   "used_by": [
+    "render_vehicle.model_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x24180c0",
+   "new": "0x241a650",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "vtable": "9/13 slots correspond, first 9 in a row",
+   "used_by": [
+    "traffic_junction_slots.entry_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x244af08",
+   "new": "0x244d4f8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "vtable": "9/73 slots correspond, first 9 in a row",
+   "used_by": [
+    "render_pass_camera.inner_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x244bf88",
+   "new": "0x244e500",
+   "kind": "data",
+   "status": "ok",
+   "votes": "2/2",
+   "vtable": "35/39 slots correspond, first 13 in a row",
+   "used_by": [
+    "render_pass_camera.deferred_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x255c400",
+   "new": "0x255e940",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "vtable": "91/91 slots correspond, first 91 in a row",
+   "used_by": [
+    "vehicle_physics.backend_vtable_rva"
+   ]
+  },
+  {
+   "old": "0x279a2c8",
+   "new": "0x279c2c8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "3/3",
+   "used_by": [
+    "render_pass_camera.batch_pool_rva"
+   ]
+  },
+  {
+   "old": "0x2dcbe10",
+   "new": "0x2dcde38",
+   "kind": "data",
+   "status": "ok",
+   "votes": "2/2",
+   "accepted": "green RGBA (0,1,0,1) matches at both code references; string-relative prediction starts 8 bytes earlier",
+   "used_by": [
+    "job_target.hpp:466"
+   ]
+  },
+  {
+   "old": "0x2dcbe20",
+   "new": "0x2dcde48",
+   "kind": "data",
+   "status": "ok",
+   "votes": "4/4",
+   "accepted": "white RGBA (1,1,1,1) matches at all four references; string-relative prediction starts 8 bytes earlier",
+   "used_by": [
+    "job_target.hpp:466"
+   ]
+  },
+  {
+   "old": "0x30aa900",
+   "new": "0x30acaa0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "54/54",
+   "used_by": [
+    "job_target.economy_global_rva_hint",
+    "job_target_test.cpp:457"
+   ]
+  },
+  {
+   "old": "0x30b04a0",
+   "new": "0x30b2640",
+   "kind": "data",
+   "status": "ok",
+   "votes": "17/17",
+   "used_by": [
+    "render_parallel.worker_count_rva",
+    "parallel_passes.cpp:22"
+   ]
+  },
+  {
+   "old": "0x30b29c8",
+   "new": "0x30b4b68",
+   "kind": "data",
+   "status": "ok",
+   "votes": "3/3",
+   "used_by": [
+    "pool_guard.cpp:15"
+   ]
+  },
+  {
+   "old": "0x30b4df0",
+   "new": "0x30b6f90",
+   "kind": "data",
+   "status": "ok",
+   "votes": "60/60",
+   "used_by": [
+    "render_graph.manager_rva",
+    "pass_commands.cpp:417"
+   ]
+  },
+  {
+   "old": "0x363f9b0",
+   "new": "0x363f9b0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "51/51",
+   "used_by": [
+    "render_probe.cpp:453",
+    "render_probe.cpp:478",
+    "render_probe.cpp:729"
+   ]
+  },
+  {
+   "old": "0x363f9d8",
+   "new": "0x363f9d8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "57/57",
+   "used_by": [
+    "proxy_passes.cpp:68"
+   ]
+  },
+  {
+   "old": "0x363faf8",
+   "new": "0x363faf8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "used_by": [
+    "pool_guard.cpp:386",
+    "pool_guard.cpp:392"
+   ]
+  },
+  {
+   "old": "0x363fb00",
+   "new": "0x363fb00",
+   "kind": "data",
+   "status": "ok",
+   "votes": "1/1",
+   "used_by": [
+    "pool_guard.cpp:391"
+   ]
+  },
+  {
+   "old": "0x36e7cf8",
+   "new": "0x36e9ea0",
+   "kind": "data",
+   "status": "ok",
+   "votes": "60/60",
+   "used_by": [
+    "render_graph.renderer_pointer_rva",
+    "render_parallel.device_pointer_rva",
+    "parallel_passes.cpp:19"
+   ]
+  },
+  {
+   "old": "0x3713158",
+   "new": "0x3715308",
+   "kind": "data",
+   "status": "ok",
+   "votes": "60/60",
+   "used_by": [
+    "render_parallel.task_table_rva",
+    "parallel_passes.cpp:22"
+   ]
+  },
+  {
+   "old": "0x3714fb0",
+   "new": "0x3717168",
+   "kind": "data",
+   "status": "ok",
+   "votes": "60/60",
+   "used_by": [
+    "controller_pointer_rva",
+    "camera_rig.cpp:30",
+    "camera_rig.cpp:248",
+    "camera_rig.cpp:387"
+   ]
+  },
+  {
+   "old": "0x3715000",
+   "new": "0x37171b8",
+   "kind": "data",
+   "status": "ok",
+   "votes": "54/54",
+   "used_by": [
+    "render_vehicle.traffic_pointer_rva"
+   ]
+  }
+ ]
+}

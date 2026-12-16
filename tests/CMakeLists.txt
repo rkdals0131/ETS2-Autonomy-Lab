@@ -89,7 +89,7 @@ if(MSVC)
   add_test(NAME ot_parallel_passes COMMAND ot_parallel_test)
   set_property(TEST ot_parallel_passes APPEND PROPERTY LABELS "병렬 처리 후 데이터 순서 유지")
 
-  # The first uniform ring slice hook relocates test/je (1.62.3.3 0x2ED90E), with the vendored SafetyHook.
+  # The first uniform ring slice hook relocates test/je (1.62.4.2 0x2EDB1E), with the vendored SafetyHook.
   enable_language(C)
   add_library(ot_test_safetyhook STATIC "${ROOT}/ot/vendor/safetyhook/safetyhook.cpp" "${ROOT}/ot/vendor/safetyhook/Zydis.c")
   target_include_directories(ot_test_safetyhook PUBLIC "${ROOT}/ot/vendor/safetyhook")
@@ -115,14 +115,14 @@ if(MSVC)
   add_executable(ot_world_read_test world_read_test.cpp)
   target_include_directories(ot_world_read_test PRIVATE "${OT}")
   target_link_libraries(ot_world_read_test PRIVATE nlohmann_json::nlohmann_json)
-  add_test(NAME ot_world_read COMMAND ot_world_read_test "${ROOT}/ot/schema/1.62.3.3/fields.json")
+  add_test(NAME ot_world_read COMMAND ot_world_read_test "${ROOT}/ot/schema/1.62.4.2/fields.json")
   set_property(TEST ot_world_read APPEND PROPERTY LABELS "교통 차량과 트레일러 및 신호 상태를 합성 자료에서 복원")
 
   # Job target reader (core 0.70.0) on the fixture's memory images, against job_probe.py's readings.
   add_executable(ot_job_target_test "${OT}/job_target_test.cpp")
   target_include_directories(ot_job_target_test PRIVATE "${OT}")
   target_link_libraries(ot_job_target_test PRIVATE nlohmann_json::nlohmann_json)
-  add_test(NAME ot_job_target COMMAND ot_job_target_test "${ROOT}/ot/schema/1.62.3.3/fields.json" "${ROOT}/ot/test/job_target_fixture.json")
+  add_test(NAME ot_job_target COMMAND ot_job_target_test "${ROOT}/ot/schema/1.62.4.2/fields.json" "${ROOT}/ot/test/job_target_fixture.json")
   set_property(TEST ot_job_target APPEND PROPERTY LABELS "배송 목표 위치 추출")
 
   # SDK gameplay events (P2-7): the core's copy of each event of the SDK header, the state's

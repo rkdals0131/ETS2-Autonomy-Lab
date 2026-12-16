@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ot_core VERSION 0.73.0 LANGUAGES C CXX)
+project(ot_core VERSION 0.74.0 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "ot_core requires MSVC x64 on Windows")
 endif()
@@ -38,7 +38,7 @@ endif()
 # Pin this build to the inspected executable, not to an editable runtime setting.
 # schema/<version>/ holds one analyzed game build; a game update gets a new directory
 # from research/rebase_rvas.py (which also carries the RVA literals in native/).
-set(OT_GAME_VERSION "1.62.3.3" CACHE STRING "Analyzed game build in schema/")
+set(OT_GAME_VERSION "1.62.4.2" CACHE STRING "Analyzed game build in schema/")
 set(OT_SCHEMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/schema/${OT_GAME_VERSION}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${OT_SCHEMA_DIR}/game.json"
@@ -174,7 +174,7 @@ target_compile_definitions(ot_proxy_gate_test PRIVATE WIN32_LEAN_AND_MEAN NOMINM
 target_compile_options(ot_proxy_gate_test PRIVATE /W4 /EHsc /utf-8 /permissive-)
 # Job target reader (0.70.0) on the fixture's memory images, against job_probe.py's readings of the
 # same bytes, and the economy global's code sites in the pinned executable:
-#   ot_job_target_test schema/1.62.3.3/fields.json test/job_target_fixture.json <ETS2_EXE>
+#   ot_job_target_test schema/1.62.4.2/fields.json test/job_target_fixture.json <ETS2_EXE>
 add_executable(ot_job_target_test EXCLUDE_FROM_ALL native/job_target_test.cpp)
 target_include_directories(ot_job_target_test PRIVATE vendor)
 target_compile_definitions(ot_job_target_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

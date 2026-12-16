@@ -64,11 +64,11 @@ constexpr std::array<Slot,7> slots={{
     {9,0x16500,true,"CreateRenderTargetView"},{10,0x16830,true,"CreateDepthStencilView"},
     {12,0x16B40,false,"CreateVertexShader"},{15,0x16F80,false,"CreatePixelShader"}}};
 // Game functions the proxy patches that the install checks follow (1.62.3.3).
-constexpr uintptr_t game_leaf=0x3F51B0,game_upload=0x2BE0D0,game_scene=0x14A9340;
+constexpr uintptr_t game_leaf=0x3F53C0,game_upload=0x2BE2E0,game_scene=0x14AAB80;
 constexpr uintptr_t d3d_device_offset=0x363F9D8; // dx11_device_t -> ID3D11Device
 // The proxy's game .text patches (2026-10-22 gate.foreign, docs/28 §11).
-constexpr std::array<std::pair<uintptr_t,size_t>,11> game_patches={{{0x2B8B00,5},{0x2BE0D0,5},{0x2C8030,5},{0x33C150,5},
-    {0x341950,5},{0x3F51B0,5},{0x40F4D4,4},{0x40F517,4},{0x40F645,4},{0x42A6F0,5},{0x14A9340,14}}};
+constexpr std::array<std::pair<uintptr_t,size_t>,11> game_patches={{{0x2B8D10,5},{0x2BE2E0,5},{0x2C8240,5},{0x33C360,5},
+    {0x341B60,5},{0x3F53C0,5},{0x40F6E4,4},{0x40F727,4},{0x40F855,4},{0x42A900,5},{0x14AAB80,14}}};
 constexpr size_t log_capacity=1024; // ParallelPasses::queue_
 
 using Leaf=uintptr_t(*)(uintptr_t,uintptr_t);
@@ -153,7 +153,7 @@ void observe(rr::PassLog& log,uintptr_t argument,uintptr_t key) noexcept {
     transform(p,view,extra);
     if(0.0f<std::fabs(p[11]) && object) {rr::Camera camera;fill(camera,key,object,p);log.add_push(camera);}
 }
-// dxgi+0x1A4B0 (game 0x3F51B0 through MinHook): executors log with their own
+// dxgi+0x1A4B0 (game 0x3F53C0 through MinHook): executors log with their own
 // scene key and jump to the game function as the handler does; the main
 // thread of a serial frame logs with the proxy's key and runs the handler.
 uintptr_t leaf(uintptr_t target,uintptr_t argument) {

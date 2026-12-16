@@ -4,7 +4,9 @@
 
 상주 `ot_loader.dll`이 SDK와 입력 장치의 수명을 관리한다. `ot_core.dll`이 상태·GT와 렌더 데이터를 생산하고 `ot_ipc.dll`은 호스트에서 쓴다. 이 구성은 싱글플레이 연구용이다. 멀티플레이에서는 제거한다.
 
-core 0.73.0에서는 카메라 이력을 바꾸던 `proxy_coexistence on`을 제거했다. [진단](../research/snowymoon/sensor_coexistence.md)에는 읽기 전용 `trace`·`dump`와 `status`·`off`를 쓴다. 기존 GT 메시지 형식은 유지한다.
+core 0.74.0은 [ETS2 1.62.4.2](schema/1.62.4.2/game.json)를 지원한다. 이전 빌드의 CMake 캐시가 남아 있으면 PowerShell에서 `.\ot\build.cmd "-DOT_GAME_VERSION=1.62.4.2"`로 갱신한다. 기존 GT 메시지 형식은 유지한다.
+
+core 0.73.0에서는 카메라 이력을 바꾸던 `proxy_coexistence on`을 제거했다. [진단](../research/snowymoon/sensor_coexistence.md)에는 읽기 전용 `trace`·`dump`와 `status`·`off`를 쓴다.
 
 ## 빌드와 설치
 

@@ -29,7 +29,7 @@ int failures=0;
 void check(bool ok,const char* what) {std::printf("%s %s\n",ok?"PASS":"FAIL",what);if(!ok) ++failures;}
 void check(bool ok,const std::string& what) {check(ok,what.c_str());}
 
-// A storage with small chunks; allocate() follows 0x294E40 (strict "<" bound,
+// A storage with small chunks; allocate() follows 0x295050 (strict "<" bound,
 // a new record starts with used = n).
 struct FakeStorage {
     static constexpr uint64_t chunk=64;
@@ -63,10 +63,10 @@ std::vector<uint32_t> blob(uint32_t tag) {return {0xD,0x1000+tag,0x2000+tag,0x30
 
 void splice_order() {
     FakeStorage f;
-    f.append({0xD,1,2,3});                                  // front blob, before 0x22DFD0
+    f.append({0xD,1,2,3});                                  // front blob, before 0x22E1E0
     const auto splice=prepare_splice(f.storage);
     check(splice.usable && splice.k==4,"deferral records k after the front blob");
-    f.append({0xD,7,8,9});                                  // back blob written by 0x22E7B0
+    f.append({0xD,7,8,9});                                  // back blob written by 0x22E9C0
     std::vector<uint32_t> tail,observed;
     const bool used=run_spliced(f.storage,splice,tail,
         [&]{f.append({0x14,5});f.append({0x14,6});f.append({4});},
@@ -214,7 +214,7 @@ void engine_loop() {
         }
     }
     ot::loop::EngineTask task{};
-    check(reinterpret_cast<uintptr_t>(&task.body)-reinterpret_cast<uintptr_t>(&task)==0x40,"task body sits at +0x40 like 0xBC36C0");
+    check(reinterpret_cast<uintptr_t>(&task.body)-reinterpret_cast<uintptr_t>(&task)==0x40,"task body sits at +0x40 like 0xBC3E70");
 }
 void alternate() {
     using ot::passes::Summary;
@@ -317,10 +317,10 @@ void uniform_slice() {
     namespace u=ot::uniform;
     u::Segment real{7,0,0x10000000,0x50000000,0x1234};
     const auto view_engine=[](u::Segment& segment,uint64_t bytes,uintptr_t& gpu,uintptr_t& cpu) {
-        const auto offset=u::offset_of(segment);                        // 0x2ED913-0x2ED92C
-        if(offset+bytes>u::segment_bytes) return false;                 // 0x2ED933: would call 0x2EF1D0
-        segment.cursor=offset+bytes;                                    // 0x2ED951
-        gpu=segment.gpu+offset;cpu=segment.cpu+offset;                  // 0x2ED95E-0x2ED96C
+        const auto offset=u::offset_of(segment);                        // 0x2EDB23-0x2EDB3C
+        if(offset+bytes>u::segment_bytes) return false;                 // 0x2EDB43: would call 0x2EF3E0
+        segment.cursor=offset+bytes;                                    // 0x2EDB61
+        gpu=segment.gpu+offset;cpu=segment.cpu+offset;                  // 0x2EDB6E-0x2EDB7C
         return true;
     };
     auto a=u::carve(real,0x10000);

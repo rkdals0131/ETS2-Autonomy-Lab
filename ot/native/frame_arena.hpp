@@ -1,10 +1,10 @@
 #pragma once
 // docs/28 §3.4 1: a per-thread copy of the engine's frame linear allocator
-// 0x1E7950 (1.61.1.1 0x1E05B0). The engine bumps one global chunk without
+// 0x1E7B60 (1.61.1.1 0x1E05B0). The engine bumps one global chunk without
 // atomics; a worker recording passes concurrently bumps a chunk of its own,
 // taken from the same chunk source (0x16A3A0, under the engine's SRW lock) with
 // the current frame tag, so the engine returns it with that frame's chunks
-// (0x1E7AB0 -> 0x16A4C0 three frames later).
+// (0x1E7CC0 -> 0x16A4C0 three frames later).
 #include <cstdint>
 
 namespace ot::arena {
@@ -21,7 +21,7 @@ static_assert(sizeof(Chunk)==0x28);
 // One per thread. The tag is the one this thread asked for, not the chunk
 // header: a returned chunk can be handed out again (to the main thread's
 // global chunk too) under a newer tag, and the tag may jump by three when the
-// device drains (0x2E6940), so any difference means "take a new chunk".
+// device drains (0x2E6B50), so any difference means "take a new chunk".
 struct State {
     Chunk* chunk=nullptr;
     uint64_t tag=0;

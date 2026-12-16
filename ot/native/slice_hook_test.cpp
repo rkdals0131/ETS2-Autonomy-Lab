@@ -1,7 +1,7 @@
 /// 검증 수준: 구성요소 시험
 /// @covers uniform_slice.hpp
 // Game-free check of the first uniform ring slice hook's patch (pool_guard.cpp,
-// game 1.62.3.3 0x2ED90E). There the hook patches test rcx,rcx; je rel8, so the
+// game 1.62.4.2 0x2EDB1E). There the hook patches test rcx,rcx; je rel8, so the
 // relocated bytes hold a relative branch. Code of the same shape is hooked with
 // the vendored SafetyHook: the patch must take exactly those 5 bytes, the
 // trampoline must carry test rcx,rcx and a near je to the original target
@@ -19,7 +19,7 @@ namespace {
 int failures=0;
 void check(bool ok,const char* what) {std::printf("%s %s\n",ok?"PASS":"FAIL",what);if(!ok) ++failures;}
 
-// f(rcx): 1 on the fall-through, 2 at the je target. Offsets as at 0x2ED907:
+// f(rcx): 1 on the fall-through, 2 at the je target. Offsets as at 0x2EDB17:
 // the load (here mov rax,rcx), then the patched test/je.
 constexpr std::array<uint8_t,20> code={
     0x48,0x89,0xC8,                // +0  mov rax,rcx

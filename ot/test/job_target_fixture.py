@@ -38,16 +38,16 @@ sys.path.insert(0, str(ROOT / "research" / "job_target"))
 import job_probe as probe  # noqa: E402
 
 FIXTURE = Path(__file__).with_name("job_target_fixture.json")
-SCHEMA = ROOT / "ot" / "schema" / "1.62.3.3" / "fields.json"
+SCHEMA = ROOT / "ot" / "schema" / "1.62.4.2" / "fields.json"
 BASE = 0x140000000
 IMAGE_SIZE = 0x4000000
-ECONOMY_RVA = 0x30AA900
-BASE_CTRL_RVA = 0x3714FB0
+ECONOMY_RVA = 0x30ACAA0
+BASE_CTRL_RVA = 0x3717168
 ALIVE = 0x80000000
 CLASSES = ["economy", "player", "player_job", "company", "game_trailer_actor"]
-GAME_MODE_VTABLE_RVA = 0x2317BE0   # the local gameplay mode's vtable (README 9.2); the core checks it, the probe does not
+GAME_MODE_VTABLE_RVA = 0x2319F80   # the local gameplay mode's vtable (README 9.2); the core checks it, the probe does not
 
-# Field offsets and kinds as job_probe.py --static-only resolved them from the 1.62.3.3 executable's
+# Field offsets and kinds as job_probe.py --static-only resolved them from the 1.62.4.2 executable's
 # unit descriptors (2026-12-04, no warnings); the probe reads each field with its kind's size.
 FIELDS = {
     "economy": {"player": (0x18, 0x3D), "game_time": (0x19C, 0x27)},

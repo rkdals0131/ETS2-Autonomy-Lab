@@ -27,7 +27,7 @@ bool chassis_pose(uintptr_t interior,Placement& pose) noexcept {
        !read_memory(vehicle+0x38,state) || !state || !read_memory(state,mode)) return false;
     if(mode==2 || mode==3) return read_memory(state+0x10,pose);
     if(mode!=1 || !read_memory(state+8,handle) || (handle>>56)==0xff ||
-       !read_memory(base+0x3714FB0,controller) || !controller ||
+       !read_memory(base+0x3717168,controller) || !controller ||
        !read_memory(controller+0x3260,manager) || !manager ||
        !read_memory(manager+8,buffers) || !buffers ||
        !read_memory(buffers+8,placements) || !placements ||
@@ -245,7 +245,7 @@ bool CameraRig::engine_slots(uintptr_t cameras,EngineSlots& slots) noexcept {
     uintptr_t controller{};
     const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if(!read_memory(cameras,slots.cameras) || slots.cameras.size!=9 ||
-       !read_memory(base+0x3714FB0,controller) || !controller ||
+       !read_memory(base+0x3717168,controller) || !controller ||
        !read_memory(controller+0xA8,slots.drawables) || slots.drawables.size!=9 ||
        !copy_memory(slots.cameras.data,slots.camera.data(),sizeof(slots.camera)) ||
        !copy_memory(slots.drawables.data,slots.drawable.data(),sizeof(slots.drawable))) return false;
@@ -328,11 +328,11 @@ void CameraRig::begin(safetyhook::Context& context) noexcept {
     }
     uintptr_t vtable{},convert{};
     if(!read_memory(context.rbx,vtable) || !read_memory(vtable+0x88,convert) ||
-       convert!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x86fb70 ||
+       convert!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x870320 ||
        !copy_memory(context.rbx,submission.bytes.data(),submission.bytes.size())) {++unavailable_;return;}
     const auto cx=std::floor(position[0]/512.0),cz=std::floor(position[2]/512.0);
     if(cx<-32768 || cx>32767 || cz<-32768 || cz>32767) {++unavailable_;return;}
-    // 0x86FB70 composes the native quaternion with a Z half-turn, then the
+    // 0x870320 composes the native quaternion with a Z half-turn, then the
     // camera component builds its inverse view. Cancel that half-turn here:
     // +X right, +Y up, -Z forward, without a reflected/upside-down sensor view.
     rotation=multiply(rotation,{0,0,0,1});
@@ -357,7 +357,7 @@ void CameraRig::end(safetyhook::Context& context) noexcept {
 void CameraRig::dimensions(safetyhook::Context& context) noexcept {
     uintptr_t caller{};
     if(!read_memory(context.rsp,caller) ||
-       caller!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x4dfe5f) return;
+       caller!=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))+0x4e006f) return;
     const auto config=configuration_.load();
     if(!config) return;
     // The caller's mirror slot index: 1.62.3.3 keeps it in esi (0x4DFD33 mov esi,eax;
@@ -371,7 +371,7 @@ void CameraRig::dimensions(safetyhook::Context& context) noexcept {
 void CameraRig::ego_parts(safetyhook::Context& context) noexcept {
     uintptr_t caller{};
     static const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if(!read_memory(context.rsp+0x48,caller) || (caller!=base+0x63BC69 && caller!=base+0x63BCF7)) return;
+    if(!read_memory(context.rsp+0x48,caller) || (caller!=base+0x63BFA9 && caller!=base+0x63C037)) return;
     const auto config=configuration_.load();
     if(!config || !config->ego_full_model) return;
     uintptr_t mask{},controller{},actor{},vehicle{};
@@ -384,7 +384,7 @@ void CameraRig::ego_parts(safetyhook::Context& context) noexcept {
     // camera slots owned by this rig. Other models and normal mirrors keep
     // their native per-mirror subsets. No model/camera memory is changed.
     if(!read_memory(context.r8+0x18,mask) || !(mask&sensor_mask) ||
-       !read_memory(base+0x3714FB0,controller) || !controller ||
+       !read_memory(base+0x3717168,controller) || !controller ||
        !read_memory(controller+0x31B0,actor) || !actor ||
        !read_memory(actor+0x18,vehicle) || context.rsi!=vehicle) return;
     context.rflags&=~uintptr_t{0x40}; // ZF=0: use the engine's full-list path.

@@ -6,7 +6,7 @@
 
 ## 현재 실행되는 구조
 
-게임 버전은 ETS2 1.62.3.3, 실행 환경은 Windows x64, DX11과 ROS 2 Jazzy다. 아래는 현재 비교 기준 A의 경로다.
+게임 버전은 ETS2 1.62.4.2, 실행 환경은 Windows x64, DX11과 ROS 2 Jazzy다. 아래는 현재 비교 기준 A의 경로다.
 
 ```text
 게임 SDK · GT · 렌더 깊이 → OT → ets2_relay → ROS 2 → occupancy

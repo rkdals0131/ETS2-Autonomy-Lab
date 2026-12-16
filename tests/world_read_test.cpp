@@ -2,7 +2,7 @@
 // ot/native/world_read.hpp against a synthetic memory image (no game): AI vehicles with their
 // trailer chains, parked vehicles and trailers, traffic lights and barriers, each check dropping only its item, the publish
 // caps, the state slot fallback, and the state sizes and JSON costs (printed).
-//   world_read_test <ot/schema/1.62.3.3/fields.json>
+//   world_read_test <ot/schema/1.62.4.2/fields.json>
 #include "world_read.hpp"
 #include "ipc_layout.hpp"
 #include <chrono>
@@ -500,8 +500,8 @@ struct JunctionWorld {
 void junction_slots(const json& schema) {
     World w(schema);IntentWorld iw(w);JunctionWorld jw(w,iw);const auto& L=iw.L;const auto& J=jw.J;
     check(J.usable && jw.B.usable,"traffic_junction_slots and traffic_blinkers parse: "+J.error+jw.B.error);
-    check(J.player_vehicles==0x210 && J.player_rules==0x198 && J.junction_type==0x5000 && J.entry_vtable_rva==0x24180C0 && J.entry_size==0x58 &&
-          J.slot_size==0x78 && J.junction_size==0x78 && jw.B.lights==0x210 && jw.B.lights_vtable_rva==0x2416BE8 && jw.B.state==0x1B8,"schema values");
+    check(J.player_vehicles==0x210 && J.player_rules==0x198 && J.junction_type==0x5000 && J.entry_vtable_rva==0x241A650 && J.entry_size==0x58 &&
+          J.slot_size==0x78 && J.junction_size==0x78 && jw.B.lights==0x210 && jw.B.lights_vtable_rva==0x2419158 && jw.B.state==0x1B8,"schema values");
     const float flt_max=std::numeric_limits<float>::max();
     // A roundabout prefab (map uid 0x2000) with three slots; a second junction (prefab 0x7000) met on
     // an AI path only; a third one on a far AI vehicle's path (outside ai_radius).

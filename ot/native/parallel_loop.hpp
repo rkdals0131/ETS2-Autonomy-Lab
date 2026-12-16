@@ -14,7 +14,7 @@
 #include <vector>
 
 namespace ot::loop {
-// Layout of parallel_loop_task_t as 0xBC36C0 builds it on its stack. The task
+// Layout of parallel_loop_task_t as 0xBC3E70 builds it on its stack. The task
 // manager links it through +0x08/+0x10, counts executor slots at +0x27 and
 // running executors at +0x28, and each executor calls vtable slot 1
 // (0x198020): body(capture, task).

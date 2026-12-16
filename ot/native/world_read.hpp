@@ -750,7 +750,7 @@ private:
                 if(own<ptrdiff_t(slots.size())) {
                     const auto& s=slots_.at(slots[size_t(own)]);
                     r.slot=int16_t(own);r.curve=s.curve>=-1 && s.curve<=4095?int16_t(s.curve):int16_t(-1);
-                    // As the game's 0x12FC960: entry distance - slot reference - slot start; FLT_MAX until set.
+                    // As the game's 0x12FE1A0: entry distance - slot reference - slot start; FLT_MAX until set.
                     r.distance=value(e.position-s.reference-s.start,-10000.f,10000.f);
                 } else notes.add("inside entry on a slot outside the junction's list");
                 r.arrival=value(e.arrival,-3600.f,3600.f);r.pass=value(e.pass,-3600.f,3600.f);r.wait=value(e.wait,0.f,9999.f);

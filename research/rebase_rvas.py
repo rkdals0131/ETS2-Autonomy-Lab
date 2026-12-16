@@ -489,7 +489,7 @@ def schema_rvas(path):
         if isinstance(node, dict):
             for key, value in node.items():
                 here = f"{where}.{key}" if where else key
-                if key.endswith("_rva") and isinstance(value, int):
+                if key.endswith(("_rva", "_rva_hint")) and isinstance(value, int):
                     found.setdefault(value, []).append(here)
                 elif key.endswith("_rvas") and isinstance(value, list):
                     for i, v in enumerate(value):
@@ -673,7 +673,7 @@ def write_outputs(args, old, new, results):
     def walk(node):
         if isinstance(node, dict):
             for key, value in node.items():
-                if key.endswith("_rva") and isinstance(value, int):
+                if key.endswith(("_rva", "_rva_hint")) and isinstance(value, int):
                     node[key] = carry(value)
                 elif key.endswith("_rvas") and isinstance(value, list):
                     node[key] = [carry(v) for v in value]
@@ -697,7 +697,7 @@ def write_outputs(args, old, new, results):
     # carried structure.
     text = (schema_dir / args.old_version / "fields.json").read_text(encoding="utf-8")
     number = lambda m: str(carry(int(m[0])))
-    text = re.sub(r'("\w+_rva"\s*:\s*)(\d+)', lambda m: m[1] + number(re.match(r"\d+", m[2])), text)
+    text = re.sub(r'("\w+_rva(?:_hint)?"\s*:\s*)(\d+)', lambda m: m[1] + number(re.match(r"\d+", m[2])), text)
     text = re.sub(r'("\w+_rvas"\s*:\s*\[)([^\]]*)', lambda m: m[1] + re.sub(r"\d+", number, m[2]), text)
     text = re.sub(r'("device_slots_checked"\s*:\s*\{)([^}]*)',
                   lambda m: m[1] + re.sub(r'(:\s*)(\d+|"0x[0-9a-fA-F]+")', lambda v: v[1] + (

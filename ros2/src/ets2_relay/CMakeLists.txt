@@ -75,7 +75,7 @@ if(BUILD_TESTING)
   set(OT ${BRIDGE}/../ot)
   target_include_directories(messages_test PRIVATE ${BRIDGE}/common ${BRIDGE}/windows ${OT}/native)
   target_compile_definitions(messages_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00
-    ETS2_JOB_FIXTURE="${OT}/test/job_target_fixture.json" ETS2_OT_SCHEMA="${OT}/schema/1.62.3.3/fields.json")
+    ETS2_JOB_FIXTURE="${OT}/test/job_target_fixture.json" ETS2_OT_SCHEMA="${OT}/schema/1.62.4.2/fields.json")
   target_compile_options(messages_test PRIVATE /W4 /EHsc /utf-8 /permissive- /external:anglebrackets /external:W0)
   target_link_libraries(messages_test relay_messages rclcpp::rclcpp ${ets2_msgs_TARGETS} ${std_msgs_TARGETS} ${nav_msgs_TARGETS} ${visualization_msgs_TARGETS}
     ${sensor_msgs_TARGETS} ${geometry_msgs_TARGETS} ${tf2_msgs_TARGETS} ${rosgraph_msgs_TARGETS} ${diagnostic_msgs_TARGETS} ${vision_msgs_TARGETS}

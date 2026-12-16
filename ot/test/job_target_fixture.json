@@ -4,8 +4,8 @@
  "image": {
   "base": "0x140000000",
   "size": "0x4000000",
-  "economy_rva": "0x30aa900",
-  "game_mode_vtable_rva": "0x2317be0"
+  "economy_rva": "0x30acaa0",
+  "game_mode_vtable_rva": "0x2319f80"
  },
  "scenarios": [
   {
@@ -130,12 +130,12 @@
      ]
     },
     {
-     "address": "0x1430aa900",
+     "address": "0x1430acaa0",
      "size": 8,
      "data": []
     },
     {
-     "address": "0x143714fb0",
+     "address": "0x143717168",
      "size": 8,
      "data": []
     }
@@ -204,7 +204,7 @@
      "data": [
       [
        0,
-       "e07b314201"
+       "809f314201"
       ],
       [
        416,
@@ -346,7 +346,7 @@
      ]
     },
     {
-     "address": "0x1430aa900",
+     "address": "0x1430acaa0",
      "size": 8,
      "data": [
       [
@@ -356,7 +356,7 @@
      ]
     },
     {
-     "address": "0x143714fb0",
+     "address": "0x143717168",
      "size": 8,
      "data": [
       [
@@ -624,7 +624,7 @@
      "data": [
       [
        0,
-       "e07b314201"
+       "809f314201"
       ],
       [
        416,
@@ -688,8 +688,8 @@
      "size": 512,
      "data": [
       [
-       1,
-       "c4554201"
+       0,
+       "40e9554201"
       ],
       [
        180,
@@ -834,7 +834,7 @@
      ]
     },
     {
-     "address": "0x1430aa900",
+     "address": "0x1430acaa0",
      "size": 8,
      "data": [
       [
@@ -844,7 +844,7 @@
      ]
     },
     {
-     "address": "0x143714fb0",
+     "address": "0x143717168",
      "size": 8,
      "data": [
       [
@@ -1110,7 +1110,6 @@
      "descriptor_rva": "0x3040",
      "alive": true,
      "is_coupled_trailer": false,
-     "slave_trailer": "0x0",
      "pose": {
       "available": true,
       "world_xyz": [
@@ -1135,6 +1134,7 @@
       ]
      },
      "parking_reference_local_z": 7.050000190734863,
+     "slave_trailer": "0x0",
      "parking_reference_xyz": [
       -9019.762,
       12.3789,
@@ -1352,7 +1352,7 @@
      "data": [
       [
        0,
-       "e07b314201"
+       "809f314201"
       ],
       [
        20,
@@ -1437,8 +1437,8 @@
      "size": 512,
      "data": [
       [
-       1,
-       "c4554201"
+       0,
+       "40e9554201"
       ],
       [
        113,
@@ -1593,7 +1593,7 @@
      ]
     },
     {
-     "address": "0x1430aa900",
+     "address": "0x1430acaa0",
      "size": 8,
      "data": [
       [
@@ -1603,7 +1603,7 @@
      ]
     },
     {
-     "address": "0x143714fb0",
+     "address": "0x143717168",
      "size": 8,
      "data": [
       [
@@ -1869,7 +1869,6 @@
      "descriptor_rva": "0x3040",
      "alive": true,
      "is_coupled_trailer": true,
-     "slave_trailer": "0x0",
      "pose": {
       "available": true,
       "world_xyz": [
@@ -1894,6 +1893,7 @@
       ]
      },
      "parking_reference_local_z": 7.050000190734863,
+     "slave_trailer": "0x0",
      "parking_reference_xyz": [
       -11993.9682,
       30.141,
@@ -2115,7 +2115,7 @@
      "data": [
       [
        0,
-       "e07b314201"
+       "809f314201"
       ],
       [
        416,
@@ -2196,8 +2196,8 @@
      "size": 512,
      "data": [
       [
-       1,
-       "c4554201"
+       0,
+       "40e9554201"
       ],
       [
        113,
@@ -2352,7 +2352,7 @@
      ]
     },
     {
-     "address": "0x1430aa900",
+     "address": "0x1430acaa0",
      "size": 8,
      "data": [
       [
@@ -2362,7 +2362,7 @@
      ]
     },
     {
-     "address": "0x143714fb0",
+     "address": "0x143717168",
      "size": 8,
      "data": [
       [
@@ -2628,7 +2628,6 @@
      "descriptor_rva": "0x3040",
      "alive": true,
      "is_coupled_trailer": true,
-     "slave_trailer": "0x0",
      "pose": {
       "available": true,
       "world_xyz": [
@@ -2653,6 +2652,7 @@
       ]
      },
      "parking_reference_local_z": 7.050000190734863,
+     "slave_trailer": "0x0",
      "parking_reference_xyz": [
       -17819.35,
       41.42,
@@ -2870,7 +2870,7 @@
      "data": [
       [
        0,
-       "e07b314201"
+       "809f314201"
       ],
       [
        20,
@@ -2955,8 +2955,8 @@
      "size": 512,
      "data": [
       [
-       1,
-       "c4554201"
+       0,
+       "40e9554201"
       ],
       [
        190,
@@ -3027,8 +3027,8 @@
      "size": 512,
      "data": [
       [
-       1,
-       "c4554201"
+       0,
+       "40e9554201"
       ],
       [
        190,
@@ -3173,7 +3173,7 @@
      ]
     },
     {
-     "address": "0x1430aa900",
+     "address": "0x1430acaa0",
      "size": 8,
      "data": [
       [
@@ -3183,7 +3183,7 @@
      ]
     },
     {
-     "address": "0x143714fb0",
+     "address": "0x143717168",
      "size": 8,
      "data": [
       [
@@ -3449,7 +3449,6 @@
      "descriptor_rva": "0x3040",
      "alive": true,
      "is_coupled_trailer": true,
-     "slave_trailer": "0x2001e000",
      "pose": {
       "available": true,
       "world_xyz": [
@@ -3474,6 +3473,7 @@
       ]
      },
      "parking_reference_local_z": 3.9000000953674316,
+     "slave_trailer": "0x2001e000",
      "last_trailer": {
       "address": "0x2001e000",
       "pose": {
@@ -3722,7 +3722,7 @@
      "data": [
       [
        0,
-       "e07b314201"
+       "809f314201"
       ],
       [
        20,
@@ -3807,8 +3807,8 @@
      "size": 512,
      "data": [
       [
-       1,
-       "c4554201"
+       0,
+       "40e9554201"
       ],
       [
        190,
@@ -3953,7 +3953,7 @@
      ]
     },
     {
-     "address": "0x1430aa900",
+     "address": "0x1430acaa0",
      "size": 8,
      "data": [
       [
@@ -3963,7 +3963,7 @@
      ]
     },
     {
-     "address": "0x143714fb0",
+     "address": "0x143717168",
      "size": 8,
      "data": [
       [
@@ -4229,7 +4229,6 @@
      "descriptor_rva": "0x3030",
      "alive": true,
      "is_coupled_trailer": true,
-     "slave_trailer": "0x0",
      "pose": {
       "available": true,
       "world_xyz": [
@@ -4254,6 +4253,7 @@
       ]
      },
      "parking_reference_local_z": 7.050000190734863,
+     "slave_trailer": "0x0",
      "parking_reference_xyz": [
       -9019.762,
       12.4,
@@ -4544,18 +4544,18 @@
  "real_exe": {
   "path_hint": "eurotrucks2.exe",
   "identity": {
-   "size": 53747600,
-   "timestamp": 1794571567,
-   "size_of_image": 60784640
+   "size": 53753744,
+   "timestamp": 1797244849,
+   "size_of_image": 60788736
   },
   "probe": {
-   "economy": "0x30aa900",
+   "economy": "0x30acaa0",
    "sites": {
     "economy_not_present_check": [
-     "0x30aa900"
+     "0x30acaa0"
     ],
     "game_time_registration": [
-     "0x30aa900"
+     "0x30acaa0"
     ]
    }
   }

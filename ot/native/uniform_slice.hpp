@@ -1,15 +1,15 @@
 #pragma once
-// docs/28 M3d-2: per-thread slices of the device's uniform ring. 0x2ED6D0
+// docs/28 M3d-2: per-thread slices of the device's uniform ring. 0x2ED8E0
 // allocates each uniform range from the current segment [device+0xF1490] with
-// offset = align256(gpu + cursor) - gpu and switches segments (0x2EF1D0) when
+// offset = align256(gpu + cursor) - gpu and switches segments (0x2EF3E0) when
 // offset + bytes > 2 MB. An executor carves a slice from the real segment under
-// the pool lock and hands 0x2ED6D0 a view of it shaped like a segment, so the
+// the pool lock and hands 0x2ED8E0 a view of it shaped like a segment, so the
 // engine's own code allocates inside the slice without any lock.
 #include <cstdint>
 
 namespace ot::uniform {
 constexpr uint64_t segment_bytes=0x200000;
-// The fields 0x2ED6D0 reads: +0 id, +8 GPU address, +0x10 CPU pointer, +0x18 cursor.
+// The fields 0x2ED8E0 reads: +0 id, +8 GPU address, +0x10 CPU pointer, +0x18 cursor.
 struct Segment {
     uint32_t id;
     uint32_t reserved;
@@ -33,7 +33,7 @@ inline Segment carve(Segment& real,uint64_t slice) noexcept {
     const auto lead=segment_bytes-slice;
     return {real.id,0,real.gpu+offset-lead,real.cpu+offset-lead,lead};
 }
-// 1.62.3.3: the first slice hook patches test rcx,rcx; je rel8 (0x2ED90E). The
+// 1.62.4.2: the first slice hook patches test rcx,rcx; je rel8 (0x2EDB1E). The
 // hook's relocated copy at `at` must be test rcx,rcx then a near je whose target
 // is the original je's target (SafetyHook rewrites 74 rel8 as 0F 84 rel32).
 inline bool relocated_test_je(const uint8_t* code,uintptr_t at,uintptr_t target) noexcept {

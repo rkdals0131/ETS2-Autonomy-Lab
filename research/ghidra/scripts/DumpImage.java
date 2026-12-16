@@ -11,11 +11,17 @@ public class DumpImage extends GhidraScript {
     @Override
     public void run() throws Exception {
         String[] args = getScriptArgs();
-        long base = currentProgram.getImageBase().getOffset();
+        var imageBase = currentProgram.getImageBase();
+        long base = imageBase.getOffset();
+        var memory = currentProgram.getMemory();
+        int pe = memory.getInt(imageBase.add(0x3c));
+        long size = Integer.toUnsignedLong(memory.getInt(imageBase.add(pe + 0x50)));
         try (RandomAccessFile out = new RandomAccessFile(args[0], "rw")) {
             out.setLength(0);
             for (MemoryBlock block : currentProgram.getMemory().getBlocks()) {
-                if (!block.isInitialized() || block.getStart().getOffset() < base) {
+                // Ghidra also creates external symbols beyond the PE's SizeOfImage.
+                if (!block.isInitialized() || !block.getStart().getAddressSpace().equals(imageBase.getAddressSpace())
+                        || block.getStart().getOffset() < base || block.getStart().getOffset() - base >= size) {
                     continue;
                 }
                 byte[] bytes = new byte[(int) block.getSize()];

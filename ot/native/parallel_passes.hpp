@@ -11,12 +11,12 @@
 #include <safetyhook.hpp>
 
 namespace ot {
-// docs/28 M3a/M3b: type 1 render passes are deferred from 0x22DFD0 and recorded
-// at the end of the pass loop in 0x22E7B0 (0x22F23F): on the main thread in the
+// docs/28 M3a/M3b: type 1 render passes are deferred from 0x22E1E0 and recorded
+// at the end of the pass loop in 0x22E9C0 (0x22F44F): on the main thread in the
 // original order (serial), or on engine workers through parallel_loop_task_t,
 // one pass at a time (ticket order or one lock), or at the same time with the
 // engine's shared allocators guarded (concurrent, M3c). Recording a pass twice is not possible: pass
-// callbacks consume per-pass state (0x1551700 asserts on an empty blit pair
+// callbacks consume per-pass state (0x1552F40 asserts on an empty blit pair
 // array the second time), so there is no same-frame shadow recording.
 class ParallelPasses {
 public:

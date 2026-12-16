@@ -153,7 +153,7 @@ void runtime_values(const json& j,const json& probe,const std::string& name) {
         check(hud.at("activation")==S->at("hud_activation"),name+": HUD activation");
         check(hud.at("job_state")==S->at("hud_job_state"),name+": HUD job state");
         check(hud.at("parked_spot")==S->at("hud_parked_spot"),name+": HUD parked spot");
-        check(hud.at("mode_vtable_rva")=="0x2317be0",name+": mode vtable reported");
+        check(hud.at("mode_vtable_rva")=="0x2319f80",name+": mode vtable reported");
     }
     // The parking marker colour (player + 0xC4).
     check(marker.at("read").get<bool>()==S->contains("parking_marker_rgba"),name+": marker read as job_probe");
@@ -359,7 +359,7 @@ void dropped_values(const json& schema,const json& fixture) {
         const auto j=job::reading_json(r,1,1);
         check(!r.hud.read && r.coupling.read && r.marker.read && r.trailer && r.job,"other game mode: HUD not read, the rest read");
         check(j.at("hud").at("activation").is_null() && j.at("hud").at("mode_vtable_rva")=="0x2000","other game mode: null, its vtable shown");
-        check(r.notes.text().find("game mode vtable 0x2000, not 0x2317be0 (HUD not read)")!=std::string::npos,"other game mode noted: "+r.notes.text());
+        check(r.notes.text().find("game mode vtable 0x2000, not 0x2319f80 (HUD not read)")!=std::string::npos,"other game mode noted: "+r.notes.text());
     }
     {   // No game mode set.
         auto m=FakeMemory::from(find("coupled_before_selection").at("regions"));
@@ -454,7 +454,7 @@ void publish_rule(const json& schema,const json& fixture) {
 }
 
 void static_sites(const json& fixture,const char* exe_path) {
-    constexpr uintptr_t hint=0x30AA900,base=0x140000000;
+    constexpr uintptr_t hint=0x30ACAA0,base=0x140000000;
     for(const auto& e:fixture.at("executables")) {
         const auto file=unruns(e.at("data"),e.at("size").get<size_t>());
         const auto image=map_image(file);

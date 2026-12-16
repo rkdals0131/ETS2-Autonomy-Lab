@@ -14,7 +14,7 @@
 //     trailer of its chain (+0x1058) at local (0, 0, [trailer + 0x2C])
 //
 // Runtime state (core 0.71.0, schema job_target.runtime; README 9, static analysis S41, the same
-// offsets as job_probe.py's delivery_state): values the game keeps only in memory, so the 1.62.3.3
+// offsets as job_probe.py's delivery_state): values the game keeps only in memory, so the 1.62.4.2
 // offsets are not found by name. Each group has its own read flag:
 //   hud       [base_ctrl + 0x2B30] the local gameplay mode (its vtable checked): +0x14 HUD activation,
 //             +0x198 delivery HUD state, +0x1A0 the 0-based spot the check accepts (own trailer path)
@@ -26,7 +26,7 @@
 //             the 1-based delivered spot
 //
 // The economy global comes from two code sites of the executable (resolve_static, as job_probe.py);
-// the schema's 1.62.3.3 value is a hint, used only when the sites do not name one value. The field
+// the schema's 1.62.4.2 value is a hint, used only when the sites do not name one value. The field
 // offsets are the schema's (the core reads memory only on the executable it was built for: SHA gate).
 // Read only: unit class names are decoded from the descriptor getter's code, never called; nothing is
 // written. Every read is guarded; a failed read or check drops only that value and says why in error.
@@ -51,7 +51,7 @@ inline constexpr double nan_d=std::numeric_limits<double>::quiet_NaN();
 inline constexpr uint32_t selected_none=0xFFFFFFFFu;
 inline constexpr size_t spot_count=4;  // easy, medium, hard, rigid (selected_target 0..3)
 inline constexpr std::array<const char*,spot_count> spot_names{"easy","medium","hard","rigid"};
-inline constexpr double invalid_y=1e20;  // a spot the job lacks holds y = 1e20 (0x787130); the game tests y < 1e20
+inline constexpr double invalid_y=1e20;  // a spot the job lacks holds y = 1e20 (0x787470); the game tests y < 1e20
 
 // Reasons with their counts, bounded (world::Notes keeps string literals only; class names vary).
 struct Notes {
@@ -230,8 +230,8 @@ template<class M,class F> void scan_chunks(const M& m,uintptr_t base,uint32_t be
     }
 }
 // Both code sites of job_probe.py (README 1): A `cmp qword [rip+X],0` within the 32 bytes before a
-// `lea r64,[rip+"Economy not present."]` (0x3FDE45 on 1.62.3.3); B `mov [rip+X],rcx` right before
-// a `lea r64,[rip+"game.time"]` in the economy method that registers the SDK channels (0x4A2E2C).
+// `lea r64,[rip+"Economy not present."]` (0x3FE055 on 1.62.4.2); B `mov [rip+X],rcx` right before
+// a `lea r64,[rip+"game.time"]` in the economy method that registers the SDK channels (0x4A303C).
 template<class M> Static resolve_static(const M& m,uintptr_t base,uintptr_t hint) {
     Static s;
     uint32_t image_size=0;std::vector<Section> sections;
@@ -304,7 +304,7 @@ template<class M> Static resolve_static(const M& m,uintptr_t base,uintptr_t hint
     }
     s.economy_rva=all.front();s.resolved=true;
     if(s.economy_rva!=hint) {
-        char text[120];std::snprintf(text,sizeof text,"economy global 0x%llx differs from the 1.62.3.3 hint 0x%llx",
+        char text[120];std::snprintf(text,sizeof text,"economy global 0x%llx differs from the 1.62.4.2 hint 0x%llx",
                                      static_cast<unsigned long long>(s.economy_rva),static_cast<unsigned long long>(hint));
         s.notes.push_back(text);
     }
@@ -367,7 +367,7 @@ inline Vec3 ros_point(const Vec3& scs) {return {scs[0],-scs[2],scs[1]};}
 
 // One placement of player_job (placement_t, README 2): world = (x + 512 cell x, y, z + 512 cell z).
 struct Spot {
-    bool stored=false;  // not the empty placement (position 0 and w 1, 0x5A7340)
+    bool stored=false;  // not the empty placement (position 0 and w 1, 0x5A7550)
     bool valid=false;   // stored, finite, a unit quaternion, y < 1e20 (job_probe.py placement())
     Placement p{};Vec3 world{nan_d,nan_d,nan_d};Quaternion q{nan_d,nan_d,nan_d,nan_d};RosPose ros;
 };
@@ -463,7 +463,7 @@ inline std::string coupling_name(uint32_t v) {
     static constexpr const char* names[]={"none","uncoupling","uncouple_requested","coupled_legs_down","coupling","coupled"};
     return v<std::size(names)?names[v]:"unknown "+std::to_string(v);
 }
-// The parking marker colour: the two constants the HUD copies (0x2DCBE10 green, 0x2DCBE20 white).
+// The parking marker colour: the two constants the HUD copies (0x2DCDE38 green, 0x2DCDE48 white).
 inline std::string marker_color(const std::array<float,4>& c) {
     if(c==std::array<float,4>{0,1,0,1}) return "green";
     if(c==std::array<float,4>{1,1,1,1}) return "white";
@@ -562,11 +562,11 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
             }
         }
     }
-    // The trailer the player actor holds (0x5F7850 puts the job's trailer there when the job is taken).
+    // The trailer the player actor holds (0x5F7B90 puts the job's trailer there when the job is taken).
     uintptr_t controller{},actor{},truck{},coupled{},trailer{};
     if(!get(m,image.begin+L.controller_rva,controller) || !controller) return r;
-    // The local gameplay mode: its vtable must be the one whose methods the analysis read (0x2317BE0 on
-    // 1.62.3.3); another object there (another game mode) is not read.
+    // The local gameplay mode: its vtable must be the one whose methods the analysis read (0x2319F80 on
+    // 1.62.4.2); another object there (another game mode) is not read.
     if(R.usable) {
         uintptr_t mode{},vtable{};
         if(!get(m,controller+R.mode,mode)) r.notes.add("game mode unreadable");
@@ -584,7 +584,7 @@ template<class M> Reading read(const M& memory,const ImageRange& image,const Lay
     }
     if(!get(m,controller+L.player_actor,actor) || !actor) return r;
     if(get(m,actor+L.vehicle.actor_vehicle,truck) && truck && L.coupled_trailer && !get(m,truck+L.coupled_trailer,coupled)) r.notes.add("truck coupled trailer unreadable");
-    // The truck's coupling state and legs, the actor's two disabled flags (0x967A90).
+    // The truck's coupling state and legs, the actor's two disabled flags (0x968230).
     if(R.usable && truck) {
         uint32_t state{};float legs{};uint8_t attach_off{},detach_off{};
         if(!get(m,truck+R.truck_coupling,state) || !get(m,truck+R.truck_legs,legs) ||
