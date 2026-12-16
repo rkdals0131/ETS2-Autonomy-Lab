@@ -1,0 +1,236 @@
+"""ETS2 MCAP을 읽어 차량 응답과 주행 명령을 재생한다. 사용법은 apps/sim/README.md 참조."""
+import argparse
+import collections
+import json
+import math
+from pathlib import Path
+import subprocess
+
+import numpy as np
+
+
+def messages(bag, topics):
+    from mcap.reader import make_reader
+    from mcap_ros2.decoder import DecoderFactory
+    names = ["/ets2/" + topic for topic in topics.split()]
+    files = sorted(bag.glob("*.mcap")) if bag.is_dir() else [bag]
+    start = None
+    for file in files:
+        with file.open("rb") as f:
+            reader = make_reader(f, decoder_factories=[DecoderFactory()])
+            if start is None:
+                start = reader.get_summary().statistics.message_start_time
+            for _, channel, message, m in reader.iter_decoded_messages(topics=names):
+                yield (message.log_time-start)*1e-9, channel.topic[6:], m
+
+
+def stamp(m):
+    s = m.header.stamp
+    return s.sec*10**9+s.nanosec
+
+
+def yaw(q):
+    return math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+
+
+def command(m):
+    return dict(epoch=m.epoch, seq=m.sequence, sent=m.sent_steady_ns, axes=m.axes, steer=m.steering,
+                throttle=m.throttle, brake=m.brake, ret=m.retarder_step, motor=m.engine_brake,
+                reverse=m.gear_reverse_presses, up=m.gear_up_presses)
+
+
+def grades(rows):
+    # 차체 피치는 현가장치의 움직임을 포함한다. 실제 위치의 앞뒤 5 m 높이 차로 노면을 근사한다.
+    # 후진할 때도 차체 앞이 높은 쪽을 양수로 둔다. 이동이 너무 짧으면 차체 기울기를 쓴다.
+    x, y, z, psi, pitch = np.array([[r[k] for k in ("x", "y", "z", "yaw", "pitch")] for r in rows]).T
+    s = np.r_[0., np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+    l = np.searchsorted(s, s-5)
+    h = np.searchsorted(s, s+5, side="right")-1
+    dx, dy = x[h]-x[l], y[h]-y[l]
+    length = np.hypot(dx, dy)
+    sign = np.sign(dx*np.cos(psi)+dy*np.sin(psi))
+    return np.where(length >= 1, sign*np.arctan2(z[h]-z[l], length), pitch)
+
+
+def extract_frames(bag, out):
+    """동일 SDK 시각의 상태를 조립하고 릴레이가 수신한 명령 번호로 drive/command를 결합한다."""
+    sdk, poses = collections.defaultdict(dict), collections.defaultdict(dict)
+    commands, road, job = {}, set(), {}
+    topics = ("vehicle/state vehicle/actuation vehicle/powertrain ground_truth/ego/pose ground_truth/trailer/pose "
+              "drive/state drive/command drive/assist game/job wheels/state")
+    for t, k, m in messages(bag, topics):
+        if k == "drive/command":
+            commands[m.epoch, m.sequence] = (t, command(m))
+            continue
+        if k == "drive/assist":
+            if m.acc_active:
+                road.add(stamp(m))
+            continue
+        if k == "game/job":
+            job = dict(active=m.active, loaded=m.cargo_loaded, kg=m.cargo_mass_kg if m.cargo_loaded else 0,
+                       unit=m.cargo_unit_mass_kg if m.cargo_loaded else 0)
+            continue
+        # 일시정지하면 서로 다른 SDK 프레임이 같은 ROS 시각을 갖는다. 마지막 유효 상태를 보존한다.
+        r = sdk[m.sdk_frame] if hasattr(m, "sdk_frame") else poses[stamp(m)]
+        if k == "vehicle/state":
+            if m.paused:
+                continue
+            r["stamp"] = stamp(m)
+            r.update(t=t, frame=m.sdk_frame, v=m.speed_mps, a=m.acceleration_base_mps2[0],
+                     omega=m.angular_velocity_base_radps[2], rpm=m.engine_rpm, job=job)
+        elif k == "drive/state":
+            r.update(active=m.active, epoch=m.epoch, seq=m.sequence, applied=m.steering_applied,
+                     sm=m.steering_manual, tm=m.throttle_manual, bm=m.brake_manual)
+        elif k == "vehicle/actuation":
+            r.update(gear=m.engine_gear, display=m.displayed_gear, gas=m.throttle_applied, pedal=m.brake_applied)
+        elif k == "vehicle/powertrain":
+            r.update(retarder=m.retarder_step, parking=m.parking_brake, air=m.air_pressure_psi,
+                     limit=m.speed_limit_mps if m.speed_limit_mps > 0 else None, left=m.turn_signal_left, right=m.turn_signal_right,
+                     lowered=not m.lift_axle_raised, clutch=m.clutch_applied, torque=m.engine_torque_nm,
+                     output_nm=m.output_torque_nm)
+        elif k == "ground_truth/ego/pose":
+            p, q = m.pose.position, m.pose.orientation
+            r.update(x=p.x, y=p.y, z=p.z, yaw=yaw(q), pitch=math.asin(2*(q.x*q.z-q.w*q.y)))
+        elif k == "ground_truth/trailer/pose":
+            r["trailer_yaw"] = yaw(m.pose.orientation)
+        elif k == "wheels/state":
+            r.update(ground=m.on_ground, lift=m.lift)
+    rows, missing, frames = [], collections.Counter(), {}
+    for r in sdk.values():
+        if "stamp" not in r:
+            if r.get("active"):
+                missing["vehicle"] += 1
+            continue
+        ns = r["stamp"]
+        r.update(poses[ns])
+        frames[ns] = r
+        if not r.get("active"):
+            continue
+        key = r["epoch"], r["seq"]
+        if key not in commands:
+            missing["command"] += 1
+            continue
+        absent = next((name for name in ("v", "gear", "retarder", "yaw") if name not in r), None)
+        if absent:
+            missing[absent] += 1
+            continue
+        r["accepted_t"], r["u"] = commands[key]
+        r["trailer"] = "trailer_yaw" in r
+        r["hitch"] = math.remainder(r["yaw"]-r.get("trailer_yaw", r["yaw"]), math.tau)
+        rows.append(r)
+    rows.sort(key=lambda r: r["frame"])
+    road_epochs = {r["epoch"] for r in rows if r["stamp"] in road}
+    partitions = collections.Counter()
+    with (out/"frames.jsonl").open("x", encoding="utf8") as f:
+        begin = 0
+        for end in range(1, len(rows)+1):
+            if end < len(rows) and rows[end]["epoch"] == rows[begin]["epoch"]:
+                continue
+            chunk = rows[begin:end]
+            for r, grade in zip(chunk, grades(chunk)):
+                r["grade"] = float(grade)
+                r["road"] = r["epoch"] in road_epochs
+                partitions["yard" if not r["road"] else "single" if r["trailer"] else "solo"] += 1
+                f.write(json.dumps(r, separators=(",", ":"), allow_nan=False)+"\n")
+            begin = end
+    print(bag, "활성 프레임", partitions, "결합 누락", missing, flush=True)
+    (out/"source.json").write_text(json.dumps(dict(bag=str(bag), active=partitions, missing=missing),
+                                               indent=2, ensure_ascii=False), encoding="utf8")
+
+
+
+FIELDS = ("applied", "omega", "hitch", "v", "a", "gear", "rpm")
+
+
+def plant_data(frames, predictions):
+    """각 구간의 초기화 프레임은 오차에 산입하지 않는다. 명령 분류는 해당 적분에 쓰인 입력 기준이다."""
+    with frames.open(encoding="utf8") as f:
+        rows = [json.loads(line) for line in f]
+    pred = np.genfromtxt(predictions, names=True, delimiter=",", dtype=None, encoding="utf8")
+    source = {r["stamp"]: i for i, r in enumerate(rows)}
+    indices = [source[s] for s in pred["stamp"]]
+    data = {k: pred[k] for k in pred.dtype.names}
+    for k in (*FIELDS, "road", "trailer", "t", "grade", "pitch", "gas", "pedal", "clutch", "torque", "output_nm", "epoch"):
+        data[k] = np.array([rows[i][k] for i in indices])
+    return data
+
+
+def subsets(d):
+    road, trailer = d["road"], d["trailer"]
+    yield "all", np.ones(len(road), dtype=bool)
+    yield "road", road
+    yield "yard", ~road
+    yield "solo", road & ~trailer
+    yield "single", road & trailer
+    yield "end", d["elapsed"] >= 3.-1./120
+    speed = np.abs(d["v"])*3.6
+    brake, gas = d["brake"], d["throttle"]
+    aux = (d["ret"] > 0) | (d["motor"] != 0)
+    for name, mask in (("low", speed <= 15), ("mid", (speed >= 20) & (speed <= 60))):
+        for scope, within in (("", True), ("road_", road)):
+            band = mask & within
+            yield scope+name, band
+            for action, where in (("throttle", (gas > .0001) & (brake < .001)),
+                                  ("micro", (brake >= .001) & (brake <= .05)), ("service", brake > .05),
+                                  ("retarder", (brake < .001) & (gas <= .0001) & aux),
+                                  ("coast", (brake < .001) & (gas <= .0001) & ~aux)):
+                yield scope+name+"_"+action, band & where
+
+
+def errors(diff):
+    if not len(diff):
+        return {"n": 0}
+    return dict(n=len(diff), rmse=float(np.sqrt(np.mean(diff**2))), p95=float(np.percentile(abs(diff), 95)),
+                mae=float(np.mean(abs(diff))), bias=float(np.mean(diff)))
+
+
+def plant_stats(d):
+    result = {}
+    for group, mask in subsets(d):
+        summary = {}
+        for mode in ("step", "roll"):
+            summary[mode] = {}
+            for k in FIELDS:
+                use = mask & d["trailer"] if k == "hitch" else mask
+                summary[mode][k] = errors(d[mode+"_"+k][use]-d[k][use])
+        summary["roll"]["sdk"] = errors(d["roll_sdk"][mask]-d["a"][mask])
+        result[group] = summary
+    return result
+
+
+def plant(inputs, out, exe):
+    out.mkdir(parents=True, exist_ok=False)
+    data, summary = [], {}
+    for source in inputs:
+        frames, output = source/"frames.jsonl", out/(source.name+".csv")
+        subprocess.run([exe, frames, output], check=True)
+        d = plant_data(frames, output)
+        summary[source.name] = plant_stats(d)
+        data.append(d)
+    summary["total"] = plant_stats({k: np.concatenate([d[k] for d in data]) for k in data[0]})
+    (out/"plant.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf8")
+    print("3초 구간 RMSE", *FIELDS)
+    for name, stats in summary.items():
+        print(name, *(round(stats["all"]["roll"][k]["rmse"], 5) for k in FIELDS))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    extract = actions.add_parser("extract")
+    extract.add_argument("bag", type=Path)
+    extract.add_argument("out", type=Path)
+    power = actions.add_parser("plant")
+    power.add_argument("inputs", type=Path, nargs="+")
+    power.add_argument("--out", type=Path, required=True)
+    power.add_argument("--exe", type=Path, default=Path(__file__).resolve().parents[1]/"build"/"plant_replay")
+    args = parser.parse_args()
+    if args.action == "plant":
+        plant(args.inputs, args.out, args.exe)
+    if args.action == "extract":
+        args.out.mkdir(parents=True, exist_ok=False)
+        extract_frames(args.bag, args.out)
+
+
+if __name__ == "__main__":
+    main()

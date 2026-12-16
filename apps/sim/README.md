@@ -28,6 +28,24 @@
 
 [공용 주행 제어](../../ros2/src/ets2_autonomy/src/control/drive_core.hpp)는 차량마다 하나씩 두고 `DriveInput`의 시각에 맞춰 실행한다. GPU에서 여러 장면을 병렬로 계산하더라도 세계·차량 상태 갱신과 정책 추론만 묶고, 차로 전환이나 페달 결정은 각 차량의 코어가 수행한다.
 
+## 주행 기록 재생
+
+`pixi run test-city`로 빌드한 뒤 저장소 루트에서 실행한다. [추출기](python/sil_replay.py)는 MCAP을 읽기만 하며, [차량 재생기](src/plant_replay.cpp)는 ROS나 게임을 실행하지 않는다. 매번 새 출력 경로를 쓴다.
+
+```powershell
+$py = 'apps/learn/.venv-cuda/Scripts/python.exe'
+$cli = 'apps/sim/python/sil_replay.py'
+$out = 'apps/sim/out/replay-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+& $py $cli extract bridge/recordings/20261217-023144-f3305dad/bag "$out/first"
+& $py $cli extract bridge/recordings/20261217-033429-7f617e6d/bag "$out/second"
+& $py $cli plant "$out/first" "$out/second" --out "$out/plant"
+```
+
+- SDK 프레임 번호로 차량 상태를, 헤더 시각으로 자세를, epoch와 sequence로 릴레이가 수신한 `drive/command`를 결합한다. 수신까지의 지연은 이미 반영돼 있다. 수신 후 한 물리 프레임을 더 거쳐 명령을 적용한다.
+- `step`은 한 프레임, `roll`은 3초마다 관측 상태로 초기화한다. 무장 세션과 차량 구성이 바뀔 때도 다시 시작한다. 첫 상태는 채점하지 않으며 마지막 3초 미만 구간도 포함한다. `end`는 3초를 채운 마지막 프레임만 모은다. 구간 안에서 실측 속도, 기어, 토크나 가속도를 입력하지 않는다.
+- 차량 질량은 작업 정보와 트레일러 연결 상태로 계산한다. 도로 경사는 GT 좌표 앞뒤 5 m의 높이 차로 추정한다. 첫 기록의 야드와 후진은 `yard`로 따로 보고하며 전체 수치에도 포함한다.
+- `plant.json`에는 RMSE, 절대 오차 P95, MAE와 부호 있는 평균 오차가 남는다. `a`는 적분 가속도, `sdk`는 60 Hz 10프레임에 해당하는 속도 차분이다. 둘 다 기록의 `acceleration_base_mps2[0]`과 비교한다. `low`는 0~15 km/h, `mid`는 20~60 km/h다. 제동은 명령 0.001~0.05와 그 초과를 나누고 리타더 병행도 제동으로 집계한다. `road_`는 야드를 뺀 결과다.
+
 ## 동일 교통에서 판단 비교
 
 [개발 계획](scenarios/)에 지정된 모델과 조건을 사용한다. 실행 중 가중치를 교체하지 않는다.

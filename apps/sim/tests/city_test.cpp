@@ -1767,8 +1767,7 @@ void CityPowertrain() {
         const double decel=through({0,0,r,false});
         const double low=steady(10,5,true,{0,0,r,false}),road=steady(40,10,true,{0,0,r,false});
         std::printf("retarder %d: solo 70-20 %.3f, single 10 %.3f, 40 %.3f m/s^2\n",r,decel,low,road);
-        if(r>0 && r<5) CHECK_NEAR(decel,measured[r],.10);
-        if(r==5) CHECK_NEAR(decel,measured[5],.3);
+        if(r>0) CHECK_NEAR(decel,measured[r],.08);
         if(r<5) {
             const double slow=steady(10,5,true,{0,0,r},0,25760),moving=steady(40,10,true,{0,0,r},0,25760);
             std::printf("25.76 t coasting/retarder %d: 10 %.3f, 40 %.3f\n",r,slow,moving);
@@ -1781,7 +1780,7 @@ void CityPowertrain() {
     }
     std::printf("solo coast 80 %.3f, engine 70-20 %.3f\n",steady(80,13,false,{}),through({0,0,0,true}));
     CHECK_NEAR(steady(80,13,false,{}),-.29,.06);
-    CHECK_NEAR(through({0,0,0,true}),2.54,.25);
+    CHECK_NEAR(through({0,0,0,true}),2.54,.08);
     for(auto [gear,v]:{std::pair{3,2.0/3.6},std::pair{4,3.0/3.6}}) {
         sim::Powertrain rolling;
         rolling.reset(v,gear,20300,true,false,0,.02);
@@ -1794,7 +1793,9 @@ void CityPowertrain() {
     const double brake50=steady(50,10,true,{0,.05});
     std::printf("service 20 0.1 %.3f, 50 0.05 %.3f, 50 0.1 %.3f, ret3 + 0.05 %.3f\n",
                 brake20,brake50,steady(50,10,true,{0,.1}),steady(50,10,true,{0,.05,3}));
-    CHECK_NEAR(brake20,-1.81,.20);CHECK_NEAR(brake50,-1.38,.12);
+    CHECK_NEAR(brake20,-1.81,.08);CHECK_NEAR(brake50,-1.38,.08);
+    CHECK_NEAR(steady(50,10,true,{0,.1}),-2.50,.08);
+    CHECK_NEAR(steady(50,10,true,{0,.05,3}),-1.61,.08);
     CHECK(steady(50,10,true,{0,.1},0,35000)>steady(50,10,true,{0,.1}));
     CHECK_NEAR(steady(40,10,true,{},.05)-steady(40,10,true,{}),-.4903,.001);
     for(const auto kmh:{10.,40.}) {
@@ -1826,6 +1827,7 @@ void CityIdleCreep() {
     p.reset(v,5,11967,false,false,.018,.02);
     AccMpc acc;
     bool brake=false;
+    double peak=0;
     for(int i=0;i<450;++i) {
         AccMpc::Input in;in.enable=true;in.ego_speed_mps=v;in.ego_accel_mps2=a;in.set_speed_mps=15.14;
         p.feedback(in,0);
@@ -1842,10 +1844,11 @@ void CityIdleCreep() {
             }
         } else {
             CHECK_NEAR(in.accel_request_mps2,-1.25,1e-8);
+            if(v>.1) peak=std::max(peak,p.applied.brake);
             brake|=p.applied.brake>0 && v>.1;
         }
     }
-    std::printf("protected brake %d, v %.4f, total %.3f m\n",int(brake),v,x);
+    std::printf("protected brake %d (peak %.4f), v %.4f, total %.3f m\n",int(brake),peak,v,x);
     CHECK(brake && v==0 && x<9);
 }
 

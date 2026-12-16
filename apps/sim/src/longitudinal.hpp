@@ -27,6 +27,26 @@ struct Pedals {
     bool engine_brake=false;
 };
 
+// 두 MCAP에서 SDK 전방 가속도는 60 Hz 10프레임의 속도 차분이다.
+// 물리 적분과 저크 측정에는 순간 가속도를 보존하고 관측만 같은 시간 폭으로 평균한다.
+struct SdkAcceleration {
+    static constexpr double duration=10./60;
+    struct Interval {double dt,dv;};
+    std::deque<Interval> intervals;
+    double seconds=0,change=0;
+    void push(double dv,double dt) {
+        intervals.push_back({dt,dv});seconds+=dt;change+=dv;
+        while(seconds>duration) {
+            auto& i=intervals.front();
+            const double remove=std::min(seconds-duration,i.dt);
+            const double part=i.dv*remove/i.dt;
+            seconds-=remove;change-=part;i.dt-=remove;i.dv-=part;
+            if(i.dt==0) intervals.pop_front();
+        }
+    }
+    double value() const {return seconds>0?change/seconds:0;}
+};
+
 // Scania S 6x2, G33CM-R. docs/vehicle/31_plant_parameters.md, ACC_Controller.cpp의
 // 토크·제동 표, acc/results/auto_shift_fit.json. 클러치와 변속 문턱은 근사값이다.
 struct Powertrain {
@@ -41,6 +61,7 @@ struct Powertrain {
         return ys[N-1];
     }
 
+    SdkAcceleration acceleration;
     double mass=20300,rpm=550,torque=0,shift_s=0,braking=0,retarding=0;
     bool trailer=true,lowered=false;
     int gear=0;
@@ -147,6 +168,7 @@ struct Powertrain {
         const double decel=std::max(eb,braking)+retarding;
         const double force=(drive-resistance)/effective_mass-decel-gravity*std::sin(pitch);
         const double next=std::max(0.,v+force*dt);
+        acceleration.push(next-v,dt);
         a=(next-v)/dt;v=next;
     }
 };
