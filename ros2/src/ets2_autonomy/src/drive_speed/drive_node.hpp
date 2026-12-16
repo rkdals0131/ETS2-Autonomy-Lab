@@ -7,7 +7,7 @@
 #include "control/drive_session.hpp"
 #include "control/frame_inputs.hpp"
 #include "control/frame_pacer.hpp"
-#include "control/lane_source.hpp"
+#include "control/drive_files.hpp"
 #include "control/pad_trigger.hpp"
 #include "control/parameters.hpp"
 #include "control/turn_signal.hpp"
@@ -67,25 +67,12 @@ struct DriveNode {
     uint8_t taken=0;
     // The reason a session ended (DisengageLog's codes) and its detail.
     std::string end_reason,end_detail;
-    // The planner's turn signal as lever presses (turn_signal.hpp): one object for all sessions on
-    // one clock, so a signal the assistance left on at a session end is still its own (and goes
-    // off without a planner) at the next. The lever: -1/1, 2 hazards, 0 off; none without a
-    // current powertrain state.
-    TurnSignalControl turn_signals;Clock::time_point signal_clock{};
-    // The planner's activate requests as presses (activate_press.hpp): one object for all sessions;
-    // a new request is pressed only in a session's frame, and taken as seen in the standby.
-    ActivatePresses activate_presses;
+    control::DriveCore road;
+    Clock::time_point signal_clock{};
     // Autopilot: the pad (pad_trigger.hpp) and the provider's route file (whether the game has a destination).
     XInputPad pad;PadPress pad_press{PadCombo{}};
     std::string route_path;
-    // start: the path file is read once at the start. cruise, autopilot: it is the provider's follow
-    // output, read at each engagement (it may not exist yet).
-    std::unique_ptr<LanePath> lane;
-    int lane_side=0; // cruise mode: the file the lane came from, 0 followed, -1/1 left/right side lane
-    // The lane files (lane_source.hpp: parsed once per version).
-    LaneSource lane_source{""};
-    // Why find_lane found no lane.
-    std::string lane_problem;
+    std::optional<control::DriveFiles> lane_source;
 
     bool stopped() const;
     uint8_t axes() const;
@@ -96,9 +83,6 @@ struct DriveNode {
     double cruise_speed(const FrameInputs& in) const;
     // The kinematic rear point (kinematic_axles.hpp) in the world, from the GT pose.
     static std::array<double,2> rear_point(const FrameInputs& in);
-    // Cruise mode: the provider's follow file and its side lanes (<file>.left/.right.json, only
-    // where such a lane exists).
-    std::unique_ptr<LanePath> read_lane(int side);
     // The lane the truck is in (nearest, within half its width) from the three files, or none
     // and why not (lane_problem).
     std::pair<std::unique_ptr<LanePath>,int> find_lane(const FrameInputs& in);

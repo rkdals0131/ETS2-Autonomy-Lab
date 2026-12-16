@@ -379,8 +379,8 @@ End YardMode::yard_drive(bool start) {
         if(pad_press.update(pad.read(now)) && !cancel_request) {cancel_request=true;cancel_why="cancelled by the start button";std::cout<<"Pad "<<pad_press.combo().name<<": yard mode cancelled"<<std::endl;}
         if(!yard_on.load() && !cancel_request) {cancel_request=true;cancel_why="the yard mode was switched off";std::cout<<"Yard mode switched off: cancelled"<<std::endl;}
         yard_place(frame,now,false);yard_route_read(now);
-        if(const auto lever=signal_lever(frame,now)) turn_signals.observe(signal_t(now),*lever);
-        activate_presses.update(frame.activate_requests,false);
+        if(const auto lever=signal_lever(frame,now)) road.turn_signals.observe(signal_t(now),*lever);
+        road.activate_presses.update(frame.activate_requests,false);
         // ---- The maneuver (50 Hz).
         const auto parking_brake=parking_brake_of(frame,now);
         const auto before=maneuver.report();
@@ -456,15 +456,15 @@ End YardMode::yard_drive(bool start) {
         command.engine_presses=counts.engine_presses;command.gear_up_presses=counts.gear_up_presses;command.gear_reverse_presses=counts.gear_reverse_presses;
         command.attach_presses=counts.attach_presses;
         command.parking_brake_presses=counts.parking_brake_presses+(first_command?0u:end_park.parking_brake_presses);
-        command.left_signal_presses=turn_signals.left;command.right_signal_presses=turn_signals.right;
+        command.left_signal_presses=road.turn_signals.left;command.right_signal_presses=road.turn_signals.right;
         // The session's activate press at the company's marker (yard_press_enter_at_marker): one count up
         // after the epoch's first command (the relay presses counts above that); the epoch stays 1 s after.
         if(yard_press_pending && !first_command) {
-            ++activate_presses.presses;yard_press_pending=false;press_hold_until=now+1s;
-            char text[160];std::snprintf(text,sizeof text,"Yard: activate press %u at %.1f s (the company's marker, HUD activation 14)",unsigned(activate_presses.presses),t);
+            ++road.activate_presses.presses;yard_press_pending=false;press_hold_until=now+1s;
+            char text[160];std::snprintf(text,sizeof text,"Yard: activate press %u at %.1f s (the company's marker, HUD activation 14)",unsigned(road.activate_presses.presses),t);
             std::cout<<text<<std::endl;
         }
-        command.activate_presses=activate_presses.presses;
+        command.activate_presses=road.activate_presses.presses;
         first_command=false;
         if(enabled_axes&2) pedal_sequence=command.sequence;
         publisher->publish(command);last_command=command;

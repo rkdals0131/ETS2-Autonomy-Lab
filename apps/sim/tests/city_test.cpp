@@ -4,6 +4,9 @@
 // by StaticLaneSource). The crossing: a west-east road through prefab "abc" (curve 0) and a
 // south-north road through it (curve 1), crossing at the origin; roads 290 m long each side.
 #include "city/city_sim.hpp"
+#include "city/drive_adapter.hpp"
+#include "drive_speed/drive_adapter.hpp"
+#include <bit>
 #include "control/policy_drive.hpp"
 #include "planning/zone_detour.hpp"
 #include <nlohmann/json.hpp>
@@ -1401,6 +1404,110 @@ void CityTrajFollow() {
 }
 
 // A policy's controls from t 5 every 0.1 s: steering 0, 0.1, 0.3 (linear between, the slope the rate), requests 1, -2.
+// 게임 메시지와 SIL 플랜트로 나간 명령을 비교한다. 각 차량은 별도의 차로와 응답 이력을 유지한다.
+struct TwoLanes : control::DriveMap {
+    std::unique_ptr<LanePath> load(int side) override {
+        if(side>0) return {};
+        const double y=-side*3.75;
+        auto path=std::make_unique<LanePath>(std::vector<std::array<double,2>>{{-50,y},{500,y}},3.75);
+        path->path_id=7+side;
+        return path;
+    }
+};
+
+struct DriveTrace {
+    mppi::Why why;
+    uint8_t mode;
+    long long path;
+    uint64_t steering,throttle,brake,request;
+    int retarder;
+    bool engine_brake;
+    bool operator==(const DriveTrace&) const=default;
+};
+
+struct DriveScenario {
+    TwoLanes map;
+    control::DriveCore core;
+    mppi::State policy;
+    std::vector<TrafficObject> objects;
+    bool changing;
+    explicit DriveScenario(bool turn):changing(turn) {core.lane=map.load(0);}
+    DriveTrace step(int k,bool game) {
+        control::DriveInput in(policy,objects);
+        in.t=in.signal_t=k*.02;
+        in.now=control::DriveInput::Clock::time_point(std::chrono::milliseconds(k*20));
+        in.pilot_mode=in.direct=true;in.map=&map;in.engine_rpm=1050;in.gear=7;in.gear_known=true;
+        in.mass_prior_kg=changing?20300:11967;in.trailer=changing;in.parking_brake=false;in.speed_limit=16;
+        in.ego_x=.2*k;in.speed=10;
+        in.steering_applied=changing?.01:-.02;
+        const bool request=changing && k>=5 && k<40;
+        in.wanted_signal=request?-1:0;
+        in.lever=changing && k>=6 && k<41?-1:0;
+        double accel=.73;
+        objects.clear();
+        if(changing) {
+            in.ego_y=std::clamp((k-12)*.18,0.,3.75);
+            if(k>=55 && k<80) in.zone=[&](const auto&,const auto&) {
+                planning::ZoneRunnerOutput z;z.hold_s=core.lane->progress+40;return z;
+            };
+            if(k>=110 && k<135) accel=-4;
+            if(k>=145 && k<185) {in.map=nullptr;core.lane.reset();}
+            if(k==185) core.lane=map.load(-1);
+        } else {
+            in.ego_y=k>=20 && k<45?3.75:0;
+            if(k>=20 && k<45) {
+                in.speed=1.48;
+                objects.push_back({19,in.ego_x+12,3.75,0,0,4,1.8,0});
+            }
+            if(k>=100 && k<130) objects.push_back({41,in.ego_x+9,0,0,0,4,1.8,0});
+            if(k>=130 && k<162) in.speed=0;
+        }
+        if(k%5==0 && !(changing && k>=85 && k<110)) {
+            const double steer=changing?.04:-.03;
+            json reply={{"branch","v3-hybrid"},{"choice",accel==-4?-1:3},{"lever",*in.wanted_signal},
+                        {"traj",{{0,0,0,0,10},{8,80,0,0,10}}},
+                        {"controls",{{"dt",.1},{"steer",{steer,steer+.01}},{"accel",{accel}}}}};
+            mppi::receive_policy(policy,reply,{in.ego_x,in.ego_y,0},int64_t(k)*20000000);
+        }
+        struct RelayMessage : control::DriveCommand {uint8_t axes=0;} message;
+        city::PlantCommand plant;
+        const auto out=game?drive_speed::drive_tick(core,in,message):city::drive_tick(core,in,plant);
+        CHECK(out.release.empty());
+        if(k==2) CHECK(out.why==mppi::Why::Drives && out.debug.path_id==7);
+        if(changing) {
+            if(k==10) CHECK(core.lane_change.request==-1 && out.debug.path_id==7);
+            if(k==28) CHECK(out.debug.path_id==6);
+            if(k==60) CHECK(out.why==mppi::Why::ZoneDetour && !(out.request>0));
+            if(k==101) CHECK(out.why==mppi::Why::Stale);
+            if(k==125) CHECK(out.request==-4 && out.command.brake>0);
+            if(k==160) CHECK(out.lcc==Lcc::Search && out.debug.path_id==0 && out.why==mppi::Why::Drives);
+        } else {
+            if(k==30) CHECK(out.debug.path_id==7 && out.debug.vehicle_id==19 && out.request<=-1.25);
+            if(k==115) CHECK(out.why==mppi::Why::AccEmergency && out.acc.mode==AccMpc::Emergency && out.command.brake>0);
+            if(k==210) CHECK(out.why==mppi::Why::Drives && out.acc.mode!=AccMpc::Emergency);
+        }
+        const auto bits=[](double x) {return std::bit_cast<uint64_t>(x);};
+        return {out.why,out.acc.mode,out.debug.path_id,bits(game?message.steering:plant.steering),
+                bits(game?message.throttle:plant.pedals.throttle),bits(game?message.brake:plant.pedals.brake),
+                bits(out.request),game?message.retarder_step:plant.pedals.retarder,
+                game?message.engine_brake:plant.pedals.engine_brake};
+    }
+};
+
+// 동일 입력의 두 어댑터와, 차량마다 단독으로 실행한 결과를 교차 실행 결과와 비트 단위로 대조한다.
+void CityDriveParity() {
+    constexpr int frames=225;
+    std::vector<DriveTrace> turn,stop;
+    {DriveScenario a(true);for(int k=0;k<frames;++k) turn.push_back(a.step(k,true));}
+    {DriveScenario b(false);for(int k=0;k<frames;++k) stop.push_back(b.step(k,true));}
+    DriveScenario a(true),b(false);
+    for(int k=0;k<frames;++k) {
+        CHECK(a.step(k,false)==turn[k]);
+        CHECK(b.step(k,false)==stop[k]);
+    }
+    std::printf("두 어댑터와 차량별 교차 실행 대조 %d프레임\n",2*frames);
+}
+
 void CityDirectControl() {
     DirectControl d;
     CHECK(!d.ready());
@@ -2042,7 +2149,7 @@ int main(int argc,char** argv) {
         {"CityTrajFollow",CityTrajFollow},{"CityTrajFollowStandAndStart",CityTrajFollowStandAndStart},
         {"CityTrajKeepsTheTargetLane",CityTrajKeepsTheTargetLane},{"CityTrajAdoptsParallelLane",CityTrajAdoptsParallelLane},
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
-        {"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
+        {"CityDriveParity",CityDriveParity},{"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSearchStop",CityDirectSearchStop},
         {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},

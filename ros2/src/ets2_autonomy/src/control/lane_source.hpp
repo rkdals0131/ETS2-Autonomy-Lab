@@ -74,7 +74,8 @@ private:
 // negative lane distance along the first point's tangent.
 // seen: the path ids of the files read up to the one taken (0: none, or not read).
 struct TakenLane {std::unique_ptr<LanePath> lane;int side=0;double ds=0;std::array<long long,3> seen{0,0,0};};
-inline TakenLane take_over_lane(LaneSource& source,const LanePath& lane,double x,double y) {
+template<class Source>
+inline TakenLane take_over_lane(Source& source,const LanePath& lane,double x,double y) {
     const auto here=lane.project(x,y,lane.progress,lane.progress+LanePath::track_window_m).s;
     const auto offset=lane.offset(x,y,here),heading=lane.heading(here);
     TakenLane out;

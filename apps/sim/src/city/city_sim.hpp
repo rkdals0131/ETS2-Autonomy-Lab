@@ -1,34 +1,7 @@
 #pragma once
-// The city simulator: a real map strip (C1 lane graph), AI traffic on it with
-// traffic lights and right of way (city/city_traffic.hpp), and the ego truck driven by the game
-// stack's own code in closed loop:
-//   lanes     the map provider in offline follow mode writes the ego's lane files from the ego's
-//             placement every 0.5 s (city/lane_source.hpp), as in the game
-//   planner   planning::Context and the repo's behavior tree (config/behavior.xml) at 10 Hz over a
-//             World filled as planner_node.cpp fills it: the lane files (read once a second, every
-//             event kind), the AI boxes as traffic ground truth and the simulated traffic lights
-//             as SemaphoreState entries; every stop kind on (traffic lights, barriers, destination,
-//             junction yields, stop signs), junction turn signals, the yield's junction speed cap
-//   speed     drive_speed's chain at 50 Hz (gt_drive_node.cpp's order): set speed, the speed limit,
-//             curve speed (control/curve_speed.hpp), the junction speed cap (control/junction_turn.hpp,
-//             cap only), the lane end and the planner's stop point as virtual leads
-//             (control/stop_point.hpp), the limit preview (control/speed_limit_preview.hpp), the lead
-//             from the traffic (control/lead_selection.hpp, control/lead_tracker.hpp) and the
-//             generated ACC MPC (control/acc_mpc.hpp) and pedal-driven powertrain
-//   lateral   lateral "drive" (the default): drive_speed's lateral chain in gt_drive_node.cpp's
-//             order on the measured plant (city/truck_plant.hpp): the lane in use read from the
-//             provider's three files every 0.25 s (the followed file, a lane beside after a lane
-//             change, the same lane taken from whichever file has it once the provider moved on), the
-//             turn signal lane change (control/lane_change_request.hpp from the simulated lever that
-//             control/turn_signal.hpp presses, control/lane_merge.hpp), the junction speed cap and the
-//             wide turns (control/junction_turn.hpp, junction_paths), LCC's state (control/lcc_state.hpp)
-//             and the generated LCC MPC (control/lcc_mpc.hpp, drive_speed's default lateral=mpc) through
-//             VirtualEps into the steering. "snap": the drive axle exactly on the followed
-//             lane (the smoothed LanePath::local), the trailer by the kinematic hitch model of sim.cpp,
-//             no lane change executor
-// The ACC leaves HOLD by itself only for a lead that pulls away within 3 s; in the game the driver
-// taps the accelerator otherwise. Here a simulated tap does that after 1 s in HOLD with nothing to
-// wait for, and is counted (driver_taps).
+// 게임과 동일한 DriveCore에서 조향과 페달, 보조 제동을 계산한다.
+// 어댑터는 실제 시계와 관측을 가상 시간과 지도·교통·차량 관측으로 대체한다.
+// 궤적 추종 비교와 차로 중심에 고정하는 snap은 직접 제어 경로와 구분한다.
 #include "city/city_traffic.hpp"
 #include "city/graph.hpp"
 #include "city/lane_source.hpp"
@@ -336,15 +309,9 @@ private:
     void start_pose();
     void provider_update();
     void reload_ego_lane();
-    // lateral "drive": drive_speed's lane in use (find_lane, the 0.25 s read), the frame's lateral chain
-    // before the longitudinal one (lane change, junction turns, the errors, LCC, the MPC) and the
-    // measures after the plant's step.
-    bool find_lane();
-    void read_lanes();
-    void lateral_frame();
-    bool make_room_step();
+    bool driver_tap();
+    void reverse_step();
     void plant_step(double input);
-    void steer_step();
     void lateral_measures();
     void control();
     void plan_tick();

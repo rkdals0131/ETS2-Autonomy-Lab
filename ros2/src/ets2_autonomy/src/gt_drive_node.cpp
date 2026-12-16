@@ -167,9 +167,8 @@ int GtDrive::run() {
     // control button too while moving. resident: cruise or autopilot mode.
     pilot_mode=initial.engage=="autopilot";resident=cruise_engage || pilot_mode;
     // The lane files (lane_source.hpp: parsed once per version).
-    lane_source=LaneSource(initial.path_file);
-    scene_source=junction_turn::SceneSource(junction_turn::scene_file(initial.path_file));
-    if(!resident && !initial.path_file.empty()) try {lane=lane_source.load(0);} catch(const std::exception& e) {
+    lane_source.emplace(initial.path_file);
+    if(!resident && !initial.path_file.empty()) try {road.lane=lane_source->load(0);} catch(const std::exception& e) {
         std::cerr<<e.what()<<std::endl;rclcpp::shutdown();return 1;
     }
     if(!initial.arm || !valid_driving_parameters(initial)) {
@@ -215,7 +214,7 @@ int GtDrive::run() {
         live.wanted_signal=std::clamp(int(value->data),-2,2);live.wanted_signal_time=Clock::now();
     });
     auto pcs=drive_io::subscribe<std_msgs::msg::Float64>(*node,"/ets2/planning/speed_cap",rclcpp::QoS(1),[&](std_msgs::msg::Float64::SharedPtr value) {
-        planner_cap.receive(clock_s(),value->data);
+        road.planner_cap.receive(clock_s(),value->data);
     });
     // The planner's activate presses asked so far (a manual toll booth; activate_press.hpp).
     auto acs=drive_io::subscribe<std_msgs::msg::UInt32>(*node,"/ets2/planning/activate",rclcpp::QoS(1),[&](std_msgs::msg::UInt32::SharedPtr value) {
@@ -244,7 +243,7 @@ int GtDrive::run() {
         if(const auto now=Clock::now();now-gt_reported>=5s) {std::cerr<<"Dropped outside a session: "<<what<<" ("<<gt_dropped<<" since the last report)"<<std::endl;gt_reported=now;gt_dropped=0;}
     };
     // GT pose, geometry and traffic: for the lane, and in cruise and autopilot mode for leads without one.
-    ground_truth=lane || resident;
+    ground_truth=road.lane || resident;
     if(ground_truth) {
         ps=drive_io::subscribe<geometry_msgs::msg::PoseStamped>(*node,"/ets2/ground_truth/ego/pose",rclcpp::QoS(1),[&](geometry_msgs::msg::PoseStamped::SharedPtr msg) {
             const auto& p=msg->pose.position;const auto& q=msg->pose.orientation;
@@ -391,13 +390,13 @@ int GtDrive::run() {
     };
     uint8_t stop_reason_said=0;
     auto sps=drive_io::subscribe<ets2_msgs::msg::StopPoint>(*node,"/ets2/planning/stop",rclcpp::QoS(1),[&](ets2_msgs::msg::StopPoint::SharedPtr m) {
-        if(stop_points.receive({m->path_id,m->s,m->reason,m->prefab_uid,m->number,m->other_path_id,m->other_s},signal_t(Clock::now()))) {
-            stop_reason_said=stop_points.active()?m->reason:0;
-            if(!stop_points.active()) {std::cout<<"Stop point cancelled"<<std::endl;return;}
+        if(road.stop_points.receive({m->path_id,m->s,m->reason,m->prefab_uid,m->number,m->other_path_id,m->other_s},signal_t(Clock::now()))) {
+            stop_reason_said=road.stop_points.active()?m->reason:0;
+            if(!road.stop_points.active()) {std::cout<<"Stop point cancelled"<<std::endl;return;}
             std::cout<<"Stop point: s="<<m->s<<" on path "<<m->path_id;
             for(size_t i=0;i<m->other_path_id.size() && i<m->other_s.size();++i) std::cout<<(i?", ":" (also s=")<<m->other_s[i]<<" on path "<<m->other_path_id[i]<<(i+1==std::min(m->other_path_id.size(),m->other_s.size())?")":"");
             std::cout<<stop_reason(*m)<<std::endl;
-        } else if(stop_points.active() && m->reason!=stop_reason_said) {
+        } else if(road.stop_points.active() && m->reason!=stop_reason_said) {
             stop_reason_said=m->reason;
             std::cout<<"Stop point: the same line, now"<<stop_reason(*m)<<std::endl;
         }
@@ -489,7 +488,7 @@ int GtDrive::run() {
             bool pad_said=false;
             // The session in autopilot mode or at the cruise speed, its end logged, the control released.
             const auto engage=[&](double speed)->End {
-                taken=0;std::tie(lane,lane_side)=find_lane(live);
+                taken=0;std::tie(road.lane,road.lane_side)=find_lane(live);
                 // The autopilot drives: the yard session drops what it waited for, the arrival is new.
                 if(pilot_mode) {yard_arrived=false;yard_handover_pending=false;if(yard_session) yard_session->to_idle("the autopilot drives");}
                 End end=End::Released;
@@ -624,9 +623,9 @@ int GtDrive::run() {
                     }
                 }
                 // Lever changes between sessions are the driver's (nothing is pressed here).
-                if(const auto lever=signal_lever(live,Clock::now())) turn_signals.observe(signal_t(Clock::now()),*lever);
+                if(const auto lever=signal_lever(live,Clock::now())) road.turn_signals.observe(signal_t(Clock::now()),*lever);
                 // Activate requests between sessions are seen, never pressed later.
-                activate_presses.update(live.activate_requests,false);
+                road.activate_presses.update(live.activate_requests,false);
                 if(resume_until) {
                     const auto now=Clock::now();
                     const bool running=live.vehicle && live.drive && now-live.vehicle_time<=200ms && now-live.drive_time<=200ms && !live.vehicle->paused && live.drive->available;

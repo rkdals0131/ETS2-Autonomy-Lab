@@ -22,23 +22,10 @@ std::array<double,2> DriveNode::rear_point(const FrameInputs& in) {
     return std::array<double,2>{in.ego_x+axles.rear_x*std::cos(in.ego_yaw),in.ego_y+axles.rear_x*std::sin(in.ego_yaw)};
 }
 
-std::unique_ptr<LanePath> DriveNode::read_lane(int side) {return lane_source.read(side);}
-
 std::pair<std::unique_ptr<LanePath>,int> DriveNode::find_lane(const FrameInputs& in) {
-    if(initial.path_file.empty()) {lane_problem="no path_file";return {nullptr,0};}
+    if(initial.path_file.empty()) {road.lane_problem="no path_file";return {nullptr,0};}
     const auto [x,y]=rear_point(in);
-    std::pair<std::unique_ptr<LanePath>,int> best{nullptr,0};double best_d=0;
-    lane_problem.clear();
-    for(const int side:{0,-1,1}) {
-        std::unique_ptr<LanePath> fresh;
-        try {fresh=lane_source.load(side);}
-        catch(const std::exception& e) {if(!side) lane_problem=is_no_lane_error(e.what())?std::string(e.what()):std::string("lane file unusable: ")+e.what();continue;}
-        const auto p=fresh->track(x,y,in.ego_yaw);
-        if(p.d<=fresh->width/2 && fresh->remaining()>50) {if(!best.first || p.d<best_d) {best_d=p.d;best={std::move(fresh),side};}}
-        else if(!side) lane_problem="lane file is "+std::to_string(p.d)+" m from the truck, "+std::to_string(fresh->remaining())+" m ahead";
-    }
-    if(best.first) lane_problem.clear();
-    return best;
+    return lane_source->find(x,y,in.ego_yaw,road.lane_problem);
 }
 
 End DriveNode::ending(End end,const char* reason,std::string detail) {end_reason=reason;end_detail=std::move(detail);return end;}

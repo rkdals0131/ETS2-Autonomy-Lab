@@ -24,7 +24,7 @@ ets2_add_controllers("${CONTROL_ROOT}" acc_controller lcc_controller "")
 # one of these .cpp files rebuilds that file and relinks. The list is core_sources.cmake, which the
 # simulator, tests/ and research/ trees build from too.
 include(${CMAKE_CURRENT_SOURCE_DIR}/core_sources.cmake)
-ets2_autonomy_add_libraries(ets2_autonomy_core BEHAVIOR ets2_behavior ACC acc_controller)
+ets2_autonomy_add_libraries(ets2_autonomy_core BEHAVIOR ets2_behavior ACC acc_controller LCC lcc_controller)
 add_executable(drive_speed src/gt_drive_node.cpp src/drive_speed/drive_node.cpp src/drive_speed/session.cpp src/drive_speed/yard.cpp src/drive_speed/ros_io.cpp)
 target_compile_features(drive_speed PRIVATE cxx_std_20)
 # The yard mode (S43) includes planning/ and control/ headers by their path under src.
@@ -163,7 +163,7 @@ if(MSVC)
                  control_latency_test longitudinal_test planning_test occupancy_test lidar_input_test disengage_log_test drive_rules_test drive_logic_test
                  policy_test zone_planner_test)
     if(TARGET ${target})
-      target_compile_options(${target} PRIVATE /W4 /external:anglebrackets /external:W0)
+      target_compile_options(${target} PRIVATE /W4 /utf-8 /external:anglebrackets /external:W0)
     endif()
   endforeach()
   # C4702 (unreachable code) is a code generation warning: /external does not stop it, and
