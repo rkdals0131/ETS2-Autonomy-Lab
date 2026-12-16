@@ -267,7 +267,7 @@ class Mppi:
             device = "cpu"
         self.device = device
         self.ms = []
-        self.log = gzip.open(log, "wt", encoding="utf-8", newline="\n") if log else None
+        self.open_log(log)
         TIMES["import_torch"] += time.perf_counter() - t0
         self.preview = None
         if sample_pipe or sample_log:
@@ -293,6 +293,10 @@ class Mppi:
             finally:
                 _winapi.CloseHandle(handle)
 
+    def open_log(self, log):
+        self.log = gzip.open(log, "wt", encoding="utf-8", newline="\n", compresslevel=1) if log else None
+        self.next_flush = time.perf_counter()+1.
+
     def start_writer(self, log):
         from traj.v3_collect import Writer
         self.writer = Writer(Path(log).parent, self.collect_rig)
@@ -307,9 +311,15 @@ class Mppi:
         last = self.planner.last
         answer = {**answer, "branch": last["branch"], "solve_ms": round(self.ms[-1], 1)}
         COUNTS["branch " + last["branch"]] += 1
-        if self.log:
-            self.log.write(json.dumps({"t": scene.get("t"), **last}, separators=(",", ":")) + "\n")
         return answer
+
+    def log_answer(self, scene):
+        if self.log:
+            self.log.write(json.dumps({"t": scene.get("t"), **self.planner.last}, separators=(",", ":")) + "\n")
+            now = time.perf_counter()
+            if now >= self.next_flush:
+                self.log.flush()
+                self.next_flush = now+1.
 
     def summary(self):
         if self.collect_rig:
@@ -337,7 +347,7 @@ class Mppi:
             self.torch.cuda.reset_peak_memory_stats()
         self.ms.clear()
         self.warm_s = 0.
-        self.log = gzip.open(args.log, "wt", encoding="utf-8", newline="\n")
+        self.open_log(args.log)
 
 
 def connections():
@@ -474,6 +484,15 @@ def make_policy(args):
 
 
 def run_policy(policy, args, scenes, send, start, view=None):
+    try:
+        return serve_scenes(policy, args, scenes, send, start, view)
+    finally:
+        # Also finish the gzip stream when a pipe closes during the final send.
+        if isinstance(policy, Mppi) and policy.log and not policy.log.closed:
+            policy.log.close()
+
+
+def serve_scenes(policy, args, scenes, send, start, view):
     dump = gzip.open(args.dump, "wt", encoding="utf-8", compresslevel=args.dump_level) if args.dump else None
     t = time.perf_counter()
     TIMES["startup"] = t - start
@@ -495,7 +514,13 @@ def run_policy(policy, args, scenes, send, start, view=None):
             answer = {"traj": [], "policy_error": repr(e)}
         t_answer = time.perf_counter()
         encoded = json.dumps(answer, separators=(",", ":"))
-        send(encoded)
+        try:
+            send(encoded)
+        finally:
+            # Compression and flushing can stall. Send first and still record
+            # the last solved scene if the reader closed its end of the pipe.
+            if isinstance(policy, Mppi) and "policy_error" not in answer:
+                policy.log_answer(scene)
         if view and "policy_error" not in answer:
             if not view.show(scene, answer):
                 break

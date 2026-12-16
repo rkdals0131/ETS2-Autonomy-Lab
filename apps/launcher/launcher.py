@@ -1131,6 +1131,8 @@ class Controller:
                 self.recording.close()
                 self.update(recording=self.recording.poll())
             self._release_drive()
+            # Let MppiChild close stdin and the policy finish its gzip trailer before closing the job.
+            self._stop_planner(timeout=18)
             if self.relay_stop:
                 self.relay_stop.set()
             if self.relay:
