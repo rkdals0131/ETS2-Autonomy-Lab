@@ -229,6 +229,30 @@ class ChoicesFileTest(unittest.TestCase):
         self.assertIn("zone_detour:=true", with_yard)
         self.assertEqual(with_yard[with_yard.index("zone_detour:=true") - 1], "-p")
 
+    def test_v3_choices(self):
+        """V3 설정을 창에서 저장해도 유지하고, 모델이 없으면 두 노드 모두 적용을 끈다."""
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory, patch.object(launcher, "MPPI_PYTHON", Path(sys.executable)):
+            path = Path(directory) / "choices.json"
+            model = Path(directory) / "Stage 5 best.pt"
+            options = dict(mppi="drive", mppi_policy="v3-hybrid", v3_checkpoint=str(model), v3_value_weight=0.)
+            path.write_text(json.dumps(options), encoding="utf-8")
+            choices = launcher.load_assist_choices(path)
+            self.assertEqual(launcher.save_assist_choices(choices, path), "")
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            for key, value in options.items():
+                self.assertEqual(saved[key], value)
+            self.assertNotIn("mppi:=drive", launcher.planner_command("lane.json", choices))
+            self.assertNotIn("mppi_drive:=true", launcher.drive_speed_command("lane.json", choices))
+            self.assertIn(str(model), launcher.describe_assist_choices(choices))
+            model.touch()
+            self.assertIn("mppi_drive:=true", launcher.drive_speed_command("lane.json", choices))
+            self.assertIn(f"""mppi_args:='--v3 "{model}" --v3-hybrid --v3-value-weight 0.0'""",
+                          launcher.planner_command("lane.json", choices))
+            with patch.object(launcher, "PROJECT_ROOT", Path(directory)):
+                raw = full(mppi="shadow", mppi_policy="v3-raw", v3_checkpoint=model.name)
+                self.assertIn(f"""mppi_args:='--v3 "{model}"'""", launcher.planner_command("lane.json", raw))
+
     def test_mppi_only_in_the_file(self):
         """mppi (off, shadow, drive) is read from the file and kept when the window saves; the planner gets the
         MPPI child's parameters on shadow and drive, drive_speed mppi_drive:=true on drive only; without the

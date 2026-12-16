@@ -14,6 +14,22 @@
 
 저장한 값이 없으면 `launcher.py`의 `DEFAULT_CHOICES`를 쓴다. `mppi`는 `off`, `shadow`, `drive`다. CUDA Python이 없을 때는 실제 실행 모드를 로그에서 확인한다. `policy`는 독립적인 전술 모델이다. 실행 구성을 조사할 때에는 `planner_command`와 `drive_speed_command`에 같은 설정을 준다.
 
+### V3 궤적 제어
+
+런처를 닫고 `bridge/config/launcher.local.json`의 기존 설정에 다음 항목을 반영한다.
+
+```json
+{
+  "mppi": "shadow",
+  "mppi_policy": "v3-hybrid",
+  "v3_checkpoint": "apps/learn/runs/v3-stage5/v3/r0_s5/best.pt"
+}
+```
+
+`mppi_policy`를 생략하거나 `mppi`로 지정하면 RoadMppi를 사용한다. `v3-hybrid`는 규칙을 병용하고 `v3-raw`는 신경망만 사용한다. 체크포인트는 저장소 루트 기준 상대 경로나 절대 경로로 지정한다. 숫자 `v3_value_weight`를 생략하면 체크포인트의 종단 가치 가중치를 사용한다. 모델 파일이 없으면 런처에 이유를 표시하고 두 노드에서 MPPI를 끈다.
+
+먼저 `shadow`로 1~2분간 주행하며 런처 로그의 정책과 모델 경로, `bridge/recordings/logs/mppi`의 자식 프로세스 로그와 `.jsonl.gz` 기록을 확인한다. 각 응답의 `branch`, `inference_ms`, `lever`로 정책, 추론 시간, 방향지시등 요청을 확인할 수 있다. 적용하려면 런처를 닫고 `mppi`만 `drive`로 바꿔 다시 시작한다. 이때 최신 응답의 차로 변경 요청과 조향·가감속이 적용 조건에 따라 사용된다. 배송 전체 기록은 런처의 녹화 기능으로 별도 저장한다.
+
 ## 실행 로그와 종료
 
 `bridge/recordings/logs/<세션>`에 노드별 로그와 `disengage.jsonl`을 둔다. `bridge/recordings/<주행>/bag`에는 ROS MCAP을 기록한다. 제어권 해제와 축별 조작은 [감사 도구](../audit/README.md)에서 따로 본다.

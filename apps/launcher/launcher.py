@@ -40,6 +40,8 @@ POLICY_NAMES = {"off": "끔", "shadow": "기록만(섀도 모드)", "command": "
 # MPPI_LOG_DIR, the stack drives); drive (drive_speed also applies its steering and acceleration while
 # its answer is fresh, else the ACC and LCC drive). Without the CUDA environment's python it stays off.
 MPPI_NAMES = {"off": "끔", "shadow": "기록만", "drive": "조향·가감속에 적용"}
+MPPI_POLICIES = {"mppi": "RoadMppi", "v3-hybrid": "V3 규칙 병용", "v3-raw": "V3 신경망 단독"}
+MPPI_OPTIONS = ("mppi_policy", "v3_checkpoint", "v3_value_weight")
 MPPI_PYTHON = PROJECT_ROOT / "apps" / "learn" / ".venv-cuda" / "Scripts" / "python.exe"
 MPPI_SCRIPT = PROJECT_ROOT / "apps" / "sim" / "python" / "traj_policy.py"
 MPPI_LOG_DIR = LOG_ROOT / "mppi"
@@ -288,6 +290,7 @@ def load_assist_choices(path=None):
                 choices["engage"] = data["engage"]
             if data.get("mppi") in MPPI_NAMES:
                 choices["mppi"] = data["mppi"]
+            choices.update({k: data[k] for k in MPPI_OPTIONS if k in data})
             if data.get("offset_unit") in OFFSET_UNITS:
                 choices["offset_unit"] = data["offset_unit"]
                 choices["offset_value"] = DEFAULT_OFFSET[data["offset_unit"]]
@@ -309,6 +312,7 @@ def save_assist_choices(choices, path=None):
         mppi = choices.get("mppi", "off")
         data.update(policy=policy if policy in POLICY_NAMES else "off", engage=engage_of(choices), offset_unit=unit, offset_value=value,
                     mppi=mppi if mppi in MPPI_NAMES else "off")
+        data.update({k: choices[k] for k in MPPI_OPTIONS if k in choices})
         temporary.write_text(json.dumps(data), encoding="utf-8")
         os.replace(temporary, path)
         return ""
@@ -341,10 +345,26 @@ def write_relay_config(config):
         return config
 
 
+def mppi_error(choices, python=None):
+    policy = choices.get("mppi_policy", "mppi")
+    if not isinstance(policy, str) or policy not in MPPI_POLICIES:
+        return f"알 수 없는 mppi_policy {policy}"
+    if policy != "mppi":
+        path = choices.get("v3_checkpoint")
+        if not isinstance(path, str) or not path or not (PROJECT_ROOT / path).is_file():
+            return f"V3 체크포인트 파일 없음 ({path})"
+        weight = choices.get("v3_value_weight")
+        if weight is not None and (type(weight) not in (int, float) or not math.isfinite(weight)):
+            return "v3_value_weight에 유한한 숫자가 필요함"
+    if not Path(python or MPPI_PYTHON).is_file():
+        return "CUDA 환경 파이썬 없음"
+    return ""
+
+
 def mppi_of(choices, python=None):
     """The MPPI switch in force: the choice, off without the CUDA environment's python."""
     mode = choices.get("mppi", "off")
-    if mode not in MPPI_NAMES or not Path(python or MPPI_PYTHON).is_file():
+    if mode not in MPPI_NAMES or mode == "off" or mppi_error(choices, python):
         return "off"
     return mode
 
@@ -381,6 +401,15 @@ def planner_command(path_file, choices, stop_event=None, policy_model=None, mppi
     if mppi != "off":
         command += ["-p", "mppi:=" + mppi, "-p", "mppi_python:=" + str(MPPI_PYTHON), "-p", "mppi_script:=" + str(MPPI_SCRIPT),
                     "-p", "mppi_log_dir:=" + str(mppi_log_dir or MPPI_LOG_DIR), "-p", "engage:=" + engage_of(choices)]
+        if choices.get("mppi_policy", "mppi") != "mppi":
+            args = ["--v3", str(PROJECT_ROOT / choices["v3_checkpoint"])]
+            if choices["mppi_policy"] == "v3-hybrid":
+                args.append("--v3-hybrid")
+            if choices.get("v3_value_weight") is not None:
+                args.extend(["--v3-value-weight", str(choices["v3_value_weight"])])
+            # Windows child command line inside a ROS YAML string scalar.
+            value = subprocess.list2cmdline(args).replace("'", "''")
+            command += ["-p", f"mppi_args:='{value}'"]
         if engage_of(choices) == "autopilot":
             for name, value in offset_parameters(choices):
                 command += ["-p", f"{name}:={value}"]
@@ -530,9 +559,12 @@ def describe_assist_choices(choices, policy_model=None):
     if not choices.get("yard_auto", True):
         text += f", {YARD_AUTO_NAME} 끔"
     if choices.get("mppi", "off") in ("shadow", "drive"):
-        text += f", MPPI {MPPI_NAMES[choices['mppi']]}"
-        if mppi_of(choices) == "off":
-            text += "(CUDA 환경 파이썬이 없어 끈 채로 띄움)"
+        policy = str(choices.get("mppi_policy", "mppi"))
+        text += f", {MPPI_POLICIES.get(policy, policy)} {MPPI_NAMES[choices['mppi']]}"
+        if policy in ("v3-hybrid", "v3-raw"):
+            text += f" [{choices.get('v3_checkpoint')}]"
+        if error := mppi_error(choices):
+            text += f" ({error}, 비활성화)"
     return text
 
 
