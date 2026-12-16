@@ -144,7 +144,7 @@ foreach(case CityGraphLinks CityGraphNearestEdge CityGeometricConflicts CitySign
              CityAiKeepsOffNoVehicleRoads CityTrafficWindow CityInjectedVehicle CityAiTimesTheTruckAsTheGame CityAiStopsShortOfTheTruckPath
              CityStyleCurve CityStyleJunctionTurn CityStyleLaunch CityTrajFollow CityTrajFollowStandAndStart
              CityTrajKeepsTheTargetLane CityTrajAdoptsParallelLane CityTrajDeclinesRuleLaneChange CityDirectControl CityDirectStoppedCar CityDirectSearchStop
-             CityPowertrain CityIdleCreep CityPolicyClock CityRigResponse)
+             CityPowertrain CityIdleCreep CityZoneHold CityPolicyClock CityRigResponse)
   add_test(NAME ${case} COMMAND city_test ${case})
 endforeach()
 set_property(TEST CityGraphLinks APPEND PROPERTY LABELS "지도에서 차로 연결과 신호 및 통행 제한 해석")
@@ -184,6 +184,7 @@ set_property(TEST CityAiStyleMixedDistribution APPEND PROPERTY LABELS "차량의
 set_property(TEST CitySnapshotBitExact APPEND PROPERTY LABELS "분기 후 본 주행 보존과 정차 감속 및 접촉 판정" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityBranchesDivergeOnAction APPEND PROPERTY LABELS "합류와 양보에 따른 후속 차량 반응" "통합 시험" REQ-ETS-TRAFFIC)
 set_property(TEST CityPowertrain APPEND PROPERTY LABELS "실측 타력·리타더·서비스 제동과 변속 응답" "단위 시험")
+set_property(TEST CityZoneHold APPEND PROPERTY LABELS "우회 대기 중 정상 감속과 정책 재가속 차단" "통합 시험" REQ-ETS-PORT-OBSTACLE REQ-ETS-TRAJECTORY)
 set_property(TEST CityIdleCreep APPEND PROPERTY LABELS "5단 공회전 전진과 정지 차량 보호 제동" "구성요소 시험" REQ-ETS-FOLLOW)
 set_property(TEST CityPolicyClock APPEND PROPERTY LABELS "가상 응답 나이와 장면 교체 및 만료" "단위 시험" REQ-ETS-TRAJECTORY)
 set_property(TEST CityRigResponse APPEND PROPERTY LABELS "명령 지연과 태그축 상태에 따른 회전" "단위 시험")

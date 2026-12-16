@@ -58,13 +58,13 @@ struct DirectDrive {
     std::optional<DirectControl::Now> now;
     Why why=Why::Off;
 
-    Why select(Frame& f,const State& state,int64_t time_ns,const Settings& settings) {
+    Why select(Frame& f,const State& state,int64_t time_ns,const Settings& settings,bool zone_hold=false) {
         f.answer=state.answer.has_value();
         f.invalid=state.invalid;
         f.child_alive=state.child_alive;
         f.planner_drive=f.answer && state.answer->mode=="drive";
         f.answer_age_s=age(state,time_ns);
-        why=gate(f,settings);
+        why=gate(f,settings,zone_hold);
         now.reset();
         if(why==Why::Drives) now=state.answer->controls.smooth_at(f.answer_age_s);
         return why;

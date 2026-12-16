@@ -27,6 +27,7 @@ struct ZoneRunnerInput {
     double x=0,y=0,yaw=0;                 // base_link
     double hitch=NAN;                     // NaN without a trailer
     double front_rad=0,speed_mps=0;
+    double decel_mps2=1.5,margin_m=2,planner_hold_m=NAN;
     std::vector<std::array<double,2>> lane;double lane_s0=0;   // the followed lane around the truck, s of its first point
     std::vector<TrafficObject> actors;
     bool driving=false;                   // the detour's maneuver (or another) controls the truck
@@ -67,6 +68,7 @@ public:
         }
         ZoneDetourInput d;
         d.t_s=in.t_s;d.enabled=in.enabled;d.zone=in.zone;d.speed_mps=in.speed_mps;d.s_now=s_now;d.driving=in.driving;
+        d.decel_mps2=in.decel_mps2;d.margin_m=in.margin_m;d.planner_hold_m=in.planner_hold_m;
         d.plan_running=job_.valid() && job_plan_;d.barrier_stop=in.barrier_stop;
         d.sweep=has_sweep_?&sweep_:nullptr;d.sweep_t_s=sweep_t_;
         const auto decision=detour_.decide(d);

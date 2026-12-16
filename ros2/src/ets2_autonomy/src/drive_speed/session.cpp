@@ -694,11 +694,18 @@ End DriveSession::session(double set_speed) {
                 speed_target=std::min(speed_target,line);
             }
         }
-        if(lane_frame && acc && std::isfinite(zone_hold_s)) {
-            const double line_ahead=zone_hold_s-lane->progress+front_offset+settings->stop_margin_m;
+        const bool zone_holding=lane_frame && acc && std::isfinite(zone_hold_s);
+        bool zone_override=false;
+        if(zone_holding) {
+            const double remaining=std::max(0.,zone_hold_s-lane->progress);
+            const double line_ahead=remaining+front_offset+settings->stop_margin_m;
             if(mpc) {
                 const auto line=stop_line_lead(line_ahead,front_offset,settings->stop_margin_m);
-                if(line.gap<lead_gap) {lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;}
+                dbg.zone_hold_m=remaining;
+                if(line.gap<lead_gap) {
+                    dbg.previous_stop_gap=dbg.stop_line_gap;dbg.stop_line_gap=line.gap;zone_override=true;dbg.zone_override=true;
+                    lead_gap=line.gap;lead_id=stop_point_id;lead_speed=0;lead_ahead=line.ahead;
+                }
             } else speed_target=std::min(speed_target,stop_line_speed(line_ahead,front_offset,settings->stop_margin_m,settings->stopping_deceleration_mps2));
         }
         if(stop_points.active()) {
@@ -835,16 +842,17 @@ End DriveSession::session(double set_speed) {
         }
         const auto lead=leads.update(lead_id,lead_gap,lead_speed,std::chrono::duration<double>(now-started).count(),{},lead_combination);
         last_lead=lead;
-        const bool at_destination_stop=lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
+        const bool at_destination_stop=!zone_override && lead_id==stop_point_id && !turn_wait && stop_points.active() && stop_points.stop().reason==ets2_msgs::msg::StopPoint::REASON_DESTINATION;
         const bool at_lane_end=lead_id==lane_end_id && lane;
         // MPPI (control/mppi_drive.hpp): its controls in place of LCC's steering and the ACC's request, or why not.
         const auto& mppi_now=direct.now;
         if(mppi_drive) {
             mppi::Frame f;
-            f.drive=true;f.make_room=room && room->controlling();f.zone_detour=zone_drive && zone_drive->controlling();
+            f.drive=true;f.make_room=room && room->controlling();
+            f.zone_detour=zone_drive && zone_drive->controlling();
             f.acc_run=acc_run;f.acc_mpc=mpc;f.acc_emergency=mpc && acc_mpc.output().mode==AccMpc::Emergency;
             f.lcc=lcc;f.driver_steering=driver_steering;f.relative_steering=settings->relative_steering;f.steering_feedback=std::isfinite(frame.drive->steering_applied);
-            const auto why=direct.select(f,mppi_state,steady_ns(),mppi_settings);
+            const auto why=direct.select(f,mppi_state,steady_ns(),mppi_settings,zone_holding);
             const std::string branch=f.answer?mppi_state.answer->branch:std::string();
             if(mppi_state.changed(why)) {
                 if(mppi_now) std::cout<<"MPPI drives: branch "<<branch<<", answer "<<std::lround(f.answer_age_s*1000)<<" ms old"<<std::endl;
@@ -902,7 +910,7 @@ End DriveSession::session(double set_speed) {
                 std::cout<<"ACC resume: "<<release.why<<" (stopped "<<std::lround(release.gap_stop*10)/10.0<<" m behind it)"<<std::endl;
                 dbg.resume=release.why;
             }
-            in.resume=(std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2) || stop_frame.resume || release.resume;
+            in.resume=!zone_holding && ((std::isfinite(frame.drive->throttle_manual) && frame.drive->throttle_manual>.2) || stop_frame.resume || release.resume);
             in.accel_max_mps2=style.accel_mps2;in.set_speed_down_mps2=style.set_speed_down_mps2;
             if(mppi_now) {
                 const auto adjusted=mppi::request(in,*mppi_now,acc_mode_last,dbg.vehicle_id?dbg.vehicle_gap:INFINITY,dbg.vehicle_speed,
@@ -936,7 +944,7 @@ End DriveSession::session(double set_speed) {
             // A non-finite MPC output: its state is lost and does not come back; the session ends
             // without sending this frame (the release follows; the last command sent was finite).
             if(acc_run && out.status==AccMpc::NonFinite) {std::cout<<"ACC MPC output not finite; releasing control"<<std::endl;return ending(End::Released,"acc_fault","ACC MPC output not finite");}
-            stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !turn_wait);
+            stop_points.holding(acc_run && out.mode==AccMpc::Hold && lead_id==stop_point_id && !turn_wait && !zone_override);
             const auto pedals=mppi::actuators(out,acc_run,enabled_axes&4);
             command.throttle=pedals.throttle;command.brake=pedals.brake;
             command.retarder_step=int8_t(pedals.retarder_step);command.engine_brake=pedals.engine_brake;
@@ -975,7 +983,7 @@ End DriveSession::session(double set_speed) {
         // not in the ACC's emergency, not with a vehicle lead within 5 m beyond its end: the ACC's pedals then.
         const double creep_end=lane_frame && junction.creep && std::isfinite(junction.wait_line_s)
                                ?junction_turns.lane_s(*lane,junction.wait_line_s)-lane->progress-front_offset-settings->stop_margin_m:NAN;
-        const bool creeping=!mppi_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
+        const bool creeping=!zone_holding && !mppi_now && acc_run && std::isfinite(creep_end) && !(planner_line && last_stop_s<=junction.wait_line_s)
                             && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                             && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,creep_end)+5);
         // The planner's creep (C9 junction entry, junction_yield.hpp): its yield line (reason 4) moved
@@ -983,7 +991,7 @@ End DriveSession::session(double set_speed) {
         // same pedals, to the line given (the same exceptions).
         const double planner_creep_end=planner_line && stop_points.active() && stop_points.stop().reason==4 && planner_cap_now<=1.05 && std::isfinite(line_ahead_m)
                                        ?line_ahead_m-front_offset-settings->stop_margin_m:NAN;
-        const bool planner_creeping=!mppi_now && !creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
+        const bool planner_creeping=!zone_holding && !mppi_now && !creeping && acc_run && std::isfinite(planner_creep_end) && planner_creep_end<=6
                                     && !(mpc && acc_mpc.output().mode==AccMpc::Emergency)
                                     && !(lead.valid && lead_id!=stop_point_id && lead_id!=lane_end_id && lead.gap_m<std::max(0.0,planner_creep_end)+5);
         if(creeping || planner_creeping) {
@@ -1069,6 +1077,8 @@ End DriveSession::session(double set_speed) {
                     zi.lane.push_back({p.x,p.y});
                 }
             }
+            zi.decel_mps2=stopping_mps2;zi.margin_m=settings->stop_margin_m;
+            if(planner_line) zi.planner_hold_m=line_ahead_m-front_offset-settings->stop_margin_m;
             zi.actors=frame.actors;
             zi.driving=(zone_drive && zone_drive->controlling()) || (room && room->controlling());
             zi.barrier_stop=stop_points.active() && stop_points.stop().reason==::stop_reason::barrier;

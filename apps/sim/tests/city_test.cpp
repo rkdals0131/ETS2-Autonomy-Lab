@@ -5,6 +5,7 @@
 // south-north road through it (curve 1), crossing at the origin; roads 290 m long each side.
 #include "city/city_sim.hpp"
 #include "control/policy_drive.hpp"
+#include "planning/zone_detour.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -1635,6 +1636,54 @@ void CityIdleCreep() {
     CHECK(brake && v==0 && x<9);
 }
 
+// 26.5 km/h에서 우회 준비 거리보다 가까운 장애물을 발견해도 정상 제동하고 대기 중 재출발하지 않는다.
+void approach_zone(double planner_stop_m) {
+    planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.first_s=38.6;
+    planning::ZoneDetour zone;
+    planning::ZoneDetourInput z;z.enabled=true;z.zone.inside=true;z.sweep=&sweep;
+    AccMpc acc;StopPointBrake stop;
+    sim::Powertrain plant;
+    double v=26.5/3.6,a=0,x=0;
+    plant.reset(v,0,25760,true,false,.018,.02);
+    mppi::State state;mppi::DirectDrive direct;
+    json answer={{"controls",{{"dt",.1},{"steer",{0,0}},{"accel",{.73}}}}};
+    bool braking=false;
+    for(int i=0;i<1000;++i) {
+        const double t=i*.02;
+        z.t_s=z.sweep_t_s=t;z.speed_mps=v;z.s_now=x;z.planner_hold_m=planner_stop_m-x;
+        const auto decision=zone.decide(z);
+        CHECK(decision.call==planning::ZoneCall::Hold || decision.call==planning::ZoneCall::Plan);
+        if(!i) CHECK_NEAR(decision.hold_m,planner_stop_m,1e-8);
+        CHECK(decision.hold_m>=0 && x+decision.hold_m<=38.6-z.margin_m);
+        const int64_t ns=1000000000LL+i*20000000LL;
+        mppi::receive_policy(state,answer,{0,0,0},ns);
+        mppi::Frame f;f.drive=f.acc_run=f.acc_mpc=f.lcc=f.relative_steering=f.steering_feedback=true;
+        if(!i) {
+            CHECK(direct.select(f,state,ns,{})==mppi::Why::Drives);
+            CHECK_NEAR(direct.now->accel,.73,1e-6);
+        }
+        CHECK(direct.select(f,state,ns,{},true)==mppi::Why::ZoneDetour && !direct.now);
+        AccMpc::Input in;in.enable=true;in.ego_speed_mps=v;in.ego_accel_mps2=a;in.set_speed_mps=15;
+        in.lead_valid=true;in.lead_gap_m=stop_line_lead(decision.hold_m+4.658+2,4.658,2).gap;
+        plant.feedback(in,0);
+        in.accel_request_mps2=stop.update(true,in.lead_gap_m,v,2,acc.output().a_des_mps2,false,AccMpc::comfort_decel_mps2);
+        const auto& out=acc.update(in,t);
+        CHECK(out.mode!=AccMpc::Emergency);
+        braking|=out.brake>0 && v>.1;
+        plant.advance(v,a,{out.throttle,out.brake,out.retarder_step,out.engine_brake},0,.02);
+        x+=v*.02;
+        if(i>=900) CHECK(v==0 && out.throttle==0 && out.brake>0);
+    }
+    std::printf("정지 목표 %.1f m, 이동 거리 %.3f m, 접촉점까지 %.3f m\n",planner_stop_m,x,38.6-x);
+    CHECK(braking && x>0 && x<=36.6);
+}
+
+void CityZoneHold() {
+    approach_zone(34.5);
+    // 실주행 디버그의 36.5 m는 ACC가 받는 가상 앞차 간격이므로 정차 간격을 제외한다.
+    approach_zone(36.5-acc_standstill_gap_m);
+}
+
 // 48 ms 지연의 소비 시각, 가상 작업 중 교체된 장면과 300 ms 경계를 넘긴 응답을 확인한다.
 void CityPolicyClock() {
     using namespace city;
@@ -1995,7 +2044,7 @@ int main(int argc,char** argv) {
         {"CityTrajDeclinesRuleLaneChange",CityTrajDeclinesRuleLaneChange},
         {"CityDirectControl",CityDirectControl},{"CityDirectStoppedCar",CityDirectStoppedCar},
         {"CityDirectSearchStop",CityDirectSearchStop},
-        {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},
+        {"CityPowertrain",CityPowertrain},{"CityIdleCreep",CityIdleCreep},{"CityZoneHold",CityZoneHold},
         {"CityPolicyClock",CityPolicyClock},{"CityRigResponse",CityRigResponse},
         {"CityGraphLinks",CityGraphLinks},{"CityGraphNearestEdge",CityGraphNearestEdge},{"CityGeometricConflicts",CityGeometricConflicts},{"CitySignalPlan",CitySignalPlan},
         {"CityAiStopsAtRed",CityAiStopsAtRed},{"CityAiYieldsToPriority",CityAiYieldsToPriority},{"CityRedLineCountsOnce",CityRedLineCountsOnce},{"CityEgoStopsAtRedLight",CityEgoStopsAtRedLight},

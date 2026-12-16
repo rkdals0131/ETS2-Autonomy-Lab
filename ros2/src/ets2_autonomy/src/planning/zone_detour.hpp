@@ -4,6 +4,7 @@
 // stands a zone plan (planning/zone_planner.hpp) takes it through the free space back onto the lane.
 // run_zone_request does the work of one request (no threads, no ROS); ZoneDetour decides when.
 #include "control/lane_gap.hpp"
+#include "control/stop_point.hpp"
 #include "control/rig_model.hpp"
 #include "control/trajectory.hpp"
 #include "perception/local_map.hpp"
@@ -109,6 +110,7 @@ struct ZoneDetourInput {
     bool enabled=false;
     LowSpeedZone zone;
     double speed_mps=0;
+    double decel_mps2=1.5,margin_m=2,planner_hold_m=NAN;
     double s_now=NAN;                     // P's lane s now
     bool driving=false;                   // a maneuver controls the truck
     bool plan_running=false;
@@ -132,11 +134,23 @@ public:
         if(!in.enabled || !in.zone.inside) {reset();return d;}
         if(std::abs(in.speed_mps)>=s_.standing_mps || !std::isfinite(in.speed_mps)) still_since_=NAN;
         else if(std::isnan(still_since_)) still_since_=in.t_s;
-        if(in.driving) return d;
-        if(!in.sweep || !(in.t_s-in.sweep_t_s<=s_.fresh_s) || !in.sweep->sweep.hit || !std::isfinite(in.s_now)) return d;
+        if(in.driving) {hold_s_=NAN;return d;}
+        if(!in.sweep || !(in.t_s-in.sweep_t_s<=s_.fresh_s) || !in.sweep->sweep.hit || !std::isfinite(in.s_now)) {hold_s_=NAN;return d;}
         const double contact=in.sweep->sweep.first_s-in.s_now;
-        if(contact>s_.look_ahead_m) return d;
-        d.hold_m=std::max(0.0,contact-s_.hold_before_m);
+        if(!std::isfinite(contact) || contact>s_.look_ahead_m) {hold_s_=NAN;return d;}
+        // 접촉점은 차체를 따라 훑은 결과이므로 앞 범퍼 길이를 다시 빼지 않는다.
+        const double limit=std::max(0.,contact-in.margin_m);
+        const double room=std::max(0.,contact-s_.hold_before_m);
+        const double braking=stop_reaction_m(in.speed_mps,stop_reaction_s)+in.speed_mps*in.speed_mps/(2*in.decel_mps2);
+        // 제동 중 속도가 줄어도 최초 정지선을 매 프레임 다시 앞당기지 않는다.
+        if(!std::isfinite(hold_s_)) {
+            const bool planned=in.planner_hold_m>=0 && in.planner_hold_m<=limit;
+            const double target=room>=braking?room:(planned?in.planner_hold_m:braking);
+            hold_s_=in.s_now+std::clamp(target,0.,limit);
+        }
+        const double cap=std::isfinite(in.planner_hold_m)?std::clamp(in.planner_hold_m,0.,limit):limit;
+        d.hold_m=std::clamp(hold_s_-in.s_now,0.,cap);
+        hold_s_=in.s_now+d.hold_m;
         d.call=ZoneCall::Hold;
         char text[200];
         std::snprintf(text,sizeof text,"the rig on the lane touches an obstacle %.1f m ahead%s",contact,in.barrier_stop?" (a barrier stop in force: no plan)":"");
@@ -154,13 +168,13 @@ public:
     }
     void plan_started() {++tries_;}
     void plan_finished(double t_s,bool ok,const std::string& why) {last_end_=t_s;if(!ok) last_why_=why;}
-    void detour_done() {tries_=0;last_why_.clear();}
+    void detour_done() {hold_s_=NAN;tries_=0;last_why_.clear();}
     int tries() const {return tries_;}
-    void reset() {still_since_=NAN;tries_=0;last_end_=-1e300;last_why_.clear();}
+    void reset() {hold_s_=NAN;still_since_=NAN;tries_=0;last_end_=-1e300;last_why_.clear();}
 
 private:
     ZoneDetourSettings s_;
-    double still_since_=NAN,last_end_=-1e300;
+    double hold_s_=NAN,still_since_=NAN,last_end_=-1e300;
     int tries_=0;
     std::string last_why_;
 };

@@ -97,10 +97,11 @@ struct Frame {
 struct Settings {double max_age_s=.3;};
 
 // The first reason in this order that the ACC and LCC drive, else Drives.
-inline Why gate(const Frame& f,const Settings& s) {
+inline Why gate(const Frame& f,const Settings& s,bool zone_hold=false) {
     if(!f.drive) return Why::Off;
     if(f.make_room) return Why::MakeRoom;
-    if(f.zone_detour) return Why::ZoneDetour;
+    // 우회 기동을 시작하기 전에도 정지 요청은 ACC가 맡는다.
+    if(f.zone_detour || zone_hold) return Why::ZoneDetour;
     if(!f.child_alive) return Why::ChildExit;
     if(f.invalid) return Why::Invalid;
     if(!f.answer) return Why::NoAnswer;

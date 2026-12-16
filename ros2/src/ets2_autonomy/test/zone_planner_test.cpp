@@ -513,7 +513,13 @@ TEST(ZoneDetour,HoldThenPlan) {
     in.enabled=true;
     auto d=detour.decide(in);
     EXPECT_EQ(d.call,planning::ZoneCall::Hold);
-    EXPECT_EQ(d.hold_m,0)<<"contact 20 m ahead, under hold_before_m: stop where it is, never behind P";
+    EXPECT_DOUBLE_EQ(d.hold_m,4.8)<<"3 m/s에서 1.5 m/s²로 정지할 거리";
+    // 감속해도 정지 목표가 앞으로 밀리지 않고 새 접촉점이 가까워지면 여유 거리를 지킨다.
+    in.s_now=101;in.speed_mps=2;
+    EXPECT_NEAR(detour.decide(in).hold_m,3.8,1e-9);
+    sweep.sweep.first_s=104;
+    EXPECT_NEAR(detour.decide(in).hold_m,1.,1e-9);
+    sweep.sweep.first_s=120;
     // Standing: a plan after standing_s.
     in.speed_mps=0;in.t_s=.5;EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::Hold);
     in.t_s=1.4;EXPECT_EQ(detour.decide(in).call,planning::ZoneCall::Hold);
@@ -532,14 +538,15 @@ TEST(ZoneDetour,HoldThenPlan) {
 // The hold as drive_speed's virtual lead (session.cpp: the line hold_s - progress + front + margin ahead of P,
 // stop_line_lead): the gap is hold_m + 5 m (acc_standstill_gap_m), whatever the front and margin. The ACC
 // takes a lead with a gap of 0 or less for none and drives on (the 2026-12-09 18:04:31 contact: hold_m
-// 25 - 40 = -15, a gap of -10 m). Contact 55 m ahead: hold 15 m, gap 20 m; contact 25 m: hold 0, gap 5 m.
+// 25 - 40 = -15, a gap of -10 m). Contact 55 m ahead: hold 15 m, gap 20 m; contact 25 m at 3 m/s: hold 4.8, gap 9.8 m.
 /// @brief 대기 정지선을 현재 트럭 뒤쪽에 두지 않음
 TEST(ZoneDetour,TheHoldIsNeverBehindTheTruck) {
     planning::ZoneResult sweep;sweep.sweep.hit=true;sweep.sweep.last_s=160;
     planning::ZoneDetour detour;
     planning::ZoneDetourInput in;in.enabled=true;in.zone={true,NAN};in.s_now=100;in.speed_mps=3;in.sweep=&sweep;in.sweep_t_s=0;in.t_s=0;
     const double front=7.2,margin=2;
-    for(const auto& [first,hold,gap]:std::array<std::array<double,3>,3>{{{155,15,20},{125,0,5},{100.5,0,5}}}) {
+    for(const auto& [first,hold,gap]:std::array<std::array<double,3>,3>{{{155,15,20},{125,4.8,9.8},{100.5,0,5}}}) {
+        detour.reset();
         sweep.sweep.first_s=first;
         const auto d=detour.decide(in);
         ASSERT_EQ(d.call,planning::ZoneCall::Hold)<<first;
