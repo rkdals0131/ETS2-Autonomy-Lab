@@ -41,7 +41,9 @@ def test_v3_inference_latency(record_property, tmp_path):
     scene = next(s for s in warm_scenes() if s["objects"])
     obs, _ = observe(scene)
     before = used_mib()
-    driver = V3Driver(checkpoint)
+    hybrid = os.environ.get("ETS2_LATENCY_HYBRID") == "1"
+    record_property("hybrid", int(hybrid))
+    driver = V3Driver(checkpoint, hybrid=hybrid)
     if stage5:
         assert driver.net.scorer.value_weight.item() == 2.
     driver.capture()  # FP16, batch 1, empty=False
@@ -61,7 +63,7 @@ def test_v3_inference_latency(record_property, tmp_path):
                 time.sleep(max(0., deadline - time.perf_counter()))
             start = time.perf_counter()
             try:
-                # infer copies the GPU prediction back to the CPU and checks finiteness.
+                # GPU 결과 복사, 유한성 검사와 후보별 탈락 마스크 생성을 포함한다.
                 driver.infer(obs)
             except ArithmeticError:
                 nonfinite += 1

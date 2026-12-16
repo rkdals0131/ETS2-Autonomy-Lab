@@ -125,6 +125,8 @@ class V3Driver:
         choice, scores, traj, applied, controls, heads, ids = np.split(
             values, [1, K+1, K+321, K+481, end, end+9*K])
         self.heads = heads.reshape(K, 9)
+        # 후보 순서대로 접촉, 도로, 신호, 속도 제한에 각각 1, 2, 4, 8을 배정한다.
+        self.zero_mask = np.packbits(self.heads[:, :4] == 0, axis=1, bitorder="little").ravel().tolist()
         self.indices = ids.tolist()
         return int(choice[0]), scores, traj.reshape(80, 4), applied.reshape(80, 2), controls.reshape(K, 80, 2)
 
@@ -180,7 +182,7 @@ class V3Driver:
         terms = [] if all_zero else self.heads[choice].tolist()
         self.last = dict(observe_ms=(observed-start)*1000, infer_ms=(inferred-observed)*1000,
                          relevant_ids=[keys[int(i)] for i in self.indices if i >= 0],
-                         choice_terms=dict(safety=terms[:4], quality=terms[4:], all_zero=all_zero),
+                         choice_terms=dict(safety=terms[:4], quality=terms[4:], all_zero=all_zero, zero_mask=self.zero_mask),
                          branch="v3-hybrid" if self.hybrid else "v3-raw", choice=choice, scores=scores.tolist(),
                          lever=answer["lever"], inference_ms=(time.perf_counter()-start)*1000)
         if self.decoder:

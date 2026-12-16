@@ -108,6 +108,7 @@ class InteractionTest(unittest.TestCase):
         scene = warm_scenes()[0]
         scene["ego"].update(v=5.3/3.6, trailer=None, size=dict(front_m=4.658, rear_m=2.295, width_m=2.5))
         beside = [8., -4.6, 0., 0., 12.1, 2.7, 0., 1, 66]
+        partial = False
         for x in (12.77, 9.8, 8.31, 7.30):
             driver.reset_episode(0)
             scene["objects"] = [[x, -.2, 0., 0., 4.27, 1.78, 0., 0, 77], beside]
@@ -121,6 +122,14 @@ class InteractionTest(unittest.TestCase):
             self.assertLess(answer["controls"]["accel"][0], 0.)
             self.assertEqual(answer["traj"][-1][-1], 0.)
             self.assertIn("77", driver.last["relevant_ids"])
+            # 최종 안전 항이 0인 후보를 선택 여부와 관계없이 구분한다.
+            masks = driver.last["choice_terms"]["zero_mask"]
+            self.assertEqual(masks, [sum(1 << i for i, h in enumerate(row[:4]) if h == 0)
+                                     for row in driver.heads])
+            self.assertTrue(all(mask & 1 for mask, hit in zip(masks, crosses.any(1)) if hit))
+            partial |= any(masks) and not all(masks)
+        self.assertTrue(partial)
+        self.assertTrue(all(masks))
         self.assertTrue(driver.last["choice_terms"]["all_zero"])
         self.assertEqual(driver.last["choice"], -1)
         scene["objects"] = [beside]
@@ -135,6 +144,7 @@ class InteractionTest(unittest.TestCase):
                                                           (-29.91, .08, 1.940)), 1)]
         answer = driver.solve(scene)
         self.assertFalse(driver.last["choice_terms"]["all_zero"])
+        self.assertFalse(any(m & 1 for m in driver.last["choice_terms"]["zero_mask"]))
         self.assertGreater(answer["controls"]["accel"][0], -4.)
         scene["ego"]["trailer"] = None
         scene.update(lanes=[], route=[], objects=[], goal={"d_m": 5.6})
