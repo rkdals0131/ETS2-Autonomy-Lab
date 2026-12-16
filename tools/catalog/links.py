@@ -130,7 +130,7 @@ def check(changed_only=False, native=None):
         if reqs or affected:
             print(path, '→', *reqs, f'시험 {len(affected)}건')
         elif path not in test_files and Path(path).suffix in ('.hpp','.cpp','.py','.h'):
-            print(path, '영향 미확인')
+            print(path, '연결된 요구사항이나 시험을 찾지 못함')
         if not path.endswith(('.md','.py','.cpp','.cc','.cxx','CMakeLists.txt')):
             continue
         if path in new:
@@ -170,7 +170,7 @@ def check(changed_only=False, native=None):
     missing = [k for k,v in connected.items() if not v]
     print(f'요구사항 {len(requirements)}, 시험 {len(tests)}, 변경 시험 {len(touched)}, '
           f"미분류 {sum(t['classification'] in ('미분류','파일 단위 설명') for t in tests.values())}")
-    print('개발 시험 미연결:', ', '.join(k for k in missing if not requirements[k].get('official')))
+    print('개발 시험이 없는 요구사항:', ', '.join(k for k in missing if not requirements[k].get('official')) or '없음')
     print('공식 평가 전용:', ', '.join(k for k in missing if requirements[k].get('official')))
     for error in sorted(set(errors)):
         print(error)

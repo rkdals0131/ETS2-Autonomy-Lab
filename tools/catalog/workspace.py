@@ -15,7 +15,7 @@ METRIC_LABELS = {
     'max_ms': '최대 연산 시간', 'mean_ms': '평균 연산 시간',
     'continuous_p50_ms': '연속 추론 중앙값', 'continuous_p99_ms': '연속 추론 p99',
     'continuous_max_ms': '최대 연속 추론 시간', 'paced_10hz_p99_ms': '10 Hz 추론 p99',
-    'vram_delta_mib': 'GPU 메모리 증가량', 'nonfinite_count': '비유한 출력',
+    'vram_delta_mib': 'GPU 메모리 증가량', 'nonfinite_count': 'NaN 또는 무한대가 포함된 출력 횟수',
     'random_weights': '무작위 가중치 사용 (1이면 사용)',
 }
 

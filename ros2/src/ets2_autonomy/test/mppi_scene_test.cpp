@@ -184,7 +184,7 @@ void nulls(const nlohmann::json& j,const std::string& path,std::vector<std::stri
 }
 } // namespace
 
-/// @brief 비유한 센서값이 장면 직렬화에 미치는 영향 확인
+/// @brief 속도나 조향각이 NaN이나 무한대일 때 주행 장면에 0으로 기록
 TEST(MppiScene,NoNullFromNonFiniteInputs) {
     Fixture f;
     // The vehicle state as the relay sends it with the game paused: speed, acceleration and yaw rate NaN.

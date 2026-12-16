@@ -22,7 +22,7 @@ SDK에서 `player.fined`를 전달하면 JSON 변환 후에도 이벤트 ID, 순
 | 과속 | `speeding`, `speeding_camera` | 트럭에 적용된 제한속도와 실제 속도 |
 | 역주행 | `wrong_way` | 차로 진행 방향과 차량의 이동 방향 |
 | 충돌 | `crash` | 접촉 시각과 상대 차량 위치 |
-| 등화 미점등 | `no_lights` | 게임 시각과 전조등 상태 |
+| 전조등을 켜지 않음 | `no_lights` | 게임 시각과 전조등 상태 |
 
 신호등이 있는 교차로에서는 [정지와 재출발](learning/56_interactive_policy.md#req-ets-stop)과 [정지선 통과 횟수](learning/56_interactive_policy.md#req-ets-red)를 기존 기준으로 판정한다. 같은 위반에 대한 벌금 이벤트가 있는지는 별도 관측값으로 남긴다.
 

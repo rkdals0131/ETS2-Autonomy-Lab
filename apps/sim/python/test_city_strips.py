@@ -49,7 +49,7 @@ def strip():
 
 class StripTools(unittest.TestCase):
     def test_lane_end_before_destination(self):
-        """경로가 끝나도 목적지에 도착하지 못한 주행은 미완주 [완주 판정](closed_loop.py)"""
+        """경로 끝에 도달해도 목적지에 도착하지 않으면 완주로 인정하지 않음 [완주 판정](closed_loop.py)"""
         import closed_loop
         self.assertFalse(closed_loop.finished(dict(route_kind="own", end="lane_end")))
         self.assertTrue(closed_loop.finished(dict(route_kind="own", end="arrived")))

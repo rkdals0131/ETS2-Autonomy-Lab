@@ -28,7 +28,7 @@ TEST(ActivatePresses,EachRiseWhileArmedIsOnePress) {
     EXPECT_TRUE(a.update(9u,true));EXPECT_EQ(a.presses,4u);
 }
 
-/// @brief 비활성 기간의 요청은 다음 세션에 전달하지 않음
+/// @brief 기능이 꺼져 있을 때 받은 요청은 다시 켜도 실행하지 않음
 TEST(ActivatePresses,RisesOutsideASessionAreNeverPressed) {
     ActivatePresses a;
     a.update(0u,false);

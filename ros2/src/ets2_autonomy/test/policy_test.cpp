@@ -118,7 +118,7 @@ TEST(PolicyObservation,MissingLanesAreZeros) {
 // The paused game (2026-12-01 11:08:27, 11:15:42, 11:21:02): VehicleState's speed is NaN. A value
 // that is not finite is missing (0, distances 1): the observation is finite, and the model's logits
 // are numbers again (before: "logits not a number" for every decision of the pause).
-/// @brief 비유한 관측값을 제외하고 잘못된 모델 출력 거부
+/// @brief 관측값이 NaN이면 기본값으로 대체하고 모델 출력이 NaN이면 거부
 TEST(PolicyObservation,ANonFiniteValueIsMissing) {
     planning::Context c;
     auto& w=c.w;

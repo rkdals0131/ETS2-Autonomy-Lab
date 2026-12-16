@@ -16,8 +16,8 @@
 | 학습 정책 | 가려진 차량이 다시 나타날 때 예측한 반응과 실제 반응 비교 | REQ-ETS-TRAFFIC | 검증 필요 | 관측이 끊긴 길이별로 예측 오차와 충돌 여부를 함께 확인한다. |
 | 실시간 성능 | 게임과 추론이 GPU를 동시에 사용하는 조건 | REQ-ETS-INFER-LATENCY | 검증 필요 | 단독 시험과 분리해 게임 프레임 시간과 추론 지연 및 메모리 사용량을 측정한다. |
 | 앞차 추종 | 정지한 선행차를 향해 접근해 완전히 정차(CCR-s) | REQ-ETS-FOLLOW | 검증 필요 | [도로교통법 제19조 제1항과 화물차 비상자동제동장치 별표 7의8](safety_basis.md#기준을-선택한-이유)을 참고해 경고 시점, 제동 시작 속도, 정차 간격과 충돌 여부를 기록한다. |
-| 오제동 | 4.5 m 간격의 정지 차량 사이 통과 | REQ-ETS-PORT-OBSTACLE | 검증 필요 | [UN R131 6.10](safety_basis.md#기준을-선택한-이유)에 따라 50 ± 2 km/h로 60 m 이상 진행하며 충돌 경고와 비상 제동 개입을 각각 센다. |
+| 불필요한 제동 | 4.5 m 간격의 정지 차량 사이 통과 | REQ-ETS-PORT-OBSTACLE | 검증 필요 | [UN R131 6.10](safety_basis.md#기준을-선택한-이유)에 따라 50 ± 2 km/h로 60 m 이상 진행하며 충돌 경고와 비상 제동 개입을 각각 센다. |
 | 게임 규칙 | 역주행 감지와 복귀 | REQ-ETS-GAME-FINE | 정책 결정 필요 | [wrong_way](game_rules.md#req-ets-game-fine) 발생 전후 차로 방향과 이동 방향을 비교하고 감속과 복귀 시점을 정한다. |
-| 게임 규칙 | 야간 등화 미점등 | REQ-ETS-GAME-FINE | 정책 결정 필요 | [no_lights](game_rules.md#req-ets-game-fine) 발생 시각과 전조등 상태를 대조하고 경고와 점등 명령을 구분한다. |
+| 게임 규칙 | 밤에 전조등을 켜지 않고 주행 | REQ-ETS-GAME-FINE | 정책 결정 필요 | [no_lights](game_rules.md#req-ets-game-fine) 발생 시각과 전조등 상태를 대조하고 경고와 점등 명령을 구분한다. |
 | 센서 열화 | 차로를 인식할 수 없는 상태가 지속되어 운행설계영역 이탈 | REQ-ETS-FALLBACK | 검증 필요 | [센서 열화 모듈](../ros2/src/ets2_sensor_degradation/)로 관측 손실을 주입해 차로 재탐색, 인계 요청, 감속과 최종 정차 위치를 기록한다. |
-| 합류 | 상대 차량이 양보하지 않는 상황과 인과관계 비교 | REQ-ETS-TRAFFIC | 검증 필요 | 개발용 경로에서 Stage 4의 5D/5E와 [CityAiStyle 시험](../apps/sim/tests/city_test.cpp)을 참고한다. 같은 초기 상태에서 자차의 합류 여부만 바꿔 상대 차량의 감속과 최소 간격을 비교한다. |
+| 합류 | 상대 차량이 양보하지 않을 때 합류 시도와 대기 비교 | REQ-ETS-TRAFFIC | 검증 필요 | 개발용 경로에서 Stage 4의 5D/5E와 [CityAiStyle 시험](../apps/sim/tests/city_test.cpp)을 참고한다. 같은 초기 상태에서 자차의 합류 여부만 바꿔 상대 차량의 감속과 최소 간격을 비교한다. |

@@ -11,7 +11,7 @@ namespace {
 constexpr double kInf=std::numeric_limits<double>::infinity(),kNaN=std::numeric_limits<double>::quiet_NaN();
 }
 
-/// @brief 화면 경로에서 비유한 좌표 제외
+/// @brief 경로를 그릴 때 좌표에 NaN이나 무한대가 있는 점은 제외
 TEST(HudInput,FinitePoints) {
     const std::vector<std::array<double,2>> in{{1,2},{kNaN,0},{3,kInf},{-kInf,4},{4,5}};
     const auto out=hud::finite_points(in,[](const auto& p) {return p;});
@@ -55,7 +55,7 @@ TEST(HudInput,LaneChangeDashesOnAFarPlanPoint) {
     }
 }
 
-/// @brief 교통 장면의 비유한 좌표가 다른 표시를 방해하지 않음
+/// @brief 일부 좌표가 NaN이나 무한대여도 나머지 도로와 신호는 표시
 TEST(HudInput,SceneSkipsNonFinite) {
     nlohmann::json data{{"frame_id","world"},{"center",{0,0}},{"radius_m",180}};
     data["lines"]=nlohmann::json::array({

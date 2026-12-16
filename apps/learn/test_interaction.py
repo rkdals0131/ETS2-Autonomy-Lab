@@ -27,7 +27,7 @@ def crossing():
 
 class InteractionTest(unittest.TestCase):
     def test_v3_stage4_noncol_metrics(self):
-        """충돌 후 감속을 제외하고 근접 비충돌 분기는 포함 [단위 시험](../../docs/requirements.md#req-ets-traffic)"""
+        """충돌 후 감속은 제외하고 충돌 없이 근접한 경우는 평가에 포함 [단위 시험](../../docs/requirements.md#req-ets-traffic)"""
         from traj.v3_stage4_eval import noncol_metrics
         result = noncol_metrics(np.array([0., 2., 0.]), np.array([0., 2., 9.]),
                                 np.array([.9, .4, 1.]), np.array([1., .5, 0.]), np.array([1., .2, 0.]))
