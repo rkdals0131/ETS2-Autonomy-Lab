@@ -99,3 +99,43 @@ def test_official_records_are_read_only(tmp_path, monkeypatch):
     assert related and "_run" not in record
     assert record["stage"] == "Stage 4"
     assert "0회 완주" in req["_note"]
+
+
+def test_viewer_results_follow_inputs_not_directory_name(tmp_path, monkeypatch):
+    """같은 이름으로 실행한 주행도 시작 속도와 모델이 일치하는 계획에만 연결
+    [결과 연결](../../tools/catalog/timeline.py) [계획](../../tools/catalog/catalog.py)
+    """
+    import json
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]/"tools/catalog"))
+    import catalog
+    import experiments
+    import models
+    import timeline
+
+    monkeypatch.setattr(catalog, "ROOT", tmp_path)
+    monkeypatch.setattr(catalog, "SIM_OUT", tmp_path/"out")
+    monkeypatch.setattr(catalog, "OUT", tmp_path)
+    monkeypatch.setattr(catalog, "items", [])
+    monkeypatch.setattr(catalog, "inputs", set())
+    run = dict(name="open", strip="road", seed=7, policy="v3", model="a.pt", args=["--start-speed", "40"])
+    old = tmp_path/"out/interactive/old"
+    (old/"open").mkdir(parents=True)
+    (old/"open/metrics.json").write_text(json.dumps(dict(seed=7, end_reason="timeout")))
+    (old/"run_times.jsonl").write_text(json.dumps(dict(name="open", start=1, wall_s=1, exit=0))+"\n")
+    for name, case in [("a",run), ("b",dict(run, model="b.pt")), ("c",dict(run,args=["--start-speed","50"]))]:
+        plan = Path(name+".json")
+        (tmp_path/plan).write_text(json.dumps({"runs":[case]}))
+        catalog.roads(plan)
+    record = dict(run=run, start=2, seconds=1, error="", exit=0, mode="gui", folder=None,
+                  metrics=dict(seed=7, end_reason="arrived"))
+    (tmp_path/"city_dev_one.jsonl").write_text(json.dumps(record)+"\n")
+    index = models.Index(catalog.items, experiments.experiments)
+    history = timeline.load(index)
+    assert len(history) == 2
+    assert not next(r for r in history.values() if r.started == timeline.timestamp(1)).observation
+    assert index.rows["a.json/open"].status == experiments.outcome("arrived")
+    for key in ("b.json/open","c.json/open"):
+        assert not index.rows[key].measurements
+        assert "실행 기록" not in index.rows[key].files

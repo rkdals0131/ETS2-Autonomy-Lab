@@ -150,7 +150,7 @@ V3 주행을 선택하면 **시뮬레이터 열기**로 같은 모델과 시드,
 ## 읽는 자료
 
 - [주차 실행법](../../apps/sim/viewer/README.md)에 따라 `apps/sim/out/yard-study` 아래에 `parking.csv`와 궤적 파일을 함께 저장합니다. [야드 연구](../../research/yard_parking/README.md)의 `out/current.csv`와 `out/repeat.csv`도 읽습니다. 후진 주차의 저장 판정은 CSV의 success를 따릅니다. 별도 fixture 검사는 연구 야드에 적용하지 않습니다.
-- [교통 실행 계획](../../apps/sim/viewer/traffic.json)과 `apps/sim/out/interactive/<실행 폴더>/<사례>/metrics.json`을 함께 봅니다. 같은 폴더를 재사용하면 기존 실행기가 결과를 건너뛸 수 있으므로 다시 실행할 때는 새 경로를 지정합니다.
+- [교통 실행 계획](../../apps/sim/viewer/traffic.json)은 실행 기록의 시드, 주행 인자, 모델과 정책 설정이 일치할 때만 결과를 연결합니다. 실행 계획이 없는 과거 `interactive` 기록은 실행 이력에서만 봅니다. 같은 폴더를 재사용하면 기존 실행기가 결과를 건너뛸 수 있으므로 다시 실행할 때는 새 경로를 지정합니다.
 - 개발용 정책 평가는 `apps/sim/out/development/*/traffic-*.json`과 각 계획의 확장자를 뺀 폴더에 저장된 기록을 사용합니다. 정책, 시드, 모델과 차량 배치가 비교 가능한지 시험 조건에서 확인합니다. 종료 사유, 정차, ACC 개입, 충돌은 별개로 표시합니다.
 - 저장소의 시험 소스 후보, 현재 빌드의 CTest 등록 정보, `apps/sim/out/verification/*.xml`의 실행 이력을 구분합니다.
 

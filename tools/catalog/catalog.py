@@ -74,17 +74,20 @@ def yard_results(result, study, test):
         entry['_parking'] = r, sc, b, result, trace, plan
 
 
+def same_run(a, b):
+    """Compare execution inputs, not the experiment title or output directory."""
+    return all(a.get(k) == b.get(k) for k in (
+        'name', 'strip', 'seed', 'args', 'policy', 'model', 'mppi_args', 'net_args', 'prefix', 'branch'))
+
+
 def roads(plan, *, campaign=False):
     import gzip
     groups = {}
     recipe = read_plan(watch(plan))
     for case in recipe['runs']:
         groups.setdefault((case['strip'],case.get('study')), []).append(case)
-    if campaign:
-        folders = [ROOT/plan.with_suffix('')]
-    else:
-        interactive = watch(SIM_OUT/'interactive')
-        folders = [p for p in sorted(interactive.glob('*')) if p.is_dir() and development(p)]
+    # Viewer plans describe inputs only. Their results are joined from recorded runs in timeline.
+    folders = [ROOT/plan.with_suffix('')] if campaign else []
     summaries = {}
     for folder in folders:
         summary = watch(folder/'summary.json')
@@ -109,11 +112,9 @@ def roads(plan, *, campaign=False):
                         for line in f:
                             frame = json.loads(line)
                             samples.append((frame['t'], frame['ego'][3]*3.6))
-        label = strip
-        if campaign:
-            label = f'{plan.parent.name} / {plan.stem} / {strip}'
-        if find(label):
-            label += ' / '+str(study_id)
+        label = f'{plan.parent.name} / {plan.stem} / {strip}'
+        if study_id:
+            label += ' / '+study_id
         group = '교통 상황별 주행 비교' if campaign else '주변 차량에 따른 반응'
         item = add(group, label, '주행 기록' if any(m for _,m,_,_ in runs) else '실행 계획', '', '교통 실험',
                    files={'실행 계획':plan, '실행기':'apps/sim/python/closed_loop.py',

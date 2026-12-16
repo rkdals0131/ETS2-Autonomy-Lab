@@ -79,6 +79,35 @@ def archived(exclude):
             yield row
         if (d/'plan.json').exists() or (d/'run_times.jsonl').exists():
             candidates.append((d/'plan.json',d))
+    # Older viewer batches may have timings and measurements but no recorded inputs.
+    interactive = catalog.watch(catalog.SIM_OUT/'interactive')
+    for folder in sorted(interactive.glob('*')):
+        if not folder.is_dir() or folder in exclude or not catalog.development(folder.resolve()):
+            continue
+        plan = catalog.watch(folder/'plan.json')
+        if plan.is_file():
+            candidates.append((plan, folder))
+            continue
+        times = catalog.watch(folder/'run_times.jsonl')
+        if not times.is_file():
+            continue
+        for i, t in records(times):
+            name = t['name']
+            if not catalog.development(name) or Path(name).name != name or name in ('', '.', '..'):
+                continue
+            metric = catalog.watch(folder/name/'metrics.json')
+            if not metric.is_file():
+                continue
+            m = json.loads(metric.read_text(encoding='utf8'))
+            key = times.relative_to(catalog.ROOT).as_posix()+f'#{i}'
+            status = '실행 오류' if t['exit'] else outcome(m['end_reason'])
+            row = run_row(times, key, timestamp(t['start']), name, '주행 기록', status,
+                          t['wall_s'], ('metrics',name))
+            row.files['주행 결과'] = metric
+            row.conditions.update({'시드':m.get('seed'), '실행 명령':m.get('policy',{}).get('command')})
+            row.measurements.extend([('주행 시간',m.get('sim_s'),'s'),('충돌',m.get('collisions'),'건'),
+                                     ('신호 위반',m.get('red_violations'),'건')])
+            yield row
     for plan, folder in candidates:
         if folder in exclude or 'portfolio' in folder.parts or '포트폴리오' in folder.parts:
             continue
@@ -179,7 +208,7 @@ def simulations(index):
                 if key in metrics:
                     row.measurements.append((label,round(metrics[key],3),unit))
             for target, recipe in plans.get(run['name'], ()):
-                if not all(run.get(k) == recipe.get(k) for k in ('args','model','policy','seed','mppi_args','strip')):
+                if not catalog.same_run(run, recipe) or metrics.get('seed',run.get('seed')) != run.get('seed'):
                     continue
                 row.files['실행 계획'] = target.files['실행 계획']
                 if target.status == '계획만 있음' or target.started and target.started < row.started:
