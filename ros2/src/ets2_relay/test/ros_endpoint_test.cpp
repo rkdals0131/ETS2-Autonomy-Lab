@@ -1,3 +1,5 @@
+/// 검증 수준: 통합 시험
+/// @covers ../../../../bridge/windows/ros_endpoint.hpp
 // RosEndpoint without the game: a fake core records what the endpoint forwards.
 #include "ros_endpoint.hpp"
 #include "ros_cdr.hpp"

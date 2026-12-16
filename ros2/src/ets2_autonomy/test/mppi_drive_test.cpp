@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // MPPI in drive_speed (control/mppi_drive.hpp, control/direct_control.hpp) and the planner's MPPI child
 // (planner/mppi_child.hpp): the answer message both sides share, the fallback rules and the controls'
 // application, with values worked out by hand.

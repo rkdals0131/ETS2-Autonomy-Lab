@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers proxy_gate.hpp
 // Read-only proxy trace on a local image, without the game.
 #include "proxy_gate.hpp"
 #include <cstdio>

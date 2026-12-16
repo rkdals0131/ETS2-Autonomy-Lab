@@ -1,3 +1,10 @@
+/// 검증 수준: 구성요소 시험
+/// @covers pass_stream.hpp
+/// @covers text_gate.hpp
+/// @covers parallel_loop.hpp
+/// @covers frame_arena.hpp
+/// @covers uniform_slice.hpp
+/// @covers camera_replay.hpp
 // Game-free check of the M3a pieces that touch engine data: the deferred
 // splice keeps [front blob][body][back blob] (also across a chunk boundary),
 // storages with several records fall back, the shadow comparator ignores

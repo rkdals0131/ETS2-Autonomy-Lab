@@ -197,7 +197,7 @@ def simulations(index):
     # Historical batches have actual launch times in the original scheduler log.
     by_folder = {}
     for entry in index.rows.values():
-        if '_locked' in entry.item or '_traffic' in entry.item:
+        if '_traffic' in entry.item:
             metric = entry.files.get('주행 결과') or entry.files.get('결과')
             if metric:
                 by_folder.setdefault(metric.parent.parent,{})[metric.parent.name] = entry

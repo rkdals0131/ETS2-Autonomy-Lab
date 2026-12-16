@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers stack_unwind.hpp
 // Game-free check of unwind_one against RtlVirtualUnwind on real images: every
 // .pdata entry (chained parts included) at its body start and at each prologue
 // offset, on a synthetic stack whose slots hold distinct values. Usage:

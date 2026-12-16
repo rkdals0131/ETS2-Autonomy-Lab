@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // drive_speed's frame timing (control/frame_pacer.hpp) over DDS: a frame follows a new state within a few
 // ms, never sooner than the minimum spacing after the last frame, without state at its window's end, and
 // with state faster than the grid at the grid's period on average.

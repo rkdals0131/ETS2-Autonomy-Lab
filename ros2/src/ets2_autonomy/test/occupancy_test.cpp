@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // LiDAR occupancy over synthetic returns (perception/occupancy.hpp): ground from the lowest
 // returns, obstacles above it, GT vehicles explaining theirs, the columns standing on the ground, the
 // path check against the rig's swept body.

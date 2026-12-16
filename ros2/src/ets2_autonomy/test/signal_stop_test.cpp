@@ -1,3 +1,6 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../src/planning/signal_stop.hpp
+/// @covers ../src/planning/behavior.hpp
 // Traffic lights in the planner without ROS: the lane event joined to the game's semaphore by key,
 // the stop decision's rules (planning/signal_stop.hpp) and the behavior tree with them
 // (config/behavior.xml).

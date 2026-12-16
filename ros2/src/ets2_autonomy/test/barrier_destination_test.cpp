@@ -1,3 +1,7 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../src/planning/barrier_stop.hpp
+/// @covers ../src/planning/destination_stop.hpp
+/// @covers ../src/planning/behavior.hpp
 // Barriers and the route's end in the planner without ROS: the toll_gate event and its join with the
 // game's barrier entries (planning/world.hpp), the barrier stop (planning/barrier_stop.hpp), the
 // manual booth's payment (planning/toll_activate.hpp), the route file and the destination stop

@@ -1,3 +1,10 @@
+/// 검증 수준: 통합 시험
+/// @covers ../ros2/src/ets2_autonomy/src/control/rig_model.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/trajectory.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/virtual_eps.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/yard_follow.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_library.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_planner.hpp
 // --fixture checks planning, following, replanning after a lateral knock and coupling.
 // --study uses the seven game yards described in research/yard_parking.
 // The independent Python grid is the reference for the C++ occupancy calculation.

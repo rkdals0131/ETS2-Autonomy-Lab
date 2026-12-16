@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // hud_node's inputs: points with non-finite coordinates left out, traffic arrays of unequal length,
 // the lead's distance text, lane change dashes on a plan with a far point, scene lines and lights with non-finite coordinates.
 #include "control/hud_input.hpp"

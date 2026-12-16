@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 #include "topics.hpp"
 #include <fstream>
 #include <iostream>

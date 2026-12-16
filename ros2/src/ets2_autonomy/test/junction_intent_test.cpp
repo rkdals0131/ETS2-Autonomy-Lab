@@ -1,3 +1,6 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../src/planning/junction_yield.hpp
+/// @covers ../src/planning/behavior.hpp
 // The AI's exit intent in the junction yield (P1-17): the verdict per vehicle and conflict
 // (planning/junction_intent.hpp: by uid, by position, auto), the TrafficState arrays as AiIntent, the
 // conflict event's curve and in_prefab_m (world.hpp), the yield with the intent off, shadow and on

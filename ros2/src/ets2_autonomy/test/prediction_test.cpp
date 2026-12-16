@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The C9 headers without ROS (docs/43 contract C9, prediction/*.hpp): the truck's occupancy on a path that
 // leaves its lane (where it leaves, the space, the wait), the predictions (moving, standing near the space,
 // parked, yielding, a trailer at its tractor's speed) and the distance-time decision (go when the other is

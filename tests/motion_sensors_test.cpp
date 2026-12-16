@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 #include "motion_sensors.hpp"
 #include <iostream>
 #include <numbers>

@@ -7,6 +7,8 @@ another reader or the game on this PC neither holds their lock nor gives them a 
 mapping therefore always fails after the lock.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 통합 시험  [client](../../ot/py/otpy/client.py)
 """
 import ctypes
 import inspect

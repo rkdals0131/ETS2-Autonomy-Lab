@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers thread_sampler.hpp
 // Game-free check of ThreadSampler: attribution to the right module, stacks
 // that match the system unwinder, and no deadlock while the target thread
 // holds the process heap lock or the loader lock most of the time.

@@ -1,3 +1,6 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ipc_layout.hpp
+/// @covers overlay_mask.hpp
 // Game-free checks of the HUD decal pieces (docs/24): the BEV mask rasterizer,
 // its world<->mask affine, the OT_Overlay seqlock under a concurrent writer,
 // and the camera projection/reconstruction used for the decal and its bounds.

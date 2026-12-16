@@ -1,6 +1,8 @@
 """profile_chain.py's aggregation on hand-made records (expected values worked out by hand).
 
   py -3 -m unittest -v test_profile_chain      (in apps/sim/python)
+
+검증 수준: 구성요소 시험  [profile_chain](profile_chain.py)
 """
 import json
 import tempfile

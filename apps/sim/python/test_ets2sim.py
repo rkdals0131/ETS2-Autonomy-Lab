@@ -3,6 +3,8 @@ determinism, the behavior tree policy. Run from apps/sim/python (ctest does):
     python -m unittest -v test_ets2sim
 By default the short form (enough for the ctypes binding: 50 random decisions, 10 s episodes, a
 few seconds in all); ETS2_SLOW_TESTS=1 runs the original lengths (1,000 decisions, 60 s episodes).
+
+검증 수준: 통합 시험  [ets2sim](ets2sim.py)
 """
 import os
 import time

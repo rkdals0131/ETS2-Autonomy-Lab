@@ -3,6 +3,8 @@
 Cell (i, j) has its centre at (-40 + 0.5 (i + 0.5), -40 + 0.5 (j + 0.5)); a box edge at x = a
 covers the rows whose centre is >= a, so x in [a, b] is i from ceil(2 a + 79.5) to floor(2 b + 79.5)
 and y in [c, d] is j from ceil(2 c + 79.5) to floor(2 d + 79.5).
+
+검증 수준: 단위 시험  [occupancy](occupancy.py)
 """
 import math
 import unittest

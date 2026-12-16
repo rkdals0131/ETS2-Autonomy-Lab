@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // drive_speed's path for the planner's activate requests (control/activate_press.hpp): the planner's
 // count on /ets2/planning/activate into DriveCommand's activate_presses, only while armed.
 #include "control/activate_press.hpp"

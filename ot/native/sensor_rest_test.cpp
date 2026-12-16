@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers sensor_rest.hpp
 // Game-free checks of when the camera rig rests its sensor views (sensor_rest.hpp,
 // docs/28 §11.23-11.24): nothing rests before a rest condition was observed.
 #include "sensor_rest.hpp"

@@ -6,6 +6,8 @@ the assistance runs or not. Only the values passed on and what is started are ch
 labels or log sentences (docs/35, where tests are not written).
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 구성요소 시험  [launcher](../../apps/launcher/launcher.py)
 """
 from collections import deque
 import json

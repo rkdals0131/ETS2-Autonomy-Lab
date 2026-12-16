@@ -14,6 +14,8 @@ Sources of the expected values (none of them is this converter):
   planner_node.cpp):
     02:11:02.827 Stop in force: traffic_light 456b66b0d36c382b:1 at s=47.4, 29.2 m ahead at 22.3 km/h (red)
     02:13:10.114 Stop in force: yield 456b66b063ec11f8 at s=230.6, 6.9 m ahead at 0.0 km/h
+
+검증 수준: 구성요소 시험
 """
 import contextlib
 import json

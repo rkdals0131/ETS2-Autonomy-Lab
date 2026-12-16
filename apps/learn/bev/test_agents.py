@@ -1,6 +1,8 @@
 """Hand-worked checks of the per-vehicle trajectory tensors, measures, rasteriser, loss and network.
 
     .venv-cuda/Scripts/python -m unittest bev.test_agents -v
+
+검증 수준: 구성요소 시험  [agents](agents.py) [agent_net](agent_net.py) [train_agents](train_agents.py)
 """
 import math
 import pathlib

@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The planner's debug record (planning/planner_debug.hpp, P1-10): the junction yield's trace gives the
 // same decision as without it and lists the vehicles it timed with their verdicts; every stop kind with
 // why the one in force is in force and the others are not; the traffic lights on the lane with the

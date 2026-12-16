@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../../../../bridge/windows/messages.hpp
 // The relay's hand-written XCDRv1 against the generated message types (docs/23): each buffer
 // from the real serializers must deserialize with rclcpp::Serialization into the type its
 // topic names, carry the fixture's values field by field, and be exactly as long as the

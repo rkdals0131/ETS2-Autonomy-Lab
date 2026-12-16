@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // The planner without ROS: the lane change state machine's transitions, and the behavior tree
 // (config/behavior.xml) ticked over hand-made worlds.
 #include "control/turn_signal.hpp"

@@ -1,3 +1,7 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../ros2/src/ets2_autonomy/src/control/rig_model.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/trajectory.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/yard_follow.hpp
 // S34: control/trajectory.hpp (C5, docs/42): segments, validate and project on synthetic trajectories;
 // control/rig_model.hpp against the 2026-12-01 turn measurements (docs/29); control/yard_follow.hpp's
 // crawl speed loop on a pedal plant without creep.

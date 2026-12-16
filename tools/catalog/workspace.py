@@ -83,8 +83,30 @@ class Views:
         summary(scenario, '계획', '실행 기록 없음', [r for r in scenarios if r.status == '계획만 있음'])
         for state in sorted({r.status for r in gaps}):
             summary(scenario, '조건/'+state, state, [r for r in gaps if r.status == state])
+        records = index.groups['공식 평가']
+        official = branch('분류/공식 평가', f'공식 평가 기록 (읽기 전용)  ({len(records)})', records, False)
+        for req in requirements:
+            if req.item.get('official'):
+                subset = [r for _,r,_ in index.links(req) if '_locked' in r.item]
+                summary(official, '기록/'+req.key, req.caption, subset)
         branch('이력', '실행 이력', list(index.timeline.values()))
         review = branch('시험', f'시험 현황  ({len(tests)})', tests)
+        axes = [('서브시스템별','subsystem'), ('검증 수준별','level')]
+        for axis, field in axes:
+            parent = node(review, '시험/'+axis, axis, tests)
+            values = sorted({t.item[field] for t in tests}) if field == 'subsystem' else catalog.LEVELS
+            for value in values:
+                subset = [t for t in tests if t.item.get(field)==value]
+                key = summary(parent, '시험/'+axis+'/'+value, value, subset)
+                if field == 'subsystem':
+                    for level in catalog.LEVELS:
+                        rows = [t for t in subset if t.item.get('level')==level]
+                        if rows:
+                            summary(key, key+'/'+level, level, rows)
+            if field == 'level':
+                unknown = [t for t in tests if not t.item.get('level')]
+                if unknown:
+                    summary(parent, '시험/미지정', '수준 미지정', unknown)
         for state in ('통과', '실패', '실행 오류', '건너뜀', '기록 없음'):
             summary(review, '상태/'+state, state, [t for t in tests if t.status == state])
         pending = [t for t in tests if t.item.get('classification')=='파일 단위 설명']
@@ -105,7 +127,7 @@ class Views:
             for g in names:
                 if index.groups[g]:
                     node(root, '분류/'+g, code.get(g,g), index.groups[g])
-        groups('실험', '전체 실험', [g for g in index.groups if g not in TRACE_GROUPS and g not in code and g != '주행 시나리오'])
+        groups('실험', '전체 실험', [g for g in index.groups if g not in TRACE_GROUPS and g not in code and g not in ('주행 시나리오','공식 평가')])
         node(library, '추적표', '시험 목적과 기준',
              [r for r in index.rows.values() if r.group in TRACE_GROUPS and r.group != '요구사항'])
         groups('코드', '시험과 구현 코드', code)
@@ -141,7 +163,8 @@ class Views:
             if query:
                 words = ' '.join([r.name, r.key, r.status, r.item['name'], r.item.get('parent',''), r.question, r.item['kind'], r.item['text'],
                                   *r.item['features'], *r.item.get('basis', []), r.item.get('command',''),
-                                  r.item.get('scope',''), r.item.get('purpose',''), str(r.conditions), str(r.columns)]).casefold()
+                                  r.item.get('scope',''), r.item.get('purpose',''), r.item.get('level') or '',
+                                  r.item.get('subsystem',''), *r.item.get('modules',[]), str(r.conditions), str(r.columns)]).casefold()
                 if view in self.scopes:
                     words += ' ' + ' '.join(req.name + ' ' + req.key for req in self.scopes[view]
                                               if r.key in self.index.checks[req.key]).casefold()
@@ -158,16 +181,20 @@ class Views:
         if view == '이력':
             headers = ['시험 또는 주행', '기록 시각', '결과', '소요 시간 (초)']
             values = [[r.name, r.started, r.status, r.duration] for r in rows]
-        elif view in ('시험','파일 설명','미분류') or view.startswith(('검토/','상태/')):
-            headers = ['시험', '실행기', '결과', '최근 실행']
-            values = [[r.caption, r.item['kind'], r.status,
+        elif view in ('시험','파일 설명','미분류') or view.startswith(('검토/','상태/','시험/')):
+            headers = ['시험', '검증 수준', '실행기', '결과', '최근 실행']
+            values = [[r.caption, r.item.get('level'), r.item['kind'], r.status,
                        self.index.history[r.key][0][0][:19].replace('T',' ') if self.index.history.get(r.key) else '']
                       for r in rows]
         elif view in self.scopes:
             headers = ['시험 또는 실험', '구분', '결과']
             roles = self.roles[view]
-            values = [[r.caption, roles[r.key], r.status] for r in rows]
-            if entries and all('도로 이탈' in r.columns for r in entries):
+            values = [[r.name if '_locked' in r.item else r.caption, roles[r.key], r.status] for r in rows]
+            if any('_locked' in r.item for r in entries):
+                headers.extend(['평가','제어 방식','모델','시드','도로 이탈','충돌','신호 위반'])
+                for data, r in zip(values, rows):
+                    data.extend(r.columns.get(k) for k in headers[3:])
+            elif entries and all('도로 이탈' in r.columns for r in entries):
                 headers.append('도로 이탈 (건)')
                 for data, r in zip(values, rows):
                     data.append(r.columns.get('도로 이탈'))
@@ -226,11 +253,13 @@ class Views:
         if not props and row.item['features'] and row.group != '요구사항':
             props['기능'] = ', '.join(row.item['features'])
         if row.item.get('classification'):
-            props['분류'] = row.item['classification']
+            props['서브시스템'] = row.item['subsystem']
+            if row.item.get('level'):
+                props['검증 수준'] = row.item['level']
             props['시험 실행'] = row.item['command']
             if row.item.get('scope') and row.item['classification'] == '파일 단위 설명':
                 props['시험 파일 설명'] = row.item['scope']
-            elif row.item.get('purpose') and row.item['purpose'] != row.name and row.item['classification'] == '개별 목적 명시':
+            elif row.item.get('purpose') and row.item['purpose'] != row.name:
                 props['시험 목적'] = row.item['purpose']
         if row.group == '요구사항':
             if row.status:

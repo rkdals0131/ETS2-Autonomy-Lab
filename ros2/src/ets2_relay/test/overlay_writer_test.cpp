@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../../../../bridge/windows/overlay_writer.hpp
 // HUD path pieces of the relay without the game (docs/24 §4, docs/23 §7): the
 // SDK pose history, base_link -> SCS world, and the Local\OT_Overlay writer.
 #include "overlay_writer.hpp"

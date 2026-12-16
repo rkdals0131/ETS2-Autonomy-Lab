@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The curve lead (control/curve_lead.hpp) and the curve speed settings (control/driving_style.hpp) on the
 // 2026-12-07 drive's loop ramp (test/data/drive-20261207-loop-ramp-ahead.json, bag
 // 20261207-021022-6a40681f): the lane drive_speed steered on right after the route's lane change to

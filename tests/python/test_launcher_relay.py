@@ -3,6 +3,8 @@ missing map provider that only turns the assistance off, and the Job Object hold
 the child it starts at once (Python child processes, no ROS).
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 구성요소 시험  [launcher](../../apps/launcher/launcher.py)
 """
 from collections import deque
 import ctypes as C

@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // The lane file's speed limits ahead as drive_speed's cap (control/speed_limit_preview.hpp, docs/32
 // contract C4, P2-8): the events, the deceleration profile to a lower limit, no rise before the game's
 // limit changes, the hold of a passed limit, limit 0 and null, and the file source.

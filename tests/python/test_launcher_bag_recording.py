@@ -2,6 +2,8 @@
 the profile's cache), the recorded topics (no display-only ones) and the command start() runs.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 구성요소 시험  [launcher](../../apps/launcher/launcher.py) [bag_recording](../../apps/launcher/bag_recording.py)
 """
 from collections import deque
 from pathlib import Path

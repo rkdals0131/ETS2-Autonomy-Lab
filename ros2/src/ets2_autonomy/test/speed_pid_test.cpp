@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // drive_speed's PID speed controller (control/speed_pid.hpp): its rules.
 #include "control/speed_pid.hpp"
 #include <gtest/gtest.h>

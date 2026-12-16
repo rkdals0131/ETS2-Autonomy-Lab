@@ -118,8 +118,8 @@ class Index:
                 for depth in range(1, len(path)+1):
                     self.branches[path[:depth]][req.key] = req
             for role, target, related in self.links(req):
-                if not related or role == '비교 실험' or (req.item.get('official') and '_run' in target.item):
-                    self.checks[req.key][target.key] = '관련 시험' if related and role != '비교 실험' else role
+                if not related or role in ('비교 실험','주행 평가') or (req.item.get('official') and '_run' in target.item):
+                    self.checks[req.key][target.key] = '관련 시험' if related and role not in ('비교 실험','주행 평가') else role
             req.status = ('공식 평가 전용' if req.item.get('official') else
                           '검증 방법 없음' if not self.direct[req.key] else '')
             if any(t.item.get('changed') for _, t, _ in self.links(req)):

@@ -2,6 +2,8 @@
 (bridge/map_lane_provider) is the MPPI Config's horizon steps times dt (apps/learn/mppi/planner.py).
 
 Run: py -3 -m unittest tests.python.test_provider_horizon -v   (or pixi run test-python)
+
+검증 수준: 통합 시험  [planner](../../apps/learn/mppi/planner.py)
 """
 from pathlib import Path
 import re

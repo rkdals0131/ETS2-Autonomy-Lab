@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // drive_speed's turn signal lane change request (control/lane_change_request.hpp): the rules one
 // by one, the end with LCC's state and the merge as the node runs them, and the target lane's
 // stretch over the merge.

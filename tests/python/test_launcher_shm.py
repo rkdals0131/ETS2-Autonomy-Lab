@@ -2,6 +2,8 @@
 skips a file a live process holds open and keeps files that are not Fast DDS's.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 구성요소 시험  [launcher](../../apps/launcher/launcher.py)
 """
 from pathlib import Path
 import sys

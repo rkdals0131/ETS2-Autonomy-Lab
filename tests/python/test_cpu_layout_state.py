@@ -2,6 +2,8 @@
 launcher (or --restore) puts back exactly the processes that still run. Win32 calls are fakes.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 단위 시험  [cpu_layout](../../apps/launcher/cpu_layout.py)
 """
 from pathlib import Path
 import sys

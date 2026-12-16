@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // The simulator's checks, one ctest case each (sim_test <case>): determinism, IDM and MOBIL
 // traffic, the ACC following through the real MPC (a car, and a semitrailer measured to its
 // trailer's rear), the lane change through the real request and gap code, the behavior tree

@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // Offline closed loop: kinematic bicycle + measured relative-steering plant
 // (2026-10-20, Scania S without trailer: d(applied)/dt = a(v)*u - c(v)*applied,
 // one game frame delay, 60 Hz game) and the 50 Hz controller. The plant table is

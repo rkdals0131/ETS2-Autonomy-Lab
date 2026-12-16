@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // LCC's state, the driver's steering (control/lcc_state.hpp) and the cruise control button
 // (control/cruise_button.hpp). The reference copies are drive_speed's code before the move
 // (gt_drive_node.cpp, 2026-11-22); random frames must give the same states, then the rules one
@@ -132,6 +133,7 @@ TEST(LccState,TakesTheLaneSettledAndKeepsItWithinHalfAWidth) {
 }
 
 /// @brief 운전자 조향 개입과 차로 정보 없는 초기 상태 구분
+/// [단위 시험](../../../../docs/requirements.md#req-ets-fallback)
 TEST(LccState,YieldsToTheDriverAndStartModeWithoutALane) {
     LccState lcc;
     lcc.update(true,true,true,false,lane_fit(0,0,0,3.5,20),false);
@@ -174,6 +176,7 @@ TEST(DriverSteering,SameAsDriveSpeedsCodeOnRandomFrames) {
 }
 
 /// @brief 일시 양보 후 복귀와 운전자에게 완전 인계 구분
+/// [단위 시험](../../../../docs/requirements.md#req-ets-fallback)
 TEST(DriverSteering,YieldResumeAndTakeover) {
     DriverSteering d;
     // Steering yields at once and 0.5 s after the stick is let go.

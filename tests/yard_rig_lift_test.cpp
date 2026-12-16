@@ -1,3 +1,10 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../ros2/src/ets2_autonomy/src/control/kinematic_axles.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/rig_model.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/trajectory.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/virtual_eps.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/yard_follow.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/maneuver.hpp
 // The yard's rig model chosen from the tractor's tag axle, against two recorded parks
 // (fixtures/yard_tag_lowered.json, make_yard_tag_lowered.py):
 //   2026-12-08 13:28 drive (bag 20261208-132816-b7063dfc), tag axle lowered the whole drive, park failed;

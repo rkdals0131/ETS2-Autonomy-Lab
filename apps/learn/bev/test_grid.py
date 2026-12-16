@@ -5,6 +5,8 @@ Every expected cell set below is worked out by hand from the C10 rules (docs/44)
 the rasterizer. Cell centres: x_c(i) = -39.75 + 0.5 i, y_c(j) = -39.75 + 0.5 j, so
 i = (x_c + 39.75) / 0.5 and j = (y_c + 39.75) / 0.5. A centre exactly on a polygon edge or exactly
 0.25 m from a line counts (inclusive rules); several scenes put centres there on purpose.
+
+검증 수준: 단위 시험  [grid](grid.py)
 """
 import math
 import unittest

@@ -4,6 +4,8 @@ the provider's snapshot line, times and route schedules from the command line, t
 event matching between two replays, the junction turn signal verdict, and the passage of a stop line.
 
 Run: py -3 -m unittest tests.python.test_replay_lib -v   (or pixi run test-python)
+
+검증 수준: 구성요소 시험  [replay_lib](../../apps/replay/replay_lib.py)
 """
 import json
 import math

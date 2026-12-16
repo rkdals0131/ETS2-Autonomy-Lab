@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // drive_speed's yard mode without ROS (S43): the library folder it reads, what the start button does, the route
 // file, the planning threads, the HUD's yard path; and once over the real library (skipped when it is absent).
 #include "control/hud_yard.hpp"

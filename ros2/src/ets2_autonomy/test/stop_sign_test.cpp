@@ -1,3 +1,6 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../src/planning/stop_sign.hpp
+/// @covers ../src/planning/behavior.hpp
 // Stop and give way signs (P2-8, contract C4) in the planner without ROS: the junction event's flags
 // (planning/world.hpp), the stop sign's full stop (planning/stop_sign.hpp), the give way sign in the
 // junction yield (junction_yield.hpp), the stop sign among the stops (behavior.hpp's stop_output, reason

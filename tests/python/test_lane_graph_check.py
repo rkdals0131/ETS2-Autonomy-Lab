@@ -4,6 +4,8 @@ side lane group that does not add up, no route from the start to the end) fail w
 named; a route that needs a lane change passes, and fails with --strict.
 
 Run: py -3 -m unittest tests.python.test_lane_graph_check -v   (or pixi run test-python)
+
+검증 수준: 구성요소 시험  [lane_graph_check](../../research/lane_graph_check.py)
 """
 import contextlib
 import copy

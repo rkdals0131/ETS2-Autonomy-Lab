@@ -4,6 +4,8 @@ disengagement reason rules, the ranking and the CSV. The report's Korean sentenc
 only the kinds, severities, confidence values and the numbers and names the evidence carries (docs/35).
 
 Run: py -3 -m unittest tests.python.test_audit_lib -v   (or pixi run test-python)
+
+검증 수준: 구성요소 시험  [audit_lib](../../apps/audit/audit_lib.py) [audit_detect](../../apps/audit/audit_detect.py) [audit_disengage](../../apps/audit/audit_disengage.py) [audit_report](../../apps/audit/audit_report.py)
 """
 from datetime import datetime
 import json

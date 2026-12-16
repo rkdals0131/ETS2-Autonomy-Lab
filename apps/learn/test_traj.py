@@ -6,6 +6,8 @@ the fields v1 lacks, resampling of the future and of the object past, the cache 
 and lines, groups, a split by group), the network (sizes, padding that does not change the
 output, the winner-takes-all loss), the baselines, the metrics (lateral and longitudinal errors,
 stop compliance), and one training step, evaluation, report and ONNX round trip on the fixtures.
+
+검증 수준: 구성요소 시험  [scene](traj/scene.py) [metrics](traj/metrics.py) [nets](traj/nets.py) [train](traj/train.py)
 """
 import dataclasses
 import json

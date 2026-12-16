@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // drive_speed's autopilot mode (P1-15): the target speed rule, the map's limit at the truck, the route
 // file, the gear's direction, the start sequence and the arrival against a simulated game (control/
 // autopilot.hpp), the pad's combination and presses (control/pad_trigger.hpp), the cruise button's own

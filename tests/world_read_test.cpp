@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // ot/native/world_read.hpp against a synthetic memory image (no game): AI vehicles with their
 // trailer chains, parked vehicles and trailers, traffic lights and barriers, each check dropping only its item, the publish
 // caps, the state slot fallback, and the state sizes and JSON costs (printed).

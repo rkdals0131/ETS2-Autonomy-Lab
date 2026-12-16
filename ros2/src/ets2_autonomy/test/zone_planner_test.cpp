@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // Zone detour: the local obstacle map, the lane sweep and the zone planner on real lane geometry.
 // Obstacles reach the planner only through occupancy frames (cells a polygon overlaps are 100, as a
 // LiDAR return anywhere in a cell marks it, or the occupancy's grids from LiDAR-like returns), and every

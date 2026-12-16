@@ -70,6 +70,18 @@
 
 ## 자율주행
 
+### 운전자 개입과 차로 소실
+
+#### REQ-ETS-FALLBACK
+
+운전자에게 조향을 넘기고 차로를 잃으면 차로 추종을 중단한다
+
+[조향 상태](../ros2/src/ets2_autonomy/src/control/lcc_state.hpp) [해제 기록](../ros2/src/ets2_autonomy/src/control/disengage_log.hpp) [운전 모드 전환 근거](safety_basis.md#운전-모드-전환)
+
+차로 유지 중 운전자가 조향하면 즉시 양보한다. 시험 입력에서 조향 개입 후 499 ms에는 양보를 유지하고 500 ms에는 해제한다. 인계 시간을 3초로 설정하면 지속적인 조향 입력이 3초에 도달할 때 운전자 인계를 요청한다. 순항 중 유효한 차로가 없으면 재탐색 상태로 돌아간다. 브레이크로 해제한 경우 사건 기록과 요약에 같은 해제 사유를 남긴다.
+
+측정 대상은 조향 상태와 인계 요청, 해제 기록이다. 센서 이상으로 차로를 잃은 뒤 감속해 정차하는 과정은 [추가 주행 시험](scenarios.md)에서 다룬다.
+
 ### 경로에 맞는 차로 선택
 
 #### REQ-ETS-ROUTE
@@ -118,7 +130,7 @@
 
 끼어드는 차량을 추종 대상으로 선택
 
-[선행차 선택](../ros2/src/ets2_autonomy/src/control/lead_selection.hpp)
+[끼어들기 근거](safety_basis.md#주행-상황별-근거) [선행차 선택](../ros2/src/ets2_autonomy/src/control/lead_selection.hpp)
 
 앞쪽에 같은 방향으로 주행하는 차량 한 대가 있고 높이 차이가 없을 때, 차로 중심 또는 트럭의 주행 위치에서 상대 차량 중심까지의 횡거리 중 작은 값이 두 폭(차로 폭과 상대 차량 폭)의 합의 절반 이하면 추종 대상으로 선택한다. 경계를 벗어난 차량과 마주 오는 차량은 제외한다.
 
@@ -126,7 +138,7 @@
 
 앞차가 감속하면 간격을 유지하며 감속
 
-[차간 거리 제어](../ros2/src/ets2_autonomy/src/control/acc_mpc.hpp)
+[앞차 추종 근거](safety_basis.md#주행-상황별-근거) [차간 거리 제어](../ros2/src/ets2_autonomy/src/control/acc_mpc.hpp)
 
 앞차가 시속 80 km에서 40 km로 감속하는 시험에서 최소 간격은 20 m를 넘어야 한다. 최종 속도는 앞차 속도와 0.5 m/s 이내, 최종 간격은 목표 간격과 6 m 이내로 맞춘다.
 
@@ -146,7 +158,7 @@
 
 옆 차로의 트레일러까지 고려해 진입 공간 판단
 
-[차로 변경](../ros2/src/ets2_autonomy/src/control/lane_gap.hpp) [주변 차량 판단](../ros2/src/ets2_autonomy/src/planning/world.hpp)
+[차로 변경 근거](safety_basis.md#주행-상황별-근거) [차로 변경](../ros2/src/ets2_autonomy/src/control/lane_gap.hpp) [주변 차량 판단](../ros2/src/ets2_autonomy/src/planning/world.hpp)
 
 옆 차로 트랙터가 충분히 앞서 있어도 트레일러가 내 차와 나란히 있으면 차로 변경 공간이 부족하다고 판단한다. 경로 계획과 주행 제어가 같은 결론을 내려야 한다.
 

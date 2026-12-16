@@ -5,6 +5,8 @@ counters (the mix in brackets), the relay's field table and otpy's press command
 (controls that need the pedals) matches between the header and otpy.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 통합 시험  [조작 입력](../../ot/native/drive_api.hpp)
 """
 import re
 from pathlib import Path

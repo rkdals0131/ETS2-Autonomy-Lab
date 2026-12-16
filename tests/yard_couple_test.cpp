@@ -1,3 +1,8 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../ros2/src/ets2_autonomy/src/control/rig_model.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/trajectory.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_map.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_planner.hpp
 // Coupling plans of the yard planner (planning/yard_planner.hpp) on synthetic yards shaped after two
 // recorded couplings, with expected values from hand geometry and the game's coupling window.
 //

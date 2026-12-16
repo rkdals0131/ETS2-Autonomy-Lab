@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The C9 junction entry's parts in drive_speed without ROS: the scene's junction lines with their prefab and curve
 // (prediction/ego_sweep.hpp scene_space), the intent predictor (prediction/predict.hpp: the line predictor's
 // branches narrowed by the AI's plan, E4) and the planner's speed cap (control/planner_cap.hpp).

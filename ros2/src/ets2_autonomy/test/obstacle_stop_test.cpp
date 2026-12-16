@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The obstacle stop (planning/obstacle_stop.hpp) over the LiDAR's blocked distance as recorded on
 // the 2026-12-07 drive (bag 20261207-145353-a583db94, logs 20261207-144712): the obstacle the truck
 // hit at a port entrance, the returns on the motorway that never were an obstacle, and the stop's

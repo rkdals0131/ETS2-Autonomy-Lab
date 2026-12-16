@@ -3,6 +3,8 @@ and the recorded topics with drive_speed's and the planner's reasons and the pro
 kept in groups that make up the state profile (the relay's further topics go into their group).
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 구성요소 시험  [launcher](../../apps/launcher/launcher.py) [bag_recording](../../apps/launcher/bag_recording.py)
 """
 from pathlib import Path
 import sys

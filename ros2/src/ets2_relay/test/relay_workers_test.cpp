@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../../../../bridge/windows/relay_workers.hpp
 #include "relay_workers.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>

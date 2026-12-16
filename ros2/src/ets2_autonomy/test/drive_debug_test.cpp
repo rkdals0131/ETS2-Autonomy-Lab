@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // drive_speed's debug record (control/drive_debug.hpp, P1-10): which cap wins with the PID and with the
 // MPC, the JSON's fields (applied caps only, rounded, the leads, the lane against its file, the stop
 // point), the log's held changes and words, the lead selection's nearest vehicle beside the lead, the

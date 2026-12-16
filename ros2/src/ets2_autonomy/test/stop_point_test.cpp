@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // drive_speed's stop without a vehicle to stop behind (control/stop_point.hpp): the virtual lead's
 // placement at the lane end and before the planner's stop point, the stop point's life, and the
 // generated ACC stopping at a stop line and driving off again on the longitudinal test plant.

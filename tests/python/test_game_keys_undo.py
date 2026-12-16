@@ -3,6 +3,8 @@ kill, and a Ctrl+C during cleanup that only ends waits. SendInput and the consol
 nothing reaches the game.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 구성요소 시험  [game_keys](../../apps/sysid/game_keys.py) [sysid_drive](../../apps/sysid/sysid_drive.py)
 """
 import json
 import os

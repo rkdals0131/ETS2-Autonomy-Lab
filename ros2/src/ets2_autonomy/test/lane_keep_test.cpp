@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // LCC keeps its lane while the autopilot drives (control/lcc_state.hpp keep, held, retake) and the
 // autopilot holds the wheel when nobody steers (control/autopilot.hpp SteerWatch), on the 2026-12-07
 // drive's record (test/data/yard-20261207-lane-kept.json, bag 20261207-021022-6a40681f): the lane

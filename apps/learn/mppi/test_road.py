@@ -1,4 +1,7 @@
-"""Unit tests of the road MPPI (road.py, planner.py). Expected values are worked by hand in the comments."""
+"""Unit tests of the road MPPI (road.py, planner.py). Expected values are worked by hand in the comments.
+
+검증 수준: 구성요소 시험  [road](road.py) [planner](planner.py) [native](native.py)
+"""
 import dataclasses
 import math
 import os

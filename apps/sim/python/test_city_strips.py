@@ -1,6 +1,8 @@
 """city_strips.py and city_batch.py on a synthetic strip (no game, no provider): S42.
 
   py -3 -m unittest -v test_city_strips      (in apps/sim/python)
+
+검증 수준: 구성요소 시험  [city_strips](city_strips.py) [city_batch](city_batch.py)
 """
 import json
 import tempfile
@@ -46,6 +48,13 @@ def strip():
 
 
 class StripTools(unittest.TestCase):
+    def test_lane_end_before_destination(self):
+        """경로가 끝나도 목적지에 도착하지 못한 주행은 미완주 [완주 판정](closed_loop.py)"""
+        import closed_loop
+        self.assertFalse(closed_loop.finished(dict(route_kind="own", end="lane_end")))
+        self.assertTrue(closed_loop.finished(dict(route_kind="own", end="arrived")))
+        self.assertTrue(closed_loop.finished(dict(route_kind="turn", end="lane_end")))
+
     def test_cut_route(self):
         """절단한 도로 구간에서 경로 항목과 연결 유지"""
         items = [{"kind": k, "uid": u, "entry_node": "e", "exit_node": "x", "s_start_m": s, "length_m": 100.0}

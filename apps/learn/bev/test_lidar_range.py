@@ -6,6 +6,8 @@ The recording test reads bridge/recordings/20261207-145158-d3706e69 (5.9 s, the 
 points, truck standing); skipped when it is absent. Expected values there are the recorded x, y, z:
 the range image and the beam table are built from the recorded range and from the recorded
 direction (x, y, z / range) of the first frame in which each beam returned, then rebuilt.
+
+검증 수준: 단위 시험  [lidar_range](lidar_range.py)
 """
 import math
 import pathlib

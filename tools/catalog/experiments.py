@@ -188,8 +188,8 @@ def experiments(item):
                   properties=setup,
                   conditions={'제어 방식':controller(policy), '경로 ID':r['strip'], '실행 ID':r['name'], '제어 방식 ID':policy, '시드':r['seed']},
                   measurements=measurements, files=item['files'])
-        if run['policy'] == 'v3':
-            row.observation = run
+        row.columns = {'평가':item['stage'], **row.columns}
+        row.properties['평가'] = item['stage']+' (읽기 전용)'
         if run.get('model'):
             row.columns['모델'] = catalog.model_name(run['model'])
             row.conditions['모델 파일'] = run['model']

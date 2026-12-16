@@ -1,4 +1,7 @@
-"""Recording-time separation and coordinate invariants of traffic forecasting."""
+"""Recording-time separation and coordinate invariants of traffic forecasting.
+
+검증 수준: 구성요소 시험  [interaction](traj/interaction.py) [v3](traj/v3.py) [v3_obs](traj/v3_obs.py) [v3_driver](traj/v3_driver.py) [v3_train](traj/v3_train.py) [v3_stage4_eval](traj/v3_stage4_eval.py)
+"""
 import math
 import unittest
 

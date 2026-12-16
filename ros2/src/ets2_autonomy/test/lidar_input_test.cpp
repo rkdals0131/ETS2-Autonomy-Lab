@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // LiDAR inputs of the occupancy node (perception/lidar_input.hpp) on the relay's recorded bytes
 // (test/data/make_lidar_fixtures.py): the range image decoded as the Python reader decodes it, and
 // range image plus beam table giving the recorded cloud's points.

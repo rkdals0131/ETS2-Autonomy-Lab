@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // drive_speed's rules outside the controllers: the command held while the game state is late
 // (stale_hold.hpp) and the parameter checks (parameters.hpp).
 #include "control/stale_hold.hpp"

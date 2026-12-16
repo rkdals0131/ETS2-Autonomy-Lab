@@ -1,3 +1,6 @@
+/// 검증 수준: 구성요소 시험
+/// @covers drive_control.hpp
+/// @covers manual_input.hpp
 #include "drive_control.hpp"
 #include "manual_input.hpp"
 #include <cmath>

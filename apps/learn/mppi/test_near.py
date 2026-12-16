@@ -1,5 +1,8 @@
 """Unit tests of the near grid (near.py) and its use in the road MPPI. Expected values are worked by hand
-in the comments."""
+in the comments.
+
+검증 수준: 단위 시험  [near](near.py) [planner](planner.py)
+"""
 import json
 import math
 import os

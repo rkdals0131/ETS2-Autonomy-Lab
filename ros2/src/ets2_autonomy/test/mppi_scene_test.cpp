@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The MPPI scene (planning/mppi_scene.hpp) from a small hand-made state: every expected value below is worked
 // out by hand from the inputs (the ego frame: x = (y - 50), y = -(x - 100) for the ego at (100, 50) heading north).
 #include "planning/mppi_scene.hpp"

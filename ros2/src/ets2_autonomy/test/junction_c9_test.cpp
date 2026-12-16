@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The junction entry on C9 (planning/junction_yield.hpp's C9 rules) without ROS: off
 // and with its parts off it decides as the rule alone; the real rear; Slow instead of a wait, only one that
 // reaches the yield line after the vehicles it lets pass, and after a Slow or a held wait the wait (not a go,

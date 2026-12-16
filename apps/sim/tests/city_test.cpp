@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // The city simulator's checks (P3-3a), one ctest case each (city_test <case>), on a synthetic
 // crossing in the C1 format (no game, no provider: the ego's lane file is written here and served
 // by StaticLaneSource). The crossing: a west-east road through prefab "abc" (curve 0) and a

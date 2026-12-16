@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // The ACC lead from the traffic (control/lead_selection.hpp): hand-made scenes.
 #include "control/lead_selection.hpp"
 #include "control/lead_tracker.hpp"

@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers job_target.hpp
 // ot/native/job_target.hpp without the game (core 0.70.0, P5-2; runtime state 0.71.0):
 //  - the reader on the memory images of ot/test/job_target_fixture.json against what
 //    research/job_target/job_probe.py read from the same bytes (spots, selection, companies, times,

@@ -1,3 +1,14 @@
+/// 검증 수준: 통합 시험
+/// @covers ../ros2/src/ets2_autonomy/src/control/maneuver.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/rig_model.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/trajectory.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/virtual_eps.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/control/yard_follow.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_library.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_drive.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_map.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_planner.hpp
+/// @covers ../ros2/src/ets2_autonomy/src/planning/yard_session.hpp
 // S38: the yard library (planning/yard_library.hpp, C8), the maneuver executor (control/maneuver.hpp)
 // and the yard session (planning/yard_session.hpp): unit tests and closed loops on the measured plant.
 //

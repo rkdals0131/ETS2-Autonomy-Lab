@@ -4,6 +4,8 @@ planner's own rules (world.hpp junction_conflict_stops, junction_yield.hpp junct
 replay.py's --install runs the planner of another colcon install folder.
 
 Run: py -3 -m unittest tests.python.test_replay_planner_rules -v   (or pixi run test-python)
+
+검증 수준: 통합 시험  [replay](../../apps/replay/replay.py) [replay_lib](../../apps/replay/replay_lib.py)
 """
 import math
 import os

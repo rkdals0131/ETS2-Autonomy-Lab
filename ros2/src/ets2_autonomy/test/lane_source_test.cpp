@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The lane files behind a cache (control/lane_source.hpp): every read must give what parsing the
 // file again gives (drive_speed before the cache parsed on every read), and an unchanged file is
 // parsed once.

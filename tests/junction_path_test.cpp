@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../ros2/src/ets2_autonomy/src/control/junction_path.hpp
 // P2-4b: control/junction_path.hpp on synthetic 90 deg turns and on the P2-4a study's real city turns
 // (research/junction_turn: lanes/manifest.json, the lane files, lanes/dumps/<city>.json for the junction's
 // navigation curves, out/turns.csv and out/results.csv for comparison). The real part is skipped when

@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 #include "control/make_room.hpp"
 #include <gtest/gtest.h>
 #include <cmath>

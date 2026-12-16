@@ -96,7 +96,7 @@ def check(changed_only=False, native=None):
     new = set(git('ls-files','--others','--exclude-standard','-z').split('\0'))
     changed.update(new)
     changed.discard('')
-    items, _ = c.collect()
+    items, _ = c.collect(official=False)
     errors = list(c.issues)
     requirements = {i['name']:i for i in items if i['group']=='요구사항'}
     definitions = [i for i in items if 'classification' in i]
@@ -120,14 +120,15 @@ def check(changed_only=False, native=None):
     test_files = {i['name'] for i in items if i['group']=='테스트 소스 후보'}
     for test in tests.values():
         if test['group']=='CTest 등록' and any(name in changed for _,name,_ in test.get('links',[])):
-            if changed_only:
-                print('관련 CTest:',test['name'])
+            touched.add(test['name'])
     for path in sorted(changed):
-        matches = [i for i in items if path in i.get('modules',[])]
-        if matches:
-            print(path, '→', ', '.join(i['name'] for i in matches))
-            for i in matches:
-                print(' ', ', '.join(connected.get(i['name'],[])) or '직접 연결 시험 없음')
+        reqs = [key for key,req in requirements.items() if path in req.get('modules',[])]
+        affected = {name for name,test in tests.items() if path in test.get('modules',[])}
+        for key in reqs:
+            affected.update(connected[key])
+        touched.update(affected)
+        if reqs or affected:
+            print(path, '→', *reqs, f'시험 {len(affected)}건')
         elif path not in test_files and Path(path).suffix in ('.hpp','.cpp','.py','.h'):
             print(path, '영향 미확인')
         if not path.endswith(('.md','.py','.cpp','.cc','.cxx','CMakeLists.txt')):
@@ -165,7 +166,7 @@ def check(changed_only=False, native=None):
     for name in sorted(touched):
         if changed_only and name in tests:
             keys = [key for key, rows in connected.items() if name in rows]
-            print(name, '→', ', '.join(keys) or tests[name]['classification'])
+            print(name, '→', ', '.join(keys) or tests[name]['classification'], tests[name]['command'])
     missing = [k for k,v in connected.items() if not v]
     print(f'요구사항 {len(requirements)}, 시험 {len(tests)}, 변경 시험 {len(touched)}, '
           f"미분류 {sum(t['classification'] in ('미분류','파일 단위 설명') for t in tests.values())}")

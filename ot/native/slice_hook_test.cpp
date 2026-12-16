@@ -1,3 +1,5 @@
+/// 검증 수준: 구성요소 시험
+/// @covers uniform_slice.hpp
 // Game-free check of the first uniform ring slice hook's patch (pool_guard.cpp,
 // game 1.62.3.3 0x2ED90E). There the hook patches test rcx,rcx; je rel8, so the
 // relocated bytes hold a relative branch. Code of the same shape is hooked with

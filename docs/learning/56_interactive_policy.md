@@ -157,7 +157,7 @@ MPPI 직접 제어는 시내와 회전교차로에서 목표 부근에 정지했
 
 빨간불에 정지하고 초록불에 재출발
 
-[교통 제어](../../apps/sim/src/city/city_sim.cpp) · [정지점](../../ros2/src/ets2_autonomy/src/control/stop_point.hpp)
+[교차로 신호 근거](../safety_basis.md#주행-상황별-근거) [교통 제어](../../apps/sim/src/city/city_sim.cpp) [정지점](../../ros2/src/ets2_autonomy/src/control/stop_point.hpp)
 
 교차로에 빨간불이 켜지면 정지선 앞에서 완전히 멈춘다. 초록불로 바뀌고 교차로가 비어 있으면 다시 출발한다.
 

@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 #include "control/acc_mpc.hpp"
 #include "control/lcc_mpc.hpp"
 #include <gtest/gtest.h>

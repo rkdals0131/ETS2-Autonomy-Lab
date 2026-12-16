@@ -1,4 +1,7 @@
-"""PresentMon phase split and frame statistics."""
+"""PresentMon phase split and frame statistics.
+
+검증 수준: 단위 시험  [budget](budget.py)
+"""
 import tempfile
 import unittest
 from pathlib import Path

@@ -1,4 +1,7 @@
-"""Road rig kinematics against C++, recorded motion and closed forms, and near-grid geometry."""
+"""Road rig kinematics against C++, recorded motion and closed forms, and near-grid geometry.
+
+검증 수준: 구성요소 시험  [planner](planner.py) [near](near.py)
+"""
 from __future__ import annotations
 
 import json

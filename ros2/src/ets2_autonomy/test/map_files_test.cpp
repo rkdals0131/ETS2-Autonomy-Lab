@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The map provider's files whole for recordings (record/map_files.hpp, P1-10): the siblings' names, a
 // version sent once with the file's bytes spliced in as they are, nothing for an unchanged or touched
 // file, a new version after the provider's replace, a gone file said once, a half-written or broken

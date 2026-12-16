@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // Junction turns in drive_speed without ROS (control/junction_turn.hpp, control/junction_speed.hpp,
 // docs/36 P2-4c): the speed cap's profile before and in a junction's span, the wide turn planned once
 // per lane or scene version, the fall back to the lane as is while the space it needs is occupied,

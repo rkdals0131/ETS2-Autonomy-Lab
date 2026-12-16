@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // The lane change gap rule (control/lane_gap.hpp) shared by drive_speed and the planner. The
 // two reference copies below are the rules as they were before they were merged (drive_speed's
 // gap lambda and planning/world.hpp's gap_problem, 2026-11-22): the shared function must give

@@ -1,3 +1,6 @@
+/// 검증 수준: 통합 시험
+/// @covers ../src/planning/junction_yield.hpp
+/// @covers ../src/planning/behavior.hpp
 // Junctions in the planner without ROS: the junction and conflict events (contract C3, docs/39) and
 // their traffic lights (planning/world.hpp), the yield decision and the turn signal for a junction
 // (planning/junction_yield.hpp), the yield among the stops (behavior.hpp's stop_output) and the

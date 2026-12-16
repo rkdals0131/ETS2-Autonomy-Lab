@@ -1,3 +1,6 @@
+/// 검증 수준: 구성요소 시험
+/// @covers ../src/planning/barrier_stop.hpp
+/// @covers ../src/planning/behavior.hpp
 // The game's gates without a lane file event in the planner (planning/world.hpp add_gate_barriers,
 // planning/barrier_stop.hpp), on the 2026-12-07 drive's record (test/data/yard-20261207-gate.json,
 // bag 20261207-021022-6a40681f): the company gate the truck hit at 02:18:31.5 at 51 km/h. The game

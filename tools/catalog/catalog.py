@@ -131,6 +131,15 @@ def roads(plan, *, campaign=False):
             item['related'] = study['related']
 
 
+def test_scope(path, note):
+    """File defaults. A test can narrow the scope with its own links."""
+    import re
+    level = next((v for v in LEVELS if '검증 수준: '+v in note), None)
+    covers = re.findall(r'@covers\s+(\S+)', note)
+    links = '\n'.join(f'[구현]({href})' for href in covers)
+    return level, scope_notes(path, note+'\n'+links, '')[2]
+
+
 def registered_sources(build, test, entry):
     """Follow direct CMake declarations only when the registered executable agrees."""
     import re
@@ -138,32 +147,52 @@ def registered_sources(build, test, entry):
     if not cmake.exists() or not test.get('command'):
         return
     text = cmake.read_text(encoding='utf8')
+    def inherit(source):
+        if source.get('level'):
+            entry.setdefault('level', source['level'])
+        entry.setdefault('modules', []).extend(source.get('modules', []))
+
     command = test['command']
     if command[1:3] == ['-m','unittest']:
         cwd = next((Path(p['value']) for p in test['properties'] if p['name']=='WORKING_DIRECTORY'), build)
         for module in command[3:]:
             src = (cwd/(module+'.py')).resolve()
             if src.is_relative_to(ROOT) and (source := find(src.relative_to(ROOT).as_posix())):
+                inherit(source)
                 connect(entry,source,'실행하는 시험 파일',related=True)
                 entry['scope'] = source.get('text','').split('\n\n')[0]
         return
-    target = Path(command[0]).stem
-    if not Path(command[0]).resolve().is_relative_to(build):
+    executable = next((arg[6:] for arg in command if arg.startswith('-DEXE=')),command[0])
+    target = Path(executable).stem
+    if not Path(executable).resolve().is_relative_to(build):
         return
-    if not any(part == test['name'] for part in command[1:]) and not re.search(
+    if executable == command[0] and not any(part == test['name'] for part in command[1:]) and not re.search(
             r'(?im)^\s*add_test\(NAME\s+'+re.escape(test['name'])+r'\s+COMMAND\s+'+re.escape(target)+r'(?=\s|\))',text):
         return
     decl = re.search(r'(?im)^\s*add_executable\('+re.escape(target)+r'\s+([^)]+)\)',text)
     if not decl:
         return
-    for part in decl[1].split():
+    sources = decl[1].split()
+    # Only libraries linked directly to the registered executable.
+    for deps in re.findall(r'(?im)^\s*target_link_libraries\('+re.escape(target)+r'\s+([^)]+)\)', text):
+        for lib in deps.split():
+            if lib in ('PRIVATE','PUBLIC','INTERFACE'):
+                continue
+            library = re.search(r'(?im)^\s*add_library\('+re.escape(lib)+r'\s+([^)]+)\)',text)
+            if library:
+                sources.extend(library[1].split())
+    for part in sources:
         part = part.strip('"').replace('${ROOT}',ROOT.as_posix())
+        part = part.replace('${OT}', (ROOT/'ot/native').as_posix())
         src = (build.parent/part).resolve()
         if src.is_relative_to(ROOT):
             source = find(src.relative_to(ROOT).as_posix())
             if source:
+                inherit(source)
                 connect(entry,source,'빌드에 포함된 시험 소스',related=True)
                 entry['scope'] = source.get('text','')
+            elif src.suffix in ('.cpp','.cc','.c') and src.is_file():
+                entry.setdefault('modules', []).append(src.relative_to(ROOT).as_posix())
 
 
 def linked_requirements(path, note):
@@ -184,6 +213,7 @@ def python_cases(sources):
         lines = code.splitlines()
         tree = ast.parse(code)
         source['text'] = ast.get_docstring(tree) or ''
+        source['level'], source['modules'] = test_scope(path, source['text'])
         classes = {}
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
@@ -216,11 +246,9 @@ def python_cases(sources):
                 if method != node and method.lineno < node.lineno:
                     check['title'] = f'{node.name} / {check.get("title", method.name)}'
                 check['scope'] = source['text'].split('\n\n',1)[0]
-                check['purpose'] = note.splitlines()[0] if note else ''
-                if links:
-                    check['purpose'] = links[0][1]
-                if note:
-                    check['modules'] = scope_notes(path, note, name)[2]
+                check['purpose'] = check.get('title','')
+                check['level'] = links[0][1] if links else source['level']
+                check['modules'] = scope_notes(path, note, name)[2] or source['modules']
                 connect(check, source, '시험 파일')
                 for req, level in links:
                     connect(req, check, level)
@@ -246,6 +274,7 @@ def discover():
         source = add('테스트 소스 후보', name, kind, files={'시험 소스': path})
         if kind == 'C++':
             source['text'] = file_comment(watch(path).read_text(encoding='utf-8-sig'))
+            source['level'], source['modules'] = test_scope(path, source['text'])
     # Pytest's rootdir is the checkout, so the class name includes the source module.
     sources = {Path(i['name']).with_suffix('').as_posix().replace('/', '.'): i
                for i in items if i['group'] == '테스트 소스 후보' and i['kind'] == 'Python'}
@@ -295,7 +324,7 @@ def discover():
                                 issues.append(f"{t['name']}: 알 수 없는 요구사항 {label}")
                             connect(find(label), entry, level)
                     if level in LEVELS:
-                        entry['purpose'] = level
+                        entry['level'] = level
             registered_sources(build,t,entry)
 
 
@@ -385,18 +414,25 @@ def model_name(path):
 
 
 def locked_evaluation(root):
-    for summary in sorted(root.glob('*/summary.json')):
-        folder = summary.parent
+    stage = root.name.removeprefix('v3-stage').removesuffix('-locked')
+    stage_label = 'Stage 1~2' if stage == '12' else 'Stage '+stage
+    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+        summary = watch(folder/'summary.json')
+        if not summary.is_file():
+            continue
         plan = watch(folder.with_suffix('.json'))
         combined = watch(root/'teacher-combined.json')
         if folder.name == 'v3-teacher' and combined.is_file():
             plan = combined
         if not plan.is_file():
             continue
-        runs = {r['name']:r for r in json.loads(plan.read_text(encoding='utf8'))['runs']}
-        records = json.loads(watch(summary).read_text(encoding='utf8'))['rows']
-        footprint = watch(folder/'footprint.json')
-        edges = json.loads(footprint.read_text(encoding='utf8'))['runs'] if footprint.is_file() else {}
+        try:
+            runs = {r['name']:r for r in json.loads(plan.read_text(encoding='utf8'))['runs']}
+            records = json.loads(watch(summary).read_text(encoding='utf8'))['rows']
+            footprint = watch(folder/'footprint.json')
+            edges = json.loads(footprint.read_text(encoding='utf8'))['runs'] if footprint.is_file() else {}
+        except (OSError, json.JSONDecodeError):
+            continue  # summary or footprint still being written
         batches = {}
         for record in records:
             name = record['name']
@@ -407,15 +443,14 @@ def locked_evaluation(root):
             if policy == 'v3':
                 policy = 'v3-hybrid' if '--v3-hybrid' in run.get('mppi_args','').split() else 'v3-raw'
             raw = policy == 'v3-raw'
-            directory = ROOT/run['dir'] if run.get('dir') else folder/name
             files = {'평가 기록':'docs/learning/README.md', '실행 계획':plan,
-                     '결과 집계':summary, '주행 결과':directory/'metrics.json'}
+                     '결과 집계':summary}
             if footprint.is_file():
                 files['차체 경계'] = footprint
-            item = add('빈 도로 주행 비교' if empty else '교통 주행 평가',
-                       root.name+'/'+name, '학습에서 제외한 경로', '', '학습 정책', files=files)
+            item = add('공식 평가', root.name+'/'+folder.name+'/'+name, '공식 평가 기록 (읽기 전용)', '', '학습 정책', files=files)
+            item['stage'] = stage_label
             item['_locked'] = record, edges.get(record['base']), policy, run
-            connect(criterion, item, '주행 평가' if raw else '비교 실험', related=not raw)
+            connect(criterion, item, '주행 평가' if raw else '비교 실험', related=True)
             if raw and criterion:
                 batches.setdefault((criterion['name'],run['model']), []).append(record)
         for (key, model), rows_in_batch in batches.items():
@@ -431,7 +466,7 @@ def locked_evaluation(root):
                 description = (f'{count}회 중 {finished}회 완주 ({finished/count:.1%}), '
                                f"충돌 {sum(r['collisions'] for r in rows_in_batch)}건, "
                                f"신호 위반 {sum(r['reds'] for r in rows_in_batch)}건")
-            note = f'{model_name(model)}  {description}'
+            note = f"{stage_label} / {model_name(model)}  {description}"
             req['_note'] = '\n'.join(filter(None,[req.get('_note'),note]))
 
 
@@ -540,6 +575,12 @@ def google_tests(package):
                 continue
             code = watch(path).read_text(encoding='utf8')
             scope_text = file_comment(code)
+            file_level, file_modules = test_scope(path, scope_text)
+            if not file_modules:
+                for include in re.findall(r'^#include "([^"]+)"',code,re.M):
+                    header = (ROOT/package/'src'/include).resolve()
+                    if header.is_relative_to(ROOT/package/'src') and header.is_file():
+                        file_modules.append(header.relative_to(ROOT).as_posix())
             notes = {}
             for section in code.split('/// @defgroup ')[1:]:
                 heading, _, rest = section.partition('\n')
@@ -586,12 +627,14 @@ def google_tests(package):
                 title, description, impl, labels, docs = scope_notes(path, note_text, name)
                 check['_run'] = ('gtest', exe, name)
                 check['purpose'] = note or description or (text if modules else '')
-                check['modules'] = impl or modules
+                check['modules'] = impl or modules or file_modules
+                check['level'] = file_level
                 check['_lines'] = (code.count('\n',0,match.start())+1-len(comments), code.count('\n',0,match.end())+1)
                 req_links = list(linked_requirements(path, note_text))
                 for req, level in req_links:
-                    check['title'] = title
-                    check['purpose'] = level
+                    check['title'] = note or title
+                    check['level'] = level
+                    check['purpose'] = note or title
                     connect(req, check, level)
                 if not modules and impl and not req_links:
                     requirement = add('내부 판정',title,'통합 시험',description,*labels,files={'시험 원본':path, **docs})
@@ -625,6 +668,8 @@ def test_commands(key):
     req = find(key)
     if not req:
         raise ValueError(f'Unknown requirement: {key}')
+    if req.get('official'):
+        return
     discover()
     engineering()
     groups = {}
@@ -656,6 +701,25 @@ def scenario_gaps():
             connect(find(key), gap, '검토할 조건', related=True)
 
 
+def subsystem(item):
+    path = (item['files'].get('시험 소스') or item['files']['빌드 설정']).relative_to(ROOT)
+    modules = item.get('modules', [])
+    if 'yard_' in path.name or item['_run'][0] == 'portable' and item['_run'][1].startswith('yard_'):
+        return '주차와 트레일러 연결'
+    if path.parts[:2] == ('apps','sim'):
+        return '시뮬레이터'
+    if path.parts[:2] == ('apps','learn'):
+        return '학습과 주행 정책'
+    if path.parts[:3] == ('ros2','src','ets2_autonomy'):
+        for part, label in [('planning','계획과 판단'), ('control','제어'), ('perception','인지'), ('prediction','예측')]:
+            if any('/src/'+part+'/' in m for m in modules):
+                return label+' (ROS 2)'
+        return '주행 데이터 (ROS 2)'
+    if 'ets2_relay' in path.parts or 'launcher' in path.name or item['_run'][0]=='portable':
+        return '릴레이와 실행 환경'
+    return '워크벤치와 분석 도구'
+
+
 def classifications():
     import re
     # A component check linked to an official driving target gives context only.
@@ -669,6 +733,8 @@ def classifications():
     for i in items:
         if i['group'] not in ('검사 구현','CTest 등록'):
             continue
+        i['subsystem'] = subsystem(i)
+        i['modules'] = list(dict.fromkeys(i.get('modules', [])))
         tool, *args = i['_run']
         if tool == 'gtest':
             args = [args[0], '--gtest_filter='+args[1]]
@@ -685,7 +751,7 @@ def classifications():
             i['classification'] = '미분류'
 
 
-def collect():
+def collect(*, official=True):
     global items, results, inputs
     items, inputs = [], {OUT, ROOT/'tests', ROOT/'ros2/src', ROOT/'.git/HEAD'}
     issues.clear()
@@ -702,6 +768,9 @@ def collect():
             roads(plan.relative_to(ROOT), campaign=True)
     discover()
     engineering()
+    if official:
+        for root in sorted(watch('apps/learn/runs').glob('v3-*-locked')):
+            locked_evaluation(watch(root))
     traceability()
     scenario_gaps()
     classifications()

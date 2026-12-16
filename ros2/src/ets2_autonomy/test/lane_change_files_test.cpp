@@ -1,3 +1,4 @@
+/// 검증 수준: 통합 시험
 // A lane change whose target lane file goes away, and an engagement while a side lane file goes
 // away, replayed from the 2026-12-07 drives.
 //   A (15:43, highway, 54 t; logs 20261207-151929): "Lane change to the right over 297.569 m" at

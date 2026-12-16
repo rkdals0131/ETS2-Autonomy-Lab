@@ -1,3 +1,4 @@
+/// 검증 수준: 단위 시험
 // The disengagement event log (control/disengage_log.hpp): the ring keeps the last 10 s at
 // 10 Hz, the event line carries the reason and the history, the summary names the driver's input.
 #include "control/disengage_log.hpp"
@@ -18,6 +19,7 @@ TEST(DisengageLog,RingKeepsTheLastSecondsAtItsPeriod) {
 }
 
 /// @brief 제어 해제 사유가 사건 기록과 요약에 일치
+/// [단위 시험](../../../../docs/requirements.md#req-ets-fallback)
 TEST(DisengageLog,EventAndSummaryNameTheCause) {
     const auto file=std::filesystem::temp_directory_path()/"disengage_log_test.jsonl";
     std::filesystem::remove(file);

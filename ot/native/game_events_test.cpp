@@ -1,3 +1,6 @@
+/// 검증 수준: 구성요소 시험
+/// @covers game_events.hpp
+/// @covers module_api.hpp
 // SDK gameplay events without the game (P2-7): what loader 0.49.0 hands the core is the SDK's own
 // scs_telemetry_gameplay_event_t, unchanged; the core copies it into JSON (game_events.hpp) and the
 // state's window carries it to the relay. Every event id and attribute of the SDK header, with

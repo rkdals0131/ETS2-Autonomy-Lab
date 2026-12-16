@@ -1,6 +1,8 @@
 """Exercise the recording and sensor controls with a fake controller and a withdrawn window.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 구성요소 시험  [launcher](../../apps/launcher/launcher.py)
 """
 from pathlib import Path
 import json

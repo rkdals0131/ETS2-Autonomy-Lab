@@ -1,3 +1,4 @@
+/// 검증 수준: 구성요소 시험
 // The learned policy in the planner without ROS (docs/38, P3-5): contract C2's observation and
 // mask (planning/policy_io.hpp) on hand-built worlds, the ONNX model runner (planning/policy_model.hpp)
 // on the small model files of test/data (make_test_policy.py), and the real behavior.xml ticked with

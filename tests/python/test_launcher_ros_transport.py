@@ -3,6 +3,8 @@ Fast DDS shared memory (bridge/config/fastdds.xml, ros_transport.py), and talk t
 pixi run test-python); with another Python they are skipped.
 
 Run: py -3 -m unittest discover -s tests/python -v
+
+검증 수준: 통합 시험  [launcher](../../apps/launcher/launcher.py) [bag_recording](../../apps/launcher/bag_recording.py) [ros_transport](../../apps/launcher/ros_transport.py)
 """
 import json
 import os
