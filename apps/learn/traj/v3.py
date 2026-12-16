@@ -385,8 +385,17 @@ def slow_contact(o, paths):
     centers, yaw = footprints(paths, rig)
     now = o["agents"][:, :, -1]
     moving_slowly = now[..., 6].bool() & (now[..., 4].abs() <= 2.)
+    # 같은 방향으로 뒤따르는 차는 현재 위치에서 계속 검사한다.
+    # 뒤차의 등속 투영만으로 정지한 트레일러를 관통하지 않게 한다.
+    rear = rig[..., 0] - (rig[..., 2:4].abs()*rig[..., 4:6]).sum(-1)
+    rear = rear.masked_fill(~rig[..., 9].bool(), torch.inf).amin(-1, keepdim=True)
+    front = now[..., 0] + (now[..., 2:4].abs()*o["agent_attr"][..., :2]).sum(-1)/2
+    half_width = rig[:, :1, 5]
+    following = ((front < rear) & (now[..., 7] > 0.) & (now[..., 1].abs() <= half_width)
+                 & ((now[..., 1] + 8*now[..., 8]).abs() <= half_width))
+    velocity = now[..., 7:9].masked_fill(following[..., None], 0.)
     t = torch.arange(1, paths.size(2)+1, device=paths.device) * .1
-    xy = now[:, :, None, :2] + now[:, :, None, 7:9]*t[:, None]
+    xy = now[:, :, None, :2] + velocity[:, :, None]*t[:, None]
     delta = xy[:, None, :, None, :, None] - centers[:, :, None, None]
     angle = o["poses"][:, None, 5:37, None, None, None, 2]
     half = o["agent_attr"][:, None, :, None, None, None, :2]/2

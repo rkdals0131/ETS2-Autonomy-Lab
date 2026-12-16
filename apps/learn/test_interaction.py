@@ -71,6 +71,27 @@ class InteractionTest(unittest.TestCase):
         paths[0, :, :, 0] = torch.arange(1, 81)*.1*torch.tensor([[1.], [2.]])
         self.assertEqual(slow_contact(batch, paths).tolist(), [[False, True]])
 
+    def test_v3_followers_and_crossing(self):
+        """뒤따르는 저속 차량은 현재 위치에서 검사하고 옆 차로 합류와 횡단은 계속 투영한다.
+        [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
+        """
+        from mppi.planner import warm_scenes
+        from traj.v3 import slow_contact
+        from traj.v3_obs import observe
+        scene = warm_scenes()[0]
+        scene["ego"].update(v=0., trailer=dict(c_m=.513, l2_m=7.937, length_m=13.6), hitch=0.)
+        paths = torch.zeros(1, 2, 80, 6)
+        paths[0, 1, :, 0] = -torch.arange(1, 81)*.1
+
+        def contact(x, y, angle):
+            scene["objects"] = [[x, y, angle, 1.98, 4.27, 1.78, 0., 0, 77]]
+            obs, _ = observe(scene)
+            return slow_contact({k: torch.from_numpy(v)[None] for k, v in obs.items()}, paths)[0].tolist()
+
+        self.assertEqual(contact(-17.54, .4, 0.), [False, True])
+        self.assertTrue(contact(-17.54, 4., -.35)[0])
+        self.assertTrue(contact(1., 6., -math.pi/2)[0])
+
     def test_v3_stopped_vehicle(self):
         """5단 공회전 중 앞차와 겹치는 후보만 차단하고 빈 경로의 목적지에서도 정지한다.
         [구성요소 시험](../../docs/requirements.md#req-ets-trajectory)
@@ -106,6 +127,16 @@ class InteractionTest(unittest.TestCase):
         driver.reset_episode(0)
         self.assertGreater(driver.solve(scene)["controls"]["accel"][0], 0.)
         self.assertTrue(all(driver.last["scores"]))
+        # 세 시점에 각각 감속한 뒤차를 동시에 두어도 전 후보가 탈락하지 않는다.
+        driver.reset_episode(0)
+        scene["ego"].update(v=3.99/3.6, trailer=dict(c_m=.513, l2_m=7.937, length_m=13.6), hitch=0.)
+        scene["objects"] = [[x, y, 0., v, 4.27, 1.78, 0., 0, i]
+                            for i, (x, y, v) in enumerate(((-17.54, .40, 1.979), (-23.78, .22, 1.938),
+                                                          (-29.91, .08, 1.940)), 1)]
+        answer = driver.solve(scene)
+        self.assertFalse(driver.last["choice_terms"]["all_zero"])
+        self.assertGreater(answer["controls"]["accel"][0], -4.)
+        scene["ego"]["trailer"] = None
         scene.update(lanes=[], route=[], objects=[], goal={"d_m": 5.6})
         for v in (5.3/3.6, 0.):
             driver.reset_episode(0)
