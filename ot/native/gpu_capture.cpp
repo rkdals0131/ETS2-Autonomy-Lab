@@ -133,9 +133,13 @@ void GpuCapture::observe(ID3D11DeviceContext* context,uint32_t count,const uintp
         // switching to multiple targets also ends the outgoing color pass.
         if(images_[2].source && context==context_.Get() &&
            leaves(1,color_view_.Get(),images_[2].source.Get())) {
+            // The proxy can redirect composition_raw to its own RTV. Sample the
+            // outgoing binding at the next engine bind, before it is replaced.
             ComPtr<ID3D11RenderTargetView> current;
             context->OMGetRenderTargets(1,&current,nullptr);
-            if((current.Get()==color_view_.Get() || texture(reinterpret_cast<uintptr_t>(current.Get())).Get()==images_[2].source.Get()) && geometry_frame_==render_frame) {
+            if(current.Get()!=color_view_.Get())
+                images_[2].source=texture(reinterpret_cast<uintptr_t>(current.Get()));
+            if(images_[2].source && geometry_frame_==render_frame) {
                 submit(context,binding_sequence,sdk_frame,render_frame,observation_session);
                 return;
             }
@@ -161,7 +165,7 @@ void GpuCapture::observe(ID3D11DeviceContext* context,uint32_t count,const uintp
             geometry_pass_=pass;geometry_gpu_=nullptr;geometry_depth_.pixels.clear();
             for(auto& constants:geometry_constants_) {constants.bytes.clear();constants.description=nullptr;}
             clear_vehicle_constants();
-        } else if(count==1 && images_[0].source && context==context_.Get() && target==RenderTarget::color) {
+        } else if(count==1 && images_[0].source && context==context_.Get() && geometry_frame_==render_frame && target==RenderTarget::color) {
             next_texture();color_view_=reinterpret_cast<ID3D11RenderTargetView*>(targets[0]);
             images_[2].source=std::move(next);color_pass_=pass;
         }
