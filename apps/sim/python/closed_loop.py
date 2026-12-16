@@ -420,15 +420,12 @@ def route_alignment(xy, path, goal):
                 end_offset_m=round(float(np.linalg.norm(xy[-1] - ref[progress])), 1))
 
 
-def gps_finish(trace, goal, route):
-    """CARLA RouteCompletionTest adapted to the truck's GPS destination.
-
-    Progress uses the ordered axle track. DestinationStop measures the stop
-    line from the front bumper, 5.2 m ahead of CitySim's reference axle.
-    """
+def gps_finish(trace, goal, route, rig=None):
+    """진행률은 구동축의 경로 순서로, 목적지 거리는 차량 구성에 따른 앞범퍼로 계산한다."""
     x, y = trace[-1, -2:]
     heading = trace[-1, 1]
-    front = (x + 5.2 * math.cos(heading), y + 5.2 * math.sin(heading))
+    front_m = (rig or {}).get("front_m", 5.2)  # 치수를 기록하지 않은 종전 주행은 기존 방식으로 평가
+    front = (x + front_m * math.cos(heading), y + front_m * math.sin(heading))
     distance = math.dist(front, goal)
     percent = 100. * route["progress_m"] / (route["progress_m"] + route["remaining_m"])
     route.update(progress_pct=round(percent, 3), front_goal_m=round(distance, 2))
@@ -558,7 +555,7 @@ def load(out, runs, route_root=None):
         if route_root and "--route" in args and r["route_kind"] == "own" and end == "arrived":
             if route is None:
                 end = "unverified_arrival"
-            elif not gps_finish(trace, m["goal_xy"], route):
+            elif not gps_finish(trace, m["goal_xy"], route, m.get("rig")):
                 end = "off_goal"
         rows.append({"name": r["name"], "base": r["base"], "strip": r["strip"], "route_kind": r["route_kind"], "seed": r["seed"],
                      "policy": r["policy"], "end": end, "sim_end": m.get("end_reason"), "sim_s": m.get("sim_s", 0.0), "distance_m": m.get("distance_m", 0.0),

@@ -128,7 +128,7 @@ class Outcome:
                 self.reason = "unverified_arrival"
             else:
                 progress = loop.route_alignment(trace[:, -2:], np.asarray(line)[:, :2], m["goal_xy"])
-                if not loop.gps_finish(trace, m["goal_xy"], progress):
+                if not loop.gps_finish(trace, m["goal_xy"], progress, m.get("rig")):
                     self.reason = "off_goal"
         self.violations = [
             x["t"]

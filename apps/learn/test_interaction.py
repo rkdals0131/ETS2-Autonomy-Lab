@@ -284,6 +284,21 @@ class InteractionTest(unittest.TestCase):
                          np.ones(4, bool), np.array([1., .8, .5, .9]))
         self.assertEqual(pair, [1, 2])
 
+    def test_gps_finish_bumper(self):
+        """차량별 앞범퍼가 10 m 안에 있고 진행률이 99%를 넘을 때만 완주로 센다.
+        [단위 시험](../../docs/requirements.md#req-ets-traffic) [GPS 평가](../sim/python/closed_loop.py)
+        """
+        from traj.v3_stage5_data import loop
+
+        trace = np.zeros((1, 7))
+        route = dict(progress_m=995, remaining_m=5)
+        self.assertFalse(loop.gps_finish(trace, (15., 0.), route, {"front_m": 4.658}))
+        self.assertAlmostEqual(route["front_goal_m"], 10.34)
+        self.assertTrue(loop.gps_finish(trace, (15., 0.), route, {"front_m": 5.18}))
+        self.assertFalse(loop.gps_finish(trace, (15., 0.), route, {"front_m": 5.}))
+        self.assertTrue(loop.gps_finish(trace, (15., 0.), route))  # 치수가 없는 과거 기록
+        self.assertFalse(loop.gps_finish(trace, (5., 0.), dict(progress_m=99, remaining_m=1)))
+
     def test_v3_value_after_plan(self):
         """8초 이후 빨간불 대기와 출발 실패를 구별하고 관측 구간의 신호 위반만 반영한다."""
         from traj.v3_stage5_data import Outcome
